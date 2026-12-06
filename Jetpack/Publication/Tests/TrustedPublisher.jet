@@ -1,0 +1,227 @@
+// Trusted publishing: a publish proves its CI identity with a short-lived,
+// issuer-signed OIDC token checked against the registry's binding and pinned
+// issuer keys, and the verified identity rides in the index entry the
+// transparency log records. Real Core Ed25519 throughout: a deterministic
+// seed stands in for the CI issuer's key.
+use {
+    jetpack_publication.[
+        PublicationIndexEntry,
+        PublicationTrustedPublisher,
+        publication_core_reviewed,
+        publication_index_parse_line,
+        publication_index_to_jsonl,
+        publication_issuer_host,
+        publication_parse_jwks,
+        publication_require_short_lived,
+        publication_sign_bytes,
+        publication_trusted_publish,
+        publication_tuf_log_record_unsigned,
+        publication_verify_id_token,
+    ]
+    base64: core.encoding.base64
+    crypto: core.crypto
+    files: core.files
+    hex: core.encoding.hex
+    json: core.encoding.json
+    sys: core.sys
+}
+
+TRUSTED_TEST_ISSUER: "https://token.actions.githubusercontent.com"
+TRUSTED_TEST_NOW: 1700000000
+
+trusted_test_seed: fn() -> [U8] {
+    hex.decode("07".repeat(32)) !! panic("seed")
+}
+
+// One JWKS entry; a member a key kind does not use stays empty.
+TrustedTestJwk: struct {
+    kty: String,
+    crv: String,
+    kid: String,
+    x: String,
+    n: String,
+    e: String,
+}
+
+TrustedTestJwks: struct {
+    keys: [TrustedTestJwk],
+}
+
+TrustedTestHeader: struct {
+    alg: String,
+    kid: String,
+    typ: String,
+}
+
+TrustedTestClaims: struct {
+    iss: String,
+    aud: String,
+    iat: Int,
+    nbf: Int,
+    exp: Int,
+    repository: String,
+    workflow_ref: String,
+    sha: String,
+    ref: String,
+}
+
+// The issuer's JWKS: a decoy RSA key the parser skips, then the Ed25519 key.
+trusted_test_jwks: fn(seed: [U8], kid: String) -> String {
+    key: crypto.SigningKey.from_bytes(seed) !! panic("32 byte seed fixture")
+    x: base64.encode_url(key.public_key().bytes)
+    close(key)
+    rsa: TrustedTestJwk{kty: "RSA", crv: "", kid: "rsa-1", x: "", n: "AQAB", e: "AQAB"}
+    okp: TrustedTestJwk{kty: "OKP", crv: "Ed25519", kid: kid.copy(), x: x, n: "", e: ""}
+    json.to_string(TrustedTestJwks{keys: [TrustedTestJwk]{rsa, okp}}) !! panic("encode jwks")
+}
+
+// A GitHub Actions shaped token, `claims` the JSON object.
+trusted_test_token: fn(seed: [U8], alg: String, kid: String, claims: String) -> String {
+    header: base64.encode_url((json.to_string(TrustedTestHeader{alg: alg.copy(), kid: kid.copy(), typ: "JWT"}) !! panic("encode header")).bytes())
+    payload: base64.encode_url(claims.bytes())
+    signed: publication_sign_bytes(seed, "{header}.{payload}") !! panic("sign token")
+    signature: base64.decode(signed) !! panic("signature base64")
+    "{header}.{payload}.{base64.encode_url(signature)}"
+}
+
+trusted_test_claims: fn(iat: Int, exp: Int, repository: String, workflow: String) -> String {
+    claims: TrustedTestClaims{iss: TRUSTED_TEST_ISSUER, aud: "jet-registry:jet", iat: iat, nbf: iat, exp: exp, repository: repository.copy(), workflow_ref: "{repository}/.github/workflows/{workflow}@refs/tags/v1.2.0", sha: "0123456789abcdef0123456789abcdef01234567", ref: "refs/tags/v1.2.0"}
+    json.to_string(claims) !! panic("encode claims")
+}
+
+trusted_test_registry: fn(label: String, seed: [U8]) -[FS, Env]> String {
+    scratch: sys.get("JET_SCRATCH_ROOT") ?? (sys.get("JET_STATE_ROOT") ?? files.join(sys.get("XDG_CACHE_HOME") ?? files.join(sys.get("HOME") ?? panic("HOME"), ".cache"), "jet-dev"))
+    root: files.join(scratch, "publication-trusted-publisher-{label}-{sys.pid()}")
+    files.remove_all(root).drop("stale fixture may be absent")
+    files.create_dir_all(files.join(root, "trusted-publishers")) !! panic("create publishers")
+    files.create_dir_all(files.join(root, "oidc-issuers")) !! panic("create issuers")
+    files.write(files.join(files.join(root, "trusted-publishers"), "textkit"), "jet-registry-trusted-publisher-v1\nissuer={TRUSTED_TEST_ISSUER}\nrepository=acme/textkit\nworkflow=release.yml\n") !! panic("write binding")
+    files.write(files.join(files.join(root, "oidc-issuers"), "token.actions.githubusercontent.com.jwks"), trusted_test_jwks(seed, "ci-1")) !! panic("write jwks")
+    root
+}
+
+trusted_test_rejection: fn(repo: String, token: String?, now: Int) -[FS]> String {
+    if publication_trusted_publish(repo, "jet", "textkit", token, now) == {
+        .Ok(identity) -> panic("accepted `{identity}`")
+        .Err(error) -> {
+            assert_eq(error.diagnostic.code, "E2615")
+            error.diagnostic.what
+        }
+    }
+}
+
+#Test("Publish/oidc_identity_verifies_and_the_log_names_repo_workflow_commit") {
+    seed: trusted_test_seed()
+    repo: trusted_test_registry("log", seed)
+    token: trusted_test_token(seed, "EdDSA", "ci-1", trusted_test_claims(TRUSTED_TEST_NOW - 30, TRUSTED_TEST_NOW + 270, "acme/textkit", "release.yml"))
+    publisher: publication_trusted_publish(repo, "jet", "textkit", Val(token), TRUSTED_TEST_NOW) !! panic("trusted publish verifies: {err.diagnostic.what}")
+    assert_eq(publisher, "issuer={TRUSTED_TEST_ISSUER};repository=acme/textkit;workflow=release.yml;commit=0123456789abcdef0123456789abcdef01234567")
+    // The identity rides in the index entry, and so in the log record of it.
+    entry: PublicationIndexEntry{name: "textkit", version: "1.2.0", content_hash: "sha256-tree", fingerprint: "sha256-fp", yanked: false, tier: .Core, gate_status: publication_core_reviewed(), public_key: "", signature: "", publisher: publisher.copy()}
+    record: publication_tuf_log_record_unsigned(1, "publish", entry, "")
+    entry_hex: record.lines()[3].removeprefix("entry=")
+    logged: String.from_bytes(hex.decode(entry_hex) !! panic("log entry hex")) !! panic("log entry text")
+    assert(logged.contains("repository=acme/textkit"))
+    assert(logged.contains("workflow=release.yml"))
+    assert(logged.contains("commit=0123456789abcdef0123456789abcdef01234567"))
+    assert_eq(publication_index_parse_line(logged), Val(entry))
+    // Without a binding and without a token there is no publisher.
+    assert_eq(publication_trusted_publish(repo, "jet", "otherkit", None, TRUSTED_TEST_NOW) !! panic("unbound: {err.diagnostic.what}"), "")
+    files.remove_all(repo).drop("fixture cleanup")
+}
+
+#Test("Publish/oidc_identity_refuses_a_long_lived_or_stored_token") {
+    seed: trusted_test_seed()
+    // A stored registry token is opaque: nothing bounds its lifetime.
+    if publication_require_short_lived("textkit", "jetreg_0123456789abcdef0123456789abcdef") == {
+        .Ok(_) -> panic("stored token accepted")
+        .Err(error) -> {
+            assert_eq(error.diagnostic.code, "E2613")
+            assert(error.diagnostic.what.contains("not a signed OIDC identity token"))
+            assert(error.diagnostic.fix.contains("JET_REGISTRY_ID_TOKEN"))
+        }
+    }
+    // A signed token that lives a day is long-lived.
+    day: trusted_test_token(seed, "EdDSA", "ci-1", trusted_test_claims(TRUSTED_TEST_NOW, TRUSTED_TEST_NOW + 86400, "acme/textkit", "release.yml"))
+    if publication_require_short_lived("textkit", day) == {
+        .Ok(_) -> panic("day-long token accepted")
+        .Err(error) -> {
+            assert_eq(error.diagnostic.code, "E2613")
+            assert(error.diagnostic.what.contains("it lives 86400 seconds"))
+        }
+    }
+    // A token without `exp` never expires.
+    forever: trusted_test_token(seed, "EdDSA", "ci-1", "{{\"iss\":\"{TRUSTED_TEST_ISSUER}\",\"iat\":{TRUSTED_TEST_NOW}}}")
+    if publication_require_short_lived("textkit", forever) == {
+        .Ok(_) -> panic("non-expiring token accepted")
+        .Err(error) -> { assert(error.diagnostic.what.contains("never expires")) }
+    }
+    // Exactly an hour is short-lived.
+    hour: trusted_test_token(seed, "EdDSA", "ci-1", trusted_test_claims(TRUSTED_TEST_NOW, TRUSTED_TEST_NOW + 3600, "acme/textkit", "release.yml"))
+    publication_require_short_lived("textkit", hour) !! panic("hour-long token refused: {err.diagnostic.what}")
+    // The full verification refuses the day-long token with the same code.
+    repo: trusted_test_registry("long", seed)
+    if publication_trusted_publish(repo, "jet", "textkit", Val(day), TRUSTED_TEST_NOW) == {
+        .Ok(_) -> panic("day-long token published")
+        .Err(error) -> { assert_eq(error.diagnostic.code, "E2613") }
+    }
+    files.remove_all(repo).drop("fixture cleanup")
+}
+
+#Test("Publish/oidc_identity_rejects_tokens_the_binding_does_not_name") {
+    seed: trusted_test_seed()
+    repo: trusted_test_registry("reject", seed)
+    claims: trusted_test_claims(TRUSTED_TEST_NOW - 30, TRUSTED_TEST_NOW + 270, "acme/textkit", "release.yml")
+    // A binding with no token presented.
+    assert(trusted_test_rejection(repo, None, TRUSTED_TEST_NOW).contains("no identity token was presented"))
+    // Another repository's or workflow's job.
+    fork: trusted_test_token(seed, "EdDSA", "ci-1", trusted_test_claims(TRUSTED_TEST_NOW - 30, TRUSTED_TEST_NOW + 270, "mallory/textkit", "release.yml"))
+    assert(trusted_test_rejection(repo, Val(fork), TRUSTED_TEST_NOW).contains("`mallory/textkit`"))
+    other_workflow: trusted_test_token(seed, "EdDSA", "ci-1", trusted_test_claims(TRUSTED_TEST_NOW - 30, TRUSTED_TEST_NOW + 270, "acme/textkit", "pr.yml"))
+    assert(trusted_test_rejection(repo, Val(other_workflow), TRUSTED_TEST_NOW).contains("workflow `pr.yml`"))
+    // A key the registry does not pin, and a tampered payload.
+    stranger: trusted_test_token(hex.decode("09".repeat(32)) !! panic("seed"), "EdDSA", "ci-1", claims)
+    assert(trusted_test_rejection(repo, Val(stranger), TRUSTED_TEST_NOW).contains("does not verify"))
+    good: trusted_test_token(seed, "EdDSA", "ci-1", claims)
+    parts: good.split(".").to_list()
+    forged_payload: base64.encode_url("{{{claims.replace("acme/textkit", "acme/textkit2")}}}".bytes())
+    assert(trusted_test_rejection(repo, Val("{parts[0]}.{forged_payload}.{parts[2]}"), TRUSTED_TEST_NOW).contains("does not verify"))
+    // An RS256 header, a wrong audience, an expired and a future token.
+    assert(trusted_test_rejection(repo, Val(trusted_test_token(seed, "RS256", "ci-1", claims)), TRUSTED_TEST_NOW).contains("`RS256`"))
+    wrong_audience: trusted_test_token(seed, "EdDSA", "ci-1", claims.replace("jet-registry:jet", "sigstore"))
+    assert(trusted_test_rejection(repo, Val(wrong_audience), TRUSTED_TEST_NOW).contains("audience `jet-registry:jet`"))
+    assert(trusted_test_rejection(repo, Val(good.copy()), TRUSTED_TEST_NOW + 270).contains("expired"))
+    assert(trusted_test_rejection(repo, Val(good.copy()), TRUSTED_TEST_NOW - 120).contains("not valid yet"))
+    // A token for a package the registry binds no publisher for.
+    if publication_trusted_publish(repo, "jet", "otherkit", Val(good.copy()), TRUSTED_TEST_NOW) == {
+        .Ok(_) -> panic("unbound token accepted")
+        .Err(error) -> { assert(error.diagnostic.what.contains("names no trusted publisher for `otherkit`")) }
+    }
+    // The accepted token still verifies, so each refusal above is its change.
+    publication_trusted_publish(repo, "jet", "textkit", Val(good), TRUSTED_TEST_NOW) !! panic("good token: {err.diagnostic.what}")
+    files.remove_all(repo).drop("fixture cleanup")
+}
+
+#Test("Publish/oidc_identity_registry_files_parse_strictly") {
+    assert_eq(publication_issuer_host("https://gitlab.example.com/"), Val("gitlab.example.com"))
+    assert_eq(publication_issuer_host("http://token.actions.githubusercontent.com"), None)
+    assert_eq(publication_issuer_host("https://../etc"), None)
+    keys: publication_parse_jwks(trusted_test_jwks(trusted_test_seed(), "ci-1")) ?? panic("jwks parses")
+    assert_eq(keys.len(), 1)
+    assert_eq(keys[0].kid, "ci-1")
+    assert_eq(publication_parse_jwks("{{\"keys\":[{{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"AAAA\"}}]}}"), None)
+    seed: trusted_test_seed()
+    repo: trusted_test_registry("parse", seed)
+    files.write(files.join(files.join(repo, "trusted-publishers"), "textkit"), "jet-registry-trusted-publisher-v1\nissuer={TRUSTED_TEST_ISSUER}\nrepository=acme/textkit\n") !! panic("rewrite binding")
+    assert(trusted_test_rejection(repo, None, TRUSTED_TEST_NOW).contains("is malformed"))
+    files.remove_all(repo).drop("fixture cleanup")
+    // GitLab names the project path and the CI config file.
+    gitlab: PublicationTrustedPublisher{issuer: "https://gitlab.com", repository: "group/textkit", workflow: ".gitlab-ci.yml"}
+    gitlab_claims: "{{\"iss\":\"https://gitlab.com\",\"aud\":\"jet-registry:jet\",\"iat\":{TRUSTED_TEST_NOW},\"exp\":{TRUSTED_TEST_NOW + 300},\"project_path\":\"group/textkit\",\"ci_config_ref_uri\":\"gitlab.com/group/textkit//.gitlab-ci.yml@refs/heads/main\",\"sha\":\"89abcdef\"}}"
+    key: crypto.SigningKey.from_bytes(seed) !! panic("seed")
+    pinned: publication_parse_jwks("{{\"keys\":[{{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"gl\",\"x\":\"{base64.encode_url(key.public_key().bytes)}\"}}]}}") ?? panic("gitlab jwks")
+    close(key)
+    identity: publication_verify_id_token("textkit", trusted_test_token(seed, "EdDSA", "gl", gitlab_claims), gitlab, pinned, "jet-registry:jet", TRUSTED_TEST_NOW) !! panic("gitlab token verifies: {err.diagnostic.what}")
+    assert_eq(identity.workflow, ".gitlab-ci.yml")
+    assert_eq(identity.commit, "89abcdef")
+}

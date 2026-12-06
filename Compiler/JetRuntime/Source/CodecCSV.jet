@@ -15,17 +15,17 @@ csv_words_new: fn() -> I64 {
 csv_words_push: fn(list: I64, word: I64) {
     length: trap_word(list)
     capacity: trap_word(wrapping(list + I64{8}))
-    ^data: trap_word(wrapping(list + I64{16}))
+    ^data_value: trap_word(wrapping(list + I64{16}))
     if (length == capacity) {
-        grown: if (capacity == I64{0}) -> I64{4} else -> capacity * I64{2}
+        grown: if (capacity == I64{0}) { I64{4} } else { capacity * I64{2} }
         buffer: jet_rt_alloc(grown * I64{8}, I64{8})
-        if (length != I64{0}) { coll_copy(data, buffer, length * I64{8}) }
-        if (capacity != I64{0}) { jet_rt_free(data, capacity * I64{8}, I64{8}) }
+        if (length != I64{0}) { coll_copy(data_value, buffer, length * I64{8}) }
+        if (capacity != I64{0}) { jet_rt_free(data_value, capacity * I64{8}, I64{8}) }
         trap_store(wrapping(list + I64{8}), grown)
         trap_store(wrapping(list + I64{16}), buffer)
-        data = buffer
+        data_value = buffer
     }
-    trap_store(wrapping(data + length * I64{8}), word)
+    trap_store(wrapping(data_value + length * I64{8}), word)
     trap_store(list, length + I64{1})
 }
 
@@ -93,7 +93,7 @@ CSV_STATE_BYTES: I64{104}
 csv_flag: fn(state: I64, offset: I64) -> Bool { trap_word(wrapping(state + offset)) != I64{0} }
 
 csv_set: fn(state: I64, offset: I64, value: Bool) {
-    trap_store(wrapping(state + offset), if value -> I64{1} else -> I64{0})
+    trap_store(wrapping(state + offset), if value { I64{1} } else { I64{0} })
 }
 
 csv_add: fn(state: I64, offset: I64, amount: I64) {
@@ -102,7 +102,7 @@ csv_add: fn(state: I64, offset: I64, amount: I64) {
 
 // `fields.push(take(field))`.
 csv_close_field: fn(state: I64) {
-    csv_words_push(trap_word(wrapping(state + CSV_FIELDS)), jet_rt_string_builder_finish(trap_word(wrapping(state + CSV_FIELD))))
+    csv_words_push(trap_word(wrapping(state + CSV_FIELDS)), trap_word(wrapping(state + CSV_FIELD)))
     trap_store(wrapping(state + CSV_FIELD), jet_rt_string_builder_new())
 }
 
@@ -126,7 +126,7 @@ csv_error: fn(state: I64, line: I64, column: I64, reason: I64) -> I64 {
     rt_text_push_number(target, column)
     jet_rt_string_builder_push(target, rt_static_text(" — "))
     jet_rt_string_builder_push(target, reason)
-    jet_rt_string_builder_finish(target)
+    target
 }
 
 // CsvParser.push for the scalar at `address` (`width` bytes); 0 on success,
@@ -235,18 +235,18 @@ csv_parse: fn(text: I64, out: I64) -> I64 {
     trap_store(wrapping(state + CSV_RECORD), I64{1})
     trap_store(wrapping(state + CSV_LINE), I64{1})
     trap_store(wrapping(state + CSV_RECORDS), csv_words_new())
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     length: rt_text_len(text)
     ^at: I64{0}
     ^failure: I64{0}
     loop at < length && failure == (I64{0}) {
-        width: rt_text_width(wrapping(data + at))
-        failure = csv_push(state, wrapping(data + at), width)
+        width: rt_text_width(wrapping(data_value + at))
+        failure = csv_push(state, wrapping(data_value + at), width)
         at += width
     }
     if (failure == I64{0}) { failure = csv_finish(state) }
     csv_record_free(trap_word(wrapping(state + CSV_FIELDS)))
-    jet_rt_string_drop(jet_rt_string_builder_finish(trap_word(wrapping(state + CSV_FIELD))))
+    jet_rt_string_drop(trap_word(wrapping(state + CSV_FIELD)))
     records: trap_word(wrapping(state + CSV_RECORDS))
     jet_rt_free(state, CSV_STATE_BYTES, I64{8})
     if (failure != I64{0}) {
@@ -265,8 +265,8 @@ csv_row_tree: fn(header: I64, record: I64) -> I64 {
     entries: data_sequence_new(columns, DYN_ENTRY_BYTES)
     ^at: I64{0}
     loop at < columns {
-        cell: if (at < trap_word(record)) -> csv_words_get(record, at) else -> rt_static_text("")
-        data_sequence_push(entries, csv_words_get(header, at), jet_rt_record_new_dyn_text(cell), true)
+        cell: if (at < trap_word(record)) { rt_text_owner_copy(csv_words_get(record, at)) } else { rt_static_text("") }
+        data_sequence_push_take(entries, rt_text_owner_copy(csv_words_get(header, at)), dyn_settle_text(DYN_TEXT, cell))
         at += I64{1}
     }
     dyn_new(DYN_OBJECT, entries)
@@ -314,16 +314,17 @@ csv_invoke: fn(invoke: I64, tree: I64, value: I64, status: I64, errors: I64, cou
         jet_rt_handle_drop_dyn(tree)
         if (jet_scheduler_native_propagate() != I64{0}) {
             stopped = true
-            next
+            skip
         }
         if (consumed != I64{0}) { panic("typed CSV lends its Dyn input") }
         if (trap_word(outs) != I64{0}) { coll_list_push(decoded, slot, meta) } else {
             count: trap_word(wrapping(outs + I64{16}))
             if (count != I64{0}) {
                 found: trap_word(wrapping(outs + I64{8}))
-                segment: jet_rt_string_builder_new()
-                jet_rt_string_builder_push(segment, rt_static_text("row "))
-                rt_text_push_number(segment, row)
+                built: jet_rt_string_builder_new()
+                jet_rt_string_builder_push(built, rt_static_text("row "))
+                rt_text_push_number(built, row)
+                segment: rt_text_cell(built)
                 framed: jet_rt_alloc(I64{8}, I64{8})
                 ^_: jet_rt_codec_under(segment, found, count, framed)
                 ^at: I64{0}
@@ -335,7 +336,7 @@ csv_invoke: fn(invoke: I64, tree: I64, value: I64, status: I64, errors: I64, cou
                 jet_rt_free(found, count * I64{8}, I64{8})
                 jet_rt_free(trap_word(framed), count * I64{8}, I64{8})
                 jet_rt_free(framed, I64{8}, I64{8})
-                jet_rt_string_drop(segment)
+                rt_text_cell_free(segment)
             }
         }
         row += I64{1}
@@ -363,8 +364,8 @@ csv_invoke: fn(invoke: I64, tree: I64, value: I64, status: I64, errors: I64, cou
     length: trap_word(decoded)
     stride: trap_word(meta)
     bytes: length * stride
-    data: if (bytes == I64{0}) -> I64{0} else -> jet_rt_alloc(bytes, I64{8})
-    if (bytes != I64{0}) { coll_copy(trap_word(wrapping(decoded + I64{16})), data, bytes) }
+    data_value: if (bytes == I64{0}) { I64{0} } else { jet_rt_alloc(bytes, I64{8}) }
+    if (bytes != I64{0}) { coll_copy(trap_word(wrapping(decoded + I64{16})), data_value, bytes) }
     capacity: trap_word(wrapping(decoded + I64{8}))
     if (capacity != I64{0}) {
         jet_rt_free(trap_word(wrapping(decoded + I64{16})), capacity * stride, I64{8})
@@ -372,6 +373,6 @@ csv_invoke: fn(invoke: I64, tree: I64, value: I64, status: I64, errors: I64, cou
     jet_rt_free(decoded, I64{24}, I64{8})
     trap_store(values, length)
     trap_store(wrapping(values + I64{8}), length)
-    trap_store(wrapping(values + I64{16}), data)
+    trap_store(wrapping(values + I64{16}), data_value)
     I64{1}
 }

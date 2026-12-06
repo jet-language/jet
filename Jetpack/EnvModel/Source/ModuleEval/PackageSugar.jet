@@ -5,7 +5,7 @@
 use {
     envmodel_sugar_files: core.files
     jet_pkg_model.[BuildRecipe, BuildStep, Pkg, ProviderRef, pkg_bytes_text]
-    jet_foundation.[Expr, expr_span]
+    jet_foundation.[ASTTables, ExprNode, ast_expr_kind, ast_expr_list_lit, ast_expr_span]
     jetpack_foundation.[
         ADAPTER_FIELD_DEPS,
         ADAPTER_FIELD_NAME,
@@ -48,21 +48,25 @@ SugarField: struct {
 
 // Pull the package list out of a `packages: [ … ]` field by slicing its
 // source text and reusing the tested sugar parser.
-envmodel_extract_packages: fn(value: Expr, src: String) -> ExtractedPackages EnvModelEvalError! {
-    span: if value == {
-        .ListLit(_, span, _) -> span
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
-            return Err(envmodel_packages_not_a_list(expr_span(value)))
+envmodel_extract_packages: fn(tables: ASTTables, value: ExprNode, src: String) -> ExtractedPackages EnvModelEvalError! {
+    span: if ast_expr_kind(tables, value) == {
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(tables, value)
+            span: list_lit_view.span
+            span
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
+            return Err(envmodel_packages_not_a_list(ast_expr_span(tables, value)))
         }
     }
     text: pkg_bytes_text(src.bytes(), span.start, span.end)
-    body: if text.starts_with("[") && text.ends_with("]") -> text.removeprefix("[").removesuffix("]") else -> text
+    body: if text.starts_with("[") && text.ends_with("]") { text.removeprefix("[").removesuffix("]") } else { text }
     ^out: ExtractedPackages{packages: [Pkg]{}, adapters: [AdapterPlan]{}}
     ^plain: [String]{}
     loop piece in envmodel_sugar_split_top_level(body) {
         item: piece.trim()
-        if item == "" -> next
-        if item.starts_with(PKG_ADAPT) -> out.adapters.push(envmodel_parse_adapter(item.copy())) else {
+        if item.copy() == "" { skip }
+        if item.starts_with(PKG_ADAPT) { out.adapters.push(envmodel_parse_adapter(item.copy())!) } else {
             plain.push(item.copy())
         }
     }
@@ -72,7 +76,7 @@ envmodel_extract_packages: fn(value: Expr, src: String) -> ExtractedPackages Env
 
 // Split on commas not nested inside `()`/`[]`/`{}` or a string literal.
 // Returns the raw, untrimmed pieces; a trailing comma adds no piece.
-envmodel_sugar_split_top_level: fn(body: String) -> [String] Never! {
+envmodel_sugar_split_top_level: fn(body: String) -> [String] {
     raw: body.bytes()
     ^out: [String]{}
     ^depth: 0
@@ -83,8 +87,8 @@ envmodel_sugar_split_top_level: fn(body: String) -> [String] Never! {
         code: Int{raw[index]}
         if in_string {
             escape = code == 92 && !escape
-            if code == 34 && !escape -> in_string = false else if code != 92 -> escape = false
-            next
+            if code == 34 && !escape { in_string = false } else if code != 92 { escape = false }
+            skip
         }
         if code == {
             34 -> in_string = true
@@ -99,50 +103,50 @@ envmodel_sugar_split_top_level: fn(body: String) -> [String] Never! {
             else -> {}
         }
     }
-    if start < raw.len() -> out.push(pkg_bytes_text(raw, start, raw.len()))
+    if start < raw.len() { out.push(pkg_bytes_text(raw, start, raw.len())) }
     out
 }
 
 envmodel_parse_adapter: fn(item: String) -> AdapterPlan EnvModelEvalError! {
     args: envmodel_sugar_call_args(item, PKG_ADAPT) ?? return Err(envmodel_adapter_shape())
-    envmodel_sugar_validate_fields(args, [String]{ADAPTER_FIELD_NAME, ADAPTER_FIELD_SOURCE, ADAPTER_FIELD_DEPS, ADAPTER_FIELD_RECIPE})
+    envmodel_sugar_validate_fields(args, [String]{ADAPTER_FIELD_NAME, ADAPTER_FIELD_SOURCE, ADAPTER_FIELD_DEPS, ADAPTER_FIELD_RECIPE})!
     name: envmodel_sugar_named_string(args, ADAPTER_FIELD_NAME) ?? return Err(envmodel_adapter_shape())
     written_source: envmodel_sugar_named_raw(args, ADAPTER_FIELD_SOURCE) ?? return Err(envmodel_adapter_shape())
     source: envmodel_sugar_unquote(written_source.trim()) ?? written_source
-    ProviderRef.classify(source) ?? return Err(envmodel_adapter_shape())
+    ProviderRef.classify(source) !! return Err(envmodel_adapter_shape())
     ^deps: [Pkg]{}
     if envmodel_sugar_named_raw(args, ADAPTER_FIELD_DEPS) == {
         .Val(raw) -> {
             trimmed: raw.trim()
-            body: if trimmed.starts_with("[") && trimmed.ends_with("]") -> trimmed.removeprefix("[").removesuffix("]") else -> trimmed
+            body: if trimmed.starts_with("[") && trimmed.ends_with("]") { trimmed.removeprefix("[").removesuffix("]") } else { trimmed.copy() }
             deps = Pkg.parse_list(body)
         }
         .None -> {}
     }
     recipe_raw: envmodel_sugar_named_raw(args, ADAPTER_FIELD_RECIPE) ?? return Err(envmodel_adapter_shape())
-    Ok(AdapterPlan{name: name, source: source, deps: deps, recipe: envmodel_parse_recipe(recipe_raw)})
+    Ok(AdapterPlan{name: name, source: source, deps: deps, recipe: envmodel_parse_recipe(recipe_raw)!})
 }
 
 envmodel_parse_recipe: fn(written: String) -> AdapterRecipe EnvModelEvalError! {
     raw: written.trim()
-    if envmodel_sugar_call_args(raw, RECIPE_BUILD) == {
+    if envmodel_sugar_call_args(raw.copy(), RECIPE_BUILD) == {
         .Val(args) -> {
-            envmodel_sugar_validate_fields(args, [String]{RECIPE_FIELD_STEPS})
-            return Ok(AdapterRecipe.Build{recipe: BuildRecipe{steps: envmodel_parse_build_steps(args)}})
+            envmodel_sugar_validate_fields(args, [String]{RECIPE_FIELD_STEPS})!
+            return Ok(AdapterRecipe.Build{recipe: BuildRecipe{steps: envmodel_parse_build_steps(args)!}})
         }
         .None -> {}
     }
-    if envmodel_sugar_call_args(raw, RECIPE_COPY) == {
+    if envmodel_sugar_call_args(raw.copy(), RECIPE_COPY) == {
         .Val(args) -> {
-            if args.trim() == "" -> return Ok(AdapterRecipe.Copy)
+            if args.trim() == "" { return Ok(AdapterRecipe.Copy) }
             return Err(envmodel_adapter_shape())
         }
         .None -> {}
     }
-    if envmodel_sugar_call_args(raw, RECIPE_PREBUILT) == {
+    if envmodel_sugar_call_args(raw.copy(), RECIPE_PREBUILT) == {
         .Val(args) -> {
-            if args.trim() == "" -> return Err(envmodel_adapter_shape())
-            envmodel_sugar_validate_fields(args, [String]{RECIPE_FIELD_BIN, RECIPE_FIELD_AS, RECIPE_FIELD_AS_NAME})
+            if args.trim() == "" { return Err(envmodel_adapter_shape()) }
+            envmodel_sugar_validate_fields(args, [String]{RECIPE_FIELD_BIN, RECIPE_FIELD_AS, RECIPE_FIELD_AS_NAME})!
             bin: envmodel_sugar_named_string(args, RECIPE_FIELD_BIN) ?? return Err(envmodel_adapter_shape())
             as_name: envmodel_sugar_named_string(args, RECIPE_FIELD_AS) ?? (envmodel_sugar_named_string(args, RECIPE_FIELD_AS_NAME) ?? envmodel_sugar_file_name(bin))
             return Ok(AdapterRecipe.Prebuilt{bin: bin, as_name: as_name})
@@ -153,53 +157,53 @@ envmodel_parse_recipe: fn(written: String) -> AdapterRecipe EnvModelEvalError! {
 }
 
 // The file name of a `/`-separated path, or the path itself.
-envmodel_sugar_file_name: fn(path: String) -> String Never! {
+envmodel_sugar_file_name: fn(path: String) -> String {
     name: envmodel_sugar_files.basename(path)
-    if name == "" || name == "." || name == ".." -> return path.copy()
+    if name == "" || name == "." || name == ".." { return path.copy() }
     name
 }
 
 envmodel_parse_build_steps: fn(args: String) -> [BuildStep] EnvModelEvalError! {
     raw: envmodel_sugar_named_field(args, RECIPE_FIELD_STEPS) ?? return Err(envmodel_adapter_shape())
     trimmed: raw.trim()
-    if !trimmed.starts_with("[") || !trimmed.ends_with("]") -> return Err(envmodel_adapter_shape())
+    if !trimmed.starts_with("[") || !trimmed.ends_with("]") { return Err(envmodel_adapter_shape()) }
     body: trimmed.removeprefix("[").removesuffix("]")
     ^steps: [BuildStep]{}
     loop piece in envmodel_sugar_split_top_level(body) {
         item: piece.trim()
-        if item == "" -> next
-        steps.push(envmodel_parse_build_step(item.copy()))
+        if item.copy() == "" { skip }
+        steps.push(envmodel_parse_build_step(item.copy())!)
     }
-    if steps.len() == 0 -> return Err(envmodel_adapter_shape())
+    if steps.len() == 0 { return Err(envmodel_adapter_shape()) }
     Ok(steps)
 }
 
 envmodel_parse_build_step: fn(raw: String) -> BuildStep EnvModelEvalError! {
     if envmodel_sugar_call_args(raw, RECIPE_STEP_FETCH) == {
         .Val(args) -> {
-            envmodel_sugar_validate_fields(args, [String]{RECIPE_STEP_FIELD_URL, RECIPE_STEP_FIELD_SHA256})
-            return Ok(BuildStep.Fetch{url: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_URL), sha256: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_SHA256)})
+            envmodel_sugar_validate_fields(args, [String]{RECIPE_STEP_FIELD_URL, RECIPE_STEP_FIELD_SHA256})!
+            return Ok(BuildStep.Fetch{url: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_URL)!, sha256: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_SHA256)!})
         }
         .None -> {}
     }
     if envmodel_sugar_call_args(raw, RECIPE_STEP_EXEC) == {
         .Val(args) -> {
-            envmodel_sugar_validate_fields(args, [String]{RECIPE_STEP_FIELD_TOOL, RECIPE_STEP_FIELD_ARGS})
-            return Ok(BuildStep.Exec{tool: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_TOOL), args: envmodel_sugar_required_strings(args, RECIPE_STEP_FIELD_ARGS)})
+            envmodel_sugar_validate_fields(args, [String]{RECIPE_STEP_FIELD_TOOL, RECIPE_STEP_FIELD_ARGS})!
+            return Ok(BuildStep.Exec{tool: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_TOOL)!, args: envmodel_sugar_required_strings(args, RECIPE_STEP_FIELD_ARGS)!})
         }
         .None -> {}
     }
     if envmodel_sugar_call_args(raw, RECIPE_STEP_INSTALL) == {
         .Val(args) -> {
-            envmodel_sugar_validate_fields(args, [String]{RECIPE_STEP_FIELD_SRC, RECIPE_STEP_FIELD_DEST})
-            return Ok(BuildStep.Install{src: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_SRC), dest: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_DEST)})
+            envmodel_sugar_validate_fields(args, [String]{RECIPE_STEP_FIELD_SRC, RECIPE_STEP_FIELD_DEST})!
+            return Ok(BuildStep.Install{src: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_SRC)!, dest: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_DEST)!})
         }
         .None -> {}
     }
     if envmodel_sugar_call_args(raw, RECIPE_STEP_INSTALL_TREE) == {
         .Val(args) -> {
-            envmodel_sugar_validate_fields(args, [String]{RECIPE_STEP_FIELD_SRC, RECIPE_STEP_FIELD_DEST})
-            return Ok(BuildStep.InstallTree{src: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_SRC), dest: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_DEST)})
+            envmodel_sugar_validate_fields(args, [String]{RECIPE_STEP_FIELD_SRC, RECIPE_STEP_FIELD_DEST})!
+            return Ok(BuildStep.InstallTree{src: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_SRC)!, dest: envmodel_sugar_required_string(args, RECIPE_STEP_FIELD_DEST)!})
         }
         .None -> {}
     }
@@ -208,27 +212,27 @@ envmodel_parse_build_step: fn(raw: String) -> BuildStep EnvModelEvalError! {
 
 // The value of the one `key:` argument; None when absent, repeated, or when
 // any argument is not a `name: value` pair.
-envmodel_sugar_named_field: fn(args: String, key: String) -> String? Never! {
+envmodel_sugar_named_field: fn(args: String, key: String) -> String? {
     fields: envmodel_sugar_named_fields(args) ?? return None
     ^found: String?{None}
     loop field in fields {
         if field.name == key {
-            if found != None -> return None
+            if found != None { return None }
             found = Val(field.value)
         }
     }
     found
 }
 
-envmodel_sugar_named_fields: fn(args: String) -> [SugarField]? Never! {
+envmodel_sugar_named_fields: fn(args: String) -> [SugarField]? {
     ^fields: [SugarField]{}
     loop piece in envmodel_sugar_split_top_level(args) {
         item: piece.trim()
-        if item == "" -> next
+        if item.copy() == "" { skip }
         halves: item.copy().split_once(":") ?? return None
         name: halves.before.trim()
         value: halves.after.trim()
-        if name == "" || value == "" -> return None
+        if name == "" || value == "" { return None }
         fields.push(SugarField{name: name, value: value})
     }
     Val(fields)
@@ -255,7 +259,7 @@ envmodel_sugar_required_string: fn(args: String, key: String) -> String EnvModel
 envmodel_sugar_required_strings: fn(args: String, key: String) -> [String] EnvModelEvalError! {
     value: envmodel_sugar_named_field(args, key) ?? return Err(envmodel_adapter_shape())
     trimmed: value.trim()
-    if !trimmed.starts_with("[") || !trimmed.ends_with("]") -> return Err(envmodel_adapter_shape())
+    if !trimmed.starts_with("[") || !trimmed.ends_with("]") { return Err(envmodel_adapter_shape()) }
     ^strings: [String]{}
     loop piece in envmodel_sugar_split_top_level(trimmed.removeprefix("[").removesuffix("]")) {
         text: envmodel_sugar_unquote(piece.trim()) ?? return Err(envmodel_adapter_shape())
@@ -265,29 +269,29 @@ envmodel_sugar_required_strings: fn(args: String, key: String) -> [String] EnvMo
 }
 
 // The argument text of `prefix(…)`.
-envmodel_sugar_call_args: fn(raw: String, prefix: String) -> String? Never! {
+envmodel_sugar_call_args: fn(raw: String, prefix: String) -> String? {
     trimmed: raw.trim()
-    if !trimmed.starts_with(prefix) -> return None
+    if !trimmed.starts_with(prefix) { return None }
     rest: trimmed.removeprefix(prefix).trim_start()
-    if !rest.starts_with("(") || !rest.ends_with(")") -> return None
+    if !rest.starts_with("(") || !rest.ends_with(")") { return None }
     Val(rest.removeprefix("(").removesuffix(")"))
 }
 
 // The raw text after the first `key:` argument, trailing commas dropped.
-envmodel_sugar_named_raw: fn(args: String, key: String) -> String? Never! {
+envmodel_sugar_named_raw: fn(args: String, key: String) -> String? {
     needle: "{key}:"
     loop piece in envmodel_sugar_split_top_level(args) {
         item: piece.trim()
         if item.starts_with(needle) {
             ^rest: item.copy().removeprefix(needle).trim()
-            loop rest.ends_with(",") -> rest = rest.removesuffix(",")
+            loop rest.ends_with(",") { rest = rest.removesuffix(",") }
             return Val(rest)
         }
     }
     None
 }
 
-envmodel_sugar_named_string: fn(args: String, key: String) -> String? Never! {
+envmodel_sugar_named_string: fn(args: String, key: String) -> String? {
     raw: envmodel_sugar_named_raw(args, key) ?? return None
     envmodel_sugar_unquote(raw.trim())
 }
@@ -295,8 +299,8 @@ envmodel_sugar_named_string: fn(args: String, key: String) -> String? Never! {
 // Decode a double-quoted Jet string literal: the registered escapes and
 // `{{`/`}}` literal braces. None when it is not one quoted literal or uses
 // an unknown escape.
-envmodel_sugar_unquote: fn(raw: String) -> String? Never! {
-    if !raw.starts_with("\"") || !raw.ends_with("\"") || raw.len() < 2 -> return None
+envmodel_sugar_unquote: fn(raw: String) -> String? {
+    if !raw.starts_with("\"") || !raw.ends_with("\"") || raw.len() < 2 { return None }
     characters: raw.removeprefix("\"").removesuffix("\"").chars()
     ^out: ""
     ^index: 0
@@ -304,13 +308,13 @@ envmodel_sugar_unquote: fn(raw: String) -> String? Never! {
         character: "{characters[index]}"
         index += 1
         if character == "\\" {
-            if index >= characters.len() -> return None
+            if index >= characters.len() { return None }
             marker: "{characters[index]}"
             index += 1
             ^decoded: String?{None}
             loop slot in 0..<ESCAPE_MARKERS.len() {
                 if ESCAPE_MARKERS[slot] == marker {
-                    decoded = Val(ESCAPE_DECODED[slot])
+                    decoded = Val(ESCAPE_DECODED[slot].copy())
                     break
                 }
             }
@@ -323,6 +327,6 @@ envmodel_sugar_unquote: fn(raw: String) -> String? Never! {
     Val(out)
 }
 
-envmodel_adapter_shape: fn() -> EnvModelEvalError Never! {
+envmodel_adapter_shape: fn() -> EnvModelEvalError {
     envmodel_error("E1270", "adapter package declaration is not complete", "`Pkg.adapt` needs `name:`, `source:`, and a supported `recipe:`; recipes are `Recipe.copy()`, `Recipe.prebuilt(bin:, as:)`, or a finite `Recipe.build(steps: […])`.", "write `Pkg.adapt(name: \"tool\", source: \"./vendor/tool\", recipe: Recipe.copy())`.", None)
 }

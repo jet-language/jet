@@ -1,5 +1,5 @@
 // Client of the actual emitted Jet Shared providers and #4795 payload glue.
-// No Rust seed, replacement Shared implementation or simulated CAS lives here.
+// No replacement Shared implementation or simulated CAS lives here.
 #define _GNU_SOURCE
 #include <assert.h>
 #include <pthread.h>

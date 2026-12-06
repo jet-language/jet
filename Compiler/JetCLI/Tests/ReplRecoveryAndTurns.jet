@@ -1,0 +1,293 @@
+// Unit tests for REPL raw TTY editor, completion, cursor docs, history search,
+// live bindings pane, soft-wrap redraw, color resolution, indexed list pager,
+// :rerun replay with effect skip/staleness, and crash recovery.
+use {
+    test_files: core.files
+    jet_cli.[
+        JET_CLI_REPL_COLOR_ALWAYS,
+        JET_CLI_REPL_COLOR_AUTO,
+        JET_CLI_REPL_COLOR_NEVER,
+        JetCLIReplBinding,
+        JetCLIReplOptions,
+        JetCLIReplSession,
+        JetCLIReplStatus,
+        REPL_KEY_ALT_ENTER,
+        REPL_KEY_BACKSPACE,
+        REPL_KEY_CHAR,
+        REPL_KEY_CTRL,
+        REPL_KEY_DELETE,
+        REPL_KEY_DOWN,
+        REPL_KEY_ENTER,
+        REPL_KEY_F1,
+        REPL_KEY_F3,
+        REPL_KEY_LEFT,
+        REPL_KEY_TAB,
+        REPL_MODE_COMPLETE,
+        REPL_MODE_HISTORY_SEARCH,
+        REPL_MODE_SELECT_FOLD,
+        REPL_MODE_SELECT_PIN,
+        REPL_MODE_SELECT_RERUN,
+        jet_cli_repl_crlf,
+        jet_cli_repl_docs_text,
+        jet_cli_repl_has_effect,
+        jet_cli_repl_parse_list_echo,
+        jet_cli_repl_plan,
+        jet_cli_repl_raw_bindings_pane,
+        jet_cli_repl_raw_build_frame,
+        jet_cli_repl_raw_completions,
+        jet_cli_repl_raw_cursor_layout,
+        jet_cli_repl_raw_decode,
+        jet_cli_repl_raw_editor_new,
+        jet_cli_repl_raw_highlight,
+        jet_cli_repl_raw_history_ghost,
+        jet_cli_repl_raw_history_match,
+        jet_cli_repl_raw_is_complete,
+        jet_cli_repl_raw_render_pager,
+        jet_cli_repl_raw_word_at_cursor,
+        jet_cli_repl_recover_lost_bindings,
+        jet_cli_repl_resolve_color,
+        jet_cli_repl_session,
+        jet_cli_repl_turns_text,
+    ]
+    jet_foundation.[Type]
+}
+
+repl_test_session: fn(color: Bool) -> JetCLIReplSession {
+    jet_cli_repl_session(None, JetCLIReplOptions{}, color) ?? {
+        jet_cli_repl_session(Val("."), JetCLIReplOptions{}, color) ?? return JetCLIReplSession{
+            // Fallback unreachable in normal test temp dirs.
+            nonce: "0",
+            dir: "",
+            anchor: "",
+            anchor_real: "",
+            base_dir: ".",
+            invocation: None,
+            deep_checks: jet_foundation.DeepChecks{},
+            color: color,
+            step: 0,
+            imports: [String]{},
+            items: [String]{},
+            statements: [String]{},
+            bindings: [JetCLIReplBinding]{},
+            turns: [jet_cli.JetCLIReplTurn]{},
+            noted_print: false,
+            baseline_imports: [String]{},
+            baseline_items: [String]{},
+            denied: false,
+            noticed: [String]{},
+            history: jet_cli.jet_cli_repl_history_none(),
+        }
+    }
+}
+
+repl_test_cleanup: fn(session: JetCLIReplSession) {
+    if session.dir != "" { test_files.remove_all(session.dir).drop("clean up test repl dir") }
+}
+
+#Test("repl_wave1_raw_key_decoder_covers_arrows_fn_keys_and_alt_enter") {
+    esc: U8{27}
+    k_alt: jet_cli_repl_raw_decode([U8]{esc, U8{13}}, 0)
+    assert_eq(k_alt.kind, REPL_KEY_ALT_ENTER)
+    assert_eq(k_alt.consumed, 2)
+
+    k_f1: jet_cli_repl_raw_decode([U8]{esc, U8{79}, U8{80}}, 0)
+    assert_eq(k_f1.kind, REPL_KEY_F1)
+    assert_eq(k_f1.consumed, 3)
+
+    k_f3: jet_cli_repl_raw_decode([U8]{esc, U8{79}, U8{82}}, 0)
+    assert_eq(k_f3.kind, REPL_KEY_F3)
+    assert_eq(k_f3.consumed, 3)
+
+    k_del: jet_cli_repl_raw_decode([U8]{esc, U8{91}, U8{51}, U8{126}}, 0)
+    assert_eq(k_del.kind, REPL_KEY_DELETE)
+    assert_eq(k_del.consumed, 4)
+
+    k_left: jet_cli_repl_raw_decode([U8]{esc, U8{91}, U8{68}}, 0)
+    assert_eq(k_left.kind, REPL_KEY_LEFT)
+
+    k_down: jet_cli_repl_raw_decode([U8]{esc, U8{91}, U8{66}}, 0)
+    assert_eq(k_down.kind, REPL_KEY_DOWN)
+
+    k_ctrl_c: jet_cli_repl_raw_decode([U8]{U8{3}}, 0)
+    assert_eq(k_ctrl_c.kind, REPL_KEY_CTRL)
+    assert_eq(k_ctrl_c.code, 3)
+
+    k_tab: jet_cli_repl_raw_decode([U8]{U8{9}}, 0)
+    assert_eq(k_tab.kind, REPL_KEY_TAB)
+
+    k_bs: jet_cli_repl_raw_decode([U8]{U8{127}}, 0)
+    assert_eq(k_bs.kind, REPL_KEY_BACKSPACE)
+
+    k_enter: jet_cli_repl_raw_decode([U8]{U8{13}}, 0)
+    assert_eq(k_enter.kind, REPL_KEY_ENTER)
+
+    k_char: jet_cli_repl_raw_decode("a".bytes(), 0)
+    assert_eq(k_char.kind, REPL_KEY_CHAR)
+    assert_eq(k_char.text, "a")
+}
+
+#Test("repl_wave1_parser_completeness_handles_trailing_ops_and_blank_submit") {
+    assert(!jet_cli_repl_raw_is_complete("40 +"))
+    assert(!jet_cli_repl_raw_is_complete("if true {{"))
+    assert(jet_cli_repl_raw_is_complete("40 +\n2"))
+    assert(jet_cli_repl_raw_is_complete("1 +\n"))
+    assert(jet_cli_repl_raw_is_complete(":quit"))
+    assert(jet_cli_repl_raw_is_complete("?alpha"))
+}
+
+#Test("repl_wave1_completions_cover_symbols_core_modules_and_typed_members") {
+    ^session: repl_test_session(false)
+    session.bindings.push(JetCLIReplBinding{name: "alpha", ty: Val(Type.Int), shown: "1", mutable: false, step: 1})
+    session.bindings.push(JetCLIReplBinding{name: "alpine", ty: Val(Type.Int), shown: "2", mutable: false, step: 2})
+    session.bindings.push(JetCLIReplBinding{name: "items", ty: Val(Type.List{element: Type.Int}), shown: "[1, 2, 3]", mutable: false, step: 3})
+    session.imports.push("use math: core.math\n")
+
+    sym: jet_cli_repl_raw_completions(session, "al", 2)
+    assert(sym.candidates.contains("alpha"))
+    assert(sym.candidates.contains("alpine"))
+    assert_eq(sym.replace_start, 0)
+    assert_eq(sym.replace_end, 2)
+
+    core_comp: jet_cli_repl_raw_completions(session, "math.sq", 7)
+    assert_eq(core_comp.candidates.len(), 1)
+    assert_eq(core_comp.candidates[0], "sqrt")
+    assert_eq(core_comp.replace_start, 5)
+
+    member_comp: jet_cli_repl_raw_completions(session, "items.f", 7)
+    assert(member_comp.candidates.len() >= 3)
+    assert_eq(member_comp.candidates[0], "filter")
+    assert_eq(member_comp.candidates[1], "filter_map")
+    assert_eq(member_comp.candidates[2], "find")
+
+    repl_test_cleanup(session)
+}
+
+#Test("repl_wave1_cursor_docs_and_live_bindings_pane_match_contract") {
+    ^session: repl_test_session(false)
+    session.step = 1
+    session.bindings.push(JetCLIReplBinding{name: "score", ty: Val(Type.Int), shown: "7", mutable: true, step: 1})
+    session.imports.push("use math: core.math\n")
+
+    assert_eq(jet_cli_repl_raw_word_at_cursor("math.sqrt", 9), "math.sqrt")
+    core_doc: jet_cli_repl_docs_text(session, "math.sqrt")
+    assert(core_doc.contains("core.math.sqrt"))
+
+    bind_doc: jet_cli_repl_docs_text(session, "score")
+    assert(bind_doc.contains("score: Int := 7"))
+    assert(bind_doc.contains("Type: Int"))
+
+    pane: jet_cli_repl_raw_bindings_pane(session)
+    assert(pane.contains("session"))
+    assert(pane.contains("bindings"))
+    assert(pane.contains("│ score: Int := 7"))
+    assert(pane.contains("new this step"))
+
+    repl_test_cleanup(session)
+}
+
+#Test("repl_wave1_soft_wrap_color_ghost_and_menus_render_accurately") {
+    // Color resolution matrix: --color always, --color never, NO_COLOR=, FORCE_COLOR=1.
+    assert(jet_cli_repl_resolve_color(JET_CLI_REPL_COLOR_ALWAYS, false, true, false, true))
+    assert(!jet_cli_repl_resolve_color(JET_CLI_REPL_COLOR_NEVER, true, false, true, true))
+    assert(!jet_cli_repl_resolve_color(JET_CLI_REPL_COLOR_AUTO, false, true, true, true))
+    assert(jet_cli_repl_resolve_color(JET_CLI_REPL_COLOR_AUTO, false, false, true, false))
+
+    // Syntax highlighting emits ANSI only when color is true.
+    esc: String.from_bytes([U8]{27}) !! panic("test: ESC is UTF-8")
+    colored: jet_cli_repl_raw_highlight("value: \"hi\"", true)
+    assert(colored.contains("{esc}[32m"))
+    plain: jet_cli_repl_raw_highlight("value: \"hi\"", false)
+    assert(!plain.contains("{esc}["))
+
+    // Soft-wrap layout on 20-col terminal: "1 user> " (8) + "10 + 20 + 30 + 49" (17) = 25 cols -> 2 physical rows.
+    layout: jet_cli_repl_raw_cursor_layout("10 + 20 + 30 + 49", 16, 8, 2, 20)
+    assert_eq(layout.total_rows, 2)
+    assert_eq(layout.cursor_row, 1)
+
+    ^session: repl_test_session(false)
+    session.history.entries.push("^alphabet: 1")
+    // NO_COLOR never renders a history ghost.
+    assert_eq(jet_cli_repl_raw_history_ghost(session, "^a"), "")
+    // F3 history search recalls matching entry.
+    assert_eq(jet_cli_repl_raw_history_match(session, "alpha"), Val("^alphabet: 1"))
+
+    ^editor: jet_cli_repl_raw_editor_new()
+    editor.buffer = "10 + 20 + 30 + 4"
+    editor.cursor = 16
+    editor.prev_cursor_row = 1
+    built: jet_cli_repl_raw_build_frame(editor, session, 20)
+    assert(built.frame.contains("{esc}[1A"))
+
+    // Completion menu in NO_COLOR mode uses `> ` and never `\x1b[7m`.
+    editor.mode = REPL_MODE_COMPLETE
+    editor.comp_items = [String]{"alpha", "alpine"}
+    editor.comp_selected = 1
+    editor.prev_cursor_row = 0
+    menu_frame: jet_cli_repl_raw_build_frame(editor, session, 80).frame
+    assert(menu_frame.contains("completion —"))
+    assert(menu_frame.contains("> alpine"))
+    assert(!menu_frame.contains("{esc}[7m"))
+
+    // Turn selector & history search prompts.
+    editor.mode = REPL_MODE_HISTORY_SEARCH
+    editor.query = "3 +"
+    assert(jet_cli_repl_raw_build_frame(editor, session, 80).frame.contains("history search>"))
+    editor.mode = REPL_MODE_SELECT_PIN
+    assert(jet_cli_repl_raw_build_frame(editor, session, 80).frame.contains("select turn to pin"))
+    editor.mode = REPL_MODE_SELECT_FOLD
+    assert(jet_cli_repl_raw_build_frame(editor, session, 80).frame.contains("select turn to fold"))
+    editor.mode = REPL_MODE_SELECT_RERUN
+    assert(jet_cli_repl_raw_build_frame(editor, session, 80).frame.contains("select turn to edit"))
+
+    repl_test_cleanup(session)
+}
+
+#Test("repl_wave1_long_list_fold_pager_and_crash_recovery") {
+    shown: "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]"
+    items: jet_cli_repl_parse_list_echo(shown, Val(Type.List{element: Type.Int}))
+    assert_eq(items.len(), 25)
+
+    page0: jet_cli_repl_raw_render_pager(items, 0)
+    assert(page0.contains("idx"))
+    assert(page0.contains("value"))
+    assert(page0.contains("j/k"))
+    assert(page0.contains("q"))
+    page1: jet_cli_repl_raw_render_pager(items, 1)
+    assert(page1.contains(" 10 │ 10"))
+
+    // Crash recovery lists lost bindings and clears session state cleanly.
+    ^session: repl_test_session(false)
+    session.bindings.push(JetCLIReplBinding{name: "alpha", ty: Val(Type.Int), shown: "1", mutable: false, step: 1})
+    session.bindings.push(JetCLIReplBinding{name: "beta", ty: Val(Type.Int), shown: "2", mutable: true, step: 2})
+    session.statements.push("alpha: 1")
+    notice: jet_cli_repl_recover_lost_bindings(^session)
+    assert(notice.contains("lost bindings: alpha, beta"))
+    assert_eq(session.bindings.len(), 0)
+    assert_eq(session.statements.len(), 0)
+
+    // Stale turns render `#<id> ok stale` in `:turns`.
+    session.turns.push(jet_cli.JetCLIReplTurn{id: 1, source: "^x: 1", kind: 0, summary: "ok", status: JetCLIReplStatus.Ok, stale: false, has_effect: false, folded: false, pinned: true, list_items: [String]{}})
+    session.turns.push(jet_cli.JetCLIReplTurn{id: 2, source: "print(\"x\")", kind: 0, summary: "x", status: JetCLIReplStatus.Ok, stale: true, has_effect: true, folded: false, pinned: false, list_items: [String]{}})
+    turns_out: jet_cli_repl_turns_text(session)
+    assert(turns_out.contains("#1 ok pinned"))
+    assert(turns_out.contains("#2 ok stale"))
+
+    repl_test_cleanup(session)
+}
+
+#Test("repl_wave1_effect_detection_crlf_and_plan_color_modes") {
+    assert(!jet_cli_repl_has_effect("^x: 1", "", "", false))
+    assert(!jet_cli_repl_has_effect("y: x + 1", "", "", false))
+    assert(jet_cli_repl_has_effect("print(\"COOKED_EFFECT\")", "COOKED_EFFECT\n", "", false))
+    assert(jet_cli_repl_has_effect("#FX(authority: FS) {{ fs.read(\"a\") }}", "", "", true))
+
+    assert_eq(jet_cli_repl_crlf("a\nb\r\nc\n"), "a\r\nb\r\nc\r\n")
+
+    plan_always: jet_cli_repl_plan([String]{"--color", "always"}, [String]{"repl"}, true, false)
+    assert(plan_always == .Repl(_, _, _, _))
+    if plan_always == .Repl(_, _, opts, _) { assert_eq(opts.color_mode, JET_CLI_REPL_COLOR_ALWAYS) }
+
+    plan_never: jet_cli_repl_plan([String]{"--color", "never"}, [String]{"repl"}, false, false)
+    assert(plan_never == .Repl(_, _, _, _))
+    if plan_never == .Repl(_, _, opts, _) { assert_eq(opts.color_mode, JET_CLI_REPL_COLOR_NEVER) }
+}

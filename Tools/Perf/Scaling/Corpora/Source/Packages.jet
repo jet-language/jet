@@ -13,21 +13,21 @@ M: MODULUS
 // Writes the package into a new directory and returns its entry; the twin
 // of generate.mjs's writeFiles. IO errors propagate as they are.
 write_files: fn(package: [String:String], directory: String) -[FS, Env]> String Err! {
-    files.create_dir_all(directory)
+    files.create_dir_all(directory)!
     // Refuse to leave stale module files when regenerating a smaller workload.
     taken: package.keys().map(fn(name) { files.join(directory, name) }).find(fn(path) { files.exists(path) })
-    if taken == .Val(path) -> return Err("Output already exists: {path}")
+    if taken == .Val(path) { return Err("Output already exists: {path}") }
     loop (name, text) in package {
         path: files.join(directory, name)
-        files.create_dir_all(files.dirname(path))
-        files.write(path, text)
+        files.create_dir_all(files.dirname(path))!
+        files.write(path, text)!
     }
-    Ok(files.absolute(files.join(directory, "main.jet")))
+    Ok(files.absolute(files.join(directory, "main.jet"))!)
 }
 
 // JavaScript's `\W` is ASCII-only, hence the spelled-out class.
 manifest: fn(name: String) -> String {
-    safe: (rx.compile("[^A-Za-z0-9_]") ?? panic("the name pattern compiles: {err}")).replace(name, "_")
+    safe: (rx.compile("[^A-Za-z0-9_]") !! panic("the name pattern compiles: {err:Debug}")).replace(name, "_")
     "name: \"{safe}\"\nversion: \"0.1.0\"\nedition: \"2026\"\noutputs: {{ app: .Executable{{ entry: main.run }} }}\n"
 }
 
@@ -125,7 +125,7 @@ consumer_tree: fn(files: ^[String:String], entries: [String], prefix: String) ->
         loop chunk in 0..<(groups.len() + FILE_GROUPS - 1) /% FILE_GROUPS {
             ^text: [String]{}
             loop index in chunk * FILE_GROUPS..<min(groups.len(), (chunk + 1) * FILE_GROUPS) {
-                text.extend(groups[index])
+                text.extend(groups[index].copy())
             }
             files["calls/{prefix}_l{depth}_{chunk}.jet"] = text.join("\n")
         }
@@ -143,7 +143,7 @@ finish: fn(name: String, files: ^[String:String], roots: [String]) {
         body.push("    checksum = (checksum * 31 + {root}({index + 1})) % {M}")
     }
     body.extend(["    print(\"{name} checksum {{checksum}}\")", "}}", ""])
-    before: if files.get("main.jet") == .Val(text) -> "{text}\n" else -> ""
+    before: if files.get("main.jet") == .Val(text) { "{text}\n" } else { "" }
     files["main.jet"] = "{before}{body.join("\n")}"
     files["package.jet"] = manifest(name)
 }
@@ -165,5 +165,5 @@ pack: fn(files: ^[String:String], prefix: String, items: [[String]], per_file: I
             size = 0
         }
     }
-    if current.len() > 0 -> files["{prefix}_{index}.jet"] = current.join("\n")
+    if current.len() > 0 { files["{prefix}_{index}.jet"] = current.join("\n") }
 }

@@ -40,6 +40,8 @@
 // (sema_core_stand_in_bind): a run that names no deferred Core body never
 // reads it.
 use jet_foundation.[
+    ast_name_text,
+    NAME_CLOSE,
     BodyCallArg,
     BodyNode,
     CompilerThreads,
@@ -48,11 +50,10 @@ use jet_foundation.[
     DeclID,
     DeclTable,
     Diagnostic,
-    Expr,
     FnBody,
+    failure_into_err_node,
     Func,
     NamedSpan,
-    Stmt,
     SymbolID,
     SymbolKind,
     TTryConvert,
@@ -74,9 +75,81 @@ use jet_foundation.[
     name_find,
     name_index,
     name_intern,
+    name_intern_bytes,
     name_table_sized,
     NameTable,
     foundation_byte_text,
+    ExprNode,
+    StmtNode,
+    ASTTables,
+    ast_expr_binary,
+    ast_expr_call,
+    ast_expr_call_value,
+    ast_expr_compare_chain,
+    ast_expr_copy,
+    ast_expr_deref,
+    ast_expr_enum_lit,
+    ast_expr_err,
+    ast_expr_field,
+    ast_expr_ident,
+    ast_expr_if,
+    ast_expr_index,
+    ast_expr_kind,
+    ast_expr_lambda,
+    ast_expr_list_lit,
+    ast_expr_map_lit,
+    ast_expr_member_spread,
+    ast_expr_method_call,
+    ast_expr_ok,
+    ast_expr_opt_field,
+    ast_expr_opt_method_call,
+    ast_expr_or_fallback,
+    ast_expr_paren,
+    ast_expr_pattern_test,
+    ast_expr_pipe,
+    ast_expr_place,
+    ast_expr_present,
+    ast_expr_ptr_from_addr,
+    ast_expr_range,
+    ast_expr_raw_of,
+    ast_expr_slice,
+    ast_expr_spread,
+    ast_expr_str,
+    ast_expr_struct_lit,
+    ast_expr_tainted,
+    ast_expr_try,
+    ast_expr_tuple_lit,
+    ast_expr_typed_lit,
+    ast_expr_unary,
+    ast_stmt_assign,
+    ast_stmt_authority_scope,
+    ast_stmt_break_label_value,
+    ast_stmt_break_value,
+    ast_stmt_counted_loop,
+    ast_stmt_defer,
+    ast_stmt_defer_close,
+    ast_stmt_expr,
+    ast_stmt_for,
+    ast_stmt_kind,
+    ast_stmt_layout,
+    ast_stmt_live,
+    ast_stmt_loop,
+    ast_stmt_policy,
+    ast_stmt_reactive,
+    ast_stmt_region,
+    ast_stmt_return,
+    ast_stmt_shield,
+    ast_stmt_switch,
+    ast_stmt_task_group,
+    ast_stmt_transact,
+    ast_stmt_unsafe,
+    ast_stmt_val,
+    ast_stmt_while,
+    ast_stmt_yield,
+    ast_lvalue,
+    Interner,
+    interner,
+    ast_view_owned,
 ]
 
 // Indexes the deferred bodies of `graph` for one finalization: none unless
@@ -93,7 +166,7 @@ sema_core_demand_index: fn(graph: ^SemaRegistrationGraph, enabled: Bool) -> [Sem
     ^rows: sema_core_demand_rows_new()
     ^upfront: [SemaCoreBodiesAheadKey]{}
     if enabled {
-        roots: graph.core_lowering_roots ?? name_table_sized(4)
+        roots: graph.core_lowering_roots.copy() ?? name_table_sized(4)
         // Every method an impl that stays checked supplies; a nominal lists
         // its impls' methods among its own. `eager_ready` is false (by id)
         // for a method of a generated codec impl no demand has filled, which
@@ -102,18 +175,18 @@ sema_core_demand_index: fn(graph: ^SemaRegistrationGraph, enabled: Bool) -> [Sem
         ^eager_ready: [Bool]{true}
         loop module_index in 0..<graph.modules.len() {
             loop implementation in graph.modules[module_index].impls {
-                if sema_core_demand_impl_deferrable(implementation) -> next
+                if sema_core_demand_impl_deferrable(implementation) { skip }
                 pending: sema_codec_impl_pending(implementation)
                 loop method in implementation.methods {
-                    id: name_index(name_intern(eager, symbol_table_key(graph.symbols, method.symbol.id)))
-                    if id == eager_ready.len() -> eager_ready.push(!pending) else {
+                    id: name_index(name_intern(^eager, symbol_table_key(graph.symbols, method.symbol.id)))
+                    if id == eager_ready.len() { eager_ready.push(!pending) } else {
                         eager_ready[id] = !pending
                     }
                 }
             }
         }
         loop module_index in 0..<graph.modules.len() {
-            sema_core_demand_module_rows(graph, module_index, roots, eager, eager_ready, rows, upfront)
+            sema_core_demand_module_rows(graph, module_index, roots, eager, eager_ready, ^rows, ^upfront)
         }
     }
     graph.core_demand = rows.move()
@@ -130,37 +203,37 @@ SemaCoreDemandRows: struct {
     checked: [Bool],
 }
 
-sema_core_demand_rows_new: fn() -> SemaCoreDemandRows Never! {
+sema_core_demand_rows_new: fn() -> SemaCoreDemandRows {
     SemaCoreDemandRows{keys: name_table_sized(256), modules: [Int]{-1}, checked: [Bool]{false}}
 }
 
 // Whether any body waits for demand.
-sema_core_demand_any: fn(rows: SemaCoreDemandRows) -> Bool Never! { rows.modules.len() > 1 }
+sema_core_demand_any: fn(rows: SemaCoreDemandRows) -> Bool { rows.modules.len() > 1 }
 
 // The id of deferred body `key` in `rows`, if it is one.
-sema_core_demand_row: fn(rows: SemaCoreDemandRows, key: String) -> Int? Never! {
-    if rows.modules.len() <= 1 -> return None
+sema_core_demand_row: fn(rows: SemaCoreDemandRows, key: String) -> Int? {
+    if rows.modules.len() <= 1 { return None }
     name: name_find(rows.keys, key) ?? return None
     id: name_index(name)
-    if id == 0 -> return None
+    if id == 0 { return None }
     Val(id)
 }
 
 // The module of deferred body `key`, if it is one.
-sema_core_demand_module: fn(rows: SemaCoreDemandRows, key: String) -> Int? Never! {
+sema_core_demand_module: fn(rows: SemaCoreDemandRows, key: String) -> Int? {
     row: sema_core_demand_row(rows, key) ?? return None
     Val(rows.modules[row])
 }
 
 // Whether a demand wave has checked deferred body `key`.
-sema_core_demand_checked: fn(rows: SemaCoreDemandRows, key: String) -> Bool Never! {
+sema_core_demand_checked: fn(rows: SemaCoreDemandRows, key: String) -> Bool {
     row: sema_core_demand_row(rows, key) ?? return false
     rows.checked[row]
 }
 
 // Defers the body `key` of module `module_index`.
-sema_core_demand_defer: fn(rows: ^SemaCoreDemandRows, key: String, module_index: Int) Never! {
-    id: name_index(name_intern(rows.keys, key))
+sema_core_demand_defer: fn(rows: ^SemaCoreDemandRows, key: String, module_index: Int) {
+    id: name_index(name_intern(^rows.keys, key))
     if id < rows.modules.len() {
         rows.modules[id] = module_index
         return
@@ -175,7 +248,7 @@ sema_core_demand_defer: fn(rows: ^SemaCoreDemandRows, key: String, module_index:
 // module that isn't Core source or is the entry. `roots` and `eager` are the
 // keys that stay checked up front; `eager_ready` is false (by `eager` id)
 // for one that waits for its codec wave.
-sema_core_demand_module_rows: fn(graph: SemaRegistrationGraph, module_index: Int, roots: NameTable, eager: NameTable, eager_ready: [Bool], rows: ^SemaCoreDemandRows, upfront: ^[SemaCoreBodiesAheadKey]) Never! {
+sema_core_demand_module_rows: fn(graph: SemaRegistrationGraph, module_index: Int, roots: NameTable, eager: NameTable, eager_ready: [Bool], rows: ^SemaCoreDemandRows, upfront: ^[SemaCoreBodiesAheadKey]) {
     identity: graph.modules[module_index].module_identity
     if !module_is_core(identity) || identity == graph.entry_module_identity {
         return
@@ -183,12 +256,12 @@ sema_core_demand_module_rows: fn(graph: SemaRegistrationGraph, module_index: Int
     identity_text: module_text(graph.module_table, identity)
     loop item in graph.modules[module_index].program.items {
         if item == .Func(func) {
-            key: symbol_key_text(SymbolKind.Function, identity_text, "", func.name)
+            key: symbol_key_text(SymbolKind.Function, identity_text, "", sema_graph_name_text(graph, func.name))
             if name_find(roots, key) != None {
                 upfront.push(SemaCoreBodiesAheadKey{key: key, module_index: module_index})
-                next
+                skip
             }
-            sema_core_demand_defer(rows, key, module_index)
+            sema_core_demand_defer(^rows, key, module_index)
         }
     }
     loop nominal in graph.modules[module_index].nominals {
@@ -198,15 +271,15 @@ sema_core_demand_module_rows: fn(graph: SemaRegistrationGraph, module_index: Int
         loop method in nominal.methods {
             key: symbol_table_key(graph.symbols, method.symbol.id)
             eager_name: name_find(eager, key)
-            if method.declaration.compiler_generated || method.declaration.name == "close" || eager_name != None || name_find(roots, key) != None || nested.get(sema_core_demand_span_slot(method.declaration.span.start, method.declaration.span.end)) != None {
+            if method.declaration.compiler_generated || method.declaration.name == NAME_CLOSE || eager_name != None || name_find(roots, key) != None || nested.get(sema_core_demand_span_slot(method.declaration.span.start, method.declaration.span.end)) != None {
                 derived: method.declaration.compiler_generated && graph.derive_method_rows.get(method.symbol.id.id) != None
-                ready: if eager_name == .Val(name) -> eager_ready[name_index(name)] else -> true
+                ready: if eager_name == .Val(name) { eager_ready[name_index(name)] } else { true }
                 if !derived && ready {
                     upfront.push(SemaCoreBodiesAheadKey{key: key, module_index: module_index})
                 }
-                next
+                skip
             }
-            sema_core_demand_defer(rows, key, module_index)
+            sema_core_demand_defer(^rows, key, module_index)
         }
     }
     loop implementation in graph.modules[module_index].impls {
@@ -214,25 +287,25 @@ sema_core_demand_module_rows: fn(graph: SemaRegistrationGraph, module_index: Int
         pending: sema_codec_impl_pending(implementation)
         loop method in implementation.methods {
             key: symbol_table_key(graph.symbols, method.symbol.id)
-            if !deferrable || method.declaration.name == "close" || name_find(roots, key) != None {
+            if !deferrable || method.declaration.name == NAME_CLOSE || name_find(roots, key) != None {
                 if !pending {
                     upfront.push(SemaCoreBodiesAheadKey{key: key, module_index: module_index})
                 }
-                next
+                skip
             }
-            sema_core_demand_defer(rows, key, module_index)
+            sema_core_demand_defer(^rows, key, module_index)
         }
     }
 }
 
 // An inherent, authored impl: no trait, operator, delegation or generator.
-sema_core_demand_impl_deferrable: fn(implementation: SemaRegistrationImpl) -> Bool Never! {
+sema_core_demand_impl_deferrable: fn(implementation: SemaRegistrationImpl) -> Bool {
     implementation.trait_name == None && implementation.operator_marker == None && implementation.delegation_field == None && !implementation.compiler_generated
 }
 
 // The spans of the methods of the `impl Trait { … }` blocks a struct or
 // enum writes in its body, each as sema_core_demand_span_slot.
-sema_core_demand_nested_trait_spans: fn(nominal: SemaRegistrationNominal) -> [Int:Bool] Never! {
+sema_core_demand_nested_trait_spans: fn(nominal: SemaRegistrationNominal) -> [Int:Bool] {
     ^spans: [Int:Bool]{}
     if nominal.source == .SourceAST(item) {
         loop block in sema_registration_item_trait_blocks(item) {
@@ -245,11 +318,11 @@ sema_core_demand_nested_trait_spans: fn(nominal: SemaRegistrationNominal) -> [In
 }
 
 // A source span `start..<end` as one slot: `start` above `end`'s 32 bits.
-sema_core_demand_span_slot: fn(start: Int, end: Int) -> Int Never! { (start << 32) | end }
+sema_core_demand_span_slot: fn(start: Int, end: Int) -> Int { (start << 32) | end }
 
 // Whether the body of function `key` waits for demand: it is deferred and no
 // wave of this finalization has checked it.
-sema_core_demand_deferred: fn(graph: SemaRegistrationGraph, key: String) -> Bool Never! {
+sema_core_demand_deferred: fn(graph: SemaRegistrationGraph, key: String) -> Bool {
     row: sema_core_demand_row(graph.core_demand, key) ?? return false
     !graph.core_demand.checked[row]
 }
@@ -258,9 +331,9 @@ sema_core_demand_deferred: fn(graph: SemaRegistrationGraph, key: String) -> Bool
 // demand (sema_core_demand_deferred).
 sema_check_registered_item_deferred: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_index: Int, item_index: Int) -> Bool {
     graph: program.registration_graph
-    if !sema_core_demand_any(graph.core_demand) -> return false
+    if !sema_core_demand_any(graph.core_demand) { return false }
     if graph.modules[module_index].program.items[item_index] == .Func(func) {
-        return sema_core_demand_deferred(graph, symbol_key_text(SymbolKind.Function, module_text(graph.module_table, graph.modules[module_index].module_identity), "", func.name))
+        return sema_core_demand_deferred(graph, symbol_key_text(SymbolKind.Function, module_text(graph.module_table, graph.modules[module_index].module_identity), "", sema_program_name_text(program, func.name)))
     }
     false
 }
@@ -270,7 +343,7 @@ sema_check_registered_item_deferred: fn(environment: SemaScopeEnvironment, progr
 sema_check_registered_item_in_core_wave: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_index: Int, item_index: Int) -> Bool {
     graph: program.registration_graph
     if graph.modules[module_index].program.items[item_index] == .Func(func) {
-        return name_find(graph.core_wave_rows, symbol_key_text(SymbolKind.Function, module_text(graph.module_table, graph.modules[module_index].module_identity), "", func.name)) != None
+        return name_find(graph.core_wave_rows, symbol_key_text(SymbolKind.Function, module_text(graph.module_table, graph.modules[module_index].module_identity), "", sema_program_name_text(program, func.name))) != None
     }
     false
 }
@@ -290,7 +363,7 @@ SemaCoreDemandTally: struct {
     names: SemaCoreDemandNames,
 }
 
-sema_core_demand_tally_new: fn() -> SemaCoreDemandTally Never! {
+sema_core_demand_tally_new: fn() -> SemaCoreDemandTally {
     SemaCoreDemandTally{read_functions: [Int]{}, read_facts: [Int]{}, checked: 0, waves: 0, rounds: 0, demanded: false, names: sema_core_demand_names_new()}
 }
 
@@ -325,7 +398,7 @@ SemaCoreDemandNames: struct {
     rerun: String{""},
 }
 
-sema_core_demand_names_new: fn() -> SemaCoreDemandNames Never! {
+sema_core_demand_names_new: fn() -> SemaCoreDemandNames {
     SemaCoreDemandNames{keys: [String]{}, symbols: [U32:Bool]{}, decls: [Int:Bool]{}}
 }
 
@@ -337,7 +410,7 @@ sema_core_demand_names_new: fn() -> SemaCoreDemandNames Never! {
 // demand waves (sema_core_demand_pass). A program that names no Core body
 // runs none. A compile that lowers also lowers what the driver joins to the
 // checked modules after finalization, the comptime closures
-// (jet_driver_merge_checked_text_functions), so the first wave of a round
+// (jet_driver_merge_dsl_functions), so the first wave of a round
 // demands what the comptime functions of its round name too: those whose
 // `demand_round` is the number of rounds before it (`tally.rounds`). A
 // finalization runs rounds until none is left (sema_finalize_demand);
@@ -345,27 +418,27 @@ sema_core_demand_names_new: fn() -> SemaCoreDemandNames Never! {
 // before the next one and gives the comptime functions the landing adds that
 // next round (jet_driver_land_local_values), so the full recheck, which reads
 // every value and function from the start, demands in the same order.
-sema_core_demand_waves: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], checked_types: [TTypeDef], host_hooks: SemaHostHookAccess?, threads: CompilerThreads, trace_sink: CompilerTraceSink?, tally: ^SemaCoreDemandTally, carried: ^[SemaPassFacts], modules: ^[SemaGraphModuleResult]) -> SemaRegistrationGraph {
+sema_core_demand_waves: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], checked_types: [TTypeDef], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, trace_sink: CompilerTraceSink?, tally: ^SemaCoreDemandTally, carried: ^[SemaPassFacts], modules: ^[SemaGraphModuleResult]) -> SemaRegistrationGraph Err! {
     ^graph: owned.move()
     round: tally.rounds
     tally.rounds += 1
-    if !sema_core_demand_any(graph.core_demand) -> return graph.move()
+    if !sema_core_demand_any(graph.core_demand) { return graph.move() }
     tally.demanded = true
     // The trace times the round's seeds from the comptime functions
     // (`sema.core_demand.seeds`) and the naming of each wave
     // (`sema.core_demand.name`), which reads the bodies checked since the
     // last one on this thread: the first round's first wave reads every body
     // of the finalization.
-    if trace_sink == .Val(sink) -> sink.begin("sema.core_demand.seeds", "", -1, -1)
+    if trace_sink == .Val(sink) { sink.begin("sema.core_demand.seeds", "", -1, -1) }
     if graph.core_lowering_roots != None {
         loop result in comptime_functions {
-            if result.demand_round != round -> next
+            if result.demand_round != round { skip }
             if result.function == .Val(function) {
-                sema_core_demand_body_names(function, graph.decls, graph.symbols, tally.names)
+                sema_core_demand_body_names(function, graph.decls, graph.symbols, ^tally.names)
             }
             loop fact in result.call_facts {
                 if fact.callee == .Val(callee) {
-                    sema_core_demand_symbol_key(graph.symbols, callee, tally.names)
+                    sema_core_demand_symbol_key(graph.symbols, callee, ^tally.names)
                 }
             }
         }
@@ -374,46 +447,47 @@ sema_core_demand_waves: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrai
         sink.end("sema.core_demand.seeds", tally.names.keys.len() + tally.names.values.len() + tally.names.full.len())
     }
     loop {
-        if trace_sink == .Val(sink) -> sink.begin("sema.core_demand.name", "", -1, -1)
+        if trace_sink == .Val(sink) { sink.begin("sema.core_demand.name", "", -1, -1) }
         ^wave: name_table_sized(16)
         ^affected: [Int]{}
         graph.core_stand_in_wave = false
-        sema_core_demand_named(graph, modules, tally.read_functions, tally.read_facts, tally.names, wave, affected, host_hooks, threads)
+        sema_core_demand_named(^type_delta, ^graph, modules, ^tally.read_functions, ^tally.read_facts, ^tally.names, ^wave, ^affected, host_hooks, threads)
         if sema_core_wave_size(wave) == 0 {
-            loop id in sema_core_stand_in_flush(graph, tally.names) {
+            loop id in sema_core_stand_in_flush(^graph, ^tally.names) {
                 key: decl_table_key(graph.decls, graph.symbols, id)
-                ^_: name_intern(wave, key)
-                module_index: sema_core_demand_module(graph.core_demand, key) ?? next
-                if !affected.contains(module_index) -> affected.push(module_index)
+                ^_: name_intern(^wave, key)
+                module_index: sema_core_demand_module(graph.core_demand, key) ?? skip
+                if !affected.contains(module_index) { affected.push(module_index) }
             }
         }
-        if trace_sink == .Val(sink) -> sink.end("sema.core_demand.name", sema_core_wave_size(wave))
-        if sema_core_wave_size(wave) == 0 -> break
+        if trace_sink == .Val(sink) { sink.end("sema.core_demand.name", sema_core_wave_size(wave)) }
+        if sema_core_wave_size(wave) == 0 { break }
         graph.core_wave_rows = wave.move()
-        ^checked_graph: sema_core_demand_pass(graph, affected, values, comptime_functions, checked_types, host_hooks, threads, trace_sink, tally, carried, modules)
-        ^after_codec_graph: sema_codec_waves(checked_graph, trail, values, comptime_functions, checked_types, host_hooks, threads, trace_sink, carried, modules)
-        graph = sema_derive_waves(after_codec_graph, values, comptime_functions, checked_types, host_hooks, threads, trace_sink, carried, modules)
+        checked_graph: sema_core_demand_pass(^type_delta, graph, affected, values, comptime_functions, checked_types, host_hooks, ^core_cache, threads, trace_sink, ^tally, ^carried, ^modules)!
+        if type_delta.len() > 0 { ^_: type_delta.pop() }
+        after_codec_graph: sema_codec_waves(^type_delta, checked_graph, ^trail, values, comptime_functions, checked_types, host_hooks, ^core_cache, threads, trace_sink, ^carried, ^modules)!
+        graph = sema_derive_waves(^type_delta, after_codec_graph, values, comptime_functions, checked_types, host_hooks, ^core_cache, threads, trace_sink, ^carried, ^modules)!
     }
     graph.move()
 }
 
 // How many bodies demand wave `wave` (graph.core_wave_rows) names.
-sema_core_wave_size: fn(wave: NameTable) -> Int Never! { name_count(wave) - 1 }
+sema_core_wave_size: fn(wave: NameTable) -> Int { name_count(wave) - 1 }
 
 // The last round a finalization's Core demand runs over `comptime_functions`
 // (sema_core_demand_waves): the one that demands what the functions of the
 // latest `demand_round` name.
-sema_core_demand_last_round: fn(comptime_functions: [SemaComptimeFunctionResult]) -> Int Never! {
+sema_core_demand_last_round: fn(comptime_functions: [SemaComptimeFunctionResult]) -> Int {
     ^last: 0
     loop result in comptime_functions {
-        if result.demand_round > last -> last = result.demand_round
+        if result.demand_round > last { last = result.demand_round }
     }
     last
 }
 
 // Traces what the rounds of a finalization's Core demand (`tally`) did, once
 // they all ran, if any found a Core body that waits for demand.
-sema_core_demand_counters: fn(graph: SemaRegistrationGraph, tally: SemaCoreDemandTally, trace_sink: CompilerTraceSink?) Never! {
+sema_core_demand_counters: fn(graph: SemaRegistrationGraph, tally: SemaCoreDemandTally, trace_sink: CompilerTraceSink?) {
     if tally.demanded && trace_sink == .Val(sink) {
         sink.progress("counters.sema.core_deferred", graph.core_demand.modules.len() - 1, -1)
         sink.progress("counters.sema.core_checked", tally.checked, -1)
@@ -446,86 +520,103 @@ sema_core_demand_counters: fn(graph: SemaRegistrationGraph, tally: SemaCoreDeman
 // beside a check from text: `counters.core.timed.load_bodies` and
 // `load_ns` for loaded bodies, `counters.core.timed.check_bodies` and
 // `check_ns` for bodies checked from text.
-sema_core_text_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], host_hooks: SemaHostHookAccess?, trace_sink: CompilerTraceSink?) {
+sema_core_text_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, trace_sink: CompilerTraceSink?) {
     if trace_sink == None {
         return
     }
-    access: host_hooks ?? return
-    if access == .Callbacks(hooks) {
-        permit: hooks.guard_read()
-        sema_core_text_count(graph, modules, permit.value.core_bodies, permit.value.core_bodies_loaded, permit.value.core_bodies_read, trace_sink)
-    }
+    sema_core_text_count(graph, modules, host_hooks.core_bodies, core_cache.loaded, core_cache.read, trace_sink)
 }
 
 // sema_core_text_counters, with `bodies` and `loaded_rows` the bodies file
 // and the rows of it the compile loaded, and `read` their records' bytes.
-sema_core_text_count: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], bodies: SemaCoreBodies?, loaded_rows: [Bool], read: Int, trace_sink: CompilerTraceSink?) Never! {
-    sink: trace_sink ?? return
-    timed: sink.functions()
-    loaded_keys: sema_core_bodies_loaded_keys(bodies, loaded_rows)
-    ^loaded: 0
-    ^load_bodies: 0
-    ^load_ns: 0
-    ^check_bodies: 0
-    ^check_ns: 0
-    ^prelude: 0
-    ^generic: 0
-    ^trait_impl: 0
-    ^generated: 0
-    ^root: 0
-    ^demand: 0
-    ^upfront: 0
-    loop checked in modules {
-        in_prelude: sema_core_prelude_module(checked.package_identity, checked.module_identity, checked.module_name)
-        if !in_prelude && !module_is_core(checked.module_identity) -> next
-        // Each timed body's CPU time, by its position in `functions`.
-        ^took: [Int:Int]{}
-        if timed {
-            loop (at, row) in checked.core_check_rows -> took[row] = checked.core_check_ns[at]
+sema_core_text_count: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], bodies: SemaCoreBodies?, loaded_rows: [Bool], read: Int, trace_sink: CompilerTraceSink?) {
+    if trace_sink == .Val(sink) {
+        timed: sink.functions()
+        ^loaded_count: 0
+        loop hit in loaded_rows {
+            if hit { loaded_count += 1 }
         }
-        loop (index, function) in checked.functions {
-            if function.stand_in -> next
-            spent: took.get(index)
-            if name_find(loaded_keys, function.key) != None {
-                loaded += 1
-                if spent == .Val(ns) {
-                    load_bodies += 1
-                    load_ns += ns
+        ^loaded_keys: name_table_sized(loaded_count + 1)
+        if loaded_count > 0 && bodies == .Val(file) {
+            loop position in 0..<loaded_rows.len() {
+                if !loaded_rows[position] || position >= file.head.count { skip }
+                ^size: 0
+                ^shift: 0
+                ^start: sema_core_bodies_key_at(file.bytes, file.head, position)
+                if start < 0 || start >= file.bytes.len() { skip }
+                loop {
+                    if start >= file.bytes.len() { break }
+                    byte: Int{file.bytes[start]}
+                    start += 1
+                    size |= (byte & 127) << shift
+                    if byte < 128 { break }
+                    shift += 7
                 }
-                next
-            }
-            if spent == .Val(ns) {
-                check_bodies += 1
-                check_ns += ns
-            }
-            ^lowering_root: false
-            if graph.core_lowering_roots == .Val(roots) {
-                lowering_root = name_find(roots, function.key) != None
-            }
-            if in_prelude -> prelude += 1 else if function.generic_params.len() > 0 -> generic += 1 else if function.kind == .TraitMethod(_, _, _, _, _) {
-                trait_impl += 1
-            } else if function.synthetic { generated += 1 } else if lowering_root || (function.name == "close" && function.kind == .Method(_, _)) {
-                root += 1
-            } else if sema_core_demand_checked(graph.core_demand, function.key) { demand += 1 } else {
-                upfront += 1
+                if size > 0 && start + size <= file.bytes.len() {
+                    ^_: name_intern_bytes(^loaded_keys, file.bytes, start, start + size)
+                }
             }
         }
-    }
-    sink.progress("counters.core.bodies_loaded", loaded, -1)
-    sink.progress("counters.core.bodies_read_bytes", read, -1)
-    sink.progress("counters.core.bodies_from_text", prelude + generic + trait_impl + generated + root + demand + upfront, -1)
-    sink.progress("counters.core.bodies_from_text.demand", demand, -1)
-    sink.progress("counters.core.bodies_from_text.generated", generated, -1)
-    sink.progress("counters.core.bodies_from_text.generic", generic, -1)
-    sink.progress("counters.core.bodies_from_text.impl", trait_impl, -1)
-    sink.progress("counters.core.bodies_from_text.prelude", prelude, -1)
-    sink.progress("counters.core.bodies_from_text.root", root, -1)
-    sink.progress("counters.core.bodies_from_text.upfront", upfront, -1)
-    if timed {
-        sink.progress("counters.core.timed.load_bodies", load_bodies, -1)
-        sink.progress("counters.core.timed.load_ns", load_ns, -1)
-        sink.progress("counters.core.timed.check_bodies", check_bodies, -1)
-        sink.progress("counters.core.timed.check_ns", check_ns, -1)
+        ^loaded: 0
+        ^load_bodies: 0
+        ^load_ns: 0
+        ^check_bodies: 0
+        ^check_ns: 0
+        ^prelude: 0
+        ^generic: 0
+        ^trait_impl: 0
+        ^generated: 0
+        ^root: 0
+        ^demand: 0
+        ^upfront: 0
+        loop checked in modules {
+            in_prelude: sema_core_prelude_module(checked.package_identity, checked.module_identity, checked.module_name)
+            if !in_prelude && !module_is_core(checked.module_identity) { skip }
+            // Each timed body's CPU time, by its position in `functions`.
+            ^took: [Int:Int]{}
+            if timed {
+                loop (at, row) in checked.core_check_rows { took[row] = checked.core_check_ns[at] }
+            }
+            loop (index, function) in checked.functions {
+                if function.stand_in { skip }
+                spent: if timed { took.get(index) } else { Int?{None} }
+                if loaded_count > 0 && name_find(loaded_keys, function.key) != None {
+                    loaded += 1
+                    if spent == .Val(ns) {
+                        load_bodies += 1
+                        load_ns += ns
+                    }
+                    skip
+                }
+                if spent == .Val(ns) {
+                    check_bodies += 1
+                    check_ns += ns
+                }
+                if in_prelude { prelude += 1 } else if function.generic_params.len() > 0 { generic += 1 } else if function.kind == .TraitMethod(_, _, _, _, _) {
+                    trait_impl += 1
+                } else if function.synthetic { generated += 1 } else if (function.name == "close" && function.kind == .Method(_, _)) || (if graph.core_lowering_roots == .Val(roots) { name_find(roots, function.key) != None } else { false }) {
+                    root += 1
+                } else if sema_core_demand_checked(graph.core_demand, function.key) { demand += 1 } else {
+                    upfront += 1
+                }
+            }
+        }
+        sink.progress("counters.core.bodies_loaded", loaded, -1)
+        sink.progress("counters.core.bodies_read_bytes", read, -1)
+        sink.progress("counters.core.bodies_from_text", prelude + generic + trait_impl + generated + root + demand + upfront, -1)
+        sink.progress("counters.core.bodies_from_text.demand", demand, -1)
+        sink.progress("counters.core.bodies_from_text.generated", generated, -1)
+        sink.progress("counters.core.bodies_from_text.generic", generic, -1)
+        sink.progress("counters.core.bodies_from_text.impl", trait_impl, -1)
+        sink.progress("counters.core.bodies_from_text.prelude", prelude, -1)
+        sink.progress("counters.core.bodies_from_text.root", root, -1)
+        sink.progress("counters.core.bodies_from_text.upfront", upfront, -1)
+        if timed {
+            sink.progress("counters.core.timed.load_bodies", load_bodies, -1)
+            sink.progress("counters.core.timed.load_ns", load_ns, -1)
+            sink.progress("counters.core.timed.check_bodies", check_bodies, -1)
+            sink.progress("counters.core.timed.check_ns", check_ns, -1)
+        }
     }
 }
 
@@ -535,67 +626,63 @@ sema_core_text_count: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
 // wave is the graph's core_wave_rows, in the modules `first_affected`; each
 // later one is what the bodies before it name (sema_core_demand_named). The
 // pass ends when a wave names nothing new, with core_wave_rows empty.
-sema_core_demand_pass: fn(owned: ^^SemaRegistrationGraph, first_affected: ^^[Int], values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], checked_types: [TTypeDef], host_hooks: SemaHostHookAccess?, threads: CompilerThreads, trace_sink: CompilerTraceSink?, tally: ^SemaCoreDemandTally, carried: ^[SemaPassFacts], modules: ^[SemaGraphModuleResult]) -> SemaRegistrationGraph {
-    ^graph: owned.move()
+sema_core_demand_pass: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistrationGraph, first_affected: ^^[Int], values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], checked_types: [TTypeDef], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, trace_sink: CompilerTraceSink?, tally: ^SemaCoreDemandTally, carried: ^[SemaPassFacts], modules: ^[SemaGraphModuleResult]) -> SemaRegistrationGraph Err! {
+    graph: owned.move()
     ^size: sema_core_wave_size(graph.core_wave_rows)
-    shared_state: sema_finalize_pass_open(graph, values, checked_types, threads, trace_sink, carried)
-    ^comptime_rows: sema_comptime_checked_function_rows(comptime_functions)
+    ^pass: sema_finalize_pass_open(^type_delta, graph, values, checked_types, threads, trace_sink, ^carried)
+    comptime_rows: sema_comptime_landed_function_rows(comptime_functions, values)
     ^affected: first_affected.move()
     loop size > 0 {
         affected.sort()
         tally.checked += size
         tally.waves += 1
-        if trace_sink == .Val(sink) -> sink.begin("sema.core_demand", "", -1, -1)
+        if trace_sink == .Val(sink) { sink.begin("sema.core_demand", "", -1, -1) }
         // A per-function trace times each Core body's load at its turn
         // (sema_core_bound_charge), so it reads none ahead.
         ^timed: false
-        if trace_sink == .Val(sink) -> timed = sink.functions()
+        if trace_sink == .Val(sink) { timed = sink.functions() }
         if !timed {
-            ^ahead_program: sema_check_shared_take_program(shared_state)
-            ^ahead_plan: sema_check_shared_take_memory_plan(shared_state)
-            ahead_graph: ahead_program.registration_graph
-            ^wanted: [SemaCoreBodiesAheadKey]{}
-            loop at in 1..<name_count(ahead_graph.core_wave_rows) {
-                key: ahead_graph.core_wave_rows.texts[at]
-                module_index: sema_core_demand_module(ahead_graph.core_demand, key) ?? next
-                wanted.push(SemaCoreBodiesAheadKey{key: key, module_index: module_index})
-            }
-            sema_core_bodies_ahead(ahead_graph, wanted.move(), host_hooks, threads)
-            sema_check_shared_put_tables(shared_state, ahead_program, ahead_plan)
+            sema_core_demand_ahead(pass.program, host_hooks, ^core_cache, threads)!
         }
-        checked_functions: sema_finalize_pass_modules(shared_state, values, comptime_functions, comptime_rows, affected, SemaWaveKind.Core, true, host_hooks, threads, "sema.core_demand", trace_sink, modules)
-        sema_core_bodies_ahead_drop(host_hooks)
-        if trace_sink == .Val(sink) -> sink.end("sema.core_demand", checked_functions)
+        checked_functions: sema_finalize_pass_modules(^type_delta, ^pass, values, comptime_functions, comptime_rows, affected, SemaWaveKind.Core, true, host_hooks, ^core_cache, threads, "sema.core_demand", trace_sink, ^modules)!
+        sema_core_bodies_ahead_drop(^core_cache)
+        if trace_sink == .Val(sink) { sink.end("sema.core_demand", checked_functions) }
         // The next wave, named on the pass's own graph.
         ^wave: name_table_sized(16)
         affected = [Int]{}
-        ^program: sema_check_shared_take_program(shared_state)
-        ^memory_plan: sema_check_shared_take_memory_plan(shared_state)
-        ^pass_graph: program.registration_graph.move()
-        sema_merge_module_type_deltas(pass_graph, modules)
+        ^pass_graph: pass.program.registration_graph.move()
+        sema_merge_module_type_deltas(^pass_graph, ^modules, threads)
+        if type_delta.len() > 0 { ^_: type_delta.pop() }
         pass_graph.core_stand_in_wave = false
-        sema_core_demand_named(pass_graph, modules, tally.read_functions, tally.read_facts, tally.names, wave, affected, host_hooks, threads)
+        sema_core_demand_named(^type_delta, ^pass_graph, modules, ^tally.read_functions, ^tally.read_facts, ^tally.names, ^wave, ^affected, host_hooks, threads)
         size = sema_core_wave_size(wave)
         pass_graph.core_wave_rows = wave.move()
-        program.registration_graph = pass_graph.move()
-        sema_check_shared_put_tables(shared_state, program, memory_plan)
+        pass.program.registration_graph = pass_graph.move()
     }
-    sema_finalize_pass_close(shared_state, "sema.core_demand", trace_sink, carried)
+    sema_finalize_pass_close(pass, "sema.core_demand", trace_sink, ^carried)
+}
+
+// Loads ahead, on up to `threads` compiler threads, the Core bodies the
+// pass graph's current wave names past its first (sema_core_bodies_ahead).
+sema_core_demand_ahead: fn(program: SemaProgramTables, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads) Err! {
+    ahead_graph: program.registration_graph
+    ^wanted: [SemaCoreBodiesAheadKey]{}
+    loop at in 1..<name_count(ahead_graph.core_wave_rows) {
+        key: ahead_graph.core_wave_rows.texts[at]
+        module_index: sema_core_demand_module(ahead_graph.core_demand, key) ?? skip
+        wanted.push(SemaCoreBodiesAheadKey{key: key.copy(), module_index: module_index})
+    }
+    sema_core_bodies_ahead(ahead_graph, ^^wanted, host_hooks, ^core_cache, threads)!
 }
 
 // One demand wave's part of module `module_index` on this thread, nothing
 // prepared (sema_check_demand_module_lent): the serial pass a per-function
 // trace keeps, and a wave too small for threads. Returns how many checked
 // functions it appended.
-sema_check_demand_module_in_shared: fn(shared_state: Shared<SemaCheckShared>, host_hooks: SemaHostHookAccess?, module_index: Int, kind: SemaWaveKind, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, counter_phase: String, trace_sink: CompilerTraceSink?, result: ^SemaGraphModuleResult) -> Int {
-    ^environment: sema_check_shared_take_environment(shared_state)
-    ^program: sema_check_shared_take_program(shared_state)
-    ^memory_plan: sema_check_shared_take_memory_plan(shared_state)
+sema_check_demand_module_in_pass: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPass, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, module_index: Int, kind: SemaWaveKind, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, counter_phase: String, trace_sink: CompilerTraceSink?, result: ^SemaGraphModuleResult) -> Int {
     ^summary_checked: 0
-    ^scopes: sema_check_module_summary_scopes(environment, program, host_hooks, memory_plan, module_index, comptime_functions, comptime_rows, None, counter_phase, trace_sink, summary_checked)
-    checked: sema_check_demand_module_lent(environment, program, host_hooks, memory_plan, module_index, kind, scopes, sema_check_prepared_none(), comptime_functions, comptime_rows, pending_obligations, trace_sink, result)
-    sema_check_shared_fill(shared_state, environment, program, memory_plan)
-    checked
+    scopes: sema_check_module_summary_scopes(^type_delta, ^pass.environment, pass.program, sema_host_services(host_hooks), pass.memory_plan, module_index, comptime_functions, comptime_rows, None, counter_phase, trace_sink, ^summary_checked)
+    sema_check_demand_module_lent(^type_delta, pass.program.registration_graph.modules[pass.environment.module_row].program.tables, ^pass.environment, pass.program, host_hooks, ^core_cache, pass.memory_plan, module_index, kind, scopes, sema_check_prepared_none(), comptime_functions, comptime_rows, pending_obligations, trace_sink, ^result)
 }
 
 // One demand wave's part of module `module_index`: the bodies the wave
@@ -608,19 +695,17 @@ sema_check_demand_module_in_shared: fn(shared_state: Shared<SemaCheckShared>, ho
 // diagnostics located in the module's source as the body pass locates its
 // own. A Core demand wave's come with the Prelude error conversions they
 // newly demand; a codec or derive wave injects none. A body a body stream
-// checked on a compiler thread (`prepared`, sema_check_body_stream_take) is
+// checked on a compiler thread (`prepared`, sema_check_stream_module_bodies) is
 // taken as it is, its methods only while the top-level checks leave the
 // module scope as it was, as the module check takes them; the rest are
 // checked here. Returns how many checked functions it appended.
-sema_check_demand_module_lent: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index: Int, kind: SemaWaveKind, owned_scopes: ^^SemaScopeTable, prepared: ^^SemaPreparedBodies, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, trace_sink: CompilerTraceSink?, result: ^SemaGraphModuleResult) -> Int {
+sema_check_demand_module_lent: fn(type_delta: ^[InternerDelta], tables: ASTTables, environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, memory_plan: SemaFunctionMemoryPlan, module_index: Int, kind: SemaWaveKind, owned_scopes: ^^SemaScopeTable, prepared: ^^SemaPreparedBodies, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, trace_sink: CompilerTraceSink?, result: ^SemaGraphModuleResult) -> Int {
     ^scopes: owned_scopes.move()
-    ^bodies: prepared.move()
+    bodies: prepared.move()
     core: kind == SemaWaveKind.Core
     // A per-function trace times each Core body this wave checks
     // (sema_core_bound_charge).
-    ^timed: false
-    if core && trace_sink == .Val(sink) -> timed = sink.functions()
-    keep_going: sema_check_registered_keep_going(environment, program)
+    timed: if core && trace_sink == .Val(sink) { sink.functions() } else { false }
     before: result.functions.len()
     diagnostics_before: result.diagnostics.len()
     ^scopes_changed: false
@@ -632,15 +717,15 @@ sema_check_demand_module_lent: fn(environment: ^SemaScopeEnvironment, program: S
         ^ready_deltas: bodies.body_deltas.move()
         ^functions_checked: 0
         // The functions already in the result made their conversion demands.
-        loop position in 0..<before -> prelude_demands[position] = [SemaPreludeConversionDemand]{}
+        loop position in 0..<before { prelude_demands[position] = [SemaPreludeConversionDemand]{} }
         loop item_index in 0..<item_count {
             if !sema_check_registered_item_is_jet_function(environment, program, module_index, item_index) || !sema_check_registered_item_in_core_wave(environment, program, module_index, item_index) {
-                next
+                skip
             }
-            started: if timed -> sema_core_bound_clock(trace_sink) else -> 0
+            started: if timed { sema_core_bound_clock(trace_sink) } else { 0 }
             count: result.functions.len()
-            sema_check_registration_top_level(program.registration_graph, module_index, item_index, memory_plan, environment, program, scopes, return_view_rows, ready, ready_deltas, host_hooks, comptime_functions, comptime_rows, result, prelude_demands, scopes_changed, keep_going, pending_obligations, false, trace_sink, item_count, false, functions_checked)
-            if timed -> sema_core_bound_charge(trace_sink, started, count, result)
+            sema_check_registration_top_level(^type_delta, program.registration_graph, module_index, item_index, memory_plan, ^environment, program, ^scopes, ^return_view_rows, ^ready, ^ready_deltas, host_hooks, ^core_cache, comptime_functions, comptime_rows, ^result, ^prelude_demands, ^scopes_changed, pending_obligations, false, trace_sink, item_count, false, ^functions_checked)
+            if timed { sema_core_bound_charge(trace_sink, started, count, ^result) }
         }
     }
     ^method_ready: [SemaParallelBody]{}
@@ -650,31 +735,31 @@ sema_check_demand_module_lent: fn(environment: ^SemaScopeEnvironment, program: S
         method_deltas = bodies.method_deltas.move()
     }
     ^scanned: 0
-    loop job in sema_check_registered_method_jobs(environment, program, module_index, scanned, false) {
-        started: if timed -> sema_core_bound_clock(trace_sink) else -> 0
+    loop job in sema_check_registered_method_jobs(^type_delta, environment, program, module_index, ^scanned, false) {
+        started: if timed { sema_core_bound_clock(trace_sink) } else { 0 }
         count: result.functions.len()
-        if !sema_check_apply_method_job(module_index, memory_plan, job, method_ready, method_deltas, scopes, environment, program, host_hooks, comptime_functions, comptime_rows, result.diagnostics, result.functions, prelude_demands, result.type_delta, result.call_facts, result.comptime_requests, result.name_references, result.comptime_body_sources, result.compute_facts, result.failure_facts, result.exact_int_reachable, result.copy_events, result.eval_answers, result.core_bodies, result.incomplete_reasons, keep_going, pending_obligations) {
+        if !sema_check_apply_method_job(tables, module_index, memory_plan, job, ^method_ready, ^method_deltas, ^scopes, ^environment, program, host_hooks, ^core_cache, comptime_functions, comptime_rows, ^result.diagnostics, ^result.functions, ^prelude_demands, ^result.type_delta, ^result.call_facts, ^result.comptime_requests, ^result.name_references, ^result.comptime_body_sources, ^result.compute_facts, ^result.failure_facts, ^result.recorded_calls, ^result.exact_int_reachable, ^result.copy_events, ^result.eval_answers, ^result.core_bodies, ^result.incomplete_reasons, ^result.faults, pending_obligations) {
             result.complete = false
         }
-        if timed -> sema_core_bound_charge(trace_sink, started, count, result)
+        if timed { sema_core_bound_charge(trace_sink, started, count, ^result) }
     }
     if core {
         module_identity: sema_check_registered_module_identity(environment, program, module_index)
-        ^injected_from: result.functions.len()
-        if !sema_inject_prelude_error_conversions(sema_check_registered_module_text(program, module_identity), environment, program, scopes, host_hooks, result.functions, prelude_demands, result.type_delta, result.diagnostics, result.call_facts, result.comptime_requests, result.name_references, result.incomplete_reasons, keep_going) {
+        injected_from: result.functions.len()
+        if !sema_inject_prelude_error_conversions(tables, sema_check_registered_module_text(program, module_identity), ^environment, program, ^scopes, sema_host_services(host_hooks), ^result.functions, prelude_demands, ^result.type_delta, ^result.diagnostics, ^result.call_facts, ^result.comptime_requests, ^result.name_references, ^result.incomplete_reasons) {
             result.complete = false
         }
         loop index in injected_from..<result.functions.len() {
-            result.injected_function_keys.push(result.functions[index].key)
+            result.injected_function_keys.push(result.functions[index].key.copy())
         }
     }
-    sema_check_registered_locate_diagnostics(environment, program, module_index, diagnostics_before, result.diagnostics)
+    sema_check_registered_locate_diagnostics(environment, program, module_index, diagnostics_before, ^result.diagnostics)
     result.functions.len() - before
 }
 
 // The running task's CPU clock (ns) through `trace_sink`, 0 without one.
 sema_core_bound_clock: fn(trace_sink: CompilerTraceSink?) -> Int {
-    if trace_sink == .Val(sink) -> return sink.cpu_ns()
+    if trace_sink == .Val(sink) { return sink.cpu_ns() }
     0
 }
 
@@ -712,18 +797,18 @@ sema_core_bound_charge: fn(trace_sink: CompilerTraceSink?, started: Int, count: 
 // under the reason it is kept (`kept.<reason>`): its excluded key's reason,
 // `comptime` or `value` for a sealed one, `unlisted` for a key the facts
 // lack.
-sema_core_bound_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], comptime_functions: [SemaComptimeFunctionResult], bound_keys: [String], excluded_keys: [String], excluded_reasons: [String], trace_sink: CompilerTraceSink?) Never! {
+sema_core_bound_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], comptime_functions: [SemaComptimeFunctionResult], bound_keys: [String], excluded_keys: [String], excluded_reasons: [String], trace_sink: CompilerTraceSink?) {
     if trace_sink == None || !graph.core_demand.checked.contains(true) {
         return
     }
     ^bound: [U32:Bool]{}
     loop key in bound_keys {
-        if symbol_find(graph.symbols, key) == .Val(id) -> bound[id.id] = true
+        if symbol_find(graph.symbols, key) == .Val(id) { bound[id.id] = true }
     }
     // Each excluded key's position in `excluded_reasons`.
     ^excluded: [U32:Int]{}
     loop (at, key) in excluded_keys {
-        if symbol_find(graph.symbols, key) == .Val(id) -> excluded[id.id] = at
+        if symbol_find(graph.symbols, key) == .Val(id) { excluded[id.id] = at }
     }
     // Each deferred checked body's module, position and check time, and the
     // module and position of each of its call-site facts.
@@ -738,11 +823,11 @@ sema_core_bound_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
         loop position in 0..<modules[module_index].functions.len() {
             key: modules[module_index].functions[position].key
             if sema_core_demand_row(graph.core_demand, key) == None {
-                sema_core_demand_body_keys(modules[module_index].functions[position], graph.decls, graph.symbols, names)
-                sema_core_bound_values(modules[module_index].functions[position], graph, valued, names)
-                next
+                sema_core_demand_body_keys(modules[module_index].functions[position], graph.decls, graph.symbols, ^names)
+                sema_core_bound_values(modules[module_index].functions[position], graph, ^valued, ^names)
+                skip
             }
-            id: symbol_find(graph.symbols, key) ?? next
+            id: symbol_find(graph.symbols, key) ?? skip
             places[id.id] = module_index
             positions[id.id] = position
         }
@@ -755,11 +840,11 @@ sema_core_bound_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
             caller: modules[module_index].call_facts[position].caller_key
             if sema_core_demand_row(graph.core_demand, caller) == None {
                 if modules[module_index].call_facts[position].callee == .Val(callee) {
-                    sema_core_demand_symbol_key(graph.symbols, callee, names)
+                    sema_core_demand_symbol_key(graph.symbols, callee, ^names)
                 }
-                next
+                skip
             }
-            id: symbol_find(graph.symbols, caller) ?? next
+            id: symbol_find(graph.symbols, caller) ?? skip
             ^at: fact_index.get(id.id) ?? -1
             if at < 0 {
                 at = fact_rows.len()
@@ -775,18 +860,18 @@ sema_core_bound_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
     ^timed: sema_core_demand_names_new()
     loop result in comptime_functions {
         if result.function == .Val(function) {
-            sema_core_demand_body_keys(function, graph.decls, graph.symbols, timed)
+            sema_core_demand_body_keys(function, graph.decls, graph.symbols, ^timed)
         }
         loop fact in result.call_facts {
             if fact.callee == .Val(callee) {
-                sema_core_demand_symbol_key(graph.symbols, callee, timed)
+                sema_core_demand_symbol_key(graph.symbols, callee, ^timed)
             }
         }
     }
     ^kept: [U32:Bool]{}
     ^comptime: [U32:Bool]{}
-    sema_core_bound_walk(graph, modules, places, positions, fact_index, fact_rows, [U32:Bool]{}, valued, timed, kept, comptime)
-    sema_core_bound_walk(graph, modules, places, positions, fact_index, fact_rows, bound, valued, names, kept, [U32:Bool]{})
+    sema_core_bound_walk(graph, modules, places, positions, fact_index, fact_rows, [U32:Bool]{}, ^valued, ^timed, ^kept, ^comptime)
+    sema_core_bound_walk(graph, modules, places, positions, fact_index, fact_rows, bound, ^valued, ^names, ^kept, [U32:Bool]{})
     ^bound_bodies: 0
     ^bound_ns: 0
     ^behind_bodies: 0
@@ -796,10 +881,10 @@ sema_core_bound_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
     ^reasons: [String]{}
     ^reason_counts: [Int]{}
     loop row in 1..<graph.core_demand.checked.len() {
-        if !graph.core_demand.checked[row] -> next
+        if !graph.core_demand.checked[row] { skip }
         key: graph.core_demand.keys.texts[row]
         ^found: symbol_find(graph.symbols, key)
-        if found == None -> found = symbol_find(graph.symbols, sema_core_demand_template_key(key))
+        if found == None { found = symbol_find(graph.symbols, sema_core_demand_template_key(key)) }
         ^reason: "unlisted"
         if found == .Val(id) {
             took: spent.get(id.id) ?? 0
@@ -807,16 +892,16 @@ sema_core_bound_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
                 if bound.get(id.id) != None {
                     bound_bodies += 1
                     bound_ns += took
-                    next
+                    skip
                 }
                 behind_bodies += 1
                 behind_ns += took
-                next
+                skip
             }
             kept_ns += took
-            if comptime.get(id.id) != None -> reason = "comptime"
-            if comptime.get(id.id) == None && bound.get(id.id) != None -> reason = "value"
-            if excluded.get(id.id) == .Val(at) -> reason = excluded_reasons[at]
+            if comptime.get(id.id) != None { reason = "comptime" }
+            if comptime.get(id.id) == None && bound.get(id.id) != None { reason = "value" }
+            if excluded.get(id.id) == .Val(at) { reason = excluded_reasons[at].copy() }
         }
         kept_bodies += 1
         ^place: reasons.len()
@@ -841,11 +926,11 @@ sema_core_bound_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
         sink.progress("counters.sema.core_bound.kept_bodies", kept_bodies, -1)
         sink.progress("counters.sema.core_bound.kept_ns", kept_ns, -1)
         // In name order: each round the least name not yet traced.
-        ^traced: (loop _ in 0..<reasons.len() -> false)
+        ^traced: ([loop _ in 0..<reasons.len() { false }])
         loop _ in 0..<reasons.len() {
             ^least: -1
             loop at in 0..<reasons.len() {
-                if !traced[at] && (least < 0 || reasons[at] < reasons[least]) -> least = at
+                if !traced[at] && (least < 0 || reasons[at] < reasons[least]) { least = at }
             }
             traced[least] = true
             sink.progress("counters.sema.core_bound.kept.{reasons[least]}", reason_counts[least], -1)
@@ -859,27 +944,27 @@ sema_core_bound_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
 // `reached` too; a key in `stops` is passed by unless it is named as a
 // value. A stop named as a value after it was passed by is named again
 // (sema_core_bound_values), so the walk reads it then.
-sema_core_bound_walk: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], places: [U32:Int], positions: [U32:Int], fact_index: [U32:Int], fact_rows: [[Int]], stops: [U32:Bool], valued: ^[U32:Bool], names: ^SemaCoreDemandNames, kept: ^[U32:Bool], reached: ^[U32:Bool]) Never! {
+sema_core_bound_walk: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], places: [U32:Int], positions: [U32:Int], fact_index: [U32:Int], fact_rows: [[Int]], stops: [U32:Bool], valued: ^[U32:Bool], names: ^SemaCoreDemandNames, kept: ^[U32:Bool], reached: ^[U32:Bool]) {
     loop names.keys.len() > 0 {
         key: names.keys.pop() ?? break
         template: sema_core_demand_template_key(key)
-        if template != key -> names.keys.push(template)
-        if sema_core_demand_row(graph.core_demand, key) == None -> next
-        id: symbol_find(graph.symbols, key) ?? next
-        if kept.get(id.id) != None -> next
-        if stops.get(id.id) != None && valued.get(id.id) == None -> next
+        if template != key { names.keys.push(template) }
+        if sema_core_demand_row(graph.core_demand, key) == None { skip }
+        id: symbol_find(graph.symbols, key) ?? skip
+        if kept.get(id.id) != None { skip }
+        if stops.get(id.id) != None && valued.get(id.id) == None { skip }
         kept[id.id] = true
         reached[id.id] = true
         if places.get(id.id) == .Val(module_index) {
             function: modules[module_index].functions[positions.get(id.id) ?? 0]
-            sema_core_demand_body_keys(function, graph.decls, graph.symbols, names)
-            sema_core_bound_values(function, graph, valued, names)
+            sema_core_demand_body_keys(function, graph.decls, graph.symbols, ^names)
+            sema_core_bound_values(function, graph, ^valued, ^names)
         }
         if fact_index.get(id.id) == .Val(at) {
-            loop pair in 0..<fact_rows[at].len().div_euclid(2) {
+            loop pair in 0..<fact_rows[at].len().div_nonneg(2) {
                 fact_module: fact_rows[at][2 * pair]
                 if modules[fact_module].call_facts[fact_rows[at][2 * pair + 1]].callee == .Val(callee) {
-                    sema_core_demand_symbol_key(graph.symbols, callee, names)
+                    sema_core_demand_symbol_key(graph.symbols, callee, ^names)
                 }
             }
         }
@@ -889,11 +974,11 @@ sema_core_bound_walk: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
 // The functions checked body `function` names as values (a named function
 // value, a shared global's initializer), each into `valued` and, the first
 // time, named again into `names`: the walk passed it by if it is a stop.
-sema_core_bound_values: fn(function: FnBody, graph: SemaRegistrationGraph, valued: ^[U32:Bool], names: ^SemaCoreDemandNames) Never! {
+sema_core_bound_values: fn(function: FnBody, graph: SemaRegistrationGraph, valued: ^[U32:Bool], names: ^SemaCoreDemandNames) {
     loop idx in 0..<function.tree.nodes.len() {
         ^named: DeclID?{None}
         if function.tree.nodes[idx].kind == .FnValue(kind) {
-            if kind == .NamedFn(value, _) -> named = value
+            if kind == .NamedFn(value, _) { named = value.copy() }
         }
         if function.tree.nodes[idx].kind == .GlobalShared(initializer, _) {
             named = Val(initializer)
@@ -914,7 +999,7 @@ sema_core_bound_values: fn(function: FnBody, graph: SemaRegistrationGraph, value
 // (sema_attach_diagnostic_source_locations).
 sema_check_registered_locate_diagnostics: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_index: Int, start: Int, diagnostics: ^[Diagnostic]) {
     graph: program.registration_graph
-    sema_attach_diagnostic_source_locations(diagnostics, start, graph.modules[module_index].source_segments)
+    sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[module_index].source_segments)
 }
 
 // The deferred bodies `names` holds and then those the functions and
@@ -926,26 +1011,26 @@ sema_check_registered_locate_diagnostics: fn(environment: SemaScopeEnvironment, 
 // would. The calls of the bodies that join the wave are read on the
 // threads too (sema_core_demand_callees), once every key named so far is
 // demanded, and name their callees in the order the bodies joined.
-sema_core_demand_named: fn(graph: ^SemaRegistrationGraph, modules: [SemaGraphModuleResult], read_functions: ^[Int], read_facts: ^[Int], names: ^SemaCoreDemandNames, wave: ^NameTable, affected: ^[Int], host_hooks: SemaHostHookAccess?, threads: CompilerThreads) {
-    loop read_functions.len() < modules.len() -> read_functions.push(0)
-    loop read_facts.len() < modules.len() -> read_facts.push(0)
+sema_core_demand_named: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, modules: [SemaGraphModuleResult], read_functions: ^[Int], read_facts: ^[Int], names: ^SemaCoreDemandNames, wave: ^NameTable, affected: ^[Int], host_hooks: SemaRegistrationHostHooks, threads: CompilerThreads) {
+    loop read_functions.len() < modules.len() { read_functions.push(0) }
+    loop read_facts.len() < modules.len() { read_facts.push(0) }
     loop {
         if names.keys.len() > 0 || names.values.len() > 0 || names.full.len() > 0 {
             // A key named where a stand-in will not do is marked before any
             // key is demanded, so none of them waits as a stand-in.
-            valued: sema_core_demand_take(names.values)
-            full: sema_core_demand_take(names.full)
-            keys: sema_core_demand_take(names.keys)
-            sema_core_stand_in_bind(graph, host_hooks, valued, full, keys)
-            loop key in valued -> sema_core_stand_in_full(graph, key, true, names)
-            loop key in full -> sema_core_stand_in_full(graph, key, false, names)
+            valued: sema_core_demand_take(^names.values)
+            full: sema_core_demand_take(^names.full)
+            keys: sema_core_demand_take(^names.keys)
+            sema_core_stand_in_bind(^graph, host_hooks, valued, full, keys)
+            loop key in valued { sema_core_stand_in_full(graph, key, true, ^names) }
+            loop key in full { sema_core_stand_in_full(graph, key, false, ^names) }
             ^joined: [SemaCoreDemandJoin]{}
-            loop key in valued -> sema_core_demand_key(graph, key, names, wave, affected, joined)
-            loop key in full -> sema_core_demand_key(graph, key, names, wave, affected, joined)
-            loop key in keys -> sema_core_demand_key(graph, key, names, wave, affected, joined)
-            ^callees: sema_core_demand_callees(graph, joined, threads)
+            loop key in valued { sema_core_demand_key(^graph, key, ^names, ^wave, ^affected, ^joined) }
+            loop key in full { sema_core_demand_key(^graph, key, ^names, ^wave, ^affected, ^joined) }
+            loop key in keys { sema_core_demand_key(^graph, key, ^names, ^wave, ^affected, ^joined) }
+            ^callees: sema_core_demand_callees(^type_delta, graph, joined, threads)
             loop part_index in 0..<callees.len() {
-                compiler_transfer_rows<String>(names.keys, callees[part_index])
+                compiler_transfer_rows<String>(^names.keys, ^callees[part_index])
             }
         }
         ^parts: sema_core_demand_read(modules, read_functions, threads)
@@ -953,11 +1038,11 @@ sema_core_demand_named: fn(graph: ^SemaRegistrationGraph, modules: [SemaGraphMod
             first: parts[part_index].first
             loop at in 0..<parts[part_index].from.len() {
                 module_index: first + at
-                sema_core_demand_apply(parts[part_index].reads, if at == 0 -> 0 else -> parts[part_index].ends[at - 1], parts[part_index].ends[at], graph.decls, graph.symbols, names)
+                sema_core_demand_apply(^parts[part_index].reads, if at == 0 { 0 } else { parts[part_index].ends[at - 1] }, parts[part_index].ends[at], graph.decls, graph.symbols, ^names)
                 read_functions[module_index] = parts[part_index].from[at] + parts[part_index].counts[at]
                 loop position in read_facts[module_index]..<modules[module_index].call_facts.len() {
                     if modules[module_index].call_facts[position].callee == .Val(callee) {
-                        sema_core_demand_symbol_key(graph.symbols, callee, names)
+                        sema_core_demand_symbol_key(graph.symbols, callee, ^names)
                     }
                 }
                 read_facts[module_index] = modules[module_index].call_facts.len()
@@ -1006,7 +1091,7 @@ SemaCoreDemandRead: struct {
     value: Bool{false},
 }
 
-sema_core_demand_reads_new: fn() -> SemaCoreDemandReads Never! {
+sema_core_demand_reads_new: fn() -> SemaCoreDemandReads {
     SemaCoreDemandReads{names: [SemaCoreDemandRead]{}, decls: [Int:Bool]{}, symbols: [U32:Bool]{}}
 }
 
@@ -1035,30 +1120,30 @@ sema_core_demand_read: fn(modules: [SemaGraphModuleResult], read_functions: [Int
 // Reads parts `at..<bounds.len() - 1` (sema_core_demand_read_part), in
 // part order: the first part on its own thread, the ones after it the same
 // way, and the last on this one.
-sema_core_demand_read_parts: fn(modules: [SemaGraphModuleResult], read_functions: [Int], bounds: [Int], at: Int) -> [SemaCoreDemandPart] Never! {
+sema_core_demand_read_parts: fn(modules: [SemaGraphModuleResult], read_functions: [Int], bounds: [Int], at: Int) -> [SemaCoreDemandPart] {
     ^done: [SemaCoreDemandPart]{}
-    if at + 1 >= bounds.len() -> return done
+    if at + 1 >= bounds.len() { return done }
     if at + 2 == bounds.len() {
         done.push(sema_core_demand_read_part(modules, read_functions, bounds[at], bounds[at + 1]))
         return done
     }
-    task.group sema_core_demand_read_threads {
-        head: task sema_core_demand_read_part(modules, read_functions, bounds[at], bounds[at + 1])
+    sema_core_demand_read_threads: #Task(.Group) {
+        head: #Task sema_core_demand_read_part(modules, read_functions, bounds[at], bounds[at + 1])
         ^rest: sema_core_demand_read_parts(modules, read_functions, bounds, at + 1)
         done.push(compiler_threads_joined(head))
-        compiler_transfer_rows<SemaCoreDemandPart>(done, rest)
+        compiler_transfer_rows<SemaCoreDemandPart>(^done, ^rest)
     }
     done
 }
 
 // One part's read: modules `first..<last`, each from its first unread
 // function.
-sema_core_demand_read_part: fn(modules: [SemaGraphModuleResult], read_functions: [Int], first: Int, last: Int) -> SemaCoreDemandPart Never! {
+sema_core_demand_read_part: fn(modules: [SemaGraphModuleResult], read_functions: [Int], first: Int, last: Int) -> SemaCoreDemandPart {
     ^read: SemaCoreDemandPart{first: first, from: [Int]{}, counts: [Int]{}, reads: sema_core_demand_reads_new(), ends: [Int]{}}
     loop module_index in first..<last {
         from: read_functions[module_index]
         loop position in from..<modules[module_index].functions.len() {
-            sema_core_demand_body_reads(modules[module_index].functions[position], read.reads)
+            sema_core_demand_body_reads(modules[module_index].functions[position], ^read.reads)
         }
         read.from.push(from)
         read.counts.push(modules[module_index].functions.len() - from)
@@ -1069,21 +1154,21 @@ sema_core_demand_read_part: fn(modules: [SemaGraphModuleResult], read_functions:
 
 // Demands the names `reads` holds from `start` to `end`, in order, each
 // conversion key moved out of the read.
-sema_core_demand_apply: fn(reads: ^SemaCoreDemandReads, start: Int, end: Int, decls: DeclTable, symbols: SymbolTable, names: ^SemaCoreDemandNames) Never! {
+sema_core_demand_apply: fn(reads: ^SemaCoreDemandReads, start: Int, end: Int, decls: DeclTable, symbols: SymbolTable, names: ^SemaCoreDemandNames) {
     loop at in start..<end {
         whole: reads.names[at].full || reads.names[at].value
         if reads.names[at].decl == .Val(id) {
-            if whole -> sema_core_demand_decl_full(decls, symbols, id, reads.names[at].value, names) else {
-                sema_core_demand_decl_key(decls, symbols, id, names)
+            if whole { sema_core_demand_decl_full(decls, symbols, id, reads.names[at].value, ^names) } else {
+                sema_core_demand_decl_key(decls, symbols, id, ^names)
             }
         }
         if reads.names[at].symbol == .Val(id) {
-            if whole -> sema_core_demand_symbol_full(symbols, id, names) else {
-                sema_core_demand_symbol_key(symbols, id, names)
+            if whole { sema_core_demand_symbol_full(symbols, id, ^names) } else {
+                sema_core_demand_symbol_key(symbols, id, ^names)
             }
         }
         if reads.names[at].conversion.len() > 0 {
-            compiler_transfer_rows<String>(names.full, reads.names[at].conversion)
+            compiler_transfer_rows<String>(^names.full, ^reads.names[at].conversion)
         }
     }
 }
@@ -1091,9 +1176,9 @@ sema_core_demand_apply: fn(reads: ^SemaCoreDemandReads, start: Int, end: Int, de
 // Demands the deferred body `key` names; a call at type arguments names its
 // generic declaration. The bodies that join the wave go to `joined`.
 sema_core_demand_key: fn(graph: ^SemaRegistrationGraph, key: String, names: ^SemaCoreDemandNames, wave: ^NameTable, affected: ^[Int], joined: ^[SemaCoreDemandJoin]) {
-    sema_core_demand_add(graph, key, names, wave, affected, joined)
+    sema_core_demand_add(^graph, key, ^names, ^wave, ^affected, ^joined)
     template: sema_core_demand_template_key(key)
-    if template != key -> sema_core_demand_add(graph, template, names, wave, affected, joined)
+    if template != key { sema_core_demand_add(^graph, template, ^names, ^wave, ^affected, ^joined) }
 }
 
 // Reads the Core seal of a run that may bind to the Core image
@@ -1103,7 +1188,7 @@ sema_core_demand_key: fn(graph: ^SemaRegistrationGraph, key: String, names: ^Sem
 // names any function as a value (`valued`), whose key
 // sema_core_stand_in_full holds to the seal. No check reads the seal
 // before; it is read at most once.
-sema_core_stand_in_bind: fn(graph: ^SemaRegistrationGraph, host_hooks: SemaHostHookAccess?, valued: [String], full: [String], keys: [String]) {
+sema_core_stand_in_bind: fn(graph: ^SemaRegistrationGraph, hooks: SemaRegistrationHostHooks, valued: [String], full: [String], keys: [String]) {
     if !graph.core_seal_pending {
         return
     }
@@ -1111,10 +1196,7 @@ sema_core_stand_in_bind: fn(graph: ^SemaRegistrationGraph, host_hooks: SemaHostH
         return
     }
     graph.core_seal_pending = false
-    hooks: sema_host_hook_callbacks(host_hooks) ?? return
-    permit: hooks.guard_edit()
-    read: if permit.value.core_seal == .Val(source) -> source.read() else -> None
-    permit.value.core_seal = None
+    read: if hooks.core_seal == .Val(source) { source.read() } else { None }
     seal: read ?? return
     graph.core_stand_ins = Val(seal)
 }
@@ -1122,12 +1204,12 @@ sema_core_stand_in_bind: fn(graph: ^SemaRegistrationGraph, host_hooks: SemaHostH
 // Whether `keys` names a deferred Core body not yet checked, by its own key
 // or, for a call at type arguments, its generic declaration's
 // (sema_core_demand_key).
-sema_core_demand_defers: fn(graph: SemaRegistrationGraph, keys: [String]) -> Bool Never! {
+sema_core_demand_defers: fn(graph: SemaRegistrationGraph, keys: [String]) -> Bool {
     loop key in keys {
-        if sema_core_demand_deferred(graph, key) -> return true
-        if !key.ends_with(">") -> next
+        if sema_core_demand_deferred(graph, key) { return true }
+        if !key.ends_with(">") { skip }
         template: sema_core_demand_template_key(key)
-        if sema_core_demand_deferred(graph, template) -> return true
+        if sema_core_demand_deferred(graph, template) { return true }
     }
     false
 }
@@ -1142,11 +1224,11 @@ sema_core_demand_add: fn(graph: ^SemaRegistrationGraph, key: String, names: ^Sem
     }
     module_index: graph.core_demand.modules[demand_row]
     graph.core_demand.checked[demand_row] = true
-    if sema_core_stand_in_wait(graph, key, names) {
+    if sema_core_stand_in_wait(graph, key, ^names) {
         return
     }
-    ^_: name_intern(wave, key)
-    if !affected.contains(module_index) -> affected.push(module_index)
+    ^_: name_intern(^wave, key)
+    if !affected.contains(module_index) { affected.push(module_index) }
     row: sema_registration_callable_row(graph, key) ?? return
     joined.push(SemaCoreDemandJoin{row: row, module_index: module_index})
 }
@@ -1183,38 +1265,39 @@ SemaCoreDemandQualified: struct {
 // `joined` call by name (sema_core_demand_join_callees), each body's in
 // order and the bodies in `joined`'s order, in consecutive parts read on up
 // to `threads` threads. The graph is only read until every part is done.
-sema_core_demand_callees: fn(graph: SemaRegistrationGraph, joined: [SemaCoreDemandJoin], threads: CompilerThreads) -> [[String]] {
+sema_core_demand_callees: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, joined: [SemaCoreDemandJoin], threads: CompilerThreads) -> [[String]] {
     workers: compiler_threads_admit(threads, joined.len(), joined.len(), SEMA_CORE_DEMAND_CALLEES_PER_THREAD, 0, 0)
     if workers <= 1 {
         return [[String]]{sema_core_demand_callees_part(graph, joined, 0, joined.len())}
     }
-    weights: loop _ in joined -> 1
-    sema_core_demand_callees_parts(graph, joined, compiler_threads_partition(weights, workers), 0)
+    weights: [loop _ in joined { 1 }]
+    sema_core_demand_callees_parts(^type_delta, graph, joined, compiler_threads_partition(weights, workers), 0)
 }
 
 // The callees of parts `at..<bounds.len() - 1` (sema_core_demand_callees_part),
 // in part order: the first part on its own thread, the ones after it the
 // same way, and the last on this one.
-sema_core_demand_callees_parts: fn(graph: SemaRegistrationGraph, joined: [SemaCoreDemandJoin], bounds: [Int], at: Int) -> [[String]] Never! {
+sema_core_demand_callees_parts: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, joined: [SemaCoreDemandJoin], bounds: [Int], at: Int) -> [[String]] {
     ^done: [[String]]{}
-    if at + 1 >= bounds.len() -> return done
+    if at + 1 >= bounds.len() { return done }
     if at + 2 == bounds.len() {
         done.push(sema_core_demand_callees_part(graph, joined, bounds[at], bounds[at + 1]))
         return done
     }
-    task.group sema_core_demand_callee_threads {
-        head: task sema_core_demand_callees_part(graph, joined, bounds[at], bounds[at + 1])
-        ^rest: sema_core_demand_callees_parts(graph, joined, bounds, at + 1)
+    sema_core_demand_callee_threads: #Task(.Group) {
+        head: #Task sema_core_demand_callees_part(graph, joined, bounds[at], bounds[at + 1])
+        ^rest: sema_core_demand_callees_parts(^type_delta, graph, joined, bounds, at + 1)
         done.push(compiler_threads_joined(head))
-        compiler_transfer_rows<[String]>(done, rest)
+        compiler_transfer_rows<[String]>(^done, ^rest)
     }
     done
 }
 
 // The callees of the bodies `joined[first..<last]`, in order.
-sema_core_demand_callees_part: fn(graph: SemaRegistrationGraph, joined: [SemaCoreDemandJoin], first: Int, last: Int) -> [String] Never! {
+sema_core_demand_callees_part: fn(graph: SemaRegistrationGraph, joined: [SemaCoreDemandJoin], first: Int, last: Int) -> [String] {
+    ^type_delta: [InternerDelta]{}
     ^found: [String]{}
-    loop at in first..<last -> sema_core_demand_join_callees(graph, joined[at], found)
+    loop at in first..<last { sema_core_demand_join_callees(^type_delta, graph, joined[at], ^found) }
     found
 }
 
@@ -1230,35 +1313,35 @@ sema_core_demand_callees_part: fn(graph: SemaRegistrationGraph, joined: [SemaCor
 // or `#AssumeDet` body or a switched statement calls
 // (sema_core_demand_calls_stmt): the check decides which of those it
 // reaches.
-sema_core_demand_join_callees: fn(graph: SemaRegistrationGraph, join: SemaCoreDemandJoin, found: ^[String]) Never! {
+sema_core_demand_join_callees: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, join: SemaCoreDemandJoin, found: ^[String]) {
     ^calls: SemaCoreDemandCalls{plain: [String]{}, qualified: [SemaCoreDemandQualified]{}, locals: [NamedSpan]{}}
     if join.row == {
         .Function(owner_module, index) -> {
-            sema_core_demand_calls_func_body(graph.modules[owner_module].functions[index].declaration, sema_registration_function_body(graph.modules[owner_module], graph.modules[owner_module].functions[index]), calls)
+            sema_core_demand_calls_func_body(graph.interner, ^type_delta, graph.interner.names, graph.modules[owner_module].program.tables, graph.modules[owner_module].functions[index].declaration, sema_registration_function_body(graph.modules[owner_module], graph.modules[owner_module].functions[index]), ^calls)
         }
         .NominalMethod(owner_module, owner, index) -> {
-            sema_core_demand_calls_func_body(graph.modules[owner_module].nominals[owner].methods[index].declaration, sema_registration_function_body(graph.modules[owner_module], graph.modules[owner_module].nominals[owner].methods[index]), calls)
+            sema_core_demand_calls_func_body(graph.interner, ^type_delta, graph.interner.names, graph.modules[owner_module].program.tables, graph.modules[owner_module].nominals[owner].methods[index].declaration, sema_registration_function_body(graph.modules[owner_module], graph.modules[owner_module].nominals[owner].methods[index]), ^calls)
         }
         .ImplMethod(owner_module, owner, index) -> {
-            sema_core_demand_calls_func_body(graph.modules[owner_module].impls[owner].methods[index].declaration, sema_registration_function_body(graph.modules[owner_module], graph.modules[owner_module].impls[owner].methods[index]), calls)
+            sema_core_demand_calls_func_body(graph.interner, ^type_delta, graph.interner.names, graph.modules[owner_module].program.tables, graph.modules[owner_module].impls[owner].methods[index].declaration, sema_registration_function_body(graph.modules[owner_module], graph.modules[owner_module].impls[owner].methods[index]), ^calls)
         }
         .Foreign(_, _) -> {}
     }
     identity: graph.modules[join.module_index].module_identity
     loop name in calls.plain {
-        resolved: sema_registration_lookup_name_at(graph, join.module_index, identity, name) ?? next
-        sema_core_demand_callee(graph, resolved, name, calls.locals, found)
+        resolved: sema_registration_lookup_name_at(graph, join.module_index, identity, name) ?? skip
+        sema_core_demand_callee(graph, resolved, name, calls.locals, ^found)
     }
     loop call in calls.qualified {
-        resolved: sema_registration_lookup_qualified(graph, identity, call.alias, call.name) ?? next
-        sema_core_demand_callee(graph, resolved, call.alias, calls.locals, found)
+        resolved: sema_registration_lookup_qualified(^type_delta, graph, identity, call.alias, call.name) ?? skip
+        sema_core_demand_callee(graph, resolved, call.alias, calls.locals, ^found)
     }
 }
 
 // Names, into `found`, the deferred body `resolved` is, if it is one not
 // yet checked and `written`, the name the call wrote, is no local of the
 // calling function.
-sema_core_demand_callee: fn(graph: SemaRegistrationGraph, resolved: SemaRegistrationResolvedSymbol, written: String, locals: [NamedSpan], found: ^[String]) Never! {
+sema_core_demand_callee: fn(graph: SemaRegistrationGraph, resolved: SemaRegistrationResolvedSymbol, written: String, locals: [NamedSpan], found: ^[String]) {
     if sema_resolved_kind(graph, resolved) != SymbolKind.Function {
         return
     }
@@ -1267,7 +1350,7 @@ sema_core_demand_callee: fn(graph: SemaRegistrationGraph, resolved: SemaRegistra
         return
     }
     loop local in locals {
-        if local.name == written {
+        if sema_graph_name_text(graph, local.name) == written {
             return
         }
     }
@@ -1277,210 +1360,286 @@ sema_core_demand_callee: fn(graph: SemaRegistrationGraph, resolved: SemaRegistra
 // The calls of function `declaration`, whose body is `body`
 // (SemaCoreDemandCalls): none for a compiler-generated function or one a
 // template of another module wrote, whose names resolve elsewhere.
-sema_core_demand_calls_func_body: fn(declaration: Func, body: [Stmt], calls: ^SemaCoreDemandCalls) Never! {
+sema_core_demand_calls_func_body: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, declaration: Func, body: [StmtNode], calls: ^SemaCoreDemandCalls) {
     if declaration.compiler_generated || declaration.definition_module != "" {
         return
     }
     loop parameter in declaration.params {
         calls.locals.push(NamedSpan{name: parameter.name, span: parameter.name_span})
     }
-    sema_core_demand_calls_stmts(body, calls)
+    sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, body, ^calls)
 }
 
-sema_core_demand_calls_stmts: fn(body: [Stmt], calls: ^SemaCoreDemandCalls) Never! {
-    loop statement in body -> sema_core_demand_calls_stmt(statement, calls)
+sema_core_demand_calls_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], calls: ^SemaCoreDemandCalls) {
+    loop statement in body { sema_core_demand_calls_stmt(type_table, ^type_delta, ast_names, tables, statement, ^calls) }
 }
 
 // A compile-time branch, switch or block, an `#Impure` or `#AssumeDet`
 // body, and a switched statement are not read: a check may skip them, and
 // what it reaches there it names for a later wave.
-sema_core_demand_calls_stmt: fn(statement: Stmt, calls: ^SemaCoreDemandCalls) Never! {
-    if statement == {
-        .Expr(value) | .DeferClose(value, _) | .Yield(value, _) | .BreakValue(value, _) | .BreakLabelValue(_, _, value, _) -> {
-            sema_core_demand_calls_expr(value, calls)
-        }
-        .Val(binding) -> {
+sema_core_demand_calls_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, statement: StmtNode, calls: ^SemaCoreDemandCalls) {
+    if ast_stmt_kind(tables, statement) == {
+        .Expr -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_expr(tables, statement).expr, ^calls) }
+        .DeferClose -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_defer_close(tables, statement).close, ^calls) }
+        .Yield -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_yield(tables, statement).value, ^calls) }
+        .BreakValue -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_break_value(tables, statement).value, ^calls) }
+        .BreakLabelValue -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_break_label_value(tables, statement).value, ^calls) }
+        .Val -> {
+            binding: ast_stmt_val(tables, statement).binding
             calls.locals.push(NamedSpan{name: binding.name, span: binding.name_span})
-            sema_core_demand_calls_expr(binding.init, calls)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, binding.init, ^calls)
         }
-        .Assign(target, _, _, value) -> {
-            if target == {
+        .Assign -> {
+            assign: ast_stmt_assign(tables, statement)
+            if ast_lvalue(tables, assign.place) == {
                 .Index(base, index, _, _) -> {
-                    sema_core_demand_calls_expr(base, calls)
-                    sema_core_demand_calls_expr(index, calls)
+                    sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, base, ^calls)
+                    sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, index, ^calls)
                 }
-                .Field(base, _, _) -> { sema_core_demand_calls_expr(base, calls) }
+                .Field(base, _, _) -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, base, ^calls) }
                 .Local(_, _) -> {}
             }
-            sema_core_demand_calls_expr(value, calls)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, assign.value, ^calls)
         }
-        .Return(returned, _) -> {
-            if returned == .Val(value) -> sema_core_demand_calls_expr(value, calls)
+        .Return -> {
+            returned: ast_stmt_return(tables, statement).value
+            if returned == .Val(value) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls) }
         }
-        .While(cond, body, _, _, _) -> {
-            sema_core_demand_calls_expr(cond, calls)
-            sema_core_demand_calls_stmts(body, calls)
+        .While -> {
+            while_view: ast_stmt_while(tables, statement)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, while_view.cond, ^calls)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(while_view.body), ^calls)
         }
-        .For(name, name_span, second, kind, body, _, _, _, _) -> {
-            calls.locals.push(NamedSpan{name: name, span: name_span})
-            if second == .Val(other) {
+        .For -> {
+            for_view: ast_stmt_for(tables, statement)
+            calls.locals.push(NamedSpan{name: for_view.var, span: for_view.var_span})
+            if for_view.var2 == .Val(other) {
                 calls.locals.push(NamedSpan{name: other.name, span: other.span})
             }
-            if kind == {
+            if for_view.kind == {
                 .Range(start, end, step, _) -> {
-                    sema_core_demand_calls_expr(start, calls)
-                    sema_core_demand_calls_expr(end, calls)
-                    if step == .Val(value) -> sema_core_demand_calls_expr(value, calls)
+                    sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, start, ^calls)
+                    sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, end, ^calls)
+                    if step == .Val(value) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls) }
                 }
-                .In(collection, step) -> {
-                    sema_core_demand_calls_expr(collection, calls)
-                    if step == .Val(value) -> sema_core_demand_calls_expr(value, calls)
+                .In(collection, step, _) | .InMut(collection, step, _) -> {
+                    sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, collection, ^calls)
+                    if step == .Val(value) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls) }
                 }
             }
-            sema_core_demand_calls_stmts(body, calls)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(for_view.body), ^calls)
         }
-        .Switch(subject, arms, else_body, _) -> {
-            sema_core_demand_calls_expr(subject, calls)
-            loop arm in arms -> sema_core_demand_calls_stmts(arm.body, calls)
-            if else_body == .Val(body) -> sema_core_demand_calls_stmts(body, calls)
+        .Switch -> {
+            switch_view: ast_stmt_switch(tables, statement)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, switch_view.subject, ^calls)
+            loop arm in switch_view.arms { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, arm.body, ^calls) }
+            if switch_view.else_body == .Val(body) { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, body.copy(), ^calls) }
         }
-        .CountedLoop(init, cond, step, body, _, _, _) -> {
-            calls.locals.push(NamedSpan{name: init.name, span: init.name_span})
-            sema_core_demand_calls_expr(init.init, calls)
-            sema_core_demand_calls_expr(cond, calls)
-            if step == .Val(value) -> sema_core_demand_calls_stmt(value, calls)
-            sema_core_demand_calls_stmts(body, calls)
+        .CountedLoop -> {
+            counted: ast_stmt_counted_loop(tables, statement)
+            calls.locals.push(NamedSpan{name: counted.init.name, span: counted.init.name_span})
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, counted.init.init, ^calls)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, counted.cond, ^calls)
+            if counted.step == .Val(value) { sema_core_demand_calls_stmt(type_table, ^type_delta, ast_names, tables, value, ^calls) }
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, counted.body.copy(), ^calls)
         }
-        .Unsafe(_, audit, body, _) -> {
-            if audit == .Val(value) -> sema_core_demand_calls_expr(value, calls)
-            sema_core_demand_calls_stmts(body, calls)
+        .Unsafe -> {
+            unsafe_view: ast_stmt_unsafe(tables, statement)
+            if unsafe_view.audit_expr == .Val(value) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls) }
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(unsafe_view.body), ^calls)
         }
-        .Loop(body, _, _, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .Live(body, _) | .Transact(_, _, body, _, _) -> {
-            sema_core_demand_calls_stmts(body, calls)
-        }
-        .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .Impure(_, _, _, _) | .AssumeDet(_, _, _, _) | .Switched(_, _, _) | .ContextBlock(_, _, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Loop -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_loop(tables, statement).body), ^calls) }
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Reactive -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_reactive(tables, statement).body), ^calls) }
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Shield -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_shield(tables, statement).body), ^calls) }
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Defer -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_defer(tables, statement).body), ^calls) }
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Region -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_region(tables, statement).body), ^calls) }
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Policy -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_policy(tables, statement).body), ^calls) }
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .TaskGroup -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_task_group(tables, statement).body), ^calls) }
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Layout -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_layout(tables, statement).body), ^calls) }
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .AuthorityScope -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_authority_scope(tables, statement).body), ^calls) }
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Live -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_live(tables, statement).body), ^calls) }
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Transact -> { sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_transact(tables, statement).body), ^calls) }
+        .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Impure | .AssumeDet | .Switched | .ContextBlock | .ScopeMember | .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
     }
 }
 
 // A lambda's body is read with the function's: its check is the function's.
-sema_core_demand_calls_expr: fn(expr: Expr, calls: ^SemaCoreDemandCalls) Never! {
-    if expr == {
-        .Call(call, _) -> {
-            calls.plain.push(call.name)
-            loop arg in call.args -> sema_core_demand_calls_expr(arg.expr, calls)
+sema_core_demand_calls_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode, calls: ^SemaCoreDemandCalls) {
+    if ast_expr_kind(tables, expr) == {
+        .Call -> {
+            call: ast_expr_call(tables, expr).call
+            calls.plain.push(ast_name_text(ast_names, call.name))
+            loop arg in call.args { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, arg.expr, ^calls) }
         }
-        .MethodCall(receiver, method, _, _, _, args, _) -> {
-            if receiver == .Ident(alias, _, _) {
-                calls.qualified.push(SemaCoreDemandQualified{alias: alias, name: method})
+        .MethodCall -> {
+            method_call: ast_expr_method_call(tables, expr)
+            if ast_expr_kind(tables, method_call.receiver) == .Ident {
+                calls.qualified.push(SemaCoreDemandQualified{alias: ast_name_text(ast_names, ast_expr_ident(tables, method_call.receiver).name), name: ast_name_text(ast_names, method_call.method)})
             }
-            sema_core_demand_calls_expr(receiver, calls)
-            loop arg in args -> sema_core_demand_calls_expr(arg.expr, calls)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, method_call.receiver, ^calls)
+            loop arg in method_call.args { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, arg.expr, ^calls) }
         }
-        .OptMethodCall(receiver, _, _, _, args, _, _) | .CallValue(receiver, args, _, _) -> {
-            sema_core_demand_calls_expr(receiver, calls)
-            loop arg in args -> sema_core_demand_calls_expr(arg.expr, calls)
+        .OptMethodCall -> {
+            method_call: ast_expr_opt_method_call(tables, expr)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, method_call.receiver, ^calls)
+            loop arg in method_call.args { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, arg.expr, ^calls) }
         }
-        .Str(parts, _, _) -> {
-            loop part in parts {
-                if part == .Interp(inner, _) -> sema_core_demand_calls_expr(inner, calls)
-            }
+        .CallValue -> {
+            call_value: ast_expr_call_value(tables, expr)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, call_value.callee, ^calls)
+            loop arg in call_value.args { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, arg.expr, ^calls) }
         }
-        .ListLit(items, _, _) | .CompareChain(items, _, _, _, _) -> {
-            loop item in items -> sema_core_demand_calls_expr(item, calls)
-        }
-        .MemberSpread(inner, _, _, _) | .Spread(inner, _, _) | .Unary(_, inner, _, _) | .Deref(inner, _, _) | .RawOf(inner, _, _) | .Copy(inner, _, _) | .Place(inner, _, _, _) | .Field(inner, _, _, _) | .OptField(inner, _, _, _, _, _) | .Tainted(inner, _, _, _) | .Present(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) | .Paren(inner, _, _) | .PatternTest(inner, _, _, _) | .PtrFromAddr(_, _, _, inner, _, _) -> {
-            sema_core_demand_calls_expr(inner, calls)
-        }
-        .Try(inner, _, _, context, _) -> {
-            sema_core_demand_calls_expr(inner, calls)
-            if context == .Val(value) -> sema_core_demand_calls_expr(value, calls)
-        }
-        .Range(left, right, _, _, _) | .Binary(_, left, right, _, _) | .Index(left, right, _, _, _) -> {
-            sema_core_demand_calls_expr(left, calls)
-            sema_core_demand_calls_expr(right, calls)
-        }
-        .Slice(base, start, end, range, _, _) -> {
-            sema_core_demand_calls_expr(base, calls)
-            sema_core_demand_calls_expr(start, calls)
-            sema_core_demand_calls_expr(end, calls)
-            if range == .Val(whole) -> sema_core_demand_calls_expr(whole, calls)
-        }
-        .MapLit(entries, _, _) -> {
-            loop entry in entries {
-                sema_core_demand_calls_expr(entry.key, calls)
-                sema_core_demand_calls_expr(entry.value, calls)
+        .Str -> {
+            loop part in ast_expr_str(tables, expr).parts {
+                if part == .Interp(inner, _) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, inner, ^calls) }
             }
         }
-        .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields -> sema_core_demand_calls_expr(field.value, calls)
+        .ListLit -> {
+            loop item in ast_expr_list_lit(tables, expr).elements { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, item, ^calls) }
         }
-        .TupleLit(fields, _, _, _) -> {
-            loop field in fields -> sema_core_demand_calls_expr(field.value, calls)
+        .CompareChain -> {
+            loop item in ast_expr_compare_chain(tables, expr).operands { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, item, ^calls) }
         }
-        .EnumLit(_, _, _, args, _, _, _) -> {
-            loop arg in args {
+        .MemberSpread -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_expr_member_spread(tables, expr).base, ^calls) }
+        .Spread -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_expr_spread(tables, expr).value, ^calls) }
+        .Unary -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_expr_unary(tables, expr).operand, ^calls) }
+        .Deref -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_expr_deref(tables, expr).value, ^calls) }
+        .RawOf -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_expr_raw_of(tables, expr).value, ^calls) }
+        .Copy -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_expr_copy(tables, expr).value, ^calls) }
+        .Place -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_expr_place(tables, expr).value, ^calls) }
+        .Field -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_expr_field(tables, expr).base, ^calls) }
+        .OptField -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_expr_opt_field(tables, expr).base, ^calls) }
+        .Tainted -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_expr_tainted(tables, expr).value, ^calls) }
+        .Present -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_expr_present(tables, expr).value, ^calls) }
+        .Ok -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_expr_ok(tables, expr).value, ^calls) }
+        .Err -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_expr_err(tables, expr).value, ^calls) }
+        .Paren -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_expr_paren(tables, expr).value, ^calls) }
+        .PatternTest -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_expr_pattern_test(tables, expr).subject, ^calls) }
+        .PtrFromAddr -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_expr_ptr_from_addr(tables, expr).addr, ^calls) }
+        .Try -> {
+            try_view: ast_expr_try(tables, expr)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, try_view.value, ^calls)
+            if try_view.context == .Val(value) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls) }
+        }
+        .Range -> {
+            range: ast_expr_range(tables, expr)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, range.start, ^calls)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, range.end, ^calls)
+        }
+        .Binary -> {
+            binary: ast_expr_binary(tables, expr)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, binary.left, ^calls)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, binary.right, ^calls)
+        }
+        .Index -> {
+            index_view: ast_expr_index(tables, expr)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, index_view.base, ^calls)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, index_view.index, ^calls)
+        }
+        .Slice -> {
+            slice: ast_expr_slice(tables, expr)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, slice.base, ^calls)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, slice.start, ^calls)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, slice.end, ^calls)
+            if slice.range == .Val(whole) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, whole, ^calls) }
+        }
+        .MapLit -> {
+            loop entry in ast_expr_map_lit(tables, expr).entries {
+                sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, entry.key, ^calls)
+                sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, entry.value, ^calls)
+            }
+        }
+        .StructLit -> {
+            loop field in ast_expr_struct_lit(tables, expr).fields { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, field.value, ^calls) }
+        }
+        .TupleLit -> {
+            loop field in ast_expr_tuple_lit(tables, expr).fields { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, field.value, ^calls) }
+        }
+        .EnumLit -> {
+            loop arg in ast_expr_enum_lit(tables, expr).args {
                 if arg == {
-                    .Positional(value) -> { sema_core_demand_calls_expr(value, calls) }
-                    .Named(_, value) -> sema_core_demand_calls_expr(value, calls)
+                    .Positional(value) -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls) }
+                    .Named(_, value) -> sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls)
                 }
             }
         }
-        .OrFallback(value, fallback, _, _, _) -> {
-            sema_core_demand_calls_expr(value, calls)
-            if fallback == {
-                .Value(inner) -> { sema_core_demand_calls_expr(inner, calls) }
+        .OrFallback -> {
+            or_fallback: ast_expr_or_fallback(tables, expr)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, or_fallback.value, ^calls)
+            if or_fallback.fallback == {
+                .Value(inner) -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, inner, ^calls) }
                 .Return(returned, _) -> {
-                    if returned == .Val(inner) -> sema_core_demand_calls_expr(inner, calls)
+                    if returned == .Val(inner) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, inner, ^calls) }
                 }
                 .Block(body, tail, _) -> {
-                    sema_core_demand_calls_stmts(body, calls)
-                    if tail == .Val(inner) -> sema_core_demand_calls_expr(inner, calls)
+                    sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, body, ^calls)
+                    if tail == .Val(inner) { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, inner, ^calls) }
                 }
                 .Panic(_, args) -> {
-                    loop arg in args -> sema_core_demand_calls_expr(arg.expr, calls)
+                    loop arg in args { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, arg.expr, ^calls) }
                 }
                 .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
         }
-        .If(cond, then_body, then_value, else_body, else_value, _, _) -> {
-            sema_core_demand_calls_expr(cond, calls)
-            sema_core_demand_calls_stmts(then_body, calls)
-            sema_core_demand_calls_expr(then_value, calls)
-            sema_core_demand_calls_stmts(else_body, calls)
-            sema_core_demand_calls_expr(else_value, calls)
+        .If -> {
+            if_view: ast_expr_if(tables, expr)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, if_view.cond, ^calls)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(if_view.then_body), ^calls)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, if_view.then_value, ^calls)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, ast_view_owned(if_view.else_body), ^calls)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, if_view.else_value, ^calls)
         }
-        .Lambda(lambda, _) -> {
+        .Lambda -> {
+            lambda: ast_expr_lambda(tables, expr).lambda
             loop parameter in lambda.params {
                 calls.locals.push(NamedSpan{name: parameter.name, span: parameter.name_span})
             }
             if lambda.body == {
-                .Expr(value) -> { sema_core_demand_calls_expr(value, calls) }
-                .Block(body) -> sema_core_demand_calls_stmts(body, calls)
+                .Expr(value) -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls) }
+                .Block(body) -> sema_core_demand_calls_stmts(type_table, ^type_delta, ast_names, tables, body, ^calls)
             }
         }
-        .Pipe(head, steps, _, _) -> {
-            sema_core_demand_calls_expr(head, calls)
-            loop step in steps -> sema_core_demand_calls_expr(step.value, calls)
+        .Pipe -> {
+            pipe: ast_expr_pipe(tables, expr)
+            sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, pipe.head, ^calls)
+            loop step in pipe.steps { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, step.value, ^calls) }
         }
-        .TypedLit(_, body, _, _) -> {
-            if body == {
+        .TypedLit -> {
+            if ast_expr_typed_lit(tables, expr).body == {
                 .Fields(fields) -> {
-                    loop field in fields -> sema_core_demand_calls_expr(field.value, calls)
+                    loop field in fields { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, field.value, ^calls) }
                 }
                 .Elements(elements) -> {
-                    loop element in elements -> sema_core_demand_calls_expr(element, calls)
+                    loop element in elements { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, element, ^calls) }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        sema_core_demand_calls_expr(entry.key, calls)
-                        sema_core_demand_calls_expr(entry.value, calls)
+                        sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, entry.key, ^calls)
+                        sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, entry.value, ^calls)
                     }
                 }
-                .Value(value) -> sema_core_demand_calls_expr(value, calls)
+                .Value(value) -> sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls)
                 .ByteText(_) | .Empty -> {}
             }
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .Ident(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .Ident | .UnitLit | .Absent | .Todo | .NoElse | .ComptimeName | .TypeValue -> {}
     }
 }
 
@@ -1489,14 +1648,14 @@ sema_core_demand_calls_expr: fn(expr: Expr, calls: ^SemaCoreDemandCalls) Never! 
 // A key checked as a stand-in already reruns the finalization (`named`),
 // and so does every stand-in once a body takes as a value a function the
 // seal's facts rely on (`valued`), after which none stands in.
-sema_core_stand_in_full: fn(graph: SemaRegistrationGraph, key: String, value: Bool, names: ^SemaCoreDemandNames) Never! {
+sema_core_stand_in_full: fn(graph: SemaRegistrationGraph, key: String, value: Bool, names: ^SemaCoreDemandNames) {
     if graph.core_stand_ins == .Val(seal) {
         row: sema_core_seal_row(graph, key) ?? return
         names.full_rows[row] = true
-        if names.stood_in.get(row) != None && names.rerun == "" -> names.rerun = "named"
+        if names.stood_in.get(row) != None && names.rerun == "" { names.rerun = "named" }
         if value && !names.valued && sema_core_seal_valued(seal, key) {
             names.valued = true
-            if names.stood_in.len() > 0 && names.rerun == "" -> names.rerun = "valued"
+            if names.stood_in.len() > 0 && names.rerun == "" { names.rerun = "valued" }
         }
     }
 }
@@ -1505,8 +1664,8 @@ sema_core_stand_in_full: fn(graph: SemaRegistrationGraph, key: String, value: Bo
 // stand-in: under a bound run's stand-ins, its seal line is one, and no body
 // named it, or took a function the seal relies on, where a stand-in will
 // not do.
-sema_core_stand_in_wait: fn(graph: SemaRegistrationGraph, key: String, names: ^SemaCoreDemandNames) -> Bool Never! {
-    if names.valued -> return false
+sema_core_stand_in_wait: fn(graph: SemaRegistrationGraph, key: String, names: ^SemaCoreDemandNames) -> Bool {
+    if names.valued { return false }
     if graph.core_stand_ins == .Val(seal) {
         id: decl_table_find(graph.decls, graph.symbols, key) ?? return false
         row: decl_id_index(id)
@@ -1526,10 +1685,10 @@ sema_core_stand_in_wait: fn(graph: SemaRegistrationGraph, key: String, names: ^S
 // (graph.core_stand_in_wave), whose checks name nothing.
 sema_core_stand_in_flush: fn(graph: ^SemaRegistrationGraph, names: ^SemaCoreDemandNames) -> [DeclID] {
     ^flushed: [DeclID]{}
-    if names.pending.len() == 0 -> return flushed
+    if names.pending.len() == 0 { return flushed }
     ^full: names.valued
     loop id in names.pending {
-        if names.full_rows.get(decl_id_index(id)) != None -> full = true
+        if names.full_rows.get(decl_id_index(id)) != None { full = true }
     }
     ^reversed: [DeclID]{}
     loop names.pending.len() > 0 {
@@ -1545,9 +1704,9 @@ sema_core_stand_in_flush: fn(graph: ^SemaRegistrationGraph, names: ^SemaCoreDema
         row: decl_id_index(id)
         if full && !names.valued && names.full_rows.get(row) == None {
             names.pending.push(id)
-            next
+            skip
         }
-        if !full -> names.stood_in[row] = true
+        if !full { names.stood_in[row] = true }
         flushed.push(id)
     }
     graph.core_stand_in_wave = !full
@@ -1555,17 +1714,17 @@ sema_core_stand_in_flush: fn(graph: ^SemaRegistrationGraph, names: ^SemaCoreDema
 }
 
 // `key` without the type arguments of its last `<...>`, or `key` itself.
-sema_core_demand_template_key: fn(key: String) -> String Never! {
+sema_core_demand_template_key: fn(key: String) -> String {
     bytes: key.bytes()
-    if bytes.len() == 0 || (Int{bytes[bytes.len() - 1]}) != 62 -> return key.copy()
+    if bytes.len() == 0 || (Int{bytes[bytes.len() - 1]}) != 62 { return key.copy() }
     ^depth: 0
     ^position: bytes.len() - 1
     loop position >= 0 {
         byte: Int{bytes[position]}
-        if byte == 62 -> depth += 1
+        if byte == 62 { depth += 1 }
         if byte == 60 {
             depth -= 1
-            if depth == 0 -> return foundation_byte_text(bytes, 0, position)
+            if depth == 0 { return foundation_byte_text(bytes, 0, position) }
         }
         position -= 1
     }
@@ -1576,16 +1735,16 @@ sema_core_demand_template_key: fn(key: String) -> String Never! {
 // direct and method calls, index hooks, functions named as values, shared
 // globals' initializers and declared error conversions, in its parameter
 // defaults and body (sema_core_demand_body_reads).
-sema_core_demand_body_keys: fn(function: FnBody, decls: DeclTable, symbols: SymbolTable, names: ^SemaCoreDemandNames) Never! {
-    sema_core_demand_body_names(function, decls, symbols, names)
-    ^values: sema_core_demand_take(names.values)
-    loop key in values.move() -> names.keys.push(key)
-    ^full: sema_core_demand_take(names.full)
-    loop key in full.move() -> names.keys.push(key)
+sema_core_demand_body_keys: fn(function: FnBody, decls: DeclTable, symbols: SymbolTable, names: ^SemaCoreDemandNames) {
+    sema_core_demand_body_names(function, decls, symbols, ^names)
+    values: sema_core_demand_take(^names.values)
+    loop key in values.move() { names.keys.push(key) }
+    full: sema_core_demand_take(^names.full)
+    loop key in full.move() { names.keys.push(key) }
 }
 
 // Every key of `list`, in order, leaving it empty.
-sema_core_demand_take: fn(list: ^[String]) -> [String] Never! {
+sema_core_demand_take: fn(list: ^[String]) -> [String] {
     ^reversed: [String]{}
     loop list.len() > 0 {
         key: list.pop() ?? break
@@ -1601,59 +1760,62 @@ sema_core_demand_take: fn(list: ^[String]) -> [String] Never! {
 
 // sema_core_demand_body_keys with the keys named where a stand-in will not
 // do kept apart, in `names.values` and `names.full`.
-sema_core_demand_body_names: fn(function: FnBody, decls: DeclTable, symbols: SymbolTable, names: ^SemaCoreDemandNames) Never! {
+sema_core_demand_body_names: fn(function: FnBody, decls: DeclTable, symbols: SymbolTable, names: ^SemaCoreDemandNames) {
     ^reads: sema_core_demand_reads_new()
-    sema_core_demand_body_reads(function, reads)
+    sema_core_demand_body_reads(function, ^reads)
     count: reads.names.len()
-    sema_core_demand_apply(reads, 0, count, decls, symbols, names)
+    sema_core_demand_apply(^reads, 0, count, decls, symbols, ^names)
 }
 
 // The names checked body `function` holds that may name a function, into
 // `reads` in tree node order. A body's own id names no Core body, so it adds
-// no name.
-sema_core_demand_body_reads: fn(function: FnBody, reads: ^SemaCoreDemandReads) Never! {
+// no name. A read of a failure value as `Err` names its conversion routine.
+sema_core_demand_body_reads: fn(function: FnBody, reads: ^SemaCoreDemandReads) {
     loop idx in 0..<function.tree.nodes.len() {
-        sema_core_demand_expr_reads(function.tree.nodes[idx], reads)
+        if failure_into_err_node(function.tree, function.tree.nodes[idx].kind) == .Val(read) {
+            reads.names.push(SemaCoreDemandRead{decl: None, symbol: None, conversion: [String]{read.key}})
+        }
+        sema_core_demand_expr_reads(function.tree.nodes[idx], ^reads)
     }
 }
 
 // The names one checked expression holds directly.
-sema_core_demand_expr_reads: fn(node: BodyNode, reads: ^SemaCoreDemandReads) Never! {
+sema_core_demand_expr_reads: fn(node: BodyNode, reads: ^SemaCoreDemandReads) {
     if node.kind == {
         .Call(callee, _, args) -> {
-            sema_core_demand_read_decl(callee, reads)
-            sema_core_demand_read_items(args, reads)
+            sema_core_demand_read_decl(callee, ^reads)
+            sema_core_demand_read_items(args, ^reads)
         }
         .MethodCall(_, method, _, args) -> {
-            sema_core_demand_read_symbol(method.symbol, reads)
-            sema_core_demand_read_items(args, reads)
+            sema_core_demand_read_symbol(method.symbol, ^reads)
+            sema_core_demand_read_items(args, ^reads)
         }
         .StaticCall(_, _, method, _, args) -> {
-            sema_core_demand_read_symbol(method.symbol, reads)
-            sema_core_demand_read_items(args, reads)
+            sema_core_demand_read_symbol(method.symbol, ^reads)
+            sema_core_demand_read_items(args, ^reads)
         }
         .Index(_, _, _, _, checked_call, _) -> {
-            if checked_call == .Val(symbol) -> sema_core_demand_read_symbol(symbol, reads)
+            if checked_call == .Val(symbol) { sema_core_demand_read_symbol(symbol, ^reads) }
         }
         .FnValue(kind) -> {
             if kind == .NamedFn(function, _) {
-                if function == .Val(id) -> sema_core_demand_read_whole_decl(id, true, reads)
+                if function == .Val(id) { sema_core_demand_read_whole_decl(id, true, ^reads) }
             }
         }
-        .ConstRef(symbol) -> { sema_core_demand_read_symbol(symbol, reads) }
+        .ConstRef(symbol) -> { sema_core_demand_read_symbol(symbol, ^reads) }
         .GlobalShared(initializer, _) -> {
-            sema_core_demand_read_whole_decl(initializer, false, reads)
+            sema_core_demand_read_whole_decl(initializer, false, ^reads)
         }
-        .Try(_, conversion, _) -> { sema_core_demand_read_conversion(conversion, reads) }
+        .Try(_, conversion, _) -> { sema_core_demand_read_conversion(conversion, ^reads) }
         .TryWithContext(_, _, conversion, _, _, _) -> {
-            sema_core_demand_read_conversion(conversion, reads)
+            sema_core_demand_read_conversion(conversion, ^reads)
         }
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .IndirectCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
 }
 
 // The key of declaration row `id`, unless named before.
-sema_core_demand_decl_key: fn(decls: DeclTable, symbols: SymbolTable, id: DeclID, names: ^SemaCoreDemandNames) Never! {
+sema_core_demand_decl_key: fn(decls: DeclTable, symbols: SymbolTable, id: DeclID, names: ^SemaCoreDemandNames) {
     index: id.row.index()
     if index >= decls.rows.len() || names.decls.get(index) != None {
         return
@@ -1664,7 +1826,7 @@ sema_core_demand_decl_key: fn(decls: DeclTable, symbols: SymbolTable, id: DeclID
 
 // The key of run-wide `id`, unless named before; a body's own id names no
 // Core body.
-sema_core_demand_symbol_key: fn(symbols: SymbolTable, id: SymbolID, names: ^SemaCoreDemandNames) Never! {
+sema_core_demand_symbol_key: fn(symbols: SymbolTable, id: SymbolID, names: ^SemaCoreDemandNames) {
     if symbol_is_local(id) || names.symbols.get(id.id) != None {
         return
     }
@@ -1674,18 +1836,18 @@ sema_core_demand_symbol_key: fn(symbols: SymbolTable, id: SymbolID, names: ^Sema
 
 // The key of declaration row `id`, named where a stand-in will not do
 // (`value`: as a function value), at each such site.
-sema_core_demand_decl_full: fn(decls: DeclTable, symbols: SymbolTable, id: DeclID, value: Bool, names: ^SemaCoreDemandNames) Never! {
+sema_core_demand_decl_full: fn(decls: DeclTable, symbols: SymbolTable, id: DeclID, value: Bool, names: ^SemaCoreDemandNames) {
     if id.row.index() >= decls.rows.len() {
         return
     }
-    if value -> names.values.push(decl_table_key(decls, symbols, id)) else {
+    if value { names.values.push(decl_table_key(decls, symbols, id)) } else {
         names.full.push(decl_table_key(decls, symbols, id))
     }
 }
 
 // The key of run-wide `id`, named where a stand-in will not do, at each
 // such site.
-sema_core_demand_symbol_full: fn(symbols: SymbolTable, id: SymbolID, names: ^SemaCoreDemandNames) Never! {
+sema_core_demand_symbol_full: fn(symbols: SymbolTable, id: SymbolID, names: ^SemaCoreDemandNames) {
     if symbol_is_local(id) {
         return
     }
@@ -1693,7 +1855,7 @@ sema_core_demand_symbol_full: fn(symbols: SymbolTable, id: SymbolID, names: ^Sem
 }
 
 // Declaration row `id`, unless read before.
-sema_core_demand_read_decl: fn(id: DeclID, reads: ^SemaCoreDemandReads) Never! {
+sema_core_demand_read_decl: fn(id: DeclID, reads: ^SemaCoreDemandReads) {
     index: id.row.index()
     if reads.decls.get(index) != None {
         return
@@ -1704,7 +1866,7 @@ sema_core_demand_read_decl: fn(id: DeclID, reads: ^SemaCoreDemandReads) Never! {
 
 // Run-wide symbol `id`, unless read before; a body's own id names no Core
 // body.
-sema_core_demand_read_symbol: fn(id: SymbolID, reads: ^SemaCoreDemandReads) Never! {
+sema_core_demand_read_symbol: fn(id: SymbolID, reads: ^SemaCoreDemandReads) {
     if symbol_is_local(id) || reads.symbols.get(id.id) != None {
         return
     }
@@ -1714,28 +1876,28 @@ sema_core_demand_read_symbol: fn(id: SymbolID, reads: ^SemaCoreDemandReads) Neve
 
 // The functions a call's template items name, each where a stand-in will
 // not do.
-sema_core_demand_read_items: fn(args: [BodyCallArg], reads: ^SemaCoreDemandReads) Never! {
+sema_core_demand_read_items: fn(args: [BodyCallArg], reads: ^SemaCoreDemandReads) {
     loop argument in args {
-        loop item in argument.template_items -> sema_core_demand_read_whole_symbol(item, reads)
+        loop item in argument.template_items { sema_core_demand_read_whole_symbol(item, ^reads) }
     }
 }
 
 // Declaration row `id` at a site that names it where a stand-in will not do
 // (`value`: as a function value), read at every such site.
-sema_core_demand_read_whole_decl: fn(id: DeclID, value: Bool, reads: ^SemaCoreDemandReads) Never! {
+sema_core_demand_read_whole_decl: fn(id: DeclID, value: Bool, reads: ^SemaCoreDemandReads) {
     reads.names.push(SemaCoreDemandRead{decl: Val(id), symbol: None, conversion: [String]{}, full: !value, value: value})
 }
 
 // Run-wide symbol `id` at a site that names it where a stand-in will not
 // do, read at every such site; a body's own id names no Core body.
-sema_core_demand_read_whole_symbol: fn(id: SymbolID, reads: ^SemaCoreDemandReads) Never! {
+sema_core_demand_read_whole_symbol: fn(id: SymbolID, reads: ^SemaCoreDemandReads) {
     if symbol_is_local(id) {
         return
     }
     reads.names.push(SemaCoreDemandRead{decl: None, symbol: Val(id), conversion: [String]{}, full: true})
 }
 
-sema_core_demand_read_conversion: fn(conversion: TTryConvert, reads: ^SemaCoreDemandReads) Never! {
+sema_core_demand_read_conversion: fn(conversion: TTryConvert, reads: ^SemaCoreDemandReads) {
     key: if conversion == {
         .Typed(key, _, _) | .TypedIntoUnion(key, _, _, _, _) -> key
         .NoConversion | .Never | .DefaultErr | .WidenUnion(_, _) | .RewidenUnion(_) -> {

@@ -14,7 +14,7 @@
 // request, a record's place in the file standing in for its masked time.
 package: {
     name: "log_trace_export"
-    authority: { allow: [FS, FS.Read, FS.Write, IO, Log, Mem.Alloc] }
+    authority: { allow: [FS, FS.Add, FS.Read, FS.Replace, IO, Log] }
 }
 
 use {
@@ -64,7 +64,7 @@ without_ts: fn(line: String) -> String {
                 last: kept.len() - 1
                 kept[last] = "{kept[last]}}}"
             }
-            next
+            skip
         }
         kept.push(piece)
     }
@@ -75,19 +75,19 @@ without_ts: fn(line: String) -> String {
 record_fields: fn(row: Dyn) -> [LogField] {
     ^fields: [LogField]{}
     loop key in row.keys() {
-        if RECORD_MEMBERS.contains(key) -> next
+        if RECORD_MEMBERS.contains(key) { skip }
         if row[key] == {
             .Int(number) -> { fields.push(log.int(key, number)) }
             .Number(_) -> {
                 // A JSON number reads back as a Number; the log wrote an Int.
-                number: row[key].int() ?? next
+                number: row[key].int() !! skip
                 fields.push(log.int(key, number))
             }
             .Bool(flag) -> { fields.push(log.bool(key, flag)) }
             .Text(text) -> {
-                fields.push(if text == "[redacted]" -> log.redact(key) else -> log.field(key, text))
+                fields.push(if text == "[redacted]" { log.redact(key) } else { log.field(key, text) })
             }
-            .Null | .Float(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> next
+            .Null | .Float(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> skip
         }
     }
     fields
@@ -102,23 +102,23 @@ replay: fn(rows: [Dyn]) -> [Replayed] {
         ^names: [String]{}
         if row.get("spans") == .Val(.Array(items)) {
             loop item in items {
-                if item == .Text(name) -> names.push(name)
+                if item == .Text(name) { names.push(name) }
             }
         }
         ^parent: ""
         loop depth in 0..<names.len() {
-            path: if parent == "" -> names[depth] else -> "{parent}/{names[depth]}"
+            path: if parent == "" { names[depth].copy() } else { "{parent}/{names[depth]}" }
             ^found: -1
             loop (index, span) in spans {
-                if span.path == path -> found = index
+                if span.path == path { found = index }
             }
             if found < 0 {
-                spans.push(Replayed{path: path, name: names[depth], parent: parent, first: at, last: at, attributes: [LogField]{}})
+                spans.push(Replayed{path: path.copy(), name: names[depth].copy(), parent: parent.copy(), first: at, last: at, attributes: [LogField]{}})
                 found = spans.len() - 1
             }
             spans[found].last = at
             if depth == names.len() - 1 {
-                loop item in record_fields(row) -> spans[found].attributes.push(item)
+                loop item in record_fields(row) { spans[found].attributes.push(item) }
             }
             parent = path
         }
@@ -127,7 +127,7 @@ replay: fn(rows: [Dyn]) -> [Replayed] {
 }
 
 run: fn() {
-    scratch: files.temp_dir("jet-log-trace") ?? panic("temp dir")
+    scratch: files.temp_dir("jet-log-trace") !! panic("temp dir")
     path: "{scratch.path}/trace.jsonl"
     log.otlp_file(path)
     log.sample_every(1)
@@ -156,24 +156,24 @@ run: fn() {
     emitted += 1
     log.flush()
 
-    text: files.read(path) ?? panic("read trace")
+    text: files.read(path) !! panic("read trace")
     ^records: 0
     loop line in text.split("\n") {
-        if line.len() == 0 -> next
+        if line.len() == 0 { skip }
         records += 1
         print(without_ts(line))
     }
     print("emitted={emitted} exported={records}")
 
-    rows: jsonl.parse(text) ?? panic("parse trace")
+    rows: jsonl.parse(text) !! panic("parse trace")
     replayed: replay(rows)
     ^buffer: SpanBuffer{capacity: SPAN_BUFFER_CAPACITY, spans: [TraceSpan]{}, dropped: 0}
     loop (index, span) in replayed {
         ^parent: ""
         loop (other, around) in replayed {
-            if around.path == span.parent -> parent = span_id(other)
+            if around.path == span.parent { parent = span_id(other) }
         }
-        offer(buffer, TraceSpan{trace_id: TRACE_ID, span_id: span_id(index), parent_span_id: parent, name: span.name, kind: .Internal, start_ns: span.first, end_ns: span.last + 1, attributes: span.attributes, status: .Ok})
+        offer(^buffer, TraceSpan{trace_id: TRACE_ID, span_id: span_id(index), parent_span_id: parent, name: span.name, kind: .Internal, start_ns: span.first, end_ns: span.last + 1, attributes: span.attributes, status: .Ok})
     }
     print("replayed={replayed.len()} kept={buffer.spans.len()} dropped={buffer.dropped}")
     print(log.otlp_traces_json("log_trace_export", buffer.spans))

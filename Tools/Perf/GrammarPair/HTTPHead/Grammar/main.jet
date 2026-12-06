@@ -1,0 +1,311 @@
+// The grammar arm of the http_head grammar pair (Tools/Perf/GrammarPair.jet):
+// the pair's corpus of request and response heads read N times through the
+// request and response head `Grammar` literals of Core/HTTP/Syntax/Head.jet
+// into a sink, with no tree built, then judged by the checks core.http's
+// `parse_request` and `parse_response` keep: the start line's bound, the
+// reason's single spaces and the field lines' bounds. Hand/main.jet runs the
+// hand-written reader those grammars replaced, and both print the same
+// digest.
+use {
+    core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
+    files: core.files
+}
+
+// copy: Core/HTTP/Syntax/Head.jet `RequestHead` and `ResponseHead`.
+RequestHead: Grammar{
+        request_head : method=TOKEN ' ' target=WORD ' ' version=WORD fields+=request_field* ;
+        request_field : CRLF name=TOKEN ':' value=TEXT? ;
+
+        TOKEN : [A-Za-z0-9!#$%&'*+\-.\^_`|~]+ ;
+        WORD  : [^\u{0}-\u{20}\u{7F}]+ ;
+        TEXT  : [^\u{0}-\u{8}\u{A}-\u{1F}\u{7F}]+ ;
+        CRLF  : '\r\n' ;
+}
+
+ResponseHead: Grammar{
+        response_head : version=WORD ' ' status=WORD (' ' reason=TEXT?)? fields+=response_field* ;
+        response_field : CRLF name=TOKEN ':' value=TEXT? ;
+
+        TOKEN : [A-Za-z0-9!#$%&'*+\-.\^_`|~]+ ;
+        WORD  : [^\u{0}-\u{20}\u{7F}]+ ;
+        TEXT  : [^\u{0}-\u{8}\u{A}-\u{1F}\u{7F}]+ ;
+        CRLF  : '\r\n' ;
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: core.http's limits.
+C_MAX_HEADER_BYTES: 32768
+
+C_MAX_HEADER_LINE_BYTES: 8192
+
+C_MAX_HEADER_COUNT: 100
+
+C_MAX_REQUEST_LINE_BYTES: 8192
+
+// copy: Hand/main.jet `HeadRead`.
+HeadRead: struct {
+    words: [String],
+    reason: String,
+    names: [String],
+    values: [String],
+}
+
+// copy: Core/HTTP/Syntax/Head.jet `HeadPart`, `request_part`,
+// `response_part`, `HeadSink`, `head_sink`, `span_text` and `value_text`.
+HeadPart: enum {
+    Token,
+    Word,
+    Text,
+    Space,
+    LineEnd,
+    Other,
+}
+
+request_part: fn(kind: Int) -> HeadPart {
+    token: RequestHeadToken.from_int(kind) !! RequestHeadToken.Eof
+    if token == {
+        .Token -> .Token
+        .Word -> .Word
+        .Text -> .Text
+        .Space -> .Space
+        .Crlf -> .LineEnd
+        .Eof | .Colon -> .Other
+    }
+}
+
+response_part: fn(kind: Int) -> HeadPart {
+    token: ResponseHeadToken.from_int(kind) !! ResponseHeadToken.Eof
+    if token == {
+        .Token -> .Token
+        .Word -> .Word
+        .Text -> .Text
+        .Space -> .Space
+        .Crlf -> .LineEnd
+        .Eof | .Colon -> .Other
+    }
+}
+
+HeadSink: struct {
+    response: Bool,
+    word_starts: [Int],
+    word_ends: [Int],
+    spaces: Int,
+    reason_start: Int,
+    reason_end: Int,
+    name_starts: [Int],
+    name_ends: [Int],
+    value_starts: [Int],
+    value_ends: [Int],
+    line_ends: [Int],
+
+    impl GrammarSink {
+        open: fn(^self, _rule: Int) {}
+        close: fn(^self, _rule: Int) {}
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            part: if self.response { response_part(kind) } else { request_part(kind) }
+            last: self.line_ends.len() - 1
+            if part == .LineEnd {
+                self.name_starts.push(-1)
+                self.name_ends.push(-1)
+                self.value_starts.push(-1)
+                self.value_ends.push(-1)
+                self.line_ends.push(end)
+                return
+            }
+            if last < 0 {
+                if part == .Token || part == .Word {
+                    self.word_starts.push(start)
+                    self.word_ends.push(end)
+                } else if part == .Space {
+                    self.spaces += 1
+                } else if part == .Text {
+                    self.reason_start = start
+                    self.reason_end = end
+                }
+                return
+            }
+            if part == .Token {
+                self.name_starts[last] = start
+                self.name_ends[last] = end
+            } else if part == .Text {
+                self.value_starts[last] = start
+                self.value_ends[last] = end
+            }
+            self.line_ends[last] = end
+        }
+    }
+}
+
+head_sink: fn(response: Bool) -> HeadSink {
+    HeadSink{
+        response: response,
+        word_starts: [Int]{},
+        word_ends: [Int]{},
+        spaces: 0,
+        reason_start: -1,
+        reason_end: -1,
+        name_starts: [Int]{},
+        name_ends: [Int]{},
+        value_starts: [Int]{},
+        value_ends: [Int]{},
+        line_ends: [Int]{},
+    }
+}
+
+span_text: fn(bytes: [U8], start: Int, end: Int) -> String {
+    if start < 0 || end < start || end > bytes.len() { return "" }
+    String.from_bytes(bytes[start..<end]) !! ""
+}
+
+value_text: fn(bytes: [U8], start: Int, end: Int) -> String {
+    if start < 0 { return "" }
+    ^from: start
+    ^to: end
+    loop from < to && (bytes[from] == (U8{32}) || bytes[from] == (U8{9})) { from += 1 }
+    loop to > from && (bytes[to - 1] == (U8{32}) || bytes[to - 1] == (U8{9})) { to -= 1 }
+    span_text(bytes, from, to)
+}
+
+// copy: Core/HTTP/Syntax/Head.jet `single_spaced`.
+single_spaced: fn(text: String) -> Bool {
+    bytes: text.bytes()
+    loop index in 0..<bytes.len() {
+        if bytes[index] == (U8{9}) { return false }
+        if bytes[index] == (U8{32}) && (index == 0 || index == bytes.len() - 1 || bytes[index - 1] == (U8{32})) {
+            return false
+        }
+    }
+    true
+}
+
+// copy: core.http `header_bytes_bounded`.
+header_bytes_bounded: fn(lengths: [Int]) -> Bool {
+    if lengths.len() > C_MAX_HEADER_COUNT { return false }
+    ^total: 0
+    loop n in lengths {
+        if n + 2 > C_MAX_HEADER_BYTES || n > C_MAX_HEADER_LINE_BYTES { return false }
+        total = total + n + 2
+        if total > C_MAX_HEADER_BYTES { return false }
+    }
+    true
+}
+
+// Core/HTTP/Syntax/Head.jet `sink_head` and core.http's checks on what it
+// read: a start line read whole and within its bound, a response reason of
+// single-spaced words when its space is there, and every field line read
+// and within the field bounds.
+read_head: fn(text: String) -> HeadRead? {
+    response: text.starts_with("HTTP/")
+    ^sink: head_sink(response)
+    read: if response {
+        if ResponseHead.parse_into(text, ^sink) == {
+            .Ok(consumed) -> consumed
+            .Err(_) -> -1
+        }
+    } else {
+        if RequestHead.parse_into(text, ^sink) == {
+            .Ok(consumed) -> consumed
+            .Err(_) -> -1
+        }
+    }
+    bytes: text.bytes()
+    ^start_bytes: 0
+    loop start_bytes < bytes.len() && bytes[start_bytes] != (U8{13}) && bytes[start_bytes] != (U8{10}) {
+        start_bytes += 1
+    }
+    if start_bytes > C_MAX_REQUEST_LINE_BYTES { return None }
+    whole: read == bytes.len()
+    lines: sink.line_ends.len()
+    if !whole && lines == 0 { return None }
+    ^words: [String]{}
+    loop index in 0..<sink.word_starts.len() {
+        words.push(span_text(bytes, sink.word_starts[index], sink.word_ends[index]))
+    }
+    ^reason: ""
+    if response && sink.spaces >= 2 {
+        if sink.reason_start < 0 { return None }
+        reason = span_text(bytes, sink.reason_start, sink.reason_end)
+        if !single_spaced(reason) { return None }
+    }
+    if !whole { return None }
+    ^names: [String]{}
+    ^values: [String]{}
+    ^line_bytes: [Int]{}
+    loop index in 0..<lines {
+        names.push(span_text(bytes, sink.name_starts[index], sink.name_ends[index]))
+        values.push(value_text(bytes, sink.value_starts[index], sink.value_ends[index]))
+        line_bytes.push(sink.line_ends[index] - sink.name_starts[index])
+    }
+    if !header_bytes_bounded(line_bytes) { return None }
+    Val(HeadRead{words: words, reason: reason, names: names, values: values})
+}
+
+// copy: Hand/main.jet `corpus_heads`, `read_all`, `fields_in`, `mix`,
+// `digest` and `run`.
+corpus_heads: fn(text: String) -> [String] {
+    ^heads: [String]{}
+    loop head in text.split("\r\n\r\n") {
+        if head != "" { heads.push(head) }
+    }
+    heads
+}
+
+read_all: fn(heads: [String]) -> [HeadRead?] {
+    ^out: [HeadRead?]{}
+    loop head in heads { out.push(read_head(head)) }
+    out
+}
+
+fields_in: fn(rows: [HeadRead?]) -> Int {
+    ^count: 0
+    loop row in rows {
+        if row == .Val(read) { count += read.names.len() }
+    }
+    count
+}
+
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [HeadRead?]) -> String {
+    ^refused: 0
+    ^fields: 0
+    ^hash: 7
+    loop row in rows {
+        read: row.copy() ?? {
+            refused += 1
+            hash = (hash * 31 + 1) %% 4294967296
+            skip
+        }
+        loop word in read.words { hash = mix(hash, word) }
+        hash = mix(hash, read.reason)
+        loop i in 0..<read.names.len() {
+            fields += 1
+            hash = mix(mix(hash, read.names[i]), read.values[i])
+        }
+    }
+    "heads {rows.len()} refused {refused} fields {fields} hash {hash}"
+}
+
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    heads: corpus_heads(text)
+    first: read_all(heads)
+    per_pass: fields_in(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += fields_in(read_all(heads))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

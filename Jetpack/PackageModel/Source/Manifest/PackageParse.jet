@@ -21,6 +21,7 @@ use {
         MANIFEST_BLOCK_MEMBERS,
         MANIFEST_BLOCK_OUTPUTS,
         MANIFEST_BLOCK_SETTINGS,
+        MANIFEST_FIELD_CORE,
         MANIFEST_FIELD_NAME,
         MANIFEST_FIELD_VERSION,
         OUTPUT_FIELD_BINDINGS,
@@ -33,8 +34,8 @@ impl PackageFacts {
     // Parse the canonical `package.jet` root shape, validating guarantees and
     // `defaults:`.
     parse: fn(text: String, origin: String) -> PackageFacts PackageParseError! {
-        facts: PackageFacts.parse_uncomposed(text, origin)
-        facts.validate_guarantees()
+        facts: PackageFacts.parse_uncomposed(text, origin)!
+        facts.validate_guarantees()!
         if facts.validate_defaults() == .Err(error) {
             return Err(PackageParseError.Composition(error.message()))
         }
@@ -44,8 +45,8 @@ impl PackageFacts {
     // Parse the root's own declarations without validating references a
     // later file-backed Config may supply.
     parse_uncomposed: fn(text: String, origin: String) -> PackageFacts PackageParseError! {
-        facts: pkg_parse_common(text, origin, false)
-        if facts.name == "" -> return Err(PackageParseError.MissingName)
+        facts: pkg_parse_common(text, origin, false)!
+        if facts.name == "" { return Err(PackageParseError.MissingName) }
         Ok(facts)
     }
 
@@ -75,22 +76,22 @@ impl ConfigFacts {
     parse: fn(text: String, origin: String) -> ConfigFacts PackageParseError! {
         stripped: pkg_strip_comments(text)
         ^declared_name: String?{None}
-        ^body: stripped
-        if pkg_config_wrapper(stripped) == {
+        ^body: stripped.copy()
+        if pkg_config_wrapper(stripped)! == {
             .Val(wrapper) -> {
                 declared_name = Val(wrapper.key)
                 body = wrapper.value
             }
             .None -> {
                 if stripped.trim_start().starts_with("Config") {
-                    body = pkg_record_body(stripped.trim(), "Config")
+                    body = pkg_record_body(stripped.trim(), "Config")!
                 }
             }
         }
-        facts: pkg_parse_common(body, origin, true)
+        facts: pkg_parse_common(body, origin, true)!
         name: if declared_name == {
             .Val(declared) -> Val(declared)
-            .None -> if facts.name == "" -> None else -> Val(facts.name)
+            .None -> if facts.name == "" { None } else { Val(facts.name) }
         }
         Ok(ConfigFacts{name: name, version: facts.version, source: facts.source, deps: facts.deps, dep_settings: facts.dep_settings, services: facts.services, outputs: facts.outputs, environments: facts.environments, defaults: facts.defaults, origin: facts.origin})
     }
@@ -98,7 +99,7 @@ impl ConfigFacts {
 
 // The retired `.{` record heads: each `.` token directly before `{`, outside
 // strings and comments. A text that does not lex has none.
-pkg_retired_record_head_spans: fn(text: String) -> [Span] Never! {
+pkg_retired_record_head_spans: fn(text: String) -> [Span] {
     lexed: pkg_manifest_lexed(text) ?? return [Span]{}
     tokens: lexed.tokens
     ^spans: [Span]{}
@@ -112,13 +113,13 @@ pkg_retired_record_head_spans: fn(text: String) -> [Span] Never! {
 
 // The compiler lexer's token stream without comments and EOF, retaining
 // its spelling/literal tables; None when the text has lexer diagnostics.
-pkg_manifest_lexed: fn(text: String) -> Lexed? Never! {
+pkg_manifest_lexed: fn(text: String) -> Lexed? {
     ^lexed: lex(text.bytes())
-    if lexed.diagnostics.len() > 0 -> return None
+    if lexed.diagnostics.len() > 0 { return None }
     ^tokens: [Token]{}
     loop token in lexed.tokens {
         if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT || token.kind == TOKEN_EOF {
-            next
+            skip
         }
         tokens.push(token)
     }
@@ -130,32 +131,32 @@ pkg_manifest_lexed: fn(text: String) -> Lexed? Never! {
 // package-only fields; a Package's header markers (pkg_package_markers) are
 // kept, and the fields are read with them blanked.
 pkg_parse_common: fn(text: String, origin: String, config: Bool) -> PackageFacts PackageParseError! {
-    markers: if config -> [PackageMarker]{} else -> pkg_package_markers(text)
+    markers: if config { [PackageMarker]{} } else { pkg_package_markers(text)! }
     record: pkg_package_markers_masked(text, markers)
     if pkg_retired_record_head_spans(record).len() > 0 {
         return Err(PackageParseError.RetiredRecordHead)
     }
     ^facts: PackageFacts.default()
-    facts.origin = origin
+    facts.origin = origin.copy()
     facts.markers = markers
     ^inline: [InlineConfigDecl]{}
     ^inline_names: [String]{}
     ^seen: [String]{}
     loop entry in pkg_top_level_entries(pkg_strip_comments(record)) {
         if !config {
-            if pkg_config_wrapper(entry) == .Val(wrapper) {
+            if pkg_config_wrapper(entry)! == .Val(wrapper) {
                 if inline_names.contains(wrapper.key) {
                     return Err(PackageParseError.Composition("inline Config `{wrapper.key}` is declared more than once"))
                 }
                 inline_names.push(wrapper.key)
-                contribution: ConfigFacts.parse(entry, "{facts.origin}::{wrapper.key}")
+                contribution: ConfigFacts.parse(entry, "{facts.origin}::{wrapper.key}")!
                 inline.push(InlineConfigDecl{name: wrapper.key, facts: contribution})
-                next
+                skip
             }
         }
         // The package's single `build: fn` may live here; only a record
         // value of `build:` names build profiles.
-        if pkg_is_build_entry_decl(entry) -> next
+        if pkg_is_build_entry_decl(entry) { skip }
         found: pkg_split_field(entry) ?? return Err(PackageParseError.MalformedField(entry))
         field: found.key
         value: found.value
@@ -167,27 +168,27 @@ pkg_parse_common: fn(text: String, origin: String, config: Bool) -> PackageFacts
         }
         seen.push(field.copy())
         if value.starts_with("Output.") {
-            output: pkg_parse_output_value(field, value.removeprefix("Output.").trim())
+            output: pkg_parse_output_value(field, value.removeprefix("Output.").trim())!
             if facts.outputs.has_key(field) {
                 return Err(PackageParseError.Composition("output `{field}` is declared more than once"))
             }
             facts.outputs[field] = output.copy()
-            pkg_record_output_provenance(facts.provenance, "outputs.{field}", facts.origin, output)
-            next
+            pkg_record_output_provenance(^facts.provenance, "outputs.{field}", facts.origin, output)
+            skip
         }
-        facts.apply_field(field, value, config)
+        facts.apply_field(field, value, config)!
         declared_origin: facts.origin.copy()
-        pkg_record_declared_provenance(facts, field, declared_origin)
+        pkg_record_declared_provenance(^facts, field, declared_origin)
     }
     loop declared in inline {
-        if pkg_merge_config(facts, declared.facts) == .Err(error) {
+        if pkg_merge_config(^facts, declared.facts) == .Err(error) {
             return Err(PackageParseError.Composition(error.message()))
         }
         facts.inline_configs[declared.name] = declared.facts
     }
     if !config {
         facts.apply_strictness()
-        facts.validate_test_profiles()
+        facts.validate_test_profiles()!
     }
     Ok(facts)
 }
@@ -201,21 +202,28 @@ InlineConfigDecl: struct {
 impl PackageFacts {
     // Apply one top-level `field: value` of a Package (or Config) carrier.
     apply_field: fn(^self, field: String, value: String, config: Bool) PackageParseError! {
-        if config && pkg_package_only_field(field) {
-            return Err(PackageParseError.UnknownField(field))
+        if config && pkg_package_only_field(field)! {
+            return Err(PackageParseError.UnknownField(field.copy()))
         }
         if field == {
             MANIFEST_FIELD_NAME -> self.name = pkg_scalar(value)
             MANIFEST_FIELD_VERSION -> self.version = Val(pkg_scalar(value))
             "jet" -> self.jet = Val(pkg_scalar(value))
+            MANIFEST_FIELD_CORE -> {
+                raw: pkg_scalar(value)
+                if !pkg_core_pin_is_exact(raw) {
+                    return Err(PackageParseError.InvalidValue{field: MANIFEST_FIELD_CORE, value: raw})
+                }
+                self.core = Val(raw)
+            }
             "source" -> self.source = Val(pkg_scalar(value))
             "edition" -> self.edition = Val(pkg_scalar(value))
             "description" -> self.description = Val(pkg_scalar(value))
             "license" -> self.license = Val(pkg_scalar(value))
             "repository" -> self.repository = Val(pkg_scalar(value))
-            "target" -> return Err(PackageParseError.UnknownField(field))
-            "targets" -> self.targets = pkg_parse_target_profiles(pkg_record_body(value, "targets"))
-            "allocator" -> self.allocator = pkg_parse_program_allocator(value)
+            "target" -> return Err(PackageParseError.UnknownField(field.copy()))
+            "targets" -> self.targets = pkg_parse_target_profiles(pkg_record_body(value, "targets")!)!
+            "allocator" -> self.allocator = pkg_parse_program_allocator(value)!
             "log" -> {
                 raw: pkg_scalar(value)
                 if log_filter_bad_pair(raw) == .Val(pair) {
@@ -228,27 +236,27 @@ impl PackageFacts {
                 self.layer = Val(jet_ring_parse_manifest_layer(raw) ?? return Err(PackageParseError.InvalidValue{field: "runtime", value: raw}))
             }
             MANIFEST_BLOCK_DEPS -> {
-                parsed: pkg_parse_deps(pkg_record_body(value, MANIFEST_BLOCK_DEPS))
+                parsed: pkg_parse_deps(pkg_record_body(value, MANIFEST_BLOCK_DEPS)!)!
                 self.deps = parsed.sources.move()
                 self.dep_settings = parsed.settings.move()
             }
-            MANIFEST_BLOCK_BOUNDARIES -> self.boundaries = pkg_parse_boundaries(pkg_record_body(value, MANIFEST_BLOCK_BOUNDARIES))
-            "packages" -> self.packages = pkg_parse_packages(pkg_record_body(value, "packages"))
-            "dev" -> self.dev = pkg_parse_dev(value)
+            MANIFEST_BLOCK_BOUNDARIES -> self.boundaries = pkg_parse_boundaries(pkg_record_body(value, MANIFEST_BLOCK_BOUNDARIES)!)!
+            "packages" -> self.packages = pkg_parse_packages(pkg_record_body(value, "packages")!)!
+            "dev" -> self.dev = pkg_parse_dev(value)!
             MANIFEST_BLOCK_BUILD -> {
-                body: pkg_record_body(value, MANIFEST_BLOCK_BUILD)
-                self.build_profiles = pkg_parse_build(body)
-                self.build_allow = pkg_parse_build_allow(body)
+                body: pkg_record_body(value, MANIFEST_BLOCK_BUILD)!
+                self.build_profiles = pkg_parse_build(body)!
+                self.build_allow = pkg_parse_build_allow(body)!
             }
-            "test" -> self.test_profiles = pkg_parse_test_profiles(pkg_record_body(value, "test"))
-            "suites" -> self.test_suites = pkg_parse_test_suites(pkg_record_body(value, "suites"))
-            MANIFEST_BLOCK_SETTINGS -> self.settings = pkg_parse_settings(value)
-            "commands" -> self.commands = pkg_parse_command_settings(value)
-            "layers" -> self.layers = pkg_parse_layers(value)
-            "purposes" -> self.purposes = pkg_parse_purposes(value)
-            "services" -> self.services = pkg_parse_services(value)
+            "test" -> self.test_profiles = pkg_parse_test_profiles(pkg_record_body(value, "test")!)!
+            "suites" -> self.test_suites = pkg_parse_test_suites(pkg_record_body(value, "suites")!)!
+            MANIFEST_BLOCK_SETTINGS -> self.settings = pkg_parse_settings(value)!
+            "commands" -> self.commands = pkg_parse_command_settings(value)!
+            "layers" -> self.layers = pkg_parse_layers(value)!
+            "purposes" -> self.purposes = pkg_parse_purposes(value)!
+            "services" -> self.services = pkg_parse_services(value)!
             MANIFEST_BLOCK_OUTPUTS -> {
-                parsed: pkg_parse_outputs(value)
+                parsed: pkg_parse_outputs(value)!
                 loop name in pkg_manifest_sorted(parsed.keys().to_list()) {
                     if self.outputs.get(name) == {
                         .Val(existing) -> {
@@ -256,49 +264,49 @@ impl PackageFacts {
                                 return Err(PackageParseError.Composition("output `{name}` is declared with conflicting values: {pkg_debug_output(existing)} and {pkg_debug_output(parsed[name])}"))
                             }
                         }
-                        .None -> self.outputs[name] = parsed[name]
+                        .None -> self.outputs[name] = parsed[name].copy()
                     }
                 }
             }
-            "environments" -> self.environments = pkg_parse_environments(value)
-            "defaults" -> self.defaults = pkg_parse_string_map("defaults", value)
-            "grants" -> return Err(PackageParseError.RetiredAuthorityField{field: field, replacement: "authority.grants"})
-            "authority" -> self.apply_authority(pkg_parse_authority_value(value))
-            "policy" -> self.policy = pkg_parse_package_policy(pkg_record_body(value, "policy"))
+            "environments" -> self.environments = pkg_parse_environments(value)!
+            "defaults" -> self.defaults = pkg_parse_string_map("defaults", value)!
+            "grants" -> return Err(PackageParseError.RetiredAuthorityField{field: field.copy(), replacement: "authority.grants"})
+            "authority" -> self.apply_authority(pkg_parse_authority_value(value)!)
+            "policy" -> self.policy = pkg_parse_package_policy(pkg_record_body(value, "policy")!)!
             "strictness" -> {
                 self.strictness = Val(PackageStrictness.parse(value) ?? return Err(PackageParseError.InvalidValue{field: "strictness", value: value.trim()}))
             }
-            MANIFEST_BLOCK_MEMBERS -> self.members = pkg_parse_members(value)
+            MANIFEST_BLOCK_MEMBERS -> self.members = pkg_parse_members(value)!
             "configs" -> self.configs = pkg_parse_list(value)
             // U1/S52/E1209: reserved for a future feature; legal only empty.
             "dev_deps" | "patch" | "workspace" -> {
-                if pkg_record_entries(value, field).len() > 0 {
-                    return Err(PackageParseError.ReservedSection(field))
+                if pkg_record_entries(value, field)!.len() > 0 {
+                    return Err(PackageParseError.ReservedSection(field.copy()))
                 }
             }
-            else -> return Err(PackageParseError.UnknownField(field))
+            else -> return Err(PackageParseError.UnknownField(field.copy()))
         }
     }
 
-    apply_authority: fn(^self, authority: AuthorityBlock) Never! {
+    apply_authority: fn(^self, authority: AuthorityBlock) {
         if authority.allow != None || authority.deny != None {
             self.effects_enabled = true
-            self.effects_allow = authority.allow
-            self.effects_deny = authority.deny
+            self.effects_allow = authority.allow.copy()
+            self.effects_deny = authority.deny.copy()
         }
-        if authority.grants.len() > 0 -> self.grants = authority.grants
-        self.authority = PackageAuthority{allow: authority.allow, deny: authority.deny, needs: authority.needs, grants: authority.grants, trust: authority.trust, providers: authority.providers}
+        if authority.grants.len() > 0 { self.grants = authority.grants.copy() }
+        self.authority = PackageAuthority{allow: authority.allow.copy(), deny: authority.deny.copy(), needs: authority.needs.copy(), grants: authority.grants.copy(), trust: authority.trust.copy(), providers: authority.providers.copy()}
     }
 }
 
 // Fields only a Package root may declare; a Config naming one is an unknown
 // field (`members` has its own refusal).
 pkg_package_only_field: fn(field: String) -> Bool PackageParseError! {
-    if field == MANIFEST_BLOCK_MEMBERS -> return Err(PackageParseError.ConfigMembers)
+    if field == MANIFEST_BLOCK_MEMBERS { return Err(PackageParseError.ConfigMembers) }
     Ok(
         if field == {
             "jet" | "edition" | "description" | "license" | "repository" | "targets" | "allocator" | "log" | "runtime" | "packages" | "dev" | "grants" | "authority" | "policy" | "strictness" | "configs" -> true
-            MANIFEST_BLOCK_BOUNDARIES | MANIFEST_BLOCK_BUILD | MANIFEST_BLOCK_SETTINGS | "commands" | "layers" | "purposes" | "test" | "suites" -> true
+            MANIFEST_BLOCK_BOUNDARIES | MANIFEST_BLOCK_BUILD | MANIFEST_BLOCK_SETTINGS | MANIFEST_FIELD_CORE | "commands" | "layers" | "purposes" | "test" | "suites" -> true
             else -> false
         },
     )
@@ -306,12 +314,12 @@ pkg_package_only_field: fn(field: String) -> Bool PackageParseError! {
 
 // The full `policy: { … }` fact from one body.
 pkg_parse_package_policy: fn(body: String) -> PackagePolicy PackageParseError! {
-    guarantees: pkg_parse_guarantee_policy(body)
-    surface: pkg_parse_package_policy_surface(body)
+    guarantees: pkg_parse_guarantee_policy(body)!
+    surface: pkg_parse_package_policy_surface(body)!
     Ok(
         PackagePolicy{
-            declarations: pkg_parse_policy(body, true),
-            lints_deny: pkg_parse_lints_policy(body),
+            declarations: pkg_parse_policy(body, true)!,
+            lints_deny: pkg_parse_lints_policy(body)!,
             unsafe_paths: surface.unsafe_paths,
             memory_kernel: surface.memory_kernel,
             expert: surface.expert,
@@ -328,8 +336,8 @@ pkg_parse_package_policy: fn(body: String) -> PackagePolicy PackageParseError! {
 
 pkg_parse_outputs: fn(value: String) -> [String:OutputFact] PackageParseError! {
     ^outputs: [String:OutputFact]{}
-    loop entry in pkg_record_entries(value, "outputs") {
-        output: pkg_parse_output_value(entry.key, entry.value)
+    loop entry in pkg_record_entries(value, "outputs")! {
+        output: pkg_parse_output_value(entry.key, entry.value)!
         if outputs.has_key(entry.key) {
             return Err(PackageParseError.Composition("output `{entry.key}` is declared more than once"))
         }
@@ -339,12 +347,12 @@ pkg_parse_outputs: fn(value: String) -> [String:OutputFact] PackageParseError! {
 }
 
 pkg_parse_output_value: fn(key: String, raw: String) -> OutputFact PackageParseError! {
-    head: raw.split_once("{{")?.before ?? raw
+    head: raw.split_once("{{")?.before ?? raw.copy()
     kind_text: pkg_binder_trim_end_matches(pkg_trim_start_matches(head.trim(), "."), ".")
-    kind: pkg_output_kind_parse(kind_text)
-    raw_fields: pkg_named_entries_checked(pkg_record_body(raw, "output"), "outputs.{key}")
+    kind: pkg_output_kind_parse(kind_text)!
+    raw_fields: pkg_named_entries_checked(pkg_record_body(raw, "output")!, "outputs.{key}")!
     ^payload_fields: [String:OutputPayload]{}
-    loop field in raw_fields -> payload_fields[field.key] = pkg_parse_output_payload(field.value)
+    loop field in raw_fields { payload_fields[field.key] = pkg_parse_output_payload(field.value)! }
     ^fields: [String:String]{}
     loop field in raw_fields {
         name: field.key
@@ -353,7 +361,7 @@ pkg_parse_output_value: fn(key: String, raw: String) -> OutputFact PackageParseE
             return Err(PackageParseError.UnknownField("outputs.{key}.{name}"))
         }
         if name == "entry" && (value.trim().starts_with("\"") || !pkg_is_identifier(pkg_scalar(value))) {
-            return Err(PackageParseError.InvalidValue{field: "outputs.{key}.entry", value: value})
+            return Err(PackageParseError.InvalidValue{field: "outputs.{key}.entry", value: value.copy()})
         }
         if name == OUTPUT_FIELD_LOADABLE || name == OUTPUT_FIELD_NATIVE {
             is_bool: if payload_fields[name] == {
@@ -361,18 +369,18 @@ pkg_parse_output_value: fn(key: String, raw: String) -> OutputFact PackageParseE
                 .Null | .Number(_) | .String(_) | .Array(_) | .Object(_) -> false
             }
             if !is_bool {
-                return Err(PackageParseError.InvalidValue{field: "outputs.{key}.{name}", value: value})
+                return Err(PackageParseError.InvalidValue{field: "outputs.{key}.{name}", value: value.copy()})
             }
         }
         if name == OUTPUT_FIELD_BINDINGS && !pkg_payload_is_string_array(payload_fields[name]) {
-            return Err(PackageParseError.InvalidValue{field: "outputs.{key}.{name}", value: value})
+            return Err(PackageParseError.InvalidValue{field: "outputs.{key}.{name}", value: value.copy()})
         }
         fields[name] = pkg_scalar(value)
     }
-    Ok(OutputFact{kind: kind, name: fields.get("name") ?? key, entry: fields.get("entry"), fields: fields, payload: OutputPayload.Object(payload_fields)})
+    Ok(OutputFact{kind: kind, name: fields.get("name") ?? key.copy(), entry: fields.get("entry"), fields: fields, payload: OutputPayload.Object(payload_fields)})
 }
 
-pkg_payload_is_string_array: fn(payload: OutputPayload) -> Bool Never! {
+pkg_payload_is_string_array: fn(payload: OutputPayload) -> Bool {
     values: if payload == {
         .Array(values) -> values
         .Null | .Bool(_) | .Number(_) | .String(_) | .Object(_) -> {
@@ -390,23 +398,23 @@ pkg_payload_is_string_array: fn(payload: OutputPayload) -> Bool Never! {
 
 pkg_parse_output_payload: fn(input: String) -> OutputPayload PackageParseError! {
     value: pkg_binder_trim_end_matches(input.trim(), ",").trim()
-    if value == "" || value == "null" -> return Ok(OutputPayload.Null)
-    if value == "true" -> return Ok(OutputPayload.Bool(true))
-    if value == "false" -> return Ok(OutputPayload.Bool(false))
+    if value == "" || value == "null" { return Ok(OutputPayload.Null) }
+    if value == "true" { return Ok(OutputPayload.Bool(true)) }
+    if value == "false" { return Ok(OutputPayload.Bool(false)) }
     if value.starts_with("\"") && value.ends_with("\"") {
         return Ok(OutputPayload.String(pkg_scalar(value)))
     }
     if value.starts_with("[") && value.ends_with("]") {
         ^items: [OutputPayload]{}
         loop item in pkg_top_level_entries(pkg_binder_slice(value, 1, value.bytes().len() - 1)) {
-            items.push(pkg_parse_output_payload(item))
+            items.push(pkg_parse_output_payload(item)!)
         }
         return Ok(OutputPayload.Array(items))
     }
     if value.starts_with("{{") {
         ^object: [String:OutputPayload]{}
-        loop entry in pkg_named_entries_checked(pkg_record_body(value, "output payload"), "output payload") {
-            object[pkg_binder_trim_matches(entry.key, "\"")] = pkg_parse_output_payload(entry.value)
+        loop entry in pkg_named_entries_checked(pkg_record_body(value, "output payload")!, "output payload")! {
+            object[pkg_binder_trim_matches(entry.key, "\"")] = pkg_parse_output_payload(entry.value)!
         }
         return Ok(OutputPayload.Object(object))
     }
@@ -418,10 +426,10 @@ pkg_parse_output_payload: fn(input: String) -> OutputPayload PackageParseError! 
 
 // `str::parse::<f64>().is_ok()` over manifest numbers: optional sign, digits
 // with an optional fraction and exponent, or `inf`/`infinity`/`nan`.
-pkg_is_float_literal: fn(value: String) -> Bool Never! {
-    text: if value.starts_with("+") || value.starts_with("-") -> pkg_binder_tail(value, 1) else -> value
+pkg_is_float_literal: fn(value: String) -> Bool {
+    text: if value.starts_with("+") || value.starts_with("-") { pkg_binder_tail(value, 1) } else { value.copy() }
     lower: pkg_ascii_lower(text)
-    if lower == "inf" || lower == "infinity" || lower == "nan" -> return true
+    if lower == "inf" || lower == "infinity" || lower == "nan" { return true }
     raw: text.bytes()
     ^index: 0
     ^digits: 0
@@ -436,26 +444,26 @@ pkg_is_float_literal: fn(value: String) -> Bool Never! {
             digits += 1
         }
     }
-    if digits == 0 -> return false
+    if digits == 0 { return false }
     if index < raw.len() && (Int{raw[index]} == 101 || Int{raw[index]} == 69) {
         index += 1
-        if index < raw.len() && (Int{raw[index]} == 43 || Int{raw[index]} == 45) -> index += 1
+        if index < raw.len() && (Int{raw[index]} == 43 || Int{raw[index]} == 45) { index += 1 }
         ^exponent_digits: 0
         loop index < raw.len() && (Int{raw[index]}) >= 48 && (Int{raw[index]}) <= 57 {
             index += 1
             exponent_digits += 1
         }
-        if exponent_digits == 0 -> return false
+        if exponent_digits == 0 { return false }
     }
     index == raw.len()
 }
 
 pkg_parse_environments: fn(value: String) -> [String:EnvironmentFact] PackageParseError! {
     ^environments: [String:EnvironmentFact]{}
-    loop entry in pkg_record_entries(value, "environments") {
+    loop entry in pkg_record_entries(value, "environments")! {
         key: entry.key
         ^fields: [String:String]{}
-        loop field in pkg_named_entries_checked(pkg_record_body(entry.value, "environment"), "environments.{key}") {
+        loop field in pkg_named_entries_checked(pkg_record_body(entry.value, "environment")!, "environments.{key}")! {
             if field.key == {
                 "name" | "tools" | "services" | "secrets" -> fields[field.key] = field.value
                 else -> return Err(PackageParseError.UnknownField("environments.{key}.{field.key}"))
@@ -463,18 +471,18 @@ pkg_parse_environments: fn(value: String) -> [String:EnvironmentFact] PackagePar
         }
         name: if fields.get("name") == {
             .Val(raw) -> pkg_scalar(raw)
-            .None -> key
+            .None -> key.copy()
         }
         tools: if fields.get("tools") == {
             .Val(raw) -> pkg_parse_list(raw)
             .None -> [String]{}
         }
         services: if fields.get("services") == {
-            .Val(raw) -> pkg_parse_services(raw)
+            .Val(raw) -> pkg_parse_services(raw)!
             .None -> [String:ServiceFact]{}
         }
         secrets: if fields.get("secrets") == {
-            .Val(raw) -> pkg_parse_string_map("secrets", raw)
+            .Val(raw) -> pkg_parse_string_map("secrets", raw)!
             .None -> [String:String]{}
         }
         if environments.has_key(key) {
@@ -487,10 +495,10 @@ pkg_parse_environments: fn(value: String) -> [String:EnvironmentFact] PackagePar
 
 pkg_parse_services: fn(value: String) -> [String:ServiceFact] PackageParseError! {
     ^services: [String:ServiceFact]{}
-    loop entry in pkg_record_entries(value, "services") {
+    loop entry in pkg_record_entries(value, "services")! {
         key: entry.key
         ^fields: [String:String]{}
-        loop field in pkg_named_entries_checked(pkg_record_body(entry.value, "service"), "services.{key}") {
+        loop field in pkg_named_entries_checked(pkg_record_body(entry.value, "service")!, "services.{key}")! {
             if !pkg_service_field_allowed(field.key) {
                 return Err(PackageParseError.UnknownField("services.{key}.{field.key}"))
             }
@@ -525,18 +533,18 @@ pkg_parse_services: fn(value: String) -> [String:ServiceFact] PackageParseError!
 pkg_parse_members: fn(input: String) -> [MemberRef] PackageParseError! {
     value: input.trim()
     if value.starts_with("find(") {
-        inner: pkg_binder_trim_end_matches(pkg_trim_start_matches(value, "find("), ")")
+        inner: pkg_binder_trim_end_matches(pkg_trim_start_matches(value.copy(), "find("), ")")
         return Ok([MemberRef]{MemberRef.Find(pkg_scalar(inner))})
     }
     if !value.starts_with("[") {
-        return Err(PackageParseError.InvalidValue{field: "members", value: value})
+        return Err(PackageParseError.InvalidValue{field: "members", value: value.copy()})
     }
     ^members: [MemberRef]{}
-    loop path in pkg_parse_list(value) -> members.push(MemberRef.Path(path))
+    loop path in pkg_parse_list(value.copy()) { members.push(MemberRef.Path(path)) }
     Ok(members)
 }
 
-pkg_output_field_allowed: fn(kind: OutputKind, field: String) -> Bool Never! {
+pkg_output_field_allowed: fn(kind: OutputKind, field: String) -> Bool {
     allowed: if kind == {
         .Library -> [String]{"name", "modules", "entry", OUTPUT_FIELD_LOADABLE, OUTPUT_FIELD_NATIVE, OUTPUT_FIELD_BINDINGS}
         .Executable | .Service | .Check -> [String]{"name", "entry"}
@@ -549,12 +557,12 @@ pkg_output_field_allowed: fn(kind: OutputKind, field: String) -> Bool Never! {
 
 PKG_SERVICE_FIELDS: [String]{"enable", "from", "ports", "ready", "run", "restart", "watch", "after", "before_start", "sockets", "shutdown", "depends_on", "health", "limits", "logs"}
 
-pkg_service_field_allowed: fn(field: String) -> Bool Never! { PKG_SERVICE_FIELDS.contains(field) }
+pkg_service_field_allowed: fn(field: String) -> Bool { PKG_SERVICE_FIELDS.contains(field) }
 
 // `settings: { tls: Bool = true }` — a name, a Tier-0 type, and a default.
 pkg_parse_settings: fn(value: String) -> [String:SettingDecl] PackageParseError! {
     ^out: [String:SettingDecl]{}
-    loop entry in pkg_record_entries(value, "settings") {
+    loop entry in pkg_record_entries(value, "settings")! {
         key: pkg_binder_trim_matches(entry.key, "\"")
         parts: entry.value.split_once("=") ?? return Err(PackageParseError.InvalidValue{field: "settings.{key}", value: entry.value})
         ty: parts.before.trim()
@@ -578,7 +586,7 @@ pkg_parse_settings: fn(value: String) -> [String:SettingDecl] PackageParseError!
 // written; the CLI reads and checks both against its flag registry.
 pkg_parse_command_settings: fn(value: String) -> [ManifestEntry] PackageParseError! {
     ^out: [ManifestEntry]{}
-    loop entry in pkg_record_entries(value, "commands") {
+    loop entry in pkg_record_entries(value, "commands")! {
         quoted: entry.key.len() >= 2 && entry.key.starts_with("\"") && entry.key.ends_with("\"")
         if !quoted {
             return Err(PackageParseError.InvalidValue{field: "commands", value: entry.key})
@@ -598,9 +606,9 @@ pkg_parse_command_settings: fn(value: String) -> [ManifestEntry] PackageParseErr
 // value a non-empty quoted text, kept unquoted.
 pkg_parse_purposes: fn(value: String) -> [ManifestEntry] PackageParseError! {
     ^out: [ManifestEntry]{}
-    loop entry in pkg_record_entries(value, "purposes") {
+    loop entry in pkg_record_entries(value, "purposes")! {
         key: entry.key.trim()
-        if !pkg_purpose_key(key) -> return Err(PackageParseError.UnknownField("purposes.{key}"))
+        if !pkg_purpose_key(key) { return Err(PackageParseError.UnknownField("purposes.{key}")) }
         written: pkg_binder_trim_end_matches(entry.value.trim(), ",").trim()
         text: pkg_scalar(written)
         if !written.starts_with("\"") || text.trim() == "" {
@@ -620,31 +628,93 @@ pkg_parse_purposes: fn(value: String) -> [ManifestEntry] PackageParseError! {
 // `app.Permission` enum (CORE_ENUM_CASE_ROWS), lowercased.
 pkg_purpose_key: fn(key: String) -> Bool {
     loop permission in core_enum_cases("Permission") ?? return false {
-        if permission.lower() == key -> return true
+        if permission.lower() == key { return true }
     }
     false
 }
 
-// `layers: { base: ["core.mem"], values: ["core.text"] }`: the module layer
-// table, lowest layer first, each layer a list of module names. A module is
-// listed in one layer only.
+// `layers: [ui, app, domain, storage]` (or grouped entries such as
+// `layers: [services: ["core.http", "core.web"], prelude: ["core.mem"]]`):
+// the module layer table, top layer first, where imports may only point to the
+// same layer or a later (lower) layer. Each layer name and each module name
+// appears at most once.
+//
+// Temporary bootstrap compatibility: legacy lowest-first `layers: { ... }`
+// records (still carried by `Compiler/package.jet` for stage-1 bootstrap and
+// untouched member manifests) are accepted and reversed into top-first order.
 pkg_parse_layers: fn(value: String) -> [ModuleLayer] PackageParseError! {
-    ^layers: [ModuleLayer]{}
-    ^listed: [String]{}
-    loop entry in pkg_record_entries(value, "layers") {
-        modules: pkg_parse_string_list(entry.value) ?? return Err(PackageParseError.InvalidValue{field: "layers.{entry.key}", value: entry.value})
-        loop module_name in modules {
-            if module_name == "" {
-                return Err(PackageParseError.InvalidValue{field: "layers.{entry.key}", value: entry.value})
+    trimmed: value.trim()
+    if pkg_strip_wrapped(trimmed.copy(), "[", "]") == .Val(inner) {
+        ^layers: [ModuleLayer]{}
+        ^seen_layers: [String]{}
+        ^listed: [String]{}
+        loop raw_entry in pkg_top_level_entries(inner) {
+            entry: raw_entry.trim()
+            if entry.copy() == "" { skip }
+            ^layer_name: ""
+            ^modules: [String]{}
+            if pkg_split_field(entry.copy()) == {
+                .Val(field) -> {
+                    layer_name = pkg_unquote(field.key.trim())
+                    if layer_name == "" || !pkg_is_identifier(layer_name) {
+                        return Err(PackageParseError.InvalidValue{field: "layers", value: entry.copy()})
+                    }
+                    parsed: pkg_parse_string_list(field.value) ?? return Err(PackageParseError.InvalidValue{field: "layers.{layer_name}", value: field.value})
+                    if parsed.len() == 0 {
+                        return Err(PackageParseError.InvalidValue{field: "layers.{layer_name}", value: field.value})
+                    }
+                    modules = parsed
+                }
+                .None -> {
+                    name: pkg_unquote(entry.copy())
+                    if name == "" || !pkg_is_identifier(name) {
+                        return Err(PackageParseError.InvalidValue{field: "layers", value: entry.copy()})
+                    }
+                    layer_name = name
+                    modules.push("{layer_name}")
+                }
             }
-            if listed.contains(module_name) {
-                return Err(PackageParseError.Composition("module `{module_name}` is listed in more than one layer"))
+            if seen_layers.contains(layer_name) {
+                return Err(PackageParseError.Composition("layer `{layer_name}` is declared more than once"))
             }
-            listed.push(module_name.copy())
+            seen_layers.push("{layer_name}")
+            loop module_name in modules {
+                if module_name == "" {
+                    return Err(PackageParseError.InvalidValue{field: "layers.{layer_name}", value: entry.copy()})
+                }
+                if listed.contains(module_name) {
+                    return Err(PackageParseError.Composition("module `{module_name}` is listed in more than one layer"))
+                }
+                listed.push("{module_name}")
+            }
+            layers.push(ModuleLayer{name: layer_name, modules: modules})
         }
-        layers.push(ModuleLayer{name: entry.key.copy(), modules: modules})
+        return Ok(layers)
     }
-    Ok(layers)
+    if trimmed.starts_with("{{") {
+        ^legacy: [ModuleLayer]{}
+        ^listed: [String]{}
+        loop entry in pkg_record_entries(trimmed.copy(), "layers")! {
+            modules: pkg_parse_string_list(entry.value) ?? return Err(PackageParseError.InvalidValue{field: "layers.{entry.key}", value: entry.value})
+            loop module_name in modules {
+                if module_name == "" {
+                    return Err(PackageParseError.InvalidValue{field: "layers.{entry.key}", value: entry.value})
+                }
+                if listed.contains(module_name) {
+                    return Err(PackageParseError.Composition("module `{module_name}` is listed in more than one layer"))
+                }
+                listed.push("{module_name}")
+            }
+            legacy.push(ModuleLayer{name: "{entry.key}", modules: modules})
+        }
+        ^layers: [ModuleLayer]{}
+        loop {
+            item: legacy.pop() ?? break
+            layers.push(item)
+        }
+        return Ok(layers)
+    }
+    Err(PackageParseError.MalformedField("layers: expected `[top, ..., bottom]`"))
 }
 
 // The user settings file (`settings.jet` in the user's Jet configuration
@@ -655,12 +725,12 @@ pkg_parse_user_settings: fn(text: String) -> [ManifestEntry] PackageParseError! 
     ^seen: false
     loop entry in pkg_top_level_entries(pkg_strip_comments(text)) {
         found: pkg_split_field(entry) ?? return Err(PackageParseError.MalformedField(entry))
-        if found.key != "commands" -> return Err(PackageParseError.UnknownField(found.key))
+        if found.key != "commands" { return Err(PackageParseError.UnknownField(found.key)) }
         if seen {
             return Err(PackageParseError.Composition("`commands` is declared more than once"))
         }
         seen = true
-        out = pkg_parse_command_settings(found.value)
+        out = pkg_parse_command_settings(found.value)!
     }
     Ok(out)
 }
@@ -672,20 +742,20 @@ pkg_package_command_settings: fn(text: String) -> [ManifestEntry] PackageParseEr
     ^out: [ManifestEntry]{}
     ^seen: false
     loop entry in pkg_top_level_entries(pkg_strip_comments(text)) {
-        found: pkg_split_field(entry) ?? next
-        if found.key != "commands" -> next
+        found: pkg_split_field(entry) ?? skip
+        if found.key != "commands" { skip }
         if seen {
             return Err(PackageParseError.Composition("`commands` is declared more than once"))
         }
         seen = true
-        out = pkg_parse_command_settings(found.value)
+        out = pkg_parse_command_settings(found.value)!
     }
     Ok(out)
 }
 
 pkg_parse_string_map: fn(field: String, value: String) -> [String:String] PackageParseError! {
     ^map: [String:String]{}
-    loop entry in pkg_record_entries(value, field) {
+    loop entry in pkg_record_entries(value, field)! {
         key: pkg_binder_trim_matches(entry.key, "\"")
         text: pkg_scalar(entry.value)
         if map.get(key) == .Val(existing) {
@@ -703,23 +773,23 @@ pkg_parse_string_map: fn(field: String, value: String) -> [String:String] Packag
 pkg_config_wrapper: fn(text: String) -> ManifestEntry? PackageParseError! {
     split: pkg_split_package_binding(text) ?? return Ok(None)
     ^value: split.right.trim()
-    if !value.starts_with("Config") -> return Ok(None)
+    if !value.starts_with("Config") { return Ok(None) }
     name: split.left.trim()
-    if name == "" -> return Err(PackageParseError.MalformedField(text.trim()))
+    if name == "" { return Err(PackageParseError.MalformedField(text.trim())) }
     value = value.removeprefix("Config").trim_start()
-    if !value.starts_with("{{") -> return Err(PackageParseError.MissingRecord("Config"))
-    Ok(Val(ManifestEntry{key: name, value: pkg_record_body(value, "Config")}))
+    if !value.starts_with("{{") { return Err(PackageParseError.MissingRecord("Config")) }
+    Ok(Val(ManifestEntry{key: name, value: pkg_record_body(value, "Config")!}))
 }
 
 // Whether a top-level manifest entry is the package's build function,
 // `build: fn(…)`.
-pkg_is_build_entry_decl: fn(entry: String) -> Bool Never! {
+pkg_is_build_entry_decl: fn(entry: String) -> Bool {
     rest: entry.trim_start()
-    if !rest.starts_with(BUILD_ENTRY_FN) -> return false
+    if !rest.starts_with(BUILD_ENTRY_FN) { return false }
     after: rest.removeprefix(BUILD_ENTRY_FN).trim_start()
-    if !after.starts_with(":") || after.starts_with("::") -> return false
+    if !after.starts_with(":") || after.starts_with("::") { return false }
     value: after.removeprefix(":").trim_start()
-    if !value.starts_with("fn") -> return false
+    if !value.starts_with("fn") { return false }
     first: pkg_bytes_code(value.removeprefix("fn").bytes(), 0)
     !(pkg_bytes_is_word(first) || first >= 128)
 }

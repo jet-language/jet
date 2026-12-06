@@ -38,7 +38,7 @@
 // image's, or jet_core.o's in a full link (JetCLI Host.jet).
 use {
     jet_backend.[X64DataExport]
-    jet_foundation.[Interner, CompilerThreads, DeclTable, FnBody, ModuleID, Span, SymbolTable, TConstantDef, TImplDef, TTypeDef, Type, compiler_transfer_rows, foundation_byte_text, name_column_get, name_column_set, name_column_sorted, name_count, name_index, name_intern, name_table_sized, sha256_bytes, sha256_hex_bytes]
+    jet_foundation.[Interner, CompilerThreads, DeclTable, FnBody, ModuleID, Span, SymbolTable, TConstantDef, TImplDef, TTypeDef, Type, compiler_transfer_rows, foundation_byte_text, name_column_set, name_column_sorted, name_count, name_index, name_intern, name_table_sized, sha256_bytes, sha256_hex_bytes, TYPE_ID_UNIT, TypeID, type_is_none, type_or, type_none]
     jet_sema.[SemaCheckedForeignFunction]
 }
 
@@ -95,7 +95,7 @@ IR_CORE_EXCLUSIONS: [IRCoreExclusion]{
 }
 
 // The IR_CORE_EXCLUSIONS row of `reason`, or None.
-ir_core_exclusion: fn(reason: String) -> IRCoreExclusion? Never! {
+ir_core_exclusion: fn(reason: String) -> IRCoreExclusion? {
     loop row in IR_CORE_EXCLUSIONS {
         if row.reason == reason {
             return Val(IRCoreExclusion{reason: row.reason, exported: row.exported})
@@ -138,16 +138,16 @@ IR_CORE_CELL_KINDS: [String]{"storage:", "memo:", "shared-site:"}
 // Whether the IRModule.constant_rows key `key` names a writable cell.
 ir_core_cell_key: fn(key: String) -> Bool {
     loop kind in IR_CORE_CELL_KINDS {
-        if key.starts_with(kind) -> return true
+        if key.starts_with(kind) { return true }
     }
     false
 }
 
 // The symbol of the Core function keyed `key`.
-ir_core_symbol: fn(key: String) -> String Never! { ir_core_symbol_in(IR_CORE_FUNCTION_PREFIX, key) }
+ir_core_symbol: fn(key: String) -> String { ir_core_symbol_in(IR_CORE_FUNCTION_PREFIX, key) }
 
 // The symbol of the Core cell keyed `key` in IRModule.constant_rows.
-ir_core_cell_symbol: fn(key: String) -> String Never! {
+ir_core_cell_symbol: fn(key: String) -> String {
     ir_core_symbol_in(IR_CORE_CELL_PREFIX, key)
 }
 
@@ -161,7 +161,7 @@ IR_DEBUG_CELL_PREFIX: "jet_debug_cell_"
 // of IR_DEBUG_CELL_PREFIX and its key, but for a symbol two keys make. A
 // debugger's evaluation, built apart from the image, addresses the cells
 // the program runs by them (ir_debug_cells_bind).
-ir_debug_cell_exports: fn(m: IRModule) -> [X64DataExport] Never! {
+ir_debug_cell_exports: fn(m: IRModule) -> [X64DataExport] {
     ^named: [X64DataExport]{}
     // The symbols the cells make, each export's symbol id, and how many
     // cells make each symbol, by id (id 0, the empty name, none).
@@ -170,11 +170,11 @@ ir_debug_cell_exports: fn(m: IRModule) -> [X64DataExport] Never! {
     ^counts: [Int]{0}
     loop cell in name_column_sorted(m.constant_rows_keys, m.constant_rows) {
         if cell.local < 0 || !ir_core_cell_key(cell.key) || m.core_cells.get(cell.local) != None {
-            next
+            skip
         }
         symbol: ir_core_symbol_in(IR_DEBUG_CELL_PREFIX, cell.key)
-        id: name_index(name_intern(symbols, symbol))
-        if id == counts.len() -> counts.push(0)
+        id: name_index(name_intern(^symbols, symbol))
+        if id == counts.len() { counts.push(0) }
         counts[id] = counts[id] + 1
         ids.push(id)
         named.push(X64DataExport{data: cell.local, symbol: symbol})
@@ -182,7 +182,7 @@ ir_debug_cell_exports: fn(m: IRModule) -> [X64DataExport] Never! {
     ^kept: [X64DataExport]{}
     ^at: 0
     loop export in named.move() {
-        if counts[ids[at]] == 1 -> kept.push(export)
+        if counts[ids[at]] == 1 { kept.push(export) }
         at += 1
     }
     kept
@@ -193,24 +193,27 @@ ir_debug_cell_exports: fn(m: IRModule) -> [X64DataExport] Never! {
 // (ir_debug_cell_exports), so the evaluation reads and writes the
 // program's cell, not a copy. An image that holds no such symbol refuses
 // the evaluation's placement.
-ir_debug_cells_bind: fn(m: ^IRModule) Never! {
-    loop export in ir_debug_cell_exports(m) -> m.core_cells[export.data] = export.symbol
+ir_debug_cells_bind: fn(m: ^IRModule) {
+    loop export in ir_debug_cell_exports(m) {
+        symbol: ir_name_of(^m, export.symbol)
+        m.core_cells[export.data] = symbol
+    }
 }
 
 // `prefix`, then `text` made a C identifier (each byte outside [0-9A-Za-z]
 // an underscore), `_` and the first 8 hex digits of `text`'s SHA-256, which
 // tell apart two texts that make the same identifier.
-ir_core_symbol_in: fn(prefix: String, text: String) -> String Never! {
+ir_core_symbol_in: fn(prefix: String, text: String) -> String {
     raw: text.bytes()
     ^bytes: [U8]{}
-    loop byte in prefix.bytes() -> bytes.push(byte)
+    loop byte in prefix.bytes() { bytes.push(byte) }
     loop byte in raw {
         alphanumeric: (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
-        bytes.push(if alphanumeric -> byte else -> U8{95})
+        bytes.push(if alphanumeric { byte } else { U8{95} })
     }
     bytes.push(U8{95})
-    digest: sha256_hex_bytes(sha256_bytes(raw[0..<raw.len()]))
-    loop byte in digest.slice(0..<8).bytes() -> bytes.push(byte)
+    digest: sha256_hex_bytes(sha256_bytes(raw))
+    loop byte in digest.slice(0..<8).bytes() { bytes.push(byte) }
     // Valid UTF-8: `prefix`'s own bytes, then ASCII alphanumerics and `_`, then ASCII hex digits, so the lossy decode keeps every byte.
     String.from_bytes_lossy(bytes)
 }
@@ -218,14 +221,14 @@ ir_core_symbol_in: fn(prefix: String, text: String) -> String Never! {
 // The IR signature of function `id`: each parameter slot's layout, then the
 // result's (ir_export_abi), as `size/align/class` words; a caller that
 // passes the same layouts calls it by its convention.
-ir_core_signature: fn(m: IRModule, id: Int) -> String Never! {
+ir_core_signature: fn(m: IRModule, id: Int) -> String {
     abi: ir_export_abi(m, id, "")
-    words: loop layout in abi.parameters -> ir_core_layout(layout)
-    result: if abi.result == .Val(layout) -> ir_core_layout(layout) else -> "void"
+    words: [loop layout in abi.parameters { ir_core_layout(layout) }]
+    result: if abi.result == .Val(layout) { ir_core_layout(layout) } else { "void" }
     "({words.join(",")})->{result}"
 }
 
-ir_core_layout: fn(layout: IRExportLayout) -> String Never! {
+ir_core_layout: fn(layout: IRExportLayout) -> String {
     "{layout.size}/{layout.align}/{layout.class}"
 }
 
@@ -234,13 +237,13 @@ ir_core_layout: fn(layout: IRExportLayout) -> String Never! {
 // is Core's or the Prelude's) and outside the Core packages `lowered` names
 // (ir_core_package), and every function they reach, on up to `threads`
 // threads; the other inputs as ir_build_program's.
-ir_build_core_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTable, interner: ^^Interner, type_defs: ^^[TTypeDef], impls: ^^[TImplDef], sources: ^^IRSourceTexts, constants: ^^[TConstantDef], foreign: ^^[SemaCheckedForeignFunction], entry_module: ModuleID, lowered: [String], threads: CompilerThreads) -> IRCoreLibrary Never! {
+ir_build_core_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTable, interner: ^^Interner, type_defs: ^^[TTypeDef], impls: ^^[TImplDef], sources: ^^IRSourceTexts, constants: ^^[TConstantDef], foreign: ^^[SemaCheckedForeignFunction], entry_module: ModuleID, lowered: [String], threads: CompilerThreads) -> IRCoreLibrary {
     ^p: ir_program_new(functions, decls, symbols, interner, type_defs, impls, sources, constants, threads)
     p.quiet_points = ir_core_quiet_points(p)
     p.sentries = true
     p.user_values = true
     p.zone_table = true
-    ir_foreign_index(p, foreign, decls)
+    ir_foreign_index(^p, foreign, decls)
     skipped: [IRBuildFailure]{}
     ir_core_library_from(p, entry_module, lowered, skipped, threads)
 }
@@ -254,7 +257,7 @@ ir_build_core_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^Sy
 ir_core_quiet_points: fn(p: IRProgram) -[]> [Int:Bool] {
     ^kept: [Int:Bool]{}
     loop (row, _) in p.quiet_points {
-        if p.constant_defs[row].visibility != .Public -> kept[row] = true
+        if p.constant_defs[row].visibility != .Public { kept[row] = true }
     }
     kept
 }
@@ -264,13 +267,13 @@ ir_core_quiet_points: fn(p: IRProgram) -[]> [Int:Bool] {
 // `__core_<package>_<part>` name it after their prefix, up to the first `.`
 // or `_`. Any other module (Core/App's `app`, the root `core`, a Prelude
 // module) is named up to its first `.` or `_` as well.
-ir_core_package: fn(module_name: String) -> String Never! {
+ir_core_package: fn(module_name: String) -> String {
     ^start: 0
-    if module_name.starts_with("core.") -> start = 5
-    if module_name.starts_with("__core_") -> start = 7
+    if module_name.starts_with("core.") { start = 5 }
+    if module_name.starts_with("__core_") { start = 7 }
     bytes: module_name.bytes()
     ^end: start
-    loop end < bytes.len() && bytes[end] != (U8{46}) && bytes[end] != (U8{95}) -> end += 1
+    loop end < bytes.len() && bytes[end] != (U8{46}) && bytes[end] != (U8{95}) { end += 1 }
     foundation_byte_text(bytes, start, end)
 }
 
@@ -283,22 +286,22 @@ ir_core_package: fn(module_name: String) -> String Never! {
 // call stands in for. Each round skips at least one more root, so the
 // rounds end. A failure in a function no root is (one a root reaches)
 // fails the library.
-ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: [String], skipped: ^^[IRBuildFailure], threads: CompilerThreads) -> IRCoreLibrary Never! {
-    ^p: program.move()
+ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: [String], skipped: ^^[IRBuildFailure], threads: CompilerThreads) -> IRCoreLibrary {
+    p: program.move()
     // By the first row of each key (ir_function_row): the skipped roots,
     // then the ones this round builds.
-    ^left_out: (loop _ in 0..<p.functions.len() -> false)
+    ^left_out: ([loop _ in 0..<p.functions.len() { false }])
     loop failure in skipped {
-        if ir_function_row(p, failure.key) == .Val(row) -> left_out[row] = true
+        if ir_function_row(p, failure.key) == .Val(row) { left_out[row] = true }
     }
     ^roots: [IRWaveJob]{}
     ^keys: [String]{}
     // The facts lines of the keys that are not roots, each on its first row.
     ^facts: [String]{}
-    ^rooted: (loop _ in 0..<p.functions.len() -> false)
+    ^rooted: ([loop _ in 0..<p.functions.len() { false }])
     loop row in 0..<p.functions.len() {
         function: p.functions[row]
-        if function.module_identity == entry_module -> next
+        if function.module_identity == entry_module { skip }
         first: ir_function_row(p, function.key) ?? row
         reason: if {
             lowered.contains(ir_core_package(function.module_name)) -> "lowered"
@@ -308,8 +311,8 @@ ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: 
             else -> ""
         }
         if reason != "" {
-            if first == row -> facts.push(ir_core_fact_line(function.key, reason))
-            next
+            if first == row { facts.push(ir_core_fact_line(function.key, reason)) }
+            skip
         }
         roots.push(IRWaveJob{key: function.key.copy(), row: row, args: [Type]{}, lambda: -1, part: -1, local: -1})
         keys.push(function.key.copy())
@@ -330,25 +333,25 @@ ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: 
             return IRCoreLibrary{program: built.program.move(), failures: built.failures.move(), errors: [String]{}, exports: [IRLibraryExport]{}, data: [X64DataExport]{}, rows: [IRCoreExport]{}, skipped: skipped.move(), facts: [String]{}}
         }
         ^more: skipped.move()
-        compiler_transfer_rows<IRBuildFailure>(more, built.failures)
+        compiler_transfer_rows<IRBuildFailure>(^more, ^built.failures)
         // The build left interner_empty() in the program's interner's place
         // (ir_build_waves_parted) and gave the merged module the interner
         // only when it holds rows (ir_merge_with); without them the program
         // keeps the empty one.
-        if built.program.interner.pop() == .Val(table) -> kept.program.interner = table
+        if built.program.interner.pop() == .Val(table) { kept.program.interner = table }
         return ir_core_library_from(kept.program.move(), entry_module, lowered, more, threads)
     }
-    ^m: built.program.move()
+    m: built.program.move()
     callers: ir_core_callers(m)
-    open: ir_core_open(m, callers)
+    open: ir_core_open(kept.program, m, callers)
     values: ir_core_function_values(m, callers)
     ^exports: [IRLibraryExport]{}
     ^rows: [IRCoreExport]{}
     ^errors: [String]{}
     loop key in keys {
-        id: name_column_get(m.function_rows_keys, m.function_rows, key) ?? {
+        id: ir_keyed_function(m, key) ?? {
             errors.push("Core function {key} was rooted but not built")
-            next
+            skip
         }
         reason: if {
             open[id] -> "open_dispatch"
@@ -357,16 +360,16 @@ ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: 
             else -> IR_CORE_SEALED
         }
         facts.push(ir_core_fact_line(key, reason))
-        if open[id] -> next
+        if open[id] { skip }
         symbol: ir_core_symbol(key)
-        exports.push(IRLibraryExport{function: id, symbol: symbol, init_priority: -1, fini_priority: -1, guards: [Int]{}})
+        exports.push(IRLibraryExport{function: id, symbol: symbol.copy(), init_priority: -1, fini_priority: -1, guards: [Int]{}})
         rows.push(IRCoreExport{symbol: symbol, key: key, signature: ir_core_signature(m, id)})
     }
     ^data: [X64DataExport]{}
     loop cell in name_column_sorted(m.constant_rows_keys, m.constant_rows) {
-        if cell.local < 0 || !ir_core_cell_key(cell.key) -> next
+        if cell.local < 0 || !ir_core_cell_key(cell.key) { skip }
         symbol: ir_core_cell_symbol(cell.key)
-        data.push(X64DataExport{data: cell.local, symbol: symbol})
+        data.push(X64DataExport{data: cell.local, symbol: symbol.copy()})
         rows.push(IRCoreExport{symbol: symbol, key: cell.key, signature: IR_CORE_DATA})
     }
     rows.sort_by(fn(left: IRCoreExport, right: IRCoreExport) { left.symbol <=> right.symbol })
@@ -381,7 +384,7 @@ ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: 
     ^unique: [String]{}
     loop facts.len() > 0 {
         line: facts.pop() ?? break
-        if unique.len() > 0 && unique[unique.len() - 1] == line -> next
+        if unique.len() > 0 && unique[unique.len() - 1] == line { skip }
         unique.push(line)
     }
     IRCoreLibrary{program: m, failures: [IRBuildFailure]{}, errors: errors, exports: exports, data: data, rows: rows, skipped: skipped.move(), facts: unique}
@@ -389,17 +392,17 @@ ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: 
 
 // The Core export list (`<prefix>.exports`, JetCLI CoreLibrary.jet): one
 // `symbol<TAB>key<TAB>signature` line per row, sorted by symbol.
-ir_core_exports_text: fn(rows: [IRCoreExport]) -> String Never! {
-    ^lines: loop row in rows -> "{row.symbol}\t{row.key}\t{row.signature}"
+ir_core_exports_text: fn(rows: [IRCoreExport]) -> String {
+    lines: [loop row in rows { "{row.symbol}\t{row.key}\t{row.signature}" }]
     lines.join("\n")
 }
 
 // One line of the Core facts list: the function's key and its reason.
-ir_core_fact_line: fn(key: String, reason: String) -> String Never! { "{key}\t{reason}" }
+ir_core_fact_line: fn(key: String, reason: String) -> String { "{key}\t{reason}" }
 
 // The Core facts list (`<prefix>.facts`, JetCLI CoreLibrary.jet): its
 // lines (ir_core_fact_line), sorted.
-ir_core_facts_text: fn(facts: [String]) -> String Never! { facts.join("\n") }
+ir_core_facts_text: fn(facts: [String]) -> String { facts.join("\n") }
 
 // Where the Core facts list `facts` (ir_core_facts_text) and export list
 // `exports` (ir_core_exports_text) disagree, one line each, else none:
@@ -408,31 +411,31 @@ ir_core_facts_text: fn(facts: [String]) -> String Never! { facts.join("\n") }
 // keep names one, and every reason is IR_CORE_SEALED or an
 // IR_CORE_EXCLUSIONS row. A pack whose lists disagree would bind a program
 // to code its facts don't describe.
-ir_core_facts_disagree: fn(facts: String, exports: String) -> [String] Never! {
+ir_core_facts_disagree: fn(facts: String, exports: String) -> [String] {
     ^problems: [String]{}
     ^exported: [String]{}
     loop line in exports.split("\n") {
         columns: line.split("\t").to_list()
-        if columns.len() == 3 && columns[2] != IR_CORE_DATA -> exported.push(columns[1])
+        if columns.len() == 3 && columns[2] != IR_CORE_DATA { exported.push(columns[1].copy()) }
     }
     exported.sort()
     ^listed: [String]{}
     loop line in facts.split("\n") {
-        if line == "" -> next
+        if line == "" { skip }
         columns: line.split("\t").to_list()
         if columns.len() != 2 {
             problems.push("the Core facts row `{line}` is not `key<TAB>reason`")
-            next
+            skip
         }
         reason: columns[1]
         if reason != IR_CORE_SEALED {
             excluded: ir_core_exclusion(reason) ?? {
                 problems.push("the Core facts row of {columns[0]} names the unknown reason `{reason}`")
-                next
+                skip
             }
-            if !excluded.exported -> next
+            if !excluded.exported { skip }
         }
-        listed.push(columns[0])
+        listed.push(columns[0].copy())
     }
     listed.sort()
     ^at: 0
@@ -441,12 +444,12 @@ ir_core_facts_disagree: fn(facts: String, exports: String) -> [String] Never! {
         if on >= listed.len() || (at < exported.len() && exported[at] < listed[on]) {
             problems.push("the Core export {exported[at]} has no facts row")
             at += 1
-            next
+            skip
         }
         if at >= exported.len() || listed[on] < exported[at] {
             problems.push("the Core facts row of {listed[on]} names a function the Core exports lack")
             on += 1
-            next
+            skip
         }
         at += 1
         on += 1
@@ -456,19 +459,19 @@ ir_core_facts_disagree: fn(facts: String, exports: String) -> [String] Never! {
 
 // Per function of the built library module `m`, the functions that call it,
 // take its address, or drop through it (a type's drop glue).
-ir_core_callers: fn(m: IRModule) -> [[Int]] Never! {
+ir_core_callers: fn(m: IRModule) -> [[Int]] {
     count: m.functions.len()
     ^callers: [[Int]]{}
-    loop _ in 0..<count -> callers.push([Int]{})
+    loop _ in 0..<count { callers.push([Int]{}) }
     loop (id, f) in m.functions {
         loop (at, op) in f.op {
             ^callee: -1
-            if op == .Call || op == .FunctionAddress -> callee = f.a[at]
+            if op == .Call || op == .FunctionAddress { callee = f.a[at] }
             if op == .Drop && f.a[at] >= 0 && f.a[at] < f.slot_type.len() {
                 glue: m.types[f.slot_type[f.a[at]]].drop
-                if glue != "" -> callee = ir_keyed_function(m, glue) ?? -1
+                if glue.id != U32{0} { callee = ir_named_function(m, glue) ?? -1 }
             }
-            if callee >= 0 && callee < count -> callers[callee].push(id)
+            if callee >= 0 && callee < count { callers[callee].push(id) }
         }
     }
     callers
@@ -476,18 +479,18 @@ ir_core_callers: fn(m: IRModule) -> [[Int]] Never! {
 
 // `seeds`, joined by every function that reaches one along `callers`
 // (ir_core_callers).
-ir_core_spread: fn(callers: [[Int]], seeds: ^^[Bool]) -> [Bool] Never! {
+ir_core_spread: fn(callers: [[Int]], seeds: ^^[Bool]) -> [Bool] {
     ^reached: seeds.move()
     ^work: [Int]{}
     loop (id, seed) in reached {
-        if seed -> work.push(id)
+        if seed { work.push(id) }
     }
     ^head: 0
     loop head < work.len() {
         id: work[head]
         head += 1
         loop caller in callers[id] {
-            if reached[caller] -> next
+            if reached[caller] { skip }
             reached[caller] = true
             work.push(caller)
         }
@@ -502,12 +505,12 @@ ir_core_spread: fn(callers: [[Int]], seeds: ^^[Bool]) -> [Bool] Never! {
 // that does (`callers`, ir_core_callers). Such a function is not exported:
 // a program's trait values can reach it, whose implementations the library
 // lacks.
-ir_core_open: fn(m: IRModule, callers: [[Int]]) -> [Bool] Never! {
+ir_core_open: fn(p: IRProgram, m: IRModule, callers: [[Int]]) -> [Bool] {
     ^holds: [Bool]{}
     loop f in m.functions {
         ^held: false
         loop row in f.slot_type {
-            if row >= 0 && row < m.types.len() && (ir_trait_row(m, row) || ir_untag(ir_module_row_ty(m, row)) == .TraitObject(_)) {
+            if row >= 0 && row < m.types.len() && (ir_trait_row(m, row) || ir_type_view(m, p, ir_untag(m, p, ir_module_row_ty(m, row))) == .TraitObject(_)) {
                 held = true
                 break
             }
@@ -523,8 +526,8 @@ ir_core_open: fn(m: IRModule, callers: [[Int]]) -> [Bool] Never! {
 // ir_core_callers). Which code such a function runs, and which functions a
 // program's own calls through function values may reach, depend on the
 // program, so it is not sealed (IR_CORE_SEALED).
-ir_core_function_values: fn(m: IRModule, callers: [[Int]]) -> [Bool] Never! {
-    seeds: loop f in m.functions -> f.op.any(fn(op) { op == .CallIndirect || op == .FunctionAddress })
+ir_core_function_values: fn(m: IRModule, callers: [[Int]]) -> [Bool] {
+    seeds: [loop f in m.functions { f.op.any(fn(op) { op == .CallIndirect || op == .FunctionAddress }) }]
     ir_core_spread(callers, seeds)
 }
 
@@ -543,7 +546,7 @@ IRCoreImageRow: struct {
 
 // The row of `symbol` in `exports` (sorted by symbol), found by a binary
 // search over its lines in place; None when no row names it.
-ir_core_image_row: fn(exports: [U8], symbol: String) -> IRCoreImageRow? Never! {
+ir_core_image_row: fn(exports: [U8], symbol: String) -> IRCoreImageRow? {
     wanted: symbol.bytes()
     ^low: 0
     ^high: exports.len()
@@ -551,12 +554,12 @@ ir_core_image_row: fn(exports: [U8], symbol: String) -> IRCoreImageRow? Never! {
     ^tab: -1
     ^end: -1
     loop low < high && tab < 0 {
-        ^start: low + (high - low).div_euclid(2)
-        loop start > low && exports[start - 1] != (U8{10}) -> start -= 1
+        ^start: low + (high - low).div_nonneg(2)
+        loop start > low && exports[start - 1] != (U8{10}) { start -= 1 }
         ^line_end: start
-        loop line_end < high && exports[line_end] != (U8{10}) -> line_end += 1
+        loop line_end < high && exports[line_end] != (U8{10}) { line_end += 1 }
         ^first: start
-        loop first < line_end && exports[first] != (U8{9}) -> first += 1
+        loop first < line_end && exports[first] != (U8{9}) { first += 1 }
         order: ir_core_image_order(exports, start, first, wanted)
         if {
             order == 0 -> {
@@ -567,21 +570,21 @@ ir_core_image_row: fn(exports: [U8], symbol: String) -> IRCoreImageRow? Never! {
             else -> high = start
         }
     }
-    if tab < 0 -> return None
+    if tab < 0 { return None }
     ^second: tab + 1
-    loop second < end && exports[second] != (U8{9}) -> second += 1
-    if second >= end -> return None
-    key: String.from_bytes(exports[(tab + 1)..<second]) ?? return None
-    signature: String.from_bytes(exports[(second + 1)..<end]) ?? return None
+    loop second < end && exports[second] != (U8{9}) { second += 1 }
+    if second >= end { return None }
+    key: String.from_bytes(exports[(tab + 1)..<second]) !! return None
+    signature: String.from_bytes(exports[(second + 1)..<end]) !! return None
     Val(IRCoreImageRow{key: key, signature: signature})
 }
 
 // The byte order of exports[start..<end] against `wanted`: -1, 0 or 1.
-ir_core_image_order: fn(exports: [U8], start: Int, end: Int, wanted: [U8]) -> Int Never! {
+ir_core_image_order: fn(exports: [U8], start: Int, end: Int, wanted: [U8]) -> Int {
     ^at: 0
     loop start + at < end && at < wanted.len() {
         if exports[start + at] != wanted[at] {
-            return if exports[start + at] < wanted[at] -> -1 else -> 1
+            return if exports[start + at] < wanted[at] { -1 } else { 1 }
         }
         at += 1
     }
@@ -595,10 +598,10 @@ ir_core_image_order: fn(exports: [U8], start: Int, end: Int, wanted: [U8]) -> In
 // Whether program `p`'s functions build as the Core library's do
 // (ir_build_core_library), so the image's code of a Core function is the
 // code `p` would build for it: with runtime sentries and stop points, and
-// no release, deep-check, coverage, contract-record, compile-time or build
-// invocation variant. Otherwise `p` binds nothing to the image.
-ir_core_image_fits: fn(p: IRProgram) -> Bool Never! {
-    p.sentries && p.stop_points && !p.asm_rails && !p.contract_records && !p.comptime_values && !p.invocation && name_count(p.coverage.keys) <= 1 && !p.checks.release && name_count(p.checks.deep_keys) <= 1
+// no release, hardened, deep-check, coverage, contract-record, compile-time
+// or build invocation variant. Otherwise `p` binds nothing to the image.
+ir_core_image_fits: fn(p: IRProgram) -> Bool {
+    p.sentries && p.stop_points && !p.asm_rails && !p.contract_records && !p.comptime_values && !p.invocation && name_count(p.coverage.keys) <= 1 && !p.checks.release && !p.checks.harden && name_count(p.checks.deep_keys) <= 1
 }
 
 // The image symbol a direct call of function row `row` at `type_args`,
@@ -608,14 +611,14 @@ ir_core_image_fits: fn(p: IRProgram) -> Bool Never! {
 // of its ir_core_symbol) at the IR signature the call passes and returns
 // (ir_core_call_signature). A function marked `#Inline(Always)` is never
 // bound: the program builds it, so its optimizer can keep the mark's promise.
-ir_core_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args: [Type], slots: [Int], span: Span) -> String Never! {
+ir_core_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args: [TypeID], slots: [Int], span: Span) -> String {
     if p.checks.core == None || type_args.len() > 0 || p.functions[row].is_inline_always || ir_bounds_mode(p, p.functions[row]) != .Fatal {
         return ""
     }
     if p.checks.core == .Val(image) {
         symbol: ir_core_symbol(p.functions[row].key)
         found: ir_core_image_row(image.exports, symbol) ?? return ""
-        if found.key != p.functions[row].key || found.signature != ir_core_call_signature(m, p, b, row, slots, span) {
+        if found.key != p.functions[row].key || found.signature != ir_core_call_signature(^m, p, b, row, slots, span) {
             return ""
         }
         return symbol
@@ -626,12 +629,12 @@ ir_core_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args:
 // The IR signature (ir_core_signature) of a call of non-generic function
 // row `row` passing `slots`: their layouts, then its result's; "" when the
 // result has no value type.
-ir_core_call_signature: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, slots: [Int], span: Span) -> String Never! {
-    words: loop slot in slots -> ir_core_layout(ir_export_layout(m.types[b.f.slot_type[slot]]))
-    returned: ir_call_return(p, b, row, [Type]{}, span)
+ir_core_call_signature: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, slots: [Int], span: Span) -> String {
+    words: [loop slot in slots { ir_core_layout(ir_export_layout(m.types[b.f.slot_type[slot]])) }]
+    returned: ir_call_return(^m, p, b, row, [TypeID]{}, span)
     ^result: "void"
-    if !ir_unit_type(returned) {
-        result_row: ir_value_type(m, p, returned) ?? return ""
+    if !ir_unit_type(m, p, returned) {
+        result_row: ir_value_type(^m, p, returned) ?? return ""
         if m.types[result_row].kind != .Unit {
             result = ir_core_layout(ir_export_layout(m.types[result_row]))
         }
@@ -649,7 +652,7 @@ ir_core_call_signature: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, s
 // that returns a pointer, and they are the only convention an O0 image
 // changes, so the call passes its slots as the IR signature names them, as
 // the image's code takes them.
-ir_held_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args: [Type], span: Span) -> String Never! {
+ir_held_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args: [TypeID], span: Span) -> String {
     function: p.functions[row]
     if !ir_held_holds(p.checks, function.key) || type_args.len() > 0 || function.generic_params.len() > 0 || function.is_inline_always || function.stand_in {
         return ""
@@ -657,11 +660,11 @@ ir_held_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args:
     if ir_intrinsic_of(p, function.key) != None || ir_owner_binders(p, function).len() > 0 {
         return ""
     }
-    declared: if function.ret == .Val(written) -> Val(ir_callee_fact(p, b, row, [Type]{}, written, span)) else -> Type?{None}
-    returned: ir_executable_return_in(function, declared) ?? Type.Named{name: "Unit"}
-    if !ir_unit_type(returned) {
-        result_row: ir_value_type(m, p, returned) ?? return ""
-        if m.types[result_row].kind == .Pointer -> return ""
+    declared: if !type_is_none(function.ret) { ir_callee_fact(^m, p, b, row, [TypeID]{}, function.ret, span) } else { type_none() }
+    returned: type_or(ir_executable_return_in(m, p, function, declared), TYPE_ID_UNIT)
+    if !ir_unit_type(m, p, returned) {
+        result_row: ir_value_type(^m, p, returned) ?? return ""
+        if m.types[result_row].kind == .Pointer { return "" }
     }
     ir_symbol_name(function)
 }
@@ -669,14 +672,15 @@ ir_held_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args:
 // Names the image's Core cells for the program's own (IRModule.core_cells):
 // each writable Core cell (ir_core_cell_key) the image exports under its
 // key, so the code the program builds and the image's code share one.
-ir_core_cells_bind: fn(m: ^IRModule, image: IRCoreImage) Never! {
+ir_core_cells_bind: fn(m: ^IRModule, image: IRCoreImage) {
     loop id in 0..<m.constant_rows.len() {
         local: m.constant_rows[id]
-        if local < 0 || !ir_core_cell_key(m.constant_rows_keys.texts[id]) -> next
+        if local < 0 || !ir_core_cell_key(m.constant_rows_keys.texts[id]) { skip }
         symbol: ir_core_cell_symbol(m.constant_rows_keys.texts[id])
-        found: ir_core_image_row(image.exports, symbol) ?? next
+        found: ir_core_image_row(image.exports, symbol) ?? skip
         if found.key == m.constant_rows_keys.texts[id] && found.signature == IR_CORE_DATA {
-            m.core_cells[local] = symbol
+            name: ir_name_of(^m, symbol)
+            m.core_cells[local] = name
         }
     }
 }
@@ -700,27 +704,28 @@ ir_core_cells_bind: fn(m: ^IRModule, image: IRCoreImage) Never! {
 
 #Test("a debuggable image names its own writable cells, and an evaluation binds them by those names") {
     ^m: ir_module_new()
-    name_column_set(m.constant_rows_keys, m.constant_rows, "storage:app.count", 0)
-    name_column_set(m.constant_rows_keys, m.constant_rows, "storage:app.level", 1)
-    name_column_set(m.constant_rows_keys, m.constant_rows, "const:app.limit", 2)
-    m.core_cells[1] = ir_core_cell_symbol("storage:app.level")
+    name_column_set(^m.constant_rows_keys, ^m.constant_rows, "storage:app.count", 0)
+    name_column_set(^m.constant_rows_keys, ^m.constant_rows, "storage:app.level", 1)
+    name_column_set(^m.constant_rows_keys, ^m.constant_rows, "const:app.limit", 2)
+    level: ir_name_of(^m, ir_core_cell_symbol("storage:app.level"))
+    m.core_cells[1] = level
     exports: ir_debug_cell_exports(m)
     count: ir_core_symbol_in(IR_DEBUG_CELL_PREFIX, "storage:app.count")
     assert_eq(exports.len(), 1)
     assert_eq(exports[0].data, 0)
     assert_eq(exports[0].symbol, count)
     assert(count.starts_with("jet_debug_cell_storage_app_count_"), "a cell's symbol spells its key: {count}")
-    ir_debug_cells_bind(m)
-    assert_eq(m.core_cells.get(0), Val(count))
-    assert_eq(m.core_cells.get(1), Val(ir_core_cell_symbol("storage:app.level")))
+    ir_debug_cells_bind(^m)
+    assert_eq(ir_name(m, m.core_cells[0]), count)
+    assert_eq(ir_name(m, m.core_cells[1]), ir_core_cell_symbol("storage:app.level"))
     assert_eq(m.core_cells.get(2), None)
 }
 
 #Test("a bound program finds each Core export row by its symbol in the sorted list") {
     keys: [String]{"<corelib>/core.text.split", "<corelib>/core.text.join", "<corelib>/core.math.abs", "<corelib>/core.files.read"}
-    ^rows: loop key in keys -> IRCoreExport{symbol: ir_core_symbol(key), key: key.copy(), signature: "(8/8/Integer)->8/8/Integer"}
+    ^rows: [loop key in keys { IRCoreExport{symbol: ir_core_symbol(key), key: key.copy(), signature: "(8/8/Integer)->8/8/Integer"} }]
     cell: "storage:<corelib>/core.log.level"
-    rows.push(IRCoreExport{symbol: ir_core_cell_symbol(cell), key: cell, signature: IR_CORE_DATA})
+    rows.push(IRCoreExport{symbol: ir_core_cell_symbol(cell), key: cell.copy(), signature: IR_CORE_DATA})
     rows.sort_by(fn(left: IRCoreExport, right: IRCoreExport) { left.symbol <=> right.symbol })
     exports: ir_core_exports_text(rows).bytes()
     loop key in keys {
@@ -750,8 +755,8 @@ ir_core_cells_bind: fn(m: ^IRModule, image: IRCoreImage) Never! {
     inlined: ir_core_fact_line("<corelib>/core.math.abs", "inline_always")
     open: ir_core_fact_line("<corelib>/core.text.dyn_join", "open_dispatch")
     generic: ir_core_fact_line("<corelib>/core.text.map", "generic")
-    assert_eq(ir_core_facts_disagree(ir_core_facts_text([String]{inlined, open, valued, generic, sealed}), exports).len(), 0)
-    missing: ir_core_facts_disagree(ir_core_facts_text([String]{open, valued, generic, sealed}), exports)
+    assert_eq(ir_core_facts_disagree(ir_core_facts_text([String]{inlined.copy(), open.copy(), valued.copy(), generic.copy(), sealed.copy()}), exports).len(), 0)
+    missing: ir_core_facts_disagree(ir_core_facts_text([String]{open.copy(), valued.copy(), generic.copy(), sealed.copy()}), exports)
     assert_eq(missing.len(), 1)
     assert(missing[0].contains("has no facts row"), "an export without a facts row disagrees: {missing[0]}")
     extra: ir_core_fact_line("<corelib>/core.text.trim", IR_CORE_SEALED)

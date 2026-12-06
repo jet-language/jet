@@ -34,34 +34,34 @@ X64Reloc: struct {
     symbol: String{""},
 }
 
-#Inline(Always) x64_reloc_function: fn(at: Int, id: Int) -> X64Reloc Never! {
+#Inline(Always) x64_reloc_function: fn(at: Int, id: Int) -> X64Reloc {
     X64Reloc{at: at, kind: X64_RELOC_FUNCTION, target: id}
 }
 
-#Inline(Always) x64_reloc_data: fn(at: Int, id: Int) -> X64Reloc Never! {
+#Inline(Always) x64_reloc_data: fn(at: Int, id: Int) -> X64Reloc {
     X64Reloc{at: at, kind: X64_RELOC_DATA, target: id}
 }
 
-#Inline(Always) x64_reloc_runtime: fn(at: Int, symbol: String) -> X64Reloc Never! {
-    X64Reloc{at: at, kind: X64_RELOC_RUNTIME, target: -1, symbol: symbol}
+#Inline(Always) x64_reloc_runtime: fn(at: Int, symbol: String) -> X64Reloc {
+    X64Reloc{at: at, kind: X64_RELOC_RUNTIME, target: -1, symbol: symbol.copy()}
 }
 
-#Inline(Always) x64_reloc_runtime_id: fn(at: Int, id: Int) -> X64Reloc Never! {
+#Inline(Always) x64_reloc_runtime_id: fn(at: Int, id: Int) -> X64Reloc {
     X64Reloc{at: at, kind: X64_RELOC_RUNTIME, target: id}
 }
 
-#Inline(Always) x64_reloc_runtime_data: fn(at: Int, symbol: String) -> X64Reloc Never! {
-    X64Reloc{at: at, kind: X64_RELOC_RUNTIME_DATA, target: -1, symbol: symbol}
+#Inline(Always) x64_reloc_runtime_data: fn(at: Int, symbol: String) -> X64Reloc {
+    X64Reloc{at: at, kind: X64_RELOC_RUNTIME_DATA, target: -1, symbol: symbol.copy()}
 }
 
-#Inline(Always) x64_reloc_runtime_data_id: fn(at: Int, id: Int) -> X64Reloc Never! {
+#Inline(Always) x64_reloc_runtime_data_id: fn(at: Int, id: Int) -> X64Reloc {
     X64Reloc{at: at, kind: X64_RELOC_RUNTIME_DATA, target: id}
 }
 
-#Inline(Always) x64_reloc_symbol: fn(reloc: X64Reloc, runtime_symbols: [String]) -> String Never! {
-    if reloc.symbol != "" -> return reloc.symbol
+#Inline(Always) x64_reloc_symbol: fn(reloc: X64Reloc, runtime_symbols: [String]) -> String {
+    if reloc.symbol != "" { return reloc.symbol.copy() }
     if reloc.target >= 0 && reloc.target < runtime_symbols.len() {
-        return runtime_symbols[reloc.target]
+        return runtime_symbols[reloc.target].copy()
     }
     ""
 }
@@ -105,17 +105,23 @@ X64LineRow: struct {
     call: Bool{false},
 }
 
-// A register (hardware number; xmm n as 16 + n), a frame slot at `offset`
-// from rbp, the frame address rbp + `offset` itself (a StackSlot's
-// address), a constant `value`, or the value the parameter register `reg`
-// held when the function was entered (its caller's argument, which the
-// debugger reads from the caller's X64CallArgument for that register).
-X64DebugLocation: enum {
-    Register(reg: Int),
-    Frame(offset: Int),
-    FrameAddress(offset: Int),
-    Constant(value: Int),
-    EntryValue(reg: Int),
+// Where a value is, by `kind`: a Register `value` (hardware number; xmm n
+// as 16 + n), a Frame slot at `value` from rbp, the FrameAddress rbp +
+// `value` itself (a StackSlot's address), a Constant `value`, or the
+// EntryValue parameter register `value` held when the function was entered
+// (its caller's argument, which the debugger reads from the caller's
+// X64CallArgument for that register).
+X64DebugLocation: struct {
+    kind: X64DebugLocationKind,
+    value: Int,
+}
+
+X64DebugLocationKind: enum {
+    Register,
+    Frame,
+    FrameAddress,
+    Constant,
+    EntryValue,
 }
 
 // X64FunctionSource.variables[variable] is at `location` for code offsets
@@ -219,23 +225,33 @@ X64DebugVariant: struct {
 
 // Type references are rows of X64ModuleDebug.types; -1 is no type (an
 // untyped pointer). `Opaque` has a name and size but no known contents.
-// `Variants` is a struct of its `discriminant` member and a variant part
+// `Variants` is a struct of its discriminant member and a variant part
 // (DW_TAG_variant_part) that the discriminant's value selects in.
 X64DebugTypeKind: enum {
-    Base(encoding: X64DebugEncoding),
-    Pointer(target: Int),
-    Struct(members: [X64DebugMember]),
-    Union(members: [X64DebugMember]),
-    Enum(enumerators: [X64DebugEnumerator]),
-    Variants(discriminant: X64DebugMember, variants: [X64DebugVariant]),
-    Typedef(target: Int),
+    Base,
+    Pointer,
+    Struct,
+    Union,
+    Enum,
+    Variants,
+    Typedef,
     Opaque,
 }
 
+// A type of `kind`: a Base's `encoding`; a Pointer's or Typedef's `target`
+// row; a Struct's or Union's members X64ModuleDebug.members[first..<first +
+// count], an Enum's enumerators X64ModuleDebug.enumerators[first..<first +
+// count], and a Variants' variants X64ModuleDebug.variants[first..<first +
+// count], selected by its discriminant X64ModuleDebug.members[discriminant].
 X64DebugType: struct {
     name: String,
     size: Int,
     kind: X64DebugTypeKind,
+    encoding: X64DebugEncoding{X64DebugEncoding.Signed},
+    target: Int{-1},
+    first: Int{0},
+    count: Int{0},
+    discriminant: Int{-1},
 }
 
 // A source variable: a parameter or a named local. `indirect` when the
@@ -263,6 +279,10 @@ X64ModuleDebug: struct {
     types: [X64DebugType],
     level: Int{0},
     sources: [X64DebugSource]{[X64DebugSource]{}},
+    // The types' child rows (X64DebugType).
+    members: [X64DebugMember]{[X64DebugMember]{}},
+    enumerators: [X64DebugEnumerator]{[X64DebugEnumerator]{}},
+    variants: [X64DebugVariant]{[X64DebugVariant]{}},
 }
 
 // A source a module was compiled from: its path relative to the entry
@@ -320,7 +340,7 @@ X64InlineSite: struct {
     call_line: Int,
 }
 
-x64_function_source_none: fn() -> X64FunctionSource Never! {
+x64_function_source_none: fn() -> X64FunctionSource {
     X64FunctionSource{name: "", file: -1, line: 0, variables: [X64DebugVariable]{}}
 }
 

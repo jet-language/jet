@@ -4,7 +4,7 @@
 // and jet_cli_receipt_list. A store directory is a Jet project root: its
 // objects live under .jet/receipts/objects.
 use {
-    jet_driver.[JetDriverRecordLink, JetDriverRunReceipt, JetDriverRunReceiptClaim, JetDriverRunReceiptSection]
+    jet_driver.[JET_DRIVER_RUN_RECEIPT_MAGIC, JetDriverRecordLink, JetDriverRunReceipt, JetDriverRunReceiptClaim, JetDriverRunReceiptSection]
     jet_cli.[
         jet_cli_comparison_input_paths,
         jet_cli_receipt_claim,
@@ -33,24 +33,24 @@ RspFixtureRoot: struct {
 rsp_root: fn(label: String) -[FS, Env]> String {
     root: rsp_files.join(rsp_sys.temp_dir(), "jet-receipts-{label}-{rsp_process.current_pid()}")
     rsp_files.remove_all(root).drop("a stale test root may be absent")
-    rsp_files.create_dir_all(root) ?? panic("create receipt test root")
-    rsp_files.realpath(root) ?? panic("canonical receipt test root")
+    rsp_files.create_dir_all(root) !! panic("create receipt test root")
+    rsp_files.realpath(root) !! panic("canonical receipt test root")
 }
 
 rsp_write: fn(path: String, text: String) -[FS]> {
-    rsp_files.write(path, text) ?? panic("write {path}")
+    rsp_files.write(path, text) !! panic("write {path}")
 }
 
-rsp_claim: fn(verb: String, args: [String], paths: [String]) -[FS, Env, Time.Wait]> JetDriverRunReceiptClaim {
-    jet_cli_receipt_claim(verb, paths, args, RSP_TERMINAL) ?? panic("claim {verb}: {err.message}")
+rsp_claim: fn(act: String, args: [String], paths: [String]) -[FS, Env, Time.Wait]> JetDriverRunReceiptClaim {
+    jet_cli_receipt_claim(act, paths, args, RSP_TERMINAL) !! panic("claim {act}: {err.message}")
 }
 
 // Write one receipt for `claim`. The store root is created first; the Jet
 // store opens it.
 rsp_publish: fn(store: String, claim: JetDriverRunReceiptClaim, stdout: String) -[FS, Env, Time.Wait]> {
-    rsp_files.create_dir_all(store) ?? panic("create store root {store}")
-    receipt: jet_cli_receipt_prepare(claim, 0, stdout.bytes(), [U8]{}, [JetDriverRunReceiptSection]{}, [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, [String]{}) ?? panic("prepare: {err.message}")
-    published: jet_cli_receipt_publish(store, receipt) ?? panic("publish: {err.message}")
+    rsp_files.create_dir_all(store) !! panic("create store root {store}")
+    receipt: jet_cli_receipt_prepare(claim, 0, stdout.bytes(), [U8]{}, [JetDriverRunReceiptSection]{}, [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, [String]{}) !! panic("prepare: {err.message}")
+    published: jet_cli_receipt_publish(store, receipt) !! panic("publish: {err.message}")
     assert(published, "a new receipt is published as a new immutable object")
 }
 
@@ -65,29 +65,29 @@ rsp_current: fn(store: String, claim: JetDriverRunReceiptClaim) -[FS, Time.Wait]
 
 // Every listed receipt.
 rsp_list: fn(store: String) -[FS, Time.Wait]> [JetDriverRunReceipt] {
-    jet_cli_receipt_list(store) ?? panic("list: {err.message}")
+    jet_cli_receipt_list(store) !! panic("list: {err.message}")
 }
 
 // The count of listed receipts whose inputs still match.
 rsp_list_current: fn(store: String) -[FS, Time.Wait]> Int {
     ^current: 0
     loop receipt in rsp_list(store) {
-        if rsp_current(store, receipt.claim) -> current += 1
+        if rsp_current(store, receipt.claim) { current += 1 }
     }
     current
 }
 
 #Test("content_keys_reuse_without_timestamps_and_invalidate_only_dependents") {
     root: rsp_root("identity")
-    owner: RspFixtureRoot{path: root}
-    defer close(owner)
+    owner: RspFixtureRoot{path: root.copy()}
+    #Defer { close(owner) }
     source: "{root}/source.jet"
     unrelated: "{root}/unrelated.jet"
     rsp_write(source, "run: fn() {{}}\n")
     rsp_write(unrelated, "run: fn() {{}}\n")
     store: "{root}/store"
-    args: [String]{"check", source}
-    source_claim: rsp_claim("check", args, [String]{source})
+    args: [String]{"check", source.copy()}
+    source_claim: rsp_claim("check", args, [String]{source.copy()})
     unrelated_claim: rsp_claim("check", args, [String]{unrelated})
     rsp_publish(store, source_claim, "source")
     rsp_publish(store, unrelated_claim, "unrelated")
@@ -100,7 +100,7 @@ rsp_list_current: fn(store: String) -[FS, Time.Wait]> Int {
 
     rsp_write(source, "run: fn() {{ print(1) }}\n")
     changed_source: rsp_claim("check", args, [String]{source})
-    assert(changed_source.key != source_claim.key)
+    assert(changed_source.closure != source_claim.closure)
     assert(!rsp_current(store, source_claim))
     assert(rsp_current(store, unrelated_claim))
 }
@@ -109,8 +109,8 @@ rsp_list_current: fn(store: String) -[FS, Time.Wait]> Int {
 // is the Jet producer of that closure.
 #Test("explicit_check_receipt_tracks_package_workspace_and_generated_authorities") {
     root: rsp_root("project-authorities")
-    owner: RspFixtureRoot{path: root}
-    defer close(owner)
+    owner: RspFixtureRoot{path: root.copy()}
+    #Defer { close(owner) }
     package: "{root}/packages/app"
     source: "{package}/src/main.jet"
     package_manifest: "{package}/package.jet"
@@ -120,7 +120,7 @@ rsp_list_current: fn(store: String) -[FS, Time.Wait]> Int {
     generated: "{package}/.jet/generated/inputs.jet"
     loop directory in
         ([String]{"{package}/src", "{root}/.jet", "{package}/.jet", "{package}/.jet/generated"}) {
-        rsp_files.create_dir_all(directory) ?? panic("create {directory}")
+        rsp_files.create_dir_all(directory) !! panic("create {directory}")
     }
     rsp_write(workspace, "workspace: module {{ members: [\"packages/app\"] }}\n")
     rsp_write(package_manifest, "name: \"app\"\nversion: \"0.1.0\"\n")
@@ -131,8 +131,8 @@ rsp_list_current: fn(store: String) -[FS, Time.Wait]> Int {
 
     argv: [String]{"check", "packages/app/src/main.jet"}
     ^cache: WorkspaceDeclarationCache.new()
-    inputs: jet_cli_comparison_input_paths(cache, source) ?? panic("input paths: {err.message}")
-    loop expected in ([String]{workspace, package_manifest, workspace_lock, package_lock, generated}) {
+    inputs: jet_cli_comparison_input_paths(^cache, source) !! panic("input paths: {err.message}")
+    loop expected in ([String]{workspace.copy(), package_manifest.copy(), workspace_lock.copy(), package_lock.copy(), generated.copy()}) {
         assert(inputs.contains(expected), "explicit check omitted authority input {expected}: {inputs.join(", ")}")
     }
 
@@ -157,21 +157,21 @@ rsp_list_current: fn(store: String) -[FS, Time.Wait]> Int {
 
 #Test("result_payloads_share_one_receipt_codec_and_store") {
     root: rsp_root("kinds")
-    owner: RspFixtureRoot{path: root}
-    defer close(owner)
+    owner: RspFixtureRoot{path: root.copy()}
+    #Defer { close(owner) }
     source: "{root}/main.jet"
     rsp_write(source, "run: fn() {{}}\n")
     store: "{root}/store"
     args: [String]{"act"}
     kinds: [String]{"test", "golden", "budget", "api"}
     ^claims: [JetDriverRunReceiptClaim]{}
-    ^magic: "jet-receipt-v2".bytes()
+    ^magic: JET_DRIVER_RUN_RECEIPT_MAGIC.bytes()
     magic.push(U8{0})
 
     loop kind in kinds {
-        claim: rsp_claim(kind, args, [String]{source})
+        claim: rsp_claim(kind, args, [String]{source.copy()})
         rsp_publish(store, claim, kind)
-        bytes: rsp_files.read_bytes("{store}/.jet/receipts/objects/{claim.key}") ?? panic("read receipt object {kind}")
+        bytes: rsp_files.read_bytes("{store}/.jet/receipts/objects/{claim.closure}") !! panic("read receipt object {kind}")
         assert(bytes.len() >= magic.len() && bytes.slice(0, magic.len()) == magic, "{kind} receipt uses the shared receipt codec")
         claims.push(claim)
     }

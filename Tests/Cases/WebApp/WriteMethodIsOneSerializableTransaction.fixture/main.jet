@@ -27,14 +27,16 @@ MoveError: enum {
     Missing,
     Failed(String),
     Unreachable(String),
-}
 
-impl app.CallError -> MoveError {
-    if self == {
-        .Unreachable(why) -> MoveError.Unreachable(why)
-        .Invalid(errors) -> MoveError.Unreachable("{errors.len()} invalid arguments")
-        .SignedOut -> MoveError.Unreachable("signed out")
-        .UpdateRequired -> MoveError.Unreachable("update required")
+    impl From(app.CallError) {
+        from: fn(error: app.CallError) -> MoveError {
+            if error == {
+                .Unreachable(why) -> MoveError.Unreachable(why.copy())
+                .Invalid(errors) -> MoveError.Unreachable("{errors.len()} invalid arguments")
+                .SignedOut -> MoveError.Unreachable("signed out")
+                .UpdateRequired -> MoveError.Unreachable("update required")
+            }
+        }
     }
 }
 
@@ -43,7 +45,7 @@ cards_in: fn(store: db.Store) -> db.Table<Int, Card> {
 }
 
 // Card `id` as `cards` holds it now.
-card_now: fn(cards: db.Table<Int, Card>, id: Int) -[DB.Read]> Card MoveError! {
+card_now: fn(cards: db.Table<Int, Card>, id: Int) -[DB.Read, State]> Card MoveError! {
     if cards.get(id) == {
         .Val(card) -> Ok(card)
         .None -> Err(MoveError.Missing)
@@ -58,24 +60,24 @@ Board: struct {
     // next version; Conflict, with the current version, when it has moved on.
     #App.Public move_task: fn(self, id: Int, version: Int, column: String) -> Int MoveError! {
         cards: cards_in(self.store)
-        card: card_now(cards, id) ?? return Err(err)
-        if card.version != version -> return Err(MoveError.Conflict(card.version))
+        card: card_now(cards, id) !! return Err(err)
+        if card.version != version { return Err(MoveError.Conflict(card.version)) }
         // Long enough for the other call to arrive while this one holds the card.
         time.sleep(100ms)
-        _: cards.put(Card{id: id, column: column, version: version + 1}) ?? return Err(MoveError.Failed(err.message()))
+        _: cards.put(Card{id: id, column: column.copy(), version: version + 1}) !! return Err(MoveError.Failed(err.message()))
         Ok(version + 1)
     }
 
     // Moves card `id` to `column` and then fails, so the move rolls back.
     #App.Public move_then_fail: fn(self, id: Int, column: String) -> Int MoveError! {
         cards: cards_in(self.store)
-        card: card_now(cards, id) ?? return Err(err)
-        _: cards.put(Card{id: id, column: column, version: card.version + 1}) ?? return Err(MoveError.Failed(err.message()))
+        card: card_now(cards, id) !! return Err(err)
+        _: cards.put(Card{id: id, column: column.copy(), version: card.version + 1}) !! return Err(MoveError.Failed(err.message()))
         Err(MoveError.Failed("refused after the move"))
     }
 }
 
-refused: fn(failure: MoveError) -> String Never! {
+refused: fn(failure: MoveError) -> String {
     if failure == {
         .Conflict(current) -> "conflict at version {current}"
         .Missing -> "no such card"
@@ -85,37 +87,37 @@ refused: fn(failure: MoveError) -> String Never! {
 }
 
 // One call of `move_task`, which moves card `id` from `version` to `column`.
-move: fn(board: app.Remote<Board>, id: Int, version: Int, column: String) -> String Never! {
-    next: board.move_task(id, version, column) ?? return refused(err)
+move: fn(board: app.Remote<Board>, id: Int, version: Int, column: String) -> String {
+    next: board.move_task(id, version, column) !! return refused(err)
     "moved to version {next}"
 }
 
 // A call of `move_then_fail` on card `id`.
-move_and_fail: fn(board: app.Remote<Board>, id: Int) -> String Never! {
-    next: board.move_then_fail(id, "archived") ?? return refused(err)
+move_and_fail: fn(board: app.Remote<Board>, id: Int) -> String {
+    next: board.move_then_fail(id, "archived") !! return refused(err)
     "moved to version {next}"
 }
 
-card_line: fn(store: db.Store, id: Int) -> String Never! {
-    card: card_now(cards_in(store), id) ?? return refused(err)
+card_line: fn(store: db.Store, id: Int) -> String {
+    card: card_now(cards_in(store), id) !! return refused(err)
     "card {id} is at version {card.version}"
 }
 
 // The outcomes of two calls that ran at once, in an order that does not
 // depend on which ran first.
 settled: fn(first: ^^Task<String>, second: ^^Task<String>) {
-    ^outcomes: [String]{first.join() ?? "the first call's task failed", second.join() ?? "the second call's task failed"}
+    ^outcomes: [String]{first.join() !! "the first call's task failed", second.join() !! "the second call's task failed"}
     outcomes.sort()
-    loop outcome in outcomes -> print(outcome)
+    loop outcome in outcomes { print(outcome) }
 }
 
 run: fn() (HTTPError | TaskFailure)! {
     store: db.open_memory()
-    _: cards_in(store).put(Card{id: 1, column: "todo", version: 1}) ?? panic("the first card")
-    _: cards_in(store).put(Card{id: 2, column: "todo", version: 1}) ?? panic("the second card")
-    server: web.app().mount(Board{store: store.copy()}).bind("127.0.0.1:0") ?? panic("bind")
-    addr: server.local_addr() ?? panic("address")
-    serving: task { server.serve() ?? panic("serve") }
+    _: cards_in(store).put(Card{id: 1, column: "todo", version: 1}) !! panic("the first card")
+    _: cards_in(store).put(Card{id: 2, column: "todo", version: 1}) !! panic("the second card")
+    server: web.app().mount(Board{store: store.copy()}).bind("127.0.0.1:0") !! panic("bind")
+    addr: server.local_addr() !! panic("address")
+    serving: task { server.serve() !! panic("serve") }
     // Over HTTP. Each task owns what it captures, so each gets its own
     // address.
     first_api: "http://{addr}"
@@ -127,8 +129,8 @@ run: fn() (HTTPError | TaskFailure)! {
     print(card_line(store, 1))
     print(move_and_fail(app.remote_at<Board>("http://{addr}"), 1))
     print(card_line(store, 1))
-    _: server.shutdown(100ms) ?? panic("shutdown")
-    serving.join() ?? panic("serve task")
+    _: server.shutdown(100ms) !! panic("shutdown")
+    serving.join() !! panic("serve task")
     // In this process.
     first_board: Board{store: store.copy()}
     second_board: Board{store: store.copy()}

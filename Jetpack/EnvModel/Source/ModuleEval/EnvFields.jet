@@ -13,19 +13,28 @@ use {
         SourceScope,
     ]
     jet_foundation.[
+        NameTable, ast_name_text,
         CtEnumArg,
         CtKey,
         CtMapEntry,
         CtValue,
-        Expr,
         NamedCtValue,
         NamedExpr,
         Namespace,
         Span,
         ast_comptime_key_compare,
         ast_comptime_value_show,
-        expr_span,
         type_name,
+        ASTTables,
+        ExprField,
+        ExprNode,
+        ast_expr_enum_lit,
+        ast_expr_field,
+        ast_expr_ident,
+        ast_expr_kind,
+        ast_expr_list_lit,
+        ast_expr_map_lit,
+        ast_expr_span,
     ]
     jetpack_foundation.[
         ENV_FIELD_CHECKS,
@@ -64,10 +73,10 @@ EnvCapture: struct {
 
 // Files one `env.<name>` capture: its environment-scoped facts under `path`,
 // then its module entry. The capture's parts move into both rows.
-envmodel_file_env_capture: fn(capture: ^^EnvCapture, path: String, reads: ^^[EnvironmentRead], services: ^^[DevServicePlan], contributions: ^[EnvironmentContribution], entries: ^[ModuleEntry]) Never! {
+envmodel_file_env_capture: fn(capture: ^^EnvCapture, path: String, reads: ^^[EnvironmentRead], services: ^^[DevServicePlan], contributions: ^[EnvironmentContribution], entries: ^[ModuleEntry]) {
     contributions.push(
         EnvironmentContribution{
-            name: path,
+            name: path.copy(),
             environment_reads: reads.move(),
             dev_services: services.move(),
             secrets: capture.secrets.move(),
@@ -78,7 +87,7 @@ envmodel_file_env_capture: fn(capture: ^^EnvCapture, path: String, reads: ^^[Env
             files: capture.files.move(),
         },
     )
-    entries.push(ModuleEntry{key: ModuleEntryKey{namespace: Namespace.Env, path: path}, entry: capture.entry.move()})
+    entries.push(ModuleEntry{key: ModuleEntryKey{namespace: Namespace.Env, path: path.copy()}, entry: capture.entry.move()})
 }
 
 // How one `Env` field is lowered.
@@ -92,7 +101,7 @@ EnvFieldKind: enum {
     Lifecycle,
     Setting,
 
-    classify: fn(name: String) -> EnvFieldKind Never! {
+    classify: fn(name: String) -> EnvFieldKind {
         if name == {
             ENV_FIELD_PACKAGES -> EnvFieldKind.Packages
             ENV_FIELD_PROMPT -> EnvFieldKind.Prompt
@@ -107,7 +116,7 @@ EnvFieldKind: enum {
 
     // `packages`, `secrets`, and lifecycle fields hold references, so they
     // are not one value a sibling field can read.
-    is_computed: fn(self) -> Bool Never! {
+    is_computed: fn(self) -> Bool {
         if self == {
             .Packages | .Secrets | .Lifecycle -> false
             .Prompt | .Presets | .Languages | .Files | .Setting -> true
@@ -118,23 +127,16 @@ EnvFieldKind: enum {
 // U18: a bare `{ … }` elaborates to the namespace type; an explicit
 // `Env { … }` stays legal. A non-record value (or the wrong type name) is
 // E0966.
-envmodel_evaluate_env_contribution: fn(value: Expr, src: String, scope: ModuleEvalScope, globals: [String:CtValue], source: String) -> EnvCapture EnvModelEvalError! {
-    if envmodel_record_literal(value) == .Val(record) {
-        return Ok(envmodel_evaluate_env_contribution(record, src, scope, globals, source))
+envmodel_evaluate_env_contribution: fn(tables: ASTTables, value: ExprNode, src: String, scope: ModuleEvalScope, globals: [String:CtValue], source: String) -> EnvCapture EnvModelEvalError! {
+    record: envmodel_record_literal(scope.names, tables, value) ?? return Err(envmodel_not_a_namespace_literal(TYPE_ENV, ast_expr_span(tables, value)))
+    if record.type_name != "" && record.type_name != TYPE_ENV {
+        return Err(envmodel_wrong_namespace_type(TYPE_ENV, record.type_name, ast_expr_span(tables, value)))
     }
-    if value == {
-        .StructLit(type_name, _, _, _, fields, _, _, _) -> {
-            if type_name != "" && type_name != TYPE_ENV {
-                return Err(envmodel_wrong_namespace_type(TYPE_ENV, type_name, expr_span(value)))
-            }
-            ^named: [NamedExpr]{}
-            loop field in fields {
-                named.push(NamedExpr{name: field.name, name_span: field.name_span, value: field.value})
-            }
-            Ok(envmodel_evaluate_env_fields(named, src, scope, globals, source))
-        }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> Err(envmodel_not_a_namespace_literal(TYPE_ENV, expr_span(value)))
+    ^named: [NamedExpr]{}
+    loop field in record.fields {
+        named.push(NamedExpr{name: field.name, name_span: field.name_span, value: field.value})
     }
+    Ok(envmodel_evaluate_env_fields(tables, named, src, scope, globals, source)!)
 }
 
 // The values written in the fields, each field in one of the shapes its
@@ -144,61 +146,62 @@ envmodel_evaluate_env_contribution: fn(value: Expr, src: String, scope: ModuleEv
 // map, a lifecycle field's names) is walked, and the values in it are
 // generated. A headless record a field types (a prompt, a language, a
 // preset, a file) is passed through that type's `envmodel_expect_*`.
-envmodel_plan_env_fields: fn(plan: ^EnvValueProgram, fields: [NamedExpr], globals: [String:CtValue]) EnvModelEvalError! {
+envmodel_plan_env_fields: fn(tables: ASTTables, plan: ^EnvValueProgram, fields: [NamedExpr], globals: [String:CtValue]) EnvModelEvalError! {
     ^siblings: [String:String]{}
     loop field in fields {
-        kind: EnvFieldKind.classify(field.name)
-        if !kind.is_computed() || siblings.get(field.name) != None -> next
-        one_value: (kind == EnvFieldKind.Prompt && envmodel_value_headless_record(field.value)) || !envmodel_value_structural(field.value)
-        siblings[field.name] = if one_value -> envmodel_value_name(plan) else -> ""
+        fname: ast_name_text(plan.names, field.name)
+        kind: EnvFieldKind.classify(fname)
+        if !kind.is_computed() || siblings.get(fname) != None { skip }
+        one_value: (kind == EnvFieldKind.Prompt && envmodel_value_headless_record(tables, field.value)) || !envmodel_value_structural(tables, field.value)
+        siblings[fname] = if one_value { envmodel_value_name(^plan) } else { "" }
     }
     ^planned: [String:Bool]{}
     loop field in fields {
-        kind: EnvFieldKind.classify(field.name)
-        if kind == EnvFieldKind.Packages -> next
-        generated: if planned.get(field.name) == None -> siblings.get(field.name) ?? "" else -> ""
-        planned[field.name] = true
+        fname: ast_name_text(plan.names, field.name)
+        kind: EnvFieldKind.classify(fname)
+        if kind == EnvFieldKind.Packages { skip }
+        generated: if planned.get(fname) == None { siblings.get(fname) ?? "" } else { "" }
+        planned[fname] = true
         if generated != "" {
-            expect: if kind == EnvFieldKind.Prompt && envmodel_value_headless_record(field.value) -> "envmodel_expect_prompt" else -> ""
-            envmodel_value_leaf(plan, envmodel_unparen(field.value), expect, generated, field.name_span, siblings, globals)
-            next
+            expect: if kind == EnvFieldKind.Prompt && envmodel_value_headless_record(tables, field.value) { "envmodel_expect_prompt" } else { "" }
+            envmodel_value_leaf(tables, ^plan, envmodel_unparen(tables, field.value), expect, generated, field.name_span, siblings, globals)!
+            skip
         }
         if kind == {
             .Languages -> {
-                envmodel_value_plan_typed(plan, field.value, "envmodel_expect_lang", siblings, globals)
+                envmodel_value_plan_typed(tables, ^plan, field.value, "envmodel_expect_lang", siblings, globals)!
             }
             .Presets -> {
-                envmodel_value_plan_typed(plan, field.value, "envmodel_expect_preset", siblings, globals)
+                envmodel_value_plan_typed(tables, ^plan, field.value, "envmodel_expect_preset", siblings, globals)!
             }
             .Files -> {
-                envmodel_value_plan_typed(plan, field.value, "envmodel_expect_file", siblings, globals)
+                envmodel_value_plan_typed(tables, ^plan, field.value, "envmodel_expect_file", siblings, globals)!
             }
-            .Prompt | .Setting -> { envmodel_value_plan(plan, field.value, siblings, globals) }
-            .Secrets -> { envmodel_plan_secret_specs(plan, field.value, globals) }
-            .Lifecycle -> { envmodel_plan_lifecycle_value(plan, field.value, globals) }
+            .Prompt | .Setting -> { envmodel_value_plan(tables, ^plan, field.value, siblings, globals)! }
+            .Secrets -> { envmodel_plan_secret_specs(tables, ^plan, field.value, globals)! }
+            .Lifecycle -> { envmodel_plan_lifecycle_value(tables, ^plan, field.value, globals)! }
             .Packages -> {}
         }
     }
 }
 
 // envmodel_plan_env_fields for an `env.<name>: { … }` or `Env{ … }` value.
-envmodel_plan_env_contribution: fn(plan: ^EnvValueProgram, value: Expr, globals: [String:CtValue]) EnvModelEvalError! {
-    record: envmodel_record_literal(value) ?? value
-    if record == .StructLit(type_name, _, _, _, fields, _, _, _) {
-        if type_name != "" && type_name != TYPE_ENV {
+envmodel_plan_env_contribution: fn(tables: ASTTables, plan: ^EnvValueProgram, value: ExprNode, globals: [String:CtValue]) EnvModelEvalError! {
+    if envmodel_record_literal(plan.names, tables, value) == .Val(record) {
+        if record.type_name != "" && record.type_name != TYPE_ENV {
             return
         }
         ^named: [NamedExpr]{}
-        loop field in fields {
+        loop field in record.fields {
             named.push(NamedExpr{name: field.name, name_span: field.name_span, value: field.value})
         }
-        envmodel_plan_env_fields(plan, named, globals)
+        envmodel_plan_env_fields(tables, ^plan, named, globals)!
     }
 }
 
 // Each field is lowered with the values computed for it (envmodel_value_of):
 // a sibling read was resolved by the compiler, in any declaration order.
-envmodel_evaluate_env_fields: fn(fields: [NamedExpr], src: String, scope: ModuleEvalScope, globals: [String:CtValue], source: String) -> EnvCapture EnvModelEvalError! {
+envmodel_evaluate_env_fields: fn(tables: ASTTables, fields: [NamedExpr], src: String, scope: ModuleEvalScope, globals: [String:CtValue], source: String) -> EnvCapture EnvModelEvalError! {
     ^capture: EnvCapture{
         entry: EntryContribution{packages: [Pkg]{}, settings: [String:[FactContribution]]{}},
         secrets: [SecretSpec]{},
@@ -209,45 +212,45 @@ envmodel_evaluate_env_fields: fn(fields: [NamedExpr], src: String, scope: Module
         files: [ManagedFile]{},
     }
     loop field in fields {
-        if EnvFieldKind.classify(field.name) == EnvFieldKind.Packages {
-            extracted: envmodel_extract_packages(field.value, src)
-            loop pkg in extracted.packages -> capture.entry.packages.push(pkg)
-            loop adapter in extracted.adapters -> capture.adapters.push(adapter)
+        if EnvFieldKind.classify(ast_name_text(scope.names, field.name)) == EnvFieldKind.Packages {
+            extracted: envmodel_extract_packages(tables, field.value, src)!
+            loop pkg in extracted.packages { capture.entry.packages.push(pkg) }
+            loop adapter in extracted.adapters { capture.adapters.push(adapter) }
         }
     }
     loop field in fields {
         span: field.name_span
-        if EnvFieldKind.classify(field.name) == {
+        if EnvFieldKind.classify(ast_name_text(scope.names, field.name)) == {
             .Packages -> {}
             .Prompt -> {
-                envmodel_capture_prompt_setting(capture.entry, field.value, scope, source)
+                envmodel_capture_prompt_setting(tables, ^capture.entry, field.value, scope, source)!
             }
             .Secrets -> {
-                loop spec in envmodel_parse_secret_specs(field.value, scope, globals) {
+                loop spec in envmodel_parse_secret_specs(tables, field.value, scope, globals)! {
                     capture.secrets.push(spec)
                 }
             }
             .Presets -> {
-                value: envmodel_value_of(field.value, scope)
-                presets: envmodel_presets_from_value(value) ?? return Err(envmodel_error("E1332", "environment preset declaration is invalid: {err.message}", "presets are named typed records with string package, variable, and inheritance facts", "use `presets: {{ dev: .{{ packages: [\"tool@jetpack\"] }} }}`", Val(span)))
-                loop preset in presets -> capture.presets.push(preset)
+                value: envmodel_value_of(tables, field.value, scope)!
+                presets: envmodel_presets_from_value(value) !! return Err(envmodel_error("E1332", "environment preset declaration is invalid: {err.message}", "presets are named typed records with string package, variable, and inheritance facts", "use `presets: {{ dev: .{{ packages: [\"tool@jetpack\"] }} }}`", Val(span)))
+                loop preset in presets { capture.presets.push(preset) }
             }
             .Languages -> {
-                value: envmodel_value_of(field.value, scope)
-                languages: envmodel_languages_from_value(value) ?? return Err(envmodel_error("E1333", "language-pack declaration is invalid: {err.message}", "languages is a typed map of Lang records that expands through Jet's catalog", "use `languages: {{ rust: Lang.{{ enable: true }} }}` or another name from `jet env info`", Val(span)))
-                loop language in languages -> capture.languages.push(language)
+                value: envmodel_value_of(tables, field.value, scope)!
+                languages: envmodel_languages_from_value(value) !! return Err(envmodel_error("E1333", "language-pack declaration is invalid: {err.message}", "languages is a typed map of Lang records that expands through Jet's catalog", "use `languages: {{ rust: Lang.{{ enable: true }} }}` or another name from `jet env info`", Val(span)))
+                loop language in languages { capture.languages.push(language) }
             }
             .Files -> {
-                value: envmodel_value_of(field.value, scope)
-                declared: envmodel_files_from_value(value) ?? return Err(envmodel_error("E1326", "environment file declaration is invalid: {err}", "managed files use project-relative destinations and typed Symlink, Seed, or Copy records", "fix the file destination and source/content shape before running `jet env sync`", Val(span)))
-                loop file in declared -> capture.files.push(file)
+                value: envmodel_value_of(tables, field.value, scope)!
+                declared: envmodel_files_from_value(value) !! return Err(envmodel_error("E1326", "environment file declaration is invalid: {err:Debug}", "managed files use project-relative destinations and typed Symlink, Seed, or Copy records", "fix the file destination and source/content shape before running `jet env sync`", Val(span)))
+                loop file in declared { capture.files.push(file) }
             }
             .Lifecycle -> {
-                value: envmodel_evaluate_lifecycle_value(field.value, scope)
-                envmodel_lifecycle_from_field(capture.lifecycle, field.name, value) ?? return Err(envmodel_error("E1333", "environment lifecycle declaration is invalid: {err.message}", "lifecycle fields use typed dotenv, unset, job names, hook records, and Git hook paths", "fix the field shape, for example `on_enter: [prepare]`, `dotenv: [\".env\"]`, `git_hooks_path: \"scripts/githooks\"`, or `reload: .Prompt`", Val(span)))
+                value: envmodel_evaluate_lifecycle_value(tables, field.value, scope)!
+                envmodel_lifecycle_from_field(^capture.lifecycle, ast_name_text(scope.names, field.name), value) !! return Err(envmodel_error("E1333", "environment lifecycle declaration is invalid: {err.message}", "lifecycle fields use typed dotenv, unset, job names, hook records, and Git hook paths", "fix the field shape, for example `on_enter: [prepare]`, `dotenv: [\".env\"]`, `git_hooks_path: \"scripts/githooks\"`, or `reload: .Prompt`", Val(span)))
             }
             .Setting -> {
-                envmodel_record_setting(capture.entry, field.name, ast_comptime_value_show(envmodel_value_of(field.value, scope)), span, source)
+                envmodel_record_setting(^capture.entry, ast_name_text(scope.names, field.name), ast_comptime_value_show(envmodel_value_of(tables, field.value, scope)!), span, source)
             }
         }
     }
@@ -257,53 +260,63 @@ envmodel_evaluate_env_fields: fn(fields: [NamedExpr], src: String, scope: Module
 // Lifecycle names are references, not comptime variable reads. Keep bare
 // identifiers as strings and assemble the EnvModel syntax around the values;
 // every other value is the one envmodel_plan_lifecycle_value generated.
-envmodel_evaluate_lifecycle_value: fn(expr: Expr, scope: ModuleEvalScope) -> CtValue EnvModelEvalError! {
-    if envmodel_record_literal(expr) == .Val(record) {
-        return Ok(envmodel_evaluate_lifecycle_value(record, scope))
+envmodel_evaluate_lifecycle_value: fn(tables: ASTTables, expr: ExprNode, scope: ModuleEvalScope) -> CtValue EnvModelEvalError! {
+    if envmodel_record_literal(scope.names, tables, expr) == .Val(record) {
+        ^lowered: [NamedCtValue]{}
+        loop field in record.fields {
+            lowered.push(NamedCtValue{name: ast_name_text(scope.names, field.name), value: envmodel_evaluate_lifecycle_value(tables, field.value, scope)!})
+        }
+        return Ok(CtValue.Struct{type_name: record.type_name, fields: lowered})
     }
-    if expr == {
-        .Ident(name, _, _) -> Ok(CtValue.Str{value: name})
-        .Field(_, _, _, _) -> Ok(CtValue.Str{value: envmodel_expression_name(expr)})
-        .ListLit(values, _, _) -> {
+    if ast_expr_kind(tables, expr) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expr)
+            name: ast_name_text(scope.names, ident_view.name)
+            Ok(CtValue.Str{value: name})
+        }
+        .Field -> Ok(CtValue.Str{value: envmodel_expression_name(scope.names, tables, expr)})
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(tables, expr)
+            values: list_lit_view.elements
             ^items: [CtValue]{}
-            loop value in values { items.push(envmodel_evaluate_lifecycle_value(value, scope)) }
+            loop value in values { items.push(envmodel_evaluate_lifecycle_value(tables, value, scope)!) }
             Ok(CtValue.List{values: items})
         }
-        .StructLit(type_name, _, _, _, fields, _, _, _) -> {
-            ^lowered: [NamedCtValue]{}
-            loop field in fields {
-                lowered.push(NamedCtValue{name: field.name, value: envmodel_evaluate_lifecycle_value(field.value, scope)})
-            }
-            Ok(CtValue.Struct{type_name: type_name, fields: lowered})
-        }
-        .EnumLit(type_name, variant, _, args, _, _, _) -> {
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, expr)
+            type_name: ast_name_text(scope.names, enum_lit_view.type_name)
+            variant: ast_name_text(scope.names, enum_lit_view.variant)
+            args: enum_lit_view.args
             ^lowered: [CtEnumArg]{}
             loop arg in args {
                 if arg == {
                     .Positional(value) -> {
-                        lowered.push(CtEnumArg{label: None, value: envmodel_evaluate_lifecycle_value(value, scope)})
+                        lowered.push(CtEnumArg{label: None, value: envmodel_evaluate_lifecycle_value(tables, value, scope)!})
                     }
                     .Named(label, value) -> {
-                        lowered.push(CtEnumArg{label: Val(label), value: envmodel_evaluate_lifecycle_value(value, scope)})
+                        lowered.push(CtEnumArg{label: Val(ast_name_text(scope.names, label)), value: envmodel_evaluate_lifecycle_value(tables, value, scope)!})
                     }
                 }
             }
             Ok(CtValue.Enum{type_name: type_name, variant: variant, args: lowered})
         }
-        .MapLit(entries, _, _) -> {
+        .MapLit -> {
+            map_lit_view: ast_expr_map_lit(tables, expr)
+            entries: map_lit_view.entries
             ^lowered: [CtMapEntry]{}
             loop entry in entries {
-                key_value: envmodel_evaluate_lifecycle_value(entry.key, scope)
-                key: envmodel_scalar_ct_key(key_value) ?? return Err(envmodel_error("E1333", "lifecycle map keys must be deterministic scalar values", "lifecycle records are captured as stable plan facts", "use a string, integer, boolean, or character key", Val(expr_span(expr))))
+                key_value: envmodel_evaluate_lifecycle_value(tables, entry.key, scope)!
+                key: envmodel_scalar_ct_key(key_value) ?? return Err(envmodel_error("E1333", "lifecycle map keys must be deterministic scalar values", "lifecycle records are captured as stable plan facts", "use a string, integer, boolean, or character key", Val(ast_expr_span(tables, expr))))
                 // A repeated key keeps its last value.
-                value: envmodel_evaluate_lifecycle_value(entry.value, scope)
-                if !envmodel_ct_map_insert(lowered, key, value) {
-                    envmodel_ct_map_replace(lowered, key, value)
+                value: envmodel_evaluate_lifecycle_value(tables, entry.value, scope)!
+                if !envmodel_ct_map_insert(^lowered, key, value) {
+                    envmodel_ct_map_replace(^lowered, key, value)
                 }
             }
             Ok(CtValue.Map{entries: lowered})
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> Ok(envmodel_value_of(expr, scope))
+        // A record literal (`.StructLit`, a headed `.TypedLit`) was read above.
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> Ok(envmodel_value_of(tables, expr, scope)!)
     }
 }
 
@@ -311,58 +324,60 @@ envmodel_evaluate_lifecycle_value: fn(expr: Expr, scope: ModuleEvalScope) -> CtV
 // envmodel_evaluate_lifecycle_value reads it: names stay references, the
 // records, enum cases, lists and maps around them are walked, and every
 // other value is generated.
-envmodel_plan_lifecycle_value: fn(plan: ^EnvValueProgram, expr: Expr, globals: [String:CtValue]) EnvModelEvalError! {
-    if envmodel_record_literal(expr) == .Val(record) {
-        envmodel_plan_lifecycle_value(plan, record, globals)
+envmodel_plan_lifecycle_value: fn(tables: ASTTables, plan: ^EnvValueProgram, expr: ExprNode, globals: [String:CtValue]) EnvModelEvalError! {
+    if envmodel_record_literal(plan.names, tables, expr) == .Val(record) {
+        loop field in record.fields { envmodel_plan_lifecycle_value(tables, ^plan, field.value, globals)! }
         return
     }
-    if expr == .Ident(_, _, _) {
+    if ast_expr_kind(tables, expr) == .Ident {
         return
     }
-    if expr == .Field(_, _, _, _) {
+    if ast_expr_kind(tables, expr) == .Field {
         return
     }
-    if expr == .ListLit(values, _, _) {
-        loop value in values -> envmodel_plan_lifecycle_value(plan, value, globals)
+    if ast_expr_kind(tables, expr) == .ListLit {
+        list_lit_view: ast_expr_list_lit(tables, expr)
+        values: list_lit_view.elements
+        loop value in values { envmodel_plan_lifecycle_value(tables, ^plan, value, globals)! }
         return
     }
-    if expr == .StructLit(_, _, _, _, fields, _, _, _) {
-        loop field in fields -> envmodel_plan_lifecycle_value(plan, field.value, globals)
-        return
-    }
-    if expr == .EnumLit(_, _, _, args, _, _, _) {
+    if ast_expr_kind(tables, expr) == .EnumLit {
+        enum_lit_view: ast_expr_enum_lit(tables, expr)
+        args: enum_lit_view.args
         loop arg in args {
             if arg == {
-                .Positional(value) -> { envmodel_plan_lifecycle_value(plan, value, globals) }
-                .Named(_, value) -> envmodel_plan_lifecycle_value(plan, value, globals)
+                .Positional(value) -> { envmodel_plan_lifecycle_value(tables, ^plan, value, globals)! }
+                .Named(_, value) -> envmodel_plan_lifecycle_value(tables, ^plan, value, globals)!
             }
         }
         return
     }
-    if expr == .MapLit(entries, _, _) {
+    if ast_expr_kind(tables, expr) == .MapLit {
+        map_lit_view: ast_expr_map_lit(tables, expr)
+        entries: map_lit_view.entries
         loop entry in entries {
-            envmodel_plan_lifecycle_value(plan, entry.key, globals)
-            envmodel_plan_lifecycle_value(plan, entry.value, globals)
+            envmodel_plan_lifecycle_value(tables, ^plan, entry.key, globals)!
+            envmodel_plan_lifecycle_value(tables, ^plan, entry.value, globals)!
         }
         return
     }
-    envmodel_value_plan(plan, expr, [String:String]{}, globals)
+    envmodel_value_plan(tables, ^plan, expr, [String:String]{}, globals)!
 }
 
 // Overwrite the value stored under an existing `key`.
-envmodel_ct_map_replace: fn(entries: ^[CtMapEntry], key: CtKey, value: CtValue) Never! {
+envmodel_ct_map_replace: fn(entries: ^[CtMapEntry], key: CtKey, value: CtValue) {
     loop index in 0..<entries.len() {
         if ast_comptime_key_compare(entries[index].key, key) == 0 {
-            entries[index] = CtMapEntry{key: key, value: value}
+            entries[index] = CtMapEntry{key: key.copy(), value: value.copy()}
             return
         }
     }
 }
 
 // A scalar comptime value as a map key (string, integer, boolean, character).
-envmodel_scalar_ct_key: fn(value: CtValue) -> CtKey? Never! {
+envmodel_scalar_ct_key: fn(value: CtValue) -> CtKey? {
     if value == {
-        .Str(text) -> Val(CtKey.Str{value: text})
+        .Str(text) -> Val(CtKey.Str{value: text.copy()})
         .Int(number) -> Val(CtKey.Int{value: number})
         .Bool(flag) -> Val(CtKey.Bool{value: flag})
         .Char(character) -> Val(CtKey.Char{value: character})
@@ -372,11 +387,19 @@ envmodel_scalar_ct_key: fn(value: CtValue) -> CtKey? Never! {
 
 // The dotted name an identifier/field path spells; any other expression is
 // named by its start offset.
-envmodel_expression_name: fn(expr: Expr) -> String Never! {
-    if expr == {
-        .Ident(name, _, _) -> name
-        .Field(base, member, _, _) -> "{envmodel_expression_name(base)}.{member}"
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> "{expr_span(expr).start}"
+envmodel_expression_name: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> String {
+    if ast_expr_kind(tables, expr) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expr)
+            ast_name_text(ast_names, ident_view.name)
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, expr)
+            base: field_view.base
+            member: field_view.member
+            "{envmodel_expression_name(ast_names, tables, base)}.{ast_name_text(ast_names, member)}"
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> "{ast_expr_span(tables, expr).start}"
     }
 }
 
@@ -386,7 +409,7 @@ PromptField: enum {
     Path,
     Strip,
 
-    parse: fn(name: String) -> PromptField? Never! {
+    parse: fn(name: String) -> PromptField? {
         if name == {
             PROMPT_FIELD_LABEL -> Val(PromptField.Label)
             PROMPT_FIELD_PATH -> Val(PromptField.Path)
@@ -399,45 +422,58 @@ PromptField: enum {
 // `prompt: "label"` or a `Prompt{ label:, path: .Short|.Full, strip: .On|.Off }`
 // record, headed or headless, which the compiler checked as a `Prompt`: each
 // written field is recorded as one environment-layer setting at its name.
-envmodel_capture_prompt_setting: fn(entry: ^EntryContribution, value: Expr, scope: ModuleEvalScope, source: String) EnvModelEvalError! {
-    evaluated: envmodel_value_of(value, scope)
-    record: envmodel_unparen_record(value)
-    if record == .StructLit(type_name, _, _, _, fields, _, _, _) && (type_name == "" || type_name == TYPE_PROMPT) {
+envmodel_capture_prompt_setting: fn(tables: ASTTables, entry: ^EntryContribution, value: ExprNode, scope: ModuleEvalScope, source: String) EnvModelEvalError! {
+    evaluated: envmodel_value_of(tables, value, scope)!
+    if envmodel_prompt_record_fields(scope.names, tables, value) == .Val(fields) {
         ^checked: [String:CtValue]{}
         if evaluated == .Struct(_, values) {
-            loop named in values -> checked[named.name] = named.value
+            loop named in values { checked[named.name] = named.value }
         }
         loop field in fields {
             span: field.name_span
-            written: checked.get(field.name) ?? return Err(envmodel_prompt_bad_field(field.name, span))
-            kind: PromptField.parse(field.name) ?? return Err(envmodel_prompt_bad_field(field.name, span))
+            fname: ast_name_text(scope.names, field.name)
+            written: checked.get(fname) ?? return Err(envmodel_prompt_bad_field(fname, span))
+            kind: PromptField.parse(fname) ?? return Err(envmodel_prompt_bad_field(fname, span))
             if kind == {
                 .Label -> {
-                    envmodel_record_setting(entry, ENV_FIELD_PROMPT, ast_comptime_value_show(written), span, source)
+                    envmodel_record_setting(^entry, ENV_FIELD_PROMPT, ast_comptime_value_show(written), span, source)
                 }
                 .Path -> {
-                    word: envmodel_prompt_word(written) ?? return Err(envmodel_prompt_bad_value(field.name, ".Short or .Full", span))
-                    envmodel_record_setting(entry, PROMPT_SETTING_PATH, word, span, source)
+                    word: envmodel_prompt_word(written) ?? return Err(envmodel_prompt_bad_value(fname, ".Short or .Full", span))
+                    envmodel_record_setting(^entry, PROMPT_SETTING_PATH, word, span, source)
                 }
                 .Strip -> {
-                    word: envmodel_prompt_word(written) ?? return Err(envmodel_prompt_bad_value(field.name, ".On or .Off", span))
-                    envmodel_record_setting(entry, PROMPT_SETTING_STRIP, word, span, source)
+                    word: envmodel_prompt_word(written) ?? return Err(envmodel_prompt_bad_value(fname, ".On or .Off", span))
+                    envmodel_record_setting(^entry, PROMPT_SETTING_STRIP, word, span, source)
                 }
             }
         }
         return
     }
-    envmodel_record_setting(entry, ENV_FIELD_PROMPT, ast_comptime_value_show(evaluated), expr_span(value), source)
+    envmodel_record_setting(^entry, ENV_FIELD_PROMPT, ast_comptime_value_show(evaluated), ast_expr_span(tables, value), source)
 }
 
+// The fields of `value` written as a prompt record literal (a record whose
+// head envmodel_prompt_record_head takes), or None.
+envmodel_prompt_record_fields: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> [ExprField]? {
+    if envmodel_record_literal(ast_names, tables, envmodel_unparen(tables, value)) == .Val(record) {
+        if envmodel_prompt_record_head(record.type_name) { return Val(record.fields) }
+    }
+    None
+}
+
+// Whether a record literal's head is the one a prompt record is written with:
+// none (`{ … }`) or `Prompt`.
+envmodel_prompt_record_head: fn(head: String) -> Bool { head == "" || head == TYPE_PROMPT }
+
 // Record one environment-layer text fact written by `{source}.{key}`.
-envmodel_record_setting: fn(entry: ^EntryContribution, key: String, value: String, span: Span, source: String) Never! {
+envmodel_record_setting: fn(entry: ^EntryContribution, key: String, value: String, span: Span, source: String) {
     ^writers: entry.settings.get(key) ?? [FactContribution]{}
-    writers.push(FactContribution.new(key, FactValue.Text{value: value}, SourceScope.Item, ContributionLayer.Environment, "{source}.{key}").at(span))
+    writers.push(FactContribution.new(key, FactValue.Text{value: value.copy()}, SourceScope.Item, ContributionLayer.Environment, "{source}.{key}").at(span))
     entry.settings[key] = writers
 }
 
-envmodel_prompt_word: fn(value: CtValue) -> String? Never! {
+envmodel_prompt_word: fn(value: CtValue) -> String? {
     if value == {
         .Enum(_, variant, _) -> Val(envmodel_variant_leaf(variant))
         .Str(text) -> Val(text)
@@ -448,10 +484,10 @@ envmodel_prompt_word: fn(value: CtValue) -> String? Never! {
 // Fold one contribution's lifecycle into the selected environment's.
 // Sequences concatenate; single-valued facts must agree across modules.
 envmodel_lifecycle_merge: fn(target: ^EnvironmentLifecycle, incoming: EnvironmentLifecycle, module_name: String) EnvModelEvalError! {
-    loop item in incoming.dotenv -> target.dotenv.push(item.copy())
-    loop item in incoming.unset -> target.unset.push(item.copy())
-    loop item in incoming.on_enter -> target.on_enter.push(item.copy())
-    loop item in incoming.checks -> target.checks.push(item.copy())
+    loop item in incoming.dotenv { target.dotenv.push(item.copy()) }
+    loop item in incoming.unset { target.unset.push(item.copy()) }
+    loop item in incoming.on_enter { target.on_enter.push(item.copy()) }
+    loop item in incoming.checks { target.checks.push(item.copy()) }
     if incoming.git_hooks_path == {
         .Val(path) -> {
             if target.git_hooks_path == {
@@ -460,7 +496,7 @@ envmodel_lifecycle_merge: fn(target: ^EnvironmentLifecycle, incoming: Environmen
                         return Err(envmodel_error("E1333", "git hook path is declared more than once with conflicting values in module `{module_name}`", "one environment cannot silently choose between different Git hook directories", "merge the git_hooks_path declarations so they agree, or keep one path owner", None))
                     }
                 }
-                .None -> target.git_hooks_path = Val(path)
+                .None -> target.git_hooks_path = Val(path.copy())
             }
         }
         .None -> {}
@@ -469,7 +505,7 @@ envmodel_lifecycle_merge: fn(target: ^EnvironmentLifecycle, incoming: Environmen
         if target.reload_explicit && target.reload != incoming.reload {
             return Err(envmodel_error("E1333", "reload policy is declared more than once in module `{module_name}`", "one module cannot silently choose between different reload policies", "merge the reload declarations so they agree, or keep one policy owner", None))
         }
-        target.reload = incoming.reload
+        target.reload = incoming.reload.copy()
         target.reload_explicit = true
     }
     if incoming.formatter == {

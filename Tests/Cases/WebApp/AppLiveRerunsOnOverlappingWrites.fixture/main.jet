@@ -24,23 +24,23 @@ STORE: Shared{Store{tasks: None, notes: None, task_runs: 0, note_runs: 0}}
 
 // A board's task titles, a query function an app binds with app.live. It
 // reads the tasks table and nothing else.
-task_titles: fn(board: String) -[DB.Read]> [String] BoardError! {
-    if board == "" -> return Err(BoardError.NoBoard)
+task_titles: fn(board: String) -[DB.Read, State]> [String] BoardError! {
+    if board == "" { return Err(BoardError.NoBoard) }
     ^store: STORE.guard_edit()
     store.value.task_runs += 1
     scope: store.value.tasks ?? return Err(BoardError.Unopened)
-    rows: scope.query(SQL{"SELECT title FROM tasks WHERE board = {board} ORDER BY title"}) ?? return Err(BoardError.Read)
-    ^titles: [String]{}
-    loop row in rows -> titles.push(db.row_text(row, "title") ?? "?")
-    titles
+    rows: scope.query(SQL{SELECT title FROM tasks WHERE board = {board} ORDER BY title}) !! return Err(BoardError.Read)
+    ^titles_value: [String]{}
+    loop row in rows { titles_value.push(db.row_text(row, "title") !! "?") }
+    titles_value
 }
 
 // How many notes there are; it reads only the notes table.
-note_count: fn() -[DB.Read]> Int BoardError! {
+note_count: fn() -[DB.Read, State]> Int BoardError! {
     ^store: STORE.guard_edit()
     store.value.note_runs += 1
     scope: store.value.notes ?? return Err(BoardError.Unopened)
-    rows: scope.query(SQL{"SELECT body FROM notes"}) ?? return Err(BoardError.Read)
+    rows: scope.query(SQL{SELECT body FROM notes}) !! return Err(BoardError.Read)
     rows.len()
 }
 
@@ -71,28 +71,28 @@ runs: fn() -> String {
 
 add_task: fn(scope: db.DBScope, board: String, title: String) {
     owner: "alice"
-    _: scope.execute(SQL{"INSERT INTO tasks (owner, board, title) VALUES ({owner}, {board}, {title})"}) ?? panic("insert task")
+    _: scope.execute(SQL{INSERT INTO tasks (owner, board, title) VALUES ({owner}, {board}, {title})}) !! panic("insert task")
 }
 
 add_note: fn(scope: db.DBScope, body: String) {
     owner: "alice"
-    _: scope.execute(SQL{"INSERT INTO notes (owner, body) VALUES ({owner}, {body})"}) ?? panic("insert note")
+    _: scope.execute(SQL{INSERT INTO notes (owner, body) VALUES ({owner}, {body})}) !! panic("insert note")
 }
 
-remember: fn(tasks: db.DBScope, notes: db.DBScope) {
+remember: fn(tasks: db.DBScope, notes_value: db.DBScope) {
     ^store: STORE.guard_edit()
     store.value.tasks = Val(tasks.copy())
-    store.value.notes = Val(notes.copy())
+    store.value.notes = Val(notes_value.copy())
 }
 
 run: fn() {
     conn: db.open_memory()
-    task_policy: db.policy("tasks", "owner == user") ?? panic("tasks policy")
-    note_policy: db.policy("notes", "owner == user") ?? panic("notes policy")
+    task_policy: db.policy("tasks", "owner == user") !! panic("tasks policy")
+    note_policy: db.policy("notes", "owner == user") !! panic("notes policy")
     tasks: conn.with_policy(task_policy, "alice")
     notes_scope: conn.with_policy(note_policy, "alice")
-    _: db.migrate(tasks, "tasks-v1", [db.SQL]{SQL{"CREATE TABLE tasks (owner TEXT, board TEXT, title TEXT)"}}) ?? panic("migrate tasks")
-    _: db.migrate(notes_scope, "notes-v1", [db.SQL]{SQL{"CREATE TABLE notes (owner TEXT, body TEXT)"}}) ?? panic("migrate notes")
+    _: db.migrate(tasks, "tasks-v1", [db.SQL]{SQL{CREATE TABLE tasks (owner TEXT, board TEXT, title TEXT)}}) !! panic("migrate tasks")
+    _: db.migrate(notes_scope, "notes-v1", [db.SQL]{SQL{CREATE TABLE notes (owner TEXT, body TEXT)}}) !! panic("migrate notes")
     add_task(tasks, "jet", "one")
     remember(tasks, notes_scope)
 
@@ -112,14 +112,14 @@ run: fn() {
 
     // A write that changes no row re-runs nothing.
     missing: "missing"
-    _: tasks.execute(SQL{"DELETE FROM tasks WHERE title = {missing}"}) ?? panic("delete")
+    _: tasks.execute(SQL{DELETE FROM tasks WHERE title = {missing}}) !! panic("delete")
     print("after a delete of no row {titles(app.state(board))}, {runs()}")
 
     // A write inside a transaction reaches the binding at its commit.
-    tx: tasks.begin() ?? panic("begin")
+    tx: tasks.begin() !! panic("begin")
     add_task(tasks, "jet", "three")
     print("inside the transaction {titles(app.state(board))}, {runs()}")
-    tx.commit() ?? panic("commit")
+    tx.commit() !! panic("commit")
     print("after the commit {titles(app.state(board))}, {runs()}")
 
     // A failing query is a typed failure, not an unsupported call.

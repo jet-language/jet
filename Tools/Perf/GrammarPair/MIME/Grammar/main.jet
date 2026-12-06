@@ -1,0 +1,151 @@
+// The grammar arm of the mime grammar pair (Tools/Perf/GrammarPair.jet):
+// the pair's corpus read N times, one media type per corpus line, through
+// the MediaType `Grammar` literal of Core/Net/Syntax/MIME.jet and its
+// lowering, as core.net.mime `parse` does. Hand/main.jet runs the
+// hand-written reader that grammar replaced, and both print the same digest.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+}
+
+// copy: Core/Net/Syntax/MIME.jet `MediaType`, `MIMEParsed`,
+// `mime_ascii_lower`, `mime_unquote` and `mime_parse_media_type`.
+MediaType: Grammar{
+        media_type  : top=TOKEN '/' sub=TOKEN params+=param_item* EOF ;
+        param_item  : ';' entry=param_entry? ;
+        param_entry : name=TOKEN '=' val=param_val? ;
+        param_val   : raw=QUOTED # Quoted
+                    | raw=BARE # Bare
+                    ;
+        TOKEN       : [A-Za-z0-9!#$&\-^_.+]+ ;
+        QUOTED      : '"' [^";]* '"' ;
+        BARE        : [^; \t\r\n"] ([^;]* [^; \t\r\n])? ;
+        WS          : [ \t\r\n]+ -> skip ;
+}
+
+MIMEParsed: struct {
+    top: String,
+    sub: String,
+    params: [[String]],
+}
+
+mime_ascii_lower: fn(text: String) -> String {
+    ^out: [U8]{}
+    loop b in text.bytes() {
+        if b >= 65 && b <= 90 { out.push(U8{b + 32}) } else { out.push(b) }
+    }
+    String.from_bytes(out) !! panic("mime_ascii_lower: Core-built text is not UTF-8: {err:Debug}")
+}
+
+mime_unquote: fn(raw: String) -> String {
+    bytes: raw.bytes()
+    if bytes.len() < 2 { return raw.copy() }
+    ^out: [U8]{}
+    loop i in 1..<(bytes.len() - 1) { out.push(bytes[i]) }
+    String.from_bytes(out) !! panic("mime_unquote: Core-built text is not UTF-8: {err:Debug}")
+}
+
+mime_parse_media_type: fn(text: String) -> MIMEParsed? {
+    parsed: MediaType.parse(text) !! return None
+    top: mime_ascii_lower(parsed.top)
+    sub: mime_ascii_lower(parsed.sub)
+    ^params: [[String]]{}
+    loop item in parsed.params {
+        if item.entry == .Val(entry) {
+            name: mime_ascii_lower(entry.name)
+            val_text: if entry.val == {
+                .Val(v) -> {
+                    if v == {
+                        .Quoted(q) -> mime_unquote(q)
+                        .Bare(b) -> b.copy()
+                    }
+                }
+                .None -> ""
+            }
+            params.push([String]{name, val_text})
+        }
+    }
+    Val(MIMEParsed{top: top, sub: sub, params: params})
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// A media type as read: its lowercase type and subtype and its
+// `[name, value]` parameter rows, or `refused`.
+MediaRead: struct {
+    top: String,
+    sub: String,
+    params: [[String]],
+    refused: Bool,
+}
+
+refused: fn() -> MediaRead {
+    MediaRead{top: "", sub: "", params: [[String]]{}, refused: true}
+}
+
+// core.net.mime `parse`: the media type as its grammar reads it.
+parse: fn(text: String) -> MediaRead {
+    parsed: mime_parse_media_type(text) ?? return refused()
+    MediaRead{top: parsed.top, sub: parsed.sub, params: parsed.params, refused: false}
+}
+
+// copy: Hand/main.jet `corpus_lines`, `read_all`, `params_in`, `mix`,
+// `digest` and `run`.
+corpus_lines: fn(text: String) -> [String] {
+    ^lines: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [MediaRead] {
+    ^out: [MediaRead]{}
+    loop line in lines { out.push(parse(line)) }
+    out
+}
+
+// The parameters of the media types read: each pass counts them, so none is
+// dead work.
+params_in: fn(rows: [MediaRead]) -> Int {
+    ^count: 0
+    loop row in rows { count += row.params.len() }
+    count
+}
+
+// A polynomial hash of one text's bytes, folded into `hash`, with a
+// separator so that adjacent texts cannot trade bytes.
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [MediaRead]) -> String {
+    ^problems: 0
+    ^hash: 7
+    loop row in rows {
+        if row.refused { problems += 1 }
+        hash = mix(mix(mix(hash, if row.refused { "refused" } else { "read" }), row.top), row.sub)
+        loop param in row.params { hash = mix(mix(hash, param[0]), param[1]) }
+    }
+    "types {rows.len()} refused {problems} params {params_in(rows)} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(text)
+    first: read_all(lines)
+    per_pass: params_in(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += params_in(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

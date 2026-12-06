@@ -4,13 +4,12 @@
 // CycloneDX is a Dyn tree in the Core JSON writer's two-space layout.
 use jet_pkg_model.[LockFile, pkg_json_render_pretty, pkg_lock_write, pkg_sha256_hex]
 
-publication_emit_spdx: fn(lock: LockFile, root_name: String, root_version: String) -> String Never! {
+publication_emit_spdx: fn(lock: LockFile, root_name: String, root_version: String) -> String {
     digest: publication_lock_digest(lock)
-    ^root_checksum: "NOASSERTION"
     // First matching record, even when its content hash is not SHA-256.
-    if lock.find_package(root_name) == .Val(package) {
-        root_checksum = publication_spdx_checksum(package.content_hash ?? package.fingerprint) ?? "NOASSERTION"
-    }
+    root_checksum: if lock.find_package(root_name) == .Val(package) {
+        publication_spdx_checksum(package.content_hash ?? package.fingerprint) ?? "NOASSERTION"
+    } else { "NOASSERTION" }
     ^out: [String]{
         "SPDXVersion: SPDX-2.3\nDataLicense: CC0-1.0\nSPDXID: SPDXRef-DOCUMENT\n",
         "DocumentNamespace: https://jet-lang.dev/spdx/{root_name}-{root_version}-{digest}\n",
@@ -26,13 +25,13 @@ publication_emit_spdx: fn(lock: LockFile, root_name: String, root_version: Strin
     out.join("")
 }
 
-publication_emit_cyclonedx: fn(lock: LockFile, root_name: String, root_version: String) -> String Never! {
+publication_emit_cyclonedx: fn(lock: LockFile, root_name: String, root_version: String) -> String {
     digest: publication_lock_digest(lock)
     ^components: [Dyn]{}
     loop index in 0..<lock.packages.len() {
         package: lock.packages[index]
-        value: package.content_hash ?? package.fingerprint
-        hash: if value.starts_with("sha256-") -> value.removeprefix("sha256-") else -> value
+        value: package.content_hash.copy() ?? package.fingerprint.copy()
+        hash: if value.starts_with("sha256-") { value.removeprefix("sha256-") } else { value }
         components.push(
             Dyn.Object(
                 [
@@ -64,21 +63,21 @@ publication_emit_cyclonedx: fn(lock: LockFile, root_name: String, root_version: 
     "{pkg_json_render_pretty(document)}\n"
 }
 
-publication_lock_digest: fn(lock: LockFile) -> String Never! {
+publication_lock_digest: fn(lock: LockFile) -> String {
     "sha256-{pkg_sha256_hex(pkg_lock_write(lock).bytes())}"
 }
 
-publication_spdx_checksum: fn(value: String) -> String? Never! {
-    if !value.starts_with("sha256-") -> return None
+publication_spdx_checksum: fn(value: String) -> String? {
+    if !value.starts_with("sha256-") { return None }
     Val("SHA256: {value.removeprefix("sha256-")}")
 }
 
 // Registry referrers bind both the exact arbitrary OCI subject marker and,
 // when present, the lock identity. The absent-lock document has no heading.
-publication_registry_spdx: fn(lock: LockFile?, root_name: String, root_version: String, subject: String) -> String Never! {
+publication_registry_spdx: fn(lock: LockFile?, root_name: String, root_version: String, subject: String) -> String {
     if lock == .Val(present) {
         return "{publication_emit_spdx(present, root_name, root_version)}# JetSubject: {subject}\n# JetLockDigest: {publication_lock_digest(present)}\n"
     }
-    checksum: if subject.starts_with("sha256-") -> subject.removeprefix("sha256-") else -> subject
+    checksum: if subject.starts_with("sha256-") { subject.removeprefix("sha256-") } else { subject.copy() }
     "SPDXVersion: SPDX-2.3\nDataLicense: CC0-1.0\nSPDXID: SPDXRef-DOCUMENT\nDocumentNamespace: https://jet-lang.dev/spdx/{root_name}-{root_version}-{subject}\nDocumentName: {root_name}-{root_version}\nCreator: Tool: jet\nCreated: 1970-01-01T00:00:00Z\n\nPackageName: {root_name}\nSPDXID: SPDXRef-root\nPackageVersion: {root_version}\nFilesAnalyzed: false\nPackageChecksum: SHA256: {checksum}\nPackageDownloadLocation: NOASSERTION\n# JetSubject: {subject}\n# JetLockDigest: absent\n"
 }

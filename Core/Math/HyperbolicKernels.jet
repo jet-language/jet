@@ -1,0 +1,406 @@
+// Compiler-private part of core.math: the kernels of its correctly rounded
+// hyperbolic functions and their inverses (CORE-MATH sinh, cosh, tanh, asinh,
+// acosh and atanh): exact zones, the shared exp-based evaluation, and the
+// accurate refinements of each.
+use {
+    core.math.[copysign, fabs, fma, from_bits, sqrt, to_bits]
+    __core_math_hyperbolic_tables.[ACOSH_HARD, ACOSH_ONE_C, ACOSH_ONE_CL, AH_C, AH_LL, AH_R1, AH_R2, AH_REFINE_C, AH_REFINE_CL, ASINH_HARD, ASINH_ZERO_C, ASINH_ZERO_CL, ATANH_HARD, ATANH_ZERO_C, ATANH_ZERO_CL, COSH_HARD, COSH_ZERO_C, HYP_EXP_C, HYP_T0, HYP_T1, SINH_ZERO_C, TANH_HARD, TANH_ZERO_C]
+    __core_math_exp_log_tables.[LOG2CR_B, LOG2CR_T1, LOG2CR_T2, LOG2CR_T3, LOG2CR_T4]
+    __core_math_precise.[add_dd, fast_two_sum, mul_dd, mul_dd_d, poly_dd, wrap_i64]
+}
+
+// acosh(1 + x) = sqrt(2 x) (1 + x c(x)) for 0 < x < 0.1192 in double-double,
+// with sh + sl = sqrt(2 x) (acosh.c as_acosh_one).
+priv acosh_one: fn(x: Float, sh: Float, sl: Float) -> Float {
+    cl: ACOSH_ONE_CL
+    y2: x * (cl[0] + x * (cl[1] + x * (cl[2] + x * (cl[3] + x * (cl[4] + x * cl[5])))))
+    p: poly_dd(x, Float{0.0}, ACOSH_ONE_C, 10, y2)
+    q: mul_dd_d(p.hi, p.lo, x)
+    y0: fast_two_sum(Float{1.0}, q.hi)
+    r: mul_dd(y0.hi, y0.lo + q.lo, sh, sl)
+    r.hi + r.lo
+}
+
+// acosh x when its fast path cannot round, from its estimate a of acosh(x) /
+// ln 2: z = x + sqrt(x^2 - 1) in double-double, or x itself one binade down
+// from 2^52 on.
+priv acosh_refine: fn(x: Float, a: Float) -> Float {
+    b: to_bits(x)
+    ^zh: x
+    ^zl: Float{0.0}
+    ^huge: 0
+    if b < 0x4190_0000_0000_0000 {
+        x2h: x * x
+        w: fast_two_sum(x2h - Float{1.0}, fma(x, x, -x2h))
+        sh: sqrt(w.hi)
+        sl: (w.lo - fma(sh, sh, -w.hi)) / (Float{2.0} * sh)
+        z0: fast_two_sum(x, sh)
+        z1: fast_two_sum(z0.hi, z0.lo + sl)
+        zh = z1.hi
+        zl = z1.lo
+    } else if b < 0x4330_0000_0000_0000 {
+        zh = Float{2.0} * x
+        zl = Float{-0.5} / x
+    } else { huge = 1 }
+    v: ah_refine(zh, zl, a, huge, Float{0.34657359027994517}, Float{2.7489615093542512e-14}, Float{-6.562349208892628e-28}, false, true)
+    v1: hyp_nudge(Float{2.0} * v.v1, Float{2.0} * v.v2)
+    ah_finish(Float{2.0} * v.v0, v1, 7, 15, 102, ACOSH_HARD, x, Float{1.0})
+}
+
+// asinh x for 2^-25.47 <= |x| < 1/4 in double-double from x^2 = x2h + x2l
+// (asinh.c as_asinh_zero).
+priv asinh_zero: fn(x: Float, x2h: Float, x2l: Float) -> Float {
+    cl: ASINH_ZERO_CL
+    y2: x2h * (cl[0] + x2h * (cl[1] + x2h * (cl[2] + x2h * (cl[3] + x2h * cl[4]))))
+    p: poly_dd(x2h, x2l, ASINH_ZERO_C, 12, y2)
+    q: mul_dd(p.hi, p.lo, x2h, x2l)
+    r: mul_dd_d(q.hi, q.lo, x)
+    y0: fast_two_sum(x, r.hi)
+    y1: fast_two_sum(y0.lo, r.lo)
+    y0.hi + hyp_nudge(y1.hi, y1.lo)
+}
+
+// asinh x when its fast path cannot round: ln(zh + zl) with the sign of x,
+// from the estimate a of log2(zh + zl).
+priv asinh_refine: fn(x: Float, zh: Float, zl: Float, a: Float) -> Float {
+    // a zero zl marks zh = |x| for 2 |x|
+    adj: if zl == (Float{0.0}) { 1 } else { 0 }
+    v: ah_refine(zh, zl, a, adj, Float{0.34657359027994517}, Float{2.7489615093542512e-14}, Float{-6.562349208892628e-28}, false, false)
+    w0: fast_two_sum(v.v0, v.v1)
+    w1: fast_two_sum(w0.lo, v.v2)
+    s2: copysign(2.0, x)
+    v1: hyp_nudge(s2 * w1.hi, s2 * w1.lo)
+    ah_finish(s2 * w0.hi, v1, 41, 80, 99, ASINH_HARD, fabs(x), copysign(1.0, x))
+}
+
+// atanh x for 1.35e-8 <= |x| < 1/4 in double-double (atanh.c as_atanh_zero).
+priv atanh_zero: fn(x: Float) -> Float {
+    x2: x * x
+    x2l: fma(x, x, -x2)
+    cl: ATANH_ZERO_CL
+    y2: x2 * (cl[0] + x2 * (cl[1] + x2 * (cl[2] + x2 * (cl[3] + x2 * cl[4]))))
+    p: poly_dd(x2, x2l, ATANH_ZERO_C, 13, y2)
+    q: hyp_mul_dd_d(p.hi, p.lo, x)
+    r: mul_dd(x2, x2l, q.hi, q.lo)
+    y0: fast_two_sum(x, r.hi)
+    y1: fast_two_sum(y0.lo, r.lo)
+    y0.hi + hyp_nudge(y1.hi, y1.lo)
+}
+
+// atanh x when its fast path cannot round: ln(zh + zl) / 2 from the
+// estimate a of 2 atanh(x) / ln 2.
+priv atanh_refine: fn(x: Float, zh: Float, zl: Float, a: Float) -> Float {
+    v: ah_refine(zh, zl, a, 0, Float{0.3465735902799736}, Float{-9.320943368621517e-16}, Float{9.735225461903722e-32}, true, false)
+    b1: to_bits(v.v1)
+    // atanh.c moves a power-of-two v1 one ulp up in magnitude
+    v1: if b1 & 0xF_FFFF_FFFF_FFFF == 0 { from_bits(b1 + 1) } else { v.v1 }
+    sg: copysign(1.0, x)
+    ah_finish(sg * v.v0, sg * v1, 1, 3, 104, ATANH_HARD, fabs(x), sg)
+}
+
+// asinh.c's and acosh.c's reduction of 2^e (1 + m 2^-52), with the integer
+// exponent field of b less off as e: a reciprocal r = r1[i1] r2[i2] picked by
+// log2's piecewise-linear guess, dx = r (1 + m 2^-52) - 1 and the tail f of
+// ln(1 + dx) - dx.
+priv ah_reduce: fn(b: Int, off: Int) -> {i1: Int, i2: Int, ed: Float, dx: Float, f: Float} {
+    m: b & 0xF_FFFF_FFFF_FFFF
+    i: m >> 47
+    d: m & 0x7FFF_FFFF_FFFF
+    j: (m + (LOG2CR_B[2 * i] << 33) + LOG2CR_B[2 * i + 1] * (d >> 16)) >> 42
+    i1: j >> 5
+    i2: j & 31
+    dx: fma(AH_R1[i1] * AH_R2[i2], from_bits(m | 0x3FF0_0000_0000_0000), Float{-1.0})
+    dx2: dx * dx
+    c: AH_C
+    {i1: i1, i2: i2, ed: Float{(b >> 52) - off}, dx: dx, f: dx2 * ((c[0] + dx * c[1]) + dx2 * ((c[2] + dx * c[3]) + dx2 * c[4]))}
+}
+
+// The refine step of asinh.c, acosh.c and atanh.c: ln(zh + zl) / 2 with zh =
+// 2^e t, t in [1, 2) and e its exponent plus adj, from the estimate a of
+// log2(zh + zl), as the unnormalized triple v0 + v1 + v2: four reciprocal
+// levels t1 t2 t3 t4 picked by a - e, ln(1/t) / 2 from triple-double tables,
+// e (l20 + l21 + l22) for e ln(2) / 2, and a degree-6 polynomial. atanh.c
+// (always) applies zl even at zero; acosh.c (two) adds with twosum.
+priv ah_refine: fn(zh: Float, zl: Float, a: Float, adj: Int, l20: Float, l21: Float, l22: Float, always: Bool, two: Bool) -> {v0: Float, v1: Float, v2: Float} {
+    b: to_bits(zh)
+    e: (b >> 52) - 1023 + adj
+    tf: from_bits(b & 0xF_FFFF_FFFF_FFFF | 0x3FF0_0000_0000_0000)
+    ed: Float{e}
+    i: (to_bits(a - ed + Float{1.0000076293945312}) - 0x3FF0_0000_0000_0000) >> 36
+    i1: (i >> 12) & 31
+    i2: (i >> 8) & 15
+    i3: (i >> 4) & 15
+    i4: i & 15
+    // AH_LL[k] for k in 0..<4 holds 17 triples
+    k1: 3 * i1
+    k2: 3 * (17 + i2)
+    k3: 3 * (34 + i3)
+    k4: 3 * (51 + i4)
+    ll: AH_LL
+    l0: ll[k1] + ll[k2] + (ll[k3] + ll[k4]) + l20 * ed
+    l1: ll[k1 + 1] + ll[k2 + 1] + (ll[k3 + 1] + ll[k4 + 1])
+    l2: ll[k1 + 2] + ll[k2 + 2] + (ll[k3 + 2] + ll[k4 + 2])
+    t12: LOG2CR_T1[i1] * LOG2CR_T2[i2]
+    t34: LOG2CR_T3[i3] * LOG2CR_T4[i4]
+    th: t12 * t34
+    tl: fma(t12, t34, -th)
+    dh: th * tf
+    dl: fma(th, tf, -dh)
+    sh: tl * tf
+    sl: fma(tl, tf, -sh)
+    x0: fast_two_sum(dh - Float{1.0}, dl)
+    ^xl: x0.lo
+    // zl / 2^e by its exponent field, as the C does
+    if always || zl != (Float{0.0}) { xl += th * from_bits(wrap_i64(to_bits(zl) - (e << 52))) }
+    xd: ah_add(x0.hi, xl, sh, sl, two)
+    cl: AH_REFINE_CL
+    tail: xd.hi * (cl[0] + xd.hi * (cl[1] + xd.hi * cl[2]))
+    p: poly_dd(xd.hi, xd.lo, AH_REFINE_C, 3, tail)
+    q: mul_dd(xd.hi, xd.lo, p.hi, p.lo)
+    s1: ah_add(q.hi, q.lo, l21 * ed, l22 * ed, two)
+    s2: ah_add(s1.hi, s1.lo, l1, l2, two)
+    w0: fast_two_sum(l0, s2.hi)
+    w1: fast_two_sum(w0.lo, s2.lo)
+    {v0: w0.hi, v1: w1.hi, v2: w1.lo}
+}
+
+// (xh + xl) + (ch + cl) as add_dd, or with two as acosh.c's adddd: twosum
+// of the high parts plus xl + cl.
+priv ah_add: fn(xh: Float, xl: Float, ch: Float, cl: Float, two: Bool) -> {hi: Float, lo: Float} {
+    if !two { return add_dd(xh, xl, ch, cl) }
+    s: xh + ch
+    ap: s - ch
+    {hi: s, lo: ((xh - ap) + (ch - (s - ap))) + (xl + cl)}
+}
+
+// v0 + v1, or the listed sg (hi + lo) of a hard case |x| = ax when v1's
+// fraction bits plus k fall below lim or v1 sits more than dmax binades
+// under v0 (the database tests of asinh.c, acosh.c and atanh.c).
+priv ah_finish: fn(v0: Float, v1: Float, k: Int, lim: Int, dmax: Int, hard: [Float], ax: Float, sg: Float) -> Float {
+    b1: to_bits(v1)
+    er: (b1 + k) & 0xF_FFFF_FFFF_FFFF
+    de: ((to_bits(v0) >> 52) & 0x7FF) - ((b1 >> 52) & 0x7FF)
+    res: v0 + v1
+    if de > dmax || de < 0 || er < lim { return hyp_listed(hard, ax, sg, res) }
+    res
+}
+
+// cosh x for 2^-26 <= |x| < 1/8 in double-double (cosh.c as_cosh_zero).
+priv cosh_zero: fn(x: Float) -> Float {
+    x2: x * x
+    x2l: fma(x, x, -x2)
+    y2: x2 * (Float{2.755731922398589e-7} + x2 * (Float{2.087675698791894e-9} + x2 * (Float{1.1470745275937053e-11} + x2 * Float{4.7805756776808083e-14})))
+    p: hyp_poly_dd(x2, x2l, COSH_ZERO_C, 4, y2, false)
+    b: hyp_mul_dd(p.hi, p.lo, x2, x2l, false)
+    s0: fast_two_sum(1.0, b.hi)
+    s1: fast_two_sum(s0.lo, b.lo)
+    y1: hyp_nudge(s1.hi, s1.lo)
+    if to_bits(y1) & 0xF_FFFF_FFFF_FFFF == 0xF_FFFF_FFFF_FFFF {
+        return hyp_listed(COSH_HARD, fabs(x), 1.0, s0.hi + y1)
+    }
+    s0.hi + y1
+}
+
+// sinh x for 2^-25.47 < |x| < 1/4 in double-double (sinh.c as_sinh_zero).
+priv sinh_zero: fn(x: Float) -> Float {
+    x2: x * x
+    x2l: fma(x, x, -x2)
+    y2: x2 * (Float{1.6059043837926057e-10} + x2 * (Float{7.647161643548583e-13} + x2 * Float{2.8135131492069468e-15}))
+    p: hyp_poly_dd(x2, x2l, SINH_ZERO_C, 5, y2, false)
+    a: hyp_mul_dd_d(p.hi, p.lo, x)
+    b: hyp_mul_dd(a.hi, a.lo, x2, x2l, false)
+    s0: fast_two_sum(x, b.hi)
+    s1: fast_two_sum(s0.lo, b.lo)
+    s0.hi + hyp_nudge(s1.hi, s1.lo)
+}
+
+// sinh x (odd: sg = copysign(1, x), m = -1) or cosh x (sg = m = 1) for
+// |x| = ax from 1/8 (cosh) or 1/4 (sinh) to about 710.48, as
+// (e^ax + m e^-ax) / 2 from 2^(k/4096) e^dx: sinh.c's and cosh.c's shared
+// main path, e36 their error bound past |x| = 36.74 and hard their hard cases.
+priv sinh_cosh: fn(ax: Float, sg: Float, m: Float, e36: Float, hard: [Float]) -> Float {
+    aix: to_bits(ax)
+    v0: fma(ax, Float{5909.278887481194}, Float{100663296.5})
+    vb: to_bits(v0)
+    t: from_bits(vb & 0x7FFF_FFFF_FC00_0000) - Float{100663296.0}
+    il: (vb >> 26) & 0xFF_FFFF
+    jl: -il
+    i1: il & 63
+    i0: (il >> 6) & 63
+    ie: il >> 12
+    j1: jl & 63
+    j0: (jl >> 6) & 63
+    t0h: HYP_T0[2 * i0 + 1]
+    t1h: HYP_T1[2 * i1 + 1]
+    th0: t0h * t1h
+    tl0: t0h * HYP_T1[2 * i1] + t1h * HYP_T0[2 * i0] + fma(t0h, t1h, -th0)
+    dx: (ax - Float{0.00016922538588914904} * t) + Float{1.0256140314162804e-14} * t
+    dx2: dx * dx
+    mx: -dx
+    pp: dx * ((Float{1.0} + dx * Float{0.5}) + dx2 * (Float{0.1666666668218872} + dx * Float{0.041666666640865824}))
+    ^rh: Float{0.0}
+    ^rl: Float{0.0}
+    if aix > 0x4014_0000_0000_0000 {
+        if aix > 0x4042_5E4F_7B27_37FA {
+            // e^-ax is below the rounding: only e^ax / 2
+            sp: from_bits((1021 + ie) << 52)
+            h0: th0 * sg
+            l0: (tl0 + th0 * pp) * sg
+            e: e36 * th0
+            lb: h0 + (l0 - e)
+            if lb == h0 + (l0 + e) { return (lb * sp) * Float{2.0} }
+            a: hyp_exp_accurate(ax, t, th0, tl0, false)
+            f: fast_two_sum(a.hi, a.lo)
+            h: f.hi * sg
+            l: f.lo * sg
+            r: ((h + l) * Float{2.0}) * sp
+            if (to_bits(l) + 8) & 0xF_FFFF_FFFF_FFFF <= 16 { return hyp_listed(hard, ax, sg, r) }
+            return r
+        }
+        sp: from_bits((1022 + ie) << 52)
+        sm: from_bits((1022 + (jl >> 12)) << 52)
+        q0h: HYP_T0[2 * j0 + 1]
+        q1h: HYP_T1[2 * j1 + 1]
+        th: th0 * sp
+        tl: tl0 * sp
+        qh: (q0h * q1h) * sm
+        pm: mx * ((Float{1.0} + mx * Float{0.5}) + dx2 * (Float{0.1666666668218872} + mx * Float{0.041666666640865824}))
+        em: m * (qh + qh * pm)
+        h0: th * sg
+        l0: ((tl + em) + th * pp) * sg
+        e: Float{1.2202568396382264e-19} * h0
+        lb: h0 + (l0 - e)
+        if lb == h0 + (l0 + e) { return lb }
+        a: hyp_exp_accurate(ax, t, th, tl, false)
+        if aix > 0x403F_6666_6666_6666 {
+            qn: m * qh
+            rh = a.hi + qn
+            rl = ((a.hi - rh) + qn) + a.lo
+        } else {
+            qh2: q0h * q1h
+            ql: q0h * HYP_T1[2 * j1] + q1h * HYP_T0[2 * j0] + fma(q0h, q1h, -qh2)
+            b: hyp_exp_accurate(-ax, -t, qh2 * sm, ql * sm, false)
+            bh: m * b.hi
+            rh = a.hi + bh
+            rl = (((a.hi - rh) + bh) + m * b.lo) + a.lo
+        }
+    } else {
+        sp: from_bits((1022 + ie) << 52)
+        sm: from_bits((1022 + (jl >> 12)) << 52)
+        q0h: HYP_T0[2 * j0 + 1]
+        q1h: HYP_T1[2 * j1 + 1]
+        qh0: q0h * q1h
+        ql0: q0h * HYP_T1[2 * j1] + q1h * HYP_T0[2 * j0] + fma(q0h, q1h, -qh0)
+        th: th0 * sp
+        tl: tl0 * sp
+        qh: qh0 * sm
+        ql: ql0 * sm
+        pm: mx * ((Float{1.0} + mx * Float{0.5}) + dx2 * (Float{0.1666666668218872} + mx * Float{0.041666666640865824}))
+        fpl: tl + th * pp
+        fmh: m * qh
+        fml: m * (ql + qh * pm)
+        h1: th + fmh
+        h0: h1 * sg
+        l0: ((((th - h1) + fmh) + fml) + fpl) * sg
+        e: Float{3.800001559619605e-19} * h0
+        lb: h0 + (l0 - e)
+        if lb == h0 + (l0 + e) { return lb }
+        a: hyp_exp_accurate(ax, t, th, tl, false)
+        b: hyp_exp_accurate(-ax, -t, qh, ql, false)
+        bh: m * b.hi
+        rh = a.hi + bh
+        rl = (((a.hi - rh) + bh) + m * b.lo) + a.lo
+    }
+    f: fast_two_sum(rh, rl)
+    r: f.hi * sg + f.lo * sg
+    if (to_bits(f.lo) + 8) & 0xF_FFFF_FFFF_FFFF <= 16 { return hyp_listed(hard, ax, sg, r) }
+    r
+}
+
+// (th + tl) e^(x - t log(2) / 4096) in double-double, for |x - t log(2) / 4096|
+// <= log(2) / 8192 (the shared as_exp_accurate of sinh.c, cosh.c and tanh.c;
+// acc: tanh.c's renormalizing products).
+priv hyp_exp_accurate: fn(x: Float, t: Float, th: Float, tl: Float, acc: Bool) -> {hi: Float, lo: Float} {
+    dx: x - Float{0.00016922538588914904} * t
+    dxl0: Float{1.0256140314162804e-14} * t
+    dxll: Float{3.2042720746546034e-31} * t + fma(Float{1.0256140314162804e-14}, t, -dxl0)
+    dxh: dx + dxl0
+    dxl: ((dx - dxh) + dxl0) + dxll
+    fl: dxh * (Float{0.041666666666666664} + dxh * (Float{0.008333333338507347} + dxh * Float{0.0013888888882434365}))
+    p: hyp_poly_dd(dxh, dxl, HYP_EXP_C, 3, fl, acc)
+    f1: hyp_mul_dd(dxh, dxl, p.hi, p.lo, acc)
+    f2: hyp_mul_dd(th, tl, f1.hi, f1.lo, acc)
+    zh: th + f2.hi
+    zl: (th - zh) + f2.hi
+    uh: zh + tl
+    ul: ((zh - uh) + tl) + zl
+    vh: uh + f2.lo
+    {hi: vh, lo: ((uh - vh) + f2.lo) + ul}
+}
+
+// (xh + xl) (ch + cl): sinh.c's and cosh.c's unnormalized muldd, or with acc
+// tanh.c's muldd_acc (mul_dd).
+priv hyp_mul_dd: fn(xh: Float, xl: Float, ch: Float, cl: Float, acc: Bool) -> {hi: Float, lo: Float} {
+    if acc { return mul_dd(xh, xl, ch, cl) }
+    h: xh * ch
+    {hi: h, lo: fma(xh, ch, -h) + xh * cl + xl * ch}
+}
+
+priv hyp_mul_dd_d: fn(xh: Float, xl: Float, c: Float) -> {hi: Float, lo: Float} {
+    h: xh * c
+    {hi: h, lo: fma(xh, c, -h) + xl * c}
+}
+
+// The double-double polynomial of n (hi, lo) pairs of c in xh + xl, with l
+// added to the last coefficient (the polydd of sinh.c, cosh.c and tanh.c).
+priv hyp_poly_dd: fn(xh: Float, xl: Float, c: [Float], n: Int, l: Float, acc: Bool) -> {hi: Float, lo: Float} {
+    ^i: n - 1
+    s0: fast_two_sum(c[2 * i], l)
+    ^ch: s0.hi
+    ^cl: s0.lo + c[2 * i + 1]
+    loop i > 0 {
+        i -= 1
+        p: hyp_mul_dd(xh, xl, ch, cl, acc)
+        s: fast_two_sum(c[2 * i], p.hi)
+        ch = s.hi
+        cl = (p.lo + c[2 * i + 1]) + s.lo
+    }
+    {hi: ch, lo: cl}
+}
+
+// y1 moved one ulp toward y2 when its significand bits are all zero, so the
+// sum with a higher part rounds the way y1 + y2 does.
+priv hyp_nudge: fn(y1: Float, y2: Float) -> Float {
+    b: to_bits(y1)
+    if b & 0xF_FFFF_FFFF_FFFF != 0 { return y1 }
+    d: if (b < 0) != (to_bits(y2) < 0) { -1 } else { 1 }
+    from_bits(wrap_i64(b + d))
+}
+
+// f, or the listed sg (hi + lo) of a hard case |x| = ax in rows of three.
+priv hyp_listed: fn(hard: [Float], ax: Float, sg: Float, f: Float) -> Float {
+    ^k: 0
+    loop k < hard.len() {
+        if ax == hard[k] { return sg * hard[k + 1] + sg * hard[k + 2] }
+        k += 3
+    }
+    f
+}
+
+// tanh x for 2^-27 < |x| < 1/4 in double-double (tanh.c as_tanh_zero).
+priv tanh_zero: fn(x: Float) -> Float {
+    x2: x * x
+    x2l: fma(x, x, -x2)
+    y2: x2 * (Float{0.00009691532755754035} + x2 * (Float{-0.00003927741240271311} + x2 * (Float{0.00001590775186439605} + x2 * (Float{-0.000006360840639260085} + x2 * Float{0.0000021673633623487625}))))
+    p: hyp_poly_dd(x2, x2l, TANH_ZERO_C, 9, y2, true)
+    a: mul_dd_d(p.hi, p.lo, x)
+    b: mul_dd(a.hi, a.lo, x2, x2l)
+    s0: fast_two_sum(x, b.hi)
+    s1: fast_two_sum(s0.lo, b.lo)
+    if to_bits(s1.hi) & 0xF_FFFF_FFFF_FFFF != 0 { return s0.hi + s1.hi }
+    y1: hyp_nudge(s1.hi, s1.lo)
+    if fabs(x) == (Float{0.2090839974007307}) {
+        return hyp_listed(TANH_HARD, fabs(x), copysign(1.0, x), s0.hi + y1)
+    }
+    s0.hi + y1
+}

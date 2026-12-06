@@ -17,19 +17,18 @@ use {
 // keep-going when an incomplete dot access traps the enclosing function body.
 LSPBuiltinDocChecker: struct {
     impl LSPChecker {
-        check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> LSPChecked Never! {
+        check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI]> LSPChecked {
             ^checked: LSPFixtureChecker{}.check(entry, overlays)
             ^index: checked.index ?? return checked
             ^source: ""
             loop overlay in overlays {
-                if overlay.path == entry -> source = overlay.source
+                if overlay.path == entry { source = overlay.source.copy() }
             }
-            use_at: source.find("items.f")
-            if use_at >= 0 {
+            if source.find("items.f") == .Val(use_at) {
                 loop definition in index.definitions {
                     def: definition.def
                     if def.name == "items" && def.kind == .Local(_, _) {
-                        index.references.push(SemRef{name: "items", span: Span{start: use_at, end: use_at + 5}, module_path: def.module_path, scope_identity: None, target: Val(SemAnchor{module_path: def.module_path, kind: "local", def_span: def.def_span, semantic_identity: None}), fact: None})
+                        index.references.push(SemRef{name: "items", span: Span{start: use_at, end: use_at + 5}, module_path: def.module_path.copy(), scope_identity: None, target: Val(SemAnchor{module_path: def.module_path.copy(), kind: "local", def_span: def.def_span, semantic_identity: None}), fact: None})
                     }
                 }
             }
@@ -37,19 +36,15 @@ LSPBuiltinDocChecker: struct {
             checked
         }
 
-        stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> [[JetDriverToolStageItem]] Never! {
+        stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI]> [[JetDriverToolStageItem]] {
             LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
         }
 
-        failure_marks: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> [Int] Never! {
-            LSPFixtureChecker{}.failure_marks(entry, overlays)
-        }
-
-        sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] Never! {
+        sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] {
             LSPFixtureChecker{}.sources(root)
         }
 
-        canonical: fn(self, _path: String) -[FS]> String? Never! { None }
+        canonical: fn(self, _path: String) -[FS]> String? { None }
     }
 }
 
@@ -57,8 +52,8 @@ LSPBuiltinDocChecker: struct {
     ^server: lsp_server(LSPBuiltinDocChecker{})
     uri: "file:///w/lsp_shared_symbols.jet"
     source: "run: fn() {{\n    items: [1, 2, 3]\n    items.f\n}}\n"
-    lsp_test_open(server, uri, source)
-    items: lsp_test_rows(lsp_test_field(lsp_test_result(server, "textDocument/completion", lsp_test_at(uri, 2, 11)), "items"))
+    lsp_test_open(^server, uri, source)
+    items: lsp_test_rows(lsp_test_field(lsp_test_result(^server, "textDocument/completion", lsp_test_at(uri, 2, 11)), "items"))
     ^found: Dyn?{None}
     loop item in items {
         if lsp_test_text(item, "label") == "filter" {
@@ -75,17 +70,17 @@ LSPBuiltinDocChecker: struct {
 #Test("completion and hover read the local package discovery index for packages and options") {
     root: "{lsp_disc_sys.temp_dir()}/jet-lsp-discovery-{lsp_disc_process.current_pid()}"
     if lsp_disc_files.exists(root) {
-        lsp_disc_files.remove_all(root) ?? panic("clear {root}: {err}")
+        lsp_disc_files.remove_all(root) !! panic("clear {root}: {err:Debug}")
     }
-    lsp_disc_files.create_dir_all("{root}/.jet/discovery") ?? panic("create discovery dir: {err}")
+    lsp_disc_files.create_dir_all("{root}/.jet/discovery") !! panic("create discovery dir: {err:Debug}")
     index_row: `{"source":"default","name":"postgres_16","reference":"postgres_16@default","version":"16.4","platforms":["linux"],"docs":"Postgres fixture from local discovery index","provenance":"test","tier":"not-registry","gate_status":"not-applicable","maintainer_liveness":"not-applicable","options":[{"name":"ready","default":"process/port probe","docs":"Command polled until ready."},{"name":"data_dir","default":".jet/services/db/data","docs":"Persisted state directory."}]}`
-    lsp_disc_files.write("{root}/.jet/discovery/index.jsonl", "{index_row}\n") ?? panic("write index.jsonl: {err}")
+    lsp_disc_files.write("{root}/.jet/discovery/index.jsonl", "{index_row}\n") !! panic("write index.jsonl: {err:Debug}")
     uri: "file://{root}/main.jet"
     source: "env.dev: module {{\n    env.dev: Env{{\n        packages: [default.postgres_16]\n        services: {{ db: Service{{ re }}, configured: Service{{ ready: false }} }}\n    }}\n}}\n"
     ^server: lsp_test_server()
-    lsp_test_open(server, uri, source)
+    lsp_test_open(^server, uri, source)
 
-    pkg_items: lsp_test_rows(lsp_test_field(lsp_test_result(server, "textDocument/completion", lsp_test_at(uri, 2, 31)), "items"))
+    pkg_items: lsp_test_rows(lsp_test_field(lsp_test_result(^server, "textDocument/completion", lsp_test_at(uri, 2, 31)), "items"))
     ^pkg_ok: false
     loop item in pkg_items {
         if lsp_test_text(item, "label") == "postgres_16" && lsp_test_text(item, "detail").contains("package from default") {
@@ -94,7 +89,7 @@ LSPBuiltinDocChecker: struct {
     }
     assert(pkg_ok, "expected postgres_16 with `package from default`")
 
-    opt_items: lsp_test_rows(lsp_test_field(lsp_test_result(server, "textDocument/completion", lsp_test_at(uri, 3, 35)), "items"))
+    opt_items: lsp_test_rows(lsp_test_field(lsp_test_result(^server, "textDocument/completion", lsp_test_at(uri, 3, 35)), "items"))
     ^opt_ok: false
     loop item in opt_items {
         if lsp_test_text(item, "label") == "ready" && lsp_test_text(lsp_test_field(item, "documentation"), "value").contains("Command polled until ready.") {
@@ -103,14 +98,14 @@ LSPBuiltinDocChecker: struct {
     }
     assert(opt_ok, "expected ready option with docs")
 
-    pkg_hover: lsp_test_text(lsp_test_field(lsp_test_result(server, "textDocument/hover", lsp_test_at(uri, 2, 29)), "contents"), "value")
+    pkg_hover: lsp_test_text(lsp_test_field(lsp_test_result(^server, "textDocument/hover", lsp_test_at(uri, 2, 29)), "contents"), "value")
     assert(pkg_hover.contains("postgres_16"), "package hover names package: {pkg_hover}")
     assert(pkg_hover.contains("16.4"), "package hover names version: {pkg_hover}")
     assert(pkg_hover.contains("maintainer liveness: not-applicable"), "package hover names liveness: {pkg_hover}")
 
-    opt_hover: lsp_test_text(lsp_test_field(lsp_test_result(server, "textDocument/hover", lsp_test_at(uri, 3, 63)), "contents"), "value")
+    opt_hover: lsp_test_text(lsp_test_field(lsp_test_result(^server, "textDocument/hover", lsp_test_at(uri, 3, 63)), "contents"), "value")
     assert(opt_hover.contains("Environment option `ready`"), "option hover names option: {opt_hover}")
     assert(opt_hover.contains("Command polled until ready."), "option hover names docs: {opt_hover}")
 
-    lsp_disc_files.remove_all(root) ?? panic("remove {root}: {err}")
+    lsp_disc_files.remove_all(root) !! panic("remove {root}: {err:Debug}")
 }

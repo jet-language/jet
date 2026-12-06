@@ -212,7 +212,7 @@ const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
 function argvFor(config, compiler, run) {
   const scope = argv => ['systemd-run', '--user', '--scope', '-q', '--expand-environment=no', '-p', `MemoryMax=${config.memoryMax}`, '-p', 'MemorySwapMax=0',
     'bash', '-c', 'ulimit -c 0; ulimit -s 1048576; exec "$@"', 'scoped', ...argv];
-  const common = { JET_STORE_DIR: run.store, TMPDIR: run.dir, NO_COLOR: '1' };
+  const common = { TMPDIR: run.dir, NO_COLOR: '1' };
   if (compiler.kind === 'bootstrap') {
     const env = { HOME: os.homedir(), PATH: process.env.PATH, LC_ALL: 'C', JET_BOOTSTRAP_MODE: 'runner', JET_BOOTSTRAP_FACTORY_TIER: 'aot',
       JET_BOOTSTRAP_SOURCE_ROOT: run.project, JET_BOOTSTRAP_ENTRY: 'main.jet', JET_BOOTSTRAP_OUTPUT: path.join(run.dir, 'out.rs'),
@@ -220,7 +220,7 @@ function argvFor(config, compiler, run) {
     return { argv: scope(['env', '-i', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), compiler.path]), env: process.env };
   }
   if (compiler.kind === 'jet') {
-    return { argv: scope([compiler.path, config.jetCommand, '--color=never', `--trace=${run.trace}`, '--phase-counters', path.join(run.project, 'main.jet')]), env: { ...process.env, ...common } };
+    return { argv: scope([compiler.path, config.jetCommand, '--color', 'never', '--trace-file', run.trace, '--phase-counters', path.join(run.project, 'main.jet')]), env: { ...process.env, ...common } };
   }
   const command = compiler.template.replace(/\{([a-z]+)\}/g, (_, key) => {
     const values = { project: run.project, entry: path.join(run.project, 'main.jet'), n: run.n, trace: run.trace, dir: run.dir };
@@ -246,14 +246,13 @@ function outcome(compiler, run, code, text) {
 async function measure(config, compiler, built, dir) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
-  // Keep only receipts/traces/logs in the evidence tree. Projects, stores,
+  // Keep only receipts/traces/logs in the evidence tree. Projects,
   // emitted Rust, executable outputs and profile traces live on the scratch drive.
   const buildDir = path.join(config.buildRoot, createHash('sha256').update(path.resolve(dir)).digest('hex'));
   fs.rmSync(buildDir, { recursive: true, force: true });
-  const run = { dir: buildDir, project: path.join(buildDir, 'project'), store: path.join(buildDir, 'store'),
+  const run = { dir: buildDir, project: path.join(buildDir, 'project'),
     trace: path.join(dir, 'trace.json'), receipt: path.join(dir, 'receipt'), n: built.n };
   writeFiles(built.files, run.project);
-  fs.mkdirSync(run.store, { recursive: true });
   const { argv, env } = argvFor(config, compiler, run);
   const stdoutPath = path.join(dir, 'stdout.log');
   const stderrPath = path.join(dir, 'stderr.log');
@@ -456,7 +455,7 @@ const USAGE = `Usage: node harness.mjs --compiler LABEL=KIND:PATH [--compiler ..
   --profile              CPU-profile the top rung of every failing series with jet perf (profile.mjs)
   --layout files|single  repeatable; default both (a multi-file failure is a gate failure)
   --work-dir DIR  --receipt FILE  --seed S
-  --build-root DIR       projects/stores/compiler outputs/profile.jettrace (default $JET_SCRATCH_ROOT/scaling-gate)
+  --build-root DIR       projects/compiler outputs/profile.jettrace (default $JET_SCRATCH_ROOT/scaling-gate)
   --mode timing|counters counter-only mode gates deterministic work, not time/RSS/floors
   --jobs N              parallel counter-mode compiles (default 1); timing stays serial
 Receipts checkpoint every baseline, rung and profile compile; rerunning the same

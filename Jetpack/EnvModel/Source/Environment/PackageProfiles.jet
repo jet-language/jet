@@ -75,15 +75,15 @@ PackageProfilePlan: struct {
 
     // Seal the plan: its canonical length-prefixed identity and the per-ref
     // provider facts index.
-    finalize: fn(^^self) -> PackageProfilePlan Never! {
+    finalize: fn(^^self) -> PackageProfilePlan {
         ^updated: self
         ^lines: [String]{"jet-package-profile-plan-v1\n"}
         lines.push(envmodel_fingerprint_line("name", updated.name))
         loop value in updated.selected_profiles {
             lines.push(envmodel_fingerprint_line("selected", value))
         }
-        loop value in updated.applied -> lines.push(envmodel_fingerprint_line("applied", value))
-        loop value in updated.sources -> lines.push(envmodel_fingerprint_line("source", value))
+        loop value in updated.applied { lines.push(envmodel_fingerprint_line("applied", value)) }
+        loop value in updated.sources { lines.push(envmodel_fingerprint_line("source", value)) }
         loop package in updated.packages {
             lines.push(envmodel_fingerprint_line("package.raw", package.raw))
             lines.push(envmodel_fingerprint_line("package.target", package.target))
@@ -102,13 +102,13 @@ PackageProfilePlan: struct {
         }
         updated.fingerprint = "sha256-{pkg_sha256_hex(lines.join("").bytes())}"
         ^facts: [String:ProviderFacts]{}
-        loop package in updated.packages -> facts[package.raw] = package.provider_facts
+        loop package in updated.packages { facts[package.raw] = package.provider_facts }
         updated.provider_facts = facts
         updated
     }
 }
 
-envmodel_fingerprint_line: fn(key: String, value: String) -> String Never! {
+envmodel_fingerprint_line: fn(key: String, value: String) -> String {
     "{key}\t{value.bytes().len()}\t{value}\n"
 }
 
@@ -118,7 +118,7 @@ PackageProfileError: enum {
     Cycle([String]),
     Conflict(String),
 
-    message: fn(self) -> String Never! {
+    message: fn(self) -> String {
         if self == {
             .Missing(name) -> "package generation '{name}' does not exist"
             .Cycle(names) -> "package generation inheritance cycle: {names.join(" -> ")}"
@@ -136,9 +136,9 @@ PackageProfileError: enum {
 // inheritance chain, so PackageProfileError picks from PresetError. While the
 // compiler builds, PACKAGE_PROFILE_ERROR_COUNT stops the build naming any
 // other case PresetError lacks.
-PACKAGE_PROFILE_ERROR_COUNT: #run effect_vocabulary_view_count("Environment/PackageProfiles.jet", embed_file("PackageProfiles.jet"), "PackageProfileError", "Environment/Presets.jet", embed_file("Presets.jet"), "PresetError", [String]{})
+PACKAGE_PROFILE_ERROR_COUNT: #run effect_vocabulary_view_count("Environment/PackageProfiles.jet", embed_file("PackageProfiles.jet"), "PackageProfileError", "Environment/Presets.jet", embed_file("Presets.jet"), "PresetError", [String]{})!
 
-envmodel_resolver_budget_error: fn() -> PackageProfileError Never! {
+envmodel_resolver_budget_error: fn() -> PackageProfileError {
     PackageProfileError.Conflict("{ENVMODEL_RESOLVER_BUDGET_NAME}{ENVMODEL_MAX_RESOLVER_NODES}")
 }
 
@@ -155,11 +155,11 @@ PackageProfileSet: struct {
     insert_checked: fn(^self, profile: PackageProfileSpec) PackageProfileError! {
         if self.profiles.get(profile.name) == .Val(existing) {
             if existing.extends != profile.extends || existing.packages != profile.packages || existing.collisions != profile.collisions {
-                return Err(PackageProfileError.Conflict(profile.name))
+                return Err(PackageProfileError.Conflict(profile.name.copy()))
             }
             ^merged: existing
             loop source in profile.sources {
-                if !merged.sources.contains(source) -> merged.sources.push(source.copy())
+                if !merged.sources.contains(source) { merged.sources.push(source.copy()) }
             }
             self.profiles[profile.name] = merged
             return
@@ -167,11 +167,11 @@ PackageProfileSet: struct {
         if self.profiles.len() >= ENVMODEL_MAX_RESOLVER_NODES {
             return Err(envmodel_resolver_budget_error())
         }
-        self.profiles[profile.name] = profile
+        self.profiles[profile.name] = profile.copy()
     }
 
     resolve: fn(self, name: String) -> ResolvedPackageProfile PackageProfileError! {
-        self.resolve_many([String]{name})
+        self.resolve_many([String]{name})!
     }
 
     // Parent-first, iterative depth-first composition. Iteration keeps the
@@ -188,7 +188,7 @@ PackageProfileSet: struct {
                 selected.push(name.copy())
             }
         }
-        ^resolved: ResolvedPackageProfile{name: selected.join("+"), selected_profiles: selected}
+        ^resolved: ResolvedPackageProfile{name: selected.join("+"), selected_profiles: selected.copy()}
         ^state: [String:Int]{}
         ^stack: [String]{}
         ^frame_names: [String]{}
@@ -197,7 +197,7 @@ PackageProfileSet: struct {
         ^declared_by_seen: [String:Bool]{}
         ^package_indices: [String:Int]{}
         loop name in selected {
-            if (state.get(name) ?? 0) == ENVMODEL_PROFILE_FINISHED -> next
+            if (state.get(name) ?? 0) == ENVMODEL_PROFILE_FINISHED { skip }
             frame_names.push(name)
             frame_next.push(0)
             loop frame_names.len() > 0 {
@@ -240,7 +240,7 @@ PackageProfileSet: struct {
                                 }
                                 index: resolved.packages.len()
                                 package_indices[raw] = index
-                                resolved.packages.push(PackageProfilePackage{raw: raw})
+                                resolved.packages.push(PackageProfilePackage{raw: raw.copy()})
                                 index
                             }
                         }
@@ -263,11 +263,11 @@ PackageProfileSet: struct {
                                 if resolved.collisions.len() >= ENVMODEL_MAX_RESOLVER_NODES {
                                     return Err(envmodel_resolver_budget_error())
                                 }
-                                resolved.collisions[path] = provider
+                                resolved.collisions[path] = provider.copy()
                             }
                         }
                     }
-                    next
+                    skip
                 }
                 parent: profile.extends[parent_index]
                 parent_state: state.get(parent) ?? 0
@@ -276,8 +276,8 @@ PackageProfileSet: struct {
                         ^cycle: [String]{}
                         ^started: false
                         loop item in stack {
-                            if item == parent -> started = true
-                            if started -> cycle.push(item)
+                            if item == parent { started = true }
+                            if started { cycle.push(item) }
                         }
                         cycle.push(parent.copy())
                         return Err(PackageProfileError.Cycle(cycle))

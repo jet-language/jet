@@ -4,7 +4,8 @@
 // source: every generated prompt reads `$JETPACK_PROMPT_LABEL` through a fixed
 // quoted print, so label contents stay data.
 use {
-    jet_foundation.[ENV_JETPACK_PROMPT_LABEL, effect_vocabulary_enum_names, effect_vocabulary_lowered]
+    jet_environment_names.[ENV_JETPACK_PROMPT_LABEL]
+    jet_foundation.[effect_vocabulary_enum_names, effect_vocabulary_lowered]
     jetpack_foundation.[ACCENT_SGR, BORDER_SGR, ERROR_SGR, SUCCESS_SGR, WARN_SGR]
     jet_env_model.[PromptPathMode, PromptStripMode]
     files: core.files
@@ -16,7 +17,7 @@ ENV_SHELL_PROMPT_LABEL_ENV: ENV_JETPACK_PROMPT_LABEL
 
 // One ASCII control byte as text. Plain Jet strings have no byte escapes, so
 // the readline invisible markers (0x01/0x02) and ESC are built here.
-env_shell_control: fn(code: Int) -> String Never! { String.from_bytes([U8]{U8{code}}) ?? "" }
+env_shell_control: fn(code: Int) -> String { String.from_bytes([U8]{U8{code}}) !! panic("env_shell_control: control code {code} is not ASCII") }
 
 // The shells Jetpack can decorate. Anything else falls back to `bash`.
 ShellKind: enum {
@@ -24,7 +25,7 @@ ShellKind: enum {
     Zsh,
     Fish,
 
-    binary: fn(self) -> String Never! {
+    binary: fn(self) -> String {
         if self == {
             .Bash -> "bash"
             .Zsh -> "zsh"
@@ -33,7 +34,7 @@ ShellKind: enum {
     }
 
     // Detect the user's shell from `$SHELL`, defaulting to bash.
-    detect: fn() -[Env]> ShellKind Never! {
+    detect: fn() -[Env]> ShellKind {
         shell: sys.get("SHELL") ?? ""
         base: shell.cut_last("/")?.after ?? shell
         if base == {
@@ -45,8 +46,8 @@ ShellKind: enum {
 
     // The shell argument of `jet env hook <shell>` / `jet env export <shell>`.
     // `None` detects from `$SHELL`; an unknown name is `None`.
-    parse: fn(arg: String?) -[Env]> ShellKind? Never! {
-        name: arg ?? return Val(ShellKind.detect())
+    parse: fn(arg: String?) -[Env]> ShellKind? {
+        name: arg.copy() ?? return Val(ShellKind.detect())
         if name == {
             "bash" -> Val(ShellKind.Bash)
             "zsh" -> Val(ShellKind.Zsh)
@@ -59,7 +60,7 @@ ShellKind: enum {
     // hook`) and for Jet subshells: Alt-? and bare `jet` open the picker
     // and put the picked command line in the edit buffer, never running it.
     // Idempotent when sourced twice.
-    help_prefill_widgets: fn(self) -> String Never! {
+    help_prefill_widgets: fn(self) -> String {
         lines: if self == {
             .Bash -> [String]{
                 "if ! type __jet_help_prefill >/dev/null 2>&1; then",
@@ -116,14 +117,14 @@ BrandedShell: struct {
     }
 
     // Build a branded shell for `kind`, labeling the prompt with `label`.
-    for_shell: fn(kind: ShellKind, label: String) -[FS, Env, Time]> BrandedShell Never! {
+    for_shell: fn(kind: ShellKind, label: String) -[FS, Env, Time]> BrandedShell {
         path: PromptPathMode.Short
         strip: PromptStripMode.Off
         if kind == {
             .Bash -> {
                 rc: env_shell_write_temp("jetpack-bashrc", env_shell_bash_rc(label, path, strip))
                 BrandedShell{
-                    command_tail: [String]{"bash", "--rcfile", rc, "-i"},
+                    command_tail: [String]{"bash", "--rcfile", rc.copy(), "-i"},
                     env_vars: [{name: String, value: String}]{{name: ENV_SHELL_PROMPT_LABEL_ENV, value: label}},
                     cleanup_file: Val(rc),
                     cleanup_dir: None,
@@ -162,7 +163,7 @@ BrandedShell: struct {
 // `\[`/`\]` on this path, so they printed literally inside `nix develop`-
 // wrapped shells. The raw markers work on every bash and are invisible
 // control bytes when readline isn't displaying at all.
-env_shell_bash_rc: fn(label: String, path: PromptPathMode, strip: PromptStripMode) -> String Never! {
+env_shell_bash_rc: fn(_label: String, path: PromptPathMode, strip: PromptStripMode) -> String {
     soh: env_shell_control(1)
     stx: env_shell_control(2)
     esc: env_shell_control(27)
@@ -170,7 +171,7 @@ env_shell_bash_rc: fn(label: String, path: PromptPathMode, strip: PromptStripMod
         .Short -> "\\W"
         .Full -> "\\w"
     }
-    status_prefix: if strip == PromptStripMode.On -> "$(__jetpack_status_words)\\n" else -> ""
+    status_prefix: if strip == PromptStripMode.On { "$(__jetpack_status_words)\\n" } else { "" }
     accent: ACCENT_SGR
     border: BORDER_SGR
     success: SUCCESS_SGR
@@ -226,12 +227,12 @@ env_shell_bash_rc: fn(label: String, path: PromptPathMode, strip: PromptStripMod
     "{rc}\n{(ShellKind.Bash).help_prefill_widgets()}"
 }
 
-env_shell_zsh_rc: fn(label: String, path: PromptPathMode, strip: PromptStripMode) -> String Never! {
+env_shell_zsh_rc: fn(_label: String, path: PromptPathMode, strip: PromptStripMode) -> String {
     path_escape: if path == {
         .Short -> "%1~"
         .Full -> "%~"
     }
-    status_prefix: if strip == PromptStripMode.On -> "$(__jetpack_status_words)\n" else -> ""
+    status_prefix: if strip == PromptStripMode.On { "$(__jetpack_status_words)\n" } else { "" }
     accent: ACCENT_SGR
     border: BORDER_SGR
     success: SUCCESS_SGR
@@ -262,12 +263,12 @@ env_shell_zsh_rc: fn(label: String, path: PromptPathMode, strip: PromptStripMode
     "{rc}\n{(ShellKind.Zsh).help_prefill_widgets()}"
 }
 
-env_shell_fish_init: fn(label: String, path: PromptPathMode, strip: PromptStripMode) -> String Never! {
+env_shell_fish_init: fn(_label: String, path: PromptPathMode, strip: PromptStripMode) -> String {
     path_expr: if path == {
         .Short -> "prompt_pwd"
         .Full -> "pwd"
     }
-    strip_line: if strip == PromptStripMode.On -> "__jetpack_status_words; echo; " else -> ""
+    strip_line: if strip == PromptStripMode.On { "__jetpack_status_words; echo; " } else { "" }
     accent: ACCENT_SGR
     border: BORDER_SGR
     success: SUCCESS_SGR
@@ -300,42 +301,42 @@ ShellScratch: struct {
     scratch_files: [String],
     scratch_dirs: [String],
 
-    empty: fn() -> ShellScratch Never! {
+    empty: fn() -> ShellScratch {
         ShellScratch{scratch_files: [String]{}, scratch_dirs: [String]{}}
     }
 
     impl Close {
         close: fn(^^self) -[FS]> {
-            loop path in self.scratch_files -> env_shell_remove_file(path)
-            loop path in self.scratch_dirs -> env_shell_remove_tree(path)
+            loop path in self.scratch_files { env_shell_remove_file(path) }
+            loop path in self.scratch_dirs { env_shell_remove_tree(path) }
         }
     }
 }
 
 // Best-effort scratch cleanup: a scratch path that is already gone or cannot
 // be removed never turns a finished shell session into a failure.
-env_shell_remove_file: fn(path: String) -[FS]> { files.remove(path) ?? return }
+env_shell_remove_file: fn(path: String) -[FS]> { files.remove(path) !! return }
 
-env_shell_remove_tree: fn(path: String) -[FS]> { files.remove_all(path) ?? return }
+env_shell_remove_tree: fn(path: String) -[FS]> { files.remove_all(path) !! return }
 
 // Best-effort generated-init write; a failed write surfaces when the shell
 // starts without its rc, exactly.
 env_shell_write_best_effort: fn(path: String, contents: String) -[FS]> {
-    files.write(path, contents) ?? return
+    files.write(path, contents) !! return
 }
 
-env_shell_unique_tmp: fn(prefix: String) -[Env, Time]> String Never! {
+env_shell_unique_tmp: fn(prefix: String) -[Env, Time]> String {
     files.join(sys.temp_dir(), "{prefix}-{sys.pid()}-{time.unix_ns()}")
 }
 
-env_shell_write_temp: fn(prefix: String, contents: String) -[FS, Env, Time]> String Never! {
+env_shell_write_temp: fn(prefix: String, contents: String) -[FS, Env, Time]> String {
     path: env_shell_unique_tmp(prefix)
     env_shell_write_best_effort(path, contents)
     path
 }
 
-env_shell_write_temp_dir: fn(prefix: String) -[FS, Env, Time]> String Never! {
+env_shell_write_temp_dir: fn(prefix: String) -[FS, Env, Time]> String {
     path: env_shell_unique_tmp(prefix)
-    files.create_dir_all(path) ?? return path
+    files.create_dir_all(path) !! return path
     path
 }

@@ -1,0 +1,281 @@
+// `jet audit retention [--json] [<entry.jet>]`: every store of the entry's
+// checked program that can grow without a bound, one row per store, sorted
+// by path and offset. Three kinds of store are listed:
+//
+// - `memo`: a `#Memo(bound: none)` function, whose cache keeps every result
+//   it computes (FnBody.memo_unbounded); the row's type is the result's.
+// - `global`: a module `Shared{…}` holder or storage binding whose type can
+//   hold growable data (jet_driver_retained_globals).
+// - `loop`: a `loop` with no condition that no `break` leaves and no
+//   `return` inside ends, which appends (sema_collection_kind's storing
+//   writes: `push`, `insert`, `add`, `extend`, …) to a collection that
+//   outlives one turn: one reached from a module global or from a local
+//   declared before the loop. Whether such a loop runs forever is not
+//   decidable, so its row reads `may grow` and its JSON `exact` is false.
+//
+// The text form is `Unbounded stores: N`, then per store
+// `<path>:<line>:<col>  kind=<kind>  name=<name>  type=<type>`; the JSON form
+// is the `audit.retention` status envelope whose `stores` lists the rows. A
+// program with no such store prints `Unbounded stores: 0`. Nothing is
+// written.
+use {
+    jet_driver.[JetDriverCompileMode, JetDriverCompileResult, JetDriverDocModule, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, jet_driver_present_diagnostics, jet_driver_report_problems]
+    jet_foundation.[BodyTree, Interner, InternerDelta, Span, StmtKind, TBuiltinOp, body_node_index, checked_expr_type_id, interner]
+    jet_sema.[sema_footprint_display_type, sema_footprint_span_within, sema_footprint_stmt_span]
+}
+
+// One store that can grow without a bound: its module's display path, the
+// byte offset and 1-based line and column it is named at, its kind (`memo`,
+// `global` or `loop`), its name, its type as written, and whether the growth
+// is certain (`exact`) or only possible (a loop's).
+JetCLIRetainedStore: struct {
+    path: String,
+    offset: Int,
+    line: Int,
+    column: Int,
+    kind: String,
+    name: String,
+    ty: String,
+    exact: Bool,
+}
+
+jet_cli_audit_retention: fn(file: String, source: String, color: Bool, json: Bool) -> JetDriverVerbOutput Err! {
+    if jet_cli_compile_file(file, color, None, JetDriverCompileMode.Doc)! == {
+        .Refused(refusal) -> refusal.move()
+        .Compiled(result, snapshot) -> {
+            errors: jet_cli_errors(jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files))
+            if errors.len() > 0 {
+                rendered: if json { jet_cli_reports_status_json("diagnostics", false, jet_cli_report_base(file), file, source, errors) } else { jet_driver_report_problems(file, source, errors, color, false) }
+                return JetDriverVerbOutput{stdout: "", stderr: rendered, exit_code: JET_DRIVER_EXIT_USER_ERROR}
+            }
+            if result.internal_problem == .Val(problem) { return jet_cli_ice(problem) }
+            jet_cli_audit_retention_report(result, json)
+        }
+    }
+}
+
+jet_cli_audit_retention_report: fn(result: JetDriverCompileResult, json: Bool) -> JetDriverVerbOutput {
+    if result.doc_interner == .Val(table) { return jet_cli_audit_retention_output(jet_cli_audit_retention_stores(table, result.doc_modules), json) }
+    jet_cli_audit_retention_output(jet_cli_audit_retention_stores(interner(), result.doc_modules), json)
+}
+
+jet_cli_audit_retention_output: fn(stores: [JetCLIRetainedStore], json: Bool) -> JetDriverVerbOutput {
+    if json {
+        rows: [loop store in stores { jet_cli_status_object(
+            [JetCLIStatusField]{
+                jet_cli_status_field("path", jet_cli_status_text(store.path)),
+                jet_cli_status_field("line", jet_cli_status_int(store.line)),
+                jet_cli_status_field("column", jet_cli_status_int(store.column)),
+                jet_cli_status_field("kind", jet_cli_status_text(store.kind)),
+                jet_cli_status_field("name", jet_cli_status_text(store.name)),
+                jet_cli_status_field("type", jet_cli_status_text(store.ty)),
+                jet_cli_status_field("exact", jet_cli_status_bool(store.exact)),
+            },
+        ) }]
+        return JetDriverVerbOutput{stdout: "{jet_cli_status_render("audit.retention", true, [JetCLIStatusField]{jet_cli_status_field("stores", jet_cli_status_array(rows))})}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    }
+    ^lines: "Unbounded stores: {stores.len()}\n"
+    loop store in stores {
+        marker: if store.exact { "" } else { "  may grow" }
+        lines = "{lines}{store.path}:{store.line}:{store.column}  kind={store.kind}  name={store.name}  type={store.ty}{marker}\n"
+    }
+    JetDriverVerbOutput{stdout: lines, stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+}
+
+// Every unbounded store of `modules`, in path then offset order.
+jet_cli_audit_retention_stores: fn(table: Interner, modules: [JetDriverDocModule]) -> [JetCLIRetainedStore] {
+    ^stores: [JetCLIRetainedStore]{}
+    loop doc_module in modules {
+        loop global in doc_module.retained_globals {
+            offset: jet_cli_retention_name_offset(doc_module.source, global.span.start, global.name)
+            jet_cli_retention_push(^stores, doc_module, offset, "global", global.name, sema_footprint_display_type(table, [InternerDelta]{}, global.ty), true)
+        }
+        loop function in doc_module.functions {
+            if function.synthetic { skip }
+            if function.memo_unbounded {
+                offset: jet_cli_retention_name_offset(doc_module.source, function.source_span.start, jet_cli_retention_leaf(function.name))
+                jet_cli_retention_push(^stores, doc_module, offset, "memo", function.name, sema_footprint_display_type(table, [InternerDelta]{}, function.ret), true)
+            }
+            jet_cli_retention_loops(table, doc_module, function.tree, ^stores)
+        }
+    }
+    stores.sort_by(fn(left: JetCLIRetainedStore, right: JetCLIRetainedStore) { (left.path <=> right.path).then(left.offset <=> right.offset) })
+    stores
+}
+
+jet_cli_retention_push: fn(stores: ^[JetCLIRetainedStore], doc_module: JetDriverDocModule, offset: Int, kind: String, name: String, ty: String, exact: Bool) {
+    position: jet_cli_audit_line_column(doc_module.source, offset)
+    stores.push(JetCLIRetainedStore{path: "{doc_module.path}", offset: offset, line: position[0], column: position[1], kind: "{kind}", name: "{name}", ty: "{ty}", exact: exact})
+}
+
+// The last `.`-separated part of a function's name: a method's own name.
+jet_cli_retention_leaf: fn(name: String) -> String {
+    bytes: name.bytes()
+    ^start: 0
+    loop index in 0..<bytes.len() {
+        if bytes[index] == (U8{46}) { start = index + 1 }
+    }
+    name.slice(start, bytes.len())
+}
+
+// The offset `name` is declared at in the declaration whose span starts at
+// `start`: from the start of `start`'s line, the first place `name` stands as
+// a whole word followed by `:`, however the declaration's markers lie; else
+// `start`, kept inside `source`.
+jet_cli_retention_name_offset: fn(source: String, start: Int, name: String) -> Int {
+    bytes: source.bytes()
+    word: name.bytes()
+    count: bytes.len()
+    if start <= 0 { return 0 }
+    if start >= count { return count }
+    ^at: start
+    loop at > 0 && bytes[at - 1] != (U8{10}) { at -= 1 }
+    if word.len() == 0 { return start }
+    loop at + word.len() <= count {
+        if (at == 0 || !jet_cli_retention_word_byte(bytes[at - 1])) && jet_cli_retention_word_at(bytes, at, word) {
+            ^after: at + word.len()
+            loop after < count && (bytes[after] == (U8{32}) || bytes[after] == (U8{9})) { after += 1 }
+            if after < count && bytes[after] == (U8{58}) { return at }
+        }
+        at += 1
+    }
+    start
+}
+
+jet_cli_retention_word_at: fn(bytes: [U8], at: Int, word: [U8]) -> Bool {
+    loop index in 0..<word.len() {
+        if bytes[at + index] != word[index] { return false }
+    }
+    true
+}
+
+// Whether `byte` can continue a name: an ASCII letter, digit or `_`.
+jet_cli_retention_word_byte: fn(byte: U8) -> Bool {
+    value: Int{byte}
+    (value >= 48 && value <= 57) || (value >= 65 && value <= 90) || (value >= 97 && value <= 122) || value == 95
+}
+
+// The `loop` rows of one function's body: each loop statement's whole extent
+// and label, then which loops some `break` or `return` ends, then each
+// storing write inside a bare `loop` no exit ends whose collection outlives
+// one turn, one row per collection and loop.
+jet_cli_retention_loops: fn(table: Interner, doc_module: JetDriverDocModule, tree: BodyTree, stores: ^[JetCLIRetainedStore]) {
+    ^extents: [Span]{}
+    ^labels: [String]{}
+    ^bare: [Bool]{}
+    ^any_bare: false
+    loop stmt in tree.stmts {
+        label: jet_cli_retention_loop_label(stmt) ?? skip
+        extents.push(sema_footprint_stmt_span(tree, stmt))
+        labels.push(label)
+        ^is_bare: false
+        if stmt == .Loop(_, _, _) {
+            is_bare = true
+            any_bare = true
+        }
+        bare.push(is_bare)
+    }
+    if !any_bare { return }
+    ^ends: [loop _ in 0..<extents.len() { false }]
+    loop stmt in tree.stmts {
+        if stmt == .Return(_, span) {
+            loop index in 0..<extents.len() {
+                if sema_footprint_span_within(span, extents[index]) { ends[index] = true }
+            }
+        }
+        if stmt == .Break(label, span) { jet_cli_retention_mark_break(extents, labels, label, span, ^ends) }
+        if stmt == .BreakValue(label, _, span) { jet_cli_retention_mark_break(extents, labels, label, span, ^ends) }
+    }
+    ^seen: [String]{}
+    loop index in 0..<extents.len() {
+        if !bare[index] || ends[index] { skip }
+        loop node in tree.nodes {
+            if !sema_footprint_span_within(node.span, extents[index]) { skip }
+            if node.kind == .BuiltinMethod(receiver, operation, _) {
+                if !jet_cli_retention_grows(operation) { skip }
+                if !jet_cli_retention_outlives_turn(tree, receiver, extents[index]) { skip }
+                at: body_node_index(tree, receiver)
+                place: tree.nodes[at].span
+                if place.start < 0 || place.end <= place.start || place.end > doc_module.source.len() { skip }
+                name: doc_module.source.slice(place.start, place.end)
+                key: "{extents[index].start}:{name}"
+                if seen.contains(key) { skip }
+                seen.push(key)
+                ty: if checked_expr_type_id(tree.expr_types, receiver) == .Val(found) { sema_footprint_display_type(table, [InternerDelta]{}, found) } else { "" }
+                jet_cli_retention_push(^stores, doc_module, extents[index].start, "loop", name, ty, false)
+            }
+        }
+    }
+}
+
+// The label of loop statement `stmt` ("" when it has none); None when `stmt`
+// is not a loop.
+jet_cli_retention_loop_label: fn(stmt: StmtKind) -> String? {
+    if stmt == .Loop(label, _, _) { return jet_cli_retention_label_text(label) }
+    if stmt == .While(label, _, _, _) { return jet_cli_retention_label_text(label) }
+    if stmt == .ForIn(label, _, _, _, _, _, _, _, _, _, _, _) { return jet_cli_retention_label_text(label) }
+    if stmt == .ForRange(label, _, _, _, _, _, _, _, _) { return jet_cli_retention_label_text(label) }
+    if stmt == .Range(label, _, _, _, _, _, _, _, _, _) { return jet_cli_retention_label_text(label) }
+    if stmt == .CountedLoop(label, _, _, _, _, _, _) { return jet_cli_retention_label_text(label) }
+    None
+}
+
+jet_cli_retention_label_text: fn(label: String?) -> String? {
+    if label == .Val(text) { return Val("{text}") }
+    Val("")
+}
+
+// Marks the loops a `break` at `span` leaves: with no label, the innermost
+// loop around it; with one, the innermost loop of that label around it and
+// each loop around the `break` inside that one.
+jet_cli_retention_mark_break: fn(extents: [Span], labels: [String], label: String?, span: Span, ends: ^[Bool]) {
+    ^target: -1
+    loop index in 0..<extents.len() {
+        if !sema_footprint_span_within(span, extents[index]) { skip }
+        if label == .Val(name) {
+            if labels[index] != name { skip }
+        }
+        if target < 0 || extents[index].end - extents[index].start < extents[target].end - extents[target].start { target = index }
+    }
+    if target < 0 { return }
+    loop index in 0..<extents.len() {
+        if sema_footprint_span_within(span, extents[index]) && sema_footprint_span_within(extents[index], extents[target]) { ends[index] = true }
+    }
+}
+
+// Whether `op` keeps what it is handed in its receiver, leaving the receiver
+// bigger: an append, an insert, an add, an extend or a merge.
+jet_cli_retention_grows: fn(op: TBuiltinOp) -> Bool {
+    if op == .Push || op == .TryPush || op == .TryStringPush || op == .InsertList || op == .ExtendList { return true }
+    if op == .InsertMap || op == .AddNewMap || op == .TryInsertMap || op == .MapMerge { return true }
+    if op == .SetInsert || op == .SetUpdate || op == .SortedSetInsert || op == .BagAdd || op == .BitSetAdd { return true }
+    if op == .DequePushFront || op == .DequePushBack || op == .ByteBufferWrite(_) { return true }
+    false
+}
+
+// Whether the collection node `id` names outlives one turn of the loop whose
+// extent is `extent`: reached through fields, indexes, borrows and guards,
+// its root is a module global, or a local declared before the loop.
+jet_cli_retention_outlives_turn: fn(tree: BodyTree, id: Int, extent: Span) -> Bool {
+    ^at: id
+    loop _ in 0..<256 {
+        index: body_node_index(tree, at)
+        if tree.nodes[index].kind == .Local(local) {
+            if local.generated && local.span.start == 0 && local.span.end == 0 { return false }
+            return !sema_footprint_span_within(local.span, extent)
+        }
+        if tree.nodes[index].kind == .GlobalShared(_, _) { return true }
+        if tree.nodes[index].kind == .ConstRef(_) { return true }
+        ^next: -1
+        if tree.nodes[index].kind == .Field(receiver, _) { next = receiver }
+        if tree.nodes[index].kind == .Index(base, _, _, _, _, _) { next = base }
+        if tree.nodes[index].kind == .Borrow(place, _) { next = place }
+        if tree.nodes[index].kind == .Deref(value) { next = value }
+        if tree.nodes[index].kind == .MaterializeView(value) { next = value }
+        if tree.nodes[index].kind == .SharedGuardValue(guard) { next = guard }
+        if tree.nodes[index].kind == .SharedGuardMap(guard, _, _) { next = guard }
+        if next < 0 { return false }
+        at = next
+    }
+    false
+}

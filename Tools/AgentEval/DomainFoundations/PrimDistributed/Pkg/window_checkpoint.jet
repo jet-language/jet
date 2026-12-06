@@ -7,12 +7,12 @@ Event: struct {
 }
 
 source: fn() -> Stream<Event> {
-    yield Event{key: "a", timestamp: 12, value: 3}
-    yield Event{key: "b", timestamp: 8, value: 4}
-    yield Event{key: "a", timestamp: 7, value: 2}
-    yield Event{key: "b", timestamp: 21, value: 5}
-    yield Event{key: "a", timestamp: 19, value: 6}
-    yield Event{key: "a", timestamp: 31, value: 7}
+    emit(Event{key: "a", timestamp: 12, value: 3})
+    emit(Event{key: "b", timestamp: 8, value: 4})
+    emit(Event{key: "a", timestamp: 7, value: 2})
+    emit(Event{key: "b", timestamp: 21, value: 5})
+    emit(Event{key: "a", timestamp: 19, value: 6})
+    emit(Event{key: "a", timestamp: 31, value: 7})
 }
 
 run: fn() {
@@ -30,15 +30,15 @@ run: fn() {
     ^processed: 0
 
     loop event in source() {
-        if event.timestamp > max_seen -> max_seen = event.timestamp
-        ^watermark: max_seen - 5
-        ^window_start: event.timestamp - (event.timestamp % 10)
-        ^window_key: "{event.key}:{window_start.to_string()}"
+        if event.timestamp > max_seen { max_seen = event.timestamp }
+        watermark: max_seen - 5
+        window_start: event.timestamp - (event.timestamp % 10)
+        window_key: "{event.key}:{window_start.to_string()}"
         state[window_key] = (state.get(window_key) ?? 0) + event.value
         processed += 1
         // The snapshot copies entry by entry, so `state` keeps a store of its own.
         if processed == 3 {
-            loop (key, total) in state -> checkpoint[key.copy()] = total
+            loop (key, total) in state { checkpoint[key.copy()] = total }
         }
         print("event key={event.key} ts={event.timestamp} watermark={watermark}")
     }
@@ -49,13 +49,13 @@ run: fn() {
     ^recovery_watermark: 0
     recovery_events: [Event]{events[3], events[4], events[5]}
     loop event in recovery_events {
-        if event.timestamp > recovery_max_seen -> recovery_max_seen = event.timestamp
+        if event.timestamp > recovery_max_seen { recovery_max_seen = event.timestamp }
         recovery_watermark = recovery_max_seen - 5
-        ^window_start: event.timestamp - (event.timestamp % 10)
-        ^window_key: "{event.key}:{window_start.to_string()}"
+        window_start: event.timestamp - (event.timestamp % 10)
+        window_key: "{event.key}:{window_start.to_string()}"
         recovered[window_key] = (recovered.get(window_key) ?? 0) + event.value
     }
 
-    loop (key, total) in recovered -> print("recovered {key}={total}")
+    loop (key, total) in recovered { print("recovered {key}={total}") }
     print("window_keys={recovered.len()} recovery=in-memory replayed=3 watermark={recovery_watermark}")
 }

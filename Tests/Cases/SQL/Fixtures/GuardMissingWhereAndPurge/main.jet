@@ -1,0 +1,72 @@
+package: {
+    name: "sql_guard_missing_where"
+    authority: { allow: [DB, DB.Add, DB.Read, DB.Replace, IO] }
+}
+
+use {
+    db: core.db
+    json: core.encoding.json
+}
+
+raw_sql: fn(text: String, reason: String) -> db.SQL db.DBError! {
+    #Unsafe("test runtime missing-WHERE guard") {
+        db.SQL.raw(text, reason)!
+    }
+}
+
+try_allow_purge: fn(s: ^^db.SQL, reason: String) -> db.SQL db.DBError! {
+    s.allow_purge(reason)!
+}
+
+run: fn() {
+    store: db.open_memory()
+    _: store.execute_schema(SQL{CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT)}) !! panic("create: {err}")
+    _: store.execute(SQL{INSERT INTO tasks (id, title) VALUES (1, {"a"})}) !! panic("i1: {err}")
+    _: store.execute(SQL{INSERT INTO tasks (id, title) VALUES (2, {"b"})}) !! panic("i2: {err}")
+    _: store.execute(SQL{INSERT INTO tasks (id, title) VALUES (3, {"c"})}) !! panic("i3: {err}")
+
+    // Filtered UPDATE and DELETE with WHERE work directly.
+    updated: store.execute(SQL{UPDATE tasks SET title = {"b2"} WHERE id = {2}}) !! panic("update: {err}")
+    deleted: store.execute(SQL{DELETE FROM tasks WHERE id = {1}}) !! panic("delete: {err}")
+    print("filtered=u{updated},d{deleted}")
+
+    // Empty purge reason is refused.
+    empty_probe: raw_sql("DELETE FROM tasks", "test empty purge reason") !! panic("raw empty probe")
+    if try_allow_purge(empty_probe, "   ") == {
+        .Ok(_) -> print("empty_purge=accepted")
+        .Err(_) -> print("empty_purge=refused")
+    }
+
+    // Unfiltered DELETE/UPDATE without purge intent is refused on unscoped Store.
+    unfiltered_del: raw_sql("DELETE FROM tasks", "test runtime missing-WHERE guard") !! panic("raw del")
+    if store.execute(unfiltered_del) == {
+        .Ok(_) -> print("unfiltered_del=accepted")
+        .Err(_) -> print("unfiltered_del=refused")
+    }
+    unfiltered_upd: raw_sql("UPDATE tasks SET title = 'x'", "test runtime missing-WHERE guard") !! panic("raw upd")
+    if store.execute(unfiltered_upd) == {
+        .Ok(_) -> print("unfiltered_upd=accepted")
+        .Err(_) -> print("unfiltered_upd=refused")
+    }
+
+    // Explicit purge intent marks omission grant and survives JSON transport.
+    purged: SQL{DELETE FROM tasks}.allow_purge("nightly retention cleanup") !! panic("allow_purge: {err}")
+    print("purge_before={purged.is_purge_granted()}:{purged.purge_note() ?? ""}")
+    wire: json.to_string(purged) !! panic("encode: {err}")
+    tree: json.parse(wire) !! panic("parse: {err}")
+    decoded: db.SQL.decode(tree) !! panic("decode")
+    print("purge_after={decoded.is_purge_granted()}:{decoded.purge_note() ?? ""}")
+
+    // Forged omission grant over transport is refused by seal verification.
+    ungranted_wire: json.to_string(unfiltered_del) !! panic("encode ungranted: {err}")
+    forged_wire: ungranted_wire.replace("\"purge_granted\":false", "\"purge_granted\":true")
+    forged_tree: json.parse(forged_wire) !! panic("parse forged: {err}")
+    if db.SQL.decode(forged_tree) == {
+        .Ok(_) -> print("forged_grant=accepted")
+        .Err(_) -> print("forged_grant=refused")
+    }
+
+    // Decoded omission grant executes cleanly and purges the remaining 2 rows.
+    purged_count: store.execute(decoded) !! panic("execute purged: {err}")
+    print("purged_rows={purged_count}")
+}

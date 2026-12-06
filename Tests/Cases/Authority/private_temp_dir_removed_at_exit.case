@@ -1,0 +1,60 @@
+# Claim: a script's `files.temp_dir(prefix)` gets a fresh folder under a
+# per-run root, `jet-run-…` in the host's temp directory, open only to its
+# owner, with no prompt; `files.temp_file` lands under the same root; the run
+# reads back what it wrote there, even when `FS.Read("./data")` confines its
+# reads; the root and everything left in it are gone once the run ends, also
+# after a panic, on the default tier, on --release, when the script runs
+# directly and when its reads are confined.
+fixture: PrivateTempDirRemovedAtExit.fixture
+requires: os:unix
+env: NO_COLOR=1
+env: XDG_STATE_HOME={work}/state
+env: XDG_CACHE_HOME={work}/cache
+env: TMPDIR={work}/tmp
+mkdir: tmp
+mkdir: data
+chmod: temp.jet 755
+mkdir: bin
+symlink: {jet} bin/jet
+step script: ./temp.jet ok
+env: PATH={work}/bin:{env:PATH}
+pty: true
+exit: 0
+stdout: ~ "per-run root: true" # the folder sits in the run's own root
+stdout: ~ "owner only: true" # the root is open only to its owner
+stdout: ~ "same root: true" # temp_file shares the root
+stdout: ~ "read back: true" # the run reads its own temp file
+stdout: ~ "done" # the script ran with no prompt
+stdout: !~ "Run it?" # nothing asks
+step script_left: sh -c "ls -a tmp | grep -c '^jet-run' || true"
+exit: 0
+stdout: = "0\n" # the root is removed at exit
+step default: jet run temp.jet ok
+exit: 0
+stdout: = "per-run root: true\nowner only: true\nsame root: true\nread back: true\ndone\n"
+step default_left: sh -c "ls -a tmp | grep -c '^jet-run' || true"
+exit: 0
+stdout: = "0\n" # default: the root is removed at exit
+step release: jet run --release temp.jet ok
+exit: 0
+stdout: = "per-run root: true\nowner only: true\nsame root: true\nread back: true\ndone\n"
+step release_left: sh -c "ls -a tmp | grep -c '^jet-run' || true"
+exit: 0
+stdout: = "0\n" # release: the root is removed at exit
+step confined: jet run --allow 'FS.Read("./data")' temp.jet ok
+exit: 0
+stdout: = "per-run root: true\nowner only: true\nsame root: true\nread back: true\ndone\n"
+step confined_left: sh -c "ls -a tmp | grep -c '^jet-run' || true"
+exit: 0
+stdout: = "0\n" # read-confined: the root is removed at exit
+step confined_panic: jet run --allow 'FS.Read("./data")' temp.jet panic
+exit: 70
+stdout: = "per-run root: true\nowner only: true\nsame root: true\nread back: true\n"
+stderr: ~ "stopped on purpose" # the panic is the run's own
+step confined_panic_left: sh -c "ls -a tmp | grep -c '^jet-run' || true"
+exit: 0
+stdout: = "0\n" # read-confined: the root is removed after a panic too
+step denied: jet run --deny FS temp.jet ok
+exit: 1 # a deny row still refuses the temp folder
+stdout: = "" # no user code ran
+stderr: ~ "Jet.ApplicationAuthorityDenied" # E1803 refuses the run before the folder is made

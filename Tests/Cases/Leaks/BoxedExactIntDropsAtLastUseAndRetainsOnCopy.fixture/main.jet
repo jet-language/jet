@@ -1,0 +1,49 @@
+// Boxed exact Ints follow the ownership of every other owned value: a
+// rebinding drops the Int it replaces, a copy retains the one node it
+// shares, and the last owner frees it. Each Int past the machine word
+// here is a node and its limbs, two heap blocks.
+use core.perf
+
+// Each round's product replaces the Int before it, which drops there: only
+// the returned Int's two blocks outlive the loop.
+grow: fn(rounds: Int) -> Int {
+    ^big: 1
+    loop round in 0..<rounds {
+        big = big * 1000003 + round
+    }
+    big
+}
+
+// Three rows copy one Int: each copy retains the node, so the rows hold no
+// block of their own beyond the list's buffer. Once the rows are gone, the
+// row this returns is the node's only owner.
+share: fn(rounds: Int) -> Int {
+    big: grow(rounds) + 1
+    rows: [Int]{big, big, big}
+    print("rows {rows.len()} equal {rows[0] == big && rows[2] == big}")
+    perf.heap_mark("shared")
+    rows[2]
+}
+
+// Copies pushed and cleared every round, while the original is rebound,
+// leave nothing behind them.
+churn: fn(rounds: Int) -> Int {
+    ^big: grow(rounds) * 7
+    ^copies: [Int]{}
+    loop round in 0..<rounds {
+        copy: big
+        copies.push(copy)
+        big = big + round
+        if copies.len() > 4 { copies.clear() }
+    }
+    big
+}
+
+run: fn() {
+    ^kept: [Int]{}
+    kept.push(grow(300))
+    kept.push(share(300))
+    kept.push(churn(300))
+    perf.heap_mark("done")
+    print("digits {kept[0].to_string().len()} {kept[1].to_string().len()} {kept[2].to_string().len()}")
+}

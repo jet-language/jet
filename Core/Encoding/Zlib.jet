@@ -21,6 +21,12 @@ C_INFLATE_UNSUPPORTED: 2
 
 C_ZLIB_CHECKSUM: 3
 
+C_INFLATE_LIMIT: 4
+
+C_STREAM_NEED_INPUT: 5
+
+C_STREAM_DONE: 6
+
 // CRC-32 of each byte value: entry n is n run through eight steps of the
 // reflected polynomial 0xEDB88320, so one lookup takes a whole byte.
 C_CRC_TABLE: [Int]{
@@ -296,9 +302,9 @@ C_CL_ORDER: [Int]{16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 
 
 /// ISO 3309 CRC-32, reflected polynomial `0xEDB88320`, one table lookup per
 /// byte.
-crc32: fn(data: [U8]) -> Int Never! {
+crc32: fn(data: [U8]) -> Int {
     ^crc: C_MASK32
-    loop b in data -> crc = (crc >> 8) ~ C_CRC_TABLE[(crc ~ u8_int(b)) & 255]
+    loop b in data { crc = (crc >> 8) ~ C_CRC_TABLE[(crc ~ u8_int(b)) & 255] }
     crc ~ C_MASK32
 }
 
@@ -312,13 +318,13 @@ crc32: fn(data: [U8]) -> Int Never! {
     expected: [Int]{1281784366, 3700752837, 1063713196, 4062898429, 1044920610, 2807432232, 3390242558, 2407004859, 104245397, 1907939665, 1171692296, 2034968221, 2227724424, 887454700, 1352805125, 216650595, 2563875615, 2298615326, 3996756428}
     loop k in 0..<lengths.len() {
         ^data: [U8]{}
-        loop i in 0..<lengths[k] -> data.push(U8{(i * 31 + 7) % 256})
+        loop i in 0..<lengths[k] { data.push(U8{(i * 31 + 7) % 256}) }
         assert(crc32(data) == expected[k])
     }
 }
 
 /// Adler-32 (RFC 1950). Empty input is 1.
-adler32: fn(data: [U8]) -> Int Never! {
+adler32: fn(data: [U8]) -> Int {
     ^a: 1
     ^b: 0
     loop byte in data {
@@ -330,35 +336,58 @@ adler32: fn(data: [U8]) -> Int Never! {
 }
 
 /// The `ArchiveError` variant name of a failed status.
-fault: fn(status: Int) -> String Never! {
+fault: fn(status: Int) -> String {
     if {
         status == C_INFLATE_UNSUPPORTED -> "Unsupported"
         status == C_ZLIB_CHECKSUM -> "Checksum"
+        status == C_INFLATE_LIMIT -> "Limit"
         else -> "Malformed"
     }
 }
 
-/// RFC 1951 inflate of `data` into the empty `out`; a status.
-inflate_into: fn(data: [U8], out: ^[U8]) -> Int Never! {
-    ^r: BitReader{data: data, i: 0, bit: 0, bad: false}
+InflateStep: struct {
+    status: Int,
+    next_pos: Int,
+}
+
+/// RFC 1951 inflate of one deflate stream starting at `start` in `data` into
+/// `out` with an explicit ceiling `max_output_bytes` in `1..=C_MAX_OUTPUT`,
+/// checked before every output byte across stored, fixed, and dynamic blocks.
+/// Returns the status and the byte offset immediately after the final block.
+inflate_into_at: fn(data: [U8], start: Int, out: ^[U8], max_output_bytes: Int) -> InflateStep {
+    if max_output_bytes < 1 || max_output_bytes > C_MAX_OUTPUT {
+        return InflateStep{status: C_INFLATE_LIMIT, next_pos: start}
+    }
+    if start < 0 || start > data.len() {
+        return InflateStep{status: C_INFLATE_MALFORMED, next_pos: start}
+    }
+    ^r: BitReader{data: data.copy(), i: start, bit: 0, bad: false}
     ^finished: false
     loop {
-        if r.i >= r.data.len() && r.bit == 0 -> return C_INFLATE_MALFORMED
+        if r.i >= r.data.len() && r.bit == 0 {
+            return InflateStep{status: C_INFLATE_MALFORMED, next_pos: r.i}
+        }
         bfinal: r.get_bits_lsb(1)
         btype: r.get_bits_lsb(2)
-        if r.bad -> return C_INFLATE_MALFORMED
+        if r.bad { return InflateStep{status: C_INFLATE_MALFORMED, next_pos: r.i} }
         if {
             btype == 0 -> {
                 r.align_byte()
-                if r.i + 4 > r.data.len() -> return C_INFLATE_MALFORMED
+                if r.i + 4 > r.data.len() {
+                    return InflateStep{status: C_INFLATE_MALFORMED, next_pos: r.i}
+                }
                 lo: r.take_u8()
                 hi: r.take_u8()
                 ln: (u8_int(lo)) | (u8_int(hi) << 8)
                 nlo: r.take_u8()
                 nhi: r.take_u8()
                 nlen: (u8_int(nlo)) | (u8_int(nhi) << 8)
-                if ((ln) ~ nlen) != 65535 || r.i + ln > r.data.len() -> return C_INFLATE_MALFORMED
-                if ln > C_MAX_OUTPUT - out.len() -> return C_INFLATE_UNSUPPORTED
+                if ((ln) ~ nlen) != 65535 || r.i + ln > r.data.len() {
+                    return InflateStep{status: C_INFLATE_MALFORMED, next_pos: r.i}
+                }
+                if ln > max_output_bytes - out.len() {
+                    return InflateStep{status: C_INFLATE_LIMIT, next_pos: r.i}
+                }
                 ^k: 0
                 loop k < ln {
                     byte: r.take_u8()
@@ -367,47 +396,77 @@ inflate_into: fn(data: [U8], out: ^[U8]) -> Int Never! {
                 }
             }
             btype == 1 -> {
-                status: inflate_fixed(r, out)
-                if status != C_INFLATE_OK -> return status
+                status: inflate_fixed(^r, ^out, max_output_bytes)
+                if status != C_INFLATE_OK { return InflateStep{status: status, next_pos: r.i} }
             }
             btype == 2 -> {
-                status: inflate_dynamic(r, out)
-                if status != C_INFLATE_OK -> return status
+                status: inflate_dynamic(^r, ^out, max_output_bytes)
+                if status != C_INFLATE_OK { return InflateStep{status: status, next_pos: r.i} }
             }
-            else -> { return C_INFLATE_UNSUPPORTED }
+            else -> { return InflateStep{status: C_INFLATE_UNSUPPORTED, next_pos: r.i} }
         }
-        if r.bad -> return C_INFLATE_MALFORMED
+        if r.bad { return InflateStep{status: C_INFLATE_MALFORMED, next_pos: r.i} }
         if bfinal != 0 {
             finished = true
             break
         }
     }
-    if !finished -> return C_INFLATE_MALFORMED
+    if !finished { return InflateStep{status: C_INFLATE_MALFORMED, next_pos: r.i} }
     if r.bit != 0 {
-        if r.i >= r.data.len() -> return C_INFLATE_MALFORMED
-        if (u8_int(r.data[r.i]) >> r.bit) != 0 -> return C_INFLATE_MALFORMED
+        if r.i >= r.data.len() { return InflateStep{status: C_INFLATE_MALFORMED, next_pos: r.i} }
+        if (u8_int(r.data[r.i]) >> r.bit) != 0 {
+            return InflateStep{status: C_INFLATE_MALFORMED, next_pos: r.i}
+        }
         r.i += 1
     }
-    if r.i != r.data.len() -> return C_INFLATE_MALFORMED
+    InflateStep{status: C_INFLATE_OK, next_pos: r.i}
+}
+
+/// RFC 1951 inflate of `data` into the empty `out` with an explicit ceiling
+/// `max_output_bytes` in `1..=C_MAX_OUTPUT`, checked before every output byte
+/// across stored, fixed, and dynamic blocks.
+inflate_into_bounded: fn(data: [U8], out: ^[U8], max_output_bytes: Int) -> Int {
+    step: inflate_into_at(data, 0, ^out, max_output_bytes)
+    if step.status != C_INFLATE_OK { return step.status }
+    if step.next_pos != data.len() { return C_INFLATE_MALFORMED }
     C_INFLATE_OK
 }
 
-/// Python `zlib.decompress` of `data` into the empty `out`; a status.
-decompress_into: fn(data: [U8], out: ^[U8]) -> Int Never! {
-    if data.len() < 6 -> return C_INFLATE_MALFORMED
+/// RFC 1951 inflate of `data` into the empty `out` under the 64 MiB default
+/// budget; overruns keep `C_INFLATE_UNSUPPORTED`.
+inflate_into: fn(data: [U8], out: ^[U8]) -> Int {
+    status: inflate_into_bounded(data, ^out, C_MAX_OUTPUT)
+    if status == C_INFLATE_LIMIT { return C_INFLATE_UNSUPPORTED }
+    status
+}
+
+/// RFC 1950 zlib decompress of `data` into the empty `out` with an explicit
+/// output ceiling in `1..=C_MAX_OUTPUT`; returns `C_INFLATE_LIMIT` on invalid
+/// limits or output overruns.
+decompress_into_bounded: fn(data: [U8], out: ^[U8], max_output_bytes: Int) -> Int {
+    if max_output_bytes < 1 || max_output_bytes > C_MAX_OUTPUT { return C_INFLATE_LIMIT }
+    if data.len() < 6 { return C_INFLATE_MALFORMED }
     cmf: u8_int(data[0])
     flg: u8_int(data[1])
     if ((cmf) & 15) != 8 || (cmf >> 4) > 7 || ((cmf << 8) + flg) % 31 != 0 {
         return C_INFLATE_MALFORMED
     }
-    if ((flg) & 32) != 0 -> return C_INFLATE_UNSUPPORTED
-    status: inflate_into(slice_u8(data, 2, data.len() - 4), out)
-    if status != C_INFLATE_OK -> return status
-    if adler32(out) != read_u32be(data, data.len() - 4) -> return C_ZLIB_CHECKSUM
+    if ((flg) & 32) != 0 { return C_INFLATE_UNSUPPORTED }
+    status: inflate_into_bounded(slice_u8(data, 2, data.len() - 4), ^out, max_output_bytes)
+    if status != C_INFLATE_OK { return status }
+    if adler32(out) != read_u32be(data, data.len() - 4) { return C_ZLIB_CHECKSUM }
     C_INFLATE_OK
 }
 
-slice_u8: fn(data: [U8], start: Int, end: Int) -> [U8] Never! {
+/// RFC 1950 zlib decompress of `data` into the empty `out` under the 64 MiB
+/// default budget; overruns keep `C_INFLATE_UNSUPPORTED`.
+decompress_into: fn(data: [U8], out: ^[U8]) -> Int {
+    status: decompress_into_bounded(data, ^out, C_MAX_OUTPUT)
+    if status == C_INFLATE_LIMIT { return C_INFLATE_UNSUPPORTED }
+    status
+}
+
+slice_u8: fn(data: [U8], start: Int, end: Int) -> [U8] {
     ^out: [U8]{}
     ^i: start
     loop i < end {
@@ -417,9 +476,9 @@ slice_u8: fn(data: [U8], start: Int, end: Int) -> [U8] Never! {
     out
 }
 
-u8_int: fn(b: U8) -> Int Never! { Int{b} }
+u8_int: fn(b: U8) -> Int { Int{b} }
 
-read_u32be: fn(data: [U8], i: Int) -> Int Never! {
+read_u32be: fn(data: [U8], i: Int) -> Int {
     ((((u8_int(data[i]) << 24)) | (u8_int(data[i + 1]) << 16)) | (u8_int(data[i + 2]) << 8)) | u8_int(data[i + 3])
 }
 
@@ -431,7 +490,7 @@ BitReader: struct {
 
     // Bit-reader state is advanced through `^self` methods so every nested read
     // writes the caller's reader, never a copy.
-    read_bit: fn(^self) -> Int Never! {
+    read_bit: fn(^self) -> Int {
         if self.i >= self.data.len() {
             self.bad = true
             return 0
@@ -445,7 +504,7 @@ BitReader: struct {
         out
     }
 
-    get_bits_lsb: fn(^self, n: Int) -> Int Never! {
+    get_bits_lsb: fn(^self, n: Int) -> Int {
         ^v: 0
         ^k: 0
         loop k < n {
@@ -455,14 +514,14 @@ BitReader: struct {
         v
     }
 
-    align_byte: fn(^self) Never! {
+    align_byte: fn(^self) {
         if self.bit != 0 {
             self.bit = 0
             self.i += 1
         }
     }
 
-    take_u8: fn(^self) -> U8 Never! {
+    take_u8: fn(^self) -> U8 {
         if self.i >= self.data.len() {
             self.bad = true
             return (U8{0})
@@ -473,7 +532,7 @@ BitReader: struct {
     }
 }
 
-inflate_fixed: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
+inflate_fixed: fn(r: ^BitReader, out: ^[U8], max_output_bytes: Int) -> Int {
     loop {
         ^code: 0
         ^n: 0
@@ -481,11 +540,11 @@ inflate_fixed: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
             code = ((code << 1)) | (r.read_bit())
             n += 1
         }
-        if r.bad -> return C_INFLATE_MALFORMED
+        if r.bad { return C_INFLATE_MALFORMED }
         ^extra: 0
         ^extra2: 0
         ^sym: 0
-        if code <= 23 -> sym = 256 + code else {
+        if code <= 23 { sym = 256 + code } else {
             extra = r.read_bit()
             code = ((code << 1)) | extra
             if {
@@ -494,22 +553,22 @@ inflate_fixed: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
                 else -> {
                     extra2 = r.read_bit()
                     code = ((code << 1)) | extra2
-                    if code >= 400 && code <= 511 -> sym = 144 + (code - 400) else {
+                    if code >= 400 && code <= 511 { sym = 144 + (code - 400) } else {
                         return C_INFLATE_MALFORMED
                     }
                 }
             }
         }
-        if r.bad -> return C_INFLATE_MALFORMED
+        if r.bad { return C_INFLATE_MALFORMED }
         if {
             sym < 256 -> {
-                if out.len() >= C_MAX_OUTPUT -> return C_INFLATE_UNSUPPORTED
+                if out.len() >= max_output_bytes { return C_INFLATE_LIMIT }
                 out.push(wrapping(U8{sym}))
             }
             sym == 256 -> { return C_INFLATE_OK }
             sym <= 285 -> {
                 idx: sym - 257
-                if idx < 0 || idx >= C_LEN_BASE.len() -> return C_INFLATE_MALFORMED
+                if idx < 0 || idx >= C_LEN_BASE.len() { return C_INFLATE_MALFORMED }
                 extra_n: C_LEN_EXTRA[idx]
                 ^add: 0
                 ^k: 0
@@ -517,7 +576,7 @@ inflate_fixed: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
                     add = (add) | (r.read_bit() << k)
                     k += 1
                 }
-                if r.bad -> return C_INFLATE_MALFORMED
+                if r.bad { return C_INFLATE_MALFORMED }
                 length: C_LEN_BASE[idx] + add
                 ^dcode: 0
                 ^n2: 0
@@ -525,7 +584,7 @@ inflate_fixed: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
                     dcode = ((dcode << 1)) | (r.read_bit())
                     n2 += 1
                 }
-                if r.bad || dcode < 0 || dcode >= C_DIST_BASE.len() -> return C_INFLATE_MALFORMED
+                if r.bad || dcode < 0 || dcode >= C_DIST_BASE.len() { return C_INFLATE_MALFORMED }
                 ^dadd: 0
                 ^k2: 0
                 d_extra: C_DIST_EXTRA[dcode]
@@ -533,28 +592,28 @@ inflate_fixed: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
                     dadd = (dadd) | (r.read_bit() << k2)
                     k2 += 1
                 }
-                if r.bad -> return C_INFLATE_MALFORMED
+                if r.bad { return C_INFLATE_MALFORMED }
                 dist: C_DIST_BASE[dcode] + dadd
-                if dist <= 0 || dist > out.len() -> return C_INFLATE_MALFORMED
-                if length > C_MAX_OUTPUT - out.len() -> return C_INFLATE_UNSUPPORTED
-                loop _ in 0..<length -> out.push(out[out.len() - dist])
+                if dist <= 0 || dist > out.len() { return C_INFLATE_MALFORMED }
+                if length > max_output_bytes - out.len() { return C_INFLATE_LIMIT }
+                loop _ in 0..<length { out.push(out[out.len() - dist]) }
             }
             else -> { return C_INFLATE_MALFORMED }
         }
     }
 }
 
-huff_codes: fn(lengths: [Int]) -> [Int] Never! {
+huff_codes: fn(lengths: [Int]) -> [Int] {
     ^bl: [Int]{}
-    loop _ in 0..<16 -> bl.push(0)
+    loop _ in 0..<16 { bl.push(0) }
     ^i: 0
     loop i < lengths.len() {
         len: lengths[i]
-        if len > 0 && len < 16 -> bl[len] = bl[len] + 1
+        if len > 0 && len < 16 { bl[len] = bl[len] + 1 }
         i += 1
     }
     ^next: [Int]{}
-    loop _ in 0..<16 -> next.push(0)
+    loop _ in 0..<16 { next.push(0) }
     ^code: 0
     ^bits: 1
     loop bits < 16 {
@@ -580,38 +639,38 @@ huff_codes: fn(lengths: [Int]) -> [Int] Never! {
     codes
 }
 
-huff_tree_left: fn(lengths: [Int]) -> Int Never! {
+huff_tree_left: fn(lengths: [Int]) -> Int {
     ^counts: [Int]{}
-    loop _ in 0..<16 -> counts.push(0)
+    loop _ in 0..<16 { counts.push(0) }
     loop len in lengths {
-        if len < 0 || len > 15 -> return -1
-        if len > 0 -> counts[len] = counts[len] + 1
+        if len < 0 || len > 15 { return -1 }
+        if len > 0 { counts[len] = counts[len] + 1 }
     }
     ^left: 1
     ^bits: 1
     loop bits <= 15 {
         left = (left << 1) - counts[bits]
-        if left < 0 -> return -1
+        if left < 0 { return -1 }
         bits += 1
     }
     left
 }
 
-huff_lengths_valid: fn(lengths: [Int]) -> Bool Never! { huff_tree_left(lengths) >= 0 }
+huff_lengths_valid: fn(lengths: [Int]) -> Bool { huff_tree_left(lengths) >= 0 }
 
-huff_lengths_complete: fn(lengths: [Int]) -> Bool Never! { huff_tree_left(lengths) == 0 }
+huff_lengths_complete: fn(lengths: [Int]) -> Bool { huff_tree_left(lengths) == 0 }
 
-huff_sym: fn(lengths: [Int], codes: [Int], acc: Int, len: Int) -> Int Never! {
+huff_sym: fn(lengths: [Int], codes: [Int], acc: Int, len: Int) -> Int {
     ^i: 0
     loop i < lengths.len() {
-        if lengths[i] == len && codes[i] == acc -> return i
+        if lengths[i] == len && codes[i] == acc { return i }
         i += 1
     }
     -1
 }
 
-inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
-    ^tmp: BitReader{data: r.data, i: r.i, bit: r.bit, bad: false}
+inflate_dynamic: fn(r: ^BitReader, out: ^[U8], max_output_bytes: Int) -> Int {
+    ^tmp: BitReader{data: r.data.copy(), i: r.i, bit: r.bit, bad: false}
     hlit: (tmp.get_bits_lsb(5) + 257)
     hdist: (tmp.get_bits_lsb(5) + 1)
     hclen: (tmp.get_bits_lsb(4) + 4)
@@ -622,7 +681,7 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
         return C_INFLATE_MALFORMED
     }
     ^cl_len: [Int]{}
-    loop _ in 0..<19 -> cl_len.push(0)
+    loop _ in 0..<19 { cl_len.push(0) }
     ^i: 0
     loop i < hclen {
         cl_len[C_CL_ORDER[i]] = tmp.get_bits_lsb(3)
@@ -647,9 +706,9 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
             acc = ((acc << 1)) | bit
             len += 1
             sym = huff_sym(cl_len, cl_codes, acc, len)
-            if sym >= 0 -> break
+            if sym >= 0 { break }
         }
-        if sym < 0 -> break
+        if sym < 0 { break }
         if {
             sym <= 15 -> {
                 all_len.push(sym)
@@ -657,24 +716,24 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
             }
             sym == 16 -> {
                 extra: (tmp.get_bits_lsb(2) + 3)
-                if all_len.len() == 0 || all_len.len() + extra > need -> break
-                loop _ in 0..<extra -> all_len.push(prev)
+                if all_len.len() == 0 || all_len.len() + extra > need { break }
+                loop _ in 0..<extra { all_len.push(prev) }
             }
             sym == 17 -> {
                 extra: (tmp.get_bits_lsb(3) + 3)
-                if all_len.len() + extra > need -> break
-                loop _ in 0..<extra -> all_len.push(0)
+                if all_len.len() + extra > need { break }
+                loop _ in 0..<extra { all_len.push(0) }
                 prev = 0
             }
             sym == 18 -> {
                 extra: (tmp.get_bits_lsb(7) + 11)
-                if all_len.len() + extra > need -> break
-                loop _ in 0..<extra -> all_len.push(0)
+                if all_len.len() + extra > need { break }
+                loop _ in 0..<extra { all_len.push(0) }
                 prev = 0
             }
             else -> { break }
         }
-        if tmp.bad -> break
+        if tmp.bad { break }
     }
     if tmp.bad || all_len.len() != need {
         r.i = tmp.i
@@ -695,7 +754,7 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
     }
     ^has_dist: false
     loop len in dist_len {
-        if len > 0 -> has_dist = true
+        if len > 0 { has_dist = true }
     }
     if !huff_lengths_valid(lit_len) || !huff_lengths_valid(dist_len) || lit_len[256] == 0 || !has_dist {
         r.i = tmp.i
@@ -714,7 +773,7 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
             acc = ((acc << 1)) | bit
             len += 1
             sym = huff_sym(lit_len, lit_codes, acc, len)
-            if sym >= 0 -> break
+            if sym >= 0 { break }
         }
         if sym < 0 || tmp.bad {
             r.i = tmp.i
@@ -724,11 +783,11 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
         }
         if {
             sym < 256 -> {
-                if out.len() >= C_MAX_OUTPUT {
+                if out.len() >= max_output_bytes {
                     r.i = tmp.i
                     r.bit = tmp.bit
                     r.bad = false
-                    return C_INFLATE_UNSUPPORTED
+                    return C_INFLATE_LIMIT
                 }
                 out.push(wrapping(U8{sym}))
             }
@@ -756,7 +815,7 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
                     dacc = ((dacc << 1)) | bit
                     dlen += 1
                     dcode = huff_sym(dist_len, dist_codes, dacc, dlen)
-                    if dcode >= 0 -> break
+                    if dcode >= 0 { break }
                 }
                 if tmp.bad || dcode < 0 || dcode >= C_DIST_BASE.len() {
                     r.i = tmp.i
@@ -778,13 +837,13 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
                     r.bad = false
                     return C_INFLATE_MALFORMED
                 }
-                if length > C_MAX_OUTPUT - out.len() {
+                if length > max_output_bytes - out.len() {
                     r.i = tmp.i
                     r.bit = tmp.bit
                     r.bad = false
-                    return C_INFLATE_UNSUPPORTED
+                    return C_INFLATE_LIMIT
                 } else {
-                    loop _ in 0..<length -> out.push(out[out.len() - dist])
+                    loop _ in 0..<length { out.push(out[out.len() - dist]) }
                 }
             }
             else -> {
@@ -796,3 +855,930 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
         }
     }
 }
+
+// ── Deflate encoder (RFC 1951: LZ77 + Dynamic/Fixed/Stored Huffman) ──
+
+C_DEF_BLOCK: 65535
+
+C_DEF_WINDOW: 32768
+
+C_DEF_HASH_SIZE: 32768
+
+C_DEF_CHAIN: 24
+
+C_CL_ORDER_ENC: [Int]{16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15}
+
+DefBitWriter: struct {
+    acc: Int,
+    count: Int,
+
+    put: fn(^self, out: ^[U8], value: Int, n: Int) {
+        self.acc |= value << self.count
+        self.count += n
+        loop self.count >= 8 {
+            out.push(wrapping(U8{self.acc}))
+            self.acc = self.acc >> 8
+            self.count -= 8
+        }
+    }
+
+    align_byte: fn(^self, out: ^[U8]) {
+        if self.count > 0 {
+            out.push(wrapping(U8{self.acc}))
+            self.acc = 0
+            self.count = 0
+        }
+    }
+}
+
+def_reverse_bits: fn(code: Int, bits: Int) -> Int {
+    ^v: code
+    ^out: 0
+    loop _ in 0..<bits {
+        out = (out << 1) | (v & 1)
+        v = v >> 1
+    }
+    out
+}
+
+def_hash3: fn(data: [U8], pos: Int) -> Int {
+    v: (u8_int(data[pos]) << 16) | (u8_int(data[pos + 1]) << 8) | u8_int(data[pos + 2])
+    ((v * 2654435761) >> 17) & (C_DEF_HASH_SIZE - 1)
+}
+
+def_len_code: fn(length: Int) -> Int {
+    if length >= 258 { return 28 }
+    ^code: 27
+    loop C_LEN_BASE[code] > length { code -= 1 }
+    code
+}
+
+def_dist_code: fn(dist: Int) -> Int {
+    ^lo: 0
+    ^hi: 29
+    loop lo < hi {
+        mid: (lo + hi + 1) /% 2
+        if C_DIST_BASE[mid] <= dist { lo = mid } else { hi = mid - 1 }
+    }
+    lo
+}
+
+def_fixed_lit_len: fn(sym: Int) -> Int {
+    if sym <= 143 { return 8 }
+    if sym <= 255 { return 9 }
+    if sym <= 279 { return 7 }
+    8
+}
+
+def_fixed_lit_code: fn(sym: Int) -> Int {
+    if sym <= 143 { return def_reverse_bits(48 + sym, 8) }
+    if sym <= 255 { return def_reverse_bits(400 + (sym - 144), 9) }
+    if sym <= 279 { return def_reverse_bits(sym - 256, 7) }
+    def_reverse_bits(192 + (sym - 280), 8)
+}
+
+// Builds canonical Huffman bit lengths bounded by `max_bits` (15 or 7).
+// When `must_complete` is true (required for code-length trees), ensures the
+// resulting tree has exact Kraft sum == 1 << max_bits.
+def_build_huff_lengths: fn(freqs: [Int], max_bits: Int, must_complete: Bool) -> [Int] {
+    n: freqs.len()
+    ^lens: [Int]{}
+    loop _ in 0..<n { lens.push(0) }
+    ^active: [Int]{}
+    loop s in 0..<n {
+        if freqs[s] > 0 { active.push(s) }
+    }
+    if active.len() == 0 {
+        if must_complete && n >= 2 {
+            lens[0] = 1
+            lens[1] = 1
+        }
+        return lens
+    }
+    if active.len() == 1 {
+        s0: active[0]
+        lens[s0] = 1
+        if must_complete && n >= 2 {
+            other: if s0 == 0 { 1 } else { 0 }
+            lens[other] = 1
+        }
+        return lens
+    }
+    ^weight: [Int]{}
+    ^left: [Int]{}
+    ^right: [Int]{}
+    ^sym: [Int]{}
+    ^alive: [Bool]{}
+    loop s in active {
+        weight.push(freqs[s])
+        left.push(-1)
+        right.push(-1)
+        sym.push(s)
+        alive.push(true)
+    }
+    merges: active.len() - 1
+    loop _ in 0..<merges {
+        ^a: -1
+        ^b: -1
+        loop i in 0..<weight.len() {
+            if !alive[i] { skip }
+            if a < 0 || weight[i] < weight[a] {
+                b = a
+                a = i
+            } else if b < 0 || weight[i] < weight[b] {
+                b = i
+            }
+        }
+        alive[a] = false
+        alive[b] = false
+        weight.push(weight[a] + weight[b])
+        left.push(a)
+        right.push(b)
+        sym.push(-1)
+        alive.push(true)
+    }
+    total: weight.len()
+    ^depth: [Int]{}
+    loop _ in 0..<total { depth.push(0) }
+    ^idx: total - 1
+    loop idx >= 0 {
+        if left[idx] >= 0 {
+            d: depth[idx] + 1
+            depth[left[idx]] = d
+            depth[right[idx]] = d
+        }
+        idx -= 1
+    }
+    ^max_d: 0
+    loop i in 0..<active.len() {
+        d: depth[i]
+        lens[sym[i]] = d
+        if d > max_d { max_d = d }
+    }
+    if max_d <= max_bits { return lens }
+    // Clamp depths > max_bits and restore exact Kraft sum == 1 << max_bits.
+    target: 1 << max_bits
+    ^kraft: 0
+    loop s in active {
+        if lens[s] > max_bits { lens[s] = max_bits }
+        kraft += 1 << (max_bits - lens[s])
+    }
+    loop kraft > target {
+        ^pick: -1
+        loop s in active {
+            if lens[s] < max_bits {
+                if pick < 0 || lens[s] > lens[pick] || (lens[s] == lens[pick] && freqs[s] < freqs[pick]) {
+                    pick = s
+                }
+            }
+        }
+        if pick < 0 { break }
+        lens[pick] = lens[pick] + 1
+        kraft -= 1 << (max_bits - lens[pick])
+    }
+    loop kraft < target {
+        ^pick: -1
+        loop s in active {
+            if lens[s] > 1 {
+                add: 1 << (max_bits - lens[s])
+                if kraft + add <= target {
+                    if pick < 0 || freqs[s] > freqs[pick] { pick = s }
+                }
+            }
+        }
+        if pick < 0 { break }
+        add: 1 << (max_bits - lens[pick])
+        lens[pick] = lens[pick] - 1
+        kraft += add
+    }
+    lens
+}
+
+DefMatch: struct {
+    length: Int,
+    dist: Int,
+}
+
+def_find_match: fn(data: [U8], pos: Int, end: Int, head: Int, prev: [Int]) -> DefMatch {
+    max_len: if end - pos < 258 { end - pos } else { 258 }
+    if max_len < 3 { return DefMatch{length: 0, dist: 0} }
+    ^best_len: 2
+    ^best_dist: 0
+    ^cand: head
+    ^steps: 0
+    b0: data[pos]
+    b1: data[pos + 1]
+    b2: data[pos + 2]
+    loop cand >= 0 && steps < C_DEF_CHAIN {
+        dist: pos - cand
+        if dist <= 0 || dist > C_DEF_WINDOW { break }
+        if data[cand + best_len] == data[pos + best_len] && data[cand] == b0 && data[cand + 1] == b1 && data[cand + 2] == b2 {
+            ^ln: 3
+            loop ln < max_len && data[cand + ln] == data[pos + ln] { ln += 1 }
+            if ln > best_len {
+                best_len = ln
+                best_dist = dist
+                if best_len >= max_len { break }
+            }
+        }
+        nxt: prev[cand & (C_DEF_WINDOW - 1)]
+        if nxt >= cand { break }
+        cand = nxt
+        steps += 1
+    }
+    if best_len < 3 { return DefMatch{length: 0, dist: 0} }
+    DefMatch{length: best_len, dist: best_dist}
+}
+
+def_insert_pos: fn(data: [U8], pos: Int, end: Int, heads: ^[Int], prev: ^[Int]) -> Int {
+    if pos + 3 > end { return -1 }
+    h: def_hash3(data, pos)
+    old: heads[h]
+    prev[pos & (C_DEF_WINDOW - 1)] = old
+    heads[h] = pos
+    old
+}
+
+def_write_stored: fn(bw: ^DefBitWriter, out: ^[U8], data: [U8], start: Int, end: Int, bfinal: Int) {
+    bw.put(^out, bfinal, 1)
+    bw.put(^out, 0, 2)
+    bw.align_byte(^out)
+    n: end - start
+    out.push(wrapping(U8{n}))
+    out.push(wrapping(U8{n >> 8}))
+    inv: 65535 - n
+    out.push(wrapping(U8{inv}))
+    out.push(wrapping(U8{inv >> 8}))
+    loop k in start..<end { out.push(data[k]) }
+}
+
+def_write_fixed: fn(bw: ^DefBitWriter, out: ^[U8], tok_val: [Int], tok_dist: [Int], bfinal: Int) {
+    bw.put(^out, bfinal, 1)
+    bw.put(^out, 1, 2)
+    loop i in 0..<tok_val.len() {
+        v: tok_val[i]
+        if v < 256 {
+            bw.put(^out, def_fixed_lit_code(v), def_fixed_lit_len(v))
+        } else {
+            length: v - 256
+            lidx: def_len_code(length)
+            lsym: 257 + lidx
+            bw.put(^out, def_fixed_lit_code(lsym), def_fixed_lit_len(lsym))
+            if C_LEN_EXTRA[lidx] > 0 {
+                bw.put(^out, length - C_LEN_BASE[lidx], C_LEN_EXTRA[lidx])
+            }
+            dist: tok_dist[i]
+            dcode: def_dist_code(dist)
+            bw.put(^out, def_reverse_bits(dcode, 5), 5)
+            if C_DIST_EXTRA[dcode] > 0 {
+                bw.put(^out, dist - C_DIST_BASE[dcode], C_DIST_EXTRA[dcode])
+            }
+        }
+    }
+    bw.put(^out, def_fixed_lit_code(256), def_fixed_lit_len(256))
+}
+
+def_rle_trees: fn(all_lens: [Int], rle_sym: ^[Int], rle_ext: ^[Int], cl_freq: ^[Int]) {
+    n: all_lens.len()
+    ^i: 0
+    loop i < n {
+        v: all_lens[i]
+        ^run: 1
+        loop i + run < n && all_lens[i + run] == v { run += 1 }
+        if v == 0 {
+            ^rem: run
+            loop rem > 0 {
+                if rem >= 11 {
+                    take: if rem > 138 { 138 } else { rem }
+                    rle_sym.push(18)
+                    rle_ext.push(take - 11)
+                    cl_freq[18] = cl_freq[18] + 1
+                    rem -= take
+                } else if rem >= 3 {
+                    rle_sym.push(17)
+                    rle_ext.push(rem - 3)
+                    cl_freq[17] = cl_freq[17] + 1
+                    rem = 0
+                } else {
+                    loop _ in 0..<rem {
+                        rle_sym.push(0)
+                        rle_ext.push(0)
+                        cl_freq[0] = cl_freq[0] + 1
+                    }
+                    rem = 0
+                }
+            }
+        } else {
+            rle_sym.push(v)
+            rle_ext.push(0)
+            cl_freq[v] = cl_freq[v] + 1
+            ^rem: run - 1
+            loop rem > 0 {
+                if rem >= 3 {
+                    take: if rem > 6 { 6 } else { rem }
+                    rle_sym.push(16)
+                    rle_ext.push(take - 3)
+                    cl_freq[16] = cl_freq[16] + 1
+                    rem -= take
+                } else {
+                    loop _ in 0..<rem {
+                        rle_sym.push(v)
+                        rle_ext.push(0)
+                        cl_freq[v] = cl_freq[v] + 1
+                    }
+                    rem = 0
+                }
+            }
+        }
+        i += run
+    }
+}
+
+/// RFC 1951 deflate of `data` into `out` using a 32 KiB LZ77 hash chain with
+/// lazy matching and optimal Dynamic Huffman / Fixed Huffman / Stored block
+/// selection.
+deflate_into: fn(data: [U8], out: ^[U8]) -> Int {
+    if data.len() > C_MAX_OUTPUT { return C_INFLATE_UNSUPPORTED }
+    if data.len() == 0 {
+        // Final empty fixed-Huffman block (bfinal=1, btype=1, EOB=0000000).
+        out.push(U8{3})
+        out.push(U8{0})
+        return C_INFLATE_OK
+    }
+    ^heads: [Int]{}
+    loop _ in 0..<C_DEF_HASH_SIZE { heads.push(-1) }
+    ^prev: [Int]{}
+    loop _ in 0..<C_DEF_WINDOW { prev.push(-1) }
+    ^bw: DefBitWriter{acc: 0, count: 0}
+    ^block_start: 0
+    loop block_start < data.len() {
+        block_end: if block_start + C_DEF_BLOCK < data.len() { block_start + C_DEF_BLOCK } else { data.len() }
+        bfinal: if block_end >= data.len() { 1 } else { 0 }
+
+        // 1. LZ77 tokenization for this block with 1-byte lazy matching.
+        ^tok_val: [Int]{}
+        ^tok_dist: [Int]{}
+        ^lit_freq: [Int]{}
+        loop _ in 0..<286 { lit_freq.push(0) }
+        ^dist_freq: [Int]{}
+        loop _ in 0..<30 { dist_freq.push(0) }
+        lit_freq[256] = 1
+        ^fixed_bits: 3 + 7
+
+        ^pos: block_start
+        loop pos < block_end {
+            head: def_insert_pos(data, pos, block_end, ^heads, ^prev)
+            m: if head >= 0 { def_find_match(data, pos, block_end, head, prev) } else { DefMatch{length: 0, dist: 0} }
+            if m.length >= 3 {
+                // Lazy match check at pos + 1 when current match is modest.
+                ^use_lazy: false
+                if m.length < 32 && pos + 4 <= block_end {
+                    next_head: heads[def_hash3(data, pos + 1)]
+                    m2: if next_head >= 0 { def_find_match(data, pos + 1, block_end, next_head, prev) } else { DefMatch{length: 0, dist: 0} }
+                    if m2.length > m.length + 1 { use_lazy = true }
+                }
+                if use_lazy {
+                    lit: u8_int(data[pos])
+                    tok_val.push(lit)
+                    tok_dist.push(0)
+                    lit_freq[lit] = lit_freq[lit] + 1
+                    fixed_bits += def_fixed_lit_len(lit)
+                    pos += 1
+                } else {
+                    lidx: def_len_code(m.length)
+                    lsym: 257 + lidx
+                    dcode: def_dist_code(m.dist)
+                    tok_val.push(256 + m.length)
+                    tok_dist.push(m.dist)
+                    lit_freq[lsym] = lit_freq[lsym] + 1
+                    dist_freq[dcode] = dist_freq[dcode] + 1
+                    fixed_bits += def_fixed_lit_len(lsym) + C_LEN_EXTRA[lidx] + 5 + C_DIST_EXTRA[dcode]
+                    ^k: 1
+                    loop k < m.length {
+                        _: def_insert_pos(data, pos + k, block_end, ^heads, ^prev)
+                        k += 1
+                    }
+                    pos += m.length
+                }
+            } else {
+                lit: u8_int(data[pos])
+                tok_val.push(lit)
+                tok_dist.push(0)
+                lit_freq[lit] = lit_freq[lit] + 1
+                fixed_bits += def_fixed_lit_len(lit)
+                pos += 1
+            }
+        }
+
+        // 2. Build dynamic Huffman trees and compute exact bit cost.
+        lit_lens: def_build_huff_lengths(lit_freq, 15, false)
+        ^dist_lens: def_build_huff_lengths(dist_freq, 15, false)
+        ^has_dist: false
+        loop dl in dist_lens {
+            if dl > 0 { has_dist = true }
+        }
+        if !has_dist { dist_lens[0] = 1 }
+
+        ^hlit: 286
+        loop hlit > 257 && lit_lens[hlit - 1] == 0 { hlit -= 1 }
+        ^hdist: 30
+        loop hdist > 1 && dist_lens[hdist - 1] == 0 { hdist -= 1 }
+
+        ^all_lens: [Int]{}
+        loop i in 0..<hlit { all_lens.push(lit_lens[i]) }
+        loop i in 0..<hdist { all_lens.push(dist_lens[i]) }
+        ^rle_sym: [Int]{}
+        ^rle_ext: [Int]{}
+        ^cl_freq: [Int]{}
+        loop _ in 0..<19 { cl_freq.push(0) }
+        def_rle_trees(all_lens, ^rle_sym, ^rle_ext, ^cl_freq)
+        cl_lens: def_build_huff_lengths(cl_freq, 7, true)
+        ^hclen: 19
+        loop hclen > 4 && cl_lens[C_CL_ORDER_ENC[hclen - 1]] == 0 { hclen -= 1 }
+
+        ^dyn_bits: 3 + 5 + 5 + 4 + hclen * 3
+        loop i in 0..<rle_sym.len() {
+            s: rle_sym[i]
+            dyn_bits += cl_lens[s]
+            if s == 16 { dyn_bits += 2 } else if s == 17 { dyn_bits += 3 } else if s == 18 { dyn_bits += 7 }
+        }
+        loop s in 0..<286 {
+            if lit_freq[s] > 0 {
+                dyn_bits += lit_freq[s] * lit_lens[s]
+                if s >= 257 { dyn_bits += lit_freq[s] * C_LEN_EXTRA[s - 257] }
+            }
+        }
+        loop d in 0..<30 {
+            if dist_freq[d] > 0 {
+                dyn_bits += dist_freq[d] * (dist_lens[d] + C_DIST_EXTRA[d])
+            }
+        }
+
+        // Stored block bit cost including byte alignment padding.
+        pad_bits: (8 - ((bw.count + 3) % 8)) % 8
+        stored_bits: 3 + pad_bits + 32 + (block_end - block_start) * 8
+
+        if stored_bits <= fixed_bits && stored_bits <= dyn_bits {
+            def_write_stored(^bw, ^out, data, block_start, block_end, bfinal)
+        } else if fixed_bits <= dyn_bits {
+            def_write_fixed(^bw, ^out, tok_val, tok_dist, bfinal)
+        } else {
+            // Emit dynamic Huffman block.
+            cl_codes_msb: huff_codes(cl_lens)
+            lit_codes_msb: huff_codes(lit_lens)
+            dist_codes_msb: huff_codes(dist_lens)
+            ^cl_codes: [Int]{}
+            loop s in 0..<19 {
+                cl_codes.push(if cl_lens[s] > 0 { def_reverse_bits(cl_codes_msb[s], cl_lens[s]) } else { 0 })
+            }
+            ^lit_codes: [Int]{}
+            loop s in 0..<286 {
+                lit_codes.push(if lit_lens[s] > 0 { def_reverse_bits(lit_codes_msb[s], lit_lens[s]) } else { 0 })
+            }
+            ^dist_codes: [Int]{}
+            loop d in 0..<30 {
+                dist_codes.push(if dist_lens[d] > 0 { def_reverse_bits(dist_codes_msb[d], dist_lens[d]) } else { 0 })
+            }
+            bw.put(^out, bfinal, 1)
+            bw.put(^out, 2, 2)
+            bw.put(^out, hlit - 257, 5)
+            bw.put(^out, hdist - 1, 5)
+            bw.put(^out, hclen - 4, 4)
+            loop i in 0..<hclen {
+                bw.put(^out, cl_lens[C_CL_ORDER_ENC[i]], 3)
+            }
+            loop i in 0..<rle_sym.len() {
+                s: rle_sym[i]
+                bw.put(^out, cl_codes[s], cl_lens[s])
+                if s == 16 { bw.put(^out, rle_ext[i], 2) } else if s == 17 { bw.put(^out, rle_ext[i], 3) } else if s == 18 { bw.put(^out, rle_ext[i], 7) }
+            }
+            loop i in 0..<tok_val.len() {
+                v: tok_val[i]
+                if v < 256 {
+                    bw.put(^out, lit_codes[v], lit_lens[v])
+                } else {
+                    length: v - 256
+                    lidx: def_len_code(length)
+                    lsym: 257 + lidx
+                    bw.put(^out, lit_codes[lsym], lit_lens[lsym])
+                    if C_LEN_EXTRA[lidx] > 0 {
+                        bw.put(^out, length - C_LEN_BASE[lidx], C_LEN_EXTRA[lidx])
+                    }
+                    dist: tok_dist[i]
+                    dcode: def_dist_code(dist)
+                    bw.put(^out, dist_codes[dcode], dist_lens[dcode])
+                    if C_DIST_EXTRA[dcode] > 0 {
+                        bw.put(^out, dist - C_DIST_BASE[dcode], C_DIST_EXTRA[dcode])
+                    }
+                }
+            }
+            bw.put(^out, lit_codes[256], lit_lens[256])
+        }
+        block_start = block_end
+    }
+    bw.align_byte(^out)
+    C_INFLATE_OK
+}
+
+// ── Streaming CRC-32 and RFC 1951 inflate ──
+
+/// Advance an ongoing CRC-32 accumulator (initialized to `C_MASK32`,
+/// finalized by XORing with `C_MASK32`) over `data[start..<end]`.
+crc32_update: fn(state: Int, data: [U8], start: Int, end: Int) -> Int {
+    ^crc: state
+    loop i in start..<end { crc = (crc >> 8) ~ C_CRC_TABLE[(crc ~ u8_int(data[i])) & 255] }
+    crc
+}
+
+/// Incremental RFC 1951 deflate inflater with a bounded 32 KiB sliding window.
+/// Call `step(input, ^pos, max_step_bytes)` to decode up to `max_step_bytes`
+/// into `window[ready..]`, then `take_ready(limit)` to drain decoded bytes.
+InflateStream: struct {
+    bit_buf: Int,
+    bit_count: Int,
+    // 0: block header, 1: stored header, 2: stored body,
+    // 3: dynamic header, 4: huffman symbols, 5: done.
+    phase: Int,
+    bfinal: Bool,
+    stored_rem: Int,
+    is_fixed: Bool,
+    lit_len: [Int],
+    lit_codes: [Int],
+    dist_len: [Int],
+    dist_codes: [Int],
+    window: [U8],
+    ready: Int,
+
+    ensure_bits: fn(^self, input: [U8], pos: ^Int, n: Int) -> Bool {
+        loop self.bit_count < n {
+            if pos >= input.len() { return false }
+            self.bit_buf = self.bit_buf | (u8_int(input[pos]) << self.bit_count)
+            self.bit_count += 8
+            pos += 1
+        }
+        true
+    }
+
+    take_bits: fn(^self, n: Int) -> Int {
+        v: self.bit_buf & ((1 << n) - 1)
+        self.bit_buf = self.bit_buf >> n
+        self.bit_count -= n
+        v
+    }
+
+    align_byte_rewind: fn(^self, pos: ^Int) -> Bool {
+        whole: self.bit_count /% 8
+        pos -= whole
+        rem: self.bit_count % 8
+        pad: self.bit_buf & ((1 << rem) - 1)
+        self.bit_buf = 0
+        self.bit_count = 0
+        pad == 0
+    }
+
+    read_fixed_sym: fn(^self, input: [U8], pos: ^Int) -> Int {
+        if !self.ensure_bits(input, ^pos, 7) { return -2 }
+        ^code: 0
+        loop _ in 0..<7 { code = (code << 1) | self.take_bits(1) }
+        if code <= 23 { return 256 + code }
+        if !self.ensure_bits(input, ^pos, 1) { return -2 }
+        code = (code << 1) | self.take_bits(1)
+        if code >= 48 && code <= 191 { return code - 48 }
+        if code >= 192 && code <= 199 { return 280 + (code - 192) }
+        if !self.ensure_bits(input, ^pos, 1) { return -2 }
+        code = (code << 1) | self.take_bits(1)
+        if code >= 400 && code <= 511 { return 144 + (code - 400) }
+        -1
+    }
+
+    read_huff_sym: fn(^self, input: [U8], pos: ^Int, lengths: [Int], codes: [Int], max_bits: Int) -> Int {
+        ^acc: 0
+        ^ln: 0
+        loop ln < max_bits {
+            if !self.ensure_bits(input, ^pos, 1) { return -2 }
+            acc = (acc << 1) | self.take_bits(1)
+            ln += 1
+            sym: huff_sym(lengths, codes, acc, ln)
+            if sym >= 0 { return sym }
+        }
+        -1
+    }
+
+    read_lit_sym: fn(^self, input: [U8], pos: ^Int) -> Int {
+        ^acc: 0
+        ^ln: 0
+        loop ln < 15 {
+            if !self.ensure_bits(input, ^pos, 1) { return -2 }
+            acc = (acc << 1) | self.take_bits(1)
+            ln += 1
+            sym: huff_sym(self.lit_len, self.lit_codes, acc, ln)
+            if sym >= 0 { return sym }
+        }
+        -1
+    }
+
+    read_dist_sym: fn(^self, input: [U8], pos: ^Int) -> Int {
+        ^acc: 0
+        ^ln: 0
+        loop ln < 15 {
+            if !self.ensure_bits(input, ^pos, 1) { return -2 }
+            acc = (acc << 1) | self.take_bits(1)
+            ln += 1
+            sym: huff_sym(self.dist_len, self.dist_codes, acc, ln)
+            if sym >= 0 { return sym }
+        }
+        -1
+    }
+
+    step: fn(^self, input: [U8], pos: ^Int, max_step_bytes: Int) -> Int {
+        target: if max_step_bytes > 0 { max_step_bytes } else { 1 }
+        loop {
+            if self.phase == 5 { return C_STREAM_DONE }
+            if self.window.len() - self.ready >= target { return C_INFLATE_OK }
+            if self.phase == 0 {
+                s_pos: pos
+                s_buf: self.bit_buf
+                s_cnt: self.bit_count
+                if !self.ensure_bits(input, ^pos, 3) {
+                    pos = s_pos
+                    self.bit_buf = s_buf
+                    self.bit_count = s_cnt
+                    return C_STREAM_NEED_INPUT
+                }
+                self.bfinal = self.take_bits(1) != 0
+                btype: self.take_bits(2)
+                if btype == 0 {
+                    self.phase = 1
+                } else if btype == 1 {
+                    self.is_fixed = true
+                    self.phase = 4
+                } else if btype == 2 {
+                    self.is_fixed = false
+                    self.phase = 3
+                } else {
+                    return C_INFLATE_UNSUPPORTED
+                }
+            } else if self.phase == 1 {
+                whole: self.bit_count /% 8
+                aligned: pos - whole
+                if aligned + 4 > input.len() { return C_STREAM_NEED_INPUT }
+                pos = aligned
+                self.bit_buf = 0
+                self.bit_count = 0
+                ln: u8_int(input[pos]) | (u8_int(input[pos + 1]) << 8)
+                nlen: u8_int(input[pos + 2]) | (u8_int(input[pos + 3]) << 8)
+                pos += 4
+                if (ln ~ nlen) != 65535 { return C_INFLATE_MALFORMED }
+                self.stored_rem = ln
+                self.phase = 2
+            } else if self.phase == 2 {
+                if self.stored_rem == 0 {
+                    if self.bfinal {
+                        self.phase = 5
+                        return C_STREAM_DONE
+                    }
+                    self.phase = 0
+                    skip
+                }
+                avail: input.len() - pos
+                if avail <= 0 { return C_STREAM_NEED_INPUT }
+                need: target - (self.window.len() - self.ready)
+                ^take: if avail < self.stored_rem { avail } else { self.stored_rem }
+                if need < take { take = need }
+                loop k in 0..<take { self.window.push(input[pos + k]) }
+                pos += take
+                self.stored_rem -= take
+                if self.stored_rem == 0 {
+                    if self.bfinal {
+                        self.phase = 5
+                        return C_STREAM_DONE
+                    }
+                    self.phase = 0
+                }
+            } else if self.phase == 3 {
+                s_pos: pos
+                s_buf: self.bit_buf
+                s_cnt: self.bit_count
+                if !self.ensure_bits(input, ^pos, 14) {
+                    pos = s_pos
+                    self.bit_buf = s_buf
+                    self.bit_count = s_cnt
+                    return C_STREAM_NEED_INPUT
+                }
+                hlit: self.take_bits(5) + 257
+                hdist: self.take_bits(5) + 1
+                hclen: self.take_bits(4) + 4
+                if hlit < 257 || hlit > 286 || hdist < 1 || hdist > 32 || hclen < 4 || hclen > 19 {
+                    return C_INFLATE_MALFORMED
+                }
+                ^cl_len: [Int]{}
+                loop _ in 0..<19 { cl_len.push(0) }
+                ^cl_short: false
+                loop i in 0..<hclen {
+                    if !self.ensure_bits(input, ^pos, 3) {
+                        cl_short = true
+                        break
+                    }
+                    cl_len[C_CL_ORDER[i]] = self.take_bits(3)
+                }
+                if cl_short {
+                    pos = s_pos
+                    self.bit_buf = s_buf
+                    self.bit_count = s_cnt
+                    return C_STREAM_NEED_INPUT
+                }
+                if !huff_lengths_complete(cl_len) { return C_INFLATE_MALFORMED }
+                cl_codes: huff_codes(cl_len)
+                ^all_len: [Int]{}
+                need: hlit + hdist
+                ^prev: 0
+                ^hdr_status: C_INFLATE_OK
+                loop all_len.len() < need {
+                    sym: self.read_huff_sym(input, ^pos, cl_len, cl_codes, 7)
+                    if sym == -2 {
+                        hdr_status = C_STREAM_NEED_INPUT
+                        break
+                    }
+                    if sym < 0 {
+                        hdr_status = C_INFLATE_MALFORMED
+                        break
+                    }
+                    if sym <= 15 {
+                        all_len.push(sym)
+                        prev = sym
+                    } else if sym == 16 {
+                        if !self.ensure_bits(input, ^pos, 2) {
+                            hdr_status = C_STREAM_NEED_INPUT
+                            break
+                        }
+                        extra: self.take_bits(2) + 3
+                        if all_len.len() == 0 || all_len.len() + extra > need {
+                            hdr_status = C_INFLATE_MALFORMED
+                            break
+                        }
+                        loop _ in 0..<extra { all_len.push(prev) }
+                    } else if sym == 17 {
+                        if !self.ensure_bits(input, ^pos, 3) {
+                            hdr_status = C_STREAM_NEED_INPUT
+                            break
+                        }
+                        extra: self.take_bits(3) + 3
+                        if all_len.len() + extra > need {
+                            hdr_status = C_INFLATE_MALFORMED
+                            break
+                        }
+                        loop _ in 0..<extra { all_len.push(0) }
+                        prev = 0
+                    } else if sym == 18 {
+                        if !self.ensure_bits(input, ^pos, 7) {
+                            hdr_status = C_STREAM_NEED_INPUT
+                            break
+                        }
+                        extra: self.take_bits(7) + 11
+                        if all_len.len() + extra > need {
+                            hdr_status = C_INFLATE_MALFORMED
+                            break
+                        }
+                        loop _ in 0..<extra { all_len.push(0) }
+                        prev = 0
+                    } else {
+                        hdr_status = C_INFLATE_MALFORMED
+                        break
+                    }
+                }
+                if hdr_status == C_STREAM_NEED_INPUT {
+                    pos = s_pos
+                    self.bit_buf = s_buf
+                    self.bit_count = s_cnt
+                    return C_STREAM_NEED_INPUT
+                }
+                if hdr_status != C_INFLATE_OK || all_len.len() != need {
+                    return C_INFLATE_MALFORMED
+                }
+                ^lit_len: [Int]{}
+                loop i in 0..<hlit { lit_len.push(all_len[i]) }
+                ^dist_len: [Int]{}
+                loop i in hlit..<need { dist_len.push(all_len[i]) }
+                ^has_dist: false
+                loop ln in dist_len {
+                    if ln > 0 { has_dist = true }
+                }
+                if !huff_lengths_valid(lit_len) || !huff_lengths_valid(dist_len) || lit_len[256] == 0 || !has_dist {
+                    return C_INFLATE_MALFORMED
+                }
+                self.lit_len = lit_len
+                self.lit_codes = huff_codes(self.lit_len)
+                self.dist_len = dist_len
+                self.dist_codes = huff_codes(self.dist_len)
+                self.phase = 4
+            } else {
+                // Phase 4: Huffman symbol decoding (fixed or dynamic).
+                loop self.window.len() - self.ready < target {
+                    s_pos: pos
+                    s_buf: self.bit_buf
+                    s_cnt: self.bit_count
+                    sym: if self.is_fixed {
+                        self.read_fixed_sym(input, ^pos)
+                    } else {
+                        self.read_lit_sym(input, ^pos)
+                    }
+                    if sym == -2 {
+                        pos = s_pos
+                        self.bit_buf = s_buf
+                        self.bit_count = s_cnt
+                        return C_STREAM_NEED_INPUT
+                    }
+                    if sym < 0 { return C_INFLATE_MALFORMED }
+                    if sym < 256 {
+                        self.window.push(wrapping(U8{sym}))
+                    } else if sym == 256 {
+                        if self.bfinal {
+                            if !self.align_byte_rewind(^pos) { return C_INFLATE_MALFORMED }
+                            self.phase = 5
+                            return C_STREAM_DONE
+                        }
+                        self.phase = 0
+                        break
+                    } else if sym <= 285 {
+                        idx: sym - 257
+                        if idx < 0 || idx >= C_LEN_BASE.len() { return C_INFLATE_MALFORMED }
+                        extra_n: C_LEN_EXTRA[idx]
+                        if extra_n > 0 && !self.ensure_bits(input, ^pos, extra_n) {
+                            pos = s_pos
+                            self.bit_buf = s_buf
+                            self.bit_count = s_cnt
+                            return C_STREAM_NEED_INPUT
+                        }
+                        add: if extra_n > 0 { self.take_bits(extra_n) } else { 0 }
+                        length: C_LEN_BASE[idx] + add
+                        ^dcode: -1
+                        if self.is_fixed {
+                            if !self.ensure_bits(input, ^pos, 5) {
+                                pos = s_pos
+                                self.bit_buf = s_buf
+                                self.bit_count = s_cnt
+                                return C_STREAM_NEED_INPUT
+                            }
+                            ^dc: 0
+                            loop _ in 0..<5 { dc = (dc << 1) | self.take_bits(1) }
+                            dcode = dc
+                        } else {
+                            dcode = self.read_dist_sym(input, ^pos)
+                            if dcode == -2 {
+                                pos = s_pos
+                                self.bit_buf = s_buf
+                                self.bit_count = s_cnt
+                                return C_STREAM_NEED_INPUT
+                            }
+                        }
+                        if dcode < 0 || dcode >= C_DIST_BASE.len() { return C_INFLATE_MALFORMED }
+                        d_extra: C_DIST_EXTRA[dcode]
+                        if d_extra > 0 && !self.ensure_bits(input, ^pos, d_extra) {
+                            pos = s_pos
+                            self.bit_buf = s_buf
+                            self.bit_count = s_cnt
+                            return C_STREAM_NEED_INPUT
+                        }
+                        dadd: if d_extra > 0 { self.take_bits(d_extra) } else { 0 }
+                        dist: C_DIST_BASE[dcode] + dadd
+                        if dist <= 0 || dist > self.window.len() { return C_INFLATE_MALFORMED }
+                        loop _ in 0..<length { self.window.push(self.window[self.window.len() - dist]) }
+                    } else {
+                        return C_INFLATE_MALFORMED
+                    }
+                }
+            }
+        }
+    }
+
+    take_ready: fn(^self, limit: Int) -> [U8] {
+        if limit <= 0 || self.ready >= self.window.len() { return [U8]{} }
+        stop: if self.ready + limit < self.window.len() { self.ready + limit } else { self.window.len() }
+        out: self.window[self.ready..<stop].copy()
+        self.ready = stop
+        if self.ready >= 65536 {
+            drop: self.ready - 32768
+            self.window = self.window[drop..<self.window.len()].copy()
+            self.ready -= drop
+        }
+        out
+    }
+}
+
+inflate_stream: fn() -> InflateStream {
+    InflateStream{
+        bit_buf: 0,
+        bit_count: 0,
+        phase: 0,
+        bfinal: false,
+        stored_rem: 0,
+        is_fixed: false,
+        lit_len: [Int]{},
+        lit_codes: [Int]{},
+        dist_len: [Int]{},
+        dist_codes: [Int]{},
+        window: [U8]{},
+        ready: 0,
+    }
+}
+

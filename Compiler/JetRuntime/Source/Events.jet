@@ -51,7 +51,7 @@ event_words_push: fn(base: I64, word: I64) {
     length: event_word(base)
     capacity: event_word(wrapping(base + I64{8}))
     if length == capacity {
-        grown: if (capacity == I64{0}) -> I64{4} else -> capacity * I64{2}
+        grown: if (capacity == I64{0}) { I64{4} } else { capacity * I64{2} }
         next: jet_rt_alloc(grown * I64{8}, I64{8})
         data: event_word(wrapping(base + I64{16}))
         if (length != I64{0}) { coll_copy(data, next, length * I64{8}) }
@@ -70,11 +70,11 @@ event_words_get: fn(base: I64, index: I64) -> I64 {
 // Order-preserving removal: registration order is dispatch order.
 event_words_remove: fn(base: I64, index: I64) {
     length: event_word(base)
-    data: event_word(wrapping(base + I64{16}))
+    data_value: event_word(wrapping(base + I64{16}))
     last: length - I64{1}
     ^at: index
     loop at < last {
-        event_store(wrapping(data + at * I64{8}), event_word(wrapping(data + (at + I64{1}) * I64{8})))
+        event_store(wrapping(data_value + at * I64{8}), event_word(wrapping(data_value + (at + I64{1}) * I64{8})))
         at += I64{1}
     }
     event_store(base, length - I64{1})
@@ -87,8 +87,8 @@ event_words_take: fn(base: I64) {
     event_store(wrapping(base + I64{16}), I64{0})
 }
 
-event_words_free: fn(data: I64, capacity: I64) {
-    if (capacity != I64{0}) { jet_rt_free(data, capacity * I64{8}, I64{8}) }
+event_words_free: fn(data_value: I64, capacity: I64) {
+    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * I64{8}, I64{8}) }
 }
 
 event_release_closure: fn(env: I64, release: I64) {
@@ -169,11 +169,11 @@ event_sub_unsubscribe: fn(sub: I64) {
 // Gives the registered `sub` its observation note (EventNote64) while the
 // run publishes live snapshots: a fresh subscription identity under the
 // owner identity of `scope`. Returns the note, else 0.
-event_note_new: fn(sub: I64, source: I64, event: I64, scope: I64, priority: I64, counts: I64, capacity: I64, overflow: I64) -> I64 {
-    if !observe_live() -> return I64{0}
+event_note_new: fn(sub: I64, source: I64, event_value: I64, scope: I64, priority: I64, counts: I64, capacity: I64, overflow: I64) -> I64 {
+    if !observe_live() { return I64{0} }
     note: jet_rt_alloc(I64{64}, I64{8})
     event_store(note, source)
-    event_store(wrapping(note + I64{8}), event)
+    event_store(wrapping(note + I64{8}), event_value)
     event_store(wrapping(note + I64{16}), event_word(wrapping(scope + I64{64})))
     event_store(wrapping(note + I64{24}), observe_event_id())
     event_store(wrapping(note + I64{32}), priority)
@@ -212,7 +212,7 @@ event_core_observe: fn(core: I64, dispatch: I64, lifecycle: I64, failure: I64, t
 // A fresh dispatch identity on the sync carrier `core`, 0 for a Hook's or
 // while the run publishes no live snapshot.
 event_core_dispatch: fn(core: I64) -> I64 {
-    if (event_word(wrapping(core + I64{64})) == I64{0}) -> I64{0} else -> observe_event_id()
+    if (event_word(wrapping(core + I64{64})) == I64{0}) { I64{0} } else { observe_event_id() }
 }
 
 #Export(c) jet_subscription_unsubscribe: fn(sub: I64) { event_sub_unsubscribe(sub) }
@@ -256,13 +256,13 @@ event_listener_release: fn(listener: I64) {
 event_scope_prune: fn(scope: I64) {
     base: wrapping(scope + I64{16})
     length: event_word(base)
-    data: event_word(wrapping(base + I64{16}))
+    data_value: event_word(wrapping(base + I64{16}))
     ^kept: I64{0}
     ^at: I64{0}
     loop at < length {
-        sub: event_word(wrapping(data + at * I64{8}))
+        sub: event_word(wrapping(data_value + at * I64{8}))
         if event_sub_active(sub) {
-            event_store(wrapping(data + kept * I64{8}), sub)
+            event_store(wrapping(data_value + kept * I64{8}), sub)
             kept += I64{1}
         } else { event_sub_release(sub) }
         at += I64{1}
@@ -304,16 +304,16 @@ event_scope_release_hard: fn(scope: I64, cancel: Bool) {
     base: wrapping(scope + I64{40})
     length: event_word(base)
     capacity: event_word(wrapping(base + I64{8}))
-    data: event_word(wrapping(base + I64{16}))
+    data_value: event_word(wrapping(base + I64{16}))
     event_words_take(base)
     ^at: I64{0}
     loop at < length {
-        core: event_word(wrapping(data + at * I64{8}))
-        if cancel -> async_hard_cancel(core)
+        core: event_word(wrapping(data_value + at * I64{8}))
+        if cancel { async_hard_cancel(core) }
         async_core_release(core)
         at += I64{1}
     }
-    event_words_free(data, capacity)
+    event_words_free(data_value, capacity)
 }
 
 // JetEventScope.cancel :635-647: once; every tracked subscription is
@@ -327,16 +327,16 @@ event_scope_release_hard: fn(scope: I64, cancel: Bool) {
     base: wrapping(scope + I64{16})
     length: event_word(base)
     capacity: event_word(wrapping(base + I64{8}))
-    data: event_word(wrapping(base + I64{16}))
+    data_value: event_word(wrapping(base + I64{16}))
     event_words_take(base)
     ^at: I64{0}
     loop at < length {
-        sub: event_word(wrapping(data + at * I64{8}))
+        sub: event_word(wrapping(data_value + at * I64{8}))
         event_sub_unsubscribe(sub)
         event_sub_release(sub)
         at += I64{1}
     }
-    event_words_free(data, capacity)
+    event_words_free(data_value, capacity)
     event_scope_release_hard(scope, true)
 }
 
@@ -365,15 +365,15 @@ event_scope_release_hard: fn(scope: I64, cancel: Bool) {
     base: wrapping(scope + I64{16})
     length: event_word(base)
     capacity: event_word(wrapping(base + I64{8}))
-    data: event_word(wrapping(base + I64{16}))
+    data_value: event_word(wrapping(base + I64{16}))
     event_scope_release_hard(scope, false)
     jet_rt_free(scope, I64{72}, I64{8})
     ^at: I64{0}
     loop at < length {
-        event_sub_release(event_word(wrapping(data + at * I64{8})))
+        event_sub_release(event_word(wrapping(data_value + at * I64{8})))
         at += I64{1}
     }
-    event_words_free(data, capacity)
+    event_words_free(data_value, capacity)
 }
 
 // ---- EventPolicy / EventTrace ----------------------------------------------
@@ -386,19 +386,32 @@ event_scope_release_hard: fn(scope: I64, cancel: Bool) {
     policy
 }
 
-// EventTrace32: delivered0 queued8 dropped16 summary24. The summary is an
-// owned String an AsyncEvent DispatchReport's trace carries (its entry's
-// steps joined by " -> "); 0 is an Event dispatch's computed summary.
+// EventTrace48 (EVENT_TRACE_*): delivered0 queued8 dropped16 summary24. The
+// summary is an owned String value an AsyncEvent DispatchReport's trace
+// carries (its entry's steps joined by " -> "); the empty value is an Event
+// dispatch's computed summary.
+EVENT_TRACE_SUMMARY: I64{24}
+
+EVENT_TRACE_BYTES: I64{48}
+
 event_trace_new: fn(delivered: I64, queued: I64, dropped: I64) -> I64 {
-    event_trace_with_summary(delivered, queued, dropped, I64{0})
+    trace: event_trace_counts(delivered, queued, dropped)
+    rt_text_put_inline(wrapping(trace + EVENT_TRACE_SUMMARY), I64{0}, I64{0})
+    trace
 }
 
+// A trace carrying a copy of the String value `summary`.
 event_trace_with_summary: fn(delivered: I64, queued: I64, dropped: I64, summary: I64) -> I64 {
-    trace: jet_rt_alloc(I64{32}, I64{8})
+    trace: event_trace_counts(delivered, queued, dropped)
+    jet_rt_string_clone_into(wrapping(trace + EVENT_TRACE_SUMMARY), summary)
+    trace
+}
+
+event_trace_counts: fn(delivered: I64, queued: I64, dropped: I64) -> I64 {
+    trace: jet_rt_alloc(EVENT_TRACE_BYTES, I64{8})
     event_store(trace, delivered)
     event_store(wrapping(trace + I64{8}), queued)
     event_store(wrapping(trace + I64{16}), dropped)
-    event_store(wrapping(trace + I64{24}), summary)
     trace
 }
 
@@ -415,10 +428,13 @@ event_trace_with_summary: fn(delivered: I64, queued: I64, dropped: I64, summary:
 }
 
 // A carried summary, else `event delivered={d} queued={q} dropped={r}`
-// (dispatch :800-805).
-#Export(c) jet_event_trace_summary: fn(trace: I64) -> I64 {
-    summary: event_word(wrapping(trace + I64{24}))
-    if (summary != I64{0}) { return jet_rt_string_clone(summary) }
+// (dispatch :800-805), as the String value at `out`.
+#Export(c) jet_event_trace_summary_into: fn(out: I64, trace: I64) {
+    summary: wrapping(trace + EVENT_TRACE_SUMMARY)
+    if (rt_text_len(summary) != I64{0}) {
+        jet_rt_string_clone_into(out, summary)
+        return
+    }
     text: jet_rt_string_builder_new()
     jet_rt_string_builder_push(text, rt_static_text("event delivered="))
     rt_text_push_number(text, event_word(trace))
@@ -426,20 +442,19 @@ event_trace_with_summary: fn(delivered: I64, queued: I64, dropped: I64, summary:
     rt_text_push_number(text, event_word(wrapping(trace + I64{8})))
     jet_rt_string_builder_push(text, rt_static_text(" dropped="))
     rt_text_push_number(text, event_word(wrapping(trace + I64{16})))
-    jet_rt_string_builder_finish(text)
+    jet_rt_string_builder_finish_into(out, text)
 }
 
 #Export(c) jet_rt_handle_clone_jet_event_trace: fn(trace: I64) -> I64 {
-    summary: event_word(wrapping(trace + I64{24}))
-    event_trace_with_summary(event_word(trace), event_word(wrapping(trace + I64{8})), event_word(wrapping(trace + I64{16})), if (summary != I64{0}) -> jet_rt_string_clone(summary) else -> I64{0})
+    event_trace_with_summary(event_word(trace), event_word(wrapping(trace + I64{8})), event_word(wrapping(trace + I64{16})), wrapping(trace + EVENT_TRACE_SUMMARY))
 }
 
 #Export(c) jet_rt_handle_drop_jet_event_trace: fn(trace: I64) {
     if (trace == I64{0}) {
         return
     }
-    jet_rt_string_drop(event_word(wrapping(trace + I64{24})))
-    jet_rt_free(trace, I64{32}, I64{8})
+    jet_rt_string_drop(wrapping(trace + EVENT_TRACE_SUMMARY))
+    jet_rt_free(trace, EVENT_TRACE_BYTES, I64{8})
 }
 
 // ---- Event -----------------------------------------------------------------
@@ -494,15 +509,15 @@ event_core_weak_release: fn(core: I64) {
     event_core_lock(core)
     length: event_word(base)
     capacity: event_word(wrapping(base + I64{8}))
-    data: event_word(wrapping(base + I64{16}))
+    data_value: event_word(wrapping(base + I64{16}))
     event_words_take(base)
     event_core_unlock(core)
     ^at: I64{0}
     loop at < length {
-        event_listener_release(event_word(wrapping(data + at * I64{8})))
+        event_listener_release(event_word(wrapping(data_value + at * I64{8})))
         at += I64{1}
     }
-    event_words_free(data, capacity)
+    event_words_free(data_value, capacity)
     event_core_weak_release(core)
 }
 
@@ -520,7 +535,7 @@ event_core_weak_release: fn(core: I64) {
     listener: jet_rt_alloc(I64{64}, I64{8})
     event_store(listener, I64{1})
     event_store(wrapping(listener + I64{16}), priority)
-    event_store(wrapping(listener + I64{24}), if (once != I64{0}) -> I64{1} else -> I64{0})
+    event_store(wrapping(listener + I64{24}), if (once != I64{0}) { I64{1} } else { I64{0} })
     event_store(wrapping(listener + I64{32}), event_sub_retain(sub))
     event_store(wrapping(listener + I64{40}), env)
     event_store(wrapping(listener + I64{48}), invoke)
@@ -610,7 +625,7 @@ event_snapshot_free: fn(snapshot: I64) {
 // its turn is skipped; a once listener is consumed before its handler runs.
 event_listener_take_turn: fn(listener: I64) -> Bool {
     sub: event_word(wrapping(listener + I64{32}))
-    if !event_sub_active(sub) -> return false
+    if !event_sub_active(sub) { return false }
     if (event_word(wrapping(listener + I64{24})) != I64{0}) { event_sub_unsubscribe(sub) }
     true
 }
@@ -660,7 +675,7 @@ event_listener_call: fn(listener: I64, payload: I64, out: I64) {
         event_core_observe(core, dispatch, rt_static_text("Terminal"), rt_static_text("None"), rt_static_text("Delivered"))
     }
     jet_rt_handle_drop_jet_event(core)
-    if stopped -> return I64{0}
+    if stopped { return I64{0} }
     event_trace_new(delivered, I64{0}, I64{0})
 }
 
@@ -675,16 +690,16 @@ event_prune_listeners: fn(core: I64) {
     }
     event_core_lock(core)
     // The last Event handle took the list once the strong count reached 0.
-    length: if (sync_load(core) == I64{0}) -> I64{0} else -> event_word(base)
-    data: event_word(wrapping(base + I64{16}))
+    length: if (sync_load(core) == I64{0}) { I64{0} } else { event_word(base) }
+    data_value: event_word(wrapping(base + I64{16}))
     ^dropped: I64{0}
     ^removed: I64{0}
     ^kept: I64{0}
     ^at: I64{0}
     loop at < length {
-        listener: event_word(wrapping(data + at * I64{8}))
+        listener: event_word(wrapping(data_value + at * I64{8}))
         if event_sub_active(event_word(wrapping(listener + I64{32}))) {
-            event_store(wrapping(data + kept * I64{8}), listener)
+            event_store(wrapping(data_value + kept * I64{8}), listener)
             kept += I64{1}
         } else {
             if (dropped == I64{0}) { dropped = jet_rt_alloc(length * I64{8}, I64{8}) }
@@ -732,11 +747,11 @@ event_core_active_listeners: fn(core: I64) -> I64 {
     jet_int_owned_from_i64(event_core_active_listeners(core))
 }
 
-// JetEvent.trace :814-816.
-#Export(c) jet_event_trace: fn(core: I64) -> I64 {
+// JetEvent.trace :814-816, as the String value at `out`.
+#Export(c) jet_event_trace_into: fn(out: I64, core: I64) {
     text: jet_rt_string_builder_new()
     jet_rt_string_builder_push(text, rt_static_text("listeners="))
     rt_text_push_number(text, event_core_active_listeners(core))
     jet_rt_string_builder_push(text, rt_static_text(" queued=0 dropped=0"))
-    jet_rt_string_builder_finish(text)
+    jet_rt_string_builder_finish_into(out, text)
 }

@@ -1,29 +1,29 @@
 // Lifecycle is a projection of resolved name/call sites. Adapted
 // deprecation_from_markers. Payloads belong to written markers or the checked
 // Core registry, never a name table.
-use jet_foundation.[AccessConvention, BinOp, Call, CallArg, CoreMarkerApplication, Diagnostic, Expr, MARKER_DEPRECATED, Marker, Param, StrPart, StructureFact, StructureFactKind, Span, SymbolID, SymbolKind, TextEdit, Type, diagnostic_with_edit, expr_source_span, expr_source_start, expr_span, symbol_is_local, symbol_kind_name, symbol_table_key, type_identity_equal]
+use jet_foundation.[ASTTables, AccessConvention, BinOp, Call, CallArg, CoreMarkerApplication, Diagnostic, ExprNode, MARKER_DEPRECATED, Marker, Param, StrPart, StructureFact, StructureFactKind, Span, SymbolID, SymbolKind, TextEdit, Type, ast_expr_binary, ast_expr_bool, ast_expr_call, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_method_call, ast_expr_paren, ast_expr_span, ast_expr_str, ast_expr_unary, ast_stmt_expr, ast_stmt_kind, diagnostic_with_edit, expr_source_end, name_column, name_column_get, name_column_set, name_column_table, symbol_is_local, symbol_kind_name, symbol_table_key, type_identity_equal, ast_expr_source_span, ast_expr_source_start, ast_over_expr_binary, ast_over_expr_kind, ast_over_expr_source_end, ast_over_expr_source_span, ast_over_expr_source_start, ast_over_expr_span, ast_over_expr_str, ast_over_expr_unary, Interner, InternerDelta, interner, types_syntax, types_view, type_is_none, Name, NameTable, ast_name_text]
 
 SemaLifecycleResult: struct {
     diagnostics: [Diagnostic],
     facts: [StructureFact],
 }
 
-sema_lifecycle_marker_string: fn(marker: Marker, label: String, positional: Int) -> String? {
+sema_lifecycle_marker_string: fn(ast_names: NameTable, tables: ASTTables, marker: Marker, label: String, positional: Int) -> String? {
     ^index: positional
     loop (slot, name) in marker.arg_labels {
-        if name == .Val(named) && named.name == label {
+        if name == .Val(named) && ast_name_text(ast_names, named.name) == label {
             index = slot
             break
         }
     }
-    if index >= marker.args.len() -> return None
+    if index >= marker.args.len() { return None }
     argument: marker.args[index]
     if argument == .Expr(value) {
-        if value == .Str(parts, _, _) {
+        if ast_expr_kind(tables, value) == .Str {
             ^text: ""
-            loop part in parts {
+            loop part in ast_expr_str(tables, value).parts {
                 if part == {
-                    .Lit(literal) -> text = "{text}{literal}"
+                    .Lit(literal) -> text = "{text}{ast_name_text(ast_names, literal)}"
                     .Interp(_, _) | .Byte(_) -> return None
                 }
             }
@@ -33,12 +33,12 @@ sema_lifecycle_marker_string: fn(marker: Marker, label: String, positional: Int)
     None
 }
 
-sema_lifecycle_marker: fn(markers: [Marker], name: String) -> CoreMarkerApplication? {
+sema_lifecycle_marker: fn(ast_names: NameTable, tables: ASTTables, markers: [Marker], name: String) -> CoreMarkerApplication? {
     loop marker in markers {
-        if marker.name != MARKER_DEPRECATED -> next
-        since: sema_lifecycle_marker_string(marker, "since", 0) ?? return None
-        replacement: sema_lifecycle_marker_string(marker, "use", 1) ?? return None
-        return Val(CoreMarkerApplication{member: name, since: since, replacement: replacement, removed_in: sema_lifecycle_marker_string(marker, "removed_in", 2)})
+        if ast_name_text(ast_names, marker.name) != MARKER_DEPRECATED { skip }
+        since: sema_lifecycle_marker_string(ast_names, tables, marker, "since", 0) ?? return None
+        replacement: sema_lifecycle_marker_string(ast_names, tables, marker, "use", 1) ?? return None
+        return Val(CoreMarkerApplication{member: name.copy(), since: since, replacement: replacement, removed_in: sema_lifecycle_marker_string(ast_names, tables, marker, "removed_in", 2)})
     }
     None
 }
@@ -46,20 +46,20 @@ sema_lifecycle_marker: fn(markers: [Marker], name: String) -> CoreMarkerApplicat
 // Whether the `#Deprecated` marker among `markers` writes `inline: true`:
 // `jet fix` replaces each call with the function's body
 // (sema_lifecycle_inline_edit).
-sema_lifecycle_inline_requested: fn(markers: [Marker]) -> Bool Never! {
+sema_lifecycle_inline_requested: fn(ast_names: NameTable, tables: ASTTables, markers: [Marker]) -> Bool {
     loop marker in markers {
-        if marker.name != MARKER_DEPRECATED -> next
+        if ast_name_text(ast_names, marker.name) != MARKER_DEPRECATED { skip }
         ^index: 3
         loop (slot, name) in marker.arg_labels {
-            if name == .Val(named) && named.name == "inline" {
+            if name == .Val(named) && named.name == Name{id: U32{243}} {
                 index = slot
                 break
             }
         }
-        if index >= marker.args.len() -> return false
+        if index >= marker.args.len() { return false }
         argument: marker.args[index]
         if argument == .Expr(value) {
-            if value == .Bool(flag, _, _) -> return flag
+            if ast_expr_kind(tables, value) == .Bool { return ast_expr_bool(tables, value).value }
         }
         return false
     }
@@ -89,9 +89,9 @@ SemaLifecycleInlineBody: struct {
 }
 
 // The position of the parameter named `name`.
-sema_lifecycle_inline_parameter: fn(parameters: [Param], name: String) -> Int? Never! {
+sema_lifecycle_inline_parameter: fn(ast_names: NameTable, parameters: [Param], name: String) -> Int? {
     loop (index, parameter) in parameters {
-        if parameter.name == name -> return Val(index)
+        if ast_name_text(ast_names, parameter.name) == name { return Val(index) }
     }
     None
 }
@@ -99,68 +99,96 @@ sema_lifecycle_inline_parameter: fn(parameters: [Param], name: String) -> Int? N
 // Walks the body in the order it runs. False when the body holds an
 // expression this walk doesn't follow (a lambda, a block, a branch, a
 // literal with fields, a type argument): such a call is never inlined.
-sema_lifecycle_inline_walk: fn(expr: Expr, parameters: [Param], operand: Bool, conditional: Bool, body: ^SemaLifecycleInlineBody) -> Bool Never! {
-    if expr == {
-        .Ident(name, span, _) -> {
+sema_lifecycle_inline_walk: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode, parameters: [Param], operand: Bool, conditional: Bool, body: ^SemaLifecycleInlineBody) -> Bool {
+    if ast_expr_kind(tables, expr) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expr)
+            name: ident_view.name
+            span: ident_view.span
             if {
-                sema_lifecycle_inline_parameter(parameters, name) == .Val(index) -> {
+                sema_lifecycle_inline_parameter(ast_names, parameters, ast_name_text(ast_names, name)) == .Val(index) -> {
                     body.uses.push(SemaLifecycleInlineUse{parameter: index, span: Span{start: span.start, end: span.end}, operand: operand, conditional: conditional, effects_before: body.effects})
                 }
                 else -> body.free_names.push(Span{start: span.start, end: span.end})
             }
-            return true
+            true
         }
-        .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Char(_, _, _) | .Unit(_, _) -> return true
-        .Str(parts, _, _) -> return sema_lifecycle_plain_text(parts)
-        .Paren(inner, _, _) -> return sema_lifecycle_inline_walk(inner, parameters, false, conditional, body)
-        .Field(base, _, _, _) -> return sema_lifecycle_inline_walk(base, parameters, true, conditional, body)
-        .Unary(_, inner, _, _) -> {
-            if !sema_lifecycle_inline_walk(inner, parameters, true, conditional, body) {
+        .Int | .Float | .Bool | .Char | .Unit -> true
+        .Str -> {
+            str_view: ast_expr_str(tables, expr)
+            parts: str_view.parts
+            sema_lifecycle_plain_text(parts.copy())
+        }
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, expr)
+            inner: paren_view.value
+            sema_lifecycle_inline_walk(ast_names, tables, inner, parameters, false, conditional, ^body)
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, expr)
+            base: field_view.base
+            sema_lifecycle_inline_walk(ast_names, tables, base, parameters, true, conditional, ^body)
+        }
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expr)
+            inner: unary_view.operand
+            if !sema_lifecycle_inline_walk(ast_names, tables, inner, parameters, true, conditional, ^body) {
                 return false
             }
             body.effects += 1
-            return true
+            true
         }
-        .Binary(op, left, right, _, _) -> {
-            if !sema_lifecycle_inline_walk(left, parameters, true, conditional, body) {
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expr)
+            op: binary_view.op
+            left: binary_view.left
+            right: binary_view.right
+            if !sema_lifecycle_inline_walk(ast_names, tables, left, parameters, true, conditional, ^body) {
                 return false
             }
-            if !sema_lifecycle_inline_walk(right, parameters, true, conditional || op == BinOp.And || op == BinOp.Or, body) {
+            if !sema_lifecycle_inline_walk(ast_names, tables, right, parameters, true, conditional || op == BinOp.And || op == BinOp.Or, ^body) {
                 return false
             }
             body.effects += 1
-            return true
+            true
         }
-        .Call(call, _) -> {
-            if call.type_args.len() > 0 || sema_lifecycle_inline_parameter(parameters, call.name) != None {
+        .Call -> {
+            call_view: ast_expr_call(tables, expr)
+            call: call_view.call
+            if call.type_args.len() > 0 || sema_lifecycle_inline_parameter(ast_names, parameters, ast_name_text(ast_names, call.name)) != None {
                 return false
             }
-            if !sema_lifecycle_inline_walk_args(call.args, parameters, conditional, body) {
+            if !sema_lifecycle_inline_walk_args(ast_names, tables, call.args, parameters, conditional, ^body) {
                 return false
             }
             body.free_names.push(Span{start: call.name_span.start, end: call.name_span.end})
             body.effects += 1
-            return true
+            true
         }
-        .MethodCall(receiver, _, _, owner_type_args, type_args, args, _) -> {
-            if owner_type_args.len() > 0 || type_args.len() > 0 -> return false
-            if !sema_lifecycle_inline_walk(receiver, parameters, true, conditional, body) {
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expr)
+            receiver: method_call_view.receiver
+            owner_type_args: method_call_view.owner_type_args
+            type_args: method_call_view.type_args
+            args: method_call_view.args
+            if owner_type_args.len() > 0 || type_args.len() > 0 { return false }
+            if !sema_lifecycle_inline_walk(ast_names, tables, receiver, parameters, true, conditional, ^body) {
                 return false
             }
-            if !sema_lifecycle_inline_walk_args(args, parameters, conditional, body) -> return false
+            if !sema_lifecycle_inline_walk_args(ast_names, tables, args.copy(), parameters, conditional, ^body) { return false }
             body.effects += 1
-            return true
+            true
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Pipe(_, _, _, _) -> return false
+        .StrMatchLit | .BinMatchLit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> false
     }
 }
 
 // The arguments of a call in such a body, in order; a spread or a marked
 // argument (`^x`, `^^x`) is not followed.
-sema_lifecycle_inline_walk_args: fn(args: [CallArg], parameters: [Param], conditional: Bool, body: ^SemaLifecycleInlineBody) -> Bool Never! {
+sema_lifecycle_inline_walk_args: fn(ast_names: NameTable, tables: ASTTables, args: [CallArg], parameters: [Param], conditional: Bool, body: ^SemaLifecycleInlineBody) -> Bool {
     loop argument in args {
-        if argument.spread || argument.mark != None -> return false
-        if !sema_lifecycle_inline_walk(argument.expr, parameters, false, conditional, body) {
+        if argument.spread || argument.mark != None { return false }
+        if !sema_lifecycle_inline_walk(ast_names, tables, argument.expr, parameters, false, conditional, ^body) {
             return false
         }
     }
@@ -168,60 +196,71 @@ sema_lifecycle_inline_walk_args: fn(args: [CallArg], parameters: [Param], condit
 }
 
 // Whether a string literal interpolates nothing.
-sema_lifecycle_plain_text: fn(parts: [StrPart]) -> Bool Never! {
+sema_lifecycle_plain_text: fn(parts: [StrPart]) -> Bool {
     loop part in parts {
-        if part == .Interp(_, _) -> return false
+        if part == .Interp(_, _) { return false }
     }
     true
 }
 
 // An argument that moving or repeating changes nothing: a name or a
 // literal that interpolates nothing.
-sema_lifecycle_inline_trivial: fn(expr: Expr) -> Bool Never! {
-    if expr == {
-        .Ident(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Char(_, _, _) | .Unit(_, _) -> return true
-        .Str(parts, _, _) -> return sema_lifecycle_plain_text(parts)
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) -> return false
+sema_lifecycle_inline_trivial: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Ident | .Int | .Float | .Bool | .Char | .Unit -> true
+        .Str -> {
+            str_view: ast_over_expr_str(tables, own, expr)
+            parts: str_view.parts
+            sema_lifecycle_plain_text(parts.copy())
+        }
+        .StrMatchLit | .BinMatchLit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> false
     }
 }
 
 // An expression that reads as one term wherever it is put: no parentheses
 // are needed around it as an operand.
-sema_lifecycle_inline_term: fn(expr: Expr) -> Bool Never! {
-    if sema_lifecycle_inline_trivial(expr) -> return true
-    if expr == {
-        .Call(_, _) | .MethodCall(_, _, _, _, _, _, _) | .Field(_, _, _, _) | .Paren(_, _, _) | .Index(_, _, _, _, _) -> return true
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Pipe(_, _, _, _) -> return false
+sema_lifecycle_inline_term: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if sema_lifecycle_inline_trivial(tables, own, expr) { return true }
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Call | .MethodCall | .Field | .Paren | .Index -> true
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> false
     }
 }
 
 // The first byte at or after `at` that isn't a space, tab or line break.
-sema_lifecycle_skip_spaces: fn(raw: [U8], at: Int) -> Int Never! {
+sema_lifecycle_skip_spaces: fn(raw: [U8], at: Int) -> Int {
     ^index: at
     loop index < raw.len() {
         byte: raw[index]
-        if byte != (U8{32}) && byte != (U8{9}) && byte != (U8{10}) && byte != (U8{13}) -> break
+        if byte != (U8{32}) && byte != (U8{9}) && byte != (U8{10}) && byte != (U8{13}) { break }
         index += 1
     }
     index
 }
 
 // Where an expression sema_lifecycle_inline_walk follows starts and ends in
-// `raw`: a call's own span is only its name, so its end is the `)` that
-// closes its arguments. None for any other expression.
-sema_lifecycle_inline_start: fn(expr: Expr) -> Int Never! {
-    if expr == .Binary(_, left, _, _, _) -> return sema_lifecycle_inline_start(left)
-    expr_source_start(expr)
+// the source `tables` belongs to: a call ends at the `)` that closes its
+// arguments (expr_source_end). None for any other expression.
+sema_lifecycle_inline_start: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Int {
+    if ast_over_expr_kind(tables, own, expr) == .Binary { return sema_lifecycle_inline_start(tables, own, ast_over_expr_binary(tables, own, expr).left) }
+    ast_over_expr_source_start(tables, own, expr)
 }
 
-sema_lifecycle_inline_end: fn(raw: [U8], expr: Expr) -> Int? Never! {
-    if expr == {
-        .Call(call, _) -> return sema_expr_call_source_end(raw, call.name_span.end)
-        .MethodCall(_, _, method_span, _, _, _, _) -> return sema_expr_call_source_end(raw, method_span.end)
-        .Binary(_, _, right, _, _) -> return sema_lifecycle_inline_end(raw, right)
-        .Unary(_, operand, _, _) -> return sema_lifecycle_inline_end(raw, operand)
-        .Ident(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Char(_, _, _) | .Unit(_, _) | .Str(_, _, _) | .Paren(_, _, _) | .Field(_, _, _, _) -> return Val(expr_span(expr).end)
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Pipe(_, _, _, _) -> return None
+sema_lifecycle_inline_end: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Int? {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Call | .MethodCall -> ast_over_expr_source_end(tables, own, expr)
+        .Binary -> {
+            binary_view: ast_over_expr_binary(tables, own, expr)
+            right: binary_view.right
+            sema_lifecycle_inline_end(tables, own, right)
+        }
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, expr)
+            operand: unary_view.operand
+            sema_lifecycle_inline_end(tables, own, operand)
+        }
+        .Ident | .Int | .Float | .Bool | .Char | .Unit | .Str | .Paren | .Field -> Val(ast_over_expr_span(tables, own, expr).end)
+        .StrMatchLit | .BinMatchLit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> None
     }
 }
 
@@ -233,25 +272,25 @@ SemaLifecycleInlineCall: struct {
     end: Int,
 }
 
-sema_lifecycle_inline_call: fn(raw: [U8], call: Call) -> SemaLifecycleInlineCall? Never! {
+sema_lifecycle_inline_call: fn(raw: [U8], tables: ASTTables, own: ASTTables, call: Call) -> SemaLifecycleInlineCall? {
     ^at: call.name_span.end
-    if at >= raw.len() || raw[at] != (U8{40}) -> return None
+    if at >= raw.len() || raw[at] != (U8{40}) { return None }
     at += 1
-    spans: loop (index, argument) in call.args -> {
+    spans: [loop (index, argument) in call.args {
         at = sema_lifecycle_skip_spaces(raw, at)
         if index > 0 {
-            if at >= raw.len() || raw[at] != (U8{44}) -> return None
+            if at >= raw.len() || raw[at] != (U8{44}) { return None }
             at = sema_lifecycle_skip_spaces(raw, at + 1)
         }
-        if at != argument.span.start -> return None
-        at = sema_lifecycle_inline_end(raw, argument.expr) ?? return None
-        Span{start: sema_lifecycle_inline_start(argument.expr), end: at}
-    }
+        if at != argument.span.start { return None }
+        at = sema_lifecycle_inline_end(tables, own, argument.expr) ?? return None
+        Span{start: sema_lifecycle_inline_start(tables, own, argument.expr), end: at}
+    }]
     at = sema_lifecycle_skip_spaces(raw, at)
     if call.args.len() > 0 && at < raw.len() && raw[at] == (U8{44}) {
         at = sema_lifecycle_skip_spaces(raw, at + 1)
     }
-    if at >= raw.len() || raw[at] != (U8{41}) -> return None
+    if at >= raw.len() || raw[at] != (U8{41}) { return None }
     Val(SemaLifecycleInlineCall{spans: spans, end: at + 1})
 }
 
@@ -268,14 +307,15 @@ sema_lifecycle_inline_call: fn(raw: [U8], call: Call) -> SemaLifecycleInlineCall
 // - the function has no type parameters, every parameter is read-only, a
 //   left-out argument has a literal default, and nothing but spaces and
 //   commas stands among the call's arguments.
-sema_lifecycle_inline_edit: fn(call: Call, callee: SymbolID?, check: SemaBodyCheck) -> TextEdit? {
-    symbol: callee ?? return None
-    graph: check.program.registration_graph
+sema_lifecycle_inline_edit: fn(tables: ASTTables, call: Call, callee: SymbolID?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
+    symbol: callee.copy() ?? return None
+    graph: program.registration_graph
     row: sema_registration_callable_row_of(graph, symbol) ?? return None
     if row == .Function(module_index, index) {
         // The marker test reads the row in place: binding the declaration
         // copies the callee's whole body, which only an inlined call needs.
-        if graph.modules[module_index].functions[index].declaration.markers.len() == 0 || !sema_lifecycle_inline_requested(graph.modules[module_index].functions[index].declaration.markers) {
+        callee_tables: graph.modules[module_index].program.tables
+        if graph.modules[module_index].functions[index].declaration.markers.len() == 0 || !sema_lifecycle_inline_requested(program.registration_graph.interner.names, callee_tables, graph.modules[module_index].functions[index].declaration.markers) {
             return None
         }
         declaration: graph.modules[module_index].functions[index].declaration
@@ -283,11 +323,12 @@ sema_lifecycle_inline_edit: fn(call: Call, callee: SymbolID?, check: SemaBodyChe
         if declaration.type_params.len() > 0 || declaration.head_pattern != None || call.type_args.len() > 0 || function_body.len() != 1 {
             return None
         }
-        if call.args.len() > declaration.params.len() -> return None
-        caller: sema_scope_caller_index(check.environment.*, graph) ?? return None
-        if function_body[0] == .Expr(value) {
+        if call.args.len() > declaration.params.len() { return None }
+        caller: sema_scope_caller_index(environment, graph) ?? return None
+        if ast_stmt_kind(callee_tables, function_body[0]) == .Expr {
+            value: ast_stmt_expr(callee_tables, function_body[0]).expr
             ^body: SemaLifecycleInlineBody{uses: [SemaLifecycleInlineUse]{}, free_names: [Span]{}, effects: 0}
-            if !sema_lifecycle_inline_walk(value, declaration.params, false, false, body) {
+            if !sema_lifecycle_inline_walk(program.registration_graph.interner.names, callee_tables, value, declaration.params, false, false, ^body) {
                 return None
             }
             raw: graph.modules[caller].source.bytes()
@@ -296,7 +337,7 @@ sema_lifecycle_inline_edit: fn(call: Call, callee: SymbolID?, check: SemaBodyChe
                 name: sema_stmt_source_text(declared, written) ?? return None
                 binding: sema_scope_resolve_index_at(check.scopes, name, call.name_span) ?? return None
                 kind: check.scopes.bindings[binding].symbol.kind
-                if kind == SymbolKind.Local || kind == SymbolKind.Parameter -> return None
+                if kind == SymbolKind.Local || kind == SymbolKind.Parameter { return None }
                 if caller != module_index {
                     ^found: false
                     loop function in graph.modules[module_index].functions {
@@ -304,10 +345,10 @@ sema_lifecycle_inline_edit: fn(call: Call, callee: SymbolID?, check: SemaBodyChe
                             found = true
                         }
                     }
-                    if !found -> return None
+                    if !found { return None }
                 }
             }
-            site: sema_lifecycle_inline_call(raw, call) ?? return None
+            site: sema_lifecycle_inline_call(raw, tables, check.tables_own, call) ?? return None
             ^texts: [String]{}
             ^terms: [Bool]{}
             ^last_read: -1
@@ -317,51 +358,51 @@ sema_lifecycle_inline_edit: fn(call: Call, callee: SymbolID?, check: SemaBodyChe
                 }
                 if position >= call.args.len() {
                     fallback: parameter.default ?? return None
-                    if !sema_lifecycle_inline_trivial(fallback) || fallback == .Ident(_, _, _) {
+                    if !sema_lifecycle_inline_trivial(tables, check.tables_own, fallback) || ast_over_expr_kind(tables, check.tables_own, fallback) == .Ident {
                         return None
                     }
-                    texts.push(sema_stmt_source_text(declared, expr_source_span(fallback)) ?? return None)
+                    texts.push(sema_stmt_source_text(declared, ast_over_expr_source_span(tables, check.tables_own, fallback)) ?? return None)
                     terms.push(true)
-                    next
+                    skip
                 }
                 argument: call.args[position]
-                if argument.spread || argument.mark != None -> return None
+                if argument.spread || argument.mark != None { return None }
                 if argument.label == .Val(label) {
                     if {
                         parameter.public_label == .Val(outer) -> {
-                            if label.name != outer.name -> return None
+                            if label.name != outer.name { return None }
                         }
                         label.name != parameter.name -> return None
                         else -> {}
                     }
                 }
-                if !sema_lifecycle_inline_trivial(argument.expr) {
+                if !sema_lifecycle_inline_trivial(tables, check.tables_own, argument.expr) {
                     ^reads: 0
                     loop (order, read) in body.uses {
-                        if read.parameter != position -> next
+                        if read.parameter != position { skip }
                         reads += 1
                         if read.conditional || read.effects_before > 0 || order < last_read {
                             return None
                         }
                         last_read = order
                     }
-                    if reads != 1 -> return None
+                    if reads != 1 { return None }
                 }
                 texts.push(sema_stmt_source_text(raw, site.spans[position]) ?? return None)
-                terms.push(sema_lifecycle_inline_term(argument.expr))
+                terms.push(sema_lifecycle_inline_term(tables, check.tables_own, argument.expr))
             }
-            start: sema_lifecycle_inline_start(value)
-            finish: sema_lifecycle_inline_end(declared, value) ?? return None
+            start: sema_lifecycle_inline_start(tables, check.tables_own, value)
+            finish: sema_lifecycle_inline_end(graph.modules[module_index].program.tables, graph.modules[module_index].program.tables, value) ?? return None
             ^text: ""
             ^at: start
             loop read in body.uses {
                 text = "{text}{sema_stmt_source_text(declared, Span{start: at, end: read.span.start}) ?? ""}"
                 written: texts[read.parameter]
-                text = if read.operand && !terms[read.parameter] -> "{text}({written})" else -> "{text}{written}"
+                text = if read.operand && !terms[read.parameter] { "{text}({written})" } else { "{text}{written}" }
                 at = read.span.end
             }
             text = "{text}{sema_stmt_source_text(declared, Span{start: at, end: finish}) ?? ""}"
-            if !sema_lifecycle_inline_term(value) -> text = "({text})"
+            if !sema_lifecycle_inline_term(tables, check.tables_own, value) { text = "({text})" }
             return Val(TextEdit{span: Span{start: call.name_span.start, end: site.end}, new_text: text})
         }
     }
@@ -370,11 +411,11 @@ sema_lifecycle_inline_edit: fn(call: Call, callee: SymbolID?, check: SemaBodyChe
 
 // Each function's `#Deprecated` payload, and in `inlines` each one whose
 // marker writes `inline: true`.
-sema_lifecycle_functions: fn(functions: [SemaRegistrationFunction], payloads: ^[U32:CoreMarkerApplication], inlines: ^[U32:Bool]) Never! {
+sema_lifecycle_functions: fn(ast_names: NameTable, tables: ASTTables, functions: [SemaRegistrationFunction], payloads: ^[U32:CoreMarkerApplication], inlines: ^[U32:Bool]) {
     loop function in functions {
-        payload: sema_lifecycle_marker(function.declaration.markers, function.symbol.name) ?? next
+        payload: sema_lifecycle_marker(ast_names, tables, function.declaration.markers, function.symbol.name) ?? skip
         payloads[function.symbol.id.id] = payload
-        if sema_lifecycle_inline_requested(function.declaration.markers) {
+        if sema_lifecycle_inline_requested(ast_names, tables, function.declaration.markers) {
             inlines[function.symbol.id.id] = true
         }
     }
@@ -384,7 +425,7 @@ sema_lifecycle_functions: fn(functions: [SemaRegistrationFunction], payloads: ^[
 // `new`'s: the same generic parameters, and parameters that take the same
 // arguments (name, label, convention, default, type) and the same result
 // and effects.
-sema_lifecycle_same_call: fn(old: SemaRegistrationFunction, new: SemaRegistrationFunction) -> Bool Never! {
+sema_lifecycle_same_call: fn(type_table: Interner, type_delta: [InternerDelta], old: SemaRegistrationFunction, new: SemaRegistrationFunction) -> Bool {
     if old.generic_params.len() != new.generic_params.len() || old.parameters.len() != new.parameters.len() {
         return false
     }
@@ -393,18 +434,19 @@ sema_lifecycle_same_call: fn(old: SemaRegistrationFunction, new: SemaRegistratio
         if parameter.name != other.name || parameter.public_label != other.public_label || parameter.convention != other.convention || parameter.variadic != other.variadic {
             return false
         }
-        if (parameter.default == None) != (other.default == None) || !type_identity_equal(parameter.ty, other.ty) {
+        if (parameter.default == None) != (other.default == None) || !type_identity_equal(types_syntax(type_table, type_delta, parameter.ty), types_syntax(type_table, type_delta, other.ty)) {
             return false
         }
     }
-    if old.signature == .Fn(_, old_ret, old_effects, _, _, _) {
-        if new.signature == .Fn(_, new_ret, new_effects, _, _, _) {
-            if old_effects != new_effects -> return false
-            if old_ret == .Val(left) {
-                if new_ret == .Val(right) -> return type_identity_equal(left, right)
+    if types_view(type_table, type_delta, old.signature) == .Fn(_, old_ret, old_effects, _, _, _) {
+        if types_view(type_table, type_delta, new.signature) == .Fn(_, new_ret, new_effects, _, _, _) {
+            if old_effects != new_effects { return false }
+            if !type_is_none(old_ret) {
+                left: old_ret
+                if !type_is_none(new_ret) { return type_identity_equal(types_syntax(type_table, type_delta, left), types_syntax(type_table, type_delta, new_ret)) }
                 return false
             }
-            return new_ret == None
+            return type_is_none(new_ret)
         }
     }
     false
@@ -415,12 +457,12 @@ sema_lifecycle_same_call: fn(old: SemaRegistrationFunction, new: SemaRegistratio
 // them: some function of that name takes the same call
 // (sema_lifecycle_same_call). A replacement no declared function names
 // (a Core member, a method) has no entry.
-sema_lifecycle_renames: fn(graph: SemaRegistrationGraph, payloads: [U32:CoreMarkerApplication]) -> [U32:Bool] Never! {
+sema_lifecycle_renames: fn(graph: SemaRegistrationGraph, payloads: [U32:CoreMarkerApplication]) -> [U32:Bool] {
     ^renames: [U32:Bool]{}
     loop module_index in 0..<graph.modules.len() {
         loop function_index in 0..<graph.modules[module_index].functions.len() {
             old: graph.modules[module_index].functions[function_index]
-            payload: payloads.get(old.symbol.id.id) ?? next
+            payload: payloads.get(old.symbol.id.id) ?? skip
             parts: payload.replacement.split(".").to_list()
             leaf: parts[parts.len() - 1].trim()
             ^found: false
@@ -428,56 +470,56 @@ sema_lifecycle_renames: fn(graph: SemaRegistrationGraph, payloads: [U32:CoreMark
             loop other_index in 0..<graph.modules.len() {
                 loop candidate_index in 0..<graph.modules[other_index].functions.len() {
                     candidate: graph.modules[other_index].functions[candidate_index]
-                    if candidate.symbol.name != leaf -> next
+                    if candidate.symbol.name != leaf { skip }
                     found = true
-                    if sema_lifecycle_same_call(old, candidate) -> plain = true
+                    if sema_lifecycle_same_call(graph.interner, [InternerDelta]{}, old, candidate) { plain = true }
                 }
             }
-            if found -> renames[old.symbol.id.id] = plain
+            if found { renames[old.symbol.id.id] = plain }
         }
     }
     renames
 }
 
-sema_lifecycle_edition_label: fn(label: String) -> Bool Never! {
+sema_lifecycle_edition_label: fn(label: String) -> Bool {
     trimmed: label.trim()
-    if trimmed.len() != 4 -> return false
+    if trimmed.len() != 4 { return false }
     zero: U8{48}
     nine: U8{57}
     loop byte in trimmed.bytes() {
-        if byte < zero || byte > nine -> return false
+        if byte < zero || byte > nine { return false }
     }
     true
 }
 
-sema_lifecycle_edition_year: fn(label: String) -> Int Never! {
+sema_lifecycle_edition_year: fn(label: String) -> Int {
     trimmed: label.trim()
     ^year: 0
-    if trimmed.len() == 0 -> return 2026
+    if trimmed.len() == 0 { return 2026 }
     zero: U8{48}
     nine: U8{57}
     loop byte in trimmed.bytes() {
-        if byte < zero || byte > nine || year > 429496729 -> return 2026
+        if byte < zero || byte > nine || year > 429496729 { return 2026 }
         year = year * 10 + Int{byte - U8{48}}
-        if year > 4294967295 -> return 2026
+        if year > 4294967295 { return 2026 }
     }
     year
 }
 
-sema_lifecycle_version_phrase: fn(label: String) -> String Never! {
-    if sema_lifecycle_edition_label(label) -> return "edition {label}"
+sema_lifecycle_version_phrase: fn(label: String) -> String {
+    if sema_lifecycle_edition_label(label) { return "edition {label}" }
     label.copy()
 }
 
-sema_lifecycle_edit: fn(payload: CoreMarkerApplication, span: Span) -> TextEdit? Never! {
+sema_lifecycle_edit: fn(payload: CoreMarkerApplication, span: Span) -> TextEdit? {
     parts: payload.replacement.split(".").to_list()
     leaf: parts[parts.len() - 1].trim()
-    if leaf.len() == 0 -> return None
+    if leaf.len() == 0 { return None }
     underscore: U8{95}
     loop (index, byte) in leaf.bytes() {
         alpha: (byte >= U8{65} && byte <= U8{90}) || (byte >= U8{97} && byte <= U8{122})
         digit: byte >= U8{48} && byte <= U8{57}
-        if byte != underscore && !alpha && !(index > 0 && digit) -> return None
+        if byte != underscore && !alpha && !(index > 0 && digit) { return None }
     }
     Val(TextEdit{span: span, new_text: leaf})
 }
@@ -491,7 +533,7 @@ sema_lifecycle_edit: fn(payload: CoreMarkerApplication, span: Span) -> TextEdit?
 // (sema_lifecycle_inline_edit) and never by a rename; a use with no such
 // edit is edited by hand.
 sema_lifecycle_record: fn(payload: CoreMarkerApplication, rename: Bool?, hidden: Bool, inlined: Bool, inline_edit: TextEdit?, source: String, span: Span, edition: String, result: ^SemaLifecycleResult, seen: ^SemaKeyRows) {
-    if !sema_key_report_first(seen, source, Val(span), payload.member) {
+    if !sema_key_report_first(^seen, source, Val(span), payload.member) {
         return
     }
     // One language edition and no edition-gated behavior (7bef65ccd4): a
@@ -504,16 +546,16 @@ sema_lifecycle_record: fn(payload: CoreMarkerApplication, rename: Bool?, hidden:
         }
     }
     ^detail: "since {payload.since}; use `{payload.replacement}`"
-    if payload.removed_in == .Val(removed) -> detail = "{detail}; removed in {removed}"
-    result.facts.push(StructureFact{kind: StructureFactKind.Lifecycle, subject: payload.member, source: source, span: span, status: status, detail: detail, gate: None})
+    if payload.removed_in == .Val(removed) { detail = "{detail}; removed in {removed}" }
+    result.facts.push(StructureFact{kind: StructureFactKind.Lifecycle, subject: payload.member.copy(), source: source.copy(), span: span, status: status.copy(), detail: detail, gate: None})
     item: payload.member
     since: sema_lifecycle_version_phrase(payload.since)
     renamable: !inlined && !hidden && (rename ?? true)
-    ^fix: if hidden -> "edit this use by hand to use `{payload.replacement}`: here its name doesn't refer to it, so `jet fix` can't rename it." else if !renamable -> "edit this use by hand to use `{payload.replacement}`, which doesn't take the same arguments, so `jet fix` can't rename it." else -> "use `{payload.replacement}` instead, or run `jet fix` to migrate automatically."
+    ^fix: if hidden { "edit this use by hand to use `{payload.replacement}`: here its name doesn't refer to it, so `jet fix` can't rename it." } else if !renamable { "edit this use by hand to use `{payload.replacement}`, which doesn't take the same arguments, so `jet fix` can't rename it." } else { "use `{payload.replacement}` instead, or run `jet fix` to migrate automatically." }
     if inlined {
-        fix = if inline_edit == None -> "edit this use by hand to use `{payload.replacement}`: `jet fix` puts `{item}`'s body in place of a call only where that can't change what the call does." else -> "use `{payload.replacement}` instead, or run `jet fix` to put `{item}`'s body in place of this call."
+        fix = if inline_edit == None { "edit this use by hand to use `{payload.replacement}`: `jet fix` puts `{item}`'s body in place of a call only where that can't change what the call does." } else { "use `{payload.replacement}` instead, or run `jet fix` to put `{item}`'s body in place of this call." }
     }
-    ^diagnostic: if status == "removed" -> sema_error("E2002", span, "`{item}` was removed in {sema_lifecycle_version_phrase(payload.removed_in ?? "this edition")}", "`{item}` was deprecated in {since} and no longer exists in this edition; it has reached the end of its migration window.", fix) else -> {
+    ^diagnostic: if status == "removed" { sema_error("E2002", span, "`{item}` was removed in {sema_lifecycle_version_phrase(payload.removed_in ?? "this edition")}", "`{item}` was deprecated in {since} and no longer exists in this edition; it has reached the end of its migration window.", fix) } else {
         ^why: "`{item}` was deprecated in {since}; it still works for now but should be migrated."
         if payload.removed_in == .Val(removed) {
             why = "`{item}` was deprecated in {since} and will be removed in {sema_lifecycle_version_phrase(removed)}; it still works for now but should be migrated."
@@ -536,44 +578,47 @@ sema_lifecycle_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
     ^result: SemaLifecycleResult{diagnostics: [Diagnostic]{}, facts: [StructureFact]{}}
     ^payloads: [U32:CoreMarkerApplication]{}
     ^inlines: [U32:Bool]{}
-    ^editions: [String:String]{}
-    loop policy in policies -> editions[policy.package_identity] = policy.edition
+    // Each package's policy, by its row in `policies`; a later row wins.
+    ^edition_names: name_column_table()
+    ^edition_rows: name_column()
+    loop (row, policy) in policies { name_column_set(^edition_names, ^edition_rows, policy.package_identity, row) }
     loop graph_module_index in 0..<graph.modules.len() {
-        sema_lifecycle_functions(graph.modules[graph_module_index].functions, payloads, inlines)
+        module_tables: graph.modules[graph_module_index].program.tables
+        sema_lifecycle_functions(graph.interner.names, module_tables, graph.modules[graph_module_index].functions, ^payloads, ^inlines)
         loop implementation_index in 0..<graph.modules[graph_module_index].impls.len() {
-            sema_lifecycle_functions(graph.modules[graph_module_index].impls[implementation_index].methods, payloads, inlines)
+            sema_lifecycle_functions(graph.interner.names, module_tables, graph.modules[graph_module_index].impls[implementation_index].methods, ^payloads, ^inlines)
         }
         loop nominal_index in 0..<graph.modules[graph_module_index].nominals.len() {
-            sema_lifecycle_functions(graph.modules[graph_module_index].nominals[nominal_index].methods, payloads, inlines)
+            sema_lifecycle_functions(graph.interner.names, module_tables, graph.modules[graph_module_index].nominals[nominal_index].methods, ^payloads, ^inlines)
             ^markers: [Marker]{}
             if graph.modules[graph_module_index].nominals[nominal_index].source == .SourceAST(item) {
                 if item == {
-                    .Struct(value) -> { markers = value.type_markers }
-                    .Enum(value) -> { markers = value.type_markers }
-                    .Distinct(value) -> markers = value.type_markers
-                    .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                    .Struct(value) -> { markers = value.type_markers.copy() }
+                    .Enum(value) -> { markers = value.type_markers.copy() }
+                    .Distinct(value) -> markers = value.type_markers.copy()
+                    .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
                 }
             }
-            payload: sema_lifecycle_marker(markers, graph.modules[graph_module_index].nominals[nominal_index].symbol.name) ?? next
+            payload: sema_lifecycle_marker(graph.interner.names, module_tables, markers, graph.modules[graph_module_index].nominals[nominal_index].symbol.name) ?? skip
             payloads[graph.modules[graph_module_index].nominals[nominal_index].symbol.id.id] = payload
         }
     }
     renames: sema_lifecycle_renames(graph, payloads)
     ^seen: SemaKeyRows{}
     loop (index, checked) in modules {
-        if index >= graph.modules.len() -> break
+        if index >= graph.modules.len() { break }
         graph_module: graph.modules[index]
-        edition: editions.get(graph_module.package_identity) ?? "2026"
+        edition: if name_column_get(edition_names, edition_rows, graph_module.package_identity) == .Val(row) { policies[row].edition.copy() } else { "2026" }
         start: result.diagnostics.len()
         // Only a site written in this module's sources is a use; references
         // inside compiler-generated members have no source location.
         segments: graph_module.source_segments
         loop reference in checked.name_references {
-            payload: payloads.get(reference.symbol.id.id) ?? next
+            payload: payloads.get(reference.symbol.id.id) ?? skip
             if segments.len() > 0 && sema_source_location_at(segments, reference.span) == None {
-                next
+                skip
             }
-            sema_lifecycle_record(payload, renames.get(reference.symbol.id.id), false, inlines.get(reference.symbol.id.id) != None, None, graph_module.source_file, reference.span, edition, result, seen)
+            sema_lifecycle_record(payload, renames.get(reference.symbol.id.id), false, inlines.get(reference.symbol.id.id) != None, None, graph_module.source_file, reference.span, edition, ^result, ^seen)
         }
         loop call in checked.call_facts {
             // A Core member carries its resolved marker; a declared function
@@ -597,11 +642,11 @@ sema_lifecycle_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
                 rename = None
                 inlined = false
             }
-            payload: detail.lifecycle ?? declared ?? next
-            if segments.len() > 0 && sema_source_location_at(segments, call.span) == None -> next
-            sema_lifecycle_record(payload, rename, detail.replacement_hidden, inlined, detail.lifecycle_inline, graph_module.source_file, call.span, edition, result, seen)
+            payload: detail.lifecycle ?? declared ?? skip
+            if segments.len() > 0 && sema_source_location_at(segments, call.span) == None { skip }
+            sema_lifecycle_record(payload, rename, detail.replacement_hidden, inlined, detail.lifecycle_inline, graph_module.source_file, call.span, edition, ^result, ^seen)
         }
-        sema_attach_diagnostic_source_locations(result.diagnostics, start, graph_module.source_segments)
+        sema_attach_diagnostic_source_locations(^result.diagnostics, start, graph_module.source_segments)
     }
     result
 }

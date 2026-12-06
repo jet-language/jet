@@ -34,7 +34,7 @@ DifferenceKind: enum {
     ProducerProvenance,
     References,
 
-    label: fn(self) -> String Never! {
+    label: fn(self) -> String {
         if self == {
             .ActionIdentity -> "action-identity"
             .CanonicalOutput -> "canonical-output"
@@ -76,10 +76,10 @@ NodeObservation: struct {
     xattrs: [String],
 
     // `kind=…;mode=…;digest=…;target=…;hardlink=…;xattrs=…` evidence text.
-    value: fn(self) -> String Never! {
-        digest: self.digest ?? "<none>"
-        target: self.target ?? "<none>"
-        hardlink: self.hardlink ?? "<none>"
+    value: fn(self) -> String {
+        digest: self.digest.copy() ?? "<none>"
+        target: self.target.copy() ?? "<none>"
+        hardlink: self.hardlink.copy() ?? "<none>"
         "kind={self.kind.as_str()};mode={self.mode};digest={digest};target={target};hardlink={hardlink};xattrs={self.xattrs.join(",")}"
     }
 }
@@ -91,14 +91,14 @@ OutputSnapshot: struct {
     nodes: [String:NodeObservation],
 }
 
-store_repro_invalid: fn(detail: String) -> StoreError Never! { StoreError.InvalidData(detail) }
+store_repro_invalid: fn(detail: String) -> StoreError { StoreError.InvalidData(detail.copy()) }
 
 // Verify both outputs, then compare their canonical trees and entry metadata.
-store_repro_compare_entries: fn(verification: StoreVerification, left_roots: HangarRoots, left: StoreEntry, right_roots: HangarRoots, right: StoreEntry) -[FS, Env]> FirstDifference? StoreError! {
-    store_repro_verify_existing_output(verification, left_roots, left)
-    store_repro_verify_existing_output(verification, right_roots, right)
-    left_snapshot: store_repro_snapshot_for_entry(left_roots, left)
-    right_snapshot: store_repro_snapshot_for_entry(right_roots, right)
+store_repro_compare_entries: fn(verification: StoreVerification, left_roots: HangarRoots, left: StoreEntry, right_roots: HangarRoots, right: StoreEntry) -[FS, Env, State]> FirstDifference? StoreError! {
+    store_repro_verify_existing_output(verification, left_roots, left)!
+    store_repro_verify_existing_output(verification, right_roots, right)!
+    left_snapshot: store_repro_snapshot_for_entry(left_roots, left)!
+    right_snapshot: store_repro_snapshot_for_entry(right_roots, right)!
     if left_snapshot.digest != right_snapshot.digest {
         if store_repro_first_node_difference(left_snapshot, right_snapshot) == {
             .Val(difference) -> return Ok(Val(difference))
@@ -110,32 +110,32 @@ store_repro_compare_entries: fn(verification: StoreVerification, left_roots: Han
 
 store_repro_snapshot_for_entry: fn(roots: HangarRoots, entry: StoreEntry) -[FS, Env]> OutputSnapshot StoreError! {
     hangar: roots.hangar_dir()
-    canonical_hangar: files.canonicalize(hangar) ?? hangar
-    hangar_root: if store_path_starts_with(entry.out, canonical_hangar) -> Val(canonical_hangar) else -> None
-    store_repro_snapshot_output(entry.out, hangar_root, entry.platform_artifact_kind != "")
+    canonical_hangar: files.canonicalize(hangar) !! hangar
+    hangar_root: if store_path_starts_with(entry.out, canonical_hangar) { Val(canonical_hangar) } else { None }
+    store_repro_snapshot_output(entry.out, hangar_root, entry.platform_artifact_kind != "")!
 }
 
 store_repro_snapshot_output: fn(path: String, hangar_root: String?, allow_semantic_xattrs: Bool) -[FS, Env]> OutputSnapshot StoreError! {
-    canonical: files.canonicalize(path)
+    canonical: files.canonicalize(path)!
     ^hook: EnvelopeWalkHook.recording()
     digest: if hangar_root == {
-        .Val(root) -> pkg_try_output_hash_of_in_hangar_with_policy(path, root, allow_semantic_xattrs, hook) ?? return Err(StoreError.Other(err.message()))
-        .None -> pkg_try_output_hash_of_with_policy(path, allow_semantic_xattrs, hook) ?? return Err(StoreError.Other(err.message()))
+        .Val(root) -> pkg_try_output_hash_of_in_hangar_with_policy(path, root, allow_semantic_xattrs, ^hook) !! return Err(StoreError.Other(err.message()))
+        .None -> pkg_try_output_hash_of_with_policy(path, allow_semantic_xattrs, ^hook) !! return Err(StoreError.Other(err.message()))
     }
     ^nodes: [String:NodeObservation]{}
     ^hardlink_first: [String:String]{}
     loop event in hook.events {
-        if event.stage != EnvelopeWalkStage.Node -> next
+        if event.stage != EnvelopeWalkStage.Node { skip }
         relative: store_path_strip_prefix(event.path, canonical) ?? return Err(store_repro_invalid("reproducibility observation escaped its output root"))
-        observation: store_repro_observe_node(event.path, relative, hardlink_first)
+        observation: store_repro_observe_node(event.path, relative, ^hardlink_first)!
         if nodes.has_key(relative) {
             return Err(store_repro_invalid("reproducibility observed one output node twice"))
         }
         nodes[relative] = observation
     }
     confirmed_digest: if hangar_root == {
-        .Val(root) -> pkg_try_output_hash_of_in_hangar(path, root, allow_semantic_xattrs) ?? return Err(StoreError.Other(err.message()))
-        .None -> pkg_try_output_hash_of(path) ?? return Err(StoreError.Other(err.message()))
+        .Val(root) -> pkg_try_output_hash_of_in_hangar(path, root, allow_semantic_xattrs) !! return Err(StoreError.Other(err.message()))
+        .None -> pkg_try_output_hash_of(path) !! return Err(StoreError.Other(err.message()))
     }
     if confirmed_digest != digest {
         return Err(store_repro_invalid("output changed while collecting reproducibility evidence"))
@@ -144,17 +144,17 @@ store_repro_snapshot_output: fn(path: String, hangar_root: String?, allow_semant
 }
 
 store_repro_observe_node: fn(path: String, relative: String, hardlink_first: ^[String:String]) -[FS]> NodeObservation StoreError! {
-    info: files.stat(path)
-    names: pkg_list_xattr_names(path) ?? return Err(StoreError.Other(err.message()))
+    info: files.stat(path)!
+    names: pkg_list_xattr_names(path) !! return Err(StoreError.Other(err.message()))
     ^xattrs: [String]{}
     loop name in names {
-        if !pkg_is_excluded_xattr(name) -> xattrs.push(name)
+        if !pkg_is_excluded_xattr(name) { xattrs.push(name) }
     }
     if info.is_dir && !info.is_symlink {
         return Ok(NodeObservation{kind: .Directory, mode: info.mode, digest: None, target: None, hardlink: None, xattrs: xattrs})
     }
     if info.is_symlink {
-        target: files.read_link(path)
+        target: files.read_link(path)!
         return Ok(NodeObservation{kind: .Symlink, mode: info.mode, digest: None, target: Val(store_repro_path_display(target)), hardlink: None, xattrs: xattrs})
     }
     if !info.is_file {
@@ -167,39 +167,39 @@ store_repro_observe_node: fn(path: String, relative: String, hardlink_first: ^[S
             .Val(first) -> { hardlink = Val(store_repro_path_display(first)) }
             .None -> {}
         }
-        hardlink_first[identity] = relative
+        hardlink_first[identity] = relative.copy()
     }
-    Ok(NodeObservation{kind: .File, mode: info.mode, digest: Val(store_repro_read_file_digest(path)), target: None, hardlink: hardlink, xattrs: xattrs})
+    Ok(NodeObservation{kind: .File, mode: info.mode, digest: Val(store_repro_read_file_digest(path)!), target: None, hardlink: hardlink, xattrs: xattrs})
 }
 
 // `sha256-<hex>` of a file read through a no-follow handle whose metadata
 // must not change while it is read.
 store_repro_read_file_digest: fn(path: String) -[FS]> String StoreError! {
-    ^file: files.open(path, links: .Refuse)
-    before: store_repro_metadata_fingerprint(file.stat())
+    ^file: files.open(path, links: .Refuse)!
+    before: store_repro_metadata_fingerprint(file.stat()!)
     ^bytes: [U8]{}
     loop {
-        chunk: file.read_bytes(65536)
-        if chunk.len() == 0 -> break
-        loop byte in chunk -> bytes.push(byte)
+        chunk: file.read_bytes(65536)!
+        if chunk.len() == 0 { break }
+        loop byte in chunk { bytes.push(byte) }
     }
-    after: store_repro_metadata_fingerprint(file.stat())
+    after: store_repro_metadata_fingerprint(file.stat()!)
     if before != after {
         return Err(store_repro_invalid("file changed while collecting reproducibility evidence"))
     }
     Ok("sha256-{crypto.sha256(bytes).hex()}")
 }
 
-store_repro_metadata_fingerprint: fn(info: files.Stat) -> String Never! {
-    modified: info.modified.to_unix_ns() ?? panic("file times fit Unix nanoseconds")
-    changed: info.changed.to_unix_ns() ?? panic("file times fit Unix nanoseconds")
+store_repro_metadata_fingerprint: fn(info: files.Stat) -> String {
+    modified: info.modified.to_unix_ns() !! panic("file times fit Unix nanoseconds")
+    changed: info.changed.to_unix_ns() !! panic("file times fit Unix nanoseconds")
     "{info.id.device}:{info.id.inode}:{info.size}:{modified /% 1000000000}:{modified % 1000000000}:{changed /% 1000000000}:{changed % 1000000000}:{info.mode}"
 }
 
-store_repro_first_node_difference: fn(left: OutputSnapshot, right: OutputSnapshot) -> FirstDifference? Never! {
+store_repro_first_node_difference: fn(left: OutputSnapshot, right: OutputSnapshot) -> FirstDifference? {
     ^paths: left.nodes.keys().to_list()
     loop path in right.nodes.keys() {
-        if !left.nodes.has_key(path) -> paths.push(path)
+        if !left.nodes.has_key(path) { paths.push(path) }
     }
     paths.sort()
     loop path in paths {
@@ -223,7 +223,7 @@ store_repro_first_node_difference: fn(left: OutputSnapshot, right: OutputSnapsho
     None
 }
 
-store_repro_node_difference: fn(path: String, left: NodeObservation, right: NodeObservation) -> FirstDifference Never! {
+store_repro_node_difference: fn(path: String, left: NodeObservation, right: NodeObservation) -> FirstDifference {
     kind: if {
         left.kind != right.kind -> DifferenceKind.NodeKind
         left.mode != right.mode -> DifferenceKind.Mode
@@ -235,14 +235,14 @@ store_repro_node_difference: fn(path: String, left: NodeObservation, right: Node
     FirstDifference{path: store_repro_path_display(path), kind: kind, left: left.value(), right: right.value()}
 }
 
-store_repro_metadata_difference: fn(left: StoreEntry, right: StoreEntry) -> FirstDifference? Never! {
+store_repro_metadata_difference: fn(left: StoreEntry, right: StoreEntry) -> FirstDifference? {
     checks: [{kind: DifferenceKind, left: String, right: String}]{
-        {kind: .Provenance, left: left.envelope.provenance, right: right.envelope.provenance},
-        {kind: .SourceFingerprint, left: left.cache_identity.source_fingerprint, right: right.cache_identity.source_fingerprint},
-        {kind: .RecipeFingerprint, left: left.cache_identity.recipe_fingerprint, right: right.cache_identity.recipe_fingerprint},
-        {kind: .PolicyFingerprint, left: left.cache_identity.policy_fingerprint, right: right.cache_identity.policy_fingerprint},
-        {kind: .Platform, left: left.cache_identity.platform, right: right.cache_identity.platform},
-        {kind: .PlatformArtifactKind, left: left.platform_artifact_kind, right: right.platform_artifact_kind},
+        {kind: .Provenance, left: left.envelope.provenance.copy(), right: right.envelope.provenance.copy()},
+        {kind: .SourceFingerprint, left: left.cache_identity.source_fingerprint.copy(), right: right.cache_identity.source_fingerprint.copy()},
+        {kind: .RecipeFingerprint, left: left.cache_identity.recipe_fingerprint.copy(), right: right.cache_identity.recipe_fingerprint.copy()},
+        {kind: .PolicyFingerprint, left: left.cache_identity.policy_fingerprint.copy(), right: right.cache_identity.policy_fingerprint.copy()},
+        {kind: .Platform, left: left.cache_identity.platform.copy(), right: right.cache_identity.platform.copy()},
+        {kind: .PlatformArtifactKind, left: left.platform_artifact_kind.copy(), right: right.platform_artifact_kind.copy()},
     }
     loop check in checks {
         if check.left != check.right {
@@ -251,7 +251,7 @@ store_repro_metadata_difference: fn(left: StoreEntry, right: StoreEntry) -> Firs
     }
     ^names: left.named_outputs.keys().to_list()
     loop name in right.named_outputs.keys() {
-        if !left.named_outputs.has_key(name) -> names.push(name)
+        if !left.named_outputs.has_key(name) { names.push(name) }
     }
     names.sort()
     loop name in names {
@@ -282,47 +282,47 @@ store_repro_metadata_difference: fn(left: StoreEntry, right: StoreEntry) -> Firs
 
 // The producer facts that identify an action's provenance, excluding the
 // realized-output facts that legitimately differ between agreeing builds.
-store_repro_producer_provenance_facts: fn(producer: ProducerRecord) -> [String:String] Never! {
+store_repro_producer_provenance_facts: fn(producer: ProducerRecord) -> [String:String] {
     ^facts: [String:String]{
-        "provider": producer.provider,
-        "immutable_source": producer.immutable_source,
-        "source_digest": producer.source_digest,
-        "toolchain_facts": producer.toolchain_facts,
-        "policy_facts": producer.policy_facts,
+        "provider": producer.provider.copy(),
+        "immutable_source": producer.immutable_source.copy(),
+        "source_digest": producer.source_digest.copy(),
+        "toolchain_facts": producer.toolchain_facts.copy(),
+        "policy_facts": producer.policy_facts.copy(),
     }
     loop fact in producer.facts {
         if !store_repro_is_action_ignored_fact(producer.provider, fact.key) && fact.key != "provider-facts" && fact.key != "provider-facts-digest" {
-            facts["fact.{fact.key}"] = fact.value
+            facts["fact.{fact.key}"] = fact.value.copy()
         }
     }
     loop fact in producer.plan.facts() {
         if !store_repro_is_action_ignored_fact(producer.provider, fact.key) {
-            facts["plan.{fact.key}"] = fact.value
+            facts["plan.{fact.key}"] = fact.value.copy()
         }
     }
     facts
 }
 
-store_repro_is_output_fact: fn(key: String) -> Bool Never! {
+store_repro_is_output_fact: fn(key: String) -> Bool {
     key.starts_with("output.") || key.starts_with("nix.output.") || key == "cache.output"
 }
 
-store_repro_is_action_ignored_fact: fn(provider: String, key: String) -> Bool Never! {
+store_repro_is_action_ignored_fact: fn(provider: String, key: String) -> Bool {
     store_repro_is_output_fact(key) || key == "cache.reproducibility" || (provider == "nix" && key == "nix.reference")
 }
 
 // A sorted-key JSON object of string values.
-store_repro_json_map: fn(map: [String:String]) -> String Never! {
-    json.canonical(store_repro_text_object(map)) ?? panic("value is not canonical JSON")
+store_repro_json_map: fn(map: [String:String]) -> String {
+    json.canonical(store_repro_text_object(map)) !! panic("value is not canonical JSON")
 }
 
-store_repro_text_object: fn(map: [String:String]) -> Dyn Never! {
+store_repro_text_object: fn(map: [String:String]) -> Dyn {
     ^object: [String:Dyn]{}
-    loop entry in map -> object[entry.key] = Dyn.Text(entry.value)
+    loop entry in map { object[entry.key] = Dyn.Text(entry.value) }
     Dyn.Object(object)
 }
 
-store_repro_path_display: fn(path: String) -> String Never! {
-    if path == "" -> return "."
+store_repro_path_display: fn(path: String) -> String {
+    if path == "" { return "." }
     path.copy()
 }

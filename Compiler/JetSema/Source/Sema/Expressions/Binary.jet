@@ -1,0 +1,717 @@
+// Checked binary expressions: operand checking, chained comparisons, fixed
+// integer and power widths, and the matrix product.
+use jet_foundation.[
+    ASTTables,
+    AST_EMPTY_CALL_ARG_FLAGS,
+    AST_NODE_GENERATED,
+    AccessConvention,
+    BinOp,
+    BodyHandleOp,
+    CallArg,
+    Diagnostic,
+    ExprNode,
+    Interner,
+    InternerDelta,
+    Name,
+    NodeKind,
+    Span,
+    TPatternPosition,
+    TUnaryOp,
+    TYPE_ID_BOOL,
+    TYPE_ID_FLOAT,
+    TYPE_ID_FLOAT32,
+    TYPE_ID_I64,
+    TYPE_ID_INT,
+    TYPE_ID_STRING,
+    Type,
+    TypeID,
+    TypeView,
+    UnOp,
+    ast_add_expr_ident,
+    ast_add_expr_method_call,
+    ast_add_pattern_absent,
+    ast_over_expr_binary,
+    ast_over_expr_ident,
+    ast_over_expr_int,
+    ast_over_expr_kind,
+    ast_over_expr_paren,
+    ast_over_expr_span,
+    ast_over_expr_unary,
+    compute_shape_dimensions,
+    compute_shape_type,
+    core_source_owns_type,
+    interner,
+    type_identity_equal,
+    type_is_none,
+    type_name,
+    type_none,
+    type_or,
+    type_syntax,
+    type_view,
+    types_intern_syntax,
+    types_make,
+    types_syntax,
+    types_view,
+]
+
+// `Matrix<M, K> * Matrix<K, N>` is the fallible `Matrix<M, N>` product (the
+// Core `matmul`), or None when a side holds no known two-sided Matrix shape
+// or the inner sides differ.
+sema_expr_matrix_product_type: fn(type_table: Interner, type_delta: ^[InternerDelta], lhs: TypeID, rhs: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, lhs) == .Apply(left_head, _) && types_view(type_table, type_delta, rhs) == .Apply(right_head, _) && left_head == "Matrix" && right_head == "Matrix" {
+        left_shape: compute_shape_dimensions(types_syntax(type_table, type_delta, lhs)) ?? return type_none()
+        right_shape: compute_shape_dimensions(types_syntax(type_table, type_delta, rhs)) ?? return type_none()
+        if left_shape[1] != right_shape[0] { return type_none() }
+        named_id: types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_COMPUTE_ERROR})
+        right_shape_id: types_intern_syntax(type_table, ^type_delta, compute_shape_type("Matrix", [Int]{left_shape[0], right_shape[1]}))
+        return types_make(type_table, ^type_delta, TypeView.Result{ok: right_shape_id, err: named_id})
+    }
+    type_none()
+}
+
+sema_expr_is_fixed_int_op: fn(op: BinOp) -> Bool {
+    op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.FloorDiv || op == BinOp.Mod || op == BinOp.Rem || op == BinOp.BitAnd || op == BinOp.BitOr || op == BinOp.BitXor || op == BinOp.Shl || op == BinOp.Shr
+}
+
+sema_expr_integer_literal_expr: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Int -> {
+            int_view: ast_over_expr_int(tables, own, expr)
+            width: int_view.width
+            width == None
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expr)
+            inner: paren_view.value
+            sema_expr_integer_literal_expr(tables, own, inner)
+        }
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, expr)
+            op: unary_view.op
+            inner: unary_view.operand
+            (op == UnOp.Neg || op == UnOp.Complement) && sema_expr_integer_literal_expr(tables, own, inner)
+        }
+        .Binary -> {
+            binary_view: ast_over_expr_binary(tables, own, expr)
+            op: binary_view.op
+            left: binary_view.left
+            right: binary_view.right
+            sema_expr_is_fixed_int_op(op) && sema_expr_integer_literal_expr(tables, own, left) && sema_expr_integer_literal_expr(tables, own, right)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
+    }
+}
+
+sema_expr_fixed_int_expected: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, op: BinOp, expr: ExprNode, expected: TypeID) -> TypeID {
+    if !sema_expr_is_fixed_int_op(op) { return type_none() }
+    wanted: TypeID{id: expected.id}
+    if type_is_none(wanted) { return type_none() }
+    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, wanted)) == .IntN(_, _) && sema_expr_integer_literal_expr(tables, own, expr) {
+        return sema_expr_unwrap_tag(type_table, type_delta, wanted)
+    }
+    type_none()
+}
+
+sema_expr_check_binary: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    if op == BinOp.Add && sema_expr_str_chain_habit(tables, left, right, program, environment, check) == .Val(habit) {
+        check.diagnostics.push(habit)
+        return None
+    }
+    if ast_over_expr_kind(tables, check.tables_own, left) == .Binary {
+        return sema_expr_check_binary_chain(^type_delta, tables, op, left, right, span, expected, program, environment, ^check)
+    }
+    sema_expr_lint_path_prefix(program.registration_graph.interner.names, tables, op, left, right, span, ^check)
+    if (op == BinOp.Eq || op == BinOp.Ne) && sema_expr_wants_expected_form(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, left) && !sema_expr_wants_expected_form(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, right) {
+        checked_rhs: sema_expr_check_operand(^type_delta, tables, op, right, type_none(), program, environment, ^check) ?? return None
+        left_expected: Val(sema_expr_rhs_hint(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, op, checked_rhs.ty, left))
+        checked_lhs: sema_expr_check_operand(^type_delta, tables, op, left, left_expected ?? type_none(), program, environment, ^check) ?? return None
+        return sema_expr_check_binary_operands(^type_delta, tables, op, left, right, span, expected, checked_lhs, program, environment, ^check, checked_right: Val(checked_rhs))
+    }
+    // A failure value compared with an `Err` is read as `Err`
+    // (sema_failure_err_coercion); the `Err` side is checked first to tell.
+    if (op == BinOp.Eq || op == BinOp.Ne) && !sema_expr_wants_expected_form(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, right) && !type_is_none(sema_failure_set_value(^type_delta, tables, left, program, environment, check)) {
+        checked_rhs: sema_expr_check_operand(^type_delta, tables, op, right, type_none(), program, environment, ^check) ?? return None
+        left_expected: if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_rhs.ty)) == TypeView.Named{name: "Err"} { Type?{Val(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Err"})))} } else { Type?{None} }
+        left_expected_id: if left_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+        checked_lhs: sema_expr_check_operand(^type_delta, tables, op, left, left_expected_id, program, environment, ^check) ?? return None
+        return sema_expr_check_binary_operands(^type_delta, tables, op, left, right, span, expected, checked_lhs, program, environment, ^check, checked_right: Val(checked_rhs))
+    }
+    lhs_dec: sema_expr_decimal_lhs_expected(^type_delta, tables, op, sema_expr_decimal_literal_operand(tables, check.tables_own, left, true), right, expected, program, environment, ^check)
+    lhs_expected: if !type_is_none(lhs_dec) { lhs_dec } else { sema_expr_fixed_int_expected(program.registration_graph.interner, type_delta, tables, check.tables_own, op, left, expected) }
+    checked_lhs: sema_expr_check_operand(^type_delta, tables, op, left, lhs_expected, program, environment, ^check) ?? return None
+    sema_expr_check_binary_operands(^type_delta, tables, op, left, right, span, expected, checked_lhs, program, environment, ^check)
+}
+
+// A comparison reads its operands in place, so a string view compared by
+// name (`line == ""`) is no owning destination (sema_string_view_check_read).
+// Only a bare name is read so: any other operand keeps its own positions.
+sema_expr_check_operand: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, operand: ExprNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    compares: op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge || op == BinOp.Compare
+    if !compares || ast_over_expr_kind(tables, check.tables_own, operand) != .Ident {
+        return sema_check_expression(^type_delta, tables, operand, expected, program, environment, ^check)
+    }
+    previous_string_view_read: check.context.allow_string_view_read
+    check.context.allow_string_view_read = true
+    checked: sema_check_expression(^type_delta, tables, operand, expected, program, environment, ^check)
+    check.context.allow_string_view_read = previous_string_view_read
+    checked
+}
+
+// One inner operator of a left-leaning chain (`a + b + c …`): its Binary
+// node and the expectation its value is checked under.
+SemaBinaryLevel: struct {
+    expr: ExprNode,
+    expected: TypeID,
+}
+
+// A left-leaning chain checks in this one frame, not one checking frame per
+// operator, so its length is no source nesting and costs no stack (#6072).
+// Going down, each level runs its lint and computes its left operand's
+// expectation; the innermost left operand is checked; going up, each level
+// checks its right operand and operator and files its node as
+// sema_check_expression does. That is the order checking level by level
+// runs them. Every left operand on the chain shares its innermost one's
+// decimal-literal shape, so that walk runs once.
+sema_expr_check_binary_chain: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    decimal: sema_expr_decimal_literal_operand(tables, check.tables_own, left, true)
+    sema_expr_lint_path_prefix(program.registration_graph.interner.names, tables, op, left, right, span, ^check)
+    ^levels: [SemaBinaryLevel]{}
+    top_dec: sema_expr_decimal_lhs_expected(^type_delta, tables, op, decimal, right, expected, program, environment, ^check)
+    ^operand_expected: if !type_is_none(top_dec) { top_dec } else { sema_expr_fixed_int_expected(program.registration_graph.interner, type_delta, tables, check.tables_own, op, left, expected) }
+    ^operand: left
+    ^operand_op: op
+    loop {
+        if ast_over_expr_kind(tables, check.tables_own, operand) == .Binary {
+            binary_view: ast_over_expr_binary(tables, check.tables_own, operand)
+            level_op: binary_view.op
+            level_left: binary_view.left
+            level_right: binary_view.right
+            level_span: binary_view.span
+            sema_expr_lint_path_prefix(program.registration_graph.interner.names, tables, level_op, level_left, level_right, level_span, ^check)
+            inner_dec: sema_expr_decimal_lhs_expected(^type_delta, tables, level_op, decimal, level_right, operand_expected, program, environment, ^check)
+            inner_expected: if !type_is_none(inner_dec) { inner_dec } else { sema_expr_fixed_int_expected(program.registration_graph.interner, type_delta, tables, check.tables_own, level_op, level_left, operand_expected) }
+            levels.push(SemaBinaryLevel{expr: operand, expected: operand_expected})
+            operand_expected = inner_expected
+            operand = level_left
+            operand_op = level_op
+        } else { break }
+    }
+    ^checked: sema_expr_check_operand(^type_delta, tables, operand_op, operand, operand_expected, program, environment, ^check) ?? return None
+    ^index: levels.len() - 1
+    loop index >= 0 {
+        if ast_over_expr_kind(tables, check.tables_own, levels[index].expr) == .Binary {
+            binary_view: ast_over_expr_binary(tables, check.tables_own, levels[index].expr)
+            level_op: binary_view.op
+            level_left: binary_view.left
+            level_right: binary_view.right
+            level_span: binary_view.span
+            ^value: sema_expr_check_binary_operands(^type_delta, tables, level_op, level_left, level_right, level_span, levels[index].expected, checked, program, environment, ^check) ?? return None
+            if sema_core_type_uses_default_int(program.registration_graph.interner, type_delta, value.ty) { check.context.exact_int_reachable = true }
+            sema_check_record_expr_id(tables, check.tables_own, levels[index].expr, ^value, ^check.context)
+            checked = value.move()
+        }
+        index -= 1
+    }
+    sema_expr_check_binary_operands(^type_delta, tables, op, left, right, span, expected, checked, program, environment, ^check)
+}
+
+// A float power keeps one width, as an operator or as `a.pow(b)`.
+sema_expr_pow_widths_mixed: fn(base: TypeID, exponent: TypeID) -> Bool {
+    (base == TYPE_ID_FLOAT && exponent == TYPE_ID_FLOAT32) || (base == TYPE_ID_FLOAT32 && exponent == TYPE_ID_FLOAT)
+}
+
+sema_expr_pow_width_mismatch: fn(span: Span) -> Diagnostic {
+    sema_error("E0109", span, "`pow` needs both float operands to have the same width", "mixing float widths is not allowed", "convert the operands to the same float width")
+}
+
+// A binary operator whose left operand `left` is checked (`checked_left`):
+// its right operand and the operator. An operator hook checks its argument
+// operand again, as the hook call's argument (sema_expr_check_operator). A
+// right operand that may do more than read names is checked here under an
+// ownership mark, so the hook's check of it starts from the state before
+// this one and its moves count once.
+sema_expr_check_binary_operands: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, span: Span, expected: TypeID, checked_left: ^^TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, checked_right: TExpr?{None}) -> TExpr? {
+    ^operand_fork: SemaOwnershipFork?{None}
+    if checked_right == None && sema_expr_operand_rechecks_effects(tables, check.tables_own, right) {
+        operand_fork = Val(sema_ownership_mark(^check.state))
+    }
+    value: sema_expr_check_binary_operands_marked(^type_delta, tables, op, left, right, span, expected, checked_left, program, environment, ^check, ^operand_fork, checked_right: checked_right)
+    if operand_fork != None { sema_ownership_fork_commit(^check.state) }
+    value
+}
+
+// Whether checking `expr` again does more than read names: any operand but
+// a name or a scalar literal, in parentheses or not.
+sema_expr_operand_rechecks_effects: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    kind: ast_over_expr_kind(tables, own, expr)
+    if kind == .Paren { return sema_expr_operand_rechecks_effects(tables, own, ast_over_expr_paren(tables, own, expr).value) }
+    !(kind == .Ident || kind == .Int || kind == .Float || kind == .Bool || kind == .Char || kind == .Unit)
+}
+
+// sema_expr_check_binary_operands under its operand mark: `operand_fork`
+// stays open until the operator hook rolls the right operand's check back,
+// or anything else is checked after it.
+sema_expr_check_binary_operands_marked: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, span: Span, expected: TypeID, checked_left: ^^TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, operand_fork: ^SemaOwnershipFork?, checked_right: TExpr?{None}) -> TExpr? {
+    ^checked_lhs: checked_left.move()
+    ^checked_rhs_opt: checked_right
+    if checked_rhs_opt == None {
+        ^rhs_expected: type_none()
+        if {
+            sema_expr_layout_compare_literal(program.registration_graph.interner, type_delta, tables, check.tables_own, op, checked_lhs.ty, right) -> {
+                rhs_expected = TYPE_ID_FLOAT
+            }
+            sema_expr_decimal_literal_operand(tables, check.tables_own, right, true) -> {
+                rhs_expected = sema_expr_decimal_rhs_expected(^type_delta, op, checked_lhs.ty, environment, program)
+            }
+            sema_expr_same_type_operator(op) && sema_expr_wants_expected_form(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, right) -> {
+                rhs_expected = sema_expr_rhs_hint(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, op, checked_lhs.ty, right)
+            }
+            // `t == Position` and a `Position ->` arm of `if t == { … }`
+            // read the type name as a `Type` value.
+            (op == BinOp.Eq || op == BinOp.Ne) && sema_type_value_operand(tables, check.tables_own, right) && !type_is_none(sema_type_value_resolved(^type_delta, checked_lhs.ty, program, environment)) -> {
+                rhs_expected = sema_expr_rhs_hint(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, op, checked_lhs.ty, right)
+            }
+            (op == BinOp.Eq || op == BinOp.Ne) && types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_lhs.ty)) == TypeView.Named{name: "Err"} && !type_is_none(sema_failure_set_value(^type_delta, tables, right, program, environment, check)) -> {
+                rhs_expected = types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Err"})
+            }
+            op != BinOp.Shl && op != BinOp.Shr && !type_is_none(sema_expr_fixed_int_expected(program.registration_graph.interner, type_delta, tables, check.tables_own, op, right, expected)) -> {
+                rhs_expected = sema_expr_fixed_int_expected(program.registration_graph.interner, type_delta, tables, check.tables_own, op, right, expected)
+            }
+            else -> {}
+        }
+        if op == BinOp.Eq || op == BinOp.Ne {
+            if ast_over_expr_kind(tables, check.tables_own, right) == .Ident {
+                ident_view: ast_over_expr_ident(tables, check.tables_own, right)
+                bare: ident_view.name
+                bare_span: ident_view.span
+                if sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, bare)) == None {
+                    if sema_pattern_bare_case(^type_delta, checked_lhs.ty, sema_name_text(program, check.context, bare), bare_span, program, environment, check) == .Val(bare_case) {
+                        check.diagnostics.push(bare_case)
+                        return None
+                    }
+                }
+            }
+        }
+        // A number name the other operand's type refuses reads at that type
+        // (Expressions/NumberNames.jet): `price * rate` with `price: Float` and
+        // `rate: 0.5` multiplies two Floats. The left operand is read again only
+        // when the right one is no number name, so one operator adapts one side.
+        right_number: sema_expr_number_operand_read(^type_delta, tables, right, checked_lhs.ty, false, program, environment, ^check)
+        right_handled: right_number.handled
+        ^rhs_checked: right_number.value
+        if right_handled && rhs_checked == None { return None }
+        rhs_expected_id: rhs_expected
+        if !right_handled { rhs_checked = sema_expr_check_operand(^type_delta, tables, op, right, rhs_expected_id, program, environment, ^check) }
+        checked_rhs_opt = rhs_checked
+    }
+    checked_rhs: checked_rhs_opt ?? return None
+    if !sema_expr_number_name_operand(tables, right, program, environment, check) {
+        left_number: sema_expr_number_operand_read(^type_delta, tables, left, checked_rhs.ty, true, program, environment, ^check)
+        if left_number.handled {
+            // The left operand is read again after the mark: its reads stay.
+            if operand_fork != None { sema_ownership_fork_commit(^check.state) }
+            operand_fork = None
+            checked_lhs = left_number.value ?? return None
+        }
+    }
+    // A fractional literal before a Dyn, Complex, or Quaternion operand is a Float, not a Decimal.
+    rhs_precise: sema_expr_precise_name(program.registration_graph.interner, type_delta, checked_rhs.ty)
+    if sema_dyn_float_literal_value(tables, check.tables_own, left) == .Val(number) && (sema_dyn_is_type(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, checked_rhs.ty, environment, program)) || rhs_precise == (Val("Complex")) || rhs_precise == (Val("Quaternion"))) {
+        checked_lhs = sema_node(program.registration_graph.interner, ^check.context, TYPE_ID_FLOAT, NodeKind.FloatLit{value: number}, checked_lhs.span)
+    }
+    // A value whose type is not optional is never None, so `x == None` /
+    // `x != None` would answer the same every time: refused here, before
+    // the lift below turns it into an optional comparison (#6122).
+    if op == BinOp.Eq || op == BinOp.Ne {
+        compared: if {
+            sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, right) -> Val(checked_lhs.ty)
+            sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, left) -> Val(checked_rhs.ty)
+            else -> TypeID?{None}
+        }
+        if compared == .Val(value_ty) {
+            if sema_expr_none_comparison_refused(^type_delta, value_ty, op == BinOp.Eq, span, program, environment, check) == .Val(refused) {
+                check.diagnostics.push(refused)
+                return None
+            }
+            // An optional compared with `None` is the presence test
+            // (S31 `x == None`, `x != None`): it reads the
+            // tag only, so the payload needs no Equatable.
+            if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, value_ty)) == .Option(_) {
+                none_right: sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, right)
+                none_span: if none_right { ast_over_expr_span(tables, check.tables_own, right) } else { ast_over_expr_span(tables, check.tables_own, left) }
+                subject: if none_right { checked_lhs.copy() } else { checked_rhs.copy() }
+                absent_pattern: ast_add_pattern_absent(^check.tables_own, none_span)
+                checked_pattern: sema_check_pattern(^type_delta, tables, subject, absent_pattern, TPatternPosition.Arm, false, false, program, environment, ^check)
+                checked: checked_pattern.checked ?? return None
+                absent: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_BOOL, TExprKind.PatternMatches{subject: checked.subject.copy(), pattern: checked.pattern.copy()}, span)
+                if op == BinOp.Eq {
+                    return sema_expr_expected_owned(^type_delta, absent, expected, environment, program, ^check.diagnostics)
+                }
+                return sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_BOOL, TExprKind.Unary{op: TUnaryOp.Not, operand: absent}, span), expected, environment, program, ^check.diagnostics)
+            }
+        }
+    }
+    // `x == 5` holds only when the optional `x` holds 5, and
+    // `x != 5` is its opposite. The plain side lifts once, so the comparison
+    // is the existing optional equality.
+    equality: op == BinOp.Eq || op == BinOp.Ne
+    lifted_rhs: if equality && types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_lhs.ty)) == .Option(_) { sema_expr_optional_lift(^type_delta, checked_rhs, checked_lhs.ty, checked_rhs.ty, program, environment, check) } else { None }
+    lifted_lhs: if equality && lifted_rhs == None && types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_rhs.ty)) == .Option(_) { sema_expr_optional_lift(^type_delta, checked_lhs, checked_rhs.ty, checked_lhs.ty, program, environment, check) } else { None }
+    lhs: lifted_lhs ?? checked_lhs
+    rhs: lifted_rhs ?? checked_rhs
+    // `a + b`, `a * 2` on fixed arrays of numbers, and `a & b`, `a << 2` on
+    // integer lane types: slot by slot (Expressions/FixedArithmetic.jet).
+    if sema_expr_fixed_elementwise_applies(^type_delta, op, lhs.ty, rhs.ty, program, environment, check) {
+        return sema_expr_check_fixed_binary(^type_delta, tables, op, left, right, lhs, rhs, span, expected, program, environment, ^check)
+    }
+    if op == BinOp.Pow && sema_expr_pow_widths_mixed(lhs.ty, rhs.ty) {
+        check.diagnostics.push(sema_expr_pow_width_mismatch(span))
+        return None
+    }
+    line: sema_source_line_at(environment.source_segments, span) ?? return None
+    // `a.width + 16.0`, `a.right <= b.left`: layout values combine into
+    // layout values and compare into a Constraint (E2932 across axes).
+    layout: sema_expr_check_layout_binary(^type_delta, op, lhs, rhs, span, line, expected, program, environment, ^check)
+    if layout.handled { return layout.value }
+    if sema_dyn_is_type(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, lhs.ty, environment, program)) || sema_dyn_is_type(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, rhs.ty, environment, program)) {
+        if op == BinOp.And || op == BinOp.Or {
+            check.diagnostics.push(sema_dyn_condition_error(span))
+            return None
+        }
+        arithmetic: op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div
+        ordering: op == BinOp.Lt || op == BinOp.Le || op == BinOp.Gt || op == BinOp.Ge
+        if !arithmetic && !ordering && !equality {
+            check.diagnostics.push(sema_error("E0109", span, "`{sema_expr_binary_name(op)}` is not defined for Dyn", "Dyn supports arithmetic, equality and ordered comparisons only", "use a supported Dyn operator"))
+            return None
+        }
+        _df_342_1: sema_dyn_type(program.registration_graph.interner, ^type_delta)
+        dynamic_left: sema_expr_expected(^type_delta, lhs, _df_342_1, environment, program, ^check.diagnostics) ?? return None
+        _df_343_2: sema_dyn_type(program.registration_graph.interner, ^type_delta)
+        dynamic_right: sema_expr_expected(^type_delta, rhs, _df_343_2, environment, program, ^check.diagnostics) ?? return None
+        ty: if arithmetic { sema_dyn_type(program.registration_graph.interner, ^type_delta) } else { TYPE_ID_BOOL }
+        if equality {
+            value: sema_tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.Binary{op: op, overflow: false, line: line, lhs: dynamic_left, rhs: dynamic_right}, span)
+            return sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
+        }
+        site: "{sema_dyn_site(program.registration_graph.interner.names, tables, check.tables_own, left)} {sema_expr_binary_name(op)} {sema_dyn_site(program.registration_graph.interner.names, tables, check.tables_own, right)}"
+        location: sema_expression_panic_location(environment, program, check.scopes, span)
+        operation: if arithmetic { BodyHandleOp.DynBinary{op: sema_expr_binary_name(op), site: site, location: location} } else { BodyHandleOp.DynCompare{op: sema_expr_binary_name(op), site: site, location: location} }
+        value: sema_tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.HandleMethod{receiver: dynamic_left, operation: operation, args: [TExpr]{dynamic_right}}, span)
+        return sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
+    }
+    if op == BinOp.And || op == BinOp.Or {
+        // Each side of `||`/`&&` is reported at its own span.
+        if lhs.ty != TYPE_ID_BOOL {
+            check.diagnostics.push(sema_error("E0110", lhs.span, "the left side of `{sema_expr_binary_name(op)}` must be {sema_type_show(program.registration_graph.interner, type_delta, TYPE_ID_BOOL)}, but this is {sema_type_show(program.registration_graph.interner, type_delta, lhs.ty)}", "logic joins yes/no values", "compare the value to something first"))
+        }
+        if rhs.ty != TYPE_ID_BOOL {
+            check.diagnostics.push(sema_error("E0110", rhs.span, "the right side of `{sema_expr_binary_name(op)}` must be {sema_type_show(program.registration_graph.interner, type_delta, TYPE_ID_BOOL)}, but this is {sema_type_show(program.registration_graph.interner, type_delta, rhs.ty)}", "each side of a logic operator must be a yes/no comparison", "write the full comparison, e.g. `x == 2`"))
+        }
+        if lhs.ty != TYPE_ID_BOOL || rhs.ty != TYPE_ID_BOOL { return None }
+        ty: sema_expr_binary_type(program.registration_graph.interner, ^type_delta, op, lhs.ty, rhs.ty, span, ^check.diagnostics)
+        if type_is_none(ty) { return None }
+        value: TExpr{ty: ty, kind: TExprKind.Binary{op: op, overflow: false, line: line, lhs: lhs, rhs: rhs}, span: span}
+        if sema_expr_expected_keeps(program.registration_graph.interner, type_delta, value.ty, expected) { return Val(value) }
+        return sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
+    }
+
+    sema_expr_lint_zero_divisor(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, op, right, lhs.ty, rhs.ty, span, check.scopes, ^check.diagnostics)
+    // `Int / Int` is the exact Fraction quotient; IR stops a zero divisor at
+    // the operator (`Fraction.from_parts` names the same parts with no operator).
+    if op == BinOp.Div && lhs.ty == TYPE_ID_INT && rhs.ty == TYPE_ID_INT {
+        value: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_FRACTION}), TExprKind.PreciseBuiltin{type_name: "Fraction", function: "quotient", args: [TExpr]{lhs, rhs}}, span)
+        return sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
+    }
+    // E2512: `Matrix * Matrix` matches the left column measure against the
+    // right row measure, and the product is the Core `matmul`, shaped by the
+    // outer measures.
+    if op == BinOp.Mul && types_view(program.registration_graph.interner, type_delta, lhs.ty) == .Apply(left_head, _) && types_view(program.registration_graph.interner, type_delta, rhs.ty) == .Apply(right_head, _) && left_head == "Matrix" && right_head == "Matrix" {
+        left_shape: compute_shape_dimensions(types_syntax(program.registration_graph.interner, type_delta, lhs.ty)) ?? [Int]{}
+        right_shape: compute_shape_dimensions(types_syntax(program.registration_graph.interner, type_delta, rhs.ty)) ?? [Int]{}
+        if left_shape.len() == 2 && right_shape.len() == 2 && left_shape[1] != right_shape[0] {
+            check.diagnostics.push(sema_error("E2512", span, "matrix multiplication needs equal inner sides, but these are {left_shape[1]} and {right_shape[0]}", "the left column measure must match the right row measure", "use `Matrix<{left_shape[0]}, {left_shape[1]}> * Matrix<{left_shape[1]}, {right_shape[1]}>`"))
+            return None
+        }
+        product_type: sema_expr_matrix_product_type(program.registration_graph.interner, ^type_delta, lhs.ty, rhs.ty)
+        if !type_is_none(product_type) {
+            product: sema_call_core_source(^type_delta, "core.compute", "matmul", [TExpr]{lhs, rhs}, product_type, false, span, program, environment, ^check) ?? return None
+            return sema_expr_expected_owned(^type_delta, product, expected, environment, program, ^check.diagnostics)
+        }
+    }
+    if (sema_expr_measurement_type(program.registration_graph.interner, type_delta, lhs.ty) || sema_expr_measurement_type(program.registration_graph.interner, type_delta, rhs.ty)) && (op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div) {
+        measured_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: SEMA_CORE_MEASUREMENT, args: [TypeID]{TYPE_ID_FLOAT}})
+        ^operands: [TExpr]{lhs.copy(), rhs.copy()}
+        loop index in 0..<operands.len() {
+            ^operand: operands[index].copy()
+            if operand.ty != TYPE_ID_FLOAT && sema_expr_numeric_widening_to(program.registration_graph.interner, type_delta, operand.ty, TYPE_ID_FLOAT) != None {
+                operand = sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, operand, TYPE_ID_FLOAT, span, line, ^check.diagnostics) ?? return None
+            }
+            if operand.ty == TYPE_ID_FLOAT {
+                zero: sema_node(program.registration_graph.interner, ^check.context, TYPE_ID_FLOAT, NodeKind.FloatLit{value: 0.0}, span)
+                operand = sema_expression_measurement_source_call(^type_delta, "MeasurementNew", [TExpr]{operand, zero}, measured_type, span, program, environment, ^check) ?? return None
+            }
+            if !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, operand.ty), types_syntax(program.registration_graph.interner, type_delta, measured_type)) {
+                ^_: sema_expr_binary_type(program.registration_graph.interner, ^type_delta, op, lhs.ty, rhs.ty, span, ^check.diagnostics)
+                return None
+            }
+            operands[index] = operand
+        }
+        role: if op == {
+            .Add -> "MeasurementAdd"
+            .Sub -> "MeasurementSub"
+            .Mul -> "MeasurementMul"
+            .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> "MeasurementDiv"
+        }
+        value: sema_expression_measurement_source_call(^type_delta, role, operands, measured_type, span, program, environment, ^check) ?? return None
+        return sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
+    }
+    left_point: if types_view(program.registration_graph.interner, type_delta, lhs.ty) == {
+        .Never -> false
+        .Named(name) -> name.ends_with(".Instant") && core_source_owns_type(name)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+    right_point: if types_view(program.registration_graph.interner, type_delta, rhs.ty) == {
+        .Never -> false
+        .Named(name) -> name.ends_with(".Instant") && core_source_owns_type(name)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+    left_delta: types_view(program.registration_graph.interner, type_delta, lhs.ty) == TypeView.Named{name: SEMA_CORE_DURATION}
+    right_delta: types_view(program.registration_graph.interner, type_delta, rhs.ty) == TypeView.Named{name: SEMA_CORE_DURATION}
+    ^point_method: ""
+    if {
+        op == BinOp.Add && left_point && right_delta -> point_method = "__add"
+        op == BinOp.Add && left_delta && right_point -> point_method = "__delta_add"
+        op == BinOp.Sub && left_point && right_delta -> point_method = "__subtract"
+        op == BinOp.Sub && left_point && right_point -> point_method = "__difference"
+        else -> {}
+    }
+    if point_method != "" {
+        arguments: [CallArg]{
+            {convention: AccessConvention.Read, expr: left, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
+            {convention: AccessConvention.Read, expr: right, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
+        }
+        interned_name_420_0: sema_intern_name(program, ^check.context, "Instant")
+        instant: ast_add_expr_ident(^check.tables_own, interned_name_420_0, span, AST_NODE_GENERATED)
+        interned_name_421_0: sema_intern_name(program, ^check.context, point_method)
+        constructor: ast_add_expr_method_call(^check.tables_own, instant, interned_name_421_0, span, [Type]{}, [Type]{}, arguments, AST_NODE_GENERATED)
+        return sema_check_expression(^type_delta, tables, constructor, expected, program, environment, ^check)
+    }
+    if (op == BinOp.Add && left_point && right_point) || (op == BinOp.Sub && left_delta && right_point) {
+        check.diagnostics.push(sema_error("E0127", span, "`{sema_expr_binary_name(op)}` is not available between `{type_name(types_syntax(program.registration_graph.interner, type_delta, lhs.ty))}` and `{type_name(types_syntax(program.registration_graph.interner, type_delta, rhs.ty))}`", "Time points are positions; only point + delta, point - delta, point - point, and delta + delta are defined", "subtract two Instants for a Duration, or add a Duration to an Instant"))
+        return None
+    }
+    duration: sema_expr_check_duration_binary(program.registration_graph.interner, ^type_delta, op, lhs, rhs, span)
+    if duration != None {
+        return sema_expr_expected(^type_delta, duration, expected, environment, program, ^check.diagnostics)
+    }
+    time: sema_expr_check_time_binary(program.registration_graph.interner, ^type_delta, op, lhs, rhs, span, line)
+    if time != None {
+        return sema_expr_expected(^type_delta, time, expected, environment, program, ^check.diagnostics)
+    }
+    if (types_view(program.registration_graph.interner, type_delta, lhs.ty) == TypeView.Named{name: SEMA_CORE_INSTANT} && types_view(program.registration_graph.interner, type_delta, rhs.ty) == TypeView.Named{name: SEMA_CORE_INSTANT} && op == BinOp.Add) || (types_view(program.registration_graph.interner, type_delta, lhs.ty) == TypeView.Named{name: SEMA_CORE_DURATION} && types_view(program.registration_graph.interner, type_delta, rhs.ty) == TypeView.Named{name: SEMA_CORE_INSTANT} && op == BinOp.Sub) {
+        check.diagnostics.push(sema_error("E0127", span, "`{sema_expr_binary_name(op)}` is not available between `{type_name(types_syntax(program.registration_graph.interner, type_delta, lhs.ty))}` and `{type_name(types_syntax(program.registration_graph.interner, type_delta, rhs.ty))}`", "Time points are positions; only point + delta, point - delta, point - point, and delta + delta are defined", "subtract two Instants for a Duration, or add a Duration to an Instant"))
+        return None
+    }
+    unit_present: sema_expr_unit_fact(type_delta, lhs.ty, environment, program) != None || sema_expr_unit_fact(type_delta, rhs.ty, environment, program) != None || sema_expr_unit_dimension(type_delta, lhs.ty, environment, program) != None || sema_expr_unit_dimension(type_delta, rhs.ty, environment, program) != None
+    unit: sema_expr_check_unit_binary(^type_delta, op, lhs, rhs, span, line, environment, program, ^check.scopes, ^check.context, ^check.diagnostics)
+    if unit != None {
+        return sema_expr_expected(^type_delta, unit, expected, environment, program, ^check.diagnostics)
+    }
+    if unit_present { return None }
+    distinct_lhs: sema_expr_distinct_facts(^type_delta, lhs.ty, program, environment, ^check)
+    distinct_rhs: sema_expr_distinct_facts(^type_delta, rhs.ty, program, environment, ^check)
+    if distinct_lhs != None || distinct_rhs != None {
+        before: check.diagnostics.len()
+        distinct: sema_expr_check_distinct_binary(program.registration_graph.interner, type_delta, op, lhs, rhs, span, line, distinct_lhs, distinct_rhs, ^check)
+        if distinct != None {
+            return sema_expr_expected(^type_delta, distinct, expected, environment, program, ^check.diagnostics)
+        }
+        if check.diagnostics.len() != before { return None }
+        // `<=>`, `<`, `<=`, `>` and `>=` between one distinct type take the
+        // comparability rule: a `#Comparable` distinct orders as its base
+        // does, and any other one reports E0109.
+        comparison: sema_comparability_check_binary(^type_delta, tables, op, lhs, rhs, span, line, program, environment, ^check)
+        if comparison.handled {
+            compared: comparison.value ?? return None
+            return sema_expr_expected(^type_delta, compared, expected, environment, program, ^check.diagnostics)
+        }
+        check.diagnostics.push(sema_expr_op_mismatch(program.registration_graph.interner, type_delta, op, lhs.ty, rhs.ty, span))
+        return None
+    }
+    endian_binary: sema_expr_endian_binary(^type_delta, tables, op, left, right, lhs, rhs, span, expected, program, environment, ^check)
+    if endian_binary.handled { return endian_binary.value }
+    // An exact number (`Decimal`, `Fraction`, `Complex`, `Quaternion`) mixed
+    // with a plain operand or a different precise type takes the precise route
+    // below, which lifts integers/Complex into the wider exact carrier.
+    ^source_operator: false
+    ^core_math_operand: false
+    graph: program.registration_graph
+    if sema_expr_precise_name(program.registration_graph.interner, type_delta, lhs.ty) == sema_expr_precise_name(program.registration_graph.interner, type_delta, rhs.ty) {
+        left_name: sema_expr_type_base_name(program.registration_graph.interner, type_delta, lhs.ty) ?? ""
+        right_name: sema_expr_type_base_name(program.registration_graph.interner, type_delta, rhs.ty) ?? ""
+        caller: sema_scope_caller_row(environment, graph)
+        left_core: sema_type_source_owns_nominal(^type_delta, graph, left_name, caller)
+        right_core: sema_type_source_owns_nominal(^type_delta, graph, right_name, caller)
+        source_operator = left_core || right_core
+        core_math_operand = (left_core && sema_expr_math_leaf_name(program.registration_graph.interner, type_delta, lhs.ty) != None) || (right_core && sema_expr_math_leaf_name(program.registration_graph.interner, type_delta, rhs.ty) != None)
+    }
+    geometry_present: sema_expr_geometry_is_point(program.registration_graph.interner, type_delta, lhs.ty) || sema_expr_geometry_is_delta(program.registration_graph.interner, type_delta, lhs.ty) || sema_expr_geometry_is_point(program.registration_graph.interner, type_delta, rhs.ty) || sema_expr_geometry_is_delta(program.registration_graph.interner, type_delta, rhs.ty)
+    // Equality on a secret-bearing crypto value takes no operator hook, the
+    // type's derived Equatable included: the comparability rule refuses it
+    // (E0312), since ordinary equality could leak the secret through timing.
+    hooks: !(equality && sema_call_reflection_secret_bearing(program.registration_graph.interner, type_delta, lhs.ty))
+    if source_operator && sema_expr_operator_trait(op) != None && hooks {
+        before: check.diagnostics.len()
+        value: sema_expr_check_operator(^type_delta, tables, op, left, right, lhs, rhs, span, expected, program, environment, ^check, line, ^operand_fork)
+        if value != None || check.diagnostics.len() != before { return value }
+        // An exact number with no source hook keeps its built-in exact
+        // operations (the precise route below).
+        if (op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div) && sema_expr_precise_name(program.registration_graph.interner, type_delta, lhs.ty) == None {
+            // A Core lane or linalg type keeps its fixed operand shapes.
+            if core_math_operand {
+                check.diagnostics.push(sema_expr_math_shape_mismatch(program.registration_graph.interner, type_delta, op, lhs.ty, rhs.ty, span))
+                return None
+            }
+            // A Core point or displacement with no hook for this operand
+            // pair names its coordinate spaces (E2520 below), not a missing hook.
+            if !geometry_present {
+                check.diagnostics.push(sema_expr_missing_operator_hook(program.registration_graph.interner, type_delta, op, lhs.ty, span))
+                return None
+            }
+        }
+    }
+    geometry: sema_expr_check_geometry_binary(program.registration_graph.interner, ^type_delta, op, lhs, rhs, span, line, ^check.diagnostics)
+    if geometry != None {
+        return sema_expr_expected(^type_delta, geometry, expected, environment, program, ^check.diagnostics)
+    }
+    if geometry_present { return None }
+    // Operator hooks: a same-typed exact number that implements `Comparable`
+    // (`Decimal`, `Fraction`) orders through its `compare` method; the
+    // arithmetic and equality operators stay on the precise route below.
+    if sema_expr_precise_orders_by_compare(program.registration_graph.interner, type_delta, op, lhs.ty, rhs.ty) {
+        argument: CallArg{convention: AccessConvention.Read, expr: right, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+        call: ast_add_expr_method_call(^check.tables_own, ExprNode{id: left.id}, Name{id: U32{352}}, span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
+        comparison: sema_check_expression(^type_delta, tables, call, type_none(), program, environment, ^check) ?? return None
+        if op == BinOp.Compare {
+            return sema_expr_expected(^type_delta, comparison, expected, environment, program, ^check.diagnostics)
+        }
+        ordering_test: sema_expr_operator_ordering_test(program.registration_graph.interner, ^type_delta, op, comparison, span, line)
+        return sema_expr_expected_owned(^type_delta, ordering_test, expected, environment, program, ^check.diagnostics)
+    }
+    precise: sema_expr_check_precise_binary(program.registration_graph.interner, ^type_delta, op, lhs, rhs, span, line, ^check)
+    if precise != None {
+        return sema_expr_expected(^type_delta, precise, expected, environment, program, ^check.diagnostics)
+    }
+    if sema_expr_precise_name(program.registration_graph.interner, type_delta, lhs.ty) != None || sema_expr_precise_name(program.registration_graph.interner, type_delta, rhs.ty) != None {
+        return None
+    }
+    math_value: sema_expr_check_math_binary(program.registration_graph.interner, ^type_delta, op, lhs, rhs, span, line, ^check.diagnostics)
+    if math_value != None {
+        return sema_expr_expected(^type_delta, math_value, expected, environment, program, ^check.diagnostics)
+    }
+    math_left: sema_expr_type_base_name(program.registration_graph.interner, type_delta, lhs.ty)
+    math_right: sema_expr_type_base_name(program.registration_graph.interner, type_delta, rhs.ty)
+    if (math_left != None && sema_expr_is_math_type_name(math_left ?? "")) || (math_right != None && sema_expr_is_math_type_name(math_right ?? "")) {
+        check.diagnostics.push(sema_expr_math_shape_mismatch(program.registration_graph.interner, type_delta, op, lhs.ty, rhs.ty, span))
+        return None
+    }
+    bound_operator: sema_expr_generic_bound_operator(^type_delta, op, lhs, rhs, span, line, program, environment, check)
+    if bound_operator != None {
+        return sema_expr_expected(^type_delta, bound_operator, expected, environment, program, ^check.diagnostics)
+    }
+    if hooks && (sema_expr_has_numeric_overload(program.registration_graph.interner, type_delta, lhs.ty) || sema_expr_has_numeric_overload(program.registration_graph.interner, type_delta, rhs.ty)) {
+        before: check.diagnostics.len()
+        operator_value: sema_expr_check_operator(^type_delta, tables, op, left, right, lhs, rhs, span, expected, program, environment, ^check, line, ^operand_fork)
+        // A hook that recurses through its own operator (E0361) has no
+        // missing hook to report as well.
+        if operator_value != None || check.diagnostics.len() != before { return operator_value }
+    }
+    comparison: sema_comparability_check_binary(^type_delta, tables, op, lhs, rhs, span, line, program, environment, ^check)
+    if comparison.handled {
+        compared: comparison.value ?? return None
+        return sema_expr_expected(^type_delta, compared, expected, environment, program, ^check.diagnostics)
+    }
+    if (op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div) && (sema_expr_has_numeric_overload(program.registration_graph.interner, type_delta, lhs.ty) || sema_expr_has_numeric_overload(program.registration_graph.interner, type_delta, rhs.ty)) {
+        // Only a named left operand owns a missing hook (E0360); a built-in
+        // left operand (`2 - debt`) has no rule for the pair (E0109).
+        if types_view(program.registration_graph.interner, type_delta, lhs.ty) == {
+            .Named(_) | .Never -> check.diagnostics.push(sema_expr_missing_operator_hook(program.registration_graph.interner, type_delta, op, lhs.ty, span))
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
+                check.diagnostics.push(sema_expr_op_mismatch(program.registration_graph.interner, type_delta, op, lhs.ty, rhs.ty, span))
+            }
+        }
+        return None
+    }
+
+    ^effective_lhs: lhs.copy()
+    ^effective_rhs: rhs.copy()
+    ^target: type_none()
+    if {
+        op == BinOp.Shl || op == BinOp.Shr -> {
+            if sema_expr_is_integer(program.registration_graph.interner, type_delta, lhs.ty) && sema_expr_is_integer(program.registration_graph.interner, type_delta, rhs.ty) {
+                lhs_base: sema_expr_numeric_base(program.registration_graph.interner, type_delta, lhs.ty)
+                rhs_base: sema_expr_numeric_base(program.registration_graph.interner, type_delta, rhs.ty)
+                if types_view(program.registration_graph.interner, type_delta, lhs_base) == .IntN(_, _) && types_view(program.registration_graph.interner, type_delta, rhs_base) == .IntN(_, _) {
+                    // Keep the shift count's own fixed-width signedness and
+                    // width so mixed-sign shifts (`U8 << I8`, `I8 << U64`)
+                    // reach the shift's range trap instead of narrowing into
+                    // the left operand's type first.
+                    if lhs_base != lhs.ty {
+                        effective_lhs = sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, lhs, lhs_base, span, line, ^check.diagnostics) ?? return None
+                    }
+                    if rhs_base != rhs.ty {
+                        effective_rhs = sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, rhs, rhs_base, span, line, ^check.diagnostics) ?? return None
+                    }
+                } else if types_view(program.registration_graph.interner, type_delta, lhs_base) == .IntN(_, _) && rhs_base == TYPE_ID_INT {
+                    if lhs_base != lhs.ty {
+                        effective_lhs = sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, lhs, lhs_base, span, line, ^check.diagnostics) ?? return None
+                    }
+                    effective_rhs = sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, rhs, TYPE_ID_I64, span, line, ^check.diagnostics) ?? return None
+                } else if !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, lhs.ty), types_syntax(program.registration_graph.interner, type_delta, rhs.ty)) || lhs_base != lhs.ty || rhs_base != rhs.ty {
+                    target = lhs_base
+                }
+            }
+        }
+        op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div || op == BinOp.FloorDiv || op == BinOp.Pow || op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Compare || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge -> {
+            target = sema_expr_numeric_join_values(program.registration_graph.interner, type_delta, lhs, rhs)
+        }
+        op == BinOp.Mod || op == BinOp.Rem || op == BinOp.BitAnd || op == BinOp.BitOr || op == BinOp.BitXor -> {
+            if sema_expr_is_integer(program.registration_graph.interner, type_delta, lhs.ty) && sema_expr_is_integer(program.registration_graph.interner, type_delta, rhs.ty) {
+                target = sema_expr_numeric_join_values(program.registration_graph.interner, type_delta, lhs, rhs)
+            }
+        }
+    }
+    if !type_is_none(target) {
+        target_type: sema_expr_numeric_base(program.registration_graph.interner, type_delta, target)
+        effective_lhs = sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, lhs, target_type, span, line, ^check.diagnostics) ?? return None
+        effective_rhs = sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, rhs, target_type, span, line, ^check.diagnostics) ?? return None
+    }
+    if (op == BinOp.Shl || op == BinOp.Shr) && (!sema_expr_is_integer(program.registration_graph.interner, type_delta, effective_lhs.ty) || !sema_expr_is_integer(program.registration_graph.interner, type_delta, effective_rhs.ty)) {
+        _: sema_expr_binary_type(program.registration_graph.interner, ^type_delta, op, effective_lhs.ty, effective_rhs.ty, span, ^check.diagnostics)
+        return None
+    }
+    if op == BinOp.Pow && effective_lhs.ty == TYPE_ID_INT && effective_rhs.ty == TYPE_ID_INT && sema_expr_written_negative_integer(program.registration_graph.interner.names, tables, check.tables_own, right) {
+        exact: sema_expr_negative_int_power(program.registration_graph.interner, ^type_delta, effective_lhs, effective_rhs, line, span)
+        return sema_expr_expected_owned(^type_delta, exact, expected, environment, program, ^check.diagnostics)
+    }
+    if op == BinOp.Add && effective_lhs.ty == TYPE_ID_STRING {
+        check.diagnostics.push(sema_expr_text_plus(program.registration_graph.interner.names, tables, check.tables_own, left, right, span))
+        return None
+    }
+    ty: sema_expr_binary_type(program.registration_graph.interner, ^type_delta, op, effective_lhs.ty, effective_rhs.ty, span, ^check.diagnostics)
+    if type_is_none(ty) { return None }
+    sema_expr_lint_float_comparison(op, effective_lhs, effective_rhs, span, check.context, ^check.diagnostics)
+    ^overflow: false
+    if (op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div) && (sema_expr_is_integer(program.registration_graph.interner, type_delta, effective_lhs.ty) || sema_expr_is_integer(program.registration_graph.interner, type_delta, effective_rhs.ty)) {
+        overflow = true
+    }
+    if op == BinOp.Pow && sema_expr_is_integer(program.registration_graph.interner, type_delta, effective_lhs.ty) { overflow = true }
+    if (op == BinOp.Shl || op == BinOp.Shr) && sema_expr_is_integer(program.registration_graph.interner, type_delta, effective_lhs.ty) {
+        overflow = true
+    }
+    // Built and kept in place (sema_expr_expected copies its borrowed value,
+    // and with it both operand trees, at every level).
+    value: TExpr{ty: ty, kind: TExprKind.Binary{op: op, overflow: overflow, line: line, lhs: effective_lhs, rhs: effective_rhs}, span: span}
+    if sema_expr_expected_keeps(program.registration_graph.interner, type_delta, value.ty, expected) { return Val(value) }
+    sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
+}

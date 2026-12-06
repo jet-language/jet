@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length,capacity,cache; } Text;
 typedef struct { int64_t ns; } Duration;
 _Static_assert(sizeof(Duration)==8,"duration ABI");
@@ -23,9 +24,9 @@ extern Duration *jet_rt_handle_clone_duration(Duration *);
 extern void jet_rt_handle_drop_duration(Duration *);
 extern bool jet_rt_handle_eq_duration(Duration *,Duration *);
 extern int64_t jet_rt_record_get_duration_ns(Duration *);
-extern Text *jet_rt_handle_show_duration(Duration *);
-extern Text *jet_rt_handle_display_duration(Duration *);
-extern Text *jet_rt_handle_debug_duration(Duration *);
+JET_STRING_INTO(jet_rt_handle_show_duration,Duration *)
+JET_STRING_INTO(jet_rt_handle_display_duration,Duration *)
+JET_STRING_INTO(jet_rt_handle_debug_duration,Duration *)
 static struct { void *pointer; int64_t bytes,align; unsigned frees; } watched[16];
 static size_t count;
 static unsigned intercepted;
@@ -41,14 +42,13 @@ static void watch(void *p,int64_t bytes,int64_t align) {
     assert(p && count<16); for(size_t i=0;i<count;++i) assert(watched[i].pointer!=p);
     watched[count].pointer=p; watched[count].bytes=bytes; watched[count].align=align; watched[count++].frees=0;
 }
-// A text is one 104-byte block: its owner word, the 32-byte body the pointer names and 64 inline bytes, plus a separate buffer past them.
-static void watch_text(Text *t) { watch((char *)(t)-8,104,8); if((const char *)t->data!=(const char *)t+32) watch(t->data,t->capacity,1); }
 static void done(void) { assert(intercepted>0); for(size_t i=0;i<count;++i) assert(watched[i].frees==1); count=0; }
-static void text_is(Text *t,const char *s) { assert(t->length==(int64_t)strlen(s)); assert(memcmp(t->data,s,(size_t)t->length)==0); }
-static void golden(Text *a,Text *b,Text *c,const char *s) {
-    assert(a!=b && a!=c && b!=c); text_is(a,s); text_is(b,s); text_is(c,s);
-    watch_text(a); watch_text(b); watch_text(c);
-    jet_rt_string_drop(a); jet_rt_string_drop(b); jet_rt_string_drop(c); done();
+static void value_is(const JetString *v,const char *s) { assert(jet_string_len(v)==(int64_t)strlen(s)); assert(memcmp(jet_string_data(v),s,strlen(s))==0); }
+// Renders are String values; watch() refuses a block seen twice, so no two renders share one.
+static void golden(JetString a,JetString b,JetString c,const char *s) {
+    value_is(&a,s); value_is(&b,s); value_is(&c,s);
+    jet_string_watch_blocks(&a,watch); jet_string_watch_blocks(&b,watch); jet_string_watch_blocks(&c,watch);
+    jet_rt_string_drop((Text *)(void *)&a); jet_rt_string_drop((Text *)(void *)&b); jet_rt_string_drop((Text *)(void *)&c); done();
 }
 static void durations(void) {
     const int64_t raws[]={INT64_MIN,INT64_MAX,-1,0,1};

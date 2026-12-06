@@ -15,7 +15,7 @@ fs_text_has_nul: fn(path: I64) -> Bool {
 // io.Error Display text ("<description> (os error N)").
 #Export(c) jet_fs_metadata_directory_raw: fn(path: I64, ok: I64, error: I64) -> I64 {
     if fs_text_has_nul(path) {
-        rt_text_store(error, jet_rt_string_clone(rt_static_text("file name contained an unexpected NUL byte")))
+        jet_rt_string_clone_into(error, rt_static_text("file name contained an unexpected NUL byte"))
         return I64{0}
     }
     scratch: jet_rt_alloc(I64{160}, I64{8})
@@ -25,10 +25,10 @@ fs_text_has_nul: fn(path: I64) -> Bool {
     directory: (rt_text_word(wrapping(scratch + I64{16})) & I64{61440}) == I64{16384}
     jet_rt_free(scratch, I64{160}, I64{8})
     if failed {
-        rt_text_store(error, host_errno_cause(code))
+        jet_rt_string_builder_finish_into(error, host_errno_cause(code))
         return I64{0}
     }
-    rt_text_put(ok, if directory -> I64{1} else -> I64{0})
+    rt_text_put(ok, if directory { I64{1} } else { I64{0} })
     I64{1}
 }
 
@@ -39,8 +39,18 @@ fs_text_has_nul: fn(path: I64) -> Bool {
 
 // Unix PathBuf.push: an absolute path replaces base; otherwise a separator
 // joins unless base is empty or already ends in one ("a" + "" is "a/").
-#Export(c) jet_fs_host_path_join_raw: fn(base: I64, path: I64) -> I64 {
-    if jet_fs_host_path_is_absolute_raw(path) -> return jet_rt_string_clone(path)
+#Export(c) jet_fs_host_path_join_raw_into: fn(out: I64, base: I64, path: I64) {
+    if jet_fs_host_path_is_absolute_raw(path) {
+        jet_rt_string_clone_into(out, path)
+        return
+    }
+    rt_text_settle(out, rt_fs_host_path_join(base, path))
+}
+
+// jet_fs_host_path_join_raw_into's join as a fresh owner; an absolute `path`
+// replaces `base` as a copy of its bytes.
+rt_fs_host_path_join: fn(base: I64, path: I64) -> I64 {
+    if jet_fs_host_path_is_absolute_raw(path) { return rt_text_copy(rt_text_data(path), rt_text_len(path)) }
     // A fresh unique copy: the join appends to it in place. 0 only after a
     // propagated allocation stop.
     result: rt_text_copy(rt_text_data(base), rt_text_len(base))
@@ -55,10 +65,13 @@ fs_text_has_nul: fn(path: I64) -> Bool {
 
 // std.env.temp_dir on Unix: TMPDIR from the host process environment
 // (present, even empty, wins), else /tmp. Never the logical overlay.
-#Export(c) jet_fs_temp_directory_raw: fn() -> I64 {
+#Export(c) jet_fs_temp_directory_raw_into: fn(out: I64) { rt_text_settle(out, rt_fs_temp_directory()) }
+
+// jet_fs_temp_directory_raw_into's directory as a fresh handle.
+rt_fs_temp_directory: fn() -> I64 {
     value: rt_env_get_lossy(rt_static_text("TMPDIR"))
     if (value != I64{0}) { return value }
-    jet_rt_string_clone(rt_static_text("/tmp"))
+    rt_static_text("/tmp")
 }
 
 // SystemTime.now().duration_since(UNIX_EPOCH).as_nanos() as full decimal
@@ -78,8 +91,8 @@ fs_text_has_nul: fn(path: I64) -> Bool {
             }
         }
     }
-    rt_text_put(available, if (seconds >= I64{0}) -> I64{1} else -> I64{0})
-    rt_text_store(nanos_out, jet_rt_string_builder_finish(text))
+    rt_text_put(available, if (seconds >= I64{0}) { I64{1} } else { I64{0} })
+    jet_rt_string_builder_finish_into(nanos_out, text)
 }
 
 // File.open, seek(Start(offset)), then ONE read of up to count bytes; the
@@ -89,7 +102,7 @@ fs_text_has_nul: fn(path: I64) -> Bool {
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     limit: host_native_int(count)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if !compiler_fs_path(path, HOST_IO_OP_READ, error) -> return I64{0}
+    if !compiler_fs_path(path, HOST_IO_OP_READ, error) { return I64{0} }
     name: fd_c_fs_path(path)
     ^fd: I64{0}
     loop {
@@ -103,7 +116,7 @@ fs_text_has_nul: fn(path: I64) -> Bool {
         ^_: host_call(I64{3}, fd, I64{0}, I64{0})
         return compiler_fs_errno(HOST_IO_OP_READ, path, -sought, error)
     }
-    capacity: if (limit == I64{0}) -> I64{1} else -> limit
+    capacity: if (limit == I64{0}) { I64{1} } else { limit }
     bytes: jet_rt_alloc(capacity, I64{8})
     got: host_call(I64{0}, fd, bytes, limit)
     ^_: host_call(I64{3}, fd, I64{0}, I64{0})

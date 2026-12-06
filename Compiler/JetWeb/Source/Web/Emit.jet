@@ -109,24 +109,31 @@ WebEmitter: struct {
     wired: Bool,
     // Pairs of byte offset in `code` and source line (web_line).
     lines: [Int]{[Int]{}},
-    // The function has a fixed slot: its code is checked (Timing.jet).
+    // The function has a fixed slot: its code is checked (Select.jet
+    // web_select_body).
     timed: Bool{false},
     // Of a timed function: triples of the byte offsets [start, end) in `code`
     // of code one slot alone decides (a shift's count check) and that slot.
     // The fixed-timing check admits that code while the slot is public.
     decided: [Int]{[Int]{}},
+    // The rows of `WebState.errors` web_fail added for this function, which
+    // web_select_body leads with the function's name.
+    failed: [Int]{[Int]{}},
+    // The selector text row of the function's source file (-1: none), which
+    // its stops pass (Select.jet web_numeric_stop).
+    file_text: Int{-1},
 }
 
-web_type_index: fn(st: ^WebState, key: String) -> Int Never! {
+web_type_index: fn(st: ^WebState, key: String) -> Int {
     found: st.type_rows.get(key) ?? -1
-    if found >= 0 -> return found
+    if found >= 0 { return found }
     id: st.types.len()
     st.types.push(key.copy())
     st.type_rows[key.copy()] = id
     id
 }
 
-web_table_index: fn(st: ^WebState, row: Int) -> Int Never! {
+web_table_index: fn(st: ^WebState, row: Int) -> Int {
     if st.slots[row] < 0 {
         st.slots[row] = st.slot_rows.len()
         st.slot_rows.push(row)
@@ -135,10 +142,10 @@ web_table_index: fn(st: ^WebState, row: Int) -> Int Never! {
 }
 
 // The callee of ref (`space`, `name`, `sig`), added once.
-web_ref: fn(st: ^WebState, space: String, name: String, sig: String) -> Int Never! {
+web_ref: fn(st: ^WebState, space: String, name: String, sig: String) -> Int {
     key: "{space}\t{name}\t{sig}"
     found: st.ref_rows.get(key) ?? -1
-    if found >= 0 -> return 0 - found - 1
+    if found >= 0 { return 0 - found - 1 }
     id: st.refs.len()
     st.refs.push(WebRef{space: space.copy(), name: name.copy(), sig: sig.copy()})
     st.ref_rows[key.move()] = id
@@ -146,7 +153,7 @@ web_ref: fn(st: ^WebState, space: String, name: String, sig: String) -> Int Neve
 }
 
 // The signatures of the C memory routines every module defines itself.
-web_helper_sig: fn(symbol: String) -> String Never! {
+web_helper_sig: fn(symbol: String) -> String {
     if symbol == "memcpy" || symbol == "memmove" || symbol == "memset" || symbol == "memcmp" {
         return "lll:l"
     }
@@ -156,83 +163,83 @@ web_helper_sig: fn(symbol: String) -> String Never! {
 // The callee and signature of runtime symbol `symbol` called with the
 // arguments and result of `site`: the module's own function, a helper, the
 // runtime's export (program module), else a C function the host provides.
-web_symbol: fn(st: ^WebState, symbol: String, site: String) -> {callee: Int, sig: String} Never! {
+web_symbol: fn(st: ^WebState, symbol: String, site: String) -> {callee: Int, sig: String} {
     row: st.internal.get(symbol) ?? -1
-    if row >= 0 -> return {callee: row, sig: st.sigs[row].copy()}
+    if row >= 0 { return {callee: row, sig: st.sigs[row].copy()} }
     helper: web_helper_sig(symbol)
-    if helper != "" -> return {callee: web_ref(st, "", symbol, helper), sig: helper}
+    if helper != "" { return {callee: web_ref(^st, "", symbol, helper), sig: helper} }
     if st.app {
         exported: st.exports.get(symbol) ?? ""
-        if exported != "" -> return {callee: web_ref(st, "rt", symbol, exported), sig: exported}
+        if exported != "" { return {callee: web_ref(^st, "rt", symbol, exported), sig: exported} }
     }
-    if st.hosts.get(symbol) == None -> st.errors.push("the web host provides no `{symbol}`")
-    {callee: web_ref(st, "c", symbol, site), sig: site.copy()}
+    if st.hosts.get(symbol) == None { st.errors.push("the web host provides no `{symbol}`") }
+    {callee: web_ref(^st, "c", symbol, site), sig: site.copy()}
 }
 
 // ---------------------------------------------------------------------------
 // Value types.
 
 // The value type of a slot kind, 0 for Unit (no value).
-web_kind_type: fn(kind: IRTypeKind) -> Int Never! {
+web_kind_type: fn(kind: IRTypeKind) -> Int {
     if kind == {
         .Unit -> 0
         .Float -> WASM_F64
         .Float32 -> WASM_F32
-        .Bool | .Int | .Word | .Char | .String | .Pointer | .Aggregate -> WASM_I64
+        .Bool | .Int | .Word | .Char | .Pointer | .Aggregate -> WASM_I64
     }
 }
 
-web_slot_kind: fn(m: IRModule, f: IRFunction, slot: Int) -> IRTypeKind Never! {
+web_slot_kind: fn(m: IRModule, f: IRFunction, slot: Int) -> IRTypeKind {
     m.types[f.slot_type[slot]].kind
 }
 
-web_slot_type: fn(m: IRModule, f: IRFunction, slot: Int) -> Int Never! {
+web_slot_type: fn(m: IRModule, f: IRFunction, slot: Int) -> Int {
     web_kind_type(m.types[f.slot_type[slot]].kind)
 }
 
-web_returns_aggregate: fn(m: IRModule, f: IRFunction) -> Bool Never! {
+web_returns_aggregate: fn(m: IRModule, f: IRFunction) -> Bool {
     f.result >= 0 && m.types[f.result].kind == .Aggregate
 }
 
 // The result letter of `f`, "" for none (Unit, an Aggregate's hidden pointer).
-web_result_letter: fn(m: IRModule, f: IRFunction) -> String Never! {
-    if f.result < 0 -> return ""
+web_result_letter: fn(m: IRModule, f: IRFunction) -> String {
+    if f.result < 0 { return "" }
     ty: web_kind_type(m.types[f.result].kind)
-    if ty == 0 || m.types[f.result].kind == .Aggregate -> return ""
+    if ty == 0 || m.types[f.result].kind == .Aggregate { return "" }
     web_type_letter(ty)
 }
 
 // The signature of IR function `f`.
-web_function_sig: fn(m: IRModule, f: IRFunction) -> String Never! {
-    ^params: if web_returns_aggregate(m, f) -> "l" else -> ""
+web_function_sig: fn(m: IRModule, f: IRFunction) -> String {
+    ^params: if web_returns_aggregate(m, f) { "l" } else { "" }
     loop slot in 0..<f.param_count {
         ty: web_slot_type(m, f, slot)
-        if ty != 0 -> params = "{params}{web_type_letter(ty)}"
+        if ty != 0 { params = "{params}{web_type_letter(ty)}" }
     }
     "{params}:{web_result_letter(m, f)}"
 }
 
 // The width of a fixed-width integer's carrier bits (64 for a whole word).
-web_bits: fn(ty: IRType) -> Int Never! {
-    if ty.kind == .Word && ty.bits > 0 && ty.bits < 64 -> return ty.bits
+web_bits: fn(ty: IRType) -> Int {
+    if ty.kind == .Word && ty.bits > 0 && ty.bits < 64 { return ty.bits }
     64
 }
 
 // Bytes a value of `ty` occupies in memory (X64Select ir_x64_value_width).
-web_value_width: fn(ty: IRType) -> Int Never! {
+web_value_width: fn(ty: IRType) -> Int {
     if ty.kind == {
         .Bool -> 1
         .Float32 -> 4
-        .Word -> if ty.size == 1 || ty.size == 2 || ty.size == 4 -> ty.size else -> 8
-        .Unit | .Int | .Float | .Char | .String | .Pointer | .Aggregate -> 8
+        .Word -> if ty.size == 1 || ty.size == 2 || ty.size == 4 { ty.size } else { 8 }
+        .Unit | .Int | .Float | .Char | .Pointer | .Aggregate -> 8
     }
 }
 
 // Whether comparisons and shifts of `ty` are unsigned.
-web_unsigned: fn(ty: IRType) -> Bool Never! {
+web_unsigned: fn(ty: IRType) -> Bool {
     if ty.kind == {
         .Word -> !ty.signed
-        .Bool | .Char | .Pointer | .String -> true
+        .Bool | .Char | .Pointer -> true
         .Unit | .Int | .Float | .Float32 | .Aggregate -> false
     }
 }
@@ -240,7 +247,7 @@ web_unsigned: fn(ty: IRType) -> Bool Never! {
 // ---------------------------------------------------------------------------
 // The emitter.
 
-web_emitter: fn(m: IRModule, f: IRFunction) -> WebEmitter Never! {
+web_emitter: fn(m: IRModule, f: IRFunction) -> WebEmitter {
     ^locals: [Int]{}
     ^types: [Int]{}
     ^sret: -1
@@ -248,7 +255,7 @@ web_emitter: fn(m: IRModule, f: IRFunction) -> WebEmitter Never! {
         sret = 0
         types.push(WASM_I64)
     }
-    loop _ in 0..<f.slot_type.len() -> locals.push(-1)
+    loop _ in 0..<f.slot_type.len() { locals.push(-1) }
     loop slot in 0..<f.param_count {
         ty: web_slot_type(m, f, slot)
         if ty != 0 {
@@ -266,9 +273,9 @@ web_emitter: fn(m: IRModule, f: IRFunction) -> WebEmitter Never! {
     }
     base: types.len()
     scratch: [Int]{WASM_I64, WASM_I64, WASM_I64, WASM_I64, WASM_F64, WASM_F32, WASM_I64, WASM_I32, WASM_I32}
-    loop ty in scratch -> types.push(ty)
+    loop ty in scratch { types.push(ty) }
     ^areas: [Int]{}
-    loop _ in 0..<f.op.len() -> areas.push(-1)
+    loop _ in 0..<f.op.len() { areas.push(-1) }
     WebEmitter{
         code: [U8]{},
         fixups: [Int]{},
@@ -296,7 +303,7 @@ web_emitter: fn(m: IRModule, f: IRFunction) -> WebEmitter Never! {
 
 // The function's code: its local declarations (runs of one type), its
 // instructions and `end`, with the fixups moved past the declarations.
-web_finish: fn(e: WebEmitter) -> WebBody Never! {
+web_finish: fn(e: WebEmitter) -> WebBody {
     ^runs: [Int]{}
     ^at: e.params
     loop at < e.local_types.len() {
@@ -310,13 +317,13 @@ web_finish: fn(e: WebEmitter) -> WebBody Never! {
         runs.push(ty)
     }
     ^code: [U8]{}
-    wasm_put_unsigned(code, runs.len() /% 2)
+    wasm_put_unsigned(^code, runs.len() /% 2)
     loop index in 0..<(runs.len() /% 2) {
-        wasm_put_unsigned(code, runs[2 * index])
+        wasm_put_unsigned(^code, runs[2 * index])
         code.push(U8{runs[2 * index + 1]})
     }
     shift: code.len()
-    code.extend(e.code)
+    code.extend(e.code.copy())
     code.push(0x0b)
     ^fixups: [Int]{}
     loop index in 0..<(e.fixups.len() /% 2) {
@@ -334,7 +341,7 @@ web_finish: fn(e: WebEmitter) -> WebBody Never! {
 // The line row for the code from here on: a new row when the line changes,
 // replacing a row at the same offset that no code followed (as JetIR
 // X64Select.jet ir_x64_debug_line does for the native image's rows).
-web_line: fn(e: ^WebEmitter, line: Int) Never! {
+web_line: fn(e: ^WebEmitter, line: Int) {
     if line <= 0 {
         return
     }
@@ -353,214 +360,214 @@ web_line: fn(e: ^WebEmitter, line: Int) Never! {
     e.lines.push(line)
 }
 
-web_op: fn(e: ^WebEmitter, byte: Int) Never! { e.code.push(U8{byte}) }
+web_op: fn(e: ^WebEmitter, byte: Int) { e.code.push(U8{byte}) }
 
-web_get: fn(e: ^WebEmitter, local: Int) Never! {
-    web_op(e, 0x20)
-    wasm_put_unsigned(e.code, local)
+web_get: fn(e: ^WebEmitter, local: Int) {
+    web_op(^e, 0x20)
+    wasm_put_unsigned(^e.code, local)
 }
 
-web_set: fn(e: ^WebEmitter, local: Int) Never! {
-    web_op(e, 0x21)
-    wasm_put_unsigned(e.code, local)
+web_set: fn(e: ^WebEmitter, local: Int) {
+    web_op(^e, 0x21)
+    wasm_put_unsigned(^e.code, local)
 }
 
-web_tee: fn(e: ^WebEmitter, local: Int) Never! {
-    web_op(e, 0x22)
-    wasm_put_unsigned(e.code, local)
+web_tee: fn(e: ^WebEmitter, local: Int) {
+    web_op(^e, 0x22)
+    wasm_put_unsigned(^e.code, local)
 }
 
-web_global_get: fn(e: ^WebEmitter, global: Int) Never! {
-    web_op(e, 0x23)
-    wasm_put_unsigned(e.code, global)
+web_global_get: fn(e: ^WebEmitter, global: Int) {
+    web_op(^e, 0x23)
+    wasm_put_unsigned(^e.code, global)
 }
 
-web_global_set: fn(e: ^WebEmitter, global: Int) Never! {
-    web_op(e, 0x24)
-    wasm_put_unsigned(e.code, global)
+web_global_set: fn(e: ^WebEmitter, global: Int) {
+    web_op(^e, 0x24)
+    wasm_put_unsigned(^e.code, global)
 }
 
-web_i64: fn(e: ^WebEmitter, value: Int) Never! {
-    web_op(e, 0x42)
-    wasm_put_signed(e.code, wasm_signed(wasm_unsigned(value, 64), 64))
+web_i64: fn(e: ^WebEmitter, value: Int) {
+    web_op(^e, 0x42)
+    wasm_put_signed(^e.code, wasm_signed(wasm_unsigned(value, 64), 64))
 }
 
-web_i32: fn(e: ^WebEmitter, value: Int) Never! {
-    web_op(e, 0x41)
-    wasm_put_signed(e.code, wasm_signed(wasm_unsigned(value, 32), 32))
+web_i32: fn(e: ^WebEmitter, value: Int) {
+    web_op(^e, 0x41)
+    wasm_put_signed(^e.code, wasm_signed(wasm_unsigned(value, 32), 32))
 }
 
 // f64.const of the IEEE bits `bits`.
-web_f64_bits: fn(e: ^WebEmitter, bits: Int) Never! {
-    web_op(e, 0x44)
-    wasm_put_fixed(e.code, bits, 8)
+web_f64_bits: fn(e: ^WebEmitter, bits: Int) {
+    web_op(^e, 0x44)
+    wasm_put_fixed(^e.code, bits, 8)
 }
 
 // f32.const of the IEEE bits `bits`.
-web_f32_bits: fn(e: ^WebEmitter, bits: Int) Never! {
-    web_op(e, 0x43)
-    wasm_put_fixed(e.code, bits, 4)
+web_f32_bits: fn(e: ^WebEmitter, bits: Int) {
+    web_op(^e, 0x43)
+    wasm_put_fixed(^e.code, bits, 4)
 }
 
 // A load or store: opcode, alignment hint 0 (any address), byte offset.
-web_mem: fn(e: ^WebEmitter, op: Int, offset: Int) Never! {
-    web_op(e, op)
-    wasm_put_unsigned(e.code, 0)
-    wasm_put_unsigned(e.code, offset)
+web_mem: fn(e: ^WebEmitter, op: Int, offset: Int) {
+    web_op(^e, op)
+    wasm_put_unsigned(^e.code, 0)
+    wasm_put_unsigned(^e.code, offset)
 }
 
 // A 0xfc-prefixed instruction.
-web_misc: fn(e: ^WebEmitter, sub: Int) Never! {
-    web_op(e, 0xfc)
-    wasm_put_unsigned(e.code, sub)
+web_misc: fn(e: ^WebEmitter, sub: Int) {
+    web_op(^e, 0xfc)
+    wasm_put_unsigned(^e.code, sub)
 }
 
 // memory.copy of (destination, source, length), all i32, on the stack.
-web_memory_copy: fn(e: ^WebEmitter) Never! {
-    web_misc(e, 10)
-    web_op(e, 0)
-    web_op(e, 0)
+web_memory_copy: fn(e: ^WebEmitter) {
+    web_misc(^e, 10)
+    web_op(^e, 0)
+    web_op(^e, 0)
 }
 
 // memory.fill of (destination, byte, length), all i32, on the stack.
-web_memory_fill: fn(e: ^WebEmitter) Never! {
-    web_misc(e, 11)
-    web_op(e, 0)
+web_memory_fill: fn(e: ^WebEmitter) {
+    web_misc(^e, 11)
+    web_op(^e, 0)
 }
 
-web_wrap: fn(e: ^WebEmitter) Never! { web_op(e, 0xa7) }
+web_wrap: fn(e: ^WebEmitter) { web_op(^e, 0xa7) }
 
 // `if` with no result.
-web_if: fn(e: ^WebEmitter) Never! {
-    web_op(e, 0x04)
-    web_op(e, WEB_VOID)
+web_if: fn(e: ^WebEmitter) {
+    web_op(^e, 0x04)
+    web_op(^e, WEB_VOID)
 }
 
 // `if` producing one value of type `ty`.
-web_if_value: fn(e: ^WebEmitter, ty: Int) Never! {
-    web_op(e, 0x04)
-    web_op(e, ty)
+web_if_value: fn(e: ^WebEmitter, ty: Int) {
+    web_op(^e, 0x04)
+    web_op(^e, ty)
 }
 
-web_else: fn(e: ^WebEmitter) Never! { web_op(e, 0x05) }
+web_else: fn(e: ^WebEmitter) { web_op(^e, 0x05) }
 
-web_end: fn(e: ^WebEmitter) Never! { web_op(e, 0x0b) }
+web_end: fn(e: ^WebEmitter) { web_op(^e, 0x0b) }
 
 // A call of `callee` (an IR function row or a ref), its index patched later.
-web_call: fn(e: ^WebEmitter, callee: Int) Never! {
-    web_op(e, 0x10)
-    web_call_field(e, callee)
+web_call: fn(e: ^WebEmitter, callee: Int) {
+    web_op(^e, 0x10)
+    web_call_field(^e, callee)
 }
 
 // `return_call` of IR function `callee`.
-web_return_call: fn(e: ^WebEmitter, callee: Int) Never! {
-    web_op(e, 0x12)
-    web_call_field(e, callee)
+web_return_call: fn(e: ^WebEmitter, callee: Int) {
+    web_op(^e, 0x12)
+    web_call_field(^e, callee)
 }
 
-web_call_field: fn(e: ^WebEmitter, callee: Int) Never! {
+web_call_field: fn(e: ^WebEmitter, callee: Int) {
     e.fixups.push(e.code.len())
     e.fixups.push(callee)
-    loop _ in 0..<WEB_PADDED -> web_op(e, 0)
+    loop _ in 0..<WEB_PADDED { web_op(^e, 0) }
 }
 
 // call_indirect through table 0 with the code (a table index, i64) on top.
-web_call_indirect: fn(e: ^WebEmitter, st: ^WebState, sig: String) Never! {
-    web_wrap(e)
-    web_op(e, 0x11)
-    wasm_put_unsigned(e.code, web_type_index(st, sig))
-    web_op(e, 0)
+web_call_indirect: fn(e: ^WebEmitter, st: ^WebState, sig: String) {
+    web_wrap(^e)
+    web_op(^e, 0x11)
+    wasm_put_unsigned(^e.code, web_type_index(^st, sig))
+    web_op(^e, 0)
 }
 
 // The zero value of type `ty`.
-web_zero: fn(e: ^WebEmitter, ty: Int) Never! {
-    if ty == WASM_F64 -> return web_f64_bits(e, 0)
-    if ty == WASM_F32 -> return web_f32_bits(e, 0)
-    if ty == WASM_I32 -> return web_i32(e, 0)
-    web_i64(e, 0)
+web_zero: fn(e: ^WebEmitter, ty: Int) {
+    if ty == WASM_F64 { return web_f64_bits(^e, 0) }
+    if ty == WASM_F32 { return web_f32_bits(^e, 0) }
+    if ty == WASM_I32 { return web_i32(^e, 0) }
+    web_i64(^e, 0)
 }
 
 // Pushes slot `slot`'s value (a Unit slot has none).
-web_load: fn(e: ^WebEmitter, slot: Int) Never! {
+web_load: fn(e: ^WebEmitter, slot: Int) {
     local: e.locals[slot]
-    if local >= 0 -> web_get(e, local)
+    if local >= 0 { web_get(^e, local) }
 }
 
 // Pops the value on top into slot `slot` (a Unit slot drops it).
-web_store: fn(e: ^WebEmitter, slot: Int) Never! {
+web_store: fn(e: ^WebEmitter, slot: Int) {
     local: e.locals[slot]
-    if local >= 0 -> return web_set(e, local)
-    web_op(e, 0x1a)
+    if local >= 0 { return web_set(^e, local) }
+    web_op(^e, 0x1a)
 }
 
 // i32: whether slot `slot` (i64) is nonzero.
-web_truth: fn(e: ^WebEmitter, slot: Int) Never! {
-    web_load(e, slot)
-    web_op(e, 0x50)
-    web_op(e, 0x45)
+web_truth: fn(e: ^WebEmitter, slot: Int) {
+    web_load(^e, slot)
+    web_op(^e, 0x50)
+    web_op(^e, 0x45)
 }
 
 // The i64 frame address `offset` bytes into the frame.
-web_frame_address: fn(e: ^WebEmitter, offset: Int) Never! {
+web_frame_address: fn(e: ^WebEmitter, offset: Int) {
     frame: e.frame
-    web_get(e, frame)
+    web_get(^e, frame)
     if offset != 0 {
-        web_i64(e, offset)
-        web_op(e, 0x7c)
+        web_i64(^e, offset)
+        web_op(^e, 0x7c)
     }
 }
 
 // Pushes the i32 address of local `local` (i64) + `offset`; returns the
 // memarg offset still to add (an offset outside u32 is added first).
-web_address: fn(e: ^WebEmitter, local: Int, offset: Int) -> Int Never! {
-    web_get(e, local)
+web_address: fn(e: ^WebEmitter, local: Int, offset: Int) -> Int {
+    web_get(^e, local)
     if offset >= 0 && offset < (1 << 32) {
-        web_wrap(e)
+        web_wrap(^e)
         return offset
     }
-    web_i64(e, offset)
-    web_op(e, 0x7c)
-    web_wrap(e)
+    web_i64(^e, offset)
+    web_op(^e, 0x7c)
+    web_wrap(^e)
     0
 }
 
 // Sign- or zero-extends the low `bits` of the i64 on top to the whole word.
-web_narrow: fn(e: ^WebEmitter, signed: Bool, bits: Int) Never! {
+web_narrow: fn(e: ^WebEmitter, signed: Bool, bits: Int) {
     if bits <= 0 || bits >= 64 {
         return
     }
     if signed {
-        if bits == 8 -> return web_op(e, 0xc2)
-        if bits == 16 -> return web_op(e, 0xc3)
-        if bits == 32 -> return web_op(e, 0xc4)
-        web_i64(e, 64 - bits)
-        web_op(e, 0x86)
-        web_i64(e, 64 - bits)
-        web_op(e, 0x87)
+        if bits == 8 { return web_op(^e, 0xc2) }
+        if bits == 16 { return web_op(^e, 0xc3) }
+        if bits == 32 { return web_op(^e, 0xc4) }
+        web_i64(^e, 64 - bits)
+        web_op(^e, 0x86)
+        web_i64(^e, 64 - bits)
+        web_op(^e, 0x87)
         return
     }
-    web_i64(e, (1 << bits) - 1)
-    web_op(e, 0x83)
+    web_i64(^e, (1 << bits) - 1)
+    web_op(^e, 0x83)
 }
 
 // A call result in the carrier of `ty` (X64Select ir_x64_normalize): a
 // Bool's low byte, a narrow integer's low bits.
-web_normalize: fn(e: ^WebEmitter, ty: IRType) Never! {
+web_normalize: fn(e: ^WebEmitter, ty: IRType) {
     if ty.kind == .Bool {
-        web_i64(e, 255)
-        web_op(e, 0x83)
+        web_i64(^e, 255)
+        web_op(^e, 0x83)
         return
     }
-    if ty.kind == .Word -> web_narrow(e, ty.signed, web_bits(ty))
+    if ty.kind == .Word { web_narrow(^e, ty.signed, web_bits(ty)) }
 }
 
 // The i32 test that the i64 in `local` is an inline Int (bits 63 and 62 agree).
-web_inline_test: fn(e: ^WebEmitter, local: Int) Never! {
-    web_get(e, local)
-    web_get(e, local)
-    web_i64(e, 1)
-    web_op(e, 0x86)
-    web_op(e, 0x85)
-    web_i64(e, 0)
-    web_op(e, 0x59)
+web_inline_test: fn(e: ^WebEmitter, local: Int) {
+    web_get(^e, local)
+    web_get(^e, local)
+    web_i64(^e, 1)
+    web_op(^e, 0x86)
+    web_op(^e, 0x85)
+    web_i64(^e, 0)
+    web_op(^e, 0x59)
 }

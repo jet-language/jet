@@ -13,13 +13,11 @@ use {
     jet_backend.[link_debug_addr]
     jet_debug.[native_attach_permitted]
     jet_driver.[JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE, JET_DRIVER_EXIT_USER_ERROR]
+    jet_environment_names.[ENV_JET_OBSERVE, ENV_JET_PERF_LENSES, ENV_JET_PERF_SAMPLES]
     jet_foundation.[
         CanonicalJSON,
         CanonicalJSONField,
         DEFAULT_EXCLUSIONS,
-        ENV_JET_OBSERVE,
-        ENV_JET_PERF_LENSES,
-        ENV_JET_PERF_SAMPLES,
         SourceIdentity,
         TraceCounter,
         TraceHardware,
@@ -59,48 +57,43 @@ jet_cli_perf_session_args: fn(args: [String]) -> JetCLIPerfSessionArgs JetCLIRea
     loop (index, arg) in args {
         if skip {
             skip = false
-            next
+            skip
         }
         if passthrough || arg == "--" {
             passthrough = true
             // copy: the argument list keeps its word; the child argv owns its own.
             parsed.child_args.push(arg.copy())
-            next
-        }
-        if arg.starts_with("--out=") {
-            parsed.out = Val(arg.slice(6..<arg.len()))
-            next
+            skip
         }
         if arg == "--out" {
-            if index + 1 >= args.len() -> return Err(jet_cli_read_error("`--out` needs a path"))
+            if index + 1 >= args.len() { return Err(jet_cli_read_error("`--out` needs a path")) }
             // copy: the argument list keeps its word; the output path owns its own.
             parsed.out = Val(args[index + 1].copy())
             skip = true
-            next
-        }
-        if arg.starts_with("--capture=") {
-            parsed.allowlist = jet_cli_perf_capture_allowlist(arg.slice(10..<arg.len()))
-            next
+            skip
         }
         if arg == "--capture" {
             if index + 1 >= args.len() {
                 return Err(jet_cli_read_error("`--capture` needs a comma-separated allowlist"))
             }
-            parsed.allowlist = jet_cli_perf_capture_allowlist(args[index + 1])
+            parsed.allowlist = jet_cli_perf_capture_allowlist(args[index + 1])!
             skip = true
-            next
-        }
-        if arg.starts_with("--lens=") {
-            parsed.lenses = jet_cli_perf_session_lenses(arg.slice(7..<arg.len()))
-            next
+            skip
         }
         if arg == "--lens" {
             if index + 1 >= args.len() {
                 return Err(jet_cli_read_error("`--lens` needs one or more of `cpu`, `memory`, `alloc` and `topdown`, comma-separated"))
             }
-            parsed.lenses = jet_cli_perf_session_lenses(args[index + 1])
+            parsed.lenses = jet_cli_perf_session_lenses(args[index + 1])!
             skip = true
-            next
+            skip
+        }
+        if jet_cli_value_flag(arg) && index + 1 < args.len() {
+            // copy: the argument list keeps its words; the child argv owns its own.
+            parsed.child_args.push(arg.copy())
+            parsed.child_args.push(args[index + 1].copy())
+            skip = true
+            skip
         }
         if !arg.starts_with("-") && parsed.source == None && arg.ends_with(".jet") {
             // copy: the argument list keeps its word; the source path owns its own.
@@ -122,23 +115,23 @@ jet_cli_perf_session_lenses: fn(raw: String) -> [String] JetCLIReadError! {
     ^asked: [String]{}
     loop part in raw.split(",") {
         item: part.trim()
-        if item == "" -> next
-        if item != "cpu" && item != "memory" && item != "alloc" && item != "topdown" && item != "causal" {
+        if item.copy() == "" { skip }
+        if item.copy() != "cpu" && item.copy() != "memory" && item.copy() != "alloc" && item.copy() != "topdown" && item.copy() != "causal" {
             return Err(jet_cli_read_error("`--lens` item `{item}` is not a lens; lenses: cpu, memory, alloc, topdown, causal"))
         }
-        if !asked.contains(item.copy()) -> asked.push(item.copy())
+        if !asked.contains(item.copy()) { asked.push(item.copy()) }
     }
     if asked.contains("causal") {
         if asked.contains("memory") || asked.contains("alloc") || asked.contains("topdown") {
-            return Err(jet_cli_read_error("the `causal` lens slows the program down to time its lines, which would skew the other lenses; run it alone with `--lens=causal`"))
+            return Err(jet_cli_read_error("the `causal` lens slows the program down to time its lines, which would skew the other lenses; run it alone with `--lens causal`"))
         }
         return Ok([String]{"cpu", "causal"})
     }
     ^lenses: [String]{}
-    if asked.contains("cpu") -> lenses.push("cpu")
-    if asked.contains("memory") -> lenses.push("memory")
-    if asked.contains("alloc") -> lenses.push("alloc")
-    if asked.contains("topdown") -> lenses.push("topdown")
+    if asked.contains("cpu") { lenses.push("cpu") }
+    if asked.contains("memory") { lenses.push("memory") }
+    if asked.contains("alloc") { lenses.push("alloc") }
+    if asked.contains("topdown") { lenses.push("topdown") }
     if lenses.len() == 0 {
         return Err(jet_cli_read_error("`--lens` needs one or more of `cpu`, `memory`, `alloc` and `topdown`, comma-separated"))
     }
@@ -151,11 +144,11 @@ jet_cli_perf_capture_allowlist: fn(raw: String) -> [String] JetCLIReadError! {
     ^items: [String]{}
     loop part in raw.split(",") {
         item: part.trim()
-        if item == "" -> next
+        if item.copy() == "" { skip }
         if !DEFAULT_EXCLUSIONS.contains(item.copy()) {
             return Err(jet_cli_read_error("`--capture` item `{item}` is not a privacy field; allowed: {DEFAULT_EXCLUSIONS.join(", ")}"))
         }
-        if !items.contains(item.copy()) -> items.push(item.copy())
+        if !items.contains(item.copy()) { items.push(item.copy()) }
     }
     if items.len() == 0 {
         return Err(jet_cli_read_error("`--capture` needs at least one privacy field"))
@@ -164,9 +157,9 @@ jet_cli_perf_capture_allowlist: fn(raw: String) -> [String] JetCLIReadError! {
     Ok(items)
 }
 
-jet_cli_perf_file_is_executable: fn(path: String) -[FS.Read, Time.Wait]> Bool Never! {
-    ^reader: perf_files.open(path) ?? return false
-    head: reader.read_bytes(4) ?? return false
+jet_cli_perf_file_is_executable: fn(path: String) -[FS.Read, Time.Wait]> Bool {
+    ^reader: perf_files.open(path) !! return false
+    head: reader.read_bytes(4) !! return false
     if head.len() >= 4 && head[0] == (U8{127}) && head[1] == (U8{69}) && head[2] == (U8{76}) && head[3] == (U8{70}) {
         return true
     }
@@ -176,21 +169,23 @@ jet_cli_perf_file_is_executable: fn(path: String) -[FS.Read, Time.Wait]> Bool Ne
 // Returns the command argv when `jet perf run` targets a built executable on
 // disk or PATH (not a `.jet` source file), even when later arguments end with
 // `.jet`, else None.
-jet_cli_perf_run_binary_command: fn(action: String, parsed: JetCLIPerfSessionArgs) -[FS, Env, Time.Wait]> [String]? Never! {
-    if action != "run" || parsed.child_args.len() == 0 -> return None
-    start: if parsed.child_args[0] == "--" -> 1 else -> 0
-    if start >= parsed.child_args.len() -> return None
+jet_cli_perf_run_binary_command: fn(action: String, parsed: JetCLIPerfSessionArgs) -[FS, Env, Time.Wait]> [String]? {
+    if action != "run" || parsed.child_args.len() == 0 { return None }
+    start: if parsed.child_args[0] == "--" { 1 } else { 0 }
+    if start >= parsed.child_args.len() { return None }
     target: parsed.child_args[start]
-    if target.starts_with("-") || target.ends_with(".jet") -> return None
+    if target.starts_with("-") || target.ends_with(".jet") { return None }
     ^resolved: ""
-    if perf_files.is_file(target) && jet_cli_perf_file_is_executable(target) {
-        resolved = if target.contains("/") -> "{target}" else -> "./{target}"
-    } else if !target.contains("/") {
-        found: perf_process.which(target) ?? return None
-        if !perf_files.is_file(found) || !jet_cli_perf_file_is_executable(found) -> return None
-        resolved = found
-    } else {
-        return None
+    if {
+        perf_files.is_file(target) && jet_cli_perf_file_is_executable(target) -> {
+            resolved = if target.contains("/") { "{target}" } else { "./{target}" }
+        }
+        !target.contains("/") -> {
+            found: perf_process.which(target) ?? return None
+            if !perf_files.is_file(found) || !jet_cli_perf_file_is_executable(found) { return None }
+            resolved = found
+        }
+        else -> { return None }
     }
     ^command: [String]{resolved}
     loop index in (start + 1)..<parsed.child_args.len() {
@@ -200,30 +195,30 @@ jet_cli_perf_run_binary_command: fn(action: String, parsed: JetCLIPerfSessionArg
 }
 
 // `run_session`. The exit code is the child's.
-jet_cli_perf_session: fn(action: String, args: [String], quiet: Bool, color: Bool) -[FS, Env, Exec, Time, FFI.Asm]> JetDriverVerbOutput Never! {
+jet_cli_perf_session: fn(action: String, args: [String], quiet: Bool, color: Bool) -[FS, Env, Exec, Time, FFI]> JetDriverVerbOutput {
     extension: artifact_extension()
-    parsed: jet_cli_perf_session_args(args) ?? return jet_cli_perf_error(err.message, "run `jet perf {action} <file.jet|executable> [--lens=cpu,memory,alloc,topdown|causal] [--out <path{extension}>]`", color)
+    parsed: jet_cli_perf_session_args(args) !! return jet_cli_perf_error(err.message, "run `jet perf {action} <file.jet|executable> [--lens cpu,memory,alloc,topdown|causal] [--out <path{extension}>]`", color)
     if jet_cli_perf_run_binary_command(action, parsed) == .Val(binary_cmd) {
-        return jet_cli_perf_attach_sampled(binary_cmd.move(), parsed.out, parsed.allowlist, quiet, color)
+        return jet_cli_perf_attach_sampled(^^binary_cmd, parsed.out, parsed.allowlist, quiet, color)
     }
     memory: parsed.lenses.contains("memory")
     if memory && action != "run" {
-        return jet_cli_perf_error("the `memory` lens samples a program's counters, which only `jet perf run` samples", "run `jet perf run <file.jet> --lens=memory`", color)
+        return jet_cli_perf_error("the `memory` lens samples a program's counters, which only `jet perf run` samples", "run `jet perf run <file.jet> --lens memory`", color)
     }
     alloc: parsed.lenses.contains("alloc")
     if alloc && action != "run" {
-        return jet_cli_perf_error("the `alloc` lens snapshots a program's heap, which only `jet perf run` snapshots", "run `jet perf run <file.jet> --lens=alloc`", color)
+        return jet_cli_perf_error("the `alloc` lens snapshots a program's heap, which only `jet perf run` snapshots", "run `jet perf run <file.jet> --lens alloc`", color)
     }
     topdown: parsed.lenses.contains("topdown")
     if topdown && action != "run" {
-        return jet_cli_perf_error("the `topdown` lens samples a program's top-down events, which only `jet perf run` samples", "run `jet perf run <file.jet> --lens=cpu,topdown`", color)
+        return jet_cli_perf_error("the `topdown` lens samples a program's top-down events, which only `jet perf run` samples", "run `jet perf run <file.jet> --lens cpu,topdown`", color)
     }
     causal: parsed.lenses.contains("causal")
     if causal && action != "run" {
-        return jet_cli_perf_error("the `causal` lens experiments on a program's timing, which only `jet perf run` does", "run `jet perf run <file.jet> --lens=causal`", color)
+        return jet_cli_perf_error("the `causal` lens experiments on a program's timing, which only `jet perf run` does", "run `jet perf run <file.jet> --lens causal`", color)
     }
     exe: perf_sys.executable()
-    if exe == "" -> return jet_cli_perf_failed("cannot resolve the jet executable", color)
+    if exe == "" { return jet_cli_perf_failed("cannot resolve the jet executable", color) }
     // `jet run --observe` links the program's observation start and starts
     // the program's observation, and only the program's: jet itself runs
     // unobserved, so the program runs in jet's place, under the session's
@@ -233,8 +228,8 @@ jet_cli_perf_session: fn(action: String, args: [String], quiet: Bool, color: Boo
     // allocated them.
     ^argv: [String]{exe, action}
     observed_run: action == "run"
-    if observed_run -> argv.push("--observe")
-    if alloc -> argv.push("--checked-alloc")
+    if observed_run { argv.push("--observe") }
+    if alloc { argv.push("--checked-alloc") }
     loop arg in parsed.child_args {
         // copy: the parsed argv keeps its words; the spawn owns its own.
         argv.push(arg.copy())
@@ -264,7 +259,7 @@ jet_cli_perf_session: fn(action: String, args: [String], quiet: Bool, color: Boo
             }
         }
     }
-    child: spec.spawn() ?? return jet_cli_perf_failed("cannot start `jet {action}`: {err}", color)
+    child: spec.spawn() !! return jet_cli_perf_failed("cannot start `jet {action}`: {err:Debug}", color)
     pid: child.id()
     started: perf_time.instant()
     ^observed: JetCLIPerfSessionObserved{root: [JetCLIPerfObservation]{}, program: [JetCLIPerfObservation]{}, program_pid: None}
@@ -272,13 +267,13 @@ jet_cli_perf_session: fn(action: String, args: [String], quiet: Bool, color: Boo
     loop {
         // The root's last stat while it lives binds its final publication,
         // which is read after the reap.
-        if jet_cli_perf_process_stat(pid) == .Ok(stat) -> alive = Val(stat)
-        exited: child.exited() ?? return jet_cli_perf_failed("cannot wait for `jet {action}`: {err}", color)
-        if exited -> break
-        if parsed.source != None -> jet_cli_perf_session_observe(observed, pid)
+        if jet_cli_perf_process_stat(pid) == .Ok(stat) { alive = Val(stat) }
+        exited: child.exited() !! return jet_cli_perf_failed("cannot wait for `jet {action}`: {err:Debug}", color)
+        if exited { break }
+        if parsed.source != None { jet_cli_perf_session_observe(^observed, pid) }
         perf_time.sleep(25ms)
     }
-    receipt: child.wait() ?? return jet_cli_perf_failed("cannot wait for `jet {action}`: {err}", color)
+    receipt: child.wait() !! return jet_cli_perf_failed("cannot wait for `jet {action}`: {err:Debug}", color)
     // The session's wall, spawn to exit, the run's wall sample: a duration on
     // the session's clock, never a moment on the program's.
     wall: checked(U64{started.elapsed().ns}) ?? U64{0}
@@ -287,9 +282,9 @@ jet_cli_perf_session: fn(action: String, args: [String], quiet: Bool, color: Boo
     // gets its final observation, however short it was.
     published: observed.root.len() > 0 && observed.root[observed.root.len() - 1].live.runtime.exit
     if parsed.source != None && !published && alive == .Val(stat) {
-        cpu: if receipt.user_cpu_ns == .Val(user) && receipt.system_cpu_ns == .Val(system) -> Val(user + system) else -> Int?{None}
+        cpu: if receipt.user_cpu_ns == .Val(user) && receipt.system_cpu_ns == .Val(system) { Val(user + system) } else { Int?{None} }
         if jet_cli_perf_live_read_reaped(pid, stat, cpu) == .Ok(live) {
-            jet_cli_perf_session_keep(observed.root, jet_cli_perf_observed(live))
+            jet_cli_perf_session_keep(^observed.root, jet_cli_perf_observed(live))
         }
     }
     // Under `jet run --observe` only the program publishes, so what the
@@ -301,15 +296,15 @@ jet_cli_perf_session: fn(action: String, args: [String], quiet: Bool, color: Boo
         else -> [JetCLIPerfObservation]{}
     }
     ^counters: [TraceCounter]{}
-    if memory -> counters = jet_cli_perf_counters_read(samples)
+    if memory { counters = jet_cli_perf_counters_read(samples) }
     sampler: jet_cli_perf_pc_read(samples)
     pc: jet_cli_perf_pc_json(sampler)
     ^sampled: JetCLIPerfSamples?{None}
     if samples == .Val(file) {
-        records: jet_cli_perf_samples_records(file) ?? return jet_cli_perf_failed(err.message, color)
+        records: jet_cli_perf_samples_records(file) !! return jet_cli_perf_failed(err.message, color)
         sampled = jet_cli_perf_samples_read(file, records, parsed.source ?? "", counters, sampler)
     }
-    reason: if parsed.source == None -> "source sampling requires a source capture" else -> "source sampling requires a readable `.jet` source"
+    reason: if parsed.source == None { "source sampling requires a source capture" } else { "source sampling requires a readable `.jet` source" }
     ^capture: jet_cli_perf_capture_new(trace_profile_unsupported(reason), [SourceIdentity]{})
     if parsed.source == .Val(source) {
         // A missing or unreadable source still gets a schema-valid skeleton.
@@ -319,9 +314,9 @@ jet_cli_perf_session: fn(action: String, args: [String], quiet: Bool, color: Boo
             }
         }
     }
-    if memory -> jet_cli_perf_counters_profile(capture.profile, counters)
+    if memory { jet_cli_perf_counters_profile(^capture.profile, counters) }
     // The receipt reads the allowlist before the policy takes it.
-    stamped: jet_cli_perf_session_receipt(action, argv, parsed.source, parsed.allowlist, samples != None, parsed.lenses, pc, JET_CLI_PERF_SAMPLE_US) ?? return jet_cli_perf_failed(err.message, color)
+    stamped: jet_cli_perf_session_receipt(action, argv, parsed.source, parsed.allowlist, samples != None, parsed.lenses, pc, JET_CLI_PERF_SAMPLE_US) !! return jet_cli_perf_failed(err.message, color)
     capture.receipts.push(stamped)
     if topdown && samples == .Val(file) {
         if parsed.source == .Val(source) {
@@ -337,10 +332,10 @@ jet_cli_perf_session: fn(action: String, args: [String], quiet: Bool, color: Boo
     if samples == .Val(file) && parsed.source == .Val(source) {
         if {
             sampled == .Val(found) -> {
-                jet_cli_perf_log_spans_read(capture, "{file}.spans", source, 0, found.timed)
+                jet_cli_perf_log_spans_read(^capture, "{file}.spans", source, 0, found.timed)
             }
             else -> {
-                jet_cli_perf_log_spans_read(capture, "{file}.spans", source, 0, [JetCLIPerfTimed]{})
+                jet_cli_perf_log_spans_read(^capture, "{file}.spans", source, 0, [JetCLIPerfTimed]{})
             }
         }
     }
@@ -350,11 +345,11 @@ jet_cli_perf_session: fn(action: String, args: [String], quiet: Bool, color: Boo
             // have ended, then the I/O rows take the transfers; past the
             // task row limit, the `tasks` section counts every task.
             took: jet_cli_perf_task_samples(found.timed)
-            jet_cli_perf_waits_read(capture, found.waits.move(), found.wakes, found.spawns, took, found.transfers, source, 0)
+            jet_cli_perf_waits_read(^capture, found.waits.move(), found.wakes, found.spawns, took, found.transfers, source, 0)
             if jet_cli_perf_tasks_section(capture.task_ids, capture.task_phases, found.spawns, took) == .Val(section) {
                 capture.receipts.push(section)
             }
-            jet_cli_perf_io_read(capture, found.transfers.move(), source, 0)
+            jet_cli_perf_io_read(^capture, found.transfers.move(), source, 0)
             if causal {
                 if jet_cli_perf_causal_tasks_section("{source}", found.experiments, found.tasks) == .Val(section) {
                     capture.receipts.push(section)
@@ -367,7 +362,7 @@ jet_cli_perf_session: fn(action: String, args: [String], quiet: Bool, color: Boo
             if jet_cli_perf_helpers_section("{source}", found.lines, found.functions, found.sources, found.source_at) == .Val(section) {
                 capture.receipts.push(section)
             }
-            if jet_cli_perf_session_heaps(source.move(), found.heaps.move()) == .Val(section) {
+            if jet_cli_perf_session_heaps(^^source, found.heaps.move()) == .Val(section) {
                 capture.receipts.push(section)
             }
             if jet_cli_perf_threads_section(found.threads.move(), found.threads_claimed) == .Val(section) {
@@ -379,7 +374,7 @@ jet_cli_perf_session: fn(action: String, args: [String], quiet: Bool, color: Boo
             if jet_cli_perf_records_section(found.records_lost, "the samples file refused their writes") == .Val(section) {
                 capture.receipts.push(section)
             }
-            if found.instructions.move() == .Val(section) -> capture.receipts.push(section)
+            if found.instructions.move() == .Val(section) { capture.receipts.push(section) }
         }
     }
     ^full: [String]{action}
@@ -387,9 +382,9 @@ jet_cli_perf_session: fn(action: String, args: [String], quiet: Bool, color: Boo
         // copy: the perf argv keeps its words; the trace's recorded argv owns its own.
         full.push(arg.copy())
     }
-    path: jet_cli_perf_session_write(capture, action, full, parsed.out) ?? return jet_cli_perf_failed(err.message, color)
-    code: if receipt.signal != None -> 1 else -> receipt.code
-    JetDriverVerbOutput{stdout: "", stderr: if quiet -> "" else -> "Trace: {path}\n", exit_code: code}
+    path: jet_cli_perf_session_write(capture, action, full, parsed.out) !! return jet_cli_perf_failed(err.message, color)
+    code: if receipt.signal != None { 1 } else { receipt.code }
+    JetDriverVerbOutput{stdout: "", stderr: if quiet { "" } else { "Trace: {path}\n" }, exit_code: code}
 }
 
 // `attach`: one point capture of a running process. A devserver browser
@@ -398,13 +393,13 @@ jet_cli_perf_session: fn(action: String, args: [String], quiet: Bool, color: Boo
 // source the run published. A process that
 // publishes neither, as the jet CLI and a program run without `--observe`
 // do, is sampled from outside for a second: the trace and the attach show
-// which of its functions its CPU was in (Outside.jet). With `--lens=alloc`,
+// which of its functions its CPU was in (Outside.jet). With `--lens alloc`,
 // the trace also holds a heap snapshot the program takes while it runs
 // (jet_cli_perf_attach_heap). With `--follow`, its zones window stays open
 // until Ctrl-C or the program's end, each row printed as it arrives
 // (Follow.jet). Without a pid, it attaches to the one observed program of
 // this user that runs.
-jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exec, IO, Time, FFI.Asm]> JetDriverVerbOutput Never! {
+jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exec, IO, Time, FFI, State.Replace]> JetDriverVerbOutput {
     ^pid: Int?{None}
     ^out: String?{None}
     ^source: String?{None}
@@ -424,7 +419,7 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
     ^hot: ""
     // How a follow ended, and the rows it couldn't keep or read.
     ^said: ""
-    // `--lens=counts` and `--lens=syscalls`, and the command after `--`
+    // `--lens counts` and `--lens syscalls`, and the command after `--`
     // they count and trace.
     ^counts: false
     ^syscalls: false
@@ -433,94 +428,82 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
     loop (index, arg) in args {
         if skip {
             skip = false
-            next
+            skip
         }
         if arg == "--" {
             command = Val(jet_cli_tail(args, index + 1))
             break
         }
-        if arg.starts_with("--lens=") {
-            loop lens in arg.slice(7..<arg.len()).split(",") {
+        value: if index + 1 < args.len() { args[index + 1].copy() } else { "" }  // copy: the argument list keeps its word.
+        if arg == "--lens" {
+            loop lens in value.split(",") {
                 if {
                     lens == "alloc" -> alloc = true
                     lens == "counts" -> counts = true
                     lens == "syscalls" -> { syscalls = true }
                     else -> {
-                        return jet_cli_perf_error("`{arg}` names a lens attach doesn't take: it takes `alloc` on a running program, and `counts` and `syscalls` on a command after `--`", "attach with `--lens=alloc` for a heap snapshot, `--lens=counts -- <command>` to count a command's work, `--lens=syscalls -- <command>` to trace its system calls, or no lens for the flight ring", color)
+                        return jet_cli_perf_error("`--lens {value}` names a lens attach doesn't take: it takes `alloc` on a running program, and `counts` and `syscalls` on a command after `--`", "attach with `--lens alloc` for a heap snapshot, `--lens counts -- <command>` to count a command's work, `--lens syscalls -- <command>` to trace its system calls, or no lens for the flight ring", color)
                     }
                 }
             }
-            next
+            skip = true
+            skip
         }
-        if skip {
-            skip = false
-            next
-        }
-        if arg.starts_with("--zones=") {
-            zones_ms = jet_cli_perf_attach_window(arg.slice(8..<arg.len())) ?? return jet_cli_perf_error("`{arg}` isn't a window jet understands", "write how long to record zones, as `--zones=500ms` or `--zones=2s`", color)
-            next
+        if arg == "--zones" {
+            zones_ms = jet_cli_perf_attach_window(value) ?? return jet_cli_perf_error("`--zones {value}` isn't a window jet understands", "write how long to record zones, as `--zones 500ms` or `--zones 2s`", color)
+            skip = true
+            skip
         }
         if arg == "--follow" {
             follow = true
-            next
+            skip
         }
-        if arg.starts_with("--for=") {
-            window: jet_cli_perf_attach_window(arg.slice(6..<arg.len())) ?? 0
+        if arg == "--for" {
+            window: jet_cli_perf_attach_window(value) ?? 0
             if window <= 0 || window > JET_CLI_PERF_OUTSIDE_LONGEST_MS {
-                return jet_cli_perf_error("`{arg}` isn't a window jet understands", "write how long to sample from outside, at most 10 minutes, as `--for=500ms` or `--for=20s`", color)
+                return jet_cli_perf_error("`--for {value}` isn't a window jet understands", "write how long to sample from outside, at most 10 minutes, as `--for 500ms` or `--for 20s`", color)
             }
             for_ms = window
-            next
-        }
-        if arg.starts_with("--out=") {
-            out = Val(arg.slice(6..<arg.len()))
-            next
+            skip = true
+            skip
         }
         if arg == "--out" {
             if index + 1 >= args.len() {
                 return jet_cli_perf_error("`--out` needs a path", JET_CLI_PERF_FIX, color)
             }
             // copy: the argument list keeps its word; the output path owns its own.
-            out = Val(args[index + 1].copy())
+            out = Val(value.copy())
             skip = true
-            next
-        }
-        if arg.starts_with("--source=") {
-            source = Val(arg.slice(9..<arg.len()))
-            next
+            skip
         }
         if arg == "--source" {
             if index + 1 >= args.len() {
                 return jet_cli_perf_error("`--source` needs a `.jet` path", JET_CLI_PERF_FIX, color)
             }
             // copy: the argument list keeps its word; the source path owns its own.
-            source = Val(args[index + 1].copy())
+            source = Val(value.copy())
             skip = true
-            next
-        }
-        if arg.starts_with("--capture=") {
-            allowlist = jet_cli_perf_capture_allowlist(arg.slice(10..<arg.len())) ?? return jet_cli_perf_error(err.message, JET_CLI_PERF_FIX, color)
-            next
+            skip
         }
         if arg == "--capture" {
             if index + 1 >= args.len() {
                 return jet_cli_perf_error("`--capture` needs a comma-separated allowlist", JET_CLI_PERF_FIX, color)
             }
-            allowlist = jet_cli_perf_capture_allowlist(args[index + 1]) ?? return jet_cli_perf_error(err.message, JET_CLI_PERF_FIX, color)
+            allowlist = jet_cli_perf_capture_allowlist(args[index + 1]) !! return jet_cli_perf_error(err.message, JET_CLI_PERF_FIX, color)
             skip = true
-            next
+            skip
         }
         if arg.starts_with("-") {
             return jet_cli_perf_report("E2102", "unknown `jet perf attach` flag `{arg}`", JET_CLI_PERF_FIX, color)
         }
-        value: Int.parse(arg) ?? return jet_cli_perf_attach_which("`{arg}` isn't a process id, so jet can't tell which process to attach to", "name the process by its pid, a whole number: `jet perf attach <pid> --source <file.jet>`", color)
-        if value < 0 || value > 4294967295 {
+        number: Int.parse(arg) !! return jet_cli_perf_attach_which("`{arg}` isn't a process id, so jet can't tell which process to attach to", "name the process by its pid, a whole number: `jet perf attach <pid> --source <file.jet>`", color)
+        if number < 0 || number > 4294967295 {
             return jet_cli_perf_attach_which("`{arg}` isn't a process id, so jet can't tell which process to attach to", "name the process by its pid, a whole number: `jet perf attach <pid> --source <file.jet>`", color)
         }
         if pid == .Val(first) {
-            return jet_cli_perf_attach_which("`jet perf attach` was given two process ids, `{first}` and `{value}`", "attach to one of them at a time: `jet perf attach {first} --source <file.jet>`", color)
+            return jet_cli_perf_attach_which("`jet perf attach` was given two process ids, `{first}` and `{number}`", "attach to one of them at a time: `jet perf attach {first} --source <file.jet>`", color)
         }
-        pid = Val(value)
+        pid = Val(number)
     }
     if command == .Val(words) {
         if pid == .Val(first) {
@@ -530,23 +513,23 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
             return jet_cli_perf_error("`jet perf attach --` names no command", "write the command after `--`: `jet perf attach -- <command>`", color)
         }
         if for_ms > 0 || zones_ms > 0 || source != None || alloc || follow {
-            return jet_cli_perf_error("`--for=`, `--zones=`, `--source` and `--lens=alloc` read a running process, as `--follow` does, and a command after `--` runs from its start to its end", "drop them to sample, count or trace the command, or start it and attach to its pid", color)
+            return jet_cli_perf_error("`--for`, `--zones`, `--source` and `--lens alloc` read a running process, as `--follow` does, and a command after `--` runs from its start to its end", "drop them to sample, count or trace the command, or start it and attach to its pid", color)
         }
         if syscalls {
-            return jet_cli_perf_attach_syscalls(words.move(), counts, out, allowlist, quiet, color)
+            return jet_cli_perf_attach_syscalls(^^words, counts, out, allowlist, quiet, color)
         }
-        if counts -> return jet_cli_perf_attach_command(words, out, allowlist, quiet, color)
+        if counts { return jet_cli_perf_attach_command(words, out, allowlist, quiet, color) }
         // No lens: the kernel samples the command's CPU from outside it.
-        return jet_cli_perf_attach_sampled(words.move(), out, allowlist, quiet, color)
+        return jet_cli_perf_attach_sampled(^^words, out, allowlist, quiet, color)
     }
     if syscalls {
-        return jet_cli_perf_report("E2102", "`--lens=syscalls` traces a command from its start, and a running process has started already", "run `jet perf attach --lens=syscalls -- <command>`", color)
+        return jet_cli_perf_report("E2102", "`--lens syscalls` traces a command from its start, and a running process has started already", "run `jet perf attach --lens syscalls -- <command>`", color)
     }
     if counts {
-        return jet_cli_perf_error("`--lens=counts` counts a command from its start, and a running process has started already", "run `jet perf attach --lens=counts -- <command>`", color)
+        return jet_cli_perf_error("`--lens counts` counts a command from its start, and a running process has started already", "run `jet perf attach --lens counts -- <command>`", color)
     }
     if follow && (zones_ms > 0 || alloc || for_ms > 0) {
-        return jet_cli_perf_error("`--follow` keeps the window open until Ctrl-C or the program's end, and `--zones=`, `--for=` and `--lens=alloc` each take one capture", "drop `--follow` for one capture, or drop the others to follow the program", color)
+        return jet_cli_perf_error("`--follow` keeps the window open until Ctrl-C or the program's end, and `--zones`, `--for` and `--lens alloc` each take one capture", "drop `--follow` for one capture, or drop the others to follow the program", color)
     }
     target_pid: pid ?? {
         found: jet_cli_perf_observed_programs()
@@ -555,19 +538,19 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
         }
         if found.len() > 1 {
             ^named: [String]{}
-            loop program in found -> named.push("{program.pid} {program.source}")
-            again: if follow -> " --follow" else -> ""
+            loop program in found { named.push("{program.pid} {program.source}") }
+            again: if follow { " --follow" } else { "" }
             return jet_cli_perf_attach_which("{found.len()} observed programs of yours are running: {named.join(", ")}", "run `jet perf attach {found[0].pid}{again}`", color)
         }
         found[0].pid
     }
     if alloc && source == None {
-        return jet_cli_perf_error("`--lens=alloc` names each live block by its line in `--source`, which is missing", "run `jet perf attach {target_pid} --lens=alloc --source <file.jet>`", color)
+        return jet_cli_perf_error("`--lens alloc` names each live block by its line in `--source`, which is missing", "run `jet perf attach {target_pid} --lens alloc --source <file.jet>`", color)
     }
     if for_ms > 0 && source != None {
-        return jet_cli_perf_error("`--for=` sets how long jet samples a process from outside, and `--source` reads what the program publishes instead", "attach with `--zones=<duration>` for a window on what it publishes, or drop `--source` to sample it from outside", color)
+        return jet_cli_perf_error("`--for` sets how long jet samples a process from outside, and `--source` reads what the program publishes instead", "attach with `--zones <duration>` for a window on what it publishes, or drop `--source` to sample it from outside", color)
     }
-    status: perf_files.read("/proc/{target_pid}/status") ?? return jet_cli_perf_attach_unobserved(target_pid, "it isn't running, or this user can't see it", "start the program with `jet run --observe`, then attach to the pid it runs as", color)
+    status: perf_files.read("/proc/{target_pid}/status") !! return jet_cli_perf_attach_unobserved(target_pid, "it isn't running, or this user can't see it", "start the program with `jet run --observe`, then attach to the pid it runs as", color)
     // An attach needs what a debugger's does: the process
     // is this user's and the system lets jet trace it. Asked before anything
     // of it is read, and refused with the debugger's own report.
@@ -603,7 +586,7 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
         .Ok(found) -> browser = found
         .Err(failure) -> return jet_cli_perf_failed(failure.message, color)
     }
-    // `--for=` reads nothing the program publishes, so it names no source:
+    // `--for` reads nothing the program publishes, so it names no source:
     // an observed program is sampled from outside for that window too.
     if browser == None && source == None && observations.len() == 1 && for_ms == 0 {
         source = jet_cli_perf_published_source(target_pid, observations[0].live.source_id)
@@ -614,7 +597,7 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
                 return jet_cli_perf_error("process {target_pid} is a devserver browser session, whose heap jet does not track", "attach to a program started with `jet run --observe --checked-alloc <file.jet>`", color)
             }
             if for_ms > 0 {
-                return jet_cli_perf_error("process {target_pid} is a devserver browser session, which its relay's rows describe, so jet doesn't sample it from outside for `--for=`", "attach without `--for=`", color)
+                return jet_cli_perf_error("process {target_pid} is a devserver browser session, which its relay's rows describe, so jet doesn't sample it from outside for `--for`", "attach without `--for`", color)
             }
             if follow {
                 return jet_cli_perf_error("process {target_pid} is a devserver browser session, whose relay jet reads once an attach", "attach without `--follow`", color)
@@ -622,13 +605,13 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
             if source == .Val(path) {
                 ^matched: false
                 loop identity in relayed.sources {
-                    if identity.path == path -> matched = true
+                    if identity.path == path { matched = true }
                 }
                 if !matched {
                     return jet_cli_perf_error("`--source` does not match the devserver browser session", JET_CLI_PERF_FIX, color)
                 }
             }
-            capture = jet_cli_perf_capture_browser(relayed, observations, target) ?? return jet_cli_perf_failed(err.message, color)
+            capture = jet_cli_perf_capture_browser(relayed, observations, target) !! return jet_cli_perf_failed(err.message, color)
             read.push("its browser relay's rows")
             observed = true
         }
@@ -639,11 +622,11 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
             // The directory the program publishes in and takes requests from;
             // one that isn't this user's alone is refused before any request is
             // left in it.
-            home: jet_cli_perf_flight_home() ?? return jet_cli_perf_home_refused(err, color)
+            home: jet_cli_perf_flight_home() !! return jet_cli_perf_home_refused(err, color)
             // What killed programs, sessions and attaches left in it goes first.
             jet_cli_perf_sweep_leftovers()
-            text: perf_files.read(path) ?? return jet_cli_perf_failed("cannot read source {path}: {jet_cli_io_error_text(err)}", color)
-            // With `--zones=`, the program's zones, frame marks, plots and log
+            text: perf_files.read(path) !! return jet_cli_perf_failed("cannot read source {path}: {jet_cli_io_error_text(err)}", color)
+            // With `--zones`, the program's zones, frame marks, plots and log
             // spans for that window, and its records in it, before its ring is
             // read.
             ^zoned: JetCLIPerfZonesTaken?{None}
@@ -658,7 +641,7 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
                 read.push("its zones for {zones_ms} ms")
             }
             if follow {
-                ran: jet_cli_perf_attach_follow(target_pid, home, path, quiet) ?? return jet_cli_perf_failed(err.message, color)
+                ran: jet_cli_perf_attach_follow(target_pid, home, path, quiet) !! return jet_cli_perf_failed(err.message, color)
                 followed_at = ran.origin
                 said = jet_cli_perf_follow_said(ran)
                 zoned = ran.taken.move()
@@ -683,12 +666,12 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
                     read.push("its flight ring")
                 }
             }
-            if flight == .Val(found) -> sampling_us = Val(found.interval_us)
-            capture = jet_cli_perf_capture_source(path, text, observations, flight, target, None) ?? return jet_cli_perf_failed(err.message, color)
+            if flight == .Val(found) { sampling_us = Val(found.interval_us) }
+            capture = jet_cli_perf_capture_source(path, text, observations, flight, target, None) !! return jet_cli_perf_failed(err.message, color)
             if alloc {
-                heap: jet_cli_perf_attach_heap(target_pid, home, path) ?? {
+                heap: jet_cli_perf_attach_heap(target_pid, home, path) !! {
                     if err.unobserved {
-                        return jet_cli_perf_attach_unobserved(target_pid, err.message, "start the program with `jet run --observe --checked-alloc {path}`, then attach with `--lens=alloc`", color)
+                        return jet_cli_perf_attach_unobserved(target_pid, err.message, "start the program with `jet run --observe --checked-alloc {path}`, then attach with `--lens alloc`", color)
                     }
                     return jet_cli_report_output("", "E2105", err.message, jet_cli_why("E2105"), "correct the named problem, then attach again", color, JET_DRIVER_EXIT_USER_ERROR)
                 }
@@ -705,12 +688,12 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
             // the window's opening, as the rows it printed are.
             ^origin: followed_at
             fixed: origin > 0
-            if !fixed && spans == .Val(taken) -> origin = jet_cli_perf_spans_first(taken)
+            if !fixed && spans == .Val(taken) { origin = jet_cli_perf_spans_first(taken) }
             // The CPU-time samples, which the window's zones hold.
             ^timed: [JetCLIPerfTimed]{}
             if flight.move() == .Val(found) {
                 loop wait in found.waits {
-                    if !fixed && (origin == 0 || wait.start_ns < origin) -> origin = wait.start_ns
+                    if !fixed && (origin == 0 || wait.start_ns < origin) { origin = wait.start_ns }
                 }
                 loop transfer in found.transfers {
                     if !fixed && (origin == 0 || transfer.start_ns < origin) {
@@ -718,20 +701,20 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
                     }
                 }
                 timed = found.timed.move()
-                jet_cli_perf_waits_read(capture, found.waits.move(), found.wakes, found.spawns, jet_cli_perf_task_samples(timed), found.transfers, path, origin)
-                jet_cli_perf_io_read(capture, found.transfers.move(), path, origin)
+                jet_cli_perf_waits_read(^capture, found.waits.move(), found.wakes, found.spawns, jet_cli_perf_task_samples(timed), found.transfers, path, origin)
+                jet_cli_perf_io_read(^capture, found.transfers.move(), path, origin)
                 lost = found.records_lost
                 if jet_cli_perf_records_section(lost, loss) == .Val(section) {
                     capture.receipts.push(section)
                 }
             }
             if spans == .Val(taken) {
-                jet_cli_perf_log_spans_read(capture, taken, path, origin, timed)
+                jet_cli_perf_log_spans_read(^capture, taken, path, origin, timed)
             }
             observed = true
         }
         live_error == None && for_ms == 0 -> {
-            return JetDriverVerbOutput{stdout: "", stderr: jet_cli_report("E2104", "live observe snapshot found, but `--source` is required", "domain capture must attribute facts to a Jet symbol identity", "run `jet perf attach {target_pid} --source <file.jet>`", color), exit_code: JET_DRIVER_EXIT_USAGE}
+            return jet_cli_report_output("", "E2104", "live observe snapshot found, but `--source` is required", "domain capture must attribute facts to a Jet symbol identity", "run `jet perf attach {target_pid} --source <file.jet>`", color, JET_DRIVER_EXIT_USAGE)
         }
         follow -> {
             return jet_cli_perf_attach_unobserved(target_pid, "it publishes no live snapshot jet can read ({live_error ?? ""}), so it has no zones to follow", "start the program with `jet run --observe <file.jet>`, then attach with `--follow`", color)
@@ -739,8 +722,8 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
         else -> {
             // A process that publishes nothing about itself: the kernel samples
             // its threads' CPU from outside it.
-            window_ms: if for_ms > 0 -> for_ms else -> JET_CLI_PERF_OUTSIDE_WINDOW_MS
-            taken: jet_cli_perf_outside_sample(target_pid, window_ms) ?? return jet_cli_perf_attach_unobserved(target_pid, err.message, "start the program with `jet run --observe`, then attach with `--source <file.jet>`", color)
+            window_ms: if for_ms > 0 { for_ms } else { JET_CLI_PERF_OUTSIDE_WINDOW_MS }
+            taken: jet_cli_perf_outside_sample(target_pid, window_ms) !! return jet_cli_perf_attach_unobserved(target_pid, err.message, "start the program with `jet run --observe`, then attach with `--source <file.jet>`", color)
             loop line in jet_cli_perf_outside_lines(taken.sections.functions.value) {
                 hot = "{hot}{line}\n"
             }
@@ -755,7 +738,7 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
     // own runtime or the kernel's samples of it.
     if observed {
         closed: sampled ?? jet_cli_perf_attach_watched(target_pid, watch)
-        jet_cli_perf_attach_keep_window(capture, target_pid, closed, read)
+        jet_cli_perf_attach_keep_window(^capture, target_pid, closed, read)
     }
     ^argv: [String]{"attach", "{target_pid}"}
     // The attach request's last use of its source: the recorded argv owns it.
@@ -767,25 +750,25 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
         argv.push("--capture")
         argv.push(allowlist.join(","))
     }
-    if zones_ms > 0 -> argv.push("--zones={zones_ms}ms")
-    if for_ms > 0 -> argv.push("--for={for_ms}ms")
-    if alloc -> argv.push("--lens=alloc")
-    if follow -> argv.push("--follow")
+    if zones_ms > 0 { argv.extend([String]{"--zones", "{zones_ms}ms"}) }
+    if for_ms > 0 { argv.extend([String]{"--for", "{for_ms}ms"}) }
+    if alloc { argv.extend([String]{"--lens", "alloc"}) }
+    if follow { argv.push("--follow") }
     // The interval the trace's CPU-time samples stand for, which its view
     // charges them at.
     if sampling_us == .Val(interval) {
-        stamped: jet_cli_perf_session_receipt("attach", argv, None, allowlist, true, [String]{"cpu"}, CanonicalJSON.Null, interval) ?? return jet_cli_perf_failed(err.message, color)
+        stamped: jet_cli_perf_session_receipt("attach", argv, None, allowlist, true, [String]{"cpu"}, CanonicalJSON.Null, interval) !! return jet_cli_perf_failed(err.message, color)
         capture.receipts.push(stamped)
     }
     capture.policy.allowlist = allowlist
-    path: jet_cli_perf_session_write(capture, "attach", argv, out) ?? return jet_cli_perf_failed(err.message, color)
+    path: jet_cli_perf_session_write(capture, "attach", argv, out) !! return jet_cli_perf_failed(err.message, color)
     // How long the snapshot held the program: its allocations and frees
     // waited while the runtime forked the copy that wrote it.
-    held: if held_ns == .Val(ns) -> "Heap snapshot: held the program's allocations and frees for {ns /% 1000} µs\n" else -> ""
+    held: if held_ns == .Val(ns) { "Heap snapshot: held the program's allocations and frees for {ns /% 1000} µs\n" } else { "" }
     // Records the program made that the ring never got, which the trace
     // lacks.
-    dropped: if lost > (U64{0}) -> "Records lost: {lost}; {loss}\n" else -> ""
-    JetDriverVerbOutput{stdout: "", stderr: if quiet -> "" else -> "{said}{held}{dropped}{hot}Trace: {path}\n", exit_code: JET_DRIVER_EXIT_OK}
+    dropped: if lost > (U64{0}) { "Records lost: {lost}; {loss}\n" } else { "" }
+    JetDriverVerbOutput{stdout: "", stderr: if quiet { "" } else { "{said}{held}{dropped}{hot}Trace: {path}\n" }, exit_code: JET_DRIVER_EXIT_OK}
 }
 
 // Why a flight-recorded program's records were lost (JetRuntime
@@ -805,24 +788,24 @@ JET_CLI_PERF_WINDOW_LOSS: "the program could not write them to its zones window'
 // its first turn, up to 100 ms after the program starts, so an attach
 // that early waits for it, JET_CLI_PERF_FLIGHT_WAITS at most. Lines in
 // `source` are its own. None when it publishes no ring.
-jet_cli_perf_attach_flight: fn(pid: Int, home: String, source: String) -[FS, Env, Time]> JetCLIPerfSamples? Never! {
+jet_cli_perf_attach_flight: fn(pid: Int, home: String, source: String) -[FS, Env, Time]> JetCLIPerfSamples? {
     published: perf_files.join(home, "jet-flight-{pid}.samples")
     taken: perf_files.join(home, "jet-perf-attach-{perf_process.current_pid()}-{pid}-{perf_time.unix_ns()}.samples")
     loop _ in 0..<JET_CLI_PERF_FLIGHT_WAITS {
-        if perf_files.exists(published) && perf_files.exists("{published}.image") -> break
+        if perf_files.exists(published) && perf_files.exists("{published}.image") { break }
         perf_time.sleep(25ms)
     }
-    perf_files.copy(published, taken) ?? return None
+    perf_files.copy(published, taken) !! return None
     if perf_files.copy("{published}.image", "{taken}.image") == .Err(_) {
         perf_files.remove(taken).drop("the attach reads the ring it copied once")
         return None
     }
-    ^sampled: jet_cli_perf_samples_read(taken, perf_files.read_bytes(taken) ?? [U8]{}, source, [TraceCounter]{}, None) ?? return None
+    ^sampled: jet_cli_perf_samples_read(taken, perf_files.read_bytes(taken) !! [U8]{}, source, [TraceCounter]{}, None) ?? return None
     sampled.interval_us = JET_CLI_PERF_FLIGHT_SAMPLE_US
     Val(sampled)
 }
 
-// `--lens=alloc`'s heap snapshot of the flight-recorded program `pid`, taken
+// `--lens alloc`'s heap snapshot of the flight-recorded program `pid`, taken
 // while it runs, and how long it held the program, in nanoseconds. The
 // request, a file only this user can write, is left beside the ring the
 // program publishes in `home`; the writer thread that publishes the ring
@@ -837,7 +820,7 @@ jet_cli_perf_attach_heap: fn(pid: Int, home: String, source: String) -[FS, Env, 
     answer: "{ring}.heap"
     request: "{ring}.heap-request"
     perf_files.remove(answer).drop("an earlier attach's answer is none to this request")
-    _: perf_files.create(request, mode: Val(0o600), links: .Refuse) ?? return Err(jet_cli_perf_heap_failed("cannot ask process {pid} for a heap snapshot: {jet_cli_io_error_text(err)}"))
+    _: perf_files.create(request, mode: Val(0o600), links: .Refuse) !! return Err(jet_cli_perf_heap_failed("cannot ask process {pid} for a heap snapshot: {jet_cli_io_error_text(err)}"))
     ^answered: false
     loop _ in 0..<JET_CLI_PERF_HEAP_WAITS {
         perf_time.sleep(25ms)
@@ -850,7 +833,7 @@ jet_cli_perf_attach_heap: fn(pid: Int, home: String, source: String) -[FS, Env, 
         perf_files.remove(request).drop("an unanswered request is only withdrawn")
         return Err(JetCLIPerfHeapError{message: "it did not answer the heap snapshot request within 5 s: it publishes no flight ring", unobserved: true})
     }
-    bytes: perf_files.read_bytes(answer) ?? return Err(jet_cli_perf_heap_failed("cannot read process {pid}'s heap snapshot: {jet_cli_io_error_text(err)}"))
+    bytes: perf_files.read_bytes(answer) !! return Err(jet_cli_perf_heap_failed("cannot read process {pid}'s heap snapshot: {jet_cli_io_error_text(err)}"))
     perf_files.remove(answer).drop("the attach reads the answer once")
     if bytes.len() < 8 {
         return Err(jet_cli_perf_heap_failed("process {pid} answered the heap snapshot request with no hold"))
@@ -859,12 +842,12 @@ jet_cli_perf_attach_heap: fn(pid: Int, home: String, source: String) -[FS, Env, 
         return Err(JetCLIPerfHeapError{message: "it keeps no list of its live blocks: it was not started with allocation tracking", unobserved: true})
     }
     taken: perf_files.join(home, "jet-perf-attach-{perf_process.current_pid()}-{pid}-{perf_time.unix_ns()}.heap")
-    perf_files.write_bytes(taken, bytes.slice(8, bytes.len())) ?? return Err(jet_cli_perf_heap_failed("cannot keep process {pid}'s heap snapshot: {jet_cli_io_error_text(err)}"))
+    perf_files.write_bytes(taken, bytes.slice(8, bytes.len())) !! return Err(jet_cli_perf_heap_failed("cannot keep process {pid}'s heap snapshot: {jet_cli_io_error_text(err)}"))
     if perf_files.copy("{ring}.image", "{taken}.image") == .Err(failure) {
         perf_files.remove(taken).drop("the attach reads the snapshot it kept once")
         return Err(jet_cli_perf_heap_failed("cannot copy process {pid}'s image: {jet_cli_io_error_text(failure)}"))
     }
-    samples: jet_cli_perf_samples_read(taken, perf_files.read_bytes(taken) ?? [U8]{}, source, [TraceCounter]{}, None) ?? return Err(jet_cli_perf_heap_failed("process {pid}'s heap snapshot names no line: its image has no line table"))
+    samples: jet_cli_perf_samples_read(taken, perf_files.read_bytes(taken) !! [U8]{}, source, [TraceCounter]{}, None) ?? return Err(jet_cli_perf_heap_failed("process {pid}'s heap snapshot names no line: its image has no line table"))
     Ok(JetCLIPerfAttachHeap{samples: samples, held_ns: link_debug_addr(bytes, 0)})
 }
 
@@ -878,8 +861,8 @@ JetCLIPerfHeapError: struct {
 }
 
 // A heap snapshot whose operation `message` failed.
-jet_cli_perf_heap_failed: fn(message: String) -> JetCLIPerfHeapError Never! {
-    JetCLIPerfHeapError{message: message, unobserved: false}
+jet_cli_perf_heap_failed: fn(message: String) -> JetCLIPerfHeapError {
+    JetCLIPerfHeapError{message: message.copy(), unobserved: false}
 }
 
 // An attach's heap snapshot (jet_cli_perf_attach_heap): its records, read,
@@ -897,15 +880,15 @@ JET_CLI_PERF_HEAP_WAITS: 200
 // flight ring yet: 300 ms, three of the writer's turns.
 JET_CLI_PERF_FLIGHT_WAITS: 12
 
-// `--zones=` window: whole milliseconds or seconds (`500ms`, `2s`), above 0.
-jet_cli_perf_attach_window: fn(text: String) -> Int? Never! {
+// `--zones` window: whole milliseconds or seconds (`500ms`, `2s`), above 0.
+jet_cli_perf_attach_window: fn(text: String) -> Int? {
     if text.ends_with("ms") {
-        value: Int.parse(text.slice(0..<text.len() - 2)) ?? return None
-        return if value > 0 -> Val(value) else -> None
+        value: Int.parse(text.slice(0..<text.len() - 2)) !! return None
+        return if value > 0 { Val(value) } else { None }
     }
     if text.ends_with("s") {
-        value: Int.parse(text.slice(0..<text.len() - 1)) ?? return None
-        return if value > 0 && value <= 3600 -> Val(value * 1000) else -> None
+        value: Int.parse(text.slice(0..<text.len() - 1)) !! return None
+        return if value > 0 && value <= 3600 { Val(value * 1000) } else { None }
     }
     None
 }
@@ -950,8 +933,8 @@ jet_cli_perf_attach_zones: fn(pid: Int, home: String, window_ms: Int, source: St
     request: "{ring}.zones"
     lease: "{request}.{perf_process.current_pid()}"
     // The lease first, so the publication that finds the trigger finds it.
-    _: perf_files.create(lease, mode: Val(0o600), links: .Refuse) ?? return Ok(None)
-    _: perf_files.create(request, mode: Val(0o600), links: .Refuse) ?? {
+    _: perf_files.create(lease, mode: Val(0o600), links: .Refuse) !! return Ok(None)
+    _: perf_files.create(request, mode: Val(0o600), links: .Refuse) !! {
         perf_files.remove(lease).drop("a lease without the trigger turns nothing on")
         return Ok(None)
     }
@@ -969,7 +952,7 @@ jet_cli_perf_attach_zones: fn(pid: Int, home: String, window_ms: Int, source: St
         }
     }
     perf_files.remove(lease).drop("a lease the program no longer sees ends this attach's hold")
-    jet_cli_perf_attach_zones_read(pid, home, source, [U8]{}, false)
+    jet_cli_perf_attach_zones_read(pid, home, source, [U8]{}, false)!
 }
 
 // What a zones window took, once the attach's lease is gone: two
@@ -986,12 +969,12 @@ jet_cli_perf_attach_zones_read: fn(pid: Int, home: String, source: String, rows:
     stem: perf_files.join(home, "jet-perf-attach-{perf_process.current_pid()}-{pid}-{perf_time.unix_ns()}")
     spans: "{stem}.spans"
     if perf_files.copy("{ring}.spans", spans) == .Err(_) {
-        if rows.len() == 0 -> return Ok(None)
-        perf_files.write_bytes(spans, rows) ?? return Ok(None)
+        if rows.len() == 0 { return Ok(None) }
+        perf_files.write_bytes(spans, rows) !! return Ok(None)
         return Ok(Val(JetCLIPerfZonesTaken{spans: spans, samples: None, held: None}))
     }
-    found: jet_cli_perf_spans_window(perf_files.read_bytes(spans) ?? [U8]{})
-    if own -> perf_files.write_bytes(spans, rows) ?? return Ok(None)
+    found: jet_cli_perf_spans_window(perf_files.read_bytes(spans) !! [U8]{})
+    if own { perf_files.write_bytes(spans, rows) !! return Ok(None) }
     window: found ?? return Ok(Val(JetCLIPerfZonesTaken{spans: spans, samples: None, held: None}))
     records: "{stem}.window"
     if perf_files.copy("{ring}.window", records) == .Err(_) {
@@ -1001,7 +984,7 @@ jet_cli_perf_attach_zones_read: fn(pid: Int, home: String, source: String, rows:
         perf_files.remove(records).drop("the attach reads the window it copied once")
         return Ok(Val(JetCLIPerfZonesTaken{spans: spans, samples: None, held: None}))
     }
-    words: jet_cli_perf_samples_records(records) ?? {
+    words: jet_cli_perf_samples_records(records) !! {
         perf_files.remove(records).drop("a refused window is not read")
         perf_files.remove("{records}.image").drop("a refused window's image is not read")
         perf_files.remove(spans).drop("a refused window's rows are not read")
@@ -1016,7 +999,7 @@ jet_cli_perf_attach_zones_read: fn(pid: Int, home: String, source: String, rows:
 // `cpu_ns` (JetRuntime PerfSamples.jet perf_flight_window_close), as the
 // run window an attach holds: that clock counts to the nanosecond, the
 // time of threads that exited in the window included.
-jet_cli_perf_attach_zoned: fn(wall_ns: Int, cpu_ns: U64) -> JetCLIPerfAttachWindow Never! {
+jet_cli_perf_attach_zoned: fn(wall_ns: Int, cpu_ns: U64) -> JetCLIPerfAttachWindow {
     wall: checked(U64{wall_ns}) ?? U64{0}
     JetCLIPerfAttachWindow{window: JetCLIPerfRuntimeWindow{elapsed_ns: wall, cpu_ns: Val(cpu_ns), exit: false}, resolution_ns: Val(U64{1}), exited: 0, zoned: true}
 }
@@ -1032,13 +1015,13 @@ jet_cli_perf_attach_zoned: fn(wall_ns: Int, cpu_ns: U64) -> JetCLIPerfAttachWind
 jet_cli_perf_flight_home: fn() -[FS, Env]> String JetCLIPerfHomeError! {
     place: jet_cli_perf_flight_place()
     home: perf_files.join(place.parent, place.name)
-    held: perf_files.open_directory(place.parent) ?? return Err(JetCLIPerfHomeError{home: home, cause: "cannot open {place.parent}: {jet_cli_io_error_text(err)}", shared: false})
+    held: perf_files.open_directory(place.parent) !! return Err(JetCLIPerfHomeError{home: home, cause: "cannot open {place.parent}: {jet_cli_io_error_text(err)}", shared: false})
     if held.create_directory(place.name, mode: Val(0o700)) == {
         .Ok(_) -> {}
         .Err(.AlreadyExists(_)) -> {}
-        .Err(failure) -> return Err(JetCLIPerfHomeError{home: home, cause: "cannot make {home}: {jet_cli_io_error_text(failure)}", shared: false})
+        .Err(failure) -> return Err(JetCLIPerfHomeError{home: home.copy(), cause: "cannot make {home}: {jet_cli_io_error_text(failure)}", shared: false})
     }
-    facts: perf_files.stat(home) ?? return Err(JetCLIPerfHomeError{home: home, cause: "cannot inspect {home}: {jet_cli_io_error_text(err)}", shared: false})
+    facts: perf_files.stat(home) !! return Err(JetCLIPerfHomeError{home: home.copy(), cause: "cannot inspect {home}: {jet_cli_io_error_text(err)}", shared: false})
     cause: if {
         facts.is_symlink -> "it is a link"
         !facts.is_dir -> "it isn't a directory"
@@ -1046,14 +1029,14 @@ jet_cli_perf_flight_home: fn() -[FS, Env]> String JetCLIPerfHomeError! {
         facts.mode & 0o077 != 0 -> "other users can open it"
         else -> ""
     }
-    if cause != "" -> return Err(JetCLIPerfHomeError{home: home, cause: cause, shared: true})
+    if cause != "" { return Err(JetCLIPerfHomeError{home: home, cause: cause, shared: true}) }
     Ok(home)
 }
 
 // Where jet_cli_perf_flight_home's directory is: its parent and its name.
-jet_cli_perf_flight_place: fn() -[Env]> {parent: String, name: String} Never! {
+jet_cli_perf_flight_place: fn() -[Env]> {parent: String, name: String} {
     runtime: perf_sys.get("XDG_RUNTIME_DIR") ?? ""
-    if runtime.starts_with("/") -> return {parent: runtime, name: "jet"}
+    if runtime.starts_with("/") { return {parent: runtime, name: "jet"} }
     {parent: perf_sys.temp_dir(), name: "jet-{perf_sys.geteuid()}"}
 }
 
@@ -1078,7 +1061,7 @@ jet_cli_perf_sweep_leftovers: fn() -[FS, Env, Time]> {
 // jet_cli_perf_sweep of `dir` when it is a directory, not a link, this
 // user owns and no one else can open.
 jet_cli_perf_sweep_private: fn(dir: String) -[FS, Env, Time]> {
-    facts: perf_files.lstat(dir) ?? return
+    facts: perf_files.lstat(dir) !! return
     if facts.is_dir && !facts.is_symlink && facts.owner == Val(perf_sys.geteuid()) && facts.mode & 0o077 == 0 {
         jet_cli_perf_sweep(dir)
     }
@@ -1091,17 +1074,17 @@ jet_cli_perf_sweep_private: fn(dir: String) -[FS, Env, Time]> {
 // a host without /proc loses no file.
 jet_cli_perf_sweep: fn(dir: String) -[FS, Env, Time]> {
     boot_ns: jet_cli_perf_boot_ns() ?? return
-    listed: perf_files.list_dir(dir) ?? return
+    listed: perf_files.list_dir(dir) !! return
     loop entry in listed {
-        pid: jet_cli_perf_file_pid(entry.name) ?? next
+        pid: jet_cli_perf_file_pid(entry.name) ?? skip
         path: perf_files.join(dir, entry.name)
-        facts: perf_files.lstat(path) ?? next
-        if !facts.is_file || facts.is_symlink || facts.owner != Val(perf_sys.geteuid()) -> next
-        written: facts.modified.to_unix_ns() ?? next
+        facts: perf_files.lstat(path) !! skip
+        if !facts.is_file || facts.is_symlink || facts.owner != Val(perf_sys.geteuid()) { skip }
+        written: facts.modified.to_unix_ns() !! skip
         if jet_cli_perf_process_start(pid) == .Ok(ticks) {
             // /proc's start is in clock ticks after the boot, 100 a second.
-            started: boot_ns + (Int.parse(ticks) ?? next) * 10000000
-            if started <= written + JET_CLI_PERF_SWEEP_SLACK_NS -> next
+            started: boot_ns + (Int.parse(ticks) !! skip) * 10000000
+            if started <= written + JET_CLI_PERF_SWEEP_SLACK_NS { skip }
         }
         perf_files.remove(path).drop("a file whose process is gone is only tidied away")
     }
@@ -1113,11 +1096,11 @@ JET_CLI_PERF_SWEEP_SLACK_NS: 2000000000
 
 // When this host booted, in nanoseconds since the Unix epoch, from
 // /proc/stat's `btime`; None where /proc doesn't show it.
-jet_cli_perf_boot_ns: fn() -[FS]> Int? Never! {
-    text: perf_files.read("/proc/stat") ?? return None
+jet_cli_perf_boot_ns: fn() -[FS]> Int? {
+    text: perf_files.read("/proc/stat") !! return None
     loop line in text.split("\n") {
         if line.starts_with("btime ") {
-            return Val((Int.parse(line.slice(6..<line.len())) ?? return None) * 1000000000)
+            return Val((Int.parse(line.slice(6..<line.len())) !! return None) * 1000000000)
         }
     }
     None
@@ -1125,7 +1108,7 @@ jet_cli_perf_boot_ns: fn() -[FS]> Int? Never! {
 
 // The process a profiling file is named for: `jet-flight-<pid>.…`,
 // `jet-perf-attach-<pid>-…` or `jet-perf-<pid>-…`; None for any other name.
-jet_cli_perf_file_pid: fn(name: String) -> Int? Never! {
+jet_cli_perf_file_pid: fn(name: String) -> Int? {
     rest: if {
         name.starts_with("jet-flight-") -> name.slice(11..<name.len())
         name.starts_with("jet-perf-attach-") -> name.slice(16..<name.len())
@@ -1139,10 +1122,10 @@ jet_cli_perf_file_pid: fn(name: String) -> Int? Never! {
     loop digits < bytes.len() && bytes[digits] >= (U8{48}) && bytes[digits] <= (U8{57}) {
         digits += 1
     }
-    if digits == 0 || digits == bytes.len() -> return None
-    if bytes[digits] != (U8{46}) && bytes[digits] != (U8{45}) -> return None
-    pid: Int.parse(rest.slice(0..<digits)) ?? return None
-    if pid > 0 -> Val(pid) else -> None
+    if digits == 0 || digits == bytes.len() { return None }
+    if bytes[digits] != (U8{46}) && bytes[digits] != (U8{45}) { return None }
+    pid: Int.parse(rest.slice(0..<digits)) !! return None
+    if pid > 0 { Val(pid) } else { None }
 }
 
 // Why jet_cli_perf_flight_home found no private directory: `shared` when
@@ -1158,7 +1141,7 @@ JetCLIPerfHomeError: struct {
 // An attach refused for its flight directory (jet_cli_perf_flight_home):
 // E2123 when the directory isn't this user's alone, else the failed
 // operation.
-jet_cli_perf_home_refused: fn(failure: JetCLIPerfHomeError, color: Bool) -> JetDriverVerbOutput Never! {
+jet_cli_perf_home_refused: fn(failure: JetCLIPerfHomeError, color: Bool) -> JetDriverVerbOutput {
     if !failure.shared {
         return jet_cli_report_output("", "E2105", failure.cause, jet_cli_why("E2105"), "correct the named problem, then attach again", color, JET_DRIVER_EXIT_USER_ERROR)
     }
@@ -1170,14 +1153,14 @@ jet_cli_perf_home_refused: fn(failure: JetCLIPerfHomeError, color: Bool) -> JetD
 
 // An attach refused for its process (E2124): `pid` isn't running, or doesn't
 // publish what the attach reads, for `cause`; `fix` starts it as it needs.
-jet_cli_perf_attach_unobserved: fn(pid: Int, cause: String, fix: String, color: Bool) -> JetDriverVerbOutput Never! {
+jet_cli_perf_attach_unobserved: fn(pid: Int, cause: String, fix: String, color: Bool) -> JetDriverVerbOutput {
     why: "An attach reads what a running program publishes about itself: its live snapshot and flight ring under `jet run --observe`, and its live blocks under `--checked-alloc` too. A process that publishes none of it has nothing to read."
     jet_cli_report_output("", "E2124", "Jet can't attach to process {pid}: {cause}", why, fix, color, JET_DRIVER_EXIT_USER_ERROR)
 }
 
 // An attach whose command line names no one process (E2125), as `problem`
 // says.
-jet_cli_perf_attach_which: fn(problem: String, fix: String, color: Bool) -> JetDriverVerbOutput Never! {
+jet_cli_perf_attach_which: fn(problem: String, fix: String, color: Bool) -> JetDriverVerbOutput {
     why: "One attach profiles one process, named by one process id, so jet won't guess which process you mean."
     jet_cli_report_output("", "E2125", problem, why, fix, color, JET_DRIVER_EXIT_USAGE)
 }
@@ -1192,14 +1175,14 @@ JetCLIPerfObserved: struct {
 // The observed programs of this user's that run, by pid: those whose live
 // snapshot in the temporary directory is theirs, private and fresh
 // (jet_cli_perf_live_read). An attach that names no process takes the one.
-jet_cli_perf_observed_programs: fn() -[FS.Read, Env, Time]> [JetCLIPerfObserved] Never! {
+jet_cli_perf_observed_programs: fn() -[FS.Read, Env, Time]> [JetCLIPerfObserved] {
     ^found: [JetCLIPerfObserved]{}
-    listed: perf_files.list_dir(perf_sys.temp_dir()) ?? return found
+    listed: perf_files.list_dir(perf_sys.temp_dir()) !! return found
     loop entry in listed {
         name: entry.name
-        if !name.starts_with("jet-observe-") || !name.ends_with(".json") -> next
-        pid: Int.parse(name.slice(12..<name.len() - 5)) ?? next
-        live: jet_cli_perf_live_read(pid) ?? next
+        if !name.starts_with("jet-observe-") || !name.ends_with(".json") { skip }
+        pid: Int.parse(name.slice(12..<name.len() - 5)) !! skip
+        live: jet_cli_perf_live_read(pid) !! skip
         found.push(JetCLIPerfObserved{pid: pid, source: live.source_id.move()})
     }
     found.sort_by(fn(left: JetCLIPerfObserved, right: JetCLIPerfObserved) { left.pid <=> right.pid })
@@ -1210,21 +1193,21 @@ jet_cli_perf_observed_programs: fn() -[FS.Read, Env, Time]> [JetCLIPerfObserved]
 // normalized when absolute or the program's working directory is this
 // one's, else joined to the program's. None for one this user can't read,
 // which `--source` then names.
-jet_cli_perf_published_source: fn(pid: Int, published: String) -[FS, Env]> String? Never! {
-    if published == "" -> return None
+jet_cli_perf_published_source: fn(pid: Int, published: String) -[FS, Env]> String? {
+    if published == "" { return None }
     if perf_files.is_absolute(published) {
         return jet_cli_perf_readable_source(perf_files.normalize(published))
     }
-    cwd: perf_files.read_link("/proc/{pid}/cwd") ?? return None
-    here: perf_files.cwd() ?? ""
-    path: if here == cwd -> perf_files.normalize(published) else -> perf_files.join(cwd, published)
-    jet_cli_perf_readable_source(path.move())
+    cwd: perf_files.read_link("/proc/{pid}/cwd") !! return None
+    here: perf_files.cwd() !! ""
+    path: if here == cwd { perf_files.normalize(published) } else { perf_files.join(cwd, published) }
+    jet_cli_perf_readable_source(^^path)
 }
 
 // `path` when it names a file, else None.
-jet_cli_perf_readable_source: fn(path: ^^String) -[FS.Read]> String? Never! {
-    facts: perf_files.stat(path) ?? return None
-    if !facts.is_file -> return None
+jet_cli_perf_readable_source: fn(path: ^^String) -[FS.Read]> String? {
+    facts: perf_files.stat(path) !! return None
+    if !facts.is_file { return None }
     Val(path.move())
 }
 
@@ -1260,14 +1243,14 @@ JetCLIPerfAttachWindow: struct {
 
 // Open an attach's window on program `pid`, before the attach's first read
 // of it.
-jet_cli_perf_attach_watch: fn(pid: Int) -[FS.Read, Env, Time]> JetCLIPerfAttachWatch Never! {
+jet_cli_perf_attach_watch: fn(pid: Int) -[FS.Read, Env, Time]> JetCLIPerfAttachWatch {
     cpu: jet_cli_perf_attach_cpu(pid)
     JetCLIPerfAttachWatch{started: perf_time.instant(), cpu: cpu}
 }
 
 // Close the window `watch` opened on program `pid`, after the attach's last
 // read of it (jet_cli_perf_attach_closed).
-jet_cli_perf_attach_watched: fn(pid: Int, watch: JetCLIPerfAttachWatch) -[FS.Read, Env, Time]> JetCLIPerfAttachWindow Never! {
+jet_cli_perf_attach_watched: fn(pid: Int, watch: JetCLIPerfAttachWatch) -[FS.Read, Env, Time]> JetCLIPerfAttachWindow {
     wall: watch.started.elapsed().ns
     jet_cli_perf_attach_closed(U64{wall}, watch.cpu, jet_cli_perf_attach_cpu(pid))
 }
@@ -1279,7 +1262,7 @@ jet_cli_perf_attach_watched: fn(pid: Int, watch: JetCLIPerfAttachWatch) -[FS.Rea
 // process's ticks. By ticks, it is the process's utime and stime at the
 // close less at the open. None where an end has no CPU or the ends counted
 // it differently.
-jet_cli_perf_attach_closed: fn(wall_ns: U64, before: JetCLIPerfAttachCPU?, after: JetCLIPerfAttachCPU?) -> JetCLIPerfAttachWindow Never! {
+jet_cli_perf_attach_closed: fn(wall_ns: U64, before: JetCLIPerfAttachCPU?, after: JetCLIPerfAttachCPU?) -> JetCLIPerfAttachWindow {
     ^cpu: U64?{None}
     ^resolution: U64?{None}
     ^exited: 0
@@ -1290,10 +1273,10 @@ jet_cli_perf_attach_closed: fn(wall_ns: U64, before: JetCLIPerfAttachCPU?, after
                 loop (thread, ns) in last.threads {
                     prior: first.threads.get(thread) ?? U64{0}
                     // A reused thread id: its time before the open is gone.
-                    spent += if ns >= prior -> ns - prior else -> ns
+                    spent += if ns >= prior { ns - prior } else { ns }
                 }
                 loop (thread, _) in first.threads {
-                    if !last.threads.has_key(thread) -> exited += 1
+                    if !last.threads.has_key(thread) { exited += 1 }
                 }
                 cpu = Val(spent)
                 resolution = Val(last.resolution_ns)
@@ -1312,18 +1295,18 @@ jet_cli_perf_attach_closed: fn(wall_ns: U64, before: JetCLIPerfAttachCPU?, after
 // (/proc/<pid>/task/<tid>/schedstat's first field, in nanoseconds); where
 // the kernel keeps no schedstat, its live snapshot's utime and stime, in
 // clock ticks. None when neither can be read.
-jet_cli_perf_attach_cpu: fn(pid: Int) -[FS.Read, Env, Time]> JetCLIPerfAttachCPU? Never! {
+jet_cli_perf_attach_cpu: fn(pid: Int) -[FS.Read, Env, Time]> JetCLIPerfAttachCPU? {
     if perf_files.exists("/proc/{pid}/schedstat") {
-        tasks: perf_files.list_dir("/proc/{pid}/task") ?? return None
+        tasks: perf_files.list_dir("/proc/{pid}/task") !! return None
         ^threads: [Int:U64]{}
         ^total: U64{0}
         loop task in tasks {
-            thread: Int.parse(task.name) ?? next
+            thread: Int.parse(task.name) !! skip
             // A thread that exited since the listing has no file left.
-            text: perf_files.read("/proc/{pid}/task/{task.name}/schedstat") ?? next
+            text: perf_files.read("/proc/{pid}/task/{task.name}/schedstat") !! skip
             words: jet_cli_find_words(text)
-            if words.len() == 0 -> next
-            ns: jet_live_stat_ticks(words[0]) ?? next
+            if words.len() == 0 { skip }
+            ns: jet_live_stat_ticks(words[0]) ?? skip
             threads[thread] = ns
             total += ns
         }
@@ -1331,9 +1314,9 @@ jet_cli_perf_attach_cpu: fn(pid: Int) -[FS.Read, Env, Time]> JetCLIPerfAttachCPU
             return Val(JetCLIPerfAttachCPU{ns: total, resolution_ns: U64{1}, threads: threads})
         }
     }
-    live: jet_cli_perf_live_read(pid) ?? return None
+    live: jet_cli_perf_live_read(pid) !! return None
     ns: live.runtime.cpu_ns ?? return None
-    if live.clock_hz <= 0 -> return None
+    if live.clock_hz <= 0 { return None }
     Val(JetCLIPerfAttachCPU{ns: ns, resolution_ns: U64{1000000000} /% U64{live.clock_hz}, threads: [Int:U64]{}})
 }
 
@@ -1343,9 +1326,9 @@ jet_cli_perf_attach_cpu: fn(pid: Int) -[FS.Read, Env, Time]> JetCLIPerfAttachCPU
 // clock, `schedstat`, `ticks` or a zones window's `process`, and
 // resolution, null where it has no CPU, and the threads that exited in it.
 // `read` is what the attach read of the program, in order.
-jet_cli_perf_attach_keep_window: fn(capture: ^JetCLIPerfCapture, pid: Int, closed: JetCLIPerfAttachWindow, read: [String]) Never! {
-    jet_cli_perf_window(capture.profile, closed.window)
-    jet_cli_perf_attach_rows(capture, closed.window)
+jet_cli_perf_attach_keep_window: fn(capture: ^JetCLIPerfCapture, pid: Int, closed: JetCLIPerfAttachWindow, read: [String]) {
+    jet_cli_perf_window(^capture.profile, closed.window)
+    jet_cli_perf_attach_rows(^capture, closed.window)
     ^clock: CanonicalJSON.Null
     ^resolution: CanonicalJSON.Null
     ^how: "/proc showed no CPU for it at one end"
@@ -1365,7 +1348,7 @@ jet_cli_perf_attach_keep_window: fn(capture: ^JetCLIPerfCapture, pid: Int, close
             else -> "the program's CPU is its threads' schedstat run time in it, to the nanosecond"
         }
     }
-    capture.profile.window_reason = if closed.zoned -> "the zones window process {pid} sampled in, from its opening to its close on its own monotonic clock ({read.join(", ")}): {how}" else -> "the attach's window on process {pid}, from its first read of the program to its last ({read.join(", ")}): its wall time on jet's monotonic clock; {how}"
+    capture.profile.window_reason = if closed.zoned { "the zones window process {pid} sampled in, from its opening to its close on its own monotonic clock ({read.join(", ")}): {how}" } else { "the attach's window on process {pid}, from its first read of the program to its last ({read.join(", ")}): its wall time on jet's monotonic clock; {how}" }
     value: CanonicalJSON.Object(
         [CanonicalJSONField]{
             {key: "cpu_clock", value: clock},
@@ -1373,7 +1356,7 @@ jet_cli_perf_attach_keep_window: fn(capture: ^JetCLIPerfCapture, pid: Int, close
             {key: "exited_threads", value: CanonicalJSON.Integer("{closed.exited}")},
         },
     )
-    capture.receipts.push(TraceReceiptSection{name: "window", type_name: "JetPerfAttachWindow", value: value, digest: canonical_json_sha256(value)})
+    capture.receipts.push(TraceReceiptSection{name: "window", type_name: "JetPerfAttachWindow", value: value.copy(), digest: canonical_json_sha256(value)})
 }
 
 // An attach's run-wide rows, which a run's exit publication sets, are its
@@ -1382,7 +1365,7 @@ jet_cli_perf_attach_keep_window: fn(capture: ^JetCLIPerfCapture, pid: Int, close
 // snapshot's are the program's latest publication, which can be the one
 // before its entry, so they would time the program up to then, not the
 // window. A row the window has no figure for goes.
-jet_cli_perf_attach_rows: fn(capture: ^JetCLIPerfCapture, window: JetCLIPerfRuntimeWindow) Never! {
+jet_cli_perf_attach_rows: fn(capture: ^JetCLIPerfCapture, window: JetCLIPerfRuntimeWindow) {
     loop index in 0..<capture.samples.len() {
         if capture.samples[index].domain == "wall" {
             capture.samples[index].duration_ns = window.elapsed_ns
@@ -1399,10 +1382,10 @@ jet_cli_perf_attach_rows: fn(capture: ^JetCLIPerfCapture, window: JetCLIPerfRunt
     }
     loop index in 0..<capture.native.len() {
         if capture.native[index].clock != "process_cpu" || capture.native[index].task_id == None {
-            next
+            skip
         }
         capture.native[index].observed_at_ns = window.elapsed_ns
-        capture.native[index].duration_ns = window.cpu_ns
+        capture.native[index].duration_ns = window.cpu_ns.copy()
         if window.cpu_ns == None {
             capture.native[index].status = "unavailable"
             capture.native[index].reason = "/proc showed no CPU for the attach's window at one end"
@@ -1412,11 +1395,11 @@ jet_cli_perf_attach_rows: fn(capture: ^JetCLIPerfCapture, window: JetCLIPerfRunt
 }
 
 // The start of the first row of the spans file `path`, 0 when it has none.
-jet_cli_perf_spans_first: fn(path: String) -[FS]> Int Never! {
-    bytes: perf_files.read_bytes(path) ?? return 0
-    if bytes.len() < 32 -> return 0
+jet_cli_perf_spans_first: fn(path: String) -[FS]> Int {
+    bytes: perf_files.read_bytes(path) !! return 0
+    if bytes.len() < 32 { return 0 }
     ^start: 0
-    loop at in 0..<8 -> start = start | (Int{bytes[at]} << (8 * at))
+    loop at in 0..<8 { start = start | (Int{bytes[at]} << (8 * at)) }
     start
 }
 
@@ -1429,16 +1412,16 @@ jet_cli_perf_attach_browser: fn(pid: Int, activate: Bool) -[FS, Env, Time]> JetC
     if jet_cli_perf_browser_read(pid) == {
         .Ok(capture) -> return Ok(Val(capture))
         .Err(failure) -> {
-            if perf_files.exists(relay) -> return Err(failure)
-            if !activate -> return Ok(None)
+            if perf_files.exists(relay) { return Err(failure) }
+            if !activate { return Ok(None) }
         }
     }
-    _: jet_cli_perf_browser_request(pid)
+    _: jet_cli_perf_browser_request(pid)!
     deadline: perf_time.instant()
     loop deadline.elapsed().ns < 2000000000 {
         if perf_files.exists(relay) {
             perf_time.sleep(1600ms)
-            return Ok(Val(jet_cli_perf_browser_read(pid)))
+            return Ok(Val(jet_cli_perf_browser_read(pid)!))
         }
         perf_time.sleep(25ms)
     }
@@ -1459,13 +1442,13 @@ JetCLIPerfSessionObserved: struct {
 
 // One poll of the process tree under `root` into the session
 // (`poll_observe_snapshot`).
-jet_cli_perf_session_observe: fn(observed: ^JetCLIPerfSessionObserved, root: Int) -[FS.Read, Env, Time]> Never! {
+jet_cli_perf_session_observe: fn(observed: ^JetCLIPerfSessionObserved, root: Int) -[FS.Read, Env, Time]> {
     if jet_cli_perf_live_read(root) == .Ok(live) {
-        jet_cli_perf_session_keep(observed.root, jet_cli_perf_observed(live))
+        jet_cli_perf_session_keep(^observed.root, jet_cli_perf_observed(live))
     }
     if observed.program_pid == .Val(pid) {
         if jet_cli_perf_live_read(pid) == .Ok(live) {
-            jet_cli_perf_session_keep(observed.program, jet_cli_perf_observed(live))
+            jet_cli_perf_session_keep(^observed.program, jet_cli_perf_observed(live))
         }
         return
     }
@@ -1473,14 +1456,14 @@ jet_cli_perf_session_observe: fn(observed: ^JetCLIPerfSessionObserved, root: Int
     ^seen: [Int]{root}
     loop pending.len() > 0 {
         pid: pending.pop() ?? break
-        if seen.contains(pid) -> next
+        if seen.contains(pid) { skip }
         seen.push(pid)
         if jet_cli_perf_live_read(pid) == .Ok(live) {
             observed.program_pid = Val(pid)
-            jet_cli_perf_session_keep(observed.program, jet_cli_perf_observed(live))
+            jet_cli_perf_session_keep(^observed.program, jet_cli_perf_observed(live))
             return
         }
-        loop child in jet_cli_perf_session_children(pid) -> pending.push(child)
+        loop child in jet_cli_perf_session_children(pid) { pending.push(child) }
     }
 }
 
@@ -1488,13 +1471,13 @@ jet_cli_perf_session_observe: fn(observed: ^JetCLIPerfSessionObserved, root: Int
 // the program's clock, from the process epoch its zones, waits and log spans
 // are timed from (ObserveLive.jet observe_live_start), so its task rows line
 // up with theirs. The run's first publication precedes its entry.
-jet_cli_perf_observed: fn(live: ^^JetCLIPerfLive) -> JetCLIPerfObservation Never! {
+jet_cli_perf_observed: fn(live: ^^JetCLIPerfLive) -> JetCLIPerfObservation {
     JetCLIPerfObservation{at_ns: live.runtime.elapsed_ns, live: live}
 }
 
 // Observations stay within the capture's 4096-row bound: past it, the newest
 // replaces the previous newest, so the first and the final one are kept.
-jet_cli_perf_session_keep: fn(rows: ^[JetCLIPerfObservation], observation: ^^JetCLIPerfObservation) Never! {
+jet_cli_perf_session_keep: fn(rows: ^[JetCLIPerfObservation], observation: ^^JetCLIPerfObservation) {
     if rows.len() >= 4096 {
         rows[rows.len() - 1] = observation
         return
@@ -1504,21 +1487,21 @@ jet_cli_perf_session_keep: fn(rows: ^[JetCLIPerfObservation], observation: ^^Jet
 
 // `process_children`: the kernel's per-thread child lists; empty where
 // `/proc` cannot tell.
-jet_cli_perf_session_children: fn(pid: Int) -[FS.Read]> [Int] Never! {
+jet_cli_perf_session_children: fn(pid: Int) -[FS.Read]> [Int] {
     ^kids: [Int]{}
-    tasks: perf_files.list_dir("/proc/{pid}/task") ?? return kids
+    tasks: perf_files.list_dir("/proc/{pid}/task") !! return kids
     loop task in tasks {
-        text: perf_files.read("/proc/{pid}/task/{task.name}/children") ?? next
+        text: perf_files.read("/proc/{pid}/task/{task.name}/children") !! skip
         loop word in jet_cli_find_words(text) {
-            child: Int.parse(word) ?? next
-            if !kids.contains(child) -> kids.push(child)
+            child: Int.parse(word) !! skip
+            if !kids.contains(child) { kids.push(child) }
         }
     }
     kids
 }
 
 // The host target triple (`JET_BUILD_TARGET`).
-jet_cli_perf_session_target: fn() -[Env]> String Never! {
+jet_cli_perf_session_target: fn() -[Env]> String {
     jet_cli_host_triple(perf_sys.arch(), perf_sys.name())
 }
 
@@ -1536,13 +1519,13 @@ jet_cli_perf_session_target: fn() -[Env]> String Never! {
 jet_cli_perf_session_receipt: fn(action: String, argv: [String], source: String?, allowlist: [String], sampled: Bool, lenses: [String], pc: CanonicalJSON, interval_us: Int) -[FS, Env]> TraceReceiptSection JetCLIReadError! {
     ^build: CanonicalJSON.Null
     if action == "run" {
-        file: source ?? ""
-        text: perf_files.read(file) ?? ""
+        file: source.copy() ?? ""
+        text: perf_files.read(file) !! ""
         if jet_cli_build_options(argv, action, file, text, false, true) == .Selected(options, _) {
-            values: loop choice in options.values.move() -> CanonicalJSONField{key: choice.name.move(), value: CanonicalJSON.String(choice.value.move())}
-            resolved: canonical_json_object(values) ?? return Err(jet_cli_read_error(err.message))
+            values: [loop choice in options.values.move() { CanonicalJSONField{key: choice.name.move(), value: CanonicalJSON.String(choice.value.move())} }]
+            resolved: canonical_json_object(values) !! return Err(jet_cli_read_error(err.message))
             profile: jet_cli_profile_name(argv)
-            named: if profile == "" -> CanonicalJSON.Null else -> CanonicalJSON.String(profile)
+            named: if profile == "" { CanonicalJSON.Null } else { CanonicalJSON.String(profile) }
             build = CanonicalJSON.Object([CanonicalJSONField]{{key: "options", value: resolved}, {key: "profile", value: named}})
         }
     }
@@ -1552,18 +1535,18 @@ jet_cli_perf_session_receipt: fn(action: String, argv: [String], source: String?
         // Each lens the run took, in jet_cli_perf_session_lenses's order:
         // `causal` rides on `cpu`'s samples, so its run names both.
         ^named: [CanonicalJSON]{}
-        loop lens in lenses -> named.push(CanonicalJSON.String("{lens}"))
+        loop lens in lenses { named.push(CanonicalJSON.String("{lens}")) }
         sampling = CanonicalJSON.Object(
             [CanonicalJSONField]{
                 {key: "allocations", value: CanonicalJSON.String("call-sites")},
-                {key: "clock", value: if cpu -> CanonicalJSON.String("cpu") else -> CanonicalJSON.Null},
-                {key: "interval_us", value: if cpu -> CanonicalJSON.Integer("{interval_us}") else -> CanonicalJSON.Null},
+                {key: "clock", value: if cpu { CanonicalJSON.String("cpu") } else { CanonicalJSON.Null }},
+                {key: "interval_us", value: if cpu { CanonicalJSON.Integer("{interval_us}") } else { CanonicalJSON.Null }},
                 {key: "lenses", value: CanonicalJSON.Array(named)},
-                {key: "pc", value: if cpu -> pc else -> CanonicalJSON.Null},
+                {key: "pc", value: if cpu { pc.copy() } else { CanonicalJSON.Null }},
             },
         )
     }
-    kept: if allowlist.len() == 0 -> CanonicalJSON.Null else -> CanonicalJSON.String(allowlist.join(","))
+    kept: if allowlist.len() == 0 { CanonicalJSON.Null } else { CanonicalJSON.String(allowlist.join(",")) }
     capture: CanonicalJSON.Object([CanonicalJSONField]{{key: "allowlist", value: kept}, {key: "sampling", value: sampling}})
     value: CanonicalJSON.Object([CanonicalJSONField]{{key: "build", value: build}, {key: "capture", value: capture}})
     digest: canonical_json_sha256(value)
@@ -1579,8 +1562,8 @@ jet_cli_perf_session_receipt: fn(action: String, argv: [String], source: String?
 // allocating call allocated; then what retains its typed blocks
 // (`retained`, JetCLIPerfRetained), by type and path, a null path for the
 // blocks no root reached. None when it took none.
-jet_cli_perf_session_heaps: fn(source: ^^String, heaps: ^^[JetCLIPerfHeap]) -> TraceReceiptSection? Never! {
-    if heaps.len() == 0 -> return None
+jet_cli_perf_session_heaps: fn(source: ^^String, heaps: ^^[JetCLIPerfHeap]) -> TraceReceiptSection? {
+    if heaps.len() == 0 { return None }
     ^snapshots: [CanonicalJSON]{}
     loop heap in heaps.move() {
         ^sites: [CanonicalJSON]{}
@@ -1592,9 +1575,9 @@ jet_cli_perf_session_heaps: fn(source: ^^String, heaps: ^^[JetCLIPerfHeap]) -> T
                     [CanonicalJSONField]{
                         {key: "blocks", value: CanonicalJSON.Integer("{site.blocks}")},
                         {key: "bytes", value: CanonicalJSON.Integer("{site.bytes}")},
-                        {key: "function", value: if placed -> CanonicalJSON.String(site.name.move()) else -> CanonicalJSON.Null},
-                        {key: "line", value: if placed -> CanonicalJSON.Integer("{site.line}") else -> CanonicalJSON.Null},
-                        {key: "type", value: if typed -> CanonicalJSON.String(site.type_name.move()) else -> CanonicalJSON.Null},
+                        {key: "function", value: if placed { CanonicalJSON.String(site.name.move()) } else { CanonicalJSON.Null }},
+                        {key: "line", value: if placed { CanonicalJSON.Integer("{site.line}") } else { CanonicalJSON.Null }},
+                        {key: "type", value: if typed { CanonicalJSON.String(site.type_name.move()) } else { CanonicalJSON.Null }},
                     },
                 ),
             )
@@ -1607,7 +1590,7 @@ jet_cli_perf_session_heaps: fn(source: ^^String, heaps: ^^[JetCLIPerfHeap]) -> T
                     [CanonicalJSONField]{
                         {key: "blocks", value: CanonicalJSON.Integer("{entry.blocks}")},
                         {key: "bytes", value: CanonicalJSON.Integer("{entry.bytes}")},
-                        {key: "path", value: if rooted -> CanonicalJSON.String(entry.path.move()) else -> CanonicalJSON.Null},
+                        {key: "path", value: if rooted { CanonicalJSON.String(entry.path.move()) } else { CanonicalJSON.Null }},
                         {key: "type", value: CanonicalJSON.String(entry.type_name.move())},
                     },
                 ),
@@ -1640,8 +1623,8 @@ jet_cli_perf_session_heaps: fn(source: ^^String, heaps: ^^[JetCLIPerfHeap]) -> T
 // the time the lens spent on them, as the runtime timed it on each
 // allocation (PerfSamples.jet perf_samples_alloc_site). None when the run
 // recorded no allocation.
-jet_cli_perf_session_allocations: fn(source: ^^String, sited: Bool, allocated: ^^[JetCLIPerfAllocSite], charged: JetCLIPerfCost?) -> TraceReceiptSection? Never! {
-    if !sited -> return None
+jet_cli_perf_session_allocations: fn(source: ^^String, sited: Bool, allocated: ^^[JetCLIPerfAllocSite], charged: JetCLIPerfCost?) -> TraceReceiptSection? {
+    if !sited { return None }
     ^sites: [CanonicalJSON]{}
     ^allocations: U64{0}
     ^bytes: U64{0}
@@ -1655,9 +1638,9 @@ jet_cli_perf_session_allocations: fn(source: ^^String, sited: Bool, allocated: ^
                 [CanonicalJSONField]{
                     {key: "allocations", value: CanonicalJSON.Integer("{site.allocations}")},
                     {key: "bytes", value: CanonicalJSON.Integer("{site.bytes}")},
-                    {key: "function", value: if placed -> CanonicalJSON.String(site.name.move()) else -> CanonicalJSON.Null},
-                    {key: "line", value: if placed -> CanonicalJSON.Integer("{site.line}") else -> CanonicalJSON.Null},
-                    {key: "type", value: if typed -> CanonicalJSON.String(site.type_name.move()) else -> CanonicalJSON.Null},
+                    {key: "function", value: if placed { CanonicalJSON.String(site.name.move()) } else { CanonicalJSON.Null }},
+                    {key: "line", value: if placed { CanonicalJSON.Integer("{site.line}") } else { CanonicalJSON.Null }},
+                    {key: "type", value: if typed { CanonicalJSON.String(site.type_name.move()) } else { CanonicalJSON.Null }},
                 },
             ),
         )
@@ -1693,30 +1676,30 @@ jet_cli_perf_session_allocations: fn(source: ^^String, sited: Bool, allocated: ^
 jet_cli_perf_session_write: fn(capture: JetCLIPerfCapture, action: String, argv: [String], out: String?) -[FS, Env, Time]> String JetCLIReadError! {
     toolchain: TraceToolchain{jet_version: JET_VERSION, compiler_build_id: jet_cli_compiler_identity() ?? JET_VERSION, stdlib_id: "jet-stdlib", runner_id: "jet-perf"}
     hardware: TraceHardware{cpu_arch: perf_sys.arch(), logical_cpus: checked(U64{perf_sys.cpu_count()}) ?? U64{1}, os: perf_sys.name(), target: jet_cli_perf_session_target()}
-    bytes: jet_cli_perf_capture_bytes(capture, action, argv, toolchain, hardware)
-    cwd: perf_files.cwd() ?? return Err(jet_cli_read_error("cannot resolve the working directory: {jet_cli_io_error_text(err)}"))
+    bytes: jet_cli_perf_capture_bytes(capture, action, argv, toolchain, hardware)!
+    cwd: perf_files.cwd() !! return Err(jet_cli_read_error("cannot resolve the working directory: {jet_cli_io_error_text(err)}"))
     ^path: ""
     if {
         out == .Val(chosen) -> {
-            path = if chosen.starts_with("/") -> chosen else -> perf_files.join(cwd, chosen)
+            path = if chosen.starts_with("/") { chosen.copy() } else { perf_files.join(cwd, chosen) }
         }
         else -> {
-            verified: verify_jettrace(bytes) ?? return Err(jet_cli_read_error(err.message))
-            id: trace_id(verified) ?? return Err(jet_cli_read_error("the trace has no id"))
+            verified: verify_jettrace(bytes) !! return Err(jet_cli_read_error(err.message))
+            id: trace_id(verified) !! return Err(jet_cli_read_error("the trace has no id"))
             ^cache: WorkspaceDeclarationCache.new()
-            root: jet_cli_selected_project_root(cache, cwd) ?? cwd
+            root: jet_cli_selected_project_root(^cache, cwd) !! cwd
             stamp: perf_time.unix_ns() /% 1000000000
             path = perf_files.join(perf_files.join(perf_files.join(root, ".jet"), "perf"), "{stamp}-{id.slice(0..<8)}{artifact_extension()}")
         }
     }
     parent: perf_files.dirname(path)
     name: perf_files.basename(path)
-    perf_files.create_dir_all(parent) ?? return Err(jet_cli_read_error("cannot create {parent}: {jet_cli_io_error_text(err)}"))
-    real: perf_files.realpath(parent) ?? return Err(jet_cli_read_error("cannot resolve {parent}: {jet_cli_io_error_text(err)}"))
-    held: JetCLIRootedDirectory.open(real, [String]{}, false) ?? return Err(err)
-    held.replace(name, bytes, Val(0o600)) ?? return Err(err)
-    read_back: held.read(name, JET_CLI_PERF_TRACE_LIMIT)
+    perf_files.create_dir_all(parent) !! return Err(jet_cli_read_error("cannot create {parent}: {jet_cli_io_error_text(err)}"))
+    real: perf_files.realpath(parent) !! return Err(jet_cli_read_error("cannot resolve {parent}: {jet_cli_io_error_text(err)}"))
+    held: JetCLIRootedDirectory.open(real, [String]{}, false) !! return Err(err)
+    held.replace(name, bytes, Val(0o600)) !! return Err(err)
+    read_back: held.read(name, JET_CLI_PERF_TRACE_LIMIT)!
     written: read_back ?? return Err(jet_cli_read_error("cannot re-read {path}"))
-    _: verify_jettrace(written) ?? return Err(jet_cli_read_error("wrote an unverifiable jettrace: {err.message}"))
+    _: verify_jettrace(written) !! return Err(jet_cli_read_error("wrote an unverifiable jettrace: {err.message}"))
     Ok(path)
 }

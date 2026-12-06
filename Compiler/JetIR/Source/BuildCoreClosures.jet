@@ -1,102 +1,73 @@
 // The IR builder's closure boxes and Core closure calls: the counted box
-// every function value is, `task` spawns and `core.mem.scope.guard`, with the
-// owned runtime Task handle and the ScopeGuard carrier they produce.
-use jet_foundation.[Span, BodyCallArg, BodyCoreClosureKind, BodyHandleOp, BodyLambda, TAllocCtor, Type, function_param_writes, name_column_get, type_carrier_identity]
+// every function value is and `task` spawns, with the owned runtime Task
+// handle they produce.
+use jet_foundation.[Span, BodyCallArg, BodyCoreClosureKind, BodyHandleOp, BodyLambda, TAllocCtor, Type, function_param_writes, name_column_get, name_empty, type_carrier_identity, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_NEVER, TypeID, TypeView, type_none, type_is_none]
 
 // The element of a `Task<T>`.
-ir_task_element: fn(ty: Type) -> Type? Never! {
-    if ir_untag(ty) == .Apply(name, args) {
-        if name == "Task" && args.len() == 1 -> return Val(args[0].copy())
+ir_task_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
+        if name == "Task" && args.len() == 1 { return args[0].copy() }
     }
-    None
-}
-
-// Whether `ty` is the ScopeGuard `core.mem.scope.guard` returns.
-ir_scope_guard_type: fn(ty: Type) -> Bool Never! {
-    if ir_untag(ty) == {
-        .Named(name) -> name == "ScopeGuard"
-        .Apply(name, args) -> name == "ScopeGuard" && args.len() == 0
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    type_none()
 }
 
 // The row of a Task handle: an owned runtime JetTask whose drop joins or
 // detaches it.
-ir_task_row: fn(m: ^IRModule, p: IRProgram, ty: Type) -> Int Never! {
-    tid: ir_intern_tid(m, p, ty)
-    ir_intern_type(m, type_carrier_identity(ty), ir_owned_layout(IRTypeKind.Pointer, tid, "jet_rt_native_task_drop", ""))
-}
-
-// The row of a ScopeGuard: the callback's closure box, whose drop (the
-// generated jet_ir_scope_guard_drop) runs the callback, then retires the box.
-ir_scope_guard_row: fn(m: ^IRModule, p: IRProgram, ty: Type) -> Int Never! {
-    symbol: "jet_ir_scope_guard_drop"
-    if ir_keyed_function(m, symbol) == None {
-        // The function key is its symbol, so x64 resolves the row's drop
-        // symbol to this module function.
-        id: ir_reserve_slot(m, symbol)
-        ^a: ir_builder_new(ir_function_new("scope.guard.drop", symbol, symbol, "", 0))
-        pointer_row: ir_pointer_row(m)
-        guard: ir_new_slot(a, pointer_row, IRSlotKind.Param, ir_intern_name(m, "guard"))
-        _: ir_call_closure(m, p, a, guard, [Int]{}, -1)
-        ir_closure_unref(m, a, guard)
-        ir_emit(a.f, IROp.Return, -1, -1, -1, -1, a.line)
-        m.functions[id] = a.f.move()
-    }
-    tid: ir_intern_tid(m, p, ty)
-    ir_intern_type(m, "ScopeGuard", ir_owned_layout(IRTypeKind.Pointer, tid, symbol, ""))
+ir_task_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Int {
+    tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, ty))
+    ir_owned_row(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), IRTypeKind.Pointer, tid, "jet_rt_native_task_drop", "")
 }
 
 // Retires one reference to the closure box `boxed`; the last owner runs the
 // box's release helper at 16 when it has one.
-ir_closure_unref: fn(m: ^IRModule, b: ^IRBuilder, boxed: Int) Never! {
-    bool_row: ir_type_row(m, Type.Bool) ?? 0
-    pointer_row: ir_pointer_row(m)
-    last: ir_runtime(m, b, "jet_rt_native_closure_unref", [Int]{boxed}, bool_row)
-    ir_open_if(b.f, last, b.line)
-    helper: ir_temp(m, b, pointer_row)
-    ir_emit(b.f, IROp.Load, helper, boxed, 16, -1, b.line)
-    none: ir_word_const(m, b, 0)
-    present: ir_bool_op(m, b, IROp.Ne, helper, none)
-    ir_open_if(b.f, present, b.line)
-    start: ir_args(b.f, [Int]{boxed})
-    ir_emit(b.f, IROp.CallIndirect, -1, helper, start, 1, b.line)
-    ir_end(b.f, b.line)
-    ir_end(b.f, b.line)
+ir_closure_unref: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, boxed: Int) {
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    pointer_row: ir_pointer_row(^m)
+    last: ir_runtime(^m, ^b, "jet_rt_native_closure_unref", [Int]{boxed}, bool_row)
+    ir_open_if(^b.f, last, b.line)
+    helper: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.Load, helper, boxed, 16, -1, b.line)
+    none: ir_word_const(^m, ^b, 0)
+    present: ir_bool_op(p, ^m, ^b, IROp.Ne, helper, none)
+    ir_open_if(^b.f, present, b.line)
+    start: ir_args(^b.f, [Int]{boxed})
+    ir_emit(^b.f, IROp.CallIndirect, -1, helper, start, 1, b.line)
+    ir_end(^b.f, b.line)
+    ir_end(^b.f, b.line)
 }
 
 // ---------------------------------------------------------------------------
 // Function values: a heap box with its count word at 0, its code at 8, its
-// release helper at 16 and the captures from 24. Every function value is a
-// counted owner of its box: a copy is one more owner of the same box
-// (jet_rt_native_closure_retain), a drop retires one (jet_ir_closure_drop),
-// and the last owner runs the release helper, which drops the captures the
-// box owns and frees it.
+// release helper at 16, its form word at 24 (IR_FN_FORM) and the captures
+// from 32. Every function value is a counted owner of its box: a copy is one
+// more owner of the same box (jet_rt_native_closure_retain), a drop retires
+// one (jet_ir_closure_drop), and the last owner runs the release helper,
+// which drops the captures the box owns and frees it.
 
 // The clone key of a function value row: a copy retains the box (ir_clone).
-ir_closure_share: fn() -> String Never! { "#closure.share" }
+ir_closure_share: fn() -> String { "#closure.share" }
 
 // The row of a function value of type `ty`, whose drop is the generated
 // jet_ir_closure_drop (a null box holds nothing).
-ir_closure_row: fn(m: ^IRModule, p: IRProgram, ty: Type) -> Int Never! {
+ir_closure_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Int {
     symbol: "jet_ir_closure_drop"
     if ir_keyed_function(m, symbol) == None {
         // The function key is its symbol, so x64 resolves the row's drop
         // symbol to this module function.
-        id: ir_reserve_slot(m, symbol)
-        ^a: ir_builder_new(ir_function_new("closure.drop", symbol, symbol, "", 0))
-        pointer_row: ir_pointer_row(m)
-        boxed: ir_new_slot(a, pointer_row, IRSlotKind.Param, ir_intern_name(m, "boxed"))
-        none: ir_word_const(m, a, 0)
-        present: ir_bool_op(m, a, IROp.Ne, boxed, none)
-        ir_open_if(a.f, present, a.line)
-        ir_closure_unref(m, a, boxed)
-        ir_end(a.f, a.line)
-        ir_emit(a.f, IROp.Return, -1, -1, -1, -1, a.line)
+        id: ir_reserve_slot(^m, symbol)
+        ^a: ir_builder_new(ir_function_new(^m, "closure.drop", symbol, symbol, "", 0))
+        pointer_row: ir_pointer_row(^m)
+        boxed: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "boxed"))
+        none: ir_word_const(^m, ^a, 0)
+        present: ir_bool_op(p, ^m, ^a, IROp.Ne, boxed, none)
+        ir_open_if(^a.f, present, a.line)
+        ir_closure_unref(p, ^m, ^a, boxed)
+        ir_end(^a.f, a.line)
+        ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
         m.functions[id] = a.f.move()
     }
-    tid: ir_intern_tid(m, p, ty)
-    ir_intern_type(m, type_carrier_identity(ty), ir_owned_layout(IRTypeKind.Pointer, tid, symbol, ir_closure_share()))
+    tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, ty))
+    ir_owned_row(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), IRTypeKind.Pointer, tid, symbol, ir_closure_share())
 }
 
 // The row of the code word a function value of type `ty` holds at 8: a
@@ -105,59 +76,187 @@ ir_closure_row: fn(m: ^IRModule, p: IRProgram, ty: Type) -> Int Never! {
 // passed by its address, so the row keys its mark (`fn(^[Int])` code is not
 // `fn([Int])` code). A box of any other type (a scope guard's, a hook's)
 // holds a plain pointer.
-ir_code_row: fn(m: ^IRModule, p: IRProgram, ty: Type) -> Int Never! {
-    if ir_untag(ty) == .Fn(params, _, _, _, metadata, _) {
-        code_ty: Type.Apply{name: IR_CODE_TYPE, args: [Type]{ir_untag(ty)}}
+ir_code_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Int {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Fn(params, _, _, _, metadata, _) {
+        code_ty: ir_type_make(^m, p, TypeView.Apply{name: IR_CODE_TYPE, args: [TypeID]{ir_untag(m, p, ty)}})
         ^written: ""
         loop index in 0..<params.len() {
-            if function_param_writes(metadata, index) -> written = "{written}&{index}"
+            if function_param_writes(metadata, index) { written = "{written}&{index}" }
         }
-        code_tid: ir_intern_tid(m, p, code_ty)
-        return ir_intern_type(m, "{IR_CODE_TYPE}:{type_carrier_identity(ty)}{written}", ir_layout(IRTypeKind.Pointer, code_tid, 8, 8, IRClass.Pointer, false, 64, ""))
+        code_tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, code_ty))
+        return ir_intern_type(^m, "{IR_CODE_TYPE}:{type_carrier_identity(ir_tid_syntax(m, p, ty))}{written}", ir_layout(IRTypeKind.Pointer, code_tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
     }
-    ir_pointer_row(m)
+    ir_pointer_row(^m)
 }
 
 // Whether the value in `slot` is a function value.
-ir_closure_slot: fn(m: IRModule, b: IRBuilder, slot: Int) -> Bool Never! {
-    slot >= 0 && m.types[b.f.slot_type[slot]].clone == ir_closure_share()
+ir_closure_slot: fn(m: IRModule, b: IRBuilder, slot: Int) -> Bool {
+    slot >= 0 && ir_name(m, m.types[b.f.slot_type[slot]].clone) == ir_closure_share()
 }
+
+// The word of a function value's box that says how the code at 8 returns:
+// IR_FN_PLAIN, its success value itself; IR_FN_FAILS, a Result box;
+// IR_FN_NEVER_FAILS, the Result box of a `T Never!`. A failing function and
+// a non-failing one share this one box layout, so a value of either form
+// fills a failing slot inside a list, map, optional or tuple with no copy:
+// a caller whose type fails reads the word (ir_closure_code_call).
+IR_FN_FORM: 24
+IR_FN_PLAIN: 0
+IR_FN_FAILS: 1
+IR_FN_NEVER_FAILS: 2
+
+// The byte a function value's captures start at.
+IR_FN_CAPTURES: 32
 
 // The word of a task body's box that the body sets as it starts: a task
 // canceled before its body ran never took the captures its body owns, so
 // the release helper ends them. A task box's captures start after it.
-IR_TASK_STARTED: 24
+IR_TASK_STARTED: 32
 
-// The word of the box of a lambda that writes its captures (its capture
-// facts' needs_fn_mut): its invocation lock, the runtime word mutex every
-// call holds while the lambda's body runs (ir_build_lambda), so concurrent
-// calls of one function value (two `task.group` children, or a child and
-// its owner) take turns on the state the lambda writes. A lambda that only
-// reads its captures needs none, and a task body runs once. A locked box's
-// captures start after it.
-IR_CLOSURE_LOCK: 24
+// The form word (IR_FN_FORM) of a function value of type `ty`; None for a
+// box of any other type (a scope guard's, a hook's), which has none.
+ir_fn_form: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Int? {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Fn(_, ret, _, _, _, _) {
+        if type_is_none(ret) || !ir_is_result(m, p, ret) { return Val(IR_FN_PLAIN) }
+        if !type_is_none(ir_never_carrier_success(m, p, ret)) { return Val(IR_FN_NEVER_FAILS) }
+        return Val(IR_FN_FAILS)
+    }
+    None
+}
 
 // A new box of `bytes` bytes (row `row`) holding one owner and the release
-// helper of its capture shape; the caller stores the code at 8 and the
-// captures (`captures`: by value, or a held place's address). A box whose
-// body owns captures starts unstarted (IR_TASK_STARTED).
-ir_closure_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, bytes: Int, captures: [IRCaptureSlot]) -> Int Never! {
-    boxed: ir_box_alloc(m, b, bytes, row)
-    one: ir_word_const(m, b, 1)
-    ir_emit(b.f, IROp.Store, -1, boxed, 0, one, b.line)
+// helper of its capture shape, and a function value's its form word; the
+// caller stores the code at 8 and the captures (`captures`: by value, or a
+// held place's address). A box whose body owns captures starts unstarted
+// (IR_TASK_STARTED).
+ir_closure_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, bytes: Int, captures: [IRCaptureSlot]) -> Int {
+    boxed: ir_box_alloc(p, ^m, ^b, bytes, row)
+    one: ir_word_const(^m, ^b, 1)
+    ir_emit(^b.f, IROp.Store, -1, boxed, 0, one, b.line)
+    if ir_fn_form(m, p, ir_row_ty(m, p, row)) == .Val(form) {
+        word: ir_word_const(^m, ^b, form)
+        ir_emit(^b.f, IROp.Store, -1, boxed, IR_FN_FORM, word, b.line)
+    }
     loop capture in captures {
         if capture.body_owned {
-            zero: ir_word_const(m, b, 0)
-            ir_emit(b.f, IROp.Store, -1, boxed, IR_TASK_STARTED, zero, b.line)
+            zero: ir_word_const(^m, ^b, 0)
+            ir_emit(^b.f, IROp.Store, -1, boxed, IR_TASK_STARTED, zero, b.line)
             break
         }
     }
-    pointer_row: ir_pointer_row(m)
-    release_id: ir_closure_release(m, p, bytes, captures)
-    release: ir_temp(m, b, pointer_row)
-    ir_emit(b.f, IROp.FunctionAddress, release, release_id, -1, -1, b.line)
-    ir_emit(b.f, IROp.Store, -1, boxed, 16, release, b.line)
+    pointer_row: ir_pointer_row(^m)
+    release_id: ir_closure_release(^m, p, bytes, captures)
+    release: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.FunctionAddress, release, release_id, -1, -1, b.line)
+    ir_emit(^b.f, IROp.Store, -1, boxed, 16, release, b.line)
     boxed
+}
+
+// A call through the function value box `boxed`: its code with `operands`
+// (the box, then each argument), and a fresh result of row `result_row`
+// (-1 or Unit: none). The code at 8 returns as the box's own type does; a
+// caller whose type returns a Result reads the box's form word (IR_FN_FORM)
+// and boxes a non-failing callee's success as Ok, and reboxes a `T Never!`
+// callee's Result of another size, so it always gets a box of its own
+// Result type. `code_row` is the code word's row for a callee of the
+// caller's own form (ir_code_row). A caller that does not fail calls the
+// code as it is. The caller checks the call for a stop right after this
+// (ir_stop_check); a stop each branch's call reports is handed on past the
+// branches to that check (ir_closure_stop_hand_on).
+ir_closure_code_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, code_row: Int, operands: [Int], result_row: Int, span: Span) -> Int {
+    has_result: result_row >= 0 && m.types[result_row].kind != .Unit
+    result_ty: if has_result { ir_row_ty(m, p, result_row) } else { type_none() }
+    ^ok_ty: type_none()
+    if has_result {
+        if ir_type_view(m, p, ir_untag(m, p, result_ty)) == .Result(ok, _) { ok_ty = ok }
+    }
+    if type_is_none(ok_ty) {
+        code: ir_temp(m, ^b, code_row)
+        ir_emit(^b.f, IROp.Load, code, boxed, 8, -1, b.line)
+        dst: if has_result { ir_fresh_temp(m, ^b, result_row) } else { -1 }
+        start: ir_args(^b.f, operands)
+        ir_emit(^b.f, IROp.CallIndirect, dst, code, start, operands.len(), b.line)
+        return dst
+    }
+    pointer_row: ir_pointer_row(^m)
+    word_row: ir_word_row(^m)
+    // A `T Never!` callee's box is of another size when the caller's error
+    // is wider than its success: it is reboxed, never freed as the caller's.
+    never_ty: ir_type_make(^m, p, TypeView.Result{ok: ok_ty, err: TYPE_ID_NEVER})
+    never_row: ir_value_type(^m, p, never_ty) ?? return ir_type_fail(m, p, ^b, span, never_ty)
+    rebox_never: never_row != result_row && ir_box_bytes(^m, p, never_row) != ir_box_bytes(^m, p, result_row)
+    form: ir_load_at(m, ^b, boxed, IR_FN_FORM, word_row)
+    result: ir_fresh_temp(m, ^b, result_row)
+    plain_word: ir_word_const(^m, ^b, IR_FN_PLAIN)
+    plain: ir_bool_op(p, ^m, ^b, IROp.Eq, form, plain_word)
+    exit: if m.stop_points && !b.stopping { ir_open(^b.f, IROp.Block, b.line) } else { -1 }
+    ir_open_if(^b.f, plain, b.line)
+    // A non-failing callee: its code returns the success itself, through a
+    // plain code word (IR Lint checks it by its roles only).
+    success_row: if ir_unit_type(m, p, ok_ty) || ir_never_type(m, p, ok_ty) { -1 } else {
+        ir_value_type(^m, p, ok_ty) ?? return ir_type_fail(m, p, ^b, span, ok_ty)
+    }
+    plain_code: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.Load, plain_code, boxed, 8, -1, b.line)
+    success: if success_row >= 0 && m.types[success_row].kind != .Unit { ir_fresh_temp(m, ^b, success_row) } else { -1 }
+    plain_start: ir_args(^b.f, operands)
+    ir_emit(^b.f, IROp.CallIndirect, success, plain_code, plain_start, operands.len(), b.line)
+    ir_closure_stop_hand_on(^m, ^b, exit)
+    wrapped: ir_result_box(^m, p, ^b, result_ty, true, success)
+    ir_emit(^b.f, IROp.Copy, result, wrapped, -1, -1, b.line)
+    b.fresh[wrapped] = false
+    ir_else(^b.f, b.line)
+    if rebox_never {
+        never_word: ir_word_const(^m, ^b, IR_FN_NEVER_FAILS)
+        never_form: ir_bool_op(p, ^m, ^b, IROp.Eq, form, never_word)
+        ir_open_if(^b.f, never_form, b.line)
+        never_code: ir_temp(m, ^b, pointer_row)
+        ir_emit(^b.f, IROp.Load, never_code, boxed, 8, -1, b.line)
+        carried: ir_fresh_temp(m, ^b, never_row)
+        never_start: ir_args(^b.f, operands)
+        ir_emit(^b.f, IROp.CallIndirect, carried, never_code, never_start, operands.len(), b.line)
+        ir_closure_stop_hand_on(^m, ^b, exit)
+        reboxed: ir_result_rebox(^m, p, ^b, carried, result_row, span)
+        if ir_failed(b) { return -1 }
+        ir_emit(^b.f, IROp.Copy, result, reboxed, -1, -1, b.line)
+        b.fresh[reboxed] = false
+        ir_else(^b.f, b.line)
+    }
+    code: ir_temp(m, ^b, code_row)
+    ir_emit(^b.f, IROp.Load, code, boxed, 8, -1, b.line)
+    made: ir_fresh_temp(m, ^b, result_row)
+    start: ir_args(^b.f, operands)
+    ir_emit(^b.f, IROp.CallIndirect, made, code, start, operands.len(), b.line)
+    ir_closure_stop_hand_on(^m, ^b, exit)
+    ir_emit(^b.f, IROp.Copy, result, made, -1, -1, b.line)
+    b.fresh[made] = false
+    if rebox_never { ir_end(^b.f, b.line) }
+    ir_end(^b.f, b.line)
+    if exit >= 0 { ir_end(^b.f, b.line) }
+    result
+}
+
+// After a call in a branch of ir_closure_code_call: `stopped := poll();
+// if stopped { br exit }`, so a stop the callee reported leaves the branches
+// for the caller's stop point after the Block `exit`, which then checks the
+// call (OptStops.jet ir_opt_polls_hands_on) and takes its edge, past the
+// caller's write-backs and releases. Without the hand-on that stop point
+// sees only the code before the branches, and the selector tests only the
+// runtime's armed word there, which a stop on the same thread never sets
+// (X64Select.jet ir_x64_stop_point): the caller went on with a result the
+// callee never wrote. `exit` -1: no stop points, nothing.
+ir_closure_stop_hand_on: fn(m: ^IRModule, b: ^IRBuilder, exit: Int) {
+    if exit < 0 {
+        return
+    }
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    stopped: ir_temp(m, ^b, bool_row)
+    poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
+    start: ir_args(^b.f, [Int]{})
+    ir_emit(^b.f, IROp.Call, stopped, poll, start, 0, b.line)
+    ir_open_if(^b.f, stopped, b.line)
+    ir_emit(^b.f, IROp.Br, -1, ir_depth(b.f, exit), -1, -1, b.line)
+    ir_end(^b.f, b.line)
 }
 
 // The release helper of a box of `bytes` bytes with `captures`: closes each
@@ -168,54 +267,54 @@ ir_closure_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, bytes: I
 // body's start and scope end would have, so a Sender handed to the task
 // (ir_hand_senders) leaves the runtime's sender ledger exact. One per
 // capture shape.
-ir_closure_release: fn(m: ^IRModule, p: IRProgram, bytes: Int, captures: [IRCaptureSlot]) -> Int Never! {
+ir_closure_release: fn(m: ^IRModule, p: IRProgram, bytes: Int, captures: [IRCaptureSlot]) -> Int {
     ^owned: [IRCaptureSlot]{}
     ^unstarted: [IRCaptureSlot]{}
     ^key: "#closure.release<{ir_align8(bytes)}"
     loop capture in captures {
         if capture.body_owned {
-            if capture.close < 0 && m.types[capture.row].drop == "" -> next
+            if capture.close < 0 && m.types[capture.row].drop.id == U32{0} { skip }
             key = "{key}|{capture.offset}~{ir_row_key(m, capture.row)}"
             unstarted.push(capture.copy())
-            next
+            skip
         }
-        dropped: if capture.owned_row >= 0 -> capture.owned_row else -> capture.row
-        if capture.by_ref || (capture.close < 0 && !ir_glue_drops(m, dropped)) -> next
-        closes: if capture.close >= 0 -> "!" else -> ""
+        dropped: if capture.owned_row >= 0 { capture.owned_row } else { capture.row }
+        if capture.by_ref || capture.borrowed || (capture.close < 0 && !ir_glue_drops(m, dropped)) { skip }
+        closes: if capture.close >= 0 { "!" } else { "" }
         key = "{key}|{capture.offset}:{ir_row_key(m, dropped)}{closes}"
         owned.push(IRCaptureSlot{name: capture.name.copy(), offset: capture.offset, row: dropped, by_ref: false, close: capture.close})
     }
     key = "{key}>"
     known: ir_keyed_function(m, key) ?? -1
-    if known >= 0 -> return known
-    id: ir_reserve_slot(m, key)
-    ^a: ir_builder_new(ir_hashed_function("closure.release", key, "jet_ir_closure_release_", "", 0))
-    boxed: ir_new_slot(a, ir_pointer_row(m), IRSlotKind.Param, ir_intern_name(m, "boxed"))
+    if known >= 0 { return known }
+    id: ir_reserve_slot(^m, key)
+    ^a: ir_builder_new(ir_hashed_function(^m, "closure.release", key, "jet_ir_closure_release_", "", 0))
+    boxed: ir_new_slot(^a, ir_pointer_row(^m), IRSlotKind.Param, ir_intern_name(^m, "boxed"))
     if unstarted.len() > 0 {
-        word_row: ir_word_row(m)
-        started: ir_load_at(m, a, boxed, IR_TASK_STARTED, word_row)
-        zero: ir_word_const(m, a, 0)
-        never: ir_new_slot(a, ir_type_row(m, Type.Bool) ?? 0, IRSlotKind.Temp, -1)
-        ir_emit(a.f, IROp.Eq, never, started, zero, -1, a.line)
-        ir_open_if(a.f, never, a.line)
+        word_row: ir_word_row(^m)
+        started: ir_load_at(m, ^a, boxed, IR_TASK_STARTED, word_row)
+        zero: ir_word_const(^m, ^a, 0)
+        never: ir_new_slot(^a, ir_type_row(^m, TYPE_ID_BOOL) ?? 0, IRSlotKind.Temp, -1)
+        ir_emit(^a.f, IROp.Eq, never, started, zero, -1, a.line)
+        ir_open_if(^a.f, never, a.line)
         loop capture in unstarted {
-            value: ir_load_at(m, a, boxed, capture.offset, capture.row)
+            value: ir_load_at(m, ^a, boxed, capture.offset, capture.row)
             if ir_sender_owned(m, p, capture) {
-                _: ir_runtime(m, a, "jet_rt_native_sender_take", [Int]{value}, -1)
+                _: ir_runtime(^m, ^a, "jet_rt_native_sender_take", [Int]{value}, -1)
             }
-            if capture.close >= 0 -> ir_close_call(a, capture.close, value)
-            if m.types[capture.row].drop != "" -> ir_emit(a.f, IROp.Drop, -1, value, -1, -1, a.line)
+            if capture.close >= 0 { ir_close_call(^a, capture.close, value) }
+            if m.types[capture.row].drop.id != U32{0} { ir_emit(^a.f, IROp.Drop, -1, value, -1, -1, a.line) }
         }
-        ir_end(a.f, a.line)
+        ir_end(^a.f, a.line)
     }
     loop capture in owned {
-        value: ir_load_at(m, a, boxed, capture.offset, capture.row)
-        if capture.close >= 0 -> ir_close_call(a, capture.close, value)
-        if ir_glue_drops(m, capture.row) -> ir_emit(a.f, IROp.Drop, -1, value, -1, -1, a.line)
+        value: ir_load_at(m, ^a, boxed, capture.offset, capture.row)
+        if capture.close >= 0 { ir_close_call(^a, capture.close, value) }
+        if ir_glue_drops(m, capture.row) { ir_emit(^a.f, IROp.Drop, -1, value, -1, -1, a.line) }
     }
-    size: ir_word_const(m, a, ir_align8(bytes))
-    ir_free(m, a, boxed, size)
-    ir_emit(a.f, IROp.Return, -1, -1, -1, -1, a.line)
+    size: ir_word_const(^m, ^a, ir_align8(bytes))
+    ir_free(p, ^m, ^a, boxed, size)
+    ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
     m.functions[id] = a.f.move()
     id
 }
@@ -224,47 +323,43 @@ ir_closure_release: fn(m: ^IRModule, p: IRProgram, bytes: Int, captures: [IRCapt
 // the call and retires it once through the returned release helper
 // (lazy.release): a fresh box moves over, a held one gains an owner for it.
 // (-1, -1) with `b` failed on an error.
-ir_closure_handover: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, closure: Int, span: Span) -> {held: Int, release: Int} Never! {
+ir_closure_handover: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, closure: Int, span: Span) -> {held: Int, release: Int} {
     closure_ty: ir_row_ty(m, p, b.f.slot_type[closure])
-    held: if b.fresh[closure] -> closure else -> ir_copy_value(m, p, b, closure, span)
-    if ir_failed(b) -> return {held: -1, release: -1}
+    held: if b.fresh[closure] { closure } else { ir_copy_value(^m, p, ^b, closure, span) }
+    if ir_failed(b) { return {held: -1, release: -1} }
     b.fresh[held] = false
-    release_id: ir_lazy_helper(m, p, b, "release", closure_ty, span)
-    if release_id < 0 -> return {held: -1, release: -1}
-    {held: held, release: ir_lazy_address(m, b, release_id)}
+    release_id: ir_lazy_helper(^m, p, ^b, "release", closure_ty, span)
+    if release_id < 0 { return {held: -1, release: -1} }
+    {held: held, release: ir_lazy_address(^m, ^b, release_id)}
 }
 
 // Ends the function value in `slot` when it is a fresh temporary a call
 // only lent (ir_release).
-ir_release_closure: fn(m: IRModule, b: ^IRBuilder, slot: Int) Never! {
-    if ir_closure_slot(m, b, slot) -> ir_release(m, b, slot)
+ir_release_closure: fn(m: IRModule, b: ^IRBuilder, slot: Int) {
+    if ir_closure_slot(m, b, slot) { ir_release(m, ^b, slot) }
 }
 
 // task.release(env): drops the task body's closure box once the task is done
 // with it.
-ir_task_release_body: fn(m: ^IRModule, a: ^IRBuilder) Never! {
-    pointer_row: ir_pointer_row(m)
-    env: ir_new_slot(a, pointer_row, IRSlotKind.Param, ir_intern_name(m, "env"))
-    ir_closure_unref(m, a, env)
-    ir_emit(a.f, IROp.Return, -1, -1, -1, -1, a.line)
+ir_task_release_body: fn(p: IRProgram, m: ^IRModule, a: ^IRBuilder) {
+    pointer_row: ir_pointer_row(^m)
+    env: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))
+    ir_closure_unref(p, ^m, ^a, env)
+    _: ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
 }
 
-// A Core closure call by kind; the kinds other than `task`, `scope.guard`
-// and the transaction hooks are not built here.
-ir_core_closure_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, kind: BodyCoreClosureKind, span: Span) -> Int Never! {
+// A Core closure call by kind.
+ir_core_closure_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, kind: BodyCoreClosureKind, span: Span) -> Int {
     if kind == {
         .Spawn(group, site, label, executable) -> {
-            named: label ?? ir_spawn_label(p, b, executable)
-            return ir_task_spawn(m, p, b, ty, group, site, named, executable, span)
+            named: label.copy() ?? ir_spawn_label(p, b, executable)
+            return ir_task_spawn(^m, p, ^b, ty, group, site, named, executable, span)
         }
-        .Guard(executable) -> return ir_scope_guard(m, p, b, ty, executable, span)
-        .OnCommit(handle_name, executable) -> return ir_transaction_hook(m, p, b, handle_name, executable, true, span)
-        .OnRollback(handle_name, executable) -> return ir_transaction_hook(m, p, b, handle_name, executable, false, span)
-        .ReactiveDerived(executable) -> return ir_reactive_derived(m, p, b, ty, executable, span)
-        .ReactiveEffect(executable) -> return ir_reactive_effect(m, p, b, ty, executable, span)
-        .UIReactiveRender(executable) -> return ir_reactive_rooted(m, p, b, executable, span)
-        .UIClickSlot(executable) -> return ir_ui_slot(m, p, b, ty, executable, "jet_ui_click_slot", "callback", span)
-        .UIDropSlot(executable) -> return ir_ui_slot(m, p, b, ty, executable, "jet_ui_drop_slot", "ui_drop", span)
+        .ReactiveDerived(executable) -> return ir_reactive_derived(^m, p, ^b, ty, executable, span)
+        .ReactiveEffect(executable) -> return ir_reactive_effect(^m, p, ^b, ty, executable, span)
+        .UIReactiveRender(executable) -> return ir_reactive_rooted(^m, p, ^b, executable, span)
+        .UIClickSlot(executable) -> return ir_ui_slot(^m, p, ^b, ty, executable, "jet_ui_click_slot", "callback", span)
+        .UIDropSlot(executable) -> return ir_ui_slot(^m, p, ^b, ty, executable, "jet_ui_drop_slot", "ui_drop", span)
     }
 }
 
@@ -274,47 +369,48 @@ ir_core_closure_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, ki
 // helpers and the result's descriptor. A grouped spawn joins its group; one
 // the next statement joins first (ir_spawn_joined_next) leaves the task to
 // that join, which runs it on the joining thread.
-ir_task_spawn: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, task_ty: Type, group: Int?, site: Int, label: String, executable: BodyLambda, span: Span) -> Int Never! {
+ir_task_spawn: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, task_ty: TypeID, group: Int?, site: Int, label: String, executable: BodyLambda, span: Span) -> Int {
     joined: b.spawn_joined
     b.spawn_joined = false
-    element: ir_task_element(task_ty) ?? return ir_fail_slot(b, span, "spawn producing {ir_type_name(task_ty)}")
-    task_row: ir_value_type(m, p, task_ty) ?? return ir_type_fail(b, span, task_ty)
+    element: ir_task_element(m, p, task_ty)
+    if type_is_none(element) { return ir_fail_slot(^b, span, "spawn producing {ir_type_name(m, p, task_ty)}") }
+    task_row: ir_value_type(^m, p, task_ty) ?? return ir_type_fail(m, p, ^b, span, task_ty)
     ^group_slot: -1
     if group == .Val(group_value) {
-        group_slot = ir_expr(m, p, b, group_value)
-        if ir_failed(b) || group_slot < 0 -> return -1
+        group_slot = ir_expr(^m, p, ^b, group_value)
+        if ir_failed(b) || group_slot < 0 { return -1 }
     }
-    int_row: ir_type_row(m, Type.Int) ?? 0
-    ordinal: name_column_get(p.spawn_sites_keys, p.spawn_sites, "{b.f.source_file}:{executable.source_span.start}") ?? site
-    site_slot: ir_int_constant(m, b, int_row, ordinal)
-    string_row: ir_string_row(m)
-    label_slot: ir_temp(m, b, string_row)
-    label_text: ir_intern_text(m, label)
-    ir_emit(b.f, IROp.ConstText, label_slot, label_text, -1, -1, b.line)
+    int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
+    ordinal: name_column_get(p.spawn_sites_keys, p.spawn_sites, "{ir_name(m, b.f.source_file)}:{executable.source_span.start}") ?? site
+    site_slot: ir_int_constant(p, ^m, ^b, int_row, ordinal)
+    string_row: ir_string_row(^m)
+    label_slot: ir_temp(m, ^b, string_row)
+    label_text: ir_intern_text(^m, label)
+    ir_emit(^b.f, IROp.ConstText, label_slot, label_text, -1, -1, b.line)
     ^checked: executable
-    checked.ret = if element == (Type.Named{name: "Unit"}) -> None else -> Val(element.copy())
-    checked.failure_carrier = ir_failure_carrier_for_type(element)
-    closure_ty: ir_lambda_function_type(checked)
-    env: ir_lambda_box(m, p, b, closure_ty, checked, true, span)
-    if ir_failed(b) || env < 0 -> return -1
-    invoke_id: ir_lazy_helper(m, p, b, "callback", closure_ty, span)
-    if invoke_id < 0 -> return -1
-    invoke: ir_lazy_address(m, b, invoke_id)
-    handed: ir_closure_handover(m, p, b, env, span)
-    if handed.held < 0 -> return -1
+    checked.ret = if ir_type_view(m, p, element) == TypeView.Named{name: "Unit"} { type_none() } else { element.copy() }
+    checked.failure_carrier = ir_failure_carrier_for_type(m, p, element)
+    closure_ty: ir_lambda_function_type(^m, p, checked)
+    env: ir_lambda_box(^m, p, ^b, closure_ty, checked, true, span)
+    if ir_failed(b) || env < 0 { return -1 }
+    invoke_id: ir_lazy_helper(^m, p, ^b, "callback", closure_ty, span)
+    if invoke_id < 0 { return -1 }
+    invoke: ir_lazy_address(^m, ^b, invoke_id)
+    handed: ir_closure_handover(^m, p, ^b, env, span)
+    if handed.held < 0 { return -1 }
     release: handed.release
-    meta: ir_lazy_meta(m, p, b, element, span)
-    if meta < 0 -> return -1
+    meta: ir_lazy_meta(^m, p, ^b, element, span)
+    if meta < 0 { return -1 }
     // A fallible body's error descriptor shows through Debug.
-    if ir_untag(element) == .Result(_, err) {
-        pointer_row: ir_pointer_row(m)
-        child: ir_temp(m, b, pointer_row)
-        ir_emit(b.f, IROp.Load, child, meta, 64, -1, b.line)
-        ir_lazy_meta_trait(m, p, b, child, err, "debug", span)
-        if ir_failed(b) -> return -1
+    if ir_type_view(m, p, ir_untag(m, p, element)) == .Result(_, err) {
+        pointer_row: ir_pointer_row(^m)
+        child: ir_temp(m, ^b, pointer_row)
+        ir_emit(^b.f, IROp.Load, child, meta, 64, -1, b.line)
+        ir_lazy_meta_trait(^m, p, ^b, child, err, "debug", span)
+        if ir_failed(b) { return -1 }
     }
     ^args: [Int]{}
-    if group_slot >= 0 -> args.push(group_slot)
+    if group_slot >= 0 { args.push(group_slot) }
     args.push(site_slot)
     args.push(label_slot)
     args.push(handed.held)
@@ -326,8 +422,8 @@ ir_task_spawn: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, task_ty: Type, grou
         joined -> "jet_rt_native_group_spawn_joined"
         else -> "jet_rt_native_group_spawn"
     }
-    spawned: ir_runtime(m, b, symbol, args, task_row)
-    if group_slot >= 0 -> ir_release(m, b, group_slot)
+    spawned: ir_runtime(^m, ^b, symbol, args, task_row)
+    if group_slot >= 0 { ir_release(m, ^b, group_slot) }
     spawned
 }
 
@@ -336,16 +432,16 @@ ir_task_spawn: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, task_ty: Type, grou
 // `t.join()?`, `t.join() ?? x`, `list.push(t.join() ?? x)`, or one bound by
 // a `Let`). Nothing between the spawn and the join can wait for the task, so
 // deferring its start to the join changes no outcome.
-ir_spawn_joined_next: fn(p: IRProgram, b: IRBuilder, body: [Int], at: Int) -> Bool Never! {
-    if at + 1 >= body.len() -> return false
-    if ir_body_stmt(p, b, body[at]) == .Let(local, _, init, _, _, _) {
+ir_spawn_joined_next: fn(p: IRProgram, b: IRBuilder, body: [Int], at: Int) -> Bool {
+    if at + 1 >= body.len() { return false }
+    if ir_body_stmt(p, b, body[at]) == .Let(local, _, init, _) {
         if ir_body_node(p, b, init).kind == .CoreClosureCall(kind) {
             if kind == .Spawn(group, _, _, _) {
-                if group == None -> return false
+                if group == None { return false }
                 name: ir_map_take_name(local)
                 next: ir_body_stmt(p, b, body[at + 1])
-                if next == .ExprStmt(value, _) -> return ir_spawn_joined_first(p, b, value, name)
-                if next == .Let(_, _, value, _, _, _) {
+                if next == .ExprStmt(value, _) { return ir_spawn_joined_first(p, b, value, name) }
+                if next == .Let(_, _, value, _) {
                     return ir_spawn_joined_first(p, b, value, name)
                 }
             }
@@ -357,13 +453,13 @@ ir_spawn_joined_next: fn(p: IRProgram, b: IRBuilder, body: [Int], at: Int) -> Bo
 // Whether the first thing node `id` runs is the join of the task variable
 // `name` (ir_map_take_name): the join itself, or the value a fallback, a `?`
 // or a builtin method on a variable evaluates first.
-ir_spawn_joined_first: fn(p: IRProgram, b: IRBuilder, id: Int, name: String) -> Bool Never! {
+ir_spawn_joined_first: fn(p: IRProgram, b: IRBuilder, id: Int, name: String) -> Bool {
     kind: ir_body_node(p, b, id).kind
     if kind == .HandleMethod(receiver, operation, args) {
         return operation == .TaskJoin && args.len() == 0 && ir_spawn_joined_local(p, b, receiver, name)
     }
-    if kind == .OrFallback(value, _, _) -> return ir_spawn_joined_first(p, b, value, name)
-    if kind == .Try(value, _, _) -> return ir_spawn_joined_first(p, b, value, name)
+    if kind == .OrFallback(value, _, _) { return ir_spawn_joined_first(p, b, value, name) }
+    if kind == .Try(value, _, _) { return ir_spawn_joined_first(p, b, value, name) }
     if kind == .TryWithContext(inner, _, _, _, _, _) {
         return ir_spawn_joined_first(p, b, inner, name)
     }
@@ -375,11 +471,11 @@ ir_spawn_joined_first: fn(p: IRProgram, b: IRBuilder, id: Int, name: String) -> 
 
 // Whether node `id` reads the variable `name` (any variable when empty),
 // moved or borrowed.
-ir_spawn_joined_local: fn(p: IRProgram, b: IRBuilder, id: Int, name: String) -> Bool Never! {
+ir_spawn_joined_local: fn(p: IRProgram, b: IRBuilder, id: Int, name: String) -> Bool {
     kind: ir_body_node(p, b, id).kind
-    if kind == .Move(value) -> return ir_spawn_joined_local(p, b, value, name)
-    if kind == .Borrow(place, _) -> return ir_spawn_joined_local(p, b, place, name)
-    if kind == .Local(local) -> return name == "" || ir_map_take_name(local) == name
+    if kind == .Move(value) { return ir_spawn_joined_local(p, b, value, name) }
+    if kind == .Borrow(place, _) { return ir_spawn_joined_local(p, b, place, name) }
+    if kind == .Local(local) { return name == "" || ir_map_take_name(local) == name }
     false
 }
 
@@ -387,14 +483,14 @@ ir_spawn_joined_local: fn(p: IRProgram, b: IRBuilder, id: Int, name: String) -> 
 // when the body is one direct call (`task boom()`, which the checker may wrap
 // in a `?` passing the call's failure on), else none (the runtime shows
 // `task@<site>`).
-ir_spawn_label: fn(p: IRProgram, b: IRBuilder, executable: BodyLambda) -> String Never! {
+ir_spawn_label: fn(p: IRProgram, b: IRBuilder, executable: BodyLambda) -> String {
     if executable.executable == .Expr(value) {
         ^id: value
         loop {
             if ir_body_node(p, b, id).kind == {
                 .Call(callee, _, _) -> {
                     row: ir_decl_row(p, callee)
-                    if row >= 0 -> return p.functions[row].name.copy()
+                    if row >= 0 { return p.functions[row].name.copy() }
                     return ""
                 }
                 .Try(inner, _, _) -> { id = inner }
@@ -406,56 +502,43 @@ ir_spawn_label: fn(p: IRProgram, b: IRBuilder, executable: BodyLambda) -> String
     ""
 }
 
-// `core.mem.scope.guard(callback)`: the callback's closure box, reowned as
-// the ScopeGuard whose scope-end drop runs it.
-ir_scope_guard: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, executable: BodyLambda, span: Span) -> Int Never! {
-    closure_ty: ir_lambda_function_type(executable)
-    env: ir_lambda(m, p, b, closure_ty, executable, span)
-    if ir_failed(b) || env < 0 -> return -1
-    guard_row: ir_value_type(m, p, ty) ?? return ir_type_fail(b, span, ty)
-    guard: ir_fresh_temp(m, b, guard_row)
-    ir_emit(b.f, IROp.Copy, guard, env, -1, -1, b.line)
-    b.fresh[env] = false
-    guard
-}
-
 // `mem.Fixed.new(size:)` and `mem.Fixed.over(buffer)`: the owned runtime
 // allocator handle (JetRuntime MemStorage.jet). `Fixed.new` backs the
 // allocator with `size` bytes of this frame; `Fixed.over` with the written
 // `[U8#N]` buffer's elements. Arena, Bump and Pool are core.mem declarations
 // whose `new` calls its jet.runtime.mem binding.
-ir_alloc_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, ctor: TAllocCtor, args: [BodyCallArg], span: Span) -> Int Never! {
-    row: ir_value_type(m, p, ty) ?? return ir_type_fail(b, span, ty)
+ir_alloc_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, ctor: TAllocCtor, args: [BodyCallArg], span: Span) -> Int {
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     if ctor == .Fixed(size) {
-        pointer_row: ir_pointer_row(m)
-        data: ir_temp(m, b, pointer_row)
-        ir_emit(b.f, IROp.StackAddress, data, ir_align8(size), 8, -1, b.line)
-        length: ir_word_const(m, b, size)
-        return ir_runtime(m, b, "jet_rt_mem_fixed_storage_over", [Int]{data, length}, row)
+        pointer_row: ir_pointer_row(^m)
+        data: ir_temp(m, ^b, pointer_row)
+        ir_emit(^b.f, IROp.StackAddress, data, ir_align8(size), 8, -1, b.line)
+        length: ir_word_const(^m, ^b, size)
+        return ir_runtime(^m, ^b, "jet_rt_mem_fixed_storage_over", [Int]{data, length}, row)
     }
-    if args.len() != 1 -> return ir_fail_slot(b, span, "Fixed.over with {args.len()} arguments")
-    buffer_ty: ir_ty(m, p, b, args[0].value)
-    element_ty: if ir_untag(buffer_ty) == .FixedList(element, _) -> element else -> {
-        return ir_fail_slot(b, span, "Fixed.over buffer of type {ir_type_name(buffer_ty)}")
+    if args.len() != 1 { return ir_fail_slot(^b, span, "Fixed.over with {args.len()} arguments") }
+    buffer_ty: ir_ty(^m, p, b, args[0].value)
+    element_ty: if ir_type_view(m, p, ir_untag(m, p, buffer_ty)) == .FixedList(element, _) { element } else {
+        return ir_fail_slot(^b, span, "Fixed.over buffer of type {ir_type_name(m, p, buffer_ty)}")
     }
-    element_row: ir_value_type(m, p, element_ty) ?? return ir_type_fail(b, span, element_ty)
-    buffer: ir_expr(m, p, b, args[0].value)
-    if ir_failed(b) || buffer < 0 -> return -1
-    count: ir_list_length(m, b, buffer)
+    element_row: ir_value_type(^m, p, element_ty) ?? return ir_type_fail(m, p, ^b, span, element_ty)
+    buffer: ir_expr(^m, p, ^b, args[0].value)
+    if ir_failed(b) || buffer < 0 { return -1 }
+    count: ir_list_length(p, ^m, ^b, buffer)
     stride_bytes: ir_list_stride(m, element_row)
-    stride: ir_word_const(m, b, stride_bytes)
-    length: ir_temp(m, b, ir_word_row(m))
-    ir_emit(b.f, IROp.Mul, length, count, stride, IR_OVERFLOW_WRAP, b.line)
-    data: ir_list_data(m, b, buffer)
-    ir_runtime(m, b, "jet_rt_mem_fixed_storage_over", [Int]{data, length}, row)
+    stride: ir_word_const(^m, ^b, stride_bytes)
+    length: ir_temp(m, ^b, ir_word_row(^m))
+    ir_emit(^b.f, IROp.Mul, length, count, stride, IR_OVERFLOW_WRAP, b.line)
+    data: ir_list_data(p, ^m, ^b, buffer)
+    ir_runtime(^m, ^b, "jet_rt_mem_fixed_storage_over", [Int]{data, length}, row)
 }
 
 // `task.detach()`: the runtime takes the handle over and lets the task run
 // on unsupervised.
-ir_task_detach: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, span: Span) -> Int Never! {
-    handle: ir_expr(m, p, b, receiver)
-    if ir_failed(b) || handle < 0 -> return -1
-    _: ir_lazy_runtime(m, b, "jet_rt_native_task_detach", [Int]{handle}, -1, handle)
+ir_task_detach: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, span: Span) -> Int {
+    handle: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || handle < 0 { return -1 }
+    _: ir_lazy_runtime(p, ^m, ^b, "jet_rt_native_task_detach", [Int]{handle}, -1, handle)
     return -1
 }
 
@@ -463,45 +546,50 @@ ir_task_detach: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, spa
 // `task.cancel()`: control-plane hooks over the borrowed handle (JetRuntime
 // Task.jet jet_rt_native_task_pause / _pause_with_mode / _resume /
 // _cancel). A `TaskPauseMode` is its tag word (WaitPoints 0, CheckLoops 1,
-// the runtime's pauseMode). They return nothing and the caller keeps the
-// handle.
-ir_task_control: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int Never! {
-    handle: ir_expr(m, p, b, receiver)
-    if ir_failed(b) || handle < 0 -> return -1
+// the runtime's pauseMode). `g.cancel()` on a task group cancels its
+// unfinished children (TaskGroup.jet jet_rt_native_task_group_cancel). They
+// return nothing and the caller keeps the handle.
+ir_task_control: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int {
+    handle: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || handle < 0 { return -1 }
     ^operands: [Int]{handle}
+    if operation == .TaskCancel && ir_type_view(m, p, ir_untag(m, p, ir_ty(^m, p, b, receiver))) == TypeView.Named{name: "Group"} {
+        _: ir_runtime(^m, ^b, "jet_rt_native_task_group_cancel", operands, -1)
+        ir_release(m, ^b, handle)
+        return -1
+    }
     ^symbol: if operation == {
         .TaskPause -> "jet_rt_native_task_pause"
         .TaskResume -> "jet_rt_native_task_resume"
-        .DurationNew(_, _) | .LinesIter | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .JSONField | .JSONAt | .JSONInt | .JSONText | .JSONBool | .JSONFloat | .JSONToText | .JSONEqualUnordered | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> "jet_rt_native_task_cancel"
+        .DurationNew(_, _) | .LinesIter | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> "jet_rt_native_task_cancel"
     }
     if args.len() == 1 {
-        mode_ty: ir_ty(m, p, b, args[0])
-        pause_mode: Type.Named{name: "TaskPauseMode"}
-        if ir_untag(mode_ty) != pause_mode {
-            return ir_fail_slot(b, span, "Task.pause mode of type {ir_type_name(mode_ty)}")
+        mode_ty: ir_ty(^m, p, b, args[0])
+        pause_mode: ir_type_make(^m, p, TypeView.Named{name: "TaskPauseMode"})
+        if ir_untag(m, p, mode_ty) != pause_mode {
+            return ir_fail_slot(^b, span, "Task.pause mode of type {ir_type_name(m, p, mode_ty)}")
         }
-        mode: ir_expr(m, p, b, args[0])
-        if ir_failed(b) || mode < 0 -> return -1
-        operands.push(ir_enum_tag_of(m, b, mode))
+        mode: ir_expr(^m, p, ^b, args[0])
+        if ir_failed(b) || mode < 0 { return -1 }
+        operands.push(ir_enum_tag_of(p, ^m, ^b, mode))
         symbol = "jet_rt_native_task_pause_with_mode"
     }
-    _: ir_runtime(m, b, symbol, operands, -1)
-    ir_release(m, b, handle)
+    _: ir_runtime(^m, ^b, symbol, operands, -1)
+    ir_release(m, ^b, handle)
     return -1
 }
 
 // `task.join()`: the runtime takes the handle over, waits for the task and
 // writes the body's outcome into the Result box (jet_rt_native_task_join
-// without flattening).
-ir_task_join: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, receiver: Int, span: Span) -> Int Never! {
-    ^err_ty: Type.Int
-    if ir_untag(result_ty) == .Result(_, failure) -> err_ty = failure else {
-        return ir_fail_slot(b, span, "Task.join result {ir_type_name(result_ty)}")
+// without flattening). The handle is cleared before the join's stop check:
+// a canceled join has dropped it already.
+ir_task_join: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, receiver: Int, span: Span) -> Int {
+    ^err_ty: TYPE_ID_INT
+    if ir_type_view(m, p, ir_untag(m, p, result_ty)) == .Result(_, failure) { err_ty = failure } else {
+        return ir_fail_slot(^b, span, "Task.join result {ir_type_name(m, p, result_ty)}")
     }
-    handle: ir_expr(m, p, b, receiver)
-    if ir_failed(b) || handle < 0 -> return -1
-    flatten: ir_word_const(m, b, 0)
-    boxed: ir_task_outcome(m, p, b, "jet_rt_native_task_join", [Int]{handle, flatten}, result_ty, err_ty, span)
-    ir_lazy_consumed(m, b, handle)
-    boxed
+    handle: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || handle < 0 { return -1 }
+    flatten: ir_word_const(^m, ^b, 0)
+    ir_task_outcome(^m, p, ^b, "jet_rt_native_task_join", [Int]{handle, flatten}, handle, result_ty, err_ty, span)
 }

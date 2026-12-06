@@ -1,0 +1,374 @@
+// Checked identifiers: site roots (`#here`, `#caller`, `#phase`), name
+// references, and function values.
+use jet_foundation.[
+    ast_name_is,
+    NameTable,
+    AST_NODE_GENERATED,
+    AccessConvention,
+    access_sigil,
+    NodeKind,
+    ModuleID,
+    foundation_named_type,
+    Diagnostic,
+    EnumLitArg,
+    Span,
+    SymbolID,
+    SymbolKind,
+    Type,
+    checked_symbol_local,
+    ExprNode,
+    ASTTables,
+    ast_expr_ident,
+    ast_expr_kind,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_add_expr_enum_lit,
+    ast_add_expr_ident,
+    TypeID,
+    TypeView,
+    Interner,
+    InternerDelta,
+    interner,
+    type_is_none,
+    type_none,
+    types_make,
+    TYPE_ID_INT,
+    type_view,
+    types_intern_syntax,
+    types_view,
+    ast_name_text,
+]
+
+// `#here` is the `SourceLocation` of where it is written (`#here.line`,
+// `#here.file`). `#caller` reaches here only outside a parameter default
+// (call sites and declarations replace it there), which is E2427. `#phase` is
+// the `Phase` of the compiled copy that runs it: `.Preparation` in comptime
+// code, and elsewhere a CopyPhase node, which the compile-time copy of the
+// body builds as `.Preparation`, the build entry's copy as `.Build` and the
+// program as `.Runtime` (JetIR BuildExpr.jet), so each copy folds its own
+// `if #phase == ...`.
+sema_expr_check_site_root: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    if name == "#caller" {
+        row: sema_diagnostic_row("E2427")
+        check.diagnostics.push(sema_error("E2427", span, row.what, row.why, row.fix))
+        return None
+    }
+    if name == "#phase" {
+        lexical: if check.scopes.comptime_execution_depth > 0 { "Preparation" } else { "Runtime" }
+        interned_name_43_0: sema_intern_name(program, ^check.context, "Phase")
+        interned_name_43_1: sema_intern_name(program, ^check.context, lexical)
+        written: ast_add_expr_enum_lit(^check.tables_own, interned_name_43_0, interned_name_43_1, None, [EnumLitArg]{}, false, span, AST_NODE_GENERATED)
+        if check.scopes.comptime_execution_depth > 0 {
+            return sema_check_expression(^type_delta, tables, written, expected, program, environment, ^check)
+        }
+        // A `Phase` that is not the enum reports as the written `Phase.Runtime` would.
+        owner: sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, "Phase") ?? return sema_check_expression(^type_delta, tables, written, expected, program, environment, ^check)
+        if !sema_scope_declaration_is(program, environment, check, owner.id, SemaScopeDeclarationKind.Enum) {
+            return sema_check_expression(^type_delta, tables, written, expected, program, environment, ^check)
+        }
+        named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: owner.name})
+        phase_ty: sema_expression_field_owner_type(^type_delta, environment, program, owner.module_identity, named_id, [String]{})
+        owner_text: sema_scope_module_text(environment, program, owner.module_identity)
+        owner_key: sema_symbol_key(program, check.context, owner.id)
+        preparation: sema_symbol_id(program, ^check.context, SymbolKind.Variant, owner_text, owner_key, "Preparation")
+        build: sema_symbol_id(program, ^check.context, SymbolKind.Variant, owner_text, owner_key, "Build")
+        runtime: sema_symbol_id(program, ^check.context, SymbolKind.Variant, owner_text, owner_key, "Runtime")
+        copy_phase: NodeKind.CopyPhase{
+            owner: owner.id,
+            preparation: preparation,
+            build: build,
+            runtime: runtime,
+        }
+        return sema_expr_expected(^type_delta, sema_node(program.registration_graph.interner, ^check.context, phase_ty, copy_phase, span), expected, environment, program, ^check.diagnostics)
+    }
+    location: sema_site_location_expr("SourceLocation", environment, program, span, ^check)
+    sema_check_expression(^type_delta, tables, location, expected, program, environment, ^check)
+}
+
+// A `#here` parameter default is E2428: it would name the declaration, and
+// the place of each call is `#caller`.
+sema_site_here_default_check: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, diagnostics: ^[Diagnostic]) {
+    if ast_over_expr_kind(tables, own, expr) == .Ident && ast_name_is(ast_names, ast_over_expr_ident(tables, own, expr).name, "#here") {
+        row: sema_diagnostic_row("E2428")
+        diagnostics.push(sema_error("E2428", ast_over_expr_ident(tables, own, expr).span, row.what, row.why, row.fix))
+    }
+}
+
+// The site roots, which no binding shadows.
+sema_site_root_name: fn(name: String) -> Bool {
+    name == "#here" || name == "#caller" || name == "#phase"
+}
+
+sema_expr_check_identifier: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    diagnostics_before: check.diagnostics.len()
+    if sema_scope_has_loop_label(check.scopes, name) {
+        check.diagnostics.push(sema_error("E0988", span, "loop label `{name}` is not a runtime value", "a loop label names a control-flow destination, so it cannot be read, passed, or stored", "use `break({name})` or `skip({name})` to control the loop"))
+        return None
+    }
+    if name == "err" && check.context.fallback_err_denial == .Val(code) {
+        check.diagnostics.push(sema_fallback_err_denied(code, span))
+        return None
+    }
+    // Resolved once: nothing below rebinds a name before the reference fact
+    // reads this binding again (sema_expr_check_ident only reads the table).
+    unresolved_index: sema_scope_resolve_index(check.scopes, name)
+    if unresolved_index == .Val(unresolved) {
+        if check.scopes.bindings[unresolved].symbol.kind == SymbolKind.Constant && type_is_none(sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, unresolved)) {
+            check.context.name_references.push(sema_name_reference(span, sema_scope_binding_symbol(environment, check.scopes, unresolved), Val(SymbolKind.Constant)))
+            // A comptime item check reads this reference as a dependency wait; a
+            // body check after the comptime run reaches here only when the
+            // constant's value never landed, which the reason names.
+            sema_check_unsupported(^check.context, "constant `{name}` (read at offset {span.start}) has no staged compile-time value")
+            return None
+        }
+    }
+    // A prepared local reads as its compile-time value.
+    if unresolved_index == .Val(prepared_index) {
+        if check.scopes.bindings[prepared_index].prepared != None {
+            prepared_binding: sema_scope_binding_row(program.registration_graph.interner, ^type_delta, environment, check.scopes, prepared_index)
+            if prepared_binding.prepared == .Val(known) {
+                prepared_ty: prepared_binding.symbol.ty ?? {
+                    sema_check_unsupported(^check.context, "prepared local `{name}` (read at offset {span.start}) has no checked type")
+                    return None
+                }
+                // A function-typed local holding its function's FunctionInfo
+                // (sema_call_run_default) is read only through `.reflect()`;
+                // the function itself runs when the program does.
+                if prepared_ty == .Fn(_, _, _, _, _, _) && known == .Struct(_, _) {
+                    check.diagnostics.push(sema_comptime_reads_runtime_value(name, span))
+                    return None
+                }
+                check.context.name_references.push(sema_name_reference(span, prepared_binding.symbol, Val(SymbolKind.Local)))
+                if !sema_ownership_note_reference(^check.state, name, span, check.scopes, AccessConvention.Read) {
+                    return None
+                }
+                if sema_compiler_host_value_held(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, prepared_ty)) == .Val(held) {
+                    sema_compiler_host_value_runtime_read(name, held, span, check.scopes, environment, program, ^check.diagnostics)
+                }
+                prepared_ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, prepared_ty)
+                sema_comptime_use_value_read(^type_delta, name, prepared_ty_id, span, environment, program, check.scopes, ^check.diagnostics)
+                prepared_ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, prepared_ty)
+                prepared: sema_fact_prepared_expr(type_delta, known, prepared_ty_id2, span, environment, program, ^check.context) ?? return None
+                return sema_expr_expected_owned(^type_delta, prepared, expected, environment, program, ^check.diagnostics)
+            }
+        }
+    }
+    // A name bound to a number literal reads, where its own type is refused,
+    // as that literal written here (Expressions/NumberNames.jet).
+    if unresolved_index == .Val(number_index) && check.scopes.bindings[number_index].number_literal != None {
+        number_read: sema_expr_number_name_read(^type_delta, tables, name, span, number_index, expected, false, program, environment, ^check)
+        if number_read.handled { return number_read.value }
+    }
+    // So does a module constant bound to a number literal.
+    if !type_is_none(expected) && unresolved_index == .Val(constant_index) && check.scopes.bindings[constant_index].symbol.kind == SymbolKind.Constant {
+        constant_read: sema_expr_number_constant_read(^type_delta, tables, name, span, constant_index, expected, program, environment, ^check)
+        if constant_read.handled { return constant_read.value }
+    }
+    // E0420: a `Type{ uninit }` binding read before
+    // every path wrote it reports once, then the read resolves as usual.
+    if unresolved_index == .Val(read_index) && sema_ownership_uninit_take(^check.state, check.scopes.bindings[read_index].key) != None {
+        check.diagnostics.push(sema_error("E0420", span, "`{name}` may be read before it is given a value", "`{name}` was declared with `Type{{ uninit }}`, so no value is available until you write to it — this read could see garbage", "assign `{name}` on every path before reading it; a fixed list needs every slot assigned"))
+    }
+    // The ambient `input`, when no binding shadows it: the program's lines.
+    if unresolved_index == None && name == "input" {
+        return sema_call_check_ambient_input(^type_delta, span, expected, program, environment, ^check)
+    }
+    // A builtin type's name (`Int`, `U8`), which no binding or declaration
+    // holds, is that type's value where a `Type` is expected, and so is a
+    // type parameter's, the type each instance fills it with.
+    if unresolved_index == None && (!(foundation_named_type(name) == .Named(_)) || sema_type_name_is_generic(environment.generic_params, name)) {
+        type_value: sema_type_value_name(^type_delta, name, span, expected, program, environment, ^check)
+        if type_value != None { return type_value }
+    }
+    // A module named as a value is its Module record (ModuleMeta.jet): its
+    // own, or for a Core module the one the reading source holds.
+    if unresolved_index == .Val(alias_index) {
+        alias_kind: check.scopes.bindings[alias_index].symbol.kind
+        if alias_kind == SymbolKind.Module || alias_kind == SymbolKind.Import {
+            graph: program.registration_graph
+            if sema_registration_lookup_qualified(^type_delta, graph, environment.module_identity, name, SEMA_MODULE_META) == .Val(record) {
+                read: sema_expression_module_constant_read(^type_delta, graph, record, name, span, expected, program, environment, ^check)
+                if read.handled { return read.value }
+            }
+            core_record: sema_module_meta_core_name(name)
+            if sema_scope_resolve_index(check.scopes, core_record) != None {
+                return sema_expr_check_identifier(^type_delta, tables, core_record, span, expected, program, environment, ^check)
+            }
+        }
+    }
+    value: sema_expr_check_ident_resolved(^type_delta, name, span, unresolved_index, expected, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? {
+        // A read the check refuses (the value doesn't fit here) still names
+        // its binding: the error belongs to that read of that name.
+        if unresolved_index == .Val(refused) { sema_expr_note_name_reference(span, refused, ^check) }
+        if !sema_has_error_since(check.diagnostics, diagnostics_before) {
+            if {
+                sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, name) != None -> {
+                    // Where a `Type` is expected, a type name is that type's value.
+                    type_value: sema_type_value_name(^type_delta, name, span, expected, program, environment, ^check)
+                    if type_value != None { return type_value }
+                    check.diagnostics.push(sema_type_used_as_value(name, span))
+                }
+                else -> {
+                    sema_check_unsupported(^check.context, "`{name}` (read at offset {span.start}) has no checked type")
+                }
+            }
+        }
+        return None
+    }
+    // copy: `name` is a read parameter this check reads again below; the identifier node owns this one
+    interned_name_197_0: sema_intern_name(program, ^check.context, name)
+    expr: ast_add_expr_ident(^check.tables_own, interned_name_197_0, span, AST_NODE_GENERATED)
+    if unresolved_index == .Val(unresolved) {
+        kind: check.scopes.bindings[unresolved].symbol.kind
+        if kind == SymbolKind.Local || kind == SymbolKind.Parameter {
+            b_frame: check.scopes.bindings[unresolved].frame
+            visible_here: check.scopes.frames[b_frame].parent < 0 || check.scopes.position_free || check.scopes.bindings[unresolved].symbol.span.start <= span.start
+            noted: if visible_here { sema_ownership_note_reference_at(^check.state, name, span, check.scopes, unresolved, AccessConvention.Read) } else { sema_ownership_note_reference(^check.state, name, span, check.scopes, AccessConvention.Read) }
+            if !noted { return None }
+        }
+    }
+    use_checked: if check.context.suppress_partial_move_root_read { sema_ownership_check_root_base_use(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, expr) } else { sema_ownership_check_use(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, expr, check.scopes, ^check.diagnostics) }
+    if !use_checked { return None }
+    sema_string_view_check_read(name, span, ^check)
+    binding_index: unresolved_index ?? return Val(value)
+    sema_expr_note_name_reference(span, binding_index, ^check)
+    Val(value)
+}
+
+// The reference fact of a read of the binding at `binding_index`.
+sema_expr_note_name_reference: fn(span: Span, binding_index: Int, check: ^SemaBodyCheck) {
+    // Only `.symbol.ty` is cleared on light rows, and SemaNameReferent does not store `ty`.
+    kind: check.scopes.bindings[binding_index].symbol.kind
+    // A read of a field, variant, import, impl, foreign or label binding is
+    // resolved by meaning alone.
+    ^reference_kind: SymbolKind?{None}
+    if kind == {
+        .Function | .Constant | .Parameter | .Local | .Type | .Trait | .Module -> {
+            reference_kind = Val(kind)
+        }
+        .Impl | .Field | .Variant | .Import | .Foreign | .Label -> {}
+    }
+    referent: SemaNameReferent{
+        id: check.scopes.bindings[binding_index].symbol.id,
+        kind: kind,
+        name: check.scopes.bindings[binding_index].symbol.name.copy(),
+        module_identity: check.scopes.bindings[binding_index].symbol.module_identity,
+        owner: check.scopes.bindings[binding_index].symbol.owner.copy() ?? "",
+        span: check.scopes.bindings[binding_index].symbol.span,
+    }
+    check.context.name_references.push(SemaNameReferenceFact{span: span, symbol: referent, kind: reference_kind})
+}
+
+sema_expr_check_ident: fn(type_delta: ^[InternerDelta], name: String, span: Span, expected: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> TExpr? {
+    sema_expr_check_ident_resolved(^type_delta, name, span, sema_scope_resolve_index(scopes, name), expected, environment, program, ^scopes, ^context, ^diagnostics)
+}
+
+sema_expr_check_ident_resolved: fn(type_delta: ^[InternerDelta], name: String, span: Span, resolved_index: Int?, expected: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> TExpr? {
+    index: resolved_index.copy() ?? {
+        // `N` of a `<N: Int>` number parameter in scope reads as the
+        // instance's number.
+        loop parameter in context.generic_params {
+            if parameter.number && parameter.name == name {
+                named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name.copy()})
+                value: sema_node(program.registration_graph.interner, ^context, TYPE_ID_INT, NodeKind.NumberParam{param: named_id}, span)
+                return sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^diagnostics)
+            }
+        }
+        diagnostics.push(sema_unknown_name_at(name, span, environment, program, scopes))
+        return None
+    }
+    ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, scopes, index)
+    if type_is_none(ty) { return None }
+    kind: scopes.bindings[index].symbol.kind
+    // A constant read in a body is known while compiling; runtime code may
+    // read it unless it holds a compiler value or a value of a `#run use`
+    // module's types. The body's function is `location_function` on a
+    // compiler thread, else the environment's `function_name`.
+    if kind == SymbolKind.Constant && (scopes.location_function ?? environment.function_name) != "" {
+        if sema_compiler_host_value_held(program.registration_graph.interner, type_delta, ty) == .Val(held) {
+            sema_compiler_host_value_runtime_read(name, held, span, scopes, environment, program, ^diagnostics)
+        }
+        sema_comptime_use_value_read(^type_delta, name, ty, span, environment, program, scopes, ^diagnostics)
+        sema_scope_record_module_constant_read(type_delta, environment, program, scopes, ^context, scopes.bindings[index].symbol, name, ty, span)
+    }
+    ^result: TExpr?{None}
+    if kind == SymbolKind.Local || kind == SymbolKind.Parameter {
+        ^local: checked_symbol_local(name, scopes.bindings[index].symbol.span, scopes.bindings[index].symbol.id, ty)
+        local.mutable = scopes.bindings[index].mutable
+        local.integer_bounds = scopes.bindings[index].integer_bounds.copy()
+        place: TExpr{ty: ty, kind: TExprKind.Local{local: local}, span: span}
+        // A name bound to `^map[key]` (SemaScopeBinding.map_slot), where a
+        // `ViewMut` of the value's type is expected, is a window over that one
+        // map value, read and written as `w[0]`.
+        window: if scopes.bindings[index].map_slot { sema_expr_one_value_window(program.registration_graph.interner, type_delta, place.ty, expected) } else { type_none() }
+        value: if !type_is_none(window) { TExpr{ty: window, kind: TExprKind.Borrow{place: place.copy(), access: AccessConvention.Write}, span: span} } else { place }
+        result = sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^diagnostics)
+    }
+    if kind == SymbolKind.Constant || kind == SymbolKind.Function {
+        if kind == SymbolKind.Function && sema_expr_marked_function_value(type_delta, name, scopes.bindings[index].symbol.id, span, expected, environment, program, ^diagnostics) {
+            return None
+        }
+        value_ty: if kind == SymbolKind.Function { sema_function_value_type(^type_delta, program, ty, scopes.bindings[index].symbol.module_identity, expected) } else { ty }
+        value: sema_node(program.registration_graph.interner, ^context, value_ty, NodeKind.ConstRef{symbol: scopes.bindings[index].symbol.id}, span)
+        result = sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^diagnostics)
+    }
+    result
+}
+
+// The `ViewMut<V>` that `expected` asks for when `V` is `value`'s type.
+sema_expr_one_value_window: fn(type_table: Interner, type_delta: [InternerDelta], value: TypeID, expected: TypeID) -> TypeID {
+    required: TypeID{id: expected.id}
+    if type_is_none(required) { return type_none() }
+    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, required)) == .Apply(name, args) {
+        if name == "ViewMut" && args.len() == 1 && args[0] == value { return required.copy() }
+    }
+    type_none()
+}
+
+// E0227: a named function with a `^` or `^^` parameter is a value only where
+// the expected function type marks the same parameters (`fn(^[Int])`,
+// `fn(^^Map)`). A plain function type gives every parameter read access, so
+// its value would drop the write or take its parameter declares.
+sema_expr_marked_function_value: fn(type_delta: [InternerDelta], name: String, id: SymbolID, span: Span, expected: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> Bool {
+    params: sema_scope_declaration_function_params(environment, program, id) ?? return false
+    param: sema_scope_first_marked_param(params) ?? return false
+    if !type_is_none(expected) && types_view(program.registration_graph.interner, type_delta, expected) == .Fn(_, _, _, _, metadata, _) && metadata == .Val(slot) && slot.conventions.len() == params.len() {
+        same: loop index in 0..<params.len() {
+            if slot.conventions[index] != params[index].convention {
+                break false
+            }
+        } ?? true
+        if same { return false }
+    }
+    if param.script_variable {
+        diagnostics.push(sema_script_value_diagnostic(name, sema_program_name_text(program, param.name), span))
+        return true
+    }
+    mark: access_sigil(param.convention)
+    diagnostics.push(sema_error("E0227", span, "`{name}` can't be used as a function value because its parameter `{ast_name_text(program.registration_graph.interner.names, param.name)}` is `{mark}`", "a function type gives each parameter plain read access unless it marks a write (`fn(^T)`) or a take (`fn(^^T)`), so a value of `{name}` would drop the `{mark}` its parameter declares", "call `{name}` directly, mark the parameter in the function type (`fn({mark}T)`), or pass a lambda that makes that call"))
+    true
+}
+
+// A function's symbol type spells its parameter and result types as its
+// declaration writes them. The function value carries them resolved, as in
+// the function's own checked signature: a written trait name is a trait
+// value, and a nominal type is its declared identity. A value filling a slot
+// with a closed effect bound (`fn(T) -[]> U`) takes that bound: a body's row is
+// known only once every body is solved, so the effect phase holds the
+// function to it then (E0747), not the type check.
+sema_function_value_type: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, ty: TypeID, module_identity: ModuleID, expected: TypeID) -> TypeID {
+    graph: program.registration_graph
+    resolved: sema_type_resolve_declared(^type_delta, graph, ty, module_identity)
+    if !type_is_none(expected) && types_view(program.registration_graph.interner, type_delta, expected) == .Fn(_, _, bound, _, _, _) && bound == .Val(row) {
+        open: loop entry in row {
+            if entry.name.starts_with("..") {
+                break true
+            }
+        } ?? false
+        if !open && types_view(program.registration_graph.interner, type_delta, resolved) == .Fn(params, ret, _, contract, metadata, provenance) {
+            // copy: the adopted type is a new owned Type built from `resolved`'s payloads and the slot's row.
+            return types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params.copy(), ret: ret.copy(), effect_bound: Val(row.copy()), param_contract: contract.copy(), call_metadata: metadata.copy(), return_view_provenance: provenance.copy()})
+        }
+    }
+    resolved
+}

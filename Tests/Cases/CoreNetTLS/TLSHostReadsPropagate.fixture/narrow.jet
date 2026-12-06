@@ -1,0 +1,47 @@
+// Each function below claims a TLS or HTTPS call needs only the network,
+// waiting and module state. The call also reads the wall clock (Time),
+// draws OS entropy (Rand), reads SSL_CERT_FILE and SSL_CERT_DIR (Env.Read)
+// and reads the CA bundle (FS.Read), so the checker refuses every claim,
+// whichever way the call is reached.
+use {
+    net: core.net
+    tls: core.net.tls
+    http: core.http
+}
+
+// No row: the effects the TLS client reaches are inferred here.
+dial: fn() -> Bool {
+    tcp: net.tcp_connect("127.0.0.1:9") !! return false
+    _: tls.client(tcp, server_name: "localhost") !! return false
+    true
+}
+
+// Through an error: `!` passes the failure up, and the effects come along.
+through_error: fn() -[Net, Time.Wait, State]> TLSStream NetError! {
+    tcp: net.tcp_connect("127.0.0.1:9")!
+    tls.client(tcp, server_name: "localhost")!
+}
+
+// Through a callback: the parameter's row bounds what the callback may do.
+call_back: fn(act: fn() -[Net, Time.Wait, State]> Bool) -[Net, Time.Wait, State]> Bool { act() }
+
+through_callback: fn() -> Bool { call_back(fn() { dial() }) }
+
+// Through tasks: each branch's effects are the block's.
+through_task: fn() -[Net, Time.Wait, State]> Bool {
+    both: #Task(.All) {first: dial(), second: dial()} !! return false
+    both.first && both.second
+}
+
+// Through HTTPS: the client dials TLS.
+through_http: fn() -[Net, Time.Wait, State]> Int {
+    response: http.get("https://localhost:9/") !! return 0
+    response.status
+}
+
+run: fn() {
+    print(through_error() == .Ok(_))
+    print(through_callback())
+    print(through_task())
+    print(through_http())
+}

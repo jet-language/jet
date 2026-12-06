@@ -2,7 +2,7 @@
 // structured log lines, trace spans, and `jet perf` samples inside all carry.
 package: {
     name: "frame_breadcrumbs"
-    authority: { allow: [Env, FS, IO, Log, Mem.Alloc, Time] }
+    authority: { allow: [FS, IO, Log, Time] }
 }
 
 use {
@@ -16,7 +16,7 @@ parse_amount: fn(raw: String) -> Int Err! { Err("invalid number: {raw}") }
 import_row: fn(row: Int, raw: String) -> Int Err! {
     #Frame("row {row}") {
         log.info("parsing row")
-        amount: parse_amount(raw)?("parsing amount")
+        amount: parse_amount(raw)!("parsing amount")
         return Ok(amount)
     }
     Ok(0)
@@ -32,11 +32,11 @@ worker_step: fn() -> String {
 
 strip_log_line: fn(line: String) -> String {
     parts: line.split(" | ").to_list()
-    if parts.len() >= 2 -> parts[1] else -> line
+    if parts.len() >= 2 { parts[1].copy() } else { line.copy() }
 }
 
 run: fn() {
-    scratch: files.temp_dir("frame-breadcrumbs") ?? panic("temp_dir")
+    scratch: files.temp_dir("frame-breadcrumbs") !! panic("temp_dir")
     text_path: "{scratch.path}/events.log"
     json_path: "{scratch.path}/events.jsonl"
     log.set_sink("text", text_path)
@@ -44,10 +44,10 @@ run: fn() {
         log.info("started import")
         if import_row(42, "abc") == {
             .Ok(value) -> { print("unexpected {value}") }
-            .Err(error) -> print("caught: {error}")
+            .Err(error) -> print("caught: {error:Debug}")
         }
         worker: task { worker_step() }
-        print("task: {worker.join() ?? "join failed"}")
+        print("task: {worker.join() !! "join failed"}")
         audit: log.span("audit")
         log.info("with log span")
         log.close(audit)
@@ -57,10 +57,10 @@ run: fn() {
         #Frame("row 42") { log.info("json event") }
     }
     log.flush()
-    text_log: files.read(text_path) ?? panic("read text log")
+    text_log: files.read(text_path) !! panic("read text log")
     loop line in text_log.lines() {
-        if line != "" -> print("text: {strip_log_line(line)}")
+        if line != "" { print("text: {strip_log_line(line)}") }
     }
-    json_log: files.read(json_path) ?? panic("read json log")
+    json_log: files.read(json_path) !! panic("read json log")
     print("json has spans: {json_log.contains("\"spans\":[\"importing orders.csv\",\"row 42\"]")}")
 }

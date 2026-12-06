@@ -1,10 +1,11 @@
 // `jet crash` naming a release stop's callers (CLI/Crash.jet
 // jet_cli_crash_callers): the innermost caller outside Core is the stop's
 // `-->` line, in place of the Core site the report fell back to, and with
-// no such caller the fallback stays.
+// no such caller the fallback stays. Its `backtrace: full` callers
+// (jet_cli_crash_backtrace) are the `Backtrace:` lines a dev build writes.
 use {
     jet_backend.[X64Jetline, X64JetlineFunction, X64LineRow, x64_jetline_rows]
-    jet_cli.[jet_cli_crash_callers]
+    jet_cli.[jet_cli_crash_backtrace, jet_cli_crash_callers]
 }
 
 // A Core function at 0x1000 and the user's `run` at 0x2000 (prog.jet),
@@ -12,7 +13,7 @@ use {
 // it.
 crash_callers_table: fn() -> X64Jetline {
     ^rows: [U8]{}
-    x64_jetline_rows(rows, [X64LineRow]{X64LineRow{at: 0, line: 5}, X64LineRow{at: 8, line: 7, column: 5, call: true}, X64LineRow{at: 13, line: 7}})
+    x64_jetline_rows(^rows, [X64LineRow]{X64LineRow{at: 0, line: 5}, X64LineRow{at: 8, line: 7, column: 5, call: true}, X64LineRow{at: 13, line: 7}})
     end: rows.len()
     X64Jetline{
         table: rows,
@@ -43,21 +44,72 @@ crash_callers_report: fn() -> [String] {
 
 #Test("a release stop's callers name its `-->` line at the innermost caller outside Core, without the Core site") {
     ^out: [String]{"Stop: Jet.Panic: `panic: no`"}
-    left: jet_cli_crash_callers(crash_callers_report(), 2, crash_callers_table(), out)
+    left: jet_cli_crash_callers(crash_callers_report(), 2, crash_callers_table(), ^out)
     assert_eq(out, [String]{"Stop: Jet.Panic: `panic: no`", "  --> prog.jet:7"})
     assert_eq(left, 11)
     ^report: crash_callers_report()
     report[2] = "Callers with function:"
     ^named: [String]{}
-    _: jet_cli_crash_callers(report, 2, crash_callers_table(), named)
+    _: jet_cli_crash_callers(report, 2, crash_callers_table(), ^named)
     assert_eq(named, [String]{"  --> prog.jet:7 in run"})
 }
 
 #Test("a release stop with no caller outside Core keeps the Core site it fell back to") {
     report: crash_callers_report()
-    kept: [String]{report[0], report[1], report[2], report[3], report[4], report[7], report[8], report[9], report[10], report[11]}
+    kept: [String]{report[0].copy(), report[1].copy(), report[2].copy(), report[3].copy(), report[4].copy(), report[7].copy(), report[8].copy(), report[9].copy(), report[10].copy(), report[11].copy()}
     ^out: [String]{}
-    left: jet_cli_crash_callers(kept, 2, crash_callers_table(), out)
+    left: jet_cli_crash_callers(kept, 2, crash_callers_table(), ^out)
     assert_eq(out.len(), 0)
     assert_eq(left, 5)
+}
+
+// crash_callers_table and, on the same rows, a sort key lambda at 0x3000,
+// the user's `key` at 0x4000 and the compiler's `entry` at 0x5000.
+crash_backtrace_table: fn() -> X64Jetline {
+    ^table: crash_callers_table()
+    end: table.table.len()
+    table.functions.push(X64JetlineFunction{low: 0x3000, high: 0x3040, name: "run.lambda@6", file: "prog.jet", dir: ".", decl: 6, rows: 0, rows_end: end})
+    table.functions.push(X64JetlineFunction{low: 0x4000, high: 0x4040, name: "key", file: "prog.jet", dir: ".", decl: 2, rows: 0, rows_end: end})
+    table.functions.push(X64JetlineFunction{low: 0x5000, high: 0x5040, name: "entry", file: "prog.jet", dir: ".", decl: 1, rows: 0, rows_end: end})
+    table
+}
+
+// A stop in `key`, called by a sort key lambda through Core from `run`:
+// a runtime frame, the stop's own, Core, the lambda, `run`, `entry`.
+crash_backtrace_report: fn() -> [String] {
+    [String]{
+        "locals: value = 30",
+        "Build 00112233445566778899aabbccddeeff00112233 (names and lines: jet crash)",
+        "Backtrace callers:",
+        "  0x9000",
+        "  0x4011",
+        "  0x1010",
+        "  0x3011",
+        "  0x2011",
+        "  0x5011",
+        " Why: why",
+    }
+}
+
+#Test("a release stop's backtrace callers name the callers after its own frame, without Core or synthetic frames") {
+    ^out: [String]{"locals: value = 30"}
+    left: jet_cli_crash_backtrace(crash_backtrace_report(), 2, crash_backtrace_table(), ^out)
+    assert_eq(out, [String]{"locals: value = 30", "Backtrace:", "  run at prog.jet:7"})
+    assert_eq(left, 9)
+    // Inlined callers already wrote the header.
+    ^report: crash_backtrace_report()
+    report[2] = "Backtrace callers, continued:"
+    ^continued: [String]{}
+    _: jet_cli_crash_backtrace(report, 2, crash_backtrace_table(), ^continued)
+    assert_eq(continued, [String]{"  run at prog.jet:7"})
+    // The stop inlined into the lambda: the lambda is its own frame.
+    inlined: [String]{report[0].copy(), report[1].copy(), "Backtrace callers:", "  0x3011", "  0x1010", "  0x2011", "  0x5011"}
+    ^named: [String]{}
+    _: jet_cli_crash_backtrace(inlined, 2, crash_backtrace_table(), ^named)
+    assert_eq(named, [String]{"Backtrace:", "  run at prog.jet:7"})
+    // With no caller left to name, nothing is written.
+    alone: [String]{report[0].copy(), report[1].copy(), "Backtrace callers:", "  0x4011", "  0x1010", "  0x5011"}
+    ^none: [String]{}
+    _: jet_cli_crash_backtrace(alone, 2, crash_backtrace_table(), ^none)
+    assert_eq(none.len(), 0)
 }

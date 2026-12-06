@@ -1,0 +1,176 @@
+// The facts the compiler hands the validators, the violations they return,
+// and the registry of targets whose selected code has a validator.
+//
+// The compiler builds the facts of a function only when a slot of it is
+// marked fixed (JetIR Timing.jet ir_timing_marked): an unmarked function
+// never reaches this component. The facts are read-only and computed by the
+// compiler: the fixed slots (JetIR Timing.jet ir_timing_fixed), so no
+// validator re-derives taint, and per IR instruction its operation and what
+// the rules read of its operands. A violation names an IR instruction (or
+// none) and what is wrong; the compiler adds the function, the instruction
+// and its source line and makes it an ICE (exit 101).
+use jet_backend.[X64EmitRow]
+
+// An IR instruction's operation: one row per JetIR IROp, of the same name
+// (JetIR Timing.jet ir_timing_op maps one onto the other).
+TimingOp: enum {
+    Nop,
+    Const,
+    ConstText,
+    ConstBigInt,
+    Copy,
+    Move,
+    Drop,
+    Close,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    FloorDiv,
+    Mod,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Neg,
+    Not,
+    Convert,
+    Call,
+    CallRuntime,
+    CallIndirect,
+    FunctionAddress,
+    DataAddress,
+    Load,
+    Store,
+    StackAddress,
+    Offset,
+    CopyBytes,
+    Block,
+    Loop,
+    If,
+    Else,
+    End,
+    Br,
+    BrIf,
+    Return,
+    Unreachable,
+    Sqrt,
+    IntBig,
+    StreamStore,
+}
+
+// The kind of the slot an instruction writes: a fixed-width word, a Bool, a
+// Char, or any other kind (or no slot).
+TimingDst: enum {
+    Word,
+    Bool,
+    Char,
+    Other,
+}
+
+// One IR instruction. `a` and `b`: whether its `a` and `b` fields name a
+// fixed slot (an address, a divisor, a call target, ...). `operand`: whether
+// a slot it reads (JetIR X64Alloc.jet ir_x64_reads_into) is fixed. `wraps`:
+// whether its overflow policy is the plain wrapping one (IR_OVERFLOW_WRAP).
+// `dst`: the kind of the slot it writes. `plain_drop`: a Drop of a value
+// whose type has no drop routine. `asm_callee`: a Call of an inline-asm leaf.
+TimingRow: struct {
+    op: TimingOp,
+    a: Bool,
+    b: Bool,
+    operand: Bool,
+    wraps: Bool,
+    dst: TimingDst,
+    plain_drop: Bool,
+    asm_callee: Bool,
+}
+
+// A function's facts: one row per IR instruction, and per slot whether it
+// is fixed.
+TimingFacts: struct {
+    rows: [TimingRow],
+    fixed: [Bool],
+}
+
+// What a validator found at IR instruction `at` (-1: the function as a
+// whole).
+TimingViolation: struct {
+    at: Int,
+    message: String,
+}
+
+// The code selected for a function on one target, as that target's
+// validator reads it. x86-64: the encoder's emission log (JetBackend
+// X64/Encoder.jet X64EmitRow). wasm32: the function's body with its call
+// indices patched to 0 and each `return_call` read as the `call` it starts
+// with, `marks` (pairs of the code offset where an IR instruction's code
+// starts and the instruction, -1 for the epilogue after the last) and
+// `decided` (triples of the code offsets [start, end) of code one slot alone
+// decides and that slot; JetWeb Emit.jet WebEmitter.decided).
+TimingCode: enum {
+    X64Log(log: [X64EmitRow]),
+    WasmBody(code: [U8], marks: [Int], decided: [Int]),
+}
+
+TIMING_TARGET_X64: "x86_64"
+
+TIMING_TARGET_WASM32: "wasm32"
+
+// The targets whose selected code has a validator here. A selector for any
+// other target gets a violation for every function with a fixed value, never
+// unchecked code.
+TIMING_CHECK_TARGETS: [String]{TIMING_TARGET_X64, TIMING_TARGET_WASM32}
+
+// Whether target `target` has a validator.
+timing_check_registered: fn(target: String) -> Bool { TIMING_CHECK_TARGETS.contains(target) }
+
+// The violations of `code`, the code selected for the function `facts`
+// describe on target `target`. A target with no validator, or code of
+// another target's form, is one violation: the code is refused unchecked.
+timing_check_selected: fn(target: String, facts: TimingFacts, code: ^^TimingCode) -> [TimingViolation] {
+    if !timing_check_registered(target) {
+        return [TimingViolation]{TimingViolation{at: -1, message: "no validator is registered for target `{target}`, so its selected code is refused unchecked"}}
+    }
+    if code.move() == {
+        .X64Log(log) -> {
+            if target == TIMING_TARGET_X64 { return timing_check_x64(facts, log) }
+        }
+        .WasmBody(bytes, marks, decided) -> {
+            if target == TIMING_TARGET_WASM32 {
+                return timing_check_wasm32(facts, ^^bytes, marks, decided)
+            }
+        }
+    }
+    [TimingViolation]{TimingViolation{at: -1, message: "the `{target}` validator was handed code selected for another target, so it is refused unchecked"}}
+}
+
+// Whether `slot` is a fixed slot of `fixed`.
+timing_at: fn(fixed: [Bool], slot: Int) -> Bool { slot >= 0 && slot < fixed.len() && fixed[slot] }
+
+#Test("a target with no validator refuses its code instead of passing it unchecked") {
+    facts: TimingFacts{rows: [TimingRow]{}, fixed: [Bool]{true}}
+    code: TimingCode.X64Log{log: [X64EmitRow]{}}
+    found: timing_check_selected("aarch64", facts, ^^code)
+    assert_eq(found.len(), 1)
+    assert_eq(found[0].at, -1)
+    assert_eq(found[0].message, "no validator is registered for target `aarch64`, so its selected code is refused unchecked")
+    assert(!timing_check_registered("aarch64"))
+    assert(timing_check_registered(TIMING_TARGET_X64))
+    assert(timing_check_registered(TIMING_TARGET_WASM32))
+}
+
+#Test("a validator handed another target's code refuses it") {
+    facts: TimingFacts{rows: [TimingRow]{}, fixed: [Bool]{true}}
+    code: TimingCode.X64Log{log: [X64EmitRow]{}}
+    found: timing_check_selected(TIMING_TARGET_WASM32, facts, ^^code)
+    assert_eq(found.len(), 1)
+    assert_eq(found[0].message, "the `wasm32` validator was handed code selected for another target, so it is refused unchecked")
+}

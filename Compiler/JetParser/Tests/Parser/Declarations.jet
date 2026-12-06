@@ -1,18 +1,19 @@
 use {
-    jet_foundation.[MARKER_SOURCE_SITES, Marker, MarkerDecl, Span, TextEdit, effect_access_name, expr_span]
+    jet_foundation.[MARKER_SOURCE_SITES, Marker, MarkerDecl, ParseResult, Span, TextEdit, ast_expr_span, ast_name_text, effect_access_name, name_empty]
     jet_parser.[jet_format_source, jfmt_check_parse_accepts, parse_source_layout, parse_type_text, parser_marker_placement_edits]
 }
 
-marker_test_decl: fn(source: String) -> MarkerDecl {
-    program: parser_test_program(source)
-    loop item in program.items {
-        if item == .MarkerDecl(value) -> return value
+marker_test_find: fn(parsed: ParseResult) -> MarkerDecl {
+    loop item in parsed.program.items {
+        if item == .MarkerDecl(value) { return value.copy() }
     }
     panic("expected marker declaration")
 }
 
+marker_test_decl: fn(source: String) -> MarkerDecl { marker_test_find(parser_test_parsed(source)) }
+
 #Test("a_marker_struct_reads_its_fields_and_settings") {
-    program: parser_test_program(
+    parsed: parser_test_parsed(
         `Inline: struct {
     mode: InlineMode,
 
@@ -23,22 +24,21 @@ marker_test_decl: fn(source: String) -> MarkerDecl {
 run: fn() {}
 `,
     )
+    program: parsed.program
+    names: parsed.names
     program.items[0] == .Struct(definition) ?? panic("the marker is a struct")
     assert_eq(definition.fields.len(), 1)
     decl: definition.marker ?? panic("the struct declares a marker")
-    assert_eq(decl.name, "Inline")
+    assert_eq(ast_name_text(names, decl.name), "Inline")
     assert_eq(decl.params.len(), 2)
-    assert_eq(decl.params[0].name, "mode")
-    assert_eq(decl.params[1].name, "$sites")
-    assert_eq(
-        marker_test_decl(
-            `Inline: struct { impl Marker { sites: [.Function] } }
+    assert_eq(ast_name_text(names, decl.params[0].name), "mode")
+    assert_eq(ast_name_text(names, decl.params[1].name), "$sites")
+    one_line: parser_test_parsed(
+        `Inline: struct { impl Marker { sites: [.Function] } }
 run: fn() {}
 `,
-        )
-            .name,
-        "Inline",
     )
+    assert_eq(ast_name_text(one_line.names, marker_test_find(one_line).name), "Inline")
 }
 
 #Test("empty_and_every_published_site_value_parse_as_settings") {
@@ -87,13 +87,13 @@ run: fn() {}
     }
     loop site in MARKER_SOURCE_SITES {
         // A struct marked only at type uses is a value tag, not a marker rule.
-        if site == "TypeUse" -> next
+        if site == "TypeUse" { skip }
         _: marker_test_decl("Uses: struct {{ impl Marker {{ sites: [.{site}] }} }}\nrun: fn() {{}}\n")
     }
 }
 
 #Test("a_type_use_marker_struct_is_a_value_tag_denying_its_fx_row") {
-    program: parser_test_program(
+    parsed: parser_test_parsed(
         `#FX(!Net, !Log)
 Audited: struct {
     impl Marker {
@@ -105,18 +105,20 @@ Audited: struct {
 run: fn() {}
 `,
     )
+    program: parsed.program
+    names: parsed.names
     program.items[0] == .Tag(audited) ?? panic("a type-use marker struct is a value tag")
-    assert_eq(audited.name, "Audited")
+    assert_eq(ast_name_text(names, audited.name), "Audited")
     ^denied: [String]{}
-    loop entry in audited.deny -> denied.push(entry.name)
+    loop entry in audited.deny { denied.push(ast_name_text(names, entry.name)) }
     assert_eq(denied, [String]{"Net", "Log"})
     ^sources: [String]{}
-    loop entry in audited.from -> sources.push(entry.name)
+    loop entry in audited.from { sources.push(ast_name_text(names, entry.name)) }
     assert_eq(sources, [String]{"Net", "store.read"})
     timing: audited.timing ?? panic("the tag writes its timing")
-    assert_eq(timing.name, "Fixed")
+    assert_eq(ast_name_text(names, timing.name), "Fixed")
     loop item in program.items {
-        if item == .Struct(_) -> panic("a value tag declares no struct type")
+        if item == .Struct(_) { panic("a value tag declares no struct type") }
     }
     nothing: parser_test_errors(
         `Risk: struct {
@@ -142,7 +144,7 @@ run: fn() {}
 }
 
 #Test("fact_plane_struct_parses_its_law_columns") {
-    program: parser_test_program(
+    parsed: parser_test_parsed(
         `Exactness: struct {
     impl Fact {
         holds: .Value,
@@ -153,16 +155,17 @@ run: fn() {}
 run: fn() {}
 `,
     )
+    program: parsed.program
     program.items[0] == .FactDecl(decl) ?? panic("fact plane")
-    assert_eq(decl.name, "Exactness")
+    assert_eq(ast_name_text(parsed.names, decl.name), "Exactness")
     ^names: [String]{}
     loop param in decl.params {
-        names.push(param.name)
+        names.push(ast_name_text(parsed.names, param.name))
         assert(param.ty == None && param.value != None)
     }
     assert_eq(names, [String]{"holds", "safe", "gates"})
     loop item in program.items {
-        if item == .Struct(_) -> panic("a fact plane declares no struct type")
+        if item == .Struct(_) { panic("a fact plane declares no struct type") }
     }
 }
 
@@ -220,7 +223,7 @@ run: fn() {}
 }
 
 #Test("the_old_declaration_words_are_ordinary_names") {
-    lines: [String]{"tag Secret", "effect Net", "marker Traced {{\n}}", "derive Point.Describe {{}}"}
+    lines: [String]{"tag Secret", "effect Net", "marker Traced {{\n}}", "derive Point.Summary {{}}"}
     words: [String]{"tag", "effect", "marker", "derive"}
     loop (index, line) in lines {
         diagnostics: parser_test_errors("{line}\nrun: fn() {{}}\n")
@@ -280,7 +283,7 @@ run: fn() {}
 }
 
 #Test("fields_join_the_settings_and_a_last_list_field_is_variadic") {
-    decl: marker_test_decl(
+    parsed: parser_test_parsed(
         `Pre: struct {
     condition: String,
     message: String{"failed"},
@@ -294,16 +297,17 @@ run: fn() {}
 run: fn() {}
 `,
     )
+    decl: marker_test_find(parsed)
     ^names: [String]{}
-    loop param in decl.params -> names.push(param.name)
+    loop param in decl.params { names.push(ast_name_text(parsed.names, param.name)) }
     assert_eq(names, [String]{"condition", "message", "tags", "$sites", "$repeatable"})
     loop param in decl.params {
-        if param.name.starts_with("$") -> assert(param.ty == None && param.value != None) else {
+        if ast_name_text(parsed.names, param.name).starts_with("$") { assert(param.ty == None && param.value != None) } else {
             assert(param.ty != None)
         }
     }
     assert(!decl.params[0].variadic && decl.params[1].value != None && decl.params[2].variadic)
-    assert_eq(MARKER_SOURCE_SITES.len(), 21)
+    assert_eq(MARKER_SOURCE_SITES.len(), 20)
 }
 
 #Test("a_marker_struct_holds_a_group_or_a_template") {
@@ -346,7 +350,7 @@ run: fn() {}
 `,
     )
     ^codes: [String]{}
-    loop diagnostic in diagnostics -> codes.push(diagnostic.code)
+    loop diagnostic in diagnostics { codes.push(diagnostic.code) }
     assert_eq(codes, [String]{"E0907"})
 }
 
@@ -354,7 +358,7 @@ run: fn() {}
 // checks against the Core trait (an unknown or repeated one is E0936/E0937
 // there), so the parser keeps each one as written.
 #Test("impl_marker_settings_become_marker_constants") {
-    program: parser_test_program(
+    parsed: parser_test_parsed(
         `Traced: struct {
     impl Marker {
         sites: [.Function],
@@ -365,13 +369,14 @@ run: fn() {}
 run: fn() {}
 `,
     )
+    program: parsed.program
     program.items[0] == .Struct(definition) ?? panic("struct")
     assert_eq(definition.trait_impls.len(), 1)
     block: definition.trait_impls[0]
-    assert_eq(block.trait_name, "Marker")
+    assert_eq(ast_name_text(parsed.names, block.trait_name), "Marker")
     assert(block.compiler_generated)
     ^names: [String]{}
-    loop constant in block.constants -> names.push(constant.name)
+    loop constant in block.constants { names.push(ast_name_text(parsed.names, constant.name)) }
     assert_eq(names, [String]{"sites", "sites", "color"})
 }
 
@@ -389,25 +394,31 @@ run: fn() {}
     assert_eq(definition.trait_impls.len(), 0)
 }
 
-#Test("nested_state_section_is_stored_on_struct_not_as_an_item") {
-    program: parser_test_program(
-        `Door: struct {
-    state { Open, Closed }
+#Test("states_member_is_stored_on_struct_not_as_an_item") {
+    source: `Door: struct {
+    States{ Open, Closed }
     value: Int,
 }
 run: fn() {}
-`,
-    )
+`
+    program: parser_test_program(source)
+    assert_eq(program.items.len(), 2)
     program.items[0] == .Struct(definition) ?? panic("struct")
-    state: definition.state ?? panic("struct-owned state set")
-    ^names: [String]{}
-    loop name in state.states -> names.push(name.name)
-    assert_eq(names, [String]{"Open", "Closed"})
+    state: definition.state ?? panic("struct-owned States member")
+    assert_eq(state.raw, " Open, Closed ")
+    assert_eq(source.slice(state.raw_span.start, state.raw_span.end), " Open, Closed ")
+    start: parser_test_find(source, "States{{")
+    assert_eq(state.head_span, Span{start: start, end: start + "States".len()})
+    assert_eq(state.span, Span{start: start, end: start + "States{{ Open, Closed }}".len()})
+    // The lists stay empty until sema reads the body with Core's `States`.
+    assert(state.states.is_empty())
+    assert(!state.lowered)
+    assert_eq(definition.fields.len(), 1)
 }
 
-#Test("state_list_reads_moves_and_groups") {
+#Test("states_member_keeps_a_multiline_body_verbatim") {
     source: `Order: struct {
-    state {
+    States{
         Draft -> Confirmed, Canceled
         Confirmed -> Shipped, Canceled
         Shipped
@@ -420,40 +431,28 @@ run: fn() {}
 `
     program: parser_test_program(source)
     program.items[0] == .Struct(definition) ?? panic("struct")
-    state: definition.state ?? panic("struct-owned state list")
-    ^names: [String]{}
-    loop name in state.states -> names.push(name.name)
-    assert_eq(names, [String]{"Draft", "Confirmed", "Shipped", "Canceled"})
-    assert_eq(state.arrows.len(), 4)
-    ^moves: [String]{}
-    loop target in state.arrows[0].to -> moves.push(target.name)
-    assert_eq(moves, [String]{"Confirmed", "Canceled"})
-    assert(state.arrows[2].to.is_empty())
-    assert_eq(state.groups.len(), 1)
-    assert_eq(state.groups[0].name.name, "Open")
-    ^members: [String]{}
-    loop member in state.groups[0].members -> members.push(member.name)
-    assert_eq(members, [String]{"Draft", "Confirmed"})
+    state: definition.state ?? panic("struct-owned States member")
+    assert_eq(state.raw, "\n        Draft -> Confirmed, Canceled\n        Confirmed -> Shipped, Canceled\n        Shipped\n        Canceled\n        Open: Draft | Confirmed\n    ")
     assert_eq(definition.fields.len(), 1)
     formatted: jet_format_source(source, false)
     assert(formatted.ok)
-    assert(formatted.text.contains("    state {{\n        Draft -> Confirmed, Canceled\n        Confirmed -> Shipped, Canceled\n        Shipped\n        Canceled\n        Open: Draft | Confirmed\n    }}\n"))
+    assert(formatted.text.contains("    States{{\n        Draft -> Confirmed, Canceled\n        Confirmed -> Shipped, Canceled\n        Shipped\n        Canceled\n        Open: Draft | Confirmed\n    }}\n"))
     assert_eq(jet_format_source(formatted.text, false).text, formatted.text)
     flat: jet_format_source(
-        `Door: struct { state { Open, Closed } }
+        `Door: struct { States{ Open, Closed } }
 run: fn() {}
 `,
         false,
     )
-    assert(flat.text.contains("state {{ Open, Closed }}"))
+    assert(flat.text.contains("States{{ Open, Closed }}"))
 }
 
-#Test("enum_body_owns_one_state_list") {
+#Test("enum_body_owns_one_states_member") {
     source: `Door: enum {
     Shut,
     Open,
     Locked(code: Int),
-    state {
+    States{
         Shut -> Open, Locked
         Open -> Shut
         Locked -> Shut
@@ -461,92 +460,93 @@ run: fn() {}
 }
 run: fn() {}
 `
-    program: parser_test_program(source)
+    parsed: parser_test_parsed(source)
+    program: parsed.program
     program.items[0] == .Enum(definition) ?? panic("enum")
     assert_eq(definition.variants.len(), 3)
-    state: definition.state ?? panic("enum-owned state list")
-    assert_eq(state.type_name, "Door")
-    assert_eq(state.states.len(), 3)
-    assert_eq(state.arrows[0].to.len(), 2)
+    state: definition.state ?? panic("enum-owned States member")
+    assert_eq(ast_name_text(parsed.names, state.type_name), "Door")
+    assert(state.raw.contains("Shut -> Open, Locked"))
     formatted: jet_format_source(source, false)
     assert(formatted.ok)
-    assert(formatted.text.contains("    state {{\n        Shut -> Open, Locked\n        Open -> Shut\n        Locked -> Shut\n    }}\n"))
+    assert(formatted.text.contains("    States{{\n        Shut -> Open, Locked\n        Open -> Shut\n        Locked -> Shut\n    }}\n"))
     repeated: `Door: enum {
     Shut
-    state { Shut }
-    state { Shut }
+    States{ Shut }
+    States{ Shut }
 }
 run: fn() {}
 `
     diagnostic: parser_test_diagnostic(parser_test_errors(repeated), "E0168")
-    start: parser_test_rfind(repeated, "state {{")
-    assert_eq(diagnostic.span, Val(Span{start: start, end: start + "state {{ Shut }}".len()}))
+    start: parser_test_rfind(repeated, "States{{")
+    assert_eq(diagnostic.span, Val(Span{start: start, end: start + "States{{ Shut }}".len()}))
 }
 
-#Test("top_level_state_companion_is_rejected_with_a_spanned_rewrite") {
-    source: `state Door { Open, Closed }
-Door: struct { value: Int }
+#Test("spaced_states_head_is_refused_with_an_edit_and_still_read") {
+    loop source in ([String]{
+        `Door: struct { States { Open, Closed } }
 run: fn() {}
-`
-    diagnostics: parser_test_errors(source)
-    assert_eq(diagnostics.len(), 1)
-    assert_eq(diagnostics[0].code, "E0157")
-    assert(diagnostics[0].span != None)
-    assert(diagnostics[0].fix.contains("Door: struct"))
-    assert(diagnostics[0].fix.contains("state {{ Open, Closed }}"))
-    assert(!jfmt_check_parse_accepts(diagnostics))
-    formatted: jet_format_source(source, false)
-    assert(!formatted.ok)
-    assert_eq(formatted.diagnostics.len(), 1)
-    assert_eq(formatted.diagnostics[0].code, "E0157")
+`,
+        `Door: enum {
+    Open,
+    Closed,
+    States  { Open -> Closed }
+}
+run: fn() {}
+`,
+    }) {
+        diagnostics: parser_test_errors(source)
+        assert_eq(diagnostics.len(), 1)
+        assert_eq(diagnostics[0].code, "E3631")
+        start: parser_test_find(source, "States ")
+        open: start + parser_test_find(source.slice(start, source.len()), "{{")
+        assert_eq(diagnostics[0].span, Val(Span{start: start, end: open + 1}))
+        edit: diagnostics[0].edit ?? panic("E3631 carries its edit")
+        assert_eq(edit.span, Span{start: start + "States".len(), end: open})
+        assert_eq(edit.new_text, "")
+        program: parser_test_result(source).program
+        ^owned: false
+        if program.items[0] == .Struct(definition) { owned = definition.state != None }
+        if program.items[0] == .Enum(definition) { owned = definition.state != None }
+        assert(owned)
+    }
 }
 
-#Test("inline_code_module_companion_uses_the_same_rewrite") {
-    source: `ledger: module { state Order { Draft, Confirmed } }
-`
-    diagnostic: parser_test_diagnostic(parser_test_errors(source), "E0157")
-    assert(diagnostic.fix.contains("Order: struct"))
-    assert(diagnostic.fix.contains("state {{ Draft, Confirmed }}"))
-    formatted: jet_format_source(source, false)
-    assert(!formatted.ok)
-    _: parser_test_diagnostic(formatted.diagnostics, "E0157")
-}
-
-#Test("ineligible_state_section_uses_one_registered_parser_diagnostic") {
+#Test("states_member_outside_a_struct_or_enum_uses_one_registered_parser_diagnostic") {
     loop testcase in
         [
         {
-            source: `Door: trait { state { Open } }
+            source: `Door: trait { States{ Open } }
 run: fn() {}
 `,
             owner: "trait",
         },
         {
-            source: `Door: state { Open }
-run: fn() {}
-`,
-            owner: "alias",
-        },
-        {
-            source: `impl Door { state { Open } }
+            source: `impl Door { States{ Open } }
 run: fn() {}
 `,
             owner: "impl",
         },
         {
-            source: `Door: module { state { Open } }
+            source: `Door: module { States{ Open } }
 run: fn() {}
 `,
             owner: "module",
         },
         {
-            source: `Door: module<T> { state { Open } }
+            source: `Door: module<T> { States{ Open } }
 run: fn() {}
 `,
             owner: "module",
         },
         {
-            source: `run: fn() { value: { x: 1, state { Open } } }
+            source: `States{ Open }
+run: fn() {}
+`,
+            owner: "module",
+        },
+        {
+            source: `run: fn() { value: { x: 1, States{ Open } } }
 `,
             owner: "anonymous shape",
         },
@@ -557,46 +557,57 @@ run: fn() {}
         assert_eq(diagnostics.len(), 1)
         assert_eq(diagnostics[0].code, "E0158")
         assert(diagnostics[0].what.contains(owner))
-        start: parser_test_find(source, "state {{")
+        start: parser_test_find(source, "States{{")
         finish: start + parser_test_find(source.slice(start, source.len()), "}}") + 1
         assert_eq(diagnostics[0].span, Val(Span{start: start, end: finish}))
     }
 }
 
-#Test("repeated_state_section_points_at_the_second_section") {
-    source: `Door: struct { state { Ready } state { Open } }
+#Test("states_at_the_top_level_is_a_value_not_a_member") {
+    // `Door: States{ … }` binds a value of Core's `States`; only a struct
+    // or enum body holds a member.
+    program: parser_test_program(
+        `Door: States{ Open -> Closed }
+run: fn() {}
+`,
+    )
+    assert(program.items[0] == .Const(_))
+}
+
+#Test("repeated_states_member_points_at_the_second_member") {
+    source: `Door: struct { States{ Ready } States{ Open } }
 run: fn() {}
 `
     diagnostic: parser_test_diagnostic(parser_test_errors(source), "E0168")
-    start: parser_test_rfind(source, "state {{")
+    start: parser_test_rfind(source, "States{{")
     finish: start + parser_test_find(source.slice(start, source.len()), "}}") + 1
     assert_eq(diagnostic.span, Val(Span{start: start, end: finish}))
 }
 
 #Test("distinct_markers_select_the_type_site_before_module_bindings") {
     loop source in ([String]{"#Numeric Meters: distinct Float", "#Numeric\nMeters: distinct Float"}) {
-        program: parser_test_program(source)
-        program.items[0] == .Distinct(declaration) ?? panic("marked distinct type")
-        assert_eq(declaration.name, "Meters")
+        parsed: parser_test_parsed(source)
+        parsed.program.items[0] == .Distinct(declaration) ?? panic("marked distinct type")
+        assert_eq(ast_name_text(parsed.names, declaration.name), "Meters")
         assert_eq(declaration.type_markers.len(), 1)
-        assert_eq(declaration.type_markers[0].name, "Numeric")
+        assert_eq(ast_name_text(parsed.names, declaration.type_markers[0].name), "Numeric")
     }
 }
 
 #Test("binding_markers_on_lines_of_their_own_mark_the_module_binding_below") {
     sources: [String]{"#StepLimit(5) table: #run f()", "#StepLimit(5)\ntable: #run f()", "#StepLimit(5)\n\n#Audit\ntable: #run f()"}
     loop source in sources {
-        program: parser_test_program(source)
-        assert_eq(program.items.len(), 1)
-        program.items[0] == .Const(binding) ?? panic("marked module binding: {source:Debug}")
-        assert_eq(binding.name, "table")
-        assert_eq(binding.markers[0].name, "StepLimit")
+        parsed: parser_test_parsed(source)
+        assert_eq(parsed.program.items.len(), 1)
+        parsed.program.items[0] == .Const(binding) ?? panic("marked module binding: {source:Debug}")
+        assert_eq(ast_name_text(parsed.names, binding.name), "table")
+        assert_eq(ast_name_text(parsed.names, binding.markers[0].name), "StepLimit")
     }
     // Markers above a function still mark the function.
-    program: parser_test_program("#Memo\nfib: fn() -> Int {{ 1 }}")
-    program.items[0] == .Func(function) ?? panic("marked function")
-    assert_eq(function.name, "fib")
-    assert_eq(function.markers[0].name, "Memo")
+    marked: parser_test_parsed("#Memo\nfib: fn() -> Int {{ 1 }}")
+    marked.program.items[0] == .Func(function) ?? panic("marked function")
+    assert_eq(ast_name_text(marked.names, function.name), "fib")
+    assert_eq(ast_name_text(marked.names, function.markers[0].name), "Memo")
 }
 
 #Test("trait_blocks_in_a_type_body_read_dotted_using_and_operator_heads") {
@@ -614,20 +625,21 @@ run: fn() {}
     }
 }
 `
-    program: parser_test_program(source)
-    program.items[0] == .Struct(definition) ?? panic("struct")
+    parsed: parser_test_parsed(source)
+    names: parsed.names
+    parsed.program.items[0] == .Struct(definition) ?? panic("struct")
     assert_eq(definition.trait_impls.len(), 3)
     literal: definition.trait_impls[0]
-    assert_eq(literal.trait_name, "Literal.Int")
+    assert_eq(ast_name_text(names, literal.trait_name), "Literal.Int")
     assert_eq(literal.trait_span, Span{start: parser_test_find(source, "Literal.Int"), end: parser_test_find(source, "Literal.Int") + 11})
     assert_eq(literal.methods.len(), 1)
-    assert(literal.delegation_field == None)
+    assert(literal.delegation_field == name_empty())
     named: definition.trait_impls[1]
-    assert_eq(named.trait_name, "far.Named")
-    assert_eq(named.delegation_field, Val("inner"))
+    assert_eq(ast_name_text(names, named.trait_name), "far.Named")
+    assert_eq(ast_name_text(names, named.delegation_field), "inner")
     assert(named.methods.is_empty())
     operator: definition.trait_impls[2]
-    assert_eq(operator.trait_name, "Add")
+    assert_eq(ast_name_text(names, operator.trait_name), "Add")
     assert(operator.operator_rhs != None)
     assert(operator.operator_marker != None)
     formatted: jet_format_source(source, false)
@@ -652,32 +664,34 @@ impl Names.Holds<String, Int> {
     first: fn(self) -> String { self.values[0] }
 }
 
-impl Pair<T: Priced>.Describe {
+impl Pair<T: Priced>.Summary {
     describe: fn(self) -> String { "pair" }
 }
 
 doubled: fn<S: Holds<Int, [String]>>(store: S) -> Int { store.first() * 2 }
 
-either: fn<S: [Holds<String, Int>, Printable]>(store: S) -> String { store.first() }
+either: fn<S: [Holds<String, Int>, Display]>(store: S) -> String { store.first() }
 `
-    program: parser_test_program(source)
+    parsed: parser_test_parsed(source)
+    program: parsed.program
+    text: parsed.names
     program.items[0] == .Trait(holds) ?? panic("trait")
-    assert_eq(holds.name, "Holds")
+    assert_eq(ast_name_text(text, holds.name), "Holds")
     assert_eq(holds.type_params.len(), 2)
-    assert_eq(holds.type_params[1].name, "U")
+    assert_eq(ast_name_text(text, holds.type_params[1].name), "U")
     program.items[1] == .Struct(scores) ?? panic("struct")
-    assert_eq(scores.trait_impls[0].trait_name, "Holds<Int, [String]>")
+    assert_eq(ast_name_text(text, scores.trait_impls[0].trait_name), "Holds<Int, [String]>")
     program.items[2] == .Impl(names) ?? panic("impl")
-    assert_eq(names.type_name, "Names")
-    assert_eq(names.trait_name, Val("Holds<String, Int>"))
+    assert_eq(ast_name_text(text, names.type_name), "Names")
+    assert_eq(ast_name_text(text, names.trait_name), "Holds<String, Int>")
     program.items[3] == .Impl(pair) ?? panic("conditional impl")
-    assert_eq(pair.type_name, "Pair")
-    assert_eq(pair.trait_name, Val("Describe"))
+    assert_eq(ast_name_text(text, pair.type_name), "Pair")
+    assert_eq(ast_name_text(text, pair.trait_name), "Summary")
     assert_eq(pair.type_params[0].bounds, [String]{"Priced"})
     program.items[4] == .Func(doubled) ?? panic("doubled")
     assert_eq(doubled.type_params[0].bounds, [String]{"Holds<Int, [String]>"})
     program.items[5] == .Func(either) ?? panic("either")
-    assert_eq(either.type_params[0].bounds, [String]{"Holds<String, Int>", "Printable"})
+    assert_eq(either.type_params[0].bounds, [String]{"Holds<String, Int>", "Display"})
     parsed_type: parse_type_text("Holds<Int, [String]>") ?? panic("type text")
     parsed_type == .Apply(applied, arguments) ?? panic("applied type")
     assert_eq(applied, "Holds")
@@ -690,7 +704,7 @@ either: fn<S: [Holds<String, Int>, Printable]>(store: S) -> String { store.first
 
 #Test("a_trait_type_parameter_takes_no_bound") {
     diagnostics: parser_test_errors(
-        `Holds: trait<T: Printable> {
+        `Holds: trait<T: Display> {
     first: fn(self) -> T
 }
 `,
@@ -699,17 +713,19 @@ either: fn<S: [Holds<String, Int>, Printable]>(store: S) -> String { store.first
 }
 
 // Each marker as `name(args)`, its arguments as written in `source`.
-inbody_test_markers: fn(source: String, markers: [Marker]) -> String {
+inbody_test_markers: fn(parsed: ParseResult, source: String, markers: [Marker]) -> String {
+    tables: parsed.program.tables
+    names: parsed.names
     ^rows: [String]{}
     loop marker in markers {
         ^args: [String]{}
         loop arg in marker.args {
             if arg == .Expr(value) {
-                span: expr_span(value)
+                span: ast_expr_span(tables, value)
                 args.push(source.slice(span.start..<span.end))
             }
         }
-        rows.push("{if marker.negated -> "!" else -> ""}{marker.name}({args.join(", ")})")
+        rows.push("{if marker.negated { "!" } else { "" }}{ast_name_text(names, marker.name)}({args.join(", ")})")
     }
     rows.join(" ")
 }
@@ -720,8 +736,8 @@ inbody_test_apply: fn(source: String, edits: [TextEdit]) -> String {
     loop index in 0..<edits.len() {
         edit: edits[edits.len() - 1 - index]
         bytes: text.bytes()
-        head: String.from_bytes(bytes.slice(0, edit.span.start)) ?? panic("an edit span keeps whole characters")
-        tail: String.from_bytes(bytes.slice(edit.span.end, bytes.len())) ?? panic("an edit span keeps whole characters")
+        head: String.from_bytes(bytes.slice(0, edit.span.start)) !! panic("an edit span keeps whole characters")
+        tail: String.from_bytes(bytes.slice(edit.span.end, bytes.len())) !! panic("an edit span keeps whole characters")
         text = "{head}{edit.new_text}{tail}"
     }
     text
@@ -741,7 +757,7 @@ area: fn() -> Int { 1 }
     #Layout: c
     #Deprecated: "x"
     #Codable: true
-    #Debug: false
+    #!Debug
 }
 
 area: fn() -> Int {
@@ -750,18 +766,18 @@ area: fn() -> Int {
     #Inline: true
 }
 `
-    written: parser_test_program(above)
-    lines: parser_test_program(inside)
-    written.items[0] == .Struct(written_struct) ?? panic("struct above")
-    lines.items[0] == .Struct(lines_struct) ?? panic("struct inside")
-    assert_eq(inbody_test_markers(above, written_struct.type_markers), "Layout(c) Deprecated(\"x\") Codable() !Debug()")
-    assert_eq(inbody_test_markers(inside, lines_struct.type_markers), inbody_test_markers(above, written_struct.type_markers))
-    loop marker in lines_struct.type_markers -> assert(marker.inside)
-    loop marker in written_struct.type_markers -> assert(!marker.inside)
+    written: parser_test_parsed(above)
+    lines: parser_test_parsed(inside)
+    written.program.items[0] == .Struct(written_struct) ?? panic("struct above")
+    lines.program.items[0] == .Struct(lines_struct) ?? panic("struct inside")
+    assert_eq(inbody_test_markers(written, above, written_struct.type_markers), "Layout(c) Deprecated(\"x\") Codable() !Debug()")
+    assert_eq(inbody_test_markers(lines, inside, lines_struct.type_markers), inbody_test_markers(written, above, written_struct.type_markers))
+    loop marker in lines_struct.type_markers { assert(marker.inside) }
+    loop marker in written_struct.type_markers { assert(!marker.inside) }
     written_area: parser_test_function(written, "area")
     lines_area: parser_test_function(lines, "area")
-    assert_eq(inbody_test_markers(inside, lines_area.markers), "MustUse() Inline()")
-    assert_eq(inbody_test_markers(inside, lines_area.markers), inbody_test_markers(above, written_area.markers))
+    assert_eq(inbody_test_markers(lines, inside, lines_area.markers), "MustUse() Inline()")
+    assert_eq(inbody_test_markers(lines, inside, lines_area.markers), inbody_test_markers(written, above, written_area.markers))
     // The marker lines are not statements: the body keeps its one tail value.
     assert_eq(lines_area.body.len(), written_area.body.len())
     assert_eq(parser_test_stable(inside), inside)
@@ -772,6 +788,7 @@ area: fn() -> Int {
     r: Int,
     #Layout: c
     #Codable: true
+    #!Debug
 }
 
 area: fn() -> Int {
@@ -782,7 +799,7 @@ area: fn() -> Int {
     moved: inbody_test_apply(inside, parser_marker_placement_edits(inside.bytes(), false))
     assert_eq(
         moved,
-        `#[Layout(c), Codable]
+        `#[Layout(c), Codable, !Debug]
 Pixel: struct {
     r: Int,
 }
@@ -808,7 +825,7 @@ Pixel: struct {
     diagnostic: parser_test_diagnostic(parser_test_errors(source), "E0942")
     upward: diagnostic.edit ?? panic("E0942 moves the set above")
     assert_eq(
-        inbody_test_apply(source, [TextEdit]{upward}),
+        inbody_test_apply(source, [TextEdit]{upward.copy()}),
         `#[Codable, Layout(c)]
 Pixel: struct {
     r: Int,
@@ -865,6 +882,21 @@ Pixel: struct {
         "E0943",
     )
     assert(diagnostic.edit != None)
+    false_source: `Pixel: struct {
+    r: Int,
+    #Debug: false
+}
+`
+    false_diag: parser_test_diagnostic(parser_test_errors(false_source), "E0900")
+    false_edit: false_diag.edit ?? panic("E0900 offers the #!Name replacement edit")
+    assert_eq(
+        inbody_test_apply(false_source, [TextEdit]{false_edit.copy()}),
+        `Pixel: struct {
+    r: Int,
+    #!Debug
+}
+`,
+    )
 }
 
 #Test("an_effect_impl_beside_its_type_joins_the_type") {
@@ -883,17 +915,18 @@ impl Ledger.Effect {
     irreversible: fn(self) -> Bool { self == .Post }
 }
 `
-    program: parser_test_program(source)
+    parsed: parser_test_parsed(source)
+    program: parsed.program
     ^names: [String]{}
     loop item in program.items {
         if item == {
-            .Struct(definition) -> { names.push("struct {definition.name}") }
-            .Enum(definition) -> { names.push("enum {definition.name}") }
+            .Struct(definition) -> { names.push("struct {ast_name_text(parsed.names, definition.name)}") }
+            .Enum(definition) -> { names.push("enum {ast_name_text(parsed.names, definition.name)}") }
             .EffectDecl(declaration) -> {
                 names.push("effect {declaration.name} {declaration.irreversible}")
             }
-            .Impl(definition) -> names.push("impl {definition.type_name}")
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Impl(definition) -> names.push("impl {ast_name_text(parsed.names, definition.type_name)}")
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
                 names.push("other")
             }
         }
@@ -902,11 +935,11 @@ impl Ledger.Effect {
     program.items[0] == .Struct(audit) ?? panic("the effect struct comes first")
     declared: audit.effect_impl ?? panic("the outside block joins `Audit`")
     parent: declared.parent ?? panic("the outside block keeps its `parent`")
-    assert_eq(parent.name, "Log.Audit")
-    layout: parse_source_layout(source.bytes()).program
-    assert_eq(layout.items.len(), 4)
-    layout.items[1] == .Impl(written) ?? panic("the layout parse keeps the block where it is written")
-    assert_eq(written.type_name, "Audit")
+    assert_eq(ast_name_text(parsed.names, parent.name), "Log.Audit")
+    layout: parse_source_layout(source.bytes())
+    assert_eq(layout.program.items.len(), 4)
+    layout.program.items[1] == .Impl(written) ?? panic("the layout parse keeps the block where it is written")
+    assert_eq(ast_name_text(layout.names, written.type_name), "Audit")
     assert_eq(parser_test_stable(source), source)
 }
 
@@ -935,14 +968,14 @@ impl Audit.Effect {
         "E0907",
     )
     assert(method.what.contains("`undo` is not a method of `Effect`"))
-    elsewhere: parser_test_program(
+    elsewhere: parser_test_parsed(
         `impl Audit.Effect {
     irreversible: fn(self) -> Bool { true }
 }
 `,
     )
-    elsewhere.items[0] == .Impl(kept) ?? panic("a block whose type is declared elsewhere stays an impl")
-    assert_eq(kept.type_name, "Audit")
+    elsewhere.program.items[0] == .Impl(kept) ?? panic("a block whose type is declared elsewhere stays an impl")
+    assert_eq(ast_name_text(elsewhere.names, kept.type_name), "Audit")
 }
 
 #Test("an_effect_declares_and_inherits_its_access_class") {
@@ -952,7 +985,7 @@ impl Audit.Effect {
     Truncate,
 
     impl Effect {
-        access: fn(self) -> EffectAccess { if self == .Read -> .Reads else if self == .Append -> .Adds else -> .Replaces }
+        access: fn(self) -> EffectAccess { if self == .Read { .Reads } else if self == .Append { .Adds } else { .Replaces } }
     }
 }
 
@@ -997,8 +1030,8 @@ Archive: struct {
 #Test("an_effect_value_row_entry_reads_into_the_row") {
     source: `put: fn() -[Bucket{name: "photos", size: -2, open: true}, !Bucket{name: "logs"}]> {}
 `
-    effects: parser_test_function(parser_test_program(source), "put").declared_effects ?? panic("the written row")
-    assert_eq((loop entry in effects -> entry.name), [String]{`Bucket{name: "photos", size: -2, open: true}`, `!Bucket{name: "logs"}`})
+    effects: parser_test_function(parser_test_parsed(source), "put").declared_effects ?? panic("the written row")
+    assert_eq(([loop entry in effects { entry.name }]), [String]{`Bucket{name: "photos", size: -2, open: true}`, `!Bucket{name: "logs"}`})
     assert_eq(source.slice(effects[0].span.start..<effects[0].span.end), `Bucket{name: "photos", size: -2, open: true}`)
     assert_eq(parser_test_stable(source), source)
     twice: parser_test_diagnostic(parser_test_errors(`put: fn() -[Bucket{name: "a", name: "b"}]> {}`), "E0119")
@@ -1010,31 +1043,32 @@ Archive: struct {
 }
 
 #Test("a_trait_derive_is_a_type_marker_whose_template_writes_the_impl") {
-    source: `Describe: trait {
+    source: `Summary: trait {
     describe: fn(self) -> String,
 }
 
-impl Describe.Derive {
+impl Summary.Derive {
     expand: fn(target: Target) {
         name: target.name
-        impl #{name}.Describe {
+        impl #{name}.Summary {
             describe: fn(self) -> String { target.name }
         }
     }
 }
 `
-    program: parser_test_program(source)
+    parsed: parser_test_parsed(source)
+    program: parsed.program
     program.items[1] == .MarkerDecl(declaration) ?? panic("the derive is a marker declaration")
     assert(declaration.is_derive)
-    assert_eq(declaration.name, "Describe")
+    assert_eq(ast_name_text(parsed.names, declaration.name), "Summary")
     assert(declaration.is_pub, "the derive is as visible as its trait")
     assert_eq(declaration.params.len(), 1)
-    assert_eq(declaration.params[0].name, "$sites")
+    assert_eq(ast_name_text(parsed.names, declaration.params[0].name), "$sites")
     template: declaration.body ?? panic("the derive keeps its template")
     assert_eq(template.len(), 2)
     assert_eq(parser_test_stable(source), source)
     hidden: parser_test_program(
-        `impl Describe.Derive {
+        `impl Summary.Derive {
     expand: fn(target: Target) {}
 }
 `,
@@ -1046,7 +1080,7 @@ impl Describe.Derive {
 #Test("a_trait_derive_keeps_the_derive_contract") {
     selfed: parser_test_diagnostic(
         parser_test_errors(
-            `impl Describe.Derive {
+            `impl Summary.Derive {
     expand: fn(self, target: Target) {}
 }
 `,
@@ -1056,7 +1090,7 @@ impl Describe.Derive {
     assert(selfed.what.contains("doesn't match the `Derive` contract"))
     method: parser_test_diagnostic(
         parser_test_errors(
-            `impl Describe.Derive {
+            `impl Summary.Derive {
     describe: fn(self) -> String { "" }
 }
 `,
@@ -1064,11 +1098,11 @@ impl Describe.Derive {
         "E0907",
     )
     assert(method.what.contains("`describe` is not a method of `Derive`"))
-    empty: parser_test_diagnostic(parser_test_errors(`impl Describe.Derive {}`), "E0907")
+    empty: parser_test_diagnostic(parser_test_errors(`impl Summary.Derive {}`), "E0907")
     assert(empty.what.contains("has no `expand: fn(target: Target)`"))
     hidden: parser_test_diagnostic(
         parser_test_errors(
-            `priv impl Describe.Derive {
+            `priv impl Summary.Derive {
     expand: fn(target: Target) {}
 }
 `,
@@ -1076,7 +1110,7 @@ impl Describe.Derive {
         "E0003",
     )
     assert(hidden.what.contains("is written with markers or `priv`"))
-    word: parser_test_errors(`derive Point.Describe {}`)
+    word: parser_test_errors(`derive Point.Summary {}`)
     assert_eq(word[0].code, "E0003")
     assert(!word[0].what.contains("Derive"), word[0].what)
 }

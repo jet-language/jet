@@ -81,18 +81,18 @@ jet test Compiler --profile full                            # every package's an
 jet test Compiler --profile corpora                         # all three corpora, no #Tests
 jet test Compiler --profile golden Basics/FizzBuzz          # rows whose ID contains the filter
 JET_CI_EVIDENCE_DIR=/disk/scratch jet test Compiler --profile golden  # writes golden.json
-jet test Compiler --profile ui --shard=2/4 --results=ui-2.json        # one slice, one verdict document
+jet test Compiler --profile ui --shard 2/4 --results ui-2.json        # one slice, one verdict document
 ```
 
 The selected suites share one pool sized by cores and free memory. Rows print
 as cases finish; the reports and the failing rows keep suite-then-path order.
 A profile's `jobs:`, `memory:`, `filter:`, `cases:`, `shard:`, `opt_in:`,
 `optimize:` (O0 is o0, O1 o1, O2 o2) and `baseline:` (the known-failing
-ledger) shape the run; each is also a `jet test` flag (`--jobs=8`,
-`--memory=16G`, `--cases=ids.txt`, `--shard=2/4`, `--opt-in`,
-`-O0 -O2`, `--time-limit=90s`) that overrides the profile. Census
+ledger) shape the run; each is also a `jet test` flag (`--jobs 8`,
+`--memory 16G`, `--cases ids.txt`, `--shard 2/4`, `--opt-in`,
+`-O0 -O2`, `--time-limit 90s`) that overrides the profile. Census
 and release tooling that shards, lists or reports across processes passes
-`--shard`, `--list`, `--results` and `--compiler=<jet under test>` to the
+`--shard`, `--list`, `--results` and `--compiler <jet under test>` to the
 same command.
 
 `o0` runs through `jet run`; `o1` builds an ordinary artifact; `o2`
@@ -174,10 +174,19 @@ sessions read raw bytes. Without `until` the step's stdout is the next unit
 predicates hold, lines accumulate through the first line that holds, and
 frames before the first matching frame are discarded; `collect` tests the
 newline-joined units gathered so far. Predicates are `$PATH = JSON`,
-`ndjson …` or stdout assertion forms joined by `&&`. Without a deadline the
-run's step timeout applies; `optional` passes with partial output at the
-deadline instead of failing. A later `close` or `wait` reports only the stdout
-no `recv` consumed.
+`ndjson …` or stdout assertion forms joined by `&&`. A recv's deadline counts
+the CPU time the session's whole process tree uses while the recv waits
+(`core.sys.tree_cpu_time`), which other load on the host does not raise:
+`within D` claims the answer's own cost, D of CPU time in all, so a promise
+such as `within 250ms` judges the program only while it had the CPU;
+`timeout D` bounds the wait as `--timeout` bounds a step, D on each core.
+Without a deadline the run's step limits apply. The wall clock is only the
+guard for a session that waits without working: ten times D, and at least
+10 s past it. A miss FAILs with the limit it hit (`cpu limit`, or
+`wall-clock guard`) and the CPU and wall milliseconds the recv waited; on a
+host that can't read the tree's CPU time, D is a `wall-clock limit`.
+`optional` passes with partial output at the deadline instead of failing. A
+later `close` or `wait` reports only the stdout no `recv` consumed.
 `send LABEL: FILE` writes FILE (or a quoted literal) to a live session's
 stdin, framed as the session frames its messages: a Content-Length header on
 a Content-Length session, a newline on a `line` session. `send LABEL raw:`
@@ -205,11 +214,12 @@ counts them beside its processes, and the entry's peak (its claim below)
 includes them. `JET_TEST_STATE_DIR` (default `$JET_SCRATCH_ROOT/testkit/state`,
 else `jet/testkit/state` in the user cache; disk-backed, never `/tmp` or the
 checkout) outlives runs: `history/<suite>.tsv` keeps each entry's last wall
-time and peak, and `ffi/` is the FFI cache that runs staged on disk share. A
-run staged in memory keeps its own FFI cache beside its rows and drops it with
-them: a cold helper realizes there in about a second, while a shared on-disk
-cache under host I/O load charged its first row over a minute.
-Selected entries run in one `task.group`. Measured entries start longest
+time and peak, and `ffi/` is the FFI directory, with the Cargo target
+directories, that runs staged on disk share. A run staged in memory keeps its
+own FFI directory beside its rows and drops it with them: a cold helper builds
+there in about a second, while a shared on-disk directory under host I/O load
+charged its first row over a minute.
+Selected entries run in one `#Task(.Group)`. Measured entries start longest
 first, after every unmeasured one. An entry starts once fewer than `--jobs N`
 run and its claim fits in the memory budget beside the running ones'; the
 first always starts. Each running entry holds two of the kit's scheduler
@@ -276,7 +286,7 @@ jet test Compiler --profile golden Examples/Basics/FizzBuzz.jet -u
 A sharded profile refuses `-u`. Only the first selected tier writes. `-u`
 blesses what the profile and its filter, `--cases` list or positional filter
 select. UI/lint blessings also refuse fewer rendered diagnostics unless
-`--allow-shrink=ID[,ID…]` names the row. The kit prints the blessed selection
+`--allow-shrink ID[,ID…]` names the row. The kit prints the blessed selection
 and the reason for the commit message. Blessing never weakens a `one-of`
 contract.
 
@@ -314,7 +324,7 @@ host-specific fixtures stay visible in the census.
 The corpus pass alone is the `corpora` test profile of the compiler workspace:
 
 ```sh
-jet test Compiler --profile corpora --results=corpora.json
+jet test Compiler --profile corpora --results corpora.json
 ```
 
 The codec/file runner's `--test CodecCSV|CodecEnv|DynCodec|CompilerFileLeaves`
@@ -342,6 +352,5 @@ per suite, case and tier with its status, detail, exit and diff. Any non-pass
 exits nonzero.
 
 Compiler fixture text follows the same language rules: escape literal braces
-in quoted parser input. A resource closes with `defer close(resource)`; other
-cleanup, such as removing a scratch file, can run from a `defer` statement or
-block.
+in quoted parser input. A resource closes with `#Defer { close(resource) }`;
+other cleanup, such as removing a scratch file, runs from a `#Defer` block.

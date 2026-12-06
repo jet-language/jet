@@ -9,7 +9,6 @@ use {
         ComptimeEvalError,
         ComptimeNameSite,
         CtValue,
-        Expr,
         Func,
         Item,
         JET_CONFIG_VALUE_NAME,
@@ -17,14 +16,40 @@ use {
         NamedCtValue,
         Span,
         comptime_walk_identifiers,
-        expr_span,
         jet_config_eval_diagnostic,
         jet_config_eval_error,
         jet_config_literal,
+        name_column,
+        name_column_get,
+        name_column_set,
+        name_column_table,
         name_find,
         name_index,
         name_intern,
         name_table_sized,
+        ASTTables,
+        ExprNode,
+        ast_expr_binary,
+        ast_expr_call,
+        ast_expr_call_value,
+        ast_expr_compare_chain,
+        ast_expr_copy,
+        ast_expr_deref,
+        ast_expr_field,
+        ast_expr_index,
+        ast_expr_kind,
+        ast_expr_method_call,
+        ast_expr_opt_field,
+        ast_expr_opt_method_call,
+        ast_expr_or_fallback,
+        ast_expr_range,
+        ast_expr_raw_of,
+        ast_expr_slice,
+        ast_expr_span,
+        ast_expr_spread,
+        ast_expr_try,
+        ast_expr_unary,
+        ast_name_text,
     ]
     jet_lexer.[
         STRING_PART_INTERPOLATION,
@@ -41,52 +66,59 @@ use {
 }
 
 // The typed program for one config value. Each global the expression reads
-// becomes one ALL_CAPS module constant, and each read is respelled to it.
-jet_config_program: fn(expr: Expr, source: String, funcs: [String:Func], globals: [String:CtValue]) -> String ComptimeEvalError! {
+// becomes one ALL_CAPS module constant, and each read is respelled to it;
+// the source's functions are carried by their text, in source order.
+jet_config_program: fn(names: NameTable, tables: ASTTables, expr: ExprNode, source: String, funcs: [Func], globals: [NamedCtValue]) -> String ComptimeEvalError! {
     bytes: source.bytes()
-    span: jet_config_value_extent(expr, lex_config(bytes).tokens) ?? return Err(jet_config_eval_error(expr, "this config value has no source text to evaluate"))
+    span: jet_config_value_extent(tables, expr, lex_config(bytes).tokens) ?? return Err(jet_config_eval_error(tables, expr, "this config value has no source text to evaluate"))
     if span.start < 0 || span.end > bytes.len() || span.start > span.end {
-        return Err(jet_config_eval_error(expr, "this config value has no source text to evaluate"))
+        return Err(jet_config_eval_error(tables, expr, "this config value has no source text to evaluate"))
     }
+    // Each global's id in `global_names` binds its row in `globals`; a
+    // repeated name binds its last.
+    ^global_names: name_column_table(globals.len())
+    ^global_rows: name_column(globals.len())
+    loop (row, global) in globals { name_column_set(^global_names, ^global_rows, global.name, row) }
+    // Each read in source order, and the row in `globals` it reads.
     ^sites: [ComptimeNameSite]{}
-    loop site in comptime_walk_identifiers(expr) {
-        if globals.get(site.name) == None -> next
+    ^site_globals: [Int]{}
+    loop site in comptime_walk_identifiers(tables, tables, expr) {
+        site_text: ast_name_text(names, site.name)
+        global: name_column_get(global_names, global_rows, site_text) ?? skip
         if site.span.start < span.start || site.span.end > span.end {
-            return Err(jet_config_eval_error(expr, "`{site.name}` is read outside this config value's source text"))
+            return Err(jet_config_eval_error(tables, expr, "`{site_text}` is read outside this config value's source text"))
         }
         ^index: sites.len()
-        loop index > 0 && sites[index - 1].span.start > site.span.start -> index -= 1
+        loop index > 0 && sites[index - 1].span.start > site.span.start { index -= 1 }
         sites.insert(index, site)
+        site_globals.insert(index, global)
     }
-    // Per global read, by id in a table of their names: the number of the
-    // constant it became, or -1 before its first read.
-    ^globals_read: name_table_sized(16)
-    ^constant_of: [Int]{}
+    // Per global: the number of the constant it became, or -1 before its
+    // first read.
+    ^constant_of: [loop _ in globals { -1 }]
     ^constants: 0
     ^lines: [String]{}
-    loop name in funcs.keys() {
-        if funcs[name].span.start < 0 || funcs[name].span.end > bytes.len() -> next
-        lines.push(String.from_bytes(bytes.slice(funcs[name].span.start, funcs[name].span.end)) ?? return Err(jet_config_eval_error(expr, "the function `{name}` is not valid text")))
+    loop func in funcs {
+        if func.span.start < 0 || func.span.end > bytes.len() { skip }
+        lines.push(String.from_bytes(bytes.slice(func.span.start, func.span.end)) !! return Err(jet_config_eval_error(tables, expr, "the function `{ast_name_text(names, func.name)}` is not valid text")))
     }
     ^text: [String]{}
     ^cursor: span.start
-    loop site in sites {
-        if site.span.start < cursor -> next
-        read: name_index(name_intern(globals_read, site.name))
-        loop constant_of.len() <= read -> constant_of.push(-1)
+    loop (at, site) in sites {
+        if site.span.start < cursor { skip }
+        read: site_globals[at]
         if constant_of[read] < 0 {
             constant_of[read] = constants
             constants += 1
-            value: globals[site.name]
-            literal: jet_config_literal(value) ?? return Err(jet_config_eval_error(expr, "`{site.name}` holds a value this config value can't read as literal data"))
+            literal: jet_config_literal(globals[read].value) ?? return Err(jet_config_eval_error(tables, expr, "`{ast_name_text(names, site.name)}` holds a value this config value can't read as literal data"))
             lines.push("JET_CONFIG_GLOBAL_{constant_of[read]}: {literal}")
         }
         constant: "JET_CONFIG_GLOBAL_{constant_of[read]}"
-        text.push(String.from_bytes(bytes.slice(cursor, site.span.start)) ?? "")
+        text.push(String.from_bytes(bytes.slice(cursor, site.span.start)) !! panic("jet_config_program: a span of UTF-8 source is UTF-8"))
         text.push(constant)
         cursor = site.span.end
     }
-    text.push(String.from_bytes(bytes.slice(cursor, span.end)) ?? "")
+    text.push(String.from_bytes(bytes.slice(cursor, span.end)) !! panic("jet_config_program: a span of UTF-8 source is UTF-8"))
     body: text.join("")
     lines.push("{JET_CONFIG_VALUE_NAME}: #run {{ {body} }}")
     lines.push("")
@@ -99,72 +131,171 @@ jet_config_program: fn(expr: Expr, source: String, funcs: [String:Func], globals
 // `1 + missing()` would lose the argument list. A call runs to its closing
 // `)`, found on the lexed tokens so that a string, a comment or a nested call
 // never stands in for it. None when the tokens hold no closing `)`.
-jet_config_value_extent: fn(expr: Expr, tokens: [Token]) -> Span? Never! {
-    Val(Span{start: jet_config_value_start(expr), end: jet_config_value_end(expr, tokens) ?? return None})
+jet_config_value_extent: fn(tables: ASTTables, expr: ExprNode, tokens: [Token]) -> Span? {
+    Val(Span{start: jet_config_value_start(tables, expr), end: jet_config_value_end(tables, expr, tokens) ?? return None})
 }
 
 // The first byte: the leftmost operand, receiver or base of a postfix or
 // infix form, else the expression's own span.
-jet_config_value_start: fn(expr: Expr) -> Int Never! {
-    own: expr_span(expr).start
-    start: if expr == {
-        .Binary(_, left, _, _, _) -> jet_config_value_start(left)
-        .CompareChain(operands, _, _, _, _) -> if operands.len() > 0 -> jet_config_value_start(operands[0]) else -> own
-        .Range(first, _, _, _, _) -> jet_config_value_start(first)
-        .Index(base, _, _, _, _) -> jet_config_value_start(base)
-        .Slice(base, _, _, _, _, _) -> jet_config_value_start(base)
-        .Try(value, _, _, _, _) -> jet_config_value_start(value)
-        .OrFallback(value, _, _, _, _) -> jet_config_value_start(value)
-        .Field(base, _, _, _) | .OptField(base, _, _, _, _, _) -> jet_config_value_start(base)
-        .MethodCall(receiver, _, _, _, _, _, _) | .OptMethodCall(receiver, _, _, _, _, _, _) -> jet_config_value_start(receiver)
-        .CallValue(callee, _, _, _) -> jet_config_value_start(callee)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> own
+jet_config_value_start: fn(tables: ASTTables, expr: ExprNode) -> Int {
+    own: ast_expr_span(tables, expr).start
+    start: if ast_expr_kind(tables, expr) == {
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expr)
+            left: binary_view.left
+            jet_config_value_start(tables, left)
+        }
+        .CompareChain -> {
+            compare_chain_view: ast_expr_compare_chain(tables, expr)
+            operands: compare_chain_view.operands
+            if operands.len() > 0 { jet_config_value_start(tables, operands[0]) } else { own }
+        }
+        .Range -> {
+            range_view: ast_expr_range(tables, expr)
+            first: range_view.start
+            jet_config_value_start(tables, first)
+        }
+        .Index -> {
+            index_view: ast_expr_index(tables, expr)
+            base: index_view.base
+            jet_config_value_start(tables, base)
+        }
+        .Slice -> {
+            slice_view: ast_expr_slice(tables, expr)
+            base: slice_view.base
+            jet_config_value_start(tables, base)
+        }
+        .Try -> {
+            try_view: ast_expr_try(tables, expr)
+            value: try_view.value
+            jet_config_value_start(tables, value)
+        }
+        .OrFallback -> {
+            or_fallback_view: ast_expr_or_fallback(tables, expr)
+            value: or_fallback_view.value
+            jet_config_value_start(tables, value)
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, expr)
+            base: field_view.base
+            jet_config_value_start(tables, base)
+        }
+        .OptField -> {
+            opt_field_view: ast_expr_opt_field(tables, expr)
+            base: opt_field_view.base
+            jet_config_value_start(tables, base)
+        }
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expr)
+            receiver: method_call_view.receiver
+            jet_config_value_start(tables, receiver)
+        }
+        .OptMethodCall -> {
+            opt_method_call_view: ast_expr_opt_method_call(tables, expr)
+            receiver: opt_method_call_view.receiver
+            jet_config_value_start(tables, receiver)
+        }
+        .CallValue -> {
+            call_value_view: ast_expr_call_value(tables, expr)
+            callee: call_value_view.callee
+            jet_config_value_start(tables, callee)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Ident | .Call | .Unary | .UnitLit | .Deref | .RawOf | .Copy | .Place | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .If | .TupleLit | .Lambda | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> own
     }
-    if start < own -> start else -> own
+    if start < own { start } else { own }
 }
 
 // The end of the last byte: a call's closing `)`, the rightmost operand of a
 // prefix or infix form, else the expression's own span.
-jet_config_value_end: fn(expr: Expr, tokens: [Token]) -> Int? Never! {
-    own: expr_span(expr).end
-    end: if expr == {
-        .Call(call, _) -> jet_config_call_close(call.name_span.end, call.args, tokens) ?? return None
-        .MethodCall(_, _, method_span, _, _, args, _) -> jet_config_call_close(method_span.end, args, tokens) ?? return None
-        .OptMethodCall(_, _, method_span, _, args, _, _) -> jet_config_call_close(method_span.end, args, tokens) ?? return None
-        .Binary(_, _, right, _, _) -> jet_config_value_end(right, tokens) ?? return None
-        .CompareChain(operands, _, _, _, _) -> if operands.len() > 0 -> (jet_config_value_end(operands[operands.len() - 1], tokens) ?? return None) else -> own
-        .Range(_, last, _, _, _) -> jet_config_value_end(last, tokens) ?? return None
-        .Unary(_, operand, _, _) -> jet_config_value_end(operand, tokens) ?? return None
-        .Spread(value, _, _) | .Deref(value, _, _) | .RawOf(value, _, _) | .Copy(value, _, _) -> jet_config_value_end(value, tokens) ?? return None
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Ident(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> own
+jet_config_value_end: fn(tables: ASTTables, expr: ExprNode, tokens: [Token]) -> Int? {
+    own: ast_expr_span(tables, expr).end
+    end: if ast_expr_kind(tables, expr) == {
+        .Call -> {
+            call_view: ast_expr_call(tables, expr)
+            call: call_view.call
+            jet_config_call_close(tables, call.name_span.end, call.args, tokens) ?? return None
+        }
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expr)
+            method_span: method_call_view.method_span
+            args: method_call_view.args
+            jet_config_call_close(tables, method_span.end, args.copy(), tokens) ?? return None
+        }
+        .OptMethodCall -> {
+            opt_method_call_view: ast_expr_opt_method_call(tables, expr)
+            method_span: opt_method_call_view.method_span
+            args: opt_method_call_view.args
+            jet_config_call_close(tables, method_span.end, args.copy(), tokens) ?? return None
+        }
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expr)
+            right: binary_view.right
+            jet_config_value_end(tables, right, tokens) ?? return None
+        }
+        .CompareChain -> {
+            compare_chain_view: ast_expr_compare_chain(tables, expr)
+            operands: compare_chain_view.operands
+            if operands.len() > 0 { (jet_config_value_end(tables, operands[operands.len() - 1], tokens) ?? return None) } else { own }
+        }
+        .Range -> {
+            range_view: ast_expr_range(tables, expr)
+            last: range_view.end
+            jet_config_value_end(tables, last, tokens) ?? return None
+        }
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expr)
+            operand: unary_view.operand
+            jet_config_value_end(tables, operand, tokens) ?? return None
+        }
+        .Spread -> {
+            spread_view: ast_expr_spread(tables, expr)
+            value: spread_view.value
+            jet_config_value_end(tables, value, tokens) ?? return None
+        }
+        .Deref -> {
+            deref_view: ast_expr_deref(tables, expr)
+            value: deref_view.value
+            jet_config_value_end(tables, value, tokens) ?? return None
+        }
+        .RawOf -> {
+            raw_of_view: ast_expr_raw_of(tables, expr)
+            value: raw_of_view.value
+            jet_config_value_end(tables, value, tokens) ?? return None
+        }
+        .Copy -> {
+            copy_view: ast_expr_copy(tables, expr)
+            value: copy_view.value
+            jet_config_value_end(tables, value, tokens) ?? return None
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .MapLit | .Index | .Slice | .Ident | .UnitLit | .Place | .Field | .OptField | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> own
     }
-    Val(if end > own -> end else -> own)
+    Val(if end > own { end } else { own })
 }
 
 // The end of a call's closing `)`. With arguments the walk starts after the
 // last argument, inside the parentheses (depth 1); without, after the callee,
 // where the next `(` opens them (depth 0). Tokens before `from` are skipped by
 // binary search; comment and string tokens never count as parentheses.
-jet_config_call_close: fn(callee_end: Int, args: [CallArg], tokens: [Token]) -> Int? Never! {
+jet_config_call_close: fn(tables: ASTTables, callee_end: Int, args: [CallArg], tokens: [Token]) -> Int? {
     ^from: callee_end
     ^depth: 0
     if args.len() > 0 {
-        from = jet_config_value_end(args[args.len() - 1].expr, tokens) ?? return None
+        from = jet_config_value_end(tables, args[args.len() - 1].expr, tokens) ?? return None
         depth = 1
     }
     ^low: 0
     ^high: tokens.len()
     loop low < high {
         middle: (low + high) /% 2
-        if tokens[middle].span.start < from -> low = middle + 1 else -> high = middle
+        if tokens[middle].span.start < from { low = middle + 1 } else { high = middle }
     }
     loop index in low..<tokens.len() {
         kind: tokens[index].kind
-        if kind == TOKEN_LPAREN -> depth += 1
+        if kind == TOKEN_LPAREN { depth += 1 }
         if kind == TOKEN_RPAREN {
             depth -= 1
-            if depth == 0 -> return Val(tokens[index].span.end)
-            if depth < 0 -> return None
+            if depth == 0 { return Val(tokens[index].span.end) }
+            if depth < 0 { return None }
         }
     }
     None
@@ -184,19 +315,19 @@ jet_config_module_values_program: fn(items: [Item], source: String, environment:
     ^out: [U8]{}
     newline: U8{10}
     blank: U8{32}
-    loop byte in bytes -> out.push(if byte == newline -> newline else -> blank)
+    loop byte in bytes { out.push(if byte == newline { newline } else { blank }) }
     ^kept: [Span]{}
     loop item in items {
-        span: jet_config_module_values_item_span(item) ?? next
-        if span.start < 0 || span.end > bytes.len() || span.start > span.end -> next
-        loop index in span.start..<span.end -> out[index] = bytes[index]
+        span: jet_config_module_values_item_span(item) ?? skip
+        if span.start < 0 || span.end > bytes.len() || span.start > span.end { skip }
+        loop index in span.start..<span.end { out[index] = bytes[index] }
         kept.push(span)
     }
     lexed: lex_config(bytes)
     // Every identifier the source spells.
     ^spelled: name_table_sized(64)
     ^reads: [Span]{}
-    jet_config_module_values_names(lexed.tokens, lexed.tables, spelled, reads)
+    jet_config_module_values_names(lexed.tokens, lexed.tables, ^spelled, ^reads)
     // Per environment read, by id in a table of the names read: the letter
     // that stands for its `$` in the program (its first byte there), `unread`
     // before its first read.
@@ -205,13 +336,13 @@ jet_config_module_values_program: fn(items: [Item], source: String, environment:
     ^letters: [U8]{unread}
     ^lines: [String]{}
     loop read in reads {
-        if !jet_config_module_values_kept(kept, read) -> next
+        if !jet_config_module_values_kept(kept, read) { skip }
         name: source.slice(read.start..<read.end)
-        id: name_index(name_intern(declared, name))
-        if id == letters.len() -> letters.push(unread)
+        id: name_index(name_intern(^declared, name))
+        if id == letters.len() { letters.push(unread) }
         if letters[id] != unread {
             out[read.start] = letters[id]
-            next
+            skip
         }
         rest: name.removeprefix("$")
         ^chosen: ""
@@ -231,42 +362,42 @@ jet_config_module_values_program: fn(items: [Item], source: String, environment:
         first: chosen.bytes()[0]
         out[read.start] = first
         letters[id] = first
-        ^_: name_intern(spelled, chosen)
+        ^_: name_intern(^spelled, chosen)
     }
     lines.push("{JET_CONFIG_VALUE_NAME}: 0")
     lines.push("")
-    text: String.from_bytes(out) ?? return Err(ComptimeEvalError{diagnostic: jet_config_eval_diagnostic(None, "the module values' source is not valid text")})
+    text: String.from_bytes(out) !! return Err(ComptimeEvalError{diagnostic: jet_config_eval_diagnostic(None, "the module values' source is not valid text")})
     declarations: lines.join("\n")
     Ok("{text}\n{declarations}")
 }
 
 // The span of an item the module values' program keeps: a function, a type,
 // or an immutable module value. Mutable module state is no value.
-jet_config_module_values_item_span: fn(item: Item) -> Span? Never! {
+jet_config_module_values_item_span: fn(item: Item) -> Span? {
     if item == {
         .Func(value) -> Val(value.span)
-        .Const(value) -> if value.mutable -> None else -> Val(value.span)
+        .Const(value) -> if value.mutable { None } else { Val(value.span) }
         .Struct(value) -> Val(value.span)
         .Enum(value) -> Val(value.span)
         .Distinct(value) -> Val(value.span)
         .TypeAlias(value) -> Val(value.span)
-        .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+        .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
     }
 }
 
 // Every identifier `tokens` spell, interpolations included, into `spelled`,
 // and the span of each environment read `$NAME` into `reads`.
-jet_config_module_values_names: fn(tokens: [Token], tables: TokenTables, spelled: ^NameTable, reads: ^[Span]) Never! {
+jet_config_module_values_names: fn(tokens: [Token], tables: TokenTables, spelled: ^NameTable, reads: ^[Span]) {
     loop token in tokens {
         if token.kind == TOKEN_IDENT {
             name: token_decoded(tables, token)
-            if name.starts_with("$") -> reads.push(token.span)
-            ^_: name_intern(spelled, name)
+            if name.starts_with("$") { reads.push(token.span) }
+            ^_: name_intern(^spelled, name)
         }
         if token.kind == TOKEN_STRING {
             loop part in token_string_parts(tables, token) {
                 if part.kind == STRING_PART_INTERPOLATION {
-                    jet_config_module_values_names(part.tokens, tables, spelled, reads)
+                    jet_config_module_values_names(part.tokens, tables, ^spelled, ^reads)
                 }
             }
         }
@@ -274,9 +405,9 @@ jet_config_module_values_names: fn(tokens: [Token], tables: TokenTables, spelled
 }
 
 // Whether `span` lies inside one of the `kept` item spans.
-jet_config_module_values_kept: fn(kept: [Span], span: Span) -> Bool Never! {
+jet_config_module_values_kept: fn(kept: [Span], span: Span) -> Bool {
     loop item in kept {
-        if span.start >= item.start && span.end <= item.end -> return true
+        if span.start >= item.start && span.end <= item.end { return true }
     }
     false
 }
@@ -284,9 +415,9 @@ jet_config_module_values_kept: fn(kept: [Span], span: Span) -> Bool Never! {
 // The literal of the value `environment` holds for the read `name`, the
 // empty text when it holds none; None when the module values' program can't
 // spell it (jet_config_literal).
-jet_config_environment_literal: fn(environment: [NamedCtValue], name: String) -> String? Never! {
+jet_config_environment_literal: fn(environment: [NamedCtValue], name: String) -> String? {
     loop entry in environment {
-        if entry.name == name -> return jet_config_literal(entry.value)
+        if entry.name == name { return jet_config_literal(entry.value) }
     }
     jet_config_literal(CtValue.Str{value: ""})
 }

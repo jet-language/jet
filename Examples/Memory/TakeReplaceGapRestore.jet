@@ -1,0 +1,249 @@
+/// When a runtime stop fires while a borrowed write place has an open
+/// moved-out gap, the stop path restores the moved value back into the
+/// borrowed place and disarms the local holder before unwind runs.
+Token: struct {
+    name: String,
+
+    impl Close {
+        close: fn(^^self) { print("close {self.name}") }
+    }
+}
+
+Holder: struct {
+    token: Token,
+}
+
+Inner: struct {
+    tok: Token,
+    sib: Token,
+}
+
+Outer: struct {
+    inner: Inner,
+}
+
+fail_during_gap: fn(h: ^Holder, nums: [Int], idx: Int) {
+    held: h.token.move()
+    v: nums[idx]
+    h.token = Token{name: "new-{v}"}
+    print("unreachable {held.name}")
+}
+
+branch_refill: fn(h: ^Holder, flag: Bool, nums: [Int], idx: Int) {
+    held: h.token.move()
+    if flag {
+        h.token = Token{name: "then"}
+    } else {
+        v: nums[idx]
+        h.token = Token{name: "else-{v}"}
+    }
+    print("branch_held {held.name}")
+}
+
+parent_refill_then_stop: fn(o: ^Outer, nums: [Int], idx: Int) {
+    held: o.inner.tok.move()
+    o.inner = Inner{tok: Token{name: "p_new"}, sib: Token{name: "p_sib_new"}}
+    print("parent_held {held.name}")
+    _: nums[idx]
+}
+
+whole_refill: fn(i: ^Inner) {
+    held: i.tok.move()
+    i = Inner{tok: Token{name: "w_new"}, sib: Token{name: "w_sib_new"}}
+    print("whole_held {held.name}")
+}
+
+run_branch_refill: fn() {
+    ^bh: Holder{token: Token{name: "b_orig"}}
+    branch_refill(^bh, false, [10, 20], 0)
+    print("branch_after {bh.token.name}")
+}
+
+run_parent_refill: fn() {
+    ^o: Outer{inner: Inner{tok: Token{name: "p_old"}, sib: Token{name: "p_sib_old"}}}
+    parent_refill_then_stop(^o, [10], 0)
+    print("parent_after {o.inner.tok.name}")
+}
+
+run_whole_refill: fn() {
+    ^i: Inner{tok: Token{name: "w_old"}, sib: Token{name: "w_sib_old"}}
+    whole_refill(^i)
+    print("whole_after {i.tok.name}")
+}
+
+run: fn() {
+    run_branch_refill()
+    run_parent_refill()
+    run_whole_refill()
+    ^h: Holder{token: Token{name: "original"}}
+    #Defer { print("caller_sees {h.token.name}") }
+    print("before {h.token.name}")
+    fail_during_gap(^h, [10, 20], 5)
+}
+
+#Test("gap restore leaves borrowed place intact across expect_fail") {
+    ^h: Holder{token: Token{name: "original"}}
+    .expect_fail {
+        fail_during_gap(^h, [10, 20], 5)
+    }
+    assert_eq(h.token.name, "original")
+}
+
+#Test("branching else-arm stop restores borrowed place without double-close") {
+    ^h: Holder{token: Token{name: "else_stop_orig"}}
+    .expect_fail {
+        branch_refill(^h, false, [10, 20], 5)
+    }
+    assert_eq(h.token.name, "else_stop_orig")
+}
+
+#Test("parent-field refill clears child gap before a later stop") {
+    ^o: Outer{inner: Inner{tok: Token{name: "p_stop_old"}, sib: Token{name: "p_stop_sib"}}}
+    .expect_fail {
+        parent_refill_then_stop(^o, [10], 5)
+    }
+    assert_eq(o.inner.tok.name, "p_new")
+    assert_eq(o.inner.sib.name, "p_sib_new")
+}
+
+branch_open_both: fn(h: ^Holder, flag: Bool, nums: [Int], idx: Int) {
+    ^held: Token{name: "init"}
+    if flag { held = h.token.move() } else { held = h.token.move() }
+    _: nums[idx]
+    h.token = Token{name: "branch_open_new"}
+    assert_eq(held.name.len() > 0, true)
+}
+
+switch_open_both: fn(h: ^Holder, k: Int, nums: [Int], idx: Int) {
+    ^held: Token{name: "init"}
+    if k == {
+        1 -> held = h.token.move()
+        else -> held = h.token.move()
+    }
+    _: nums[idx]
+    h.token = held.move()
+}
+
+#Test("if/else arms opening same gap keep gap active across join on normal refill") {
+    ^h: Holder{token: Token{name: "orig_norm"}}
+    branch_open_both(^h, false, [10], 0)
+    assert_eq(h.token.name, "branch_open_new")
+}
+
+#Test("if/else arms opening same gap restore borrowed place on stop") {
+    ^h: Holder{token: Token{name: "orig_stop"}}
+    .expect_fail {
+        branch_open_both(^h, false, [10], 5)
+    }
+    assert_eq(h.token.name, "orig_stop")
+}
+
+#Test("switch arms opening same gap restore borrowed place on stop") {
+    ^h: Holder{token: Token{name: "sw_orig"}}
+    .expect_fail {
+        switch_open_both(^h, 2, [10], 5)
+    }
+    assert_eq(h.token.name, "sw_orig")
+}
+
+CountedToken: struct {
+    name: String,
+    impl Close { close: fn(^^self) { ^_: self.name.len() } }
+}
+
+CountedHolder: struct { token: CountedToken }
+
+else_return_clobber: fn(h: ^CountedHolder, flag: Bool, nums: [Int], idx: Int) {
+    ^held: CountedToken{name: "init-{0}"}
+    if flag {
+        held = h.token.move()
+    } else {
+        a: h.token.move()
+        h.token = a.move()
+        return
+    }
+    _: nums[idx]
+    h.token = held.move()
+}
+
+post_if_refill_then_stop: fn(h: ^CountedHolder, flag: Bool, nums: [Int], idx: Int) {
+    held: h.token.move()
+    if flag {
+        h.token = CountedToken{name: "refill_then-{1}"}
+    } else {
+        h.token = CountedToken{name: "refill_else-{2}"}
+    }
+    _: nums[idx]
+    assert_eq(held.name.len() > 0, true)
+}
+
+#Test("returning else arm does not clobber then-arm gap holder on post-if stop") {
+    ^h: CountedHolder{token: CountedToken{name: "dyn_1b-{5}"}}
+    .expect_fail {
+        else_return_clobber(^h, true, [10], 5)
+    }
+    assert_eq(h.token.name, "dyn_1b-5")
+}
+
+#Test("both arms refilling gap keep gap cleared on post-if stop") {
+    ^h: CountedHolder{token: CountedToken{name: "dyn_orig-{9}"}}
+    .expect_fail {
+        post_if_refill_then_stop(^h, true, [10], 5)
+    }
+    assert_eq(h.token.name, "refill_then-1")
+}
+
+ScalarCloseTok: struct {
+    id: I64,
+    impl Close { close: fn(^^self) { ^_: self.id } }
+}
+
+ScalarCloseHold: struct { tok: ScalarCloseTok }
+
+loop_refill_then_stop: fn(h: ^ScalarCloseHold, flag: Bool, denom: I64) {
+    held: h.tok.move()
+    loop {
+        if flag {
+            h.tok = ScalarCloseTok{id: I64{999}}
+            break
+        }
+        h.tok = held.move()
+        return
+    }
+    _: I64{1} /% denom
+    assert_eq(held.id, I64{111})
+}
+
+loop_open_if_break: fn(h: ^ScalarCloseHold, flag: Bool, denom: I64) {
+    ^held: ScalarCloseTok{id: I64{1}}
+    ^k: I64{0}
+    loop {
+        if flag {
+            held = h.tok.move()
+            break
+        }
+        k += I64{1}
+        if k > I64{0} { return }
+    }
+    _: I64{1} /% denom
+    h.tok = held.move()
+}
+
+#Test("loop break refill on Close-only struct keeps gap cleared on post-loop stop") {
+    ^h: ScalarCloseHold{tok: ScalarCloseTok{id: I64{111}}}
+    .expect_fail {
+        loop_refill_then_stop(^h, true, I64{0})
+    }
+    assert_eq(h.tok.id, I64{999})
+}
+
+#Test("loop break gap open on Close-only struct restores on post-loop stop and refills cleanly") {
+    ^h: ScalarCloseHold{tok: ScalarCloseTok{id: I64{222}}}
+    .expect_fail {
+        loop_open_if_break(^h, true, I64{0})
+    }
+    assert_eq(h.tok.id, I64{222})
+    loop_open_if_break(^h, true, I64{1})
+    assert_eq(h.tok.id, I64{222})
+}
+

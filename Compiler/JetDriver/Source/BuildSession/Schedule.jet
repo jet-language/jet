@@ -16,6 +16,7 @@
 // and a step past it is E3516. The schedule is computed from the
 // declarations alone, so it does not depend on the order steps ran in, the
 // cache or the thread count.
+use jet_foundation.[NameTable, name_column, name_column_set, name_column_table, name_column_value]
 
 BUILD_SESSION_GENERATION_ROUNDS: 17
 
@@ -46,56 +47,67 @@ BuildSessionScheduleNode: struct {
 }
 
 // The name of producer `producer` of `state`'s schedule.
-build_session_schedule_name: fn(state: BuildSessionState, producer: Int) -> String Never! from state {
-    if producer < 0 -> state.generated[-1 - producer].name else -> state.actions[producer].name
+build_session_schedule_name: fn(state: BuildSessionState, producer: Int) -> String {
+    if producer < 0 { state.generated[-1 - producer].name.copy() } else { state.actions[producer].name.copy() }
 }
 
 // How many outputs producer `producer` of `state`'s schedule promises: a
 // module, its one path.
-build_session_schedule_output_count: fn(state: BuildSessionState, producer: Int) -> Int Never! {
-    if producer < 0 -> 1 else -> state.actions[producer].outputs.len()
+build_session_schedule_output_count: fn(state: BuildSessionState, producer: Int) -> Int {
+    if producer < 0 { 1 } else { state.actions[producer].outputs.len() }
 }
 
 // Output `index` of producer `producer` of `state`'s schedule.
-build_session_schedule_output: fn(state: BuildSessionState, producer: Int, index: Int) -> String Never! from state {
-    if producer < 0 -> state.generated[-1 - producer].path else -> state.actions[producer].outputs[index]
+build_session_schedule_output: fn(state: BuildSessionState, producer: Int, index: Int) -> String {
+    if producer < 0 { state.generated[-1 - producer].path.copy() } else { state.actions[producer].outputs[index].copy() }
 }
 
 // The path wait `wait` of step `step` reads.
-build_session_schedule_input: fn(state: BuildSessionState, step: Int, wait: BuildSessionScheduleWait) -> String Never! from state {
-    state.actions[step].inputs[wait.input]
+build_session_schedule_input: fn(state: BuildSessionState, step: Int, wait: BuildSessionScheduleWait) -> String {
+    state.actions[step].inputs[wait.input].copy()
 }
 
 // The call that declared a step, as provenance names it: its `b.run` call
 // (`b.action` declares one too) and its place.
-build_session_step_made_by: fn(action: BuildSessionAction) -> String Never! {
-    if action.site == "" -> return "`b.run(\"{action.name}\")`"
+build_session_step_made_by: fn(action: BuildSessionAction) -> String {
+    if action.site == "" { return "`b.run(\"{action.name}\")`" }
     "`b.run(\"{action.name}\")` at {action.site}"
 }
 
-// Who promises each path: a generated module `index` as `-1 - index`, a
-// step by its action id.
-build_session_schedule_promises: fn(state: BuildSessionState) -> [String:Int] Never! {
-    ^promises: [String:Int]{}
-    loop (index, generated) in state.generated -> promises[generated.path] = -1 - index
+// Who promises each path: a path's id in `paths` binds its producer in
+// `producers`, a generated module `index` as `-1 - index`, a step by its
+// action id.
+BuildSessionPromises: struct {
+    paths: NameTable,
+    producers: [Int],
+}
+
+build_session_schedule_promises: fn(state: BuildSessionState) -> BuildSessionPromises {
+    ^promises: BuildSessionPromises{paths: name_column_table(), producers: name_column()}
+    loop (index, generated) in state.generated { name_column_set(^promises.paths, ^promises.producers, generated.path, -1 - index) }
     loop (id, action) in state.actions {
-        loop output in action.outputs -> promises[output] = id
+        loop output in action.outputs { name_column_set(^promises.paths, ^promises.producers, output, id) }
     }
     promises
 }
 
+// The producer that promises `path`, None when none does.
+build_session_schedule_producer: fn(promises: BuildSessionPromises, path: String) -> Int? {
+    name_column_value(promises.paths, promises.producers, path)
+}
+
 // Whether a wait on `path` is a typed barrier: Jet source, which its
 // consumer reads only once it is checked.
-build_session_schedule_typed: fn(path: String) -> Bool Never! { path.ends_with(".jet") }
+build_session_schedule_typed: fn(path: String) -> Bool { path.ends_with(".jet") }
 
 // For each step, the steps whose outputs it reads, itself included.
-build_session_schedule_edges: fn(state: BuildSessionState, promises: [String:Int]) -> [[Int]] Never! {
+build_session_schedule_edges: fn(state: BuildSessionState, promises: BuildSessionPromises) -> [[Int]] {
     ^edges: [[Int]]{}
     loop action in state.actions {
         ^row: [Int]{}
         loop path in action.inputs {
-            producer: promises.get(path) ?? next
-            if producer >= 0 -> build_session_append_int(row, producer)
+            producer: build_session_schedule_producer(promises, path) ?? skip
+            if producer >= 0 { build_session_append_int(^row, producer) }
         }
         row.sort()
         edges.push(row)
@@ -105,24 +117,24 @@ build_session_schedule_edges: fn(state: BuildSessionState, promises: [String:Int
 
 // The round of the producer `producer` names (a module's is 1) as the
 // consumer reading `path` from it reaches it.
-build_session_schedule_reached: fn(rounds: [Int], producer: Int, path: String) -> Int Never! {
-    made: if producer < 0 -> 1 else -> rounds[producer]
-    if build_session_schedule_typed(path) -> made + 1 else -> made
+build_session_schedule_reached: fn(rounds: [Int], producer: Int, path: String) -> Int {
+    made: if producer < 0 { 1 } else { rounds[producer] }
+    if build_session_schedule_typed(path) { made + 1 } else { made }
 }
 
 // Each step's round, by action id. The step graph has no cycle.
-build_session_schedule_rounds: fn(state: BuildSessionState, promises: [String:Int]) -> [Int] Never! {
+build_session_schedule_rounds: fn(state: BuildSessionState, promises: BuildSessionPromises) -> [Int] {
     ^rounds: [Int]{}
-    loop _ in state.actions -> rounds.push(1)
+    loop _ in state.actions { rounds.push(1) }
     ^changed: true
     loop changed {
         changed = false
         loop (id, action) in state.actions {
             ^round: 1
             loop path in action.inputs {
-                producer: promises.get(path) ?? next
+                producer: build_session_schedule_producer(promises, path) ?? skip
                 reached: build_session_schedule_reached(rounds, producer, path)
-                if reached > round -> round = reached
+                if reached > round { round = reached }
             }
             if round != rounds[id] {
                 rounds[id] = round
@@ -133,9 +145,9 @@ build_session_schedule_rounds: fn(state: BuildSessionState, promises: [String:In
     rounds
 }
 
-build_session_schedule_step: fn(state: BuildSessionState, name: String) -> Int Never! {
+build_session_schedule_step: fn(state: BuildSessionState, name: String) -> Int {
     loop (id, action) in state.actions {
-        if action.name == name -> return id
+        if action.name == name { return id }
     }
     // Unreachable: the one caller passes the names of a cycle that
     // build_session_cycle took from `names`, every action's name.
@@ -143,7 +155,7 @@ build_session_schedule_step: fn(state: BuildSessionState, name: String) -> Int N
 }
 
 // Whether step `consumer` reads Jet source step `producer` makes.
-build_session_schedule_typed_wait: fn(state: BuildSessionState, consumer: Int, producer: Int) -> Bool Never! {
+build_session_schedule_typed_wait: fn(state: BuildSessionState, consumer: Int, producer: Int) -> Bool {
     loop path in state.actions[consumer].inputs {
         if build_session_schedule_typed(path) && build_session_contains_string(state.actions[producer].outputs, path) {
             return true
@@ -154,20 +166,20 @@ build_session_schedule_typed_wait: fn(state: BuildSessionState, consumer: Int, p
 
 // The steps that carry step `id` to its round, earliest first, by action id:
 // at each step, the first producer whose round reaches it.
-build_session_schedule_chain: fn(state: BuildSessionState, promises: [String:Int], rounds: [Int], id: Int) -> [Int] Never! {
+build_session_schedule_chain: fn(state: BuildSessionState, promises: BuildSessionPromises, rounds: [Int], id: Int) -> [Int] {
     ^chain: [Int]{id}
     ^current: id
     loop {
         ^found: -1
         loop path in state.actions[current].inputs {
-            producer: promises.get(path) ?? next
-            if producer < 0 || producer == current -> next
+            producer: build_session_schedule_producer(promises, path) ?? skip
+            if producer < 0 || producer == current { skip }
             if build_session_schedule_reached(rounds, producer, path) == rounds[current] {
                 found = producer
                 break
             }
         }
-        if found < 0 -> break
+        if found < 0 { break }
         chain.push(found)
         current = found
     }
@@ -177,20 +189,20 @@ build_session_schedule_chain: fn(state: BuildSessionState, promises: [String:Int
 
 // The names of `steps` (action ids, each at most once), in its order, taken
 // from `names`, each step's name by action id.
-build_session_schedule_named: fn(names: ^^[String], steps: [Int]) -> [String] Never! {
+build_session_schedule_named: fn(names: ^^[String], steps: [Int]) -> [String] {
     ^at: [Int]{}
-    loop _ in names -> at.push(-1)
-    loop (position, step) in steps -> at[step] = position
+    loop _ in names { at.push(-1) }
+    loop (position, step) in steps { at[step] = position }
     ^slots: [String?]{}
-    loop _ in steps -> slots.push(None)
+    loop _ in steps { slots.push(None) }
     loop (id, name) in names.move() {
-        if at[id] >= 0 -> slots[at[id]] = Val(name)
+        if at[id] >= 0 { slots[at[id]] = Val(name) }
     }
     // A slot no step filled is left out. (The one caller first returns on any
     // step cycle, so the chain it passes walks an acyclic producer graph and
     // fills every slot.)
     ^named: [String]{}
-    loop slot in slots.move() -> named.push(slot ?? next)
+    loop slot in slots.move() { named.push(slot ?? skip) }
     named
 }
 
@@ -198,17 +210,17 @@ build_session_schedule_named: fn(names: ^^[String], steps: [Int]) -> [String] Ne
 // itself (reported at the `b.run` call of the step the cycle starts from),
 // else the first step, in declaration order, past the round limit (at its
 // own `b.run` call).
-build_session_schedule_check: fn(state: BuildSessionState) -> BuildSessionDiagnostic? Never! {
+build_session_schedule_check: fn(state: BuildSessionState) -> BuildSessionDiagnostic? {
     promises: build_session_schedule_promises(state)
-    names: loop action in state.actions -> action.name
+    names: [loop action in state.actions { action.name.copy() }]
     if build_session_cycle(build_session_schedule_edges(state, promises), names) == .Val(nodes) {
         ^typed: false
         loop index in 0..<(nodes.len() - 1) {
             consumer: build_session_schedule_step(state, nodes[index])
             producer: build_session_schedule_step(state, nodes[index + 1])
-            if build_session_schedule_typed_wait(state, consumer, producer) -> typed = true
+            if build_session_schedule_typed_wait(state, consumer, producer) { typed = true }
         }
-        error: if typed -> BuildSessionError.GenerationWaitCycle{nodes: nodes} else -> BuildSessionError.ActionDependencyCycle{nodes: nodes}
+        error: if typed { BuildSessionError{kind: BuildSessionErrorKind.GenerationWaitCycle, list: nodes.copy()} } else { BuildSessionError{kind: BuildSessionErrorKind.ActionDependencyCycle, list: nodes.copy()} }
         ^diagnostic: build_session_error_diag(state, error)
         first: state.actions[build_session_schedule_step(state, nodes[0])]
         diagnostic.start = first.start
@@ -217,9 +229,9 @@ build_session_schedule_check: fn(state: BuildSessionState) -> BuildSessionDiagno
     }
     rounds: build_session_schedule_rounds(state, promises)
     loop (id, action) in state.actions {
-        if rounds[id] <= BUILD_SESSION_GENERATION_ROUNDS -> next
-        chain: build_session_schedule_named(names.move(), build_session_schedule_chain(state, promises, rounds, id))
-        ^diagnostic: build_session_error_diag(state, BuildSessionError.GenerationRoundLimit{step: action.name, round: rounds[id], chain: chain})
+        if rounds[id] <= BUILD_SESSION_GENERATION_ROUNDS { skip }
+        chain: build_session_schedule_named(^^names, build_session_schedule_chain(state, promises, rounds, id))
+        ^diagnostic: build_session_error_diag(state, BuildSessionError{kind: BuildSessionErrorKind.GenerationRoundLimit, first: action.name.copy(), number: rounds[id], list: chain})
         diagnostic.start = action.start
         diagnostic.end = action.end
         return Val(diagnostic)
@@ -229,7 +241,7 @@ build_session_schedule_check: fn(state: BuildSessionState) -> BuildSessionDiagno
 
 // The schedule of a checked plan's state: round by round, each round's
 // modules, then its steps, each in name order.
-build_session_schedule: fn(state: BuildSessionState) -> [BuildSessionScheduleNode] Never! {
+build_session_schedule: fn(state: BuildSessionState) -> [BuildSessionScheduleNode] {
     promises: build_session_schedule_promises(state)
     rounds: build_session_schedule_rounds(state, promises)
     ^nodes: [BuildSessionScheduleNode]{}
@@ -239,16 +251,16 @@ build_session_schedule: fn(state: BuildSessionState) -> [BuildSessionScheduleNod
     loop (id, action) in state.actions {
         ^waits: [BuildSessionScheduleWait]{}
         loop (input, path) in action.inputs {
-            producer: promises.get(path) ?? next
-            barrier: if build_session_schedule_typed(path) -> "typed" else -> "file"
-            kind: if producer < 0 -> "module" else -> "step"
+            producer: build_session_schedule_producer(promises, path) ?? skip
+            barrier: if build_session_schedule_typed(path) { "typed" } else { "file" }
+            kind: if producer < 0 { "module" } else { "step" }
             waits.push(BuildSessionScheduleWait{input: input, kind: kind, producer: producer, barrier: barrier})
         }
         nodes.push(BuildSessionScheduleNode{kind: "step", producer: id, round: rounds[id], made_by: build_session_step_made_by(action), waits: waits.move()})
     }
     nodes.sort_by(fn(left: BuildSessionScheduleNode, right: BuildSessionScheduleNode) {
-        if left.round != right.round -> return left.round <=> right.round
-        if left.kind != right.kind -> return left.kind <=> right.kind
+        if left.round != right.round { return left.round <=> right.round }
+        if left.kind != right.kind { return left.kind <=> right.kind }
         build_session_schedule_name(state, left.producer) <=> build_session_schedule_name(state, right.producer)
     })
     nodes

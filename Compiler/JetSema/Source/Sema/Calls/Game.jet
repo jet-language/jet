@@ -3,79 +3,111 @@
 // These calls use their exact registered Core namespace / handle identities;
 // ordinary Core module calls remain in Core.rows.
 use jet_foundation.[
-    BodyHandleOp,
+    ASTTables,
     AccessConvention,
+    BodyHandleOp,
     CallArg,
     DerivationRef,
     Diagnostic,
     EffectRowEntry,
-    Expr,
+    ExprNode,
     FrameSchedule,
     FunctionDefaultRef,
+    Interner,
+    InternerDelta,
+    NameTable,
     NodeKind,
     Span,
     SymbolKind,
+    TYPE_ID_BOOL,
+    TYPE_ID_STRING,
+    TYPE_ID_UNIT,
     Type,
+    TypeID,
+    TypeView,
+    ast_add_expr_lambda,
+    ast_over_expr_field,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_expr_lambda,
+    ast_over_expr_span,
+    ast_over_expr_str,
+    ast_over_name_text,
     derivation_record_reference,
-    expr_span,
+    interner,
     type_name,
+    type_none,
+    type_syntax,
+    type_view,
+    types_make,
+    types_syntax,
+    types_view,
 ]
 
 SemaGameCoreStaticTarget: struct {
     type_name: String,
 }
 
-sema_game_static_target: fn(receiver: Expr, check: SemaBodyCheck) -> SemaGameCoreStaticTarget? {
-    if receiver == {
-        .Field(base, type_name, _, _) -> {
-            alias: if base == {
-                .Ident(name, _, _) -> name
-                .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
+sema_game_static_target: fn(tables: ASTTables, receiver: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaGameCoreStaticTarget? {
+    if ast_over_expr_kind(tables, check.tables_own, receiver) == {
+        .Field -> {
+            field_view: ast_over_expr_field(tables, check.tables_own, receiver)
+            base: field_view.base
+            type_name: field_view.member
+            alias: if ast_over_expr_kind(tables, check.tables_own, base) == {
+                .Ident -> {
+                    ident_view: ast_over_expr_ident(tables, check.tables_own, base)
+                    name: ident_view.name
+                    name
+                }
+                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
                     return None
                 }
             }
-            if sema_call_core_import_module(check.environment.*, check.program.*, alias) != (Val("core.game")) {
+            if sema_call_core_import_module(environment, program, sema_name_text(program, check.context, alias)) != (Val("core.game")) {
                 return None
             }
-            binding_index: sema_scope_resolve_index(check.scopes, alias) ?? return None
-            ^binding: check.scopes.bindings[binding_index]
-            if binding.symbol.kind != SymbolKind.Import -> return None
-            return Val(SemaGameCoreStaticTarget{type_name: type_name})
+            binding_index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, alias)) ?? return None
+            binding: check.scopes.bindings[binding_index]
+            if binding.symbol.kind != SymbolKind.Import { return None }
+            Val(SemaGameCoreStaticTarget{type_name: sema_name_text(program, check.context, type_name)})
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
-sema_game_discard_arguments: fn(args: [CallArg], check: ^SemaBodyCheck) Never! {
-    loop argument in args -> ^_: sema_check_expression(argument.expr, None, check)
+sema_game_discard_arguments: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
 }
 
-sema_game_check_first_string_discard_rest: fn(args: [CallArg], check: ^SemaBodyCheck) Never! {
-    if args.len() > 0 -> ^_: sema_check_expression(args[0].expr, Val(Type.String), check)
+sema_game_check_first_string_discard_rest: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    if args.len() > 0 { ^_: sema_check_expression(^type_delta, tables, args[0].expr, TYPE_ID_STRING, program, environment, ^check) }
     if args.len() > 1 {
-        loop index in 1..<args.len() -> ^_: sema_check_expression(args[index].expr, None, check)
+        loop index in 1..<args.len() { ^_: sema_check_expression(^type_delta, tables, args[index].expr, type_none(), program, environment, ^check) }
     }
 }
 
-sema_game_literal_string: fn(expression: Expr) -> String? {
-    if expression == {
-        .Str(parts, _, _) -> {
-            if parts.len() != 1 -> return None
+sema_game_literal_string: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, expression) == {
+        .Str -> {
+            str_view: ast_over_expr_str(tables, own, expression)
+            parts: str_view.parts
+            if parts.len() != 1 { return None }
             if parts[0] == {
                 .Lit(text) -> {
-                    return Val(text)
+                    return Val(ast_over_name_text(ast_names, own, text))
                 }
                 .Interp(_, _) | .Byte(_) -> {
                     return None
                 }
             }
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
 sema_game_replay_path_problem: fn(path: String) -> String? {
-    if path.ends_with(".jetreplay") -> return None
+    if path.ends_with(".jetreplay") { return None }
     if path.ends_with(".jetproof-replay") {
         return Val("that suffix identifies a proof replay, not a game input replay")
     }
@@ -85,42 +117,42 @@ sema_game_replay_path_problem: fn(path: String) -> String? {
     Val("game input replay paths end in `.jetreplay`")
 }
 
-sema_game_static_call: fn(target: SemaGameCoreStaticTarget, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_game_static_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, target: SemaGameCoreStaticTarget, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if target.type_name != "Scene" && target.type_name != "Replay" && target.type_name != "Backend" {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
-    ^valid_method: (target.type_name == "Scene" && method == "new") || (target.type_name == "Replay" && method == "record") || (target.type_name == "Backend" && method == "headless")
-    if !valid_method -> return SemaMethodSpecialCheck{handled: false, value: None}
-    ^expected_arity: if target.type_name == "Backend" -> 0 else -> 1
+    valid_method: (target.type_name == "Scene" && method == "new") || (target.type_name == "Replay" && method == "record") || (target.type_name == "Backend" && method == "headless")
+    if !valid_method { return SemaMethodSpecialCheck{handled: false, value: None} }
+    expected_arity: if target.type_name == "Backend" { 0 } else { 1 }
     if args.len() != expected_arity {
         check.diagnostics.push(sema_call_arity_diagnostic("core.game.{target.type_name}.{method}", expected_arity, args.len(), false, span))
-        if expected_arity == 1 -> sema_game_check_first_string_discard_rest(args, check) else {
-            sema_game_discard_arguments(args, check)
+        if expected_arity == 1 { sema_game_check_first_string_discard_rest(^type_delta, tables, args, program, environment, ^check) } else {
+            sema_game_discard_arguments(^type_delta, tables, args, program, environment, ^check)
         }
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
 
-    ^operation: if {
+    operation: if {
         target.type_name == "Scene" -> BodyHandleOp.GameSceneNew
         target.type_name == "Replay" -> BodyHandleOp.GameReplayRecord
         else -> BodyHandleOp.GameBackendHeadless
     }
-    ^result_type: if {
-        target.type_name == "Scene" -> Type.Named{name: "GameScene"}
-        target.type_name == "Replay" -> Type.Named{name: "GameReplay"}
-        else -> Type.Named{name: "GameBackend"}
+    result_type: if {
+        target.type_name == "Scene" -> types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "GameScene"})
+        target.type_name == "Replay" -> types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "GameReplay"})
+        else -> types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "GameBackend"})
     }
-    ^receiver_value: sema_node(check.context, Type.Named{name: "Unit"}, NodeKind.Unit, span)
+    ^receiver_value: sema_node(program.registration_graph.interner, ^check.context, TYPE_ID_UNIT, NodeKind.Unit, span)
     if expected_arity == 1 {
-        value: sema_check_expression(args[0].expr, Val(Type.String), check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        value: sema_check_expression(^type_delta, tables, args[0].expr, TYPE_ID_STRING, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         if target.type_name == "Replay" {
-            ^literal_path: sema_game_literal_string(args[0].expr)
+            literal_path: sema_game_literal_string(program.registration_graph.interner.names, tables, check.tables_own, args[0].expr)
             if literal_path == {
                 .Val(path) -> {
                     problem: sema_game_replay_path_problem(path)
                     if problem != None {
                         detail: problem
-                        check.diagnostics.push(sema_error("E0103", expr_span(args[0].expr), "`Replay.record` needs a `.jetreplay` game replay path", detail, "rename the path to end in `.jetreplay`"))
+                        check.diagnostics.push(sema_error("E0103", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`Replay.record` needs a `.jetreplay` game replay path", detail, "rename the path to end in `.jetreplay`"))
                     }
                 }
                 .None -> {}
@@ -128,74 +160,78 @@ sema_game_static_call: fn(target: SemaGameCoreStaticTarget, method: String, args
         }
         receiver_value = value
     }
-    ^built: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{}}, span)
-    if !sema_game_record_effect("core.game.{target.type_name}.{method}", result_type, [EffectRowEntry]{}, span, check) {
+    built: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{}}, span)
+    if !sema_game_record_effect(type_delta, "core.game.{target.type_name}.{method}", result_type, [EffectRowEntry]{}, span, program, environment, ^check) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, check.environment.*, check.program.*, check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)}
 }
 
 // Handles only the three reserved static Core paths before ordinary Core
 // call and registered static method resolution.
-sema_call_try_game_static: fn(receiver: Expr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    target: sema_game_static_target(receiver, check) ?? return SemaMethodSpecialCheck{handled: false, value: None}
-    sema_game_static_call(target, method, args, span, expected, check)
+sema_call_try_game_static: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    target: sema_game_static_target(tables, receiver, program, environment, check) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    sema_game_static_call(^type_delta, tables, target, method, args, span, expected, program, environment, ^check)
 }
 
-sema_game_check_typed_argument: fn(argument: CallArg, required: Type, check: ^SemaBodyCheck) -> TExpr? {
-    sema_check_expression(argument.expr, Val(required), check)
+sema_game_check_typed_argument: fn(type_delta: ^[InternerDelta], tables: ASTTables, argument: CallArg, required: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    sema_check_expression(^type_delta, tables, argument.expr, required, program, environment, ^check)
 }
 
-sema_game_check_untyped_args: fn(args: [CallArg], check: ^SemaBodyCheck) Never! {
-    sema_game_discard_arguments(args, check)
+sema_game_check_untyped_args: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    sema_game_discard_arguments(^type_delta, tables, args, program, environment, ^check)
 }
 
 sema_game_report_arity: fn(method: String, expected: Int, actual: Int, span: Span, diagnostics: ^[Diagnostic]) {
     diagnostics.push(sema_call_arity_diagnostic(method, expected, actual, false, span))
 }
 
-sema_game_record_effect: fn(api: String, result_type: Type, effect_row: [EffectRowEntry], span: Span, check: ^SemaBodyCheck) -> Bool Never! {
-    ^facts: SemaCallFacts{
+sema_game_record_effect: fn(type_delta: [InternerDelta], api: String, result_type: TypeID, effect_row: [EffectRowEntry], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    facts: SemaCallFacts{
         return_type: result_type,
-        failure_carrier: sema_expression_failure_carrier(result_type),
-        effect_bound: Val(effect_row),
-        type_args: [Type]{},
+        failure_carrier: sema_expression_failure_carrier(program.registration_graph.interner, type_delta, result_type),
+        effect_bound: Val(effect_row.copy()),
+        type_args: [TypeID]{},
         default_refs: [FunctionDefaultRef]{},
     }
-    sema_effect_record_intrinsic_fact(check.environment.*, check.program.*, check.scopes, check.context, api, span, facts, check.diagnostics)
+    sema_effect_record_intrinsic_fact(environment, program, check.scopes, ^check.context, api, span, facts, ^check.diagnostics)
 }
 
-sema_game_string_value: fn(text: String, span: Span) -> TExpr Never! {
-    sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: text}}}, span)
+sema_game_string_value: fn(type_table: Interner, type_delta: [InternerDelta], text: String, span: Span) -> TExpr {
+    sema_tree_node(type_table, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: text.copy()}}}, span)
 }
 
-sema_game_check_scene_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck? {
+sema_game_check_scene_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck? {
     if method == "on_frame" {
         if args.len() != 1 {
-            sema_game_report_arity("GameScene.on_frame", 1, args.len(), span, check.diagnostics)
-            sema_game_check_untyped_args(args, check)
+            sema_game_report_arity("GameScene.on_frame", 1, args.len(), span, ^check.diagnostics)
+            sema_game_check_untyped_args(^type_delta, tables, args, program, environment, ^check)
             return Val(SemaMethodSpecialCheck{handled: true, value: None})
         }
-        ^callback_type: Type.Fn{params: [Type]{Type.Named{name: "GameFrame"}}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
+        named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "GameFrame"})
+        callback_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{named_id}, ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
         // The callback's checked calls give its serial frame schedule; the
         // checked callback carries it into the scene's frame operation.
         ^callback_source: args[0].expr
         ^frame_refusal: String?{None}
         ^frame_span: span
-        if args[0].expr == .Lambda(lambda, node) {
-            facts: sema_frame_lambda_schedule(lambda, check)
+        if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == .Lambda {
+            lambda_view: ast_over_expr_lambda(tables, check.tables_own, args[0].expr)
+            lambda: lambda_view.lambda
+            node: lambda_view.id
+            facts: sema_frame_lambda_schedule(^type_delta, tables, lambda, program, environment, check)
             if facts.schedule != None {
-                ^scheduled: lambda
+                ^scheduled: lambda.copy()
                 scheduled.meta.frame_schedule = facts.schedule
                 scheduled.meta.frame_schedule_explanation = facts.explanation
                 scheduled.meta.frame_schedule_derivation = facts.derivation_record
-                callback_source = Expr.Lambda{lambda: scheduled, id: node}
+                callback_source = ast_add_expr_lambda(^check.tables_own, scheduled, node)
             }
             frame_refusal = facts.error
             frame_span = lambda.span
         }
         diagnostics_before: check.diagnostics.len()
-        callback: sema_expression_lambda_host_callback_stored(callback_source, Val(callback_type), true, check) ?? return Val(SemaMethodSpecialCheck{handled: true, value: None})
+        callback: sema_expression_lambda_host_callback_stored(^type_delta, tables, callback_source, callback_type, true, program, environment, ^check) ?? return Val(SemaMethodSpecialCheck{handled: true, value: None})
         // A refusal is reported only for a callback that otherwise checks: an
         // unresolved or ill-typed call has its own error already.
         if frame_refusal == .Val(detail) && !sema_has_error_since(check.diagnostics, diagnostics_before) {
@@ -203,7 +239,7 @@ sema_game_check_scene_method: fn(receiver: Expr, receiver_value: TExpr, method: 
             check.diagnostics.push(sema_error("E2967", frame_span, row.what.replace("{{detail}}", detail), row.why, row.fix))
             return Val(SemaMethodSpecialCheck{handled: true, value: None})
         }
-        if !sema_ownership_check_call_receiver(check, receiver, AccessConvention.Read, span) {
+        if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
             return Val(SemaMethodSpecialCheck{handled: true, value: None})
         }
         ^schedule: FrameSchedule?{None}
@@ -217,76 +253,76 @@ sema_game_check_scene_method: fn(receiver: Expr, receiver_value: TExpr, method: 
             }
             .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> {}
         }
-        ^operation: BodyHandleOp.GameSceneOnFrame{schedule: schedule, derivation: derivation}
-        ^built: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{callback}}, span)
-        if !sema_game_record_effect("GameScene.on_frame", Type.Named{name: "Unit"}, [EffectRowEntry]{}, span, check) {
+        operation: BodyHandleOp.GameSceneOnFrame{schedule: schedule, derivation: derivation}
+        built: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_UNIT, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: operation, args: [TExpr]{callback}}, span)
+        if !sema_game_record_effect(type_delta, "GameScene.on_frame", TYPE_ID_UNIT, [EffectRowEntry]{}, span, program, environment, ^check) {
             return Val(SemaMethodSpecialCheck{handled: true, value: None})
         }
-        return Val(SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, check.environment.*, check.program.*, check.diagnostics)})
+        return Val(SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)})
     }
-    if method != "component" && method != "query" -> return None
+    if method != "component" && method != "query" { return None }
     argument: if {
         args.len() == 1 -> {
-            value: sema_game_check_typed_argument(args[0], Type.String, check) ?? return Val(SemaMethodSpecialCheck{handled: true, value: None})
+            value: sema_game_check_typed_argument(^type_delta, tables, args[0], TYPE_ID_STRING, program, environment, ^check) ?? return Val(SemaMethodSpecialCheck{handled: true, value: None})
             value
         }
-        args.len() == 0 && method == "component" && type_args.len() == 1 -> sema_game_string_value(type_name(type_args[0]), span)
+        args.len() == 0 && method == "component" && type_args.len() == 1 -> sema_game_string_value(program.registration_graph.interner, type_delta, type_name(types_syntax(program.registration_graph.interner, type_delta, type_args[0])), span)
         args.len() == 0 && method == "query" && type_args.len() > 0 -> {
-            names: loop ty in type_args -> type_name(ty)
-            sema_game_string_value(names.join(","), span)
+            names: [loop ty in type_args { type_name(types_syntax(program.registration_graph.interner, type_delta, ty)) }]
+            sema_game_string_value(program.registration_graph.interner, type_delta, names.join(","), span)
         }
         else -> {
-            sema_game_report_arity("GameScene.{method}", 1, args.len(), span, check.diagnostics)
-            sema_game_check_first_string_discard_rest(args, check)
+            sema_game_report_arity("GameScene.{method}", 1, args.len(), span, ^check.diagnostics)
+            sema_game_check_first_string_discard_rest(^type_delta, tables, args, program, environment, ^check)
             return Val(SemaMethodSpecialCheck{handled: true, value: None})
         }
     }
-    if !sema_ownership_check_call_receiver(check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return Val(SemaMethodSpecialCheck{handled: true, value: None})
     }
-    ^result_type: if method == "query" -> Type.List{element: Type.String} else -> Type.Named{name: "Unit"}
-    ^operation: if method == "query" -> BodyHandleOp.GameSceneQuery else -> BodyHandleOp.GameSceneComponent
-    ^built: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{argument}}, span)
-    if !sema_game_record_effect("GameScene.{method}", result_type, [EffectRowEntry]{}, span, check) {
+    result_type: if method == "query" { types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: TYPE_ID_STRING}) } else { TYPE_ID_UNIT }
+    operation: if method == "query" { BodyHandleOp.GameSceneQuery } else { BodyHandleOp.GameSceneComponent }
+    built: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: operation, args: [TExpr]{argument}}, span)
+    if !sema_game_record_effect(type_delta, "GameScene.{method}", result_type, [EffectRowEntry]{}, span, program, environment, ^check) {
         return Val(SemaMethodSpecialCheck{handled: true, value: None})
     }
-    Val(SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, check.environment.*, check.program.*, check.diagnostics)})
+    Val(SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)})
 }
 
-sema_game_check_assets_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck? {
-    if method != "image" && method != "sound" -> return None
+sema_game_check_assets_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck? {
+    if method != "image" && method != "sound" { return None }
     if args.len() != 1 {
-        sema_game_report_arity("GameAssets.{method}", 1, args.len(), span, check.diagnostics)
-        sema_game_check_first_string_discard_rest(args, check)
+        sema_game_report_arity("GameAssets.{method}", 1, args.len(), span, ^check.diagnostics)
+        sema_game_check_first_string_discard_rest(^type_delta, tables, args, program, environment, ^check)
         return Val(SemaMethodSpecialCheck{handled: true, value: None})
     }
-    asset_path: sema_game_check_typed_argument(args[0], Type.String, check) ?? return Val(SemaMethodSpecialCheck{handled: true, value: None})
-    if !sema_ownership_check_call_receiver(check, receiver, AccessConvention.Read, span) {
+    asset_path: sema_game_check_typed_argument(^type_delta, tables, args[0], TYPE_ID_STRING, program, environment, ^check) ?? return Val(SemaMethodSpecialCheck{handled: true, value: None})
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return Val(SemaMethodSpecialCheck{handled: true, value: None})
     }
-    ^asset_type: if method == "image" -> Type.Named{name: "GameImage"} else -> Type.Named{name: "GameSound"}
-    ^result_type: Type.Result{ok: asset_type, err: Type.String}
-    ^operation: if method == "image" -> BodyHandleOp.GameAssetsImage else -> BodyHandleOp.GameAssetsSound
-    ^built: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{asset_path}}, span)
-    if !sema_game_record_effect("GameAssets.{method}", result_type, [EffectRowEntry]{EffectRowEntry{name: "FS", span: span}}, span, check) {
+    asset_type: if method == "image" { types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "GameImage"}) } else { types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "GameSound"}) }
+    result_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: asset_type, err: TYPE_ID_STRING})
+    operation: if method == "image" { BodyHandleOp.GameAssetsImage } else { BodyHandleOp.GameAssetsSound }
+    built: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: operation, args: [TExpr]{asset_path}}, span)
+    if !sema_game_record_effect(type_delta, "GameAssets.{method}", result_type, [EffectRowEntry]{EffectRowEntry{name: "FS", span: span}}, span, program, environment, ^check) {
         return Val(SemaMethodSpecialCheck{handled: true, value: None})
     }
-    Val(SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, check.environment.*, check.program.*, check.diagnostics)})
+    Val(SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)})
 }
 
-sema_game_check_input_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck? {
-    if receiver_value.ty == (Type.Named{name: "GameInputMap"}) && method != "bind" -> return None
-    if receiver_value.ty == (Type.Named{name: "GameInputSnapshot"}) && method != "pressed" {
+sema_game_check_input_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck? {
+    if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == TypeView.Named{name: "GameInputMap"} && method != "bind" { return None }
+    if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == TypeView.Named{name: "GameInputSnapshot"} && method != "pressed" {
         return None
     }
-    if receiver_value.ty != (Type.Named{name: "GameInputMap"}) && receiver_value.ty != (Type.Named{name: "GameInputSnapshot"}) {
+    if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) != TypeView.Named{name: "GameInputMap"} && types_view(program.registration_graph.interner, type_delta, receiver_value.ty) != TypeView.Named{name: "GameInputSnapshot"} {
         return None
     }
-    ^wanted: if method == "bind" -> 2 else -> 1
+    wanted: if method == "bind" { 2 } else { 1 }
     if args.len() != wanted {
-        sema_game_report_arity("GameInput.{method}", wanted, args.len(), span, check.diagnostics)
+        sema_game_report_arity("GameInput.{method}", wanted, args.len(), span, ^check.diagnostics)
         loop (index, argument) in args {
-            checked: if index < wanted -> sema_check_expression(argument.expr, Val(Type.String), check) else -> sema_check_expression(argument.expr, None, check)
+            checked: if index < wanted { sema_check_expression(^type_delta, tables, argument.expr, TYPE_ID_STRING, program, environment, ^check) } else { sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
             ^_: checked
         }
         return Val(SemaMethodSpecialCheck{handled: true, value: None})
@@ -294,78 +330,78 @@ sema_game_check_input_method: fn(receiver: Expr, receiver_value: TExpr, method: 
     ^values: [TExpr]{}
     ^valid: true
     loop argument in args {
-        if sema_game_check_typed_argument(argument, Type.String, check) == {
+        if sema_game_check_typed_argument(^type_delta, tables, argument, TYPE_ID_STRING, program, environment, ^check) == {
             .Val(value) -> { values.push(value) }
             .None -> valid = false
         }
     }
-    if !valid -> return Val(SemaMethodSpecialCheck{handled: true, value: None})
-    if !sema_ownership_check_call_receiver(check, receiver, AccessConvention.Read, span) {
+    if !valid { return Val(SemaMethodSpecialCheck{handled: true, value: None}) }
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return Val(SemaMethodSpecialCheck{handled: true, value: None})
     }
-    ^operation: if method == "bind" -> BodyHandleOp.GameInputBind else -> BodyHandleOp.GameInputPressed
-    ^result_type: if method == "bind" -> Type.Named{name: "Unit"} else -> Type.Bool
-    ^built: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: values}, span)
-    if !sema_game_record_effect("GameInput.{method}", result_type, [EffectRowEntry]{}, span, check) {
+    operation: if method == "bind" { BodyHandleOp.GameInputBind } else { BodyHandleOp.GameInputPressed }
+    result_type: if method == "bind" { TYPE_ID_UNIT } else { TYPE_ID_BOOL }
+    built: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: operation, args: values}, span)
+    if !sema_game_record_effect(type_delta, "GameInput.{method}", result_type, [EffectRowEntry]{}, span, program, environment, ^check) {
         return Val(SemaMethodSpecialCheck{handled: true, value: None})
     }
-    Val(SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, check.environment.*, check.program.*, check.diagnostics)})
+    Val(SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)})
 }
 
-sema_game_check_backend_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck? {
-    if method != "should_continue" && method != "present" -> return None
+sema_game_check_backend_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck? {
+    if method != "should_continue" && method != "present" { return None }
     if args.len() != 0 {
-        sema_game_report_arity("GameBackend.{method}", 0, args.len(), span, check.diagnostics)
-        sema_game_check_untyped_args(args, check)
+        sema_game_report_arity("GameBackend.{method}", 0, args.len(), span, ^check.diagnostics)
+        sema_game_check_untyped_args(^type_delta, tables, args, program, environment, ^check)
         return Val(SemaMethodSpecialCheck{handled: true, value: None})
     }
-    if !sema_ownership_check_call_receiver(check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return Val(SemaMethodSpecialCheck{handled: true, value: None})
     }
-    ^operation: if method == "present" -> BodyHandleOp.GameBackendPresent else -> BodyHandleOp.GameBackendShouldContinue
-    ^result_type: if method == "present" -> Type.Named{name: "Unit"} else -> Type.Bool
-    ^built: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{}}, span)
-    if !sema_game_record_effect("GameBackend.{method}", result_type, [EffectRowEntry]{}, span, check) {
+    operation: if method == "present" { BodyHandleOp.GameBackendPresent } else { BodyHandleOp.GameBackendShouldContinue }
+    result_type: if method == "present" { TYPE_ID_UNIT } else { TYPE_ID_BOOL }
+    built: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: operation, args: [TExpr]{}}, span)
+    if !sema_game_record_effect(type_delta, "GameBackend.{method}", result_type, [EffectRowEntry]{}, span, program, environment, ^check) {
         return Val(SemaMethodSpecialCheck{handled: true, value: None})
     }
-    Val(SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, check.environment.*, check.program.*, check.diagnostics)})
+    Val(SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)})
 }
 
 // Scene setup needs an editable scene binding; the handle receiver itself is
 // only read, so these calls take no `^` mark. on_frame carries only the
 // callback's checked schedule and derivation, never a fabricated one.
-sema_call_try_game_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck? {
-    edit_api: if receiver_value.ty == {
+sema_call_try_game_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck? {
+    edit_api: if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == {
         .Named(name) -> if {
-            name == "GameScene" && (method == "on_frame" || method == "component") -> method
-            name == "GameAssets" && (method == "image" || method == "sound") -> method
+            name == "GameScene" && (method == "on_frame" || method == "component") -> method.copy()
+            name == "GameAssets" && (method == "image" || method == "sound") -> method.copy()
             name == "GameInputMap" && method == "bind" -> "input.bind"
-            name == "GameBackend" && method == "present" -> method
+            name == "GameBackend" && method == "present" -> method.copy()
             else -> ""
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
     }
-    if edit_api != "" -> sema_game_needs_edit(receiver, edit_api, check)
-    if receiver_value.ty == (Type.Named{name: "GameScene"}) {
-        return sema_game_check_scene_method(receiver, receiver_value, method, args, type_args, span, expected, check)
+    if edit_api != "" { sema_game_needs_edit(program.registration_graph.interner.names, tables, receiver, edit_api, ^check) }
+    if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == TypeView.Named{name: "GameScene"} {
+        return sema_game_check_scene_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
     }
-    if receiver_value.ty == (Type.Named{name: "GameAssets"}) {
-        return sema_game_check_assets_method(receiver, receiver_value, method, args, span, expected, check)
+    if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == TypeView.Named{name: "GameAssets"} {
+        return sema_game_check_assets_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     }
-    if receiver_value.ty == (Type.Named{name: "GameInputMap"}) || receiver_value.ty == (Type.Named{name: "GameInputSnapshot"}) {
-        return sema_game_check_input_method(receiver, receiver_value, method, args, span, expected, check)
+    if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == TypeView.Named{name: "GameInputMap"} || types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == TypeView.Named{name: "GameInputSnapshot"} {
+        return sema_game_check_input_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     }
-    if receiver_value.ty == (Type.Named{name: "GameBackend"}) {
-        return sema_game_check_backend_method(receiver, receiver_value, method, args, span, expected, check)
+    if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == TypeView.Named{name: "GameBackend"} {
+        return sema_game_check_backend_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     }
     None
 }
 
-sema_game_needs_edit: fn(receiver: Expr, api: String, check: ^SemaBodyCheck) {
-    root: sema_receiver_mark_place_root(receiver) ?? return
+sema_game_needs_edit: fn(ast_names: NameTable, tables: ASTTables, receiver: ExprNode, api: String, check: ^SemaBodyCheck) {
+    root: sema_receiver_mark_place_root(ast_names, tables, check.tables_own, receiver) ?? return
     index: sema_scope_resolve_index(check.scopes, root) ?? return
-    sema_ownership_note_binding_write(check.state, check.scopes.bindings[index])
+    sema_ownership_note_binding_write(^check.state, check.scopes.bindings[index])
     if !check.scopes.bindings[index].mutable {
-        check.diagnostics.push(sema_ownership_diag_unchangeable(check.scopes.bindings[index], root, expr_span(receiver), "`{api}` changes durable scene state, so `{root}` must be changeable (`^`)"))
+        check.diagnostics.push(sema_ownership_diag_unchangeable(check.scopes.bindings[index], root, ast_over_expr_span(tables, check.tables_own, receiver), "`{api}` changes durable scene state, so `{root}` must be changeable (`^`)"))
     }
 }

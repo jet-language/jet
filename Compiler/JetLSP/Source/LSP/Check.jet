@@ -4,7 +4,7 @@
 // server reads only its result: diagnostics, the checked modules, and the
 // semantic index over them.
 use {
-    jet_foundation.[Diagnostic, DiagnosticFixApplicability, DiagnosticFixSafety, Span, TextEdit]
+    jet_foundation.[Interner, interner, Diagnostic, DiagnosticFixApplicability, NameLedger, Span, TextEdit]
     jet_driver.[JetDriverDocModule, JetDriverSourceDocument, JetDriverToolStageItem]
     jet_semindex.[SemDeclared, SemIndex, SemSymbol]
 }
@@ -17,12 +17,23 @@ use {
 // modules record, as `jet inspect choices` lists them. `reports` are the
 // `jet.report` objects of `diagnostics`, by index, when the host renders
 // them; a published diagnostic carries its own as `data`. `declared` are
-// the functions of the Core modules the checked modules import by name, read
-// from the Core sources the check read (JetSemIndex semindex_declared);
+// the functions and struct methods of the Core modules the checked modules
+// import by name or name bare, read from the Core sources the check read
+// (JetSemIndex semindex_declared);
 // `declared_files` are those sources' files, where they have one.
+// `markers_file` is the toolchain's Prelude/Markers.jet, where the check read
+// a toolchain tree: a marker's definition goes there. `marker_sources` are
+// the Core sources that declare the markers a program writes bare (the
+// Intrinsics `bare_markers` rows, as `#Codable`): a Core marker's hover reads
+// its declaration and doc there, and its definition goes to the source's
+// file, whose `path` is empty for the Core built into jet.
+// `toolchain_mismatch` says the workspace selects another toolchain than
+// the server's: `diagnostics` hold the one diagnostic naming both, and
+// nothing was checked.
 LSPChecked: struct {
     diagnostics: [Diagnostic],
     modules: [JetDriverDocModule],
+    name_ledger: NameLedger?{None},
     index: SemIndex?,
     symbols: [SemSymbol],
     producer: LSPProducer?{None},
@@ -30,6 +41,10 @@ LSPChecked: struct {
     reports: [String]{[String]{}},
     declared: [SemDeclared]{[SemDeclared]{}},
     declared_files: [LSPDeclaredFile]{[LSPDeclaredFile]{}},
+    markers_file: LSPDeclaredFile?{None},
+    marker_sources: [LSPDeclaredFile]{[LSPDeclaredFile]{}},
+    interner: Interner{interner()},
+    toolchain_mismatch: Bool{false},
 }
 
 // A Core source file `declared` rows were read from: the module it holds,
@@ -71,15 +86,12 @@ LSPChoice: struct {
 // comptime code may reach the network and inline assembly. `stage` runs a
 // tool stage's `program` (JetDriver ToolStages.jet) beside `entry` with the
 // open documents overlaid: the answer rows of the call on each of `bodies`,
-// in call order. `failure_marks` gives the byte offsets in `entry`'s open
-// text just past each call that passes a failure up by itself, where
-// `jet fmt --explicit-failures` writes its `?`. `sources` gives the saved
-// `.jet` files below a workspace folder, in path order.
+// in call order. `sources` gives the saved `.jet` files below a workspace
+// folder, in path order.
 LSPChecker: trait {
-    check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> LSPChecked Never!,
-    stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> [[JetDriverToolStageItem]] Never!,
-    failure_marks: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> [Int] Never!,
-    sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] Never!,
+    check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Rand, State]> LSPChecked,
+    stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Rand, State]> [[JetDriverToolStageItem]],
+    sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument],
 }
 
 // A quick fix a diagnostic offers: its primary edit, then each alternative.
@@ -94,16 +106,16 @@ LSPFix: struct {
 
 // A fix whose edits reach another file than the diagnostic's own, or that
 // sema left pending, is no code action: an action edits the one document.
-lsp_fixes_from_diagnostics: fn(diagnostics: ^^[Diagnostic]) -> [LSPFix] Never! {
+lsp_fixes_from_diagnostics: fn(diagnostics: ^^[Diagnostic]) -> [LSPFix] {
     ^fixes: [LSPFix]{}
     loop diagnostic in diagnostics.move() {
-        applicability: diagnostic.applicability ?? next
-        safety: diagnostic.safety ?? next
+        applicability: diagnostic.applicability ?? skip
+        safety: diagnostic.safety ?? skip
         if diagnostic.fix_calls == None && lsp_fix_in_document(diagnostic) {
             if diagnostic.edit.move() == .Val(edit) {
                 ^own: [TextEdit]{}
-                loop other in diagnostic.fix_edits.move() -> own.push(lsp_fix_unnamed(other.move()))
-                fixes.push(LSPFix{title: diagnostic.fix, edit: lsp_fix_unnamed(edit.move()), applicability: applicability, safety: safety, edits: own.move()})
+                loop other in diagnostic.fix_edits.move() { own.push(lsp_fix_unnamed(^^other)) }
+                fixes.push(LSPFix{title: diagnostic.fix, edit: lsp_fix_unnamed(^^edit), applicability: applicability, safety: safety, edits: own.move()})
             }
         }
         if diagnostic.structured == .Val(structured) {
@@ -118,33 +130,33 @@ lsp_fixes_from_diagnostics: fn(diagnostics: ^^[Diagnostic]) -> [LSPFix] Never! {
 }
 
 // Whether every edit of the diagnostic's fix is of its own file.
-lsp_fix_in_document: fn(diagnostic: Diagnostic) -> Bool Never! {
+lsp_fix_in_document: fn(diagnostic: Diagnostic) -> Bool {
     if diagnostic.edit == .Val(edit) {
-        if !lsp_fix_names_origin(diagnostic, edit) -> return false
+        if !lsp_fix_names_origin(diagnostic, edit) { return false }
     }
     loop other in diagnostic.fix_edits {
-        if !lsp_fix_names_origin(diagnostic, other) -> return false
+        if !lsp_fix_names_origin(diagnostic, other) { return false }
     }
     true
 }
 
-lsp_fix_names_origin: fn(diagnostic: Diagnostic, edit: TextEdit) -> Bool Never! {
+lsp_fix_names_origin: fn(diagnostic: Diagnostic, edit: TextEdit) -> Bool {
     named: edit.path ?? return true
     origin: diagnostic.origin ?? return false
     named == origin.path
 }
 
 // `edit` as an edit of the document, without the path it names.
-lsp_fix_unnamed: fn(edit: ^^TextEdit) -> TextEdit Never! {
+lsp_fix_unnamed: fn(edit: ^^TextEdit) -> TextEdit {
     TextEdit{span: edit.span, new_text: edit.new_text.move()}
 }
 
 // The checked module at `path` (a file path), when exactly one matches.
-lsp_checked_module_at: fn(checked: LSPChecked, path: String) -> Int? Never! {
+lsp_checked_module_at: fn(checked: LSPChecked, path: String) -> Int? {
     ^found: Int?{None}
     loop (index, module_ref) in checked.modules {
-        if module_ref.physical_path != path && module_ref.path != path -> next
-        if found != None -> return None
+        if module_ref.physical_path != path && module_ref.path != path { skip }
+        if found != None { return None }
         found = Val(index)
     }
     found

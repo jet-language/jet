@@ -12,34 +12,94 @@
 
 // Reviewed L7b C carriers. All offsets are defined here. IOError tags are the
 // CoreEnumPayloadRows declaration-order ordinals.
-// IOError: [kind, operation, resource-text?, has-os-code, os-code, cause-text?,
-// limit]. Text children use the one E4 carrier and are independently owned.
+// IOContext (HOST_IO_CONTEXT_BYTES): [operation0, resource8, has-os-code40,
+// os-code48, cause56]. IOError (HOST_IO_ERROR_BYTES): [kind0, its IOContext
+// at 8, limit96]. An optional text field is a presence word followed by the
+// String value the record owns when the word is nonzero.
+HOST_IO_CONTEXT_BYTES: I64{88}
+
+HOST_IO_CONTEXT_RESOURCE: I64{8}
+
+HOST_IO_CONTEXT_HAS_CODE: I64{40}
+
+HOST_IO_CONTEXT_CODE: I64{48}
+
+HOST_IO_CONTEXT_CAUSE: I64{56}
+
+HOST_IO_ERROR_BYTES: I64{104}
+
+HOST_IO_ERROR_CONTEXT: I64{8}
+
+HOST_IO_ERROR_LIMIT: I64{96}
+
+// The borrowed String value of the optional text field at `field`, or 0 for
+// None.
+host_text_field: fn(field: I64) -> I64 {
+    if (rt_text_word(field) == I64{0}) { I64{0} } else { wrapping(field + I64{8}) }
+}
+
+// Fills the optional text field at `field` with a clone of the borrowed
+// value `text`, or None for 0.
+host_text_field_clone: fn(field: I64, text: I64) {
+    rt_text_store(field, if (text == I64{0}) { I64{0} } else { I64{1} })
+    if (text != I64{0}) { jet_rt_string_clone_into(wrapping(field + I64{8}), text) }
+}
+
+// Fills the optional text field at `field` with the owned text `text` (a
+// fresh owner or a static text, rt_text_settle), or None for 0.
+host_text_field_take: fn(field: I64, text: I64) {
+    rt_text_store(field, if (text == I64{0}) { I64{0} } else { I64{1} })
+    if (text != I64{0}) { rt_text_settle(wrapping(field + I64{8}), text) }
+}
+
+host_text_field_drop: fn(field: I64) {
+    if (rt_text_word(field) != I64{0}) { jet_rt_string_drop(wrapping(field + I64{8})) }
+}
+
+// The IOError of `kind` through `error`: `path` is the borrowed resource
+// (cloned; 0 for None), `cause` owned (a fresh owner or a static text; 0 for
+// None), and a nonzero `code` is the OS code. The answer is 0, the route's
+// failure.
+compiler_fs_error: fn(kind: I64, operation: I64, path: I64, code: I64, cause: I64, error: I64) -> I64 {
+    value: jet_rt_alloc(HOST_IO_ERROR_BYTES, I64{8})
+    context: wrapping(value + HOST_IO_ERROR_CONTEXT)
+    rt_text_store(value, kind)
+    rt_text_store(context, operation)
+    host_text_field_clone(wrapping(context + HOST_IO_CONTEXT_RESOURCE), path)
+    rt_text_store(wrapping(context + HOST_IO_CONTEXT_HAS_CODE), if (code == I64{0}) { I64{0} } else { I64{1} })
+    rt_text_store(wrapping(context + HOST_IO_CONTEXT_CODE), code)
+    host_text_field_take(wrapping(context + HOST_IO_CONTEXT_CAUSE), cause)
+    rt_text_store(wrapping(value + HOST_IO_ERROR_LIMIT), I64{0})
+    rt_text_store(error, value)
+    I64{0}
+}
+
+// IOError.Other with no OS code (compiler_fs_error).
+host_io_other: fn(operation: I64, resource: I64, cause: I64, error: I64) -> I64 {
+    compiler_fs_error(HOST_IO_KIND_OTHER, operation, resource, I64{0}, cause, error)
+}
+
+host_context_release: fn(context: I64) {
+    host_text_field_drop(wrapping(context + HOST_IO_CONTEXT_RESOURCE))
+    host_text_field_drop(wrapping(context + HOST_IO_CONTEXT_CAUSE))
+}
+
 #Export(c) jet_rt_handle_drop_io_error: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    // `value` transfers one 56-byte error header and its nullable owned E4 text
-    // children.
-    resource: rt_text_word(wrapping(value + I64{16}))
-    cause: rt_text_word(wrapping(value + I64{40}))
-    if (resource != I64{0}) { jet_rt_string_drop(resource) }
-    if (cause != I64{0}) { jet_rt_string_drop(cause) }
-    jet_rt_free(value, I64{56}, I64{8})
+    // `value` transfers one error header and its optional owned texts.
+    host_context_release(wrapping(value + HOST_IO_ERROR_CONTEXT))
+    jet_rt_free(value, HOST_IO_ERROR_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_clone_io_error: fn(value: I64) -> I64 {
-    result: jet_rt_alloc(I64{56}, I64{8})
-    // `value` borrows the complete error header; `result` exclusively owns 56
-    // fresh bytes.
-    ^offset: I64{0}
-    loop offset < (I64{56}) {
-        ^word: rt_text_word(wrapping(value + offset))
-        if (offset == I64{16} || offset == I64{40}) && word != (I64{0}) {
-            word = jet_rt_string_clone(word)
-        }
-        rt_text_store(wrapping(result + offset), word)
-        offset = wrapping(offset + I64{8})
-    }
+    result: jet_rt_alloc(HOST_IO_ERROR_BYTES, I64{8})
+    // `value` borrows the complete error header; `result` exclusively owns
+    // fresh bytes and clones of its texts.
+    rt_text_store(result, rt_text_word(value))
+    host_context_copy_into(wrapping(result + HOST_IO_ERROR_CONTEXT), wrapping(value + HOST_IO_ERROR_CONTEXT))
+    rt_text_store(wrapping(result + HOST_IO_ERROR_LIMIT), rt_text_word(wrapping(value + HOST_IO_ERROR_LIMIT)))
     result
 }
 
@@ -48,10 +108,10 @@
 host_stdio_result: fn(failure: I64, operation: I64, stderr: Bool, error: I64) -> I64 {
     if (failure == I64{0}) { return I64{1} }
     resource: if {
-        stderr -> host_stderr_name()
-        else -> host_stdout_name()
+        stderr -> rt_static_text("stderr")
+        else -> rt_static_text("stdout")
     }
-    host_io_other_take(operation, resource, host_stdio_cause(failure), error)
+    host_io_other(operation, resource, host_stdio_cause(failure), error)
 }
 
 // The owned OS description of a nonzero stdio failure (0, -errno or
@@ -61,38 +121,20 @@ host_stdio_cause: fn(failure: I64) -> I64 {
     host_errno_cause(wrapping(I64{0} - failure))
 }
 
-// Both stdio and buffered process transport take these two owned children.
-// Keep the canonical IOError carrier in one place, not in each OS leaf.
-host_io_other_take: fn(operation: I64, resource: I64, cause: I64, error: I64) -> I64 {
-    value: jet_rt_alloc(I64{56}, I64{8})
-    // `value` exclusively owns a new initialized IOError with two owned text
-    // children; `error` lends the caller's pointer slot.
-    rt_text_store(value, HOST_IO_KIND_OTHER)
-    rt_text_store(wrapping(value + I64{8}), operation)
-    rt_text_store(wrapping(value + I64{16}), resource)
-    rt_text_store(wrapping(value + I64{24}), I64{0})
-    rt_text_store(wrapping(value + I64{32}), I64{0})
-    rt_text_store(wrapping(value + I64{40}), cause)
-    rt_text_store(wrapping(value + I64{48}), I64{0})
-    rt_text_store(error, value)
-    I64{0}
+// IOContext is the contiguous payload at IOError+8, independently owned when
+// projected. OS code is i64 internally, exact Int at its C seam. Copies the
+// context `value` lends into the fresh bytes at `result`, cloning its texts.
+host_context_copy_into: fn(result: I64, value: I64) {
+    rt_text_store(result, rt_text_word(value))
+    host_text_field_clone(wrapping(result + HOST_IO_CONTEXT_RESOURCE), host_text_field(wrapping(value + HOST_IO_CONTEXT_RESOURCE)))
+    rt_text_store(wrapping(result + HOST_IO_CONTEXT_HAS_CODE), rt_text_word(wrapping(value + HOST_IO_CONTEXT_HAS_CODE)))
+    rt_text_store(wrapping(result + HOST_IO_CONTEXT_CODE), rt_text_word(wrapping(value + HOST_IO_CONTEXT_CODE)))
+    host_text_field_clone(wrapping(result + HOST_IO_CONTEXT_CAUSE), host_text_field(wrapping(value + HOST_IO_CONTEXT_CAUSE)))
 }
 
-// IOContext is the contiguous five-word payload at IOError+8, independently
-// owned when projected. OS code is i64 internally, exact Int at its C seam.
 host_context_copy: fn(value: I64) -> I64 {
-    result: jet_rt_alloc(I64{40}, I64{8})
-    // `value` lends five initialized context words; `result` exclusively owns
-    // its header and cloned nullable E4 children.
-    ^offset: I64{0}
-    loop offset < (I64{40}) {
-        ^word: rt_text_word(wrapping(value + offset))
-        if ((offset == I64{8} || offset == I64{32}) && word != I64{0}) {
-            word = jet_rt_string_clone(word)
-        }
-        rt_text_store(wrapping(result + offset), word)
-        offset = wrapping(offset + I64{8})
-    }
+    result: jet_rt_alloc(HOST_IO_CONTEXT_BYTES, I64{8})
+    host_context_copy_into(result, value)
     result
 }
 
@@ -102,13 +144,9 @@ host_context_copy: fn(value: I64) -> I64 {
     if (value == I64{0}) {
         return
     }
-    // `value` transfers its 40-byte header and two independently owned
-    // nullable text children.
-    resource: rt_text_word(wrapping(value + I64{8}))
-    cause: rt_text_word(wrapping(value + I64{32}))
-    if (resource != I64{0}) { jet_rt_string_drop(resource) }
-    if (cause != I64{0}) { jet_rt_string_drop(cause) }
-    jet_rt_free(value, I64{40}, I64{8})
+    // `value` transfers its header and two optional owned texts.
+    host_context_release(value)
+    jet_rt_free(value, HOST_IO_CONTEXT_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_record_new_io_context: fn(operation: I64, resource: I64, os_code: I64, cause: I64) -> I64 {
@@ -122,14 +160,14 @@ host_context_copy: fn(value: I64) -> I64 {
         raw_code = jet_int_owned_to_i64(rt_text_word(os_code))
         if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     }
-    value: jet_rt_alloc(I64{40}, I64{8})
-    // Nullable option boxes lend one initialized payload word; `value` owns
-    // cloned texts and the complete new context.
+    value: jet_rt_alloc(HOST_IO_CONTEXT_BYTES, I64{8})
+    // Nullable option boxes lend the address of a borrowed String value;
+    // `value` owns clones of the texts and the complete new context.
     rt_text_store(value, operation)
-    rt_text_store(wrapping(value + I64{8}), if (resource == I64{0}) -> I64{0} else -> jet_rt_string_clone(rt_text_word(resource)))
-    rt_text_store(wrapping(value + I64{16}), if (os_code == I64{0}) -> I64{0} else -> I64{1})
-    rt_text_store(wrapping(value + I64{24}), raw_code)
-    rt_text_store(wrapping(value + I64{32}), if (cause == I64{0}) -> I64{0} else -> jet_rt_string_clone(rt_text_word(cause)))
+    host_text_field_clone(wrapping(value + HOST_IO_CONTEXT_RESOURCE), if (resource == I64{0}) { I64{0} } else { rt_text_word(resource) })
+    rt_text_store(wrapping(value + HOST_IO_CONTEXT_HAS_CODE), if (os_code == I64{0}) { I64{0} } else { I64{1} })
+    rt_text_store(wrapping(value + HOST_IO_CONTEXT_CODE), raw_code)
+    host_text_field_clone(wrapping(value + HOST_IO_CONTEXT_CAUSE), if (cause == I64{0}) { I64{0} } else { rt_text_word(cause) })
     value
 }
 
@@ -138,28 +176,28 @@ host_context_copy: fn(value: I64) -> I64 {
     rt_text_word(value)
 }
 
-host_context_text: fn(value: I64, offset: I64, some: I64) -> I64 {
-    // `value` borrows a context; `some` lends the writable pointer output for
-    // a present field.
-    text: rt_text_word(wrapping(value + offset))
+host_context_text_into: fn(out: I64, value: I64, field: I64) -> I64 {
+    // `value` borrows a context; `out` lends the String cell a present field
+    // is written to.
+    text: host_text_field(wrapping(value + field))
     if (text == I64{0}) { return I64{0} }
-    rt_text_store(some, jet_rt_string_clone(text))
+    jet_rt_string_clone_into(out, text)
     I64{1}
 }
 
-#Export(c) jet_rt_record_get_io_context_resource: fn(value: I64, some: I64) -> I64 {
-    host_context_text(value, I64{8}, some)
+#Export(c) jet_rt_record_get_io_context_resource_into: fn(out: I64, value: I64) -> I64 {
+    host_context_text_into(out, value, HOST_IO_CONTEXT_RESOURCE)
 }
 
-#Export(c) jet_rt_record_get_io_context_cause: fn(value: I64, some: I64) -> I64 {
-    host_context_text(value, I64{32}, some)
+#Export(c) jet_rt_record_get_io_context_cause_into: fn(out: I64, value: I64) -> I64 {
+    host_context_text_into(out, value, HOST_IO_CONTEXT_CAUSE)
 }
 
 #Export(c) jet_rt_record_get_io_context_os_code: fn(value: I64, some: I64) -> I64 {
     // `value` borrows a context; `some` lends the writable exact-Int word
     // output for a present field.
-    if (rt_text_word(wrapping(value + I64{16})) == I64{0}) { return I64{0} }
-    rt_text_store(some, jet_int_owned_from_i64(rt_text_word(wrapping(value + I64{24}))))
+    if (rt_text_word(wrapping(value + HOST_IO_CONTEXT_HAS_CODE)) == I64{0}) { return I64{0} }
+    rt_text_store(some, jet_int_owned_from_i64(rt_text_word(wrapping(value + HOST_IO_CONTEXT_CODE))))
     I64{1}
 }
 
@@ -175,21 +213,17 @@ host_error_context: fn(value: I64, kind: I64) -> I64 {
         host_record_index_refused()
         return I64{0}
     }
-    host_context_copy(wrapping(value + I64{8}))
+    host_context_copy(wrapping(value + HOST_IO_ERROR_CONTEXT))
 }
 
 host_error_with_context: fn(context: I64, kind: I64) -> I64 {
-    value: jet_rt_alloc(I64{56}, I64{8})
-    // `context` transfers its initialized five words and text owners into the
+    value: jet_rt_alloc(HOST_IO_ERROR_BYTES, I64{8})
+    // `context` transfers its initialized words and owned texts into the
     // fresh error; only the context header is then freed.
     rt_text_store(value, kind)
-    ^offset: I64{0}
-    loop offset < (I64{40}) {
-        rt_text_store(wrapping(value + I64{8} + offset), rt_text_word(wrapping(context + offset)))
-        offset = wrapping(offset + I64{8})
-    }
-    rt_text_store(wrapping(value + I64{48}), I64{0})
-    jet_rt_free(context, I64{40}, I64{8})
+    rt_text_bytes_copy(wrapping(value + HOST_IO_ERROR_CONTEXT), context, HOST_IO_CONTEXT_BYTES)
+    rt_text_store(wrapping(value + HOST_IO_ERROR_LIMIT), I64{0})
+    jet_rt_free(context, HOST_IO_CONTEXT_BYTES, I64{8})
     value
 }
 
@@ -199,7 +233,7 @@ host_error_with_context: fn(context: I64, kind: I64) -> I64 {
         host_record_index_refused()
         return I64{0}
     }
-    rt_text_word(wrapping(value + I64{48}))
+    rt_text_word(wrapping(value + HOST_IO_ERROR_LIMIT))
 }
 
 #Export(c) jet_rt_record_new_io_error_resource_limit: fn(limit: I64) -> I64 {
@@ -207,29 +241,28 @@ host_error_with_context: fn(context: I64, kind: I64) -> I64 {
         host_record_index_refused()
         return I64{0}
     }
-    value: jet_rt_alloc(I64{56}, I64{8})
-    // `value` exclusively owns seven initialized words; ResourceLimit has no
-    // text children.
+    value: jet_rt_alloc(HOST_IO_ERROR_BYTES, I64{8})
+    // `value` exclusively owns initialized words; ResourceLimit has no texts.
     rt_text_store(value, HOST_IO_KIND_RESOURCE_LIMIT)
     ^offset: I64{8}
-    loop offset < (I64{56}) {
+    loop offset < HOST_IO_ERROR_BYTES {
         rt_text_store(wrapping(value + offset), I64{0})
         offset = wrapping(offset + I64{8})
     }
-    rt_text_store(wrapping(value + I64{48}), limit)
+    rt_text_store(wrapping(value + HOST_IO_ERROR_LIMIT), limit)
     value
 }
 
 // The entire presence word is interpreted, not a C Bool byte.
 host_context_equal: fn(left: I64, right: I64) -> Bool {
     if (rt_text_word(left) != rt_text_word(right)) { return false }
-    left_present: rt_text_word(wrapping(left + I64{16})) != I64{0}
-    right_present: rt_text_word(wrapping(right + I64{16})) != I64{0}
+    left_present: rt_text_word(wrapping(left + HOST_IO_CONTEXT_HAS_CODE)) != I64{0}
+    right_present: rt_text_word(wrapping(right + HOST_IO_CONTEXT_HAS_CODE)) != I64{0}
     if (left_present != right_present) { return false }
-    if (left_present && rt_text_word(wrapping(left + I64{24})) != rt_text_word(wrapping(right + I64{24}))) {
+    if (left_present && rt_text_word(wrapping(left + HOST_IO_CONTEXT_CODE)) != rt_text_word(wrapping(right + HOST_IO_CONTEXT_CODE))) {
         return false
     }
-    return host_optional_text_equal(rt_text_word(wrapping(left + I64{8})), rt_text_word(wrapping(right + I64{8}))) && host_optional_text_equal(rt_text_word(wrapping(left + I64{32})), rt_text_word(wrapping(right + I64{32})))
+    return host_optional_text_equal(host_text_field(wrapping(left + HOST_IO_CONTEXT_RESOURCE)), host_text_field(wrapping(right + HOST_IO_CONTEXT_RESOURCE))) && host_optional_text_equal(host_text_field(wrapping(left + HOST_IO_CONTEXT_CAUSE)), host_text_field(wrapping(right + HOST_IO_CONTEXT_CAUSE)))
 }
 
 host_optional_text_equal: fn(left: I64, right: I64) -> Bool {
@@ -245,9 +278,9 @@ host_optional_text_equal: fn(left: I64, right: I64) -> Bool {
     kind: rt_text_word(left)
     if (kind != rt_text_word(right)) { return false }
     if (kind == HOST_IO_KIND_RESOURCE_LIMIT) {
-        return rt_text_word(wrapping(left + I64{48})) == rt_text_word(wrapping(right + I64{48}))
+        return rt_text_word(wrapping(left + HOST_IO_ERROR_LIMIT)) == rt_text_word(wrapping(right + HOST_IO_ERROR_LIMIT))
     }
-    host_context_equal(wrapping(left + I64{8}), wrapping(right + I64{8}))
+    host_context_equal(wrapping(left + HOST_IO_ERROR_CONTEXT), wrapping(right + HOST_IO_ERROR_CONTEXT))
 }
 
 #Export(c) jet_rt_handle_clone_io_operation: fn(value: I64) -> I64 { encoding_enum_clone(value) }
@@ -260,7 +293,7 @@ host_optional_text_equal: fn(left: I64, right: I64) -> Bool {
 
 // Streaming labels and the seed's custom JetDebug implementations at
 // preregeneration-.
-host_io_operation_label: fn(target: I64, ordinal: I64, debug: Bool) {
+host_io_operation_label: fn(target: I64, ordinal: I64, debug_value: Bool) {
     word: if {
         (ordinal == I64{0}) -> I64{1684104530}
         (ordinal == I64{1}) -> I64{435744764503}
@@ -277,7 +310,7 @@ host_io_operation_label: fn(target: I64, ordinal: I64, debug: Bool) {
         (ordinal == I64{4}) -> I64{6}
         else -> I64{5}
     }
-    rt_text_push_word(target, if debug -> word else -> word + I64{32}, length)
+    rt_text_push_word(target, if debug_value { word } else { word + I64{32} }, length)
 }
 
 host_io_kind_debug: fn(target: I64, kind: I64) {
@@ -341,8 +374,8 @@ host_io_kind_show: fn(target: I64, kind: I64) {
     }
 }
 
-host_io_limit_label: fn(target: I64, limit: I64, debug: Bool) {
-    if debug {
+host_io_limit_label: fn(target: I64, limit: I64, debug_value: Bool) {
+    if debug_value {
         if {
             (limit == I64{0}) -> rt_text_push_word(target, I64{7308613581609394519}, I64{8})
             (limit == I64{1}) -> rt_text_push_word(target, I64{28549271801647171}, I64{7})  // CPUTime
@@ -382,65 +415,70 @@ host_context_debug_into: fn(target: I64, value: I64) {
     host_io_operation_label(target, rt_text_word(value), true)
     rt_text_push_word(target, I64{8247620834012831788}, I64{8})
     rt_text_push_word(target, I64{540697955}, I64{4})
-    host_io_optional_debug(target, rt_text_word(wrapping(value + I64{8})))
+    host_io_optional_debug(target, host_text_field(wrapping(value + HOST_IO_CONTEXT_RESOURCE)))
     rt_text_push_word(target, I64{7237112387817381932}, I64{8})
     rt_text_push_word(target, I64{2112101}, I64{3})
-    if (rt_text_word(wrapping(value + I64{16})) == I64{0}) {
+    if (rt_text_word(wrapping(value + HOST_IO_CONTEXT_HAS_CODE)) == I64{0}) {
         rt_text_push_word(target, I64{1701736270}, I64{4})
     } else {
         rt_text_push_word(target, I64{678191446}, I64{4})
-        rt_text_push_number(target, rt_text_word(wrapping(value + I64{24})))
+        rt_text_push_number(target, rt_text_word(wrapping(value + HOST_IO_CONTEXT_CODE)))
         rt_text_push_word(target, I64{41}, I64{1})
     }
     rt_text_push_word(target, I64{4207896374829850668}, I64{8})
     rt_text_push_word(target, I64{32}, I64{1})
-    host_io_optional_debug(target, rt_text_word(wrapping(value + I64{32})))
+    host_io_optional_debug(target, host_text_field(wrapping(value + HOST_IO_CONTEXT_CAUSE)))
     rt_text_push_word(target, I64{32032}, I64{2})  // " }"
 }
 
-#Export(c) jet_rt_handle_debug_io_context: fn(value: I64) -> I64 {
+#Export(c) jet_rt_handle_debug_io_context_into: fn(out: I64, value: I64) {
     result: jet_rt_string_builder_new()
     host_context_debug_into(result, value)
-    jet_rt_string_builder_finish(result)
+    jet_rt_string_builder_finish_into(out, result)
 }
 
-#Export(c) jet_rt_handle_debug_io_error: fn(value: I64) -> I64 {
+// IOError's Debug text, as a new handle.
+rt_io_error_debug: fn(value: I64) -> I64 {
     result: jet_rt_string_builder_new()
     kind: rt_text_word(value)
     host_io_kind_debug(result, kind)
     rt_text_push_word(result, I64{40}, I64{1})
     if (kind == HOST_IO_KIND_RESOURCE_LIMIT) {
-        host_io_limit_label(result, rt_text_word(wrapping(value + I64{48})), true)
-    } else { host_context_debug_into(result, wrapping(value + I64{8})) }
+        host_io_limit_label(result, rt_text_word(wrapping(value + HOST_IO_ERROR_LIMIT)), true)
+    } else { host_context_debug_into(result, wrapping(value + HOST_IO_ERROR_CONTEXT)) }
     rt_text_push_word(result, I64{41}, I64{1})
-    jet_rt_string_builder_finish(result)
+    result
 }
 
-#Export(c) jet_rt_handle_show_io_error: fn(value: I64) -> I64 {
+// IOError's Show text, which its Display repeats, as a new handle.
+rt_io_error_show: fn(value: I64) -> I64 {
     result: jet_rt_string_builder_new()
     kind: rt_text_word(value)
     if (kind == HOST_IO_KIND_RESOURCE_LIMIT) {
         jet_rt_string_builder_push(result, rt_static_text("process resource limit exceeded: "))
-        host_io_limit_label(result, rt_text_word(wrapping(value + I64{48})), false)
+        host_io_limit_label(result, rt_text_word(wrapping(value + HOST_IO_ERROR_LIMIT)), false)
     } else {
         host_io_kind_show(result, kind)
         rt_text_push_word(result, I64{2334956330985808928}, I64{8})
-        host_io_operation_label(result, rt_text_word(wrapping(value + I64{8})), false)
-        resource: rt_text_word(wrapping(value + I64{16}))
+        context: wrapping(value + HOST_IO_ERROR_CONTEXT)
+        host_io_operation_label(result, rt_text_word(context), false)
+        resource: host_text_field(wrapping(context + HOST_IO_CONTEXT_RESOURCE))
         if (resource != I64{0}) {
             rt_text_push_word(result, I64{24608}, I64{2})  // " `"
             rt_text_append(result, rt_text_data(resource), rt_text_len(resource))
             rt_text_push_word(result, I64{96}, I64{1})
         }
-        cause: rt_text_word(wrapping(value + I64{40}))
+        cause: host_text_field(wrapping(context + HOST_IO_CONTEXT_CAUSE))
         if (cause != I64{0}) {
             rt_text_push_word(result, I64{8250}, I64{2})  // ": "
             rt_text_append(result, rt_text_data(cause), rt_text_len(cause))
         }
     }
-    jet_rt_string_builder_finish(result)
+    result
 }
 
-#Export(c) jet_rt_handle_display_io_error: fn(value: I64) -> I64 {
-    jet_rt_handle_show_io_error(value)
-}
+#Export(c) jet_rt_handle_debug_io_error_into: fn(out: I64, value: I64) { jet_rt_string_builder_finish_into(out, rt_io_error_debug(value)) }
+
+#Export(c) jet_rt_handle_show_io_error_into: fn(out: I64, value: I64) { jet_rt_string_builder_finish_into(out, rt_io_error_show(value)) }
+
+#Export(c) jet_rt_handle_display_io_error_into: fn(out: I64, value: I64) { jet_rt_string_builder_finish_into(out, rt_io_error_show(value)) }

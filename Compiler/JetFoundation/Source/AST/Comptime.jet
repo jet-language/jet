@@ -82,41 +82,44 @@ FailureContract: enum {
     Inferred(success: Type, error: Type),
 }
 
-// #3708: no contract was written and sema proved the failure set empty;
-// the `ProvenUnreachable` carrier with inferred provenance.
-// No contract was written and sema inferred the
-// typed failures (one member or their union) that reach the function.
+// A `Default` contract is a written `Err!` on a function with a Jet body
+// (`-> T Err!`, unit `fn(…) Err!`): sema infers the failures the body lets
+// escape, and checks the body against `Err` until it has. A return that
+// writes no contract permits no errors (`ProvenUnreachable`), as a written
+// `Never!` does.
+// No contract was solved yet: sema proved the inferred failure set empty
+// (`InferredNever`), or inferred the typed failures (one member or their
+// union) that reach the function (`Inferred`).
 
 // The contract a written return type declares.
-failure_contract_from_return_type: fn(return_type: Type?) -> FailureContract Never! {
-    declared: return_type ?? return FailureContract.Default{success: Type.Named{name: "Unit"}, error: Type.Named{name: "Err"}}
+failure_contract_from_return_type: fn(return_type: Type?) -> FailureContract {
+    declared: return_type.copy() ?? return FailureContract.ProvenUnreachable{success: Type.Named{name: "Unit"}}
     if declared == {
-        .Named(name) -> {
-            if name == "Never" -> return FailureContract.DeclaredNever
-        }
+        .Never -> return FailureContract.DeclaredNever
         .Result(ok, err) -> {
-            if err == .Named(name) && name == "Never" {
+            if type_is_failure_inferred_mark(err) { return FailureContract.Default{success: ok, error: Type.Named{name: "Err"}} }
+            if err == .Never {
                 return FailureContract.ProvenUnreachable{success: ok}
             }
             return FailureContract.Explicit{success: ok, error: err}
         }
         .Option(success) -> return FailureContract.Optional{success: success}
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Named(_) -> {}
     }
-    FailureContract.Default{success: declared, error: Type.Named{name: "Err"}}
+    FailureContract.ProvenUnreachable{success: declared}
 }
 
-// Sema projects a solved contract onto the declaration with no written span, so
-// a span-less `T Never!` is the inferred-empty set and a span-less typed error
-// is an inferred union. The defaulted `run` keeps its span-less `Err!` as an
-// explicit contract.
-failure_contract_of_function: fn(return_type: Type?, return_type_span: Span?) -> FailureContract Never! {
+// Sema projects a solved contract onto a declaration whose body wrote
+// `Err!`, as a result with no written span: a span-less `T Never!` is the
+// inferred-empty set and a span-less typed error is an inferred union. The
+// program entry keeps its span-less `Err!` as an explicit contract.
+failure_contract_of_function: fn(return_type: Type?, return_type_span: Span?) -> FailureContract {
     contract: failure_contract_from_return_type(return_type)
-    if return_type_span != None -> return contract
+    if return_type_span != None || !(return_type == .Val(.Result(_, _))) { return contract }
     if contract == {
         .ProvenUnreachable(success) -> return FailureContract.InferredNever{success: success}
         .Explicit(success, error) -> {
-            if error == .Named(name) && name == "Err" -> return contract
+            if error == .Named(name) && name == "Err" { return contract }
             return FailureContract.Inferred{success: success, error: error}
         }
         .Default(_, _) | .Optional(_) | .DeclaredNever | .Converted(_, _, _) | .InferredNever(_) | .Inferred(_, _) -> {}
@@ -124,94 +127,119 @@ failure_contract_of_function: fn(return_type: Type?, return_type_span: Span?) ->
     contract
 }
 
+// The contract a declaration named `name` shows tools (doc, signature):
+// failure_contract_of_function's, except a top-level `run`'s. Its `Err!`,
+// written or the default of a `run` that writes no return, is `Err` itself
+// for its body (sema_entry_run_default_contract), and it still shows as the
+// `Err!` it has, not as an explicit `Err`.
+failure_contract_of_declaration: fn(name: String, return_type: Type?, return_type_span: Span?) -> FailureContract {
+    contract: failure_contract_of_function(return_type, return_type_span)
+    if name == "run" && contract == .Explicit(success, error) && error == (Type.Named{name: "Err"}) {
+        return FailureContract.Default{success: success, error: Type.Named{name: "Err"}}
+    }
+    contract
+}
+
+#Test("a top-level run's Err contract shows as the Err! it has") {
+    entry: Val(Type.Result{ok: Type.Named{name: "Unit"}, err: Type.Named{name: "Err"}})
+    assert_eq(failure_contract_source(failure_contract_of_declaration("run", entry, None)), "inferred Err!")
+    assert_eq(failure_contract_source(failure_contract_of_declaration("helper", entry, None)), "explicit Err!")
+}
+
 // The failure route a callable exposes to its callers.
-failure_contract_effective_type: fn(contract: FailureContract) -> Type Never! {
+failure_contract_effective_type: fn(contract: FailureContract) -> Type {
     if contract == {
-        .DeclaredNever -> Type.Named{name: "Never"}
-        .Default(success, error) | .Explicit(success, error) | .Inferred(success, error) -> Type.Result{ok: success, err: error}
-        .Optional(success) -> Type.Option{inner: success}
-        .Converted(success, _, target) -> Type.Result{ok: success, err: target}
-        .ProvenUnreachable(success) | .InferredNever(success) -> Type.Result{ok: success, err: Type.Named{name: "Never"}}
+        .DeclaredNever -> Type.Never
+        .Default(success, error) | .Explicit(success, error) | .Inferred(success, error) -> Type.Result{ok: success.copy(), err: error.copy()}
+        .Optional(success) -> Type.Option{inner: success.copy()}
+        .Converted(success, _, target) -> Type.Result{ok: success.copy(), err: target.copy()}
+        .ProvenUnreachable(success) | .InferredNever(success) -> Type.Result{ok: success.copy(), err: Type.Never}
     }
 }
 
 // The contract a reader is shown: the one the declaration wrote. Sema projects
-// a solved contract onto a declaration that wrote none (InferredNever,
-// Inferred); that declaration still has the implicit default `Err`, so tools
-// show the default and never the solved set.
-failure_contract_written: fn(contract: FailureContract) -> FailureContract Never! {
+// a solved contract onto a declaration whose body wrote `Err!`
+// (InferredNever, Inferred); that declaration still shows its `Err!`, never
+// the solved set.
+failure_contract_written: fn(contract: FailureContract) -> FailureContract {
     if contract == {
-        .InferredNever(success) | .Inferred(success, _) -> FailureContract.Default{success: success, error: Type.Named{name: "Err"}}
+        .InferredNever(success) | .Inferred(success, _) -> FailureContract.Default{success: success.copy(), error: Type.Named{name: "Err"}}
         // copy: `contract` is a read parameter; the caller keeps it and the result owns this one
         .Default(_, _) | .Optional(_) | .DeclaredNever | .Explicit(_, _) | .Converted(_, _, _) | .ProvenUnreachable(_) -> contract.copy()
     }
 }
 
-// The failure route tools render for a callable (failure_contract_written).
-failure_contract_shown_type: fn(contract: FailureContract) -> Type Never! {
-    failure_contract_effective_type(failure_contract_written(contract))
+// The failure route tools render for a callable (failure_contract_written):
+// a written `Err!` as written.
+failure_contract_shown_type: fn(contract: FailureContract) -> Type {
+    written: failure_contract_written(contract)
+    if written == .Default(success, _) { return Type.Result{ok: success, err: type_failure_inferred_mark()} }
+    failure_contract_effective_type(written)
 }
 
 // The name of the failure contract tools show for a callable: its shown
 // route (failure_contract_shown_type) with the error always spelled. A
-// signature's `-> Int` leaves the implicit default `Err` unwritten, but its
-// contract is `Int Err!`, as a unit one's is `Err!`.
-failure_contract_shown_name: fn(contract: FailureContract) -> String Never! {
+// signature's `-> Int` writes no contract, but its contract is `Int Never!`,
+// as a unit one's is `Never!`.
+failure_contract_shown_name: fn(contract: FailureContract) -> String {
     type_failure_name(failure_contract_shown_type(contract))
 }
 
 // The return a signature shows: the failure route the callable gives its
-// callers, as Jet writes it (type_name leaves the implicit default `Err`
-// unwritten), so a contract sema inferred shows the set it solved, its
-// types named as the source names them. A unit-success implicit default
-// writes no return type: None.
-failure_contract_signature_return: fn(contract: FailureContract) -> Type? Never! {
-    if contract == .Default(success, _) && success == (Type.Named{name: "Unit"}) -> return None
+// callers, as Jet writes it (type_name leaves a contract that permits no
+// errors unwritten), so a contract sema inferred shows the set it solved,
+// its types named as the source names them. A unit-success return that
+// permits no errors writes no return type: None.
+failure_contract_signature_return: fn(contract: FailureContract) -> Type? {
+    if contract == .ProvenUnreachable(success) && success == (Type.Named{name: "Unit"}) { return None }
     Val(type_identity_unqualified_nominals(failure_contract_effective_type(contract)))
 }
 
 #Test("a signature's return writes the failure its callers get") {
     written: Val(Span{start: 0, end: 1})
-    assert(failure_contract_signature_return(failure_contract_of_function(None, None)) == None, "a unit implicit default writes no return")
+    assert(failure_contract_signature_return(failure_contract_of_function(None, None)) == None, "a unit return that permits no errors writes no return")
     shown: fn(contract: FailureContract) -> String { type_name(failure_contract_signature_return(contract) ?? panic("no return")) }
     assert_eq(shown(failure_contract_of_function(Val(Type.Int), written)), "Int")
     assert_eq(shown(failure_contract_of_function(Val(Type.Result{ok: Type.Int, err: Type.Named{name: "Bad"}}), written)), "Int Bad!")
-    // Sema solved these contracts for declarations that wrote none.
+    assert_eq(shown(failure_contract_of_function(Val(Type.Result{ok: Type.Int, err: type_failure_inferred_mark()}), written)), "Int Err!")
+    // Sema solved these contracts for declarations whose bodies wrote `Err!`.
     assert_eq(shown(failure_contract_of_function(Val(Type.Result{ok: Type.Int, err: Type.Named{name: "module:3:app:src/geo.jet.Bad"}}), None)), "Int Bad!")
     assert_eq(shown(failure_contract_of_function(Val(Type.Result{ok: Type.Named{name: "Unit"}, err: Type.Named{name: "Bad"}}), None)), "Bad!")
-    assert_eq(shown(failure_contract_of_function(Val(Type.Result{ok: Type.Int, err: Type.Named{name: "Never"}}), None)), "Int Never!")
+    assert_eq(shown(failure_contract_of_function(Val(Type.Result{ok: Type.Int, err: Type.Never}), None)), "Int")
+    assert_eq(failure_contract_shown_name(failure_contract_of_function(Val(Type.Result{ok: Type.Int, err: Type.Never}), None)), "Int Err!")
+    assert_eq(failure_contract_shown_name(failure_contract_of_function(Val(Type.Int), written)), "Int Never!")
 }
 
 // Stable tooling projection of where the shown failure route came from;
 // consumers read this fact instead of reconstructing it from the rendered type.
 // Error contracts render in the suffix form only.
-failure_contract_source: fn(contract: FailureContract) -> String Never! {
+failure_contract_source: fn(contract: FailureContract) -> String {
     if failure_contract_written(contract) == {
-        .Default(_, _) -> "implicit default Err!"
+        .Default(_, _) -> "inferred Err!"
         .Optional(_) -> "optional success"
         .Explicit(_, error) -> "explicit {type_marked_name(error)}!"
         .Converted(_, source, target) -> "converted {type_name(source)} -> {type_name(target)}"
         .DeclaredNever -> "declared Never return"
-        .ProvenUnreachable(_) -> "explicit Never! (proven unreachable)"
-        .InferredNever(_) | .Inferred(_, _) -> "implicit default Err!"
+        .ProvenUnreachable(_) -> "no errors"
+        .InferredNever(_) | .Inferred(_, _) -> "inferred Err!"
     }
 }
 
-ast_comptime_key_type: fn(key: CtKey) -> Type Never! {
+ast_comptime_key_type: fn(key: CtKey) -> Type {
     if key == {
         .Int(_) | .BigInt(_) -> Type.Int
         .Str(_) -> Type.String
         .Bool(_) -> Type.Bool
         .Char(_) -> Type.Char
         .Tuple(fields) -> {
-            types: loop field in fields -> TypeTupleField{name: field.name, ty: ast_comptime_key_type(field.value)}
+            types: [loop field in fields { TypeTupleField{name: field.name.copy(), ty: ast_comptime_key_type(field.value)} }]
             Type.Tuple{fields: types}
         }
-        .Struct(name, _) | .Enum(name, _) -> Type.Named{name: name}
+        .Struct(name, _) | .Enum(name, _) -> Type.Named{name: name.copy()}
     }
 }
 
-ast_comptime_value_type: fn(value: CtValue) -> Type Never! {
+ast_comptime_value_type: fn(value: CtValue) -> Type {
     if value == {
         .Int(_) | .BigInt(_) -> Type.Int
         .Float(number) -> if number == {
@@ -222,15 +250,15 @@ ast_comptime_value_type: fn(value: CtValue) -> Type Never! {
         .Char(_) -> Type.Char
         .Str(_) -> Type.String
         .Bytes(_) -> Type.List{element: Type.IntN{signed: false, bits: 8}}
-        .List(values) -> Type.List{element: if values.len() == 0 -> Type.Int else -> ast_comptime_value_type(values[0])}
+        .List(values) -> Type.List{element: if values.len() == 0 { Type.Int } else { ast_comptime_value_type(values[0]) }}
         .Map(entries) -> if {
             entries.len() == 0 -> Type.Map{key: Type.String, key_span: None, value: Type.Int}
             else -> Type.Map{key: ast_comptime_key_type(entries[0].key), key_span: None, value: ast_comptime_value_type(entries[0].value)}
         }
-        .Struct(name, _) | .Enum(name, _, _) -> Type.Named{name: name}
+        .Struct(name, _) | .Enum(name, _, _) -> Type.Named{name: name.copy()}
         .Present(inner) -> Type.Option{inner: ast_comptime_value_type(inner)}
         .Failed(report) -> if report == {
-            .Clean(ty) -> Type.Option{inner: ty}
+            .Clean(ty) -> Type.Option{inner: ty.copy()}
             .Told(error) -> Type.Result{ok: Type.Int, err: ast_comptime_value_type(error)}
         }
         .Unit -> Type.Named{name: "Unit"}
@@ -241,15 +269,15 @@ ast_comptime_value_type: fn(value: CtValue) -> Type Never! {
 // One named site an expression walk visits: a call's name or an identifier
 // read, with its source span.
 ComptimeNameSite: struct {
-    name: String,
+    name: Name,
     span: Span,
 }
 
 // Every direct `Call` name in an expression tree, in visit order (shallow over
 // lambda and `#Impure` bodies, crossing `#run` blocks; `WalkOpts.PLAIN`).
-comptime_walk_calls: fn(expr: Expr) -> [ComptimeNameSite] Never! {
+comptime_walk_calls: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> [ComptimeNameSite] {
     ^sites: [ComptimeNameSite]{}
-    ast_comptime_walk_expr(expr, true, sites)
+    ast_comptime_walk_expr(tables, own, expr, true, ^sites)
     sites
 }
 
@@ -257,357 +285,645 @@ comptime_walk_calls: fn(expr: Expr) -> [ComptimeNameSite] Never! {
 // reads its enclosing names. A syntax walk only: function and type names are
 // identifiers too, so a consumer filters the names against its own
 // declarations; a lambda's own parameter is reported like any other name.
-comptime_walk_identifiers: fn(expr: Expr) -> [ComptimeNameSite] Never! {
+comptime_walk_identifiers: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> [ComptimeNameSite] {
     ^sites: [ComptimeNameSite]{}
-    ast_comptime_walk_expr(expr, false, sites)
+    ast_comptime_walk_expr(tables, own, expr, false, ^sites)
     sites
 }
 
 // The expression node walk under `WalkOpts.PLAIN`; `calls` picks the visited
 // node kind (Call names, else Ident reads).
-ast_comptime_walk_expr: fn(expr: Expr, calls: Bool, sites: ^[ComptimeNameSite]) Never! {
-    if expr == {
-        .Ident(name, span, _) -> {
-            if !calls -> sites.push(ComptimeNameSite{name: name, span: span})
+ast_comptime_walk_expr: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, calls: Bool, sites: ^[ComptimeNameSite]) {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, expr)
+            name: ident_view.name
+            span: ident_view.span
+            if !calls { sites.push(ComptimeNameSite{name: name, span: span}) }
         }
-        .Call(call, _) -> {
-            if calls -> sites.push(ComptimeNameSite{name: call.name, span: call.name_span})
-            loop arg in call.args -> ast_comptime_walk_expr(arg.expr, calls, sites)
+        .Call -> {
+            call_view: ast_over_expr_call(tables, own, expr)
+            call: call_view.call
+            if calls { sites.push(ComptimeNameSite{name: call.name, span: call.name_span}) }
+            loop arg in call.args { ast_comptime_walk_expr(tables, own, arg.expr, calls, ^sites) }
         }
-        .Str(parts, _, _) -> {
+        .Str -> {
+            str_view: ast_over_expr_str(tables, own, expr)
+            parts: str_view.parts
             loop part in parts {
-                if part == .Interp(inner, _) -> ast_comptime_walk_expr(inner, calls, sites)
+                if part == .Interp(inner, _) { ast_comptime_walk_expr(tables, own, inner, calls, ^sites) }
             }
         }
-        .ListLit(items, _, _) -> {
-            loop item in items -> ast_comptime_walk_expr(item, calls, sites)
+        .ListLit -> {
+            list_lit_view: ast_over_expr_list_lit(tables, own, expr)
+            items: list_lit_view.elements
+            loop item in items { ast_comptime_walk_expr(tables, own, item, calls, ^sites) }
         }
-        .CompareChain(operands, _, _, _, _) -> {
-            loop item in operands -> ast_comptime_walk_expr(item, calls, sites)
+        .CompareChain -> {
+            compare_chain_view: ast_over_expr_compare_chain(tables, own, expr)
+            operands: compare_chain_view.operands
+            loop item in operands { ast_comptime_walk_expr(tables, own, item, calls, ^sites) }
         }
-        .MemberSpread(base, _, _, _) -> ast_comptime_walk_expr(base, calls, sites)
-        .Spread(inner, _, _) | .Unary(_, inner, _, _) | .Deref(inner, _, _) | .RawOf(inner, _, _) | .Copy(inner, _, _) | .Place(inner, _, _, _) | .Field(inner, _, _, _) | .Tainted(inner, _, _, _) | .Present(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) | .Paren(inner, _, _) -> {
-            ast_comptime_walk_expr(inner, calls, sites)
+        .MemberSpread -> {
+            member_spread_view: ast_over_expr_member_spread(tables, own, expr)
+            base: member_spread_view.base
+            ast_comptime_walk_expr(tables, own, base, calls, ^sites)
         }
-        .Try(inner, _, _, note, _) -> {
-            ast_comptime_walk_expr(inner, calls, sites)
-            if note == .Val(context) -> ast_comptime_walk_expr(context, calls, sites)
+        .Spread -> {
+            spread_view: ast_over_expr_spread(tables, own, expr)
+            inner: spread_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
         }
-        .OptField(base, _, _, _, _, _) -> { ast_comptime_walk_expr(base, calls, sites) }
-        .Range(start, end, _, _, _) -> {
-            ast_comptime_walk_expr(start, calls, sites)
-            ast_comptime_walk_expr(end, calls, sites)
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, expr)
+            inner: unary_view.operand
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
         }
-        .MapLit(entries, _, _) -> {
+        .Deref -> {
+            deref_view: ast_over_expr_deref(tables, own, expr)
+            inner: deref_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .RawOf -> {
+            raw_of_view: ast_over_expr_raw_of(tables, own, expr)
+            inner: raw_of_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Copy -> {
+            copy_view: ast_over_expr_copy(tables, own, expr)
+            inner: copy_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Place -> {
+            place_view: ast_over_expr_place(tables, own, expr)
+            inner: place_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, expr)
+            inner: field_view.base
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Tainted -> {
+            tainted_view: ast_over_expr_tainted(tables, own, expr)
+            inner: tainted_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Present -> {
+            present_view: ast_over_expr_present(tables, own, expr)
+            inner: present_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Ok -> {
+            ok_view: ast_over_expr_ok(tables, own, expr)
+            inner: ok_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Err -> {
+            err_view: ast_over_expr_err(tables, own, expr)
+            inner: err_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expr)
+            inner: paren_view.value
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+        }
+        .Try -> {
+            try_view: ast_over_expr_try(tables, own, expr)
+            inner: try_view.value
+            note: try_view.context
+            ast_comptime_walk_expr(tables, own, inner, calls, ^sites)
+            if note == .Val(context) { ast_comptime_walk_expr(tables, own, context, calls, ^sites) }
+        }
+        .OptField -> {
+            opt_field_view: ast_over_expr_opt_field(tables, own, expr)
+            base: opt_field_view.base
+            ast_comptime_walk_expr(tables, own, base, calls, ^sites)
+        }
+        .Range -> {
+            range_view: ast_over_expr_range(tables, own, expr)
+            start: range_view.start
+            end: range_view.end
+            ast_comptime_walk_expr(tables, own, start, calls, ^sites)
+            ast_comptime_walk_expr(tables, own, end, calls, ^sites)
+        }
+        .MapLit -> {
+            map_lit_view: ast_over_expr_map_lit(tables, own, expr)
+            entries: map_lit_view.entries
             loop entry in entries {
-                ast_comptime_walk_expr(entry.key, calls, sites)
-                ast_comptime_walk_expr(entry.value, calls, sites)
+                ast_comptime_walk_expr(tables, own, entry.key, calls, ^sites)
+                ast_comptime_walk_expr(tables, own, entry.value, calls, ^sites)
             }
         }
-        .Index(base, index, _, _, _) -> {
-            ast_comptime_walk_expr(base, calls, sites)
-            ast_comptime_walk_expr(index, calls, sites)
+        .Index -> {
+            index_view: ast_over_expr_index(tables, own, expr)
+            base: index_view.base
+            index: index_view.index
+            ast_comptime_walk_expr(tables, own, base, calls, ^sites)
+            ast_comptime_walk_expr(tables, own, index, calls, ^sites)
         }
-        .Slice(base, start, end, range, _, _) -> {
-            ast_comptime_walk_expr(base, calls, sites)
-            if range == .Val(whole) -> ast_comptime_walk_expr(whole, calls, sites) else {
-                ast_comptime_walk_expr(start, calls, sites)
-                ast_comptime_walk_expr(end, calls, sites)
+        .Slice -> {
+            slice_view: ast_over_expr_slice(tables, own, expr)
+            base: slice_view.base
+            start: slice_view.start
+            end: slice_view.end
+            range: slice_view.range
+            ast_comptime_walk_expr(tables, own, base, calls, ^sites)
+            if range == .Val(whole) { ast_comptime_walk_expr(tables, own, whole, calls, ^sites) } else {
+                ast_comptime_walk_expr(tables, own, start, calls, ^sites)
+                ast_comptime_walk_expr(tables, own, end, calls, ^sites)
             }
         }
-        .Binary(_, left, right, _, _) -> {
-            ast_comptime_walk_expr(left, calls, sites)
-            ast_comptime_walk_expr(right, calls, sites)
+        .Binary -> {
+            binary_view: ast_over_expr_binary(tables, own, expr)
+            left: binary_view.left
+            right: binary_view.right
+            ast_comptime_walk_expr(tables, own, left, calls, ^sites)
+            ast_comptime_walk_expr(tables, own, right, calls, ^sites)
         }
-        .MethodCall(receiver, _, _, _, _, args, _) -> {
-            ast_comptime_walk_expr(receiver, calls, sites)
-            loop arg in args -> ast_comptime_walk_expr(arg.expr, calls, sites)
+        .MethodCall -> {
+            method_call_view: ast_over_expr_method_call(tables, own, expr)
+            receiver: method_call_view.receiver
+            args: method_call_view.args
+            ast_comptime_walk_expr(tables, own, receiver, calls, ^sites)
+            loop arg in args { ast_comptime_walk_expr(tables, own, arg.expr, calls, ^sites) }
         }
-        .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields -> ast_comptime_walk_expr(field.value, calls, sites)
+        .StructLit -> {
+            struct_lit_view: ast_over_expr_struct_lit(tables, own, expr)
+            fields: struct_lit_view.fields
+            loop field in fields { ast_comptime_walk_expr(tables, own, field.value, calls, ^sites) }
         }
-        .TypedLit(_, body, _, _) -> {
+        .TypedLit -> {
+            typed_lit_view: ast_over_expr_typed_lit(tables, own, expr)
+            body: typed_lit_view.body
             if body == {
                 .Fields(fields) -> {
-                    loop field in fields -> ast_comptime_walk_expr(field.value, calls, sites)
+                    loop field in fields { ast_comptime_walk_expr(tables, own, field.value, calls, ^sites) }
                 }
                 .Elements(elements) -> {
-                    loop element in elements -> ast_comptime_walk_expr(element, calls, sites)
+                    loop element in elements { ast_comptime_walk_expr(tables, own, element, calls, ^sites) }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        ast_comptime_walk_expr(entry.key, calls, sites)
-                        ast_comptime_walk_expr(entry.value, calls, sites)
+                        ast_comptime_walk_expr(tables, own, entry.key, calls, ^sites)
+                        ast_comptime_walk_expr(tables, own, entry.value, calls, ^sites)
                     }
                 }
-                .Value(value) -> ast_comptime_walk_expr(value, calls, sites)
+                .Value(value) -> ast_comptime_walk_expr(tables, own, value, calls, ^sites)
                 .ByteText(_) | .Empty -> {}
             }
         }
-        .EnumLit(_, _, _, args, _, _, _) -> {
+        .EnumLit -> {
+            enum_lit_view: ast_over_expr_enum_lit(tables, own, expr)
+            args: enum_lit_view.args
             loop arg in args {
                 if arg == {
-                    .Positional(value) -> { ast_comptime_walk_expr(value, calls, sites) }
-                    .Named(_, value) -> ast_comptime_walk_expr(value, calls, sites)
+                    .Positional(value) -> { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
+                    .Named(_, value) -> ast_comptime_walk_expr(tables, own, value, calls, ^sites)
                 }
             }
         }
-        .PatternTest(subject, pattern, _, _) -> {
-            ast_comptime_walk_expr(subject, calls, sites)
-            ast_comptime_walk_pattern(pattern, calls, sites)
+        .PatternTest -> {
+            pattern_test_view: ast_over_expr_pattern_test(tables, own, expr)
+            subject: pattern_test_view.subject
+            pattern: pattern_test_view.pattern
+            ast_comptime_walk_expr(tables, own, subject, calls, ^sites)
+            ast_comptime_walk_pattern(tables, own, pattern, calls, ^sites)
         }
-        .OrFallback(value, fallback, _, _, _) -> {
-            ast_comptime_walk_expr(value, calls, sites)
+        .OrFallback -> {
+            or_fallback_view: ast_over_expr_or_fallback(tables, own, expr)
+            value: or_fallback_view.value
+            fallback: or_fallback_view.fallback
+            ast_comptime_walk_expr(tables, own, value, calls, ^sites)
             if fallback == {
-                .Value(inner) -> { ast_comptime_walk_expr(inner, calls, sites) }
+                .Value(inner) -> { ast_comptime_walk_expr(tables, own, inner, calls, ^sites) }
                 .Return(returned, _) -> {
-                    if returned == .Val(inner) -> ast_comptime_walk_expr(inner, calls, sites)
+                    if returned == .Val(inner) { ast_comptime_walk_expr(tables, own, inner, calls, ^sites) }
                 }
                 .Block(body, tail, _) -> {
-                    ast_comptime_walk_stmts(body, calls, sites)
-                    if tail == .Val(inner) -> ast_comptime_walk_expr(inner, calls, sites)
+                    ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
+                    if tail == .Val(inner) { ast_comptime_walk_expr(tables, own, inner, calls, ^sites) }
                 }
                 .Panic(_, args) -> {
-                    loop arg in args -> ast_comptime_walk_expr(arg.expr, calls, sites)
+                    loop arg in args { ast_comptime_walk_expr(tables, own, arg.expr, calls, ^sites) }
                 }
                 .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
         }
-        .If(cond, then_body, then_value, else_body, else_value, _, _) -> {
-            ast_comptime_walk_expr(cond, calls, sites)
-            ast_comptime_walk_stmts(then_body, calls, sites)
-            ast_comptime_walk_expr(then_value, calls, sites)
-            ast_comptime_walk_stmts(else_body, calls, sites)
-            ast_comptime_walk_expr(else_value, calls, sites)
+        .If -> {
+            if_view: ast_over_expr_if(tables, own, expr)
+            cond: if_view.cond
+            then_body: if_view.then_body
+            then_value: if_view.then_value
+            else_body: if_view.else_body
+            else_value: if_view.else_value
+            ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, then_body.copy(), calls, ^sites)
+            ast_comptime_walk_expr(tables, own, then_value, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, else_body.copy(), calls, ^sites)
+            ast_comptime_walk_expr(tables, own, else_value, calls, ^sites)
         }
-        .TupleLit(fields, _, _, _) -> {
-            loop field in fields -> ast_comptime_walk_expr(field.value, calls, sites)
+        .TupleLit -> {
+            tuple_lit_view: ast_over_expr_tuple_lit(tables, own, expr)
+            fields: tuple_lit_view.fields
+            loop field in fields { ast_comptime_walk_expr(tables, own, field.value, calls, ^sites) }
         }
-        .CallValue(callee, args, _, _) -> {
-            ast_comptime_walk_expr(callee, calls, sites)
-            loop arg in args -> ast_comptime_walk_expr(arg.expr, calls, sites)
+        .CallValue -> {
+            call_value_view: ast_over_expr_call_value(tables, own, expr)
+            callee: call_value_view.callee
+            args: call_value_view.args
+            ast_comptime_walk_expr(tables, own, callee, calls, ^sites)
+            loop arg in args { ast_comptime_walk_expr(tables, own, arg.expr, calls, ^sites) }
         }
-        .PtrFromAddr(_, _, _, addr, _, _) -> { ast_comptime_walk_expr(addr, calls, sites) }
-        .Pipe(head, steps, _, _) -> {
-            ast_comptime_walk_expr(head, calls, sites)
-            loop step in steps -> ast_comptime_walk_expr(step.value, calls, sites)
+        .PtrFromAddr -> {
+            ptr_from_addr_view: ast_over_expr_ptr_from_addr(tables, own, expr)
+            addr: ptr_from_addr_view.addr
+            ast_comptime_walk_expr(tables, own, addr, calls, ^sites)
         }
-        .Lambda(lambda, _) -> {
+        .Pipe -> {
+            pipe_view: ast_over_expr_pipe(tables, own, expr)
+            head: pipe_view.head
+            steps: pipe_view.steps
+            ast_comptime_walk_expr(tables, own, head, calls, ^sites)
+            loop step in steps { ast_comptime_walk_expr(tables, own, step.value, calls, ^sites) }
+        }
+        .Lambda -> {
+            lambda_view: ast_over_expr_lambda(tables, own, expr)
+            lambda: lambda_view.lambda
             // Call names stay shallow over a lambda body (`WalkOpts.PLAIN`).
             if calls {
                 return
             }
             if lambda.body == {
-                .Expr(value) -> { ast_comptime_walk_expr(value, calls, sites) }
-                .Block(body) -> ast_comptime_walk_stmts(body, calls, sites)
+                .Expr(value) -> { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
+                .Block(body) -> ast_comptime_walk_stmts(tables, own, body, calls, ^sites)
             }
         }
-        .OptMethodCall(receiver, _, _, _, args, _, _) -> {
-            ast_comptime_walk_expr(receiver, calls, sites)
-            loop arg in args -> ast_comptime_walk_expr(arg.expr, calls, sites)
+        .OptMethodCall -> {
+            opt_method_call_view: ast_over_expr_opt_method_call(tables, own, expr)
+            receiver: opt_method_call_view.receiver
+            args: opt_method_call_view.args
+            ast_comptime_walk_expr(tables, own, receiver, calls, ^sites)
+            loop arg in args { ast_comptime_walk_expr(tables, own, arg.expr, calls, ^sites) }
         }
         // Literals and compile-time names have no children.
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .UnitLit | .Absent | .Todo | .NoElse | .ComptimeName | .TypeValue -> {}
     }
 }
 
-ast_comptime_walk_pattern: fn(pattern: Pattern, calls: Bool, sites: ^[ComptimeNameSite]) Never! {
-    if pattern == {
-        .Or(alternatives, _) -> {
-            loop alternative in alternatives -> ast_comptime_walk_pattern(alternative, calls, sites)
+ast_comptime_walk_pattern: fn(tables: ASTTables, own: ASTTables, pattern: PatternNode, calls: Bool, sites: ^[ComptimeNameSite]) {
+    if ast_over_pattern_kind(tables, own, pattern) == {
+        .Or -> {
+            or_view: ast_over_pattern_or(tables, own, pattern)
+            alternatives: or_view.alternatives
+            loop alternative in alternatives { ast_comptime_walk_pattern(tables, own, alternative, calls, ^sites) }
         }
-        .Struct(fields, _, _, _) -> {
+        .Struct -> {
+            struct_view: ast_over_pattern_struct(tables, own, pattern)
+            fields: struct_view.fields
             loop field in fields {
-                if field == .Value(_, _, value) -> ast_comptime_walk_expr(value, calls, sites)
-                if field == .Nested(_, _, inner) -> ast_comptime_walk_pattern(inner, calls, sites)
+                if field == .Value(_, _, value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
+                if field == .Nested(_, _, inner) { ast_comptime_walk_pattern(tables, own, inner, calls, ^sites) }
             }
         }
-        .Variant(_, slots, _, _) | .List(slots, _, _) -> {
-            loop slot in slots -> ast_comptime_walk_pattern_slot(slot, calls, sites)
+        .Variant -> {
+            variant_view: ast_over_pattern_variant(tables, own, pattern)
+            slots: variant_view.bindings
+            loop slot in slots { ast_comptime_walk_pattern_slot(tables, own, slot, calls, ^sites) }
         }
-        .Map(entries, _, _) -> {
+        .List -> {
+            list_view: ast_over_pattern_list(tables, own, pattern)
+            slots: list_view.items
+            loop slot in slots { ast_comptime_walk_pattern_slot(tables, own, slot, calls, ^sites) }
+        }
+        .Map -> {
+            map_view: ast_over_pattern_map(tables, own, pattern)
+            entries: map_view.entries
             loop entry in entries {
-                ast_comptime_walk_expr(entry.key, calls, sites)
-                ast_comptime_walk_pattern_slot(entry.slot, calls, sites)
+                ast_comptime_walk_expr(tables, own, entry.key, calls, ^sites)
+                ast_comptime_walk_pattern_slot(tables, own, entry.slot, calls, ^sites)
             }
         }
-        .Present(_, _, inner, _) | .Ok(_, _, inner, _) | .Err(_, _, inner, _) -> {
-            if inner == .Val(nested) -> ast_comptime_walk_pattern(nested, calls, sites)
+        .Present -> {
+            present_view: ast_over_pattern_present(tables, own, pattern)
+            inner: present_view.inner
+            if inner == .Val(nested) { ast_comptime_walk_pattern(tables, own, nested, calls, ^sites) }
         }
-        .Absent(_) | .Range(_, _, _) | .StrMatch(_, _) | .BinMatch(_, _) -> {}
+        .Ok -> {
+            ok_view: ast_over_pattern_ok(tables, own, pattern)
+            inner: ok_view.inner
+            if inner == .Val(nested) { ast_comptime_walk_pattern(tables, own, nested, calls, ^sites) }
+        }
+        .Err -> {
+            err_view: ast_over_pattern_err(tables, own, pattern)
+            inner: err_view.inner
+            if inner == .Val(nested) { ast_comptime_walk_pattern(tables, own, nested, calls, ^sites) }
+        }
+        .Absent | .Range | .StrMatch | .BinMatch -> {}
     }
 }
 
-ast_comptime_walk_pattern_slot: fn(slot: PatSlot, calls: Bool, sites: ^[ComptimeNameSite]) Never! {
+ast_comptime_walk_pattern_slot: fn(tables: ASTTables, own: ASTTables, slot: PatSlot, calls: Bool, sites: ^[ComptimeNameSite]) {
     if slot == {
-        .Value(value) -> { ast_comptime_walk_expr(value, calls, sites) }
-        .Nested(inner) -> { ast_comptime_walk_pattern(inner, calls, sites) }
-        .Named(_, _, inner) -> ast_comptime_walk_pattern_slot(inner, calls, sites)
+        .Value(value) -> { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
+        .Nested(inner) -> { ast_comptime_walk_pattern(tables, own, inner, calls, ^sites) }
+        .Named(_, _, inner) -> ast_comptime_walk_pattern_slot(tables, own, inner, calls, ^sites)
         .Wildcard | .Bind(_, _) | .Range(_, _) | .Rest(_) -> {}
     }
 }
 
-ast_comptime_walk_stmts: fn(body: [Stmt], calls: Bool, sites: ^[ComptimeNameSite]) Never! {
-    loop statement in body -> ast_comptime_walk_stmt(statement, calls, sites)
+ast_comptime_walk_stmts: fn(tables: ASTTables, own: ASTTables, body: [StmtNode], calls: Bool, sites: ^[ComptimeNameSite]) {
+    loop statement in body { ast_comptime_walk_stmt(tables, own, statement, calls, ^sites) }
 }
 
 // `#Impure` and `#AssumeDet` bodies and switched-off statements are skipped;
 // `#run` blocks are crossed.
-ast_comptime_walk_stmt: fn(statement: Stmt, calls: Bool, sites: ^[ComptimeNameSite]) Never! {
-    if statement == {
-        .Expr(value) | .DeferClose(value, _) | .Yield(value, _) | .BreakValue(value, _) | .BreakLabelValue(_, _, value, _) -> {
-            ast_comptime_walk_expr(value, calls, sites)
+ast_comptime_walk_stmt: fn(tables: ASTTables, own: ASTTables, statement: StmtNode, calls: Bool, sites: ^[ComptimeNameSite]) {
+    if ast_over_stmt_kind(tables, own, statement) == {
+        .Expr -> {
+            expr_view: ast_over_stmt_expr(tables, own, statement)
+            value: expr_view.expr
+            ast_comptime_walk_expr(tables, own, value, calls, ^sites)
         }
-        .Val(binding) -> { ast_comptime_walk_expr(binding.init, calls, sites) }
-        .Assign(target, _, _, value) -> {
+        .DeferClose -> {
+            defer_close_view: ast_over_stmt_defer_close(tables, own, statement)
+            value: defer_close_view.close
+            ast_comptime_walk_expr(tables, own, value, calls, ^sites)
+        }
+        .Yield -> {
+            yield_view: ast_over_stmt_yield(tables, own, statement)
+            value: yield_view.value
+            ast_comptime_walk_expr(tables, own, value, calls, ^sites)
+        }
+        .BreakValue -> {
+            break_value_view: ast_over_stmt_break_value(tables, own, statement)
+            value: break_value_view.value
+            ast_comptime_walk_expr(tables, own, value, calls, ^sites)
+        }
+        .BreakLabelValue -> {
+            break_label_value_view: ast_over_stmt_break_label_value(tables, own, statement)
+            value: break_label_value_view.value
+            ast_comptime_walk_expr(tables, own, value, calls, ^sites)
+        }
+        .Val -> {
+            val_view: ast_over_stmt_val(tables, own, statement)
+            binding: val_view.binding
+            ast_comptime_walk_expr(tables, own, binding.init, calls, ^sites)
+        }
+        .Assign -> {
+            assign_view: ast_over_stmt_assign(tables, own, statement)
+            target: ast_over_lvalue(tables, own, assign_view.place)
+            value: assign_view.value
             if target == {
                 .Index(base, index, _, _) -> {
-                    ast_comptime_walk_expr(base, calls, sites)
-                    ast_comptime_walk_expr(index, calls, sites)
+                    ast_comptime_walk_expr(tables, own, base, calls, ^sites)
+                    ast_comptime_walk_expr(tables, own, index, calls, ^sites)
                 }
-                .Field(base, _, _) -> { ast_comptime_walk_expr(base, calls, sites) }
+                .Field(base, _, _) -> { ast_comptime_walk_expr(tables, own, base, calls, ^sites) }
                 .Local(_, _) -> {}
             }
-            ast_comptime_walk_expr(value, calls, sites)
+            ast_comptime_walk_expr(tables, own, value, calls, ^sites)
         }
-        .Return(returned, _) -> {
-            if returned == .Val(value) -> ast_comptime_walk_expr(value, calls, sites)
+        .Return -> {
+            return_view: ast_over_stmt_return(tables, own, statement)
+            returned: return_view.value
+            if returned == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
         }
-        .While(cond, body, _, _, _) -> {
-            ast_comptime_walk_expr(cond, calls, sites)
-            ast_comptime_walk_stmts(body, calls, sites)
+        .While -> {
+            while_view: ast_over_stmt_while(tables, own, statement)
+            cond: while_view.cond
+            body: while_view.body
+            ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
-        .For(_, _, _, kind, body, _, _, _, _) -> {
+        .For -> {
+            for_view: ast_over_stmt_for(tables, own, statement)
+            kind: for_view.kind
+            body: for_view.body
             if kind == {
                 .Range(start, end, step, _) -> {
-                    ast_comptime_walk_expr(start, calls, sites)
-                    ast_comptime_walk_expr(end, calls, sites)
-                    if step == .Val(value) -> ast_comptime_walk_expr(value, calls, sites)
+                    ast_comptime_walk_expr(tables, own, start, calls, ^sites)
+                    ast_comptime_walk_expr(tables, own, end, calls, ^sites)
+                    if step == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
                 }
-                .In(collection, step) -> {
-                    ast_comptime_walk_expr(collection, calls, sites)
-                    if step == .Val(value) -> ast_comptime_walk_expr(value, calls, sites)
+                .In(collection, step, _) | .InMut(collection, step, _) -> {
+                    ast_comptime_walk_expr(tables, own, collection, calls, ^sites)
+                    if step == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
                 }
             }
-            ast_comptime_walk_stmts(body, calls, sites)
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
-        .Switch(subject, arms, else_body, _) | .ComptimeSwitch(subject, arms, else_body, _) -> {
-            ast_comptime_walk_expr(subject, calls, sites)
+        .Switch -> {
+            switch_view: ast_over_stmt_switch(tables, own, statement)
+            subject: switch_view.subject
+            arms: switch_view.arms
+            else_body: switch_view.else_body
+            ast_comptime_walk_expr(tables, own, subject, calls, ^sites)
             loop arm in arms {
-                ast_comptime_walk_expr(arm.cond, calls, sites)
-                ast_comptime_walk_stmts(arm.body, calls, sites)
+                ast_comptime_walk_expr(tables, own, arm.cond, calls, ^sites)
+                ast_comptime_walk_stmts(tables, own, arm.body, calls, ^sites)
             }
-            if else_body == .Val(body) -> ast_comptime_walk_stmts(body, calls, sites)
+            if else_body == .Val(body) { ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites) }
         }
-        .CountedLoop(init, cond, step, body, _, _, _) -> {
-            ast_comptime_walk_expr(init.init, calls, sites)
-            ast_comptime_walk_expr(cond, calls, sites)
-            if step == .Val(value) -> ast_comptime_walk_stmt(value, calls, sites)
-            ast_comptime_walk_stmts(body, calls, sites)
+        .ComptimeSwitch -> {
+            comptime_switch_view: ast_over_stmt_comptime_switch(tables, own, statement)
+            subject: comptime_switch_view.subject
+            arms: comptime_switch_view.arms
+            else_body: comptime_switch_view.else_body
+            ast_comptime_walk_expr(tables, own, subject, calls, ^sites)
+            loop arm in arms {
+                ast_comptime_walk_expr(tables, own, arm.cond, calls, ^sites)
+                ast_comptime_walk_stmts(tables, own, arm.body, calls, ^sites)
+            }
+            if else_body == .Val(body) { ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites) }
         }
-        .Unsafe(_, audit, body, _) -> {
-            if audit == .Val(value) -> ast_comptime_walk_expr(value, calls, sites)
-            ast_comptime_walk_stmts(body, calls, sites)
+        .CountedLoop -> {
+            counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
+            init: counted_loop_view.init
+            cond: counted_loop_view.cond
+            step: counted_loop_view.step
+            body: counted_loop_view.body
+            ast_comptime_walk_expr(tables, own, init.init, calls, ^sites)
+            ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
+            if step == .Val(value) { ast_comptime_walk_stmt(tables, own, value, calls, ^sites) }
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
-        .ComptimeIf(cond, _, then_body, else_body, _, _) -> {
-            ast_comptime_walk_expr(cond, calls, sites)
-            ast_comptime_walk_stmts(then_body, calls, sites)
-            if else_body == .Val(body) -> ast_comptime_walk_stmts(body, calls, sites)
+        .Unsafe -> {
+            unsafe_view: ast_over_stmt_unsafe(tables, own, statement)
+            audit: unsafe_view.audit_expr
+            body: unsafe_view.body
+            if audit == .Val(value) { ast_comptime_walk_expr(tables, own, value, calls, ^sites) }
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
-        .ContextBlock(fields, body, _) -> {
-            loop field in fields -> ast_comptime_walk_expr(field.value, calls, sites)
-            ast_comptime_walk_stmts(body, calls, sites)
+        .ComptimeIf -> {
+            comptime_if_view: ast_over_stmt_comptime_if(tables, own, statement)
+            cond: comptime_if_view.cond
+            then_body: comptime_if_view.then_body
+            else_body: comptime_if_view.else_body
+            ast_comptime_walk_expr(tables, own, cond, calls, ^sites)
+            ast_comptime_walk_stmts(tables, own, then_body.copy(), calls, ^sites)
+            if else_body == .Val(body) { ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites) }
         }
-        .ScopeMember(_, _, args, _, body, _, _, _) -> {
-            loop arg in args -> ast_comptime_walk_expr(arg, calls, sites)
-            ast_comptime_walk_stmts(body, calls, sites)
+        .ContextBlock -> {
+            context_block_view: ast_over_stmt_context_block(tables, own, statement)
+            fields: context_block_view.fields
+            body: context_block_view.body
+            loop field in fields { ast_comptime_walk_expr(tables, own, field.value, calls, ^sites) }
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
-        .ComptimeBlock(body, _, _) -> { ast_comptime_walk_stmts(body, calls, sites) }
-        .Switched(marker, body, _) -> {
-            if marker.name != "Off" -> ast_comptime_walk_stmts(body, calls, sites)
+        .ScopeMember -> {
+            scope_member_view: ast_over_stmt_scope_member(tables, own, statement)
+            args: scope_member_view.args
+            body: scope_member_view.body
+            loop arg in args { ast_comptime_walk_expr(tables, own, arg, calls, ^sites) }
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
-        .Loop(body, _, _, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .Live(body, _) | .Transact(_, _, body, _, _) -> {
-            ast_comptime_walk_stmts(body, calls, sites)
+        .ComptimeBlock -> {
+            comptime_block_view: ast_over_stmt_comptime_block(tables, own, statement)
+            body: comptime_block_view.body
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
+        }
+        .Switched -> {
+            switched_view: ast_over_stmt_switched(tables, own, statement)
+            marker: switched_view.marker
+            body: switched_view.body
+            if marker.name != NAME_OFF { ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites) }
+        }
+        .Loop -> {
+            loop_view: ast_over_stmt_loop(tables, own, statement)
+            body: loop_view.body
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
+        }
+        .Reactive -> {
+            reactive_view: ast_over_stmt_reactive(tables, own, statement)
+            body: reactive_view.body
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
+        }
+        .Shield -> {
+            shield_view: ast_over_stmt_shield(tables, own, statement)
+            body: shield_view.body
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
+        }
+        .Defer -> {
+            defer_view: ast_over_stmt_defer(tables, own, statement)
+            body: defer_view.body
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
+        }
+        .Region -> {
+            region_view: ast_over_stmt_region(tables, own, statement)
+            body: region_view.body
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
+        }
+        .Policy -> {
+            policy_view: ast_over_stmt_policy(tables, own, statement)
+            body: policy_view.body
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
+        }
+        .TaskGroup -> {
+            task_group_view: ast_over_stmt_task_group(tables, own, statement)
+            body: task_group_view.body
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
+        }
+        .Layout -> {
+            layout_view: ast_over_stmt_layout(tables, own, statement)
+            body: layout_view.body
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
+        }
+        .AuthorityScope -> {
+            authority_scope_view: ast_over_stmt_authority_scope(tables, own, statement)
+            body: authority_scope_view.body
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
+        }
+        .Live -> {
+            live_view: ast_over_stmt_live(tables, own, statement)
+            body: live_view.body
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
+        }
+        .Transact -> {
+            transact_view: ast_over_stmt_transact(tables, own, statement)
+            body: transact_view.body
+            ast_comptime_walk_stmts(tables, own, body.copy(), calls, ^sites)
         }
         // `#Impure` and `#AssumeDet` bodies are suppressed under PLAIN.
-        .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) | .Impure(_, _, _, _) | .AssumeDet(_, _, _, _) -> {}
+        .Break | .Continue | .BreakLabel | .ContinueLabel | .Impure | .AssumeDet -> {}
     }
 }
 
 // The deterministic scalar or record key a value names, or None for a value
 // that cannot key a map.
-ast_comptime_key_from_value: fn(value: CtValue) -> CtKey? Never! {
+ast_comptime_key_from_value: fn(value: CtValue) -> CtKey? {
     if value == {
         .Int(number) -> Val(ast_comptime_integer_key(number))
         .BigInt(decimal) -> {
-            number: Int.parse(decimal) ?? return None
+            number: Int.parse(decimal) !! return None
             Val(ast_comptime_integer_key(number))
         }
-        .Str(text) -> Val(CtKey.Str{value: text})
+        .Str(text) -> Val(CtKey.Str{value: text.copy()})
         .Bool(flag) -> Val(CtKey.Bool{value: flag})
         .Char(code) -> Val(CtKey.Char{value: code})
         .Struct(type_name, fields) -> {
             ^keys: [NamedCtKey]{}
             loop field in fields {
-                if ast_comptime_memo_storage_name(field.name) -> next
+                if ast_comptime_memo_storage_name(field.name) { skip }
                 key: ast_comptime_key_from_value(field.value) ?? return None
-                keys.push(NamedCtKey{name: field.name, value: key})
+                keys.push(NamedCtKey{name: field.name.copy(), value: key})
             }
             if type_name == "tuple" || type_name.starts_with("JetTup_") || type_name.starts_with("(") {
                 return Val(CtKey.Tuple{fields: keys})
             }
-            Val(CtKey.Struct{type_name: type_name, fields: keys})
+            Val(CtKey.Struct{type_name: type_name.copy(), fields: keys})
         }
         .Enum(type_name, variant, args) -> {
-            if type_name == "" || args.len() != 0 -> return None
-            Val(CtKey.Enum{type_name: type_name, variant: variant})
+            if type_name == "" || args.len() != 0 { return None }
+            Val(CtKey.Enum{type_name: type_name.copy(), variant: variant.copy()})
         }
         .Float(_) | .Bytes(_) | .List(_) | .Map(_) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> None
     }
 }
 
 // An Int outside the i64 word is keyed by its BigInt decimal.
-ast_comptime_integer_key: fn(number: Int) -> CtKey Never! {
+ast_comptime_integer_key: fn(number: Int) -> CtKey {
     if number < -9223372036854775807 - 1 || number > 9223372036854775807 {
         return CtKey.BigInt{decimal: "{number}"}
     }
     CtKey.Int{value: number}
 }
 
-ast_comptime_key_to_value: fn(key: CtKey) -> CtValue Never! {
+ast_comptime_key_to_value: fn(key: CtKey) -> CtValue {
     if key == {
         .Int(number) -> CtValue.Int{value: number}
-        .BigInt(decimal) -> CtValue.BigInt{value: decimal}
-        .Str(text) -> CtValue.Str{value: text}
+        .BigInt(decimal) -> CtValue.BigInt{value: decimal.copy()}
+        .Str(text) -> CtValue.Str{value: text.copy()}
         .Bool(flag) -> CtValue.Bool{value: flag}
         .Char(code) -> CtValue.Char{value: code}
         .Tuple(fields) -> CtValue.Struct{type_name: "tuple", fields: ast_comptime_key_field_values(fields)}
-        .Struct(type_name, fields) -> CtValue.Struct{type_name: type_name, fields: ast_comptime_key_field_values(fields)}
-        .Enum(type_name, variant) -> CtValue.Enum{type_name: type_name, variant: variant, args: [CtEnumArg]{}}
+        .Struct(type_name, fields) -> CtValue.Struct{type_name: type_name.copy(), fields: ast_comptime_key_field_values(fields)}
+        .Enum(type_name, variant) -> CtValue.Enum{type_name: type_name.copy(), variant: variant.copy(), args: [CtEnumArg]{}}
     }
 }
 
-ast_comptime_key_field_values: fn(fields: [NamedCtKey]) -> [NamedCtValue] Never! {
-    values: loop field in fields -> NamedCtValue{name: field.name, value: ast_comptime_key_to_value(field.value)}
+ast_comptime_key_field_values: fn(fields: [NamedCtKey]) -> [NamedCtValue] {
+    values: [loop field in fields { NamedCtValue{name: field.name.copy(), value: ast_comptime_key_to_value(field.value)} }]
     values
 }
 
 // Kind rank Int, String, Bool, Char, Record; records compare their field values
 // in order, then by length; an enum key is its variant text. Negative, zero, or
 // positive as `left` sorts before, with, or after `right`.
-ast_comptime_key_compare: fn(left: CtKey, right: CtKey) -> Int Never! {
+ast_comptime_key_compare: fn(left: CtKey, right: CtKey) -> Int {
     left_rank: ast_comptime_key_rank(left)
     right_rank: ast_comptime_key_rank(right)
-    if left_rank != right_rank -> return if left_rank < right_rank -> -1 else -> 1
+    if left_rank != right_rank { return if left_rank < right_rank { -1 } else { 1 } }
     if left_rank == 5 {
         left_fields: ast_comptime_key_record(left)
         right_fields: ast_comptime_key_record(right)
         loop index in 0..<left_fields.len() {
-            if index >= right_fields.len() -> return 1
+            if index >= right_fields.len() { return 1 }
             order: ast_comptime_key_compare(left_fields[index].value, right_fields[index].value)
-            if order != 0 -> return order
+            if order != 0 { return order }
         }
-        return if left_fields.len() < right_fields.len() -> -1 else -> 0
+        return if left_fields.len() < right_fields.len() { -1 } else { 0 }
     }
     if left == .Int(left_number) {
         if right == .Int(right_number) {
@@ -617,11 +933,11 @@ ast_comptime_key_compare: fn(left: CtKey, right: CtKey) -> Int Never! {
                 else -> 0
             }
         }
-        if right == .BigInt(decimal) -> return if decimal.starts_with("-") -> 1 else -> -1
+        if right == .BigInt(decimal) { return if decimal.starts_with("-") { 1 } else { -1 } }
     }
     if left == .BigInt(decimal) {
-        if right == .BigInt(right_decimal) -> return big_integer_key_compare(decimal, right_decimal)
-        if right == .Int(_) -> return if decimal.starts_with("-") -> -1 else -> 1
+        if right == .BigInt(right_decimal) { return big_integer_key_compare(decimal, right_decimal) }
+        if right == .Int(_) { return if decimal.starts_with("-") { -1 } else { 1 } }
     }
     if left == .Bool(left_flag) {
         if right == .Bool(right_flag) {
@@ -640,7 +956,7 @@ ast_comptime_key_compare: fn(left: CtKey, right: CtKey) -> Int Never! {
     ast_comptime_bytes_compare(ast_comptime_key_text(left).bytes(), ast_comptime_key_text(right).bytes())
 }
 
-ast_comptime_key_rank: fn(key: CtKey) -> Int Never! {
+ast_comptime_key_rank: fn(key: CtKey) -> Int {
     if key == {
         .Int(_) | .BigInt(_) -> 0
         .Str(_) | .Enum(_, _) -> 2
@@ -650,14 +966,14 @@ ast_comptime_key_rank: fn(key: CtKey) -> Int Never! {
     }
 }
 
-ast_comptime_key_record: fn(key: CtKey) -> [NamedCtKey] Never! {
+ast_comptime_key_record: fn(key: CtKey) -> [NamedCtKey] {
     if key == {
         .Tuple(fields) | .Struct(_, fields) -> fields
         .Int(_) | .BigInt(_) | .Str(_) | .Bool(_) | .Char(_) | .Enum(_, _) -> [NamedCtKey]{}
     }
 }
 
-ast_comptime_key_text: fn(key: CtKey) -> String Never! {
+ast_comptime_key_text: fn(key: CtKey) -> String {
     if key == {
         .Str(text) -> text
         .Enum(_, variant) -> variant
@@ -666,38 +982,38 @@ ast_comptime_key_text: fn(key: CtKey) -> String Never! {
 }
 
 // Lexicographic over the UTF-8 bytes.
-ast_comptime_bytes_compare: fn(left: [U8], right: [U8]) -> Int Never! {
+ast_comptime_bytes_compare: fn(left: [U8], right: [U8]) -> Int {
     loop index in 0..<left.len() {
-        if index >= right.len() -> return 1
-        if left[index] != right[index] -> return if left[index] < right[index] -> -1 else -> 1
+        if index >= right.len() { return 1 }
+        if left[index] != right[index] { return if left[index] < right[index] { -1 } else { 1 } }
     }
-    if left.len() < right.len() -> return -1
+    if left.len() < right.len() { return -1 }
     0
 }
 
 // Generated memo storage fields.
-ast_comptime_memo_storage_name: fn(field: String) -> Bool Never! {
+ast_comptime_memo_storage_name: fn(field: String) -> Bool {
     field.starts_with("__jet___memo_")
 }
 
 // The Display rendering `print` and string interpolation give a compile-time
 // value. Nominal values render the compiled program's derived `Debug` spelling
 // (I2).
-ast_comptime_value_show: fn(value: CtValue) -> String Never! {
+ast_comptime_value_show: fn(value: CtValue) -> String {
     if value == {
         .Int(number) -> "{number}"
         .Float(number) -> ast_comptime_float_text(number)
-        .Bool(flag) -> if flag -> "true" else -> "false"
+        .Bool(flag) -> if flag { "true" } else { "false" }
         .Char(code) -> "{code}"
         .Str(text) -> text
         .BigInt(decimal) -> decimal
         .Bytes(bytes) -> ast_comptime_bytes_list(bytes)
         .List(values) -> {
-            parts: loop item in values -> ast_comptime_value_show(item)
+            parts: [loop item in values { ast_comptime_value_show(item) }]
             "[{parts.join(", ")}]"
         }
         .Map(entries) -> {
-            parts: loop entry in entries -> "{ast_comptime_value_show(ast_comptime_key_to_value(entry.key))}: {ast_comptime_value_show(entry.value)}"
+            parts: [loop entry in entries { "{ast_comptime_value_show(ast_comptime_key_to_value(entry.key))}: {ast_comptime_value_show(entry.value)}" }]
             "[{parts.join(", ")}]"
         }
         .Present(inner) -> ast_comptime_value_show(inner)
@@ -707,7 +1023,7 @@ ast_comptime_value_show: fn(value: CtValue) -> String Never! {
         }
         .Struct(_, _) -> ast_comptime_value_debug(value)
         .Enum(type_name, variant, args) -> {
-            if type_name == "Loadable" -> return ast_comptime_loadable(variant, args, false)
+            if type_name == "Loadable" { return ast_comptime_loadable(variant, args, false) }
             ast_comptime_value_debug(value)
         }
         .Unit -> ""
@@ -717,21 +1033,21 @@ ast_comptime_value_show: fn(value: CtValue) -> String Never! {
 
 // The `{:?}` spelling of the compiled program's derived `Debug`, used for
 // values nested in a nominal.
-ast_comptime_value_debug: fn(value: CtValue) -> String Never! {
+ast_comptime_value_debug: fn(value: CtValue) -> String {
     if value == {
         .Int(number) -> "{number}"
         .Float(number) -> ast_comptime_float_text(number)
-        .Bool(flag) -> if flag -> "true" else -> "false"
+        .Bool(flag) -> if flag { "true" } else { "false" }
         .Char(code) -> "'{ast_comptime_debug_escape("{code}", true)}'"
         .Str(text) -> "\"{ast_comptime_debug_escape(text, false)}\""
         .BigInt(decimal) -> decimal
         .Bytes(bytes) -> ast_comptime_bytes_list(bytes)
         .List(values) -> {
-            parts: loop item in values -> ast_comptime_value_debug(item)
+            parts: [loop item in values { ast_comptime_value_debug(item) }]
             "[{parts.join(", ")}]"
         }
         .Map(entries) -> {
-            parts: loop entry in entries -> "{ast_comptime_value_debug(ast_comptime_key_to_value(entry.key))}: {ast_comptime_value_debug(entry.value)}"
+            parts: [loop entry in entries { "{ast_comptime_value_debug(ast_comptime_key_to_value(entry.key))}: {ast_comptime_value_debug(entry.value)}" }]
             ["{{", parts.join(", "), "}}"].join("")
         }
         .Present(inner) -> "Ok({ast_comptime_value_debug(inner)})"
@@ -743,29 +1059,29 @@ ast_comptime_value_debug: fn(value: CtValue) -> String Never! {
             mangled: ast_comptime_generated_path(ast_comptime_generated_suffix(type_name))
             ^parts: [String]{}
             loop field in fields {
-                if ast_comptime_memo_storage_name(field.name) -> next
+                if ast_comptime_memo_storage_name(field.name) { skip }
                 parts.push("{ast_comptime_generated_name(ast_comptime_generated_suffix(field.name))}: {ast_comptime_value_debug(field.value)}")
             }
-            if parts.len() == 0 -> return mangled
+            if parts.len() == 0 { return mangled }
             "{mangled} {{ {parts.join(", ")} }}"
         }
         .Enum(type_name, variant, args) -> {
-            if type_name == "Loadable" -> return ast_comptime_loadable(variant, args, true)
+            if type_name == "Loadable" { return ast_comptime_loadable(variant, args, true) }
             mangled: ast_comptime_generated_path(variant)
-            if args.len() == 0 -> return mangled
+            if args.len() == 0 { return mangled }
             ^labeled: true
             loop arg in args {
-                if arg.label == None -> labeled = false
+                if arg.label == None { labeled = false }
             }
             if labeled {
                 ^parts: [String]{}
                 loop arg in args {
-                    label: arg.label ?? ""
+                    label: arg.label.copy() ?? ""
                     parts.push("{label}: {ast_comptime_value_debug(arg.value)}")
                 }
                 return "{mangled} {{ {parts.join(", ")} }}"
             }
-            parts: loop arg in args -> ast_comptime_value_debug(arg.value)
+            parts: [loop arg in args { ast_comptime_value_debug(arg.value) }]
             "{mangled}({parts.join(", ")})"
         }
         .Unit -> "()"
@@ -774,29 +1090,29 @@ ast_comptime_value_debug: fn(value: CtValue) -> String Never! {
 }
 
 // `Loadable` renders its source variant names.
-ast_comptime_loadable: fn(variant: String, args: [CtEnumArg], debug: Bool) -> String Never! {
+ast_comptime_loadable: fn(variant: String, args: [CtEnumArg], debug_value: Bool) -> String {
     if (variant == "Loaded" || variant == "Failed") && args.len() > 0 {
-        inner: if debug -> ast_comptime_value_debug(args[0].value) else -> ast_comptime_value_show(args[0].value)
+        inner: if debug_value { ast_comptime_value_debug(args[0].value) } else { ast_comptime_value_show(args[0].value) }
         return "{variant}({inner})"
     }
     variant.copy()
 }
 
 // A compile-time Float's `Debug` rendering, which Jet's Float interpolation matches.
-ast_comptime_float_text: fn(number: CtFloat) -> String Never! {
+ast_comptime_float_text: fn(number: CtFloat) -> String {
     if number == {
         .F32(value) -> "{value}"
         .F64(value) -> "{value}"
     }
 }
 
-ast_comptime_bytes_list: fn(bytes: [U8]) -> String Never! {
-    parts: loop byte in bytes -> "{Int{byte}}"
+ast_comptime_bytes_list: fn(bytes: [U8]) -> String {
+    parts: [loop byte in bytes { "{Int{byte}}" }]
     "[{parts.join(", ")}]"
 }
 
 // `Debug` escaping inside a quoted string (`"`) or char (`'`) literal.
-ast_comptime_debug_escape: fn(text: String, in_char: Bool) -> String Never! {
+ast_comptime_debug_escape: fn(text: String, in_char: Bool) -> String {
     ^out: [U8]{}
     loop byte in text.bytes() {
         escaped: if {
@@ -808,32 +1124,32 @@ ast_comptime_debug_escape: fn(text: String, in_char: Bool) -> String Never! {
             byte == (U8{39}) && in_char -> U8{39}
             else -> U8{0}
         }
-        if escaped == (U8{0}) -> out.push(byte) else {
+        if escaped == (U8{0}) { out.push(byte) } else {
             out.push(U8{92})
             out.push(escaped)
         }
     }
-    String.from_bytes(out) ?? text
+    String.from_bytes(out) !! text.copy()
 }
 
 // Generated-name-prefix names: `generated_name` prefixes a plain name once,
 // `generated_suffix` drops the prefix, and `generated_path` encodes a path
 // identity as one injective identifier suffix.
-ast_comptime_generated_name: fn(name: String) -> String Never! {
-    if name.starts_with("__jet_") -> return name.copy()
+ast_comptime_generated_name: fn(name: String) -> String {
+    if name.starts_with("__jet_") { return name.copy() }
     "__jet_{name}"
 }
 
-ast_comptime_generated_suffix: fn(name: String) -> String Never! { name.removeprefix("__jet_") }
+ast_comptime_generated_suffix: fn(name: String) -> String { name.removeprefix("__jet_") }
 
-ast_comptime_generated_path: fn(name: String) -> String Never! {
-    hex: "0123456789abcdef".bytes()
+ast_comptime_generated_path: fn(name: String) -> String {
+    hex_here: "0123456789abcdef".bytes()
     ^out: "__jet_".bytes()
     loop byte in name.bytes() {
         alphanumeric: (byte >= (U8{48}) && byte <= (U8{57})) || (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{97}) && byte <= (U8{122}))
         if alphanumeric {
             out.push(byte)
-            next
+            skip
         }
         out.push(U8{95})
         if {
@@ -846,10 +1162,46 @@ ast_comptime_generated_path: fn(name: String) -> String Never! {
             else -> {
                 code: Int{byte}
                 out.push(U8{120})
-                out.push(hex[code /% 16])
-                out.push(hex[code % 16])
+                out.push(hex_here[code /% 16])
+                out.push(hex_here[code % 16])
             }
         }
     }
-    String.from_bytes(out) ?? name
+    String.from_bytes(out) !! name.copy()
+}
+
+// The path `generated_path` encoded as the identifier suffix `suffix` (the
+// generated name without its `__jet_` prefix), or None when `suffix` is not
+// an encoding it writes.
+ast_comptime_generated_path_source: fn(suffix: String) -> String? {
+    bytes: suffix.bytes()
+    ^out: [U8]{}
+    ^index: 0
+    loop index < bytes.len() {
+        byte: bytes[index]
+        if (byte >= (U8{48}) && byte <= (U8{57})) || (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{97}) && byte <= (U8{122})) {
+            out.push(byte)
+            index += 1
+            skip
+        }
+        if byte != (U8{95}) || index + 1 >= bytes.len() { return None }
+        escape: bytes[index + 1]
+        if {
+            escape == (U8{117}) -> out.push(U8{95})
+            escape == (U8{100}) -> out.push(U8{46})
+            escape == (U8{99}) -> out.push(U8{58})
+            escape == (U8{115}) -> out.push(U8{47})
+            escape == (U8{98}) -> out.push(U8{92})
+            escape == (U8{104}) -> out.push(U8{45})
+            escape == (U8{120}) && index + 3 < bytes.len() -> {
+                high: record_hex_value(Int{bytes[index + 2]}) ?? return None
+                low: record_hex_value(Int{bytes[index + 3]}) ?? return None
+                out.push(U8{high * 16 + low})
+                index += 2
+            }
+            else -> return None
+        }
+        index += 2
+    }
+    Val(String.from_bytes(out) !! return None)
 }

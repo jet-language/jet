@@ -12,7 +12,7 @@
 // observed by a later effect, and a never result is its own observation.
 use {
     jet_parser.[parse_source]
-    jet_foundation.[ASTTables, Program, StmtNode, Expr, ExprNode, CallArg, OrFallback, ast_expr, ast_stmt, ast_visit_body]
+    jet_foundation.[ASTTables, Program, StmtNode, ExprNode, CallArg, OrFallback, SwitchArm, ast_visit_body, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_ident, ast_expr_if, ast_expr_index, ast_expr_kind, ast_expr_lambda, ast_expr_list_lit, ast_expr_map_lit, ast_expr_member_spread, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_opt_method_call, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_pipe, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_break_label_value, ast_stmt_break_value, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_stmt_yield]
 }
 
 OBSERVERS: [String]{"print", "eprint", "assert"}
@@ -49,12 +49,24 @@ Hit: struct {
     at: Int,
 }
 
-hit_at: fn(expression: Expr) -> Int Never! {
-    if expression == {
-        .MethodCall(_, _, method_span, _, _, _, _) -> method_span.start
-        .Call(call, _) -> call.name_span.start
-        .Ident(_, span, _) -> span.start
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> -1
+hit_at: fn(tables: ASTTables, expression: ExprNode) -> Int {
+    if ast_expr_kind(tables, expression) == {
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expression)
+            method_span: method_call_view.method_span
+            method_span.start
+        }
+        .Call -> {
+            call_view: ast_expr_call(tables, expression)
+            call: call_view.call
+            call.name_span.start
+        }
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expression)
+            span: ident_view.span
+            span.start
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> -1
     }
 }
 
@@ -62,31 +74,31 @@ hit_at: fn(expression: Expr) -> Int Never! {
 // leading comments, and blanks it before the parser runs
 // (jet_driver_mask_inline_package in Compiler/JetDriver). Blank it the same
 // way, keeping every newline so diagnostics keep their lines.
-mask_inline_package: fn(text: String) -> String Never! {
+mask_inline_package: fn(text: String) -> String {
     ^bytes: text.bytes()
     ^at: 0
     loop at < bytes.len() {
         byte: bytes[at]
         if byte == (U8{32}) || byte == (U8{9}) || byte == (U8{10}) || byte == (U8{13}) {
             at += 1
-            next
+            skip
         }
         if byte == (U8{47}) && at + 1 < bytes.len() && bytes[at + 1] == (U8{47}) {
-            loop at < bytes.len() && bytes[at] != (U8{10}) -> at += 1
-            next
+            loop at < bytes.len() && bytes[at] != (U8{10}) { at += 1 }
+            skip
         }
         break
     }
     word: "package".bytes()
-    if at + word.len() > bytes.len() -> return text.copy()
+    if at + word.len() > bytes.len() { return text.copy() }
     loop index in 0..<word.len() {
-        if bytes[at + index] != word[index] -> return text.copy()
+        if bytes[at + index] != word[index] { return text.copy() }
     }
     ^open: at + word.len()
-    loop open < bytes.len() && (bytes[open] == (U8{32}) || bytes[open] == (U8{9})) -> open += 1
-    if open < bytes.len() && bytes[open] == (U8{58}) -> open += 1
-    loop open < bytes.len() && (bytes[open] == (U8{32}) || bytes[open] == (U8{9})) -> open += 1
-    if open >= bytes.len() || bytes[open] != (U8{123}) -> return text.copy()
+    loop open < bytes.len() && (bytes[open] == (U8{32}) || bytes[open] == (U8{9})) { open += 1 }
+    if open < bytes.len() && bytes[open] == (U8{58}) { open += 1 }
+    loop open < bytes.len() && (bytes[open] == (U8{32}) || bytes[open] == (U8{9})) { open += 1 }
+    if open >= bytes.len() || bytes[open] != (U8{123}) { return text.copy() }
     ^depth: 0
     ^quoted: false
     ^end: -1
@@ -101,31 +113,31 @@ mask_inline_package: fn(text: String) -> String Never! {
             byte == (U8{123}) -> depth += 1
             byte == (U8{125}) -> {
                 depth -= 1
-                if depth == 0 -> end = index
+                if depth == 0 { end = index }
             }
         }
         index += 1
     }
-    if end < 0 -> return text.copy()
+    if end < 0 { return text.copy() }
     loop offset in at..<end + 1 {
-        if bytes[offset] != (U8{10}) && bytes[offset] != (U8{13}) -> bytes[offset] = U8{32}
+        if bytes[offset] != (U8{10}) && bytes[offset] != (U8{13}) { bytes[offset] = U8{32} }
     }
-    String.from_bytes(bytes) ?? text.copy()
+    String.from_bytes(bytes) !! text.copy()
 }
 
-offset_line: fn(text: String, offset: Int) -> Int Never! {
+offset_line: fn(text: String, offset: Int) -> Int {
     ^line: 1
     loop (index, byte) in text.bytes() {
-        if index >= offset -> break
-        if byte == (U8{10}) -> line += 1
+        if index >= offset { break }
+        if byte == (U8{10}) { line += 1 }
     }
     line
 }
 
-observed_chain: fn(chain: [String]) -> Bool Never! {
+observed_chain: fn(chain: [String]) -> Bool {
     loop frame in chain {
         parts: frame.partition(":")
-        if parts.head == "arg" && is_observer(parts.tail) -> return true
+        if parts.head == "arg" && is_observer(parts.tail) { return true }
     }
     false
 }
@@ -138,75 +150,78 @@ Reading: struct {
     propagated: Bool,
 }
 
-is_observer: fn(name: String) -> Bool Never! {
+is_observer: fn(name: String) -> Bool {
     loop observer in OBSERVERS {
-        if observer == name -> return true
+        if observer == name { return true }
     }
     false
 }
 
-observes: fn(tables: ASTTables, body: [StmtNode]) -> Bool Never! {
+observes: fn(tables: ASTTables, body: [StmtNode]) -> Bool {
     ^names: [String]{}
-    ast_visit_body(tables, body, fn(expression: ExprNode) { note_call_name(tables, names, expression) }, true)
+    ast_visit_body(tables, tables, body, fn(expression: ExprNode) { note_call_name(tables, ^names, expression) }, true)
     loop name in names {
-        if is_observer(name) -> return true
+        if is_observer(name) { return true }
     }
     false
 }
 
-observes_from: fn(tables: ASTTables, body: [StmtNode], start: Int) -> Bool Never! {
+observes_from: fn(tables: ASTTables, body: [StmtNode], start: Int) -> Bool {
     loop index in start..<body.len() {
-        if observes(tables, [StmtNode]{body[index].copy()}) -> return true
+        if observes(tables, [StmtNode]{body[index].copy()}) { return true }
     }
     false
 }
 
-note_call_name: fn(tables: ASTTables, names: ^[String], expression: ExprNode) Never! {
-    if ast_expr(tables, expression) == .Call(call, _) -> names.push(call.name.copy())
+note_call_name: fn(tables: ASTTables, names: ^[String], expression: ExprNode) {
+    if ast_expr_kind(tables, expression) == .Call { names.push(ast_expr_call(tables, expression).call.name.copy()) }
 }
 
-with_frame: fn(chain: [String], frame: String) -> [String] Never! {
+with_frame: fn(chain: [String], frame: String) -> [String] {
     ^out: chain.copy()
     out.push(frame.copy())
     out
 }
 
-probe_matches: fn(tables: ASTTables, expression: Expr, probe: Probe) -> Bool Never! {
+probe_matches: fn(tables: ASTTables, expression: ExprNode, probe: Probe) -> Bool {
     if probe == {
         .Member(alias, member) -> {
-            if expression == .MethodCall(receiver, method, _, _, _, _, _) {
-                if method != member -> return false
-                receiver_view: ast_expr(tables, receiver)
-                if receiver_view == .Ident(name, _, _) -> return name == alias
+            if ast_expr_kind(tables, expression) == .MethodCall {
+                method_call_view: ast_expr_method_call(tables, expression)
+                receiver: method_call_view.receiver
+                method: method_call_view.method
+                if method != member { return false }
+                if ast_expr_kind(tables, receiver) == .Ident { return ast_expr_ident(tables, receiver).name == alias }
                 // `alias.Type<T>.member(...)`: the member is reached through a
                 // generic receiver of the module.
-                if receiver_view == .Field(base, _, _, _) {
-                    if ast_expr(tables, base) == .Ident(name, _, _) -> return name == alias
+                if ast_expr_kind(tables, receiver) == .Field {
+                    base: ast_expr_field(tables, receiver).base
+                    if ast_expr_kind(tables, base) == .Ident { return ast_expr_ident(tables, base).name == alias }
                 }
             }
             false
         }
         .Local(name) -> {
-            if expression == .Call(call, _) -> return call.name == name
+            if ast_expr_kind(tables, expression) == .Call { return ast_expr_call(tables, expression).call.name == name }
             false
         }
         .Name(name) -> {
-            if expression == .Ident(found, _, _) -> return found == name
+            if ast_expr_kind(tables, expression) == .Ident { return ast_expr_ident(tables, expression).name == name }
             false
         }
     }
 }
 
-fallback_frame: fn(fallback: OrFallback) -> String Never! {
+fallback_frame: fn(tables: ASTTables, fallback: OrFallback) -> String {
     if fallback == {
         .Panic(_, _) -> "fallback:panic"
         .Value(_) -> "fallback:value"
         .Block(_, _, _) -> "fallback:block"
         .Return(value, _) -> {
             if value == .Val(returned) {
-                if returned == .Err(_, _, _) -> return "fallback:return-err"
-                if returned == .Call(call, _) {
-                    if call.name == "Err" -> return "fallback:return-err"
+                if ast_expr_kind(tables, returned) == .Err { return "fallback:return-err" }
+                if ast_expr_kind(tables, returned) == .Call && ast_expr_call(tables, returned).call.name == "Err" {
+                    return "fallback:return-err"
                 }
             }
             "fallback:return"
@@ -223,272 +238,428 @@ Walk: struct {
     function: String,
 }
 
-observed_later: fn(walk: Walk) -> Walk Never! {
+observed_later: fn(walk: Walk) -> Walk {
     Walk{probe: walk.probe.copy(), later: true, function: walk.function.copy()}
 }
 
-walk_args: fn(tables: ASTTables, args: [CallArg], frame: String, chain: [String], walk: Walk, hits: ^[Hit]) Never! {
+walk_args: fn(tables: ASTTables, args: [CallArg], frame: String, chain: [String], walk: Walk, hits: ^[Hit]) {
     inner: with_frame(chain, frame)
-    loop argument in args -> walk_expr(tables, argument.expr, inner, walk, hits)
+    loop argument in args { walk_expr(tables, argument.expr, inner, walk, ^hits) }
 }
 
-walk_expr: fn(tables: ASTTables, expression: ExprNode, chain: [String], walk: Walk, hits: ^[Hit]) Never! {
-    view: ast_expr(tables, expression)
-    if probe_matches(tables, view, walk.probe) {
-        at: hit_at(view)
+walk_expr: fn(tables: ASTTables, expression: ExprNode, chain: [String], walk: Walk, hits: ^[Hit]) {
+    if probe_matches(tables, expression, walk.probe) {
+        at: hit_at(tables, expression)
         ^known: false
         loop old in hits {
-            if at >= 0 && old.at == at -> known = true
+            if at >= 0 && old.at == at { known = true }
         }
         if !known {
             hits.push(Hit{chain: chain.copy(), later: walk.later, function: walk.function.copy(), at: at})
         }
     }
-    if view == {
-        .Str(parts, _, _) -> {
+    if ast_expr_kind(tables, expression) == {
+        .Str -> {
+            str_view: ast_expr_str(tables, expression)
+            parts: str_view.parts.move()
             loop part in parts {
                 if part == .Interp(value, _) {
-                    walk_expr(tables, value, with_frame(chain, "interp"), walk, hits)
+                    walk_expr(tables, value, with_frame(chain, "interp"), walk, ^hits)
                 }
             }
         }
-        .ListLit(values, _, _) -> {
-            loop value in values -> walk_expr(tables, value, with_frame(chain, "wrap"), walk, hits)
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(tables, expression)
+            values: list_lit_view.elements.move()
+            loop value in values { walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits) }
         }
-        .CompareChain(values, _, _, _, _) -> {
-            loop value in values -> walk_expr(tables, value, with_frame(chain, "op"), walk, hits)
+        .CompareChain -> {
+            compare_chain_view: ast_expr_compare_chain(tables, expression)
+            values: compare_chain_view.operands.move()
+            loop value in values { walk_expr(tables, value, with_frame(chain, "op"), walk, ^hits) }
         }
-        .Unary(_, value, _, _) -> { walk_expr(tables, value, with_frame(chain, "op"), walk, hits) }
-        .Binary(_, left, right, _, _) -> {
-            walk_expr(tables, left, with_frame(chain, "op"), walk, hits)
-            walk_expr(tables, right, with_frame(chain, "op"), walk, hits)
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expression)
+            value: unary_view.operand.move()
+            walk_expr(tables, value, with_frame(chain, "op"), walk, ^hits)
         }
-        .Paren(value, _, _) -> { walk_expr(tables, value, with_frame(chain, "paren"), walk, hits) }
-        .Try(value, _, _, note, _) -> {
-            walk_expr(tables, value, with_frame(chain, "fallback:try"), walk, hits)
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expression)
+            left: binary_view.left.move()
+            right: binary_view.right.move()
+            walk_expr(tables, left, with_frame(chain, "op"), walk, ^hits)
+            walk_expr(tables, right, with_frame(chain, "op"), walk, ^hits)
+        }
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, expression)
+            value: paren_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "paren"), walk, ^hits)
+        }
+        .Try -> {
+            try_view: ast_expr_try(tables, expression)
+            value: try_view.value.move()
+            note: try_view.context.move()
+            walk_expr(tables, value, with_frame(chain, "fallback:try"), walk, ^hits)
             if note == .Val(note_value) {
-                walk_expr(tables, note_value, with_frame(chain, "other"), walk, hits)
+                walk_expr(tables, note_value, with_frame(chain, "other"), walk, ^hits)
             }
         }
-        .Field(value, member, _, _) -> {
-            walk_expr(tables, value, with_frame(chain, "field:{member}"), walk, hits)
+        .Field -> {
+            field_view: ast_expr_field(tables, expression)
+            value: field_view.base.move()
+            member: field_view.member.move()
+            walk_expr(tables, value, with_frame(chain, "field:{member}"), walk, ^hits)
         }
-        .OptField(value, member, _, _, _, _) -> {
-            walk_expr(tables, value, with_frame(chain, "field:{member}"), walk, hits)
+        .OptField -> {
+            opt_field_view: ast_expr_opt_field(tables, expression)
+            value: opt_field_view.base.move()
+            member: opt_field_view.member.move()
+            walk_expr(tables, value, with_frame(chain, "field:{member}"), walk, ^hits)
         }
-        .MemberSpread(value, _, _, _) | .Spread(value, _, _) | .Ok(value, _, _) | .Err(value, _, _) | .Present(value, _, _) | .Tainted(value, _, _, _) -> {
-            walk_expr(tables, value, with_frame(chain, "wrap"), walk, hits)
+        .MemberSpread -> {
+            member_spread_view: ast_expr_member_spread(tables, expression)
+            value: member_spread_view.base.move()
+            walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits)
         }
-        .Deref(value, _, _) | .RawOf(value, _, _) | .Copy(value, _, _) | .Place(value, _, _, _) -> {
-            walk_expr(tables, value, with_frame(chain, "paren"), walk, hits)
+        .Spread -> {
+            spread_view: ast_expr_spread(tables, expression)
+            value: spread_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits)
         }
-        .MapLit(entries, _, _) -> {
+        .Ok -> {
+            ok_view: ast_expr_ok(tables, expression)
+            value: ok_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits)
+        }
+        .Err -> {
+            err_view: ast_expr_err(tables, expression)
+            value: err_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits)
+        }
+        .Present -> {
+            present_view: ast_expr_present(tables, expression)
+            value: present_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits)
+        }
+        .Tainted -> {
+            tainted_view: ast_expr_tainted(tables, expression)
+            value: tainted_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits)
+        }
+        .Deref -> {
+            deref_view: ast_expr_deref(tables, expression)
+            value: deref_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "paren"), walk, ^hits)
+        }
+        .RawOf -> {
+            raw_of_view: ast_expr_raw_of(tables, expression)
+            value: raw_of_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "paren"), walk, ^hits)
+        }
+        .Copy -> {
+            copy_view: ast_expr_copy(tables, expression)
+            value: copy_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "paren"), walk, ^hits)
+        }
+        .Place -> {
+            place_view: ast_expr_place(tables, expression)
+            value: place_view.value.move()
+            walk_expr(tables, value, with_frame(chain, "paren"), walk, ^hits)
+        }
+        .MapLit -> {
+            map_lit_view: ast_expr_map_lit(tables, expression)
+            entries: map_lit_view.entries.move()
             loop entry in entries {
-                walk_expr(tables, entry.key, with_frame(chain, "wrap"), walk, hits)
-                walk_expr(tables, entry.value, with_frame(chain, "wrap"), walk, hits)
+                walk_expr(tables, entry.key, with_frame(chain, "wrap"), walk, ^hits)
+                walk_expr(tables, entry.value, with_frame(chain, "wrap"), walk, ^hits)
             }
         }
-        .Index(base, index, _, _, _) -> {
-            walk_expr(tables, base, with_frame(chain, "op"), walk, hits)
-            walk_expr(tables, index, with_frame(chain, "op"), walk, hits)
+        .Index -> {
+            index_view: ast_expr_index(tables, expression)
+            base: index_view.base.move()
+            index: index_view.index.move()
+            walk_expr(tables, base, with_frame(chain, "op"), walk, ^hits)
+            walk_expr(tables, index, with_frame(chain, "op"), walk, ^hits)
         }
-        .Slice(base, start, end, range, _, _) -> {
-            walk_expr(tables, base, with_frame(chain, "op"), walk, hits)
-            walk_expr(tables, start, with_frame(chain, "op"), walk, hits)
-            walk_expr(tables, end, with_frame(chain, "op"), walk, hits)
-            if range == .Val(value) -> walk_expr(tables, value, with_frame(chain, "op"), walk, hits)
+        .Slice -> {
+            slice_view: ast_expr_slice(tables, expression)
+            base: slice_view.base.move()
+            start: slice_view.start.move()
+            end: slice_view.end.move()
+            range: slice_view.range.move()
+            walk_expr(tables, base, with_frame(chain, "op"), walk, ^hits)
+            walk_expr(tables, start, with_frame(chain, "op"), walk, ^hits)
+            walk_expr(tables, end, with_frame(chain, "op"), walk, ^hits)
+            if range == .Val(value) { walk_expr(tables, value, with_frame(chain, "op"), walk, ^hits) }
         }
-        .Range(left, right, _, _, _) -> {
-            walk_expr(tables, left, with_frame(chain, "op"), walk, hits)
-            walk_expr(tables, right, with_frame(chain, "op"), walk, hits)
+        .Range -> {
+            range_view: ast_expr_range(tables, expression)
+            left: range_view.start.move()
+            right: range_view.end.move()
+            walk_expr(tables, left, with_frame(chain, "op"), walk, ^hits)
+            walk_expr(tables, right, with_frame(chain, "op"), walk, ^hits)
         }
-        .Call(call, _) -> walk_args(tables, call.args, "arg:{call.name}", chain, walk, hits)
-        .MethodCall(receiver, method, _, _, _, args, _) | .OptMethodCall(receiver, method, _, _, args, _, _) -> {
-            walk_expr(tables, receiver, with_frame(chain, "recv:{method}"), walk, hits)
-            walk_args(tables, args, "arg:.{method}", chain, walk, hits)
+        .Call -> {
+            call_view: ast_expr_call(tables, expression)
+            call: call_view.call.move()
+            walk_args(tables, call.args, "arg:{call.name}", chain, walk, ^hits)
         }
-        .CallValue(callee, args, _, _) -> {
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expression)
+            receiver: method_call_view.receiver.move()
+            method: method_call_view.method.move()
+            args: method_call_view.args.move()
+            walk_expr(tables, receiver, with_frame(chain, "recv:{method}"), walk, ^hits)
+            walk_args(tables, args, "arg:.{method}", chain, walk, ^hits)
+        }
+        .OptMethodCall -> {
+            opt_method_call_view: ast_expr_opt_method_call(tables, expression)
+            receiver: opt_method_call_view.receiver.move()
+            method: opt_method_call_view.method.move()
+            args: opt_method_call_view.args.move()
+            walk_expr(tables, receiver, with_frame(chain, "recv:{method}"), walk, ^hits)
+            walk_args(tables, args, "arg:.{method}", chain, walk, ^hits)
+        }
+        .CallValue -> {
+            call_value_view: ast_expr_call_value(tables, expression)
+            callee: call_value_view.callee.move()
+            args: call_value_view.args.move()
             // `print((() -> { call ?? panic(..); true })())`: the observer
             // runs after the invoked body, so the body's effects are observed.
-            invoked: if !walk.later && observed_chain(chain) -> observed_later(walk) else -> walk.copy()
-            walk_expr(tables, callee, with_frame(chain, "recv:()"), invoked, hits)
-            walk_args(tables, args, "arg:()", chain, walk, hits)
+            invoked: if !walk.later && observed_chain(chain) { observed_later(walk) } else { walk.copy() }
+            walk_expr(tables, callee, with_frame(chain, "recv:()"), invoked, ^hits)
+            walk_args(tables, args, "arg:()", chain, walk, ^hits)
         }
-        .StructLit(_, _, _, _, fields, _, _, _) -> {
+        .StructLit -> {
+            struct_lit_view: ast_expr_struct_lit(tables, expression)
+            fields: struct_lit_view.fields.move()
             loop field in fields {
-                walk_expr(tables, field.value, with_frame(chain, "wrap"), walk, hits)
+                walk_expr(tables, field.value, with_frame(chain, "wrap"), walk, ^hits)
             }
         }
-        .TupleLit(fields, _, _, _) -> {
+        .TupleLit -> {
+            tuple_lit_view: ast_expr_tuple_lit(tables, expression)
+            fields: tuple_lit_view.fields.move()
             loop field in fields {
-                walk_expr(tables, field.value, with_frame(chain, "wrap"), walk, hits)
+                walk_expr(tables, field.value, with_frame(chain, "wrap"), walk, ^hits)
             }
         }
-        .TypedLit(_, body, _, _) -> {
+        .TypedLit -> {
+            typed_lit_view: ast_expr_typed_lit(tables, expression)
+            body: typed_lit_view.body.move()
             if body == {
                 .Fields(fields) -> {
                     loop field in fields {
-                        walk_expr(tables, field.value, with_frame(chain, "wrap"), walk, hits)
+                        walk_expr(tables, field.value, with_frame(chain, "wrap"), walk, ^hits)
                     }
                 }
                 .Elements(values) -> {
                     loop value in values {
-                        walk_expr(tables, value, with_frame(chain, "wrap"), walk, hits)
+                        walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits)
                     }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        walk_expr(tables, entry.key, with_frame(chain, "wrap"), walk, hits)
-                        walk_expr(tables, entry.value, with_frame(chain, "wrap"), walk, hits)
+                        walk_expr(tables, entry.key, with_frame(chain, "wrap"), walk, ^hits)
+                        walk_expr(tables, entry.value, with_frame(chain, "wrap"), walk, ^hits)
                     }
                 }
-                .Value(value) -> walk_expr(tables, value, with_frame(chain, "wrap"), walk, hits)
+                .Value(value) -> walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits)
                 .ByteText(_) | .Empty -> {}
             }
         }
-        .EnumLit(_, _, _, args, _, _, _) -> {
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, expression)
+            args: enum_lit_view.args.move()
             loop argument in args {
                 if argument == {
                     .Positional(value) | .Named(_, value) -> {
-                        walk_expr(tables, value, with_frame(chain, "wrap"), walk, hits)
+                        walk_expr(tables, value, with_frame(chain, "wrap"), walk, ^hits)
                     }
                 }
             }
         }
-        .PatternTest(subject, _, _, _) -> {
-            walk_expr(tables, subject, with_frame(chain, "op"), walk, hits)
+        .PatternTest -> {
+            pattern_test_view: ast_expr_pattern_test(tables, expression)
+            subject: pattern_test_view.subject.move()
+            walk_expr(tables, subject, with_frame(chain, "op"), walk, ^hits)
         }
-        .OrFallback(value, fallback, _, _, _) -> {
-            walk_expr(tables, value, with_frame(chain, fallback_frame(fallback)), walk, hits)
+        .OrFallback -> {
+            or_fallback_view: ast_expr_or_fallback(tables, expression)
+            value: or_fallback_view.value.move()
+            fallback: or_fallback_view.fallback.move()
+            walk_expr(tables, value, with_frame(chain, fallback_frame(tables, fallback)), walk, ^hits)
             other: with_frame(chain, "other")
             if fallback == {
-                .Value(alternative) -> { walk_expr(tables, alternative, other, walk, hits) }
+                .Value(alternative) -> { walk_expr(tables, alternative, other, walk, ^hits) }
                 .Block(body, tail, _) -> {
-                    walk_body(tables, body, other, walk, hits)
-                    if tail == .Val(tail_value) -> walk_expr(tables, tail_value, other, walk, hits)
+                    walk_body(tables, body, other, walk, ^hits)
+                    if tail == .Val(tail_value) { walk_expr(tables, tail_value, other, walk, ^hits) }
                 }
                 .Return(returned, _) -> {
                     if returned == .Val(returned_value) {
-                        walk_expr(tables, returned_value, other, walk, hits)
+                        walk_expr(tables, returned_value, other, walk, ^hits)
                     }
                 }
-                .Panic(_, args) -> walk_args(tables, args, "other", chain, walk, hits)
+                .Panic(_, args) -> walk_args(tables, args, "other", chain, walk, ^hits)
                 .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
         }
-        .If(condition, then_body, then_value, else_body, else_value, _, _) -> {
-            walk_expr(tables, condition, with_frame(chain, "cond:{observes(tables, then_body) || observes(tables, else_body)}"), walk, hits)
+        .If -> {
+            if_view: ast_expr_if(tables, expression)
+            condition: if_view.cond.move()
+            then_body: if_view.then_body.move()
+            then_value: if_view.then_value.move()
+            else_body: if_view.else_body.move()
+            else_value: if_view.else_value.move()
+            walk_expr(tables, condition, with_frame(chain, "cond:{observes(tables, then_body) || observes(tables, else_body)}"), walk, ^hits)
             block: with_frame(chain, "block")
-            walk_body(tables, then_body, block, walk, hits)
-            walk_expr(tables, then_value, block, walk, hits)
-            walk_body(tables, else_body, block, walk, hits)
-            walk_expr(tables, else_value, block, walk, hits)
+            walk_body(tables, then_body, block, walk, ^hits)
+            walk_expr(tables, then_value, block, walk, ^hits)
+            walk_body(tables, else_body, block, walk, ^hits)
+            walk_expr(tables, else_value, block, walk, ^hits)
         }
-        .Lambda(lambda, _) -> {
+        .Lambda -> {
+            lambda_view: ast_expr_lambda(tables, expression)
+            lambda: lambda_view.lambda.move()
             if lambda.body == {
                 .Expr(value) -> {
-                    walk_expr(tables, value, with_frame(chain, "lambda"), walk, hits)
+                    walk_expr(tables, value, with_frame(chain, "lambda"), walk, ^hits)
                 }
-                .Block(body) -> walk_body(tables, body, with_frame(chain, "lambda"), walk, hits)
+                .Block(body) -> walk_body(tables, body, with_frame(chain, "lambda"), walk, ^hits)
             }
         }
-        .PtrFromAddr(_, _, _, address, _, _) -> {
-            walk_expr(tables, address, with_frame(chain, "other"), walk, hits)
+        .PtrFromAddr -> {
+            ptr_from_addr_view: ast_expr_ptr_from_addr(tables, expression)
+            address: ptr_from_addr_view.addr.move()
+            walk_expr(tables, address, with_frame(chain, "other"), walk, ^hits)
         }
-        .Pipe(head, steps, _, _) -> {
-            walk_expr(tables, head, with_frame(chain, "other"), walk, hits)
+        .Pipe -> {
+            pipe_view: ast_expr_pipe(tables, expression)
+            head: pipe_view.head.move()
+            steps: pipe_view.steps.move()
+            walk_expr(tables, head, with_frame(chain, "other"), walk, ^hits)
             loop step in steps {
-                walk_expr(tables, step.value, with_frame(chain, "other"), walk, hits)
+                walk_expr(tables, step.value, with_frame(chain, "other"), walk, ^hits)
             }
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .Ident(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .Ident | .UnitLit | .Absent | .Todo | .NoElse | .ComptimeName | .TypeValue -> {}
     }
 }
 
-walk_body: fn(tables: ASTTables, body: [StmtNode], chain: [String], walk: Walk, hits: ^[Hit]) Never! {
+walk_body: fn(tables: ASTTables, body: [StmtNode], chain: [String], walk: Walk, hits: ^[Hit]) {
     loop index in 0..<body.len() {
-        step: if !walk.later && observes_from(tables, body, index + 1) -> observed_later(walk) else -> walk.copy()
-        walk_statement(tables, body[index], chain, step, hits)
+        step: if !walk.later && observes_from(tables, body, index + 1) { observed_later(walk) } else { walk.copy() }
+        walk_statement(tables, body[index], chain, step, ^hits)
     }
 }
 
-walk_statement: fn(tables: ASTTables, statement: StmtNode, chain: [String], walk: Walk, hits: ^[Hit]) Never! {
+walk_statement: fn(tables: ASTTables, statement: StmtNode, chain: [String], walk: Walk, hits: ^[Hit]) {
     block: with_frame(chain, "block")
-    if ast_stmt(tables, statement) == {
-        .Expr(value) | .DeferClose(value, _) -> {
-            walk_expr(tables, value, with_frame(chain, "stmt"), walk, hits)
+    if ast_stmt_kind(tables, statement) == {
+        .Expr -> walk_expr(tables, ast_stmt_expr(tables, statement).expr, with_frame(chain, "stmt"), walk, ^hits)
+        .DeferClose -> walk_expr(tables, ast_stmt_defer_close(tables, statement).close, with_frame(chain, "stmt"), walk, ^hits)
+        .Val -> {
+            binding: ast_stmt_val(tables, statement).binding
+            walk_expr(tables, binding.init, with_frame(chain, "bind:{binding.name}"), walk, ^hits)
         }
-        .Val(binding) -> {
-            walk_expr(tables, binding.init, with_frame(chain, "bind:{binding.name}"), walk, hits)
-        }
-        .Assign(_, _, _, value) -> {
-            walk_expr(tables, value, with_frame(chain, "assign"), walk, hits)
-        }
-        .Return(value, _) -> {
-            if value == .Val(value) {
-                walk_expr(tables, value, with_frame(chain, "return"), walk, hits)
+        .Assign -> walk_expr(tables, ast_stmt_assign(tables, statement).value, with_frame(chain, "assign"), walk, ^hits)
+        .Return -> {
+            if ast_stmt_return(tables, statement).value == .Val(value) {
+                walk_expr(tables, value, with_frame(chain, "return"), walk, ^hits)
             }
         }
-        .BreakValue(value, _) | .Yield(value, _) | .BreakLabelValue(_, _, value, _) -> {
-            walk_expr(tables, value, with_frame(chain, "return"), walk, hits)
+        .BreakValue -> walk_expr(tables, ast_stmt_break_value(tables, statement).value, with_frame(chain, "return"), walk, ^hits)
+        .Yield -> walk_expr(tables, ast_stmt_yield(tables, statement).value, with_frame(chain, "return"), walk, ^hits)
+        .BreakLabelValue -> walk_expr(tables, ast_stmt_break_label_value(tables, statement).value, with_frame(chain, "return"), walk, ^hits)
+        .While -> {
+            while_view: ast_stmt_while(tables, statement)
+            walk_expr(tables, while_view.cond, with_frame(chain, "cond:{observes(tables, while_view.body)}"), walk, ^hits)
+            walk_body(tables, while_view.body, block, walk, ^hits)
         }
-        .While(condition, body, _, _, _) -> {
-            walk_expr(tables, condition, with_frame(chain, "cond:{observes(tables, body)}"), walk, hits)
-            walk_body(tables, body, block, walk, hits)
-        }
-        .For(_, _, _, kind, body, _, _, _, _) -> {
-            iterated: with_frame(chain, "cond:{observes(tables, body)}")
-            if kind == {
+        .For -> {
+            for_view: ast_stmt_for(tables, statement)
+            iterated: with_frame(chain, "cond:{observes(tables, for_view.body)}")
+            if for_view.kind == {
                 .Range(start, end, step, _) -> {
-                    walk_expr(tables, start, iterated, walk, hits)
-                    walk_expr(tables, end, iterated, walk, hits)
-                    if step == .Val(value) -> walk_expr(tables, value, iterated, walk, hits)
+                    walk_expr(tables, start, iterated, walk, ^hits)
+                    walk_expr(tables, end, iterated, walk, ^hits)
+                    if step == .Val(value) { walk_expr(tables, value, iterated, walk, ^hits) }
                 }
-                .In(collection, step) -> {
-                    walk_expr(tables, collection, iterated, walk, hits)
-                    if step == .Val(value) -> walk_expr(tables, value, iterated, walk, hits)
+                .In(collection, step, _) | .InMut(collection, step, _) -> {
+                    walk_expr(tables, collection, iterated, walk, ^hits)
+                    if step == .Val(value) { walk_expr(tables, value, iterated, walk, ^hits) }
                 }
             }
-            walk_body(tables, body, block, walk, hits)
+            walk_body(tables, for_view.body, block, walk, ^hits)
         }
-        .Switch(subject, arms, else_body, _) | .ComptimeSwitch(subject, arms, else_body, _) -> {
-            ^observed: false
-            loop arm in arms {
-                if observes(tables, arm.body) -> observed = true
-            }
-            if else_body == .Val(body) {
-                if observes(tables, body) -> observed = true
-            }
-            walk_expr(tables, subject, with_frame(chain, "cond:{observed}"), walk, hits)
-            loop arm in arms {
-                walk_expr(tables, arm.cond, block, walk, hits)
-                walk_body(tables, arm.body, block, walk, hits)
-            }
-            if else_body == .Val(body) -> walk_body(tables, body, block, walk, hits)
+        .Switch -> {
+            switch_view: ast_stmt_switch(tables, statement)
+            walk_switch(tables, switch_view.subject, switch_view.arms, switch_view.else_body, chain, walk, ^hits)
         }
-        .Loop(body, _, _, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .AuthorityScope(_, _, _, body, _) | .ComptimeBlock(body, _, _) | .Live(body, _) | .Transact(_, _, body, _, _) | .Layout(_, _, body, _) | .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .TaskGroup(_, _, _, body, _) | .ContextBlock(_, body, _) | .AssumeDet(_, _, body, _) | .ScopeMember(_, _, _, _, body, _, _, _) -> {
-            walk_body(tables, body, block, walk, hits)
+        .ComptimeSwitch -> {
+            switch_view: ast_stmt_comptime_switch(tables, statement)
+            walk_switch(tables, switch_view.subject, switch_view.arms, switch_view.else_body, chain, walk, ^hits)
         }
-        .CountedLoop(init, condition, step, body, _, _, _) -> {
-            walk_expr(tables, init.init, with_frame(chain, "bind:{init.name}"), walk, hits)
-            walk_expr(tables, condition, with_frame(chain, "cond:{observes(tables, body)}"), walk, hits)
-            if step == .Val(value) -> walk_statement(tables, value, block, walk, hits)
-            walk_body(tables, body, block, walk, hits)
+        .Loop -> walk_body(tables, ast_stmt_loop(tables, statement).body, block, walk, ^hits)
+        .Reactive -> walk_body(tables, ast_stmt_reactive(tables, statement).body, block, walk, ^hits)
+        .Shield -> walk_body(tables, ast_stmt_shield(tables, statement).body, block, walk, ^hits)
+        .Defer -> walk_body(tables, ast_stmt_defer(tables, statement).body, block, walk, ^hits)
+        .Switched -> walk_body(tables, ast_stmt_switched(tables, statement).body, block, walk, ^hits)
+        .Region -> walk_body(tables, ast_stmt_region(tables, statement).body, block, walk, ^hits)
+        .Policy -> walk_body(tables, ast_stmt_policy(tables, statement).body, block, walk, ^hits)
+        .AuthorityScope -> walk_body(tables, ast_stmt_authority_scope(tables, statement).body, block, walk, ^hits)
+        .ComptimeBlock -> walk_body(tables, ast_stmt_comptime_block(tables, statement).body, block, walk, ^hits)
+        .Live -> walk_body(tables, ast_stmt_live(tables, statement).body, block, walk, ^hits)
+        .Transact -> walk_body(tables, ast_stmt_transact(tables, statement).body, block, walk, ^hits)
+        .Layout -> walk_body(tables, ast_stmt_layout(tables, statement).body, block, walk, ^hits)
+        .Unsafe -> walk_body(tables, ast_stmt_unsafe(tables, statement).body, block, walk, ^hits)
+        .Impure -> walk_body(tables, ast_stmt_impure(tables, statement).body, block, walk, ^hits)
+        .TaskGroup -> walk_body(tables, ast_stmt_task_group(tables, statement).body, block, walk, ^hits)
+        .ContextBlock -> walk_body(tables, ast_stmt_context_block(tables, statement).body, block, walk, ^hits)
+        .AssumeDet -> walk_body(tables, ast_stmt_assume_det(tables, statement).body, block, walk, ^hits)
+        .ScopeMember -> walk_body(tables, ast_stmt_scope_member(tables, statement).body, block, walk, ^hits)
+        .CountedLoop -> {
+            counted_view: ast_stmt_counted_loop(tables, statement)
+            walk_expr(tables, counted_view.init.init, with_frame(chain, "bind:{counted_view.init.name}"), walk, ^hits)
+            walk_expr(tables, counted_view.cond, with_frame(chain, "cond:{observes(tables, counted_view.body)}"), walk, ^hits)
+            if counted_view.step == .Val(value) { walk_statement(tables, value, block, walk, ^hits) }
+            walk_body(tables, counted_view.body, block, walk, ^hits)
         }
-        .ComptimeIf(condition, _, then_body, else_body, _, _) -> {
-            walk_expr(tables, condition, with_frame(chain, "other"), walk, hits)
-            walk_body(tables, then_body, block, walk, hits)
-            if else_body == .Val(body) -> walk_body(tables, body, block, walk, hits)
+        .ComptimeIf -> {
+            comptime_if_view: ast_stmt_comptime_if(tables, statement)
+            walk_expr(tables, comptime_if_view.cond, with_frame(chain, "other"), walk, ^hits)
+            walk_body(tables, comptime_if_view.then_body, block, walk, ^hits)
+            if comptime_if_view.else_body == .Val(body) { walk_body(tables, body, block, walk, ^hits) }
         }
-        .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
+        .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
     }
 }
 
-scan: fn(program: Program, probe: Probe) -> [Hit] Never! {
+// A `switch` or comptime `switch`: its subject is a condition the arms'
+// observations depend on.
+walk_switch: fn(tables: ASTTables, subject: ExprNode, arms: [SwitchArm], else_body: [StmtNode]?, chain: [String], walk: Walk, hits: ^[Hit]) {
+    block: with_frame(chain, "block")
+    ^observed: false
+    loop arm in arms {
+        if observes(tables, arm.body) { observed = true }
+    }
+    if else_body == .Val(body) {
+        if observes(tables, body) { observed = true }
+    }
+    walk_expr(tables, subject, with_frame(chain, "cond:{observed}"), walk, ^hits)
+    loop arm in arms {
+        walk_expr(tables, arm.cond, block, walk, ^hits)
+        walk_body(tables, arm.body, block, walk, ^hits)
+    }
+    if else_body == .Val(body) { walk_body(tables, body, block, walk, ^hits) }
+}
+
+scan: fn(program: Program, probe: Probe) -> [Hit] {
     ^hits: [Hit]{}
     loop item in program.items {
         if item == .Func(function) {
-            walk_body(program.tables, function.body, [String]{}, Walk{probe: probe.copy(), later: false, function: function.name.copy()}, hits)
+            walk_body(program.tables, function.body, [String]{}, Walk{probe: probe.copy(), later: false, function: function.name.copy()}, ^hits)
         }
     }
     hits
@@ -496,7 +667,7 @@ scan: fn(program: Program, probe: Probe) -> [Hit] Never! {
 
 // Read a chain from the match outward, collecting the first follow-up
 // operation, until something ends the value's life.
-read_chain: fn(chain: [String]) -> Reading Never! {
+read_chain: fn(chain: [String]) -> Reading {
     ^follow: ""
     ^propagated: false
     ^index: chain.len() - 1
@@ -508,26 +679,26 @@ read_chain: fn(chain: [String]) -> Reading Never! {
             "fallback" -> {
                 if name == "panic" || name == "try" {
                     propagated = true
-                    if follow == "" -> follow = "error-propagation"
+                    if follow == "" { follow = "error-propagation" }
                 }
             }
             "recv" -> {
-                if follow == "" -> follow = "method {name}"
+                if follow == "" { follow = "method {name}" }
             }
             "field" -> {
-                if follow == "" -> follow = "field {name}"
+                if follow == "" { follow = "field {name}" }
             }
             "op" -> {
-                if follow == "" -> follow = "operator"
+                if follow == "" { follow = "operator" }
             }
             "arg" -> {
                 if is_observer(name) {
                     return Reading{end: "observed", name: "", follow_up: follow, operation: name.copy(), propagated: propagated}
                 }
-                if follow == "" -> follow = "argument of {name}"
+                if follow == "" { follow = "argument of {name}" }
             }
             "cond" -> {
-                if follow == "" -> follow = "branch"
+                if follow == "" { follow = "branch" }
                 if name == "true" {
                     return Reading{end: "observed", name: "", follow_up: follow, operation: "branch", propagated: propagated}
                 }
@@ -545,13 +716,13 @@ read_chain: fn(chain: [String]) -> Reading Never! {
 
 // Follow a bound name to an observer. An opaque result counts only when an
 // operation reads it on the way, at the binding or at the use.
-trace: fn(program: Program, name: String, follow: String, result_class: String, depth: Int, via: String) -> Sink? Never! {
-    if depth > TRACE_DEPTH -> return None
+trace: fn(program: Program, name: String, follow: String, result_class: String, depth: Int, via: String) -> Sink? {
+    if depth > TRACE_DEPTH { return None }
     loop hit in scan(program, Probe.Name{name: name.copy()}) {
         reading: read_chain(hit.chain)
-        merged: if reading.follow_up != "" -> reading.follow_up.copy() else -> follow.copy()
+        merged: if reading.follow_up != "" { reading.follow_up.copy() } else { follow.copy() }
         if reading.end == "observed" {
-            if result_class == "opaque" && merged == "" -> next
+            if result_class == "opaque" && merged == "" { skip }
             return Val(Sink{kind: "bound", operation: reading.operation.copy(), follow_up: merged, via: via.copy(), result_class: result_class.copy()})
         }
         if reading.end == "bound" && reading.name != "" && !reading.name.starts_with("_") {
@@ -563,7 +734,7 @@ trace: fn(program: Program, name: String, follow: String, result_class: String, 
     None
 }
 
-module_probes: fn(program: Program, module_name: String, member: String) -> [Probe] Never! {
+module_probes: fn(program: Program, module_name: String, member: String) -> [Probe] {
     ^probes: [Probe]{}
     loop decl in program.imports {
         if decl.kind == {
@@ -576,7 +747,7 @@ module_probes: fn(program: Program, module_name: String, member: String) -> [Pro
                 if module_alias == module_name {
                     loop item in items {
                         if item.original == member {
-                            local: if item.alias == .Val(alias) -> alias.copy() else -> item.original.copy()
+                            local: if item.alias == .Val(alias) { alias.copy() } else { item.original.copy() }
                             probes.push(Probe.Local{name: local})
                         }
                     }
@@ -588,7 +759,7 @@ module_probes: fn(program: Program, module_name: String, member: String) -> [Pro
     probes
 }
 
-inspect_witness: fn(key: String, text: String, module_name: String, member: String, result_class: String) -> WitnessCheck Never! {
+inspect_witness: fn(key: String, text: String, module_name: String, member: String, result_class: String) -> WitnessCheck {
     ^errors: [String]{}
     marker: "// core-conformance: {key}"
     lines: text.split("\n").to_list()
@@ -597,14 +768,14 @@ inspect_witness: fn(key: String, text: String, module_name: String, member: Stri
     }
     ^markers: 0
     loop line in lines {
-        if line.trim() == marker -> markers += 1
+        if line.trim() == marker { markers += 1 }
     }
-    if markers > 1 -> errors.push("expected one `{marker}` marker, found {markers}")
+    if markers > 1 { errors.push("expected one `{marker}` marker, found {markers}") }
     source: mask_inline_package(text)
     parsed: parse_source(source.bytes())
     loop diagnostic in parsed.diagnostics {
         if diagnostic.code.starts_with("E") {
-            line: if diagnostic.span == .Val(span) -> offset_line(source, span.start) else -> 0
+            line: if diagnostic.span == .Val(span) { offset_line(source, span.start) } else { 0 }
             errors.push("witness does not parse: line {line}: {diagnostic.code} {diagnostic.what}")
             return WitnessCheck{sink: None, errors: errors}
         }
@@ -629,7 +800,7 @@ inspect_witness: fn(key: String, text: String, module_name: String, member: Stri
             if function.name == "run" {
                 run_found = true
                 run_unit = function.return_type == None
-                ast_visit_body(program.tables, function.body, fn(expression: ExprNode) { note_call_name(program.tables, run_calls, expression) }, true)
+                ast_visit_body(program.tables, program.tables, function.body, fn(expression: ExprNode) { note_call_name(program.tables, ^run_calls, expression) }, true)
             }
         }
     }
@@ -640,7 +811,7 @@ inspect_witness: fn(key: String, text: String, module_name: String, member: Stri
     if hit.function != "run" {
         ^reached: false
         loop name in run_calls {
-            if name == hit.function -> reached = true
+            if name == hit.function { reached = true }
         }
         if !reached {
             errors.push("compile-only witness: `{hit.function}` holds the call but `run` never calls it")
@@ -656,14 +827,14 @@ inspect_witness: fn(key: String, text: String, module_name: String, member: Stri
         }
     }
     verdict: judge(program, hit, result_class, 0)
-    loop problem in verdict.errors -> errors.push(problem.copy())
-    if errors.len() > 0 -> return WitnessCheck{sink: None, errors: errors}
+    loop problem in verdict.errors { errors.push(problem.copy()) }
+    if errors.len() > 0 { return WitnessCheck{sink: None, errors: errors} }
     verdict
 }
 
 // Name the sink for one hit, or say why there is none. A result returned
 // from a helper is judged again at the helper's single call site.
-judge: fn(program: Program, hit: Hit, result_class: String, depth: Int) -> WitnessCheck Never! {
+judge: fn(program: Program, hit: Hit, result_class: String, depth: Int) -> WitnessCheck {
     ^errors: [String]{}
     reading: read_chain(hit.chain)
     ^sink: Sink?{None}
@@ -723,17 +894,17 @@ judge: fn(program: Program, hit: Hit, result_class: String, depth: Int) -> Witne
             }
             // An operation applied before the return already reached
             // into an opaque result.
-            next_class: if result_class == "opaque" && reading.follow_up != "" -> "value" else -> result_class.copy()
+            next_class: if result_class == "opaque" && reading.follow_up != "" { "value" } else { result_class.copy() }
             outer: judge(program, sites[0], next_class, depth + 1)
             if outer.sink == .Val(found) {
-                via: if found.via == "" -> "return of {hit.function}" else -> "return of {hit.function}, {found.via}"
-                follow: if reading.follow_up != "" -> reading.follow_up.copy() else -> found.follow_up.copy()
+                via: if found.via == "" { "return of {hit.function}" } else { "return of {hit.function}, {found.via}" }
+                follow: if reading.follow_up != "" { reading.follow_up.copy() } else { found.follow_up.copy() }
                 return WitnessCheck{sink: Val(Sink{kind: found.kind.copy(), operation: found.operation.copy(), follow_up: follow, via: via, result_class: result_class.copy()}), errors: [String]{}}
             }
             return outer
         }
         else -> errors.push("result is {reading.end}, not observed")
     }
-    if errors.len() > 0 -> return WitnessCheck{sink: None, errors: errors}
+    if errors.len() > 0 { return WitnessCheck{sink: None, errors: errors} }
     WitnessCheck{sink: sink, errors: errors}
 }

@@ -24,11 +24,11 @@ ProviderAdapter: enum {
     // cache binding.
     validate_cache_authority: fn(self, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Net, Time.Wait]> ProviderError! {
         if self == {
-            .Nix -> { NixProvider{}.validate_cache_authority(spec, table, ctx) }
-            .Cran -> { CranProvider{}.validate_cache_authority(spec, table, ctx) }
-            .LuaRocks -> { LuaRocksProvider{}.validate_cache_authority(spec, table, ctx) }
+            .Nix -> { NixProvider{}.validate_cache_authority(spec, table, ctx)! }
+            .Cran -> { CranProvider{}.validate_cache_authority(spec, table, ctx)! }
+            .LuaRocks -> { LuaRocksProvider{}.validate_cache_authority(spec, table, ctx)! }
             .ScriptRegistry(kind) -> {
-                ScriptRegistryProvider{kind: kind}.validate_cache_authority(spec, table, ctx)
+                ScriptRegistryProvider{kind: kind.copy()}.validate_cache_authority(spec, table, ctx)!
             }
             .Core | .Native | .Unsupported(_) -> {}
         }
@@ -36,13 +36,13 @@ ProviderAdapter: enum {
 
     // The exact current identity required to trust a cached output. A
     // provider that cannot derive it gets no early cache path.
-    cache_expectation: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time, Time.Wait, Rand]> CacheExpectation? Never! {
+    cache_expectation: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> CacheExpectation? {
         if self == {
             .Nix -> NixProvider{}.cache_expectation(verification, spec, table, ctx)
             .Core -> CoreProvider{}.cache_expectation(verification, spec, table, ctx)
             .Cran -> CranProvider{}.cache_expectation(verification, spec, table, ctx)
             .LuaRocks -> LuaRocksProvider{}.cache_expectation(verification, spec, table, ctx)
-            .ScriptRegistry(kind) -> ScriptRegistryProvider{kind: kind}.cache_expectation(verification, spec, table, ctx)
+            .ScriptRegistry(kind) -> ScriptRegistryProvider{kind: kind.copy()}.cache_expectation(verification, spec, table, ctx)
             .Native -> NativeReleaseProvider{}.cache_expectation(verification, spec, table, ctx)
             .Unsupported(_) -> None
         }
@@ -51,27 +51,27 @@ ProviderAdapter: enum {
     // The exact external approval subject of an executable provider action.
     approval_facts: fn(self, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time, Time.Wait, Rand]> String? ProviderReason! {
         if self == {
-            .Core -> CoreProvider{}.approval_facts(spec, table, ctx)
+            .Core -> CoreProvider{}.approval_facts(spec, table, ctx)!
             .Nix | .Cran | .LuaRocks | .ScriptRegistry(_) | .Native | .Unsupported(_) -> Ok(None)
         }
     }
 
     // Plan acquisition for this adapter's refs; the caller groups refs by
     // adapter so Nix can plan one shared closure.
-    plan_downloads: fn(self, verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Net, Time, Time.Wait]> DownloadPlan ProviderError! {
+    plan_downloads: fn(self, verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Net, Time, Time.Wait, Rand, State]> DownloadPlan ProviderError! {
         if self == {
-            .Nix -> NixProvider{}.plan_downloads(verification, specs, table, ctx)
-            .Core -> CoreProvider{}.plan_downloads(verification, specs, table, ctx)
-            .Cran -> CranProvider{}.plan_downloads(verification, specs, table, ctx)
-            .LuaRocks -> LuaRocksProvider{}.plan_downloads(verification, specs, table, ctx)
-            .ScriptRegistry(kind) -> ScriptRegistryProvider{kind: kind}.plan_downloads(verification, specs, table, ctx)
-            .Native -> NativeReleaseProvider{}.plan_downloads(verification, specs, table, ctx)
+            .Nix -> NixProvider{}.plan_downloads(verification, specs, table, ctx)!
+            .Core -> CoreProvider{}.plan_downloads(verification, specs, table, ctx)!
+            .Cran -> CranProvider{}.plan_downloads(verification, specs, table, ctx)!
+            .LuaRocks -> LuaRocksProvider{}.plan_downloads(verification, specs, table, ctx)!
+            .ScriptRegistry(kind) -> ScriptRegistryProvider{kind: kind.copy()}.plan_downloads(verification, specs, table, ctx)!
+            .Native -> NativeReleaseProvider{}.plan_downloads(verification, specs, table, ctx)!
             .Unsupported(_) -> Ok(DownloadPlan.empty())
         }
     }
 
     // Whether this adapter may repair an invalid indexed cache candidate.
-    can_repair: fn(self, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env]> Bool Never! {
+    can_repair: fn(self, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env]> Bool {
         if self == {
             .Nix -> NixProvider{}.can_repair(spec, table, ctx)
             .Core | .Cran | .LuaRocks | .ScriptRegistry(_) | .Native | .Unsupported(_) -> false
@@ -80,28 +80,28 @@ ProviderAdapter: enum {
 
     // Whether this adapter has acquisition work to show; local Core paths are
     // already present.
-    requires_acquisition: fn(self, spec: RefSpec, table: SourceTable) -> Bool Never! {
+    requires_acquisition: fn(self, spec: RefSpec, table: SourceTable) -> Bool {
         if self == {
             .Core -> CoreProvider{}.requires_acquisition(spec, table)
             .Nix | .Cran | .LuaRocks | .ScriptRegistry(_) | .Native | .Unsupported(_) -> true
         }
     }
 
-    realize: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Realized ProviderError! {
+    realize: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Realized ProviderError! {
         if self == {
-            .Nix -> NixProvider{}.realize(verification, spec, table, ctx)
-            .Core -> CoreProvider{}.realize(verification, spec, table, ctx)
-            .Cran -> CranProvider{}.realize(verification, spec, table, ctx)
-            .LuaRocks -> LuaRocksProvider{}.realize(verification, spec, table, ctx)
-            .ScriptRegistry(kind) -> ScriptRegistryProvider{kind: kind}.realize(verification, spec, table, ctx)
-            .Native -> NativeReleaseProvider{}.realize(verification, spec, table, ctx)
+            .Nix -> NixProvider{}.realize(verification, spec, table, ctx)!
+            .Core -> CoreProvider{}.realize(verification, spec, table, ctx)!
+            .Cran -> CranProvider{}.realize(verification, spec, table, ctx)!
+            .LuaRocks -> LuaRocksProvider{}.realize(verification, spec, table, ctx)!
+            .ScriptRegistry(kind) -> ScriptRegistryProvider{kind: kind.copy()}.realize(verification, spec, table, ctx)!
+            .Native -> NativeReleaseProvider{}.realize(verification, spec, table, ctx)!
             .Unsupported(label) -> Err(ProviderError.Unsupported("provider `{label}` has no realization path for `{spec.raw}`; import and lock its native facts first"))
         }
     }
 }
 
 // The provider for an already-resolved kind.
-provider_for: fn(kind: ProviderKind) -> ProviderAdapter Never! {
+provider_for: fn(kind: ProviderKind) -> ProviderAdapter {
     if kind == {
         .Nix | .Infer -> ProviderAdapter.Nix
         .Core -> ProviderAdapter.Core
@@ -115,7 +115,7 @@ provider_for: fn(kind: ProviderKind) -> ProviderAdapter Never! {
     }
 }
 
-provider_for_ref: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time.Wait, Rand]> ProviderAdapter Never! {
+provider_for_ref: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time.Wait, Rand]> ProviderAdapter {
     provider_for(provider_resolve_kind_in_context(spec, table, ctx))
 }
 
@@ -124,18 +124,18 @@ provider_validate_cache_authority: fn(spec: RefSpec, table: SourceTable, ctx: Pr
     if ctx.project_dir == None {
         return
     }
-    provider_for_ref(spec, table, ctx).validate_cache_authority(spec, table, ctx)
+    provider_for_ref(spec, table, ctx).validate_cache_authority(spec, table, ctx)!
 }
 
 // Independently derive every fact required to trust an existing cache record.
-provider_cache_expectation: fn(verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time, Time.Wait, Rand]> CacheExpectation? Never! {
+provider_cache_expectation: fn(verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> CacheExpectation? {
     provider_for_ref(spec, table, ctx).cache_expectation(verification, spec, table, ctx)
 }
 
 // The exact external approval subject for a provider action, without
 // executing package code.
 provider_approval_facts: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time, Time.Wait, Rand]> String? ProviderReason! {
-    provider_for_ref(spec, table, ctx).approval_facts(spec, table, ctx)
+    provider_for_ref(spec, table, ctx).approval_facts(spec, table, ctx)!
 }
 
 // Resolve a ref's concrete provider kind, running the U9 realize-time probe
@@ -143,12 +143,12 @@ provider_approval_facts: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx)
 // source). Offline never hits the network: it reuses a cached checkout if
 // present, else falls back to `nix`. Built-in sources, bare paths, and
 // `…@nixpkgs` named sources are concrete in the table and never probe.
-provider_resolve_kind: fn(spec: RefSpec, table: SourceTable, offline: Bool, cache_dir: String) -[FS, Env, Exec, Time.Wait, Rand]> ProviderKind Never! {
+provider_resolve_kind: fn(spec: RefSpec, table: SourceTable, offline: Bool, cache_dir: String) -[FS, Env, Exec, Time.Wait, Rand]> ProviderKind {
     if spec.source.direct_kind() == {
         .Val(kind) -> return kind
         .None -> {}
     }
-    if provider_cc_toolchain_is_reference(spec) -> return ProviderKind.JetPackage
+    if provider_cc_toolchain_is_reference(spec) { return ProviderKind.JetPackage }
     name: if spec.source == {
         .Named(name) -> name
         .Jetpack | .Nixpkgs | .Github | .Path | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Releases -> {
@@ -156,27 +156,27 @@ provider_resolve_kind: fn(spec: RefSpec, table: SourceTable, offline: Bool, cach
         }
     }
     kind: table.provider(name)
-    if kind != ProviderKind.Infer -> return kind
+    if kind != ProviderKind.Infer { return kind }
     // U9: peek the remote's package marker to choose core or nix.
     upstream: table.upstream(name) ?? return ProviderKind.Nix
     provider_infer_remote_kind(upstream, offline, cache_dir)
 }
 
 // True when realizing this ref goes through the Nix compatibility provider.
-provider_uses_nix_provider: fn(spec: RefSpec, table: SourceTable, offline: Bool, cache_dir: String) -[FS, Env, Exec, Time.Wait, Rand]> Bool Never! {
+provider_uses_nix_provider: fn(spec: RefSpec, table: SourceTable, offline: Bool, cache_dir: String) -[FS, Env, Exec, Time.Wait, Rand]> Bool {
     kind: provider_resolve_kind(spec, table, offline, cache_dir)
     kind == ProviderKind.Nix || kind == ProviderKind.Infer
 }
 
 // Resolve an inferred project source without probing its remote when the
 // checked-in lock already proves the source is indexed nixpkgs.
-provider_uses_nix_provider_for_project: fn(spec: RefSpec, table: SourceTable, offline: Bool, cache_dir: String, project_dir: String?) -[FS, Env, Exec, Time.Wait, Rand]> Bool Never! {
-    if provider_cc_toolchain_is_reference(spec) -> return false
+provider_uses_nix_provider_for_project: fn(spec: RefSpec, table: SourceTable, offline: Bool, cache_dir: String, project_dir: String?) -[FS, Env, Exec, Time.Wait, Rand]> Bool {
+    if provider_cc_toolchain_is_reference(spec) { return false }
     provider_has_locked_nix_index_key(spec, table, project_dir, provider_host_nix_system()) || provider_uses_nix_provider(spec, table, offline, cache_dir)
 }
 
-provider_resolve_kind_in_context: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Time.Wait, Rand]> ProviderKind Never! {
-    if provider_cc_toolchain_is_reference(spec) -> return ProviderKind.JetPackage
+provider_resolve_kind_in_context: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Time.Wait, Rand]> ProviderKind {
+    if provider_cc_toolchain_is_reference(spec) { return ProviderKind.JetPackage }
     if provider_has_locked_nix_index_key(spec, table, ctx.project_dir, provider_host_nix_system()) {
         return ProviderKind.Nix
     }
@@ -187,23 +187,23 @@ provider_resolve_kind_in_context: fn(spec: RefSpec, table: SourceTable, ctx: Pro
 // in first-seen order. Nix uses the signed index plus narinfo closure; native
 // release fixtures contribute their exact artifact length. Providers without
 // a byte-bearing metadata seam keep the total unknown instead of inventing it.
-provider_plan_downloads: fn(verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> DownloadPlan ProviderError! {
+provider_plan_downloads: fn(verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> DownloadPlan ProviderError! {
     ^kinds: [ProviderKind]{}
     ^grouped: [[RefSpec]]{}
     loop spec in specs {
         kind: provider_resolve_kind_in_context(spec, table, ctx)
         ^position: -1
         loop index in 0..<kinds.len() {
-            if kinds[index] == kind -> position = index
+            if kinds[index] == kind { position = index }
         }
         if position < 0 {
             kinds.push(kind)
-            grouped.push([RefSpec]{spec})
+            grouped.push([RefSpec]{spec.copy()})
         } else { grouped[position].push(spec.copy()) }
     }
     ^plan: DownloadPlan.empty()
     loop index in 0..<kinds.len() {
-        plan.extend(provider_for(kinds[index]).plan_downloads(verification, grouped[index], table, ctx))
+        plan.extend(provider_for(kinds[index]).plan_downloads(verification, grouped[index], table, ctx)!)
     }
     Ok(plan)
 }
@@ -212,36 +212,36 @@ provider_plan_downloads: fn(verification: StoreVerification, specs: [RefSpec], t
 // explicit compatibility output unless a locked nixpkgs ref is representable
 // by the signed index. Computed before dispatch, so a genuine v1 hole gets one
 // package-focused diagnostic without probing Nix.
-provider_needs_nix_bridge: fn(spec: RefSpec, table: SourceTable, offline: Bool, cache_dir: String, project_dir: String?) -[FS, Env, Exec, Time.Wait, Rand]> NixBridgeNeed? Never! {
+provider_needs_nix_bridge: fn(spec: RefSpec, table: SourceTable, offline: Bool, cache_dir: String, project_dir: String?) -[FS, Env, Exec, Time.Wait, Rand]> NixBridgeNeed? {
     if !provider_uses_nix_provider_for_project(spec, table, offline, cache_dir, project_dir) {
         return None
     }
     if provider_has_locked_nix_index_key(spec, table, project_dir, provider_host_nix_system()) {
         return None
     }
-    Val(NixBridgeNeed{reference: spec.raw, package: spec.short_name()})
+    Val(NixBridgeNeed{reference: spec.raw.copy(), package: spec.short_name()})
 }
 
 // An invalid indexed-Nix cache entry may be repaired by the path that created
 // it; other providers keep the Store's fail-closed integrity behavior.
-provider_can_repair_indexed_nix: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Time.Wait, Rand]> Bool Never! {
+provider_can_repair_indexed_nix: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Time.Wait, Rand]> Bool {
     provider_for_ref(spec, table, ctx).can_repair(spec, table, ctx)
 }
 
-provider_requires_acquisition: fn(spec: RefSpec, table: SourceTable, offline: Bool, cache_dir: String) -[FS, Env, Exec, Time.Wait, Rand]> Bool Never! {
+provider_requires_acquisition: fn(spec: RefSpec, table: SourceTable, offline: Bool, cache_dir: String) -[FS, Env, Exec, Time.Wait, Rand]> Bool {
     provider_for(provider_resolve_kind(spec, table, offline, cache_dir)).requires_acquisition(spec, table)
 }
 
 // Realize a ref through its provider. The resolver never knows which backend
 // runs; every result carries the refreshed shared provider facts.
-provider_realize: fn(verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Realized ProviderError! {
-    ^realized: provider_for_ref(spec, table, ctx).realize(verification, spec, table, ctx)
-    provider_refresh_provider_facts(realized.producer, realized.reference)
+provider_realize: fn(verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Realized ProviderError! {
+    ^realized: provider_for_ref(spec, table, ctx).realize(verification, spec, table, ctx)!
+    provider_refresh_provider_facts(^realized.producer, realized.reference)!
     Ok(realized)
 }
 
-provider_pack_kind: fn(has_pack: Bool) -> ProviderKind Never! {
-    if has_pack -> ProviderKind.Core else -> ProviderKind.Nix
+provider_pack_kind: fn(has_pack: Bool) -> ProviderKind {
+    if has_pack { ProviderKind.Core } else { ProviderKind.Nix }
 }
 
 // U9 remote probe: classify an `…@github`/git upstream as `Core` (it carries
@@ -251,8 +251,8 @@ provider_pack_kind: fn(has_pack: Bool) -> ProviderKind Never! {
 //  2. A prior classification is reused (durable for an exact commit).
 //  3. Offline with no cache defaults to `nix`.
 //  4. Online: a depth-1, tree-filtered peek; any failure is `nix`.
-provider_infer_remote_kind: fn(upstream: String, offline: Bool, cache_dir: String) -[FS, Env, Exec, Time.Wait, Rand]> ProviderKind Never! {
-    remote: RemoteSource.parse(upstream) ?? return ProviderKind.Nix
+provider_infer_remote_kind: fn(upstream: String, offline: Bool, cache_dir: String) -[FS, Env, Exec, Time.Wait, Rand]> ProviderKind {
+    remote: RemoteSource.parse(upstream) !! return ProviderKind.Nix
     cache: provider_source_cache_dir(cache_dir, remote)
     if files.is_dir(cache) {
         return provider_pack_kind(files.is_file(files.join(cache, PACKAGE_FILE)))
@@ -262,7 +262,7 @@ provider_infer_remote_kind: fn(upstream: String, offline: Bool, cache_dir: Strin
         .None -> false
     }
     parent: files.dirname(cache_dir)
-    durable: files.join(files.join(if parent == "" -> cache_dir else -> parent, "source-kinds"), pkg_sha256_hex(upstream.bytes()))
+    durable: files.join(files.join(if parent == "" { cache_dir } else { parent }, "source-kinds"), pkg_sha256_hex(upstream.bytes()))
     if exact {
         if files.read(durable) == {
             .Ok(text) -> {
@@ -272,18 +272,18 @@ provider_infer_remote_kind: fn(upstream: String, offline: Bool, cache_dir: Strin
             .Err(_) -> {}
         }
     }
-    if offline -> return ProviderKind.Nix
+    if offline { return ProviderKind.Nix }
     has_pack: provider_remote_has_pack_jet(remote)
     kind: provider_pack_kind(has_pack)
     if exact {
         files.create_dir_all(files.dirname(durable)).drop("the durable classification is a cache")
-        files.write(durable, if has_pack -> "core" else -> "nix").drop("the durable classification is a cache")
+        files.write(durable, if has_pack { "core" } else { "nix" }).drop("the durable classification is a cache")
     }
     kind
 }
 
 // ASCII hexadecimal digits in either case.
-provider_is_ascii_hex: fn(value: String) -> Bool Never! {
+provider_is_ascii_hex: fn(value: String) -> Bool {
     loop byte in value.bytes() {
         code: Int{byte}
         if !((code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102)) {
@@ -298,28 +298,28 @@ provider_is_ascii_hex: fn(value: String) -> Bool Never! {
 // throwaway repo, then `git ls-tree FETCH_HEAD` for the markers. A configured
 // `origin` registers the promisor remote so the deferred root tree is lazily
 // fetched. Any failure is "no package marker".
-provider_remote_has_pack_jet: fn(remote: RemoteSource) -[FS, Env, Exec, Time.Wait, Rand]> Bool Never! {
-    if provider_network_denied() -> return false
-    if !provider_git_available() -> return false
-    if !provider_remote_revision_is_safe(remote.rev) -> return false
-    tmp: provider_exclusive_temp_dir(sys.temp_dir(), "jetpack-peek") ?? return false
+provider_remote_has_pack_jet: fn(remote: RemoteSource) -[FS, Env, Exec, Time.Wait, Rand]> Bool {
+    if provider_network_denied() { return false }
+    if !provider_git_available() { return false }
+    if !provider_remote_revision_is_safe(remote.rev) { return false }
+    tmp: provider_exclusive_temp_dir(sys.temp_dir(), "jetpack-peek") !! return false
     has_pack: provider_peek_pack_markers(tmp, remote)
     provider_remove_tree_quiet(tmp)
     has_pack
 }
 
 // The peek itself, inside the throwaway repo `tmp`.
-provider_peek_pack_markers: fn(tmp: String, remote: RemoteSource) -[Env, Exec, Time.Wait]> Bool Never! {
-    rev: remote.rev ?? "HEAD"
-    set_up: provider_git_in(tmp, [String]{"init", "--quiet"}) && provider_git_in(tmp, [String]{"remote", "add", "origin", remote.url})
+provider_peek_pack_markers: fn(tmp: String, remote: RemoteSource) -[Env, Exec, Time.Wait]> Bool {
+    rev: remote.rev.copy() ?? "HEAD"
+    set_up: provider_git_in(tmp, [String]{"init", "--quiet"}) && provider_git_in(tmp, [String]{"remote", "add", "origin", remote.url.copy()})
     fetched: set_up && provider_git_in(tmp, [String]{"fetch", "--quiet", "--depth", "1", "--filter=tree:0", "origin", rev})
-    if !fetched -> return false
+    if !fetched { return false }
     listing: provider_git_output_in(tmp, [String]{"ls-tree", "FETCH_HEAD", PACKAGE_FILE}) ?? return false
     listing != ""
 }
 
 // Run one hardened Git command inside `dir`; true on success.
-provider_git_in: fn(dir: String, args: [String]) -[Env, Exec, Time.Wait]> Bool Never! {
+provider_git_in: fn(dir: String, args: [String]) -[Env, Exec, Time.Wait]> Bool {
     if foundation_hardened_git_command().arg("-C").arg(dir).args_extend(args).run() == {
         .Ok(receipt) -> receipt.success
         .Err(_) -> false
@@ -327,9 +327,9 @@ provider_git_in: fn(dir: String, args: [String]) -[Env, Exec, Time.Wait]> Bool N
 }
 
 // The standard output of one successful hardened Git command inside `dir`.
-provider_git_output_in: fn(dir: String, args: [String]) -[Env, Exec, Time.Wait]> String? Never! {
+provider_git_output_in: fn(dir: String, args: [String]) -[Env, Exec, Time.Wait]> String? {
     if foundation_hardened_git_command().arg("-C").arg(dir).args_extend(args).run() == {
-        .Ok(receipt) -> if receipt.success -> Val(receipt.output) else -> None
+        .Ok(receipt) -> if receipt.success { Val(receipt.output) } else { None }
         .Err(_) -> None
     }
 }

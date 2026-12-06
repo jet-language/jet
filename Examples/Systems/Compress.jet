@@ -1,0 +1,84 @@
+// Byte-stream compression codecs in core.compress (gzip and zstd):
+// round trips, real compression ratio, multi-member gzip, and typed errors.
+use {
+    gz: core.compress.gzip
+    zs: core.compress.zstd
+}
+
+make_compressible: fn() -> [U8] {
+    ^out: [U8]{}
+    loop i in 0..<64 {
+        line: "record-{i % 8}: the quick brown fox jumps over the lazy dog.\n"
+        loop b in line.bytes() { out.push(b) }
+    }
+    out
+}
+
+gz_err_tag: fn(e: gz.GzipFileError) -> String {
+    if e == {
+        .Read -> "Read"
+        .Write -> "Write"
+        .Malformed -> "Malformed"
+        .Unsupported -> "Unsupported"
+        .Checksum -> "Checksum"
+    }
+}
+
+zs_err_tag: fn(e: zs.ZstdFileError) -> String {
+    if e == {
+        .Read -> "Read"
+        .Write -> "Write"
+        .Malformed -> "Malformed"
+        .Unsupported -> "Unsupported"
+        .Checksum -> "Checksum"
+    }
+}
+
+run: fn() {
+    raw: make_compressible()
+
+    // Gzip round trip and compression ratio.
+    gz_packed: gz.compress(raw) !! panic("gzip compress")
+    gz_back: gz.decompress(gz_packed) !! panic("gzip decompress")
+    gz_ok: gz.is_gzip(gz_packed) && gz_packed.len() < raw.len() && gz.peek_isize(gz_packed) == raw.len() && gz_back == raw
+    print("gzip round_trip: {gz_ok}")
+
+    // Multi-member gzip concatenation.
+    part_a: gz.compress_text("alpha-") !! panic("gz a")
+    part_b: gz.compress_text("bravo") !! panic("gz b")
+    ^multi: part_a.copy()
+    loop b in part_b { multi.push(b) }
+    multi_text: gz.decompress_text(multi) !! panic("gz multi")
+    print("gzip multi_member: {multi_text == "alpha-bravo"}")
+
+    // Gzip malformed and checksum errors.
+    ^gz_bad_tag: "none"
+    if gz.decompress([U8]{1, 2, 3, 4}) == {
+        .Ok(_) -> {}
+        .Err(e) -> gz_bad_tag = gz_err_tag(e)
+    }
+    ^gz_crc_bad: gz_packed.copy()
+    gz_crc_bad[gz_crc_bad.len() - 6] = wrapping(U8{Int{gz_crc_bad[gz_crc_bad.len() - 6]} + 1})
+    ^gz_crc_tag: "none"
+    if gz.decompress(gz_crc_bad) == {
+        .Ok(_) -> {}
+        .Err(e) -> gz_crc_tag = gz_err_tag(e)
+    }
+    print("gzip errors: {gz_bad_tag},{gz_crc_tag}")
+
+    // Zstd round trip and compression ratio.
+    zs_packed: zs.compress(raw) !! panic("zstd compress")
+    zs_back: zs.decompress(zs_packed) !! panic("zstd decompress")
+    zs_ok: zs.is_zstd(zs_packed) && zs_packed.len() < raw.len() && zs_back == raw
+    print("zstd round_trip: {zs_ok}")
+
+    // Zstd text round trip and malformed error.
+    zs_text_packed: zs.compress_text("hello zstd") !! panic("zs text")
+    zs_text_back: zs.decompress_text(zs_text_packed) !! panic("zs text back")
+    ^zs_bad_tag: "none"
+    if zs.decompress([U8]{1, 2, 3, 4, 5}) == {
+        .Ok(_) -> {}
+        .Err(e) -> zs_bad_tag = zs_err_tag(e)
+    }
+    print("zstd text_and_error: {zs_text_back == "hello zstd"},{zs_bad_tag}")
+}

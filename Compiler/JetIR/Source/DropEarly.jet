@@ -24,12 +24,13 @@
 //
 // A String keeps its Drops where they were built if any instruction might
 // leave a pointer into it:
-//   - a Copy, Move, Store, Return, Load, Offset or CopyBytes of it;
+//   - a Copy, Move, Store, Return, Load or Offset of it, or a CopyBytes
+//     other than one writing a whole new value over its cell;
 //   - an indirect call;
 //   - a result that is not a plain value (a raw address, String data, a view).
 // So a String whose address `mem.address_of` or a string-data leaf takes
 // lives until its block ends.
-use jet_foundation.[CompilerThreads, Type, compiler_threads_joined, compiler_threads_partition]
+use jet_foundation.[CompilerThreads, Type, compiler_threads_joined, compiler_threads_partition, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_STRING]
 
 // One function's moved Drops: per Drop the slot, the instruction it now goes
 // before and its line; and per instruction whether it goes (a moved Drop at
@@ -53,7 +54,7 @@ IR_DROP_EARLY_NS_PER_INSTRUCTION: 30
 // rows, which none writes, and owns its part; the parts come back in order,
 // so every body is the same for any thread count. A module whose bodies
 // already dropped early (IRModule.dropped_early) stays as it is.
-ir_drop_early: fn(m: ^IRModule, threads: CompilerThreads) Never! {
+ir_drop_early: fn(m: ^IRModule, threads: CompilerThreads) {
     if m.dropped_early {
         return
     }
@@ -71,14 +72,14 @@ ir_drop_early: fn(m: ^IRModule, threads: CompilerThreads) Never! {
     workers: ir_x64_admit(threads, count, total, IR_DROP_EARLY_NS_PER_INSTRUCTION)
     if workers <= 1 {
         loop id in 0..<count {
-            if m.functions[id].asm != None -> next
+            if m.functions[id].asm { skip }
             plan: ir_drop_plan(m, m.functions[id], poll, trap, turn)
-            if plan.slots.len() > 0 -> ir_drop_apply(m.functions[id], plan)
+            if plan.slots.len() > 0 { ir_drop_apply(^m.functions[id], plan) }
         }
         return
     }
     bounds: compiler_threads_partition(weights, workers)
-    ^built: ir_drop_plan_ranges(m, bounds, poll, trap, turn, 0)
+    built: ir_drop_plan_ranges(m, bounds, poll, trap, turn, 0)
     loop part in built.move() {
         loop item in part.move() {
             m.functions[item.id].op = item.code.op.move()
@@ -96,11 +97,11 @@ IRDropBuilt: struct {
     code: IROptCode,
 }
 
-ir_drop_plan_range: fn(m: IRModule, start: Int, end: Int, poll: Int, trap: Int, turn: Int) -> [IRDropBuilt] Never! {
+ir_drop_plan_range: fn(m: IRModule, start: Int, end: Int, poll: Int, trap: Int, turn: Int) -> [IRDropBuilt] {
     ^built: [IRDropBuilt]{}
     loop id in start..<end {
-        if m.functions[id].asm != None -> next
-        ^plan: ir_drop_plan(m, m.functions[id], poll, trap, turn)
+        if m.functions[id].asm { skip }
+        plan: ir_drop_plan(m, m.functions[id], poll, trap, turn)
         if plan.slots.len() > 0 {
             built.push(IRDropBuilt{id: id, code: ir_drop_build_code(m.functions[id], plan)})
         }
@@ -108,84 +109,89 @@ ir_drop_plan_range: fn(m: IRModule, start: Int, end: Int, poll: Int, trap: Int, 
     built
 }
 
-ir_drop_plan_ranges: fn(m: IRModule, bounds: [Int], poll: Int, trap: Int, turn: Int, at: Int) -> [[IRDropBuilt]] Never! {
+ir_drop_plan_ranges: fn(m: IRModule, bounds: [Int], poll: Int, trap: Int, turn: Int, at: Int) -> [[IRDropBuilt]] {
     ^done: [[IRDropBuilt]]{}
     last: bounds.len() - 2
-    if at > last -> return done
+    if at > last { return done }
     if at == last {
         done.push(ir_drop_plan_range(m, bounds[at], bounds[at + 1], poll, trap, turn))
         return done
     }
-    task.group ir_drop_early_group {
-        head: task ir_drop_plan_range(m, bounds[at], bounds[at + 1], poll, trap, turn)
+    ir_drop_early_group: #Task(.Group) {
+        head: #Task ir_drop_plan_range(m, bounds[at], bounds[at + 1], poll, trap, turn)
         rest: ir_drop_plan_ranges(m, bounds, poll, trap, turn, at + 1)
         done.push(compiler_threads_joined(head))
-        loop rows in rest.move() -> done.push(rows)
+        loop rows in rest.move() { done.push(rows) }
     }
     done
 }
 
-ir_drop_plan: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int) -> IRDropPlan Never! {
+ir_drop_plan: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int) -> IRDropPlan {
     n: f.op.len()
     ^plan: IRDropPlan{slots: [Int]{}, to: [Int]{}, lines: [Int]{}, kill: [Bool]{}}
     count: f.slot_type.len()
+    // A String's drop routine by name id (none: no String drop to move).
+    text_drop: ir_interned_name(m, IR_TEXT_DROP) ?? return plan
     ^has_string_drop: false
     loop at in 0..<n {
         if f.op[at] == .Drop {
             slot: f.a[at]
             if slot >= 0 && slot < count {
                 type_row: f.slot_type[slot]
-                if m.types[type_row].kind == .String && m.types[type_row].drop != "" {
+                if Int{m.types[type_row].drop.id} == text_drop {
                     has_string_drop = true
                     break
                 }
             }
         }
     }
-    if !has_string_drop -> return plan
-    // Per instruction: the If of the stop poll holding it, -1 for none.
+    if !has_string_drop { return plan }
+    // Per instruction: the If of the stop poll holding it, -1 for none, and
+    // -2 in a stop poll's branch that is no stop edge (ir_drop_poll_branch).
     ^stop: [Int]{}
-    loop _ in 0..<n -> stop.push(-1)
+    loop _ in 0..<n { stop.push(-1) }
     loop at in 0..<n {
-        if f.op[at] != .If || stop[at] >= 0 || !ir_drop_stop_edge(m, f, at, poll, trap, turn) {
-            next
+        if f.op[at] != .If || stop[at] >= 0 || !ir_drop_poll_branch(f, at, poll, trap, turn) {
+            skip
         }
-        loop inner in at..<(f.c[at] + 1) -> stop[inner] = at
+        edge: if ir_drop_stop_edge(m, f, at, poll, trap, turn) { at } else { -2 }
+        loop inner in at..<(f.c[at] + 1) { stop[inner] = edge }
     }
     ^eligible: [Bool]{}
     ^dropped: [Bool]{}
     loop slot in 0..<count {
         type_row: f.slot_type[slot]
-        eligible.push(m.types[type_row].kind == .String && m.types[type_row].drop != "")
+        eligible.push(Int{m.types[type_row].drop.id} == text_drop)
         dropped.push(false)
     }
     ^reads: [Int]{}
     ^any: false
     loop at in 0..<n {
-        if stop[at] >= 0 -> next
+        if stop[at] >= 0 { skip }
         if f.op[at] == .Drop {
             slot: f.a[at]
             if slot >= 0 && slot < count && eligible[slot] {
                 dropped[slot] = true
                 any = true
             }
-            next
+            skip
         }
-        ir_x64_reads_into(f, at, reads)
+        ir_x64_reads_into(f, at, ^reads)
         loop slot in reads {
-            if slot < 0 || slot >= count || !eligible[slot] -> next
-            if !ir_drop_borrows_only(m, f, at) -> eligible[slot] = false
+            if slot < 0 || slot >= count || !eligible[slot] { skip }
+            if ir_drop_overwrites(m, f, at, slot) { skip }
+            if !ir_drop_borrows_only(m, f, at) { eligible[slot] = false }
         }
     }
-    if !any -> return plan
+    if !any { return plan }
     // Per slot that may move, its references outside stop polls, in order.
     ^refs: [[Int]]{}
-    loop _ in 0..<count -> refs.push([Int]{})
+    loop _ in 0..<count { refs.push([Int]{}) }
     loop at in 0..<n {
-        if stop[at] >= 0 -> next
-        ir_x64_reads_into(f, at, reads)
+        if stop[at] >= 0 { skip }
+        ir_x64_reads_into(f, at, ^reads)
         loop slot in reads {
-            if slot >= 0 && slot < count && eligible[slot] && dropped[slot] -> refs[slot].push(at)
+            if slot >= 0 && slot < count && eligible[slot] && dropped[slot] { refs[slot].push(at) }
         }
         written: ir_x64_write(f, at)
         if written >= 0 && written < count && eligible[written] && dropped[written] {
@@ -195,7 +201,7 @@ ir_drop_plan: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int) ->
     // Per construct opener: whether the construct branches or returns
     // (outside its stop polls).
     ^blocked: [Bool]{}
-    loop _ in 0..<n -> blocked.push(false)
+    loop _ in 0..<n { blocked.push(false) }
     ^open: [Int]{}
     loop at in 0..<n {
         if f.op[at] == {
@@ -203,20 +209,20 @@ ir_drop_plan: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int) ->
             .End -> { _: open.pop() }
             .Br | .BrIf | .Return | .Unreachable -> {
                 if stop[at] < 0 {
-                    loop opener in open -> blocked[opener] = true
+                    loop opener in open { blocked[opener] = true }
                 }
             }
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Else | .Sqrt | .IntBig | .StreamStore -> {}
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Else | .Sqrt | .IntBig | .StreamStore -> {}
         }
     }
-    loop _ in 0..<n -> plan.kill.push(false)
+    loop _ in 0..<n { plan.kill.push(false) }
     loop at in 0..<n {
-        if f.op[at] != .Drop || stop[at] >= 0 -> next
+        if f.op[at] != .Drop || stop[at] != -1 { skip }
         slot: f.a[at]
-        if slot < 0 || slot >= count || !eligible[slot] -> next
+        if slot < 0 || slot >= count || !eligible[slot] { skip }
         ^previous: -1
         loop reference in refs[slot] {
-            if reference < at -> previous = reference
+            if reference < at { previous = reference }
         }
         reached: ir_drop_target(f, stop, blocked, previous, at)
         // After the stop poll of the last reference, not between them.
@@ -224,10 +230,10 @@ ir_drop_plan: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int) ->
         if to < at && f.op[to] == .Call && (f.a[to] == poll || f.a[to] == trap || f.a[to] == turn) && to + 1 < n && stop[to + 1] == to + 1 {
             to = f.c[to + 1] + 1
         }
-        if to >= at -> next
+        if to >= at { skip }
         plan.slots.push(slot)
         plan.to.push(to)
-        plan.lines.push(if previous >= 0 && reached == previous + 1 -> f.code_line[previous] else -> f.code_line[at])
+        plan.lines.push(if previous >= 0 && reached == previous + 1 { f.code_line[previous] } else { f.code_line[at] })
         plan.kill[at] = true
         loop inner in to..<at {
             if stop[inner] >= 0 && f.op[inner] == .Drop && f.a[inner] == slot {
@@ -238,58 +244,73 @@ ir_drop_plan: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int) ->
     plan
 }
 
+// Whether instruction `at` writes a whole new value over String `slot`
+// (`s = t` of a String cell: CopyBytes of the value's size into the cell
+// `slot` holds, from another). Like a Move into a slot, it leaves nothing
+// pointing into the old value, so it is a reference and not a borrow.
+ir_drop_overwrites: fn(m: IRModule, f: IRFunction, at: Int, slot: Int) -> Bool {
+    f.op[at] == .CopyBytes && f.a[at] == slot && f.b[at] != slot && f.c[at] == m.types[f.slot_type[slot]].size
+}
+
 // Whether instruction `at`, reading a String, leaves nothing pointing into
 // it: it is not a Copy, Move, Store, StreamStore, Return, Load, Offset,
-// CopyBytes or indirect call, and its result is nothing, a plain value or a
-// new String.
-ir_drop_borrows_only: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
+// CopyBytes, indirect call or a call that lends the String's bytes to a
+// frame view (BuildExpr.jet ir_text_piece), and its result is nothing, a
+// plain value or a new String.
+ir_drop_borrows_only: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     if f.op[at] == {
         .Copy | .Move | .Store | .StreamStore | .Return | .Load | .Offset | .CopyBytes | .CallIndirect -> return false
-        .Concat -> return true
-        .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .Sqrt | .IntBig -> {}
+        .CallRuntime -> if ir_name_at(m, f.a[at]).ends_with("_frame_into") { return false }
+        .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .Sqrt | .IntBig -> {}
     }
     dst: f.dst[at]
-    if dst < 0 -> return true
+    if dst < 0 { return true }
     if m.types[f.slot_type[dst]].kind == {
         .Unit | .Bool | .Int | .Float | .Float32 | .Char -> true
-        .Word | .String | .Pointer | .Aggregate -> false
+        .Word | .Pointer | .Aggregate -> false
     }
 }
 
+// Whether the If at `opener` is a stop poll's branch: it follows
+// `call s <- poll` (or the trap or turn poll) on `s`, with no else. O0
+// emission (X64Patch.jet patch_stop_point) lays the branch out cold and
+// emits its code apart from the planned moves, so no Drop in it moves.
+ir_drop_poll_branch: fn(f: IRFunction, opener: Int, poll: Int, trap: Int, turn: Int) -> Bool {
+    if opener < 1 || f.op[opener] != .If || f.b[opener] >= 0 { return false }
+    check: opener - 1
+    f.op[check] == .Call && (f.a[check] == poll || f.a[check] == trap || f.a[check] == turn) && f.dst[check] == f.a[opener]
+}
+
 // Whether the If at `opener` is a stop poll's edge:
-//   - it follows `call s <- poll`;
+//   - it is a stop poll's branch (ir_drop_poll_branch);
 //   - it holds only Drops (inside the runtime cleanup scope when it has any)
 //     and Moves of words (a Loop's own slot handed back before a Br out of
 //     it, OptSplit.jet), which touch no String;
 //   - it leaves by a Return of nothing, or by a Br when an inlined call's
 //     poll leaves the inlined body.
-ir_drop_stop_edge: fn(m: IRModule, f: IRFunction, opener: Int, poll: Int, trap: Int, turn: Int) -> Bool Never! {
-    if opener < 1 || f.b[opener] >= 0 -> return false
-    check: opener - 1
-    if f.op[check] != .Call || (f.a[check] != poll && f.a[check] != trap && f.a[check] != turn) || f.dst[check] != f.a[opener] {
-        return false
-    }
+ir_drop_stop_edge: fn(m: IRModule, f: IRFunction, opener: Int, poll: Int, trap: Int, turn: Int) -> Bool {
+    if !ir_drop_poll_branch(f, opener, poll, trap, turn) { return false }
     end: f.c[opener]
-    if end - 1 <= opener -> return false
+    if end - 1 <= opener { return false }
     last: end - 1
-    if f.op[last] != .Br && (f.op[last] != .Return || f.a[last] >= 0) -> return false
+    if f.op[last] != .Br && (f.op[last] != .Return || f.a[last] >= 0) { return false }
     loop at in (opener + 1)..<last {
-        if f.op[at] == .Drop -> next
-        if f.op[at] == .CallRuntime && (m.names[f.a[at]] == "jet_rt_cleanup_enter" || m.names[f.a[at]] == "jet_rt_cleanup_leave") {
-            next
+        if f.op[at] == .Drop { skip }
+        if f.op[at] == .CallRuntime && (ir_name_at(m, f.a[at]) == "jet_rt_cleanup_enter" || ir_name_at(m, f.a[at]) == "jet_rt_cleanup_leave") {
+            skip
         }
-        if f.op[at] == .Move && ir_drop_word(m, f, f.dst[at]) && ir_drop_word(m, f, f.a[at]) -> next
+        if f.op[at] == .Move && ir_drop_word(m, f, f.dst[at]) && ir_drop_word(m, f, f.a[at]) { skip }
         return false
     }
     true
 }
 
 // Whether `slot` holds a word (a Bool, an Int, a Word or a Pointer).
-ir_drop_word: fn(m: IRModule, f: IRFunction, slot: Int) -> Bool Never! {
-    if slot < 0 || slot >= f.slot_type.len() -> return false
+ir_drop_word: fn(m: IRModule, f: IRFunction, slot: Int) -> Bool {
+    if slot < 0 || slot >= f.slot_type.len() { return false }
     if m.types[f.slot_type[slot]].kind == {
         .Bool | .Int | .Word | .Pointer -> true
-        .Unit | .Float | .Float32 | .Char | .String | .Aggregate -> false
+        .Unit | .Float | .Float32 | .Char | .Aggregate -> false
     }
 }
 
@@ -297,17 +318,17 @@ ir_drop_word: fn(m: IRModule, f: IRFunction, slot: Int) -> Bool Never! {
 // back over its block's instructions after `previous` (its slot's last
 // reference before it) that are not branches, returns or openers, and over
 // stop polls and constructs that neither branch nor hold `previous`.
-ir_drop_target: fn(f: IRFunction, stop: [Int], blocked: [Bool], previous: Int, at: Int) -> Int Never! {
+ir_drop_target: fn(f: IRFunction, stop: [Int], blocked: [Bool], previous: Int, at: Int) -> Int {
     ^back: at - 1
     loop back > previous {
         if f.op[back] == {
             .End -> {
                 opener: f.a[back]
-                if stop[back] < 0 && (blocked[opener] || opener <= previous) -> return back + 1
+                if stop[back] < 0 && (blocked[opener] || opener <= previous) { return back + 1 }
                 back = opener - 1
             }
             .Block | .Loop | .If | .Else | .Br | .BrIf | .Return | .Unreachable -> return back + 1
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Sqrt | .IntBig | .StreamStore -> back -= 1
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Sqrt | .IntBig | .StreamStore -> back -= 1
         }
     }
     back + 1
@@ -315,8 +336,8 @@ ir_drop_target: fn(f: IRFunction, stop: [Int], blocked: [Bool], previous: Int, a
 
 // Rewrites `f` by `plan`: each moved Drop goes before its new instruction,
 // and every instruction the plan kills goes.
-ir_drop_apply: fn(f: ^IRFunction, plan: IRDropPlan) Never! {
-    ^code: ir_drop_build_code(f, plan)
+ir_drop_apply: fn(f: ^IRFunction, plan: IRDropPlan) {
+    code: ir_drop_build_code(f, plan)
     f.op = code.op.move()
     f.dst = code.dst.move()
     f.a = code.a.move()
@@ -327,14 +348,14 @@ ir_drop_apply: fn(f: ^IRFunction, plan: IRDropPlan) Never! {
 
 // Single-pass DropEarly rewrite + Nop removal + structural link repair, safe
 // to run read-only on worker threads.
-ir_drop_build_code: fn(f: IRFunction, plan: IRDropPlan) -> IROptCode Never! {
+ir_drop_build_code: fn(f: IRFunction, plan: IRDropPlan) -> IROptCode {
     n: f.op.len()
     // Per instruction the moved Drops before it, chained.
     ^head: [Int]{}
-    head.try_reserve(n) ?? ()
-    loop _ in 0..<n -> head.push(-1)
+    head.try_reserve(n) !! ()
+    loop _ in 0..<n { head.push(-1) }
     ^chain: [Int]{}
-    chain.try_reserve(plan.to.len()) ?? ()
+    chain.try_reserve(plan.to.len()) !! ()
     loop k in 0..<plan.to.len() {
         chain.push(head[plan.to[k]])
         head[plan.to[k]] = k
@@ -344,23 +365,23 @@ ir_drop_build_code: fn(f: IRFunction, plan: IRDropPlan) -> IROptCode Never! {
     loop at in 0..<n {
         ^k: head[at]
         loop k >= 0 {
-            ir_opt_code_put(code, .Drop, -1, plan.slots[k], -1, -1, plan.lines[k])
+            ir_opt_code_put(^code, .Drop, -1, plan.slots[k], -1, -1, plan.lines[k])
             k = chain[k]
         }
-        if plan.kill[at] -> next
+        if plan.kill[at] { skip }
         op: f.op[at]
-        if op == .Nop -> next
+        if op == .Nop { skip }
         kept: code.op.len()
-        ir_opt_code_put(code, op, f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
-        if op == .Block || op == .Loop -> open.push(I64{kept}) else if op == .If {
+        ir_opt_code_put(^code, op, f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
+        if op == .Block || op == .Loop { open.push(I64{kept}) } else if op == .If {
             code.b[kept] = -1
             open.push(I64{kept})
         } else if op == .Else { code.b[Int{open[open.len() - 1]}] = kept } else if op == .End {
-            opener: Int{ir_construct_closed(open)}
+            opener: Int{ir_construct_closed(^open)}
             code.a[kept] = opener
             if code.op[opener] == .If {
                 code.c[opener] = kept
-                if code.b[opener] >= 0 -> code.a[code.b[opener]] = kept
+                if code.b[opener] >= 0 { code.a[code.b[opener]] = kept }
             } else { code.a[opener] = kept }
         }
     }
@@ -388,7 +409,7 @@ IRDropScratch: struct {
     frame_bytes: Int,
 }
 
-ir_drop_scratch_new: fn() -> IRDropScratch Never! {
+ir_drop_scratch_new: fn() -> IRDropScratch {
     IRDropScratch{
         stop: [Int]{},
         eligible: [Bool]{},
@@ -411,13 +432,13 @@ ir_drop_scratch_new: fn() -> IRDropScratch Never! {
 // The most frame bytes O0 emission (X64Patch.jet) adds at instruction `at`
 // past the slot homes: a StackAddress's aligned storage, or the aligned
 // result storage of a call whose result is an aggregate.
-#Inline(Always) ir_drop_frame_bytes: fn(fast: IRX64FastModule, f: IRFunction, at: Int, op: IROp) -> Int Never! {
-    if op == .StackAddress -> return ir_x64_storage_size(f, at) + 16
-    if op != .Call && op != .CallIndirect && op != .CallRuntime -> return 0
+#Inline(Always) ir_drop_frame_bytes: fn(fast: IRX64FastModule, f: IRFunction, at: Int, op: IROp) -> Int {
+    if op == .StackAddress { return ir_x64_storage_size(f, at) + 16 }
+    if op != .Call && op != .CallIndirect && op != .CallRuntime { return 0 }
     dst: f.dst[at]
-    if dst < 0 -> return 0
+    if dst < 0 { return 0 }
     row: f.slot_type[dst]
-    if fast.type_kind[row] != O0_KIND_AGGREGATE -> return 0
+    if fast.type_kind[row] != O0_KIND_AGGREGATE { return 0 }
     fast.type_size[row] + 24
 }
 
@@ -425,7 +446,7 @@ ir_drop_scratch_new: fn() -> IRDropScratch Never! {
 // Produces bit-for-bit identical move lists (`slots`, `to`, `lines`, `kill`)
 // to `ir_drop_plan`, and also accumulates `s.frame_bytes` during its
 // initial O(N) scan so O0 codegen needs no separate pre-pass for stack checks.
-ir_drop_plan_into: fn(s: ^IRDropScratch, m: IRModule, fast: IRX64FastModule, f: IRFunction, poll: Int, trap: Int, turn: Int) Never! {
+ir_drop_plan_into: fn(s: ^IRDropScratch, m: IRModule, fast: IRX64FastModule, f: IRFunction, poll: Int, trap: Int, turn: Int) {
     n: f.op.len()
     count: f.slot_type.len()
     s.has_moves = false
@@ -444,10 +465,10 @@ ir_drop_plan_into: fn(s: ^IRDropScratch, m: IRModule, fast: IRX64FastModule, f: 
         return
     }
     if s.stop.len() < n {
-        s.stop.try_reserve(n) ?? ()
-        s.blocked.try_reserve(n) ?? ()
-        s.kill.try_reserve(n) ?? ()
-        s.head.try_reserve(n) ?? ()
+        s.stop.try_reserve(n) !! ()
+        s.blocked.try_reserve(n) !! ()
+        s.kill.try_reserve(n) !! ()
+        s.head.try_reserve(n) !! ()
         loop s.stop.len() < n {
             s.stop.push(-1)
             s.blocked.push(false)
@@ -456,9 +477,9 @@ ir_drop_plan_into: fn(s: ^IRDropScratch, m: IRModule, fast: IRX64FastModule, f: 
         }
     }
     if s.eligible.len() < count {
-        s.eligible.try_reserve(count) ?? ()
-        s.dropped.try_reserve(count) ?? ()
-        s.last_ref.try_reserve(count) ?? ()
+        s.eligible.try_reserve(count) !! ()
+        s.dropped.try_reserve(count) !! ()
+        s.last_ref.try_reserve(count) !! ()
         loop s.eligible.len() < count {
             s.eligible.push(false)
             s.dropped.push(false)
@@ -471,77 +492,82 @@ ir_drop_plan_into: fn(s: ^IRDropScratch, m: IRModule, fast: IRX64FastModule, f: 
         s.kill[i] = false
     }
     loop at in 0..<n {
-        if f.op[at] != .If || s.stop[at] >= 0 || !ir_drop_stop_edge(m, f, at, poll, trap, turn) {
-            next
+        if f.op[at] != .If || s.stop[at] >= 0 || !ir_drop_poll_branch(f, at, poll, trap, turn) {
+            skip
         }
-        loop inner in at..<(f.c[at] + 1) -> s.stop[inner] = at
+        edge: if ir_drop_stop_edge(m, f, at, poll, trap, turn) { at } else { -2 }
+        loop inner in at..<(f.c[at] + 1) { s.stop[inner] = edge }
     }
     loop slot in 0..<count {
         s.eligible[slot] = fast.type_is_str_drop[f.slot_type[slot]]
         s.dropped[slot] = false
         s.last_ref[slot] = -1
     }
-    if s.open.len() > 0 -> s.open.clear()
+    if s.open.len() > 0 { s.open.clear() }
     ^any: false
     loop at in 0..<n {
         op: f.op[at]
-        if op == .Block || op == .Loop || op == .If -> s.open.push(at) else if op == .End {
+        if op == .Block || op == .Loop || op == .If { s.open.push(at) } else if op == .End {
             _: s.open.pop()
         } else if op == .Br || op == .BrIf || op == .Return || op == .Unreachable {
             if s.stop[at] < 0 {
-                loop opener in s.open -> s.blocked[opener] = true
+                loop opener in s.open { s.blocked[opener] = true }
             }
         }
-        if s.stop[at] >= 0 -> next
+        if s.stop[at] >= 0 { skip }
         if op == .Drop {
             slot: f.a[at]
             if slot >= 0 && slot < count && s.eligible[slot] {
                 s.dropped[slot] = true
                 any = true
             }
-            next
+            skip
         }
-        ir_x64_reads_into(f, at, s.reads)
+        ir_x64_reads_into(f, at, ^s.reads)
         loop slot in s.reads {
-            if slot < 0 || slot >= count || !s.eligible[slot] -> next
-            if !ir_drop_borrows_only(m, f, at) -> s.eligible[slot] = false
+            if slot < 0 || slot >= count || !s.eligible[slot] { skip }
+            if ir_drop_overwrites(m, f, at, slot) { skip }
+            if !ir_drop_borrows_only(m, f, at) { s.eligible[slot] = false }
         }
     }
     if !any {
         return
     }
-    if s.slots.len() > 0 -> s.slots.clear()
-    if s.to.len() > 0 -> s.to.clear()
-    if s.lines.len() > 0 -> s.lines.clear()
-    if s.chain.len() > 0 -> s.chain.clear()
+    if s.slots.len() > 0 { s.slots.clear() }
+    if s.to.len() > 0 { s.to.clear() }
+    if s.lines.len() > 0 { s.lines.clear() }
+    if s.chain.len() > 0 { s.chain.clear() }
     loop at in 0..<n {
-        if s.stop[at] >= 0 -> next
+        if s.stop[at] >= 0 { skip }
         op: f.op[at]
         if op == .Drop {
             slot: f.a[at]
             if slot >= 0 && slot < count && s.eligible[slot] {
-                previous: s.last_ref[slot]
-                reached: ir_drop_target(f, s.stop, s.blocked, previous, at)
-                ^to: reached
-                if to < at && f.op[to] == .Call && (f.a[to] == poll || f.a[to] == trap || f.a[to] == turn) && to + 1 < n && s.stop[to + 1] == to + 1 {
-                    to = f.c[to + 1] + 1
-                }
-                if to < at {
-                    s.slots.push(slot)
-                    s.to.push(to)
-                    s.lines.push(if previous >= 0 && reached == previous + 1 -> f.code_line[previous] else -> f.code_line[at])
-                    s.kill[at] = true
-                    loop inner in to..<at {
-                        if s.stop[inner] >= 0 && f.op[inner] == .Drop && f.a[inner] == slot {
-                            s.kill[inner] = true
+                // A Drop in a poll branch that is no stop edge stays there.
+                if s.stop[at] != -2 {
+                    previous: s.last_ref[slot]
+                    reached: ir_drop_target(f, s.stop, s.blocked, previous, at)
+                    ^to: reached
+                    if to < at && f.op[to] == .Call && (f.a[to] == poll || f.a[to] == trap || f.a[to] == turn) && to + 1 < n && s.stop[to + 1] == to + 1 {
+                        to = f.c[to + 1] + 1
+                    }
+                    if to < at {
+                        s.slots.push(slot)
+                        s.to.push(to)
+                        s.lines.push(if previous >= 0 && reached == previous + 1 { f.code_line[previous] } else { f.code_line[at] })
+                        s.kill[at] = true
+                        loop inner in to..<at {
+                            if s.stop[inner] >= 0 && f.op[inner] == .Drop && f.a[inner] == slot {
+                                s.kill[inner] = true
+                            }
                         }
                     }
                 }
-                if s.dropped[slot] -> s.last_ref[slot] = at
+                if s.dropped[slot] { s.last_ref[slot] = at }
             }
-            next
+            skip
         }
-        ir_x64_reads_into(f, at, s.reads)
+        ir_x64_reads_into(f, at, ^s.reads)
         loop slot in s.reads {
             if slot >= 0 && slot < count && s.eligible[slot] && s.dropped[slot] {
                 s.last_ref[slot] = at
@@ -556,7 +582,7 @@ ir_drop_plan_into: fn(s: ^IRDropScratch, m: IRModule, fast: IRX64FastModule, f: 
         return
     }
     s.has_moves = true
-    loop i in 0..<n -> s.head[i] = -1
+    loop i in 0..<n { s.head[i] = -1 }
     loop k in 0..<s.to.len() {
         target: s.to[k]
         s.chain.push(s.head[target])
@@ -566,32 +592,89 @@ ir_drop_plan_into: fn(s: ^IRDropScratch, m: IRModule, fast: IRX64FastModule, f: 
 
 #Test("ir_drop_plan_into matches ir_drop_plan including multi-drop slots") {
     ^m: ir_module_new()
-    str_row: ir_scalar_type_row(m, Type.String)
-    m.types[str_row].drop = "jet_rt_string_drop"
-    i64_row: ir_scalar_type_row(m, Type.IntN{signed: true, bits: 64})
-    ^f: ir_function_new("multi_drop", "test:drop.multi", "", "drop.jet", 1)
-    s0: ir_slot(f, str_row, IRSlotKind.Local, ir_intern_name(m, "s0"), 1)
-    x: ir_slot(f, i64_row, IRSlotKind.Local, ir_intern_name(m, "x"), 2)
-    t1: ir_slot(f, i64_row, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(f, IROp.ConstText, s0, 0, -1, -1, 1)
-    ^_: ir_emit(f, IROp.Const, x, 1, -1, -1, 2)
-    ^_: ir_emit(f, IROp.Add, t1, x, x, IR_OVERFLOW_WRAP, 3)
-    ^_: ir_emit(f, IROp.Drop, -1, s0, -1, -1, 4)
-    ^_: ir_emit(f, IROp.ConstText, s0, 0, -1, -1, 5)
-    ^_: ir_emit(f, IROp.Add, x, t1, x, IR_OVERFLOW_WRAP, 6)
-    ^_: ir_emit(f, IROp.Add, t1, x, x, IR_OVERFLOW_WRAP, 7)
-    ^_: ir_emit(f, IROp.Drop, -1, s0, -1, -1, 8)
-    ^_: ir_emit(f, IROp.Return, -1, -1, -1, -1, 9)
+    str_row: ir_scalar_type_row(^m, TYPE_ID_STRING)
+    m.types[str_row].drop = ir_name_of(^m, "jet_rt_string_drop")
+    i64_row: ir_scalar_type_row(^m, TYPE_ID_I64)
+    ^f: ir_function_new(^m, "multi_drop", "test:drop.multi", "", "drop.jet", 1)
+    s0: ir_slot(^f, str_row, IRSlotKind.Local, ir_intern_name(^m, "s0"), 1)
+    x: ir_slot(^f, i64_row, IRSlotKind.Local, ir_intern_name(^m, "x"), 2)
+    t1: ir_slot(^f, i64_row, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^f, IROp.ConstText, s0, 0, -1, -1, 1)
+    ^_: ir_emit(^f, IROp.Const, x, 1, -1, -1, 2)
+    ^_: ir_emit(^f, IROp.Add, t1, x, x, IR_OVERFLOW_WRAP, 3)
+    ^_: ir_emit(^f, IROp.Drop, -1, s0, -1, -1, 4)
+    ^_: ir_emit(^f, IROp.ConstText, s0, 0, -1, -1, 5)
+    ^_: ir_emit(^f, IROp.Add, x, t1, x, IR_OVERFLOW_WRAP, 6)
+    ^_: ir_emit(^f, IROp.Add, t1, x, x, IR_OVERFLOW_WRAP, 7)
+    ^_: ir_emit(^f, IROp.Drop, -1, s0, -1, -1, 8)
+    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 9)
     ^flags: [Bool]{}
-    loop t in m.types -> flags.push(t.kind == .String && t.drop != "")
+    loop t in m.types { flags.push(ir_name(m, t.drop) == IR_TEXT_DROP) }
     expected: ir_drop_plan(m, f, -1, -1, -1)
     fast: ir_x64_fast_module_new(m, false)
     assert_eq(fast.type_is_str_drop, flags)
     ^scratch: ir_drop_scratch_new()
-    ir_drop_plan_into(scratch, m, fast, f, -1, -1, -1)
+    ir_drop_plan_into(^scratch, m, fast, f, -1, -1, -1)
     assert(scratch.has_moves)
     assert_eq(scratch.slots, expected.slots)
     assert_eq(scratch.to, expected.to)
     assert_eq(scratch.lines, expected.lines)
-    loop i in 0..<f.op.len() -> assert_eq(scratch.kill[i], expected.kill[i])
+    loop i in 0..<f.op.len() { assert_eq(scratch.kill[i], expected.kill[i]) }
+}
+
+#Test("a String cell's Drop moves back over the code before a write of a whole new value") {
+    ^m: ir_module_new()
+    str_row: ir_scalar_type_row(^m, TYPE_ID_STRING)
+    m.types[str_row].drop = ir_name_of(^m, "jet_rt_string_drop")
+    i64_row: ir_scalar_type_row(^m, TYPE_ID_I64)
+    ^f: ir_function_new(^m, "overwrite", "test:drop.overwrite", "", "drop.jet", 1)
+    s0: ir_slot(^f, str_row, IRSlotKind.Local, ir_intern_name(^m, "s0"), 1)
+    next: ir_slot(^f, str_row, IRSlotKind.Temp, -1, 0)
+    x: ir_slot(^f, i64_row, IRSlotKind.Local, ir_intern_name(^m, "x"), 2)
+    ^_: ir_emit(^f, IROp.ConstText, s0, 0, -1, -1, 1)
+    ^_: ir_emit(^f, IROp.ConstText, next, 0, -1, -1, 2)
+    ^_: ir_emit(^f, IROp.Add, x, x, x, IR_OVERFLOW_WRAP, 3)
+    ^_: ir_emit(^f, IROp.Drop, -1, s0, -1, -1, 4)
+    ^_: ir_emit(^f, IROp.CopyBytes, -1, s0, next, m.types[str_row].size, 4)
+    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 5)
+    expected: ir_drop_plan(m, f, -1, -1, -1)
+    assert_eq(expected.slots, [Int]{s0})
+    assert_eq(expected.to, [Int]{1})
+    ^scratch: ir_drop_scratch_new()
+    ir_drop_plan_into(^scratch, m, ir_x64_fast_module_new(m, false), f, -1, -1, -1)
+    assert_eq(scratch.slots, expected.slots)
+    assert_eq(scratch.to, expected.to)
+}
+
+#Test("a Drop in a stop poll's branch that is no stop edge stays in the branch") {
+    ^m: ir_module_new()
+    str_row: ir_scalar_type_row(^m, TYPE_ID_STRING)
+    m.types[str_row].drop = ir_name_of(^m, "jet_rt_string_drop")
+    i64_row: ir_scalar_type_row(^m, TYPE_ID_I64)
+    bool_row: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+    ^f: ir_function_new(^m, "poll_branch", "test:drop.poll_branch", "", "drop.jet", 1)
+    s0: ir_slot(^f, str_row, IRSlotKind.Local, ir_intern_name(^m, "s0"), 1)
+    x: ir_slot(^f, i64_row, IRSlotKind.Temp, -1, 0)
+    stopped: ir_slot(^f, bool_row, IRSlotKind.Temp, -1, 0)
+    poll: 7
+    ^_: ir_emit(^f, IROp.ConstText, s0, 0, -1, -1, 1)
+    start: ir_args(^f, [Int]{})
+    ^_: ir_emit(^f, IROp.Call, stopped, poll, start, 0, 2)
+    _: ir_open_if(^f, stopped, 2)
+    // The edge's Const makes it no stop edge (ir_drop_stop_edge), so O0
+    // emits it apart from any Drop moved into it.
+    ^_: ir_emit(^f, IROp.Const, x, 0, -1, -1, 2)
+    edge_drop: ir_emit(^f, IROp.Drop, -1, s0, -1, -1, 2)
+    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 2)
+    ir_end(^f, 2)
+    ^_: ir_emit(^f, IROp.Drop, -1, s0, -1, -1, 3)
+    ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 3)
+    assert(!ir_drop_stop_edge(m, f, edge_drop - 2, poll, -1, -1))
+    expected: ir_drop_plan(m, f, poll, -1, -1)
+    assert_eq(expected.slots, [Int]{})
+    assert(!expected.kill[edge_drop])
+    ^scratch: ir_drop_scratch_new()
+    ir_drop_plan_into(^scratch, m, ir_x64_fast_module_new(m, false), f, poll, -1, -1)
+    assert(!scratch.has_moves)
+    assert(!scratch.kill[edge_drop])
 }

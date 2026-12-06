@@ -6,22 +6,22 @@
 // running child.
 package: {
     name: "process_argv_limits"
-    authority: { allow: [Exec, IO, Mem.Alloc, Time.Wait] }
+    authority: { allow: [Exec, IO] }
 }
 
 use process: core.process
 
 checked: fn(label: String, spec: ProcessSpec) -[Exec, IO, Time.Wait]> {
-    receipt: process.check_call(spec) ?? {
-        print("{label}: {err}".trim())
+    receipt: process.check_call(spec) !! {
+        print("{label}: {err:Debug}".trim())
         return
     }
     print("{label}: accepted code={receipt.code}")
 }
 
 report: fn(label: String, spec: ProcessSpec) -[Exec, IO, Time.Wait]> {
-    receipt: process.run_spec(spec) ?? {
-        print("{label}: {err}")
+    receipt: process.run_spec(spec) !! {
+        print("{label}: {err:Debug}")
         return
     }
     hit: if receipt.limit_hit == {
@@ -33,9 +33,9 @@ report: fn(label: String, spec: ProcessSpec) -[Exec, IO, Time.Wait]> {
 
 // The bytes of child stderr carried in the checked error's cause.
 checked_stderr_len: fn(spec: ProcessSpec) -[Exec, Time.Wait]> Int {
-    _: process.check_call(spec) ?? {
+    _: process.check_call(spec) !! {
         ^tail: ""
-        loop part in "{err}".split("stderr=") -> tail = part
+        loop part in "{err:Debug}".split("stderr=") { tail = part }
         return tail.trim().len()
     }
     return -1
@@ -44,21 +44,21 @@ checked_stderr_len: fn(spec: ProcessSpec) -[Exec, Time.Wait]> Int {
 // `pgrep -f` exits 1 when no process matches the pattern.
 alive: fn(pattern: String) -[Exec, Time.Wait]> Bool {
     probe: process.cmd(["pgrep", "-f", pattern]).stdout(.Capture).stderr(.Capture)
-    receipt: process.run_spec(probe) ?? return false
+    receipt: process.run_spec(probe) !! return false
     receipt.success
 }
 
 run: fn() -[Exec, IO, Time.Wait]> {
     tricky: ["two words", "é ünïcødé ☕", "$HOME", "; echo pwned", "`id`", "a|b > c", "*", "it's", "quote\"s", ""]
     echo: process.cmd(["printf", "[%s]\n"]).args_extend(tricky).stdout(.Capture)
-    receipt: process.run_spec(echo) ?? panic("printf failed")
-    loop line in process.stdout_lines(receipt) -> print("argv {line}")
+    receipt: process.run_spec(echo) !! panic("printf failed")
+    loop line in process.stdout_lines(receipt) { print("argv {line}") }
 
     report("run false", process.cmd(["false"]))
     checked("run_checked false", process.cmd(["false"]))
 
     failing: process.cmd(["sh", "-c", "echo out; echo err >&2; exit 3"]).stdout(.Capture).stderr(.Capture)
-    plain: process.run_spec(failing) ?? panic("run failed")
+    plain: process.run_spec(failing) !! panic("run failed")
     print("run: success={plain.success} code={plain.code} out={plain.output.trim()} err={plain.errors.trim()}")
     checked("run_checked", failing)
 
@@ -70,7 +70,7 @@ run: fn() -[Exec, IO, Time.Wait]> {
     checked("bounded checked", noisy)
 
     signaled: process.cmd(["sh", "-c", "kill -TERM $$"])
-    killed: process.run_spec(signaled) ?? panic("signal run failed")
+    killed: process.run_spec(signaled) !! panic("signal run failed")
     print("signaled: success={killed.success} code={killed.code} signal={killed.signal ?? 0} exited={process.exited(killed)}")
 
     slow: process.cmd(["sleep", "5"]).timeout(200ms)
@@ -81,14 +81,14 @@ run: fn() -[Exec, IO, Time.Wait]> {
     report("tree timeout", tree)
     print("tree descendants alive after timeout: {alive("sleep 31.4159")}")
 
-    child: process.cmd(["seq", "1", "1000000"]).stdout(.Stream).timeout(10s).spawn() ?? panic("spawn failed")
+    child: process.cmd(["seq", "1", "1000000"]).stdout(.Stream).timeout(10s).spawn() !! panic("spawn failed")
     pid: child.id()
     ^seen: 0
     loop _ in child.stdout.lines() {
         seen += 1
-        if seen == 3 -> break
+        if seen == 3 { break }
     }
     print("streamed lines before break: {seen}")
-    done: child.wait() ?? panic("wait failed")
+    done: child.wait() !! panic("wait failed")
     print("child after break: timed_out={done.timed_out} alive={alive("^seq 1 1000000$")} pid_positive={pid > 0}")
 }

@@ -1,0 +1,80 @@
+Holder: struct {
+    cell: Cell<Int>?,
+}
+
+#Persist ^pinned: 0
+^non_sendable: Holder{cell: None}
+
+bump_pinned: fn() {
+    pinned += 1
+}
+
+read_pinned: fn() -> Int { pinned }
+
+bump_ref: fn(p: ^Int) {
+    p += 1
+}
+
+apply: fn(f: fn()) {
+    f()
+}
+
+read_non_sendable: fn() -> Bool { non_sendable.cell == None }
+
+fn_value_unscoped: fn() {
+    bg: task { apply(bump_pinned) }
+    _: bg.join() !! ()
+}
+
+fn_value_group_race: fn() {
+    workers: #Task(.Group) {
+        a: #Task { apply(bump_pinned) }
+        b: #Task { read_pinned() }
+        _: a.join() !! ()
+        _: b.join() !! 0
+    }
+}
+
+opener_lent_write_vs_child_read: fn() {
+    workers: #Task(.Group) {
+        a: #Task { read_pinned() }
+        bump_ref(^pinned)
+        _: a.join() !! 0
+    }
+}
+
+fn_value_para_write: fn() {
+    xs: [Int]{1, 2}
+    _: xs.para_map(fn(x: Int) {
+        apply(bump_pinned)
+        x
+    })
+}
+
+transitive_non_sendable_group: fn() {
+    workers: #Task(.Group) {
+        a: #Task { read_non_sendable() }
+        _: a.join() !! false
+    }
+}
+
+transitive_non_sendable_combinator: fn() {
+    _: (#Task { read_non_sendable(), true }) !! [Bool]{}
+}
+
+transitive_non_sendable_para: fn() {
+    xs: [Int]{1, 2}
+    _: xs.para_map(fn(x: Int) {
+        if read_non_sendable() { x } else { x + 1 }
+    })
+}
+
+run: fn() {
+    fn_value_unscoped()
+    fn_value_group_race()!
+    opener_lent_write_vs_child_read()!
+    fn_value_para_write()
+    transitive_non_sendable_group()!
+    transitive_non_sendable_combinator()
+    transitive_non_sendable_para()
+}

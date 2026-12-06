@@ -15,6 +15,10 @@
 //   resolution   how nested writings combine: .Override, .Merge, .Tighten
 //   scopes       the policy scopes the rule may be written at
 //   companion    `[Rule, .Site]` — one extra site a companion rule opens
+//   jumps        what a jump does at the body's edge: .Sealed (none may
+//                leave), .Unwinding (cleanup runs as it leaves) or
+//                .Transparent; a rule with a block or statement site must
+//                say, so a new body marker is classified where it is written
 //
 // `sites` is the only public legal-site declaration form. Fields are typed
 // use-site arguments; every setting is fixed declaration metadata.
@@ -26,49 +30,52 @@
 //   from         the effects or functions whose results carry the tag
 //   timing       .Fixed: the value's timing must not depend on it
 //   protects     .Integrity: it guards what may flow into a trusted place
-//
+
+/// `#Policy(key: value, …)` sets lexical policy for a package, module,
+/// function or block: each setting is a registered policy key, and a nested
+/// writing may only tighten what an outer one set.
 Policy: struct {
     settings: [PolicySetting],
 
     impl Marker {
         sites: [.Package, .Module, .Function, .Method, .Block],
+        jumps: .Transparent,
         inherits: true,
         resolution: .Tighten,
         scopes: [.Package, .Module, .Function, .Block],
     }
 }
 
-// `#Overflow(.Wrapping)`: the fixed-width overflow mode of one function,
-// method or block body. It is lexical, so it has no module or package site.
-Overflow: struct {
-    mode: OverflowMode,
-
-    impl Marker {
-        sites: [.Function, .Method, .Block],
-    }
-}
-
-// `#Runtime(.NoEager)`: the run-time policy of one function, method or block
-// body. `.NoEager` computes no local value of it while compiling; `.Only`
-// also refuses every compile-time run of it. It is lexical, so it has no
-// module or package site.
+/// `#Runtime(.NoEager)`: the run-time policy of one function, method or block
+/// body. `.NoEager` computes no local value of it while compiling; `.Only`
+/// also refuses every compile-time run of it. It is lexical, so it has no
+/// module or package site.
 Runtime: struct {
     mode: RuntimeMode,
 
     impl Marker {
         sites: [.Function, .Method, .Block],
+        jumps: .Transparent,
     }
 }
 
+/// `#Unsafe("reason") { … }` or `#Unsafe("reason") fn` is the one gate for
+/// an operation safe Jet refuses (a raw pointer, an unchecked conversion, a
+/// foreign call). The reason is required and recorded; `obligations:` asks
+/// the checker to list the proof duties the body takes on.
 Unsafe: struct {
     reason: String,
     obligations: ObligationMode{.None},
 
     impl Marker {
-        sites: [.Function, .Method, .Block, .Operation],
+        sites: [.Function, .Method, .Block, .Expression],
+        jumps: .Transparent,
     }
 }
 
+/// `#Scrub(Tag)` on a function or method removes exactly the value tag `Tag`
+/// from its result: it is the audited place a tagged value (`#Secret`,
+/// `#PII`, `#Input`) becomes untagged.
 Scrub: struct {
     tag: Ident,
 
@@ -77,9 +84,9 @@ Scrub: struct {
     }
 }
 
-// Stores a pure function result or a computed field result until its checked
-// inputs change. A function uses the bounded default or `bound: none`; the
-// field form is bare `#Memo` before `name: T -> expr`.
+/// Stores a pure function result or a computed field result until its checked
+/// inputs change. A function uses the bounded default or `bound: none`; the
+/// field form is bare `#Memo` before `name: T -> expr`.
 Memo: struct {
     bound: MemoBound{.Default},
 
@@ -88,44 +95,74 @@ Memo: struct {
     }
 }
 
-// A precondition on a function signature, `#Pre(cond, "msg")`. The condition
-// is a pure expression (the `#Pure` checker); it is checked in every build
-// unless a module's build policy strips it.
+/// A precondition on a function signature, `#Pre(cond, "msg")`. The condition
+/// is a pure expression (the `#Pure` checker); it is checked in every build
+/// unless a module's build policy strips it.
 Pre: struct {
     condition: Value,
     message: String,
 
     impl Marker {
         sites: [.Function, .Method],
+        jumps: .Sealed,
         repeatable: true,
     }
 }
 
-// A postcondition, `#Post(cond, "msg")`; `result` names the return value
-// inside `cond`.
+/// A postcondition, `#Post(cond, "msg")`; `result` names the return value
+/// inside `cond`.
 Post: struct {
     condition: Value,
     message: String,
 
     impl Marker {
         sites: [.Function, .Method],
+        jumps: .Sealed,
         repeatable: true,
     }
 }
 
-// Each call of a `#Recorded` function or method is listed in its caller's
-// FunctionInfo as the CompilerCall a `check` rule hears (`recorded`), and
-// in `returns` too when a return path of the caller returns its value.
+/// A rule a value satisfies wherever it exists, `#Check(cond, "msg")` or
+/// `#Check(cond, "msg", at: .field)` on a struct, `#Check(cond, "msg")` on one
+/// of its fields. `cond` is a pure expression over the value (on a field,
+/// over that field); the struct's generated `validate` runs every rule.
+Check: struct {
+    condition: Value,
+    message: String,
+    at: Value{none},
+
+    impl Marker {
+        sites: [.Type, .Field],
+        jumps: .Sealed,
+        repeatable: true,
+    }
+}
+
+/// `#EveryField(of: T)` on a function or method refuses a body that never
+/// reads one of `T`'s stored fields; optional `except: [.field]` skips listed
+/// stored fields explicitly and refuses stale or unknown skip entries.
+EveryField: struct {
+    of: Type,
+    except: Value{[]},
+
+    impl Marker {
+        sites: [.Function, .Method],
+        repeatable: true,
+    }
+}
+
+/// Each call of a `#Recorded` function or method is listed in its caller's
+/// FunctionInfo as the CompilerCall a `check` rule hears (`recorded`), and
+/// in `returns` too when a return path of the caller returns its value.
 Recorded: struct {
     impl Marker {
         sites: [.Function, .Method],
     }
 }
 
-// These rows stay separate. Kernel requests a checked
-// worker-boundary proof; Inline(Always) is a guarantee, not a hint.
-// `#Kernel(.parallel) name: fn …`: the mode is a closed argument, so another
-// execution mode needs a new owner ruling.
+/// `#Kernel(.parallel) name: fn …` asks for a checked worker-boundary proof
+/// that the function can run as a parallel kernel; the mode is a closed
+/// argument.
 Kernel: struct {
     mode: KernelMode,
 
@@ -134,15 +171,15 @@ Kernel: struct {
     }
 }
 
-// `#Inline` on a function or method is a soft hint to inline it; sema never
-// rejects it and the compiler may ignore it. `#Inline(Always)` is a
-// guarantee, not a hint: every direct call is inlined on every tier (O0,
-// O1, O2, web and compile-time code), whatever its size, or the program is
-// refused. Sema refuses a mark that can't keep it: a function that calls
-// itself or another marked function calling back (E0917), one taken as a
-// value (E0918), one over the size ceiling (E0919), a `#Scrub` routine
-// (E1016), one that reads `context.trace` (E1017), and one with a foreign
-// body, `#FFI(c)`, `#FFI(asm)` or `#Import(c)` (E1021).
+/// `#Inline` on a function or method is a soft hint to inline it; sema never
+/// rejects it and the compiler may ignore it. `#Inline(Always)` is a
+/// guarantee, not a hint: every direct call is inlined on every tier (O0,
+/// O1, O2, web and compile-time code), whatever its size, or the program is
+/// refused. Sema refuses a mark that can't keep it: a function that calls
+/// itself or another marked function calling back (E0917), one taken as a
+/// value (E0918), one over the size ceiling (E0919), a `#Scrub` routine
+/// (E1016), one that reads `context.trace` (E1017), and one with a foreign
+/// body, `#FFI(c)`, `#FFI(asm)` or `#Import(c)` (E1021).
 Inline: struct {
     mode: InlineMode{.Hint},
 
@@ -151,11 +188,11 @@ Inline: struct {
     }
 }
 
-// `#MaxDepth(n)` on a function or method: at most n calls of it wait at
-// once on one thread, counting the first. The call after n stops with the
-// stack-overflow report on every build level, and the stack bound
-// (`!Mem.Stack(above: N)`, `jet inspect memory`) counts n calls of it on a
-// recursive path. Depth 0 is invalid.
+/// `#MaxDepth(n)` on a function or method: at most n calls of it wait at
+/// once on one thread, counting the first. The call after n stops with the
+/// stack-overflow report on every build level, and the stack bound
+/// (`!Mem.Stack(above: N)`, `jet inspect memory`) counts n calls of it on a
+/// recursive path. Depth 0 is invalid.
 MaxDepth: struct {
     depth: Int,
 
@@ -164,25 +201,25 @@ MaxDepth: struct {
     }
 }
 
-// Native auto-vectorization is the safe default; this explicit
-// function/method marker keeps scalar codegen available for reproducibility or
-// a workload whose measured result favors scalar execution.
+/// Native auto-vectorization is the safe default; this explicit
+/// function/method marker keeps scalar codegen available for reproducibility or
+/// a workload whose measured result favors scalar execution.
 Scalar: struct {
     impl Marker {
         sites: [.Function, .Method],
     }
 }
 
-// A typed Add/Mul impl may derive its reverse lookup.
+/// A typed Add/Mul impl may derive its reverse lookup.
 Commutative: struct {
     impl Marker {
         sites: [.Impl],
     }
 }
 
-// `#Waive(reflexive, "why")` on an impl: `jet test` skips that law of the
-// impl's trait for its type and lists it as waived, with the reason
-// (JetSema TraitLaws.jet).
+/// `#Waive(reflexive, "why")` on an impl: `jet test` skips that law of the
+/// impl's trait for its type and lists it as waived, with the reason
+/// (JetSema TraitLaws.jet).
 Waive: struct {
     law: Ident,
     reason: String,
@@ -193,6 +230,10 @@ Waive: struct {
     }
 }
 
+/// `#Job fn` declares a project job `jet` can run by name: `scope:` sets who
+/// may run it (`.Dev` by default), and the other fields give its packages,
+/// working directory, declared inputs and outputs, skip and cache rule,
+/// limits, ordering after other jobs, parallelism and schedule.
 Job: struct {
     scope: JobScope{.Dev},
     packages: Value{[]},
@@ -213,17 +254,13 @@ Job: struct {
     }
 }
 
-Replayable: struct {
-    impl Marker {
-        sites: [.Function, .Method],
-    }
-}
-
-// `#Repeatable`, `#Repeatable("reason")`, or `#Repeatable(key: expr)` states
-// that calling the marked function or method twice leaves kept data in the
-// same state as calling it once. Reads are automatically repeatable; leaf
-// primitives carry an audited reason string; composite functions are checked
-// against every call they reach unless guarded by a stable key.
+/// `#Repeatable`, `#Repeatable("reason")`, or `#Repeatable(key: expr)` states
+/// that calling the marked function or method twice leaves kept data in the
+/// same state as calling it once. Reads are automatically repeatable; leaf
+/// primitives carry an audited reason string; composite functions are checked
+/// against every call they reach unless guarded by a stable key, and a call
+/// that is not repeatable is E0778. Work a retry or a replay may run again
+/// is `#Repeatable`.
 Repeatable: struct {
     reason: String{none},
     key: Value{none},
@@ -233,21 +270,9 @@ Repeatable: struct {
     }
 }
 
-// Retired: state types carry what `#State(S)` and `#State(A -> B)` said,
-// and the parser reports each marker with the edit that writes them (E0175).
-// The shape stays declared, the arrow binding `to`, so old sources parse.
-State: struct {
-    state: State,
-    to: State{none},
-
-    impl Marker {
-        sites: [.Function, .Method],
-    }
-}
-
-// `#FFI(language)` names the language of an inline foreign body by its root
-// (`c`, `cpp`, `asm`); the languages with an inline binder are checked at the
-// site (E3220).
+/// `#FFI(language)` names the language of an inline foreign body by its root
+/// (`c`, `cpp`, `asm`); the languages with an inline binder are checked at the
+/// site (E3220).
 FFI: struct {
     language: Ident,
 
@@ -257,8 +282,8 @@ FFI: struct {
     }
 }
 
-// `#Undo(inverse)` names the compensating function a foreign binding
-// registers on the enclosing transaction's rollback path.
+/// `#Undo(inverse)` names the compensating function a foreign binding
+/// registers on the enclosing transaction's rollback path.
 Undo: struct {
     inverse: Ident,
 
@@ -267,19 +292,8 @@ Undo: struct {
     }
 }
 
-// `#Close(close)` joins a returned foreign handle to the consuming
-// `close(handle)` protocol; the named foreign function is checked against the
-// returned handle before the binding is registered.
-Close: struct {
-    close: Ident,
-
-    impl Marker {
-        sites: [.Function],
-    }
-}
-
-// A C declaration's native calling convention. C is the implicit default;
-// another ABI is never inherited.
+/// A C declaration's native calling convention. C is the implicit default;
+/// another ABI is never inherited.
 ABI: struct {
     name: ABI,
 
@@ -288,25 +302,27 @@ ABI: struct {
     }
 }
 
+/// `#MustUse` on a function, method or type: a result of it may not be
+/// dropped as a bare statement (E0419). Bind it, pass it on, or discard it
+/// with `.drop("reason")`.
 MustUse: struct {
     impl Marker {
         sites: [.Function, .Method, .Type],
     }
 }
 
-// Marks a named type as an allowed explicit error domain for an `Error!`
-// callable contract.
+/// Marks a named type as an allowed explicit error domain for an `Error!`
+/// callable contract.
 Error: struct {
     impl Marker {
         sites: [.Type],
     }
 }
 
-// The one retiring lifecycle rung. `removed_in` is
-// optional until package editions own removal; before then it remains warn-only.
-// `inline: true` offers each call a `jet fix` that replaces it with the
-// function's one-expression body, each argument in its parameter's place;
-// `use` stays the advice the warning shows.
+/// `#Deprecated(since: "…", use: "…")` marks a function, method or type as
+/// on its way out: each use warns with the `use` advice. `removed_in` names
+/// the release that drops it; `inline: true` offers each call a `jet fix`
+/// that replaces it with the function's one-expression body.
 Deprecated: struct {
     since: String,
     use: String,
@@ -318,29 +334,7 @@ Deprecated: struct {
     }
 }
 
-// `#Codable` on a type derives its wire codecs, Encode and Decode. Its
-// options pick a variant of that one contract: `only:` derives a single
-// direction, `unknown: .Deny` refuses a decoded key the struct doesn't
-// declare, `tag:` sets how an enum names its case (`.External`, the default;
-// `.Field("kind")`, a key beside the payload; `.None`, no name), and the bare
-// word `published` pins a struct's wire shape for schema snapshots and
-// migrations. On a distinct type it asks for the base's codec, which the type
-// has by default. On a field it takes one form: `.Skip` leaves the field off
-// the wire and `.Flatten` splices a struct field's keys into the enclosing
-// object.
-Codable: struct {
-    form: CodableField{none},
-    only: CodableDirection{none},
-    unknown: CodableUnknown{none},
-    tag: CodableTag{none},
-    published: Bool{false},
-
-    impl Marker {
-        sites: [.Type, .Field],
-    }
-}
-
-// Named typed receipt section declaration.
+/// Named typed receipt section declaration.
 Receipt: struct {
     name: String,
 
@@ -349,55 +343,56 @@ Receipt: struct {
     }
 }
 
+/// `#Comparable` on a struct or enum asks for the structural order (`<=>`,
+/// `<`, sorting) over its fields in declaration order; `#!Comparable`
+/// refuses it. A type orders by default when every field does, so the
+/// positive form states the intent and is E0905 when a field has no order.
 Comparable: struct {
     impl Marker {
         sites: [.Type],
     }
 }
 
+/// `#Equatable` on a struct or enum asks for structural `==` over its
+/// fields; `#!Equatable` refuses it. A type compares by default when every
+/// field does.
 Equatable: struct {
     impl Marker {
         sites: [.Type],
     }
 }
 
+/// `#Debug` on a struct or enum asks for the structural `{value:Debug}`
+/// form; `#!Debug` refuses it, so the type shows only through a hand-written
+/// `Debug` or not at all.
 Debug: struct {
     impl Marker {
         sites: [.Type],
     }
 }
 
+/// `#Numeric` on a distinct type forwards its base's arithmetic, so a
+/// `Score: distinct Int` adds and multiplies as its `Int`. A base with no
+/// arithmetic is E0905.
 Numeric: struct {
     impl Marker {
         sites: [.Type],
     }
 }
 
-Printable: struct {
+/// `#Display` on a struct or enum asks for the structural text form `print`
+/// and `{value}` use; `#!Display` refuses it. An `#Error` type needs a
+/// hand-written `Display` to satisfy a `Display` bound.
+Display: struct {
     impl Marker {
         sites: [.Type],
     }
 }
 
-// `#CLI` on a struct: a resolved `run: fn(args: T)` parameter type owns
-// parsing, defaults, help, completion, validation and audit facts. The marker
-// is optional; plain `run: fn()` stays a complete entry.
-CLI: struct {
-    pack: Ident{none},
-
-    impl Marker {
-        sites: [.Type],
-    }
-}
-
-// Derives a nested `T.Patch` with `apply`, `diff` and `merge`, Codable by
-// construction.
-Patchable: struct {
-    impl Marker {
-        sites: [.Type],
-    }
-}
-
+/// `#UnitFamily(Family, base: unit) { … }` declares a closed family of units
+/// of one dimension: the compiler owns each unit's rational scale and offset
+/// and checks the family's affine algebra, so mixing units of two families
+/// is refused.
 UnitFamily: struct {
     family: Ident,
     dimension: Value{nominal},
@@ -408,25 +403,36 @@ UnitFamily: struct {
     }
 }
 
-SingleUse: struct {
+/// `#Linear` on a struct or enum: each value must be consumed exactly once on
+/// every path. Dropping one unused is E0140, consuming it on only one branch is
+/// E0141, and lending or sharing it is E0142.
+Linear: struct {
     impl Marker {
         sites: [.Type],
     }
 }
 
-// A type whose values move and never copy: a copy of one, or of a value that
-// holds one, is E0211. A resource says the same with its `impl Close`; this
-// is the fact on its own, for a type that closes nothing.
-MoveOnly: struct {
+/// Marks a function type whose value may be called at most once
+/// (`#Once fn(...)`), allowing lambdas passed to it to move captures.
+Once: struct {
+    impl Marker {
+        sites: [.FunctionType],
+    }
+}
+
+/// `#!Copy` on a struct or enum: its values move and never copy. A copy of
+/// one, or of a value that holds one, is E0211. Only the negated form has a
+/// meaning: a type copies when its parts do, so `#Copy` would add nothing.
+Copy: struct {
     impl Marker {
         sites: [.Type],
     }
 }
 
-// Structs use the second argument for `align(N)`; enums retain
-// the legacy bare tag-width argument in this same registry slot.
-// The layout parser teaches the menu: `c`, `columnar`, and an enum's
-// backing width `U8` … `I64`, with E1105 otherwise.
+/// `#Layout(c)`, `#Layout(columnar)` or an enum's backing width
+/// `#Layout(U8)` … `#Layout(I64)` fixes a type's memory layout; a struct's
+/// second argument sets `align(N)`. The layout parser teaches the menu, with
+/// E1105 for anything else.
 Layout: struct {
     kind: Layout,
     tag: Value{none},
@@ -437,59 +443,70 @@ Layout: struct {
     }
 }
 
-// Every case of a numbered enum (`#Layout(U8)` or `#Layout(c)`) states its
-// number: `#[Specified, Layout(U8)] Op: enum { Add = 1, Sub = 2 }`. A case
-// without one is E1124, and the marker on a type without case numbers is
-// E1125.
+/// Every case of a numbered enum (`#Layout(U8)` or `#Layout(c)`) states its
+/// number: `#[Specified, Layout(U8)] Op: enum { Add = 1, Sub = 2 }`. A case
+/// without one is E1124, and the marker on a type without case numbers is
+/// E1125.
 Specified: struct {
     impl Marker {
         sites: [.Type],
     }
 }
 
-// Marks a public enum that may add new variants across releases without
-// breaking callers: external matches and nested patterns must include a
-// catch-all (`else` or `_`), while matches inside the declaring package stay
-// exhaustive.
+/// Marks a public enum that may add new variants across releases without
+/// breaking callers: external matches and nested patterns must include a
+/// catch-all (`else` or `_`), while matches inside the declaring package stay
+/// exhaustive.
 Open: struct {
     impl Marker {
         sites: [.Type],
     }
 }
 
-// After a match arm's body, the next arm's body runs too, without the next
-// arm's bindings: `1 -> { a() } #Through`. The last arm has no next arm
-// (E1126), the next body may not read its own arm's bindings (E1127), and an
-// arm that never reaches its end, or one of a table that gives a value, has
-// nothing to run on into (E1128).
+/// Before a match arm, runs the next arm's body after its own, without
+/// that arm's bindings: `#Through 1 -> { a() }`. The last arm has no next arm
+/// (E1126), the next body may not read its own arm's bindings (E1127), and an
+/// arm that never reaches its end, or one of a table that gives a value, has
+/// nothing to run on into (E1128).
 Through: struct {
     impl Marker {
         sites: [.Arm],
     }
 }
 
-// On one stored field, the struct passes where that field's type is expected,
-// read as the field: `Labeled: struct { #As at: Point, label: String }` passes
-// to a `Point` parameter as its `at`. A second `#As` field is E1129, and `#As`
-// on a computed field is E1131.
+/// Before the final `else` arm of a closed-set dispatch table, marks an
+/// intentional catch-all for every unlisted case (`#CatchAll else -> { ... }`).
+/// An `else` over a closed set without `#CatchAll` is refused (E0641).
+CatchAll: struct {
+    impl Marker {
+        sites: [.Arm],
+    }
+}
+
+/// On one stored field, the struct passes where that field's type is expected,
+/// read as the field: `Labeled: struct { #As at: Point, label: String }` passes
+/// to a `Point` parameter as its `at`. A second `#As` field is E1129, and `#As`
+/// on a computed field is E1131.
 As: struct {
     impl Marker {
         sites: [.Field],
     }
 }
 
+/// `#Redact` on a field hides its value from the auto-derived `Debug` form,
+/// which shows a placeholder in its place.
 Redact: struct {
     impl Marker {
         sites: [.Field],
     }
 }
 
-// A string renames one field or variant (keeping the
-// projection arguments below); a NamingCase (`.Camel`) on a type sets the
-// wire casing of all its fields or variants. Beside these, each codec
-// format takes its own label, the `name` of its `Format` impl, Core's and a
-// package's alike: `#Rename(name: "id", json: "ID", msgpack: "i")` gives the
-// field its key in that format (`field.key("msgpack")`).
+/// A string renames one field or variant (keeping the
+/// projection arguments below); a NamingCase (`.Camel`) on a type sets the
+/// wire casing of all its fields or variants. Beside these, each codec
+/// format takes its own label, the `name` of its `Format` impl, Core's and a
+/// package's alike: `#Rename(name: "id", json: "ID", msgpack: "i")` gives the
+/// field its key in that format (`field.key("msgpack")`).
 Rename: struct {
     name: NamingCase | String,
     args: String{none},
@@ -502,7 +519,7 @@ Rename: struct {
     }
 }
 
-// Field and command help for CLI-derived arguments.
+/// Field and command help for CLI-derived arguments.
 Doc: struct {
     text: String,
 
@@ -512,50 +529,44 @@ Doc: struct {
     }
 }
 
-// The one `#CLI` field marker. `flag_only: true` keeps a required
-// value field off bare positional input; `short:` is a one-letter alias and
-// `env:` the environment fallback. Command input beats the environment, which
-// beats the typed default.
-Arg: struct {
-    flag_only: Bool{false},
-    short: String{none},
-    env: String{none},
-
-    impl Marker {
-        sites: [.Field],
-    }
-}
-
-// A dev-tier contract on a module-level binding: the value survives `jet dev`
-// hot reloads (identity is module path plus binding name). Inert in release
-// builds.
+/// A dev-tier contract on a module-level binding: the value survives `jet dev`
+/// hot reloads (identity is module path plus binding name). Inert in release
+/// builds.
 Persist: struct {
     impl Marker {
         sites: [.Declaration],
     }
 }
 
+/// `#Track name: value` records where a binding's value came from; read it
+/// as `value.reflect().origin`. It adds no run-time projection.
 Track: struct {
     impl Marker {
         sites: [.Declaration],
     }
 }
 
-// On a binding, it keeps a reactive value in the fast one-thread form. On a
-// type, its values never leave the thread that made them: a task, channel or
-// parallel crossing of one, or of a value that holds one, is E1102.
+/// On a binding, it keeps a reactive value in the fast one-thread form. On a
+/// type, its values never leave the thread that made them: a task, channel or
+/// parallel crossing of one, or of a value that holds one, is E1102.
 Local: struct {
     impl Marker {
         sites: [.Declaration, .Type],
     }
 }
 
+/// `#Shared` on a reactive binding pins it to the lock-guarded form that may
+/// cross task, channel and parallel boundaries; `#Local` pins the fast
+/// one-thread form.
 Shared: struct {
     impl Marker {
         sites: [.Declaration],
     }
 }
 
+/// `#Meta(category: "…", tunable, maturity: .Tested)` attaches tooling facts
+/// to a binding, constant or function: a non-empty category, a tunable flag
+/// and a maturity rung. It emits no code and changes no run-time behavior.
 Meta: struct {
     category: String{""},
     tunable: Bool{false},
@@ -566,152 +577,215 @@ Meta: struct {
     }
 }
 
-// Exported devtools panels are discovered from one typed
-// function marker; no startup registration call or second metadata surface.
+/// Exported devtools panels are discovered from one typed
+/// function marker; no startup registration call or second metadata surface.
 DevPanel: struct {
     impl Marker {
         sites: [.Function],
     }
 }
 
+/// `#Todo` stands for an expression not written yet. The program checks with
+/// it as a typed goal, and reaching it at run time stops with E3011, naming
+/// the file, line and expected type.
 Todo: struct {
     impl Marker {
         sites: [.Expression],
     }
 }
 
+/// `#Shield { … }` holds a task cancel that arrives while the task is inside
+/// the block until the block ends, so cleanup inside it runs to completion.
 Shield: struct {
     impl Marker {
         sites: [.Block],
+        jumps: .Transparent,
     }
 }
 
+/// `#Impure("reason") { … }` is the region where a build function or
+/// comptime code may perform the effects its signature declares and its
+/// grant allows; every effectful build action or probe sits inside one.
 Impure: struct {
     reason: String{none},
 
     impl Marker {
         sites: [.Block],
+        jumps: .Transparent,
     }
 }
 
+/// `#FX(Effect, …) { … }` limits one block to the listed effects, including
+/// effects reached through calls; anything else is E0712. It is a ceiling,
+/// not a grant. A `!` entry denies an effect to the block and every callee it
+/// reaches (E0749); a list of only denials sets no ceiling. On a value tag,
+/// the `#FX(!…)` row lists the destinations the tagged value may not reach.
 FX: struct {
     grant: [Effect],
 
     impl Marker {
         sites: [.Block],
+        jumps: .Transparent,
     }
 }
 
+/// `#Transact { … }` buffers its body's `Shared` writes and commits them
+/// atomically; each exit but a clean end rolls back. Undo uses a
+/// `#Defer(.Err, scope: .Transact)` block.
 Transact: struct {
-    name: Ident,
-
     impl Marker {
         sites: [.Block],
+        jumps: .Unwinding,
     }
 }
 
+/// `#Region(r) { … }` names an arena region narrower than the binding's
+/// scope, or one spanning more than one allocator; a view that would outlive
+/// it is refused by the same escape rule implicit regions use.
 Region: struct {
     name: Ident,
 
     impl Marker {
         sites: [.Block],
+        jumps: .Transparent,
     }
 }
 
+/// `#Live { … }` puts the terminal in unbuffered, no-echo input for its
+/// body, and restores it on every exit path, including `?` propagation and
+/// unwinding.
 Live: struct {
     impl Marker {
         sites: [.Block],
+        jumps: .Transparent,
     }
 }
 
+/// `#Nondeterministic("reason") { … }` is the reason-gated escape from the
+/// determinism check: inside it the check is suspended, and the reason
+/// records why the block's result is still reproducible.
 Nondeterministic: struct {
     reason: String,
 
     impl Marker {
         sites: [.Block],
+        jumps: .Transparent,
     }
 }
 
+/// `#Context(allocator: …, logger: …, key: value) { … }` sets context values
+/// for its block and the tasks spawned inside it: the allocator, the logger,
+/// an effect's handler, or a package's own `#ContextKey`. The previous
+/// values return when the block exits on any path.
 Context: struct {
     allocator: Value{default},
     logger: Value{default},
 
     impl Marker {
         sites: [.Block],
+        jumps: .Unwinding,
     }
 }
 
-// A package's own context value: `#ContextKey frame_index: 0` declares
-// a snake_case key whose value is the default. `#Context(frame_index: 3)`
-// sets it for a region, `context.get(frame_index)` reads it, and a spawned
-// task inherits the value its parent set. A key may not reuse a `context`
-// field name (E0761).
+/// A package's own context value: `#ContextKey frame_index: 0` declares
+/// a snake_case key whose value is the default. `#Context(frame_index: 3)`
+/// sets it for a region, `context.get(frame_index)` reads it, and a spawned
+/// task inherits the value its parent set. A key may not reuse a `context`
+/// field name (E0761).
 ContextKey: struct {
     impl Marker {
         sites: [.Declaration],
     }
 }
 
-// `#Deadline(limit)` bounds the waits of a block or a function body: a
-// `Duration` from entry or an `Instant`. A nested deadline can only shorten
-// the one in force; the earliest wins.
+/// Marks a trait as an effect service: one declaration defines both the
+/// trait's operations and the effect name usable in `-[Effect]>` rows and
+/// `#Context(Effect: handler)` blocks.
+Effect: struct {
+    parent: Ident{none},
+    leaf: String{""},
+    access: EffectAccess{.Reads},
+    irreversible: Bool{false},
+    swappable: Bool{true},
+    deny_only: Bool{false},
+    expert: Bool{false},
+    action: String{""},
+    default: Ident{none},
+
+    impl Marker {
+        sites: [.Trait],
+    }
+}
+
+/// `#Deadline(limit)` bounds the waits of a block or a function body: a
+/// `Duration` from entry or an `Instant`. A nested deadline can only shorten
+/// the one in force; the earliest wins.
 Deadline: struct {
     limit: Duration | Instant,
 
     impl Marker {
         sites: [.Block, .Function],
+        jumps: .Transparent,
     }
 }
 
-// `#Frame(text) { … }` pushes one breadcrumb frame for its block (and tasks
-// spawned inside) that errors, log lines, trace spans, and `jet perf` samples
-// all carry until the block exits on any path.
+/// `#Frame(text) { … }` pushes one breadcrumb frame for its block (and tasks
+/// spawned inside) that errors, log lines, trace spans, and `jet perf` samples
+/// all carry until the block exits on any path.
 Frame: struct {
     text: String,
 
     impl Marker {
         sites: [.Block],
+        jumps: .Unwinding,
     }
 }
 
+/// `#Reactive { … }` (or on a function) is an explicit reactive effect
+/// scope: it reruns its body when a reactive value it read changes.
 Reactive: struct {
     impl Marker {
         sites: [.Function, .Method, .Block],
+        jumps: .Transparent,
     }
 }
 
-// `#Off` erases a statement or block from every build; `#Off(.Release)` only
-// from release builds. Either body is type-checked in every build.
+/// `#Off` erases a statement or block from every build; `#Off(.Release)` only
+/// from release builds. Either body is type-checked in every build.
 Off: struct {
     build: BuildCondition{none},
 
     impl Marker {
         sites: [.Statement, .Block],
+        jumps: .Sealed,
     }
 }
 
-// `#On(.Deep)` keeps a statement or block out of every build unless the
-// compile's `--deep-checks` request selects its function. The body is
-// type-checked in every build.
-//
-// On a function, `#On(stage, Marker)` joins a tool stage (`fmt.block`,
-// `lsp.completion`, `lsp.semantic_tokens`, `lsp.inlay_hints`): the tool hands
-// the function each `Marker` block of a file that imports its package and
-// reads its answer. `#On(moment)` hooks a compiler or build moment
-// (`compiler.settled`, `build.link`) and takes that moment's payload. The
-// function site checks the stage or moment, not `build`.
+/// `#On(.Deep)` keeps a statement or block out of every build unless the
+/// compile's `--deep-checks` request selects its function. The body is
+/// type-checked in every build.
+///
+/// On a function, `#On(stage, Marker)` joins a tool stage (`fmt.block`,
+/// `lsp.completion`, `lsp.semantic_tokens`, `lsp.inlay_hints`): the tool hands
+/// the function each `Marker` block of a file that imports its package and
+/// reads its answer. `#On(moment)` hooks a compiler or build moment
+/// (`compiler.settled`, `build.link`) and takes that moment's payload. A
+/// `compiler.settled` hook reads the checked program's functions
+/// (`round.functions`) and returns `[CompilerRejection]`, each made with
+/// `reject(finding, at: part)`; the check reports each one. The function
+/// site checks the stage or moment, not `build`.
 On: struct {
     build: BuildCondition,
 
     impl Marker {
         sites: [.Statement, .Block, .Function],
+        jumps: .Sealed,
     }
 }
 
-// Test-only effect substitution is configured by one typed
-// marker argument; the harness owns fail-nth scheduling.
-// `.expect_fail([Jet.Name,] message: "text")` checks a
-// region's raw stop message. Whole-test expected_fail remains the known-bug mark.
+/// `#Test("name") { … }` declares a test. `faults:` substitutes test-only
+/// effect failures the harness schedules, and `expected_fail` marks a known
+/// bug the test still reproduces.
 Test: struct {
     name: String{"function name"},
     faults: [Effect]{[]},
@@ -722,6 +796,9 @@ Test: struct {
     }
 }
 
+/// `#Target(t)` gates a file, module or function to one build target
+/// (`OS.Linux`, `Web`, `JS`, `Wasm`, …): a build for another target leaves
+/// it out, and the build picks the surviving declaration.
 Target: struct {
     target: Target,
 
@@ -730,7 +807,9 @@ Target: struct {
     }
 }
 
-// #2793: target interrupt vector plus bounded effect row.
+/// `#Interrupt(vector, [Effect, …])` makes a function the handler of a
+/// target interrupt vector, with the bounded effect row an interrupt handler
+/// may use.
 Interrupt: struct {
     vector: Ident,
     effects: [Effect],
@@ -740,67 +819,79 @@ Interrupt: struct {
     }
 }
 
-// Marks a free function's first bare-read parameter as the receiver for the
-// equivalent `value.function(…)` spelling.
+/// Marks a free function's first bare-read parameter as the receiver for the
+/// equivalent `value.function(…)` spelling.
 Root: struct {
     impl Marker {
         sites: [.Parameter],
     }
 }
 
+/// `#HTML("page.html")` on a web file or block names the companion host page
+/// the web build serves the program in.
 HTML: struct {
     page: Path,
 
     impl Marker {
         sites: [.File, .Block],
+        jumps: .Transparent,
     }
 }
 
+/// `#NoPrelude` on a file turns off the readable prelude names for that
+/// file, so each Core call is written qualified.
 NoPrelude: struct {
     impl Marker {
         sites: [.File],
     }
 }
 
+/// `#SQL(Row) { … }` is a typed SQL block: its body is checked against the
+/// database schema, and `row:` names the type each result row decodes to.
 SQL: struct {
     row: Type{none},
 
     impl Marker {
         sites: [.Block],
+        jumps: .Transparent,
     }
 }
 
+/// `#Bindgen` marks a module the C binding generator wrote
+/// (`.jet/bindings/c/<lib>.jet`); it is legal only there, and a user overlay
+/// uses `#Import c.<lib>: module` instead.
 Bindgen: struct {
     impl Marker {
         sites: [.Module],
     }
 }
 
-// `#Allow(Jet.FloatMoney, "why")` on a declaration, field or statement
-// silences that one lint there; the lint is named by its diagnostic type path
-// (JetSema/Source/Sema/LintAllowances.jet).
+/// `#Allow(Jet.FloatMoney, "why")` on a declaration, field or statement
+/// silences that one lint there; the lint is named by its diagnostic type path
+/// (JetSema/Source/Sema/LintAllowances.jet).
 Allow: struct {
     lint: Ident,
     reason: String{none},
 
     impl Marker {
         sites: [.Declaration, .Field, .Statement],
+        jumps: .Transparent,
         repeatable: true,
     }
 }
 
-// Stable-address storage is not a code-generation hint.
+/// Stable-address storage is not a code-generation hint.
 Static: struct {
     impl Marker {
         sites: [.Constant],
     }
 }
 
-// `#StepLimit(n)` on a constant or module binding computed while building:
-// the compile-time work of its value may take n steps instead of the
-// default 10000000, and running past them stops the build with E0952. It is
-// a budget, not an effect: raising it needs no grant. A limit of 0 is
-// invalid.
+/// `#StepLimit(n)` on a constant or module binding computed while building:
+/// the compile-time work of its value may take n steps instead of the
+/// default 10000000, and running past them stops the build with E0952. It is
+/// a budget, not an effect: raising it needs no grant. A limit of 0 is
+/// invalid.
 StepLimit: struct {
     steps: Int,
 
@@ -809,8 +900,25 @@ StepLimit: struct {
     }
 }
 
-// The built-in value tags. `Input` is untrusted input, so it protects the
-// integrity of what it may flow into; `Secret` keeps its value out of timing.
+/// `#Defer(when?, scope:?) { … }` runs a cleanup block when its target scope
+/// exits in reverse registration order. `when` selects `.Always` (default),
+/// `.Ok`, or `.Err`. `scope:` selects `.Block` (default), `.Fn`, `.Transact`,
+/// or a bare enclosing loop label. A single-statement `#Defer { close(resource) }`
+/// satisfies the resource's close duty.
+Defer: struct {
+    when: DeferWhen{.Always},
+    scope: DeferScope{.Block},
+
+    impl Marker {
+        sites: [.Block],
+        jumps: .Sealed,
+        owns_menu: true,
+    }
+}
+
+/// The built-in value tags. `#Input` is untrusted input, so it protects the
+/// integrity of what it may flow into: it may not reach a database, a
+/// subprocess or the network until a `#Scrub(Input)` sanitizer removes it.
 #FX(!DB, !Exec, !Net)
 Input: struct {
     impl Marker {
@@ -819,6 +927,8 @@ Input: struct {
     }
 }
 
+/// `#PII` tags personal data: a tagged value may not reach a database, a
+/// subprocess or the network until a `#Scrub(PII)` function removes the tag.
 #FX(!DB, !Exec, !Net)
 PII: struct {
     impl Marker {
@@ -826,6 +936,9 @@ PII: struct {
     }
 }
 
+/// `#Secret` tags a value that must not leak, including through timing: it
+/// may not reach a database, a subprocess or the network, and code over it
+/// must take the same time for every value.
 #FX(!DB, !Exec, !Net)
 Secret: struct {
     impl Marker {
@@ -834,6 +947,9 @@ Secret: struct {
     }
 }
 
+/// `#Credential` tags a secret credential (a token or key): a tagged value
+/// may not reach a database, a subprocess, the network or a log until a
+/// `#Scrub(Credential)` function removes the tag.
 #FX(!DB, !Exec, !Net, !Log)
 Credential: struct {
     impl Marker {

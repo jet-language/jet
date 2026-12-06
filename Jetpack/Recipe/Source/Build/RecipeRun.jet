@@ -7,7 +7,11 @@
 // against a private stage beside the output root, and publishes that stage
 // atomically only when every step succeeded. A refused or failed run leaves
 // the previous output untouched.
-use files: core.files
+use {
+    files: core.files
+    sys: core.sys
+    recipe_paths: core.files.path
+}
 
 // A private stage directory beside the output root. It is removed unless it
 // was published.
@@ -16,20 +20,20 @@ PrivateStage: struct {
     parent: PinnedRecipeDirectory,
     name: String,
 
-    new: fn(output_root: String) -[FS, Env, Rand]> PrivateStage RecipeDiagnostic! {
-        parent: recipe_output_parent(output_root) ?? return Err(RecipeDiagnostic.recipe_io("could not create private recipe stage", err))
-        child: parent.exclusive_child("jet-recipe-stage") ?? return Err(RecipeDiagnostic.recipe_io("could not create private recipe stage", err))
+    new: fn(output_root: String) -[FS, Env, Rand, State]> PrivateStage RecipeDiagnostic! {
+        parent: recipe_output_parent(output_root) !! return Err(RecipeDiagnostic.recipe_io("could not create private recipe stage", err))
+        child: parent.exclusive_child("jet-recipe-stage") !! return Err(RecipeDiagnostic.recipe_io("could not create private recipe stage", err))
         Ok(PrivateStage{path: child.path, parent: parent, name: child.name})
     }
 
     // A context whose output root is this private stage.
-    context: fn(self, ctx: RecipeBuildContext) -> RecipeBuildContext Never! {
-        RecipeBuildContext{source_dir: ctx.source_dir, output_root: self.path, tools: ctx.tools, fetch_cache: ctx.fetch_cache, offline: ctx.offline}
+    context: fn(self, ctx: RecipeBuildContext) -> RecipeBuildContext {
+        RecipeBuildContext{source_dir: ctx.source_dir.copy(), output_root: self.path.copy(), tools: ctx.tools.copy(), fetch_cache: ctx.fetch_cache.copy(), offline: ctx.offline}
     }
 
     // Replace the output root with the stage; the stage is removed when
     // publication fails.
-    publish: fn(self, output_root: String) -[FS, Env, Rand]> RecipeDiagnostic! {
+    publish: fn(self, output_root: String) -[FS, Env, Rand, State]> RecipeDiagnostic! {
         if recipe_commit_staged_output(self.parent, self.name, output_root) == {
             .Ok(_) -> {}
             .Err(error) -> {
@@ -39,7 +43,7 @@ PrivateStage: struct {
         }
     }
 
-    discard: fn(self) -[FS]> Never! {
+    discard: fn(self) -[FS]> {
         self.parent.remove_name(self.name).drop("an unpublished recipe stage is private scratch")
     }
 }
@@ -53,19 +57,19 @@ RecipeAdmission: struct {
 // Validate, lower and admit a recipe graph before any step runs. Every
 // refusal (E1236/E1237/E1238) happens here, before a stage exists.
 recipe_admit: fn(recipe: BuildRecipe, ctx: RecipeBuildContext) -[FS, Env, Rand]> RecipeAdmission RecipeDiagnostic! {
-    recipe_validate(recipe, ctx)
+    recipe_validate(recipe, ctx)!
     // Every run lowers through the one BuildPlan IR before sandbox steps
     // execute; cache identity consumers use its fingerprint.
-    plan: recipe_lower_to_plan(recipe, "pkg", ctx.tools)
-    plan_fingerprint: recipe_plan_fingerprint(plan)
-    order: recipe_admitted_step_order(plan, recipe.steps.len())
+    plan: recipe_lower_to_plan(recipe, "pkg", ctx.tools)!
+    plan_fingerprint: recipe_plan_fingerprint(plan)!
+    order: recipe_admitted_step_order(plan, recipe.steps.len())!
     Ok(RecipeAdmission{plan_fingerprint: plan_fingerprint, order: order})
 }
 
 // Run a recipe under the sandbox and return the build provenance.
 recipe_run: fn(recipe: BuildRecipe, ctx: RecipeBuildContext, transport: RecipeTransport?) -[FS, Env, Exec, Net, Rand, Time.Wait]> RunReport RecipeDiagnostic! {
-    admission: recipe_admit(recipe, ctx)
-    staged: PrivateStage.new(ctx.output_root)
+    admission: recipe_admit(recipe, ctx)!
+    staged: PrivateStage.new(ctx.output_root)!
     ^report: if recipe_run_steps(recipe, admission.order, staged.context(ctx), transport) == {
         .Ok(report) -> report
         .Err(error) -> {
@@ -73,7 +77,7 @@ recipe_run: fn(recipe: BuildRecipe, ctx: RecipeBuildContext, transport: RecipeTr
             return Err(error)
         }
     }
-    staged.publish(ctx.output_root)
+    staged.publish(ctx.output_root)!
     report.plan_fingerprint = admission.plan_fingerprint
     Ok(report)
 }
@@ -81,8 +85,8 @@ recipe_run: fn(recipe: BuildRecipe, ctx: RecipeBuildContext, transport: RecipeTr
 // Run with per-step logging into `attempt` (`jet logs`, `jet explain`, and
 // preserved failed scratch).
 recipe_run_logged: fn(recipe: BuildRecipe, ctx: RecipeBuildContext, transport: RecipeTransport?, attempt: ^BuildAttempt) -[FS, Env, Exec, Net, Rand, Time.Wait]> RunReport RecipeDiagnostic! {
-    admission: recipe_admit(recipe, ctx)
-    staged: PrivateStage.new(ctx.output_root)
+    admission: recipe_admit(recipe, ctx)!
+    staged: PrivateStage.new(ctx.output_root)!
     staged_ctx: staged.context(ctx)
     ^report: RunReport.new()
     total: recipe.steps.len()
@@ -101,7 +105,7 @@ recipe_run_logged: fn(recipe: BuildRecipe, ctx: RecipeBuildContext, transport: R
         }
         step: recipe.steps[step_index]
         index: position + 1
-        if recipe_run_step(step, staged_ctx, transport, report, true) == {
+        if recipe_run_step(step, staged_ctx, transport, ^report, true) == {
             .Ok(_) -> { attempt.push_step(recipe_step_log(step, index, total, ctx, "ok", "", "")) }
             .Err(error) -> {
                 attempt.push_step(recipe_step_log(step, index, total, ctx, "failed", "", "{diagnostic_headline(error.code, error.what)}\n{error.why}\n"))
@@ -110,7 +114,7 @@ recipe_run_logged: fn(recipe: BuildRecipe, ctx: RecipeBuildContext, transport: R
             }
         }
     }
-    staged.publish(ctx.output_root)
+    staged.publish(ctx.output_root)!
     attempt.mark_ok()
     report.plan_fingerprint = admission.plan_fingerprint
     Ok(report)
@@ -128,7 +132,7 @@ recipe_run_steps: fn(recipe: BuildRecipe, order: [Int], ctx: RecipeBuildContext,
         if step_index < 0 || step_index >= recipe.steps.len() {
             return Err(RecipeDiagnostic.e1238_plan("admitted stage refers to a missing recipe step"))
         }
-        recipe_run_step(recipe.steps[step_index], ctx, transport, report, false)
+        recipe_run_step(recipe.steps[step_index], ctx, transport, ^report, false)!
     }
     Ok(report)
 }
@@ -137,16 +141,16 @@ recipe_run_steps: fn(recipe: BuildRecipe, order: [Int], ctx: RecipeBuildContext,
 // exec failure.
 recipe_run_step: fn(step: BuildStep, ctx: RecipeBuildContext, transport: RecipeTransport?, report: ^RunReport, logged: Bool) -[FS, Env, Exec, Net, Rand, Time.Wait]> RecipeDiagnostic! {
     if step == {
-        .Fetch(url, sha256) -> { recipe_do_fetch(url, sha256, ctx, transport, report) }
-        .Exec(tool, args) -> { recipe_do_exec(tool, args, ctx, report, logged) }
-        .Install(src, dest) -> { recipe_install_file(src, dest, ctx, report) }
-        .InstallTree(src, dest) -> recipe_install_tree(src, dest, ctx, report)
+        .Fetch(url, sha256) -> { recipe_do_fetch(url, sha256, ctx, transport, ^report)! }
+        .Exec(tool, args) -> { recipe_do_exec(tool, args, ctx, ^report, logged)! }
+        .Install(src, dest) -> { recipe_install_file(src, dest, ctx, ^report)! }
+        .InstallTree(src, dest) -> recipe_install_tree(src, dest, ctx, ^report)!
     }
 }
 
 recipe_install_file: fn(src: String, dest: String, ctx: RecipeBuildContext, report: ^RunReport) -[FS, Env]> RecipeDiagnostic! {
-    target: recipe_confined_dest(ctx.output_root, dest)
-    from: recipe_confined_source(ctx.source_dir, src, false)
+    target: recipe_confined_dest(ctx.output_root, dest)!
+    from: recipe_confined_source(ctx.source_dir, src, false)!
     parent: files.dirname(target)
     if parent != "" {
         if recipe_ensure_directory(parent) == {
@@ -156,7 +160,7 @@ recipe_install_file: fn(src: String, dest: String, ctx: RecipeBuildContext, repo
             }
         }
     }
-    metadata: files.stat(from) ?? return Err(RecipeDiagnostic.e1237_install("build step could not inspect `{src}`", "reading `{from}` failed: {err}", "make sure the source file exists in the staged tree."))
+    metadata: files.stat(from) !! return Err(RecipeDiagnostic.e1237_install("build step could not inspect `{src}`", "reading `{from}` failed: {err:Debug}", "make sure the source file exists in the staged tree."))
     if recipe_copy_regular_file_nofollow(from, target, metadata) == {
         .Ok(_) -> {}
         .Err(error) -> {
@@ -167,8 +171,8 @@ recipe_install_file: fn(src: String, dest: String, ctx: RecipeBuildContext, repo
 }
 
 recipe_install_tree: fn(src: String, dest: String, ctx: RecipeBuildContext, report: ^RunReport) -[FS, Env]> RecipeDiagnostic! {
-    target: recipe_confined_dest(ctx.output_root, dest)
-    from: recipe_confined_source(ctx.source_dir, src, true)
+    target: recipe_confined_dest(ctx.output_root, dest)!
+    from: recipe_confined_source(ctx.source_dir, src, true)!
     if recipe_copy_tree(from, target) == {
         .Ok(_) -> {}
         .Err(error) -> {
@@ -181,10 +185,10 @@ recipe_install_tree: fn(src: String, dest: String, ctx: RecipeBuildContext, repo
 // Run a realized tool in the native sandbox. Declared arguments and tool
 // output never reach the diagnostic.
 recipe_do_exec: fn(tool: String, args: [String], ctx: RecipeBuildContext, report: ^RunReport, logged: Bool) -[FS, Env, Exec, Rand, Time.Wait]> RecipeDiagnostic! {
-    exe: recipe_realized_tool(ctx.tools, tool)
-    result: recipe_run_tool(exe, args, ctx)
+    exe: recipe_realized_tool(ctx.tools, tool)!
+    result: recipe_run_tool(exe, args, ctx)!
     if !result.receipt.success {
-        omitted: if logged -> "command arguments and tool output are" else -> "declared arguments are"
+        omitted: if logged { "command arguments and tool output are" } else { "declared arguments are" }
         return Err(RecipeDiagnostic.e1238_tool_failed(tool, "`{tool}` returned a non-zero status; {omitted} omitted from the diagnostic."))
     }
     report.record_sandbox(result.mechanism, result.policy)
@@ -195,8 +199,8 @@ recipe_do_exec: fn(tool: String, args: [String], ctx: RecipeBuildContext, report
 // The native backend never binds the caller's staged output directly: a
 // child could plant a symlink there and turn a later write into a host write.
 recipe_run_tool: fn(exe: String, args: [String], ctx: RecipeBuildContext) -[FS, Env, Exec, Rand, Time.Wait]> NativeSandboxOutput RecipeDiagnostic! {
-    parent: recipe_output_parent(ctx.output_root) ?? return Err(RecipeDiagnostic.sandbox_copy("could not open the recipe sandbox parent", err))
-    sandbox: parent.exclusive_child("jet-recipe-sandbox") ?? return Err(RecipeDiagnostic.sandbox_copy("could not create the private recipe sandbox", err))
+    parent: recipe_output_parent(ctx.output_root) !! return Err(RecipeDiagnostic.sandbox_copy("could not open the recipe sandbox parent", err))
+    sandbox: parent.exclusive_child("jet-recipe-sandbox") !! return Err(RecipeDiagnostic.sandbox_copy("could not create the private recipe sandbox", err))
     source: files.join(sandbox.path, "source")
     output: files.join(sandbox.path, "output")
     if recipe_prepare_sandbox(ctx, source, output) == {
@@ -206,7 +210,8 @@ recipe_run_tool: fn(exe: String, args: [String], ctx: RecipeBuildContext) -[FS, 
             return Err(RecipeDiagnostic.sandbox_copy(failure.what, failure.error))
         }
     }
-    result: if foundation_run_native_sandboxed(exe, args, source, Val(output), recipe_build_env(), false) == {
+    mounts: recipe_tool_sandbox_mounts(exe)
+    result: if foundation_run_native_sandboxed_with_mounts(exe, args, source, Val(output), recipe_build_env(), false, mounts) == {
         .Ok(ran) -> ran
         .Err(error) -> {
             parent.remove_name(sandbox.name).drop("the private recipe sandbox is scratch")
@@ -226,6 +231,25 @@ recipe_run_tool: fn(exe: String, args: [String], ctx: RecipeBuildContext) -[FS, 
     Ok(result)
 }
 
+// Read-only Linux bwrap mounts for a verified recipe executable outside
+// `/nix/store`. A sealed Hangar object member (`.../objects/sha256-.../bin/<tool>`)
+// mounts only its immutable object root read-only at `/jet-recipe-tool`; any
+// other standalone executable mounts only that single regular file read-only.
+recipe_tool_sandbox_mounts: fn(exe: String) -[FS, Env]> [NativeSandboxMount] {
+    if !sys.is_linux() { return [NativeSandboxMount]{} }
+    real_exe: files.canonicalize(exe) !! exe.copy()
+    if recipe_paths.is_relative_to(recipe_paths.of(real_exe), recipe_paths.of("/nix/store")) {
+        return [NativeSandboxMount]{}
+    }
+    bin_dir: files.dirname(real_exe)
+    pkg_dir: files.dirname(bin_dir)
+    objects_dir: files.dirname(pkg_dir)
+    if files.basename(bin_dir) == "bin" && files.basename(pkg_dir).starts_with("sha256-") && files.basename(objects_dir) == "objects" && files.is_dir(pkg_dir) {
+        return [NativeSandboxMount]{NativeSandboxMount{source: pkg_dir, destination: "/jet-recipe-tool"}}
+    }
+    [NativeSandboxMount]{NativeSandboxMount{source: real_exe.copy(), destination: "/jet-recipe-tool/{files.basename(real_exe)}", is_file: true}}
+}
+
 // Which sandbox preparation step failed, and why.
 #Error
 RecipeSandboxFailure: struct {
@@ -236,16 +260,16 @@ RecipeSandboxFailure: struct {
 // Create the private source and output trees and snapshot the staged source
 // and current output into them.
 recipe_prepare_sandbox: fn(ctx: RecipeBuildContext, source: String, output: String) -[FS, Env]> RecipeSandboxFailure! {
-    recipe_ensure_directory(source) ?? return Err(RecipeSandboxFailure{what: "could not create the private recipe source", error: err})
-    recipe_ensure_directory(output) ?? return Err(RecipeSandboxFailure{what: "could not create the private recipe output", error: err})
-    recipe_copy_tree(ctx.source_dir, source) ?? return Err(RecipeSandboxFailure{what: "could not snapshot the recipe source for the sandbox", error: err})
-    recipe_copy_tree(ctx.output_root, output) ?? return Err(RecipeSandboxFailure{what: "could not snapshot the recipe output for the sandbox", error: err})
+    recipe_ensure_directory(source) !! return Err(RecipeSandboxFailure{what: "could not create the private recipe source", error: err})
+    recipe_ensure_directory(output) !! return Err(RecipeSandboxFailure{what: "could not create the private recipe output", error: err})
+    recipe_copy_tree(ctx.source_dir, source) !! return Err(RecipeSandboxFailure{what: "could not snapshot the recipe source for the sandbox", error: err})
+    recipe_copy_tree(ctx.output_root, output) !! return Err(RecipeSandboxFailure{what: "could not snapshot the recipe output for the sandbox", error: err})
 }
 
 // Copy the sandbox output through a fresh staging child and publish it over
 // the staged output root.
 recipe_replace_output: fn(parent: PinnedRecipeDirectory, from: String, to: String) -[FS, Env, Rand]> RecipeError! {
-    staging: parent.exclusive_child("jet-recipe-output")
+    staging: parent.exclusive_child("jet-recipe-output")!
     if recipe_copy_tree(from, staging.path) == {
         .Ok(_) -> {}
         .Err(error) -> {
@@ -262,11 +286,11 @@ recipe_replace_output: fn(parent: PinnedRecipeDirectory, from: String, to: Strin
     }
 }
 
-recipe_step_log: fn(step: BuildStep, index: Int, total: Int, ctx: RecipeBuildContext, status: String, stdout: String, stderr: String) -> StepLog Never! {
-    StepLog{index: index, total: total, name: recipe_step_name(step), command: recipe_step_command(step), cwd: ctx.source_dir, status: status, stdout: stdout, stderr: stderr}
+recipe_step_log: fn(step: BuildStep, index: Int, total: Int, ctx: RecipeBuildContext, status: String, stdout: String, stderr: String) -> StepLog {
+    StepLog{index: index, total: total, name: recipe_step_name(step), command: recipe_step_command(step), cwd: ctx.source_dir.copy(), status: status.copy(), stdout: stdout.copy(), stderr: stderr.copy()}
 }
 
-recipe_step_name: fn(step: BuildStep) -> String Never! {
+recipe_step_name: fn(step: BuildStep) -> String {
     if step == {
         .Fetch(_, _) -> "fetch"
         .Exec(_, _) -> "exec"
@@ -276,7 +300,7 @@ recipe_step_name: fn(step: BuildStep) -> String Never! {
 }
 
 // The logged command. Exec arguments are counted, never echoed.
-recipe_step_command: fn(step: BuildStep) -> String Never! {
+recipe_step_command: fn(step: BuildStep) -> String {
     if step == {
         .Fetch(url, sha256) -> "fetch {url} sha256:{sha256}"
         .Exec(tool, args) -> "{tool} [{args.len()} declared args]"
@@ -288,5 +312,5 @@ recipe_step_command: fn(step: BuildStep) -> String Never! {
 // U19 trust gate: record trust for a recipe hash in the canonical trust
 // store. True when the hash is new, false when it was already granted.
 recipe_trust_first_build: fn(recipe_hash: String, trust_store: String, project_dir: String) -[FS, Env]> Bool PackageGateError! {
-    trust_grant_hash(trust_store, project_dir, recipe_hash)
+    trust_grant_hash(trust_store, project_dir, recipe_hash)!
 }

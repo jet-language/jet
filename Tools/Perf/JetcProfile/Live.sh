@@ -15,7 +15,7 @@ jet=${JET:-jet}
 out=${JET_PROFILE_OUT:-$JET_SCRATCH_ROOT/sol/SolJetcProfile/jetc-$pid-$(date +%Y%m%d-%H%M%S)}
 mkdir -p "$out"
 echo "Sampling PID $pid for $window; output: $out" >&2
-$jet perf attach "$pid" --for="$window" --out "$out/attach.jettrace"
+$jet perf attach "$pid" --for "$window" --out "$out/attach.jettrace"
 $jet perf view "$out/attach.jettrace" > "$out/view.txt"
 cat "$out/view.txt"
 echo "Artifacts: $out (attach.jettrace, view.txt)"

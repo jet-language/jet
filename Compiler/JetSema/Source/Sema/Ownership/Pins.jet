@@ -2,55 +2,71 @@
 // promises the place keeps its address. The pin names that storage location,
 // so its argument must be a named place (E0218).
 use jet_foundation.[
+    ast_over_name_is,
+    ast_over_name_text,
+    NameTable,
     AccessConvention,
     Binding,
     CallArg,
     Diagnostic,
-    Expr,
     PlaceAccess,
     Type,
-    expr_span,
+    type_nominal_heads_equal,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_kind,
+    ast_over_expr_method_call,
+    ast_over_expr_paren,
+    ast_over_expr_place,
+    ast_over_expr_span,
+    TypeID,
+    Interner,
+    InternerDelta,
+    type_is_none,
+    type_none,
+    types_intern_syntax,
+    types_view,
 ]
 
 // `pin`'s parameter is a write window, so a named place
 // passed plain is that window.
-sema_pin_write_window: fn(argument: CallArg) -> Bool Never! {
-    if argument.convention == AccessConvention.Write -> return true
-    if argument.expr == .Place(_, access, _, _) -> return access == PlaceAccess.Write
-    argument.convention == AccessConvention.Read && sema_receiver_mark_place_root(argument.expr) != None
+sema_pin_write_window: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, argument: CallArg) -> Bool {
+    if argument.convention == AccessConvention.Write { return true }
+    if ast_over_expr_kind(tables, own, argument.expr) == .Place { return ast_over_expr_place(tables, own, argument.expr).access == PlaceAccess.Write }
+    argument.convention == AccessConvention.Read && sema_receiver_mark_place_root(ast_names, tables, own, argument.expr) != None
 }
 
 // The one argument of `mem.pin` (sema_call_memory_pin). False when the call
 // is rejected.
-sema_pin_check_call: fn(args: [CallArg], diagnostics: ^[Diagnostic]) -> Bool {
-    if sema_pin_write_window(args[0]) -> return true
-    diagnostics.push(sema_error("E0218", expr_span(args[0].expr), "`pin` needs a named place to pin", "a pin promises one storage location will not move, so it has to name that location instead of a temporary value", "bind the value to a changeable name, then write `mem.pin(place)`"))
+sema_pin_check_call: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, args: [CallArg], diagnostics: ^[Diagnostic]) -> Bool {
+    if sema_pin_write_window(ast_names, tables, own, args[0]) { return true }
+    diagnostics.push(sema_error("E0218", ast_over_expr_span(tables, own, args[0].expr), "`pin` needs a named place to pin", "a pin promises one storage location will not move, so it has to name that location instead of a temporary value", "bind the value to a changeable name, then write `mem.pin(place)`"))
     false
 }
 
-sema_pin_type: fn(ty: Type) -> Bool Never! { sema_pin_target(ty) != None }
+sema_pin_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool { !type_is_none(sema_pin_target(type_table, type_delta, ty)) }
 
 // The pinned type `T` of a `Pin<T>`, spelled bare (`mem.pin`'s result) or as
-// the Core nominal `<corelib>/core.mem.Pin` (a written annotation); None for
-// any other type.
-sema_pin_target: fn(ty: Type) -> Type? Never! {
-    if sema_expr_unwrap_tag(ty) == .Apply(name, args) {
-        if (name == "Pin" || name == "<corelib>/core.mem.Pin") && args.len() == 1 {
-            return Val(args[0].copy())
+// the Core nominal `<corelib>/core.mem.Pin` (a written annotation): one
+// declaration (type_nominal_heads_equal); None for any other type.
+sema_pin_target: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, ty)) == .Apply(name, args) {
+        if type_nominal_heads_equal(name, SEMA_CORE_PIN) && args.len() == 1 {
+            return args[0].copy()
         }
     }
-    None
+    type_none()
 }
 
 // A view fact is a pin when its carrier holds a `Pin<T>`. The carrier id was
 // resolved from the carrier's name, so only that name's binding positions can
 // hold it; the scan stays off the module-wide table.
-sema_pin_view_fact: fn(fact: SemaOwnershipViewFact, scopes: SemaScopeTable) -> Bool Never! {
+sema_pin_view_fact: fn(type_table: Interner, type_delta: ^[InternerDelta], fact: SemaOwnershipViewFact, scopes: SemaScopeTable) -> Bool {
     slot: sema_scope_name_slot(scopes, fact.carrier) ?? return false
     loop position in scopes.name_positions[slot] {
         if scopes.bindings[position].symbol.id == fact.carrier_id {
             ty: scopes.bindings[position].symbol.ty ?? return false
-            return sema_pin_type(ty)
+            return sema_pin_type(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty))
         }
     }
     false
@@ -58,38 +74,52 @@ sema_pin_view_fact: fn(fact: SemaOwnershipViewFact, scopes: SemaScopeTable) -> B
 
 // Only `alias.pin(arg)` with a `core.mem` alias matches; the caller also
 // requires the `Pin<T>` result type.
-sema_pin_call_argument: fn(expr: Expr) -> CallArg? {
-    if expr == {
-        .MethodCall(receiver, method, _, _, _, args, _) -> if method == "pin" && args.len() == 1 && receiver == .Ident(_, _, _) -> Val(args[0]) else -> None
-        .Paren(value, _, _) -> sema_pin_call_argument(value)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+sema_pin_call_argument: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> CallArg? {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .MethodCall -> {
+            method_call_view: ast_over_expr_method_call(tables, own, expr)
+            receiver: method_call_view.receiver
+            method: method_call_view.method
+            args: method_call_view.args
+            if ast_over_name_is(ast_names, own, method, "pin") && args.len() == 1 && ast_over_expr_kind(tables, own, receiver) == .Ident { Val(args[0].copy()) } else { None }
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expr)
+            value: paren_view.value
+            sema_pin_call_argument(ast_names, tables, own, value)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
 }
 
 // The view fact of `mem.pin`: `pinned: mem.pin(place)` keeps an exclusive
 // write window on `place` for as long as `pinned` lives. True when the binding
 // is a pin and its fact was recorded.
-sema_pin_record_binding: fn(state: ^SemaOwnershipState, binding: Binding, init_ty: Type, scopes: SemaScopeTable) -> Bool {
-    if !sema_pin_type(init_ty) -> return false
-    argument: sema_pin_call_argument(binding.init) ?? return false
-    if !sema_pin_write_window(argument) -> return false
-    target: if argument.expr == {
-        .Place(value, _, _, _) -> value
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> argument.expr
+sema_pin_record_binding: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, binding: Binding, init_ty: TypeID, scopes: SemaScopeTable) -> Bool {
+    if !sema_pin_type(type_table, type_delta, init_ty) { return false }
+    argument: sema_pin_call_argument(ast_names, tables, own, binding.init) ?? return false
+    if !sema_pin_write_window(ast_names, tables, own, argument) { return false }
+    target: if ast_over_expr_kind(tables, own, argument.expr) == {
+        .Place -> {
+            place_view: ast_over_expr_place(tables, own, argument.expr)
+            value: place_view.value
+            value
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> argument.expr
     }
-    places: sema_ownership_places_from_expr_in_state(target, scopes, state)
-    if places.len() != 1 -> return false
-    loan_seq: sema_ownership_matching_loan_seq(state, places[0], expr_span(argument.expr))
-    sema_ownership_record_view_fact(state, binding.name, binding.name_span, places[0], [String]{}, AccessConvention.Write, scopes, loan_seq)
+    places: sema_ownership_places_from_expr_in_state(ast_names, tables, own, target, scopes, state)
+    if places.len() != 1 { return false }
+    loan_seq: sema_ownership_matching_loan_seq(state, places[0], ast_over_expr_span(tables, own, argument.expr))
+    sema_ownership_record_view_fact(^state, ast_over_name_text(ast_names, own, binding.name), binding.name_span, places[0], [String]{}, AccessConvention.Write, scopes, loan_seq)
 }
 
 // The exact move `place.move()` of a pinned place is E0219. Runs before the
 // moved place is read.
-sema_pin_check_move: fn(check: ^SemaBodyCheck, expr: Expr) -> Bool {
-    loop place in sema_ownership_places_from_expr_in_state(expr, check.scopes, check.state) {
-        if sema_ownership_conflicting_view_for_expr(check.state, place, AccessConvention.Move, expr, check.scopes) == .Val(fact) {
-            if sema_pin_view_fact(fact, check.scopes) {
-                check.diagnostics.push(sema_ownership_diag_view_change(fact, place, "be moved", expr_span(expr), check.scopes))
+sema_pin_check_move: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, check: ^SemaBodyCheck, expr: ExprNode) -> Bool {
+    loop place in sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, expr, check.scopes, check.state) {
+        if sema_ownership_conflicting_view_for_expr(ast_names, tables, check.tables_own, ^check.state, place, AccessConvention.Move, expr, check.scopes) == .Val(fact) {
+            if sema_pin_view_fact(type_table, ^type_delta, fact, check.scopes) {
+                check.diagnostics.push(sema_ownership_diag_view_change(type_table, ^type_delta, fact, place, "be moved", ast_over_expr_span(tables, check.tables_own, expr), check.scopes))
                 return false
             }
         }

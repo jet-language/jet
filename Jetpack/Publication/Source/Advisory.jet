@@ -5,7 +5,8 @@
 // #4438: time.now declares JetDateTime while its native leaf returns i64.
 // Keep the real clock and original JET_ADVISORY_NOW override; no alternate clock.
 use {
-    jet_foundation.[Diagnostic, ENV_JET_ADVISORY_DB, ENV_JET_ADVISORY_NOW, authority_ascii_lower, diagnostic_from_registry]
+    jet_environment_names.[ENV_JET_ADVISORY_DB, ENV_JET_ADVISORY_NOW]
+    jet_foundation.[Diagnostic, authority_ascii_lower, diagnostic_from_registry]
     jet_pkg_model.[LockFile, LockedPackage, PackagePolicyException, pkg_lock_enforce_provenance_requirement, pkg_lock_parse_unsigned]
     jetpack_foundation.[foundation_tree_hash]
     files: core.files
@@ -26,15 +27,15 @@ PublicationSeverity: enum {
     Critical,
 }
 
-publication_parse_severity: fn(raw: String) -> PublicationSeverity Never! {
+publication_parse_severity: fn(raw: String) -> PublicationSeverity {
     value: authority_ascii_lower(raw.trim())
-    if value == "low" -> return .Low
-    if value == "high" -> return .High
-    if value == "critical" || value == "crit" -> return .Critical
+    if value == "low" { return .Low }
+    if value == "high" { return .High }
+    if value == "critical" || value == "crit" { return .Critical }
     PublicationSeverity.Medium
 }
 
-publication_severity_label: fn(value: PublicationSeverity) -> String Never! {
+publication_severity_label: fn(value: PublicationSeverity) -> String {
     if value == {
         .Low -> "low"
         .Medium -> "medium"
@@ -49,15 +50,15 @@ PublicationSourceClass: enum {
     Workspace,
 }
 
-publication_parse_source_class: fn(raw: String) -> PublicationSourceClass? Never! {
+publication_parse_source_class: fn(raw: String) -> PublicationSourceClass? {
     value: raw.trim()
-    if value == "third-party" -> return Val(.ThirdParty)
-    if value == "first-party" -> return Val(.FirstParty)
-    if value == "workspace" -> return Val(.Workspace)
+    if value.copy() == "third-party" { return Val(.ThirdParty) }
+    if value.copy() == "first-party" { return Val(.FirstParty) }
+    if value.copy() == "workspace" { return Val(.Workspace) }
     None
 }
 
-publication_source_class_label: fn(value: PublicationSourceClass) -> String Never! {
+publication_source_class_label: fn(value: PublicationSourceClass) -> String {
     if value == {
         .ThirdParty -> "third-party"
         .FirstParty -> "first-party"
@@ -74,9 +75,9 @@ PublicationAdvisory: struct {
     severity: PublicationSeverity,
 }
 
-publication_advisory_affects: fn(advisory: PublicationAdvisory, version: PublicationSemVer) -> Bool Never! {
-    if !publication_matches(advisory.affected, version) -> return false
-    if advisory.fixed == .Val(fixed) -> return version < fixed
+publication_advisory_affects: fn(advisory: PublicationAdvisory, version: PublicationSemVer) -> Bool {
+    if !publication_matches(advisory.affected, version) { return false }
+    if advisory.fixed == .Val(fixed) { return version < fixed }
     true
 }
 
@@ -153,31 +154,31 @@ PublicationLockMaturity: struct {
     source_exceptions: [String],
 }
 
-publication_advisory_feed_path: fn(root: String) -[FS, Env]> String? Never! {
-    if sys.get(ENV_JET_ADVISORY_DB) == .Val(path) -> return Val(path)
+publication_advisory_feed_path: fn(root: String) -[FS, Env]> String? {
+    if sys.get(ENV_JET_ADVISORY_DB) == .Val(path) { return Val(path) }
     path: files.join(files.join(root, ".jet"), "advisories.db")
-    if files.is_file(path) -> return Val(path)
+    if files.is_file(path) { return Val(path) }
     None
 }
 
-publication_advisory_trust_path: fn(root: String) -> String Never! {
+publication_advisory_trust_path: fn(root: String) -> String {
     files.join(files.join(root, ".jet"), "advisory-trust")
 }
 
 publication_load_advisory_policy: fn(root: String) -[FS, Env, Time]> PublicationAdvisoryPolicy? PublicationDiagnosticError! {
     path: publication_advisory_feed_path(root) ?? return Ok(None)
-    text: files.read(path) ?? return Err(PublicationDiagnosticError{diagnostic: publication_e2610("advisory database", "could not read `{path}`: {err}")})
-    feed: publication_parse_advisory_feed(text)
+    text: files.read(path) !! return Err(PublicationDiagnosticError{diagnostic: publication_e2610("advisory database", "could not read `{path}`: {err:Debug}")})
+    feed: publication_parse_advisory_feed(text)!
     trust_path: publication_advisory_trust_path(root)
-    trust_text: files.read(trust_path) ?? return Err(PublicationDiagnosticError{diagnostic: publication_e2610("advisory trust root", "could not read `{trust_path}`: {err}")})
-    trust: publication_parse_advisory_trust(trust_text)
+    trust_text: files.read(trust_path) !! return Err(PublicationDiagnosticError{diagnostic: publication_e2610("advisory trust root", "could not read `{trust_path}`: {err:Debug}")})
+    trust: publication_parse_advisory_trust(trust_text)!
     now: publication_advisory_now()
-    receipt: publication_verify_advisory_feed(feed, trust, now)
+    receipt: publication_verify_advisory_feed(feed, trust, now)!
     Ok(Val(PublicationAdvisoryPolicy{feed: feed, trust: trust, receipt: receipt, now: now}))
 }
 
 publication_authorize_registry_candidate: fn(policy: PublicationAdvisoryPolicy, package: String, version: String) PublicationDiagnosticError! {
-    publication_authorize_registry_candidate_with_source_exception(policy, package, version, None)
+    publication_authorize_registry_candidate_with_source_exception(policy, package, version, None)!
 }
 
 publication_authorize_registry_candidate_with_source_exception: fn(policy: PublicationAdvisoryPolicy, package: String, raw_version: String, source_exception: PackagePolicyException?) PublicationDiagnosticError! {
@@ -192,7 +193,7 @@ publication_authorize_registry_candidate_with_source_exception: fn(policy: Publi
     }
     index: release_index ?? return Err(PublicationDiagnosticError{diagnostic: publication_e2610("advisory feed", "no trusted release record exists for {package}#{version}")})
     release: policy.feed.releases[index]
-    required: if release.source_class == .ThirdParty -> policy.receipt.maturity_seconds else -> 0
+    required: if release.source_class == .ThirdParty { policy.receipt.maturity_seconds } else { 0 }
     mature_at: publication_advisory_saturating_add(release.first_seen, required)
     if source_exception == .Val(exception) {
         if !exception.matches(package, publication_semver_display(version)) || exception.id.trim() == "" || exception.reason.trim() == "" || exception.expires_at <= policy.now {
@@ -215,8 +216,8 @@ publication_authorize_registry_candidate_with_source_exception: fn(policy: Publi
     }
 }
 
-publication_advisory_saturating_add: fn(left: Int, right: Int) -> Int Never! {
-    if left > PUBLICATION_U64_MAX - right -> return PUBLICATION_U64_MAX
+publication_advisory_saturating_add: fn(left: Int, right: Int) -> Int {
+    if left > PUBLICATION_U64_MAX - right { return PUBLICATION_U64_MAX }
     left + right
 }
 
@@ -225,7 +226,7 @@ publication_advisory_number: fn(raw: String, source: String, number: Int, label:
     Ok(value)
 }
 
-publication_advisory_bad: fn(detail: String) -> PublicationDiagnosticError Never! {
+publication_advisory_bad: fn(detail: String) -> PublicationDiagnosticError {
     PublicationDiagnosticError{diagnostic: publication_e2607("advisory feed", detail)}
 }
 
@@ -240,12 +241,12 @@ publication_parse_advisory_feed: fn(text: String) -> PublicationAdvisoryFeed Pub
         raw: lines[number]
         number += 1
         line: raw.trim()
-        if line == "" || line.starts_with("#") -> next
+        if line.copy() == "" || line.starts_with("#") { skip }
         magic = line.copy()
         magic_line = number
         break
     }
-    if magic == "" -> return Err(publication_advisory_bad("the signed feed is empty"))
+    if magic == "" { return Err(publication_advisory_bad("the signed feed is empty")) }
     if magic != PUBLICATION_ADVISORY_FEED_MAGIC {
         return Err(publication_advisory_bad("line {magic_line} must start with {PUBLICATION_ADVISORY_FEED_MAGIC}"))
     }
@@ -255,20 +256,20 @@ publication_parse_advisory_feed: fn(text: String) -> PublicationAdvisoryFeed Pub
         raw: lines[number]
         number += 1
         line: raw.trim()
-        if line == "" || line.starts_with("#") -> next
+        if line.copy() == "" || line.starts_with("#") { skip }
         header = line.copy()
         header_line = number
         break
     }
-    if header == "" -> return Err(publication_advisory_bad("the signed feed has no feed header"))
+    if header == "" { return Err(publication_advisory_bad("the signed feed has no feed header")) }
     fields: header.split("|").to_list()
     if fields.len() != 8 || fields[0] != "feed" {
         return Err(publication_advisory_bad("line {header_line} must contain eight pipe-separated feed fields"))
     }
-    sequence: publication_advisory_number(fields[1], "advisory feed", header_line, "sequence")
-    issued: publication_advisory_number(fields[2], "advisory feed", header_line, "issued timestamp")
-    expires: publication_advisory_number(fields[3], "advisory feed", header_line, "expiry timestamp")
-    maturity: publication_advisory_number(fields[4], "advisory feed", header_line, "maturity window")
+    sequence: publication_advisory_number(fields[1], "advisory feed", header_line, "sequence")!
+    issued: publication_advisory_number(fields[2], "advisory feed", header_line, "issued timestamp")!
+    expires: publication_advisory_number(fields[3], "advisory feed", header_line, "expiry timestamp")!
+    maturity: publication_advisory_number(fields[4], "advisory feed", header_line, "maturity window")!
     if sequence == 0 || issued == 0 || expires <= issued {
         return Err(publication_advisory_bad("line {header_line} has a non-monotonic sequence or time range"))
     }
@@ -283,12 +284,12 @@ publication_parse_advisory_feed: fn(text: String) -> PublicationAdvisoryFeed Pub
         raw: lines[number]
         number += 1
         line: raw.trim()
-        if line == "" || line.starts_with("#") -> next
+        if line.copy() == "" || line.starts_with("#") { skip }
         line_number: number
         record: line.copy().split("|").to_list()
         if record[0] == "release" && record.len() == 4 {
-            target: publication_advisory_exact_target(record[1], line_number)
-            seen: publication_advisory_number(record[2], "advisory feed", line_number, "release timestamp")
+            target: publication_advisory_exact_target(record[1], line_number)!
+            seen: publication_advisory_number(record[2], "advisory feed", line_number, "release timestamp")!
             source: publication_parse_source_class(record[3]) ?? return Err(publication_advisory_bad("line {line_number} has an unknown source class"))
             key: "{target.package}#{target.version}"
             if release_keys.has_key(key) || seen == 0 || seen > issued {
@@ -318,10 +319,10 @@ publication_parse_advisory_feed: fn(text: String) -> PublicationAdvisoryFeed Pub
             }
             feed.advisories.push(PublicationAdvisory{id: id, package: package, affected: affected, fixed: fixed, title: title, severity: publication_parse_severity(word)})
         } else if record[0] == "exception" && record.len() == 5 {
-            target: publication_advisory_exact_target(record[1], line_number)
+            target: publication_advisory_exact_target(record[1], line_number)!
             reason: record[2].trim()
             reviewer: record[3].trim()
-            expiry: publication_advisory_number(record[4], "advisory feed", line_number, "exception expiry")
+            expiry: publication_advisory_number(record[4], "advisory feed", line_number, "exception expiry")!
             key: "{target.package}#{target.version}"
             if reason == "" || reviewer == "" || expiry <= issued || exception_keys.has_key(key) {
                 return Err(publication_advisory_bad("line {line_number} has an invalid or repeated exact exception"))
@@ -332,7 +333,7 @@ publication_parse_advisory_feed: fn(text: String) -> PublicationAdvisoryFeed Pub
             return Err(publication_advisory_bad("line {line_number} has an unknown record or field count"))
         }
     }
-    publication_validate_advisory_identity(feed)
+    publication_validate_advisory_identity(feed)!
     Ok(feed)
 }
 
@@ -356,46 +357,46 @@ publication_validate_advisory_identity: fn(feed: PublicationAdvisoryFeed) Public
     }
 }
 
-publication_advisory_key_id: fn(raw: String) -> String? Never! {
+publication_advisory_key_id: fn(raw: String) -> String? {
     key: raw.trim()
-    if key.bytes().len() != 64 -> return None
-    bytes: hex.decode(key) ?? return None
+    if key.bytes().len() != 64 { return None }
+    bytes: hex.decode(key.copy()) !! return None
     Val("sha256-{publication_advisory_crypto.sha256(bytes).hex()}")
 }
 
-publication_advisory_is_digest: fn(value: String) -> Bool Never! {
-    if !value.starts_with("sha256-") -> return false
+publication_advisory_is_digest: fn(value: String) -> Bool {
+    if !value.starts_with("sha256-") { return false }
     raw: value.removeprefix("sha256-")
-    if raw.bytes().len() != 64 -> return false
+    if raw.bytes().len() != 64 { return false }
     hex.is_hex(raw)
 }
 
 // Sort indices, not cloned records: signed ordering is package+SemVer / id.
-publication_advisory_feed_payload: fn(feed: PublicationAdvisoryFeed) -> String Never! {
+publication_advisory_feed_payload: fn(feed: PublicationAdvisoryFeed) -> String {
     ^out: [String]{"{PUBLICATION_ADVISORY_FEED_MAGIC}\nfeed|{feed.sequence}|{feed.issued_at}|{feed.expires_at}|{feed.maturity_seconds}|{feed.key_id}|{feed.public_key}\n"}
     ^releases: [Int]{}
-    loop index in 0..<feed.releases.len() -> releases.push(index)
+    loop index in 0..<feed.releases.len() { releases.push(index) }
     releases.sort_by(fn(a: Int, b: Int) {
         order: feed.releases[a].package <=> feed.releases[b].package
-        if order != Ordering.Equal -> order else -> feed.releases[a].version <=> feed.releases[b].version
+        if order != Ordering.Equal { order } else { feed.releases[a].version <=> feed.releases[b].version }
     })
     loop index in releases {
         release: feed.releases[index]
         out.push("release|{release.package}#{release.version}|{release.first_seen}|{publication_source_class_label(release.source_class)}\n")
     }
     ^advisories: [Int]{}
-    loop index in 0..<feed.advisories.len() -> advisories.push(index)
+    loop index in 0..<feed.advisories.len() { advisories.push(index) }
     advisories.sort_by(fn(a: Int, b: Int) { feed.advisories[a].id <=> feed.advisories[b].id })
     loop index in advisories {
         advisory: feed.advisories[index]
-        fixed: if advisory.fixed == .Val(version) -> publication_semver_display(version) else -> ""
+        fixed: if advisory.fixed == .Val(version) { publication_semver_display(version) } else { "" }
         out.push("advisory|{advisory.id}|{advisory.package}|{advisory.affected.raw}|{fixed}|{advisory.title}|{publication_severity_label(advisory.severity)}\n")
     }
     ^exceptions: [Int]{}
-    loop index in 0..<feed.exceptions.len() -> exceptions.push(index)
+    loop index in 0..<feed.exceptions.len() { exceptions.push(index) }
     exceptions.sort_by(fn(a: Int, b: Int) {
         order: feed.exceptions[a].package <=> feed.exceptions[b].package
-        if order != Ordering.Equal -> order else -> feed.exceptions[a].version <=> feed.exceptions[b].version
+        if order != Ordering.Equal { order } else { feed.exceptions[a].version <=> feed.exceptions[b].version }
     })
     loop index in exceptions {
         exception: feed.exceptions[index]
@@ -404,7 +405,7 @@ publication_advisory_feed_payload: fn(feed: PublicationAdvisoryFeed) -> String N
     out.join("")
 }
 
-publication_advisory_feed_text: fn(feed: PublicationAdvisoryFeed) -> String Never! {
+publication_advisory_feed_text: fn(feed: PublicationAdvisoryFeed) -> String {
     payload: publication_advisory_feed_payload(feed)
     magic: payload.split_once("\n") ?? panic("canonical feed has magic")
     header: magic.after.split_once("\n") ?? panic("canonical feed has header")
@@ -412,15 +413,15 @@ publication_advisory_feed_text: fn(feed: PublicationAdvisoryFeed) -> String Neve
 }
 
 publication_sign_advisory_feed: fn(feed: PublicationAdvisoryFeed, seed: String) -[FS, Env]> String PublicationDiagnosticError! {
-    publication_sign(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex())
+    publication_sign(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex())!
 }
 
-publication_advisory_feed_digest: fn(feed: PublicationAdvisoryFeed) -> String Never! {
+publication_advisory_feed_digest: fn(feed: PublicationAdvisoryFeed) -> String {
     "sha256-{publication_advisory_crypto.sha256(publication_advisory_feed_text(feed).bytes()).hex()}"
 }
 
 publication_verify_advisory_feed: fn(feed: PublicationAdvisoryFeed, trust: PublicationAdvisoryTrustRoot, now: Int) -> PublicationAdvisoryReceipt PublicationDiagnosticError! {
-    publication_validate_advisory_identity(feed)
+    publication_validate_advisory_identity(feed)!
     if trust.public_key.trim() == "" || feed.public_key != trust.public_key.trim() {
         return Err(PublicationDiagnosticError{diagnostic: publication_e2610("advisory feed", "the feed key is not pinned by the local trust root")})
     }
@@ -446,10 +447,10 @@ publication_verify_advisory_feed: fn(feed: PublicationAdvisoryFeed, trust: Publi
         return Err(PublicationDiagnosticError{diagnostic: publication_e2610("advisory feed", "the signed third-party maturity window is weaker than the 24-hour default")})
     }
     signed_digest: publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex()
-    if !publication_verify(feed.public_key, signed_digest, feed.signature) {
+    if !publication_verify(feed.public_key, signed_digest, feed.signature)! {
         return Err(PublicationDiagnosticError{diagnostic: publication_e2610("advisory feed", "the feed signature does not verify")})
     }
-    Ok(PublicationAdvisoryReceipt{sequence: feed.sequence, digest: digest, key_id: feed.key_id, issued_at: feed.issued_at, expires_at: feed.expires_at, maturity_seconds: if feed.maturity_seconds == 0 -> PUBLICATION_DEFAULT_MATURITY_SECONDS else -> feed.maturity_seconds})
+    Ok(PublicationAdvisoryReceipt{sequence: feed.sequence, digest: digest, key_id: feed.key_id.copy(), issued_at: feed.issued_at, expires_at: feed.expires_at, maturity_seconds: if feed.maturity_seconds == 0 { PUBLICATION_DEFAULT_MATURITY_SECONDS } else { feed.maturity_seconds }})
 }
 
 publication_parse_advisory_trust: fn(text: String) -> PublicationAdvisoryTrustRoot PublicationDiagnosticError! {
@@ -459,16 +460,16 @@ publication_parse_advisory_trust: fn(text: String) -> PublicationAdvisoryTrustRo
     loop raw in text.lines() {
         number += 1
         line: raw.trim()
-        if line == "" || line.starts_with("#") -> next
+        if line.copy() == "" || line.starts_with("#") { skip }
         parts: line.copy().split_once("=") ?? return Err(PublicationDiagnosticError{diagnostic: publication_e2607("advisory trust root", "line {number} is not key=value")})
         key: parts.before.trim()
         value: parts.after.trim()
         if key != "revoked_key" && seen.contains(key) {
             return Err(PublicationDiagnosticError{diagnostic: publication_e2607("advisory trust root", "line {number} repeats field {key}")})
         }
-        if key != "revoked_key" -> seen.push(key.copy())
-        if key == "public_key" && root.public_key == "" -> root.public_key = value else if key == "min_sequence" {
-            root.min_sequence = publication_advisory_number(value, "advisory trust root", number, "minimum sequence")
+        if key != "revoked_key" { seen.push(key.copy()) }
+        if key == "public_key" && root.public_key == "" { root.public_key = value } else if key == "min_sequence" {
+            root.min_sequence = publication_advisory_number(value, "advisory trust root", number, "minimum sequence")!
         } else if key == "accepted_digest" && root.accepted_digest == None {
             if !publication_advisory_is_digest(value) {
                 return Err(PublicationDiagnosticError{diagnostic: publication_e2607("advisory trust root", "line {number} has an invalid accepted digest")})
@@ -478,7 +479,7 @@ publication_parse_advisory_trust: fn(text: String) -> PublicationAdvisoryTrustRo
             if value == "" {
                 return Err(PublicationDiagnosticError{diagnostic: publication_e2607("advisory trust root", "line {number} has an empty revoked key")})
             }
-            if !root.revoked_keys.contains(value) -> root.revoked_keys.push(value)
+            if !root.revoked_keys.contains(value) { root.revoked_keys.push(value) }
         } else {
             return Err(PublicationDiagnosticError{diagnostic: publication_e2607("advisory trust root", "line {number} has an unknown or repeated field")})
         }
@@ -493,11 +494,11 @@ publication_parse_advisory_trust: fn(text: String) -> PublicationAdvisoryTrustRo
 }
 
 publication_audit_advisory_feed: fn(lock: LockFile, feed: PublicationAdvisoryFeed, trust: PublicationAdvisoryTrustRoot, now: Int) -> PublicationPolicyAudit PublicationDiagnosticError! {
-    publication_audit_advisory_feed_with_source_exceptions(lock, feed, trust, now, [PackagePolicyException]{})
+    publication_audit_advisory_feed_with_source_exceptions(lock, feed, trust, now, [PackagePolicyException]{})!
 }
 
 publication_audit_advisory_feed_with_source_exceptions: fn(lock: LockFile, feed: PublicationAdvisoryFeed, trust: PublicationAdvisoryTrustRoot, now: Int, exceptions: [PackagePolicyException]) -> PublicationPolicyAudit PublicationDiagnosticError! {
-    receipt: publication_verify_advisory_feed(feed, trust, now)
+    receipt: publication_verify_advisory_feed(feed, trust, now)!
     if lock.authority == .Val(authority) {
         if authority.trust == .Val(trust_policy) {
             if trust_policy.require == .Val(requirement) {
@@ -507,14 +508,14 @@ publication_audit_advisory_feed_with_source_exceptions: fn(lock: LockFile, feed:
             }
         }
     }
-    maturity: publication_lock_maturity_diagnostics(lock, feed, receipt.maturity_seconds, now, exceptions)
-    Ok(PublicationPolicyAudit{receipt: receipt, matches: publication_audit_lockfile(lock, feed.advisories), maturity: maturity.maturity, source_exceptions: maturity.source_exceptions})
+    maturity: publication_lock_maturity_diagnostics(lock, feed, receipt.maturity_seconds, now, exceptions)!
+    Ok(PublicationPolicyAudit{receipt: receipt, matches: publication_audit_lockfile(lock, feed.advisories)!, maturity: maturity.maturity, source_exceptions: maturity.source_exceptions})
 }
 
 publication_lock_maturity_diagnostics: fn(lock: LockFile, feed: PublicationAdvisoryFeed, maturity_seconds: Int, now: Int, exceptions: [PackagePolicyException]) -> PublicationLockMaturity PublicationDiagnosticError! {
     ^result: PublicationLockMaturity{maturity: [Diagnostic]{}, source_exceptions: [String]{}}
     loop package in lock.packages {
-        version: publication_locked_package_version(package)
+        version: publication_locked_package_version(package)!
         ^release_index: Int?{None}
         loop index in 0..<feed.releases.len() {
             release: feed.releases[index]
@@ -532,11 +533,11 @@ publication_lock_maturity_diagnostics: fn(lock: LockFile, feed: PublicationAdvis
             if !exempt {
                 result.maturity.push(publication_e2610("advisory feed", "no trusted release record exists for {package.name}#{package.version}"))
             }
-            next
+            skip
         }
         index: release_index ?? panic("release index checked")
         release: feed.releases[index]
-        required: if release.source_class == .ThirdParty -> maturity_seconds else -> 0
+        required: if release.source_class == .ThirdParty { maturity_seconds } else { 0 }
         mature_at: publication_advisory_saturating_add(release.first_seen, required)
         ^feed_exception: false
         loop exception in feed.exceptions {
@@ -559,12 +560,12 @@ publication_lock_maturity_diagnostics: fn(lock: LockFile, feed: PublicationAdvis
     Ok(result)
 }
 
-publication_advisory_now: fn() -[Env, Time]> Int Never! {
+publication_advisory_now: fn() -[Env, Time]> Int {
     if sys.get(ENV_JET_ADVISORY_NOW) == .Val(value) {
-        if pkg_lock_parse_unsigned(value, PUBLICATION_U64_MAX) == .Val(now) -> return now
+        if pkg_lock_parse_unsigned(value, PUBLICATION_U64_MAX) == .Val(now) { return now }
     }
     now: time.unix_ms(time.now()) /% 1000
-    if now < 0 -> return 0
+    if now < 0 { return 0 }
     now
 }
 
@@ -576,7 +577,7 @@ publication_locked_package_version: fn(package: LockedPackage) -> PublicationSem
 publication_audit_lockfile: fn(lock: LockFile, advisories: [PublicationAdvisory]) -> [PublicationAuditMatch] PublicationDiagnosticError! {
     ^matches: [PublicationAuditMatch]{}
     loop package in lock.packages {
-        version: publication_locked_package_version(package)
+        version: publication_locked_package_version(package)!
         loop advisory in advisories {
             if advisory.package == package.name && publication_advisory_affects(advisory, version) {
                 matches.push(PublicationAuditMatch{severity: advisory.severity, diagnostic: publication_e2603(advisory.id, package.name, package.version, advisory.title, advisory.severity, advisory.fixed)})
@@ -586,28 +587,28 @@ publication_audit_lockfile: fn(lock: LockFile, advisories: [PublicationAdvisory]
     Ok(matches)
 }
 
-publication_e2609: fn(package: String, version: String, mature_at: Int, source: PublicationSourceClass) -> Diagnostic Never! {
+publication_e2609: fn(package: String, version: String, mature_at: Int, source: PublicationSourceClass) -> Diagnostic {
     diagnostic_from_registry("E2609", None, "`{package}#{version}` is not mature under the advisory policy", "the signed feed classifies this {publication_source_class_label(source)} release as new until Unix time {mature_at}", "wait for the maturity window, or add a reviewed exact `policy.exceptions` record for `{package}#{version}` with an id, reason, and expiry")
 }
 
-publication_e2610: fn(source: String, detail: String) -> Diagnostic Never! {
+publication_e2610: fn(source: String, detail: String) -> Diagnostic {
     diagnostic_from_registry("E2610", None, "{source} was rejected: {detail}", "advisory policy is security-sensitive; Jet will not use unsigned, stale, rolled-back, forked, or downgraded evidence.", "refresh the signed offline feed and trust root, or repair the lock provenance before retrying.")
 }
 
-publication_e2611: fn(input: String, fix: String) -> Diagnostic Never! {
+publication_e2611: fn(input: String, fix: String) -> Diagnostic {
     diagnostic_from_registry("E2611", None, "`jet inspect audit` needs {input}", "an audit without its lock or advisory database could report a false clean result.", fix)
 }
 
-publication_e2607: fn(source: String, detail: String) -> Diagnostic Never! {
+publication_e2607: fn(source: String, detail: String) -> Diagnostic {
     diagnostic_from_registry("E2607", None, "{source} is malformed: {detail}", "supply-chain metadata is security-sensitive, so Jet rejects ambiguous or partial records instead of silently skipping them.", "fix the malformed {source} record and retry; use the documented parser contract and UTF-8 text.")
 }
 
-publication_e2603: fn(id: String, package: String, version: String, title: String, severity: PublicationSeverity, fixed: PublicationSemVer?) -> Diagnostic Never! {
-    fix: if fixed == .Val(value) -> "upgrade `{package}` to >= {value}. Run `jet inspect audit --explain {id}` for details." else -> "no fixed version is known; monitor `{package}` for a patch. Run `jet inspect audit --explain {id}` for details."
+publication_e2603: fn(id: String, package: String, version: String, title: String, severity: PublicationSeverity, fixed: PublicationSemVer?) -> Diagnostic {
+    fix: if fixed == .Val(value) { "upgrade `{package}` to >= {value}. Run `jet inspect audit --explain {id}` for details." } else { "no fixed version is known; monitor `{package}` for a patch. Run `jet inspect audit --explain {id}` for details." }
     diagnostic_from_registry("E2603", None, "[{publication_severity_label(severity)}] advisory {id} matches `{package}` {version}: {title}", "the advisory database flags `{package}` {version} as having a known vulnerability, exposed interface, or supply-chain risk.", fix)
 }
 
-publication_e2604: fn(package: String, version: String, expected: String, actual: String) -> Diagnostic Never! {
+publication_e2604: fn(package: String, version: String, expected: String, actual: String) -> Diagnostic {
     diagnostic_from_registry("E2604", None, "integrity check failed for `{package}` {version}", "expected hash {expected}, got {actual}. The artifact changed after it was locked — this may indicate accidental or deliberate tampering.", "re-run `jet store fetch` after cleaning stale Jetpack hangar entries (`jet clean`). If the problem persists, the upstream source may have been altered; audit the change before proceeding.")
 }
 

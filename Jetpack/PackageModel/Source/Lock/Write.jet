@@ -4,9 +4,9 @@
 use jet_foundation.[jet_ring_layer_name]
 
 // Render `lock` as canonical lock text.
-pkg_lock_write: fn(input: LockFile) -> String Never! {
+pkg_lock_write: fn(input: LockFile) -> String {
     ^lock: input
-    pkg_lock_canonicalize(lock)
+    pkg_lock_canonicalize(^lock)
     ^out: [String]{}
     out.push("version = {lock.version}\n")
 
@@ -43,14 +43,22 @@ pkg_lock_write: fn(input: LockFile) -> String Never! {
         out.push(pkg_lock_string_field("reason", contribution.reason))
     }
 
-    loop package in lock.packages -> pkg_lock_write_package(out, package)
+    loop package in lock.packages { pkg_lock_write_package(^out, package) }
+
+    // Core is not a package: its bundle sits in its own section beside them.
+    if lock.core == .Val(core) {
+        out.push("\n[core]\n")
+        out.push(pkg_lock_string_field("version", core.version))
+        out.push(pkg_lock_string_field("bundle", core.bundle))
+        out.push(pkg_lock_string_field("digest", core.digest))
+    }
 
     loop toolchain in lock.toolchains {
         out.push("\n[[toolchain]]\n")
         out.push(pkg_lock_string_field("id", toolchain.id))
-        if toolchain.channel != "" -> out.push(pkg_lock_string_field("channel", toolchain.channel))
+        if toolchain.channel != "" { out.push(pkg_lock_string_field("channel", toolchain.channel)) }
         out.push(pkg_lock_string_field("version", toolchain.version))
-        pkg_lock_write_envelope(out, toolchain.envelope)
+        pkg_lock_write_envelope(^out, toolchain.envelope)
     }
 
     loop browser in lock.browsers {
@@ -64,7 +72,7 @@ pkg_lock_write: fn(input: LockFile) -> String Never! {
             out.push(pkg_lock_string_field("driver", browser.driver))
             out.push("driver-size = {browser.driver_size}\n")
         }
-        pkg_lock_write_envelope(out, browser.envelope)
+        pkg_lock_write_envelope(^out, browser.envelope)
     }
 
     loop source in lock.source_channels {
@@ -83,7 +91,7 @@ pkg_lock_write: fn(input: LockFile) -> String Never! {
         out.push(pkg_lock_string_field("package_digest", member.package_digest))
     }
 
-    pkg_lock_write_workspace_overlay_policy(out, lock.workspace_overlay_policy)
+    pkg_lock_write_workspace_overlay_policy(^out, lock.workspace_overlay_policy)
 
     out.push("\n[root]\n")
     out.push("dependencies = {pkg_lock_string_array(lock.root_dependencies)}\n")
@@ -102,17 +110,17 @@ pkg_lock_write: fn(input: LockFile) -> String Never! {
 
     // Trust's SemanticLock tail goes back verbatim after the machine
     // sections, in the shape Trust's lock store writes it.
-    if lock.semantic_text != "" -> out.push("\n{lock.semantic_text}")
+    if lock.semantic_text != "" { out.push("\n{lock.semantic_text}") }
     out.join("")
 }
 
-pkg_lock_write_package: fn(out: ^[String], package: LockedPackage) Never! {
+pkg_lock_write_package: fn(out: ^[String], package: LockedPackage) {
     out.push("\n[[package]]\n")
     out.push(pkg_lock_string_field("name", package.name))
     out.push(pkg_lock_string_field("version", package.version))
     out.push("source = {pkg_lock_source_value(package.source)}\n")
     if package.nix_closure == {
-        .Val(closure) -> { pkg_lock_write_nix_closure(out, closure) }
+        .Val(closure) -> { pkg_lock_write_nix_closure(^out, closure) }
         .None -> {}
     }
     if package.locked == {
@@ -137,14 +145,14 @@ pkg_lock_write_package: fn(out: ^[String], package: LockedPackage) Never! {
         .None -> {}
     }
     // Per-dependency effect provenance and audited grants.
-    if package.effects.len() > 0 -> out.push("effects = {pkg_lock_string_array(package.effects)}\n")
+    if package.effects.len() > 0 { out.push("effects = {pkg_lock_string_array(package.effects)}\n") }
     if package.effect_grants.len() > 0 {
         out.push("effect-grants = {pkg_lock_string_array(package.effect_grants)}\n")
     }
     required: package.required_effect_roles()
     granted: package.granted_effect_roles()
-    if required.len() > 0 -> out.push("required-effects = {pkg_lock_string_array(required)}\n")
-    if granted.len() > 0 -> out.push("granted-effects = {pkg_lock_string_array(granted)}\n")
+    if required.len() > 0 { out.push("required-effects = {pkg_lock_string_array(required)}\n") }
+    if granted.len() > 0 { out.push("granted-effects = {pkg_lock_string_array(granted)}\n") }
     if package.denied_effects.len() > 0 {
         out.push("denied-effects = {pkg_lock_string_array(package.denied_effects)}\n")
     }
@@ -152,10 +160,13 @@ pkg_lock_write_package: fn(out: ^[String], package: LockedPackage) Never! {
         .Val(authority) -> { out.push(pkg_lock_string_field("effect-authority", authority)) }
         .None -> {}
     }
+    if package.pass_through_positions.len() > 0 {
+        out.push("pass-through-positions = {pkg_lock_string_array(package.pass_through_positions)}\n")
+    }
     // (A4): the realized-output envelope, emitted once the
     // package is realized.
     if package.envelope == {
-        .Val(envelope) -> { pkg_lock_write_envelope(out, envelope) }
+        .Val(envelope) -> { pkg_lock_write_envelope(^out, envelope) }
         .None -> {}
     }
     if package.receipt == {
@@ -183,7 +194,7 @@ pkg_lock_write_package: fn(out: ^[String], package: LockedPackage) Never! {
 
 // The inline table written for `source = …`. Git selectors are stored
 // pre-rendered (`tag = "…"`) and written verbatim.
-pkg_lock_source_value: fn(source: LockSource) -> String Never! {
+pkg_lock_source_value: fn(source: LockSource) -> String {
     if source == {
         .Root -> "{{ root = \".\" }}"
         .Path(path) -> "{{ path = \"{pkg_lock_escape(path)}\" }}"
@@ -196,7 +207,7 @@ pkg_lock_source_value: fn(source: LockSource) -> String Never! {
     }
 }
 
-pkg_lock_write_nix_closure: fn(out: ^[String], closure: NixClosureRecord) Never! {
+pkg_lock_write_nix_closure: fn(out: ^[String], closure: NixClosureRecord) {
     out.push(pkg_lock_string_field("nix-channel", closure.channel))
     out.push(pkg_lock_string_field("nix-revision", closure.revision))
     out.push(pkg_lock_string_field("nix-system", closure.system))
@@ -215,10 +226,10 @@ pkg_lock_write_nix_closure: fn(out: ^[String], closure: NixClosureRecord) Never!
 // (A4): the envelope field set shared by `[[package]]`,
 // `[[toolchain]]`, and `[[browser]]` blocks. `output-hash`, `platform`, and
 // `provenance` are always emitted; the other slots only when filled.
-pkg_lock_write_envelope: fn(out: ^[String], envelope: LockEnvelope) Never! {
+pkg_lock_write_envelope: fn(out: ^[String], envelope: LockEnvelope) {
     out.push(pkg_lock_string_field("output-hash", envelope.output_hash))
     out.push(pkg_lock_string_field("platform", envelope.platform))
-    if envelope.signature != "" -> out.push(pkg_lock_string_field("signature", envelope.signature))
+    if envelope.signature != "" { out.push(pkg_lock_string_field("signature", envelope.signature)) }
     if envelope.catalog_tier != "" {
         out.push(pkg_lock_string_field("catalog-tier", envelope.catalog_tier))
     }
@@ -228,7 +239,7 @@ pkg_lock_write_envelope: fn(out: ^[String], envelope: LockEnvelope) Never! {
     out.push(pkg_lock_string_field("provenance", envelope.provenance))
 }
 
-pkg_lock_write_workspace_overlay_policy: fn(out: ^[String], policy: OverlayPolicy) Never! {
+pkg_lock_write_workspace_overlay_policy: fn(out: ^[String], policy: OverlayPolicy) {
     if policy.allow_unfree.len() > 0 {
         out.push("workspace_policy_allow_unfree = {pkg_lock_string_array(policy.allow_unfree)}\n")
     }
@@ -274,24 +285,24 @@ pkg_lock_write_workspace_overlay_policy: fn(out: ^[String], policy: OverlayPolic
                 ^keys: package.field_priorities.keys().to_list()
                 keys.sort()
                 ^facts: [String]{}
-                loop key in keys -> facts.push("{key}={package.field_priorities[key]}")
+                loop key in keys { facts.push("{key}={package.field_priorities[key]}") }
                 out.push("field_priorities = {pkg_lock_string_array(facts)}\n")
             }
             if package.env.len() > 0 {
                 ^facts: [String]{}
-                loop fact in package.env -> facts.push("{fact.key}={fact.value}")
+                loop fact in package.env { facts.push("{fact.key}={fact.value}") }
                 out.push("env = {pkg_lock_string_array(facts)}\n")
             }
             if package.patches.len() > 0 {
                 out.push("patches = {pkg_lock_string_array(package.patches)}\n")
             }
-            if package.allow_unfree -> out.push("allow_unfree = true\n")
+            if package.allow_unfree { out.push("allow_unfree = true\n") }
         }
     }
 }
 
 // The manifest-shaped `authority = { … }` value.
-pkg_lock_authority_value: fn(authority: PackageAuthority) -> String Never! {
+pkg_lock_authority_value: fn(authority: PackageAuthority) -> String {
     ^fields: [String]{}
 
     if authority.allow == {
@@ -303,12 +314,16 @@ pkg_lock_authority_value: fn(authority: PackageAuthority) -> String Never! {
         .None -> {}
     }
 
-    if authority.needs.len() > 0 -> fields.push("needs: {pkg_lock_string_array(authority.needs)}")
+    if authority.needs.len() > 0 { fields.push("needs: {pkg_lock_string_array(authority.needs)}") }
 
     if authority.grants.len() > 0 {
         ^grants: [String]{}
         loop grant in authority.grants {
-            grants.push("\"{pkg_lock_escape(grant.package)}\": {pkg_lock_string_array(grant.rights)}")
+            ^line: [String]{}
+            if grant.allow == .Val(allow) { line.push("allow: {pkg_lock_string_array(allow)}") }
+            if grant.deny.len() > 0 { line.push("deny: {pkg_lock_string_array(grant.deny)}") }
+            value: if grant.allow == .Val(allow) && grant.deny.len() == 0 { pkg_lock_string_array(allow) } else { "{{ {line.join(", ")} }}" }
+            grants.push("\"{pkg_lock_escape(grant.package)}\": {value}")
         }
         fields.push("grants: {{ {grants.join(", ")} }}")
     }
@@ -362,7 +377,7 @@ pkg_lock_authority_value: fn(authority: PackageAuthority) -> String Never! {
     "{{ {fields.join(", ")} }}"
 }
 
-pkg_lock_trust_decision: fn(decision: TrustDecision) -> String Never! {
+pkg_lock_trust_decision: fn(decision: TrustDecision) -> String {
     if decision == {
         .Allow -> "allow"
         .Prompt -> "prompt"
@@ -373,16 +388,17 @@ pkg_lock_trust_decision: fn(decision: TrustDecision) -> String Never! {
 // Normalize the model before every serialization. Lock updates are read,
 // changed, and rewritten; a canonical boundary makes a replayed record
 // replace its prior identity.
-pkg_lock_canonicalize: fn(lock: ^LockFile) Never! {
+pkg_lock_canonicalize: fn(lock: ^LockFile) {
     lock.root_dependencies = pkg_overlay_sorted_unique(lock.root_dependencies)
     loop index in 0..<lock.packages.len() {
-        ^package: lock.packages[index]
+        ^package: lock.packages[index].copy()
         package.dependencies = pkg_overlay_sorted_unique(package.dependencies)
         package.effects = pkg_overlay_sorted_unique(package.effects)
         package.effect_grants = pkg_overlay_sorted_unique(package.effect_grants)
         package.required_effects = pkg_overlay_sorted_unique(package.required_effects)
         package.granted_effects = pkg_overlay_sorted_unique(package.granted_effects)
         package.denied_effects = pkg_overlay_sorted_unique(package.denied_effects)
+        package.pass_through_positions = pkg_overlay_sorted_unique(package.pass_through_positions)
         lock.packages[index] = package
     }
     // Package order follows the declaration/realization sequence: a replayed
@@ -395,7 +411,7 @@ pkg_lock_canonicalize: fn(lock: ^LockFile) Never! {
     lock.comptime_inputs = pkg_lock_last_comptime_inputs(lock.comptime_inputs)
     lock.build_contributions = pkg_lock_dedup_contributions(pkg_lock_sorted_contributions(lock.build_contributions))
 
-    ^policy: lock.workspace_overlay_policy
+    ^policy: lock.workspace_overlay_policy.copy()
     policy.allow_unfree = pkg_overlay_sorted_unique(policy.allow_unfree)
     policy.build_deny = pkg_overlay_sorted_unique(policy.build_deny)
     ^grants: [BuildGrant]{}
@@ -405,7 +421,7 @@ pkg_lock_canonicalize: fn(lock: ^LockFile) Never! {
     grants.sort_by(fn(grant) { grant.subject })
     ^unique: [BuildGrant]{}
     loop grant in grants {
-        if unique.len() > 0 && unique[unique.len() - 1].subject == grant.subject -> next
+        if unique.len() > 0 && unique[unique.len() - 1].subject == grant.subject { skip }
         unique.push(grant)
     }
     policy.build_grants = unique
@@ -414,12 +430,12 @@ pkg_lock_canonicalize: fn(lock: ^LockFile) Never! {
 
 // Keep one package per name at the position of its first record, holding
 // the last record's value.
-pkg_lock_last_by_name_in_order: fn(values: [LockedPackage]) -> [LockedPackage] Never! {
+pkg_lock_last_by_name_in_order: fn(values: [LockedPackage]) -> [LockedPackage] {
     ^positions: [String:Int]{}
     ^canonical: [LockedPackage]{}
     loop value in values {
         if positions.get(value.name) == {
-            .Val(index) -> { canonical[index] = value }
+            .Val(index) -> { canonical[index] = value.copy() }
             .None -> {
                 positions[value.name] = canonical.len()
                 canonical.push(value.copy())
@@ -430,51 +446,51 @@ pkg_lock_last_by_name_in_order: fn(values: [LockedPackage]) -> [LockedPackage] N
 }
 
 // Keep the last record per name, ordered by name.
-pkg_lock_last_members: fn(values: [LockedWorkspaceMember]) -> [LockedWorkspaceMember] Never! {
+pkg_lock_last_members: fn(values: [LockedWorkspaceMember]) -> [LockedWorkspaceMember] {
     ^by_key: [String:LockedWorkspaceMember]{}
-    loop value in values -> by_key[value.name] = value
+    loop value in values { by_key[value.name] = value.copy() }
     ^out: [LockedWorkspaceMember]{}
-    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) -> out.push(by_key[key])
+    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) { out.push(by_key[key].copy()) }
     out
 }
 
 // Keep the last toolchain per id, ordered by id.
-pkg_lock_last_toolchains: fn(values: [LockedToolchain]) -> [LockedToolchain] Never! {
+pkg_lock_last_toolchains: fn(values: [LockedToolchain]) -> [LockedToolchain] {
     ^by_key: [String:LockedToolchain]{}
-    loop value in values -> by_key[value.id] = value
+    loop value in values { by_key[value.id] = value.copy() }
     ^out: [LockedToolchain]{}
-    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) -> out.push(by_key[key])
+    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) { out.push(by_key[key].copy()) }
     out
 }
 
 // Keep the last browser per engine, ordered by engine.
-pkg_lock_last_browsers: fn(values: [LockedBrowser]) -> [LockedBrowser] Never! {
+pkg_lock_last_browsers: fn(values: [LockedBrowser]) -> [LockedBrowser] {
     ^by_key: [String:LockedBrowser]{}
-    loop value in values -> by_key[value.engine] = value
+    loop value in values { by_key[value.engine] = value.copy() }
     ^out: [LockedBrowser]{}
-    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) -> out.push(by_key[key])
+    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) { out.push(by_key[key].copy()) }
     out
 }
 
 // Keep the last source channel per name, ordered by name.
-pkg_lock_last_source_channels: fn(values: [LockedSourceChannel]) -> [LockedSourceChannel] Never! {
+pkg_lock_last_source_channels: fn(values: [LockedSourceChannel]) -> [LockedSourceChannel] {
     ^by_key: [String:LockedSourceChannel]{}
-    loop value in values -> by_key[value.name] = value
+    loop value in values { by_key[value.name] = value.copy() }
     ^out: [LockedSourceChannel]{}
-    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) -> out.push(by_key[key])
+    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) { out.push(by_key[key].copy()) }
     out
 }
 
 // Keep the last comptime input per path, ordered by path.
-pkg_lock_last_comptime_inputs: fn(values: [ComptimeInput]) -> [ComptimeInput] Never! {
+pkg_lock_last_comptime_inputs: fn(values: [ComptimeInput]) -> [ComptimeInput] {
     ^by_key: [String:ComptimeInput]{}
-    loop value in values -> by_key[value.path] = value
+    loop value in values { by_key[value.path] = value.copy() }
     ^out: [ComptimeInput]{}
-    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) -> out.push(by_key[key])
+    loop key in pkg_lock_sorted_keys(by_key.keys().to_list()) { out.push(by_key[key].copy()) }
     out
 }
 
-pkg_lock_sorted_keys: fn(keys: [String]) -> [String] Never! {
+pkg_lock_sorted_keys: fn(keys: [String]) -> [String] {
     ^sorted: keys
     sorted.sort()
     sorted
@@ -482,68 +498,68 @@ pkg_lock_sorted_keys: fn(keys: [String]) -> [String] Never! {
 
 // Build contributions ordered by (package, key, layer, scope, source, value,
 // reason): stable passes from the least significant field.
-pkg_lock_sorted_contributions: fn(values: [LockedBuildContribution]) -> [LockedBuildContribution] Never! {
+pkg_lock_sorted_contributions: fn(values: [LockedBuildContribution]) -> [LockedBuildContribution] {
     ^sorted: values
-    sorted = loop fresh_item in sorted -> fresh_item
+    sorted = [loop fresh_item in sorted { fresh_item }]
     sorted.sort_by(fn(record) { record.reason })
-    sorted = loop fresh_item in sorted -> fresh_item
+    sorted = [loop fresh_item in sorted { fresh_item }]
     sorted.sort_by(fn(record) { record.value })
-    sorted = loop fresh_item in sorted -> fresh_item
+    sorted = [loop fresh_item in sorted { fresh_item }]
     sorted.sort_by(fn(record) { record.source })
-    sorted = loop fresh_item in sorted -> fresh_item
+    sorted = [loop fresh_item in sorted { fresh_item }]
     sorted.sort_by(fn(record) { record.scope })
-    sorted = loop fresh_item in sorted -> fresh_item
+    sorted = [loop fresh_item in sorted { fresh_item }]
     sorted.sort_by(fn(record) { record.layer })
-    sorted = loop fresh_item in sorted -> fresh_item
+    sorted = [loop fresh_item in sorted { fresh_item }]
     sorted.sort_by(fn(record) { record.key })
-    sorted = loop fresh_item in sorted -> fresh_item
+    sorted = [loop fresh_item in sorted { fresh_item }]
     sorted.sort_by(fn(record) { record.package })
     sorted
 }
 
 // Drop consecutive equal records.
-pkg_lock_dedup_contributions: fn(values: [LockedBuildContribution]) -> [LockedBuildContribution] Never! {
+pkg_lock_dedup_contributions: fn(values: [LockedBuildContribution]) -> [LockedBuildContribution] {
     ^out: [LockedBuildContribution]{}
     loop value in values {
-        if out.len() > 0 && out[out.len() - 1] == value -> next
+        if out.len() > 0 && out[out.len() - 1] == value { skip }
         out.push(value.copy())
     }
     out
 }
 
 // Comptime inputs ordered by (path, hash).
-pkg_lock_sorted_comptime_inputs: fn(values: [ComptimeInput]) -> [ComptimeInput] Never! {
+pkg_lock_sorted_comptime_inputs: fn(values: [ComptimeInput]) -> [ComptimeInput] {
     ^sorted: values
-    sorted = loop fresh_item in sorted -> fresh_item
+    sorted = [loop fresh_item in sorted { fresh_item }]
     sorted.sort_by(fn(input) { input.hash })
-    sorted = loop fresh_item in sorted -> fresh_item
+    sorted = [loop fresh_item in sorted { fresh_item }]
     sorted.sort_by(fn(input) { input.path })
     sorted
 }
 
 // Drop consecutive equal comptime inputs.
-pkg_lock_dedup_comptime_inputs: fn(values: [ComptimeInput]) -> [ComptimeInput] Never! {
+pkg_lock_dedup_comptime_inputs: fn(values: [ComptimeInput]) -> [ComptimeInput] {
     ^out: [ComptimeInput]{}
     loop value in values {
-        if out.len() > 0 && out[out.len() - 1] == value -> next
+        if out.len() > 0 && out[out.len() - 1] == value { skip }
         out.push(value.copy())
     }
     out
 }
 
-pkg_lock_string_field: fn(key: String, value: String) -> String Never! {
+pkg_lock_string_field: fn(key: String, value: String) -> String {
     "{key} = \"{pkg_lock_escape(value)}\"\n"
 }
 
-pkg_lock_string_array: fn(values: [String]) -> String Never! {
+pkg_lock_string_array: fn(values: [String]) -> String {
     ^quoted: [String]{}
-    loop value in values -> quoted.push("\"{pkg_lock_escape(value)}\"")
+    loop value in values { quoted.push("\"{pkg_lock_escape(value)}\"") }
     "[{quoted.join(", ")}]"
 }
 
-pkg_lock_bool: fn(value: Bool) -> String Never! { if value -> "true" else -> "false" }
+pkg_lock_bool: fn(value: Bool) -> String { if value { "true" } else { "false" } }
 
 // Backslash, quote, newline, carriage return, and tab escapes.
-pkg_lock_escape: fn(value: String) -> String Never! {
+pkg_lock_escape: fn(value: String) -> String {
     value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace(pkg_lock_carriage_return(), "\\r").replace("\t", "\\t")
 }

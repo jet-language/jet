@@ -15,11 +15,11 @@ use {
     reactive: core.reactive
 }
 
-run: fn() -[Browser, DB.Read, Env, FS.Read, IO, Net, Time]> {
+run: fn() -[Browser, DB.Read, Env, FS.Read, IO, Net, Time, Rand, State]> {
     _: app.new("Crewboard").api<logic.Crew>("/api").mount(logic.demo_crew())
     crew: app.remote(logic.demo_crew())
     picked: app.open_file(types: [app.FileType]{app.FileType.CSV})
-    if picked == .Val(file) -> show("picked", file) else -> print("picked: none")
+    if picked == .Val(file) { show("picked", file) } else { print("picked: none") }
     print(imported(crew))
     drops: reactive.signal(0)
     backend: ui.null_backend()
@@ -30,7 +30,7 @@ run: fn() -[Browser, DB.Read, Env, FS.Read, IO, Net, Time]> {
                 board,
                 types: [app.FileType]{app.FileType.CSV},
                 on_drop: fn(dropped: [app.PickedFile]) app.Notice! {
-                    loop file in dropped -> show("dropped", file)
+                    loop file in dropped { show("dropped", file) }
                     drops.set(drops.get() + 1)
                     Ok()
                 },
@@ -42,15 +42,15 @@ run: fn() -[Browser, DB.Read, Env, FS.Read, IO, Net, Time]> {
 
 show: fn(how: String, file: app.PickedFile) -[FS.Read, IO, Time]> {
     print("{how}: {file.name}, {file.bytes} bytes, {media_name(file.media)}")
-    whole: file.read() ?? return print("unreadable: {err}")
-    text: file.text() ?? return print("not text: {err}")
-    parts: streamed(file) ?? return print("unstreamable: {err}")
+    whole: file.read() !! return print("unreadable: {err}")
+    text: file.text() !! return print("not text: {err}")
+    parts: streamed(file) !! return print("unstreamable: {err}")
     print("whole, text and stream agree: {whole == text.bytes() && whole == parts && whole.len() == file.bytes}")
 }
 
 // Ann imports a CSV file she picks into Spring fair through Crewboard's
 // desktop import, then her projects count its tasks.
-imported: fn(crew: app.Remote<logic.Crew>) -[DB.Read, Env, FS.Read, Net, Time]> String Never! {
+imported: fn(crew: app.Remote<logic.Crew>) -[DB.Read, Env, FS.Read, Net, Time, Rand, State]> String {
     app.as_caller(
         auth.AccountID.from_string("ann"),
         fn() {
@@ -61,7 +61,7 @@ imported: fn(crew: app.Remote<logic.Crew>) -[DB.Read, Env, FS.Read, Net, Time]> 
             if crew.my_projects() == {
                 .Ok(cards) -> {
                     ^lines: [String]{added}
-                    loop card in cards -> lines.push("{card.name}: {card.open_tasks} open")
+                    loop card in cards { lines.push("{card.name}: {card.open_tasks} open") }
                     lines.join("\n")
                 }
                 .Err(_) -> "{added}\nno projects"
@@ -82,12 +82,12 @@ media_name: fn(media: app.Media?) -> String {
 
 // The file's bytes read through its stream, a few at a time.
 streamed: fn(file: app.PickedFile) -[FS.Read, Time.Wait]> [U8] IOError! {
-    ^stream: file.stream() ?? return Err(err)
+    ^stream: file.stream() !! return Err(err)
     ^out: [U8]{}
     loop {
-        part: stream.read_bytes(7) ?? return Err(err)
-        if part.len() == 0 -> break
-        loop b in part -> out.push(b)
+        part: stream.read_bytes(7) !! return Err(err)
+        if part.len() == 0 { break }
+        loop b in part { out.push(b) }
     }
     Ok(out)
 }

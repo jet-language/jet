@@ -63,9 +63,9 @@ PKG_LUA_TOOL_ACTION: "rejected the Lua binding input"
 
 // Bind the named top-level `function name(input)` declarations of `source`.
 pkg_lua_bind: fn(path: String, source: String, lib: String, cache: String) -[FS, Env, Exec, Time.Wait]> LuaBindResult ForeignBindError! {
-    pkg_binder_require_lib_name(lib)
+    pkg_binder_require_lib_name(lib)!
     luac: pkg_bridge_tool_path("luac") ?? return Err(ForeignBindError.ToolMissing("luac"))
-    if pkg_binder_run_reporting_detail([String]{luac, "-p", path}, "luac", PKG_LUA_TOOL_ACTION) == {
+    if pkg_binder_run_reporting_detail([String]{luac.copy(), "-p", path}, "luac", PKG_LUA_TOOL_ACTION) == {
         .Ok(_) -> {}
         .Err(error) -> {
             if error == {
@@ -74,48 +74,48 @@ pkg_lua_bind: fn(path: String, source: String, lib: String, cache: String) -[FS,
             }
         }
     }
-    functions: pkg_lua_discover(source)
+    functions: pkg_lua_discover(source)!
     if functions.len() == 0 {
         return Err(ForeignBindError.Source("the script has no top-level `function name(input)` declarations"))
     }
     root: pkg_binder_tool_root(luac) ?? return Err(ForeignBindError.Source("the provisioned Lua root could not be resolved"))
     include: pkg_lua_find_header_dir(root) ?? return Err(ForeignBindError.Source("the provisioned Lua runtime has no `lua.h` header"))
     lib_dir: pkg_lua_find_library_dir(root) ?? return Err(ForeignBindError.Source("the provisioned Lua runtime has no embeddable library"))
-    pkg_binder_create_dir_all(cache, "could not create Lua binding cache")
+    pkg_binder_create_dir_all(cache, "could not create Lua binding cache")!
     abi: "jet_lua_{lib}"
     c: files.join(cache, "{abi}.c")
     object: files.join(cache, "{abi}.o")
     archive: files.join(cache, "lib{abi}.a")
-    pkg_binder_write(c, pkg_lua_render_c(abi, source, functions), "could not write Lua bridge")
-    pkg_binder_run_reporting_detail([String]{"cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-fPIC", "-c", "-I", include, c, "-o", object}, "cc", PKG_LUA_TOOL_ACTION)
+    pkg_binder_write(c, pkg_lua_render_c(abi, source, functions), "could not write Lua bridge")!
+    pkg_binder_run_reporting_detail([String]{"cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-fPIC", "-c", "-I", include, c.copy(), "-o", object.copy()}, "cc", PKG_LUA_TOOL_ACTION)!
     pkg_binder_remove_file_quiet(archive)
-    pkg_binder_run_reporting_detail([String]{"ar", "rcs", archive, object}, "ar", PKG_LUA_TOOL_ACTION)
+    pkg_binder_run_reporting_detail([String]{"ar", "rcs", archive.copy(), object.copy()}, "ar", PKG_LUA_TOOL_ACTION)!
     pkg_binder_remove_file_quiet(c)
     pkg_binder_remove_file_quiet(object)
-    digest: pkg_binder_identity_digest([String]{"jet-lua-bind-v2", source, root})
+    digest: pkg_binder_identity_digest([String]{"jet-lua-bind-v2", source, root.copy()})
     ^provenance: "schema=jet-lua-bind-v2\nsha256={digest}\nruntime={root}\nstate=per-session\ntransport=dyn+table-view\ntable-view=zero-copy\nhook=instructions\n"
-    pkg_binder_append_artifact_boundary(provenance, LUA_MODULE_ROOT, "Lua", lib, path, archive, "luac={luac};{pkg_binder_cc_ar_identity()}")
+    pkg_binder_append_artifact_boundary(^provenance, LUA_MODULE_ROOT, "Lua", lib, path, archive, "luac={luac};{pkg_binder_cc_ar_identity()}")!
     Ok(LuaBindResult{source: pkg_lua_render_jet(abi, functions), bound: functions, archive: archive, lib_dir: lib_dir, provenance: provenance})
 }
 
-pkg_lua_find_header_dir: fn(root: String) -[FS]> String? Never! {
+pkg_lua_find_header_dir: fn(root: String) -[FS]> String? {
     candidates: [String]{files.join(root, "include"), files.join(root, "include/lua5.4")}
     loop candidate in candidates {
-        if files.is_file(files.join(candidate, "lua.h")) -> return Val(candidate)
+        if files.is_file(files.join(candidate, "lua.h")) { return Val(candidate) }
     }
     None
 }
 
-pkg_lua_find_library_dir: fn(root: String) -[FS, Env]> String? Never! {
+pkg_lua_find_library_dir: fn(root: String) -[FS, Env]> String? {
     library: VariantOS.current().shared_library("lua", "lua54.dll")
     candidates: [String]{files.join(root, "lib"), files.join(root, "lib64")}
     loop candidate in candidates {
-        if files.is_file(files.join(candidate, library)) -> return Val(candidate)
+        if files.is_file(files.join(candidate, library)) { return Val(candidate) }
     }
     None
 }
 
-pkg_lua_render_jet: fn(abi: String, functions: [String]) -> String Never! {
+pkg_lua_render_jet: fn(abi: String, functions: [String]) -> String {
     ^out: [String]{"#Import c.{abi}: module {{\n"}
     fixed: PKG_LUA_FIXED_FUNCTIONS
     loop entry in fixed {
@@ -130,15 +130,15 @@ pkg_lua_render_jet: fn(abi: String, functions: [String]) -> String Never! {
     out.push(pkg_render_decode_response("LuaError", DecoderProtocol.LuaRawJSON))
     out.push(PKG_LUA_JET_SESSION)
     loop name in functions {
-        out.push(pkg_binder_fill_template(PKG_LUA_JET_FUNCTION, [String:String]{"name": name}))
+        out.push(pkg_binder_fill_template(PKG_LUA_JET_FUNCTION, [String:String]{"name": name.copy()}))
     }
     out.join("")
 }
 
 // The generated surface for the binder registry's rendering probe.
-pkg_lua_render_probe: fn() -> String Never! { pkg_lua_render_jet("registry", [String]{"probe"}) }
+pkg_lua_render_probe: fn() -> String { pkg_lua_render_jet("registry", [String]{"probe"}) }
 
-pkg_lua_render_c: fn(abi: String, source: String, functions: [String]) -> String Never! {
+pkg_lua_render_c: fn(abi: String, source: String, functions: [String]) -> String {
     ^wrappers: [String]{}
     loop name in functions {
         wrappers.push("const char* {abi}_invoke_{name}(int64_t h,const char*input,int64_t deadline){{return invoke(h,\"{name}\",input,deadline);}}\nint64_t {abi}_view_{name}(int64_t h,int64_t deadline){{return view(h,\"{name}\",deadline);}}\n")
@@ -157,7 +157,7 @@ pkg_lua_render_c: fn(abi: String, source: String, functions: [String]) -> String
 // Top-level `function name(input)` declarations; `local function` and nested
 // blocks are skipped by tracking block depth.
 pkg_lua_discover: fn(source: String) -> [String] ForeignBindError! {
-    tokens: pkg_lua_lex(source)
+    tokens: pkg_lua_lex(source)!
     ^functions: [String]{}
     ^depth: 0
     ^index: 0
@@ -167,7 +167,7 @@ pkg_lua_discover: fn(source: String) -> [String] ForeignBindError! {
             if (pkg_lua_word_at(tokens, index - 1) ?? "") == "local" {
                 depth = 1
                 index += 1
-                next
+                skip
             }
             name: pkg_lua_word_at(tokens, index + 1) ?? return Err(ForeignBindError.Source("only named top-level Lua functions can be bound"))
             if !pkg_binder_is_ident(name) || pkg_lua_reserved(name) {
@@ -188,12 +188,12 @@ pkg_lua_discover: fn(source: String) -> [String] ForeignBindError! {
             functions.push(name)
             depth = 1
             index += 5
-            next
+            skip
         }
         if word == {
             "function" | "do" | "then" | "repeat" -> depth += 1
             "end" | "until" -> {
-                if depth > 0 -> depth -= 1
+                if depth > 0 { depth -= 1 }
             }
             else -> {}
         }
@@ -210,8 +210,8 @@ pkg_lua_discover: fn(source: String) -> [String] ForeignBindError! {
     Ok(functions)
 }
 
-pkg_lua_word_at: fn(tokens: [LuaToken], at: Int) -> String? Never! {
-    if at < 0 || at >= tokens.len() -> return None
+pkg_lua_word_at: fn(tokens: [LuaToken], at: Int) -> String? {
+    if at < 0 || at >= tokens.len() { return None }
     if tokens[at] == {
         .Word(word) -> Val(word)
         .Punct(_) -> None
@@ -219,8 +219,8 @@ pkg_lua_word_at: fn(tokens: [LuaToken], at: Int) -> String? Never! {
 }
 
 // The punctuation byte at `at`, or -1 for a word or past the end.
-pkg_lua_punct_at: fn(tokens: [LuaToken], at: Int) -> Int Never! {
-    if at < 0 || at >= tokens.len() -> return -1
+pkg_lua_punct_at: fn(tokens: [LuaToken], at: Int) -> Int {
+    if at < 0 || at >= tokens.len() { return -1 }
     if tokens[at] == {
         .Punct(code) -> code
         .Word(_) -> -1
@@ -236,7 +236,7 @@ pkg_lua_lex: fn(source: String) -> [LuaToken] ForeignBindError! {
         code: Int{bytes[index]}
         if code == 32 || code == 9 || code == 10 || code == 12 || code == 13 {
             index += 1
-            next
+            skip
         }
         if code == 45 && pkg_bytes_code(bytes, index + 1) == 45 {
             index += 2
@@ -250,9 +250,9 @@ pkg_lua_lex: fn(source: String) -> [LuaToken] ForeignBindError! {
                 }
                 index += 2
             } else {
-                loop index < bytes.len() && (Int{bytes[index]}) != 10 -> index += 1
+                loop index < bytes.len() && (Int{bytes[index]}) != 10 { index += 1 }
             }
-            next
+            skip
         }
         if code == 39 || code == 34 {
             index += 1
@@ -260,16 +260,16 @@ pkg_lua_lex: fn(source: String) -> [LuaToken] ForeignBindError! {
                 current: Int{bytes[index]}
                 if current == 92 {
                     index += 2
-                    next
+                    skip
                 }
-                if current == code -> break
+                if current == code { break }
                 index += 1
             }
             if index >= bytes.len() {
                 return Err(ForeignBindError.Source("unterminated Lua string"))
             }
             index += 1
-            next
+            skip
         }
         if code == 91 && pkg_bytes_code(bytes, index + 1) == 91 {
             index += 2
@@ -280,25 +280,25 @@ pkg_lua_lex: fn(source: String) -> [LuaToken] ForeignBindError! {
                 return Err(ForeignBindError.Source("unterminated Lua long string"))
             }
             index += 2
-            next
+            skip
         }
         if pkg_binder_is_ascii_alpha(code) || code == 95 {
             start: index
             index += 1
-            loop index < bytes.len() && pkg_bytes_is_word(Int{bytes[index]}) -> index += 1
+            loop index < bytes.len() && pkg_bytes_is_word(Int{bytes[index]}) { index += 1 }
             out.push(LuaToken.Word(pkg_bytes_text(bytes, start, index)))
-            next
+            skip
         }
-        if code == 40 || code == 41 || code == 44 -> out.push(LuaToken.Punct(code))
+        if code == 40 || code == 41 || code == 44 { out.push(LuaToken.Punct(code)) }
         index += 1
     }
     Ok(out)
 }
 
-pkg_lua_reserved: fn(value: String) -> Bool Never! {
+pkg_lua_reserved: fn(value: String) -> Bool {
     fixed: PKG_LUA_FIXED_FUNCTIONS
     loop entry in fixed {
-        if entry.name == value -> return true
+        if entry.name == value { return true }
     }
     PKG_LUA_RESERVED.contains(value) || JET_KEYWORD_LIST.contains(value) || TYPE_NAMES.contains(value)
 }

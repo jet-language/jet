@@ -25,9 +25,9 @@ CORE_SHIPPED_ALWAYS: [String]{"prelude", "builtins"}
 core_shipped_packages: fn() -> [String] {
     ^names: [String]{}
     loop child in
-        (core_shipped_files.list_dir(CORE_SHIPPED_PACKAGES) ?? panic("list {CORE_SHIPPED_PACKAGES}: {err}")) {
+        (core_shipped_files.list_dir(CORE_SHIPPED_PACKAGES) !! panic("list {CORE_SHIPPED_PACKAGES}: {err}")) {
         if child.name.starts_with(".") || !core_shipped_files.is_dir("{CORE_SHIPPED_PACKAGES}/{child.name}") {
-            next
+            skip
         }
         names.push(child.name.to_lower())
     }
@@ -37,20 +37,20 @@ core_shipped_packages: fn() -> [String] {
 
 // Every `.jet` file under `path`.
 core_shipped_scan: fn(path: String, found: ^[String]) {
-    kind: core_shipped_files.stat(path) ?? return
+    kind: core_shipped_files.stat(path) !! return
     if kind.is_symlink {
         return
     }
     if kind.is_dir {
-        loop child in (core_shipped_files.list_dir(path) ?? panic("list {path}: {err}")) {
+        loop child in (core_shipped_files.list_dir(path) !! panic("list {path}: {err}")) {
             if child.name.starts_with(".") || child.name == "target" || child.name == "build" {
-                next
+                skip
             }
-            core_shipped_scan("{path}/{child.name}", found)
+            core_shipped_scan("{path}/{child.name}", ^found)
         }
         return
     }
-    if path.ends_with(".jet") -> found.push(path.copy())
+    if path.ends_with(".jet") { found.push(path.copy()) }
 }
 
 // The packages of `packages` that `text` names as `core.<package>`, each
@@ -62,14 +62,14 @@ core_shipped_named: fn(text: String, packages: [String]) -> [String] {
         before: pieces[at - 1].bytes()
         // `score.x` and `a.core.x` name no package.
         if before.len() > 0 && (closed_list_ident_byte(before[before.len() - 1]) || before[before.len() - 1] == (U8{46})) {
-            next
+            skip
         }
         after: pieces[at].bytes()
         ^end: 0
-        loop end < after.len() && after[end] >= (U8{97}) && after[end] <= (U8{122}) -> end += 1
-        if end == 0 || (end < after.len() && closed_list_ident_byte(after[end])) -> next
+        loop end < after.len() && after[end] >= (U8{97}) && after[end] <= (U8{122}) { end += 1 }
+        if end == 0 || (end < after.len() && closed_list_ident_byte(after[end])) { skip }
         word: policy_slice_raw(after, 0, end)
-        if packages.contains(word) && !named.contains(word) -> named.push(word)
+        if packages.contains(word) && !named.contains(word) { named.push(word) }
     }
     named
 }
@@ -80,7 +80,7 @@ core_shipped_named: fn(text: String, packages: [String]) -> [String] {
 core_shipped_lowered: fn(counts: [String:Int], packages: [String], programs: Int) -> [String] {
     ^lowered: [String]{}
     loop package in packages {
-        if CORE_SHIPPED_ALWAYS.contains(package) -> next
+        if CORE_SHIPPED_ALWAYS.contains(package) { skip }
         if (counts.get(package) ?? 0) * CORE_SHIPPED_SHARE < programs {
             lowered.push(package.copy())
         }
@@ -92,11 +92,11 @@ core_shipped_lowered: fn(counts: [String:Int], packages: [String], programs: Int
 core_shipped_listed: fn(source: String) -> [String] {
     parts: source.split(CORE_SHIPPED_LIST_OPENER).to_list()
     assert(parts.len() == 2, "{CORE_SHIPPED_LIST} must declare `{CORE_SHIPPED_LIST_OPENER}...}}` once")
-    body: parts[1].split("}}").to_list()[0]
+    body: parts[1].split("}}").to_list()[0].copy()
     quoted: body.split("\"").to_list()
     ^listed: [String]{}
     loop at in 0..<quoted.len() {
-        if at % 2 == 1 -> listed.push(quoted[at].copy())
+        if at % 2 == 1 { listed.push(quoted[at].copy()) }
     }
     listed
 }
@@ -125,17 +125,17 @@ core_shipped_problems: fn(listed: [String], lowered: [String], counts: [String:I
         assert(packages.contains(always), "{CORE_SHIPPED_PACKAGES} must hold the `{always}` folder")
     }
     ^paths: [String]{}
-    loop root in CORE_SHIPPED_PROGRAMS -> core_shipped_scan(root, paths)
+    loop root in CORE_SHIPPED_PROGRAMS { core_shipped_scan(root, ^paths) }
     assert(paths.len() > 0, "no program files under {CORE_SHIPPED_PROGRAMS}")
     ^counts: [String:Int]{}
     loop path in paths {
-        text: core_shipped_files.read(path) ?? panic("read {path}: {err}")
+        text: core_shipped_files.read(path) !! panic("read {path}: {err}")
         loop package in core_shipped_named(text, packages) {
             counts[package] = (counts.get(package) ?? 0) + 1
         }
     }
     lowered: core_shipped_lowered(counts, packages, paths.len())
-    listed: core_shipped_listed(core_shipped_files.read(CORE_SHIPPED_LIST) ?? panic("read {CORE_SHIPPED_LIST}: {err}"))
+    listed: core_shipped_listed(core_shipped_files.read(CORE_SHIPPED_LIST) !! panic("read {CORE_SHIPPED_LIST}: {err}"))
     assert_eq(core_shipped_problems(listed, lowered, counts, paths.len()).join("\n"), "")
 }
 

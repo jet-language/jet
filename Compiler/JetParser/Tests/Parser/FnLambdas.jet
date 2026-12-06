@@ -1,29 +1,32 @@
 // #6251 c1: a lambda is a function binding's value
 // without its name, `fn(params) <contract> { body }`.
-use jet_foundation.[Lambda]
+use jet_foundation.[Lambda, NameTable, ParseResult, Type, ast_expr_kind, ast_expr_lambda, ast_name_text, type_is_once_fn, type_name]
 
-fn_lambda_test_stored: fn(source: String) -> Lambda {
-    initializer: parser_test_binding(parser_test_function(parser_test_program(source), "run")).init
-    initializer == .Lambda(lambda, _) ?? panic("expected a stored lambda")
-    lambda
+fn_lambda_test_lambda: fn(parsed: ParseResult) -> Lambda {
+    initializer: parser_test_binding(parsed.program.tables, parser_test_function(parsed, "run")).init
+    if ast_expr_kind(parsed.program.tables, initializer) != .Lambda { panic("expected a stored lambda") }
+    ast_expr_lambda(parsed.program.tables, initializer).lambda
 }
 
-fn_lambda_test_param_names: fn(lambda: Lambda) -> String {
-    names: loop param in lambda.params -> if param.ty == None -> param.name else -> "{param.name}: _"
-    names.join(", ")
+fn_lambda_test_stored: fn(source: String) -> Lambda { fn_lambda_test_lambda(parser_test_parsed(source)) }
+
+fn_lambda_test_param_names: fn(names: NameTable, lambda: Lambda) -> String {
+    texts: [loop param in lambda.params { if param.ty == None { ast_name_text(names, param.name) } else { "{ast_name_text(names, param.name)}: _" } }]
+    texts.join(", ")
 }
 
 #Test("a stored fn lambda keeps its typed parameters, result and braced body") {
-    lambda: fn_lambda_test_stored(
+    parsed: parser_test_parsed(
         `run: fn() {
     square: fn(n: Int) -> Int { n * n }
 }
 `,
     )
-    assert_eq(fn_lambda_test_param_names(lambda), "n: _")
+    lambda: fn_lambda_test_lambda(parsed)
+    assert_eq(fn_lambda_test_param_names(parsed.names, lambda), "n: _")
     assert(lambda.result != None, "the written result")
     assert(lambda.effects == None, "no effect row")
-    assert(if lambda.body == .Block(statements) -> statements.len() == 1 else -> false, "a braced body")
+    assert(if lambda.body == .Block(statements) { statements.len() == 1 } else { false }, "a braced body")
 }
 
 #Test("a fn lambda's effect row and unit failure contract read as a function's") {
@@ -47,7 +50,7 @@ fn_lambda_test_param_names: fn(lambda: Lambda) -> String {
 }
 
 #Test("a passed fn lambda leaves out what the call fixes") {
-    lambda: fn_lambda_test_stored(
+    parsed: parser_test_parsed(
         `run: fn() {
     add: fn(a, b) {
         total: a + b
@@ -56,14 +59,15 @@ fn_lambda_test_param_names: fn(lambda: Lambda) -> String {
 }
 `,
     )
-    assert_eq(fn_lambda_test_param_names(lambda), "a, b")
+    lambda: fn_lambda_test_lambda(parsed)
+    assert_eq(fn_lambda_test_param_names(parsed.names, lambda), "a, b")
     assert(lambda.result == None, "no written result")
-    assert(if lambda.body == .Block(statements) -> statements.len() == 2 else -> false, "a two-line body")
+    assert(if lambda.body == .Block(statements) { statements.len() == 2 } else { false }, "a two-line body")
     _: parser_test_program(
         `run: fn() {
     big: nums.filter(fn(n) { n > 2 })
     tens: nums.map(fn(n) {
-        if n == 1 -> return 0
+        if n == 1 { return 0 }
         n * 10
     })
 }
@@ -105,4 +109,29 @@ fn_lambda_test_param_names: fn(lambda: Lambda) -> String {
 
 #Test("a fn lambda refuses a body without braces") {
     _: parser_test_errors(`run: fn() { f: fn(n: Int) -> Int n * n }`)
+}
+
+#Test("once_fn_type_parses_and_formats_in_every_type_position") {
+    source: `Holder: struct {
+    cb: #Once fn(Int) -> Int,
+    items: [#Once fn(Int)],
+    opt: (#Once fn(Int))?,
+}
+
+finish: fn(code: Int, cb: #Once fn(Int)) { cb(code) }
+
+store: fn(cb: ^^#Once fn(Int) -[IO]> Int) -> #Once fn(Int) -[IO]> Int { cb }
+`
+    program: parser_test_parsed(source)
+    finish_fn: parser_test_function(program, "finish")
+    cb_ty: finish_fn.params[1].ty
+    assert(type_is_once_fn(cb_ty), "plain #Once fn param must set once flag")
+    assert(!(cb_ty == .Tagged(_, _)), "#Once must not wrap fn type as a value tag")
+    assert_eq(type_name(cb_ty), "#Once fn(Int)")
+    store_fn: parser_test_function(program, "store")
+    assert(type_is_once_fn(store_fn.params[0].ty), "^^#Once fn param must set once flag")
+    ret_ty: store_fn.return_type ?? panic("store must have a return type")
+    assert(type_is_once_fn(ret_ty), "#Once fn return type must set once flag")
+    assert_eq(type_name(ret_ty), "#Once fn(Int) -[IO]> Int")
+    assert_eq(parser_test_stable(source), source)
 }

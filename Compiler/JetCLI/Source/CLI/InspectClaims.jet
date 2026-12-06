@@ -25,9 +25,9 @@ JetCLIClaimsGradeView: struct {
     report: String?,
     floor: ClaimsGrade?,
 
-    floor_met: fn(self) -> Bool Never! {
-        if self.failed -> return false
-        if self.floor == .Val(required) -> return self.grade.meets(required)
+    floor_met: fn(self) -> Bool {
+        if self.failed { return false }
+        if self.floor == .Val(required) { return self.grade.meets(required) }
         true
     }
 }
@@ -35,39 +35,39 @@ JetCLIClaimsGradeView: struct {
 // `file`'s claims grade against `floor`. Evidence is indexed by the SHA-256
 // of the source it ran, so a report of an older source never grades the
 // current one.
-jet_cli_inspect_claims_grade: fn(file: String, floor: ClaimsGrade?) -[FS, Env, Time]> JetCLIClaimsGradeView Never! {
+jet_cli_inspect_claims_grade: fn(file: String, floor: ClaimsGrade?) -[FS, Env, Time]> JetCLIClaimsGradeView {
     view: JetCLIClaimsGradeView{grade: ClaimsGrade.Unchecked, failed: false, report: None, floor: floor.copy()}
-    bytes: cli_files.read_bytes(file) ?? return view
+    bytes: cli_files.read_bytes(file) !! return view
     revision: claims_crypto.sha256(bytes).hex()
-    cwd: cli_sys.current_dir() ?? return view
+    cwd: cli_sys.current_dir() !! return view
     ^cache: WorkspaceDeclarationCache.new()
-    project: jet_cli_selected_project_root(cache, cwd) ?? return view
-    index: jet_cli_record_index_load(project) ?? return view
+    project: jet_cli_selected_project_root(^cache, cwd) !! return view
+    index: jet_cli_record_index_load(project) !! return view
     ^newest: JetCLIRecordIndexEntry?{None}
     loop entry in jet_cli_record_index_query_kind(index, "evidence", true) {
-        if entry.identity.target_inputs_sha256 != revision -> next
+        if entry.identity.target_inputs_sha256 != revision { skip }
         if newest == .Val(found) {
-            if found.recorded_sequence >= entry.recorded_sequence -> next
+            if found.recorded_sequence >= entry.recorded_sequence { skip }
         }
         newest = Val(entry.copy())
     }
     entry: newest ?? return view
-    report: evidence_report_read(jet_cli_entry_join(project, entry.path)) ?? return view
+    report: evidence_report_read(jet_cli_entry_join(project, entry.path)) !! return view
     projection: ClaimsProjection.from_records(report.records)
-    JetCLIClaimsGradeView{grade: projection.grade.copy(), failed: projection.failed, report: Val(entry.artifact_id.copy()), floor: floor}
+    JetCLIClaimsGradeView{grade: projection.grade.copy(), failed: projection.failed, report: Val(entry.artifact_id.copy()), floor: floor.copy()}
 }
 
 // The package's `policy.claims.min`, held to its Package root's as `jet test`
 // holds it.
 jet_cli_inspect_claims_floor: fn(root: String) -[FS, Env]> ClaimsGrade? ManifestError! {
-    text: cli_files.read("{root}/package.jet") ?? return Ok(None)
-    facts: PackageFacts.parse_uncomposed(text, "{root}/package.jet") ?? return Ok(None)
-    jet_cli_member_claims_floor(cli_files.realpath(root) ?? root, facts)
+    text: cli_files.read("{root}/package.jet") !! return Ok(None)
+    facts: PackageFacts.parse_uncomposed(text, "{root}/package.jet") !! return Ok(None)
+    jet_cli_member_claims_floor(cli_files.realpath(root) !! root, facts)!
 }
 
-jet_cli_claims_grade_json: fn(view: JetCLIClaimsGradeView) -> JetCLIStatusValue Never! {
+jet_cli_claims_grade_json: fn(view: JetCLIClaimsGradeView) -> JetCLIStatusValue {
     ^floor_text: String?{None}
-    if view.floor == .Val(required) -> floor_text = Val(required.render())
+    if view.floor == .Val(required) { floor_text = Val(required.render()) }
     jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("grade", jet_cli_status_text(view.grade.render())),
@@ -79,10 +79,10 @@ jet_cli_claims_grade_json: fn(view: JetCLIClaimsGradeView) -> JetCLIStatusValue 
     )
 }
 
-jet_cli_claims_grade_text: fn(view: JetCLIClaimsGradeView, file: String) -> String Never! {
-    grade: if view.failed -> "{view.grade.render()} (with failing evidence)" else -> view.grade.render()
+jet_cli_claims_grade_text: fn(view: JetCLIClaimsGradeView, file: String) -> String {
+    grade: if view.failed { "{view.grade.render()} (with failing evidence)" } else { view.grade.render() }
     floor: if view.floor == {
-        .Val(required) -> "{required.render()} ({if view.floor_met() -> "met" else -> "below"})"
+        .Val(required) -> "{required.render()} ({if view.floor_met() { "met" } else { "below" }})"
         .None -> "none"
     }
     evidence: if view.report == {
@@ -94,9 +94,9 @@ jet_cli_claims_grade_text: fn(view: JetCLIClaimsGradeView, file: String) -> Stri
 
 JET_CLI_CLAIM_DISPOSITIONS: [String]{"planned", "implemented-unqualified", "passed", "failed", "stale", "unavailable", "unsupported", "owner-ratified-not-applicable"}
 
-jet_cli_claim_digest: fn(value: JetCLIStatusValue?) -> String? Never! {
+jet_cli_claim_digest: fn(value: JetCLIStatusValue?) -> String? {
     text: jet_cli_status_string(value) ?? return None
-    if !text.starts_with("sha256:") || text.len() != 71 -> return None
+    if !text.starts_with("sha256:") || text.len() != 71 { return None }
     loop byte in text.slice(7..<text.len()).bytes() {
         code: Int{byte}
         if !((code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102)) {
@@ -111,7 +111,7 @@ jet_cli_claim_canonical: fn(value: JetCLIStatusValue, root: Bool) -> String JetC
         .Float(_) -> Err(jet_cli_read_error("canonical capability metadata cannot contain floating-point numbers"))
         .Array(values) -> {
             ^rendered: [String]{}
-            loop child in values -> rendered.push(jet_cli_claim_canonical(child, false))
+            loop child in values { rendered.push(jet_cli_claim_canonical(child, false)!) }
             Ok("[{rendered.join(",")}]")
         }
         .Object(fields) -> {
@@ -120,14 +120,14 @@ jet_cli_claim_canonical: fn(value: JetCLIStatusValue, root: Bool) -> String JetC
                 if names.contains(field.name) {
                     return Err(jet_cli_read_error("canonical capability metadata has duplicate object keys"))
                 }
-                names.push(field.name)
+                names.push(field.name.copy())
             }
             names.sort()
             ^rendered: [String]{}
             loop name in names {
-                if root && name == "content_digest" -> next
+                if root && name == "content_digest" { skip }
                 child: jet_cli_status_get(value, name) ?? JetCLIStatusValue.Null
-                rendered.push("{jet_cli_json_string(name)}:{jet_cli_claim_canonical(child, false)}")
+                rendered.push("{jet_cli_json_string(name)}:{jet_cli_claim_canonical(child, false)!}")
             }
             Ok("{{{rendered.join(",")}}}")
         }
@@ -135,15 +135,15 @@ jet_cli_claim_canonical: fn(value: JetCLIStatusValue, root: Bool) -> String JetC
     }
 }
 
-jet_cli_claim_validate_digest: fn(value: JetCLIStatusValue, label: String) -> String? Never! {
+jet_cli_claim_validate_digest: fn(value: JetCLIStatusValue, label: String) -> String? {
     actual: jet_cli_claim_digest(jet_cli_status_get(value, "content_digest")) ?? return Val("{label} content_digest is missing or invalid")
-    canonical: jet_cli_claim_canonical(value, true) ?? return Val(err.message)
+    canonical: jet_cli_claim_canonical(value, true) !! return Val(err.message)
     expected: "sha256:{sha256_hex(canonical)}"
-    if actual != expected -> return Val("{label} content_digest does not match canonical content")
+    if actual != expected { return Val("{label} content_digest does not match canonical content") }
     None
 }
 
-jet_cli_claim_validate_manifest: fn(manifest: JetCLIStatusValue) -> String? Never! {
+jet_cli_claim_validate_manifest: fn(manifest: JetCLIStatusValue) -> String? {
     ^errors: [String]{}
     if jet_cli_status_string(jet_cli_status_get(manifest, "schema")) != Val("jet.hardening.surface.v1") {
         errors.push("schema must be jet.hardening.surface.v1")
@@ -164,16 +164,16 @@ jet_cli_claim_validate_manifest: fn(manifest: JetCLIStatusValue) -> String? Neve
     if jet_cli_claim_digest(jet_cli_status_get(snapshot, "hash")) == .None {
         errors.push("source_snapshot hash is missing or invalid")
     }
-    if errors.len() == 0 -> return None
+    if errors.len() == 0 { return None }
     Val(errors.join("; "))
 }
 
-jet_cli_claim_nonempty: fn(value: JetCLIStatusValue?) -> Bool Never! {
+jet_cli_claim_nonempty: fn(value: JetCLIStatusValue?) -> Bool {
     text: jet_cli_status_string(value) ?? return false
     text.trim() != ""
 }
 
-jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCLIStatusValue) -> String? Never! {
+jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCLIStatusValue) -> String? {
     ^errors: [String]{}
     if jet_cli_status_string(jet_cli_status_get(relation, "schema")) != Val(JET_CLI_CAPABILITY_RELATION_SCHEMA) {
         errors.push("schema must be {JET_CLI_CAPABILITY_RELATION_SCHEMA}")
@@ -204,17 +204,17 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
     loop identity in identities {
         id: jet_cli_status_string(jet_cli_status_get(identity, "capability_id")) ?? {
             errors.push("identity capability_id is missing")
-            next
+            skip
         }
         if id.trim() == "" {
             errors.push("identity capability_id is empty")
-            next
+            skip
         }
         ^old_index: Int?{None}
         loop (index, old) in identity_names {
-            if old == id -> old_index = Val(index)
+            if old == id { old_index = Val(index) }
         }
-        if old_index != None -> errors.push("duplicate identity: {id}")
+        if old_index != None { errors.push("duplicate identity: {id}") }
         modes: jet_cli_status_list(jet_cli_status_get(identity, "applicable_modes")) ?? {
             errors.push("identity has no applicable modes: {id}")
             [JetCLIStatusValue]{}
@@ -223,17 +223,17 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
         loop value in modes {
             mode: jet_cli_status_string(Val(value)) ?? {
                 errors.push("identity mode is malformed: {id}")
-                next
+                skip
             }
             if mode.trim() == "" || mode_set.contains(mode) {
                 errors.push("identity mode is empty or duplicated: {id}")
             }
-            if !mode_set.contains(mode) -> mode_set.push(mode)
+            if !mode_set.contains(mode) { mode_set.push(mode) }
         }
         if !jet_cli_claim_nonempty(jet_cli_status_nested(identity, "source_identity", "path")) || jet_cli_claim_digest(jet_cli_status_nested(identity, "source_identity", "digest")) == .None {
             errors.push("identity source is invalid: {id}")
         }
-        if old_index == .Val(index) -> identity_modes[index] = mode_set else {
+        if old_index == .Val(index) { identity_modes[index] = mode_set } else {
             identity_names.push(id)
             identity_modes.push(mode_set)
         }
@@ -248,10 +248,10 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
     loop (index, row) in rows {
         id: jet_cli_status_string(jet_cli_status_get(row, "row_id")) ?? {
             errors.push("row#{index} row_id is missing")
-            next
+            skip
         }
-        if id.trim() == "" || row_ids.contains(id) -> errors.push("duplicate or empty row_id: {id}")
-        if !row_ids.contains(id) -> row_ids.push(id.copy())
+        if id.trim() == "" || row_ids.contains(id) { errors.push("duplicate or empty row_id: {id}") }
+        if !row_ids.contains(id) { row_ids.push(id.copy()) }
         capability: jet_cli_status_string(jet_cli_status_get(row, "capability_id"))
         mode: jet_cli_status_string(jet_cli_status_get(row, "mode"))
         if {
@@ -261,14 +261,14 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
                 }
                 ^found: false
                 loop (identity_index, identity_name) in identity_names {
-                    if identity_name != capability_name -> next
+                    if identity_name != capability_name { skip }
                     found = true
                     if !identity_modes[identity_index].contains(mode_name) {
                         errors.push("row has an inapplicable mode: {id}")
                     }
                     break
                 }
-                if !found -> errors.push("row has no identity: {id}")
+                if !found { errors.push("row has no identity: {id}") }
             }
             else -> { errors.push("row capability_id or mode is missing: {id}") }
         }
@@ -314,7 +314,7 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
                             ratified = false
                         }
                     }
-                    if !ratified -> errors.push("capability exclusion is not owner-ratified: {id}")
+                    if !ratified { errors.push("capability exclusion is not owner-ratified: {id}") }
                 }
             }
             else -> { errors.push("row disposition is missing: {id}") }
@@ -338,14 +338,14 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
     sorted_names.sort()
     loop identity_name in sorted_names {
         loop (index, name) in identity_names {
-            if name != identity_name -> next
+            if name != identity_name { skip }
             // copy: `identity_modes[index]` stays in its list (owner: `identity_modes`; no move out
             // of an element, E0225) and the binding `modes` owns its own.
             ^modes: identity_modes[index].copy()
             modes.sort()
             loop mode in modes {
                 id: "{identity_name}@{mode}"
-                if !row_ids.contains(id) -> errors.push("missing applicable mode row: {id}")
+                if !row_ids.contains(id) { errors.push("missing applicable mode row: {id}") }
             }
         }
     }
@@ -385,7 +385,7 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
     if has_ids {
         stale_ids = denominator_ids.len() != identity_names.len()
         loop id in denominator_ids {
-            if !identity_names.contains(id) -> stale_ids = true
+            if !identity_names.contains(id) { stale_ids = true }
         }
     }
     if jet_cli_status_integer(jet_cli_status_get(denominator, "identity_count")) != Val(identity_names.len()) || stale_ids {
@@ -402,7 +402,7 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
             loop disposition in JET_CLI_CLAIM_DISPOSITIONS {
                 ^count: 0
                 loop actual in dispositions {
-                    if actual == disposition -> count += 1
+                    if actual == disposition { count += 1 }
                 }
                 if jet_cli_status_integer(jet_cli_status_get(disposition_values, disposition)) != Val(count) {
                     errors.push("denominator disposition count is stale: {disposition}")
@@ -414,7 +414,7 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
     loop consumer in ([String]{"inspect", "hardening", "release"}) {
         value: jet_cli_status_nested(relation, "consumers", consumer) ?? {
             errors.push("consumer metadata is missing: {consumer}")
-            next
+            skip
         }
         if jet_cli_status_string(jet_cli_status_get(value, "relation")) != Val(JET_CLI_RELEASE_CLAIM_SOURCE) {
             errors.push("consumer relation is not canonical: {consumer}")
@@ -423,11 +423,11 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
             errors.push("release consumer candidate is not canonical")
         }
     }
-    if errors.len() == 0 -> return None
+    if errors.len() == 0 { return None }
     Val(errors.join("; "))
 }
 
-jet_cli_claim_unavailable: fn(path: String, reason: String) -> JetCLIStatusValue Never! {
+jet_cli_claim_unavailable: fn(path: String, reason: String) -> JetCLIStatusValue {
     jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("schema", jet_cli_status_text(JET_CLI_CAPABILITY_RELATION_SCHEMA)),
@@ -445,9 +445,9 @@ jet_cli_capability_relation: fn(root: String) -[FS]> JetCLIStatusValue JetCLIRea
     if !cli_files.exists(path) {
         return Ok(jet_cli_claim_unavailable(path, "capability relation source `{path}` is absent"))
     }
-    raw: cli_files.read(path) ?? return Err(jet_cli_read_error("can't read canonical capability relation source `{path}`: {jet_cli_io_error_text(err)}"))
-    tree: jet_cli_status_tree_parse(raw) ?? return Err(jet_cli_read_error("can't parse canonical manifest `{path}`: {err.message}"))
-    manifest: jet_cli_status_from_tree(tree)
+    raw: cli_files.read(path) !! return Err(jet_cli_read_error("can't read canonical capability relation source `{path}`: {jet_cli_io_error_text(err)}"))
+    tree: jet_cli_status_tree_parse(raw) !! return Err(jet_cli_read_error("can't parse canonical manifest `{path}`: {err.message}"))
+    manifest: jet_cli_status_from_tree(tree)!
     if jet_cli_claim_validate_manifest(manifest) == .Val(error) {
         return Err(jet_cli_read_error("canonical manifest `{path}` is invalid: {error}"))
     }
@@ -461,7 +461,7 @@ jet_cli_capability_relation: fn(root: String) -[FS]> JetCLIStatusValue JetCLIRea
     ^projection: [JetCLIStatusField]{}
     if relation == .Object(fields) {
         loop field in fields {
-            if field.name == "status" || field.name == "relation" || field.name == "path" -> next
+            if field.name == "status" || field.name == "relation" || field.name == "path" { skip }
             projection.push(field)
         }
     }
@@ -471,14 +471,14 @@ jet_cli_capability_relation: fn(root: String) -[FS]> JetCLIStatusValue JetCLIRea
     Ok(jet_cli_status_object(projection))
 }
 
-jet_cli_claim_rows: fn(relation: JetCLIStatusValue) -> [JetCLIStatusValue] Never! {
+jet_cli_claim_rows: fn(relation: JetCLIStatusValue) -> [JetCLIStatusValue] {
     rows: jet_cli_status_list(jet_cli_status_get(relation, "rows")) ?? return [JetCLIStatusValue]{}
     ^claims: [JetCLIStatusValue]{}
     loop row in rows {
-        id: jet_cli_status_string(jet_cli_status_get(row, "row_id")) ?? next
-        capability: jet_cli_status_string(jet_cli_status_get(row, "capability_id")) ?? next
-        mode: jet_cli_status_string(jet_cli_status_get(row, "mode")) ?? next
-        disposition: jet_cli_status_string(jet_cli_status_get(row, "disposition")) ?? next
+        id: jet_cli_status_string(jet_cli_status_get(row, "row_id")) ?? skip
+        capability: jet_cli_status_string(jet_cli_status_get(row, "capability_id")) ?? skip
+        mode: jet_cli_status_string(jet_cli_status_get(row, "mode")) ?? skip
+        disposition: jet_cli_status_string(jet_cli_status_get(row, "disposition")) ?? skip
         claims.push(
             jet_cli_status_object(
                 [JetCLIStatusField]{
@@ -497,14 +497,14 @@ jet_cli_claim_rows: fn(relation: JetCLIStatusValue) -> [JetCLIStatusValue] Never
     claims
 }
 
-jet_cli_claim_candidate_evidence: fn(relation: JetCLIStatusValue) -> Bool Never! {
+jet_cli_claim_candidate_evidence: fn(relation: JetCLIStatusValue) -> Bool {
     rows: jet_cli_status_list(jet_cli_status_get(relation, "rows")) ?? return false
-    if rows.len() == 0 -> return false
+    if rows.len() == 0 { return false }
     loop row in rows {
-        if jet_cli_status_boolean(jet_cli_status_get(row, "counted")) != Val(true) -> return false
+        if jet_cli_status_boolean(jet_cli_status_get(row, "counted")) != Val(true) { return false }
         disposition: jet_cli_status_string(jet_cli_status_get(row, "disposition")) ?? return false
-        if disposition == "owner-ratified-not-applicable" -> next
-        if disposition != "passed" -> return false
+        if disposition == "owner-ratified-not-applicable" { skip }
+        if disposition != "passed" { return false }
         if jet_cli_status_string(jet_cli_status_nested(row, "evidence", "status")) != Val("passed") || jet_cli_status_string(jet_cli_status_nested(row, "candidate_identity", "status")) != Val("available") {
             return false
         }
@@ -512,11 +512,11 @@ jet_cli_claim_candidate_evidence: fn(relation: JetCLIStatusValue) -> Bool Never!
     true
 }
 
-jet_cli_inspect_claims_manifest: fn(file: String, json: Bool, color: Bool) -[FS, Env, Time]> JetCLIPlan Never! {
+jet_cli_inspect_claims_manifest: fn(file: String, json: Bool, color: Bool) -[FS, Env, Time]> JetCLIPlan {
     ^base: jet_cli_parent(file) ?? "."
-    if base == "" -> base = "."
+    if base == "" { base = "." }
     root: jet_cli_inspect_package_root(base) ?? base
-    relation: jet_cli_capability_relation(root) ?? return jet_cli_fail("E2105", err.message, jet_cli_why("E2105"), "regenerate the canonical `.jet/hardening-manifest.json` and rerun inspect claims", color, JET_DRIVER_EXIT_USER_ERROR)
+    relation: jet_cli_capability_relation(root) !! return jet_cli_fail("E2105", err.message, jet_cli_why("E2105"), "regenerate the canonical `.jet/hardening-manifest.json` and rerun inspect claims", color, JET_DRIVER_EXIT_USER_ERROR)
     claims: jet_cli_claim_rows(relation)
     relation_status: jet_cli_status_string(jet_cli_status_get(relation, "status")) ?? "unavailable"
     relation_ready: relation_status == "available" && jet_cli_claim_candidate_evidence(relation)
@@ -550,10 +550,10 @@ jet_cli_inspect_claims_manifest: fn(file: String, json: Bool, color: Bool) -[FS,
         }
         return jet_cli_done("{jet_cli_status_render("inspect.claims", release_ready, fields)}\n", "", JET_DRIVER_EXIT_OK)
     }
-    active: if JET_CLI_RELEASE_POLICY_ACTIVE -> "active" else -> "not active"
-    ready: if release_ready -> "yes" else -> "no"
+    active: if JET_CLI_RELEASE_POLICY_ACTIVE { "active" } else { "not active" }
+    ready: if release_ready { "yes" } else { "no" }
     ^out: "Claims\nRelease: {JET_CLI_RELEASE_CHANNEL} (disposition: {JET_CLI_RELEASE_DISPOSITION}; readiness: {JET_CLI_RELEASE_READINESS}; 1.0 compatibility policy: {JET_CLI_RELEASE_POLICY} [{JET_CLI_RELEASE_POLICY_DISPOSITION}; {active}])\nClaim source: {JET_CLI_RELEASE_CLAIM_SOURCE}\nRelease ready: {ready}\nCapability relation: {relation_status}\n"
-    if claims.len() == 0 -> out = "{out}None\n" else {
+    if claims.len() == 0 { out = "{out}None\n" } else {
         loop claim in claims {
             id: jet_cli_status_string(jet_cli_status_get(claim, "claim")) ?? "unknown"
             mode: jet_cli_status_string(jet_cli_status_get(claim, "mode")) ?? "unknown"

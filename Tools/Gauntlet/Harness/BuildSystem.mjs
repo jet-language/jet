@@ -11,7 +11,7 @@
 // usage: node Tools/Gauntlet/Harness/BuildSystem.mjs --jet JET [--work-dir DIR]
 //          [--receipt FILE] [--samples N] [--warmups N]
 // The caller's environment reaches `jet` unchanged (JET_TOOLCHAIN_ROOT and
-// friends); JET_STORE_DIR points the machine-wide store at a directory under the work dir.
+// friends).
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -99,13 +99,11 @@ class Workspace {
     this.project = path.join(this.workDir, "project");
     this.jetDir = path.join(this.project, "jet");
     this.nixDir = path.join(this.project, "nix");
-    this.jetStore = path.join(this.workDir, "jet-store");
     this.nixStore = `local?root=${path.join(this.workDir, "nix-root")}`;
     this.nixStoreRoot = path.join(this.workDir, "nix-root");
     this.nixCache = `file://${path.join(this.workDir, "nix-cache")}`;
     this.flake = `path:${this.nixDir}#packages.${SYSTEM}.default`;
     this.jet = path.resolve(jet);
-    this.jetEnv = { ...process.env, JET_STORE_DIR: this.jetStore };
     this.expected = fs.readFileSync(EXPECTED, "utf8");
     this.nixOut = null;
     this.edits = 0;
@@ -121,13 +119,12 @@ class Workspace {
   // one validated build by each peer.
   async setUp() {
     await fsp.rm(this.workDir, { recursive: true, force: true });
-    await fsp.mkdir(this.jetStore, { recursive: true });
     writeProject(this.project);
     const lock = JSON.parse(fs.readFileSync(path.join(this.nixDir, "flake.lock"), "utf8"));
     const { owner, repo, rev } = lock.nodes.nixpkgs.locked;
     const nixpkgs = must(["nix", "eval", "--raw", "--expr", `(builtins.getFlake "github:${owner}/${repo}/${rev}").outPath`], {}, "resolve the pinned nixpkgs").stdout.trim();
     must(["nix", "copy", "--to", this.nixStore, nixpkgs], {}, "seed the private Nix store");
-    this.validateJet(must([this.jet, "build"], { cwd: this.jetDir, env: this.jetEnv }, "first jet build"));
+    this.validateJet(must([this.jet, "build"], { cwd: this.jetDir }, "first jet build"));
     this.validateNix(must(this.expand(["nix", "build", "--no-link", "--print-out-paths", "--option", "substitute", "false", "{flake}"]), {}, "first nix build"), "/");
   }
 
@@ -158,12 +155,7 @@ class Workspace {
 
   async prepare(cellId, peer) {
     if (cellId === "incremental") this.edit(peer);
-    if (cellId === "cold_cache" && peer === "jet") await fsp.rm(path.join(this.jetDir, ".jet"), { recursive: true, force: true });
-    if (cellId === "scratch" && peer === "jet") {
-      await fsp.rm(path.join(this.jetDir, ".jet"), { recursive: true, force: true });
-      await fsp.rm(this.jetStore, { recursive: true, force: true });
-      await fsp.mkdir(this.jetStore, { recursive: true });
-    }
+    if ((cellId === "cold_cache" || cellId === "scratch") && peer === "jet") await fsp.rm(path.join(this.jetDir, ".jet"), { recursive: true, force: true });
     if (cellId === "cold_cache" && peer === "nix") {
       // The substituter holds the current build; the private store does not.
       must(["nix", "copy", "--to", this.nixCache, this.nixOut], {}, "populate the binary cache");
@@ -175,7 +167,7 @@ class Workspace {
 
   measure(cell, peer) {
     const argv = this.expand(cell[peer]);
-    const options = peer === "jet" ? { cwd: this.jetDir, env: this.jetEnv } : { cwd: this.nixDir };
+    const options = peer === "jet" ? { cwd: this.jetDir } : { cwd: this.nixDir };
     const result = must(argv, options, `${cell.id} (${peer})`);
     if (cell.id === "eval") {
       if (peer === "nix" && !result.stdout.trim().endsWith(".drv")) throw new Error(`nix eval printed ${JSON.stringify(result.stdout)}`);

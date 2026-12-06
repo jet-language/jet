@@ -6,9 +6,8 @@
 /// (and `pack.lock`); the manifest reshape chunk migrates the old paths.
 UNIFIED_LOCK_FILE: ".jet/lock"
 
-/// Legacy migration source only. Moved the default Hangar to
-/// the native per-user data path; this retired root-owned path is never used
-/// for new resolution.
+/// Read only to move an existing store to the native per-user data path;
+/// this root-owned path is never used for new resolution.
 HANGAR_DIR: "/etc/jet/hangar"
 
 /// `run.jet` is the conventional stock entry for `jet run` and the `jet run`
@@ -41,8 +40,8 @@ COMMAND_ROLE_FILES: [String]{
 }
 
 /// (ratified 2026-08-20): named struct construction `Type{ field: val }`. Inferred
-/// form (type from context): `{ field: val }` — no type name. The retired dotted
-/// forms (`.{…}`, `Type.{…}`) are not Jet syntax. (ratified 2026-06-30): the same
+/// form (type from context): `{ field: val }` — no type name. Dotted forms
+/// (`.{…}`, `Type.{…}`) are not Jet syntax. (ratified 2026-06-30): the same
 /// sigil also constructs a named-payload enum variant — `.Variant{ field: val }` /
 /// `Type.Variant{ field: val }` (S30 multi-field variants). No new token;
 /// `enum_lit_named_fields` in parses `{` immediately after a leading-dot variant
@@ -54,7 +53,9 @@ COMMAND_ROLE_FILES: [String]{
 OP_NAMED_CTOR: "{{"
 
 /// (ratified 2026-06-27): spread/rest sigil — `name: ...T` variadic
-/// parameters (last position only), `f(...xs)` call spread, `[...a, x, ...b]` list spread.
+/// parameters (last position only), `f(...xs)` call spread, `[...a, x, ...b]` list spread,
+/// and the one trailing base of an update literal, `Type{field: value, ...base}` or
+/// `{field: value, ...base}`.
 SIGIL_SPREAD: "..."
 
 /// S76 (ratified 2026-06-16): the fixed-size separator in `[T#N]` type
@@ -101,9 +102,9 @@ FIELD_OUTCOME_PARTIAL: "partial"
 
 FIELD_OUTCOME_NOTES: "notes"
 
-/// (supersedes): retired `.view(a..b)` method
-/// name, retained only so parser recovery can emit E0214 and point at the bare
-/// range-place spelling. #567 removes the remaining collection plumbing.
+/// `.view(a..b)` is not a method; the name is kept only so parser recovery
+/// can point at the bare range-place spelling. #567 removes the remaining
+/// collection plumbing.
 METHOD_VIEW: "view"
 
 /// The callable-field spelling: `value.field.call(…)` calls a function-typed
@@ -138,12 +139,8 @@ BINPAT_ENDIAN_BIG: "be"
 /// Multi-byte little-endian read suffix — `{len:U16le}`.
 BINPAT_ENDIAN_LITTLE: "le"
 
-/// (ratified 2026-06-24): `#UnitFamily(Currency) { usd, eur, gbp }` —
-/// declares a family of units. Each member mints one distinct `#Numeric` type
-/// (`usd` → `Usd`) that erases to `Float`, so signatures read plain English
-/// (`subtotal: fn(price: Usd, qty: Int) Usd`). The family is the
-/// "upgrade to " framing of sugar over the distinct-type
-/// machinery. PascalCase tag per.
+/// `#UnitFamily(Currency) { usd, eur, gbp }` — declares a family of units
+/// checked by the closed dimension/scale/affine checker with `Quantity` bounds.
 MARKER_UNIT_FAMILY: "UnitFamily"
 
 /// (card #603): contextual fields in `#UnitFamily`.
@@ -159,19 +156,18 @@ UNIT_FAMILY_OFFSET_FIELD: "offset"
 /// object. This is an emitted field, not a user-facing source spelling.
 PUBLISHED_UNKNOWN_FIELDS: "__jet_unknown_fields"
 
-/// (ratified 2026-06-21, option A; gated on): `#SingleUse` — marks
-/// a type whose values must be consumed exactly once on every reachable path
-/// (moved to a `^^` parameter or returned). Using one zero times is E0140
-/// (unconsumed at scope end) / E0141 (unconsumed on one branch); aliasing one
-/// with `^`/`view` is E0142. `#SingleUse` values are move-only. The tag is
-/// compile-time only and erases in codegen (I3). Written `#SingleUse` before the
-/// `struct`/`enum`, same marker idiom as `#MustUse`.
-MARKER_SINGLE_USE: "SingleUse"
+/// `#Linear` — marks a type whose values must be consumed exactly once on
+/// every reachable path (moved to a `^^` parameter or returned). Using one
+/// zero times is E0140 (unconsumed at scope end) / E0141 (unconsumed on one
+/// branch); aliasing one with `^`/`view` is E0142. `#Linear` values never
+/// copy. The tag is compile-time only and erases in codegen (I3). Written
+/// `#Linear` before the `struct`/`enum`, same marker idiom as `#MustUse`.
+MARKER_LINEAR: "Linear"
 
-/// `#Replayable fn` marks a function whose reachable effects must be
-/// deterministic by default. Ambient `Time`/`Rand`/`Net`/`IO` are rejected unless
-/// the work is routed through explicit deterministic/mockable capabilities.
-MARKER_REPLAYABLE: "Replayable"
+/// `#Repeatable`, `#Repeatable("reason")`, or `#Repeatable(key: expr)` states
+/// that running a function or method twice leaves kept data the same as running
+/// it once.
+MARKER_REPEATABLE: "Repeatable"
 
 /// (c18iwxqx): `#MustUse` — marks a type, function, or method whose
 /// result cannot be silently ignored as a bare expression statement (E0419).
@@ -179,75 +175,10 @@ MARKER_REPLAYABLE: "Replayable"
 /// ). Compile-time only; erases in codegen (I3).
 MARKER_MUST_USE: "MustUse"
 
-/// (ratified 2026-06-22): contextual keyword `migration` — introduces
-/// a migration block that declares how a `#Codable(published)` struct changed between
-/// releases. Used as `migration TypeName { rename old -> new }`.
-/// (ratified 2026-07-12, card #506): contextual keyword `validate`
-/// — introduces the in-body `validate { … }` block inside a struct definition
-/// (S82 in-body grammar). Rules are `check(cond, at: field, "msg")`
-/// statements; sema resolves `field` as a bare sibling reference
-/// and purity-checks `cond`/`msg` (reuses the `#Pre`/`#Post`
-/// checker). Failing `check`s accumulate into `[FieldError]`; `decode<T>()`
-/// runs the block automatically on a successfully shape-decoded value, and
-/// `Type.validate(value)` runs it standalone. `Validate.over(s)` is the
-/// use-site escape for rules needing outside context.
-KW_VALIDATE_BLOCK: "validate"
-
-/// The outside-context validation builder keeps the one
-/// `check(…, at: field, …)` rule vocabulary while remaining compiler-owned.
-TYPE_VALIDATE: "Validate"
-
-TYPE_VALIDATE_BUILDER: "__JetValidate"
-
-INTERNAL_VALIDATE_OVER: String.from_bytes([U8]{0, 106, 101, 116, 46, 118, 97, 108, 105, 100, 97, 116, 101, 46, 111, 118, 101, 114})
-
 /// The checked-SQL list door `[T].query(SQL)`
 /// is a receiver row keyed by this compiler-owned handle. The public spelling
 /// stays `query`; `jet_data_query_sql` is never exported or documented.
-INTERNAL_LIST_QUERY_HANDLE: String.from_bytes([U8]{0, 106, 101, 116, 46, 113, 117, 101, 114, 121, 46, 108, 105, 115, 116})
-
-/// The builtin call name inside a `validate { … }` block —
-/// `check(cond, at: field, "msg")` records one `FieldError { path, reason }`
-/// when `cond` is false. Contextual: recognized as this builtin only inside
-/// a `validate { … }` block; an ordinary function named `check` elsewhere is
-/// unaffected.
-VALIDATE_CHECK_FN: "check"
-
-KW_MIGRATION: "migration"
-
-/// (ratified 2026-06-22): contextual keyword `rename` inside a
-/// `migration { }` block — declares that field `old` was renamed to `new`.
-KW_RENAME: "rename"
-
-/// (ratified): `add f: T = default` inside a `migration { }` block —
-/// declares a new field plus the default old records are read with.
-KW_ADD: "add"
-
-/// (ratified): `remove f` inside a `migration { }` block — deletes a
-/// field. The verb is `remove`, NOT `drop` (a `drop` op is taught back to this).
-KW_REMOVE: "remove"
-
-/// Amended by
-/// `change f: Old -> New [via { … }]` inside a
-/// `migration { }` block — a field type change with an optional inline converter.
-KW_CHANGE: "change"
-
-/// (ratified): the `via { expr }` clause that supplies the inline
-/// converter for a `change` op
-/// (`change price: Int -> Usd via { c -> Usd.from_int(c) }`).
-///
-/// (ratified 2026-06-22): also the pass-through marker in a `#(via f)`
-/// signature annotation — a function whose published effect set IS whatever the
-/// callback parameter `f` carries (a tight pass-through that holds when the value
-/// escapes, vs. the conservative flow-through default). Erased in codegen (I3).
-KW_VIA: "via"
-
-/// The rejected `reorder` verb: field reordering is not a tracked breaking
-/// change and needs no migration. No rule accepts it.
-KW_REORDER_RETIRED: "reorder"
-
-/// `drop` is not a migration verb; the verb is `remove`. No rule accepts it.
-KW_DROP_RETIRED: "drop"
+INTERNAL_LIST_QUERY_HANDLE: String.from_bytes([U8]{0, 106, 101, 116, 46, 113, 117, 101, 114, 121, 46, 108, 105, 115, 116})!
 
 /// (ratified): `jet inspect schema` subcommand and its verbs. `status`
 /// reports each `#Codable(published)` type's pinned shape; `squash --before <ver>`
@@ -273,11 +204,11 @@ RUN_FLAG_NO_PREPARE: "--no-prepare"
 
 /// (ratified 2026-08-07, card #1641): named replay recording
 /// producer on `run`, `dev`, and `test`.
-RUN_FLAG_RECORD: "--record="
+RUN_FLAG_RECORD: "--record"
 
 /// (ratified 2026-08-07, card #1641): named replay consumer
 /// on `jet debug`.
-DEBUG_FLAG_REPLAY: "--replay="
+DEBUG_FLAG_REPLAY: "--replay"
 
 /// (ratified 2026-08-07, card #1641): exact resident-session
 /// key bytes. The owner casing note applies to action labels, not these keys.
@@ -405,9 +336,9 @@ MARKER_HARDENED: "Hardened"
 // ── Explicit discard (ratified 2026-06-28; amended by
 // Ratified 2026-07-11, card #498) ─────────────────────────
 // `.drop("reason")` — method-style terminal that silences E0402 for a
-// fallible or #MustUse result. It is now the SOLE discard spelling; the
-// `#Suppress(MustUse) { … }` lexical-scope form is retired outright
-// (ordinary unknown-marker error — no MARKER_SUPPRESS registration).
+// fallible or #MustUse result. It is the SOLE discard spelling; a
+// `#Suppress(MustUse) { … }` block is an ordinary unknown-marker error (no
+// MARKER_SUPPRESS registration).
 METHOD_DROP: "drop"  // This rule method; distinct from consume builtin
 
 /// Canonical list of real Jet keywords for LSP completion and rename validation.
@@ -429,40 +360,23 @@ JET_KEYWORD_LIST: [String]{
     KW_LOOP,
     KW_IN,
     KW_BREAK,
-    KW_NEXT,
+    KW_SKIP,
     KW_RETURN,
-    KW_YIELD,
-    KW_DEFER,
     // Types and declarations (M2, S30, S27, M2, S28, S55, S57)
     KW_STRUCT,
     KW_ENUM,
     KW_IMPL,
-    KW_POLICY,
-    KW_WRAP,
     KW_TRAIT,
     KW_DISTINCT,
-    // Schema migrations
-    KW_MIGRATION,
-    KW_RENAME,
-    KW_ADD,
-    KW_REMOVE,
-    KW_CHANGE,
-    KW_VIA,
-    // Ownership / borrow keywords (S10, M2). The retired KW_MUTATE/KW_MOVE
-    // (now the `^`/`^^` sigils) and KW_COPY (now the method `x.copy()`) stay
-    // lexer-reserved with no grammar rule, so none of them are in the
-    // keyword list. The retired `ref[label]` field spelling is gone outright
-    // with stored-reference fields (S3) — `ref` is an ordinary identifier.
+    // The receiver keyword (S10, M2).
     KW_SELF,
     // Memory / expert tier (S58)
     KW_UNSAFE,
     KW_IMPURE,
     CTX_BLOCK,
-    // One reserved word owns task spawning and fan-out.
+    // One contextual word owns free task spawning and `task.timeout`.
     KW_CONC_TASK,
-    // Immutable task-crossing snapshot verb.
-    KW_FREEZE,
-    // Transactions (–): `#Transact(name) { … }`
+    // Transactions (–): `#Transact { … }`
     KW_TRANSACT,
     // Schedule-as-code (card #505): `#Job fn` — `#Job(every: …)`
     // stays out of this list, matching MARKER_TARGET/MARKER_META (paren-arg
@@ -471,25 +385,14 @@ JET_KEYWORD_LIST: [String]{
     // Test / tooling (S43, S60)
     KW_TEST,
     KW_TODO,
-    // This rule retired `Tainted`/`Sanitizer`; direct declared tags and
-    // `#Scrub(Tag)` come from the applied-rule registry.
-    // Typestate
-    KW_STATE,
-    KW_STATE_DECL,
-    // Session/protocol types
-    KW_PROTOCOL,
-    PROTO_CLIENT,
-    PROTO_SERVER,
-    // In-body struct validation (card #506)
-    KW_VALIDATE_BLOCK,
-    VALIDATE_CHECK_FN,
+    // Direct declared tags and `#Scrub(Tag)` come from the applied-rule
+    // registry.
     // Reserved literals: boolean (S11), option (S32), synthetic (M4).
     // Result `Ok`/`Err` and Optional `Val` are contextual identifiers, so their
     // canonical LIT_* constants intentionally stay outside this keyword list.
     LIT_TRUE,
     LIT_FALSE,
     LIT_NULL,
-    KW_IT,
     // The binding sigil (SIGIL_BIND_IMMUT) and the changeable mark are not words; omitted.
 }
 
@@ -544,7 +447,7 @@ JET_TYPE_LIST: [String]{
 /// where named build profiles are defined. A profile is a `Build{ optimize: … }`
 /// value; blessed names `release`/`debug` carry built-in defaults; all others
 /// must be declared here. Active profile is chosen by `--release` (sugar for
-/// `--profile=release`) or `--profile=<name>` — never by ambient environment.
+/// `--profile release`) or `--profile <name>` — never by ambient environment.
 MANIFEST_BLOCK_BUILD: "build"
 
 /// The constructor type for a build profile value inside

@@ -33,10 +33,10 @@ origin: fn() -> Int {
 }
 `
 
-lsp_test_symbol_rows: fn(rows: [Dyn]) -> [String] Never! {
+lsp_test_symbol_rows: fn(rows: [Dyn]) -> [String] {
     ^names: [String]{}
     loop row in rows {
-        container: if lsp_member(row, "containerName") == .Val(_) -> "{lsp_test_text(row, "containerName")}." else -> ""
+        container: if lsp_member(row, "containerName") == .Val(_) { "{lsp_test_text(row, "containerName")}." } else { "" }
         names.push("{container}{lsp_test_text(row, "name")}={lsp_test_int(row, "kind")}")
     }
     names
@@ -44,8 +44,8 @@ lsp_test_symbol_rows: fn(rows: [Dyn]) -> [String] Never! {
 
 #Test("document symbols are the declarations in source order") {
     ^server: lsp_test_server()
-    lsp_test_open(server, LSP_TEST_SHAPES_URI, LSP_TEST_SHAPES)
-    rows: lsp_test_rows(lsp_test_result(server, "textDocument/documentSymbol", "{{{lsp_test_text_document(LSP_TEST_SHAPES_URI)}}}"))
+    lsp_test_open(^server, LSP_TEST_SHAPES_URI, LSP_TEST_SHAPES)
+    rows: lsp_test_rows(lsp_test_result(^server, "textDocument/documentSymbol", "{{{lsp_test_text_document(LSP_TEST_SHAPES_URI)}}}"))
     assert_eq(lsp_test_symbol_rows(rows), [String]{"Point=23", "Point.x=8", "Point.y=8", "Shape=10", "Shape.Dot=22", "Shape.Line=22", "origin=12"})
     location: lsp_test_field(rows[0], "location")
     assert_eq(lsp_test_text(location, "uri"), LSP_TEST_SHAPES_URI)
@@ -54,45 +54,45 @@ lsp_test_symbol_rows: fn(rows: [Dyn]) -> [String] Never! {
 
 #Test("workspace symbols search the published checks by fuzzy name") {
     ^server: lsp_test_main_server()
-    lsp_test_open(server, LSP_TEST_SHAPES_URI, LSP_TEST_SHAPES)
-    assert_eq(lsp_test_rows(lsp_test_result(server, "workspace/symbol", "{{\"query\":\"pt\"}}")).len(), 0)
-    lsp_test_publish(server, LSP_TEST_SHAPES_URI)
-    assert_eq(lsp_test_symbol_rows(lsp_test_rows(lsp_test_result(server, "workspace/symbol", "{{\"query\":\"pt\"}}"))), [String]{"Point=23"})
+    lsp_test_open(^server, LSP_TEST_SHAPES_URI, LSP_TEST_SHAPES)
+    assert_eq(lsp_test_rows(lsp_test_result(^server, "workspace/symbol", "{{\"query\":\"pt\"}}")).len(), 0)
+    lsp_test_publish(^server, LSP_TEST_SHAPES_URI)
+    assert_eq(lsp_test_symbol_rows(lsp_test_rows(lsp_test_result(^server, "workspace/symbol", "{{\"query\":\"pt\"}}"))), [String]{"Point=23"})
     // Both open documents are overlaid in the check, so one publication finds
     // the other document's declarations too, each once.
-    lsp_test_publish(server, LSP_TEST_MAIN_URI)
-    rows: lsp_test_rows(lsp_test_result(server, "workspace/symbol", "{{\"query\":\"ADD\"}}"))
+    lsp_test_publish(^server, LSP_TEST_MAIN_URI)
+    rows: lsp_test_rows(lsp_test_result(^server, "workspace/symbol", "{{\"query\":\"ADD\"}}"))
     assert_eq(lsp_test_symbol_rows(rows), [String]{"add=12"})
     assert_eq(lsp_test_text(lsp_test_field(rows[0], "location"), "uri"), LSP_TEST_MAIN_URI)
 }
 
 lsp_test_workspace_rows: fn(server: ^LSPServer) -> [Dyn] {
-    lsp_test_rows(lsp_test_result(server, "workspace/symbol", "{{\"query\":\"\"}}"))
+    lsp_test_rows(lsp_test_result(^server, "workspace/symbol", "{{\"query\":\"\"}}"))
 }
 
-lsp_test_change_folders: fn(server: ^LSPServer, added: String, removed: String) Never! {
-    lsp_change_workspace_folders(server, Val(lsp_test_json("{{\"event\":{{\"added\":[{added}],\"removed\":[{removed}]}}}}")))
+lsp_test_change_folders: fn(server: ^LSPServer, added: String, removed: String) {
+    lsp_change_workspace_folders(^server, Val(lsp_test_json("{{\"event\":{{\"added\":[{added}],\"removed\":[{removed}]}}}}")))
 }
 
 #Test("workspace symbols follow the workspace folders, open text over saved text") {
     ^server: lsp_test_server()
-    ^_: lsp_test_result(server, "initialize", "{{\"workspaceFolders\":[{{\"uri\":\"file:///w/first\",\"name\":\"first\"}},{{\"uri\":\"file:///w/second/\",\"name\":\"second\"}}]}}")
-    lsp_test_open(server, "file:///w/second/open.jet", "OpenSecond: fn() {{}}\n")
-    rows: lsp_test_workspace_rows(server)
+    ^_: lsp_test_result(^server, "initialize", "{{\"workspaceFolders\":[{{\"uri\":\"file:///w/first\",\"name\":\"first\"}},{{\"uri\":\"file:///w/second/\",\"name\":\"second\"}}]}}")
+    lsp_test_open(^server, "file:///w/second/open.jet", "OpenSecond: fn() {{}}\n")
+    rows: lsp_test_workspace_rows(^server)
     assert_eq(lsp_test_symbol_rows(rows), [String]{"ClosedFirst=12", "OpenSecond=12"})
     assert_eq(lsp_test_text(lsp_test_field(rows[0], "location"), "uri"), "file:///w/first/closed.jet")
-    lsp_test_change_folders(server, "{{\"uri\":\"file:///w/third\",\"name\":\"third\"}}", "{{\"uri\":\"file:///w/first\",\"name\":\"first\"}}")
-    added: lsp_test_workspace_rows(server)
+    lsp_test_change_folders(^server, "{{\"uri\":\"file:///w/third\",\"name\":\"third\"}}", "{{\"uri\":\"file:///w/first\",\"name\":\"first\"}}")
+    added: lsp_test_workspace_rows(^server)
     assert_eq(lsp_test_symbol_rows(added), [String]{"OpenSecond=12", "AddedThird=12"})
     assert_eq(lsp_test_text(lsp_test_field(added[1], "location"), "uri"), "file:///w/third/added.jet")
-    lsp_test_change_folders(server, "", "{{\"uri\":\"file:///w/second\",\"name\":\"second\"}},{{\"uri\":\"file:///w/third\",\"name\":\"third\"}}")
-    assert_eq(lsp_test_workspace_rows(server).len(), 0)
+    lsp_test_change_folders(^server, "", "{{\"uri\":\"file:///w/second\",\"name\":\"second\"}},{{\"uri\":\"file:///w/third\",\"name\":\"third\"}}")
+    assert_eq(lsp_test_workspace_rows(^server).len(), 0)
 }
 
 #Test("workspace symbols read the root URI as the one workspace folder") {
     ^server: lsp_test_server()
-    ^_: lsp_test_result(server, "initialize", "{{\"rootUri\":\"file:///w/third\"}}")
-    assert_eq(lsp_test_symbol_rows(lsp_test_workspace_rows(server)), [String]{"AddedThird=12"})
+    ^_: lsp_test_result(^server, "initialize", "{{\"rootUri\":\"file:///w/third\"}}")
+    assert_eq(lsp_test_symbol_rows(lsp_test_workspace_rows(^server)), [String]{"AddedThird=12"})
 }
 
 #Test("workspace symbol prefilter matches valid identifiers and skips non-matching sources") {
@@ -112,9 +112,9 @@ lsp_test_change_folders: fn(server: ^LSPServer, added: String, removed: String) 
 #Test("selection ranges grow from the name to the whole document") {
     ^server: lsp_test_main_server()
     params: "{{{lsp_test_text_document(LSP_TEST_MAIN_URI)},\"positions\":[{{\"line\":1,\"character\":5}}]}}"
-    rows: lsp_test_rows(lsp_test_result(server, "textDocument/selectionRange", params))
+    rows: lsp_test_rows(lsp_test_result(^server, "textDocument/selectionRange", params))
     assert_eq(rows.len(), 1)
-    ^current: rows[0]
+    ^current: rows[0].copy()
     assert_eq(lsp_test_range(lsp_test_field(current, "range")), "1:4-1:8")
     ^depth: 1
     loop lsp_member(current, "parent") == .Val(parent) {
@@ -124,14 +124,14 @@ lsp_test_change_folders: fn(server: ^LSPServer, added: String, removed: String) 
     assert(depth > 2, "syntax nodes lie between the name and the document")
     assert_eq(lsp_test_range(lsp_test_field(current, "range")), "0:0-7:0")
     outside: "{{{lsp_test_text_document(LSP_TEST_MAIN_URI)},\"positions\":[{{\"line\":40,\"character\":0}}]}}"
-    assert_eq(lsp_test_error_code(server, "textDocument/selectionRange", outside), -32602)
+    assert_eq(lsp_test_error_code(^server, "textDocument/selectionRange", outside), -32602)
 }
 
 #Test("a file import links to the imported document") {
     ^server: lsp_test_server()
     uri: "file:///w/app.jet"
     lsp_test_open(
-        server,
+        ^server,
         uri,
         `use helper: "./helper"
 
@@ -140,14 +140,14 @@ run: fn() -> Int {
 }
 `,
     )
-    lsp_test_open(server, "file:///w/helper.jet", "double: fn(x: Int) -> Int {{ x * 2 }}\n")
-    rows: lsp_test_rows(lsp_test_result(server, "textDocument/documentLink", "{{{lsp_test_text_document(uri)}}}"))
+    lsp_test_open(^server, "file:///w/helper.jet", "double: fn(x: Int) -> Int {{ x * 2 }}\n")
+    rows: lsp_test_rows(lsp_test_result(^server, "textDocument/documentLink", "{{{lsp_test_text_document(uri)}}}"))
     assert_eq(rows.len(), 1)
     assert_eq(lsp_test_text(rows[0], "target"), "file:///w/helper.jet")
     assert_eq(lsp_test_int(lsp_test_field(lsp_test_field(rows[0], "range"), "start"), "line"), 0)
 }
 
-lsp_test_token_data: fn(result: Dyn) -> [Int] Never! {
+lsp_test_token_data: fn(result: Dyn) -> [Int] {
     ^data: [Int]{}
     loop value in lsp_test_rows(lsp_test_field(result, "data")) {
         data.push(foundation_json_integer(value) ?? -1)
@@ -157,24 +157,24 @@ lsp_test_token_data: fn(result: Dyn) -> [Int] Never! {
 
 #Test("semantic tokens classify declarations, keywords and calls") {
     ^server: lsp_test_main_server()
-    full: lsp_test_token_data(lsp_test_result(server, "textDocument/semanticTokens/full", "{{{lsp_test_text_document(LSP_TEST_MAIN_URI)}}}"))
+    full: lsp_test_token_data(lsp_test_result(^server, "textDocument/semanticTokens/full", "{{{lsp_test_text_document(LSP_TEST_MAIN_URI)}}}"))
     assert_eq(full.len() % 5, 0)
     // `add` declares a function, `fn` is a keyword, `left` declares a parameter.
     assert_eq(full.slice(0, 15), [Int]{0, 0, 3, 2, 1, 0, 5, 2, 0, 0, 0, 3, 4, 4, 1})
     range: "{{{lsp_test_text_document(LSP_TEST_MAIN_URI)},\"range\":{{\"start\":{{\"line\":5,\"character\":0}},\"end\":{{\"line\":6,\"character\":0}}}}}}"
-    line: lsp_test_token_data(lsp_test_result(server, "textDocument/semanticTokens/range", range))
+    line: lsp_test_token_data(lsp_test_result(^server, "textDocument/semanticTokens/range", range))
     // The call to `add`, then the number `1`.
     assert_eq(line.slice(0, 10), [Int]{5, 4, 3, 2, 0, 0, 4, 1, 8, 0})
     malformed: "{{{lsp_test_text_document(LSP_TEST_MAIN_URI)},\"range\":{{\"start\":{{\"line\":5}}}}}}"
-    assert_eq(lsp_test_error_code(server, "textDocument/semanticTokens/range", malformed), -32602)
+    assert_eq(lsp_test_error_code(^server, "textDocument/semanticTokens/range", malformed), -32602)
 }
 
 #Test("semantic tokens class the names a written type holds, and a retired word is no keyword") {
     ^server: lsp_test_server()
-    lsp_test_open(server, LSP_TEST_SHAPES_URI, LSP_TEST_SHAPES)
+    lsp_test_open(^server, LSP_TEST_SHAPES_URI, LSP_TEST_SHAPES)
     uri: "file:///w/views.jet"
     lsp_test_open(
-        server,
+        ^server,
         uri,
         `use shapes
 
@@ -187,9 +187,9 @@ archive: fn(names: [String]) -> [String] {
 }
 `,
     )
-    tokens: lsp_test_stage_tokens(lsp_test_result(server, "textDocument/semanticTokens/full", "{{{lsp_test_text_document(uri)}}}"))
+    tokens: lsp_test_stage_tokens(lsp_test_result(^server, "textDocument/semanticTokens/full", "{{{lsp_test_text_document(uri)}}}"))
     expected: [String]{"2:20+4=1", "2:25+3=1", "2:37+7=1", "2:45+3=1", "2:55+6=11", "2:62+5=1", "2:72+3=1"}
-    loop token in expected -> assert(tokens.contains(token), "{token} in {tokens}")
+    loop token in expected { assert(tokens.contains(token), "{token} in {tokens}") }
     // `take` is the lexer's retired word; as `.take(n)` it names a method.
     assert(!tokens.contains("6:10+4=0"), "`take` is no keyword in {tokens}")
 }
@@ -197,15 +197,15 @@ archive: fn(names: [String]) -> [String] {
 #Test("a semantic tokens delta answers the edit from its kept result, and the full tokens for any other id") {
     ^server: lsp_test_main_server()
     doc: lsp_test_text_document(LSP_TEST_MAIN_URI)
-    first: lsp_test_result(server, "textDocument/semanticTokens/full", "{{{doc}}}")
+    first: lsp_test_result(^server, "textDocument/semanticTokens/full", "{{{doc}}}")
     assert_eq(lsp_test_text(first, "resultId"), "1")
     before: lsp_test_token_data(first)
-    same: lsp_test_result(server, "textDocument/semanticTokens/full/delta", "{{{doc},\"previousResultId\":\"1\"}}")
+    same: lsp_test_result(^server, "textDocument/semanticTokens/full/delta", "{{{doc},\"previousResultId\":\"1\"}}")
     assert_eq(lsp_test_text(same, "resultId"), "2")
     assert_eq(lsp_test_rows(lsp_test_field(same, "edits")).len(), 0)
     // `add(1, add(2, 3))` on line 5 becomes `add(10, add(2, 3))`.
-    ^_: lsp_test_change(server.diagnostic_state, LSP_TEST_MAIN_URI, 2, "[{{\"range\":{{\"start\":{{\"line\":5,\"character\":9}},\"end\":{{\"line\":5,\"character\":9}}}},\"text\":\"0\"}}]")
-    changed: lsp_test_result(server, "textDocument/semanticTokens/full/delta", "{{{doc},\"previousResultId\":\"2\"}}")
+    ^_: lsp_test_change(^server.diagnostic_state, LSP_TEST_MAIN_URI, 2, "[{{\"range\":{{\"start\":{{\"line\":5,\"character\":9}},\"end\":{{\"line\":5,\"character\":9}}}},\"text\":\"0\"}}]")
+    changed: lsp_test_result(^server, "textDocument/semanticTokens/full/delta", "{{{doc},\"previousResultId\":\"2\"}}")
     assert_eq(lsp_test_text(changed, "resultId"), "3")
     assert(lsp_member(changed, "data") == None, "a delta on the kept result sends no full tokens")
     edits: lsp_test_rows(lsp_test_field(changed, "edits"))
@@ -218,30 +218,30 @@ archive: fn(names: [String]) -> [String] {
     loop value in before.slice(start + lsp_test_int(edits[0], "deleteCount"), before.len()) {
         applied.push(value)
     }
-    assert_eq(applied, lsp_test_token_data(lsp_test_result(server, "textDocument/semanticTokens/full", "{{{doc}}}")))
+    assert_eq(applied, lsp_test_token_data(lsp_test_result(^server, "textDocument/semanticTokens/full", "{{{doc}}}")))
     // An id the server no longer keeps answers the full tokens.
-    stale: lsp_test_result(server, "textDocument/semanticTokens/full/delta", "{{{doc},\"previousResultId\":\"1\"}}")
+    stale: lsp_test_result(^server, "textDocument/semanticTokens/full/delta", "{{{doc},\"previousResultId\":\"1\"}}")
     assert_eq(lsp_test_token_data(stale), applied)
     assert(lsp_member(stale, "edits") == None, "a stale delta sends no edits")
 }
 
-lsp_test_labels: fn(result: Dyn) -> [String] Never! {
-    labels: loop item in lsp_test_rows(lsp_test_field(result, "items")) -> "{lsp_test_text(item, "label")}={lsp_test_int(item, "kind")}"
+lsp_test_labels: fn(result: Dyn) -> [String] {
+    labels: [loop item in lsp_test_rows(lsp_test_field(result, "items")) { "{lsp_test_text(item, "label")}={lsp_test_int(item, "kind")}" }]
     labels
 }
 
 #Test("completion offers the names in scope that match the prefix") {
     ^server: lsp_test_main_server()
     // `    ad` on line 5.
-    call: lsp_test_labels(lsp_test_result(server, "textDocument/completion", lsp_test_at(LSP_TEST_MAIN_URI, 5, 6)))
+    call: lsp_test_labels(lsp_test_result(^server, "textDocument/completion", lsp_test_at(LSP_TEST_MAIN_URI, 5, 6)))
     assert(call.contains("add=3"), "`add` completes as a function")
     assert(!call.contains("run=3"), "only names with the prefix complete")
     // `    le` on line 1 is inside `add`, where its parameter is in scope.
-    param: lsp_test_labels(lsp_test_result(server, "textDocument/completion", lsp_test_at(LSP_TEST_MAIN_URI, 1, 6)))
+    param: lsp_test_labels(lsp_test_result(^server, "textDocument/completion", lsp_test_at(LSP_TEST_MAIN_URI, 1, 6)))
     assert(param.contains("left=6"), "the parameter completes inside its function")
     // The same prefix in `run` does not reach `add`'s parameter.
-    lsp_test_open(server, LSP_TEST_MAIN_URI, LSP_TEST_MAIN.replace("add(1, add(2, 3))", "le"))
-    outside: lsp_test_labels(lsp_test_result(server, "textDocument/completion", lsp_test_at(LSP_TEST_MAIN_URI, 5, 6)))
+    lsp_test_open(^server, LSP_TEST_MAIN_URI, LSP_TEST_MAIN.replace("add(1, add(2, 3))", "le"))
+    outside: lsp_test_labels(lsp_test_result(^server, "textDocument/completion", lsp_test_at(LSP_TEST_MAIN_URI, 5, 6)))
     assert(!outside.contains("left=6"), "a parameter is out of scope in another function")
 }
 
@@ -249,52 +249,69 @@ lsp_test_labels: fn(result: Dyn) -> [String] Never! {
     ^server: lsp_test_server()
     uri: "file:///w/dot.jet"
     lsp_test_open(
-        server,
+        ^server,
         uri,
         `f: fn() {
     .
 }
 `,
     )
-    result: lsp_test_result(server, "textDocument/completion", lsp_test_at(uri, 1, 5))
+    result: lsp_test_result(^server, "textDocument/completion", lsp_test_at(uri, 1, 5))
     assert_eq(lsp_test_rows(lsp_test_field(result, "items")).len(), 0)
+}
+
+#Test("member completion on core.files never offers its priv(toolchain) module") {
+    ^server: lsp_test_server()
+    // The check of a document carries the Core modules it imports, each under
+    // its Core name; the fixture checker reads open documents alone, so
+    // `core.files.jet` stands for Core/Files/Files.jet with its public `open`
+    // and its `priv(toolchain)` module.
+    lsp_test_open(^server, "file:///w/core.files.jet", "priv(toolchain) toolchain: module\n\nopen: fn(path: String) {{}}\n")
+    uri: "file:///w/toolchain_seam.jet"
+    lsp_test_open(^server, uri, "use files: core.files\n\nrun: fn() {{\n    files.\n}}\n")
+    // After `    files.` on line 3.
+    labels: lsp_test_labels(lsp_test_result(^server, "textDocument/completion", lsp_test_at(uri, 3, 10)))
+    assert(labels.contains("open=3"), "`files.` offers core.files' public functions: {labels:Debug}")
+    loop label in labels {
+        assert(!label.starts_with("toolchain="), "`files.` offers the toolchain-private module: {label}")
+    }
 }
 
 #Test("completion reads the word being written from the lexer's tokens") {
     ^server: lsp_test_main_server()
     // Inside `add` on line 5, the word's start narrows the names.
-    inside: lsp_test_labels(lsp_test_result(server, "textDocument/completion", lsp_test_at(LSP_TEST_MAIN_URI, 5, 6)))
+    inside: lsp_test_labels(lsp_test_result(^server, "textDocument/completion", lsp_test_at(LSP_TEST_MAIN_URI, 5, 6)))
     assert(inside.contains("add=3") && !inside.contains("run=3"), "the start of `add` is the prefix")
     // A comment's text is no word, so nothing narrows there.
-    lsp_test_open(server, LSP_TEST_MAIN_URI, LSP_TEST_MAIN.replace("add(1, add(2, 3))", "0 // ad"))
-    comment: lsp_test_labels(lsp_test_result(server, "textDocument/completion", lsp_test_at(LSP_TEST_MAIN_URI, 5, 11)))
+    lsp_test_open(^server, LSP_TEST_MAIN_URI, LSP_TEST_MAIN.replace("add(1, add(2, 3))", "0 // ad"))
+    comment: lsp_test_labels(lsp_test_result(^server, "textDocument/completion", lsp_test_at(LSP_TEST_MAIN_URI, 5, 11)))
     assert(comment.contains("add=3") && comment.contains("run=3"), "a comment's text is no prefix")
     // A `.` after a call's `)` has no receiver word.
-    lsp_test_open(server, LSP_TEST_MAIN_URI, LSP_TEST_MAIN.replace("add(1, add(2, 3))", "add(1, 2)."))
-    after_call: lsp_test_result(server, "textDocument/completion", lsp_test_at(LSP_TEST_MAIN_URI, 5, 14))
+    lsp_test_open(^server, LSP_TEST_MAIN_URI, LSP_TEST_MAIN.replace("add(1, add(2, 3))", "add(1, 2)."))
+    after_call: lsp_test_result(^server, "textDocument/completion", lsp_test_at(LSP_TEST_MAIN_URI, 5, 14))
     assert_eq(lsp_test_rows(lsp_test_field(after_call, "items")).len(), 0)
 }
 
 #Test("a completion item gets its doc comment through completionItem/resolve") {
     ^server: lsp_test_server()
     uri: "file:///w/docs.jet"
-    lsp_test_open(server, uri, "/// Adds two numbers.\nadd: fn(left: Int, right: Int) -> Int {{ left + right }}\n\nrun: fn() -> Int {{\n    ad\n}}\n")
-    items: lsp_test_rows(lsp_test_field(lsp_test_result(server, "textDocument/completion", lsp_test_at(uri, 4, 6)), "items"))
+    lsp_test_open(^server, uri, "/// Adds two numbers.\nadd: fn(left: Int, right: Int) -> Int {{ left + right }}\n\nrun: fn() -> Int {{\n    ad\n}}\n")
+    items: lsp_test_rows(lsp_test_field(lsp_test_result(^server, "textDocument/completion", lsp_test_at(uri, 4, 6)), "items"))
     ^at: -1
     loop (index, offered) in items {
         if lsp_test_text(offered, "label") == "add" && lsp_test_int(offered, "kind") == 3 {
             at = index
         }
     }
-    if at < 0 -> panic("`add` is offered")
+    if at < 0 { panic("`add` is offered") }
     item: items[at]
     assert(lsp_member(item, "documentation") == None, "the list carries no documentation")
-    resolved: lsp_test_result(server, "completionItem/resolve", jet_error_json_encode_value(item))
+    resolved: lsp_test_result(^server, "completionItem/resolve", jet_error_json_encode_value(item))
     assert_eq(lsp_test_text(lsp_test_field(resolved, "documentation"), "value"), "Adds two numbers.")
     assert_eq(lsp_test_text(resolved, "label"), "add")
     assert_eq(lsp_test_text(resolved, "detail"), lsp_test_text(item, "detail"))
     // An item that names no declaration comes back as it is.
-    plain: lsp_test_result(server, "completionItem/resolve", "{{\"label\":\"x\",\"kind\":1}}")
+    plain: lsp_test_result(^server, "completionItem/resolve", "{{\"label\":\"x\",\"kind\":1}}")
     assert(lsp_member(plain, "documentation") == None, "nothing is added")
     assert_eq(lsp_test_text(plain, "label"), "x")
 }
@@ -302,33 +319,33 @@ lsp_test_labels: fn(result: Dyn) -> [String] Never! {
 #Test("completion offers the binding snippets at a statement's start in a block") {
     ^server: lsp_test_server()
     uri: "file:///w/bind.jet"
-    lsp_test_open(server, uri, "run: fn() {{\n    \n}}\n\n")
+    lsp_test_open(^server, uri, "run: fn() {{\n    \n}}\n\n")
     ^snippets: [String]{}
-    loop item in lsp_test_rows(lsp_test_field(lsp_test_result(server, "textDocument/completion", lsp_test_at(uri, 1, 4)), "items")) {
+    loop item in lsp_test_rows(lsp_test_field(lsp_test_result(^server, "textDocument/completion", lsp_test_at(uri, 1, 4)), "items")) {
         if lsp_test_int(item, "kind") == 15 {
             snippets.push("{lsp_test_text(item, "label")}|{lsp_test_text(item, "insertText")}|{lsp_test_int(item, "insertTextFormat")}")
         }
     }
     assert_eq(snippets, [String]{"bind immut (inferred)|${{1:name}}: ${{2:value}}|2", "bind mut|^${{1:name}}: ${{2:value}}|2"})
-    outside: lsp_test_labels(lsp_test_result(server, "textDocument/completion", lsp_test_at(uri, 3, 0)))
+    outside: lsp_test_labels(lsp_test_result(^server, "textDocument/completion", lsp_test_at(uri, 3, 0)))
     assert(!outside.contains("bind mut=15"), "no binding starts outside a block")
 }
 
 #Test("completion offers a saved file's declarations with the `use` line they need") {
     ^server: lsp_test_server()
-    ^_: lsp_test_result(server, "initialize", "{{\"rootUri\":\"file:///w\"}}")
+    ^_: lsp_test_result(^server, "initialize", "{{\"rootUri\":\"file:///w\"}}")
     uri: "file:///w/second/open.jet"
-    lsp_test_open(server, uri, "run: fn() {{\n    \n}}\n")
+    lsp_test_open(^server, uri, "run: fn() {{\n    \n}}\n")
     ^imports: [String]{}
-    loop item in lsp_test_rows(lsp_test_field(lsp_test_result(server, "textDocument/completion", lsp_test_at(uri, 1, 4)), "items")) {
-        edits: lsp_member(item, "additionalTextEdits") ?? next
-        edit: lsp_test_rows(edits)[0]
+    loop item in lsp_test_rows(lsp_test_field(lsp_test_result(^server, "textDocument/completion", lsp_test_at(uri, 1, 4)), "items")) {
+        edits: lsp_member(item, "additionalTextEdits") ?? skip
+        edit: lsp_test_rows(edits)[0].copy()
         imports.push("{lsp_test_text(item, "label")}|{lsp_test_text(item, "insertText")}|{lsp_test_range(lsp_test_field(edit, "range"))}|{lsp_test_text(edit, "newText")}")
     }
     // The open file's saved text is not offered: its check reads the open text.
     assert_eq(imports, [String]{"ClosedFirst|closed.ClosedFirst|0:0-0:0|use first.closed\n", "AddedThird|added.AddedThird|0:0-0:0|use third.added\n"})
-    lsp_test_open(server, uri, "run: fn() {{\n    Add\n}}\n")
-    narrowed: lsp_test_labels(lsp_test_result(server, "textDocument/completion", lsp_test_at(uri, 1, 7)))
+    lsp_test_open(^server, uri, "run: fn() {{\n    Add\n}}\n")
+    narrowed: lsp_test_labels(lsp_test_result(^server, "textDocument/completion", lsp_test_at(uri, 1, 7)))
     assert(narrowed.contains("AddedThird=3") && !narrowed.contains("ClosedFirst=3"), "the prefix narrows the saved declarations")
 }
 
@@ -342,18 +359,18 @@ Pixel: struct {
 // The actions for the whole of line `line`.
 lsp_test_action_rows: fn(server: ^LSPServer, uri: String, line: Int) -> [Dyn] {
     params: "{{{lsp_test_text_document(uri)},\"range\":{{\"start\":{{\"line\":{line},\"character\":0}},\"end\":{{\"line\":{line + 1},\"character\":0}}}},\"context\":{{\"diagnostics\":[]}}}}"
-    lsp_test_rows(lsp_test_result(server, "textDocument/codeAction", params))
+    lsp_test_rows(lsp_test_result(^server, "textDocument/codeAction", params))
 }
 
 #Test("code actions offer a diagnostic's fixes and marker moves") {
     ^server: lsp_test_server()
-    ^_: lsp_test_result(server, "initialize", "{{\"capabilities\":{{\"workspace\":{{\"workspaceEdit\":{{\"documentChanges\":true}}}}}}}}")
+    ^_: lsp_test_result(^server, "initialize", "{{\"capabilities\":{{\"workspace\":{{\"workspaceEdit\":{{\"documentChanges\":true}}}}}}}}")
     uri: "file:///w/markers.jet"
-    lsp_test_open(server, uri, LSP_TEST_MARKERS)
+    lsp_test_open(^server, uri, LSP_TEST_MARKERS)
     ^kinds: [String]{}
-    loop action in lsp_test_action_rows(server, uri, 3) {
+    loop action in lsp_test_action_rows(^server, uri, 3) {
         kinds.push(lsp_test_text(action, "kind"))
-        change: lsp_test_rows(lsp_test_field(lsp_test_field(action, "edit"), "documentChanges"))[0]
+        change: lsp_test_rows(lsp_test_field(lsp_test_field(action, "edit"), "documentChanges"))[0].copy()
         document: lsp_test_field(change, "textDocument")
         assert_eq(lsp_test_text(document, "uri"), uri)
         assert_eq(lsp_test_int(document, "version"), 1)
@@ -364,7 +381,7 @@ lsp_test_action_rows: fn(server: ^LSPServer, uri: String, line: Int) -> [Dyn] {
     // A declaration whose markers are all above offers to move them inside.
     clean: "file:///w/clean.jet"
     lsp_test_open(
-        server,
+        ^server,
         clean,
         `#Codable
 Pixel: struct {
@@ -372,19 +389,19 @@ Pixel: struct {
 }
 `,
     )
-    titles: loop action in lsp_test_action_rows(server, clean, 1) -> lsp_test_text(action, "title")
+    titles: [loop action in lsp_test_action_rows(^server, clean, 1) { lsp_test_text(action, "title") }]
     assert_eq(titles, [String]{"Write the markers inside the declaration's body"})
     // A range that runs past the document's end covers the rest of it.
     past: "{{{lsp_test_text_document(clean)},\"range\":{{\"start\":{{\"line\":1,\"character\":0}},\"end\":{{\"line\":40,\"character\":0}}}},\"context\":{{\"diagnostics\":[]}}}}"
-    clamped: loop action in lsp_test_rows(lsp_test_result(server, "textDocument/codeAction", past)) -> lsp_test_text(action, "title")
+    clamped: [loop action in lsp_test_rows(lsp_test_result(^server, "textDocument/codeAction", past)) { lsp_test_text(action, "title") }]
     assert_eq(clamped, [String]{"Write the markers inside the declaration's body"})
 }
 
 #Test("a code action's edit is a plain changes map unless documentChanges is negotiated") {
     ^server: lsp_test_server()
     uri: "file:///w/markers.jet"
-    lsp_test_open(server, uri, LSP_TEST_MARKERS)
-    actions: lsp_test_action_rows(server, uri, 3)
+    lsp_test_open(^server, uri, LSP_TEST_MARKERS)
+    actions: lsp_test_action_rows(^server, uri, 3)
     assert(actions.len() > 0, "the markers line offers actions")
     loop action in actions {
         edit: lsp_test_field(action, "edit")
@@ -396,35 +413,35 @@ Pixel: struct {
 #Test("a client that resolves code actions gets each one's edit from codeAction/resolve") {
     ^plain: lsp_test_server()
     uri: "file:///w/markers.jet"
-    lsp_test_open(plain, uri, LSP_TEST_MARKERS)
+    lsp_test_open(^plain, uri, LSP_TEST_MARKERS)
     ^expected: [String]{}
-    loop action in lsp_test_action_rows(plain, uri, 3) {
+    loop action in lsp_test_action_rows(^plain, uri, 3) {
         expected.push(jet_error_json_encode_value(action))
     }
     ^server: lsp_test_server()
-    ^_: lsp_test_result(server, "initialize", "{{\"capabilities\":{{\"textDocument\":{{\"codeAction\":{{\"resolveSupport\":{{\"properties\":[\"edit\"]}}}}}}}}}}")
-    lsp_test_open(server, uri, LSP_TEST_MARKERS)
-    offered: lsp_test_action_rows(server, uri, 3)
+    ^_: lsp_test_result(^server, "initialize", "{{\"capabilities\":{{\"textDocument\":{{\"codeAction\":{{\"resolveSupport\":{{\"properties\":[\"edit\"]}}}}}}}}}}")
+    lsp_test_open(^server, uri, LSP_TEST_MARKERS)
+    offered: lsp_test_action_rows(^server, uri, 3)
     assert(offered.len() > 0, "the markers line offers actions")
     ^resolved: [String]{}
     loop action in offered {
         assert(lsp_member(action, "edit") == None, "the list leaves each edit out")
-        resolved.push(jet_error_json_encode_value(lsp_test_result(server, "codeAction/resolve", jet_error_json_encode_value(action))))
+        resolved.push(jet_error_json_encode_value(lsp_test_result(^server, "codeAction/resolve", jet_error_json_encode_value(action))))
     }
     // Each resolved action is the one a client that does not resolve gets.
     assert_eq(resolved, expected)
     // Once the document moves on, an action offered before is refused.
-    ^_: lsp_update_document(server.diagnostic_state, Val(lsp_test_json("{{\"textDocument\":{{\"uri\":\"{uri}\",\"version\":2}},\"contentChanges\":[]}}")), is_open: false)
-    assert_eq(lsp_test_error_code(server, "codeAction/resolve", jet_error_json_encode_value(offered[0])), -32801)
+    ^_: lsp_update_document(^server.diagnostic_state, Val(lsp_test_json("{{\"textDocument\":{{\"uri\":\"{uri}\",\"version\":2}},\"contentChanges\":[]}}")), is_open: false)
+    assert_eq(lsp_test_error_code(^server, "codeAction/resolve", jet_error_json_encode_value(offered[0])), -32801)
 }
 
 // The byte offset of an LSP position in ASCII `text`.
-lsp_test_offset: fn(text: String, position: Dyn) -> Int Never! {
+lsp_test_offset: fn(text: String, position: Dyn) -> Int {
     wanted: lsp_test_int(position, "line")
     ^offset: 0
     ^row: 0
     loop line in text.split("\n") {
-        if row == wanted -> break
+        if row == wanted { break }
         offset += line.count_bytes() + 1
         row += 1
     }
@@ -432,13 +449,13 @@ lsp_test_offset: fn(text: String, position: Dyn) -> Int Never! {
 }
 
 // `text` after `edits`, which are in source order and do not overlap.
-lsp_test_apply_edits: fn(text: String, edits: [TextEdit]) -> String Never! {
+lsp_test_apply_edits: fn(text: String, edits: [TextEdit]) -> String {
     ^result: text
     loop index in 0..<edits.len() {
         edit: edits[edits.len() - 1 - index]
         bytes: result.bytes()
-        head: String.from_bytes(bytes.slice(0, edit.span.start)) ?? panic("an edit span keeps whole characters")
-        tail: String.from_bytes(bytes.slice(edit.span.end, bytes.len())) ?? panic("an edit span keeps whole characters")
+        head: String.from_bytes(bytes.slice(0, edit.span.start)) !! panic("an edit span keeps whole characters")
+        tail: String.from_bytes(bytes.slice(edit.span.end, bytes.len())) !! panic("an edit span keeps whole characters")
         result = "{head}{edit.new_text}{tail}"
     }
     result
@@ -459,14 +476,20 @@ area: fn() -> Int {
     #Inline: true
 }
 `,
+        `#Codable
+Secret: struct {
+    token: String,
+    #!Debug
+}
+`,
     }
     loop index in 0..<sources.len() {
         source: sources[index]
         uri: "file:///w/split{index}.jet"
-        lsp_test_open(server, uri, source)
+        lsp_test_open(^server, uri, source)
         ^moves: [String:String]{}
-        loop action in lsp_test_action_rows(server, uri, 1) {
-            if lsp_test_text(action, "kind") != "refactor.rewrite" -> next
+        loop action in lsp_test_action_rows(^server, uri, 1) {
+            if lsp_test_text(action, "kind") != "refactor.rewrite" { skip }
             edits: lsp_test_rows(lsp_test_field(lsp_test_field(lsp_test_field(action, "edit"), "changes"), uri))
             assert_eq(edits.len(), 1)
             range: lsp_test_field(edits[0], "range")

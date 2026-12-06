@@ -31,7 +31,7 @@ LockedInlineDep: struct {
     resolved: String,
     content_hash: String,
 
-    empty: fn() -> LockedInlineDep Never! {
+    empty: fn() -> LockedInlineDep {
         LockedInlineDep{name: "", selector: "", resolved: "", content_hash: ""}
     }
 }
@@ -44,13 +44,13 @@ ScriptLockFile: struct {
 
 // `stats.jet` -> `stats.jet.lock`, right next to the script and never inside
 // a `.jet/` folder, since a bare script may not have one yet.
-env_script_lock_sidecar_path: fn(script_path: String) -> String Never! { "{script_path}.lock" }
+env_script_lock_sidecar_path: fn(script_path: String) -> String { "{script_path}.lock" }
 
 env_script_lock_write: fn(script_path: String, lock: ScriptLockFile) -[FS]> IOError! {
-    files.write(env_script_lock_sidecar_path(script_path), env_script_lock_render(lock))
+    files.write(env_script_lock_sidecar_path(script_path), env_script_lock_render(lock))!
 }
 
-env_script_lock_render: fn(lock: ScriptLockFile) -> String Never! {
+env_script_lock_render: fn(lock: ScriptLockFile) -> String {
     ^out: [String]{"version = {lock.version}\n", "script_hash = \"{lock.script_hash}\"\n"}
     loop dep in lock.deps {
         out.push("\n{SCRIPT_LOCK_DEP_HEADER}\n")
@@ -63,9 +63,9 @@ env_script_lock_render: fn(lock: ScriptLockFile) -> String Never! {
 }
 
 // The sidecar next to `script_path`, if present and well formed.
-env_script_lock_load: fn(script_path: String) -[FS]> ScriptLockFile? Never! {
-    raw: files.read(env_script_lock_sidecar_path(script_path)) ?? return None
-    Val(env_script_lock_parse(raw) ?? return None)
+env_script_lock_load: fn(script_path: String) -[FS]> ScriptLockFile? {
+    raw: files.read(env_script_lock_sidecar_path(script_path)) !! return None
+    Val(env_script_lock_parse(raw) !! return None)
 }
 
 env_script_lock_parse: fn(raw: String) -> ScriptLockFile EnvironmentError! {
@@ -77,44 +77,47 @@ env_script_lock_parse: fn(raw: String) -> ScriptLockFile EnvironmentError! {
     ^current: LockedInlineDep.empty()
     loop raw_line in raw.split("\n") {
         line: raw_line.trim()
-        if line == "" || line.starts_with("#") -> next
-        if line == SCRIPT_LOCK_DEP_HEADER {
-            if in_dep -> deps.push(current)
+        if line.copy() == "" || line.starts_with("#") { skip }
+        if line.copy() == SCRIPT_LOCK_DEP_HEADER {
+            if in_dep { deps.push(current) }
             current = LockedInlineDep.empty()
             in_dep = true
-            next
+            skip
         }
         pair: line.copy().split_once("=") ?? return Err(EnvironmentError.InvalidData("malformed line in script lock: `{line}`"))
         key: pair.before.trim()
         value: pkg_binder_trim_matches(pair.after.trim(), "\"")
-        if in_dep {
-            if key == {
-                "name" -> current.name = value
-                "selector" -> current.selector = value
-                "resolved" -> current.resolved = value
-                "content_hash" -> current.content_hash = value
-                else -> return Err(EnvironmentError.InvalidData("unknown dep field `{key}`"))
+        if {
+            in_dep -> {
+                if key == {
+                    "name" -> current.name = value
+                    "selector" -> current.selector = value
+                    "resolved" -> current.resolved = value
+                    "content_hash" -> current.content_hash = value
+                    else -> return Err(EnvironmentError.InvalidData("unknown dep field `{key}`"))
+                }
             }
-        } else {
-            if key == {
-                "version" -> version = env_script_lock_parse_version(value) ?? return Err(EnvironmentError.InvalidData("bad version field"))
-                "script_hash" -> script_hash = value
-                else -> return Err(EnvironmentError.InvalidData("unknown field `{key}`"))
+            else -> {
+                if key == {
+                    "version" -> version = env_script_lock_parse_version(value) ?? return Err(EnvironmentError.InvalidData("bad version field"))
+                    "script_hash" -> script_hash = value
+                    else -> return Err(EnvironmentError.InvalidData("unknown field `{key}`"))
+                }
             }
         }
     }
-    if in_dep -> deps.push(current)
+    if in_dep { deps.push(current) }
     Ok(ScriptLockFile{version: version, script_hash: script_hash, deps: deps})
 }
 
 // An optional `+`, then decimal digits in range.
-env_script_lock_parse_version: fn(text: String) -> Int? Never! {
+env_script_lock_parse_version: fn(text: String) -> Int? {
     digits: text.removeprefix("+")
-    if digits == "" -> return None
+    if digits == "" { return None }
     loop byte in digits.bytes() {
-        if byte < 48 || byte > 57 -> return None
+        if byte < 48 || byte > 57 { return None }
     }
-    value: Int.parse(digits) ?? return None
-    if value > SCRIPT_LOCK_U32_MAX -> return None
+    value: Int.parse(digits) !! return None
+    if value > SCRIPT_LOCK_U32_MAX { return None }
     Val(value)
 }

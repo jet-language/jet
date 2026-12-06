@@ -3,16 +3,16 @@ use {
     core.grammar.[Grammar]
 }
 
-priv RoutePattern: Grammar{"""
-    route_pattern : '/' (segs+=non_wild ('/' segs+=non_wild)* ('/' wild=catch_all)? | wild=catch_all)? ;
-    non_wild      : ':' name=PARAM_NAME # Param
-                  | text=STATIC_SEG     # Static
-                  ;
-    catch_all     : '*' name=PARAM_NAME ;
+priv RoutePattern: Grammar{
+        route_pattern : '/' (segs+=non_wild ('/' segs+=non_wild)* ('/' wild=catch_all)? | wild=catch_all)? ;
+        non_wild      : ':' name=PARAM_NAME # Param
+                      | text=STATIC_SEG     # Static
+                      ;
+        catch_all     : '*' name=PARAM_NAME ;
 
-    PARAM_NAME    : [A-Za-z_] [A-Za-z0-9_]* ;
-    STATIC_SEG    : [^/:*{{}}\r\n] [^/{{}}\r\n]* ;
-"""}
+        PARAM_NAME    : [A-Za-z_] [A-Za-z0-9_]* ;
+        STATIC_SEG    : [^/:*{}\r\n] [^/{}\r\n]* ;
+}
 
 ParsedRouteSegKind: enum {
     Static,
@@ -25,10 +25,18 @@ ParsedRouteSeg: struct {
     text: String,
 }
 
-parse_route_segments: fn(pattern: String) -> [ParsedRouteSeg]? Never! {
+/// A route pattern as its grammar read it: its segments, or, when the
+/// grammar refused it, the byte offset of the token it stopped on
+/// (`refused_at`, -1 when it read).
+ParsedRoute: struct {
+    segments: [ParsedRouteSeg],
+    refused_at: Int,
+}
+
+parse_route: fn(pattern: String) -> ParsedRoute {
     parsed: if RoutePattern.parse(pattern) == {
         .Ok(route) -> route
-        .Err(_) -> return None
+        .Err(error) -> return ParsedRoute{segments: [ParsedRouteSeg]{}, refused_at: error.offset}
     }
     ^out: [ParsedRouteSeg]{}
     loop seg in parsed.segs {
@@ -40,10 +48,10 @@ parse_route_segments: fn(pattern: String) -> [ParsedRouteSeg]? Never! {
     if parsed.wild == .Val(w) {
         out.push(ParsedRouteSeg{kind: .CatchAll, text: w.name})
     }
-    Val(out)
+    ParsedRoute{segments: out, refused_at: -1}
 }
 
-print_route_pattern: fn(pattern: String) -> String? Never! {
+print_route_pattern: fn(pattern: String) -> String? {
     if RoutePattern.parse(pattern) == {
         .Ok(route) -> {
             if route.print() == {

@@ -163,7 +163,6 @@ a warning.
 
 **Expert:** reuse remains inspectable and controllable:
 
-- `jet cache bind` sets mirror order, roles, and credential providers.
 - `jet build` prints the namespace of each cache write.
 - `jet explain --lens cache` explains why a hit was trusted or refused.
 - `jet prove --lens reproducibility` names the first differing path between two

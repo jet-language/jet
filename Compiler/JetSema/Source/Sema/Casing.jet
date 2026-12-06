@@ -3,6 +3,9 @@
 // are snake_case. The category chosen at each declaration site fixes the case;
 // foreign declarations are exempt zones. Whose UI snapshots are the spec.
 use jet_foundation.[
+    ast_module_is_code,
+    ast_module_is_template,
+    ast_module_is_instance,
     ASTTables,
     BinMatchPart,
     BindName,
@@ -10,16 +13,24 @@ use jet_foundation.[
     Binding,
     CallArg,
     Diagnostic,
-    Expr,
+    ExprNode,
     Func,
+    Interner,
+    InternerDelta,
     Item,
+    NAME_ERR,
+    NAME_OK,
+    NAME_SELF,
+    Name,
+    NameTable,
     NamedSpan,
     Param,
     PatSlot,
-    Pattern,
+    PatternNode,
     Program,
+    SemaNameCase,
     Span,
-    Stmt,
+    StmtNode,
     StrMatchPart,
     SwitchArm,
     TextEdit,
@@ -28,19 +39,110 @@ use jet_foundation.[
     Type,
     TypeAliasDef,
     TypeParam,
+    TypeView,
     TypedLitBody,
-    SemaNameCase,
+    ast_expr_bin_match_lit,
+    ast_expr_binary,
+    ast_expr_call,
+    ast_expr_call_value,
+    ast_expr_compare_chain,
+    ast_expr_copy,
+    ast_expr_deref,
+    ast_expr_enum_lit,
+    ast_expr_err,
+    ast_expr_field,
+    ast_expr_if,
+    ast_expr_index,
+    ast_expr_kind,
+    ast_expr_lambda,
+    ast_expr_list_lit,
+    ast_expr_map_lit,
+    ast_expr_member_spread,
+    ast_expr_method_call,
+    ast_expr_ok,
+    ast_expr_opt_field,
+    ast_expr_opt_method_call,
+    ast_expr_or_fallback,
+    ast_expr_paren,
+    ast_expr_pattern_test,
+    ast_expr_pipe,
+    ast_expr_place,
+    ast_expr_present,
+    ast_expr_ptr_from_addr,
+    ast_expr_range,
+    ast_expr_raw_of,
+    ast_expr_slice,
+    ast_expr_spread,
+    ast_expr_str,
+    ast_expr_str_match_lit,
+    ast_expr_struct_lit,
+    ast_expr_tainted,
+    ast_expr_try,
+    ast_expr_tuple_lit,
+    ast_expr_typed_lit,
+    ast_expr_unary,
+    ast_lvalue,
+    ast_name_text,
+    ast_pattern_bin_match,
+    ast_pattern_err,
+    ast_pattern_kind,
+    ast_pattern_list,
+    ast_pattern_map,
+    ast_pattern_ok,
+    ast_pattern_or,
+    ast_pattern_present,
+    ast_pattern_str_match,
+    ast_pattern_struct,
+    ast_pattern_variant,
+    ast_stmt_assign,
+    ast_stmt_assume_det,
+    ast_stmt_authority_scope,
+    ast_stmt_break_label_value,
+    ast_stmt_break_value,
+    ast_stmt_comptime_block,
+    ast_stmt_comptime_if,
+    ast_stmt_comptime_switch,
+    ast_stmt_context_block,
+    ast_stmt_counted_loop,
+    ast_stmt_defer,
+    ast_stmt_defer_close,
+    ast_stmt_expr,
+    ast_stmt_for,
+    ast_stmt_impure,
+    ast_stmt_kind,
+    ast_stmt_layout,
+    ast_stmt_live,
+    ast_stmt_loop,
+    ast_stmt_policy,
+    ast_stmt_reactive,
+    ast_stmt_region,
+    ast_stmt_return,
+    ast_stmt_scope_member,
+    ast_stmt_shield,
+    ast_stmt_switch,
+    ast_stmt_switched,
+    ast_stmt_task_group,
+    ast_stmt_transact,
+    ast_stmt_unsafe,
+    ast_stmt_val,
+    ast_stmt_while,
+    ast_stmt_yield,
+    diagnostic_with_edit,
+    expr_binary_operands,
+    name_empty,
     sema_casing_acronym_name,
     sema_casing_canonical,
     sema_casing_has_case,
     type_name,
-    diagnostic_with_edit,
-    expr_binary_operands,
+    types_make,
+    types_syntax,
+    ast_view_owned,
 ]
 
 sema_casing_check: fn(name: String, span: Span, category: String, case: SemaNameCase, diagnostics: ^[Diagnostic]) {
-    // Compiler-reserved names have their own diagnostic.
-    if name == "" || name.starts_with("__") || sema_casing_has_case(name, case) {
+    // Compiler-reserved names have their own diagnostic; NUL-led internal names
+    // cannot be spelled in source.
+    if name == "" || name.starts_with("__") || name.starts_with("\u{0}") || sema_casing_has_case(name, case) {
         return
     }
     expected: if case == {
@@ -51,7 +153,7 @@ sema_casing_check: fn(name: String, span: Span, category: String, case: SemaName
     fixed: sema_casing_canonical(name, case)
     // The respelling can equal the name (`type_`, `_0`): never suggest
     // identical text, and name the rule the name breaks.
-    fix: if fixed == name -> "rename it: {sema_casing_unfixable_rule(name)}, so pick another word" else -> "rename it to `{fixed}`"
+    fix: if fixed == name { "rename it: {sema_casing_unfixable_rule(name)}, so pick another word" } else { "rename it to `{fixed}`" }
     diagnostics.push(
         sema_error(
             "E0357",
@@ -64,13 +166,13 @@ sema_casing_check: fn(name: String, span: Span, category: String, case: SemaName
 }
 
 // The rule a name breaks when no respelling of its case fixes it.
-sema_casing_unfixable_rule: fn(name: String) -> String Never! {
-    body: if name.starts_with("_") -> name.slice(1, name.len()) else -> name
+sema_casing_unfixable_rule: fn(name: String) -> String {
+    body: if name.starts_with("_") { name.slice(1, name.len()) } else { name.copy() }
     if body.len() > 0 && "0123456789".contains(body.slice(0, 1)) {
-        return if name.starts_with("_") -> "a leading `_` followed by a digit isn't a valid name" else -> "a name can't start with a digit"
+        return if name.starts_with("_") { "a leading `_` followed by a digit isn't a valid name" } else { "a name can't start with a digit" }
     }
-    if name.ends_with("_") -> return "a name can't end with `_`"
-    if name.contains("__") -> return "a name can't hold `__`"
+    if name.ends_with("_") { return "a name can't end with `_`" }
+    if name.contains("__") { return "a name can't hold `__`" }
     "a name needs a letter after its leading `_`"
 }
 
@@ -85,13 +187,13 @@ sema_casing_acronyms: fn(name: String, span: Span, diagnostics: ^[Diagnostic]) {
 // The E0358 for a type-like name that writes a lexicon acronym word-cased,
 // in a declaration or in a type position (`Id<Node>`, `HttpRequest`).
 sema_casing_acronym_diagnostic: fn(name: String, span: Span) -> Diagnostic? {
-    if span.start == span.end -> return None
-    parts: loop segment in name.split(".") -> {
-        if !sema_casing_has_case(segment, SemaNameCase.Pascal) -> return None
+    if span.start == span.end { return None }
+    parts: [loop segment in name.split(".") {
+        if !sema_casing_has_case(segment, SemaNameCase.Pascal) { return None }
         sema_casing_acronym_name(segment)
-    }
+    }]
     canonical: parts.join(".")
-    if canonical == name -> return None
+    if canonical == name { return None }
     diagnostic: sema_error(
         "E0358",
         span,
@@ -99,26 +201,26 @@ sema_casing_acronym_diagnostic: fn(name: String, span: Span) -> Diagnostic? {
         "Jet keeps acronyms fully capitalized inside PascalCase names",
         "write `{canonical}` instead of `{name}`",
     )
-    if span.end - span.start != name.bytes().len() -> return Val(diagnostic)
+    if span.end - span.start != name.bytes().len() { return Val(diagnostic) }
     Val(diagnostic_with_edit(diagnostic, TextEdit{span: span, new_text: canonical}))
 }
 
 sema_casing_pascal: fn(name: String, span: Span, category: String, diagnostics: ^[Diagnostic]) {
     loop segment in name.split(".") {
-        sema_casing_check(segment, span, category, SemaNameCase.Pascal, diagnostics)
+        sema_casing_check(segment, span, category, SemaNameCase.Pascal, ^diagnostics)
     }
-    sema_casing_acronyms(name, span, diagnostics)
+    sema_casing_acronyms(name, span, ^diagnostics)
 }
 
 sema_casing_snake: fn(name: String, span: Span, category: String, diagnostics: ^[Diagnostic]) {
     // Most names have no `.` or `-` to split on.
     if !name.contains(".") && !name.contains("-") {
-        sema_casing_check(name, span, category, SemaNameCase.Snake, diagnostics)
+        sema_casing_check(name, span, category, SemaNameCase.Snake, ^diagnostics)
         return
     }
     loop part in name.split(".") {
         loop segment in part.split("-") {
-            sema_casing_check(segment, span, category, SemaNameCase.Snake, diagnostics)
+            sema_casing_check(segment, span, category, SemaNameCase.Snake, ^diagnostics)
         }
     }
 }
@@ -126,7 +228,7 @@ sema_casing_snake: fn(name: String, span: Span, category: String, diagnostics: ^
 sema_casing_screaming: fn(name: String, span: Span, category: String, diagnostics: ^[Diagnostic]) {
     loop part in name.split(".") {
         loop segment in part.split("-") {
-            sema_casing_check(segment, span, category, SemaNameCase.Screaming, diagnostics)
+            sema_casing_check(segment, span, category, SemaNameCase.Screaming, ^diagnostics)
         }
     }
 }
@@ -136,15 +238,16 @@ sema_casing_screaming: fn(name: String, span: Span, category: String, diagnostic
 // snake_case or ALL_CAPS here (sema_casing_point_name); whether the call is
 // a point is the check's, which finds the constructor by its role and holds
 // a binding that is not a point to ALL_CAPS (SemaComptimeItemSource.point_name).
-sema_casing_point_shaped: fn(value: Expr) -[]> Bool {
-    if value == .Call(call, _) {
-        if call.name.cut_last(".") == .Val(parts) {
+sema_casing_point_shaped: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -[]> Bool {
+    if ast_expr_kind(tables, value) == .Call {
+        call: ast_expr_call(tables, value).call
+        if ast_name_text(ast_names, call.name).cut_last(".") == .Val(parts) {
             return sema_casing_point_constructor_name(parts.after)
         }
-        return sema_casing_point_constructor_name(call.name)
+        return sema_casing_point_constructor_name(ast_name_text(ast_names, call.name))
     }
-    if value == .MethodCall(_, method, _, _, _, _, _) {
-        return sema_casing_point_constructor_name(method)
+    if ast_expr_kind(tables, value) == .MethodCall {
+        return sema_casing_point_constructor_name(ast_name_text(ast_names, ast_expr_method_call(tables, value).method))
     }
     false
 }
@@ -159,33 +262,33 @@ sema_casing_point_name: fn(name: String, span: Span, diagnostics: ^[Diagnostic])
     if sema_casing_has_case(name, SemaNameCase.Screaming) {
         return
     }
-    sema_casing_snake(name, span, "point", diagnostics)
+    sema_casing_snake(name, span, "point", ^diagnostics)
 }
 
 // The zero literal of a number type a file-level `name: Type` names, when the
 // declaration reads as a number written without its value (`limit: Int`): a
 // value-cased name over a number type and no type parameters.
-sema_casing_alias_number_zero: fn(definition: TypeAliasDef) -> String? {
-    if definition.type_params.len() != 0 || !sema_casing_has_case(definition.name, SemaNameCase.Snake) {
+sema_casing_alias_number_zero: fn(ast_names: NameTable, definition: TypeAliasDef) -> String? {
+    if definition.type_params.len() != 0 || !sema_casing_has_case(ast_name_text(ast_names, definition.name), SemaNameCase.Snake) {
         return None
     }
     if definition.target == {
         .Int | .IntN(_, _) | .InlineRange(_, _, _) -> Val("0")
         .Float | .Float32 -> Val("0.0")
-        .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
 // E0324 for a file-level alias that reads as a number: `limit: Int` names a
 // type, so using `limit` as a number can never check; the fix gives it a value
 // as an ALL_CAPS module constant.
-sema_casing_alias_number_diagnostic: fn(definition: TypeAliasDef, zero: String) -> Diagnostic {
+sema_casing_alias_number_diagnostic: fn(ast_names: NameTable, definition: TypeAliasDef, zero: String) -> Diagnostic {
     target: type_name(definition.target)
-    constant: sema_casing_canonical(definition.name, SemaNameCase.Screaming)
+    constant: sema_casing_canonical(ast_name_text(ast_names, definition.name), SemaNameCase.Screaming)
     sema_error(
         "E0324",
         definition.name_span,
-        "`{definition.name}: {target}` declares a type alias, so `{definition.name}` isn't a number",
+        "`{ast_name_text(ast_names, definition.name)}: {target}` declares a type alias, so `{ast_name_text(ast_names, definition.name)}` isn't a number",
         "at file level `name: Type` with no value names a type; a number constant writes its value after the type",
         "give it a value: `{constant}: {target}{{{zero}}}`",
     )
@@ -195,141 +298,140 @@ sema_casing_alias_number_diagnostic: fn(definition: TypeAliasDef, zero: String) 
 // aliases) reaches its parameters through this one walk. A `<N: Int>` number
 // parameter parses into `TypeParam.prep` and registers as a generic parameter
 // whose arguments are numbers, so its name follows no type casing.
-sema_casing_type_parameter: fn(parameter: TypeParam, diagnostics: ^[Diagnostic]) {
+sema_casing_type_parameter: fn(ast_names: NameTable, parameter: TypeParam, diagnostics: ^[Diagnostic]) {
     if parameter.prep != None {
         return
     }
-    sema_casing_pascal(parameter.name, parameter.name_span, "type parameter", diagnostics)
+    sema_casing_pascal(ast_name_text(ast_names, parameter.name), parameter.name_span, "type parameter", ^diagnostics)
 }
 
-sema_casing_parameters: fn(tables: ASTTables, parameters: [Param], diagnostics: ^[Diagnostic]) {
+sema_casing_parameters: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, parameters: [Param], diagnostics: ^[Diagnostic]) {
     loop parameter in parameters {
-        if parameter.name != "self" {
-            sema_casing_snake(parameter.name, parameter.name_span, "parameter", diagnostics)
+        if parameter.name != NAME_SELF {
+            sema_casing_snake(ast_name_text(ast_names, parameter.name), parameter.name_span, "parameter", ^diagnostics)
         }
-        if parameter.default == .Val(value) -> sema_casing_expr(tables, value, diagnostics)
+        if parameter.default == .Val(value) { sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics) }
     }
 }
 
-sema_casing_function: fn(tables: ASTTables, function: Func, category: String, diagnostics: ^[Diagnostic]) {
+sema_casing_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, function: Func, category: String, diagnostics: ^[Diagnostic]) {
     // Result constructors are contextual spellings, not reserved words. A
     // user function may own either name; the call/variant checker decides
     // which meaning applies at each use site.
-    if function.name != "Ok" && function.name != "Err" {
-        sema_casing_snake(function.name, function.name_span, category, diagnostics)
+    if function.name != NAME_OK && function.name != NAME_ERR {
+        sema_casing_snake(ast_name_text(ast_names, function.name), function.name_span, category, ^diagnostics)
     }
-    loop parameter in function.type_params -> sema_casing_type_parameter(parameter, diagnostics)
-    sema_casing_parameters(tables, function.params, diagnostics)
-    sema_casing_stmts(tables, function.body, diagnostics)
+    loop parameter in function.type_params { sema_casing_type_parameter(ast_names, parameter, ^diagnostics) }
+    sema_casing_parameters(type_table, ^type_delta, ast_names, tables, function.params, ^diagnostics)
+    sema_casing_stmts(type_table, ^type_delta, ast_names, tables, function.body, ^diagnostics)
 }
 
-sema_casing_trait_method: fn(tables: ASTTables, method: TraitMethodSig, diagnostics: ^[Diagnostic]) {
-    sema_casing_snake(method.name, method.name_span, "method", diagnostics)
-    sema_casing_parameters(tables, method.params, diagnostics)
-    if method.default_body == .Val(body) -> sema_casing_stmts(tables, body, diagnostics)
+sema_casing_trait_method: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, method: TraitMethodSig, diagnostics: ^[Diagnostic]) {
+    sema_casing_snake(ast_name_text(ast_names, method.name), method.name_span, "method", ^diagnostics)
+    sema_casing_parameters(type_table, ^type_delta, ast_names, tables, method.params, ^diagnostics)
+    if method.default_body == .Val(body) { sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics) }
 }
 
-sema_casing_trait_impl_methods: fn(tables: ASTTables, blocks: [TraitImplBlock], diagnostics: ^[Diagnostic]) {
+sema_casing_trait_impl_methods: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, blocks: [TraitImplBlock], diagnostics: ^[Diagnostic]) {
     loop block in blocks {
-        loop method in block.methods -> sema_casing_function(tables, method, "method", diagnostics)
+        loop method in block.methods { sema_casing_function(type_table, ^type_delta, ast_names, tables, method, "method", ^diagnostics) }
     }
 }
 
-sema_casing_item: fn(tables: ASTTables, item: Item, diagnostics: ^[Diagnostic]) {
+sema_casing_item: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, item: Item, diagnostics: ^[Diagnostic]) {
     if item == {
-        .Func(function) -> { sema_casing_function(tables, function, "function", diagnostics) }
+        .Func(function) -> { sema_casing_function(type_table, ^type_delta, ast_names, tables, function, "function", ^diagnostics) }
         .Struct(definition) -> {
-            sema_casing_pascal(definition.name, definition.name_span, "struct", diagnostics)
+            sema_casing_pascal(ast_name_text(ast_names, definition.name), definition.name_span, "struct", ^diagnostics)
             loop parameter in definition.type_params {
-                sema_casing_type_parameter(parameter, diagnostics)
+                sema_casing_type_parameter(ast_names, parameter, ^diagnostics)
             }
             loop field in definition.fields {
-                sema_casing_snake(field.name, field.name_span, "field", diagnostics)
+                sema_casing_snake(ast_name_text(ast_names, field.name), field.name_span, "field", ^diagnostics)
             }
             if definition.state == .Val(state) {
                 loop entry in state.states {
-                    sema_casing_pascal(entry.name, entry.span, "state", diagnostics)
+                    sema_casing_pascal(ast_name_text(ast_names, entry.name), entry.span, "state", ^diagnostics)
                 }
             }
             loop method in definition.methods {
-                sema_casing_function(tables, method, "method", diagnostics)
+                sema_casing_function(type_table, ^type_delta, ast_names, tables, method, "method", ^diagnostics)
             }
-            sema_casing_trait_impl_methods(tables, definition.trait_impls, diagnostics)
-            sema_casing_stmts(tables, definition.validate_block, diagnostics)
+            sema_casing_trait_impl_methods(type_table, ^type_delta, ast_names, tables, definition.trait_impls, ^diagnostics)
         }
         .Enum(definition) -> {
-            sema_casing_pascal(definition.name, definition.name_span, "enum", diagnostics)
+            sema_casing_pascal(ast_name_text(ast_names, definition.name), definition.name_span, "enum", ^diagnostics)
             loop parameter in definition.type_params {
-                sema_casing_type_parameter(parameter, diagnostics)
+                sema_casing_type_parameter(ast_names, parameter, ^diagnostics)
             }
             loop group in definition.groups {
-                sema_casing_pascal(group.path, group.name_span, "variant group", diagnostics)
+                sema_casing_pascal(ast_name_text(ast_names, group.path), group.name_span, "variant group", ^diagnostics)
             }
             loop variant in definition.variants {
-                sema_casing_pascal(variant.name, variant.name_span, "enum variant", diagnostics)
+                sema_casing_pascal(ast_name_text(ast_names, variant.name), variant.name_span, "enum variant", ^diagnostics)
                 if variant.payload == .Named(fields) {
                     loop field in fields {
-                        sema_casing_snake(field.name, field.name_span, "variant field", diagnostics)
+                        sema_casing_snake(ast_name_text(ast_names, field.name), field.name_span, "variant field", ^diagnostics)
                     }
                 }
             }
             loop method in definition.methods {
-                sema_casing_function(tables, method, "method", diagnostics)
+                sema_casing_function(type_table, ^type_delta, ast_names, tables, method, "method", ^diagnostics)
             }
-            sema_casing_trait_impl_methods(tables, definition.trait_impls, diagnostics)
+            sema_casing_trait_impl_methods(type_table, ^type_delta, ast_names, tables, definition.trait_impls, ^diagnostics)
         }
         .Distinct(definition) -> {
-            sema_casing_pascal(definition.name, definition.name_span, "distinct type", diagnostics)
+            sema_casing_pascal(ast_name_text(ast_names, definition.name), definition.name_span, "distinct type", ^diagnostics)
         }
         .TypeAlias(definition) -> {
             // A number written without its value gets the one E0324 at registration.
-            if sema_casing_alias_number_zero(definition) == None {
-                sema_casing_pascal(definition.name, definition.name_span, "type alias", diagnostics)
+            if sema_casing_alias_number_zero(ast_names, definition) == None {
+                sema_casing_pascal(ast_name_text(ast_names, definition.name), definition.name_span, "type alias", ^diagnostics)
             }
             loop parameter in definition.type_params {
-                sema_casing_type_parameter(parameter, diagnostics)
+                sema_casing_type_parameter(ast_names, parameter, ^diagnostics)
             }
         }
         .UnitFamily(definition) -> {
             if definition.resolved_owner == Val("core.units") {
                 return
             }
-            sema_casing_pascal(definition.family, definition.family_span, "unit family", diagnostics)
+            sema_casing_pascal(ast_name_text(ast_names, definition.family), definition.family_span, "unit family", ^diagnostics)
             loop member in definition.members {
                 // SI-accepted `mmHg` keeps its
                 // published symbol; all other user members follow snake_case.
-                if member.name != "mmHg" {
-                    sema_casing_snake(member.name, member.name_span, "unit member", diagnostics)
+                if member.name != Name{id: U32{836}} {
+                    sema_casing_snake(ast_name_text(ast_names, member.name), member.name_span, "unit member", ^diagnostics)
                 }
             }
         }
         .Trait(definition) -> {
             // A trait made from a parameterized one is named by its use,
             // `Store<Int>`; the declared name is the part before `<`.
-            sema_casing_pascal(definition.name.partition("<").head, definition.name_span, "trait", diagnostics)
+            sema_casing_pascal(ast_name_text(ast_names, definition.name).partition("<").head, definition.name_span, "trait", ^diagnostics)
             loop associated in definition.assoc_types {
-                sema_casing_pascal(associated.name, associated.span, "associated type", diagnostics)
+                sema_casing_pascal(ast_name_text(ast_names, associated.name), associated.span, "associated type", ^diagnostics)
             }
             loop constant in definition.constants {
-                sema_casing_snake(constant.name, constant.name_span, "trait constant", diagnostics)
+                sema_casing_snake(ast_name_text(ast_names, constant.name), constant.name_span, "trait constant", ^diagnostics)
             }
             loop method in definition.methods {
-                sema_casing_trait_method(tables, method, diagnostics)
+                sema_casing_trait_method(type_table, ^type_delta, ast_names, tables, method, ^diagnostics)
             }
         }
         .Tag(definition) -> {
-            sema_casing_pascal(definition.name, definition.name_span, "tag", diagnostics)
+            sema_casing_pascal(ast_name_text(ast_names, definition.name), definition.name_span, "tag", ^diagnostics)
         }
         .Impl(definition) -> {
             loop method in definition.methods {
-                sema_casing_function(tables, method, "method", diagnostics)
+                sema_casing_function(type_table, ^type_delta, ast_names, tables, method, "method", ^diagnostics)
             }
         }
         .Const(definition) -> {
             // `defaults: { run: … }` is the Output defaults record
             // (syntax-decisions.md:7425), not a user binding: its fixed
             // lowercase name has no casing to check.
-            output_defaults: definition.ty == (Val(Type.Named{name: "__OutputDefaults"}))
+            output_defaults: definition.ty == (Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: "__OutputDefaults"}))))
             // Owner ruling (2026-09-30): an immutable module binding is
             // ALL_CAPS; a mutable one is never ALL_CAPS. A `#ContextKey` is
             // read as `context.get(name)` beside `context.deadline`, so it is
@@ -338,73 +440,71 @@ sema_casing_item: fn(tables: ASTTables, item: Item, diagnostics: ^[Diagnostic]) 
             if {
                 output_defaults -> {}
                 definition.mutable -> {
-                    sema_casing_snake(definition.name, definition.name_span, "module variable", diagnostics)
+                    sema_casing_snake(ast_name_text(ast_names, definition.name), definition.name_span, "module variable", ^diagnostics)
                 }
-                sema_context_key_declared(definition) -> {
-                    sema_casing_snake(definition.name, definition.name_span, "context key", diagnostics)
+                sema_context_key_declared(ast_names, definition) -> {
+                    sema_casing_snake(ast_name_text(ast_names, definition.name), definition.name_span, "context key", ^diagnostics)
                 }
-                sema_casing_point_shaped(definition.value) -> {
-                    sema_casing_point_name(definition.name, definition.name_span, diagnostics)
+                sema_casing_point_shaped(ast_names, tables, definition.value) -> {
+                    sema_casing_point_name(ast_name_text(ast_names, definition.name), definition.name_span, ^diagnostics)
                 }
                 else -> {
-                    sema_casing_screaming(definition.name, definition.name_span, "constant", diagnostics)
+                    sema_casing_screaming(ast_name_text(ast_names, definition.name), definition.name_span, "constant", ^diagnostics)
                 }
             }
-            sema_casing_expr(tables, definition.value, diagnostics)
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, definition.value, ^diagnostics)
         }
         .Test(definition) -> {
             loop parameter in definition.params {
-                sema_casing_snake(parameter.name, parameter.name_span, "parameter", diagnostics)
+                sema_casing_snake(ast_name_text(ast_names, parameter.name), parameter.name_span, "parameter", ^diagnostics)
             }
-            sema_casing_stmts(tables, definition.body, diagnostics)
+            sema_casing_stmts(type_table, ^type_delta, ast_names, tables, definition.body, ^diagnostics)
         }
         .Module(definition) -> {
-            sema_casing_snake(definition.name, definition.name_span, "module", diagnostics)
-            loop source in definition.sources {
-                sema_casing_snake(source.name, source.name_span, "config name", diagnostics)
-            }
-            loop value in definition.imports -> sema_casing_expr(tables, value, diagnostics)
-            loop value in definition.members -> sema_casing_expr(tables, value, diagnostics)
-        }
-        .CodeModule(definition) -> {
-            sema_casing_snake(definition.name, definition.name_span, "module", diagnostics)
-            if definition.body == .Val(body) {
-                loop nested in body -> sema_casing_item(tables, nested, diagnostics)
-            }
-        }
-        .GenericModule(definition) -> {
-            sema_casing_snake(definition.name, definition.name_span, "generic module", diagnostics)
-            loop parameter in definition.params {
-                if parameter == {
-                    .Type(name, name_span, _) -> {
-                        sema_casing_pascal(name, name_span, "type parameter", diagnostics)
-                    }
-                    .Value(name, name_span, _) -> {
-                        sema_casing_snake(name, name_span, "value parameter", diagnostics)
+            if {
+                ast_module_is_template(definition) -> {
+                    if definition.body == .Val(body) {
+                        sema_casing_snake(ast_name_text(ast_names, definition.name), definition.name_span, "generic module", ^diagnostics)
+                        loop parameter in definition.params {
+                            if parameter == {
+                                .Type(name, name_span, _) -> {
+                                    sema_casing_pascal(ast_name_text(ast_names, name), name_span, "type parameter", ^diagnostics)
+                                }
+                                .Value(name, name_span, _) -> {
+                                    sema_casing_snake(ast_name_text(ast_names, name), name_span, "value parameter", ^diagnostics)
+                                }
+                            }
+                        }
+                        loop nested in body { sema_casing_item(type_table, ^type_delta, ast_names, tables, nested, ^diagnostics) }
                     }
                 }
-            }
-            loop nested in definition.body -> sema_casing_item(tables, nested, diagnostics)
-        }
-        .ModuleAlias(definition) -> {
-            sema_casing_snake(definition.name, definition.name_span, "module alias", diagnostics)
-        }
-        .ProtocolDecl(definition) -> {
-            sema_casing_pascal(definition.name, definition.name_span, "protocol", diagnostics)
-            loop message in definition.messages {
-                sema_casing_pascal(message.name, message.name_span, "protocol message", diagnostics)
-                loop field in message.fields {
-                    sema_casing_snake(field.name, message.span, "message field", diagnostics)
+                ast_module_is_instance(definition) -> {
+                    sema_casing_snake(ast_name_text(ast_names, definition.name), definition.name_span, "module alias", ^diagnostics)
                 }
+                ast_module_is_code(definition) -> {
+                    sema_casing_snake(ast_name_text(ast_names, definition.name), definition.name_span, "module", ^diagnostics)
+                    if definition.body == .Val(body) {
+                        loop nested in body { sema_casing_item(type_table, ^type_delta, ast_names, tables, nested, ^diagnostics) }
+                    }
+                }
+                definition.config == .Val(config) -> {
+                    sema_casing_snake(ast_name_text(ast_names, definition.name), definition.name_span, "module", ^diagnostics)
+                    loop source in config.sources {
+                        sema_casing_snake(ast_name_text(ast_names, source.name), source.name_span, "config name", ^diagnostics)
+                    }
+                    loop value in config.imports { sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics) }
+                    loop value in config.members { sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics) }
+                }
+                else -> {}
             }
         }
         // Foreign declarations are exempt zones. Other
         // declaration families carry no user-defined identifier category.
-        .EffectDecl(_) | .ExternRust(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .EffectDecl(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
 }
 
-sema_casing_bind_names: fn(pattern: BindPattern) -> [BindName] Never! {
+sema_casing_bind_names: fn(pattern: BindPattern) -> [BindName] {
     if pattern == {
         .Struct(_, _, fields, _, _) -> fields
         .List(elems, _) | .Tuple(elems, _) -> elems
@@ -412,391 +512,732 @@ sema_casing_bind_names: fn(pattern: BindPattern) -> [BindName] Never! {
     }
 }
 
-sema_casing_bind_name: fn(entry: BindName, diagnostics: ^[Diagnostic]) {
+sema_casing_bind_name: fn(ast_names: NameTable, entry: BindName, diagnostics: ^[Diagnostic]) {
     if entry.rename == .Val(rename) {
-        return sema_casing_snake(rename.name, rename.span, "local", diagnostics)
+        return sema_casing_snake(ast_name_text(ast_names, rename.name), rename.span, "local", ^diagnostics)
     }
-    sema_casing_snake(entry.name, entry.span, "local", diagnostics)
+    sema_casing_snake(ast_name_text(ast_names, entry.name), entry.span, "local", ^diagnostics)
 }
 
-sema_casing_binding: fn(binding: Binding, diagnostics: ^[Diagnostic]) {
+sema_casing_binding: fn(ast_names: NameTable, binding: Binding, diagnostics: ^[Diagnostic]) {
     if binding.pattern == .Val(pattern) {
-        loop entry in sema_casing_bind_names(pattern) -> sema_casing_bind_name(entry, diagnostics)
+        loop entry in sema_casing_bind_names(pattern) { sema_casing_bind_name(ast_names, entry, ^diagnostics) }
         return
     }
     if binding.is_comptime {
-        return sema_casing_snake(binding.name, binding.name_span, "local constant", diagnostics)
+        return sema_casing_snake(ast_name_text(ast_names, binding.name), binding.name_span, "local constant", ^diagnostics)
     }
-    sema_casing_snake(binding.name, binding.name_span, "local", diagnostics)
+    sema_casing_snake(ast_name_text(ast_names, binding.name), binding.name_span, "local", ^diagnostics)
 }
 
-sema_casing_loop_label: fn(label: NamedSpan?, diagnostics: ^[Diagnostic]) {
-    if label == .Val(value) -> sema_casing_snake(value.name, value.span, "loop label", diagnostics)
+sema_casing_loop_label: fn(ast_names: NameTable, label: NamedSpan?, diagnostics: ^[Diagnostic]) {
+    if label == .Val(value) { sema_casing_snake(ast_name_text(ast_names, value.name), value.span, "loop label", ^diagnostics) }
 }
 
 // Each arm is read in place.
-sema_casing_switch_arms: fn(tables: ASTTables, arms: [SwitchArm], diagnostics: ^[Diagnostic]) {
+sema_casing_switch_arms: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, arms: [SwitchArm], diagnostics: ^[Diagnostic]) {
     loop arm in arms {
-        sema_casing_expr(tables, arm.cond, diagnostics)
-        sema_casing_stmts(tables, arm.body, diagnostics)
+        sema_casing_expr(type_table, ^type_delta, ast_names, tables, arm.cond, ^diagnostics)
+        sema_casing_stmts(type_table, ^type_delta, ast_names, tables, arm.body, ^diagnostics)
     }
 }
 
-sema_casing_stmts: fn(tables: ASTTables, statements: [Stmt], diagnostics: ^[Diagnostic]) {
+sema_casing_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, statements: [StmtNode], diagnostics: ^[Diagnostic]) {
     loop statement in statements {
-        if statement == {
-            .Expr(value) | .Yield(value, _) | .DeferClose(value, _) -> {
-                sema_casing_expr(tables, value, diagnostics)
+        if ast_stmt_kind(tables, statement) == {
+            .Expr -> {
+                expr_view: ast_stmt_expr(tables, statement)
+                value: expr_view.expr
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics)
             }
-            .Val(binding) -> {
-                sema_casing_binding(binding, diagnostics)
-                sema_casing_expr(tables, binding.init, diagnostics)
+            .Yield -> {
+                yield_view: ast_stmt_yield(tables, statement)
+                value: yield_view.value
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics)
             }
-            .Assign(target, _, _, value) -> {
+            .DeferClose -> {
+                defer_close_view: ast_stmt_defer_close(tables, statement)
+                value: defer_close_view.close
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics)
+            }
+            .Val -> {
+                val_view: ast_stmt_val(tables, statement)
+                binding: val_view.binding.move()
+                sema_casing_binding(ast_names, binding, ^diagnostics)
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, binding.init, ^diagnostics)
+            }
+            .Assign -> {
+                assign_view: ast_stmt_assign(tables, statement)
+                target: ast_lvalue(tables, assign_view.place)
+                value: assign_view.value
                 if target == {
                     .Index(base, index, _, _) -> {
-                        sema_casing_expr(tables, base, diagnostics)
-                        sema_casing_expr(tables, index, diagnostics)
+                        sema_casing_expr(type_table, ^type_delta, ast_names, tables, base, ^diagnostics)
+                        sema_casing_expr(type_table, ^type_delta, ast_names, tables, index, ^diagnostics)
                     }
-                    .Field(base, _, _) -> { sema_casing_expr(tables, base, diagnostics) }
+                    .Field(base, _, _) -> { sema_casing_expr(type_table, ^type_delta, ast_names, tables, base, ^diagnostics) }
                     .Local(_, _) -> {}
                 }
-                sema_casing_expr(tables, value, diagnostics)
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics)
             }
-            .Return(value, _) -> {
-                if value == .Val(returned) -> sema_casing_expr(tables, returned, diagnostics)
+            .Return -> {
+                return_view: ast_stmt_return(tables, statement)
+                value: return_view.value
+                if value == .Val(returned) { sema_casing_expr(type_table, ^type_delta, ast_names, tables, returned, ^diagnostics) }
             }
-            .While(cond, body, _, _, label) -> {
-                sema_casing_expr(tables, cond, diagnostics)
-                sema_casing_loop_label(label, diagnostics)
-                sema_casing_stmts(tables, body, diagnostics)
+            .While -> {
+                while_view: ast_stmt_while(tables, statement)
+                cond: while_view.cond
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(while_view.body)
+                label: while_view.label
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, cond, ^diagnostics)
+                sema_casing_loop_label(ast_names, label, ^diagnostics)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
-            .Loop(body, _, _, label) -> {
-                sema_casing_loop_label(label, diagnostics)
-                sema_casing_stmts(tables, body, diagnostics)
+            .Loop -> {
+                loop_view: ast_stmt_loop(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(loop_view.body)
+                label: loop_view.label
+                sema_casing_loop_label(ast_names, label, ^diagnostics)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
-            .For(variable, variable_span, var2, kind, body, _, _, label, _) -> {
-                sema_casing_snake(variable, variable_span, "local", diagnostics)
+            .For -> {
+                for_view: ast_stmt_for(tables, statement)
+                variable: for_view.var
+                variable_span: for_view.var_span
+                var2: for_view.var2
+                kind: for_view.kind
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(for_view.body)
+                label: for_view.label
+                sema_casing_snake(ast_name_text(ast_names, variable), variable_span, "local", ^diagnostics)
                 if var2 == .Val(second) {
-                    sema_casing_snake(second.name, second.span, "local", diagnostics)
+                    sema_casing_snake(ast_name_text(ast_names, second.name), second.span, "local", ^diagnostics)
                 }
                 if kind == {
                     .Range(start, end, step, _) -> {
-                        sema_casing_expr(tables, start, diagnostics)
-                        sema_casing_expr(tables, end, diagnostics)
-                        if step == .Val(stride) -> sema_casing_expr(tables, stride, diagnostics)
+                        sema_casing_expr(type_table, ^type_delta, ast_names, tables, start, ^diagnostics)
+                        sema_casing_expr(type_table, ^type_delta, ast_names, tables, end, ^diagnostics)
+                        if step == .Val(stride) { sema_casing_expr(type_table, ^type_delta, ast_names, tables, stride, ^diagnostics) }
                     }
-                    .In(collection, step) -> {
-                        sema_casing_expr(tables, collection, diagnostics)
-                        if step == .Val(stride) -> sema_casing_expr(tables, stride, diagnostics)
-                    }
-                }
-                sema_casing_loop_label(label, diagnostics)
-                sema_casing_stmts(tables, body, diagnostics)
-            }
-            .Switch(subject, arms, else_body, _) | .ComptimeSwitch(subject, arms, else_body, _) -> {
-                sema_casing_expr(tables, subject, diagnostics)
-                sema_casing_switch_arms(tables, arms, diagnostics)
-                if else_body == .Val(body) -> sema_casing_stmts(tables, body, diagnostics)
-            }
-            .CountedLoop(init, cond, step, body, _, _, label) -> {
-                sema_casing_binding(init, diagnostics)
-                sema_casing_expr(tables, init.init, diagnostics)
-                sema_casing_expr(tables, cond, diagnostics)
-                if step == .Val(advance) -> sema_casing_stmts(tables, [Stmt]{advance}, diagnostics)
-                sema_casing_loop_label(label, diagnostics)
-                sema_casing_stmts(tables, body, diagnostics)
-            }
-            .Region(name, name_span, body, _) | .Layout(name, name_span, body, _) -> {
-                sema_casing_snake(name, name_span, "local", diagnostics)
-                sema_casing_stmts(tables, body, diagnostics)
-            }
-            .TaskGroup(name, name_span, _, body, _) -> {
-                sema_casing_snake(name, name_span, "local", diagnostics)
-                sema_casing_stmts(tables, body, diagnostics)
-            }
-            .Transact(name, name_span, body, _, _) -> {
-                if name == .Val(text) {
-                    if name_span == .Val(site) {
-                        sema_casing_snake(text, site, "local", diagnostics)
+                    .In(collection, step, _) | .InMut(collection, step, _) -> {
+                        sema_casing_expr(type_table, ^type_delta, ast_names, tables, collection, ^diagnostics)
+                        if step == .Val(stride) { sema_casing_expr(type_table, ^type_delta, ast_names, tables, stride, ^diagnostics) }
                     }
                 }
-                sema_casing_stmts(tables, body, diagnostics)
+                sema_casing_loop_label(ast_names, label, ^diagnostics)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
-            .ComptimeIf(cond, _, then_body, else_body, _, _) -> {
-                sema_casing_expr(tables, cond, diagnostics)
-                sema_casing_stmts(tables, then_body, diagnostics)
-                if else_body == .Val(body) -> sema_casing_stmts(tables, body, diagnostics)
+            .Switch -> {
+                switch_view: ast_stmt_switch(tables, statement)
+                subject: switch_view.subject
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: ast_view_owned(switch_view.arms)
+                else_body: switch_view.else_body
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, subject, ^diagnostics)
+                sema_casing_switch_arms(type_table, ^type_delta, ast_names, tables, arms, ^diagnostics)
+                if else_body == .Val(body) { sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body.copy(), ^diagnostics) }
             }
-            .ContextBlock(fields, body, _) -> {
-                loop field in fields -> sema_casing_expr(tables, field.value, diagnostics)
-                sema_casing_stmts(tables, body, diagnostics)
+            .ComptimeSwitch -> {
+                comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
+                subject: comptime_switch_view.subject
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: ast_view_owned(comptime_switch_view.arms)
+                else_body: comptime_switch_view.else_body
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, subject, ^diagnostics)
+                sema_casing_switch_arms(type_table, ^type_delta, ast_names, tables, arms, ^diagnostics)
+                if else_body == .Val(body) { sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body.copy(), ^diagnostics) }
             }
-            .ScopeMember(_, _, args, _, body, _, _, _) -> {
-                loop arg in args -> sema_casing_expr(tables, arg, diagnostics)
-                sema_casing_stmts(tables, body, diagnostics)
+            .CountedLoop -> {
+                counted_loop_view: ast_stmt_counted_loop(tables, statement)
+                init: counted_loop_view.init
+                cond: counted_loop_view.cond
+                step: counted_loop_view.step
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(counted_loop_view.body)
+                label: counted_loop_view.label
+                sema_casing_binding(ast_names, init, ^diagnostics)
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, init.init, ^diagnostics)
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, cond, ^diagnostics)
+                if step == .Val(advance) { sema_casing_stmts(type_table, ^type_delta, ast_names, tables, [StmtNode]{advance}, ^diagnostics) }
+                sema_casing_loop_label(ast_names, label, ^diagnostics)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
+            }
+            .Region -> {
+                region_view: ast_stmt_region(tables, statement)
+                name: region_view.name
+                name_span: region_view.name_span
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(region_view.body)
+                sema_casing_snake(ast_name_text(ast_names, name), name_span, "local", ^diagnostics)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
+            }
+            .Layout -> {
+                layout_view: ast_stmt_layout(tables, statement)
+                name: layout_view.name
+                name_span: layout_view.name_span
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(layout_view.body)
+                sema_casing_snake(ast_name_text(ast_names, name), name_span, "local", ^diagnostics)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
+            }
+            .TaskGroup -> {
+                task_group_view: ast_stmt_task_group(tables, statement)
+                name: task_group_view.name
+                name_span: task_group_view.name_span
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(task_group_view.body)
+                if name != name_empty() { sema_casing_snake(ast_name_text(ast_names, name), name_span, "local", ^diagnostics) }
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
+            }
+            .Transact -> {
+                transact_view: ast_stmt_transact(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(transact_view.body)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
+            }
+            .ComptimeIf -> {
+                comptime_if_view: ast_stmt_comptime_if(tables, statement)
+                cond: comptime_if_view.cond
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                then_body: ast_view_owned(comptime_if_view.then_body)
+                else_body: comptime_if_view.else_body
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, cond, ^diagnostics)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, then_body, ^diagnostics)
+                if else_body == .Val(body) { sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body.copy(), ^diagnostics) }
+            }
+            .ContextBlock -> {
+                context_block_view: ast_stmt_context_block(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                fields: ast_view_owned(context_block_view.fields)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(context_block_view.body)
+                loop field in fields { sema_casing_expr(type_table, ^type_delta, ast_names, tables, field.value, ^diagnostics) }
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
+            }
+            .ScopeMember -> {
+                scope_member_view: ast_stmt_scope_member(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                args: ast_view_owned(scope_member_view.args)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(scope_member_view.body)
+                loop arg in args { sema_casing_expr(type_table, ^type_delta, ast_names, tables, arg, ^diagnostics) }
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             // The optional name-before-list head binds
             // the scoped Authority handle.
-            .AuthorityScope(_, _, handle, body, _) -> {
+            .AuthorityScope -> {
+                authority_scope_view: ast_stmt_authority_scope(tables, statement)
+                handle: authority_scope_view.binding
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(authority_scope_view.body)
                 if handle == .Val(value) {
-                    sema_casing_snake(value.name, value.span, "local", diagnostics)
+                    sema_casing_snake(ast_name_text(ast_names, value.name), value.span, "local", ^diagnostics)
                 }
-                sema_casing_stmts(tables, body, diagnostics)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
-            .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .AssumeDet(_, _, body, _) -> {
-                sema_casing_stmts(tables, body, diagnostics)
+            .Unsafe -> {
+                unsafe_view: ast_stmt_unsafe(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(unsafe_view.body)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
-            .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Live(body, _) -> {
-                sema_casing_stmts(tables, body, diagnostics)
+            .Impure -> {
+                impure_view: ast_stmt_impure(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(impure_view.body)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
-            .Switched(_, body, _) | .Policy(_, body, _) | .ComptimeBlock(body, _, _) -> {
-                sema_casing_stmts(tables, body, diagnostics)
+            .AssumeDet -> {
+                assume_det_view: ast_stmt_assume_det(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(assume_det_view.body)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
-            .BreakValue(value, _) | .BreakLabelValue(_, _, value, _) -> {
-                sema_casing_expr(tables, value, diagnostics)
+            .Reactive -> {
+                reactive_view: ast_stmt_reactive(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(reactive_view.body)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
-            .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
+            .Shield -> {
+                shield_view: ast_stmt_shield(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(shield_view.body)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
+            }
+            .Defer -> {
+                defer_view: ast_stmt_defer(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(defer_view.body)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
+            }
+            .Live -> {
+                live_view: ast_stmt_live(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(live_view.body)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
+            }
+            .Switched -> {
+                switched_view: ast_stmt_switched(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(switched_view.body)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
+            }
+            .Policy -> {
+                policy_view: ast_stmt_policy(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(policy_view.body)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
+            }
+            .ComptimeBlock -> {
+                comptime_block_view: ast_stmt_comptime_block(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(comptime_block_view.body)
+                sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
+            }
+            .BreakValue -> {
+                break_value_view: ast_stmt_break_value(tables, statement)
+                value: break_value_view.value
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics)
+            }
+            .BreakLabelValue -> {
+                break_label_value_view: ast_stmt_break_label_value(tables, statement)
+                value: break_label_value_view.value
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics)
+            }
+            .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
         }
     }
 }
 
-sema_casing_str_match_holes: fn(parts: [StrMatchPart], diagnostics: ^[Diagnostic]) {
+sema_casing_str_match_holes: fn(ast_names: NameTable, parts: [StrMatchPart], diagnostics: ^[Diagnostic]) {
     loop part in parts {
         if part == .Hole(name, _, span) {
-            sema_casing_snake(name, span, "pattern binding", diagnostics)
+            sema_casing_snake(ast_name_text(ast_names, name), span, "pattern binding", ^diagnostics)
         }
     }
 }
 
-sema_casing_bin_match_holes: fn(parts: [BinMatchPart], diagnostics: ^[Diagnostic]) {
+sema_casing_bin_match_holes: fn(ast_names: NameTable, parts: [BinMatchPart], diagnostics: ^[Diagnostic]) {
     loop part in parts {
         if part == .Hole(name, _, span) {
-            sema_casing_snake(name, span, "pattern binding", diagnostics)
+            sema_casing_snake(ast_name_text(ast_names, name), span, "pattern binding", ^diagnostics)
         }
     }
 }
 
-sema_casing_pattern: fn(tables: ASTTables, pattern: Pattern, diagnostics: ^[Diagnostic]) {
-    if pattern == {
-        .Variant(_, bindings, _, _) -> {
-            loop slot in bindings -> sema_casing_pattern_slot(tables, slot, diagnostics)
+sema_casing_pattern: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, pattern: PatternNode, diagnostics: ^[Diagnostic]) {
+    if ast_pattern_kind(tables, pattern) == {
+        .Variant -> {
+            variant_view: ast_pattern_variant(tables, pattern)
+            bindings: variant_view.bindings
+            loop slot in bindings { sema_casing_pattern_slot(type_table, ^type_delta, ast_names, tables, slot, ^diagnostics) }
         }
-        .Present(binding, binding_span, inner, _) | .Ok(binding, binding_span, inner, _) | .Err(binding, binding_span, inner, _) -> {
-            if inner == .Val(nested) -> sema_casing_pattern(tables, nested, diagnostics) else {
-                sema_casing_snake(binding, binding_span, "pattern binding", diagnostics)
+        .Present -> {
+            present_view: ast_pattern_present(tables, pattern)
+            binding: present_view.binding
+            binding_span: present_view.binding_span
+            inner: present_view.inner
+            if inner == .Val(nested) { sema_casing_pattern(type_table, ^type_delta, ast_names, tables, nested, ^diagnostics) } else {
+                sema_casing_snake(ast_name_text(ast_names, binding), binding_span, "pattern binding", ^diagnostics)
             }
         }
-        .Or(alternatives, _) -> {
+        .Ok -> {
+            ok_view: ast_pattern_ok(tables, pattern)
+            binding: ok_view.binding
+            binding_span: ok_view.binding_span
+            inner: ok_view.inner
+            if inner == .Val(nested) { sema_casing_pattern(type_table, ^type_delta, ast_names, tables, nested, ^diagnostics) } else {
+                sema_casing_snake(ast_name_text(ast_names, binding), binding_span, "pattern binding", ^diagnostics)
+            }
+        }
+        .Err -> {
+            err_view: ast_pattern_err(tables, pattern)
+            binding: err_view.binding
+            binding_span: err_view.binding_span
+            inner: err_view.inner
+            if inner == .Val(nested) { sema_casing_pattern(type_table, ^type_delta, ast_names, tables, nested, ^diagnostics) } else {
+                sema_casing_snake(ast_name_text(ast_names, binding), binding_span, "pattern binding", ^diagnostics)
+            }
+        }
+        .Or -> {
+            or_view: ast_pattern_or(tables, pattern)
+            alternatives: or_view.alternatives
             loop alternative in alternatives {
-                sema_casing_pattern(tables, alternative, diagnostics)
+                sema_casing_pattern(type_table, ^type_delta, ast_names, tables, alternative, ^diagnostics)
             }
         }
-        .Struct(fields, _, _, _) -> {
+        .Struct -> {
+            struct_view: ast_pattern_struct(tables, pattern)
+            fields: struct_view.fields
             loop field in fields {
                 if field == {
                     .Bind(_, _, local, local_span) -> {
-                        sema_casing_snake(local, local_span, "pattern binding", diagnostics)
+                        sema_casing_snake(ast_name_text(ast_names, local), local_span, "pattern binding", ^diagnostics)
                     }
-                    .Value(_, _, value) -> { sema_casing_expr(tables, value, diagnostics) }
-                    .Nested(_, _, nested) -> sema_casing_pattern(tables, nested, diagnostics)
+                    .Value(_, _, value) -> { sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics) }
+                    .Nested(_, _, nested) -> sema_casing_pattern(type_table, ^type_delta, ast_names, tables, nested, ^diagnostics)
                 }
             }
         }
-        .List(items, rest, _) -> {
-            loop item in items -> sema_casing_pattern_slot(tables, item, diagnostics)
+        .List -> {
+            list_view: ast_pattern_list(tables, pattern)
+            items: list_view.items
+            rest: list_view.rest
+            loop item in items { sema_casing_pattern_slot(type_table, ^type_delta, ast_names, tables, item, ^diagnostics) }
             if rest == .Val(tail) && tail.name == .Val(binding) {
-                sema_casing_snake(binding.name, binding.span, "pattern binding", diagnostics)
+                sema_casing_snake(ast_name_text(ast_names, binding.name), binding.span, "pattern binding", ^diagnostics)
             }
         }
-        .Map(entries, _, _) -> {
+        .Map -> {
+            map_view: ast_pattern_map(tables, pattern)
+            entries: map_view.entries
             loop entry in entries {
-                sema_casing_expr(tables, entry.key, diagnostics)
-                sema_casing_pattern_slot(tables, entry.slot, diagnostics)
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, entry.key, ^diagnostics)
+                sema_casing_pattern_slot(type_table, ^type_delta, ast_names, tables, entry.slot, ^diagnostics)
             }
         }
-        .StrMatch(parts, _) -> { sema_casing_str_match_holes(parts, diagnostics) }
-        .BinMatch(parts, _) -> sema_casing_bin_match_holes(parts, diagnostics)
-        .Absent(_) | .Range(_, _, _) -> {}
+        .StrMatch -> {
+            str_match_view: ast_pattern_str_match(tables, pattern)
+            parts: str_match_view.parts
+            sema_casing_str_match_holes(ast_names, parts.copy(), ^diagnostics)
+        }
+        .BinMatch -> {
+            bin_match_view: ast_pattern_bin_match(tables, pattern)
+            parts: bin_match_view.parts
+            sema_casing_bin_match_holes(ast_names, parts.copy(), ^diagnostics)
+        }
+        .Absent | .Range -> {}
     }
 }
 
-sema_casing_pattern_slot: fn(tables: ASTTables, slot: PatSlot, diagnostics: ^[Diagnostic]) {
+sema_casing_pattern_slot: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, slot: PatSlot, diagnostics: ^[Diagnostic]) {
     if slot == {
-        .Bind(name, span) -> { sema_casing_snake(name, span, "pattern binding", diagnostics) }
-        .Nested(nested) -> { sema_casing_pattern(tables, nested, diagnostics) }
+        .Bind(name, span) -> { sema_casing_snake(ast_name_text(ast_names, name), span, "pattern binding", ^diagnostics) }
+        .Nested(nested) -> { sema_casing_pattern(type_table, ^type_delta, ast_names, tables, nested, ^diagnostics) }
         // `field: slot` binds what its slot binds.
-        .Named(_, _, inner) -> { sema_casing_pattern_slot(tables, inner, diagnostics) }
-        .Value(value) -> sema_casing_expr(tables, value, diagnostics)
+        .Named(_, _, inner) -> { sema_casing_pattern_slot(type_table, ^type_delta, ast_names, tables, inner, ^diagnostics) }
+        .Value(value) -> sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics)
         .Wildcard | .Range(_, _) | .Rest(_) -> {}
     }
 }
 
-sema_casing_call_args: fn(tables: ASTTables, args: [CallArg], diagnostics: ^[Diagnostic]) {
-    loop arg in args -> sema_casing_expr(tables, arg.expr, diagnostics)
+sema_casing_call_args: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, args: [CallArg], diagnostics: ^[Diagnostic]) {
+    loop arg in args { sema_casing_expr(type_table, ^type_delta, ast_names, tables, arg.expr, ^diagnostics) }
 }
 
-sema_casing_typed_literal: fn(tables: ASTTables, body: TypedLitBody, diagnostics: ^[Diagnostic]) {
+sema_casing_typed_literal: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: TypedLitBody, diagnostics: ^[Diagnostic]) {
     if body == {
         .Fields(fields) -> {
-            loop field in fields -> sema_casing_expr(tables, field.value, diagnostics)
+            loop field in fields { sema_casing_expr(type_table, ^type_delta, ast_names, tables, field.value, ^diagnostics) }
         }
         .Elements(elements) -> {
-            loop value in elements -> sema_casing_expr(tables, value, diagnostics)
+            loop value in elements { sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics) }
         }
         .Entries(entries) -> {
             loop entry in entries {
-                sema_casing_expr(tables, entry.key, diagnostics)
-                sema_casing_expr(tables, entry.value, diagnostics)
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, entry.key, ^diagnostics)
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, entry.value, ^diagnostics)
             }
         }
-        .Value(value) -> sema_casing_expr(tables, value, diagnostics)
+        .Value(value) -> sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics)
         .ByteText(_) | .Empty -> {}
     }
 }
 
-sema_casing_expr: fn(tables: ASTTables, expr: Expr, diagnostics: ^[Diagnostic]) {
-    if expr == {
-        .Str(parts, _, _) -> {
+sema_casing_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode, diagnostics: ^[Diagnostic]) {
+    if ast_expr_kind(tables, expr) == {
+        .Str -> {
+            str_view: ast_expr_str(tables, expr)
+            parts: str_view.parts
             loop part in parts {
-                if part == .Interp(value, _) -> sema_casing_expr(tables, value, diagnostics)
+                if part == .Interp(value, _) { sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics) }
             }
         }
-        .StrMatchLit(parts, _, _) -> { sema_casing_str_match_holes(parts, diagnostics) }
-        .BinMatchLit(parts, _, _) -> { sema_casing_bin_match_holes(parts, diagnostics) }
-        .Call(call, _) -> sema_casing_call_args(tables, call.args, diagnostics)
-        .Unary(_, inner, _, _) | .Deref(inner, _, _) | .RawOf(inner, _, _) | .Copy(inner, _, _) | .Place(inner, _, _, _) | .Field(inner, _, _, _) | .Tainted(inner, _, _, _) | .Present(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) | .Paren(inner, _, _) | .Spread(inner, _, _) -> {
-            sema_casing_expr(tables, inner, diagnostics)
+        .StrMatchLit -> {
+            str_match_lit_view: ast_expr_str_match_lit(tables, expr)
+            parts: str_match_lit_view.parts
+            sema_casing_str_match_holes(ast_names, parts.copy(), ^diagnostics)
         }
-        .Try(inner, _, _, context, _) -> {
-            sema_casing_expr(tables, inner, diagnostics)
-            if context == .Val(note) -> sema_casing_expr(tables, note, diagnostics)
+        .BinMatchLit -> {
+            bin_match_lit_view: ast_expr_bin_match_lit(tables, expr)
+            parts: bin_match_lit_view.parts
+            sema_casing_bin_match_holes(ast_names, parts.copy(), ^diagnostics)
         }
-        .MemberSpread(base, _, _, _) | .OptField(base, _, _, _, _, _) -> {
-            sema_casing_expr(tables, base, diagnostics)
+        .Call -> {
+            call_view: ast_expr_call(tables, expr)
+            call: call_view.call
+            sema_casing_call_args(type_table, ^type_delta, ast_names, tables, call.args, ^diagnostics)
         }
-        .MethodCall(receiver, _, _, _, _, args, _) | .OptMethodCall(receiver, _, _, _, args, _, _) -> {
-            sema_casing_expr(tables, receiver, diagnostics)
-            sema_casing_call_args(tables, args, diagnostics)
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expr)
+            inner: unary_view.operand
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, inner, ^diagnostics)
         }
-        .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields -> sema_casing_expr(tables, field.value, diagnostics)
+        .Deref -> {
+            deref_view: ast_expr_deref(tables, expr)
+            inner: deref_view.value
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, inner, ^diagnostics)
         }
-        .TypedLit(_, body, _, _) -> { sema_casing_typed_literal(tables, body, diagnostics) }
-        .EnumLit(_, _, _, args, _, _, _) -> {
+        .RawOf -> {
+            raw_of_view: ast_expr_raw_of(tables, expr)
+            inner: raw_of_view.value
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, inner, ^diagnostics)
+        }
+        .Copy -> {
+            copy_view: ast_expr_copy(tables, expr)
+            inner: copy_view.value
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, inner, ^diagnostics)
+        }
+        .Place -> {
+            place_view: ast_expr_place(tables, expr)
+            inner: place_view.value
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, inner, ^diagnostics)
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, expr)
+            inner: field_view.base
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, inner, ^diagnostics)
+        }
+        .Tainted -> {
+            tainted_view: ast_expr_tainted(tables, expr)
+            inner: tainted_view.value
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, inner, ^diagnostics)
+        }
+        .Present -> {
+            present_view: ast_expr_present(tables, expr)
+            inner: present_view.value
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, inner, ^diagnostics)
+        }
+        .Ok -> {
+            ok_view: ast_expr_ok(tables, expr)
+            inner: ok_view.value
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, inner, ^diagnostics)
+        }
+        .Err -> {
+            err_view: ast_expr_err(tables, expr)
+            inner: err_view.value
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, inner, ^diagnostics)
+        }
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, expr)
+            inner: paren_view.value
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, inner, ^diagnostics)
+        }
+        .Spread -> {
+            spread_view: ast_expr_spread(tables, expr)
+            inner: spread_view.value
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, inner, ^diagnostics)
+        }
+        .Try -> {
+            try_view: ast_expr_try(tables, expr)
+            inner: try_view.value
+            context: try_view.context
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, inner, ^diagnostics)
+            if context == .Val(note) { sema_casing_expr(type_table, ^type_delta, ast_names, tables, note, ^diagnostics) }
+        }
+        .MemberSpread -> {
+            member_spread_view: ast_expr_member_spread(tables, expr)
+            base: member_spread_view.base
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, base, ^diagnostics)
+        }
+        .OptField -> {
+            opt_field_view: ast_expr_opt_field(tables, expr)
+            base: opt_field_view.base
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, base, ^diagnostics)
+        }
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expr)
+            receiver: method_call_view.receiver
+            args: method_call_view.args
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, receiver, ^diagnostics)
+            sema_casing_call_args(type_table, ^type_delta, ast_names, tables, args.copy(), ^diagnostics)
+        }
+        .OptMethodCall -> {
+            opt_method_call_view: ast_expr_opt_method_call(tables, expr)
+            receiver: opt_method_call_view.receiver
+            args: opt_method_call_view.args
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, receiver, ^diagnostics)
+            sema_casing_call_args(type_table, ^type_delta, ast_names, tables, args.copy(), ^diagnostics)
+        }
+        .StructLit -> {
+            struct_lit_view: ast_expr_struct_lit(tables, expr)
+            fields: struct_lit_view.fields
+            loop field in fields { sema_casing_expr(type_table, ^type_delta, ast_names, tables, field.value, ^diagnostics) }
+        }
+        .TypedLit -> {
+            typed_lit_view: ast_expr_typed_lit(tables, expr)
+            body: typed_lit_view.body
+            sema_casing_typed_literal(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
+        }
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, expr)
+            args: enum_lit_view.args
             loop arg in args {
                 if arg == {
-                    .Positional(value) -> { sema_casing_expr(tables, value, diagnostics) }
-                    .Named(_, value) -> sema_casing_expr(tables, value, diagnostics)
+                    .Positional(value) -> { sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics) }
+                    .Named(_, value) -> sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics)
                 }
             }
         }
-        .OrFallback(value, fallback, _, _, _) -> {
-            sema_casing_expr(tables, value, diagnostics)
+        .OrFallback -> {
+            or_fallback_view: ast_expr_or_fallback(tables, expr)
+            value: or_fallback_view.value
+            fallback: or_fallback_view.fallback
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics)
             if fallback == {
-                .Value(other) -> { sema_casing_expr(tables, other, diagnostics) }
+                .Value(other) -> { sema_casing_expr(type_table, ^type_delta, ast_names, tables, other, ^diagnostics) }
                 .Return(result, _) -> {
-                    if result == .Val(other) -> sema_casing_expr(tables, other, diagnostics)
+                    if result == .Val(other) { sema_casing_expr(type_table, ^type_delta, ast_names, tables, other, ^diagnostics) }
                 }
                 .Block(body, result, _) -> {
-                    sema_casing_stmts(tables, body, diagnostics)
-                    if result == .Val(other) -> sema_casing_expr(tables, other, diagnostics)
+                    sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
+                    if result == .Val(other) { sema_casing_expr(type_table, ^type_delta, ast_names, tables, other, ^diagnostics) }
                 }
-                .Panic(_, args) -> sema_casing_call_args(tables, args, diagnostics)
+                .Panic(_, args) -> sema_casing_call_args(type_table, ^type_delta, ast_names, tables, args, ^diagnostics)
                 .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
         }
-        .PatternTest(subject, tested, _, _) -> {
-            sema_casing_expr(tables, subject, diagnostics)
-            sema_casing_pattern(tables, tested, diagnostics)
+        .PatternTest -> {
+            pattern_test_view: ast_expr_pattern_test(tables, expr)
+            subject: pattern_test_view.subject
+            tested: pattern_test_view.pattern
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, subject, ^diagnostics)
+            sema_casing_pattern(type_table, ^type_delta, ast_names, tables, tested, ^diagnostics)
         }
-        .Binary(_, left, right, _, _) -> {
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expr)
+            left: binary_view.left
+            right: binary_view.right
             loop operand in expr_binary_operands(tables, left, right) {
-                sema_casing_expr(tables, operand, diagnostics)
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, operand, ^diagnostics)
             }
         }
-        .CompareChain(operands, _, _, _, _) | .ListLit(operands, _, _) -> {
-            loop value in operands -> sema_casing_expr(tables, value, diagnostics)
+        .CompareChain -> {
+            compare_chain_view: ast_expr_compare_chain(tables, expr)
+            operands: compare_chain_view.operands
+            loop value in operands { sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics) }
         }
-        .TupleLit(fields, _, _, _) -> {
-            loop field in fields -> sema_casing_expr(tables, field.value, diagnostics)
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(tables, expr)
+            operands: list_lit_view.elements
+            loop value in operands { sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics) }
         }
-        .MapLit(entries, _, _) -> {
+        .TupleLit -> {
+            tuple_lit_view: ast_expr_tuple_lit(tables, expr)
+            fields: tuple_lit_view.fields
+            loop field in fields { sema_casing_expr(type_table, ^type_delta, ast_names, tables, field.value, ^diagnostics) }
+        }
+        .MapLit -> {
+            map_lit_view: ast_expr_map_lit(tables, expr)
+            entries: map_lit_view.entries
             loop entry in entries {
-                sema_casing_expr(tables, entry.key, diagnostics)
-                sema_casing_expr(tables, entry.value, diagnostics)
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, entry.key, ^diagnostics)
+                sema_casing_expr(type_table, ^type_delta, ast_names, tables, entry.value, ^diagnostics)
             }
         }
-        .Index(base, index, _, _, _) -> {
-            sema_casing_expr(tables, base, diagnostics)
-            sema_casing_expr(tables, index, diagnostics)
+        .Index -> {
+            index_view: ast_expr_index(tables, expr)
+            base: index_view.base
+            index: index_view.index
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, base, ^diagnostics)
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, index, ^diagnostics)
         }
-        .Slice(base, start, end, range, _, _) -> {
-            sema_casing_expr(tables, base, diagnostics)
+        .Slice -> {
+            slice_view: ast_expr_slice(tables, expr)
+            base: slice_view.base
+            start: slice_view.start
+            end: slice_view.end
+            range: slice_view.range
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, base, ^diagnostics)
             if range == {
-                .Val(value) -> { sema_casing_expr(tables, value, diagnostics) }
+                .Val(value) -> { sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics) }
                 .None -> {
-                    sema_casing_expr(tables, start, diagnostics)
-                    sema_casing_expr(tables, end, diagnostics)
+                    sema_casing_expr(type_table, ^type_delta, ast_names, tables, start, ^diagnostics)
+                    sema_casing_expr(type_table, ^type_delta, ast_names, tables, end, ^diagnostics)
                 }
             }
         }
-        .Range(start, end, _, _, _) -> {
-            sema_casing_expr(tables, start, diagnostics)
-            sema_casing_expr(tables, end, diagnostics)
+        .Range -> {
+            range_view: ast_expr_range(tables, expr)
+            start: range_view.start
+            end: range_view.end
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, start, ^diagnostics)
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, end, ^diagnostics)
         }
-        .CallValue(callee, args, _, _) -> {
-            sema_casing_expr(tables, callee, diagnostics)
-            sema_casing_call_args(tables, args, diagnostics)
+        .CallValue -> {
+            call_value_view: ast_expr_call_value(tables, expr)
+            callee: call_value_view.callee
+            args: call_value_view.args
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, callee, ^diagnostics)
+            sema_casing_call_args(type_table, ^type_delta, ast_names, tables, args.copy(), ^diagnostics)
         }
-        .Lambda(lambda, _) -> {
+        .Lambda -> {
+            lambda_view: ast_expr_lambda(tables, expr)
+            lambda: lambda_view.lambda
             loop parameter in lambda.params {
-                sema_casing_snake(parameter.name, parameter.name_span, "lambda parameter", diagnostics)
+                sema_casing_snake(ast_name_text(ast_names, parameter.name), parameter.name_span, "lambda parameter", ^diagnostics)
             }
             if lambda.body == {
-                .Expr(value) -> { sema_casing_expr(tables, value, diagnostics) }
-                .Block(body) -> sema_casing_stmts(tables, body, diagnostics)
+                .Expr(value) -> { sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics) }
+                .Block(body) -> sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
         }
-        .If(cond, then_body, then_value, else_body, else_value, _, _) -> {
-            sema_casing_expr(tables, cond, diagnostics)
-            sema_casing_stmts(tables, then_body, diagnostics)
-            sema_casing_expr(tables, then_value, diagnostics)
-            sema_casing_stmts(tables, else_body, diagnostics)
-            sema_casing_expr(tables, else_value, diagnostics)
+        .If -> {
+            if_view: ast_expr_if(tables, expr)
+            cond: if_view.cond
+            then_body: if_view.then_body
+            then_value: if_view.then_value
+            else_body: if_view.else_body
+            else_value: if_view.else_value
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, cond, ^diagnostics)
+            sema_casing_stmts(type_table, ^type_delta, ast_names, tables, then_body.copy(), ^diagnostics)
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, then_value, ^diagnostics)
+            sema_casing_stmts(type_table, ^type_delta, ast_names, tables, else_body.copy(), ^diagnostics)
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, else_value, ^diagnostics)
         }
-        .PtrFromAddr(_, _, _, addr, _, _) -> { sema_casing_expr(tables, addr, diagnostics) }
-        .Pipe(head, steps, _, _) -> {
-            sema_casing_expr(tables, head, diagnostics)
-            loop step in steps -> sema_casing_expr(tables, step.value, diagnostics)
+        .PtrFromAddr -> {
+            ptr_from_addr_view: ast_expr_ptr_from_addr(tables, expr)
+            addr: ptr_from_addr_view.addr
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, addr, ^diagnostics)
         }
-        .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .Ident(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Pipe -> {
+            pipe_view: ast_expr_pipe(tables, expr)
+            head: pipe_view.head
+            steps: pipe_view.steps
+            sema_casing_expr(type_table, ^type_delta, ast_names, tables, head, ^diagnostics)
+            loop step in steps { sema_casing_expr(type_table, ^type_delta, ast_names, tables, step.value, ^diagnostics) }
+        }
+        .Int | .Float | .Bool | .Unit | .Char | .Ident | .UnitLit | .Absent | .Todo | .NoElse | .ComptimeName | .TypeValue -> {}
     }
 }
 
 // Every E0357 for one parsed source file: import aliases, declarations and
 // every binding site reachable from their bodies. A module binding that
-// declares a grammar (sema_grammar_declaring_binding) is named as the
-// PascalCase type of its start rule, not as an ALL_CAPS constant.
-sema_casing_program: fn(program: Program, diagnostics: ^[Diagnostic]) {
+// expands into declared types (`ExpandItems`) is named in PascalCase rather
+// than as an ALL_CAPS constant.
+sema_casing_program: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, program: Program, diagnostics: ^[Diagnostic], expand_bindings: [String]{[String]{}}) {
     loop declaration in program.imports {
-        if declaration.alias != "" {
-            sema_casing_snake(declaration.alias, declaration.alias_span, "module alias", diagnostics)
+        if declaration.alias != name_empty() {
+            sema_casing_snake(ast_name_text(ast_names, declaration.alias), declaration.alias_span, "module alias", ^diagnostics)
         }
         if declaration.kind == {
-            .Module(name, span) -> { sema_casing_snake(name, span, "module", diagnostics) }
+            .Module(name, span) -> { sema_casing_snake(ast_name_text(ast_names, name), span, "module", ^diagnostics) }
             .Unqualified(module_alias, module_alias_span, _, _, _) -> {
-                sema_casing_snake(module_alias, module_alias_span, "module alias", diagnostics)
+                sema_casing_snake(ast_name_text(ast_names, module_alias), module_alias_span, "module alias", ^diagnostics)
             }
             .File(_, _) -> {}
         }
     }
     loop item in program.items {
-        if item == .Const(definition) && sema_grammar_declaring_binding(program.imports, definition) {
-            sema_casing_pascal(definition.name, definition.name_span, "grammar", diagnostics)
-            sema_casing_expr(program.tables, definition.value, diagnostics)
-            next
+        if item == .Const(definition) && expand_bindings.contains(ast_name_text(ast_names, definition.name)) {
+            sema_casing_pascal(ast_name_text(ast_names, definition.name), definition.name_span, "type", ^diagnostics)
+            sema_casing_expr(type_table, ^type_delta, ast_names, program.tables, definition.value, ^diagnostics)
+            skip
         }
-        sema_casing_item(program.tables, item, diagnostics)
+        sema_casing_item(type_table, ^type_delta, ast_names, program.tables, item, ^diagnostics)
     }
 }

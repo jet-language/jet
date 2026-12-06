@@ -12,7 +12,7 @@
 // the one the CLI left, so C opens it as its own file (Jet to C).
 package: {
     name: "db_file_format"
-    authority: { allow: [DB, DB.Read, DB.Write, FS, Env, Time, IO, Mem.Alloc] }
+    authority: { allow: [DB, DB.Add, DB.Read, DB.Replace, FS, Env, Time, IO] }
 }
 
 use {
@@ -25,48 +25,48 @@ BASE: "DBFileFormatBase.sqlite"
 AFTER: "DBFileFormatAfter.sqlite"
 
 WRITES: [SQL]{
-    SQL{"INSERT INTO item (id, name, ratio, body) VALUES (1000, 'From Jet', 4.5, X'4A4554')"},
-    SQL{"UPDATE item SET ratio = ratio * 2, name = name || ' Updated' WHERE id % 7 = 0"},
-    SQL{"DELETE FROM item WHERE id BETWEEN 100 AND 180"},
+    SQL{INSERT INTO item (id, name, ratio, body) VALUES (1000, 'From Jet', 4.5, X'4A4554')},
+    SQL{UPDATE item SET ratio = ratio * 2, name = name || ' Updated' WHERE id % 7 = 0},
+    SQL{DELETE FROM item WHERE id BETWEEN 100 AND 180},
 }
 
 // Print the row count, the id sum and a few rows, so a read through the
 // engine shows what the file holds.
 summary: fn(scope: db.DBScope, label: String) {
-    totals: scope.query(SQL{"SELECT count(*) AS n, sum(id) AS total FROM item"}) ?? panic("{label} totals: {err.message()}")
+    totals: scope.query(SQL{SELECT count(*) AS n, sum(id) AS total FROM item}) !! panic("{label} totals: {err.message()}")
     loop row in totals {
-        print("{label}: {db.row_int(row, "n") ?? panic("n")} rows, id sum {db.row_int(row, "total") ?? panic("total")}")
+        print("{label}: {db.row_int(row, "n") !! panic("n")} rows, id sum {db.row_int(row, "total") !! panic("total")}")
     }
-    rows: scope.query(SQL{"SELECT id, name, ratio, length(body) AS size FROM item WHERE id IN (1, 7, 99, 401, 1000) ORDER BY id"}) ?? panic("{label} rows: {err.message()}")
+    rows: scope.query(SQL{SELECT id, name, ratio, length(body) AS size FROM item WHERE id IN (1, 7, 99, 401, 1000) ORDER BY id}) !! panic("{label} rows: {err.message()}")
     loop row in rows {
-        id: db.row_int(row, "id") ?? panic("id")
-        name: db.row_text(row, "name") ?? panic("name")
-        ratio: db.row_float(row, "ratio") ?? panic("ratio")
-        size: db.row_int(row, "size") ?? panic("size")
+        id: db.row_int(row, "id") !! panic("id")
+        name: db.row_text(row, "name") !! panic("name")
+        ratio: db.row_float(row, "ratio") !! panic("ratio")
+        size: db.row_int(row, "size") !! panic("size")
         print("  {id}|{name}|{ratio}|{size} body bytes")
     }
-    indexed: scope.query(SQL{"SELECT id FROM item WHERE name = 'Item 0014 Updated'"}) ?? panic("{label} index: {err.message()}")
+    indexed: scope.query(SQL{SELECT id FROM item WHERE name = 'Item 0014 Updated'}) !! panic("{label} index: {err.message()}")
     print("  Rows the index finds for 'Item 0014 Updated': {indexed.len()}")
 }
 
 run: fn() {
-    dir: fs.mkdtemp("db_file_format") ?? panic("temporary directory: {err}")
+    dir: fs.mkdtemp("db_file_format") !! panic("temporary directory: {err}")
     path: fs.join(dir, "Shared.sqlite")
-    fs.copy(BASE, path) ?? panic("copy: {err}")
+    fs.copy(BASE, path) !! panic("copy: {err}")
     conn: db.open(path)
-    policy: db.policy("item", "true") ?? panic("policy")
+    policy: db.policy("item", "true") !! panic("policy")
     scope: conn.with_policy(policy, "owner")
     summary(scope, "C wrote")
     loop statement in WRITES {
-        changed: scope.execute(statement) ?? panic("write: {err.message()}")
+        changed: scope.execute(statement) !! panic("write: {err.message()}")
         print("Jet changed {changed} rows")
     }
     summary(scope, "Jet wrote")
     print("Closed: {conn.close()}")
-    bytes: fs.read_bytes(path) ?? panic("read: {err}")
-    expected: fs.read_bytes(AFTER) ?? panic("read: {err}")
+    bytes: fs.read_bytes(path) !! panic("read: {err}")
+    expected: fs.read_bytes(AFTER) !! panic("read: {err}")
     print("The header's file-format bytes 18 and 19 are {bytes[18]} and {bytes[19]} (1 is the rollback journal)")
     print("A journal is left: {fs.exists("{path}-journal")}")
     print("Jet's file is byte-identical to the file C wrote: {bytes == expected}")
-    fs.remove_all(dir) ?? panic("cleanup: {err}")
+    fs.remove_all(dir) !! panic("cleanup: {err}")
 }

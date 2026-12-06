@@ -7,7 +7,7 @@
 // one, keeps its bytes.
 package: {
     name: "strings_refill_in_place"
-    authority: { allow: [FS.Read, FS.Write] }
+    authority: { allow: [FS.Add, FS.Read, FS.Replace] }
 }
 
 use files: core.files
@@ -19,11 +19,11 @@ CHUNKS: 50
 SIZE: CHUNK * CHUNKS
 
 status_kb: fn(field: String) -> Int {
-    status: files.read("/proc/self/status") ?? panic("read /proc/self/status")
+    status: files.read("/proc/self/status") !! panic("read /proc/self/status")
     loop line in status.split("\n") {
-        if !line.starts_with(field) -> next
+        if !line.starts_with(field) { skip }
         loop part in line.slice(field.len(), line.len()).trim().split(" ") {
-            if part.len() > 0 -> return Int.parse(part.copy()) ?? panic("{field} field")
+            if part.len() > 0 { return Int.parse(part.copy()) !! panic("{field} field") }
         }
     }
     panic("no {field} line")
@@ -31,13 +31,13 @@ status_kb: fn(field: String) -> Int {
 
 fill: fn(out: ^String, chunk: String) {
     out = ""
-    loop _ in 0..<CHUNKS -> out += chunk
+    loop _ in 0..<CHUNKS { out += chunk }
 }
 
 render_into: fn(out: ^String, seed: Int) {
     out = ""
     loop i in 0..<(3 + seed % 4) {
-        if (seed + i) % 2 == 0 -> out += "ab" else -> out += "xyz"
+        if (seed + i) % 2 == 0 { out += "ab" } else { out += "xyz" }
     }
 }
 
@@ -46,17 +46,17 @@ twice: fn(out: ^String) { out += out }
 run: fn() {
     ^text: ""
     loop i in 0..<4 {
-        render_into(text, i)
+        render_into(^text, i)
         print(text)
     }
     // Other owners keep their text when the place is emptied or grown.
-    keep: text.copy()
-    render_into(text, 5)
-    print("{keep} {text}")
-    shared: text
-    render_into(text, 6)
+    before: text.copy()
+    render_into(^text, 5)
+    print("{before} {text}")
+    shared: text.copy()
+    render_into(^text, 6)
     print("{shared} {text}")
-    twice(text)
+    twice(^text)
     print(text)
     // An owned local, emptied and refilled.
     ^local: "start"
@@ -74,11 +74,11 @@ run: fn() {
     // The second fill reuses the first fill's buffer.
     chunk: "c".repeat(CHUNK)
     ^out: ""
-    fill(out, chunk)
+    fill(^out, chunk)
     print(out.len())
-    files.write("/proc/self/clear_refs", "5") ?? panic("reset the peak resident set")
+    files.write("/proc/self/clear_refs", "5") !! panic("reset the peak resident set")
     start: status_kb("VmRSS:")
-    fill(out, chunk)
+    fill(^out, chunk)
     grown: status_kb("VmHWM:") - start
     print(out.len())
     if grown * 2048 > SIZE {

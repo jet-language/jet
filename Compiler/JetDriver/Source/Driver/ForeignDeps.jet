@@ -3,7 +3,7 @@
 use {
     core.collections.[Rows]
     jet_lexer.[lex_config, token_decoded, TOKEN_STRING, TOKEN_RAW_STRING]
-    jet_foundation.[AccessConvention, Diagnostic, SourceFile, Type, stable_id]
+    jet_foundation.[AccessConvention, Diagnostic, NameTable, SourceFile, Interner, Type, type_is_none, type_syntax, name_column, name_column_get, name_column_set, name_column_table, name_find, name_intern, name_table_sized, stable_id]
     jet_sema.[SemaGraphModuleResult]
 }
 
@@ -17,16 +17,16 @@ jet_driver_c_dependencies: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [J
     ^declarations: [JetDriverCDependency]{}
     ^diagnostics: [Diagnostic]{}
     loop index in 0..<snapshot.roots.len() {
-        package: jet_driver_parse_package_root(snapshot, index, diagnostics)
+        package: jet_driver_parse_package_root(snapshot, index, ^diagnostics)
         loop dependency in package.dependencies {
-            if !dependency.source.starts_with("c@") -> next
+            if !dependency.source.starts_with("c@") { skip }
             ^target: dependency.source.removeprefix("c@").trim()
             lexed: lex_config(target.bytes())
             tokens: lexed.tokens
             if tokens.len() > 0 && (tokens[0].kind == TOKEN_STRING || tokens[0].kind == TOKEN_RAW_STRING) {
                 target = token_decoded(lexed.tables, tokens[0])
             }
-            declarations.push(JetDriverCDependency{library: dependency.name, root: snapshot.roots[index].canonical_path, target: target})
+            declarations.push(JetDriverCDependency{library: dependency.name, root: snapshot.roots[index].canonical_path.copy(), target: target})
         }
     }
     declarations
@@ -91,7 +91,7 @@ JetDriverForeignLinkFacts: struct {
     providers: [JetDriverForeignProvider]{[JetDriverForeignProvider]{}},
 }
 
-jet_driver_foreign_link_empty: fn() -> JetDriverForeignLinkFacts Never! {
+jet_driver_foreign_link_empty: fn() -> JetDriverForeignLinkFacts {
     JetDriverForeignLinkFacts{libraries: [String]{}, direct_links: [String]{}, transitive_links: [String]{}, c_or_rust_rows: false, inline_c: [JetDriverInlineC]{}, declarations: [JetDriverForeignDeclaration]{}, providers: [JetDriverForeignProvider]{}}
 }
 
@@ -100,11 +100,14 @@ jet_driver_foreign_link_empty: fn() -> JetDriverForeignLinkFacts Never! {
 // x64_link_live_undefined), the C providers of their modules with those
 // providers' links, and the inline C bodies called. Only a live C or Rust
 // row needs the program's C platform. No live declaration leaves no closure.
-jet_driver_foreign_link_live: fn(facts: JetDriverForeignLinkFacts, live: [String:Bool]) -> JetDriverForeignLinkFacts Never! {
+jet_driver_foreign_link_live: fn(facts: JetDriverForeignLinkFacts, live: [String]) -> JetDriverForeignLinkFacts {
+    // Symbols are never empty, so the table's id 0 never answers.
+    ^live_names: name_table_sized(live.len() * 2 + 2)
+    loop symbol in live { ^_: name_intern(^live_names, symbol) }
     ^kept: jet_driver_foreign_link_empty()
     ^modules: [U32:Bool]{}
     loop declaration in facts.declarations {
-        if live.get(declaration.symbol) == None -> next
+        if declaration.symbol == "" || name_find(live_names, declaration.symbol) == None { skip }
         if declaration.language == "c" || declaration.language == "rust" {
             kept.c_or_rust_rows = true
         }
@@ -114,11 +117,11 @@ jet_driver_foreign_link_live: fn(facts: JetDriverForeignLinkFacts, live: [String
     ^direct: [String]{}
     ^transitive: [String]{}
     loop provider in facts.providers {
-        if modules.get(provider.module_identity.id) == None -> next
-        jet_driver_foreign_push_unique(kept.libraries, provider.library)
-        loop library in provider.direct_links -> jet_driver_foreign_push_unique(direct, library)
+        if modules.get(provider.module_identity.id) == None { skip }
+        jet_driver_foreign_push_unique(^kept.libraries, provider.library)
+        loop library in provider.direct_links { jet_driver_foreign_push_unique(^direct, library) }
         loop library in provider.transitive_links {
-            jet_driver_foreign_push_unique(transitive, library)
+            jet_driver_foreign_push_unique(^transitive, library)
         }
         kept.providers.push(provider.copy())
     }
@@ -126,40 +129,40 @@ jet_driver_foreign_link_live: fn(facts: JetDriverForeignLinkFacts, live: [String
     direct.sort()
     transitive.sort()
     loop library in transitive {
-        if !direct.contains(library) -> kept.transitive_links.push(library)
+        if !direct.contains(library) { kept.transitive_links.push(library) }
     }
     kept.direct_links = direct
     loop body in facts.inline_c {
-        if live.get(body.symbol) != None -> kept.inline_c.push(body.copy())
+        if body.symbol != "" && name_find(live_names, body.symbol) != None { kept.inline_c.push(body.copy()) }
     }
     kept
 }
 
 // The cache identity every C provider link unit carries.
-jet_driver_foreign_link_cache_identity: fn(facts: JetDriverForeignLinkFacts) -> String Never! {
+jet_driver_foreign_link_cache_identity: fn(facts: JetDriverForeignLinkFacts) -> String {
     "direct={facts.direct_links.join(",")};transitive={facts.transitive_links.join(",")}"
 }
 
-jet_driver_foreign_push_unique: fn(rows: ^[String], value: String) Never! {
-    if !rows.contains(value) -> rows.push(value.copy())
+jet_driver_foreign_push_unique: fn(rows: ^[String], value: String) {
+    if !rows.contains(value) { rows.push(value.copy()) }
 }
 
 // The language head before any `:`; every head other than C, C++ and
 // assembly (an inline body's `rust`, `zig`, ...) is Rust.
-jet_driver_foreign_language_head: fn(language: String) -> String Never! {
+jet_driver_foreign_language_head: fn(language: String) -> String {
     head: language.split(":").to_list()[0].lower()
-    if head == "c" -> return "c"
-    if head == "cpp" || head == "c++" -> return "cpp"
-    if head == "asm" || head == "assembly" -> return "asm"
+    if head == "c" { return "c" }
+    if head == "cpp" || head == "c++" { return "cpp" }
+    if head == "asm" || head == "assembly" { return "asm" }
     "rust"
 }
 
 // The triple-quoted body within `span` of the source file `path`.
-jet_driver_inline_c_body: fn(source_files: [SourceFile], path: String, start: Int, end: Int) -> String? Never! {
+jet_driver_inline_c_body: fn(source_files: [SourceFile], path: String, start: Int, end: Int) -> String? {
     loop source_file in source_files {
-        if source_file.path != path -> next
+        if source_file.path != path { skip }
         bytes: source_file.source.bytes()
-        if start < 0 || end < start || end > bytes.len() -> return None
+        if start < 0 || end < start || end > bytes.len() { return None }
         ^open: -1
         ^at: start
         loop at + 2 < end {
@@ -167,9 +170,9 @@ jet_driver_inline_c_body: fn(source_files: [SourceFile], path: String, start: In
                 if open < 0 {
                     open = at + 3
                     at += 3
-                    next
+                    skip
                 }
-                return Val(String.from_bytes(bytes.slice(open, at)) ?? return None)
+                return Val(String.from_bytes(bytes.slice(open, at)) !! return None)
             }
             at += 1
         }
@@ -179,9 +182,11 @@ jet_driver_inline_c_body: fn(source_files: [SourceFile], path: String, start: In
 }
 
 // The newline offsets of each source file a foreign row names, in order,
-// scanned once per file: `files` gives a path's row of `newlines`.
+// scanned once per file: a path's id in `paths` binds its row of `newlines`
+// in `slots`.
 JetDriverForeignLines: struct {
-    files: [String:Int]{[String:Int]{}},
+    paths: NameTable{name_column_table()},
+    slots: [Int]{name_column()},
     newlines: [[Int]]{[[Int]]{}},
 }
 
@@ -189,22 +194,22 @@ JetDriverForeignLines: struct {
 // `source_files` with that path); 0 when the file is not among them. The
 // file's newlines are scanned into `lines` the first time a row names it, so
 // each row is a binary search instead of a scan from the file's start.
-jet_driver_foreign_line: fn(lines: ^JetDriverForeignLines, source_files: [SourceFile], path: String, offset: Int) -> Int Never! {
-    ^slot: lines.files.get(path) ?? -1
+jet_driver_foreign_line: fn(lines: ^JetDriverForeignLines, source_files: [SourceFile], path: String, offset: Int) -> Int {
+    ^slot: name_column_get(lines.paths, lines.slots, path) ?? -1
     if slot < 0 {
         found: loop (index, source_file) in source_files {
             if source_file.path == path {
                 break index
             }
         } ?? -1
-        if found < 0 -> return 0
+        if found < 0 { return 0 }
         ^positions: [Int]{}
         bytes: source_files[found].source.bytes()
         loop at in 0..<bytes.len() {
-            if bytes[at] == (U8{10}) -> positions.push(at)
+            if bytes[at] == (U8{10}) { positions.push(at) }
         }
         slot = lines.newlines.len()
-        lines.files[path] = slot
+        name_column_set(^lines.paths, ^lines.slots, path, slot)
         lines.newlines.push(positions)
     }
     // The newlines before `offset`: every newline is inside the file, so
@@ -215,7 +220,7 @@ jet_driver_foreign_line: fn(lines: ^JetDriverForeignLines, source_files: [Source
         middle: (low + high) /% 2
         if lines.newlines[slot][middle] < offset {
             low = middle + 1
-            next
+            skip
         }
         high = middle
     }
@@ -231,7 +236,7 @@ JetDriverForeignEntry: struct {
     module: Int,
 }
 
-jet_driver_foreign_link_facts: fn(modules: [SemaGraphModuleResult], source_files: [SourceFile]) -> JetDriverForeignLinkFacts Never! {
+jet_driver_foreign_link_facts: fn(modules: [SemaGraphModuleResult], source_files: [SourceFile], interner: Interner) -> JetDriverForeignLinkFacts {
     ^facts: jet_driver_foreign_link_empty()
     ^direct: [String]{}
     ^transitive: [String]{}
@@ -239,24 +244,24 @@ jet_driver_foreign_link_facts: fn(modules: [SemaGraphModuleResult], source_files
     ^entries: Rows<JetDriverForeignEntry>{}
     loop (module_index, semantic_module) in modules {
         loop provider in semantic_module.foreign_providers {
-            jet_driver_foreign_push_unique(facts.libraries, provider.library)
-            loop library in provider.direct_links -> jet_driver_foreign_push_unique(direct, library)
+            jet_driver_foreign_push_unique(^facts.libraries, provider.library)
+            loop library in provider.direct_links { jet_driver_foreign_push_unique(^direct, library) }
             loop library in provider.transitive_links {
-                jet_driver_foreign_push_unique(transitive, library)
+                jet_driver_foreign_push_unique(^transitive, library)
             }
-            facts.providers.push(JetDriverForeignProvider{module_identity: provider.module_identity, library: provider.library, direct_links: provider.direct_links, transitive_links: provider.transitive_links})
+            facts.providers.push(JetDriverForeignProvider{module_identity: provider.module_identity, library: provider.library.copy(), direct_links: provider.direct_links.copy(), transitive_links: provider.transitive_links.copy()})
         }
         loop (row_index, row) in semantic_module.foreign_functions {
             head: jet_driver_foreign_language_head(row.language)
-            if head == "c" || head == "rust" -> facts.c_or_rust_rows = true
-            ^_: entries.add(JetDriverForeignEntry{id: stable_id("foreign", row.key), key: row.key, row: row_index, module: module_index})
+            if head == "c" || head == "rust" { facts.c_or_rust_rows = true }
+            ^_: entries.add(JetDriverForeignEntry{id: stable_id("foreign", row.key), key: row.key.copy(), row: row_index, module: module_index})
         }
     }
     facts.libraries.sort()
     direct.sort()
     transitive.sort()
     loop library in transitive {
-        if !direct.contains(library) -> facts.transitive_links.push(library)
+        if !direct.contains(library) { facts.transitive_links.push(library) }
     }
     facts.direct_links = direct
     ids: entries.id
@@ -264,32 +269,32 @@ jet_driver_foreign_link_facts: fn(modules: [SemaGraphModuleResult], source_files
     rows: entries.row
     modules_of: entries.module
     ^order: [Int]{}
-    loop position in 0..<ids.len() -> order.push(position)
-    order.sort_by(fn(left: Int, right: Int) { if ids[left] != ids[right] -> ids[left] <=> ids[right] else -> keys[left] <=> keys[right] })
+    loop position in 0..<ids.len() { order.push(position) }
+    order.sort_by(fn(left: Int, right: Int) { if ids[left] != ids[right] { ids[left] <=> ids[right] } else { keys[left] <=> keys[right] } })
     ^lines: JetDriverForeignLines{}
     loop (index, position) in order {
         row: modules[modules_of[position]].foreign_functions[rows[position]]
         facts.declarations.push(
             JetDriverForeignDeclaration{
-                name: row.name,
+                name: row.name.copy(),
                 language: jet_driver_foreign_language_head(row.language),
-                symbol: row.symbol,
-                path: row.source_file,
-                line: jet_driver_foreign_line(lines, source_files, row.source_file, row.span.start),
+                symbol: row.symbol.copy(),
+                path: row.source_file.copy(),
+                line: jet_driver_foreign_line(^lines, source_files, row.source_file, row.span.start),
                 module_identity: row.module_identity,
             },
         )
-        if !row.path.starts_with("jet_ffi_") || row.symbol != "jet_inline_{row.path}" -> next
+        if !row.path.starts_with("jet_ffi_") || row.symbol != "jet_inline_{row.path}" { skip }
         head: jet_driver_foreign_language_head(row.language)
-        if head != "c" && head != "cpp" -> next
-        params: loop param in row.params -> JetDriverInlineCParam{ty: param.ty, write: param.convention == AccessConvention.Write}
+        if head != "c" && head != "cpp" { skip }
+        params: [loop param in row.params { JetDriverInlineCParam{ty: type_syntax(interner, param.ty), write: param.convention == AccessConvention.Write} }]
         facts.inline_c.push(
             JetDriverInlineC{
                 index: index,
-                name: row.name,
-                symbol: row.symbol,
+                name: row.name.copy(),
+                symbol: row.symbol.copy(),
                 params: params,
-                return_type: row.return_type,
+                return_type: if type_is_none(row.return_type) { None } else { Val(type_syntax(interner, row.return_type)) },
                 body: jet_driver_inline_c_body(source_files, row.source_file, row.span.start, row.span.end),
                 cpp: head == "cpp",
             },

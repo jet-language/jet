@@ -18,7 +18,7 @@ use {
         PLATFORM_ARCH_X64,
         PLATFORM_OS_LINUX,
     ]
-    jet_foundation.[CtValue, Expr, ImageLit, Span]
+    jet_foundation.[NameTable, ast_name_text, CtValue, ImageLit, Span, ASTTables, ExprNode, ast_expr_call, ast_expr_enum_lit, ast_expr_kind]
 }
 
 // The fields an `Image` record may carry besides `from:`/`target:`.
@@ -33,7 +33,7 @@ EnvModelImageField: enum {
     Entrypoint,
     User,
 
-    parse: fn(name: String) -> EnvModelImageField? Never! {
+    parse: fn(name: String) -> EnvModelImageField? {
         if name == {
             IMAGE_FIELD_KIND -> Val(EnvModelImageField.Kind)
             IMAGE_FIELD_EXPOSE -> Val(EnvModelImageField.Expose)
@@ -62,22 +62,23 @@ envmodel_check_platform: fn(os: String, arch: String, span: Span) -> String EnvM
 // and `base:`'s `oci(…)` a reference, so only the reference's argument is
 // computed; every other known field's value is computed whole. `from:` and
 // `target:` are names, and an unknown field is refused when the image is read.
-envmodel_plan_image: fn(plan: ^EnvValueProgram, lit: ImageLit, globals: [String:CtValue]) EnvModelEvalError! {
+envmodel_plan_image: fn(tables: ASTTables, plan: ^EnvValueProgram, lit: ImageLit, globals: [String:CtValue]) EnvModelEvalError! {
     siblings: [String:String]{}
     loop field in lit.fields {
         if field.value == .Other(expr) {
-            if EnvModelImageField.parse(field.name) == .Val(known) {
+            if EnvModelImageField.parse(ast_name_text(plan.names, field.name)) == .Val(known) {
                 if known == {
                     .Kind -> {}
                     .Base -> {
-                        if expr == .Call(call, _) {
-                            if call.name == IMAGE_BASE_FN && call.args.len() == 1 {
-                                envmodel_value_plan(plan, call.args[0].expr, siblings, globals)
+                        if ast_expr_kind(tables, expr) == .Call {
+                            call: ast_expr_call(tables, expr).call
+                            if ast_name_text(plan.names, call.name) == IMAGE_BASE_FN && call.args.len() == 1 {
+                                envmodel_value_plan(tables, ^plan, call.args[0].expr, siblings, globals)!
                             }
                         }
                     }
                     .Expose | .EnvVars | .Files | .Services | .Health | .Entrypoint | .User -> {
-                        envmodel_value_plan(plan, expr, siblings, globals)
+                        envmodel_value_plan(tables, ^plan, expr, siblings, globals)!
                     }
                 }
             }
@@ -90,7 +91,7 @@ envmodel_plan_image: fn(plan: ^EnvValueProgram, lit: ImageLit, globals: [String:
 // environment images. Every other field is rejected — `Image` stays a closed
 // record (unlike the open `Service`). The fields' values are the ones the
 // compiler computed (envmodel_plan_image).
-envmodel_evaluate_image: fn(path: String, lit: ImageLit, scope: ModuleEvalScope) -> ImagePlan EnvModelEvalError! {
+envmodel_evaluate_image: fn(tables: ASTTables, path: String, lit: ImageLit, scope: ModuleEvalScope) -> ImagePlan EnvModelEvalError! {
     ^from_name: String?{None}
     ^from_environment: false
     ^from_span: lit.span
@@ -111,44 +112,45 @@ envmodel_evaluate_image: fn(path: String, lit: ImageLit, scope: ModuleEvalScope)
                 from_span = span
                 if source == {
                     .Package(name) -> {
-                        from_name = Val(name)
+                        from_name = Val(ast_name_text(scope.names, name))
                         from_environment = false
                     }
                     .Environment(name) -> {
-                        from_name = Val(name)
+                        from_name = Val(ast_name_text(scope.names, name))
                         from_environment = true
                     }
                 }
             }
-            .Platform(os, arch, span) -> { target = Val(envmodel_check_platform(os, arch, span)) }
+            .Platform(os, arch, span) -> { target = Val(envmodel_check_platform(ast_name_text(scope.names, os), ast_name_text(scope.names, arch), span)!) }
             .Other(expr) -> {
-                known: EnvModelImageField.parse(field.name) ?? return Err(envmodel_image_bad_field(field.name, field.name_span))
+                fname: ast_name_text(scope.names, field.name)
+                known: EnvModelImageField.parse(fname) ?? return Err(envmodel_image_bad_field(fname, field.name_span))
                 if known == {
                     .Kind -> {
-                        kind_word = Val(envmodel_bare_enum_word(expr, field.name_span))
+                        kind_word = Val(envmodel_bare_enum_word(scope.names, tables, expr, field.name_span)!)
                         kind_span = field.name_span
                     }
-                    .Expose -> { expose = envmodel_eval_expose(expr, scope, field.name_span) }
-                    .EnvVars -> { env_vars = envmodel_eval_env_vars(expr, scope, field.name_span) }
-                    .Files -> { image_files = envmodel_eval_files(expr, scope, field.name_span) }
-                    .Base -> { base = Val(envmodel_eval_base(expr, scope, field.name_span)) }
+                    .Expose -> { expose = envmodel_eval_expose(tables, expr, scope, field.name_span)! }
+                    .EnvVars -> { env_vars = envmodel_eval_env_vars(tables, expr, scope, field.name_span)! }
+                    .Files -> { image_files = envmodel_eval_files(tables, expr, scope, field.name_span)! }
+                    .Base -> { base = Val(envmodel_eval_base(tables, expr, scope, field.name_span)!) }
                     .Services -> {
-                        services = envmodel_eval_names(expr, IMAGE_FIELD_SERVICES, scope, field.name_span)
+                        services = envmodel_eval_names(tables, expr, IMAGE_FIELD_SERVICES, scope, field.name_span)!
                     }
                     .Health -> {
-                        health = Val(envmodel_eval_string(expr, IMAGE_FIELD_HEALTH, scope, field.name_span))
+                        health = Val(envmodel_eval_string(tables, expr, IMAGE_FIELD_HEALTH, scope, field.name_span)!)
                     }
                     .Entrypoint -> {
-                        entrypoint = Val(envmodel_eval_string(expr, IMAGE_FIELD_ENTRYPOINT, scope, field.name_span))
+                        entrypoint = Val(envmodel_eval_string(tables, expr, IMAGE_FIELD_ENTRYPOINT, scope, field.name_span)!)
                     }
-                    .User -> user = Val(envmodel_eval_user(expr, scope, field.name_span))
+                    .User -> user = Val(envmodel_eval_user(tables, expr, scope, field.name_span)!)
                 }
             }
         }
     }
     from: from_name ?? return Err(envmodel_image_missing_from(lit.span))
     if kind_word == .Val(written) {
-        if written != IMAGE_KIND_OCI -> return Err(envmodel_image_unknown_kind(written, kind_span))
+        if written != IMAGE_KIND_OCI { return Err(envmodel_image_unknown_kind(written, kind_span)) }
     }
     // A package image has no environment to cross-compile for.
     if target != None && !from_environment {
@@ -156,7 +158,7 @@ envmodel_evaluate_image: fn(path: String, lit: ImageLit, scope: ModuleEvalScope)
     }
     Ok(
         ImagePlan{
-            name: path,
+            name: path.copy(),
             from: from,
             from_environment: from_environment,
             target: target,
@@ -172,15 +174,15 @@ envmodel_evaluate_image: fn(path: String, lit: ImageLit, scope: ModuleEvalScope)
     )
 }
 
-envmodel_eval_string: fn(expr: Expr, field: String, scope: ModuleEvalScope, span: Span) -> String EnvModelEvalError! {
-    if envmodel_value_of(expr, scope) == {
+envmodel_eval_string: fn(tables: ASTTables, expr: ExprNode, field: String, scope: ModuleEvalScope, span: Span) -> String EnvModelEvalError! {
+    if envmodel_value_of(tables, expr, scope)! == {
         .Str(text) -> Ok(text)
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> Err(envmodel_image_field_shape(field, "a string", span))
     }
 }
 
-envmodel_eval_names: fn(expr: Expr, field: String, scope: ModuleEvalScope, span: Span) -> [String] EnvModelEvalError! {
-    items: if envmodel_value_of(expr, scope) == {
+envmodel_eval_names: fn(tables: ASTTables, expr: ExprNode, field: String, scope: ModuleEvalScope, span: Span) -> [String] EnvModelEvalError! {
+    items: if envmodel_value_of(tables, expr, scope)! == {
         .List(items) -> items
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
             return Err(envmodel_image_field_shape(field, "a list of strings", span))
@@ -198,8 +200,8 @@ envmodel_eval_names: fn(expr: Expr, field: String, scope: ModuleEvalScope, span:
     Ok(names)
 }
 
-envmodel_eval_user: fn(expr: Expr, scope: ModuleEvalScope, span: Span) -> Int EnvModelEvalError! {
-    if envmodel_value_of(expr, scope) == {
+envmodel_eval_user: fn(tables: ASTTables, expr: ExprNode, scope: ModuleEvalScope, span: Span) -> Int EnvModelEvalError! {
+    if envmodel_value_of(tables, expr, scope)! == {
         .Int(number) -> {
             if number < 0 || number > 4294967295 {
                 return Err(envmodel_image_field_shape(IMAGE_FIELD_USER, "a non-negative integer", span))
@@ -214,12 +216,15 @@ envmodel_eval_user: fn(expr: Expr, scope: ModuleEvalScope, span: Span) -> Int En
 // with no arguments. Anything else (a call, a string, `.Foo(x)`) is a shape
 // error, not a semantic one — `envmodel_image_unknown_kind` covers a bare
 // word that just isn't `Oci`.
-envmodel_bare_enum_word: fn(expr: Expr, span: Span) -> String EnvModelEvalError! {
-    if expr == {
-        .EnumLit(_, variant, _, args, _, _, _) -> {
-            if args.len() == 0 -> return Ok(variant)
+envmodel_bare_enum_word: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode, span: Span) -> String EnvModelEvalError! {
+    if ast_expr_kind(tables, expr) == {
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, expr)
+            variant: enum_lit_view.variant
+            args: enum_lit_view.args
+            if args.len() == 0 { return Ok(ast_name_text(ast_names, variant)) }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
     Err(envmodel_image_field_shape(IMAGE_FIELD_KIND, "a bare leading-dot value, e.g. `kind: .Oci`", span))
 }
@@ -227,8 +232,8 @@ envmodel_bare_enum_word: fn(expr: Expr, span: Span) -> String EnvModelEvalError!
 // `expose: [Int]` — TCP ports, sorted + deduped so the OCI
 // config's `ExposedPorts` (and so the built image's digest) don't depend on
 // declaration order.
-envmodel_eval_expose: fn(expr: Expr, scope: ModuleEvalScope, span: Span) -> [Int] EnvModelEvalError! {
-    items: if envmodel_value_of(expr, scope) == {
+envmodel_eval_expose: fn(tables: ASTTables, expr: ExprNode, scope: ModuleEvalScope, span: Span) -> [Int] EnvModelEvalError! {
+    items: if envmodel_value_of(tables, expr, scope)! == {
         .List(items) -> items
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
             return Err(envmodel_image_field_shape(IMAGE_FIELD_EXPOSE, "a list of ports, e.g. `expose: [8080, 443]`", span))
@@ -250,15 +255,15 @@ envmodel_eval_expose: fn(expr: Expr, scope: ModuleEvalScope, span: Span) -> [Int
     ports.sort()
     ^unique: [Int]{}
     loop port in ports {
-        if unique.len() == 0 || unique[unique.len() - 1] != port -> unique.push(port)
+        if unique.len() == 0 || unique[unique.len() - 1] != port { unique.push(port) }
     }
     Ok(unique)
 }
 
 // `env_vars: [KEY: "value"]` — a map literal, sorted by key so the OCI
 // config doesn't depend on declaration order.
-envmodel_eval_env_vars: fn(expr: Expr, scope: ModuleEvalScope, span: Span) -> [ImageEnvVar] EnvModelEvalError! {
-    entries: if envmodel_value_of(expr, scope) == {
+envmodel_eval_env_vars: fn(tables: ASTTables, expr: ExprNode, scope: ModuleEvalScope, span: Span) -> [ImageEnvVar] EnvModelEvalError! {
+    entries: if envmodel_value_of(tables, expr, scope)! == {
         .Map(entries) -> entries
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
             return Err(envmodel_image_field_shape(IMAGE_FIELD_ENV_VARS, "a map, e.g. `env_vars: [RUST_LOG: \"info\"]`", span))
@@ -286,8 +291,8 @@ envmodel_eval_env_vars: fn(expr: Expr, scope: ModuleEvalScope, span: Span) -> [I
 
 // `files: [String]` — extra project-relative paths, sorted so
 // the tar layer is byte-identical regardless of declaration order.
-envmodel_eval_files: fn(expr: Expr, scope: ModuleEvalScope, span: Span) -> [String] EnvModelEvalError! {
-    items: if envmodel_value_of(expr, scope) == {
+envmodel_eval_files: fn(tables: ASTTables, expr: ExprNode, scope: ModuleEvalScope, span: Span) -> [String] EnvModelEvalError! {
+    items: if envmodel_value_of(tables, expr, scope)! == {
         .List(items) -> items
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
             return Err(envmodel_image_field_shape(IMAGE_FIELD_FILES, "a list of paths, e.g. `files: [\"config/app.toml\"]`", span))
@@ -310,17 +315,21 @@ envmodel_eval_files: fn(expr: Expr, scope: ModuleEvalScope, span: Span) -> [Stri
 // realization tier accepts verified local `file://` OCI layouts and reports a
 // transport diagnostic for remote refs rather than changing the requested
 // base or silently building from scratch.
-envmodel_eval_base: fn(expr: Expr, scope: ModuleEvalScope, span: Span) -> String EnvModelEvalError! {
+envmodel_eval_base: fn(tables: ASTTables, expr: ExprNode, scope: ModuleEvalScope, span: Span) -> String EnvModelEvalError! {
     shape: envmodel_image_field_shape(IMAGE_FIELD_BASE, "`oci(\"<ref>\")`, e.g. `base: oci(\"debian:12\")`", span)
-    call: if expr == {
+    call: if ast_expr_kind(tables, expr) == {
         // copy: `call` is a payload of read parameter `expr`, which keeps the original; the assigned `call` owns this one
-        .Call(call, _) -> call.copy()
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
+        .Call -> {
+            call_view: ast_expr_call(tables, expr)
+            call: call_view.call
+            call.copy()
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
             return Err(shape)
         }
     }
-    if call.name != IMAGE_BASE_FN || call.args.len() != 1 -> return Err(shape)
-    if envmodel_value_of(call.args[0].expr, scope) == {
+    if ast_name_text(scope.names, call.name) != IMAGE_BASE_FN || call.args.len() != 1 { return Err(shape) }
+    if envmodel_value_of(tables, call.args[0].expr, scope)! == {
         .Str(text) -> Ok(text)
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> Err(shape)
     }

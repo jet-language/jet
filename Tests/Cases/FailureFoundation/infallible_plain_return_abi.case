@@ -1,12 +1,13 @@
 # An infallible function lowers to a plain return with no outcome wrapper:
-# the IR header names its result type (`[String]`, `Int`, or `none` for the
-# entry). A function that can fail keeps the fallible ABI, `Int ! Err`: a
-# direct `Err`, a transitive or recursive caller, a written `Err!` contract,
-# a callable parameter on the default route and a call through a trait
-# method with a plain return. Both ABIs meet in one program on every tier.
+# the IR header names its result type (`[String]` or `Int`). A function that
+# writes no contract, or whose `Err!` infers no errors, is infallible; the
+# top-level `run` is not, since an entry `run` that writes no contract has
+# `Err!`. One that can fail keeps the fallible ABI, `Int ! Err`: a direct
+# `Err`, a transitive or recursive caller, a callable parameter written
+# `Err!` and a call through a trait method written `Err!`. Both ABIs meet in
+# one program on every tier.
 fixture: InfalliblePlainReturnABI.fixture
 env: NO_COLOR=1
-env: JET_STORE_DIR={work}/cache
 step check: jet check main.jet
 exit: 0
 step ir_build: jet emit --ir main.jet --fn build
@@ -30,13 +31,13 @@ exit: 0
 stdout: ~ "] params=1 result=Int\n" # a handled failure leaves no route
 step ir_apply_plain: jet emit --ir main.jet --fn apply_plain
 exit: 0
-stdout: ~ "] params=2 result=Int\n" # a `Never!` callable parameter cannot fail
+stdout: ~ "] params=2 result=Int\n" # a callable parameter that writes no contract cannot fail
 step ir_measure: jet emit --ir main.jet --fn measure
 exit: 0
-stdout: ~ "] params=1 result=Int\n" # a trait method written `Never!` cannot fail through dispatch
+stdout: ~ "] params=1 result=Int\n" # a trait method that writes no contract cannot fail through dispatch
 step ir_run: jet emit --ir main.jet --fn run
 exit: 0
-stdout: ~ "] params=0 result=none\n" # the entry handles every failure
+stdout: ~ "] params=0 result=Unit ! Err\n" # an entry `run` that writes no contract has `Err!`
 step ir_fails: jet emit --ir main.jet --fn fails
 exit: 0
 stdout: ~ "] params=1 result=Int ! Err\n" # a direct `Err` return
@@ -51,13 +52,13 @@ exit: 0
 stdout: ~ "] params=1 result=Int ! Err\n" # a recursive function with an `Err` return
 step ir_pinned: jet emit --ir main.jet --fn pinned
 exit: 0
-stdout: ~ "] params=1 result=Int ! Err\n" # a written `Err!` contract keeps the route though the body cannot fail
+stdout: ~ "] params=1 result=Int\n" # `Err!` over a body that can't fail infers no errors
 step ir_apply: jet emit --ir main.jet --fn apply
 exit: 0
-stdout: ~ "] params=2 result=Int ! Err\n" # a plain `fn(Int) -> Int` parameter keeps the default route
+stdout: ~ "] params=2 result=Int ! Err\n" # an `fn(Int) -> Int Err!` parameter passes any error
 step ir_checked_measure: jet emit --ir main.jet --fn checked_measure
 exit: 0
-stdout: ~ "] params=1 result=Int ! Err\n" # a trait method with a plain return keeps the trait route
+stdout: ~ "] params=1 result=Int ! Err\n" # a trait method written `Err!` keeps the trait route
 step o0: jet run -O0 main.jet
 exit: 0
 stdout: = "report 2\n1 2 55\n0 1 -1\n0 -1 0 0\n1 3\n9 4 -1\n"

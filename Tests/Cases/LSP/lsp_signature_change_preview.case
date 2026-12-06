@@ -1,0 +1,87 @@
+# Checked signature-change preview (`jet.signatureChangePreview`):
+# 1. Requires an explicit caller value for added parameters (never guesses).
+# 2. Names the declaration, document versions, and exact checked callers, and
+#    re-checks the staged source in overlays without modifying disk.
+# 3. Rejects stale documentVersions with -32801.
+# 4. Blocks complete migration on unresolved higher-order function references.
+# 5. Re-checks cleanly after a document change updates callers and version.
+fixture: LSPSignatureChangePreview.fixture
+env: NO_COLOR=1
+session lsp content-length: jet self lsp
+stderr: null
+
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{\"workspace\":{\"workspaceEdit\":{\"documentChanges\":true}}}}}"
+recv lsp until $.id = 1
+stdout: ~ "\"jet.signatureChangePreview\"" # initialize advertises jet.signatureChangePreview
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"
+
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/scoring/scoring.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"letter: fn(score: Int) -> String {\\n    if score >= 90 { return \\\"A\\\" }\\n    \\\"B\\\"\\n}\\n\"}}}"
+recv lsp until $.params.uri = "file://{work}/scoring/scoring.jet"
+json: stdout doc $.params.diagnostics[?severity=1] #= 0
+
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/run.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"use scoring\\n\\nrun: fn() {\\n    print(scoring.letter(91))\\n}\\n\"}}}"
+recv lsp until $.params.uri = "file://{work}/run.jet"
+json: stdout doc $.params.diagnostics[?severity=1] #= 0
+
+# 1. Omitting callerValue for added parameter `offset: Int` is blocked.
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.signatureChangePreview\",\"arguments\":[{\"uri\":\"file://{work}/scoring/scoring.jet\",\"position\":{\"line\":0,\"character\":2},\"parameters\":[{\"sourceIndex\":0,\"name\":\"score\",\"type\":\"Int\"},{\"name\":\"offset\",\"type\":\"Int\"}]}]}}"
+recv lsp until $.id = 2
+json: stdout doc $.result.kind = "jet.signature-change-preview/v1"
+json: stdout doc $.result.blocked = true
+json: stdout doc $.result.complete_migration = false
+json: stdout doc $.result.needs_explicit_caller_value = true
+json: stdout doc $.result.workspace_edit = null
+
+# 2. Supplying explicit callerValue `"0"` previews declaration + exact checked caller,
+#    document versions, and staged overlay re-check with 0 errors.
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.signatureChangePreview\",\"arguments\":[{\"uri\":\"file://{work}/scoring/scoring.jet\",\"position\":{\"line\":0,\"character\":2},\"parameters\":[{\"sourceIndex\":0,\"name\":\"score\",\"type\":\"Int\"},{\"name\":\"offset\",\"type\":\"Int\",\"callerValue\":\"0\"}],\"documentVersions\":{\"file://{work}/scoring/scoring.jet\":1,\"file://{work}/run.jet\":1}}]}}"
+recv lsp until $.id = 3
+json: stdout doc $.result.blocked = false
+json: stdout doc $.result.complete_migration = true
+json: stdout doc $.result.declaration.name = "letter"
+json: stdout doc $.result.declaration.visibility = "public"
+json: stdout doc $.result.declaration.version = 1
+json: stdout doc $.result.declaration.new_params = "(score: Int, offset: Int)"
+json: stdout doc $.result.callers #= 1
+json: stdout doc $.result.external_caller_count = 1
+json: stdout doc $.result.callers[0].old_text = "letter(91)"
+json: stdout doc $.result.callers[0].new_text = "letter(91, 0)"
+json: stdout doc $.result.callers[0].version = 1
+json: stdout doc $.result.unresolved_uses #= 0
+json: stdout doc $.result.staged_check.ran = true
+json: stdout doc $.result.staged_check.ok = true
+json: stdout doc $.result.staged_check.error_count = 0
+json: stdout doc $.result.workspace_edit.documentChanges #= 2
+
+# 3. Stale expected documentVersions is rejected with ContentModified (-32801).
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.signatureChangePreview\",\"arguments\":[{\"uri\":\"file://{work}/scoring/scoring.jet\",\"position\":{\"line\":0,\"character\":2},\"parameters\":[{\"sourceIndex\":0,\"name\":\"score\",\"type\":\"Int\"},{\"name\":\"offset\",\"type\":\"Int\",\"callerValue\":\"0\"}],\"documentVersions\":{\"file://{work}/run.jet\":99}}]}}"
+recv lsp until $.id = 4
+json: stdout doc $.error.code = -32801
+
+# 4. Higher-order function reference in run.jet (version 2) blocks complete migration.
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/run.jet\",\"version\":2},\"contentChanges\":[{\"text\":\"use scoring\\n\\napply: fn(f: fn(Int) -> String, x: Int) -> String {\\n    f(x)\\n}\\n\\nrun: fn() {\\n    print(scoring.letter(91))\\n    print(apply(scoring.letter, 85))\\n}\\n\"}]}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.signatureChangePreview\",\"arguments\":[{\"uri\":\"file://{work}/scoring/scoring.jet\",\"position\":{\"line\":0,\"character\":2},\"parameters\":[{\"sourceIndex\":0,\"name\":\"score\",\"type\":\"Int\"},{\"name\":\"offset\",\"type\":\"Int\",\"callerValue\":\"0\"}]}]}}"
+recv lsp until $.id = 5
+json: stdout doc $.result.blocked = true
+json: stdout doc $.result.complete_migration = false
+json: stdout doc $.result.unresolved_uses[?kind="higher_order_use"] #= 1
+json: stdout doc $.result.workspace_edit = null
+
+# 5. After editing run.jet to version 3 with two direct calls, re-preview re-checks
+#    against version 3 and succeeds with both callers.
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/run.jet\",\"version\":3},\"contentChanges\":[{\"text\":\"use scoring\\n\\nrun: fn() {\\n    print(scoring.letter(91))\\n    print(scoring.letter(85))\\n}\\n\"}]}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.signatureChangePreview\",\"arguments\":[{\"uri\":\"file://{work}/scoring/scoring.jet\",\"position\":{\"line\":0,\"character\":2},\"parameters\":[{\"sourceIndex\":0,\"name\":\"score\",\"type\":\"Int\"},{\"name\":\"offset\",\"type\":\"Int\",\"callerValue\":\"0\"}]}]}}"
+recv lsp until $.id = 6
+json: stdout doc $.result.blocked = false
+json: stdout doc $.result.complete_migration = true
+json: stdout doc $.result.callers #= 2
+json: stdout doc $.result.callers[0].version = 3
+json: stdout doc $.result.callers[1].version = 3
+json: stdout doc $.result.callers[1].new_text = "letter(85, 0)"
+json: stdout doc $.result.staged_check.ok = true
+json: stdout doc $.result.staged_check.error_count = 0
+
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"shutdown\",\"params\":null}"
+recv lsp until $.id = 7
+close lsp
+exit: 0

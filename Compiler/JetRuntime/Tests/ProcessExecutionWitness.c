@@ -1,9 +1,9 @@
 // Real child plain ProcessSpec native ABI witness. Spec,
-// ProcessReceipt and ProcessChild are opaque; receipt fields are read by the
-// physical offsets in ProcessExecutionReceipt.jet (code0 output8 errors16
-// success24 signal32 timed_out40; signal is an inline Int? word, 2^62 when
-// absent). IOError is 56 bytes (kind0 op8 resource16 has_code24 code32 cause40
-// limit48).
+// ProcessReceipt and ProcessChild are opaque; receipt fields are read through
+// their jet_rt_handle_field_process_receipt_* exports, as compiled code reads
+// them (signal is an inline Int? word, 2^62 when absent). IOError is 104
+// bytes (kind0 op8 resource16 has_code48 code56 cause64 limit96); an optional
+// text is a presence word, then its String value.
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <signal.h>
@@ -15,18 +15,20 @@
 #include <string.h>
 #include <sys/types.h>
 #include <time.h>
+#include "JetStringValue.h"
 
 // A heap text is this 32-byte body behind its 8-byte owner word.
 typedef struct { unsigned char *data; int64_t len, capacity, cache; } Text;
+typedef struct { int64_t present; JetString text; } OptText;
 typedef struct {
     int64_t kind, operation;
-    Text *resource;
+    OptText resource;
     int64_t has_code, code;
-    Text *cause;
+    OptText cause;
     int64_t limit;
 } IOError;
 _Static_assert(sizeof(Text) == 32 && offsetof(Text, capacity) == 16, "refcounted text body");
-_Static_assert(sizeof(IOError) == 56 && offsetof(IOError, cause) == 40, "IOError56");
+_Static_assert(sizeof(IOError) == 104 && offsetof(IOError, cause) == 64, "IOError104");
 
 typedef struct Spec Spec;
 typedef struct ProcessReceipt ProcessReceipt;
@@ -51,17 +53,17 @@ extern Text *jet_rt_string_from_static(const void *, int64_t);
 extern void jet_rt_string_drop(Text *);
 extern int64_t jet_int_owned_to_i64(int64_t);
 extern void jet_rt_int_drop(int64_t);
-extern Spec *jet_std_process_cmd(Text *const *, int64_t);
+extern Spec *jet_std_process_cmd(const JetString *, int64_t);
 extern Spec *jet_process_spec_stdout(Spec *, int64_t);
 extern Spec *jet_process_spec_stderr(Spec *, int64_t);
 extern Spec *jet_process_spec_timeout(Spec *, int64_t);
 extern int64_t jet_int_owned_from_i64(int64_t);
 extern Spec *jet_process_spec_output_limit(Spec *, int64_t);
-extern Spec *jet_process_spec_env(Spec *, const Text *, const Text *);
+extern Spec *jet_process_spec_env(Spec *, const JetString *, const JetString *);
 extern Spec *jet_process_spec_terminal(Spec *);
 extern Spec *jet_process_spec_detached(Spec *);
 extern Spec *jet_std_process_spec_under(Spec *, JetAuthority *);
-extern JetAuthority *jet_authority_from_rights(const uint64_t *, int64_t);
+extern JetAuthority *jet_authority_from_rights(const JetString *, int64_t);
 extern void jet_rt_handle_drop_jet_authority(JetAuthority *);
 extern void jet_rt_handle_drop_process_spec(Spec *);
 extern int64_t jet_process_spec_run(Spec *, ProcessReceipt **, IOError **);
@@ -121,33 +123,58 @@ static void check(bool ok, const char *what) {
 
 static Text *txt(const char *s) { return jet_rt_string_from_static(s, (int64_t)strlen(s)); }
 
-static bool eq(const Text *t, const char *s) {
+// A String field export lends [data, len, 0]; the reader copies the bytes.
+typedef struct { const unsigned char *data; int64_t len, zero; } Lent;
+
+static bool eq(Lent t, const char *s) {
     size_t n = strlen(s);
-    return t && (size_t)t->len == n && memcmp(t->data, s, n) == 0;
+    return (size_t)t.len == n && memcmp(t.data, s, n) == 0;
 }
 
-static bool has(const Text *t, const char *s) {
+static bool has(Lent t, const char *s) {
     size_t n = strlen(s);
-    if (!t || (size_t)t->len < n) return false;
-    for (int64_t i = 0; i + (int64_t)n <= t->len; ++i)
-        if (memcmp(t->data + i, s, n) == 0) return true;
+    if ((size_t)t.len < n) return false;
+    for (int64_t i = 0; i + (int64_t)n <= t.len; ++i)
+        if (memcmp(t.data + i, s, n) == 0) return true;
     return false;
 }
 
-static int64_t word(const void *p, size_t off) {
-    int64_t v;
-    memcpy(&v, (const unsigned char *)p + off, 8);
-    return v;
+static bool field_eq(const OptText *f, const char *s) {
+    size_t n = strlen(s);
+    return f->present && (size_t)jet_string_len(&f->text) == n && memcmp(jet_string_data(&f->text), s, n) == 0;
 }
 
-// Receipt accessors (ProcessExecutionReceipt.jet offsets).
-static int64_t receipt_code(const ProcessReceipt *r) { return jet_int_owned_to_i64(word(r, 0)); }
-static const Text *receipt_output(const ProcessReceipt *r) { return (const Text *)(intptr_t)word(r, 8); }
-static const Text *receipt_errors(const ProcessReceipt *r) { return (const Text *)(intptr_t)word(r, 16); }
-static int64_t receipt_success(const ProcessReceipt *r) { return word(r, 24); }
-static bool receipt_has_signal(const ProcessReceipt *r) { return word(r, 32) != (INT64_C(1) << 62); }
-static int64_t receipt_signal(const ProcessReceipt *r) { return jet_int_owned_to_i64(word(r, 32)); }
-static int64_t receipt_timed_out(const ProcessReceipt *r) { return word(r, 40); }
+static bool field_has(const OptText *f, const char *s) {
+    size_t n = strlen(s);
+    int64_t len = jet_string_len(&f->text);
+    if (!f->present || (size_t)len < n) return false;
+    for (int64_t i = 0; i + (int64_t)n <= len; ++i)
+        if (memcmp(jet_string_data(&f->text) + i, s, n) == 0) return true;
+    return false;
+}
+
+extern int64_t jet_rt_handle_field_process_receipt_code(const ProcessReceipt *);
+extern int64_t jet_rt_handle_field_process_receipt_signal(const ProcessReceipt *);
+extern const int64_t *jet_rt_handle_field_process_receipt_success(const ProcessReceipt *);
+extern const int64_t *jet_rt_handle_field_process_receipt_timed_out(const ProcessReceipt *);
+extern void jet_rt_handle_field_process_receipt_output(const ProcessReceipt *, Lent *);
+extern void jet_rt_handle_field_process_receipt_errors(const ProcessReceipt *, Lent *);
+
+static int64_t receipt_code(const ProcessReceipt *r) { return jet_int_owned_to_i64(jet_rt_handle_field_process_receipt_code(r)); }
+static Lent receipt_output(const ProcessReceipt *r) {
+    Lent t;
+    jet_rt_handle_field_process_receipt_output(r, &t);
+    return t;
+}
+static Lent receipt_errors(const ProcessReceipt *r) {
+    Lent t;
+    jet_rt_handle_field_process_receipt_errors(r, &t);
+    return t;
+}
+static int64_t receipt_success(const ProcessReceipt *r) { return *jet_rt_handle_field_process_receipt_success(r); }
+static bool receipt_has_signal(const ProcessReceipt *r) { return jet_rt_handle_field_process_receipt_signal(r) != (INT64_C(1) << 62); }
+static int64_t receipt_signal(const ProcessReceipt *r) { return jet_int_owned_to_i64(jet_rt_handle_field_process_receipt_signal(r)); }
+static int64_t receipt_timed_out(const ProcessReceipt *r) { return *jet_rt_handle_field_process_receipt_timed_out(r); }
 
 // Builders consume the spec they are given and return it changed in place.
 static Spec *replace(Spec *old, Spec *next) {
@@ -155,12 +182,13 @@ static Spec *replace(Spec *old, Spec *next) {
     return next;
 }
 
-static Spec *spec_texts(Text **words, int64_t n) { return jet_std_process_cmd(words, n); }
+// The command's words are a List of String values the spec copies.
+static Spec *spec_texts(const JetString *words, int64_t n) { return jet_std_process_cmd(words, n); }
 
 static Spec *spec_of(const char *const *words, int64_t n) {
-    Text *arr[8];
+    JetString arr[8];
     check(n <= 8, "spec words fit");
-    for (int64_t i = 0; i < n; ++i) arr[i] = txt(words[i]);
+    for (int64_t i = 0; i < n; ++i) arr[i] = jet_string_static(words[i]);
     return spec_texts(arr, n);
 }
 
@@ -171,7 +199,7 @@ static void expect_error(int64_t ok, IOError *e, int64_t kind, int64_t op, const
     check(ok == 0 && e != NULL, "expected error result");
     if (kind >= 0) check(e->kind == kind, "error kind");
     if (op >= 0) check(e->operation == op, "error operation");
-    if (cause) check(eq(e->cause, cause), "error cause text");
+    if (cause) check(field_eq(&e->cause, cause), "error cause text");
     jet_rt_handle_drop_io_error(e);
 }
 
@@ -206,7 +234,7 @@ int main(int argc, char **argv, char **envp) {
         ProcessReceipt *r = NULL;
         IOError *e = NULL;
         check(jet_process_spec_run(s, &r, &e) == 1 && e == NULL, "inherit run ok");
-        check(receipt_code(r) == 0 && receipt_output(r)->len == 0, "inherited stdout not captured");
+        check(receipt_code(r) == 0 && receipt_output(r).len == 0, "inherited stdout not captured");
         check(has(receipt_errors(r), "err"), "captured stderr under inherit");
         drop_receipt(r);
         jet_rt_handle_drop_process_spec(s);
@@ -242,8 +270,8 @@ int main(int argc, char **argv, char **envp) {
         int64_t ok = jet_process_spec_run_checked(s, &r, &e);
         check(ok == 0 && r == NULL && e != NULL, "checked nonzero is error");
         check(e->operation == OP_CLOSE, "checked nonzero operation");
-        check(has(e->cause, "process exited unsuccessfully: code=7"), "checked nonzero cause");
-        check(has(e->cause, ", stderr="), "checked nonzero stderr field");
+        check(field_has(&e->cause, "process exited unsuccessfully: code=7"), "checked nonzero cause");
+        check(field_has(&e->cause, ", stderr="), "checked nonzero stderr field");
         jet_rt_handle_drop_io_error(e);
         jet_rt_handle_drop_process_spec(s);
     }
@@ -362,10 +390,10 @@ int main(int argc, char **argv, char **envp) {
         check(after.tv_sec - before.tv_sec < 10, "lingering pipe holder does not outlast the timeout");
         check(receipt_timed_out(r) == 1, "lingering-pipe run is timed out");
         check(receipt_success(r) == 0, "lingering-pipe run is not success");
-        const Text *errors = receipt_errors(r);
+        Lent errors = receipt_errors(r);
         char pid_text[32] = {0};
-        check(errors && errors->len > 0 && errors->len < (int64_t)sizeof pid_text, "lingering job pid reported");
-        memcpy(pid_text, errors->data, (size_t)errors->len);
+        check(errors.len > 0 && errors.len < (int64_t)sizeof pid_text, "lingering job pid reported");
+        memcpy(pid_text, errors.data, (size_t)errors.len);
         long holder = strtol(pid_text, NULL, 10);
         check(holder > 1, "lingering job pid parses");
         kill((pid_t)holder, SIGKILL);
@@ -395,8 +423,8 @@ int main(int argc, char **argv, char **envp) {
         check(ok == 0 && r == NULL && e != NULL, "missing executable is error");
         check(e->kind == KIND_NOT_FOUND && e->operation == OP_RESOLVE, "missing executable is NotFound/Resolve");
         check(e->has_code == 1 && e->code == 2, "missing executable carries ENOENT");
-        check(eq(e->resource, "/nonexistent/jet-no-such"), "missing executable names the program");
-        check(has(e->cause, " (os error 2)"), "missing executable errno cause");
+        check(field_eq(&e->resource, "/nonexistent/jet-no-such"), "missing executable names the program");
+        check(field_has(&e->cause, " (os error 2)"), "missing executable errno cause");
         jet_rt_handle_drop_io_error(e);
         jet_rt_handle_drop_process_spec(s);
     }
@@ -408,7 +436,7 @@ int main(int argc, char **argv, char **envp) {
         ProcessReceipt *r = NULL;
         IOError *e = NULL;
         int64_t ok = jet_process_spec_run(s, &r, &e);
-        check(ok == 0 && e != NULL && eq(e->resource, "process.cmd([])"), "empty command names process.cmd([])");
+        check(ok == 0 && e != NULL && field_eq(&e->resource, "process.cmd([])"), "empty command names process.cmd([])");
         expect_error(ok, e, KIND_INVALID_INPUT, OP_RESOLVE, "process command needs at least one word");
         jet_rt_handle_drop_process_spec(s);
     }
@@ -418,13 +446,13 @@ int main(int argc, char **argv, char **envp) {
         ProcessReceipt *r = NULL;
         IOError *e = NULL;
         int64_t ok = jet_std_process_pipeline(NULL, 0, &r, &e);
-        check(ok == 0 && e != NULL && eq(e->resource, "process.pipeline([])"), "empty pipeline names process.pipeline([])");
+        check(ok == 0 && e != NULL && field_eq(&e->resource, "process.pipeline([])"), "empty pipeline names process.pipeline([])");
         expect_error(ok, e, KIND_INVALID_INPUT, OP_RESOLVE, "process.pipeline needs at least one command");
     }
 
     // 11. NUL byte inside a command word: InvalidInput/Resolve.
     {
-        Text *words[2] = { txt("/bin/sh"), jet_rt_string_from_static("a\0b", 3) };
+        JetString words[2] = { jet_string_static("/bin/sh"), jet_string_borrow("a\0b", 3, NULL) };
         Spec *s = spec_texts(words, 2);
         ProcessReceipt *r = NULL;
         IOError *e = NULL;
@@ -438,7 +466,7 @@ int main(int argc, char **argv, char **envp) {
         Spec *s = SPEC("/bin/sh", "-c", "exit 0");
         Text *name = txt("BAD=NAME");
         Text *value = txt("v");
-        s = replace(s, jet_process_spec_env(s, name, value));
+        s = replace(s, jet_process_spec_env(s, JET_STRING_ARG(name), JET_STRING_ARG(value)));
         jet_rt_string_drop(name);
         jet_rt_string_drop(value);
         ProcessReceipt *r = NULL;
@@ -453,7 +481,7 @@ int main(int argc, char **argv, char **envp) {
         Spec *s = SPEC("/bin/sh", "-c", "exit 0");
         Text *name = txt("JET_OK");
         Text *value = jet_rt_string_from_static("a\0b", 3);
-        s = replace(s, jet_process_spec_env(s, name, value));
+        s = replace(s, jet_process_spec_env(s, JET_STRING_ARG(name), JET_STRING_ARG(value)));
         jet_rt_string_drop(name);
         jet_rt_string_drop(value);
         ProcessReceipt *r = NULL;
@@ -477,10 +505,8 @@ int main(int argc, char **argv, char **envp) {
     // 15. An authority grant the native boundary cannot enforce is refused
     //     before spawn: Other/Resolve, on any host.
     {
-        Text *grant = txt("Env");
-        const uint64_t rights[1] = { (uint64_t)(uintptr_t)grant };
+        const JetString rights[1] = { jet_string_static("Env") };
         JetAuthority *auth = jet_authority_from_rights(rights, 1);
-        jet_rt_string_drop(grant);
         Spec *s = SPEC("/bin/sh", "-c", "exit 0");
         s = replace(s, jet_std_process_spec_under(s, auth));
         jet_rt_handle_drop_jet_authority(auth);
@@ -523,7 +549,7 @@ int main(int argc, char **argv, char **envp) {
             ProcessReceipt *r=NULL; IOError *e=NULL;
             int64_t ok=jet_process_spec_run(s,&r,&e);
             check(!r,"invalid UTF8 produces no receipt");
-            check(e && eq(e->resource,"process stdout"),"invalid UTF8 stream resource");
+            check(e && field_eq(&e->resource,"process stdout"),"invalid UTF8 stream resource");
             expect_error(ok,e,KIND_OTHER,0,causes[i]);
             jet_rt_handle_drop_process_spec(s);
         }

@@ -11,18 +11,20 @@ Run a lesson from the repository root, for example `jet run Examples/Tooling/<Le
 - [Fidelity](Fidelity.jet) — Perf fidelity signal — explicit app-read quality/perf knob.
 - [InternalProjectParts](InternalProjectParts.jet) — This declaration is omitted from automatic project discovery until another source writes `use project._bench`.
 - [LadderLaw](LadderLaw.jet) — Config precedence ladder: Policy Tighten, BuildOptions pins, and FactLaw share one rung order from outer defaults to inner overrides.
+- [LicenseExpressions](LicenseExpressions.jet) — A package's `license:` is an SPDX license expression.
 - [OutputCallable](OutputCallable.jet) — A Package executable can name ordinary checked code.
+- [Primer](Primer/Primer.jet) — `jet primer` single-source syntax, semantics, and Core index budget model.
 - [SolvePuzzle](SolvePuzzle.jet)
 - [StructureLiveness](StructureLiveness.jet) — The four liveness verdicts are findings, not runtime work.
 - [StructurePlane](StructurePlane/) — `jet inspect structure Examples/Tooling/StructurePlane/run.jet` exposes the registered structure rows without changing this program.
 
 ## Build
 
-- [BuildLinkInputs](Build/BuildLinkInputs/) — The link and target rows: jet build                              writes dist/run (`b.output_dir("dist")`) jet build --output-dir=out             writes…
-- [BuildOptions](Build/BuildOptions/) — Build options never change what a program prints, only how hard it is optimized: jet run --profile=fast run.jet                  optimize: O2, from the…
+- [BuildLinkInputs](Build/BuildLinkInputs/) — The link and target rows: jet build                              writes dist/run (`b.output_dir("dist")`) jet build --output-dir out             writes…
+- [BuildOptions](Build/BuildOptions/) — Build options never change what a program prints, only how hard it is optimized: jet run --profile fast run.jet                  optimize: O2, from the…
 - [BuildProfiles](Build/BuildProfiles/) — Named build profiles — an example package that declares custom profiles in its `build {}` block.
 - [EmitTiers](Build/EmitTiers.jet) — `jet emit` prints one compiler tier of a file, the same tree as text or, with `--json`, as the `emit` status; `--fn NAME` keeps one function: jet emit --ast…
-- [PostLinkManifest](Build/PostLinkManifest/) — A post-link step: `jet build --profile=shipped` embeds Manifest.txt in the executable it writes, through the `BuildAction` a `#On(build.before_write)` hook returns.
+- [PostLinkManifest](Build/PostLinkManifest/) — A post-link step: `jet build --profile shipped` embeds Manifest.txt in the executable it writes, through the `BuildAction` a `#On(build.before_write)` hook returns.
 - [RunDefault](Build/RunDefault/) — The package default: bare `jet run` selects this file.
 
 ## Debugging

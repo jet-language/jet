@@ -1,0 +1,38 @@
+# Census probe, resources and deferred cleanup: the near misses in safe.jet
+# are accepted and run the same on O0, O1 and O2. A function-scope `#Defer`
+# capturing a region value (E0524), a value taken after its hand-off to a
+# `#Defer` (E0526), a `#Defer` writing an inner local (E0525), a `#Linear`
+# value dropped (E0140) and one lent (E0142) are refused.
+fixture: Resources.fixture
+env: NO_COLOR=1
+step safe: jet check safe.jet
+exit: 0
+step o0: jet run -O0 safe.jet
+exit: 0
+stdout: = "unlocked db\nbody done\nclose w1\nclose w0\ndeferred inner\n"
+step o1: jet run -O1 safe.jet
+exit: 0
+stdout: = "unlocked db\nbody done\nclose w1\nclose w0\ndeferred inner\n"
+step o2: jet run -O2 safe.jet
+exit: 0
+stdout: = "unlocked db\nbody done\nclose w1\nclose w0\ndeferred inner\n"
+step defer_region: jet check unsafe_defer_region.jet
+exit: 1
+stderr: ~ "Error: Jet.DeferCaptureNotMovable" # the value lives in an inner region (E0524)
+stderr: ~ "unsafe_defer_region.jet:7:13" # at the capture
+step defer_taken: jet check unsafe_defer_taken.jet
+exit: 1
+stderr: ~ "Error: Jet.DeferCaptureTakenAfterHandOff" # `w` already belongs to the cleanup (E0526)
+stderr: ~ "unsafe_defer_taken.jet:15:36" # at the move
+step defer_write_inner: jet check unsafe_defer_write_inner.jet
+exit: 1
+stderr: ~ "Error: Jet.DeferCaptureWriteInner" # the inner local ends before the cleanup runs (E0525)
+stderr: ~ "unsafe_defer_write_inner.jet:5:9" # at the write
+step linear_dropped: jet check unsafe_linear_dropped.jet
+exit: 1
+stderr: ~ "Error: Jet.LinearDropped" # `db` is never released (E0140)
+stderr: ~ "unsafe_linear_dropped.jet:10:13" # at the binding
+step linear_lent: jet check unsafe_linear_lent.jet
+exit: 1
+stderr: ~ "Error: Jet.LinearLent" # a linear value is only ever moved (E0142)
+stderr: ~ "unsafe_linear_lent.jet:14:10" # at the loan

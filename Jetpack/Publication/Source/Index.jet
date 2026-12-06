@@ -30,9 +30,31 @@ PublicationIndexEntry: struct {
     gate_status: PublicationGateStatus,
     public_key: String,
     signature: String,
+    // The verified trusted publisher (publication_publisher_label); empty
+    // when the release was published without one, and then not written.
+    publisher: String{""},
 }
 
-publication_index_to_jsonl: fn(entry: PublicationIndexEntry) -> String Never! {
+// The fixed nine-field wire order, then `publisher` only for a release a
+// trusted publisher published.
+publication_index_to_jsonl: fn(entry: PublicationIndexEntry) -> String {
+    if entry.publisher == "" {
+        return pkg_json_render(
+            Dyn.Object(
+                [
+                    "name": Dyn.Text(entry.name.copy()),
+                    "version": Dyn.Text(entry.version.copy()),
+                    "content_hash": Dyn.Text(entry.content_hash.copy()),
+                    "fingerprint": Dyn.Text(entry.fingerprint.copy()),
+                    "yanked": Dyn.Bool(entry.yanked),
+                    "tier": Dyn.Text(publication_tier_label(entry.tier)),
+                    "gate_status": Dyn.Text(publication_gate_summary(entry.gate_status)),
+                    "public_key": Dyn.Text(entry.public_key.copy()),
+                    "signature": Dyn.Text(entry.signature.copy()),
+                ],
+            ),
+        )
+    }
     pkg_json_render(
         Dyn.Object(
             [
@@ -45,16 +67,17 @@ publication_index_to_jsonl: fn(entry: PublicationIndexEntry) -> String Never! {
                 "gate_status": Dyn.Text(publication_gate_summary(entry.gate_status)),
                 "public_key": Dyn.Text(entry.public_key.copy()),
                 "signature": Dyn.Text(entry.signature.copy()),
+                "publisher": Dyn.Text(entry.publisher.copy()),
             ],
         ),
     )
 }
 
-publication_index_parse_line: fn(line: String) -> PublicationIndexEntry? Never! {
+publication_index_parse_line: fn(line: String) -> PublicationIndexEntry? {
     tree: foundation_parse_protocol_json(line) ?? return None
     fields: pkg_json_object(tree) ?? return None
     loop key in fields.keys() {
-        if key != "name" && key != "version" && key != "content_hash" && key != "fingerprint" && key != "yanked" && key != "tier" && key != "gate_status" && key != "public_key" && key != "signature" {
+        if key != "name" && key != "version" && key != "content_hash" && key != "fingerprint" && key != "yanked" && key != "tier" && key != "gate_status" && key != "public_key" && key != "signature" && key != "publisher" {
             return None
         }
     }
@@ -68,35 +91,36 @@ publication_index_parse_line: fn(line: String) -> PublicationIndexEntry? Never! 
         gate_status: publication_parse_gate_status(publication_index_required_string(fields, "gate_status") ?? return None) ?? return None,
         public_key: publication_index_optional_string(fields, "public_key") ?? return None,
         signature: publication_index_optional_string(fields, "signature") ?? return None,
+        publisher: publication_index_optional_string(fields, "publisher") ?? return None,
     })
 }
 
-publication_index_required_string: fn(fields: [String:Dyn], key: String) -> String? Never! {
+publication_index_required_string: fn(fields: [String:Dyn], key: String) -> String? {
     text: pkg_json_text(fields.get(key) ?? return None) ?? return None
-    if text == "" -> return None
+    if text == "" { return None }
     Val(text)
 }
 
-publication_index_optional_string: fn(fields: [String:Dyn], key: String) -> String? Never! {
+publication_index_optional_string: fn(fields: [String:Dyn], key: String) -> String? {
     value: fields.get(key) ?? return Val("")
     pkg_json_text(value)
 }
 
-publication_index_optional_bool: fn(fields: [String:Dyn], key: String) -> Bool? Never! {
+publication_index_optional_bool: fn(fields: [String:Dyn], key: String) -> Bool? {
     value: fields.get(key) ?? return Val(false)
     pkg_json_bool(value)
 }
 
-publication_pinned_public_key: fn(entries: [PublicationIndexEntry]) -> String? Never! {
+publication_pinned_public_key: fn(entries: [PublicationIndexEntry]) -> String? {
     loop entry in entries {
         key: entry.public_key.trim()
-        if key != "" -> return Val(key)
+        if key != "" { return Val(key) }
     }
     None
 }
 
-publication_is_takeover: fn(entries: [PublicationIndexEntry], candidate: PublicationIndexEntry) -> Bool Never! {
-    if candidate.public_key.trim() == "" -> return false
+publication_is_takeover: fn(entries: [PublicationIndexEntry], candidate: PublicationIndexEntry) -> Bool {
+    if candidate.public_key.trim() == "" { return false }
     pinned: publication_pinned_public_key(entries) ?? return false
     pinned != candidate.public_key.trim()
 }
@@ -105,10 +129,10 @@ publication_validate_takeover: fn(repo: String, entries: [PublicationIndexEntry]
     if !publication_is_takeover(entries, candidate) {
         return
     }
-    publication_require_takeover_review(repo, candidate.name, candidate.version)
+    publication_require_takeover_review(repo, candidate.name, candidate.version)!
     ^all: entries.copy()
     all.push(candidate.copy())
-    _: publication_verify_index_entry(all, candidate, true, "registry")
+    _: publication_verify_index_entry(all, candidate, true, "registry")!
 }
 
 // The IOError kinds Publication reports. Core keeps the IOContext and
@@ -126,17 +150,17 @@ PublicationIOKind: enum {
 }
 
 // A registry index update refusal on `path` (operation `Write`).
-publication_index_error: fn(kind: PublicationIOKind, path: String, cause: String) -> IOError Never! {
+publication_index_error: fn(kind: PublicationIOKind, path: String, cause: String) -> IOError {
     publication_io_error(kind, true, path, cause)
 }
 
 // A registry read refusal on `path` (operation `Read`).
-publication_read_error: fn(kind: PublicationIOKind, path: String, cause: String) -> IOError Never! {
+publication_read_error: fn(kind: PublicationIOKind, path: String, cause: String) -> IOError {
     publication_io_error(kind, false, path, cause)
 }
 
-publication_io_error: fn(kind: PublicationIOKind, write: Bool, path: String, cause: String) -> IOError Never! {
-    context: if write -> IOContext{operation: .Write, resource: Val(path), os_code: None, cause: Val(cause)} else -> IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val(cause)}
+publication_io_error: fn(kind: PublicationIOKind, write: Bool, path: String, cause: String) -> IOError {
+    context: if write { IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val(cause.copy())} } else { IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val(cause.copy())} }
     if kind == {
         .InvalidInput -> IOError.InvalidInput(context)
         .NotFound -> IOError.NotFound(context)
@@ -161,18 +185,18 @@ publication_validate_index_component: fn(value: String, label: String) IOError! 
 }
 
 publication_index_entry_path: fn(repo: String, name: String) -> String IOError! {
-    publication_validate_index_component(name, "package name")
+    publication_validate_index_component(name, "package name")!
     Ok(files.join(files.join(files.join(repo, "index"), name), "{name}.jsonl"))
 }
 
 publication_read_entries: fn(repo: String, name: String) -[FS]> [PublicationIndexEntry] IOError! {
-    path: publication_index_entry_path(repo, name)
-    text: publication_index_read_or_empty(path)
+    path: publication_index_entry_path(repo, name)!
+    text: publication_index_read_or_empty(path)!
     ^out: [PublicationIndexEntry]{}
     ^line_number: 0
     loop raw in text.lines() {
         line_number += 1
-        if raw.trim() == "" -> next
+        if raw.trim() == "" { skip }
         entry: publication_index_parse_line(raw) ?? return Err(publication_index_error(.InvalidInput, path, "malformed registry index record at line {line_number}"))
         out.push(entry)
     }
@@ -191,26 +215,26 @@ publication_index_read_or_empty: fn(path: String) -[FS]> String IOError! {
 
 publication_package_names: fn(repo: String) -[FS]> [String] IOError! {
     root: files.join(repo, "index")
-    directories: files.list_dir(root) ?? {
-        if err == .NotFound(_) -> return Ok([String]{})
+    directories: files.list_dir(root) !! {
+        if err == .NotFound(_) { return Ok([String]{}) }
         return Err(err)
     }
     ^names: [String]{}
     loop directory in directories {
-        metadata: files.stat(directory.path)
+        metadata: files.stat(directory.path)!
         if metadata.is_symlink {
             return Err(publication_index_error(.InvalidInput, directory.path, "registry index package directory must not be a symlink"))
         }
-        if !metadata.is_dir -> next
+        if !metadata.is_dir { skip }
         name: directory.name
-        publication_validate_index_component(name, "package name")
-        path: publication_index_entry_path(repo, name)
-        info: files.stat(path) ?? {
+        publication_validate_index_component(name, "package name")!
+        path: publication_index_entry_path(repo, name)!
+        info: files.stat(path) !! {
             if err == {
                 .NotFound(_) -> {}
                 .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> return Err(err)
             }
-            next
+            skip
         }
         if info.is_symlink || !info.is_file {
             return Err(publication_index_error(.InvalidInput, path, "registry index for `{name}` is not a regular file"))
@@ -222,16 +246,16 @@ publication_package_names: fn(repo: String) -[FS]> [String] IOError! {
 }
 
 publication_find_entry: fn(repo: String, name: String, version: String) -[FS]> PublicationIndexEntry? IOError! {
-    loop entry in publication_read_entries(repo, name) {
-        if entry.version == version -> return Ok(Val(entry))
+    loop entry in publication_read_entries(repo, name)! {
+        if entry.version == version { return Ok(Val(entry)) }
     }
     Ok(None)
 }
 
 publication_non_yanked_entries: fn(repo: String, name: String) -[FS]> [PublicationIndexEntry] IOError! {
     ^out: [PublicationIndexEntry]{}
-    loop entry in publication_read_entries(repo, name) {
-        if !entry.yanked -> out.push(entry)
+    loop entry in publication_read_entries(repo, name)! {
+        if !entry.yanked { out.push(entry) }
     }
     Ok(out)
 }
@@ -240,26 +264,26 @@ publication_non_yanked_entries: fn(repo: String, name: String) -[FS]> [Publicati
 // fsync before action, cleanup on every result.
 publication_with_index_lock: fn<T>(repo: String, name: String, action: fn() -[FS, Env, Time]> T IOError!) -[FS, Env, Time]> T IOError! {
     root: files.join(repo, "index")
-    files.create_dir_all(root)
-    info: files.stat(root)
+    files.create_dir_all(root)!
+    info: files.stat(root)!
     if info.is_symlink || !info.is_dir {
         return Err(publication_index_error(.InvalidInput, root, "registry index root is not a real directory"))
     }
     path: files.join(root, ".{name}.lock")
     loop _ in 0..<100 {
-        ^writer: files.create(path, if_exists: .Refuse, links: .Refuse) ?? {
+        ^writer: files.create_new(path, links: .Refuse) !! {
             if err == {
                 .AlreadyExists(_) -> {}
                 .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .Unsupported(_) -> return Err(err)
             }
             if files.stat(path) == .Ok(metadata) {
-                if time.unix_ns() - (metadata.modified.to_unix_ns() ?? panic("file times fit Unix nanoseconds")) > 300000000000 {
+                if time.unix_ns() - (metadata.modified.to_unix_ns() !! panic("file times fit Unix nanoseconds")) > 300000000000 {
                     files.remove(path).drop("stale index lock reclamation is best-effort; the next attempt re-races")
-                    next
+                    skip
                 }
             }
             time.sleep(time.duration_ms(50))
-            next
+            skip
         }
         if writer.fsync() == .Err(error) {
             close(writer)
@@ -296,38 +320,38 @@ publication_index_atomic_replace: fn(repo: String, path: String, bytes: [U8]) -[
             return Err(publication_index_error(.InvalidInput, path, "registry index path must be a regular file"))
         }
     }
-    info: files.stat(parent)
+    info: files.stat(parent)!
     if info.is_symlink || !info.is_dir {
         return Err(publication_index_error(.InvalidInput, parent, "registry index parent is not a real directory"))
     }
     relative: files.relative(path, repo)
-    foundation_write_file_nofollow_at_root(repo, relative, bytes, None) ?? return Err(err.error)
+    foundation_write_file_nofollow_at_root(repo, relative, bytes, None) !! return Err(err.error)
 }
 
 publication_write_index_entry: fn(repo: String, entry: PublicationIndexEntry) -[FS, Env, Time]> IOError! {
-    publication_validate_index_component(entry.name, "package name")
-    publication_validate_index_component(entry.version, "package version")
-    _: publication_with_index_lock<Bool>(repo, entry.name, fn() { publication_write_index_entry_locked(repo, entry) })
+    publication_validate_index_component(entry.name, "package name")!
+    publication_validate_index_component(entry.version, "package version")!
+    _: publication_with_index_lock<Bool>(repo, entry.name, fn() { publication_write_index_entry_locked(repo, entry)! })!
 }
 
 publication_write_index_entry_locked: fn(repo: String, entry: PublicationIndexEntry) -[FS, Env, Time]> Bool IOError! {
-    path: publication_index_entry_path(repo, entry.name)
+    path: publication_index_entry_path(repo, entry.name)!
     parent: files.dirname(path)
     if parent != "" {
-        files.create_dir_all(parent)
-        info: files.stat(parent)
+        files.create_dir_all(parent)!
+        info: files.stat(parent)!
         if info.is_symlink || !info.is_dir {
             return Err(publication_index_error(.InvalidInput, parent, "registry index package directory is not a real directory"))
         }
     }
-    text: publication_index_read_or_empty(path)
+    text: publication_index_read_or_empty(path)!
     ^entries: [PublicationIndexEntry]{}
     loop line in text.lines() {
-        if line.trim() == "" -> next
+        if line.trim() == "" { skip }
         existing: publication_index_parse_line(line) ?? return Err(publication_index_error(.InvalidInput, path, "malformed registry index record"))
         if existing.name == entry.name && existing.version == entry.version {
             if existing == entry {
-                publication_finalize_oci_referrers(repo, entry)
+                publication_finalize_oci_referrers(repo, entry)!
                 return Ok(true)
             }
             return Err(publication_index_error(.AlreadyExists, path, "registry version {entry.name} {entry.version} is immutable"))
@@ -337,26 +361,26 @@ publication_write_index_entry_locked: fn(repo: String, entry: PublicationIndexEn
     if publication_validate_takeover(repo, entries, entry) == .Err(error) {
         return Err(publication_index_error(.PermissionDenied, path, diagnostic_headline(error.diagnostic.code, error.diagnostic.what)))
     }
-    separator: if text != "" && !text.ends_with("\n") -> "\n" else -> ""
+    separator: if text != "" && !text.ends_with("\n") { "\n" } else { "" }
     // Evidence must finish BEFORE the new immutable version becomes visible.
-    publication_finalize_oci_referrers(repo, entry)
-    publication_index_atomic_replace(repo, path, "{text}{separator}{publication_index_to_jsonl(entry)}\n".bytes())
+    publication_finalize_oci_referrers(repo, entry)!
+    publication_index_atomic_replace(repo, path, "{text}{separator}{publication_index_to_jsonl(entry)}\n".bytes())!
     Ok(true)
 }
 
 publication_mark_yanked: fn(repo: String, name: String, version: String) -[FS, Env, Time]> Bool IOError! {
-    publication_validate_index_component(name, "package name")
-    publication_validate_index_component(version, "package version")
-    publication_with_index_lock<Bool>(repo, name, fn() { publication_mark_yanked_locked(repo, name, version) })
+    publication_validate_index_component(name, "package name")!
+    publication_validate_index_component(version, "package version")!
+    publication_with_index_lock<Bool>(repo, name, fn() { publication_mark_yanked_locked(repo, name, version)! })!
 }
 
 publication_mark_yanked_locked: fn(repo: String, name: String, version: String) -[FS, Env, Time]> Bool IOError! {
-    path: publication_index_entry_path(repo, name)
-    text: publication_index_read_or_empty(path)
+    path: publication_index_entry_path(repo, name)!
+    text: publication_index_read_or_empty(path)!
     ^found: false
     ^output: [String]{}
     loop line in text.lines() {
-        if line.trim() == "" -> next
+        if line.trim() == "" { skip }
         ^entry: publication_index_parse_line(line) ?? return Err(publication_index_error(.InvalidInput, path, "malformed registry index record"))
         if entry.name == name && entry.version == version && !entry.yanked {
             entry.yanked = true
@@ -367,7 +391,7 @@ publication_mark_yanked_locked: fn(repo: String, name: String, version: String) 
     if found {
         // A final empty item gives join the trailing newline without another copy.
         output.push("")
-        publication_index_atomic_replace(repo, path, output.join("\n").bytes())
+        publication_index_atomic_replace(repo, path, output.join("\n").bytes())!
     }
     Ok(found)
 }

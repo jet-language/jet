@@ -195,7 +195,7 @@ fiber_ready_taker: fn(root: I64) -> I64 {
     if (woke > I64{0}) { return woke }
     if (woke < I64{0}) { return I64{0} }
     first: fiber_carrier_first(root)
-    if (first != I64{0}) -> first else -> scheduler_monitor_arm(root)
+    if (first != I64{0}) { first } else { scheduler_monitor_arm(root) }
 }
 
 // The first carrier's start (-2, for Scheduler.jet scheduler_take) when none
@@ -284,7 +284,7 @@ fiber_run: fn(root: I64, record: I64, fiber: I64) -> I64 {
                 return FIBER_PARK
             }
             // Woken while it switched out: run it again at once.
-            next
+            skip
         }
         if (action == FIBER_YIELD) {
             sync_store(fiber, FIBER_RUNNABLE)
@@ -299,7 +299,7 @@ fiber_run: fn(root: I64, record: I64, fiber: I64) -> I64 {
             // teardown ends it DEAD.
             sync_store(wrapping(fiber + I64{56}), FIBER_JOB_TEARDOWN)
             sync_thread_unlock(root)
-            next
+            skip
         }
         ^_: sync_add(wrapping(root + I64{40}), I64{-1})
         ^_: sync_add(wrapping(root + I64{280}), I64{-1})
@@ -371,13 +371,13 @@ task_cpu_ns: fn() -> I64 {
 // exact-Int carrier.
 #Export(c) jet_rt_task_identity: fn() -> I64 {
     fiber: fiber_current()
-    jet_int_owned_from_i64(if (fiber == I64{0}) -> thread_tid() else -> sync_load(wrapping(fiber + I64{24})))
+    jet_int_owned_from_i64(if (fiber == I64{0}) { thread_tid() } else { sync_load(wrapping(fiber + I64{24})) })
 }
 
 // A pooled fiber of a `bytes` stack (0: the default size), else a fresh one;
 // 0 when no stack can be mapped.
 fiber_take: fn(root: I64, bytes: I64) -> I64 {
-    pool: if (bytes == I64{0}) -> I64{0} else -> fiber_sized_pool(root, bytes)
+    pool: if (bytes == I64{0}) { I64{0} } else { fiber_sized_pool(root, bytes) }
     head: fiber_pool_head(root, pool)
     sync_thread_lock(root)
     fiber: sync_load(head)
@@ -394,7 +394,7 @@ fiber_take: fn(root: I64, bytes: I64) -> I64 {
 // The idle-fiber list of a stack size's SizedPool record (0: the default
 // size's, at the root's pool72).
 fiber_pool_head: fn(root: I64, pool: I64) -> I64 {
-    if (pool == I64{0}) -> wrapping(root + I64{72}) else -> wrapping(pool + I64{16})
+    if (pool == I64{0}) { wrapping(root + I64{72}) } else { wrapping(pool + I64{16}) }
 }
 
 // The SizedPool record of a `bytes` stack, made the first time a fiber of
@@ -441,9 +441,9 @@ fiber_stack_class: fn(root: I64, bytes: I64) -> I64 {
     fiber_prepare(root)
     normal: sync_load(wrapping(root + I64{184}))
     if (bytes <= normal) { return I64{0} }
-    wanted: if (bytes > THREAD_STACK_MAXIMUM) -> THREAD_STACK_MAXIMUM else -> (bytes + I64{4095}) & I64{-4096}
+    wanted: if (bytes > THREAD_STACK_MAXIMUM) { THREAD_STACK_MAXIMUM } else { (bytes + I64{4095}) & I64{-4096} }
     capped: thread_stack_capped(wanted)
-    if (capped <= normal) -> I64{0} else -> capped
+    if (capped <= normal) { I64{0} } else { capped }
 }
 
 // The stack size the running task asked for (its fiber's size; 0, the
@@ -453,7 +453,7 @@ fiber_stack_current: fn() -> I64 {
     fiber: fiber_current()
     if (fiber == I64{0}) { return I64{0} }
     pool: sync_load(wrapping(fiber + I64{200}))
-    if (pool == I64{0}) -> I64{0} else -> sync_load(wrapping(pool + I64{8}))
+    if (pool == I64{0}) { I64{0} } else { sync_load(wrapping(pool + I64{8})) }
 }
 
 // The first fiber settles the GS mode, the stack size, the address space
@@ -468,7 +468,7 @@ fiber_prepare: fn(root: I64) {
     sync_thread_lock(root)
     if (sync_load(wrapping(root + I64{192})) == I64{0}) {
         sync_store(wrapping(root + I64{184}), stack)
-        sync_store(wrapping(root + I64{200}), if (space > I64{0}) -> space / FIBER_SPACE_SHARE else -> I64{-1})
+        sync_store(wrapping(root + I64{200}), if (space > I64{0}) { space / FIBER_SPACE_SHARE } else { I64{-1} })
         timers: jet_rt_alloc(FIBER_TIMERS_BYTES, I64{8})
         thread_zero(timers, FIBER_TIMERS_BYTES)
         sync_store(wrapping(timers + I64{16}), I64{-1})
@@ -484,7 +484,7 @@ fiber_prepare: fn(root: I64) {
                 sync_lot = lot
             }
         }
-        mode: if ((host_getauxval(I64{26}) & I64{2}) != I64{0}) -> I64{1} else -> I64{2}
+        mode: if ((host_getauxval(I64{26}) & I64{2}) != I64{0}) { I64{1} } else { I64{2} }
         sync_store(wrapping(root + I64{192}), mode)
     }
     sync_thread_unlock(root)
@@ -496,14 +496,38 @@ fiber_prepare: fn(root: I64) {
 // can be mapped, so the stacks never take the heap's room.
 FIBER_SPACE_SHARE: I64{4}
 
-// Takes `bytes` of the fiber stacks' space; false when too little is left.
-fiber_space_take: fn(root: I64, bytes: I64) -> Bool {
+// Under a finite RLIMIT_AS no single fiber claims more than this fraction of
+// the remaining fiber stack space (floored at THREAD_STACK_FLOOR), so a
+// large-stack task group (such as the compiler's 192 MiB compile group) does
+// not exhaust fiberSpace200 in 25 fibers and force blocking tasks onto OS
+// carrier threads.
+FIBER_SPACE_MAX_FRACTION: I64{64}
+
+// Takes up to `want` bytes of the fiber stacks' space, halving down to
+// THREAD_STACK_FLOOR (4 KiB page-aligned) under a finite RLIMIT_AS so many
+// concurrent tasks still receive parkable fibers; 0 when even
+// THREAD_STACK_FLOOR does not fit.
+fiber_space_take_fit: fn(root: I64, want: I64) -> I64 {
     sync_thread_lock(root)
     space: sync_load(wrapping(root + I64{200}))
-    taken: space < I64{0} || space >= bytes
-    if (taken && space >= I64{0}) { sync_store(wrapping(root + I64{200}), space - bytes) }
+    if (space < I64{0}) {
+        sync_thread_unlock(root)
+        return want
+    }
+    share: (space / FIBER_SPACE_MAX_FRACTION) & I64{-4096}
+    limit: if (share > THREAD_STACK_FLOOR) { share } else { THREAD_STACK_FLOOR }
+    ^bytes: want
+    loop bytes > THREAD_STACK_FLOOR && (bytes > limit || bytes > space) {
+        half: (bytes >> I64{1}) & I64{-4096}
+        bytes = if (half > THREAD_STACK_FLOOR) { half } else { THREAD_STACK_FLOOR }
+    }
+    if (space < bytes) {
+        sync_thread_unlock(root)
+        return I64{0}
+    }
+    sync_store(wrapping(root + I64{200}), space - bytes)
     sync_thread_unlock(root)
-    taken
+    bytes
 }
 
 fiber_space_give: fn(root: I64, bytes: I64) {
@@ -516,9 +540,9 @@ fiber_space_give: fn(root: I64, bytes: I64) {
 // One mapping: guard page, stack, header page. The stack is the thread
 // stack size (thread_stack_bytes), or the size of the SizedPool record
 // `pool` (fiber_sized_pool), charged to the fiber stacks' space
-// (fiber_space_take), halved on a failed map down to THREAD_STACK_FLOOR and
-// reserved without commitment, on 4 KiB pages as a thread's stack
-// (thread_stack_map). The guard is a
+// (fiber_space_take_fit), halved on a tight limit or failed map down to
+// THREAD_STACK_FLOOR and reserved without commitment, on 4 KiB pages as a
+// thread's stack (thread_stack_map). The guard is a
 // page-table guard marker (MADV_GUARD_INSTALL), which leaves the mapping one
 // VMA that merges with its neighboring fiber stacks, so vm.max_map_count
 // does not bound the live fibers; a kernel without guard markers (before
@@ -526,22 +550,25 @@ fiber_space_give: fn(root: I64, bytes: I64) {
 // a frame on the stack registers the storage a raw access reaches itself.
 fiber_new: fn(root: I64, pool: I64) -> I64 {
     fiber_prepare(root)
-    want: if (pool == I64{0}) -> sync_load(wrapping(root + I64{184})) else -> sync_load(wrapping(pool + I64{8}))
-    if !fiber_space_take(root, want) -> return I64{0}
-    ^bytes: want
+    normal: sync_load(wrapping(root + I64{184}))
+    want: if (pool == I64{0}) { normal } else { sync_load(wrapping(pool + I64{8})) }
+    reserved: fiber_space_take_fit(root, want)
+    if (reserved == I64{0}) { return I64{0} }
+    ^bytes: reserved
     ^mapping: I64{-1}
     loop {
         #Unsafe("a fresh private anonymous stack mapping, unreserved until touched") {
             mapping = os_map_untracked_i64(I64{0}, bytes, I64{3}, I64{147490}, I64{-1}, I64{0})
         }
         if (mapping >= I64{0} || bytes <= THREAD_STACK_FLOOR) { break }
-        bytes = bytes >> I64{1}
+        half: (bytes >> I64{1}) & I64{-4096}
+        bytes = if (half > THREAD_STACK_FLOOR) { half } else { THREAD_STACK_FLOOR }
     }
     if (mapping < I64{0}) {
-        fiber_space_give(root, want)
+        fiber_space_give(root, reserved)
         return I64{0}
     }
-    if (bytes != want) { fiber_space_give(root, want - bytes) }
+    if (bytes != reserved) { fiber_space_give(root, reserved - bytes) }
     ^guard: I64{0}
     ^_: os_madvise_i64(mapping, bytes, I64{15})
     guard = os_madvise_i64(mapping, I64{4096}, I64{102})
@@ -551,6 +578,7 @@ fiber_new: fn(root: I64, pool: I64) -> I64 {
         fiber_space_give(root, bytes)
         return I64{0}
     }
+    actual_pool: if (bytes == want) { pool } else if (bytes == normal) { I64{0} } else { fiber_sized_pool(root, bytes) }
     fiber: wrapping(wrapping(mapping + bytes) - fiber_header_bytes())
     tcb: wrapping(fiber + FIBER_TCB)
     context_tcb_install_root(tcb)
@@ -561,7 +589,7 @@ fiber_new: fn(root: I64, pool: I64) -> I64 {
     sync_store(wrapping(fiber + I64{24}), tcb)
     sync_store(wrapping(fiber + I64{32}), mapping)
     sync_store(wrapping(fiber + I64{40}), bytes)
-    sync_store(wrapping(fiber + I64{200}), pool)
+    sync_store(wrapping(fiber + I64{200}), actual_pool)
     // Deeper calls move onto stack segments (StackSegment.jet).
     stack_arm(tcb, wrapping(mapping + I64{4096}), bytes)
     // The seed: the entry as the resume address, a zero return address above.
@@ -596,7 +624,7 @@ fiber_heap_before: fn(a: I64, b: I64) -> Bool {
 fiber_heap_meld: fn(a: I64, b: I64) -> I64 {
     if (a == I64{0}) { return b }
     if (b == I64{0}) { return a }
-    if fiber_heap_before(a: b, b: a) -> return fiber_heap_meld(a: b, b: a)
+    if fiber_heap_before(a: b, b: a) { return fiber_heap_meld(a: b, b: a) }
     first: sync_load(wrapping(a + I64{160}))
     sync_store(wrapping(b + I64{168}), first)
     if (first != I64{0}) { sync_store(wrapping(first + I64{176}), b) }
@@ -618,7 +646,7 @@ fiber_heap_merge_pairs: fn(first: I64) -> I64 {
     loop node != (I64{0}) {
         a: node
         b: sync_load(wrapping(a + I64{168}))
-        node = if (b == I64{0}) -> I64{0} else -> sync_load(wrapping(b + I64{168}))
+        node = if (b == I64{0}) { I64{0} } else { sync_load(wrapping(b + I64{168})) }
         fiber_heap_detach(a)
         if (b != I64{0}) { fiber_heap_detach(b) }
         pair: fiber_heap_meld(a, b)
@@ -637,7 +665,7 @@ fiber_heap_merge_pairs: fn(first: I64) -> I64 {
 
 fiber_heap_set_root: fn(timers: I64, root: I64) {
     sync_store(wrapping(timers + I64{8}), root)
-    earliest: if (root == I64{0}) -> I64{-1} else -> sync_load(wrapping(root + I64{80}))
+    earliest: if (root == I64{0}) { I64{-1} } else { sync_load(wrapping(root + I64{80})) }
     sync_store(wrapping(timers + I64{16}), earliest)
 }
 
@@ -680,7 +708,7 @@ fiber_timer_arm: fn(fiber: I64, deadline_ns: I64, kind: I64, target: I64, sequen
     fiber_heap_insert(timers, fiber)
     first: sync_load(wrapping(timers + I64{8})) == fiber
     sync_thread_unlock(timers)
-    if first -> scheduler_watch_kick(root, deadline_ns)
+    if first { scheduler_watch_kick(root, deadline_ns) }
 }
 
 // After the park: the timer is out of the heap, and no firing still reads

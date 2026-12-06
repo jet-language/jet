@@ -84,6 +84,22 @@ scheduler_test_env: fn(log: I64, mode: I64, value: I64) -> I64 {
             if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
             sync_store(log + I64{16}, I64{3})
         }
+        (mode == I64{5}) -> {
+            // value@16 is the parent's record: state@0 (1 asleep in the
+            // shield, 2 body finished, 3 ran past the shield), sleep
+            // start@8 and end@16.
+            record: sync_load(env + I64{16})
+            jet_rt_session_shield_enter()
+            sync_store(record + I64{8}, sync_now_ns())
+            sync_store(record, I64{1})
+            jet_task_sleep_duration_ns_defaulted(I64{100000000})
+            sync_store(record + I64{16}, sync_now_ns())
+            scheduler_test_require(jet_scheduler_native_propagate() == I64{0})
+            sync_store(record, I64{2})
+            jet_rt_session_shield_leave()
+            if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+            sync_store(record, I64{3})
+        }
     }
     sync_store(out, sync_load(env + I64{16}))
     I64{0}
@@ -105,7 +121,7 @@ scheduler_test_spawn: fn(callbacks: I64, meta: I64, log: I64, mode: I64, value: 
     record: sync_load(arguments)
     root: sync_load(arguments + I64{8})
     word: record + SCHEDULER_CARRIER_WAKE
-    loop sync_load(word) == (I64{0}) -> ^_: sync_futex_wait(word, I64{0}, I64{-1})
+    loop sync_load(word) == (I64{0}) { ^_: sync_futex_wait(word, I64{0}, I64{-1}) }
     sync_thread_lock(root)
     scheduler_idle_leave(root, record, I64{-1})
     sync_thread_unlock(root)
@@ -382,7 +398,7 @@ scheduler_test_rings: fn() {
     // Cancel wakes a task parked on a non-arriving event; child failure is typed.
     child: scheduler_test_spawn(callbacks, meta, log, I64{1}, I64{0})
     slot: sync_park_new()
-    loop sync_load(log + I64{8}) != (I64{10001}) -> sync_park(slot, I64{1000000})
+    loop sync_load(log + I64{8}) != (I64{10001}) { sync_park(slot, I64{1000000}) }
     jet_rt_native_task_cancel(child)
     scheduler_test_require(jet_rt_native_task_join(child, I64{0}, out) == I64{0})
     failure: sync_load(out)
@@ -393,21 +409,49 @@ scheduler_test_rings: fn() {
     // lands before post-shield code runs.
     sync_store(log + I64{16}, I64{0})
     shielded_sleep: scheduler_test_spawn(callbacks, meta, log, I64{4}, I64{77})
-    loop sync_load(log + I64{16}) == (I64{0}) -> sync_park(slot, I64{1000000})
+    loop sync_load(log + I64{16}) == (I64{0}) { sync_park(slot, I64{1000000}) }
     jet_rt_native_task_cancel(shielded_sleep)
     scheduler_test_require(jet_rt_native_task_join(shielded_sleep, I64{0}, out) == I64{0})
     shielded_failure: sync_load(out)
     scheduler_test_require(jet_rt_record_tag_jet_task_failure(shielded_failure) == I64{0})
     jet_rt_handle_drop_jet_task_failure(shielded_failure)
     scheduler_test_require(sync_load(log + I64{16}) == I64{2})
+    // A cancel that reaches a task while it is asleep inside #Shield (sent
+    // after its sleep began, before the sleep ends) neither wakes nor
+    // shortens the sleep: the full 100ms passes, the shielded body finishes,
+    // and the cancel lands at the shield exit, so the code after it never
+    // runs and the task joins as Canceled. Five rounds.
+    shield_record: jet_rt_alloc(I64{24}, I64{8})
+    ^shield_round: I64{0}
+    loop shield_round < (I64{5}) {
+        thread_zero(shield_record, I64{24})
+        sleeper: scheduler_test_spawn(callbacks, meta, log, I64{5}, shield_record)
+        loop sync_load(shield_record) == (I64{0}) { sync_park(slot, I64{1000000}) }
+        sync_park(slot, I64{2000000})
+        canceled_at: sync_now_ns()
+        jet_rt_native_task_cancel(sleeper)
+        scheduler_test_require(jet_rt_native_task_join(sleeper, I64{0}, out) == I64{0})
+        sleeper_failure: sync_load(out)
+        scheduler_test_require(jet_rt_record_tag_jet_task_failure(sleeper_failure) == I64{0})
+        jet_rt_handle_drop_jet_task_failure(sleeper_failure)
+        slept_from: sync_load(shield_record + I64{8})
+        slept_until: sync_load(shield_record + I64{16})
+        scheduler_test_require(sync_load(shield_record) == I64{2})
+        scheduler_test_require(slept_from < canceled_at && canceled_at < slept_until)
+        scheduler_test_require(slept_until - slept_from >= I64{95000000})
+        shield_round += I64{1}
+    }
+    jet_rt_free(shield_record, I64{24}, I64{8})
     // Intentional task panic produces an owned failure with no stderr report.
     panicked: scheduler_test_spawn(callbacks, meta, log, I64{2}, I64{0})
     scheduler_test_require(jet_rt_native_task_join(panicked, I64{0}, out) == I64{0})
     panic_failure: sync_load(out)
     scheduler_test_require(jet_rt_record_tag_jet_task_failure(panic_failure) == I64{2})
-    reason: jet_rt_record_get_jet_task_failure_panicked(panic_failure)
-    scheduler_test_require(sync_load(reason + I64{8}) > I64{0})
+    reason: jet_rt_alloc(I64{24}, I64{8})
+    jet_rt_record_get_jet_task_failure_panicked_into(reason, panic_failure)
+    scheduler_test_require(jet_rt_string_byte_len(reason) > I64{0})
     jet_rt_string_drop(reason)
+    jet_rt_free(reason, I64{24}, I64{8})
     jet_rt_handle_drop_jet_task_failure(panic_failure)
     // Save/restore two nested deadlines, including exact i64 minimum parsing.
     deadline_save: jet_rt_alloc(I64{32}, I64{8})
@@ -494,8 +538,9 @@ scheduler_test_rings: fn() {
     jet_rt_free(handles, I64{16}, I64{8})
     jet_rt_free(offsets, I64{16}, I64{8})
     // Every environment released exactly once: the 10000 joined tasks, then
-    // the canceled, shielded-sleep, panicked, detached, rejected and two group tasks.
-    scheduler_test_require(sync_load(log) == I64{10007})
+    // the canceled, shielded-sleep, five asleep-in-shield, panicked,
+    // detached, rejected and two group tasks.
+    scheduler_test_require(sync_load(log) == I64{10012})
     // No fiber stays parked, and the 10000 tasks ran on at most the pool's
     // carriers: a waiting task holds no thread of its own.
     stats: jet_rt_alloc(I64{24}, I64{8})

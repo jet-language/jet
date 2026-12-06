@@ -16,8 +16,8 @@
 //
 // Each program runs --runs times (default 3) in rounds, every program once a
 // round, pinned to --cpus (a list such as 24-31; default every CPU). Every run
-// is cold: an empty JET_STORE_DIR and XDG_CACHE_HOME, no JET_TOOLCHAIN_ROOT or
-// JET_SEED, NO_COLOR=1 and its own trace (`--trace=FILE`). It runs under GNU time
+// is cold: an empty XDG_CACHE_HOME, no JET_TOOLCHAIN_ROOT or
+// JET_SEED, NO_COLOR=1 and its own trace (`--trace-file FILE`). It runs under GNU time
 // (--time; default the first `time` on PATH): the wall is spawn to reap of
 // GNU time, the peak is GNU time's %M, the compiler's ru_maxrss. GNU time is
 // the compiler's parent, so none of this program's memory carries into it.
@@ -140,35 +140,35 @@ run: fn() -> Never Err! {
         i += 2
     }
     jet: args["jet"]
-    if !jet.starts_with("/") -> return Err("--jet takes the compiler's absolute path")
-    if args["time"] == "" -> return Err("no GNU time on PATH; name it with --time")
-    runs: Int.parse(args["runs"].trim()) ?? 0
-    if runs < 1 -> return Err("--runs must be a positive integer")
+    if !jet.starts_with("/") { return Err("--jet takes the compiler's absolute path") }
+    if args["time"] == "" { return Err("no GNU time on PATH; name it with --time") }
+    runs: Int.parse(args["runs"].trim()) !! return Err("--runs must be a positive integer")
+    if runs < 1 { return Err("--runs must be a positive integer") }
     cpus: parse_cpus(args["cpus"])
     work: files.normalize(args["work"])
     out: args["out"]
     tree: files.join(work, "tree")
-    files.remove_all(work) ?? ()
-    loop path in COPIED { copy_tree(files.join(root, path), files.join(tree, path)) }
-    files.create_dir_all(out)
+    files.remove_all(work) !! ()
+    loop path in COPIED { copy_tree(files.join(root, path), files.join(tree, path))! }
+    files.create_dir_all(out)!
     programs: [Program]{
         Program{name: "scaling-check", cwd: "Tools", args: [String]{"check", SCALING}, shown: "jet check {SCALING}", bodies_max_ms: 150, wall_max_ms: -1, peak_max_mb: -1},
         Program{name: "scaling-run", cwd: "Tools", args: [String]{SCALING, "--", "shapes"}, shown: "jet {SCALING} -- shapes", bodies_max_ms: -1, wall_max_ms: 500, peak_max_mb: 200},
         Program{name: "optimization", cwd: "Tools/Gauntlet/Entries/Optimization/Fixtures", args: [String]{files.join(tree, OPTIMIZATION), "--", "plan", "--manifest", "manifest.json"}, shown: "jet <tree>/{OPTIMIZATION} -- plan --manifest manifest.json", bodies_max_ms: -1, wall_max_ms: 1000, peak_max_mb: 400},
     }
     ^measured: [[Run]]{}
-    loop _ in programs -> measured.push([Run]{})
+    loop _ in programs { measured.push([Run]{}) }
     loop round in 1..<(runs + 1) {
         loop p in 0..<programs.len() {
-            ran: measure(jet, args["time"], cpus, work, tree, programs[p], round)
+            ran: measure(jet, args["time"], cpus, work, tree, programs[p], round)!
             term.eprint("{programs[p].name}.{round}: {ms(ran.wall_ns * 10 /% 1000000)} ms, {mb(ran.peak_kib)} MB")
             measured[p].push(ran)
         }
     }
     ^lines: [String]{"# Cold Core compile receipt", ""}
-    lines.extend(compiler_lines(jet))
-    pinned: if cpus.len() > 0 -> " pinned to CPUs {args["cpus"]}," else -> ""
-    lines.push("Each program ran {runs} times cold and out of tree, in rounds of every program once,{pinned} each with an empty JET_STORE_DIR and XDG_CACHE_HOME, no JET_TOOLCHAIN_ROOT or JET_SEED, and its own trace (`--trace=FILE`, the JET_TRACE_FILE spans), under GNU time. Wall is spawn to reap of GNU time; peak is GNU time's %M (the compiler's ru_maxrss). Each value is the median of the runs; MB is 10^6 bytes. Produced by `jet Tools/Perf/CoreCold/run.jet`.")
+    lines.extend(compiler_lines(jet)!)
+    pinned: if cpus.len() > 0 { " pinned to CPUs {args["cpus"]}," } else { "" }
+    lines.push("Each program ran {runs} times cold and out of tree, in rounds of every program once,{pinned} each with an empty XDG_CACHE_HOME, no JET_TOOLCHAIN_ROOT or JET_SEED, and its own trace (`--trace-file FILE`, the JET_TRACE_FILE spans), under GNU time. Wall is spawn to reap of GNU time; peak is GNU time's %M (the compiler's ru_maxrss). Each value is the median of the runs; MB is 10^6 bytes. Produced by `jet Tools/Perf/CoreCold/run.jet`.")
     lines.extend([String]{"", "| Program | Command | Wall ms (runs) | Wall ms | Peak MB (runs) | Peak MB | comptime.bodies ms | Limit | Verdict |", "|---|---|---|---:|---|---:|---:|---|---|"})
     ^failed: false
     loop p in 0..<programs.len() {
@@ -181,43 +181,43 @@ run: fn() -> Never Err! {
         ^held: true
         if program.bodies_max_ms >= 0 {
             limits.push("comptime.bodies <= {program.bodies_max_ms} ms")
-            if bodies > program.bodies_max_ms * 1000 -> held = false
+            if bodies > program.bodies_max_ms * 1000 { held = false }
         }
         if program.wall_max_ms >= 0 {
             limits.push("wall < {program.wall_max_ms} ms")
-            if wall >= program.wall_max_ms * 1000000 -> held = false
+            if wall >= program.wall_max_ms * 1000000 { held = false }
         }
         if program.peak_max_mb >= 0 {
             limits.push("peak < {program.peak_max_mb} MB")
-            if peak * 1024 >= program.peak_max_mb * 1000000 -> held = false
+            if peak * 1024 >= program.peak_max_mb * 1000000 { held = false }
         }
-        if !held -> failed = true
+        if !held { failed = true }
         walls: rows.map(fn(r) { ms(r.wall_ns * 10 /% 1000000) }).join(", ")
         peaks: rows.map(fn(r) { mb(r.peak_kib) }).join(", ")
-        verdict: if held -> "PASS" else -> "FAIL"
+        verdict: if held { "PASS" } else { "FAIL" }
         lines.push("| {program.name} | `{program.shown}` | {walls} | {ms(wall * 10 /% 1000000)} | {peaks} | {mb(peak)} | {ms(bodies /% 100)} | {limits.join(", ")} | {verdict} |")
     }
     loop p in 0..<programs.len() {
         program: programs[p]
         chosen: median_run(measured[p])
         saved: "{program.name}.trace.json"
-        files.copy(chosen.trace, files.join(out, saved))
-        summary: summarize(files.read(chosen.trace))
+        files.copy(chosen.trace, files.join(out, saved))!
+        summary: summarize(files.read(chosen.trace)!)
         lines.extend([String]{"", "## {program.name}", "", "The median run: wall {ms(chosen.wall_ns * 10 /% 1000000)} ms (the compile and the program's own run), traced {ms(summary.traced_us /% 100)} ms (first span start to last span end), peak {mb(chosen.peak_kib)} MB, trace `{saved}`.", "", "| Top-level span | ms |", "|---|---:|"})
-        loop span in summary.top -> lines.push("| {span.name} | {ms(span.value /% 100)} |")
+        loop span in summary.top { lines.push("| {span.name} | {ms(span.value /% 100)} |") }
         lines.extend([String]{"", "| Counter | Value |", "|---|---:|"})
-        loop counter in summary.counters -> lines.push("| {counter.name} | {counter.value} |")
+        loop counter in summary.counters { lines.push("| {counter.name} | {counter.value} |") }
     }
-    files.write(files.join(out, "receipt.md"), "{lines.join("\n")}\n")
+    files.write(files.join(out, "receipt.md"), "{lines.join("\n")}\n")!
     print(files.join(out, "receipt.md"))
-    process.exit(if failed -> 1 else -> 0)
+    process.exit(if failed { 1 } else { 0 })
 }
 
 // GNU time (`-f`, `-o`): the first executable `time` on PATH (the shell's
 // `time` is a keyword, not this), or "" when there is none.
 gnu_time: fn() -> String {
     on_path: process.env_get_or("PATH", "").split(":").to_list().find(fn(dir) { dir != "" && files.can_execute("{dir}/time") })
-    if on_path == .Val(dir) -> return "{dir}/time"
+    if on_path == .Val(dir) { return "{dir}/time" }
     ""
 }
 
@@ -226,9 +226,9 @@ parse_cpus: fn(text: String) -> [Int] {
     ^cpus: [Int]{}
     loop part in text.split(",") {
         span: part.trim().partition("-")
-        first: Int.parse(span.head) ?? next
-        last: if span.sep == "" -> first else -> Int.parse(span.tail) ?? first
-        loop cpu in first..<(last + 1) -> cpus.push(cpu)
+        first: Int.parse(span.head) !! skip
+        last: if span.sep == "" { first } else { Int.parse(span.tail) !! first }
+        loop cpu in first..<(last + 1) { cpus.push(cpu) }
     }
     cpus
 }
@@ -237,15 +237,15 @@ parse_cpus: fn(text: String) -> [Int] {
 // copied as itself.
 copy_tree: fn(from: String, to: String) Err! {
     if !files.is_dir(from) {
-        files.create_dir_all(files.dirname(to))
-        files.copy(from, to)
+        files.create_dir_all(files.dirname(to))!
+        files.copy(from, to)!
         return
     }
     loop entry in files.walk_files(from, skip: [String]{".jet"}) {
-        found: entry ?? return Err("could not walk {from}: {err}")
+        found: entry !! return Err("could not walk {from}: {err:Debug}")
         target: files.join(to, files.relative(found.path, from))
-        files.create_dir_all(files.dirname(target))
-        files.copy(found.path, target)
+        files.create_dir_all(files.dirname(target))!
+        files.copy(found.path, target)!
     }
 }
 
@@ -253,43 +253,41 @@ copy_tree: fn(from: String, to: String) Err! {
 // its `--version`.
 compiler_lines: fn(jet: String) -> [String] Err! {
     identity_file: files.join(files.dirname(jet), "IDENTITY")
-    identity: if files.exists(identity_file) -> files.read(identity_file).trim() else -> "none (no IDENTITY file beside it)"
-    version: process.cmd([jet, "--version"]).output_limit(1048576).run()
-    named: if version.output.trim() != "" -> version.output.trim() else -> version.errors.trim()
+    identity: if files.exists(identity_file) { files.read(identity_file)!.trim() } else { "none (no IDENTITY file beside it)" }
+    version: process.cmd([jet, "--version"]).output_limit(1048576).run()!
+    named: if version.output.trim() != "" { version.output.trim() } else { version.errors.trim() }
     [String]{"Compiler: identity `{identity}`, `jet --version`: `{named.partition("\n").head}`.", ""}
 }
 
 // One cold run of `program`, round `round`, in <work>/runs/<name>.<round>.
 measure: fn(jet: String, gnu: String, cpus: [Int], work: String, tree: String, program: Program, round: Int) -> Run Err! {
     dir: files.join(work, "runs/{program.name}.{round}")
-    store: files.join(dir, "store")
     cache: files.join(dir, "cache")
     trace: files.join(dir, "trace.json")
     time_file: files.join(dir, "time")
-    files.create_dir_all(store)
-    files.create_dir_all(cache)
-    // `--trace=FILE` follows the verb (`check`), or comes first when the
+    files.create_dir_all(cache)!
+    // `--trace-file FILE` follows the verb (`check`), or comes first when the
     // program runs a file.
-    at: if program.args[0] == "check" -> 1 else -> 0
-    ^argv: [String]{gnu, "-f", "%M", "-o", time_file, jet}
+    at: if program.args[0] == "check" { 1 } else { 0 }
+    ^argv: [String]{gnu, "-f", "%M", "-o", time_file.copy(), jet}
     argv.extend(program.args[0..<at])
-    argv.push("--trace={trace}")
+    argv.extend([String]{"--trace-file", trace.copy()})
     argv.extend(program.args[at..<program.args.len()])
-    ^spec: process.cmd(argv).cwd(files.join(tree, program.cwd)).env_remove("JET_TOOLCHAIN_ROOT").env_remove("JET_SEED").env("JET_STORE_DIR", store).env("XDG_CACHE_HOME", cache).env("NO_COLOR", "1")
+    ^spec: process.cmd(argv).cwd(files.join(tree, program.cwd)).env_remove("JET_TOOLCHAIN_ROOT").env_remove("JET_SEED").env("XDG_CACHE_HOME", cache).env("NO_COLOR", "1")
     spec = spec.timeout(time.duration_seconds(TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT)
-    if cpus.len() > 0 -> spec = spec.cpu_affinity(cpus.copy())  // copy: every run pins to the same CPUs
+    if cpus.len() > 0 { spec = spec.cpu_affinity(cpus.copy()) }  // copy: every run pins to the same CPUs
     started: time.instant()
-    receipt: spec.run()
+    receipt: spec.run()!
     wall_ns: started.elapsed().ns
-    files.write(files.join(dir, "stdout"), receipt.output)
-    files.write(files.join(dir, "stderr"), receipt.errors)
+    files.write(files.join(dir, "stdout"), receipt.output)!
+    files.write(files.join(dir, "stderr"), receipt.errors)!
     if receipt.timed_out || receipt.signal != None || receipt.code != 0 {
         return Err("{program.name}.{round} failed (exit {receipt.code}, timed out {receipt.timed_out}); its output is in {dir}")
     }
     // GNU time's last line: a signal's note can come before it.
-    timed: files.read(time_file).trim().split("\n").to_list()
-    peak: Int.parse(timed[timed.len() - 1].trim()) ?? return Err("{program.name}.{round}: GNU time wrote no peak")
-    Ok(Run{wall_ns: wall_ns, peak_kib: peak, trace: trace.copy(), bodies_us: summarize(files.read(trace)).bodies_us})  // copy: the run keeps its trace's path
+    timed: files.read(time_file)!.trim().split("\n").to_list()
+    peak: Int.parse(timed[timed.len() - 1].trim()) !! return Err("{program.name}.{round}: GNU time wrote no peak")
+    Ok(Run{wall_ns: wall_ns, peak_kib: peak, trace: trace.copy(), bodies_us: summarize(files.read(trace)!).bodies_us})  // copy: the run keeps its trace's path
 }
 
 // The run of median wall.
@@ -300,19 +298,19 @@ median_run: fn(runs: [Run]) -> Run {
 }
 
 // The middle value, or the rounded mean of the middle two.
-median: fn(values: [Int]) -> Int Never! {
+median: fn(values: [Int]) -> Int {
     ^sorted: values.copy()  // copy: the values keep their run order
     sorted.sort()
     m: sorted.len() /% 2
-    if sorted.len() % 2 == 1 -> return sorted[m]
+    if sorted.len() % 2 == 1 { return sorted[m] }
     (sorted[m - 1] + sorted[m] + 1) /% 2
 }
 
 // Tenths as "N.N".
-ms: fn(tenths: Int) -> String Never! { "{tenths /% 10}.{tenths %% 10}" }
+ms: fn(tenths: Int) -> String { "{tenths /% 10}.{tenths %% 10}" }
 
 // KiB as MB (10^6 bytes) to one decimal.
-mb: fn(kib: Int) -> String Never! { ms(kib * 1024 /% 100000) }
+mb: fn(kib: Int) -> String { ms(kib * 1024 /% 100000) }
 
 // The trace's summary. A trace a run cut short has no closing bracket; its
 // events are one per line.
@@ -326,40 +324,40 @@ summarize: fn(text: String) -> Summary {
     ^end_us: 0
     loop raw in text.split("\n") {
         line: raw.trim().remove_suffix(",")
-        if line == "" || line == "[" || line == "]" -> next
-        event: json.decode<TraceEvent>(line) ?? next
+        if line == "" || line == "[" || line == "]" { skip }
+        event: json.decode<TraceEvent>(line) !! skip
         if event.ph == "C" {
-            if !event.name.starts_with("core.") && !event.name.starts_with("load.core") -> next
-            value: event.args?.value ?? next
+            if !event.name.starts_with("core.") && !event.name.starts_with("load.core") { skip }
+            value: event.args?.value ?? skip
             ^at: 0
-            loop at < counters.len() && counters[at].name != event.name -> at += 1
-            if at == counters.len() -> counters.push(Total{name: event.name.copy(), value: 0})  // copy: the summary outlives the event
+            loop at < counters.len() && counters[at].name != event.name { at += 1 }
+            if at == counters.len() { counters.push(Total{name: event.name.copy(), value: 0}) }  // copy: the summary outlives the event
             counters[at].value += value
-            next
+            skip
         }
-        if event.ph != "B" && event.ph != "E" -> next
-        ts: event.ts ?? next
-        tid: event.tid ?? next
+        if event.ph != "B" && event.ph != "E" { skip }
+        ts: event.ts ?? skip
+        tid: event.tid ?? skip
         if event.ph == "B" {
-            if lane < 0 -> lane = tid
-            if first < 0 -> first = ts
+            if lane < 0 { lane = tid }
+            if first < 0 { first = ts }
             outer: tid == lane && !open.any(fn(o) { o.lane == lane && !o.closed })
             open.push(Open{lane: tid, name: event.name.copy(), start_us: ts, top: outer, closed: false})  // copy: the open span outlives the event
-            next
+            skip
         }
-        if ts > end_us -> end_us = ts
+        if ts > end_us { end_us = ts }
         ^at: open.len() - 1
         loop at >= 0 && (open[at].closed || open[at].lane != tid || open[at].name != event.name) {
             at -= 1
         }
-        if at < 0 -> next
+        if at < 0 { skip }
         open[at].closed = true
         start: open[at].start_us
-        if event.name == "comptime.bodies" -> bodies.push({start: start, end: ts})
+        if event.name == "comptime.bodies" { bodies.push({start: start, end: ts}) }
         if open[at].top {
             ^found: 0
-            loop found < top.len() && top[found].name != event.name -> found += 1
-            if found == top.len() -> top.push(Total{name: event.name.copy(), value: 0})  // copy: the summary outlives the event
+            loop found < top.len() && top[found].name != event.name { found += 1 }
+            if found == top.len() { top.push(Total{name: event.name.copy(), value: 0}) }  // copy: the summary outlives the event
             top[found].value += ts - start
         }
         // The closed spans at the end leave, so the search stays short.
@@ -377,13 +375,13 @@ summarize: fn(text: String) -> Summary {
     ^union_end: -1
     loop span in bodies {
         if union_end >= 0 && span.start <= union_end {
-            if span.end > union_end -> union_end = span.end
-            next
+            if span.end > union_end { union_end = span.end }
+            skip
         }
-        if union_end >= 0 -> bodies_us += union_end - union_start
+        if union_end >= 0 { bodies_us += union_end - union_start }
         union_start = span.start
         union_end = span.end
     }
-    if union_end >= 0 -> bodies_us += union_end - union_start
-    Summary{top: top, bodies_us: bodies_us, traced_us: if first < 0 -> 0 else -> end_us - first, counters: counters}
+    if union_end >= 0 { bodies_us += union_end - union_start }
+    Summary{top: top, bodies_us: bodies_us, traced_us: if first < 0 { 0 } else { end_us - first }, counters: counters}
 }

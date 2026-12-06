@@ -13,9 +13,9 @@ STORE_PROJECT_NIX_CAS_DIR: "nix-cas"
 // Export the selected Hangar closure as a portable, unsigned CAS bundle and
 // its `sha256-<hex>` digest.
 store_export_nix_cas_bundle: fn(verification: StoreVerification, roots: HangarRoots, target: String) -> {bytes: [U8], digest: String} StoreError! {
-    _lock: env_runtime_lock(roots.root, "hangar")
-    archive: store_nix_cas_build_unlocked(verification, roots, target)
-    bytes: archive.encode()
+    _lock: env_runtime_lock(roots.root, "hangar")!
+    archive: store_nix_cas_build_unlocked(verification, roots, target)!
+    bytes: archive.encode()!
     digest: "sha256-{pkg_sha256_hex(bytes)}"
     Ok({bytes: bytes, digest: digest})
 }
@@ -24,15 +24,15 @@ store_export_nix_cas_bundle: fn(verification: StoreVerification, roots: HangarRo
 // An identical existing bundle is reused; different bytes under the same
 // digest fail closed.
 store_publish_nix_cas_bundle: fn(verification: StoreVerification, project: String, roots: HangarRoots, target: String) -> String StoreError! {
-    exported: store_export_nix_cas_bundle(verification, roots, target)
+    exported: store_export_nix_cas_bundle(verification, roots, target)!
     bytes: exported.bytes
     digest: exported.digest
     directory: files.join(pkg_managed_dir(project), STORE_PROJECT_NIX_CAS_DIR)
-    store_ensure_real_directory(directory, "project Nix CAS directory")
+    store_ensure_real_directory(directory, "project Nix CAS directory")!
     path: files.join(directory, digest)
     if files.read_bytes(path) == {
         .Ok(existing) -> {
-            if existing == bytes -> return Ok(digest)
+            if existing == bytes { return Ok(digest.copy()) }
             return Err(StoreError.InvalidData("project Nix CAS bundle digest collides"))
         }
         .Err(error) -> {
@@ -43,7 +43,7 @@ store_publish_nix_cas_bundle: fn(verification: StoreVerification, project: Strin
         }
     }
     temporary: files.join(directory, ".{digest}.partial-{store_archive_unique_suffix()}")
-    files.write_bytes(temporary, bytes)
+    files.write_bytes(temporary, bytes)!
     if files.rename(temporary, path) == {
         .Err(error) -> {
             files.remove(temporary).drop("the partial bundle is disposable")
@@ -51,19 +51,19 @@ store_publish_nix_cas_bundle: fn(verification: StoreVerification, project: Strin
                 .AlreadyExists(_) -> {}
                 .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .Unsupported(_) -> return Err(StoreError.IO(error))
             }
-            if files.read_bytes(path) != bytes {
+            if files.read_bytes(path)! != bytes {
                 return Err(StoreError.InvalidData("project Nix CAS bundle digest collides"))
             }
         }
         .Ok(_) -> {}
     }
-    Ok(digest)
+    Ok(digest.copy())
 }
 
 // Import a project Nix CAS bundle only after checking its declared digest.
 // Returns the import report and the manifest's member keys.
 store_import_nix_cas_bundle: fn(verification: StoreVerification, project: String, roots: HangarRoots, digest: String) -> {report: HangarArchiveReport, digests: [String]} StoreError! {
-    store_nix_cas_import_with_expectation(verification, project, roots, digest, None)
+    store_nix_cas_import_with_expectation(verification, project, roots, digest, None)!
 }
 
 // Import a Nix CAS bundle against the lock's complete closure identity. The
@@ -71,37 +71,37 @@ store_import_nix_cas_bundle: fn(verification: StoreVerification, project: String
 // so the lock identity is an admission precondition, not a post-import
 // observation.
 store_import_nix_cas_bundle_checked: fn(verification: StoreVerification, project: String, roots: HangarRoots, digest: String, closure: NixClosureRecord, envelope: LockEnvelope) -> {report: HangarArchiveReport, digests: [String]} StoreError! {
-    closure.validate() ?? return Err(StoreError.Other(err.message()))
+    closure.validate() !! return Err(StoreError.Other(err.message()))
     if envelope.output_hash != closure.output || envelope.platform != closure.system {
         return Err(StoreError.InvalidData("locked Nix envelope identity disagrees with its closure record"))
     }
     expectation: NixReplayExpectation{
-        output: closure.output,
-        platform: envelope.platform,
-        revision: closure.revision,
-        cache_key: closure.cache_key,
-        references: closure.references,
+        output: closure.output.copy(),
+        platform: envelope.platform.copy(),
+        revision: closure.revision.copy(),
+        cache_key: closure.cache_key.copy(),
+        references: closure.references.copy(),
     }
-    store_nix_cas_import_with_expectation(verification, project, roots, digest, Val(expectation))
+    store_nix_cas_import_with_expectation(verification, project, roots, digest, Val(expectation))!
 }
 
 store_nix_cas_import_with_expectation: fn(verification: StoreVerification, project: String, roots: HangarRoots, digest: String, expectation: NixReplayExpectation?) -> {report: HangarArchiveReport, digests: [String]} StoreError! {
-    store_archive_validate_digest(digest)
+    store_archive_validate_digest(digest)!
     path: files.join(files.join(pkg_managed_dir(project), STORE_PROJECT_NIX_CAS_DIR), digest)
-    bytes: files.read_bytes(path)
+    bytes: files.read_bytes(path)!
     if "sha256-{pkg_sha256_hex(bytes)}" != digest {
         return Err(StoreError.InvalidData("project Nix CAS bundle digest mismatch"))
     }
     if bytes.len() > STORE_MAX_ARCHIVE_BYTES {
         return Err(StoreError.InvalidData("archive exceeds the 1 GiB limit"))
     }
-    archive: HangarArchive.decode(bytes)
-    archive.verify_signature(roots, None, true)
-    store_nix_cas_validate_bundle(archive, expectation)
+    archive: HangarArchive.decode(bytes)!
+    archive.verify_signature(roots, None, true)!
+    store_nix_cas_validate_bundle(archive, expectation)!
     manifest: archive.nix_manifest ?? return Err(StoreError.InvalidData("project Nix CAS bundle has no closure manifest"))
     ^digests: [String]{}
-    loop member in manifest.members -> digests.push(member.key)
-    report: store_archive_import_verified(verification, roots, archive, true)
+    loop member in manifest.members { digests.push(member.key.copy()) }
+    report: store_archive_import_verified(verification, roots, archive, true)!
     Ok({report: report, digests: digests})
 }
 
@@ -119,11 +119,15 @@ NixReplayExpectation: struct {
 // acyclic graph with no dangling or unreachable member, and (when locked)
 // matches the locked identity.
 store_nix_cas_validate_bundle: fn(archive: HangarArchive, expectation: NixReplayExpectation?) StoreError! {
+    store_nix_cas_validate_bundle_internal(archive, expectation, true)!
+}
+
+store_nix_cas_validate_bundle_internal: fn(archive: HangarArchive, expectation: NixReplayExpectation?, verify_member_hashes: Bool) StoreError! {
     manifest: archive.nix_manifest ?? return Err(StoreError.InvalidData("project Nix CAS bundle has no closure manifest"))
-    store_nix_cas_validate_cas(manifest.output, "manifest output")
-    store_nix_cas_validate_platform(manifest.platform)
-    store_nix_cas_validate_hex(manifest.revision, 40, "manifest revision")
-    store_nix_cas_validate_hex(manifest.cache_key, 64, "manifest cache key")
+    store_nix_cas_validate_cas(manifest.output, "manifest output")!
+    store_nix_cas_validate_platform(manifest.platform)!
+    store_nix_cas_validate_hex(manifest.revision, 40, "manifest revision")!
+    store_nix_cas_validate_hex(manifest.cache_key, 64, "manifest cache key")!
     if archive.root_id != manifest.output {
         return Err(StoreError.InvalidData("Nix closure manifest output disagrees with archive root"))
     }
@@ -140,15 +144,15 @@ store_nix_cas_validate_bundle: fn(archive: HangarArchive, expectation: NixReplay
         if object.id != object.digest {
             return Err(StoreError.InvalidData("Nix CAS bundle object id disagrees with its digest"))
         }
-        store_nix_cas_validate_cas(object.digest, "Nix CAS member")
-        object_keys.push(object.digest)
+        store_nix_cas_validate_cas(object.digest, "Nix CAS member")!
+        object_keys.push(object.digest.copy())
         if objects.get(object.digest) != None {
             return Err(StoreError.InvalidData("Nix CAS bundle contains duplicate members"))
         }
-        objects[object.digest] = object
+        objects[object.digest] = object.copy()
     }
     ^member_keys: [String]{}
-    loop member in manifest.members -> member_keys.push(member.key)
+    loop member in manifest.members { member_keys.push(member.key.copy()) }
     if !store_nix_cas_is_sorted_unique(object_keys) || !store_nix_cas_is_sorted_unique(member_keys) {
         return Err(StoreError.InvalidData("Nix closure manifest members must be sorted and unique"))
     }
@@ -158,21 +162,23 @@ store_nix_cas_validate_bundle: fn(archive: HangarArchive, expectation: NixReplay
 
     ^edges: [String:[String]]{}
     loop member in manifest.members {
-        store_nix_cas_validate_cas(member.key, "Nix closure member key")
-        store_nix_cas_validate_cas(member.hash, "Nix closure member hash")
+        store_nix_cas_validate_cas(member.key, "Nix closure member key")!
+        store_nix_cas_validate_cas(member.hash, "Nix closure member hash")!
         if member.size == 0 {
             return Err(StoreError.InvalidData("Nix closure manifest member has zero size"))
         }
         object: objects.get(member.key) ?? return Err(StoreError.InvalidData("Nix closure manifest names a missing member"))
-        canonical: store_nix_cas_canonical_object_bytes(object)
-        if member.hash != "sha256-{pkg_sha256_hex(canonical)}" || member.size != canonical.len() {
-            return Err(StoreError.InvalidData("Nix closure manifest member `{member.key}` has incorrect key/hash/size"))
+        if verify_member_hashes {
+            canonical: store_nix_cas_canonical_object_digest(object)!
+            if member.hash != canonical.hash || member.size != canonical.size {
+                return Err(StoreError.InvalidData("Nix closure manifest member `{member.key}` has incorrect key/hash/size"))
+            }
         }
         if !store_nix_cas_is_sorted_unique(member.references) {
             return Err(StoreError.InvalidData("Nix closure manifest references must be sorted and unique"))
         }
         loop reference in member.references {
-            store_nix_cas_validate_cas(reference, "Nix closure reference")
+            store_nix_cas_validate_cas(reference, "Nix closure reference")!
             if reference == member.key {
                 return Err(StoreError.InvalidData("Nix closure manifest contains a self-reference"))
             }
@@ -180,7 +186,7 @@ store_nix_cas_validate_bundle: fn(archive: HangarArchive, expectation: NixReplay
                 return Err(StoreError.InvalidData("Nix closure manifest reference is outside the member set"))
             }
         }
-        edges[member.key] = member.references
+        edges[member.key] = member.references.copy()
     }
 
     if expectation == {
@@ -198,10 +204,10 @@ store_nix_cas_validate_bundle: fn(archive: HangarArchive, expectation: NixReplay
 
     ^visiting: [String:Bool]{}
     ^reachable: [String:Bool]{}
-    store_nix_cas_visit(manifest.output, edges, visiting, reachable)
+    store_nix_cas_visit(manifest.output, edges, ^visiting, ^reachable)!
     ^unreachable: reachable.len() != member_keys.len()
     loop key in member_keys {
-        if reachable.get(key) == None -> unreachable = true
+        if reachable.get(key) == None { unreachable = true }
     }
     if unreachable {
         return Err(StoreError.InvalidData("Nix closure manifest contains unreachable extra members"))
@@ -218,22 +224,22 @@ store_nix_cas_visit: fn(key: String, edges: [String:[String]], visiting: ^[Strin
     }
     visiting[key] = true
     references: edges.get(key) ?? return Err(StoreError.InvalidData("Nix closure manifest has a missing graph node"))
-    loop reference in references -> store_nix_cas_visit(reference, edges, visiting, reachable)
+    loop reference in references { store_nix_cas_visit(reference, edges, ^visiting, ^reachable)! }
     _: visiting.remove(key)
     reachable[key] = true
 }
 
-store_nix_cas_is_sorted_unique: fn(values: [String]) -> Bool Never! {
+store_nix_cas_is_sorted_unique: fn(values: [String]) -> Bool {
     loop index in 1..<values.len() {
-        if !(values[index - 1] < values[index]) -> return false
+        if !(values[index - 1] < values[index]) { return false }
     }
     true
 }
 
-store_nix_cas_is_lower_hex: fn(raw: [U8], start: Int) -> Bool Never! {
+store_nix_cas_is_lower_hex: fn(raw: [U8], start: Int) -> Bool {
     loop index in start..<raw.len() {
         code: Int{raw[index]}
-        if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) -> return false
+        if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) { return false }
     }
     true
 }
@@ -257,7 +263,7 @@ store_nix_cas_validate_platform: fn(value: String) StoreError! {
     raw: value.bytes()
     ^ascii: true
     loop byte in raw {
-        if (Int{byte}) >= 128 -> ascii = false
+        if (Int{byte}) >= 128 { ascii = false }
     }
     if raw.len() == 0 || raw.len() > 128 || !ascii || store_archive_has_ascii_control(raw) || value.contains("/") || value.contains("\\") {
         return Err(StoreError.InvalidData("Nix closure manifest has an unsafe target platform"))
@@ -270,15 +276,20 @@ store_nix_cas_validate_platform: fn(value: String) StoreError! {
 // `nix.index.revision` and `nix.cache.key` over raw cache-admission entries
 // that share the same output hash.
 store_nix_cas_select_entry_unlocked: fn(verification: StoreVerification, roots: HangarRoots, target: String) -> StoreEntry StoreError! {
-    store_migrate_closure_graph_unlocked(verification, roots)
-    entries: store_list_unlocked(roots)
+    selected: store_nix_cas_select_entry_with_graph_unlocked(verification, roots, target)!
+    Ok(selected.entry)
+}
+
+store_nix_cas_select_entry_with_graph_unlocked: fn(verification: StoreVerification, roots: HangarRoots, target: String) -> {entry: StoreEntry, graph: ClosureGraph} StoreError! {
+    migrated: store_migrate_closure_graph_unlocked(verification, roots)!
+    entries: store_list_unlocked(roots)!
     loop entry in entries {
-        if entry.id == target -> return Ok(entry)
+        if entry.id == target { return Ok({entry: entry, graph: migrated.graph}) }
     }
     ^fallback: StoreEntry?{None}
     loop entry in entries {
         if entry.reference == target || entry.envelope.output_hash == target || "{entry.name}@{entry.version}" == target {
-            if store_nix_cas_entry_has_locked_facts(entry) -> return Ok(entry)
+            if store_nix_cas_entry_has_locked_facts(entry) { return Ok({entry: entry, graph: migrated.graph}) }
             if fallback == {
                 .None -> { fallback = Val(entry) }
                 .Val(_) -> {}
@@ -286,27 +297,66 @@ store_nix_cas_select_entry_unlocked: fn(verification: StoreVerification, roots: 
         }
     }
     if fallback == {
-        .Val(entry) -> Ok(entry)
+        .Val(entry) -> Ok({entry: entry, graph: migrated.graph})
         .None -> Err(StoreError.InvalidData("no Hangar entry matches `{target}`"))
     }
 }
 
-store_nix_cas_entry_has_locked_facts: fn(entry: StoreEntry) -> Bool Never! {
-    producer: ProducerRecord.decode(entry.producer_record) ?? return false
+store_nix_cas_entry_has_locked_facts: fn(entry: StoreEntry) -> Bool {
+    producer: ProducerRecord.decode(entry.producer_record) !! return false
     producer.provider == "nix" && producer.facts.has_key("nix.index.revision") && producer.facts.has_key("nix.cache.key")
+}
+
+// Verify `entry`'s closure record, live outputs, references, receipt, and
+// store proof against the already-migrated `graph` without re-validating every
+// unrelated record in the Hangar.
+store_nix_cas_verify_entry_in_graph: fn(verification: StoreVerification, roots: HangarRoots, graph: ClosureGraph, entry: StoreEntry) StoreError! {
+    hangar: roots.hangar_dir()
+    allow: entry.platform_artifact_kind != ""
+    record: graph.records.get(entry.id) ?? return Err(StoreError.Other("closure graph has no record `{entry.id}`"))
+    if record.primary != entry.envelope.output_hash || record.action_key != store_entry_action_key(entry) || record.references != store_lifecycle_sorted_set(entry.references) {
+        return Err(StoreError.Other("closure graph disagrees with record `{entry.id}`"))
+    }
+    ^expected_outputs: entry.named_outputs.copy()
+    expected_outputs["out"] = entry.envelope.output_hash.copy()
+    if record.outputs != expected_outputs {
+        return Err(StoreError.Other("closure graph output map disagrees with record `{entry.id}`"))
+    }
+    ^names: expected_outputs.keys().to_list()
+    names.sort()
+    loop name in names {
+        expected: expected_outputs[name]
+        object: graph.objects.get(expected) ?? return Err(StoreError.Other("closure graph output `{name}` is missing `{expected}`"))
+        digest: store_full_verified_output_hash(verification, object.path, hangar, allow) !! return Err(StoreError.Other(err.message()))
+        if digest != expected {
+            return Err(StoreError.Other("output `{name}` records `{expected}`, re-hash produced `{digest}`"))
+        }
+    }
+    loop reference in record.references {
+        if !graph.objects.has_key(reference) {
+            return Err(StoreError.Other("closure record `{entry.id}` references missing object `{reference}`"))
+        }
+    }
+    if record.package_meta != "" {
+        meta: pkg_parse_meta(record.package_meta) ?? return Err(StoreError.Other("closure record `{record.id}` has invalid package metadata"))
+        store_validate_receipt_projection(roots, record.id, meta, false)!
+    }
+    store_validate_record_store_proof(verification, roots, record, false)!
 }
 
 // Build the bundle for a Nix-produced entry: its metadata-free closure
 // objects, rooted at the output digest, with a manifest built from the
 // closure graph and the producer's locked index facts.
 store_nix_cas_build_unlocked: fn(verification: StoreVerification, roots: HangarRoots, target: String) -> HangarArchive StoreError! {
-    entry: store_nix_cas_select_entry_unlocked(verification, roots, target)
-    producer: ProducerRecord.decode(entry.producer_record) ?? return Err(StoreError.InvalidData("Nix CAS export has invalid producer record: {err.message()}"))
+    selected: store_nix_cas_select_entry_with_graph_unlocked(verification, roots, target)!
+    entry: selected.entry
+    graph: selected.graph
+    producer: ProducerRecord.decode(entry.producer_record) !! return Err(StoreError.InvalidData("Nix CAS export has invalid producer record: {err.message()}"))
     if producer.provider != "nix" {
         return Err(StoreError.InvalidData("Nix CAS export requires a Nix producer record; generic Hangar entries use generic archives"))
     }
     platform: entry.envelope.platform
-    if platform == "" -> return Err(StoreError.InvalidData("Nix CAS export has no target platform"))
+    if platform == "" { return Err(StoreError.InvalidData("Nix CAS export has no target platform")) }
     revision: producer.facts.get("nix.index.revision") ?? return Err(StoreError.InvalidData("Nix CAS export has no locked index revision"))
     cache_key: producer.facts.get("nix.cache.key") ?? return Err(StoreError.InvalidData("Nix CAS export has no cache identity key"))
     if producer.facts.get("nix.index.system") == {
@@ -317,58 +367,97 @@ store_nix_cas_build_unlocked: fn(verification: StoreVerification, roots: HangarR
         }
         .None -> {}
     }
-    graph: store_closure_graph_structure_unlocked(verification, roots)
+    hangar: roots.hangar_dir()
+    store_require_real_directory(hangar, "Hangar root")!
+    store_nix_cas_verify_entry_in_graph(verification, roots, graph, entry)!
+    objects_dir: files.join(hangar, "objects")
+    store_require_real_directory(objects_dir, "Hangar object pool")!
+    canonical_objects: files.canonicalize(objects_dir) !! objects_dir
+
     root_digest: entry.envelope.output_hash
-    full: store_archive_build_unlocked(verification, roots, entry.id, true, true)
+    reference_index: graph.reference_index()
+    ^digests: store_closure_walk(reference_index, root_digest)
+    digests.push(root_digest.copy())
+    digests = store_archive_sorted_unique(digests)
     ^objects: [HangarArchiveObject]{}
     ^has_output: false
-    loop object in full.objects {
-        if object.meta != "" -> next
-        if object.digest == root_digest -> has_output = true
-        objects.push(object)
+    loop digest in digests {
+        object: graph.objects.get(digest) ?? return Err(StoreError.InvalidData("closure object `{digest}` is absent from the Hangar graph"))
+        if !store_archive_is_under(object.path, canonical_objects) {
+            return Err(StoreError.InvalidData("closure object `{digest}` is outside the local Hangar object pool"))
+        }
+        if digest == root_digest { has_output = true }
+        objects.push(
+            HangarArchiveObject{
+                id: digest.copy(),
+                digest: digest,
+                meta: "",
+                root_mode: files.stat(object.path)!.mode,
+                nodes: store_archive_collect_nodes(object.path, true)!,
+            },
+        )
     }
     if !has_output {
         return Err(StoreError.InvalidData("Nix CAS bundle is missing its output object"))
     }
-    manifest: store_nix_cas_build_manifest(objects, graph, root_digest, platform, revision, cache_key)
-    archive: HangarArchive{root_id: root_digest, objects: objects, nix_manifest: Val(manifest), signature: None}
-    store_nix_cas_validate_bundle(archive, None)
+    manifest: store_nix_cas_build_manifest_with_index(objects, reference_index, root_digest, platform, revision, cache_key)!
+    archive: HangarArchive{root_id: root_digest.copy(), objects: objects, nix_manifest: Val(manifest), signature: None}
+    store_nix_cas_validate_bundle_internal(archive, None, false)!
     Ok(archive)
 }
 
 store_nix_cas_build_manifest: fn(objects: [HangarArchiveObject], graph: ClosureGraph, output: String, platform: String, revision: String, cache_key: String) -> NixClosureManifest StoreError! {
-    ^object_keys: [String]{}
-    loop object in objects -> object_keys.push(object.digest)
+    store_nix_cas_build_manifest_with_index(objects, graph.reference_index(), output, platform, revision, cache_key)!
+}
+
+store_nix_cas_build_manifest_with_index: fn(objects: [HangarArchiveObject], reference_index: [String:[String]], output: String, platform: String, revision: String, cache_key: String) -> NixClosureManifest StoreError! {
+    ^object_keys: [String:Bool]{}
+    loop object in objects { object_keys[object.digest] = true }
     ^members: [NixClosureMember]{}
     loop object in objects {
-        bytes: store_nix_cas_canonical_object_bytes(object)
-        raw_references: graph.direct_references(object.digest)
+        canonical: store_nix_cas_canonical_object_digest(object)!
+        raw_references: reference_index.get(object.digest) ?? [String]{}
         ^references: [String]{}
         loop reference in raw_references {
-            if reference == object.digest -> next
-            if !object_keys.contains(reference) {
+            if reference == object.digest { skip }
+            if !object_keys.has_key(reference) {
                 return Err(StoreError.InvalidData("Nix closure graph references an object outside the exported member set"))
             }
             references.push(reference)
         }
         members.push(
             NixClosureMember{
-                key: object.digest,
-                hash: "sha256-{pkg_sha256_hex(bytes)}",
-                size: bytes.len(),
+                key: object.digest.copy(),
+                hash: canonical.hash,
+                size: canonical.size,
                 references: store_archive_sorted_unique(references),
             },
         )
     }
     members.sort_by(fn(member) { member.key })
-    Ok(NixClosureManifest{output: output, platform: platform, revision: revision, cache_key: cache_key, members: members})
+    Ok(NixClosureManifest{output: output.copy(), platform: platform.copy(), revision: revision.copy(), cache_key: cache_key.copy(), members: members})
 }
 
-// The canonical bytes a manifest member hashes: the root mode and every
-// node in archive encoding, without identity or metadata.
-store_nix_cas_canonical_object_bytes: fn(object: HangarArchiveObject) -> [U8] StoreError! {
-    ^bytes: [U8]{}
-    store_archive_put_raw_u32(bytes, object.root_mode)
-    loop node in object.nodes -> node.encode_into(bytes)
-    Ok(bytes)
+// The canonical hash and byte size a manifest member hashes: the root mode and
+// every node in archive encoding, without identity or metadata.
+store_nix_cas_canonical_object_digest: fn(object: HangarArchiveObject) -> {hash: String, size: Int} StoreError! {
+    ^hasher: StreamingSHA256.new()
+    ^header: [U8]{}
+    store_archive_put_raw_u32(^header, object.root_mode)
+    hasher.update(header)
+    ^size: header.len()
+    loop node in object.nodes {
+        ^prefix: [U8]{}
+        prefix.push(U8{node.kind.to_int()})
+        store_archive_put_string(^prefix, node.path)!
+        store_archive_put_raw_u32(^prefix, node.mode)
+        store_archive_put_u64(^prefix, node.bytes.len())
+        hasher.update(prefix)
+        size += prefix.len()
+        if node.bytes.len() > 0 {
+            hasher.update(node.bytes)
+            size += node.bytes.len()
+        }
+    }
+    Ok({hash: "sha256-{hasher.finalize_hex()}", size: size})
 }

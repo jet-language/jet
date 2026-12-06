@@ -19,7 +19,7 @@ use {
         envmodel_evaluate_env_with_selections,
         envmodel_is_module_surface,
     ]
-    jet_foundation.[ImportDecl, diagnostic_with_detail]
+    jet_foundation.[ImportDecl, diagnostic_with_detail, NameTable, ast_name_text]
     jet_pkg_model.[
         ManifestEntry,
         RefSource,
@@ -40,35 +40,16 @@ use {
 // The E1355 refusal for `start` (the command's file or directory target)
 // when it consumes a declared package outside the project's verified
 // environment; None otherwise. `jet_argv` is the invocation as typed.
-jet_cli_env_boundary_refusal: fn(typed: String, jet_argv: [String], color: Bool) -[FS, Env, Exec]> JetCLIPlan? Never! {
+jet_cli_env_boundary_refusal: fn(typed: String, jet_argv: [String], color: Bool) -[FS, Env, Exec]> JetCLIPlan? {
     // The typed spelling when it names a file or directory, else `<typed>.jet`.
-    start: if !cli_files.is_dir(typed) && !cli_files.is_file(typed) && cli_files.is_file("{typed}.{FILE_EXT}") -> "{typed}.{FILE_EXT}" else -> typed
-    ^preset: String?{None}
-    ^environment: String?{None}
-    ^index: 0
-    loop index < jet_argv.len() {
-        argument: jet_argv[index]
-        if argument == "--" -> break
-        if {
-            argument.starts_with("--preset=") -> preset = Val(argument.removeprefix("--preset="))
-            argument == "--preset" && index + 1 < jet_argv.len() -> {
-                index += 1
-                preset = Val(jet_argv[index])
-            }
-            argument.starts_with("--env=") -> environment = Val(argument.removeprefix("--env="))
-            argument == "--env" && index + 1 < jet_argv.len() -> {
-                index += 1
-                environment = Val(jet_argv[index])
-            }
-            else -> {}
-        }
-        index += 1
-    }
-    search: if cli_files.is_dir(start) -> start else -> jet_cli_parent(start) ?? "."
-    root: env_hook_find_env_root(cli_files.realpath(search) ?? search) ?? return None
+    start: if !cli_files.is_dir(typed) && !cli_files.is_file(typed) && cli_files.is_file("{typed}.{FILE_EXT}") { "{typed}.{FILE_EXT}" } else { typed.copy() }
+    preset: jet_cli_option_value(jet_argv, "--preset")
+    environment: jet_cli_option_value(jet_argv, "--env")
+    search: if cli_files.is_dir(start) { start.copy() } else { jet_cli_parent(start) ?? "." }
+    root: env_hook_find_env_root(cli_files.realpath(search) !! search) ?? return None
     declared: jet_cli_declared_environment(root, environment) ?? return None
     import: jet_cli_project_package_import(start, root) ?? return None
-    if jet_cli_environment_active(root, preset, environment) -> return None
+    if jet_cli_environment_active(root, preset, environment) { return None }
     command: "jet {jet_argv.join(" ")}"
     report: pkg_manifest_diagnostic_from_row(
         "E1355",
@@ -82,10 +63,10 @@ jet_cli_env_boundary_refusal: fn(typed: String, jet_argv: [String], color: Bool)
 }
 
 // Whether `flag` is a jet word, before the first standalone `--`.
-jet_cli_flag_before_separator: fn(jet_argv: [String], flag: String) -> Bool Never! {
+jet_cli_flag_before_separator: fn(jet_argv: [String], flag: String) -> Bool {
     loop argument in jet_argv {
-        if argument == "--" -> return false
-        if argument == flag -> return true
+        if argument == "--" { return false }
+        if argument == flag { return true }
     }
     false
 }
@@ -93,33 +74,33 @@ jet_cli_flag_before_separator: fn(jet_argv: [String], flag: String) -> Bool Neve
 // The environment `root`'s `env.jet` declares, without realizing it. A
 // malformed typed environment still declares the boundary; `jetpack` reports
 // its source diagnostic.
-jet_cli_declared_environment: fn(root: String, requested: String?) -[FS, Env, Exec]> String? Never! {
-    source: cli_files.read(cli_files.join(root, ENV_FILE)) ?? return None
+jet_cli_declared_environment: fn(root: String, requested: String?) -[FS, Env, Exec]> String? {
+    source: cli_files.read(cli_files.join(root, ENV_FILE)) !! return None
     if envmodel_is_module_surface(source) {
         if envmodel_evaluate_env_with_selections(source, root, None, requested) == {
             .Ok(plan) -> {
-                if plan.active_environment == .Val(name) -> return Val("env.{name}")
-                if plan.environment_names.len() == 0 -> return None
+                if plan.active_environment == .Val(name) { return Val("env.{name}") }
+                if plan.environment_names.len() == 0 { return None }
                 return Val("env.{plan.environment_names[0]}")
             }
             .Err(_) -> return Val("env")
         }
     }
-    if env_file_declares_environment(source) -> return Val("env")
+    if env_file_declares_environment(source) { return Val("env") }
     None
 }
 
 // The prompt hook's activation marks the same root with the definition
 // fingerprint `jet` recomputes for the same selections.
-jet_cli_environment_active: fn(root: String, preset: String?, environment: String?) -[FS, Env, Exec]> Bool Never! {
+jet_cli_environment_active: fn(root: String, preset: String?, environment: String?) -[FS, Env, Exec]> Bool {
     marker: cli_sys.get(JETPACK_ENV_MARKER) ?? return false
-    if marker == "" || marker == "0" -> return false
+    if marker == "" || marker == "0" { return false }
     active_root: cli_sys.get(ENV_HOOK_ACTIVE_DIR_VAR) ?? return false
-    if (cli_files.realpath(active_root) ?? active_root) != (cli_files.realpath(root) ?? root) {
+    if (cli_files.realpath(active_root) !! active_root) != (cli_files.realpath(root) !! root) {
         return false
     }
     active_hash: cli_sys.get(ENV_HOOK_ACTIVE_HASH_VAR) ?? return false
-    if active_hash == "" -> return false
+    if active_hash == "" { return false }
     expected: env_hook_definition_fingerprint_with_selections(root, preset, environment) ?? return false
     expected == active_hash
 }
@@ -128,23 +109,23 @@ jet_cli_environment_active: fn(root: String, preset: String?, environment: Strin
 // `start` that needs the environment. A directory target reads every
 // package source, or outside a package the sources under it; a file follows
 // its local imports.
-jet_cli_project_package_import: fn(start: String, environment_root: String) -[FS, Env]> String? Never! {
+jet_cli_project_package_import: fn(start: String, environment_root: String) -[FS, Env]> String? {
     directory: cli_files.is_dir(start)
-    search: if directory -> start else -> jet_cli_parent(start) ?? "."
+    search: if directory { start.copy() } else { jet_cli_parent(start) ?? "." }
     ^project_root: environment_root
     ^dependencies: [String]{}
     ^allow_inline: true
     ^cache: WorkspaceDeclarationCache.new()
-    if jet_cli_find_package_root_checked(cache, cli_files.realpath(search) ?? search) == .Ok(found) {
+    if jet_cli_find_package_root_checked(^cache, cli_files.realpath(search) !! search) == .Ok(found) {
         if found == .Val(root) {
-            if pkg_package_facts_for_root(cache, root) == .Ok(loaded) {
+            if pkg_package_facts_for_root(^cache, root) == .Ok(loaded) {
                 if loaded == .Val(facts) {
                     project_root = root
                     allow_inline = false
                     loop name in facts.deps.keys() {
-                        source: facts.deps.get(name) ?? next
+                        source: facts.deps.get(name) ?? skip
                         // A path dependency is source in this checkout.
-                        if source == .Provider(provider, _) && provider == RefSource.Path -> next
+                        if source == .Provider(provider, _) && provider == RefSource.Path { skip }
                         dependencies.push(name)
                     }
                 }
@@ -153,30 +134,30 @@ jet_cli_project_package_import: fn(start: String, environment_root: String) -[FS
     }
     // Outside a package, a directory target's programs are the sources under
     // it, never the environment root's others.
-    canonical_root: if directory && allow_inline -> cli_files.realpath(start) ?? start else -> cli_files.realpath(project_root) ?? project_root
+    canonical_root: if directory && allow_inline { cli_files.realpath(start) !! start.copy() } else { cli_files.realpath(project_root) !! project_root }
     ^sources: [JetDriverAuthorizedSourceFile]{}
-    ^_: jet_cli_discover_sources(canonical_root, sources)
+    ^_: jet_cli_discover_sources(canonical_root, ^sources)
     ^pending: [String]{}
     if {
         directory -> {
-            loop file in sources -> pending.push(file.path)
+            loop file in sources { pending.push(file.path) }
         }
         else -> { pending.push(start.copy()) }
     }
     ^visited: [String]{}
     loop pending.len() > 0 {
         file: pending.pop() ?? break
-        identity: cli_files.realpath(file) ?? file
-        if visited.contains(identity) -> next
+        identity: cli_files.realpath(file) !! file
+        if visited.contains(identity) { skip }
         visited.push(identity.copy())
-        program: jet_cli_parsed_program(cli_files.read(file) ?? next) ?? next
-        loop import in program.imports {
-            if jet_cli_package_import_name(import, dependencies, allow_inline) == .Val(name) {
+        parsed: jet_cli_parsed_program(cli_files.read(file) !! skip) ?? skip
+        loop import in parsed.program.imports {
+            if jet_cli_package_import_name(parsed.names, import, dependencies, allow_inline) == .Val(name) {
                 return Val(name)
             }
         }
-        loop import in program.imports {
-            if jet_cli_local_import_target(identity, import, canonical_root, sources) == .Val(target) {
+        loop import in parsed.program.imports {
+            if jet_cli_local_import_target(parsed.names, identity, import, canonical_root, sources) == .Val(target) {
                 pending.push(target)
             }
         }
@@ -186,21 +167,23 @@ jet_cli_project_package_import: fn(start: String, environment_root: String) -[FS
 
 // The import's display text when it names a
 // declared package (or carries an inline version outside a package).
-jet_cli_package_import_name: fn(import: ImportDecl, dependencies: [String], allow_inline: Bool) -> String? Never! {
+jet_cli_package_import_name: fn(ast_names: NameTable, import: ImportDecl, dependencies: [String], allow_inline: Bool) -> String? {
     if import.kind == {
         .Module(name, _) -> {
+            name_text: ast_name_text(ast_names, name)
             if allow_inline && import.inline_version == .Val(version) {
-                return Val("{name}#{version.text}")
+                return Val("{name_text}#{ast_name_text(ast_names, version.text)}")
             }
-            head: name.split(".").to_list()[0]
-            if head == "core" || !dependencies.contains(head) -> return None
-            Val(name)
+            head: name_text.split(".").to_list()[0].copy()
+            if head == "core" || !dependencies.contains(head) { return None }
+            Val(name_text)
         }
         .Unqualified(module_alias, _, items, _, _) -> {
-            head: module_alias.split(".").to_list()[0]
-            if head == "core" || !dependencies.contains(head) -> return None
-            if items.len() == 0 -> return Val(module_alias)
-            Val("{module_alias}.{items[0].original}")
+            alias_text: ast_name_text(ast_names, module_alias)
+            head: alias_text.split(".").to_list()[0].copy()
+            if head == "core" || !dependencies.contains(head) { return None }
+            if items.len() == 0 { return Val(alias_text) }
+            Val("{alias_text}.{ast_name_text(ast_names, items[0].original)}")
         }
         .File(_, _) -> None
     }
@@ -209,31 +192,33 @@ jet_cli_package_import_name: fn(import: ImportDecl, dependencies: [String], allo
 // The project source a local import loads. A
 // file import resolves beside `importing` and stays under `root`; a module
 // import names the one source `<name>.jet` or `<name>/run.jet`.
-jet_cli_local_import_target: fn(importing: String, import: ImportDecl, root: String, sources: [JetDriverAuthorizedSourceFile]) -[FS]> String? Never! {
+jet_cli_local_import_target: fn(ast_names: NameTable, importing: String, import: ImportDecl, root: String, sources: [JetDriverAuthorizedSourceFile]) -[FS]> String? {
     if import.kind == {
         .File(path, _) -> {
-            if path.contains("..") -> return None
+            path_text: ast_name_text(ast_names, path)
+            if path_text.contains("..") { return None }
             ^target: jet_cli_parent(importing) ?? "."
-            loop part in path.split("/") {
-                if part != "" && part != "." -> target = "{target}/{part}"
+            loop part in path_text.split("/") {
+                if part != "" && part != "." { target = "{target}/{part}" }
             }
             suffix: ".{FILE_EXT}"
-            if !target.ends_with(suffix) -> target = "{jet_cli_strip_extension(target)}{suffix}"
-            resolved: cli_files.realpath(target) ?? return None
-            base: if root.ends_with("/") -> root else -> "{root}/"
-            if resolved != root && !resolved.starts_with(base) -> return None
+            if !target.ends_with(suffix) { target = "{jet_cli_strip_extension(target)}{suffix}" }
+            resolved: cli_files.realpath(target) !! return None
+            base: if root.ends_with("/") { root.copy() } else { "{root}/" }
+            if resolved != root && !resolved.starts_with(base) { return None }
             Val(resolved)
         }
         .Module(name, _) -> {
-            if name == "core" || name.starts_with("core.") -> return None
-            direct: "{name}.{FILE_EXT}"
+            name_text: ast_name_text(ast_names, name)
+            if name_text == "core" || name_text.starts_with("core.") { return None }
+            direct: "{name_text}.{FILE_EXT}"
             ^found: String?{None}
             loop file in sources {
                 file_name: jet_cli_file_name(file.relative_path)
-                matches: file_name == direct || (file_name == DEFAULT_ENTRY_FILE && jet_cli_file_name(jet_cli_relative_parent(file.relative_path)) == name)
-                if !matches -> next
-                if found != None -> return None
-                found = Val(file.path)
+                matches: file_name == direct || (file_name == DEFAULT_ENTRY_FILE && jet_cli_file_name(jet_cli_relative_parent(file.relative_path)) == name_text)
+                if !matches { skip }
+                if found != None { return None }
+                found = Val(file.path.copy())
             }
             found
         }
@@ -243,10 +228,10 @@ jet_cli_local_import_target: fn(importing: String, import: ImportDecl, root: Str
 
 // `path` with the extension of its last component dropped; a name with no
 // dot, or only a leading dot, is kept whole.
-jet_cli_strip_extension: fn(path: String) -> String Never! {
+jet_cli_strip_extension: fn(path: String) -> String {
     name: jet_cli_file_name(path)
     parts: name.split(".").to_list()
-    if parts.len() < 2 || parts[0] == "" -> return path.copy()
+    if parts.len() < 2 || parts[0] == "" { return path.copy() }
     stem: name.slice(0..<(name.len() - parts[parts.len() - 1].len() - 1))
     "{path.slice(0..<(path.len() - name.len()))}{stem}"
 }

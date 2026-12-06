@@ -22,7 +22,7 @@ lsp_handle_request: fn(server: ^LSPServer, method: String, params: Dyn?, id: Dyn
                 }
             } ?? false
             server.pull_diagnostics = lsp_member(text_document, "diagnostic") != None
-            lsp_initial_workspace_folders(server, params)
+            lsp_initial_workspace_folders(^server, params)
             lsp_initialize_response(id)
         }
         "shutdown" -> {
@@ -54,8 +54,8 @@ lsp_handle_request: fn(server: ^LSPServer, method: String, params: Dyn?, id: Dyn
         "textDocument/documentLink" -> lsp_document_link_response(server, params, id)
         "textDocument/codeLens" -> lsp_code_lens_response(server, params, id)
         "workspace/executeCommand" -> lsp_execute_command_response(server, params, id)
-        "textDocument/semanticTokens/full" -> lsp_semantic_tokens_response(server, params, id)
-        "textDocument/semanticTokens/full/delta" -> lsp_semantic_tokens_delta_response(server, params, id)
+        "textDocument/semanticTokens/full" -> lsp_semantic_tokens_response(^server, params, id)
+        "textDocument/semanticTokens/full/delta" -> lsp_semantic_tokens_delta_response(^server, params, id)
         "textDocument/semanticTokens/range" -> lsp_semantic_tokens_range_response(server, params, id)
         "textDocument/diagnostic" -> lsp_document_diagnostic_response(server, params, id)
         "workspace/diagnostic" -> lsp_workspace_diagnostic_response(server, params, id)
@@ -82,23 +82,23 @@ lsp_handle_notification: fn(server: ^LSPServer, method: String, params: Dyn?, in
     if method == {
         "exit" -> server.exited = true
         "textDocument/didOpen" -> {
-            uri: lsp_update_document(server.diagnostic_state, params, is_open: true) ?? return
-            lsp_read_more(input)
+            uri: lsp_update_document(^server.diagnostic_state, params, is_open: true) ?? return
+            lsp_read_more(^input)
             if lsp_edit_queued(input, uri) {
                 server.diagnostic_state.dirty[uri] = true
                 return
             }
-            lsp_publish_document_diagnostics(server, uri, stdout) ?? return Err(err)
+            lsp_publish_document_diagnostics(^server, uri, ^stdout) !! return Err(err)
             ^_: server.diagnostic_state.dirty.remove(uri)
         }
         "textDocument/didChange" -> {
-            ^_: lsp_update_document(server.diagnostic_state, params, is_open: false)
+            ^_: lsp_update_document(^server.diagnostic_state, params, is_open: false)
         }
         "textDocument/didClose" -> {
             uri: lsp_params_uri(params) ?? return
-            lsp_close_document(server, uri, stdout) ?? return Err(err)
+            lsp_close_document(^server, uri, ^stdout) !! return Err(err)
         }
-        "workspace/didChangeWorkspaceFolders" -> lsp_change_workspace_folders(server, params)
+        "workspace/didChangeWorkspaceFolders" -> lsp_change_workspace_folders(^server, params)
         else -> {}
     }
 }
@@ -107,20 +107,20 @@ LSP_SEMANTIC_TOKEN_TYPES: [String]{"keyword", "type", "function", "variable", "p
 
 LSP_SEMANTIC_TOKEN_MODIFIERS: [String]{"declaration", "readonly", "modification", "macro"}
 
-lsp_json_strings: fn(values: [String]) -> String Never! {
+lsp_json_strings: fn(values: [String]) -> String {
     ^rows: [String]{}
-    loop value in values -> rows.push(foundation_json_quote(value))
+    loop value in values { rows.push(foundation_json_quote(value)) }
     "[{rows.join(",")}]"
 }
 
-lsp_initialize_response: fn(id: Dyn) -> String Never! {
-    ^capabilities: [String]{
+lsp_initialize_response: fn(id: Dyn) -> String {
+    capabilities: [String]{
         // TextDocumentSyncKind.Incremental; the number form implies open and close.
         "\"textDocumentSync\":2",
         "\"documentFormattingProvider\":true",
         "\"documentRangeFormattingProvider\":true",
         "\"documentOnTypeFormattingProvider\":{{\"firstTriggerCharacter\":\"\\n\",\"moreTriggerCharacter\":[\"}}\"]}}",
-        "\"codeActionProvider\":{{\"codeActionKinds\":[\"quickfix\",\"refactor.extract\",\"refactor.rewrite\",\"source.organizeImports\"],\"resolveProvider\":true}}",
+        "\"codeActionProvider\":{{\"codeActionKinds\":[\"quickfix\",\"refactor.extract\",\"refactor.inline\",\"refactor.rewrite\",\"source.fixAll\",\"source.organizeImports\"],\"resolveProvider\":true}}",
         "\"completionProvider\":{{\"triggerCharacters\":[\".\"],\"resolveProvider\":true}}",
         "\"signatureHelpProvider\":{{\"triggerCharacters\":[\"(\",\",\"]}}",
         "\"hoverProvider\":true",
@@ -139,7 +139,7 @@ lsp_initialize_response: fn(id: Dyn) -> String Never! {
         "\"selectionRangeProvider\":true",
         "\"documentLinkProvider\":{{\"resolveProvider\":false}}",
         "\"codeLensProvider\":{{\"resolveProvider\":false}}",
-        "\"executeCommandProvider\":{{\"commands\":[\"jet.impact\",\"jet.reasoning\",\"jet.budgetReports\"]}}",
+        "\"executeCommandProvider\":{{\"commands\":[\"jet.impact\",\"jet.reasoning\",\"jet.budgetReports\",\"jet.callableSummary\",\"jet.signatureChangePreview\",\"jet.refactorReceipt\"]}}",
         "\"semanticTokensProvider\":{{\"legend\":{{\"tokenTypes\":{lsp_json_strings(LSP_SEMANTIC_TOKEN_TYPES)},\"tokenModifiers\":{lsp_json_strings(LSP_SEMANTIC_TOKEN_MODIFIERS)}}},\"full\":{{\"delta\":true}},\"range\":true}}",
         "\"inlayHintProvider\":true",
         "\"typeHierarchyProvider\":true",

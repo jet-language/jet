@@ -4,19 +4,19 @@
 //   d.watch(path)               watch this file or directory too
 //   d.serve(port) / (port: N)   serve on this port with browser live reload
 //   d.reload(.Restart | .Hot)   rerun on change, or swap code into the running program
-use jet_foundation.[AccessConvention, CallArg, Diagnostic, Expr, ParamZone, Span, Type, expr_source_start]
+use jet_foundation.[AccessConvention, CallArg, Diagnostic, ParamZone, Span, Type, ExprNode, ast_expr_enum_lit, ast_expr_kind, ast_expr_source_start, ASTTables, ast_over_expr_enum_lit, ast_over_expr_kind, ast_over_expr_source_start, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_UNIT, TypeID, InternerDelta, TypeView, interner, type_view, types_view, name_empty]
 
-sema_dev_context_method_known: fn(method: String) -> Bool Never! {
+sema_dev_context_method_known: fn(method: String) -> Bool {
     method == "watch" || method == "serve" || method == "reload"
 }
 
-sema_call_try_dev_context_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if receiver_value.ty != (Type.Named{name: "Dev"}) {
+sema_call_try_dev_context_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) != TypeView.Named{name: "Dev"} {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     failed: SemaMethodSpecialCheck{handled: true, value: None}
     // A wrong method or arity points at the whole `d.method` head.
-    head: Span{start: expr_source_start(receiver), end: span.end}
+    head: Span{start: ast_over_expr_source_start(tables, check.tables_own, receiver), end: span.end}
     if !sema_dev_context_method_known(method) {
         check.diagnostics.push(sema_error("E0311", head, "`{method}` isn't a method of `Dev`", "the dev context offers `watch`, `serve` and `reload`", "use `d.watch(path)`, `d.serve(port)` or `d.reload(.Restart)` / `d.reload(.Hot)`"))
         return failed
@@ -26,7 +26,7 @@ sema_call_try_dev_context_method: fn(receiver: Expr, receiver_value: TExpr, meth
         return failed
     }
     argument: args[0]
-    bad_label: if argument.label == .Val(label) -> label.name.len() > 0 && !(method == "serve" && label.name == "port") else -> false
+    bad_label: if argument.label == .Val(label) { label.name != name_empty() && !(method == "serve" && sema_name_is(program, check.context, label.name, "port")) } else { false }
     if argument.spread || bad_label {
         if method == "serve" {
             check.diagnostics.push(sema_error("E0764", argument.span, "`Dev.serve` takes its port positionally or as `port:`", "the dev server argument is the port", "write `d.serve(3000)` or `d.serve(port: 3000)`"))
@@ -39,30 +39,34 @@ sema_call_try_dev_context_method: fn(receiver: Expr, receiver_value: TExpr, meth
     if method == "reload" {
         // `.Restart` or `.Hot`: the reload mode, carried as its variant name.
         ^mode: ""
-        if argument.expr == .EnumLit(_, variant, _, enum_args, leading_dot, _, _) {
-            if leading_dot && enum_args.len() == 0 && (variant == "Restart" || variant == "Hot") {
-                mode = if variant == "Restart" -> "Restart" else -> "Hot"
+        if ast_over_expr_kind(tables, check.tables_own, argument.expr) == .EnumLit {
+            enum_lit_view: ast_over_expr_enum_lit(tables, check.tables_own, argument.expr)
+            variant: enum_lit_view.variant
+            enum_args: enum_lit_view.args
+            leading_dot: enum_lit_view.leading_dot
+            if leading_dot && enum_args.len() == 0 && (sema_name_is(program, check.context, variant, "Restart") || sema_name_is(program, check.context, variant, "Hot")) {
+                mode = if sema_name_is(program, check.context, variant, "Restart") { "Restart" } else { "Hot" }
             }
         }
         if mode.len() == 0 {
             check.diagnostics.push(sema_error("E0308", argument.span, "`Dev.reload` takes `.Restart` or `.Hot`", "the reload mode is one of the two dev loop behaviors", "write `d.reload(.Restart)` or `d.reload(.Hot)`"))
             return failed
         }
-        value = Val(sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: mode}}}, argument.span))
+        value = Val(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: mode}}}, argument.span))
     } else {
-        required: if method == "watch" -> Type.String else -> Type.Int
-        checked: sema_check_expression(argument.expr, Val(required), check) ?? return failed
-        compatible: sema_call_type_assignable(required, checked.ty, check) ?? return failed
+        required: if method == "watch" { TYPE_ID_STRING } else { TYPE_ID_INT }
+        checked: sema_check_expression(^type_delta, tables, argument.expr, required, program, environment, ^check) ?? return failed
+        compatible: sema_call_type_assignable(^type_delta, required, checked.ty, program, environment, check) ?? return failed
         if !compatible {
-            check.diagnostics.push(sema_type_mismatch(required, checked.ty, argument.span, check.program.*))
+            check.diagnostics.push(sema_type_mismatch(^type_delta, required, checked.ty, argument.span, program))
             return failed
         }
         value = Val(checked)
     }
-    params: [SemaCallParam]{SemaCallParam{label: "", name: "", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(Type.String), variadic: false}}
-    ^ordinary: [CallArg]{argument}
-    ownership: sema_ownership_check_method_call(check, "Dev.{method}", receiver, AccessConvention.Read, params, ordinary, span)
-    if !ownership.accepted || !ownership.complete -> return failed
-    result: sema_tree_node(Type.Named{name: "Unit"}, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{value ?? return failed}}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(result, expected, check.environment.*, check.program.*, check.diagnostics)}
+    params: [SemaCallParam]{SemaCallParam{label: "", name: "", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: TYPE_ID_STRING, variadic: false}}
+    ^ordinary: [CallArg]{argument.copy()}
+    ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "Dev.{method}", receiver, AccessConvention.Read, params, ^ordinary, span)
+    if !ownership.accepted || !ownership.complete { return failed }
+    result: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_UNIT, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value.copy(), method: method.copy(), args: [TExpr]{value ?? return failed}}}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, result, expected, environment, program, ^check.diagnostics)}
 }

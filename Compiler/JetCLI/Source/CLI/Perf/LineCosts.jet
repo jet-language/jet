@@ -31,7 +31,7 @@ JetCLIPerfLineCosts: struct {
     notes: [String],
 }
 
-jet_cli_perf_line_costs_none: fn() -> JetCLIPerfLineCosts Never! {
+jet_cli_perf_line_costs_none: fn() -> JetCLIPerfLineCosts {
     JetCLIPerfLineCosts{costs: [JetCLIPerfLineCost]{}, notes: [String]{}}
 }
 
@@ -39,35 +39,35 @@ jet_cli_perf_line_costs_none: fn() -> JetCLIPerfLineCosts Never! {
 // is on disk with its recorded digest. The sources are one program's, the
 // checked source first: one `jet explain --cost` run on it gives the sites
 // of the whole program, each named by its path from the package root.
-jet_cli_perf_line_costs: fn(trace: CanonicalJSON) -[FS, Env, Exec, Time]> JetCLIPerfLineCosts Never! {
+jet_cli_perf_line_costs: fn(trace: CanonicalJSON) -[FS, Env, Exec, Time]> JetCLIPerfLineCosts {
     ^found: jet_cli_perf_line_costs_none()
-    sources: jet_cli_perf_rows(trace, "source_identity") ?? return found
+    sources: jet_cli_perf_rows(trace, "source_identity") !! return found
     exe: perf_sys.executable()
-    if exe == "" -> return found
+    if exe == "" { return found }
     // Each source on disk as the trace recorded it, by its canonical path,
     // as the trace names it.
     ^named: [String:String]{}
     loop source in sources {
-        path: jet_cli_perf_member_text(source, "path") ?? next
-        digest: jet_cli_perf_member_text(source, "sha256") ?? next
-        if !path.ends_with(".jet") -> next
-        text: perf_files.read(path) ?? {
+        path: jet_cli_perf_member_text(source, "path") ?? skip
+        digest: jet_cli_perf_member_text(source, "sha256") ?? skip
+        if !path.ends_with(".jet") { skip }
+        text: perf_files.read(path) !! {
             found.notes.push("cost facts: none, `{path}` can't be read here")
-            next
+            skip
         }
         if sha256_hex(text) != digest {
             found.notes.push("cost facts: none, `{path}` changed since this capture")
-            next
+            skip
         }
-        canonical: perf_files.canonicalize(path) ?? next
+        canonical: perf_files.canonicalize(path) !! skip
         named[canonical] = path
     }
-    if sources.len() == 0 -> return found
+    if sources.len() == 0 { return found }
     first: jet_cli_perf_member_text(sources[0], "path") ?? return found
-    entry: perf_files.canonicalize(first) ?? return found
+    entry: perf_files.canonicalize(first) !! return found
     path: named.get(entry) ?? return found
-    ran: perf_process.cmd([String]{"{exe}", "explain", "--cost", "{path}", "--json"}).stdout(.Capture).stderr(.Capture).run() ?? {
-        found.notes.push("cost facts: none, `jet explain --cost {path}` didn't start: {err}")
+    ran: perf_process.cmd([String]{"{exe}", "explain", "--cost", "{path}", "--json"}).stdout(.Capture).stderr(.Capture).run() !! {
+        found.notes.push("cost facts: none, `jet explain --cost {path}` didn't start: {err:Debug}")
         return found
     }
     if !ran.success {
@@ -80,7 +80,7 @@ jet_cli_perf_line_costs: fn(trace: CanonicalJSON) -[FS, Env, Exec, Time]> JetCLI
     if ran.output.count_bytes() > limits.max_item_bytes {
         limits.max_item_bytes = ran.output.count_bytes()
     }
-    report: perf_json.parse_with_limits(ran.output, limits) ?? {
+    report: perf_json.parse(ran.output, limits: limits) !! {
         found.notes.push("cost facts: none, `jet explain --cost {path} --json` printed no JSON")
         return found
     }
@@ -89,25 +89,25 @@ jet_cli_perf_line_costs: fn(trace: CanonicalJSON) -[FS, Env, Exec, Time]> JetCLI
         // Each site path's source, "" for one the trace doesn't name.
         ^resolved: [String:String]{}
         loop site in items {
-            place: jet_cli_perf_site_text(site, "path") ?? next
+            place: jet_cli_perf_site_text(site, "path") ?? skip
             if !resolved.has_key(place) {
                 resolved[place] = jet_cli_perf_site_source(place, entry, named)
             }
             source: resolved[place]
-            if source == "" -> next
-            at: jet_cli_perf_optional(site, "line") ?? next
-            line: foundation_json_integer(at) ?? next
-            nesting: jet_cli_perf_optional(site, "loop_depth") ?? next
-            depth: foundation_json_integer(nesting) ?? next
-            kind: jet_cli_perf_site_text(site, "kind") ?? next
-            state: jet_cli_perf_site_text(site, "state") ?? next
+            if source == "" { skip }
+            at: jet_cli_perf_optional(site, "line") ?? skip
+            line: foundation_json_integer(at) ?? skip
+            nesting: jet_cli_perf_optional(site, "loop_depth") ?? skip
+            depth: foundation_json_integer(nesting) ?? skip
+            kind: jet_cli_perf_site_text(site, "kind") ?? skip
+            state: jet_cli_perf_site_text(site, "state") ?? skip
             view: jet_cli_perf_site_text(site, "view") ?? ""
-            repeated: jet_cli_perf_optional(site, "repeats") ?? next
+            repeated: jet_cli_perf_optional(site, "repeats") ?? skip
             ^repeats: false
-            if repeated == .Bool(flag) -> repeats = flag
-            copied: if view == "" -> "" else -> " of `{view}`"
-            turns: if repeats -> ", repeats every loop turn" else -> ""
-            found.costs.push(JetCLIPerfLineCost{path: named[source], line: line, kind: "{kind}{copied}", detail: "{state} (loop depth {depth}{turns})"})
+            if repeated == .Bool(flag) { repeats = flag }
+            copied: if view == "" { "" } else { " of `{view}`" }
+            turns: if repeats { ", repeats every loop turn" } else { "" }
+            found.costs.push(JetCLIPerfLineCost{path: named[source].copy(), line: line, kind: "{kind}{copied}", detail: "{state} (loop depth {depth}{turns})"})
         }
     }
     found
@@ -117,13 +117,13 @@ jet_cli_perf_line_costs: fn(trace: CanonicalJSON) -[FS, Env, Exec, Time]> JetCLI
 // `place` is in, "" for none: the entry's own sites name the path it
 // resolved, the others their path from the package root, a directory that
 // holds the explained `entry`, or from the working directory.
-jet_cli_perf_site_source: fn(place: String, entry: String, named: [String:String]) -[FS]> String Never! {
-    if place == "" -> return ""
+jet_cli_perf_site_source: fn(place: String, entry: String, named: [String:String]) -[FS]> String {
+    if place == "" { return "" }
     if !place.starts_with("/") {
         ^dir: entry
         loop {
             slash: dir.rpartition("/")
-            if slash.head == "" -> break
+            if slash.head == "" { break }
             dir = slash.head
             if perf_files.canonicalize("{dir}/{place}") == .Ok(canonical) && named.has_key(canonical) {
                 return canonical
@@ -137,23 +137,23 @@ jet_cli_perf_site_source: fn(place: String, entry: String, named: [String:String
 }
 
 // The text of member `key` of an `explain.cost` site; None when it has none.
-jet_cli_perf_site_text: fn(site: Dyn, key: String) -> String? Never! {
+jet_cli_perf_site_text: fn(site: Dyn, key: String) -> String? {
     value: jet_cli_perf_optional(site, key) ?? return None
-    if value == .Text(text) -> return Val(text)
+    if value == .Text(text) { return Val(text) }
     None
 }
 
 // Static `body_cost_fact` labels that fire on every map-mutating builtin or
 // List/FixedList index regardless of whether that path actually ran. These are
 // never printed on a sampled line unless measured samples show that path ran.
-jet_cli_perf_cost_speculative: fn(kind: String) -> Bool Never! {
+jet_cli_perf_cost_speculative: fn(kind: String) -> Bool {
     kind == "map copy-on-write" || kind == "generic representation fallback"
 }
 
-jet_cli_perf_cost_observed: fn(kind: String, helpers: [JetCLIPerfLineHelper], path: String, line: Int, function: String) -> Bool Never! {
-    if !jet_cli_perf_cost_speculative(kind) -> return true
+jet_cli_perf_cost_observed: fn(kind: String, helpers: [JetCLIPerfLineHelper], path: String, line: Int, function: String) -> Bool {
+    if !jet_cli_perf_cost_speculative(kind) { return true }
     loop held in helpers {
-        if held.samples <= 0 || held.line != line || held.path != path || held.function != function -> next
+        if held.samples <= 0 || held.line != line || held.path != path || held.function != function { skip }
         name: held.helper.to_lower()
         if kind == "map copy-on-write" && (name.contains("copy") || name.contains("cow") || name.contains("detach") || name.contains("clone")) {
             return true
@@ -170,13 +170,13 @@ jet_cli_perf_cost_observed: fn(kind: String, helpers: [JetCLIPerfLineHelper], pa
 // depth 1, repeats every loop turn)`); empty when the line has none. Static
 // speculative `body_cost_fact` labels are omitted unless `helpers` shows that
 // path ran on the sampled line.
-jet_cli_perf_line_cost_text: fn(costs: JetCLIPerfLineCosts, path: String, line: Int, helpers: [JetCLIPerfLineHelper]{[JetCLIPerfLineHelper]{}}, function: String{""}) -> String Never! {
+jet_cli_perf_line_cost_text: fn(costs: JetCLIPerfLineCosts, path: String, line: Int, helpers: [JetCLIPerfLineHelper]{[JetCLIPerfLineHelper]{}}, function: String{""}) -> String {
     // Each distinct fact's first cost, and how many costs it stands for.
     ^firsts: [Int]{}
     ^counts: [Int]{}
     loop (index, cost) in costs.costs {
-        if cost.line != line || cost.path != path -> next
-        if !jet_cli_perf_cost_observed(cost.kind, helpers, path, line, function) -> next
+        if cost.line != line || cost.path != path { skip }
+        if !jet_cli_perf_cost_observed(cost.kind, helpers, path, line, function) { skip }
         ^found: -1
         loop (place, first) in firsts {
             known: costs.costs[first]
@@ -187,7 +187,7 @@ jet_cli_perf_line_cost_text: fn(costs: JetCLIPerfLineCosts, path: String, line: 
         }
         if found >= 0 {
             counts[found] = counts[found] + 1
-            next
+            skip
         }
         firsts.push(index)
         counts.push(1)
@@ -195,7 +195,7 @@ jet_cli_perf_line_cost_text: fn(costs: JetCLIPerfLineCosts, path: String, line: 
     ^text: ""
     loop (place, first) in firsts {
         cost: costs.costs[first]
-        times: if counts[place] > 1 -> " ×{counts[place]}" else -> ""
+        times: if counts[place] > 1 { " ×{counts[place]}" } else { "" }
         text = "{text} · cost: {cost.kind}{times} — {cost.detail}"
     }
     text

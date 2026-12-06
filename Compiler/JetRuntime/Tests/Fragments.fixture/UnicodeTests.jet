@@ -17,7 +17,8 @@ unicode_tests: fn() {
     rt_text_push_scalar(value, I64{223})  // sharp s
     rt_text_push_scalar(value, I64{64259})  // ffi ligature
     rt_text_push_scalar(value, I64{0})  // literal NUL survives the first lane
-    upper: jet_unicode_upper(value)
+    upper: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    jet_unicode_upper_into(upper, value)
     unicode_test_require(rt_text_len(upper) == I64{6})
     data: rt_text_data(upper)
     unicode_test_require(rt_text_byte(data) == I64{83})
@@ -26,8 +27,15 @@ unicode_tests: fn() {
     unicode_test_require(rt_text_byte(data + I64{3}) == I64{70})
     unicode_test_require(rt_text_byte(data + I64{4}) == I64{73})
     unicode_test_require(rt_text_byte(data + I64{5}) == I64{0})
-    lower: jet_unicode_lower(value)
+    lower: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    // A lowercase with nothing to map is the source's clone: a String value.
+    value_cell: rt_text_cell(rt_text_owner_copy(value))
+    jet_unicode_lower_into(lower, value_cell)
+    rt_text_cell_free(value_cell)
     unicode_test_require(jet_rt_string_eq(lower, value))
+    unicode_test_ascii_lower(I64{10})
+    unicode_test_ascii_lower(I64{40})
+    unicode_test_ascii_lower(I64{200})
     nul: rt_text_builder_with_capacity(I64{1})
     rt_text_push_scalar(nul, I64{0})
     slot: jet_rt_alloc(I64{8}, I64{8})
@@ -49,14 +57,50 @@ unicode_tests: fn() {
     unicode_test_require(jet_unicode_last_index_of(value, empty, slot) == I64{1})
     unicode_test_require(rt_text_word(slot) == I64{3})
     unicode_test_require(jet_unicode_count(value, empty) == I64{0})
-    trimmed: jet_unicode_trim(value)
+    trimmed: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    jet_unicode_trim_into(trimmed, value)
     unicode_test_require(jet_rt_string_eq(trimmed, value))
-    jet_rt_string_drop(trimmed)
+    unicode_test_free(trimmed)
     jet_rt_string_drop(empty)
     jet_rt_string_drop(absent)
     jet_rt_free(slot, I64{8}, I64{8})
     jet_rt_string_drop(nul)
-    jet_rt_string_drop(lower)
-    jet_rt_string_drop(upper)
+    unicode_test_free(lower)
+    unicode_test_free(upper)
     jet_rt_string_drop(value)
+}
+
+unicode_test_free: fn(cell: I64) {
+    jet_rt_string_drop(cell)
+    jet_rt_free(cell, RT_TEXT_VALUE_BYTES, I64{8})
+}
+
+// The ASCII lowercase (inline, compact and heap lengths) maps A-Z in a fresh
+// copy and leaves the source's bytes as they were; a text with no A-Z is
+// its own lowercase.
+unicode_test_ascii_lower: fn(length: I64) {
+    mixed: rt_text_builder_with_capacity(length)
+    ^at: I64{0}
+    loop at < length {
+        rt_text_push_scalar(mixed, if (at % I64{2} == I64{0}) { I64{65} + at % I64{26} } else { I64{97} + at % I64{26} })
+        at += I64{1}
+    }
+    lower: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    mixed_cell: rt_text_cell(rt_text_owner_copy(mixed))
+    jet_unicode_lower_into(lower, mixed_cell)
+    rt_text_cell_free(mixed_cell)
+    unicode_test_require(rt_text_len(lower) == length)
+    at = I64{0}
+    loop at < length {
+        unicode_test_require(rt_text_byte(rt_text_data(lower) + at) == I64{97} + at % I64{26})
+        source: rt_text_byte(rt_text_data(mixed) + at)
+        unicode_test_require(source == if (at % I64{2} == I64{0}) { I64{65} + at % I64{26} } else { I64{97} + at % I64{26} })
+        at += I64{1}
+    }
+    again: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    jet_unicode_lower_into(again, lower)
+    unicode_test_require(jet_rt_string_eq(again, lower))
+    unicode_test_free(again)
+    unicode_test_free(lower)
+    jet_rt_string_drop(mixed)
 }

@@ -29,11 +29,11 @@ scan_test_float: fn(text: I64, expected: I64) {
 scan_tests: fn() {
     jet_rt_alloc_init()
     scan_stream_tests()
-    slots: jet_rt_alloc(I64{40}, I64{8})
+    slots: jet_rt_alloc(I64{48}, I64{8})
     rows: jet_rt_alloc(I64{192}, I64{8})
     data: jet_rt_alloc(I64{64}, I64{8})
     literal: jet_rt_alloc(I64{8}, I64{8})
-    coll_zero(slots, I64{40})
+    coll_zero(slots, I64{48})
     // First Bits field succeeds but the second field is truncated: no writes.
     rt_text_store(data, I64{171})
     scan_test_row(rows, I64{17}, I64{4}, I64{0}, slots, I64{0})
@@ -45,7 +45,8 @@ scan_tests: fn() {
     // A partial-byte Reader prefix must miss without committing its position.
     scan_test_require(scan_take(slots + I64{16}, data, I64{1}, I64{8}, rows, I64{1}, slots + I64{24}, true) == I64{0})
     scan_test_require(rt_text_word(slots + I64{16}) == I64{0} && rt_text_word(slots) == I64{777})
-    error: rt_text_word(slots + I64{24})
+    // A miss writes its String value into the 24-byte cell at error_out.
+    error: slots + I64{24}
     expected: scan_miss(I64{0}, true)
     scan_test_require(jet_rt_string_eq(error, expected))
     jet_rt_string_drop(error)
@@ -123,7 +124,7 @@ scan_tests: fn() {
     rt_text_store(literal, I64{122})
     scan_test_require(scan_take(slots + I64{16}, data, I64{2}, I64{1}, rows, I64{1}, slots + I64{24}, false) == I64{0})
     scan_test_require(rt_text_word(slots + I64{16}) == I64{1})
-    error2: rt_text_word(slots + I64{24})
+    error2: slots + I64{24}
     expected2: scan_miss(I64{1}, false)
     scan_test_require(jet_rt_string_eq(error2, expected2))
     jet_rt_string_drop(error2)
@@ -131,7 +132,7 @@ scan_tests: fn() {
     jet_rt_free(literal, I64{8}, I64{8})
     jet_rt_free(data, I64{64}, I64{8})
     jet_rt_free(rows, I64{192}, I64{8})
-    jet_rt_free(slots, I64{40}, I64{8})
+    jet_rt_free(slots, I64{48}, I64{8})
 }
 
 scan_stream_tests: fn() {
@@ -177,7 +178,7 @@ scan_stream_tests: fn() {
         scan_test_require(rt_text_byte(slots) == I64{128} && jet_reader_remaining(reader) == I64{7})
         scan_test_require(jet_reader_remaining(clone) == I64{8})
         scan_test_require(jet_reader_skip(reader, I64{8}, slots + I64{8}) == I64{0})
-        jet_rt_string_drop(rt_text_word(slots + I64{8}))
+        jet_rt_string_drop(slots + I64{8})
         scan_test_require(jet_reader_remaining(reader) == I64{7})
         scan_test_require(jet_reader_take(clone, I64{8}, stride, slots, slots + I64{16}, slots + I64{8}) == I64{1})
         output: rt_text_word(slots)
@@ -193,7 +194,7 @@ scan_stream_tests: fn() {
     empty: jet_reader_over(I64{1}, I64{0}, I64{1})
     scan_test_require(rt_text_data(empty) == I64{1} && rt_text_word(empty + I64{16}) == I64{0})
     scan_test_require(jet_reader_peek(empty, slots, slots + I64{8}) == I64{0})
-    jet_rt_string_drop(rt_text_word(slots + I64{8}))
+    jet_rt_string_drop(slots + I64{8})
     jet_rt_handle_drop_jet_reader(empty)
     text: rt_text_builder_with_capacity(I64{8})
     rt_text_push_scalar(text, I64{8195})
@@ -220,12 +221,12 @@ scan_test_f32: fn(input: I64, slots: I64, word: I64) {
     loop order < (I64{2}) {
         ^at: I64{0}
         loop at < (I64{4}) {
-            shift: (if (order == I64{0}) -> at else -> I64{3} - at) * I64{8}
+            shift: (if (order == I64{0}) { at } else { I64{3} - at }) * I64{8}
             rt_text_put(input + at, (word >> shift) & I64{255})
             at += I64{1}
         }
         reader: jet_reader_over(input, I64{4}, I64{1})
-        status: if (order == I64{0}) -> jet_reader_read_f32_le(reader, slots, slots + I64{8}) else -> jet_reader_read_f32_be(reader, slots, slots + I64{8})
+        status: if (order == I64{0}) { jet_reader_read_f32_le(reader, slots, slots + I64{8}) } else { jet_reader_read_f32_be(reader, slots, slots + I64{8}) }
         scan_test_require(status == I64{1} && rt_text_word(slots) == word)
         scan_test_require(jet_reader_at_end(reader))
         jet_rt_handle_drop_jet_reader(reader)

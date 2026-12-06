@@ -1,0 +1,568 @@
+// Borrowed View<U8> windows from MappedFile and SharedGuard<MappedFile> cannot
+// escape their owner's lifetime or outlive a move of the mapping, bare or
+// nested in a carrier (`Ok(Val(view))`, `View<U8>?{Val(view)}` held in a
+// local, a record field, a value-`if` arm), or carried on the failure rail
+// (`Err(Bad{v: view})`, a propagated failure, a caller's `.Err(e)` or `err`,
+// read after a move, stored into an outer local that is read after a move, or
+// re-wrapped as `Err(e)` / `Err(Bad{v: e.v})`). A view stored from a nested
+// block, a loop body, a value-`if` arm or into an element of an outer local whose
+// owner ends with that block is refused too, whether it is assigned, pushed
+// (into the local or a field of it), handed to a `^self` method or a `^`
+// parameter, or written inside a collection literal. A local list or map of
+// such views, built in a literal or stored into later, carries them on:
+// assigning, moving or spreading it, reading or looping over its elements (or
+// `m.lines()`) into the outer local is refused, for a mapped file and `[U8]`.
+use files: core.files
+
+escape_mapped: fn(path: String) -> View<U8> {
+    m: files.map(path) !! panic("map")
+    m.window_len(0, 4) !! panic("window")
+}
+
+escape_guard: fn(shared: Shared<files.MappedFile>) -> View<U8> {
+    g: shared.guard_read()
+    g.value.window_len(0, 4) !! panic("window")
+}
+
+move_while_viewed: fn(path: String) {
+    m: files.map(path) !! panic("map")
+    v: m.window_len(0, 0) !! panic("window")
+    m2: m.move()
+    print("{v.len()} {m2.len()}")
+}
+
+#Error
+Missing: struct {}
+
+nested_mapped: fn(path: String) -> View<U8>? Missing! {
+    m: files.map(path) !! return Err(Missing{})
+    w: m.window(0, 4) !! return Err(Missing{})
+    Ok(Val(w))
+}
+
+nested_guard: fn(shared: Shared<files.MappedFile>) -> View<U8>? Missing! {
+    g: shared.guard_read()
+    w: g.value.window(0, 4) !! return Err(Missing{})
+    Ok(Val(w))
+}
+
+nested_list: fn() -> View<U8>? Missing! {
+    buf: [U8]{1, 2, 3, 4}
+    Ok(Val(buf[0..<4]))
+}
+
+nested_field: fn(path: String) -> {view: View<U8>?, len: Int} Missing! {
+    m: files.map(path) !! return Err(Missing{})
+    w: m.window(0, 4) !! return Err(Missing{})
+    Ok({view: Val(w), len: 4})
+}
+
+nested_arm: fn(path: String, first: Bool) -> View<U8>? Missing! {
+    m: files.map(path) !! return Err(Missing{})
+    w: m.window(0, 4) !! return Err(Missing{})
+    if first { Ok(Val(w)) } else { Ok(None) }
+}
+
+typed_mapped: fn(path: String) -> View<U8>? Missing! {
+    m: files.map(path) !! return Err(Missing{})
+    w: m.window(0, 4) !! return Err(Missing{})
+    opt: View<U8>?{Val(w)}
+    Ok(opt)
+}
+
+typed_guard: fn(shared: Shared<files.MappedFile>) -> View<U8>? {
+    g: shared.guard_read()
+    w: g.value.window(0, 4) !! return None
+    opt: View<U8>?{Val(w)}
+    opt
+}
+
+typed_list: fn() -> View<U8>? Missing! {
+    buf: [U8]{1, 2, 3, 4}
+    opt: View<U8>?{Val(buf[0..<4])}
+    Ok(opt)
+}
+
+#Error
+Bad: struct {
+    v: View<U8>,
+}
+
+sink: fn(m: files.MappedFile) {
+    print("sunk {m.len()}")
+}
+
+failure_lent: fn(m: files.MappedFile) -> Int Bad! {
+    w: m.window(0, 4) !! panic("window")
+    Err(Bad{v: w})
+}
+
+failure_local: fn(path: String) -> Int Bad! {
+    m: files.map(path) !! panic("map")
+    w: m.window(0, 4) !! panic("window")
+    Err(Bad{v: w})
+}
+
+failure_forwarded: fn(path: String) -> Int Bad! {
+    m: files.map(path) !! panic("map")
+    n: failure_lent(m)!
+    n
+}
+
+failure_arm_after_move: fn(path: String) {
+    m: files.map(path) !! panic("map")
+    if failure_lent(m) == {
+        .Ok(n) -> print("ok {n}")
+        .Err(e) -> {
+            sink(m.move())
+            print("byte {e.v[0]}")
+        }
+    }
+}
+
+failure_recovered_after_move: fn(path: String) {
+    m: files.map(path) !! panic("map")
+    n: failure_lent(m) !! {
+        sink(m.move())
+        print("byte {err.v[0]}")
+        0
+    }
+    print(n)
+}
+
+failure_rewrapped: fn(path: String) -> Int Bad! {
+    m: files.map(path) !! panic("map")
+    if failure_lent(m) == {
+        .Ok(n) -> Ok(n)
+        .Err(e) -> Err(e)
+    }
+}
+
+failure_rebuilt: fn(path: String) -> Int Bad! {
+    m: files.map(path) !! panic("map")
+    if failure_lent(m) == {
+        .Ok(n) -> Ok(n)
+        .Err(e) -> Err(Bad{v: e.v})
+    }
+}
+
+failure_arm_returned: fn(path: String) -> Int Bad! {
+    m: files.map(path) !! panic("map")
+    if failure_lent(m) == {
+        .Ok(n) -> Ok(n)
+        .Err(e) -> { return Err(e) }
+    }
+}
+
+failure_recovered_value_after_move: fn(path: String) -> Int {
+    m: files.map(path) !! panic("map")
+    x: failure_lent(m) !! {
+        sink(m.move())
+        Int{err.v[0]}
+    }
+    x
+}
+
+failure_recovered_returned: fn(path: String) -> Int Bad! {
+    m: files.map(path) !! panic("map")
+    x: failure_lent(m) !! { return Err(Bad{v: err.v}) }
+    Ok(x)
+}
+
+failure_arm_stored: fn(path: String) {
+    m: files.map(path) !! panic("map")
+    ^saved: Bad?{None}
+    if failure_lent(m) == {
+        .Ok(n) -> print("ok {n}")
+        .Err(e) -> { saved = Val(e) }
+    }
+    sink(m.move())
+    if saved == .Val(bad) { print("byte {bad.v[0]}") }
+}
+
+failure_recovered_stored: fn(path: String) {
+    m: files.map(path) !! panic("map")
+    ^saved: Bad?{None}
+    n: failure_lent(m) !! {
+        saved = Val(err)
+        0
+    }
+    sink(m.move())
+    if saved == .Val(bad) { print("byte {bad.v[0]} {n}") }
+}
+
+failure_arm_stored_in_block: fn(path: String) -> Int {
+    ^saved: Bad?{None}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        if failure_lent(m) == {
+            .Ok(_) -> {}
+            .Err(e) -> { saved = Val(e) }
+        }
+    }
+    if saved == .Val(bad) { Int{bad.v[0]} } else { 0 }
+}
+
+failure_recovered_stored_in_loop: fn(path: String) -> Int {
+    ^saved: Bad?{None}
+    loop i in 0..<1 {
+        m: files.map(path) !! panic("map")
+        x: failure_lent(m) !! {
+            saved = Val(err)
+            i
+        }
+        print(x)
+    }
+    if saved == .Val(bad) { Int{bad.v[0]} } else { 0 }
+}
+
+element_stored_in_block: fn(path: String, fallback: View<U8>) -> Int {
+    views: [View<U8>]{fallback}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        views[0] = w
+    }
+    Int{views[0][0]}
+}
+
+value_if_stored_in_block: fn(path: String, pick: Bool) -> Int {
+    ^saved: View<U8>?{None}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        saved = if pick { Val(w) } else { None }
+    }
+    if saved == .Val(v) { Int{v[0]} } else { 0 }
+}
+
+pushed_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        views.push(w)
+    }
+    Int{views[0][0]}
+}
+
+pushed_in_loop: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    loop i in 0..<3 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(i, 1) !! panic("window")
+        views.push(w)
+    }
+    Int{views[0][0]}
+}
+
+pushed_range_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        ^buf: [U8]{1, 2, 3}
+        buf.push(4)
+        views.push(buf[0..<4])
+    }
+    Int{views[0][0]}
+}
+
+WindowBag: struct {
+    vs: [View<U8>],
+}
+
+pushed_into_field_in_block: fn(path: String) -> Int {
+    ^h: WindowBag{vs: [View<U8>]{}}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        h.vs.push(w)
+    }
+    Int{h.vs[0][0]}
+}
+
+listed_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        views = [View<U8>]{w}
+    }
+    Int{views[0][0]}
+}
+
+add_window: fn(dst: ^[View<U8>], w: ^^View<U8>) {
+    dst.push(w)
+}
+
+WindowSink: struct {
+    vs: [View<U8>],
+
+    add: fn(^self, w: ^^View<U8>) {
+        self.vs.push(w)
+    }
+}
+
+handed_to_parameter_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        ^buf: [U8]{1, 2, 3}
+        buf.push(4)
+        add_window(^views, buf[0..<2])
+    }
+    Int{views[0][0]}
+}
+
+handed_to_method_in_block: fn(path: String) -> Int {
+    ^bag: WindowSink{vs: [View<U8>]{}}
+    if path.len() > 0 {
+        ^buf: [U8]{1, 2, 3}
+        buf.push(4)
+        bag.add(buf[0..<2])
+    }
+    Int{bag.vs[0][0]}
+}
+
+inner_assigned_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        inner: [View<U8>]{w}
+        views = inner
+    }
+    Int{views[0][0]}
+}
+
+inner_moved_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        inner: [View<U8>]{w}
+        views = inner.move()
+    }
+    Int{views[0][0]}
+}
+
+inner_spread_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        inner: [View<U8>]{w}
+        views = [View<U8>]{...inner}
+    }
+    Int{views[0][0]}
+}
+
+inner_indexed_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        inner: [View<U8>]{w}
+        views.push(inner[0])
+    }
+    Int{views[0][0]}
+}
+
+inner_looped_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        inner: [View<U8>]{w}
+        loop v in inner { views.push(v) }
+    }
+    Int{views[0][0]}
+}
+
+lines_looped_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        loop line in m.lines() { views.push(line) }
+    }
+    Int{views[0][0]}
+}
+
+lines_indexed_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        lines: m.lines()
+        views.push(lines[0])
+    }
+    Int{views[0][0]}
+}
+
+inner_range_assigned_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        ^buf: [U8]{1, 2, 3}
+        buf.push(4)
+        inner: [View<U8>]{buf[0..<4]}
+        views = inner
+    }
+    Int{views[0][0]}
+}
+
+inner_range_looped_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        ^buf: [U8]{1, 2, 3}
+        buf.push(4)
+        inner: [View<U8>]{buf[0..<4]}
+        loop v in inner { views.push(v) }
+    }
+    Int{views[0][0]}
+}
+
+// The owner lives as long as the collection, or the collection ends with the
+// owner's block: nothing is refused.
+pushed_outlived: fn(path: String) -> Int {
+    m: files.map(path) !! panic("map")
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        w: m.window_len(0, 4) !! panic("window")
+        views.push(w)
+    }
+    Int{views[0][0]}
+}
+
+listed_outlived: fn(path: String) -> Int {
+    m: files.map(path) !! panic("map")
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        w: m.window_len(0, 4) !! panic("window")
+        views = [View<U8>]{w}
+    }
+    ^total: 0
+    if path.len() > 1 {
+        n: files.map(path) !! panic("map")
+        ^inner: [View<U8>]{}
+        x: n.window_len(0, 4) !! panic("window")
+        inner.push(x)
+        total = Int{inner[0][0]}
+    }
+    Int{views[0][0]} + total
+}
+
+inner_outlived: fn(path: String) -> Int {
+    m: files.map(path) !! panic("map")
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        w: m.window_len(0, 4) !! panic("window")
+        inner: [View<U8>]{w}
+        views = inner
+        loop line in m.lines() { views.push(line) }
+    }
+    Int{views[0][0]}
+}
+
+// A local list or map a store filled carries its views on as a literal-built
+// one does: assigning it, reading an element of it or looping over it into
+// the outer local is refused, for a mapped file and for a `[U8]` owner.
+pushed_inner_assigned_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        ^inner: [View<U8>]{}
+        inner.push(w)
+        views = inner
+    }
+    Int{views[0][0]}
+}
+
+pushed_inner_indexed_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        ^inner: [View<U8>]{}
+        inner.push(w)
+        views.push(inner[0])
+    }
+    Int{views[0][0]}
+}
+
+pushed_inner_looped_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        ^inner: [View<U8>]{}
+        inner.push(w)
+        loop v in inner { views.push(v) }
+    }
+    Int{views[0][0]}
+}
+
+pushed_inner_range_assigned_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        ^buf: [U8]{1, 2, 3}
+        buf.push(4)
+        ^inner: [View<U8>]{}
+        inner.push(buf[0..<4])
+        views = inner
+    }
+    Int{views[0][0]}
+}
+
+keyed_inner_indexed_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        ^inner: [String: View<U8>]{}
+        inner["k"] = w
+        views.push(inner["k"])
+    }
+    Int{views[0][0]}
+}
+
+run: fn() {
+    a: escape_mapped("/dev/null")
+    m: files.map("/dev/null")!
+    s: Shared{m.move()}
+    b: escape_guard(s)
+    move_while_viewed("/dev/null")
+    print("{a.len()} {b.len()}")
+}
+
+// An owned `.copy()` of a list or bytes read out of a place is new storage:
+// it keeps no view of that place, so the owner may change while the copy is
+// still read.
+Written: struct {
+    table: String,
+    rows: [String]?,
+}
+
+copied_rows_kept: fn(more: [String]) -> Int {
+    ^written: [Written]{Written{table: "t", rows: Val([String]{"a"})}}
+    if written[0].rows == .Val(held) {
+        ^joined: held.copy()
+        joined.extend(more.copy())
+        written[0].rows = Val(joined)
+    }
+    written.len()
+}
+
+Affinity: struct {
+    col_aff: [U8]?,
+}
+
+copied_bytes_kept: fn() -> Int {
+    ^tables: [Affinity]{Affinity{col_aff: Val([U8]{1, 2})}}
+    ^z: [U8]{}
+    if tables[0].col_aff == .Val(c) { z = c.copy() } else { tables[0].col_aff = Val(z.copy()) }
+    tables[0].col_aff = None
+    if tables[0].col_aff == .Val(z0) {
+        ^y: z0.copy()
+        y[0] = U8{9}
+        tables[0].col_aff = Val(y)
+    }
+    z.len()
+}

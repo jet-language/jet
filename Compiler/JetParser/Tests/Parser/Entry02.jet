@@ -1,5 +1,5 @@
 use {
-    jet_foundation.[Binding, Diagnostic, Func, Program, StructDef, TaskForm, Type, TypeAliasDef]
+    jet_foundation.[ASTTables, Binding, Diagnostic, ExprNode, Func, LambdaBody, NameTable, ParseResult, StructDef, TaskForm, Type, TypeAliasDef, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_lambda, ast_expr_list_lit, ast_expr_method_call, ast_expr_str, ast_expr_call_value, ast_expr_tainted, ast_name_text, ast_stmt_expr, ast_stmt_kind, type_failure_inferred_mark]
     jet_lexer.[
         STRING_PART_INTERPOLATION,
         TOKEN_IDENT,
@@ -12,24 +12,40 @@ use {
     jet_parser.[expand_named_marker_groups_with_uses, named_marker_groups, parse_tokens]
 }
 
-entry02_program: fn(source: String) -> Program { parser_test_program(source) }
+entry02_program: fn(source: String) -> ParseResult { parser_test_parsed(source) }
 
 entry02_errors: fn(source: String) -> [Diagnostic] { parser_test_errors(source) }
 
-entry02_func: fn(program: Program, name: String) -> Func { parser_test_function(program, name) }
+entry02_func: fn(parsed: ParseResult, name: String) -> Func { parser_test_function(parsed, name) }
 
-entry02_binding: fn(function: Func) -> Binding { parser_test_binding(function) }
+entry02_binding: fn(tables: ASTTables, function: Func) -> Binding { parser_test_binding(tables, function) }
 
-entry02_struct: fn(program: Program, name: String) -> StructDef {
-    loop item in program.items {
-        if item == .Struct(value) && value.name == name -> return value
+// The lambda body of a `task.spawn` branch.
+entry02_spawned_body: fn(tables: ASTTables, branch: ExprNode) -> LambdaBody {
+    if ast_expr_kind(tables, branch) != .MethodCall { panic("expected a task.spawn branch") }
+    spawn: ast_expr_method_call(tables, branch)
+    assert(spawn.method == parser_test_task_name(TaskForm.Spawn))
+    if ast_expr_kind(tables, spawn.args[0].expr) != .Lambda { panic("expected a spawned lambda") }
+    ast_expr_lambda(tables, spawn.args[0].expr).lambda.body
+}
+
+// Whether `node` is the field read `base.member` on a bare name.
+entry02_is_name_field: fn(tables: ASTTables, names: NameTable, node: ExprNode, base: String, member: String) -> Bool {
+    if ast_expr_kind(tables, node) != .Field { return false }
+    field: ast_expr_field(tables, node)
+    ast_name_text(names, field.member) == member && ast_expr_kind(tables, field.base) == .Ident && ast_name_text(names, ast_expr_ident(tables, field.base).name) == base
+}
+
+entry02_struct: fn(parsed: ParseResult, name: String) -> StructDef {
+    loop item in parsed.program.items {
+        if item == .Struct(value) && ast_name_text(parsed.names, value.name) == name { return value.copy() }
     }
     panic("expected struct")
 }
 
-entry02_alias: fn(program: Program, name: String) -> TypeAliasDef {
-    loop item in program.items {
-        if item == .TypeAlias(value) && value.name == name -> return value
+entry02_alias: fn(parsed: ParseResult, name: String) -> TypeAliasDef {
+    loop item in parsed.program.items {
+        if item == .TypeAlias(value) && ast_name_text(parsed.names, value.name) == name { return value.copy() }
     }
     panic("expected alias")
 }
@@ -48,50 +64,46 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 }
 
 #Test("task_combinators_nest_and_accept_block_branches") {
-    p: entry02_program("run: fn() {{\n                result: task.race {{\n                    task.all {{ one(), two() }},\n                    {{ three() }}\n                }}\n            }}\n")
-    binding: entry02_binding(entry02_func(p, "run"))
-    if binding.init == .MethodCall(_, method, _, _, _, args, _) {
-        assert(method == parser_test_task_name(TaskForm.Race))
-        if args[0].expr == .ListLit(branches, _, _) {
-            assert(branches.len() == 2)
-            assert(
-                if branches[0] == {
-                    .MethodCall(_, spawn, _, _, _, aa, _) -> spawn == parser_test_task_name(TaskForm.Spawn) && if aa[0].expr == {
-                        .Lambda(lambda, _) -> if lambda.body == {
-                            .Expr(.MethodCall(_, inner, _, _, _, _, _)) -> inner == parser_test_task_name(TaskForm.All)
-                            .Expr(_) | .Block(_) -> false
-                        }
-                        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                    }
-                    .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                },
-            )
-            assert(
-                if branches[1] == {
-                    .MethodCall(_, spawn, _, _, _, aa, _) -> spawn == parser_test_task_name(TaskForm.Spawn) && if aa[0].expr == {
-                        .Lambda(lambda, _) -> if lambda.body == {
-                            .Block(_) -> true
-                            .Expr(_) -> false
-                        }
-                        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                    }
-                    .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                },
-            )
-        } else { panic("expected task.race branch list") }
-    } else { panic("expected task.race method call") }
+    p: entry02_program("run: fn() {{\n                result: #Task(.Race) {{\n                    #Task {{ one(), two() }},\n                    {{ three() }}\n                }}\n            }}\n")
+    tables: p.program.tables
+    binding: entry02_binding(tables, entry02_func(p, "run"))
+    if ast_expr_kind(tables, binding.init) != .MethodCall { panic("expected #Task(.Race) method call") }
+    race: ast_expr_method_call(tables, binding.init)
+    assert(race.method == parser_test_task_name(TaskForm.Race))
+    if ast_expr_kind(tables, race.args[0].expr) != .ListLit { panic("expected #Task(.Race) branch list") }
+    branches_view: ast_expr_list_lit(tables, race.args[0].expr)
+    branches: branches_view.elements
+    assert(branches.len() == 2)
+    first: entry02_spawned_body(tables, branches[0])
+    assert(if first == .Expr(inner) && ast_expr_kind(tables, inner) == .MethodCall { ast_expr_method_call(tables, inner).method == parser_test_task_name(TaskForm.All) } else { false })
+    second: entry02_spawned_body(tables, branches[1])
+    assert(second == .Block(_))
+}
+
+// A task body whose one line is a marked block keeps that line a statement,
+// so the block's deadline is installed rather than lost to a value reading.
+#Test("task_body_of_one_marked_block_stays_a_statement") {
+    p: entry02_program("run: fn() {{\n    sleeper: task {{\n        #Deadline(40ms) {{\n            wait()\n        }}\n    }}\n}}\n")
+    tables: p.program.tables
+    body: entry02_spawned_body(tables, entry02_binding(tables, entry02_func(p, "run")).init)
+    assert(if body == .Block(statements) { statements.len() == 1 && ast_stmt_kind(tables, statements[0]) == .ContextBlock } else { false })
 }
 
 #Test("task_timeout_parses_as_duration_method") {
     p: entry02_program("run: fn() {{\n                wait: 500ms\n                task.timeout(wait)\n            }}\n")
+    tables: p.program.tables
     f: entry02_func(p, "run")
     ^found: false
     loop stmt in f.body {
-        if stmt == .Expr(.MethodCall(_, method, _, _, _, args, _)) {
-            assert(method == parser_test_task_name(TaskForm.Timeout))
-            assert(args.len() == 1)
-            found = true
-            break
+        if ast_stmt_kind(tables, stmt) == .Expr {
+            expr: ast_stmt_expr(tables, stmt).expr
+            if ast_expr_kind(tables, expr) == .MethodCall {
+                call: ast_expr_method_call(tables, expr)
+                assert(call.method == parser_test_task_name(TaskForm.Timeout))
+                assert(call.args.len() == 1)
+                found = true
+                break
+            }
         }
     }
     assert(found)
@@ -101,8 +113,8 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     p: entry02_program("#FFI(c) add: fn(a: Int, b: Int) -> Int {{\n    \"\"\"long add(long a, long b) {{ return a + b; }}\\n\"quoted\"\n\"\"\"\n}}\n")
     f: entry02_func(p, "add")
     inline: f.inline_foreign ?? panic("inline_foreign set")
-    assert(inline.lang == "c")
-    assert(inline.source == "long add(long a, long b) {{ return a + b; }}\\n\"quoted\"\n")
+    assert(ast_name_text(p.names, inline.lang) == "c")
+    assert(ast_name_text(p.names, inline.source) == "long add(long a, long b) {{ return a + b; }}\\n\"quoted\"\n")
     assert(f.body.is_empty())
     assert(f.params.len() == 2)
 }
@@ -111,18 +123,18 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     p: entry02_program("use core.mem\n#[Unsafe(\"cycle counter\"), FFI(asm)] rdtsc: fn() -> U64 {{\n    \"\"\"rdtsc\nshl rdx, 32\nor rax, rdx        ; -> return\n; clobbers rdx\"\"\"\n}}\n")
     f: entry02_func(p, "rdtsc")
     assert(f.is_unsafe)
-    assert(f.unsafe_reason == (Val("cycle counter")))
+    assert(ast_name_text(p.names, f.unsafe_reason) == "cycle counter")
     inline: f.inline_foreign ?? panic("inline_foreign set")
-    assert(inline.lang == "asm")
-    assert(inline.source.contains("; -> return"))
+    assert(ast_name_text(p.names, inline.lang) == "asm")
+    assert(ast_name_text(p.names, inline.source).contains("; -> return"))
 }
 
 #Test("grouped_ffi_keeps_unsafe_gate_and_raw_payload") {
     p: entry02_program("use core.mem\n#[Unsafe(\"scalar registers\"), FFI(asm)]\nadd: fn(a: Int, b: Int) -> Int {{\n    \"\"\"add {{a}}, {{b}} ; -> return\"\"\"\n}}\n")
     f: entry02_func(p, "add")
-    assert(f.unsafe_reason == (Val("scalar registers")))
+    assert(ast_name_text(p.names, f.unsafe_reason) == "scalar registers")
     inline: f.inline_foreign ?? panic("inline_foreign set")
-    assert(inline.source == "add {{a}}, {{b}} ; -> return")
+    assert(ast_name_text(p.names, inline.source) == "add {{a}}, {{b}} ; -> return")
 }
 
 #Test("grouped_function_rules_keep_meta_and_policy_semantics") {
@@ -132,7 +144,7 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     assert(f.meta != None)
     assert(f.maturity == (Val(.Tested)))
     assert(
-        loop declaration in p.policy_declarations {
+        loop declaration in p.program.policy_declarations {
             if declaration.key == .Copies && declaration.scope == .Function && declaration.target == (Val(f.span)) {
                 break true
             }
@@ -156,10 +168,10 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     )
     ^found: false
     loop marker in f.markers {
-        if marker.name == "Pre" {
+        if ast_name_text(p.names, marker.name) == "Pre" {
             ^labels: [String?]{}
             loop label in marker.arg_labels {
-                labels.push(if label == .Val(named) -> Val(named.name) else -> None)
+                labels.push(if label == .Val(named) { Val(ast_name_text(p.names, named.name)) } else { None })
             }
             assert(labels == [String?]{Val("message"), Val("condition")})
             found = true
@@ -169,10 +181,10 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     assert(found)
     family_p: entry02_program("#UnitFamily(base: meter, family: Length) {{\n    meter\n}}\n")
     ^found_family: false
-    loop item in family_p.items {
+    loop item in family_p.program.items {
         if item == .UnitFamily(family) {
-            assert(family.family == "Length")
-            assert(if family.base == .Val(base) -> base.name == "meter" else -> false)
+            assert(ast_name_text(family_p.names, family.family) == "Length")
+            assert(if family.base == .Val(base) { ast_name_text(family_p.names, base.name) == "meter" } else { false })
             found_family = true
             break
         }
@@ -186,23 +198,6 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     ds: entry02_errors("#Pre(message: \"positive\", condition: x > 0)\n#Meta(maturity: .Tested, category: \"state\")\nwork: fn(x: Int) {{}}\n")
     edit: entry02_diag(ds, "E0999").edit ?? panic("marker stack edit")
     assert(edit.new_text == "#[Pre(message: \"positive\", condition: x > 0), Meta(maturity: .Tested, category: \"state\")]")
-}
-
-// `#State` is retired. Its two shapes still parse, and each owner's markers
-// are one E0175 whose edit writes the states into the signatures and the
-// moves into the state list; a marker with no owner in the file has no edit.
-#Test("state_marker_is_retired_with_one_edit_per_owner") {
-    src: "Door: struct {{\n    state {{ Open, Closed }}\n    id: Int,\n\n    #State(_ -> Open) open: fn(id: Int) -> Door {{ Door{{id: id}} }}\n    #State(Open -> Closed) close: fn(^^self) -> Self {{ self }}\n    #State(Closed) id_of: fn(self) -> Int {{ self.id }}\n}}\n"
-    retired: entry02_diag(entry02_errors(src), "E0175")
-    edit: retired.edit ?? panic("state marker migration edit")
-    assert(edit.new_text == "state {{\n        Open -> Closed\n        Closed\n    }}\n    id: Int,\n\n    open: fn(id: Int) -> Door.Open {{ Door{{id: id}} }}\n    close: fn(self: ^^Door.Open) -> Door.Closed {{ self }}\n    id_of: fn(self: Door.Closed")
-    ownerless: entry02_diag(entry02_errors("#State(Open -> Closed)\nwork: fn() {{}}\n"), "E0175")
-    assert(ownerless.edit == None)
-    assert(entry02_errors("#State(Open -> Closed -> Gone)\nwork: fn() {{}}\n").len() > 0)
-    _: entry02_diag(entry02_errors("#State(_)\nwork: fn() {{}}\n"), "E0930")
-    _: entry02_diag(entry02_errors("#State(Open -> _)\nwork: fn() {{}}\n"), "E0930")
-    _: entry02_diag(entry02_errors("#State(Open, to: Closed)\nwork: fn() {{}}\n"), "E0930")
-    _: entry02_diag(entry02_errors("#State(Open, Closed)\nwork: fn() {{}}\n"), "E0930")
 }
 
 #Test("argument_marker_stack_fix_keeps_payloads_and_order") {
@@ -238,21 +233,22 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     }
 }
 
-// Retired `#Pure`/`#InlineAlways` are unknown applied rules; the closed rule
-// registry is sema's (E0927, Tests/UI/E0927_retired_pure_*). The parser keeps
-// each group entry as written and adds no arity or site error of its own.
-#Test("grouped_retired_function_markers_reach_sema_as_written") {
+// An unregistered marker name is sema's to report (E0927, the closed rule
+// registry). The parser keeps each group entry as written and adds no arity
+// or site error of its own.
+#Test("grouped_unknown_function_markers_reach_sema_as_written") {
     loop testcase in
         [
-        {source: "#[Pure, Job]\nwork: fn() {{}}\n", name: "Pure"},
-        {source: "#[InlineAlways, Job]\nwork: fn() {{}}\n", name: "InlineAlways"},
-        {source: "#[Pure(), Job]\nwork: fn() {{}}\n", name: "Pure"},
-        {source: "#[InlineAlways(), Job]\nwork: fn() {{}}\n", name: "InlineAlways"},
+        {source: "#[Unregistered, Job]\nwork: fn() {{}}\n", name: "Unregistered"},
+        {source: "#[NotARule, Job]\nwork: fn() {{}}\n", name: "NotARule"},
+        {source: "#[Unregistered(), Job]\nwork: fn() {{}}\n", name: "Unregistered"},
+        {source: "#[NotARule(), Job]\nwork: fn() {{}}\n", name: "NotARule"},
     ] {
-        f: entry02_func(entry02_program(testcase.source), "work")
+        parsed: entry02_program(testcase.source)
+        f: entry02_func(parsed, "work")
         assert(
             loop marker in f.markers {
-                if marker.name == testcase.name {
+                if ast_name_text(parsed.names, marker.name) == testcase.name {
                     break true
                 }
             } ?? false,
@@ -277,9 +273,9 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 #Test("abi_lowers_to_the_c_declaration_field_and_groups_reject_extra_rules") {
     p: entry02_program("#Import c.demo: module {{\n    #ABI(sysv64) ping: fn(x: I32) -> I32 = \"ping\"\n}}\n")
     ^found: false
-    loop item in p.items {
-        if item == .CModule(foreign_module) && !foreign_module.functions.is_empty() {
-            assert(if foreign_module.functions[0].abi == .Val(abi) -> abi.name == "sysv64" else -> false)
+    loop item in p.program.items {
+        if item == .Module(foreign_module) && foreign_module.foreign == .Val(foreign) && !foreign.functions.is_empty() {
+            assert(if foreign.functions[0].abi == .Val(abi) { ast_name_text(p.names, abi.name) == "sysv64" } else { false })
             found = true
             break
         }
@@ -292,10 +288,11 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 // rule is checked by sema (E0355), so the parser accepts both forms.
 #Test("doc_on_a_function_parses_with_and_without_its_job_companion") {
     _: entry02_program("#[Doc(\"task text\"), Job] work: fn() {{}}\n")
-    helper: entry02_func(entry02_program("#Doc(\"helper text\") helper: fn() {{}}\n"), "helper")
+    helper_parsed: entry02_program("#Doc(\"helper text\") helper: fn() {{}}\n")
+    helper: entry02_func(helper_parsed, "helper")
     assert(
         loop marker in helper.markers {
-            if marker.name == "Doc" {
+            if ast_name_text(helper_parsed.names, marker.name) == "Doc" {
                 break true
             }
         } ?? false,
@@ -318,30 +315,25 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     _: parser_test_diagnostic(parsed.diagnostics, "E0415")
 }
 
-#Test("arrow_control_law_formats_canonical_forms_idempotently") {
-    src: "protocol Exchange {{\n    client: Hello(id: Int)\n    server: Ready()\n}}\n\nclassify: fn(score: Int) -> Grade {{\nif {{\n    score >= 90 -> .A\n    score >= 80 -> .B\n    else -> .C\n}}\n}}\n\nnotify: fn(ready: Bool) -[Net]> {{\n    if ready -> send() else -> skip()\n    loop item in items -> audit(item)\n    outer: loop {{\n        next(outer)\n    }}\n    task.group group {{\n        task fetch()\n    }}\n    #FX(authority: FS, Net) {{\n        use_caps(caps)\n    }}\n}}\n"
+#Test("control_law_formats_canonical_forms_idempotently") {
+    src: "Exchange: Protocol{{\n    client: Hello(id: Int)\n    server: Ready()\n}}\n\nclassify: fn(score: Int) -> Grade {{\nif {{\n    score >= 90 -> .A\n    score >= 80 -> .B\n    else -> .C\n}}\n}}\n\nnotify: fn(ready: Bool) -[Net]> {{\n    if ready {{ send() }} else {{ skip() }}\n    loop item in items {{ audit(item) }}\n    outer: loop {{\n        skip(outer)\n    }}\n    group: #Task(.Group) {{\n        task fetch()\n    }}\n    #FX(authority: FS, Net) {{\n        use_caps(caps)\n    }}\n}}\n"
     once: entry02_format(src)
     loop expected in
-        ["classify: fn(score: Int) -> Grade {{", "score >= 90 -> .A", "notify: fn(ready: Bool) -[Net]> {{", "if ready -> send() else -> skip()", "loop item in items -> audit(item)", "next(outer)", "task fetch()", "#FX(authority: FS, Net)"] {
+        ["classify: fn(score: Int) -> Grade {{", "score >= 90 -> .A", "notify: fn(ready: Bool) -[Net]> {{", "if ready {{ send() }} else {{ skip() }}", "loop item in items {{ audit(item) }}", "skip(outer)", "task fetch()", "#FX(authority: FS, Net)"] {
         assert(once.contains(expected))
     }
     assert(once == entry02_format(once))
 }
 
 #Test("named_effect_loop_stops_value_lookahead_at_its_body") {
-    _: entry02_format("run: fn() {{\n    outer: loop {{\n        break\n    }}\n    values: loop item in [1, 2] -> item\n    state: if ready -> 1 else -> 2\n}}\n")
+    _: entry02_format("run: fn() {{\n    outer: loop {{\n        break\n    }}\n    values: [loop item in [1, 2] {{ item }}]\n    state: if ready {{ 1 }} else {{ 2 }}\n}}\n")
 }
 
 #Test("multiline_callable_tail_preserves_its_source_expression") {
     p: entry02_program("double: fn(value: Int) -> Int {{\n    adjusted: value + 1\n    adjusted * 2\n}}\n")
     body: entry02_func(p, "double").body
     assert(!body.is_empty())
-    assert(
-        if body[body.len() - 1] == {
-            .Expr(_) -> true
-            .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-        },
-    )
+    assert(ast_stmt_kind(p.program.tables, body[body.len() - 1]) == .Expr)
 }
 
 #Test("lambda_interface_lookahead_preserves_grouped_multiplication") {
@@ -349,12 +341,16 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 }
 
 #Test("adjacent_call_result_parses_as_a_value_call") {
-    body: entry02_func(entry02_program("run: fn() {{ make()(1) }}\n"), "run").body
+    p: entry02_program("run: fn() {{ make()(1) }}\n")
+    tables: p.program.tables
+    body: entry02_func(p, "run").body
     assert(body.len() == 1)
-    if body[0] == .Expr(value) {
-        if value == .CallValue(callee, args, _, _) {
-            assert(callee == .Call(_, _))
-            assert(args.len() == 1)
+    if ast_stmt_kind(tables, body[0]) == .Expr {
+        value: ast_stmt_expr(tables, body[0]).expr
+        if ast_expr_kind(tables, value) == .CallValue {
+            call: ast_expr_call_value(tables, value)
+            assert(ast_expr_kind(tables, call.callee) == .Call)
+            assert(call.args.len() == 1)
             return
         }
     }
@@ -388,7 +384,7 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 #Test("fallible_type_sigil_is_valid_in_all_type_positions") {
     p: entry02_program("Holder: struct {{\nvalue: Int? IOError!,\nnested: [Int (DbError | TimeoutError)!],\ncallback: fn(Int? IOError!) -> Int (DbError | TimeoutError)!,\n}}\nBox<T>: T? IOError!\nfetch: fn(value: Int? IOError!) -> Box<Int? IOError!> {{ value }}\nrun: fn() {{}}\n")
     assert(
-        loop item in p.items {
+        loop item in p.program.items {
             if item == .Struct(_) {
                 break true
             }
@@ -399,16 +395,16 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     assert(
         if holder.fields[1].ty == {
             .List(.Result(.Int, .Union(members))) -> members.len() == 2
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
     assert(
         if holder.fields[2].ty == {
             .Fn(params, .Val(.Result(.Int, .Union(members))), _, _, _, _) -> !params.is_empty() && if params[0] == {
                 .Result(_, _) -> members.len() == 2
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
             }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
     assert(entry02_alias(p, "Box").target == Type.Result{ok: Type.Option{inner: Type.Named{name: "T"}}, err: Type.Named{name: "IOError"}})
@@ -428,7 +424,8 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 #Test("unit_fallible_signatures_use_the_error_prefix") {
     p: entry02_program("save: fn(path: String) IOError! {{}}\nsync: fn() Err! {{}}\nbounded: fn() -[FS]> IOError! {{}}\nload: fn() -> Config IOError! {{}}\n")
     assert(entry02_unit_result(entry02_func(p, "save").return_type, "IOError"))
-    assert(entry02_unit_result(entry02_func(p, "sync").return_type, "Err"))
+    // A written `Err!` on a Jet body leaves its errors for the compiler to infer.
+    assert(entry02_func(p, "sync").return_type == (Val(Type.Result{ok: Type.Named{name: "Unit"}, err: type_failure_inferred_mark()})))
     assert(entry02_unit_result(entry02_func(p, "bounded").return_type, "IOError"))
     assert(entry02_func(p, "load").return_type == (Val(Type.Result{ok: Type.Named{name: "Config"}, err: Type.Named{name: "IOError"}})))
 }
@@ -451,7 +448,7 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     }
     expected: [String]{"the end of the method signature", "the end of the function type", "`{{` to open the lambda body"}
     loop index in 0..<sources.len() {
-        whats: loop diagnostic in entry02_errors(sources[index]) -> "{diagnostic.code} {diagnostic.what}"
+        whats: [loop diagnostic in entry02_errors(sources[index]) { "{diagnostic.code} {diagnostic.what}" }]
         assert_eq(whats, [String]{"E0003 Expected {expected[index]}, found `-`"})
     }
 }
@@ -462,28 +459,28 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     assert(
         if holder.fields[0].ty == {
             .Map(_, _, value) -> entry02_unit_result(Val(value), "IOError")
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
     assert(
         if holder.fields[1].ty == {
             .Tuple(fields) -> fields.len() >= 2 && fields[0].name == "entry" && if fields[0].ty == {
                 .Result(_, _) -> fields[1].name == "failure" && entry02_unit_result(Val(fields[1].ty), "Err")
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
             }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
     assert(
         if holder.fields[2].ty == {
             .Fn(_, ret, _, _, _, _) -> entry02_unit_result(ret, "IOError")
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
     assert(
         if entry02_alias(p, "Callback").target == {
             .Fn(_, _, _, _, _, _) -> true
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
 }
@@ -497,7 +494,7 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     assert(
         if holder.fields[1].ty == {
             .Fn(_, ret, _, _, _, _) -> entry02_unit_result(ret, "Err")
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
 }
@@ -529,7 +526,7 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 #Test("retired_unit_fallible_arrow_form_teaches_the_new_signature") {
     source: "save: fn() {"->"} () ! IOError {{ return }}\n"
     ds: entry02_errors(source)
-    assert(entry02_diag(ds, "E0003").fix.contains("save: fn(path: String) IOError!"))
+    assert(entry02_diag(ds, "E0003").fix.contains("`fn(…) T!` with no `->` for a unit function that fails with `T`"))
 }
 
 #Test("missing_method_body_is_e0081") {
@@ -542,26 +539,22 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     assert(
         if entry02_alias(p, "Pick").target == {
             .Fn(_, _, _, _, _, _) -> true
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
     assert(
         if entry02_alias(p, "host_open").target == {
             .Fn(_, _, _, _, _, _) -> true
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
 }
 
 #Test("member_spread_parses") {
     p: entry02_program("run: fn() {{ x: a.[b, c] }}")
-    val: entry02_binding(entry02_func(p, "run"))
-    assert(
-        if val.init == {
-            .MemberSpread(_, _, _, _) | .TypeValue(_, _, _) -> true
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) -> false
-        },
-    )
+    val: entry02_binding(p.program.tables, entry02_func(p, "run"))
+    kind: ast_expr_kind(p.program.tables, val.init)
+    assert(kind == .MemberSpread || kind == .TypeValue)
 }
 
 // Named groups keep the original expansion rules while importing table-local
@@ -573,7 +566,7 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     assert_eq(groups.len(), 1)
     ^use_site: lex("unrelated: 99\n#Pair run: fn() {{}}\n".bytes())
     assert(use_site.diagnostics.is_empty())
-    expanded: expand_named_marker_groups_with_uses(use_site.tokens, use_site.tables, groups)
+    expanded: expand_named_marker_groups_with_uses(use_site.tokens, ^use_site.tables, groups)
     assert_eq(expanded.uses.len(), 1)
     assert_eq(expanded.uses[0].name, "Pair")
     ^found_integer: false
@@ -583,7 +576,7 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
             found_integer = true
         }
         loop part in token_string_parts(use_site.tables, token) {
-            if part.kind != STRING_PART_INTERPOLATION -> next
+            if part.kind != STRING_PART_INTERPOLATION { skip }
             loop nested in part.tokens {
                 if nested.kind == TOKEN_IDENT && token_decoded(use_site.tables, nested) == "inner" {
                     found_interpolation = true
@@ -604,7 +597,7 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     assert_eq(groups.len(), 1)
     assert_eq(groups[0].name, "Fast")
     ^use_site: lex("#Fast helper: fn() {{}}\n".bytes())
-    expanded: expand_named_marker_groups_with_uses(use_site.tokens, use_site.tables, groups)
+    expanded: expand_named_marker_groups_with_uses(use_site.tokens, ^use_site.tables, groups)
     assert_eq(expanded.uses.len(), 1)
 }
 
@@ -613,10 +606,14 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 // hole holds it. A literal number stays the selector's constant.
 #Test("selector_number_may_be_an_int_expression") {
     src: `show: fn(x: String, width: Int) -> String { "[{x:Pad(width)}] [{x:PadLeft(width + 2, ".")}] [{x:Pad(8)}]" }`
-    function: entry02_func(entry02_program(src), "show")
+    p: entry02_program(src)
+    tables: p.program.tables
+    function: entry02_func(p, "show")
     ^shapes: [String]{}
     loop statement in function.body {
-        if statement == .Expr(.Str(parts, _, _)) {
+        if ast_stmt_kind(tables, statement) == .Expr && ast_expr_kind(tables, ast_stmt_expr(tables, statement).expr) == .Str {
+            str_view: ast_expr_str(tables, ast_stmt_expr(tables, statement).expr)
+            parts: str_view.parts
             loop part in parts {
                 if part == {
                     .Lit(_) | .Byte(_) -> {}
@@ -627,15 +624,15 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
                                 args.push(
                                     if arg == {
                                         .Number(number) -> "{number}"
-                                        .Text(text) -> text
-                                        .Word(name) -> name
+                                        .Text(text) -> ast_name_text(p.names, text)
+                                        .Word(name) -> ast_name_text(p.names, name)
                                         .Computed -> "_"
                                     },
                                 )
                             }
-                            shapes.push("{selector.name}({args.join(", ")})")
+                            shapes.push("{ast_name_text(p.names, selector.name)}({args.join(", ")})")
                         } else {
-                            shapes.push(if value == .Ident(name, _, _) -> "Computed({name})" else -> "Computed(expr)")
+                            shapes.push(if ast_expr_kind(tables, value) == .Ident { "Computed({ast_name_text(p.names, ast_expr_ident(tables, value).name)})" } else { "Computed(expr)" })
                         }
                     }
                 }
@@ -654,7 +651,7 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 // `{value:Name(args)}` its meaning; the formatter prints it back as written.
 #Test("any_selector_name_parses_with_its_arguments") {
     src: `show: fn(x: Int, n: Int) -> String { "{x:Color} {x:Shade(2, "dark", n)}" }`
-    assert(entry02_program(src).items.len() == 1)
+    assert(entry02_program(src).program.items.len() == 1)
     once: entry02_format(src)
     assert(once.contains(`"{x:Color} {x:Shade(2, "dark", n)}"`), once)
     assert(once == entry02_format(once))
@@ -664,12 +661,23 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 // crypto.Secret.from_text(…)` tags the call's value, not `crypto.Secret`.
 #Test("value_tag_reads_a_module_type_static_call") {
     p: entry02_program(`run: fn() { tagged: #Reviewed crypto.Secret.from_text("x") }`)
-    binding: entry02_binding(entry02_func(p, "run"))
-    if binding.init == .Tainted(.MethodCall(receiver, method, _, _, _, args, _), tag, _, _) {
-        assert(tag == Val("Reviewed"), "the tag is `Reviewed`")
-        assert(method == "from_text" && args.len() == 1, method)
-        assert(receiver == .Field(.Ident("crypto", _, _), "Secret", _, _), "the receiver is `crypto.Secret`")
-    } else { panic("expected a tagged `crypto.Secret.from_text` call") }
-    field: entry02_binding(entry02_func(entry02_program(`run: fn() { tagged: #Reviewed holder.value.len() }`), "run"))
-    assert(field.init == .MethodCall(.Tainted(.Field(.Ident("holder", _, _), "value", _, _), _, _, _), "len", _, _, _, _, _), "a value's field keeps the tag on the field")
+    tables: p.program.tables
+    binding: entry02_binding(tables, entry02_func(p, "run"))
+    if ast_expr_kind(tables, binding.init) != .Tainted { panic("expected a tagged `crypto.Secret.from_text` call") }
+    tagged: ast_expr_tainted(tables, binding.init)
+    if ast_expr_kind(tables, tagged.value) != .MethodCall { panic("expected a tagged `crypto.Secret.from_text` call") }
+    call: ast_expr_method_call(tables, tagged.value)
+    assert(ast_name_text(p.names, tagged.tag) == "Reviewed", "the tag is `Reviewed`")
+    method: ast_name_text(p.names, call.method)
+    assert(method == "from_text" && call.args.len() == 1, method)
+    assert(entry02_is_name_field(tables, p.names, call.receiver, "crypto", "Secret"), "the receiver is `crypto.Secret`")
+    holder: entry02_program(`run: fn() { tagged: #Reviewed holder.value.len() }`)
+    field: entry02_binding(holder.program.tables, entry02_func(holder, "run"))
+    assert(
+        if ast_expr_kind(holder.program.tables, field.init) == .MethodCall {
+            len_call: ast_expr_method_call(holder.program.tables, field.init)
+            ast_name_text(holder.names, len_call.method) == "len" && ast_expr_kind(holder.program.tables, len_call.receiver) == .Tainted && entry02_is_name_field(holder.program.tables, holder.names, ast_expr_tainted(holder.program.tables, len_call.receiver).value, "holder", "value")
+        } else { false },
+        "a value's field keeps the tag on the field",
+    )
 }

@@ -203,10 +203,10 @@ function complexityForDirectory(directory) {
 function modeArgs(workload, mode) {
   const entry = workload.entry;
   if (mode === "check") return ["check", entry];
-  if (mode === "run") return ["run", entry, "--watch=off"];
-  if (mode === "run-interpret") return ["run", "--interpret", entry, "--watch=off"];
+  if (mode === "run") return ["run", entry, "--no-watch"];
+  if (mode === "run-interpret") return ["run", "--interpret", entry, "--no-watch"];
   if (mode === "build") return ["build", entry, "--release"];
-  if (mode === "run-release") return ["run", "--release", entry, "--watch=off"];
+  if (mode === "run-release") return ["run", "--release", entry, "--no-watch"];
   throw new Error(`unsupported mode: ${mode}`);
 }
 
@@ -219,7 +219,6 @@ function timeoutFor(workload, phase) {
 
 function commandEnvironment(runRoot) {
   const environment = { ...process.env };
-  environment.JET_STORE_DIR = join(runRoot, "store");
   environment.JET_PACKAGE_STORE_DIR = join(runRoot, "package-store");
   environment.JET_FFI_CACHE_DIR = join(runRoot, "ffi");
   environment.JET_TEST_SCRATCH_DIR = join(runRoot, "test-scratch");
@@ -228,7 +227,7 @@ function commandEnvironment(runRoot) {
   environment.TMPDIR = join(runRoot, "tmp");
   environment.TMP = environment.TMPDIR;
   environment.TEMP = environment.TMPDIR;
-  for (const directory of [environment.JET_STORE_DIR, environment.JET_PACKAGE_STORE_DIR, environment.JET_FFI_CACHE_DIR, environment.JET_TEST_SCRATCH_DIR, environment.TMPDIR]) {
+  for (const directory of [environment.JET_PACKAGE_STORE_DIR, environment.JET_FFI_CACHE_DIR, environment.JET_TEST_SCRATCH_DIR, environment.TMPDIR]) {
     mkdirSync(directory, { recursive: true });
   }
   return environment;

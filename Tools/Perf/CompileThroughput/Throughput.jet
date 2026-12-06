@@ -28,8 +28,8 @@
 // lines. A compile of it runs in a fresh toolchain tree copied from DIR
 // (every file of `Compiler/` and `Core/` but their `.jet` folders, and the
 // other CompilerPackages.jet `inputs`), which is the compile's
-// JET_TOOLCHAIN_ROOT. Every compile has an empty JET_STORE_DIR and
-// XDG_CACHE_HOME, so no compile cache serves it (AGENTS.md: measure live),
+// JET_TOOLCHAIN_ROOT. Every compile has an empty XDG_CACHE_HOME, so no
+// compile cache serves it (AGENTS.md: measure live),
 // runs pinned to --cpus (default: every CPU) in a --memory scope (default
 // 16G, no swap), and is killed after --timeout seconds (default 1200).
 // JET_COMPILER_IDENTITY is the IDENTITY file beside JET when there is one.
@@ -74,7 +74,7 @@
 // with SEED then JET, the next with JET then SEED, so both see the same
 // machine, after --warmups unmeasured compiles of each per mode (default
 // 1), so no round pays alone for a cold cache; every compile runs under
-// `jet perf attach --lens=counts` of --tool (default JET), which counts its
+// `jet perf attach --lens counts` of --tool (default JET), which counts its
 // user-mode instructions and cycles and reports its CPU, in
 // <work>/{seed,new}-<mode>.<n>, its trace there as `counts.jettrace`. The
 // gate judges only what load cannot move much: per mode, CPU (user +
@@ -97,7 +97,7 @@
 // builds of `jet build --profile dev Compiler`, the previous batch's
 // (directory PREVIOUS) and this one's (CURRENT). Each directory holds the
 // build's trace (`trace.txt`, from --trace), GNU `time -v`'s report on it
-// (`time.txt`), the trace `jet perf attach --lens=counts --out
+// (`time.txt`), the trace `jet perf attach --lens counts --out
 // counts.jettrace` wrote of it (`counts.jettrace`), and the compiler the
 // batch built (`tree/Compiler/JetCLI/.jet/build/jet`). It judges only what
 // load cannot move much. First, the builds' user-mode instructions: one
@@ -107,7 +107,7 @@
 // the two built compilers. It runs --runs rounds (default 3), alternating
 // which compiler goes first. In each round both compile CURRENT's tree in
 // each --modes mode (default check) under the current compiler's
-// `jet perf attach --lens=counts`, as the --against form runs them, in
+// `jet perf attach --lens counts`, as the --against form runs them, in
 // <work>/{previous,current}-<mode>.<n>; --cpus, --threads, --memory and
 // --timeout are as in the first form, and CompilerPackages.jet runs with the
 // current compiler. Per mode the A/B judges instructions, failing over +3%
@@ -345,12 +345,12 @@ usage: fn(message: String) -> Never {
 memory_bytes: fn(text: String) -> Int? {
     units: [String]{"K", "M", "G"}
     loop at in 0..<units.len() {
-        if !text.ends_with(units[at]) -> next
+        if !text.ends_with(units[at]) { skip }
         scale: 1 << (10 * (at + 1))
-        n: Int.parse(text.remove_suffix(units[at])) ?? return None
+        n: Int.parse(text.remove_suffix(units[at])) !! return None
         return Val(n * scale)
     }
-    n: Int.parse(text) ?? return None
+    n: Int.parse(text) !! return None
     Val(n)
 }
 
@@ -359,9 +359,9 @@ parse_cpus: fn(text: String) -> [Int] {
     ^cpus: [Int]{}
     loop part in text.split(",") {
         span: part.trim().partition("-")
-        first: Int.parse(span.head) ?? next
-        last: if span.sep == "" -> first else -> Int.parse(span.tail) ?? first
-        loop cpu in first..<(last + 1) -> cpus.push(cpu)
+        first: Int.parse(span.head) !! skip
+        last: if span.sep == "" { first } else { Int.parse(span.tail) !! first }
+        loop cpu in first..<(last + 1) { cpus.push(cpu) }
     }
     cpus
 }
@@ -375,52 +375,52 @@ parse_options: fn(args: [String]) -> Options {
     ^modes_given: false
     loop index < args.len() {
         flag: args[index]
-        if index + 1 >= args.len() -> usage("{flag} needs a value")
+        if index + 1 >= args.len() { usage("{flag} needs a value") }
         value: args[index + 1]
         index += 2
         if {
-            flag == "--tree" -> options.tree = value
+            flag == "--tree" -> options.tree = value.copy()
             flag == "--modes" -> {
                 options.modes = parse_list(value)
                 modes_given = true
             }
             flag == "--cpus" -> options.cpus = parse_cpus(value)
             flag == "--threads" -> {
-                options.threads = Int.parse(value) ?? usage("--threads takes a count")
+                options.threads = Int.parse(value) !! usage("--threads takes a count")
             }
             flag == "--memory" -> {
                 options.memory = memory_bytes(value) ?? usage("--memory takes a size such as 16G")
             }
             flag == "--timeout" -> {
-                options.timeout = Int.parse(value) ?? usage("--timeout takes seconds")
+                options.timeout = Int.parse(value) !! usage("--timeout takes seconds")
             }
-            flag == "--work" -> options.work = value
-            flag == "--out" -> options.out = value
-            flag == "--tool" -> options.tool = value
-            flag == "--budget" -> options.budget = value
-            flag == "--runs" -> options.runs = Int.parse(value) ?? usage("--runs takes a count")
-            flag == "--lane" -> options.lane = value
+            flag == "--work" -> options.work = value.copy()
+            flag == "--out" -> options.out = value.copy()
+            flag == "--tool" -> options.tool = value.copy()
+            flag == "--budget" -> options.budget = value.copy()
+            flag == "--runs" -> options.runs = Int.parse(value) !! usage("--runs takes a count")
+            flag == "--lane" -> options.lane = value.copy()
             flag == "--programs" -> options.programs = parse_list(value)
             flag == "--arms" -> options.arms = parse_list(value)
             flag == "--samples" -> {
-                options.samples = Int.parse(value) ?? usage("--samples takes a count")
+                options.samples = Int.parse(value) !! usage("--samples takes a count")
             }
             flag == "--warmups" -> {
-                options.warmups = Int.parse(value) ?? usage("--warmups takes a count")
+                options.warmups = Int.parse(value) !! usage("--warmups takes a count")
             }
-            flag == "--receipt" -> options.receipt = value
-            flag == "--baseline" -> options.baseline = value
-            flag == "--write-baseline" -> options.write_baseline = value
-            flag == "--profile" -> options.profile = value
-            flag == "--against" -> options.against = value
-            flag == "--batch" -> options.batch = value
-            flag == "--current" -> options.current = value
+            flag == "--receipt" -> options.receipt = value.copy()
+            flag == "--baseline" -> options.baseline = value.copy()
+            flag == "--write-baseline" -> options.write_baseline = value.copy()
+            flag == "--profile" -> options.profile = value.copy()
+            flag == "--against" -> options.against = value.copy()
+            flag == "--batch" -> options.batch = value.copy()
+            flag == "--current" -> options.current = value.copy()
             else -> usage("unknown option {flag}")
         }
     }
-    if options.runs < 1 -> usage("--runs takes a count of at least 1")
+    if options.runs < 1 { usage("--runs takes a count of at least 1") }
     loop mode in options.modes {
-        if !MODES.contains(mode) -> usage("unknown mode {mode}; the modes are {MODES.join(", ")}")
+        if !MODES.contains(mode) { usage("unknown mode {mode}; the modes are {MODES.join(", ")}") }
     }
     if options.against != "" && (options.lane != "" || options.budget != "") {
         usage("--against takes neither --lane nor --budget")
@@ -429,30 +429,30 @@ parse_options: fn(args: [String]) -> Options {
         usage("--batch takes --current, and neither --lane, --against nor --budget")
     }
     // The batch A/B compiles the corpus at `check` unless told otherwise.
-    if options.batch != "" && !modes_given -> options.modes = [String]{"check"}
-    if options.batch == "" && options.current != "" -> usage("--current goes with --batch")
-    if options.lane == "" -> return options
-    if options.lane != "quick" && options.lane != "full" -> usage("--lane is quick or full")
+    if options.batch != "" && !modes_given { options.modes = [String]{"check"} }
+    if options.batch == "" && options.current != "" { usage("--current goes with --batch") }
+    if options.lane == "" { return options }
+    if options.lane != "quick" && options.lane != "full" { usage("--lane is quick or full") }
     if options.programs.len() == 0 {
-        options.programs = if options.lane == "quick" -> [String]{"bench30k"} else -> [String]{"bench300k", "selfhost"}
+        options.programs = if options.lane == "quick" { [String]{"bench30k"} } else { [String]{"bench300k", "selfhost"} }
     }
     loop program in options.programs {
         if !PROGRAMS.contains(program) {
             usage("unknown program {program}; the programs are {PROGRAMS.join(", ")}")
         }
     }
-    if options.arms.len() == 0 -> usage("--arms takes default and/or single")
+    if options.arms.len() == 0 { usage("--arms takes default and/or single") }
     loop arm in options.arms {
-        if !ARMS.contains(arm) -> usage("unknown arm {arm}; the arms are {ARMS.join(", ")}")
+        if !ARMS.contains(arm) { usage("unknown arm {arm}; the arms are {ARMS.join(", ")}") }
     }
-    if options.samples == 0 -> options.samples = if options.lane == "quick" -> 3 else -> 5
-    if options.samples < 1 -> usage("--samples takes a count of at least 1")
-    if options.warmups < 0 -> usage("--warmups takes a count of at least 0")
+    if options.samples == 0 { options.samples = if options.lane == "quick" { 3 } else { 5 } }
+    if options.samples < 1 { usage("--samples takes a count of at least 1") }
+    if options.warmups < 0 { usage("--warmups takes a count of at least 0") }
     options
 }
 
 mode_args: fn(mode: String, threads: Int) -> [String] {
-    if mode == "check" -> return [String]{"check", "Compiler"}
+    if mode == "check" { return [String]{"check", "Compiler"} }
     ^build: [String]{"build", "--threads", "{threads}"}
     if {
         mode == "O0" -> build.push("-O0")
@@ -471,8 +471,8 @@ trace_events: fn(text: String) -> [TraceEvent] {
     ^events: [TraceEvent]{}
     loop raw in text.split("\n") {
         line: raw.trim().remove_suffix(",")
-        if line == "" || line == "[" || line == "]" -> next
-        event: json.decode<TraceEvent>(line) ?? next
+        if line == "" || line == "[" || line == "]" { skip }
+        event: json.decode<TraceEvent>(line) !! skip
         events.push(event)
     }
     events
@@ -490,21 +490,21 @@ read_trace: fn(text: String) -> Trace {
     loop event in trace_events(text) {
         if event.ph == "C" {
             value: event.args?.value ?? 0
-            if event.name == "parse.user_lines" -> trace.user_lines += value
-            if event.name == "parse.core_lines" -> trace.core_lines += value
-            next
+            if event.name == "parse.user_lines" { trace.user_lines += value }
+            if event.name == "parse.core_lines" { trace.core_lines += value }
+            skip
         }
-        if event.ph != "B" && event.ph != "E" -> next
-        if lane < 0 -> lane = event.tid
-        if event.tid != lane -> next
-        ts: event.ts ?? next
+        if event.ph != "B" && event.ph != "E" { skip }
+        if lane < 0 { lane = event.tid }
+        if event.tid != lane { skip }
+        ts: event.ts ?? skip
         if event.ph == "B" {
-            if trace.first_us < 0 -> trace.first_us = ts
+            if trace.first_us < 0 { trace.first_us = ts }
             stack.push(OpenSpan{kind: event.cat ?? event.name, ts: ts})
-            next
+            skip
         }
-        open: stack.pop() ?? next
-        if stack.len() > 0 -> next
+        open: stack.pop() ?? skip
+        if stack.len() > 0 { skip }
         trace.last_us = ts
         index: at.get(open.kind) ?? {
             at[open.kind] = trace.phases.len()
@@ -515,7 +515,7 @@ read_trace: fn(text: String) -> Trace {
         trace.phases[index].count += 1
         trace.phases[index].cpu_ns += event.args?.proc_cpu_ns ?? 0
     }
-    if trace.first_us < 0 -> trace.first_us = 0
+    if trace.first_us < 0 { trace.first_us = 0 }
     trace
 }
 
@@ -523,10 +523,10 @@ read_trace: fn(text: String) -> Trace {
 count_lines: fn(text: String) -> Int {
     ^count: 0
     loop byte in text.bytes() {
-        if byte == (U8{10}) -> count += 1
+        if byte == (U8{10}) { count += 1 }
     }
     bytes: text.bytes()
-    if bytes.len() > 0 && bytes[bytes.len() - 1] != (U8{10}) -> count += 1
+    if bytes.len() > 0 && bytes[bytes.len() - 1] != (U8{10}) { count += 1 }
     count
 }
 
@@ -536,7 +536,7 @@ code_lines: fn(text: String) -> Int {
     ^count: 0
     loop raw in text.split("\n") {
         line: raw.trim()
-        if line != "" && !line.starts_with("//") -> count += 1
+        if line != "" && !line.starts_with("//") { count += 1 }
     }
     count
 }
@@ -546,18 +546,18 @@ function_count: fn(text: String) -> Int {
     ^count: 0
     loop raw in text.split("\n") {
         head: raw.trim().remove_prefix("pub ").partition(": fn")
-        if head.sep != "" && is_name(head.head) -> count += 1
+        if head.sep != "" && is_name(head.head) { count += 1 }
     }
     count
 }
 
 // Letters, digits and underscores, at least one.
 is_name: fn(text: String) -> Bool {
-    if text == "" -> return false
+    if text == "" { return false }
     loop byte in text.bytes() {
         letter: (byte >= U8{97} && byte <= U8{122}) || (byte >= U8{65} && byte <= U8{90})
         digit: byte >= U8{48} && byte <= U8{57}
-        if !letter && !digit && byte != 95 -> return false
+        if !letter && !digit && byte != 95 { return false }
     }
     true
 }
@@ -565,8 +565,8 @@ is_name: fn(text: String) -> Bool {
 // One CompilerPackages.jet listing of the tree.
 packages: fn(options: Options, verb: String) -> [String] {
     tool: files.join(options.tree, "Tools/Agent/CompilerPackages.jet")
-    receipt: process.cmd([String]{options.tool, tool, "--root", options.tree, verb}).output_limit(GIB).run() ?? {
-        term.eprint("Throughput.jet: cannot run {options.tool}: {err}")
+    receipt: process.cmd([String]{options.tool.copy(), tool, "--root", options.tree.copy(), verb}).output_limit(GIB).run() !! {
+        term.eprint("Throughput.jet: cannot run {options.tool}: {err:Debug}")
         process.exit(1)
         return [String]{}
     }
@@ -601,16 +601,16 @@ corpus_source: fn(options: Options, inputs: [String]) -> Source {
     ^paths: [String]{}
     loop row in packages(options, "sources") {
         cells: row.split("\t").to_list()
-        if cells.len() >= 3 -> paths.push(cells[2].copy())
+        if cells.len() >= 3 { paths.push(cells[2].copy()) }
     }
     loop input in inputs {
-        if input.starts_with("Core/") && input.ends_with(".jet") -> paths.push(input.copy())
+        if input.starts_with("Core/") && input.ends_with(".jet") { paths.push(input.copy()) }
     }
     ^source: Source{kind: "corpus", generator: "", sha256: "", physical_lines: 0, code_lines: 0, bytes: 0, functions: 0, types: 0, comptime_items: 0, sections: 0, files: 0}
     ^hashed: [String]{}
     nul: String.from_bytes_lossy([U8]{U8{0}})
     loop path in paths {
-        text: files.read(files.join(options.tree, path)) ?? ""
+        text: files.read(files.join(options.tree, path)) !! ""
         source.physical_lines += count_lines(text)
         source.code_lines += code_lines(text)
         source.bytes += text.bytes().len()
@@ -622,14 +622,16 @@ corpus_source: fn(options: Options, inputs: [String]) -> Source {
     source
 }
 
-// A fresh toolchain tree under `project`: every file of `Compiler/` and of
-// `Core/` but their `.jet` build and store folders (the build.jet steps read
-// the generators, the Prelude and the runtime there, and the compiler's
-// `toolchain:` embeds read both), then every other input.
+// A fresh toolchain tree under `project`: every file of `Compiler/`, `Core/`
+// and `Jetpack/` but their `.jet` build folders (the build.jet steps read
+// the generators, the Prelude and the runtime there, the compiler's
+// `toolchain:` embeds read Compiler and Core, and `b.source_key()` hashes all
+// three, which the running jet's prebuilt Core must match), then every other
+// input.
 copy_project: fn(options: Options, inputs: [String], project: String) -> String? {
-    loop folder in ([String]{"Compiler", "Core"}) {
+    loop folder in ([String]{"Compiler", "Core", "Jetpack"}) {
         root: files.join(options.tree, folder)
-        entries: files.walk_files(root, None, [String]{".jet"}).list() ?? return Val("cannot list {root}: {err}")
+        entries: files.walk_files(root, None, [String]{".jet"}).list() !! return Val("cannot list {root}: {err:Debug}")
         loop entry in entries {
             if copy_input(options.tree, project, "{folder}/{entry.relative}") == .Val(problem) {
                 return Val(problem)
@@ -637,8 +639,8 @@ copy_project: fn(options: Options, inputs: [String], project: String) -> String?
         }
     }
     loop input in inputs {
-        if input.starts_with("Core/") || input.starts_with("Compiler/") -> next
-        if copy_input(options.tree, project, input) == .Val(problem) -> return Val(problem)
+        if input.starts_with("Core/") || input.starts_with("Compiler/") || input.starts_with("Jetpack/") { skip }
+        if copy_input(options.tree, project, input) == .Val(problem) { return Val(problem) }
     }
     None
 }
@@ -646,33 +648,32 @@ copy_project: fn(options: Options, inputs: [String], project: String) -> String?
 // Copies the file `input` of `tree` to the same place under `project`.
 copy_input: fn(tree: String, project: String, input: String) -> String? {
     target: files.join(project, input)
-    files.create_dir_all(files.dirname(target)) ?? return Val("cannot create {files.dirname(target)}: {err}")
-    files.copy(files.join(tree, input), target) ?? return Val("cannot copy {input}: {err}")
+    files.create_dir_all(files.dirname(target)) !! return Val("cannot create {files.dirname(target)}: {err:Debug}")
+    files.copy(files.join(tree, input), target) !! return Val("cannot copy {input}: {err:Debug}")
     None
 }
 
 // The work directory of a compile: <work>/<mode>.<repeat>, and in the speed
 // gate <work>/<compiler>-<mode>.<repeat>.
 slot_dir: fn(options: Options, compiler: String, mode: String, repeat: Int) -> String {
-    if compiler == "" -> return files.join(options.work, "{mode}.{repeat}")
+    if compiler == "" { return files.join(options.work, "{mode}.{repeat}") }
     files.join(options.work, "{compiler}-{mode}.{repeat}")
 }
 
 // One compile of the corpus by `jet`. In a speed gate (`compiler` set) it
-// runs under `jet perf attach --lens=counts` of --tool, which counts its
+// runs under `jet perf attach --lens counts` of --tool, which counts its
 // user-mode instructions and cycles (trace_counts) and its CPU.
 measure: fn(options: Options, inputs: [String], lines: Int, jet: String, identity: String, compiler: String, mode: String, repeat: Int) -> Run {
     base: slot_dir(options, compiler, mode, repeat)
-    files.remove_all(base) ?? ()
+    files.remove_all(base) !! ()
     project: files.join(base, "project")
-    store: files.join(base, "store")
     cache: files.join(base, "cache")
     trace_file: files.join(base, "trace.jsonl")
     counts_file: files.join(base, "counts.jettrace")
-    ^failed: Run{mode: mode, repeat: repeat, compiler: compiler, rc: 1, wall_ns: 0, cpu_ns: 0, instructions: -1, cycles: -1, peak_bytes: 0, lines: lines, trace: None, note: "", budget: ""}
-    loop dir in ([String]{project, store, cache}) {
-        files.create_dir_all(dir) ?? {
-            failed.note = "cannot create {dir}: {err}"
+    ^failed: Run{mode: mode.copy(), repeat: repeat, compiler: compiler.copy(), rc: 1, wall_ns: 0, cpu_ns: 0, instructions: -1, cycles: -1, peak_bytes: 0, lines: lines, trace: None, note: "", budget: ""}
+    loop dir in ([String]{project.copy(), cache.copy()}) {
+        files.create_dir_all(dir) !! {
+            failed.note = "cannot create {dir}: {err:Debug}"
             return failed
         }
     }
@@ -680,38 +681,42 @@ measure: fn(options: Options, inputs: [String], lines: Int, jet: String, identit
         failed.note = problem
         return failed
     }
-    ^argv: if compiler == "" -> [String]{jet} else -> [String]{options.tool, "perf", "attach", "--lens=counts", "--quiet", "--out", counts_file, "--", jet}
+    ^argv: if compiler == "" { [String]{jet} } else { [String]{options.tool.copy(), "perf", "attach", "--lens", "counts", "--quiet", "--out", counts_file.copy(), "--", jet} }
     argv.extend(mode_args(mode, options.threads))
-    argv.push("--trace={trace_file}")
-    ^spec: process.cmd(argv).cwd(project).env("JET_TOOLCHAIN_ROOT", project).env("JET_STORE_DIR", store).env("XDG_CACHE_HOME", cache)
-    if identity != "" -> spec = spec.env("JET_COMPILER_IDENTITY", identity)
+    argv.extend([String]{"--trace-file", trace_file.copy()})
+    // A gate's seed was built from other sources than the tree, so the Core
+    // it carries can't stand in for the tree's (Jet.PrebuiltCoreMismatch):
+    // both compilers of a gate build Core from the tree, the same work.
+    if compiler != "" && mode != "check" { argv.extend([String]{"--", "--rebuild-core"}) }
+    ^spec: process.cmd(argv).cwd(project).env("JET_TOOLCHAIN_ROOT", project).env("XDG_CACHE_HOME", cache)
+    if identity != "" { spec = spec.env("JET_COMPILER_IDENTITY", identity) }
     spec = spec.memory_scope(options.memory).timeout(time.duration_seconds(options.timeout)).output_limit(GIB)
-    if options.cpus.len() > 0 -> spec = spec.cpu_affinity(options.cpus.copy())
+    if options.cpus.len() > 0 { spec = spec.cpu_affinity(options.cpus.copy()) }
     started: time.unix_ns()
-    receipt: spec.run() ?? {
-        failed.note = "cannot run {jet}: {err}"
+    receipt: spec.run() !! {
+        failed.note = "cannot run {jet}: {err:Debug}"
         return failed
     }
     wall: time.unix_ns() - started
-    files.write(files.join(base, "out"), receipt.output) ?? ()
-    files.write(files.join(base, "err"), receipt.errors) ?? ()
+    files.write(files.join(base, "out"), receipt.output) !! ()
+    files.write(files.join(base, "err"), receipt.errors) !! ()
     ^rc: receipt.code
-    if receipt.signal == .Val(number) -> rc = 128 + number
-    if receipt.timed_out -> rc = 124
-    text: files.read(trace_file) ?? ""
-    trace: if text == "" -> Trace?{None} else -> Val(read_trace(text))
+    if receipt.signal == .Val(number) { rc = 128 + number }
+    if receipt.timed_out { rc = 124 }
+    text: files.read(trace_file) !! ""
+    trace: if text == "" { Trace?{None} } else { Val(read_trace(text)) }
     ^note: ""
-    if rc != 0 -> note = receipt.errors.trim().partition("\n").head
-    if trace == None -> note = "{note} (no trace)".trim()
-    counted: if compiler == "" -> Counts{} else -> trace_counts(files.read(counts_file) ?? "")
-    ^run: Run{mode: mode, repeat: repeat, compiler: compiler, rc: rc, wall_ns: wall, cpu_ns: counted.cpu_ns ?? ((receipt.user_cpu_ns ?? 0) + (receipt.system_cpu_ns ?? 0)), instructions: counted.instructions_u ?? -1, cycles: counted.cycles_u ?? -1, peak_bytes: receipt.peak_memory_bytes ?? 0, lines: lines, trace: trace, note: note, budget: ""}
-    if options.budget != "" && run.trace == .Val(measured) {
-        run.budget = check_budget(options, base, lines, wall - traced_ns(measured))
+    if rc != 0 { note = receipt.errors.trim().partition("\n").head }
+    if trace == None { note = "{note} (no trace)".trim() }
+    counted: if compiler == "" { Counts{} } else { trace_counts(files.read(counts_file) !! "") }
+    ^run_value: Run{mode: mode.copy(), repeat: repeat, compiler: compiler.copy(), rc: rc, wall_ns: wall, cpu_ns: counted.cpu_ns ?? ((receipt.user_cpu_ns ?? 0) + (receipt.system_cpu_ns ?? 0)), instructions: counted.instructions_u ?? -1, cycles: counted.cycles_u ?? -1, peak_bytes: receipt.peak_memory_bytes ?? 0, lines: lines, trace: trace, note: note, budget: ""}
+    if options.budget != "" && run_value.trace == .Val(measured) {
+        run_value.budget = check_budget(options, base, lines, wall - traced_ns(measured))
     }
-    run
+    run_value
 }
 
-// A `jet perf attach --lens=counts` trace's `counts` receipt section: the
+// A `jet perf attach --lens counts` trace's `counts` receipt section: the
 // command's user-mode instructions and cycles (null where the machine
 // couldn't count them) and its CPU, user and system, every child it waited
 // for included.
@@ -737,9 +742,9 @@ CountsTrace: struct {
 // The counts of the `.jettrace` text `text`; none when it holds no `counts`
 // section, as when the attach never ran the command.
 trace_counts: fn(text: String) -> Counts {
-    trace: json.decode<CountsTrace>(text) ?? return Counts{}
+    trace: json.decode<CountsTrace>(text) !! return Counts{}
     loop section in trace.content.receipt_sections {
-        if section.name == "counts" -> return section.value
+        if section.name == "counts" { return section.value }
     }
     Counts{}
 }
@@ -750,22 +755,22 @@ trace_counts: fn(text: String) -> Counts {
 // cards of each phase over budget, and the outside steps' root when they are.
 check_budget: fn(options: Options, base: String, lines: Int, outside_ns: Int) -> String {
     budget_file: files.join(options.tree, BUDGET_FILE)
-    clock: if options.budget.ends_with("-wall") -> "wall" else -> "proc_cpu"
+    clock: if options.budget.ends_with("-wall") { "wall" } else { "proc_cpu" }
     // `jet run FILE --` hands every flag after `--` to the checker; before it,
     // jet reads them as its own flags and refuses them.
-    argv: [String]{options.tool, "run", files.join(options.tree, "Tools/Perf/Budget/Check/run.jet"), "--", files.join(base, "trace.jsonl"), "--budget", budget_file, "--column", options.budget, "--clock", clock, "--lines", "{lines}"}
-    receipt: process.cmd(argv).cwd(options.tree).output_limit(GIB).run() ?? return "error {err}"
-    ^report: "{receipt.output}{receipt.errors}"
-    files.write(files.join(base, "budget.txt"), report) ?? ()
-    if receipt.code > 1 -> return "error {receipt.code}"
-    ^verdict: if receipt.code == 1 -> "OVER" else -> "ok"
-    parsed: json.decode<BudgetFile>(files.read(budget_file) ?? "") ?? return "error {BUDGET_FILE}"
+    argv: [String]{options.tool.copy(), "run", files.join(options.tree, "Tools/Perf/Budget/Check/run.jet"), "--", files.join(base, "trace.jsonl"), "--budget", budget_file.copy(), "--column", options.budget.copy(), "--clock", clock, "--lines", "{lines}"}
+    receipt: process.cmd(argv).cwd(options.tree).output_limit(GIB).run() !! return "error {err:Debug}"
+    ^report_value: "{receipt.output}{receipt.errors}"
+    files.write(files.join(base, "budget.txt"), report_value) !! ()
+    if receipt.code > 1 { return "error {receipt.code}" }
+    ^verdict: if receipt.code == 1 { "OVER" } else { "ok" }
+    parsed: json.decode<BudgetFile>(files.read(budget_file) !! "") !! return "error {BUDGET_FILE}"
     limit: outside_limit(parsed, options.budget)
     if limit == .Val(ns_per_line) && lines > 0 && Float.from_int(outside_ns) / Float.from_int(lines) > ns_per_line {
-        verdict = if verdict == "ok" -> "OUTSIDE" else -> "OVER+OUTSIDE"
-        owners: if parsed.outside_trace == .Val(outside) -> outside.owners.join(", ") else -> ""
-        report = "{report}\noutside the trace: {Float.from_int(outside_ns) / Float.from_int(lines):Fixed(1)} ns/line vs {ns_per_line:Fixed(1)} budget (root: {owners})\n"
-        files.write(files.join(base, "budget.txt"), report) ?? ()
+        verdict = if verdict == "ok" { "OUTSIDE" } else { "OVER+OUTSIDE" }
+        owners: if parsed.outside_trace == .Val(outside) { outside.owners.join(", ") } else { "" }
+        report_value = "{report_value}\noutside the trace: {Float.from_int(outside_ns) / Float.from_int(lines):Fixed(1)} ns/line vs {ns_per_line:Fixed(1)} budget (root: {owners})\n"
+        files.write(files.join(base, "budget.txt"), report_value) !! ()
     }
     verdict
 }
@@ -778,34 +783,34 @@ outside_limit: fn(file: BudgetFile, column: String) -> Float? {
 seconds: fn(ns: Int) -> String { "{Float.from_int(ns) / 1e9:Fixed(2)}" }
 
 per_second: fn(lines: Int, ns: Int) -> String {
-    if ns <= 0 -> return "-"
+    if ns <= 0 { return "-" }
     "{Float.from_int(lines) * 1e9 / Float.from_int(ns):Fixed(0)}"
 }
 
 traced_ns: fn(trace: Trace) -> Int { (trace.last_us - trace.first_us) * 1000 }
 
 // Average parallelism: CPU over wall.
-parallelism: fn(run: Run) -> String {
-    if run.wall_ns <= 0 -> return "-"
-    "{Float.from_int(run.cpu_ns) / Float.from_int(run.wall_ns):Fixed(1)}"
+parallelism: fn(run_value: Run) -> String {
+    if run_value.wall_ns <= 0 { return "-" }
+    "{Float.from_int(run_value.cpu_ns) / Float.from_int(run_value.wall_ns):Fixed(1)}"
 }
 
 // The mode cell: the mode, `seed:O0` or `new:O0` in the speed gate.
-mode_cell: fn(run: Run) -> String {
-    if run.compiler == "" -> return run.mode.copy()
-    "{run.compiler}:{run.mode}"
+mode_cell: fn(run_value: Run) -> String {
+    if run_value.compiler == "" { return run_value.mode.copy() }
+    "{run_value.compiler}:{run_value.mode}"
 }
 
 // The run row: mode, repeat, rc, lines, lines/s, wall, CPU, instructions, CPU
 // ns per line, parallelism, peak MiB, parsed lines, traced and outside
 // seconds, budget.
-run_cells: fn(run: Run) -> [String] {
-    parsed: run.trace.map(fn(t) { "{t.user_lines + t.core_lines}" }) ?? "-"
-    traced: run.trace.map(fn(t) { traced_ns(t) }) ?? 0
-    cpu_per_line: if run.lines > 0 -> "{run.cpu_ns /% run.lines}" else -> "-"
-    instructions: if run.instructions < 0 -> "-" else -> "{run.instructions}"
-    budget: if run.budget == "" -> "-" else -> run.budget
-    [String]{mode_cell(run), "{run.repeat}", "{run.rc}", "{run.lines}", per_second(run.lines, run.wall_ns), seconds(run.wall_ns), seconds(run.cpu_ns), instructions, cpu_per_line, parallelism(run), "{run.peak_bytes /% 1048576}", parsed, seconds(traced), seconds(run.wall_ns - traced), budget}
+run_cells: fn(run_value: Run) -> [String] {
+    parsed: run_value.trace.map(fn(t) { "{t.user_lines + t.core_lines}" }) ?? "-"
+    traced: run_value.trace.map(fn(t) { traced_ns(t) }) ?? 0
+    cpu_per_line: if run_value.lines > 0 { "{run_value.cpu_ns /% run_value.lines}" } else { "-" }
+    instructions: if run_value.instructions < 0 { "-" } else { "{run_value.instructions}" }
+    budget: if run_value.budget == "" { "-" } else { run_value.budget.copy() }
+    [String]{mode_cell(run_value), "{run_value.repeat}", "{run_value.rc}", "{run_value.lines}", per_second(run_value.lines, run_value.wall_ns), seconds(run_value.wall_ns), seconds(run_value.cpu_ns), instructions, cpu_per_line, parallelism(run_value), "{run_value.peak_bytes /% 1048576}", parsed, seconds(traced), seconds(run_value.wall_ns - traced), budget}
 }
 
 RUN_HEADER: [String]{"mode", "run", "rc", "lines", "lines/s", "wall s", "cpu s", "instructions", "cpu ns/line", "parallel", "peak MiB", "parsed", "traced s", "outside s", "budget"}
@@ -814,7 +819,7 @@ RUN_HEADER: [String]{"mode", "run", "rc", "lines", "lines/s", "wall s", "cpu s",
 // middle of an even count); None when none compiled.
 median_run: fn(runs: [Run], mode: String) -> Run? {
     ^compiled: runs.filter(fn(r) { r.mode == mode && r.rc == 0 })
-    if compiled.len() == 0 -> return None
+    if compiled.len() == 0 { return None }
     compiled.sort_by(fn(r) { r.wall_ns })
     Val(compiled[(compiled.len() - 1) /% 2].copy())
 }
@@ -822,9 +827,9 @@ median_run: fn(runs: [Run], mode: String) -> Run? {
 // The run rows, with each failed compile's note.
 run_table: fn(runs: [Run]) -> [String] {
     ^out: [String]{RUN_HEADER.map(fn(h) { h.pad_start(11, " ") }).join(" ")}
-    loop run in runs {
-        out.push(run_cells(run).map(fn(c) { c.pad_start(11, " ") }).join(" "))
-        if run.note != "" -> out.push("  {mode_cell(run)}.{run.repeat}: {run.note}")
+    loop run_value in runs {
+        out.push(run_cells(run_value).map(fn(c) { c.pad_start(11, " ") }).join(" "))
+        if run_value.note != "" { out.push("  {mode_cell(run_value)}.{run_value.repeat}: {run_value.note}") }
     }
     out
 }
@@ -835,18 +840,18 @@ report: fn(runs: [Run], modes: [String]) -> [String] {
     out.push("median by wall:")
     ^medians: [Run]{}
     loop mode in modes {
-        median: median_run(runs, mode) ?? next
+        median: median_run(runs, mode) ?? skip
         out.push(run_cells(median).map(fn(c) { c.pad_start(11, " ") }).join(" "))
         medians.push(median)
     }
-    loop run in medians {
-        trace: run.trace ?? next
+    loop run_value in medians {
+        trace: run_value.trace ?? skip
         out.push("")
-        out.push("{run.mode}.{run.repeat} (median): phase, wall s, process cpu s")
+        out.push("{run_value.mode}.{run_value.repeat} (median): phase, wall s, process cpu s")
         ^phases: trace.phases.copy()
         phases.sort_by(fn(p) { -p.wall_ns })
         loop phase in phases {
-            if phase.wall_ns < 10000000 && phase.cpu_ns < 10000000 -> next
+            if phase.wall_ns < 10000000 && phase.cpu_ns < 10000000 { skip }
             out.push("  {phase.kind.pad_end(28, " ")} {seconds(phase.wall_ns):PadLeft(8)} {seconds(phase.cpu_ns):PadLeft(8)}")
         }
     }
@@ -855,36 +860,36 @@ report: fn(runs: [Run], modes: [String]) -> [String] {
 
 // The --out rows of one compile: its `run` row, then a `phase` row per phase
 // (mode, run, kind, wall s, process cpu s, spans).
-tsv_rows: fn(run: Run, stamp: String, commit: String, jet: String, load: String) -> [String] {
+tsv_rows: fn(run_value: Run, stamp: String, commit: String, jet: String, load: String) -> [String] {
     ^cells: [String]{"run", stamp, commit, jet, load}
-    cells.extend(run_cells(run))
+    cells.extend(run_cells(run_value))
     ^rows: [String]{cells.join("\t")}
-    trace: run.trace ?? return rows
+    trace: run_value.trace ?? return rows
     loop phase in trace.phases {
-        rows.push([String]{"phase", stamp, commit, jet, load, mode_cell(run), "{run.repeat}", phase.kind, seconds(phase.wall_ns), seconds(phase.cpu_ns), "{phase.count}"}.join("\t"))
+        rows.push([String]{"phase", stamp, commit, jet, load, mode_cell(run_value), "{run_value.repeat}", phase.kind.copy(), seconds(phase.wall_ns), seconds(phase.cpu_ns), "{phase.count}"}.join("\t"))
     }
     rows
 }
 
 first_line: fn(argv: [String], cwd: String) -> String {
-    receipt: process.cmd(argv).cwd(cwd).run() ?? return "-"
-    if receipt.code != 0 -> return "-"
+    receipt: process.cmd(argv).cwd(cwd).run() !! return "-"
+    if receipt.code != 0 { return "-" }
     receipt.output.trim()
 }
 
-// A compile's trace, out and err stay; its copy, store and cache go. Its
+// A compile's trace, out and err stay; its copy and cache go. Its
 // rows go to --out.
-keep_run: fn(options: Options, run: Run, commit: String, jet: String, load: String) {
-    loop dir in ([String]{"project", "store", "cache"}) {
-        files.remove_all(files.join(slot_dir(options, run.compiler, run.mode, run.repeat), dir)) ?? ()
+keep_run: fn(options: Options, run_value: Run, commit: String, jet: String, load: String) {
+    loop dir in ([String]{"project", "cache"}) {
+        files.remove_all(files.join(slot_dir(options, run_value.compiler, run_value.mode, run_value.repeat), dir)) !! ()
     }
     if options.out == "" {
         return
     }
     stamp: "{time.now().to_unix_ms() /% 1000}"
-    ^text: if files.is_file(options.out) -> "" else -> "kind\tunix_s\tcommit\tjet\tload\t{RUN_HEADER.join("\t")}\n"
-    loop row in tsv_rows(run, stamp, commit, jet, load) -> text = "{text}{row}\n"
-    files.append_all(options.out, text) ?? term.eprint("Throughput.jet: cannot append to {options.out}: {err}")
+    ^text: if files.is_file(options.out) { "" } else { "kind\tunix_s\tcommit\tjet\tload\t{RUN_HEADER.join("\t")}\n" }
+    loop row in tsv_rows(run_value, stamp, commit, jet, load) { text = "{text}{row}\n" }
+    files.append_all(options.out, text) !! term.eprint("Throughput.jet: cannot append to {options.out}: {err:Debug}")
 }
 
 // The first form: the corpus in each mode. Returns the exit code.
@@ -895,16 +900,16 @@ run_modes: fn(options: Options, jet: String, identity: String) -> Int {
     ^runs: [Run]{}
     loop mode in options.modes {
         loop repeat in 1..<(options.runs + 1) {
-            load: (files.read("/proc/loadavg") ?? "-").partition(" ").head
-            run: measure(options, inputs, lines, jet, identity, "", mode, repeat)
-            keep_run(options, run, commit, jet, load)
-            runs.push(run)
+            load: (files.read("/proc/loadavg") !! "-").partition(" ").head
+            run_value: measure(options, inputs, lines, jet, identity, "", mode, repeat)
+            keep_run(options, run_value, commit, jet, load)
+            runs.push(run_value)
         }
     }
-    loop line in report(runs, options.modes) -> print(line)
+    loop line in report(runs, options.modes) { print(line) }
     print("traces: {options.work}/<mode>.<run>/trace.jsonl")
     failed: runs.filter(fn(r) { r.rc != 0 || r.trace == None || (r.budget != "" && r.budget != "ok") })
-    if failed.len() > 0 -> 1 else -> 0
+    if failed.len() > 0 { 1 } else { 0 }
 }
 
 // ---- The train speed gate (--against) ----
@@ -942,7 +947,7 @@ GateRow: struct {
 
 // The middle value (the lower middle of an even count); 0 when empty.
 middle_int: fn(values: [Int]) -> Int {
-    if values.len() == 0 -> return 0
+    if values.len() == 0 { return 0 }
     ^sorted: values.copy()
     sorted.sort()
     sorted[(sorted.len() - 1) /% 2]
@@ -969,7 +974,7 @@ gate_row: fn(mode: String, metric: String, rounds: [Paired], floor: Int, limit: 
         return row
     }
     if rounds.any(fn(r) { r.seed == 0 }) {
-        row.status = if rounds.any(fn(r) { r.seed != 0 || r.new < floor }) -> "INCONCLUSIVE (absent in a seed round)" else -> "FAIL (new work)"
+        row.status = if rounds.any(fn(r) { r.seed != 0 || r.new < floor }) { "INCONCLUSIVE (absent in a seed round)" } else { "FAIL (new work)" }
         return row
     }
     ^ratios: rounds.map(fn(r) { Float.from_int(r.new) / Float.from_int(r.seed) })
@@ -986,16 +991,16 @@ gate_row: fn(mode: String, metric: String, rounds: [Paired], floor: Int, limit: 
 }
 
 // A top-level phase's process CPU in a compile; 0 when it has none.
-phase_cpu: fn(run: Run, kind: String) -> Int {
-    trace: run.trace ?? return 0
+phase_cpu: fn(run_value: Run, kind: String) -> Int {
+    trace: run_value.trace ?? return 0
     (trace.phases.find(fn(p) { p.kind == kind }) ?? return 0).cpu_ns
 }
 
 // The phase kinds of `run`'s trace not yet in `kinds`, in order.
-add_kinds: fn(kinds: ^[String], run: Run) {
-    trace: run.trace ?? return
+add_kinds: fn(kinds: ^[String], run_value: Run) {
+    trace: run_value.trace ?? return
     loop phase in trace.phases {
-        if !kinds.contains(phase.kind) -> kinds.push(phase.kind.copy())
+        if !kinds.contains(phase.kind) { kinds.push(phase.kind.copy()) }
     }
 }
 
@@ -1009,8 +1014,8 @@ RoundPair: struct {
 
 // Whether `run` is a compile of `mode` by the compiler labeled `label` that
 // succeeded with a trace.
-round_run: fn(run: Run, mode: String, label: String) -> Bool {
-    run.mode == mode && run.compiler == label && run.rc == 0 && run.trace != None
+round_run: fn(run_value: Run, mode: String, label: String) -> Bool {
+    run_value.mode == mode && run_value.compiler == label && run_value.rc == 0 && run_value.trace != None
 }
 
 // The rounds of `mode` whose two compiles, by the compilers labeled `base`
@@ -1018,7 +1023,7 @@ round_run: fn(run: Run, mode: String, label: String) -> Bool {
 round_pairs: fn(runs: [Run], mode: String, base: String, candidate: String) -> [RoundPair] {
     ^pairs: [RoundPair]{}
     loop at in 0..<runs.len() {
-        if !round_run(runs[at], mode, base) -> next
+        if !round_run(runs[at], mode, base) { skip }
         loop other in 0..<runs.len() {
             if runs[other].repeat == runs[at].repeat && round_run(runs[other], mode, candidate) {
                 pairs.push(RoundPair{base: at, candidate: other})
@@ -1044,8 +1049,8 @@ gate_rows: fn(runs: [Run], modes: [String]) -> [GateRow] {
         rows.push(gate_row(mode, "cpu", cpu, 0, GATE_LIMIT))
         rows.push(gate_row(mode, "instructions", instructions, 0, GATE_LIMIT))
         ^kinds: [String]{}
-        loop pair in pairs -> add_kinds(kinds, runs[pair.base])
-        loop pair in pairs -> add_kinds(kinds, runs[pair.candidate])
+        loop pair in pairs { add_kinds(^kinds, runs[pair.base]) }
+        loop pair in pairs { add_kinds(^kinds, runs[pair.candidate]) }
         loop kind in kinds {
             ^phase: [Paired]{}
             loop pair in pairs {
@@ -1091,33 +1096,33 @@ GATE_HEADER: [String]{"mode", "quantity", "seed", "new", "change", "spread", "ve
 // A row of the gate table: seconds (instructions and cycles as counts), the
 // median change in percent and the spread in points.
 gate_cells: fn(row: GateRow) -> [String] {
-    shown: if row.metric == "instructions" || row.metric == "cycles" -> [String]{"{row.seed}", "{row.new}"} else -> [String]{seconds(row.seed), seconds(row.new)}
+    shown: if row.metric == "instructions" || row.metric == "cycles" { [String]{"{row.seed}", "{row.new}"} } else { [String]{seconds(row.seed), seconds(row.new)} }
     taken: row.ratio > 0.0
-    change: if taken -> "{(row.ratio - 1.0) * 100.0:Fixed(1)}%" else -> "-"
-    spread: if taken -> "{row.spread * 100.0:Fixed(1)}" else -> "-"
+    change: if taken { "{(row.ratio - 1.0) * 100.0:Fixed(1)}%" } else { "-" }
+    spread: if taken { "{row.spread * 100.0:Fixed(1)}" } else { "-" }
     [String]{row.mode.copy(), row.metric.copy(), shown[0].copy(), shown[1].copy(), change, spread, row.status.copy()}
 }
 
 // The IDENTITY file beside a jet, else "".
 identity_of: fn(jet: String) -> String {
     identity_file: files.join(files.dirname(jet), "IDENTITY")
-    if files.is_file(identity_file) -> (files.read(identity_file) ?? "").trim() else -> ""
+    if files.is_file(identity_file) { (files.read(identity_file) !! "").trim() } else { "" }
 }
 
 // The gate log's line naming a compiler it times: its path and identity, so
 // a gate that timed another jet than the candidate shows it.
 gate_compiler_line: fn(label: String, jet: String, identity: String) -> String {
-    shown: if identity == "" -> "no IDENTITY" else -> "identity {identity}"
+    shown: if identity == "" { "no IDENTITY" } else { "identity {identity}" }
     "{label} jet: {jet} ({shown})"
 }
 
 // The --against form. Returns the exit code: 0 PASS, 1 FAIL, 3 INCONCLUSIVE.
 run_gate: fn(options: Options, jet: String, identity: String) -> Int {
-    seed: files.absolute(options.against) ?? usage("cannot resolve --against {options.against}")
-    if !files.is_file(seed) -> usage("--against {seed} is not a file")
+    seed: files.absolute(options.against) !! usage("cannot resolve --against {options.against}")
+    if !files.is_file(seed) { usage("--against {seed} is not a file") }
     seed_identity: identity_of(seed)
-    named: [String]{gate_compiler_line("candidate", files.absolute(jet) ?? jet, identity), gate_compiler_line("seed", seed, seed_identity)}
-    loop line in named -> print(line)
+    named: [String]{gate_compiler_line("candidate", files.absolute(jet) !! jet, identity), gate_compiler_line("seed", seed, seed_identity)}
+    loop line in named { print(line) }
     inputs: packages(options, "inputs")
     lines: corpus_source(options, inputs).physical_lines
     commit: first_line([String]{"git", "rev-parse", "HEAD"}, options.tree)
@@ -1129,41 +1134,41 @@ run_gate: fn(options: Options, jet: String, identity: String) -> Int {
     loop mode in options.modes {
         loop _ in 0..<options.warmups {
             loop compiler in ([String]{"seed", "new"}) {
-                compiler_jet: if compiler == "seed" -> seed else -> jet
-                compiler_identity: if compiler == "seed" -> seed_identity else -> identity
+                compiler_jet: if compiler == "seed" { seed.copy() } else { jet.copy() }
+                compiler_identity: if compiler == "seed" { seed_identity.copy() } else { identity.copy() }
                 warm: measure(options, inputs, lines, compiler_jet, compiler_identity, compiler, mode, 0)
                 if warm.rc != 0 {
                     term.eprint("throughput: {compiler} {mode} warmup exited {warm.rc}")
                 }
-                files.remove_all(slot_dir(options, compiler, mode, 0)) ?? ()
+                files.remove_all(slot_dir(options, compiler, mode, 0)) !! ()
             }
         }
     }
     loop mode in options.modes {
         loop repeat in 1..<(options.runs + 1) {
-            order: if seed_first -> [String]{"seed", "new"} else -> [String]{"new", "seed"}
+            order: if seed_first { [String]{"seed", "new"} } else { [String]{"new", "seed"} }
             seed_first = !seed_first
             loop compiler in order {
-                compiler_jet: if compiler == "seed" -> seed else -> jet
-                compiler_identity: if compiler == "seed" -> seed_identity else -> identity
-                load: (files.read("/proc/loadavg") ?? "-").partition(" ").head
-                run: measure(options, inputs, lines, compiler_jet, compiler_identity, compiler, mode, repeat)
-                keep_run(options, run, commit, compiler_jet, load)
-                runs.push(run)
+                compiler_jet: if compiler == "seed" { seed.copy() } else { jet.copy() }
+                compiler_identity: if compiler == "seed" { seed_identity.copy() } else { identity.copy() }
+                load: (files.read("/proc/loadavg") !! "-").partition(" ").head
+                run_value: measure(options, inputs, lines, compiler_jet, compiler_identity, compiler, mode, repeat)
+                keep_run(options, run_value, commit, compiler_jet, load)
+                runs.push(run_value)
             }
         }
     }
-    loop line in run_table(runs) -> print(line)
+    loop line in run_table(runs) { print(line) }
     rows: gate_rows(runs, options.modes)
     print("")
     print(GATE_HEADER.map(fn(h) { h.pad_start(12, " ") }).join(" "))
-    loop row in rows -> print(gate_cells(row).map(fn(c) { c.pad_start(12, " ") }).join(" "))
+    loop row in rows { print(gate_cells(row).map(fn(c) { c.pad_start(12, " ") }).join(" ")) }
     verdict: gate_verdict(rows, runs)
     print("traces: {options.work}/<seed|new>-<mode>.<run>/trace.jsonl")
-    loop line in named -> print(line)
+    loop line in named { print(line) }
     print("speed gate: {verdict}")
-    if verdict == "PASS" -> return 0
-    if verdict == "FAIL" -> return 1
+    if verdict == "PASS" { return 0 }
+    if verdict == "FAIL" { return 1 }
     3
 }
 
@@ -1190,11 +1195,11 @@ BatchBuild: struct {
 }
 
 // The value of a `time -v` report line `KEY: VALUE`; None when it has none.
-time_value: fn(report: String, key: String) -> String? {
+time_value: fn(report_value: String, key: String) -> String? {
     prefix: "{key}: "
-    loop raw in report.split("\n") {
+    loop raw in report_value.split("\n") {
         line: raw.trim()
-        if line.starts_with(prefix) -> return Val(line.copy().remove_prefix(prefix))
+        if line.starts_with(prefix) { return Val(line.copy().remove_prefix(prefix)) }
     }
     None
 }
@@ -1204,7 +1209,7 @@ time_value: fn(report: String, key: String) -> String? {
 clock_ns: fn(text: String) -> Int? {
     ^total: Float{0.0}
     loop part in text.split(":") {
-        value: Float.parse(part) ?? return None
+        value: Float.parse(part) !! return None
         total = total * 60.0 + value
     }
     Val(nearest(total * 1e9))
@@ -1233,19 +1238,19 @@ build_phases: fn(text: String) -> [Phase] {
         }
         if event.ph == "M" && event.name == "process_name" {
             names[slot] = (event.args?.name ?? "").copy()
-            next
+            skip
         }
-        if event.ph != "B" && event.ph != "E" -> next
-        if lanes[slot] < 0 -> lanes[slot] = event.tid
-        if event.tid != lanes[slot] -> next
-        ts: event.ts ?? next
+        if event.ph != "B" && event.ph != "E" { skip }
+        if lanes[slot] < 0 { lanes[slot] = event.tid }
+        if event.tid != lanes[slot] { skip }
+        ts: event.ts ?? skip
         if event.ph == "B" {
             stacks[slot].push(OpenSpan{kind: event.cat ?? event.name, ts: ts})
-            next
+            skip
         }
-        open: stacks[slot].pop() ?? next
-        if stacks[slot].len() > 0 -> next
-        kind: if slot == 0 || names[slot] == "" -> open.kind.copy() else -> "{names[slot]}/{open.kind}"
+        open: stacks[slot].pop() ?? skip
+        if stacks[slot].len() > 0 { skip }
+        kind: if slot == 0 || names[slot] == "" { open.kind.copy() } else { "{names[slot]}/{open.kind}" }
         index: at.get(kind) ?? {
             at[kind.copy()] = phases.len()
             phases.push(Phase{kind: kind.copy()})
@@ -1262,12 +1267,12 @@ build_phases: fn(text: String) -> [Phase] {
 // A batch build from its time.txt and trace.txt text and its user-mode
 // instructions (-1 when not counted); None when the report lacks the CPU,
 // wall or exit status line.
-batch_build: fn(report: String, trace: String, instructions: Int) -> BatchBuild? {
-    user: clock_ns(time_value(report, "User time (seconds)") ?? return None) ?? return None
-    system: clock_ns(time_value(report, "System time (seconds)") ?? return None) ?? return None
-    wall: clock_ns(time_value(report, "Elapsed (wall clock) time (h:mm:ss or m:ss)") ?? return None) ?? return None
-    status: Int.parse(time_value(report, "Exit status") ?? return None) ?? return None
-    peak_kb: Int.parse(time_value(report, "Maximum resident set size (kbytes)") ?? "0") ?? 0
+batch_build: fn(report_value: String, trace: String, instructions: Int) -> BatchBuild? {
+    user: clock_ns(time_value(report_value, "User time (seconds)") ?? return None) ?? return None
+    system: clock_ns(time_value(report_value, "System time (seconds)") ?? return None) ?? return None
+    wall: clock_ns(time_value(report_value, "Elapsed (wall clock) time (h:mm:ss or m:ss)") ?? return None) ?? return None
+    status: Int.parse(time_value(report_value, "Exit status") ?? return None) !! return None
+    peak_kb: Int.parse(time_value(report_value, "Maximum resident set size (kbytes)") ?? "0") !! return None
     Val(BatchBuild{cpu_ns: user + system, wall_ns: wall, peak_bytes: peak_kb * 1024, status: status, instructions: instructions, phases: build_phases(trace)})
 }
 
@@ -1276,19 +1281,19 @@ batch_build: fn(report: String, trace: String, instructions: Int) -> BatchBuild?
 // counts.jettrace, or one without a count, leaves the instructions
 // uncounted.
 batch_dir: fn(dir: String) -> BatchBuild? {
-    report: files.read(files.join(dir, "time.txt")) ?? {
-        term.eprint("Throughput.jet: cannot read {dir}/time.txt: {err}")
+    report_value: files.read(files.join(dir, "time.txt")) !! {
+        term.eprint("Throughput.jet: cannot read {dir}/time.txt: {err:Debug}")
         return None
     }
-    trace: files.read(files.join(dir, "trace.txt")) ?? {
-        term.eprint("Throughput.jet: cannot read {dir}/trace.txt: {err}")
+    trace: files.read(files.join(dir, "trace.txt")) !! {
+        term.eprint("Throughput.jet: cannot read {dir}/trace.txt: {err:Debug}")
         return None
     }
-    counts: files.read(files.join(dir, "counts.jettrace")) ?? {
-        term.eprint("Throughput.jet: cannot read {dir}/counts.jettrace: {err}")
+    counts: files.read(files.join(dir, "counts.jettrace")) !! {
+        term.eprint("Throughput.jet: cannot read {dir}/counts.jettrace: {err:Debug}")
         ""
     }
-    build: batch_build(report, trace, trace_counts(counts).instructions_u ?? -1) ?? {
+    build: batch_build(report_value, trace, trace_counts(counts).instructions_u ?? -1) ?? {
         term.eprint("Throughput.jet: {dir}/time.txt is not a `time -v` report")
         return None
     }
@@ -1317,7 +1322,7 @@ batch_instructions_row: fn(previous: Int, current: Int) -> GateRow {
         return row
     }
     row.ratio = Float.from_int(current) / Float.from_int(previous)
-    if row.ratio > GATE_LIMIT -> row.status = "FAIL"
+    if row.ratio > GATE_LIMIT { row.status = "FAIL" }
     row
 }
 
@@ -1339,7 +1344,7 @@ batch_row: fn(metric: String, previous: Int, current: Int, floor: Int) -> GateRo
 // Every process's top-level phases' process CPU.
 traced_cpu: fn(build: BatchBuild) -> Int {
     ^total: 0
-    loop phase in build.phases -> total += phase.cpu_ns
+    loop phase in build.phases { total += phase.cpu_ns }
     total
 }
 
@@ -1348,9 +1353,9 @@ traced_cpu: fn(build: BatchBuild) -> Int {
 batch_rows: fn(previous: BatchBuild, current: BatchBuild) -> [GateRow] {
     ^rows: [GateRow]{batch_instructions_row(previous.instructions, current.instructions), batch_row("cpu", previous.cpu_ns, current.cpu_ns, 0), batch_row("traced cpu", traced_cpu(previous), traced_cpu(current), 0)}
     ^kinds: [String]{}
-    loop phase in current.phases -> kinds.push(phase.kind.copy())
+    loop phase in current.phases { kinds.push(phase.kind.copy()) }
     loop phase in previous.phases {
-        if !kinds.contains(phase.kind) -> kinds.push(phase.kind.copy())
+        if !kinds.contains(phase.kind) { kinds.push(phase.kind.copy()) }
     }
     loop kind in kinds {
         rows.push(batch_row("phase {kind}", build_phase_cpu(previous, kind), build_phase_cpu(current, kind), GATE_PHASE_FLOOR_NS))
@@ -1361,8 +1366,8 @@ batch_rows: fn(previous: BatchBuild, current: BatchBuild) -> [GateRow] {
 // A row of the batch table: quantity, seconds (instructions as counts, `-`
 // when not counted), change in percent, verdict.
 batch_cells: fn(row: GateRow) -> [String] {
-    change: if row.ratio > 0.0 -> "{(row.ratio - 1.0) * 100.0:Fixed(1)}%" else -> "-"
-    shown: if row.metric == "instructions" -> [Int]{row.seed, row.new}.map(fn(n) { if n < 0 -> "-" else -> "{n}" }) else -> [String]{seconds(row.seed), seconds(row.new)}
+    change: if row.ratio > 0.0 { "{(row.ratio - 1.0) * 100.0:Fixed(1)}%" } else { "-" }
+    shown: if row.metric == "instructions" { [Int]{row.seed, row.new}.map(fn(n) { if n < 0 { "-" } else { "{n}" } }) } else { [String]{seconds(row.seed), seconds(row.new)} }
     [String]{row.metric.copy(), shown[0].copy(), shown[1].copy(), change, row.status.copy()}
 }
 
@@ -1370,15 +1375,15 @@ batch_cells: fn(row: GateRow) -> [String] {
 // over wall) and peak memory.
 batch_line: fn(label: String, dir: String, build: BatchBuild) -> String {
     traced: traced_cpu(build)
-    parallel: if build.wall_ns > 0 -> "{Float.from_int(traced) / Float.from_int(build.wall_ns):Fixed(1)}" else -> "-"
+    parallel: if build.wall_ns > 0 { "{Float.from_int(traced) / Float.from_int(build.wall_ns):Fixed(1)}" } else { "-" }
     "{label} {dir}: wall {seconds(build.wall_ns)} s, cpu {seconds(build.cpu_ns)} s, traced cpu {seconds(traced)} s, parallel {parallel}, peak {build.peak_bytes /% 1048576} MiB"
 }
 
 // The verdict of verdicts: FAIL when one is, else INCONCLUSIVE when one is,
 // else PASS.
 combined_verdict: fn(verdicts: [String]) -> String {
-    if verdicts.contains("FAIL") -> return "FAIL"
-    if verdicts.contains("INCONCLUSIVE") -> return "INCONCLUSIVE"
+    if verdicts.contains("FAIL") { return "FAIL" }
+    if verdicts.contains("INCONCLUSIVE") { return "INCONCLUSIVE" }
     "PASS"
 }
 
@@ -1387,11 +1392,11 @@ combined_verdict: fn(verdicts: [String]) -> String {
 // goes first. Prints the compiles and the judged rows; returns their
 // verdict (gate_verdict), INCONCLUSIVE when a jet is missing.
 batch_ab: fn(options: Options) -> String {
-    previous_dir: files.absolute(options.batch) ?? options.batch
-    current_dir: files.absolute(options.current) ?? options.current
+    previous_dir: files.absolute(options.batch) !! options.batch.copy()
+    current_dir: files.absolute(options.current) !! options.current.copy()
     previous_jet: files.join(previous_dir, BATCH_JET)
     current_jet: files.join(current_dir, BATCH_JET)
-    loop jet in ([String]{previous_jet, current_jet}) {
+    loop jet in ([String]{previous_jet.copy(), current_jet.copy()}) {
         if !files.is_file(jet) {
             term.eprint("Throughput.jet: no batch-built jet at {jet}")
             return "INCONCLUSIVE"
@@ -1403,44 +1408,44 @@ batch_ab: fn(options: Options) -> String {
     if ab.work == "" {
         ab.work = files.join(sys.temp_dir(), "jet-batch-ab-{time.now().to_unix_ms()}")
     }
-    files.create_dir_all(ab.work) ?? {
-        term.eprint("Throughput.jet: cannot create the work directory {ab.work}: {err}")
+    files.create_dir_all(ab.work) !! {
+        term.eprint("Throughput.jet: cannot create the work directory {ab.work}: {err:Debug}")
         return "INCONCLUSIVE"
     }
     previous_identity: identity_of(previous_jet)
     current_identity: identity_of(current_jet)
     named: [String]{gate_compiler_line("previous", previous_jet, previous_identity), gate_compiler_line("current", current_jet, current_identity)}
-    loop line in named -> print(line)
+    loop line in named { print(line) }
     inputs: packages(ab, "inputs")
     lines: corpus_source(ab, inputs).physical_lines
     ^runs: [Run]{}
     ^previous_first: true
     loop mode in ab.modes {
         loop repeat in 1..<(ab.runs + 1) {
-            order: if previous_first -> [String]{"previous", "current"} else -> [String]{"current", "previous"}
+            order: if previous_first { [String]{"previous", "current"} } else { [String]{"current", "previous"} }
             previous_first = !previous_first
             loop compiler in order {
-                compiler_jet: if compiler == "previous" -> previous_jet else -> current_jet
-                compiler_identity: if compiler == "previous" -> previous_identity else -> current_identity
-                load: (files.read("/proc/loadavg") ?? "-").partition(" ").head
-                run: measure(ab, inputs, lines, compiler_jet, compiler_identity, compiler, mode, repeat)
-                keep_run(ab, run, "-", compiler_jet, load)
-                runs.push(run)
+                compiler_jet: if compiler == "previous" { previous_jet.copy() } else { current_jet.copy() }
+                compiler_identity: if compiler == "previous" { previous_identity.copy() } else { current_identity.copy() }
+                load: (files.read("/proc/loadavg") !! "-").partition(" ").head
+                run_value: measure(ab, inputs, lines, compiler_jet, compiler_identity, compiler, mode, repeat)
+                keep_run(ab, run_value, "-", compiler_jet, load)
+                runs.push(run_value)
             }
         }
     }
-    loop line in run_table(runs) -> print(line)
+    loop line in run_table(runs) { print(line) }
     rows: ab_rows(runs, ab.modes)
     print("")
     print([String]{"mode", "quantity", "previous", "current", "change", "spread", "verdict"}.map(fn(h) { h.pad_start(12, " ") }).join(" "))
-    loop row in rows -> print(gate_cells(row).map(fn(c) { c.pad_start(12, " ") }).join(" "))
+    loop row in rows { print(gate_cells(row).map(fn(c) { c.pad_start(12, " ") }).join(" ")) }
     budgets: batch_budgets(ab, runs, lines)
-    loop line in budgets.lines -> print(line)
+    loop line in budgets.lines { print(line) }
     print("traces: {ab.work}/<previous|current>-<mode>.<run>/trace.jsonl")
-    loop line in named -> print(line)
+    loop line in named { print(line) }
     // A phase over its budget is reported, never judged (load moves wall
     // time); one that names no owner card fails, since its root is unowned.
-    if budgets.unowned -> return "FAIL"
+    if budgets.unowned { return "FAIL" }
     gate_verdict(rows, runs)
 }
 
@@ -1450,19 +1455,19 @@ batch_budgets: fn(options: Options, runs: [Run], lines: Int) -> {lines: [String]
     ^out: [String]{}
     ^unowned: false
     budget_file: files.join(options.tree, BUDGET_FILE)
-    file: json.decode<BudgetFile>(files.read(budget_file) ?? "") ?? {
+    file: json.decode<BudgetFile>(files.read(budget_file) !! "") !! {
         out.push("")
         out.push("phase budgets: cannot read {budget_file}")
         return {lines: out, unowned: unowned}
     }
     current: runs.filter(fn(r) { r.compiler == "current" })
     loop mode in options.modes {
-        median: median_run(current, mode) ?? next
+        median: median_run(current, mode) ?? skip
         trace_file: files.join(slot_dir(options, "current", mode, median.repeat), "trace.jsonl")
-        text: files.read(trace_file) ?? next
+        text: files.read(trace_file) !! skip
         checked: budget_lines(file, median, text, lines)
         out.extend(checked.lines)
-        if checked.unowned -> unowned = true
+        if checked.unowned { unowned = true }
     }
     {lines: out, unowned: unowned}
 }
@@ -1485,7 +1490,7 @@ run_batch: fn(options: Options) -> Int {
     print("")
     print("{"quantity".pad_end(48, " ")} {"previous":PadLeft(16)} {"current":PadLeft(16)} {"change":PadLeft(8)} verdict")
     loop row in rows {
-        if row.status == "below floor" -> next
+        if row.status == "below floor" { skip }
         cells: batch_cells(row)
         print("{cells[0].pad_end(48, " ")} {cells[1]:PadLeft(16)} {cells[2]:PadLeft(16)} {cells[3]:PadLeft(8)} {cells[4]}")
     }
@@ -1496,15 +1501,15 @@ run_batch: fn(options: Options) -> Int {
             cells: batch_cells(row)
             text = "{text}batch\t{stamp}\t{options.batch}\t{options.current}\t{cells[0]}\t{cells[1]}\t{cells[2]}\t{cells[4]}\n"
         }
-        files.append_all(options.out, text) ?? term.eprint("Throughput.jet: cannot append to {options.out}: {err}")
+        files.append_all(options.out, text) !! term.eprint("Throughput.jet: cannot append to {options.out}: {err:Debug}")
     }
     print("")
     ^verdicts: rows.map(fn(r) { r.status.partition(" ").head.copy() })
     verdicts.push(batch_ab(options))
     verdict: combined_verdict(verdicts)
     print("batch speed gate: {verdict}")
-    if verdict == "PASS" -> return 0
-    if verdict == "FAIL" -> return 1
+    if verdict == "PASS" { return 0 }
+    if verdict == "FAIL" { return 1 }
     3
 }
 
@@ -1845,10 +1850,10 @@ read_cell_trace: fn(text: String) -> CellTrace {
     loop event in trace_events(text) {
         if event.name == "trace.start" {
             start_unix_ms = event.args?.unix_ms ?? -1
-            next
+            skip
         }
         if event.ph == "C" {
-            if !event.name.starts_with("counters.") -> next
+            if !event.name.starts_with("counters.") { skip }
             name: event.name.remove_prefix("counters.")
             at: counter_at.get(name) ?? {
                 counter_at[name] = counters.len()
@@ -1856,23 +1861,23 @@ read_cell_trace: fn(text: String) -> CellTrace {
                 counters.len() - 1
             }
             counters[at].value += event.args?.value ?? 0
-            next
+            skip
         }
-        if event.ph != "B" && event.ph != "E" -> next
-        kind: event.cat ?? next
-        if kind != event.name -> next
-        ts: event.ts ?? next
+        if event.ph != "B" && event.ph != "E" { skip }
+        kind: event.cat ?? skip
+        if kind != event.name { skip }
+        ts: event.ts ?? skip
         if event.ph == "B" {
-            if first < 0 || ts < first -> first = ts
+            if first < 0 || ts < first { first = ts }
             open.push(OpenPhase{lane: event.tid, kind: kind.copy(), start_us: ts, closed: false})
-            next
+            skip
         }
         // The innermost open span of this kind on this lane.
         ^at: open.len() - 1
         loop at >= 0 && (open[at].closed || open[at].lane != event.tid || open[at].kind != kind) {
             at -= 1
         }
-        if at < 0 -> next
+        if at < 0 { skip }
         open[at].closed = true
         begun: open[at].start_us
         if !spans.has_key(kind) {
@@ -1883,10 +1888,10 @@ read_cell_trace: fn(text: String) -> CellTrace {
     }
     kinds.sort()
     ^rows: [PhaseRow]{}
-    loop kind in kinds -> rows.push(phase_row(kind, spans[kind]))
+    loop kind in kinds { rows.push(phase_row(kind, spans[kind])) }
     ^unclosed: [String]{}
     loop phase in open {
-        if !phase.closed && !unclosed.contains(phase.kind) -> unclosed.push(phase.kind.copy())
+        if !phase.closed && !unclosed.contains(phase.kind) { unclosed.push(phase.kind.copy()) }
     }
     CellTrace{phases: rows, first_us: first, unclosed: unclosed, counters: counters, start_unix_ms: start_unix_ms}
 }
@@ -1901,11 +1906,11 @@ phase_row: fn(kind: String, spans: [SpanTime]) -> PhaseRow {
     ^union_cpu: 0
     loop span in sorted {
         row.span_ns += (span.end_us - span.start_us) * 1000
-        if span.items == .Val(n) -> row.items = if row.items < 0 -> n else -> row.items + n
+        if span.items == .Val(n) { row.items = if row.items < 0 { n } else { row.items + n } }
         if union_end >= 0 && span.start_us <= union_end {
-            if span.end_us > union_end -> union_end = span.end_us
-            if span.cpu_ns > union_cpu -> union_cpu = span.cpu_ns
-            next
+            if span.end_us > union_end { union_end = span.end_us }
+            if span.cpu_ns > union_cpu { union_cpu = span.cpu_ns }
+            skip
         }
         if union_end >= 0 {
             row.wall_ns += (union_end - union_start) * 1000
@@ -1925,11 +1930,11 @@ phase_row: fn(kind: String, spans: [SpanTime]) -> PhaseRow {
 // The median (the mean of the middle two of an even count), smallest and
 // largest of `values`.
 stat_of: fn(values: [Int]) -> Stat {
-    if values.len() == 0 -> return Stat{median: 0, min: 0, max: 0}
+    if values.len() == 0 { return Stat{median: 0, min: 0, max: 0} }
     ^sorted: values.copy()
     sorted.sort()
     middle: sorted.len() /% 2
-    median: if sorted.len() % 2 == 1 -> sorted[middle] else -> (sorted[middle - 1] + sorted[middle]) /% 2
+    median: if sorted.len() % 2 == 1 { sorted[middle] } else { (sorted[middle - 1] + sorted[middle]) /% 2 }
     Stat{median: median, min: sorted[0], max: sorted[sorted.len() - 1]}
 }
 
@@ -1937,7 +1942,7 @@ summarize: fn(samples: [Sample]) -> Summary {
     ^kinds: [String]{}
     loop sample in samples {
         loop phase in sample.phases {
-            if !kinds.contains(phase.kind) -> kinds.push(phase.kind.copy())
+            if !kinds.contains(phase.kind) { kinds.push(phase.kind.copy()) }
         }
     }
     kinds.sort()
@@ -1947,7 +1952,7 @@ summarize: fn(samples: [Sample]) -> Summary {
         ^cpus: [Int]{}
         loop sample in samples {
             loop phase in sample.phases {
-                if phase.kind != kind -> next
+                if phase.kind != kind { skip }
                 walls.push(phase.wall_ns)
                 cpus.push(phase.cpu_ns)
             }
@@ -1967,7 +1972,7 @@ summarize: fn(samples: [Sample]) -> Summary {
 
 summary_phase_wall: fn(summary: Summary, kind: String) -> Int {
     loop phase in summary.phases {
-        if phase.kind == kind -> return phase.wall_ns
+        if phase.kind == kind { return phase.wall_ns }
     }
     0
 }
@@ -1976,9 +1981,9 @@ summary_phase_wall: fn(summary: Summary, kind: String) -> Int {
 // row's ns per line times `code_lines`. A row's actual wall is its spans'
 // less its `exclude` spans'; the residual row's is the wall outside every
 // other row, against its budget plus the build steps' outside the trace.
-phase_budget_check: fn(file: BudgetFile, summary: Summary, code_lines: Int) -> BudgetCheck {
+phase_budget_check: fn(file: BudgetFile, summary: Summary, code_lines_value: Int) -> BudgetCheck {
     column: file.target.column
-    lines: Float.from_int(code_lines)
+    lines: Float.from_int(code_lines_value)
     outside: outside_limit(file, column) ?? 0.0
     ^rows: [BudgetRow]{}
     ^named: 0
@@ -1986,11 +1991,11 @@ phase_budget_check: fn(file: BudgetFile, summary: Summary, code_lines: Int) -> B
         ^actual: -1
         if pin.spans == .Val(spans) {
             actual = 0
-            loop kind in spans -> actual += summary_phase_wall(summary, kind)
+            loop kind in spans { actual += summary_phase_wall(summary, kind) }
             if pin.exclude == .Val(excluded) {
-                loop kind in excluded -> actual -= summary_phase_wall(summary, kind)
+                loop kind in excluded { actual -= summary_phase_wall(summary, kind) }
             }
-            if actual < 0 -> actual = 0
+            if actual < 0 { actual = 0 }
             named += actual
         }
         per_line: pin.budget.get(column) ?? -1.0
@@ -2006,7 +2011,7 @@ phase_budget_check: fn(file: BudgetFile, summary: Summary, code_lines: Int) -> B
     loop at in 0..<rows.len() {
         if file.rows[at].residual ?? false {
             rest: summary.wall_ns.median - named
-            rows[at].actual_ns = if rest > 0 -> rest else -> 0
+            rows[at].actual_ns = if rest > 0 { rest } else { 0 }
         }
         rows[at].status = if {
             rows[at].budget_ns < 0 -> "unbudgeted"
@@ -2014,17 +2019,17 @@ phase_budget_check: fn(file: BudgetFile, summary: Summary, code_lines: Int) -> B
             rows[at].actual_ns < rows[at].budget_ns -> "within"
             else -> "over"
         }
-        root: if rows[at].owners.len() == 0 -> "no owner card" else -> rows[at].owners.join(", ")
+        root: if rows[at].owners.len() == 0 { "no owner card" } else { rows[at].owners.join(", ") }
         if rows[at].status != "within" {
             over.push("{rows[at].id} {rows[at].phase}: {rows[at].actual_ns} ns vs {rows[at].budget_ns} ns budget (root: {root})")
         }
     }
-    BudgetCheck{column: column.copy(), code_lines: code_lines, rows: rows, over: over}
+    BudgetCheck{column: column.copy(), code_lines: code_lines_value, rows: rows, over: over}
 }
 
 // A rate of `ns_per_line` wall ns per line in millions of lines per second.
 million_lines_per_second: fn(ns_per_line: Float) -> String {
-    if ns_per_line <= 0.0 -> return "-"
+    if ns_per_line <= 0.0 { return "-" }
     "{Float{1000.0} / ns_per_line:Fixed(1)}M"
 }
 
@@ -2040,9 +2045,9 @@ budget_table: fn(file: BudgetFile) -> [String] {
     loop pin in file.rows {
         per_line: pin.budget.get(column) ?? 0.0
         total += per_line
-        named: if pin.spans == .Val(spans) -> spans.map(fn(s) { "`{s}`" }).join(", ") else -> ""
-        less: if pin.exclude == .Val(excluded) -> " less {excluded.map(fn(s) { "`{s}`" }).join(", ")}" else -> ""
-        spans_cell: if pin.residual ?? false -> "the rest of the trace" else -> "{named}{less}"
+        named: if pin.spans == .Val(spans) { spans.map(fn(s) { "`{s}`" }).join(", ") } else { "" }
+        less: if pin.exclude == .Val(excluded) { " less {excluded.map(fn(s) { "`{s}`" }).join(", ")}" } else { "" }
+        spans_cell: if pin.residual ?? false { "the rest of the trace" } else { "{named}{less}" }
         out.push("| {pin.id} | {pin.phase} | {spans_cell} | {per_line:Fixed(1)} | {million_lines_per_second(per_line)} | {pin.owners.join(", ")} |")
     }
     if file.outside_trace == .Val(outside) {
@@ -2059,17 +2064,17 @@ budget_table: fn(file: BudgetFile) -> [String] {
 // lines per second against its budget's, then each phase over budget with
 // its root, the owner cards of its row. `unowned` is a phase over budget that
 // names no owner card.
-budget_lines: fn(file: BudgetFile, run: Run, trace_text: String, lines: Int) -> {lines: [String], unowned: Bool} {
+budget_lines: fn(file: BudgetFile, run_value: Run, trace_text: String, lines: Int) -> {lines: [String], unowned: Bool} {
     cell: read_cell_trace(trace_text)
-    sample: Sample{label: "median", wall_ns: run.wall_ns, cpu_user_ns: run.cpu_ns, cpu_sys_ns: 0, peak_rss_bytes: run.peak_bytes, parallelism_pct: 0, startup_ns: -1, phases: cell.phases, counters: [Counter]{}, artifact_sha256: "", diagnostic_sha256: "", run_exit: -1, stdout_sha256: "", problems: [String]{}}
+    sample: Sample{label: "median", wall_ns: run_value.wall_ns, cpu_user_ns: run_value.cpu_ns, cpu_sys_ns: 0, peak_rss_bytes: run_value.peak_bytes, parallelism_pct: 0, startup_ns: -1, phases: cell.phases, counters: [Counter]{}, artifact_sha256: "", diagnostic_sha256: "", run_exit: -1, stdout_sha256: "", problems: [String]{}}
     checked: phase_budget_check(file, summarize([Sample]{sample}), lines)
-    ^out: [String]{"", "{run.mode}.{run.repeat} (current median) phase budgets at {checked.column}, {lines} lines: row, phase, lines/s, budget lines/s, status"}
+    ^out: [String]{"", "{run_value.mode}.{run_value.repeat} (current median) phase budgets at {checked.column}, {lines} lines: row, phase, lines/s, budget lines/s, status"}
     ^unowned: false
     loop row in checked.rows {
         out.push("  {row.id.pad_end(8, " ")} {row.phase.pad_end(40, " ")} {per_second(lines, row.actual_ns):PadLeft(12)} {per_second(lines, row.budget_ns):PadLeft(12)} {row.status}")
-        if row.status == "over" && row.owners.len() == 0 -> unowned = true
+        if row.status == "over" && row.owners.len() == 0 { unowned = true }
     }
-    loop over in checked.over -> out.push("  over budget: {over}")
+    loop over in checked.over { out.push("  over budget: {over}") }
     {lines: out, unowned: unowned}
 }
 
@@ -2080,7 +2085,7 @@ digest_count: fn(program: Program) -> Int {
     loop arm in program.arms {
         loop sample in arm.samples {
             digest: "{sample.artifact_sha256}/{sample.diagnostic_sha256}"
-            if !seen.contains(digest) -> seen.push(digest)
+            if !seen.contains(digest) { seen.push(digest) }
         }
     }
     seen.len()
@@ -2098,14 +2103,14 @@ cell_gate: fn(cell: AxisCell, budgets: BudgetFile, program: Program, failures: ^
     summary: arm.summary ?? return gate
     if cell.gates.memory.get("{program.id}_peak_rss_bytes_max") == .Val(limit) {
         peak: summary.peak_rss_bytes.max
-        gate.memory = if peak <= limit -> "pass" else -> "fail"
-        if peak > limit -> failures.push("{program.id}: peak RSS {peak} B > {limit} B")
+        gate.memory = if peak <= limit { "pass" } else { "fail" }
+        if peak > limit { failures.push("{program.id}: peak RSS {peak} B > {limit} B") }
     }
     contract: cell.programs.find(fn(p) { p.id == program.id }) ?? return gate
     wall: summary.wall_ns
     if contract.threshold.wall_ns_lt == .Val(limit) {
         passed: wall.median < limit && wall.max < limit
-        gate.threshold = if passed -> "pass" else -> "fail"
+        gate.threshold = if passed { "pass" } else { "fail" }
         if !passed {
             failures.push("{program.id}: wall median {wall.median} ns / max {wall.max} ns, threshold < {limit} ns")
         }
@@ -2114,19 +2119,19 @@ cell_gate: fn(cell: AxisCell, budgets: BudgetFile, program: Program, failures: ^
         gate.lines_per_second_median = rate(program.source.physical_lines, wall.median)
         gate.lines_per_second_min = rate(program.source.physical_lines, wall.max)
         passed: gate.lines_per_second_median >= floor && gate.lines_per_second_min >= floor
-        gate.threshold = if passed -> "pass" else -> "fail"
+        gate.threshold = if passed { "pass" } else { "fail" }
         if !passed {
             failures.push("{program.id}: {gate.lines_per_second_median} lines/s median, {gate.lines_per_second_min} min, threshold >= {floor}")
         }
     }
     checked: phase_budget_check(budgets, summary, program.source.code_lines)
-    loop over in checked.over -> failures.push("{program.id}: phase over budget: {over}")
+    loop over in checked.over { failures.push("{program.id}: phase over budget: {over}") }
     gate.phase_budgets = Val(checked)
     gate
 }
 
 rate: fn(lines: Int, ns: Int) -> Int {
-    if ns <= 0 -> return 0
+    if ns <= 0 { return 0 }
     nearest(Float.from_int(lines) * 1e9 / Float.from_int(ns))
 }
 
@@ -2150,45 +2155,45 @@ compare: fn(out: ^[Comparison], failures: ^[String], program: String, arm: Strin
 
 // The quick lane: each complete arm's median wall, peak memory and phase
 // walls against the baseline's.
-quick_compare: fn(baseline: Baseline?, machine: Machine, programs: [Program], budgets: PerfBudgets) -> {failures: [String], comparisons: [Comparison]} {
+quick_compare: fn(baseline: Baseline?, machine_value: Machine, programs: [Program], budgets: PerfBudgets) -> {failures: [String], comparisons: [Comparison]} {
     ^failures: [String]{}
     ^comparisons: [Comparison]{}
-    base: baseline ?? return {failures: [String]{"quick-lane baseline is missing or unreadable"}, comparisons: comparisons}
+    base: baseline.copy() ?? return {failures: [String]{"quick-lane baseline is missing or unreadable"}, comparisons: comparisons}
     if base.schema != BASELINE_SCHEMA {
         return {failures: [String]{"quick-lane baseline has schema {base.schema}, not {BASELINE_SCHEMA}"}, comparisons: comparisons}
     }
-    if base.machine.cpu_model != machine.cpu_model {
-        failures.push("baseline machine cpu_model {base.machine.cpu_model} differs from {machine.cpu_model}")
+    if base.machine.cpu_model != machine_value.cpu_model {
+        failures.push("baseline machine cpu_model {base.machine.cpu_model} differs from {machine_value.cpu_model}")
     }
-    if base.machine.threads != machine.threads {
-        failures.push("baseline machine threads {base.machine.threads} differs from {machine.threads}")
+    if base.machine.threads != machine_value.threads {
+        failures.push("baseline machine threads {base.machine.threads} differs from {machine_value.threads}")
     }
-    if base.machine.memory_bytes != machine.memory_bytes {
-        failures.push("baseline machine memory_bytes {base.machine.memory_bytes} differs from {machine.memory_bytes}")
+    if base.machine.memory_bytes != machine_value.memory_bytes {
+        failures.push("baseline machine memory_bytes {base.machine.memory_bytes} differs from {machine_value.memory_bytes}")
     }
     loop program in programs {
         id: program.id.copy()
         recorded: base.programs.find(fn(p) { p.program == id }) ?? {
             failures.push("baseline has no {program.id}")
-            next
+            skip
         }
         if recorded.source_sha256 != program.source.sha256 {
             failures.push("{program.id}: baseline source {recorded.source_sha256} differs from {program.source.sha256}")
-            next
+            skip
         }
         loop arm in program.arms {
-            summary: arm.summary ?? next
+            summary: arm.summary ?? skip
             arm_id: arm.id.copy()
             previous: recorded.arms.find(fn(a) { a.arm == arm_id }) ?? {
                 failures.push("baseline has no {program.id}/{arm.id}")
-                next
+                skip
             }
-            compare(comparisons, failures, program.id, arm.id, "wall_ns", previous.wall_ns, summary.wall_ns.median, budgets.latency_regression_pct, QUICK_TIME_FLOOR_NS)
-            compare(comparisons, failures, program.id, arm.id, "peak_rss_bytes", previous.peak_rss_bytes, summary.peak_rss_bytes.median, budgets.memory_regression_pct, QUICK_MEMORY_FLOOR_BYTES)
+            compare(^comparisons, ^failures, program.id, arm.id, "wall_ns", previous.wall_ns, summary.wall_ns.median, budgets.latency_regression_pct, QUICK_TIME_FLOOR_NS)
+            compare(^comparisons, ^failures, program.id, arm.id, "peak_rss_bytes", previous.peak_rss_bytes, summary.peak_rss_bytes.median, budgets.memory_regression_pct, QUICK_MEMORY_FLOOR_BYTES)
             loop phase in previous.phases {
                 kind: phase.kind.copy()
                 current: summary.phases.find(fn(p) { p.kind == kind }).map(fn(p) { p.wall_ns }) ?? -1
-                compare(comparisons, failures, program.id, arm.id, "phase {phase.kind}", phase.wall_ns, current, budgets.latency_regression_pct, QUICK_TIME_FLOOR_NS)
+                compare(^comparisons, ^failures, program.id, arm.id, "phase {phase.kind}", phase.wall_ns, current, budgets.latency_regression_pct, QUICK_TIME_FLOOR_NS)
             }
         }
     }
@@ -2200,7 +2205,7 @@ quick_baseline: fn(receipt: Receipt) -> Baseline {
     loop program in receipt.programs {
         ^arms: [BaselineArm]{}
         loop arm in program.arms {
-            summary: arm.summary ?? next
+            summary: arm.summary ?? skip
             arms.push(BaselineArm{arm: arm.id.copy(), wall_ns: summary.wall_ns.median, peak_rss_bytes: summary.peak_rss_bytes.median, phases: summary.phases.map(fn(p) { PhaseWall{kind: p.kind.copy(), wall_ns: p.wall_ns} })})
         }
         programs.push(BaselineProgram{program: program.id.copy(), source_sha256: program.source.sha256.copy(), arms: arms})
@@ -2212,15 +2217,15 @@ quick_baseline: fn(receipt: Receipt) -> Baseline {
 info_value: fn(text: String, key: String) -> String {
     loop line in text.split("\n") {
         cells: line.partition(":")
-        if cells.head.trim() == key -> return cells.tail.trim()
+        if cells.head.trim() == key { return cells.tail.trim() }
     }
     ""
 }
 
-read_trimmed: fn(path: String) -> String { (files.read(path) ?? "").trim() }
+read_trimmed: fn(path: String) -> String { (files.read(path) !! "").trim() }
 
 machine: fn() -> Machine {
-    cpuinfo: files.read("/proc/cpuinfo") ?? ""
+    cpuinfo: files.read("/proc/cpuinfo") !! ""
     ^cores: [String]{}
     ^threads: 0
     ^physical: ""
@@ -2232,12 +2237,12 @@ machine: fn() -> Machine {
             "physical id" -> physical = cells.tail.trim()
             "core id" -> {
                 core: "{physical}:{cells.tail.trim()}"
-                if !cores.contains(core) -> cores.push(core)
+                if !cores.contains(core) { cores.push(core) }
             }
             else -> {}
         }
     }
-    total_kb: Int.parse(info_value(files.read("/proc/meminfo") ?? "", "MemTotal").remove_suffix(" kB").trim()) ?? 0
+    total_kb: Int.parse(info_value(files.read("/proc/meminfo") !! "", "MemTotal").remove_suffix(" kB").trim()) !! 0  // machine facts are best-effort: no readable MemTotal reports 0
     Machine{
         cpu_model: info_value(cpuinfo, "model name"),
         cores: cores.len(),
@@ -2254,21 +2259,21 @@ machine: fn() -> Machine {
 contention: fn() -> Contention {
     ^heavy: [Heavy]{}
     me: process.current_pid()
-    entries: files.list_dir("/proc") ?? [files.DirEntry]{}
+    entries: files.list_dir("/proc") !! [files.DirEntry]{}
     loop entry in entries {
-        pid: Int.parse(entry.name) ?? next
-        if pid == me -> next
-        status: files.read("/proc/{pid}/status") ?? next
-        rss_kb: Int.parse(info_value(status, "VmRSS").remove_suffix(" kB").trim()) ?? 0
+        pid: Int.parse(entry.name) !! skip
+        if pid == me { skip }
+        status: files.read("/proc/{pid}/status") !! skip
+        rss_kb: Int.parse(info_value(status, "VmRSS").remove_suffix(" kB").trim()) !! 0  // a kernel thread has no VmRSS row
         if rss_kb * 1024 >= GIB {
             heavy.push(Heavy{pid: pid, name: info_value(status, "Name"), rss_bytes: rss_kb * 1024})
         }
     }
-    Contention{load1: (files.read("/proc/loadavg") ?? "-").partition(" ").head.copy(), heavy_processes: heavy}
+    Contention{load1: (files.read("/proc/loadavg") !! "-").partition(" ").head.copy(), heavy_processes: heavy}
 }
 
 commit_of: fn(tree: String) -> Commit {
-    status: process.cmd([String]{"git", "status", "--porcelain", "--untracked-files=no"}).cwd(tree).run() ?? return Commit{head: "-", dirty: false}
+    status: process.cmd([String]{"git", "status", "--porcelain", "--untracked-files=no"}).cwd(tree).run() !! return Commit{head: "-", dirty: false}
     dirty: status.output.trim() != ""
     Commit{head: first_line([String]{"git", "rev-parse", "HEAD"}, tree), dirty: dirty}
 }
@@ -2286,26 +2291,26 @@ Prepared: struct {
 
 prepare_bench: fn(options: Options, pins: BenchFile, id: String, dir: String) -> Prepared {
     project: files.join(dir, "project")
-    ^source: Source{kind: "generated", generator: "", sha256: "", physical_lines: 0, code_lines: 0, bytes: 0, functions: 0, types: 0, comptime_items: 0, sections: 0, files: 1}
-    ^prepared: Prepared{program: Program{id: id.copy(), entry: "main.jet", expected: "", golden: true, source: source.copy(), arms: [Arm]{}}, project: project, build_dir: ".jet/build", selfhost: false, failures: [String]{}}
+    source: Source{kind: "generated", generator: "", sha256: "", physical_lines: 0, code_lines: 0, bytes: 0, functions: 0, types: 0, comptime_items: 0, sections: 0, files: 1}
+    ^prepared: Prepared{program: Program{id: id.copy(), entry: "main.jet", expected: "", golden: true, source: source.copy(), arms: [Arm]{}}, project: project.copy(), build_dir: ".jet/build", selfhost: false, failures: [String]{}}
     pin: pins.programs.get(id) ?? {
         prepared.failures.push("bench.json has no pin for {id}")
         return prepared
     }
     prepared.program.expected = pin.expected_output.copy()
-    files.remove_all(dir) ?? ()
-    files.create_dir_all(dir) ?? ()
+    files.remove_all(dir) !! ()
+    files.create_dir_all(dir) !! ()
     generator: [String]{"jet", "run", "Tools/Perf/Scaling/Generate/run.jet", "--", "mixed", "--code-lines", "{pin.code_lines}", "--seed", "{pin.seed}"}
-    ^argv: [String]{options.tool, "run", files.join(options.tree, "Tools/Perf/Scaling/Generate/run.jet"), "--", "mixed", "--code-lines", "{pin.code_lines}", "--seed", "{pin.seed}", project}
-    receipt: process.cmd(argv).cwd(options.tree).output_limit(GIB).run() ?? {
-        prepared.failures.push("{id}: cannot run the generator: {err}")
+    argv: [String]{options.tool.copy(), "run", files.join(options.tree, "Tools/Perf/Scaling/Generate/run.jet"), "--", "mixed", "--code-lines", "{pin.code_lines}", "--seed", "{pin.seed}", project}
+    receipt: process.cmd(argv).cwd(options.tree).output_limit(GIB).run() !! {
+        prepared.failures.push("{id}: cannot run the generator: {err:Debug}")
         return prepared
     }
     if receipt.code != 0 {
         prepared.failures.push("{id}: the generator exited {receipt.code}: {receipt.errors.trim()}")
         return prepared
     }
-    generated: json.decode<Generated>(receipt.output.trim()) ?? {
+    generated: json.decode<Generated>(receipt.output.trim()) !! {
         prepared.failures.push("{id}: the generator printed no description")
         return prepared
     }
@@ -2330,9 +2335,9 @@ prepare_selfhost: fn(options: Options, inputs: [String]) -> Prepared {
 
 // Copies every file under `from` to the same place under `to`.
 copy_tree: fn(from: String, to: String) -> String? {
-    entries: files.walk_files(from).list() ?? return Val("cannot list {from}: {err}")
+    entries: files.walk_files(from).list() !! return Val("cannot list {from}: {err:Debug}")
     loop entry in entries {
-        if copy_input(from, to, entry.relative) == .Val(problem) -> return Val(problem)
+        if copy_input(from, to, entry.relative) == .Val(problem) { return Val(problem) }
     }
     None
 }
@@ -2340,10 +2345,10 @@ copy_tree: fn(from: String, to: String) -> String? {
 // The one executable a build left in `dir`.
 executables: fn(dir: String) -> [String] {
     ^found: [String]{}
-    entries: files.list_dir(dir) ?? return found
+    entries: files.list_dir(dir) !! return found
     loop entry in entries {
-        if entry.is_dir -> next
-        info: files.stat(entry.path) ?? next
+        if entry.is_dir { skip }
+        info: files.stat(entry.path) !! skip
         mode: info.mode
         if info.is_file && (mode % 2 == 1 || (mode /% 8) % 2 == 1 || (mode /% 64) % 2 == 1) {
             found.push(entry.path.copy())
@@ -2356,39 +2361,38 @@ executables: fn(dir: String) -> [String] {
 // path `project`, fresh for each compile.
 cell_sample: fn(options: Options, inputs: [String], jet: String, identity: String, prepared: Prepared, arm: String, project: String, dir: String, label: String) -> Sample {
     ^sample: Sample{label: label.copy(), wall_ns: 0, cpu_user_ns: 0, cpu_sys_ns: 0, peak_rss_bytes: 0, parallelism_pct: 0, startup_ns: -1, phases: [PhaseRow]{}, counters: [Counter]{}, artifact_sha256: "", diagnostic_sha256: "", run_exit: -1, stdout_sha256: "", problems: [String]{}}
-    files.remove_all(dir) ?? ()
-    files.remove_all(project) ?? ()
-    store: files.join(dir, "store")
+    files.remove_all(dir) !! ()
+    files.remove_all(project) !! ()
     cache: files.join(dir, "cache")
     trace_file: files.join(dir, "trace.jsonl")
-    loop path in ([String]{project, store, cache}) {
-        files.create_dir_all(path) ?? {
-            sample.problems.push("cannot create {path}: {err}")
+    loop path in ([String]{project, cache.copy()}) {
+        files.create_dir_all(path) !! {
+            sample.problems.push("cannot create {path}: {err:Debug}")
             return sample
         }
     }
-    copied: if prepared.selfhost -> copy_project(options, inputs, project) else -> copy_tree(prepared.project, project)
+    copied: if prepared.selfhost { copy_project(options, inputs, project) } else { copy_tree(prepared.project, project) }
     if copied == .Val(problem) {
         sample.problems.push(problem)
         return sample
     }
-    ^argv: [String]{jet, "build", "--color=never", "--trace={trace_file}"}
-    if arm == "single" -> argv.extend([String]{"--threads", "1"})
+    ^argv: [String]{jet, "build", "--color", "never", "--trace-file", trace_file.copy()}
+    if arm == "single" { argv.extend([String]{"--threads", "1"}) }
     argv.push(prepared.program.entry.copy())
-    ^spec: process.cmd(argv).cwd(project).env("JET_STORE_DIR", store).env("XDG_CACHE_HOME", cache).env("NO_COLOR", "1").env("TMPDIR", dir)
-    if prepared.selfhost -> spec = spec.env("JET_TOOLCHAIN_ROOT", project)
-    if identity != "" -> spec = spec.env("JET_COMPILER_IDENTITY", identity)
+    ^spec: process.cmd(argv).cwd(project).env("XDG_CACHE_HOME", cache).env("NO_COLOR", "1").env("TMPDIR", dir)
+    if prepared.selfhost { spec = spec.env("JET_TOOLCHAIN_ROOT", project) }
+    if identity != "" { spec = spec.env("JET_COMPILER_IDENTITY", identity) }
     spec = spec.memory_scope(options.memory).timeout(time.duration_seconds(options.timeout)).output_limit(GIB)
-    if options.cpus.len() > 0 -> spec = spec.cpu_affinity(options.cpus.copy())
+    if options.cpus.len() > 0 { spec = spec.cpu_affinity(options.cpus.copy()) }
     spawned_ms: time.now().to_unix_ms()
     started: time.unix_ns()
-    receipt: spec.run() ?? {
-        sample.problems.push("cannot run {jet}: {err}")
+    receipt: spec.run() !! {
+        sample.problems.push("cannot run {jet}: {err:Debug}")
         return sample
     }
     sample.wall_ns = time.unix_ns() - started
-    files.write(files.join(dir, "compile.stdout"), receipt.output) ?? ()
-    files.write(files.join(dir, "compile.stderr"), receipt.errors) ?? ()
+    files.write(files.join(dir, "compile.stdout"), receipt.output) !! ()
+    files.write(files.join(dir, "compile.stderr"), receipt.errors) !! ()
     sample.cpu_user_ns = receipt.user_cpu_ns ?? 0
     sample.cpu_sys_ns = receipt.system_cpu_ns ?? 0
     sample.peak_rss_bytes = receipt.peak_memory_bytes ?? 0
@@ -2401,8 +2405,8 @@ cell_sample: fn(options: Options, inputs: [String], jet: String, identity: Strin
         receipt.code != 0 -> sample.problems.push("compiler exited {receipt.code}")
         else -> {}
     }
-    text: files.read(trace_file) ?? ""
-    if text == "" -> sample.problems.push("no JET_TRACE_FILE trace")
+    text: files.read(trace_file) !! ""
+    if text == "" { sample.problems.push("no JET_TRACE_FILE trace") }
     trace: read_cell_trace(text)
     sample.phases = trace.phases
     sample.counters = trace.counters
@@ -2417,20 +2421,20 @@ cell_sample: fn(options: Options, inputs: [String], jet: String, identity: Strin
     if receipt.code == 0 && built.len() != 1 {
         sample.problems.push("{prepared.build_dir} holds {built.len()} executables, expected 1")
     }
-    if built.len() != 1 -> return sample
-    bytes: files.read_bytes(built[0]) ?? {
-        sample.problems.push("cannot read {built[0]}: {err}")
+    if built.len() != 1 { return sample }
+    bytes: files.read_bytes(built[0]) !! {
+        sample.problems.push("cannot read {built[0]}: {err:Debug}")
         return sample
     }
     sample.artifact_sha256 = crypto.sha256(bytes).hex()
-    if !prepared.program.golden || sample.problems.len() > 0 -> return sample
-    ran: process.cmd([String]{built[0].copy()}).cwd(dir).env("NO_COLOR", "1").timeout(time.duration_seconds(120)).output_limit(GIB).run() ?? {
-        sample.problems.push("cannot run the artifact: {err}")
+    if !prepared.program.golden || sample.problems.len() > 0 { return sample }
+    ran: process.cmd([String]{built[0].copy()}).cwd(dir).env("NO_COLOR", "1").timeout(time.duration_seconds(120)).output_limit(GIB).run() !! {
+        sample.problems.push("cannot run the artifact: {err:Debug}")
         return sample
     }
     sample.run_exit = ran.code
     sample.stdout_sha256 = crypto.sha256(ran.output.bytes()).hex()
-    if ran.code != 0 -> sample.problems.push("artifact exited {ran.code}")
+    if ran.code != 0 { sample.problems.push("artifact exited {ran.code}") }
     if ran.output != prepared.program.expected {
         sample.problems.push("artifact stdout \"{ran.output.slice(0, min(ran.output.len(), 200))}\" differs from the golden \"{prepared.program.expected}\"")
     }
@@ -2438,8 +2442,8 @@ cell_sample: fn(options: Options, inputs: [String], jet: String, identity: Strin
 }
 
 read_baseline: fn(path: String) -> Baseline? {
-    text: files.read(path) ?? return None
-    Val(json.decode<Baseline>(text) ?? return None)
+    text: files.read(path) !! return None
+    Val(json.decode<Baseline>(text) !! return None)
 }
 
 // The quick lane's checks: determinism, then the baseline comparison
@@ -2454,8 +2458,8 @@ quick_checks: fn(options: Options, pin_dir: String, complete: [Program], receipt
     if options.write_baseline != "" {
         return
     }
-    budgets: json.decode<PerfBaseline>(files.read(files.join(options.tree, "Tools/Perf/baseline.json")) ?? "") ?? usage("cannot read Tools/Perf/baseline.json")
-    baseline_file: if options.baseline != "" -> options.baseline.copy() else -> files.join(pin_dir, "quick-baseline.json")
+    budgets: json.decode<PerfBaseline>(files.read(files.join(options.tree, "Tools/Perf/baseline.json")) !! "") !! usage("cannot read Tools/Perf/baseline.json")
+    baseline_file: if options.baseline != "" { options.baseline.copy() } else { files.join(pin_dir, "quick-baseline.json") }
     compared: quick_compare(read_baseline(baseline_file), receipt.machine, complete, budgets.budgets)
     receipt.failures.extend(compared.failures)
     receipt.quick = Val(Quick{baseline: baseline_file, latency_regression_pct: budgets.budgets.latency_regression_pct, memory_regression_pct: budgets.budgets.memory_regression_pct, time_floor_ns: QUICK_TIME_FLOOR_NS, memory_floor_bytes: QUICK_MEMORY_FLOOR_BYTES, comparisons: compared.comparisons})
@@ -2464,12 +2468,16 @@ quick_checks: fn(options: Options, pin_dir: String, complete: [Program], receipt
 // The second form: the gauntlet cell. Returns the exit code.
 run_lane: fn(options: Options, jet: String, identity: String) -> Int {
     pin_dir: files.join(options.tree, PIN_DIR)
-    pins: json.decode<BenchFile>(files.read(files.join(pin_dir, "bench.json")) ?? "") ?? usage("cannot read {pin_dir}/bench.json")
-    budgets: json.decode<BudgetFile>(files.read(files.join(options.tree, BUDGET_FILE)) ?? "") ?? usage("cannot read {BUDGET_FILE}")
-    manifest: json.decode<Manifest>(files.read(files.join(options.tree, "Tools/Gauntlet/measurement-manifest.json")) ?? "") ?? usage("cannot read Tools/Gauntlet/measurement-manifest.json")
+    pins: json.decode<BenchFile>(files.read(files.join(pin_dir, "bench.json")) !! "") !! usage("cannot read {pin_dir}/bench.json")
+    budgets: json.decode<BudgetFile>(files.read(files.join(options.tree, BUDGET_FILE)) !! "") !! usage("cannot read {BUDGET_FILE}")
+    manifest: json.decode<Manifest>(files.read(files.join(options.tree, "Tools/Gauntlet/measurement-manifest.json")) !! "") !! usage("cannot read Tools/Gauntlet/measurement-manifest.json")
     cell: manifest.axes.compile_throughput
-    compiler_bytes: files.read_bytes(jet) ?? usage("cannot read JET={jet}: {err}")
-    profile: if options.profile != "" -> options.profile.copy() else if identity != "" -> "IDENTITY {identity}" else -> usage("JET has no IDENTITY beside it; pass --profile")
+    compiler_bytes: files.read_bytes(jet) !! usage("cannot read JET={jet}: {err:Debug}")
+    profile: if {
+        options.profile != "" -> { options.profile.copy() }
+        identity != "" -> { "IDENTITY {identity}" }
+        else -> { usage("JET has no IDENTITY beside it; pass --profile") }
+    }
     ^receipt: Receipt{
         schema: RECEIPT_SCHEMA,
         lane: options.lane.copy(),
@@ -2490,32 +2498,32 @@ run_lane: fn(options: Options, jet: String, identity: String) -> Int {
         failures: [String]{},
         passed: false,
     }
-    inputs: if options.programs.contains("selfhost") -> packages(options, "inputs") else -> [String]{}
+    inputs: if options.programs.contains("selfhost") { packages(options, "inputs") } else { [String]{} }
     loop id in options.programs {
         program_dir: files.join(options.work, id)
-        ^prepared: if id == "selfhost" -> prepare_selfhost(options, inputs) else -> prepare_bench(options, pins, id, files.join(program_dir, "prepare"))
+        ^prepared: if id == "selfhost" { prepare_selfhost(options, inputs) } else { prepare_bench(options, pins, id, files.join(program_dir, "prepare")) }
         receipt.failures.extend(prepared.failures)
         if prepared.failures.len() > 0 {
             receipt.programs.push(prepared.program.copy())
-            next
+            skip
         }
         project: files.join(program_dir, "project")
         loop arm_id in options.arms {
-            ^arm: Arm{id: arm_id.copy(), threads: if arm_id == "single" -> "1" else -> "default", samples: [Sample]{}, summary: None}
+            ^arm: Arm{id: arm_id.copy(), threads: if arm_id == "single" { "1" } else { "default" }, samples: [Sample]{}, summary: None}
             loop index in 0..<(options.warmups + options.samples) {
-                label: if index < options.warmups -> "warmup{index + 1}" else -> "sample{index - options.warmups + 1}"
+                label: if index < options.warmups { "warmup{index + 1}" } else { "sample{index - options.warmups + 1}" }
                 term.eprint("throughput: {id}/{arm_id}/{label} ...")
                 sample: cell_sample(options, inputs, jet, identity, prepared, arm_id, project, files.join(program_dir, "{arm_id}.{label}"), label)
-                failed: if sample.problems.len() > 0 -> ", FAILED: {sample.problems.join("; ")}" else -> ""
+                failed: if sample.problems.len() > 0 { ", FAILED: {sample.problems.join("; ")}" } else { "" }
                 term.eprint("throughput: {id}/{arm_id}/{label}: {seconds(sample.wall_ns)} s, {sample.peak_rss_bytes /% 1048576} MiB{failed}")
                 if sample.problems.len() > 0 {
                     receipt.failures.push("{id}/{arm_id}/{label}: {sample.problems.join("; ")}")
                 }
-                if index >= options.warmups -> arm.samples.push(sample)
+                if index >= options.warmups { arm.samples.push(sample) }
             }
-            files.remove_all(project) ?? ()
+            files.remove_all(project) !! ()
             good: arm.samples.filter(fn(s) { s.problems.len() == 0 }).len()
-            arm.summary = if good == options.samples -> Val(summarize(arm.samples)) else -> None
+            arm.summary = if good == options.samples { Val(summarize(arm.samples)) } else { None }
             if good != options.samples {
                 receipt.failures.push("{id}/{arm_id}: {options.samples - good} of {options.samples} samples missing or failed")
             }
@@ -2526,39 +2534,39 @@ run_lane: fn(options: Options, jet: String, identity: String) -> Int {
     complete: receipt.programs.filter(fn(p) { p.arms.len() > 0 && p.arms.all(fn(a) { a.summary != None }) })
     if options.lane == "full" {
         loop program in complete {
-            receipt.gates.push(cell_gate(cell, budgets, program, receipt.failures))
+            receipt.gates.push(cell_gate(cell, budgets, program, ^receipt.failures))
         }
     }
-    if options.lane == "quick" -> quick_checks(options, pin_dir, complete, receipt)
+    if options.lane == "quick" { quick_checks(options, pin_dir, complete, ^receipt) }
     receipt.contention_end = contention()
     receipt.finished_unix_ms = time.now().to_unix_ms()
     receipt.passed = receipt.failures.len() == 0
     if options.lane == "quick" && options.write_baseline != "" && receipt.passed {
-        text: json.to_string_pretty(quick_baseline(receipt)) ?? usage("cannot encode the baseline: {err.reason}")
-        files.write(options.write_baseline, "{text}\n") ?? usage("cannot write {options.write_baseline}: {err}")
+        text: json.to_string_pretty(quick_baseline(receipt)) !! usage("cannot encode the baseline: {err.reason}")
+        files.write(options.write_baseline, "{text}\n") !! usage("cannot write {options.write_baseline}: {err:Debug}")
     }
-    receipt_file: if options.receipt != "" -> options.receipt.copy() else -> files.join(options.work, "receipt.json")
-    files.create_dir_all(files.dirname(receipt_file)) ?? ()
-    text: json.to_string_pretty(receipt) ?? usage("cannot encode the receipt: {err.reason}")
-    files.write(receipt_file, "{text}\n") ?? usage("cannot write {receipt_file}: {err}")
-    loop line in lane_report(receipt) -> print(line)
+    receipt_file: if options.receipt != "" { options.receipt.copy() } else { files.join(options.work, "receipt.json") }
+    files.create_dir_all(files.dirname(receipt_file)) !! ()
+    text: json.to_string_pretty(receipt) !! usage("cannot encode the receipt: {err.reason}")
+    files.write(receipt_file, "{text}\n") !! usage("cannot write {receipt_file}: {err:Debug}")
+    loop line in lane_report(receipt) { print(line) }
     print("receipt: {receipt_file}")
-    loop failure in receipt.failures -> term.eprint("FAIL {failure}")
-    if receipt.passed -> 0 else -> 1
+    loop failure in receipt.failures { term.eprint("FAIL {failure}") }
+    if receipt.passed { 0 } else { 1 }
 }
 
 lane_report: fn(receipt: Receipt) -> [String] {
     ^out: [String]{}
     loop program in receipt.programs {
         loop arm in program.arms {
-            summary: arm.summary ?? {
+            summary: arm.summary.copy() ?? {
                 out.push("{program.id}/{arm.id}: incomplete")
-                next
+                skip
             }
             wall: summary.wall_ns
             out.push("{program.id}/{arm.id}: wall {seconds(wall.median)} s median ({seconds(wall.min)}..{seconds(wall.max)}), cpu {seconds(summary.cpu_user_ns.median + summary.cpu_sys_ns.median)} s, peak {summary.peak_rss_bytes.max /% 1048576} MiB, parallelism {summary.parallelism_pct.median}%, {rate(program.source.physical_lines, wall.median)} lines/s")
             loop phase in summary.phases {
-                if phase.wall_ns < 10000000 && phase.cpu_ns < 10000000 -> next
+                if phase.wall_ns < 10000000 && phase.cpu_ns < 10000000 { skip }
                 out.push("  {phase.kind.pad_end(28, " ")} {seconds(phase.wall_ns):PadLeft(8)} {seconds(phase.cpu_ns):PadLeft(8)}")
             }
         }
@@ -2568,15 +2576,15 @@ lane_report: fn(receipt: Receipt) -> [String] {
 
 run: fn() {
     ^options: parse_options(process.args())
-    if options.batch != "" -> process.exit(run_batch(options))
+    if options.batch != "" { process.exit(run_batch(options)) }
     jet: sys.get("JET") ?? usage("set JET to the compiler to measure")
-    if !files.is_file(jet) -> usage("JET={jet} is not a file")
-    options.tree = files.absolute(options.tree) ?? usage("cannot resolve --tree {options.tree}")
-    if options.tool == "" -> options.tool = jet
+    if !files.is_file(jet) { usage("JET={jet} is not a file") }
+    options.tree = files.absolute(options.tree) !! usage("cannot resolve --tree {options.tree}")
+    if options.tool == "" { options.tool = jet.copy() }
     if options.work == "" {
         options.work = files.join(sys.temp_dir(), "jet-throughput-{time.now().to_unix_ms()}")
     }
-    files.create_dir_all(options.work) ?? usage("cannot create the work directory {options.work}: {err}")
+    files.create_dir_all(options.work) !! usage("cannot create the work directory {options.work}: {err:Debug}")
     identity: identity_of(jet)
     if {
         options.lane != "" -> process.exit(run_lane(options, jet, identity))
@@ -2642,15 +2650,15 @@ test_run: fn(repeat: Int, rc: Int, wall_s: Int) -> Run {
 }
 
 #Test("the budget file's outside_trace budget reads by column") {
-    parsed: json.decode<BudgetFile>("{{\"columns\":[\"30M-wall\"],\"target\":{{\"column\":\"30M-wall\",\"lines_per_second\":30000000}},\"rows\":[],\"outside_trace\":{{\"phase\":\"steps\",\"budget\":{{\"30M-wall\":3.3}},\"owners\":[\"A\"]}}}}") ?? panic("budget file")
+    parsed: json.decode<BudgetFile>("{{\"columns\":[\"30M-wall\"],\"target\":{{\"column\":\"30M-wall\",\"lines_per_second\":30000000}},\"rows\":[],\"outside_trace\":{{\"phase\":\"steps\",\"budget\":{{\"30M-wall\":3.3}},\"owners\":[\"A\"]}}}}") !! panic("budget file")
     assert_eq(outside_limit(parsed, "30M-wall") ?? 0.0, 3.3)
     assert(outside_limit(parsed, "1M") == None)
-    bare: json.decode<BudgetFile>("{{\"columns\":[],\"target\":{{\"column\":\"1M\",\"lines_per_second\":1000000}},\"rows\":[]}}") ?? panic("bare budget file")
+    bare: json.decode<BudgetFile>("{{\"columns\":[],\"target\":{{\"column\":\"1M\",\"lines_per_second\":1000000}},\"rows\":[]}}") !! panic("bare budget file")
     assert(bare.outside_trace == None)
 }
 
 #Test("the phase budget table is budget.json's target column, composes to its rate and is the reference's") {
-    file: json.decode<BudgetFile>(files.read(BUDGET_FILE) ?? panic("read {BUDGET_FILE}: {err}")) ?? panic("decode {BUDGET_FILE}")
+    file: json.decode<BudgetFile>(files.read(BUDGET_FILE) !! panic("read {BUDGET_FILE}: {err:Debug}")) !! panic("decode {BUDGET_FILE}")
     column: file.target.column
     ^total: Float{0.0}
     loop pin in file.rows {
@@ -2663,14 +2671,14 @@ test_run: fn(repeat: Int, rc: Int, wall_s: Int) -> Run {
     assert(rate * 100 < file.target.lines_per_second * 101)
     table: budget_table(file)
     assert_eq(table[table.len() - 1], "| total | end to end | | 33.3 | 30.0M | |")
-    reference: files.read("Docs/Spec/Reference/compiler-speed.md") ?? panic("read the compiler-speed reference: {err}")
+    reference: files.read("Docs/Spec/Reference/compiler-speed.md") !! panic("read the compiler-speed reference: {err:Debug}")
     assert(reference.contains(table.join("\n")))
 }
 
 #Test("a batch compile's phase budgets give each row's lines/s and name each over-budget phase's root") {
     planted: "{{\"target\":{{\"column\":\"30M-wall\",\"lines_per_second\":30000000}},\"rows\":[{{\"id\":\"P1\",\"phase\":\"read\",\"spans\":[\"sources\"],\"budget\":{{\"30M-wall\":1.0}},\"owners\":[\"A\"]}},{{\"id\":\"P5\",\"phase\":\"bodies\",\"spans\":[\"sources\"],\"budget\":{{\"30M-wall\":BODIES}},\"owners\":[]}},{{\"id\":\"P15\",\"phase\":\"residual\",\"residual\":true,\"budget\":{{\"30M-wall\":100000.0}},\"owners\":[\"C\"]}}]}}"
     run: Run{mode: "check", repeat: 2, compiler: "current", rc: 0, wall_ns: 10000000, cpu_ns: 0, instructions: -1, cycles: -1, peak_bytes: 0, lines: 1000, trace: None, note: "", budget: ""}
-    owned: budget_lines(json.decode<BudgetFile>(planted.replace("BODIES", "10000.0")) ?? panic("owned budget file"), run, test_trace(), 1000)
+    owned: budget_lines(json.decode<BudgetFile>(planted.replace("BODIES", "10000.0")) !! panic("owned budget file"), run, test_trace(), 1000)
     assert_eq(owned.lines[1], "check.2 (current median) phase budgets at 30M-wall, 1000 lines: row, phase, lines/s, budget lines/s, status")
     assert_eq(owned.lines[2], "  {"P1".pad_end(8, " ")} {"read".pad_end(40, " ")} {"333333":PadLeft(12)} {"1000000000":PadLeft(12)} over")
     assert_eq(owned.lines[3], "  {"P5".pad_end(8, " ")} {"bodies".pad_end(40, " ")} {"333333":PadLeft(12)} {"100000":PadLeft(12)} within")
@@ -2678,7 +2686,7 @@ test_run: fn(repeat: Int, rc: Int, wall_s: Int) -> Run {
     assert_eq(owned.lines[5], "  over budget: P1 read: 3000000 ns vs 1000 ns budget (root: A)")
     assert_eq(owned.lines.len(), 6)
     assert(!owned.unowned)
-    unowned: budget_lines(json.decode<BudgetFile>(planted.replace("BODIES", "1.0")) ?? panic("unowned budget file"), run, test_trace(), 1000)
+    unowned: budget_lines(json.decode<BudgetFile>(planted.replace("BODIES", "1.0")) !! panic("unowned budget file"), run, test_trace(), 1000)
     assert(unowned.unowned)
     assert_eq(unowned.lines[unowned.lines.len() - 1], "  over budget: P5 bodies: 3000000 ns vs 1000 ns budget (root: no owner card)")
 }
@@ -2748,10 +2756,10 @@ test_program: fn(id: String, default_wall: Int, single_digest: String) -> Progra
 }
 
 #Test("the full lane's gates and phase budgets fail closed, naming each over-budget phase's root") {
-    budget_file: json.decode<BudgetFile>("{{\"target\":{{\"column\":\"30M-wall\",\"lines_per_second\":30000000}},\"rows\":[{{\"id\":\"P1+P2\",\"phase\":\"read, lex, parse\",\"spans\":[\"sources\",\"load\"],\"budget\":{{\"1M\":400,\"30M-wall\":2.8}},\"owners\":[\"B\"]}},{{\"id\":\"P6\",\"phase\":\"other finalize\",\"spans\":[\"sema.finalize\"],\"exclude\":[\"sema.bodies\"],\"budget\":{{\"30M-wall\":1.7}},\"owners\":[\"C\"]}},{{\"id\":\"P15\",\"phase\":\"residual\",\"residual\":true,\"budget\":{{\"30M-wall\":2.2}},\"owners\":[\"D\"]}},{{\"id\":\"PX\",\"phase\":\"unbudgeted\",\"spans\":[\"emit\"],\"budget\":{{\"1M\":1}},\"owners\":[\"E\"]}}],\"outside_trace\":{{\"budget\":{{\"30M-wall\":3.3}},\"owners\":[\"F\"]}}}}") ?? panic("budget file")
-    cell: json.decode<AxisCell>("{{\"cache_lane\":\"clean\",\"programs\":[{{\"id\":\"bench300k\",\"threshold\":{{\"arm\":\"default\",\"wall_ns_lt\":2000000000}}}}],\"gates\":{{\"memory\":{{\"bench300k_peak_rss_bytes_max\":1073741824}}}}}}") ?? panic("cell")
+    budget_file: json.decode<BudgetFile>("{{\"target\":{{\"column\":\"30M-wall\",\"lines_per_second\":30000000}},\"rows\":[{{\"id\":\"P1+P2\",\"phase\":\"read, lex, parse\",\"spans\":[\"sources\",\"load\"],\"budget\":{{\"1M\":400,\"30M-wall\":2.8}},\"owners\":[\"B\"]}},{{\"id\":\"P6\",\"phase\":\"other finalize\",\"spans\":[\"sema.finalize\"],\"exclude\":[\"sema.bodies\"],\"budget\":{{\"30M-wall\":1.7}},\"owners\":[\"C\"]}},{{\"id\":\"P15\",\"phase\":\"residual\",\"residual\":true,\"budget\":{{\"30M-wall\":2.2}},\"owners\":[\"D\"]}},{{\"id\":\"PX\",\"phase\":\"unbudgeted\",\"spans\":[\"emit\"],\"budget\":{{\"1M\":1}},\"owners\":[\"E\"]}}],\"outside_trace\":{{\"budget\":{{\"30M-wall\":3.3}},\"owners\":[\"F\"]}}}}") !! panic("budget file")
+    cell: json.decode<AxisCell>("{{\"cache_lane\":\"clean\",\"programs\":[{{\"id\":\"bench300k\",\"threshold\":{{\"arm\":\"default\",\"wall_ns_lt\":2000000000}}}}],\"gates\":{{\"memory\":{{\"bench300k_peak_rss_bytes_max\":1073741824}}}}}}") !! panic("cell")
     ^failures: [String]{}
-    gate: cell_gate(cell, budget_file, test_program("bench300k", 1000000000, "b"), failures)
+    gate: cell_gate(cell, budget_file, test_program("bench300k", 1000000000, "b"), ^failures)
     assert_eq(gate.determinism, "fail")
     assert_eq(gate.memory, "pass")
     assert_eq(gate.threshold, "pass")
@@ -2766,14 +2774,14 @@ test_program: fn(id: String, default_wall: Int, single_digest: String) -> Progra
     assert_eq(checked.rows[2].actual_ns, 1000000000 - 500000000)
     assert_eq(checked.rows[3].status, "unbudgeted")
     assert_eq(checked.over.len(), 3)
-    slow: cell_gate(cell, budget_file, test_program("bench300k", 3000000000, "a"), failures)
+    slow: cell_gate(cell, budget_file, test_program("bench300k", 3000000000, "a"), ^failures)
     assert_eq(slow.determinism, "pass")
     assert_eq(slow.threshold, "fail")
 }
 
 #Test("the quick lane compares medians with the baseline and fails closed") {
     machine: Machine{cpu_model: "x", cores: 1, threads: 2, memory_bytes: 1, governor: "", kernel: "", hostname: ""}
-    ^program: test_program("bench30k", 2000000000, "a")
+    program: test_program("bench30k", 2000000000, "a")
     arms: [BaselineArm]{BaselineArm{arm: "default", wall_ns: 1800000000, peak_rss_bytes: 1, phases: [PhaseWall]{PhaseWall{kind: "load", wall_ns: 800000000}, PhaseWall{kind: "tiny", wall_ns: 1000000}, PhaseWall{kind: "gone", wall_ns: 900000000}}}}
     compiler: Compiler{path: "", sha256: "", identity: "", build_profile: ""}
     baseline: Baseline{schema: BASELINE_SCHEMA, recorded_from: compiler, commit: Commit{head: "", dirty: false}, machine: machine.copy(), programs: [BaselineProgram]{BaselineProgram{program: "bench30k", source_sha256: "s", arms: arms}}}
@@ -2858,7 +2866,7 @@ gate_rounds: fn(new_cpu: [Float], new_instructions: Int, new_bodies_ms: Int) -> 
     assert_eq(trace_counts("").instructions_u, None)
 }
 
-// A planted `jet perf attach --lens=counts` trace of a compile, its counts
+// A planted `jet perf attach --lens counts` trace of a compile, its counts
 // `instructions` and `cycles` as JSON.
 planted_counts: fn(instructions: String, cycles: String) -> String {
     "{{\"content\":{{\"profile\":{{}},\"receipt_sections\":[{{\"digest\":\"d\",\"name\":\"counts\",\"type_name\":\"JetPerfCounts\",\"value\":{{\"cpu_ns\":31877000000,\"cycles_u\":{cycles},\"errno\":null,\"instructions_u\":{instructions},\"paranoid\":2,\"peak_rss_bytes\":5120000000,\"reason\":null,\"scaled\":false,\"status\":\"counted\",\"wall_ns\":9000}}}}]}},\"schema\":\"jet.trace\",\"trace_id\":\"t\",\"version\":1}}"

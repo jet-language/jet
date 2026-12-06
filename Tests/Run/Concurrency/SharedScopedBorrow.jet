@@ -1,0 +1,47 @@
+// A `Shared<T>` handle named inside a scoped task form (`#Task(.Group)`,
+// `#Task`, `#Task(.Race)`, `#Task(.Any)`) is borrowed by the children, not
+// cloned: the form joins every child before it ends, so the owner's handle
+// outlives them and no reference count changes. There are no `h1`/`h2`
+// shadow handles to write. The lock inside still serializes the edits.
+package: {
+    name: "shared_scoped_borrow"
+    authority: { allow: [IO] }
+}
+
+Counter: struct {
+    hits: Int,
+}
+
+peek: fn(counter: Shared<Counter>) -> Int {
+    guard: counter.guard_read()
+    guard.value.hits
+}
+
+bump: fn(counter: Shared<Counter>) -> Int {
+    guard: counter.guard_edit()
+    guard.value.hits = guard.value.hits + 1
+    guard.value.hits
+}
+
+run: fn() {
+    counter: Shared{Counter{hits: 0}}
+    g: #Task(.Group) {
+        a: #Task bump(counter)
+        b: #Task bump(counter)
+        print("group joined {(a.join() !! -1) + (b.join() !! -1) > 0}")
+    }
+    print("after group {peek(counter)}")
+    both: #Task {bump(counter), bump(counter)} !! panic("#Task failed")
+    print("all {both[0] + both[1]} now {peek(counter)}")
+    first: #Task(.Race) {peek(counter), peek(counter)} !! panic("#Task(.Race) failed")
+    print("race {first}")
+    any: #Task(.Any) {peek(counter), peek(counter)} !! panic("#Task(.Any) failed")
+    print("any {any}")
+
+    // A handle declared inside the group is borrowed the same way.
+    inner: #Task(.Group) {
+        local: Shared{Counter{hits: 10}}
+        c: #Task bump(local)
+        print("inner {c.join() !! -1}")
+    }
+}

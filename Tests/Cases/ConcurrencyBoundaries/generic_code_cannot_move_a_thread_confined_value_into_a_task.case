@@ -2,7 +2,10 @@
 # knowing its type, so the call that settles the type argument answers for
 # it: a thread-confined `Cell<Int>` can't cross into the task (E1102 at the
 # call), and neither can one passed on through another generic function.
-# The program never builds, so nothing prints on any tier; a plain owned
+# A function type does not show what its lambda captures, so a lambda that
+# captures the cell answers for it the same way: handed to the generic
+# function, or taken by a task that calls a plain function with it.
+# The programs never build, so nothing prints on any tier; a plain owned
 # list crosses and runs.
 fixture: GenericCodeCannotMoveAThreadConfinedValueIntoATask.fixture
 env: NO_COLOR=1
@@ -29,3 +32,27 @@ stderr: ~ "`spawn_with` moves its `T` into a task" # the run stops at the same c
 step plain: jet run plain.jet
 exit: 0
 stdout: = "1\n"
+step closure: jet check closure.jet
+exit: 1
+stderr: ~ "Jet.ValueNotSendable" # the lambda holding the cell cannot cross either
+stderr: ~ "lambda captures `visits`, which can't leave its thread" # reported at the call that hands it to the task
+step closure_o0: jet run -O0 closure.jet
+exit: 1
+stdout: = ""
+stderr: ~ "lambda captures `visits`, which can't leave its thread" # the run stops at the same check
+step closure_o1: jet run -O1 closure.jet
+exit: 1
+stdout: = ""
+stderr: ~ "lambda captures `visits`, which can't leave its thread" # the run stops at the same check
+step closure_o2: jet run -O2 closure.jet
+exit: 1
+stdout: = ""
+stderr: ~ "lambda captures `visits`, which can't leave its thread" # the run stops at the same check
+step closure_task: jet check closure_task.jet
+exit: 1
+stderr: ~ "`bump` can't cross into a task" # the task takes the local bound to the lambda
+stderr: ~ "captures `visits`, which must stay on the thread that made it" # and with it the cell
+step closure_task_o0: jet run -O0 closure_task.jet
+exit: 1
+stdout: = ""
+stderr: ~ "`bump` can't cross into a task" # the run stops at the same check

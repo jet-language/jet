@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { int64_t tag; } Enum;
 typedef struct { const char *data; int64_t len, capacity; } Text;
 _Static_assert(sizeof(Enum) == 8, "shared native enum shell");
@@ -12,9 +13,9 @@ extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
 extern Enum *jet_rt_handle_clone_process_resource_limit(const Enum *);
 extern void jet_rt_handle_drop_process_resource_limit(Enum *);
 extern bool jet_rt_handle_eq_process_resource_limit(const Enum *, const Enum *);
-extern Text *jet_rt_handle_show_process_resource_limit(const Enum *);
-extern Text *jet_rt_handle_display_process_resource_limit(const Enum *);
-extern Text *jet_rt_handle_debug_process_resource_limit(const Enum *);
+JET_STRING_INTO(jet_rt_handle_show_process_resource_limit, const Enum *)
+JET_STRING_INTO(jet_rt_handle_display_process_resource_limit, const Enum *)
+JET_STRING_INTO(jet_rt_handle_debug_process_resource_limit, const Enum *)
 extern Enum *jet_rt_record_new_process_resource_limit_wall_time(void);
 extern Enum *jet_rt_record_new_process_resource_limit_cpu_time(void);
 extern Enum *jet_rt_record_new_process_resource_limit_memory(void);
@@ -32,10 +33,13 @@ static void observe_free(void *pointer, int64_t bytes, int64_t align) {
     ++intercepted;
     if (pointer == watched) { assert(bytes == 8 && align == 8); assert(++frees == 1); }
 }
-static void text(Text *owned, const char *expected) {
-    assert(owned->len == (int64_t)strlen(expected));
-    assert(memcmp(owned->data, expected, (size_t)owned->len) == 0);
-    jet_rt_string_drop(owned);
+// A rendering is a String value the caller owns; a variant's fixed name holds
+// no heap block (inline or static).
+static void text(JetString owned, const char *expected) {
+    assert(jet_string_len(&owned) == (int64_t)strlen(expected));
+    assert(memcmp(jet_string_data(&owned), expected, strlen(expected)) == 0);
+    assert(jet_string_owner(&owned) == 0);
+    jet_rt_string_drop((Text *)(void *)&owned);
 }
 int main(void) {
     assert(jet_rt_alloc_check_observe(0, (int64_t)(uintptr_t)observe_free) == 1);
@@ -70,11 +74,9 @@ int main(void) {
         }
         value.tag = (tag + 1) % 5;
         assert(clone->tag == tag && !jet_rt_handle_eq_process_resource_limit(&value, clone));
-        Text *show = jet_rt_handle_show_process_resource_limit(clone);
-        Text *display = jet_rt_handle_display_process_resource_limit(clone);
-        Text *dbg = jet_rt_handle_debug_process_resource_limit(clone);
-        assert(show != display && show != dbg && display != dbg);
-        text(show, human[tag]); text(display, human[tag]); text(dbg, debug[tag]);
+        text(jet_rt_handle_show_process_resource_limit(clone), human[tag]);
+        text(jet_rt_handle_display_process_resource_limit(clone), human[tag]);
+        text(jet_rt_handle_debug_process_resource_limit(clone), debug[tag]);
         watched = clone; frees = 0;
         jet_rt_handle_drop_process_resource_limit(clone);
         assert(frees == 1); watched = NULL;

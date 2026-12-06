@@ -1,0 +1,70 @@
+# Canonical target identity, consumed/produced links across receipt/proof/replay
+# records, and authenticated admission of sensitive records.
+requires: os:unix
+write: package.jet = "name: \"records_links\"\nversion: \"0.1.0\"\n"
+write: corpus.json = "{\"foreign_binding\":{\"boundary_digest\":\"boundary-v1\",\"source_identity\":\"source-v1\",\"replacement_identity\":\"replacement-v1\",\"tool_identity\":\"tool-v1\",\"target_identity\":\"target-v1\",\"coverage_digest\":\"coverage-v1\",\"assumptions\":[]},\"cases\":[{\"case_id\":\"s1\",\"input_id\":\"i1\",\"reference\":{\"answer\":42},\"candidate\":{\"answer\":42},\"declared_equal\":true}]}\n"
+write: main.jet = "use time: core.time\n\n#Test(\"clock\") {\n    _t: time.now()\n}\n"
+
+# Receipt and comparison links share canonical target identity.
+step compare: jet test-compare corpus.json
+exit: 0
+file: .jet/records/index.jsonl is-file
+file: .jet/records/index.jsonl ~ "\"kind\":\"evidence\"" # verify indexed evidence row
+file: .jet/records/index.jsonl ~ "\"kind\":\"comparison\"" # verify indexed comparison row
+file: .jet/records/index.jsonl ~ "\"kind\":\"receipt\"" # verify indexed receipt row
+file: .jet/records/index.jsonl ~ "\"consumed\":[{\"artifact_id\":\"test-compare-" # verify consumed link from comparison to evidence
+file: .jet/records/index.jsonl ~ "\"produced\":[{\"artifact_id\":" # verify produced link from receipt to comparison
+
+# Safe proof capture links produced replay and consumed evidence under canonical target identity.
+step capture_safe: jet prove main.jet --capture-replay
+exit: 0
+capture: safe_path = text stdout.after_first("REPLAY   captured ").line(0).trim
+file: {cap:safe_path} is-file
+capture: safe_id = text file.split("\"artifact_id\":\"", 1).split("\"", 0) {cap:safe_path}
+file: .jet/records/index.jsonl ~ "\"capture\":\"safe\"" # verify safe capture mode
+file: .jet/records/index.jsonl ~ "\"id\":\"{cap:safe_id}\",\"kind\":\"replay\"" # verify indexed replay id
+file: .jet/records/index.jsonl ~ "\"kind\":\"proof\"" # verify indexed proof row
+file: .jet/records/index.jsonl ~ "\"produced\":[{\"artifact_id\":\"{cap:safe_id}\",\"kind\":\"replay\"}]" # verify proof produced link to replay
+
+# Replaying an indexed replay links it into the proof record's consumed links.
+step replay_safe: jet prove main.jet --replay {cap:safe_id}
+exit: 0
+stdout: ~ "REPLAY   reproduced {cap:safe_id}" # verify replay reproduced line
+file: .jet/records/index.jsonl ~ "{\"artifact_id\":\"{cap:safe_id}\",\"kind\":\"replay\"}" # verify proof consumed link to replay
+
+# Unauthenticated sensitive capture (non-interactive or wrong consent phrase) is refused
+# and admits no sensitive record into the index.
+remove: main.jet
+write: rand_prog.jet = "use rnd: core.crypto.random\n\n#Test(\"rand\") {\n    _position: rnd.randbelow(1000) !! 0\n}\n"
+step sensitive_non_tty: jet prove rand_prog.jet --capture-sensitive
+exit: 1
+stderr: ~ "Jet.ReplaySensitiveData" # verify non-tty sensitive capture refusal
+file: .jet/records/index.jsonl !~ "\"capture\":\"sensitive\"" # verify unauthenticated sensitive record not admitted
+
+step sensitive_wrong_phrase: jet prove rand_prog.jet --capture-sensitive
+pty: true
+stdin: consent_wrong.stdin
+exit: 1
+stdout: ~ "Jet.ReplaySensitiveData" # verify wrong consent phrase refusal
+file: .jet/records/index.jsonl !~ "\"capture\":\"sensitive\"" # verify wrong consent admits no sensitive record
+
+# Authenticated TTY consent admits a sensitive replay marked capture="sensitive".
+step sensitive_consented: jet prove rand_prog.jet --capture-sensitive
+pty: true
+stdin: consent_ok.stdin
+exit: 0
+capture: sens_path = text stdout.after_first("REPLAY   captured ").line(0).trim
+capture: sens_id = text file.split("\"artifact_id\":\"", 1).split("\"", 0) {cap:sens_path}
+file: .jet/records/index.jsonl ~ "\"capture\":\"sensitive\"" # verify authenticated sensitive capture admitted
+file: .jet/records/index.jsonl ~ "\"id\":\"{cap:sens_id}\",\"kind\":\"replay\"" # verify indexed sensitive replay id
+
+# Tampering the index to forge capture="sensitive" on a safe replay fails closed on replay.
+remove: rand_prog.jet
+write: main.jet = "use time: core.time\n\n#Test(\"clock\") {\n    _t: time.now()\n}\n"
+capture: idx_before = text file.split("\"capture\":\"safe\",\"consumed\":[],\"engine\":\"jet-prove-v1\",\"id\":\"{cap:safe_id}\"", 0) .jet/records/index.jsonl
+capture: idx_after = text file.after_first("\"capture\":\"safe\",\"consumed\":[],\"engine\":\"jet-prove-v1\",\"id\":\"{cap:safe_id}\"") .jet/records/index.jsonl
+write: .jet/records/index.jsonl = "{cap:idx_before}\"capture\":\"sensitive\",\"consumed\":[],\"engine\":\"jet-prove-v1\",\"id\":\"{cap:safe_id}\"{cap:idx_after}"
+step forged_sensitive: jet prove main.jet --replay {cap:safe_id}
+exit: 1
+stderr: ~ "Jet.CorruptReplay" # verify tampered sensitive index row rejected
+stderr: ~ "capture mode disagrees" # verify capture mode mismatch reason

@@ -1,97 +1,282 @@
-// Private HTTP/1.x message-head grammar for `core.http`.
+// Private HTTP/1.x message-head grammars for `core.http` (RFC 9112): the
+// request head, the response head and one field line.
 //
-// Declares checked printable grammars for HTTP/1.x request heads, status-line
-// response heads, and header lines (RFC 9110 / 9112).
+// A head is read once through a sink into its start line's words and its
+// field lines, with no tree built. The grammars own the syntax: tokens,
+// single spaces, CRLF line ends and the bytes a value may hold. The callers
+// check what the words mean: methods, targets, versions, status codes, size
+// limits, and host and framing rules.
 use {
     core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
 }
 
-priv RequestHead: Grammar{"""
-    request_head : method=TOKEN ' ' target=TARGET ' ' version=VERSION lines+=req_header* ;
-    req_header   : CRLF name=TOKEN ':' val=FIELD_VAL? ;
+priv RequestHead: Grammar{
+        request_head : method=TOKEN ' ' target=WORD ' ' version=WORD fields+=request_field* ;
+        request_field : CRLF name=TOKEN ':' value=TEXT? ;
 
-    TOKEN     : [A-Za-z0-9!#$%&'*+\-.\^_`|~]+ ;
-    TARGET    : [^ \t\r\n]+ ;
-    VERSION   : 'HTTP/' [0-9] '.' [0-9] ;
-    FIELD_VAL : [\u{{20}}-\u{{7E}}\u{{80}}-\u{{FF}}\t]+ ;
-    CRLF      : '\r\n' ;
-"""}
+        TOKEN : [A-Za-z0-9!#$%&'*+\-.\^_`|~]+ ;
+        WORD  : [^\u{0}-\u{20}\u{7F}]+ ;
+        TEXT  : [^\u{0}-\u{8}\u{A}-\u{1F}\u{7F}]+ ;
+        CRLF  : '\r\n' ;
+}
 
-priv ResponseHead: Grammar{"""
-    response_head : version=VERSION ' ' code=STATUS (' ' reason=REASON?)? lines+=resp_header* ;
-    resp_header   : CRLF name=TOKEN ':' val=FIELD_VAL? ;
+priv ResponseHead: Grammar{
+        response_head : version=WORD ' ' status=WORD (' ' reason=TEXT?)? fields+=response_field* ;
+        response_field : CRLF name=TOKEN ':' value=TEXT? ;
 
-    VERSION   : 'HTTP/' [0-9] '.' [0-9] ;
-    STATUS    : [0-9] [0-9] [0-9] ;
-    REASON    : [\u{{21}}-\u{{7E}}\u{{80}}-\u{{FF}}] [\u{{20}}-\u{{7E}}\u{{80}}-\u{{FF}}\t]* ;
-    TOKEN     : [A-Za-z0-9!#$%&'*+\-.\^_`|~]+ ;
-    FIELD_VAL : [\u{{20}}-\u{{7E}}\u{{80}}-\u{{FF}}\t]+ ;
-    CRLF      : '\r\n' ;
-"""}
+        TOKEN : [A-Za-z0-9!#$%&'*+\-.\^_`|~]+ ;
+        WORD  : [^\u{0}-\u{20}\u{7F}]+ ;
+        TEXT  : [^\u{0}-\u{8}\u{A}-\u{1F}\u{7F}]+ ;
+        CRLF  : '\r\n' ;
+}
 
+priv FieldLine: Grammar{
+        field_line : name=TOKEN ':' value=TEXT? ;
+
+        TOKEN : [A-Za-z0-9!#$%&'*+\-.\^_`|~]+ ;
+        TEXT  : [^\u{0}-\u{8}\u{A}-\u{1F}\u{7F}]+ ;
+}
+
+/// One field line: its name, and its value without the spaces and tabs
+/// around it.
 ParsedHeader: struct {
     name: String,
     value: String,
 }
 
-ParsedRequestHead: struct {
-    method: String,
-    target: String,
-    version: String,
+/// A message head as read. `start_ok` is whether the start line read; the
+/// words are the method, target and version of a request, or the version
+/// and status code of a response, as far as they read. `fields_ok` is
+/// whether every field line after it read as well. A start line that read
+/// keeps its words even when a field line did not, so a caller can judge
+/// the start line first.
+ParsedHead: struct {
+    start_ok: Bool,
+    fields_ok: Bool,
+    // The length in bytes of the start line, read or not: up to its first
+    // CR or LF.
+    start_bytes: Int,
+    words: [String],
+    // Whether a space follows a response's status code; the reason, when
+    // any text follows that space.
+    reason_space: Bool,
+    reason: String?,
     headers: [ParsedHeader],
+    // The length in bytes of each field line, without its CRLF.
+    line_bytes: [Int],
 }
 
-ParsedResponseHead: struct {
-    version: String,
-    status: String,
-    reason: String,
-    headers: [ParsedHeader],
+// What a token of either head grammar is, for the one sink both share.
+priv HeadPart: enum {
+    Token,
+    Word,
+    Text,
+    Space,
+    LineEnd,
+    Other,
 }
 
-parse_request_head: fn(text: String) -> ParsedRequestHead? Never! {
-    head: if RequestHead.parse(text) == {
-        .Ok(parsed) -> parsed
-        .Err(_) -> return None
+priv request_part: fn(kind: Int) -> HeadPart {
+    token: RequestHeadToken.from_int(kind) !! RequestHeadToken.Eof
+    if token == {
+        .Token -> .Token
+        .Word -> .Word
+        .Text -> .Text
+        .Space -> .Space
+        .Crlf -> .LineEnd
+        .Eof | .Colon -> .Other
+    }
+}
+
+priv response_part: fn(kind: Int) -> HeadPart {
+    token: ResponseHeadToken.from_int(kind) !! ResponseHeadToken.Eof
+    if token == {
+        .Token -> .Token
+        .Word -> .Word
+        .Text -> .Text
+        .Space -> .Space
+        .Crlf -> .LineEnd
+        .Eof | .Colon -> .Other
+    }
+}
+
+// Byte spans of a head as its tokens arrive. Each field line holds a slot
+// in the span lists from its CRLF on; -1 marks a value not read.
+priv HeadSink: struct {
+    response: Bool,
+    word_starts: [Int],
+    word_ends: [Int],
+    spaces: Int,
+    reason_start: Int,
+    reason_end: Int,
+    name_starts: [Int],
+    name_ends: [Int],
+    value_starts: [Int],
+    value_ends: [Int],
+    line_ends: [Int],
+
+    impl GrammarSink {
+        open: fn(^self, _rule: Int) {}
+        close: fn(^self, _rule: Int) {}
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            part: if self.response { response_part(kind) } else { request_part(kind) }
+            last: self.line_ends.len() - 1
+            if part == .LineEnd {
+                self.name_starts.push(-1)
+                self.name_ends.push(-1)
+                self.value_starts.push(-1)
+                self.value_ends.push(-1)
+                self.line_ends.push(end)
+                return
+            }
+            if last < 0 {
+                if part == .Token || part == .Word {
+                    self.word_starts.push(start)
+                    self.word_ends.push(end)
+                } else if part == .Space {
+                    self.spaces += 1
+                } else if part == .Text {
+                    self.reason_start = start
+                    self.reason_end = end
+                }
+                return
+            }
+            if part == .Token {
+                self.name_starts[last] = start
+                self.name_ends[last] = end
+            } else if part == .Text {
+                self.value_starts[last] = start
+                self.value_ends[last] = end
+            }
+            self.line_ends[last] = end
+        }
+    }
+}
+
+priv head_sink: fn(response: Bool) -> HeadSink {
+    HeadSink{
+        response: response,
+        word_starts: [Int]{},
+        word_ends: [Int]{},
+        spaces: 0,
+        reason_start: -1,
+        reason_end: -1,
+        name_starts: [Int]{},
+        name_ends: [Int]{},
+        value_starts: [Int]{},
+        value_ends: [Int]{},
+        line_ends: [Int]{},
+    }
+}
+
+priv span_text: fn(bytes: [U8], start: Int, end: Int) -> String {
+    if start < 0 || end < start || end > bytes.len() { return "" }
+    String.from_bytes(bytes[start..<end]) !! panic("core.http.syntax.head.span_text: Core-built text is not UTF-8: {err:Debug}")
+}
+
+// The span with its leading and trailing spaces and tabs left out.
+priv value_text: fn(bytes: [U8], start: Int, end: Int) -> String {
+    if start < 0 { return "" }
+    ^from: start
+    ^to: end
+    loop from < to && (bytes[from] == (U8{32}) || bytes[from] == (U8{9})) { from += 1 }
+    loop to > from && (bytes[to - 1] == (U8{32}) || bytes[to - 1] == (U8{9})) { to -= 1 }
+    span_text(bytes, from, to)
+}
+
+/// Whether `text` is words joined by single spaces: no tab, no space at
+/// either end and no two spaces together, as a status line's reason is.
+single_spaced: fn(text: String) -> Bool {
+    bytes: text.bytes()
+    loop index in 0..<bytes.len() {
+        if bytes[index] == (U8{9}) { return false }
+        if bytes[index] == (U8{32}) && (index == 0 || index == bytes.len() - 1 || bytes[index - 1] == (U8{32})) {
+            return false
+        }
+    }
+    true
+}
+
+// The head a sink read, given how far the parse read: the end of its last
+// token, or -1 when it stopped on an error. A parse that stopped, or ended
+// before the text did, failed on the start line when no CRLF was read and
+// on a field line after.
+priv sink_head: fn(text: String, sink: HeadSink, read: Int) -> ParsedHead {
+    bytes: text.bytes()
+    whole: read == bytes.len()
+    lines: sink.line_ends.len()
+    start_ok: whole || lines > 0
+    ^start_bytes: 0
+    loop start_bytes < bytes.len() && bytes[start_bytes] != (U8{13}) && bytes[start_bytes] != (U8{10}) {
+        start_bytes += 1
+    }
+    ^words: [String]{}
+    loop index in 0..<sink.word_starts.len() {
+        words.push(span_text(bytes, sink.word_starts[index], sink.word_ends[index]))
     }
     ^headers: [ParsedHeader]{}
-    loop line in head.lines {
-        headers.push(ParsedHeader{name: line.name, value: line.val ?? ""})
-    }
-    Val(ParsedRequestHead{method: head.method, target: head.target, version: head.version, headers: headers})
-}
-
-parse_response_head: fn(text: String) -> ParsedResponseHead? Never! {
-    head: if ResponseHead.parse(text) == {
-        .Ok(parsed) -> parsed
-        .Err(_) -> return None
-    }
-    ^headers: [ParsedHeader]{}
-    loop line in head.lines {
-        headers.push(ParsedHeader{name: line.name, value: line.val ?? ""})
-    }
-    Val(ParsedResponseHead{version: head.version, status: head.code, reason: head.reason ?? "", headers: headers})
-}
-
-print_request_head: fn(text: String) -> String? Never! {
-    if RequestHead.parse(text) == {
-        .Ok(head) -> {
-            if head.print() == {
-                .Ok(printed) -> Val(printed)
-                .Err(_) -> None
-            }
+    ^line_bytes: [Int]{}
+    loop index in 0..<lines {
+        if sink.name_starts[index] >= 0 {
+            headers.push(ParsedHeader{
+                name: span_text(bytes, sink.name_starts[index], sink.name_ends[index]),
+                value: value_text(bytes, sink.value_starts[index], sink.value_ends[index]),
+            })
+            line_bytes.push(sink.line_ends[index] - sink.name_starts[index])
         }
-        .Err(_) -> None
+    }
+    reason: if start_ok && sink.reason_start >= 0 { Val(span_text(bytes, sink.reason_start, sink.reason_end)) } else { None }
+    ParsedHead{
+        start_ok: start_ok,
+        fields_ok: whole,
+        start_bytes: start_bytes,
+        words: words,
+        reason_space: start_ok && sink.spaces >= 2,
+        reason: reason,
+        headers: headers,
+        line_bytes: line_bytes,
     }
 }
 
-print_response_head: fn(text: String) -> String? Never! {
-    if ResponseHead.parse(text) == {
-        .Ok(head) -> {
-            if head.print() == {
-                .Ok(printed) -> Val(printed)
-                .Err(_) -> None
-            }
-        }
-        .Err(_) -> None
+/// Reads a request head: the request line and its field lines, joined by
+/// CRLF, without the blank line that ends the head.
+parse_request_head: fn(text: String) -> ParsedHead {
+    ^sink: head_sink(false)
+    read: if RequestHead.parse_into(text, ^sink) == {
+        .Ok(consumed) -> consumed
+        .Err(_) -> -1
     }
+    sink_head(text, sink, read)
+}
+
+/// Reads a response head: the status line and its field lines, joined by
+/// CRLF, without the blank line that ends the head.
+parse_response_head: fn(text: String) -> ParsedHead {
+    ^sink: head_sink(true)
+    read: if ResponseHead.parse_into(text, ^sink) == {
+        .Ok(consumed) -> consumed
+        .Err(_) -> -1
+    }
+    sink_head(text, sink, read)
+}
+
+/// Reads one field line, `name:value`, without its CRLF.
+parse_field_line: fn(text: String) -> ParsedHeader? {
+    line: FieldLine.parse(text) !! return None
+    bytes: (line.value ?? "").bytes()
+    Val(ParsedHeader{name: line.name, value: value_text(bytes, 0, bytes.len())})
+}
+
+print_request_head: fn(text: String) -> String? {
+    head: RequestHead.parse(text) !! return None
+    printed: head.print() !! return None
+    Val(printed)
+}
+
+print_response_head: fn(text: String) -> String? {
+    head: ResponseHead.parse(text) !! return None
+    printed: head.print() !! return None
+    Val(printed)
 }

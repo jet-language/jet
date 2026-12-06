@@ -20,12 +20,12 @@ Run a lesson from the repository root, for example `jet run Examples/Data/<Lesso
 - [EncodingCanonical](EncodingCanonical.jet) — Canonical CBOR and XML use the encoding core directly.
 - [EncodingStreamTypes](EncodingStreamTypes.jet) — Shared encoding values reachable from Jet.
 - [HandCodec](HandCodec.jet) — Hand-written and derived codecs share one public protocol.
-- [Migrations](Migrations/) — #Codable(published) structs + migration blocks.
+- [Migrations](Migrations/) — #Codable(published) structs + `Migration` bindings.
 - [SerdeGeneric](SerdeGeneric.jet) — generic #Codable.
 - [ShapeProjection](ShapeProjection.jet) — One shape fact feeds every projection.
-- [TableMigration](TableMigration.jet) — A typed table upgrades across a change to its row type through the type's one `migration` block.
+- [TableMigration](TableMigration.jet) — A typed table upgrades across a change to its row type through the type's one `Migration`.
 - [TableSecretField](TableSecretField.jet) — A typed table stores a `#Secret` field through the storage codec, and the wire codec leaves it off.
-- [TableSecretMigration](TableSecretMigration.jet) — A typed table's row with a `#Secret` field upgrades through the migration block and keeps the secret.
+- [TableSecretMigration](TableSecretMigration.jet) — A typed table's row with a `#Secret` field upgrades through its `Migration` and keeps the secret.
 - [UnionCodec](UnionCodec.jet) — An anonymous union encodes and decodes through its structural enum, alone and as a struct field, and a decoded union matches by member.
 - [Validate](Validate.jet)
 
@@ -60,6 +60,7 @@ Run a lesson from the repository root, for example `jet run Examples/Data/<Lesso
 - [Arithmetic](Dyn/Arithmetic.jet) — Dyn arithmetic and comparisons are checked while running.
 - [BytesDateTime](Dyn/BytesDateTime.jet) — Dyn.Bytes and Dyn.DateTime (owner direction, 2026-10-02): an instant with a fixed UTC offset, and raw bytes.
 - [Codecs](Dyn/Codecs.jet) — Dyn.Bytes and Dyn.DateTime in every codec: CBOR has native byte strings and date-time tags (0 and 1), TOML has native offset date-times, YAML has `!!binary`…
+- [CodecTraits](Dyn/CodecTraits.jet) — A Dyn is Encode and Decode through the impls Core writes for it, so a generic codec bound takes a tree like any codable struct, and every format module parses to that one Dyn.
 - [DecodeBytes](Dyn/DecodeBytes.jet) — A Bytes payload decodes into `[U8]`, built in code or read from CBOR, and a decode the compiler runs at build time reports the same words as the running program.
 - [DecodeKinds](Dyn/DecodeKinds.jet) — A decode failure names the Dyn variant it found, and every decoder uses the same word for it: the List and Map decodes, the scalar decodes, and the…
 - [DynAccessors](Dyn/DynAccessors.jet)
@@ -78,6 +79,7 @@ Run a lesson from the repository root, for example `jet run Examples/Data/<Lesso
 - [EncodingEETF](Formats/EncodingEETF.jet) — Standalone Erlang External Term Format (version 131): the one-way JSON view and the typed codec.
 - [EncodingXMLProjection](Formats/EncodingXMLProjection.jet) — Typed decode + focused tree helpers.
 - [EncodingXMLStream](Formats/EncodingXMLStream.jet)
+- [INIProfile](Formats/INIProfile.jet) — core.encoding.ini profile: a service configuration as a Dyn tree, a Codable struct and INI text again.
 - [TOML](Formats/TOML.jet) — core.encoding.toml — full TOML 1.0: `[table]` headers, arrays, typed scalars.
 - [XMLProfile](Formats/XMLProfile.jet) — core.encoding.xml profile: well-formed XML 1.0 data parsing.
 - [YAML](Formats/YAML.jet) — core.encoding.yaml — full YAML 1.2 core: block + flow, sequences, typed scalars.
@@ -92,7 +94,7 @@ Run a lesson from the repository root, for example `jet run Examples/Data/<Lesso
 - [JSONDuplicateKeys](JSON/JSONDuplicateKeys.jet)
 - [JSONIntegerFidelity](JSON/JSONIntegerFidelity.jet) — JSON keeps full integer values through dynamic and typed Codable paths, rejects trailing commas, and decodes unit enum wires.
 - [JSONLRecords](JSON/JSONLRecords.jet) — JSONL record boundaries over text you already hold (`jsonl.parse`, `jsonl.first`): one complete JSON value per line, `\r\n` accepted, blank lines skipped.
-- [JSONParseLimits](JSON/JSONParseLimits.jet) — json.parse_with_limits: the caller chooses the input-size and nesting bounds instead of EncodingLimits.safe() (16 MiB, depth 256).
+- [JSONParseLimits](JSON/JSONParseLimits.jet) — json.parse and json.decode with limits:: the caller chooses input-size and nesting bounds instead of EncodingLimits.safe() (16 MiB, depth 256).
 - [JSONPatch](JSON/JSONPatch.jet) — json.patch: RFC 6902 JSON Patch applied atomically.
 - [JSONPointer](JSON/JSONPointer.jet) — json.pointer: RFC 6901 selection over a parsed Dyn.
 - [JSONSelective](JSON/JSONSelective.jet)

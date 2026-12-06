@@ -114,10 +114,10 @@ AGENTS.md ("Dogfood the debugger and profiler") binds this: Jet code is debugged
 |Where does it crash, and with what values?|`jet debug prog.jet -- args` (stops at the fault; `bt`, `locals`, `print EXPR`)|
 |Why does this line compute the wrong value?|`jet debug --break prog.jet:LINE prog.jet`, then `print`, `step`, `watch`|
 |A running or hung process|`jet debug --attach PID`|
-|A failure that happens once in N runs|record it with `jet debug --record=NAME …`, then step back through it with `--replay=NAME` (`back`, `jump N`)|
+|A failure that happens once in N runs|record it with `jet debug --record NAME …`, then step back through it with `--replay NAME` (`back`, `jump N`)|
 |From an editor|`jet debug --dap`|
 |Where does the time go?|`jet perf run prog.jet` writes a `.jettrace`; `jet perf view` shows it|
-|Which line, sped up, would help most?|`jet perf run --lens=causal prog.jet`|
+|Which line, sped up, would help most?|`jet perf run --lens causal prog.jet`|
 |What did a change cost?|`jet perf compare before.jettrace after.jettrace`|
 |A slow test|`jet perf test …`|
 |A running service|`jet perf attach PID`|

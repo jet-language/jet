@@ -6,47 +6,67 @@
 // core.encoding's ReceiptAttach body; no source constructor or `core.receipt`
 // module exists.
 use jet_foundation.[
+    ast_over_name_text,
+    ast_name_text,
+    NameTable,
     BodyHandleOp,
     AccessConvention,
     CallArg,
     Diagnostic,
-    Expr,
     MARKER_CODABLE,
     MARKER_RECEIPT,
     Marker,
     Span,
     StructDef,
     Type,
-    expr_span,
     sha256_bytes,
     sha256_hex_bytes,
     type_name,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_expr_span,
+    ast_over_expr_str,
+    TYPE_ID_STRING,
+    TYPE_ID_UNIT,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_none,
+    types_syntax,
+    types_view,
+    ast_view_owned,
 ]
 
 // The record's live `#Receipt` marker.
-sema_receipt_marker: fn(definition: StructDef) -> Marker? Never! {
+sema_receipt_marker: fn(ast_names: NameTable, definition: StructDef) -> Marker? {
     loop marker in definition.type_markers {
-        if marker.name == MARKER_RECEIPT && !marker.negated -> return Val(marker)
+        if ast_name_text(ast_names, marker.name) == MARKER_RECEIPT && !marker.negated { return Val(marker.copy()) }
     }
     None
 }
 
-sema_receipt_codable: fn(definition: StructDef) -> Bool Never! {
+sema_receipt_codable: fn(ast_names: NameTable, definition: StructDef) -> Bool {
     loop marker in definition.type_markers {
-        if marker.name == MARKER_CODABLE && !marker.negated -> return true
+        if ast_name_text(ast_names, marker.name) == MARKER_CODABLE && !marker.negated { return true }
     }
     false
 }
 
 // The marker's one compile-time string argument.
-sema_receipt_marker_name: fn(marker: Marker) -> String? Never! {
-    if marker.ct == .Val(value) -> return if value == .Str(text) -> Val(text) else -> None
-    if marker.args.len() != 1 -> return None
+sema_receipt_marker_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker) -> String? {
+    if marker.ct == .Val(value) { return if value == .Str(text) { Val(text) } else { None } }
+    if marker.args.len() != 1 { return None }
     if marker.args[0] == .Expr(expression) {
-        if expression == .Str(parts, _, _) {
-            if parts.len() == 0 -> return Val("")
+        if ast_over_expr_kind(tables, own, expression) == .Str {
+            str_view: ast_over_expr_str(tables, own, expression)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            parts: ast_view_owned(str_view.parts)
+            if parts.len() == 0 { return Val("") }
             if parts.len() == 1 {
-                if parts[0] == .Lit(text) -> return Val(text)
+                if parts[0] == .Lit(text) { return Val(ast_over_name_text(ast_names, own, text)) }
             }
         }
     }
@@ -54,16 +74,16 @@ sema_receipt_marker_name: fn(marker: Marker) -> String? Never! {
 }
 
 // Non-empty, at most 128 bytes, no control character and no path separator.
-sema_receipt_section_name_valid: fn(name: String) -> Bool Never! {
+sema_receipt_section_name_valid: fn(name: String) -> Bool {
     bytes: name.bytes()
-    if bytes.len() == 0 || bytes.len() > 128 -> return false
+    if bytes.len() == 0 || bytes.len() > 128 { return false }
     loop index in 0..<bytes.len() {
         code: Int{bytes[index]}
-        if code < 32 || code == 127 || code == 47 || code == 92 -> return false
+        if code < 32 || code == 127 || code == 47 || code == 92 { return false }
         // U+0080..U+009F (C1 controls) encode as C2 80..C2 9F.
         if code == 194 && index + 1 < bytes.len() {
             following: Int{bytes[index + 1]}
-            if following >= 128 && following <= 159 -> return false
+            if following >= 128 && following <= 159 { return false }
         }
     }
     true
@@ -71,13 +91,13 @@ sema_receipt_section_name_valid: fn(name: String) -> Bool Never! {
 
 // A `#Receipt` declaration must be `#Codable` and name its section with one
 // valid compile-time string.
-sema_receipt_validate_declaration: fn(definition: StructDef, diagnostics: ^[Diagnostic]) {
-    marker: sema_receipt_marker(definition) ?? return
-    if !sema_receipt_codable(definition) {
-        diagnostics.push(sema_error("E2411", marker.span, "receipt section type `{definition.name}` must be `#Codable`", "typed receipt sections use the shared Codable wire contract", "add `#Codable` beside `#Receipt`"))
+sema_receipt_validate_declaration: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, definition: StructDef, diagnostics: ^[Diagnostic]) {
+    marker: sema_receipt_marker(ast_names, definition) ?? return
+    if !sema_receipt_codable(ast_names, definition) {
+        diagnostics.push(sema_error("E2411", marker.span, "receipt section type `{ast_over_name_text(ast_names, own, definition.name)}` must be `#Codable`", "typed receipt sections use the shared Codable wire contract", "add `#Codable` beside `#Receipt`"))
         return
     }
-    name: sema_receipt_marker_name(marker) ?? {
+    name: sema_receipt_marker_name(ast_names, tables, own, marker) ?? {
         diagnostics.push(sema_error("E0103", marker.span, "`#Receipt` requires one compile-time string name", "receipt section identity is fixed at declaration time", "write `#Receipt(\"name\")`"))
         return
     }
@@ -87,61 +107,62 @@ sema_receipt_validate_declaration: fn(definition: StructDef, diagnostics: ^[Diag
 }
 
 // The section name of a valid `#Receipt` declaration.
-sema_receipt_section_name: fn(definition: StructDef) -> String? Never! {
-    marker: sema_receipt_marker(definition) ?? return None
-    if !sema_receipt_codable(definition) -> return None
-    name: sema_receipt_marker_name(marker) ?? return None
-    if !sema_receipt_section_name_valid(name) -> return None
+sema_receipt_section_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, definition: StructDef) -> String? {
+    marker: sema_receipt_marker(ast_names, definition) ?? return None
+    if !sema_receipt_codable(ast_names, definition) { return None }
+    name: sema_receipt_marker_name(ast_names, tables, own, marker) ?? return None
+    if !sema_receipt_section_name_valid(name) { return None }
     Val(name)
 }
 
 // SHA-256 of the declared type name, a NUL, then `name:Type;` for each stored
 // field in declaration order.
-sema_receipt_schema_digest: fn(definition: StructDef) -> String Never! {
+sema_receipt_schema_digest: fn(ast_names: NameTable, definition: StructDef) -> String {
     ^schema: [U8]{}
-    schema.extend(definition.name.bytes())
+    schema.extend(ast_name_text(ast_names, definition.name).bytes())
     schema.push(U8{0})
     loop field in definition.fields {
-        if field.computed != None -> next
-        schema.extend("{field.name}:{type_name(field.ty)};".bytes())
+        if field.computed != None { skip }
+        schema.extend("{ast_name_text(ast_names, field.name)}:{type_name(field.ty)};".bytes())
     }
-    sha256_hex_bytes(sha256_bytes(schema[0..<schema.len()]))
+    sha256_hex_bytes(sha256_bytes(schema))
 }
 
 // The struct declaration a checked payload type names.
-sema_receipt_payload_struct: fn(ty: Type, check: SemaBodyCheck) -> StructDef? Never! {
-    graph: check.program.registration_graph
-    row: sema_type_resolve_nominal_row(graph, ty, check.environment.module_identity) ?? return None
+sema_receipt_payload_struct: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> StructDef? {
+    graph: program.registration_graph
+    row: sema_type_resolve_nominal_row(^type_delta, graph, ty, environment.module_identity) ?? return None
     // Matched in place: a pattern on the indexed path copies the whole item.
     nominal: graph.modules[row.module_index].nominals[row.row]
     if nominal.source == .SourceAST(item) {
-        if item == .Struct(definition) -> return Val(definition)
+        if item == .Struct(definition) { return Val(definition.copy()) }
     }
     None
 }
 
-sema_receipt_text: fn(text: String, span: Span) -> TExpr Never! {
-    sema_tree_node(Type.String, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: text}}}, span)
+sema_receipt_text: fn(type_table: Interner, type_delta: [InternerDelta], text: String, span: Span) -> TExpr {
+    sema_tree_node(type_table, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: text.copy()}}}, span)
 }
 
 // `receipt.attach(value)` while no local binding named `receipt` exists.
-sema_receipt_try_attach: fn(receiver: Expr, method: String, span: Span, args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if method != "attach" -> return SemaMethodSpecialCheck{handled: false, value: None}
-    receiver_name: if receiver == .Ident(name, _, _) -> name else -> ""
+sema_receipt_try_attach: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, span: Span, args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if method != "attach" { return SemaMethodSpecialCheck{handled: false, value: None} }
+    receiver_name: if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident { sema_name_text(program, check.context, ast_over_expr_ident(tables, check.tables_own, receiver).name) } else { "" }
     if receiver_name != "receipt" || sema_scope_resolve_index(check.scopes, "receipt") != None {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if args.len() != 1 {
         check.diagnostics.push(sema_error("E0103", span, "`receipt.attach` takes exactly one argument", "one typed value becomes one named receipt section", "write `receipt.attach(value)`"))
-        loop argument in args -> ^_: sema_check_expression(argument.expr, None, check)
+        loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    payload_span: expr_span(args[0].expr)
+    payload_span: ast_over_expr_span(tables, check.tables_own, args[0].expr)
     check.scopes.ownership_call_depth += 1
-    ^checked: sema_check_expression(args[0].expr, None, check)
+    checked: sema_check_expression(^type_delta, tables, args[0].expr, type_none(), program, environment, ^check)
     check.scopes.ownership_call_depth -= 1
     payload: checked ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    payload_name: if payload.ty == {
+    payload_name: if types_view(program.registration_graph.interner, type_delta, payload.ty) == {
+        .Never -> "Never"
         .Named(name) -> name
         .Apply(name, _) -> name
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
@@ -150,23 +171,24 @@ sema_receipt_try_attach: fn(receiver: Expr, method: String, span: Span, args: [C
         check.diagnostics.push(sema_error("E2411", payload_span, "receipt sections require a named `#Receipt` type", "the section schema and wire encoder are declaration-owned", "declare a `#Codable` record with `#Receipt(\"name\")`"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    definition: sema_receipt_payload_struct(payload.ty, check)
+    definition: sema_receipt_payload_struct(^type_delta, payload.ty, program, environment, check)
     ^section: String?{None}
-    if definition == .Val(found) -> section = sema_receipt_section_name(found)
+    if definition == .Val(found) { section = sema_receipt_section_name(program.registration_graph.interner.names, tables, check.tables_own, found) }
     if section == None {
-        check.diagnostics.push(sema_error("E2411", payload_span, "type `{type_name(payload.ty)}` is not a `#Receipt` section", "receipt attachment accepts only declaration-owned typed sections", "add `#Receipt(\"name\")` and `#Codable` to the record"))
+        check.diagnostics.push(sema_error("E2411", payload_span, "type `{type_name(types_syntax(program.registration_graph.interner, type_delta, payload.ty))}` is not a `#Receipt` section", "receipt attachment accepts only declaration-owned typed sections", "add `#Receipt(\"name\")` and `#Codable` to the record"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    if !sema_serde_type_is_admissible(check.environment.*, check.program.*, payload.ty, SemaSerdeDirection.Encode) {
-        check.diagnostics.push(sema_error("E0905", payload_span, "`{type_name(payload.ty)}` does not implement `Encode`", "a receipt section is the value's canonical encoding", "derive `Codable` on this type, or write its Encode implementation"))
+    if !sema_codec_trait_satisfied(^type_delta, environment, program, payload.ty, SemaCodecDirection.Encode) {
+        check.diagnostics.push(sema_error("E0905", payload_span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, payload.ty))}` does not implement `Encode`", "a receipt section is the value's canonical encoding", "derive `Codable` on this type, or write its Encode implementation"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    if !sema_ownership_check_call_receiver(check, args[0].expr, AccessConvention.Read, payload_span) {
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, args[0].expr, AccessConvention.Read, payload_span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     declared: definition ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    encoded: sema_tree_node(sema_dyn_type(), TExprKind.HandleMethod{receiver: payload, operation: BodyHandleOp.SerdeEncode{stored: false}, args: [TExpr]{}}, payload_span)
-    values: [TExpr]{encoded, sema_receipt_text(section ?? "", span), sema_receipt_text(declared.name, span), sema_receipt_text(sema_receipt_schema_digest(declared), span)}
-    value: sema_call_core_role_source(SEMA_CORE_ROLE_RECEIPT_ATTACH, values, Type.Named{name: "Unit"}, span, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    _df_185_1: sema_dyn_type(program.registration_graph.interner, ^type_delta)
+    encoded: sema_tree_node(program.registration_graph.interner, type_delta, _df_185_1, TExprKind.HandleMethod{receiver: payload, operation: BodyHandleOp.SerdeEncode{stored: false}, args: [TExpr]{}}, payload_span)
+    values: [TExpr]{encoded, sema_receipt_text(program.registration_graph.interner, type_delta, section ?? "", span), sema_receipt_text(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, declared.name), span), sema_receipt_text(program.registration_graph.interner, type_delta, sema_receipt_schema_digest(program.registration_graph.interner.names, declared), span)}
+    value: sema_call_core_role_source(^type_delta, SEMA_CORE_ROLE_RECEIPT_ATTACH, values, TYPE_ID_UNIT, span, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }

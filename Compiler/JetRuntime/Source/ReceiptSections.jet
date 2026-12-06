@@ -31,7 +31,7 @@ receipt_section_attach: fn(tree: I64, section: I64, type_name: I64, schema: I64)
         return
     }
     found: rt_env_get(env_name_jet_receipt_digest())
-    parent: if (found == I64{0}) -> jet_rt_string_builder_finish(jet_rt_string_builder_new()) else -> found
+    parent: if (found == I64{0}) { jet_rt_string_builder_new() } else { found }
     if receipt_section_valid(tree, section, type_name, schema, claim, parent) {
         receipt_section_store(tree, section, type_name, schema, directory, claim, parent)
     }
@@ -50,7 +50,7 @@ receipt_section_stop_with: fn(head: I64, value: I64, tail: I64) {
     jet_rt_string_builder_push(text, head)
     jet_rt_string_builder_push(text, value)
     jet_rt_string_builder_push(text, tail)
-    message: jet_rt_string_builder_finish(text)
+    message: text
     receipt_section_stop(message)
     jet_rt_string_drop(message)
 }
@@ -58,10 +58,10 @@ receipt_section_stop_with: fn(head: I64, value: I64, tail: I64) {
 // 64 lowercase hex digits.
 receipt_section_digest_ok: fn(value: I64) -> Bool {
     if (rt_text_len(value) != I64{64}) { return false }
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     ^at: I64{0}
     loop at < (I64{64}) {
-        byte: rt_text_byte(wrapping(data + at))
+        byte: rt_text_byte(wrapping(data_value + at))
         if !((byte >= I64{48} && byte <= I64{57}) || (byte >= I64{97} && byte <= I64{102})) {
             return false
         }
@@ -75,15 +75,15 @@ receipt_section_digest_ok: fn(value: I64) -> Bool {
 receipt_section_name_ok: fn(value: I64, limit: I64) -> Bool {
     length: rt_text_len(value)
     if (length == I64{0} || length > limit) { return false }
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     ^at: I64{0}
     loop at < length {
-        byte: rt_text_byte(wrapping(data + at))
+        byte: rt_text_byte(wrapping(data_value + at))
         if (byte < I64{32} || byte == I64{127} || byte == I64{47} || byte == I64{92}) {
             return false
         }
         if (byte == I64{194} && at + I64{1} < length) {
-            next_byte: rt_text_byte(wrapping(data + at + I64{1}))
+            next_byte: rt_text_byte(wrapping(data_value + at + I64{1}))
             if (next_byte >= I64{128} && next_byte <= I64{159}) { return false }
         }
         at += I64{1}
@@ -129,26 +129,26 @@ receipt_section_render: fn(target: I64, tree: I64) {
     }
     value: rt_text_word(wrapping(tree + DYN_PAYLOAD))
     length: rt_text_word(wrapping(value + DATA_SEQUENCE_LENGTH))
-    data: rt_text_word(wrapping(value + DATA_SEQUENCE_DATA))
+    data_value: rt_text_word(wrapping(value + DATA_SEQUENCE_DATA))
     if (kind == DYN_ARRAY) {
         rt_text_push_word(target, I64{91}, I64{1})
         ^at: I64{0}
         loop at < length {
             if (at != I64{0}) { rt_text_push_word(target, I64{44}, I64{1}) }
-            receipt_section_render(target, rt_text_word(wrapping(data + at * DYN_ELEMENT_BYTES)))
+            receipt_section_render(target, rt_text_word(wrapping(data_value + at * DYN_ELEMENT_BYTES)))
             at += I64{1}
         }
         rt_text_push_word(target, I64{93}, I64{1})
         return
     }
-    order: jet_rt_alloc(if (length == I64{0}) -> I64{8} else -> length * I64{8}, I64{8})
+    order: jet_rt_alloc(if (length == I64{0}) { I64{8} } else { length * I64{8} }, I64{8})
     ^at: I64{0}
     loop at < length {
-        entry: wrapping(data + at * DYN_ENTRY_BYTES)
+        entry: wrapping(data_value + at * DYN_ENTRY_BYTES)
         ^slot: at
         loop slot > (I64{0}) {
             previous: rt_text_word(wrapping(order + (slot - I64{1}) * I64{8}))
-            if (jet_rt_string_compare(rt_text_word(wrapping(previous + DYN_ENTRY_KEY)), rt_text_word(wrapping(entry + DYN_ENTRY_KEY))) <= I64{0}) {
+            if (jet_rt_string_compare(wrapping(previous + DYN_ENTRY_KEY), wrapping(entry + DYN_ENTRY_KEY)) <= I64{0}) {
                 break
             }
             fd_put(order, slot * I64{8}, previous)
@@ -162,13 +162,13 @@ receipt_section_render: fn(target: I64, tree: I64) {
     loop at < length {
         if (at != I64{0}) { rt_text_push_word(target, I64{44}, I64{1}) }
         entry: rt_text_word(wrapping(order + at * I64{8}))
-        dyn_quote(target, rt_text_word(wrapping(entry + DYN_ENTRY_KEY)))
+        dyn_quote(target, wrapping(entry + DYN_ENTRY_KEY))
         rt_text_push_word(target, I64{58}, I64{1})
         receipt_section_render(target, rt_text_word(wrapping(entry + DYN_ENTRY_VALUE)))
         at += I64{1}
     }
     rt_text_push_word(target, I64{125}, I64{1})
-    jet_rt_free(order, if (length == I64{0}) -> I64{8} else -> length * I64{8}, I64{8})
+    jet_rt_free(order, if (length == I64{0}) { I64{8} } else { length * I64{8} }, I64{8})
 }
 
 // One frame: the value's byte length as a big-endian u64, then its bytes.
@@ -201,14 +201,14 @@ receipt_section_join: fn(head: I64, separator: I64, tail: I64) -> I64 {
     jet_rt_string_builder_push(text, head)
     jet_rt_string_builder_push(text, separator)
     jet_rt_string_builder_push(text, tail)
-    jet_rt_string_builder_finish(text)
+    text
 }
 
 receipt_section_store: fn(tree: I64, section: I64, type_name: I64, schema: I64, directory: I64, claim: I64, parent: I64) {
     rendered: jet_rt_string_builder_new()
     receipt_section_render(rendered, tree)
     rt_text_push_word(rendered, I64{10}, I64{1})
-    payload: jet_rt_string_builder_finish(rendered)
+    payload: rendered
     if (rt_text_len(payload) > RECEIPT_SECTION_BYTES) {
         jet_rt_string_drop(payload)
         receipt_section_stop_with(rt_static_text("receipt section `"), section, rt_static_text("` is too large (maximum 67108864 bytes)"))
@@ -217,12 +217,12 @@ receipt_section_store: fn(tree: I64, section: I64, type_name: I64, schema: I64, 
     payload_digest: process_execution_hash(payload)
     record_builder: receipt_section_frames(rt_static_text("jet-receipt-section-record-v1"), claim, parent, section, type_name, schema, payload_digest)
     receipt_section_frame(record_builder, payload)
-    record: jet_rt_string_builder_finish(record_builder)
-    identity: jet_rt_string_builder_finish(receipt_section_frames(rt_static_text("jet-receipt-section-id-v1"), claim, parent, section, type_name, schema, payload_digest))
+    record: record_builder
+    identity: receipt_section_frames(rt_static_text("jet-receipt-section-id-v1"), claim, parent, section, type_name, schema, payload_digest)
     record_id: process_execution_hash(identity)
     jet_rt_string_drop(identity)
     jet_rt_string_drop(payload_digest)
-    lane: receipt_section_join(directory, rt_static_text("/"), if (rt_text_len(parent) == I64{0}) -> rt_static_text("staged") else -> rt_static_text("sections"))
+    lane: receipt_section_join(directory, rt_static_text("/"), if (rt_text_len(parent) == I64{0}) { rt_static_text("staged") } else { rt_static_text("sections") })
     target_dir: receipt_section_join(lane, rt_static_text("/"), claim)
     jet_rt_string_drop(lane)
     if receipt_section_capacity(target_dir, rt_text_len(payload)) {
@@ -264,19 +264,19 @@ receipt_section_capacity: fn(directory: I64, payload_bytes: I64) -> Bool {
     ^stop: I64{0}
     loop stop == (I64{0}) {
         listed: host_call(I64{217}, fd, buffer, FILES_DIRENT_BYTES)
-        if (listed == I64{-4}) { next }
+        if (listed == I64{-4}) { skip }
         if (listed <= I64{0}) { break }
         ^at: I64{0}
         loop at < listed {
             record: wrapping(buffer + at)
             at += rt_text_byte(wrapping(record + I64{16})) | (rt_text_byte(wrapping(record + I64{17})) << I64{8})
             entry: wrapping(record + I64{19})
-            if files_dot_entry(entry) -> next
+            if files_dot_entry(entry) { skip }
             path_text: jet_rt_string_builder_new()
             jet_rt_string_builder_push(path_text, directory)
             rt_text_push_word(path_text, I64{47}, I64{1})
             rt_text_append(path_text, entry, files_c_len(entry))
-            path: jet_rt_string_builder_finish(path_text)
+            path: path_text
             child: fd_c_path(path)
             result: receipt_section_lstat(child, facts)
             fd_c_path_drop(child, path)
@@ -289,7 +289,7 @@ receipt_section_capacity: fn(directory: I64, payload_bytes: I64) -> Bool {
                 stop = rt_static_text("receipt section record is not a regular file")
                 break
             }
-            if (rt_text_byte(entry) == I64{46}) { next }
+            if (rt_text_byte(entry) == I64{46}) { skip }
             count += I64{1}
             total = wrapping(total + rt_text_word(wrapping(facts + I64{56})))
         }
@@ -333,11 +333,11 @@ receipt_section_directory_at: fn(name: I64, length: I64, facts: I64) -> Bool {
         boundary: at == length || rt_text_byte(wrapping(name + at)) == I64{47}
         if !boundary {
             at += I64{1}
-            next
+            skip
         }
         // `end` is the prefix length: the root itself for a leading slash; an
         // empty component (a repeated or trailing slash) checks nothing new.
-        end: if (at == I64{0}) -> I64{1} else -> at
+        end: if (at == I64{0}) { I64{1} } else { at }
         empty: at != I64{0} && rt_text_byte(wrapping(name + at - I64{1})) == I64{47}
         if (!empty && end <= length) {
             saved: rt_text_byte(wrapping(name + end))
@@ -355,9 +355,7 @@ receipt_section_directory_at: fn(name: I64, length: I64, facts: I64) -> Bool {
                     safe = false
                     break
                 }
-                // mkdir: trap_syscall, not host_call, whose read recorder
-                // allocates (and records no mkdir).
-                made: trap_syscall(I64{83}, name, I64{448}, I64{0}, I64{0}, I64{0}, I64{0})
+                made: host_call(I64{83}, name, I64{448}, I64{0})
                 if (made != I64{0} && made != I64{-17}) {
                     safe = false
                     break
@@ -370,13 +368,11 @@ receipt_section_directory_at: fn(name: I64, length: I64, facts: I64) -> Bool {
     safe
 }
 
-receipt_section_write_all: fn(fd: I64, data: I64, length: I64) -> Bool {
+receipt_section_write_all: fn(fd: I64, data_value: I64, length: I64) -> Bool {
     ^written: I64{0}
     loop written < length {
-        // write: trap_syscall, not host_call, whose read recorder allocates
-        // (and records no write).
-        result: trap_syscall(I64{1}, fd, wrapping(data + written), length - written, I64{0}, I64{0}, I64{0})
-        if (result == I64{-4}) { next }
+        result: host_call(I64{1}, fd, wrapping(data_value + written), length - written)
+        if (result == I64{-4}) { skip }
         if (result <= I64{0}) { return false }
         written += result
     }
@@ -392,7 +388,7 @@ receipt_section_same: fn(name: I64, bytes: I64) -> Bool {
     ^filled: I64{0}
     loop filled <= length {
         result: host_call(I64{0}, fd, wrapping(buffer + filled), length + I64{1} - filled)
-        if (result == I64{-4}) { next }
+        if (result == I64{-4}) { skip }
         if (result <= I64{0}) { break }
         filled += result
     }
@@ -417,7 +413,7 @@ receipt_section_publish: fn(directory: I64, record_id: I64, record: I64) {
     rt_text_push_number(staged_text, host_pid())
     rt_text_push_word(staged_text, I64{46}, I64{1})
     rt_text_push_number(staged_text, nanos)
-    staged: jet_rt_string_builder_finish(staged_text)
+    staged: staged_text
     published: receipt_section_join(directory, rt_static_text("/"), record_id)
     staged_name: fd_c_path(staged)
     published_name: fd_c_path(published)
@@ -427,11 +423,11 @@ receipt_section_publish: fn(directory: I64, record_id: I64, record: I64) {
         ^flushed: receipt_section_write_all(fd, rt_text_data(record), rt_text_len(record))
         if flushed {
             ^synced: I64{-4}
-            loop synced == (I64{-4}) -> synced = host_call(I64{74}, fd, I64{0}, I64{0})
+            loop synced == (I64{-4}) { synced = host_call(I64{74}, fd, I64{0}, I64{0}) }
             flushed = synced == I64{0}
         }
         ^_: host_call(I64{3}, fd, I64{0}, I64{0})
-        if !flushed -> failure = rt_static_text("could not flush receipt section") else {
+        if !flushed { failure = rt_static_text("could not flush receipt section") } else {
             linked: host_call(I64{86}, staged_name, published_name, I64{0})
             if (linked == I64{-17}) {
                 if !receipt_section_same(published_name, record) {

@@ -13,9 +13,9 @@ use {
 // A sink holding only its `[` header (a file trace) or nothing (`human`, the
 // readable stream).
 blocks_test_sink: fn(path: String, human: Bool{false}) -> JetCLITraceSink {
-    blocks_files.write(path, if human -> "" else -> "[\n") ?? panic("write the trace header: {err}")
+    blocks_files.write(path, if human { "" } else { "[\n" }) !! panic("write the trace header: {err:Debug}")
     JetCLITraceSink{
-        target: path,
+        target: path.copy(),
         human: human,
         start_us: 0,
         start_unix_us: 0,
@@ -24,7 +24,7 @@ blocks_test_sink: fn(path: String, human: Bool{false}) -> JetCLITraceSink {
         phase_counters: false,
         state: Shared{JetCLITraceState{
             writing: true,
-            writer: blocks_files.append(path) ?? panic("open the trace: {err}"),
+            writer: blocks_files.append(path) !! panic("open the trace: {err:Debug}"),
             stacks: [Int:[JetCLITraceSpan]]{},
             lanes: jet_cli_trace_opening_lanes(),
             progress_at: [String:Int]{},
@@ -38,14 +38,14 @@ blocks_test_sink: fn(path: String, human: Bool{false}) -> JetCLITraceSink {
 }
 
 // The value of the counter event `name` in `trace`, or -1 when it has none.
-blocks_counter: fn(trace: String, name: String) -> Int Never! {
+blocks_counter: fn(trace: String, name: String) -> Int {
     head: "{{\"name\":\"{name}\",\"ph\":\"C\","
     marker: "\"args\":{{\"value\":"
     loop line in trace.lines() {
-        if !line.starts_with(head) -> next
+        if !line.starts_with(head) { skip }
         cut: line.partition(marker)
-        if cut.sep == "" -> return -1
-        return Int.parse(cut.tail.slice(0, cut.tail.len() - 3)) ?? -1
+        if cut.sep == "" { return -1 }
+        return Int.parse(cut.tail.slice(0, cut.tail.len() - 3)) !! -1
     }
     -1
 }
@@ -54,18 +54,18 @@ blocks_counter: fn(trace: String, name: String) -> Int Never! {
     path: "{blocks_sys.temp_dir()}/jet-trace-blocks-{blocks_process.current_pid()}.json"
     sink: blocks_test_sink(path)
     sink.begin("phase", "", -1, -1)
-    begun: blocks_files.read(path) ?? panic("read the trace: {err}")
+    begun: blocks_files.read(path) !! panic("read the trace: {err:Debug}")
     assert(begun.contains("\"name\":\"phase\",\"cat\":\"phase\",\"ph\":\"B\""))
     sink.begin("step", "", 0, 2)
     sink.end("step", 1)
     sink.progress("items", 1, 2)
-    assert_eq(blocks_files.read(path) ?? panic("read the trace: {err}"), begun)
+    assert_eq(blocks_files.read(path) !! panic("read the trace: {err:Debug}"), begun)
     sink.end("phase", 1)
-    ended: blocks_files.read(path) ?? panic("read the trace: {err}")
+    ended: blocks_files.read(path) !! panic("read the trace: {err:Debug}")
     assert(ended.contains("\"name\":\"step\""))
     assert(ended.contains("\"name\":\"phase\",\"cat\":\"phase\",\"ph\":\"E\""))
     jet_cli_trace_finish(sink)
-    finished: blocks_files.read(path) ?? panic("read the trace: {err}")
+    finished: blocks_files.read(path) !! panic("read the trace: {err:Debug}")
     blocks_files.remove(path).drop("the test's trace file")
     assert(finished.starts_with(ended))
     // Every event before the counters, the header aside; three blocks: the
@@ -94,7 +94,7 @@ blocks_counter: fn(trace: String, name: String) -> Int Never! {
     sink.end("item", -1)
     sink.end("check", 1)
     jet_cli_trace_finish(sink)
-    text: blocks_files.read(path) ?? panic("read the trace: {err}")
+    text: blocks_files.read(path) !! panic("read the trace: {err:Debug}")
     blocks_files.remove(path).drop("the test's trace file")
     assert(text.contains("< parse "))
     assert(text.contains("< check "))

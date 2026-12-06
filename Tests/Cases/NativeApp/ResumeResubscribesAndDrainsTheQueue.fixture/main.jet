@@ -22,14 +22,16 @@ use {
 #Error
 BoardError: enum {
     Unreachable(String),
-}
 
-impl app.CallError -> BoardError {
-    if self == {
-        .Unreachable(why) -> BoardError.Unreachable(why)
-        .Invalid(errors) -> BoardError.Unreachable("{errors.len()} invalid arguments")
-        .SignedOut -> BoardError.Unreachable("signed out")
-        .UpdateRequired -> BoardError.Unreachable("update required")
+    impl From(app.CallError) {
+        from: fn(error: app.CallError) -> BoardError {
+            if error == {
+                .Unreachable(why) -> BoardError.Unreachable(why.copy())
+                .Invalid(errors) -> BoardError.Unreachable("{errors.len()} invalid arguments")
+                .SignedOut -> BoardError.Unreachable("signed out")
+                .UpdateRequired -> BoardError.Unreachable("update required")
+            }
+        }
     }
 }
 
@@ -66,10 +68,10 @@ set_address: fn(port: String) {
 
 BoardView: struct {}
 
-board: fn(_view: BoardView) -> UINode Never! {
+board: fn(_view: BoardView) -> UINode {
     desk: app.remote_at<Board>(address(), client: "desk")
     color: if app.state(app.live(fn() { desk.count() })) == {
-        .Loaded(count) -> if count == 0 -> Color{r: 230, g: 180, b: 30, a: 255} else -> Color{r: 51, g: 153, b: 51, a: 255}
+        .Loaded(count) -> if count == 0 { Color{r: 230, g: 180, b: 30, a: 255} } else { Color{r: 51, g: 153, b: 51, a: 255} }
         .Failed(_) | .Idle | .Loading -> Color{r: 51, g: 102, b: 255, a: 255}
     }
     ui.box([ui.node_color("", 200.0, 30.0, color), ui.text("Today")])
@@ -80,19 +82,19 @@ board: fn(_view: BoardView) -> UINode Never! {
 // holds once a task has come.
 serve: fn(port: String) {
     loop _ in 0..<12000 {
-        if files.exists("asleep") -> break
+        if files.exists("asleep") { break }
         time.sleep(10ms)
     }
     served: web.app().mount("/api", Board{})
-    server: net.tcp_listen("127.0.0.1:{port}") ?? panic("listen: {err}")
-    files.write("server.ready", "") ?? panic("write server.ready: {err}")
+    server: net.tcp_listen("127.0.0.1:{port}") !! panic("listen: {err}")
+    files.write("server.ready", "") !! panic("write server.ready: {err}")
     ^written: false
     loop {
-        served.serve_once(server) ?? return
-        if written -> next
+        served.serve_once(server) !! return
+        if written { skip }
         held: TITLES.guard_read()
-        if held.value.len() == 0 -> next
-        files.write("served.txt", held.value.join("\n")) ?? panic("write served.txt: {err}")
+        if held.value.len() == 0 { skip }
+        files.write("served.txt", held.value.join("\n")) !! panic("write served.txt: {err}")
         written = true
     }
 }
@@ -103,15 +105,15 @@ run: fn() {
     graph: app.new("Crewboard").offline(.Queue).screen("/", board).window(width: 200, height: 100)
     phone: app.remote_at<Board>(address(), client: "phone")
     if phone.add("ship it") == .Err(failure) {
-        panic("the add failed instead of queueing: {failure}")
+        panic("the add failed instead of queueing: {failure:Debug}")
     }
-    files.write("queued.txt", "{app.pending()}") ?? panic("write queued.txt: {err}")
+    files.write("queued.txt", "{app.pending()}") !! panic("write queued.txt: {err}")
     serving: task { serve(port) }
     serving.detach()
     if !graph.launch() {
         return
     }
     // Closing the window ends the app; it waits up to two minutes for that.
-    loop _ in 0..<12000 -> time.sleep(10ms)
+    loop _ in 0..<12000 { time.sleep(10ms) }
     print("the window stayed open")
 }

@@ -1,5 +1,5 @@
 cli_test_cc_parse: fn(args: [String]) -> DriverOptions {
-    cli_cc_parse_args("cc", args) ?? panic("driver arguments must parse")
+    cli_cc_parse_args("cc", args) !! panic("driver arguments must parse")
 }
 
 cli_test_cc_parse_error: fn(args: [String]) -> String {
@@ -20,6 +20,17 @@ cli_test_cc_parse_error: fn(args: [String]) -> String {
     loop argument in arguments {
         assert(cli_test_cc_parse_error([String]{argument, "main.c"}).contains("pinned Hangar"))
     }
+}
+
+#Test("cc driver flags written `--flag=value` are refused with the spelling to write") {
+    refused: cli_test_cc_parse_error([String]{"--target=x86_64-linux-gnu", "main.c"})
+    assert(refused.contains("is not how jet writes this flag"))
+    assert(refused.contains("write `--target x86_64-linux-gnu`"))
+    loop flag in [String]{"--project-root", "--build-root", "--fixtures"} {
+        assert(cli_test_cc_parse_error([String]{"{flag}=dir", "main.c"}).contains("write `{flag} dir`"))
+    }
+    options: cli_test_cc_parse([String]{"--target", "x86_64-linux-gnu", "-c", "main.c"})
+    assert_eq(options.sources, [String]{"main.c"})
 }
 
 #Test("cc attached output and depfile forms keep their option prefix") {
@@ -72,23 +83,23 @@ cli_test_cc_pack_descriptor: fn(target: String) -> CcToolchainDescriptor {
         "cc.linker": CC_PACK_LLD,
         "cc.linker.sha256": "lld",
     }
-    plan: ProviderPlanFacts.from_facts([String:String]{"action.kind": "cc-toolchain-provision", "action.recipe": CC_TOOLCHAIN_RECIPE_ID}) ?? panic("plan facts")
+    plan: ProviderPlanFacts.from_facts([String:String]{"action.kind": "cc-toolchain-provision", "action.recipe": CC_TOOLCHAIN_RECIPE_ID}) !! panic("plan facts")
     producer: ProducerRecord{provider: CC_TOOLCHAIN_PRODUCER, immutable_source: "jet-release:pack", source_digest: "sha256-bundle", plan: plan, toolchain_facts: CC_TOOLCHAIN_RECIPE_ID, policy_facts: "", facts: facts}
     envelope: Envelope{output_hash: "sha256-bundle", platform: "", signature: "", provenance: ""}
-    provider_cc_pack_descriptor("entry", "/hangar/entry", "/hangar/objects/sha256-pack", [String]{"sha256-pack"}, envelope, producer) ?? panic("pack descriptor")
+    provider_cc_pack_descriptor("entry", "/hangar/entry", "/hangar/objects/sha256-pack", [String]{"sha256-pack"}, envelope, producer) !! panic("pack descriptor")
 }
 
 #Test("cc pack argv names the target, sysroot, resource directory, loader and the pack's own link runtime") {
     musl: cli_test_cc_pack_descriptor("aarch64-unknown-linux-musl")
     sysroot: "--sysroot={musl.sysroot_path()}"
     resource: "-resource-dir={musl.resource_dir_path()}"
-    assert_eq(cli_cc_toolchain_argv(musl, "cc", true, false), [String]{"--target=aarch64-unknown-linux-musl", sysroot, resource})
+    assert_eq(cli_cc_toolchain_argv(musl, "cc", true, false), [String]{"--target=aarch64-unknown-linux-musl", sysroot.copy(), resource.copy()})
     assert_eq(cli_cc_toolchain_argv(musl, "cc", false, false), [String]{"--target=aarch64-unknown-linux-musl", sysroot, resource, "-fuse-ld=lld", "--rtlib=compiler-rt", "--unwindlib=none", "-static"})
     gnu: cli_test_cc_pack_descriptor("x86_64-unknown-linux-gnu")
     head: "--target=x86_64-unknown-linux-gnu"
     gnu_sysroot: "--sysroot={gnu.sysroot_path()}"
     gnu_resource: "-resource-dir={gnu.resource_dir_path()}"
-    assert_eq(cli_cc_toolchain_argv(gnu, "c++", false, false), [String]{head, gnu_sysroot, gnu_resource, "--driver-mode=g++", "-fuse-ld=lld", "--rtlib=compiler-rt", "--unwindlib=none", "-Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2", "-nostdlib++"})
+    assert_eq(cli_cc_toolchain_argv(gnu, "c++", false, false), [String]{head.copy(), gnu_sysroot.copy(), gnu_resource.copy(), "--driver-mode=g++", "-fuse-ld=lld", "--rtlib=compiler-rt", "--unwindlib=none", "-Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2", "-nostdlib++"})
     assert_eq(cli_cc_toolchain_argv(gnu, "cc", false, true), [String]{head, gnu_sysroot, gnu_resource, "-fuse-ld=lld", "--rtlib=compiler-rt", "--unwindlib=none"})
     arm: cli_test_cc_pack_descriptor("aarch64-unknown-linux-gnu")
     assert(cli_cc_toolchain_argv(arm, "cc", false, false).contains("-Wl,--dynamic-linker=/lib/ld-linux-aarch64.so.1"))

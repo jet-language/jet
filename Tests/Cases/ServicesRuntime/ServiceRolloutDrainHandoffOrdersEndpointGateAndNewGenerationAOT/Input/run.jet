@@ -1,29 +1,50 @@
-use service: core.service
+use {
+    service: core.service
+    tasks: core.tasks
+}
 
-worker: fn() {}
+Gate: struct {
+    entered: tasks.Semaphore,
+    release: tasks.Semaphore,
+    out: Sender<String>,
+}
+
+worker: fn(gate: ^Gate, message: String) {
+    gate.entered.release()
+    _: gate.release.acquire()
+    gate.out.send(message.copy()) !! {}
+}
 
 run: fn() {
+    entered: tasks.Semaphore.new(0)
+    release: tasks.Semaphore.new(0)
+    { sender: tx, receiver: rx }: channel<String>()
     ^tree: service.tree("drain-handoff")
-    endpoint: tree.mailbox_worker("api", worker, capacity: 2) ?? panic("worker")
-    tree.start() ?? panic("start")
-    tree.send(endpoint, "queued") ?? panic("queued")
-    // copy: the drain, the late send and the restart registration still use the endpoint.
-    tree.directory_register("api", endpoint.copy()) ?? panic("directory")
-    tree.drain_worker(endpoint) ?? panic("drain")
+    endpoint: tree.stateful_worker("api", worker, state: Gate{entered: entered.copy(), release: release.copy(), out: tx}, capacity: 2) !! panic("worker")
+    tree.start() !! panic("start")
+    tree.send(endpoint, "hold") !! panic("hold")
+    _: entered.acquire()
+    tree.send(endpoint, "queued") !! panic("queued")
+    tree.directory_register("api", endpoint.copy()) !! panic("directory")
+    tree.drain_worker(endpoint) !! panic("drain")
 
     if endpoint.send("late") == {
         .Ok(_) -> { print("late:accepted") }
         .Err(_) -> { print("late:rejected") }
     }
-    print("drained:{tree.receive(endpoint) ?? panic("receive")}")
+    release.release()
+    release.release()
+    _: rx.receive() !! panic("hold receive")
+    print("drained:{rx.receive() !! panic("receive")}")
 
-    tree.stop() ?? panic("restart stop")
-    tree.start() ?? panic("restart start")
-    tree.directory_register("api", endpoint) ?? panic("restart directory")
-    generation: tree.handoff_generation() ?? panic("handoff")
-    current: tree.directory_resolve("api") ?? panic("resolve")
-    current.send("after") ?? panic("after send")
+    tree.stop() !! panic("restart stop")
+    tree.start() !! panic("restart start")
+    tree.directory_register("api", endpoint) !! panic("restart directory")
+    generation: tree.handoff_generation() !! panic("handoff")
+    current: tree.directory_resolve("api") !! panic("resolve")
+    endpoint.send("after") !! panic("after send")
+    release.release()
     print("handoff:{generation}:{current.show()}")
-    print("after:{tree.receive(current) ?? panic("after receive")}")
-    tree.stop() ?? panic("stop")
+    print("after:{rx.receive() !! panic("after receive")}")
+    tree.stop() !! panic("stop")
 }

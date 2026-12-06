@@ -1,0 +1,198 @@
+// Generic code copies or takes a value of a type parameter without knowing
+// whether its type copies or holds a resource. A non-generic body that
+// copies a resource out of a place it reads is E0211, one that takes it out
+// of an owned place without `.move()` is E0209 (CopySites.jet), and a
+// written copy of a value that never copies is E0211 (Copies.jet). A generic
+// body records each such site whose type passes only because a type
+// parameter stands in for it; after every body is checked, a generic caller
+// that passes its own type parameter on inherits the callee's sites, and a
+// call whose type argument fails the site is that error at the call. So no
+// instantiation copies a value that never copies, closes one resource
+// twice, or moves a resource out of a place without the move written.
+use jet_foundation.[
+    Diagnostic,
+    NameTable,
+    name_index,
+    name_intern,
+    name_table_sized,
+    TypeID,
+    InternerDelta,
+]
+
+// A site in one function where a value of its type parameter `param`
+// leaves `place` (`b.item`): taken out of an owned place without `.move()`
+// (`moved`, E0209), copied out of a place it only reads (E0211), or copied
+// by a written copy (`written`: `.copy()`, a list spread, a struct update;
+// E0211, and `place` is empty where the copied value is no place).
+// `owner` is the function the site is in.
+SemaGenericDuty: struct {
+    param: String,
+    place: String,
+    owner: String,
+    moved: Bool,
+    written: Bool,
+}
+
+sema_generic_duty_same: fn(left: SemaGenericDuty, right: SemaGenericDuty) -> Bool {
+    left.param == right.param && left.place == right.place && left.owner == right.owner && left.moved == right.moved && left.written == right.written
+}
+
+// Adds `duty` unless `duties` holds it; true when it was new.
+sema_generic_duty_add: fn(duties: ^[SemaGenericDuty], duty: ^^SemaGenericDuty) -> Bool {
+    loop existing in duties {
+        if sema_generic_duty_same(existing, duty) { return false }
+    }
+    duties.push(duty)
+    true
+}
+
+// A site in a generic body where a value of type `ty` leaves `place`, a
+// name or field chain (`moved`: taken without `.move()`; else copied out of
+// a read place), and `ty` holds no resource only for want of its type
+// parameters.
+sema_generic_duty_note: fn(type_delta: [InternerDelta], ty: TypeID, place: String, moved: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext) {
+    if context.generic_params.len() == 0 || place == "" {
+        return
+    }
+    reaches: sema_ownership_crossing_generic_reach(type_delta, ty, SemaSendCrossing.TaskCapture, environment, program, context)
+    loop reach in reaches.move() {
+        ^_: sema_generic_duty_add(^context.generic_duties, SemaGenericDuty{param: reach.param, place: place.copy(), owner: context.function_name.copy(), moved: moved, written: false})
+    }
+}
+
+// A written copy in a generic body of a value of type `ty`, read from
+// `place` (empty for a value that is no place), that copies the values of
+// the type parameters it reaches (sema_copy_generic_reach). Spec "Copies,
+// moves, and owned destinations": copying a `#!Copy` value, or a value that
+// holds one, is E0211, and generic code is held to it through its type
+// arguments.
+sema_generic_copy_note: fn(type_delta: ^[InternerDelta], ty: TypeID, place: String, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext) {
+    if context.generic_params.len() == 0 {
+        return
+    }
+    reaches: sema_copy_generic_reach(^type_delta, ty, environment, program, context.generic_params)
+    loop reach in reaches.move() {
+        ^_: sema_generic_duty_add(^context.generic_duties, SemaGenericDuty{param: reach.param, place: place.copy(), owner: context.function_name.copy(), moved: false, written: true})
+    }
+}
+
+sema_generic_duty_diagnostic: fn(call: SemaGenericCall, argument: SemaGenericCallArgument, duty: SemaGenericDuty) -> Diagnostic {
+    shown: argument.shown
+    site: if duty.owner == "" || duty.owner == call.name { "" } else { " in `{duty.owner}`" }
+    if duty.moved {
+        return sema_error(
+            "E0209",
+            call.span,
+            "implicit move of `{duty.place}`{site}: `{call.name}` is called here with `{argument.param}` as `{shown}`, which holds a resource",
+            "a value holding a resource has one cleanup owner, so it moves only where `.move()` writes the move; generic code is checked against each type it is called with",
+            "write the move `{duty.place}.move()`{site}, or call `{call.name}` with a type that holds no resource",
+        )
+    }
+    if duty.written {
+        copied: if duty.place == "" { "a `{argument.param}` value" } else { "`{duty.place}`" }
+        why: argument.copy_why.copy() ?? "`{shown}` can't be copied"
+        return sema_error(
+            "E0211",
+            call.span,
+            "`{call.name}` copies {copied}{site}, and here `{argument.param}` is `{shown}`, which can't be copied",
+            "{why}; generic code is checked against each type it is called with",
+            "move the value instead of copying it{site}, or call `{call.name}` with a type that copies",
+        )
+    }
+    sema_error(
+        "E0211",
+        call.span,
+        "`{call.name}` copies `{duty.place}`{site} out of the place it reads, and here `{argument.param}` is `{shown}`, which can't be copied",
+        "`{shown}` holds a resource, which has one cleanup owner, so the copy and the place would both close it; generic code is checked against each type it is called with",
+        "take the owner with `^^` and move `{duty.place}.move()`{site} out, or call `{call.name}` with a type that holds no resource",
+    )
+}
+
+// The duties of every checked function, keyed by function, with each
+// generic caller's inherited ones, then one report per call argument that
+// fails a duty its callee has on it: a written copy of a type that can't be
+// copied, or any other duty on a type that holds a resource.
+sema_generic_duties_validate: fn(modules: [SemaGraphModuleResult]) -> [SemaGenericCrossingReport] {
+    ^reports: [SemaGenericCrossingReport]{}
+    ^keys: name_table_sized(64)
+    ^duties: [[SemaGenericDuty]]{[SemaGenericDuty]{}}
+    ^has_calls: false
+    loop module_row in modules {
+        loop facts in module_row.compute_facts {
+            if facts.generic_calls.len() > 0 { has_calls = true }
+            if facts.generic_duties.len() == 0 { skip }
+            id: sema_generic_duties_slot(^keys, ^duties, facts.function_key)
+            loop duty in facts.generic_duties {
+                ^_: sema_generic_duty_add(^duties[id], duty.copy())
+            }
+        }
+    }
+    if !has_calls || duties.len() == 1 { return reports }
+    // A generic caller inherits each duty it passes one of its own type
+    // parameters to, until no duty is new.
+    ^changed: true
+    loop changed {
+        changed = false
+        loop module_row in modules {
+            loop facts in module_row.compute_facts {
+                loop call in facts.generic_calls {
+                    callee: sema_generic_crossings_id(keys, call.callee)
+                    if callee == 0 { skip }
+                    ^pending_adds: [SemaGenericDuty]{}
+                    loop duty in duties[callee] {
+                        loop argument in call.arguments {
+                            if argument.param != duty.param { skip }
+                            // A written copy reaches the caller's parameters
+                            // the argument copies with it; any other duty, the
+                            // ones it holds.
+                            if {
+                                duty.written -> {
+                                    loop reach in argument.copy_reaches {
+                                        pending_adds.push(SemaGenericDuty{param: reach.param.copy(), place: duty.place.copy(), owner: duty.owner.copy(), moved: false, written: true})
+                                    }
+                                }
+                                else -> {
+                                    loop reach in argument.reaches {
+                                        pending_adds.push(SemaGenericDuty{param: reach.param.copy(), place: duty.place.copy(), owner: duty.owner.copy(), moved: duty.moved, written: false})
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if pending_adds.len() == 0 { skip }
+                    caller: sema_generic_duties_slot(^keys, ^duties, facts.function_key)
+                    loop inherited in pending_adds.move() {
+                        if sema_generic_duty_add(^duties[caller], inherited) {
+                            changed = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    loop (module_index, module_row) in modules {
+        loop facts in module_row.compute_facts {
+            loop call in facts.generic_calls {
+                callee: sema_generic_crossings_id(keys, call.callee)
+                if callee == 0 { skip }
+                loop argument in call.arguments {
+                    loop duty in duties[callee] {
+                        if argument.param != duty.param { skip }
+                        fails: if duty.written { argument.copy_why != None } else { argument.holds_resource }
+                        if !fails { skip }
+                        reports.push(SemaGenericCrossingReport{module_index: module_index, diagnostic: sema_generic_duty_diagnostic(call, argument, duty)})
+                        break
+                    }
+                }
+            }
+        }
+    }
+    reports.move()
+}
+
+// The id of function key `key`, interned with an empty duty row when new.
+sema_generic_duties_slot: fn(keys: ^NameTable, duties: ^[[SemaGenericDuty]], key: String) -> Int {
+    id: name_index(name_intern(^keys, key))
+    if id == duties.len() { duties.push([SemaGenericDuty]{}) }
+    id
+}

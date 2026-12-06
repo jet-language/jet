@@ -18,12 +18,13 @@
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
+#include "JetStringValue.h"
 typedef int64_t W;
 typedef struct { unsigned char *data; W len, cap; } Text;
 typedef struct { uint32_t domain,stage; W code; uint32_t kind,pad; Text *message; } Error;
 typedef struct { W len,cap; void *data; } List;
 typedef struct { W lock,pid,reaped,status,in,out,err,pty,refs,peak_kib,user_ns,system_ns; Text *scope; } Child;
-typedef struct { W lock,fd,closed; Text *path; void *buffer; W cap,filled,pos,refs; } FD;
+typedef struct { W lock,fd,closed; void *path; void *buffer; W cap,filled,pos,refs; } FD;
 typedef struct { FD *fd; W target,cwd; } Dir;
 typedef struct { W cols,rows,mode; } Terminal;
 typedef struct { W count; char **column; W script_fallback,searched; } Candidates;
@@ -32,6 +33,7 @@ extern void jet_rt_host_program_start(void);
 extern void *jet_rt_alloc(W,W);
 extern void jet_rt_free(void *,W,W);
 extern Text *jet_rt_string_clone(Text *);
+extern void jet_rt_string_from_static_into(void *,const void *,W);
 extern void jet_rt_string_drop(Text *);
 extern void *jet_process_spec_take_raw(W *);
 extern void *jet_process_spec_clone_raw(void *);
@@ -55,7 +57,7 @@ extern void jet_process_resize_raw(Child *,W,W,Error *);
 extern void jet_process_path_stat_raw(char *,W *,Error *);
 extern void *jet_process_path_canonicalize_raw(char *,W *,W *,Error *);
 extern Text *jet_host_os_error_text_raw(W,W);
-extern FD *jet_fd_adopt_unbuffered_raw(W,Text *);
+extern FD *jet_fd_adopt_unbuffered_raw(W,JetString *);
 extern void jet_fd_drop_raw(FD *);
 extern void jet_rt_thread_attach(void);
 extern void jet_rt_thread_detach(void);
@@ -177,8 +179,9 @@ int main(int argc,char **argv) {
     W facts[16];jet_process_path_stat_raw(nonutf,facts,&e);good(&e);assert((facts[2]&S_IFMT)==S_IFREG);assert(!jet_process_path_canonicalize_raw(bad,&length,&capacity,&e));posix(&e,0,ENOENT);
     char too_long[5000];memset(too_long,'x',sizeof too_long-1);too_long[sizeof too_long-1]=0;assert(!jet_process_path_canonicalize_raw(too_long,&length,&capacity,&e));posix(&e,0,ENAMETOOLONG);
     Text *message=jet_host_os_error_text_raw(1,ENOENT);assert(message && message->len>0);jet_rt_string_drop(message);
-    // Reviewed private carrier transfer/clone retains directories and deep E4s.
-    W owned[32]={0};Text borrowed=text(root);owned[1]=1;owned[2]=(W)(intptr_t)jet_rt_string_clone(&borrowed);owned[28]=(W)(intptr_t)jet_rt_alloc(128,8);memset((void *)(intptr_t)owned[28],0,128);owned[29]=(2<<13)|4;owned[30]=1;owned[31]=-1;void *packed=jet_process_spec_take_raw(owned),*clone=jet_process_spec_clone_raw(packed);jet_process_spec_drop_raw(packed);jet_process_spec_drop_raw(clone);
+    // Reviewed private carrier transfer/clone retains directories and deep E4s;
+    // its cwd is an owned 24-byte String value box.
+    W owned[32]={0};W *cwd=jet_rt_alloc(24,8);jet_rt_string_from_static_into(cwd,root,(W)strlen(root));owned[1]=1;owned[2]=(W)(intptr_t)cwd;owned[28]=(W)(intptr_t)jet_rt_alloc(128,8);memset((void *)(intptr_t)owned[28],0,128);owned[29]=(2<<13)|4;owned[30]=1;owned[31]=-1;void *packed=jet_process_spec_take_raw(owned),*clone=jet_process_spec_clone_raw(packed);jet_process_spec_drop_raw(packed);jet_process_spec_drop_raw(clone);
     assert(!unlink(nonutf)&&!unlink(symlink1)&&!unlink(symlink2)&&!rmdir(other)&&!rmdir(root));
     puts("process raw: ok");
 }

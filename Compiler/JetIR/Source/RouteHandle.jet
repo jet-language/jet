@@ -3,6 +3,7 @@
 use jet_foundation.[
     BodyHandleOp,
     Type,
+    TypeID,
 ]
 
 // A checked handle operation's runtime export and the borrow mask of its
@@ -12,23 +13,23 @@ IRHandleRoute: struct {
     borrow_mask: [Bool],
 }
 
-ir_handle_h: fn(symbol: String, borrow_mask: [Bool]) -> IRHandleRoute Never! {
-    IRHandleRoute{symbol: symbol, borrow_mask: borrow_mask}
+ir_handle_h: fn(symbol: String, borrow_mask: [Bool]) -> IRHandleRoute {
+    IRHandleRoute{symbol: symbol.copy(), borrow_mask: borrow_mask.copy()}
 }
 
-ir_handle_type_without_tags: fn(ty: Type) -> Type Never! {
-    if ty == {
-        .Tagged(_, inner) | .InlineRange(inner, _, _) -> return ir_handle_type_without_tags(inner)
+ir_handle_type_without_tags: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
+    if ir_type_view(m, p, ty) == {
+        .Tagged(_, inner) | .InlineRange(inner, _, _) -> return ir_handle_type_without_tags(m, p, inner)
         // copy: the untagged type is a new owned Type. Otherwise it equals `ty`, the caller's
         // checked type (a read parameter), which stays on its node.
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return ty.copy()
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return ty.copy()
     }
 }
 
-ir_general_handle_route: fn(operation: BodyHandleOp, receiver: Type) -> IRHandleRoute? {
+ir_general_handle_route: fn(operation: BodyHandleOp, receiver: TypeID) -> IRHandleRoute? {
     if operation == {
         .DurationNew(unit, is_float) -> {
-            ^symbol: if is_float -> "jet_duration_from_float" else -> "jet_duration_from_int"
+            symbol: if is_float { "jet_duration_from_float" } else { "jet_duration_from_int" }
             return Val(ir_handle_h(symbol, [Bool]{false, false}))
         }
         .DataStreamNext -> return Val(ir_handle_h("jet_data_stream_next", [Bool]{true}))
@@ -51,8 +52,8 @@ ir_general_handle_route: fn(operation: BodyHandleOp, receiver: Type) -> IRHandle
         .DurationScale -> return Val(ir_handle_h("jet_duration_scale", [Bool]{true, true}))
         .DurationDivide -> return Val(ir_handle_h("jet_duration_divide", [Bool]{true, true}))
         .ReaderOver(owned) -> {
-            ^symbol: if owned -> "jet_reader_over_owned" else -> "jet_reader_over"
-            ^mask: if owned -> [Bool]{false, false} else -> [Bool]{true, false}
+            symbol: if owned { "jet_reader_over_owned" } else { "jet_reader_over" }
+            mask: if owned { [Bool]{false, false} } else { [Bool]{true, false} }
             return Val(ir_handle_h(symbol, mask))
         }
         .ReaderReadU8 -> return Val(ir_handle_h("jet_reader_read_u8", [Bool]{true}))
@@ -86,11 +87,11 @@ ir_general_handle_route: fn(operation: BodyHandleOp, receiver: Type) -> IRHandle
         .ReflectValueFields -> return Val(ir_handle_h("jet_jit_reflect_fields", [Bool]{true}))
         .ReflectFieldName -> return Val(ir_handle_h("jet_jit_reflect_field_name", [Bool]{true}))
         .ReflectFieldValue -> return Val(ir_handle_h("jet_jit_reflect_field_value", [Bool]{true}))
-        .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .SerdeEncode(_) | .JSONField | .JSONAt | .JSONInt | .JSONText | .JSONBool | .JSONFloat | .JSONToText | .JSONEqualUnordered | .ReaderTakePattern(_, _) | .CursorTakePattern(_, _) | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .ProcessLines -> return None
+        .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .SerdeEncode(_) | .ReaderTakePattern(_, _) | .CursorTakePattern(_, _) | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .ProcessLines -> return None
         // ir_handle_method lowers task control (ir_task_detach,
         // ir_task_control) and every channel endpoint method
         // (ir_channel_method) before it asks for a route.
-        .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .SenderSend | .ChannelClose -> return None
+        .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .SenderSend | .SenderTrySend | .ChannelClose -> return None
         .LinesIter | .DurationNsValue | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .TaskJoin | .EventMethod(_) | .LayoutMethod(_) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .PluginInvoke(_, _) -> return None
     }
 }

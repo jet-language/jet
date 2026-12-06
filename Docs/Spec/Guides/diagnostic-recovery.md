@@ -99,24 +99,7 @@ jet run path/to/member/run.jet
 Do not guess. A named member or an explicit `run.jet` keeps the source choice
 visible and makes the recovery repeatable.
 
-## 4. Migrate an old layout
-
-The current package manifest is `package.jet`. If an old project uses
-`pkg.jet`, `pack.jet`, `payload.jet`, or `jet.toml`, rename that file and run
-again:
-
-```sh
-mv pkg.jet package.jet
-jet run
-```
-
-Jet reports E1226 when it finds a retired manifest name and points to
-`package.jet`. A project with one retired `main.jet` is migrated to `run.jet`
-by bare `jet run`, with a notice. If both `main.jet` and `run.jet` exist, move
-one aside or remove the duplicate before running again; Jet must not choose
-between two project entries.
-
-## 5. Recover install and host failures
+## 4. Recover install and host failures
 
 The release install path supports x86_64 Linux and x86_64 macOS with Nix
 flakes. Check the host and installer before creating a project:

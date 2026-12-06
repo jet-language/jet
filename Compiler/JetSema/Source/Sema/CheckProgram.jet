@@ -5,6 +5,7 @@ use jet_foundation.[
     FnBody,
     CompilerThreads,
     CompilerTraceSink,
+    compiler_take_rows,
     Diagnostic,
     InternerDelta,
     delta_has_rows,
@@ -24,21 +25,23 @@ use jet_foundation.[
     symbol_key_text,
     symbol_table,
     body_tree_remap_types,
-    interner_empty,
-    CodeModule,
+    fn_body_remap_types,
+    interner,
+    ModuleDef,
+    ASTTables,
+    Interner,
+    ast_name_text,
+    NameTable,
+    NAME_WELL_KNOWN_COUNT,
+    name_table_merge,
 ]
 
-check_program: fn(input: Program, module_name: String, source_file: String, source_segments: [SemaSourceSegment]) -> SemaResult {
+check_program: fn(ast_names: NameTable, input: ^^Program, module_name: String, source_file: String, source_segments: [SemaSourceSegment]) -> SemaResult {
     ^diagnostics: [Diagnostic]{}
-    ^policy_program: Program?{None}
-    if input.user_policy_declarations.len() > 0 {
-        ^prepared: input.copy()
-        declarations: sema_policy_declarations_checked(input.user_policy_declarations, diagnostics)
-        sema_policy_materialize(prepared, declarations, module_name, source_file, SemaSourceOrigin.Snapshot, source_segments, diagnostics)
-        policy_program = Val(prepared.move())
-    }
-    source_program: policy_program ?? input
-    sema_marker_rules_validate_allow(source_program, diagnostics)
+    ^type_table: interner()
+    _: name_table_merge(^type_table.names, ast_names, NAME_WELL_KNOWN_COUNT)
+    ^type_delta: [InternerDelta]{}
+    sema_marker_rules_validate_allow(type_table.names, input, ^diagnostics)
     ^functions: [FnBody]{}
     ^call_facts: [SemaCallSiteFact]{}
     ^name_references: [SemaNameReferenceFact]{}
@@ -52,103 +55,109 @@ check_program: fn(input: Program, module_name: String, source_file: String, sour
     ^symbols: symbol_table()
     ^exact_int_reachable: false
     ^copy_events: [SemaCopyEvent]{}
-    ^memory_plan: sema_function_memory_plan_for_program(source_program, module_none())
-    // User policies are materialized above and `#Allow` is validated, so only
-    // other rule applications leave the slice incomplete.
-    ^complete: source_program.script_body.len() == 0 && source_program.imports.len() == 0 && source_program.block_spans.len() == 0 && source_program.web_target_ceiling == None && !source_program.no_prelude && source_program.html_path == None && !sema_function_memory_has_unsupported_policies(source_program.policy_declarations) && !sema_policy_has_unsupported_applications(source_program)
+    memory_plan: sema_function_memory_plan_for_program(type_table, ^type_delta, type_table.names, input, module_none())
+    // `#Allow` is validated above, so only other rule applications leave the
+    // slice incomplete.
+    ^complete: input.script_body.len() == 0 && input.imports.len() == 0 && input.block_spans.len() == 0 && input.web_target_ceiling == None && !input.no_prelude && input.html_path == None && !sema_function_memory_has_unsupported_policies(input.policy_declarations) && !sema_marker_rules_has_unsupported_applications(type_table.names, input)
     ^item_index: 0
-    loop item_index < source_program.items.len() {
-        item: source_program.items[item_index]
-        if !sema_register_item(scopes, local_declarations, symbols, item, module_name, source_file, SemaSourceOrigin.Snapshot, source_segments, diagnostics) {
+    loop item_index < input.items.len() {
+        item: input.items[item_index]
+        if !sema_register_item(type_table, ^type_delta, type_table.names, input.tables, ^scopes, ^local_declarations, ^symbols, item, module_name, source_file, SemaSourceOrigin.Snapshot, source_segments, ^diagnostics) {
             complete = false
         }
         if item == {
             .Func(_) -> {}
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
                 complete = false
             }
         }
         item_index += 1
     }
-    ^job_diagnostics: sema_check_job_names(source_program.items)
+    job_diagnostics: sema_check_job_names(ast_names, input.items)
     if job_diagnostics.len() > 0 {
-        loop diagnostic in job_diagnostics -> diagnostics.push(diagnostic)
+        loop diagnostic in job_diagnostics { diagnostics.push(diagnostic) }
         complete = false
     }
-    loop diagnostic in sema_scope_members_check(source_program.tables, source_program.items, source_program.has_scope_member) {
+    loop diagnostic in sema_scope_members_check(type_table, ^type_delta, ast_names, input.tables, input.items, input.has_scope_member) {
         diagnostics.push(diagnostic)
     }
     ^environment: sema_scope_environment_init(module_none(), "", module_name, source_file, SemaSourceOrigin.Snapshot, source_segments, local_declarations)
     // One program, the empty graph of a snapshot and no checked types; its
     // symbols are the snapshot's own.
-    ^program: sema_program_tables_snapshot()
+    ^program: sema_program_tables_snapshot(^type_delta)
     program.registration_graph.symbols = symbols.move()
-    program.registration_graph.interner = interner_empty()
-    environment.else_arms = source_program.else_arms
-    environment.debug_sites = source_program.debug_sites
-    environment.tables = source_program.tables
-    environment.fixed_length_write_params = sema_fixed_length_write_params(source_program.items)
+    environment.else_arms = input.else_arms.move()
+    environment.debug_sites = input.debug_sites.move()
+    environment.fixed_length_write_params = sema_fixed_length_write_params(type_table, ^type_delta, type_table.names, input.tables, input.items)
+    if type_delta.len() > 0 {
+        if type_delta.pop() == .Val(d) {
+            ^mut_d: d
+            if delta_has_rows(mut_d) { _: interner_merge_delta(^type_table, ^mut_d) }
+        }
+    }
+    program.registration_graph.interner = type_table.move()
 
     item_index = 0
-    loop item_index < source_program.items.len() {
-        if source_program.items[item_index] == {
+    loop item_index < input.items.len() {
+        if input.items[item_index] == {
             .Func(func) -> {
                 ^function_call_facts: [SemaCallSiteFact]{}
                 ^function_comptime_requests: [SemaComptimeRequest]{}
                 ^function_name_references: [SemaNameReferenceFact]{}
-                ^memory_row: sema_function_memory_position(memory_plan, module_none(), "", func.name, func.span)
-                ^memory_func: func.copy()
+                memory_row: sema_function_memory_position(memory_plan, module_none(), "", ast_name_text(program.registration_graph.interner.names, func.name), func.span)
+                ^planned_func: Func?{None}
                 if memory_row == {
                     .Val(position) -> {
                         if memory_plan.functions[position].function == .Val(planned) {
-                            memory_func = planned
+                            planned_func = Val(planned.copy())
                         }
                         loop diagnostic in memory_plan.functions[position].diagnostics {
                             diagnostics.push(diagnostic)
                         }
-                        if !memory_plan.functions[position].complete -> complete = false
+                        if !memory_plan.functions[position].complete { complete = false }
                     }
                     .None -> { complete = false }
                 }
-                ^checked: sema_function_check(memory_func, symbol_key_text(SymbolKind.Function, module_name, "", func.name), TFuncKind.TopLevel, false, environment, program, scopes, None, diagnostics, function_call_facts, function_comptime_requests, function_name_references)
+                memory_func: planned_func ?? func
+                ^checked: sema_function_check(^type_delta, input.tables, memory_func, symbol_key_text(SymbolKind.Function, module_name, "", ast_name_text(program.registration_graph.interner.names, func.name)), TFuncKind.TopLevel, false, ^environment, program, ^scopes, sema_host_services_unavailable(), ^diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references)
                 table: program.registration_graph.interner.in_place()
                 loop scopes.type_delta.len() > 0 {
                     ^delta: scopes.type_delta.pop() ?? break
                     if delta_has_rows(delta) {
-                        remap: interner_merge_delta(table, delta.move())
+                        remap: interner_merge_delta(^table, ^delta)
                         if checked.value.in_place() == .Val(body) {
-                            body_tree_remap_types(body.tree, remap)
+                            fn_body_remap_types(^body, remap)
                         }
-                        sema_remap_comptime_requests_from(function_comptime_requests, 0, remap)
+                        sema_remap_check_rows(remap, ^function_comptime_requests, 0, ^checked.comptime_body_sources, ^checked.recorded_calls)
                     }
                 }
                 comptime_body_sources.extend(checked.comptime_body_sources.move())
                 compute_facts.push(checked.compute_facts)
                 exact_int_reachable = exact_int_reachable || checked.exact_int_reachable
                 copy_events.extend(checked.copy_events.move())
-                call_facts.extend(function_call_facts.move())
-                comptime_requests.extend(function_comptime_requests.move())
-                name_references.extend(function_name_references.move())
-                if !checked.complete || !sema_append_function(functions, checked.value.move()) {
+                call_facts.extend(^^function_call_facts)
+                comptime_requests.extend(^^function_comptime_requests)
+                name_references.extend(^^function_name_references)
+                if !checked.complete || !sema_append_function(^functions, checked.value.move()) {
                     complete = false
                 }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
         item_index += 1
     }
     // #3708: one program has no bundle failure solve, so every recorded
     // failure-domain obligation is emitted as reported.
-    if sema_failure_settle_obligations(diagnostics, name_table_sized(4)) -> complete = false
-    sema_attach_diagnostic_source_locations(diagnostics, 0, source_segments)
-    SemaResult{module_name: module_name, functions: functions, call_facts: call_facts, comptime_requests: comptime_requests, comptime_body_sources: comptime_body_sources, compute_facts: compute_facts, name_references: name_references, exact_int_reachable: exact_int_reachable, copy_events: copy_events, diagnostics: diagnostics, complete: complete, interner: program.registration_graph.interner.move()}
+    if sema_failure_settle_obligations(^diagnostics, name_table_sized(4)) { complete = false }
+    sema_attach_diagnostic_source_locations(^diagnostics, 0, source_segments)
+    SemaResult{module_name: module_name.copy(), functions: functions, call_facts: call_facts, comptime_requests: comptime_requests, comptime_body_sources: comptime_body_sources, compute_facts: compute_facts, name_references: name_references, exact_int_reachable: exact_int_reachable, copy_events: copy_events, diagnostics: diagnostics, complete: complete, interner: program.registration_graph.interner.move()}
 }
 
 // The environment of a pass over `program`, whose tables keep the pass's one
 // graph and its checked-type indexes; `fixed_length_write_params` were
 // computed from that graph. The pass reads fields of every registered struct,
 // not only its checked types, so it never skips the computed-field lookup.
-sema_check_pass_environment: fn(program: ^SemaProgramTables, fixed_length_write_params: ^^[SemaWindowParam], body_values: ^^SemaComptimeBodyValues) -> SemaScopeEnvironment Never! {
+sema_check_pass_environment: fn(program: ^SemaProgramTables, fixed_length_write_params: ^^[SemaWindowParam], body_values: ^^SemaComptimeBodyValues) -> SemaScopeEnvironment {
     program.has_computed_fields = true
     ^environment: sema_scope_environment_init(module_none(), "", "", "", SemaSourceOrigin.Snapshot, [SemaSourceSegment]{}, [SemaScopeDeclaration]{})
     // Every module's functions, so the length-preserving fact covers calls
@@ -189,46 +198,46 @@ SemaPassFact: struct {
     facts: SemaPassFacts,
 }
 
-sema_pass_facts_new: fn() -> SemaPassFacts Never! {
+sema_pass_facts_new: fn() -> SemaPassFacts {
     SemaPassFacts{memory_plan: sema_function_memory_plan_new(), fixed_length_write_params: [SemaWindowParam]{}, boxed_edges: [U32:[String]]{}, copy_facts: sema_copy_facts_table_empty()}
 }
 
 // Fills the fields of jobs 0..<`jobs` of `facts` from `graph`, on threads
 // when the program is large enough, and returns the graph. Each fact is the
 // same as computed serially, for any thread count.
-sema_pass_facts: fn(graph: ^^SemaRegistrationGraph, threads: CompilerThreads, jobs: Int, facts: ^SemaPassFacts) -> SemaRegistrationGraph Never! {
+sema_pass_facts: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistrationGraph, threads: CompilerThreads, jobs: Int, facts: ^SemaPassFacts) -> SemaRegistrationGraph {
     workers: compiler_threads_admit(threads, jobs, graph.modules.len(), SEMA_FINALIZE_SIDE_MIN_MODULES_PER_THREAD, 0, 0)
     owned: graph.move()
     if workers <= 1 {
-        loop job in 0..<jobs -> sema_pass_fact_run(job, owned, threads, facts)
+        loop job in 0..<jobs { sema_pass_fact_run(^type_delta, job, owned, threads, ^facts) }
         return owned
     }
     queue: SemaFinalizeCoreQueue{next: 0}
-    sema_pass_facts_claimers(owned, queue, threads, jobs, 0, workers, facts)
+    sema_pass_facts_claimers(^type_delta, owned, queue, threads, jobs, 0, workers, ^facts)
     owned
 }
 
 // Computes job `job`'s fact of `graph` into its field of `facts`. The graph
 // is read in place. The memory plan's walk runs on as many threads as
 // `threads` admits.
-sema_pass_fact_run: fn(job: Int, graph: SemaRegistrationGraph, threads: CompilerThreads, facts: ^SemaPassFacts) Never! {
+sema_pass_fact_run: fn(type_delta: ^[InternerDelta], job: Int, graph: SemaRegistrationGraph, threads: CompilerThreads, facts: ^SemaPassFacts) {
     if {
         job == SEMA_PASS_FACT_BOXED_EDGES -> {
-            facts.boxed_edges = sema_checked_program_boxed_edges(graph)
+            facts.boxed_edges = sema_checked_program_boxed_edges(^type_delta, graph)
         }
         job == SEMA_PASS_FACT_COPY -> {
-            facts.copy_facts = sema_copy_facts_table_threads(graph, threads)
+            facts.copy_facts = sema_copy_facts_table_threads(^type_delta, graph, threads)
         }
         job == SEMA_PASS_FACT_FIXED_LENGTH -> {
-            facts.fixed_length_write_params = sema_fixed_length_write_params_in_graph_threads(graph, threads)
+            facts.fixed_length_write_params = sema_fixed_length_write_params_in_graph_threads(^type_delta, graph, threads)
         }
-        else -> { facts.memory_plan = sema_function_memory_plan_from_graph(graph, threads) }
+        else -> { facts.memory_plan = sema_function_memory_plan_from_graph(^type_delta, graph, threads) }
     }
 }
 
 // Moves a thread's computed fact into its field of `facts`.
-sema_pass_fact_join: fn(fact: ^^SemaPassFact, facts: ^SemaPassFacts) Never! {
-    ^owned: fact.move()
+sema_pass_fact_join: fn(fact: ^^SemaPassFact, facts: ^SemaPassFacts) {
+    owned: fact.move()
     if {
         owned.job == SEMA_PASS_FACT_BOXED_EDGES -> {
             facts.boxed_edges = owned.facts.boxed_edges.move()
@@ -245,95 +254,75 @@ sema_pass_fact_join: fn(fact: ^^SemaPassFact, facts: ^SemaPassFacts) Never! {
 // 0..<`jobs`, and joins every fact a thread computed into `facts`. Every
 // thread reads the graph and claims from the queue in place: neither is
 // written or moved before the group joins.
-sema_pass_facts_claimers: fn(graph: SemaRegistrationGraph, queue: SemaFinalizeCoreQueue, threads: CompilerThreads, jobs: Int, from: Int, workers: Int, facts: ^SemaPassFacts) Never! {
+sema_pass_facts_claimers: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, queue: SemaFinalizeCoreQueue, threads: CompilerThreads, jobs: Int, from: Int, workers: Int, facts: ^SemaPassFacts) {
     if from >= workers {
         return
     }
-    task.group sema_pass_facts_threads {
-        head: task sema_pass_facts_claimed(graph, queue, threads, jobs)
-        sema_pass_facts_claimers(graph, queue, threads, jobs, from + 1, workers, facts)
+    sema_pass_facts_threads: #Task(.Group) {
+        head: #Task sema_pass_facts_claimed(graph, queue, threads, jobs)
+        sema_pass_facts_claimers(^type_delta, graph, queue, threads, jobs, from + 1, workers, ^facts)
         ^claimed: compiler_threads_joined(head)
         loop claimed.len() > 0 {
-            ^done: claimed.pop() ?? break
-            sema_pass_fact_join(done, facts)
+            done: claimed.pop() ?? break
+            sema_pass_fact_join(done, ^facts)
         }
     }
 }
 
 // One thread: computes the facts of jobs 0..<`jobs` it claims, heaviest
 // (last job) first.
-sema_pass_facts_claimed: fn(graph: SemaRegistrationGraph, queue: SemaFinalizeCoreQueue, threads: CompilerThreads, jobs: Int) -> [SemaPassFact] Never! {
+sema_pass_facts_claimed: fn(graph: SemaRegistrationGraph, queue: SemaFinalizeCoreQueue, threads: CompilerThreads, jobs: Int) -> [SemaPassFact] {
+    ^type_delta: [InternerDelta]{}
     ^claimed: [SemaPassFact]{}
     loop {
         rank: sema_finalize_core_claim(queue)
-        if rank >= jobs -> break
+        if rank >= jobs { break }
         job: jobs - 1 - rank
         ^fact: SemaPassFact{job: job, facts: sema_pass_facts_new()}
-        sema_pass_fact_run(job, graph, threads, fact.facts)
+        sema_pass_fact_run(^type_delta, job, graph, threads, ^fact.facts)
         claimed.push(fact)
     }
     claimed
 }
 
-sema_check_registered_module_item_count: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_index: Int) -> Int {
+sema_check_registered_module_item_count: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_index_value: Int) -> Int {
     graph: program.registration_graph
-    graph.modules[module_index].program.items.len()
-}
-
-sema_host_hook_unwant: fn(wanted: Shared<SemaHostHookWanted>) {
-    permit: wanted.guard_edit()
-    permit.value.wanted = false
-}
-
-sema_host_hook_was_wanted: fn(wanted: Shared<SemaHostHookWanted>) -> Bool {
-    permit: wanted.guard_read()
-    permit.value.wanted
+    graph.modules[module_index_value].program.items.len()
 }
 
 // `environment` carries module-local source facts while `program` retains
 // the pass's one graph and checked-type owner. Module retargeting borrows
 // that graph in place and only replaces the selected scope facts.
-// `comptime_rows` is sema_comptime_checked_function_rows(comptime_functions).
+// `comptime_rows` is sema_comptime_landed_function_rows(comptime_functions, values).
 // `pending_obligations`: the bundle failure solve has not settled the failure
 // obligations yet (`sema_check_function_failed`).
 // `host_hooks` reach the host callbacks for every body check. `prepared` is
 // the module's parallel body pass (sema_check_bodies_parallel), or none: its
 // post-summary scope replaces the view-summary rounds, and its checked bodies
 // stand in for checking the same functions here while they still apply
-// (sema_check_module_function).
-// Read-only declaration/body thunks close before either owner is moved.
-sema_check_registration_module: fn(owned_environment: ^^SemaScopeEnvironment, owned_program: ^^SemaProgramTables, host_hooks: SemaHostHookAccess?, owned_memory_plan: ^^SemaFunctionMemoryPlan, module_index: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, check_bodies: Bool, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, scheduling: SemaMethodScheduling?, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaOwnedModuleCheck {
-    ^environment: owned_environment.move()
-    ^program: owned_program.move()
-    ^memory_plan: owned_memory_plan.move()
-    ^threads: CompilerThreads?{None}
-    if scheduling == .Val(schedule) -> threads = Val(schedule.threads)
-    ^run: sema_check_registration_module_head(environment, program, host_hooks, memory_plan, module_index, values, comptime_functions, comptime_rows, check_bodies, pending_obligations, prepared, threads, counter_phase, trace_sink)
+// (sema_check_module_function). With `threads`, a module whose methods admit
+// more than one starts its own method wave (sema_check_bodies_parallel), which
+// reads `environment`, `program` and `memory_plan` in place.
+sema_check_registration_module: fn(type_delta: ^[InternerDelta], environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, check_bodies: Bool, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, threads: CompilerThreads?, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult Err! {
+    ^run: sema_check_registration_module_head(^type_delta, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, values, comptime_functions, comptime_rows, check_bodies, pending_obligations, prepared, threads, counter_phase, trace_sink)
     if run.wave_workers > 1 {
-        if scheduling == .Val(schedule) {
-            // All metadata read windows have ended before either owner
-            // moves into its existing shared slot. Recover after every join.
-            ^lent: run.scopes.move()
+        if threads == .Val(_) {
+            lent: run.scopes.move()
             run.scopes = sema_scope_init(module_none())
-            sema_check_shared_fill(schedule.shared_state, environment, program, memory_plan)
-            run.method_ready = sema_check_bodies_parallel(schedule.shared_state, module_index, lent, run.wave_jobs, run.wave_weights, run.wave_workers, trace_sink)
-            environment = sema_check_shared_take_environment(schedule.shared_state)
-            program = sema_check_shared_take_program(schedule.shared_state)
-            memory_plan = sema_check_shared_take_memory_plan(schedule.shared_state)
-            run.scopes = compiler_threads_taken(run.method_ready.scopes)
+            run.method_ready = sema_check_bodies_parallel(^type_delta, ^environment, program, sema_host_services(host_hooks), memory_plan, module_index_value, lent, compiler_take_rows<SemaBodyJob>(^run.wave_jobs), run.wave_weights, run.wave_workers, trace_sink)!
+            run.scopes = compiler_threads_taken(^run.method_ready.scopes)
         }
     }
-    ^module_result: sema_check_registration_module_tail(run, environment, program, host_hooks, memory_plan, module_index, comptime_functions, comptime_rows, pending_obligations, counter_phase, trace_sink)
-    SemaOwnedModuleCheck{module_result: module_result.move(), environment: environment.move(), program: program.move(), memory_plan: memory_plan.move()}
+    sema_check_registration_module_tail(^type_delta, program.registration_graph.modules[environment.module_row].program.tables, run, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, comptime_functions, comptime_rows, pending_obligations, counter_phase, trace_sink)
 }
 
 // sema_check_registration_module on a body stream's lead thread
 // (sema_check_body_stream_lead): the program tables and memory plan stay with
 // the stream's threads and are read in place, so the module starts no method
 // wave of its own; a method body the stream did not check is checked here.
-sema_check_registration_module_lent: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult {
-    ^run: sema_check_registration_module_head(environment, program, host_hooks, memory_plan, module_index, values, comptime_functions, comptime_rows, true, pending_obligations, prepared, None, counter_phase, trace_sink)
-    sema_check_registration_module_tail(run, environment, program, host_hooks, memory_plan, module_index, comptime_functions, comptime_rows, pending_obligations, counter_phase, trace_sink)
+sema_check_registration_module_lent: fn(type_delta: ^[InternerDelta], environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult {
+    run: sema_check_registration_module_head(^type_delta, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, values, comptime_functions, comptime_rows, true, pending_obligations, prepared, None, counter_phase, trace_sink)
+    sema_check_registration_module_tail(^type_delta, program.registration_graph.modules[environment.module_row].program.tables, run, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, comptime_functions, comptime_rows, pending_obligations, counter_phase, trace_sink)
 }
 
 // A module check between its top-level bodies and its method bodies: what
@@ -347,7 +336,6 @@ SemaModuleCheckRun: struct {
     all_method_jobs: [SemaMethodJob],
     prelude_demands: [Int:[SemaPreludeConversionDemand]],
     module_identity: ModuleID,
-    keep_going: Bool,
     check_bodies: Bool,
     count_work: Bool,
     items_scanned: Int,
@@ -361,15 +349,14 @@ SemaModuleCheckRun: struct {
 // The module check's declarations and top-level bodies, and the method
 // jobs of its method half. With `threads` it admits a method wave for the
 // parallel method jobs the body stream did not check.
-sema_check_registration_module_head: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, check_bodies: Bool, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, threads: CompilerThreads?, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaModuleCheckRun {
+sema_check_registration_module_head: fn(type_delta: ^[InternerDelta], environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, check_bodies: Bool, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, threads: CompilerThreads?, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaModuleCheckRun {
     ^ready: prepared.move()
-    module_identity: sema_check_registered_module_identity(environment, program, module_index)
-    keep_going: sema_check_registered_keep_going(environment, program)
-    item_count: sema_check_registered_module_item_count(environment, program, module_index)
+    module_identity: sema_check_registered_module_identity(environment, program, module_index_value)
+    item_count: sema_check_registered_module_item_count(environment, program, module_index_value)
     ^scopes: sema_scope_init(module_identity)
-    count_work: if trace_sink == .Val(_) -> true else -> false
+    count_work: if trace_sink == .Val(_) { true } else { false }
     ^items_scanned: 0
-    ^started: ready.started.move()
+    started: ready.started.move()
     ready.started = None
     precomputed: started != None
     // The view summary jobs the declaration check found ahead, if any.
@@ -381,15 +368,15 @@ sema_check_registration_module_head: fn(environment: ^SemaScopeEnvironment, prog
         taken_check.view_summary_jobs = None
         rebuilt_started = Val(taken_check)
     }
-    ^module_result: sema_check_registration_module_started(environment, program, module_index, values, rebuilt_started, scopes, count_work, items_scanned)
+    ^module_result: sema_check_registration_module_started(^type_delta, environment, program, module_index_value, values, rebuilt_started, ^scopes, count_work, ^items_scanned)
     // The original declaration/header boundary: do not substitute the comptime
     // module entry, which deliberately clears real else-arm source facts.
     // copy: a handle copy (Shared facts plus length and frontier ints): the module's context reads
     // a frozen prefix while environment.comptime_body_publication keeps advancing.
-    ^body_values: environment.comptime_body_publication.copy()
-    sema_scope_environment_enter_module(environment, program, module_index, body_values)
+    body_values: sema_comptime_body_values_view(environment.comptime_body_publication)
+    sema_scope_environment_enter_module(^environment, program, module_index_value, body_values)
     ^functions_checked: 0
-    if count_work -> functions_checked = ready.bodies.len()
+    if count_work { functions_checked = ready.bodies.len() }
     ^impl_rows_scanned: 0
     ^all_method_jobs: [SemaMethodJob]{}
     ^method_ready: sema_check_prepared_none()
@@ -400,36 +387,35 @@ sema_check_registration_module_head: fn(environment: ^SemaScopeEnvironment, prog
     ^wave_weights: [Int]{}
     ^wave_workers: 1
     if check_bodies {
-        if ready.scopes.len() > 0 -> scopes = ready.scopes.pop() ?? sema_scope_init(module_identity) else {
-            if precomputed -> sema_check_registration_module_scopes(program, module_index, scopes)
-            ^_: sema_check_view_summaries(environment, program, scopes, module_index, host_hooks, memory_plan, comptime_functions, comptime_rows, view_jobs, counter_phase, trace_sink)
+        if ready.scopes.len() > 0 { scopes = ready.scopes.pop() ?? sema_scope_init(module_identity) } else {
+            if precomputed { sema_check_registration_module_scopes(program, module_index_value, ^scopes) }
+            ^_: sema_check_view_summaries(^type_delta, program.registration_graph.modules[environment.module_row].program.tables, ^environment, program, ^scopes, module_index_value, sema_host_services(host_hooks), memory_plan, comptime_functions, comptime_rows, view_jobs, counter_phase, trace_sink)
         }
         // The static-product markers bind their signatures in module scope.
-        sema_marker_rules_check_static_sites(environment, program, module_index, scopes, module_result.diagnostics)
+        sema_marker_rules_check_static_sites(^type_delta, program.registration_graph.modules[environment.module_row].program.tables, environment, program, module_index_value, ^scopes, ^module_result.diagnostics)
         // A distinct type's forwarded traits must exist on its base.
-        sema_derive_check_distinct_forwards(environment, program, module_index, module_result.diagnostics)
+        sema_derive_check_distinct_forwards(^type_delta, program.registration_graph.modules[environment.module_row].program.tables, environment, program, module_index_value, ^module_result.diagnostics)
         ^scopes_changed: false
         ^return_view_rows: [U32:Int]{}
-        ^trace_functions: false
-        if trace_sink == .Val(sink) -> trace_functions = sink.functions()
+        trace_functions: if trace_sink == .Val(sink) { sink.functions() } else { false }
         ^item_index: 0
         loop item_index < item_count {
-            if count_work -> items_scanned += 1
+            if count_work { items_scanned += 1 }
             // The trace throttles progress by time, and each report reads the
             // clock and thread id from /proc: report every 64th item and the last.
             if item_index %% SEMA_CHECK_PROGRESS_STRIDE == 0 || item_index + 1 == item_count {
-                if trace_sink == .Val(sink) -> sink.progress("sema.bodies", item_index, item_count)
+                if trace_sink == .Val(sink) { sink.progress("sema.bodies", item_index, item_count) }
             }
-            if sema_check_registered_item_is_jet_function(environment, program, module_index, item_index) {
-                if !sema_check_registered_item_deferred(environment, program, module_index, item_index) {
-                    sema_check_registration_top_level(program.registration_graph, module_index, item_index, memory_plan, environment, program, scopes, return_view_rows, ready.bodies, ready.body_deltas, host_hooks, comptime_functions, comptime_rows, module_result, prelude_demands, scopes_changed, keep_going, pending_obligations, trace_functions, trace_sink, item_count, count_work, functions_checked)
+            if sema_check_registered_item_is_jet_function(environment, program, module_index_value, item_index) {
+                if !sema_check_registered_item_deferred(environment, program, module_index_value, item_index) {
+                    sema_check_registration_top_level(^type_delta, program.registration_graph, module_index_value, item_index, memory_plan, ^environment, program, ^scopes, ^return_view_rows, ^ready.bodies, ^ready.body_deltas, host_hooks, ^core_cache, comptime_functions, comptime_rows, ^module_result, ^prelude_demands, ^scopes_changed, pending_obligations, trace_functions, trace_sink, item_count, count_work, ^functions_checked)
                 }
             } else {
-                sema_check_registration_module_test(environment, program, module_index, item_index, scopes, host_hooks, module_result)
+                sema_check_registration_module_test(^type_delta, program.registration_graph.modules[environment.module_row].program.tables, environment, program, module_index_value, item_index, scopes, sema_host_services(host_hooks), ^module_result)
             }
             item_index += 1
         }
-        all_method_jobs = sema_check_registered_method_jobs(environment, program, module_index, impl_rows_scanned, count_work)
+        all_method_jobs = sema_check_registered_method_jobs(^type_delta, environment, program, module_index_value, ^impl_rows_scanned, count_work)
         if ready.methods_prepared && !scopes_changed {
             // The body stream checked the module's parallel method jobs against
             // the post-summary scope, which the top-level checks left as it was.
@@ -439,13 +425,12 @@ sema_check_registration_module_head: fn(environment: ^SemaScopeEnvironment, prog
             ready.method_deltas = [InternerDelta?]{}
         } else if threads == .Val(pool) {
             ^weights: [Int]{}
-            ^jobs: sema_check_registered_parallel_method_jobs(environment, program, module_index, memory_plan, all_method_jobs, comptime_rows, weights)
+            jobs: sema_check_registered_parallel_method_jobs(environment, program, module_index_value, memory_plan, all_method_jobs, comptime_rows, ^weights)
             ^work: 0
-            loop weight in weights -> work += weight
-            ^workers: 1
-            if !trace_functions {
-                workers = compiler_threads_admit(pool, jobs.len(), work, SEMA_BODY_MIN_BYTES_PER_THREAD, scopes.bindings.len() * SEMA_BODY_SCOPE_BYTES_PER_BINDING, 0)
-            }
+            loop weight in weights { work += weight }
+            workers: if !trace_functions {
+                compiler_threads_admit(pool, jobs.len(), work, SEMA_BODY_MIN_BYTES_PER_THREAD, scopes.bindings.len() * SEMA_BODY_SCOPE_BYTES_PER_BINDING, 0)
+            } else { 1 }
             if workers > 1 {
                 wave_jobs = jobs.move()
                 wave_weights = weights.move()
@@ -460,7 +445,6 @@ sema_check_registration_module_head: fn(environment: ^SemaScopeEnvironment, prog
         all_method_jobs: all_method_jobs.move(),
         prelude_demands: prelude_demands.move(),
         module_identity: module_identity,
-        keep_going: keep_going,
         check_bodies: check_bodies,
         count_work: count_work,
         items_scanned: items_scanned,
@@ -474,12 +458,12 @@ sema_check_registration_module_head: fn(environment: ^SemaScopeEnvironment, prog
 
 // The module check's method bodies, its prelude error conversions and its
 // foreign items, after sema_check_registration_module_head.
-sema_check_registration_module_tail: fn(owned_run: ^^SemaModuleCheckRun, environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index: Int, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult {
-    ^run: owned_run.move()
+sema_check_registration_module_tail: fn(type_delta: ^[InternerDelta], tables: ASTTables, owned_run: ^^SemaModuleCheckRun, environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult {
+    run: owned_run.move()
     ^module_result: run.module_result.move()
     ^scopes: run.scopes.move()
     ^method_ready: run.method_ready.move()
-    ^all_method_jobs: run.all_method_jobs.move()
+    all_method_jobs: run.all_method_jobs.move()
     ^prelude_demands: run.prelude_demands.move()
     ^method_jobs: 0
     // The rows of the name references and call facts that generated bodies
@@ -489,11 +473,11 @@ sema_check_registration_module_tail: fn(owned_run: ^^SemaModuleCheckRun, environ
     ^generated_calls: [Span]{}
     if run.check_bodies {
         loop job in all_method_jobs {
-            if run.count_work -> method_jobs += 1
-            generated: sema_check_generated_method_author_span(job, module_index, environment, program) != None || sema_check_generated_codec_method(job, module_index, program)
+            if run.count_work { method_jobs += 1 }
+            generated: sema_check_generated_method_author_span(job, module_index_value, environment, program) != None || sema_check_generated_codec_method(job, module_index_value, program)
             references_from: module_result.name_references.len()
             calls_from: module_result.call_facts.len()
-            if !sema_check_apply_method_job(module_index, memory_plan, job, method_ready.bodies, method_ready.body_deltas, scopes, environment, program, host_hooks, comptime_functions, comptime_rows, module_result.diagnostics, module_result.functions, prelude_demands, module_result.type_delta, module_result.call_facts, module_result.comptime_requests, module_result.name_references, module_result.comptime_body_sources, module_result.compute_facts, module_result.failure_facts, module_result.exact_int_reachable, module_result.copy_events, module_result.eval_answers, module_result.core_bodies, module_result.incomplete_reasons, run.keep_going, pending_obligations) {
+            if !sema_check_apply_method_job(tables, module_index_value, memory_plan, job, ^method_ready.bodies, ^method_ready.body_deltas, ^scopes, ^environment, program, host_hooks, ^core_cache, comptime_functions, comptime_rows, ^module_result.diagnostics, ^module_result.functions, ^prelude_demands, ^module_result.type_delta, ^module_result.call_facts, ^module_result.comptime_requests, ^module_result.name_references, ^module_result.comptime_body_sources, ^module_result.compute_facts, ^module_result.failure_facts, ^module_result.recorded_calls, ^module_result.exact_int_reachable, ^module_result.copy_events, ^module_result.eval_answers, ^module_result.core_bodies, ^module_result.incomplete_reasons, ^module_result.faults, pending_obligations) {
                 module_result.complete = false
             }
             if generated {
@@ -501,22 +485,23 @@ sema_check_registration_module_tail: fn(owned_run: ^^SemaModuleCheckRun, environ
                 generated_calls.push(Span{start: calls_from, end: module_result.call_facts.len()})
             }
         }
-        ^injected_from: module_result.functions.len()
+        injected_from: module_result.functions.len()
         references_from: module_result.name_references.len()
         calls_from: module_result.call_facts.len()
-        if !sema_inject_prelude_error_conversions(sema_check_registered_module_text(program, run.module_identity), environment, program, scopes, host_hooks, module_result.functions, prelude_demands, module_result.type_delta, module_result.diagnostics, module_result.call_facts, module_result.comptime_requests, module_result.name_references, module_result.incomplete_reasons, run.keep_going) {
+        if !sema_inject_prelude_error_conversions(tables, sema_check_registered_module_text(program, run.module_identity), ^environment, program, ^scopes, sema_host_services(host_hooks), ^module_result.functions, prelude_demands, ^module_result.type_delta, ^module_result.diagnostics, ^module_result.call_facts, ^module_result.comptime_requests, ^module_result.name_references, ^module_result.incomplete_reasons) {
             module_result.complete = false
         }
         generated_references.push(Span{start: references_from, end: module_result.name_references.len()})
         generated_calls.push(Span{start: calls_from, end: module_result.call_facts.len()})
         loop index in injected_from..<module_result.functions.len() {
-            module_result.injected_function_keys.push(module_result.functions[index].key)
+            module_result.injected_function_keys.push(module_result.functions[index].key.copy())
         }
-        sema_check_record_unusable_bodies(program, module_index, module_result)
+        sema_check_record_unusable_bodies(^type_delta, program, module_index_value, ^module_result)
     }
-    sema_check_registration_module_foreign(environment, program, module_index, module_result)
-    sema_check_soft_public_uses(program, module_index, generated_references, generated_calls, module_result)
-    sema_check_module_value_consumers(program, module_index, generated_references, module_result)
+    sema_check_registration_module_foreign(^type_delta, environment, program, module_index_value, ^module_result)
+    sema_check_soft_public_uses(program, module_index_value, generated_references, generated_calls, ^module_result)
+    sema_check_module_value_consumers(program, module_index_value, generated_references, ^module_result)
+    sema_name_wins_check_module(environment, program, module_index_value, ^module_result)
     if trace_sink == .Val(sink) {
         sink.progress("counters.{counter_phase}.items_scanned", run.items_scanned, -1)
         sink.progress("counters.{counter_phase}.functions_checked", run.functions_checked, -1)
@@ -529,7 +514,7 @@ sema_check_registration_module_tail: fn(owned_run: ^^SemaModuleCheckRun, environ
 // Whether this compile refuses what no `jet` has built yet (the "not built
 // yet" E2104). The refusal keeps an unported runtime out of the IR, and
 // `jet check` lowers nothing, so only build, run and test refuse.
-sema_refuses_unbuilt: fn(program: SemaProgramTables) -> Bool Never! {
+sema_refuses_unbuilt: fn(program: SemaProgramTables) -> Bool {
     graph: program.registration_graph
     !graph.check_tests
 }
@@ -539,7 +524,7 @@ sema_refuses_unbuilt: fn(program: SemaProgramTables) -> Bool Never! {
 SEMA_CHECK_PROGRESS_STRIDE: 64
 
 // The checked type definitions a finalization reads: every staged module's.
-sema_stage_checked_types: fn(modules: [SemaGraphModuleResult]) -> [TTypeDef] Never! {
+sema_stage_checked_types: fn(modules: [SemaGraphModuleResult]) -> [TTypeDef] {
     ^checked_types: [TTypeDef]{}
     loop staged_module in modules {
         loop type_definition in staged_module.declarations.type_defs {
@@ -553,7 +538,7 @@ sema_stage_checked_types: fn(modules: [SemaGraphModuleResult]) -> [TTypeDef] Nev
 // their declarations (sema_stage_checked_types). The checked bodies and the
 // rows their checks filled are freed, so finalizing a checked program again
 // never holds its old bodies beside the new ones.
-sema_stage_declaration_modules: fn(modules: ^^[SemaGraphModuleResult]) -> [SemaGraphModuleResult] Never! {
+sema_stage_declaration_modules: fn(modules: ^^[SemaGraphModuleResult]) -> [SemaGraphModuleResult] {
     ^kept: modules.move()
     loop index in 0..<kept.len() {
         kept[index].functions = [FnBody]{}

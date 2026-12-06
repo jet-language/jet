@@ -19,8 +19,8 @@ DebugEventObservationError: struct {
     message: String,
 }
 
-debug_event_error: fn(message: String) -> DebugEventObservationError Never! {
-    DebugEventObservationError{message: message}
+debug_event_error: fn(message: String) -> DebugEventObservationError {
+    DebugEventObservationError{message: message.copy()}
 }
 
 render_event_observations: fn(snapshot: String) -> String DebugEventObservationError! {
@@ -35,7 +35,7 @@ render_event_observations: fn(snapshot: String) -> String DebugEventObservationE
                 if rows.len() > DEBUG_EVENT_MAX_EVENTS {
                     return Err(debug_event_error("runtime event observation exceeds the 256-record limit"))
                 }
-                return debug_render_event_rows(rows)
+                return debug_render_event_rows(rows)!
             }
             .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> {
                 return Err(debug_event_error(no_sequence))
@@ -62,26 +62,26 @@ debug_render_event_rows: fn(events: [Dyn]) -> String DebugEventObservationError!
                         return Err(debug_event_error("runtime event observation contains an unsafe or unknown field"))
                     }
                 }
-                fields: event
-                sequence: debug_event_unsigned(fields, "sequence") ?? return Err(err)
+                fields: event.copy()
+                sequence: debug_event_unsigned(fields, "sequence") !! return Err(err)
                 if sequence <= previous {
                     return Err(debug_event_error("runtime event observation sequence is not strictly increasing"))
                 }
                 previous = sequence
-                source: debug_event_closed(fields, "source") ?? return Err(err)
-                event_id: debug_event_unsigned(fields, "event_id") ?? return Err(err)
-                owner_id: debug_event_unsigned(fields, "owner_id") ?? return Err(err)
-                subscription_id: debug_event_unsigned(fields, "subscription_id") ?? return Err(err)
-                dispatch_id: debug_event_unsigned(fields, "dispatch_id") ?? return Err(err)
-                lifecycle: debug_event_closed(fields, "lifecycle") ?? return Err(err)
-                queued: debug_event_count(fields, "queued") ?? return Err(err)
-                blocked: debug_event_count(fields, "blocked") ?? return Err(err)
-                running: debug_event_count(fields, "running") ?? return Err(err)
-                capacity: debug_event_unsigned(fields, "capacity") ?? return Err(err)
-                overflow: debug_event_closed(fields, "overflow") ?? return Err(err)
-                priority: debug_event_integer(fields, "priority") ?? return Err(err)
-                failure: debug_event_closed(fields, "failure") ?? return Err(err)
-                terminal: debug_event_closed(fields, "terminal") ?? return Err(err)
+                source: debug_event_closed(fields, "source") !! return Err(err)
+                event_id: debug_event_unsigned(fields, "event_id") !! return Err(err)
+                owner_id: debug_event_unsigned(fields, "owner_id") !! return Err(err)
+                subscription_id: debug_event_unsigned(fields, "subscription_id") !! return Err(err)
+                dispatch_id: debug_event_unsigned(fields, "dispatch_id") !! return Err(err)
+                lifecycle: debug_event_closed(fields, "lifecycle") !! return Err(err)
+                queued: debug_event_count(fields, "queued") !! return Err(err)
+                blocked: debug_event_count(fields, "blocked") !! return Err(err)
+                running: debug_event_count(fields, "running") !! return Err(err)
+                capacity: debug_event_unsigned(fields, "capacity") !! return Err(err)
+                overflow: debug_event_closed(fields, "overflow") !! return Err(err)
+                priority: debug_event_integer(fields, "priority") !! return Err(err)
+                failure: debug_event_closed(fields, "failure") !! return Err(err)
+                terminal: debug_event_closed(fields, "terminal") !! return Err(err)
                 lines.push("sequence={sequence} source={source} event={event_id} owner={owner_id} subscription={subscription_id} dispatch={dispatch_id} lifecycle={lifecycle} queued={queued} blocked={blocked} running={running} capacity={capacity} overflow={overflow} priority={priority} failure={failure} terminal={terminal}")
             }
             .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> {
@@ -93,7 +93,7 @@ debug_render_event_rows: fn(events: [Dyn]) -> String DebugEventObservationError!
 }
 
 // The exact fifteen payload-free observation fields.
-debug_event_known_field: fn(key: String) -> Bool Never! {
+debug_event_known_field: fn(key: String) -> Bool {
     if key == {
         "sequence" | "source" | "event_id" | "owner_id" | "subscription_id" | "dispatch_id" | "lifecycle" | "queued" | "blocked" | "running" | "capacity" | "overflow" | "priority" | "failure" | "terminal" -> true
         else -> false
@@ -101,7 +101,7 @@ debug_event_known_field: fn(key: String) -> Bool Never! {
 }
 
 // The closed allowed lists for source/lifecycle/overflow/failure/terminal.
-debug_event_allowed: fn(key: String, value: String) -> Bool Never! {
+debug_event_allowed: fn(key: String, value: String) -> Bool {
     if key == {
         "source" -> if value == {
             "Event" | "AsyncEvent" | "DecisionHook" -> true
@@ -128,11 +128,11 @@ debug_event_allowed: fn(key: String, value: String) -> Bool Never! {
 }
 
 // The value an object row holds under `key`.
-debug_event_field: fn(object: Dyn, key: String) -> Dyn? Never! {
+debug_event_field: fn(object: Dyn, key: String) -> Dyn? {
     if object == {
         .Object(entries) -> {
             loop entry in entries {
-                if entry.key == key -> return Val(entry.value)
+                if entry.key == key { return Val(entry.value.copy()) }
             }
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> {}
@@ -148,15 +148,15 @@ debug_event_integer: fn(object: Dyn, key: String) -> Int DebugEventObservationEr
 }
 
 debug_event_unsigned: fn(object: Dyn, key: String) -> Int DebugEventObservationError! {
-    value: debug_event_integer(object, key) ?? return Err(err)
-    if value < 0 -> return Err(debug_event_error("runtime event observation has negative `{key}`"))
+    value: debug_event_integer(object, key) !! return Err(err)
+    if value < 0 { return Err(debug_event_error("runtime event observation has negative `{key}`")) }
     Ok(value)
 }
 
 // -1 is the published "unavailable" count.
 debug_event_count: fn(object: Dyn, key: String) -> Int DebugEventObservationError! {
-    value: debug_event_integer(object, key) ?? return Err(err)
-    if value < -1 -> return Err(debug_event_error("runtime event observation has invalid `{key}`"))
+    value: debug_event_integer(object, key) !! return Err(err)
+    if value < -1 { return Err(debug_event_error("runtime event observation has invalid `{key}`")) }
     Ok(value)
 }
 

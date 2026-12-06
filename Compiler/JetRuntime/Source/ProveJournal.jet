@@ -22,8 +22,9 @@
 // stdin had a byte, rt_prove_stdin_wait), `N` one HTTP hop (request 0) with
 // the `result` bytes Core encoded (Core/HTTP/Client.jet `__client_net_tape`;
 // on replay, the parent's shorter replay form).
-// Root48: lock0, mode8 (1 capture, 2 replay, 3 diverged), path16 (owned
-// journal or trace path), records24, length32, at40.
+// Root48: lock0, mode8 (1 capture, 2 replay, 3 diverged), path16 (the
+// journal or trace path's String cell, rt_text_cell), records24, length32,
+// at40.
 PROVE_JOURNAL_HEAD: I64{17}
 
 PROVE_JOURNAL_RAND: I64{82}
@@ -43,22 +44,16 @@ rt_prove_journal_open: fn() {
     if (prove_journal_root != I64{0}) {
         return
     }
-    capture_key: jet_rt_string_clone(env_name_jet_prove_capture_journal())
-    capture: rt_env_get(capture_key)
-    test_text_drop(capture_key)
+    capture: rt_env_get(env_name_jet_prove_capture_journal())
     if (capture != I64{0}) {
         rt_prove_journal_publish(rt_prove_journal_root_new(I64{1}, capture))
         return
     }
-    records_key: jet_rt_string_clone(env_name_jet_prove_replay_journal())
-    records: rt_env_get(records_key)
-    test_text_drop(records_key)
+    records: rt_env_get(env_name_jet_prove_replay_journal())
     if (records == I64{0}) {
         return
     }
-    trace_key: jet_rt_string_clone(env_name_jet_prove_replay_trace())
-    trace: rt_env_get(trace_key)
-    test_text_drop(trace_key)
+    trace: rt_env_get(env_name_jet_prove_replay_trace())
     if (trace == I64{0}) {
         jet_rt_string_drop(records)
         return
@@ -75,7 +70,7 @@ rt_prove_journal_open: fn() {
         // A missing trace is a run nothing has read from yet.
         trap_store(out, I64{0})
         trap_store(wrapping(out + I64{8}), I64{0})
-        if (jet_time_raw_zone_file_bytes(trace, out, wrapping(out + I64{8})) != I64{0}) {
+        if (jet_time_raw_zone_file_bytes(trap_word(wrapping(root + I64{16})), out, wrapping(out + I64{8})) != I64{0}) {
             served: trap_word(wrapping(out + I64{8}))
             data: trap_word(out)
             ^seen: I64{0}
@@ -96,11 +91,12 @@ rt_prove_journal_open: fn() {
     rt_prove_journal_publish(root)
 }
 
+// `path` is a fresh text handle, which the root takes.
 rt_prove_journal_root_new: fn(mode: I64, path: I64) -> I64 {
     root: jet_rt_alloc(I64{48}, I64{8})
     thread_zero(root, I64{48})
     trap_store(wrapping(root + I64{8}), mode)
-    trap_store(wrapping(root + I64{16}), path)
+    trap_store(wrapping(root + I64{16}), rt_text_cell(path))
     root
 }
 
@@ -205,7 +201,7 @@ rt_prove_journal_timed_out: fn(root: I64, capacity: I64) -> Bool {
 // A replay (RecordReplay.jet) answers stdin from the recording, without a
 // terminal read that would wait for typing.
 rt_prove_stdin_os_read: fn(into: I64, capacity: I64) -> I64 {
-    if replay_replaying() -> return replay_read(into, capacity, I64{0})
+    if replay_replaying() { return replay_read(into, capacity, I64{0}) }
     ^got: I64{0}
     #Unsafe("into lends `capacity` writable bytes for a raw Linux read of stdin") {
         got = host_syscall(I64{0}, I64{0}, into, capacity, I64{0}, I64{0}, I64{0})
@@ -217,8 +213,8 @@ rt_prove_stdin_os_read: fn(into: I64, capacity: I64) -> I64 {
 // failed, which the read then reports), 0 when it ran out. A recording logs
 // the answer; a replay serves it without waiting.
 rt_prove_stdin_os_wait: fn(wait: I64) -> I64 {
-    if replay_replaying() -> return replay_word(REPLAY_INPUT_WAIT, I64{1})
-    ready: if (host_descriptor_wait(I64{0}, I64{1}, wait) == I64{0}) -> I64{0} else -> I64{1}
+    if replay_replaying() { return replay_word(REPLAY_INPUT_WAIT, I64{1}) }
+    ready: if (host_descriptor_wait(I64{0}, I64{1}, wait) == I64{0}) { I64{0} } else { I64{1} }
     replay_word(REPLAY_INPUT_WAIT, ready)
 }
 
@@ -271,14 +267,14 @@ rt_prove_stdin_terminal_read: fn(into: I64, capacity: I64) -> I64 {
 
 // A capture appends one hop as an `N` record. `data` lends `length` packed
 // bytes for this call.
-#Export(c) jet_prove_net_record: fn(data: I64, length: I64) {
+#Export(c) jet_prove_net_record: fn(data_value: I64, length: I64) {
     root: prove_journal_root
     if (root == I64{0} || length <= I64{0}) {
         return
     }
     sync_mutex_lock(root)
     if (trap_word(wrapping(root + I64{8})) == I64{1}) {
-        rt_prove_journal_record(root, PROVE_JOURNAL_NET, I64{0}, length, data)
+        rt_prove_journal_record(root, PROVE_JOURNAL_NET, I64{0}, length, data_value)
     }
     sync_mutex_unlock(root)
 }
@@ -287,7 +283,7 @@ rt_prove_stdin_terminal_read: fn(into: I64, capacity: I64) -> I64 {
 // `data` lends) and serves the next `N` record: 1 with a copy of its bytes
 // stored in the `out` and `out_length` words, which the caller's [u8] owns
 // (the `tls_prove_take` leaf's [U8]?), 0 once the run diverged.
-#Export(c) jet_prove_net_take: fn(data: I64, length: I64, out: I64, out_length: I64) -> I64 {
+#Export(c) jet_prove_net_take: fn(data_value: I64, length: I64, out: I64, out_length: I64) -> I64 {
     root: prove_journal_root
     if (root == I64{0} || length < I64{0}) { return I64{0} }
     sync_mutex_lock(root)
@@ -297,7 +293,7 @@ rt_prove_stdin_terminal_read: fn(into: I64, capacity: I64) -> I64 {
         request: jet_rt_alloc(total, I64{8})
         trap_put(request, PROVE_JOURNAL_REQUEST)
         rt_prove_put_le(wrapping(request + I64{1}), length)
-        test_copy_bytes(wrapping(request + I64{9}), data, length)
+        test_copy_bytes(wrapping(request + I64{9}), data_value, length)
         rt_prove_journal_write(root, request, total)
         jet_rt_free(request, total, I64{8})
         served = rt_prove_journal_take(root, PROVE_JOURNAL_NET, I64{0})
@@ -317,21 +313,21 @@ rt_prove_stdin_terminal_read: fn(into: I64, capacity: I64) -> I64 {
 // list owns it and frees it with jet_rt_free_8. An empty record allocates
 // nothing and stores address 0.
 rt_prove_net_bytes_out: fn(source: I64, length: I64, out: I64, out_length: I64) {
-    ^data: I64{0}
+    ^data_value: I64{0}
     if (length != I64{0}) {
         if (RT_HOST_U8_STRIDE == I64{1}) {
-            data = jet_rt_alloc_8(length)
-            rt_text_bytes_copy(data, source, length)
+            data_value = jet_rt_alloc_8(length)
+            rt_text_bytes_copy(data_value, source, length)
         } else {
-            data = jet_rt_alloc(length * RT_HOST_U8_STRIDE, I64{8})
+            data_value = jet_rt_alloc(length * RT_HOST_U8_STRIDE, I64{8})
             ^at: I64{0}
             loop at < length {
-                host_u8_put(data, at, rt_text_byte(wrapping(source + at)))
+                host_u8_put(data_value, at, rt_text_byte(wrapping(source + at)))
                 at += I64{1}
             }
         }
     }
-    trap_store(out, data)
+    trap_store(out, data_value)
     trap_store(out_length, length)
 }
 
@@ -360,21 +356,21 @@ rt_prove_journal_skip: fn(root: I64) -> Bool {
     length: trap_word(wrapping(root + I64{32}))
     if (at + PROVE_JOURNAL_HEAD > length) { return false }
     records: trap_word(wrapping(root + I64{24}))
-    payload: if (rt_text_byte(wrapping(records + at)) < I64{97}) -> rt_prove_le(wrapping(records + at + I64{9})) else -> I64{0}
+    payload: if (rt_text_byte(wrapping(records + at)) < I64{97}) { rt_prove_le(wrapping(records + at + I64{9})) } else { I64{0} }
     if (payload < I64{0} || payload > length - at - PROVE_JOURNAL_HEAD) { return false }
     trap_store(wrapping(root + I64{40}), at + PROVE_JOURNAL_HEAD + payload)
     true
 }
 
 // Appends one record, with `result` bytes from `data` for an uppercase kind.
-rt_prove_journal_record: fn(root: I64, kind: I64, request: I64, result: I64, data: I64) {
-    payload: if (kind < I64{97}) -> result else -> I64{0}
+rt_prove_journal_record: fn(root: I64, kind: I64, request: I64, result: I64, data_value: I64) {
+    payload: if (kind < I64{97}) { result } else { I64{0} }
     total: PROVE_JOURNAL_HEAD + payload
     record: jet_rt_alloc(total, I64{8})
     trap_put(record, kind)
     rt_prove_put_le(wrapping(record + I64{1}), request)
     rt_prove_put_le(wrapping(record + I64{9}), result)
-    test_copy_bytes(wrapping(record + PROVE_JOURNAL_HEAD), data, payload)
+    test_copy_bytes(wrapping(record + PROVE_JOURNAL_HEAD), data_value, payload)
     rt_prove_journal_write(root, record, total)
     jet_rt_free(record, total, I64{8})
 }
@@ -388,11 +384,11 @@ rt_prove_journal_trace: fn(root: I64, mark: I64) {
 
 // A journal the parent cannot read whole is a protocol failure (exit 103),
 // as for the harness's own records (TestContracts.jet).
-rt_prove_journal_write: fn(root: I64, data: I64, length: I64) {
+rt_prove_journal_write: fn(root: I64, data_value: I64, length: I64) {
     error: jet_rt_alloc(I64{8}, I64{8})
     trap_store(error, I64{0})
-    if (jet_files_append_bytes_os(trap_word(wrapping(root + I64{16})), data, length, error) == I64{0}) {
-        message: jet_rt_handle_show_io_error(trap_word(error))
+    if (jet_files_append_bytes_os(trap_word(wrapping(root + I64{16})), data_value, length, error) == I64{0}) {
+        message: rt_io_error_show(trap_word(error))
         jet_rt_test_eprint(message)
         jet_std_process_exit_owned(I64{103})
     }

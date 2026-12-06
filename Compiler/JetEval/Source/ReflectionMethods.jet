@@ -4,20 +4,22 @@
 use jet_foundation.[
     TComptimeField,
     TComptimeValue,
+    TYPE_ID_STRING,
+    TYPE_ID_UNIT,
     Type,
 ]
 
-jet_eval_reflection_metadata_supported: fn(owner: String, method: String) -> Bool Never! {
-    if owner == "TypeInfo" -> return method == "has_method" || method == "marker"
-    if owner == "FieldInfo" || owner == "CaseInfo" -> return method == "marker" || method == "key"
-    if owner == "MethodInfo" || owner == "FunctionInfo" -> return method == "marker"
+jet_eval_reflection_metadata_supported: fn(owner: String, method: String) -> Bool {
+    if owner == "TypeInfo" { return method == "has_method" || method == "marker" }
+    if owner == "FieldInfo" || owner == "CaseInfo" { return method == "marker" || method == "key" }
+    if owner == "MethodInfo" || owner == "FunctionInfo" { return method == "marker" }
     false
 }
 
 // The last segment of a written marker name (`Web.Route` is `Route`).
-jet_eval_reflection_marker_leaf: fn(name: String) -> String Never! {
+jet_eval_reflection_marker_leaf: fn(name: String) -> String {
     parts: name.split(".").to_list()
-    if parts.len() == 0 -> return name.copy()
+    if parts.len() == 0 { return name.copy() }
     parts[parts.len() - 1].copy()
 }
 
@@ -37,7 +39,7 @@ jet_eval_reflection_marker_value: fn(owner: String, args: [TComptimeValue]) -> J
         }
     }
     fields: jet_eval_compiler_value_fields(args[0], owner) ?? return jet_eval_compiler_value_fault("reflection metadata route receiver is not {owner}")
-    absent: JetEvalCompilerValueAnswer.Value{value: TComptimeValue.Failed{report: .Clean{ty: Type.Named{name: wanted}}}}
+    absent: JetEvalCompilerValueAnswer.Value{value: TComptimeValue.Failed{report: .Clean{ty: TYPE_ID_UNIT}}}
     markers: jet_eval_compiler_value_field(fields, "markers") ?? return absent
     rows: if {
         markers == .List(values) -> values
@@ -49,17 +51,17 @@ jet_eval_reflection_marker_value: fn(owner: String, args: [TComptimeValue]) -> J
         marker_fields: if {
             row == .Struct(_, values) -> values
             else -> {
-                next
+                skip
             }
         }
-        name: jet_eval_compiler_value_field(marker_fields, "name") ?? next
+        name: jet_eval_compiler_value_field(marker_fields, "name") ?? skip
         text: if {
             name == .String(written_name) -> written_name
             else -> {
-                next
+                skip
             }
         }
-        if jet_eval_reflection_marker_leaf(text) != wanted -> next
+        if jet_eval_reflection_marker_leaf(text) != wanted { skip }
         ^record: [TComptimeField]{}
         written: jet_eval_compiler_value_field(marker_fields, "args") ?? TComptimeValue.List{values: [TComptimeValue]{}}
         if written == .List(arguments) {
@@ -67,14 +69,14 @@ jet_eval_reflection_marker_value: fn(owner: String, args: [TComptimeValue]) -> J
                 argument_fields: if {
                     argument == .Struct(_, entries) -> entries
                     else -> {
-                        next
+                        skip
                     }
                 }
-                label: jet_eval_compiler_value_field(argument_fields, "name") ?? next
+                label: jet_eval_compiler_value_field(argument_fields, "name") ?? skip
                 // A record laid out with no value (JetIR ir_comptime_struct)
                 // leaves its parameter to the default.
-                value: jet_eval_compiler_value_field(argument_fields, "value") ?? next
-                if value == .Unit -> next
+                value: jet_eval_compiler_value_field(argument_fields, "value") ?? skip
+                if value == .Unit { skip }
                 if label == .String(parameter) {
                     record.push(TComptimeField{name: parameter, value: value})
                 }
@@ -85,9 +87,9 @@ jet_eval_reflection_marker_value: fn(owner: String, args: [TComptimeValue]) -> J
             if args[at] == .String(parameter) {
                 ^given: false
                 loop field in record {
-                    if field.name == parameter -> given = true
+                    if field.name == parameter { given = true }
                 }
-                if !given -> record.push(TComptimeField{name: parameter, value: args[at + 1]})
+                if !given { record.push(TComptimeField{name: parameter.copy(), value: args[at + 1].copy()}) }
             }
             at += 2
         }
@@ -110,7 +112,7 @@ jet_eval_reflection_format_key: fn(owner: String, args: [TComptimeValue]) -> Jet
         }
     }
     fields: jet_eval_compiler_value_fields(args[0], owner) ?? return jet_eval_compiler_value_fault("reflection metadata route receiver is not {owner}")
-    absent: JetEvalCompilerValueAnswer.Value{value: TComptimeValue.Failed{report: .Clean{ty: Type.String}}}
+    absent: JetEvalCompilerValueAnswer.Value{value: TComptimeValue.Failed{report: .Clean{ty: TYPE_ID_STRING}}}
     markers: jet_eval_compiler_value_field(fields, "markers") ?? return absent
     rows: if {
         markers == .List(values) -> values
@@ -122,30 +124,30 @@ jet_eval_reflection_format_key: fn(owner: String, args: [TComptimeValue]) -> Jet
         marker_fields: if {
             row == .Struct(_, values) -> values
             else -> {
-                next
+                skip
             }
         }
-        name: jet_eval_compiler_value_field(marker_fields, "name") ?? next
-        renames: if name == .String(text) -> jet_eval_reflection_marker_leaf(text) == "Rename" else -> false
-        if !renames -> next
-        written: jet_eval_compiler_value_field(marker_fields, "args") ?? next
+        name: jet_eval_compiler_value_field(marker_fields, "name") ?? skip
+        renames: if name == .String(text) { jet_eval_reflection_marker_leaf(text) == "Rename" } else { false }
+        if !renames { skip }
+        written: jet_eval_compiler_value_field(marker_fields, "args") ?? skip
         arguments: if {
             written == .List(values) -> values
             else -> {
-                next
+                skip
             }
         }
         loop argument in arguments {
             argument_fields: if {
                 argument == .Struct(_, entries) -> entries
                 else -> {
-                    next
+                    skip
                 }
             }
-            label: jet_eval_compiler_value_field(argument_fields, "name") ?? next
-            labeled: if label == .String(format) -> format == wanted else -> false
-            if !labeled -> next
-            value: jet_eval_compiler_value_field(argument_fields, "value") ?? next
+            label: jet_eval_compiler_value_field(argument_fields, "name") ?? skip
+            labeled: if label == .String(format) { format == wanted } else { false }
+            if !labeled { skip }
+            value: jet_eval_compiler_value_field(argument_fields, "value") ?? skip
             if value == .String(_) {
                 return JetEvalCompilerValueAnswer.Value{value: TComptimeValue.Present{value: value}}
             }
@@ -158,7 +160,7 @@ jet_eval_reflection_format_key: fn(owner: String, args: [TComptimeValue]) -> Jet
 // ProgramInfo whose written markers include `wanted` (compared by its last
 // segment, as `info.marker(T)` does), in the program's function order. A
 // program without a `functions` list gives None.
-jet_eval_reflection_marked_functions: fn(program: TComptimeValue, wanted: String) -> TComptimeValue? Never! {
+jet_eval_reflection_marked_functions: fn(program: TComptimeValue, wanted: String) -> TComptimeValue? {
     program_fields: if {
         program == .Struct(_, values) -> values
         else -> {
@@ -178,24 +180,24 @@ jet_eval_reflection_marked_functions: fn(program: TComptimeValue, wanted: String
         function_fields: if {
             function == .Struct(_, values) -> values
             else -> {
-                next
+                skip
             }
         }
-        markers: jet_eval_compiler_value_field(function_fields, "markers") ?? next
+        markers: jet_eval_compiler_value_field(function_fields, "markers") ?? skip
         rows: if {
             markers == .List(values) -> values
             else -> {
-                next
+                skip
             }
         }
         loop row in rows {
             marker_fields: if {
                 row == .Struct(_, values) -> values
                 else -> {
-                    next
+                    skip
                 }
             }
-            name: jet_eval_compiler_value_field(marker_fields, "name") ?? next
+            name: jet_eval_compiler_value_field(marker_fields, "name") ?? skip
             if name == .String(written) && jet_eval_reflection_marker_leaf(written) == leaf {
                 marked.push(function.copy())
                 break
@@ -210,7 +212,7 @@ jet_eval_reflection_marked_functions: fn(program: TComptimeValue, wanted: String
 // source outside its `build: fn`) whose callee is `wanted`, a definition
 // identity or an ambient call's name, in the order the checker met them. A
 // program without `root_calls` gives None.
-jet_eval_reflection_calls_to: fn(program: TComptimeValue, wanted: String) -> TComptimeValue? Never! {
+jet_eval_reflection_calls_to: fn(program: TComptimeValue, wanted: String) -> TComptimeValue? {
     program_fields: if {
         program == .Struct(_, values) -> values
         else -> {
@@ -229,23 +231,23 @@ jet_eval_reflection_calls_to: fn(program: TComptimeValue, wanted: String) -> TCo
         call_fields: if {
             call == .Struct(_, values) -> values
             else -> {
-                next
+                skip
             }
         }
-        callee: jet_eval_compiler_value_field(call_fields, "callee") ?? next
-        if callee == .String(name) && name == wanted -> heard.push(call.copy())  // copy: the program keeps its call rows
+        callee: jet_eval_compiler_value_field(call_fields, "callee") ?? skip
+        if callee == .String(name) && name == wanted { heard.push(call.copy()) }  // copy: the program keeps its call rows
     }
     Val(TComptimeValue.List{values: heard})
 }
 
-jet_eval_reflection_metadata_method_list_contains: fn(fields: [TComptimeField], wanted: String) -> Bool Never! {
+jet_eval_reflection_metadata_method_list_contains: fn(fields: [TComptimeField], wanted: String) -> Bool {
     list: jet_eval_compiler_value_field(fields, "methods") ?? return false
     if list == {
         .List(values) -> {
             loop value in values {
                 if value == .Struct(_, method_fields) {
-                    name: jet_eval_compiler_value_field(method_fields, "name") ?? next
-                    if name == .String(text) && text == wanted -> return true
+                    name: jet_eval_compiler_value_field(method_fields, "name") ?? skip
+                    if name == .String(text) && text == wanted { return true }
                 }
             }
             return false
@@ -257,8 +259,8 @@ jet_eval_reflection_metadata_method_list_contains: fn(fields: [TComptimeField], 
 // Reflection predicate `owner.method` (one jet_eval_reflection_metadata_supported
 // accepts) on `args`: the receiver, then the String name it asks about.
 jet_eval_reflection_answer: fn(owner: String, method: String, args: [TComptimeValue]) -> JetEvalCompilerValueAnswer {
-    if method == "marker" -> return jet_eval_reflection_marker_value(owner, args)
-    if method == "key" -> return jet_eval_reflection_format_key(owner, args)
+    if method == "marker" { return jet_eval_reflection_marker_value(owner, args) }
+    if method == "key" { return jet_eval_reflection_format_key(owner, args) }
     if args.len() != 2 {
         return jet_eval_compiler_value_fault("reflection metadata method {owner}.{method} takes its receiver and one name")
     }

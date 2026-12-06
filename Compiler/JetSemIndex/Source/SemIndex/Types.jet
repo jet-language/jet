@@ -6,7 +6,6 @@
 use {
     jet_foundation.[
         AccessConvention,
-        CallablePolicy,
         DerivationStore,
         EffectRowEntry,
         FailureContract,
@@ -21,11 +20,12 @@ use {
         Param,
     ]
     jet_pkg_model.[OverlayPolicy, PackageFacts]
+    jet_sema.[SemaNamePaths]
 }
 
 // `SCHEMA_VERSION`: bump when the exported fact shape changes incompatibly,
 // and record the change in Docs/Spec/Reference/semantic-index.md.
-SEMINDEX_SCHEMA_VERSION: 20
+SEMINDEX_SCHEMA_VERSION: 21
 
 // `CallableFactUnavailable`: the typed reason a checked projection cannot
 // supply a later metadata value.
@@ -57,6 +57,11 @@ SemParam: struct {
 // `failure_contract` is `None` exactly when `failure_unavailable` explains why
 // (`CallableFactAvailability`); the same holds for `generic_parameters`.
 // `receiver` is the access of a method's `self`, which `params` leaves out.
+SemNamedSpan: struct {
+    name: String,
+    span: Span,
+}
+
 SemCallable: struct {
     params: [SemParam],
     signature_facts_available: Bool,
@@ -65,8 +70,6 @@ SemCallable: struct {
     failure_unavailable: SemUnavailable?,
     foreign_boundary: Bool,
     effects: [EffectRowEntry]?,
-    effect_via: NamedSpan?,
-    policies: [CallablePolicy],
     generic_parameters: [String]?,
     generic_unavailable: SemUnavailable?,
     receiver: AccessConvention?{None},
@@ -174,14 +177,6 @@ SemEffect: struct {
     inferred: [String],
     maximal: Bool,
     provenance: [SemEffectProvenance],
-}
-
-SemArithmetic: struct {
-    operation: String,
-    policy: String,
-    module_path: String,
-    operation_span: Span,
-    scope_span: Span,
 }
 
 // `slot_kind` is `scalar` or `list`.
@@ -340,7 +335,6 @@ SemIndex: struct {
     references: [SemRef],
     calls: [SemCall],
     effects: [SemEffect],
-    arithmetic: [SemArithmetic],
     members: [SemMember],
     nodes: [SemNode],
     slot_boundaries: [SemSlotBoundary],
@@ -349,24 +343,25 @@ SemIndex: struct {
     // (`M3GeoPoint`); each maps to the ledger path every tool shows
     // (`geo.Point`, sema_name_generated_type_paths). semindex_display_text
     // spells a shown text through it.
-    display_paths: [String:String],
+    display_paths: SemaNamePaths,
+    local_obligations: SemLocalObligationsReport{semindex_local_obligations_unavailable("unchecked")},
 }
 
 // `CallableSignatureFact.failure_contract_name`: the contract's name
 // (failure_contract_shown_name).
-semindex_failure_contract_name: fn(callable: SemCallable) -> String? Never! {
+semindex_failure_contract_name: fn(callable: SemCallable) -> String? {
     contract: callable.failure_contract ?? return None
     Val(failure_contract_shown_name(contract))
 }
 
 // `CallableSignatureFact.failure_source_name`.
-semindex_failure_source_name: fn(callable: SemCallable) -> String? Never! {
+semindex_failure_source_name: fn(callable: SemCallable) -> String? {
     contract: callable.failure_contract ?? return None
     Val(failure_contract_source(contract))
 }
 
 // `CallableParameterFact.access_name`.
-semindex_access_name: fn(access: AccessConvention) -> String Never! {
+semindex_access_name: fn(access: AccessConvention) -> String {
     if access == {
         .Read -> "read"
         .Write -> "write"
@@ -375,7 +370,7 @@ semindex_access_name: fn(access: AccessConvention) -> String Never! {
 }
 
 // `CallableParameterFact.zone_name`.
-semindex_zone_name: fn(zone: ParamZone) -> String Never! {
+semindex_zone_name: fn(zone: ParamZone) -> String {
     if zone == {
         .PositionalOnly -> "positional_only"
         .Either -> "either"
@@ -384,14 +379,14 @@ semindex_zone_name: fn(zone: ParamZone) -> String Never! {
 }
 
 // The callable a definition carries, when it is a function.
-semindex_callable: fn(definition: SemDef) -> SemCallable? Never! {
+semindex_callable: fn(definition: SemDef) -> SemCallable? {
     // copy: `callable` is a payload of read parameter `definition`, which keeps the original; the Val carrier owns this one
-    if definition.kind == .Function(callable) -> return Val(callable.copy())
+    if definition.kind == .Function(callable) { return Val(callable.copy()) }
     None
 }
 
 // The human identity `fact` has once its definition is named `to`.
-semindex_renamed_identity: fn(fact: SemDefinitionFact, to: String) -> String Never! {
+semindex_renamed_identity: fn(fact: SemDefinitionFact, to: String) -> String {
     if fact.human_identity.ends_with(fact.name) {
         return "{fact.human_identity.slice(0, fact.human_identity.len() - fact.name.len())}{to}"
     }

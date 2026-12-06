@@ -72,11 +72,11 @@ OrphanFacts: struct {
 }
 
 orphan_git_lines: fn(args: [String]) -> [String] {
-    listed: orphan_process.cmd(args).stdout(.Capture).stderr(.Capture).run() ?? panic("run {args.join(" ")}: {err}")
+    listed: orphan_process.cmd(args).stdout(.Capture).stderr(.Capture).run() !! panic("run {args.join(" ")}: {err}")
     assert(listed.code == 0, "{args.join(" ")} failed: {orphan_process.combined_output(listed).trim()}")
     ^lines: [String]{}
     loop line in orphan_process.stdout_lines(listed) {
-        if line.len() > 0 -> lines.push(line.copy())
+        if line.len() > 0 { lines.push(line.copy()) }
     }
     lines
 }
@@ -89,7 +89,7 @@ orphan_tracked: fn() -> [String] {
     }
     ^paths: [String]{}
     loop path in orphan_git_lines([String]{"git", "-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard"}) {
-        if deleted.get(path) == None -> paths.push(path)
+        if deleted.get(path) == None { paths.push(path) }
     }
     paths
 }
@@ -105,7 +105,7 @@ orphan_sources: fn() -> [String] {
     }
     ^sources: orphan_git_lines(grep)
     loop path in orphan_git_lines(others) {
-        if orphan_has_extension(path, ORPHAN_SOURCE_EXTENSIONS) -> sources.push(path)
+        if orphan_has_extension(path, ORPHAN_SOURCE_EXTENSIONS) { sources.push(path) }
     }
     sources
 }
@@ -118,7 +118,7 @@ orphan_facts: fn(tracked: [String]) -> OrphanFacts {
         segments: path.split("/").to_list()
         ^prefix: ""
         loop index in 0..<segments.len() - 1 {
-            prefix = if index == 0 -> segments[0].copy() else -> "{prefix}/{segments[index]}"
+            prefix = if index == 0 { segments[0].copy() } else { "{prefix}/{segments[index]}" }
             folders[prefix.copy()] = true
         }
     }
@@ -126,8 +126,8 @@ orphan_facts: fn(tracked: [String]) -> OrphanFacts {
 }
 
 orphan_text: fn(tree: OrphanTree, path: String) -> String {
-    if tree.texts.get(path) == .Val(text) -> return text.copy()
-    orphan_files.read(path) ?? panic("read {path}: {err}")
+    if tree.texts.get(path) == .Val(text) { return text.copy() }
+    orphan_files.read(path) !! panic("read {path}: {err}")
 }
 
 // Bytes that end a word: blanks, quotes, brackets and separators.
@@ -141,11 +141,11 @@ orphan_words: fn(text: String) -> [String] {
     ^start: -1
     loop index in 0..<raw.len() {
         if orphan_delimiter(raw[index]) {
-            if start >= 0 -> words.push(policy_slice_raw(raw, start, index))
+            if start >= 0 { words.push(policy_slice_raw(raw, start, index)) }
             start = -1
         } else if start < 0 { start = index }
     }
-    if start >= 0 -> words.push(policy_slice_raw(raw, start, raw.len()))
+    if start >= 0 { words.push(policy_slice_raw(raw, start, raw.len())) }
     words
 }
 
@@ -153,18 +153,18 @@ orphan_words: fn(text: String) -> [String] {
 // repository root or after `{root}/`, with any `{…}` part cut to the folder
 // before it.
 orphan_named: fn(word: String, base: String) -> String? {
-    ^name: if word.ends_with(":") -> policy_slice_bytes(word, 0, word.bytes().len() - 1) else -> word.copy()
+    ^name: if word.ends_with(":") { policy_slice_bytes(word, 0, word.bytes().len() - 1) } else { word.copy() }
     ^rooted: base == ""
     if name.starts_with(ORPHAN_ROOT) {
         name = policy_slice_bytes(name, ORPHAN_ROOT.bytes().len(), name.bytes().len())
         rooted = true
     }
     if name.split_once("{{") == .Val(cut) {
-        if !cut.before.contains("/") -> return None
+        if !cut.before.contains("/") { return None }
         name = orphan_parent(cut.before)
     }
-    if name == "" -> return None
-    Val(if rooted -> orphan_normal(name) else -> orphan_normal("{base}/{name}"))
+    if name == "" { return None }
+    Val(if rooted { orphan_normal(name) } else { orphan_normal("{base}/{name}") })
 }
 
 // The folder holding `path` ("" at the root).
@@ -178,10 +178,10 @@ orphan_parent: fn(path: String) -> String {
 orphan_normal: fn(path: String) -> String {
     ^out: [String]{}
     loop segment in path.split("/") {
-        if segment == "" || segment == "." -> next
+        if segment == "" || segment == "." { skip }
         if segment == ".." && out.len() > 0 && out[out.len() - 1] != ".." {
             ^_: out.pop()
-            next
+            skip
         }
         out.push(segment.copy())
     }
@@ -192,9 +192,9 @@ orphan_normal: fn(path: String) -> String {
 // from the first base it resolves from.
 orphan_resolve: fn(word: String, bases: [String], facts: OrphanFacts) -> String? {
     loop base in bases {
-        path: orphan_named(word, base) ?? next
-        if !path.starts_with("Tests/") -> next
-        if facts.files.get(path) != None -> return Val(path)
+        path: orphan_named(word, base) ?? skip
+        if !path.starts_with("Tests/") { skip }
+        if facts.files.get(path) != None { return Val(path) }
         if path.split("/").to_list().len() >= 3 && facts.folders.get(path) != None {
             return Val(path)
         }
@@ -204,7 +204,7 @@ orphan_resolve: fn(word: String, bases: [String], facts: OrphanFacts) -> String?
 
 // A Tools program a case line names: the case runs it, so it is a runner.
 orphan_tool: fn(word: String, facts: OrphanFacts) -> String? {
-    name: if word.starts_with(ORPHAN_ROOT) -> policy_slice_bytes(word, ORPHAN_ROOT.bytes().len(), word.bytes().len()) else -> word.copy()
+    name: if word.starts_with(ORPHAN_ROOT) { policy_slice_bytes(word, ORPHAN_ROOT.bytes().len(), word.bytes().len()) } else { word.copy() }
     if name.starts_with("Tools/") && name.ends_with(".jet") && facts.files.get(name) != None {
         return Val(name)
     }
@@ -213,21 +213,21 @@ orphan_tool: fn(word: String, facts: OrphanFacts) -> String? {
 
 orphan_cover_words: fn(words: [String], bases: [String], facts: OrphanFacts, covered: ^[String:Bool]) {
     loop word in words {
-        if orphan_resolve(word, bases, facts) == .Val(path) -> covered[path] = true
+        if orphan_resolve(word, bases, facts) == .Val(path) { covered[path] = true }
     }
 }
 
 // The words of a runner source: a Jet file's or template's string literals
 // outside comment lines, any other file's every word.
 orphan_source_words: fn(path: String, text: String) -> [String] {
-    if !(path.ends_with(".jet") || path.ends_with(".template")) -> return orphan_words(text)
+    if !(path.ends_with(".jet") || path.ends_with(".template")) { return orphan_words(text) }
     ^words: [String]{}
     loop line in text.split("\n") {
-        if line.trim().starts_with("//") -> next
+        if line.trim().starts_with("//") { skip }
         segments: line.split("\"").to_list()
         loop index in 0..<segments.len() {
             if index % 2 == 1 {
-                loop word in orphan_words(segments[index]) -> words.push(word)
+                loop word in orphan_words(segments[index]) { words.push(word) }
             }
         }
     }
@@ -237,8 +237,8 @@ orphan_source_words: fn(path: String, text: String) -> [String] {
 orphan_is_covered: fn(path: String, covered: [String:Bool]) -> Bool {
     ^current: path.copy()
     loop current != "" {
-        if covered.get(current) != None -> return true
-        if !current.contains("/") -> return false
+        if covered.get(current) != None { return true }
+        if !current.contains("/") { return false }
         current = orphan_parent(current)
     }
     false
@@ -250,20 +250,20 @@ ORPHAN_README: "README.md"
 // A file the guard asks a reader for: a test source, a case, or a file other
 // than a README in a fixture folder under Tests/.
 orphan_candidate: fn(path: String) -> Bool {
-    if !path.starts_with("Tests/") -> return false
-    if path.ends_with(".jet") || path.ends_with(".case") -> return true
+    if !path.starts_with("Tests/") { return false }
+    if path.ends_with(".jet") || path.ends_with(".case") { return true }
     segments: path.split("/").to_list()
-    if segments[segments.len() - 1] == ORPHAN_README -> return false
+    if segments[segments.len() - 1] == ORPHAN_README { return false }
     loop index in 0..<segments.len() - 1 {
         folder: segments[index]
-        if folder == "Fixtures" || folder == "Input" || folder.ends_with(".fixture") -> return true
+        if folder == "Fixtures" || folder == "Input" || folder.ends_with(".fixture") { return true }
     }
     false
 }
 
 orphan_has_extension: fn(path: String, extensions: [String]) -> Bool {
     loop extension in extensions {
-        if path.ends_with(extension) -> return true
+        if path.ends_with(extension) { return true }
     }
     false
 }
@@ -276,24 +276,24 @@ orphan_data: fn(path: String) -> Bool {
 orphan_findings: fn(tree: OrphanTree) -> [String] {
     facts: orphan_facts(tree.tracked)
     ^covered: [String:Bool]{}
-    loop corpus in ORPHAN_CORPORA -> covered[corpus.root.copy()] = true
+    loop corpus in ORPHAN_CORPORA { covered[corpus.root.copy()] = true }
     ^runners: [String]{}
     loop path in tree.sources {
-        if path == ORPHAN_SELF || path.ends_with(".case") -> next
+        if path == ORPHAN_SELF || path.ends_with(".case") { skip }
         case_data: path.starts_with("Tests/Cases/") && !orphan_has_extension(path, ORPHAN_CASE_SOURCE_EXTENSIONS)
-        if case_data -> next
+        if case_data { skip }
         runners.push(path.copy())
     }
     loop path in tree.tracked {
         if !path.ends_with(".case") || !(path.starts_with("Tests/") || path.starts_with("Examples/")) {
-            next
+            skip
         }
-        if path.starts_with("Tests/Cases/") -> covered[path.copy()] = true
+        if path.starts_with("Tests/Cases/") { covered[path.copy()] = true }
         bases: [String]{orphan_parent(path), ""}
         loop line in orphan_text(tree, path).split("\n") {
-            if line.trim().starts_with("#") -> next
+            if line.trim().starts_with("#") { skip }
             words: orphan_words(line)
-            orphan_cover_words(words, bases, facts, covered)
+            orphan_cover_words(words, bases, facts, ^covered)
             loop word in words {
                 if orphan_tool(word, facts) == .Val(tool) && !runners.contains(tool) {
                     runners.push(tool)
@@ -302,7 +302,7 @@ orphan_findings: fn(tree: OrphanTree) -> [String] {
         }
     }
     loop path in runners {
-        orphan_cover_words(orphan_source_words(path, orphan_text(tree, path)), [String]{"", orphan_parent(path)}, facts, covered)
+        orphan_cover_words(orphan_source_words(path, orphan_text(tree, path)), [String]{"", orphan_parent(path)}, facts, ^covered)
     }
     // A data file a reader names by file is a reader in turn.
     ^read: [String:Bool]{}
@@ -310,15 +310,15 @@ orphan_findings: fn(tree: OrphanTree) -> [String] {
     loop changed {
         changed = false
         loop path in tree.tracked {
-            if read.get(path) != None || covered.get(path) == None || !orphan_data(path) -> next
+            if read.get(path) != None || covered.get(path) == None || !orphan_data(path) { skip }
             read[path.copy()] = true
             changed = true
-            orphan_cover_words(orphan_words(orphan_text(tree, path)), [String]{orphan_parent(path), ""}, facts, covered)
+            orphan_cover_words(orphan_words(orphan_text(tree, path)), [String]{orphan_parent(path), ""}, facts, ^covered)
         }
     }
     ^findings: [String]{}
     loop path in tree.tracked {
-        if orphan_candidate(path) && !orphan_is_covered(path, covered) -> findings.push(path.copy())
+        if orphan_candidate(path) && !orphan_is_covered(path, covered) { findings.push(path.copy()) }
     }
     findings.sort()
     findings

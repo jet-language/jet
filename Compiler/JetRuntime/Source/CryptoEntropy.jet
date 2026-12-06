@@ -26,7 +26,7 @@ rt_crypto_entropy_drop_address: fn() -> I64 {
 }
 
 #Export(c) jet_rt_crypto_entropy_drop: fn(_closure: I64, state: I64) -> I64 {
-    rt_crypto_wipe(state, I64{16})
+    rt_wipe_bytes(state, I64{16})
     jet_rt_free(state, I64{16}, I64{8})
     return I64{0}
 }
@@ -80,49 +80,13 @@ rt_crypto_entropy_fill: fn(out: I64, count: I64) -> I64 {
     loop filled < count {
         n: rt_crypto_entropy_step(out + filled, count - filled)
         if (n > I64{0} && n <= count - filled) { filled += n } else if (n == I64{-4}) {
-            rt_crypto_wipe(wrapping(out + filled), count - filled)
+            rt_wipe_bytes(wrapping(out + filled), count - filled)
         } else {
-            rt_crypto_wipe(out, count)
+            rt_wipe_bytes(out, count)
             return I64{1}
         }
     }
     return I64{0}
-}
-
-// crypto.wipe(bytes) (jet.runtime.crypto wipe) over the written
-// native [U8] header [len, cap, data]. The length never changes. A Secret's
-// record of the buffer (Secret.jet jet_rt_crypto_secret_keep) is dropped
-// first. A buffer this List alone owns is wiped in place, spare capacity
-// included. A buffer another List shares keeps its bytes for that List: this
-// List takes a fresh zeroed buffer of the same capacity, and the shared one
-// is marked zero-at-free (Refcount.jet RC_ZERO_MARK) before this List's
-// reference is released, so its last owner's release wipes it. Frozen static
-// bytes (capacity 0) cannot be written; this List takes fresh zeroes of its
-// length.
-#Export(c) jet_rt_crypto_wipe: fn(header: I64) {
-    length: trap_word(header)
-    capacity: trap_word(wrapping(header + I64{8}))
-    data: trap_word(wrapping(header + I64{16}))
-    secret_forget(header, data)
-    if (capacity != I64{0} && jet_rt_block_unique(data)) {
-        rt_wipe_bytes(data, rt_secret_buffer_bytes(capacity))
-        return
-    }
-    if (capacity == I64{0} && length == I64{0}) {
-        return
-    }
-    fresh_capacity: if (capacity == I64{0}) -> length else -> capacity
-    bytes: rt_secret_buffer_bytes(fresh_capacity)
-    fresh: jet_rt_alloc(bytes, I64{8})
-    rt_wipe_bytes(fresh, bytes)
-    if (capacity != I64{0}) {
-        jet_rt_block_mark_zero(data)
-        if (jet_rt_block_release(data)) {
-            jet_rt_free(data, rt_secret_buffer_bytes(capacity), I64{8})
-        }
-    }
-    trap_store(wrapping(header + I64{8}), fresh_capacity)
-    trap_store(wrapping(header + I64{16}), fresh)
 }
 
 // CAbiRoutes:15924 Option<[U8]> transfers payload pointer/count on Some;
@@ -143,7 +107,7 @@ rt_crypto_entropy_fill: fn(out: I64, count: I64) -> I64 {
     capacity: count * RT_HOST_U8_STRIDE
     bytes: jet_rt_alloc(capacity, I64{8})
     if (rt_prove_rand_fill(bytes, count) != I64{0}) {
-        rt_crypto_wipe(bytes, capacity)
+        rt_wipe_bytes(bytes, capacity)
         jet_rt_free(bytes, capacity, I64{8})
         return I64{0}
     }

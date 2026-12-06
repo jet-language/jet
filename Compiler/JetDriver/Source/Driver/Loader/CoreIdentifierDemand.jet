@@ -1,0 +1,833 @@
+// The Core names a parsed unit demands: a token scan of each unit for the
+// bare names, methods, units, and context fields that pull Core sources in,
+// split across threads for large units.
+use {
+    jet_foundation.[
+        ast_name_text,
+
+        BUILTIN_METHOD_ROWS,
+        BUILTIN_STATIC_ROWS,
+        core_type_modules,
+        InternerDelta, Type, interner, types_syntax,
+        CORE_MODULE_EXPORTS,
+        CORE_BARE_SOURCE_MODULES,
+        CORE_BARE_MARKERS,
+        intrinsic_bare_words,
+        DURATION_SOURCE_METHODS,
+        BOUNDARY_TYPED_HEADS,
+        CompilerThreads,
+        Item,
+        NameTable,
+        ParseResult,
+        Span,
+        compiler_threads_admit,
+        compiler_threads_joined,
+        core_bare_source_module,
+        boundary_head_owner_module,
+        name_count,
+        name_find,
+        name_index,
+        name_intern,
+    ]
+    jet_lexer.[
+        STRING_PART_INTERPOLATION,
+        TOKEN_BANG,
+        TOKEN_BLOCK_COMMENT,
+        TOKEN_COLON,
+        TOKEN_COMMA,
+        TOKEN_DOT,
+        TOKEN_HASH,
+        TOKEN_IDENT,
+        TOKEN_KW_IN,
+        TOKEN_LBRACE,
+        TOKEN_LBRACKET,
+        TOKEN_LINE_COMMENT,
+        TOKEN_LPAREN,
+        TOKEN_LT,
+        TOKEN_RBRACE,
+        TOKEN_RBRACKET,
+        TOKEN_RPAREN,
+        TOKEN_QUESTION_DOT,
+        TOKEN_UNIT_NUMBER,
+        Lexed,
+        Token,
+        TokenTables,
+        token_decoded,
+        token_string_parts,
+        token_suffix,
+    ]
+    jet_sema.[
+        SEMA_PRELUDE_WELL_KNOWN_NAMES,
+
+        SEMA_CONTEXT_CORE_FIELDS,
+        SemaUnitSourceMentions,
+        sema_registration_builtin_unit_facts,
+        sema_registration_unit_type_name,
+        SEMA_UNITS_CATALOG,
+        sema_context_field_companion,
+        sema_context_field_module,
+        sema_pattern_dyn_payload,
+    ]
+    jet_ir.[IR_COMPILER_OWNED_ENUMS]
+}
+
+// Small parse-owned facts; neither the public AST nor image schema retains tokens.
+JetDriverCoreIdentifierDemand: struct {
+    bare_names: [String],
+    bare_markers: [String]{[String]{}},
+    option_or_err: Bool,
+    // A `.abs` or `.pow` receiver call: Int `abs` and the typed `abs`
+    // helpers, and Float and F32 `pow`, lower to their `Core/Math/Math.jet`
+    // source helpers, so core.math loads. So does an imaginary literal
+    // (`4i`): Sema types it core.math's Complex, which lowering builds with
+    // that module's `#Builtin.Role(.ComplexFromParts)` function.
+    math_receiver: Bool,
+    // The Core source modules the spelling needs: a `Regex{…}` checked
+    // literal (produced by `core.regex.compile`) needs core.regex, and a
+    // receiver call of a CoreSource method row (`.matches(…)`,
+    // `.first_lines(…)`) needs the module of its source helper.
+    source_modules: [String]{[String]{}},
+    // The owner module of each boundary typed literal the source spells
+    // (`DateTime{…}` is core.time; boundary_head_owner_module): the
+    // literal is parsed by that module's `DSL` impl, so it loads.
+    typed_head_modules: [String]{[String]{}},
+    // An interpolation selector (`{x:Fixed(3)}`): it lowers to its
+    // `Core/Text/Fmt.jet` formatter, so that source module loads.
+    format_selector: Bool{false},
+    // The type `Test` written outside a marker (`test: fn(t: Test)`): its
+    // methods (`t.run()`, `t.suite("perf", body)`, `t.shard(1, 2)`) are
+    // core.testing's `impl Test`; and a bare `expect(…)` call
+    // (`expect(value).snapshot()`) runs the `core.testing.snap` one, so
+    // core.testing loads.
+    test_suite: Bool{false},
+    // A `.with_event_time(…)` receiver call (`stream.with_event_time(f)`)
+    // and the `.key_by`/`.window` stages after it run
+    // their `Core/Data/Data.jet` source stages, so core.data loads.
+    stream_event_time: Bool{false},
+    // A `#UnitFamily` declaration: its units' explicit conversions lower to
+    // their `Core/Math/Math.jet` exact-conversion helpers, so core.math loads.
+    unit_family: Bool{false},
+    // The receiver of each `Dest.from_<unit>(…)` call (`Dest` capitalized):
+    // an explicit conversion between Prelude unit types lowers to its
+    // `Core/Math/Math.jet` exact helper, so core.math loads when a receiver
+    // can name one (jet_driver_unit_conversion); `String.from_bytes` loads
+    // nothing. Syntactic, as for `.abs`: Sema alone decides whether `Dest`
+    // is a unit type.
+    conversion_receivers: [String]{[String]{}},
+    // A `Dest.from_<unit>_rounded(…)` call: a rounded conversion across a
+    // measured unit wraps its scalar in a `core.units` Measurement (its
+    // MeasurementResult role), so core.units and core.math load.
+    rounded_conversion: Bool{false},
+    // A spelling that loads core.encoding for its codec source. A generic
+    // `.decode<T>()` call or a `FieldError.under(…)` call: Dyn decode
+    // and `FieldError.under` lower to their `Core/Encoding/Encoding.jet` helpers
+    // (BuildDyn.jet ir_dyn_decode, ir_decode_under). A `.encode()` call or the
+    // `Encode` or `Decode` trait name: the data tree's codecs are the impls
+    // core.encoding writes for it (`impl Dyn.Encode`, `impl Dyn.Decode`),
+    // which Sema reads to admit them (sema_data_tree_implements).
+    // A `Migration{ record Name … }` literal decodes its record's old
+    // documents through generated decodes, which read their members from a
+    // core.encoding source (the TypedDecodeSource and TypedDecodeTree
+    // roles), so it loads core.encoding too. A `FieldError` value or type
+    // alone is compiler-owned and loads nothing.
+    codec_core: Bool{false},
+    // A call whose failure is a core.prelude error the source need not
+    // spell (`send`, then JET_DRIVER_PRELUDE_FAILURE_METHODS and
+    // JET_DRIVER_PRELUDE_FAILURE_STATICS), so core.prelude loads:
+    // `Sender.send` fails with `SendError<T>`, and `Int.parse`,
+    // `Float.parse`, `Int.from_radix`, `String.to_int` and `String.to_float`
+    // with `ParseError`. Syntactic, as for `.abs`: Sema alone decides
+    // whether the receiver is a Sender or a number's text.
+    prelude_failure: Bool{false},
+    // A qualified `core.<module>.<member>` call through a root `use core:
+    // core` alias names that member's Core source module, so the scan records
+    // each `<head>.<segment>` (and `<head>.<segment>.<segment>`) chain whose
+    // first segment names a Core module, and the loader loads that module
+    // when `<head>` aliases `core`.
+    core_paths: [String],
+    // The method of each `input.<method>` call the source spells (`input`
+    // not itself a member): `input.csv<Row>()` is core.encoding.csv's
+    // InputCSV (core_input_method_module), so the encoding module the
+    // method names loads when it is one.
+    input_methods: [String]{[String]{}},
+}
+
+// The builtin methods and statics whose failure is a core.prelude error
+// (JetDriverCoreIdentifierDemand.prelude_failure), by their
+// BUILTIN_METHOD_ROWS and BUILTIN_STATIC_ROWS indexes: each row whose failure
+// type is a bare core.prelude spelling, as `parse`, `from_radix`, `to_int`
+// and `to_float` fail with `ParseError`. `send`, which fails with
+// `SendError<T>`, is no builtin row, so the demand names it beside them.
+JET_DRIVER_PRELUDE_FAILURE_METHODS: #run jet_driver_prelude_failure_methods()
+
+JET_DRIVER_PRELUDE_FAILURE_STATICS: #run jet_driver_prelude_failure_statics()
+
+jet_driver_prelude_failure_methods: fn() -> [Int] {
+    ^rows: [Int]{}
+    loop (at, row) in BUILTIN_METHOD_ROWS {
+        if row.result == .Result(_, .Named(err)) && jet_driver_prelude_failure_type(err) {
+            rows.push(at)
+        }
+    }
+    rows
+}
+
+jet_driver_prelude_failure_statics: fn() -> [Int] {
+    ^rows: [Int]{}
+    loop (at, row) in BUILTIN_STATIC_ROWS {
+        if row.return_type == .Result(_, .Named(err)) && jet_driver_prelude_failure_type(err) {
+            rows.push(at)
+        }
+    }
+    rows
+}
+
+jet_driver_prelude_failure_type: fn(name: String) -> Bool {
+    (core_bare_source_module(name) ?? "") == "core.prelude"
+}
+
+// `lines` (newlines) and `tokens` are the unit's parse work, which a traced
+// parse wave reports (SPEED-500K work counters). `line_starts` is the
+// lexer's newline table, which becomes the unit's source segment line table.
+// `words` is what the source spells, for use-driven Core loading (CoreReach.jet).
+// `lazy` holds the body spans whose interiors the parse blanked, taking the
+// unit's words from its interface (CoreInterface.jet); the load takes back
+// the bodies it keeps from the unit's ready parses, which `ready_regions`
+// places (jet_driver_core_restore_bodies), and its held declarations from
+// those `ready_held` places (jet_driver_reach_parse_held). `item_ends` is
+// where each of a lazy parse's items ends (jet_driver_core_item_ends), and
+// `holds` whether its hold held or dropped any declaration. `from_heads` is
+// whether the unit was parsed from its declaration heads, and `decoded`
+// whether that program was read from the interface instead (no text lexed).
+// `mentions` are a lazy unit's catalog unit mentions from its interface
+// rows, which its loaded module hands registration. `dropped` are the items
+// a whole Core parse asked to keep them left out of its program, each at its
+// index `dropped_at` among the items it parsed (jet_driver_parse_core_text).
+JetDriverParsedUnit: struct {
+    parsed: ParseResult,
+    demand: JetDriverCoreIdentifierDemand,
+    lines: Int{0},
+    tokens: Int{0},
+    line_starts: [Int]{[Int]{}},
+    words: JetDriverUnitWords?{None},
+    lazy: [Span]{[Span]{}},
+    item_ends: [Int]{[Int]{}},
+    holds: Bool{false},
+    from_heads: Bool{false},
+    decoded: Bool{false},
+    ready_regions: JetDriverCoreReady?{None},
+    ready_held: JetDriverCoreReady?{None},
+    mentions: SemaUnitSourceMentions?{None},
+    dropped: [Item]{[Item]{}},
+    dropped_at: [Int]{[Int]{}},
+}
+
+jet_driver_empty_core_identifier_demand: fn() -> JetDriverCoreIdentifierDemand {
+    JetDriverCoreIdentifierDemand{bare_names: [String]{}, option_or_err: false, math_receiver: false, core_paths: [String]{}}
+}
+
+// Whether a receiver of `receivers` (conversion_receivers) can name a unit
+// type whose explicit conversion lowers to core.math: a Prelude catalog unit
+// (each member's type name, and its `…Point` and `…Delta` for an affine
+// family) or a compiler-owned unit (sema_registration_builtin_unit_facts).
+// A unit the program declares loads core.math through its `#UnitFamily`
+// (unit_family). `catalog` interns those unit names on the first call with
+// a receiver and is kept for the load; a receiver is a unit when the catalog
+// holds its spelling (name_find).
+jet_driver_unit_conversion: fn(receivers: [String], catalog: ^NameTable) -> Bool {
+    if receivers.len() == 0 { return false }
+    // A fresh table holds only the empty spelling.
+    if name_count(catalog) == 1 {
+        loop fact in sema_registration_builtin_unit_facts() { ^_: name_intern(^catalog, fact.name) }
+        loop family in SEMA_UNITS_CATALOG {
+            loop member in family.members {
+                type_name: sema_registration_unit_type_name(ast_name_text(SEMA_PRELUDE_WELL_KNOWN_NAMES, member.name))
+                ^_: name_intern(^catalog, "{type_name}Point")
+                ^_: name_intern(^catalog, "{type_name}Delta")
+                ^_: name_intern(^catalog, type_name)
+            }
+        }
+    }
+    loop receiver in receivers {
+        if name_find(catalog, receiver) != None { return true }
+    }
+    false
+}
+
+// The spellings the demand scan looks for, as ids of one lexed source's
+// name table (name_find; a spelling the source never uses has no id, -1,
+// which no token carries), so the scan compares ids, never Strings. Each
+// bare module row has its name's id and the ids of its words
+// (Compiler/Prelude/Intrinsics.rows `bare_words`).
+// The fields are not spelled `or_err`, `abs`, `pow` or `regex`: this scan
+// runs on the compiler's own source too, and `names.abs` would be an `abs`
+// receiver demand of the self-compile.
+JetDriverCoreDemandNames: struct {
+    // `task.timeout(…)` installs its deadline through the core.time function
+    // that fills the TaskTimeout role, so core.time loads.
+    task_name: Int,
+    timeout_name: Int,
+    // `info.predicates()` lists a type's rules as core.predicate
+    // `PredicateInfo` values the checker writes, so that bare name loads.
+    predicates_name: Int,
+    or_err_name: Int,
+    abs_name: Int,
+    pow_name: Int,
+    regex_name: Int,
+    // A `Matrix<M, N>` shape type: `Matrix * Matrix` is the core.compute
+    // `matmul` source, so that module loads.
+    matrix_name: Int,
+    // A bare `channel<T>(…)` call is the core.tasks function filling the
+    // InlineChannelNew or InlineChannelBounded role, so core.tasks loads.
+    channel_name: Int,
+    // The CoreSource method row names and, at the same index, the module of
+    // each one's source helper.
+    source_method_names: [Int],
+    source_method_modules: [String],
+    test_type_name: Int,
+    expect_name: Int,
+    event_time_name: Int,
+    unit_family_name: Int,
+    decode_name: Int,
+    encode_name: Int,
+    encode_trait_name: Int,
+    decode_trait_name: Int,
+    migration_name: Int,
+    field_error_name: Int,
+    input_name: Int,
+    // `receipt.attach(...)` runs core.encoding's ReceiptAttach body, so
+    // that module loads without an import.
+    receipt_name: Int,
+    attach_name: Int,
+    // The ids of `send` and each JET_DRIVER_PRELUDE_FAILURE_METHODS and
+    // JET_DRIVER_PRELUDE_FAILURE_STATICS name.
+    prelude_failure_names: [Int],
+    field_error_under_name: Int,
+    bare: [Int],
+    bare_alias: [[Int]],
+    // Per name id of the table: the CORE_BARE_SOURCE_MODULES row whose name
+    // or alias it is, -1 for none, -2 when it names two rows (the scan then
+    // checks every row), so a bare name costs one lookup per identifier.
+    bare_rows: [Int],
+    // Per CORE_BARE_MARKERS row, its name id, and per name id of the table
+    // the CORE_BARE_MARKERS row (-1 for none, -2 when shared).
+    bare_marker: [Int],
+    bare_marker_rows: [Int],
+    // Ids of the segments of the Core module paths (`files` for `core.files`,
+    // `encoding` and `json` for `core.encoding.json`), for the qualified-path
+    // demand.
+    core_segments: [Int],
+    // Per BOUNDARY_TYPED_HEADS row, the id of its name.
+    typed_heads: [Int],
+    // `context`, the `Context` of `#Context(…)`, and per
+    // SEMA_CONTEXT_CORE_FIELDS row the id of the field's name: `context.logger`
+    // and a `#Context(logger: …)` label read and set core.log's `logger` key,
+    // so that module loads (jet_driver_context_field_spelled).
+    context_name: Int,
+    context_marker_name: Int,
+    context_fields: [Int],
+    // Per DURATION_SOURCE_METHODS row, the id of its name (`in` is a keyword
+    // token, matched by kind), and whether the source spells `Duration` or a
+    // Time literal (`5s`): a dotted call of a `shared` method (`x.abs()`)
+    // demands core.time only beside such a spelling.
+    duration_methods: [Int],
+    duration_spelled: Bool,
+    // Per Dyn case, the id of its name and, at the same index, its payload
+    // types (sema_pattern_dyn_payload): a pattern that binds the payload of
+    // a case holding a Core declaration (`.DateTime(d)` binds core.time's
+    // ZonedDateTime) holds a value whose layout needs that module loaded.
+    dyn_cases: [Int],
+    dyn_payloads: [[Type]],
+    // The id of `_`, which binds nothing.
+    discard_name: Int,
+    // `#Check(…)` generates the type's `validate`, which returns
+    // core.encoding.validate's `ValidationError`, so that module loads.
+    check_marker_name: Int,
+}
+
+jet_driver_core_demand_name: fn(tables: TokenTables, text: String) -> Int {
+    found: name_find(tables.names, text) ?? return -1
+    name_index(found)
+}
+
+jet_driver_core_demand_names: fn(tables: TokenTables) -> JetDriverCoreDemandNames {
+    ^bare: [Int]{}
+    ^bare_alias: [[Int]]{}
+    loop row in CORE_BARE_SOURCE_MODULES {
+        bare.push(jet_driver_core_demand_name(tables, row.name))
+        aliases: [loop alias in intrinsic_bare_words(row.name) { jet_driver_core_demand_name(tables, alias) }]
+        bare_alias.push(aliases)
+    }
+    ^bare_rows: [Int]{}
+    loop _ in 0..<name_count(tables.names) { bare_rows.push(-1) }
+    loop at in 0..<bare.len() {
+        jet_driver_core_demand_bare_row(^bare_rows, bare[at], at)
+        loop alias in bare_alias[at] { jet_driver_core_demand_bare_row(^bare_rows, alias, at) }
+    }
+    ^bare_marker: [Int]{}
+    loop row in CORE_BARE_MARKERS {
+        bare_marker.push(jet_driver_core_demand_name(tables, row.name))
+    }
+    ^bare_marker_rows: [Int]{}
+    if bare_marker.len() > 0 {
+        loop _ in 0..<name_count(tables.names) { bare_marker_rows.push(-1) }
+        loop at in 0..<bare_marker.len() {
+            jet_driver_core_demand_bare_row(^bare_marker_rows, bare_marker[at], at)
+        }
+    }
+    ^source_method_names: [Int]{}
+    ^source_method_modules: [String]{}
+    loop row in BUILTIN_METHOD_ROWS {
+        if row.lowering == .CoreSource(owner, _) {
+            source_method_names.push(jet_driver_core_demand_name(tables, row.name))
+            source_method_modules.push(owner.copy())
+        }
+    }
+    loop row in BUILTIN_STATIC_ROWS {
+        if row.module_name == "" && row.lowering == .CoreRole(owner, _) {
+            source_method_names.push(jet_driver_core_demand_name(tables, row.method))
+            source_method_modules.push(owner.copy())
+        }
+    }
+    ^core_segments: [Int]{}
+    loop row in CORE_MODULE_EXPORTS {
+        parts: row.module_name.split(".").to_list()
+        if parts.len() < 2 || parts[0] != "core" { skip }
+        loop at in 1..<parts.len() {
+            id: jet_driver_core_demand_name(tables, parts[at])
+            if id >= 0 && !core_segments.contains(id) { core_segments.push(id) }
+        }
+    }
+    ^typed_heads: [Int]{}
+    loop head in BOUNDARY_TYPED_HEADS { typed_heads.push(jet_driver_core_demand_name(tables, head)) }
+    context_fields: [loop field in SEMA_CONTEXT_CORE_FIELDS { jet_driver_core_demand_name(tables, field) }]
+    ^prelude_failure_names: [Int]{jet_driver_core_demand_name(tables, "send"), jet_driver_core_demand_name(tables, "try_send")}
+    loop at in JET_DRIVER_PRELUDE_FAILURE_METHODS {
+        prelude_failure_names.push(jet_driver_core_demand_name(tables, BUILTIN_METHOD_ROWS[at].name))
+    }
+    loop at in JET_DRIVER_PRELUDE_FAILURE_STATICS {
+        prelude_failure_names.push(jet_driver_core_demand_name(tables, BUILTIN_STATIC_ROWS[at].method))
+    }
+    ^duration_methods: [Int]{}
+    loop row in DURATION_SOURCE_METHODS {
+        duration_methods.push(jet_driver_core_demand_name(tables, row.name))
+    }
+    ^dyn_cases: [Int]{}
+    ^dyn_payloads: [[Type]]{}
+    loop row in IR_COMPILER_OWNED_ENUMS {
+        if row.name != "Dyn" { skip }
+        loop variant in row.variants {
+            id: jet_driver_core_demand_name(tables, variant)
+            if id < 0 { skip }
+            ^td: [InternerDelta]{}
+            empty_it: interner()
+            payload_ids: sema_pattern_dyn_payload(empty_it, ^td, variant) ?? skip
+            payload: [loop pid in payload_ids { types_syntax(empty_it, td, pid) }]
+            dyn_cases.push(id)
+            dyn_payloads.push(payload)
+        }
+    }
+    JetDriverCoreDemandNames{task_name: jet_driver_core_demand_name(tables, "task"), predicates_name: jet_driver_core_demand_name(tables, "predicates"), timeout_name: jet_driver_core_demand_name(tables, "timeout"), or_err_name: jet_driver_core_demand_name(tables, "or_err"), abs_name: jet_driver_core_demand_name(tables, "abs"), pow_name: jet_driver_core_demand_name(tables, "pow"), regex_name: jet_driver_core_demand_name(tables, "Regex"), matrix_name: jet_driver_core_demand_name(tables, "Matrix"), channel_name: jet_driver_core_demand_name(tables, "channel"), source_method_names: source_method_names, source_method_modules: source_method_modules, test_type_name: jet_driver_core_demand_name(tables, "Test"), expect_name: jet_driver_core_demand_name(tables, "expect"), event_time_name: jet_driver_core_demand_name(tables, "with_event_time"), unit_family_name: jet_driver_core_demand_name(tables, "UnitFamily"), decode_name: jet_driver_core_demand_name(tables, "decode"), encode_name: jet_driver_core_demand_name(tables, "encode"), encode_trait_name: jet_driver_core_demand_name(tables, "Encode"), decode_trait_name: jet_driver_core_demand_name(tables, "Decode"), migration_name: jet_driver_core_demand_name(tables, "Migration"), field_error_name: jet_driver_core_demand_name(tables, "FieldError"), field_error_under_name: jet_driver_core_demand_name(tables, "under"), input_name: jet_driver_core_demand_name(tables, "input"), prelude_failure_names: prelude_failure_names, bare: bare, bare_alias: bare_alias, bare_rows: bare_rows, bare_marker: bare_marker, bare_marker_rows: bare_marker_rows, core_segments: core_segments, typed_heads: typed_heads, context_name: jet_driver_core_demand_name(tables, "context"), context_marker_name: jet_driver_core_demand_name(tables, "Context"), context_fields: context_fields, duration_methods: duration_methods, duration_spelled: jet_driver_duration_spelled(tables), receipt_name: jet_driver_core_demand_name(tables, "receipt"), attach_name: jet_driver_core_demand_name(tables, "attach"), dyn_cases: dyn_cases, dyn_payloads: dyn_payloads, discard_name: jet_driver_core_demand_name(tables, "_"), check_marker_name: jet_driver_core_demand_name(tables, "Check")}
+}
+
+// Whether the source spells `Duration` or a literal of a Time unit (`5s`).
+jet_driver_duration_spelled: fn(tables: TokenTables) -> Bool {
+    if jet_driver_core_demand_name(tables, "Duration") >= 0 { return true }
+    ^suffixes: [Int]{}
+    loop family in SEMA_UNITS_CATALOG {
+        if ast_name_text(SEMA_PRELUDE_WELL_KNOWN_NAMES, family.family) != "Time" { skip }
+        loop member in family.members {
+            id: jet_driver_core_demand_name(tables, ast_name_text(SEMA_PRELUDE_WELL_KNOWN_NAMES, member.name))
+            if id > 0 { suffixes.push(id) }
+        }
+    }
+    if suffixes.len() == 0 { return false }
+    loop literal in tables.literals {
+        if suffixes.contains(name_index(literal.suffix)) { return true }
+    }
+    false
+}
+
+// Whether the token at `index` names a dotted call's method: `.m(` or `?.m(`.
+jet_driver_dotted_call: fn(tokens: [Token], from: Int, to: Int, index: Int) -> Bool {
+    index > from && (tokens[index - 1].kind == TOKEN_DOT || tokens[index - 1].kind == TOKEN_QUESTION_DOT) && index + 1 < to && tokens[index + 1].kind == TOKEN_LPAREN
+}
+
+jet_driver_core_demand_bare_row: fn(rows: ^[Int], id: Int, at: Int) {
+    if id < 0 || id >= rows.len() || rows[id] == at {
+        return
+    }
+    rows[id] = if rows[id] == -1 { at } else { -2 }
+}
+
+// Whether the identifier at `index` spells a context field: a read
+// `context.<field>`, or a `<field>:` label of a `#Context(…)` marker
+// (`#Context(allocator: a, logger: h)`).
+jet_driver_context_field_spelled: fn(tokens: [Token], names: JetDriverCoreDemandNames, from: Int, to: Int, index: Int) -> Bool {
+    if index >= from + 2 && tokens[index - 1].kind == TOKEN_DOT && tokens[index - 2].kind == TOKEN_IDENT && name_index(tokens[index - 2].decoded) == names.context_name {
+        return true
+    }
+    if index + 1 >= to || tokens[index + 1].kind != TOKEN_COLON { return false }
+    ^depth: 0
+    ^at: index - 1
+    loop at >= from {
+        kind: tokens[at].kind
+        if kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET || kind == TOKEN_RBRACE { depth += 1 } else if kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET || kind == TOKEN_LBRACE {
+            if depth == 0 {
+                return kind == TOKEN_LPAREN && at >= from + 2 && tokens[at - 1].kind == TOKEN_IDENT && name_index(tokens[at - 1].decoded) == names.context_marker_name && tokens[at - 2].kind == TOKEN_HASH
+            }
+            depth -= 1
+        }
+        at -= 1
+    }
+    false
+}
+
+// Interpolation tokens share the enclosing lexed source's spelling/literal table.
+jet_driver_collect_core_identifier_demand: fn(tokens: [Token], tables: TokenTables, demand: ^JetDriverCoreIdentifierDemand, collect_bare: Bool) {
+    names: jet_driver_core_demand_names(tables)
+    jet_driver_collect_core_identifier_demand_ids(tokens, tables, names, 0, tokens.len(), ^demand, collect_bare)
+}
+
+// The demand of `tokens[from..<to]` (a whole token list, or one item run of
+// a chunked lex: a run's look-back and look-ahead of one token stay inside
+// it, since a run begins with a terminator and ends with a `}`).
+jet_driver_collect_core_identifier_demand_ids: fn(tokens: [Token], tables: TokenTables, names: JetDriverCoreDemandNames, from: Int, to: Int, demand: ^JetDriverCoreIdentifierDemand, collect_bare: Bool) {
+    loop index in from..<to {
+        if tokens[index].kind == TOKEN_IDENT {
+            name: name_index(tokens[index].decoded)
+            if name == names.or_err_name { demand.option_or_err = true }
+            loop (at, field) in names.context_fields {
+                if field != name || !jet_driver_context_field_spelled(tokens, names, from, to, index) {
+                    skip
+                }
+                module_name: sema_context_field_module(SEMA_CONTEXT_CORE_FIELDS[at]) ?? skip
+                if !demand.source_modules.contains(module_name) {
+                    demand.source_modules.push(module_name)
+                }
+                companion: sema_context_field_companion(SEMA_CONTEXT_CORE_FIELDS[at]) ?? skip
+                if !demand.source_modules.contains(companion) {
+                    demand.source_modules.push(companion)
+                }
+            }
+            if name == names.field_error_name && index + 2 < to && tokens[index + 1].kind == TOKEN_DOT && tokens[index + 2].kind == TOKEN_IDENT && name_index(tokens[index + 2].decoded) == names.field_error_under_name {
+                demand.codec_core = true
+            }
+            if name == names.decode_name && index > from && tokens[index - 1].kind == TOKEN_DOT && index + 1 < to && tokens[index + 1].kind == TOKEN_LT {
+                demand.codec_core = true
+            }
+            if name == names.encode_name && index > from && tokens[index - 1].kind == TOKEN_DOT {
+                demand.codec_core = true
+            }
+            if name == names.encode_trait_name || name == names.decode_trait_name {
+                demand.codec_core = true
+            }
+            if name == names.migration_name && index + 1 < to && tokens[index + 1].kind == TOKEN_LBRACE {
+                demand.codec_core = true
+            }
+            if name == names.receipt_name && index + 2 < to && tokens[index + 1].kind == TOKEN_DOT && tokens[index + 2].kind == TOKEN_IDENT && name_index(tokens[index + 2].decoded) == names.attach_name {
+                if !demand.source_modules.contains("core.encoding") {
+                    demand.source_modules.push("core.encoding")
+                }
+            }
+            // Loading a potential source owner is syntactic; Sema alone
+            // decides whether this receiver is the canonical primitive Int,
+            // or a Float or F32 whose `pow` calls its Core power.
+            if name == names.abs_name || name == names.pow_name {
+                ^previous: index - 1
+                loop previous >= from && (tokens[previous].kind == TOKEN_LINE_COMMENT || tokens[previous].kind == TOKEN_BLOCK_COMMENT) {
+                    previous -= 1
+                }
+                if previous >= from && (tokens[previous].kind == TOKEN_DOT || tokens[previous].kind == TOKEN_QUESTION_DOT) {
+                    demand.math_receiver = true
+                }
+            }
+            if name == names.regex_name && index + 1 < to && tokens[index + 1].kind == TOKEN_LBRACE && !demand.source_modules.contains("core.regex") {
+                demand.source_modules.push("core.regex")
+            }
+            if name == names.matrix_name && index + 1 < to && tokens[index + 1].kind == TOKEN_LT && !demand.source_modules.contains("core.compute") {
+                demand.source_modules.push("core.compute")
+            }
+            if name == names.channel_name && (index == from || tokens[index - 1].kind != TOKEN_DOT) && index + 1 < to && (tokens[index + 1].kind == TOKEN_LT || tokens[index + 1].kind == TOKEN_LPAREN) && !demand.source_modules.contains("core.tasks") {
+                demand.source_modules.push("core.tasks")
+            }
+            if index + 1 < to && tokens[index + 1].kind == TOKEN_LBRACE {
+                loop at in 0..<names.typed_heads.len() {
+                    if names.typed_heads[at] != name { skip }
+                    owner: boundary_head_owner_module(BOUNDARY_TYPED_HEADS[at]) ?? skip
+                    if !demand.typed_head_modules.contains(owner) {
+                        demand.typed_head_modules.push(owner)
+                    }
+                }
+            }
+            if name == names.check_marker_name && index > from && tokens[index - 1].kind == TOKEN_HASH && !demand.source_modules.contains("core.encoding.validate") {
+                demand.source_modules.push("core.encoding.validate")
+            }
+            if name == names.unit_family_name && index > from && tokens[index - 1].kind == TOKEN_HASH {
+                demand.unit_family = true
+            }
+            // `Dest.from_<unit>(x)` (or `_rounded`): an explicit conversion
+            // between unit types (conversion_receivers).
+            if index > from + 1 && tokens[index - 1].kind == TOKEN_DOT && tokens[index - 2].kind == TOKEN_IDENT && index + 1 < to && tokens[index + 1].kind == TOKEN_LPAREN && token_decoded(tables, tokens[index]).starts_with("from_") {
+                receiver: token_decoded(tables, tokens[index - 2])
+                first: Int{receiver.bytes()[0]}
+                if first >= 65 && first <= 90 {
+                    if token_decoded(tables, tokens[index]).ends_with("_rounded") {
+                        demand.rounded_conversion = true
+                    }
+                    if !demand.conversion_receivers.contains(receiver) {
+                        demand.conversion_receivers.push(receiver)
+                    }
+                }
+            }
+            if name >= 0 && index > from && tokens[index - 1].kind == TOKEN_DOT && index + 1 < to && tokens[index + 1].kind == TOKEN_LPAREN {
+                loop (at, method_name) in names.source_method_names {
+                    if method_name == name && !demand.source_modules.contains(names.source_method_modules[at]) {
+                        demand.source_modules.push(names.source_method_modules[at].copy())
+                    }
+                }
+            }
+            // `.DateTime(d)`: a pattern binding a Dyn case's payload loads the
+            // module of each Core declaration that payload holds (dyn_cases);
+            // `.DateTime(_)` binds nothing, so it loads nothing. Syntactic, as
+            // for `.abs`: Sema alone decides whether the subject is a Dyn.
+            if name >= 0 && index > from && tokens[index - 1].kind == TOKEN_DOT && index + 3 < to && tokens[index + 1].kind == TOKEN_LPAREN && tokens[index + 2].kind == TOKEN_IDENT && tokens[index + 3].kind == TOKEN_RPAREN && name_index(tokens[index + 2].decoded) != names.discard_name {
+                loop (at, case_name) in names.dyn_cases {
+                    if case_name != name { skip }
+                    loop payload in names.dyn_payloads[at] {
+                        if payload == .Named(type_name) {
+                            loop module_name in core_type_modules(type_name) {
+                                if !demand.source_modules.contains(module_name) {
+                                    demand.source_modules.push(module_name)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if name == names.test_type_name && (index == from || (tokens[index - 1].kind != TOKEN_HASH && tokens[index - 1].kind != TOKEN_DOT)) {
+                demand.test_suite = true
+            }
+            if name == names.expect_name && (index == from || tokens[index - 1].kind != TOKEN_DOT) && index + 1 < to && tokens[index + 1].kind == TOKEN_LPAREN {
+                demand.test_suite = true
+            }
+            if name == names.event_time_name && index > from && tokens[index - 1].kind == TOKEN_DOT && index + 1 < to && tokens[index + 1].kind == TOKEN_LPAREN {
+                demand.stream_event_time = true
+            }
+            if index > from && tokens[index - 1].kind == TOKEN_DOT && index + 1 < to && tokens[index + 1].kind == TOKEN_LPAREN && names.prelude_failure_names.contains(name) {
+                demand.prelude_failure = true
+            }
+            if name == names.timeout_name && index > from + 1 && tokens[index - 1].kind == TOKEN_DOT && tokens[index - 2].kind == TOKEN_IDENT && name_index(tokens[index - 2].decoded) == names.task_name && index + 1 < to && tokens[index + 1].kind == TOKEN_LPAREN && !demand.source_modules.contains("core.time") {
+                demand.source_modules.push("core.time")
+            }
+            if collect_bare && name == names.predicates_name && index > from && tokens[index - 1].kind == TOKEN_DOT && index + 1 < to && tokens[index + 1].kind == TOKEN_LPAREN && !demand.bare_names.contains("PredicateInfo") {
+                demand.bare_names.push("PredicateInfo")
+            }
+            // A Duration method runs its core.time source function
+            // (DURATION_SOURCE_METHODS); Sema decides whether the receiver is
+            // a Duration.
+            if collect_bare && name > 0 && jet_driver_dotted_call(tokens, from, to, index) && !demand.source_modules.contains("core.time") {
+                loop (at, method_name) in names.duration_methods {
+                    if method_name == name && (names.duration_spelled || !DURATION_SOURCE_METHODS[at].shared) {
+                        demand.source_modules.push("core.time")
+                        break
+                    }
+                }
+            }
+            if name == names.input_name && index + 2 < to && tokens[index + 1].kind == TOKEN_DOT && tokens[index + 2].kind == TOKEN_IDENT && (index == from || tokens[index - 1].kind != TOKEN_DOT) {
+                method: token_decoded(tables, tokens[index + 2])
+                if !demand.input_methods.contains(method) {
+                    demand.input_methods.push(^^method)
+                }
+            }
+            if index + 4 < to && tokens[index + 1].kind == TOKEN_DOT && tokens[index + 2].kind == TOKEN_IDENT && tokens[index + 3].kind == TOKEN_DOT && tokens[index + 4].kind == TOKEN_IDENT && (index == from || tokens[index - 1].kind != TOKEN_DOT) && names.core_segments.contains(name_index(tokens[index + 2].decoded)) {
+                path: "{token_decoded(tables, tokens[index])}.{token_decoded(tables, tokens[index + 2])}"
+                // The nested path is spelled from `path` before `path` moves in.
+                nested: if index + 6 < to && tokens[index + 5].kind == TOKEN_DOT && tokens[index + 6].kind == TOKEN_IDENT { "{path}.{token_decoded(tables, tokens[index + 4])}" } else { "" }
+                if !demand.core_paths.contains(path) { demand.core_paths.push(^^path) }
+                if nested != "" && !demand.core_paths.contains(nested) {
+                    demand.core_paths.push(nested)
+                }
+            }
+            if collect_bare {
+                row: if name >= 0 && name < names.bare_rows.len() { names.bare_rows[name] } else { -2 }
+                if row >= 0 {
+                    bare: CORE_BARE_SOURCE_MODULES[row].name
+                    if !demand.bare_names.contains(bare) { demand.bare_names.push(bare.copy()) }
+                } else if row == -2 {
+                    loop at in 0..<names.bare.len() {
+                        if name == names.bare[at] || names.bare_alias[at].contains(name) {
+                            bare: CORE_BARE_SOURCE_MODULES[at].name
+                            if !demand.bare_names.contains(bare) {
+                                demand.bare_names.push(bare.copy())
+                            }
+                        }
+                    }
+                }
+            }
+            if names.bare_marker.len() > 0 && index > from {
+                ^prev: index - 1
+                loop prev >= from && (tokens[prev].kind == TOKEN_LINE_COMMENT || tokens[prev].kind == TOKEN_BLOCK_COMMENT) {
+                    prev -= 1
+                }
+                if prev >= from && tokens[prev].kind == TOKEN_BANG {
+                    prev -= 1
+                    loop prev >= from && (tokens[prev].kind == TOKEN_LINE_COMMENT || tokens[prev].kind == TOKEN_BLOCK_COMMENT) {
+                        prev -= 1
+                    }
+                }
+                // A marker site (`#X`, `#!X`, a `#[…]` entry) or a reflection
+                // lookup's argument (`info.marker(X)`) names a marker.
+                lookup: prev >= from + 2 && tokens[prev].kind == TOKEN_LPAREN && tokens[prev - 1].kind == TOKEN_IDENT && tokens[prev - 2].kind == TOKEN_DOT && token_decoded(tables, tokens[prev - 1]) == "marker"
+                if prev >= from && (tokens[prev].kind == TOKEN_HASH || tokens[prev].kind == TOKEN_LBRACKET || tokens[prev].kind == TOKEN_COMMA || lookup) {
+                    mrow: if name >= 0 && name < names.bare_marker_rows.len() { names.bare_marker_rows[name] } else { -2 }
+                    if mrow >= 0 || (mrow == -2 && names.bare_marker.contains(name)) {
+                        bare_marker_name: token_decoded(tables, tokens[index])
+                        if !demand.bare_markers.contains(bare_marker_name) {
+                            demand.bare_markers.push(^^bare_marker_name)
+                        }
+                    }
+                }
+            }
+        }
+        if collect_bare && tokens[index].kind == TOKEN_KW_IN && jet_driver_dotted_call(tokens, from, to, index) && !demand.source_modules.contains("core.time") {
+            demand.source_modules.push("core.time")
+        }
+        if tokens[index].kind == TOKEN_UNIT_NUMBER {
+            unit_suffix: token_suffix(tables, tokens[index])
+            if unit_suffix == "i" || unit_suffix == "j" || unit_suffix == "k" {
+                demand.math_receiver = true
+            }
+        }
+        if tokens[index].literal < 0 { skip }
+        loop part in token_string_parts(tables, tokens[index]) {
+            if part.kind != STRING_PART_INTERPOLATION { skip }
+            if jet_driver_interpolation_has_selector(part.tokens, tables) {
+                demand.format_selector = true
+            }
+            jet_driver_collect_core_identifier_demand_ids(part.tokens, tables, names, 0, part.tokens.len(), ^demand, collect_bare)
+        }
+    }
+}
+
+// Whether an interpolation's tokens end in a selector: a `:` outside every
+// bracket followed by a selector name other than `Debug` (which renders
+// through the typed route, with no Core/Text/Fmt.jet formatter).
+jet_driver_interpolation_has_selector: fn(tokens: [Token], tables: TokenTables) -> Bool {
+    ^depth: 0
+    loop index in 0..<tokens.len() {
+        kind: tokens[index].kind
+        if kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET || kind == TOKEN_LBRACE { depth += 1 } else if kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET || kind == TOKEN_RBRACE {
+            depth -= 1
+        } else if kind == TOKEN_COLON && depth == 0 && index + 1 < tokens.len() && tokens[index + 1].kind == TOKEN_IDENT {
+            return token_decoded(tables, tokens[index + 1]) != "Debug"
+        }
+    }
+    false
+}
+
+// What every demand scan thread reads: the lexed unit (moved in, moved
+// back after the join) and the demand name ids.
+JetDriverDemandShared: struct {
+    lexed: Lexed,
+    names: JetDriverCoreDemandNames,
+    collect_bare: Bool,
+}
+
+// A demand scan thread is admitted for at least this many tokens.
+JET_DRIVER_DEMAND_MIN_TOKENS: 65536
+
+// The demand scan's result: the lexed unit back from the scan and its demand.
+JetDriverDemandScan: struct {
+    lexed: Lexed,
+    demand: JetDriverCoreIdentifierDemand,
+}
+
+// jet_driver_collect_core_identifier_demand over the lexer's item runs on
+// the compiler threads: consecutive runs per thread, joined in run order
+// (the flags are any-occurrence facts; the bare names list in first-seen
+// order, which the join of the per-part first-seen lists in part order
+// reproduces). No scan when `scan` is false (an empty demand). The lexed
+// unit moves through the threads' inputs and comes back unchanged.
+jet_driver_collect_core_identifier_demand_threads: fn(input: ^^Lexed, runs: [Int], scan: Bool, collect_bare: Bool, threads: CompilerThreads) -> JetDriverDemandScan Err! {
+    lexed: input.move()
+    ^demand: jet_driver_empty_core_identifier_demand()
+    if !scan { return JetDriverDemandScan{lexed: lexed.move(), demand: demand.move()} }
+    run_count: runs.len() - 1
+    workers: compiler_threads_admit(threads, run_count, lexed.tokens.len(), JET_DRIVER_DEMAND_MIN_TOKENS, 0, 0)
+    if workers <= 1 {
+        jet_driver_collect_core_identifier_demand(lexed.tokens, lexed.tables, ^demand, collect_bare)
+        return JetDriverDemandScan{lexed: lexed.move(), demand: demand.move()}
+    }
+    names: jet_driver_core_demand_names(lexed.tables)
+    inputs: JetDriverDemandShared{lexed: lexed.move(), names: names, collect_bare: collect_bare}
+    // Part `part` scans the item runs `bounds[part]..<bounds[part + 1]`.
+    bounds: [loop part in 0..<(workers + 1) { part * run_count /% workers }]
+    ^outputs: [JetDriverCoreIdentifierDemand]{}
+    jet_driver_demand_scan_parts(inputs, runs, bounds, 0, ^outputs)!
+    // The parts' demands came back last first.
+    outputs.reverse()
+    loop output in outputs {
+        if output.option_or_err { demand.option_or_err = true }
+        if output.math_receiver { demand.math_receiver = true }
+        loop module_name in output.source_modules {
+            if !demand.source_modules.contains(module_name) {
+                demand.source_modules.push(module_name)
+            }
+        }
+        loop module_name in output.typed_head_modules {
+            if !demand.typed_head_modules.contains(module_name) {
+                demand.typed_head_modules.push(module_name)
+            }
+        }
+        if output.format_selector { demand.format_selector = true }
+        if output.test_suite { demand.test_suite = true }
+        if output.stream_event_time { demand.stream_event_time = true }
+        if output.codec_core { demand.codec_core = true }
+        if output.prelude_failure { demand.prelude_failure = true }
+        if output.unit_family { demand.unit_family = true }
+        loop receiver in output.conversion_receivers {
+            if !demand.conversion_receivers.contains(receiver) {
+                demand.conversion_receivers.push(receiver)
+            }
+        }
+        if output.rounded_conversion { demand.rounded_conversion = true }
+        loop bare in output.bare_names {
+            if !demand.bare_names.contains(bare) { demand.bare_names.push(bare) }
+        }
+        loop bare_marker in output.bare_markers {
+            if !demand.bare_markers.contains(bare_marker) { demand.bare_markers.push(bare_marker) }
+        }
+        loop path in output.core_paths {
+            if !demand.core_paths.contains(path) { demand.core_paths.push(path) }
+        }
+        loop method in output.input_methods {
+            if !demand.input_methods.contains(method) { demand.input_methods.push(method) }
+        }
+    }
+    JetDriverDemandScan{lexed: inputs.lexed.move(), demand: demand.move()}
+}
+
+// Scans the parts `from..` of the item runs `runs`, cut at `bounds`, one
+// task per part and the last part on this thread, and pushes each part's
+// demand to `outputs`, the last part's first.
+jet_driver_demand_scan_parts: fn(inputs: JetDriverDemandShared, runs: [Int], bounds: [Int], from: Int, outputs: ^[JetDriverCoreIdentifierDemand]) Err! {
+    if from >= bounds.len() - 2 {
+        outputs.push(jet_driver_demand_scan_part(inputs, runs, bounds[from], bounds[from + 1]))
+        return
+    }
+    demand_scan_threads: #Task(.Group) {
+        head: #Task jet_driver_demand_scan_part(inputs, runs, bounds[from], bounds[from + 1])
+        jet_driver_demand_scan_parts(inputs, runs, bounds, from + 1, ^outputs)!
+        outputs.push(compiler_threads_joined(head))
+    }
+}
+
+// One thread: the demand of the item runs `start..<end`.
+jet_driver_demand_scan_part: fn(inputs: JetDriverDemandShared, runs: [Int], start: Int, end: Int) -> JetDriverCoreIdentifierDemand {
+    ^demand: jet_driver_empty_core_identifier_demand()
+    loop run in start..<end {
+        jet_driver_collect_core_identifier_demand_ids(inputs.lexed.tokens, inputs.lexed.tables, inputs.names, runs[run], runs[run + 1], ^demand, inputs.collect_bare)
+    }
+    demand
+}

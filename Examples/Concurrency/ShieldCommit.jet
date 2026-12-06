@@ -1,8 +1,10 @@
 // Cancellation is deferred inside `#Shield`. The race cancels
 // the losing task while it sleeps, but the shield lets the critical section
 // finish and print "committed" before cancellation lands at the block exit.
-// The winner waits until the loser is inside its shield: a task canceled
-// before it starts never runs its body, shield and all.
+// The loser enters its shield before the winner can finish (a task canceled
+// before it starts never runs its body, shield and all), and it starts its
+// slow work only once the winner says it has won, so the race always settles
+// on the winner while the loser is still inside its shield.
 package: {
     name: "shield_commit"
     authority: { allow: [IO, Time] }
@@ -10,9 +12,10 @@ package: {
 
 use time: core.time
 
-shielded_commit: fn(entered: Sender<Int>) -> Int {
+shielded_commit: fn(entered: Sender<Int>, won: Receiver<Int>) -> Int Err! {
     #Shield {
-        entered.send(1)
+        entered.send(1)!
+        _: won.receive() !! panic("the winner stopped before it won")
         time.sleep(20ms)
         print("committed")
     }
@@ -20,17 +23,19 @@ shielded_commit: fn(entered: Sender<Int>) -> Int {
     return 1
 }
 
-fast_seven: fn(entered: Receiver<Int>) -> Int {
-    entered.receive() ?? 0
+fast_seven: fn(entered: Receiver<Int>, won: Sender<Int>) -> Int {
+    entered.receive() !! panic("the loser never entered its shield")
+    won.send(1) !! panic("the loser stopped listening")
     7
 }
 
 run: fn() {
     { sender: entered_tx, receiver: entered }: channel<Int>(capacity: 1)
+    { sender: won_tx, receiver: won }: channel<Int>(capacity: 1)
     // The group joins the shielded loser before the scope closes; that join is
     // the lesson here, so this is not a redundant one-child wrapper.
-    task.group g {
-        winner: task.race {shielded_commit(entered_tx), fast_seven(entered)} ?? panic("race failed")
+    g: #Task(.Group) {
+        winner: #Task(.Race) {shielded_commit(entered_tx, won)!, fast_seven(entered, won_tx)} !! panic("race failed")
         print(winner)
     }
 }

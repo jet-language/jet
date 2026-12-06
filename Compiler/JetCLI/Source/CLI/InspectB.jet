@@ -15,21 +15,20 @@ use {
         JET_DRIVER_EXIT_USER_ERROR,
         JET_DRIVER_RESERVED_ROOTS,
     ]
+    jet_environment_names.[ENV_JETPACK_BIN, ENV_JET_INTERNAL_ROOT_DISPATCH_PID]
     jet_foundation.[
         CORE_MODULE_EXPORTS,
+        core_module_toolchain_only,
         DIAGNOSTIC_ERROR,
-        ENV_JETPACK_BIN,
-        ENV_JET_INTERNAL_ROOT_DISPATCH_PID,
         KEYWORD_NAMES,
         TYPE_NAMES,
         Diagnostic,
         DiagnosticRegistryFix,
-        TAppliedRule,
         diagnostic_registry_rows,
         diagnostic_render_all,
         registration_marker_rules,
     ]
-    jet_lexer.[LEXER_KEYWORD_SPELLINGS, LEXER_RETIRED_SPELLINGS]
+    jet_lexer.[LEXER_KEYWORD_SPELLINGS]
     jet_pkg_model.[JET_VERSION, WorkspaceDeclarationCache]
     jetpack_foundation.[CONFIG_FILE, ENV_FILE]
     jet_env_model.[envmodel_evaluate_env]
@@ -37,7 +36,7 @@ use {
 
 // `argv` is the normalized argv with its `--` tail, `jet_argv` the words before
 // `--`, and `args` their positional words.
-jet_cli_inspect_b: fn(argv: [String], command: String, _jet_argv: [String], _args: [String], color: Bool, _quiet: Bool, json: Bool, threads: Int?) -[FS, Env, Time]> JetCLIPlan? Never! {
+jet_cli_inspect_b: fn(argv: [String], command: String, _jet_argv: [String], _args: [String], color: Bool, _quiet: Bool, json: Bool, threads: Int?) -[FS, Env, Time]> JetCLIPlan? {
     rest: jet_cli_tail(argv, 1)
     if command == {
         "reserved" -> return Val(jet_cli_reserved(json))
@@ -53,7 +52,7 @@ jet_cli_inspect_b: fn(argv: [String], command: String, _jet_argv: [String], _arg
         "bind" -> return Val(jet_cli_bind(rest, color))
         // Jetpack owns build logs (U27), package details (U26), and channel
         // freshness (U21); `jet` only dispatches.
-        "logs" | "info" | "outdated" -> return Val(JetCLIPlan.InspectB{plan: JetCLIInspectBPlan.Engine{engine: JET_CLI_JETPACK_BINARY, verb: command, argv: argv}})
+        "logs" | "info" | "outdated" -> return Val(JetCLIPlan.InspectB{plan: JetCLIInspectBPlan.Engine{engine: JET_CLI_JETPACK_BINARY, verb: command.copy(), argv: argv.copy()}})
         else -> {}
     }
     None
@@ -91,7 +90,7 @@ JetCLIDiagnosticCopy: struct {
     fix: String,
 }
 
-jet_cli_diagnostic_copy: fn(code: String) -> JetCLIDiagnosticCopy Never! {
+jet_cli_diagnostic_copy: fn(code: String) -> JetCLIDiagnosticCopy {
     if code == {
         "E1202" -> return JetCLIDiagnosticCopy{why: "the lockfile must contain the exact dependency graph before a locked or supply-chain command can run", fix: "run `jet fetch`, then run the command again"}
         "E1235" -> return JetCLIDiagnosticCopy{why: "the registry endpoint contains credentials or URL parameters, or its git operation failed because of network, authentication, or local-clone state; rendered endpoint details are redacted", fix: "remove URL credentials and parameters, configure the host Git credential provider for the registry path, then check network access"}
@@ -107,18 +106,18 @@ jet_cli_diagnostic_copy: fn(code: String) -> JetCLIDiagnosticCopy Never! {
 
 // `emit_cli_report`: plain text with `color`, or the failed `cli` status line
 // on stdout under `--json`.
-jet_cli_inspect_b_report: fn(code: String, what: String, why: String, fix: String, color: Bool, json: Bool, exit_code: Int) -> JetCLIPlan Never! {
-    if json -> return jet_cli_done(jet_cli_fail_json(code, what, why, fix), "", exit_code)
+jet_cli_inspect_b_report: fn(code: String, what: String, why: String, fix: String, color: Bool, json: Bool, exit_code: Int) -> JetCLIPlan {
+    if json { return jet_cli_done(jet_cli_fail_json(code, what, why, fix), "", exit_code) }
     jet_cli_fail(code, what, why, fix, color, exit_code)
 }
 
 // `cli_error!(@fix code, what, fix)`.
-jet_cli_inspect_b_fail: fn(code: String, what: String, fix: String, color: Bool, json: Bool, exit_code: Int) -> JetCLIPlan Never! {
+jet_cli_inspect_b_fail: fn(code: String, what: String, fix: String, color: Bool, json: Bool, exit_code: Int) -> JetCLIPlan {
     jet_cli_inspect_b_report(code, what, jet_cli_diagnostic_copy(code).why, fix, color, json, exit_code)
 }
 
 // `cli_error!(code, what)`: the code's shared Why and Fix.
-jet_cli_inspect_b_error: fn(code: String, what: String, color: Bool, json: Bool, exit_code: Int) -> JetCLIPlan Never! {
+jet_cli_inspect_b_error: fn(code: String, what: String, color: Bool, json: Bool, exit_code: Int) -> JetCLIPlan {
     shared: jet_cli_diagnostic_copy(code)
     jet_cli_inspect_b_report(code, what, shared.why, shared.fix, color, json, exit_code)
 }
@@ -126,9 +125,8 @@ jet_cli_inspect_b_error: fn(code: String, what: String, color: Bool, json: Bool,
 // ---------------------------------------------------------------------------
 // `jet inspect reserved [--json]` (`reserved_report_text`,
 // `reserved_report_json`; #1659 criterion 5). Its keywords and reserved
-// words are the lexer's keyword table (LEXER_KEYWORD_SPELLINGS and
-// LEXER_RETIRED_SPELLINGS, generated from it), the words no identifier may
-// be; its contextual words are the rest of the keyword list, which name a
+// words are the lexer's keyword table (LEXER_KEYWORD_SPELLINGS, generated
+// from it), the words no identifier may be; its contextual words are the rest of the keyword list, which name a
 // form only where it starts and stay valid identifiers elsewhere.
 
 // One reserved word or sigil.
@@ -138,21 +136,12 @@ JetCLIReservedEntry: struct {
     note: String,
 }
 
-// What to write instead of each retired keyword, in the lexer's table order.
-// Every lexer-retired word has exactly one row; a test holds the two together.
-JET_CLI_TEACHING_RESERVED: [JetCLIReservedEntry]{
-    {spelling: "mut", kind: "reserved word", note: "borrow for write with the sigil `^`"},
-    {spelling: "take", kind: "reserved word", note: "take ownership with the sigil `^^`"},
-    {spelling: "copy", kind: "reserved word", note: "a copy is the method `value.copy()`"},
-    {spelling: "const", kind: "reserved word", note: "a constant is `NAME: value`"},
-}
-
 // `RESERVED_SIGILS`: sigils with compiler meaning outside ordinary operators.
 JET_CLI_RESERVED_SIGILS: [JetCLIReservedEntry]{
     {spelling: ":", kind: "sigil", note: "bind an immutable local"},
     {spelling: "^", kind: "sigil", note: "borrow for write, or before a name: bind a changeable local"},
     {spelling: "^^", kind: "sigil", note: "take ownership"},
-    {spelling: "@", kind: "sigil", note: "prefix `@` marks a live link"},
+    {spelling: "@", kind: "sigil", note: "infix `@` names a package source"},
     {spelling: "$", kind: "sigil", note: "config-surface environment read `$NAME`"},
     {spelling: "<:", kind: "sigil", note: "open a statement-expansion fence"},
     {spelling: ":>", kind: "sigil", note: "close a statement-expansion fence"},
@@ -160,12 +149,12 @@ JET_CLI_RESERVED_SIGILS: [JetCLIReservedEntry]{
 }
 
 // `value` padded with spaces to `width` characters.
-jet_cli_inspect_pad: fn(value: String, width: Int) -> String Never! {
+jet_cli_inspect_pad: fn(value: String, width: Int) -> String {
     ^out: value
     ^count: 0
     loop byte in value.bytes() {
         code: Int{byte}
-        if code < 128 || code >= 192 -> count += 1
+        if code < 128 || code >= 192 { count += 1 }
     }
     loop count < width {
         out = "{out} "
@@ -175,20 +164,16 @@ jet_cli_inspect_pad: fn(value: String, width: Int) -> String Never! {
 }
 
 // Whether a keyword list word is contextual: the lexer does not reserve it.
-jet_cli_contextual_keyword: fn(word: String) -> Bool Never! {
-    !LEXER_KEYWORD_SPELLINGS.contains(word) && !LEXER_RETIRED_SPELLINGS.contains(word)
+jet_cli_contextual_keyword: fn(word: String) -> Bool {
+    !LEXER_KEYWORD_SPELLINGS.contains(word)
 }
 
-jet_cli_reserved_text: fn() -> String Never! {
+jet_cli_reserved_text: fn() -> String {
     ^out: "Keywords (not valid identifiers):\n"
-    loop word in LEXER_KEYWORD_SPELLINGS -> out = "{out}  {word}\n"
-    out = "{out}\nTeaching-reserved words (not valid identifiers):\n"
-    loop entry in JET_CLI_TEACHING_RESERVED {
-        out = "{out}  {jet_cli_inspect_pad(entry.spelling, 10)} {entry.note}\n"
-    }
+    loop word in LEXER_KEYWORD_SPELLINGS { out = "{out}  {word}\n" }
     out = "{out}\nContextual keywords (valid identifiers outside their form):\n"
     loop word in KEYWORD_NAMES {
-        if jet_cli_contextual_keyword(word) -> out = "{out}  {word}\n"
+        if jet_cli_contextual_keyword(word) { out = "{out}  {word}\n" }
     }
     out = "{out}\nSigils:\n"
     loop entry in JET_CLI_RESERVED_SIGILS {
@@ -197,27 +182,26 @@ jet_cli_reserved_text: fn() -> String Never! {
     out
 }
 
-jet_cli_reserved_entries: fn(entries: [JetCLIReservedEntry]) -> JetCLIStatusValue Never! {
-    rows: loop entry in entries -> jet_cli_status_object(
+jet_cli_reserved_entries: fn(entries: [JetCLIReservedEntry]) -> JetCLIStatusValue {
+    rows: [loop entry in entries { jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("spelling", jet_cli_status_text(entry.spelling)),
             jet_cli_status_field("kind", jet_cli_status_text(entry.kind)),
             jet_cli_status_field("note", jet_cli_status_text(entry.note)),
         },
-    )
+    ) }]
     jet_cli_status_array(rows)
 }
 
-jet_cli_reserved: fn(json: Bool) -> JetCLIPlan Never! {
-    if !json -> return jet_cli_done(jet_cli_reserved_text(), "", JET_DRIVER_EXIT_OK)
+jet_cli_reserved: fn(json: Bool) -> JetCLIPlan {
+    if !json { return jet_cli_done(jet_cli_reserved_text(), "", JET_DRIVER_EXIT_OK) }
     ^contextual: [JetCLIStatusValue]{}
     loop word in KEYWORD_NAMES {
-        if jet_cli_contextual_keyword(word) -> contextual.push(jet_cli_status_text(word))
+        if jet_cli_contextual_keyword(word) { contextual.push(jet_cli_status_text(word)) }
     }
     payload: jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("keywords", jet_cli_status_texts(LEXER_KEYWORD_SPELLINGS)),
-            jet_cli_status_field("teaching_reserved", jet_cli_reserved_entries(JET_CLI_TEACHING_RESERVED)),
             jet_cli_status_field("contextual", jet_cli_status_array(contextual)),
             jet_cli_status_field("sigils", jet_cli_reserved_entries(JET_CLI_RESERVED_SIGILS)),
         },
@@ -225,24 +209,17 @@ jet_cli_reserved: fn(json: Bool) -> JetCLIPlan Never! {
     jet_cli_done("{jet_cli_status_render("inspect.reserved", true, [JetCLIStatusField]{jet_cli_status_field("reserved", payload)})}\n", "", JET_DRIVER_EXIT_OK)
 }
 
-#Test("inspect reserved prints the lexer's keyword table and a teaching row for every retired word") {
-    assert_eq(JET_CLI_TEACHING_RESERVED.len(), LEXER_RETIRED_SPELLINGS.len())
-    loop index in 0..<LEXER_RETIRED_SPELLINGS.len() {
-        assert_eq(JET_CLI_TEACHING_RESERVED[index].spelling, LEXER_RETIRED_SPELLINGS[index])
-    }
+#Test("inspect reserved prints the lexer's keyword table") {
     text: jet_cli_reserved_text()
     loop word in LEXER_KEYWORD_SPELLINGS {
         assert(text.contains("\n  {word}\n"), "keyword `{word}` is missing")
-    }
-    loop entry in JET_CLI_TEACHING_RESERVED {
-        assert(text.contains("\n  {jet_cli_inspect_pad(entry.spelling, 10)} {entry.note}\n"))
     }
     loop word in KEYWORD_NAMES {
         if jet_cli_contextual_keyword(word) {
             assert(text.contains("\n  {word}\n"), "contextual keyword `{word}` is missing")
         }
     }
-    assert(KEYWORD_NAMES.contains("defer") && jet_cli_contextual_keyword("defer") && !jet_cli_contextual_keyword("fn"))
+    assert(KEYWORD_NAMES.contains("task") && jet_cli_contextual_keyword("task") && !jet_cli_contextual_keyword("fn"))
 }
 
 // ---------------------------------------------------------------------------
@@ -255,20 +232,16 @@ JetCLIDigestSlice: struct {
     bytes: String,
 }
 
-jet_cli_digest_section: fn(title: String, body: String) -> String Never! {
-    "## {title}\n\n{body.trim()}\n"
-}
-
-jet_cli_digest_list: fn(values: [String]) -> String Never! {
+jet_cli_digest_list: fn(values: [String]) -> String {
     ^unique: [String]{}
     loop value in values {
-        if !unique.contains(value) -> unique.push(value.copy())
+        if !unique.contains(value) { unique.push(value.copy()) }
     }
-    rows: loop value in unique -> "- {value}"
+    rows: [loop value in unique { "- {value}" }]
     rows.join("\n")
 }
 
-jet_cli_digest_one_line: fn(value: String) -> String Never! {
+jet_cli_digest_one_line: fn(value: String) -> String {
     ^words: [String]{}
     bytes: value.bytes()
     ^start: -1
@@ -277,54 +250,19 @@ jet_cli_digest_one_line: fn(value: String) -> String Never! {
         space: code == 32 || (code >= 9 && code <= 13)
         if {
             space && start >= 0 -> {
-                words.push(String.from_bytes(bytes[start..<index]) ?? "")
+                words.push(String.from_bytes(bytes[start..<index]) !! panic("jet_cli_digest_one_line: a cut at ASCII delimiters of UTF-8 text is UTF-8"))
                 start = -1
             }
             !space && start < 0 -> start = index
             else -> {}
         }
     }
-    if start >= 0 -> words.push(String.from_bytes(bytes[start..<bytes.len()]) ?? "")
+    if start >= 0 { words.push(String.from_bytes(bytes[start..<bytes.len()]) !! panic("jet_cli_digest_one_line: a cut at ASCII delimiters of UTF-8 text is UTF-8")) }
     words.join(" ")
 }
 
-// One registered rule as its marker type on one line: the fields, then the
-// `impl Marker` settings.
-jet_cli_digest_marker_declaration: fn(rule: TAppliedRule) -> String Never! {
-    ^fields: [String]{}
-    loop param in rule.signature.params {
-        default: if param.default_source == .Val(value) -> "{{{value}}}" else -> ""
-        fields.push("{param.name}: {param.source_type}{default}")
-    }
-    if rule.signature.variadic_source_type == .Val(source_type) {
-        variadic_name: rule.signature.variadic_name ?? "values"
-        fields.push("{variadic_name}: [{source_type}]")
-    }
-    sites: loop site in rule.sites -> ".{site}"
-    ^settings: [String]{"sites: [{sites.join(", ")}]"}
-    if rule.repeatable -> settings.push("repeatable: true")
-    if rule.owns_menu -> settings.push("owns_menu: true")
-    if rule.inherits -> settings.push("inherits: true")
-    if rule.resolution != "SiteBound" -> settings.push("resolution: .{rule.resolution}")
-    if rule.policy_scopes.len() > 0 {
-        scopes: loop scope in rule.policy_scopes -> ".{scope}"
-        settings.push("scopes: [{scopes.join(", ")}]")
-    }
-    if rule.companion_site == .Val(companion) {
-        settings.push("companion: [{companion.rule}, .{companion.site}]")
-    }
-    fields.push("impl Marker {{ {settings.join(", ")} }}")
-    "{rule.name}: struct {{ {fields.join(", ")} }}"
-}
-
-jet_cli_digest_marker_text: fn(rules: [TAppliedRule]) -> String Never! {
-    ^out: "name\tregistered declaration"
-    loop rule in rules -> out = "{out}\n{rule.name}\t{jet_cli_digest_marker_declaration(rule)}"
-    out
-}
-
-jet_cli_digest_structured_fix: fn(fix: DiagnosticRegistryFix?) -> String Never! {
-    value: fix ?? return "-"
+jet_cli_digest_structured_fix: fn(fix: DiagnosticRegistryFix?) -> String {
+    value: fix.copy() ?? return "-"
     if value == {
         .SourceEdit -> "source_edit"
         .SuggestedSourceEdit -> "suggested_source_edit"
@@ -338,131 +276,94 @@ jet_cli_digest_structured_fix: fn(fix: DiagnosticRegistryFix?) -> String Never! 
     }
 }
 
-// The current registry meaning: retired rows are never reported, so the
-// digest leaves them out.
-jet_cli_digest_diagnostic_text: fn() -> String Never! {
-    ^out: "name\tstatus\tstage\tseverity\tmoment\tmeaning\twhat\twhy\tfix\tdetail\tstructured-fix"
+// Every registry row: each is current and reported.
+jet_cli_digest_diagnostic_text: fn() -> String {
+    ^out: "name\tstage\tseverity\tmoment\tmeaning\twhat\twhy\tfix\tdetail\tstructured-fix"
     loop row in diagnostic_registry_rows() {
-        if row.status == .Retired -> next
-        status: if row.status == .Active -> "active" else -> "reserved"
-        severity: if row.severity == DIAGNOSTIC_ERROR -> "error" else -> "lint"
+        severity: if row.severity == DIAGNOSTIC_ERROR { "error" } else { "lint" }
         moment: if row.moment == {
             .Compile -> "compile"
             .Run -> "run"
             .Test -> "test"
             .Tool -> "tool"
         }
-        detail: if row.detail -> "true" else -> "false"
-        out = "{out}\n{row.name}\t{status}\t{row.stage}\t{severity}\t{moment}\t{jet_cli_digest_one_line(row.meaning)}\t{jet_cli_digest_one_line(row.what)}\t{jet_cli_digest_one_line(row.why)}\t{jet_cli_digest_one_line(row.fix)}\t{detail}\t{jet_cli_digest_structured_fix(row.structured_fix)}"
+        detail: if row.detail { "true" } else { "false" }
+        out = "{out}\n{row.name}\t{row.stage}\t{severity}\t{moment}\t{jet_cli_digest_one_line(row.meaning)}\t{jet_cli_digest_one_line(row.what)}\t{jet_cli_digest_one_line(row.why)}\t{jet_cli_digest_one_line(row.fix)}\t{detail}\t{jet_cli_digest_structured_fix(row.structured_fix)}"
     }
     out
 }
 
-jet_cli_digest_core_module_text: fn() -> String Never! {
+jet_cli_digest_core_module_text: fn() -> String {
     ^out: "module\titems"
     loop module_row in CORE_MODULE_EXPORTS {
+        if core_module_toolchain_only(module_row.module_name) { skip }
         ^unique: [String]{}
         loop item in module_row.members {
-            if !unique.contains(item) -> unique.push(item)
+            if !unique.contains(item) { unique.push(item) }
         }
-        rendered: if unique.len() == 0 -> "(no indexed item)" else -> unique.join(", ")
+        rendered: if unique.len() == 0 { "(no indexed item)" } else { unique.join(", ") }
         out = "{out}\n{module_row.module_name}\t{rendered}"
     }
     out
 }
 
-jet_cli_llm_digest: fn() -> String Never! {
-    marker_text: jet_cli_digest_marker_text(registration_marker_rules())
-    idiom_suites_lines: [String]{
-        "Each idiom has one executable, golden-backed source of truth under `Examples/Apps/Programs/`.",
-        "",
-        "- Dispatch: `Examples/Apps/Programs/Dispatch.jet` — ordered dispatch tables and grouped aliases.",
-        "- Failure: `Examples/Apps/Programs/Failure.jet` — implicit failure flow, typed expert contracts, and one conversion rail.",
-        "- Finite state: `Examples/Apps/Programs/FiniteState.jet` — enums, variant groups, tags, and typestate transitions.",
-        "- Ownership: `Examples/Apps/Programs/Ownership.jet` — reused views, explicit `.copy()` boundaries, and cost visibility.",
-        "- Wire output: `Examples/Apps/Programs/WireOutput.jet` — canonical JSON writer bytes and a `#Codable` round trip.",
-    }
-    idiom_suites_body: idiom_suites_lines.join("\n")
-    first_program_lines: [String]{
-        "A source file ends with one `run: fn()` entry. `print` is a built-in.",
-        "",
-        "```jet",
-        "run: fn() {{",
-        "    greeting: \"Hello, Jet\"",
-        "    print(greeting)",
-        "}}",
-        "```",
-        "",
-        "One statement per line; a `;` is a line break, for one-liners. Comments start with `//`. Strings use double quotes and interpolate `{{name}}`.",
-    }
-    first_program_body: first_program_lines.join("\n")
-    core_rules_lines: [String]{
-        "Bindings: `name: value` is immutable; `^name: value` is mutable; `name = value` reassigns a mutable binding.",
-        "Functions: `name: fn(parameter: Type) -> Return {{ ... }}`; an effect ceiling splits the arrow: `name: fn(parameter: Type) -[Effects]> Return {{ ... }}`, and `-[]>` declares a pure function.",
-        "Visibility: declarations are public by default; `priv name: module {{ ... }}` keeps its items inside the enclosing module (`priv(package) module`: inside the package), and a `priv` field stays inside its type's module.",
-        "Types: `Int`, `Float`, `Bool`, `String`, `Char`; lists use `[T]`; optional values use `T?`; failures use `T E!`.",
-        "Errors: failures propagate implicitly; handle `T?` or `T E!` with `?? fallback` or a pattern test. Use `Ok(value)`, `Err(error)`, `Val(value)`, and `None`.",
-        "Control: `if condition {{ ... }} else {{ ... }}`; loops use `loop name in source {{ ... }}`, and a collecting loop yields a list with `loop name in source -> value`; exit with `break` and advance with `next`.",
-        "Construction: use `Type{{ field: value }}`; list literals use `[T]{{ value1, value2 }}`.",
-        "Calls and member access use `name(args)` and `value.member(args)`. Core imports use `use alias: core.module`, and two or more imports use one `use {{ … }}` block with a row per line.",
-        "Ownership is safe by default. `^T` writes, `^^T` takes, and `value.copy()` copies. Expert unsafe code needs `#Unsafe(\"reason\")`.",
-    }
-    core_rules_body: core_rules_lines.join("\n")
+jet_cli_llm_digest: fn() -> String {
+    marker_text: jet_cli_primer_marker_text(registration_marker_rules())
     marker_body: "User marker spelling is `#Name(arguments)`; rows below are registry declarations.\n\n```text\n{marker_text}\n```"
     core_body: "Use a module alias, then call an indexed item: `use term: core.term`; `term.print(\"hi\")`.\n\n```text\n{jet_cli_digest_core_module_text()}\n```"
-    diagnostic_body: "Diagnostic rows use current registry meaning. Match the name a report prints first; follow `fix`. Rows marked reserved are not current syntax.\n\n```text\n{jet_cli_digest_diagnostic_text()}\n```"
+    diagnostic_body: "Diagnostic rows use current registry meaning. Match the name a report prints first; follow `fix`.\n\n```text\n{jet_cli_digest_diagnostic_text()}\n```"
     sections: [String]{
         "# Jet LLM surface digest",
         "",
         "Generated. Current compiler registries own markers, diagnostics, syntax names, and Core items.",
-        "Read on demand with `jet inspect digest`; do not maintain a checked-in copy.",
+        "Read the ~12,000-token agent primer with `jet primer`, or read full topic slices with `jet inspect digest`; do not maintain a checked-in copy.",
         "Use active rows only.",
         "Write one current program. Do not invent aliases, legacy spellings, or library namespaces.",
         "",
-        jet_cli_digest_section("First program", first_program_body),
-        jet_cli_digest_section("Core source rules", core_rules_body),
-        jet_cli_digest_section("Canonical idiom suites", idiom_suites_body),
-        jet_cli_digest_section("Keywords", jet_cli_digest_list(KEYWORD_NAMES)),
-        jet_cli_digest_section("Built-in type names", jet_cli_digest_list(TYPE_NAMES)),
-        jet_cli_digest_section("Reserved first-party names", jet_cli_digest_list(JET_DRIVER_RESERVED_ROOTS)),
-        jet_cli_digest_section("Markers", marker_body),
-        jet_cli_digest_section("Core module index", core_body),
-        jet_cli_digest_section("Diagnostics", diagnostic_body),
+        jet_cli_primer_section("First program", jet_cli_primer_first_program()),
+        jet_cli_primer_section("Core source rules", jet_cli_primer_core_rules()),
+        jet_cli_primer_section("Canonical idiom suites", jet_cli_primer_idiom_suites()),
+        jet_cli_primer_section("Keywords", jet_cli_digest_list(KEYWORD_NAMES)),
+        jet_cli_primer_section("Built-in type names", jet_cli_digest_list(TYPE_NAMES)),
+        jet_cli_primer_section("Reserved first-party names", jet_cli_digest_list(JET_DRIVER_RESERVED_ROOTS)),
+        jet_cli_primer_section("Markers", marker_body),
+        jet_cli_primer_section("Core module index", core_body),
+        jet_cli_primer_section("Diagnostics", diagnostic_body),
     }
     out: sections.join("\n")
     "{jet_cli_inspect_trim_end(out)}\n"
 }
 
 // `text` without trailing ASCII whitespace.
-jet_cli_inspect_trim_end: fn(text: String) -> String Never! {
+jet_cli_inspect_trim_end: fn(text: String) -> String {
     bytes: text.bytes()
     ^end: bytes.len()
     loop end > 0 {
         code: Int{bytes[end - 1]}
-        if code != 32 && (code < 9 || code > 13) -> break
+        if code != 32 && (code < 9 || code > 13) { break }
         end -= 1
     }
     jet_cli_inspect_slice(text, 0, end)
 }
 
 // Bytewise lexicographic.
-jet_cli_inspect_less: fn(left: String, right: String) -> Bool Never! {
+jet_cli_inspect_less: fn(left: String, right: String) -> Bool {
     a: left.bytes()
     b: right.bytes()
     loop index in 0..<a.len() {
-        if index >= b.len() -> return false
-        if a[index] != b[index] -> return (Int{a[index]}) < (Int{b[index]})
+        if index >= b.len() { return false }
+        if a[index] != b[index] { return (Int{a[index]}) < (Int{b[index]}) }
     }
     a.len() < b.len()
 }
 
 // The first byte offset of `needle` in `haystack` at or after `from`.
-jet_cli_inspect_find: fn(haystack: String, needle: String, from: Int) -> Int? Never! {
+jet_cli_inspect_find: fn(haystack: String, needle: String, from: Int) -> Int? {
     bytes: haystack.bytes()
     pattern: needle.bytes()
-    if pattern.len() == 0 -> return Val(from)
+    if pattern.len() == 0 { return Val(from) }
     loop start in from..<bytes.len() {
-        if start + pattern.len() > bytes.len() -> return None
+        if start + pattern.len() > bytes.len() { return None }
         ^matched: true
         loop offset in 0..<pattern.len() {
             if bytes[start + offset] != pattern[offset] {
@@ -470,30 +371,30 @@ jet_cli_inspect_find: fn(haystack: String, needle: String, from: Int) -> Int? Ne
                 break
             }
         }
-        if matched -> return Val(start)
+        if matched { return Val(start) }
     }
     None
 }
 
-jet_cli_inspect_slice: fn(text: String, start: Int, end: Int) -> String Never! {
-    if start >= end -> return ""
-    String.from_bytes(text.bytes()[start..<end]) ?? ""
+jet_cli_inspect_slice: fn(text: String, start: Int, end: Int) -> String {
+    if start >= end { return "" }
+    String.from_bytes(text.bytes()[start..<end]) !! panic("jet_cli_inspect_slice: a cut at ASCII delimiters of UTF-8 text is UTF-8")
 }
 
 // `digest_slices`: byte-exact topic ranges of the one digest; the Core index
 // splits into one topic per module row. Every offset counts UTF-8 bytes, so a
 // topic past a non-ASCII row (`—`) still ends where the next one starts.
-jet_cli_digest_slices: fn(digest: String) -> [JetCLIDigestSlice] Never! {
+jet_cli_digest_slices: fn(digest: String) -> [JetCLIDigestSlice] {
     topics: [String]{"first-program", "core.source-rules", "idioms", "syntax.keywords", "syntax.types", "syntax.reserved", "markers", "core", "diagnostics"}
     headings: [String]{"## First program", "## Core source rules", "## Canonical idiom suites", "## Keywords", "## Built-in type names", "## Reserved first-party names", "## Markers", "## Core module index", "## Diagnostics"}
-    starts: loop heading in headings -> jet_cli_inspect_find(digest, heading, 0) ?? panic("digest heading disappeared")
+    starts: [loop heading in headings { jet_cli_inspect_find(digest, heading, 0) ?? panic("digest heading disappeared") }]
     ^slices: [JetCLIDigestSlice]{}
     loop (index, topic) in topics {
-        start: if index == 0 -> 0 else -> starts[index]
-        end: if index + 1 < starts.len() -> starts[index + 1] else -> digest.count_bytes()
+        start: if index == 0 { 0 } else { starts[index] }
+        end: if index + 1 < starts.len() { starts[index + 1] } else { digest.count_bytes() }
         if topic != "core" {
             slices.push(JetCLIDigestSlice{topic: topic, bytes: jet_cli_inspect_slice(digest, start, end)})
-            next
+            skip
         }
         header: "module\titems\n"
         header_at: jet_cli_inspect_find(digest, header, start) ?? panic("core digest header disappeared")
@@ -501,15 +402,15 @@ jet_cli_digest_slices: fn(digest: String) -> [JetCLIDigestSlice] Never! {
         ^rows: [Int]{}
         ^offset: header_end
         loop line in jet_cli_inspect_slice(digest, header_end, end).split("\n") {
-            if offset >= end -> break
-            if line.starts_with("core.") -> rows.push(offset)
+            if offset >= end { break }
+            if line.starts_with("core.") { rows.push(offset) }
             offset += line.count_bytes() + 1
         }
         loop (row_index, row_start) in rows {
             line: jet_cli_inspect_slice(digest, row_start, end)
             tab: jet_cli_inspect_find(line, "\t", 0) ?? panic("core digest row lost module name")
-            slice_start: if row_index == 0 -> start else -> row_start
-            slice_end: if row_index + 1 < rows.len() -> rows[row_index + 1] else -> end
+            slice_start: if row_index == 0 { start } else { row_start }
+            slice_end: if row_index + 1 < rows.len() { rows[row_index + 1] } else { end }
             slices.push(JetCLIDigestSlice{topic: jet_cli_inspect_slice(line, 0, tab), bytes: jet_cli_inspect_slice(digest, slice_start, slice_end)})
         }
     }
@@ -517,18 +418,18 @@ jet_cli_digest_slices: fn(digest: String) -> [JetCLIDigestSlice] Never! {
 }
 
 // Syntax `edit_distance`: Levenshtein distance over bytes.
-jet_cli_inspect_edit_distance: fn(left: String, right: String) -> Int Never! {
+jet_cli_inspect_edit_distance: fn(left: String, right: String) -> Int {
     a: left.bytes()
     b: right.bytes()
-    first_row: loop index in 0..b.len() -> index
+    first_row: [loop index in 0..b.len() { index }]
     ^previous: first_row
     loop i in 0..<a.len() {
         ^current: [Int]{i + 1}
         loop j in 0..<b.len() {
-            cost: if a[i] == b[j] -> 0 else -> 1
+            cost: if a[i] == b[j] { 0 } else { 1 }
             ^best: previous[j] + cost
-            if previous[j + 1] + 1 < best -> best = previous[j + 1] + 1
-            if current[j] + 1 < best -> best = current[j] + 1
+            if previous[j + 1] + 1 < best { best = previous[j + 1] + 1 }
+            if current[j] + 1 < best { best = current[j] + 1 }
             current.push(best)
         }
         previous = current
@@ -536,14 +437,14 @@ jet_cli_inspect_edit_distance: fn(left: String, right: String) -> Int Never! {
     previous[b.len()]
 }
 
-jet_cli_digest_emit: fn(digest: String, json: Bool) -> JetCLIPlan Never! {
-    if !json -> return jet_cli_done(digest, "", JET_DRIVER_EXIT_OK)
+jet_cli_digest_emit: fn(digest: String, json: Bool) -> JetCLIPlan {
+    if !json { return jet_cli_done(digest, "", JET_DRIVER_EXIT_OK) }
     value: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("value", jet_cli_status_text(digest))})
     jet_cli_done("{jet_cli_status_render("inspect.digest", true, [JetCLIStatusField]{jet_cli_status_field("digest", value)})}\n", "", JET_DRIVER_EXIT_OK)
 }
 
 // `options` are the words after `digest`.
-jet_cli_digest: fn(options: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan Never! {
+jet_cli_digest: fn(options: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan {
     ^topic: String?{None}
     ^list_topics: false
     ^index: 0
@@ -552,12 +453,11 @@ jet_cli_digest: fn(options: [String], color: Bool, json: Bool) -[FS, Env]> JetCL
         if {
             argument == "--json" -> {}
             argument == "--list-topics" -> list_topics = true
-            argument.starts_with("--topic=") -> topic = Val(argument.slice(8..<argument.len()))
             argument == "--topic" -> {
                 if index + 1 >= options.len() || options[index + 1].starts_with("-") {
                     return jet_cli_inspect_b_fail("E2104", "`--topic` needs a value", "write `--topic <name>`; use `--list-topics` to discover names", color, json, JET_DRIVER_EXIT_USAGE)
                 }
-                topic = Val(options[index + 1])
+                topic = Val(options[index + 1].copy())
                 index += 1
             }
             else -> {}
@@ -565,13 +465,13 @@ jet_cli_digest: fn(options: [String], color: Bool, json: Bool) -[FS, Env]> JetCL
         index += 1
     }
     digest: jet_cli_llm_digest()
-    if !list_topics && topic == None -> return jet_cli_digest_emit(digest, json)
+    if !list_topics && topic == None { return jet_cli_digest_emit(digest, json) }
     slices: jet_cli_digest_slices(digest)
     if list_topics {
         if topic != None {
             return jet_cli_inspect_b_fail("E2104", "`--list-topics` cannot be combined with `--topic`", "use `jet inspect digest --list-topics` or `jet inspect digest --topic <name>`", color, json, JET_DRIVER_EXIT_USAGE)
         }
-        names: loop slice in slices -> slice.topic
+        names: [loop slice in slices { slice.topic }]
         if json {
             topics: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("topics", jet_cli_status_texts(names))})
             return jet_cli_done("{jet_cli_status_render("inspect.digest", true, [JetCLIStatusField]{jet_cli_status_field("digest", topics)})}\n", "", JET_DRIVER_EXIT_OK)
@@ -580,7 +480,7 @@ jet_cli_digest: fn(options: [String], color: Bool, json: Bool) -[FS, Env]> JetCL
     }
     wanted: topic ?? ""
     loop slice in slices {
-        if slice.topic == wanted -> return jet_cli_digest_emit(slice.bytes, json)
+        if slice.topic == wanted { return jet_cli_digest_emit(slice.bytes, json) }
     }
     ^closest: "first-program"
     ^best: -1
@@ -608,138 +508,144 @@ JET_CLI_ENGINE_PROTOCOL_FLAG: "--engine-protocol"
 JET_CLI_ROOT_ENGINE_DISPATCH_PID_ENV: ENV_JET_INTERNAL_ROOT_DISPATCH_PID
 
 // Names the `jetpack` engine every engine verb runs, ahead of the lookup.
-// `jet test --jetpack=<path>` sets it for the corpora a run executes.
+// `jet test --jetpack <path>` sets it for the corpora a run executes.
 JET_CLI_JETPACK_BIN_ENV: ENV_JETPACK_BIN
 
 // `find_engine_binary`, the one lookup order for an engine: `JETPACK_BIN`
-// (for `jetpack`) when set, then the directory of the running `jet`, then
-// `PATH`, so a `jetpack` shadowed on `PATH` never wins over the one `jet`
+// (for `jetpack`) when set, else the engine in the directory of the running
+// `jet`, where its toolchain ships it. `PATH` is never searched, so a stale or
+// foreign `jetpack` earlier on `PATH` never runs in place of the one `jet`
 // shipped with. A candidate is an executable regular file; a `JETPACK_BIN`
-// that names none is no engine, never a fall-through to the lookup.
-jet_cli_find_engine_binary: fn(name: String) -[FS, Env]> String? Never! {
+// that names none is no engine, never a fall-through to the one beside `jet`.
+jet_cli_find_engine_binary: fn(name: String) -[FS, Env]> String? {
     jet_cli_find_engine_binary_for(name, cli_sys.executable())
 }
 
 // The same order with `jet` standing for the running jet: `jet test
-// --compiler=<jet>` finds the engine that ships beside the jet under test.
-jet_cli_find_engine_binary_for: fn(name: String, jet: String) -[FS, Env]> String? Never! {
+// --compiler <jet>` finds the engine that ships beside the jet under test.
+jet_cli_find_engine_binary_for: fn(name: String, jet: String) -[FS, Env]> String? {
     if name == JET_CLI_JETPACK_BINARY {
-        if jet_cli_named_engine() == .Val(named) -> return jet_cli_engine_candidate(named)
+        if jet_cli_named_engine() == .Val(named) { return jet_cli_engine_candidate(named) }
     }
-    ^dirs: [String]{}
-    if jet_cli_parent(jet) == .Val(directory) -> dirs.push(directory)
-    if cli_sys.get("PATH") == .Val(path) {
-        loop directory in path.split(":") -> dirs.push(if directory == "" -> "." else -> directory)
-    }
-    loop directory in dirs {
-        if jet_cli_engine_candidate(jet_cli_authority_path(directory, name)) == .Val(found) {
-            return Val(found)
-        }
-    }
-    None
+    directory: jet_cli_parent(jet) ?? return None
+    jet_cli_engine_candidate(jet_cli_authority_path(directory, name))
 }
 
 // The nonempty JETPACK_BIN, the engine named ahead of the lookup.
-jet_cli_named_engine: fn() -[Env]> String? Never! {
+jet_cli_named_engine: fn() -[Env]> String? {
     named: cli_sys.get(JET_CLI_JETPACK_BIN_ENV) ?? return None
-    if named == "" -> return None
+    if named == "" { return None }
     Val(named)
 }
 
 // `candidate` when it is an executable regular file (or a symlink to one).
-jet_cli_engine_candidate: fn(candidate: String) -[FS]> String? Never! {
-    if !cli_files.is_file(candidate) -> return None
-    stat: cli_files.stat(candidate) ?? return None
-    if stat.is_symlink || (stat.mode & 73) != 0 -> return Val(candidate)
+jet_cli_engine_candidate: fn(candidate: String) -[FS]> String? {
+    if !cli_files.is_file(candidate) { return None }
+    stat: cli_files.stat(candidate) !! return None
+    if stat.is_symlink || (stat.mode & 73) != 0 { return Val(candidate) }
     None
 }
 
 // E1228 `engine-missing` (`missing_engine_message`). `named` is the
 // JETPACK_BIN path when that is what named no engine.
-jet_cli_missing_engine: fn(engine: String, verb: String, named: String?) -> JetDriverVerbOutput Never! {
+jet_cli_missing_engine: fn(engine: String, verb: String, named: String?) -> JetDriverVerbOutput {
     if named == .Val(path) {
         what: "`{verb}` needs the `{engine}` engine, and `{JET_CLI_JETPACK_BIN_ENV}` names `{path}`, which isn't an executable file"
-        why: "`{JET_CLI_JETPACK_BIN_ENV}` names the engine ahead of the one beside `{JET_CLI_BINARY}` and on `PATH`, so jet doesn't look further"
+        why: "`{JET_CLI_JETPACK_BIN_ENV}` names the engine in place of the one beside `{JET_CLI_BINARY}`, so jet doesn't look further"
         fix: "point `{JET_CLI_JETPACK_BIN_ENV}` at a built `{engine}` binary, or unset it to use the one shipped alongside `{JET_CLI_BINARY}`"
         return jet_cli_report_output("", "E1228", what, why, fix, false, JET_DRIVER_EXIT_USER_ERROR)
     }
-    what: "`{verb}` needs the `{engine}` engine, which isn't installed"
-    why: "`{verb}` is a jetpack engine verb — {JET_CLI_BINARY} execs `{engine}` for it rather than building package-manager logic into the compiler"
-    fix: "install the matching Jet toolchain (the `{engine}` binary ships alongside `{JET_CLI_BINARY}`)"
+    what: "`{verb}` needs the `{engine}` engine, which isn't installed beside this `{JET_CLI_BINARY}`"
+    why: "`{verb}` is a jetpack engine verb — {JET_CLI_BINARY} execs the `{engine}` shipped in its own directory for it, never one on `PATH`, rather than building package-manager logic into the compiler"
+    fix: "install the matching Jet toolchain, whose `{engine}` binary ships in the same directory as `{JET_CLI_BINARY}`"
     jet_cli_report_output("", "E1228", what, why, fix, false, JET_DRIVER_EXIT_USER_ERROR)
 }
 
-// E1227 `engine-version-skew` (`version_skew_message`); `engine_version` is
-// None when the engine gave no usable handshake reply.
-jet_cli_version_skew: fn(engine: String, jet_version: String, engine_version: String?) -> JetDriverVerbOutput Never! {
+// E1364 `engine-broken`: the engine exists but gave no usable answer to the
+// version handshake (it failed, printed nothing or ran past the handshake's
+// time limit). `named` is the JETPACK_BIN path when that chose the engine.
+jet_cli_broken_engine: fn(engine: String, verb: String, named: String?) -> JetDriverVerbOutput {
     bin: JET_CLI_BINARY
-    fix: "Use matching `{bin}`/`{engine}` versions — reinstall the toolchain so both binaries come from the same release"
-    ^what: "`{bin}` {jet_version} and `{engine}` disagree (no protocol reply)"
-    ^why: "`{bin}` and `{engine}` ship as one toolchain and must match exactly; this `{engine}` didn't answer the version handshake, so it predates this protocol"
-    if engine_version == .Val(version) {
-        what = "`{bin}` {jet_version} and `{engine}` {version} disagree"
-        why = "`{bin}` and `{engine}` ship as one toolchain and must match exactly, or the engine may not understand what `{bin}` sends it"
+    why: "`{bin}` runs an engine only after `{engine} {JET_CLI_ENGINE_PROTOCOL_FLAG}` names its protocol version; this one failed, printed nothing or didn't answer in time, so it is damaged or not a `{engine}` engine"
+    if named == .Val(path) {
+        what: "`{verb}` needs the `{engine}` engine, and the one `{JET_CLI_JETPACK_BIN_ENV}` names (`{path}`) didn't answer the version handshake"
+        fix: "point `{JET_CLI_JETPACK_BIN_ENV}` at a working `{engine}` binary, or unset it to use the one shipped alongside `{bin}`"
+        return jet_cli_report_output("", "E1364", what, why, fix, false, JET_DRIVER_EXIT_USER_ERROR)
     }
+    what: "`{verb}` needs the `{engine}` engine, and the one beside this `{bin}` didn't answer the version handshake"
+    fix: "reinstall the Jet toolchain so a working `{engine}` binary ships beside `{bin}`"
+    jet_cli_report_output("", "E1364", what, why, fix, false, JET_DRIVER_EXIT_USER_ERROR)
+}
+
+// E1227 `engine-version-skew` (`version_skew_message`): both sides answered
+// the handshake, with different protocol versions.
+jet_cli_version_skew: fn(engine: String, jet_version: String, engine_version: String) -> JetDriverVerbOutput {
+    bin: JET_CLI_BINARY
+    what: "`{bin}` {jet_version} and `{engine}` {engine_version} disagree"
+    why: "`{bin}` and `{engine}` ship as one toolchain and must match exactly, or the engine may not understand what `{bin}` sends it"
+    fix: "Use matching `{bin}`/`{engine}` versions — reinstall the toolchain so both binaries come from the same release"
     jet_cli_report_output("", "E1227", what, why, fix, false, JET_DRIVER_EXIT_USER_ERROR)
 }
 
 // `query_engine_protocol`: the trimmed stdout of `<engine> --engine-protocol`,
-// or None on any failure (treated as skew, never as compatible).
-jet_cli_query_engine_protocol: fn(bin: String) -[Exec, Time.Wait]> String? Never! {
-    receipt: cli_process.cmd([String]{bin, JET_CLI_ENGINE_PROTOCOL_FLAG}).run() ?? return None
-    if !receipt.success -> return None
+// or None on any failure, an empty reply or no reply within the time limit
+// (a broken engine, never a compatible one).
+jet_cli_query_engine_protocol: fn(bin: String) -[Exec, Time.Wait]> String? {
+    receipt: cli_process.cmd([String]{bin, JET_CLI_ENGINE_PROTOCOL_FLAG}).timeout(30s).run() !! return None
+    if !receipt.success { return None }
     reply: receipt.output.trim()
-    if reply.len() == 0 -> return None
+    if reply.len() == 0 { return None }
     Val(reply)
 }
 
 // `dispatch`: find the engine, check its protocol version, then run it with
 // inherited stdio and return its exit code (a signal-ended engine exits 1).
-jet_cli_engine_dispatch: fn(engine: String, verb: String, argv: [String]) -[Env, FS, Exec, Time.Wait]> JetDriverVerbOutput Never! {
-    bin: jet_cli_find_engine_binary(engine) ?? return jet_cli_missing_engine(engine, verb, if engine == JET_CLI_JETPACK_BINARY -> jet_cli_named_engine() else -> None)
-    reply: jet_cli_query_engine_protocol(bin)
-    if reply != Val(JET_VERSION) -> return jet_cli_version_skew(engine, JET_VERSION, reply)
-    ^command: [String]{bin}
-    loop argument in argv -> command.push(argument.copy())
+jet_cli_engine_dispatch: fn(engine: String, verb: String, argv: [String]) -[Env, FS, Exec, Time.Wait]> JetDriverVerbOutput {
+    named: if engine == JET_CLI_JETPACK_BINARY { jet_cli_named_engine() } else { None }
+    bin: jet_cli_find_engine_binary(engine) ?? return jet_cli_missing_engine(engine, verb, named)
+    reply: jet_cli_query_engine_protocol(bin) ?? return jet_cli_broken_engine(engine, verb, named)
+    if reply != JET_VERSION { return jet_cli_version_skew(engine, JET_VERSION, reply) }
+    ^command: [String]{bin.copy()}
+    loop argument in argv { command.push(argument.copy()) }
     spec: cli_process.cmd(command).env(JET_CLI_ROOT_ENGINE_DISPATCH_PID_ENV, "{cli_process.current_pid()}").stdin(.Inherit).stdout(.Inherit).stderr(.Inherit)
-    receipt: spec.run() ?? return jet_cli_report_output("", "E2105", "couldn't run `{bin}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "correct the named problem, then run the command again", false, JET_DRIVER_EXIT_USER_ERROR)
+    receipt: spec.run() !! return jet_cli_report_output("", "E2105", "couldn't run `{bin}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "correct the named problem, then run the command again", false, JET_DRIVER_EXIT_USER_ERROR)
     ^exit_code: receipt.code
-    if receipt.signal != None -> exit_code = JET_DRIVER_EXIT_USER_ERROR
+    if receipt.signal != None { exit_code = JET_DRIVER_EXIT_USER_ERROR }
     JetDriverVerbOutput{stdout: "", stderr: "", exit_code: exit_code}
 }
 
 // `find_external`: a word that is no jet command names an external
 // `jet-<name>` on `PATH` (cargo/git style). The name must stay one safe path
 // component, so no separator in it can escape the `PATH` entry.
-jet_cli_find_external: fn(name: String) -[FS, Env]> String? Never! {
-    if name == "" || name == "." || name == ".." -> return None
+jet_cli_find_external: fn(name: String) -[FS, Env]> String? {
+    if name == "" || name == "." || name == ".." { return None }
     loop byte in name.bytes() {
         value: Int{byte}
-        if value < 32 || value == 127 || value == 47 || value == 58 || value == 92 -> return None
+        if value < 32 || value == 127 || value == 47 || value == 58 || value == 92 { return None }
     }
     path: cli_sys.get("PATH") ?? return None
     loop directory in path.split(":") {
-        candidate: jet_cli_authority_path(if directory == "" -> "." else -> directory, "{JET_CLI_BINARY}-{name}")
-        if !cli_files.is_file(candidate) -> next
-        stat: cli_files.stat(candidate) ?? next
-        if stat.is_symlink || (stat.mode & 73) != 0 -> return Val(candidate)
+        candidate: jet_cli_authority_path(if directory == "" { "." } else { directory }, "{JET_CLI_BINARY}-{name}")
+        if !cli_files.is_file(candidate) { skip }
+        stat: cli_files.stat(candidate) !! skip
+        if stat.is_symlink || (stat.mode & 73) != 0 { return Val(candidate) }
     }
     None
 }
 
 // The external command runs with the words after its name on inherited
 // stdio; its exit code is this run's (a signal-ended one exits 0).
-jet_cli_external_run: fn(bin: String, args: [String]) -[Exec, Time.Wait]> JetDriverVerbOutput Never! {
+jet_cli_external_run: fn(bin: String, args: [String]) -[Exec, Time.Wait]> JetDriverVerbOutput {
     ^command: [String]{bin}
-    loop argument in args -> command.push(argument.copy())
-    receipt: cli_process.cmd(command).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() ?? return jet_cli_report_output("", "E2105", "couldn't run `{bin}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "correct the named problem, then run the command again", false, JET_DRIVER_EXIT_USER_ERROR)
-    exit_code: if receipt.signal != None -> 0 else -> receipt.code
+    loop argument in args { command.push(argument.copy()) }
+    receipt: cli_process.cmd(command).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() !! return jet_cli_report_output("", "E2105", "couldn't run `{bin}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "correct the named problem, then run the command again", false, JET_DRIVER_EXIT_USER_ERROR)
+    exit_code: if receipt.signal != None { 0 } else { receipt.code }
     JetDriverVerbOutput{stdout: "", stderr: "", exit_code: exit_code}
 }
 
 // The display text of a host I/O failure: the runtime records it as the
 // context's `cause` (CoreLib `IOContext`).
-jet_cli_io_error_text: fn(failure: IOError) -> String Never! {
+jet_cli_io_error_text: fn(failure: IOError) -> String {
     cause: if failure == {
         .InvalidInput(context) -> context.cause
         .NotFound(context) -> context.cause
@@ -753,7 +659,7 @@ jet_cli_io_error_text: fn(failure: IOError) -> String Never! {
         .Unsupported(context) -> context.cause
         .ResourceLimit(_) -> String?{None}
     }
-    if cause == .Val(text) -> return text
+    if cause == .Val(text) { return text }
     "{failure}"
 }
 
@@ -763,28 +669,19 @@ jet_cli_io_error_text: fn(failure: IOError) -> String Never! {
 // at the first step that needs the missing subsystem, never guessing its
 // result.
 
-// The first word that is not a flag.
-jet_cli_inspect_first_positional: fn(args: [String]) -> String? Never! {
-    loop argument in args {
-        if !argument.starts_with("-") -> return Val(argument)
-    }
-    None
-}
-
-jet_cli_inspect_positionals: fn(args: [String]) -> [String] Never! {
-    ^found: [String]{}
-    loop argument in args {
-        if !argument.starts_with("-") -> found.push(argument.copy())
-    }
-    found
+// The first word that is no flag and no value flag's value.
+jet_cli_inspect_first_positional: fn(args: [String]) -> String? {
+    operands: jet_cli_operands(args)
+    if operands.len() == 0 { return None }
+    Val(operands[0].copy())  // copy: the operand list keeps its word.
 }
 
 // `cwd.join(raw)` for a relative path.
-jet_cli_inspect_absolutize: fn(raw: String) -[FS, Env]> String Never! {
+jet_cli_inspect_absolutize: fn(raw: String) -[FS, Env]> String {
     // copy: `raw` stays with the caller (`raw` is a read parameter: no move out of it, E0201) and
     // the new value owns its own.
-    if raw.starts_with("/") -> return raw.copy()
-    cwd: cli_files.cwd() ?? "."
+    if raw.starts_with("/") { return raw.copy() }
+    cwd: cli_files.cwd() !! "."
     jet_cli_authority_path(cwd, raw)
 }
 
@@ -797,11 +694,11 @@ JetCLIInspectRoot: enum {
 // `require_manifest_root`: use the same checked Package resolver as
 // compilation. A missing root keeps the command hint; stale-name teaching is a
 // direct, uncolored user error even in machine output mode.
-jet_cli_require_inspect_root: fn(start: String, hint: String, color: Bool) -[FS, Env]> JetCLIInspectRoot Never! {
+jet_cli_require_inspect_root: fn(start: String, hint: String, color: Bool) -[FS, Env]> JetCLIInspectRoot {
     ^cache: WorkspaceDeclarationCache.new()
-    if jet_cli_find_package_root_checked(cache, start) == {
+    if jet_cli_find_package_root_checked(^cache, start) == {
         .Ok(found) -> {
-            if found == .Val(root) -> return JetCLIInspectRoot.Root{path: root}
+            if found == .Val(root) { return JetCLIInspectRoot.Root{path: root} }
         }
         .Err(error) -> return JetCLIInspectRoot.Refused{plan: JetCLIPlan.Diagnostics{file: JET_CLI_PACKAGE_FILE, source: "", report: error.diagnostic, color: color, notice: ""}}
     }
@@ -811,31 +708,31 @@ jet_cli_require_inspect_root: fn(start: String, hint: String, color: Bool) -[FS,
 // `jet inspect env [<env.jet|config.jet>]`: evaluate a config surface
 // (jet-env-model `ModuleEval.evaluate_env`) and project its typed `$NAME`
 // reads without exposing their values.
-jet_cli_inspect_env: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan Never! {
+jet_cli_inspect_env: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan {
     ^file: ""
     ^skip_value: false
     loop argument in args {
         if skip_value {
             skip_value = false
-            next
+            skip
         }
-        if argument == "--profile" || argument == "--target" || argument == "--scope" || argument == "--kind" {
+        if argument == "--scope" || argument == "--kind" || jet_cli_value_flag(argument) {
             skip_value = true
-            next
+            skip
         }
-        if argument.starts_with("-") -> next
-        file = argument
+        if argument.starts_with("-") { skip }
+        file = argument.copy()
         break
     }
-    if file == "" -> file = if cli_files.is_file(ENV_FILE) -> ENV_FILE else -> CONFIG_FILE
-    source: cli_files.read(file) ?? return jet_cli_inspect_b_fail("E2105", "can't read config surface `{file}`: {jet_cli_io_error_text(err)}", "pass a readable `env.jet` or `config.jet` file", color, json, JET_DRIVER_EXIT_USER_ERROR)
+    if file == "" { file = if cli_files.is_file(ENV_FILE) { ENV_FILE } else { CONFIG_FILE } }
+    source: cli_files.read(file) !! return jet_cli_inspect_b_fail("E2105", "can't read config surface `{file}`: {jet_cli_io_error_text(err)}", "pass a readable `env.jet` or `config.jet` file", color, json, JET_DRIVER_EXIT_USER_ERROR)
     parent: cli_files.dirname(file)
-    base_dir: if parent == "" -> "." else -> parent
+    base_dir: if parent == "" { "." } else { parent }
     JetCLIPlan.InspectB{plan: JetCLIInspectBPlan.Env{file: file, source: source, base_dir: base_dir, color: color, json: json, export: None}}
 }
 
-jet_cli_inspect_env_output: fn(stdout: String, stderr: String, exit_code: Int) -> JetDriverVerbOutput Never! {
-    JetDriverVerbOutput{stdout: stdout, stderr: stderr, exit_code: exit_code}
+jet_cli_inspect_env_output: fn(stdout: String, stderr: String, exit_code: Int) -> JetDriverVerbOutput {
+    JetDriverVerbOutput{stdout: stdout.copy(), stderr: stderr.copy(), exit_code: exit_code}
 }
 
 // The host half of `jet inspect env`: evaluate the surface and project its
@@ -851,12 +748,12 @@ jet_cli_inspect_env_host: fn(file: String, source: String, base_dir: String, col
         }
     }
     if json {
-        reads: loop read in plan.environment_reads -> jet_cli_status_object(
+        reads: [loop read in plan.environment_reads { jet_cli_status_object(
             [JetCLIStatusField]{
                 jet_cli_status_field("name", jet_cli_status_text(read.name)),
                 jet_cli_status_field("type", jet_cli_status_text(read.ty)),
             },
-        )
+        ) }]
         payload: jet_cli_status_object(
             [JetCLIStatusField]{
                 jet_cli_status_field("file", jet_cli_status_text(file)),
@@ -866,9 +763,9 @@ jet_cli_inspect_env_host: fn(file: String, source: String, base_dir: String, col
         return jet_cli_inspect_env_output("{jet_cli_status_render("inspect.env", true, [JetCLIStatusField]{jet_cli_status_field("env", payload)})}\n", "", JET_DRIVER_EXIT_OK)
     }
     ^out: "Environment\nFile: {file}\n"
-    if plan.environment_reads.len() == 0 -> out = "{out}Reads: none\n" else {
+    if plan.environment_reads.len() == 0 { out = "{out}Reads: none\n" } else {
         out = "{out}Reads:\n"
-        loop read in plan.environment_reads -> out = "{out}  {read.name}: {read.ty}\n"
+        loop read in plan.environment_reads { out = "{out}  {read.name}: {read.ty}\n" }
     }
     jet_cli_inspect_env_output(out, "", JET_DRIVER_EXIT_OK)
 }
@@ -879,7 +776,7 @@ jet_cli_inspect_env_host: fn(file: String, source: String, base_dir: String, col
 // (`semindex-audit`, Host.jet jet_cli_semindex_audit). `--blame` makes it the
 // semantic blame of the entry's definitions (`semindex-blame`, Host.jet
 // jet_cli_semindex_blame).
-jet_cli_semindex: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan Never! {
+jet_cli_semindex: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan {
     ^audit: String?{None}
     ^blame: false
     ^file: String?{None}
@@ -918,48 +815,46 @@ jet_cli_semindex: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLI
 // `jet inspect output <file.jet> [<address>]`: the first non-flag word is the
 // entry, the second an optional Output address; the host selects the Output
 // through the canonical query.
-jet_cli_inspect_output: fn(args: [String], color: Bool, json: Bool) -> JetCLIPlan Never! {
-    // copy: each positional (owner: the caller's `args`, a read parameter: no move out of it,
-    // E0201) is copied into the filtered list (owner: `positionals`).
-    positionals: loop argument in args if !argument.starts_with("-") -> argument.copy()
+jet_cli_inspect_output: fn(args: [String], color: Bool, json: Bool) -> JetCLIPlan {
+    positionals: jet_cli_operands(args)
     if positionals.len() == 0 {
         return jet_cli_inspect_b_fail("E2104", "`jet inspect output` needs an entry file", "run `jet inspect output Examples/Tooling/OutputCallable.jet`", color, json, JET_DRIVER_EXIT_USAGE)
     }
     // copy: `positionals[1]` stays in its list (owner: `positionals`; no move out of an element,
     // E0225) and the arm's value owns its own.
-    address: if positionals.len() > 1 -> Val(positionals[1].copy()) else -> None
+    address: if positionals.len() > 1 { Val(positionals[1].copy()) } else { None }
     // copy: `positionals[0]` stays in its list (owner: `positionals`; no move out of an element,
     // E0225) and the field `file` owns its own.
     JetCLIPlan.Output{file: positionals[0].copy(), address: address, color: color, json: json}
 }
 
-// `jet inspect expand [--facts <lens>] <file.jet>`: Expand.jet parses (usage
-// and lens errors included); the host checks the absolute entry in Doc mode and
-// projects the selected lens (Inspect.jet `jet_cli_inspect_expand_report`).
-jet_cli_expand: fn(args: [String], color: Bool, json: Bool, threads: Int?) -[FS, Env]> JetCLIPlan Never! {
+// `jet expand [--lens <lens>] [--marker <name>] <file.jet>`: Expand.jet parses
+// (usage and lens errors included); the host checks the absolute entry in Doc
+// mode and projects the selected lens (Inspect.jet `jet_cli_inspect_expand_report`).
+jet_cli_expand: fn(args: [String], color: Bool, json: Bool, threads: Int?) -[FS, Env]> JetCLIPlan {
     if jet_cli_expand_parse(args, json, color) == {
         .Done(output) -> JetCLIPlan.Done{output: output}
-        .Ready(file, selection) -> JetCLIPlan.Inspect{job: JetCLIInspectJob{action: "expand", file: jet_cli_inspect_absolute(file), subject: selection, json: json, color: false, threads: threads, notice: "", project: false}}
+        .Ready(file, selection, marker) -> JetCLIPlan.Inspect{job: JetCLIInspectJob{action: "expand", file: jet_cli_inspect_absolute(file), subject: Val(selection), json: json, color: false, threads: threads.copy(), notice: "", project: false, marker: marker}}
     }
 }
 
 // `jet inspect schema status | squash --before <version>`: the host reads the
 // canonical snapshots and the project's authorized load-only source
 // (SchemaCommands.jet).
-jet_cli_schema: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan Never! {
+jet_cli_schema: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan {
     fix: "use `jet inspect schema status` to inspect published schemas, or `jet inspect schema squash --before <version>` to re-baseline them"
-    verb: if args.len() > 0 -> args[0] else -> ""
+    verb: if args.len() > 0 { args[0].copy() } else { "" }
     hint: "error: no package.jet found — run `jet inspect schema` inside a project"
     if verb == {
         "status" -> {
-            if jet_cli_require_inspect_root(cli_files.cwd() ?? ".", hint, color) == {
+            if jet_cli_require_inspect_root(cli_files.cwd() !! ".", hint, color) == {
                 .Root(path) -> return JetCLIPlan.Schema{action: "status", root: path, before: "", color: color, json: json}
                 .Refused(plan) -> return plan
             }
         }
         "squash" -> {
             before: jet_cli_option_value(args, "--before") ?? return jet_cli_inspect_b_report("E2104", "`jet inspect schema squash` needs `--before <version>`", "squash re-baselines to the current shape and marks migrations before a version as no longer required, so it needs that cutoff version", "run `jet inspect schema squash --before 2.0.0` (the version whose migrations you want to retire)", color, json, JET_DRIVER_EXIT_USER_ERROR)
-            if jet_cli_require_inspect_root(cli_files.cwd() ?? ".", hint, color) == {
+            if jet_cli_require_inspect_root(cli_files.cwd() !! ".", hint, color) == {
                 .Root(path) -> return JetCLIPlan.Schema{action: "squash", root: path, before: before, color: color, json: json}
                 .Refused(plan) -> return plan
             }
@@ -975,40 +870,41 @@ jet_cli_schema: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPl
 // `jet inspect codemod <plan.json> --dry-run | apply <plan.json> | undo
 // <log.json>`: the host plans, applies, and replays over jet_cli's semantic
 // index (Codemod.jet).
-jet_cli_codemod: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan Never! {
-    positional: jet_cli_inspect_positionals(args)
+jet_cli_codemod: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan {
+    positional: jet_cli_operands(args)
     dry_run: args.contains("--dry-run")
     yes: args.contains("--yes")
     if {
-        positional.len() == 1 && dry_run -> JetCLIPlan.Codemod{action: "plan", path: positional[0], yes: yes, color: color, json: json}
-        positional.len() == 2 && positional[0] == "apply" && !dry_run -> JetCLIPlan.Codemod{action: "apply", path: positional[1], yes: yes, color: color, json: json}
-        positional.len() == 2 && positional[0] == "undo" && !dry_run -> JetCLIPlan.Codemod{action: "undo", path: positional[1], yes: yes, color: color, json: json}
+        positional.len() == 1 && dry_run -> JetCLIPlan.Codemod{action: "plan", path: positional[0].copy(), yes: yes, color: color, json: json}
+        positional.len() == 2 && positional[0] == "apply" && !dry_run -> JetCLIPlan.Codemod{action: "apply", path: positional[1].copy(), yes: yes, color: color, json: json}
+        positional.len() == 2 && positional[0] == "undo" && !dry_run -> JetCLIPlan.Codemod{action: "undo", path: positional[1].copy(), yes: yes, color: color, json: json}
         else -> jet_cli_inspect_b_error("E2105", "`jet inspect codemod` needs `<plan.json> --dry-run`, `apply <plan.json>`, or `undo <log.json>`\n Fix: jet inspect codemod migration.codemod.json --dry-run", color, json, JET_DRIVER_EXIT_USER_ERROR)
     }
 }
 
-// `jet inspect audit [copies|writes|foreign|memory|<entry.jet>] [--advisory-db <path>]`
-// (`"audit"`): `copies`, `writes` and `foreign` audit one entry (AuditCopies.jet,
-// AuditWrites.jet, AuditForeign.jet); `memory` runs the memory witnesses (AuditMemory.jet).
+// `jet inspect audit [copies|foreign|retention|memory|<entry.jet>] [--advisory-db <path>]`
+// (`"audit"`): `copies`, `foreign` and `retention` audit one entry
+// (AuditCopies.jet, AuditForeign.jet, AuditRetention.jet); `memory` runs
+// the memory witnesses (AuditMemory.jet).
 // Inside a project, the bare form checks its lockfile against the signed
 // advisory feed (AuditAdvisory.jet).
-jet_cli_audit: fn(args: [String], color: Bool, json: Bool) -[FS, Env, Time]> JetCLIPlan Never! {
+jet_cli_audit: fn(args: [String], color: Bool, json: Bool) -[FS, Env, Time]> JetCLIPlan {
     if args.len() > 0 && args[0] == "memory" {
         return jet_cli_audit_memory_at(jet_cli_selected_root_or_cwd(), jet_cli_tail(args, 1), color, json)
     }
     if args.len() > 0 && args[0] == "copies" {
         return jet_cli_audit_entry_plan(JetCLIAuditSubject.Copies, jet_cli_tail(args, 1), color, json)
     }
-    if args.len() > 0 && args[0] == "writes" {
-        return jet_cli_audit_entry_plan(JetCLIAuditSubject.Writes, jet_cli_tail(args, 1), color, json)
-    }
     if args.len() > 0 && args[0] == "foreign" {
         return jet_cli_audit_entry_plan(JetCLIAuditSubject.Foreign, jet_cli_tail(args, 1), color, json)
+    }
+    if args.len() > 0 && args[0] == "retention" {
+        return jet_cli_audit_entry_plan(JetCLIAuditSubject.Retention, jet_cli_tail(args, 1), color, json)
     }
     if args.len() > 0 && args[0].ends_with(".jet") {
         return jet_cli_audit_entry_plan(JetCLIAuditSubject.Copies, args, color, json)
     }
-    if jet_cli_require_inspect_root(cli_files.cwd() ?? ".", "error: no package.jet found — run `jet inspect audit` inside a project", color) == {
+    if jet_cli_require_inspect_root(cli_files.cwd() !! ".", "error: no package.jet found — run `jet inspect audit` inside a project", color) == {
         .Root(root) -> JetCLIPlan.Done{output: jet_cli_advisory_audit(root, args, color, json)}
         .Refused(plan) -> plan
     }
@@ -1016,8 +912,8 @@ jet_cli_audit: fn(args: [String], color: Bool, json: Bool) -[FS, Env, Time]> Jet
 
 // `jet inspect sbom [--cyclonedx]`: refused after `require_manifest_root`; the
 // SPDX/CycloneDX writer is not built yet.
-jet_cli_sbom: fn(_args: [String], color: Bool, _json: Bool) -[FS, Env]> JetCLIPlan Never! {
-    if jet_cli_require_inspect_root(cli_files.cwd() ?? ".", "error: no package.jet found — run `jet inspect sbom` inside a project", color) == .Refused(plan) {
+jet_cli_sbom: fn(_args: [String], color: Bool, _json: Bool) -[FS, Env]> JetCLIPlan {
+    if jet_cli_require_inspect_root(cli_files.cwd() !! ".", "error: no package.jet found — run `jet inspect sbom` inside a project", color) == .Refused(plan) {
         return plan
     }
     jet_cli_not_ported("inspect sbom", color)
@@ -1032,7 +928,7 @@ jet_cli_sbom: fn(_args: [String], color: Bool, _json: Bool) -[FS, Env]> JetCLIPl
 // refuses away from Windows before it reads any input (`run_com_bind`). The
 // Windows COM binder and the binding-plan commands (`--shape`, `--freeze`,
 // `--policy`, `--accept`, `--update`, `--explain`) are not ported.
-jet_cli_bind: fn(args: [String], color: Bool) -[FS, Env, Time]> JetCLIPlan Never! {
+jet_cli_bind: fn(args: [String], color: Bool) -[FS, Env, Time]> JetCLIPlan {
     if args.len() > 0 && args[0] == "com" {
         if cli_sys.name() != "windows" {
             return jet_cli_report_done("", "E3260", "`com.*` needs a Windows host.", "COM type libraries, apartments, and IDispatch are Windows facilities.", "Run `jet inspect bind com` and build the COM module on a Windows host.", color, JET_DRIVER_EXIT_USER_ERROR)
@@ -1043,30 +939,30 @@ jet_cli_bind: fn(args: [String], color: Bool) -[FS, Env, Time]> JetCLIPlan Never
         if jet_cli_data_bind_prepare(args[0], jet_cli_tail(args, 1), color) == {
             .Done(plan) -> return plan
             .Prepared(job) -> {
-                if job.output != None -> return jet_cli_data_bind_finish(job, "")
-                cwd: cli_files.cwd() ?? "."
-                absolute: if job.input_path.starts_with("/") -> job.input_path else -> jet_cli_entry_join(cwd, job.input_path)
+                if job.output != None { return jet_cli_data_bind_finish(job, "") }
+                cwd: cli_files.cwd() !! "."
+                absolute: if job.input_path.starts_with("/") { job.input_path } else { jet_cli_entry_join(cwd, job.input_path) }
                 ^cache: WorkspaceDeclarationCache.new()
-                root: jet_cli_selected_project_root(cache, jet_cli_parent(absolute) ?? ".") ?? return jet_cli_done("", diagnostic_render_all(job.input_path, job.input, [Diagnostic]{err.diagnostic}, false), JET_DRIVER_EXIT_USER_ERROR)
+                root: jet_cli_selected_project_root(^cache, jet_cli_parent(absolute) ?? ".") !! return jet_cli_done("", diagnostic_render_all(job.input_path, job.input, [Diagnostic]{err.diagnostic}, false), JET_DRIVER_EXIT_USER_ERROR)
                 return jet_cli_data_bind_finish(job, root)
             }
         }
     }
-    if jet_cli_bind_plan_args(args) -> return jet_cli_not_ported("inspect bind <name>", color)
+    if jet_cli_bind_plan_args(args) { return jet_cli_not_ported("inspect bind <name>", color) }
     if args.len() > 0 && jet_cli_foreign_binder(args[0]) == .Val(binder) {
         return JetCLIPlan.ForeignBind{binder: binder, args: jet_cli_tail(args, 1), color: color}
     }
-    if args.len() > 0 && args[0].ends_with(".h") -> return jet_cli_c_header_bind(args, color)
+    if args.len() > 0 && args[0].ends_with(".h") { return jet_cli_c_header_bind(args, color) }
     if args.len() > 0 && !jet_cli_is_help_flag(args[0]) {
         return jet_cli_not_ported("inspect bind <name>", color)
     }
-    usage: "Usage: {JET_CLI_BINARY} inspect bind <header.h> [--pkg <lib>] [--overlay <path>] [--link <lib>] [-o <out.jet>]\n       {JET_CLI_BINARY} inspect bind <json|csv|sql|xml|proto> <input> [--type <Type>] [-o <output>]\n\nGenerate a C binding cache from a header (S59). The output is\na `#Bindgen c.<lib>.__bindgen__: module` file, by default written\nto .jet/bindings/c/<lib>.jet. The compiler also runs this\nautomatically on a cache miss; `jet inspect bind` is the manual refresh.\n"
-    jet_cli_done("", usage, if args.len() == 0 -> JET_DRIVER_EXIT_USAGE else -> JET_DRIVER_EXIT_OK)
+    usage: "Usage: {JET_CLI_BINARY} inspect bind <header.h> [--pkg <lib>] [--overlay <path>] [--link <lib>] [-o <out.jet>]\n       {JET_CLI_BINARY} inspect bind <json|csv|sql|xml|proto> <input> [--type <Type>] [-o <output>]\n\nGenerate a C binding cache from a header. The output is\na `#Bindgen c.<lib>.__bindgen__: module` file, by default written\nto .jet/bindings/c/<lib>.jet. The compiler also runs this\nautomatically on a cache miss; `jet inspect bind` is the manual refresh.\n"
+    jet_cli_done("", usage, if args.len() == 0 { JET_DRIVER_EXIT_USAGE } else { JET_DRIVER_EXIT_OK })
 }
 
 // `binding_plan_command`: any binding-plan flag selects the binding-plan
 // commands.
-jet_cli_bind_plan_args: fn(args: [String]) -> Bool Never! {
+jet_cli_bind_plan_args: fn(args: [String]) -> Bool {
     loop argument in args {
         if argument == "--shape" || argument == "--freeze" || argument == "--policy" || argument == "--accept" || argument == "--update" || argument == "--explain" {
             return true

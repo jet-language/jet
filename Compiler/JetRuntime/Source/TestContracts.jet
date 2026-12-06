@@ -8,8 +8,9 @@
 // written so the parent can tie a serial test's stop to the clause that made
 // it (NativeTests.jet). A later hold of the same site costs one table probe
 // under the lock. Tasks a test spawns may check clauses on other threads.
-// Root40: lock0, path8 (owned String), sites16 ([site data address, seen bits]
-// pairs, open addressing), capacity24 (a power of two), count32.
+// Root40: lock0, path8 (an owned String cell, rt_text_cell), sites16 ([site
+// data address, seen bits] pairs, open addressing), capacity24 (a power of
+// two), count32.
 ^test_contract_root: I64{0}
 
 // The harness main opens the run's records file once, before any test runs;
@@ -21,7 +22,7 @@
     }
     root: jet_rt_alloc(I64{40}, I64{8})
     thread_zero(root, I64{40})
-    trap_store(wrapping(root + I64{8}), test_text_clone(path))
+    trap_store(wrapping(root + I64{8}), rt_text_cell(test_text_clone(path)))
     capacity: I64{64}
     sites: jet_rt_alloc(capacity * I64{16}, I64{8})
     thread_zero(sites, capacity * I64{16})
@@ -34,21 +35,21 @@
 
 // One observation of the clause whose site text is `data`/`length`: `held`
 // when its condition was true. A run with no records file records nothing.
-#Export(c) jet_rt_test_contract: fn(data: I64, length: I64, held: Bool) {
+#Export(c) jet_rt_test_contract: fn(data_value: I64, length: I64, held: Bool) {
     root: test_contract_root
     if (root == I64{0}) {
         return
     }
     sync_mutex_lock(root)
     if held {
-        entry: test_contract_entry(root, data)
+        entry: test_contract_entry(root, data_value)
         if (trap_word(wrapping(entry + I64{8})) != I64{0}) {
             sync_mutex_unlock(root)
             return
         }
         trap_store(wrapping(entry + I64{8}), I64{1})
     }
-    test_contract_append(trap_word(wrapping(root + I64{8})), data, length, held)
+    test_contract_append(trap_word(wrapping(root + I64{8})), data_value, length, held)
     sync_mutex_unlock(root)
 }
 
@@ -112,21 +113,21 @@ test_contract_grow: fn(root: I64) {
 
 // Appends the site's record; a write failure is a protocol failure (exit
 // 103), as for the harness's own records (BuildTests.jet ir_test_append).
-test_contract_append: fn(path: I64, data: I64, length: I64, held: Bool) {
+test_contract_append: fn(path: I64, data_value: I64, length: I64, held: Bool) {
     head: rt_static_text("JET_NATIVE_CONTRACT ")
-    head_len: trap_word(wrapping(head + I64{8}))
+    head_len: rt_text_len(head)
     // The head, the held digit, a space, at most 19 length digits, two '\n'.
     record: test_text_new(head_len + I64{23} + length)
     out: trap_word(record)
-    test_copy_bytes(out, trap_word(head), head_len)
+    test_copy_bytes(out, rt_text_data(head), head_len)
     ^used: head_len
-    trap_put(wrapping(out + used), if held -> I64{49} else -> I64{48})
+    trap_put(wrapping(out + used), if held { I64{49} } else { I64{48} })
     trap_put(wrapping(out + used + I64{1}), I64{32})
     used += I64{2}
     used += test_decimal_bytes(wrapping(out + used), length)
     trap_put(wrapping(out + used), I64{10})
     used += I64{1}
-    test_copy_bytes(wrapping(out + used), data, length)
+    test_copy_bytes(wrapping(out + used), data_value, length)
     used += length
     trap_put(wrapping(out + used), I64{10})
     used += I64{1}
@@ -134,7 +135,7 @@ test_contract_append: fn(path: I64, data: I64, length: I64, held: Bool) {
     error: jet_rt_alloc(I64{8}, I64{8})
     trap_store(error, I64{0})
     if (jet_rt_test_append(path, record, error) == I64{0}) {
-        message: jet_rt_handle_show_io_error(trap_word(error))
+        message: rt_io_error_show(trap_word(error))
         jet_rt_test_eprint(message)
         jet_std_process_exit_owned(I64{103})
     }

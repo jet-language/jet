@@ -20,14 +20,14 @@ VAULT_STAT_UID: I64{28}
 vault_linux_path: fn(path: I64) -> I64 {
     length: rt_text_len(path)
     if (length < I64{0} || length == I64{9223372036854775807}) { return I64{0} }
-    data: rt_text_data(path)
+    data_value: rt_text_data(path)
     ^at: I64{0}
     loop at < length {
-        if (rt_text_byte(wrapping(data + at)) == I64{0}) { return I64{0} }
+        if (rt_text_byte(wrapping(data_value + at)) == I64{0}) { return I64{0} }
         at += I64{1}
     }
     result: jet_rt_alloc(length + I64{1}, I64{1})
-    rt_text_bytes_copy(result, data, length)
+    rt_text_bytes_copy(result, data_value, length)
     rt_text_put(wrapping(result + length), I64{0})
     result
 }
@@ -56,18 +56,16 @@ vault_linux_dir_unsupported: fn(errno: I64) -> Bool {
     errno == I64{-18} || errno == I64{-20} || errno == I64{-22} || errno == I64{-38} || errno == I64{-40}
 }
 
-// Adopt synthesized operation/path owners directly, avoiding clone+drop copies.
+// The operation and path are short ASCII, stored inline in the error.
 // scratch exclusively borrows 24 bytes and is reused only after the syscall.
 vault_linux_dir_io: fn(stat: Bool, repository: Bool, scratch: I64) -> I64 {
-    rt_text_store(scratch, if stat -> I64{1952543859} else -> I64{1852141679})
-    operation: jet_rt_string_from_static(scratch, I64{4})
-    rt_text_store(scratch, if repository -> I64{8388362703418520124} else -> I64{7218553786919384636})
-    rt_text_store(wrapping(scratch + I64{8}), if repository -> I64{1048146543} else -> I64{4092521})
-    path: jet_rt_string_from_static(scratch, if repository -> I64{12} else -> I64{11})
     error: jet_rt_alloc(VAULT_ERROR_BYTES, I64{8})
     rt_text_store(wrapping(error + VAULT_ERROR_TAG), I64{11})
-    rt_text_store(wrapping(error + VAULT_ERROR_FIRST), operation)
-    rt_text_store(wrapping(error + VAULT_ERROR_SECOND), path)
+    rt_text_store(scratch, if stat { I64{1952543859} } else { I64{1852141679} })
+    rt_text_put_inline(wrapping(error + VAULT_ERROR_FIRST), scratch, I64{4})
+    rt_text_store(scratch, if repository { I64{8388362703418520124} } else { I64{7218553786919384636} })
+    rt_text_store(wrapping(scratch + I64{8}), if repository { I64{1048146543} } else { I64{4092521} })
+    rt_text_put_inline(wrapping(error + VAULT_ERROR_SECOND), scratch, if repository { I64{12} } else { I64{11} })
     error
 }
 
@@ -77,7 +75,7 @@ vault_linux_dir_io: fn(stat: Bool, repository: Bool, scratch: I64) -> I64 {
 vault_linux_dir_at_root: fn(root: I64, out: I64) -> I64 {
     scratch: jet_rt_alloc(VAULT_STAT_BYTES + I64{24}, I64{8})
     root_path: vault_linux_path(root)
-    root_fd: if (root_path == I64{0}) -> I64{-22} else -> vault_linux_plain_open(root_path)
+    root_fd: if (root_path == I64{0}) { I64{-22} } else { vault_linux_plain_open(root_path) }
     if (root_path != I64{0}) { jet_rt_free(root_path, rt_text_len(root) + I64{1}, I64{1}) }
     if (root_fd < I64{0}) {
         error: vault_linux_dir_io(false, true, scratch)
@@ -88,7 +86,7 @@ vault_linux_dir_at_root: fn(root: I64, out: I64) -> I64 {
     dir_fd: vault_linux_openat(root_fd, scratch + VAULT_STAT_BYTES, VAULT_O_DIRECTORY, I64{0}, scratch)
     vault_linux_close(root_fd)
     if (dir_fd < I64{0}) {
-        error: if vault_linux_dir_unsupported(dir_fd) -> vault_error_new(I64{7}, I64{0}, I64{0}) else -> vault_linux_dir_io(false, false, scratch)
+        error: if vault_linux_dir_unsupported(dir_fd) { vault_error_new(I64{7}, I64{0}, I64{0}) } else { vault_linux_dir_io(false, false, scratch) }
         jet_rt_free(scratch, VAULT_STAT_BYTES + I64{24}, I64{8})
         return error
     }
@@ -113,18 +111,16 @@ vault_linux_dir_at_root: fn(root: I64, out: I64) -> I64 {
     I64{0}
 }
 
-// Borrowed NUL names, exclusive scratch>=80. Diagnostics adopt only
-// provider-selected operation/redacted-path text.
+// Borrowed NUL names, exclusive scratch>=80. Diagnostics hold only
+// provider-selected operation/redacted-path text, inline.
 vault_linux_entry_io: fn(operation: I64, length: I64, entry: Bool, scratch: I64) -> I64 {
-    rt_text_store(scratch, operation)
-    op: jet_rt_string_from_static(scratch, length)
-    rt_text_store(scratch, if entry -> I64{7290611380957312572} else -> I64{8299417697488303676})
-    rt_text_store(wrapping(scratch + I64{8}), if entry -> I64{268325516398} else -> I64{267989970804})
-    path: jet_rt_string_from_static(scratch, I64{13})
     error: jet_rt_alloc(VAULT_ERROR_BYTES, I64{8})
     rt_text_store(wrapping(error + VAULT_ERROR_TAG), I64{11})
-    rt_text_store(wrapping(error + VAULT_ERROR_FIRST), op)
-    rt_text_store(wrapping(error + VAULT_ERROR_SECOND), path)
+    rt_text_store(scratch, operation)
+    rt_text_put_inline(wrapping(error + VAULT_ERROR_FIRST), scratch, length)
+    rt_text_store(scratch, if entry { I64{7290611380957312572} } else { I64{8299417697488303676} })
+    rt_text_store(wrapping(scratch + I64{8}), if entry { I64{268325516398} } else { I64{267989970804} })
+    rt_text_put_inline(wrapping(error + VAULT_ERROR_SECOND), scratch, I64{13})
     error
 }
 
@@ -232,7 +228,7 @@ vault_linux_quarantine_exact: fn(dirfd: I64, name: I64, held: I64, quarantine: I
         rt_text_store(acquired, I64{7882815992864204146})
         rt_text_store(wrapping(acquired + I64{8}), I64{7630437})
         written: vault_linux_write_all(replacement, acquired, I64{11})
-        synced: if written -> vault_linux_fsync(replacement) else -> I64{-1}
+        synced: if written { vault_linux_fsync(replacement) } else { I64{-1} }
         vault_linux_close(replacement)
         if (!written || synced != I64{0}) { return vault_error_new(I64{6}, I64{0}, I64{0}) }
     }
@@ -246,7 +242,7 @@ vault_linux_quarantine_exact: fn(dirfd: I64, name: I64, held: I64, quarantine: I
         ignored: vault_linux_rename(dirfd, quarantine, name, I64{1}, scratch)
         vault_error_drop(ignored)
     }
-    rt_text_store(out, if matches -> I64{1} else -> I64{0})
+    rt_text_store(out, if matches { I64{1} } else { I64{0} })
     I64{0}
 }
 
@@ -273,8 +269,8 @@ vault_linux_install_exact: fn(dirfd: I64, next: I64, final_name: I64, temp: I64,
     if (visible < I64{0}) { return vault_error_new(I64{6}, I64{0}, I64{0}) }
     same: vault_linux_same_inode(visible, temp, scratch)
     vault_linux_close(visible)
-    if !same -> return vault_error_new(I64{6}, I64{0}, I64{0})
-    flags: if absent -> I64{1} else -> I64{2}
+    if !same { return vault_error_new(I64{6}, I64{0}, I64{0}) }
+    flags: if absent { I64{1} } else { I64{2} }
     error: vault_linux_rename(dirfd, next, final_name, flags, scratch)
     if (error != I64{0}) { return error }
     installed: vault_linux_openat(dirfd, final_name, I64{0}, I64{0}, scratch)
@@ -317,8 +313,8 @@ vault_linux_read_to_end: fn(file: I64, out: I64, scratch: I64) -> I64 {
         length: rt_text_word(wrapping(bytes + DATA_SEQUENCE_LENGTH))
         capacity: rt_text_word(wrapping(bytes + DATA_SEQUENCE_CAPACITY))
         full: length == capacity
-        target: if full -> scratch else -> rt_text_word(wrapping(bytes + DATA_SEQUENCE_DATA)) + length
-        available: if full -> I64{1} else -> capacity - length
+        target: if full { scratch } else { rt_text_word(wrapping(bytes + DATA_SEQUENCE_DATA)) + length }
+        available: if full { I64{1} } else { capacity - length }
         count: trap_syscall(I64{0}, file, target, available, I64{0}, I64{0}, I64{0})
         if (count > I64{0}) {
             if full {
@@ -349,7 +345,7 @@ vault_linux_read_at_root: fn(root: I64, name: I64, out: I64) -> I64 {
     }
     dirfd: rt_text_word(slots)
     path: vault_linux_path(name)
-    file: if (path == I64{0}) -> I64{-22} else -> vault_linux_openat(dirfd, path, I64{0}, I64{0}, wrapping(slots + I64{8}))
+    file: if (path == I64{0}) { I64{-22} } else { vault_linux_openat(dirfd, path, I64{0}, I64{0}, wrapping(slots + I64{8})) }
     if (path != I64{0}) { jet_rt_free(path, rt_text_len(name) + I64{1}, I64{1}) }
     vault_linux_close(dirfd)
     if (file == I64{-2}) {
@@ -359,7 +355,7 @@ vault_linux_read_at_root: fn(root: I64, name: I64, out: I64) -> I64 {
     }
     if (file < I64{0}) {
         jet_rt_free(slots, I64{32}, I64{8})
-        kind: if (file == I64{-38} || file == I64{-22} || file == I64{-40}) -> I64{7} else -> I64{4}
+        kind: if (file == I64{-38} || file == I64{-22} || file == I64{-40}) { I64{7} } else { I64{4} }
         return vault_error_new(kind, I64{0}, I64{0})
     }
     result: vault_linux_read_file(file, out, wrapping(slots + I64{8}))
@@ -371,17 +367,17 @@ vault_linux_read_at_root: fn(root: I64, name: I64, out: I64) -> I64 {
 // Path equality is component-wise: ".", "./", ".//" and "./." are CurDir,
 // while an empty path, a rooted path and any other component are not.
 vault_root_is_current: fn(root: I64) -> Bool {
-    data: rt_text_data(root)
+    data_value: rt_text_data(root)
     length: rt_text_len(root)
-    if (length == I64{0} || rt_text_byte(data) != I64{46}) { return false }
+    if (length == I64{0} || rt_text_byte(data_value) != I64{46}) { return false }
     if (length == I64{1}) { return true }
-    if (rt_text_byte(wrapping(data + I64{1})) != I64{47}) { return false }
+    if (rt_text_byte(wrapping(data_value + I64{1})) != I64{47}) { return false }
     ^at: I64{1}
     loop at < length {
-        if (rt_text_byte(wrapping(data + at)) == I64{47}) { at += I64{1} } else {
-            if (rt_text_byte(wrapping(data + at)) != I64{46}) { return false }
+        if (rt_text_byte(wrapping(data_value + at)) == I64{47}) { at += I64{1} } else {
+            if (rt_text_byte(wrapping(data_value + at)) != I64{46}) { return false }
             at += I64{1}
-            if (at < length && rt_text_byte(wrapping(data + at)) != I64{47}) { return false }
+            if (at < length && rt_text_byte(wrapping(data_value + at)) != I64{47}) { return false }
         }
     }
     true
@@ -428,8 +424,8 @@ vault_identity_path: fn(root: I64) -> I64 {
             suffix_kind = I64{2}
         }
     }
-    base_length: if dot -> I64{1} else -> rt_text_len(base)
-    base_data: if dot -> I64{0} else -> rt_text_data(base)
+    base_length: if dot { I64{1} } else { rt_text_len(base) }
+    base_data: if dot { I64{0} } else { rt_text_data(base) }
     ^at: I64{0}
     if !dot {
         loop at < base_length {
@@ -463,17 +459,17 @@ vault_identity_path: fn(root: I64) -> I64 {
         jet_rt_free(scratch, I64{64}, I64{8})
         return I64{0}
     }
-    length: base_length + (if separator -> I64{1} else -> I64{0}) + suffix_length
+    length: base_length + (if separator { I64{1} } else { I64{0} }) + suffix_length
     result: rt_text_with_length(length, length + I64{1})
-    data: rt_text_data(result)
-    if dot -> rt_text_put(data, I64{46}) else -> rt_text_bytes_copy(data, base_data, base_length)
+    data_value: rt_text_data(result)
+    if dot { rt_text_put(data_value, I64{46}) } else { rt_text_bytes_copy(data_value, base_data, base_length) }
     ^cursor: base_length
     if separator {
-        rt_text_put(wrapping(data + cursor), I64{47})
+        rt_text_put(wrapping(data_value + cursor), I64{47})
         cursor += I64{1}
     }
-    rt_text_bytes_copy(wrapping(data + cursor), scratch, suffix_length)
-    rt_text_put(wrapping(data + length), I64{0})
+    rt_text_bytes_copy(wrapping(data_value + cursor), scratch, suffix_length)
+    rt_text_put(wrapping(data_value + length), I64{0})
     jet_rt_string_drop(owned_base)
     jet_rt_free(scratch, I64{64}, I64{8})
     result
@@ -521,8 +517,8 @@ vault_hex_put: fn(out: I64, raw: I64, count: I64) {
     ^at: I64{0}
     loop at < count * (I64{2}) {
         byte: rt_text_byte(wrapping(raw + at /% I64{2}))
-        nibble: if (at % I64{2} == I64{0}) -> byte >> I64{4} else -> byte & I64{15}
-        rt_text_put(wrapping(out + at), if (nibble < I64{10}) -> nibble + I64{48} else -> nibble + I64{87})
+        nibble: if (at % I64{2} == I64{0}) { byte >> I64{4} } else { byte & I64{15} }
+        rt_text_put(wrapping(out + at), if (nibble < I64{10}) { nibble + I64{48} } else { nibble + I64{87} })
         at += I64{1}
     }
 }
@@ -566,10 +562,9 @@ vault_zero_lock_nonce: fn(scratch: I64) -> I64 {
     rt_text_store(scratch, I64{7312206923048509814})
     rt_text_store(wrapping(scratch + I64{8}), I64{3272818884422233970})
     rt_text_store(wrapping(scratch + I64{16}), I64{435459878766})
-    incident: jet_rt_string_from_static(scratch, I64{21})
     error: jet_rt_alloc(VAULT_ERROR_BYTES, I64{8})
     rt_text_store(wrapping(error + VAULT_ERROR_TAG), I64{12})
-    rt_text_store(wrapping(error + VAULT_ERROR_FIRST), incident)
+    rt_text_put_inline(wrapping(error + VAULT_ERROR_FIRST), scratch, I64{21})
     rt_text_store(wrapping(error + VAULT_ERROR_SECOND), I64{0})
     error
 }
@@ -617,22 +612,22 @@ vault_acquire_lock_inner: fn(root: I64, recover: Bool, out: I64, scratch: I64) -
         if (file == I64{-17}) {
             created = false
             file = vault_linux_openat(dir, scratch, I64{0}, I64{0}, how)
-            if (file == I64{-2}) { next }
+            if (file == I64{-2}) { skip }
         }
         if (file < I64{0}) {
-            return vault_error_new(if (file == I64{-38} || file == I64{-22}) -> I64{7} else -> I64{6}, I64{0}, I64{0})
+            return vault_error_new(if (file == I64{-38} || file == I64{-22}) { I64{7} } else { I64{6} }, I64{0}, I64{0})
         }
         rt_text_store(file_slot, file)
         locked: vault_linux_flock(file)
         if (locked != I64{0}) {
-            return vault_error_new(if (locked == I64{-38} || locked == I64{-22} || locked == I64{-95}) -> I64{7} else -> I64{6}, I64{0}, I64{0})
+            return vault_error_new(if (locked == I64{-38} || locked == I64{-22} || locked == I64{-95}) { I64{7} } else { I64{6} }, I64{0}, I64{0})
         }
         named: vault_linux_openat(dir, scratch, I64{0}, I64{0}, how)
-        if (named == I64{-2}) { next }
+        if (named == I64{-2}) { skip }
         if (named < I64{0}) { return vault_error_new(I64{6}, I64{0}, I64{0}) }
         same: vault_linux_same_inode(named, file, wrapping(scratch + I64{48}))
         vault_linux_close(named)
-        if same -> break
+        if same { break }
     }
     if (!created && recover) {
         recovered: vault_recover_backup_held(root)
@@ -642,7 +637,7 @@ vault_acquire_lock_inner: fn(root: I64, recover: Bool, out: I64, scratch: I64) -
     if (rt_crypto_entropy_fill(nonce, I64{16}) != I64{0}) {
         return vault_error_new(I64{10}, VAULT_CRYPTO_UNAVAILABLE, I64{0})
     }
-    if vault_bytes_zero(nonce, I64{16}) -> return vault_zero_lock_nonce(wrapping(scratch + I64{64}))
+    if vault_bytes_zero(nonce, I64{16}) { return vault_zero_lock_nonce(wrapping(scratch + I64{64})) }
     guard: vault_lock_adopt(dir, rt_text_word(file_slot), nonce)
     rt_text_store(dir_slot, I64{-1})
     rt_text_store(file_slot, I64{-1})
@@ -686,7 +681,7 @@ vault_uint_hex_put: fn(out: I64, value: I64) -> I64 {
     ^at: I64{0}
     loop {
         nibble: (value >> shift) & I64{15}
-        rt_text_put(wrapping(out + at), if (nibble < I64{10}) -> nibble + I64{48} else -> nibble + I64{87})
+        rt_text_put(wrapping(out + at), if (nibble < I64{10}) { nibble + I64{48} } else { nibble + I64{87} })
         at += I64{1}
         if (shift == I64{0}) { break }
         shift -= I64{4}
@@ -755,7 +750,7 @@ vault_recover_backup_inner: fn(root: I64, held: Bool, scratch: I64) -> I64 {
             return vault_error_new(I64{9}, I64{0}, I64{0})
         }
     } else {
-        rename_error: vault_linux_rename(dir, backup_name, final_name, if (final >= I64{0}) -> I64{2} else -> I64{1}, scratch)
+        rename_error: vault_linux_rename(dir, backup_name, final_name, if (final >= I64{0}) { I64{2} } else { I64{1} }, scratch)
         if (rename_error != I64{0}) { return rename_error }
         installed: vault_linux_openat(dir, final_name, I64{0}, I64{0}, scratch)
         if (installed < I64{0}) { return vault_error_new(I64{9}, I64{0}, I64{0}) }
@@ -834,15 +829,13 @@ vault_writer_fault: fn(first: I64, second: I64, third: I64, fourth: I64, length:
 }
 
 vault_writer_io: fn(operation: I64, length: I64, temp: Bool, scratch: I64) -> I64 {
-    rt_text_store(scratch, operation)
-    op: jet_rt_string_from_static(scratch, length)
-    rt_text_store(scratch, if temp -> I64{8371475291526231612} else -> I64{8299417697488303676})
-    rt_text_store(wrapping(scratch + I64{8}), if temp -> I64{1047555429} else -> I64{267989970804})
-    path: jet_rt_string_from_static(scratch, if temp -> I64{12} else -> I64{13})
     error: jet_rt_alloc(VAULT_ERROR_BYTES, I64{8})
     rt_text_store(wrapping(error + VAULT_ERROR_TAG), I64{11})
-    rt_text_store(wrapping(error + VAULT_ERROR_FIRST), op)
-    rt_text_store(wrapping(error + VAULT_ERROR_SECOND), path)
+    rt_text_store(scratch, operation)
+    rt_text_put_inline(wrapping(error + VAULT_ERROR_FIRST), scratch, length)
+    rt_text_store(scratch, if temp { I64{8371475291526231612} } else { I64{8299417697488303676} })
+    rt_text_store(wrapping(scratch + I64{8}), if temp { I64{1047555429} } else { I64{267989970804} })
+    rt_text_put_inline(wrapping(error + VAULT_ERROR_SECOND), scratch, if temp { I64{12} } else { I64{13} })
     error
 }
 
@@ -850,10 +843,9 @@ vault_zero_temp_nonce: fn(scratch: I64) -> I64 {
     rt_text_store(scratch, I64{7312206923048509814})
     rt_text_store(wrapping(scratch + I64{8}), I64{3274237211606609778})
     rt_text_store(wrapping(scratch + I64{16}), I64{435459878766})
-    incident: jet_rt_string_from_static(scratch, I64{21})
     error: jet_rt_alloc(VAULT_ERROR_BYTES, I64{8})
     rt_text_store(wrapping(error + VAULT_ERROR_TAG), I64{12})
-    rt_text_store(wrapping(error + VAULT_ERROR_FIRST), incident)
+    rt_text_put_inline(wrapping(error + VAULT_ERROR_FIRST), scratch, I64{21})
     rt_text_store(wrapping(error + VAULT_ERROR_SECOND), I64{0})
     error
 }
@@ -871,7 +863,7 @@ vault_writer_plaintext_matches: fn(store: I64, plaintext: I64, scratch: I64) -> 
     equal: jet_rt_string_eq(encoded, plaintext)
     vault_text_zero(encoded)
     jet_rt_string_drop(encoded)
-    if !equal -> return vault_error_new(I64{8}, I64{0}, I64{0})
+    if !equal { return vault_error_new(I64{8}, I64{0}, I64{0}) }
     I64{0}
 }
 
@@ -892,7 +884,7 @@ vault_writer_substitute: fn(dir: I64, next: I64, scratch: I64) -> I64 {
     rt_text_store(wrapping(scratch + I64{8}), I64{6579572})
     written: vault_linux_write_all(file, scratch, I64{11})
     vault_linux_close(file)
-    if !written -> return vault_error_new(I64{6}, I64{0}, I64{0})
+    if !written { return vault_error_new(I64{6}, I64{0}, I64{0}) }
     I64{0}
 }
 
@@ -984,7 +976,7 @@ vault_write_inner: fn(root: I64, store: I64, hash: I64, provider: I64, kind: I64
     if (rt_crypto_entropy_fill(nonce, I64{16}) != I64{0}) {
         return vault_error_new(I64{10}, VAULT_CRYPTO_UNAVAILABLE, I64{0})
     }
-    if vault_bytes_zero(nonce, I64{16}) -> return vault_zero_temp_nonce(fault)
+    if vault_bytes_zero(nonce, I64{16}) { return vault_zero_temp_nonce(fault) }
     rt_text_store(next, I64{8319385953628418862})
     rt_text_store(wrapping(next + I64{8}), I64{8675461402747953454})
     rt_text_store(wrapping(next + I64{16}), I64{11892})
@@ -1095,10 +1087,10 @@ vault_trust_home_path: fn(home: I64) -> I64 {
     length: host_startup_byte_length(home)
     separator: length != I64{0} && rt_text_byte(wrapping(wrapping(home + length) - I64{1})) != I64{47}
     if (length > I64{9223372036854775795}) { return I64{0} }
-    suffix: length + (if separator -> I64{1} else -> I64{0})
+    suffix: length + (if separator { I64{1} } else { I64{0} })
     path: jet_rt_alloc(suffix + I64{11}, I64{1})
     rt_text_bytes_copy(path, home, length)
-    if separator -> rt_text_put(wrapping(path + length), I64{47})
+    if separator { rt_text_put(wrapping(path + length), I64{47}) }
     rt_text_store(wrapping(path + suffix), I64{8462954396947671598})
     rt_text_put(wrapping(wrapping(path + suffix) + I64{8}), I64{115})
     rt_text_put(wrapping(wrapping(path + suffix) + I64{9}), I64{116})
@@ -1107,7 +1099,7 @@ vault_trust_home_path: fn(home: I64) -> I64 {
 }
 
 vault_trust_lines: fn(bytes: I64, length: I64, repo: I64, scratch: I64) -> Bool {
-    if !vault_utf8_valid(bytes, length) -> return false
+    if !vault_utf8_valid(bytes, length) { return false }
     rt_text_store(scratch, I64{8319620158379356775})
     rt_text_store(wrapping(scratch + I64{8}), I64{8389209267340210789})
     rt_text_store(wrapping(scratch + I64{16}), I64{16437099308939054})
@@ -1125,10 +1117,10 @@ vault_trust_lines: fn(bytes: I64, length: I64, repo: I64, scratch: I64) -> Bool 
             line: wrapping(wrapping(bytes + start) + begin)
             rt_text_store(scratch, I64{8319620158379356775})
             rt_text_store(wrapping(scratch + I64{8}), I64{8389209267340210789})
-            if rt_text_equal_bytes(line, scratch, I64{55}) -> return true
+            if rt_text_equal_bytes(line, scratch, I64{55}) { return true }
             rt_text_store(scratch, I64{7309969416918233703})
             rt_text_store(wrapping(scratch + I64{8}), I64{8389209267340210032})
-            if rt_text_equal_bytes(line, scratch, I64{55}) -> return true
+            if rt_text_equal_bytes(line, scratch, I64{55}) { return true }
         }
         start = end + I64{1}
     }
@@ -1183,7 +1175,7 @@ vault_bytes_equal_words: fn(bytes: I64, length: I64, first: I64, second: I64, co
     if (length != count) { return false }
     ^at: I64{0}
     loop at < count {
-        word: if (at < I64{8}) -> first else -> second
+        word: if (at < I64{8}) { first } else { second }
         if (rt_text_byte(wrapping(bytes + at)) != ((word >> ((at % I64{8}) * I64{8})) & I64{255})) {
             return false
         }
@@ -1199,15 +1191,15 @@ vault_tty_answer: fn(file: I64) -> Bool {
     ^complete: false
     ^valid: true
     loop {
-        if complete -> break
+        if complete { break }
         length: rt_text_word(wrapping(bytes + DATA_SEQUENCE_LENGTH))
         if (length == rt_text_word(wrapping(bytes + DATA_SEQUENCE_CAPACITY))) {
             ^_: data_sequence_reserve(bytes, RT_HOST_U8_STRIDE)
         }
-        data: rt_text_word(wrapping(bytes + DATA_SEQUENCE_DATA))
+        data_value: rt_text_word(wrapping(bytes + DATA_SEQUENCE_DATA))
         capacity: rt_text_word(wrapping(bytes + DATA_SEQUENCE_CAPACITY))
-        read: trap_syscall(I64{0}, file, data + length, capacity - length, I64{0}, I64{0}, I64{0})
-        if (read == I64{-4}) { next }
+        read: trap_syscall(I64{0}, file, data_value + length, capacity - length, I64{0}, I64{0}, I64{0})
+        if (read == I64{-4}) { skip }
         if (read < I64{0}) {
             valid = false
             break
@@ -1215,7 +1207,7 @@ vault_tty_answer: fn(file: I64) -> Bool {
         if (read == I64{0}) { break }
         ^end: length
         loop end < length + read {
-            if (rt_text_byte(wrapping(data + end)) == I64{10}) {
+            if (rt_text_byte(wrapping(data_value + end)) == I64{10}) {
                 end += I64{1}
                 complete = true
                 break
@@ -1224,17 +1216,17 @@ vault_tty_answer: fn(file: I64) -> Bool {
         }
         rt_text_store(wrapping(bytes + DATA_SEQUENCE_LENGTH), end)
     }
-    data: rt_text_word(wrapping(bytes + DATA_SEQUENCE_DATA))
+    data_value: rt_text_word(wrapping(bytes + DATA_SEQUENCE_DATA))
     length: rt_text_word(wrapping(bytes + DATA_SEQUENCE_LENGTH))
     ^accepted: false
-    if valid && vault_utf8_valid(data, length) {
-        begin: vault_crypto_trim_start(data, length)
-        end: vault_crypto_trim_end(data, begin, length)
+    if valid && vault_utf8_valid(data_value, length) {
+        begin: vault_crypto_trim_start(data_value, length)
+        end: vault_crypto_trim_end(data_value, begin, length)
         if (end - begin == I64{9}) {
-            accepted = vault_bytes_equal_words(wrapping(data + begin), I64{9}, I64{8820707168001226081}, I64{101}, I64{9})
+            accepted = vault_bytes_equal_words(wrapping(data_value + begin), I64{9}, I64{8820707168001226081}, I64{101}, I64{9})
         }
     }
-    thread_zero(data, rt_text_word(wrapping(bytes + DATA_SEQUENCE_CAPACITY)))
+    thread_zero(data_value, rt_text_word(wrapping(bytes + DATA_SEQUENCE_CAPACITY)))
     data_sequence_drop(bytes, DYN_BYTE_LIST)
     accepted
 }

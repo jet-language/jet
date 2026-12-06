@@ -8,16 +8,26 @@ sentry_test_require: fn(ok: Bool) {
 
 sentry_test_reset: fn() {
     sentry_test_require(sync_load(sentry_root + I64{88}) == I64{0})
+    // Each watched storage owns its shadow block (jet_rt_sentry_register_raw).
+    shadows: sentry_root + I64{112}
+    ^row: I64{0}
+    loop row < sync_load(shadows) {
+        entry: sync_load(shadows + I64{16}) + row * I64{8}
+        jet_rt_free(sync_load(entry + I64{16}), sync_load(entry + I64{24}), I64{8})
+        row += I64{4}
+    }
     ^at: I64{40}
-    loop at <= (I64{88}) {
+    loop at <= (I64{168}) {
         header: sentry_root + at
         capacity: sync_load(header + I64{8})
         if (capacity != I64{0}) {
             jet_rt_free(sync_load(header + I64{16}), capacity * I64{8}, I64{8})
         }
         thread_zero(header, I64{24})
-        at += I64{24}
+        // The event count sits between the lend rows and the actor rows.
+        if (at == I64{136}) { at = I64{168} } else { at += I64{24} }
     }
+    sync_store(sentry_root + I64{160}, I64{0})
     jet_rt_sentry_set_hardened(I64{1})
 }
 
@@ -48,9 +58,9 @@ sentry_test_report_exit: fn() {
     obligation: services_msg_sentry_valid_ptr()
     gate: sentry_gate_name()
     ^fault: I64{1}
-    loop fault <= (I64{4}) {
+    loop fault <= (I64{9}) {
         detail: sentry_detail(fault, I64{4097}, I64{8})
-        report: sentry_report(fault, operation, obligation, I64{0}, false, gate, detail, I64{0})
+        report: sentry_report(fault, operation, obligation, I64{0}, false, gate, detail, I64{0}, I64{0}, I64{0})
         jet_rt_string_drop(detail)
         data: rt_text_data(report)
         length: rt_text_len(report)
@@ -194,6 +204,65 @@ sentry_test_report_exit: fn() {
     jet_rt_sentry_register_stack_allocation(value, I64{8})
     jet_rt_sentry_frame_leave(frame)
     sentry_test_require(jet_rt_sentry_check(value, I64{9}, I64{8}, I64{1}) == I64{4})
+    // hardened_watch_names_unwritten_reads_lent_writes_and_second_releases
+    sentry_test_reset()
+    raw: jet_rt_alloc(I64{16}, I64{8})
+    jet_rt_sentry_register_raw(raw, I64{16})
+    sentry_test_require(sentry_guard(raw, I64{8}, I64{8}, I64{1}, SENTRY_MODE_READ) == I64{8})
+    sentry_test_require(sentry_guard(raw, I64{8}, I64{8}, I64{1}, SENTRY_MODE_WRITE) == I64{0})
+    sentry_test_require(sentry_guard(raw, I64{8}, I64{8}, I64{1}, SENTRY_MODE_READ) == I64{0})
+    // A copy's source is not read for its value; a view's bytes count as written.
+    sentry_test_require(sentry_guard(raw + I64{8}, I64{8}, I64{8}, I64{1}, SENTRY_MODE_COPY) == I64{0})
+    sentry_test_require(sentry_guard(raw + I64{8}, I64{8}, I64{8}, I64{1}, SENTRY_MODE_READ) == I64{8})
+    jet_rt_sentry_initialize(raw + I64{8}, I64{8})
+    sentry_test_require(sentry_guard(raw + I64{8}, I64{8}, I64{8}, I64{1}, SENTRY_MODE_READ) == I64{0})
+    // A lent view's bytes take no write through another pointer until the
+    // lending statement ends.
+    sentry_test_require(jet_rt_sentry_lend(raw, I64{8}, I64{8}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{1}) == raw)
+    sentry_test_require(sentry_guard(raw, I64{8}, I64{8}, I64{1}, SENTRY_MODE_WRITE) == I64{9})
+    sentry_test_require(sentry_guard(raw, I64{8}, I64{8}, I64{1}, SENTRY_MODE_READ) == I64{0})
+    jet_rt_sentry_lend_end(I64{1})
+    sentry_test_require(sentry_guard(raw, I64{8}, I64{8}, I64{1}, SENTRY_MODE_WRITE) == I64{0})
+    // One task's accesses never race each other.
+    sentry_sync()
+    sentry_test_require(sentry_guard(raw, I64{8}, I64{8}, I64{1}, SENTRY_MODE_WRITE) == I64{0})
+    sentry_test_require(sentry_guard(raw, I64{8}, I64{8}, I64{1}, SENTRY_MODE_READ) == I64{0})
+    // Two tasks' accesses, one a write, race unless the first task took part
+    // in an event after its access and no later than the second's newest.
+    sentry_sync()
+    sentry_test_require(sentry_watch_as(raw, I64{8}, SENTRY_MODE_WRITE, I64{1}) == I64{0})
+    sentry_test_require(sentry_watch_as(raw, I64{8}, SENTRY_MODE_WRITE, I64{2}) == I64{7})
+    sentry_sync_as(I64{1})
+    sentry_sync_as(I64{2})
+    sentry_test_require(sentry_watch_as(raw, I64{8}, SENTRY_MODE_WRITE, I64{2}) == I64{0})
+    sentry_test_require(sentry_watch_as(raw, I64{8}, SENTRY_MODE_READ, I64{1}) == I64{7})
+    sentry_sync_as(I64{2})
+    sentry_sync_as(I64{1})
+    sentry_test_require(sentry_watch_as(raw, I64{8}, SENTRY_MODE_READ, I64{1}) == I64{0})
+    // A write after another task's read races it the same way.
+    sentry_test_require(sentry_watch_as(raw, I64{8}, SENTRY_MODE_WRITE, I64{2}) == I64{7})
+    // An event the ring let go still orders the access before it: task 1's
+    // events between its read and task 2's newest event are no longer kept.
+    ^synced: I64{0}
+    loop synced < I64{4} {
+        sentry_sync_as(I64{1})
+        synced += I64{1}
+    }
+    sentry_sync_as(I64{2})
+    synced = I64{0}
+    loop synced < SENTRY_SYNC_KEPT + I64{4} {
+        sentry_sync_as(I64{1})
+        synced += I64{1}
+    }
+    sentry_test_require(sentry_watch_as(raw, I64{8}, SENTRY_MODE_WRITE, I64{2}) == I64{0})
+    sentry_sync_as(I64{2})
+    sentry_sync()
+    // A release of storage already released is named as a second release.
+    jet_rt_sentry_quarantine(raw, I64{16})
+    sentry_test_require(sync_load(sentry_root + I64{112}) == I64{0})
+    sentry_test_require(sentry_guard(raw, I64{1}, I64{1}, I64{1}, SENTRY_MODE_RELEASE) == I64{6})
+    sentry_test_require(sentry_code(I64{6}) == I64{4} && sentry_code(I64{7}) == I64{5} && sentry_code(I64{8}) == I64{6} && sentry_code(I64{9}) == I64{7})
+    jet_rt_free(raw, I64{16}, I64{8})
     sentry_test_leave(save)
     sentry_test_reset()
     jet_rt_free(value, I64{16}, I64{8})
@@ -210,7 +279,7 @@ sentry_test_report_exit: fn() {
     jet_rt_sentry_register_stack_allocation(value, I64{8})
     jet_rt_sentry_frame_leave(frame)
     if (stop != I64{0}) {
-        ^_: jet_rt_sentry_read(value, I64{8}, I64{8}, I64{0})
+        ^_: jet_rt_sentry_read(value, I64{8}, I64{8}, I64{0}, I64{0}, I64{0})
         sentry_test_require(false)
     } else { sentry_test_require(jet_rt_sentry_check(value, I64{8}, I64{8}, I64{1}) == I64{4}) }
     sentry_test_leave(save)

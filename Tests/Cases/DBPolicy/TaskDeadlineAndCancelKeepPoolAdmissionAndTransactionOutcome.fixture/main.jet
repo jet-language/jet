@@ -7,7 +7,7 @@
 //    the connection can begin a new transaction.
 package: {
     name: "shared_ops_db"
-    authority: { allow: [DB, DB.Read, DB.Write, IO, Mem.Alloc, Time, Time.Wait] }
+    authority: { allow: [DB, DB.Add, DB.Read, DB.Replace, IO, Time] }
 }
 
 use {
@@ -29,75 +29,75 @@ label: fn(error: TaskFailure) -> String {
     }
 }
 
-wait_lease: fn(pool: DBPool, started: Sender<Int>) -[DB, Time.Wait]> String {
-    started.send(1)
-    lease: pool.acquire(deadline: 60000ms) ?? return "waiter: {err.message()}"
-    lease.close() ?? return "waiter release: {err.message()}"
+wait_lease: fn(pool: DBPool, started: Sender<Int>) -[DB, Time.Wait, State]> String Err! {
+    started.send(1)!
+    lease: pool.acquire(deadline: 60000ms) !! return "waiter: {err.message()}"
+    lease.close() !! return "waiter release: {err.message()}"
     "waiter: acquired"
 }
 
 // The waiter inherits the 40ms deadline in force where it is spawned. The
 // block returns, so the last line is never reached.
-waiter_under_deadline: fn(pool: DBPool, started: Sender<Int>) -> Task<String> {
-    #Deadline(40ms) { return task wait_lease(pool, started) }
-    task wait_lease(pool, started)
+waiter_under_deadline: fn(pool: DBPool, started: Sender<Int>) -> Task<String> Err! {
+    #Deadline(40ms) { return task wait_lease(pool, started)! }
+    task wait_lease(pool, started)!
 }
 
-try_lease: fn(pool: DBPool) -[DB, Time.Wait]> String {
+try_lease: fn(pool: DBPool) -[DB, Time.Wait, State]> String {
     if pool.acquire(deadline: 30ms) == {
         .Ok(lease) -> {
-            lease.close() ?? return "release failed"
-            return "acquired"
+            lease.close() !! return "release failed"
+            "acquired"
         }
-        .Err(error) -> return "refused: {error.message()}"
+        .Err(error) -> "refused: {error.message()}"
     }
 }
 
-slow_tx: fn(scope: DBScope, started: Sender<Int>) -[DB, Time.Wait]> String {
-    tx: scope.begin() ?? return "begin: {err.message()}"
-    _: scope.execute(SQL{"INSERT INTO t (v) VALUES (1)"}) ?? {
-        tx.rollback() ?? return "insert and rollback failed"
+slow_tx: fn(scope: DBScope, started: Sender<Int>) -[DB, Time.Wait, State]> String Err! {
+    tx: scope.begin() !! return "begin: {err.message()}"
+    _: scope.execute(SQL{INSERT INTO t (v) VALUES (1)}) !! {
+        tx.rollback() !! return "insert and rollback failed"
         return "insert failed"
     }
-    started.send(1)
+    started.send(1)!
     time.sleep(5000ms)
-    tx.commit() ?? return "commit: {err.message()}"
+    tx.commit() !! return "commit: {err.message()}"
     "committed"
 }
 
-count: fn(scope: DBScope) -[DB]> Int {
-    row: scope.query_one(SQL{"SELECT COUNT(*) AS n FROM t"}) ?? return -1
-    db.row_int(row, "n") ?? -1
+count: fn(scope: DBScope) -[DB, State]> Int {
+    row: (scope.query_one(SQL{SELECT COUNT(*) AS n FROM t}) !! None) ?? return -1
+    db.row_int(row, "n") !! -1
 }
 
 run: fn() {
-    pool: db.pool(":memory:", max: 1) ?? panic("pool")
+    pool: db.pool(":memory:", max: 1) !! panic("pool")
 
-    held: pool.acquire(deadline: 100ms) ?? panic("held")
+    held: pool.acquire(deadline: 100ms) !! panic("held")
     { sender: s1, receiver: r1 }: channel<Int>(capacity: 1)
-    waiter: waiter_under_deadline(pool, s1)
-    _: r1.receive() ?? panic("no start")
+    waiter: waiter_under_deadline(pool, s1)!
+    _: r1.receive() !! panic("no start")
     if waiter.join() == {
         .Ok(outcome) -> { print("waiter under a 40ms task deadline: {outcome}") }
         .Err(error) -> print("waiter under a 40ms task deadline: {label(error)}")
     }
     print("pool timeouts after it: {pool.receipt().timeouts}")
-    held.close() ?? panic("release")
+    held.close() !! panic("release")
     print("next lease: {try_lease(pool)}")
 
-    held2: pool.acquire(deadline: 100ms) ?? panic("held2")
+    held2: pool.acquire(deadline: 100ms) !! panic("held2")
     inner: task try_lease(pool)
-    print("joined: {inner.join() ?? "failed"}")
-    held2.close() ?? panic("release2")
-    print("drain: {pool.drain() ?? panic("drain")}")
+    print("joined: {inner.join() !! "failed"}")
+    held2.close() !! panic("release2")
+    print("drain: {pool.drain() !! panic("drain")}")
 
     conn: db.open_memory()
-    policy: db.policy("t", "true") ?? panic("policy")
+    policy: db.policy("t", "true") !! panic("policy")
     scope: conn.with_policy(policy, "owner")
-    _: db.migrate(scope, "t-v1", [SQL{"CREATE TABLE t (v INTEGER)"}]) ?? panic("migrate")
+    _: db.migrate(scope, "t-v1", [SQL{CREATE TABLE t (v INTEGER)}]) !! panic("migrate")
     { sender: s3, receiver: r3 }: channel<Int>(capacity: 1)
-    writer: task slow_tx(scope, s3)
-    _: r3.receive() ?? panic("no writer")
+    writer: task slow_tx(scope, s3)!
+    _: r3.receive() !! panic("no writer")
     writer.cancel()
     if writer.join() == {
         .Ok(outcome) -> { print("writer: {outcome}") }
@@ -107,7 +107,7 @@ run: fn() {
     if scope.begin() == {
         .Ok(tx) -> {
             print("a new transaction begins: true")
-            tx.rollback() ?? panic("rollback")
+            tx.rollback() !! panic("rollback")
         }
         .Err(error) -> print("a new transaction begins: {error.message()}")
     }

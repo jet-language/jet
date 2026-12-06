@@ -1,0 +1,39 @@
+// Nothing is dropped silently: a bounded channel applies backpressure until
+// the receiver drains every item in order, and a refused send on a closed
+// channel returns the unsent value intact inside SendError.
+use tasks: core.tasks
+
+produce: fn(tx: Sender<Int>, count: Int) -> Int {
+    ^sent: 0
+    loop n in 1..<(count + 1) {
+        tx.send(n) !! panic("bounded send failed at {n}")
+        sent += 1
+    }
+    tx.close()
+    sent
+}
+
+run: fn() {
+    { sender: tx, receiver: rx }: channel<Int>(capacity: 2)
+    producer: task produce(tx, 20)
+    tasks.yield_now()
+    ^received: 0
+    ^total: 0
+    ^ordered: true
+    loop {
+        value: rx.receive() !! break
+        received += 1
+        if value != received { ordered = false }
+        total += value
+    }
+    sent: producer.join() !! panic("producer failed")
+    print("bounded sent={sent} received={received} ordered={ordered} sum={total}")
+
+    { sender: stx, receiver: srx }: channel<String>(capacity: 1)
+    stx.send("first") !! panic("first send failed")
+    srx.close()
+    if stx.send("second") == {
+        .Ok(_) -> print("unexpected ok")
+        .Err(err) -> print("refused returned: {err.value}")
+    }
+}

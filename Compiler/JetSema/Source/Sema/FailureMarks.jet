@@ -1,164 +1,323 @@
-// Failure marks under `#Policy(failures: .Explicit)`. A call that can fail
-// passes its failure up by itself and the signature says so; the policy asks
-// that the text show it too: `parse(text)?`, or `(load(path)?).rows` for a
-// call read as a receiver, where `?.` would read as an optional chain. Under
-// the policy a call that can pass a failure up without a written `?` or
-// `?(text)` is E0434, with a Safe edit to the mark. A marked call checks
-// exactly as the unmarked one does. Outside the policy a call's bare `?` is
-// the E-ERR-PROPAGATE refusal: the call already propagates.
+// Unconditional failure marks. Every call that can pass a typed `E!` failure
+// up to its caller writes `!` (or `!(text)` to add a context frame):
+// `parse(text)!`, `files.read(path)!.count_bytes()`; a fallible loop header
+// writes `loop! x in source`, and a format selector, being a call, writes
+// `{x:Sel!}`, `{x:Sel!("context")}` or recovers with `{x:Sel !! fallback}`.
+// When a call yields an optional value AND can fail (`T? E!`), chaining wraps
+// `(call()!)?.member` so `?.` remains optional chaining. An unmarked
+// propagating call, loop header, or selector reports E0434 with a Safe edit; a
+// bare mark on an infallible call, loop, or selector reports L0537 with a Safe
+// removal edit.
 use jet_foundation.[
+    NameTable,
     AST_NODE_GENERATED,
     Diagnostic,
     DiagnosticFixApplicability,
-    DiagnosticFixSafety,
-    Expr,
-    MARKER_POLICY,
-    Marker,
-    PolicyDeclaration,
-    PolicyKey,
     Span,
+    StrSelector,
     TTryConvert,
     TextEdit,
     TryConvert,
     Type,
     ast_generated_fragment_function_key,
     diagnostic_with_edit_grade,
-    expr_node_id,
-    expr_source_span,
-    expr_source_start,
-    expr_span,
-    ModuleID,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_call,
+    ast_over_expr_call_value,
+    ast_over_expr_field,
+    ast_over_expr_id,
+    ast_over_expr_kind,
+    ast_over_expr_method_call,
+    ast_over_expr_opt_field,
+    ast_over_expr_opt_method_call,
+    ast_over_expr_source_span,
+    ast_over_expr_source_start,
+    ast_over_expr_span,
+    TypeID, types_view,
+    InternerDelta,
+    interner,
+    type_view,
 ]
 
-sema_failure_marks_declaration: fn(declaration: PolicyDeclaration) -> Bool Never! {
-    if declaration.key != PolicyKey.Failures -> return false
-    if declaration.value == {
-        .Explicit -> true
-        .Enabled | .Limit(_) | .Forbid | .Default | .GateOnly | .Obligations | .Relaxed | .PerSite | .Track | .Skip | .Allow | .On | .Off | .Arithmetic(_) | .NoEager | .Only -> false
+// Prefix carried on a deferred L0537 stale-mark lint when the callee's failure
+// set is still inferred; `sema_failure_settle_obligations` keeps the lint only
+// when the bundle failure solve proves that callee infallible.
+sema_failure_marks_stale_mark: fn() -> String { "failure-stale-obligation:" }
+
+// Whether `expr` is a call form that can carry a bare `?` failure mark.
+sema_failure_marks_is_call: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Call | .MethodCall | .OptMethodCall | .CallValue -> true
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
-sema_failure_marks_marker: fn(marker: Marker) -> Bool Never! {
-    if marker.name != MARKER_POLICY -> return false
-    loop (index, label) in marker.arg_labels {
-        written: label ?? next
-        if written.name != "failures" || index >= marker.args.len() -> next
-        if marker.args[index] == .Expr(value) {
-            if value == .EnumLit(type_name, variant, _, args, _, _, _) {
-                if type_name == "" && variant == "Explicit" && args.len() == 0 -> return true
-            }
-        }
-    }
-    false
-}
-
-// A package or module `failures: .Explicit` declaration, or the function's
-// own `#Policy(failures: .Explicit)` marker.
-sema_failure_marks_apply_policy: fn(table: ^SemaScopeTable, graph: SemaRegistrationGraph, module_identity: ModuleID, markers: [Marker]) Never! {
-    position: sema_scope_module_policy(table, graph, module_identity)
-    table.failures_explicit = table.policy_rows[position].failures_explicit
-    loop marker in markers {
-        if sema_failure_marks_marker(marker) -> table.failures_explicit = true
-    }
-}
-
-// A block `#Policy(failures: .Explicit) { … }` turns the policy on for its
-// body. Returns the enclosing setting for the matching pop.
-sema_failure_marks_push_policy: fn(table: ^SemaScopeTable, declarations: [PolicyDeclaration]) -> Bool Never! {
-    previous: table.failures_explicit
-    loop declaration in declarations {
-        if sema_failure_marks_declaration(declaration) -> table.failures_explicit = true
-    }
-    previous
-}
-
-// The node of the value `expr` reads a member of or calls: a mark on that
-// value is written `(call()?)`, since `call()?.member` is an optional chain
-// and `call()?(args)` a context frame. AST_NODE_GENERATED, which no mark is
-// owed at, for any other expression.
-sema_failure_marks_receiver: fn(expr: Expr) -> Int Never! {
-    if expr == .MethodCall(receiver, _, _, _, _, _, _) -> return expr_node_id(receiver)
-    if expr == .OptMethodCall(receiver, _, _, _, _, _, _) -> return expr_node_id(receiver)
-    if expr == .Field(base, _, _, _) -> return expr_node_id(base)
-    if expr == .OptField(base, _, _, _, _, _) -> return expr_node_id(base)
-    if expr == .CallValue(callee, _, _, _) -> return expr_node_id(callee)
+// The node of the receiver `expr` reads a member of or calls a method on.
+// Non-optional receivers chain cleanly as `call()!.member`; an optional
+// receiver (`T? E!`) wraps `(call()!)` so `?.` stays optional chaining.
+sema_failure_marks_receiver: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Int {
+    if ast_over_expr_kind(tables, own, expr) == .MethodCall { return ast_over_expr_id(tables, own, ast_over_expr_method_call(tables, own, expr).receiver) }
+    if ast_over_expr_kind(tables, own, expr) == .OptMethodCall { return ast_over_expr_id(tables, own, ast_over_expr_opt_method_call(tables, own, expr).receiver) }
+    if ast_over_expr_kind(tables, own, expr) == .Field { return ast_over_expr_id(tables, own, ast_over_expr_field(tables, own, expr).base) }
+    if ast_over_expr_kind(tables, own, expr) == .OptField { return ast_over_expr_id(tables, own, ast_over_expr_opt_field(tables, own, expr).base) }
     AST_NODE_GENERATED
 }
 
-// Whether a parsed `value?` is a call's mark: the parser's bare `?` after a
-// call. Generated trees spell out their own `?` and stay ordinary.
-sema_failure_marks_written: fn(value: Expr, conversion: TryConvert, note: Expr?, try_id: Int) -> Bool Never! {
-    if try_id == AST_NODE_GENERATED || note != None -> return false
-    if conversion == .NoConversion {
-        if value == .Call(_, _) -> return true
-        if value == .MethodCall(_, _, _, _, _, _, _) -> return true
-        if value == .OptMethodCall(_, _, _, _, _, _, _) -> return true
-        if value == .CallValue(_, _, _, _) -> return true
+// The node of a `CallValue` callee: a mark on that callee must wrap
+// `(callee()!)(args)`, because `callee()!(args)` parses as a context frame.
+sema_failure_marks_callee: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Int {
+    if ast_over_expr_kind(tables, own, expr) == .CallValue { return ast_over_expr_id(tables, own, ast_over_expr_call_value(tables, own, expr).callee) }
+    AST_NODE_GENERATED
+}
+
+// Whether a parsed `value?` is a call's bare failure mark. Generated trees
+// spell out their own `?` and stay ordinary.
+sema_failure_marks_written: fn(tables: ASTTables, own: ASTTables, value: ExprNode, conversion: TryConvert, note: ExprNode?, try_id: Int) -> Bool {
+    if try_id == AST_NODE_GENERATED || note != None { return false }
+    conversion == .NoConversion && sema_failure_marks_is_call(tables, own, value)
+}
+
+// The stale mark written at `mark`, `?` or `!`, as L0537 names it.
+sema_failure_marks_spelled: fn(mark: Span, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return "!"
+    raw: graph.modules[caller].source_bytes
+    if mark.start >= 0 && mark.start < raw.len() && raw[mark.start] == (U8{63}) { return "?" }
+    "!"
+}
+
+// L0537 for the stale mark at `mark`, with a Safe deletion edit for its span;
+// the text names the mark as written.
+sema_failure_marks_unused_report: fn(mark: Span, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Diagnostic {
+    question: sema_failure_marks_spelled(mark, environment, program) == "?"
+    reported: if question { sema_lint("L0537", mark, "this `?` is unnecessary because this expression cannot be absent", "a `?` mark returns early when a value is absent; leaving it on a value that is always present misleads readers", "remove the unnecessary `?`") } else { sema_lint("L0537", mark, "this `!` is unnecessary because this expression cannot fail", "a `!` mark passes a failure up; leaving it on an infallible call, loop, or selector misleads readers", "remove the unnecessary `!`") }
+    edit: TextEdit{span: mark, new_text: ""}
+    diagnostic_with_edit_grade(reported, edit, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+}
+
+// Emits L0537 (stale mark on an infallible expression).
+sema_failure_marks_warn_unused: fn(mark: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
+    if mark.end <= mark.start || context.compiler_generated || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
+        return
+    }
+    diagnostics.push(sema_failure_marks_unused_report(mark, environment, program))
+}
+
+// Emits a deferred L0537 for a marked call whose callee's failure set is still
+// inferred: `sema_failure_settle_obligations` keeps the lint only if the solve
+// proves the callee infallible.
+sema_failure_marks_defer_unused: fn(mark: Span, callee: SemaFailureCallee?, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
+    found: callee.copy() ?? return
+    if !found.inferable || found.key == "" || mark.end <= mark.start || context.compiler_generated || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
+        return
+    }
+    ^diagnostic: sema_failure_marks_unused_report(mark, environment, program)
+    diagnostic.detail = Val("{sema_failure_marks_stale_mark()}{found.key}")
+    diagnostics.push(diagnostic)
+}
+
+// A call written `call()?` or `call()!`: checks as the unmarked call does
+// (with the mark satisfied), and warns L0537 if the call did not actually
+// propagate a failure. A `!` (`bang`) on a call that hands back a plain
+// optional is E0403: the optional takes `?` and `??`.
+sema_failure_marks_check_written: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, span: Span, expected: TypeID, bang: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    mark: Span{start: span.end - 1, end: span.end}
+    previous_written: check.context.failure_mark_written
+    previous_written_span: check.context.failure_mark_written_span
+    previous_consumed: check.context.failure_mark_consumed
+    target_id: ast_over_expr_id(tables, check.tables_own, value)
+    check.context.failure_mark_written = target_id
+    check.context.failure_mark_written_span = Val(mark)
+    check.context.failure_mark_consumed = -1
+    checked: sema_check_expression(^type_delta, tables, value, expected, program, environment, ^check)
+    consumed: check.context.failure_mark_consumed == target_id
+    check.context.failure_mark_written = previous_written
+    check.context.failure_mark_written_span = previous_written_span.copy()
+    check.context.failure_mark_consumed = previous_consumed
+    if checked != None && consumed && !bang && span.end > span.start {
+        sema_expression_question_on_fallible(tables, "?", "a call that can fail", span, value, program, environment, ^check)
+    }
+    if checked != None && !consumed && span.end > span.start {
+        if bang && types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, checked.ty)) == .Option(_) {
+            sema_expression_bang_on_optional(type_delta, tables, "!", checked.ty, span, value, span.end, program, environment, ^check)
+            return None
+        }
+        sema_failure_marks_warn_unused(mark, environment, program, check.scopes, check.context, ^check.diagnostics)
+    }
+    checked
+}
+
+// The Safe edit swapping the rail mark `from_mark` (`?`, `??`, `!` or `!!`)
+// written at or past byte `from` (after space and `//` comments) for
+// `to_mark`; None when the source holds another spelling there.
+sema_failure_marks_rail_edit: fn(from: Int, from_mark: String, to_mark: String, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TextEdit? {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return None
+    raw: graph.modules[caller].source_bytes
+    if from < 0 || from > raw.len() { return None }
+    at: sema_failure_marks_skip_space(raw, from)
+    mark: from_mark.bytes()
+    width: mark.len()
+    if at + width > raw.len() { return None }
+    loop index in 0..<width {
+        if raw[at + index] != mark[index] { return None }
+    }
+    // A mark touching another of its kind or a `.` is a different token
+    // (`??`, `?.`, `!!`, `!.`), and `!(` opens a context frame.
+    if at + width < raw.len() {
+        after: raw[at + width]
+        if after == mark[0] || (width == 1 && after == (U8{46})) || (from_mark == "!" && after == (U8{40})) { return None }
+    }
+    Val(TextEdit{span: Span{start: at, end: at + width}, new_text: to_mark.copy()})
+}
+
+// Whether the source in bytes `from`..<`to` holds the word `err`: a `!!` route
+// that reads the failure has no `??` spelling, since `??` binds no `err`.
+sema_failure_marks_reads_err: fn(from: Int, to: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return true
+    raw: graph.modules[caller].source_bytes
+    end: if to > raw.len() { raw.len() } else { to }
+    if from < 0 || end - from < 3 { return false }
+    loop at in from..<(end - 2) {
+        if raw[at] != (U8{101}) || raw[at + 1] != (U8{114}) || raw[at + 2] != (U8{114}) { skip }
+        if at > 0 && sema_source_word_byte(raw[at - 1]) { skip }
+        if at + 3 < raw.len() && sema_source_word_byte(raw[at + 3]) { skip }
+        return true
     }
     false
 }
 
-// A call written `call()?`: under the policy it checks as the unmarked call
-// does, which owes no mark; outside it the `?` is refused.
-sema_failure_marks_check_written: fn(value: Expr, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    if !check.scopes.failures_explicit {
-        mark: Span{start: span.end - 1, end: span.end}
-        check.diagnostics.push(sema_error("E-ERR-PROPAGATE", mark, "A bare `?` has no meaning.", "Fallible calls propagate automatically; `?(text)` is reserved for adding one failure-context frame.", "remove the trailing `?`, or write `?(text)` to add one context frame."))
-        return None
-    }
-    previous: check.context.failure_mark_written
-    check.context.failure_mark_written = expr_node_id(value)
-    checked: sema_check_expression(value, expected, check)
-    check.context.failure_mark_written = previous
-    checked
-}
-
-// E0434 for a call that passes a failure up unmarked under the policy. The
-// report is an obligation of the bundle failure solve while the callee's
-// failure set is still inferred: a callee the solve finds infallible owes no
-// mark.
-sema_failure_marks_require: fn(expr: Expr, conversion: TTryConvert, callee: SemaFailureCallee?, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
+// E0434 for a call that passes a failure up without `!`. The report is an
+// obligation of the bundle failure solve while the callee's failure set is
+// still inferred: a callee the solve finds infallible owes no mark.
+sema_failure_marks_require: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode, payload: TypeID, conversion: TTryConvert, callee: SemaFailureCallee?, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
     if conversion == .Never {
         return
     }
-    id: expr_node_id(expr)
-    if id == AST_NODE_GENERATED || id == context.failure_mark_written || context.compiler_generated || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
+    id: ast_over_expr_id(tables, own, expr)
+    if id == AST_NODE_GENERATED || context.compiler_generated || context.compiler_records || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
+        return
+    }
+    if id == context.failure_mark_written {
+        if context.failure_mark_written_span == .Val(mark_span) {
+            sema_failure_marks_defer_unused(mark_span, callee, environment, program, scopes, context, ^diagnostics)
+        }
         return
     }
     ^name: "this call"
-    if expr == .Call(written, _) -> name = "`{written.name}`"
-    if expr == .MethodCall(_, method, _, _, _, _, _) -> name = "`.{method}`"
-    receiver: id == context.failure_mark_receiver
-    fix: if receiver -> "write the call as `(…?)`; a `?` before `.` or `(` would read as `?.` or a context frame" else -> "write `?` after the call, or `?(text)` to add a context frame"
-    reported: sema_error("E0434", expr_span(expr), "{name} can fail, so the call is written with `?`", "`#Policy(failures: .Explicit)` writes `?` at every call that can pass a failure up, so each early exit shows in the text", fix)
-    close: sema_failure_marks_call_end(expr, environment, program)
+    if ast_over_expr_kind(tables, own, expr) == .Call { name = "`{sema_name_text(program, context, ast_over_expr_call(tables, own, expr).call.name)}`" }
+    if ast_over_expr_kind(tables, own, expr) == .MethodCall { name = "`.{sema_name_text(program, context, ast_over_expr_method_call(tables, own, expr).method)}`" }
+    if ast_over_expr_kind(tables, own, expr) == .OptMethodCall { name = "`.{sema_name_text(program, context, ast_over_expr_opt_method_call(tables, own, expr).method)}`" }
+    unwrapped: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, payload)
+    expected_payload: sema_expr_expected_type(^type_delta, payload, environment, program)
+    resolved: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, expected_payload)
+    is_option: types_view(program.registration_graph.interner, type_delta, unwrapped) == .Option(_) || types_view(program.registration_graph.interner, type_delta, resolved) == .Option(_)
+    callee_wrap: id == context.failure_mark_callee
+    opt_receiver_wrap: id == context.failure_mark_receiver && is_option
+    needs_parens: callee_wrap || opt_receiver_wrap
+    fix: if {
+        callee_wrap -> "write the call as `(…!)`; a `!` before `(` would read as a context frame"
+        opt_receiver_wrap -> "write the call as `(…!)`; this call yields an optional value, so its member is read after the failure passes up"
+        id == context.failure_mark_receiver -> "write `!` after the call (`call()!.member`), or `!(text)` to add a context frame"
+        else -> "write `!` after the call, or `!(text)` to add a context frame"
+    }
+    reported: sema_error("E0434", ast_over_expr_span(tables, own, expr), "{name} can fail, so the call is written with `!`", "every call that can pass a failure up writes `!` so each early exit shows in the text", fix)
+    close: sema_failure_marks_call_end(tables, own, expr, environment, program)
     if close == .Val(end) {
-        start: expr_source_start(expr)
-        first: if receiver -> TextEdit{span: Span{start: start, end: start}, new_text: "("} else -> TextEdit{span: Span{start: end, end: end}, new_text: "?"}
+        start: ast_over_expr_source_start(tables, own, expr)
+        first: if needs_parens { TextEdit{span: Span{start: start, end: start}, new_text: "("} } else { TextEdit{span: Span{start: end, end: end}, new_text: "!"} }
         ^diagnostic: diagnostic_with_edit_grade(reported, first, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
-        if receiver {
-            diagnostic.fix_edits.push(TextEdit{span: Span{start: end, end: end}, new_text: "?)"})
+        if needs_parens {
+            diagnostic.fix_edits.push(TextEdit{span: Span{start: end, end: end}, new_text: "!)"})
         }
         diagnostics.push(diagnostic)
     }
-    if close == None -> diagnostics.push(reported)
-    sema_failure_defer_obligation(callee, diagnostics).drop("the report is the obligation; the call's conversion is already settled")
+    if close == None { diagnostics.push(reported) }
+    sema_failure_defer_obligation(callee, ^diagnostics).drop("the report is the obligation; the call's conversion is already settled")
 }
 
-// E0434 for a loop header (`loop x in source`) whose `Iterator.next` step can
-// propagate a failure under `#Policy(failures: .Explicit)`. Because the step
-// call is implicit in the loop header rather than a parenthesized call site, no
-// source edit is attached.
-sema_failure_marks_require_loop_step: fn(span: Span, conversion: TTryConvert, callee: SemaFailureCallee?, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
+// E0434 / L0537 for a loop header (`loop! x in source`) whose `Iterator.next`
+// step can propagate a failure. Attaches a Safe edit inserting `!` right after
+// the `loop` keyword when missing, or L0537 deleting `!` when infallible.
+sema_failure_marks_require_loop_step: fn(loop_span: Span, failure_mark: Span?, conversion: TTryConvert, callee: SemaFailureCallee?, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
+    if context.compiler_generated || context.compiler_records || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
+        return
+    }
     if conversion == .Never {
+        if failure_mark == .Val(mark) {
+            sema_failure_marks_warn_unused(mark, environment, program, scopes, context, ^diagnostics)
+        }
         return
     }
-    if context.compiler_generated || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
+    if failure_mark == .Val(mark) {
+        sema_failure_marks_defer_unused(mark, callee, environment, program, scopes, context, ^diagnostics)
         return
     }
-    reported: sema_error("E0434", span, "`.next` can fail, so this loop propagates a failure without `?`", "`#Policy(failures: .Explicit)` writes `?` at every call that can pass a failure up, so each early exit shows in the text", "step the iterator explicitly with `iter.next()?`, or handle the failure locally")
-    diagnostics.push(reported)
-    sema_failure_defer_obligation(callee, diagnostics).drop("the report is the obligation; the loop step's conversion is already settled")
+    reported: sema_error("E0434", loop_span, "`.next` can fail, so this loop is written with `loop!`", "every loop whose iterator step can pass a failure up writes `loop!` so each early exit shows in the text", "write `loop!` at the loop header, or handle the failure locally")
+    keyword_end: sema_failure_marks_loop_keyword_end(loop_span, environment, program)
+    if keyword_end == .Val(end) {
+        edit: TextEdit{span: Span{start: end, end: end}, new_text: "!"}
+        diagnostics.push(diagnostic_with_edit_grade(reported, edit, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
+    } else {
+        diagnostics.push(reported)
+    }
+    sema_failure_defer_obligation(callee, ^diagnostics).drop("the report is the obligation; the loop step's conversion is already settled")
+}
+
+// E0434 for a format selector that can pass a failure up but carries no mark.
+// The Safe edit writes `!` after the whole selector, past its `)`.
+sema_failure_marks_require_selector: fn(ast_names: NameTable, selector: StrSelector, callee: SemaFailureCallee?, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
+    if context.compiler_generated || context.compiler_records || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
+        return
+    }
+    reported: sema_error("E0434", selector.span, "format selector `:{sema_check_name_text(ast_names, context, selector.name)}` can fail, so it is written with `!`", "a format selector is a call, and every call that can pass a failure up writes `!` so each early exit shows in the text", "write `!` after the format selector (`{sema_expr_selector_label(ast_names, selector)}!`), `!(text)` to add a context frame, or `!! fallback` to recover")
+    edit: TextEdit{span: selector.end, new_text: "!"}
+    diagnostics.push(diagnostic_with_edit_grade(reported, edit, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
+    sema_failure_defer_obligation(callee, ^diagnostics).drop("the report is the obligation; the selector's conversion is already settled")
+}
+
+// Exact span of the `?` in `base?.member`: the `?.` sits right before
+// `member_start` (a call's source span ends at its head, not its `)`, so
+// `base_end` only bounds the search). Used for E0403 and L0537.
+sema_failure_marks_opt_dot_question_span: fn(base_end: Int, member_start: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Span? {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return None
+    raw: graph.modules[caller].source_bytes
+    if base_end < 0 || member_start > raw.len() || base_end >= member_start { return None }
+    ^at: member_start - 1
+    loop at > base_end && (raw[at] == (U8{32}) || raw[at] == (U8{9}) || raw[at] == (U8{10}) || raw[at] == (U8{13})) { at -= 1 }
+    if at > base_end && raw[at] == (U8{46}) && raw[at - 1] == (U8{63}) { return Val(Span{start: at - 1, end: at}) }
+    None
+}
+
+// Byte immediately past the `loop` keyword of a `Stmt.For` span (handling both
+// plain `loop x in xs` and labeled `label: loop x in xs`).
+sema_failure_marks_loop_keyword_end: fn(loop_span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Int? {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return None
+    raw: graph.modules[caller].source_bytes
+    if loop_span.start < 0 || loop_span.start >= raw.len() { return None }
+    ^at: sema_failure_marks_skip_space(raw, loop_span.start)
+    if sema_failure_marks_at_loop_keyword(raw, at) { return Val(at + 4) }
+    limit: if loop_span.end < raw.len() { loop_span.end } else { raw.len() }
+    loop at < limit && raw[at] != (U8{58}) { at += 1 }
+    if at >= limit || raw[at] != (U8{58}) { return None }
+    at = sema_failure_marks_skip_space(raw, at + 1)
+    if sema_failure_marks_at_loop_keyword(raw, at) { return Val(at + 4) }
+    None
+}
+
+sema_failure_marks_at_loop_keyword: fn(raw: [U8], at: Int) -> Bool {
+    if at < 0 || at + 4 > raw.len() { return false }
+    if raw[at] != (U8{108}) || raw[at + 1] != (U8{111}) || raw[at + 2] != (U8{111}) || raw[at + 3] != (U8{112}) { return false }
+    if at + 4 == raw.len() { return true }
+    next_byte: raw[at + 4]
+    is_lower: next_byte >= (U8{97}) && next_byte <= (U8{122})
+    is_upper: next_byte >= (U8{65}) && next_byte <= (U8{90})
+    is_digit: next_byte >= (U8{48}) && next_byte <= (U8{57})
+    !(is_lower || is_upper || is_digit || next_byte == (U8{95}))
 }
 
 // The byte just past a call's closing `)`. Starting from the end of the call's
@@ -166,54 +325,88 @@ sema_failure_marks_require_loop_step: fn(span: Span, conversion: TTryConvert, ca
 // comments, and optional `<…>` type arguments, then matches the call's own
 // `(` to its balanced `)` across nested delimiters, strings (with `{…}`
 // interpolations), raw backtick strings, char literals, and `//` comments.
+// A call whose last argument is an item block written after the list
+// (`b.generate("name") { items }`) ends past that block's `}`.
 // Returns None when the source has no parenthesized call list at that site.
-sema_failure_marks_call_end: fn(expr: Expr, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Int? {
+sema_failure_marks_call_end: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Int? {
     graph: program.registration_graph
     caller: sema_scope_caller_index(environment, graph) ?? return None
-    raw: graph.modules[caller].source.bytes()
-    from: if expr == {
-        .Call(call, _) -> call.name_span.end
-        .MethodCall(_, _, method_span, _, _, _, _) -> method_span.end
-        .OptMethodCall(_, _, method_span, _, _, _, _) -> method_span.end
-        .CallValue(callee, _, _, _) -> sema_failure_marks_call_end(callee, environment, program) ?? expr_source_span(callee).end
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
+    raw: graph.modules[caller].source_bytes
+    from: if ast_over_expr_kind(tables, own, expr) == {
+        .Call -> {
+            call_view: ast_over_expr_call(tables, own, expr)
+            call: call_view.call
+            call.name_span.end
+        }
+        .MethodCall -> {
+            method_call_view: ast_over_expr_method_call(tables, own, expr)
+            method_span: method_call_view.method_span
+            method_span.end
+        }
+        .OptMethodCall -> {
+            opt_method_call_view: ast_over_expr_opt_method_call(tables, own, expr)
+            method_span: opt_method_call_view.method_span
+            method_span.end
+        }
+        .CallValue -> {
+            call_value_view: ast_over_expr_call_value(tables, own, expr)
+            callee: call_value_view.callee
+            sema_failure_marks_call_end(tables, own, callee, environment, program) ?? ast_over_expr_source_span(tables, own, callee).end
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
     }
-    if from < 0 || from > raw.len() -> return None
+    if from < 0 || from > raw.len() { return None }
     ^at: sema_failure_marks_skip_space(raw, from)
     at = sema_failure_marks_skip_type_args(raw, at)
-    if at >= raw.len() || raw[at] != (U8{40}) -> return None
-    sema_failure_marks_skip_parens(raw, at)
+    if at >= raw.len() || raw[at] != (U8{40}) { return None }
+    end: sema_failure_marks_skip_parens(raw, at) ?? return None
+    if !sema_failure_marks_has_item_block(tables, own, expr) { return Val(end) }
+    block: sema_failure_marks_skip_space(raw, end)
+    if block >= raw.len() || raw[block] != (U8{123}) { return Val(end) }
+    Val(sema_failure_marks_skip_braces(raw, block))
+}
+
+// Whether a method call takes an item block (`b.generate("name") { items }`).
+sema_failure_marks_has_item_block: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == .MethodCall {
+        method_call_view: ast_over_expr_method_call(tables, own, expr)
+        args: method_call_view.args
+        loop argument in args {
+            if argument.flags.template_items != None { return true }
+        }
+    }
+    false
 }
 
 // The first byte at or past `at` that is not ASCII whitespace or part of a
 // `//` line comment.
-sema_failure_marks_skip_space: fn(raw: [U8], at: Int) -> Int Never! {
+sema_failure_marks_skip_space: fn(raw: [U8], at: Int) -> Int {
     ^position: at
     loop position < raw.len() {
         byte: raw[position]
         if sema_stmt_ascii_space(byte) {
             position += 1
-            next
+            skip
         }
-        if byte != (U8{47}) || position + 1 >= raw.len() || raw[position + 1] != (U8{47}) -> break
-        loop position < raw.len() && raw[position] != (U8{10}) -> position += 1
+        if byte != (U8{47}) || position + 1 >= raw.len() || raw[position + 1] != (U8{47}) { break }
+        loop position < raw.len() && raw[position] != (U8{10}) { position += 1 }
     }
     position
 }
 
 // Past a written `<…>` type-argument list at `at`, to the byte after it and
 // any space; `at` itself when none is written there.
-sema_failure_marks_skip_type_args: fn(raw: [U8], at: Int) -> Int Never! {
-    if at >= raw.len() || raw[at] != (U8{60}) -> return at
+sema_failure_marks_skip_type_args: fn(raw: [U8], at: Int) -> Int {
+    if at >= raw.len() || raw[at] != (U8{60}) { return at }
     ^depth: 0
     ^position: at
     loop position < raw.len() {
         byte: raw[position]
         position += 1
-        if byte == (U8{60}) -> depth += 1
+        if byte == (U8{60}) { depth += 1 }
         if byte == (U8{62}) {
             depth -= 1
-            if depth == 0 -> return sema_failure_marks_skip_space(raw, position)
+            if depth == 0 { return sema_failure_marks_skip_space(raw, position) }
         }
     }
     at
@@ -221,22 +414,22 @@ sema_failure_marks_skip_type_args: fn(raw: [U8], at: Int) -> Int Never! {
 
 // Past a `"` string literal starting at `start`, handling backslash escapes,
 // `{{` escaped braces, and nested `{…}` interpolation expressions.
-sema_failure_marks_skip_string: fn(raw: [U8], start: Int) -> Int Never! {
+sema_failure_marks_skip_string: fn(raw: [U8], start: Int) -> Int {
     ^position: start + 1
     loop position < raw.len() {
         byte: raw[position]
         if byte == (U8{92}) {
             position += 2
-            next
+            skip
         }
-        if byte == (U8{34}) -> return position + 1
+        if byte == (U8{34}) { return position + 1 }
         if byte == (U8{123}) {
             if position + 1 < raw.len() && raw[position + 1] == (U8{123}) {
                 position += 2
-                next
+                skip
             }
             position = sema_failure_marks_skip_braces(raw, position)
-            next
+            skip
         }
         position += 1
     }
@@ -245,66 +438,66 @@ sema_failure_marks_skip_string: fn(raw: [U8], start: Int) -> Int Never! {
 
 // Past a raw backtick string starting at `start` (matching its opening fence
 // length of one or more `` ` `` bytes).
-sema_failure_marks_skip_raw_string: fn(raw: [U8], start: Int) -> Int Never! {
+sema_failure_marks_skip_raw_string: fn(raw: [U8], start: Int) -> Int {
     ^fence: 0
-    loop start + fence < raw.len() && raw[start + fence] == (U8{96}) -> fence += 1
+    loop start + fence < raw.len() && raw[start + fence] == (U8{96}) { fence += 1 }
     ^position: start + fence
     loop position < raw.len() {
         if raw[position] != (U8{96}) {
             position += 1
-            next
+            skip
         }
         ^run: 0
-        loop position + run < raw.len() && raw[position + run] == (U8{96}) -> run += 1
+        loop position + run < raw.len() && raw[position + run] == (U8{96}) { run += 1 }
         position += run
-        if run >= fence -> return position
+        if run >= fence { return position }
     }
     raw.len()
 }
 
 // Past a `'` character literal starting at `start`.
-sema_failure_marks_skip_char: fn(raw: [U8], start: Int) -> Int Never! {
+sema_failure_marks_skip_char: fn(raw: [U8], start: Int) -> Int {
     ^position: start + 1
     loop position < raw.len() {
         byte: raw[position]
         if byte == (U8{92}) {
             position += 2
-            next
+            skip
         }
-        if byte == (U8{39}) -> return position + 1
-        if byte == (U8{10}) -> return position
+        if byte == (U8{39}) { return position + 1 }
+        if byte == (U8{10}) { return position }
         position += 1
     }
     raw.len()
 }
 
 // Past a `{…}` interpolation block inside a string literal, starting at `{`.
-sema_failure_marks_skip_braces: fn(raw: [U8], open: Int) -> Int Never! {
+sema_failure_marks_skip_braces: fn(raw: [U8], open: Int) -> Int {
     ^depth: 1
     ^position: open + 1
     loop position < raw.len() {
         byte: raw[position]
         if byte == (U8{47}) && position + 1 < raw.len() && raw[position + 1] == (U8{47}) {
-            loop position < raw.len() && raw[position] != (U8{10}) -> position += 1
-            next
+            loop position < raw.len() && raw[position] != (U8{10}) { position += 1 }
+            skip
         }
         if byte == (U8{34}) {
             position = sema_failure_marks_skip_string(raw, position)
-            next
+            skip
         }
         if byte == (U8{96}) {
             position = sema_failure_marks_skip_raw_string(raw, position)
-            next
+            skip
         }
         if byte == (U8{39}) {
             position = sema_failure_marks_skip_char(raw, position)
-            next
+            skip
         }
         position += 1
-        if byte == (U8{123}) -> depth += 1
+        if byte == (U8{123}) { depth += 1 }
         if byte == (U8{125}) {
             depth -= 1
-            if depth == 0 -> return position
+            if depth == 0 { return position }
         }
     }
     raw.len()
@@ -312,32 +505,32 @@ sema_failure_marks_skip_braces: fn(raw: [U8], open: Int) -> Int Never! {
 
 // Past a parenthesized argument list starting at `(` (`open`), returning the
 // byte offset immediately after its matching `)`, or None if unclosed.
-sema_failure_marks_skip_parens: fn(raw: [U8], open: Int) -> Int? Never! {
+sema_failure_marks_skip_parens: fn(raw: [U8], open: Int) -> Int? {
     ^depth: 1
     ^position: open + 1
     loop position < raw.len() {
         byte: raw[position]
         if byte == (U8{47}) && position + 1 < raw.len() && raw[position + 1] == (U8{47}) {
-            loop position < raw.len() && raw[position] != (U8{10}) -> position += 1
-            next
+            loop position < raw.len() && raw[position] != (U8{10}) { position += 1 }
+            skip
         }
         if byte == (U8{34}) {
             position = sema_failure_marks_skip_string(raw, position)
-            next
+            skip
         }
         if byte == (U8{96}) {
             position = sema_failure_marks_skip_raw_string(raw, position)
-            next
+            skip
         }
         if byte == (U8{39}) {
             position = sema_failure_marks_skip_char(raw, position)
-            next
+            skip
         }
         position += 1
-        if byte == (U8{40}) -> depth += 1
+        if byte == (U8{40}) { depth += 1 }
         if byte == (U8{41}) {
             depth -= 1
-            if depth == 0 -> return Val(position)
+            if depth == 0 { return Val(position) }
         }
     }
     None

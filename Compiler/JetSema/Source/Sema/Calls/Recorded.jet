@@ -11,17 +11,78 @@
 // its `returns`.
 use {
     jet_foundation.[
+        ast_over_name_text,
+        ast_name_text,
+        NameTable,
+        NAME_OK,
         CallArg,
-        Expr,
         MARKER_RECORDED,
         Marker,
         Span,
-        Stmt,
         SymbolID,
         TComptimeField,
         TComptimeValue,
         Type,
-    ]
+        ASTTables,
+        ExprNode,
+        StmtNode,
+        ast_over_expr_call,
+        ast_over_expr_ident,
+        ast_over_expr_if,
+        ast_over_expr_kind,
+        ast_over_expr_method_call,
+        ast_over_expr_ok,
+        ast_over_expr_or_fallback,
+        ast_over_expr_paren,
+        ast_over_expr_try,
+        ast_over_stmt_assign,
+        ast_over_stmt_assume_det,
+        ast_over_stmt_authority_scope,
+        ast_over_stmt_comptime_block,
+        ast_over_stmt_context_block,
+        ast_over_stmt_defer,
+        ast_over_stmt_expr,
+        ast_over_stmt_for,
+        ast_over_stmt_impure,
+        ast_over_stmt_kind,
+        ast_over_stmt_layout,
+        ast_over_stmt_live,
+        ast_over_stmt_loop,
+        ast_over_stmt_policy,
+        ast_over_stmt_reactive,
+        ast_over_stmt_region,
+        ast_over_stmt_return,
+        ast_over_stmt_scope_member,
+        ast_over_stmt_shield,
+        ast_over_stmt_switch,
+        ast_over_stmt_switched,
+        ast_over_stmt_task_group,
+        ast_over_stmt_transact,
+        ast_over_stmt_unsafe,
+        ast_over_stmt_val,
+        ast_over_stmt_while,
+        ast_over_lvalue,
+        TYPE_ID_STRING,
+        TypeID,
+        Interner,
+        InternerDelta,
+        interner,
+        type_syntax,
+        TypeView,
+        types_make,
+        type_none,
+        types_intern_syntax,
+    types_syntax,
+    ast_view_owned,
+    SymbolTable,
+    symbol_table_key,
+    symbol_table_range,
+    symbol_key_leaf,
+    symbol_is_none,
+    symbol_is_local,
+    foundation_byte_text,
+    module_text,
+]
 }
 
 // The calls one function's check recorded: `recorded` lists each, and
@@ -39,19 +100,19 @@ SemaRecordedAlias: struct {
 }
 
 // Whether the callable registered as `callee` carries `#Recorded`.
-sema_recorded_callee: fn(graph: SemaRegistrationGraph, callee: SymbolID) -> Bool Never! {
+sema_recorded_callee: fn(graph: SemaRegistrationGraph, callee: SymbolID) -> Bool {
     row: sema_registration_callable_row_of(graph, callee) ?? return false
     if row == {
-        .Function(module_index, index) -> sema_recorded_marked(graph.modules[module_index].functions[index].declaration.markers)
+        .Function(module_index, index) -> sema_recorded_marked(graph.interner.names, graph.modules[module_index].functions[index].declaration.markers)
         .Foreign(_, _) -> false
-        .NominalMethod(module_index, owner, index) -> sema_recorded_marked(graph.modules[module_index].nominals[owner].methods[index].declaration.markers)
-        .ImplMethod(module_index, owner, index) -> sema_recorded_marked(graph.modules[module_index].impls[owner].methods[index].declaration.markers)
+        .NominalMethod(module_index, owner, index) -> sema_recorded_marked(graph.interner.names, graph.modules[module_index].nominals[owner].methods[index].declaration.markers)
+        .ImplMethod(module_index, owner, index) -> sema_recorded_marked(graph.interner.names, graph.modules[module_index].impls[owner].methods[index].declaration.markers)
     }
 }
 
-sema_recorded_marked: fn(markers: [Marker]) -> Bool Never! {
+sema_recorded_marked: fn(ast_names: NameTable, markers: [Marker]) -> Bool {
     loop marker in markers {
-        if marker.name == MARKER_RECORDED && !marker.negated -> return true
+        if ast_name_text(ast_names, marker.name) == MARKER_RECORDED && !marker.negated { return true }
     }
     false
 }
@@ -59,43 +120,44 @@ sema_recorded_marked: fn(markers: [Marker]) -> Bool Never! {
 // Whether this check records a call of `callee`: `callee` carries
 // `#Recorded`, and the body is not one a compile-time run checks, which
 // hears no rule.
-sema_recorded_here: fn(check: SemaBodyCheck, callee: SymbolID) -> Bool {
-    sema_call_rules_heard_here(check.scopes) && sema_recorded_callee(check.program.registration_graph, callee)
+sema_recorded_here: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, callee: SymbolID) -> Bool {
+    sema_call_rules_heard_here(check.scopes) && sema_recorded_callee(program.registration_graph, callee)
 }
 
 // Records the call of `callee` written `name` at `name_span` with `args`
 // and the checked explicit type arguments `type_args`, and for a method
 // call the checked receiver `receiver`: the CompilerCall a rule hears there
 // (sema_rule_call_value).
-sema_recorded_note: fn(check: ^SemaBodyCheck, callee: SymbolID, name: String, name_span: Span, args: [CallArg], type_args: [Type], receiver: TExpr?) {
-    graph: check.program.registration_graph
+sema_recorded_note: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, callee: SymbolID, name: String, name_span: Span, args: [CallArg], type_args: [TypeID], receiver: TExpr?) {
+    graph: program.registration_graph
     owner: sema_scope_function_owner_key(check.scopes)
     ^end: name_span.end
-    loop argument in args -> end = argument.span.end
+    loop argument in args { end = argument.span.end }
     ^receiver_type: Type?{None}
     ^receiver_known: TComptimeValue?{None}
     ^receiver_span: name_span
     if receiver == .Val(value) {
-        receiver_type = Val(value.ty)
-        receiver_known = sema_rule_known(value, check)
+        receiver_type = Val(types_syntax(program.registration_graph.interner, type_delta, value.ty))
+        receiver_known = sema_rule_known(^type_delta, tables, value, program, environment, check)
         receiver_span = value.span
     }
-    heard: sema_rule_call_value(graph, Val(callee), name, name_span, Span{start: name_span.start, end: end}, args, type_args, receiver_type, receiver_known, receiver_span, None, [String]{}, owner, check)
-    check.context.recorded_calls.push(SemaRecordedCall{function_key: owner, call: sema_recorded_call_value(heard), at: name_span.start, returned: false})
+    receiver_type_id: if receiver_type == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
+    heard: sema_rule_call_value(^type_delta, tables, graph, Val(callee), name, name_span, Span{start: name_span.start, end: end}, args, [TypeID]{}, type_args, receiver_type_id, receiver_known, receiver_span, None, [String]{}, owner, program, environment, ^check)
+    check.context.recorded_calls.push(SemaRecordedCall{function_key: owner, call: sema_recorded_call_value(program.registration_graph.interner, ^type_delta, heard), at: name_span.start, returned: false})
 }
 
 // The CompilerCall of the row `heard`, made as a rule's batch makes it
 // (sema_call_rule_call_text).
-sema_recorded_call_value: fn(heard: SemaCallRuleHeard) -> TComptimeValue {
+sema_recorded_call_value: fn(type_table: Interner, type_delta: ^[InternerDelta], heard: SemaCallRuleHeard) -> TComptimeValue {
     file: heard.texts[heard.words[4]]
     count: heard.words[SEMA_CALL_RULE_COUNT_WORD]
-    args: loop arg in 0..<count -> sema_recorded_arg_value(heard, SEMA_CALL_RULE_ARGS_WORD + SEMA_CALL_RULE_ARG_WORDS * arg, file)
-    receiver: if heard.words[SEMA_CALL_RULE_HAS_RECEIVER_WORD] == 0 -> sema_comptime_reflection_none(Type.Named{name: "CompilerArg"}) else -> TComptimeValue.Present{value: sema_recorded_arg_value(heard, SEMA_CALL_RULE_RECEIVER_WORD, file)}
+    args: [loop arg in 0..<count { sema_recorded_arg_value(type_table, ^type_delta, heard, SEMA_CALL_RULE_ARGS_WORD + SEMA_CALL_RULE_ARG_WORDS * arg, file) }]
+    receiver: if heard.words[SEMA_CALL_RULE_HAS_RECEIVER_WORD] == 0 { sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerArg"})) } else { TComptimeValue.Present{value: sema_recorded_arg_value(type_table, ^type_delta, heard, SEMA_CALL_RULE_RECEIVER_WORD, file)} }
     source_word: heard.words[SEMA_CALL_RULE_SOURCE_WORD]
-    source: if source_word == 0 -> sema_comptime_reflection_none(Type.String) else -> TComptimeValue.Present{value: sema_compiler_index_string(heard.texts[source_word - 1])}
+    source: if source_word == 0 { sema_comptime_reflection_none(TYPE_ID_STRING) } else { TComptimeValue.Present{value: sema_compiler_index_string(heard.texts[source_word - 1])} }
     keys: SEMA_CALL_RULE_ARGS_WORD + SEMA_CALL_RULE_ARG_WORDS * count
     types: keys + 1 + heard.words[keys]
-    type_args: loop at in types + 1..<types + 1 + heard.words[types] -> heard.types[heard.words[at]]
+    type_args: [loop at in types + 1..<types + 1 + heard.words[types] { heard.types[heard.words[at]].copy() }]
     name: TComptimeValue.Struct{
         type_name: "CompilerName",
         fields: [TComptimeField]{
@@ -115,26 +177,31 @@ sema_recorded_call_value: fn(heard: SemaCallRuleHeard) -> TComptimeValue {
             TComptimeField{name: "receiver", value: receiver},
             TComptimeField{name: "source", value: source},
             TComptimeField{name: "type_args", value: TComptimeValue.List{values: type_args}},
+            TComptimeField{name: "loops", value: TComptimeValue.Int{value: heard.words[SEMA_CALL_RULE_LOOPS_WORD]}},
         },
     }
 }
 
 // The CompilerArg whose words start at `at` in the row `heard`, written in
 // `file`.
-sema_recorded_arg_value: fn(heard: SemaCallRuleHeard, at: Int, file: String) -> TComptimeValue {
+sema_recorded_arg_value: fn(type_table: Interner, type_delta: ^[InternerDelta], heard: SemaCallRuleHeard, at: Int, file: String) -> TComptimeValue {
     label: heard.words[at]
     value: heard.words[at + 2]
     function: heard.words[at + 3]
     written: heard.words[at + 6]
+    expr: heard.words[at + 7]
+    written_elem_ty: types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_COMPILER_WRITTEN_PART})
+    written_list_ty: types_make(type_table, ^type_delta, TypeView.List{element: written_elem_ty})
     TComptimeValue.Struct{
         type_name: "CompilerArg",
         fields: [TComptimeField]{
-            TComptimeField{name: "label", value: if label == 0 -> sema_comptime_reflection_none(Type.String) else -> TComptimeValue.Present{value: sema_compiler_index_string(heard.texts[label - 1])}},
-            TComptimeField{name: "type", value: heard.types[heard.words[at + 1]]},
-            TComptimeField{name: "value", value: if value == 0 -> sema_comptime_reflection_none(Type.Named{name: "Dyn"}) else -> TComptimeValue.Present{value: heard.values[value - 1]}},
-            TComptimeField{name: "function", value: if function == 0 -> sema_comptime_reflection_none(Type.Named{name: "FunctionInfo"}) else -> TComptimeValue.Present{value: heard.functions[function - 1]}},
+            TComptimeField{name: "label", value: if label == 0 { sema_comptime_reflection_none(TYPE_ID_STRING) } else { TComptimeValue.Present{value: sema_compiler_index_string(heard.texts[label - 1])} }},
+            TComptimeField{name: "type", value: heard.types[heard.words[at + 1]].copy()},
+            TComptimeField{name: "value", value: if value == 0 { sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_DYN})) } else { TComptimeValue.Present{value: heard.values[value - 1].copy()} }},
+            TComptimeField{name: "function", value: if function == 0 { sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: "FunctionInfo"})) } else { TComptimeValue.Present{value: heard.functions[function - 1].copy()} }},
             TComptimeField{name: "span", value: sema_compiler_index_span(Span{start: heard.words[at + 4], end: heard.words[at + 5]}, file)},
-            TComptimeField{name: "written", value: if written == 0 -> sema_comptime_reflection_none(Type.List{element: Type.Named{name: "CompilerWrittenPart"}}) else -> TComptimeValue.Present{value: heard.written[written - 1]}},
+            TComptimeField{name: "written", value: if written == 0 { sema_comptime_reflection_none(written_list_ty) } else { TComptimeValue.Present{value: heard.written[written - 1].copy()} }},
+            TComptimeField{name: "expr", value: if expr == 0 { sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_EXPR_INFO})) } else { TComptimeValue.Present{value: heard.exprs[expr - 1].copy()} }},
         },
     }
 }
@@ -145,16 +212,62 @@ sema_recorded_arg_value: fn(heard: SemaCallRuleHeard, at: Int, file: String) -> 
 sema_recorded_lists: fn(calls: [SemaRecordedCall], source: SemaRuleFunctionSource) -> SemaRecordedLists {
     ^lists: SemaRecordedLists{recorded: [TComptimeValue]{}, returns: [TComptimeValue]{}}
     loop call in calls {
-        if call.function_key != source.key -> next
+        if call.function_key != source.key { skip }
         ^returned: call.returned
         if source.within == .Val(span) {
-            if call.at < span.start || call.at >= span.end -> next
+            if call.at < span.start || call.at >= span.end { skip }
             returned = source.returned.contains(call.at)
         }
-        lists.recorded.push(call.call)
-        if returned -> lists.returns.push(call.call)
+        lists.recorded.push(call.call.copy())
+        if returned { lists.returns.push(call.call.copy()) }
     }
     lists
+}
+
+// The functions the check of the function keyed `key` calls directly, as
+// `call_facts` (its module's SemaCallSiteFacts) hold them: each by its
+// identity as its own FunctionInfo names it (`main.double`, a method
+// `main.Point.norm`), in first-call order. A FunctionInfo's `callees`.
+sema_recorded_callees: fn(graph: SemaRegistrationGraph, call_facts: [SemaCallSiteFact], key: String) -> [TComptimeValue] {
+    ^called: [String]{}
+    loop fact in call_facts {
+        if fact.caller_key != key { skip }
+        callee: fact.callee ?? skip
+        if symbol_is_none(callee) || symbol_is_local(callee) { skip }
+        identity: sema_recorded_callee_identity(graph, callee)
+        if !called.contains(identity) { called.push(identity) }
+    }
+    [loop identity in called { TComptimeValue.String{value: "{identity}"} }]
+}
+
+// The identity of declaration `callee`: its module's name, its owner type's
+// name when it has one, then its own name, joined by `.`. Its symbol key
+// spells its module by identity text, then the owner's key and the name
+// (symbol_key_text).
+sema_recorded_callee_identity: fn(graph: SemaRegistrationGraph, callee: SymbolID) -> String {
+    key: symbol_table_key(graph.symbols, callee)
+    name: symbol_key_leaf(key)
+    module_identity: graph.symbols.ranges[symbol_table_range(graph.symbols, callee)].module_identity
+    module_name: loop registration_module in graph.modules {
+        if registration_module.module_identity == module_identity { break "{registration_module.module_name}" }
+    } ?? return sema_recorded_symbol_identity(key)
+    // `rest`: the owner's key and the name, past the kind and the module.
+    unkinded: sema_recorded_symbol_identity(key)
+    module_key: "{module_text(graph.module_table, module_identity)}."
+    if !unkinded.starts_with(module_key) { return "{module_name}.{name}" }
+    rest: foundation_byte_text(unkinded.bytes(), module_key.count_bytes(), unkinded.count_bytes())
+    if rest == name { return "{module_name}.{name}" }
+    owner_key: foundation_byte_text(rest.bytes(), 0, rest.count_bytes() - name.count_bytes() - 1)
+    "{module_name}.{symbol_key_leaf(owner_key)}.{name}"
+}
+
+// Symbol key `key` past its kind and `:` (symbol_key_text).
+sema_recorded_symbol_identity: fn(key: String) -> String {
+    bytes: key.bytes()
+    loop at in 0..<bytes.len() {
+        if bytes[at] == (U8{58}) { return foundation_byte_text(bytes, at + 1, bytes.len()) }
+    }
+    "{key}"
 }
 
 // `info`, a FunctionInfo of the function `source` names, with the calls its
@@ -162,7 +275,7 @@ sema_recorded_lists: fn(calls: [SemaRecordedCall], source: SemaRuleFunctionSourc
 sema_recorded_info_filled: fn(info: ^^TComptimeValue, source: SemaRuleFunctionSource, modules: [SemaGraphModuleResult]) -> TComptimeValue {
     loop checked in modules {
         lists: sema_recorded_lists(checked.recorded_calls, source)
-        if lists.recorded.len() > 0 -> return sema_recorded_info_with(info.move(), lists.move())
+        if lists.recorded.len() > 0 { return sema_recorded_info_with(^^info, ^^lists) }
     }
     info.move()
 }
@@ -171,8 +284,8 @@ sema_recorded_info_filled: fn(info: ^^TComptimeValue, source: SemaRuleFunctionSo
 sema_recorded_info_with: fn(info: ^^TComptimeValue, lists: ^^SemaRecordedLists) -> TComptimeValue {
     ^value: info.move()
     if value.in_place() == .Struct(_, fields) {
-        sema_recorded_field_put(fields, "recorded", lists.recorded.move())
-        sema_recorded_field_put(fields, "returns", lists.returns.move())
+        sema_recorded_field_put(^fields, "recorded", lists.recorded.move())
+        sema_recorded_field_put(^fields, "returns", lists.returns.move())
     }
     value
 }
@@ -186,58 +299,185 @@ sema_recorded_field_put: fn(fields: ^[TComptimeField], name: String, values: ^^[
             return
         }
     }
-    fields.push(TComptimeField{name: name, value: TComptimeValue.List{values: values.move()}})
+    fields.push(TComptimeField{name: name.copy(), value: TComptimeValue.List{values: values.move()}})
 }
 
 // Marks each call in `calls` whose value a return path of the function body
 // `statements` returns: its last line, a `return`, or a local holding the
 // call's value that one of them names.
-sema_recorded_mark_returned: fn(statements: [Stmt], calls: ^[SemaRecordedCall]) {
+sema_recorded_mark_returned: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode], calls: ^[SemaRecordedCall]) {
     ^returned: [Int]{}
-    sema_recorded_returned_statements(statements, [SemaRecordedAlias]{}, returned, tail: true)
+    sema_recorded_returned_statements(ast_names, tables, own, statements, [SemaRecordedAlias]{}, ^returned, tail: true)
     loop index in 0..<calls.len() {
-        if returned.contains(calls[index].at) -> calls[index].returned = true
+        if returned.contains(calls[index].at) { calls[index].returned = true }
     }
 }
 
 // Appends to `returned` where each call starts whose value a return path in
 // `statements` returns, `initial` naming the locals that hold call values.
 // With `tail`, the block's last line is a value the function returns.
-sema_recorded_returned_statements: fn(statements: [Stmt], initial: [SemaRecordedAlias], returned: ^[Int], tail: Bool{false}) {
+sema_recorded_returned_statements: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode], initial: [SemaRecordedAlias], returned: ^[Int], tail: Bool{false}) {
     ^aliases: initial
     loop (position, statement) in statements {
         last: tail && position == statements.len() - 1
-        if statement == {
-            .Expr(expression) -> {
-                values: sema_recorded_returned_expr(expression, aliases, returned)
-                if last -> returned.extend(values)
+        if ast_over_stmt_kind(tables, own, statement) == {
+            .Expr -> {
+                expr_view: ast_over_stmt_expr(tables, own, statement)
+                expression: expr_view.expr
+                values: sema_recorded_returned_expr(ast_names, tables, own, expression, aliases, ^returned)
+                if last { returned.extend(values) }
             }
-            .Return(value, _) -> {
+            .Return -> {
+                return_view: ast_over_stmt_return(tables, own, statement)
+                value: return_view.value
                 if value == .Val(expression) {
-                    values: sema_recorded_returned_expr(expression, aliases, returned)
+                    values: sema_recorded_returned_expr(ast_names, tables, own, expression, aliases, ^returned)
                     returned.extend(values)
                 }
             }
-            .Val(binding) -> {
-                values: sema_recorded_returned_expr(binding.init, aliases, returned)
-                sema_recorded_alias_bind(aliases, binding.name, values.move())
+            .Val -> {
+                val_view: ast_over_stmt_val(tables, own, statement)
+                binding: val_view.binding.move()
+                values: sema_recorded_returned_expr(ast_names, tables, own, binding.init, aliases, ^returned)
+                sema_recorded_alias_bind(^aliases, ast_over_name_text(ast_names, own, binding.name), ^^values)
             }
-            .Assign(target, _, _, value) -> {
-                values: sema_recorded_returned_expr(value, aliases, returned)
-                if target == .Local(name, _) -> sema_recorded_alias_bind(aliases, name, values.move())
+            .Assign -> {
+                assign_view: ast_over_stmt_assign(tables, own, statement)
+                target: ast_over_lvalue(tables, own, assign_view.place)
+                value: assign_view.value
+                values: sema_recorded_returned_expr(ast_names, tables, own, value, aliases, ^returned)
+                if target == .Local(name, _) { sema_recorded_alias_bind(^aliases, ast_over_name_text(ast_names, own, name), ^^values) }
             }
-            .Switch(_, arms, else_body, _) -> {
-                loop arm in arms -> sema_recorded_returned_statements(arm.body, aliases, returned, tail: last)
-                if else_body == .Val(body) -> sema_recorded_returned_statements(body, aliases, returned, tail: last)
+            .Switch -> {
+                switch_view: ast_over_stmt_switch(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: ast_view_owned(switch_view.arms)
+                else_body: switch_view.else_body
+                loop arm in arms { sema_recorded_returned_statements(ast_names, tables, own, arm.body, aliases, ^returned, tail: last) }
+                if else_body == .Val(body) { sema_recorded_returned_statements(ast_names, tables, own, body.copy(), aliases, ^returned, tail: last) }
             }
             // A block whose last line is its value.
-            .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .Shield(body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .ContextBlock(_, body, _) | .AssumeDet(_, _, body, _) -> {
-                sema_recorded_returned_statements(body, aliases, returned, tail: last)
+            .Unsafe -> {
+                unsafe_view: ast_over_stmt_unsafe(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(unsafe_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
             }
-            .While(_, body, _, _, _) | .For(_, _, _, _, body, _, _, _, _) | .Loop(body, _, _, _) | .Reactive(body, _) | .Defer(body, _) | .Switched(_, body, _) | .TaskGroup(_, _, _, body, _) | .ComptimeBlock(body, _, _) | .Live(body, _) | .Transact(_, _, body, _, _) | .ScopeMember(_, _, _, _, body, _, _, _) -> {
-                sema_recorded_returned_statements(body, aliases, returned)
+            .Impure -> {
+                impure_view: ast_over_stmt_impure(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(impure_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
             }
-            .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .CountedLoop(_, _, _, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .Yield(_, _) | .DeferClose(_, _) -> {}
+            .Shield -> {
+                shield_view: ast_over_stmt_shield(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(shield_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
+            }
+            .Region -> {
+                region_view: ast_over_stmt_region(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(region_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
+            }
+            .Policy -> {
+                policy_view: ast_over_stmt_policy(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(policy_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
+            }
+            .Layout -> {
+                layout_view: ast_over_stmt_layout(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(layout_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
+            }
+            .AuthorityScope -> {
+                authority_scope_view: ast_over_stmt_authority_scope(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(authority_scope_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
+            }
+            .ContextBlock -> {
+                context_block_view: ast_over_stmt_context_block(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(context_block_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
+            }
+            .AssumeDet -> {
+                assume_det_view: ast_over_stmt_assume_det(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(assume_det_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
+            }
+            .While -> {
+                while_view: ast_over_stmt_while(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(while_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
+            }
+            .For -> {
+                for_view: ast_over_stmt_for(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(for_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
+            }
+            .Loop -> {
+                loop_view: ast_over_stmt_loop(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(loop_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
+            }
+            .Reactive -> {
+                reactive_view: ast_over_stmt_reactive(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(reactive_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
+            }
+            .Defer -> {
+                defer_view: ast_over_stmt_defer(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(defer_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
+            }
+            .Switched -> {
+                switched_view: ast_over_stmt_switched(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(switched_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
+            }
+            .TaskGroup -> {
+                task_group_view: ast_over_stmt_task_group(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(task_group_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
+            }
+            .ComptimeBlock -> {
+                comptime_block_view: ast_over_stmt_comptime_block(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(comptime_block_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
+            }
+            .Live -> {
+                live_view: ast_over_stmt_live(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(live_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
+            }
+            .Transact -> {
+                transact_view: ast_over_stmt_transact(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(transact_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
+            }
+            .ScopeMember -> {
+                scope_member_view: ast_over_stmt_scope_member(tables, own, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(scope_member_view.body)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
+            }
+            .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .CountedLoop | .ComptimeIf | .ComptimeSwitch | .Yield | .DeferClose -> {}
         }
     }
 }
@@ -251,44 +491,76 @@ sema_recorded_alias_bind: fn(aliases: ^[SemaRecordedAlias], name: String, values
             else -> index += 1
         }
     }
-    if values.len() > 0 -> aliases.push(SemaRecordedAlias{name: name, at: values.move()})
+    if values.len() > 0 { aliases.push(SemaRecordedAlias{name: name.copy(), at: values.move()}) }
 }
 
 // Where each call starts whose value `expression` is, through parentheses,
 // `?`, `Ok(…)`, `if` arms, a `??` fallback and the locals `aliases` name.
 // A `return` inside it appends to `returned`.
-sema_recorded_returned_expr: fn(expression: Expr, aliases: [SemaRecordedAlias], returned: ^[Int]) -> [Int] {
-    if expression == {
-        .Paren(inner, _, _) | .Ok(inner, _, _) | .Try(inner, _, _, _, _) -> return sema_recorded_returned_expr(inner, aliases, returned)
-        .If(_, then_body, then_value, else_body, else_value, _, _) -> {
-            sema_recorded_returned_statements(then_body, aliases, returned)
-            sema_recorded_returned_statements(else_body, aliases, returned)
-            ^values: sema_recorded_returned_expr(then_value, aliases, returned)
-            values.extend(sema_recorded_returned_expr(else_value, aliases, returned))
+sema_recorded_returned_expr: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, aliases: [SemaRecordedAlias], returned: ^[Int]) -> [Int] {
+    if ast_over_expr_kind(tables, own, expression) == {
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expression)
+            inner: paren_view.value
+            return sema_recorded_returned_expr(ast_names, tables, own, inner, aliases, ^returned)
+        }
+        .Ok -> {
+            ok_view: ast_over_expr_ok(tables, own, expression)
+            inner: ok_view.value
+            return sema_recorded_returned_expr(ast_names, tables, own, inner, aliases, ^returned)
+        }
+        .Try -> {
+            try_view: ast_over_expr_try(tables, own, expression)
+            inner: try_view.value
+            return sema_recorded_returned_expr(ast_names, tables, own, inner, aliases, ^returned)
+        }
+        .If -> {
+            if_view: ast_over_expr_if(tables, own, expression)
+            then_body: if_view.then_body
+            then_value: if_view.then_value
+            else_body: if_view.else_body
+            else_value: if_view.else_value
+            sema_recorded_returned_statements(ast_names, tables, own, then_body.copy(), aliases, ^returned)
+            sema_recorded_returned_statements(ast_names, tables, own, else_body.copy(), aliases, ^returned)
+            ^values: sema_recorded_returned_expr(ast_names, tables, own, then_value, aliases, ^returned)
+            values.extend(sema_recorded_returned_expr(ast_names, tables, own, else_value, aliases, ^returned))
             return values
         }
-        .Ident(name, _, _) -> {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, expression)
+            name: ident_view.name
             loop alias in aliases {
-                if alias.name == name -> return alias.at
+                if alias.name == ast_over_name_text(ast_names, own, name) { return alias.at.copy() }
             }
         }
-        .Call(call, _) -> {
+        .Call -> {
+            call_view: ast_over_expr_call(tables, own, expression)
+            call: call_view.call
             // `Ok(value)` parses as a call named `Ok`.
-            if call.name == "Ok" && call.args.len() == 1 -> return sema_recorded_returned_expr(call.args[0].expr, aliases, returned)
+            if call.name == NAME_OK && call.args.len() == 1 { return sema_recorded_returned_expr(ast_names, tables, own, call.args[0].expr, aliases, ^returned) }
             return [Int]{call.name_span.start}
         }
-        .MethodCall(_, _, method_span, _, _, _, _) -> return [Int]{method_span.start}
-        .OrFallback(inner, fallback, _, _, _) -> {
-            ^values: sema_recorded_returned_expr(inner, aliases, returned)
+        .MethodCall -> {
+            method_call_view: ast_over_expr_method_call(tables, own, expression)
+            method_span: method_call_view.method_span
+            ^values: [Int]{method_span.start}
+            values.extend(sema_recorded_returned_expr(ast_names, tables, own, method_call_view.receiver, aliases, ^returned))
+            return values
+        }
+        .OrFallback -> {
+            or_fallback_view: ast_over_expr_or_fallback(tables, own, expression)
+            inner: or_fallback_view.value
+            fallback: or_fallback_view.fallback
+            ^values: sema_recorded_returned_expr(ast_names, tables, own, inner, aliases, ^returned)
             if fallback == {
-                .Value(other) -> values.extend(sema_recorded_returned_expr(other, aliases, returned))
+                .Value(other) -> values.extend(sema_recorded_returned_expr(ast_names, tables, own, other, aliases, ^returned))
                 .Block(body, value, _) -> {
-                    sema_recorded_returned_statements(body, aliases, returned)
-                    if value == .Val(other) -> values.extend(sema_recorded_returned_expr(other, aliases, returned))
+                    sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
+                    if value == .Val(other) { values.extend(sema_recorded_returned_expr(ast_names, tables, own, other, aliases, ^returned)) }
                 }
                 .Return(value, _) -> {
                     if value == .Val(other) {
-                        found: sema_recorded_returned_expr(other, aliases, returned)
+                        found: sema_recorded_returned_expr(ast_names, tables, own, other, aliases, ^returned)
                         returned.extend(found)
                     }
                 }
@@ -296,7 +568,7 @@ sema_recorded_returned_expr: fn(expression: Expr, aliases: [SemaRecordedAlias], 
             }
             return values
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Err(_, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Err | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
     [Int]{}
 }

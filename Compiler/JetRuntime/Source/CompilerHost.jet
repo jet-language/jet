@@ -72,8 +72,8 @@ compiler_process_status_text: fn(status: I64) -> I64 {
         jet_rt_string_builder_push(text, rt_static_text("continued (WIFCONTINUED)"))
     } else {
         stopped: (status & I64{255}) == I64{127}
-        signal: if stopped -> (status >> I64{8}) & I64{255} else -> low
-        jet_rt_string_builder_push(text, if stopped -> rt_static_text("stopped (not terminated) by signal: ") else -> rt_static_text("signal: "))
+        signal: if stopped { (status >> I64{8}) & I64{255} } else { low }
+        jet_rt_string_builder_push(text, if stopped { rt_static_text("stopped (not terminated) by signal: ") } else { rt_static_text("signal: ") })
         rt_text_push_number(text, signal)
         name: compiler_process_signal_name(signal)
         if (name != I64{0}) {
@@ -85,7 +85,7 @@ compiler_process_status_text: fn(status: I64) -> I64 {
             jet_rt_string_builder_push(text, rt_static_text(" (core dumped)"))
         }
     }
-    jet_rt_string_builder_finish(text)
+    text
 }
 
 #Export(c) jet_process_exit_status_raw: fn(pid: I64, some: I64) -> I64 {
@@ -108,19 +108,19 @@ compiler_process_status_text: fn(status: I64) -> I64 {
         at += I64{1}
     }
     sync_mutex_unlock(root)
-    if !found -> return I64{0}
-    rt_text_store(some, compiler_process_status_text(status))
+    if !found { return I64{0} }
+    jet_rt_string_builder_finish_into(some, compiler_process_status_text(status))
     I64{1}
 }
 
 // These match std.env.consts for this pack's Linux x86-64 OS seed; they are
 // the build target identity, not uname's machine/release or the compiler target.
-#Export(c) jet_std_os_name: fn() -> I64 { jet_rt_string_clone(rt_static_text("linux")) }
+#Export(c) jet_std_os_name_into: fn(out: I64) { jet_rt_string_clone_into(out, rt_static_text("linux")) }
 
-#Export(c) jet_std_os_arch: fn() -> I64 { jet_rt_string_clone(rt_static_text("x86_64")) }
+#Export(c) jet_std_os_arch_into: fn(out: I64) { jet_rt_string_clone_into(out, rt_static_text("x86_64")) }
 
 // std.env.consts.FAMILY of the Linux build target.
-#Export(c) jet_std_os_family: fn() -> I64 { jet_rt_string_clone(rt_static_text("unix")) }
+#Export(c) jet_std_os_family_into: fn(out: I64) { jet_rt_string_clone_into(out, rt_static_text("unix")) }
 
 // An entry of the start stack's auxiliary vector, 0 when it has none, as
 // musl's getauxval reads it: the vector follows the startup environment's
@@ -194,7 +194,7 @@ HOST_AT_IMAGE: I64{1246057474}
 #Export(c) jet_sys_executable_raw: fn(some: I64) -> I64 {
     loaded: host_getauxval(HOST_AT_EXECUTABLE)
     if (loaded != I64{0}) {
-        rt_text_store(some, rt_text_lossy(loaded, host_startup_byte_length(loaded)))
+        rt_text_lossy_into(some, loaded, host_startup_byte_length(loaded))
         return I64{1}
     }
     path: rt_static_text("/proc/self/exe")
@@ -209,7 +209,7 @@ HOST_AT_IMAGE: I64{1246057474}
             return I64{0}
         }
         if (count < capacity) {
-            rt_text_store(some, rt_text_lossy(bytes, count))
+            rt_text_lossy_into(some, bytes, count)
             jet_rt_free(bytes, capacity, I64{8})
             jet_rt_free(scratch, I64{32}, I64{8})
             return I64{1}
@@ -244,7 +244,7 @@ host_image_part: fn(name: I64) -> I64 {
     table: host_getauxval(I64{3})
     count: host_getauxval(I64{5})
     length: rt_text_len(name)
-    data: rt_text_data(name)
+    data_value: rt_text_data(name)
     label: host_image_part_label(name)
     if (table == I64{0} || length == I64{0}) { return I64{0} }
     mask: I64{4294967295}
@@ -255,20 +255,20 @@ host_image_part: fn(name: I64) -> I64 {
     loop index < count {
         row: wrapping(table + index * I64{56})
         index = wrapping(index + I64{1})
-        if (rt_text_word(row) & mask != I64{4}) { next }
+        if (rt_text_word(row) & mask != I64{4}) { skip }
         note: rt_text_word(wrapping(row + I64{16}))
         size: rt_text_word(wrapping(row + I64{32}))
-        if (size < wrapping(I64{16} + label)) { next }
+        if (size < wrapping(I64{16} + label)) { skip }
         head: rt_text_word(note)
         kind: rt_text_word(wrapping(note + I64{8}))
         descriptor: (head >> I64{32}) & mask
         if (head & mask != I64{4} || kind & mask != HOST_NOTE_JET_PART || (kind >> I64{32}) & mask != HOST_NOTE_JET_OWNER) {
-            next
+            skip
         }
-        if (descriptor < label || wrapping(I64{16} + descriptor) > size) { next }
-        if (rt_text_byte(wrapping(note + wrapping(I64{16} + length))) != I64{0}) { next }
+        if (descriptor < label || wrapping(I64{16} + descriptor) > size) { skip }
+        if (rt_text_byte(wrapping(note + wrapping(I64{16} + length))) != I64{0}) { skip }
         ^at: I64{0}
-        loop at < length && rt_text_byte(wrapping(note + wrapping(I64{16} + at))) == rt_text_byte(wrapping(data + at)) {
+        loop at < length && rt_text_byte(wrapping(note + wrapping(I64{16} + at))) == rt_text_byte(wrapping(data_value + at)) {
             at = wrapping(at + I64{1})
         }
         if (at == length) { return note }
@@ -323,10 +323,17 @@ host_image_part_length: fn(note: I64, name: I64) -> I64 {
 // the error is the io.Error text "<message> (os error N)". The raw syscall
 // reports an unreachable directory as a non-absolute path, which getcwd(3)
 // refuses with ENOENT.
-#Export(c) jet_sys_current_dir_raw: fn(ok: I64, err: I64) -> I64 {
+#Export(c) jet_sys_current_dir_raw: fn(ok: I64, error_value: I64) -> I64 {
+    sys_current_dir(ok, error_value)
+}
+
+// jet_sys_current_dir_raw's kernel, which runtime readers call: the path as
+// a String value at `ok` and 1, or the cause as a String value at
+// `error_value` and 0.
+sys_current_dir: fn(ok: I64, error_value: I64) -> I64 {
     cur: context_dir_current()
     if (cur != I64{0}) {
-        rt_text_store(ok, jet_rt_string_clone(cur))
+        jet_rt_string_clone_into(ok, cur)
         return I64{1}
     }
     ^capacity: I64{512}
@@ -336,7 +343,7 @@ host_image_part_length: fn(note: I64, name: I64) -> I64 {
         ^failure: I64{0}
         if (result > I64{0}) {
             if (rt_text_byte(bytes) == I64{47}) {
-                rt_text_store(ok, rt_text_lossy(bytes, result - I64{1}))
+                rt_text_settle(ok, rt_text_lossy(bytes, result - I64{1}))
                 jet_rt_free(bytes, capacity, I64{8})
                 return I64{1}
             }
@@ -346,7 +353,7 @@ host_image_part_length: fn(note: I64, name: I64) -> I64 {
         if (failure != I64{34}) {
             text: jet_rt_string_builder_new()
             host_errno_cause_append(text, failure)
-            rt_text_store(err, jet_rt_string_builder_finish(text))
+            jet_rt_string_builder_finish_into(error_value, text)
             return I64{0}
         }
         capacity *= I64{2}

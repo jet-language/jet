@@ -5,8 +5,8 @@
 // equal what the reader gives when it runs now, byte for byte in CBOR.
 use {
     cbor: core.encoding.cbor
-    jet_foundation.[Span, module_none]
-    jet_sema.[SemaCallRuleBatch, SemaCallRuleBatchSite, sema_call_rule_batch_expression, sema_call_rule_batch_read]
+    jet_foundation.[Span, ast_expr_kind, module_none]
+    jet_sema.[SemaCallRuleBatch, SemaCallRuleBatchSite, sema_call_rule_batch_expression, sema_call_rule_batch_read, sema_call_rule_batch_read_tables, sema_call_rule_batch_tables]
 }
 
 rule_batch_text_batch: fn(paired: Bool) -> SemaCallRuleBatch {
@@ -14,14 +14,18 @@ rule_batch_text_batch: fn(paired: Bool) -> SemaCallRuleBatch {
 }
 
 // The loop read now parses with no error, and the build-time row a batch
-// uses is that same loop.
+// uses is that same loop: its root node and the tables it reads through.
 rule_batch_text_same: fn(paired: Bool) {
-    read: sema_call_rule_batch_read(paired: paired) ?? panic("{err.file}: {err.message}")
-    if read == .Unit(_, _) -> panic("the batch expression is empty")
-    built_bytes: cbor.to_bytes(sema_call_rule_batch_expression(rule_batch_text_batch(paired: paired))) ?? panic("the build-time batch loop does not encode: {err}")
-    read_bytes: cbor.to_bytes(read) ?? panic("the batch loop read now does not encode: {err}")
-    if built_bytes != read_bytes {
-        panic("the build-time batch loop ({built_bytes.len()} CBOR bytes) differs from the loop read now ({read_bytes.len()} bytes); from the checkout root, run jet Compiler/Toolchain/PreludeRows/Main.jet --write")
+    read: sema_call_rule_batch_read(paired: paired) !! panic("{err.file}: {err.message}")
+    read_tables: sema_call_rule_batch_read_tables(paired: paired) !! panic("{err.file}: {err.message}")
+    if ast_expr_kind(read_tables, read) == .Unit { panic("the batch expression is empty") }
+    batch: rule_batch_text_batch(paired: paired)
+    built_bytes: cbor.to_bytes(sema_call_rule_batch_expression(batch)) !! panic("the build-time batch loop does not encode: {err:Debug}")
+    read_bytes: cbor.to_bytes(read) !! panic("the batch loop read now does not encode: {err:Debug}")
+    built_table_bytes: cbor.to_bytes(sema_call_rule_batch_tables(batch)) !! panic("the build-time batch loop's tables do not encode: {err:Debug}")
+    read_table_bytes: cbor.to_bytes(read_tables) !! panic("the batch loop's tables read now do not encode: {err:Debug}")
+    if built_bytes != read_bytes || built_table_bytes != read_table_bytes {
+        panic("the build-time batch loop ({built_bytes.len()} CBOR bytes, tables {built_table_bytes.len()}) differs from the loop read now ({read_bytes.len()} bytes, tables {read_table_bytes.len()}); from the checkout root, run jet Compiler/Toolchain/PreludeRows/Main.jet --write")
     }
 }
 

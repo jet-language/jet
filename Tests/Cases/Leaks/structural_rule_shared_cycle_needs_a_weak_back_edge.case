@@ -1,0 +1,32 @@
+# Structural rule for shared values and reference cycles: Jet has no tracing
+# collector, so a reference count must never see a strong cycle. A write
+# that can close a strong `Shared` cycle is refused at check time
+# (Jet.SharedReferenceCycle); a back-edge is a `Shared.Weak`, which keeps
+# nothing alive. A parent cell and a child cell linked both ways, 1000
+# times: once the last strong handle drops, both cells, their lists and
+# their text are freed, so the `done` heap snapshot under `jet perf run
+# --lens alloc` holds no block at all, and the checked heap stops the run at
+# a double free or a use after free. It holds at -O0, -O1 and -O2.
+requires: os-name:linux
+requires: arch:x86_64
+fixture: StructuralRuleSharedCycleNeedsAWeakBackEdge.fixture
+env: NO_COLOR=1
+step refused: jet check cycle.jet
+exit: nonzero
+stderr: ~ "Error: Jet.SharedReferenceCycle: This write can close a strong `Shared` cycle through `Node`" # storing an existing strong handle can close a cycle
+stderr: ~ "cycle.jet:10:5" # at the write that would close it
+step o0: jet perf run -O0 --lens alloc main.jet --out {work}/o0.jettrace
+exit: 0
+stdout: = "linked 2000\n"
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].name = "done"
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].blocks = 0 # every cell of every round is freed
+step o1: jet perf run -O1 --lens alloc main.jet --out {work}/o1.jettrace
+exit: 0
+stdout: = "linked 2000\n"
+json: file o1.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].name = "done"
+json: file o1.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].blocks = 0 # every cell of every round is freed
+step o2: jet perf run -O2 --lens alloc main.jet --out {work}/o2.jettrace
+exit: 0
+stdout: = "linked 2000\n"
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].name = "done"
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[0].blocks = 0 # every cell of every round is freed

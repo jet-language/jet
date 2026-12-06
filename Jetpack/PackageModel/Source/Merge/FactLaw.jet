@@ -4,7 +4,7 @@
 // the whole writer chain for explanation. It lives beside the §6 merge engine
 // because it carries compiler spans and diagnostics, which the compiler-free
 // Foundation area may not reference.
-use jet_foundation.[Diagnostic, Item, PolicyValue, Span, diagnostic_from_registry, effect_vocabulary_view_count, overflow_mode_name]
+use jet_foundation.[Diagnostic, Item, PolicyValue, Span, diagnostic_from_registry, effect_vocabulary_view_count]
 
 // The six lexical source rungs used by every build fact. Package is the
 // outermost source and Item is the nearest source.
@@ -17,7 +17,7 @@ SourceScope: enum {
     Block,
     Item,
 
-    name: fn(self) -> String Never! {
+    name: fn(self) -> String {
         if self == {
             .Package -> "package"
             .File -> "file"
@@ -28,7 +28,7 @@ SourceScope: enum {
         }
     }
 
-    rank: fn(self) -> Int Never! {
+    rank: fn(self) -> Int {
         if self == {
             .Package -> 0
             .File -> 1
@@ -44,7 +44,7 @@ SourceScope: enum {
 // plus `Item`, the nearest rung, which stands for any item a fact sits on.
 // While the compiler builds, SOURCE_SCOPE_COUNT stops the build naming any
 // other case Site lacks.
-SOURCE_SCOPE_COUNT: #run effect_vocabulary_view_count("Merge/FactLaw.jet", embed_file("FactLaw.jet"), "SourceScope", "Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "Site", [String]{"Item"})
+SOURCE_SCOPE_COUNT: #run effect_vocabulary_view_count("Merge/FactLaw.jet", embed_file("FactLaw.jet"), "SourceScope", "Prelude.jet", embed_file("toolchain:Core/Prelude/Prelude.jet"), "Site", [String]{"Item"})!
 
 // Contribution layers are ordered from least to most explicit. A later layer
 // may replace an earlier layer; two different values at one deciding layer
@@ -67,7 +67,7 @@ ContributionLayer: enum {
     Environment,
     CommandLine,
 
-    name: fn(self) -> String Never! {
+    name: fn(self) -> String {
         if self == {
             .Declaration -> "declaration"
             .DependencyEntry -> "dependency entry"
@@ -80,7 +80,7 @@ ContributionLayer: enum {
         }
     }
 
-    rank: fn(self) -> Int Never! {
+    rank: fn(self) -> Int {
         if self == {
             .Declaration -> 0
             .DependencyEntry -> 1
@@ -114,21 +114,21 @@ FactKey: struct {
     merge: FactMerge{FactMerge.Override},
     default: FactDefault?{None},
 
-    new: fn(name: String) -> FactKey Never! { FactKey{name: name} }
+    new: fn(name: String) -> FactKey { FactKey{name: name.copy()} }
 
-    tighten_only: fn(name: String) -> FactKey Never! {
-        FactKey{name: name, merge: FactMerge.TightenOnly}
+    tighten_only: fn(name: String) -> FactKey {
+        FactKey{name: name.copy(), merge: FactMerge.TightenOnly}
     }
 
     // Set the resolver-owned declaration default for this fact.
-    with_default: fn(name: String, value: FactValue) -> FactKey Never! {
+    with_default: fn(name: String, value: FactValue) -> FactKey {
         FactKey.with_default_source(name, value, "<default>")
     }
 
     // Set the resolver-owned declaration default and preserve its source
     // label for the explanation chain.
-    with_default_source: fn(name: String, value: FactValue, source: String) -> FactKey Never! {
-        FactKey{name: name, default: Val(FactDefault{value: value, source: source})}
+    with_default_source: fn(name: String, value: FactValue, source: String) -> FactKey {
+        FactKey{name: name.copy(), default: Val(FactDefault{value: value.copy(), source: source.copy()})}
     }
 }
 
@@ -143,7 +143,7 @@ FactValue: enum {
     OptionalText(value: String?),
     Policy(value: PolicyValue),
 
-    display: fn(self) -> String Never! {
+    display: fn(self) -> String {
         if self == {
             .Bool(value) -> "{value}"
             .Int(value) -> "{value}"
@@ -160,7 +160,7 @@ FactValue: enum {
 
     // The tuple-variant Debug spelling is part of the lock projection,
     // distinct from the human-facing value display above.
-    debug_text: fn(self) -> String Never! {
+    debug_text: fn(self) -> String {
         if self == {
             .Bool(value) -> "Bool({value:Debug})"
             .Int(value) -> "Int({value:Debug})"
@@ -173,18 +173,18 @@ FactValue: enum {
             }
             .Policy(value) -> if value == {
                 .Limit(limit) -> "Policy(Limit({limit:Debug}))"
-                .Enabled | .Forbid | .Default | .GateOnly | .Obligations | .Relaxed | .PerSite | .Track | .Skip | .Allow | .On | .Off | .Explicit | .Arithmetic(_) | .NoEager | .Only -> "Policy({value:Debug})"
+                .Enabled | .Forbid | .Default | .GateOnly | .Obligations | .Relaxed | .PerSite | .Track | .Skip | .Allow | .Explicit | .NoEager | .Only -> "Policy({value:Debug})"
             }
         }
     }
 
-    safety_relation: fn(self, next: FactValue) -> SafetyRelation Never! {
-        if self == next -> return SafetyRelation.Same
+    safety_relation: fn(self, next: FactValue) -> SafetyRelation {
+        if self == next { return SafetyRelation.Same }
         if self == {
             .Bool(outer) -> {
                 if next == {
                     .Bool(inner) -> {
-                        return if outer && !inner -> SafetyRelation.Tighten else -> SafetyRelation.Widen
+                        return if outer && !inner { SafetyRelation.Tighten } else { SafetyRelation.Widen }
                     }
                     .Int(_) | .Char(_) | .Text(_) | .Enum(_) | .OptionalText(_) | .Policy(_) -> {}
                 }
@@ -192,7 +192,7 @@ FactValue: enum {
             .Int(outer) -> {
                 if next == {
                     .Int(inner) -> {
-                        return if inner < outer -> SafetyRelation.Tighten else -> SafetyRelation.Widen
+                        return if inner < outer { SafetyRelation.Tighten } else { SafetyRelation.Widen }
                     }
                     .Bool(_) | .Char(_) | .Text(_) | .Enum(_) | .OptionalText(_) | .Policy(_) -> {}
                 }
@@ -200,7 +200,7 @@ FactValue: enum {
             .Policy(outer) -> {
                 if next == {
                     .Policy(inner) -> {
-                        return if pkg_policy_gate_widens(outer, inner) -> SafetyRelation.Widen else -> SafetyRelation.Tighten
+                        return if pkg_policy_gate_widens(outer, inner) { SafetyRelation.Widen } else { SafetyRelation.Tighten }
                     }
                     .Bool(_) | .Int(_) | .Char(_) | .Text(_) | .Enum(_) | .OptionalText(_) -> {}
                 }
@@ -218,7 +218,7 @@ SafetyRelation: enum {
     Incomparable,
 }
 
-pkg_policy_value_display: fn(value: PolicyValue) -> String Never! {
+pkg_policy_value_display: fn(value: PolicyValue) -> String {
     if value == {
         .Enabled -> "true"
         .Limit(limit) -> "{limit}"
@@ -231,31 +231,26 @@ pkg_policy_value_display: fn(value: PolicyValue) -> String Never! {
         .Track -> ".Track"
         .Skip -> ".Skip"
         .Allow -> ".Allow"
-        .On -> ".On"
-        .Off -> ".Off"
         .Explicit -> ".Explicit"
-        .Arithmetic(mode) -> ".{overflow_mode_name(mode)}"
         .NoEager -> ".NoEager"
         .Only -> ".Only"
     }
 }
 
 // True when moving from `outer` to `inner` loosens a policy gate.
-pkg_policy_gate_widens: fn(outer: PolicyValue, inner: PolicyValue) -> Bool Never! {
-    if inner == PolicyValue.Allow -> return outer == PolicyValue.Forbid
+pkg_policy_gate_widens: fn(outer: PolicyValue, inner: PolicyValue) -> Bool {
+    if inner == PolicyValue.Allow { return outer == PolicyValue.Forbid }
     if outer == {
         .Forbid -> inner != PolicyValue.Forbid
         .Obligations -> inner != PolicyValue.Obligations && inner != PolicyValue.Track
         .PerSite -> inner != PolicyValue.Track && inner != PolicyValue.Skip && inner != PolicyValue.PerSite
         .Default | .GateOnly | .Relaxed -> if inner == {
             .Track | .Obligations | .Default | .GateOnly | .Relaxed | .Skip -> false
-            .Enabled | .Limit(_) | .Forbid | .PerSite | .Allow | .On | .Off | .Explicit | .Arithmetic(_) | .NoEager | .Only -> true
+            .Enabled | .Limit(_) | .Forbid | .PerSite | .Allow | .Explicit | .NoEager | .Only -> true
         }
         .Track -> inner != PolicyValue.Track
         .Skip -> inner != PolicyValue.Skip
-        .On -> inner != PolicyValue.On && inner != PolicyValue.Off
-        .Off -> inner != PolicyValue.Off
-        .Enabled | .Limit(_) | .Allow | .Explicit | .Arithmetic(_) | .NoEager | .Only -> true
+        .Enabled | .Limit(_) | .Allow | .Explicit | .NoEager | .Only -> true
     }
 }
 
@@ -275,30 +270,30 @@ FactContribution: struct {
     reason: String?{None},
     default: Bool{false},
 
-    new: fn(key: String, value: FactValue, scope: SourceScope, layer: ContributionLayer, source: String) -> FactContribution Never! {
-        FactContribution{key: key, value: value, scope: scope, layer: layer, source: source}
+    new: fn(key: String, value: FactValue, scope: SourceScope, layer: ContributionLayer, source: String) -> FactContribution {
+        FactContribution{key: key.copy(), value: value.copy(), scope: scope, layer: layer, source: source.copy()}
     }
 
-    at: fn(^^self, span: Span) -> FactContribution Never! {
+    at: fn(^^self, span: Span) -> FactContribution {
         ^updated: self
         updated.span = span
         updated
     }
 
-    for_target: fn(^^self, target: Span) -> FactContribution Never! {
+    for_target: fn(^^self, target: Span) -> FactContribution {
         ^updated: self
         updated.target = Val(target)
         updated
     }
 
-    with_reason: fn(^^self, reason: String) -> FactContribution Never! {
+    with_reason: fn(^^self, reason: String) -> FactContribution {
         ^updated: self
         updated.reason = Val(reason)
         updated
     }
 
-    default_for: fn(key: FactKey, value: FactValue, source: String) -> FactContribution Never! {
-        FactContribution{key: key.name, value: value, scope: SourceScope.Package, layer: ContributionLayer.Declaration, source: source, default: true}
+    default_for: fn(key: FactKey, value: FactValue, source: String) -> FactContribution {
+        FactContribution{key: key.name.copy(), value: value.copy(), scope: SourceScope.Package, layer: ContributionLayer.Declaration, source: source.copy(), default: true}
     }
 }
 
@@ -310,11 +305,11 @@ EffectiveFact: struct {
     provenance: [FactContribution],
     effective: Int,
 
-    explain: fn(self) -> String Never! {
+    explain: fn(self) -> String {
         ^out: "{self.key.name} = {self.value.display()}"
         loop index in 0..<self.provenance.len() {
             contribution: self.provenance[index]
-            status: if index == self.effective -> "effective" else -> "shadowed"
+            status: if index == self.effective { "effective" } else { "shadowed" }
             reason: if contribution.reason == {
                 .Val(text) -> " reason={text}"
                 .None -> ""
@@ -331,7 +326,7 @@ FactError: enum {
     SafetyWidening(key: String, previous: FactContribution, next: FactContribution),
     SafetyIncomparable(key: String, previous: FactContribution, next: FactContribution),
 
-    message: fn(self) -> String Never! {
+    message: fn(self) -> String {
         if self == {
             .Conflict(key, layer, first, second) -> "fact `{key}` has conflicting values at the {layer.name()} layer: {first.source}:{first.span.start} and {second.source}:{second.span.start}"
             .SafetyWidening(key, previous, next) -> "fact `{key}` widens from {previous.value.display()} at {previous.source} to {next.value.display()} at {next.source}"
@@ -341,7 +336,7 @@ FactError: enum {
 
     // The same typed conflict reaches the product diagnostic and names both
     // written locations.
-    diagnostic: fn(self) -> Diagnostic? Never! {
+    diagnostic: fn(self) -> Diagnostic? {
         if self == {
             .Conflict(key, layer, first, second) -> Val(diagnostic_from_registry("E3521", Val(second.span), "fact `{key}` has conflicting values at the {layer.name()} layer", "`{first.source}` writes {first.value.display()} at {first.span.start}:{first.span.end}; `{second.source}` writes {second.value.display()} at {second.span.start}:{second.span.end}.", "make same-layer writers agree, or move one value to a more explicit contribution layer"))
             .SafetyWidening(_, _, _) | .SafetyIncomparable(_, _, _) -> None
@@ -350,11 +345,11 @@ FactError: enum {
 }
 
 // Writer order: layer, then scope, then source label, then span.
-pkg_fact_precedes: fn(left: FactContribution, right: FactContribution) -> Bool Never! {
-    if left.layer.rank() != right.layer.rank() -> return left.layer.rank() < right.layer.rank()
-    if left.scope.rank() != right.scope.rank() -> return left.scope.rank() < right.scope.rank()
-    if left.source != right.source -> return left.source < right.source
-    if left.span.start != right.span.start -> return left.span.start < right.span.start
+pkg_fact_precedes: fn(left: FactContribution, right: FactContribution) -> Bool {
+    if left.layer.rank() != right.layer.rank() { return left.layer.rank() < right.layer.rank() }
+    if left.scope.rank() != right.scope.rank() { return left.scope.rank() < right.scope.rank() }
+    if left.source != right.source { return left.source < right.source }
+    if left.span.start != right.span.start { return left.span.start < right.span.start }
     left.span.end < right.span.end
 }
 
@@ -364,13 +359,13 @@ pkg_fact_precedes: fn(left: FactContribution, right: FactContribution) -> Bool N
 pkg_fact_resolve: fn(key: FactKey, declarations: [FactContribution]) -> EffectiveFact? FactError! {
     ^chain: [FactContribution]{}
     loop declaration in declarations {
-        if declaration.key == key.name -> chain.push(declaration.copy())
+        if declaration.key == key.name { chain.push(declaration.copy()) }
     }
     if key.default == {
         .Val(written) -> {
             ^has_default: false
             loop declaration in chain {
-                if declaration.default -> has_default = true
+                if declaration.default { has_default = true }
             }
             if !has_default {
                 chain.push(FactContribution.default_for(key, written.value, written.source))
@@ -378,12 +373,12 @@ pkg_fact_resolve: fn(key: FactKey, declarations: [FactContribution]) -> Effectiv
         }
         .None -> {}
     }
-    if chain.len() == 0 -> return Ok(None)
+    if chain.len() == 0 { return Ok(None) }
     // A stable insertion sort keeps equal writers in their written order.
     ^sorted: [FactContribution]{}
     loop declaration in chain {
         ^index: sorted.len()
-        loop index > 0 && pkg_fact_precedes(declaration, sorted[index - 1]) -> index -= 1
+        loop index > 0 && pkg_fact_precedes(declaration, sorted[index - 1]) { index -= 1 }
         sorted.insert(index, declaration)
     }
     chain = sorted
@@ -397,7 +392,7 @@ pkg_fact_resolve: fn(key: FactKey, declarations: [FactContribution]) -> Effectiv
         if declaration.layer != first.layer || declaration.scope != first.scope {
             group_start = index
         } else if declaration.value != first.value && declaration.layer != ContributionLayer.DependencyEntry {
-            return Err(FactError.Conflict{key: key.name, layer: declaration.layer, first: first, second: declaration})
+            return Err(FactError.Conflict{key: key.name.copy(), layer: declaration.layer, first: first.copy(), second: declaration.copy()})
         }
     }
     ^effective_layer: -1
@@ -422,7 +417,7 @@ pkg_fact_resolve: fn(key: FactKey, declarations: [FactContribution]) -> Effectiv
     loop position in 1..<candidates.len() {
         second: chain[candidates[position]]
         if second.value != first.value {
-            return Err(FactError.Conflict{key: key.name, layer: first.layer, first: first, second: second})
+            return Err(FactError.Conflict{key: key.name.copy(), layer: first.layer, first: first.copy(), second: second.copy()})
         }
     }
     if key.merge == FactMerge.TightenOnly {
@@ -432,10 +427,10 @@ pkg_fact_resolve: fn(key: FactKey, declarations: [FactContribution]) -> Effectiv
             if previous.value.safety_relation(next_writer.value) == {
                 .Same | .Tighten -> {}
                 .Widen -> {
-                    return Err(FactError.SafetyWidening{key: key.name, previous: previous, next: next_writer})
+                    return Err(FactError.SafetyWidening{key: key.name.copy(), previous: previous.copy(), next: next_writer.copy()})
                 }
                 .Incomparable -> {
-                    return Err(FactError.SafetyIncomparable{key: key.name, previous: previous, next: next_writer})
+                    return Err(FactError.SafetyIncomparable{key: key.name.copy(), previous: previous.copy(), next: next_writer.copy()})
                 }
             }
         }
@@ -444,5 +439,5 @@ pkg_fact_resolve: fn(key: FactKey, declarations: [FactContribution]) -> Effectiv
     // and the effective value (owner: the EffectiveFact) are both kept; a view of chain cannot
     // outlive that move.
     value: first.value.copy()
-    Ok(Val(EffectiveFact{key: key, value: value, provenance: chain, effective: candidates[0]}))
+    Ok(Val(EffectiveFact{key: key.copy(), value: value, provenance: chain, effective: candidates[0]}))
 }

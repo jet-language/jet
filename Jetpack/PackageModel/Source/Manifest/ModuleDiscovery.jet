@@ -3,8 +3,8 @@
 // project `#Job` declarations into the shared job registry.
 use {
     jetpack_foundation.[KW_MODULE, PACKAGE_FILE]
-    jet_foundation.[Diagnostic, Item, JobRegistry, diagnostic_headline]
-    jet_lexer.[lex]
+    jet_foundation.[name_table_compilation, name_table_merge_resolved, name_table_resolve, Diagnostic, Item, JobRegistry, diagnostic_headline, ast_tables, ast_copy_item]
+    jet_lexer.[lexed_sweep_names, lex]
     jet_parser.[parse_lexed]
 }
 
@@ -21,34 +21,34 @@ DiscoveryError: enum {
 // The directory holding the one file declaring `module <name>`. An explicit
 // named lookup, so does not filter `_name`.
 pkg_discover_module_in: fn(root: String, name: String) -[FS, Env]> String DiscoveryError! {
-    resolver: AuthorityResolver.open(root) ?? return Err(DiscoveryError.NotFound{name: name})
-    listed: resolver.discover_source_files() ?? return Err(DiscoveryError.NotFound{name: name})
+    resolver: AuthorityResolver.open(root) !! return Err(DiscoveryError.NotFound{name: name.copy()})
+    listed: resolver.discover_source_files() !! return Err(DiscoveryError.NotFound{name: name.copy()})
     ^matches: [String]{}
     loop file in listed {
         file_name: pkg_path_file_name(file.relative)
-        if file_name == PACKAGE_FILE -> next
-        text: file.text() ?? next
+        if file_name == PACKAGE_FILE { skip }
+        text: file.text() !! skip
         if pkg_file_declares_module(text, name) {
             if resolver.revalidate_file(file) == .Err(_) {
-                return Err(DiscoveryError.NotFound{name: name})
+                return Err(DiscoveryError.NotFound{name: name.copy()})
             }
-            matches.push(file.path)
+            matches.push(file.path.copy())
         }
     }
-    if resolver.revalidate_root() == .Err(_) -> return Err(DiscoveryError.NotFound{name: name})
+    if resolver.revalidate_root() == .Err(_) { return Err(DiscoveryError.NotFound{name: name.copy()}) }
     if matches.len() == {
-        0 -> Err(DiscoveryError.NotFound{name: name})
+        0 -> Err(DiscoveryError.NotFound{name: name.copy()})
         1 -> {
             parent: pkg_path_parent(matches[0])
-            Ok(if parent == "" -> root else -> parent)
+            Ok(if parent == "" { root.copy() } else { parent })
         }
         else -> {
             prefix: "{resolver.root}/"
             ^relative: [String]{}
             loop path in matches {
-                relative.push(if path.starts_with(prefix) -> path.removeprefix(prefix) else -> path)
+                relative.push(if path.starts_with(prefix) { path.removeprefix(prefix) } else { path })
             }
-            Err(DiscoveryError.Ambiguous{name: name, paths: relative})
+            Err(DiscoveryError.Ambiguous{name: name.copy(), paths: relative})
         }
     }
 }
@@ -74,10 +74,12 @@ pkg_discover_jobs_in: fn(root: String) -[FS, Env]> JobRegistry JobDiscoveryError
             return Err(JobDiscoveryError{message: error.message()})
         }
     }
+    ^job_names: name_table_compilation()
+    ^job_tables: ast_tables()
     ^job_items: [Item]{}
     loop file in listed {
         file_name: pkg_path_file_name(file.relative)
-        if file_name == PACKAGE_FILE -> next
+        if file_name == PACKAGE_FILE { skip }
         text: if file.text() == {
             .Ok(read) -> read
             .Err(error) -> {
@@ -90,17 +92,20 @@ pkg_discover_jobs_in: fn(root: String) -[FS, Env]> JobRegistry JobDiscoveryError
                 return Err(JobDiscoveryError{message: error.message()})
             }
         }
-        lexed: lex(masked.bytes())
+        ^lexed: lex(masked.bytes())
         if lexed.diagnostics.len() > 0 {
             return Err(JobDiscoveryError{message: "{file.path}: lexer diagnostics: {pkg_diagnostic_headlines(lexed.diagnostics)}"})
         }
+        ^resolved: name_table_resolve(job_names, lexed.tables.names)
+        name_table_merge_resolved(^job_names, lexed.tables.names, ^resolved)
+        lexed_sweep_names(^lexed, resolved.remap)
         parsed: parse_lexed(lexed)
         if parsed.diagnostics.len() > 0 {
             return Err(JobDiscoveryError{message: "{file.path}: parser diagnostics: {pkg_diagnostic_headlines(parsed.diagnostics)}"})
         }
         loop item in parsed.program.items {
             if item == .Func(function) {
-                if function.is_job -> job_items.push(item)
+                if function.is_job { job_items.push(ast_copy_item(parsed.program.tables, parsed.program.tables, item, ^job_tables)) }
             }
         }
         if resolver.revalidate_file(file) == .Err(error) {
@@ -110,11 +115,11 @@ pkg_discover_jobs_in: fn(root: String) -[FS, Env]> JobRegistry JobDiscoveryError
     if resolver.revalidate_root() == .Err(error) {
         return Err(JobDiscoveryError{message: error.message()})
     }
-    Ok(JobRegistry.from_items(job_items))
+    Ok(JobRegistry.from_items(job_names, job_tables, job_items))
 }
 
 // The headline of each diagnostic, one per line.
-pkg_diagnostic_headlines: fn(diagnostics: [Diagnostic]) -> String Never! {
+pkg_diagnostic_headlines: fn(diagnostics: [Diagnostic]) -> String {
     ^lines: [String]{}
     loop diagnostic in diagnostics {
         lines.push(diagnostic_headline(diagnostic.code, diagnostic.what))
@@ -124,7 +129,7 @@ pkg_diagnostic_headlines: fn(diagnostics: [Diagnostic]) -> String Never! {
 
 // Whether `text` declares `<name>: module` at brace depth 0 (line comments
 // stripped; not a dotted `owner.<name>` head).
-pkg_file_declares_module: fn(input: String, name: String) -> Bool Never! {
+pkg_file_declares_module: fn(input: String, name: String) -> Bool {
     bytes: pkg_strip_comments(input).bytes()
     keyword: KW_MODULE.bytes()
     wanted: name.bytes()
@@ -133,16 +138,16 @@ pkg_file_declares_module: fn(input: String, name: String) -> Bool Never! {
         code: Int{bytes[index]}
         if code == 123 {
             depth += 1
-            next
+            skip
         }
         if code == 125 {
-            if depth > 0 -> depth -= 1
-            next
+            if depth > 0 { depth -= 1 }
+            skip
         }
         if depth != 0 || !pkg_bytes_starts_with(bytes, index, wanted) || pkg_bytes_is_word(pkg_bytes_code(bytes, index - 1)) || pkg_bytes_code(bytes, index - 1) == 46 {
-            next
+            skip
         }
-        if pkg_bytes_colon_keyword_end(bytes, index + wanted.len(), keyword) >= 0 -> return true
+        if pkg_bytes_colon_keyword_end(bytes, index + wanted.len(), keyword) >= 0 { return true }
     }
     false
 }

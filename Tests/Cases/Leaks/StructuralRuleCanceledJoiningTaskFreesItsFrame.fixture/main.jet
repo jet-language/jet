@@ -1,0 +1,37 @@
+// A task parked on the join of a child that waits on a receive that never
+// comes, canceled and joined, 300 times. The cancel unwinds the joiner at
+// its join, which cancels and drains the child it took over, drops the
+// owned text its frame holds, and never drops the child twice.
+use core.perf
+use time: core.time
+
+forever: fn(rx: Receiver<String>) -> String {
+    rx.receive() !! "closed"
+}
+
+joiner: fn(round: Int, rx: Receiver<String>) -> Int {
+    held: "joiner {round} holds a text too long to sit inline"
+    child: task forever(rx)
+    got: child.join() !! "failed"
+    held.len() + got.len()
+}
+
+cancel_joiner: fn(round: Int) -> Int {
+    { sender: tx, receiver: rx }: channel<String>(capacity: 1)
+    parked: task joiner(round, rx)
+    time.sleep(1ms)
+    parked.cancel()
+    result: if parked.join() == {
+        .Ok(n) -> n
+        .Err(_) -> 0
+    }
+    tx.close()
+    result
+}
+
+run: fn() {
+    ^joined: 0
+    loop round in 0..<300 { joined += cancel_joiner(round) }
+    perf.heap_mark("done")
+    print("joined {joined}")
+}

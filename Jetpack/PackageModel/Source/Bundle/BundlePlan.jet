@@ -22,7 +22,7 @@ BundleFileKind: enum {
     GameManifest,
     GameAsset,
 
-    as_str: fn(self) -> String Never! {
+    as_str: fn(self) -> String {
         if self == {
             .Executable -> "executable"
             .Launcher -> "launcher"
@@ -45,13 +45,13 @@ BundleFile: struct {
     mode: Int,
     bytes: [U8],
 
-    new: fn(path: String, kind: BundleFileKind, mode: Int, bytes: [U8]) -> BundleFile Never! {
-        BundleFile{path: path, kind: kind, mode: mode, bytes: bytes}
+    new: fn(path: String, kind: BundleFileKind, mode: Int, bytes: [U8]) -> BundleFile {
+        BundleFile{path: path.copy(), kind: kind, mode: mode, bytes: bytes.copy()}
     }
 
-    digest: fn(self) -> String Never! { pkg_sha256_hex(self.bytes) }
+    digest: fn(self) -> String { pkg_sha256_hex(self.bytes) }
 
-    to_json_tree: fn(self) -> CanonicalJSON Never! {
+    to_json_tree: fn(self) -> CanonicalJSON {
         pkg_bundle_object(
             [
                 "bytes": pkg_bundle_integer(self.bytes.len()),
@@ -70,11 +70,11 @@ LaunchDescriptor: struct {
     executable: String,
     arguments_passthrough: Bool,
 
-    new: fn(launcher: String, executable: String) -> LaunchDescriptor Never! {
-        LaunchDescriptor{launcher: launcher, executable: executable, arguments_passthrough: true}
+    new: fn(launcher: String, executable: String) -> LaunchDescriptor {
+        LaunchDescriptor{launcher: launcher.copy(), executable: executable.copy(), arguments_passthrough: true}
     }
 
-    to_json_tree: fn(self) -> CanonicalJSON Never! {
+    to_json_tree: fn(self) -> CanonicalJSON {
         pkg_bundle_object(
             [
                 "arguments_passthrough": CanonicalJSON.Bool(self.arguments_passthrough),
@@ -99,23 +99,23 @@ UpdaterManifest: struct {
     payload_sha256: String,
     payload_bytes: Int,
 
-    for_spec: fn(spec: BundleSpec, updater: UpdaterSpec, payload_sha256: String) -> UpdaterManifest Never! {
+    for_spec: fn(spec: BundleSpec, updater: UpdaterSpec, payload_sha256: String) -> UpdaterManifest {
         UpdaterManifest{
             schema: PACKAGE_UPDATE_MANIFEST_SCHEMA,
-            package: spec.package,
-            version: spec.version,
+            package: spec.package.copy(),
+            version: spec.version.copy(),
             target: spec.target,
-            channel: updater.channel,
-            artifact: [spec.metadata.identifier, spec.target.artifact_suffix()].join(""),
-            url: updater.url,
-            signature_url: updater.signature_url,
-            release_notes_url: updater.release_notes_url,
-            payload_sha256: payload_sha256,
+            channel: updater.channel.copy(),
+            artifact: [spec.metadata.identifier.copy(), spec.target.artifact_suffix()].join(""),
+            url: updater.url.copy(),
+            signature_url: updater.signature_url.copy(),
+            release_notes_url: updater.release_notes_url.copy(),
+            payload_sha256: payload_sha256.copy(),
             payload_bytes: spec.executable.bytes.len(),
         }
     }
 
-    to_json_tree: fn(self) -> CanonicalJSON Never! {
+    to_json_tree: fn(self) -> CanonicalJSON {
         pkg_bundle_object(
             [
                 "artifact": CanonicalJSON.String(self.artifact.copy()),
@@ -135,7 +135,7 @@ UpdaterManifest: struct {
 
     // The receipt projection: URLs with credentials, queries, or fragments
     // are redacted.
-    receipt_json_tree: fn(self) -> CanonicalJSON Never! {
+    receipt_json_tree: fn(self) -> CanonicalJSON {
         pkg_bundle_object(
             [
                 "artifact": CanonicalJSON.String(self.artifact.copy()),
@@ -153,9 +153,9 @@ UpdaterManifest: struct {
         )
     }
 
-    json_bytes: fn(self) -> [U8] Never! { pkg_bundle_canonical_bytes(self.to_json_tree()) }
+    json_bytes: fn(self) -> [U8] { pkg_bundle_canonical_bytes(self.to_json_tree()) }
 
-    json: fn(self) -> String Never! { pkg_bundle_canonical_text(self.to_json_tree()) }
+    json: fn(self) -> String { pkg_bundle_canonical_text(self.to_json_tree()) }
 }
 
 // One input the plan read, with its digest and size.
@@ -165,7 +165,7 @@ BundleInputFact: struct {
     digest: String,
     bytes: Int,
 
-    to_json_tree: fn(self) -> CanonicalJSON Never! {
+    to_json_tree: fn(self) -> CanonicalJSON {
         pkg_bundle_object(
             [
                 "bytes": pkg_bundle_integer(self.bytes),
@@ -176,7 +176,7 @@ BundleInputFact: struct {
         )
     }
 
-    receipt_json_tree: fn(self) -> CanonicalJSON Never! {
+    receipt_json_tree: fn(self) -> CanonicalJSON {
         pkg_bundle_object(
             [
                 "bytes": pkg_bundle_integer(self.bytes),
@@ -212,8 +212,8 @@ BundlePlan: struct {
     // normalized to four parts; other versions are trimmed.
     from_spec: fn(input: BundleSpec) -> BundlePlan BundleError! {
         ^spec: input
-        spec.version = if spec.target == BundleTarget.WindowsMsix -> pkg_bundle_windows_version(spec.version) else -> spec.version.trim()
-        spec.validate()
+        spec.version = if spec.target == BundleTarget.WindowsMsix { pkg_bundle_windows_version(spec.version)! } else { spec.version.trim() }
+        spec.validate()!
         ^icons: spec.icons
         icons.sort_by(fn(left: BundleIcon, right: BundleIcon) { (left.name <=> right.name).then(left.format.rank() <=> right.format.rank()).then(left.size <=> right.size).then(left.digest() <=> right.digest()) })
         hooks: pkg_bundle_sorted_hooks(spec.signing_hooks)
@@ -230,7 +230,7 @@ BundlePlan: struct {
             .None -> {}
         }
         metadata_bytes: pkg_bundle_canonical_bytes(pkg_bundle_metadata_json(spec, metadata, executable_digest, icons, hooks))
-        ^inputs: [BundleInputFact]{BundleInputFact{role: "executable", path: spec.executable.source, digest: executable_digest, bytes: spec.executable.bytes.len()}}
+        ^inputs: [BundleInputFact]{BundleInputFact{role: "executable", path: spec.executable.source, digest: executable_digest.copy(), bytes: spec.executable.bytes.len()}}
         loop icon in icons {
             if icon.source == {
                 .Val(source) -> {
@@ -250,7 +250,7 @@ BundlePlan: struct {
         }
         inputs.sort_by(fn(left: BundleInputFact, right: BundleInputFact) { (left.role <=> right.role).then(left.path <=> right.path) })
         identifier: spec.metadata.identifier
-        artifact_name: [identifier, spec.target.artifact_suffix()].join("")
+        artifact_name: [identifier.copy(), spec.target.artifact_suffix()].join("")
         ^layout_files: [BundleFile]{}
         ^launch: LaunchDescriptor.new("", "")
         if spec.target == {
@@ -258,7 +258,7 @@ BundlePlan: struct {
                 executable: "usr/bin/{spec.executable.name}"
                 layout_files.push(BundleFile.new("AppRun", BundleFileKind.Launcher, 0o755, pkg_bundle_linux_launcher(spec.executable.name)))
                 layout_files.push(BundleFile.new(executable, BundleFileKind.Executable, 0o755, spec.executable.bytes))
-                icon_name: if icons.len() > 0 -> Val(icons[0].name) else -> None
+                icon_name: if icons.len() > 0 { Val(icons[0].name.copy()) } else { None }
                 layout_files.push(BundleFile.new("usr/share/applications/{identifier}.desktop", BundleFileKind.Manifest, 0o644, pkg_bundle_linux_desktop_file(metadata, icon_name)))
                 layout_files.push(BundleFile.new("usr/share/{identifier}/jet-bundle.json", BundleFileKind.Metadata, 0o644, metadata_bytes))
                 loop icon in icons {
@@ -279,7 +279,7 @@ BundlePlan: struct {
                 root: "{identifier}.app"
                 executable: "{root}/Contents/MacOS/{spec.executable.name}"
                 layout_files.push(BundleFile.new(executable, BundleFileKind.Executable, 0o755, spec.executable.bytes))
-                icon_name: if icons.len() > 0 -> Val("{icons[0].name}.{icons[0].format.extension()}") else -> None
+                icon_name: if icons.len() > 0 { Val("{icons[0].name}.{icons[0].format.extension()}") } else { None }
                 layout_files.push(BundleFile.new("{root}/Contents/Info.plist", BundleFileKind.Manifest, 0o644, pkg_bundle_mac_info_plist(spec, icon_name)))
                 layout_files.push(BundleFile.new("{root}/Contents/Resources/jet-bundle.json", BundleFileKind.Metadata, 0o644, metadata_bytes))
                 loop icon in icons {
@@ -296,7 +296,7 @@ BundlePlan: struct {
             .WindowsMsix -> {
                 executable: pkg_bundle_windows_executable_name(spec.executable.name)
                 layout_files.push(BundleFile.new(executable, BundleFileKind.Executable, 0o755, spec.executable.bytes))
-                logo: if icons.len() > 0 -> Val("Assets/{icons[0].name}.{icons[0].format.extension()}") else -> None
+                logo: if icons.len() > 0 { Val("Assets/{icons[0].name}.{icons[0].format.extension()}") } else { None }
                 layout_files.push(BundleFile.new("AppxManifest.xml", BundleFileKind.Manifest, 0o644, pkg_bundle_windows_manifest(spec, executable, logo)))
                 layout_files.push(BundleFile.new("[Content_Types].xml", BundleFileKind.ContentTypes, 0o644, pkg_bundle_windows_content_types(layout_files)))
                 layout_files.push(BundleFile.new("jet/jet-bundle.json", BundleFileKind.Metadata, 0o644, metadata_bytes))
@@ -332,7 +332,7 @@ BundlePlan: struct {
         }
         ^paths: [String]{}
         loop file in layout_files {
-            if paths.contains(file.path) -> return Err(BundleError.DuplicatePath(file.path))
+            if paths.contains(file.path) { return Err(BundleError.DuplicatePath(file.path)) }
             paths.push(file.path)
         }
         layout_files.sort_by(fn(left: BundleFile, right: BundleFile) { left.path <=> right.path })
@@ -362,71 +362,71 @@ BundlePlan: struct {
     }
 
     // The logical artifact view for callers without a platform transport.
-    emit: fn(self) -> BundleArtifact Never! {
+    emit: fn(self) -> BundleArtifact {
         self.materialized_artifact(self.logical_artifact_sha256(), self.logical_artifact_bytes())
     }
 
     // Digest of the checked plan's sorted file set; a platform adapter may
     // replace it with the digest of its actual transport bytes.
-    logical_artifact_sha256: fn(self) -> String Never! { pkg_bundle_artifact_digest(self.files) }
+    logical_artifact_sha256: fn(self) -> String { pkg_bundle_artifact_digest(self.files) }
 
-    logical_artifact_bytes: fn(self) -> Int Never! {
+    logical_artifact_bytes: fn(self) -> Int {
         ^total: 0
-        loop file in self.files -> total += file.bytes.len()
+        loop file in self.files { total += file.bytes.len() }
         total
     }
 
     // An artifact and typed receipt from an adapter's materialized digest and
     // byte count; the plan stays the semantic authority.
-    materialized_artifact: fn(self, artifact_sha256: String, artifact_bytes: Int) -> BundleArtifact Never! {
+    materialized_artifact: fn(self, artifact_sha256: String, artifact_bytes: Int) -> BundleArtifact {
         receipt: BundleReceipt.from_plan_with_bytes(self, artifact_sha256, artifact_bytes)
         BundleArtifact{
             schema_version: self.schema_version,
             kind: self.kind,
             target: self.target,
-            package: self.package,
-            version: self.version,
-            artifact_name: self.artifact_name,
-            files: self.files,
-            launch: self.launch,
+            package: self.package.copy(),
+            version: self.version.copy(),
+            artifact_name: self.artifact_name.copy(),
+            files: self.files.copy(),
+            launch: self.launch.copy(),
             receipt: receipt,
         }
     }
 
-    file_paths: fn(self) -> [String] Never! {
+    file_paths: fn(self) -> [String] {
         ^paths: [String]{}
-        loop file in self.files -> paths.push(file.path)
+        loop file in self.files { paths.push(file.path.copy()) }
         paths
     }
 
     // `jet-bundle-plan-sha256:<hex>` of the canonical plan.
-    identity_text: fn(self) -> String Never! {
+    identity_text: fn(self) -> String {
         "jet-bundle-plan-sha256:{pkg_sha256_hex(self.canonical_bytes())}"
     }
 
     // Source paths are receipt provenance, not package meaning: the identity
     // keeps role, digest, and byte count so identical inputs from different
     // checkouts produce one cache key.
-    canonical_bytes: fn(self) -> [U8] Never! {
+    canonical_bytes: fn(self) -> [U8] {
         ^canonical: self
         canonical.identity = ""
         canonical.executable_source = ""
         loop index in 0..<canonical.inputs.len() {
             role: canonical.inputs[index].role
-            if role == "executable" || role == "icon" -> canonical.inputs[index].path = ""
+            if role == "executable" || role == "icon" { canonical.inputs[index].path = "" }
         }
         pkg_bundle_canonical_bytes(canonical.to_json_tree())
     }
 
-    json: fn(self) -> String Never! { pkg_bundle_canonical_text(self.to_json_tree()) }
+    json: fn(self) -> String { pkg_bundle_canonical_text(self.to_json_tree()) }
 
-    to_json_tree: fn(self) -> CanonicalJSON Never! {
+    to_json_tree: fn(self) -> CanonicalJSON {
         ^file_values: [CanonicalJSON]{}
-        loop file in self.files -> file_values.push(file.to_json_tree())
+        loop file in self.files { file_values.push(file.to_json_tree()) }
         ^inputs: [CanonicalJSON]{}
-        loop input in self.inputs -> inputs.push(input.to_json_tree())
+        loop input in self.inputs { inputs.push(input.to_json_tree()) }
         ^hooks: [CanonicalJSON]{}
-        loop hook in self.signing_hooks -> hooks.push(pkg_bundle_signing_hook_json(hook))
+        loop hook in self.signing_hooks { hooks.push(pkg_bundle_signing_hook_json(hook)) }
         game: if self.game == {
             .Val(declared) -> pkg_bundle_game_spec_json(declared)
             .None -> CanonicalJSON.Null
@@ -470,21 +470,21 @@ BundleArtifact: struct {
     launch: LaunchDescriptor,
     receipt: BundleReceipt,
 
-    digest: fn(self) -> String Never! { self.receipt.artifact_sha256 }
+    digest: fn(self) -> String { self.receipt.artifact_sha256.copy() }
 
-    byte_count: fn(self) -> Int Never! { self.receipt.artifact_bytes }
+    byte_count: fn(self) -> Int { self.receipt.artifact_bytes }
 
-    file_paths: fn(self) -> [String] Never! {
+    file_paths: fn(self) -> [String] {
         ^paths: [String]{}
-        loop file in self.files -> paths.push(file.path)
+        loop file in self.files { paths.push(file.path.copy()) }
         paths
     }
 
-    canonical_bytes: fn(self) -> [U8] Never! { pkg_bundle_canonical_bytes(self.to_json_tree()) }
+    canonical_bytes: fn(self) -> [U8] { pkg_bundle_canonical_bytes(self.to_json_tree()) }
 
-    json: fn(self) -> String Never! { pkg_bundle_canonical_text(self.to_json_tree()) }
+    json: fn(self) -> String { pkg_bundle_canonical_text(self.to_json_tree()) }
 
-    to_json_tree: fn(self) -> CanonicalJSON Never! {
+    to_json_tree: fn(self) -> CanonicalJSON {
         pkg_bundle_object(
             [
                 "artifact_name": CanonicalJSON.String(self.artifact_name.copy()),
@@ -507,7 +507,7 @@ BundleArtifactStatus: enum {
     Planned,
     Materialized,
 
-    as_str: fn(self) -> String Never! {
+    as_str: fn(self) -> String {
         if self == {
             .Planned -> "planned"
             .Materialized -> "materialized"
@@ -523,7 +523,7 @@ BundleSigningStatus: enum {
     Signed,
     Failed,
 
-    as_str: fn(self) -> String Never! {
+    as_str: fn(self) -> String {
         if self == {
             .NotRequested -> "not-requested"
             .Requested -> "requested"
@@ -541,15 +541,15 @@ BundleSigningFact: struct {
     tool_version: String?,
     diagnostic: String?,
 
-    signed: fn() -> BundleSigningFact Never! {
+    signed: fn() -> BundleSigningFact {
         BundleSigningFact{status: BundleSigningStatus.Signed, tool: None, tool_identity: None, tool_version: None, diagnostic: None}
     }
 
-    failed: fn(diagnostic: String) -> BundleSigningFact Never! {
-        BundleSigningFact{status: BundleSigningStatus.Failed, tool: None, tool_identity: None, tool_version: None, diagnostic: Val(diagnostic)}
+    failed: fn(diagnostic: String) -> BundleSigningFact {
+        BundleSigningFact{status: BundleSigningStatus.Failed, tool: None, tool_identity: None, tool_version: None, diagnostic: Val(diagnostic.copy())}
     }
 
-    with_tool: fn(self, tool: String, tool_identity: String, tool_version: String) -> BundleSigningFact Never! {
+    with_tool: fn(self, tool: String, tool_identity: String, tool_version: String) -> BundleSigningFact {
         ^out: self
         out.tool = Val(tool)
         out.tool_identity = Val(tool_identity)
@@ -557,7 +557,7 @@ BundleSigningFact: struct {
         out
     }
 
-    to_json_tree: fn(self) -> CanonicalJSON Never! {
+    to_json_tree: fn(self) -> CanonicalJSON {
         pkg_bundle_object(
             [
                 "diagnostic": pkg_bundle_optional_receipt_text(self.diagnostic),
@@ -577,7 +577,7 @@ BundleInstallability: enum {
     RequiresSigning,
     NotInstallable,
 
-    as_str: fn(self) -> String Never! {
+    as_str: fn(self) -> String {
         if self == {
             .NotMaterialized -> "not-materialized"
             .Installable -> "installable"
@@ -598,7 +598,7 @@ BundleMaterializerFact: struct {
     mechanism: String,
     policy: String,
 
-    to_json_tree: fn(self) -> CanonicalJSON Never! {
+    to_json_tree: fn(self) -> CanonicalJSON {
         pkg_bundle_object(
             [
                 "authority": CanonicalJSON.String(pkg_bundle_receipt_safe_text(self.authority)),
@@ -620,7 +620,7 @@ BundleFileFact: struct {
     bytes: Int,
     sha256: String,
 
-    receipt_json_tree: fn(self) -> CanonicalJSON Never! {
+    receipt_json_tree: fn(self) -> CanonicalJSON {
         pkg_bundle_object(
             [
                 "bytes": pkg_bundle_integer(self.bytes),
@@ -654,85 +654,85 @@ BundleReceipt: struct {
     materializer: BundleMaterializerFact?,
     signing: BundleSigningFact?,
 
-    from_plan: fn(plan: BundlePlan, artifact_sha256: String) -> BundleReceipt Never! {
+    from_plan: fn(plan: BundlePlan, artifact_sha256: String) -> BundleReceipt {
         BundleReceipt.from_plan_with_bytes(plan, artifact_sha256, plan.logical_artifact_bytes())
     }
 
-    from_plan_with_bytes: fn(plan: BundlePlan, artifact_sha256: String, artifact_bytes: Int) -> BundleReceipt Never! {
+    from_plan_with_bytes: fn(plan: BundlePlan, artifact_sha256: String, artifact_bytes: Int) -> BundleReceipt {
         ^file_facts: [BundleFileFact]{}
         loop file in plan.files {
-            file_facts.push(BundleFileFact{path: file.path, kind: file.kind, mode: file.mode, bytes: file.bytes.len(), sha256: file.digest()})
+            file_facts.push(BundleFileFact{path: file.path.copy(), kind: file.kind, mode: file.mode, bytes: file.bytes.len(), sha256: file.digest()})
         }
         file_facts.sort_by(fn(left: BundleFileFact, right: BundleFileFact) { left.path <=> right.path })
         BundleReceipt{
             schema: PACKAGE_BUNDLE_RECEIPT_SCHEMA,
-            plan_identity: plan.identity,
+            plan_identity: plan.identity.copy(),
             kind: plan.kind,
             target: plan.target,
-            package: plan.package,
-            version: plan.version,
-            executable_source: plan.executable_source,
-            artifact_name: plan.artifact_name,
-            artifact_sha256: artifact_sha256,
+            package: plan.package.copy(),
+            version: plan.version.copy(),
+            executable_source: plan.executable_source.copy(),
+            artifact_name: plan.artifact_name.copy(),
+            artifact_sha256: artifact_sha256.copy(),
             artifact_bytes: artifact_bytes,
             files: file_facts,
-            launch: plan.launch,
-            inputs: plan.inputs,
-            signing_hooks: plan.signing_hooks,
-            updater: plan.updater,
-            game: plan.game,
+            launch: plan.launch.copy(),
+            inputs: plan.inputs.copy(),
+            signing_hooks: plan.signing_hooks.copy(),
+            updater: plan.updater.copy(),
+            game: plan.game.copy(),
             materializer: None,
             signing: None,
         }
     }
 
-    with_materializer: fn(self, materializer: BundleMaterializerFact) -> BundleReceipt Never! {
+    with_materializer: fn(self, materializer: BundleMaterializerFact) -> BundleReceipt {
         ^out: self
         out.materializer = Val(materializer)
         out
     }
 
-    with_signing: fn(self, signing: BundleSigningFact) -> BundleReceipt Never! {
+    with_signing: fn(self, signing: BundleSigningFact) -> BundleReceipt {
         ^out: self
         out.signing = Val(signing)
         out
     }
 
-    record_materializer: fn(^self, materializer: BundleMaterializerFact) Never! {
+    record_materializer: fn(^self, materializer: BundleMaterializerFact) {
         self.materializer = Val(materializer)
     }
 
-    record_signing: fn(^self, signing: BundleSigningFact) Never! { self.signing = Val(signing) }
+    record_signing: fn(^self, signing: BundleSigningFact) { self.signing = Val(signing) }
 
-    artifact_status: fn(self) -> BundleArtifactStatus Never! {
-        if self.materializer == None -> return BundleArtifactStatus.Planned
+    artifact_status: fn(self) -> BundleArtifactStatus {
+        if self.materializer == None { return BundleArtifactStatus.Planned }
         BundleArtifactStatus.Materialized
     }
 
-    signing_status: fn(self) -> BundleSigningStatus Never! {
+    signing_status: fn(self) -> BundleSigningStatus {
         if self.signing == {
             .Val(fact) -> fact.status
-            .None -> if self.signing_hooks.len() == 0 -> BundleSigningStatus.NotRequested else -> BundleSigningStatus.Requested
+            .None -> if self.signing_hooks.len() == 0 { BundleSigningStatus.NotRequested } else { BundleSigningStatus.Requested }
         }
     }
 
-    installability: fn(self) -> BundleInstallability Never! {
-        if self.materializer == None -> return BundleInstallability.NotMaterialized
+    installability: fn(self) -> BundleInstallability {
+        if self.materializer == None { return BundleInstallability.NotMaterialized }
         if self.signing_status() == {
             .Failed -> BundleInstallability.NotInstallable
             .Requested -> BundleInstallability.RequiresSigning
             .Signed -> BundleInstallability.Installable
-            .NotRequested -> if self.target == BundleTarget.WindowsMsix -> BundleInstallability.NotInstallable else -> BundleInstallability.Installable
+            .NotRequested -> if self.target == BundleTarget.WindowsMsix { BundleInstallability.NotInstallable } else { BundleInstallability.Installable }
         }
     }
 
-    to_json_tree: fn(self) -> CanonicalJSON Never! {
+    to_json_tree: fn(self) -> CanonicalJSON {
         ^file_values: [CanonicalJSON]{}
-        loop file in self.files -> file_values.push(file.receipt_json_tree())
+        loop file in self.files { file_values.push(file.receipt_json_tree()) }
         ^inputs: [CanonicalJSON]{}
-        loop input in self.inputs -> inputs.push(input.receipt_json_tree())
+        loop input in self.inputs { inputs.push(input.receipt_json_tree()) }
         ^hooks: [CanonicalJSON]{}
-        loop hook in self.signing_hooks -> hooks.push(pkg_bundle_signing_hook_receipt_json(hook))
+        loop hook in self.signing_hooks { hooks.push(pkg_bundle_signing_hook_receipt_json(hook)) }
         game: if self.game == {
             .Val(declared) -> pkg_bundle_game_spec_receipt_json(declared)
             .None -> CanonicalJSON.Null
@@ -776,69 +776,69 @@ BundleReceipt: struct {
         )
     }
 
-    canonical_bytes: fn(self) -> [U8] Never! { pkg_bundle_canonical_bytes(self.to_json_tree()) }
+    canonical_bytes: fn(self) -> [U8] { pkg_bundle_canonical_bytes(self.to_json_tree()) }
 
-    json: fn(self) -> String Never! { pkg_bundle_canonical_text(self.to_json_tree()) }
+    json: fn(self) -> String { pkg_bundle_canonical_text(self.to_json_tree()) }
 }
 
 // The checked plan for `spec`.
 pkg_package_bundle_plan: fn(spec: BundleSpec) -> BundlePlan BundleError! {
-    BundlePlan.from_spec(spec)
+    BundlePlan.from_spec(spec)!
 }
 
 // The logical artifact of `spec`.
 pkg_emit_package_bundle: fn(spec: BundleSpec) -> BundleArtifact BundleError! {
-    Ok(BundlePlan.from_spec(spec).emit())
+    Ok(BundlePlan.from_spec(spec)!.emit())
 }
 
 // Hooks in the reference's derived order: name, phase, program, arguments,
 // then inputs.
-pkg_bundle_sorted_hooks: fn(hooks: [SigningHook]) -> [SigningHook] Never! {
+pkg_bundle_sorted_hooks: fn(hooks: [SigningHook]) -> [SigningHook] {
     ^sorted: hooks
     sorted.sort_by(fn(left: SigningHook, right: SigningHook) { (left.name <=> right.name).then(left.phase.rank() <=> right.phase.rank()).then(left.program <=> right.program).then(left.args.join(pkg_bundle_nul()) <=> right.args.join(pkg_bundle_nul())).then(pkg_bundle_hook_inputs_key(left.inputs) <=> pkg_bundle_hook_inputs_key(right.inputs)) })
     sorted
 }
 
-pkg_bundle_nul: fn() -> String Never! {
-    String.from_bytes([U8]{U8{0}}) ?? panic("NUL is valid UTF-8")
+pkg_bundle_nul: fn() -> String {
+    String.from_bytes([U8]{U8{0}}) !! panic("NUL is valid UTF-8")
 }
 
-pkg_bundle_hook_inputs_key: fn(inputs: [SigningHookInput]) -> String Never! {
+pkg_bundle_hook_inputs_key: fn(inputs: [SigningHookInput]) -> String {
     ^parts: [String]{}
-    loop input in inputs -> parts.push([input.path, input.digest].join(pkg_bundle_nul()))
+    loop input in inputs { parts.push([input.path.copy(), input.digest.copy()].join(pkg_bundle_nul())) }
     parts.join([pkg_bundle_nul(), pkg_bundle_nul()].join(""))
 }
 
 // Int's canonical decimal text is kept exactly; the CanonicalJSON carrier
 // cannot represent a Float.
-pkg_bundle_integer: fn(value: Int) -> CanonicalJSON Never! { CanonicalJSON.Integer("{value}") }
+pkg_bundle_integer: fn(value: Int) -> CanonicalJSON { CanonicalJSON.Integer("{value}") }
 
-pkg_bundle_canonical_text: fn(value: CanonicalJSON) -> String Never! {
-    String.from_bytes(pkg_bundle_canonical_bytes(value)) ?? panic("canonical bundle JSON is UTF-8")
+pkg_bundle_canonical_text: fn(value: CanonicalJSON) -> String {
+    String.from_bytes(pkg_bundle_canonical_bytes(value)) !! panic("canonical bundle JSON is UTF-8")
 }
 
-pkg_bundle_canonical_bytes: fn(value: CanonicalJSON) -> [U8] Never! { canonical_json_bytes(value) }
+pkg_bundle_canonical_bytes: fn(value: CanonicalJSON) -> [U8] { canonical_json_bytes(value) }
 
-pkg_bundle_object: fn(values: [String:CanonicalJSON]) -> CanonicalJSON Never! {
+pkg_bundle_object: fn(values: [String:CanonicalJSON]) -> CanonicalJSON {
     ^fields: [CanonicalJSONField]{}
-    loop (key, value) in values -> fields.push(CanonicalJSONField{key: key, value: value})
-    canonical_json_object(fields) ?? panic("bundle JSON keys must be unique")
+    loop (key, value) in values { fields.push(CanonicalJSONField{key: key.copy(), value: value.copy()}) }
+    canonical_json_object(fields) !! panic("bundle JSON keys must be unique")
 }
 
-pkg_bundle_optional_text: fn(value: String?) -> CanonicalJSON Never! {
+pkg_bundle_optional_text: fn(value: String?) -> CanonicalJSON {
     if value == {
-        .Val(text) -> CanonicalJSON.String(text)
+        .Val(text) -> CanonicalJSON.String(text.copy())
         .None -> CanonicalJSON.Null
     }
 }
 
-pkg_bundle_texts: fn(values: [String]) -> CanonicalJSON Never! {
+pkg_bundle_texts: fn(values: [String]) -> CanonicalJSON {
     ^items: [CanonicalJSON]{}
-    loop value in values -> items.push(CanonicalJSON.String(value))
+    loop value in values { items.push(CanonicalJSON.String(value.copy())) }
     CanonicalJSON.Array(items)
 }
 
-pkg_bundle_metadata_json: fn(spec: BundleSpec, metadata: BundleMetadata, executable_digest: String, icons: [BundleIcon], hooks: [SigningHook]) -> CanonicalJSON Never! {
+pkg_bundle_metadata_json: fn(spec: BundleSpec, metadata: BundleMetadata, executable_digest: String, icons: [BundleIcon], hooks: [SigningHook]) -> CanonicalJSON {
     ^icon_values: [CanonicalJSON]{}
     loop icon in icons {
         icon_values.push(
@@ -846,7 +846,7 @@ pkg_bundle_metadata_json: fn(spec: BundleSpec, metadata: BundleMetadata, executa
                 [
                     "bytes": pkg_bundle_integer(icon.bytes.len()),
                     "format": CanonicalJSON.String(icon.format.as_str()),
-                    "name": CanonicalJSON.String(icon.name),
+                    "name": CanonicalJSON.String(icon.name.copy()),
                     "sha256": CanonicalJSON.String(icon.digest()),
                     "size": pkg_bundle_integer(icon.size),
                 ],
@@ -854,7 +854,7 @@ pkg_bundle_metadata_json: fn(spec: BundleSpec, metadata: BundleMetadata, executa
         )
     }
     ^hook_values: [CanonicalJSON]{}
-    loop hook in hooks -> hook_values.push(pkg_bundle_signing_hook_json(hook))
+    loop hook in hooks { hook_values.push(pkg_bundle_signing_hook_json(hook)) }
     pkg_bundle_object(
         [
             "categories": pkg_bundle_texts(metadata.categories),
@@ -875,7 +875,7 @@ pkg_bundle_metadata_json: fn(spec: BundleSpec, metadata: BundleMetadata, executa
     )
 }
 
-pkg_bundle_plan_metadata_json: fn(metadata: BundleMetadata) -> CanonicalJSON Never! {
+pkg_bundle_plan_metadata_json: fn(metadata: BundleMetadata) -> CanonicalJSON {
     pkg_bundle_object(
         [
             "categories": pkg_bundle_texts(metadata.categories),
@@ -887,7 +887,7 @@ pkg_bundle_plan_metadata_json: fn(metadata: BundleMetadata) -> CanonicalJSON Nev
     )
 }
 
-pkg_bundle_game_manifest_path: fn(spec: BundleSpec) -> String Never! {
+pkg_bundle_game_manifest_path: fn(spec: BundleSpec) -> String {
     if spec.target == {
         .LinuxAppImage -> "usr/share/{spec.metadata.identifier}/jet-game.json"
         .MacOSApp -> "{spec.metadata.identifier}.app/Contents/Resources/jet-game.json"
@@ -895,7 +895,7 @@ pkg_bundle_game_manifest_path: fn(spec: BundleSpec) -> String Never! {
     }
 }
 
-pkg_bundle_game_asset_path: fn(spec: BundleSpec, path: String) -> String Never! {
+pkg_bundle_game_asset_path: fn(spec: BundleSpec, path: String) -> String {
     if spec.target == {
         .LinuxAppImage -> "usr/share/{spec.metadata.identifier}/assets/{path}"
         .MacOSApp -> "{spec.metadata.identifier}.app/Contents/Resources/assets/{path}"
@@ -903,7 +903,7 @@ pkg_bundle_game_asset_path: fn(spec: BundleSpec, path: String) -> String Never! 
     }
 }
 
-pkg_bundle_game_spec_json: fn(game: GameBundleSpec) -> CanonicalJSON Never! {
+pkg_bundle_game_spec_json: fn(game: GameBundleSpec) -> CanonicalJSON {
     ^assets: [CanonicalJSON]{}
     loop asset in game.assets {
         assets.push(
@@ -911,7 +911,7 @@ pkg_bundle_game_spec_json: fn(game: GameBundleSpec) -> CanonicalJSON Never! {
                 [
                     "bytes": pkg_bundle_integer(asset.bytes.len()),
                     "mode": pkg_bundle_integer(asset.mode),
-                    "path": CanonicalJSON.String(asset.path),
+                    "path": CanonicalJSON.String(asset.path.copy()),
                     "sha256": CanonicalJSON.String(asset.digest()),
                 ],
             ),
@@ -936,7 +936,7 @@ pkg_bundle_game_spec_json: fn(game: GameBundleSpec) -> CanonicalJSON Never! {
     )
 }
 
-pkg_bundle_game_spec_receipt_json: fn(game: GameBundleSpec) -> CanonicalJSON Never! {
+pkg_bundle_game_spec_receipt_json: fn(game: GameBundleSpec) -> CanonicalJSON {
     ^assets: [CanonicalJSON]{}
     loop asset in game.assets {
         assets.push(
@@ -969,14 +969,14 @@ pkg_bundle_game_spec_receipt_json: fn(game: GameBundleSpec) -> CanonicalJSON Nev
     )
 }
 
-pkg_bundle_crash_runtime_text: fn(value: String, receipt: Bool) -> String Never! {
-    if receipt -> pkg_bundle_receipt_safe_text(value) else -> value.copy()
+pkg_bundle_crash_runtime_text: fn(value: String, receipt: Bool) -> String {
+    if receipt { pkg_bundle_receipt_safe_text(value) } else { value.copy() }
 }
 
 // The crash runtime facts; the receipt form redacts sensitive text and
 // source-like paths.
-pkg_bundle_crash_runtime_json: fn(runtime: GameCrashReporterSpec, receipt: Bool) -> CanonicalJSON Never! {
-    retention_path: if receipt -> pkg_bundle_receipt_source(runtime.retention_path) else -> runtime.retention_path
+pkg_bundle_crash_runtime_json: fn(runtime: GameCrashReporterSpec, receipt: Bool) -> CanonicalJSON {
+    retention_path: if receipt { pkg_bundle_receipt_source(runtime.retention_path) } else { runtime.retention_path.copy() }
     pkg_bundle_object(
         [
             "abi": CanonicalJSON.String(pkg_bundle_crash_runtime_text(GAME_CRASH_REPORTER_ABI, receipt)),
@@ -989,7 +989,7 @@ pkg_bundle_crash_runtime_json: fn(runtime: GameCrashReporterSpec, receipt: Bool)
     )
 }
 
-pkg_bundle_game_manifest_json: fn(spec: BundleSpec, game: GameBundleSpec) -> CanonicalJSON Never! {
+pkg_bundle_game_manifest_json: fn(spec: BundleSpec, game: GameBundleSpec) -> CanonicalJSON {
     pkg_bundle_object(
         [
             "game": pkg_bundle_game_spec_json(game),
@@ -1000,10 +1000,10 @@ pkg_bundle_game_manifest_json: fn(spec: BundleSpec, game: GameBundleSpec) -> Can
     )
 }
 
-pkg_bundle_signing_hook_json: fn(hook: SigningHook) -> CanonicalJSON Never! {
+pkg_bundle_signing_hook_json: fn(hook: SigningHook) -> CanonicalJSON {
     ^inputs: [CanonicalJSON]{}
     loop input in hook.inputs {
-        inputs.push(pkg_bundle_object(["digest": CanonicalJSON.String(input.digest), "path": CanonicalJSON.String(input.path)]))
+        inputs.push(pkg_bundle_object(["digest": CanonicalJSON.String(input.digest.copy()), "path": CanonicalJSON.String(input.path.copy())]))
     }
     pkg_bundle_object(
         [
@@ -1019,12 +1019,12 @@ pkg_bundle_signing_hook_json: fn(hook: SigningHook) -> CanonicalJSON Never! {
 // Hook arguments may carry a password, token, or key: the plan keeps the
 // exact declaration for the adapter, the receipt only the argument count and
 // redaction markers.
-pkg_bundle_signing_hook_receipt_json: fn(hook: SigningHook) -> CanonicalJSON Never! {
+pkg_bundle_signing_hook_receipt_json: fn(hook: SigningHook) -> CanonicalJSON {
     ^args: [CanonicalJSON]{}
-    loop _ in hook.args -> args.push(CanonicalJSON.String("<redacted>"))
+    loop _ in hook.args { args.push(CanonicalJSON.String("<redacted>")) }
     ^inputs: [CanonicalJSON]{}
     loop input in hook.inputs {
-        inputs.push(pkg_bundle_object(["digest": CanonicalJSON.String(input.digest), "path": CanonicalJSON.String(pkg_bundle_receipt_source(input.path))]))
+        inputs.push(pkg_bundle_object(["digest": CanonicalJSON.String(input.digest.copy()), "path": CanonicalJSON.String(pkg_bundle_receipt_source(input.path))]))
     }
     pkg_bundle_object(
         [
@@ -1038,63 +1038,63 @@ pkg_bundle_signing_hook_receipt_json: fn(hook: SigningHook) -> CanonicalJSON Nev
     )
 }
 
-pkg_bundle_optional_receipt_url: fn(value: String?) -> CanonicalJSON Never! {
+pkg_bundle_optional_receipt_url: fn(value: String?) -> CanonicalJSON {
     if value == {
         .Val(text) -> CanonicalJSON.String(pkg_bundle_receipt_source(text))
         .None -> CanonicalJSON.Null
     }
 }
 
-pkg_bundle_optional_receipt_text: fn(value: String?) -> CanonicalJSON Never! {
+pkg_bundle_optional_receipt_text: fn(value: String?) -> CanonicalJSON {
     if value == {
         .Val(text) -> CanonicalJSON.String(pkg_bundle_receipt_safe_text(text))
         .None -> CanonicalJSON.Null
     }
 }
 
-pkg_bundle_receipt_safe_text: fn(value: String) -> String Never! {
-    if pkg_bundle_contains_sensitive_marker(value) -> return "<redacted>"
+pkg_bundle_receipt_safe_text: fn(value: String) -> String {
+    if pkg_bundle_contains_sensitive_marker(value) { return "<redacted>" }
     value.copy()
 }
 
 // A source path or URL; credentials, queries, and fragments are redacted.
-pkg_bundle_receipt_source: fn(value: String) -> String Never! {
-    if value.contains("@") || value.contains("?") || value.contains("#") -> return "<redacted>"
+pkg_bundle_receipt_source: fn(value: String) -> String {
+    if value.contains("@") || value.contains("?") || value.contains("#") { return "<redacted>" }
     pkg_bundle_receipt_safe_text(value)
 }
 
-pkg_bundle_contains_sensitive_marker: fn(value: String) -> Bool Never! {
+pkg_bundle_contains_sensitive_marker: fn(value: String) -> Bool {
     lower: pkg_ascii_lower(value)
     markers: [String]{"password", "passphrase", "secret", "credential", "api-key", "apikey", "authorization", "bearer "}
     loop marker in markers {
-        if lower.contains(marker) -> return true
+        if lower.contains(marker) { return true }
     }
     false
 }
 
 // SHA-256 over the path-sorted files, each framed as path, kind, 32-bit mode,
 // and payload.
-pkg_bundle_artifact_digest: fn(bundle_files: [BundleFile]) -> String Never! {
+pkg_bundle_artifact_digest: fn(bundle_files: [BundleFile]) -> String {
     ^ordered: bundle_files
     ordered.sort_by(fn(left: BundleFile, right: BundleFile) { left.path <=> right.path })
     ^bytes: "jet-package-artifact-v1".bytes()
     bytes.push(U8{0})
     loop file in ordered {
-        pkg_bundle_frame(bytes, file.path.bytes())
-        pkg_bundle_frame(bytes, file.kind.as_str().bytes())
-        pkg_bundle_push_big_endian(bytes, file.mode, 4)
-        pkg_bundle_frame(bytes, file.bytes)
+        pkg_bundle_frame(^bytes, file.path.bytes())
+        pkg_bundle_frame(^bytes, file.kind.as_str().bytes())
+        pkg_bundle_push_big_endian(^bytes, file.mode, 4)
+        pkg_bundle_frame(^bytes, file.bytes)
     }
     pkg_sha256_hex(bytes)
 }
 
 // A 64-bit big-endian length, then the value.
-pkg_bundle_frame: fn(out: ^[U8], value: [U8]) Never! {
-    pkg_bundle_push_big_endian(out, value.len(), 8)
-    loop byte in value -> out.push(byte)
+pkg_bundle_frame: fn(out: ^[U8], value: [U8]) {
+    pkg_bundle_push_big_endian(^out, value.len(), 8)
+    loop byte in value { out.push(byte) }
 }
 
-pkg_bundle_push_big_endian: fn(out: ^[U8], value: Int, width: Int) Never! {
+pkg_bundle_push_big_endian: fn(out: ^[U8], value: Int, width: Int) {
     ^shift: (width - 1) * 8
     loop shift >= 0 {
         out.push(U8{((value >> shift)) & 255})
@@ -1102,16 +1102,16 @@ pkg_bundle_push_big_endian: fn(out: ^[U8], value: Int, width: Int) Never! {
     }
 }
 
-pkg_bundle_linux_launcher: fn(executable: String) -> [U8] Never! {
+pkg_bundle_linux_launcher: fn(executable: String) -> [U8] {
     quoted: pkg_bundle_shell_double_quote(executable)
     "#!/bin/sh\nset -eu\nHERE=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec \"$HERE/usr/bin/{quoted}\" \"$@\"\n".bytes()
 }
 
-pkg_bundle_shell_double_quote: fn(value: String) -> String Never! {
+pkg_bundle_shell_double_quote: fn(value: String) -> String {
     value.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$").replace("`", "\\`")
 }
 
-pkg_bundle_linux_desktop_file: fn(metadata: BundleMetadata, icon_name: String?) -> [U8] Never! {
+pkg_bundle_linux_desktop_file: fn(metadata: BundleMetadata, icon_name: String?) -> [U8] {
     ^lines: [String]{"[Desktop Entry]", "Type=Application", "Version=1.0", "Name={pkg_bundle_desktop_escape(metadata.display_name)}", "Exec=AppRun"}
     if icon_name == {
         .Val(icon) -> { lines.push("Icon={pkg_bundle_desktop_escape(icon)}") }
@@ -1121,15 +1121,15 @@ pkg_bundle_linux_desktop_file: fn(metadata: BundleMetadata, icon_name: String?) 
         lines.push("Comment={pkg_bundle_desktop_escape(metadata.description)}")
     }
     lines.push("Terminal=false")
-    if metadata.categories.len() > 0 -> lines.push("Categories={metadata.categories.join(";")};")
+    if metadata.categories.len() > 0 { lines.push("Categories={metadata.categories.join(";")};") }
     "{lines.join("\n")}\n".bytes()
 }
 
-pkg_bundle_desktop_escape: fn(value: String) -> String Never! {
+pkg_bundle_desktop_escape: fn(value: String) -> String {
     value.replace("\\", "\\\\").replace("\n", "\\n")
 }
 
-pkg_bundle_mac_info_plist: fn(spec: BundleSpec, icon_name: String?) -> [U8] Never! {
+pkg_bundle_mac_info_plist: fn(spec: BundleSpec, icon_name: String?) -> [U8] {
     ^lines: [String]{
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
         "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">",
@@ -1151,13 +1151,13 @@ pkg_bundle_mac_info_plist: fn(spec: BundleSpec, icon_name: String?) -> [U8] Neve
     "{lines.join("\n")}\n".bytes()
 }
 
-pkg_bundle_windows_executable_name: fn(name: String) -> String Never! {
-    if pkg_ascii_lower(name).ends_with(".exe") -> return name.copy()
+pkg_bundle_windows_executable_name: fn(name: String) -> String {
+    if pkg_ascii_lower(name).ends_with(".exe") { return name.copy() }
     "{name}.exe"
 }
 
 // The AppxManifest; the version is already normalized by the plan.
-pkg_bundle_windows_manifest: fn(spec: BundleSpec, executable: String, logo: String?) -> [U8] Never! {
+pkg_bundle_windows_manifest: fn(spec: BundleSpec, executable: String, logo: String?) -> [U8] {
     display: pkg_bundle_xml_escape(spec.metadata.display_name)
     publisher: pkg_bundle_xml_escape(spec.metadata.publisher)
     ^parts: [String]{
@@ -1185,13 +1185,13 @@ pkg_bundle_windows_manifest: fn(spec: BundleSpec, executable: String, logo: Stri
 }
 
 // One `Default` per distinct lowercase file extension, in byte order.
-pkg_bundle_windows_content_types: fn(bundle_files: [BundleFile]) -> [U8] Never! {
+pkg_bundle_windows_content_types: fn(bundle_files: [BundleFile]) -> [U8] {
     ^extensions: [String]{}
     loop file in bundle_files {
-        name: file.path.cut_last("/")?.after ?? file.path
+        name: file.path.cut_last("/")?.after ?? file.path.copy()
         extension: name.cut_last(".")?.after ?? ""
         lower: pkg_ascii_lower(extension)
-        if lower != "" && !extensions.contains(lower) -> extensions.push(lower)
+        if lower != "" && !extensions.contains(lower) { extensions.push(lower) }
     }
     extensions.sort()
     ^parts: [String]{"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"}
@@ -1214,12 +1214,12 @@ pkg_bundle_windows_content_types: fn(bundle_files: [BundleFile]) -> [U8] Never! 
 
 // A SHA-256 hex digest as standard padded base64; text that is not hex is
 // returned unchanged.
-pkg_bundle_sha256_base64: fn(digest: String) -> String Never! {
-    decoded: hex.decode(digest) ?? return digest
+pkg_bundle_sha256_base64: fn(digest: String) -> String {
+    decoded: hex.decode(digest) !! return digest
     base64.encode(decoded)
 }
 
-pkg_bundle_windows_block_map: fn(bundle_files: [BundleFile]) -> [U8] Never! {
+pkg_bundle_windows_block_map: fn(bundle_files: [BundleFile]) -> [U8] {
     ^parts: [String]{"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<BlockMap xmlns=\"http://schemas.microsoft.com/appx/2010/blockmap\" HashMethod=\"http://www.w3.org/2001/04/xmlenc#sha256\">"}
     loop file in bundle_files {
         parts.push("<File Name=\"{pkg_bundle_xml_escape(file.path)}\" Size=\"{file.bytes.len()}\"><Block Hash=\"{pkg_bundle_sha256_base64(file.digest())}\" /></File>")
@@ -1228,6 +1228,6 @@ pkg_bundle_windows_block_map: fn(bundle_files: [BundleFile]) -> [U8] Never! {
     parts.join("").bytes()
 }
 
-pkg_bundle_xml_escape: fn(value: String) -> String Never! {
+pkg_bundle_xml_escape: fn(value: String) -> String {
     value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
 }

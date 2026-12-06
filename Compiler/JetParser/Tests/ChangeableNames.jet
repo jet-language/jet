@@ -4,21 +4,21 @@
 use jet_parser.[JetFormatResult, jet_format_source]
 
 // Why a format failed: its diagnostics, or the meaning it would change.
-changeable_names_why: fn(result: JetFormatResult) -> String Never! {
-    ^why: result.structure_change ?? ""
-    loop diagnostic in result.diagnostics -> why = "{why}\n{diagnostic.code}: {diagnostic.what}"
+changeable_names_why: fn(result: JetFormatResult) -> String {
+    ^why: result.structure_change.copy() ?? ""
+    loop diagnostic in result.diagnostics { why = "{why}\n{diagnostic.code}: {diagnostic.what}" }
     why
 }
 
-changeable_names_keep: fn(name: String, source: String) Never! {
+changeable_names_keep: fn(name: String, source: String) {
     kept: jet_format_source(source, false)
-    if !kept.ok -> panic("changeable names: {name}: does not format: {changeable_names_why(kept)}")
+    if !kept.ok { panic("changeable names: {name}: does not format: {changeable_names_why(kept)}") }
     if kept.text != source {
         panic("changeable names: {name}: formatted to\n{kept.text}\nexpected\n{source}")
     }
 }
 
-changeable_names_refuse: fn(name: String, source: String) Never! {
+changeable_names_refuse: fn(name: String, source: String) {
     if jet_format_source(source, false).ok {
         panic("changeable names: {name}: the retired spelling still parses")
     }
@@ -44,13 +44,13 @@ changeable_names_refuse: fn(name: String, source: String) Never! {
 
 #Test("changeable state loop names") {
     changeable_names_keep("state loop", "run: fn() -> Int {{\n    ^total: 0\n    loop ^i: 0, i < 3 {{\n        total += i\n        i += 1\n    }}\n    total\n}}\n")
-    changeable_names_keep("collecting state loop", "run: fn() -> [Int] {{\n    squares: loop ^i: 0, i < 3, i += 1 -> i * i\n    squares\n}}\n")
+    changeable_names_keep("collecting state loop", "run: fn() -> [Int] {{\n    squares: [loop ^i: 0, i < 3, i += 1 {{ i * i }}]\n    squares\n}}\n")
 }
 
 #Test("write windows") {
     changeable_names_keep("binding window", "run: fn(xs: ^[Int]) {{\n    slot: xs[0].in_place()\n    slot = 2\n}}\n")
     changeable_names_keep("match subject", "Shape: enum {{\n    Dot(Int),\n    Line(Int),\n}}\n\nrun: fn(shape: ^Shape) {{\n    if shape.in_place() == {{\n        .Dot(size) -> {{ size += 1 }}\n        .Line(size) -> size += 2\n    }}\n}}\n")
-    changeable_names_keep("loop source", "run: fn(xs: ^[Int]) {{\n    loop x in xs.in_place() -> x += 1\n}}\n")
+    changeable_names_keep("loop source", "run: fn(xs: ^[Int]) {{\n    loop x in xs.in_place() {{ x += 1 }}\n}}\n")
 }
 
 #Test("marks that stay marks") {
@@ -65,10 +65,10 @@ changeable_names_refuse: fn(name: String, source: String) Never! {
 
 #Test("a window is never a changeable name") {
     formatted: jet_format_source("run: fn(xs: ^[Int]) {{\n    ^slot: xs[0].in_place()\n}}\n", false)
-    if formatted.ok -> panic("changeable names: `^slot: xs[0].in_place()` parsed")
+    if formatted.ok { panic("changeable names: `^slot: xs[0].in_place()` parsed") }
     ^reported: false
     loop diagnostic in formatted.diagnostics {
-        if diagnostic.what.contains("write window can't be a changeable name") -> reported = true
+        if diagnostic.what.contains("write window can't be a changeable name") { reported = true }
     }
     if !reported {
         panic("changeable names: `^slot: xs[0].in_place()` did not report the marked window: {changeable_names_why(formatted)}")

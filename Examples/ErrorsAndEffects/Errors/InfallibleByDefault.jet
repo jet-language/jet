@@ -1,0 +1,80 @@
+// A function that writes no failure contract can't fail: its calls take no
+// `!`. One that can fail says so: `-> T E!` names the errors, and `Err!`
+// (`-> T Err!`, or a unit `fn(…) Err!`) leaves them unnamed, so the compiler
+// infers them from the body. Only the program's `run` and a test body keep
+// the general `Err` without writing it.
+// An `#Error` shows to callers only through its own `impl Display`.
+#Error
+ParseError: enum {
+    Empty,
+    Unknown(String),
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .Empty -> "no words"
+                .Unknown(word) -> "unknown word `{word}`"
+            }
+        }
+    }
+}
+
+// No contract: this function permits no errors.
+twice: fn(n: Int) -> Int {
+    n * 2
+}
+
+// A named contract.
+digit: fn(word: String) -> Int ParseError! {
+    if word == {
+        "one" -> Ok(1)
+        "two" -> Ok(2)
+        "three" -> Ok(3)
+        else -> Err(ParseError.Unknown(word.copy()))
+    }
+}
+
+// `Err!`: the failures of `digit` and the `Empty` case pass up, inferred.
+number: fn(words: [String]) -> Int Err! {
+    if words.len() == 0 { return Err(ParseError.Empty) }
+    ^total: 0
+    loop word in words {
+        total = total * 10 + digit(word)!
+    }
+    total
+}
+
+// A unit body with `Err!`.
+announce: fn(words: [String]) Err! {
+    print("parsed {number(words)!}")
+}
+
+// `Err!` over a body that can't fail infers no errors.
+plain: fn(n: Int) -> Int Err! {
+    twice(n) + 1
+}
+
+// A function type has no body: its `Err!` passes any error, and the
+// inferred errors of `number` pass as `Err` there.
+parse_with: fn(parse: fn([String]) -> Int Err!, words: [String]) -> Int {
+    parse(words) !! -1
+}
+
+run: fn() {
+    print(twice(21))
+    print(plain(4))
+    print(number(["one", "two", "three"]) !! -1)
+    print(number([String]{}) !! -1)
+    // The inferred set is precise: a match over it names each case.
+    if number(["one", "ten"]) == {
+        .Ok(n) -> print("parsed {n}")
+        .Err(.Empty) -> print("failed: empty")
+        .Err(.Unknown(word)) -> print("failed: unknown {word}")
+    }
+    print(parse_with(fn(words) { number(words)! }, ["two", "two"]))
+    print(parse_with(fn(words) { number(words)! }, ["two", "six"]))
+    announce(["three", "one"]) !! print("announce failed")
+    announce([String]{}) !! print("announce failed: {err}")
+    // `run` keeps the general `Err` when it writes no contract.
+    announce(["two"])!
+}

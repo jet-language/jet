@@ -1,15 +1,25 @@
 use {
     service: core.service
+    tasks: core.tasks
     testing: core.testing
-    time: core.time
 }
 
-worker: fn() {}
+WorkerState: struct {
+    entered: tasks.Semaphore,
+    gate: tasks.Semaphore,
+    out: Sender<String>,
+}
 
-receipt_id: fn(receipt: ^^Delivery) -> Delivery { return receipt }
+worker: fn(state: ^WorkerState, message: String) {
+    state.entered.release()
+    _: state.gate.acquire()
+    state.out.send(message.copy()) !! {}
+}
+
+receipt_id: fn(receipt: ^^Delivery) -> Delivery { receipt }
 
 receipt_kind: fn(receipt: ^^Delivery) -> String {
-    state: receipt.status() ?? panic("status")
+    state: receipt.status() !! panic("status")
     if state == {
         .Pending -> { return "pending" }
         .Accepted -> { return "accepted" }
@@ -18,25 +28,40 @@ receipt_kind: fn(receipt: ^^Delivery) -> String {
         .DeadLettered -> { return "dead" }
         .Canceled -> { return "canceled" }
     }
-    return "unknown"
+    "unknown"
 }
 
 run: fn() {
-    ^temp: testing.temp_dir("runtime-handoff-pending")
+    entered: tasks.Semaphore.new(0)
+    gate: tasks.Semaphore.new(0)
+    { sender: tx, receiver: rx }: channel<String>()
+    temp: testing.temp_dir("runtime-handoff-pending")
     store: Path.from(temp).join("authority.log").to_string()
-    retention: Duration.seconds(86400) ?? panic("retention")
-    ^runtime: service.runtime(store, retention: retention)
+    retention: Duration.seconds(86400) !! panic("retention")
+    runtime: service.runtime(store, retention: retention)
     ^tree: service.tree("runtime-handoff-pending")
-    endpoint: tree.mailbox_worker("api", worker, capacity: 1) ?? panic("worker")
-    tree.start() ?? panic("start")
+    endpoint: tree.stateful_worker("api", worker, state: WorkerState{entered: entered.copy(), gate: gate.copy(), out: tx}, capacity: 1) !! panic("worker")
+    tree.start() !! panic("start")
 
-    receipt: runtime.send(endpoint, "pending", key: "pending") ?? panic("send")
+    // Hold capacity-1 mailbox full so the durable receipt stays Accepted until released.
+    tree.send(endpoint, "hold-1") !! panic("hold-1")
+    _: entered.acquire()
+    tree.send(endpoint, "hold-2") !! panic("hold-2")
+
+    receipt: runtime.send(endpoint, "pending", key: "pending") !! panic("send")
     id: receipt_id(receipt.copy())
     print("sent:{receipt_kind(receipt)}")
-    print("handoff:{tree.handoff_generation() ?? panic("handoff")}")
-    print("receipt:{tree.upgrade_receipt() ?? panic("receipt")}")
-    print("received:{tree.receive(endpoint) ?? panic("receive")}")
-    runtime.commit(id) ?? panic("commit")
-    print("next:{tree.handoff_generation() ?? panic("next handoff")}")
-    tree.stop() ?? panic("stop")
+    print("handoff:{tree.handoff_generation() !! panic("handoff")}")
+    print("receipt:{tree.upgrade_receipt() !! panic("receipt")}")
+    gate.release()
+    _: rx.receive() !! panic("hold-1 receive")
+    _: entered.acquire()
+    gate.release()
+    _: rx.receive() !! panic("hold-2 receive")
+    _: entered.acquire()
+    gate.release()
+    print("received:{rx.receive() !! panic("receive")}")
+    runtime.commit(id) !! panic("commit")
+    print("next:{tree.handoff_generation() !! panic("next handoff")}")
+    tree.stop() !! panic("stop")
 }

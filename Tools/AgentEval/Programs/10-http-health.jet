@@ -1,6 +1,6 @@
 package: {
     name: "10-http-health"
-    authority: { allow: [Exec.Args, FS.Read, Mem.Alloc, Mem.Rc, Net, Time, Time.Wait] }
+    authority: { allow: [Exec.Args, FS.Read, Net, Time] }
 }
 
 use {
@@ -16,12 +16,11 @@ State: struct {
 
 run: fn() (HTTPError | IOError | NetError)! {
     port: process.args().get(0) ?? "18080"
-    listener: net.tcp_listen("127.0.0.1:{port}")
+    listener: net.tcp_listen("127.0.0.1:{port}")!
     state: Shared{State{done: false}}
     mux: web.app()
     mux.get("/health", fn(_req: HTTPRequest) { Ok(server.response(200, "{{\"status\":\"ok\"}}").header("content-type", "application/json")) })
-    mux.get("/hello/:name", fn(req: HTTPRequest) {
-        name: req.param("name") ?? ""
+    mux.get("/hello/:name", fn(name: String) {
         Ok(server.response(200, "Hello, {name}").header("content-type", "text/plain"))
     })
     mux.get("/shutdown", fn(_req: HTTPRequest) {
@@ -29,7 +28,7 @@ run: fn() (HTTPError | IOError | NetError)! {
         Ok(server.response(200, "{{\"bye\":true}}"))
     })
     loop {
-        if state.done -> break
-        mux.serve_once(listener) ?? panic("serve failed")
+        if state.done { break }
+        mux.serve_once(listener) !! panic("serve failed")
     }
 }

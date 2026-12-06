@@ -1,15 +1,16 @@
 // Private persistence error owner follows the ratified 13-case VaultError order.
-// Crypto stores Core CryptoError's INLINE I64 discriminant, not a text owner or
-// runtime carrier. IO/Internal alone own provider-redacted Text payloads.
+// Crypto stores Core CryptoError's INLINE I64 discriminant in FIRST's first
+// word. IO/Internal alone hold provider-redacted String values: IO's
+// operation and path in FIRST and SECOND, Internal's incident id in FIRST.
 // Searches of all refs for vault_record_hash found no reusable Jet codec;
 // 5933a61b2/d587c4035 contain only the public facade and vault_02 state/Linux.
-VAULT_ERROR_BYTES: I64{24}
+VAULT_ERROR_BYTES: I64{56}
 
 VAULT_ERROR_TAG: I64{0}
 
 VAULT_ERROR_FIRST: I64{8}
 
-VAULT_ERROR_SECOND: I64{16}
+VAULT_ERROR_SECOND: I64{32}
 
 VAULT_CRYPTO_OPEN_FAILED: I64{0}
 
@@ -64,8 +65,8 @@ vault_error_tag: fn(error: I64) -> I64 {
     kind
 }
 
-// Unit variants ignore both payloads; Crypto borrows an inline discriminant;
-// IO takes operation/redacted-path, Internal takes its incident identifier.
+// Unit variants ignore both payloads; Crypto takes an inline discriminant;
+// IO clones the borrowed operation/redacted-path, Internal its incident id.
 vault_error_new: fn(kind: I64, first: I64, second: I64) -> I64 {
     if (kind < I64{0} || kind > I64{12}) { panic("record variant index out of range") }
     if (kind == I64{10} && (first < VAULT_CRYPTO_OPEN_FAILED || first > VAULT_CRYPTO_UNAVAILABLE)) {
@@ -73,13 +74,22 @@ vault_error_new: fn(kind: I64, first: I64, second: I64) -> I64 {
     }
     result: jet_rt_alloc(VAULT_ERROR_BYTES, I64{8})
     rt_text_store(wrapping(result + VAULT_ERROR_TAG), kind)
-    rt_text_store(wrapping(result + VAULT_ERROR_FIRST), if (kind == I64{10}) -> first else if (kind >= I64{11}) -> jet_rt_string_clone(first) else -> I64{0})
-    rt_text_store(wrapping(result + VAULT_ERROR_SECOND), if (kind == I64{11}) -> jet_rt_string_clone(second) else -> I64{0})
+    if (kind >= I64{11}) {
+        jet_rt_string_clone_into(wrapping(result + VAULT_ERROR_FIRST), first)
+    } else {
+        rt_text_store(wrapping(result + VAULT_ERROR_FIRST), if (kind == I64{10}) { first } else { I64{0} })
+    }
+    if (kind == I64{11}) {
+        jet_rt_string_clone_into(wrapping(result + VAULT_ERROR_SECOND), second)
+    } else {
+        rt_text_store(wrapping(result + VAULT_ERROR_SECOND), I64{0})
+    }
     result
 }
 
 vault_error_clone: fn(error: I64) -> I64 {
-    vault_error_new(vault_error_tag(error), rt_text_word(wrapping(error + VAULT_ERROR_FIRST)), rt_text_word(wrapping(error + VAULT_ERROR_SECOND)))
+    kind: vault_error_tag(error)
+    vault_error_new(kind, if (kind >= I64{11}) { wrapping(error + VAULT_ERROR_FIRST) } else { rt_text_word(wrapping(error + VAULT_ERROR_FIRST)) }, wrapping(error + VAULT_ERROR_SECOND))
 }
 
 vault_error_drop: fn(error: I64) {
@@ -87,8 +97,8 @@ vault_error_drop: fn(error: I64) {
         return
     }
     kind: vault_error_tag(error)
-    if (kind >= I64{11}) { jet_rt_string_drop(rt_text_word(wrapping(error + VAULT_ERROR_FIRST))) }
-    if (kind == I64{11}) { jet_rt_string_drop(rt_text_word(wrapping(error + VAULT_ERROR_SECOND))) }
+    if (kind >= I64{11}) { jet_rt_string_drop(wrapping(error + VAULT_ERROR_FIRST)) }
+    if (kind == I64{11}) { jet_rt_string_drop(wrapping(error + VAULT_ERROR_SECOND)) }
     jet_rt_free(error, VAULT_ERROR_BYTES, I64{8})
 }
 
@@ -100,16 +110,16 @@ vault_error_drop: fn(error: I64) {
     rt_text_word(wrapping(value + VAULT_ERROR_FIRST))
 }
 
-#Export(c) jet_rt_record_get_core_vault_error_io_operation: fn(value: I64) -> I64 {
-    jet_rt_string_clone(rt_text_word(wrapping(value + VAULT_ERROR_FIRST)))
+#Export(c) jet_rt_record_get_core_vault_error_io_operation_into: fn(out: I64, value: I64) {
+    jet_rt_string_clone_into(out, wrapping(value + VAULT_ERROR_FIRST))
 }
 
-#Export(c) jet_rt_record_get_core_vault_error_io_redacted_path: fn(value: I64) -> I64 {
-    jet_rt_string_clone(rt_text_word(wrapping(value + VAULT_ERROR_SECOND)))
+#Export(c) jet_rt_record_get_core_vault_error_io_redacted_path_into: fn(out: I64, value: I64) {
+    jet_rt_string_clone_into(out, wrapping(value + VAULT_ERROR_SECOND))
 }
 
-#Export(c) jet_rt_record_get_core_vault_error_internal_incident_id: fn(value: I64) -> I64 {
-    jet_rt_string_clone(rt_text_word(wrapping(value + VAULT_ERROR_FIRST)))
+#Export(c) jet_rt_record_get_core_vault_error_internal_incident_id_into: fn(out: I64, value: I64) {
+    jet_rt_string_clone_into(out, wrapping(value + VAULT_ERROR_FIRST))
 }
 
 #Export(c) jet_rt_handle_clone_core_vault_error: fn(value: I64) -> I64 { vault_error_clone(value) }
@@ -118,15 +128,15 @@ vault_error_drop: fn(error: I64) {
 
 vault_error_equal: fn(left: I64, right: I64) -> Bool {
     kind: vault_error_tag(left)
-    if kind != vault_error_tag(right) -> return false
+    if kind != vault_error_tag(right) { return false }
     if (kind == I64{10}) {
         return rt_text_word(wrapping(left + VAULT_ERROR_FIRST)) == rt_text_word(wrapping(right + VAULT_ERROR_FIRST))
     }
-    if (kind >= I64{11} && !jet_rt_string_eq(rt_text_word(wrapping(left + VAULT_ERROR_FIRST)), rt_text_word(wrapping(right + VAULT_ERROR_FIRST)))) {
+    if (kind >= I64{11} && !jet_rt_string_eq(wrapping(left + VAULT_ERROR_FIRST), wrapping(right + VAULT_ERROR_FIRST))) {
         return false
     }
     if (kind == I64{11}) {
-        return jet_rt_string_eq(rt_text_word(wrapping(left + VAULT_ERROR_SECOND)), rt_text_word(wrapping(right + VAULT_ERROR_SECOND)))
+        return jet_rt_string_eq(wrapping(left + VAULT_ERROR_SECOND), wrapping(right + VAULT_ERROR_SECOND))
     }
     true
 }
@@ -206,17 +216,17 @@ vault_error_display: fn(error: I64) -> I64 {
         }
         (kind == I64{11}) -> {
             rt_text_push_word(target, I64{35684407927158}, I64{6})
-            jet_rt_string_builder_push(target, rt_text_word(wrapping(error + VAULT_ERROR_FIRST)))
+            jet_rt_string_builder_push(target, wrapping(error + VAULT_ERROR_FIRST))
             rt_text_push_word(target, I64{2334102023183623712}, I64{8})
             rt_text_push_word(target, I64{2126945}, I64{3})
-            jet_rt_string_builder_push(target, rt_text_word(wrapping(error + VAULT_ERROR_SECOND)))
+            jet_rt_string_builder_push(target, wrapping(error + VAULT_ERROR_SECOND))
         }
         else -> {
             jet_rt_string_builder_push(target, rt_static_text("internal vault failure; incident "))
-            jet_rt_string_builder_push(target, rt_text_word(wrapping(error + VAULT_ERROR_FIRST)))
+            jet_rt_string_builder_push(target, wrapping(error + VAULT_ERROR_FIRST))
         }
     }
-    jet_rt_string_builder_finish(target)
+    target
 }
 
 vault_error_debug: fn(error: I64) -> I64 {
@@ -230,17 +240,17 @@ vault_error_debug: fn(error: I64) -> I64 {
     } else if (kind == I64{11}) {
         rt_text_push_word(target, I64{7021786302599166752}, I64{8})
         rt_text_push_word(target, I64{35435332987252}, I64{6})
-        rt_text_push_rust_debug_str(target, rt_text_word(wrapping(error + VAULT_ERROR_FIRST)))
+        rt_text_push_rust_debug_str(target, wrapping(error + VAULT_ERROR_FIRST))
         jet_rt_string_builder_push(target, rt_static_text(", redacted_path: "))
-        rt_text_push_rust_debug_str(target, rt_text_word(wrapping(error + VAULT_ERROR_SECOND)))
+        rt_text_push_rust_debug_str(target, wrapping(error + VAULT_ERROR_SECOND))
         rt_text_push_word(target, I64{32032}, I64{2})
     } else if (kind == I64{12}) {
         rt_text_push_word(target, I64{7235423602208701216}, I64{8})
         rt_text_push_word(target, I64{2322278961598721637}, I64{8})
-        rt_text_push_rust_debug_str(target, rt_text_word(wrapping(error + VAULT_ERROR_FIRST)))
+        rt_text_push_rust_debug_str(target, wrapping(error + VAULT_ERROR_FIRST))
         rt_text_push_word(target, I64{32032}, I64{2})
     }
-    jet_rt_string_builder_finish(target)
+    target
 }
 
 // The JVLT2 payload domain is synthesized in borrowed scratch, not copied
@@ -255,22 +265,24 @@ vault_payload_hash: fn(payload: I64, length: I64, digest: I64, scratch: I64) {
 }
 
 // Historical pair codec. Wire buffers use the E4 raw-byte header privately (not
-// exposed as UTF-8 Text). Pairs own a native [(Text,Text)] with the
-// canonical 16-byte pair stride.
-VAULT_PAIR_BYTES: I64{16}
+// exposed as UTF-8 Text). Pairs own a native [(Text,Text)]: the name as a
+// 24-byte String value at 0, the value as one at VAULT_PAIR_VALUE.
+VAULT_PAIR_BYTES: I64{48}
 
-vault_utf8_valid: fn(data: I64, length: I64) -> Bool {
+VAULT_PAIR_VALUE: I64{24}
+
+vault_utf8_valid: fn(data_value: I64, length: I64) -> Bool {
     ^at: I64{0}
     loop at < length {
-        width: rt_text_valid_width(wrapping(data + at), length - at, I64{1})
+        width: rt_text_valid_width(wrapping(data_value + at), length - at, I64{1})
         if (width <= I64{0}) { return false }
         at += width
     }
     true
 }
 
-vault_u32: fn(data: I64) -> I64 {
-    rt_text_byte(data) | (rt_text_byte(wrapping(data + I64{1})) << I64{8}) | (rt_text_byte(wrapping(data + I64{2})) << I64{16}) | (rt_text_byte(wrapping(data + I64{3})) << I64{24})
+vault_u32: fn(data_value: I64) -> I64 {
+    rt_text_byte(data_value) | (rt_text_byte(wrapping(data_value + I64{1})) << I64{8}) | (rt_text_byte(wrapping(data_value + I64{2})) << I64{16}) | (rt_text_byte(wrapping(data_value + I64{3})) << I64{24})
 }
 
 vault_put_u32: fn(target: I64, value: I64) {
@@ -282,13 +294,12 @@ vault_put_u32: fn(target: I64, value: I64) {
 
 vault_encode_pairs: fn(pairs: I64) -> I64 {
     count: rt_text_word(wrapping(pairs + DATA_SEQUENCE_LENGTH))
-    data: rt_text_word(wrapping(pairs + DATA_SEQUENCE_DATA))
+    data_value: rt_text_word(wrapping(pairs + DATA_SEQUENCE_DATA))
     ^length: I64{4}
     ^at: I64{0}
     loop at < count {
-        pair: data + at * VAULT_PAIR_BYTES
-        key: rt_text_word(pair)
-        value: rt_text_word(wrapping(pair + I64{8}))
+        key: data_value + at * VAULT_PAIR_BYTES
+        value: wrapping(key + VAULT_PAIR_VALUE)
         key_len: rt_text_len(key)
         value_len: rt_text_len(value)
         if (key_len > I64{9223372036854775799} - length || value_len > I64{9223372036854775799} - length - key_len) {
@@ -303,9 +314,8 @@ vault_encode_pairs: fn(pairs: I64) -> I64 {
     ^cursor: I64{4}
     at = I64{0}
     loop at < count {
-        pair: data + at * VAULT_PAIR_BYTES
-        key: rt_text_word(pair)
-        value: rt_text_word(wrapping(pair + I64{8}))
+        key: data_value + at * VAULT_PAIR_BYTES
+        value: wrapping(key + VAULT_PAIR_VALUE)
         key_len: rt_text_len(key)
         value_len: rt_text_len(value)
         vault_put_u32(wrapping(output + cursor), key_len)
@@ -319,16 +329,31 @@ vault_encode_pairs: fn(pairs: I64) -> I64 {
         at += I64{1}
     }
     rt_text_store(wrapping(result + I64{8}), length)
-    jet_rt_string_builder_finish(result)
+    result
 }
 
+// Wipes a builder/handle text's whole buffer before it is dropped.
 vault_text_zero: fn(value: I64) {
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     capacity: rt_text_word(wrapping(value + I64{16}))
     ^at: I64{0}
     loop at < capacity {
-        rt_text_put(wrapping(data + at), I64{0})
+        rt_text_put(wrapping(data_value + at), I64{0})
         at += I64{1}
+    }
+}
+
+// Wipes the secret bytes of the String value at `value` before it is dropped:
+// inline bytes in place, a compact or heap owner's bytes when this value
+// owns them. A static or viewed buffer is left to its owner.
+vault_value_zero: fn(value: I64) {
+    tag: rt_text_tag(value)
+    if rt_text_tag_inline(tag) {
+        thread_zero(value, RT_TEXT_VALUE_BYTES)
+        return
+    }
+    if (rt_text_tag_owned(tag) || rt_text_tag_compact_owned(tag)) {
+        thread_zero(rt_text_data(value), rt_text_len(value))
     }
 }
 
@@ -337,19 +362,18 @@ vault_pairs_drop: fn(pairs: I64) {
         return
     }
     count: rt_text_word(wrapping(pairs + DATA_SEQUENCE_LENGTH))
-    data: rt_text_word(wrapping(pairs + DATA_SEQUENCE_DATA))
+    data_value: rt_text_word(wrapping(pairs + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < count {
-        pair: wrapping(data + at * VAULT_PAIR_BYTES)
-        key: rt_text_word(pair)
-        value: rt_text_word(wrapping(pair + I64{8}))
-        vault_text_zero(value)
-        jet_rt_string_drop(key)
+        pair: wrapping(data_value + at * VAULT_PAIR_BYTES)
+        value: wrapping(pair + VAULT_PAIR_VALUE)
+        vault_value_zero(value)
+        jet_rt_string_drop(pair)
         jet_rt_string_drop(value)
         at += I64{1}
     }
     capacity: rt_text_word(wrapping(pairs + DATA_SEQUENCE_CAPACITY))
-    if (capacity != I64{0}) { jet_rt_free(data, capacity * VAULT_PAIR_BYTES, I64{8}) }
+    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * VAULT_PAIR_BYTES, I64{8}) }
     jet_rt_free(pairs, DATA_SEQUENCE_BYTES, I64{8})
 }
 
@@ -369,27 +393,27 @@ vault_decode_pairs: fn(bytes: I64, length: I64) -> I64 {
             if (length - at < I64{4}) { return I64{0} }
             size: vault_u32(wrapping(bytes + at))
             at += I64{4}
-            if size > length - at -> return I64{0}
-            if !vault_utf8_valid(wrapping(bytes + at), size) -> return I64{0}
+            if size > length - at { return I64{0} }
+            if !vault_utf8_valid(wrapping(bytes + at), size) { return I64{0} }
             at += size
             field += I64{1}
         }
         index += I64{1}
     }
-    if at != length -> return I64{0}
+    if at != length { return I64{0} }
     result: data_sequence_new(count, VAULT_PAIR_BYTES)
-    data: rt_text_word(wrapping(result + DATA_SEQUENCE_DATA))
+    data_value: rt_text_word(wrapping(result + DATA_SEQUENCE_DATA))
     at = I64{4}
     index = I64{0}
     loop index < count {
-        pair: wrapping(data + index * VAULT_PAIR_BYTES)
+        pair: wrapping(data_value + index * VAULT_PAIR_BYTES)
         size: vault_u32(wrapping(bytes + at))
         at += I64{4}
-        rt_text_store(pair, rt_text_copy(wrapping(bytes + at), size))
+        rt_text_copy_into(pair, wrapping(bytes + at), size)
         at += size
         value_size: vault_u32(wrapping(bytes + at))
         at += I64{4}
-        rt_text_store(wrapping(pair + I64{8}), rt_text_copy(wrapping(bytes + at), value_size))
+        rt_text_copy_into(wrapping(pair + VAULT_PAIR_VALUE), wrapping(bytes + at), value_size)
         at += value_size
         index += I64{1}
     }
@@ -410,24 +434,24 @@ VAULT_ID_NODE_BYTES: I64{32}
 vault_record_compare: fn(left: I64, right: I64) -> I64 {
     a: rt_text_word(wrapping(left + VAULT_RECORD_TYPE))
     b: rt_text_word(wrapping(right + VAULT_RECORD_TYPE))
-    if a < b -> return I64{-1}
-    if a > b -> return I64{1}
-    name: jet_rt_string_compare(rt_text_word(wrapping(left + VAULT_RECORD_NAME)), rt_text_word(wrapping(right + VAULT_RECORD_NAME)))
+    if a < b { return I64{-1} }
+    if a > b { return I64{1} }
+    name: jet_rt_string_compare(wrapping(left + VAULT_RECORD_NAME), wrapping(right + VAULT_RECORD_NAME))
     if (name != I64{0}) { return name }
     x: rt_text_word(wrapping(left + VAULT_RECORD_GENERATION))
     y: rt_text_word(wrapping(right + VAULT_RECORD_GENERATION))
-    if vault_unsigned_less(x, y) -> return I64{-1}
-    if vault_unsigned_less(y, x) -> return I64{1}
+    if vault_unsigned_less(x, y) { return I64{-1} }
+    if vault_unsigned_less(y, x) { return I64{1} }
     I64{0}
 }
 
 // Sorts are stable. The index merge is stable even on invalid duplicate input;
 // records/key buffers are never copied. Caller lends two count-word scratch
 // arrays; count is bounded by the codec.
-vault_sorted_indices: fn(data: I64, count: I64, records: Bool, first: I64, second: I64) -> I64 {
+vault_sorted_indices: fn(data_value: I64, count: I64, records: Bool, first: I64, second: I64) -> I64 {
     ^at: I64{0}
     loop at < count {
-        item: if records -> rt_text_word(wrapping(data + at * DYN_ELEMENT_BYTES)) else -> data + at * VAULT_PAIR_BYTES
+        item: if records { rt_text_word(wrapping(data_value + at * DYN_ELEMENT_BYTES)) } else { data_value + at * VAULT_PAIR_BYTES }
         rt_text_store(wrapping(first + at * DYN_ELEMENT_BYTES), item)
         at += I64{1}
     }
@@ -437,8 +461,8 @@ vault_sorted_indices: fn(data: I64, count: I64, records: Bool, first: I64, secon
     loop width < count {
         ^start: I64{0}
         loop start < count {
-            middle: if start + width < count -> start + width else -> count
-            end: if (start + width * I64{2} < count) -> start + width * I64{2} else -> count
+            middle: if start + width < count { start + width } else { count }
+            end: if (start + width * I64{2} < count) { start + width * I64{2} } else { count }
             ^left: start
             ^right: middle
             ^out: start
@@ -447,12 +471,12 @@ vault_sorted_indices: fn(data: I64, count: I64, records: Bool, first: I64, secon
                 if left < middle && right < end {
                     a: rt_text_word(wrapping(source + left * DYN_ELEMENT_BYTES))
                     b: rt_text_word(wrapping(source + right * DYN_ELEMENT_BYTES))
-                    compare: if records -> vault_record_compare(a, b) else -> jet_rt_string_compare(rt_text_word(a), rt_text_word(b))
+                    compare: if records { vault_record_compare(a, b) } else { jet_rt_string_compare(a, b) }
                     use_left = compare <= I64{0}
                 }
-                index: if use_left -> left else -> right
+                index: if use_left { left } else { right }
                 rt_text_store(wrapping(target + out * DYN_ELEMENT_BYTES), rt_text_word(wrapping(source + index * DYN_ELEMENT_BYTES)))
-                if use_left -> left += I64{1} else { right += I64{1} }
+                if use_left { left += I64{1} } else { right += I64{1} }
                 out += I64{1}
             }
             start = end
@@ -496,21 +520,21 @@ vault_id_compare: fn(left: I64, right: I64) -> I64 {
         if (at == I64{16}) { break }
         a: rt_text_byte(wrapping(wrapping(left + VAULT_RECORD_OPAQUE) + at))
         b: rt_text_byte(wrapping(wrapping(right + VAULT_RECORD_OPAQUE) + at))
-        if a < b -> return I64{-1}
-        if a > b -> return I64{1}
+        if a < b { return I64{-1} }
+        if a > b { return I64{1} }
         at += I64{1}
     }
     I64{0}
 }
 
 vault_id_height: fn(node: I64) -> I64 {
-    if (node == I64{0}) -> I64{0} else -> rt_text_word(wrapping(node + I64{16}))
+    if (node == I64{0}) { I64{0} } else { rt_text_word(wrapping(node + I64{16})) }
 }
 
 vault_id_height_update: fn(node: I64) {
     left: vault_id_height(rt_text_word(node))
     right: vault_id_height(rt_text_word(wrapping(node + I64{8})))
-    rt_text_store(wrapping(node + I64{16}), I64{1} + (if left > right -> left else -> right))
+    rt_text_store(wrapping(node + I64{16}), I64{1} + (if left > right { left } else { right }))
 }
 
 vault_id_rotate_right: fn(node: I64) -> I64 {
@@ -536,7 +560,7 @@ vault_id_insert: fn(root: I64, node: I64) -> I64 {
     if (root == I64{0}) { return node }
     compare: vault_id_compare(rt_text_word(wrapping(node + I64{24})), rt_text_word(wrapping(root + I64{24})))
     if (compare == I64{0}) { return I64{-1} }
-    side: if (compare < I64{0}) -> I64{0} else -> I64{8}
+    side: if (compare < I64{0}) { I64{0} } else { I64{8} }
     child: vault_id_insert(rt_text_word(wrapping(root + side)), node)
     if (child == I64{-1}) { return I64{-1} }
     rt_text_store(wrapping(root + side), child)
@@ -562,12 +586,12 @@ vault_id_insert: fn(root: I64, node: I64) -> I64 {
 vault_group_end: fn(records: I64, count: I64, start: I64) -> I64 {
     first: rt_text_word(wrapping(records + start * DYN_ELEMENT_BYTES))
     key_type: rt_text_word(wrapping(first + VAULT_RECORD_TYPE))
-    name: rt_text_word(wrapping(first + VAULT_RECORD_NAME))
+    name: wrapping(first + VAULT_RECORD_NAME)
     ^end: start + I64{1}
     loop end < count {
         row: rt_text_word(wrapping(records + end * DYN_ELEMENT_BYTES))
-        if rt_text_word(wrapping(row + VAULT_RECORD_TYPE)) != key_type -> break
-        if !jet_rt_string_eq(rt_text_word(wrapping(row + VAULT_RECORD_NAME)), name) -> break
+        if rt_text_word(wrapping(row + VAULT_RECORD_TYPE)) != key_type { break }
+        if !jet_rt_string_eq(wrapping(row + VAULT_RECORD_NAME), name) { break }
         end += I64{1}
     }
     end
@@ -587,7 +611,7 @@ vault_write_origin: fn(buffer: I64, cursor: I64, origin: I64) -> I64 {
     at += I64{1}
     rt_text_bytes_copy(wrapping(buffer + at), wrapping(origin + VAULT_ORIGIN_UUID), I64{16})
     at += I64{16}
-    name: rt_text_word(wrapping(origin + VAULT_ORIGIN_NAME))
+    name: wrapping(origin + VAULT_ORIGIN_NAME)
     length: rt_text_len(name)
     vault_put_u16(wrapping(buffer + at), length)
     at += I64{2}
@@ -608,7 +632,7 @@ vault_write_record: fn(buffer: I64, cursor: I64, record: I64) -> I64 {
     rt_text_put(wrapping(wrapping(buffer + at) + I64{2}), rt_text_word(wrapping(record + VAULT_RECORD_PROVENANCE)))
     rt_text_put(wrapping(wrapping(buffer + at) + I64{3}), I64{0})
     at += I64{4}
-    name: rt_text_word(wrapping(record + VAULT_RECORD_NAME))
+    name: wrapping(record + VAULT_RECORD_NAME)
     length: rt_text_len(name)
     vault_put_u16(wrapping(buffer + at), length)
     at += I64{2}
@@ -659,15 +683,14 @@ vault_encode_v2_inner: fn(store: I64, strings: I64, string_count: I64, records: 
         names += I64{1}
         at = end
     }
-    if names > VAULT_MAX_NAMES -> return I64{8}
+    if names > VAULT_MAX_NAMES { return I64{8} }
     ^length: I64{44}
     ^previous: I64{0}
     at = I64{0}
     loop at < string_count {
-        pair: rt_text_word(wrapping(strings + at * DYN_ELEMENT_BYTES))
-        name: rt_text_word(pair)
-        value: rt_text_word(wrapping(pair + I64{8}))
-        if !vault_validate_text(name, false) -> return I64{0}
+        name: rt_text_word(wrapping(strings + at * DYN_ELEMENT_BYTES))
+        value: wrapping(name + VAULT_PAIR_VALUE)
+        if !vault_validate_text(name, false) { return I64{0} }
         if (previous != I64{0} && jet_rt_string_compare(previous, name) >= I64{0}) { return I64{8} }
         previous = name
         value_length: rt_text_len(value)
@@ -680,8 +703,8 @@ vault_encode_v2_inner: fn(store: I64, strings: I64, string_count: I64, records: 
         record: rt_text_word(wrapping(records + at * DYN_ELEMENT_BYTES))
         key_type: rt_text_word(wrapping(record + VAULT_RECORD_TYPE))
         if (key_type != I64{1} && key_type != I64{2}) { return I64{8} }
-        name: rt_text_word(wrapping(record + VAULT_RECORD_NAME))
-        if !vault_validate_text(name, false) -> return I64{0}
+        name: wrapping(record + VAULT_RECORD_NAME)
+        if !vault_validate_text(name, false) { return I64{0} }
         length += I64{19} + rt_text_len(name)
         at = vault_group_end(records, record_count, at)
     }
@@ -700,8 +723,8 @@ vault_encode_v2_inner: fn(store: I64, strings: I64, string_count: I64, records: 
         error: vault_record_validate(record, false, scratch)
         if (error != I64{-1}) { return error }
         origin: rt_text_word(wrapping(record + VAULT_RECORD_ORIGIN))
-        origin_length: if (origin == I64{0}) -> I64{0} else -> rt_text_len(rt_text_word(wrapping(origin + VAULT_ORIGIN_NAME)))
-        length += I64{219} + rt_text_len(rt_text_word(wrapping(record + VAULT_RECORD_NAME))) + origin_length
+        origin_length: if (origin == I64{0}) { I64{0} } else { rt_text_len(wrapping(origin + VAULT_ORIGIN_NAME)) }
+        length += I64{219} + rt_text_len(wrapping(record + VAULT_RECORD_NAME)) + origin_length
         at += I64{1}
     }
     if (length > VAULT_MAX_BYTES - I64{32}) { return I64{8} }
@@ -719,9 +742,8 @@ vault_encode_v2_inner: fn(store: I64, strings: I64, string_count: I64, records: 
     ^cursor: I64{44}
     at = I64{0}
     loop at < string_count {
-        pair: rt_text_word(wrapping(strings + at * DYN_ELEMENT_BYTES))
-        name: rt_text_word(pair)
-        value: rt_text_word(wrapping(pair + I64{8}))
+        name: rt_text_word(wrapping(strings + at * DYN_ELEMENT_BYTES))
+        value: wrapping(name + VAULT_PAIR_VALUE)
         name_length: rt_text_len(name)
         value_length: rt_text_len(value)
         vault_put_u16(wrapping(buffer + cursor), name_length)
@@ -738,7 +760,7 @@ vault_encode_v2_inner: fn(store: I64, strings: I64, string_count: I64, records: 
     loop at < record_count {
         end: vault_group_end(records, record_count, at)
         first: rt_text_word(wrapping(records + at * DYN_ELEMENT_BYTES))
-        name: rt_text_word(wrapping(first + VAULT_RECORD_NAME))
+        name: wrapping(first + VAULT_RECORD_NAME)
         name_length: rt_text_len(name)
         ^current: I64{0}
         ^index: at
@@ -768,7 +790,7 @@ vault_encode_v2_inner: fn(store: I64, strings: I64, string_count: I64, records: 
     }
     vault_payload_hash(buffer, length, wrapping(buffer + length), scratch)
     rt_text_store(wrapping(result + I64{8}), length + I64{32})
-    rt_text_store(output, jet_rt_string_builder_finish(result))
+    rt_text_store(output, result)
     I64{-1}
 }
 
@@ -782,8 +804,8 @@ vault_encode_v2: fn(store: I64, output: I64) -> I64 {
     }
     strings_bytes: string_count * DYN_ELEMENT_BYTES * I64{2}
     records_bytes: record_count * DYN_ELEMENT_BYTES * I64{2}
-    strings_mem: if (strings_bytes == I64{0}) -> I64{8} else -> jet_rt_alloc(strings_bytes, I64{8})
-    records_mem: if (records_bytes == I64{0}) -> I64{8} else -> jet_rt_alloc(records_bytes, I64{8})
+    strings_mem: if (strings_bytes == I64{0}) { I64{8} } else { jet_rt_alloc(strings_bytes, I64{8}) }
+    records_mem: if (records_bytes == I64{0}) { I64{8} } else { jet_rt_alloc(records_bytes, I64{8}) }
     strings: vault_sorted_indices(rt_text_word(wrapping(pairs + DATA_SEQUENCE_DATA)), string_count, false, strings_mem, strings_mem + strings_bytes / I64{2})
     records: vault_sorted_indices(rt_text_word(wrapping(rows + DATA_SEQUENCE_DATA)), record_count, true, records_mem, records_mem + records_bytes / I64{2})
     nodes: vault_id_nodes_new(record_count)
@@ -797,7 +819,8 @@ vault_encode_v2: fn(store: I64, output: I64) -> I64 {
     error
 }
 
-VAULT_GROUP_BYTES: I64{32}
+// Group48 = key tag0/name String value8/current32/latest40.
+VAULT_GROUP_BYTES: I64{48}
 
 // Cursor32 = borrowed bytes0/length8/position16/private error24.
 // All wire counts are nonnegative; remaining-length checks precede additions.
@@ -824,30 +847,33 @@ vault_take_uint: fn(cursor: I64, width: I64) -> I64 {
     value
 }
 
-vault_take_text: fn(cursor: I64, width: I64, maximum: I64) -> I64 {
+// A fresh copy of the next length-prefixed UTF-8 text as the value at `out`;
+// on a wire error `out` is not written and the cursor holds the error.
+vault_take_text: fn(cursor: I64, width: I64, maximum: I64, out: I64) -> Bool {
     length: vault_take_uint(cursor, width)
-    if (rt_text_word(wrapping(cursor + I64{24})) != I64{-1}) { return I64{0} }
+    if (rt_text_word(wrapping(cursor + I64{24})) != I64{-1}) { return false }
     if (length > maximum || (width == I64{2} && length == I64{0})) {
         rt_text_store(wrapping(cursor + I64{24}), I64{8})
-        return I64{0}
+        return false
     }
-    data: vault_take_bytes(cursor, length)
-    if (data == I64{0}) { return I64{0} }
-    if !vault_utf8_valid(data, length) {
+    data_value: vault_take_bytes(cursor, length)
+    if (data_value == I64{0}) { return false }
+    if !vault_utf8_valid(data_value, length) {
         rt_text_store(wrapping(cursor + I64{24}), I64{8})
-        return I64{0}
+        return false
     }
-    rt_text_copy(data, length)
+    rt_text_copy_into(out, data_value, length)
+    true
 }
 
 vault_decode_strings: fn(cursor: I64, count: I64) -> I64 {
     pairs: data_sequence_new(count, VAULT_PAIR_BYTES)
-    data: rt_text_word(wrapping(pairs + DATA_SEQUENCE_DATA))
+    data_value: rt_text_word(wrapping(pairs + DATA_SEQUENCE_DATA))
     ^previous: I64{0}
     ^at: I64{0}
     loop at < count {
-        name: vault_take_text(cursor, I64{2}, I64{128})
-        if (name == I64{0}) { break }
+        name: wrapping(data_value + at * VAULT_PAIR_BYTES)
+        if !vault_take_text(cursor, I64{2}, I64{128}, name) { break }
         if !vault_validate_text(name, false) {
             jet_rt_string_drop(name)
             rt_text_store(wrapping(cursor + I64{24}), I64{0})
@@ -858,14 +884,10 @@ vault_decode_strings: fn(cursor: I64, count: I64) -> I64 {
             rt_text_store(wrapping(cursor + I64{24}), I64{8})
             break
         }
-        value: vault_take_text(cursor, I64{4}, I64{1048576})
-        if (value == I64{0}) {
+        if !vault_take_text(cursor, I64{4}, I64{1048576}, wrapping(name + VAULT_PAIR_VALUE)) {
             jet_rt_string_drop(name)
             break
         }
-        slot: wrapping(data + at * VAULT_PAIR_BYTES)
-        rt_text_store(slot, name)
-        rt_text_store(wrapping(slot + I64{8}), value)
         at += I64{1}
         rt_text_store(wrapping(pairs + DATA_SEQUENCE_LENGTH), at)
         previous = name
@@ -883,26 +905,27 @@ vault_groups_drop: fn(groups: I64) {
     }
     ^at: I64{0}
     count: rt_text_word(wrapping(groups + DATA_SEQUENCE_LENGTH))
-    data: rt_text_word(wrapping(groups + DATA_SEQUENCE_DATA))
+    data_value: rt_text_word(wrapping(groups + DATA_SEQUENCE_DATA))
     loop at < count {
-        jet_rt_string_drop(rt_text_word(wrapping(wrapping(data + at * VAULT_GROUP_BYTES) + I64{8})))
+        jet_rt_string_drop(wrapping(wrapping(data_value + at * VAULT_GROUP_BYTES) + I64{8}))
         at += I64{1}
     }
     capacity: rt_text_word(wrapping(groups + DATA_SEQUENCE_CAPACITY))
-    if (capacity != I64{0}) { jet_rt_free(data, capacity * VAULT_GROUP_BYTES, I64{8}) }
+    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * VAULT_GROUP_BYTES, I64{8}) }
     jet_rt_free(groups, DATA_SEQUENCE_BYTES, I64{8})
 }
 
 vault_decode_groups: fn(cursor: I64, count: I64) -> I64 {
     groups: data_sequence_new(count, VAULT_GROUP_BYTES)
-    data: rt_text_word(wrapping(groups + DATA_SEQUENCE_DATA))
+    data_value: rt_text_word(wrapping(groups + DATA_SEQUENCE_DATA))
     ^previous: I64{0}
     ^previous_tag: I64{0}
     ^at: I64{0}
     loop at < count {
+        slot: wrapping(data_value + at * VAULT_GROUP_BYTES)
+        name: wrapping(slot + I64{8})
         key_tag: vault_take_uint(cursor, I64{1})
-        name: vault_take_text(cursor, I64{2}, I64{128})
-        if (name == I64{0}) { break }
+        if !vault_take_text(cursor, I64{2}, I64{128}, name) { break }
         // Name validation precedes tag/order validation, exactly1069-1076.
         if !vault_validate_text(name, false) {
             jet_rt_string_drop(name)
@@ -921,11 +944,9 @@ vault_decode_groups: fn(cursor: I64, count: I64) -> I64 {
             rt_text_store(wrapping(cursor + I64{24}), I64{8})
             break
         }
-        slot: wrapping(data + at * VAULT_GROUP_BYTES)
         rt_text_store(slot, key_tag)
-        rt_text_store(wrapping(slot + I64{8}), name)
-        rt_text_store(wrapping(slot + I64{16}), current)
-        rt_text_store(wrapping(slot + I64{24}), latest)
+        rt_text_store(wrapping(slot + I64{32}), current)
+        rt_text_store(wrapping(slot + I64{40}), latest)
         previous = name
         previous_tag = key_tag
         at += I64{1}
@@ -958,19 +979,25 @@ vault_decode_origin: fn(cursor: I64, provenance: I64) -> I64 {
         rt_text_store(wrapping(cursor + I64{24}), I64{8})
         return I64{0}
     }
-    name: rt_text_copy(name_data, length)
-    if !vault_validate_text(name, false) {
-        jet_rt_string_drop(name)
+    origin: jet_rt_alloc(VAULT_ORIGIN_BYTES, I64{8})
+    rt_text_copy_into(wrapping(origin + VAULT_ORIGIN_NAME), name_data, length)
+    if !vault_validate_text(wrapping(origin + VAULT_ORIGIN_NAME), false) {
+        vault_origin_drop(origin)
         rt_text_store(wrapping(cursor + I64{24}), I64{0})
         return I64{0}
     }
-    origin: jet_rt_alloc(VAULT_ORIGIN_BYTES, I64{8})
     rt_text_bytes_copy(wrapping(origin + VAULT_ORIGIN_UUID), uuid, I64{16})
-    rt_text_store(wrapping(origin + VAULT_ORIGIN_NAME), name)
     rt_text_store(wrapping(origin + VAULT_ORIGIN_GENERATION), generation)
     rt_text_bytes_copy(wrapping(origin + VAULT_ORIGIN_OPAQUE), opaque, I64{16})
     rt_text_bytes_copy(wrapping(origin + VAULT_ORIGIN_HASH), hash, I64{32})
     origin
+}
+
+// Releases a record decode_record allocated before it adopted a Secret: its
+// name only (origin and Secret are still the decoder's locals).
+vault_record_discard: fn(record: I64) {
+    jet_rt_string_drop(wrapping(record + VAULT_RECORD_NAME))
+    jet_rt_free(record, VAULT_RECORD_BYTES, I64{8})
 }
 
 vault_decode_record: fn(cursor: I64, previous: I64) -> I64 {
@@ -989,10 +1016,14 @@ vault_decode_record: fn(cursor: I64, previous: I64) -> I64 {
         rt_text_store(wrapping(cursor + I64{24}), I64{8})
         return I64{0}
     }
-    name: vault_take_text(cursor, I64{2}, I64{128})
-    if (name == I64{0}) { return I64{0} }
+    record: vault_record_new(key_type, I64{0}, status, provenance, I64{0})
+    name: wrapping(record + VAULT_RECORD_NAME)
+    if !vault_take_text(cursor, I64{2}, I64{128}, name) {
+        vault_record_discard(record)
+        return I64{0}
+    }
     if !vault_validate_text(name, false) {
-        jet_rt_string_drop(name)
+        vault_record_discard(record)
         rt_text_store(wrapping(cursor + I64{24}), I64{0})
         return I64{0}
     }
@@ -1000,11 +1031,11 @@ vault_decode_record: fn(cursor: I64, previous: I64) -> I64 {
     ^ordered: true
     if (previous != I64{0}) {
         prior_tag: rt_text_word(wrapping(previous + VAULT_RECORD_TYPE))
-        compare: jet_rt_string_compare(rt_text_word(wrapping(previous + VAULT_RECORD_NAME)), name)
+        compare: jet_rt_string_compare(wrapping(previous + VAULT_RECORD_NAME), name)
         ordered = prior_tag < key_type || (prior_tag == key_type && (compare < I64{0} || (compare == I64{0} && vault_unsigned_less(rt_text_word(wrapping(previous + VAULT_RECORD_GENERATION)), generation))))
     }
     if (rt_text_word(wrapping(cursor + I64{24})) != I64{-1} || generation == I64{0} || !ordered) {
-        jet_rt_string_drop(name)
+        vault_record_discard(record)
         rt_text_store(wrapping(cursor + I64{24}), I64{8})
         return I64{0}
     }
@@ -1016,7 +1047,7 @@ vault_decode_record: fn(cursor: I64, previous: I64) -> I64 {
     origin: vault_decode_origin(cursor, provenance)
     key_length: vault_take_uint(cursor, I64{2})
     if (rt_text_word(wrapping(cursor + I64{24})) != I64{-1} || key_length != I64{32}) {
-        jet_rt_string_drop(name)
+        vault_record_discard(record)
         vault_origin_drop(origin)
         if (rt_text_word(wrapping(cursor + I64{24})) == I64{-1}) {
             rt_text_store(wrapping(cursor + I64{24}), I64{8})
@@ -1025,7 +1056,7 @@ vault_decode_record: fn(cursor: I64, previous: I64) -> I64 {
     }
     key: vault_take_bytes(cursor, I64{32})
     if (key == I64{0}) {
-        jet_rt_string_drop(name)
+        vault_record_discard(record)
         vault_origin_drop(origin)
         return I64{0}
     }
@@ -1034,7 +1065,8 @@ vault_decode_record: fn(cursor: I64, previous: I64) -> I64 {
     rt_text_store(wrapping(bytes + DATA_SEQUENCE_LENGTH), I64{32})
     secret: jet_rt_secret_from_bytes(bytes)
     jet_rt_free(bytes, DATA_SEQUENCE_BYTES, I64{8})
-    record: vault_record_allocate_owned(name, key_type, generation, status, provenance, secret)
+    rt_text_store(wrapping(record + VAULT_RECORD_GENERATION), generation)
+    rt_text_store(wrapping(record + VAULT_RECORD_SECRET), secret)
     rt_text_bytes_copy(wrapping(record + VAULT_RECORD_OPAQUE), opaque, I64{16})
     rt_text_store(wrapping(record + VAULT_RECORD_CREATED), created)
     rt_text_store(wrapping(record + VAULT_RECORD_STATUS_MS), changed)
@@ -1046,7 +1078,7 @@ vault_decode_record: fn(cursor: I64, previous: I64) -> I64 {
 
 vault_decode_records: fn(cursor: I64, count: I64, nodes: I64, scratch: I64) -> I64 {
     records: data_sequence_new(count, DYN_ELEMENT_BYTES)
-    data: rt_text_word(wrapping(records + DATA_SEQUENCE_DATA))
+    data_value: rt_text_word(wrapping(records + DATA_SEQUENCE_DATA))
     ^previous: I64{0}
     ^root: I64{0}
     ^at: I64{0}
@@ -1065,7 +1097,7 @@ vault_decode_records: fn(cursor: I64, count: I64, nodes: I64, scratch: I64) -> I
             rt_text_store(wrapping(cursor + I64{24}), error)
             break
         }
-        rt_text_store(wrapping(data + at * DYN_ELEMENT_BYTES), record)
+        rt_text_store(wrapping(data_value + at * DYN_ELEMENT_BYTES), record)
         previous = record
         at += I64{1}
         rt_text_store(wrapping(records + DATA_SEQUENCE_LENGTH), at)
@@ -1081,28 +1113,28 @@ vault_decode_records: fn(cursor: I64, count: I64, nodes: I64, scratch: I64) -> I
 // proves the seed1193-1221 coverage/continuity/current checks without its scans.
 vault_groups_cover_records: fn(groups: I64, records: I64) -> Bool {
     count: rt_text_word(wrapping(records + DATA_SEQUENCE_LENGTH))
-    data: rt_text_word(wrapping(records + DATA_SEQUENCE_DATA))
+    data_value: rt_text_word(wrapping(records + DATA_SEQUENCE_DATA))
     group_count: rt_text_word(wrapping(groups + DATA_SEQUENCE_LENGTH))
     group_data: rt_text_word(wrapping(groups + DATA_SEQUENCE_DATA))
     ^group_index: I64{0}
     ^at: I64{0}
     loop group_index < group_count {
-        if at == count -> return false
+        if at == count { return false }
         group: wrapping(group_data + group_index * VAULT_GROUP_BYTES)
-        row: rt_text_word(wrapping(data + at * DYN_ELEMENT_BYTES))
-        if rt_text_word(group) != rt_text_word(wrapping(row + VAULT_RECORD_TYPE)) -> return false
-        if !jet_rt_string_eq(rt_text_word(wrapping(group + I64{8})), rt_text_word(wrapping(row + VAULT_RECORD_NAME))) {
+        row: rt_text_word(wrapping(data_value + at * DYN_ELEMENT_BYTES))
+        if rt_text_word(group) != rt_text_word(wrapping(row + VAULT_RECORD_TYPE)) { return false }
+        if !jet_rt_string_eq(wrapping(group + I64{8}), wrapping(row + VAULT_RECORD_NAME)) {
             return false
         }
-        end: vault_group_end(data, count, at)
-        current: rt_text_word(wrapping(group + I64{16}))
-        latest: rt_text_word(wrapping(group + I64{24}))
-        if latest != end - at -> return false
+        end: vault_group_end(data_value, count, at)
+        current: rt_text_word(wrapping(group + I64{32}))
+        latest: rt_text_word(wrapping(group + I64{40}))
+        if latest != end - at { return false }
         ^active_count: I64{0}
         ^active_generation: I64{0}
         ^index: at
         loop index < end {
-            record: rt_text_word(wrapping(data + index * DYN_ELEMENT_BYTES))
+            record: rt_text_word(wrapping(data_value + index * DYN_ELEMENT_BYTES))
             generation: rt_text_word(wrapping(record + VAULT_RECORD_GENERATION))
             if (generation != index - at + I64{1}) { return false }
             if (rt_text_word(wrapping(record + VAULT_RECORD_STATUS)) == I64{1}) {
@@ -1111,8 +1143,8 @@ vault_groups_cover_records: fn(groups: I64, records: I64) -> Bool {
             }
             index += I64{1}
         }
-        expected_active: if (current == I64{0}) -> I64{0} else -> I64{1}
-        if active_count != expected_active || active_generation != current -> return false
+        expected_active: if (current == I64{0}) { I64{0} } else { I64{1} }
+        if active_count != expected_active || active_generation != current { return false }
         at = end
         group_index += I64{1}
     }
@@ -1147,9 +1179,9 @@ vault_decode_v2: fn(bytes: I64, length: I64, output: I64) -> I64 {
     // Each phase releases its own partial owners on error. Subsequent phases
     // are entered only on success, so malformed prefixes allocate no later Vec.
     pairs: vault_decode_strings(cursor, string_count)
-    groups: if (pairs == I64{0}) -> I64{0} else -> vault_decode_groups(cursor, name_count)
-    nodes: if (groups == I64{0}) -> I64{8} else -> vault_id_nodes_new(record_count)
-    records: if (groups == I64{0}) -> I64{0} else -> vault_decode_records(cursor, record_count, nodes, scratch)
+    groups: if (pairs == I64{0}) { I64{0} } else { vault_decode_groups(cursor, name_count) }
+    nodes: if (groups == I64{0}) { I64{8} } else { vault_id_nodes_new(record_count) }
+    records: if (groups == I64{0}) { I64{0} } else { vault_decode_records(cursor, record_count, nodes, scratch) }
     ^error: rt_text_word(wrapping(cursor + I64{24}))
     if (error == I64{-1}) {
         if rt_text_word(wrapping(cursor + I64{16})) != payload_length || !vault_groups_cover_records(groups, records) {

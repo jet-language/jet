@@ -5,7 +5,7 @@
 // lints, the implicit copy a loop repeats, the String copy `lines()` makes,
 // which is an L2510 lint but no L2511 hidden copy, the Int arithmetic a range
 // loop's counter keeps on the packed rail, a view read in place as a
-// receiver, a plain check's L2511 tidy errors, a map edit's L2511 only
+// receiver, a plain check's L2511 warnings, a map edit's L2511 only
 // where its loop shares the map each turn, an Int's L2511 only where its
 // loop grows it geometrically with no cap, and the stop polls a loop and a
 // recursive call keep.
@@ -32,7 +32,7 @@ use {
 cost_projection_source: fn() -> String {
     [String]{
         "helper: fn(value: Int) -> Int {{ value * 2 }}",
-        "pick: fn<T>(value: T) -> T {{ value }}",
+        "pick: fn<T>(value: ^^T) -> T {{ value }}",
         "measure: fn() -> Int {{",
         "    ^total: Int{{0}}",
         "    loop index in 0..<4 {{",
@@ -40,7 +40,7 @@ cost_projection_source: fn() -> String {
         "    }}",
         "    first: pick(1)",
         "    second: pick(true)",
-        "    if second -> total + first else -> total",
+        "    if second {{ total + first }} else {{ total }}",
         "}}",
         "",
     }.join("\n")
@@ -54,7 +54,7 @@ cost_projection_request: fn(source: String) -> JetDriverCompileRequest {
                 canonical_path: "/cost-fixture",
                 identity: "cost-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/cost-fixture/main.jet", relative_path: "main.jet", identity: "cost-file", source: source}},
+                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/cost-fixture/main.jet", relative_path: "main.jet", identity: "cost-file", source: source.copy()}},
                 foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
             },
         },
@@ -65,33 +65,33 @@ cost_projection_request: fn(source: String) -> JetDriverCompileRequest {
 }
 
 // The held compile state of a `jet check` of `source`, the only file.
-cost_projection_held: fn(source: String) -> JetDriverHeldState {
+cost_projection_held: fn(source: String) -> JetDriverHeldState Err! {
     ^request: cost_projection_request(source)
     request.hold_check_state = true
-    ^compiled: jet_driver_compile(request)
+    compiled: jet_driver_compile(request)!
     assert(compiled.complete, "the fixture checks: {compiled.diagnostics.map(fn(row) { row.what })}")
     compiled.held.move() ?? panic("a held check keeps its compile state")
 }
 
 #Test("the cost projection reports the program's own sites, a generic function's per specialization") {
-    held: cost_projection_held(cost_projection_source())
+    held: cost_projection_held(cost_projection_source())!
     callees: jet_driver_cost_callees(held.functions, held.modules, held.registration.decls, held.registration.symbols)
-    cover: jet_driver_cost_cover(held.functions, callees)
+    cover: jet_driver_cost_cover(held.functions, callees, held.registration.interner)
     assert_eq(cover.gaps.len(), 0)
-    covered: loop row in cover.covered -> row.name
+    covered: [loop row in cover.covered { row.name }]
     assert(covered.contains("helper") && covered.contains("measure"), "the non-generic functions are covered: {covered}")
     assert(covered.contains("pick__generic__Int") && covered.contains("pick__generic__Bool") && !covered.contains("pick"), "a generic function is covered per specialization: {covered}")
     report: jet_driver_cost_report(held.functions, cover.covered, callees, held.registration.interner)
     assert_eq(report.functions, covered)
-    sites: loop site in report.sites -> "{site.function} {site.kind:Debug} {site.state:Debug} depth {site.loop_depth}"
+    sites: [loop site in report.sites { "{site.function} {site.kind:Debug} {site.state:Debug} depth {site.loop_depth}" }]
     assert_eq(sites, [String]{"helper ExactIntSpill SemanticRemainder depth 0", "measure ExactIntSpill SemanticRemainder depth 0", "measure ExactIntSpill SemanticRemainder depth 1", "measure StopPoll SemanticRemainder depth 1"})
 }
 
 #Test("a reachable callee with no checked body is a projection gap at its call") {
-    held: cost_projection_held(cost_projection_source())
+    held: cost_projection_held(cost_projection_source())!
     kept: held.functions.filter(fn(row: FnBody) { row.name != "helper" })
-    cover: jet_driver_cost_cover(kept, jet_driver_cost_callees(kept, held.modules, held.registration.decls, held.registration.symbols))
-    gaps: loop gap in cover.gaps -> "{kept[gap.caller].name} calls {decl_table_key(held.registration.decls, held.registration.symbols, gap.callee)}"
+    cover: jet_driver_cost_cover(kept, jet_driver_cost_callees(kept, held.modules, held.registration.decls, held.registration.symbols), held.registration.interner)
+    gaps: [loop gap in cover.gaps { "{kept[gap.caller].name} calls {decl_table_key(held.registration.decls, held.registration.symbols, gap.callee)}" }]
     assert_eq(gaps.len(), 1)
     assert(gaps[0].starts_with("measure calls ") && gaps[0].ends_with("helper"), "the gap names its caller and callee: {gaps}")
 }
@@ -99,29 +99,28 @@ cost_projection_held: fn(source: String) -> JetDriverHeldState {
 #Test("a captured cost report places its sites on their lines and lints the cost a loop repeats") {
     ^request: cost_projection_request(cost_projection_source())
     request.capture_cost_report = true
-    ^compiled: jet_driver_compile(request)
+    compiled: jet_driver_compile(request)!
     assert(compiled.complete, "the fixture checks: {compiled.diagnostics.map(fn(row) { row.what })}")
     report: compiled.cost_report.move() ?? panic("a captured check keeps its cost report")
-    sites: loop site in report.sites -> "{site.function} {site.path}:{site.line} depth {site.loop_depth}"
+    sites: [loop site in report.sites { "{site.function} {site.path}:{site.line} depth {site.loop_depth}" }]
     assert_eq(sites, [String]{"helper main.jet:1 depth 0", "measure main.jet:10 depth 0", "measure main.jet:6 depth 1", "measure main.jet:5 depth 1"})
     ^lints: [String]{}
     loop row in compiled.advice {
-        if row.code == "L2510" -> lints.push(row.what)
+        if row.code == "L2510" { lints.push(row.what) }
     }
     assert_eq(lints, [String]{"An exact Int operation may spill to bigint inside a loop"})
 }
 
-// A loop that copies a list it reads again later: the binding takes a copy
-// of `row` on every turn, since `row` is still used after it.
+// A loop that hands a list it reads to a variadic parameter: the variadic
+// list owns its elements, so it takes a copy of the read-only `row` on every
+// turn.
 cost_projection_copy_source: fn() -> String {
     [String]{
-        "hold: fn() -> Int {{",
-        "    row: [Int]{{1, 2}}",
+        "total: fn(rows: ...([Int])) -> Int {{ rows.len() }}",
+        "hold: fn(row: [Int]) -> Int {{",
         "    ^count: Int{{0}}",
         "    loop index in 0..<3 {{",
-        "        ^held: row",
-        "        held.push(index)",
-        "        count += held.len()",
+        "        count += total(row) + index",
         "    }}",
         "    count + row.len()",
         "}}",
@@ -132,7 +131,7 @@ cost_projection_copy_source: fn() -> String {
 #Test("an implicit copy a loop repeats is a cost site and an L2510 lint") {
     ^request: cost_projection_request(cost_projection_copy_source())
     request.capture_cost_report = true
-    ^compiled: jet_driver_compile(request)
+    compiled: jet_driver_compile(request)!
     assert(compiled.complete, "the fixture checks: {compiled.diagnostics.map(fn(row) { row.what })}")
     report: compiled.cost_report.move() ?? panic("a captured check keeps its cost report")
     ^copies: [String]{}
@@ -144,7 +143,7 @@ cost_projection_copy_source: fn() -> String {
     assert_eq(copies, [String]{"hold [Int] SemanticRemainder main.jet:5 depth 1"})
     ^lints: [String]{}
     loop row in compiled.advice {
-        if row.code == "L2510" -> lints.push(row.what)
+        if row.code == "L2510" { lints.push(row.what) }
     }
     assert(lints.contains("Implicitly copying a `[Int]` inside a loop"), "the copy is linted: {lints}")
 }
@@ -160,7 +159,7 @@ cost_projection_counter_source: fn() -> String {
         "    ^count: Int{{0}}",
         "    loop {{",
         "        count += 1",
-        "        if count > 1000 -> break",
+        "        if count > 1000 {{ break }}",
         "    }}",
         "    count",
         "}}",
@@ -171,10 +170,10 @@ cost_projection_counter_source: fn() -> String {
 #Test("a range loop's counter stays on the packed Int rail; a counter no range bounds may spill") {
     ^request: cost_projection_request(cost_projection_counter_source())
     request.capture_cost_report = true
-    ^compiled: jet_driver_compile(request)
+    compiled: jet_driver_compile(request)!
     assert(compiled.complete, "the fixture checks: {compiled.diagnostics.map(fn(row) { row.what })}")
     report: compiled.cost_report.move() ?? panic("a captured check keeps its cost report")
-    sites: loop site in report.sites -> "{site.kind:Debug} {site.state:Debug} {site.path}:{site.line} depth {site.loop_depth}"
+    sites: [loop site in report.sites { "{site.kind:Debug} {site.state:Debug} {site.path}:{site.line} depth {site.loop_depth}" }]
     assert_eq(sites, [String]{"ExactIntSpill OptimizerRemoved main.jet:3 depth 1", "ExactIntSpill OptimizerRemoved main.jet:3 depth 1", "ExactIntSpill SemanticRemainder main.jet:7 depth 1", "StopPoll SemanticRemainder main.jet:2 depth 1", "StopPoll SemanticRemainder main.jet:6 depth 1"})
 }
 
@@ -182,7 +181,7 @@ cost_projection_counter_source: fn() -> String {
 cost_projection_recursive_source: fn() -> String {
     [String]{
         "fib: fn(n: Int) -> Int {{",
-        "    if n < 2 -> return n",
+        "    if n < 2 {{ return n }}",
         "    fib(n - 1) + fib(n - 2)",
         "}}",
         "twice: fn(n: Int) -> Int {{ fib(n) * 2 }}",
@@ -193,7 +192,7 @@ cost_projection_recursive_source: fn() -> String {
 #Test("a stop poll is a cost site at each call on a cycle back to its caller, and none at a call outside it") {
     ^request: cost_projection_request(cost_projection_recursive_source())
     request.capture_cost_report = true
-    ^compiled: jet_driver_compile(request)
+    compiled: jet_driver_compile(request)!
     assert(compiled.complete, "the fixture checks: {compiled.diagnostics.map(fn(row) { row.what })}")
     report: compiled.cost_report.move() ?? panic("a captured check keeps its cost report")
     ^polls: [String]{}
@@ -223,40 +222,39 @@ cost_projection_lines_source: fn() -> String {
 #Test("the String copy `lines()` makes each loop turn is a view materialization site and an L2510 lint") {
     ^request: cost_projection_request(cost_projection_lines_source())
     request.capture_cost_report = true
-    ^compiled: jet_driver_compile(request)
+    compiled: jet_driver_compile(request)!
     assert(compiled.complete, "the fixture checks: {compiled.diagnostics.map(fn(row) { row.what })}")
     report: compiled.cost_report.move() ?? panic("a captured check keeps its cost report")
-    sites: loop site in report.sites -> "{site.kind:Debug} `{site.view}` {site.state:Debug} {site.path}:{site.line} depth {site.loop_depth}"
+    sites: [loop site in report.sites { "{site.kind:Debug} `{site.view}` {site.state:Debug} {site.path}:{site.line} depth {site.loop_depth}" }]
     assert_eq(sites, [String]{"OutcomeConstruction `` OptimizerRemoved main.jet:4 depth 1", "ViewMaterialization `String` SemanticRemainder main.jet:4 depth 1", "StopPoll `` SemanticRemainder main.jet:3 depth 1"})
     ^lints: [String]{}
     loop row in compiled.advice {
-        if row.code == "L2510" -> lints.push(row.what)
+        if row.code == "L2510" { lints.push(row.what) }
     }
     assert_eq(lints, [String]{"This copy of `String` view into an owned slot inside a loop"})
 }
 
 // `lines()` in a loop as a loop source and under `filter`, `len` and `join`,
-// beside an implicit String copy in a loop.
+// beside an implicit String copy a variadic argument makes in a loop.
 cost_projection_written_lines_source: fn() -> String {
     [String]{
-        "Tag: struct {{ name: String, turn: Int }}",
+        "count: fn(parts: ...String) -> Int {{ parts.len() }}",
         "widths: fn(logs: [String]) -> Int {{",
         "    ^total: 0",
         "    loop log in logs {{",
-        "        loop line in log.lines() -> total += line.len()",
+        "        loop line in log.lines() {{ total += line.len() }}",
         "        total += log.lines().filter(fn(line) {{ line != \"\" }}).len()",
         "        total += log.lines().len()",
         "        total += log.lines().join(\" \").len()",
         "    }}",
         "    total",
         "}}",
-        "tags: fn(turns: Int) -> [Tag] {{",
-        "    label: \"turn\"",
-        "    ^out: [Tag]{{}}",
+        "tags: fn(label: String, turns: Int) -> Int {{",
+        "    ^total: 0",
         "    loop turn in 0..<turns {{",
-        "        out.push(Tag{{name: label, turn: turn}})",
+        "        total += count(label) + turn",
         "    }}",
-        "    out",
+        "    total",
         "}}",
         "",
     }.join("\n")
@@ -265,7 +263,7 @@ cost_projection_written_lines_source: fn() -> String {
 #Test("the copies a written `lines()` makes in a loop are view materialization sites and L2510 lints but no L2511, while an implicit String copy in a loop stays an L2511") {
     ^request: cost_projection_request(cost_projection_written_lines_source())
     request.capture_cost_report = true
-    ^captured: jet_driver_compile(request)
+    captured: jet_driver_compile(request)!
     assert(captured.complete, "the fixture checks: {captured.diagnostics.map(fn(row) { row.what })}")
     report: captured.cost_report.move() ?? panic("a captured check keeps its cost report")
     ^copies: [String]{}
@@ -282,12 +280,12 @@ cost_projection_written_lines_source: fn() -> String {
             "ViewMaterialization `String` widths main.jet:6 depth 1",
             "ViewMaterialization `String` widths main.jet:7 depth 1",
             "ViewMaterialization `String` widths main.jet:8 depth 1",
-            "ImplicitCopy `String` tags main.jet:16 depth 1",
+            "ImplicitCopy `String` tags main.jet:15 depth 1",
         },
     )
     ^lints: [String]{}
     loop row in captured.advice {
-        if row.code == "L2510" && !row.what.starts_with("An exact Int") -> lints.push(row.what)
+        if row.code == "L2510" && !row.what.starts_with("An exact Int") { lints.push(row.what) }
     }
     assert_eq(
         lints,
@@ -299,24 +297,24 @@ cost_projection_written_lines_source: fn() -> String {
             "Implicitly copying a `String` inside a loop",
         },
     )
-    ^compiled: jet_driver_compile(cost_projection_request(cost_projection_written_lines_source()))
+    compiled: jet_driver_compile(cost_projection_request(cost_projection_written_lines_source()))!
     assert(compiled.complete, "the fixture checks: {compiled.diagnostics.map(fn(row) { row.what })}")
     ^tidy: [String]{}
     loop row in compiled.diagnostics {
-        if row.code == "L2511" -> tidy.push("{row.what} | {row.fix}")
+        if row.code == "L2511" { tidy.push("{row.what} | {row.fix}") }
     }
     assert_eq(tidy, [String]{"Implicitly copying a `String` inside a loop | To keep the copy out of the loop, hand the value over with `.move()` at its last use, or make the copy explicit outside the loop."})
 }
 
 // A string view read only as the receiver of a scalar read: `trimmed.len()`
-// reads the view in place, while pushing it stores it into an owned slot.
+// reads the view in place, and storing it takes a written copy.
 cost_projection_view_receiver_source: fn() -> String {
     [String]{
         "widths: fn(lines: [String]) -> [String] {{",
         "    ^out: [String]{{}}",
         "    loop line in lines {{",
         "        trimmed: line.trim()",
-        "        if trimmed.len() > 0 && !trimmed.is_empty() -> out.push(trimmed)",
+        "        if trimmed.len() > 0 && !trimmed.is_empty() {{ out.push(trimmed.copy()) }}",
         "    }}",
         "    out",
         "}}",
@@ -324,10 +322,10 @@ cost_projection_view_receiver_source: fn() -> String {
     }.join("\n")
 }
 
-#Test("a view read as a scalar method's receiver is passed as the view; storing it copies") {
+#Test("a view read as a scalar method's receiver is passed as the view; its written copy is no hidden cost") {
     ^request: cost_projection_request(cost_projection_view_receiver_source())
     request.capture_cost_report = true
-    ^compiled: jet_driver_compile(request)
+    compiled: jet_driver_compile(request)!
     assert(compiled.complete, "the fixture checks: {compiled.diagnostics.map(fn(row) { row.what })}")
     report: compiled.cost_report.move() ?? panic("a captured check keeps its cost report")
     ^copies: [String]{}
@@ -336,37 +334,35 @@ cost_projection_view_receiver_source: fn() -> String {
             copies.push("{site.kind:Debug} `{site.view}` {site.path}:{site.line} depth {site.loop_depth}")
         }
     }
-    assert_eq(copies, [String]{"ViewMaterialization `String` main.jet:5 depth 1"})
+    assert_eq(copies, [String]{})
 }
 
-// Hidden copies inside loops beside copies the source writes, copies that
-// allocate nothing (a struct of Ints, a Shared handle) and one outside any
-// loop: a plain check lists an L2511 tidy error for each hidden copy a loop
-// repeats that allocates, and nothing for the rest.
+// Hidden copies inside and outside a loop, which a read-only String handed
+// to a variadic parameter takes, beside copies the source writes and copies
+// that allocate nothing (a struct of Ints): a plain check lists an L2511
+// warning for each hidden copy a loop repeats that allocates, and nothing
+// for the rest.
 cost_projection_hidden_copy_source: fn() -> String {
     [String]{
         "Tag: struct {{ name: String, turn: Int }}",
         "Extent: struct {{ start: Int, end: Int }}",
         "Box: struct {{ n: Int }}",
         "Holder: struct {{ cell: Shared<Box>?, extent: Extent }}",
-        "keep: fn(lines: [String]) -> [String] {{",
+        "count: fn(parts: ...String) -> Int {{ parts.len() }}",
+        "trimmed_lines: fn(lines: [String]) -> [String] {{",
         "    ^out: [String]{{}}",
         "    loop line in lines {{",
         "        trimmed: line.trim()",
-        "        out.push(trimmed)",
         "        out.push(trimmed.copy())",
         "    }}",
-        "    first: lines[0].trim()",
-        "    out.push(first)",
         "    out",
         "}}",
-        "tags: fn(turns: Int) -> [Tag] {{",
-        "    label: \"turn\"",
-        "    ^out: [Tag]{{}}",
+        "gather: fn(label: String, turns: Int) -> Int {{",
+        "    ^total: 0",
         "    loop turn in 0..<turns {{",
-        "        out.push(Tag{{name: label, turn: turn}})",
+        "        total += count(label) + turn",
         "    }}",
-        "    out",
+        "    total + count(label)",
         "}}",
         "written: fn(turns: Int) -> [Tag] {{",
         "    label: \"turn\"",
@@ -383,7 +379,7 @@ cost_projection_hidden_copy_source: fn() -> String {
         "    loop turn in 0..<turns {{",
         "        ^held: extent",
         "        held.end = turn",
-        "        out.push(Holder{{cell: Val(cell), extent: held}})",
+        "        out.push(Holder{{cell: Val(cell.copy()), extent: held}})",
         "    }}",
         "    out",
         "}}",
@@ -391,22 +387,16 @@ cost_projection_hidden_copy_source: fn() -> String {
     }.join("\n")
 }
 
-#Test("a plain check lists an L2511 tidy error for each allocating hidden copy a loop repeats, and none for a written, bitwise or shared-handle copy or one outside a loop") {
-    ^compiled: jet_driver_compile(cost_projection_request(cost_projection_hidden_copy_source()))
+#Test("a plain check lists an L2511 warning for each allocating hidden copy a loop repeats, and none for a written or bitwise copy or one outside a loop") {
+    compiled: jet_driver_compile(cost_projection_request(cost_projection_hidden_copy_source()))!
     assert(compiled.complete, "the fixture checks: {compiled.diagnostics.map(fn(row) { row.what })}")
-    if compiled.cost_report == .Val(_) -> panic("a plain check keeps no cost report")
+    if compiled.cost_report == .Val(_) { panic("a plain check keeps no cost report") }
     ^tidy: [String]{}
     loop row in compiled.diagnostics {
-        if row.code == "L2511" -> tidy.push("{row.what} | {row.fix}")
+        if row.code == "L2511" { tidy.push("{row.what} | {row.fix}") }
         assert(row.code != "L2510", "a plain check lists no L2510 lint: {row.what}")
     }
-    assert_eq(
-        tidy,
-        [String]{
-            "This copy of `String` view into an owned slot inside a loop | To keep the copy out of the loop, keep the value in its view form, or make the copy explicit outside the loop.",
-            "Implicitly copying a `String` inside a loop | To keep the copy out of the loop, hand the value over with `.move()` at its last use, or make the copy explicit outside the loop.",
-        },
-    )
+    assert_eq(tidy, [String]{"Implicitly copying a `String` inside a loop | To keep the copy out of the loop, hand the value over with `.move()` at its last use, or make the copy explicit outside the loop."})
 }
 
 // Map edits inside loops: one whose loop snapshots the map each turn, so the
@@ -453,10 +443,10 @@ cost_projection_map_edit_source: fn() -> String {
     }.join("\n")
 }
 
-#Test("a map edit is an L2511 tidy error only where its loop shares the map each turn") {
+#Test("a map edit is an L2511 warning only where its loop shares the map each turn") {
     ^request: cost_projection_request(cost_projection_map_edit_source())
     request.capture_cost_report = true
-    ^captured: jet_driver_compile(request)
+    captured: jet_driver_compile(request)!
     assert(captured.complete, "the fixture checks: {captured.diagnostics.map(fn(row) { row.what })}")
     report: captured.cost_report.move() ?? panic("a captured check keeps its cost report")
     ^edits: [String]{}
@@ -466,10 +456,10 @@ cost_projection_map_edit_source: fn() -> String {
         }
     }
     assert_eq(edits, [String]{"history main.jet:6 shared true", "tally main.jet:13 shared false", "after_snapshot main.jet:21 shared false", "mirrored main.jet:31 shared false"})
-    ^compiled: jet_driver_compile(cost_projection_request(cost_projection_map_edit_source()))
+    compiled: jet_driver_compile(cost_projection_request(cost_projection_map_edit_source()))!
     ^tidy: [String]{}
     loop row in compiled.diagnostics {
-        if row.code == "L2511" -> tidy.push("{row.what} | {row.fix}")
+        if row.code == "L2511" { tidy.push("{row.what} | {row.fix}") }
     }
     assert_eq(tidy, [String]{"Editing a shared map backing store inside a loop | To keep the copy out of the loop, mutate an exclusive map place, or move the edit outside the loop."})
 }
@@ -561,10 +551,10 @@ cost_projection_spill_source: fn() -> String {
     }.join("\n")
 }
 
-#Test("only an Int product or left shift a loop carries from turn to turn and grows with no cap in its condition is marked growing, and a plain check lists each as an L2511 tidy error") {
+#Test("only an Int product or left shift a loop carries from turn to turn and grows with no cap in its condition is marked growing, and a plain check lists each as an L2511 warning") {
     ^request: cost_projection_request(cost_projection_spill_source())
     request.capture_cost_report = true
-    ^captured: jet_driver_compile(request)
+    captured: jet_driver_compile(request)!
     assert(captured.complete, "the fixture checks: {captured.diagnostics.map(fn(row) { row.what })}")
     report: captured.cost_report.move() ?? panic("a captured check keeps its cost report")
     ^spills: [String]{}
@@ -593,13 +583,13 @@ cost_projection_spill_source: fn() -> String {
             "weigh main.jet:4 SemanticRemainder grows false",
         },
     )
-    ^compiled: jet_driver_compile(cost_projection_request(cost_projection_spill_source()))
+    compiled: jet_driver_compile(cost_projection_request(cost_projection_spill_source()))!
     ^tidy: [String]{}
     loop row in compiled.diagnostics {
-        if row.code == "L2511" -> tidy.push("{row.what} | {row.fix}")
+        if row.code == "L2511" { tidy.push("{row.what} | {row.fix}") }
     }
     spill: "An exact Int operation may spill to bigint inside a loop | To keep the Int on the packed rail, give it a range type such as `Int(0..1000)` or a fixed width such as `I64`, or cap it in the loop's condition."
-    assert_eq(tidy, [String]{spill, spill, spill, spill})
+    assert_eq(tidy, [String]{spill.copy(), spill.copy(), spill.copy(), spill})
 }
 
 // Hashes a loop multiplies each turn under `wrapping` or `saturating`: an
@@ -654,7 +644,7 @@ cost_projection_wrapping_hash_source: fn() -> String {
 #Test("an Int product a loop grows under wrapping or saturating is the exact product and marked growing; the same hash on U64 and a shift of a mixed Int are no spill site") {
     ^request: cost_projection_request(cost_projection_wrapping_hash_source())
     request.capture_cost_report = true
-    ^captured: jet_driver_compile(request)
+    captured: jet_driver_compile(request)!
     assert(captured.complete, "the fixture checks: {captured.diagnostics.map(fn(row) { row.what })}")
     report: captured.cost_report.move() ?? panic("a captured check keeps its cost report")
     ^spills: [String]{}
@@ -674,11 +664,11 @@ cost_projection_wrapping_hash_source: fn() -> String {
             "polynomial main.jet:13 SemanticRemainder grows true",
         },
     )
-    ^compiled: jet_driver_compile(cost_projection_request(cost_projection_wrapping_hash_source()))
+    compiled: jet_driver_compile(cost_projection_request(cost_projection_wrapping_hash_source()))!
     ^tidy: [String]{}
     loop row in compiled.diagnostics {
-        if row.code == "L2511" -> tidy.push("{row.what}")
+        if row.code == "L2511" { tidy.push("{row.what}") }
     }
     spill: "An exact Int operation may spill to bigint inside a loop"
-    assert_eq(tidy, [String]{spill, spill})
+    assert_eq(tidy, [String]{spill.copy(), spill})
 }

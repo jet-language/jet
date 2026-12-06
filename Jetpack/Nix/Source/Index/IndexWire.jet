@@ -51,7 +51,7 @@ NixIndexError: enum {
     Offline(String),
     Transport(String),
 
-    code: fn(self) -> Int Never! {
+    code: fn(self) -> Int {
         if self == {
             .NotIndexed(_, _, _, _, _) -> 1349
             .Offline(_) -> 1276
@@ -59,7 +59,7 @@ NixIndexError: enum {
         }
     }
 
-    message: fn(self) -> String Never! {
+    message: fn(self) -> String {
         if self == {
             .Invalid(detail) -> "Jet.UntrustedNixpkgsIndex: {detail}"
             .NotIndexed(attrpath, channel, revision, system, reason) -> "Jet.NixpkgsAttrNotIndexed: `{attrpath.join(".")}` is not covered by {channel}@{revision} for {system}: {reason}"
@@ -84,7 +84,7 @@ NixIndexRecord: struct {
     drv_path: String,
     outputs: [String:String],
 
-    canonical_json: fn(self) -> String Never! {
+    canonical_json: fn(self) -> String {
         pkg_json_render(NixIndexRecordWire.from_record(self).tree())
     }
 }
@@ -99,7 +99,7 @@ NixNativeRecipe: struct {
     sha256: String,
     bin: String,
 
-    tree: fn(self) -> Dyn Never! {
+    tree: fn(self) -> Dyn {
         Dyn.Object(
             [
                 "name": Dyn.Text(self.name.copy()),
@@ -112,7 +112,7 @@ NixNativeRecipe: struct {
         )
     }
 
-    canonical_json: fn(self) -> String Never! { pkg_json_render(self.tree()) }
+    canonical_json: fn(self) -> String { pkg_json_render(self.tree()) }
 }
 
 // What a resolved record was verified against.
@@ -129,7 +129,7 @@ NixIndexProof: struct {
     jet_key_id: String,
     jet_signature: String,
 
-    canonical_json: fn(self) -> String Never! {
+    canonical_json: fn(self) -> String {
         pkg_json_render(
             Dyn.Object(
                 [
@@ -154,21 +154,21 @@ NixIndexTrustTier: enum {
     OfficialSigned,
     LocalUnofficial,
 
-    label: fn(self) -> String Never! {
+    label: fn(self) -> String {
         if self == {
             .OfficialSigned -> "official-signed"
             .LocalUnofficial -> "local-unofficial"
         }
     }
 
-    trust: fn(self) -> String Never! {
+    trust: fn(self) -> String {
         if self == {
             .OfficialSigned -> "verified"
             .LocalUnofficial -> "unverified"
         }
     }
 
-    signature_chain: fn(self) -> String Never! {
+    signature_chain: fn(self) -> String {
         if self == {
             .OfficialSigned -> "present"
             .LocalUnofficial -> "none"
@@ -186,7 +186,7 @@ NixIndexOutputWire: struct {
     name: String,
     store_path: String,
 
-    tree: fn(self) -> Dyn Never! {
+    tree: fn(self) -> Dyn {
         Dyn.Object(["name": Dyn.Text(self.name.copy()), "storePath": Dyn.Text(self.store_path.copy())])
     }
 }
@@ -197,24 +197,24 @@ NixIndexRecordWire: struct {
     drv_path: String,
     outputs: [NixIndexOutputWire],
 
-    from_record: fn(record: NixIndexRecord) -> NixIndexRecordWire Never! {
+    from_record: fn(record: NixIndexRecord) -> NixIndexRecordWire {
         ^outputs: [NixIndexOutputWire]{}
         names: nixeval_sorted(record.outputs.keys().to_list())
         loop name in names {
-            outputs.push(NixIndexOutputWire{name: name.copy(), store_path: record.outputs[name]})
+            outputs.push(NixIndexOutputWire{name: name.copy(), store_path: record.outputs[name].copy()})
         }
-        NixIndexRecordWire{attrpath: record.attrpath, version: record.version, drv_path: record.drv_path, outputs: outputs}
+        NixIndexRecordWire{attrpath: record.attrpath.copy(), version: record.version.copy(), drv_path: record.drv_path.copy(), outputs: outputs}
     }
 
-    record: fn(self) -> NixIndexRecord Never! {
+    record: fn(self) -> NixIndexRecord {
         ^outputs: [String:String]{}
-        loop output in self.outputs -> outputs[output.name] = output.store_path
-        NixIndexRecord{attrpath: self.attrpath, version: self.version, drv_path: self.drv_path, outputs: nixeval_key_ordered(outputs)}
+        loop output in self.outputs { outputs[output.name] = output.store_path.copy() }
+        NixIndexRecord{attrpath: self.attrpath.copy(), version: self.version.copy(), drv_path: self.drv_path.copy(), outputs: nixeval_key_ordered(outputs)}
     }
 
-    tree: fn(self) -> Dyn Never! {
+    tree: fn(self) -> Dyn {
         ^outputs: [Dyn]{}
-        loop output in self.outputs -> outputs.push(output.tree())
+        loop output in self.outputs { outputs.push(output.tree()) }
         Dyn.Object(
             [
                 "attrpath": pkg_json_texts(self.attrpath),
@@ -226,10 +226,10 @@ NixIndexRecordWire: struct {
     }
 
     // This record with its outputs in name order.
-    sorted: fn(self) -> NixIndexRecordWire Never! {
+    sorted: fn(self) -> NixIndexRecordWire {
         ^outputs: self.outputs.copy()
         outputs.sort_by(fn(left: NixIndexOutputWire, right: NixIndexOutputWire) { left.name <=> right.name })
-        NixIndexRecordWire{attrpath: self.attrpath, version: self.version, drv_path: self.drv_path, outputs: outputs}
+        NixIndexRecordWire{attrpath: self.attrpath.copy(), version: self.version.copy(), drv_path: self.drv_path.copy(), outputs: outputs}
     }
 }
 
@@ -237,7 +237,7 @@ NixIndexCoverageMiss: struct {
     attrpath: [String],
     reason: String,
 
-    tree: fn(self) -> Dyn Never! {
+    tree: fn(self) -> Dyn {
         Dyn.Object(["attrpath": pkg_json_texts(self.attrpath), "reason": Dyn.Text(self.reason.copy())])
     }
 }
@@ -259,21 +259,21 @@ NixIndexDocument: struct {
     // Strict parse: known fields only, then validation, then byte equality
     // with the canonical re-encoding.
     parse: fn(bytes: [U8]) -> NixIndexDocument NixIndexError! {
-        text: String.from_bytes(bytes) ?? return Err(NixIndexError.Invalid("nix index is not UTF-8"))
-        value: nix_index_parse_json(text, "parse nix index JSON")
-        map: nix_index_object(value, "nix index")
-        nix_index_reject_unknown(map, [String]{"schema", "channel", "revision", "system", "released_unix", "records", "coverage"})
+        text: String.from_bytes(bytes) !! return Err(NixIndexError.Invalid("nix index is not UTF-8"))
+        value: nix_index_parse_json(text, "parse nix index JSON")!
+        map: nix_index_object(value, "nix index")!
+        nix_index_reject_unknown(map, [String]{"schema", "channel", "revision", "system", "released_unix", "records", "coverage"})!
         document: NixIndexDocument{
-            schema: nix_index_u64_field(map, "schema"),
-            channel: nix_index_string_field(map, "channel"),
-            revision: nix_index_string_field(map, "revision"),
-            system: nix_index_string_field(map, "system"),
-            released_unix: nix_index_u64_field(map, "released_unix"),
-            records: nix_index_parse_records(nix_index_field(map, "records")),
-            coverage: nix_index_parse_coverage(nix_index_field(map, "coverage")),
+            schema: nix_index_u64_field(map, "schema")!,
+            channel: nix_index_string_field(map, "channel")!,
+            revision: nix_index_string_field(map, "revision")!,
+            system: nix_index_string_field(map, "system")!,
+            released_unix: nix_index_u64_field(map, "released_unix")!,
+            records: nix_index_parse_records(nix_index_field(map, "records")!)!,
+            coverage: nix_index_parse_coverage(nix_index_field(map, "coverage")!)!,
         }
-        document.validate()
-        if document.canonical_bytes() != bytes {
+        document.validate()!
+        if document.canonical_bytes()! != bytes {
             return Err(NixIndexError.Invalid("nix index bytes are not canonical"))
         }
         Ok(document)
@@ -283,15 +283,15 @@ NixIndexDocument: struct {
         if self.schema != NIX_INDEX_SCHEMA {
             return Err(NixIndexError.Invalid("unsupported nix index schema"))
         }
-        nix_index_validate_channel(self.channel)
-        nix_index_validate_revision(self.revision)
-        nix_index_validate_system(self.system)
+        nix_index_validate_channel(self.channel)!
+        nix_index_validate_revision(self.revision)!
+        nix_index_validate_system(self.system)!
         if self.records.len() > NIX_INDEX_MAX_RECORDS {
             return Err(NixIndexError.Invalid("nix index has too many records"))
         }
         ^records: [String:Bool]{}
         loop record in self.records {
-            nix_index_validate_attrpath(record.attrpath)
+            nix_index_validate_attrpath(record.attrpath)!
             key: nix_index_attrpath_key(record.attrpath)
             if records.get(key) != None {
                 return Err(NixIndexError.Invalid("nix index has duplicate record keys"))
@@ -300,7 +300,7 @@ NixIndexDocument: struct {
             if record.version == "" || pkg_text_has_control(record.version) {
                 return Err(NixIndexError.Invalid("nix index record has an empty or invalid version"))
             }
-            nix_index_validate_store_path(record.drv_path, true)
+            nix_index_validate_store_path(record.drv_path, true)!
             if record.outputs.len() == 0 {
                 return Err(NixIndexError.Invalid("nix index record has no outputs"))
             }
@@ -310,12 +310,12 @@ NixIndexDocument: struct {
                 if output.name == "" || pkg_text_has_control(output.name) || output_names.contains(output.name) {
                     return Err(NixIndexError.Invalid("nix index record has duplicate output names"))
                 }
-                output_names.push(output.name)
-                nix_index_validate_store_path(output.store_path, false)
+                output_names.push(output.name.copy())
+                nix_index_validate_store_path(output.store_path, false)!
                 if output_paths.contains(output.store_path) {
                     return Err(NixIndexError.Invalid("nix index assigns one store path to multiple output names"))
                 }
-                output_paths.push(output.store_path)
+                output_paths.push(output.store_path.copy())
             }
             if !output_names.contains("out") && !output_names.contains("bin") {
                 return Err(NixIndexError.Invalid("nix index record has neither a primary `out` nor `bin` output"))
@@ -323,7 +323,7 @@ NixIndexDocument: struct {
         }
         ^indexed: [String:Bool]{}
         loop attrpath in self.coverage.indexed {
-            nix_index_validate_attrpath(attrpath)
+            nix_index_validate_attrpath(attrpath)!
             key: nix_index_attrpath_key(attrpath)
             if indexed.get(key) != None {
                 return Err(NixIndexError.Invalid("nix index coverage repeats an indexed attrpath"))
@@ -336,7 +336,7 @@ NixIndexDocument: struct {
         ^misses: [String:Bool]{}
         reasons: NIX_INDEX_COVERAGE_REASONS
         loop miss in self.coverage.not_indexed {
-            nix_index_validate_attrpath(miss.attrpath)
+            nix_index_validate_attrpath(miss.attrpath)!
             if !reasons.contains(miss.reason) {
                 return Err(NixIndexError.Invalid("nix index has an unknown coverage reason"))
             }
@@ -353,20 +353,20 @@ NixIndexDocument: struct {
 
     // The canonical, signed encoding: records, outputs and coverage sorted.
     canonical_bytes: fn(self) -> [U8] NixIndexError! {
-        self.validate()
+        self.validate()!
         ^records: [NixIndexRecordWire]{}
-        loop record in self.records -> records.push(record.sorted())
+        loop record in self.records { records.push(record.sorted()) }
         records.sort_by(fn(left: NixIndexRecordWire, right: NixIndexRecordWire) { nix_index_attrpath_order(left.attrpath, right.attrpath) })
         ^indexed: self.coverage.indexed.copy()
         indexed.sort_by(fn(left: [String], right: [String]) { nix_index_attrpath_order(left, right) })
         ^misses: self.coverage.not_indexed.copy()
         misses.sort_by(fn(left: NixIndexCoverageMiss, right: NixIndexCoverageMiss) { nix_index_attrpath_order(left.attrpath, right.attrpath).then(left.reason <=> right.reason) })
         ^record_trees: [Dyn]{}
-        loop record in records -> record_trees.push(record.tree())
+        loop record in records { record_trees.push(record.tree()) }
         ^indexed_trees: [Dyn]{}
-        loop attrpath in indexed -> indexed_trees.push(pkg_json_texts(attrpath))
+        loop attrpath in indexed { indexed_trees.push(pkg_json_texts(attrpath)) }
         ^miss_trees: [Dyn]{}
-        loop miss in misses -> miss_trees.push(miss.tree())
+        loop miss in misses { miss_trees.push(miss.tree()) }
         Ok(
             pkg_json_render(
                 Dyn.Object(
@@ -385,23 +385,23 @@ NixIndexDocument: struct {
         )
     }
 
-    record_for: fn(self, attrpath: [String]) -> NixIndexRecord? Never! {
+    record_for: fn(self, attrpath: [String]) -> NixIndexRecord? {
         loop record in self.records {
-            if record.attrpath == attrpath -> return Val(record.record())
+            if record.attrpath == attrpath { return Val(record.record()) }
         }
         None
     }
 
     // The miss for `key`: its recorded coverage reason, or `not-listed`.
-    not_indexed: fn(self, key: NixIndexKey) -> NixIndexError Never! {
+    not_indexed: fn(self, key: NixIndexKey) -> NixIndexError {
         ^reason: "not-listed"
         loop miss in self.coverage.not_indexed {
             if miss.attrpath == key.attrpath {
-                reason = miss.reason
+                reason = miss.reason.copy()
                 break
             }
         }
-        NixIndexError.NotIndexed{attrpath: key.attrpath, channel: key.channel, revision: key.revision, system: key.system, reason: reason}
+        NixIndexError.NotIndexed{attrpath: key.attrpath.copy(), channel: key.channel.copy(), revision: key.revision.copy(), system: key.system.copy(), reason: reason}
     }
 }
 
@@ -412,18 +412,18 @@ NixIndexSignature: struct {
     signature: String,
 
     parse: fn(bytes: [U8]) -> NixIndexSignature NixIndexError! {
-        text: String.from_bytes(bytes) ?? return Err(NixIndexError.Invalid("nix index signature is not UTF-8"))
-        value: json.parse(text) ?? return Err(NixIndexError.Invalid("parse nix index signature: {err.reason}"))
+        text: String.from_bytes(bytes) !! return Err(NixIndexError.Invalid("nix index signature is not UTF-8"))
+        value: json.parse(text) !! return Err(NixIndexError.Invalid("parse nix index signature: {err.reason}"))
         if !nix_index_json_depth_within(value, 0) {
             return Err(NixIndexError.Invalid("parse nix index signature: JSON exceeds maximum nesting depth"))
         }
-        map: nix_index_object(value, "nix index signature")
-        nix_index_reject_unknown(map, [String]{"schema", "key_id", "algorithm", "signature"})
+        map: nix_index_object(value, "nix index signature")!
+        nix_index_reject_unknown(map, [String]{"schema", "key_id", "algorithm", "signature"})!
         signature: NixIndexSignature{
-            schema: nix_index_u64_field(map, "schema"),
-            key_id: nix_index_string_field(map, "key_id"),
-            algorithm: nix_index_string_field(map, "algorithm"),
-            signature: nix_index_string_field(map, "signature"),
+            schema: nix_index_u64_field(map, "schema")!,
+            key_id: nix_index_string_field(map, "key_id")!,
+            algorithm: nix_index_string_field(map, "algorithm")!,
+            signature: nix_index_string_field(map, "signature")!,
         }
         if signature.canonical_bytes() != bytes {
             return Err(NixIndexError.Invalid("nix index signature bytes are not canonical"))
@@ -431,7 +431,7 @@ NixIndexSignature: struct {
         Ok(signature)
     }
 
-    canonical_bytes: fn(self) -> [U8] Never! {
+    canonical_bytes: fn(self) -> [U8] {
         pkg_json_render(
             Dyn.Object(
                 [
@@ -461,7 +461,7 @@ NixIndexManifestTarget: struct {
     signature_sha256: String,
     discoverable: Bool,
 
-    tree: fn(self) -> Dyn Never! {
+    tree: fn(self) -> Dyn {
         Dyn.Object(
             [
                 "revision": Dyn.Text(self.revision.copy()),
@@ -488,23 +488,23 @@ NixIndexChannelManifest: struct {
     targets: [NixIndexManifestTarget],
 
     parse: fn(bytes: [U8]) -> NixIndexChannelManifest NixIndexError! {
-        text: String.from_bytes(bytes) ?? return Err(NixIndexError.Invalid("nix index manifest is not UTF-8"))
-        value: nix_index_parse_json(text, "parse nix index manifest JSON")
-        map: nix_index_object(value, "nix index manifest")
-        nix_index_reject_unknown(map, [String]{"schema", "channel", "generation", "issued_unix", "expires_unix", "targets"})
+        text: String.from_bytes(bytes) !! return Err(NixIndexError.Invalid("nix index manifest is not UTF-8"))
+        value: nix_index_parse_json(text, "parse nix index manifest JSON")!
+        map: nix_index_object(value, "nix index manifest")!
+        nix_index_reject_unknown(map, [String]{"schema", "channel", "generation", "issued_unix", "expires_unix", "targets"})!
         ^targets: [NixIndexManifestTarget]{}
-        target_values: nix_index_array_field(map, "targets")
-        loop target in target_values -> targets.push(nix_index_parse_manifest_target(target))
+        target_values: nix_index_array_field(map, "targets")!
+        loop target in target_values { targets.push(nix_index_parse_manifest_target(target)!) }
         manifest: NixIndexChannelManifest{
-            schema: nix_index_u64_field(map, "schema"),
-            channel: nix_index_string_field(map, "channel"),
-            generation: nix_index_u64_field(map, "generation"),
-            issued_unix: nix_index_u64_field(map, "issued_unix"),
-            expires_unix: nix_index_u64_field(map, "expires_unix"),
+            schema: nix_index_u64_field(map, "schema")!,
+            channel: nix_index_string_field(map, "channel")!,
+            generation: nix_index_u64_field(map, "generation")!,
+            issued_unix: nix_index_u64_field(map, "issued_unix")!,
+            expires_unix: nix_index_u64_field(map, "expires_unix")!,
             targets: targets,
         }
-        manifest.validate()
-        if manifest.canonical_bytes() != bytes {
+        manifest.validate()!
+        if manifest.canonical_bytes()! != bytes {
             return Err(NixIndexError.Invalid("nix index manifest bytes are not canonical"))
         }
         Ok(manifest)
@@ -514,14 +514,14 @@ NixIndexChannelManifest: struct {
         if self.schema != NIX_INDEX_SCHEMA {
             return Err(NixIndexError.Invalid("unsupported nix index manifest schema"))
         }
-        nix_index_validate_channel(self.channel)
+        nix_index_validate_channel(self.channel)!
         if self.expires_unix <= self.issued_unix {
             return Err(NixIndexError.Invalid("nix index manifest expiry is not after issue time"))
         }
         ^keys: [String]{}
         loop target in self.targets {
-            nix_index_validate_revision(target.revision)
-            nix_index_validate_system(target.system)
+            nix_index_validate_revision(target.revision)!
+            nix_index_validate_system(target.system)!
             key: "{target.revision}\n{target.system}"
             if keys.contains(key) {
                 return Err(NixIndexError.Invalid("nix index manifest has duplicate targets"))
@@ -542,17 +542,17 @@ NixIndexChannelManifest: struct {
             if !nix_is_lower_hex(target.signature_sha256, 64) {
                 return Err(NixIndexError.Invalid("nix index signature digest is malformed"))
             }
-            nix_index_validate_url(target.url)
-            nix_index_validate_url(target.signature_url)
+            nix_index_validate_url(target.url)!
+            nix_index_validate_url(target.signature_url)!
         }
     }
 
     canonical_bytes: fn(self) -> [U8] NixIndexError! {
-        self.validate()
+        self.validate()!
         ^targets: self.targets.copy()
         targets.sort_by(fn(left: NixIndexManifestTarget, right: NixIndexManifestTarget) { (left.revision <=> right.revision).then(left.system <=> right.system) })
         ^trees: [Dyn]{}
-        loop target in targets -> trees.push(target.tree())
+        loop target in targets { trees.push(target.tree()) }
         Ok(
             pkg_json_render(
                 Dyn.Object(
@@ -570,9 +570,9 @@ NixIndexChannelManifest: struct {
         )
     }
 
-    target_for: fn(self, revision: String, system: String) -> NixIndexManifestTarget? Never! {
+    target_for: fn(self, revision: String, system: String) -> NixIndexManifestTarget? {
         loop target in self.targets {
-            if target.revision == revision && target.system == system -> return Val(target)
+            if target.revision == revision && target.system == system { return Val(target.copy()) }
         }
         None
     }
@@ -580,7 +580,7 @@ NixIndexChannelManifest: struct {
 
 // The canonical bytes of a local native recipe catalog.
 nix_index_canonical_local_native_recipes: fn(bytes: [U8]) -> [U8] NixIndexError! {
-    recipes: nix_index_parse_local_native_recipes(bytes)
+    recipes: nix_index_parse_local_native_recipes(bytes)!
     Ok(nix_index_canonical_native_recipes_bytes(recipes))
 }
 
@@ -588,19 +588,19 @@ nix_index_parse_local_native_recipes: fn(bytes: [U8]) -> [NixNativeRecipe] NixIn
     if bytes.len() > NIX_INDEX_MAX_NATIVE_RECIPE_BYTES {
         return Err(NixIndexError.Invalid("local unofficial native catalog exceeds its size bound"))
     }
-    text: String.from_bytes(bytes) ?? return Err(NixIndexError.Invalid("local unofficial native catalog is not UTF-8"))
-    value: nix_index_parse_json(text, "parse local unofficial native catalog JSON")
-    map: nix_index_object(value, "local unofficial native catalog")
-    nix_index_reject_unknown(map, [String]{"schema", "recipes"})
-    if nix_index_u64_field(map, "schema") != 1 {
+    text: String.from_bytes(bytes) !! return Err(NixIndexError.Invalid("local unofficial native catalog is not UTF-8"))
+    value: nix_index_parse_json(text, "parse local unofficial native catalog JSON")!
+    map: nix_index_object(value, "local unofficial native catalog")!
+    nix_index_reject_unknown(map, [String]{"schema", "recipes"})!
+    if nix_index_u64_field(map, "schema")! != 1 {
         return Err(NixIndexError.Invalid("local unofficial native catalog schema is unsupported"))
     }
-    values: nix_index_array_field(map, "recipes")
+    values: nix_index_array_field(map, "recipes")!
     if values.len() > NIX_INDEX_MAX_RECORDS {
         return Err(NixIndexError.Invalid("local unofficial native catalog has too many recipes"))
     }
     ^recipes: [NixNativeRecipe]{}
-    loop item in values -> recipes.push(nix_index_parse_native_recipe(item))
+    loop item in values { recipes.push(nix_index_parse_native_recipe(item)!) }
     recipes.sort_by(fn(left: NixNativeRecipe, right: NixNativeRecipe) { (left.name <=> right.name).then(left.version <=> right.version) })
     ^identities: [String]{}
     loop recipe in recipes {
@@ -617,22 +617,22 @@ nix_index_parse_local_native_recipes: fn(bytes: [U8]) -> [NixNativeRecipe] NixIn
 }
 
 nix_index_parse_native_recipe: fn(value: Dyn) -> NixNativeRecipe NixIndexError! {
-    map: nix_index_object(value, "local unofficial native recipe")
-    nix_index_reject_unknown(map, [String]{"name", "version", "kind", "url", "sha256", "bin"})
+    map: nix_index_object(value, "local unofficial native recipe")!
+    nix_index_reject_unknown(map, [String]{"name", "version", "kind", "url", "sha256", "bin"})!
     recipe: NixNativeRecipe{
-        name: nix_index_string_field(map, "name"),
-        version: nix_index_string_field(map, "version"),
-        kind: nix_index_string_field(map, "kind"),
-        url: nix_index_string_field(map, "url"),
-        sha256: nix_index_string_field(map, "sha256"),
-        bin: nix_index_string_field(map, "bin"),
+        name: nix_index_string_field(map, "name")!,
+        version: nix_index_string_field(map, "version")!,
+        kind: nix_index_string_field(map, "kind")!,
+        url: nix_index_string_field(map, "url")!,
+        sha256: nix_index_string_field(map, "sha256")!,
+        bin: nix_index_string_field(map, "bin")!,
     }
-    nix_index_valid_native_token(recipe.name, "native recipe name")
-    nix_index_valid_native_token(recipe.version, "native recipe version")
+    nix_index_valid_native_token(recipe.name, "native recipe name")!
+    nix_index_valid_native_token(recipe.version, "native recipe version")!
     if recipe.kind != "prebuilt" {
         return Err(NixIndexError.Invalid("local unofficial native recipe kind must be `prebuilt`"))
     }
-    nix_index_validate_native_recipe_url(recipe.url)
+    nix_index_validate_native_recipe_url(recipe.url)!
     if !nix_is_lower_hex(recipe.sha256, 64) {
         return Err(NixIndexError.Invalid("local unofficial native recipe sha256 is malformed"))
     }
@@ -662,7 +662,7 @@ nix_index_validate_native_recipe_url: fn(url: String) NixIndexError! {
     }
     if (url.starts_with("https://") || url.starts_with("http://")) && !pkg_text_has_control(url) && !url.contains(" ") {
         if url.starts_with("http://") {
-            authority: url.removeprefix("http://").split("/").to_list()[0]
+            authority: url.removeprefix("http://").split("/").to_list()[0].copy()
             if !nix_index_is_loopback_host(authority) {
                 return Err(NixIndexError.Invalid("plain HTTP native recipe URLs must use loopback"))
             }
@@ -672,92 +672,92 @@ nix_index_validate_native_recipe_url: fn(url: String) NixIndexError! {
     Err(NixIndexError.Invalid("local unofficial native recipe URL must be HTTPS, loopback HTTP, or file"))
 }
 
-nix_index_canonical_native_recipes_bytes: fn(recipes: [NixNativeRecipe]) -> [U8] Never! {
+nix_index_canonical_native_recipes_bytes: fn(recipes: [NixNativeRecipe]) -> [U8] {
     ^sorted: recipes.copy()
     sorted.sort_by(fn(left: NixNativeRecipe, right: NixNativeRecipe) { (left.name <=> right.name).then(left.version <=> right.version) })
     ^trees: [Dyn]{}
-    loop recipe in sorted -> trees.push(recipe.tree())
+    loop recipe in sorted { trees.push(recipe.tree()) }
     pkg_json_render(Dyn.Object(["schema": Dyn.Int(1), "recipes": Dyn.Array(trees)])).bytes()
 }
 
 nix_index_parse_records: fn(value: Dyn) -> [NixIndexRecordWire] NixIndexError! {
-    values: nix_index_value_array(value, "records")
+    values: nix_index_value_array(value, "records")!
     if values.len() > NIX_INDEX_MAX_RECORDS {
         return Err(NixIndexError.Invalid("nix index has too many records"))
     }
     ^records: [NixIndexRecordWire]{}
-    loop item in values -> records.push(nix_index_parse_record(item))
+    loop item in values { records.push(nix_index_parse_record(item)!) }
     Ok(records)
 }
 
 nix_index_parse_record: fn(value: Dyn) -> NixIndexRecordWire NixIndexError! {
-    map: nix_index_object(value, "nix index record")
-    nix_index_reject_unknown(map, [String]{"attrpath", "version", "drvPath", "outputs"})
+    map: nix_index_object(value, "nix index record")!
+    nix_index_reject_unknown(map, [String]{"attrpath", "version", "drvPath", "outputs"})!
     ^outputs: [NixIndexOutputWire]{}
-    output_values: nix_index_array_field(map, "outputs")
-    loop output in output_values -> outputs.push(nix_index_parse_output(output))
+    output_values: nix_index_array_field(map, "outputs")!
+    loop output in output_values { outputs.push(nix_index_parse_output(output)!) }
     Ok(
         NixIndexRecordWire{
-            attrpath: nix_index_parse_attrpath(nix_index_field(map, "attrpath")),
-            version: nix_index_string_field(map, "version"),
-            drv_path: nix_index_string_field(map, "drvPath"),
+            attrpath: nix_index_parse_attrpath(nix_index_field(map, "attrpath")!)!,
+            version: nix_index_string_field(map, "version")!,
+            drv_path: nix_index_string_field(map, "drvPath")!,
             outputs: outputs,
         },
     )
 }
 
 nix_index_parse_output: fn(value: Dyn) -> NixIndexOutputWire NixIndexError! {
-    map: nix_index_object(value, "nix index output")
-    nix_index_reject_unknown(map, [String]{"name", "storePath"})
-    Ok(NixIndexOutputWire{name: nix_index_string_field(map, "name"), store_path: nix_index_string_field(map, "storePath")})
+    map: nix_index_object(value, "nix index output")!
+    nix_index_reject_unknown(map, [String]{"name", "storePath"})!
+    Ok(NixIndexOutputWire{name: nix_index_string_field(map, "name")!, store_path: nix_index_string_field(map, "storePath")!})
 }
 
 nix_index_parse_coverage: fn(value: Dyn) -> NixIndexCoverage NixIndexError! {
-    map: nix_index_object(value, "nix index coverage")
-    nix_index_reject_unknown(map, [String]{"indexed", "notIndexed"})
+    map: nix_index_object(value, "nix index coverage")!
+    nix_index_reject_unknown(map, [String]{"indexed", "notIndexed"})!
     ^indexed: [[String]]{}
-    indexed_values: nix_index_array_field(map, "indexed")
-    loop item in indexed_values -> indexed.push(nix_index_parse_attrpath(item))
+    indexed_values: nix_index_array_field(map, "indexed")!
+    loop item in indexed_values { indexed.push(nix_index_parse_attrpath(item)!) }
     ^not_indexed: [NixIndexCoverageMiss]{}
-    miss_values: nix_index_array_field(map, "notIndexed")
+    miss_values: nix_index_array_field(map, "notIndexed")!
     loop item in miss_values {
-        miss: nix_index_object(item, "nix index coverage miss")
-        nix_index_reject_unknown(miss, [String]{"attrpath", "reason"})
-        not_indexed.push(NixIndexCoverageMiss{attrpath: nix_index_parse_attrpath(nix_index_field(miss, "attrpath")), reason: nix_index_string_field(miss, "reason")})
+        miss: nix_index_object(item, "nix index coverage miss")!
+        nix_index_reject_unknown(miss, [String]{"attrpath", "reason"})!
+        not_indexed.push(NixIndexCoverageMiss{attrpath: nix_index_parse_attrpath(nix_index_field(miss, "attrpath")!)!, reason: nix_index_string_field(miss, "reason")!})
     }
     Ok(NixIndexCoverage{indexed: indexed, not_indexed: not_indexed})
 }
 
 nix_index_parse_attrpath: fn(value: Dyn) -> [String] NixIndexError! {
     ^attrpath: [String]{}
-    segments: nix_index_value_array(value, "attrpath")
-    loop segment in segments -> attrpath.push(nix_index_string_value(segment, "attrpath segment"))
+    segments: nix_index_value_array(value, "attrpath")!
+    loop segment in segments { attrpath.push(nix_index_string_value(segment, "attrpath segment")!) }
     Ok(attrpath)
 }
 
 nix_index_parse_manifest_target: fn(value: Dyn) -> NixIndexManifestTarget NixIndexError! {
-    map: nix_index_object(value, "nix index manifest target")
-    nix_index_reject_unknown(map, [String]{"revision", "system", "url", "signature_url", "sha256", "compressed_length", "decoded_length", "record_count", "index_signature_sha256", "discoverable"})
+    map: nix_index_object(value, "nix index manifest target")!
+    nix_index_reject_unknown(map, [String]{"revision", "system", "url", "signature_url", "sha256", "compressed_length", "decoded_length", "record_count", "index_signature_sha256", "discoverable"})!
     Ok(
         NixIndexManifestTarget{
-            revision: nix_index_string_field(map, "revision"),
-            system: nix_index_string_field(map, "system"),
-            url: nix_index_string_field(map, "url"),
-            signature_url: nix_index_string_field(map, "signature_url"),
-            sha256: nix_index_string_field(map, "sha256"),
-            compressed_length: nix_index_u64_field(map, "compressed_length"),
-            decoded_length: nix_index_u64_field(map, "decoded_length"),
-            record_count: nix_index_u64_field(map, "record_count"),
-            signature_sha256: nix_index_string_field(map, "index_signature_sha256"),
-            discoverable: nix_index_bool_field(map, "discoverable"),
+            revision: nix_index_string_field(map, "revision")!,
+            system: nix_index_string_field(map, "system")!,
+            url: nix_index_string_field(map, "url")!,
+            signature_url: nix_index_string_field(map, "signature_url")!,
+            sha256: nix_index_string_field(map, "sha256")!,
+            compressed_length: nix_index_u64_field(map, "compressed_length")!,
+            decoded_length: nix_index_u64_field(map, "decoded_length")!,
+            record_count: nix_index_u64_field(map, "record_count")!,
+            signature_sha256: nix_index_string_field(map, "index_signature_sha256")!,
+            discoverable: nix_index_bool_field(map, "discoverable")!,
         },
     )
 }
 
-nix_index_validate_channel: fn(channel: String) NixIndexError! {
+nix_index_validate_channel: fn(channel_value: String) NixIndexError! {
     channels: NIX_INDEX_CHANNELS
-    if !channels.contains(channel) {
-        return Err(NixIndexError.Invalid("unsupported nixpkgs channel `{channel}`"))
+    if !channels.contains(channel_value) {
+        return Err(NixIndexError.Invalid("unsupported nixpkgs channel `{channel_value}`"))
     }
 }
 
@@ -775,10 +775,10 @@ nix_index_validate_revision: fn(revision: String) NixIndexError! {
 }
 
 nix_index_validate_key: fn(key: NixIndexKey) NixIndexError! {
-    nix_index_validate_channel(key.channel)
-    nix_index_validate_revision(key.revision)
-    nix_index_validate_system(key.system)
-    nix_index_validate_attrpath(key.attrpath)
+    nix_index_validate_channel(key.channel)!
+    nix_index_validate_revision(key.revision)!
+    nix_index_validate_system(key.system)!
+    nix_index_validate_attrpath(key.attrpath)!
 }
 
 nix_index_validate_attrpath: fn(attrpath: [String]) NixIndexError! {
@@ -795,14 +795,14 @@ nix_index_validate_attrpath: fn(attrpath: [String]) NixIndexError! {
 
 nix_index_validate_store_path: fn(path: String, derivation: Bool) NixIndexError! {
     malformed: NixIndexError.Invalid("malformed Nix store path `{path}`")
-    if files.dirname(path) != NIX_DEFAULT_STORE_DIR -> return Err(malformed)
+    if files.dirname(path) != NIX_DEFAULT_STORE_DIR { return Err(malformed) }
     parts: files.basename(path).split_once("-") ?? return Err(malformed)
     hash: parts.before.bytes()
     if hash.len() != 32 || parts.after == "" || parts.after.contains("/") || pkg_text_has_control(parts.after) || (derivation && !parts.after.ends_with(".drv")) {
         return Err(malformed)
     }
     loop byte in hash {
-        if !nix_is_nix32_byte(byte) -> return Err(malformed)
+        if !nix_is_nix32_byte(byte) { return Err(malformed) }
     }
 }
 
@@ -814,10 +814,10 @@ nix_index_validate_url: fn(url: String) NixIndexError! {
 }
 
 // `127.0.0.1`, `localhost` or `::1`, with an optional port or brackets.
-nix_index_is_loopback_host: fn(authority: String) -> Bool Never! {
+nix_index_is_loopback_host: fn(authority: String) -> Bool {
     ^host: authority
-    if authority.starts_with("[") -> host = authority.removeprefix("[").split("]").to_list()[0] else {
-        host = authority.split(":").to_list()[0]
+    if authority.starts_with("[") { host = authority.removeprefix("[").split("]").to_list()[0].copy() } else {
+        host = authority.split(":").to_list()[0].copy()
     }
     host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
@@ -842,19 +842,19 @@ nix_index_parse_json: fn(text: String, context: String) -> Dyn NixIndexError! {
 }
 
 // Whether every container sits below NIX_INDEX_JSON_MAX_DEPTH.
-nix_index_json_depth_within: fn(value: Dyn, depth: Int) -> Bool Never! {
+nix_index_json_depth_within: fn(value: Dyn, depth: Int) -> Bool {
     if value == {
         .Array(values) -> {
-            if depth >= NIX_INDEX_JSON_MAX_DEPTH -> return false
+            if depth >= NIX_INDEX_JSON_MAX_DEPTH { return false }
             loop child in values {
-                if !nix_index_json_depth_within(child, depth + 1) -> return false
+                if !nix_index_json_depth_within(child, depth + 1) { return false }
             }
             true
         }
         .Object(fields) -> {
-            if depth >= NIX_INDEX_JSON_MAX_DEPTH -> return false
+            if depth >= NIX_INDEX_JSON_MAX_DEPTH { return false }
             loop entry in fields {
-                if !nix_index_json_depth_within(entry.value, depth + 1) -> return false
+                if !nix_index_json_depth_within(entry.value, depth + 1) { return false }
             }
             true
         }
@@ -864,22 +864,22 @@ nix_index_json_depth_within: fn(value: Dyn, depth: Int) -> Bool Never! {
 
 // Segments joined by a byte no valid segment contains (validation rejects
 // control characters first).
-nix_index_attrpath_key: fn(attrpath: [String]) -> String Never! { attrpath.join("\n") }
+nix_index_attrpath_key: fn(attrpath: [String]) -> String { attrpath.join("\n") }
 
-nix_index_same_keys: fn(left: [String:Bool], right: [String:Bool]) -> Bool Never! {
-    if left.len() != right.len() -> return false
+nix_index_same_keys: fn(left: [String:Bool], right: [String:Bool]) -> Bool {
+    if left.len() != right.len() { return false }
     loop entry in left {
-        if right.get(entry.key) == None -> return false
+        if right.get(entry.key) == None { return false }
     }
     true
 }
 
 // Segment-wise byte order, then length.
-nix_index_attrpath_order: fn(left: [String], right: [String]) -> Ordering Never! {
-    count: if left.len() < right.len() -> left.len() else -> right.len()
+nix_index_attrpath_order: fn(left: [String], right: [String]) -> Ordering {
+    count: if left.len() < right.len() { left.len() } else { right.len() }
     loop index in 0..<count {
         order: left[index] <=> right[index]
-        if order != Ordering.Equal -> return order
+        if order != Ordering.Equal { return order }
     }
     left.len() <=> right.len()
 }
@@ -908,7 +908,7 @@ nix_index_string_value: fn(value: Dyn, label: String) -> String NixIndexError! {
 }
 
 nix_index_string_field: fn(map: [String:Dyn], name: String) -> String NixIndexError! {
-    nix_index_string_value(nix_index_field(map, name), name)
+    nix_index_string_value(nix_index_field(map, name)!, name)!
 }
 
 // A JSON integer in the unsigned 64-bit range.
@@ -919,17 +919,17 @@ nix_index_u64_value: fn(value: Dyn, label: String) -> Int NixIndexError! {
         }
         return Err(NixIndexError.Invalid("{label} must be an integer"))
     }
-    if number < 0 -> return Err(NixIndexError.Invalid("{label} must be an unsigned integer"))
-    if number > NIX_INDEX_U64_MAX -> return Err(NixIndexError.Invalid("{label} is out of range"))
+    if number < 0 { return Err(NixIndexError.Invalid("{label} must be an unsigned integer")) }
+    if number > NIX_INDEX_U64_MAX { return Err(NixIndexError.Invalid("{label} is out of range")) }
     Ok(number)
 }
 
 nix_index_u64_field: fn(map: [String:Dyn], name: String) -> Int NixIndexError! {
-    nix_index_u64_value(nix_index_field(map, name), name)
+    nix_index_u64_value(nix_index_field(map, name)!, name)!
 }
 
 nix_index_bool_field: fn(map: [String:Dyn], name: String) -> Bool NixIndexError! {
-    flag: pkg_json_bool(nix_index_field(map, name)) ?? return Err(NixIndexError.Invalid("{name} must be a boolean"))
+    flag: pkg_json_bool(nix_index_field(map, name)!) ?? return Err(NixIndexError.Invalid("{name} must be a boolean"))
     Ok(flag)
 }
 
@@ -939,7 +939,7 @@ nix_index_value_array: fn(value: Dyn, label: String) -> [Dyn] NixIndexError! {
 }
 
 nix_index_array_field: fn(map: [String:Dyn], name: String) -> [Dyn] NixIndexError! {
-    nix_index_value_array(nix_index_field(map, name), name)
+    nix_index_value_array(nix_index_field(map, name)!, name)!
 }
 
 // Non-empty text without control characters or `:`.
@@ -953,14 +953,14 @@ nix_index_nonempty_text: fn(text: String, label: String) -> String NixIndexError
 // A configured endpoint: an index URL, loopback when plain HTTP, without a
 // trailing `/`.
 nix_index_parse_endpoint: fn(endpoint: String) -> String NixIndexError! {
-    nix_index_validate_url(endpoint)
+    nix_index_validate_url(endpoint)!
     if endpoint.starts_with("http://") {
-        authority: endpoint.removeprefix("http://").split("/").to_list()[0]
+        authority: endpoint.removeprefix("http://").split("/").to_list()[0].copy()
         if !nix_index_is_loopback_host(authority) {
             return Err(NixIndexError.Invalid("plain HTTP nix index endpoints must use loopback"))
         }
     }
     ^trimmed: endpoint
-    loop trimmed.ends_with("/") -> trimmed = trimmed.removesuffix("/")
+    loop trimmed.ends_with("/") { trimmed = trimmed.removesuffix("/") }
     Ok(trimmed)
 }

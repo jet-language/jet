@@ -2,10 +2,10 @@
 // projection.
 use files: core.files
 
-provider_rubygems_fetch: fn(authority: RegistryAuthority, scratch: String, name: String) -[FS, Env, Net, Time.Wait]> [RegistryPackage] RegistryError! {
+provider_rubygems_fetch: fn(authority: RegistryAuthority, scratch: String, name: String) -[FS, Env, Net, Time, Rand, State]> [RegistryPackage] RegistryError! {
     repository: authority.registry()
-    raw: authority.text("{repository}/info/{name}", scratch)
-    provider_rubygems_parse_info(repository, name, raw)
+    raw: authority.text("{repository}/info/{name}", scratch)!
+    provider_rubygems_parse_info(repository, name, raw)!
 }
 
 // One compact-index `info/<name>` document: `version deps|attributes` lines,
@@ -15,7 +15,7 @@ provider_rubygems_parse_info: fn(repository: String, name: String, raw: String) 
     lines: provider_lines(raw)
     loop raw_line in lines {
         line: raw_line.trim()
-        if line == "" -> next
+        if line == "" { skip }
         halves: line.copy().split_once("|") ?? return Err(RegistryError.Reason("compact-index info line has no attributes"))
         left: halves.before
         version_end: provider_registry_find(left, " ", 0)
@@ -48,17 +48,17 @@ provider_rubygems_parse_info: fn(repository: String, name: String, raw: String) 
                 items: listed.split(",").to_list()
                 loop item in items {
                     raw_dependency: item.trim()
-                    if raw_dependency == "" -> next
+                    if raw_dependency == "" { skip }
                     pair: raw_dependency.copy().split_once(":")
                     dependency_name: if pair == {
                         .Val(split) -> split.before
-                        .None -> raw_dependency
+                        .None -> raw_dependency.copy()
                     }
                     requirement: if pair == {
                         .Val(split) -> split.after
                         .None -> ">= 0"
                     }
-                    if dependency_name == "ruby" || dependency_name == "rubygems" -> next
+                    if dependency_name == "ruby" || dependency_name == "rubygems" { skip }
                     if !provider_script_registry(ProviderFamily.RubyGems).valid_name(dependency_name) {
                         return Err(RegistryError.Reason("gem `{name}` has unsafe dependency `{dependency_name}`"))
                     }
@@ -69,7 +69,7 @@ provider_rubygems_parse_info: fn(repository: String, name: String, raw: String) 
         }
         out.push(
             RegistryPackage{
-                name: name,
+                name: name.copy(),
                 version: version.copy(),
                 url: "{repository}/gems/{name}-{version}.gem",
                 integrity: RegistryIntegrity.SHA256(pkg_ascii_lower(checksum)),
@@ -88,17 +88,17 @@ provider_rubygems_parse_info: fn(repository: String, name: String, raw: String) 
 // source-archive budget before extraction, and the installed gem may carry
 // no extensions, plugins, or native objects.
 provider_rubygems_install: fn(artifact: RegistryArtifact, out: String, scratch: String) -[FS]> RegistryError! {
-    provider_registry_validate_tar_archive(artifact.path, false)
+    provider_registry_validate_tar_archive(artifact.path, false)!
     unpack: files.join(scratch, "gem-{provider_script_safe_filename(artifact.package.name)}")
-    provider_registry_create_dir_all(unpack, "could not create gem scratch")
-    provider_registry_extract_tar(artifact.path, false, unpack) ?? return Err(RegistryError.Reason("could not unpack gem container"))
+    provider_registry_create_dir_all(unpack, "could not create gem scratch")!
+    provider_registry_extract_tar(artifact.path, false, unpack) !! return Err(RegistryError.Reason("could not unpack gem container"))
     data: files.join(unpack, "data.tar.gz")
-    if !files.is_file(data) -> return Err(RegistryError.Reason("gem archive has no data.tar.gz"))
-    provider_registry_validate_tar_archive(data, true)
+    if !files.is_file(data) { return Err(RegistryError.Reason("gem archive has no data.tar.gz")) }
+    provider_registry_validate_tar_archive(data, true)!
     gem_root: files.join(files.join(out, "gems"), "{artifact.package.name}-{artifact.package.version}")
-    provider_registry_create_dir_all(gem_root, "could not create gem home")
-    provider_registry_extract_tar(data, true, gem_root) ?? return Err(RegistryError.Reason("could not unpack gem payload"))
-    provider_script_reject_tree_features(provider_script_registry(ProviderFamily.RubyGems), gem_root, [String]{"ext", "extensions", "plugins", "rubygems_plugin.rb"})
+    provider_registry_create_dir_all(gem_root, "could not create gem home")!
+    provider_registry_extract_tar(data, true, gem_root) !! return Err(RegistryError.Reason("could not unpack gem payload"))
+    provider_script_reject_tree_features(provider_script_registry(ProviderFamily.RubyGems), gem_root, [String]{"ext", "extensions", "plugins", "rubygems_plugin.rb"})!
 }
 
 // `gem-home`, `gem-path`, and `ruby-lib` (every installed gem's `lib`,
@@ -107,10 +107,10 @@ provider_rubygems_write_projection: fn(artifacts: [RegistryArtifact], out: Strin
     ^ruby_lib: [String]{}
     loop artifact in artifacts {
         lib: "gems/{artifact.package.name}-{artifact.package.version}/lib"
-        if files.is_dir(files.join(out, lib)) -> ruby_lib.push(lib)
+        if files.is_dir(files.join(out, lib)) { ruby_lib.push(lib) }
     }
     separator: pkg_path_separator_for_os(PlatformKey.host().os)
-    provider_registry_write_text(files.join(out, "gem-home"), ".\n", "could not write Ruby runtime projection")
-    provider_registry_write_text(files.join(out, "gem-path"), ".\n", "could not write Ruby runtime projection")
-    provider_registry_write_text(files.join(out, "ruby-lib"), "{ruby_lib.join(separator)}\n", "could not write Ruby runtime projection")
+    provider_registry_write_text(files.join(out, "gem-home"), ".\n", "could not write Ruby runtime projection")!
+    provider_registry_write_text(files.join(out, "gem-path"), ".\n", "could not write Ruby runtime projection")!
+    provider_registry_write_text(files.join(out, "ruby-lib"), "{ruby_lib.join(separator)}\n", "could not write Ruby runtime projection")!
 }

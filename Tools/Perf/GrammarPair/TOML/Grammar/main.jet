@@ -1,0 +1,157 @@
+// The grammar arm of the toml grammar pair (Tools/Perf/GrammarPair.jet):
+// parses the corpus N times through a `Grammar` literal into the same `Dyn`
+// object tree and prints the exact same digest as Hand/main.jet.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+}
+
+Document: Grammar{
+        document  : lines+=line (EOL lines+=line)* EOF ;
+        line      : header # Header
+                  | entry  # Entry
+                  |        # Blank
+                  ;
+        header    : '[' name=IDENT ']' ;
+        entry     : key=IDENT '=' val=value ;
+        value     : raw=STR   # Str
+                  | raw=INT   # IntVal
+                  | raw=BOOL  # BoolVal
+                  | arr=array # Arr
+                  ;
+        array     : '[' (first=value rest+=arr_more*)? ']' ;
+        arr_more  : ',' item=value ;
+        BOOL      : 'true' | 'false' ;
+        INT       : '-'? [0-9]+ ;
+        STR       : '"' ([^"\\\r\n] | '\\' .)* '"' ;
+        IDENT     : [A-Za-z_][A-Za-z0-9_-]* ;
+        EOL       : '\r'? '\n' ;
+        WS        : [ \t]+ -> skip ;
+        COMMENT   : '#' [^\r\n]* -> skip ;
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+unquote: fn(raw: String) -> String {
+    bytes: raw.bytes()
+    ^out: [U8]{}
+    ^i: 1
+    end: bytes.len() - 1
+    loop i < end {
+        if bytes[i] == (U8{92}) && i + 1 < end {
+            i += 1
+            out.push(if {
+                bytes[i] == (U8{110}) -> U8{10}
+                bytes[i] == (U8{114}) -> U8{13}
+                bytes[i] == (U8{116}) -> U8{9}
+                else -> bytes[i]
+            })
+        } else {
+            out.push(bytes[i])
+        }
+        i += 1
+    }
+    String.from_bytes(out) !! panic("unquote: ASCII escapes keep UTF-8 valid")
+}
+
+lower_value: fn(v: Value) -> Dyn {
+    if v == {
+        .Str(raw) -> Dyn.Text(unquote(raw))
+        .IntVal(raw) -> Dyn.Int(Int.parse(raw) !! panic("lower_value: TOML integer `{raw}` is not an Int"))
+        .BoolVal(raw) -> Dyn.Bool(raw == "true")
+        .Arr(arr) -> {
+            ^items: [Dyn]{}
+            if arr.first == .Val(first) { items.push(lower_value(first)) }
+            loop more in arr.rest { items.push(lower_value(more.item)) }
+            Dyn.Array(items)
+        }
+    }
+}
+
+read_doc: fn(text: String) -> Dyn {
+    parsed: Document.parse(text) !! panic("toml grammar parse failed: {err:Debug}")
+    ^root: [{key: String, value: Dyn}]{}
+    ^section_name: ""
+    ^section_fields: [{key: String, value: Dyn}]{}
+    loop line in parsed.lines {
+        if line == {
+            .Header(hdr) -> {
+                if section_name != "" {
+                    root.push({key: section_name, value: Dyn.Object(section_fields)})
+                    section_fields = [{key: String, value: Dyn}]{}
+                }
+                section_name = hdr.name.copy()
+            }
+            .Entry(ent) -> {
+                pair: {key: ent.key.copy(), value: lower_value(ent.val)}
+                if section_name == "" { root.push(pair) } else { section_fields.push(pair) }
+            }
+            .Blank -> {}
+        }
+    }
+    if section_name != "" {
+        root.push({key: section_name, value: Dyn.Object(section_fields)})
+    }
+    Dyn.Object(root)
+}
+
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+mix_dyn: fn(hash: Int, value: Dyn) -> Int {
+    if value == {
+        .Text(s) -> mix(hash, s)
+        .Int(n) -> mix(hash, "{n}")
+        .Bool(b) -> mix(hash, if b { "true" } else { "false" })
+        .Array(items) -> {
+            ^h: (hash * 31 + items.len()) %% 4294967296
+            loop item in items { h = mix_dyn(h, item) }
+            h
+        }
+        .Object(fields) -> {
+            ^h: (hash * 31 + fields.len()) %% 4294967296
+            loop entry in fields {
+                h = mix(h, entry.key)
+                h = mix_dyn(h, entry.value)
+            }
+            h
+        }
+        .Number(s) -> mix(hash, s)
+        .Null | .Float(_) | .Bytes(_) | .DateTime(_) -> hash
+    }
+}
+
+count_entries: fn(doc: Dyn) -> Int {
+    if doc == .Object(fields) {
+        ^n: 0
+        loop entry in fields {
+            if entry.value == .Object(sub) { n += sub.len() } else { n += 1 }
+        }
+        return n
+    }
+    0
+}
+
+digest: fn(doc: Dyn) -> String {
+    entries: count_entries(doc)
+    "entries {entries} hash {mix_dyn(7, doc)}"
+}
+
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    first: read_doc(text)
+    first_count: count_entries(first)
+    ^total: first_count
+    loop _ in 1..<args.n {
+        total += count_entries(read_doc(text))
+    }
+    if total != first_count * args.n { panic("toml entry count changed") }
+    print(digest(first))
+}

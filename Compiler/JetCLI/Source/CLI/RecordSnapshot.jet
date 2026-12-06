@@ -3,25 +3,25 @@
 // redacted row, is exposed to a CLI consumer.
 use jet_driver.[JetDriverRecordLink, jet_driver_record_kind_rank]
 
-jet_cli_record_key: fn(kind: String, artifact_id: String) -> String Never! {
-    rank: jet_driver_record_kind_rank(kind) ?? panic("validated record kind")
+jet_cli_record_key: fn(kind: String, artifact_id: String) -> String {
+    rank: jet_driver_record_kind_rank(kind) !! panic("validated record kind")
     "{rank}/{artifact_id}"
 }
 
-jet_cli_record_entry_order: fn(left: JetCLIRecordIndexEntry, right: JetCLIRecordIndexEntry) -> Ordering Never! {
-    left_rank: jet_driver_record_kind_rank(left.kind) ?? panic("validated record kind")
-    right_rank: jet_driver_record_kind_rank(right.kind) ?? panic("validated record kind")
+jet_cli_record_entry_order: fn(left: JetCLIRecordIndexEntry, right: JetCLIRecordIndexEntry) -> Ordering {
+    left_rank: jet_driver_record_kind_rank(left.kind) !! panic("validated record kind")
+    right_rank: jet_driver_record_kind_rank(right.kind) !! panic("validated record kind")
     (left_rank <=> right_rank).then(left.artifact_id <=> right.artifact_id).then(left.identity.target_inputs_sha256 <=> right.identity.target_inputs_sha256).then(left.identity.tool_version <=> right.identity.tool_version).then(left.identity.engine <=> right.identity.engine).then(left.path <=> right.path)
 }
 
-jet_cli_record_visit_cycle: fn(key: String, graph: [String:[String]], state: ^[String:Int]) -> Bool Never! {
+jet_cli_record_visit_cycle: fn(key: String, graph: [String:[String]], state: ^[String:Int]) -> Bool {
     phase: state.get(key) ?? 0
-    if phase == 1 -> return true
-    if phase == 2 -> return false
+    if phase == 1 { return true }
+    if phase == 2 { return false }
     state[key] = 1
     edges: graph.get(key) ?? [String]{}
     loop edge in edges {
-        if jet_cli_record_visit_cycle(edge, graph, state) -> return true
+        if jet_cli_record_visit_cycle(edge, graph, ^state) { return true }
     }
     state[key] = 2
     false
@@ -34,7 +34,7 @@ jet_cli_record_snapshot_validate: fn(entries: [JetCLIRecordIndexEntry], budget: 
     ^total_links: 0
     ^previous: U64?{None}
     loop entry in entries {
-        jet_cli_record_entry_validate(entry)
+        jet_cli_record_entry_validate(entry)!
         if previous == .Val(sequence) && entry.recorded_sequence <= sequence {
             return Err(jet_cli_read_error("recorded_sequence values must be unique and strictly increasing"))
         }
@@ -52,14 +52,14 @@ jet_cli_record_snapshot_validate: fn(entries: [JetCLIRecordIndexEntry], budget: 
         }
         total_links += entry.consumed.len() + entry.produced.len()
         ^edges: [String]{}
-        loop link in entry.consumed -> edges.push(jet_cli_record_key(link.kind, link.artifact_id))
-        loop link in entry.produced -> edges.push(jet_cli_record_key(link.kind, link.artifact_id))
+        loop link in entry.consumed { edges.push(jet_cli_record_key(link.kind, link.artifact_id)) }
+        loop link in entry.produced { edges.push(jet_cli_record_key(link.kind, link.artifact_id)) }
         graph[key] = edges
     }
     if total > budget {
         return Err(jet_cli_read_error("disposable record size {total} exceeds budget {budget}"))
     }
-    if total_links > 100000 -> return Err(jet_cli_read_error("record index has too many links"))
+    if total_links > 100000 { return Err(jet_cli_read_error("record index has too many links")) }
     loop entry in entries {
         loop link in entry.consumed {
             if keys.get(jet_cli_record_key(link.kind, link.artifact_id)) == .None {
@@ -81,7 +81,7 @@ jet_cli_record_snapshot_validate: fn(entries: [JetCLIRecordIndexEntry], budget: 
     ordered.sort_by(fn(left: JetCLIRecordIndexEntry, right: JetCLIRecordIndexEntry) { jet_cli_record_entry_order(left, right) })
     ^state: [String:Int]{}
     loop entry in ordered {
-        if jet_cli_record_visit_cycle(jet_cli_record_key(entry.kind, entry.artifact_id), graph, state) {
+        if jet_cli_record_visit_cycle(jet_cli_record_key(entry.kind, entry.artifact_id), graph, ^state) {
             return Err(jet_cli_read_error("record links contain a cycle at `{entry.kind}/{entry.artifact_id}`"))
         }
     }
@@ -91,24 +91,24 @@ jet_cli_record_snapshot_parse: fn(bytes: [U8], budget: U64{268435456}) -> [JetCL
     if bytes.len() > 268435456 {
         return Err(jet_cli_read_error("record index exceeds the 256 MiB limit"))
     }
-    text: String.from_bytes(bytes) ?? return Err(jet_cli_read_error("record index is not valid UTF-8"))
+    text: String.from_bytes(bytes) !! return Err(jet_cli_read_error("record index is not valid UTF-8"))
     ^entries: [JetCLIRecordIndexEntry]{}
     loop (index, line) in text.split("\n").to_list() {
-        if line.trim() == "" -> next
+        if line.trim() == "" { skip }
         raw: line.bytes()
-        length: raw.len() - (if raw.len() > 0 && raw[raw.len() - 1] == (U8{13}) -> 1 else -> 0)
+        length: raw.len() - (if raw.len() > 0 && raw[raw.len() - 1] == (U8{13}) { 1 } else { 0 })
         if length > 1048576 {
             return Err(jet_cli_read_error("record index line {index + 1} exceeds the 1 MiB limit"))
         }
-        parse_line: if length == raw.len() -> line else -> (String.from_bytes(raw.slice(0, length)) ?? panic("UTF-8 line without trailing CR"))
-        entry: jet_cli_record_index_parse_line(parse_line) ?? return Err(jet_cli_read_error("record index line {index + 1} is invalid: {err.message}"))
+        parse_line: if length == raw.len() { line } else { (String.from_bytes(raw.slice(0, length)) !! panic("UTF-8 line without trailing CR")) }
+        entry: jet_cli_record_index_parse_line(parse_line) !! return Err(jet_cli_read_error("record index line {index + 1} is invalid: {err.message}"))
         entries.push(entry)
     }
-    jet_cli_record_snapshot_validate(entries, budget)
+    jet_cli_record_snapshot_validate(entries, budget)!
     Ok(entries)
 }
 
-jet_cli_record_snapshot_query: fn(entries: [JetCLIRecordIndexEntry], authenticated: Bool) -> [JetCLIRecordIndexEntry] Never! {
+jet_cli_record_snapshot_query: fn(entries: [JetCLIRecordIndexEntry], authenticated: Bool) -> [JetCLIRecordIndexEntry] {
     ^visible: [String:Bool]{}
     if !authenticated {
         loop entry in entries {
@@ -119,7 +119,7 @@ jet_cli_record_snapshot_query: fn(entries: [JetCLIRecordIndexEntry], authenticat
     }
     ^rows: [JetCLIRecordIndexEntry]{}
     loop entry in entries {
-        if !authenticated && entry.capture == "sensitive" -> next
+        if !authenticated && entry.capture == "sensitive" { skip }
         ^row: entry.copy()
         if !authenticated {
             ^consumed: [JetDriverRecordLink]{}
@@ -147,8 +147,8 @@ jet_cli_record_snapshot_query: fn(entries: [JetCLIRecordIndexEntry], authenticat
 jet_cli_record_next_sequence: fn(entries: [JetCLIRecordIndexEntry]) -> U64 JetCLIReadError! {
     ^largest: U64{0}
     loop entry in entries {
-        if entry.recorded_sequence > largest -> largest = entry.recorded_sequence
+        if entry.recorded_sequence > largest { largest = entry.recorded_sequence }
     }
-    if largest == U64.MAX -> return Err(jet_cli_read_error("recorded_sequence exhausted"))
+    if largest == U64.MAX { return Err(jet_cli_read_error("recorded_sequence exhausted")) }
     Ok(largest + 1)
 }

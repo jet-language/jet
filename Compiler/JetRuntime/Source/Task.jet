@@ -2,7 +2,8 @@
 // refs0 control8 mutex16 done24 stopKind32 ownedMeta40 resultSlot48 initialized56
 // env64 invoke72 release80 queueNext88 stack96 completionPark104
 // completionLo112/Hi120 identity128 group136 permit144 taken152 inlineSlot160..183
-// typedDeadline184 ownedWorld192 liveNext200 livePrev208 start216, then the
+// typedDeadline184 ownedWorld192 liveNext200 livePrev208 start216 gate224..280
+// (the spawn's #Unsafe gate, Sentry.jet sentry_gate_capture), then the
 // task's Context record (Context.jet) at TASK_CONTEXT. Result initializes only
 // after Propagate == 0. stack is the stack size of the fiber the task runs on
 // (Fiber.jet fiber_stack_class; 0, the default size): its group's, else the
@@ -13,7 +14,9 @@
 // queue (task_steal) and TASK_STARTED once a run began (task_start).
 TASK_START: I64{216}
 
-TASK_CONTEXT: I64{224}
+TASK_GATE: I64{224}
+
+TASK_CONTEXT: I64{280}
 
 // A grouped task its handle's join follows at once
 // (jet_rt_native_group_spawn_joined) is not submitted: the join runs it on
@@ -27,24 +30,69 @@ TASK_STARTED: I64{2}
 
 task_state_bytes: fn() -> I64 { TASK_CONTEXT + CONTEXT_RECORD_BYTES }
 
-// JetTaskFailure: ordinals 0/1/2.
+#Layout(c)
+TaskStateLayout: struct {
+    refs: I64,
+    control: I64,
+    mutex: I64,
+    done: I64,
+    stop_kind: I64,
+    owned_meta: I64,
+    result_slot: I64,
+    initialized: I64,
+    env: I64,
+    invoke: I64,
+    release: I64,
+    queue_next: I64,
+    stack: I64,
+    completion_park: I64,
+    completion_lo: I64,
+    completion_hi: I64,
+    identity: I64,
+    group: I64,
+    permit: I64,
+    taken: I64,
+    inline_slot_0: I64,
+    inline_slot_1: I64,
+    inline_slot_2: I64,
+    typed_deadline: I64,
+    owned_world: I64,
+    live_next: I64,
+    live_prev: I64,
+    start: I64,
+    gate_0: I64,
+    gate_1: I64,
+    gate_2: I64,
+    gate_3: I64,
+    gate_4: I64,
+    gate_5: I64,
+    gate_6: I64,
+}
+
+// JetTaskFailure (CoreEnumABI TASK_FAILURE_*): tag0 (ordinals 0/1/2), then
+// the Panicked reason, a String value at TASK_FAILURE_PAYLOAD (the empty
+// inline text for the other cases). The failure moves `owned_reason` (a
+// handle, or 0 for none) into it.
 task_failure_new: fn(kind: I64, owned_reason: I64) -> I64 {
     failure: jet_rt_alloc(TASK_FAILURE_BYTES, I64{8})
-    sync_store(wrapping(failure + TASK_FAILURE_TAG), kind)
-    sync_store(wrapping(failure + TASK_FAILURE_PAYLOAD), owned_reason)
+    trap_store(wrapping(failure + TASK_FAILURE_TAG), kind)
+    rt_text_settle(wrapping(failure + TASK_FAILURE_PAYLOAD), owned_reason)
     failure
 }
 
 #Export(c) jet_rt_record_tag_jet_task_failure: fn(failure: I64) -> I64 {
-    sync_load(wrapping(failure + TASK_FAILURE_TAG))
+    trap_word(wrapping(failure + TASK_FAILURE_TAG))
 }
 
-#Export(c) jet_rt_record_get_jet_task_failure_panicked: fn(failure: I64) -> I64 {
-    if sync_load(wrapping(failure + TASK_FAILURE_TAG)) != TASK_FAILURE_PANICKED {
+#Export(c) jet_rt_record_get_jet_task_failure_panicked_into: fn(out: I64, failure: I64) {
+    if trap_word(wrapping(failure + TASK_FAILURE_TAG)) != TASK_FAILURE_PANICKED {
         rt_record_variant_panic()
-        if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+        if (jet_scheduler_native_propagate() != I64{0}) {
+            rt_text_put_inline(out, I64{0}, I64{0})
+            return
+        }
     }
-    jet_rt_string_clone(sync_load(wrapping(failure + TASK_FAILURE_PAYLOAD)))
+    jet_rt_string_clone_into(out, wrapping(failure + TASK_FAILURE_PAYLOAD))
 }
 
 #Export(c) jet_rt_record_new_jet_task_failure_canceled: fn() -> I64 {
@@ -56,62 +104,60 @@ task_failure_new: fn(kind: I64, owned_reason: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_task_failure_panicked: fn(reason: I64) -> I64 {
-    task_failure_new(TASK_FAILURE_PANICKED, jet_rt_string_clone(reason))
+    failure: jet_rt_alloc(TASK_FAILURE_BYTES, I64{8})
+    trap_store(wrapping(failure + TASK_FAILURE_TAG), TASK_FAILURE_PANICKED)
+    jet_rt_string_clone_into(wrapping(failure + TASK_FAILURE_PAYLOAD), reason)
+    failure
 }
 
 #Export(c) jet_rt_handle_clone_jet_task_failure: fn(failure: I64) -> I64 {
-    kind: sync_load(wrapping(failure + TASK_FAILURE_TAG))
-    reason: if kind == TASK_FAILURE_PANICKED -> jet_rt_string_clone(sync_load(wrapping(failure + TASK_FAILURE_PAYLOAD))) else -> I64{0}
-    task_failure_new(kind, reason)
+    cloned: jet_rt_alloc(TASK_FAILURE_BYTES, I64{8})
+    trap_store(wrapping(cloned + TASK_FAILURE_TAG), trap_word(wrapping(failure + TASK_FAILURE_TAG)))
+    jet_rt_string_clone_into(wrapping(cloned + TASK_FAILURE_PAYLOAD), wrapping(failure + TASK_FAILURE_PAYLOAD))
+    cloned
 }
 
 #Export(c) jet_rt_handle_drop_jet_task_failure: fn(failure: I64) {
     if (failure == I64{0}) {
         return
     }
-    if sync_load(wrapping(failure + TASK_FAILURE_TAG)) == TASK_FAILURE_PANICKED {
-        jet_rt_string_drop(sync_load(wrapping(failure + TASK_FAILURE_PAYLOAD)))
-    }
+    jet_rt_string_drop(wrapping(failure + TASK_FAILURE_PAYLOAD))
     jet_rt_free(failure, TASK_FAILURE_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_jet_task_failure: fn(left: I64, right: I64) -> Bool {
-    kind: sync_load(wrapping(left + TASK_FAILURE_TAG))
-    if kind != sync_load(wrapping(right + TASK_FAILURE_TAG)) -> return false
-    if kind != TASK_FAILURE_PANICKED -> return true
-    jet_rt_string_eq(sync_load(wrapping(left + TASK_FAILURE_PAYLOAD)), sync_load(wrapping(right + TASK_FAILURE_PAYLOAD)))
+    kind: trap_word(wrapping(left + TASK_FAILURE_TAG))
+    if kind != trap_word(wrapping(right + TASK_FAILURE_TAG)) { return false }
+    if kind != TASK_FAILURE_PANICKED { return true }
+    jet_rt_string_eq(wrapping(left + TASK_FAILURE_PAYLOAD), wrapping(right + TASK_FAILURE_PAYLOAD))
 }
 
-// Panicked is raw in show/display but quoted in debug.
-task_failure_render: fn(failure: I64, debug: Bool) -> I64 {
-    kind: sync_load(wrapping(failure + TASK_FAILURE_TAG))
-    result: jet_rt_string_builder_new()
-    if kind == TASK_FAILURE_CANCELED -> rt_text_push_word(result, I64{7234307559156244803}, I64{8}) else if kind == TASK_FAILURE_DEADLINE_BLOWN {
+// Panicked is raw in show/display but quoted in debug; rendered straight
+// into the value at `out`.
+task_failure_render: fn(out: I64, failure: I64, debug_value: Bool) {
+    kind: trap_word(wrapping(failure + TASK_FAILURE_TAG))
+    result: out
+    rt_text_sink_open(out)
+    if kind == TASK_FAILURE_CANCELED { rt_text_push_word(result, I64{7234307559156244803}, I64{8}) } else if kind == TASK_FAILURE_DEADLINE_BLOWN {
         rt_text_push_word(result, I64{7308895159530382660}, I64{8})
         rt_text_push_word(result, I64{474450193474}, I64{5})
     } else {
-        reason: sync_load(wrapping(failure + TASK_FAILURE_PAYLOAD))
+        reason: wrapping(failure + TASK_FAILURE_PAYLOAD)
         rt_text_push_word(result, I64{7234306451155345744}, I64{8})
         rt_text_push_word(result, I64{40}, I64{1})
-        if debug -> rt_text_push_rust_debug_str(result, reason) else {
+        if debug_value { rt_text_push_rust_debug_str(result, reason) } else {
             jet_rt_string_builder_push(result, reason)
         }
         rt_text_push_word(result, I64{41}, I64{1})
     }
-    result
+    jet_rt_string_builder_finish_into(out, out)
 }
 
-#Export(c) jet_rt_handle_show_jet_task_failure: fn(failure: I64) -> I64 {
-    task_failure_render(failure, false)
-}
+#Export(c) jet_rt_handle_show_jet_task_failure_into: fn(out: I64, failure: I64) { task_failure_render(out, failure, false) }
 
-#Export(c) jet_rt_handle_display_jet_task_failure: fn(failure: I64) -> I64 {
-    task_failure_render(failure, false)
-}
+#Export(c) jet_rt_handle_display_jet_task_failure_into: fn(out: I64, failure: I64) { task_failure_render(out, failure, false) }
 
-#Export(c) jet_rt_handle_debug_jet_task_failure: fn(failure: I64) -> I64 {
-    task_failure_render(failure, true)
-}
+#Export(c) jet_rt_handle_debug_jet_task_failure_into: fn(out: I64, failure: I64) { task_failure_render(out, failure, true) }
 
 task_retain: fn(child: I64) { ^_: sync_add(child, I64{1}) }
 
@@ -123,15 +169,21 @@ task_drop: fn(child: I64) {
         return
     }
     task_live_unlink(child)
-    meta: sync_load(wrapping(child + I64{40}))
-    slot: sync_load(wrapping(child + I64{48}))
-    if (sync_load(wrapping(child + I64{56})) != I64{0}) { coll_slot_drop(slot, meta) }
-    if (slot != child + I64{160}) { jet_rt_free(slot, coll_size(meta), I64{8}) }
-    coll_meta_drop(meta)
-    scheduler_control_drop(sync_load(wrapping(child + I64{8})))
-    sync_park_drop(sync_load(wrapping(child + I64{104})))
-    jet_rt_string_drop(sync_load(wrapping(child + I64{128})))
-    jet_rt_world_drop(sync_load(wrapping(child + I64{192})))
+    ^slot: I64{0}
+    ^slot_bytes: I64{0}
+    #Unsafe("last task refcount dropped to zero; child is exclusively owned") {
+        s: rt_ptr<TaskStateLayout>(child)
+        meta: s.owned_meta
+        slot = s.result_slot
+        if (s.initialized != I64{0}) { coll_slot_drop(slot, meta) }
+        slot_bytes = coll_size(meta)
+        coll_meta_drop(meta)
+        scheduler_control_drop(s.control)
+        sync_park_drop(s.completion_park)
+        jet_rt_string_drop(s.identity)
+        jet_rt_world_drop(s.owned_world)
+    }
+    if (slot != child + I64{160}) { jet_rt_free(slot, slot_bytes, I64{8}) }
     context_release(wrapping(child + TASK_CONTEXT))
     jet_rt_free(child, task_state_bytes(), I64{8})
 }
@@ -147,7 +199,9 @@ task_spawn_state: fn(site: I64, label: I64, env: I64, invoke: I64, release: I64,
 // with the caller's deadline stop (typedDeadline@184).
 task_spawn_typed_deadline: fn(label: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
     child: task_state_new(I64{0}, label, env, invoke, release, meta, I64{0}, I64{0})
-    sync_store(wrapping(child + I64{184}), I64{1})
+    #Unsafe("child has not been submitted yet") {
+        rt_ptr<TaskStateLayout>(child).typed_deadline = I64{1}
+    }
     scheduler_submit(child)
     child
 }
@@ -179,39 +233,52 @@ task_spawn_timer: fn(worker: I64, job: I64) {
 // (Generator.jet) records its producer before the producer can run.
 task_state_new: fn(site: I64, label: I64, env: I64, invoke: I64, release: I64, meta: I64, group: I64, permit: I64) -> I64 {
     if (site < I64{0}) { jet_rt_unreachable(I64{0}, I64{0}) }
+    sentry_sync()
     child: jet_rt_alloc(task_state_bytes(), I64{8})
     thread_zero(child, task_state_bytes())
-    sync_store(child, I64{2})
+    sentry_gate_capture(wrapping(child + TASK_GATE))
     control: scheduler_control_new()
     sync_store(wrapping(control + I64{104}), SCHEDULER_SCOPE_TASK)
-    sync_store(wrapping(child + I64{8}), control)
-    replay_spawned(control)
     copied: coll_meta_copy(meta)
-    sync_store(wrapping(child + I64{40}), copied)
-    slot: if (coll_size(copied) <= I64{24}) -> child + I64{160} else -> coll_slot_new(copied)
-    sync_store(wrapping(child + I64{48}), slot)
-    sync_store(wrapping(child + I64{64}), env)
-    sync_store(wrapping(child + I64{72}), invoke)
-    sync_store(wrapping(child + I64{80}), release)
+    slot: if (coll_size(copied) <= I64{24}) { child + I64{160} } else { coll_slot_new(copied) }
+    stack: if (group != I64{0}) { sync_load(wrapping(group + I64{72})) } else { fiber_stack_current() }
+    #Unsafe("child is freshly allocated and unpublished during task_state_new") {
+        s: rt_ptr<TaskStateLayout>(child)
+        s.refs = I64{2}
+        s.control = control
+        s.owned_meta = copied
+        s.result_slot = slot
+        s.env = env
+        s.invoke = invoke
+        s.release = release
+        s.completion_park = sync_park_new()
+        s.stack = stack
+        s.group = group
+        s.permit = permit
+    }
+    replay_spawned(control)
     context_inherit(wrapping(child + TASK_CONTEXT))
     // A deadline inherited at spawn is the task's own: its control watches
     // for it to pass.
     if (sync_load(wrapping(child + TASK_CONTEXT + CONTEXT_DEADLINE_PRESENT)) != I64{0}) {
         scheduler_deadline_watch(control, sync_load(wrapping(child + TASK_CONTEXT + CONTEXT_DEADLINE_MS)))
     }
-    sync_store(wrapping(child + I64{104}), sync_park_new())
-    sync_store(wrapping(child + I64{96}), if (group != I64{0}) -> sync_load(wrapping(group + I64{72})) else -> fiber_stack_current())
-    sync_store(wrapping(child + I64{136}), group)
-    sync_store(wrapping(child + I64{144}), permit)
     id: jet_rt_observe_task_register(control, site, label)
     sync_store(wrapping(control + I64{56}), id)
     perf_samples_spawn(id, observe_current_task())
-    sync_store(wrapping(child + I64{128}), jet_rt_observe_task_identity(id))
+    identity: jet_rt_observe_task_identity(id)
+    #Unsafe("child is not yet submitted; initializing identity and owned_world") {
+        s: rt_ptr<TaskStateLayout>(child)
+        s.identity = identity
+    }
     if (group != I64{0}) { task_group_register(group, child) }
     task_live_link(child)
     world: world_current()
     if (world != I64{0}) {
-        sync_store(wrapping(child + I64{192}), jet_rt_world_clone(world))
+        owned_world: jet_rt_world_clone(world)
+        #Unsafe("child is not yet submitted; initializing owned_world") {
+            rt_ptr<TaskStateLayout>(child).owned_world = owned_world
+        }
         world_task_spawned(world)
     }
     child
@@ -312,20 +379,24 @@ task_run: fn(child: I64) {
     sync_store(wrapping(base + I64{24}), I64{0})
     sync_store(wrapping(base + I64{32}), saved_wait + I64{1})
     sync_store(wrapping(base + I64{64}), I64{0})
+    // The body runs under its spawn's gate (Sentry.jet sentry_gate_capture),
+    // and its start is the task's first event under the hardened profile.
+    sentry_gate_swap(wrapping(child + TASK_GATE))
+    sentry_sync()
     jet_rt_observe_task_enter(sync_load(wrapping(control + I64{56})))
     // The body is the code its closure box holds at 8, as Game.jet's
     // callbacks are named: the invoke helper at 72 is one per result type,
     // shared by every body that returns it.
     env: sync_load(wrapping(child + I64{64}))
     release: sync_load(wrapping(child + I64{80}))
-    code: if (env == I64{0} || release == I64{0}) -> sync_load(wrapping(child + I64{72})) else -> sync_load(wrapping(env + I64{8}))
+    code: if (env == I64{0} || release == I64{0}) { sync_load(wrapping(child + I64{72})) } else { sync_load(wrapping(env + I64{8})) }
     causal_outer: perf_causal_task_start(child, code)
     // A paused task waits here before its body starts, and a cancel posted
     // before the start wins: the body never runs. A shield the body opens
     // holds only the cancels that come once it is inside.
     ^_: scheduler_wait_while_paused()
     aborted: sync_load(wrapping(control + I64{8})) != I64{0} && sync_load(wrapping(control + I64{16})) != I64{0}
-    if aborted -> scheduler_deliver_cancel()
+    if aborted { scheduler_deliver_cancel() }
     frame: scheduler_task_completion_begin()
     body: scheduler_body_enter()
     if (!aborted && jet_scheduler_native_propagate() == I64{0}) {
@@ -354,7 +425,7 @@ task_run: fn(child: I64) {
     // A cancellation the release shield's exit delivers once the body has
     // finished comes too late to stop it: the task keeps the body's outcome.
     late_cancel: finished == I64{0} && jet_scheduler_native_status() == I64{1}
-    status: if late_cancel -> I64{0} else -> jet_scheduler_native_status()
+    status: if late_cancel { I64{0} } else { jet_scheduler_native_status() }
     sync_store(wrapping(child + I64{32}), status)
     if (status != I64{0} && sync_load(wrapping(child + I64{56})) != I64{0}) {
         jet_scheduler_shield_enter()
@@ -365,6 +436,10 @@ task_run: fn(child: I64) {
         jet_rt_session_cleanup_leave(result_cleanup)
         sync_store(wrapping(child + I64{32}), jet_scheduler_native_status())
     }
+    // The task's last event under the hardened profile, before the done
+    // store a join waits for; the run's TCB gets its gate back.
+    sentry_sync()
+    sentry_gate_swap(wrapping(child + TASK_GATE))
     jet_rt_session_cleanup_leave(cleanup)
     jet_rt_observe_task_finish(sync_load(wrapping(control + I64{56})))
     perf_causal_task_end(child, causal_outer)
@@ -396,7 +471,7 @@ task_run: fn(child: I64) {
 
 // A deferred task no join claimed runs on a carrier, as any other.
 task_drain: fn(child: I64) {
-    if task_claim(child) -> scheduler_submit(child)
+    if task_claim(child) { scheduler_submit(child) }
     loop sync_load(wrapping(child + I64{24})) == (I64{0}) {
         ^_: sync_wait(child + I64{24}, I64{0}, I64{-1})
     }
@@ -468,7 +543,7 @@ task_run_stolen: fn(child: I64) {
 task_run_joined: fn(child: I64) -> Bool {
     base: thread_base()
     root: scheduler_root_required()
-    fiber: if (base == I64{0}) -> I64{0} else -> fiber_take(root, scheduler_job_stack(child))
+    fiber: if (base == I64{0}) { I64{0} } else { fiber_take(root, scheduler_job_stack(child)) }
     if (fiber == I64{0}) { return false }
     record: jet_rt_alloc(SCHEDULER_CARRIER_BYTES, I64{8})
     thread_zero(record, SCHEDULER_CARRIER_BYTES)
@@ -480,12 +555,12 @@ task_run_joined: fn(child: I64) -> Bool {
     sync_thread_unlock(root)
     joiner: scheduler_control_current()
     forward: joiner != I64{0} && !scheduler_shielded() && !scheduler_control_is_root(joiner)
-    if forward -> scheduler_control_inline(joiner, sync_load(wrapping(child + I64{8})))
+    if forward { scheduler_control_inline(joiner, sync_load(wrapping(child + I64{8}))) }
     action: fiber_run(root, record, fiber)
-    if forward -> scheduler_control_inline(joiner, I64{0})
+    if forward { scheduler_control_inline(joiner, I64{0}) }
     if (action == FIBER_PARK || action == FIBER_YIELD) {
         sync_thread_lock(root)
-        taker: if (action == FIBER_YIELD) -> fiber_ready_taker(root) else -> fiber_carrier_first(root)
+        taker: if (action == FIBER_YIELD) { fiber_ready_taker(root) } else { fiber_carrier_first(root) }
         sync_thread_unlock(root)
         scheduler_take(root, taker)
     }
@@ -524,7 +599,7 @@ task_join_wait: fn(child: I64) -> I64 {
     kind: scheduler_msg_join()
     typed: sync_load(wrapping(child + I64{184})) != I64{0}
     bounded: task_join_bounded(child)
-    if !typed -> ^_: scheduler_deadline_check(kind)
+    if !typed { ^_: scheduler_deadline_check(kind) }
     awaited: perf_samples_object(PERF_SAMPLES_OBJECT_TASK, sync_load(wrapping(sync_load(wrapping(child + I64{8})) + I64{56})))
     control: scheduler_control_current()
     observes: !bounded && !scheduler_virtual_wait() && !scheduler_shielded() && jet_ctx_deadline_present()
@@ -548,7 +623,7 @@ task_join_wait: fn(child: I64) -> I64 {
         }
     }
     wait_cycle_note(control, I64{0}, I64{0})
-    if !typed && !task_join_returned(child) -> ^_: scheduler_deadline_check(kind)
+    if !typed && !task_join_returned(child) { ^_: scheduler_deadline_check(kind) }
     jet_rt_string_drop(kind)
     jet_scheduler_native_propagate()
 }
@@ -581,62 +656,62 @@ task_panic_site_hand: fn(child: I64, reason: I64) {
         jet_rt_string_drop(site)
         return
     }
-    scheduler_joined_store(control, jet_rt_string_clone(reason), site)
+    scheduler_joined_store(control, rt_text_owner_copy(reason), site)
 }
 
 // A literal mirror, including its transported-header fallback and the
 // compiler-shaped location suffix. Never strips arbitrary parenthesized text:
 // the suffix must end ')' and contain a location colon.
-task_panic_prefix: fn(data: I64, length: I64, at: I64) -> Bool {
-    at + I64{7} <= length && trap_byte(wrapping(data + at)) == I64{112} && trap_byte(wrapping(wrapping(data + at) + I64{1})) == I64{97} && trap_byte(wrapping(wrapping(data + at) + I64{2})) == I64{110} && trap_byte(wrapping(wrapping(data + at) + I64{3})) == I64{105} && trap_byte(wrapping(wrapping(data + at) + I64{4})) == I64{99} && trap_byte(wrapping(wrapping(data + at) + I64{5})) == I64{58} && trap_byte(wrapping(wrapping(data + at) + I64{6})) == I64{32}
+task_panic_prefix: fn(data_value: I64, length: I64, at: I64) -> Bool {
+    at + I64{7} <= length && trap_byte(wrapping(data_value + at)) == I64{112} && trap_byte(wrapping(wrapping(data_value + at) + I64{1})) == I64{97} && trap_byte(wrapping(wrapping(data_value + at) + I64{2})) == I64{110} && trap_byte(wrapping(wrapping(data_value + at) + I64{3})) == I64{105} && trap_byte(wrapping(wrapping(data_value + at) + I64{4})) == I64{99} && trap_byte(wrapping(wrapping(data_value + at) + I64{5})) == I64{58} && trap_byte(wrapping(wrapping(data_value + at) + I64{6})) == I64{32}
 }
 
 task_panic_message: fn(message: I64) -> I64 {
-    data: sync_load(message)
-    length: sync_load(wrapping(message + I64{8}))
+    data_value: rt_text_data(message)
+    length: rt_text_len(message)
     ^line_end: I64{0}
-    loop line_end < length && trap_byte(wrapping(data + line_end)) != (I64{10}) {
+    loop line_end < length && trap_byte(wrapping(data_value + line_end)) != (I64{10}) {
         line_end += I64{1}
     }
-    if (line_end < length && line_end > I64{0} && trap_byte(wrapping(wrapping(data + line_end) - I64{1})) == I64{13}) {
+    if (line_end < length && line_end > I64{0} && trap_byte(wrapping(wrapping(data_value + line_end) - I64{1})) == I64{13}) {
         line_end -= I64{1}
     }
     ^delimiter: I64{-1}
     ^at: I64{0}
     loop at + (I64{3}) <= line_end {
-        if (trap_byte(wrapping(data + at)) == I64{93} && trap_byte(wrapping(wrapping(data + at) + I64{1})) == I64{58} && trap_byte(wrapping(wrapping(data + at) + I64{2})) == I64{32}) {
+        if (trap_byte(wrapping(data_value + at)) == I64{93} && trap_byte(wrapping(wrapping(data_value + at) + I64{1})) == I64{58} && trap_byte(wrapping(wrapping(data_value + at) + I64{2})) == I64{32}) {
             delimiter = at
             break
         }
         at += I64{1}
     }
-    candidate: if (delimiter >= I64{0}) -> delimiter + I64{3} else -> I64{0}
-    candidate_end: if (delimiter >= I64{0}) -> line_end else -> length
+    candidate: if (delimiter >= I64{0}) { delimiter + I64{3} } else { I64{0} }
+    candidate_end: if (delimiter >= I64{0}) { line_end } else { length }
     ^start: I64{0}
     ^end: line_end
-    if task_panic_prefix(data, candidate_end, candidate) {
+    if task_panic_prefix(data_value, candidate_end, candidate) {
         start = candidate + I64{7}
         end = candidate_end
     }
     ^location: I64{-1}
     at = start
     loop at + (I64{5}) <= end {
-        if (trap_byte(wrapping(data + at)) == I64{32} && trap_byte(wrapping(wrapping(data + at) + I64{1})) == I64{40} && trap_byte(wrapping(wrapping(data + at) + I64{2})) == I64{97} && trap_byte(wrapping(wrapping(data + at) + I64{3})) == I64{116} && trap_byte(wrapping(wrapping(data + at) + I64{4})) == I64{32}) {
+        if (trap_byte(wrapping(data_value + at)) == I64{32} && trap_byte(wrapping(wrapping(data_value + at) + I64{1})) == I64{40} && trap_byte(wrapping(wrapping(data_value + at) + I64{2})) == I64{97} && trap_byte(wrapping(wrapping(data_value + at) + I64{3})) == I64{116} && trap_byte(wrapping(wrapping(data_value + at) + I64{4})) == I64{32}) {
             location = at
         }
         at += I64{1}
     }
-    if (location >= I64{0} && end > start && trap_byte(wrapping(wrapping(data + end) - I64{1})) == I64{41}) {
+    if (location >= I64{0} && end > start && trap_byte(wrapping(wrapping(data_value + end) - I64{1})) == I64{41}) {
         ^colon: false
         at = location + I64{5}
         loop at < end - (I64{1}) {
-            if (trap_byte(wrapping(data + at)) == I64{58}) { colon = true }
+            if (trap_byte(wrapping(data_value + at)) == I64{58}) { colon = true }
             at += I64{1}
         }
-        if colon -> end = location
+        if colon { end = location }
     }
     result: scheduler_text_new(end - start)
-    coll_copy(wrapping(data + start), sync_load(result), end - start)
+    coll_copy(wrapping(data_value + start), sync_load(result), end - start)
     result
 }
 
@@ -647,6 +722,7 @@ task_should_flatten: fn(child: I64, flatten: Bool) -> Bool {
 // Converts one owned ready Task into the route result. Success moves only
 // initialized payload bytes. A parent stop never manufactures an out value.
 task_take_outcome: fn(child: I64, flatten: Bool, out: I64) -> I64 {
+    sentry_sync()
     sync_mutex_lock(wrapping(child + I64{16}))
     if (sync_load(wrapping(child + I64{152})) != I64{0}) { jet_rt_unreachable(I64{0}, I64{0}) }
     sync_store(wrapping(child + I64{152}), I64{1})
@@ -667,9 +743,13 @@ task_take_outcome: fn(child: I64, flatten: Bool, out: I64) -> I64 {
                 coll_copy(wrapping(raw + I64{8}), out, coll_payload(ok_meta))
                 success = I64{1}
             } else {
-                reason: coll_call1(sync_load(wrapping(error_meta + I64{24})), raw + I64{8})
+                // The error's Debug text, written as a String value straight
+                // into the failure's Panicked reason.
+                failure: jet_rt_alloc(TASK_FAILURE_BYTES, I64{8})
+                trap_store(wrapping(failure + TASK_FAILURE_TAG), TASK_FAILURE_PANICKED)
+                ^_: coll_call2(sync_load(wrapping(error_meta + I64{24})), raw + I64{8}, wrapping(failure + TASK_FAILURE_PAYLOAD))
                 coll_slot_drop(raw + I64{8}, error_meta)
-                sync_store(out, task_failure_new(I64{2}, reason))
+                sync_store(out, failure)
             }
             jet_rt_free(raw, coll_result_size(ok_meta, error_meta), I64{8})
             sync_store(wrapping(child + I64{56}), I64{0})
@@ -765,14 +845,14 @@ scheduler_task_completion_end: fn(frame: I64) {
     loop sync_load(frame) != (I64{0}) {
         ^count: sync_load(frame)
         capacity: sync_load(wrapping(frame + I64{8}))
-        data: sync_load(wrapping(frame + I64{16}))
+        data_value: sync_load(wrapping(frame + I64{16}))
         thread_zero(frame, I64{24})
         loop count > (I64{0}) {
             count -= I64{1}
-            closure: sync_load(wrapping(data + count * I64{8}))
+            closure: sync_load(wrapping(data_value + count * I64{8}))
             scheduler_cleanup_closure_run(closure)
         }
-        jet_rt_free(data, capacity * I64{8}, I64{8})
+        jet_rt_free(data_value, capacity * I64{8}, I64{8})
     }
     sync_store(stack, index)
     scheduler_words_drop(frame)
@@ -840,7 +920,7 @@ rt_task_exit_run_address: fn() -> I64 {
         sync_mutex_lock(root)
         count: sync_load(wrapping(root + I64{8}))
         capacity: sync_load(wrapping(root + I64{16}))
-        data: sync_load(wrapping(root + I64{24}))
+        data_value: sync_load(wrapping(root + I64{24}))
         thread_zero(wrapping(root + I64{8}), I64{24})
         sync_mutex_unlock(root)
         if (count == I64{0}) {
@@ -848,10 +928,10 @@ rt_task_exit_run_address: fn() -> I64 {
         }
         ^at: I64{0}
         loop at < count {
-            scheduler_cleanup_closure_run(sync_load(wrapping(data + at * I64{8})))
+            scheduler_cleanup_closure_run(sync_load(wrapping(data_value + at * I64{8})))
             at += I64{1}
         }
-        jet_rt_free(data, capacity * I64{8}, I64{8})
+        jet_rt_free(data_value, capacity * I64{8}, I64{8})
     }
 }
 
@@ -905,7 +985,7 @@ task_live_cancel: fn(root: I64) {
     ^capacity: I64{0}
     ^node: sync_load(wrapping(root + I64{248}))
     loop node != (I64{0}) {
-        if task_live_uncanceled(node) -> capacity += I64{1}
+        if task_live_uncanceled(node) { capacity += I64{1} }
         node = sync_load(wrapping(node + I64{200}))
     }
     sync_mutex_unlock(wrapping(root + I64{240}))
@@ -979,12 +1059,12 @@ TASK_EXIT_DRAIN_NS: I64{1000000000}
 // Zero-cost when no scheduler was started or every task already finished.
 task_test_drain: fn() {
     root: scheduler_root
-    if root == (I64{0}) -> return
+    if root == (I64{0}) { return }
     if task_live_unfinished(root) == (I64{0}) {
         sync_thread_lock(root)
         settled: sync_load(wrapping(root + I64{256})) == I64{0} && sync_load(wrapping(root + I64{168})) == I64{0} && sync_load(wrapping(root + I64{40})) == sync_load(wrapping(root + I64{48}))
         sync_thread_unlock(root)
-        if settled -> return
+        if settled { return }
     }
     ^_: jet_rt_task_exit_settle(I64{0})
 }

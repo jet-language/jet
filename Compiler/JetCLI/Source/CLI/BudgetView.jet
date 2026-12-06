@@ -39,35 +39,35 @@ JetCLIBudgetProjection: struct {
     rejected: [String],
 }
 
-jet_cli_budget_read_compatible: fn(root: String, sources: [JetCLIBudgetSource]) -[FS, Time.Wait]> JetCLIBudgetProjection Never! {
+jet_cli_budget_read_compatible: fn(root: String, sources: [JetCLIBudgetSource]) -[FS, Time.Wait]> JetCLIBudgetProjection {
     ^projection: JetCLIBudgetProjection{facts: [JetCLIBudgetFact]{}, rejected: [String]{}}
     parts: [String]{".jet", "perf", "reports"}
     // No reports folder is an empty projection; a folder that is a link or
     // can't be opened is a rejection, so the proof can't read as complete.
-    present: JetCLIRootedDirectory.present(root, parts) ?? {
+    present: JetCLIRootedDirectory.present(root, parts) !! {
         projection.rejected.push(jet_cli_budget_relative(root, err.message))
         return projection
     }
-    if !present -> return projection
-    held: JetCLIRootedDirectory.open(root, parts, false) ?? {
+    if !present { return projection }
+    held: JetCLIRootedDirectory.open(root, parts, false) !! {
         projection.rejected.push(jet_cli_budget_relative(root, err.message))
         return projection
     }
-    entries: held.list() ?? {
+    entries: held.list() !! {
         projection.rejected.push(jet_cli_budget_relative(root, err.message))
         return projection
     }
-    wanted: loop source in sources -> JetCLIBudgetSource{path: jet_cli_budget_normal(source.path), sha256: source.sha256.copy()}
+    wanted: [loop source in sources { JetCLIBudgetSource{path: jet_cli_budget_normal(source.path), sha256: source.sha256.copy()} }]
     loop entry in entries {
-        if !entry.name.ends_with(".json") -> next
+        if !entry.name.ends_with(".json") { skip }
         label: entry.name
         if !entry.is_file {
             projection.rejected.push("{label}: not a regular no-follow report")
-            next
+            skip
         }
         if entry.size > JET_CLI_BUDGET_REPORT_LIMIT {
             projection.rejected.push("{label}: report exceeds 16 MiB projection limit")
-            next
+            skip
         }
         ^bytes: [U8]{}
         if held.read(entry.name, JET_CLI_BUDGET_REPORT_LIMIT) == {
@@ -76,38 +76,38 @@ jet_cli_budget_read_compatible: fn(root: String, sources: [JetCLIBudgetSource]) 
                     .Val(contents) -> { bytes = contents }
                     None -> {
                         projection.rejected.push("{label}: unreadable: it was removed while it was read")
-                        next
+                        skip
                     }
                 }
             }
             .Err(error) -> {
                 projection.rejected.push("{label}: unreadable: {jet_cli_budget_relative(root, error.message)}")
-                next
+                skip
             }
         }
-        report: perf_verify_budget_report(bytes) ?? {
+        report: perf_verify_budget_report(bytes) !! {
             projection.rejected.push("{label}: {err.message}")
-            next
+            skip
         }
         ^facts: [JetCLIBudgetFact]{}
         if jet_cli_budget_facts(label, report, wanted) == {
             .Ok(found) -> {
                 // An incompatible report describes other sources: skip it.
-                if found == .Val(rows) -> facts = rows else -> next
+                if found == .Val(rows) { facts = rows } else { skip }
             }
             .Err(error) -> {
                 projection.rejected.push(error.message)
-                next
+                skip
             }
         }
         loop fact in facts {
             ^replaced: false
             loop (index, known) in projection.facts {
-                if known.budget_id != fact.budget_id -> next
+                if known.budget_id != fact.budget_id { skip }
                 replaced = true
-                if jet_cli_budget_worse(fact, known) -> projection.facts[index] = fact.copy()
+                if jet_cli_budget_worse(fact, known) { projection.facts[index] = fact.copy() }
             }
-            if !replaced -> projection.facts.push(fact.copy())
+            if !replaced { projection.facts.push(fact.copy()) }
         }
     }
     projection.facts.sort_by(fn(left: JetCLIBudgetFact, right: JetCLIBudgetFact) { left.budget_id <=> right.budget_id })
@@ -117,7 +117,7 @@ jet_cli_budget_read_compatible: fn(root: String, sources: [JetCLIBudgetSource]) 
 // Whether `fact` decides its budget less favorably than `known`: a failure
 // over a warning over a pass, then unavailable evidence over measured, then
 // the smaller report id, so the choice never depends on file names.
-jet_cli_budget_worse: fn(fact: JetCLIBudgetFact, known: JetCLIBudgetFact) -> Bool Never! {
+jet_cli_budget_worse: fn(fact: JetCLIBudgetFact, known: JetCLIBudgetFact) -> Bool {
     if jet_cli_budget_rank(fact.outcome) != jet_cli_budget_rank(known.outcome) {
         return jet_cli_budget_rank(fact.outcome) > jet_cli_budget_rank(known.outcome)
     }
@@ -128,7 +128,7 @@ jet_cli_budget_worse: fn(fact: JetCLIBudgetFact, known: JetCLIBudgetFact) -> Boo
 }
 
 // A recorded policy outcome's severity: pass, then warn, then fail.
-jet_cli_budget_rank: fn(outcome: String) -> Int Never! {
+jet_cli_budget_rank: fn(outcome: String) -> Int {
     if outcome == {
         "pass" -> 0
         "warn" -> 1
@@ -153,11 +153,11 @@ jet_cli_budget_facts: fn(label: String, report: CanonicalJSON, wanted: [JetCLIBu
         normal: jet_cli_budget_normal(path)
         ^matched: false
         loop source in wanted {
-            if source.path == normal && source.sha256 == sha256 -> matched = true
+            if source.path == normal && source.sha256 == sha256 { matched = true }
         }
-        if !matched -> compatible = false
+        if !matched { compatible = false }
     }
-    if !compatible -> return Ok(None)
+    if !compatible { return Ok(None) }
     ^facts: [JetCLIBudgetFact]{}
     loop measurement in measurements {
         fact: jet_cli_budget_fact(report_id, evidence_id, measurement) ?? return Err(jet_cli_read_error("{label}: measurement projection fields are invalid"))
@@ -166,7 +166,7 @@ jet_cli_budget_facts: fn(label: String, report: CanonicalJSON, wanted: [JetCLIBu
     Ok(Val(facts))
 }
 
-jet_cli_budget_fact: fn(report_id: String, evidence_id: String, measurement: CanonicalJSON) -> JetCLIBudgetFact? Never! {
+jet_cli_budget_fact: fn(report_id: String, evidence_id: String, measurement: CanonicalJSON) -> JetCLIBudgetFact? {
     budget_id: jet_cli_budget_text(measurement, "budget_id") ?? return None
     decision: jet_cli_budget_member(measurement, "decision") ?? return None
     evidence: jet_cli_budget_text(decision, "evidence") ?? return None
@@ -177,29 +177,29 @@ jet_cli_budget_fact: fn(report_id: String, evidence_id: String, measurement: Can
     Val(JetCLIBudgetFact{report_id: report_id.copy(), evidence_id: evidence_id.copy(), budget_id: budget_id, evidence: evidence, outcome: outcome, enforcement: enforcement, statistical: kind != "absolute"})
 }
 
-jet_cli_budget_member: fn(value: CanonicalJSON, key: String) -> CanonicalJSON? Never! {
+jet_cli_budget_member: fn(value: CanonicalJSON, key: String) -> CanonicalJSON? {
     if value == .Object(fields) {
         loop field in fields {
-            if field.key == key -> return Val(field.value.copy())
+            if field.key == key { return Val(field.value.copy()) }
         }
     }
     None
 }
 
-jet_cli_budget_text: fn(value: CanonicalJSON, key: String) -> String? Never! {
+jet_cli_budget_text: fn(value: CanonicalJSON, key: String) -> String? {
     inner: jet_cli_budget_member(value, key) ?? return None
-    if inner == .String(text) -> return Val(text.copy())
+    if inner == .String(text) { return Val(text.copy()) }
     None
 }
 
-jet_cli_budget_array: fn(value: CanonicalJSON, key: String) -> [CanonicalJSON]? Never! {
+jet_cli_budget_array: fn(value: CanonicalJSON, key: String) -> [CanonicalJSON]? {
     inner: jet_cli_budget_member(value, key) ?? return None
-    if inner == .Array(items) -> return Val(items.copy())
+    if inner == .Array(items) { return Val(items.copy()) }
     None
 }
 
 // A report path as `normalize` compares it: `/` separators and no leading `./`.
-jet_cli_budget_normal: fn(path: String) -> String Never! {
+jet_cli_budget_normal: fn(path: String) -> String {
     path.replace("\\", "/").removeprefix("./")
 }
 
@@ -208,8 +208,8 @@ jet_cli_budget_normal: fn(path: String) -> String Never! {
 // `.`, while a longer name the root only begins (`/perf` for the root `/p`)
 // is kept. One pass over the message, so the text a replacement leaves is
 // never matched again.
-jet_cli_budget_relative: fn(root: String, message: String) -> String Never! {
-    if root == "" -> return message.copy()
+jet_cli_budget_relative: fn(root: String, message: String) -> String {
+    if root == "" { return message.copy() }
     parts: message.split(root).to_list()
     ^out: parts[0].copy()
     loop index in 1..<parts.len() {
@@ -227,7 +227,7 @@ jet_cli_budget_relative: fn(root: String, message: String) -> String Never! {
 }
 
 // Whether the text after a root match continues the same path component.
-jet_cli_budget_name_continues: fn(rest: String) -> Bool Never! {
+jet_cli_budget_name_continues: fn(rest: String) -> Bool {
     loop character in rest.chars() {
         text: "{character}"
         return text.is_alphabetic() || text.is_numeric() || text == "." || text == "_" || text == "-"
@@ -237,7 +237,7 @@ jet_cli_budget_name_continues: fn(rest: String) -> Bool Never! {
 
 #Test("budget view projects only reports of the requested sources") {
     text: "{{\"content\":{{\"evidence_id\":\"e1\",\"measurements\":[{{\"budget_id\":\"package:public-api\",\"comparison\":{{\"kind\":\"absolute\"}},\"decision\":{{\"evidence\":\"pass\",\"policy_outcome\":\"pass\"}},\"enforcement\":\"fail\"}}],\"subject\":{{\"member_sources\":[{{\"path\":\"./src/run.jet\",\"sha256\":\"aa\"}}]}}}},\"report_id\":\"r1\"}}\n"
-    report: canonical_json_parse(text.bytes()) ?? panic(err.message)
+    report: canonical_json_parse(text.bytes()) !! panic(err.message)
     same: [JetCLIBudgetSource]{JetCLIBudgetSource{path: "src/run.jet", sha256: "aa"}}
     if jet_cli_budget_facts("a.json", report, same) == {
         .Ok(found) -> {

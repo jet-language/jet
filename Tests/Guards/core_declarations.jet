@@ -1,0 +1,548 @@
+// Docs/Spec/Reference/core-library.md documents public Core functions and
+// methods with the exact signatures Core declares. This guard extracts every
+// documented signature and call form from core-library.md and verifies each
+// against the live Core source declarations.
+use {
+    core_doc_sig_files: core.files
+}
+
+CoreDocSigCheck: struct {
+    module_file: String,
+    label: String,
+    fn_name: String,
+    receiver_type: String,
+    min_positional: Int,
+    required_keywords: [String],
+    expected_return: String,
+}
+
+core_doc_sig_ident_byte: fn(b: U8) -> Bool {
+    c: Int{b}
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+}
+
+core_doc_sig_slice: fn(raw: [U8], start: Int, end: Int) -> String {
+    if start >= end { return "" }
+    String.from_bytes_lossy(raw[start..<end])
+}
+
+// Extract the full declaration header (`name: fn... -> ...`) for every matching
+// public function or method named `fn_name` in `source` (optionally scoped to
+// `receiver_type` struct/enum/impl block when non-empty).
+core_doc_sig_find_headers: fn(source: String, fn_name: String, receiver_type: String) -> [String] {
+    ^headers: [String]{}
+    lines: source.lines()
+    ^current_owner: ""
+    ^owner_depth: -1
+    ^depth: 0
+    ^idx: 0
+    loop idx < lines.len() {
+        raw_line: lines[idx]
+        trimmed: raw_line.trim()
+        // Track enclosing struct/enum/impl owner at depth 0.
+        if depth == 0 && !trimmed.starts_with("//") {
+            if trimmed.contains(": struct") || trimmed.contains(": enum") {
+                parts: trimmed.copy().split(":").to_list()
+                if parts.len() >= 2 {
+                    candidate: parts[0].trim()
+                    if !candidate.starts_with("priv ") {
+                        current_owner = candidate.copy()
+                        owner_depth = 0
+                    }
+                }
+            } else if trimmed.starts_with("impl ") {
+                rest: trimmed.removeprefix("impl ").trim()
+                ^end: 0
+                rbytes: rest.bytes()
+                loop end < rbytes.len() && core_doc_sig_ident_byte(rbytes[end]) { end += 1 }
+                if end > 0 {
+                    current_owner = core_doc_sig_slice(rbytes, 0, end)
+                    owner_depth = 0
+                }
+            }
+        }
+        // Check for `<markers>* <fn_name>: fn` declaration (excluding `priv`).
+        if !trimmed.starts_with("//") && !trimmed.starts_with("priv ") && !trimmed.starts_with("priv\t") {
+            needle: "{fn_name}: fn"
+            if trimmed.contains(needle) {
+                pos: core_doc_sig_find_decl(trimmed.copy(), needle)
+                if pos >= 0 {
+                    owner_ok: if receiver_type == "" { depth == 0 } else { depth >= 1 && current_owner == receiver_type }
+                    if owner_ok {
+                        // Collect header up to the body `{` at depth 0 of parens/brackets.
+                        ^combined: trimmed.copy().slice(pos, trimmed.len())
+                        ^j: idx + 1
+                        loop !core_doc_sig_header_complete(combined) && j < lines.len() {
+                            combined = "{combined} {lines[j].trim()}"
+                            j += 1
+                        }
+                        headers.push(core_doc_sig_trim_body(combined))
+                    }
+                }
+            }
+        }
+        // Update brace depth across this line (ignoring strings and // comments).
+        depth += core_doc_sig_brace_delta(raw_line)
+        if depth <= 0 {
+            depth = 0
+            current_owner = ""
+            owner_depth = -1
+        }
+        idx += 1
+    }
+    headers
+}
+
+core_doc_sig_find_decl: fn(line: String, needle: String) -> Int {
+    raw: line.bytes()
+    n: needle.bytes()
+    ^i: 0
+    loop i + n.len() <= raw.len() {
+        ^ok: true
+        loop k in 0..<n.len() {
+            if raw[i + k] != n[k] {
+                ok = false
+                break
+            }
+        }
+        if ok {
+            before_ok: i == 0 || !core_doc_sig_ident_byte(raw[i - 1])
+            after_pos: i + n.len()
+            after_ok: after_pos == raw.len() || !core_doc_sig_ident_byte(raw[after_pos])
+            if before_ok && after_ok {
+                // Ensure the prefix before `i` has only optional `#Marker(...)` prefixes.
+                prefix: core_doc_sig_slice(raw, 0, i).trim()
+                if prefix == "" || prefix.starts_with("#") { return i }
+            }
+        }
+        i += 1
+    }
+    -1
+}
+
+core_doc_sig_brace_delta: fn(line: String) -> Int {
+    raw: line.bytes()
+    ^delta: 0
+    ^in_str: false
+    ^i: 0
+    loop i < raw.len() {
+        b: raw[i]
+        if in_str {
+            if b == U8{92} {
+                i += 2
+                skip
+            }
+            if b == U8{34} { in_str = false }
+            i += 1
+            skip
+        }
+        if b == U8{34} {
+            in_str = true
+            i += 1
+            skip
+        }
+        if b == U8{47} && i + 1 < raw.len() && raw[i + 1] == U8{47} { break }
+        if b == U8{123} { delta += 1 }
+        if b == U8{125} { delta -= 1 }
+        i += 1
+    }
+    delta
+}
+
+core_doc_sig_header_complete: fn(text: String) -> Bool {
+    raw: text.bytes()
+    ^p: 0
+    ^b: 0
+    ^in_str: false
+    ^i: 0
+    loop i < raw.len() {
+        ch: raw[i]
+        if in_str {
+            if ch == U8{92} {
+                i += 2
+                skip
+            }
+            if ch == U8{34} { in_str = false }
+            i += 1
+            skip
+        }
+        if ch == U8{34} {
+            in_str = true
+            i += 1
+            skip
+        }
+        if ch == U8{40} { p += 1 }
+        if ch == U8{41} { p -= 1 }
+        if ch == U8{91} { b += 1 }
+        if ch == U8{93} { b -= 1 }
+        if ch == U8{123} && p == 0 && b == 0 { return true }
+        i += 1
+    }
+    false
+}
+
+core_doc_sig_trim_body: fn(text: String) -> String {
+    raw: text.bytes()
+    ^p: 0
+    ^b: 0
+    ^in_str: false
+    ^i: 0
+    loop i < raw.len() {
+        ch: raw[i]
+        if in_str {
+            if ch == U8{92} {
+                i += 2
+                skip
+            }
+            if ch == U8{34} { in_str = false }
+            i += 1
+            skip
+        }
+        if ch == U8{34} {
+            in_str = true
+            i += 1
+            skip
+        }
+        if ch == U8{40} { p += 1 }
+        if ch == U8{41} { p -= 1 }
+        if ch == U8{91} { b += 1 }
+        if ch == U8{93} { b -= 1 }
+        if ch == U8{123} && p == 0 && b == 0 {
+            return core_doc_sig_slice(raw, 0, i).trim()
+        }
+        i += 1
+    }
+    text.trim()
+}
+
+// Extract the parameter list inside the first top-level `(...)` of a `fn` header,
+// and the return/error tail after the matching `)` (stripping effect rows `-[...]> `).
+core_doc_sig_split_header: fn(header: String) -> {params: String, ret: String} {
+    raw: header.bytes()
+    ^open: -1
+    ^i: 0
+    loop i < raw.len() {
+        if raw[i] == U8{40} {
+            open = i
+            break
+        }
+        i += 1
+    }
+    if open < 0 { return {params: "", ret: ""} }
+    ^depth: 0
+    ^close: -1
+    ^j: open
+    loop j < raw.len() {
+        if raw[j] == U8{40} { depth += 1 }
+        if raw[j] == U8{41} {
+            depth -= 1
+            if depth == 0 {
+                close = j
+                break
+            }
+        }
+        j += 1
+    }
+    if close < 0 { return {params: "", ret: ""} }
+    params: core_doc_sig_slice(raw, open + 1, close).trim()
+    ^tail: core_doc_sig_slice(raw, close + 1, raw.len()).trim()
+    if tail.starts_with("->") {
+        tail = tail.removeprefix("->").trim()
+    } else if tail.starts_with("-[") {
+        rb: tail.bytes()
+        ^k: 2
+        loop k < rb.len() && rb[k] != U8{62} { k += 1 }
+        if k < rb.len() {
+            tail = core_doc_sig_slice(rb, k + 1, rb.len()).trim()
+        }
+    }
+    {params: params, ret: tail}
+}
+
+// Split a parameter list on top-level commas (outside `(...)`, `<...>`, `[...]`, `{...}`).
+core_doc_sig_split_params: fn(params: String) -> [String] {
+    raw: params.bytes()
+    ^out: [String]{}
+    ^start: 0
+    ^p: 0
+    ^b: 0
+    ^c: 0
+    ^a: 0
+    ^i: 0
+    loop i < raw.len() {
+        ch: raw[i]
+        if ch == U8{40} { p += 1 }
+        if ch == U8{41} { p -= 1 }
+        if ch == U8{91} { b += 1 }
+        if ch == U8{93} { b -= 1 }
+        if ch == U8{123} { c += 1 }
+        if ch == U8{125} { c -= 1 }
+        if ch == U8{60} { a += 1 }
+        if ch == U8{62} && a > 0 { a -= 1 }
+        if ch == U8{44} && p == 0 && b == 0 && c == 0 && a == 0 {
+            item: core_doc_sig_slice(raw, start, i).trim()
+            if item != "" { out.push(item) }
+            start = i + 1
+        }
+        i += 1
+    }
+    tail: core_doc_sig_slice(raw, start, raw.len()).trim()
+    if tail != "" { out.push(tail) }
+    out
+}
+
+// Verify one documented signature against the live Core source file.
+core_doc_sig_header_matches: fn(header: String, check: CoreDocSigCheck) -> Bool {
+    parts: core_doc_sig_split_header(header)
+    params: core_doc_sig_split_params(parts.params)
+    ^positional: 0
+    ^has_variadic: false
+    ^param_names: [String]{}
+    ^after_star: false
+    loop p in params {
+        if p == "/" { skip }
+        if p == "*" {
+            after_star = true
+            skip
+        }
+        if p == "self" || p == "^self" || p == "^^self" || p.starts_with("self:") || p.starts_with("^self.") {
+            skip
+        }
+        colon_parts: p.split(":").to_list()
+        if colon_parts.len() >= 2 {
+            pname: colon_parts[0].trim()
+            ptype: colon_parts[1].trim()
+            param_names.push(pname.copy())
+            if ptype.starts_with("...") { has_variadic = true }
+        }
+        if !after_star { positional += 1 }
+    }
+    if !has_variadic && positional < check.min_positional { return false }
+    loop kw in check.required_keywords {
+        if !param_names.contains(kw) { return false }
+    }
+    if check.expected_return != "" && parts.ret != check.expected_return {
+        return false
+    }
+    true
+}
+
+// Extract backticked code spans from `text`.
+core_doc_sig_backticks: fn(text: String) -> [String] {
+    raw: text.bytes()
+    ^out: [String]{}
+    ^i: 0
+    loop i < raw.len() {
+        if raw[i] == U8{96} {
+            ^j: i + 1
+            loop j < raw.len() && raw[j] != U8{96} { j += 1 }
+            if j < raw.len() {
+                out.push(core_doc_sig_slice(raw, i + 1, j))
+                i = j + 1
+                skip
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+// Map a documented alias or type prefix in core-library.md to its Core source file and receiver type.
+core_doc_sig_target: fn(prefix: String) -> {file: String, receiver: String}? {
+    if prefix == {
+        "time" -> Val({file: "Core/Time/Time.jet", receiver: ""})
+        "random" -> Val({file: "Core/Math/Random.jet", receiver: ""})
+        "rng" | "RNG" -> Val({file: "Core/Math/Random.jet", receiver: "RNG"})
+        "core.sys" -> Val({file: "Core/Sys/Sys.jet", receiver: ""})
+        "tls" -> Val({file: "Core/Net/TLS.jet", receiver: ""})
+        "core.db" -> Val({file: "Core/DB/DB.jet", receiver: ""})
+        "log" -> Val({file: "Core/Log/Log.jet", receiver: ""})
+        "perf" -> Val({file: "Core/Perf/Perf.jet", receiver: ""})
+        "service" -> Val({file: "Core/Service/Service.jet", receiver: ""})
+        "tree" -> Val({file: "Core/Service/Service.jet", receiver: "ServiceTree"})
+        "endpoint" -> Val({file: "Core/Service/Service.jet", receiver: "Endpoint"})
+        "HTTPMux" -> Val({file: "Core/HTTP/Server.jet", receiver: "HTTPMux"})
+        "HTTPServer" -> Val({file: "Core/HTTP/Server.jet", receiver: "HTTPServer"})
+        "App" -> Val({file: "Core/Web/Web.jet", receiver: "App"})
+        "ArgsSpec" -> Val({file: "Core/Args/Args.jet", receiver: "ArgsSpec"})
+        "JobError" -> Val({file: "Core/Jobs/Jobs.jet", receiver: "JobError"})
+        "JobQueue" -> Val({file: "Core/Jobs/Jobs.jet", receiver: "JobQueue"})
+        else -> None
+    }
+}
+
+// Parse documented bullet items and inline signatures from `doc_text` (excluding
+// the generated collection-operations block) and check every one against `Core/`.
+core_doc_sig_problems: fn(doc_text: String) -> [String] {
+    ^problems: [String]{}
+    ^checks: [CoreDocSigCheck]{}
+    // Split out the generated collection-operations table, which CoreSourceRows checks.
+    ^in_generated: false
+    ^paragraphs: [String]{}
+    ^current: ""
+    loop raw_line in doc_text.lines() {
+        trimmed: raw_line.trim()
+        if trimmed.copy() == "<!-- BEGIN GENERATED COLLECTION OPERATIONS -->" {
+            in_generated = true
+            skip
+        }
+        if trimmed.copy() == "<!-- END GENERATED COLLECTION OPERATIONS -->" {
+            in_generated = false
+            skip
+        }
+        if in_generated { skip }
+        if trimmed.copy() == "" || trimmed.starts_with("- ") || trimmed.starts_with("#") {
+            if current != "" { paragraphs.push(current) }
+            current = if trimmed.copy() == "" { "" } else { trimmed.copy() }
+        } else {
+            current = if current == "" { trimmed.copy() } else { "{current} {trimmed}" }
+        }
+    }
+    if current != "" { paragraphs.push(current) }
+
+    loop para in paragraphs {
+        ticks: core_doc_sig_backticks(para)
+        loop (ti, span) in ticks {
+            // Form 1: explicit `analyze(text, start, imports) -> GrammarPlan GrammarFaults!`
+            if span.starts_with("analyze(") && span.contains("->") {
+                arrow: span.split("->").to_list()
+                call: arrow[0].trim()
+                ret: arrow[1].trim()
+                arg_text: call.removeprefix("analyze(").removesuffix(")")
+                args: core_doc_sig_split_params(arg_text)
+                checks.push(CoreDocSigCheck{
+                    module_file: "Core/Grammar/Grammar.jet",
+                    label: span.copy(),
+                    fn_name: "analyze",
+                    receiver_type: "",
+                    min_positional: args.len(),
+                    required_keywords: [String]{},
+                    expected_return: ret.copy(),
+                })
+                skip
+            }
+            // Form 2: `<prefix>.<member>(args)` or `<prefix>.<member>`
+            if span.contains(" ") || span.contains("=") || span.contains("/") || span.contains("..") || span.starts_with(".") || span.starts_with("#") {
+                skip
+            }
+            open_paren: core_doc_sig_index_of(span, U8{40})
+            // Skip Core submodule inventory entries (`- \`core.db.sql\``, `- \`core.db.query\``).
+            module_bullet: "- `{span}`"
+            if open_paren < 0 && para == module_bullet { skip }
+            head: if open_paren >= 0 { span.slice(0, open_paren) } else { span.copy() }
+            dot: core_doc_sig_last_dot(head)
+            if dot <= 0 || dot + 1 >= head.len() { skip }
+            prefix: head.slice(0, dot)
+            member: head.slice(dot + 1, head.len())
+            target: core_doc_sig_target(prefix) ?? skip
+            // Skip enum variant references like `ServiceError.Ambiguous`.
+            mbytes: member.bytes()
+            if mbytes.len() == 0 || (mbytes[0] >= U8{65} && mbytes[0] <= U8{90}) { skip }
+            ^min_pos: 0
+            ^keywords: [String]{}
+            if open_paren >= 0 && span.ends_with(")") {
+                inner: span.slice(open_paren + 1, span.len() - 1).trim()
+                if inner != "" {
+                    loop arg in core_doc_sig_split_params(inner) {
+                        if arg == "…" || arg == "..." { skip }
+                        if arg.ends_with(":") {
+                            keywords.push(arg.removesuffix(":").trim())
+                        } else if !arg.ends_with("…") {
+                            min_pos += 1
+                        }
+                    }
+                }
+            }
+            // If this is the bullet's lead call (ti == 0) and the paragraph states
+            // `returns \`<type>\`` or `returning \`<type>\``, verify that exact return/error type!
+            ^expected_ret: ""
+            if ti == 0 && open_paren >= 0 {
+                expected_ret = core_doc_sig_prose_return(para)
+            }
+            checks.push(CoreDocSigCheck{
+                module_file: target.file,
+                label: span.copy(),
+                fn_name: member,
+                receiver_type: target.receiver,
+                min_positional: min_pos,
+                required_keywords: keywords,
+                expected_return: expected_ret,
+            })
+        }
+    }
+
+    assert(checks.len() >= 25, "expected at least 25 documented Core API signatures in core-library.md, extracted {checks.len()}")
+    ^cache: [String:String]{}
+    loop check in checks {
+        source: cache.get(check.module_file) ?? {
+            loaded: core_doc_sig_files.read(check.module_file) !! panic("read {check.module_file}: {err}")
+            cache[check.module_file] = loaded.copy()
+            loaded
+        }
+        headers: core_doc_sig_find_headers(source, check.fn_name, check.receiver_type)
+        if headers.len() == 0 {
+            problems.push("missing in {check.module_file}: `{check.label}` (no public declaration `{check.fn_name}` on `{check.receiver_type}`)")
+            skip
+        }
+        ^matched: false
+        loop header in headers {
+            if core_doc_sig_header_matches(header, check) {
+                matched = true
+                break
+            }
+        }
+        if !matched {
+            problems.push("signature drift for `{check.label}` in {check.module_file}: expected return `{check.expected_return}`, keywords `{check.required_keywords.join(",")}`, found `{headers.join(" | ")}`")
+        }
+    }
+    problems
+}
+
+core_doc_sig_index_of: fn(text: String, needle: U8) -> Int {
+    raw: text.bytes()
+    loop i in 0..<raw.len() {
+        if raw[i] == needle { return i }
+    }
+    -1
+}
+
+core_doc_sig_last_dot: fn(text: String) -> Int {
+    raw: text.bytes()
+    ^i: raw.len() - 1
+    loop i >= 0 {
+        if raw[i] == U8{46} { return i }
+        i -= 1
+    }
+    -1
+}
+
+// Extract the backticked type immediately after `returns ` or `returning ` in a bullet.
+core_doc_sig_prose_return: fn(para: String) -> String {
+    markers: [String]{"and returns `", "returning `", "returns `"}
+    loop marker in markers {
+        if !para.contains(marker) { skip }
+        parts: para.split(marker).to_list()
+        if parts.len() < 2 { skip }
+        rest: parts[parts.len() - 1]
+        close: core_doc_sig_index_of(rest, U8{96})
+        if close > 0 {
+            candidate: rest.slice(0, close).trim()
+            if candidate != "()" && !candidate.starts_with("a ") && !candidate.starts_with("the ") {
+                return candidate
+            }
+        }
+    }
+    ""
+}
+
+#Test("core_declarations verifies Docs/Spec/Reference/core-library.md signatures match Core") {
+    guards_enter_root()
+    doc: core_doc_sig_files.read("Docs/Spec/Reference/core-library.md") !! panic("read core-library.md: {err}")
+    assert_eq(core_doc_sig_problems(doc).join("\n"), "")
+    // Negative self-test: drifting `endpoint.call`'s return/error contract must fail.
+    drifted: doc.replace("and returns\n  `R Refused<Q>!`", "and returns\n  `R ServiceError!`")
+    assert(drifted != doc, "negative fixture must mutate endpoint.call return signature")
+    drifted_problems: core_doc_sig_problems(drifted)
+    assert(drifted_problems.len() > 0, "guard must reject drifted endpoint.call signature")
+    assert(drifted_problems.join("\n").contains("endpoint.call"), "drift report must name endpoint.call")
+}

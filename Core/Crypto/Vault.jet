@@ -5,7 +5,7 @@
 // opaque plan/write handles must never be treated as caller-authored JSON or paths.
 use {
     builtin: jet_builtins
-    core.crypto.[CryptoError, Secret, SigningKey, X25519PublicKey, X25519SecretKey]
+    core.crypto.[CryptoError, Secret, SigningKey, X25519PublicKey, X25519SecretKey, __secret_view, __x25519_secret_view]
     vault: core.crypto.vault
     crypto_rt: jet.runtime.crypto
     unicode: core.text
@@ -43,24 +43,24 @@ KeyStatus: enum {
 
 // Main's owner-approved private-field correction: only a checked, non-escaping
 // loan exposes the credential; the original source clock observer stays live.
-#[!Debug, !Printable, MoveOnly]
+#[!Debug, !Display, !Copy]
 ExpiringSecret: struct<T> {
     value: Shared<T?>,
     deadline_ms: Int,
     observer: time.__ClockObserver,
 
-    new: fn<T>(value: ^^T, ttl: time.Duration, clock: time.Clock) -> ExpiringSecret<T> Never! {
+    new: fn<S>(value: ^^S, ttl: time.Duration, clock: time.Clock) -> ExpiringSecret<S> {
         observer: clock.__observer()
         deadline: time.__expiry_deadline(observer.now(), ttl)
-        ExpiringSecret<T>{value: Shared{(T?{Val(value)})}, deadline_ms: deadline, observer: observer}
+        ExpiringSecret<S>{value: Shared{(S?{Val(value)})}, deadline_ms: deadline, observer: observer}
     }
 
-    expires_at_ms: fn(self) -> Int Never! { self.deadline_ms }
+    expires_at_ms: fn(self) -> Int { self.deadline_ms }
 
     with: fn<R, E>(self, callback: fn(T) -> R E!) -> R (E | Expired)! {
-        if self.observer.now() > self.deadline_ms -> take_expired<T>(self.value)
+        if self.observer.now() > self.deadline_ms { take_expired<T>(self.value) }
         guard: self.value.guard_read()
-        loan_secret<T, R, E>(guard.value, callback)
+        loan_secret<T, R, E>(guard.value, callback)!
     }
 
     impl Close {
@@ -70,7 +70,7 @@ ExpiringSecret: struct<T> {
 
 // A Shared provider only releases its storage handle. Source takes the live
 // credential first, so provider cleanup never needs a source Close callback.
-priv close_secret_storage: fn<T>(value: ^^Shared<T?>) Never! {
+priv close_secret_storage: fn<T>(value: ^^Shared<T?>) {
     owner: value.move()
     take_expired<T>(owner)
 }
@@ -79,7 +79,7 @@ priv close_secret_storage: fn<T>(value: ^^Shared<T?>) Never! {
 // guard parameter. Assigning `None` through the guard drops the stored
 // payload in place; a `.move()` cannot take it out of the guard (E0120, #6450).
 // The approved general mono-time Close drop glue (#4792) owns cleanup.
-priv take_expired: fn<T>(storage: Shared<T?>) Never! {
+priv take_expired: fn<T>(storage: Shared<T?>) {
     ^guard: storage.guard_edit()
     guard.value = None
 }
@@ -88,12 +88,12 @@ priv take_expired: fn<T>(storage: Shared<T?>) Never! {
 // Keep the guard held in `with` until the source callback has returned.
 priv loan_secret: fn<T, R, E>(value: T?, callback: fn(T) -> R E!) -> R (E | Expired)! {
     if value == {
-        .Val(secret) -> Ok(callback(secret))
+        .Val(secret) -> Ok(callback(secret)!)
         None -> Err(Expired{})
     }
 }
 
-ExpiryCloseCount: struct {
+priv ExpiryCloseCount: struct {
     count: Int,
 }
 
@@ -110,7 +110,7 @@ ExpiryCloseProbe: struct {
 
 // Structural twin of ExpiringSecret's Shared<T?> + Close, specialized to a
 // counted probe because the public wrapper's closed crypto family rejects it.
-ExpiryCloseOwner: struct {
+priv ExpiryCloseOwner: struct {
     value: Shared<ExpiryCloseProbe?>,
 
     impl Close {
@@ -139,7 +139,7 @@ ExpiryCloseOwner: struct {
     ^clock: time.Clock.new(100)
     wrapped: ExpiringSecret.new(Secret.from_text("credential"), time.Duration{ns: 0}, clock)
     assert_eq(wrapped.expires_at_ms(), 100)
-    assert_eq(wrapped.with(fn(secret) { 7 }) ?? panic("equality must remain live"), 7)
+    assert_eq(wrapped.with(fn(secret) { 7 }) !! panic("equality must remain live"), 7)
     clock.tick(1)
     if wrapped.with(fn(secret) { 7 }) == {
         .Err(_) -> {}
@@ -151,7 +151,7 @@ ExpiryCloseOwner: struct {
     }
 }
 
-#MoveOnly
+#!Copy
 MutationPlan: struct<T> {
     json: String,
 }
@@ -161,7 +161,7 @@ Rotation: struct<T> {
     current: KeyRef<T>,
 }
 
-#MoveOnly
+#!Copy
 VaultWrite: struct<T> {
     path: String,
 }
@@ -185,6 +185,45 @@ VaultError: enum {
     Crypto(CryptoError),
     IO(operation: String, redacted_path: String),
     Internal(incident_id: String),
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .InvalidName -> "Invalid secret name."
+                .NotFound -> "Secret not found."
+                .WrongType -> "Secret type mismatch."
+                .Revoked -> "Secret has been revoked."
+                .Locked -> "Vault is locked."
+                .AuthorityDenied -> "Vault access denied."
+                .Conflict -> "Vault update conflict."
+                .UnsupportedProvider -> "Unsupported vault provider."
+                .InvalidEncoding -> "Invalid vault data encoding."
+                .DurabilityUnknown -> "Vault durability could not be confirmed."
+                .Crypto(inner) -> inner.display()
+                .IO(_, _) | .Internal(_) -> "Vault storage operation failed."
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .Crypto(inner) -> "vault crypto error: {inner.debug()}"
+                .IO(operation, redacted_path) -> "vault io error during {operation} at {redacted_path}"
+                .Internal(incident_id) -> "vault internal error (incident {incident_id})"
+                .InvalidName -> "vault error: InvalidName"
+                .NotFound -> "vault error: NotFound"
+                .WrongType -> "vault error: WrongType"
+                .Revoked -> "vault error: Revoked"
+                .Locked -> "vault error: Locked"
+                .AuthorityDenied -> "vault error: AuthorityDenied"
+                .Conflict -> "vault error: Conflict"
+                .UnsupportedProvider -> "vault error: UnsupportedProvider"
+                .InvalidEncoding -> "vault error: InvalidEncoding"
+                .DurabilityUnknown -> "vault error: DurabilityUnknown"
+            }
+        }
+    }
 }
 
 WrappedVaultKey: struct {
@@ -195,14 +234,14 @@ WrappedVaultKey: struct {
     origin_generation: Int,
     header_len: Int,
 
-    from_bytes: fn(bytes: ^^[U8]) -> WrappedVaultKey KeyWrapError! { __wrapped_from_bytes(bytes) }
+    from_bytes: fn(bytes: ^^[U8]) -> WrappedVaultKey KeyWrapError! { __wrapped_from_bytes(bytes)! }
 
-    bytes: fn(self) -> [U8] Never! { __wrapped_bytes(self) }
+    bytes: fn(self) -> [U8] { __wrapped_bytes(self) }
 
     impl Display {
         display: fn(self) -> String {
-            mode: if self.mode == 1 -> "recipient" else -> "passphrase"
-            key_type: if self.key_type == 1 -> "signing" else -> "x25519"
+            mode: if self.mode == 1 { "recipient" } else { "passphrase" }
+            key_type: if self.key_type == 1 { "signing" } else { "x25519" }
             "WrappedVaultKey(mode:{mode},type:{key_type},origin:{self.origin_name}@v{self.origin_generation})"
         }
     }
@@ -213,7 +252,7 @@ WrappedVaultKey: struct {
 }
 
 priv __wrapped_from_bytes: fn(bytes: ^^[U8]) -> WrappedVaultKey KeyWrapError! {
-    meta: wrapped_metadata(bytes) ?? return Err(err)
+    meta: wrapped_metadata(bytes) !! return Err(err)
     Ok(
         WrappedVaultKey{
             encoded: bytes.move(),
@@ -226,7 +265,7 @@ priv __wrapped_from_bytes: fn(bytes: ^^[U8]) -> WrappedVaultKey KeyWrapError! {
     )
 }
 
-priv __wrapped_bytes: fn(wrapped: WrappedVaultKey) -> [U8] Never! { wrapped.encoded.copy() }
+priv __wrapped_bytes: fn(wrapped: WrappedVaultKey) -> [U8] { wrapped.encoded.copy() }
 
 KeyUnlock: struct {
     kind: Int,
@@ -235,72 +274,80 @@ KeyUnlock: struct {
 
 // These retain a read borrow of the real owner's bytes, never a copied secret.
 #Unsafe("vault key import: the caller's unlock request borrows the private key's bytes for the unlock only")
-priv __key_unlock_recipient: fn(identity: X25519SecretKey) -> KeyUnlock Never! {
-    KeyUnlock{kind: 1, secret: identity.bytes[0..<identity.bytes.len()]}
+priv __key_unlock_recipient: fn(identity: X25519SecretKey) -> KeyUnlock {
+    KeyUnlock{kind: 1, secret: __x25519_secret_view(identity)}
 }
 
 #Unsafe("vault key import: the caller's unlock request borrows the passphrase's bytes for the unlock only")
-priv __key_unlock_passphrase: fn(passphrase: Secret) -> KeyUnlock Never! {
-    KeyUnlock{kind: 2, secret: passphrase.bytes[0..<passphrase.bytes.len()]}
+priv __key_unlock_passphrase: fn(passphrase: Secret) -> KeyUnlock {
+    KeyUnlock{kind: 2, secret: __secret_view(passphrase)}
 }
 
 #Error
 KeyWrapError: struct {
     reason: String,
+
+    impl Display {
+        display: fn(self) -> String { "Key wrapping failed." }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "key wrap error: {self.reason}" }
+    }
 }
 
 // `get` is the repository secret store, whose intentionally untyped optional
 // result is separate from typed vault key handles.
-get: fn(name: String) -[Secret]> String? Never! { crypto_rt.vault_get(name) }
+get: fn(name: String) -[Secret]> String? { crypto_rt.vault_get(name) }
 
 load: fn<T>(key: KeyRef<T>) -[Secret]> T VaultError! {
-    #Unsafe("vault typed load provider boundary") { return vault.load<T>(key) }
+    #Unsafe("vault typed load provider boundary") { return vault.load<T>(key)! }
 }
 
 current: fn<T>(name: String) -[Secret]> KeyRef<T>? VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    __current_key<T>(name)
+    __current_key<T>(name)!
 }
 
 // The provider's current version of the key `name`, of the key type T: the
 // compiler lowers its call as the provider call. Its body is what a compiler
 // that does not lower it runs.
 #Builtin.Role(.InlineVaultCurrent) priv __current_key: fn<T>(name: String) -[Secret]> KeyRef<T>? VaultError! {
-    #Unsafe("vault typed current provider boundary") { return vault.current<T>(name) }
+    #Unsafe("vault typed current provider boundary") { return vault.current<T>(name)! }
 }
 
 status: fn<T>(key: KeyRef<T>) -[Secret]> KeyStatus VaultError! {
-    #Unsafe("vault typed status provider boundary") { return vault.status<T>(key) }
+    #Unsafe("vault typed status provider boundary") { return vault.status<T>(key)! }
 }
 
 versions: fn<T>(name: String) -[Secret]> [KeyRef<T>] VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed versions provider boundary") { return vault.versions<T>(name) }
+    #Unsafe("vault typed versions provider boundary") { return vault.versions<T>(name)! }
 }
 
 prepare_generate: fn<T>(name: String) -[Secret]> MutationPlan<T> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed generation provider boundary") { return vault.prepare_generate<T>(name) }
+    #Unsafe("vault typed generation provider boundary") { return vault.prepare_generate<T>(name)! }
 }
 
 prepare_store: fn<T>(name: String, key: ^^T) -[Secret]> MutationPlan<T> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed store provider boundary") { return vault.prepare_store<T>(name, key) }
+    #Unsafe("vault typed store provider boundary") { return vault.prepare_store<T>(name, key)! }
 }
 
 prepare_import_signing: fn(name: String, bytes: ^^[U8]) -[Secret]> MutationPlan<SigningKey> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    if bytes.len() != 32 -> return Err(VaultError.InvalidEncoding)
+    if bytes.len() != 32 { return Err(VaultError.InvalidEncoding) }
     #Unsafe("vault key import: signing key material") {
-        return vault.prepare_import_signing(name, bytes)
+        return vault.prepare_import_signing(name, bytes)!
     }
 }
 
 prepare_import_x25519: fn(name: String, bytes: ^^[U8]) -[Secret]> MutationPlan<X25519SecretKey> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    if bytes.len() != 32 -> return Err(VaultError.InvalidEncoding)
+    if bytes.len() != 32 { return Err(VaultError.InvalidEncoding) }
     #Unsafe("vault key import: X25519 secret material") {
-        return vault.prepare_import_x25519(name, bytes)
+        return vault.prepare_import_x25519(name, bytes)!
     }
 }
 
@@ -310,94 +357,94 @@ prepare_import_wrapped: fn<T>(name: String, wrapped: WrappedVaultKey, unlock: Ke
         return Err(KeyWrapError{reason: "invalid wrapped key length"})
     }
     #Unsafe("vault wrapped import provider boundary") {
-        return vault.prepare_import_wrapped<T>(name, wrapped, unlock)
+        return vault.prepare_import_wrapped<T>(name, wrapped, unlock)!
     }
 }
 
 prepare_rotate: fn<T>(name: String) -[Secret]> MutationPlan<T> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    #Unsafe("vault typed rotation provider boundary") { return vault.prepare_rotate<T>(name) }
+    #Unsafe("vault typed rotation provider boundary") { return vault.prepare_rotate<T>(name)! }
 }
 
 prepare_retire: fn<T>(key: KeyRef<T>, reason: String) -[Secret]> MutationPlan<T> VaultError! {
     validate_reason(reason) ?? return Err(VaultError.InvalidName)
     #Unsafe("vault typed retirement provider boundary") {
-        return vault.prepare_retire<T>(key, reason)
+        return vault.prepare_retire<T>(key, reason)!
     }
 }
 
 prepare_revoke: fn<T>(key: KeyRef<T>, reason: String) -[Secret]> MutationPlan<T> VaultError! {
     validate_reason(reason) ?? return Err(VaultError.InvalidName)
     #Unsafe("vault typed revocation provider boundary") {
-        return vault.prepare_revoke<T>(key, reason)
+        return vault.prepare_revoke<T>(key, reason)!
     }
 }
 
 authorize_write: fn<T>(plan: MutationPlan<T>, reason: String) -[Secret]> VaultWrite<T> VaultError! {
     validate_reason(reason) ?? return Err(VaultError.InvalidName)
     #Unsafe("vault write authorization provider boundary") {
-        return vault.authorize_write<T>(plan, reason)
+        return vault.authorize_write<T>(plan, reason)!
     }
 }
 
 authorize_wrapped_import: fn<T>(plan: WrappedImportPlan<T>, reason: String) -[Secret]> VaultWrite<T> KeyWrapError! {
     validate_reason(reason) ?? return Err(KeyWrapError{reason: "invalid authorization reason"})
     #Unsafe("vault wrapped authorization provider boundary") {
-        return vault.authorize_wrapped_import<T>(plan, reason)
+        return vault.authorize_wrapped_import<T>(plan, reason)!
     }
 }
 
 commit_generate: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> KeyRef<T> VaultError! {
     #Unsafe("vault typed generation commit provider boundary") {
-        return vault.commit_generate<T>(write.move(), plan)
+        return vault.commit_generate<T>(^^write, plan)!
     }
 }
 
 commit_store: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> KeyRef<T> VaultError! {
     #Unsafe("vault typed store commit provider boundary") {
-        return vault.commit_store<T>(write.move(), plan)
+        return vault.commit_store<T>(^^write, plan)!
     }
 }
 
 commit_import_signing: fn(write: ^^VaultWrite<SigningKey>, plan: ^^MutationPlan<SigningKey>) -[Secret]> KeyRef<SigningKey> VaultError! {
     #Unsafe("vault key import commit: signing key material") {
-        return vault.commit_import_signing(write, plan)
+        return vault.commit_import_signing(write, plan)!
     }
 }
 
 commit_import_x25519: fn(write: ^^VaultWrite<X25519SecretKey>, plan: ^^MutationPlan<X25519SecretKey>) -[Secret]> KeyRef<X25519SecretKey> VaultError! {
     #Unsafe("vault key import commit: X25519 secret material") {
-        return vault.commit_import_x25519(write, plan)
+        return vault.commit_import_x25519(write, plan)!
     }
 }
 
 commit_import_wrapped: fn<T>(write: ^^VaultWrite<T>, plan: ^^WrappedImportPlan<T>) -[Secret]> KeyRef<T> KeyWrapError! {
     #Unsafe("vault wrapped import commit provider boundary") {
-        return vault.commit_import_wrapped<T>(write.move(), plan)
+        return vault.commit_import_wrapped<T>(^^write, plan)!
     }
 }
 
 commit_rotate: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> Rotation<T> VaultError! {
     #Unsafe("vault typed rotation commit provider boundary") {
-        return vault.commit_rotate<T>(write.move(), plan)
+        return vault.commit_rotate<T>(^^write, plan)!
     }
 }
 
 commit_retire: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> VaultError! {
     #Unsafe("vault typed retirement commit provider boundary") {
-        return vault.commit_retire<T>(write.move(), plan)
+        return vault.commit_retire<T>(^^write, plan)!
     }
 }
 
 commit_revoke: fn<T>(write: ^^VaultWrite<T>, plan: ^^MutationPlan<T>) -[Secret]> VaultError! {
     #Unsafe("vault typed revocation commit provider boundary") {
-        return vault.commit_revoke<T>(write.move(), plan)
+        return vault.commit_revoke<T>(^^write, plan)!
     }
 }
 
 export_to_passphrase: fn<T>(key: KeyRef<T>, passphrase: Secret) -[Secret]> WrappedVaultKey KeyWrapError! {
     #Unsafe("vault passphrase export provider boundary") {
-        return vault.export_to_passphrase<T>(key, passphrase)
+        return vault.export_to_passphrase<T>(key, passphrase)!
     }
 }
 
@@ -406,7 +453,7 @@ export_to_recipients: fn<T>(key: KeyRef<T>, recipients: [X25519PublicKey]) -[Sec
         return Err(KeyWrapError{reason: "recipient count must be 1..=16"})
     }
     #Unsafe("vault recipient export provider boundary") {
-        return vault.export_to_recipients<T>(key, recipients)
+        return vault.export_to_recipients<T>(key, recipients)!
     }
 }
 
@@ -424,54 +471,54 @@ PlanBits: struct {
     payload: String,
 }
 
-same_text: fn(left: String, right: String) -> Bool Never! {
+priv same_text: fn(left: String, right: String) -> Bool {
     a: left.bytes()
     b: right.bytes()
-    if a.len() != b.len() -> return false
+    if a.len() != b.len() { return false }
     loop i in 0..<a.len() {
-        if a[i] != b[i] -> return false
+        if a[i] != b[i] { return false }
     }
     true
 }
 
-validate_name: fn(name: String) -> Bool? {
+priv validate_name: fn(name: String) -> Bool? {
     raw: name.bytes()
-    if raw.len() == 0 || raw.len() > 128 -> return None
+    if raw.len() == 0 || raw.len() > 128 { return None }
     trimmed: name.trim()
-    trim_ok: same_text(name, trimmed)
+    trim_ok: same_text(name, trimmed.copy())
     dot: same_text(name, ".")
     dotdot: same_text(name, "..")
-    if trim_ok == false || dot || dotdot -> return None
-    nfc: unicode.nfc(name) ?? return None
-    if same_text(name, nfc) == false -> return None
+    if trim_ok == false || dot || dotdot { return None }
+    nfc: unicode.nfc(name)
+    if same_text(name, nfc) == false { return None }
     loop i in 0..<raw.len() {
         n: Int{raw[i]}
-        if n < 32 || n == 47 || n == 92 || n == 127 -> return None
+        if n < 32 || n == 47 || n == 92 || n == 127 { return None }
         if n == 194 && i + 1 < raw.len() {
             next: Int{raw[i + 1]}
-            if next >= 128 && next <= 159 -> return None
+            if next >= 128 && next <= 159 { return None }
         }
     }
     Val(true)
 }
 
-validate_reason: fn(reason: String) -> Bool? {
+priv validate_reason: fn(reason: String) -> Bool? {
     raw: reason.bytes()
-    if raw.len() == 0 || raw.len() > 256 -> return None
+    if raw.len() == 0 || raw.len() > 256 { return None }
     trimmed: reason.trim()
-    if same_text(reason, trimmed) == false -> return None
-    normalized: unicode.nfc(reason) ?? return None
-    if same_text(reason, normalized) == false -> return None
+    if same_text(reason, trimmed.copy()) == false { return None }
+    normalized: unicode.nfc(reason)
+    if same_text(reason, normalized) == false { return None }
     loop i in 0..<raw.len() {
         n: Int{raw[i]}
-        if n < 32 || n == 127 -> return None
+        if n < 32 || n == 127 { return None }
         if n == 194 && i + 1 < raw.len() {
             next: Int{raw[i + 1]}
-            if next >= 128 && next <= 159 -> return None
+            if next >= 128 && next <= 159 { return None }
         }
         if n == 226 && i + 2 < raw.len() && (Int{raw[i + 1]}) == 128 {
             last: Int{raw[i + 2]}
-            if last == 168 || last == 169 -> return None
+            if last == 168 || last == 169 { return None }
         }
     }
     Val(true)
@@ -479,7 +526,7 @@ validate_reason: fn(reason: String) -> Bool? {
 
 // JVKW/v1 parser policy salvaged from 5933a61b2 vault_02:jvkw_parse.
 // Integer cursors avoid allocating the non-secret header arrays just to validate them.
-WrappedMetadata: struct {
+priv WrappedMetadata: struct {
     mode: Int,
     key_type: Int,
     name: String,
@@ -487,9 +534,9 @@ WrappedMetadata: struct {
     header_len: Int,
 }
 
-wrap_error: fn(reason: String) -> KeyWrapError Never! { KeyWrapError{reason: reason} }
+priv wrap_error: fn(reason: String) -> KeyWrapError { KeyWrapError{reason: reason.copy()} }
 
-wrapped_take: fn(bytes: [U8], at: ^Int, count: Int) -> Int KeyWrapError! {
+priv wrapped_take: fn(bytes: [U8], at: ^Int, count: Int) -> Int KeyWrapError! {
     if count < 0 || at < 0 || at > bytes.len() || count > bytes.len() - at {
         return Err(wrap_error("invalid wrapped vault key length"))
     }
@@ -498,8 +545,8 @@ wrapped_take: fn(bytes: [U8], at: ^Int, count: Int) -> Int KeyWrapError! {
     Ok(start)
 }
 
-wrapped_uint: fn(bytes: [U8], at: ^Int, width: Int) -> Int KeyWrapError! {
-    start: wrapped_take(bytes, at, width) ?? return Err(err)
+priv wrapped_uint: fn(bytes: [U8], at: ^Int, width: Int) -> Int KeyWrapError! {
+    start: wrapped_take(bytes, ^at, width) !! return Err(err)
     ^value: 0
     ^shift: 0
     loop i in 0..<width {
@@ -509,63 +556,63 @@ wrapped_uint: fn(bytes: [U8], at: ^Int, width: Int) -> Int KeyWrapError! {
     Ok(value)
 }
 
-wrapped_nonzero: fn(bytes: [U8], at: ^Int, count: Int) -> Bool KeyWrapError! {
-    start: wrapped_take(bytes, at, count) ?? return Err(err)
+priv wrapped_nonzero: fn(bytes: [U8], at: ^Int, count: Int) -> Bool KeyWrapError! {
+    start: wrapped_take(bytes, ^at, count) !! return Err(err)
     ^nonzero: false
     loop i in 0..<count {
-        if bytes[start + i] != (U8{0}) -> nonzero = true
+        if bytes[start + i] != (U8{0}) { nonzero = true }
     }
     Ok(nonzero)
 }
 
-wrapped_metadata: fn(bytes: [U8]) -> WrappedMetadata KeyWrapError! {
+priv wrapped_metadata: fn(bytes: [U8]) -> WrappedMetadata KeyWrapError! {
     if bytes.len() < 16 || bytes.len() > 8192 {
         return Err(wrap_error("invalid wrapped vault key length"))
     }
     if bytes[0] != (U8{74}) || bytes[1] != (U8{86}) || bytes[2] != (U8{75}) || bytes[3] != (U8{87}) {
         return Err(wrap_error("invalid wrapped vault key encoding"))
     }
-    if bytes[4] != (U8{1}) -> return Err(wrap_error("unsupported wrapped vault key version"))
+    if bytes[4] != (U8{1}) { return Err(wrap_error("unsupported wrapped vault key version")) }
     mode: Int{bytes[5]}
-    if mode != 1 && mode != 2 -> return Err(wrap_error("unsupported wrapped vault key mode"))
+    if mode != 1 && mode != 2 { return Err(wrap_error("unsupported wrapped vault key mode")) }
     key_type: Int{bytes[6]}
     if key_type != 1 && key_type != 2 {
         return Err(wrap_error("unsupported wrapped vault key type"))
     }
-    if bytes[7] != (U8{0}) -> return Err(wrap_error("invalid wrapped vault key encoding"))
+    if bytes[7] != (U8{0}) { return Err(wrap_error("invalid wrapped vault key encoding")) }
     ^fixed: 8
-    header_len: wrapped_uint(bytes, fixed, 4) ?? return Err(err)
-    ciphertext_len: wrapped_uint(bytes, fixed, 4) ?? return Err(err)
+    header_len: wrapped_uint(bytes, ^fixed, 4) !! return Err(err)
+    ciphertext_len: wrapped_uint(bytes, ^fixed, 4) !! return Err(err)
     header_end: 16 + header_len
     if ciphertext_len != 64 || header_end + 80 != bytes.len() {
         return Err(wrap_error("invalid wrapped vault key length"))
     }
     ^at: 16
-    repo_nonzero: wrapped_nonzero(bytes, at, 16) ?? return Err(err)
-    name_len: wrapped_uint(bytes, at, 2) ?? return Err(err)
-    if name_len < 1 || name_len > 128 -> return Err(wrap_error("invalid wrapped vault key length"))
-    name_at: wrapped_take(bytes, at, name_len) ?? return Err(err)
+    repo_nonzero: wrapped_nonzero(bytes, ^at, 16) !! return Err(err)
+    name_len: wrapped_uint(bytes, ^at, 2) !! return Err(err)
+    if name_len < 1 || name_len > 128 { return Err(wrap_error("invalid wrapped vault key length")) }
+    name_at: wrapped_take(bytes, ^at, name_len) !! return Err(err)
     ^name_bytes: [U8]{}
-    loop i in 0..<name_len -> name_bytes.push(bytes[name_at + i])
-    name: String.from_bytes(name_bytes) ?? return Err(wrap_error("invalid wrapped vault key encoding"))
+    loop i in 0..<name_len { name_bytes.push(bytes[name_at + i]) }
+    name: String.from_bytes(name_bytes) !! return Err(wrap_error("invalid wrapped vault key encoding"))
     validate_name(name) ?? return Err(wrap_error("invalid wrapped vault key encoding"))
-    generation: wrapped_uint(bytes, at, 8) ?? return Err(err)
-    opaque_nonzero: wrapped_nonzero(bytes, at, 16) ?? return Err(err)
-    hash_nonzero: wrapped_nonzero(bytes, at, 32) ?? return Err(err)
-    wrapped_take(bytes, at, 8) ?? return Err(err)
-    export_nonzero: wrapped_nonzero(bytes, at, 16) ?? return Err(err)
-    wrapped_take(bytes, at, 24) ?? return Err(err)
+    generation: wrapped_uint(bytes, ^at, 8) !! return Err(err)
+    opaque_nonzero: wrapped_nonzero(bytes, ^at, 16) !! return Err(err)
+    hash_nonzero: wrapped_nonzero(bytes, ^at, 32) !! return Err(err)
+    wrapped_take(bytes, ^at, 8) !! return Err(err)
+    export_nonzero: wrapped_nonzero(bytes, ^at, 16) !! return Err(err)
+    wrapped_take(bytes, ^at, 24) !! return Err(err)
     if !repo_nonzero || generation == 0 || !opaque_nonzero || !hash_nonzero || !export_nonzero {
         return Err(wrap_error("invalid wrapped vault key encoding"))
     }
     if mode == 1 {
-        count: wrapped_uint(bytes, at, 2) ?? return Err(err)
-        if count < 1 || count > 16 -> return Err(wrap_error("invalid wrapped vault key length"))
-        wrapped_take(bytes, at, 48) ?? return Err(err)
+        count: wrapped_uint(bytes, ^at, 2) !! return Err(err)
+        if count < 1 || count > 16 { return Err(wrap_error("invalid wrapped vault key length")) }
+        wrapped_take(bytes, ^at, 48) !! return Err(err)
         ^previous: -1
         loop _ in 0..<count {
-            recipient: wrapped_take(bytes, at, 32) ?? return Err(err)
-            wrapped_take(bytes, at, 48) ?? return Err(err)
+            recipient: wrapped_take(bytes, ^at, 32) !! return Err(err)
+            wrapped_take(bytes, ^at, 48) !! return Err(err)
             if previous >= 0 {
                 ^order: 0
                 loop i in 0..<32 {
@@ -580,21 +627,21 @@ wrapped_metadata: fn(bytes: [U8]) -> WrappedMetadata KeyWrapError! {
                         break
                     }
                 }
-                if order >= 0 -> return Err(wrap_error("invalid wrapped vault key encoding"))
+                if order >= 0 { return Err(wrap_error("invalid wrapped vault key encoding")) }
             }
             previous = recipient
         }
     } else {
-        wrapped_take(bytes, at, 16) ?? return Err(err)
-        memory: wrapped_uint(bytes, at, 4) ?? return Err(err)
-        iterations: wrapped_uint(bytes, at, 4) ?? return Err(err)
-        lanes: wrapped_uint(bytes, at, 1) ?? return Err(err)
-        reserved: wrapped_uint(bytes, at, 3) ?? return Err(err)
+        wrapped_take(bytes, ^at, 16) !! return Err(err)
+        memory: wrapped_uint(bytes, ^at, 4) !! return Err(err)
+        iterations: wrapped_uint(bytes, ^at, 4) !! return Err(err)
+        lanes: wrapped_uint(bytes, ^at, 1) !! return Err(err)
+        reserved: wrapped_uint(bytes, ^at, 3) !! return Err(err)
         if memory != 65536 || iterations != 3 || lanes != 1 || reserved != 0 {
             return Err(wrap_error("invalid wrapped vault key encoding"))
         }
     }
-    if at != header_end -> return Err(wrap_error("invalid wrapped vault key length"))
+    if at != header_end { return Err(wrap_error("invalid wrapped vault key length")) }
     Ok(WrappedMetadata{mode: mode, key_type: key_type, name: name, generation: generation, header_len: header_len})
 }
 
@@ -602,10 +649,10 @@ wrapped_metadata: fn(bytes: [U8]) -> WrappedMetadata KeyWrapError! {
     assert_eq(validate_name("release"), Val(true))
     assert_eq(validate_name("."), None)
     assert_eq(validate_name("a/b"), None)
-    c1_name: String.from_bytes([U8]{97, 194, 133, 98}) ?? panic("C1 fixture UTF-8")
-    c1_reason: String.from_bytes([U8]{97, 194, 159, 98}) ?? panic("C1 fixture UTF-8")
-    line_separator: String.from_bytes([U8]{97, 226, 128, 168, 98}) ?? panic("line separator fixture UTF-8")
-    decomposed: String.from_bytes([U8]{101, 204, 129}) ?? panic("decomposed fixture UTF-8")
+    c1_name: String.from_bytes([U8]{97, 194, 133, 98}) !! panic("C1 fixture UTF-8")
+    c1_reason: String.from_bytes([U8]{97, 194, 159, 98}) !! panic("C1 fixture UTF-8")
+    line_separator: String.from_bytes([U8]{97, 226, 128, 168, 98}) !! panic("line separator fixture UTF-8")
+    decomposed: String.from_bytes([U8]{101, 204, 129}) !! panic("decomposed fixture UTF-8")
     assert_eq(validate_name(c1_name), None)
     assert_eq(validate_reason(c1_reason), None)
     assert_eq(validate_reason(line_separator), None)
@@ -615,21 +662,21 @@ wrapped_metadata: fn(bytes: [U8]) -> WrappedMetadata KeyWrapError! {
 #Test("JVKW passphrase header preserves public metadata without copying key material") {
     // Exact JVKW/v1: 154-byte header, 64-byte ciphertext, 16-byte tag.
     ^bytes: [U8]{74, 86, 75, 87, 1, 2, 1, 0, 154, 0, 0, 0, 64, 0, 0, 0}
-    loop _ in 0..<16 -> bytes.push(U8{1})
+    loop _ in 0..<16 { bytes.push(U8{1}) }
     bytes.push(U8{4})
     bytes.push(U8{0})
-    loop b in "name".bytes() -> bytes.push(b)
+    loop b in "name".bytes() { bytes.push(b) }
     bytes.push(U8{1})
-    loop _ in 0..<7 -> bytes.push(U8{0})
-    loop _ in 0..<16 -> bytes.push(U8{1})
-    loop _ in 0..<32 -> bytes.push(U8{1})
-    loop _ in 0..<8 -> bytes.push(U8{0})
-    loop _ in 0..<16 -> bytes.push(U8{1})
-    loop _ in 0..<24 -> bytes.push(U8{0})
-    loop _ in 0..<16 -> bytes.push(U8{0})
-    loop b in ([U8]{0, 0, 1, 0, 3, 0, 0, 0, 1, 0, 0, 0}) -> bytes.push(b)
-    loop _ in 0..<80 -> bytes.push(U8{0})
-    meta: wrapped_metadata(bytes) ?? panic("valid JVKW fixture rejected")
+    loop _ in 0..<7 { bytes.push(U8{0}) }
+    loop _ in 0..<16 { bytes.push(U8{1}) }
+    loop _ in 0..<32 { bytes.push(U8{1}) }
+    loop _ in 0..<8 { bytes.push(U8{0}) }
+    loop _ in 0..<16 { bytes.push(U8{1}) }
+    loop _ in 0..<24 { bytes.push(U8{0}) }
+    loop _ in 0..<16 { bytes.push(U8{0}) }
+    loop b in ([U8]{0, 0, 1, 0, 3, 0, 0, 0, 1, 0, 0, 0}) { bytes.push(b) }
+    loop _ in 0..<80 { bytes.push(U8{0}) }
+    meta: wrapped_metadata(bytes) !! panic("valid JVKW fixture rejected")
     assert_eq(meta.mode, 2)
     assert_eq(meta.key_type, 1)
     assert_eq(meta.name, "name")

@@ -13,10 +13,10 @@ CountError: enum {
 // app.live; RUNS counts its runs.
 RUNS: Shared{0}
 
-open_tasks: fn(board: String) -[DB.Read]> Int CountError! {
-    if board == "" -> return Err(CountError.NoBoard)
-    ^runs: RUNS.guard_edit()
-    runs.value += 1
+open_tasks: fn(board: String) -[DB.Read, State]> Int CountError! {
+    if board == "" { return Err(CountError.NoBoard) }
+    ^runs_value: RUNS.guard_edit()
+    runs_value.value += 1
     board.len()
 }
 
@@ -34,7 +34,7 @@ titles: fn(state: Loadable<[[String:db.DBValue]], db.DBError>) -> String {
     if state == {
         .Loaded(rows) -> {
             ^out: [String]{}
-            loop row in rows -> out.push(db.row_text(row, "title") ?? "?")
+            loop row in rows { out.push(db.row_text(row, "title") !! "?") }
             "[{out.join(",")}]"
         }
         .Failed(reason) -> "failed {reason.message()}"
@@ -44,14 +44,14 @@ titles: fn(state: Loadable<[[String:db.DBValue]], db.DBError>) -> String {
 
 insert: fn(scope: db.DBScope, title: String) {
     owner: "alice"
-    _: scope.execute(SQL{"INSERT INTO tasks (owner, title) VALUES ({owner}, {title})"}) ?? panic("insert")
+    _: scope.execute(SQL{INSERT INTO tasks (owner, title) VALUES ({owner}, {title})}) !! panic("insert")
 }
 
 // The registry's invalidations and stored-result changes, from live_stats.
 counts: fn() -> String {
     stats: app.live_stats()
-    invalidations: stats.split("invalidations=").to_list()[1].split(",").to_list()[0]
-    changes: stats.split("changes=").to_list()[1].split(",").to_list()[0]
+    invalidations: stats.split("invalidations=").to_list()[1].split(",").to_list()[0].copy()
+    changes: stats.split("changes=").to_list()[1].split(",").to_list()[0].copy()
     "invalidations={invalidations} changes={changes}"
 }
 
@@ -64,11 +64,11 @@ run: fn() {
     print("after invalidating {count(app.state(board))}, runs={runs()}")
 
     conn: db.open_memory()
-    policy: db.policy("tasks", "owner == user") ?? panic("policy")
+    policy: db.policy("tasks", "owner == user") !! panic("policy")
     alice: conn.with_policy(policy, "alice")
-    _: db.migrate(alice, "tasks-v1", [db.SQL]{SQL{"CREATE TABLE tasks (owner TEXT, title TEXT)"}}) ?? panic("migrate")
+    _: db.migrate(alice, "tasks-v1", [db.SQL]{SQL{CREATE TABLE tasks (owner TEXT, title TEXT)}}) !! panic("migrate")
     insert(alice, "one")
-    mine: alice.live(SQL{"SELECT title FROM tasks ORDER BY title"}) ?? panic("live")
+    mine: alice.live(SQL{SELECT title FROM tasks ORDER BY title}) !! panic("live")
     print("bound {titles(app.state(mine))}, {counts()}")
 
     // A real delta re-runs the query.
@@ -77,25 +77,25 @@ run: fn() {
 
     // A write that changes no row leaves the binding current.
     missing: "missing"
-    none: alice.execute(SQL{"DELETE FROM tasks WHERE title = {missing}"}) ?? panic("delete")
+    none: alice.execute(SQL{DELETE FROM tasks WHERE title = {missing}}) !! panic("delete")
     print("a delete of {none} rows {titles(app.state(mine))}, {counts()}")
 
     // A write that rewrites a row to what it held re-runs the query, and the
     // stored result stays as it was.
     same: "one"
-    rewritten: alice.execute(SQL{"UPDATE tasks SET title = {same} WHERE title = {same}"}) ?? panic("update")
+    rewritten: alice.execute(SQL{UPDATE tasks SET title = {same} WHERE title = {same}}) !! panic("update")
     print("a same-value update of {rewritten} row {titles(app.state(mine))}, {counts()}")
 
     // A write inside a transaction publishes at the commit, not before.
-    tx: alice.begin() ?? panic("begin")
+    tx: alice.begin() !! panic("begin")
     insert(alice, "three")
     print("inside the transaction {titles(app.state(mine))}, {counts()}")
-    tx.commit() ?? panic("commit")
+    tx.commit() !! panic("commit")
     print("after the commit {titles(app.state(mine))}, {counts()}")
 
     // A transaction whose writes changed no row publishes nothing.
-    idle: alice.begin() ?? panic("begin idle")
-    _: alice.execute(SQL{"DELETE FROM tasks WHERE title = {missing}"}) ?? panic("idle delete")
-    idle.commit() ?? panic("idle commit")
+    idle: alice.begin() !! panic("begin idle")
+    _: alice.execute(SQL{DELETE FROM tasks WHERE title = {missing}}) !! panic("idle delete")
+    idle.commit() !! panic("idle commit")
     print("after an empty commit {titles(app.state(mine))}, {counts()}")
 }

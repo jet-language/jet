@@ -14,8 +14,8 @@ LinkFacts: struct {
     defined: [String:Bool],
 }
 
-link_facts: fn() -[FS]> LinkFacts Never! {
-    b: files.read_bytes("/proc/self/exe") ?? panic("can't read /proc/self/exe: {err}")
+link_facts: fn() -[FS]> LinkFacts {
+    b: files.read_bytes("/proc/self/exe") !! panic("can't read /proc/self/exe: {err}")
     entry: le(b, 24, 8)
     shoff: le(b, 40, 8)
     shentsize: le(b, 58, 2)
@@ -24,7 +24,7 @@ link_facts: fn() -[FS]> LinkFacts Never! {
     loop i in 0..<shnum {
         s: shoff + i * shentsize
         // SHT_SYMTAB
-        if le(b, s + 4, 4) != 2 -> next
+        if le(b, s + 4, 4) != 2 { skip }
         off: le(b, s + 24, 8)
         size: le(b, s + 32, 8)
         link: le(b, s + 40, 4)
@@ -35,7 +35,7 @@ link_facts: fn() -[FS]> LinkFacts Never! {
             // A defined symbol: st_shndx is not SHN_UNDEF.
             if le(b, at + 6, 2) != 0 {
                 name: c_string(b, strings + le(b, at, 4))
-                if le(b, at + 8, 8) == entry -> facts.entry.push(name.copy())
+                if le(b, at + 8, 8) == entry { facts.entry.push(name.copy()) }
                 facts.defined[name.copy()] = true
             }
             at += ent
@@ -45,25 +45,25 @@ link_facts: fn() -[FS]> LinkFacts Never! {
 }
 
 // The `width`-byte little-endian unsigned value at `at`.
-le: fn(b: [U8], at: Int, width: Int) -> Int Never! {
+le: fn(b: [U8], at: Int, width: Int) -> Int {
     ^value: 0
-    loop k in 0..<width -> value = value * 256 + (Int{b[at + width - 1 - k]})
+    loop k in 0..<width { value = value * 256 + (Int{b[at + width - 1 - k]}) }
     value
 }
 
 // The NUL-terminated name at `at`.
-c_string: fn(b: [U8], at: Int) -> String Never! {
+c_string: fn(b: [U8], at: Int) -> String {
     ^end: at
-    loop end < b.len() && (Int{b[end]}) != 0 -> end += 1
+    loop end < b.len() && (Int{b[end]}) != 0 { end += 1 }
     String.from_bytes_lossy(b.slice(at, end))
 }
 
 run: fn() {
-    measurements: data.csv<Measurement>("group,value\na,1.0\na,3.0\nb,2.0\n") ?? panic("csv")
-    stats: data.describe(measurements.map(.value)) ?? panic("describe")
+    measurements: data.csv<Measurement>("group,value\na,1.0\na,3.0\nb,2.0\n") !! panic("csv")
+    stats: data.describe(measurements.map(.value)) !! panic("describe")
     print("rows={stats.count} mean={stats.mean:Fixed(2)}")
     facts: link_facts()
     print("entry is __jet_start: {facts.entry.contains("__jet_start")}")
     names: [String]{"__libc_start_main", "pthread_create", "sqlite3_open_v2"}
-    loop name in names -> print("defines {name}: {facts.defined.get(name) != None}")
+    loop name in names { print("defines {name}: {facts.defined.get(name) != None}") }
 }

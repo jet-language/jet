@@ -1,6 +1,6 @@
 // `context.allocator` is the current allocator as a `mem.Allocator` value.
-// Reading it is an implicit input, not an effect, so a pure (`-[]>`)
-// function reads it too. The value holds no state: each call on it goes to
+// Reading it is the `Context.Read` effect, which needs no grant, so
+// `current` names it in its row. The value holds no state: each call on it goes to
 // the allocator current where the call runs, the program heap outside every
 // `#Context(allocator:)` block and the block's allocator inside one. Here
 // that is `Counter`, which claims its blocks from a `mem.Region` and counts
@@ -21,26 +21,26 @@ Counter: struct {
             Ok(block)
         }
 
-        release: fn(^self, block: ^^mem.Block) Never! {
+        release: fn(^self, block: ^^mem.Block) {
             self.given += 1
             self.kept.push(block)
         }
 
-        resize: fn(^self, block: ^mem.Block, new_size: Int) -> Bool Never! {
-            if new_size <= 0 || new_size >= block.size() -> return false
+        resize: fn(^self, block: ^mem.Block, new_size: Int) -> Bool {
+            if new_size <= 0 || new_size >= block.size() { return false }
             self.kept.push(block.split(new_size))
             true
         }
     }
 }
 
-current: fn() -[]> mem.Allocator { context.allocator }
+current: fn() -[Context.Read]> mem.Allocator { context.allocator }
 
 // Takes a block of `size` bytes at a multiple of 16 from the current
 // allocator, and gives it back.
 take_and_give: fn(size: Int) -> Bool {
     ^allocator: current()
-    block: allocator.allocate(size, 16) ?? return false
+    block: allocator.allocate(size, 16) !! return false
     fits: block.address() & 15 == 0 && block.size() == size
     allocator.release(block)
     fits
@@ -48,7 +48,7 @@ take_and_give: fn(size: Int) -> Bool {
 
 run: fn() {
     print("from the heap: {take_and_give(64)}")
-    region: mem.Region.reserve(1 << 20) ?? panic("reserve")
+    region: mem.Region.reserve(1 << 20) !! panic("reserve")
     ^counter: Counter{region: region, kept: [mem.Block]{}, taken: 0, given: 0}
     #Context(allocator: counter) { print("from the counter: {take_and_give(64)}") }
     print("served by the counter: {counter.taken > 0}")

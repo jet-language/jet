@@ -51,24 +51,24 @@ IR_RECORD_SCHEMAS: #run { [IRRecordSchema]{
 
 // A schema entry is `name` or, for a generated row, `name=kind`: the carrier
 // the runtime's export reads or writes for that member.
-ir_record_entry_name: fn(entry: String) -> String Never! { entry.split("=").to_list()[0] }
+ir_record_entry_name: fn(entry: String) -> String { entry.split("=").to_list()[0].copy() }
 
 // The runtime ordinal of the schema variant `name` (its schema position).
-ir_record_variant_position: fn(schema: IRRecordSchema, name: String) -> Int? Never! {
+ir_record_variant_position: fn(schema: IRRecordSchema, name: String) -> Int? {
     loop (position, entry) in schema.variants.split(",").to_list() {
-        if ir_record_entry_name(entry) == name -> return Val(position)
+        if ir_record_entry_name(entry) == name { return Val(position) }
     }
     None
 }
 
-// ProcessReceipt168/ProcessPlan72 are Jet-owned carriers in pack and
-// program builds alike (the IR makes the
-// compiler-owned process records handles), the compiler-owned `Test` is
-// the runtime's JetTestSuite snapshot (TestSuite.jet), and the compiler-owned
-// `GameScene`/`GameFrame` are the runtime's game carriers (Game.jet).
-// Validate canonical identity and actual member types before lending their
-// storage to the typed read/clone glue.
-ir_native_runtime_carrier: fn(handle: IRRuntimeHandle, name: String) -> Bool Never! {
+// ProcessReceipt/ProcessPlan are Jet-owned carriers in pack and
+// program builds alike (the IR makes the compiler-owned process records
+// handles), the compiler-owned `Test` is the runtime's JetTestSuite snapshot
+// (TestSuite.jet), and the compiler-owned `GameScene`/`GameFrame` are the
+// runtime's game carriers (Game.jet). Each is read only through its field
+// exports, so its layout is the runtime's own. Validate canonical identity
+// before lending a field to the typed read/clone glue.
+ir_native_runtime_carrier: fn(handle: IRRuntimeHandle, name: String) -> Bool {
     (handle.runtime == "ProcessReceipt" || handle.runtime == "ProcessPlan" || handle.runtime == "ProcessChild" || handle.runtime == "JetTestSuite" || handle.runtime == "JetGameScene" || handle.runtime == "JetGameFrame") && name == handle.jet_name
 }
 
@@ -80,28 +80,28 @@ ir_native_runtime_carrier: fn(handle: IRRuntimeHandle, name: String) -> Bool Nev
 // keeps its declared shape. The IR lays a handle out by this fact (its
 // handle rows), and sema refuses to render a Core value it holds, since
 // only the handle's own display, show or debug export can show it.
-ir_handle_laid_opaque: fn(handle: IRRuntimeHandle, name: String, key: String, carried: Bool) -> Bool Never! {
-    if ir_native_runtime_carrier(handle, name) -> return true
+ir_handle_laid_opaque: fn(handle: IRRuntimeHandle, name: String, key: String, carried: Bool) -> Bool {
+    if ir_native_runtime_carrier(handle, name) { return true }
     owned_shape: ir_record_schema(handle) || ir_native_type(name) != None || core_source_owns_type(name) || (key != name && (ir_native_type(key) != None || core_source_owns_type(key)))
     carried && !owned_shape
 }
 
 // Whether a runtime handle row has a record schema: such a type keeps its
 // declared layout and converts at a route boundary.
-ir_record_schema: fn(handle: IRRuntimeHandle) -> Bool Never! {
+ir_record_schema: fn(handle: IRRuntimeHandle) -> Bool {
     ir_record_schema_row(handle) != None
 }
 
 // The record schema of a runtime handle row: a IR_RECORD_SCHEMAS row by its
 // Jet name, or a generated row keyed by its runtime type.
-ir_record_schema_row: fn(handle: IRRuntimeHandle) -> IRRecordSchema? Never! {
+ir_record_schema_row: fn(handle: IRRuntimeHandle) -> IRRecordSchema? {
     loop schema in IR_RECORD_SCHEMAS {
         // copy: the row stays in the global table, which can't be moved from.
-        if schema.jet_name == handle.jet_name -> return Val(schema.copy())
+        if schema.jet_name == handle.jet_name { return Val(schema.copy()) }
     }
     loop schema in IR_GENERATED_RECORDS {
         if schema.jet_name == handle.runtime {
-            return Val(IRRecordSchema{jet_name: handle.jet_name, variants: schema.variants, fields: schema.fields})
+            return Val(IRRecordSchema{jet_name: handle.jet_name.copy(), variants: schema.variants, fields: schema.fields})
         }
     }
     None
@@ -187,8 +187,8 @@ IR_NATIVE_TYPES: #run { [IRNativeType]{
     IRNativeType{jet_name: "<corelib>/core.time.ZonedDateTime", declaration: "<corelib>/core.time.ZonedDateTime", arguments: ""},
 } }
 
-ir_native_type_keys: fn() -> [String] Never! {
-    loop row in IR_NATIVE_TYPES -> row.jet_name.copy()  // copy: the global native type table can't be moved from
+ir_native_type_keys: fn() -> [String] {
+    [loop row in IR_NATIVE_TYPES { row.jet_name.copy() }]  // copy: the global native type table can't be moved from
 }
 
 IR_NATIVE_TYPE_KEY_ROWS: #run ir_key_index(ir_native_type_keys())
@@ -225,7 +225,7 @@ IR_GENERATED_RECORDS: #run { [IRRecordSchema]{
     IRRecordSchema{jet_name: "EncodingCause", variants: "", fields: "kind=Text,os_code=OptInt,message=Text"},
     IRRecordSchema{jet_name: "EncodingError", variants: "", fields: "format=Tag.EncodingFormat,kind=Tag.EncodingErrorKind,byte_offset=Int,line=OptInt,column=OptInt,path=Text,reason=Text,cause=OptRec.EncodingCause"},
     IRRecordSchema{jet_name: "EncodingErrorKind", variants: "Syntax,Truncated,Unsupported,Limit,IO,State", fields: ""},
-    IRRecordSchema{jet_name: "EncodingFormat", variants: "JSON,JSONL,CSV,TOML,YAML,XML,CBOR", fields: ""},
+    IRRecordSchema{jet_name: "EncodingFormat", variants: "JSON,JSONL,CSV,TOML,YAML,XML,CBOR,ETF,INI,BSON", fields: ""},
     IRRecordSchema{jet_name: "EncodingLimits", variants: "", fields: "buffer_bytes=Int,max_depth=Int,max_item_bytes=Int,max_total_bytes=OptInt,max_expansion_depth=Int,max_expansion_bytes=Int"},
     IRRecordSchema{jet_name: "EnvError", variants: "InvalidName,InvalidValue,NonUnicode", fields: ""},
     IRRecordSchema{jet_name: "FieldError", variants: "", fields: "path=Text,reason=Text"},
@@ -272,7 +272,6 @@ IR_GENERATED_RECORDS: #run { [IRRecordSchema]{
     IRRecordSchema{jet_name: "JetTestingTempFacts", variants: "", fields: "pid=U64,thread=Text"},
     IRRecordSchema{jet_name: "JetTestingTempPath", variants: "", fields: "path=List.Byte,text=Text"},
     IRRecordSchema{jet_name: "JetTestingTempRemove", variants: "", fields: "ok=Flag,missing=Flag,cause=Text"},
-    IRRecordSchema{jet_name: "JetWsError", variants: "InvalidURL,InvalidHandshake,Protocol,Timeout,Closed,Canceled,UnsupportedTarget,MessageTooLarge=Int,IO=Text", fields: ""},
     IRRecordSchema{jet_name: "LogField", variants: "", fields: "key=Text,value=Text,kind=Text,redacted=Flag"},
     IRRecordSchema{jet_name: "LogSpan", variants: "", fields: "id=Int,name=Text"},
     IRRecordSchema{jet_name: "PluginFault", variants: "", fields: "export=Text,message=Text,frames=List.Rec.PluginFrame"},

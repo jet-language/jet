@@ -1,0 +1,43 @@
+// Prints what the Jetpack netrc parser, copied beside this file by each case,
+// reads from standard input: every entry and macro, or its refusal on
+// standard error. `lookup <host>` prints only the entry selected for <host>.
+// The probe names no netrc file; the case decides what the parser reads.
+use {
+    io: core.term
+    core.process.[args, exit]
+}
+
+netrc_probe_print: fn(entry: FoundationNetrcEntry) {
+    machine: if entry.machine == {
+        .Val(name) -> "machine [{name}]"
+        .None -> "default"
+    }
+    print("{machine} login [{entry.login}] password [{entry.password}] account [{entry.account}]")
+}
+
+run: fn() {
+    text: io.read_all_input() !! panic("read standard input")
+    argv: args()
+    if foundation_netrc_parse(text) == {
+        .Err(error) -> {
+            eprint("netrc refused at line {error.line}: {error.reason}")
+            exit(1)
+        }
+        .Ok(netrc) -> {
+            if argv.len() == 2 && argv[0] == "lookup" {
+                if foundation_netrc_lookup(netrc, argv[1]) == {
+                    .Val(entry) -> netrc_probe_print(entry)
+                    .None -> print("no entry for [{argv[1]}]")
+                }
+                return
+            }
+            print("entries {netrc.entries.len()} macros {netrc.macros.len()}")
+            loop entry in netrc.entries {
+                netrc_probe_print(entry)
+            }
+            loop definition in netrc.macros {
+                print("macdef [{definition.name}] {definition.lines.len()} lines")
+            }
+        }
+    }
+}

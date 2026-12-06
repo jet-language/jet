@@ -19,30 +19,30 @@ ParseError: struct {
 }
 
 guarded: fn(name: String) -> Stream<Int> {
-    ^marker: CleanupMarker{name: name}
-    defer close(marker)
-    yield 1
-    yield 2
-    yield 3
+    marker: CleanupMarker{name: name.copy()}
+    #Defer { close(marker) }
+    emit(1)
+    emit(2)
+    emit(3)
 }
 
 check: fn(name: String, value: Int) -> Int ParseError! {
-    if value == 2 -> return Err(ParseError{message: "{name} rejected {value}"})
+    if value == 2 { return Err(ParseError{message: "{name} rejected {value}"}) }
     Ok(value)
 }
 
 consume: fn(name: String) -> Int ParseError! {
     ^total: 0
-    loop value in guarded(name) -> total += check(name, value)
+    loop value in guarded(name) { total += check(name, value)! }
     Ok(total)
 }
 
-consume_until_cancel: fn(started: Sender<Int>, gate: Receiver<Int>) -> Int {
+consume_until_cancel: fn(started: Sender<Int>, gate: Receiver<Int>) -> Int Err! {
     ^total: 0
     loop value in guarded("task") {
         total += value
-        started.send(value)
-        _: gate.receive() ?? 0
+        started.send(value)!
+        _: gate.receive() !! 0
     }
     total
 }
@@ -63,7 +63,7 @@ failure_label: fn(error: TaskFailure) -> String {
 
 run: fn() {
     // (a) natural end: all three items, then one cleanup.
-    loop value in guarded("end") -> print("end: {value}")
+    loop value in guarded("end") { print("end: {value}") }
 
     // (b) break after the first item.
     loop value in guarded("break") {
@@ -72,7 +72,7 @@ run: fn() {
     }
 
     // (c) the consumer body fails on the second item.
-    total: consume("failure") ?? {
+    total: consume("failure") !! {
         print("failure: {err.message}")
         0
     }
@@ -81,8 +81,8 @@ run: fn() {
     // (d) the consuming task is canceled while it waits.
     { sender: started_tx, receiver: started_rx }: channel<Int>(capacity: 1)
     { sender: gate_tx, receiver: gate_rx }: channel<Int>(capacity: 1)
-    worker: task consume_until_cancel(started_tx, gate_rx)
-    print("task: started with {started_rx.receive() ?? -1}")
+    worker: task consume_until_cancel(started_tx, gate_rx)!
+    print("task: started with {started_rx.receive() !! -1}")
     worker.cancel()
     if worker.join() == {
         .Ok(sum) -> { print("task: finished {sum}") }
@@ -91,7 +91,7 @@ run: fn() {
     gate_tx.close()
 
     // (e) dropping a borrowed adapter early leaves the owner intact.
-    ^items: [1, 2, 3]
+    items: [1, 2, 3]
     loop scaled in items.lazy().map(fn(n: Int) { n * 10 }) {
         print("borrowed: first {scaled}")
         break
@@ -100,8 +100,8 @@ run: fn() {
 
     // (f) a partial read keeps the remainder.
     reader: Reader.over([U8]{1, 2, 3, 4, 5})
-    head: reader.take(2) ?? [U8]{}
+    head: reader.take(2) !! [U8]{}
     print("reader: head {head} remaining {reader.remaining()}")
-    rest: reader.take(reader.remaining()) ?? [U8]{}
+    rest: reader.take(reader.remaining()) !! [U8]{}
     print("reader: rest {rest} remaining {reader.remaining()}")
 }

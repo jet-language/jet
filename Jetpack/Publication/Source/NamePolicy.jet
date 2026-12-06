@@ -29,7 +29,7 @@ PublicationNamePolicyDecision: enum {
     Block(PublicationNamePolicyFinding),
 }
 
-publication_name_finding_reason: fn(finding: PublicationNamePolicyFinding) -> String Never! {
+publication_name_finding_reason: fn(finding: PublicationNamePolicyFinding) -> String {
     if finding == {
         .ReservedSuffix(suffix) -> "it ends with reserved suffix `{suffix}`"
         .Confusable(existing) -> "it is visually confusable with existing package `{existing}`"
@@ -37,7 +37,7 @@ publication_name_finding_reason: fn(finding: PublicationNamePolicyFinding) -> St
     }
 }
 
-publication_name_finding_reference: fn(finding: PublicationNamePolicyFinding) -> String Never! {
+publication_name_finding_reference: fn(finding: PublicationNamePolicyFinding) -> String {
     if finding == {
         .ReservedSuffix(suffix) -> suffix
         .Confusable(existing) -> existing
@@ -45,21 +45,21 @@ publication_name_finding_reference: fn(finding: PublicationNamePolicyFinding) ->
     }
 }
 
-publication_name_is_blocked: fn(decision: PublicationNamePolicyDecision) -> Bool Never! {
+publication_name_is_blocked: fn(decision: PublicationNamePolicyDecision) -> Bool {
     if decision == {
         .Block(_) -> true
         .Allow | .Warn(_) -> false
     }
 }
 
-publication_name_finding: fn(decision: PublicationNamePolicyDecision) -> PublicationNamePolicyFinding? Never! {
+publication_name_finding: fn(decision: PublicationNamePolicyDecision) -> PublicationNamePolicyFinding? {
     if decision == {
         .Allow -> None
         .Warn(finding) | .Block(finding) -> Val(finding)
     }
 }
 
-publication_name_diagnostic: fn(decision: PublicationNamePolicyDecision, name: String) -> Diagnostic? Never! {
+publication_name_diagnostic: fn(decision: PublicationNamePolicyDecision, name: String) -> Diagnostic? {
     code: if decision == {
         .Allow -> {
             return None
@@ -79,13 +79,13 @@ publication_name_diagnostic: fn(decision: PublicationNamePolicyDecision, name: S
     ))
 }
 
-publication_assess_name: fn(name: String, existing_names: [String]) -> PublicationNamePolicyDecision Never! {
+publication_assess_name: fn(name: String, existing_names: [String]) -> PublicationNamePolicyDecision {
     publication_assess_name_with_thresholds(name, existing_names, PublicationNamePolicyThresholds{})
 }
 
 // Confusable matches precede nearest-distance findings, and distance ties use
 // the original name's UTF-8 lexical ordering.
-publication_assess_name_with_thresholds: fn(name: String, existing_names: [String], thresholds: PublicationNamePolicyThresholds) -> PublicationNamePolicyDecision Never! {
+publication_assess_name_with_thresholds: fn(name: String, existing_names: [String], thresholds: PublicationNamePolicyThresholds) -> PublicationNamePolicyDecision {
     warn_distance: thresholds.warn_distance
     block_distance: min(thresholds.block_distance, warn_distance)
     skeleton: publication_confusable_skeleton(name)
@@ -99,13 +99,13 @@ publication_assess_name_with_thresholds: fn(name: String, existing_names: [Strin
     ^best_block: warn_distance + 1
     ^best_warning: warn_distance + 1
     loop existing in existing_names {
-        if existing == name -> next
+        if existing == name { skip }
         existing_skeleton: publication_confusable_skeleton(existing)
         if existing_skeleton == skeleton {
-            return PublicationNamePolicyDecision.Block(PublicationNamePolicyFinding.Confusable{existing: existing})
+            return PublicationNamePolicyDecision.Block(PublicationNamePolicyFinding.Confusable{existing: existing.copy()})
         }
-        distance: publication_edit_distance_at_most(skeleton, existing_skeleton, warn_distance) ?? next
-        finding: PublicationNamePolicyFinding.EditDistance{existing: existing, distance: distance}
+        distance: publication_edit_distance_at_most(skeleton, existing_skeleton, warn_distance) ?? skip
+        finding: PublicationNamePolicyFinding.EditDistance{existing: existing.copy(), distance: distance}
         if distance <= block_distance {
             current: if nearest_block == {
                 .Val(value) -> publication_name_finding_reference(value)
@@ -126,22 +126,24 @@ publication_assess_name_with_thresholds: fn(name: String, existing_names: [Strin
             }
         }
     }
-    if nearest_block == .Val(finding) -> return PublicationNamePolicyDecision.Block(finding)
-    if nearest_warning == .Val(finding) -> return PublicationNamePolicyDecision.Warn(finding)
+    if nearest_block == .Val(finding) { return PublicationNamePolicyDecision.Block(finding) }
+    if nearest_warning == .Val(finding) { return PublicationNamePolicyDecision.Warn(finding) }
     PublicationNamePolicyDecision.Allow
 }
 
 // Two rows, with a band for the bounded policy query. Reuse row storage instead
 // of allocating once per scalar.
-publication_edit_distance: fn(left: String, right: String) -> Int Never! {
-    limit: max(left.len(), right.len())
+publication_edit_distance: fn(left: String, right: String) -> Int {
+    limit: max(left.chars().len(), right.chars().len())
     publication_edit_distance_at_most(left, right, limit) ?? panic("Levenshtein distance cannot exceed the maximum scalar length")
 }
 
-publication_edit_distance_at_most: fn(left: String, right: String, limit: Int) -> Int? Never! {
-    if math.abs_diff(left.len(), right.len()) > limit -> return None
+// The length bound compares scalar counts: a UTF-8 byte-length gap would
+// skip a multi-byte name that is within `limit` scalar edits.
+publication_edit_distance_at_most: fn(left: String, right: String, limit: Int) -> Int? {
     a: left.chars()
     b: right.chars()
+    if math.abs_diff(a.len(), b.len()) > limit { return None }
     ^previous: [Int]{}
     ^current: [Int]{}
     loop column in 0..<(b.len() + 1) {
@@ -149,31 +151,31 @@ publication_edit_distance_at_most: fn(left: String, right: String, limit: Int) -
         current.push(limit + 1)
     }
     loop row in 0..<a.len() {
-        loop column in 0..<(b.len() + 1) -> current[column] = limit + 1
+        loop column in 0..<(b.len() + 1) { current[column] = limit + 1 }
         current[0] = row + 1
         start: max(row - limit, 0)
         end: min(row + limit + 1, b.len())
         loop column in start..<end {
-            current[column + 1] = if a[row] == b[column] -> previous[column] else -> 1 + min(min(previous[column], previous[column + 1]), current[column])
+            current[column + 1] = if a[row] == b[column] { previous[column] } else { 1 + min(min(previous[column], previous[column + 1]), current[column]) }
         }
         ^minimum: limit + 1
-        loop value in current -> minimum = min(minimum, value)
-        if minimum > limit -> return None
+        loop value in current { minimum = min(minimum, value) }
+        if minimum > limit { return None }
         swap: previous
         previous = current
         current = swap
     }
-    if previous[b.len()] <= limit -> return Val(previous[b.len()])
+    if previous[b.len()] <= limit { return Val(previous[b.len()]) }
     None
 }
 
-publication_confusable_skeleton: fn(name: String) -> String Never! {
+publication_confusable_skeleton: fn(name: String) -> String {
     ^parts: [String]{}
     // Lowercase EACH scalar (not contextual whole-string casing), then map it
     // through one scalar match: no per-scalar text or substring scans.
     loop original in name.chars() {
         loop scalar in "{original}".lower().chars() {
-            if scalar >= '̀' && scalar <= 'ͯ' -> next
+            if scalar >= '̀' && scalar <= 'ͯ' { skip }
             parts.push(
                 if scalar == {
                     '0' | 'ο' | 'о' | 'ö' | 'ø' | 'ò' | 'ó' | 'ô' | 'õ' | 'ō' -> "o"

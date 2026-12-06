@@ -11,10 +11,10 @@ PACKAGIST_ZIP_LIST: #run `$z=new ZipArchive(); if($z->open($argv[1])!==true) exi
 
 PACKAGIST_ZIP_EXTRACT: #run `$z=new ZipArchive(); if($z->open($argv[1])!==true) exit(2); if(!$z->extractTo($argv[2])) exit(3);`
 
-provider_packagist_fetch: fn(authority: RegistryAuthority, scratch: String, name: String) -[FS, Env, Net, Time.Wait]> [RegistryPackage] RegistryError! {
+provider_packagist_fetch: fn(authority: RegistryAuthority, scratch: String, name: String) -[FS, Env, Net, Time, Rand, State]> [RegistryPackage] RegistryError! {
     repository: authority.registry()
-    raw: authority.text("{repository}/p2/{name}.json", scratch)
-    provider_packagist_parse_metadata(repository, name, raw)
+    raw: authority.text("{repository}/p2/{name}.json", scratch)!
+    provider_packagist_parse_metadata(repository, name, raw)!
 }
 
 // A `p2/<vendor>/<package>.json` document: every usable zip release with
@@ -27,15 +27,15 @@ provider_packagist_parse_metadata: fn(repository: String, name: String, raw: Str
             return Err(RegistryError.Reason("invalid Packagist metadata JSON: {reason}"))
         }
     }
-    packages_value: provider_script_json_get(value, "packages") ?? return Err(RegistryError.Reason("invalid Packagist packages: {err.message()}"))
+    packages_value: provider_script_json_get(value, "packages") !! return Err(RegistryError.Reason("invalid Packagist packages: {err.message()}"))
     packages: pkg_json_object(packages_value) ?? return Err(RegistryError.Reason("invalid Packagist packages: {PKG_JSON_NOT_OBJECT}"))
     listed: packages.get(name) ?? return Err(RegistryError.Reason("Packagist has no package `{name}`"))
     releases: pkg_json_array(listed) ?? return Err(RegistryError.Reason("invalid Packagist releases: {PKG_JSON_NOT_ARRAY}"))
-    expanded: provider_packagist_expand_releases(value, releases)
+    expanded: provider_packagist_expand_releases(value, releases)!
     ^out: [RegistryPackage]{}
     loop release in expanded {
-        version: provider_script_trim_v(provider_script_json_string(release, "version"))
-        if !provider_script_safe_piece(version, "+_-.") -> next
+        version: provider_script_trim_v(provider_script_json_string(release, "version")!)
+        if !provider_script_safe_piece(version, "+_-.") { skip }
         if provider_script_json_field(release, "type") == {
             .Val(kind) -> {
                 if (pkg_json_text(kind) ?? "") == "composer-plugin" {
@@ -44,18 +44,18 @@ provider_packagist_parse_metadata: fn(repository: String, name: String, raw: Str
             }
             .None -> {}
         }
-        dist: provider_script_json_get(release, "dist")
-        dist_type: provider_script_json_string(dist, "type")
+        dist: provider_script_json_get(release, "dist")!
+        dist_type: provider_script_json_string(dist, "type")!
         if dist_type != "zip" {
             return Err(RegistryError.Reason("package `{name}` {version} uses unsupported dist type `{dist_type}`"))
         }
-        url: provider_script_json_string(dist, "url")
-        shasum: provider_script_json_string(dist, "shasum")
+        url: provider_script_json_string(dist, "url")!
+        shasum: provider_script_json_string(dist, "shasum")!
         integrity: if {
             shasum.bytes().len() == 40 && provider_registry_valid_hex(shasum, 40) -> RegistryIntegrity.SHA1(pkg_ascii_lower(shasum))
             shasum.bytes().len() == 64 && provider_registry_valid_hex(shasum, 64) -> RegistryIntegrity.SHA256(pkg_ascii_lower(shasum))
             shasum == "" -> {
-                reference: provider_script_json_string(dist, "reference")
+                reference: provider_script_json_string(dist, "reference")!
                 source_repository: provider_packagist_verified_git_source(release, url, reference) ?? return Err(RegistryError.Reason("package `{name}` {version} has neither a digest nor a verified immutable GitHub source authority"))
                 RegistryIntegrity.ImmutableGit{repository: source_repository, reference: pkg_ascii_lower(reference)}
             }
@@ -71,13 +71,13 @@ provider_packagist_parse_metadata: fn(repository: String, name: String, raw: Str
                         loop entry in require {
                             dependency_name: entry.key
                             if dependency_name == "php" || dependency_name.starts_with("ext-") || dependency_name.starts_with("lib-") {
-                                next
+                                skip
                             }
                             if !provider_script_registry(ProviderFamily.Packagist).valid_name(dependency_name) {
                                 return Err(RegistryError.Reason("package `{name}` has unsafe dependency `{dependency_name}`"))
                             }
-                            requirement: provider_script_json_str(entry.value)
-                            dependencies.push(RegistryDependency{name: dependency_name, requirement: requirement})
+                            requirement: provider_script_json_str(entry.value)!
+                            dependencies.push(RegistryDependency{name: dependency_name.copy(), requirement: requirement})
                         }
                     }
                     .None -> {}
@@ -99,7 +99,7 @@ provider_packagist_parse_metadata: fn(repository: String, name: String, raw: Str
                             .Val(mappings_value) -> {
                                 mappings: pkg_json_object(mappings_value) ?? [String:Dyn]{}
                                 loop mapping in mappings {
-                                    paths: provider_packagist_psr4_paths(mapping.value)
+                                    paths: provider_packagist_psr4_paths(mapping.value)!
                                     if provider_script_has_nul(mapping.key) || paths.len() == 0 {
                                         return Err(RegistryError.Reason("unsafe PSR-4 autoload path"))
                                     }
@@ -120,7 +120,7 @@ provider_packagist_parse_metadata: fn(repository: String, name: String, raw: Str
             }
             .None -> {}
         }
-        out.push(RegistryPackage{name: name, version: version, url: provider_script_absolutize(repository, url), integrity: integrity, dependencies: dependencies, psr4: psr4})
+        out.push(RegistryPackage{name: name.copy(), version: version, url: provider_script_absolutize(repository, url), integrity: integrity, dependencies: dependencies, psr4: psr4})
     }
     if out.len() == 0 {
         return Err(RegistryError.Reason("Packagist has no usable release for `{name}`"))
@@ -131,10 +131,10 @@ provider_packagist_parse_metadata: fn(repository: String, name: String, raw: Str
 // A PSR-4 target: one string or an ordered string list.
 provider_packagist_psr4_paths: fn(value: Dyn) -> [String] RegistryError! {
     if value == {
-        .Text(path) -> Ok([String]{path})
+        .Text(path) -> Ok([String]{path.copy()})
         .Array(items) -> {
             ^paths: [String]{}
-            loop item in items -> paths.push(provider_script_json_str(item))
+            loop item in items { paths.push(provider_script_json_str(item)!) }
             Ok(paths)
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> Err(RegistryError.Reason("PSR-4 path must be a string or ordered string array"))
@@ -168,11 +168,11 @@ provider_packagist_expand_releases: fn(metadata: Dyn, releases: [Dyn]) -> [Dyn] 
                     }
                 } else { next_fields.push(field) }
             }
-            if !unset && !replaced -> next_fields.push({key: change.key, value: change.value})
+            if !unset && !replaced { next_fields.push({key: change.key, value: change.value}) }
             previous = next_fields
         }
         ^object: [String:Dyn]{}
-        loop field in previous -> object[field.key] = field.value
+        loop field in previous { object[field.key] = field.value }
         expanded.push(Dyn.Object(object))
     }
     Ok(expanded)
@@ -181,14 +181,14 @@ provider_packagist_expand_releases: fn(metadata: Dyn, releases: [Dyn]) -> [Dyn] 
 // The GitHub repository a digestless zipball comes from, when the release's
 // `source` names the same full commit and the dist URL is exactly that
 // repository's zipball of it.
-provider_packagist_verified_git_source: fn(release: Dyn, dist_url: String, reference: String) -> String? Never! {
+provider_packagist_verified_git_source: fn(release: Dyn, dist_url: String, reference: String) -> String? {
     width: reference.bytes().len()
-    if (width != 40 && width != 64) || !provider_registry_valid_hex(reference, width) -> return None
+    if (width != 40 && width != 64) || !provider_registry_valid_hex(reference, width) { return None }
     source: provider_script_json_field(release, "source") ?? return None
-    source_type: provider_script_json_string(source, "type") ?? return None
-    source_reference: provider_script_json_string(source, "reference") ?? return None
-    if source_type != "git" || source_reference != reference -> return None
-    repository: provider_script_json_string(source, "url") ?? return None
+    source_type: provider_script_json_string(source, "type") !! return None
+    source_reference: provider_script_json_string(source, "reference") !! return None
+    if source_type != "git" || source_reference != reference { return None }
+    repository: provider_script_json_string(source, "url") !! return None
     if !repository.starts_with("https://github.com/") || !repository.ends_with(".git") {
         return None
     }
@@ -198,7 +198,7 @@ provider_packagist_verified_git_source: fn(release: Dyn, dist_url: String, refer
         return None
     }
     expected: "https://api.github.com/repos/{pieces[0]}/{pieces[1]}/zipball/{reference}"
-    if dist_url.split("?").to_list()[0] != expected -> return None
+    if dist_url.split("?").to_list()[0] != expected { return None }
     Val(repository)
 }
 
@@ -206,7 +206,7 @@ provider_packagist_verified_git_source: fn(release: Dyn, dist_url: String, refer
 // unsafe names, links, and special entries, extract it, and copy the package
 // root into `vendor/<vendor>/<package>`.
 provider_packagist_install: fn(artifact: RegistryArtifact, out: String, scratch: String) -[FS, Exec, Time.Wait]> RegistryError! {
-    provider_registry_ensure_download_budget(artifact.path)
+    provider_registry_ensure_download_budget(artifact.path)!
     listing_spec: process.cmd(
         [String]{
             "php",
@@ -217,7 +217,7 @@ provider_packagist_install: fn(artifact: RegistryArtifact, out: String, scratch:
             "-r",
             PACKAGIST_ZIP_LIST,
             "--",
-            artifact.path,
+            artifact.path.copy(),
             "{PROVIDER_MAX_ARCHIVE_ENTRIES}",
             "{PROVIDER_MAX_ARCHIVE_ENTRY_BYTES}",
             "{PROVIDER_MAX_ARCHIVE_TOTAL_BYTES}",
@@ -225,7 +225,7 @@ provider_packagist_install: fn(artifact: RegistryArtifact, out: String, scratch:
         },
     )
         .stdout(.Capture).stderr(.Capture)
-    listing: listing_spec.run() ?? return Err(RegistryError.Reason("could not inspect zip archive: {err}"))
+    listing: listing_spec.run() !! return Err(RegistryError.Reason("could not inspect zip archive: {err:Debug}"))
     if !listing.success {
         return Err(RegistryError.Reason("Packagist dist is not a readable zip archive"))
     }
@@ -234,7 +234,7 @@ provider_packagist_install: fn(artifact: RegistryArtifact, out: String, scratch:
         pair: line.split_once("\t") ?? return Err(RegistryError.Reason("Packagist zip type listing is malformed"))
         entry: pair.after
         ^trimmed: entry.copy()
-        loop trimmed.ends_with("/") -> trimmed = trimmed.removesuffix("/")
+        loop trimmed.ends_with("/") { trimmed = trimmed.removesuffix("/") }
         if entry == "" || !provider_registry_safe_relative(trimmed) {
             return Err(RegistryError.Reason("Packagist zip contains unsafe path `{entry}`"))
         }
@@ -243,15 +243,15 @@ provider_packagist_install: fn(artifact: RegistryArtifact, out: String, scratch:
         }
     }
     unpack: files.join(scratch, "php-{provider_script_safe_filename(artifact.package.name)}")
-    provider_registry_create_dir_all(unpack, "could not create zip scratch")
-    extract: process.cmd([String]{"php", "-d", "auto_prepend_file=", "-d", "auto_append_file=", "-r", PACKAGIST_ZIP_EXTRACT, "--", artifact.path, unpack})
+    provider_registry_create_dir_all(unpack, "could not create zip scratch")!
+    extract: process.cmd([String]{"php", "-d", "auto_prepend_file=", "-d", "auto_append_file=", "-r", PACKAGIST_ZIP_EXTRACT, "--", artifact.path.copy(), unpack.copy()})
         .stdout(.Inherit)
         .stderr(.Inherit)
     action: "unpack Packagist dist with provisioned PHP ZipArchive"
-    provider_registry_run(extract, action, "could not {action}")
-    root: provider_registry_archive_root(unpack)
-    provider_script_reject_tree_features(provider_script_registry(ProviderFamily.Packagist), root, [String]{"composer-plugin"})
-    provider_script_copy_tree(root, files.join(files.join(out, "vendor"), artifact.package.name))
+    provider_registry_run(extract, action, "could not {action}")!
+    root: provider_registry_archive_root(unpack)!
+    provider_script_reject_tree_features(provider_script_registry(ProviderFamily.Packagist), root, [String]{"composer-plugin"})!
+    provider_script_copy_tree(root, files.join(files.join(out, "vendor"), artifact.package.name))!
 }
 
 // One PSR-4 prefix and the output-relative directories it maps to.
@@ -272,7 +272,7 @@ provider_packagist_write_autoloader: fn(artifacts: [RegistryArtifact], out: Stri
             relatives: artifact.package.psr4[prefix]
             loop relative in relatives {
                 trimmed: provider_script_trim_slashes(relative)
-                directories.push(if trimmed == "" -> "{artifact.package.name}/" else -> "{artifact.package.name}/{trimmed}")
+                directories.push(if trimmed == "" { "{artifact.package.name}/" } else { "{artifact.package.name}/{trimmed}" })
             }
             mappings.push(PackagistAutoloadMapping{prefix: prefix, directories: directories})
         }
@@ -288,12 +288,12 @@ provider_packagist_write_autoloader: fn(artifacts: [RegistryArtifact], out: Stri
     }
     php.push("}});\nreturn true;\n")
     vendor: files.join(out, "vendor")
-    provider_registry_create_dir_all(vendor, "could not create Composer vendor dir")
-    provider_registry_write_text(files.join(vendor, "autoload.php"), php.join(""), "could not write Composer autoloader")
-    provider_registry_write_text(files.join(out, "composer-autoload"), "vendor/autoload.php\n", "could not write Composer autoloader")
+    provider_registry_create_dir_all(vendor, "could not create Composer vendor dir")!
+    provider_registry_write_text(files.join(vendor, "autoload.php"), php.join(""), "could not write Composer autoloader")!
+    provider_registry_write_text(files.join(out, "composer-autoload"), "vendor/autoload.php\n", "could not write Composer autoloader")!
 }
 
 // A single-quoted PHP string body.
-provider_packagist_php_quote: fn(value: String) -> String Never! {
+provider_packagist_php_quote: fn(value: String) -> String {
     value.replace("\\", "\\\\").replace("'", "\\'")
 }

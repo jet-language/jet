@@ -1,0 +1,32 @@
+// A planted bug: a raw write reaches the counter through a second pointer
+// while the call holds the counter as its `^` view.
+use core.mem
+
+Counter: struct {
+    n: Int,
+}
+
+bump: fn(c: ^Counter, alias: mem.Ptr<Int>) {
+    #Unsafe("writes the counter's word through the pointer it was given") {
+        mem.volatile_write(alias, 9)
+    }
+    c.n += 1
+}
+
+planted: fn() {
+    #Unsafe("lends the counter it took from the heap to one call") {
+        if mem.alloc_raw(8, 8) == .Val(block) {
+            pointer: block.cast<Counter>()
+            mem.volatile_write(block.cast<Int>(), 0)
+            bump(pointer.*, block.cast<Int>())
+            print(pointer.*.n)
+            mem.free_raw(block)
+        }
+    }
+}
+
+run: fn() { planted() }
+
+#Test("the planted aliased write") {
+    planted()
+}

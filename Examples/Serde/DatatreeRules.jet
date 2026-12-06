@@ -1,0 +1,67 @@
+// One Dyn: exact number lexemes, strict Int decode, and CBOR Dyn.Bytes.
+use {
+    cbor: core.encoding.cbor
+    json: core.encoding.json
+}
+
+Counter: struct {
+    count: Int,
+}
+
+decode_pure: fn(text: String) -[]> String {
+    tree: json.decode(text) !! return "error: {err.reason}"
+    json.to_string(tree) !! "render-error"
+}
+
+run: fn() {
+    // 1. Exact numbers: trailing zeros, overflow exponents, and integers beyond 64 bits survive in Dyn.
+    decimal: json.parse("1.50") !! panic("parse 1.50")
+    print("exact decimal: {json.to_string(decimal) !! panic("render 1.50")}")
+
+    huge_exp: json.parse("1e400") !! panic("parse 1e400")
+    print("exact huge exp: {json.to_string(huge_exp) !! panic("render 1e400")}")
+
+    beyond_i64: json.parse("999999999999999999999999999999999999999999") !! panic("parse huge int")
+    print("exact huge int: {json.to_string(beyond_i64) !! panic("render huge int")}")
+
+    bundle: json.parse("{{\"price\":1.50,\"exp\":1e400,\"big\":18446744073709551616000000}}") !! panic("parse bundle")
+    print("exact bundle: {json.to_string(bundle) !! panic("render bundle")}")
+
+    // 2. Strict Int decode: JSON "42" is text, never coerced into an Int field.
+    if json.decode<Counter>("{{\"count\":\"42\"}}") == {
+        .Ok(_) -> { print("strict direct: unexpectedly accepted") }
+        .Err(errors) -> print("strict direct: rejected {errors[0].path}: {errors[0].reason}")
+    }
+    quoted_tree: json.parse("{{\"count\":\"42\"}}") !! panic("parse quoted")
+    if quoted_tree.decode<Counter>() == {
+        .Ok(_) -> { print("strict dyn: unexpectedly accepted") }
+        .Err(errors) -> print("strict dyn: rejected {errors[0].path}: {errors[0].reason}")
+    }
+    ok_counter: json.decode<Counter>("{{\"count\":42}}") !! panic("decode 42")
+    print("strict int ok: {ok_counter.count}")
+    print("pure untyped decode: {decode_pure("{{\"count\":\"42\",\"price\":1.50}}")}")
+
+    // 3. CBOR byte strings decode to Dyn.Bytes (definite and indefinite length).
+    raw_cbor: [U8]{67, 1, 2, 255}
+    parsed_bytes: cbor.parse(raw_cbor) !! panic("parse cbor bytes")
+    if parsed_bytes == {
+        .Bytes(payload) -> {
+            roundtrip: cbor.to_bytes(Dyn.Bytes(payload.copy())) !! panic("encode cbor bytes")
+            print("cbor definite bytes: len={payload.len()} first={payload[0]} last={payload[2]} roundtrip={roundtrip == raw_cbor}")
+        }
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .DateTime(_) | .Array(_) | .Object(_) -> {
+            panic("cbor byte string did not decode to Dyn.Bytes")
+        }
+    }
+
+    indef_cbor: [U8]{95, 65, 10, 66, 20, 30, 255}
+    parsed_indef: cbor.parse(indef_cbor) !! panic("parse indef cbor bytes")
+    if parsed_indef == {
+        .Bytes(payload) -> {
+            print("cbor indefinite bytes: len={payload.len()} items={payload[0]},{payload[1]},{payload[2]}")
+        }
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .DateTime(_) | .Array(_) | .Object(_) -> {
+            panic("indefinite cbor byte string did not decode to Dyn.Bytes")
+        }
+    }
+}

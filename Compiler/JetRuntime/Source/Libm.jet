@@ -54,7 +54,7 @@ libm_shl: fn(x: I64, n: I64) -> I64 {
 }
 
 // C's `!!word`.
-libm_nonzero: fn(word: I64) -> I64 { if (word == I64{0}) -> I64{0} else -> I64{1} }
+libm_nonzero: fn(word: I64) -> I64 { if (word == I64{0}) { I64{0} } else { I64{1} } }
 
 // C's __builtin_clzll for a nonzero word, 64 for zero: shifts and tests only,
 // with no exact-Int leading_zeros count and its runtime call.
@@ -100,8 +100,8 @@ libm_floor: fn(x: Float) -> Float {
     e: libm_exponent(ix)
     if (e >= I64{1075} || x == Float{0.0}) { return x }
     // y = int(x) - x, where int(x) is an integer neighbor of x
-    y: if (ix < I64{0}) -> x - LIBM_TOINT + LIBM_TOINT - x else -> x + LIBM_TOINT - LIBM_TOINT - x
-    if (e <= I64{1022}) { return if (ix < I64{0}) -> Float{-1.0} else -> Float{0.0} }
+    y: if (ix < I64{0}) { x - LIBM_TOINT + LIBM_TOINT - x } else { x + LIBM_TOINT - LIBM_TOINT - x }
+    if (e <= I64{1022}) { return if (ix < I64{0}) { Float{-1.0} } else { Float{0.0} } }
     if (y > Float{0.0}) { return x + y - Float{1.0} }
     x + y
 }
@@ -111,8 +111,8 @@ libm_ceil: fn(x: Float) -> Float {
     ix: rt_f64_bits(x)
     e: libm_exponent(ix)
     if (e >= I64{1075} || x == Float{0.0}) { return x }
-    y: if (ix < I64{0}) -> x - LIBM_TOINT + LIBM_TOINT - x else -> x + LIBM_TOINT - LIBM_TOINT - x
-    if (e <= I64{1022}) { return if (ix < I64{0}) -> Float{-0.0} else -> Float{1.0} }
+    y: if (ix < I64{0}) { x - LIBM_TOINT + LIBM_TOINT - x } else { x + LIBM_TOINT - LIBM_TOINT - x }
+    if (e <= I64{1022}) { return if (ix < I64{0}) { Float{-0.0} } else { Float{1.0} } }
     if (y < Float{0.0}) { return x + y + Float{1.0} }
     x + y
 }
@@ -133,7 +133,7 @@ libm_round: fn(x: Float) -> Float {
     ix: rt_f64_bits(x)
     e: libm_exponent(ix)
     if (e >= I64{1075}) { return x }
-    a: if (ix < I64{0}) -> -x else -> x
+    a: if (ix < I64{0}) { -x } else { x }
     if (e < I64{1022}) { return Float{0.0} * x }
     ^y: a + LIBM_TOINT - LIBM_TOINT - a
     if (y > Float{0.5}) { y = y + a - Float{1.0} } else if (y <= Float{-0.5}) {
@@ -148,7 +148,7 @@ libm_round: fn(x: Float) -> Float {
 // are this. Wasm leaves the choice open (V8 may commute the operands), so
 // naming it keeps the web tier's bits musl's on every run.
 libm_nan_pair: fn(x: Float, y: Float) -> Float {
-    bits: if (x != x) -> rt_f64_bits(x) else -> rt_f64_bits(y)
+    bits: if (x != x) { rt_f64_bits(x) } else { rt_f64_bits(y) }
     rt_f64_from_bits(bits | LIBM_QUIET)
 }
 
@@ -205,7 +205,7 @@ libm_fmod: fn(x: Float, y: Float) -> Float {
     if (ex > I64{0}) { uxi = (uxi - LIBM_IMPLICIT) | ex << I64{52} } else {
         uxi = uxi >> (I64{1} - ex)
     }
-    if negative -> uxi |= LIBM_SIGN
+    if negative { uxi |= LIBM_SIGN }
     rt_f64_from_bits(uxi)
 }
 
@@ -241,7 +241,7 @@ libm_fma_exponent: fn(x: Float) -> I64 {
     ^e: libm_exponent(rt_f64_bits(x))
     if (e == I64{0}) {
         scaled: libm_exponent(rt_f64_bits(x * LIBM_P63))
-        e = if (scaled == I64{0}) -> I64{2048} else -> scaled - I64{63}
+        e = if (scaled == I64{0}) { I64{2048} } else { scaled - I64{63} }
     }
     e - I64{1076}
 }
@@ -264,7 +264,7 @@ libm_fma: fn(x: Float, y: Float, z: Float) -> Float {
     ze: libm_fma_exponent(z)
     if (xe >= zero_inf_nan || ye >= zero_inf_nan) {
         // x * y + z keeps x's NaN, else y's, else inf * 0's, else z's.
-        product: if (x != x || y != y) -> libm_nan_pair(x, y) else -> x * y
+        product: if (x != x || y != y) { libm_nan_pair(x, y) } else { x * y }
         if (product != product || z != z) { return libm_nan_pair(product, z) }
         return product + z
     }
@@ -288,7 +288,7 @@ libm_fma: fn(x: Float, y: Float, z: Float) -> Float {
     t2: xlo * yhi + xhi * ylo
     t3: xhi * yhi
     ^rlo: wrapping(t1 + libm_shl(t2, I64{32}))
-    ^rhi: t3 + (t2 >> I64{32}) + (if libm_ult(rlo, t1) -> I64{1} else -> I64{0})
+    ^rhi: t3 + (t2 >> I64{32}) + (if libm_ult(rlo, t1) { I64{1} } else { I64{0} })
     // either top 20 or 21 bits of rhi and last 2 bits of rlo are 0
 
     // align exponents
@@ -327,12 +327,12 @@ libm_fma: fn(x: Float, y: Float, z: Float) -> Float {
     if samesign {
         // r += z
         rlo = wrapping(rlo + zlo)
-        rhi = wrapping(rhi + wrapping(zhi + (if libm_ult(rlo, zlo) -> I64{1} else -> I64{0})))
+        rhi = wrapping(rhi + wrapping(zhi + (if libm_ult(rlo, zlo) { I64{1} } else { I64{0} })))
     } else {
         // r -= z
         t: rlo
         rlo = wrapping(rlo - zlo)
-        rhi = wrapping(wrapping(rhi - zhi) - (if libm_ult(t, rlo) -> I64{1} else -> I64{0}))
+        rhi = wrapping(wrapping(rhi - zhi) - (if libm_ult(t, rlo) { I64{1} } else { I64{0} }))
         if (rhi < I64{0}) {
             rlo = wrapping(I64{0} - rlo)
             rhi = wrapping(wrapping(I64{0} - rhi) - libm_nonzero(rlo))
@@ -361,25 +361,25 @@ libm_fma: fn(x: Float, y: Float, z: Float) -> Float {
     // convert to double
     ^i: rhi
     // i is in [1<<62,(1<<63)-1]
-    if sign -> i = I64{0} - i
+    if sign { i = I64{0} - i }
     // |r| is in [0x1p62,0x1p63]; (double)i rounds to nearest, as approx does
     ^r: approx(i)
     if (e < I64{-1084}) {
         // result is subnormal before rounding
         if (e == I64{-1085}) {
-            c: if sign -> Float{0.0} - LIBM_P63 else -> LIBM_P63
+            c: if sign { Float{0.0} - LIBM_P63 } else { LIBM_P63 }
             if (r == c) {
                 // min normal after rounding. musl returns
                 // DBL_MIN/FLT_MIN * (float)(0x0.ffffff8p-63*FLT_MIN * r):
                 // that float product, 2^-126 - 2^-151, rounds to FLT_MIN,
                 // so the result is DBL_MIN with r's sign.
-                return if sign -> Float{0.0} - LIBM_DBL_MIN else -> LIBM_DBL_MIN
+                return if sign { Float{0.0} - LIBM_DBL_MIN } else { LIBM_DBL_MIN }
             }
             // one bit is lost when scaled, add another top bit to
             // only round once at conversion if it is inexact
             if (libm_shl(rhi, I64{53}) != I64{0}) {
                 i = libm_shr(rhi, I64{1}) | rhi & I64{1} | I64{4611686018427387904}
-                if sign -> i = I64{0} - i
+                if sign { i = I64{0} - i }
                 r = approx(i)
                 // remove top bit
                 r = Float{2.0} * r - c
@@ -387,7 +387,7 @@ libm_fma: fn(x: Float, y: Float, z: Float) -> Float {
         } else {
             // only round once when scaled
             i = (libm_shr(rhi, I64{10}) | libm_nonzero(libm_shl(rhi, I64{54}))) << I64{10}
-            if sign -> i = I64{0} - i
+            if sign { i = I64{0} - i }
             r = approx(i)
         }
     }

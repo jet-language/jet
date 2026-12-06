@@ -56,6 +56,37 @@ RSAError: enum {
     RNGFailed,
     Mpi(bn.MpiError),
     Asn1(asn1.ASN1Error),
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .VerifyFailed -> "Signature verification failed."
+                .BadInput(_) | .InvalidPadding | .KeyGenFailed(_) | .KeyCheckFailed(_) | .PublicFailed(_) | .PrivateFailed(_) | .OutputTooLarge | .RNGFailed | .Mpi(_) | .Asn1(_) -> "RSA cryptographic operation failed."
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .BadInput(e) -> if e == .Val(inner) { "rsa bad input: {inner.debug()}" } else { "rsa error: bad input" }
+                .KeyGenFailed(e) -> if e == .Val(inner) { "rsa key gen failed: {inner.debug()}" } else { "rsa error: key gen failed" }
+                .KeyCheckFailed(e) -> if e == .Val(inner) { "rsa key check failed: {inner.debug()}" } else { "rsa error: key check failed" }
+                .PublicFailed(e) -> if e == .Val(inner) { "rsa public op failed: {inner.debug()}" } else { "rsa error: public op failed" }
+                .PrivateFailed(e) -> if e == .Val(inner) { "rsa private op failed: {inner.debug()}" } else { "rsa error: private op failed" }
+                .Mpi(e) -> "rsa mpi error: {e.debug()}"
+                .Asn1(e) -> "rsa asn1 error: {e.debug()}"
+                .InvalidPadding -> "rsa error: InvalidPadding"
+                .VerifyFailed -> "rsa error: VerifyFailed"
+                .OutputTooLarge -> "rsa error: OutputTooLarge"
+                .RNGFailed -> "rsa error: RNGFailed"
+            }
+        }
+    }
+
+    impl From(bn.MpiError) {
+        from: fn(error: bn.MpiError) -> RSAError { RSAError.Mpi(error) }
+    }
 }
 
 /// Bad input parameters (BAD_INPUT_DATA, -0x4080).
@@ -70,8 +101,6 @@ RSAError: enum {
 /// The random generator failed (RNG_FAILED, -0x4480).
 /// A bignum error on its own (MBEDTLS_ERR_MPI_*).
 /// A DER error of a key encoding (MBEDTLS_ERR_ASN1_*).
-
-impl bn.MpiError -> RSAError { RSAError.Mpi(self) }
 
 /// The encoding scheme (MBEDTLS_RSA_PKCS_V15, MBEDTLS_RSA_PKCS_V21).
 RSAPadding: enum {
@@ -112,7 +141,7 @@ RSAContext: struct {
 }
 
 /// An empty key with v1.5 padding and no hash (mbedtls_rsa_init).
-rsa_new: fn() -> RSAContext Never! {
+rsa_new: fn() -> RSAContext {
     RSAContext{
         len: 0,
         n: bn.mpi(),
@@ -135,17 +164,17 @@ rsa_new: fn() -> RSAContext Never! {
 
 /// Choose the padding and, for v2.1, the hash of OAEP and the MGF1 of PSS
 /// (mbedtls_rsa_set_padding). Every Md is built in, so this cannot fail.
-rsa_set_padding: fn(ctx: ^RSAContext, padding: RSAPadding, hash_id: hashes.Md?) Never! {
+rsa_set_padding: fn(ctx: ^RSAContext, padding: RSAPadding, hash_id: hashes.Md?) {
     ctx.padding = padding
-    ctx.hash_id = hash_id
+    ctx.hash_id = hash_id.copy()
 }
 
 /// The bit length of the modulus (mbedtls_rsa_get_bitlen).
-rsa_get_bitlen: fn(ctx: RSAContext) -> Int Never! { bn.bitlen(ctx.n) }
+rsa_get_bitlen: fn(ctx: RSAContext) -> Int { bn.bitlen(ctx.n) }
 
 /// A copy of every field (mbedtls_rsa_copy). The private parts keep all
 /// their limbs, so the copy does not test a secret limb for zero.
-rsa_copy: fn(src: RSAContext) -> RSAContext Never! {
+rsa_copy: fn(src: RSAContext) -> RSAContext {
     RSAContext{
         len: src.len,
         n: bn.copy_mpi(src.n),
@@ -162,7 +191,7 @@ rsa_copy: fn(src: RSAContext) -> RSAContext Never! {
         vi: bn.copy_mpi_ct(src.vi),
         vf: bn.copy_mpi_ct(src.vf),
         padding: src.padding,
-        hash_id: src.hash_id,
+        hash_id: src.hash_id.copy(),
     }
 }
 
@@ -175,24 +204,24 @@ rsa_copy: fn(src: RSAContext) -> RSAContext Never! {
 /// its limbs for zero.
 rsa_import: fn(ctx: ^RSAContext, part: RSAPart, value: bn.Mpi) RSAError! {
     if part == {
-        .N -> { bn.set_mpi_ct(ctx.n, value) ?? return Err(.BadInput(Val(err))) }
-        .P -> { bn.set_mpi_ct(ctx.p, value) ?? return Err(.BadInput(Val(err))) }
-        .Q -> { bn.set_mpi_ct(ctx.q, value) ?? return Err(.BadInput(Val(err))) }
-        .D -> { bn.set_mpi_ct(ctx.d, value) ?? return Err(.BadInput(Val(err))) }
-        .E -> bn.set_mpi_ct(ctx.e, value) ?? return Err(.BadInput(Val(err)))
+        .N -> { bn.set_mpi_ct(^ctx.n, value) !! return Err(.BadInput(Val(err))) }
+        .P -> { bn.set_mpi_ct(^ctx.p, value) !! return Err(.BadInput(Val(err))) }
+        .Q -> { bn.set_mpi_ct(^ctx.q, value) !! return Err(.BadInput(Val(err))) }
+        .D -> { bn.set_mpi_ct(^ctx.d, value) !! return Err(.BadInput(Val(err))) }
+        .E -> bn.set_mpi_ct(^ctx.e, value) !! return Err(.BadInput(Val(err)))
     }
-    if part == .N -> ctx.len = bn.size(ctx.n)
+    if part == .N { ctx.len = bn.size(ctx.n) }
 }
 
 /// Set one core parameter from its unsigned big-endian bytes
 /// (mbedtls_rsa_import_raw with one non-NULL argument).
 rsa_import_raw: fn(ctx: ^RSAContext, part: RSAPart, bytes: [U8]) RSAError! {
-    value: bn.read_binary(bytes) ?? return Err(.BadInput(Val(err)))
-    rsa_import(ctx, part, value)
+    value: bn.read_binary(bytes) !! return Err(.BadInput(Val(err)))
+    rsa_import(^ctx, part, value)!
 }
 
 /// Whether n, p, q, d and e are all set, so the key is private.
-has_private_parts: fn(ctx: RSAContext) -> Bool Never! {
+has_private_parts: fn(ctx: RSAContext) -> Bool {
     bn.cmp_int(ctx.n, 0) != 0 && bn.cmp_int(ctx.p, 0) != 0 && bn.cmp_int(ctx.q, 0) != 0 && bn.cmp_int(ctx.d, 0) != 0 && bn.cmp_int(ctx.e, 0) != 0
 }
 
@@ -202,11 +231,11 @@ has_private_parts: fn(ctx: RSAContext) -> Bool Never! {
 /// of whether the values agree. The private parts are secret, so their
 /// checks fold into one word with no test of their limbs and only the
 /// verdict leaves; mbedtls compares each in turn.
-rsa_check_context: fn(ctx: RSAContext, is_priv: Bool{false}) -> Bool Never! {
-    if ctx.len != bn.size(ctx.n) || ctx.len > MPI_MAX_SIZE -> return false
-    if bn.cmp_int(ctx.n, 0) <= 0 || bn.get_bit(ctx.n, 0) == 0 -> return false
-    if bn.cmp_int(ctx.e, 0) <= 0 -> return false
-    if !is_priv -> return true
+rsa_check_context: fn(ctx: RSAContext, is_priv: Bool{false}) -> Bool {
+    if ctx.len != bn.size(ctx.n) || ctx.len > MPI_MAX_SIZE { return false }
+    if bn.cmp_int(ctx.n, 0) <= 0 || bn.get_bit(ctx.n, 0) == 0 { return false }
+    if bn.cmp_int(ctx.e, 0) <= 0 { return false }
+    if !is_priv { return true }
     ^ok: positive_ct(ctx.p) & bn.limb_bit(ctx.p, 0)
     ok = ok & positive_ct(ctx.q) & bn.limb_bit(ctx.q, 0)
     ok = ok & positive_ct(ctx.dp) & positive_ct(ctx.dq) & positive_ct(ctx.qp)
@@ -214,8 +243,8 @@ rsa_check_context: fn(ctx: RSAContext, is_priv: Bool{false}) -> Bool Never! {
 }
 
 /// 1 when x > 0, with no test of its limbs; the sign is public.
-positive_ct: fn(x: bn.Mpi) -> U64 Never! {
-    if x.s < 0 -> return U64{0}
+positive_ct: fn(x: bn.Mpi) -> U64 {
+    if x.s < 0 { return U64{0} }
     bn.core_check_zero_ct(x.p, x.p.len())
 }
 
@@ -236,36 +265,36 @@ rsa_complete: fn(ctx: ^RSAContext) RSAError! {
     d_missing: have_p && have_q && !have_d && have_e
     is_pub: have_n && !have_p && !have_q && !have_d && have_e
     is_priv: n_missing || pq_missing || d_missing
-    if !is_priv && !is_pub -> return Err(.BadInput(None))
+    if !is_priv && !is_pub { return Err(.BadInput(None)) }
     // Step 1: n from p and q.
     if !have_n && have_p && have_q {
-        n: bn.mul_mpi(ctx.p, ctx.q) ?? return Err(.BadInput(Val(err)))
-        bn.set_mpi(ctx.n, n) ?? return Err(.BadInput(Val(err)))
+        n: bn.mul_mpi(ctx.p, ctx.q) !! return Err(.BadInput(Val(err)))
+        bn.set_mpi(^ctx.n, n) !! return Err(.BadInput(Val(err)))
         ctx.len = bn.size(ctx.n)
     }
     // Step 2: the remaining core parameters.
     if {
         pq_missing -> {
             // mbedtls_rsa_deduce_primes writes into P and Q and wants them unset.
-            if ctx.p.p.len() != 0 || ctx.q.p.len() != 0 -> return Err(.BadInput(Val(.BadInput)))
-            primes: rsa_deduce_primes(ctx.n, ctx.e, ctx.d) ?? return Err(.BadInput(Val(err)))
-            bn.set_mpi(ctx.p, primes.p) ?? return Err(.BadInput(Val(err)))
-            bn.set_mpi(ctx.q, primes.q) ?? return Err(.BadInput(Val(err)))
+            if ctx.p.p.len() != 0 || ctx.q.p.len() != 0 { return Err(.BadInput(Val(.BadInput))) }
+            primes: rsa_deduce_primes(ctx.n, ctx.e, ctx.d) !! return Err(.BadInput(Val(err)))
+            bn.set_mpi(^ctx.p, primes.p) !! return Err(.BadInput(Val(err)))
+            bn.set_mpi(^ctx.q, primes.q) !! return Err(.BadInput(Val(err)))
         }
         d_missing -> {
-            d: rsa_deduce_private_exponent(ctx.p, ctx.q, ctx.e) ?? return Err(.BadInput(Val(err)))
-            bn.set_mpi(ctx.d, d) ?? return Err(.BadInput(Val(err)))
+            d: rsa_deduce_private_exponent(ctx.p, ctx.q, ctx.e) !! return Err(.BadInput(Val(err)))
+            bn.set_mpi(^ctx.d, d) !! return Err(.BadInput(Val(err)))
         }
         else -> {}
     }
     // Step 3: the CRT values.
     if is_priv && !(have_dp && have_dq && have_qp) {
-        crt: rsa_deduce_crt(ctx.p, ctx.q, ctx.d) ?? return Err(.BadInput(Val(err)))
-        bn.set_mpi(ctx.dp, crt.dp) ?? return Err(.BadInput(Val(err)))
-        bn.set_mpi(ctx.dq, crt.dq) ?? return Err(.BadInput(Val(err)))
-        bn.set_mpi(ctx.qp, crt.qp) ?? return Err(.BadInput(Val(err)))
+        crt: rsa_deduce_crt(ctx.p, ctx.q, ctx.d) !! return Err(.BadInput(Val(err)))
+        bn.set_mpi(^ctx.dp, crt.dp) !! return Err(.BadInput(Val(err)))
+        bn.set_mpi(^ctx.dq, crt.dq) !! return Err(.BadInput(Val(err)))
+        bn.set_mpi(^ctx.qp, crt.qp) !! return Err(.BadInput(Val(err)))
     }
-    if !rsa_check_context(ctx, is_priv: is_priv) -> return Err(.BadInput(None))
+    if !rsa_check_context(ctx, is_priv: is_priv) { return Err(.BadInput(None)) }
 }
 
 /// A copy of one core parameter; p, q and d only of a private key
@@ -276,7 +305,7 @@ rsa_export: fn(ctx: RSAContext, part: RSAPart) -> bn.Mpi RSAError! {
         .E -> return Ok(bn.copy_mpi(ctx.e))
         .P | .Q | .D -> {}
     }
-    if !has_private_parts(ctx) -> return Err(.BadInput(None))
+    if !has_private_parts(ctx) { return Err(.BadInput(None)) }
     if part == {
         .P -> Ok(bn.copy_mpi(ctx.p))
         .Q -> Ok(bn.copy_mpi(ctx.q))
@@ -287,14 +316,14 @@ rsa_export: fn(ctx: RSAContext, part: RSAPart) -> bn.Mpi RSAError! {
 /// One core parameter as `len` big-endian bytes; p, q and d only of a
 /// private key (mbedtls_rsa_export_raw with one non-NULL argument).
 rsa_export_raw: fn(ctx: RSAContext, part: RSAPart, len: Int) -> [U8] RSAError! {
-    value: rsa_export(ctx, part)
-    out: bn.write_binary(value, len)
+    value: rsa_export(ctx, part)!
+    out: bn.write_binary(value, len)!
     Ok(out)
 }
 
 /// The CRT values (dp, dq, qp) of a private key (mbedtls_rsa_export_crt).
 rsa_export_crt: fn(ctx: RSAContext) -> {dp: bn.Mpi, dq: bn.Mpi, qp: bn.Mpi} RSAError! {
-    if !has_private_parts(ctx) -> return Err(.BadInput(None))
+    if !has_private_parts(ctx) { return Err(.BadInput(None)) }
     Ok({dp: bn.copy_mpi(ctx.dp), dq: bn.copy_mpi(ctx.dq), qp: bn.copy_mpi(ctx.qp)})
 }
 
@@ -368,37 +397,37 @@ rsa_deduce_primes: fn(n: bn.Mpi, e: bn.Mpi, d: bn.Mpi) -> {p: bn.Mpi, q: bn.Mpi}
         return Err(.BadInput)
     }
     // d e - 1 = 2^order t with t odd.
-    de: bn.mul_mpi(d, e)
-    ^t: bn.sub_int(de, 1)
+    de: bn.mul_mpi(d, e)!
+    ^t: bn.sub_int(de, 1)!
     order: bn.lsb(t)
-    if order == 0 -> return Err(.BadInput)
-    bn.shift_r(t, order)
+    if order == 0 { return Err(.BadInput) }
+    bn.shift_r(^t, order)
     // n = 1 mod 8 makes 2 a square mod both primes: it never splits n.
     ^attempt: 0
-    if n.p[0] & (U64{7}) == (U64{1}) -> attempt = 1
+    if n.p[0] & (U64{7}) == (U64{1}) { attempt = 1 }
     ^rr: bn.mpi()
     loop attempt < DEDUCE_PRIMES.len() {
         base: bn.from_int(DEDUCE_PRIMES[attempt])
         attempt += 1
-        coprime: bn.gcd_modinv_odd(base, n, false)
-        if bn.cmp_int(coprime.g, 1) != 0 -> next
-        ^k: bn.exp_mod(base, t, n, rr)
+        coprime: bn.gcd_modinv_odd(base, n, false)!
+        if bn.cmp_int(coprime.g, 1) != 0 { skip }
+        ^k: bn.exp_mod(base, t, n, ^rr)!
         ^iter: 1
         loop iter <= order {
-            if bn.cmp_int(k, 1) == 0 -> break
-            k1: bn.add_int(k, 1)
-            split: bn.gcd_modinv_odd(k1, n, false)
+            if bn.cmp_int(k, 1) == 0 { break }
+            k1: bn.add_int(k, 1)!
+            split: bn.gcd_modinv_odd(k1, n, false)!
             if bn.cmp_int(split.g, 1) == 1 && bn.cmp_mpi(split.g, n) == -1 {
-                qr: bn.div_mpi(n, split.g)
+                qr: bn.div_mpi(n, split.g)!
                 return Ok({p: bn.copy_mpi(split.g), q: bn.copy_mpi(qr.q)})
             }
-            sq: bn.mul_mpi(k, k)
-            reduced: bn.mod_mpi(sq, n)
-            bn.set_mpi(k, reduced)
+            sq: bn.mul_mpi(k, k)!
+            reduced: bn.mod_mpi(sq, n)!
+            bn.set_mpi(^k, reduced)!
             iter += 1
         }
         // k^(2^order t) = k^(d e - 1) is not 1: d and e do not match n.
-        if bn.cmp_int(k, 1) != 0 -> break
+        if bn.cmp_int(k, 1) != 0 { break }
     }
     Err(.BadInput)
 }
@@ -409,30 +438,30 @@ rsa_deduce_private_exponent: fn(p: bn.Mpi, q: bn.Mpi, e: bn.Mpi) -> bn.Mpi bn.Mp
     if bn.cmp_int(p, 1) <= 0 || bn.cmp_int(q, 1) <= 0 || bn.cmp_int(e, 0) == 0 {
         return Err(.BadInput)
     }
-    if bn.get_bit(e, 0) != 1 -> return Err(.NotAcceptable)
-    k: bn.sub_int(p, 1)
-    l: bn.sub_int(q, 1)
-    g: bn.gcd(k, l)
-    kl: bn.mul_mpi(k, l)
-    lcm: bn.div_mpi(kl, g)
-    d: bn.inv_mod_even_in_range(e, lcm.q)
+    if bn.get_bit(e, 0) != 1 { return Err(.NotAcceptable) }
+    k: bn.sub_int(p, 1)!
+    l: bn.sub_int(q, 1)!
+    g: bn.gcd(k, l)!
+    kl: bn.mul_mpi(k, l)!
+    lcm: bn.div_mpi(kl, g)!
+    d: bn.inv_mod_even_in_range(e, lcm.q)!
     Ok(d)
 }
 
 /// The CRT values dp = d mod (p - 1), dq = d mod (q - 1) and
 /// qp = q^-1 mod p (mbedtls_rsa_deduce_crt).
 rsa_deduce_crt: fn(p: bn.Mpi, q: bn.Mpi, d: bn.Mpi) -> {dp: bn.Mpi, dq: bn.Mpi, qp: bn.Mpi} bn.MpiError! {
-    p1: bn.sub_int(p, 1)
-    dp: bn.mod_mpi(d, p1)
-    q1: bn.sub_int(q, 1)
-    dq: bn.mod_mpi(d, q1)
-    qp: bn.inv_mod_odd(q, p)
+    p1: bn.sub_int(p, 1)!
+    dp: bn.mod_mpi(d, p1)!
+    q1: bn.sub_int(q, 1)!
+    dq: bn.mod_mpi(d, q1)!
+    qp: bn.inv_mod_odd(q, p)!
     Ok({dp: dp, dq: dq, qp: qp})
 }
 
 /// A bignum failure inside a key check carries KEY_CHECK_FAILED.
-key_check_failed: fn(e: RSAError) -> RSAError Never! {
-    if e == .Mpi(m) -> return RSAError.KeyCheckFailed(Val(m))
+key_check_failed: fn(e: RSAError) -> RSAError {
+    if e == .Mpi(m) { return RSAError.KeyCheckFailed(Val(m)) }
     e.copy()
 }
 
@@ -440,13 +469,13 @@ key_check_failed: fn(e: RSAError) -> RSAError Never! {
 /// d e = 1 mod p - 1 and mod q - 1 (mbedtls_rsa_validate_params without a
 /// generator; rsa_validate_params_rng also tests p and q for primality).
 rsa_validate_params: fn(n: bn.Mpi?, p: bn.Mpi?, q: bn.Mpi?, d: bn.Mpi?, e: bn.Mpi?) RSAError! {
-    validate_params_core(n, p, q, d, e) ?? return Err(key_check_failed(err))
+    validate_params_core(n, p, q, d, e) !! return Err(key_check_failed(err))
 }
 
 validate_params_core: fn(n: bn.Mpi?, p: bn.Mpi?, q: bn.Mpi?, d: bn.Mpi?, e: bn.Mpi?) RSAError! {
     if p == .Val(pv) && q == .Val(qv) && n == .Val(nv) {
-        k: bn.mul_mpi(pv, qv)
-        if bn.cmp_int(nv, 1) <= 0 || bn.cmp_mpi(k, nv) != 0 -> return Err(.KeyCheckFailed(None))
+        k: bn.mul_mpi(pv, qv)!
+        if bn.cmp_int(nv, 1) <= 0 || bn.cmp_mpi(k, nv) != 0 { return Err(.KeyCheckFailed(None)) }
     }
     if n == .Val(nv) && d == .Val(dv) && e == .Val(ev) {
         if bn.cmp_int(dv, 1) <= 0 || bn.cmp_int(ev, 1) <= 0 || bn.cmp_mpi(dv, nv) >= 0 || bn.cmp_mpi(ev, nv) >= 0 {
@@ -454,51 +483,51 @@ validate_params_core: fn(n: bn.Mpi?, p: bn.Mpi?, q: bn.Mpi?, d: bn.Mpi?, e: bn.M
         }
     }
     if p == .Val(pv) && q == .Val(qv) && d == .Val(dv) && e == .Val(ev) {
-        if bn.cmp_int(pv, 1) <= 0 || bn.cmp_int(qv, 1) <= 0 -> return Err(.KeyCheckFailed(None))
-        de: bn.mul_mpi(dv, ev)
-        de1: bn.sub_int(de, 1)
-        p1: bn.sub_int(pv, 1)
-        rp: bn.mod_mpi(de1, p1)
-        if bn.cmp_int(rp, 0) != 0 -> return Err(.KeyCheckFailed(None))
-        q1: bn.sub_int(qv, 1)
-        rq: bn.mod_mpi(de1, q1)
-        if bn.cmp_int(rq, 0) != 0 -> return Err(.KeyCheckFailed(None))
+        if bn.cmp_int(pv, 1) <= 0 || bn.cmp_int(qv, 1) <= 0 { return Err(.KeyCheckFailed(None)) }
+        de: bn.mul_mpi(dv, ev)!
+        de1: bn.sub_int(de, 1)!
+        p1: bn.sub_int(pv, 1)!
+        rp: bn.mod_mpi(de1, p1)!
+        if bn.cmp_int(rp, 0) != 0 { return Err(.KeyCheckFailed(None)) }
+        q1: bn.sub_int(qv, 1)!
+        rq: bn.mod_mpi(de1, q1)!
+        if bn.cmp_int(rq, 0) != 0 { return Err(.KeyCheckFailed(None)) }
     }
 }
 
 /// rsa_validate_params after 50 Miller-Rabin rounds on each given prime
 /// (mbedtls_rsa_validate_params with a generator).
 rsa_validate_params_rng: fn<R: RNG>(n: bn.Mpi?, p: bn.Mpi?, q: bn.Mpi?, d: bn.Mpi?, e: bn.Mpi?, rng: ^R) RSAError! {
-    if p == .Val(pv) -> bn.is_prime_ext(pv, 50, rng) ?? return Err(.KeyCheckFailed(None))
-    if q == .Val(qv) -> bn.is_prime_ext(qv, 50, rng) ?? return Err(.KeyCheckFailed(None))
-    rsa_validate_params(n, p, q, d, e)
+    if p == .Val(pv) { bn.is_prime_ext(pv, 50, ^rng) !! return Err(.KeyCheckFailed(None)) }
+    if q == .Val(qv) { bn.is_prime_ext(qv, 50, ^rng) !! return Err(.KeyCheckFailed(None)) }
+    rsa_validate_params(n, p, q, d, e)!
 }
 
 /// Check the CRT values against p, q and d (mbedtls_rsa_validate_crt).
 rsa_validate_crt: fn(p: bn.Mpi, q: bn.Mpi, d: bn.Mpi, dp: bn.Mpi, dq: bn.Mpi, qp: bn.Mpi) RSAError! {
-    validate_crt_core(p, q, d, dp, dq, qp) ?? return Err(key_check_failed(err))
+    validate_crt_core(p, q, d, dp, dq, qp) !! return Err(key_check_failed(err))
 }
 
 validate_crt_core: fn(p: bn.Mpi, q: bn.Mpi, d: bn.Mpi, dp: bn.Mpi, dq: bn.Mpi, qp: bn.Mpi) RSAError! {
-    p1: bn.sub_int(p, 1)
-    dpd: bn.sub_mpi(dp, d)
-    rp: bn.mod_mpi(dpd, p1)
-    if bn.cmp_int(rp, 0) != 0 -> return Err(.KeyCheckFailed(None))
-    q1: bn.sub_int(q, 1)
-    dqd: bn.sub_mpi(dq, d)
-    rq: bn.mod_mpi(dqd, q1)
-    if bn.cmp_int(rq, 0) != 0 -> return Err(.KeyCheckFailed(None))
-    qpq: bn.mul_mpi(qp, q)
-    qpq1: bn.sub_int(qpq, 1)
-    rqp: bn.mod_mpi(qpq1, p)
-    if bn.cmp_int(rqp, 0) != 0 -> return Err(.KeyCheckFailed(None))
+    p1: bn.sub_int(p, 1)!
+    dpd: bn.sub_mpi(dp, d)!
+    rp: bn.mod_mpi(dpd, p1)!
+    if bn.cmp_int(rp, 0) != 0 { return Err(.KeyCheckFailed(None)) }
+    q1: bn.sub_int(q, 1)!
+    dqd: bn.sub_mpi(dq, d)!
+    rq: bn.mod_mpi(dqd, q1)!
+    if bn.cmp_int(rq, 0) != 0 { return Err(.KeyCheckFailed(None)) }
+    qpq: bn.mul_mpi(qp, q)!
+    qpq1: bn.sub_int(qpq, 1)!
+    rqp: bn.mod_mpi(qpq1, p)!
+    if bn.cmp_int(rqp, 0) != 0 { return Err(.KeyCheckFailed(None)) }
 }
 
 /// Check a public key: usable, n of 128 bits or more, e odd, above 2 and
 /// below n (mbedtls_rsa_check_pubkey).
 rsa_check_pubkey: fn(ctx: RSAContext) RSAError! {
-    if !rsa_check_context(ctx) -> return Err(.KeyCheckFailed(None))
-    if bn.bitlen(ctx.n) < 128 -> return Err(.KeyCheckFailed(None))
+    if !rsa_check_context(ctx) { return Err(.KeyCheckFailed(None)) }
+    if bn.bitlen(ctx.n) < 128 { return Err(.KeyCheckFailed(None)) }
     if bn.get_bit(ctx.e, 0) == 0 || bn.bitlen(ctx.e) < 2 || bn.cmp_mpi(ctx.e, ctx.n) >= 0 {
         return Err(.KeyCheckFailed(None))
     }
@@ -506,17 +535,17 @@ rsa_check_pubkey: fn(ctx: RSAContext) RSAError! {
 
 /// Check every field of a private key (mbedtls_rsa_check_privkey).
 rsa_check_privkey: fn(ctx: RSAContext) RSAError! {
-    rsa_check_pubkey(ctx) ?? return Err(.KeyCheckFailed(None))
-    if !rsa_check_context(ctx, is_priv: true) -> return Err(.KeyCheckFailed(None))
-    rsa_validate_params(Val(ctx.n), Val(ctx.p), Val(ctx.q), Val(ctx.d), Val(ctx.e)) ?? return Err(.KeyCheckFailed(None))
-    rsa_validate_crt(ctx.p, ctx.q, ctx.d, ctx.dp, ctx.dq, ctx.qp) ?? return Err(.KeyCheckFailed(None))
+    rsa_check_pubkey(ctx) !! return Err(.KeyCheckFailed(None))
+    if !rsa_check_context(ctx, is_priv: true) { return Err(.KeyCheckFailed(None)) }
+    rsa_validate_params(Val(ctx.n), Val(ctx.p), Val(ctx.q), Val(ctx.d), Val(ctx.e)) !! return Err(.KeyCheckFailed(None))
+    rsa_validate_crt(ctx.p, ctx.q, ctx.d, ctx.dp, ctx.dq, ctx.qp) !! return Err(.KeyCheckFailed(None))
 }
 
 /// Check that prv is a valid private key and pub its public half
 /// (mbedtls_rsa_check_pub_priv).
 rsa_check_pub_priv: fn(pub_key: RSAContext, prv: RSAContext) RSAError! {
-    rsa_check_pubkey(pub_key) ?? return Err(.KeyCheckFailed(None))
-    rsa_check_privkey(prv) ?? return Err(.KeyCheckFailed(None))
+    rsa_check_pubkey(pub_key) !! return Err(.KeyCheckFailed(None))
+    rsa_check_privkey(prv) !! return Err(.KeyCheckFailed(None))
     if bn.cmp_mpi(pub_key.n, prv.n) != 0 || bn.cmp_mpi(pub_key.e, prv.e) != 0 {
         return Err(.KeyCheckFailed(None))
     }
@@ -526,8 +555,8 @@ rsa_check_pub_priv: fn(pub_key: RSAContext, prv: RSAContext) RSAError! {
 // Key generation.
 
 /// A bignum failure inside key generation carries KEY_GEN_FAILED.
-key_gen_failed: fn(e: RSAError) -> RSAError Never! {
-    if e == .Mpi(m) -> return RSAError.KeyGenFailed(Val(m))
+key_gen_failed: fn(e: RSAError) -> RSAError {
+    if e == .Mpi(m) { return RSAError.KeyGenFailed(Val(m)) }
     e.copy()
 }
 
@@ -536,9 +565,9 @@ key_gen_failed: fn(e: RSAError) -> RSAError Never! {
 /// of more than nbits / 2 bits (mbedtls_rsa_gen_key; FIPS 186-4 B.3.1,
 /// B.3.3).
 rsa_gen_key: fn<R: RNG>(rng: ^R, nbits: Int, exponent: Int) -> RSAContext RSAError! {
-    if exponent < 3 || nbits %% 2 != 0 -> return Err(.BadInput(None))
-    if nbits < GEN_KEY_MIN_BITS -> return Err(.BadInput(None))
-    ^ctx: gen_key_core(rng, nbits, exponent) ?? return Err(key_gen_failed(err))
+    if exponent < 3 || nbits %% 2 != 0 { return Err(.BadInput(None)) }
+    if nbits < GEN_KEY_MIN_BITS { return Err(.BadInput(None)) }
+    ctx: gen_key_core(^rng, nbits, exponent) !! return Err(key_gen_failed(err))
     Ok(ctx)
 }
 
@@ -547,35 +576,35 @@ gen_key_core: fn<R: RNG>(rng: ^R, nbits: Int, exponent: Int) -> RSAContext RSAEr
     // error rate enough.
     low_err: nbits > 1024
     ^ctx: rsa_new()
-    bn.lset(ctx.e, exponent)
-    min_diff_bits: if nbits >= 200 -> (nbits >> 1) - 99 else -> 0
+    bn.lset(^ctx.e, exponent)!
+    min_diff_bits: if nbits >= 200 { (nbits >> 1) - 99 } else { 0 }
     loop {
-        ^p: bn.gen_prime(nbits >> 1, rng, low_err: low_err)
-        ^q: bn.gen_prime(nbits >> 1, rng, low_err: low_err)
-        h: bn.sub_mpi(p, q)
-        if bn.bitlen(h) <= min_diff_bits -> next
+        ^p: bn.gen_prime(nbits >> 1, ^rng, low_err: low_err)!
+        ^q: bn.gen_prime(nbits >> 1, ^rng, low_err: low_err)!
+        h: bn.sub_mpi(p, q)!
+        if bn.bitlen(h) <= min_diff_bits { skip }
         // Not required by any standard, but some users rely on p > q.
-        if h.s < 0 -> bn.swap(p, q)
+        if h.s < 0 { bn.swap(^p, ^q) }
         ^d: bn.mpi()
         if rsa_deduce_private_exponent(p, q, ctx.e) == {
-            .Ok(found) -> bn.set_mpi(d, found)
-            .Err(.NotAcceptable) -> next
+            .Ok(found) -> bn.set_mpi(^d, found)!
+            .Err(.NotAcceptable) -> skip
             .Err(other) -> return Err(.Mpi(other))
         }
-        if bn.bitlen(d) <= (nbits + 1) /% 2 -> next
-        bn.set_mpi(ctx.p, p)
-        bn.set_mpi(ctx.q, q)
-        bn.set_mpi(ctx.d, d)
+        if bn.bitlen(d) <= (nbits + 1) /% 2 { skip }
+        bn.set_mpi(^ctx.p, p)!
+        bn.set_mpi(^ctx.q, q)!
+        bn.set_mpi(^ctx.d, d)!
         break
     }
-    n: bn.mul_mpi(ctx.p, ctx.q)
-    bn.set_mpi(ctx.n, n)
+    n: bn.mul_mpi(ctx.p, ctx.q)!
+    bn.set_mpi(^ctx.n, n)!
     ctx.len = bn.size(ctx.n)
-    crt: rsa_deduce_crt(ctx.p, ctx.q, ctx.d)
-    bn.set_mpi(ctx.dp, crt.dp)
-    bn.set_mpi(ctx.dq, crt.dq)
-    bn.set_mpi(ctx.qp, crt.qp)
-    rsa_check_privkey(ctx)
+    crt: rsa_deduce_crt(ctx.p, ctx.q, ctx.d)!
+    bn.set_mpi(^ctx.dp, crt.dp)!
+    bn.set_mpi(^ctx.dq, crt.dq)!
+    bn.set_mpi(^ctx.qp, crt.qp)!
+    rsa_check_privkey(ctx)!
     Ok(ctx)
 }
 
@@ -586,20 +615,20 @@ gen_key_core: fn<R: RNG>(rng: ^R, nbits: Int, exponent: Int) -> RSAContext RSAEr
 /// (mbedtls_rsa_public). Input shorter than len is no integer below n:
 /// PublicFailed(BadInput), as for one that is not below n.
 rsa_public: fn(ctx: ^RSAContext, input: [U8]) -> [U8] RSAError! {
-    if !rsa_check_context(ctx) -> return Err(.BadInput(None))
-    if input.len() < ctx.len -> return Err(.PublicFailed(Val(.BadInput)))
-    ^out: public_core(ctx, input) ?? return Err(.PublicFailed(Val(err)))
+    if !rsa_check_context(ctx) { return Err(.BadInput(None)) }
+    if input.len() < ctx.len { return Err(.PublicFailed(Val(.BadInput))) }
+    out: public_core(^ctx, input) !! return Err(.PublicFailed(Val(err)))
     Ok(out)
 }
 
 /// The range check reads t's limbs in constant time (below_modulus): the
 /// signature check of rsa_pkcs1_sign runs this on the signature just made.
 public_core: fn(ctx: ^RSAContext, input: [U8]) -> [U8] bn.MpiError! {
-    t: bn.read_binary(cipher.bytes_of(input, 0, ctx.len))
+    t: bn.read_binary(cipher.bytes_of(input, 0, ctx.len))!
     nl: ctx.n.p.len()
-    if t.p.len() > nl || !below_modulus(bn.limbs_of(t, nl), ctx.n.p, nl) -> return Err(.BadInput)
-    r: bn.exp_mod_unsafe(t, ctx.e, ctx.n, ctx.rn)
-    out: bn.write_binary(r, ctx.len)
+    if t.p.len() > nl || !below_modulus(bn.limbs_of(t, nl), ctx.n.p, nl) { return Err(.BadInput) }
+    r: bn.exp_mod_unsafe(t, ctx.e, ctx.n, ^ctx.rn)!
+    out: bn.write_binary(r, ctx.len)!
     Ok(out)
 }
 
@@ -612,48 +641,48 @@ public_core: fn(ctx: ^RSAContext, input: [U8]) -> [U8] bn.MpiError! {
 apply_crt: fn(tp: bn.Mpi, tq: bn.Mpi, ctx: ^RSAContext) -> bn.Mpi bn.MpiError! {
     pl: ctx.p.p.len()
     ql: ctx.q.p.len()
-    bn.mont_r2(ctx.rp, ctx.p)
+    bn.mont_r2(^ctx.rp, ctx.p)!
     // The output is allocated before any secret limb exists, so its
     // allocation failure leaves nothing behind.
     nl: ctx.n.p.len()
-    ^out: bn.zeros(nl)
+    ^out: bn.zeros(nl)!
     mm: bn.core_montmul_init(ctx.p.p)
     ^t: cipher.words(2 * pl + 1)
     ^tq_p: cipher.words(pl)
-    bn.core_mod_wide(tq_p, tq.p, tq.p.len(), ctx.p.p, pl, mm, ctx.rp.p, t)
+    bn.core_mod_wide(^tq_p, tq.p, tq.p.len(), ctx.p.p, pl, mm, ctx.rp.p, ^t)
     ^tp_w: bn.limbs_of(tp, pl)
     ^diff: cipher.words(pl)
-    bn.core_sub_mod(diff, tp_w, tq_p, ctx.p.p, pl)
+    bn.core_sub_mod(^diff, tp_w, tq_p, ctx.p.p, pl)
     ^qp_w: bn.limbs_of(ctx.qp, pl)
     ^h: cipher.words(pl)
-    bn.core_mul_mod(h, diff, qp_w, ctx.p.p, pl, mm, ctx.rp.p, t)
+    bn.core_mul_mod(^h, diff, qp_w, ctx.p.p, pl, mm, ctx.rp.p, ^t)
     // h q + tq <= (p - 1) q + q - 1 < n.
     wl: pl + ql
     ^wide: cipher.words(wl)
-    bn.core_mul(wide, h, pl, ctx.q.p, ql)
+    bn.core_mul(^wide, h, pl, ctx.q.p, ql)
     ^tq_w: bn.limbs_of(tq, wl)
     ^sum: cipher.words(wl)
-    _: bn.core_add(sum, wide, tq_w, wl)
-    loop i in 0..<(if wl < nl -> wl else -> nl) -> out.p[i] = sum[i]
-    cipher.wipe_words(t)
-    cipher.wipe_words(tq_p)
-    cipher.wipe_words(tp_w)
-    cipher.wipe_words(diff)
-    cipher.wipe_words(qp_w)
-    cipher.wipe_words(h)
-    cipher.wipe_words(wide)
-    cipher.wipe_words(tq_w)
-    cipher.wipe_words(sum)
+    _: bn.core_add(^sum, wide, tq_w, wl)
+    loop i in 0..<(if wl < nl { wl } else { nl }) { out.p[i] = sum[i] }
+    cipher.wipe_words(^t)
+    cipher.wipe_words(^tq_p)
+    cipher.wipe_words(^tp_w)
+    cipher.wipe_words(^diff)
+    cipher.wipe_words(^qp_w)
+    cipher.wipe_words(^h)
+    cipher.wipe_words(^wide)
+    cipher.wipe_words(^tq_w)
+    cipher.wipe_words(^sum)
     Ok(out)
 }
 
 /// Whether a gcd is 1, read in constant time. For a prime p it is 1 for
 /// every draw but a multiple of p, so the verdict is public: a failure is
 /// RNGFailed.
-gcd_is_one: fn(g: bn.Mpi) -> Bool Never! {
-    if g.s < 0 || g.p.len() == 0 -> return false
+gcd_is_one: fn(g: bn.Mpi) -> Bool {
+    if g.s < 0 || g.p.len() == 0 { return false }
     ^rest: U64{0}
-    loop i in 1..<g.p.len() -> rest |= g.p[i]
+    loop i in 1..<g.p.len() { rest |= g.p[i] }
     g.p[0] ~ U64{1} | rest == U64{0}
 }
 
@@ -663,15 +692,15 @@ gcd_is_one: fn(g: bn.Mpi) -> Bool Never! {
 /// of p and q; one draw below the public n needs neither, and a draw that is
 /// a multiple of p or q (odds near 2^-(bitlen(p) - 1)) fails as RNGFailed.
 gen_rand_with_inverse: fn<R: RNG>(ctx: ^RSAContext, rng: ^R) -> {a: bn.Mpi, b: bn.Mpi} RSAError! {
-    a: bn.random(1, ctx.n, rng)
-    ap: bn.mod_ct(a, ctx.p, ctx.rp)
-    gp: bn.gcd_modinv_odd(ap, ctx.p, true)
+    a: bn.random(1, ctx.n, ^rng)!
+    ap: bn.mod_ct(a, ctx.p, ^ctx.rp)!
+    gp: bn.gcd_modinv_odd(ap, ctx.p, true)!
     // Only a p that is not prime or a multiple of p has no inverse.
-    if !gcd_is_one(gp.g) -> return Err(.RNGFailed)
-    aq: bn.mod_ct(a, ctx.q, ctx.rq)
-    gq: bn.gcd_modinv_odd(aq, ctx.q, true)
-    if !gcd_is_one(gq.g) -> return Err(.RNGFailed)
-    b: apply_crt(gp.i, gq.i, ctx)
+    if !gcd_is_one(gp.g) { return Err(.RNGFailed) }
+    aq: bn.mod_ct(a, ctx.q, ^ctx.rq)!
+    gq: bn.gcd_modinv_odd(aq, ctx.q, true)!
+    if !gcd_is_one(gq.g) { return Err(.RNGFailed) }
+    b: apply_crt(gp.i, gq.i, ^ctx)!
     Ok({a: a, b: b})
 }
 
@@ -680,31 +709,31 @@ gen_rand_with_inverse: fn<R: RNG>(ctx: ^RSAContext, rng: ^R) -> {a: bn.Mpi, b: b
 /// 10).
 prepare_blinding: fn<R: RNG>(ctx: ^RSAContext, rng: ^R) RSAError! {
     if ctx.vf.p.len() != 0 {
-        bn.mont_r2(ctx.rn, ctx.n)
+        bn.mont_r2(^ctx.rn, ctx.n)!
         nl: ctx.n.p.len()
         mm: bn.core_montmul_init(ctx.n.p)
         ^t: cipher.words(2 * nl + 1)
         ^vi: bn.limbs_of(ctx.vi, nl)
         ^vf: bn.limbs_of(ctx.vf, nl)
         ^sq: cipher.words(nl)
-        bn.core_mul_mod(sq, vi, vi, ctx.n.p, nl, mm, ctx.rn.p, t)
-        cipher.wipe_words(ctx.vi.p)
+        bn.core_mul_mod(^sq, vi, vi, ctx.n.p, nl, mm, ctx.rn.p, ^t)
+        cipher.wipe_words(^ctx.vi.p)
         ctx.vi = bn.Mpi{s: 1, p: sq.copy()}
-        bn.core_mul_mod(sq, vf, vf, ctx.n.p, nl, mm, ctx.rn.p, t)
-        cipher.wipe_words(ctx.vf.p)
+        bn.core_mul_mod(^sq, vf, vf, ctx.n.p, nl, mm, ctx.rn.p, ^t)
+        cipher.wipe_words(^ctx.vf.p)
         ctx.vf = bn.Mpi{s: 1, p: sq.copy()}
-        cipher.wipe_words(t)
-        cipher.wipe_words(vi)
-        cipher.wipe_words(vf)
-        cipher.wipe_words(sq)
+        cipher.wipe_words(^t)
+        cipher.wipe_words(^vi)
+        cipher.wipe_words(^vf)
+        cipher.wipe_words(^sq)
         return
     }
-    pair: gen_rand_with_inverse(ctx, rng)
-    cipher.wipe_words(ctx.vf.p)
+    pair: gen_rand_with_inverse(^ctx, ^rng)!
+    cipher.wipe_words(^ctx.vf.p)
     ctx.vf = bn.copy_mpi_ct(pair.a)
     // vi = vf^-e mod n; pair.b already is vf^-1.
-    vi: bn.exp_mod(pair.b, ctx.e, ctx.n, ctx.rn)
-    cipher.wipe_words(ctx.vi.p)
+    vi: bn.exp_mod(pair.b, ctx.e, ctx.n, ^ctx.rn)!
+    cipher.wipe_words(^ctx.vi.p)
     ctx.vi = vi
 }
 
@@ -713,23 +742,23 @@ prepare_blinding: fn<R: RNG>(ctx: ^RSAContext, rng: ^R) RSAError! {
 unblind: fn(t: ^bn.Mpi, ctx: ^RSAContext) bn.MpiError! {
     nlimbs: ctx.n.p.len()
     mm: bn.core_montmul_init(ctx.n.p)
-    rr: bn.core_get_mont_r2_unsafe(ctx.n)
+    rr: bn.core_get_mont_r2_unsafe(ctx.n)!
     ^work: cipher.words(2 * nlimbs + 1)
-    bn.grow(t, nlimbs)
-    bn.grow(ctx.vf, nlimbs)
+    bn.grow(^t, nlimbs)!
+    bn.grow(^ctx.vf, nlimbs)!
     ^a: t.p.copy()
-    bn.core_to_mont_rep(t.p, a, ctx.n.p, nlimbs, mm, rr.p, work)
-    cipher.wipe_words(a)
+    bn.core_to_mont_rep(^t.p, a, ctx.n.p, nlimbs, mm, rr.p, ^work)
+    cipher.wipe_words(^a)
     ^b: t.p.copy()
-    bn.core_montmul(t.p, b, ctx.vf.p, nlimbs, ctx.n.p, nlimbs, mm, work)
-    cipher.wipe_words(b)
-    cipher.wipe_words(work)
+    bn.core_montmul(^t.p, b, ctx.vf.p, nlimbs, ctx.n.p, nlimbs, mm, ^work)
+    cipher.wipe_words(^b)
+    cipher.wipe_words(^work)
 }
 
 /// A bignum failure inside the private operation carries PRIVATE_FAILED;
 /// RSA errors pass unchanged.
-private_failed: fn(e: RSAError) -> RSAError Never! {
-    if e == .Mpi(m) -> return RSAError.PrivateFailed(Val(m))
+private_failed: fn(e: RSAError) -> RSAError {
+    if e == .Mpi(m) { return RSAError.PrivateFailed(Val(m)) }
     e.copy()
 }
 
@@ -738,39 +767,39 @@ private_failed: fn(e: RSAError) -> RSAError Never! {
 /// does not map back to the input (mbedtls_rsa_private). Input shorter than
 /// len is no integer below n: PrivateFailed(BadInput).
 rsa_private: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, input: [U8]) -> [U8] RSAError! {
-    if !rsa_check_context(ctx, is_priv: true) -> return Err(.BadInput(None))
-    if input.len() < ctx.len -> return Err(.PrivateFailed(Val(.BadInput)))
-    ^out: private_core(ctx, rng, input) ?? return Err(private_failed(err))
+    if !rsa_check_context(ctx, is_priv: true) { return Err(.BadInput(None)) }
+    if input.len() < ctx.len { return Err(.PrivateFailed(Val(.BadInput))) }
+    out: private_core(^ctx, ^rng, input) !! return Err(private_failed(err))
     Ok(out)
 }
 
 private_core: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, input: [U8]) -> [U8] RSAError! {
     nl: ctx.n.p.len()
     ^t0: cipher.words(nl)
-    bn.core_read_be(t0, nl, cipher.bytes_of(input, 0, ctx.len))
-    if !below_modulus(t0, ctx.n.p, nl) -> return Err(.Mpi(.BadInput))
+    bn.core_read_be(^t0, nl, cipher.bytes_of(input, 0, ctx.len))!
+    if !below_modulus(t0, ctx.n.p, nl) { return Err(.Mpi(.BadInput)) }
     // Blinding: t = t0 vi mod n.
-    prepare_blinding(ctx, rng)
-    bn.mont_r2(ctx.rn, ctx.n)
+    prepare_blinding(^ctx, ^rng)!
+    bn.mont_r2(^ctx.rn, ctx.n)!
     mm: bn.core_montmul_init(ctx.n.p)
-    ^t: bn.zeros(nl)
+    ^t: bn.zeros(nl)!
     ^work: cipher.words(2 * nl + 1)
     ^vi: bn.limbs_of(ctx.vi, nl)
-    bn.core_mul_mod(t.p, t0, vi, ctx.n.p, nl, mm, ctx.rn.p, work)
-    cipher.wipe_words(vi)
-    cipher.wipe_words(work)
+    bn.core_mul_mod(^t.p, t0, vi, ctx.n.p, nl, mm, ctx.rn.p, ^work)
+    cipher.wipe_words(^vi)
+    cipher.wipe_words(^work)
     // Exponent blinding: dp + (p - 1) r and dq + (q - 1) r'.
-    dp_blind: blind_exponent(ctx.p, ctx.dp, rng)
-    dq_blind: blind_exponent(ctx.q, ctx.dq, rng)
+    dp_blind: blind_exponent(ctx.p, ctx.dp, ^rng)!
+    dq_blind: blind_exponent(ctx.q, ctx.dq, ^rng)!
     // The CRT: tp = t^dp mod p, tq = t^dq mod q.
-    tp: bn.exp_mod(t, dp_blind, ctx.p, ctx.rp)
-    tq: bn.exp_mod(t, dq_blind, ctx.q, ctx.rq)
-    ^s: apply_crt(tp, tq, ctx)
+    tp: bn.exp_mod(t, dp_blind, ctx.p, ^ctx.rp)!
+    tq: bn.exp_mod(t, dq_blind, ctx.q, ^ctx.rq)!
+    ^s: apply_crt(tp, tq, ^ctx)!
     // Check the result against a fault in the computation.
-    check: bn.exp_mod(s, ctx.e, ctx.n, ctx.rn)
-    if !fault_check_passes(check, t, nl) -> return Err(.VerifyFailed)
-    unblind(s, ctx)
-    out: bn.write_binary(s, ctx.len)
+    check: bn.exp_mod(s, ctx.e, ctx.n, ^ctx.rn)!
+    if !fault_check_passes(check, t, nl) { return Err(.VerifyFailed) }
+    unblind(^s, ^ctx)!
+    out: bn.write_binary(s, ctx.len)!
     Ok(out)
 }
 
@@ -778,7 +807,7 @@ private_core: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, input: [U8]) -> [U8] RSAErro
 /// public, since s^e mod n gives it back from the output, but it is read the
 /// same way as the rest (mbedtls_mpi_cmp_mpi in mbedtls): the private
 /// operation's input, and the signature that rsa_pkcs1_sign checks.
-#Scrub(Secret) below_modulus: fn(t: [#Secret U64], n: [#Secret U64], limbs: Int) -> Bool Never! {
+#Scrub(Secret) below_modulus: fn(t: [#Secret U64], n: [#Secret U64], limbs: Int) -> Bool {
     bn.core_lt_ct(t, n, limbs) == U64{1}
 }
 
@@ -787,55 +816,55 @@ private_core: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, input: [U8]) -> [U8] RSAErro
 /// mbedtls_mpi_sub_int, mul_mpi and add_mpi run in variable time.
 blind_exponent: fn<R: RNG>(p: bn.Mpi, d: bn.Mpi, rng: ^R) -> bn.Mpi RSAError! {
     pl: p.p.len()
-    r: bn.fill_random(EXPONENT_BLINDING, rng)
+    r: bn.fill_random(EXPONENT_BLINDING, ^rng)!
     rl: r.p.len()
     wl: pl + rl
-    ^out: bn.zeros(wl)
+    ^out: bn.zeros(wl)!
     ^p1: cipher.words(pl)
-    _: bn.core_sub_int(p1, p.p, U64{1}, pl)
+    _: bn.core_sub_int(^p1, p.p, U64{1}, pl)
     ^prod: cipher.words(wl)
-    bn.core_mul(prod, p1, pl, r.p, rl)
+    bn.core_mul(^prod, p1, pl, r.p, rl)
     ^dw: bn.limbs_of(d, wl)
-    _: bn.core_add(out.p, prod, dw, wl)
-    cipher.wipe_words(p1)
-    cipher.wipe_words(prod)
-    cipher.wipe_words(dw)
+    _: bn.core_add(^out.p, prod, dw, wl)
+    cipher.wipe_words(^p1)
+    cipher.wipe_words(^prod)
+    cipher.wipe_words(^dw)
     Ok(out)
 }
 
 /// Whether the fault check's s^e mod n gave back the blinded input t, in
 /// one pass over all limbs. A mismatch means a fault in the computation and
 /// fails the operation, so the verdict is public.
-fault_check_passes: fn(check: bn.Mpi, t: bn.Mpi, limbs: Int) -> Bool Never! {
+fault_check_passes: fn(check: bn.Mpi, t: bn.Mpi, limbs: Int) -> Bool {
     ^a: bn.limbs_of(check, limbs)
     ^b: bn.limbs_of(t, limbs)
     ^diff: U64{0}
-    loop i in 0..<limbs -> diff |= a[i] ~ b[i]
-    cipher.wipe_words(a)
-    cipher.wipe_words(b)
+    loop i in 0..<limbs { diff |= a[i] ~ b[i] }
+    cipher.wipe_words(^a)
+    cipher.wipe_words(^b)
     diff == U64{0}
 }
 
 // ---------------------------------------------------------------------------
 // PKCS#1 v2.1 helpers.
 
-#Overflow(.Wrapping) next_byte: fn(b: U8) -> U8 Never! { b + U8{1} }
+next_byte: fn(b: U8) -> U8 { wrapping(b + U8{1}) }
 
 /// dst[off..<off + len] ^= MGF1(src) over md (mgf_mask). The counter
 /// increments its last byte only, as mbedtls's does.
-mgf_mask: fn(dst: ^[U8], off: Int, len: Int, src: [U8], md: hashes.Md) Never! {
+mgf_mask: fn(dst: ^[U8], off: Int, len: Int, src: [U8], md: hashes.Md) {
     hlen: hashes.md_size(md)
     ^counter: cipher.zero_bytes(4)
     ^at: off
     ^left: len
     loop left > 0 {
-        use_len: if left < hlen -> left else -> hlen
+        use_len: if left < hlen { left } else { hlen }
         ^h: hashes.hash_start(md)
-        hashes.hash_update(h, src)
-        hashes.hash_update(h, counter)
-        ^mask: hashes.hash_finish(h)
-        loop i in 0..<use_len -> dst[at + i] = dst[at + i] ~ mask[i]
-        core.crypto.wipe(mask)
+        hashes.hash_update(^h, src)
+        hashes.hash_update(^h, counter)
+        ^mask: hashes.hash_finish(^h)
+        loop i in 0..<use_len { dst[at + i] = dst[at + i] ~ mask[i] }
+        core.crypto.wipe(^mask)
         counter[3] = next_byte(counter[3])
         at += use_len
         left -= use_len
@@ -843,18 +872,18 @@ mgf_mask: fn(dst: ^[U8], off: Int, len: Int, src: [U8], md: hashes.Md) Never! {
 }
 
 /// Hash(0x00 * 8 || hash || salt) (hash_mprime; RFC 8017 9.1.1 steps 5, 6).
-hash_mprime: fn(hash: [U8], salt: [U8], md: hashes.Md) -> [U8] Never! {
+hash_mprime: fn(hash: [U8], salt: [U8], md: hashes.Md) -> [U8] {
     ^h: hashes.hash_start(md)
-    hashes.hash_update(h, cipher.zero_bytes(8))
-    hashes.hash_update(h, hash)
-    hashes.hash_update(h, salt)
-    out: hashes.hash_finish(h)
+    hashes.hash_update(^h, cipher.zero_bytes(8))
+    hashes.hash_update(^h, hash)
+    hashes.hash_update(^h, salt)
+    out: hashes.hash_finish(^h)
     out
 }
 
 /// Copy src into dst at `at`.
-put_bytes: fn(dst: ^[U8], at: Int, src: [U8]) Never! {
-    loop i in 0..<src.len() -> dst[at + i] = src[i]
+put_bytes: fn(dst: ^[U8], at: Int, src: [U8]) {
+    loop i in 0..<src.len() { dst[at + i] = src[i] }
 }
 
 // ---------------------------------------------------------------------------
@@ -867,29 +896,29 @@ rsa_rsaes_oaep_encrypt: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, label: [U8], input
     hlen: hashes.md_size(md)
     olen: ctx.len
     ilen: input.len()
-    if olen < ilen + 2 * hlen + 2 -> return Err(.BadInput(None))
+    if olen < ilen + 2 * hlen + 2 { return Err(.BadInput(None)) }
     ^out: cipher.zero_bytes(olen)
     ^seed: cipher.zero_bytes(hlen)
-    if !rng.fill(seed) -> return Err(.RNGFailed)
-    put_bytes(out, 1, seed)
-    core.crypto.wipe(seed)
+    if !rng.fill(^seed) { return Err(.RNGFailed) }
+    put_bytes(^out, 1, seed)
+    core.crypto.wipe(^seed)
     // DB = lHash || PS || 0x01 || M.
     lhash: hashes.hash(md, label)
-    put_bytes(out, 1 + hlen, lhash)
+    put_bytes(^out, 1 + hlen, lhash)
     out[olen - ilen - 1] = U8{1}
-    put_bytes(out, olen - ilen, input)
+    put_bytes(^out, olen - ilen, input)
     // maskedDB, then maskedSeed.
     ^seed_part: cipher.bytes_of(out, 1, hlen)
-    mgf_mask(out, hlen + 1, olen - hlen - 1, seed_part, md)
-    core.crypto.wipe(seed_part)
+    mgf_mask(^out, hlen + 1, olen - hlen - 1, seed_part, md)
+    core.crypto.wipe(^seed_part)
     ^db_part: cipher.bytes_of(out, hlen + 1, olen - hlen - 1)
-    mgf_mask(out, 1, hlen, db_part, md)
-    core.crypto.wipe(db_part)
-    sealed: rsa_public(ctx, out) ?? {
-        core.crypto.wipe(out)
+    mgf_mask(^out, 1, hlen, db_part, md)
+    core.crypto.wipe(^db_part)
+    sealed: rsa_public(^ctx, out) !! {
+        core.crypto.wipe(^out)
         return Err(err)
     }
-    core.crypto.wipe(out)
+    core.crypto.wipe(^out)
     Ok(sealed)
 }
 
@@ -899,7 +928,7 @@ rsa_rsaes_oaep_encrypt: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, label: [U8], input
 rsa_rsaes_pkcs1_v15_encrypt: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, input: [U8]) -> [U8] RSAError! {
     olen: ctx.len
     ilen: input.len()
-    if olen < ilen + 11 -> return Err(.BadInput(None))
+    if olen < ilen + 11 { return Err(.BadInput(None)) }
     nb_pad: olen - 3 - ilen
     ^out: cipher.zero_bytes(olen)
     out[1] = U8{RSA_CRYPT}
@@ -907,32 +936,32 @@ rsa_rsaes_pkcs1_v15_encrypt: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, input: [U8]) 
     loop i in 0..<nb_pad {
         ^rng_dl: 100
         loop {
-            if !rng.fill(one) -> return Err(.RNGFailed)
+            if !rng.fill(^one) { return Err(.RNGFailed) }
             rng_dl -= 1
-            if !pad_draw_rejected(one[0]) || rng_dl == 0 -> break
+            if !pad_draw_rejected(one[0]) || rng_dl == 0 { break }
         }
-        if pad_draw_rejected(one[0]) -> return Err(.RNGFailed)
+        if pad_draw_rejected(one[0]) { return Err(.RNGFailed) }
         out[2 + i] = one[0]
     }
-    put_bytes(out, olen - ilen, input)
-    sealed: rsa_public(ctx, out) ?? {
-        core.crypto.wipe(out)
+    put_bytes(^out, olen - ilen, input)
+    sealed: rsa_public(^ctx, out) !! {
+        core.crypto.wipe(^out)
         return Err(err)
     }
-    core.crypto.wipe(out)
+    core.crypto.wipe(^out)
     Ok(sealed)
 }
 
 /// Whether a padding byte drawn for PKCS#1 v1.5 encryption is zero, which
 /// the padding cannot hold: that draw is thrown away and redrawn, so the
 /// answer tells nothing of the padding kept or the message.
-#Scrub(Secret) pad_draw_rejected: fn(b: #Secret U8) -> Bool Never! { b == (U8{0}) }
+#Scrub(Secret) pad_draw_rejected: fn(b: #Secret U8) -> Bool { b == (U8{0}) }
 
 /// Encrypt with the context's padding (mbedtls_rsa_pkcs1_encrypt); OAEP
 /// with an empty label.
 rsa_pkcs1_encrypt: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, input: [U8]) -> [U8] RSAError! {
-    if ctx.padding == .PKCSV15 -> return rsa_rsaes_pkcs1_v15_encrypt(ctx, rng, input)
-    rsa_rsaes_oaep_encrypt(ctx, rng, [U8]{}, input)
+    if ctx.padding == .PKCSV15 { return rsa_rsaes_pkcs1_v15_encrypt(^ctx, ^rng, input)! }
+    rsa_rsaes_oaep_encrypt(^ctx, ^rng, [U8]{}, input)!
 }
 
 // ---------------------------------------------------------------------------
@@ -943,18 +972,18 @@ rsa_pkcs1_encrypt: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, input: [U8]) -> [U8] RS
 /// its verdict shows, as one InvalidPadding or, for a good padding whose
 /// message is longer than `output_max_len`, OutputTooLarge.
 rsa_rsaes_oaep_decrypt: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, label: [U8], input: [U8], output_max_len: Int) -> [U8] RSAError! {
-    if ctx.padding != .PKCSV21 -> return Err(.BadInput(None))
+    if ctx.padding != .PKCSV21 { return Err(.BadInput(None)) }
     ilen: ctx.len
-    if ilen < 16 || ilen > MPI_MAX_SIZE -> return Err(.BadInput(None))
+    if ilen < 16 || ilen > MPI_MAX_SIZE { return Err(.BadInput(None)) }
     md: ctx.hash_id ?? return Err(.BadInput(None))
     hlen: hashes.md_size(md)
-    if 2 * hlen + 2 > ilen -> return Err(.BadInput(None))
-    ^buf: rsa_private(ctx, rng, input) ?? return Err(err)
+    if 2 * hlen + 2 > ilen { return Err(.BadInput(None)) }
+    ^buf: rsa_private(^ctx, ^rng, input) !! return Err(err)
     ^lhash: hashes.hash(md, label)
-    ^decoded: rsaes_oaep_unpadding(buf, md, lhash, output_max_len)
-    core.crypto.wipe(lhash)
-    core.crypto.wipe(buf)
-    out: unpadded_message(decoded) ?? return Err(err)
+    ^decoded: rsaes_oaep_unpadding(^buf, md, lhash, output_max_len)
+    core.crypto.wipe(^lhash)
+    core.crypto.wipe(^buf)
+    out: unpadded_message(^decoded) !! return Err(err)
     Ok(out)
 }
 
@@ -966,18 +995,18 @@ rsa_rsaes_oaep_decrypt: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, label: [U8], input
 /// padding are U64 words, each step `wrapping`, so that no overflow check
 /// branches on them. `lhash` is the label's hash; the most a message can
 /// be is min(output_max_len, ilen - 2 hlen - 2).
-rsaes_oaep_unpadding: fn(buf: ^[U8], md: hashes.Md, lhash: [U8], output_max_len: Int) -> V15Unpadded Never! {
+rsaes_oaep_unpadding: fn(buf: ^[U8], md: hashes.Md, lhash: [U8], output_max_len: Int) -> V15Unpadded {
     ilen: buf.len()
     hlen: hashes.md_size(md)
     // The seed's mask comes from maskedDB, then DB's from the seed.
     ^db_part: cipher.bytes_of(buf, hlen + 1, ilen - hlen - 1)
-    mgf_mask(buf, 1, hlen, db_part, md)
-    core.crypto.wipe(db_part)
+    mgf_mask(^buf, 1, hlen, db_part, md)
+    core.crypto.wipe(^db_part)
     ^seed_part: cipher.bytes_of(buf, 1, hlen)
-    mgf_mask(buf, hlen + 1, ilen - hlen - 1, seed_part, md)
-    core.crypto.wipe(seed_part)
+    mgf_mask(^buf, hlen + 1, ilen - hlen - 1, seed_part, md)
+    core.crypto.wipe(^seed_part)
     room: ilen - 2 * hlen - 2
-    plaintext_max_size: if output_max_len > room -> room else -> output_max_len
+    plaintext_max_size: if output_max_len > room { room } else { output_max_len }
     max_size: U64{plaintext_max_size}
     // 0x00 || seed || lHash' || PS || 0x01 || M with lHash' = lHash and PS
     // all zeros.
@@ -1004,11 +1033,11 @@ rsaes_oaep_unpadding: fn(buf: ^[U8], md: hashes.Md, lhash: [U8], output_max_len:
     too_large: ctime.uint_gt(plaintext_size, max_size)
     // Zero what is about to be copied out when it must not be; copy the
     // same bytes from the same place either way.
-    ctime.zeroize_if(ctime.bool_or(bad, too_large), buf, start, ilen - start)
+    ctime.zeroize_if(ctime.bool_or(bad, too_large), ^buf, start, ilen - start)
     plaintext_size = ctime.select(too_large, max_size, plaintext_size)
     // Move the message to start plaintext_max_size bytes from the end with
     // an access pattern independent of its size.
-    ctime.memmove_left(buf, ilen - plaintext_max_size, plaintext_max_size, wrapping(max_size - plaintext_size))
+    ctime.memmove_left(^buf, ilen - plaintext_max_size, plaintext_max_size, wrapping(max_size - plaintext_size))
     out: cipher.bytes_of(buf, ilen - plaintext_max_size, plaintext_max_size)
     V15Unpadded{out: out, olen: plaintext_size, bad: bad, too_large: too_large}
 }
@@ -1021,23 +1050,23 @@ unpadded_message: fn(decoded: ^V15Unpadded) -> [U8] RSAError! {
     bad: unpadding_bad(decoded.bad.mask)
     too_large: unpadding_bad(decoded.too_large.mask)
     if bad || too_large {
-        core.crypto.wipe(decoded.out)
-        if bad -> return Err(.InvalidPadding)
+        core.crypto.wipe(^decoded.out)
+        if bad { return Err(.InvalidPadding) }
         return Err(.OutputTooLarge)
     }
     out: cipher.bytes_of(decoded.out, 0, unpadded_len(decoded.olen))
-    core.crypto.wipe(decoded.out)
+    core.crypto.wipe(^decoded.out)
     Ok(out)
 }
 
 /// An unpadding's verdict, revealed once the whole block is decoded, as
 /// mbedtls returns it.
-#Scrub(Secret) unpadding_bad: fn(mask: #Secret U64) -> Bool Never! { ctime.cond_is_true(mask) }
+#Scrub(Secret) unpadding_bad: fn(mask: #Secret U64) -> Bool { ctime.cond_is_true(mask) }
 
 /// The length of a message an unpadding hands out, revealed once its
 /// verdict is good: the caller is handed that many bytes. It is below the
 /// modulus length, so the U32 holds it whole.
-unpadded_len: fn(olen: U64) -> Int Never! { Int{wrapping(U32{olen})} }
+unpadded_len: fn(olen: U64) -> Int { Int{wrapping(U32{olen})} }
 
 /// The decoded block of rsaes_pkcs1_v15_unpadding or rsaes_oaep_unpadding:
 /// `out` holds plaintext_max_size bytes whose first olen are the message;
@@ -1056,35 +1085,35 @@ V15Unpadded: struct {
 /// overwritten. plaintext_max_size is min(output_max_len, ilen - 11). The
 /// counts that depend on the padding are U64 words, which wrap instead of
 /// branching on an overflow as an Int does.
-#Overflow(.Wrapping) rsaes_pkcs1_v15_unpadding: fn(input: ^[U8], output_max_len: Int) -> V15Unpadded Never! {
+rsaes_pkcs1_v15_unpadding: fn(input: ^[U8], output_max_len: Int) -> V15Unpadded {
     ilen: input.len()
-    plaintext_max_size: if output_max_len > ilen - 11 -> ilen - 11 else -> output_max_len
-    max_size: U64{plaintext_max_size}
+    plaintext_max_size: if output_max_len > ilen - 11 { ilen - 11 } else { output_max_len }
+    max_size: wrapping(U64{plaintext_max_size})
     // 0x00 || 0x02 || PS || 0x00 with at least 8 nonzero bytes of PS.
     ^bad: ctime.cond_of(U64{input[0]})
-    bad = ctime.bool_or(bad, ctime.uint_ne(U64{input[1]}, U64{RSA_CRYPT}))
+    bad = ctime.bool_or(bad, ctime.uint_ne(U64{input[1]}, wrapping(U64{RSA_CRYPT})))
     // Read the whole buffer; pad_count counts the bytes before the first 0.
     ^pad_done: ctime.ct_false()
     ^pad_count: U64{0}
     loop i in 2..<ilen {
         found: ctime.uint_eq(U64{input[i]}, U64{0})
         pad_done = ctime.bool_or(pad_done, found)
-        pad_count += ctime.if_else_0(ctime.bool_not(pad_done), U64{1})
+        pad_count = wrapping(pad_count + ctime.if_else_0(ctime.bool_not(pad_done), U64{1}))
     }
     bad = ctime.bool_or(bad, ctime.bool_not(pad_done))
     bad = ctime.bool_or(bad, ctime.uint_gt(U64{8}, pad_count))
     // A bad padding claims the largest message that fits, so the size
     // does not tell; ilen - pad_count - 3 is garbage only when the padding
     // is bad, where it is never selected.
-    ^plaintext_size: ctime.select(bad, max_size, U64{ilen} - pad_count - U64{3})
+    ^plaintext_size: ctime.select(bad, max_size, wrapping(wrapping(wrapping(U64{ilen}) - pad_count) - U64{3}))
     too_large: ctime.uint_gt(plaintext_size, max_size)
     // Zero what is about to be copied out when it must not be; copy the
     // same bytes from the same place either way.
-    ctime.zeroize_if(ctime.bool_or(bad, too_large), input, 11, ilen - 11)
+    ctime.zeroize_if(ctime.bool_or(bad, too_large), ^input, 11, ilen - 11)
     plaintext_size = ctime.select(too_large, max_size, plaintext_size)
     // Move the message to start plaintext_max_size bytes from the end with
     // an access pattern independent of its size.
-    ctime.memmove_left(input, ilen - plaintext_max_size, plaintext_max_size, max_size - plaintext_size)
+    ctime.memmove_left(^input, ilen - plaintext_max_size, plaintext_max_size, wrapping(max_size - plaintext_size))
     out: cipher.bytes_of(input, ilen - plaintext_max_size, plaintext_max_size)
     V15Unpadded{out: out, olen: plaintext_size, bad: bad, too_large: too_large}
 }
@@ -1092,12 +1121,12 @@ V15Unpadded: struct {
 /// RSAES-PKCS1-v1_5-DECRYPT (mbedtls_rsa_rsaes_pkcs1_v15_decrypt).
 rsa_rsaes_pkcs1_v15_decrypt: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, input: [U8], output_max_len: Int) -> [U8] RSAError! {
     ilen: ctx.len
-    if ctx.padding != .PKCSV15 -> return Err(.BadInput(None))
-    if ilen < 16 || ilen > MPI_MAX_SIZE -> return Err(.BadInput(None))
-    ^buf: rsa_private(ctx, rng, input) ?? return Err(err)
-    ^decoded: rsaes_pkcs1_v15_unpadding(buf, output_max_len)
-    core.crypto.wipe(buf)
-    out: unpadded_message(decoded) ?? return Err(err)
+    if ctx.padding != .PKCSV15 { return Err(.BadInput(None)) }
+    if ilen < 16 || ilen > MPI_MAX_SIZE { return Err(.BadInput(None)) }
+    ^buf: rsa_private(^ctx, ^rng, input) !! return Err(err)
+    ^decoded: rsaes_pkcs1_v15_unpadding(^buf, output_max_len)
+    core.crypto.wipe(^buf)
+    out: unpadded_message(^decoded) !! return Err(err)
     Ok(out)
 }
 
@@ -1105,9 +1134,9 @@ rsa_rsaes_pkcs1_v15_decrypt: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, input: [U8], 
 /// with an empty label.
 rsa_pkcs1_decrypt: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, input: [U8], output_max_len: Int) -> [U8] RSAError! {
     if ctx.padding == .PKCSV15 {
-        return rsa_rsaes_pkcs1_v15_decrypt(ctx, rng, input, output_max_len)
+        return rsa_rsaes_pkcs1_v15_decrypt(^ctx, ^rng, input, output_max_len)!
     }
-    rsa_rsaes_oaep_decrypt(ctx, rng, [U8]{}, input, output_max_len)
+    rsa_rsaes_oaep_decrypt(^ctx, ^rng, [U8]{}, input, output_max_len)!
 }
 
 /// A PKCS#1 v1.5 decryption to a fixed length with implicit rejection:
@@ -1128,10 +1157,10 @@ V15Fixed: struct {
 /// padding's verdict instead, as PKCS#1 does.
 rsa_rsaes_pkcs1_v15_decrypt_fixed: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, input: [U8], len: Int) -> V15Fixed RSAError! {
     ilen: ctx.len
-    if ctx.padding != .PKCSV15 -> return Err(.BadInput(None))
-    if ilen < 16 || ilen > MPI_MAX_SIZE || len < 1 || len > ilen - 11 -> return Err(.BadInput(None))
-    ^buf: rsa_private(ctx, rng, input) ?? return Err(err)
-    Ok(v15_fixed_of_block(buf, len))
+    if ctx.padding != .PKCSV15 { return Err(.BadInput(None)) }
+    if ilen < 16 || ilen > MPI_MAX_SIZE || len < 1 || len > ilen - 11 { return Err(.BadInput(None)) }
+    ^buf: rsa_private(^ctx, ^rng, input) !! return Err(err)
+    Ok(v15_fixed_of_block(^buf, len))
 }
 
 /// The part of rsa_rsaes_pkcs1_v15_decrypt_fixed after the private
@@ -1139,14 +1168,14 @@ rsa_rsaes_pkcs1_v15_decrypt_fixed: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, input: 
 /// exactly `len` bytes, with the verdict in `bad`. The private operation's
 /// own time is the same for every block, so a timing of this part alone
 /// sees the padding's verdict without the modular exponentiation's noise.
-priv v15_fixed_of_block: fn(buf: ^[U8], len: Int) -> V15Fixed Never! {
-    ^decoded: rsaes_pkcs1_v15_unpadding(buf, len)
-    core.crypto.wipe(buf)
+priv v15_fixed_of_block: fn(buf: ^[U8], len: Int) -> V15Fixed {
+    ^decoded: rsaes_pkcs1_v15_unpadding(^buf, len)
+    core.crypto.wipe(^buf)
     // The unpadding keeps len bytes: the message, when it is that long and
     // the padding is good, else zeros (a bad padding or a longer message)
     // or a shorter message, moved to the front.
     bad: ctime.bool_or(ctime.bool_or(decoded.bad, decoded.too_large), ctime.uint_ne(decoded.olen, U64{len}))
-    ctime.zeroize_if(bad, decoded.out, 0, len)
+    ctime.zeroize_if(bad, ^decoded.out, 0, len)
     V15Fixed{out: decoded.out, bad: bad}
 }
 
@@ -1160,7 +1189,7 @@ DecomposedRet: struct {
 /// output_too_large_in move into `problem` as their `_out` codes and leave
 /// `ret` 0; any other code stays in `ret` (mbedtls_rsa_decrypt_decompose_ret).
 /// Codes are mbedtls's, zero or negative.
-rsa_decrypt_decompose_ret: fn(invalid_padding_in: Int, invalid_padding_out: Int, output_too_large_in: Int, output_too_large_out: Int, combined_ret: Int) -> DecomposedRet Never! {
+rsa_decrypt_decompose_ret: fn(invalid_padding_in: Int, invalid_padding_out: Int, output_too_large_in: Int, output_too_large_out: Int, combined_ret: Int) -> DecomposedRet {
     ^problem: 0
     ^ret: combined_ret
     invalid_padding: ctime.uint_eq(U64{0 - ret}, U64{0 - invalid_padding_in})
@@ -1176,8 +1205,8 @@ rsa_decrypt_decompose_ret: fn(invalid_padding_in: Int, invalid_padding_out: Int,
 // Signatures.
 
 /// The digest length check of a signature: a given md fixes the hash length.
-hash_matches: fn(md: hashes.Md?, hash: [U8]) -> Bool Never! {
-    if md == .Val(m) -> return hash.len() == hashes.md_size(m)
+hash_matches: fn(md: hashes.Md?, hash: [U8]) -> Bool {
+    if md == .Val(m) { return hash.len() == hashes.md_size(m) }
     true
 }
 
@@ -1186,15 +1215,15 @@ hash_matches: fn(md: hashes.Md?, hash: [U8]) -> Bool Never! {
 /// hash use the context's hash, else md.
 pss_sign_core: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, md: hashes.Md?, hash: [U8], saltlen: Int) -> [U8] RSAError! {
     olen: ctx.len
-    if !hash_matches(md, hash) -> return Err(.BadInput(None))
-    hash_id: ctx.hash_id ?? md ?? return Err(.BadInput(None))
+    if !hash_matches(md, hash) { return Err(.BadInput(None)) }
+    hash_id: ctx.hash_id.copy() ?? md.copy() ?? return Err(.BadInput(None))
     hlen: hashes.md_size(hash_id)
     if saltlen != SALT_LEN_ANY && (saltlen < 0 || saltlen + hlen + 2 > olen) {
         return Err(.BadInput(None))
     }
     // SALT_LEN_ANY takes the hash length if it fits (FIPS 186-4 5.5 (e)),
     // else the most that does, but at least hlen - 2.
-    if saltlen == SALT_LEN_ANY && olen < hlen + (hlen - 2) + 2 -> return Err(.BadInput(None))
+    if saltlen == SALT_LEN_ANY && olen < hlen + (hlen - 2) + 2 { return Err(.BadInput(None)) }
     slen: if {
         saltlen != SALT_LEN_ANY -> saltlen
         olen >= hlen + hlen + 2 -> hlen
@@ -1207,44 +1236,44 @@ pss_sign_core: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, md: hashes.Md?, hash: [U8],
     sig[p] = U8{0x01}
     p += 1
     ^salt: cipher.zero_bytes(slen)
-    if !rng.fill(salt) -> return Err(.RNGFailed)
-    put_bytes(sig, p, salt)
+    if !rng.fill(^salt) { return Err(.RNGFailed) }
+    put_bytes(^sig, p, salt)
     p += slen
-    ^h: hash_mprime(hash, salt, hash_id)
-    put_bytes(sig, p, h)
+    h: hash_mprime(hash, salt, hash_id)
+    put_bytes(^sig, p, h)
     // With msb a multiple of 8 the encoding starts one byte in.
-    offset: if msb %% 8 == 0 -> 1 else -> 0
-    mgf_mask(sig, offset, olen - hlen - 1 - offset, h, hash_id)
+    offset: if msb %% 8 == 0 { 1 } else { 0 }
+    mgf_mask(^sig, offset, olen - hlen - 1 - offset, h, hash_id)
     sig[0] = sig[0] & U8{0xFF >> (olen * 8 - msb)}
     p += hlen
     sig[p] = U8{0xBC}
-    signed: rsa_private(ctx, rng, sig) ?? {
-        core.crypto.wipe(sig)
-        core.crypto.wipe(salt)
+    signed: rsa_private(^ctx, ^rng, sig) !! {
+        core.crypto.wipe(^sig)
+        core.crypto.wipe(^salt)
         return Err(err)
     }
-    core.crypto.wipe(sig)
-    core.crypto.wipe(salt)
+    core.crypto.wipe(^sig)
+    core.crypto.wipe(^salt)
     Ok(signed)
 }
 
 /// RSASSA-PSS-SIGN with the largest salt that fits, whatever the padding
 /// mode (mbedtls_rsa_rsassa_pss_sign_no_mode_check).
 rsa_rsassa_pss_sign_no_mode_check: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, md: hashes.Md?, hash: [U8]) -> [U8] RSAError! {
-    pss_sign_core(ctx, rng, md, hash, SALT_LEN_ANY)
+    pss_sign_core(^ctx, ^rng, md, hash, SALT_LEN_ANY)!
 }
 
 /// RSASSA-PSS-SIGN with salt length `saltlen` or SALT_LEN_ANY on a v2.1
 /// context (mbedtls_rsa_rsassa_pss_sign_ext).
 rsa_rsassa_pss_sign_ext: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, md: hashes.Md?, hash: [U8], saltlen: Int) -> [U8] RSAError! {
-    if ctx.padding != .PKCSV21 -> return Err(.BadInput(None))
-    if ctx.hash_id == None && md == None -> return Err(.BadInput(None))
-    pss_sign_core(ctx, rng, md, hash, saltlen)
+    if ctx.padding != .PKCSV21 { return Err(.BadInput(None)) }
+    if ctx.hash_id == None && md == None { return Err(.BadInput(None)) }
+    pss_sign_core(^ctx, ^rng, md, hash, saltlen)!
 }
 
 /// RSASSA-PSS-SIGN with the largest salt that fits (mbedtls_rsa_rsassa_pss_sign).
 rsa_rsassa_pss_sign: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, md: hashes.Md?, hash: [U8]) -> [U8] RSAError! {
-    rsa_rsassa_pss_sign_ext(ctx, rng, md, hash, SALT_LEN_ANY)
+    rsa_rsassa_pss_sign_ext(^ctx, ^rng, md, hash, SALT_LEN_ANY)!
 }
 
 /// EMSA-PKCS1-v1_5 of `hash` into dst_len bytes: 0x00 0x01, 0xFF padding of
@@ -1258,23 +1287,23 @@ rsassa_pkcs1_v15_encode: fn(md: hashes.Md?, hash: [U8], dst_len: Int) -> [U8] RS
     if md == {
         .Val(m) -> {
             oid = oids.oid_by_md(m)
-            if hashlen != hashes.md_size(m) -> return Err(.BadInput(None))
-            if 8 + hashlen + oid.len() >= 0x80 -> return Err(.BadInput(None))
-            if nb_pad < 10 + hashlen + oid.len() -> return Err(.BadInput(None))
+            if hashlen != hashes.md_size(m) { return Err(.BadInput(None)) }
+            if 8 + hashlen + oid.len() >= 0x80 { return Err(.BadInput(None)) }
+            if nb_pad < 10 + hashlen + oid.len() { return Err(.BadInput(None)) }
             nb_pad -= 10 + hashlen + oid.len()
         }
         .None -> {
-            if nb_pad < hashlen -> return Err(.BadInput(None))
+            if nb_pad < hashlen { return Err(.BadInput(None)) }
             nb_pad -= hashlen
         }
     }
     // The header and the delimiter take 3 bytes, the padding at least 8.
-    if nb_pad < 3 + 8 -> return Err(.BadInput(None))
+    if nb_pad < 3 + 8 { return Err(.BadInput(None)) }
     nb_pad -= 3
     ^dst: [U8]{}
     dst.push(U8{0})
     dst.push(U8{RSA_SIGN})
-    loop _ in 0..<nb_pad -> dst.push(U8{0xFF})
+    loop _ in 0..<nb_pad { dst.push(U8{0xFF}) }
     dst.push(U8{0})
     if md != None {
         // SEQUENCE { SEQUENCE { OID, NULL }, OCTET STRING hash }.
@@ -1285,28 +1314,28 @@ rsassa_pkcs1_v15_encode: fn(md: hashes.Md?, hash: [U8], dst_len: Int) -> [U8] RS
         dst.push(U8{0x04 + oid.len()})
         dst.push(U8{asn1.ASN1_OID})
         dst.push(U8{oid.len()})
-        loop b in oid -> dst.push(b)
+        loop b in oid { dst.push(b) }
         dst.push(U8{asn1.ASN1_NULL})
         dst.push(U8{0})
         dst.push(U8{asn1.ASN1_OCTET_STRING})
         dst.push(U8{hashlen})
     }
-    loop b in hash -> dst.push(b)
+    loop b in hash { dst.push(b) }
     Ok(dst)
 }
 
 /// RSASSA-PKCS1-v1_5-SIGN, checked with the public operation against
 /// Lenstra's CRT fault attack (mbedtls_rsa_rsassa_pkcs1_v15_sign).
 rsa_rsassa_pkcs1_v15_sign: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, md: hashes.Md?, hash: [U8]) -> [U8] RSAError! {
-    if ctx.padding != .PKCSV15 -> return Err(.BadInput(None))
-    ^encoded: rsassa_pkcs1_v15_encode(md, hash, ctx.len) ?? return Err(err)
-    ^sig_try: rsa_private(ctx, rng, encoded) ?? return Err(err)
-    ^verif: rsa_public(ctx, sig_try) ?? return Err(err)
+    if ctx.padding != .PKCSV15 { return Err(.BadInput(None)) }
+    ^encoded: rsassa_pkcs1_v15_encode(md, hash, ctx.len) !! return Err(err)
+    ^sig_try: rsa_private(^ctx, ^rng, encoded) !! return Err(err)
+    ^verif: rsa_public(^ctx, sig_try) !! return Err(err)
     differ: ctime.memcmp(verif, 0, encoded, 0, ctx.len)
-    core.crypto.wipe(verif)
-    core.crypto.wipe(encoded)
+    core.crypto.wipe(^verif)
+    core.crypto.wipe(^encoded)
     if differ != 0 {
-        core.crypto.wipe(sig_try)
+        core.crypto.wipe(^sig_try)
         return Err(.PrivateFailed(None))
     }
     Ok(sig_try)
@@ -1314,66 +1343,66 @@ rsa_rsassa_pkcs1_v15_sign: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, md: hashes.Md?,
 
 /// Sign with the context's padding (mbedtls_rsa_pkcs1_sign).
 rsa_pkcs1_sign: fn<R: RNG>(ctx: ^RSAContext, rng: ^R, md: hashes.Md?, hash: [U8]) -> [U8] RSAError! {
-    if ctx.padding == .PKCSV15 -> return rsa_rsassa_pkcs1_v15_sign(ctx, rng, md, hash)
-    rsa_rsassa_pss_sign(ctx, rng, md, hash)
+    if ctx.padding == .PKCSV15 { return rsa_rsassa_pkcs1_v15_sign(^ctx, ^rng, md, hash)! }
+    rsa_rsassa_pss_sign(^ctx, ^rng, md, hash)!
 }
 
 /// RSASSA-PSS-VERIFY with MGF1 over mgf1_hash_id and salt length
 /// expected_salt_len or SALT_LEN_ANY (mbedtls_rsa_rsassa_pss_verify_ext).
 rsa_rsassa_pss_verify_ext: fn(ctx: ^RSAContext, md: hashes.Md?, hash: [U8], mgf1_hash_id: hashes.Md?, expected_salt_len: Int, sig: [U8]) RSAError! {
     ^siglen: ctx.len
-    if siglen < 16 || siglen > MPI_MAX_SIZE -> return Err(.BadInput(None))
-    ^buf: rsa_public(ctx, sig) ?? return Err(err)
-    if buf[siglen - 1] != (U8{0xBC}) -> return Err(.InvalidPadding)
-    if !hash_matches(md, hash) -> return Err(.BadInput(None))
-    mgf: mgf1_hash_id ?? return Err(.BadInput(None))
+    if siglen < 16 || siglen > MPI_MAX_SIZE { return Err(.BadInput(None)) }
+    ^buf: rsa_public(^ctx, sig) !! return Err(err)
+    if buf[siglen - 1] != (U8{0xBC}) { return Err(.InvalidPadding) }
+    if !hash_matches(md, hash) { return Err(.BadInput(None)) }
+    mgf: mgf1_hash_id.copy() ?? return Err(.BadInput(None))
     hlen: hashes.md_size(mgf)
     // EMSA-PSS decodes from bitlen(n) - 1 bits: the bits above are zero.
     msb: bn.bitlen(ctx.n) - 1
-    if (Int{buf[0]}) >> (8 - siglen * 8 + msb) != 0 -> return Err(.BadInput(None))
+    if (Int{buf[0]}) >> (8 - siglen * 8 + msb) != 0 { return Err(.BadInput(None)) }
     ^p: 0
     if msb %% 8 == 0 {
         p = 1
         siglen -= 1
     }
-    if siglen < hlen + 2 -> return Err(.BadInput(None))
+    if siglen < hlen + 2 { return Err(.BadInput(None)) }
     hash_start: p + siglen - hlen - 1
-    ^h_part: cipher.bytes_of(buf, hash_start, hlen)
-    mgf_mask(buf, p, siglen - hlen - 1, h_part, mgf)
+    h_part: cipher.bytes_of(buf, hash_start, hlen)
+    mgf_mask(^buf, p, siglen - hlen - 1, h_part, mgf)
     buf[0] = buf[0] & U8{0xFF >> (siglen * 8 - msb)}
-    loop p < hash_start - 1 && buf[p] == (U8{0}) -> p += 1
-    if buf[p] != (U8{0x01}) -> return Err(.InvalidPadding)
+    loop p < hash_start - 1 && buf[p] == (U8{0}) { p += 1 }
+    if buf[p] != (U8{0x01}) { return Err(.InvalidPadding) }
     p += 1
     observed_salt_len: hash_start - p
     if expected_salt_len != SALT_LEN_ANY && observed_salt_len != expected_salt_len {
         return Err(.InvalidPadding)
     }
     result: hash_mprime(hash, cipher.bytes_of(buf, p, observed_salt_len), mgf)
-    if result != h_part -> return Err(.VerifyFailed)
+    if result != h_part { return Err(.VerifyFailed) }
 }
 
 /// RSASSA-PSS-VERIFY with MGF1 over the context's hash, else md, and any
 /// salt length (mbedtls_rsa_rsassa_pss_verify).
 rsa_rsassa_pss_verify: fn(ctx: ^RSAContext, md: hashes.Md?, hash: [U8], sig: [U8]) RSAError! {
-    mgf1_hash_id: if ctx.hash_id == None -> md else -> ctx.hash_id
-    rsa_rsassa_pss_verify_ext(ctx, md, hash, mgf1_hash_id, SALT_LEN_ANY, sig)
+    mgf1_hash_id: if ctx.hash_id == None { md.copy() } else { ctx.hash_id.copy() }
+    rsa_rsassa_pss_verify_ext(^ctx, md, hash, mgf1_hash_id, SALT_LEN_ANY, sig)!
 }
 
 /// RSASSA-PKCS1-v1_5-VERIFY: the public operation must give exactly the
 /// encoding of hash (mbedtls_rsa_rsassa_pkcs1_v15_verify).
 rsa_rsassa_pkcs1_v15_verify: fn(ctx: ^RSAContext, md: hashes.Md?, hash: [U8], sig: [U8]) RSAError! {
-    ^expected: rsassa_pkcs1_v15_encode(md, hash, ctx.len) ?? return Err(err)
-    ^encoded: rsa_public(ctx, sig) ?? return Err(err)
+    ^expected: rsassa_pkcs1_v15_encode(md, hash, ctx.len) !! return Err(err)
+    ^encoded: rsa_public(^ctx, sig) !! return Err(err)
     differ: ctime.memcmp(encoded, 0, expected, 0, ctx.len)
-    core.crypto.wipe(encoded)
-    core.crypto.wipe(expected)
-    if differ != 0 -> return Err(.VerifyFailed)
+    core.crypto.wipe(^encoded)
+    core.crypto.wipe(^expected)
+    if differ != 0 { return Err(.VerifyFailed) }
 }
 
 /// Verify with the context's padding (mbedtls_rsa_pkcs1_verify).
 rsa_pkcs1_verify: fn(ctx: ^RSAContext, md: hashes.Md?, hash: [U8], sig: [U8]) RSAError! {
-    if ctx.padding == .PKCSV15 -> return rsa_rsassa_pkcs1_v15_verify(ctx, md, hash, sig)
-    rsa_rsassa_pss_verify(ctx, md, hash, sig)
+    if ctx.padding == .PKCSV15 { return rsa_rsassa_pkcs1_v15_verify(^ctx, md, hash, sig)! }
+    rsa_rsassa_pss_verify(^ctx, md, hash, sig)!
 }
 
 // ---------------------------------------------------------------------------
@@ -1382,14 +1411,14 @@ rsa_pkcs1_verify: fn(ctx: ^RSAContext, md: hashes.Md?, hash: [U8], sig: [U8]) RS
 /// An INTEGER that must not be zero, the value rsa_complete reads as
 /// absent (asn1_get_nonzero_mpi).
 get_nonzero_mpi: fn(data: [U8], p: ^Int, end: Int) -> bn.Mpi RSAError! {
-    ^x: asn1.get_mpi(data, p, end) ?? return Err(.Asn1(err))
-    if part_is_zero(x) -> return Err(.BadInput(None))
+    x: asn1.get_mpi(data, ^p, end) !! return Err(.Asn1(err))
+    if part_is_zero(x) { return Err(.BadInput(None)) }
     Ok(x)
 }
 
 /// Whether a key part read as unsigned is zero, with no test of its limbs:
 /// only the verdict leaves, and a zero part refuses the key.
-part_is_zero: fn(x: bn.Mpi) -> Bool Never! { bn.core_check_zero_ct(x.p, x.p.len()) == U64{0} }
+part_is_zero: fn(x: bn.Mpi) -> Bool { bn.core_check_zero_ct(x.p, x.p.len()) == U64{0} }
 
 /// A key from its DER RSAPrivateKey (PKCS#1, RFC 8017 A.1.2), checked as
 /// rsa_complete checks a key it has every part of, and as a public key
@@ -1399,32 +1428,32 @@ rsa_parse_key: fn(key: [U8]) -> RSAContext RSAError! {
     ^ctx: rsa_new()
     ^p: 0
     end: key.len()
-    len: asn1.get_tag(key, p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) ?? return Err(.Asn1(err))
-    if end != p + len -> return Err(.BadInput(None))
-    version: asn1.get_int(key, p, end) ?? return Err(.Asn1(err))
-    if version != 0 -> return Err(.BadInput(None))
-    n: get_nonzero_mpi(key, p, end)
-    rsa_import(ctx, .N, n)
-    e: get_nonzero_mpi(key, p, end)
-    rsa_import(ctx, .E, e)
-    d: get_nonzero_mpi(key, p, end)
-    rsa_import(ctx, .D, d)
-    pp: get_nonzero_mpi(key, p, end)
-    rsa_import(ctx, .P, pp)
-    q: get_nonzero_mpi(key, p, end)
-    rsa_import(ctx, .Q, q)
-    dp: get_nonzero_mpi(key, p, end)
-    bn.set_mpi_ct(ctx.dp, dp)
-    dq: get_nonzero_mpi(key, p, end)
-    bn.set_mpi_ct(ctx.dq, dq)
-    qp: get_nonzero_mpi(key, p, end)
-    bn.set_mpi_ct(ctx.qp, qp)
+    len: asn1.get_tag(key, ^p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.Asn1(err))
+    if end != p + len { return Err(.BadInput(None)) }
+    version: asn1.get_int(key, ^p, end) !! return Err(.Asn1(err))
+    if version != 0 { return Err(.BadInput(None)) }
+    n: get_nonzero_mpi(key, ^p, end)!
+    rsa_import(^ctx, .N, n)!
+    e: get_nonzero_mpi(key, ^p, end)!
+    rsa_import(^ctx, .E, e)!
+    d: get_nonzero_mpi(key, ^p, end)!
+    rsa_import(^ctx, .D, d)!
+    pp: get_nonzero_mpi(key, ^p, end)!
+    rsa_import(^ctx, .P, pp)!
+    q: get_nonzero_mpi(key, ^p, end)!
+    rsa_import(^ctx, .Q, q)!
+    dp: get_nonzero_mpi(key, ^p, end)!
+    bn.set_mpi_ct(^ctx.dp, dp)!
+    dq: get_nonzero_mpi(key, ^p, end)!
+    bn.set_mpi_ct(^ctx.dq, dq)!
+    qp: get_nonzero_mpi(key, ^p, end)!
+    bn.set_mpi_ct(^ctx.qp, qp)!
     // Every part is present and non-zero, so rsa_complete would deduce
     // nothing and run only this check; calling it alone keeps the
     // deductions, which test the values they work on, off the parse.
-    if !rsa_check_context(ctx, is_priv: true) -> return Err(.BadInput(None))
-    rsa_check_pubkey(ctx)
-    if p != end -> return Err(.Asn1(.LengthMismatch))
+    if !rsa_check_context(ctx, is_priv: true) { return Err(.BadInput(None)) }
+    rsa_check_pubkey(ctx)!
+    if p != end { return Err(.Asn1(.LengthMismatch)) }
     Ok(ctx)
 }
 
@@ -1435,83 +1464,83 @@ rsa_parse_pubkey: fn(key: [U8]) -> RSAContext RSAError! {
     ^ctx: rsa_new()
     ^p: 0
     end: key.len()
-    ^len: asn1.get_tag(key, p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) ?? return Err(.Asn1(err))
-    if end != p + len -> return Err(.BadInput(None))
-    len = asn1.get_tag(key, p, end, asn1.ASN1_INTEGER) ?? return Err(.Asn1(err))
-    rsa_import_raw(ctx, .N, cipher.bytes_of(key, p, len)) ?? return Err(.BadInput(None))
+    ^len: asn1.get_tag(key, ^p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.Asn1(err))
+    if end != p + len { return Err(.BadInput(None)) }
+    len = asn1.get_tag(key, ^p, end, asn1.ASN1_INTEGER) !! return Err(.Asn1(err))
+    rsa_import_raw(^ctx, .N, cipher.bytes_of(key, p, len)) !! return Err(.BadInput(None))
     p += len
-    len = asn1.get_tag(key, p, end, asn1.ASN1_INTEGER) ?? return Err(.Asn1(err))
-    rsa_import_raw(ctx, .E, cipher.bytes_of(key, p, len)) ?? return Err(.BadInput(None))
+    len = asn1.get_tag(key, ^p, end, asn1.ASN1_INTEGER) !! return Err(.Asn1(err))
+    rsa_import_raw(^ctx, .E, cipher.bytes_of(key, p, len)) !! return Err(.BadInput(None))
     p += len
-    rsa_complete(ctx) ?? return Err(.BadInput(None))
-    rsa_check_pubkey(ctx) ?? return Err(.BadInput(None))
-    if p != end -> return Err(.Asn1(.LengthMismatch))
+    rsa_complete(^ctx) !! return Err(.BadInput(None))
+    rsa_check_pubkey(ctx) !! return Err(.BadInput(None))
+    if p != end { return Err(.Asn1(.LengthMismatch)) }
     Ok(ctx)
 }
 
 /// One INTEGER written backwards before p.
 write_int_mpi: fn(buf: ^[U8], p: ^Int, start: Int, x: bn.Mpi) -> Int RSAError! {
-    ^n: asn1.write_mpi(buf, p, start, x) ?? return Err(.Asn1(err))
+    n: asn1.write_mpi(^buf, ^p, start, x) !! return Err(.Asn1(err))
     Ok(n)
 }
 
 /// The DER RSAPrivateKey of a private key, written backwards so it ends at
 /// p (mbedtls_rsa_write_key); its length.
 rsa_write_key: fn(ctx: RSAContext, buf: ^[U8], p: ^Int, start: Int) -> Int RSAError! {
-    if !has_private_parts(ctx) -> return Err(.BadInput(None))
-    ^len: write_int_mpi(buf, p, start, ctx.qp)
-    len += write_int_mpi(buf, p, start, ctx.dq)
-    len += write_int_mpi(buf, p, start, ctx.dp)
-    len += write_int_mpi(buf, p, start, ctx.q)
-    len += write_int_mpi(buf, p, start, ctx.p)
-    len += write_int_mpi(buf, p, start, ctx.d)
-    len += write_int_mpi(buf, p, start, ctx.e)
-    len += write_int_mpi(buf, p, start, ctx.n)
-    len += asn1.write_int(buf, p, start, 0) ?? return Err(.Asn1(err))
-    ^total: asn1.write_len_and_tag(buf, p, start, len, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) ?? return Err(.Asn1(err))
+    if !has_private_parts(ctx) { return Err(.BadInput(None)) }
+    ^len: write_int_mpi(^buf, ^p, start, ctx.qp)!
+    len += write_int_mpi(^buf, ^p, start, ctx.dq)!
+    len += write_int_mpi(^buf, ^p, start, ctx.dp)!
+    len += write_int_mpi(^buf, ^p, start, ctx.q)!
+    len += write_int_mpi(^buf, ^p, start, ctx.p)!
+    len += write_int_mpi(^buf, ^p, start, ctx.d)!
+    len += write_int_mpi(^buf, ^p, start, ctx.e)!
+    len += write_int_mpi(^buf, ^p, start, ctx.n)!
+    len += asn1.write_int(^buf, ^p, start, 0) !! return Err(.Asn1(err))
+    total: asn1.write_len_and_tag(^buf, ^p, start, len, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.Asn1(err))
     Ok(total)
 }
 
 /// The DER RSAPublicKey, written backwards so it ends at p
 /// (mbedtls_rsa_write_pubkey); its length.
 rsa_write_pubkey: fn(ctx: RSAContext, buf: ^[U8], p: ^Int, start: Int) -> Int RSAError! {
-    ^len: write_int_mpi(buf, p, start, ctx.e)
-    len += write_int_mpi(buf, p, start, ctx.n)
-    ^total: asn1.write_len_and_tag(buf, p, start, len, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) ?? return Err(.Asn1(err))
+    ^len: write_int_mpi(^buf, ^p, start, ctx.e)!
+    len += write_int_mpi(^buf, ^p, start, ctx.n)!
+    total: asn1.write_len_and_tag(^buf, ^p, start, len, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.Asn1(err))
     Ok(total)
 }
 
 /// The RSA-1024 key of the mbedtls rsa.c self-test, completed.
 self_test_key: fn() -> RSAContext {
     ^ctx: rsa_new()
-    n: bn.read_string(16, "9292758453063D803DD603D5E777D7888ED1D5BF35786190FA2F23EBC0848AEADDA92CA6C3D80B32C4D109BE0F36D6AE7130B9CED7ACDF54CFC7555AC14EEBAB93A89813FBF3C4F8066D2D800F7C38A81AE31942917403FF4946B0A83D3D3E05EE57C6F5F5606FB5D4BC6CD34EE0801A5E94BB77B07507233A0BC7BAC8F90F79") ?? panic("N")
-    p: bn.read_string(16, "C36D0EB7FCD285223CFB5AABA5BDA3D82C01CAD19EA484A87EA4377637E75500FCB2005C5C7DD6EC4AC023CDA285D796C3D9E75E1EFC42488BB4F1D13AC30A57") ?? panic("P")
-    q: bn.read_string(16, "C000DF51A7C77AE8D7C7370C1FF55B69E211C2B9E5DB1ED0BF61D0D9899620F4910E4168387E3C30AA1E00C339A795088452DD96A9A5EA5D9DCA68DA636032AF") ?? panic("Q")
-    d: bn.read_string(16, "24BF6185468786FDD303083D25E64EFC66CA472BC44D253102F8B4A9D3BFA75091386C0077937FE33FA3252D28855837AE1B484A8A9A45F7EE8C0C634F99E8CDDF79C5CE07EE72C7F123142198164234CABB724CF78B8173B9F880FC86322407AF1FEDFDDE2BEB674CA15F3E81A1521E071513A1E85B5DFA031F21ECAE91A34D") ?? panic("D")
-    e: bn.read_string(16, "10001") ?? panic("E")
-    rsa_import(ctx, .N, n) ?? panic("import N")
-    rsa_import(ctx, .P, p) ?? panic("import P")
-    rsa_import(ctx, .Q, q) ?? panic("import Q")
-    rsa_import(ctx, .D, d) ?? panic("import D")
-    rsa_import(ctx, .E, e) ?? panic("import E")
-    rsa_complete(ctx) ?? panic("complete")
+    n: bn.read_string(16, "9292758453063D803DD603D5E777D7888ED1D5BF35786190FA2F23EBC0848AEADDA92CA6C3D80B32C4D109BE0F36D6AE7130B9CED7ACDF54CFC7555AC14EEBAB93A89813FBF3C4F8066D2D800F7C38A81AE31942917403FF4946B0A83D3D3E05EE57C6F5F5606FB5D4BC6CD34EE0801A5E94BB77B07507233A0BC7BAC8F90F79") !! panic("N")
+    p: bn.read_string(16, "C36D0EB7FCD285223CFB5AABA5BDA3D82C01CAD19EA484A87EA4377637E75500FCB2005C5C7DD6EC4AC023CDA285D796C3D9E75E1EFC42488BB4F1D13AC30A57") !! panic("P")
+    q: bn.read_string(16, "C000DF51A7C77AE8D7C7370C1FF55B69E211C2B9E5DB1ED0BF61D0D9899620F4910E4168387E3C30AA1E00C339A795088452DD96A9A5EA5D9DCA68DA636032AF") !! panic("Q")
+    d: bn.read_string(16, "24BF6185468786FDD303083D25E64EFC66CA472BC44D253102F8B4A9D3BFA75091386C0077937FE33FA3252D28855837AE1B484A8A9A45F7EE8C0C634F99E8CDDF79C5CE07EE72C7F123142198164234CABB724CF78B8173B9F880FC86322407AF1FEDFDDE2BEB674CA15F3E81A1521E071513A1E85B5DFA031F21ECAE91A34D") !! panic("D")
+    e: bn.read_string(16, "10001") !! panic("E")
+    rsa_import(^ctx, .N, n) !! panic("import N")
+    rsa_import(^ctx, .P, p) !! panic("import P")
+    rsa_import(^ctx, .Q, q) !! panic("import Q")
+    rsa_import(^ctx, .D, d) !! panic("import D")
+    rsa_import(^ctx, .E, e) !! panic("import E")
+    rsa_complete(^ctx) !! panic("complete")
     ctx
 }
 
 #Test("The mbedtls rsa.c self-test: the RSA-1024 key validates, PKCS#1 v1.5 round-trips and its SHA-1 signature verifies") {
     ^ctx: self_test_key()
-    rsa_check_pubkey(ctx) ?? panic("check pubkey")
-    rsa_check_privkey(ctx) ?? panic("check privkey")
+    rsa_check_pubkey(ctx) !! panic("check pubkey")
+    rsa_check_privkey(ctx) !! panic("check privkey")
     ^rng: drbg.hmac_drbg_new(.SHA256)
     drbg.hmac_drbg_seed_buf(rng, "rsa self-test".bytes())
     plain: [U8]{0xAA, 0xBB, 0xCC, 0x03, 0x02, 0x01, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x11, 0x22, 0x33, 0x0A, 0x0B, 0x0C, 0xCC, 0xDD, 0xDD, 0xDD, 0xDD, 0xDD}
-    sealed: rsa_pkcs1_encrypt(ctx, rng, plain) ?? panic("encrypt")
+    sealed: rsa_pkcs1_encrypt(ctx, rng, plain) !! panic("encrypt")
     assert(sealed.len() == 128)
-    opened: rsa_pkcs1_decrypt(ctx, rng, sealed, plain.len()) ?? panic("decrypt")
+    opened: rsa_pkcs1_decrypt(ctx, rng, sealed, plain.len()) !! panic("decrypt")
     assert(opened == plain)
     sha1sum: hashes.hash(.SHA1, plain)
-    sig: rsa_pkcs1_sign(ctx, rng, Val(hashes.Md.SHA1), sha1sum) ?? panic("sign")
-    rsa_pkcs1_verify(ctx, Val(hashes.Md.SHA1), sha1sum, sig) ?? panic("verify")
+    sig: rsa_pkcs1_sign(ctx, rng, Val(hashes.Md.SHA1), sha1sum) !! panic("sign")
+    rsa_pkcs1_verify(ctx, Val(hashes.Md.SHA1), sha1sum, sig) !! panic("verify")
 }
 
 #Test("PKCS#1 v1.5 decryption to a fixed length gives the message, and zeros and a bad verdict for a bad padding or another length") {
@@ -1519,18 +1548,18 @@ self_test_key: fn() -> RSAContext {
     ^rng: drbg.hmac_drbg_new(.SHA256)
     drbg.hmac_drbg_seed_buf(rng, "rsa fixed-length self-test".bytes())
     ^message: [U8]{}
-    loop i in 0..<49 -> message.push(U8{i + 1})
+    loop i in 0..<49 { message.push(U8{i + 1}) }
     ^zeros: [U8]{}
-    loop _ in 0..<48 -> zeros.push(U8{0})
+    loop _ in 0..<48 { zeros.push(U8{0}) }
     pms: cipher.bytes_of(message, 0, 48)
-    sealed48: rsa_pkcs1_encrypt(ctx, rng, pms) ?? panic("encrypt 48")
-    good: rsa_rsaes_pkcs1_v15_decrypt_fixed(ctx, rng, sealed48, 48) ?? panic("decrypt 48")
+    sealed48: rsa_pkcs1_encrypt(ctx, rng, pms) !! panic("encrypt 48")
+    good: rsa_rsaes_pkcs1_v15_decrypt_fixed(ctx, rng, sealed48, 48) !! panic("decrypt 48")
     assert(!ctime.cond_is_true(good.bad.mask))
     assert(good.out == pms)
     lengths: [Int]{47, 49, 1}
     loop len in lengths {
-        sealed: rsa_pkcs1_encrypt(ctx, rng, cipher.bytes_of(message, 0, len)) ?? panic("encrypt {len}")
-        other: rsa_rsaes_pkcs1_v15_decrypt_fixed(ctx, rng, sealed, 48) ?? panic("decrypt {len}")
+        sealed: rsa_pkcs1_encrypt(ctx, rng, cipher.bytes_of(message, 0, len)) !! panic("encrypt {len}")
+        other: rsa_rsaes_pkcs1_v15_decrypt_fixed(ctx, rng, sealed, 48) !! panic("decrypt {len}")
         assert(ctime.cond_is_true(other.bad.mask))
         assert(other.out == zeros)
     }
@@ -1539,21 +1568,21 @@ self_test_key: fn() -> RSAContext {
     ^blocks: [[U8]]{}
     loop k in 0..<3 {
         ^block: [U8]{}
-        loop _ in 0..<128 -> block.push(U8{0xA5})
-        block[0] = if k == 0 -> U8{1} else -> U8{0}
-        block[1] = if k == 1 -> U8{1} else -> U8{2}
-        if k < 2 -> block[80] = U8{0}
+        loop _ in 0..<128 { block.push(U8{0xA5}) }
+        block[0] = if k == 0 { U8{1} } else { U8{0} }
+        block[1] = if k == 1 { U8{1} } else { U8{2} }
+        if k < 2 { block[80] = U8{0} }
         blocks.push(block)
     }
     loop block in blocks {
-        sealed: rsa_public(ctx, block) ?? panic("raw public operation")
-        bad: rsa_rsaes_pkcs1_v15_decrypt_fixed(ctx, rng, sealed, 48) ?? panic("decrypt a bad padding")
+        sealed: rsa_public(ctx, block) !! panic("raw public operation")
+        bad: rsa_rsaes_pkcs1_v15_decrypt_fixed(ctx, rng, sealed, 48) !! panic("decrypt a bad padding")
         assert(ctime.cond_is_true(bad.bad.mask))
         assert(bad.out == zeros)
         assert(rsa_pkcs1_decrypt(ctx, rng, sealed, 48) == .Err(.InvalidPadding))
     }
     ctx.padding = .PKCSV21
-    raw: rsa_public(ctx, blocks[0]) ?? panic("raw")
+    raw: rsa_public(ctx, blocks[0]) !! panic("raw")
     assert(rsa_rsaes_pkcs1_v15_decrypt_fixed(ctx, rng, raw, 48) == .Err(.BadInput(None)))
 }
 
@@ -1564,15 +1593,15 @@ self_test_key: fn() -> RSAContext {
     drbg.hmac_drbg_seed_buf(rng, "rsa oaep self-test".bytes())
     label: "oaep label".bytes()
     ^message: [U8]{}
-    loop i in 0..<63 -> message.push(U8{i + 7})
+    loop i in 0..<63 { message.push(U8{i + 7}) }
     // RSA-1024 under SHA-256 holds 128 - 2 * 32 - 2 = 62 bytes.
     lengths: [Int]{0, 1, 32, 62}
     loop len in lengths {
         plain: cipher.bytes_of(message, 0, len)
-        sealed: rsa_rsaes_oaep_encrypt(ctx, rng, label, plain) ?? panic("encrypt {len}")
-        opened: rsa_rsaes_oaep_decrypt(ctx, rng, label, sealed, 62) ?? panic("decrypt {len}")
+        sealed: rsa_rsaes_oaep_encrypt(ctx, rng, label, plain) !! panic("encrypt {len}")
+        opened: rsa_rsaes_oaep_decrypt(ctx, rng, label, sealed, 62) !! panic("decrypt {len}")
         assert(opened == plain)
-        exact: rsa_rsaes_oaep_decrypt(ctx, rng, label, sealed, len) ?? panic("decrypt {len} to its length")
+        exact: rsa_rsaes_oaep_decrypt(ctx, rng, label, sealed, len) !! panic("decrypt {len} to its length")
         assert(exact == plain)
         if len > 0 {
             assert(rsa_rsaes_oaep_decrypt(ctx, rng, label, sealed, len - 1) == .Err(.OutputTooLarge))
@@ -1582,14 +1611,14 @@ self_test_key: fn() -> RSAContext {
     assert(rsa_rsaes_oaep_encrypt(ctx, rng, label, message) == .Err(.BadInput(None)))
     // A block whose first byte is not 0 is InvalidPadding, and the decoding
     // zeroes its output; the block as it was decodes to its message.
-    sealed: rsa_rsaes_oaep_encrypt(ctx, rng, label, cipher.bytes_of(message, 0, 16)) ?? panic("encrypt 16")
-    ^block: rsa_private(ctx, rng, sealed) ?? panic("private operation")
+    sealed: rsa_rsaes_oaep_encrypt(ctx, rng, label, cipher.bytes_of(message, 0, 16)) !! panic("encrypt 16")
+    ^block: rsa_private(ctx, rng, sealed) !! panic("private operation")
     ^spoiled: block.copy()
     spoiled[0] = U8{1}
-    first: rsa_public(ctx, spoiled) ?? panic("public operation")
+    first: rsa_public(ctx, spoiled) !! panic("public operation")
     assert(rsa_rsaes_oaep_decrypt(ctx, rng, label, first, 62) == .Err(.InvalidPadding))
     ^zeros: [U8]{}
-    loop _ in 0..<62 -> zeros.push(U8{0})
+    loop _ in 0..<62 { zeros.push(U8{0}) }
     lhash: hashes.hash(.SHA256, label)
     ^decoded: rsaes_oaep_unpadding(spoiled, .SHA256, lhash, 62)
     assert(ctime.cond_is_true(decoded.bad.mask))

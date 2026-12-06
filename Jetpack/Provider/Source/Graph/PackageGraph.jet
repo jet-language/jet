@@ -9,19 +9,19 @@ PackageNode: struct {
     direct_deps: [String],
     transitive_deps: [String],
 
-    new: fn(name: String) -> PackageNode Never! {
-        PackageNode{name: name, direct_deps: [String]{}, transitive_deps: [String]{}}
+    new: fn(name: String) -> PackageNode {
+        PackageNode{name: name.copy(), direct_deps: [String]{}, transitive_deps: [String]{}}
     }
 
-    with_deps: fn(self, deps: [String]) -> PackageNode Never! {
+    with_deps: fn(self, deps: [String]) -> PackageNode {
         ^out: self
-        out.direct_deps = deps
+        out.direct_deps = deps.copy()
         out
     }
 
-    with_transitives: fn(self, deps: [String]) -> PackageNode Never! {
+    with_transitives: fn(self, deps: [String]) -> PackageNode {
         ^out: self
-        out.transitive_deps = deps
+        out.transitive_deps = deps.copy()
         out
     }
 }
@@ -65,7 +65,7 @@ MissingDependency: struct {
     fix: MissingDependencyFix,
 
     // The fix as one teaching sentence.
-    fix_text: fn(self) -> String Never! {
+    fix_text: fn(self) -> String {
         if self.fix == {
             .DirectAddPath(dep, path) -> "run `jet add {dep} --path {path}`"
             .DirectAddGit(dep, url, tag_name) -> "run `jet add {dep} --git {url} --tag {tag_name}`"
@@ -80,16 +80,16 @@ PackageGraph: struct {
     priv catalogs: [CatalogEntry],
     priv workspace_members: [String:[String]],
 
-    new: fn() -> PackageGraph Never! {
+    new: fn() -> PackageGraph {
         PackageGraph{packages: [String:PackageNode]{}, catalogs: [CatalogEntry]{}, workspace_members: [String:[String]]{}}
     }
 
     // Add or replace the package with this name.
-    add_package: fn(^self, node: PackageNode) Never! { self.packages[node.name] = node }
+    add_package: fn(^self, node: PackageNode) { self.packages[node.name] = node.copy() }
 
-    add_catalog: fn(^self, entry: CatalogEntry) Never! { self.catalogs.push(entry.copy()) }
+    add_catalog: fn(^self, entry: CatalogEntry) { self.catalogs.push(entry.copy()) }
 
-    add_workspace_member: fn(^self, name: String, path: String) Never! {
+    add_workspace_member: fn(^self, name: String, path: String) {
         ^paths: self.workspace_members.get(name) ?? [String]{}
         paths.push(path.copy())
         self.workspace_members[name] = paths
@@ -97,7 +97,7 @@ PackageGraph: struct {
 
     // The package's declared direct dependencies and the catalog entries
     // that allow it, ordered by dependency name; ties keep that order.
-    visible_edges: fn(self, owner_package: String) -> [VisibleEdge] Never! {
+    visible_edges: fn(self, owner_package: String) -> [VisibleEdge] {
         ^edges: [VisibleEdge]{}
         if self.packages.get(owner_package) == {
             .Val(node) -> {
@@ -121,7 +121,7 @@ PackageGraph: struct {
     // transitively, else add it as a direct path dependency.
     check_visible: fn(self, owner_package: String, requested: String) -> VisibleEdge MissingDependency! {
         loop edge in self.visible_edges(owner_package) {
-            if edge.dependency == requested -> return Ok(edge)
+            if edge.dependency == requested { return Ok(edge) }
         }
         if self.workspace_members.get(requested) == {
             .Val(candidates) -> {
@@ -132,16 +132,16 @@ PackageGraph: struct {
             .None -> {}
         }
         packages_using: self.packages_using_hidden_dep(requested)
-        fix: if packages_using.len() > 1 -> MissingDependencyFix.CatalogData{logical_name: requested.copy(), packages: packages_using} else -> MissingDependencyFix.DirectAddPath{dep: requested.copy(), path: "../{requested}"}
+        fix: if packages_using.len() > 1 { MissingDependencyFix.CatalogData{logical_name: requested.copy(), packages: packages_using} } else { MissingDependencyFix.DirectAddPath{dep: requested.copy(), path: "../{requested}"} }
         Err(MissingDependency{owner_package: owner_package.copy(), requested: requested.copy(), reason: "`{owner_package}` can use only direct deps or selected catalog deps; `{requested}` is not visible", fix: fix})
     }
 
     // Names of the packages that reach `dep` transitively, sorted.
-    packages_using_hidden_dep: fn(self, dep: String) -> [String] Never! {
+    packages_using_hidden_dep: fn(self, dep: String) -> [String] {
         ^names: [String]{}
         loop entry in self.packages {
             if entry.value.transitive_deps.contains(dep) && !names.contains(entry.key) {
-                names.push(entry.key)
+                names.push(entry.key.copy())
             }
         }
         names.sort()
@@ -150,7 +150,7 @@ PackageGraph: struct {
 }
 
 // Order edges by dependency name, keeping insertion order among equal names.
-provider_graph_stable_sort_edges: fn(edges: [VisibleEdge]) -> [VisibleEdge] Never! {
+provider_graph_stable_sort_edges: fn(edges: [VisibleEdge]) -> [VisibleEdge] {
     ^sorted: [VisibleEdge]{}
     loop edge in edges {
         ^position: sorted.len()
@@ -158,9 +158,9 @@ provider_graph_stable_sort_edges: fn(edges: [VisibleEdge]) -> [VisibleEdge] Neve
             position -= 1
         }
         ^shifted: [VisibleEdge]{}
-        loop index in 0..<position -> shifted.push(sorted[index])
+        loop index in 0..<position { shifted.push(sorted[index].copy()) }
         shifted.push(edge.copy())
-        loop index in position..<sorted.len() -> shifted.push(sorted[index])
+        loop index in position..<sorted.len() { shifted.push(sorted[index].copy()) }
         sorted = shifted
     }
     sorted

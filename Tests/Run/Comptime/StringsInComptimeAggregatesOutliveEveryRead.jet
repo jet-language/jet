@@ -1,0 +1,94 @@
+// Texts inside compile-time constants outlive every read of them: a struct
+// with a String, a List of String and a String?, enum cases, a Map, an
+// Option, an Err's message, and default Errs whose metadata (typed identity,
+// context frames, conversion rows and details) compile-time code recorded.
+// Each constant is read, copied, compared and dropped on every round, with
+// texts both inline (23 bytes or fewer) and longer.
+Point: struct {
+    name: String,
+    tags: [String],
+    note: String?,
+}
+
+Shape: enum {
+    Named{text: String},
+    Pair{left: String, right: String},
+    Empty,
+}
+
+make_point: fn() -> Point {
+    Point{name: "a name longer than twenty-three bytes", tags: ["x", "a tag longer than twenty-three bytes"], note: Val("note")}
+}
+
+pick: fn() -> Int Err! {
+    return Err("failed with a text longer than twenty-three bytes")
+}
+
+#Error
+StoreFault: enum {
+    Missing{key: String},
+    Busy,
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .Missing(key) -> "Missing({key})"
+                .Busy -> "Busy"
+            }
+        }
+    }
+}
+
+load: fn() -> Int StoreFault! {
+    return Err(StoreFault.Missing{key: "a key longer than twenty-three bytes"})
+}
+
+wrap: fn() -> Int Err! {
+    value: load()!("loading a context longer than twenty-three bytes")
+    value
+}
+
+converted: fn() -> Err {
+    if wrap() == .Err(failed) { return failed }
+    Err("no error")
+}
+
+CONVERTED: #run converted()
+
+POINT: #run make_point()
+
+SHAPES: #run { [Shape.Named{text: "short"}, Shape.Pair{left: "a left side longer than twenty-three", right: "right"}, Shape.Empty] }
+
+TABLE: #run { ["k": "a value longer than twenty-three bytes", "short": "v"] }
+
+MAYBE: #run { String?{Val("an optional longer than twenty-three bytes")} }
+
+PICKED: #run { if pick() == .Err(failed) { failed.message } else { "none" } }
+
+NESTED: #run { Err{message: "outer", code: Val("a code longer than twenty-three bytes"), cause: Val(Err("an inner cause longer than twenty-three"))} }
+
+run: fn() {
+    loop round in 0..<3 {
+        print("{POINT.name} {POINT.tags[1]} {POINT.note ?? "none"} {round}")
+        loop shape in SHAPES {
+            if shape == {
+                .Named{text} -> print(text)
+                .Pair{left, right} -> print("{left}/{right}")
+                .Empty -> print("empty")
+            }
+        }
+        print(TABLE["k"])
+        print(TABLE["short"])
+        print(MAYBE ?? "none")
+        print(PICKED)
+        print(NESTED.message)
+        print(NESTED.code ?? "none")
+        print((NESTED.cause ?? Err("none")).message)
+        kept: NESTED.copy()
+        print(kept == NESTED)
+        print(CONVERTED.message)
+        same: converted()
+        print(CONVERTED == same)
+        print(CONVERTED.as<StoreFault>() != None)
+    }
+}

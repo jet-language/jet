@@ -1,0 +1,53 @@
+# A saved switch writes its flag or its off form. The user settings file's
+# `"fmt.check": true` makes `jet fmt` check; the package's `"fmt.check":
+# false`, a later layer, writes `--no-check` and wins, so `jet fmt` writes the
+# file. A switch saved as a string, the trace file saved on the trace switch,
+# a key whose flag moved (`no_color`) and an off form saved as its own key
+# (`no_check`) are each refused with E2104, whose fix names the key and value
+# to write instead. The program sits in `proj/`, so the package there never
+# reads the user settings file as one of its sources.
+fixture: SavedSwitchSettingsWriteTheFlagOrItsOffForm.fixture
+env: NO_COLOR=1
+mkdir: proj
+copy: messy.source proj/messy.jet
+mkdir: config/jet
+copy: on.settings config/jet/settings.jet
+step: jet fmt messy.jet
+cwd: proj
+env: XDG_CONFIG_HOME={work}/config
+exit: 1 # the user's saved true checks
+stdout: ~ "messy.jet" # and names the file
+file: proj/messy.jet == messy.source # without writing it
+copy: off.package proj/package.jet
+step: jet fmt messy.jet
+cwd: proj
+env: XDG_CONFIG_HOME={work}/config
+exit: 0 # the package's saved false is the off form, over the user's true
+file: proj/messy.jet ~ "run: fn() { print(1) }" # so fmt writes
+remove: proj/package.jet
+copy: string.settings config/jet/settings.jet
+step: jet fmt messy.jet
+cwd: proj
+env: XDG_CONFIG_HOME={work}/config
+exit: 2
+stderr: ~ "Error: Jet.InvalidCommandInput: `fmt.check` in " # a switch holds true or false
+stderr: ~ "Fix: Write `fmt.check` as false." # the fix names the value that means off
+copy: trace_string.settings config/jet/settings.jet
+step: jet check messy.jet
+cwd: proj
+env: XDG_CONFIG_HOME={work}/config
+exit: 2
+stderr: ~ "Fix: Write `check.trace_file` as \"out.json\" in place of `check.trace`." # the file has its own key
+copy: moved.settings config/jet/settings.jet
+step: jet fmt messy.jet
+cwd: proj
+env: XDG_CONFIG_HOME={work}/config
+exit: 2
+stderr: ~ "`fmt.no_color` in " # the moved key is named
+stderr: ~ "Fix: Write `fmt.color` as \"never\" in place of `fmt.no_color`." # and the key that replaced it
+copy: no_check.settings config/jet/settings.jet
+step: jet fmt messy.jet
+cwd: proj
+env: XDG_CONFIG_HOME={work}/config
+exit: 2
+stderr: ~ "Fix: Write `fmt.check` as false in place of `fmt.no_check`." # an off form is its switch saved false

@@ -16,10 +16,10 @@ Held: struct {
     _tracer: Res,
     directory: Directory?,
 
-    is_open: fn(self) -> Bool Never! {
+    is_open: fn(self) -> Bool {
         if self.directory == {
             .Val(directory) -> {
-                info: directory.stat() ?? return false
+                info: directory.stat() !! return false
                 info.is_dir
             }
             .None -> false
@@ -45,13 +45,13 @@ Lease: struct {
     executables: [String],
     handle: Held?,
 
-    bin_path: fn(self, name: String) -> String? Never! {
+    bin_path: fn(self, name: String) -> String? {
         root: self.projected_bin_root ?? return None
         bin: self.bin_relative ?? return None
         Val("{root}/{bin}/{name}")
     }
 
-    is_open: fn(self) -> Bool Never! {
+    is_open: fn(self) -> Bool {
         if self.handle == {
             .Val(held) -> held.is_open()
             .None -> false
@@ -59,29 +59,29 @@ Lease: struct {
     }
 }
 
-strip_prefix: fn(path: String, prefix: String) -> String? Never! {
-    if path.starts_with("{prefix}/") -> return Val(path.slice(prefix.len() + 1, path.len()))
+strip_prefix: fn(path: String, prefix: String) -> String? {
+    if path.starts_with("{prefix}/") { return Val(path.slice(prefix.len() + 1, path.len())) }
     None
 }
 
-open_executables: fn(root: String, bin: String?) -> [String] Never! {
+open_executables: fn(root: String, bin: String?) -> [String] {
     ^names: [String]{}
-    relative: bin ?? return names
+    relative: bin.copy() ?? return names
     names.push("{root}/{relative}/tool")
     names.push("{root}/{relative}/helper")
     names
 }
 
-bin_length: fn(bin: String?) -> Int Never! {
-    found: bin ?? return -1
+bin_length: fn(bin: String?) -> Int {
+    found: bin.copy() ?? return -1
     found.len()
 }
 
 create_wrappers: fn(snapshot_root: String, executables: [String]) -> Wrappers? {
-    if executables.len() == 0 -> return None
+    if executables.len() == 0 { return None }
     ^mounts: [String]{}
-    loop executable in executables -> mounts.push("{snapshot_root}.exec-mount/{executable}")
-    directory: files.open_directory(".") ?? return None
+    loop executable in executables { mounts.push("{snapshot_root}.exec-mount/{executable}") }
+    directory: files.open_directory(".") !! return None
     Val(Wrappers{root: "{snapshot_root}/wrappers/{mounts.len()}", held: Held{_tracer: Res{name: "wrappers"}, directory: Val(directory)}})
 }
 
@@ -91,20 +91,20 @@ build_lease: fn(bin: String, outputs: [Output], direct: Bool) -> Lease {
     ^projected_bin_root: String?{None}
     if bin != "" {
         loop output in outputs {
-            if bin_output_root != None -> break
+            if bin_output_root != None { break }
             if strip_prefix(bin, output.output_root) == {
                 .Val(relative) -> {
-                    bin_output_root = Val(output.output_root)
+                    bin_output_root = Val(output.output_root.copy())
                     bin_relative = Val(relative)
-                    projected_bin_root = Val(output.lease_root)
+                    projected_bin_root = Val(output.lease_root.copy())
                 }
                 .None -> {}
             }
         }
     }
     print("before: {bin_relative ?? "null"} ({bin_length(bin_relative)})")
-    ^executables: open_executables(projected_bin_root ?? "/snapshot", bin_relative)
-    wrappers: if direct -> Wrappers?{None} else -> create_wrappers("/lease", executables)
+    executables: open_executables(projected_bin_root ?? "/snapshot", bin_relative)
+    wrappers: if direct { Wrappers?{None} } else { create_wrappers("/lease", executables) }
     print("after: {bin_relative ?? "null"} ({bin_length(bin_relative)})")
     ^wrapper_root: String?{None}
     ^handle: Held?{None}

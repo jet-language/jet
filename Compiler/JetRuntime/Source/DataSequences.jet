@@ -14,10 +14,10 @@ data_sequence_new: fn(capacity: I64, stride: I64) -> I64 {
         rt_seq_capacity_overflow_stop()
     }
     header: jet_rt_alloc(DATA_SEQUENCE_BYTES, I64{8})
-    data: if (capacity == I64{0}) -> I64{8} else -> jet_rt_alloc(capacity * stride, I64{8})
+    data_value: if (capacity == I64{0}) { I64{8} } else { jet_rt_alloc(capacity * stride, I64{8}) }
     rt_text_store(wrapping(header + DATA_SEQUENCE_LENGTH), I64{0})
     rt_text_store(wrapping(header + DATA_SEQUENCE_CAPACITY), capacity)
-    rt_text_store(wrapping(header + DATA_SEQUENCE_DATA), data)
+    rt_text_store(wrapping(header + DATA_SEQUENCE_DATA), data_value)
     header
 }
 
@@ -31,29 +31,29 @@ data_sequence_reserve: fn(sequence: I64, stride: I64) -> I64 {
     length: rt_text_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
     capacity: rt_text_word(wrapping(sequence + DATA_SEQUENCE_CAPACITY))
     old: rt_text_word(wrapping(sequence + DATA_SEQUENCE_DATA))
-    if length < capacity -> return old + length * stride
+    if length < capacity { return old + length * stride }
     // Check before multiplying, including length+1 at the maximum capacity.
     limit: I64{9223372036854775807} /% stride
-    if capacity >= limit -> rt_seq_capacity_overflow_stop()
-    next: if (capacity == I64{0}) -> I64{4} else if (capacity > limit /% I64{2}) -> limit else -> capacity * I64{2}
-    data: jet_rt_alloc(next * stride, I64{8})
-    coll_copy(old, data, length * stride)
+    if capacity >= limit { rt_seq_capacity_overflow_stop() }
+    next: if (capacity == I64{0}) { I64{4} } else if (capacity > limit /% I64{2}) { limit } else { capacity * I64{2} }
+    data_value: jet_rt_alloc(next * stride, I64{8})
+    coll_copy(old, data_value, length * stride)
     if (capacity != I64{0}) { jet_rt_free(old, capacity * stride, I64{8}) }
     rt_text_store(wrapping(sequence + DATA_SEQUENCE_CAPACITY), next)
-    rt_text_store(wrapping(sequence + DATA_SEQUENCE_DATA), data)
-    data + length * stride
+    rt_text_store(wrapping(sequence + DATA_SEQUENCE_DATA), data_value)
+    data_value + length * stride
 }
 
 data_u8_list_copy_into: fn(source: I64, target: I64) {
     length: rt_text_word(wrapping(source + DATA_SEQUENCE_LENGTH))
-    data: if (length == I64{0}) -> I64{0} else -> jet_rt_alloc(length * RT_HOST_U8_STRIDE, I64{8})
+    data_value: if (length == I64{0}) { I64{0} } else { jet_rt_alloc(length * RT_HOST_U8_STRIDE, I64{8}) }
     rt_text_store(wrapping(target + DATA_SEQUENCE_LENGTH), length)
     rt_text_store(wrapping(target + DATA_SEQUENCE_CAPACITY), length)
-    rt_text_store(wrapping(target + DATA_SEQUENCE_DATA), data)
+    rt_text_store(wrapping(target + DATA_SEQUENCE_DATA), data_value)
     original: rt_text_word(wrapping(source + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length {
-        host_u8_put(data, at, host_u8_get(original, at))
+        host_u8_put(data_value, at, host_u8_get(original, at))
         at += I64{1}
     }
 }
@@ -65,16 +65,18 @@ data_u8_list_drop_fields: fn(value: I64) {
     }
 }
 
+// A [len, cap, data] header of String values at `target`, each a clone of
+// `source`'s.
 data_text_list_copy_into: fn(source: I64, target: I64) {
-    length: rt_text_word(source)
-    data: if (length == I64{0}) -> I64{0} else -> jet_rt_alloc(length * I64{8}, I64{8})
-    rt_text_store(target, length)
-    rt_text_store(wrapping(target + I64{8}), length)
-    rt_text_store(wrapping(target + I64{16}), data)
-    original: rt_text_word(wrapping(source + I64{16}))
+    length: rt_text_word(wrapping(source + DATA_SEQUENCE_LENGTH))
+    data_value: if (length == I64{0}) { I64{0} } else { jet_rt_alloc(length * RT_TEXT_VALUE_BYTES, I64{8}) }
+    rt_text_store(wrapping(target + DATA_SEQUENCE_LENGTH), length)
+    rt_text_store(wrapping(target + DATA_SEQUENCE_CAPACITY), length)
+    rt_text_store(wrapping(target + DATA_SEQUENCE_DATA), data_value)
+    original: rt_text_word(wrapping(source + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length {
-        rt_text_store(wrapping(data + at * I64{8}), jet_rt_string_clone(rt_text_word(wrapping(original + at * I64{8}))))
+        jet_rt_string_clone_into(wrapping(data_value + at * RT_TEXT_VALUE_BYTES), wrapping(original + at * RT_TEXT_VALUE_BYTES))
         at += I64{1}
     }
 }

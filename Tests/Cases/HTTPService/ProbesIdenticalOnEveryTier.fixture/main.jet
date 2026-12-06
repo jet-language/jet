@@ -1,0 +1,86 @@
+use {
+    web: core.web
+    http: core.http.client
+    server: core.http.server
+    net: core.net
+}
+
+ServerState: struct {
+    stopped: Bool,
+}
+
+reply: fn(status: Int, body: String) -> HTTPResponse HTTPError! {
+    Ok(server.response(status, body).header("content-type", "application/json"))
+}
+
+kv: fn(
+    key: String,
+    req: HTTPRequest,
+    store: Shared<[String:String]>,
+    put: Bool,
+) -> HTTPResponse HTTPError! {
+    if put {
+        value: req.body().text(8388608) !! ""
+        store.guard_edit().value[key] = value
+        return reply(200, "{{\"stored\":\"{key}\"}}")!
+    }
+    stored: store.guard_read().value.get(key) ?? return reply(404, "{{\"error\":\"not found\"}}")!
+    reply(200, "{{\"key\":\"{key}\",\"value\":\"{stored}\"}}")!
+}
+
+format_probe: fn(resp: HTTPResponse) -> String {
+    ctype: resp.header("content-type") ?? ""
+    body: resp.text() !! "body error"
+    "{resp.status()}|{ctype}|{body}"
+}
+
+run: fn() (Closed | HTTPError | NetError | TaskFailure)! {
+    { sender, receiver: ready }: channel<String>()
+    store: Shared{[String:String]{}}
+    state: Shared{ServerState{stopped: false}}
+    mux: web.app()
+    mux.get("/health", fn() { reply(200, "{{\"status\":\"ok\"}}")! })
+    mux.put("/kv/:key", fn(key: String, req: HTTPRequest) { kv(key, req, store, true)! })
+    mux.get("/kv/:key", fn(key: String, req: HTTPRequest) { kv(key, req, store, false)! })
+    mux.get("/shutdown", fn() {
+        state.stopped = true
+        reply(200, "{{\"bye\":true}}")!
+    })
+    server_task: task {
+        listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
+        address: listener.local_addr() !! panic("address")
+        sender.send(address) !! panic("send address")
+        loop {
+            if state.stopped { break }
+            mux.serve_once(listener) !! panic("serve failed")
+        }
+    }
+    address: ready.receive() !! panic("ready")
+    health: http.request("GET", "http://{address}/health")
+        .connect_timeout(5000)
+        .read_timeout(5000)
+        .send() !! panic("health")
+    print(format_probe(health))
+    put: http.request("PUT", "http://{address}/kv/alpha")
+        .connect_timeout(5000)
+        .read_timeout(5000)
+        .body("one")
+        .send() !! panic("put")
+    print(format_probe(put))
+    get: http.request("GET", "http://{address}/kv/alpha")
+        .connect_timeout(5000)
+        .read_timeout(5000)
+        .send() !! panic("get")
+    print(format_probe(get))
+    missing: http.request("GET", "http://{address}/kv/nope")
+        .connect_timeout(5000)
+        .read_timeout(5000)
+        .send() !! panic("missing")
+    print(format_probe(missing))
+    shutdown: http.request("GET", "http://{address}/shutdown")
+        .connect_timeout(5000)
+        .read_timeout(5000)
+        .send() !! panic("shutdown")
+    print(format_probe(shutdown))
+    server_task.join() !! panic("join")
+}

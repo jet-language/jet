@@ -1,0 +1,61 @@
+# Core ships as a versioned package outside the package graph. `jet inspect
+# structure --core` names the Core version, release bundle and digest a
+# compile here builds against; the root `core:` field of `package.jet` pins
+# that version, so a project pinning a Core this toolchain does not ship is
+# refused (E1365) and an inexact pin is a manifest error (E1215); the lock
+# records the bundle in its own `[core]` section, and a `--locked` build
+# refuses a Core other than the locked one.
+fixture: Fixtures/VersionPin
+env: NO_COLOR=1
+step: jet inspect structure --core --json
+exit: 0
+json: stdout doc $.core.package.name = "core"
+json: stdout doc $.core.package.version = "0.0.1"
+stdout: ~ "\"digest\":\"sha256:" # the bundle's content digest
+step: jet inspect structure --core
+exit: 0
+stdout: ~ "Package: core 0.0.1 (" # the text view names the Core version
+step: jet check run.jet
+exit: 0
+write: .jet/lock stale.lock.template
+step: jet build --locked run.jet
+exit: nonzero
+stderr: ~ "Jet.CoreBundleMismatch" # the lock pins another Core bundle
+stderr: ~ "`.jet/lock` pins Core 0.0.1 (jet-a0.0.0, sha256:0000)" # the locked bundle is named
+file: .jet/lock ~ "sha256:0000" # a locked build writes no lock
+step: jet build run.jet
+exit: 0
+file: .jet/lock ~ "[core]" # the Core bundle sits in its own section
+file: .jet/lock !~ "sha256:0000" # a plain build records the Core it used
+file: .jet/lock !~ "[[package]]" # Core is no package graph node
+step: jet build --locked run.jet
+exit: 0
+write: Src/main.jet = "run: fn() { print(\"nested\") }\n"
+write: .jet/lock stale.lock.template
+step: jet build --locked Src/main.jet
+exit: nonzero
+stderr: ~ "Jet.CoreBundleMismatch" # a nested file's locked build refuses another Core
+step: jet build --locked main.jet
+cwd: Src
+exit: nonzero
+stderr: ~ "Jet.CoreBundleMismatch" # the lock holds whatever directory the verb runs from
+file: .jet/lock ~ "sha256:0000" # a refused locked build writes no lock
+step: jet build Src/main.jet
+exit: 0
+file: .jet/lock !~ "sha256:0000" # a nested file's build records the Core it used
+write: package.jet unavailable.package.template
+step: jet check run.jet
+exit: 1
+stderr: ~ "Jet.CoreBundleMismatch" # a pinned Core this toolchain does not ship
+stderr: ~ "This project pins Core `9.9.9`" # the pin is named
+write: package.jet inexact.package.template
+step: jet check run.jet
+exit: 1
+stderr: ~ "`core` must be an exact Core version such as `0.0.1`, not `1.2`" # an inexact pin is a manifest error
+step: jet check Src/main.jet
+exit: 1
+stderr: ~ "`core` must be an exact Core version such as `0.0.1`, not `1.2`" # a file in a subdirectory is refused by its package's pin
+step: jet check main.jet
+cwd: Src
+exit: 1
+stderr: ~ "`core` must be an exact Core version such as `0.0.1`, not `1.2`" # the pin holds whatever directory the verb runs from

@@ -40,8 +40,8 @@ Pair: struct {
 entries: fn(units: [SourceUnit]) -> [Entry] {
     ^out: [Entry]{}
     loop index in 0..<units.len() {
-        ^unit: units[index]
-        out.push(Entry{name: unit.name, path: unit.path})
+        unit: units[index]
+        out.push(Entry{name: unit.name.copy(), path: unit.path.copy()})
     }
     out
 }
@@ -72,7 +72,7 @@ fresh_left: fn(seed: String) -> Graph { Graph{names: make_pair(seed).left} }
 take_right: fn(pair: ^^Pair) -> [String] { pair.right }
 
 // A read parameter still owns its field: storing it is a copy.
-keep_left: fn(pair: Pair) -> Graph { Graph{names: pair.left} }
+keep_left: fn(pair: Pair) -> Graph { Graph{names: pair.left.copy()} }
 
 // Moved on one path only: the cleanup after the early return releases
 // `right`, the fall-through path still reads both fields.
@@ -97,33 +97,33 @@ repeated: fn(rounds: Int) -> Int {
 }
 
 project: fn(n: Int) -> Host? {
-    if n < 0 -> return None
+    if n < 0 { return None }
     Val(Host.Leaf{n: n})
 }
 
 gather: fn(values: [Int]) -> [Host]? {
     ^output: [Host]{}
-    loop value in values -> output.push(project(value) ?? return None)
+    loop value in values { output.push(project(value) ?? return None) }
     Val(output)
 }
 
 group: fn(name: String, values: [Int]) -> Host? {
     ^output: [Host]{}
-    loop value in values -> output.push(project(value) ?? return None)
-    Val(Host.Group{name: name, items: output})
+    loop value in values { output.push(project(value) ?? return None) }
+    Val(Host.Group{name: name.copy(), items: output})
 }
 
 add_name: fn(graph: ^Graph, name: String) { graph.names.push(name.copy()) }
 
 stage: fn(start: Graph, names: [String]) -> Int {
-    ^env: Env{graph: Val(start), count: 0}
+    ^env: Env{graph: Val(start.copy()), count: 0}
     loop name in names {
-        ^staged: env.graph.move()
+        staged: env.graph.move()
         env.graph = None
         ^resolved: staged.move() ?? {
             return -1
         }
-        add_name(resolved, name)
+        add_name(^resolved, name)
         env.graph = Val(resolved.move())
         env.count += 1
     }
@@ -133,16 +133,16 @@ stage: fn(start: Graph, names: [String]) -> Int {
 
 total: fn(values: View<Int>) -> Int {
     ^sum: 0
-    loop value in values -> sum += value
+    loop value in values { sum += value }
     sum
 }
 
 run: fn() {
-    ^hosts: gather([Int]{1, 2, 3}) ?? [Host]{}
-    ^missing: gather([Int]{1, -2}) ?? [Host]{}
+    hosts: gather([Int]{1, 2, 3}) ?? [Host]{}
+    missing: gather([Int]{1, -2}) ?? [Host]{}
     print("gather {hosts.len()} missing {missing.len()}")
 
-    ^grouped: group("g", [Int]{4, 5}) ?? Host.Leaf{n: 0}
+    grouped: group("g", [Int]{4, 5}) ?? Host.Leaf{n: 0}
     if grouped == {
         .Group(name, items) -> { print("group {name} {items.len()}") }
         .Leaf(n) -> print("leaf {n}")
@@ -150,17 +150,17 @@ run: fn() {
 
     print("stage {stage(Graph{names: [String]{"a"}}, [String]{"b", "c"})}")
 
-    ^env: Env{graph: Val(Graph{names: [String]{"x"}}), count: 0}
+    env: Env{graph: Val(Graph{names: [String]{"x"}}), count: 0}
     ^copied: env.graph ?? Graph{names: [String]{}}
     copied.names.push("y")
-    ^kept: env.graph ?? Graph{names: [String]{}}
+    kept: env.graph ?? Graph{names: [String]{}}
     print("copied {copied.names.len()} kept {kept.names.len()}")
 
     records: [Int]{1, 2, 3}
     window: records[0..<records.len()]
     print("total {total(window)} records {records.len()}")
 
-    ^listed: entries([SourceUnit]{SourceUnit{name: "a", path: "a.jet"}, SourceUnit{name: "b", path: "b.jet"}})
+    listed: entries([SourceUnit]{SourceUnit{name: "a", path: "a.jet"}, SourceUnit{name: "b", path: "b.jet"}})
     print("entries {listed.len()} {listed[1].name} {listed[1].path}")
 
     picked: pick_left("p")

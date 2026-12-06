@@ -1,0 +1,33 @@
+// A planted bug: a task and its parent write the same raw word, and
+// nothing orders the two writes.
+use {
+    core.mem
+    time: core.time
+}
+
+#Unsafe("`address` is the word its parent shares with it")
+poke: fn(address: Int) -> Int {
+    mem.volatile_write(mem.Ptr<Int>.from_addr(address), 2)
+    2
+}
+
+planted: fn() {
+    #Unsafe("shares one raw word with a task") {
+        if mem.alloc_raw(8, 8) == .Val(block) {
+            word: block.cast<Int>()
+            mem.volatile_write(word, 0)
+            address: mem.address_of(word.*)
+            helper: task poke(address)
+            time.sleep(100ms)
+            mem.volatile_write(word, 1)
+            if helper.join() == .Ok(value) { print(value) }
+            mem.free_raw(block)
+        }
+    }
+}
+
+run: fn() { planted() }
+
+#Test("the planted race") {
+    planted()
+}

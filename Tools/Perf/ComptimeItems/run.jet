@@ -37,7 +37,7 @@ STEPS: [String]{"check", "closure", "stage", "build", "eval"}
 USAGE: "usage: jet Tools/Perf/ComptimeItems TRACE [--top N] [--json]"
 
 // A --top count: decimal digits, so no sign, fraction, exponent or base prefix.
-COUNT: Regex{"[0-9]+"}
+COUNT: Regex{[0-9]+}
 
 #Error
 Refusal: struct {
@@ -120,7 +120,7 @@ Report: struct {
 }
 
 usage: fn(message: String) -[Exec, IO]> Never {
-    if message != "" -> term.eprint("comptime-items: {message}")
+    if message != "" { term.eprint("comptime-items: {message}") }
     term.eprint(USAGE)
     process.exit(2)
 }
@@ -136,7 +136,7 @@ parse_args: fn(argv: [String]) -> Options Refusal! {
         if arg == "--top" {
             top = COUNT.match_full(argv.get(index + 1) ?? "")?.group_int(0) ?? return Err(Refusal{message: "--top takes a decimal count"})
             index += 2
-            next
+            skip
         }
         if {
             arg == "--json" -> as_json = true
@@ -152,7 +152,7 @@ parse_args: fn(argv: [String]) -> Options Refusal! {
 // The trace is a JSON array the compiler streams, possibly unterminated.
 events_from: fn(text: String) -> [Event] [FieldError]! {
     body: text.trim().removesuffix(",")
-    json.decode<[Event]>(if body.ends_with("]") -> body else -> "{body}]")
+    json.decode<[Event]>(if body.ends_with("]") { body } else { "{body}]" })!
 }
 
 // Closed spans: each `E` closes the innermost open `B` of its kind on its
@@ -162,20 +162,20 @@ closed_spans: fn(events: [Event]) -[Exec, IO]> [Span] {
     ^open: [[Open]]{}
     ^spans: [Span]{}
     loop event in events {
-        if !["B", "E"].contains(event.ph) -> next
+        if !["B", "E"].contains(event.ph) { skip }
         lane: lanes.index_of(event.tid) ?? {
             lanes.push(event.tid.copy())
             open.push([Open]{})
             lanes.len() - 1
         }
-        kind: if event.cat == .Val(cat) -> Val(cat) else -> event.name
+        kind: if event.cat == .Val(cat) { Val(cat) } else { event.name.copy() }
         if event.ph == "B" {
-            open[lane].push(Open{kind: kind, label: event.name, args: event.args, ts: event.ts})
-            next
+            open[lane].push(Open{kind: kind, label: event.name.copy(), args: event.args.copy(), ts: event.ts})
+            skip
         }
         ^at: open[lane].len() - 1
-        loop at >= 0 && open[lane][at].kind != kind -> at -= 1
-        if at < 0 -> next
+        loop at >= 0 && open[lane][at].kind != kind { at -= 1 }
+        if at < 0 { skip }
         begin: open[lane][at].copy()  // copy: the span outlives the dropped stack
         open[lane] = open[lane].slice(0, at)
         spans.push(
@@ -212,7 +212,7 @@ summarize: fn(spans: [Span]) -> Summary {
     ^by_item: [Row]{}
     ^item_at: [String:Int]{}
     loop span in spans {
-        if !span.kind.starts_with("comptime.") -> next
+        if !span.kind.starts_with("comptime.") { skip }
         k: kind_at.get(span.kind) ?? {
             kind_at[span.kind] = kinds.len()
             kinds.push(Kind{kind: span.kind.copy()})
@@ -221,15 +221,15 @@ summarize: fn(spans: [Span]) -> Summary {
         kinds[k].count += 1
         kinds[k].wall += span.wall
         kinds[k].cpu += span.cpu
-        step: STEPS.index_of(span.kind.removeprefix("comptime.")) ?? next
-        item: span.args?.item ?? next
-        file: span.args?.file ?? ""
-        names: if STEPS[step] == "build" -> item.split(", ").to_list() else -> [String]{item}
+        step: STEPS.index_of(span.kind.removeprefix("comptime.")) ?? skip
+        item: span.args?.item.copy() ?? skip
+        file: span.args?.file.copy() ?? ""
+        names: if STEPS[step] == "build" { item.split(", ").to_list() } else { [String]{item} }
         share: Float.from_int(names.len())
-        counted: if STEPS[step] == "check" -> 1 else -> 0
+        counted: if STEPS[step] == "check" { 1 } else { 0 }
         loop name in names {
-            add(by_file, file_at, file, step, Float.from_int(span.wall) / share, Float.from_int(span.cpu) / share, counted)
-            add(by_item, item_at, "{file} {name}", step, Float.from_int(span.wall) / share, Float.from_int(span.cpu) / share, counted)
+            add(^by_file, ^file_at, file, step, Float.from_int(span.wall) / share, Float.from_int(span.cpu) / share, counted)
+            add(^by_item, ^item_at, "{file} {name}", step, Float.from_int(span.wall) / share, Float.from_int(span.cpu) / share, counted)
         }
     }
     kinds.sort_by_desc(fn(kind) { kind.wall })
@@ -250,24 +250,24 @@ print_table: fn(title: String, rows: [Row], top: Int) {
     loop entry in rows.take(top) {
         print("{"{entry.count}":PadLeft(6)} {seconds(entry.wall):PadLeft(7)} {cpu_seconds(entry.cpu):PadLeft(7)} {entry.steps.map(fn(wall) { seconds(wall).pad_start(7, " ") }).join(" ")}  {entry.key}")
     }
-    if rows.len() > top -> print("  ... {rows.len() - top} more")
+    if rows.len() > top { print("  ... {rows.len() - top} more") }
 }
 
 row_json: fn(row: Row) -> Dyn {
     ^fields: [{key: String, value: Dyn}]{{key: "key", value: Dyn.Text(row.key.copy())}, {key: "count", value: Dyn.Int(row.count)}, {key: "wall", value: Dyn.Float(row.wall)}, {key: "cpu", value: Dyn.Float(row.cpu)}}
-    loop (i, step) in STEPS -> fields.push({key: step.copy(), value: Dyn.Float(row.steps[i])})
+    loop (i, step) in STEPS { fields.push({key: step.copy(), value: Dyn.Float(row.steps[i])}) }
     Dyn.Object(fields)
 }
 
 report: fn(summary: Summary) -> Report {
-    phase: if summary.phase == .Val(span) -> Dyn.Object([{key: "wall", value: Dyn.Int(span.wall)}, {key: "cpu", value: Dyn.Int(span.cpu)}]) else -> Dyn.Null
+    phase: if summary.phase == .Val(span) { Dyn.Object([{key: "wall", value: Dyn.Int(span.wall)}, {key: "cpu", value: Dyn.Int(span.cpu)}]) } else { Dyn.Null }
     Report{phase: phase, kinds: summary.kinds.copy(), files: summary.files.map(fn(row) { row_json(row) }), items: summary.items.map(fn(row) { row_json(row) })}
 }
 
 run: fn() {
-    options: parse_args(process.args()) ?? usage(err.message)
-    text: files.read(options.trace) ?? process.fail(1, "comptime-items: {err}")
-    events: events_from(text) ?? process.fail(1, "comptime-items: {options.trace}: {err}")
+    options: parse_args(process.args()) !! usage(err.message)
+    text: files.read(options.trace) !! process.fail(1, "comptime-items: {err:Debug}")
+    events: events_from(text) !! process.fail(1, "comptime-items: {options.trace}: {err:Debug}")
     summary: summarize(closed_spans(events))
     if options.json {
         print(json.stringify(report(summary), 2))
@@ -300,14 +300,14 @@ run: fn() {
 }
 
 #Test("an unterminated trace reads as its closed array, its metadata events without a ts") {
-    events: events_from("[\n{{\"name\":\"process_name\",\"ph\":\"M\",\"pid\":1,\"tid\":1,\"args\":{{\"name\":\"jet\"}}}},\n{{\"name\":\"load\",\"ph\":\"B\",\"tid\":1,\"ts\":7}},\n") ?? panic("{err}")
+    events: events_from("[\n{{\"name\":\"process_name\",\"ph\":\"M\",\"pid\":1,\"tid\":1,\"args\":{{\"name\":\"jet\"}}}},\n{{\"name\":\"load\",\"ph\":\"B\",\"tid\":1,\"ts\":7}},\n") !! panic("{err:Debug}")
     assert(events.len() == 2 && events[0].ts == 0 && events[1].name == Val("load") && events[1].ts == 7)
 }
 
 #Test("--top takes only a non-negative decimal count") {
-    assert((parse_args(["t.trace", "--top", "2"]) ?? panic(err.message)).top == 2)
+    assert((parse_args(["t.trace", "--top", "2"]) !! panic(err.message)).top == 2)
     loop given in ["0x2", "1.5", "-1", "1e1", ""] {
-        if parse_args(["t.trace", "--top", given]) == {
+        if parse_args(["t.trace", "--top", given.copy()]) == {
             .Ok(_) -> { panic("--top {given} was accepted") }
             .Err(refusal) -> assert(refusal.message == "--top takes a decimal count")
         }

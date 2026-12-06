@@ -24,57 +24,58 @@ CanonicalJSONError: struct {
 
 // A repeated key is refused.
 canonical_json_object: fn(fields: [CanonicalJSONField]) -> CanonicalJSON CanonicalJSONError! {
-    ^seen: [String:Bool]{}
+    ^seen_keys: name_column_table(fields.len())
+    ^seen: name_column(fields.len())
     loop field in fields {
-        if seen.get(field.key) != None {
+        if name_column_get(seen_keys, seen, field.key) != None {
             return Err(CanonicalJSONError{message: "duplicate JSON key `{field.key}`"})
         }
-        seen[field.key] = true
+        name_column_set(^seen_keys, ^seen, field.key, 0)
     }
     ^sorted: fields
-    sorted = loop fresh_item in sorted -> fresh_item
+    sorted = [loop fresh_item in sorted { fresh_item }]
     sorted.sort_by(fn(left: CanonicalJSONField, right: CanonicalJSONField) { left.key <=> right.key })
     Ok(CanonicalJSON.Object(sorted))
 }
 
 // The encoding plus one LF.
-canonical_json_bytes: fn(value: CanonicalJSON) -> [U8] Never! {
+canonical_json_bytes: fn(value: CanonicalJSON) -> [U8] {
     ^out: [U8]{}
-    canonical_json_encode(value, out)
+    canonical_json_encode(value, ^out)
     out.push(U8{10})
     out
 }
 
-canonical_json_sha256: fn(value: CanonicalJSON) -> String Never! {
+canonical_json_sha256: fn(value: CanonicalJSON) -> String {
     bytes: canonical_json_bytes(value)
-    sha256_hex_bytes(sha256_bytes(bytes[0..<bytes.len()]))
+    sha256_hex_bytes(sha256_bytes(bytes))
 }
 
-canonical_json_append: fn(out: ^[U8], text: String) Never! {
-    loop byte in text.bytes() -> out.push(byte)
+canonical_json_append: fn(out: ^[U8], text: String) {
+    loop byte in text.bytes() { out.push(byte) }
 }
 
-canonical_json_encode: fn(value: CanonicalJSON, out: ^[U8]) Never! {
+canonical_json_encode: fn(value: CanonicalJSON, out: ^[U8]) {
     if value == {
-        .Null -> { canonical_json_append(out, "null") }
-        .Bool(flag) -> { canonical_json_append(out, if flag -> "true" else -> "false") }
-        .Integer(number) -> { canonical_json_append(out, number) }
-        .String(text) -> { canonical_json_encode_string(text, out) }
+        .Null -> { canonical_json_append(^out, "null") }
+        .Bool(flag) -> { canonical_json_append(^out, if flag { "true" } else { "false" }) }
+        .Integer(number) -> { canonical_json_append(^out, number) }
+        .String(text) -> { canonical_json_encode_string(text, ^out) }
         .Array(values) -> {
             out.push(U8{91})
             loop (index, child) in values {
-                if index != 0 -> out.push(U8{44})
-                canonical_json_encode(child, out)
+                if index != 0 { out.push(U8{44}) }
+                canonical_json_encode(child, ^out)
             }
             out.push(U8{93})
         }
         .Object(fields) -> {
             out.push(U8{123})
             loop (index, field) in fields {
-                if index != 0 -> out.push(U8{44})
-                canonical_json_encode_string(field.key, out)
+                if index != 0 { out.push(U8{44}) }
+                canonical_json_encode_string(field.key, ^out)
                 out.push(U8{58})
-                canonical_json_encode(field.value, out)
+                canonical_json_encode(field.value, ^out)
             }
             out.push(U8{125})
         }
@@ -83,25 +84,25 @@ canonical_json_encode: fn(value: CanonicalJSON, out: ^[U8]) Never! {
 
 // Short escapes for `"`, `\`, BS, FF, LF, CR, TAB; other C0 controls as
 // `\u00xx`; every other scalar verbatim.
-canonical_json_encode_string: fn(value: String, out: ^[U8]) Never! {
-    hex: "0123456789abcdef".bytes()
+canonical_json_encode_string: fn(value: String, out: ^[U8]) {
+    hex_here: "0123456789abcdef".bytes()
     out.push(U8{34})
     loop byte in value.bytes() {
         code: Int{byte}
         if code == {
-            34 -> canonical_json_append(out, "\\\"")
-            92 -> canonical_json_append(out, "\\\\")
-            8 -> canonical_json_append(out, "\\b")
-            12 -> canonical_json_append(out, "\\f")
-            10 -> canonical_json_append(out, "\\n")
-            13 -> canonical_json_append(out, "\\r")
-            9 -> canonical_json_append(out, "\\t")
+            34 -> canonical_json_append(^out, "\\\"")
+            92 -> canonical_json_append(^out, "\\\\")
+            8 -> canonical_json_append(^out, "\\b")
+            12 -> canonical_json_append(^out, "\\f")
+            10 -> canonical_json_append(^out, "\\n")
+            13 -> canonical_json_append(^out, "\\r")
+            9 -> canonical_json_append(^out, "\\t")
             else -> {
                 if {
                     code < 32 -> {
-                        canonical_json_append(out, "\\u00")
-                        out.push(hex[code >> 4])
-                        out.push(hex[code & 15])
+                        canonical_json_append(^out, "\\u00")
+                        out.push(hex_here[code >> 4])
+                        out.push(hex_here[code & 15])
                     }
                     else -> { out.push(byte) }
                 }

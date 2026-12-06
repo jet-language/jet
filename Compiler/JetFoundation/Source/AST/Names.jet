@@ -32,7 +32,7 @@ NAME_TABLE_INITIAL_SLOTS: 1024
 NAME_EMPTY_HASH: 983116070
 
 // A table whose id 0 is the empty spelling (`name_empty`).
-name_table: fn() -> NameTable Never! { name_table_sized(NAME_TABLE_INITIAL_SLOTS) }
+name_table: fn() -> NameTable { name_table_sized(NAME_TABLE_INITIAL_SLOTS) }
 
 // An empty table of at least `slots` slots to start; it grows as
 // `name_table` does. A small table (a body's own symbol keys) starts small.
@@ -40,31 +40,36 @@ name_table: fn() -> NameTable Never! { name_table_sized(NAME_TABLE_INITIAL_SLOTS
 // visits every slot only for a power of two: `slots` rounds up to one.
 // Minimum capacity is 4 so id 0 (the empty spelling) never triggers an
 // immediate grow on construction.
-name_table_sized: fn(slots: Int) -> NameTable Never! {
+name_table_sized: fn(slots: Int) -> NameTable {
     ^capacity: 4
-    loop capacity < slots -> capacity *= 2
+    loop capacity < slots { capacity *= 2 }
     mask: capacity - 1
     ^initial: [Int]{}
-    initial.try_reserve(capacity) ?? ()
-    loop _ in 0..<capacity -> initial.push(0)
+    initial.try_reserve(capacity) !! ()
+    loop _ in 0..<capacity { initial.push(0) }
     initial[NAME_EMPTY_HASH & mask] = (NAME_EMPTY_HASH << 32) | 1
     NameTable{texts: [String]{""}, bytes: [U8]{}, ends: [Int]{0}, hashes: [Int]{NAME_EMPTY_HASH}, slots: initial, mask: mask}
 }
 
 // The empty spelling; every `name_table()` interns it first.
-name_empty: fn() -> Name Never! { Name{id: U32{0}} }
+name_empty: fn() -> Name { Name{id: U32{0}} }
 
-name_index: fn(name: Name) -> Int Never! { Int{name.id} }
+name_index: fn(name: Name) -> Int { Int{name.id} }
 
-name_text: fn(table: NameTable, name: Name) -> String Never! { table.texts[Int{name.id}] }
+name_text: fn(table: NameTable, name: Name) -> String { table.texts[Int{name.id}].copy() }
 
-name_count: fn(table: NameTable) -> Int Never! { table.texts.len() }
-
-name_start: fn(table: NameTable, id: Int) -> Int Never! {
-    if id == 0 -> 0 else -> table.ends[id - 1]
+// Returns the spellings from `from..<table.texts.len()` as owned Strings.
+name_table_slice_texts: fn(table: NameTable, from: Int) -> [String] {
+    [loop idx in from..<table.texts.len() { name_text(table, Name{id: U32{idx}}) }]
 }
 
-name_hash: fn(bytes: [U8], start: Int, end: Int) -> Int Never! {
+name_count: fn(table: NameTable) -> Int { table.texts.len() }
+
+name_start: fn(table: NameTable, id: Int) -> Int {
+    if id == 0 { 0 } else { table.ends[id - 1] }
+}
+
+name_hash: fn(bytes: [U8], start: Int, end: Int) -> Int {
     len: I64{end - start}
     ^hash: wrapping(len * I64{-7046029254386353131}) ~ I64{-3750763034362895579}
     words: len & I64{-8}
@@ -95,21 +100,21 @@ name_hash: fn(bytes: [U8], start: Int, end: Int) -> Int Never! {
 }
 
 // Whether id `id` spells `bytes[start..<end]` (caller already matched 30-bit hash).
-name_bytes_match: fn(table: NameTable, id: Int, bytes: [U8], start: Int, end: Int) -> Bool Never! {
+name_bytes_match: fn(table: NameTable, id: Int, bytes: [U8], start: Int, end: Int) -> Bool {
     first: name_start(table, id)
     len: end - start
-    if table.ends[id] - first != len -> return false
-    if len == 0 -> return true
-    if table.bytes[first] != bytes[start] -> return false
+    if table.ends[id] - first != len { return false }
+    if len == 0 { return true }
+    if table.bytes[first] != bytes[start] { return false }
     loop offset in 1..<len {
-        if table.bytes[first + offset] != bytes[start + offset] -> return false
+        if table.bytes[first + offset] != bytes[start + offset] { return false }
     }
     true
 }
 
 // Whether id `id` spells `bytes[start..<end]`, whose `name_hash` is `hash`.
-name_bytes_equal: fn(table: NameTable, id: Int, hash: Int, bytes: [U8], start: Int, end: Int) -> Bool Never! {
-    if table.hashes[id] != hash -> return false
+name_bytes_equal: fn(table: NameTable, id: Int, hash: Int, bytes: [U8], start: Int, end: Int) -> Bool {
+    if table.hashes[id] != hash { return false }
     name_bytes_match(table, id, bytes, start, end)
 }
 
@@ -117,16 +122,16 @@ name_bytes_equal: fn(table: NameTable, id: Int, hash: Int, bytes: [U8], start: I
 // `table`: the one holding its id, or the empty one a new id takes.
 // Each occupied slot packs `((hash & 0x3fffffff) << 32) | (id + 1)` so a
 // probe rejects mismatched hashes without touching `table.hashes`.
-name_slot: fn(table: NameTable, hash: Int, bytes: [U8], start: Int, end: Int) -> Int Never! {
+name_slot: fn(table: NameTable, hash: Int, bytes: [U8], start: Int, end: Int) -> Int {
     mask: table.mask
     hash_tag: hash & 0x3fffffff
     ^slot: hash & mask
     loop {
         entry: table.slots[slot]
-        if entry == 0 -> break
+        if entry == 0 { break }
         if (entry >> 32) == hash_tag {
             id: (entry & 0xffffffff) - 1
-            if name_bytes_match(table, id, bytes, start, end) -> return slot
+            if name_bytes_match(table, id, bytes, start, end) { return slot }
         }
         slot = (slot + 1) & mask
     }
@@ -134,16 +139,16 @@ name_slot: fn(table: NameTable, hash: Int, bytes: [U8], start: Int, end: Int) ->
 }
 
 // Zero-allocation slot probe for a String `text` whose `name_text_hash` is `hash`.
-name_slot_text: fn(table: NameTable, hash: Int, text: String) -> Int Never! {
+name_slot_text: fn(table: NameTable, hash: Int, text: String) -> Int {
     mask: table.mask
     hash_tag: hash & 0x3fffffff
     ^slot: hash & mask
     loop {
         entry: table.slots[slot]
-        if entry == 0 -> break
+        if entry == 0 { break }
         if (entry >> 32) == hash_tag {
             id: (entry & 0xffffffff) - 1
-            if table.texts[id] == text -> return slot
+            if table.texts[id] == text { return slot }
         }
         slot = (slot + 1) & mask
     }
@@ -152,94 +157,117 @@ name_slot_text: fn(table: NameTable, hash: Int, text: String) -> Int Never! {
 
 // Gives `bytes[start..<end]` (hash `hash`), whose String is `text`, the
 // next id at the empty slot `slot`.
-name_insert: fn(table: ^NameTable, slot: Int, hash: Int, bytes: [U8], start: Int, end: Int, text: ^^String) -> Name Never! {
+name_insert: fn(table: ^NameTable, slot: Int, hash: Int, bytes: [U8], start: Int, end: Int, text: ^^String) -> Name {
     id: table.texts.len()
-    if end > start -> table.bytes.extend(bytes[start..<end])
+    if end > start { table.bytes.extend(bytes[start..<end]) }
     table.ends.push(table.bytes.len())
     table.hashes.push(hash)
     table.texts.push(text)
     table.slots[slot] = ((hash & 0x3fffffff) << 32) | (id + 1)
-    if (id + 1) * 2 > table.mask -> name_table_grow(table)
+    if (id + 1) * 2 > table.mask { name_table_grow(^table) }
     Name{id: U32{id}}
 }
 
 // The id of `bytes[start..<end]`, interning it when it is new. A spelling
 // that is not UTF-8 resolves to "" but keeps its own id.
-name_intern_bytes: fn(table: ^NameTable, bytes: [U8], start: Int, end: Int) -> Name Never! {
+name_intern_bytes: fn(table: ^NameTable, bytes: [U8], start: Int, end: Int) -> Name {
     hash: name_hash(bytes, start, end)
     slot: name_slot(table, hash, bytes, start, end)
     entry: table.slots[slot]
-    if entry != 0 -> return Name{id: U32{(entry & 0xffffffff) - 1}}
-    name_insert(table, slot, hash, bytes, start, end, String.from_bytes(bytes.slice(start, end)) ?? "")
+    if entry != 0 { return Name{id: U32{(entry & 0xffffffff) - 1}} }
+    name_insert(^table, slot, hash, bytes, start, end, String.from_bytes(bytes.slice(start, end)) !! panic("name_intern_bytes: a name span of UTF-8 text is UTF-8"))
 }
 
-name_text_hash: fn(text: String) -> Int Never! { Int{text.hash() & U64{0x3fffffff}} }
+name_text_hash: fn(text: String) -> Int { Int{text.hash() & U64{0x3fffffff}} }
 
 // The id of `text` when the table holds it; never interns.
-name_find: fn(table: NameTable, text: String) -> Name? Never! {
-    if table.texts.len() <= 1 -> return if text == "" -> Val(name_empty()) else -> None
+name_find: fn(table: NameTable, text: String) -> Name? {
+    if table.texts.len() <= 1 { return if text == "" { Val(name_empty()) } else { None } }
     name_find_hashed(table, text, name_text_hash(text))
 }
 
 // The id of `text` (whose `name_text_hash` is `hash`) when the table holds it.
-name_find_hashed: fn(table: NameTable, text: String, hash: Int) -> Name? Never! {
-    if table.texts.len() <= 1 -> return if text == "" -> Val(name_empty()) else -> None
+name_find_hashed: fn(table: NameTable, text: String, hash: Int) -> Name? {
+    if table.texts.len() <= 1 { return if text == "" { Val(name_empty()) } else { None } }
     slot: name_slot_text(table, hash, text)
     entry: table.slots[slot]
-    if entry == 0 -> return None
+    if entry == 0 { return None }
     Val(Name{id: U32{(entry & 0xffffffff) - 1}})
 }
 
 // The id of `bytes[start..<end]` when the table holds that spelling; never
 // interns.
-name_find_bytes: fn(table: NameTable, bytes: [U8], start: Int, end: Int) -> Name? Never! {
+name_find_bytes: fn(table: NameTable, bytes: [U8], start: Int, end: Int) -> Name? {
     slot: name_slot(table, name_hash(bytes, start, end), bytes, start, end)
     entry: table.slots[slot]
-    if entry == 0 -> return None
+    if entry == 0 { return None }
     Val(Name{id: U32{(entry & 0xffffffff) - 1}})
 }
 
-name_intern: fn(table: ^NameTable, text: String) -> Name Never! {
-    name_intern_hashed(table, text, name_text_hash(text))
+name_intern: fn(table: ^NameTable, text: String) -> Name {
+    name_intern_hashed(^table, text, name_text_hash(text))
 }
 
-name_intern_hashed: fn(table: ^NameTable, text: String, hash: Int) -> Name Never! {
+name_intern_hashed: fn(table: ^NameTable, text: String, hash: Int) -> Name {
     slot: name_slot_text(table, hash, text)
     entry: table.slots[slot]
-    if entry != 0 -> return Name{id: U32{(entry & 0xffffffff) - 1}}
+    if entry != 0 { return Name{id: U32{(entry & 0xffffffff) - 1}} }
     bytes: text.bytes()
-    name_insert(table, slot, hash, bytes, 0, bytes.len(), String.from_bytes(bytes) ?? "")
+    name_insert(^table, slot, hash, bytes, 0, bytes.len(), String.from_bytes(bytes) !! panic("name_intern_hashed: the bytes of a String are UTF-8"))
 }
 
 // The slot of the name pair `first`, `second`: each part's id in `table`,
 // interned when new, the first in the high half. A lookup keyed by a pair
 // slot never joins the two names into one text.
-name_pair_slot: fn(table: ^NameTable, first: String, second: String) -> Int Never! {
-    (name_index(name_intern(table, first)) << 32) | name_index(name_intern(table, second))
+name_pair_slot: fn(table: ^NameTable, first: String, second: String) -> Int {
+    (name_index(name_intern(^table, first)) << 32) | name_index(name_intern(^table, second))
 }
 
 // The slot of the name pair `first`, `second` when `table` holds both
 // names; never interns.
-name_pair_find_slot: fn(table: NameTable, first: String, second: String) -> Int? Never! {
+name_pair_find_slot: fn(table: NameTable, first: String, second: String) -> Int? {
     first_name: name_find(table, first) ?? return None
     second_name: name_find(table, second) ?? return None
     Val((name_index(first_name) << 32) | name_index(second_name))
 }
 
-name_table_grow: fn(table: ^NameTable) Never! {
+name_table_grow: fn(table: ^NameTable) {
     capacity: (table.mask + 1) * 2
     mask: capacity - 1
     ^slots: [Int]{}
-    slots.try_reserve(capacity) ?? ()
-    loop _ in 0..<capacity -> slots.push(0)
+    slots.try_reserve(capacity) !! ()
+    loop _ in 0..<capacity { slots.push(0) }
     loop id in 0..<table.texts.len() {
         hash: table.hashes[id]
         ^slot: hash & mask
-        loop slots[slot] != 0 -> slot = (slot + 1) & mask
+        loop slots[slot] != 0 { slot = (slot + 1) & mask }
         slots[slot] = ((hash & 0x3fffffff) << 32) | (id + 1)
     }
     table.slots = slots.move()
     table.mask = mask
+}
+
+// Drops every id from `count` on, restoring the table as it held `count`
+// ids. Ids are append-only and a grow reinserts them in id order, so the
+// slots are what inserting the ids in order gives; clearing the dropped ids'
+// slots last id first leaves every kept id's probe path as it was.
+name_table_truncate: fn(table: ^NameTable, count: Int) {
+    if table.texts.len() <= count { return }
+    ^id: table.texts.len()
+    loop id > count {
+        id -= 1
+        ^slot: table.hashes[id] & table.mask
+        loop {
+            if (table.slots[slot] & 0xffffffff) == id + 1 { break }
+            slot = (slot + 1) & table.mask
+        }
+        table.slots[slot] = 0
+        _: table.texts.pop()
+        _: table.ends.pop()
+        _: table.hashes.pop()
+    }
+    bytes: name_start(table, count)
+    loop table.bytes.len() > bytes { _: table.bytes.pop() }
 }
 
 // A load's spelling pool. Each lexed source keeps a table of its own, so its
@@ -253,7 +281,7 @@ name_table_grow: fn(table: ^NameTable) Never! {
 
 // Points each spelling of `table` at the pool's String for it; a spelling
 // the pool lacks joins `own` with the table's String. Ids and bytes stay.
-name_pool_adopt: fn(table: ^NameTable, shared: NameTable, own: ^NameTable) Never! {
+name_pool_adopt: fn(table: ^NameTable, shared: NameTable, own: ^NameTable) {
     loop id in 0..<table.texts.len() {
         start: name_start(table, id)
         end: table.ends[id]
@@ -262,13 +290,13 @@ name_pool_adopt: fn(table: ^NameTable, shared: NameTable, own: ^NameTable) Never
         shared_entry: shared.slots[found]
         if shared_entry != 0 {
             table.texts[id] = name_text(shared, Name{id: U32{(shared_entry & 0xffffffff) - 1}})
-            next
+            skip
         }
         slot: name_slot(own, hash, table.bytes, start, end)
         own_entry: own.slots[slot]
         if {
             own_entry == 0 -> {
-                ^_: name_insert(own, slot, hash, table.bytes, start, end, name_text(table, Name{id: U32{id}}))
+                ^_: name_insert(^own, slot, hash, table.bytes, start, end, name_text(table, Name{id: U32{id}}))
             }
             else -> {
                 table.texts[id] = name_text(own, Name{id: U32{(own_entry & 0xffffffff) - 1}})
@@ -279,41 +307,297 @@ name_pool_adopt: fn(table: ^NameTable, shared: NameTable, own: ^NameTable) Never
 
 // Adds each spelling of `own` that `shared` lacks, with its String, to
 // `shared`.
-name_pool_fold: fn(shared: ^NameTable, own: NameTable) Never! {
+name_pool_fold: fn(shared: ^NameTable, own: NameTable) {
     loop id in 0..<own.texts.len() {
         start: name_start(own, id)
         end: own.ends[id]
         slot: name_slot(shared, own.hashes[id], own.bytes, start, end)
         if shared.slots[slot] == 0 {
-            ^_: name_insert(shared, slot, own.hashes[id], own.bytes, start, end, name_text(own, Name{id: U32{id}}))
+            ^_: name_insert(^shared, slot, own.hashes[id], own.bytes, start, end, name_text(own, Name{id: U32{id}}))
         }
     }
 }
 
+// The AST's edge text reader (`Docs/Spec/compiler-data.md`): resolves a `Name`
+// against the compilation `NameTable` only where a `String` is needed.
+ast_name_text: fn(names: NameTable, name: Name) -> String { name_text(names, name) }
+
+// Whether `name` in `names` spells `text`: `name_find` plus an id compare,
+// with no allocation.
+ast_name_is: fn(names: NameTable, name: Name, text: String) -> Bool {
+    found: name_find(names, text) ?? return false
+    found == name
+}
+
+// The read-only match of a unit-local `NameTable` against a frozen compilation
+// `NameTable` (name_table_resolve): `remap[local]` holds the global `Name` for
+// each known spelling (or `name_empty()` for a new one whose local id > 0),
+// and `unresolved` lists the new local ids in ascending local id order so
+// `name_table_merge_resolved` interns them deterministically.
+NameResolve: struct {
+    remap: [Name],
+    unresolved: [Int],
+}
+
+// Matches every spelling of `local` against the frozen compilation table
+// `table` without mutating `table`. Well-known prefix entries at matching ids
+// resolve in O(1) without probing the hash table.
+name_table_resolve: fn(table: NameTable, local: NameTable) -> NameResolve {
+    count: local.texts.len()
+    ^remap: [Name]{}
+    remap.try_reserve(count) !! ()
+    ^unresolved: [Int]{}
+    table_count: table.texts.len()
+    loop id in 0..<count {
+        if id == 0 {
+            remap.push(name_empty())
+            skip
+        }
+        start: name_start(local, id)
+        end: local.ends[id]
+        hash: local.hashes[id]
+        if id < table_count && table.hashes[id] == hash && name_bytes_match(table, id, local.bytes, start, end) {
+            remap.push(Name{id: U32{id}})
+            skip
+        }
+        slot: name_slot(table, hash, local.bytes, start, end)
+        entry: table.slots[slot]
+        if {
+            entry != 0 -> remap.push(Name{id: U32{(entry & 0xffffffff) - 1}})
+            else -> {
+                remap.push(name_empty())
+                unresolved.push(id)
+            }
+        }
+    }
+    NameResolve{remap: remap.move(), unresolved: unresolved.move()}
+}
+
+// Deterministically interns `resolve.unresolved` from `local` into `table` in
+// local first-seen order and completes `resolve.remap`. Safe when another unit
+// already interned one of the unresolved spellings after `name_table_resolve`
+// ran: it re-probes `table` and reuses that global id.
+name_table_merge_resolved: fn(table: ^NameTable, local: NameTable, resolve: ^NameResolve) {
+    loop id in resolve.unresolved {
+        start: name_start(local, id)
+        end: local.ends[id]
+        hash: local.hashes[id]
+        slot: name_slot(table, hash, local.bytes, start, end)
+        entry: table.slots[slot]
+        if {
+            entry != 0 -> resolve.remap[id] = Name{id: U32{(entry & 0xffffffff) - 1}}
+            else -> resolve.remap[id] = name_insert(^table, slot, hash, local.bytes, start, end, name_text(local, Name{id: U32{id}}))
+        }
+    }
+    resolve.unresolved = [Int]{}
+}
+
 // The compilation's NameTable (Docs/Spec/compiler-data.md): every name the
 // phases share, a `Name` of it, such as a type's (TypeIDs.jet). Its first
-// ids are the spellings the compiler itself writes, one constant each below,
-// so a phase names them without the table; the loader then merges each
-// source's table into it in source-unit order (name_table_merge), so one
-// input always gets the same ids.
-name_table_compilation: fn() -> NameTable Never! {
-    ^table: name_table()
-    _: name_intern(table, "Unit")
-    _: name_intern(table, "Never")
-    _: name_intern(table, "Self")
-    _: name_intern(table, "T")
-    _: name_intern(table, "K")
-    _: name_intern(table, "V")
-    _: name_intern(table, "Err")
-    _: name_intern(table, "Pointer")
+// ids are the spellings the compiler itself writes and the lexer keyword
+// spellings, one constant each below, so a phase names them without the table
+// and every lexer table seeded with it maps well-known ids to themselves; the
+// loader then merges each source's table into it in source-unit order
+// (name_table_resolve / name_table_merge_resolved), so one input always gets
+// the same ids.
+priv NAME_TABLE_COMPILATION_CACHE: #run name_table_compilation_build()
+
+name_table_compilation: fn() -> NameTable {
+    NAME_TABLE_COMPILATION_CACHE
+}
+
+priv name_table_compilation_build: fn() -> NameTable {
+    ^table: name_table_sized(4096)
+    _: name_intern(^table, "Unit")
+    _: name_intern(^table, "Never")
+    _: name_intern(^table, "Self")
+    _: name_intern(^table, "T")
+    _: name_intern(^table, "K")
+    _: name_intern(^table, "V")
+    _: name_intern(^table, "Err")
+    _: name_intern(^table, "Pointer")
+    _: name_intern(^table, "Val")
+    _: name_intern(^table, "Ok")
+    _: name_intern(^table, "self")
+    _: name_intern(^table, "main")
+    _: name_intern(^table, "copy")
+    _: name_intern(^table, "move")
+    _: name_intern(^table, "__jet_error")
+    _: name_intern(^table, "<>")
+    _: name_intern(^table, "Shared")
+    _: name_intern(^table, "true")
+    _: name_intern(^table, "false")
+    _: name_intern(^table, "None")
+    _: name_intern(^table, "break")
+    _: name_intern(^table, "return")
+    _: name_intern(^table, "fn")
+    _: name_intern(^table, "priv")
+    _: name_intern(^table, "if")
+    _: name_intern(^table, "else")
+    _: name_intern(^table, "in")
+    _: name_intern(^table, "struct")
+    _: name_intern(^table, "enum")
+    _: name_intern(^table, "impl")
+    _: name_intern(^table, "trait")
+    _: name_intern(^table, "loop")
+    _: name_intern(^table, "use")
+    _: name_intern(^table, "extern")
+    _: name_intern(^table, "module")
+    _: name_intern(^table, "or")
+    _: name_intern(^table, "\u{0}jet.map.or")
+    _: name_intern(^table, "\u{0}jet.task")
+    _: name_intern(^table, "\u{0}jet.loop.item")
+    _: name_intern(^table, "\u{0}jet.table.subject")
+    _: name_intern(^table, "\u{0}jet.task.spawn")
+    _: name_intern(^table, "\u{0}jet.task.timeout")
+    _: name_intern(^table, "\u{0}jet.task.all")
+    _: name_intern(^table, "\u{0}jet.task.race")
+    _: name_intern(^table, "\u{0}jet.task.any")
+    _: name_intern(^table, "run")
+    _: name_intern(^table, "Time")
+    _: name_intern(^table, "asm")
+    _: name_intern(^table, "assert")
+    _: name_intern(^table, "assert_eq")
+    _: name_intern(^table, "expect")
+    _: name_intern(^table, "Codable")
+    _: name_intern(^table, "only")
+    _: name_intern(^table, "unknown")
+    _: name_intern(^table, "tag")
+    _: name_intern(^table, "published")
+    _: name_intern(^table, "Skip")
+    _: name_intern(^table, "Flatten")
+    _: name_intern(^table, "Deny")
+    _: name_intern(^table, "Field")
+    _: name_intern(^table, "Encode")
+    _: name_intern(^table, "Decode")
+    _: name_intern(^table, "mode")
+    _: name_intern(^table, "Stop")
+    _: name_intern(^table, "Wrapping")
+    _: name_intern(^table, "Saturating")
+    _: name_intern(^table, "NoEager")
+    _: name_intern(^table, "Only")
+    _: name_intern(^table, "On")
+    _: name_intern(^table, "Layout")
+    _: name_intern(^table, "c")
+    _: name_intern(^table, "C")
+    _: name_intern(^table, "U8")
+    _: name_intern(^table, "I8")
+    _: name_intern(^table, "U16")
+    _: name_intern(^table, "I16")
+    _: name_intern(^table, "U32")
+    _: name_intern(^table, "I32")
+    _: name_intern(^table, "U64")
+    _: name_intern(^table, "I64")
+    _: name_intern(^table, "Doc")
+    _: name_intern(^table, "Comparable")
+    _: name_intern(^table, "Numeric")
+    _: name_intern(^table, "Equatable")
+    _: name_intern(^table, "Debug")
+    _: name_intern(^table, "Display")
+    _: name_intern(^table, "Off")
+    _: name_intern(^table, "#code")
+    _: name_intern(^table, "$sites")
+    _: name_intern(^table, "Type")
+    _: name_intern(^table, "type")
+    _: name_intern(^table, "UnitFamily")
+    _: name_intern(^table, "NoPrelude")
+    _: name_intern(^table, "Target")
+    _: name_intern(^table, "Html")
+    _: name_intern(^table, "Open")
+    _: name_intern(^table, "Job")
+    _: name_intern(^table, "Effect")
+    _: name_intern(^table, "Input")
+    _: name_intern(^table, "Experimental")
+    _: name_intern(^table, "Tested")
+    _: name_intern(^table, "Hardened")
+    _: name_intern(^table, "Unless")
+    _: name_intern(^table, "above")
+    _: name_intern(^table, "cache_line")
+    _: name_intern(^table, "cpu")
+    _: name_intern(^table, "align")
+    _: name_intern(^table, "access")
+    _: name_intern(^table, "expert")
+    _: name_intern(^table, "irreversible")
+    _: name_intern(^table, "Export")
+    _: name_intern(^table, "wasm")
+    _: name_intern(^table, "Meta")
+    _: name_intern(^table, "Unsafe")
+    _: name_intern(^table, "FFI")
+    _: name_intern(^table, "States")
+    _: name_intern(^table, "Static")
+    _: name_intern(^table, "Inline")
+    _: name_intern(^table, "[]")
+    _: name_intern(^table, "__jet_unsafe_assert")
+    _: name_intern(^table, "\u{0}jet.select.after")
+    _: name_intern(^table, "_")
+    _: name_intern(^table, "file")
+    _: name_intern(^table, "#build")
+    _: name_intern(^table, "target")
+    _: name_intern(^table, "columnar")
+    _: name_intern(^table, "Rename")
+    _: name_intern(^table, "Default")
+    _: name_intern(^table, "Specified")
+    _: name_intern(^table, "Deprecated")
+    _: name_intern(^table, "Error")
+    _: name_intern(^table, "FX")
+    _: name_intern(^table, "Overflow")
+    _: name_intern(^table, "Protocol")
+    _: name_intern(^table, "EffectAccess")
+    _: name_intern(^table, "Reads")
+    _: name_intern(^table, "Adds")
+    _: name_intern(^table, "Replaces")
+    _: name_intern(^table, "parent")
+    _: name_intern(^table, "Transact")
+    _: name_intern(^table, "panic")
+    _: name_intern(^table, "uninit")
+    _: name_intern(^table, "close")
+    _: name_intern(^table, "get")
+    _: name_intern(^table, "reflect")
+    _: name_intern(^table, "in_place")
+    _: name_intern(^table, "jet")
+    _: name_intern(^table, "compiler")
+    _: name_intern(^table, "probe")
+    _: name_intern(^table, "core.mem")
+    _: name_intern(^table, "Client")
+    _: name_intern(^table, "Server")
+    _: name_intern(^table, "ABI")
+    _: name_intern(^table, "Undo")
+    _: name_intern(^table, "Track")
+    _: name_intern(^table, "GateOnly")
+    _: name_intern(^table, "Obligations")
+    _: name_intern(^table, "PerSite")
+    _: name_intern(^table, "$from")
+    _: name_intern(^table, "$timing")
+    _: name_intern(^table, "$protects")
+    _: name_intern(^table, "new")
+    _: name_intern(^table, "Impure")
+    _: name_intern(^table, "Region")
+    _: name_intern(^table, "TaskGroup")
+    _: name_intern(^table, "AssumeDet")
+    _: name_intern(^table, "Context")
+    _: name_intern(^table, "Shield")
+    _: name_intern(^table, "Live")
+    _: name_intern(^table, "Reactive")
+    _: name_intern(^table, "Policy")
+    _: name_intern(^table, "Runtime")
+    _: name_intern(^table, "Comptime")
+    _: name_intern(^table, "unsubscribe")
+    _: name_intern(^table, "emit_async")
+    _: name_intern(^table, "deadline")
+    _: name_intern(^table, "frame")
+    _: name_intern(^table, "build")
+    _: name_intern(^table, "Import")
+    name_intern_prelude_literals(^table)
     table
 }
+
+NAME_EMPTY: Name{id: U32{0}}
 
 NAME_UNIT: Name{id: U32{1}}
 
 NAME_NEVER: Name{id: U32{2}}
 
-NAME_SELF: Name{id: U32{3}}
+NAME_CAP_SELF: Name{id: U32{3}}
 
 NAME_T: Name{id: U32{4}}
 
@@ -325,13 +609,502 @@ NAME_ERR: Name{id: U32{7}}
 
 NAME_POINTER: Name{id: U32{8}}
 
+NAME_VAL: Name{id: U32{9}}
+
+NAME_OK: Name{id: U32{10}}
+
+NAME_SELF: Name{id: U32{11}}
+
+NAME_MAIN: Name{id: U32{12}}
+
+NAME_COPY: Name{id: U32{13}}
+
+NAME_MOVE: Name{id: U32{14}}
+
+NAME_JET_ERROR: Name{id: U32{15}}
+
+NAME_HOLE: Name{id: U32{16}}
+
+NAME_SHARED: Name{id: U32{17}}
+
+NAME_KW_TRUE: Name{id: U32{18}}
+
+NAME_KW_FALSE: Name{id: U32{19}}
+
+NAME_KW_NONE: Name{id: U32{20}}
+
+NAME_KW_BREAK: Name{id: U32{21}}
+
+NAME_KW_RETURN: Name{id: U32{22}}
+
+NAME_KW_FN: Name{id: U32{23}}
+
+NAME_KW_PRIV: Name{id: U32{24}}
+
+NAME_KW_IF: Name{id: U32{25}}
+
+NAME_KW_ELSE: Name{id: U32{26}}
+
+NAME_KW_IN: Name{id: U32{27}}
+
+NAME_KW_STRUCT: Name{id: U32{28}}
+
+NAME_KW_ENUM: Name{id: U32{29}}
+
+NAME_KW_IMPL: Name{id: U32{30}}
+
+NAME_KW_TRAIT: Name{id: U32{31}}
+
+NAME_KW_LOOP: Name{id: U32{32}}
+
+NAME_KW_USE: Name{id: U32{33}}
+
+NAME_KW_EXTERN: Name{id: U32{34}}
+
+NAME_KW_MODULE: Name{id: U32{35}}
+
+NAME_OR: Name{id: U32{36}}
+
+NAME_MAP_SLOT_OR: Name{id: U32{37}}
+
+NAME_TASK_FORM_RECEIVER: Name{id: U32{38}}
+
+NAME_INTERNAL_LOOP_ITEM: Name{id: U32{39}}
+
+NAME_INTERNAL_TABLE_SUBJECT: Name{id: U32{40}}
+
+NAME_TASK_SPAWN: Name{id: U32{41}}
+
+NAME_TASK_TIMEOUT: Name{id: U32{42}}
+
+NAME_TASK_ALL: Name{id: U32{43}}
+
+NAME_TASK_RACE: Name{id: U32{44}}
+
+NAME_TASK_ANY: Name{id: U32{45}}
+
+NAME_RUN: Name{id: U32{46}}
+
+NAME_TIME: Name{id: U32{47}}
+
+NAME_ASM: Name{id: U32{48}}
+
+NAME_ASSERT: Name{id: U32{49}}
+
+NAME_ASSERT_EQ: Name{id: U32{50}}
+
+NAME_EXPECT: Name{id: U32{51}}
+
+NAME_MARKER_CODABLE: Name{id: U32{52}}
+
+NAME_CODABLE_ONLY: Name{id: U32{53}}
+
+NAME_CODABLE_UNKNOWN: Name{id: U32{54}}
+
+NAME_CODABLE_TAG: Name{id: U32{55}}
+
+NAME_CODABLE_PUBLISHED: Name{id: U32{56}}
+
+NAME_SKIP: Name{id: U32{57}}
+
+NAME_FLATTEN: Name{id: U32{58}}
+
+NAME_DENY: Name{id: U32{59}}
+
+NAME_FIELD: Name{id: U32{60}}
+
+NAME_ENCODE: Name{id: U32{61}}
+
+NAME_DECODE: Name{id: U32{62}}
+
+NAME_MODE: Name{id: U32{63}}
+
+NAME_NO_EAGER: Name{id: U32{67}}
+
+NAME_CAP_ONLY: Name{id: U32{68}}
+
+NAME_MARKER_ON: Name{id: U32{69}}
+
+NAME_LAYOUT: Name{id: U32{70}}
+
+NAME_C: Name{id: U32{71}}
+
+NAME_CAP_C: Name{id: U32{72}}
+
+NAME_U8: Name{id: U32{73}}
+
+NAME_I8: Name{id: U32{74}}
+
+NAME_U16: Name{id: U32{75}}
+
+NAME_I16: Name{id: U32{76}}
+
+NAME_U32: Name{id: U32{77}}
+
+NAME_I32: Name{id: U32{78}}
+
+NAME_U64: Name{id: U32{79}}
+
+NAME_I64: Name{id: U32{80}}
+
+NAME_DOC: Name{id: U32{81}}
+
+NAME_COMPARABLE: Name{id: U32{82}}
+
+NAME_NUMERIC: Name{id: U32{83}}
+
+NAME_EQUATABLE: Name{id: U32{84}}
+
+NAME_DEBUG: Name{id: U32{85}}
+
+NAME_DISPLAY: Name{id: U32{86}}
+
+NAME_OFF: Name{id: U32{87}}
+
+NAME_HASH_CODE: Name{id: U32{88}}
+
+NAME_DOLLAR_SITES: Name{id: U32{89}}
+
+NAME_TYPE: Name{id: U32{90}}
+
+NAME_TYPE_LOWER: Name{id: U32{91}}
+
+NAME_UNIT_FAMILY: Name{id: U32{92}}
+
+NAME_MARKER_NO_PRELUDE: Name{id: U32{93}}
+
+NAME_MARKER_TARGET: Name{id: U32{94}}
+
+NAME_MARKER_HTML: Name{id: U32{95}}
+
+NAME_MARKER_OPEN: Name{id: U32{96}}
+
+NAME_MARKER_JOB: Name{id: U32{97}}
+
+NAME_EFFECT: Name{id: U32{98}}
+
+NAME_INPUT: Name{id: U32{99}}
+
+NAME_EXPERIMENTAL: Name{id: U32{100}}
+
+NAME_TESTED: Name{id: U32{101}}
+
+NAME_HARDENED: Name{id: U32{102}}
+
+NAME_UNLESS: Name{id: U32{103}}
+
+NAME_ABOVE: Name{id: U32{104}}
+
+NAME_CACHE_LINE: Name{id: U32{105}}
+
+NAME_CPU: Name{id: U32{106}}
+
+NAME_ALIGN: Name{id: U32{107}}
+
+NAME_ACCESS: Name{id: U32{108}}
+
+NAME_EXPERT: Name{id: U32{109}}
+
+NAME_IRREVERSIBLE: Name{id: U32{110}}
+
+NAME_EXPORT: Name{id: U32{111}}
+
+NAME_WASM: Name{id: U32{112}}
+
+NAME_MARKER_META: Name{id: U32{113}}
+
+NAME_MARKER_UNSAFE: Name{id: U32{114}}
+
+NAME_MARKER_FFI: Name{id: U32{115}}
+
+// The head of a struct or enum body's `States{…}` member.
+NAME_STATES: Name{id: U32{116}}
+
+NAME_MARKER_STATIC: Name{id: U32{117}}
+
+NAME_MARKER_INLINE: Name{id: U32{118}}
+
+NAME_LIST_TYPE_OWNER: Name{id: U32{119}}
+
+NAME_UNSAFE_ASSERT_CALL: Name{id: U32{120}}
+
+NAME_SELECT_AFTER_FIELD: Name{id: U32{121}}
+
+NAME_UNDERSCORE: Name{id: U32{122}}
+
+NAME_FILE: Name{id: U32{123}}
+
+NAME_HASH_BUILD: Name{id: U32{124}}
+
+NAME_TARGET_LOWER: Name{id: U32{125}}
+
+NAME_COLUMNAR: Name{id: U32{126}}
+
+NAME_RENAME: Name{id: U32{127}}
+
+NAME_DEFAULT: Name{id: U32{128}}
+
+NAME_SPECIFIED: Name{id: U32{129}}
+
+NAME_DEPRECATED: Name{id: U32{130}}
+
+NAME_ERROR_MARKER: Name{id: U32{131}}
+
+NAME_MARKER_FX: Name{id: U32{132}}
+
+NAME_EFFECT_ACCESS: Name{id: U32{135}}
+
+NAME_READS: Name{id: U32{136}}
+
+NAME_ADDS: Name{id: U32{137}}
+
+NAME_REPLACES: Name{id: U32{138}}
+
+NAME_PARENT: Name{id: U32{139}}
+
+NAME_MARKER_TRANSACT: Name{id: U32{140}}
+
+NAME_PANIC: Name{id: U32{141}}
+
+NAME_UNINIT: Name{id: U32{142}}
+
+NAME_CLOSE: Name{id: U32{143}}
+
+NAME_GET: Name{id: U32{144}}
+
+NAME_REFLECT: Name{id: U32{145}}
+
+NAME_IN_PLACE: Name{id: U32{146}}
+
+NAME_JET: Name{id: U32{147}}
+
+NAME_COMPILER: Name{id: U32{148}}
+
+NAME_PROBE: Name{id: U32{149}}
+
+NAME_CORE_MEM: Name{id: U32{150}}
+
+NAME_ABI: Name{id: U32{153}}
+
+NAME_UNDO: Name{id: U32{154}}
+
+NAME_TRACK: Name{id: U32{155}}
+
+NAME_GATE_ONLY: Name{id: U32{156}}
+
+NAME_OBLIGATIONS: Name{id: U32{157}}
+
+NAME_PER_SITE: Name{id: U32{158}}
+
+NAME_DOLLAR_FROM: Name{id: U32{159}}
+
+NAME_DOLLAR_TIMING: Name{id: U32{160}}
+
+NAME_DOLLAR_PROTECTS: Name{id: U32{161}}
+
+NAME_NEW: Name{id: U32{162}}
+
+NAME_MARKER_IMPURE: Name{id: U32{163}}
+
+NAME_MARKER_REGION: Name{id: U32{164}}
+
+NAME_MARKER_TASK_GROUP: Name{id: U32{165}}
+
+NAME_MARKER_ASSUME_DET: Name{id: U32{166}}
+
+NAME_MARKER_CONTEXT: Name{id: U32{167}}
+
+NAME_MARKER_SHIELD: Name{id: U32{168}}
+
+NAME_MARKER_LIVE: Name{id: U32{169}}
+
+NAME_MARKER_REACTIVE: Name{id: U32{170}}
+
+NAME_MARKER_POLICY: Name{id: U32{171}}
+
+NAME_MARKER_RUNTIME: Name{id: U32{172}}
+
+NAME_MARKER_COMPTIME: Name{id: U32{173}}
+
+NAME_UNSUBSCRIBE: Name{id: U32{174}}
+
+NAME_EMIT_ASYNC: Name{id: U32{175}}
+
+NAME_DEADLINE: Name{id: U32{176}}
+NAME_FRAME: Name{id: U32{177}}
+NAME_BUILD: Name{id: U32{178}}
+NAME_MARKER_IMPORT: Name{id: U32{179}}
+
+
+// Every word the Prelude rows spell (JetSema's PreludeRows.jet: the Prelude
+// texts and the rule batch loops, a collect loop's label included). A row
+// carries a Name id with no table of its own, so each word it spells must be
+// well-known; Compiler/Toolchain/PreludeRows refuses to write a row that
+// spells any other. New words go at the end, so no well-known id moves.
+priv name_intern_prelude_literals: fn(table: ^NameTable) {
+    loop lit in ([String]{
+    "settings", "Package", "Module", "Function", "Method", "Block", "$jumps", "Transparent",
+    "$inherits", "$resolution", "Tighten", "$scopes", "reason", "obligations", "Operation", "Scrub",
+    "Memo", "bound", "Pre", "condition", "message", "Sealed", "$repeatable", "Post",
+    "EveryField", "of", "except", "Recorded", "Kernel", "Hint", "Constant", "MaxDepth",
+    "depth", "Scalar", "Commutative", "Impl", "Waive", "law", "scope", "Dev",
+    "packages", "cwd", "none", "inputs", "outputs", "skip", "cache", "Uncached",
+    "limits", "after", "parallel", "every", "__jet_collect_loop_7995", "Repeatable", "key", "language",
+    "$owns_menu", "inverse", "Close", "name", "MustUse", "since", "removed_in", "inline",
+    "form", "Receipt", "CLI", "pack", "Patchable", "family", "dimension", "nominal",
+    "base", "first member when converting", "Linear", "Once", "FunctionType", "Copy", "kind", "Through",
+    "Arm", "CatchAll", "As", "Redact", "args", "env", "db", "layout",
+    "Variant", "text", "$companion", "Arg", "flag_only", "short", "Persist", "Declaration",
+    "Local", "category", "tunable", "maturity", "DevPanel", "Todo", "Expression", "grant",
+    "Unwinding", "Nondeterministic", "allocator", "default", "logger", "ContextKey", "leaf", "swappable",
+    "deny_only", "action", "Trait", "Deadline", "limit", "Frame", "Statement", "Test",
+    "function name", "faults", "expected_fail", "File", "Interrupt", "vector", "effects", "Root",
+    "Parameter", "HTML", "page", "SQL", "row", "Bindgen", "Allow", "lint",
+    "StepLimit", "steps", "Defer", "transitions", "groups", "DB", "Exec", "Net",
+    "Integrity", "PII", "Secret", "Fixed", "Credential", "Log", "#{{name}}", "equal",
+    "rhs", "field", "$name", "#{{field}}", "#{{left}}", "left", "$fields", "identity",
+    "Struct", "generic_bindings", "0", "Float", "Float32", "raw", "has_method", "Enum",
+    "cases", "shared_order", "Equal", "F32", "compare", "Less", "Greater", "right",
+    "#{{right}}", "rhs_variant_index", "index", "len", "Ordering", "__jet_ErrorContextFrame", "line", "__jet_ErrorConversion",
+    "source", "__jet_ErrorField", "value", "__jet_ErrorSpan", "start", "end", "__jet_ErrorDetails", "variant",
+    "fields", "source_span", "__jet_ErrorMetadata", "typed_identity", "context_frames", "conversion_history", "details", "code",
+    "cause", "__jet___memo_error_metadata", "callee", "required_contract_finding", "finding", "reject", "call", "at",
+    "check", "Marker", "sites", "repeatable", "clause", "answer", "is false", "remedy",
+    "that make the condition true", "has no answer", ", but ", "the build can read", "RequiredContractNotTrue", "Diagnostic", "what", "`",
+    "`'s `#", "` condition ", " for this call while building", "why", "The condition is written `#run {{ … }}`, so every call decides it while building from its arguments", "fix", "Pass arguments ", ", or drop `#run` so the condition is checked when the program runs",
+    "E0180", "Length", "meter", "quectometer", "rontometer", "yoctometer", "zeptometer", "attometer",
+    "femtometer", "picometer", "nanometer", "micrometer", "millimeter", "centimeter", "decimeter", "decameter",
+    "hectometer", "kilometer", "megameter", "gigameter", "terameter", "petameter", "exameter", "zettameter",
+    "yottameter", "ronnameter", "quettameter", "inch", "foot", "yard", "mile", "astronomical_unit",
+    "Mass", "kilogram", "gram", "quectogram", "rontogram", "yoctogram", "zeptogram", "attogram",
+    "femtogram", "picogram", "nanogram", "microgram", "milligram", "centigram", "decigram", "decagram",
+    "hectogram", "megagram", "gigagram", "teragram", "petagram", "exagram", "zettagram", "yottagram",
+    "ronnagram", "quettagram", "tonne", "ounce", "pound", "dalton", "1.66053906892e-27", "5.2e-37",
+    "BIPM-2026/CODATA-2022", "ns", "us", "ms", "s", "min", "hour", "day",
+    "week", "Current", "ampere", "quectoampere", "rontoampere", "yoctoampere", "zeptoampere", "attoampere",
+    "femtoampere", "picoampere", "nanoampere", "microampere", "milliampere", "centiampere", "deciampere", "decaampere",
+    "hectoampere", "kiloampere", "megaampere", "gigaampere", "teraampere", "petaampere", "exaampere", "zettaampere",
+    "yottaampere", "ronnaampere", "quettaampere", "Temperature", "kelvin", "quectokelvin", "rontokelvin", "yoctokelvin",
+    "zeptokelvin", "attokelvin", "femtokelvin", "picokelvin", "nanokelvin", "microkelvin", "millikelvin", "centikelvin",
+    "decikelvin", "decakelvin", "hectokelvin", "kilokelvin", "megakelvin", "gigakelvin", "terakelvin", "petakelvin",
+    "exakelvin", "zettakelvin", "yottakelvin", "ronnakelvin", "quettakelvin", "celsius", "AmountOfSubstance", "mole",
+    "quectomole", "rontomole", "yoctomole", "zeptomole", "attomole", "femtomole", "picomole", "nanomole",
+    "micromole", "millimole", "centimole", "decimole", "decamole", "hectomole", "kilomole", "megamole",
+    "gigamole", "teramole", "petamole", "examole", "zettamole", "yottamole", "ronnamole", "quettamole",
+    "LuminousIntensity", "candela", "quectocandela", "rontocandela", "yoctocandela", "zeptocandela", "attocandela", "femtocandela",
+    "picocandela", "nanocandela", "microcandela", "millicandela", "centicandela", "decicandela", "decacandela", "hectocandela",
+    "kilocandela", "megacandela", "gigacandela", "teracandela", "petacandela", "exacandela", "zettacandela", "yottacandela",
+    "ronnacandela", "quettacandela", "PlaneAngle", "radian", "quectoradian", "rontoradian", "yoctoradian", "zeptoradian",
+    "attoradian", "femtoradian", "picoradian", "nanoradian", "microradian", "milliradian", "centiradian", "deciradian",
+    "decaradian", "hectoradian", "kiloradian", "megaradian", "gigaradian", "teraradian", "petaradian", "exaradian",
+    "zettaradian", "yottaradian", "ronnaradian", "quettaradian", "degree", "arcminute", "arcsecond", "SolidAngle",
+    "steradian", "quectosteradian", "rontosteradian", "yoctosteradian", "zeptosteradian", "attosteradian", "femtosteradian", "picosteradian",
+    "nanosteradian", "microsteradian", "millisteradian", "centisteradian", "decisteradian", "decasteradian", "hectosteradian", "kilosteradian",
+    "megasteradian", "gigasteradian", "terasteradian", "petasteradian", "exasteradian", "zettasteradian", "yottasteradian", "ronnasteradian",
+    "quettasteradian", "Area", "square_meter", "square_quectometer", "square_rontometer", "square_yoctometer", "square_zeptometer", "square_attometer",
+    "square_femtometer", "square_picometer", "square_nanometer", "square_micrometer", "square_millimeter", "square_centimeter", "square_decimeter", "square_decameter",
+    "square_hectometer", "square_kilometer", "square_megameter", "square_gigameter", "square_terameter", "square_petameter", "square_exameter", "square_zettameter",
+    "square_yottameter", "square_ronnameter", "square_quettameter", "hectare", "acre", "Volume", "cubic_meter", "cubic_quectometer",
+    "cubic_rontometer", "cubic_yoctometer", "cubic_zeptometer", "cubic_attometer", "cubic_femtometer", "cubic_picometer", "cubic_nanometer", "cubic_micrometer",
+    "cubic_millimeter", "cubic_centimeter", "cubic_decimeter", "cubic_decameter", "cubic_hectometer", "cubic_kilometer", "cubic_megameter", "cubic_gigameter",
+    "cubic_terameter", "cubic_petameter", "cubic_exameter", "cubic_zettameter", "cubic_yottameter", "cubic_ronnameter", "cubic_quettameter", "liter",
+    "milliliter", "gallon", "Speed", "meter_per_second", "quectometer_per_second", "rontometer_per_second", "yoctometer_per_second", "zeptometer_per_second",
+    "attometer_per_second", "femtometer_per_second", "picometer_per_second", "nanometer_per_second", "micrometer_per_second", "millimeter_per_second", "centimeter_per_second", "decimeter_per_second",
+    "decameter_per_second", "hectometer_per_second", "kilometer_per_second", "megameter_per_second", "gigameter_per_second", "terameter_per_second", "petameter_per_second", "exameter_per_second",
+    "zettameter_per_second", "yottameter_per_second", "ronnameter_per_second", "quettameter_per_second", "kilometer_per_hour", "mile_per_hour", "Acceleration", "meter_per_second_squared",
+    "quectometer_per_second_squared", "rontometer_per_second_squared", "yoctometer_per_second_squared", "zeptometer_per_second_squared", "attometer_per_second_squared", "femtometer_per_second_squared", "picometer_per_second_squared", "nanometer_per_second_squared",
+    "micrometer_per_second_squared", "millimeter_per_second_squared", "centimeter_per_second_squared", "decimeter_per_second_squared", "decameter_per_second_squared", "hectometer_per_second_squared", "kilometer_per_second_squared", "megameter_per_second_squared",
+    "gigameter_per_second_squared", "terameter_per_second_squared", "petameter_per_second_squared", "exameter_per_second_squared", "zettameter_per_second_squared", "yottameter_per_second_squared", "ronnameter_per_second_squared", "quettameter_per_second_squared",
+    "Frequency", "hertz", "quectohertz", "rontohertz", "yoctohertz", "zeptohertz", "attohertz", "femtohertz",
+    "picohertz", "nanohertz", "microhertz", "millihertz", "centihertz", "decihertz", "decahertz", "hectohertz",
+    "kilohertz", "megahertz", "gigahertz", "terahertz", "petahertz", "exahertz", "zettahertz", "yottahertz",
+    "ronnahertz", "quettahertz", "Force", "newton", "quectonewton", "rontonewton", "yoctonewton", "zeptonewton",
+    "attonewton", "femtonewton", "piconewton", "nanonewton", "micronewton", "millinewton", "centinewton", "decinewton",
+    "decanewton", "hectonewton", "kilonewton", "meganewton", "giganewton", "teranewton", "petanewton", "exanewton",
+    "zettanewton", "yottanewton", "ronnanewton", "quettanewton", "poundforce", "Pressure", "pascal", "quectopascal",
+    "rontopascal", "yoctopascal", "zeptopascal", "attopascal", "femtopascal", "picopascal", "nanopascal", "micropascal",
+    "millipascal", "centipascal", "decipascal", "decapascal", "hectopascal", "kilopascal", "megapascal", "gigapascal",
+    "terapascal", "petapascal", "exapascal", "zettapascal", "yottapascal", "ronnapascal", "quettapascal", "bar",
+    "mmHg", "133.3224", "NIST-SP811", "psi", "Energy", "joule", "quectojoule", "rontojoule",
+    "yoctojoule", "zeptojoule", "attojoule", "femtojoule", "picojoule", "nanojoule", "microjoule", "millijoule",
+    "centijoule", "decijoule", "decajoule", "hectojoule", "kilojoule", "megajoule", "gigajoule", "terajoule",
+    "petajoule", "exajoule", "zettajoule", "yottajoule", "ronnajoule", "quettajoule", "electronvolt", "Power",
+    "watt", "quectowatt", "rontowatt", "yoctowatt", "zeptowatt", "attowatt", "femtowatt", "picowatt",
+    "nanowatt", "microwatt", "milliwatt", "centiwatt", "deciwatt", "decawatt", "hectowatt", "kilowatt",
+    "megawatt", "gigawatt", "terawatt", "petawatt", "exawatt", "zettawatt", "yottawatt", "ronnawatt",
+    "quettawatt", "Charge", "coulomb", "quectocoulomb", "rontocoulomb", "yoctocoulomb", "zeptocoulomb", "attocoulomb",
+    "femtocoulomb", "picocoulomb", "nanocoulomb", "microcoulomb", "millicoulomb", "centicoulomb", "decicoulomb", "decacoulomb",
+    "hectocoulomb", "kilocoulomb", "megacoulomb", "gigacoulomb", "teracoulomb", "petacoulomb", "exacoulomb", "zettacoulomb",
+    "yottacoulomb", "ronnacoulomb", "quettacoulomb", "ElectricPotential", "volt", "quectovolt", "rontovolt", "yoctovolt",
+    "zeptovolt", "attovolt", "femtovolt", "picovolt", "nanovolt", "microvolt", "millivolt", "centivolt",
+    "decivolt", "decavolt", "hectovolt", "kilovolt", "megavolt", "gigavolt", "teravolt", "petavolt",
+    "exavolt", "zettavolt", "yottavolt", "ronnavolt", "quettavolt", "MagneticFlux", "weber", "quectoweber",
+    "rontoweber", "yoctoweber", "zeptoweber", "attoweber", "femtoweber", "picoweber", "nanoweber", "microweber",
+    "milliweber", "centiweber", "deciweber", "decaweber", "hectoweber", "kiloweber", "megaweber", "gigaweber",
+    "teraweber", "petaweber", "exaweber", "zettaweber", "yottaweber", "ronnaweber", "quettaweber", "MagneticFluxDensity",
+    "tesla", "quectotesla", "rontotesla", "yoctotesla", "zeptotesla", "attotesla", "femtotesla", "picotesla",
+    "nanotesla", "microtesla", "millitesla", "centitesla", "decitesla", "decatesla", "hectotesla", "kilotesla",
+    "megatesla", "gigatesla", "teratesla", "petatesla", "exatesla", "zettatesla", "yottatesla", "ronnatesla",
+    "quettatesla", "Inductance", "henry", "quectohenry", "rontohenry", "yoctohenry", "zeptohenry", "attohenry",
+    "femtohenry", "picohenry", "nanohenry", "microhenry", "millihenry", "centihenry", "decihenry", "decahenry",
+    "hectohenry", "kilohenry", "megahenry", "gigahenry", "terahenry", "petahenry", "exahenry", "zettahenry",
+    "yottahenry", "ronnahenry", "quettahenry", "LuminousFlux", "lumen", "quectolumen", "rontolumen", "yoctolumen",
+    "zeptolumen", "attolumen", "femtolumen", "picolumen", "nanolumen", "microlumen", "millilumen", "centilumen",
+    "decilumen", "decalumen", "hectolumen", "kilolumen", "megalumen", "gigalumen", "teralumen", "petalumen",
+    "exalumen", "zettalumen", "yottalumen", "ronnalumen", "quettalumen", "Illuminance", "lux", "quectolux",
+    "rontolux", "yoctolux", "zeptolux", "attolux", "femtolux", "picolux", "nanolux", "microlux",
+    "millilux", "centilux", "decilux", "decalux", "hectolux", "kilolux", "megalux", "gigalux",
+    "teralux", "petalux", "exalux", "zettalux", "yottalux", "ronnalux", "quettalux", "Radioactivity",
+    "becquerel", "quectobecquerel", "rontobecquerel", "yoctobecquerel", "zeptobecquerel", "attobecquerel", "femtobecquerel", "picobecquerel",
+    "nanobecquerel", "microbecquerel", "millibecquerel", "centibecquerel", "decibecquerel", "decabecquerel", "hectobecquerel", "kilobecquerel",
+    "megabecquerel", "gigabecquerel", "terabecquerel", "petabecquerel", "exabecquerel", "zettabecquerel", "yottabecquerel", "ronnabecquerel",
+    "quettabecquerel", "AbsorbedDose", "gray", "quectogray", "rontogray", "yoctogray", "zeptogray", "attogray",
+    "femtogray", "picogray", "nanogray", "microgray", "milligray", "centigray", "decigray", "decagray",
+    "hectogray", "kilogray", "megagray", "gigagray", "teragray", "petagray", "exagray", "zettagray",
+    "yottagray", "ronnagray", "quettagray", "EquivalentDose", "sievert", "quectosievert", "rontosievert", "yoctosievert",
+    "zeptosievert", "attosievert", "femtosievert", "picosievert", "nanosievert", "microsievert", "millisievert", "centisievert",
+    "decisievert", "decasievert", "hectosievert", "kilosievert", "megasievert", "gigasievert", "terasievert", "petasievert",
+    "exasievert", "zettasievert", "yottasievert", "ronnasievert", "quettasievert", "CatalyticActivity", "katal", "quectokatal",
+    "rontokatal", "yoctokatal", "zeptokatal", "attokatal", "femtokatal", "picokatal", "nanokatal", "microkatal",
+    "millikatal", "centikatal", "decikatal", "decakatal", "hectokatal", "kilokatal", "megakatal", "gigakatal",
+    "terakatal", "petakatal", "exakatal", "zettakatal", "yottakatal", "ronnakatal", "quettakatal", "DataSize",
+    "B", "KiB", "MiB", "GiB", "kb", "kib", "mb", "mib",
+    "gb", "gib", "Percent", "pct", "Capacitance", "farad", "quectofarad", "rontofarad",
+    "yoctofarad", "zeptofarad", "attofarad", "femtofarad", "picofarad", "nanofarad", "microfarad", "millifarad",
+    "centifarad", "decifarad", "decafarad", "hectofarad", "kilofarad", "megafarad", "gigafarad", "terafarad",
+    "petafarad", "exafarad", "zettafarad", "yottafarad", "ronnafarad", "quettafarad", "Resistance", "ohm",
+    "quectoohm", "rontoohm", "yoctoohm", "zeptoohm", "attoohm", "femtoohm", "picoohm", "nanoohm",
+    "microohm", "milliohm", "centiohm", "deciohm", "decaohm", "hectoohm", "kiloohm", "megaohm",
+    "gigaohm", "teraohm", "petaohm", "exaohm", "zettaohm", "yottaohm", "ronnaohm", "quettaohm",
+    "Conductance", "siemens", "quectosiemens", "rontosiemens", "yoctosiemens", "zeptosiemens", "attosiemens", "femtosiemens",
+    "picosiemens", "nanosiemens", "microsiemens", "millisiemens", "centisiemens", "decisiemens", "decasiemens", "hectosiemens",
+    "kilosiemens", "megasiemens", "gigasiemens", "terasiemens", "petasiemens", "exasiemens", "zettasiemens", "yottasiemens",
+    "ronnasiemens", "quettasiemens", "__jet_r", "__jet_rules", "__jet_b", "__jet_call_words", "__jet_t", "__jet_call_texts",
+    "__jet_y", "__jet_call_types", "__jet_v", "__jet_call_values", "__jet_f", "__jet_call_functions", "__jet_p", "__jet_call_written",
+    "__jet_w", "__jet_word", "__jet_shift", "__jet_rows", "__jet_at", "push", "__jet_keys", "21",
+    "7", "10", "__jet_types", "1", "__jet_byte", "__jet_part", "127", "128",
+    "span", "4", "8", "label", "arg", "2", "3", "6",
+    "function", "written", "__jet_collect_loop_1481", "14", "k", "__jet_collect_loop_3090", "caller", "5",
+    "receiver", "11", "12", "type_args", "__jet_collect_loop_1044", "__jet_first", "__jet_seen", "first",
+    "__jet_collect_loop_4366", "__jet_collect_loop_1583", "__jet_collect_loop_3192", "|", "earlier", "own", "__jet_collect_loop_5975", "__jet_collect_loop_6766",
+    "__jet_collect_loop_8759", "__jet_collect_loop_3923", "__jet_x", "__jet_call_exprs", "23", "expr", "15", "loops",
+    "lower", "Check", "error", "memory allocation refused", "send on a closed channel", "when", "Always", "TypeUse",
+    "RULE_BATCH", "__jet_collect_loop_1523", "__jet_collect_loop_3237", "__jet_collect_loop_1625", "__jet_collect_loop_3339", "__jet_collect_loop_4562", "__jet_collect_loop_6276", "__jet_collect_loop_7116",
+    "__jet_collect_loop_9214", "__jet_collect_loop_4077",
+    }) {
+        _: name_intern(^table, lit)
+    }
+}
+
+NAME_WELL_KNOWN_COUNT: 1358
+
 // Adds every spelling of `from` from id `first` on that `into` lacks, in
 // `from`'s id order, and returns each such id's id in `into`, by id - first:
 // the remap a merged source's rows are renumbered by.
-name_table_merge: fn(into: ^NameTable, from: NameTable, first: Int) -> [Name] Never! {
+name_table_merge: fn(into: ^NameTable, from: NameTable, first: Int) -> [Name] {
     ^ids: [Name]{}
     count: from.texts.len() - first
-    if count > 0 -> ids.try_reserve(count) ?? ()
+    if count > 0 { ids.try_reserve(count) !! () }
     loop id in first..<from.texts.len() {
         start: name_start(from, id)
         end: from.ends[id]
@@ -339,9 +1112,9 @@ name_table_merge: fn(into: ^NameTable, from: NameTable, first: Int) -> [Name] Ne
         entry: into.slots[slot]
         if entry != 0 {
             ids.push(Name{id: U32{(entry & 0xffffffff) - 1}})
-            next
+            skip
         }
-        ids.push(name_insert(into, slot, from.hashes[id], from.bytes, start, end, name_text(from, Name{id: U32{id}})))
+        ids.push(name_insert(^into, slot, from.hashes[id], from.bytes, start, end, name_text(from, Name{id: U32{id}})))
     }
     ids
 }
@@ -350,25 +1123,242 @@ name_table_merge: fn(into: ^NameTable, from: NameTable, first: Int) -> [Name] Ne
     assert_eq(NAME_EMPTY_HASH, name_hash([U8]{}, 0, 0))
     assert_eq(NAME_EMPTY_HASH, name_text_hash(""))
     ^table: name_table_compilation()
-    assert_eq(name_text(table, NAME_NEVER), "Never")
-    assert_eq(name_text(table, NAME_SELF), "Self")
-    assert_eq(name_text(table, NAME_T), "T")
-    assert_eq(name_text(table, NAME_K), "K")
-    assert_eq(name_text(table, NAME_V), "V")
-    assert_eq(name_text(table, NAME_UNIT), "Unit")
-    assert_eq(name_text(table, NAME_ERR), "Err")
-    assert_eq(name_text(table, NAME_POINTER), "Pointer")
+    assert_eq(name_count(table), NAME_WELL_KNOWN_COUNT)
+    assert_eq(ast_name_text(table, NAME_EMPTY), "")
+    assert_eq(ast_name_text(table, NAME_UNIT), "Unit")
+    assert_eq(ast_name_text(table, NAME_NEVER), "Never")
+    assert_eq(ast_name_text(table, NAME_CAP_SELF), "Self")
+    assert_eq(ast_name_text(table, NAME_T), "T")
+    assert_eq(ast_name_text(table, NAME_K), "K")
+    assert_eq(ast_name_text(table, NAME_V), "V")
+    assert_eq(ast_name_text(table, NAME_ERR), "Err")
+    assert_eq(ast_name_text(table, NAME_POINTER), "Pointer")
+    assert_eq(ast_name_text(table, NAME_VAL), "Val")
+    assert_eq(ast_name_text(table, NAME_OK), "Ok")
+    assert_eq(ast_name_text(table, NAME_SELF), "self")
+    assert_eq(ast_name_text(table, NAME_MAIN), "main")
+    assert_eq(ast_name_text(table, NAME_COPY), "copy")
+    assert_eq(ast_name_text(table, NAME_MOVE), "move")
+    assert_eq(ast_name_text(table, NAME_JET_ERROR), "__jet_error")
+    assert_eq(ast_name_text(table, NAME_HOLE), "<>")
+    assert_eq(ast_name_text(table, NAME_SHARED), "Shared")
+    assert_eq(ast_name_text(table, NAME_KW_TRUE), "true")
+    assert_eq(ast_name_text(table, NAME_KW_FALSE), "false")
+    assert_eq(ast_name_text(table, NAME_KW_NONE), "None")
+    assert_eq(ast_name_text(table, NAME_KW_BREAK), "break")
+    assert_eq(ast_name_text(table, NAME_KW_RETURN), "return")
+    assert_eq(ast_name_text(table, NAME_KW_FN), "fn")
+    assert_eq(ast_name_text(table, NAME_KW_PRIV), "priv")
+    assert_eq(ast_name_text(table, NAME_KW_IF), "if")
+    assert_eq(ast_name_text(table, NAME_KW_ELSE), "else")
+    assert_eq(ast_name_text(table, NAME_KW_IN), "in")
+    assert_eq(ast_name_text(table, NAME_KW_STRUCT), "struct")
+    assert_eq(ast_name_text(table, NAME_KW_ENUM), "enum")
+    assert_eq(ast_name_text(table, NAME_KW_IMPL), "impl")
+    assert_eq(ast_name_text(table, NAME_KW_TRAIT), "trait")
+    assert_eq(ast_name_text(table, NAME_KW_LOOP), "loop")
+    assert_eq(ast_name_text(table, NAME_KW_USE), "use")
+    assert_eq(ast_name_text(table, NAME_KW_EXTERN), "extern")
+    assert_eq(ast_name_text(table, NAME_KW_MODULE), "module")
+    assert_eq(ast_name_text(table, NAME_OR), "or")
+    assert_eq(ast_name_text(table, NAME_MAP_SLOT_OR), "\u{0}jet.map.or")
+    assert_eq(ast_name_text(table, NAME_TASK_FORM_RECEIVER), "\u{0}jet.task")
+    assert_eq(ast_name_text(table, NAME_INTERNAL_LOOP_ITEM), "\u{0}jet.loop.item")
+    assert_eq(ast_name_text(table, NAME_INTERNAL_TABLE_SUBJECT), "\u{0}jet.table.subject")
+    assert_eq(ast_name_text(table, NAME_TASK_SPAWN), "\u{0}jet.task.spawn")
+    assert_eq(ast_name_text(table, NAME_TASK_TIMEOUT), "\u{0}jet.task.timeout")
+    assert_eq(ast_name_text(table, NAME_TASK_ALL), "\u{0}jet.task.all")
+    assert_eq(ast_name_text(table, NAME_TASK_RACE), "\u{0}jet.task.race")
+    assert_eq(ast_name_text(table, NAME_TASK_ANY), "\u{0}jet.task.any")
+    assert_eq(ast_name_text(table, NAME_RUN), "run")
+    assert_eq(ast_name_text(table, NAME_TIME), "Time")
+    assert_eq(ast_name_text(table, NAME_ASM), "asm")
+    assert_eq(ast_name_text(table, NAME_ASSERT), "assert")
+    assert_eq(ast_name_text(table, NAME_ASSERT_EQ), "assert_eq")
+    assert_eq(ast_name_text(table, NAME_EXPECT), "expect")
+    assert_eq(ast_name_text(table, NAME_MARKER_CODABLE), "Codable")
+    assert_eq(ast_name_text(table, NAME_CODABLE_ONLY), "only")
+    assert_eq(ast_name_text(table, NAME_CODABLE_UNKNOWN), "unknown")
+    assert_eq(ast_name_text(table, NAME_CODABLE_TAG), "tag")
+    assert_eq(ast_name_text(table, NAME_CODABLE_PUBLISHED), "published")
+    assert_eq(ast_name_text(table, NAME_SKIP), "Skip")
+    assert_eq(ast_name_text(table, NAME_FLATTEN), "Flatten")
+    assert_eq(ast_name_text(table, NAME_DENY), "Deny")
+    assert_eq(ast_name_text(table, NAME_FIELD), "Field")
+    assert_eq(ast_name_text(table, NAME_ENCODE), "Encode")
+    assert_eq(ast_name_text(table, NAME_DECODE), "Decode")
+    assert_eq(ast_name_text(table, NAME_MODE), "mode")
+    assert_eq(ast_name_text(table, NAME_NO_EAGER), "NoEager")
+    assert_eq(ast_name_text(table, NAME_CAP_ONLY), "Only")
+    assert_eq(ast_name_text(table, NAME_MARKER_ON), "On")
+    assert_eq(ast_name_text(table, NAME_LAYOUT), "Layout")
+    assert_eq(ast_name_text(table, NAME_C), "c")
+    assert_eq(ast_name_text(table, NAME_CAP_C), "C")
+    assert_eq(ast_name_text(table, NAME_U8), "U8")
+    assert_eq(ast_name_text(table, NAME_I8), "I8")
+    assert_eq(ast_name_text(table, NAME_U16), "U16")
+    assert_eq(ast_name_text(table, NAME_I16), "I16")
+    assert_eq(ast_name_text(table, NAME_U32), "U32")
+    assert_eq(ast_name_text(table, NAME_I32), "I32")
+    assert_eq(ast_name_text(table, NAME_U64), "U64")
+    assert_eq(ast_name_text(table, NAME_I64), "I64")
+    assert_eq(ast_name_text(table, NAME_DOC), "Doc")
+    assert_eq(ast_name_text(table, NAME_COMPARABLE), "Comparable")
+    assert_eq(ast_name_text(table, NAME_NUMERIC), "Numeric")
+    assert_eq(ast_name_text(table, NAME_EQUATABLE), "Equatable")
+    assert_eq(ast_name_text(table, NAME_DEBUG), "Debug")
+    assert_eq(ast_name_text(table, NAME_DISPLAY), "Display")
+    assert_eq(ast_name_text(table, NAME_OFF), "Off")
+    assert_eq(ast_name_text(table, NAME_HASH_CODE), "#code")
+    assert_eq(ast_name_text(table, NAME_DOLLAR_SITES), "$sites")
+    assert_eq(ast_name_text(table, NAME_TYPE), "Type")
+    assert_eq(ast_name_text(table, NAME_TYPE_LOWER), "type")
+    assert_eq(ast_name_text(table, NAME_UNIT_FAMILY), "UnitFamily")
+    assert_eq(ast_name_text(table, NAME_MARKER_NO_PRELUDE), "NoPrelude")
+    assert_eq(ast_name_text(table, NAME_MARKER_TARGET), "Target")
+    assert_eq(ast_name_text(table, NAME_MARKER_HTML), "Html")
+    assert_eq(ast_name_text(table, NAME_MARKER_OPEN), "Open")
+    assert_eq(ast_name_text(table, NAME_MARKER_JOB), "Job")
+    assert_eq(ast_name_text(table, NAME_EFFECT), "Effect")
+    assert_eq(ast_name_text(table, NAME_INPUT), "Input")
+    assert_eq(ast_name_text(table, NAME_EXPERIMENTAL), "Experimental")
+    assert_eq(ast_name_text(table, NAME_TESTED), "Tested")
+    assert_eq(ast_name_text(table, NAME_HARDENED), "Hardened")
+    assert_eq(ast_name_text(table, NAME_UNLESS), "Unless")
+    assert_eq(ast_name_text(table, NAME_ABOVE), "above")
+    assert_eq(ast_name_text(table, NAME_CACHE_LINE), "cache_line")
+    assert_eq(ast_name_text(table, NAME_CPU), "cpu")
+    assert_eq(ast_name_text(table, NAME_ALIGN), "align")
+    assert_eq(ast_name_text(table, NAME_ACCESS), "access")
+    assert_eq(ast_name_text(table, NAME_EXPERT), "expert")
+    assert_eq(ast_name_text(table, NAME_IRREVERSIBLE), "irreversible")
+    assert_eq(ast_name_text(table, NAME_EXPORT), "Export")
+    assert_eq(ast_name_text(table, NAME_WASM), "wasm")
+    assert_eq(ast_name_text(table, NAME_MARKER_META), "Meta")
+    assert_eq(ast_name_text(table, NAME_MARKER_UNSAFE), "Unsafe")
+    assert_eq(ast_name_text(table, NAME_MARKER_FFI), "FFI")
+    assert_eq(ast_name_text(table, NAME_STATES), "States")
+    assert_eq(ast_name_text(table, NAME_MARKER_STATIC), "Static")
+    assert_eq(ast_name_text(table, NAME_MARKER_INLINE), "Inline")
+    assert_eq(ast_name_text(table, NAME_LIST_TYPE_OWNER), "[]")
+    assert_eq(ast_name_text(table, NAME_UNSAFE_ASSERT_CALL), "__jet_unsafe_assert")
+    assert_eq(ast_name_text(table, NAME_SELECT_AFTER_FIELD), "\u{0}jet.select.after")
+    assert_eq(ast_name_text(table, NAME_UNDERSCORE), "_")
+    assert_eq(ast_name_text(table, NAME_FILE), "file")
+    assert_eq(ast_name_text(table, NAME_HASH_BUILD), "#build")
+    assert_eq(ast_name_text(table, NAME_TARGET_LOWER), "target")
+    assert_eq(ast_name_text(table, NAME_COLUMNAR), "columnar")
+    assert_eq(ast_name_text(table, NAME_RENAME), "Rename")
+    assert_eq(ast_name_text(table, NAME_DEFAULT), "Default")
+    assert_eq(ast_name_text(table, NAME_SPECIFIED), "Specified")
+    assert_eq(ast_name_text(table, NAME_DEPRECATED), "Deprecated")
+    assert_eq(ast_name_text(table, NAME_ERROR_MARKER), "Error")
+    assert_eq(ast_name_text(table, NAME_MARKER_FX), "FX")
+    assert_eq(ast_name_text(table, NAME_EFFECT_ACCESS), "EffectAccess")
+    assert_eq(ast_name_text(table, NAME_READS), "Reads")
+    assert_eq(ast_name_text(table, NAME_ADDS), "Adds")
+    assert_eq(ast_name_text(table, NAME_REPLACES), "Replaces")
+    assert_eq(ast_name_text(table, NAME_PARENT), "parent")
+    assert_eq(ast_name_text(table, NAME_MARKER_TRANSACT), "Transact")
+    assert_eq(ast_name_text(table, NAME_PANIC), "panic")
+    assert_eq(ast_name_text(table, NAME_UNINIT), "uninit")
+    assert_eq(ast_name_text(table, NAME_CLOSE), "close")
+    assert_eq(ast_name_text(table, NAME_GET), "get")
+    assert_eq(ast_name_text(table, NAME_REFLECT), "reflect")
+    assert_eq(ast_name_text(table, NAME_IN_PLACE), "in_place")
+    assert_eq(ast_name_text(table, NAME_JET), "jet")
+    assert_eq(ast_name_text(table, NAME_COMPILER), "compiler")
+    assert_eq(ast_name_text(table, NAME_PROBE), "probe")
+    assert_eq(ast_name_text(table, NAME_CORE_MEM), "core.mem")
+    assert_eq(ast_name_text(table, NAME_DEADLINE), "deadline")
+    assert_eq(ast_name_text(table, NAME_FRAME), "frame")
+    assert_eq(ast_name_text(table, NAME_BUILD), "build")
+    assert_eq(ast_name_text(table, NAME_MARKER_IMPORT), "Import")
+    assert_eq(ast_name_text(table, NAME_ABI), "ABI")
+    assert_eq(ast_name_text(table, NAME_UNDO), "Undo")
+    assert_eq(ast_name_text(table, NAME_TRACK), "Track")
+    assert_eq(ast_name_text(table, NAME_GATE_ONLY), "GateOnly")
+    assert_eq(ast_name_text(table, NAME_OBLIGATIONS), "Obligations")
+    assert_eq(ast_name_text(table, NAME_PER_SITE), "PerSite")
+    assert_eq(ast_name_text(table, NAME_DOLLAR_FROM), "$from")
+    assert_eq(ast_name_text(table, NAME_DOLLAR_TIMING), "$timing")
+    assert_eq(ast_name_text(table, NAME_DOLLAR_PROTECTS), "$protects")
+    assert_eq(ast_name_text(table, NAME_NEW), "new")
+    assert_eq(ast_name_text(table, NAME_MARKER_IMPURE), "Impure")
+    assert_eq(ast_name_text(table, NAME_MARKER_REGION), "Region")
+    assert_eq(ast_name_text(table, NAME_MARKER_TASK_GROUP), "TaskGroup")
+    assert_eq(ast_name_text(table, NAME_MARKER_ASSUME_DET), "AssumeDet")
+    assert_eq(ast_name_text(table, NAME_MARKER_CONTEXT), "Context")
+    assert_eq(ast_name_text(table, NAME_MARKER_SHIELD), "Shield")
+    assert_eq(ast_name_text(table, NAME_MARKER_LIVE), "Live")
+    assert_eq(ast_name_text(table, NAME_MARKER_REACTIVE), "Reactive")
+    assert_eq(ast_name_text(table, NAME_MARKER_POLICY), "Policy")
+    assert_eq(ast_name_text(table, NAME_MARKER_RUNTIME), "Runtime")
+    assert_eq(ast_name_text(table, NAME_MARKER_COMPTIME), "Comptime")
+    assert_eq(ast_name_text(table, NAME_UNSUBSCRIBE), "unsubscribe")
+    assert_eq(ast_name_text(table, NAME_EMIT_ASYNC), "emit_async")
+    assert_eq(ast_name_is(table, NAME_MAIN, "main"), true)
+    assert_eq(ast_name_is(table, NAME_MAIN, "other"), false)
+    assert_eq(ast_name_is(table, NAME_MAIN, "never_interned"), false)
     ^source: name_table()
-    point: name_intern(source, "Point")
-    unit: name_intern(source, "Unit")
-    ids: name_table_merge(table, source, 0)
+    point: name_intern(^source, "Point")
+    unit: name_intern(^source, "Unit")
+    ids: name_table_merge(^table, source, 0)
     assert_eq(ids[name_index(unit)], NAME_UNIT)
     assert_eq(name_text(table, ids[name_index(point)]), "Point")
     assert_eq(ids[0], name_empty())
     // A second source's same spelling gets the same id.
     ^other: name_table()
-    again: name_intern(other, "Point")
-    assert_eq(name_table_merge(table, other, 0)[name_index(again)], ids[name_index(point)])
+    again: name_intern(^other, "Point")
+    assert_eq(name_table_merge(^table, other, 0)[name_index(again)], ids[name_index(point)])
+}
+
+#Test("name_table_resolve and name_table_merge_resolved are deterministic across parallel resolves") {
+    // Two unit tables seeded with the well-known prefix resolve against the
+    // same frozen compilation table in parallel, sharing one new spelling.
+    ^table_a: name_table_compilation()
+    ^u1: name_table_compilation()
+    u1_alpha: name_intern(^u1, "alpha")
+    u1_shared: name_intern(^u1, "shared_sym")
+    ^u2: name_table_compilation()
+    u2_shared: name_intern(^u2, "shared_sym")
+    u2_beta: name_intern(^u2, "beta")
+    // Resolve both against the frozen table_a before either merges.
+    ^r1: name_table_resolve(table_a, u1)
+    ^r2: name_table_resolve(table_a, u2)
+    // Well-known prefix maps to itself and is never unresolved.
+    loop id in 0..<NAME_WELL_KNOWN_COUNT {
+        assert_eq(r1.remap[id], Name{id: U32{id}})
+        assert_eq(r2.remap[id], Name{id: U32{id}})
+    }
+    assert_eq(r1.unresolved.len(), 2)
+    assert_eq(r2.unresolved.len(), 2)
+    // Deterministic merge in unit order: u1 then u2.
+    name_table_merge_resolved(^table_a, u1, ^r1)
+    name_table_merge_resolved(^table_a, u2, ^r2)
+    assert_eq(r1.unresolved.len(), 0)
+    assert_eq(r2.unresolved.len(), 0)
+    assert_eq(r1.remap[name_index(u1_shared)], r2.remap[name_index(u2_shared)])
+    assert_eq(ast_name_text(table_a, r1.remap[name_index(u1_alpha)]), "alpha")
+    assert_eq(ast_name_text(table_a, r1.remap[name_index(u1_shared)]), "shared_sym")
+    assert_eq(ast_name_text(table_a, r2.remap[name_index(u2_beta)]), "beta")
+    assert_eq(name_count(table_a), NAME_WELL_KNOWN_COUNT + 3)
+    // Sequential name_table_merge in the same order produces identical ids.
+    ^table_b: name_table_compilation()
+    s1: name_table_merge(^table_b, u1, 0)
+    s2: name_table_merge(^table_b, u2, 0)
+    assert_eq(r1.remap[name_index(u1_alpha)], s1[name_index(u1_alpha)])
+    assert_eq(r1.remap[name_index(u1_shared)], s1[name_index(u1_shared)])
+    assert_eq(r2.remap[name_index(u2_shared)], s2[name_index(u2_shared)])
+    assert_eq(r2.remap[name_index(u2_beta)], s2[name_index(u2_beta)])
+    // A subsequent wave resolving against table_a finds all three with zero unresolved.
+    ^u3: name_table_compilation()
+    u3_beta: name_intern(^u3, "beta")
+    u3_alpha: name_intern(^u3, "alpha")
+    r3: name_table_resolve(table_a, u3)
+    assert_eq(r3.unresolved.len(), 0)
+    assert_eq(r3.remap[name_index(u3_beta)], r2.remap[name_index(u2_beta)])
+    assert_eq(r3.remap[name_index(u3_alpha)], r1.remap[name_index(u1_alpha)])
 }
 
 // Loaded modules by identity (#6793, Docs/Spec/compiler-data.md). The loader
@@ -398,37 +1388,37 @@ MODULE_ROW_BITS: U32{0x7fffffff}
 // import it (E1013).
 CORE_BUILTINS_MODULE: "jet_builtins"
 
-module_table: fn() -> ModuleTable Never! { ModuleTable{identities: name_table()} }
+module_table: fn() -> ModuleTable { ModuleTable{identities: name_table()} }
 
-module_none: fn() -> ModuleID Never! { ModuleID{id: U32{0}} }
+module_none: fn() -> ModuleID { ModuleID{id: U32{0}} }
 
-module_is_none: fn(module_id: ModuleID) -> Bool Never! { module_id.id == U32{0} }
+module_is_none: fn(module_id: ModuleID) -> Bool { module_id.id == U32{0} }
 
 // The table row of `module_id`: 0 for no module, below `module_count`.
-module_index: fn(module_id: ModuleID) -> Int Never! { Int{module_id.id & MODULE_ROW_BITS} }
+module_index: fn(module_id: ModuleID) -> Int { Int{module_id.id & MODULE_ROW_BITS} }
 
-module_count: fn(table: ModuleTable) -> Int Never! { name_count(table.identities) }
+module_count: fn(table: ModuleTable) -> Int { name_count(table.identities) }
 
-module_is_core: fn(module_id: ModuleID) -> Bool Never! { module_id.id & MODULE_CORE_BIT != U32{0} }
+module_is_core: fn(module_id: ModuleID) -> Bool { module_id.id & MODULE_CORE_BIT != U32{0} }
 
-module_id_of: fn(name: Name, text: String) -> ModuleID Never! {
-    if text.starts_with(MODULE_CORE_PREFIX) -> return ModuleID{id: name.id | MODULE_CORE_BIT}
+module_id_of: fn(name: Name, text: String) -> ModuleID {
+    if text.starts_with(MODULE_CORE_PREFIX) { return ModuleID{id: name.id | MODULE_CORE_BIT} }
     ModuleID{id: name.id}
 }
 
 // The id of identity `text`, interned when it is new.
-module_intern: fn(table: ^ModuleTable, text: String) -> ModuleID Never! {
-    module_id_of(name_intern(table.identities, text), text)
+module_intern: fn(table: ^ModuleTable, text: String) -> ModuleID {
+    module_id_of(name_intern(^table.identities, text), text)
 }
 
 // The id of identity `text`, None when the table has no such identity.
-module_find: fn(table: ModuleTable, text: String) -> ModuleID? Never! {
+module_find: fn(table: ModuleTable, text: String) -> ModuleID? {
     name: name_find(table.identities, text) ?? return None
     Val(module_id_of(name, text))
 }
 
-module_text: fn(table: ModuleTable, module_id: ModuleID) -> String Never! {
-    table.identities.texts[module_index(module_id)]
+module_text: fn(table: ModuleTable, module_id: ModuleID) -> String {
+    table.identities.texts[module_index(module_id)].copy()
 }
 
 // A pass's own text-keyed column (Docs/Spec/compiler-data.md, Lookups): a
@@ -442,72 +1432,72 @@ module_text: fn(table: ModuleTable, module_id: ModuleID) -> String Never! {
 NAME_COLUMN_UNBOUND: -4611686018427387904
 
 // An empty column for a table expected to hold about `expected` keys.
-name_column: fn(expected: Int{0}) -> [Int] Never! {
+name_column: fn(expected: Int{0}) -> [Int] {
     ^rows: [Int]{}
-    if expected > 0 -> rows.try_reserve(expected + 1) ?? ()
+    if expected > 0 { rows.try_reserve(expected + 1) !! () }
     rows.push(NAME_COLUMN_UNBOUND)
     rows
 }
 
 // A NameTable sized for about `expected` keys, as name_column is.
-name_column_table: fn(expected: Int{0}) -> NameTable Never! { name_table_sized(expected * 2 + 2) }
+name_column_table: fn(expected: Int{0}) -> NameTable { name_table_sized(expected * 2 + 2) }
 
 // The row `rows` binds at id `id`, whatever its sign; None when unbound.
-name_column_at: fn(rows: [Int], id: Int) -> Int? Never! {
-    if id >= rows.len() || rows[id] == NAME_COLUMN_UNBOUND -> return None
+name_column_at: fn(rows: [Int], id: Int) -> Int? {
+    if id >= rows.len() || rows[id] == NAME_COLUMN_UNBOUND { return None }
     Val(rows[id])
 }
 
 // The row `rows` binds to `text` in `names` when it is not negative.
-name_column_get: fn(names: NameTable, rows: [Int], text: String) -> Int? Never! {
+name_column_get: fn(names: NameTable, rows: [Int], text: String) -> Int? {
     found: name_find(names, text) ?? return None
     row: name_column_at(rows, name_index(found)) ?? return None
-    if row < 0 -> return None
+    if row < 0 { return None }
     Val(row)
 }
 
 // name_column_get of a `text` whose name_text_hash is `hash`.
-name_column_get_hashed: fn(names: NameTable, rows: [Int], text: String, hash: Int) -> Int? Never! {
+name_column_get_hashed: fn(names: NameTable, rows: [Int], text: String, hash: Int) -> Int? {
     found: name_find_hashed(names, text, hash) ?? return None
     row: name_column_at(rows, name_index(found)) ?? return None
-    if row < 0 -> return None
+    if row < 0 { return None }
     Val(row)
 }
 
 // The row `rows` binds to `text` whatever its sign, if `text` was ever bound.
-name_column_value: fn(names: NameTable, rows: [Int], text: String) -> Int? Never! {
+name_column_value: fn(names: NameTable, rows: [Int], text: String) -> Int? {
     found: name_find(names, text) ?? return None
     name_column_at(rows, name_index(found))
 }
 
 // Binds `text` to `row`, replacing any earlier value.
-name_column_set: fn(names: ^NameTable, rows: ^[Int], text: String, row: Int) Never! {
-    name_column_set_hashed(names, rows, text, name_text_hash(text), row)
+name_column_set: fn(names: ^NameTable, rows: ^[Int], text: String, row: Int) {
+    name_column_set_hashed(^names, ^rows, text, name_text_hash(text), row)
 }
 
 // name_column_set of a `text` whose name_text_hash is `hash`.
-name_column_set_hashed: fn(names: ^NameTable, rows: ^[Int], text: String, hash: Int, row: Int) Never! {
-    id: name_index(name_intern_hashed(names, text, hash))
-    loop rows.len() <= id -> rows.push(NAME_COLUMN_UNBOUND)
+name_column_set_hashed: fn(names: ^NameTable, rows: ^[Int], text: String, hash: Int, row: Int) {
+    id: name_index(name_intern_hashed(^names, text, hash))
+    loop rows.len() <= id { rows.push(NAME_COLUMN_UNBOUND) }
     rows[id] = row
 }
 
 // Binds `text` to `row` (>= 0) unless it is bound: a key's first row stands.
-name_column_set_first: fn(names: ^NameTable, rows: ^[Int], text: String, row: Int) Never! {
-    id: name_index(name_intern(names, text))
-    loop rows.len() <= id -> rows.push(NAME_COLUMN_UNBOUND)
-    if rows[id] < 0 -> rows[id] = row
+name_column_set_first: fn(names: ^NameTable, rows: ^[Int], text: String, row: Int) {
+    id: name_index(name_intern(^names, text))
+    loop rows.len() <= id { rows.push(NAME_COLUMN_UNBOUND) }
+    if rows[id] < 0 { rows[id] = row }
 }
 
 // The keys `rows` binds to a row >= 0 and their rows, in ascending key
 // order.
-name_column_sorted: fn(names: NameTable, rows: [Int]) -> [{key: String, local: Int}] Never! {
-    ^run: [{key: String, local: Int}]{}
+name_column_sorted: fn(names: NameTable, rows: [Int]) -> [{key: String, local: Int}] {
+    ^run_value: [{key: String, local: Int}]{}
     loop id in 0..<rows.len() {
-        if rows[id] >= 0 -> run.push({key: names.texts[id].copy(), local: rows[id]})
+        if rows[id] >= 0 { run_value.push({key: names.texts[id].copy(), local: rows[id]}) }
     }
-    run.sort()
-    run
+    run_value.sort()
+    run_value
 }
 
 #Test("a name column binds, replaces, keeps a first row and reads markers") {
@@ -515,13 +1505,13 @@ name_column_sorted: fn(names: NameTable, rows: [Int]) -> [{key: String, local: I
     ^rows: name_column()
     assert_eq(name_column_get(names, rows, ""), None)
     assert_eq(name_column_value(names, rows, "a"), None)
-    name_column_set(names, rows, "b", 2)
-    name_column_set(names, rows, "a", 1)
-    name_column_set_first(names, rows, "a", 5)
+    name_column_set(^names, ^rows, "b", 2)
+    name_column_set(^names, ^rows, "a", 1)
+    name_column_set_first(^names, ^rows, "a", 5)
     assert_eq(name_column_get(names, rows, "a"), Val(1))
-    name_column_set(names, rows, "b", -1)
+    name_column_set(^names, ^rows, "b", -1)
     assert_eq(name_column_get(names, rows, "b"), None)
     assert_eq(name_column_value(names, rows, "b"), Val(-1))
-    name_column_set_first(names, rows, "b", 7)
+    name_column_set_first(^names, ^rows, "b", 7)
     assert_eq(name_column_get(names, rows, "b"), Val(7))
 }

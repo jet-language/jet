@@ -8,17 +8,18 @@
 // are Jet. The OS CSPRNG stays a host cell.
 use {
     core
-    core.crypto.[CryptoError, Secret, SharedSecret, Signature, SigningKey, X25519PublicKey, X25519SecretKey, constant_time_equal_bytes]
+    core.crypto.[CryptoError, Secret, SharedSecret, Signature, SigningKey, X25519PublicKey, X25519SecretKey, constant_time_equal_bytes, __secret_borrow, __shared_secret_borrow, __signing_key_borrow, __x25519_secret_borrow]
     crypto: core.crypto
+    crypto_rt: jet.runtime.crypto
     ct: __core_crypto_ct
     u32_words.[push_u32le]
     chacha20_core.[chacha20_rounds, chacha20_state, chacha20_words]
 }
 
-C_AES_RCON: [U8]{1, 2, 4, 8, 16, 32, 64, 128, 27, 54}
+priv C_AES_RCON: [U8]{1, 2, 4, 8, 16, 32, 64, 128, 27, 54}
 
 /// BLAKE2b initialization vector (RFC 7693 2.6).
-C_BLAKE2B_IV: [Int]{
+priv C_BLAKE2B_IV: [Int]{
     0x6a09e667f3bcc908,
     0xbb67ae8584caa73b,
     0x3c6ef372fe94f82b,
@@ -29,23 +30,23 @@ C_BLAKE2B_IV: [Int]{
     0x5be0cd19137e2179,
 }
 
-copy_bytes: fn(bytes: [U8]) -> [U8] Never! {
+priv owned_bytes: fn(bytes: [U8]) -> [U8] {
     ^out: [U8]{}
-    loop b in bytes -> out.push(b)
+    loop b in bytes { out.push(b) }
     out
 }
 
-slice_u8: fn(bytes: [U8], start: Int, end: Int) -> [U8] Never! {
+priv slice_u8: fn(bytes: [U8], start: Int, end: Int) -> [U8] {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i >= end || i >= bytes.len() -> return out
+        if i >= end || i >= bytes.len() { return out }
         out.push(bytes[i])
         i += 1
     }
 }
 
-le_bytes: fn(n: Int, width: Int) -> [U8] Never! {
+priv le_bytes: fn(n: Int, width: Int) -> [U8] {
     ^out: [U8]{}
     ^v: n
     loop _i in 0..<width {
@@ -55,17 +56,17 @@ le_bytes: fn(n: Int, width: Int) -> [U8] Never! {
     out
 }
 
-x25519_scalarmult: fn(sk: [U8], u: [U8]) -> [U8] Never! { ct.x25519(sk, u) }
+priv x25519_scalarmult: fn(sk: [U8], u: [U8]) -> [U8] { ct.x25519(sk, u) }
 
-ed25519_sign_raw: fn(seed: [U8], msg: [U8]) -> [U8] Never! { ct.ed_sign(seed, msg) }
+priv ed25519_sign_raw: fn(seed: [U8], msg: [U8]) -> [U8] { ct.ed_sign(seed, msg) }
 
-ed25519_verify_raw: fn(pk: [U8], msg: [U8], sig: [U8]) -> Bool Never! { ct.ed_verify(pk, msg, sig) }
+priv ed25519_verify_raw: fn(pk: [U8], msg: [U8], sig: [U8]) -> Bool { ct.ed_verify(pk, msg, sig) }
 
 // The ChaCha20 block pieces behind chacha20_block, chacha20_xor and HChaCha20.
 // They are outside the exported core.crypto.expert items, so they are private.
 priv chacha20_core: module {
     /// RFC 8439 ChaCha20 state: constants, key, 32-bit block counter, nonce.
-    chacha20_state: fn(key: [U8], nonce: [U8], counter: Int) -> [U32] Never! {
+    chacha20_state: fn(key: [U8], nonce: [U8], counter: Int) -> [U32] {
         [U32]{
             U32{0x61707865},
             U32{0x3320646e},
@@ -87,49 +88,49 @@ priv chacha20_core: module {
     }
 
     /// The sixteen-word working buffer every block of one call reuses.
-    chacha20_words: fn() -> [U32] Never! {
+    chacha20_words: fn() -> [U32] {
         ^w: [U32]{}
-        loop _ in 0..<16 -> w.push(U32{0})
+        loop _ in 0..<16 { w.push(U32{0}) }
         w
     }
 
     /// The twenty ChaCha rounds of `state` into `w`, before the final addition.
-    chacha20_rounds: fn(state: [U32], w: ^[U32]) Never! {
-        loop i in 0..<16 -> w[i] = state[i]
+    chacha20_rounds: fn(state: [U32], w: ^[U32]) {
+        loop i in 0..<16 { w[i] = state[i] }
         loop _ in 0..<10 {
-            qr(w, 0, 4, 8, 12)
-            qr(w, 1, 5, 9, 13)
-            qr(w, 2, 6, 10, 14)
-            qr(w, 3, 7, 11, 15)
-            qr(w, 0, 5, 10, 15)
-            qr(w, 1, 6, 11, 12)
-            qr(w, 2, 7, 8, 13)
-            qr(w, 3, 4, 9, 14)
+            qr(^w, 0, 4, 8, 12)
+            qr(^w, 1, 5, 9, 13)
+            qr(^w, 2, 6, 10, 14)
+            qr(^w, 3, 7, 11, 15)
+            qr(^w, 0, 5, 10, 15)
+            qr(^w, 1, 6, 11, 12)
+            qr(^w, 2, 7, 8, 13)
+            qr(^w, 3, 4, 9, 14)
         }
     }
 }
 
-#Overflow(.Wrapping) chacha20_block: fn(key: [U8], nonce: [U8], counter: Int) -> [U8] Never! {
+priv chacha20_block: fn(key: [U8], nonce: [U8], counter: Int) -> [U8] {
     state: chacha20_state(key, nonce, counter)
     ^w: chacha20_words()
-    chacha20_rounds(state, w)
+    chacha20_rounds(state, ^w)
     ^out: [U8]{}
-    loop i in 0..<16 -> push_u32le(out, w[i] + state[i])
+    loop i in 0..<16 { push_u32le(^out, wrapping(w[i] + state[i])) }
     out
 }
 
-#Overflow(.Wrapping) qr: fn(s: ^[U32], ia: Int, ib: Int, ic: Int, id: Int) Never! {
+priv qr: fn(s: ^[U32], ia: Int, ib: Int, ic: Int, id: Int) {
     ^a: s[ia]
     ^b: s[ib]
     ^c: s[ic]
     ^d: s[id]
-    a += b
+    a = wrapping(a + b)
     d = (d ~ a).rotate_left(16)
-    c += d
+    c = wrapping(c + d)
     b = (b ~ c).rotate_left(12)
-    a += b
+    a = wrapping(a + b)
     d = (d ~ a).rotate_left(8)
-    c += d
+    c = wrapping(c + d)
     b = (b ~ c).rotate_left(7)
     s[ia] = a
     s[ib] = b
@@ -137,84 +138,84 @@ priv chacha20_core: module {
     s[id] = d
 }
 
-u32le: fn(bytes: [U8], off: Int) -> U32 Never! {
-    if off + 3 >= bytes.len() -> return U32{0}
+priv u32le: fn(bytes: [U8], off: Int) -> U32 {
+    if off + 3 >= bytes.len() { return U32{0} }
     U32{bytes[off]} | U32{bytes[off + 1]} << 8 | U32{bytes[off + 2]} << 16 | U32{bytes[off + 3]} << 24
 }
 
 // The little-endian byte push behind the ChaCha20 block output, not part of
 // the expert surface.
 priv u32_words: module {
-    push_u32le: fn(out: ^[U8], value: U32) Never! {
-        loop k in 0..<4 -> out.push(wrapping(U8{value >> (8 * k)}))
+    push_u32le: fn(out: ^[U8], value: U32) {
+        loop k in 0..<4 { out.push(wrapping(U8{value >> (8 * k)})) }
     }
 }
 
-#Overflow(.Wrapping) chacha20_xor: fn(key: [U8], nonce: [U8], counter: Int, plain: [U8]) -> [U8] Never! {
+priv chacha20_xor: fn(key: [U8], nonce: [U8], counter: Int, plain: [U8]) -> [U8] {
     ^state: chacha20_state(key, nonce, counter)
     ^w: chacha20_words()
     ^out: [U8]{}
     ^i: 0
     loop i < plain.len() {
-        chacha20_rounds(state, w)
+        chacha20_rounds(state, ^w)
         loop k in 0..<16 {
-            word: w[k] + state[k]
+            word: wrapping(w[k] + state[k])
             loop shift in 0..<4 {
-                if i >= plain.len() -> return out
+                if i >= plain.len() { return out }
                 out.push(plain[i] ~ wrapping(U8{word >> (8 * shift)}))
                 i += 1
             }
         }
-        state[12] = state[12] + U32{1}
+        state[12] = wrapping(state[12] + U32{1})
     }
     out
 }
 
-poly1305: fn(key: [U8], data: [U8]) -> [U8] Never! { ct.poly1305(key, data) }
+priv poly1305: fn(key: [U8], data: [U8]) -> [U8] { ct.poly1305(key, data) }
 
-pad16: fn(n: Int) -> [U8] Never! {
+priv pad16: fn(n: Int) -> [U8] {
     ^out: [U8]{}
     rem: (16 - (n % 16)) % 16
-    loop _ in 0..<rem -> out.push(U8{0})
+    loop _ in 0..<rem { out.push(U8{0}) }
     out
 }
 
-chacha_poly_seal: fn(key: [U8], nonce: [U8], aad: [U8], plain: [U8]) -> [U8] Never! {
+priv chacha_poly_seal: fn(key: [U8], nonce: [U8], aad: [U8], plain: [U8]) -> [U8] {
     otk: chacha20_block(key, nonce, 0)
     ciphertext: chacha20_xor(key, nonce, 1, plain)
     ^mac_data: [U8]{}
-    loop b in aad -> mac_data.push(b)
-    loop b in pad16(aad.len()) -> mac_data.push(b)
-    loop b in ciphertext -> mac_data.push(b)
-    loop b in pad16(ciphertext.len()) -> mac_data.push(b)
-    loop b in le_bytes(aad.len(), 8) -> mac_data.push(b)
-    loop b in le_bytes(ciphertext.len(), 8) -> mac_data.push(b)
+    loop b in aad { mac_data.push(b) }
+    loop b in pad16(aad.len()) { mac_data.push(b) }
+    loop b in ciphertext { mac_data.push(b) }
+    loop b in pad16(ciphertext.len()) { mac_data.push(b) }
+    loop b in le_bytes(aad.len(), 8) { mac_data.push(b) }
+    loop b in le_bytes(ciphertext.len(), 8) { mac_data.push(b) }
     auth_tag: poly1305(otk, mac_data)
     ^out: [U8]{}
-    loop b in ciphertext -> out.push(b)
-    loop b in auth_tag -> out.push(b)
+    loop b in ciphertext { out.push(b) }
+    loop b in auth_tag { out.push(b) }
     out
 }
 
-chacha_poly_open: fn(key: [U8], nonce: [U8], aad: [U8], cipher: [U8]) -> [U8]? {
-    if cipher.len() < 16 -> return None
+priv chacha_poly_open: fn(key: [U8], nonce: [U8], aad: [U8], cipher: [U8]) -> [U8]? {
+    if cipher.len() < 16 { return None }
     ciphertext: slice_u8(cipher, 0, cipher.len() - 16)
     auth_tag: slice_u8(cipher, cipher.len() - 16, cipher.len())
     otk: chacha20_block(key, nonce, 0)
     ^mac_data: [U8]{}
-    loop b in aad -> mac_data.push(b)
-    loop b in pad16(aad.len()) -> mac_data.push(b)
-    loop b in ciphertext -> mac_data.push(b)
-    loop b in pad16(ciphertext.len()) -> mac_data.push(b)
-    loop b in le_bytes(aad.len(), 8) -> mac_data.push(b)
-    loop b in le_bytes(ciphertext.len(), 8) -> mac_data.push(b)
+    loop b in aad { mac_data.push(b) }
+    loop b in pad16(aad.len()) { mac_data.push(b) }
+    loop b in ciphertext { mac_data.push(b) }
+    loop b in pad16(ciphertext.len()) { mac_data.push(b) }
+    loop b in le_bytes(aad.len(), 8) { mac_data.push(b) }
+    loop b in le_bytes(ciphertext.len(), 8) { mac_data.push(b) }
     expect: poly1305(otk, mac_data)
-    equal: constant_time_equal_bytes(auth_tag, expect) ?? return None
-    if equal -> return Val(chacha20_xor(key, nonce, 1, ciphertext))
+    equal: constant_time_equal_bytes(auth_tag, expect)
+    if equal { return Val(chacha20_xor(key, nonce, 1, ciphertext)) }
     None
 }
 
-hchacha20: fn(key: [U8], nonce16: [U8]) -> [U8] Never! {
+priv hchacha20: fn(key: [U8], nonce16: [U8]) -> [U8] {
     state: [U32]{
         U32{0x61707865},
         U32{0x3320646e},
@@ -234,30 +235,30 @@ hchacha20: fn(key: [U8], nonce16: [U8]) -> [U8] Never! {
         u32le(nonce16, 12),
     }
     ^w: chacha20_words()
-    chacha20_rounds(state, w)
+    chacha20_rounds(state, ^w)
     ^out: [U8]{}
-    loop k in 0..<4 -> push_u32le(out, w[k])
-    loop k in 12..<16 -> push_u32le(out, w[k])
+    loop k in 0..<4 { push_u32le(^out, w[k]) }
+    loop k in 12..<16 { push_u32le(^out, w[k]) }
     out
 }
 
-xchacha_seal: fn(key: [U8], nonce24: [U8], aad: [U8], plain: [U8]) -> [U8] Never! {
+priv xchacha_seal: fn(key: [U8], nonce24: [U8], aad: [U8], plain: [U8]) -> [U8] {
     sub: hchacha20(key, slice_u8(nonce24, 0, 16))
     ^nonce: [U8]{0, 0, 0, 0}
-    loop b in slice_u8(nonce24, 16, 24) -> nonce.push(b)
+    loop b in slice_u8(nonce24, 16, 24) { nonce.push(b) }
     chacha_poly_seal(sub, nonce, aad, plain)
 }
 
-xchacha_open: fn(key: [U8], nonce24: [U8], aad: [U8], cipher: [U8]) -> [U8]? {
+priv xchacha_open: fn(key: [U8], nonce24: [U8], aad: [U8], cipher: [U8]) -> [U8]? {
     sub: hchacha20(key, slice_u8(nonce24, 0, 16))
     ^nonce: [U8]{0, 0, 0, 0}
-    loop b in slice_u8(nonce24, 16, 24) -> nonce.push(b)
+    loop b in slice_u8(nonce24, 16, 24) { nonce.push(b) }
     chacha_poly_open(sub, nonce, aad, cipher)
 }
 
 aes256gcm_seal: fn(key: [U8], nonce: [U8], plain: [U8], aad: [U8]) -> [U8] CryptoError! {
-    if key.len() != 32 || nonce.len() != 12 -> return Err(.Length)
-    if plain.len() > 1073741824 || aad.len() > 16777216 -> return Err(.Length)
+    if key.len() != 32 || nonce.len() != 12 { return Err(.Length) }
+    if plain.len() > 1073741824 || aad.len() > 16777216 { return Err(.Length) }
     Ok(aes_gcm_seal(key, nonce, aad, plain))
 }
 
@@ -265,14 +266,14 @@ aes256gcm_open: fn(key: [U8], nonce: [U8], cipher: [U8], aad: [U8]) -> [U8] Cryp
     if key.len() != 32 || nonce.len() != 12 || cipher.len() < 16 || cipher.len() > 1073741840 {
         return Err(.Length)
     }
-    if aad.len() > 16777216 -> return Err(.Length)
+    if aad.len() > 16777216 { return Err(.Length) }
     p: aes_gcm_open(key, nonce, aad, cipher) ?? return Err(.OpenFailed)
     Ok(p)
 }
 
 xchacha20poly1305_seal: fn(key: [U8], nonce: [U8], plain: [U8], aad: [U8]) -> [U8] CryptoError! {
-    if key.len() != 32 || nonce.len() != 24 -> return Err(.Length)
-    if plain.len() > 1073741824 || aad.len() > 16777216 -> return Err(.Length)
+    if key.len() != 32 || nonce.len() != 24 { return Err(.Length) }
+    if plain.len() > 1073741824 || aad.len() > 16777216 { return Err(.Length) }
     Ok(xchacha_seal(key, nonce, aad, plain))
 }
 
@@ -280,7 +281,7 @@ xchacha20poly1305_open: fn(key: [U8], nonce: [U8], cipher: [U8], aad: [U8]) -> [
     if key.len() != 32 || nonce.len() != 24 || cipher.len() < 16 || cipher.len() > 1073741840 {
         return Err(.Length)
     }
-    if aad.len() > 16777216 -> return Err(.Length)
+    if aad.len() > 16777216 { return Err(.Length) }
     p: xchacha_open(key, nonce, aad, cipher) ?? return Err(.OpenFailed)
     Ok(p)
 }
@@ -288,17 +289,18 @@ xchacha20poly1305_open: fn(key: [U8], nonce: [U8], cipher: [U8], aad: [U8]) -> [
 /// RFC 9106 Argon2id with bounded portable memory and one to eight lanes.
 #Unsafe("crypto expert: the caller vouches for the password it hands the hash; its bytes stay in this call")
 argon2id: fn(password: Secret, salt: [U8], memory_kib: Int, iterations: Int, lanes: Int, output_len: Int) -> Secret CryptoError! {
-    if password.bytes.len() > 1048576 || salt.len() < 8 || salt.len() > 64 || memory_kib < 8192 || memory_kib > 262144 || iterations < 1 || iterations > 10 || lanes < 1 || lanes > 8 || output_len < 16 || output_len > 64 {
+    pw: __secret_borrow(password)
+    if pw.len() > 1048576 || salt.len() < 8 || salt.len() > 64 || memory_kib < 8192 || memory_kib > 262144 || iterations < 1 || iterations > 10 || lanes < 1 || lanes > 8 || output_len < 16 || output_len > 64 {
         return Err(.Length)
     }
-    if memory_kib < 8 * lanes || memory_kib * iterations > 1048576 -> return Err(.Length)
+    if memory_kib < 8 * lanes || memory_kib * iterations > 1048576 { return Err(.Length) }
     memory_blocks: (memory_kib /% (4 * lanes)) * (4 * lanes)
-    if memory_blocks < 8 * lanes -> return Err(.Length)
-    Ok(Secret.from_bytes(argon2id_raw(password.bytes, salt, memory_kib, iterations, lanes, output_len)))
+    if memory_blocks < 8 * lanes { return Err(.Length) }
+    Ok(Secret.from_bytes(argon2id_raw(pw, salt, memory_kib, iterations, lanes, output_len)))
 }
 
 ed25519_sign: fn(secret: [U8], bytes: [U8]) -> Signature CryptoError! {
-    if secret.len() != 32 -> return Err(.KeyRejected)
+    if secret.len() != 32 { return Err(.KeyRejected) }
     Ok(Signature{bytes: ed25519_sign_raw(secret, bytes)})
 }
 
@@ -307,42 +309,42 @@ ed25519_verify_strict: fn(public: [U8], message: [U8], signature: [U8]) -> Bool 
         return Err(.Length)
     }
     result: ct.ed_verify_strict(public, message, signature)
-    if result < 0 -> return Err(.KeyRejected)
+    if result < 0 { return Err(.KeyRejected) }
     Ok(result == 1)
 }
 
 hkdf_sha256_raw: fn(ikm: [U8], salt: [U8], info: [U8], len: Int) -> Secret CryptoError! {
-    crypto.hkdf_sha256(ikm, salt, info, len)
+    crypto.hkdf_sha256(ikm, salt, info, len)!
 }
 
-x25519_raw: fn(secret_bytes: [U8], public_bytes: [U8]) -> Secret CryptoError! {
-    if secret_bytes.len() != 32 || public_bytes.len() != 32 -> return Err(.KeyRejected)
-    shared: x25519_scalarmult(secret_bytes, public_bytes)
-    if all_zero(shared) -> return Err(.KeyRejected)
+x25519_raw: fn(secret_raw: [U8], public_bytes: [U8]) -> Secret CryptoError! {
+    if secret_raw.len() != 32 || public_bytes.len() != 32 { return Err(.KeyRejected) }
+    shared: x25519_scalarmult(secret_raw, public_bytes)
+    if all_zero(shared) { return Err(.KeyRejected) }
     Ok(Secret.from_bytes(shared))
 }
 
-all_zero: fn(bytes: [U8]) -> Bool Never! {
+priv all_zero: fn(bytes: [U8]) -> Bool {
     ^diff: U8{0}
-    loop b in bytes -> diff |= b
+    loop b in bytes { diff |= b }
     diff == U8{0}
 }
 
 #Unsafe("crypto expert: the caller takes custody of the secret's raw bytes and wipes them")
-secret_bytes: fn(secret: Secret) -> [U8] Never! { secret.bytes.copy() }
+secret_bytes: fn(secret: Secret) -> [U8] { owned_bytes(__secret_borrow(secret)) }
 
 #Unsafe("crypto expert: the caller takes custody of the shared secret's raw bytes and wipes them")
-shared_secret_bytes: fn(secret: SharedSecret) -> [U8] Never! { secret.bytes.copy() }
+shared_secret_bytes: fn(secret: SharedSecret) -> [U8] { owned_bytes(__shared_secret_borrow(secret)) }
 
 #Unsafe("crypto expert: the caller takes custody of the signing seed's raw bytes and wipes them")
-signing_key_bytes: fn(key: SigningKey) -> [U8] Never! { key.bytes.copy() }
+signing_key_bytes: fn(key: SigningKey) -> [U8] { owned_bytes(__signing_key_borrow(key)) }
 
 #Unsafe("crypto expert: the caller takes custody of the X25519 private key's raw bytes and wipes them")
-x25519_secret_bytes: fn(key: X25519SecretKey) -> [U8] Never! { key.bytes.copy() }
+x25519_secret_bytes: fn(key: X25519SecretKey) -> [U8] { owned_bytes(__x25519_secret_borrow(key)) }
 
-open_v1_body: fn(key: [U8], mode: U8, nonce: [U8], body: [U8]) -> [U8]? {
-    if mode == (U8{1}) -> return chacha_poly_open(key, nonce, [U8]{}, body)
-    if mode == (U8{2}) -> return aes_gcm_open(key, nonce, [U8]{}, body)
+priv open_v1_body: fn(key: [U8], mode: U8, nonce: [U8], body: [U8]) -> [U8]? {
+    if mode == (U8{1}) { return chacha_poly_open(key, nonce, [U8]{}, body) }
+    if mode == (U8{2}) { return aes_gcm_open(key, nonce, [U8]{}, body) }
     None
 }
 
@@ -360,80 +362,80 @@ open_v1: fn(key: [U8], envelope: [U8]) -> [U8] CryptoError! {
     Ok(opened_bytes)
 }
 
-aes_gcm_seal: fn(key: [U8], nonce: [U8], aad: [U8], plain: [U8]) -> [U8] Never! {
+priv aes_gcm_seal: fn(key: [U8], nonce: [U8], aad: [U8], plain: [U8]) -> [U8] {
     ^work: aes_workspace()
     ^state: zeros16()
-    ^rk: aes256_expand(key, state, work)
+    ^rk: aes256_expand(key, ^state, ^work)
     ^h: zeros16()
-    aes256_encrypt_block(rk, h, state, work)
-    loop i in 0..<16 -> h[i] = state[i]
+    aes256_encrypt_block(rk, h, ^state, ^work)
+    loop i in 0..<16 { h[i] = state[i] }
     ^j0: zeros16()
-    loop i in 0..<12 -> j0[i] = nonce[i]
+    loop i in 0..<12 { j0[i] = nonce[i] }
     j0[15] = U8{1}
     ^mask: zeros16()
-    aes256_encrypt_block(rk, j0, state, work)
-    loop i in 0..<16 -> mask[i] = state[i]
-    ^out: aes_ctr(rk, j0, plain, plain.len(), state, work)
+    aes256_encrypt_block(rk, j0, ^state, ^work)
+    loop i in 0..<16 { mask[i] = state[i] }
+    ^out: aes_ctr(rk, j0, plain, plain.len(), ^state, ^work)
     ^auth_tag: gcm_tag(h, mask, aad, out, out.len())
-    loop b in auth_tag -> out.push(b)
-    crypto.wipe(rk)
-    crypto.wipe(state)
-    crypto.wipe(h)
-    crypto.wipe(mask)
-    crypto.wipe(auth_tag)
-    aes_workspace_clear(work)
+    loop b in auth_tag { out.push(b) }
+    crypto.wipe(^rk)
+    crypto.wipe(^state)
+    crypto.wipe(^h)
+    crypto.wipe(^mask)
+    crypto.wipe(^auth_tag)
+    aes_workspace_clear(^work)
     out
 }
 
-aes_gcm_open: fn(key: [U8], nonce: [U8], aad: [U8], cipher: [U8]) -> [U8]? {
+priv aes_gcm_open: fn(key: [U8], nonce: [U8], aad: [U8], cipher: [U8]) -> [U8]? {
     body_len: cipher.len() - 16
     ^work: aes_workspace()
     ^state: zeros16()
-    ^rk: aes256_expand(key, state, work)
+    ^rk: aes256_expand(key, ^state, ^work)
     ^h: zeros16()
-    aes256_encrypt_block(rk, h, state, work)
-    loop i in 0..<16 -> h[i] = state[i]
+    aes256_encrypt_block(rk, h, ^state, ^work)
+    loop i in 0..<16 { h[i] = state[i] }
     ^j0: zeros16()
-    loop i in 0..<12 -> j0[i] = nonce[i]
+    loop i in 0..<12 { j0[i] = nonce[i] }
     j0[15] = U8{1}
     ^mask: zeros16()
-    aes256_encrypt_block(rk, j0, state, work)
-    loop i in 0..<16 -> mask[i] = state[i]
+    aes256_encrypt_block(rk, j0, ^state, ^work)
+    loop i in 0..<16 { mask[i] = state[i] }
     ^expect: gcm_tag(h, mask, aad, cipher, body_len)
     matches: __gcm_tag_matches(expect, cipher, body_len)
-    crypto.wipe(h)
-    crypto.wipe(mask)
-    crypto.wipe(expect)
+    crypto.wipe(^h)
+    crypto.wipe(^mask)
+    crypto.wipe(^expect)
     // The only secret-result branch is after the complete tag comparison.
     // No plaintext is allocated or written before authentication succeeds.
     if !matches {
-        crypto.wipe(rk)
-        crypto.wipe(state)
-        aes_workspace_clear(work)
+        crypto.wipe(^rk)
+        crypto.wipe(^state)
+        aes_workspace_clear(^work)
         return None
     }
-    out: aes_ctr(rk, j0, cipher, body_len, state, work)
-    crypto.wipe(rk)
-    crypto.wipe(state)
-    aes_workspace_clear(work)
+    out: aes_ctr(rk, j0, cipher, body_len, ^state, ^work)
+    crypto.wipe(^rk)
+    crypto.wipe(^state)
+    aes_workspace_clear(^work)
     Val(out)
 }
 
 // Whether the 16 tag bytes of `sealed` at `at` match `expect`, in one pass
 // over all of them: the verdict of the tag check.
-priv __gcm_tag_matches: fn(expect: [U8], sealed: [U8], at: Int) -> Bool Never! {
+priv __gcm_tag_matches: fn(expect: [U8], sealed: [U8], at: Int) -> Bool {
     ^different: U8{0}
-    loop i in 0..<16 -> different |= expect[i] ~ sealed[at + i]
+    loop i in 0..<16 { different |= expect[i] ~ sealed[at + i] }
     different == U8{0}
 }
 
-zeros16: fn() -> [U8] Never! {
+priv zeros16: fn() -> [U8] {
     ^out: [U8]{}
-    loop _i in 0..<16 -> out.push(U8{0})
+    loop _i in 0..<16 { out.push(U8{0}) }
     out
 }
 
-inc32: fn(block: ^[U8]) Never! {
+priv inc32: fn(block: ^[U8]) {
     // Four fixed steps; carry depends only on the public counter.
     ^carry: U64{1}
     loop i in 0..<4 {
@@ -443,13 +445,13 @@ inc32: fn(block: ^[U8]) Never! {
     }
 }
 
-aes_ctr: fn(rk: [U8], j0: [U8], data: [U8], count: Int, state: ^[U8], work: ^[U64]) -> [U8] Never! {
+priv aes_ctr: fn(rk: [U8], j0: [U8], data: [U8], count: Int, state: ^[U8], work: ^[U64]) -> [U8] {
     ^out: [U8]{}
-    ^ctr: copy_bytes(j0)
+    ^ctr: owned_bytes(j0)
     ^i: 0
     loop i < count {
-        inc32(ctr)
-        aes256_encrypt_block(rk, ctr, state, work)
+        inc32(^ctr)
+        aes256_encrypt_block(rk, ctr, ^state, ^work)
         ^j: 0
         loop j < 16 && i < count {
             out.push(data[i] ~ state[j])
@@ -460,50 +462,49 @@ aes_ctr: fn(rk: [U8], j0: [U8], data: [U8], count: Int, state: ^[U8], work: ^[U6
     out
 }
 
-gcm_tag: fn(h: [U8], ek0: [U8], aad: [U8], ct: [U8], count: Int) -> [U8] Never! {
+priv gcm_tag: fn(h: [U8], ek0: [U8], aad: [U8], ciphertext: [U8], count: Int) -> [U8] {
     ^y: [U64]{U64{0}, U64{0}}
     high: aes_load_be64(h, 0)
     low: aes_load_be64(h, 8)
-    ghash_blocks(y, high, low, aad, aad.len())
-    ghash_blocks(y, high, low, ct, count)
+    ghash_blocks(^y, high, low, aad, aad.len())
+    ghash_blocks(^y, high, low, ciphertext, count)
     y[0] = y[0] ~ U64{aad.len() * 8}
     y[1] = y[1] ~ U64{count * 8}
-    gf128_mul(y, high, low)
+    gf128_mul(^y, high, low)
     ^out: zeros16()
     loop i in 0..<16 {
         word: y[i /% 8] >> (56 - 8 * (i %% 8))
         out[i] = wrapping(U8{word}) ~ ek0[i]
     }
-    y[0] = U64{0}
-    y[1] = U64{0}
+    crypto_rt.wipe_u64(^y)
     out
 }
 
-aes_load_be64: fn(bytes: [U8], off: Int) -> U64 Never! {
+priv aes_load_be64: fn(bytes: [U8], off: Int) -> U64 {
     ^word: U64{0}
-    loop i in 0..<8 -> word = (word << 8) | U64{bytes[off + i]}
+    loop i in 0..<8 { word = (word << 8) | U64{bytes[off + i]} }
     word
 }
 
-ghash_blocks: fn(y: ^[U64], high: U64, low: U64, data: [U8], count: Int) Never! {
+priv ghash_blocks: fn(y: ^[U64], high: U64, low: U64, data: [U8], count: Int) {
     ^off: 0
     loop off < count {
         ^a: U64{0}
         ^b: U64{0}
         loop i in 0..<16 {
             ^byte: U64{0}
-            if off + i < count -> byte = (U64{data[off + i]})
-            if i < 8 -> a = (a << 8) | byte else -> b = (b << 8) | byte
+            if off + i < count { byte = (U64{data[off + i]}) }
+            if i < 8 { a = (a << 8) | byte } else { b = (b << 8) | byte }
         }
         y[0] = y[0] ~ a
         y[1] = y[1] ~ b
-        gf128_mul(y, high, low)
+        gf128_mul(^y, high, low)
         off += 16
     }
 }
 
 // Masks are explicitly wrapping fixed-width subtraction.
-#Overflow(.Wrapping) gf128_mul: fn(x: ^[U64], high: U64, low: U64) Never! {
+priv gf128_mul: fn(x: ^[U64], high: U64, low: U64) {
     ^a: x[0]
     ^b: x[1]
     ^vh: high
@@ -511,12 +512,12 @@ ghash_blocks: fn(y: ^[U64], high: U64, low: U64, data: [U8], count: Int) Never! 
     ^zh: U64{0}
     ^zl: U64{0}
     loop _ in 0..<128 {
-        mask: U64{0} - (a >> 63)
+        mask: wrapping(U64{0} - (a >> 63))
         zh ~= (vh & mask)
         zl ~= (vl & mask)
         a = (a << 1) | (b >> 63)
         b = b << 1
-        reduction: U64{0} - (vl & U64{1})
+        reduction: wrapping(U64{0} - (vl & U64{1}))
         vl = (vl >> 1) | (vh << 63)
         vh = (vh >> 1) ~ (U64{0xe100000000000000} & reduction)
     }
@@ -525,88 +526,87 @@ ghash_blocks: fn(y: ^[U64], high: U64, low: U64, data: [U8], count: Int) Never! 
 }
 
 // Six eight-plane banks, allocated once and reused by every round/block.
-aes_workspace: fn() -> [U64] Never! {
+priv aes_workspace: fn() -> [U64] {
     ^work: [U64]{}
-    loop _ in 0..<48 -> work.push(U64{0})
+    loop _ in 0..<48 { work.push(U64{0}) }
     work
 }
 
-aes_workspace_clear: fn(work: ^[U64]) Never! {
-    // Best-effort source stores: the byte buffers use `crypto.wipe`.
-    loop i in 0..<48 -> work[i] = U64{0}
+priv aes_workspace_clear: fn(work: ^[U64]) {
+    crypto_rt.wipe_u64(^work)
 }
 
-aes256_expand: fn(key: [U8], state: ^[U8], work: ^[U64]) -> [U8] Never! {
+priv aes256_expand: fn(key: [U8], state: ^[U8], work: ^[U64]) -> [U8] {
     ^w: [U8]{}
-    loop b in key -> w.push(b)
+    loop b in key { w.push(b) }
     loop i in 8..<60 {
-        loop j in 0..<4 -> state[j] = w[(i - 1) * 4 + j]
-        loop j in 4..<16 -> state[j] = U8{0}
+        loop j in 0..<4 { state[j] = w[(i - 1) * 4 + j] }
+        loop j in 4..<16 { state[j] = U8{0} }
         if i %% 8 == 0 {
             first: state[0].copy()
-            loop j in 0..<3 -> state[j] = state[j + 1]
+            loop j in 0..<3 { state[j] = state[j + 1] }
             state[3] = first
-            sub_bytes(state, work)
+            sub_bytes(^state, ^work)
             state[0] = state[0] ~ C_AES_RCON[i /% 8 - 1]
         } else {
-            if i %% 8 == 4 -> sub_bytes(state, work)
+            if i %% 8 == 4 { sub_bytes(^state, ^work) }
         }
-        loop j in 0..<4 -> w.push(w[(i - 8) * 4 + j] ~ state[j])
+        loop j in 0..<4 { w.push(w[(i - 8) * 4 + j] ~ state[j]) }
     }
     w
 }
 
-aes256_encrypt_block: fn(rk: [U8], block: [U8], s: ^[U8], work: ^[U64]) Never! {
-    loop i in 0..<16 -> s[i] = block[i]
-    add_round(s, rk, 0)
+priv aes256_encrypt_block: fn(rk: [U8], block: [U8], s: ^[U8], work: ^[U64]) {
+    loop i in 0..<16 { s[i] = block[i] }
+    add_round(^s, rk, 0)
     loop round in 1..<14 {
-        sub_bytes(s, work)
-        shift_rows(s)
-        mix_columns(s)
-        add_round(s, rk, round)
+        sub_bytes(^s, ^work)
+        shift_rows(^s)
+        mix_columns(^s)
+        add_round(^s, rk, round)
     }
-    sub_bytes(s, work)
-    shift_rows(s)
-    add_round(s, rk, 14)
+    sub_bytes(^s, ^work)
+    shift_rows(^s)
+    add_round(^s, rk, 14)
 }
 
-add_round: fn(s: ^[U8], rk: [U8], round: Int) Never! {
-    loop i in 0..<16 -> s[i] = s[i] ~ rk[round * 16 + i]
+priv add_round: fn(s: ^[U8], rk: [U8], round: Int) {
+    loop i in 0..<16 { s[i] = s[i] ~ rk[round * 16 + i] }
 }
 
 // Bitsliced AES inverse followed by the FIPS-197 affine transform.
 // All addresses and shifts depend only on public lane/plane indices.
-sub_bytes: fn(s: ^[U8], w: ^[U64]) Never! {
+priv sub_bytes: fn(s: ^[U8], w: ^[U64]) {
     loop p in 0..<8 {
         w[p] = U64{0}
-        loop lane in 0..<16 -> w[p] = w[p] | (((U64{s[lane]} >> p) & U64{1}) << lane)
+        loop lane in 0..<16 { w[p] = w[p] | (((U64{s[lane]} >> p) & U64{1}) << lane) }
     }
-    aes_square(w, 0, 8)  // x^2
-    aes_multiply(w, 8, 0, 16)  // x^3
-    aes_square(w, 16, 24)  // x^6
-    aes_square(w, 24, 24)  // x^12
-    aes_multiply(w, 24, 16, 32)  // x^15
-    loop p in 0..<8 -> w[16 + p] = w[32 + p]
-    aes_square(w, 16, 16)  // x^30
-    aes_square(w, 16, 16)  // x^60
-    aes_square(w, 16, 16)  // x^120
-    aes_square(w, 16, 16)  // x^240
-    aes_multiply(w, 16, 24, 32)  // x^252
-    loop p in 0..<8 -> w[16 + p] = w[32 + p]
-    aes_multiply(w, 16, 8, 32)  // x^254 (zero also follows this chain)
+    aes_square(^w, 0, 8)  // x^2
+    aes_multiply(^w, 8, 0, 16)  // x^3
+    aes_square(^w, 16, 24)  // x^6
+    aes_square(^w, 24, 24)  // x^12
+    aes_multiply(^w, 24, 16, 32)  // x^15
+    loop p in 0..<8 { w[16 + p] = w[32 + p] }
+    aes_square(^w, 16, 16)  // x^30
+    aes_square(^w, 16, 16)  // x^60
+    aes_square(^w, 16, 16)  // x^120
+    aes_square(^w, 16, 16)  // x^240
+    aes_multiply(^w, 16, 24, 32)  // x^252
+    loop p in 0..<8 { w[16 + p] = w[32 + p] }
+    aes_multiply(^w, 16, 8, 32)  // x^254 (zero also follows this chain)
     loop p in 0..<8 {
         w[p] = w[32 + p] ~ w[32 + ((p + 4) %% 8)] ~ w[32 + ((p + 5) %% 8)] ~ w[32 + ((p + 6) %% 8)] ~ w[32 + ((p + 7) %% 8)]
-        if ((0x63 >> p) & 1) != 0 -> w[p] = w[p] ~ U64{65535}
+        if ((0x63 >> p) & 1) != 0 { w[p] = w[p] ~ U64{65535} }
     }
     loop lane in 0..<16 {
         ^byte: U64{0}
-        loop p in 0..<8 -> byte |= (((w[p] >> lane) & U64{1}) << p)
+        loop p in 0..<8 { byte |= (((w[p] >> lane) & U64{1}) << p) }
         s[lane] = wrapping(U8{byte})
     }
 }
 
 // Linear square modulo x^8+x^4+x^3+x+1, with locals permitting aliasing.
-aes_square: fn(w: ^[U64], src: Int, dst: Int) Never! {
+priv aes_square: fn(w: ^[U64], src: Int, dst: Int) {
     a0: w[src].copy()
     a1: w[src + 1].copy()
     a2: w[src + 2].copy()
@@ -626,15 +626,15 @@ aes_square: fn(w: ^[U64], src: Int, dst: Int) Never! {
 }
 
 // dst is distinct from a/b; bank 40 is the fixed multiply-by-x scratch.
-aes_multiply: fn(w: ^[U64], a: Int, b: Int, dst: Int) Never! {
+priv aes_multiply: fn(w: ^[U64], a: Int, b: Int, dst: Int) {
     loop p in 0..<8 {
         w[40 + p] = w[a + p]
         w[dst + p] = U64{0}
     }
     loop bit in 0..<8 {
-        loop p in 0..<8 -> w[dst + p] = w[dst + p] ~ (w[40 + p] & w[b + bit])
+        loop p in 0..<8 { w[dst + p] = w[dst + p] ~ (w[40 + p] & w[b + bit]) }
         high: w[47].copy()
-        loop p in 0..<7 -> w[47 - p] = w[46 - p]
+        loop p in 0..<7 { w[47 - p] = w[46 - p] }
         w[40] = high
         w[41] = w[41] ~ high
         w[43] = w[43] ~ high
@@ -642,34 +642,34 @@ aes_multiply: fn(w: ^[U64], a: Int, b: Int, dst: Int) Never! {
     }
 }
 
-shift_rows: fn(s: ^[U8]) Never! {
-    ^t1: s[1]
-    ^t5: s[5]
-    ^t9: s[9]
-    ^t13: s[13]
+priv shift_rows: fn(s: ^[U8]) {
+    t1: s[1]
+    t5: s[5]
+    t9: s[9]
+    t13: s[13]
     s[1] = t5
     s[5] = t9
     s[9] = t13
     s[13] = t1
-    ^t2: s[2]
-    ^t6: s[6]
-    ^t10: s[10]
-    ^t14: s[14]
+    t2: s[2]
+    t6: s[6]
+    t10: s[10]
+    t14: s[14]
     s[2] = t10
     s[6] = t14
     s[10] = t2
     s[14] = t6
-    ^t3: s[3]
-    ^t7: s[7]
-    ^t11: s[11]
-    ^t15: s[15]
+    t3: s[3]
+    t7: s[7]
+    t11: s[11]
+    t15: s[15]
     s[15] = t11
     s[11] = t7
     s[7] = t3
     s[3] = t15
 }
 
-mix_columns: fn(s: ^[U8]) Never! {
+priv mix_columns: fn(s: ^[U8]) {
     loop c in 0..<4 {
         i: 4 * c
         a0: s[i].copy()
@@ -684,7 +684,7 @@ mix_columns: fn(s: ^[U8]) Never! {
     }
 }
 
-#Overflow(.Wrapping) xtime: fn(a: U8) -> U8 Never! { (a << 1) ~ (U8{0x1b} & (U8{0} - (a >> 7))) }
+priv xtime: fn(a: U8) -> U8 { (a << 1) ~ (U8{0x1b} & wrapping(U8{0} - (a >> 7))) }
 
 // NIST FIPS-197 / SP800-38A AES-256 block example:
 // https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/AES_Core256.pdf
@@ -719,9 +719,9 @@ mix_columns: fn(s: ^[U8]) Never! {
 
 #Test("The GCM tag check matches all 16 bytes at the offset and nothing else") {
     ^expect: [U8]{}
-    loop i in 0..<16 -> expect.push(U8{i * 7 + 1})
+    loop i in 0..<16 { expect.push(U8{i * 7 + 1}) }
     ^sealed: [U8]{0xaa, 0xbb, 0xcc}
-    loop i in 0..<16 -> sealed.push(expect[i])
+    loop i in 0..<16 { sealed.push(expect[i]) }
     assert(__gcm_tag_matches(expect, sealed, 3))
     assert(!__gcm_tag_matches(expect, sealed, 2))
     loop i in 0..<16 {
@@ -735,31 +735,31 @@ mix_columns: fn(s: ^[U8]) Never! {
 /// lanes, with memory rounded down to a whole number of four-slice lanes.
 /// Memory is one flat `[U64]` of 128-word blocks; every compression works in
 /// place through four reused 128-word scratch blocks.
-argon2id_raw: fn(password: [U8], salt: [U8], memory_kib: Int, iterations: Int, lanes: Int, out_len: Int) -> [U8] Never! {
+priv argon2id_raw: fn(password: [U8], salt: [U8], memory_kib: Int, iterations: Int, lanes: Int, out_len: Int) -> [U8] {
     memory_blocks: (memory_kib /% (4 * lanes)) * (4 * lanes)
     lane_length: memory_blocks /% lanes
     segment_length: lane_length /% 4
     ^h0_input: [U8]{}
-    loop b in le_bytes(lanes, 4) -> h0_input.push(b)
-    loop b in le_bytes(out_len, 4) -> h0_input.push(b)
-    loop b in le_bytes(memory_kib, 4) -> h0_input.push(b)
-    loop b in le_bytes(iterations, 4) -> h0_input.push(b)
-    loop b in le_bytes(0x13, 4) -> h0_input.push(b)
-    loop b in le_bytes(2, 4) -> h0_input.push(b)
-    loop b in le_bytes(password.len(), 4) -> h0_input.push(b)
-    loop b in password -> h0_input.push(b)
-    loop b in le_bytes(salt.len(), 4) -> h0_input.push(b)
-    loop b in salt -> h0_input.push(b)
-    loop b in le_bytes(0, 4) -> h0_input.push(b)
-    loop b in le_bytes(0, 4) -> h0_input.push(b)
+    loop b in le_bytes(lanes, 4) { h0_input.push(b) }
+    loop b in le_bytes(out_len, 4) { h0_input.push(b) }
+    loop b in le_bytes(memory_kib, 4) { h0_input.push(b) }
+    loop b in le_bytes(iterations, 4) { h0_input.push(b) }
+    loop b in le_bytes(0x13, 4) { h0_input.push(b) }
+    loop b in le_bytes(2, 4) { h0_input.push(b) }
+    loop b in le_bytes(password.len(), 4) { h0_input.push(b) }
+    loop b in password { h0_input.push(b) }
+    loop b in le_bytes(salt.len(), 4) { h0_input.push(b) }
+    loop b in salt { h0_input.push(b) }
+    loop b in le_bytes(0, 4) { h0_input.push(b) }
+    loop b in le_bytes(0, 4) { h0_input.push(b) }
     h0: blake2b(h0_input, 64)
     ^memory: [U64]{}
-    loop _ in 0..<(memory_blocks * 128) -> memory.push(U64{0})
+    loop _ in 0..<(memory_blocks * 128) { memory.push(U64{0}) }
     loop lane in 0..<lanes {
         loop block_index in 0..<2 {
-            ^init_input: copy_bytes(h0)
-            loop b in le_bytes(block_index, 4) -> init_input.push(b)
-            loop b in le_bytes(lane, 4) -> init_input.push(b)
+            ^init_input: owned_bytes(h0)
+            loop b in le_bytes(block_index, 4) { init_input.push(b) }
+            loop b in le_bytes(lane, 4) { init_input.push(b) }
             block_bytes: argon2_blake2b_long(init_input, 1024)
             position: lane * lane_length + block_index
             loop word in 0..<128 {
@@ -783,7 +783,7 @@ argon2id_raw: fn(password: [U8], salt: [U8], memory_kib: Int, iterations: Int, l
         loop slice in 0..<4 {
             loop lane in 0..<lanes {
                 data_independent: pass == 0 && slice < 2
-                first_block: if pass == 0 && slice == 0 -> 2 else -> 0
+                first_block: if pass == 0 && slice == 0 { 2 } else { 0 }
                 if data_independent {
                     input_block[0] = U64{pass}
                     input_block[1] = U64{lane}
@@ -792,7 +792,7 @@ argon2id_raw: fn(password: [U8], salt: [U8], memory_kib: Int, iterations: Int, l
                     input_block[4] = U64{iterations}
                     input_block[5] = U64{2}
                     input_block[6] = U64{0}
-                    if first_block != 0 -> argon2_next_addresses(address_block, input_block, saved)
+                    if first_block != 0 { argon2_next_addresses(^address_block, ^input_block, ^saved) }
                 }
                 loop index in first_block..<segment_length {
                     position: lane * lane_length + slice * segment_length + index
@@ -802,59 +802,68 @@ argon2id_raw: fn(password: [U8], salt: [U8], memory_kib: Int, iterations: Int, l
                         else -> position - 1
                     }
                     if data_independent && index %% 128 == 0 {
-                        argon2_next_addresses(address_block, input_block, saved)
+                        argon2_next_addresses(^address_block, ^input_block, ^saved)
                     }
                     random_word: argon2_random_word(memory, address_block, data_independent, index, previous_position * 128)
-                    __argon2_reference_block(memory, reference, random_word, pass, slice, index, lane, lanes, segment_length, lane_length)
-                    __argon2_fill_block(memory, work, saved, reference, previous_position * 128, position * 128, pass != 0)
+                    __argon2_reference_block(memory, ^reference, random_word, pass, slice, index, lane, lanes, segment_length, lane_length)
+                    __argon2_fill_block(^memory, ^work, ^saved, reference, previous_position * 128, position * 128, pass != 0)
                 }
             }
         }
     }
-    loop word in 0..<128 -> work[word] = U64{0}
+    crypto_rt.wipe_u64(^work)
     loop lane in 0..<lanes {
         last: (lane * lane_length + lane_length - 1) * 128
-        loop word in 0..<128 -> work[word] = (work[word]) ~ memory[last + word]
+        loop word in 0..<128 { work[word] = (work[word]) ~ memory[last + word] }
     }
     ^result_bytes: [U8]{}
     loop word in work {
-        loop b in 0..<8 -> result_bytes.push(wrapping(U8{word >> (b * 8)}))
+        loop b in 0..<8 { result_bytes.push(wrapping(U8{word >> (b * 8)})) }
     }
-    argon2_blake2b_long(result_bytes, out_len)
+    out: argon2_blake2b_long(result_bytes, out_len)
+    crypto_rt.wipe(^result_bytes)
+    crypto_rt.wipe(^h0_input)
+    crypto_rt.wipe_u64(^work)
+    crypto_rt.wipe_u64(^saved)
+    crypto_rt.wipe_u64(^reference)
+    crypto_rt.wipe_u64(^address_block)
+    crypto_rt.wipe_u64(^input_block)
+    crypto_rt.wipe_u64(^memory)
+    out
 }
 
 /// Little-endian word at `off`; bytes at or past `end` read as zero padding.
-load_le64: fn(bytes: [U8], off: Int, end: Int) -> U64 Never! {
+priv load_le64: fn(bytes: [U8], off: Int, end: Int) -> U64 {
     ^n: U64{0}
     loop i in 0..<8 {
-        if off + i < end -> n = (n) | U64{bytes[off + i]} << (i * 8)
+        if off + i < end { n = (n) | U64{bytes[off + i]} << (i * 8) }
     }
     n
 }
 
-argon2_blake2b_long: fn(data: [U8], out_len: Int) -> [U8] Never! {
+priv argon2_blake2b_long: fn(data: [U8], out_len: Int) -> [U8] {
     ^prefixed: [U8]{}
-    loop b in le_bytes(out_len, 4) -> prefixed.push(b)
-    loop b in data -> prefixed.push(b)
-    if out_len <= 64 -> return blake2b(prefixed, out_len)
+    loop b in le_bytes(out_len, 4) { prefixed.push(b) }
+    loop b in data { prefixed.push(b) }
+    if out_len <= 64 { return blake2b(prefixed, out_len) }
     ^out: [U8]{}
     ^value: blake2b(prefixed, 64)
-    loop i in 0..<32 -> out.push(value[i])
+    loop i in 0..<32 { out.push(value[i]) }
     ^produced: 32
     loop produced + 64 < out_len {
         value = blake2b(value, 64)
-        loop i in 0..<32 -> out.push(value[i])
+        loop i in 0..<32 { out.push(value[i]) }
         produced += 32
     }
     last: blake2b(value, out_len - produced)
-    loop b in last -> out.push(b)
+    loop b in last { out.push(b) }
     out
 }
 
 /// Pseudo-random word for the next reference: the address block during the
 /// data-independent slices, otherwise the first word of the previous block.
-argon2_random_word: fn(memory: [U64], address_block: [U64], data_independent: Bool, index: Int, previous: Int) -> U64 Never! {
-    if data_independent -> return address_block[index %% 128]
+priv argon2_random_word: fn(memory: [U64], address_block: [U64], data_independent: Bool, index: Int, previous: Int) -> U64 {
+    if data_independent { return address_block[index %% 128] }
     memory[previous]
 }
 
@@ -864,24 +873,24 @@ argon2_random_word: fn(memory: [U64], address_block: [U64], data_independent: Bo
 /// first pass), its low half J1 the block of the reference area. From the
 /// second half of the first pass on, the word is a previous block's: the
 /// data-dependent addressing of Argon2id.
-priv __argon2_reference_block: fn(memory: [U64], block: ^[U64], random_word: U64, pass: Int, slice: Int, index: Int, lane: Int, lanes: Int, segment_length: Int, lane_length: Int) Never! {
-    reference_lane: if pass == 0 && slice == 0 -> lane else -> (Int{(random_word >> 32) %% U64{lanes}})
+priv __argon2_reference_block: fn(memory: [U64], block: ^[U64], random_word: U64, pass: Int, slice: Int, index: Int, lane: Int, lanes: Int, segment_length: Int, lane_length: Int) {
+    reference_lane: if pass == 0 && slice == 0 { lane } else { (Int{(random_word >> 32) %% U64{lanes}}) }
     same_lane: reference_lane == lane
     area: if {
         pass == 0 && slice == 0 -> index - 1
         pass == 0 && same_lane -> slice * segment_length + index - 1
-        pass == 0 -> slice * segment_length - (if index == 0 -> 1 else -> 0)
+        pass == 0 -> slice * segment_length - (if index == 0 { 1 } else { 0 })
         same_lane -> lane_length - segment_length + index - 1
-        else -> lane_length - segment_length - (if index == 0 -> 1 else -> 0)
+        else -> lane_length - segment_length - (if index == 0 { 1 } else { 0 })
     }
-    start: if pass != 0 && slice != 3 -> (slice + 1) * segment_length else -> 0
+    start: if pass != 0 && slice != 3 { (slice + 1) * segment_length } else { 0 }
     reference_index: (start + argon2_mapping((random_word) & U64{0xffffffff}, area)) %% lane_length
     at: (reference_lane * lane_length + reference_index) * 128
-    loop i in 0..<128 -> block[i] = memory[at + i]
+    loop i in 0..<128 { block[i] = memory[at + i] }
 }
 
 /// RFC 9106 3.4.2: map J1 (below 2^32) onto the reference area.
-argon2_mapping: fn(j1: U64, area: Int) -> Int Never! {
+priv argon2_mapping: fn(j1: U64, area: Int) -> Int {
     x: Int{(j1 * j1) >> 32}
     y: (area * x) >> 32
     area - 1 - y
@@ -889,73 +898,73 @@ argon2_mapping: fn(j1: U64, area: Int) -> Int Never! {
 
 /// Next 128 data-independent addresses, G(0, G(0, input)), after bumping the
 /// input block's counter word.
-argon2_next_addresses: fn(address_block: ^[U64], input_block: ^[U64], saved: ^[U64]) Never! {
+priv argon2_next_addresses: fn(address_block: ^[U64], input_block: ^[U64], saved: ^[U64]) {
     input_block[6] = input_block[6] + U64{1}
     loop i in 0..<128 {
         address_block[i] = input_block[i]
         saved[i] = input_block[i]
     }
-    argon2_permute(address_block)
+    argon2_permute(^address_block)
     loop i in 0..<128 {
         mixed: (address_block[i]) ~ saved[i]
         address_block[i] = mixed
         saved[i] = mixed
     }
-    argon2_permute(address_block)
-    loop i in 0..<128 -> address_block[i] = (address_block[i]) ~ saved[i]
+    argon2_permute(^address_block)
+    loop i in 0..<128 { address_block[i] = (address_block[i]) ~ saved[i] }
 }
 
 /// Compress block `previous` of `memory` with the reference block into
 /// block `next` (word offsets); later passes XOR into the existing block.
-priv __argon2_fill_block: fn(memory: ^[U64], work: ^[U64], saved: ^[U64], reference: [U64], previous: Int, next: Int, with_xor: Bool) Never! {
+priv __argon2_fill_block: fn(memory: ^[U64], work: ^[U64], saved: ^[U64], reference: [U64], previous: Int, next: Int, with_xor: Bool) {
     loop i in 0..<128 {
         mixed: (memory[previous + i]) ~ reference[i]
         work[i] = mixed
-        if with_xor -> saved[i] = (mixed) ~ memory[next + i] else -> saved[i] = mixed
+        if with_xor { saved[i] = (mixed) ~ memory[next + i] } else { saved[i] = mixed }
     }
-    argon2_permute(work)
-    loop i in 0..<128 -> memory[next + i] = (work[i]) ~ saved[i]
+    argon2_permute(^work)
+    loop i in 0..<128 { memory[next + i] = (work[i]) ~ saved[i] }
 }
 
 /// Argon2 permutation P over a 128-word block, in place: eight row rounds of
 /// sixteen consecutive words, then eight column rounds of word pairs.
-argon2_permute: fn(block: ^[U64]) Never! {
+priv argon2_permute: fn(block: ^[U64]) {
     loop i in 0..<8 {
         b: i * 16
-        argon2_round(block, b, b + 1, b + 2, b + 3, b + 4, b + 5, b + 6, b + 7, b + 8, b + 9, b + 10, b + 11, b + 12, b + 13, b + 14, b + 15)
+        argon2_round(^block, b, b + 1, b + 2, b + 3, b + 4, b + 5, b + 6, b + 7, b + 8, b + 9, b + 10, b + 11, b + 12, b + 13, b + 14, b + 15)
     }
     loop i in 0..<8 {
         b: i * 2
-        argon2_round(block, b, b + 1, b + 16, b + 17, b + 32, b + 33, b + 48, b + 49, b + 64, b + 65, b + 80, b + 81, b + 96, b + 97, b + 112, b + 113)
+        argon2_round(^block, b, b + 1, b + 16, b + 17, b + 32, b + 33, b + 48, b + 49, b + 64, b + 65, b + 80, b + 81, b + 96, b + 97, b + 112, b + 113)
     }
 }
 
-argon2_round: fn(v: ^[U64], i0: Int, i1: Int, i2: Int, i3: Int, i4: Int, i5: Int, i6: Int, i7: Int, i8: Int, i9: Int, i10: Int, i11: Int, i12: Int, i13: Int, i14: Int, i15: Int) Never! {
-    argon2_g(v, i0, i4, i8, i12)
-    argon2_g(v, i1, i5, i9, i13)
-    argon2_g(v, i2, i6, i10, i14)
-    argon2_g(v, i3, i7, i11, i15)
-    argon2_g(v, i0, i5, i10, i15)
-    argon2_g(v, i1, i6, i11, i12)
-    argon2_g(v, i2, i7, i8, i13)
-    argon2_g(v, i3, i4, i9, i14)
+priv argon2_round: fn(v: ^[U64], i0: Int, i1: Int, i2: Int, i3: Int, i4: Int, i5: Int, i6: Int, i7: Int, i8: Int, i9: Int, i10: Int, i11: Int, i12: Int, i13: Int, i14: Int, i15: Int) {
+    argon2_g(^v, i0, i4, i8, i12)
+    argon2_g(^v, i1, i5, i9, i13)
+    argon2_g(^v, i2, i6, i10, i14)
+    argon2_g(^v, i3, i7, i11, i15)
+    argon2_g(^v, i0, i5, i10, i15)
+    argon2_g(^v, i1, i6, i11, i12)
+    argon2_g(^v, i2, i7, i8, i13)
+    argon2_g(^v, i3, i4, i9, i14)
 }
 
 /// BlaMka G: BLAKE2b G with each x + y replaced by
 /// x + y + 2 * lo32(x) * lo32(y), all modulo 2^64.
-#Overflow(.Wrapping) argon2_g: fn(v: ^[U64], ia: Int, ib: Int, ic: Int, id: Int) Never! {
+priv argon2_g: fn(v: ^[U64], ia: Int, ib: Int, ic: Int, id: Int) {
     lo: U64{0xffffffff}
     ^a: v[ia]
     ^b: v[ib]
     ^c: v[ic]
     ^d: v[id]
-    a = a + b + U64{2} * ((a) & lo) * ((b) & lo)
+    a = wrapping(wrapping(a + b) + wrapping(wrapping(U64{2} * ((a) & lo)) * ((b) & lo)))
     d = ((d) ~ a).rotate_right(32)
-    c = c + d + U64{2} * ((c) & lo) * ((d) & lo)
+    c = wrapping(wrapping(c + d) + wrapping(wrapping(U64{2} * ((c) & lo)) * ((d) & lo)))
     b = ((b) ~ c).rotate_right(24)
-    a = a + b + U64{2} * ((a) & lo) * ((b) & lo)
+    a = wrapping(wrapping(a + b) + wrapping(wrapping(U64{2} * ((a) & lo)) * ((b) & lo)))
     d = ((d) ~ a).rotate_right(16)
-    c = c + d + U64{2} * ((c) & lo) * ((d) & lo)
+    c = wrapping(wrapping(c + d) + wrapping(wrapping(U64{2} * ((c) & lo)) * ((d) & lo)))
     b = ((b) ~ c).rotate_right(63)
     v[ia] = a
     v[ib] = b
@@ -965,9 +974,9 @@ argon2_round: fn(v: ^[U64], i0: Int, i1: Int, i2: Int, i3: Int, i4: Int, i5: Int
 
 /// BLAKE2b (RFC 7693), unkeyed, `out_len` 1..=64. The state and the 16-word
 /// work and message buffers are allocated once per call.
-blake2b: fn(data: [U8], out_len: Int) -> [U8] Never! {
+priv blake2b: fn(data: [U8], out_len: Int) -> [U8] {
     ^h: [U64]{}
-    loop word in C_BLAKE2B_IV -> h.push(U64{word})
+    loop word in C_BLAKE2B_IV { h.push(U64{word}) }
     h[0] = (h[0]) ~ U64{(0x01010000) | out_len}
     ^v: [U64]{}
     ^m: [U64]{}
@@ -977,16 +986,16 @@ blake2b: fn(data: [U8], out_len: Int) -> [U8] Never! {
     }
     ^i: 0
     loop i + 128 < data.len() {
-        blake2b_compress(h, v, m, data, i, i + 128, false)
+        blake2b_compress(^h, ^v, ^m, data, i, i + 128, false)
         i += 128
     }
-    blake2b_compress(h, v, m, data, i, data.len(), true)
+    blake2b_compress(^h, ^v, ^m, data, i, data.len(), true)
     ^out: [U8]{}
-    loop k in 0..<out_len -> out.push(wrapping(U8{h[k /% 8] >> ((k %% 8) * 8)}))
+    loop k in 0..<out_len { out.push(wrapping(U8{h[k /% 8] >> ((k %% 8) * 8)})) }
     out
 }
 
-C_BLAKE2B_SIGMA: [Int]{
+priv C_BLAKE2B_SIGMA: [Int]{
     0,
     1,
     2,
@@ -1183,41 +1192,41 @@ C_BLAKE2B_SIGMA: [Int]{
 
 /// Compress `data[start..<end]`, zero-padded to 128 bytes; `end` is also the
 /// byte counter. `v` and `m` are the caller's 16-word scratch buffers.
-blake2b_compress: fn(h: ^[U64], v: ^[U64], m: ^[U64], data: [U8], start: Int, end: Int, last: Bool) Never! {
-    loop i in 0..<16 -> m[i] = load_le64(data, start + i * 8, end)
+priv blake2b_compress: fn(h: ^[U64], v: ^[U64], m: ^[U64], data: [U8], start: Int, end: Int, last: Bool) {
+    loop i in 0..<16 { m[i] = load_le64(data, start + i * 8, end) }
     loop i in 0..<8 {
         v[i] = h[i]
         v[i + 8] = U64{C_BLAKE2B_IV[i]}
     }
     v[12] = (v[12]) ~ U64{end}
-    if last -> v[14] = (v[14]) ~ U64.MAX
+    if last { v[14] = (v[14]) ~ U64.MAX }
     loop r in 0..<12 {
         base: r * 16
-        blake2b_mix(v, 0, 4, 8, 12, m[C_BLAKE2B_SIGMA[base]], m[C_BLAKE2B_SIGMA[base + 1]])
-        blake2b_mix(v, 1, 5, 9, 13, m[C_BLAKE2B_SIGMA[base + 2]], m[C_BLAKE2B_SIGMA[base + 3]])
-        blake2b_mix(v, 2, 6, 10, 14, m[C_BLAKE2B_SIGMA[base + 4]], m[C_BLAKE2B_SIGMA[base + 5]])
-        blake2b_mix(v, 3, 7, 11, 15, m[C_BLAKE2B_SIGMA[base + 6]], m[C_BLAKE2B_SIGMA[base + 7]])
-        blake2b_mix(v, 0, 5, 10, 15, m[C_BLAKE2B_SIGMA[base + 8]], m[C_BLAKE2B_SIGMA[base + 9]])
-        blake2b_mix(v, 1, 6, 11, 12, m[C_BLAKE2B_SIGMA[base + 10]], m[C_BLAKE2B_SIGMA[base + 11]])
-        blake2b_mix(v, 2, 7, 8, 13, m[C_BLAKE2B_SIGMA[base + 12]], m[C_BLAKE2B_SIGMA[base + 13]])
-        blake2b_mix(v, 3, 4, 9, 14, m[C_BLAKE2B_SIGMA[base + 14]], m[C_BLAKE2B_SIGMA[base + 15]])
+        blake2b_mix(^v, 0, 4, 8, 12, m[C_BLAKE2B_SIGMA[base]], m[C_BLAKE2B_SIGMA[base + 1]])
+        blake2b_mix(^v, 1, 5, 9, 13, m[C_BLAKE2B_SIGMA[base + 2]], m[C_BLAKE2B_SIGMA[base + 3]])
+        blake2b_mix(^v, 2, 6, 10, 14, m[C_BLAKE2B_SIGMA[base + 4]], m[C_BLAKE2B_SIGMA[base + 5]])
+        blake2b_mix(^v, 3, 7, 11, 15, m[C_BLAKE2B_SIGMA[base + 6]], m[C_BLAKE2B_SIGMA[base + 7]])
+        blake2b_mix(^v, 0, 5, 10, 15, m[C_BLAKE2B_SIGMA[base + 8]], m[C_BLAKE2B_SIGMA[base + 9]])
+        blake2b_mix(^v, 1, 6, 11, 12, m[C_BLAKE2B_SIGMA[base + 10]], m[C_BLAKE2B_SIGMA[base + 11]])
+        blake2b_mix(^v, 2, 7, 8, 13, m[C_BLAKE2B_SIGMA[base + 12]], m[C_BLAKE2B_SIGMA[base + 13]])
+        blake2b_mix(^v, 3, 4, 9, 14, m[C_BLAKE2B_SIGMA[base + 14]], m[C_BLAKE2B_SIGMA[base + 15]])
     }
-    loop i in 0..<8 -> h[i] = ((h[i]) ~ v[i]) ~ v[i + 8]
+    loop i in 0..<8 { h[i] = ((h[i]) ~ v[i]) ~ v[i + 8] }
 }
 
 /// BLAKE2b G (RFC 7693 3.1): right rotations by 32, 24, 16 and 63.
-#Overflow(.Wrapping) blake2b_mix: fn(v: ^[U64], ia: Int, ib: Int, ic: Int, id: Int, x: U64, y: U64) Never! {
+priv blake2b_mix: fn(v: ^[U64], ia: Int, ib: Int, ic: Int, id: Int, x: U64, y: U64) {
     ^a: v[ia]
     ^b: v[ib]
     ^c: v[ic]
     ^d: v[id]
-    a = a + b + x
+    a = wrapping(wrapping(a + b) + x)
     d = ((d) ~ a).rotate_right(32)
-    c += d
+    c = wrapping(c + d)
     b = ((b) ~ c).rotate_right(24)
-    a = a + b + y
+    a = wrapping(wrapping(a + b) + y)
     d = ((d) ~ a).rotate_right(16)
-    c += d
+    c = wrapping(c + d)
     b = ((b) ~ c).rotate_right(63)
     v[ia] = a
     v[ib] = b

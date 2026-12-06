@@ -1,0 +1,345 @@
+// CORE_MEM_GATE_TIERS (Compiler/JetFoundation/Data/Syntax/CoreSurface.jet) is
+// the one table that gives every core.mem item its S58 gate tier. This guard
+// fails when the table and the checker disagree:
+//
+// - the table names exactly core.mem's exports, and each `Type.member` row a
+//   member of an export (jet_foundation's core_decl_mem_problem, which the
+//   compiler build also runs);
+// - of the items core.mem's source declares, the Audit rows are exactly its
+//   `#Unsafe("…")` functions and members (core_decl_mem_tier_problem);
+// - every row has a probe, a use of the item that the compiler under test
+//   (JET, else `jet` on PATH) checks three ways. With `use core.mem` and no
+//   `#Unsafe`, an Import or Ambient item checks clean and an Audit item is
+//   refused as needing `#Unsafe` (an Audit item inside `#Unsafe("…")`
+//   checks clean). Without the import, the same program (inside `#Unsafe`
+//   for an Audit item, so the audit gate is no reason) is refused for an
+//   Import or Audit item and checks clean for an Ambient one.
+use {
+    jet_foundation.[
+        CORE_DECLARATIONS,
+        CORE_DECLARATIONS_CORE_PATH,
+        CORE_DECLARATIONS_ENCODING_PATH,
+        CORE_DECLARATIONS_PARTS_PATH,
+        CORE_DECLARATIONS_RUNTIME_FILES,
+        CORE_DECLARATIONS_SURFACE_PATH,
+        CORE_DECLARATIONS_SYNTAX_FILES,
+        CoreDeclarationError,
+        CoreDeclarationFile,
+        CoreDeclarations,
+        EFFECT_VOCABULARY_ROWS,
+        core_declarations_read,
+        core_decl_mem_problem,
+        core_decl_mem_tier_problem,
+        core_decl_mem_tiers_body,
+        core_decl_resolve_items,
+        core_decl_syntax_constants,
+    ]
+    corpus_manifest.[guards_enter_root, md_jet]
+    mem_tiers_files: core.files
+    mem_tiers_process: core.process
+}
+
+// One row of the tier table: the item and its tier's name.
+MemTierRow: struct {
+    item: String,
+    tier: String,
+}
+
+// A use of one tiered item: the probe function's signature after `fn` and
+// its body. `kernel` marks an item only the kernel's mapping primitives may
+// call, so even inside `#Unsafe` the checker refuses it with
+// RawMemoryOutsideKernel, and nothing else.
+MemTierProbe: struct {
+    item: String,
+    signature: String,
+    body: String,
+    kernel: Bool,
+}
+
+MEM_TIERS_PROBES: [MemTierProbe]{
+    MemTierProbe{item: "Ptr", signature: "(p: mem.Ptr<Int>)", body: "print(1)", kernel: false},
+    MemTierProbe{item: "Ptr.from_addr", signature: "()", body: "_p: mem.Ptr<Int>.from_addr(0)", kernel: false},
+    MemTierProbe{item: "Ptr.cast", signature: "(p: mem.Ptr<Int>)", body: "_q: p.cast<U8>()", kernel: false},
+    MemTierProbe{item: "Ptr.add", signature: "(p: mem.Ptr<Int>)", body: "_q: p.add(1)", kernel: false},
+    MemTierProbe{item: "Ptr.offset", signature: "(p: mem.Ptr<Int>)", body: "_q: p.offset(1)", kernel: false},
+    MemTierProbe{item: "Ptr.byte_offset", signature: "(p: mem.Ptr<Int>)", body: "_q: p.byte_offset(8)", kernel: false},
+    MemTierProbe{item: "from_addr", signature: "()", body: "_p: mem.from_addr<Int>(0)", kernel: false},
+    MemTierProbe{item: "volatile_read", signature: "(p: mem.Ptr<Int>)", body: "_v: mem.volatile_read<Int>(p)", kernel: false},
+    MemTierProbe{item: "volatile_write", signature: "(p: mem.Ptr<Int>)", body: "mem.volatile_write<Int>(p, 1)", kernel: false},
+    MemTierProbe{item: "copy", signature: "(p: mem.Ptr<Int>, q: mem.Ptr<Int>)", body: "mem.copy<Int>(p, q, 1)", kernel: false},
+    MemTierProbe{item: "fill", signature: "(p: mem.Ptr<Int>)", body: "mem.fill<Int>(p, 0, 1)", kernel: false},
+    MemTierProbe{item: "list_append", signature: "(values: ^[Int], p: mem.Ptr<Int>)", body: "_grew: mem.list_append<Int>(^values, p, 1)", kernel: false},
+    MemTierProbe{item: "list_copy", signature: "(values: [Int], p: mem.Ptr<Int>)", body: "mem.list_copy<Int>(p, values, 0, 1)", kernel: false},
+    MemTierProbe{item: "alloc_raw", signature: "()", body: "_block: mem.alloc_raw(16, 8)", kernel: false},
+    MemTierProbe{item: "free_raw", signature: "(block: mem.Ptr<U8>)", body: "mem.free_raw(block)", kernel: false},
+    MemTierProbe{item: "mapped", signature: "()", body: "mem.mapped(0, 4096)", kernel: true},
+    MemTierProbe{item: "unmapping", signature: "()", body: "mem.unmapping(0, 4096)", kernel: true},
+    MemTierProbe{item: "window", signature: "(values: [Int], p: mem.Ptr<Int>)", body: "_view: mem.window<Int, [Int]>(values, p, 1)", kernel: false},
+    MemTierProbe{item: "address_of", signature: "()", body: "cell: 7\n_address: mem.address_of(cell)", kernel: false},
+    MemTierProbe{item: "pin", signature: "()", body: "^cell: 7\n_pinned: mem.pin(^cell)", kernel: false},
+    MemTierProbe{item: "stream_store", signature: "()", body: "^cell: 0\nmem.stream_store(^cell, 5)\nprint(cell)", kernel: false},
+    MemTierProbe{item: "Pin", signature: "(pinned: mem.Pin<Int>)", body: "print(1)", kernel: false},
+    MemTierProbe{item: "Arena", signature: "()", body: "_arena: mem.Arena.new()", kernel: false},
+    MemTierProbe{item: "Bump", signature: "()", body: "_bump: mem.Bump.new()", kernel: false},
+    MemTierProbe{item: "Pool", signature: "()", body: "_pool: mem.Pool.new(4)", kernel: false},
+    MemTierProbe{item: "Fixed", signature: "()", body: "_fixed: mem.Fixed.new(64)", kernel: false},
+    MemTierProbe{item: "AllocError", signature: "()", body: "_report: mem.AllocError{{requested_bytes: 8, allocator: \"probe\"}}", kernel: false},
+    MemTierProbe{item: "Atomic", signature: "(counter: mem.Atomic<Int>)", body: "print(counter.load())", kernel: false},
+    MemTierProbe{item: "Region", signature: "()", body: "region: mem.Region.reserve(4096) !! return\nprint(region.size())", kernel: false},
+    MemTierProbe{item: "Region.adopt", signature: "()", body: "_region: mem.Region.adopt(0, 0)", kernel: false},
+    MemTierProbe{item: "Block", signature: "(block: mem.Block)", body: "print(block.size())", kernel: false},
+    MemTierProbe{item: "Allocator", signature: "<A: mem.Allocator>(allocator: ^A)", body: "print(1)", kernel: false},
+    MemTierProbe{item: "swap", signature: "()", body: "^a: 1\n^b: 2\nmem.swap(^a, ^b)\nprint(a + b)", kernel: false},
+    MemTierProbe{item: "replace", signature: "()", body: "^a: \"x\"\nfresh: \"y\"\n_old: mem.replace(^a, ^^fresh)\nprint(a)", kernel: false},
+}
+
+// The diagnostics with which the checker asks for an enclosing `#Unsafe`.
+MEM_TIERS_GATE_ERRORS: [String]{"Jet.MemoryOperationOutsideUnsafe", "Jet.UnsafeCallOutsideUnsafe"}
+
+// The probe runs where the checker still disagrees with the table, in table
+// order, as `item form`. Without `use core.mem` the checker accepts the
+// `Ptr<T>` and `Pin<T>` type names and, inside `#Unsafe`, `p.cast<U>()` and
+// `p.add(n)`, where S58 and the table need the discovery gate (`p.offset`
+// and `p.byte_offset` already ask for it with MemoryTierWithoutUse). Each
+// entry is a checker defect to fix, never a tier: the test fails while the
+// list names a run that agrees, so a fixed gap leaves the list.
+MEM_TIERS_CHECKER_GAPS: [String]{"Ptr unimported", "Ptr.cast unimported", "Ptr.add unimported", "Pin unimported"}
+
+mem_tiers_declared: fn() -[FS]> CoreDeclarations CoreDeclarationError! {
+    source: mem_tiers_files.read(CORE_DECLARATIONS_CORE_PATH) !! panic("{CORE_DECLARATIONS_CORE_PATH} did not read")
+    parts: mem_tiers_files.read(CORE_DECLARATIONS_PARTS_PATH) !! panic("{CORE_DECLARATIONS_PARTS_PATH} did not read")
+    core_declarations_read(source, parts, CORE_DECLARATIONS_SYNTAX_FILES, CORE_DECLARATIONS_RUNTIME_FILES, EFFECT_VOCABULARY_ROWS)!
+}
+
+// The text of every Core source `declared` names, as the checkout has it.
+mem_tiers_sources: fn(declared: CoreDeclarations) -[FS]> [CoreDeclarationFile] {
+    ^paths: [String]{}
+    loop row in declared.source_rows {
+        if !paths.contains(row.path) { paths.push(row.path.copy()) }
+    }
+    loop part in declared.parts {
+        if !paths.contains(part.path) { paths.push(part.path.copy()) }
+    }
+    if !paths.contains(CORE_DECLARATIONS_ENCODING_PATH) { paths.push(CORE_DECLARATIONS_ENCODING_PATH) }
+    [loop path in paths { CoreDeclarationFile{path: path.copy(), text: mem_tiers_files.read(path) !! panic("{path} did not read")} }]
+}
+
+// The rows of the tier table, in table order.
+mem_tiers_rows: fn() -> [MemTierRow] {
+    body: core_decl_mem_tiers_body(CORE_DECLARATIONS_SYNTAX_FILES) !! panic("the core.mem tiers did not read: {err.message}")
+    constants: core_decl_syntax_constants(CORE_DECLARATIONS_SYNTAX_FILES) !! panic("the Syntax constants did not read: {err.message}")
+    ^rows: [MemTierRow]{}
+    loop entry in body.split("{{field_0:") {
+        tier_at: entry.split_once("CoreMemGate.") ?? skip
+        tier: tier_at.after.split_once("}}") ?? panic("a core.mem tier row is not closed: {entry}")
+        items: core_decl_resolve_items(tier_at.before, constants)
+        assert(items.len() == 1, "a core.mem tier row names one item: {entry}")
+        rows.push(MemTierRow{item: items[0].copy(), tier: tier.before.trim()})
+    }
+    rows
+}
+
+// Every tiered item's probe, or a problem naming the rows without one and
+// the probes of no row.
+mem_tiers_probe_problem: fn(rows: [MemTierRow]) -> String {
+    ^unprobed: [String]{}
+    loop row in rows {
+        ^found: false
+        loop probe in MEM_TIERS_PROBES {
+            if probe.item == row.item { found = true }
+        }
+        if !found { unprobed.push(row.item.copy()) }
+    }
+    ^unrowed: [String]{}
+    loop probe in MEM_TIERS_PROBES {
+        ^found: false
+        loop row in rows {
+            if probe.item == row.item { found = true }
+        }
+        if !found { unrowed.push(probe.item.copy()) }
+    }
+    if unprobed.is_empty() && unrowed.is_empty() { return "" }
+    "tier rows without a probe: {unprobed.join(",")}; probes of no tier row: {unrowed.join(",")}"
+}
+
+// The probe program: `probe` holds the body, inside `#Unsafe` when `gated`,
+// after `use core.mem` when `imported` (else with every `mem.` dropped).
+mem_tiers_program: fn(probe: MemTierProbe, imported: Bool, gated: Bool) -> String {
+    ^lines: [String]{}
+    loop line in probe.body.split("\n") {
+        text: if imported { line } else { line.replace("mem.", "") }
+        lines.push(if gated { "        {text}" } else { "    {text}" })
+    }
+    signature: if imported { probe.signature.copy() } else { probe.signature.replace("mem.", "") }
+    head: if imported { "use core.mem\n\n" } else { "" }
+    body: if gated { "    #Unsafe(\"the probe is checked, never run\") {{\n{lines.join("\n")}\n    }}" } else { lines.join("\n") }
+    "{head}probe: fn{signature} {{\n{body}\n}}\n\nrun: fn() {{}}\n"
+}
+
+// The `Error:` lines of a check's output.
+mem_tiers_errors: fn(output: String) -> [String] {
+    [loop line in output.split("\n") if line.starts_with("Error: ") { line }]
+}
+
+// Whether an error line is one of `names` about `leaf`.
+mem_tiers_error_is: fn(line: String, names: [String], leaf: String) -> Bool {
+    loop name in names {
+        if line.starts_with("Error: {name}: `{leaf}`") { return true }
+    }
+    false
+}
+
+// The member part of a `Type.member` row, else the row.
+mem_tiers_leaf: fn(item: String) -> String {
+    if item.split_once(".") == .Val(parts) { return parts.after }
+    "{item}"
+}
+
+// One probe run: what it checks, and the outcome it needs.
+MemTierRun: struct {
+    item: String,
+    tier: String,
+    kernel: Bool,
+    // "bare", "gated" or "unimported".
+    form: String,
+    path: String,
+}
+
+// What is wrong with one probe run's outcome, or "".
+mem_tiers_run_problem: fn(run: MemTierRun, code: Int, output: String) -> String {
+    errors: mem_tiers_errors(output)
+    leaf: mem_tiers_leaf(run.item)
+    shown: "{run.item} ({run.tier}, {run.form}) in {run.path}"
+    if run.form == "bare" {
+        if run.tier == "Audit" {
+            if [loop line in errors if mem_tiers_error_is(line, MEM_TIERS_GATE_ERRORS, leaf) { line }].is_empty() {
+                return "{shown}: the checker does not ask for `#Unsafe` around `{leaf}`; it printed:\n{output}"
+            }
+            return ""
+        }
+        if code != 0 { return "{shown}: the checker refused it with `use core.mem` alone:\n{output}" }
+        return ""
+    }
+    if run.form == "gated" {
+        if run.kernel {
+            others: [loop line in errors if !line.starts_with("Error: Jet.RawMemoryOutsideKernel:") { line }]
+            if !others.is_empty() || errors.is_empty() {
+                return "{shown}: inside `#Unsafe` the checker must refuse only the kernel rule:\n{output}"
+            }
+            return ""
+        }
+        if code != 0 { return "{shown}: the checker refused it inside `#Unsafe`:\n{output}" }
+        return ""
+    }
+    if run.tier == "Ambient" {
+        if code != 0 { return "{shown}: an Ambient item must check clean with no import:\n{output}" }
+        return ""
+    }
+    // The audit gate and the kernel rule refuse with or without the import,
+    // so neither shows the import is needed.
+    refusals: [loop line in errors if !line.starts_with("Error: Jet.RawMemoryOutsideKernel:") && !mem_tiers_error_is(line, MEM_TIERS_GATE_ERRORS, leaf) { line }]
+    if refusals.is_empty() {
+        return "{shown}: the checker accepts it with no `use core.mem`:\n{output}"
+    }
+    ""
+}
+
+#Test("core_mem_tiers: the tier table names every core.mem export and agrees with core.mem's source") {
+    guards_enter_root()
+    declared: mem_tiers_declared() !! panic("Core.rows was refused: {err.message}")
+    sources: mem_tiers_sources(declared)
+    constants: core_decl_syntax_constants(CORE_DECLARATIONS_SYNTAX_FILES) !! panic("the Syntax constants did not read: {err.message}")
+    assert_eq(core_decl_mem_problem(CORE_DECLARATIONS, CORE_DECLARATIONS_SYNTAX_FILES, constants) !! panic("the core.mem tiers did not read: {err.message}"), "")
+    assert_eq(core_decl_mem_tier_problem(declared, CORE_DECLARATIONS_SYNTAX_FILES, sources) !! panic("the core.mem tiers did not read: {err.message}"), "")
+    rows: mem_tiers_rows()
+    assert_eq(mem_tiers_probe_problem(rows), "")
+    ambient: [loop row in rows if row.tier == "Ambient" { row.item }]
+    assert_eq(ambient.join(","), "Atomic")
+}
+
+#Test("core_mem_tiers: a row with no export or a member of no export is named") {
+    constants: core_decl_syntax_constants(CORE_DECLARATIONS_SYNTAX_FILES) !! panic("the Syntax constants did not read: {err.message}")
+    // `swap`'s row renamed away from its export, and `Region.adopt`'s row
+    // moved onto a type core.mem does not export.
+    drifted: [loop file in CORE_DECLARATIONS_SYNTAX_FILES {
+        surface: file.path == CORE_DECLARATIONS_SURFACE_PATH
+        text: if surface { file.text.replace("{{field_0: \"Region.adopt\"", "{{field_0: \"Regions.adopt\"").replace("{{field_0: \"swap\"", "{{field_0: \"swapped\"") } else { file.text.copy() }
+        CoreDeclarationFile{path: file.path.copy(), text: text}
+    }]
+    problem: core_decl_mem_problem(CORE_DECLARATIONS, drifted, constants) !! panic("the core.mem tiers did not read: {err.message}")
+    assert(problem.contains("missing=swapped "), problem)
+    assert(problem.contains("extra=swap "), problem)
+    assert(problem.ends_with("members of no export=Regions.adopt"), problem)
+}
+
+#Test("core_mem_tiers: a core.mem function or member whose declaration disagrees with its tier is named") {
+    guards_enter_root()
+    declared: mem_tiers_declared() !! panic("Core.rows was refused: {err.message}")
+    // `from_addr` and `Region.adopt` are tiered Audit but declared plain;
+    // `stream_store` and `Region.claim` are not tiered Audit but declared
+    // `#Unsafe`. A private type's members and the items this source does
+    // not declare (`volatile_read`, `Ptr.cast`) take no part.
+    text: [String]{
+        "from_addr: fn<T>(addr: Int) -> *T",
+        "#Unsafe(\"a reason\") stream_store: fn<T>(dst: ^T, value: T)",
+        "Region: struct {{",
+        "    adopt: fn(address: Int, bytes: Int) -> Region {{ panic(\"x\") }}",
+        "",
+        "    #Unsafe(\"a reason\")",
+        "    claim: fn(^self, size: Int, align: Int) -> Block? {{ None }}",
+        "}}",
+        "priv Hidden: struct {{",
+        "    #Unsafe(\"a reason\")",
+        "    peek: fn(self) -> Int {{ 0 }}",
+        "}}",
+    }.join("\n")
+    drifted: [CoreDeclarationFile]{CoreDeclarationFile{path: "Core/Mem/Mem.jet", text: text}}
+    problem: core_decl_mem_tier_problem(declared, CORE_DECLARATIONS_SYNTAX_FILES, drifted) !! panic("the core.mem tiers did not read: {err.message}")
+    assert(problem.contains("not declared `#Unsafe(\"…\")`=Region.adopt,from_addr "), problem)
+    assert(problem.ends_with("not tiered Audit=Region.claim,stream_store"), problem)
+}
+
+#Test("core_mem_tiers: every row's probe gets the gate its tier names from the checker") {
+    guards_enter_root()
+    jet: md_jet()
+    rows: mem_tiers_rows()
+    assert_eq(mem_tiers_probe_problem(rows), "")
+    scratch: mem_tiers_files.temp_dir("jet-core-mem-tiers-") !! panic("create temp dir: {err}")
+    ^runs: [MemTierRun]{}
+    ^specs: [ProcessSpec]{}
+    loop row in rows {
+        probe: [loop each in MEM_TIERS_PROBES if each.item == row.item { each }][0].copy()
+        ^forms: [String]{"bare", "unimported"}
+        if row.tier == "Audit" { forms.push("gated") }
+        loop form in forms {
+            path: "{scratch.path}/{row.item.replace(".", "_")}_{form}.jet"
+            gated: form == "gated" || (form == "unimported" && row.tier == "Audit")
+            mem_tiers_files.write(path, mem_tiers_program(probe, form != "unimported", gated)) !! panic("write {path}: {err}")
+            specs.push(mem_tiers_process.cmd([String]{jet.copy(), "check", path.copy()}).env("NO_COLOR", "1").stdout(.Capture).stderr(.Capture))
+            runs.push(MemTierRun{item: row.item.copy(), tier: row.tier.copy(), kernel: probe.kernel, form: form.copy(), path: path.copy()})
+        }
+    }
+    results: mem_tiers_process.run_all(specs, 8) !! panic("run_all jet check: {err}")
+    ^problems: [String]{}
+    ^gaps_seen: [String]{}
+    loop at in 0..<results.len() {
+        key: "{runs[at].item} {runs[at].form}"
+        if results[at] == {
+            .Ok(receipt) -> {
+                problem: mem_tiers_run_problem(runs[at], receipt.code, mem_tiers_process.combined_output(receipt))
+                if MEM_TIERS_CHECKER_GAPS.contains(key) {
+                    if problem == "" {
+                        problems.push("{key}: the checker now agrees with the table; delete its MEM_TIERS_CHECKER_GAPS entry")
+                    } else {
+                        gaps_seen.push(key)
+                    }
+                } else if problem != "" {
+                    problems.push(problem)
+                }
+            }
+            .Err(error) -> problems.push("{key}: jet check did not run: {error}")
+        }
+    }
+    assert(problems.is_empty(), "CORE_MEM_GATE_TIERS disagrees with the checker ({problems.len()} of {runs.len()} probes):\n{problems.join("\n\n")}")
+    assert_eq(gaps_seen.join(","), MEM_TIERS_CHECKER_GAPS.join(","))
+}

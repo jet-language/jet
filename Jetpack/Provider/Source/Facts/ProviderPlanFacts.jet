@@ -10,14 +10,14 @@ ProviderPlanFacts: struct {
 
     // Facts with non-empty keys.
     from_facts: fn(facts: [String:String]) -> ProviderPlanFacts ProviderPlanFactsError! {
-        if facts.has_key("") -> return Err(ProviderPlanFactsError.EmptyKey)
-        Ok(ProviderPlanFacts{entries: facts})
+        if facts.has_key("") { return Err(ProviderPlanFactsError.EmptyKey) }
+        Ok(ProviderPlanFacts{entries: facts.copy()})
     }
 
-    facts: fn(self) -> [String:String] Never! { self.entries }
+    facts: fn(self) -> [String:String] { self.entries.copy() }
 
     // The replay text (`encode`; the name is taken by the Encode derive).
-    render: fn(self) -> String Never! {
+    render: fn(self) -> String {
         ^lines: [String]{PROVIDER_PLAN_FACTS_HEADER}
         ^keys: self.entries.keys().to_list()
         keys.sort()
@@ -37,13 +37,13 @@ ProviderPlanFacts: struct {
         ^facts: [String:String]{}
         loop index in 1..<lines.len() {
             fields: lines[index].split_once("\t") ?? return Err(ProviderPlanFactsError.TruncatedFact)
-            key: provider_plan_unhex(fields.before)
-            value: provider_plan_unhex(fields.after)
-            if key == "" -> return Err(ProviderPlanFactsError.EmptyKey)
-            if facts.has_key(key) -> return Err(ProviderPlanFactsError.DuplicateFact(key))
+            key: provider_plan_unhex(fields.before)!
+            value: provider_plan_unhex(fields.after)!
+            if key == "" { return Err(ProviderPlanFactsError.EmptyKey) }
+            if facts.has_key(key) { return Err(ProviderPlanFactsError.DuplicateFact(key)) }
             facts[key] = value
         }
-        ProviderPlanFacts.from_facts(facts)
+        ProviderPlanFacts.from_facts(facts)!
     }
 }
 
@@ -57,7 +57,7 @@ ProviderPlanFactsError: enum {
     NotUTF8,
     DuplicateFact(String),
 
-    message: fn(self) -> String Never! {
+    message: fn(self) -> String {
         if self == {
             .EmptyKey -> "provider plan facts contain an empty fact key"
             .UnsupportedVersion -> "unsupported provider plan facts version"
@@ -72,9 +72,9 @@ ProviderPlanFactsError: enum {
 
 // `str::lines`: split at LF, drop a CR before an LF, and a final LF ends the
 // last line.
-provider_lines: fn(raw: String) -> [String] Never! {
+provider_lines: fn(raw: String) -> [String] {
     segments: raw.split("\n").to_list()
-    count: if raw.ends_with("\n") -> segments.len() - 1 else -> segments.len()
+    count: if raw.ends_with("\n") { segments.len() - 1 } else { segments.len() }
     ^lines: [String]{}
     loop index in 0..<count {
         segment: segments[index]
@@ -82,7 +82,7 @@ provider_lines: fn(raw: String) -> [String] Never! {
         before_newline: index < segments.len() - 1
         if before_newline && bytes.len() > 0 && (Int{bytes[bytes.len() - 1]}) == 13 {
             lines.push(pkg_bytes_text(bytes, 0, bytes.len() - 1))
-            next
+            skip
         }
         lines.push(segment.copy())
     }
@@ -90,7 +90,7 @@ provider_lines: fn(raw: String) -> [String] Never! {
 }
 
 // Lowercase hex of the UTF-8 bytes.
-provider_plan_hex: fn(value: String) -> String Never! {
+provider_plan_hex: fn(value: String) -> String {
     digits: "0123456789abcdef".bytes()
     ^out: [U8]{}
     loop byte in value.bytes() {
@@ -103,21 +103,21 @@ provider_plan_hex: fn(value: String) -> String Never! {
 
 provider_plan_unhex: fn(value: String) -> String ProviderPlanFactsError! {
     raw: value.bytes()
-    if raw.len() % 2 != 0 -> return Err(ProviderPlanFactsError.TruncatedField)
+    if raw.len() % 2 != 0 { return Err(ProviderPlanFactsError.TruncatedField) }
     ^bytes: [U8]{}
     ^index: 0
     loop index < raw.len() {
-        high: provider_plan_nibble(Int{raw[index]})
-        low: provider_plan_nibble(Int{raw[index + 1]})
+        high: provider_plan_nibble(Int{raw[index]})!
+        low: provider_plan_nibble(Int{raw[index + 1]})!
         bytes.push(U8{high * 16 + low})
         index += 2
     }
-    text: String.from_bytes(bytes) ?? return Err(ProviderPlanFactsError.NotUTF8)
+    text: String.from_bytes(bytes) !! return Err(ProviderPlanFactsError.NotUTF8)
     Ok(text)
 }
 
 provider_plan_nibble: fn(code: Int) -> Int ProviderPlanFactsError! {
-    if code >= 48 && code <= 57 -> return Ok(code - 48)
-    if code >= 97 && code <= 102 -> return Ok(code - 87)
+    if code >= 48 && code <= 57 { return Ok(code - 48) }
+    if code >= 97 && code <= 102 { return Ok(code - 87) }
     Err(ProviderPlanFactsError.NotLowercaseHex)
 }

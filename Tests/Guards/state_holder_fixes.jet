@@ -1,0 +1,112 @@
+use shf_files: core.files
+
+// Every active diagnostic's first fix in Compiler/Prelude/Diagnostics.jet names
+// only everyday state holders (a plain value, `Shared`, or `Pool`), never expert
+// forms (`Cell`, `LocalCell`, `Atomic`, `Shared.Weak`, `Weak`, `SharedGuard`,
+// `guard_read`, `guard_edit`, `guard_write`, `Mutex`, `RwLock`, `RefCell`).
+
+priv shf_is_ident_byte: fn(b: U8) -> Bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+priv shf_contains_word: fn(text: String, word: String) -> Bool {
+    tb: text.bytes()
+    wb: word.bytes()
+    if wb.len() == 0 || wb.len() > tb.len() { return false }
+    limit: tb.len() - wb.len()
+    loop start in 0..limit {
+        ^matched: true
+        loop idx in 0..<wb.len() {
+            if tb[start + idx] != wb[idx] {
+                matched = false
+                break
+            }
+        }
+        if !matched { skip }
+        before_ok: start == 0 || !shf_is_ident_byte(tb[start - 1])
+        after_ok: start + wb.len() == tb.len() || !shf_is_ident_byte(tb[start + wb.len()])
+        if before_ok && after_ok { return true }
+    }
+    false
+}
+
+priv shf_forbidden_expert_holder: fn(fix: String) -> String? {
+    first: if fix.split_once(";") == .Val(parts) { parts.before } else { fix.slice(0..<fix.len()) }
+    forbidden: [String]{
+        "Cell",
+        "LocalCell",
+        "Atomic",
+        "AtomicInt",
+        "AtomicBool",
+        "AtomicU64",
+        "Weak",
+        "SharedGuard",
+        "guard_read",
+        "guard_edit",
+        "guard_write",
+        "Mutex",
+        "RwLock",
+        "RefCell",
+    }
+    loop word in forbidden {
+        if shf_contains_word(first, word) { return Val(word) }
+    }
+    None
+}
+
+priv shf_extract_quoted: fn(text: String) -> String? {
+    bytes: text.bytes()
+    ^start: -1
+    loop idx in 0..<bytes.len() {
+        if bytes[idx] == 34 {
+            start = idx + 1
+            break
+        }
+    }
+    if start < 0 { return None }
+    ^idx: start
+    loop idx < bytes.len() {
+        if bytes[idx] == 92 && idx + 1 < bytes.len() {
+            idx += 2
+            skip
+        }
+        if bytes[idx] == 34 { return Val(text.slice(start..<idx)) }
+        idx += 1
+    }
+    None
+}
+
+priv shf_scan_diagnostics_source: fn(source: String) -> {checked: Int, offenders: [String]} {
+    ^checked: 0
+    ^offenders: [String]{}
+    blocks: source.split("impl Diagnostic {{").to_list()
+    loop block_index in 1..<blocks.len() {
+        block: blocks[block_index]
+        code_part: (block.split_once("code:") ?? skip).after
+        code: shf_extract_quoted(code_part) ?? skip
+        fix_part: (block.split_once("fix: fn(self) -> String") ?? skip).after
+        fix_text: shf_extract_quoted(fix_part) ?? skip
+        checked += 1
+        if shf_forbidden_expert_holder(fix_text) == .Val(word) {
+            offenders.push("{code}: first fix names expert state holder `{word}`: {fix_text}")
+        }
+    }
+    {checked: checked, offenders: offenders}
+}
+
+#Test("state_holder_fixes") {
+    guards_enter_root()
+    source: shf_files.read("Compiler/Prelude/Diagnostics.jet") !! panic("read Compiler/Prelude/Diagnostics.jet: {err}")
+    result: shf_scan_diagnostics_source(source)
+    assert(result.checked >= 400, "expected >= 400 active diagnostics checked, got {result.checked}")
+    assert_eq(result.offenders.join("\n"), "")
+}
+
+#Test("state_holder_fixes_catches_expert_holders") {
+    assert_eq(shf_forbidden_expert_holder("Store a `Shared.Weak<T>` back-edge or an id."), Val("Weak"))
+    assert_eq(shf_forbidden_expert_holder("Use `Shared`/`Cell` for shared mutation."), Val("Cell"))
+    assert_eq(shf_forbidden_expert_holder("Wrap the counter in `Atomic<Int>`."), Val("Atomic"))
+    assert_eq(shf_forbidden_expert_holder("Take a lock with `.guard_edit()`."), Val("guard_edit"))
+    assert_eq(shf_forbidden_expert_holder("Store an id in a `Pool`, or build the stored value from new `Shared` values."), None)
+    assert_eq(shf_forbidden_expert_holder("Read the field directly; or take an expert guard with `.guard_edit()`."), None)
+}

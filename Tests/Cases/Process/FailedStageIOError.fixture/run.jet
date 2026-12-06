@@ -1,0 +1,39 @@
+use process: core.process
+
+// The cause a failed child's IOError carries, or how the failure went wrong.
+cause: fn(outcome: () IOError!) -> String {
+    if outcome == {
+        .Ok(_) -> "accepted"
+        .Err(error) -> {
+            if error == {
+                .Other(context) -> context.cause ?? "no cause"
+                .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> "wrong category"
+            }
+        }
+    }
+}
+
+run: fn() {
+    // A child that exits 7 after 25 warnings: the error keeps the last 20.
+    noisy: process.cmd(["sh", "-c", "i=1; while [ $i -le 25 ]; do echo \"warn $i\" >&2; i=$((i+1)); done; exit 7"]).run() !! panic("noisy launch")
+    print("noisy: {cause(process.check(noisy))}")
+
+    // The failed first stage of a pipeline fails the checked pipeline.
+    piped: process.pipeline([process.cmd(["sh", "-c", "echo 'fatal: bad revision' >&2; exit 128"]), process.cmd(["cat"])]) !! panic("pipeline launch")
+    print("pipeline: {cause(process.check(piped))}")
+
+    // A child that fails silently carries its code alone.
+    quiet: process.cmd(["sh", "-c", "exit 3"]).run() !! panic("quiet launch")
+    print("quiet: {cause(process.check(quiet))}")
+
+    // A child killed by a signal names the signal before its stderr.
+    killed: process.cmd(["sh", "-c", "echo dying >&2; kill -9 $$"]).run() !! panic("killed launch")
+    print("killed: {cause(process.check(killed))}")
+
+    // Writing stdin to a child that fails carries the same cause.
+    fed: process.cmd(["sh", "-c", "cat >/dev/null; echo 'no input wanted' >&2; exit 4"])
+    print("stdin_text: {cause(process.stdin_text(fed, "payload"))}")
+
+    ok: process.cmd(["true"]).run() !! panic("ok launch")
+    print("success: {cause(process.check(ok))}")
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env jet
 // The web backend browser acceptance matrix over the static server:
 //
-//   jet run --allow=Env,Exec,FS,IO,Net,Time Tools/WebTest/Acceptance.jet -- --port <port> [--browser chromium|firefox]
+//   jet run --allow Env,Exec,FS,IO,Net,Time Tools/WebTest/Acceptance.jet -- --port <port> [--browser chromium|firefox]
 //
 // Each of the five bundles (/click, /reactive, /compute, /callback,
 // /lifecycle) serves a web.manifest.json that binds app.js to the
@@ -46,7 +46,7 @@ Failure: struct {
     message: String,
 
     impl Display {
-        display: fn(self) -> String { self.message }
+        display: fn(self) -> String { self.message.copy() }
     }
 }
 
@@ -68,14 +68,15 @@ run: fn() {
     args: process.args()
     port: option(args, "--port") ?? ""
     engine: option(args, "--browser") ?? "chromium"
-    if (Int.parse(port) ?? 0) <= 0 {
+    // A missing or non-numeric port reads as 0 and fails usage.
+    if (Int.parse(port) !! 0) <= 0 {
         process.fail(2, "usage: Acceptance.jet --port <port> [--browser chromium|firefox]")
     }
     origin: "http://127.0.0.1:{port}"
     prefixes: [String]{"/click", "/reactive", "/compute", "/callback", "/lifecycle"}
-    loop prefix in prefixes { check_bundle(origin, prefix) ?? fail(err.message) }
-    driver: open(engine) ?? fail(err.message)
-    matrix(driver, origin) ?? {
+    loop prefix in prefixes { check_bundle(origin, prefix) !! fail(err.message) }
+    driver: open(engine) !! fail(err.message)
+    matrix(driver, origin) !! {
         driver.session.close().drop("the engine also stops with the session's last owner")
         fail(err.message)
     }
@@ -84,23 +85,23 @@ run: fn() {
 }
 
 check_bundle: fn(origin: String, prefix: String) Failure! {
-    manifest: json.parse(fetch_text(origin, "{prefix}/web.manifest.json")) ?? return Err(Failure{message: "{prefix} manifest is not JSON: {err}"})
-    check(text(field(manifest, "target")) == "web", "{prefix} manifest target")
-    check(text(field(manifest, "entry")) == "app.js", "{prefix} manifest entry")
-    check(text(field(manifest, "host")) == "jet_dom_runtime.js", "{prefix} manifest host")
-    check(text(field(field(manifest, "binding"), "artifactIdentity")) != "", "{prefix} manifest binding")
-    modules: loop partition in items(field(manifest, "partitions")) -> text(field(partition, "module"))
-    check(modules.join(",") == "rt.wasm,app.wasm", "{prefix} manifest partitions: {modules.join(",")}")
-    map: json.parse(fetch_text(origin, "{prefix}/app.wasm.map")) ?? return Err(Failure{message: "{prefix} source map is not JSON: {err}"})
-    check((field(map, "version").int() ?? 0) == 3, "{prefix} source map version")
-    check(text(field(map, "file")) == "app.wasm", "{prefix} source map file")
-    check(text(field(map, "mappings")) != "", "{prefix} source map mappings")
-    check(items(field(map, "sources")).len() > 0, "{prefix} source map sources")
+    manifest: json.parse(fetch_text(origin, "{prefix}/web.manifest.json")!) !! return Err(Failure{message: "{prefix} manifest is not JSON: {err}"})
+    check(text(field(manifest, "target")) == "web", "{prefix} manifest target")!
+    check(text(field(manifest, "entry")) == "app.js", "{prefix} manifest entry")!
+    check(text(field(manifest, "host")) == "jet_dom_runtime.js", "{prefix} manifest host")!
+    check(text(field(field(manifest, "binding"), "artifactIdentity")) != "", "{prefix} manifest binding")!
+    modules: [loop partition in items(field(manifest, "partitions")) { text(field(partition, "module")) }]
+    check(modules.join(",") == "rt.wasm,app.wasm", "{prefix} manifest partitions: {modules.join(",")}")!
+    map: json.parse(fetch_text(origin, "{prefix}/app.wasm.map")!) !! return Err(Failure{message: "{prefix} source map is not JSON: {err}"})
+    check((field(map, "version").int() !! 0) == 3, "{prefix} source map version")!
+    check(text(field(map, "file")) == "app.wasm", "{prefix} source map file")!
+    check(text(field(map, "mappings")) != "", "{prefix} source map mappings")!
+    check(items(field(map, "sources")).len() > 0, "{prefix} source map sources")!
     bundle_files: [String]{"app.js", "jet_dom_runtime.js", "rt.wasm", "app.wasm", "index.html"}
     loop file in bundle_files {
-        check(fetch_bytes(origin, "{prefix}/{file}") > 0, "{prefix}/{file} empty")
+        check(fetch_bytes(origin, "{prefix}/{file}")! > 0, "{prefix}/{file} empty")!
     }
-    check(fetch_text(origin, "{prefix}/app.js").contains("runMain(wasm, JET_TARGET_BINDING)"), "{prefix} app.js runs under its target binding")
+    check(fetch_text(origin, "{prefix}/app.js")!.contains("runMain(wasm, JET_TARGET_BINDING)"), "{prefix} app.js runs under its target binding")!
     Ok()
 }
 
@@ -111,61 +112,61 @@ matrix: fn(d: Driver, origin: String) Failure! {
             {key: "contexts", value: Dyn.Array([Dyn]{Dyn.Text(d.context.copy())})},
         },
     )
-    command(d.bidi, "script.addPreloadScript", preload)
+    command(d.bidi, "script.addPreloadScript", preload)!
 
-    navigate(d, "{origin}/click/index.html")
-    first: wait_box(d, "", "click initial paint")
-    check(first.children == 2, "click create: {first.children} children")
-    check(first.text.contains("Clicks: 0"), "click initial text: {first.text}")
-    check(first.background.contains("rgb(51, 102, 255)") || first.background.contains("#3366ff"), "click initial color: {first.background}")
-    perform(d, "document.querySelector('#jet-app button').click()")
-    second: wait_box(d, "Clicks: 1", "click update")
-    check(second.children == 2, "click reuse: {second.children} children")
-    check(second.background.contains("rgb(232, 121, 12)") || second.background.contains("#e8790c"), "click updated color: {second.background}")
-    perform(d, "document.querySelector('#jet-app button').click()")
-    third: wait_box(d, "Clicks: 2", "click second update")
-    check(third.children == 2, "click still one tree: {third.children} children")
+    navigate(d, "{origin}/click/index.html")!
+    first: wait_box(d, "", "click initial paint")!
+    check(first.children == 2, "click create: {first.children} children")!
+    check(first.text.contains("Clicks: 0"), "click initial text: {first.text}")!
+    check(first.background.contains("rgb(51, 102, 255)") || first.background.contains("#3366ff"), "click initial color: {first.background}")!
+    perform(d, "document.querySelector('#jet-app button').click()")!
+    second: wait_box(d, "Clicks: 1", "click update")!
+    check(second.children == 2, "click reuse: {second.children} children")!
+    check(second.background.contains("rgb(232, 121, 12)") || second.background.contains("#e8790c"), "click updated color: {second.background}")!
+    perform(d, "document.querySelector('#jet-app button').click()")!
+    third: wait_box(d, "Clicks: 2", "click second update")!
+    check(third.children == 2, "click still one tree: {third.children} children")!
 
-    navigate(d, "{origin}/reactive/index.html")
-    wait_box(d, "world", "reactive final paint")
+    navigate(d, "{origin}/reactive/index.html")!
+    wait_box(d, "world", "reactive final paint")!
 
-    navigate(d, "{origin}/compute/index.html")
-    wait_for(d, C_LOGGED_42, "wasm compute console")
+    navigate(d, "{origin}/compute/index.html")!
+    wait_for(d, C_LOGGED_42, "wasm compute console")!
 
-    navigate(d, "{origin}/callback/index.html")
-    wait_for(d, "document.querySelector('#jet-app button') !== null", "wasm callback button")
-    press(d, "go")
-    wait_for(d, C_LOGGED_42, "wasm callback click")
+    navigate(d, "{origin}/callback/index.html")!
+    wait_for(d, "document.querySelector('#jet-app button') !== null", "wasm callback button")!
+    press(d, "go")!
+    wait_for(d, C_LOGGED_42, "wasm callback click")!
 
-    navigate(d, "{origin}/lifecycle/index.html")
-    initial: wait_labels(d, 2, "lifecycle initial nodes")
-    check(initial.contains("keep") && initial.contains("drop"), "lifecycle initial: {initial.join("|")}")
-    press(d, "hide")
-    removed: wait_labels(d, 1, "lifecycle remove child")
-    check(removed[0] == "keep", "lifecycle remove left: {removed.join("|")}")
-    press(d, "show")
-    restored: wait_labels(d, 2, "lifecycle restore child")
-    check(restored.contains("drop"), "lifecycle restore: {restored.join("|")}")
+    navigate(d, "{origin}/lifecycle/index.html")!
+    initial: wait_labels(d, 2, "lifecycle initial nodes")!
+    check(initial.contains("keep") && initial.contains("drop"), "lifecycle initial: {initial.join("|")}")!
+    press(d, "hide")!
+    removed: wait_labels(d, 1, "lifecycle remove child")!
+    check(removed[0] == "keep", "lifecycle remove left: {removed.join("|")}")!
+    press(d, "show")!
+    restored: wait_labels(d, 2, "lifecycle restore child")!
+    check(restored.contains("drop"), "lifecycle restore: {restored.join("|")}")!
     Ok()
 }
 
 // Click the page's button labeled `label`.
 press: fn(d: Driver, label: String) Failure! {
-    perform(d, "Array.from(document.querySelectorAll('#jet-app button')).find((b) => b.textContent === '{label}').click()")
+    perform(d, "Array.from(document.querySelectorAll('#jet-app button')).find((b) => b.textContent === '{label}').click()")!
 }
 
 // Poll the click/reactive root until it exists and its text holds `fragment`.
 wait_box: fn(d: Driver, fragment: String, label: String) -> DomBox Failure! {
     started: time.instant()
     loop started.elapsed_millis() < C_WAIT_MS {
-        if evaluate(d, C_DOM_BOX) == .Val(raw) && raw != "null" {
-            tree: json.parse(raw) ?? return Err(Failure{message: "{label}: the DOM facts are not JSON: {err}"})
+        if evaluate(d, C_DOM_BOX)! == .Val(raw) && raw != "null" {
+            tree: json.parse(raw) !! return Err(Failure{message: "{label}: the DOM facts are not JSON: {err}"})
             found: DomBox{children: number(field(tree, "children")), text: text(field(tree, "text")), background: text(field(tree, "background"))}
-            if found.text.contains(fragment) -> return Ok(found)
+            if found.text.contains(fragment) { return Ok(found) }
         }
         time.sleep(time.duration_ms(C_POLL_MS))
     }
-    page: evaluate(d, "document.location.href + ' ' + document.body.innerHTML.slice(0, 400) + ' logs: ' + (window.__jetAcceptanceLogs || []).join(' | ')") ?? "unreadable"
+    page: if evaluate(d, "document.location.href + ' ' + document.body.innerHTML.slice(0, 400) + ' logs: ' + (window.__jetAcceptanceLogs || []).join(' | ')") == { .Val(page) -> page, .None -> "unreadable", .Err(_) -> "unreadable" }
     Err(Failure{message: "timed out waiting for {label}; the page is {page}"})
 }
 
@@ -174,11 +175,11 @@ wait_box: fn(d: Driver, fragment: String, label: String) -> DomBox Failure! {
 wait_labels: fn(d: Driver, count: Int, label: String) -> [String] Failure! {
     started: time.instant()
     loop started.elapsed_millis() < C_WAIT_MS {
-        if evaluate(d, C_LIFECYCLE_LABELS) == .Val(raw) {
-            tree: json.parse(raw) ?? return Err(Failure{message: "{label}: the labels are not JSON: {err}"})
+        if evaluate(d, C_LIFECYCLE_LABELS)! == .Val(raw) {
+            tree: json.parse(raw) !! return Err(Failure{message: "{label}: the labels are not JSON: {err}"})
             ^labels: [String]{}
-            loop entry in items(tree) -> labels.push(text(entry))
-            if labels.len() == count && (count != 1 || labels[0] == "keep") -> return Ok(labels)
+            loop entry in items(tree) { labels.push(text(entry)) }
+            if labels.len() == count && (count != 1 || labels[0] == "keep") { return Ok(labels) }
         }
         time.sleep(time.duration_ms(C_POLL_MS))
     }
@@ -189,7 +190,7 @@ wait_labels: fn(d: Driver, count: Int, label: String) -> [String] Failure! {
 wait_for: fn(d: Driver, expression: String, label: String) Failure! {
     started: time.instant()
     loop started.elapsed_millis() < C_WAIT_MS {
-        if evaluate(d, expression) == .Val(value) && value == "true" -> return Ok()
+        if evaluate(d, expression)! == .Val(value) && value == "true" { return Ok() }
         time.sleep(time.duration_ms(C_POLL_MS))
     }
     Err(Failure{message: "timed out waiting for {label}"})
@@ -200,8 +201,8 @@ perform: fn(d: Driver, expression: String) Failure! {
     if evaluate(d, expression) == {
         .Err(error) -> { Err(error) }
         .Ok(value) -> {
-            if value != None -> return Ok()
-            page: evaluate(d, "document.body.innerHTML.slice(0, 600)") ?? "unreadable"
+            if value != None { return Ok() }
+            page: if evaluate(d, "document.body.innerHTML.slice(0, 600)") == { .Val(page) -> page, .None -> "unreadable", .Err(_) -> "unreadable" }
             Err(Failure{message: "page action threw: {expression}; the page is {page}"})
         }
     }
@@ -218,8 +219,8 @@ evaluate: fn(d: Driver, expression: String) -> String? Failure! {
             {key: "resultOwnership", value: Dyn.Text("none")},
         },
     )
-    reply: command(d.bidi, "script.evaluate", params)
-    if text(field(reply, "type")) != "success" -> return Ok(None)
+    reply: command(d.bidi, "script.evaluate", params)!
+    if text(field(reply, "type")) != "success" { return Ok(None) }
     Ok(Val(text(field(field(reply, "result"), "value"))))
 }
 
@@ -234,29 +235,29 @@ navigate: fn(d: Driver, address: String) Failure! {
                 {key: "wait", value: Dyn.Text("complete")},
             },
         ),
-    )
+    )!
     Ok()
 }
 
 // Launch the locked engine and open one tab.
 open: fn(engine: String) -> Driver Failure! {
-    session: browser.launch(engine) ?? return Err(Failure{message: "{engine} launch failed: {err}"})
-    bidi: session.protocol("bidi") ?? return Err(Failure{message: "BiDi protocol unavailable: {err}"})
-    created: command(bidi, "browsingContext.create", Dyn.Object([{key: String, value: Dyn}]{{key: "type", value: Dyn.Text("tab")}}))
+    session: browser.launch(engine) !! return Err(Failure{message: "{engine} launch failed: {err}"})
+    bidi: session.protocol("bidi") !! return Err(Failure{message: "BiDi protocol unavailable: {err}"})
+    created: command(bidi, "browsingContext.create", Dyn.Object([{key: String, value: Dyn}]{{key: "type", value: Dyn.Text("tab")}}))!
     context: text(field(created, "context"))
-    if context == "" -> return Err(Failure{message: "browsingContext.create returned no context"})
+    if context == "" { return Err(Failure{message: "browsingContext.create returned no context"}) }
     Ok(Driver{session: session, bidi: bidi, context: context})
 }
 
 command: fn(bidi: BrowserProtocol, method: String, params: Dyn) -> Dyn Failure! {
-    wire: json.to_string(params) ?? return Err(Failure{message: "{method} parameters cannot be encoded: {err}"})
-    reply: bidi.send(method, wire) ?? return Err(Failure{message: "{method} failed: {err}"})
-    tree: json.parse(reply) ?? return Err(Failure{message: "{method} reply is not JSON: {err}"})
+    wire: json.to_string(params) !! return Err(Failure{message: "{method} parameters cannot be encoded: {err}"})
+    reply: bidi.send(method, wire) !! return Err(Failure{message: "{method} failed: {err}"})
+    tree: json.parse(reply) !! return Err(Failure{message: "{method} reply is not JSON: {err}"})
     Ok(tree)
 }
 
 fetch_response: fn(origin: String, path: String) -> HTTPResponse Failure! {
-    response: client.get("{origin}{path}") ?? return Err(Failure{message: "{path} request failed: {err}"})
+    response: client.get("{origin}{path}") !! return Err(Failure{message: "{path} request failed: {err}"})
     if response.status() < 200 || response.status() > 299 {
         return Err(Failure{message: "{path} returned {response.status()}"})
     }
@@ -264,47 +265,47 @@ fetch_response: fn(origin: String, path: String) -> HTTPResponse Failure! {
 }
 
 fetch_text: fn(origin: String, path: String) -> String Failure! {
-    response: fetch_response(origin, path)
-    body: response.text(C_BODY_LIMIT) ?? return Err(Failure{message: "{path} body is not text: {err}"})
+    response: fetch_response(origin, path)!
+    body: response.text(C_BODY_LIMIT) !! return Err(Failure{message: "{path} body is not text: {err}"})
     Ok(body)
 }
 
 fetch_bytes: fn(origin: String, path: String) -> Int Failure! {
-    response: fetch_response(origin, path)
-    body: response.body().bytes(C_BODY_LIMIT) ?? return Err(Failure{message: "{path} body cannot be read: {err}"})
+    response: fetch_response(origin, path)!
+    body: response.body().bytes(C_BODY_LIMIT) !! return Err(Failure{message: "{path} body cannot be read: {err}"})
     Ok(body.len())
 }
 
 check: fn(condition: Bool, message: String) Failure! {
-    if !condition -> return Err(Failure{message: message})
+    if !condition { return Err(Failure{message: message.copy()}) }
     Ok()
 }
 
 field: fn(tree: Dyn, name: String) -> Dyn {
     if tree == .Object(entries) {
         loop entry in entries {
-            if entry.key == name -> return entry.value.copy()
+            if entry.key == name { return entry.value.copy() }
         }
     }
     Dyn.Null
 }
 
 items: fn(tree: Dyn) -> [Dyn] {
-    if tree == .Array(list) -> return list.copy()
+    if tree == .Array(list) { return list.copy() }
     [Dyn]{}
 }
 
 text: fn(tree: Dyn) -> String {
-    if tree == .Text(value) -> return value.copy()
+    if tree == .Text(value) { return value.copy() }
     ""
 }
 
 // A count the page sent as decimal text; -1 when it is not one.
-number: fn(tree: Dyn) -> Int { Int.parse(text(tree)) ?? (0 - 1) }
+number: fn(tree: Dyn) -> Int { Int.parse(text(tree)) !! (0 - 1) }
 
 option: fn(args: [String], name: String) -> String? {
     loop index in 0..<args.len() {
-        if args[index] == name && index + 1 < args.len() -> return Val(args[index + 1].copy())
+        if args[index] == name && index + 1 < args.len() { return Val(args[index + 1].copy()) }
     }
     None
 }

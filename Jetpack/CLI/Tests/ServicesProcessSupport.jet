@@ -306,10 +306,10 @@ FakeSystemd: struct {
     state: String,
 
     install: fn() -[FS]> FakeSystemd {
-        root: files.tmpdir("jpk-fake-systemd-") ?? panic("claim fake systemd scratch")
+        root: files.tmpdir("jpk-fake-systemd-") !! panic("claim fake systemd scratch")
         fake: FakeSystemd{bin: files.join(root, "bin"), state: files.join(root, "state")}
-        files.create_dir_all(fake.bin) ?? panic("create fake systemd bin")
-        files.create_dir_all(fake.state) ?? panic("create fake systemd state")
+        files.create_dir_all(fake.bin) !! panic("create fake systemd bin")
+        files.create_dir_all(fake.state) !! panic("create fake systemd state")
         cli_test_write_script(files.join(fake.bin, "systemd-run"), CLI_TEST_FAKE_SYSTEMD_RUN)
         cli_test_write_script(files.join(fake.bin, "systemctl"), CLI_TEST_FAKE_SYSTEMCTL)
         fake
@@ -320,8 +320,8 @@ FakeSystemd: struct {
 }
 
 cli_test_write_script: fn(path: String, contents: String) -[FS]> {
-    files.write(path, contents) ?? panic("write script {path}")
-    files.set_mode(path, 0o755) ?? panic("chmod script {path}")
+    files.write(path, contents) !! panic("write script {path}")
+    files.set_mode(path, 0o755) !! panic("chmod script {path}")
 }
 
 // One claim's project, Jetpack root, and home scratch directories plus the
@@ -332,12 +332,12 @@ ServicesClaim: struct {
     home: String,
     fake: FakeSystemd?,
 
-    new: fn(label: String) -[FS, Env]> ServicesClaim {
+    new: fn(label: String) -[FS, Env, State]> ServicesClaim {
         ServicesClaim{
-            project: files.tmpdir("jet-{label}-") ?? panic("claim project scratch"),
-            root: files.tmpdir("jet-{label}-root-") ?? panic("claim root scratch"),
-            home: files.tmpdir("jet-{label}-home-") ?? panic("claim home scratch"),
-            fake: if sys.is_linux() -> Val(FakeSystemd.install()) else -> None,
+            project: files.tmpdir("jet-{label}-") !! panic("claim project scratch"),
+            root: files.tmpdir("jet-{label}-root-") !! panic("claim root scratch"),
+            home: files.tmpdir("jet-{label}-home-") !! panic("claim home scratch"),
+            fake: if sys.is_linux() { Val(FakeSystemd.install()) } else { None },
         }
     }
 
@@ -347,14 +347,14 @@ ServicesClaim: struct {
     // in its own HOME through `config trust add`, as a user would.
     write_project: fn(self, services_body: String, main_src: String) -[FS, Env, Exec, Time.Wait]> {
         self.write_untrusted_project(services_body, main_src)
-        trusted: self.run([String]{"config", "trust", "add", self.project}, cli_test_no_env())
+        trusted: self.run([String]{"config", "trust", "add", self.project.copy()}, cli_test_no_env())
         assert(trusted.success, "trust the claim project: {trusted.errors}")
     }
 
     // The same project with no trust decision recorded.
     write_untrusted_project: fn(self, services_body: String, main_src: String) -[FS]> {
-        files.write(files.join(self.project, "env.jet"), "env.dev: module {{ services: {{ {services_body} }} }}\n") ?? panic("write env.jet")
-        files.write(files.join(self.project, "run.jet"), main_src) ?? panic("write run.jet")
+        files.write(files.join(self.project, "env.jet"), "env.dev: module {{ services: {{ {services_body} }} }}\n") !! panic("write env.jet")
+        files.write(files.join(self.project, "run.jet"), main_src) !! panic("write run.jet")
     }
 
     // `jetpack <args>` from `cwd` with this claim's root, home, and fake
@@ -367,12 +367,12 @@ ServicesClaim: struct {
             }
             .None -> {}
         }
-        loop pair in extra -> spec = spec.env(pair.name, pair.value)
+        loop pair in extra { spec = spec.env(pair.name, pair.value) }
         spec
     }
 
-    run: fn(self, args: [String], extra: [{name: String, value: String}]) -[Env, Exec, Time.Wait]> ProcessReceipt {
-        self.jetpack_in(self.project, args, extra).run() ?? panic("run jetpack {args}")
+    run: fn(self, args: [String], extra: [{name: String, value: String}]) -[Env, Exec, Time.Wait, State]> ProcessReceipt {
+        self.jetpack_in(self.project, args, extra).run() !! panic("run jetpack {args}")
     }
 
     service_dir: fn(self, name: String) -> String {
@@ -380,8 +380,8 @@ ServicesClaim: struct {
     }
 
     remove: fn(self) -[FS]> {
-        dirs: [String]{self.project, self.root, self.home}
-        loop dir in dirs -> files.remove_all(dir).drop("scratch cleanup is best-effort")
+        dirs: [String]{self.project.copy(), self.root.copy(), self.home.copy()}
+        loop dir in dirs { files.remove_all(dir).drop("scratch cleanup is best-effort") }
     }
 }
 
@@ -394,11 +394,11 @@ cli_test_health_timeout: fn(ms: String) -> [{name: String, value: String}] {
 cli_test_wait_for_file_lines: fn(path: String, minimum: Int) -[FS, Time]> {
     watch: time.start()
     loop {
-        text: files.read(path) ?? ""
+        text: files.read(path) !! ""
         // `lines()` counts: each LF ends a line, and so does the end of text
         // after an unterminated last line.
         newlines: text.count("\n")
-        counted: if text != "" && !text.ends_with("\n") -> newlines + 1 else -> newlines
+        counted: if text != "" && !text.ends_with("\n") { newlines + 1 } else { newlines }
         if counted >= minimum {
             return
         }
@@ -418,7 +418,7 @@ cli_test_wait_for_missing: fn(path: String) -[FS, Time]> {
 cli_test_wait_for_file_contains: fn(path: String, expected: String) -[FS, Time]> {
     watch: time.start()
     loop {
-        text: files.read(path) ?? ""
+        text: files.read(path) !! ""
         if text.contains(expected) {
             return
         }
@@ -429,10 +429,10 @@ cli_test_wait_for_file_contains: fn(path: String, expected: String) -[FS, Time]>
 
 // Whether `pid` is a live, non-zombie process.
 cli_test_process_is_alive: fn(pid: Int) -[FS, Exec, Time.Wait]> Bool {
-    stat: files.read("/proc/{pid}/stat") ?? ""
+    stat: files.read("/proc/{pid}/stat") !! ""
     rest: stat.cut_last(")")?.after ?? ""
     state: rest.trim().split(" ").to_list().get(0) ?? ""
-    if state == "Z" -> return false
-    receipt: process.cmd([String]{"kill", "-0", "{pid}"}).stdout(.Capture).stderr(.Capture).run() ?? return false
+    if state == "Z" { return false }
+    receipt: process.cmd([String]{"kill", "-0", "{pid}"}).stdout(.Capture).stderr(.Capture).run() !! return false
     receipt.success
 }

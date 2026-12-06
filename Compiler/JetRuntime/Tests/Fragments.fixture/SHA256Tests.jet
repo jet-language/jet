@@ -1,6 +1,8 @@
 // FIPS 180-4 KAT transport supplies byte spans, not a second hash engine.
 // Every split hashes the same input without concatenation. Digest canaries and
 // scratch-zero checks witness exact boundaries, including the empty input.
+// The portable rounds and the dispatched compression (the SHA extensions
+// where the host has them) agree on every whole block of the input.
 #Export(c) jet_rt_sha256_fixture: fn(input: I64, length: I64, expected: I64) {
     scratch: jet_rt_alloc(I64{576}, I64{8})
     output: jet_rt_alloc(I64{34}, I64{1})
@@ -82,6 +84,26 @@
             }
         } else { first += I64{1} }
     }
+    states: jet_rt_alloc(I64{64}, I64{8})
+    ^lane: I64{0}
+    loop lane < I64{64} {
+        rt_text_store(wrapping(states + lane), I64{0x6a09e667bb67ae85})
+        lane += I64{8}
+    }
+    ^block: I64{0}
+    loop block + I64{64} <= length {
+        rt_sha256_block(states, wrapping(input + block), scratch)
+        rt_sha256_rounds(wrapping(states + I64{32}), wrapping(input + block), scratch, wrapping(sha256_table + SHA256_TABLE_WORDS))
+        block += I64{64}
+    }
+    lane = I64{0}
+    loop lane < I64{32} {
+        if (rt_text_word(wrapping(states + lane)) != rt_text_word(wrapping(states + I64{32} + lane))) {
+            jet_rt_unreachable(I64{0}, I64{0})
+        }
+        lane += I64{8}
+    }
+    jet_rt_free(states, I64{64}, I64{8})
     jet_rt_free(output, I64{34}, I64{1})
     jet_rt_free(scratch, I64{576}, I64{8})
 }

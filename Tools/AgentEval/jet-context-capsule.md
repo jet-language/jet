@@ -33,16 +33,16 @@ run: fn() {
 }
 ```
 
-Use `if condition -> expression` for a one-line branch, or braces for a block;
-`else` is attached to the same conditional. `loop condition { ... }` repeats
+Write `if condition { expression }`: a branch body always sits in braces, even
+on one line. `else` is attached to the same conditional. `loop condition { ... }` repeats
 until the condition is false. `loop item in collection { ... }` iterates values;
 `break` exits and `next` skips an iteration.
 
 ```jet
 run: fn() {
     ^total: 0
-    loop i in 1..5 -> total += i
-    if total == 10 -> print("sum={total}") else -> print("wrong")
+    loop i in 1..5 { total += i }
+    if total == 10 { print("sum={total}") } else { print("wrong") }
 }
 ```
 
@@ -74,7 +74,7 @@ use {
 
 run: fn() {
     path: process.args().get(0) ?? panic("missing path")
-    text: files.read(path) ?? panic("read failed")
+    text: files.read(path) !! panic("read failed")
     print(text.trim())
 }
 ```
@@ -94,9 +94,12 @@ line.trim().to_lower())`. Then call `lines.sort()` and loop over the list.
 - A bare parameter type `T` is read. `^T` gives exclusive write access, and
   `^^T` takes ownership. The sigil is on the type: `edit: fn(x: ^T)` and
   `consume: fn(x: ^^T)`.
-- Calls carry no marks; the signature decides: `edit(value)` writes `value`,
-  and `consume(value)` moves `value` into the callee. A later use, a loop
-  reuse, or two arguments naming the same binding need a deliberate
+- Calls write `^` before every named argument they change (`edit(^value)`,
+  including forwarded `^` parameters and `^<>` on a named pipe head), while
+  method receivers stay unmarked (`items.push(x)`). `jet fmt` inserts every
+  required mark. A whole-name take moves on its last use with no required mark
+  (`consume(value)` or optional checked `consume(^^value)`); a later use, a
+  loop reuse, or two arguments naming the same binding need a deliberate
   `value.copy()`. A field passed to a take parameter is written
   `owner.field.move()`.
 - `value.copy()` makes an independent copy. It is not a move marker and is useful
@@ -127,7 +130,7 @@ the allowed effects: `load: fn() -[FS, IO]> String { ... }`. Pure code can use
 
 ```jet
 lookup: fn(flag: Bool) -> Int? {
-    if flag -> return Val(7)
+    if flag { return Val(7) }
     return None
 }
 
@@ -211,7 +214,7 @@ run: fn() {
 ```jet
 run: fn() {
     score: 8
-    if score >= 5 -> print("pass") else -> print("retry")
+    if score >= 5 { print("pass") } else { print("retry") }
 }
 ```
 
@@ -220,7 +223,7 @@ run: fn() {
 ```jet
 run: fn() {
     ^total: 0
-    loop i in 1..5 -> total += i
+    loop i in 1..5 { total += i }
     print(total)
 }
 ```
@@ -239,7 +242,7 @@ run: fn() {
 
 ```jet
 maybe: fn(flag: Bool) -> Int? {
-    if flag -> return Val(7)
+    if flag { return Val(7) }
     return None
 }
 
@@ -269,7 +272,7 @@ use {
 
 run: fn() {
     path: process.args().get(0) ?? panic("missing path")
-    text: files.read(path) ?? panic("read failed")
+    text: files.read(path) !! panic("read failed")
     print(text.trim())
 }
 ```
@@ -303,8 +306,8 @@ run: fn() (HTTPError | NetError | IOError)! {
         Ok(server.response(200, "{{\"bye\":true}}"))
     })
     loop {
-        if state.done -> break
-        mux.serve_once(listener) ?? panic("serve failed")
+        if state.done { break }
+        mux.serve_once(listener) !! panic("serve failed")
     }
 }
 ```

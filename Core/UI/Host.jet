@@ -5,6 +5,7 @@ use {
     internal.[file_dialog, granted_path, provider_record]
     rt: jet.runtime.ui
     files_rt: jet.runtime.files
+    core.prelude.[Transient]
 }
 
 // core.ui.host — typed host capability leaves for dialogs and metadata.
@@ -63,6 +64,57 @@ UIHostError: enum {
     ResourceDenied(String),
     ShortcutConflict(shortcut: UIShortcut, existing_action: String),
     QueueFull(service: String),
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .Canceled(_) -> "Desktop operation canceled."
+                .CapabilityUnavailable(_) -> "Desktop capability unavailable."
+                .CapabilityDenied(_) | .ResourceDenied(_) -> "Desktop permission denied."
+                .InvalidRequest(_) -> "Invalid desktop request."
+                .ShortcutConflict(_, _) -> "Keyboard shortcut is already in use."
+                .HostFailure(_, _) | .QueueFull(_) -> "Desktop host operation failed."
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .Canceled(c) -> "ui host canceled: {c:Debug}"
+                .CapabilityUnavailable(cap) -> "ui host capability unavailable: {cap}"
+                .CapabilityDenied(cap) -> "ui host capability denied: {cap:Debug}"
+                .InvalidRequest(msg) -> "ui host invalid request: {msg}"
+                .HostFailure(service, msg) -> "ui host failure ({service}): {msg}"
+                .ResourceDenied(res) -> "ui host resource denied: {res}"
+                .ShortcutConflict(shortcut, action) -> "ui host shortcut conflict {shortcut:Debug} with {action}"
+                .QueueFull(service) -> "ui host queue full: {service}"
+            }
+        }
+    }
+
+    // A cancellation, a refusal, a bad request or a taken shortcut stays as
+    // it is; `HostFailure` is the provider's free text, and a full queue is
+    // backpressure the caller decides about.
+    impl Transient {
+        transient: fn(self) -[]> Bool {
+            if self == {
+                .Canceled(_) | .CapabilityUnavailable(_) | .CapabilityDenied(_) | .InvalidRequest(_) | .HostFailure(_, _) | .ResourceDenied(_) | .ShortcutConflict(_, _) | .QueueFull(_) -> false
+            }
+        }
+    }
+}
+
+#Test("UIHostError is never transient") {
+    assert(!UIHostError.Canceled(.User).transient())
+    assert(!UIHostError.CapabilityUnavailable{capability: "clipboard"}.transient())
+    assert(!UIHostError.CapabilityDenied{capability: .Clipboard}.transient())
+    assert(!UIHostError.InvalidRequest("empty filter").transient())
+    assert(!UIHostError.HostFailure{service: "dialog", message: "gone"}.transient())
+    assert(!UIHostError.ResourceDenied("/etc").transient())
+    shortcut: UIShortcut{key: "s", modifiers: UIShortcutModifiers{bits: 0}}
+    assert(!UIHostError.ShortcutConflict{shortcut: shortcut, existing_action: "save"}.transient())
+    assert(!UIHostError.QueueFull{service: "events"}.transient())
 }
 
 UICapabilityFact: struct {
@@ -118,9 +170,9 @@ UIShortcut: struct {
 
     /// `UIShortcut.cmd("s")` binds a key to the logical
     /// platform-command modifier (Control on Unix/Windows, Meta on macOS).
-    cmd: fn(key: String) -> UIShortcut Never! {
+    cmd: fn(key: String) -> UIShortcut {
         normalized: core.text.lower(core.text.trim(key))
-        if normalized.len() == 0 -> panic("UIShortcut.cmd needs a non-empty key")
+        if normalized.len() == 0 { panic("UIShortcut.cmd needs a non-empty key") }
         UIShortcut{key: normalized, modifiers: UIShortcutModifiers{bits: 16}}
     }
 }
@@ -175,7 +227,7 @@ UIShortcutDispatch: enum {
     Unhandled,
 }
 
-capabilities: fn() -> UICapabilityFacts Never! {
+capabilities: fn() -> UICapabilityFacts {
     all: [UICapability]{.FileDialog, .Clipboard, .IME, .DragDrop, .Shortcuts, .Accessibility}
     ^facts: [UICapabilityFact]{}
     loop (code, capability) in all {
@@ -186,26 +238,26 @@ capabilities: fn() -> UICapabilityFacts Never! {
 
 // Whether the UI provider has the capability with provider code `code`:
 // Core's own in UICapability order, a package's by the code it owns.
-provider_capability: fn(code: Int) -> Bool Never! { rt.capability(code) }
+provider_capability: fn(code: Int) -> Bool { rt.capability(code) }
 
 #Builtin.Needs("UI.FileDialog") open_file: fn(request: UIFileDialogRequest) -[FS]> UIFileDialogSelection UIHostError! {
-    file_dialog(request, .Open)
+    file_dialog(request, .Open)!
 }
 
 #Builtin.Needs("UI.FileDialog") save_file: fn(request: UIFileDialogRequest) -[FS]> UIFileDialogSelection UIHostError! {
-    file_dialog(request, .Save)
+    file_dialog(request, .Save)!
 }
 
-open_request: fn(grant: UIFSGrant) -> UIFileDialogRequest Never! {
-    UIFileDialogRequest{kind: .Open, title: "Open File", grant: grant, initial_directory: None, filters: [UIFileFilter]{}, allow_multiple: false}
+open_request: fn(grant: UIFSGrant) -> UIFileDialogRequest {
+    UIFileDialogRequest{kind: .Open, title: "Open File", grant: grant.copy(), initial_directory: None, filters: [UIFileFilter]{}, allow_multiple: false}
 }
 
-save_request: fn(grant: UIFSGrant) -> UIFileDialogRequest Never! {
-    UIFileDialogRequest{kind: .Save, title: "Save File", grant: grant, initial_directory: None, filters: [UIFileFilter]{}, allow_multiple: false}
+save_request: fn(grant: UIFSGrant) -> UIFileDialogRequest {
+    UIFileDialogRequest{kind: .Save, title: "Save File", grant: grant.copy(), initial_directory: None, filters: [UIFileFilter]{}, allow_multiple: false}
 }
 
 // The fields of a provider record, or None when it is malformed.
-provider_record_fields: fn(record: String) -> [String]? Never! {
+provider_record_fields: fn(record: String) -> [String]? {
     raw: record.bytes()
     ^fields: [String]{}
     ^at: 0
@@ -213,16 +265,16 @@ provider_record_fields: fn(record: String) -> [String]? Never! {
         ^length: 0
         ^digits: 0
         loop {
-            if at >= raw.len() -> return None
+            if at >= raw.len() { return None }
             n: Int{raw[at]}
             at += 1
-            if n == 58 -> break
-            if n < 48 || n > 57 || digits == 18 -> return None
+            if n == 58 { break }
+            if n < 48 || n > 57 || digits == 18 { return None }
             length = length * 10 + n - 48
             digits += 1
         }
-        if digits == 0 || length > raw.len() - at -> return None
-        fields.push(String.from_bytes(raw.slice(at, at + length)) ?? return None)
+        if digits == 0 || length > raw.len() - at { return None }
+        fields.push(String.from_bytes(raw.slice(at, at + length)) !! return None)
         at += length
     }
     Val(fields)
@@ -231,9 +283,9 @@ provider_record_fields: fn(record: String) -> [String]? Never! {
 // How a dialog request meets the provider: not part of the host surface.
 priv internal: module {
     // The provider record of `fields`.
-    provider_record: fn(fields: [String]) -> String Never! {
+    provider_record: fn(fields: [String]) -> String {
         ^out: ""
-        loop field in fields -> out = "{out}{field.bytes().len()}:{field}"
+        loop field in fields { out = "{out}{field.bytes().len()}:{field}" }
         out
     }
 
@@ -241,15 +293,15 @@ priv internal: module {
     // selected path lies inside the request's grant.
     file_dialog: fn(request: UIFileDialogRequest, kind: UIFileDialogKind) -> UIFileDialogSelection UIHostError! {
         opening: kind == .Open
-        name: if opening -> "open" else -> "save"
+        name: if opening { "open" } else { "save" }
         if request.kind != kind {
             return Err(UIHostError.InvalidRequest("{name}_file takes {name} dialog requests only"))
         }
-        access: if opening -> UIFSAccess.Read else -> UIFSAccess.Write
-        needed: if opening -> U8{1} else -> U8{2}
+        access: if opening { UIFSAccess.Read } else { UIFSAccess.Write }
+        needed: if opening { U8{1} } else { U8{2} }
         granted: request.grant.rights.bits & needed != U8{0}
-        dialog: if opening -> "Open" else -> "Save"
-        right: if opening -> "Read" else -> "Write"
+        dialog: if opening { "Open" } else { "Save" }
+        right: if opening { "Read" } else { "Write" }
         if !granted {
             return Err(UIHostError.ResourceDenied("dialog {dialog} requires {right} access"))
         }
@@ -264,11 +316,11 @@ priv internal: module {
         if !rt.capability(0) {
             return Err(UIHostError.CapabilityUnavailable{capability: "FileDialog"})
         }
-        ^wire: [String]{request.title.copy(), request.grant.root.copy(), if request.allow_multiple -> "1" else -> "0"}
+        ^wire: [String]{request.title.copy(), request.grant.root.copy(), if request.allow_multiple { "1" } else { "0" }}
         loop filter in request.filters {
-            loop extension in filter.extensions -> wire.push(extension.copy())
+            loop extension in filter.extensions { wire.push(extension.copy()) }
         }
-        token: rt.dialog_request(if opening -> 0 else -> 1, provider_record(wire))
+        token: rt.dialog_request(if opening { 0 } else { 1 }, provider_record(wire))
         if token < 0 {
             return Err(UIHostError.HostFailure{service: "FileDialog", message: "the provider refused the dialog request"})
         }
@@ -277,7 +329,7 @@ priv internal: module {
         if items.len() == 0 {
             return Err(UIHostError.HostFailure{service: "FileDialog", message: "the provider's dialog result has no status"})
         }
-        if items[0] == "canceled" -> return Err(UIHostError.Canceled(.User))
+        if items[0] == "canceled" { return Err(UIHostError.Canceled(.User)) }
         if items[0] != "selected" {
             return Err(UIHostError.HostFailure{service: "FileDialog", message: "the provider returned an unknown dialog status `{items[0]}`"})
         }
@@ -289,16 +341,16 @@ priv internal: module {
         }
         ^files: [UIGrantedPath]{}
         loop index in 1..<items.len() {
-            files.push(granted_path(request.grant, items[index], access))
+            files.push(granted_path(request.grant, items[index], access)!)
         }
         Ok(UIFileDialogSelection{files: files})
     }
 
     // A selected path, normalized, inside its grant's root.
     granted_path: fn(grant: UIFSGrant, path: String, access: UIFSAccess) -> UIGrantedPath UIHostError! {
-        scoped: fs_grant(path, grant.rights)
+        scoped: fs_grant(path, grant.rights)!
         root: grant.root
-        prefix: if root.ends_with("/") -> root.copy() else -> "{root}/"
+        prefix: if root.ends_with("/") { root.copy() } else { "{root}/" }
         inside: scoped.root == root || scoped.root.starts_with(prefix) || (root == "." && !scoped.root.starts_with("/"))
         if !inside {
             return Err(UIHostError.ResourceDenied("file dialog selection `{path}` is outside its grant"))
@@ -321,10 +373,10 @@ file_filter: fn(label: String, extensions: [String], mime_types: [String]) -> UI
             return Err(UIHostError.InvalidRequest("file filter media types must not be empty"))
         }
     }
-    Ok(UIFileFilter{label: label, extensions: extensions, mime_types: mime_types})
+    Ok(UIFileFilter{label: label.copy(), extensions: extensions.copy(), mime_types: mime_types.copy()})
 }
 
-file_filter_text: fn() -> UIFileFilter Never! {
+file_filter_text: fn() -> UIFileFilter {
     UIFileFilter{label: "Text", extensions: [String]{"txt"}, mime_types: [String]{"text/plain"}}
 }
 
@@ -334,45 +386,45 @@ fs_grant: fn(path: String, rights: UIFSRights) -> UIFSGrant UIHostError! {
     if core.text.trim(path).len() == 0 {
         return Err(UIHostError.InvalidRequest("filesystem grant path must not be empty"))
     }
-    platform: if files_rt.path_windows() -> host_path.PathPlatform.Windows else -> host_path.PathPlatform.Unix
+    platform: if files_rt.path_windows() { host_path.PathPlatform.Windows } else { host_path.PathPlatform.Unix }
     input: host_path.from_text(path, platform)
     ^normalized: host_path.from_text("", platform)
     ^cursor: host_path.components(input)
     ^rooted: false
     ^normal_depth: 0
     loop {
-        part: host_path.next(input, cursor) ?? break
+        part: host_path.next(input, ^cursor) ?? break
         if part.kind == .Prefix {
-            host_path.push(normalized, host_path.owned_span(input, part.span))
+            host_path.push(^normalized, host_path.owned_span(input, part.span))
             rooted = true
         } else if part.kind == .RootDir {
             root: host_path.OSPath{encoded: [U8]{host_path.main_separator(platform)}, platform: platform}
-            host_path.push(normalized, root)
+            host_path.push(^normalized, root)
             rooted = true
         } else if part.kind == .ParentDir {
             if normal_depth == 0 {
                 return Err(UIHostError.ResourceDenied("path `{path}` escapes its lexical root"))
             }
             parent: host_path.parent_span(normalized) ?? panic("normalized grant parent")
-            host_path.truncate(normalized.encoded, parent.end)
+            host_path.truncate(^normalized.encoded, parent.end)
             normal_depth -= 1
         } else if part.kind == .Normal {
-            host_path.push(normalized, host_path.owned_span(input, part.span))
+            host_path.push(^normalized, host_path.owned_span(input, part.span))
             normal_depth += 1
         }
     }
     if normalized.encoded.len() == 0 && rooted {
         normalized.encoded.push(host_path.main_separator(platform))
     }
-    root: if normalized.encoded.len() == 0 -> "." else -> String.from_bytes(normalized.encoded) ?? panic("UTF-8 grant path")
+    root: if normalized.encoded.len() == 0 { "." } else { String.from_bytes(normalized.encoded) !! panic("UTF-8 grant path") }
     Ok(UIFSGrant{root: root, rights: rights})
 }
 
-fs_rights_read: fn() -> UIFSRights Never! { UIFSRights{bits: U8{1}} }
+fs_rights_read: fn() -> UIFSRights { UIFSRights{bits: U8{1}} }
 
-fs_rights_write: fn() -> UIFSRights Never! { UIFSRights{bits: U8{2}} }
+fs_rights_write: fn() -> UIFSRights { UIFSRights{bits: U8{2}} }
 
-fs_rights_read_write: fn() -> UIFSRights Never! { UIFSRights{bits: U8{3}} }
+fs_rights_read_write: fn() -> UIFSRights { UIFSRights{bits: U8{3}} }
 
 #Builtin.Needs("UI.Shortcuts") shortcut: fn(key: String, modifiers: UIShortcutModifiers) -[IO]> UIShortcut UIHostError! {
     normalized: core.text.lower(core.text.trim(key))
@@ -388,14 +440,14 @@ fs_rights_read_write: fn() -> UIFSRights Never! { UIFSRights{bits: U8{3}} }
     if name.len() == 0 {
         return Err(UIHostError.InvalidRequest("accessibility name and description must not be empty"))
     }
-    detail: if description.len() == 0 -> None else -> Val(description)
-    Ok(UIAccessibility{name: Val(name), description: detail, states: [UIAccessibilityState]{}})
+    detail: if description.len() == 0 { None } else { Val(description.copy()) }
+    Ok(UIAccessibility{name: Val(name.copy()), description: detail, states: [UIAccessibilityState]{}})
 }
 
 #Test("UI file-filter policy preserves labels and typed error payloads") {
     text: file_filter_text()
     assert(text.label == "Text" && text.extensions == [String]{"txt"} && text.mime_types == [String]{"text/plain"})
-    filter: file_filter(" ", [String]{"jet"}, [String]{"text/x-jet"}) ?? panic("valid filter rejected")
+    filter: file_filter(" ", [String]{"jet"}, [String]{"text/x-jet"}) !! panic("valid filter rejected")
     assert(filter.label == " " && filter.extensions == [String]{"jet"})
     if file_filter("", [String]{}, [String]{}) == .Err(error) {
         if error == .InvalidRequest(message) {
@@ -415,7 +467,7 @@ fs_rights_read_write: fn() -> UIFSRights Never! { UIFSRights{bits: U8{3}} }
 }
 
 #Test("UI dialog request defaults occupy explicit carrier slots") {
-    grant: fs_grant(".", fs_rights_read_write()) ?? panic("valid grant rejected")
+    grant: fs_grant(".", fs_rights_read_write()) !! panic("valid grant rejected")
     open: open_request(grant)
     save: save_request(grant)
     assert(open.kind == .Open && open.title == "Open File")
@@ -434,28 +486,28 @@ fs_rights_read_write: fn() -> UIFSRights Never! { UIFSRights{bits: U8{3}} }
     assert(read != write && both != read && both != write)
     empty: UIFSRights{}
     assert(empty.bits == U8{0})
-    grant: fs_grant(".", both) ?? panic("valid grant rejected")
+    grant: fs_grant(".", both) !! panic("valid grant rejected")
     assert(grant.rights == both)
 }
 
 #Test("UI shortcut policy normalizes Unicode and preserves modifiers") {
     modifiers: UIShortcutModifiers{bits: 0}
-    normalized: shortcut(" \tÄBC İ \n", modifiers) ?? panic("valid shortcut rejected")
+    normalized: shortcut(" \tÄBC İ \n", modifiers) !! panic("valid shortcut rejected")
     assert(normalized.key == "äbc i̇")
     assert(normalized.modifiers == modifiers)
-    spaced: shortcut(" A B ", modifiers) ?? panic("valid spaced shortcut rejected")
+    spaced: shortcut(" A B ", modifiers) !! panic("valid spaced shortcut rejected")
     assert(spaced.key == "a b")
     command: UIShortcut.cmd("a").modifiers
-    commanded: shortcut(" A ", command) ?? panic("valid command shortcut rejected")
+    commanded: shortcut(" A ", command) !! panic("valid command shortcut rejected")
     assert(commanded.modifiers == command)
-    sigma: shortcut("ΑΣ", modifiers) ?? panic("valid Greek shortcut rejected")
+    sigma: shortcut("ΑΣ", modifiers) !! panic("valid Greek shortcut rejected")
     assert(sigma.key == "ας")
     // U+3000, U+0085, U+2028 are Unicode White_Space, not just ASCII trim bytes.
-    padding: String.from_bytes([U8]{227, 128, 128, 194, 133, 226, 128, 168}) ?? panic("valid whitespace bytes rejected")
-    whitespace: shortcut("{padding}A{padding}", modifiers) ?? panic("Unicode whitespace rejected")
+    padding: String.from_bytes([U8]{227, 128, 128, 194, 133, 226, 128, 168}) !! panic("valid whitespace bytes rejected")
+    whitespace: shortcut("{padding}A{padding}", modifiers) !! panic("Unicode whitespace rejected")
     assert(whitespace.key == "a")
     if shortcut(" \t\n", modifiers) == .Err(error) {
-        if error == .InvalidRequest(message) -> assert(message == "shortcut key must not be empty") else {
+        if error == .InvalidRequest(message) { assert(message == "shortcut key must not be empty") } else {
             panic("wrong shortcut error")
         }
     } else { panic("empty shortcut accepted") }
@@ -463,9 +515,9 @@ fs_rights_read_write: fn() -> UIFSRights Never! { UIFSRights{bits: U8{3}} }
 
 #Test("filesystem grants normalize lexical components without changing rights") {
     rights: UIFSRights{bits: U8{0}}
-    grant: fs_grant("a/../b/./", rights) ?? panic("relative lexical grant")
+    grant: fs_grant("a/../b/./", rights) !! panic("relative lexical grant")
     assert(grant.root == "b" && grant.rights.bits == (U8{0}))
-    empty: fs_grant(".", rights) ?? panic("current-directory grant")
+    empty: fs_grant(".", rights) !! panic("current-directory grant")
     assert(empty.root == ".")
     if fs_grant("../outside", rights) == .Err(error) {
         if error == .ResourceDenied(message) {
@@ -480,10 +532,10 @@ fs_rights_read_write: fn() -> UIFSRights Never! { UIFSRights{bits: U8{3}} }
 }
 
 #Test("accessibility keeps optional description and whitespace names") {
-    named: accessibility(" ", "") ?? panic("whitespace name")
+    named: accessibility(" ", "") !! panic("whitespace name")
     assert_eq(named.name, Val(" "))
     assert(named.description == None && named.states.len() == 0)
-    described: accessibility("button", " ") ?? panic("whitespace description")
+    described: accessibility("button", " ") !! panic("whitespace description")
     assert_eq(described.description, Val(" "))
     if accessibility("", "description") == .Err(error) {
         if error == .InvalidRequest(message) {

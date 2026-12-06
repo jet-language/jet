@@ -14,12 +14,12 @@ use {
         jet_driver_runtime_interface_sources,
     ]
     jet_cli.[jet_cli_builtin_core_rows, jet_cli_driver_request]
-    jet_sema.[SchemaSnapshot]
+    jet_sema.[SchemaSnapshots]
 }
 
 JOB_QUEUE_ROLES_SOURCE: `package: {
     name: "job_queue_roles"
-    authority: { allow: [DB, Env, FS, IO, Mem.Alloc, Rand, Time, Time.Wait] }
+    authority: { allow: [DB, Env, FS, IO, Rand, Time] }
 }
 
 use jobs: core.jobs
@@ -29,22 +29,22 @@ use jobs: core.jobs
 plain: fn(payload: String) { print(payload) }
 
 run: fn() {
-    ^queue: jobs.queue() ?? return
-    first: queue.enqueue(process, "now") ?? return
-    keyed: queue.enqueue(process, "keyed", key: "first") ?? return
-    later: queue.delay(process, "later", for: 1s) ?? return
+    ^queue: jobs.queue() !! return
+    first: queue.enqueue(process, "now") !! return
+    keyed: queue.enqueue(process, "keyed", key: "first") !! return
+    later: queue.delay(process, "later", for: 1s) !! return
     print("{first.id == keyed.id} {later.id == first.id}")
 }
 `
 
-job_queue_roles_front: fn(source: String) -> JetDriverLoweringInputsResult {
+job_queue_roles_front: fn(source: String) -> JetDriverLoweringInputsResult Err! {
     snapshot: JetDriverAuthorizedSourceSnapshot{
         roots: [JetDriverAuthorizedSourceRoot]{
             JetDriverAuthorizedSourceRoot{
                 canonical_path: "/job-queue-roles",
                 identity: "job-queue-roles-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/job-queue-roles/main.jet", relative_path: "main.jet", identity: "job-queue-roles-file", source: source}},
+                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/job-queue-roles/main.jet", relative_path: "main.jet", identity: "job-queue-roles-file", source: source.copy()}},
                 foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
             },
         },
@@ -54,23 +54,23 @@ job_queue_roles_front: fn(source: String) -> JetDriverLoweringInputsResult {
     ^core_rows: jet_cli_builtin_core_rows()
     core_rows.extend(jet_driver_runtime_interface_sources())
     ^request: jet_cli_driver_request(snapshot, core_rows, Val(1), JetDriverCompileMode.Program)
-    request.schema_snapshots = Val([String:SchemaSnapshot]{})
-    jet_driver_lowering_inputs(request, None)
+    request.schema_snapshots = Val(SchemaSnapshots{})
+    jet_driver_lowering_inputs(request, None)!
 }
 
 job_queue_roles_findings: fn(front: JetDriverLoweringInputsResult) -> [String] {
-    loop diagnostic in front.compile.diagnostics -> "{diagnostic.code} {diagnostic.what}"
+    [loop diagnostic in front.compile.diagnostics { "{diagnostic.code} {diagnostic.what}" }]
 }
 
 #Test("enqueue and delay run their Core role functions") {
-    front: job_queue_roles_front(JOB_QUEUE_ROLES_SOURCE)
+    front: job_queue_roles_front(JOB_QUEUE_ROLES_SOURCE)!
     assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics), "{front.compile.internal_problem:Debug} {job_queue_roles_findings(front)}")
     assert(front.inputs != None, "the checked program reaches lowering")
 }
 
 #Test("a queued function that is no job keeps its queue checker finding") {
     source: JOB_QUEUE_ROLES_SOURCE.replace("queue.delay(process,", "queue.delay(plain,")
-    front: job_queue_roles_front(source)
+    front: job_queue_roles_front(source)!
     findings: job_queue_roles_findings(front)
     assert(findings.any(fn(row) { row.starts_with("E0112 `JobQueue.delay` expects a checked `#Job` function") }), "{findings}")
 }

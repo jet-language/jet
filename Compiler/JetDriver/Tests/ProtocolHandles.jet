@@ -1,13 +1,15 @@
-// A protocol's generated handles are named `Payment.Client` and
+// A `Protocol{…}` binding's generated handles are named `Payment.Client` and
 // `Payment.Server`: a name holding `.` that registers whole in its module, so
 // the handles, their constructors and their methods resolve, and an
 // out-of-order step is the typestate error.
 use jet_driver.[JetDriverCompileMode, jet_driver_compile]
 
 PROTOCOL_HANDLES_HEAD: [String]{
+    "use core.tasks.protocol.[Protocol]",
+    "",
     "ProtocolError: struct {{ msg: String }}",
     "",
-    "protocol Payment {{",
+    "Payment: Protocol{{",
     "    client: Hello(version: Int)",
     "    server: Ack(session: Int)",
     "    client: Charge(cents: Int)",
@@ -15,44 +17,44 @@ PROTOCOL_HANDLES_HEAD: [String]{
     "}}",
     "",
     "run: fn() {{",
-    "    h: Payment.Client.client()",
-    "    h1: h.Hello(1) ?? panic(\"hello failed\")",
+    "    h: Payment.Client.client(Payment.Link.open())",
+    "    h1: h.Hello(1) !! panic(\"hello failed\")",
 }
 
 // The codes of the errors `run` gets when its steps after `Hello` are `steps`.
-protocol_handles_codes: fn(steps: [String]) -> [String] {
+protocol_handles_codes: fn(steps: [String]) -> [String] Err! {
     ^lines: [String]{}
-    loop line in PROTOCOL_HANDLES_HEAD -> lines.push("{line}")
-    loop line in steps -> lines.push("{line}")
+    loop line in PROTOCOL_HANDLES_HEAD { lines.push("{line}") }
+    loop line in steps { lines.push("{line}") }
     lines.push("}}")
     lines.push("")
     ^request: seams_request(lines.join("\n"), JetDriverCompileMode.Check)
     request.core_sources = idiom_core_rows()
-    result: jet_driver_compile(request)
+    result: jet_driver_compile(request)!
     ^codes: [String]{}
     loop diagnostic in result.diagnostics {
-        if diagnostic.severity == 1 -> codes.push("{diagnostic.code} {diagnostic.what}")
+        if diagnostic.severity == 1 { codes.push("{diagnostic.code} {diagnostic.what}") }
     }
     codes
 }
 
 #Test("a protocol's handles run its steps in order") {
     steps: [String]{
-        "    h2: h1.recv_Ack() ?? panic(\"ack failed\")",
-        "    h3: h2.Charge(500) ?? panic(\"charge failed\")",
-        "    h3.recv_Receipt()",
+        "    h2: h1.recv_Ack(fn(ack: Payment.Ack) {{ print(\"{{ack.session}}\") }}) !! panic(\"ack failed\")",
+        "    h3: h2.Charge(500) !! panic(\"charge failed\")",
+        "    h3.recv_Receipt(fn(receipt: Payment.Receipt) {{ print(\"{{receipt.id}}\") }}) !! panic(\"receipt failed\")",
     }
-    assert_eq(protocol_handles_codes(steps), [String]{})
+    assert_eq(protocol_handles_codes(steps)!, [String]{})
 }
 
 // The step's result is thrown away (L0508) as well, as in the UI lesson.
 #Test("a protocol step out of order is the typestate error") {
-    codes: protocol_handles_codes([String]{"    h1.Charge(500) ?? panic(\"charge failed\")"})
+    codes: protocol_handles_codes([String]{"    h1.Charge(500) !! panic(\"charge failed\")"})!
     ^typestate: 0
     ^others: 0
     loop code in codes {
-        if code.starts_with("E0150 ") -> typestate += 1
-        if !code.starts_with("E0150 ") && !code.starts_with("L0508 ") -> others += 1
+        if code.starts_with("E0150 ") { typestate += 1 }
+        if !code.starts_with("E0150 ") && !code.starts_with("L0508 ") { others += 1 }
     }
     assert(typestate == 1 && others == 0, codes.join("; "))
 }

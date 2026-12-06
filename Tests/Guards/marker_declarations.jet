@@ -5,7 +5,7 @@ use s3_marker_files: core.files
 // with an `impl Marker` block, so every `marker Name` declaration in Jet
 // source is retired along with the older trailing forms. The allowlist names
 // the rejection fixtures: the UI snapshot pair, the `jet fix` case's input and
-// the parser tests that assert E0381 on the retired forms. Decision history
+// the parser tests that reject those forms. Decision history
 // and dated evidence (retirement_ratchet.jet) record the forms as they were.
 s3_guard_retired_marker_forms: fn() {
     allowed: [String]{"Docs/Spec/syntax-decisions.md", "Tests/UI/marker_decl_rejected_forms.jet", "Tests/UI/marker_decl_rejected_forms.stderr", "Tests/Cases/marker_declarations/retired_declarations_are_rewritten_by_jet_fix.fixture/retired.jet", "Compiler/JetParser/Tests/Parser/Declarations.jet"}
@@ -24,32 +24,32 @@ s3_guard_retired_marker_forms: fn() {
     loop {
         relative_dir: pending.pop() ?? break
         ^directory: "."
-        if relative_dir != "" -> directory = "./{relative_dir}"
-        entries: s3_marker_files.list_dir(directory) ?? next
+        if relative_dir != "" { directory = "./{relative_dir}" }
+        entries: s3_marker_files.list_dir(directory) !! skip
         loop entry in entries {
             ^relative: entry.name.copy()
-            if relative_dir != "" -> relative = "{relative_dir}/{entry.name}"
-            if relative == frozen || relative.starts_with("{frozen}/") -> next
-            metadata: s3_marker_files.stat(entry.path) ?? next
-            if metadata.is_symlink -> next
+            if relative_dir != "" { relative = "{relative_dir}/{entry.name}" }
+            if relative == frozen || relative.starts_with("{frozen}/") { skip }
+            metadata: s3_marker_files.stat(entry.path) !! skip
+            if metadata.is_symlink { skip }
             if metadata.is_dir {
                 ^skip: false
                 loop name in ignored {
-                    if entry.name == name -> skip = true
+                    if entry.name == name { skip = true }
                 }
                 if skip || entry.name.starts_with("target-") || entry.name.starts_with("build-") || entry.name.starts_with("result-") {
-                    next
+                    skip
                 }
                 pending.push(relative)
-                next
+                skip
             }
-            if !metadata.is_file -> next
+            if !metadata.is_file { skip }
             ^skip: false
             loop path in allowed {
-                if relative == path -> skip = true
+                if relative == path { skip = true }
             }
-            if skip || guards_dated_evidence(relative) -> next
-            source: s3_marker_files.read(entry.path) ?? next
+            if skip || guards_dated_evidence(relative) { skip }
+            source: s3_marker_files.read(entry.path) !! skip
             ^line_number: 0
             jet_source: relative.ends_with(".jet")
             loop line in source.lines() {
@@ -70,4 +70,51 @@ s3_guard_retired_marker_forms: fn() {
 #Test("retired_marker_declaration_forms_are_confined_to_fixtures_and_history") {
     guards_enter_root()
     s3_guard_retired_marker_forms()
+}
+
+// The spaces that open `line`.
+marker_docs_indent: fn(line: String) -> Int {
+    line.len() - line.trim_start().len()
+}
+
+// Whether `line` declares a struct at `indent` (`Name: struct`, `priv` or
+// `pub` aside).
+marker_docs_declares_struct: fn(line: String, indent: Int) -> Bool {
+    if marker_docs_indent(line) != indent { return false }
+    text: line.trim().removeprefix("pub ").removeprefix("priv ")
+    pair: text.partition(": struct")
+    pair.sep != "" && pair.head != "" && !pair.head.contains(" ") && (pair.tail == "" || pair.tail.starts_with(" ") || pair.tail.starts_with("<"))
+}
+
+// Every marker the Prelude or Core declares says what it is for: a struct
+// with an `impl Marker` block carries a `///` doc just above it (its own
+// marker lines aside). That doc is the purpose hover, go-to-definition and
+// `jet explain` show, so no per-marker prose table lives anywhere else.
+#Test("every Prelude and Core marker declaration carries a purpose doc") {
+    guards_enter_root()
+    ^missing: [String]{}
+    ^markers: 0
+    loop root in [String]{"Compiler/Prelude", "Core"} {
+        loop item in s3_marker_files.walk_files(root)! {
+            entry: item !! panic("walk {root}: {err}")
+            if !entry.path.ends_with(".jet") { skip }
+            source: s3_marker_files.read(entry.path) !! panic("read {entry.path}: {err}")
+            lines: source.lines()
+            loop at in 0..<lines.len() {
+                if !lines[at].trim().starts_with("impl Marker {{") { skip }
+                indent: marker_docs_indent(lines[at]) - 4
+                ^head: at - 1
+                loop head >= 0 && !marker_docs_declares_struct(lines[head], indent) { head -= 1 }
+                if head < 0 { skip }
+                markers += 1
+                ^above: head - 1
+                loop above >= 0 && lines[above].trim().starts_with("#") { above -= 1 }
+                if above < 0 || !lines[above].trim().starts_with("///") {
+                    missing.push("{entry.path}:{head + 1}: {lines[head].trim()}")
+                }
+            }
+        }
+    }
+    assert(markers > 100, "the marker doc guard found only {markers} marker declarations")
+    assert(missing.len() == 0, "marker declarations without a `///` purpose doc: {missing}")
 }

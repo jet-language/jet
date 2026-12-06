@@ -32,28 +32,28 @@ ImpactReport: struct {
     downstream_callees: [ImpactEdge],
 
     // Analyze one checked program's index.
-    analyze: fn(index: SemIndex, symbol: String, depth_limit: Int) -> ImpactReport Never! {
+    analyze: fn(index: SemIndex, symbol: String, depth_limit: Int) -> ImpactReport {
         impact_report(index.definitions, index.references, index.calls, symbol, depth_limit)
     }
 
     // The report JSON with its nested edge and ref objects. Strings share
     // Foundation's exact quote contract, including DEL/C1 controls and
     // lowercase \u0008/\u000c rather than debug quoting.
-    to_json: fn(self) -> String Never! {
-        refs: loop reference in self.references -> impact_ref_json(reference)
-        sites: loop edge in self.call_sites -> impact_edge_json(edge)
-        upstream: loop edge in self.upstream_callers -> impact_edge_json(edge)
-        downstream: loop edge in self.downstream_callees -> impact_edge_json(edge)
+    to_json: fn(self) -> String {
+        refs: [loop reference in self.references { impact_ref_json(reference) }]
+        sites: [loop edge in self.call_sites { impact_edge_json(edge) }]
+        upstream: [loop edge in self.upstream_callers { impact_edge_json(edge) }]
+        downstream: [loop edge in self.downstream_callees { impact_edge_json(edge) }]
         definition_module: if self.definition_module == {
             .Val(module_path) -> foundation_json_quote(module_path)
             .None -> "null"
         }
-        found: if self.found -> "true" else -> "false"
+        found: if self.found { "true" } else { "false" }
         "{{\"symbol\":{foundation_json_quote(self.symbol)},\"found\":{found},\"depth_limit\":{self.depth_limit},\"definition_module\":{definition_module},\"references\":[{refs.join(",")}],\"call_sites\":[{sites.join(",")}],\"upstream_callers\":[{upstream.join(",")}],\"downstream_callees\":[{downstream.join(",")}]}}"
     }
 
     // Preserve ordering and whitespace.
-    render_text: fn(self) -> String Never! {
+    render_text: fn(self) -> String {
         ^out: ""
         if {
             !self.found -> {
@@ -96,16 +96,16 @@ ImpactReport: struct {
 // The report over an index's definition, reference and call rows. All
 // queries retain the original name, even when qualified resolution finds a
 // definition by its leaf spelling; depth zero still reports direct uses.
-impact_report: fn(definitions: [SemDefinition], references: [SemRef], calls: [SemCall], symbol: String, depth_limit: Int) -> ImpactReport Never! {
+impact_report: fn(definitions: [SemDefinition], references: [SemRef], calls: [SemCall], symbol: String, depth_limit: Int) -> ImpactReport {
     definition_module: impact_resolve_module(definitions, symbol)
     found: definition_module != None
     ^direct_references: [ImpactRef]{}
     loop reference in references {
-        if reference.name == symbol -> direct_references.push(impact_ref_to_impact(reference, 1))
+        if reference.name == symbol { direct_references.push(impact_ref_to_impact(reference, 1)) }
     }
     ^call_sites: [ImpactEdge]{}
     loop call in calls {
-        if call.callee == symbol -> call_sites.push(impact_edge_to_impact(call, 1))
+        if call.callee == symbol { call_sites.push(impact_edge_to_impact(call, 1)) }
     }
     ^upstream_callers: [ImpactEdge]{}
     ^downstream_callees: [ImpactEdge]{}
@@ -128,20 +128,20 @@ impact_report: fn(definitions: [SemDefinition], references: [SemRef], calls: [Se
 // Split at the last `.`; the first definition whose module is that prefix, or
 // ends with it, is the symbol. An unqualified query is the first definition of
 // that name.
-impact_resolve_module: fn(definitions: [SemDefinition], query: String) -> String? Never! {
+impact_resolve_module: fn(definitions: [SemDefinition], query: String) -> String? {
     bytes: query.bytes()
     ^separator: -1
     loop position in 0..<bytes.len() {
-        if bytes[position] == (U8{46}) -> separator = position
+        if bytes[position] == (U8{46}) { separator = position }
     }
     if separator < 0 {
         loop definition in definitions {
-            if definition.def.name == query -> return Val(definition.def.module_path.copy())
+            if definition.def.name == query { return Val(definition.def.module_path.copy()) }
         }
         return None
     }
-    module_path: String.from_bytes(bytes[0..<separator]) ?? panic("separator is an ASCII UTF-8 boundary")
-    name: String.from_bytes(bytes[(separator + 1)..<bytes.len()]) ?? panic("separator is an ASCII UTF-8 boundary")
+    module_path: String.from_bytes(bytes[0..<separator]) !! panic("separator is an ASCII UTF-8 boundary")
+    name: String.from_bytes(bytes[(separator + 1)..<bytes.len()]) !! panic("separator is an ASCII UTF-8 boundary")
     loop definition in definitions {
         if definition.def.name == name && (definition.def.module_path == module_path || definition.def.module_path.ends_with(module_path)) {
             return Val(definition.def.module_path.copy())
@@ -166,23 +166,23 @@ ImpactFrontier: struct {
 // Breadth-first over the call rows from `start`: `upstream` follows calls into
 // the frontier name (its callers), otherwise calls out of it (its callees).
 // Each (caller, callee) pair is reported once, at its shortest depth.
-impact_transitive_edges: fn(calls: [SemCall], start: String, depth_limit: Int, upstream: Bool) -> [ImpactEdge] Never! {
+impact_transitive_edges: fn(calls: [SemCall], start: String, depth_limit: Int, upstream: Bool) -> [ImpactEdge] {
     ^out: [ImpactEdge]{}
     ^seen_edges: [ImpactEdgeKey:Bool]{}
     ^frontier: Queue<ImpactFrontier>.new()
     frontier.push_back(ImpactFrontier{name: start.copy(), depth: 0})
     loop {
         current: (frontier.pop_front()) ?? break
-        if current.depth >= depth_limit -> next
+        if current.depth >= depth_limit { skip }
         loop call in calls {
-            if upstream && call.callee != current.name -> next
-            if !upstream && call.caller != current.name -> next
+            if upstream && call.callee != current.name { skip }
+            if !upstream && call.caller != current.name { skip }
             key: ImpactEdgeKey{caller: call.caller.copy(), callee: call.callee.copy()}
-            if seen_edges.has_key(key) -> next
+            if seen_edges.has_key(key) { skip }
             seen_edges[key] = true
             next_depth: current.depth + 1
             out.push(impact_edge_to_impact(call, next_depth))
-            reached: if upstream -> call.caller.copy() else -> call.callee.copy()
+            reached: if upstream { call.caller.copy() } else { call.callee.copy() }
             frontier.push_back(ImpactFrontier{name: reached, depth: next_depth})
         }
     }
@@ -190,7 +190,7 @@ impact_transitive_edges: fn(calls: [SemCall], start: String, depth_limit: Int, u
 }
 
 // Byte spans are never re-sliced.
-impact_ref_to_impact: fn(reference: SemRef, depth: Int) -> ImpactRef Never! {
+impact_ref_to_impact: fn(reference: SemRef, depth: Int) -> ImpactRef {
     ImpactRef{
         depth: depth,
         name: reference.name.copy(),
@@ -200,7 +200,7 @@ impact_ref_to_impact: fn(reference: SemRef, depth: Int) -> ImpactRef Never! {
     }
 }
 
-impact_edge_to_impact: fn(call: SemCall, depth: Int) -> ImpactEdge Never! {
+impact_edge_to_impact: fn(call: SemCall, depth: Int) -> ImpactEdge {
     ImpactEdge{
         depth: depth,
         caller: call.caller.copy(),
@@ -211,10 +211,10 @@ impact_edge_to_impact: fn(call: SemCall, depth: Int) -> ImpactEdge Never! {
     }
 }
 
-impact_edge_json: fn(edge: ImpactEdge) -> String Never! {
+impact_edge_json: fn(edge: ImpactEdge) -> String {
     "{{\"depth\":{edge.depth},\"caller\":{foundation_json_quote(edge.caller)},\"callee\":{foundation_json_quote(edge.callee)},\"module_path\":{foundation_json_quote(edge.module_path)},\"span\":{{\"start\":{edge.span_start},\"end\":{edge.span_end}}}}}"
 }
 
-impact_ref_json: fn(reference: ImpactRef) -> String Never! {
+impact_ref_json: fn(reference: ImpactRef) -> String {
     "{{\"depth\":{reference.depth},\"name\":{foundation_json_quote(reference.name)},\"module_path\":{foundation_json_quote(reference.module_path)},\"span\":{{\"start\":{reference.span_start},\"end\":{reference.span_end}}}}}"
 }

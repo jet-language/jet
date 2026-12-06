@@ -48,7 +48,7 @@ projects_in: fn(store: db.Store) -> db.Table<Int, Project> {
 }
 
 members_in: fn(store: db.Store) -> db.Table<MemberKey, Member> {
-    store.table("members", key: fn(row: Member) { MemberKey{project: row.project, account: row.account} })
+    store.table("members", key: fn(row: Member) { MemberKey{project: row.project, account: row.account.copy()} })
 }
 
 tasks_in: fn(store: db.Store) -> db.Table<Int, Task> {
@@ -64,13 +64,13 @@ account_of: fn(who: db.Who) -> auth.AccountID? {
 }
 
 // The account's member row in `project`, read with the system's rights.
-member_of: fn(store: db.Store, project: Int, account: auth.AccountID) -[DB.Read]> Member? db.DBError! {
-    members_in(store).get(MemberKey{project: project, account: account})
+member_of: fn(store: db.Store, project: Int, account: auth.AccountID) -[DB.Read, State]> Member? db.DBError! {
+    members_in(store).get(MemberKey{project: project, account: account.copy()})!
 }
 
 // Members read a project's tasks and write them. A caller with no account
 // may do nothing.
-task_policy: fn(row: Task, op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
+task_policy: fn(row: Task, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read, State]> Bool db.DBError! {
     account: account_of(who) ?? return Ok(false)
     if member_of(store, row.project, account) == {
         .Val(_) -> Ok(true)
@@ -83,14 +83,14 @@ task_policy: fn(row: Task, op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> 
 // change keeps `created_by`. The creator rule: any account may insert a new
 // project that names it as `created_by`, and member_policy then lets it
 // insert itself as the first owner.
-project_policy: fn(row: Project, op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
+project_policy: fn(row: Project, op: db.Op, who: db.Who, store: db.Store) -[DB.Read, State]> Bool db.DBError! {
     account: account_of(who) ?? return Ok(false)
-    if op == db.Op.Insert -> return Ok(row.created_by == account)
+    if op == db.Op.Insert { return Ok(row.created_by == account) }
     if member_of(store, row.id, account) == {
         .Val(member) -> {
-            if op == db.Op.Read -> return Ok(true)
-            if !member.owner -> return Ok(false)
-            if op != db.Op.Update -> return Ok(true)
+            if op == db.Op.Read { return Ok(true) }
+            if !member.owner { return Ok(false) }
+            if op != db.Op.Update { return Ok(true) }
             if projects_in(store).get(row.id) == {
                 .Val(stored) -> Ok(stored.created_by == row.created_by)
                 .None -> Ok(false)
@@ -107,18 +107,18 @@ project_policy: fn(row: Project, op: db.Op, who: db.Who, store: db.Store) -[DB.R
 // create_project the project row is the transaction's earlier write, so the
 // policy sees it. No other account can claim a project, and its creator
 // can't claim it again while it has members.
-first_owner: fn(store: db.Store, row: Member, account: auth.AccountID) -[DB.Read]> Bool db.DBError! {
-    if !row.owner -> return Ok(false)
+first_owner: fn(store: db.Store, row: Member, account: auth.AccountID) -[DB.Read, State]> Bool db.DBError! {
+    if !row.owner { return Ok(false) }
     if projects_in(store).get(row.project) == {
         .Val(found) -> {
-            if found.created_by != account -> return Ok(false)
+            if found.created_by != account { return Ok(false) }
         }
         .None -> return Ok(false)
         .Err(failure) -> return Err(failure)
     }
-    rows: (members_in(store).query() ?? return Err(err)).collect() ?? return Err(db.DBError.Failed("the members do not collect"))
+    rows: (members_in(store).query() !! return Err(err)).collect() !! return Err(db.DBError.Failed("the members do not collect"))
     loop member in rows {
-        if member.project == row.project -> return Ok(false)
+        if member.project == row.project { return Ok(false) }
     }
     Ok(true)
 }
@@ -128,7 +128,7 @@ first_owner: fn(store: db.Store, row: Member, account: auth.AccountID) -[DB.Read
 // delete it (leaving), or insert it as a project's first owner under the
 // creator rule. A Member that rewrites its own row as Owner is refused on
 // the stored row, where it is not an owner.
-member_policy: fn(row: Member, op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
+member_policy: fn(row: Member, op: db.Op, who: db.Who, store: db.Store) -[DB.Read, State]> Bool db.DBError! {
     account: account_of(who) ?? return Ok(false)
     ^member: false
     ^owner: false
@@ -142,9 +142,9 @@ member_policy: fn(row: Member, op: db.Op, who: db.Who, store: db.Store) -[DB.Rea
     }
     own_row: row.account == account
     if op == db.Op.Insert {
-        if owner -> return Ok(true)
-        if !own_row -> return Ok(false)
-        return first_owner(store, row, account)
+        if owner { return Ok(true) }
+        if !own_row { return Ok(false) }
+        return first_owner(store, row, account)!
     }
     Ok(owner || (op == db.Op.Read && member) || (op == db.Op.Delete && own_row))
 }
@@ -171,7 +171,7 @@ remember: fn(store: db.Store) {
 }
 
 tables: fn() -> Tables {
-    ^stores: STORE.guard_edit()
+    stores: STORE.guard_edit()
     store: stores.value.store ?? panic("the store is open")
     Tables{
         store: store.copy(),
@@ -202,7 +202,7 @@ task_wrote: fn(result: Task db.DBError!) -> String {
     }
 }
 
-member_deleted: fn(key: MemberKey) -[DB.Read, DB.Write]> String {
+member_deleted: fn(key: MemberKey) -[DB.Read, DB.Replace, State]> String {
     if tables().members.delete(key) == {
         .Ok(_) -> "ok"
         .Err(failure) -> failure.message()
@@ -213,30 +213,30 @@ member_deleted: fn(key: MemberKey) -[DB.Read, DB.Write]> String {
 // lets the caller insert a project that names it as created_by, and the
 // members policy lets it insert itself as that project's first owner. Either
 // refusal undoes both.
-create_project: fn(id: Int, name: String) -[DB]> String {
+create_project: fn(id: Int, name: String) -[DB, State]> String {
     me: app.maybe_caller() ?? return "no one is signed in"
     crew: tables()
-    transaction: crew.store.begin() ?? return "the transaction did not begin"
-    made: project_wrote(crew.projects.add(Project{id: id, name: name, created_by: me}))
+    transaction: crew.store.begin() !! return "the transaction did not begin"
+    made: project_wrote(crew.projects.add(Project{id: id, name: name.copy(), created_by: me.copy()}))
     owned: member_wrote(crew.members.add(Member{project: id, account: me, owner: true}))
     if made == "ok" && owned == "ok" {
-        transaction.commit() ?? return "the transaction did not commit"
+        transaction.commit() !! return "the transaction did not commit"
         return "ok"
     }
-    transaction.rollback() ?? return "the transaction did not roll back"
+    transaction.rollback() !! return "the transaction did not roll back"
     "project {made}, owner {owned}"
 }
 
 // The caller's projects, each with its number of tasks.
-my_projects: fn() -[DB.Read]> String {
+my_projects: fn() -[DB.Read, State]> String {
     crew: tables()
-    projects: (crew.projects.query() ?? return "unreadable").collect() ?? return "uncollected"
-    tasks: (crew.tasks.query() ?? return "unreadable").collect() ?? return "uncollected"
+    projects: (crew.projects.query() !! return "unreadable").collect() !! return "uncollected"
+    tasks: (crew.tasks.query() !! return "unreadable").collect() !! return "uncollected"
     ^cards: [String]{}
     loop project in projects {
         ^count: 0
         loop task in tasks {
-            if task.project == project.id -> count += 1
+            if task.project == project.id { count += 1 }
         }
         cards.push("{project.name} ({count} open)")
     }
@@ -244,21 +244,21 @@ my_projects: fn() -[DB.Read]> String {
 }
 
 // The caller's tasks whose title holds `words`.
-search: fn(words: String) -[DB.Read]> String {
-    tasks: (tables().tasks.query() ?? return "unreadable").collect() ?? return "uncollected"
+search: fn(words: String) -[DB.Read, State]> String {
+    tasks: (tables().tasks.query() !! return "unreadable").collect() !! return "uncollected"
     ^found: [String]{}
     loop task in tasks {
-        if task.title.contains(words) -> found.push(task.title)
+        if task.title.contains(words) { found.push(task.title) }
     }
     "[{found.join(", ")}]"
 }
 
-members_read: fn(project: Int) -[DB.Read]> String {
-    rows: (tables().members.query() ?? return "unreadable").collect() ?? return "uncollected"
+members_read: fn(project: Int) -[DB.Read, State]> String {
+    rows: (tables().members.query() !! return "unreadable").collect() !! return "uncollected"
     ^names: [String]{}
     loop row in rows {
         if row.project == project {
-            mark: if row.owner -> " (owner)" else -> ""
+            mark: if row.owner { " (owner)" } else { "" }
             names.push("{row.account}{mark}")
         }
     }
@@ -269,23 +269,23 @@ members_read: fn(project: Int) -[DB.Read]> String {
 // project. One read of the members table (`Table.get_many`) loads the member
 // rows of every assignee, so the board runs as many statements whatever the
 // number of members, the policies' included.
-board: fn(project: Int) -[DB.Read]> String {
+board: fn(project: Int) -[DB.Read, State]> String {
     crew: tables()
-    query: crew.tasks.query() ?? return "unreadable"
-    tasks: query.filter(fn(row: Task) { row.project == project }).collect() ?? return "uncollected"
+    query: crew.tasks.query() !! return "unreadable"
+    tasks: query.filter(fn(row: Task) { row.project == project }).collect() !! return "uncollected"
     ^keys: [MemberKey]{}
     loop task in tasks {
         if task.assignee == .Val(account) {
             keys.push(MemberKey{project: project, account: account})
         }
     }
-    assigned: crew.members.get_many(keys) ?? return "unreadable"
+    assigned: crew.members.get_many(keys) !! return "unreadable"
     ^shown: [String]{}
     loop task in tasks {
         ^place: "unassigned"
         loop member in assigned {
             if task.assignee == .Val(account) && account == member.account {
-                place = if member.owner -> "{account}, owner" else -> "{account}"
+                place = if member.owner { "{account}, owner" } else { "{account}" }
             }
         }
         shown.push("{task.title} ({place})")
@@ -303,9 +303,9 @@ board_as_mia: fn(project: Int) -> {shown: String, statements: Int} {
 
 // ben adds `account` to launch as a Member and a task assigned to it.
 join_launch: fn(account: auth.AccountID, task: Int, title: String) -> String {
-    joined: app.as_caller(mia(), fn() { member_wrote(tables().members.add(Member{project: 1, account: account, owner: false})) })
-    if joined != "ok" -> return joined
-    app.as_caller(ben(), fn() { task_wrote(tables().tasks.add(Task{id: task, project: 1, title: title, assignee: Val(account)})) })
+    joined: app.as_caller(mia(), fn() { member_wrote(tables().members.add(Member{project: 1, account: account.copy(), owner: false})) })
+    if joined != "ok" { return joined }
+    app.as_caller(ben(), fn() { task_wrote(tables().tasks.add(Task{id: task, project: 1, title: title.copy(), assignee: Val(account.copy())})) })
 }
 
 step: fn(label: String, outcome: String) { print("{label}: {outcome}") }

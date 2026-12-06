@@ -47,11 +47,11 @@ RunReport: struct {
     sandbox_policy: String,
 
     // No child launched yet.
-    new: fn() -> RunReport Never! {
+    new: fn() -> RunReport {
         RunReport{fetches: [FetchRecord]{}, effects: [String]{}, plan_fingerprint: "", sandbox_class: "non-executing", sandbox_policy: "no child launched"}
     }
 
-    add_effect: fn(^self, name: String) Never! {
+    add_effect: fn(^self, name: String) {
         if self.effects.contains(name) {
             return
         }
@@ -60,7 +60,7 @@ RunReport: struct {
     }
 
     // The first executed child fixes the run's sandbox class and policy.
-    record_sandbox: fn(^self, class: String, policy: String) Never! {
+    record_sandbox: fn(^self, class: String, policy: String) {
         if self.sandbox_class == "non-executing" {
             self.sandbox_class = class.copy()
             self.sandbox_policy = policy.copy()
@@ -72,7 +72,7 @@ RunReport: struct {
 // path `jet inspect audit` uses (audit never executes). The first violation
 // is the error.
 recipe_validate: fn(recipe: BuildRecipe, ctx: RecipeBuildContext) -[FS, Env]> RecipeDiagnostic! {
-    recipe_validate_finite(recipe, "pkg")
+    recipe_validate_finite(recipe, "pkg")!
     loop step in recipe.steps {
         if step == {
             .Fetch(url, sha256) -> {
@@ -83,14 +83,14 @@ recipe_validate: fn(recipe: BuildRecipe, ctx: RecipeBuildContext) -[FS, Env]> Re
                     return Err(RecipeDiagnostic.e1236_invalid_hash(url, sha256))
                 }
             }
-            .Exec(tool, _) -> { recipe_realized_tool(ctx.tools, tool) }
+            .Exec(tool, _) -> { recipe_realized_tool(ctx.tools, tool)! }
             .Install(src, dest) -> {
-                recipe_confined_source(ctx.source_dir, src, false)
-                recipe_confined_dest(ctx.output_root, dest)
+                recipe_confined_source(ctx.source_dir, src, false)!
+                recipe_confined_dest(ctx.output_root, dest)!
             }
             .InstallTree(src, dest) -> {
-                recipe_confined_source(ctx.source_dir, src, true)
-                recipe_confined_dest(ctx.output_root, dest)
+                recipe_confined_source(ctx.source_dir, src, true)!
+                recipe_confined_dest(ctx.output_root, dest)!
             }
         }
     }
@@ -101,7 +101,7 @@ recipe_validate: fn(recipe: BuildRecipe, ctx: RecipeBuildContext) -[FS, Env]> Re
 // capability and environment allowlists are declared on each action so the
 // action key is the complete cache identity.
 recipe_lower_to_plan: fn(recipe: BuildRecipe, package: String, tools: [String:String]) -[FS, Env, Rand]> HermeticBuildPlan RecipeDiagnostic! {
-    recipe_validate_finite(recipe, package)
+    recipe_validate_finite(recipe, package)!
     host: PlatformKey.host()
     ^plan_ctx: HermeticBuildContext.new()
     ^action_handles: [HermeticActionHandle]{}
@@ -125,9 +125,9 @@ recipe_lower_to_plan: fn(recipe: BuildRecipe, package: String, tools: [String:St
                     .with_label("fetch.sha256", sha256)
             }
             .Exec(tool, args) -> {
-                tool_path: recipe_realized_tool(tools, tool)
+                tool_path: recipe_realized_tool(tools, tool)!
                 ^argv: [String]{tool_path}
-                loop arg in args -> argv.push(arg.copy())
+                loop arg in args { argv.push(arg.copy()) }
                 ActionSpec.new(argv)
                     .with_kind(.Compile)
                     .with_inputs([String]{"."})
@@ -141,7 +141,7 @@ recipe_lower_to_plan: fn(recipe: BuildRecipe, package: String, tools: [String:St
             }
             .Install(src, dest) -> ActionSpec.new([String]{"jet-install", src.copy(), dest.copy()})
                 .with_kind(.SourceArchive)
-                .with_inputs([String]{src})
+                .with_inputs([String]{src.copy()})
                 .with_cap(.FS)
                 .with_env("SOURCE_DATE_EPOCH", "0")
                 .with_env_allowlist([String]{"SOURCE_DATE_EPOCH"})
@@ -150,7 +150,7 @@ recipe_lower_to_plan: fn(recipe: BuildRecipe, package: String, tools: [String:St
                 .with_label("install.dest", dest)
             .InstallTree(src, dest) -> ActionSpec.new([String]{"jet-install-tree", src.copy(), dest.copy()})
                 .with_kind(.SourceArchive)
-                .with_inputs([String]{src})
+                .with_inputs([String]{src.copy()})
                 .with_cap(.FS)
                 .with_env("SOURCE_DATE_EPOCH", "0")
                 .with_env_allowlist([String]{"SOURCE_DATE_EPOCH"})
@@ -160,30 +160,30 @@ recipe_lower_to_plan: fn(recipe: BuildRecipe, package: String, tools: [String:St
         }
         ^outputs: [String]{recipe_step_marker(package, index)}
         if step == {
-            .Install(_, dest) -> { outputs.push(recipe_declared_output_path(package, dest)) }
-            .InstallTree(_, dest) -> outputs.push(recipe_declared_output_path(package, dest))
+            .Install(_, dest) -> { outputs.push(recipe_declared_output_path(package, dest)!) }
+            .InstallTree(_, dest) -> outputs.push(recipe_declared_output_path(package, dest)!)
             .Fetch(_, _) | .Exec(_, _) -> {}
         }
         spec = spec.with_outputs(outputs)
-        if index > 0 -> spec = spec.with_inputs([String]{recipe_step_marker(package, index - 1)})
+        if index > 0 { spec = spec.with_inputs([String]{recipe_step_marker(package, index - 1)}) }
         spec = spec
             .with_label("stage.index", "{index}")
             .with_label("stage.bound", "{step_count}")
             .with_label("authority.effect", step.capability())
             .with_label("platform.os", host.os)
             .with_label("platform.arch", host.arch)
-        handle: plan_ctx.action("recipe-{package}-{index}", spec) ?? return Err(RecipeDiagnostic.new("E1238", "recipe step could not lower into BuildPlan", err.debug_text(), "fix the recipe step so it declares a valid action."))
+        handle: plan_ctx.action("recipe-{package}-{index}", spec) !! return Err(RecipeDiagnostic.new("E1238", "recipe step could not lower into BuildPlan", err.debug_text(), "fix the recipe step so it declares a valid action."))
         action_handles.push(handle)
     }
     ^package_spec: TargetSpec.new().with_metadata("profile", "default")
-    loop handle in action_handles -> package_spec = package_spec.with_action(handle)
-    package_target: plan_ctx.add_package(package, package_spec) ?? return Err(RecipeDiagnostic.new("E1238", "recipe package `{package}` could not lower into BuildPlan", err.debug_text(), "choose a unique package name for the recipe target."))
-    plan: plan_ctx.plan_with_default(package_target) ?? return Err(RecipeDiagnostic.new("E1238", "recipe BuildPlan failed validation", err.debug_text(), "resolve duplicate outputs or empty steps before caching."))
+    loop handle in action_handles { package_spec = package_spec.with_action(handle) }
+    package_target: plan_ctx.add_package(package, package_spec) !! return Err(RecipeDiagnostic.new("E1238", "recipe package `{package}` could not lower into BuildPlan", err.debug_text(), "choose a unique package name for the recipe target."))
+    plan: plan_ctx.plan_with_default(package_target) !! return Err(RecipeDiagnostic.new("E1238", "recipe BuildPlan failed validation", err.debug_text(), "resolve duplicate outputs or empty steps before caching."))
     Ok(plan)
 }
 
 // `.jet/recipe/<package>/step-<index>.stamp`.
-recipe_step_marker: fn(package: String, index: Int) -> String Never! {
+recipe_step_marker: fn(package: String, index: Int) -> String {
     ".jet/recipe/{package}/step-{index}.stamp"
 }
 
@@ -200,11 +200,11 @@ recipe_validate_finite: fn(recipe: BuildRecipe, package: String) RecipeDiagnosti
     ^declared: [RecipeDeclaredOutput]{}
     loop index in 0..<recipe.steps.len() {
         target: if recipe.steps[index] == {
-            .Install(_, dest) -> RecipeOutputTarget{dest: dest, is_tree: false}
-            .InstallTree(_, dest) -> RecipeOutputTarget{dest: dest, is_tree: true}
-            .Fetch(_, _) | .Exec(_, _) -> next
+            .Install(_, dest) -> RecipeOutputTarget{dest: dest.copy(), is_tree: false}
+            .InstallTree(_, dest) -> RecipeOutputTarget{dest: dest.copy(), is_tree: true}
+            .Fetch(_, _) | .Exec(_, _) -> skip
         }
-        output: recipe_declared_output_path(package, target.dest)
+        output: recipe_declared_output_path(package, target.dest)!
         if !target.is_tree && output == root {
             return Err(RecipeDiagnostic.e1238_plan("file install at recipe step {index} must declare a file below the output root"))
         }
@@ -245,7 +245,7 @@ recipe_declared_output_path: fn(package: String, dest: String) -> String RecipeD
 }
 
 // Equal paths, or one nested below the other at a separator boundary.
-recipe_output_paths_overlap: fn(left: String, right: String) -> Bool Never! {
+recipe_output_paths_overlap: fn(left: String, right: String) -> Bool {
     recipe_path_within(left, right) || recipe_path_within(right, left)
 }
 
@@ -264,9 +264,9 @@ recipe_plan_fingerprint: fn(plan: HermeticBuildPlan) -> String RecipeDiagnostic!
 // The recipe step indexes in the order the admitted execution model runs
 // them: exactly one action per finite stage, every step exactly once.
 recipe_admitted_step_order: fn(plan: HermeticBuildPlan, step_count: Int) -> [Int] RecipeDiagnostic! {
-    model: plan.execution_model() ?? return Err(RecipeDiagnostic.new("E1238", "recipe action graph is not finite and acyclic", err.debug_text(), "remove cyclic or incomplete stage dependencies before execution."))
+    model: plan.execution_model() !! return Err(RecipeDiagnostic.new("E1238", "recipe action graph is not finite and acyclic", err.debug_text(), "remove cyclic or incomplete stage dependencies before execution."))
     ^seen: [Bool]{}
-    loop _ in 0..<step_count -> seen.push(false)
+    loop _ in 0..<step_count { seen.push(false) }
     ^order: [Int]{}
     loop stage in model.stages {
         if stage.actions.len() != 1 {
@@ -297,12 +297,12 @@ recipe_admitted_step_order: fn(plan: HermeticBuildPlan, step_count: Int) -> [Int
 }
 
 // ASCII digits only.
-recipe_parse_count: fn(text: String) -> Int? Never! {
-    if text == "" -> return None
+recipe_parse_count: fn(text: String) -> Int? {
+    if text == "" { return None }
     loop byte in text.bytes() {
         code: Int{byte}
-        if code < 48 || code > 57 -> return None
+        if code < 48 || code > 57 { return None }
     }
-    parsed: Int.parse(text) ?? return None
+    parsed: Int.parse(text) !! return None
     Val(parsed)
 }

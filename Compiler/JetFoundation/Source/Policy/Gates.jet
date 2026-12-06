@@ -6,15 +6,15 @@ GateSet: struct {
     session_flag: Bool{false},
 }
 
-policy_gate_allows: fn(gates: GateSet, key: PolicyKey) -> Bool Never! {
-    if !gates.allowed.contains(key) -> return false
+policy_gate_allows: fn(gates: GateSet, key: PolicyKey) -> Bool {
+    if !gates.allowed.contains(key) { return false }
     if policy_resolve(key, [policy_invocation_declaration(key)]) == {
         .Ok(_) -> true
         .Err(_) -> false
     }
 }
 
-policy_gate_set_is_empty: fn(gates: GateSet) -> Bool Never! { gates.allowed.is_empty() }
+policy_gate_set_is_empty: fn(gates: GateSet) -> Bool { gates.allowed.is_empty() }
 
 #Error
 PolicyGateParseError: struct {
@@ -34,9 +34,9 @@ policy_gate_parse: fn(spec: String) -> PolicyKey PolicyGateParseError! {
             break
         }
     }
-    if split < 0 -> return Err(PolicyGateParseError{message: "use `--gate name=allow`"})
-    name: (String.from_bytes(raw[0..<split]) ?? "").trim()
-    value: (String.from_bytes(raw[split + 1..<raw.len()]) ?? "").trim()
+    if split < 0 { return Err(PolicyGateParseError{message: "use `--gate name=allow`"}) }
+    name: (String.from_bytes(raw[0..<split]) !! panic("policy_gate_parse: a cut at an ASCII delimiter of UTF-8 text is UTF-8")).trim()
+    value: (String.from_bytes(raw[split + 1..<raw.len()]) !! panic("policy_gate_parse: a cut at an ASCII delimiter of UTF-8 text is UTF-8")).trim()
     key: policy_key_parse(name) ?? return Err(PolicyGateParseError{message: "`{name}` is not an audited gate"})
     if key == PolicyKey.Impure {
         return Err(PolicyGateParseError{message: "reaching the host while compiling is the expert effect `Meta.Host`, which the main package holds by naming it in its `authority: {{ allow: [...] }}` row"})
@@ -51,38 +51,37 @@ policy_gate_parse: fn(spec: String) -> PolicyKey PolicyGateParseError! {
     Ok(key)
 }
 
-policy_invocation_declaration: fn(key: PolicyKey) -> PolicyDeclaration Never! {
+policy_invocation_declaration: fn(key: PolicyKey) -> PolicyDeclaration {
     PolicyDeclaration{key: key, value: PolicyValue.Allow, scope: PolicyScope.Block, span: Span{start: 0, end: 0}, target: None, source: "<invocation>"}
 }
 
 // The `.Forbid` of `key` on the outermost rung (the first written there)
 // refuses its gate, whatever an inner rung or an invocation allowance says;
 // None when no declaration forbids it.
-policy_gate_forbidding: fn(key: PolicyKey, declarations: [PolicyDeclaration]) -> PolicyDeclaration? Never! {
+policy_gate_forbidding: fn(key: PolicyKey, declarations: [PolicyDeclaration]) -> PolicyDeclaration? {
     ^selected: PolicyDeclaration?{None}
     loop declaration in declarations {
-        if declaration.key != key || declaration.value != PolicyValue.Forbid -> next
+        if declaration.key != key || declaration.value != PolicyValue.Forbid { skip }
         if selected == .Val(outer) {
-            if policy_scope_rank(outer.scope) <= policy_scope_rank(declaration.scope) -> next
+            if policy_scope_rank(outer.scope) <= policy_scope_rank(declaration.scope) { skip }
         }
-        selected = Val(declaration)
+        selected = Val(declaration.copy())
     }
     selected
 }
 
 policy_resolve_with_gates: fn(key: PolicyKey, declarations: [PolicyDeclaration], gates: GateSet) -> EffectivePolicy? PolicyError! {
-    effective: policy_resolve(key, declarations)
+    effective: policy_resolve(key, declarations)!
     if gates.allowed.contains(key) {
         ^chain: declarations
         chain.push(policy_invocation_declaration(key))
-        _: policy_resolve(key, chain)
+        _: policy_resolve(key, chain)!
     }
     Ok(effective)
 }
 
-policy_default_gate_value: fn(key: PolicyKey) -> PolicyValue Never! {
-    if key == PolicyKey.Unsafe -> return PolicyValue.Default
-    if policy_key_is_audited_gate(key) -> return PolicyValue.GateOnly
-    if key == PolicyKey.Sentries -> return PolicyValue.On
+policy_default_gate_value: fn(key: PolicyKey) -> PolicyValue {
+    if key == PolicyKey.Unsafe { return PolicyValue.Default }
+    if policy_key_is_audited_gate(key) { return PolicyValue.GateOnly }
     PolicyValue.Enabled
 }

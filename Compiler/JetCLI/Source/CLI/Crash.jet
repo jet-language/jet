@@ -8,7 +8,8 @@
 // and prints the report a dev build of the program prints (report.S), from
 // the side file's location table (JetBackend Image/Jetline.jet). A stop's
 // report gives its callers the same way (JetRuntime Fault.jet
-// trace_release_callers), and this names the one its `-->` line stands at.
+// trace_release_callers): this names the one its `-->` line stands at, and
+// the `Backtrace:` frames of its `backtrace: full` walk.
 // The text before, between and after the reports passes through.
 use {
     cli_files: core.files
@@ -28,13 +29,20 @@ JET_CLI_CRASH_CALLERS: "Callers:"
 
 JET_CLI_CRASH_CALLERS_IN: "Callers with function:"
 
+// The line after a stop's `Build` line when its `backtrace: full` callers
+// follow; `, continued` when its inlined callers already wrote the
+// `Backtrace:` header.
+JET_CLI_CRASH_BACKTRACE: "Backtrace callers:"
+
+JET_CLI_CRASH_BACKTRACE_CONTINUED: "Backtrace callers, continued:"
+
 JET_CLI_CRASH_FRAME: "  0x"
 
-jet_cli_crash: fn(args: [String], color: Bool) -[FS, Env, IO]> JetCLIPlan Never! {
+jet_cli_crash: fn(args: [String], color: Bool) -[FS, Env, IO]> JetCLIPlan {
     if args.len() > 1 {
         return jet_cli_fail("E2104", "`jet crash` takes no arguments, but got `{args[1]}`", jet_cli_why("E2104"), "Pipe the report in instead: `jet crash < report.txt`.", color, JET_DRIVER_EXIT_USAGE)
     }
-    text: cli_term.read_all_input() ?? return jet_cli_fail("E2105", "failed to read from stdin", jet_cli_why("E2105"), "correct the named problem, then run the command again", color, JET_DRIVER_EXIT_USAGE)
+    text: cli_term.read_all_input() !! return jet_cli_fail("E2105", "failed to read from stdin", jet_cli_why("E2105"), "correct the named problem, then run the command again", color, JET_DRIVER_EXIT_USAGE)
     lines: text.split("\n").to_list()
     ^build: -1
     loop k in 1..<lines.len() {
@@ -50,7 +58,7 @@ jet_cli_crash: fn(args: [String], color: Bool) -[FS, Env, IO]> JetCLIPlan Never!
     id: jet_cli_crash_build_id(lines[build]) ?? ""
     store: ".jet/symbols/.build-id/{id.slice(0, 2)}/{id.slice(2, id.len())}.debug"
     side: jet_cli_crash_side(store) ?? return jet_cli_crash_missing(id, color)
-    bytes: cli_files.read_bytes(side) ?? return jet_cli_fail("E2105", "couldn't read the debug info `{side}`: {err}", jet_cli_why("E2105"), "check that the file is readable, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
+    bytes: cli_files.read_bytes(side) !! return jet_cli_fail("E2105", "couldn't read the debug info `{side}`: {err:Debug}", jet_cli_why("E2105"), "check that the file is readable, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
     // The program's functions, as the dev build's report finds them: the
     // runtime's are routines (x64_jetline_program).
     read: x64_jetline_read(bytes) ?? return jet_cli_fail("E2105", "the debug info `{side}` has no `.debug_jetline` location table", jet_cli_why("E2105"), "rebuild the program with `jet build --release` to save its debug info again", color, JET_DRIVER_EXIT_USER_ERROR)
@@ -59,14 +67,18 @@ jet_cli_crash: fn(args: [String], color: Bool) -[FS, Env, IO]> JetCLIPlan Never!
     ^at: 0
     loop at < lines.len() {
         if at == 0 || jet_cli_crash_build_id(lines[at]) == .None {
-            out.push(lines[at])
+            out.push(lines[at].copy())
             at += 1
-            next
+            skip
         }
-        label: if at + 1 < lines.len() -> lines[at + 1] else -> ""
+        label: if at + 1 < lines.len() { lines[at + 1].copy() } else { "" }
         if label == JET_CLI_CRASH_CALLERS || label == JET_CLI_CRASH_CALLERS_IN {
-            at = jet_cli_crash_callers(lines, at + 1, table, out)
-            next
+            at = jet_cli_crash_callers(lines, at + 1, table, ^out)
+            skip
+        }
+        if label == JET_CLI_CRASH_BACKTRACE || label == JET_CLI_CRASH_BACKTRACE_CONTINUED {
+            at = jet_cli_crash_backtrace(lines, at + 1, table, ^out)
+            skip
         }
         // A fault's frames: its backtrace's addresses, the first the
         // faulting instruction, the rest return addresses.
@@ -83,8 +95,9 @@ jet_cli_crash: fn(args: [String], color: Bool) -[FS, Env, IO]> JetCLIPlan Never!
                 at += 1
             }
         }
-        report: if head.starts_with(jet_cli_crash_stop_head()) -> jet_cli_crash_stop(head, addresses, table) else -> jet_cli_crash_fault(head, backtrace, addresses, table)
-        out.push(report.slice(0, report.len() - 1))
+        ^report: if head.starts_with(jet_cli_crash_stop_head()) { jet_cli_crash_stop(head, addresses, table) } else { jet_cli_crash_fault(head, backtrace, addresses, table) }
+        report = report.slice(0, report.len() - 1)
+        out.push(report)
     }
     jet_cli_done(out.join("\n"), "", JET_DRIVER_EXIT_OK)
 }
@@ -97,69 +110,112 @@ jet_cli_crash: fn(args: [String], color: Bool) -[FS, Env, IO]> JetCLIPlan Never!
 // Core site it fell back to. With no such caller the fallback stays, as it
 // does in a dev build's report. Returns the index of the first line it
 // leaves.
-jet_cli_crash_callers: fn(lines: [String], at: Int, table: X64Jetline, out: ^[String]) -> Int Never! {
+jet_cli_crash_callers: fn(lines: [String], at: Int, table: X64Jetline, out: ^[String]) -> Int {
     with_function: lines[at] == JET_CLI_CRASH_CALLERS_IN
     ^next_line: at + 1
     ^named: String?{None}
     loop next_line < lines.len() {
         address: jet_cli_crash_frame(lines[next_line]) ?? break
         next_line += 1
-        if named != .None -> next
+        if named != .None { skip }
         found: x64_jetline_find(table, address - 1)
-        if found < 0 -> next
+        if found < 0 { skip }
         function: table.functions[found]
-        if function.file == "" || function.file.starts_with("<corelib>/") -> next
-        line: if x64_jetline_place(table, function, address - 1) == .Val(row) -> row.line else -> 0
-        named = Val(if with_function && function.name != "" -> "  --> {function.file}:{line} in {function.name}" else -> "  --> {function.file}:{line}")
+        if function.file == "" || function.file.starts_with("<corelib>/") { skip }
+        line: if x64_jetline_place(table, function, address - 1) == .Val(row) { row.line } else { 0 }
+        named = Val(if with_function && function.name != "" { "  --> {function.file}:{line} in {function.name}" } else { "  --> {function.file}:{line}" })
     }
     found: named ?? return next_line
     out.push(found)
-    loop next_line < lines.len() && jet_cli_crash_site_line(lines[next_line]) -> next_line += 1
+    loop next_line < lines.len() && jet_cli_crash_site_line(lines[next_line]) { next_line += 1 }
     next_line
+}
+
+// A stop's `backtrace: full` callers, the label at line `at`
+// (JET_CLI_CRASH_BACKTRACE or JET_CLI_CRASH_BACKTRACE_CONTINUED) and the
+// return addresses after it, in place of them: the `Backtrace:` lines a dev
+// build's walk writes (JetRuntime Trap.jet trap_backtrace_frame). Frames
+// in Core or the runtime write nothing; the innermost other frame is the
+// stop's own, already reported, and is skipped even when synthetic; later
+// synthetic frames (jet_cli_crash_synthetic) write nothing. The header comes
+// before the first frame written, unless the label says it is written.
+// Returns the index of the first line it leaves.
+jet_cli_crash_backtrace: fn(lines: [String], at: Int, table: X64Jetline, out: ^[String]) -> Int {
+    ^header: lines[at] == JET_CLI_CRASH_BACKTRACE_CONTINUED
+    ^own_frame: true
+    ^next_line: at + 1
+    loop next_line < lines.len() {
+        address: jet_cli_crash_frame(lines[next_line]) ?? break
+        next_line += 1
+        found: x64_jetline_find(table, address - 1)
+        if found < 0 { skip }
+        function: table.functions[found]
+        if function.file == "" || function.file.starts_with("<corelib>/") { skip }
+        if own_frame {
+            own_frame = false
+            skip
+        }
+        if jet_cli_crash_synthetic(function.name) { skip }
+        if !header {
+            out.push("Backtrace:")
+            header = true
+        }
+        line: if x64_jetline_place(table, function, address - 1) == .Val(row) { row.line } else { 0 }
+        out.push("  {function.name} at {function.file}:{line}")
+    }
+    next_line
+}
+
+// Whether `name` is a frame user backtraces omit, as JetRuntime Trap.jet
+// trap_synthetic_frame decides: the compiler's `entry`, a generated
+// `__jet_*` wrapper, a `test.*` harness frame or an anonymous
+// `*.lambda@*` wrapper.
+jet_cli_crash_synthetic: fn(name: String) -> Bool {
+    name == "entry" || name.starts_with("__jet_") || name.starts_with("test.") || name.contains(".lambda@")
 }
 
 // A line of the Core site a stop's report falls back to: its `-->` line,
 // or a gutter line of its source and caret.
-jet_cli_crash_site_line: fn(line: String) -> Bool Never! {
-    if line.starts_with("  --> ") -> return true
+jet_cli_crash_site_line: fn(line: String) -> Bool {
+    if line.starts_with("  --> ") { return true }
     trimmed: line.trim_start()
-    if trimmed.starts_with("|") -> return true
+    if trimmed.starts_with("|") { return true }
     ^digits: 0
     loop byte in trimmed.bytes() {
         digit: Int{byte}
-        if digit < 48 || digit > 57 -> break
+        if digit < 48 || digit > 57 { break }
         digits += 1
     }
-    digits > 0 && trimmed.slice(digits, trimmed.len()).starts_with(" |")
+    digits > 0 && trimmed.copy().slice(digits, trimmed.len()).starts_with(" |")
 }
 
-jet_cli_crash_missing: fn(id: String, color: Bool) -> JetCLIPlan Never! {
+jet_cli_crash_missing: fn(id: String, color: Bool) -> JetCLIPlan {
     row: diagnostic_registry_row("E2115") ?? panic("E2115 is not registered")
     jet_cli_fail("E2115", row.what.replace("{{build}}", id), row.why, row.fix, color, JET_DRIVER_EXIT_USER_ERROR)
 }
 
 // The address of a backtrace line, `  0x<hex>`.
-jet_cli_crash_frame: fn(line: String) -> Int? Never! {
-    if !line.starts_with(JET_CLI_CRASH_FRAME) -> return None
+jet_cli_crash_frame: fn(line: String) -> Int? {
+    if !line.starts_with(JET_CLI_CRASH_FRAME) { return None }
     jet_cli_crash_hex(line.slice(JET_CLI_CRASH_FRAME.len(), line.len()))
 }
 
 // The build id of a `Build <id> (names and lines: jet crash)` line: 40
 // lowercase hex digits.
-jet_cli_crash_build_id: fn(line: String) -> String? Never! {
-    if !line.starts_with(JET_CLI_CRASH_BUILD) || !line.ends_with(JET_CLI_CRASH_NAMES) -> return None
+jet_cli_crash_build_id: fn(line: String) -> String? {
+    if !line.starts_with(JET_CLI_CRASH_BUILD) || !line.ends_with(JET_CLI_CRASH_NAMES) { return None }
     id: line.slice(JET_CLI_CRASH_BUILD.len(), line.len() - JET_CLI_CRASH_NAMES.len())
-    if id.len() != 40 -> return None
+    if id.len() != 40 { return None }
     loop byte in id.bytes() {
         digit: Int{byte}
-        if !(digit >= 48 && digit <= 57) && !(digit >= 97 && digit <= 102) -> return None
+        if !(digit >= 48 && digit <= 57) && !(digit >= 97 && digit <= 102) { return None }
     }
     Val(id)
 }
 
 // The value of lowercase hex digits; None for any other text.
-jet_cli_crash_hex: fn(text: String) -> Int? Never! {
-    if text.len() == 0 || text.len() > 16 -> return None
+jet_cli_crash_hex: fn(text: String) -> Int? {
+    if text.len() == 0 || text.len() > 16 { return None }
     ^value: 0
     loop byte in text.bytes() {
         digit: Int{byte}
@@ -174,17 +230,17 @@ jet_cli_crash_hex: fn(text: String) -> Int? Never! {
 
 // `store` under the working directory or the nearest directory above it
 // that has it.
-jet_cli_crash_side: fn(store: String) -[FS, Env]> String? Never! {
-    ^current: cli_files.cwd() ?? "."
+jet_cli_crash_side: fn(store: String) -[FS, Env]> String? {
+    ^current: cli_files.cwd() !! "."
     loop {
         path: jet_cli_entry_join(current, store)
-        if cli_files.is_file(path) -> return Val(path)
+        if cli_files.is_file(path) { return Val(path) }
         current = jet_cli_parent(current) ?? return None
     }
 }
 
 // The E3012 row's What, for the function `name`.
-jet_cli_crash_stop_what: fn(name: String) -> String Never! {
+jet_cli_crash_stop_what: fn(name: String) -> String {
     row: diagnostic_registry_row("E3012") ?? panic("E3012 is not registered")
     if !row.what.ends_with(" in `{{fn_name}}`") {
         panic("E3012's What no longer ends in its function")
@@ -193,7 +249,7 @@ jet_cli_crash_stop_what: fn(name: String) -> String Never! {
 }
 
 // The first words of every E3012 stop: the row's What before its function.
-jet_cli_crash_stop_head: fn() -> String Never! {
+jet_cli_crash_stop_head: fn() -> String {
     with_name: jet_cli_crash_stop_what("")
     diagnostic_stop_line("E3012", with_name.slice(0, with_name.len() - " in ``".len()))
 }
@@ -202,19 +258,19 @@ jet_cli_crash_stop_head: fn() -> String Never! {
 // instruction or else at the nearest named caller, with its declaration
 // and that source line. Unnamed, or with no backtrace (`fault_report:
 // off`), the release line is the dev line.
-jet_cli_crash_stop: fn(head: String, addresses: [Int], table: X64Jetline) -[FS]> String Never! {
+jet_cli_crash_stop: fn(head: String, addresses: [Int], table: X64Jetline) -[FS]> String {
     footer: diagnostic_stop_footer("E3012")
     ^found: -1
     loop (k, address) in addresses {
-        found = x64_jetline_find(table, if k == 0 -> address else -> address - 1)
-        if found >= 0 -> break
+        found = x64_jetline_find(table, if k == 0 { address } else { address - 1 })
+        if found >= 0 { break }
     }
-    if found < 0 -> return "{head}\n{footer}"
+    if found < 0 { return "{head}\n{footer}" }
     function: table.functions[found]
     ^out: "{diagnostic_stop_line("E3012", jet_cli_crash_stop_what(function.name))}\n  --> {function.file}:{function.decl} in {function.name}\n"
     if jet_cli_crash_source(function) == .Val(source) {
         gutter: " ".repeat("{function.decl}".len() + 3)
-        out = "{out}{gutter}|\n{function.decl} | {source}\n{gutter}| ^\n"
+        out = "{out}{gutter}|\n  {function.decl} | {source}\n{gutter}| ^\n"
     }
     "{out}{footer}"
 }
@@ -222,15 +278,15 @@ jet_cli_crash_stop: fn(head: String, addresses: [Int], table: X64Jetline) -[FS]>
 // report.S's signal report: the first line, then, with a backtrace, the
 // faulting instruction's frame and the named callers, each at the row of
 // its call (a call row too, as report.S `line` reads it).
-jet_cli_crash_fault: fn(head: String, backtrace: Bool, addresses: [Int], table: X64Jetline) -> String Never! {
-    if !backtrace -> return "{head}\n"
+jet_cli_crash_fault: fn(head: String, backtrace: Bool, addresses: [Int], table: X64Jetline) -> String {
+    if !backtrace { return "{head}\n" }
     ^out: "{head}\nBacktrace:\n"
     loop (k, address) in addresses {
-        pc: if k == 0 -> address else -> address - 1
+        pc: if k == 0 { address } else { address - 1 }
         found: x64_jetline_find(table, pc)
         if found < 0 {
-            if k == 0 -> out = "{out}  ??\n"
-            next
+            if k == 0 { out = "{out}  ??\n" }
+            skip
         }
         function: table.functions[found]
         if {
@@ -246,29 +302,29 @@ jet_cli_crash_fault: fn(head: String, backtrace: Bool, addresses: [Int], table: 
 // `function`'s declaration line in its source file (the file under the
 // compilation directory, else as written), without trailing blanks; None
 // when it can't be read.
-jet_cli_crash_source: fn(function: X64JetlineFunction) -[FS]> String? Never! {
-    if function.decl < 1 -> return None
-    full: if function.file.starts_with("/") || function.dir == "" || function.dir == "." -> function.file else -> "{function.dir}/{function.file}"
+jet_cli_crash_source: fn(function: X64JetlineFunction) -[FS]> String? {
+    if function.decl < 1 { return None }
+    full: if function.file.starts_with("/") || function.dir == "" || function.dir == "." { function.file.copy() } else { "{function.dir}/{function.file}" }
     ^found: jet_cli_crash_bytes(full)
-    if found == .None -> found = jet_cli_crash_bytes(function.file)
+    if found == .None { found = jet_cli_crash_bytes(function.file) }
     bytes: found ?? return None
     ^start: 0
     ^line: 1
     loop line < function.decl {
-        loop start < bytes.len() && (Int{bytes[start]}) != 10 -> start += 1
-        if start >= bytes.len() -> return None
+        loop start < bytes.len() && (Int{bytes[start]}) != 10 { start += 1 }
+        if start >= bytes.len() { return None }
         start += 1
         line += 1
     }
-    if start >= bytes.len() -> return None
+    if start >= bytes.len() { return None }
     ^end: start
-    loop end < bytes.len() && (Int{bytes[end]}) != 10 -> end += 1
-    loop end > start && jet_cli_crash_blank(Int{bytes[end - 1]}) -> end -= 1
-    Val(String.from_bytes(bytes[start..<end]) ?? return None)
+    loop end < bytes.len() && (Int{bytes[end]}) != 10 { end += 1 }
+    loop end > start && jet_cli_crash_blank(Int{bytes[end - 1]}) { end -= 1 }
+    Val(String.from_bytes(bytes[start..<end]) !! return None)
 }
 
-jet_cli_crash_blank: fn(byte: Int) -> Bool Never! { byte == 32 || byte == 9 || byte == 13 }
+jet_cli_crash_blank: fn(byte: Int) -> Bool { byte == 32 || byte == 9 || byte == 13 }
 
-jet_cli_crash_bytes: fn(path: String) -[FS]> [U8]? Never! {
-    Val(cli_files.read_bytes(path) ?? return None)
+jet_cli_crash_bytes: fn(path: String) -[FS]> [U8]? {
+    Val(cli_files.read_bytes(path) !! return None)
 }

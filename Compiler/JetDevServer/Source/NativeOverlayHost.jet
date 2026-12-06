@@ -10,7 +10,7 @@ JetDevtoolsNativeColor: struct {
     blue: Int,
     alpha: Int,
 
-    new: fn(red: Int, green: Int, blue: Int, alpha: Int) -> JetDevtoolsNativeColor Never! {
+    new: fn(red: Int, green: Int, blue: Int, alpha: Int) -> JetDevtoolsNativeColor {
         JetDevtoolsNativeColor{red: red, green: green, blue: blue, alpha: alpha}
     }
 }
@@ -30,11 +30,11 @@ JetDevtoolsNativeInput: enum {
 }
 
 JetDevtoolsNativeHost: trait {
-    on_event: fn(^self, session_id: String, event: JetDevtoolsEvent),
-    on_window_open: fn(^self, window: JetDevtoolsNativeWindow),
+    on_event: fn(^self, session_id: String, event: JetDevtoolsEvent) Err!,
+    on_window_open: fn(^self, window: JetDevtoolsNativeWindow) Err!,
     on_window_close: fn(^self, session_id: String),
     on_input: fn(^self, session_id: String, input: JetDevtoolsNativeInput) -> Bool,
-    on_frame_begin: fn(^self, frame: JetDevtoolsNativeFrame) -> [JetDevtoolsNativeDrawCommand],
+    on_frame_begin: fn(^self, frame: JetDevtoolsNativeFrame) -> [JetDevtoolsNativeDrawCommand] Err!,
     on_draw: fn(^self, session_id: String, command: JetDevtoolsNativeDrawCommand),
     on_frame_end: fn(^self, session_id: String),
 }
@@ -56,12 +56,12 @@ NativeOverlayHostError: struct {
     message: String,
 
     impl Display {
-        display: fn(self) -> String { self.message }
+        display: fn(self) -> String { self.message.copy() }
     }
 }
 
-native_overlay_error: fn(message: String) -> NativeOverlayHostError Never! {
-    NativeOverlayHostError{message: message}
+native_overlay_error: fn(message: String) -> NativeOverlayHostError {
+    NativeOverlayHostError{message: message.copy()}
 }
 
 // Projects an action's required NativeOverlayGrant; never grants or executes an action.
@@ -77,33 +77,33 @@ NativeOverlayNode: struct {
     children: [NativeOverlayNode],
     action: NativeOverlayAction?,
 
-    new: fn(id: String, kind: DevtoolsNodeKind, label: String) -> NativeOverlayNode Never! {
-        NativeOverlayNode{id: id, kind: kind, label: label, value: None, status: None, children: [NativeOverlayNode]{}, action: None}
+    new: fn(id: String, kind: DevtoolsNodeKind, label: String) -> NativeOverlayNode {
+        NativeOverlayNode{id: id.copy(), kind: kind, label: label.copy(), value: None, status: None, children: [NativeOverlayNode]{}, action: None}
     }
 
-    text: fn(id: String, label: String) -> NativeOverlayNode Never! {
+    text: fn(id: String, label: String) -> NativeOverlayNode {
         NativeOverlayNode.new(id, .Text, label)
     }
 
-    with_value: fn(self, value: String) -> NativeOverlayNode Never! {
+    with_value: fn(self, value: String) -> NativeOverlayNode {
         ^node: self
         node.value = Val(value)
         node
     }
 
-    with_status: fn(self, status: String) -> NativeOverlayNode Never! {
+    with_status: fn(self, status: String) -> NativeOverlayNode {
         ^node: self
         node.status = Val(status)
         node
     }
 
-    with_children: fn(self, children: [NativeOverlayNode]) -> NativeOverlayNode Never! {
+    with_children: fn(self, children: [NativeOverlayNode]) -> NativeOverlayNode {
         ^node: self
-        node.children = children
+        node.children = children.copy()
         node
     }
 
-    with_action: fn(self, action: NativeOverlayAction) -> NativeOverlayNode Never! {
+    with_action: fn(self, action: NativeOverlayAction) -> NativeOverlayNode {
         ^node: self
         node.action = Val(action)
         node
@@ -113,8 +113,8 @@ NativeOverlayNode: struct {
         if depth > MAX_OVERLAY_DEPTH {
             return Err(native_overlay_error("native overlay node tree exceeds its depth budget"))
         }
-        validate_overlay_text(self.id, "native overlay node id", false)
-        validate_overlay_text(self.label, "native overlay node label", false)
+        validate_overlay_text(self.id, "native overlay node id", false)!
+        validate_overlay_text(self.label, "native overlay node label", false)!
         if ids.get(self.id) != None {
             return Err(native_overlay_error("native overlay node id `{self.id}` is duplicated"))
         }
@@ -124,20 +124,23 @@ NativeOverlayNode: struct {
             return Err(native_overlay_error("native overlay frame exceeds its node budget"))
         }
         if self.value == .Val(value) {
-            validate_overlay_text(value, "native overlay node value", true)
+            validate_overlay_text(value, "native overlay node value", true)!
         }
         if self.status == .Val(status) {
-            validate_overlay_text(status, "native overlay node status", true)
+            validate_overlay_text(status, "native overlay node status", true)!
         }
-        if self.action == .Val(action) {
-            if self.kind != .Action {
-                return Err(native_overlay_error("native overlay node `{self.id}` carries an action but is not an action node"))
+        if {
+            self.action == .Val(action) -> {
+                if self.kind != .Action {
+                    return Err(native_overlay_error("native overlay node `{self.id}` carries an action but is not an action node"))
+                }
+                validate_overlay_text(action.action_id, "native overlay action id", false)!
             }
-            validate_overlay_text(action.action_id, "native overlay action id", false)
-        } else if self.kind == .Action {
-            return Err(native_overlay_error("native overlay action node `{self.id}` has no typed action"))
+            self.kind == .Action -> {
+                return Err(native_overlay_error("native overlay action node `{self.id}` has no typed action"))
+            }
         }
-        loop child in self.children -> child.validate(depth + 1, count, ids)
+        loop child in self.children { child.validate(depth + 1, ^count, ^ids)! }
     }
 }
 
@@ -149,16 +152,16 @@ NativeOverlayPanelFact: struct {
     status: String,
     nodes: [NativeOverlayNode],
 
-    new: fn(panel_id: String, title: String, freshness: Int, status: String, nodes: [NativeOverlayNode]) -> NativeOverlayPanelFact Never! {
-        NativeOverlayPanelFact{panel_id: panel_id, title: title, freshness: freshness, status: status, nodes: nodes}
+    new: fn(panel_id: String, title: String, freshness: Int, status: String, nodes: [NativeOverlayNode]) -> NativeOverlayPanelFact {
+        NativeOverlayPanelFact{panel_id: panel_id.copy(), title: title.copy(), freshness: freshness, status: status.copy(), nodes: nodes.copy()}
     }
 
     validate: fn(self, count: ^Int) NativeOverlayHostError! {
-        validate_overlay_text(self.panel_id, "native overlay panel id", false)
-        validate_overlay_text(self.title, "native overlay panel title", false)
-        validate_overlay_text(self.status, "native overlay panel status", true)
+        validate_overlay_text(self.panel_id, "native overlay panel id", false)!
+        validate_overlay_text(self.title, "native overlay panel title", false)!
+        validate_overlay_text(self.status, "native overlay panel status", true)!
         ^ids: [String:Bool]{}
-        loop node in self.nodes -> node.validate(0, count, ids)
+        loop node in self.nodes { node.validate(0, ^count, ^ids)! }
     }
 }
 
@@ -170,11 +173,11 @@ NativeOverlayEvent: struct {
     observed_at_ms: Int,
     panels: [NativeOverlayPanelFact],
 
-    new: fn(protocol: String, session_id: String, revision: String, sequence: Int, observed_at_ms: Int, panels: [NativeOverlayPanelFact]) -> NativeOverlayEvent Never! {
-        NativeOverlayEvent{protocol: protocol, session_id: session_id, revision: revision, sequence: sequence, observed_at_ms: observed_at_ms, panels: panels}
+    new: fn(protocol: String, session_id: String, revision: String, sequence: Int, observed_at_ms: Int, panels: [NativeOverlayPanelFact]) -> NativeOverlayEvent {
+        NativeOverlayEvent{protocol: protocol.copy(), session_id: session_id.copy(), revision: revision.copy(), sequence: sequence, observed_at_ms: observed_at_ms, panels: panels.copy()}
     }
 
-    current: fn(session_id: String, revision: String, sequence: Int, observed_at_ms: Int, panels: [NativeOverlayPanelFact]) -> NativeOverlayEvent Never! {
+    current: fn(session_id: String, revision: String, sequence: Int, observed_at_ms: Int, panels: [NativeOverlayPanelFact]) -> NativeOverlayEvent {
         NativeOverlayEvent.new(JET_DEVTOOLS_PROTOCOL, session_id, revision, sequence, observed_at_ms, panels)
     }
 
@@ -182,7 +185,7 @@ NativeOverlayEvent: struct {
         if self.protocol != JET_DEVTOOLS_PROTOCOL {
             return Err(native_overlay_error("native overlay protocol must be `{JET_DEVTOOLS_PROTOCOL}`"))
         }
-        validate_overlay_text(self.revision, "native overlay revision", false)
+        validate_overlay_text(self.revision, "native overlay revision", false)!
         if self.sequence <= 0 {
             return Err(native_overlay_error("native overlay event sequence must be greater than zero"))
         }
@@ -196,7 +199,7 @@ NativeOverlayEvent: struct {
                 return Err(native_overlay_error("native overlay event repeats panel `{panel.panel_id}`"))
             }
             panel_ids[panel.panel_id] = true
-            panel.validate(count)
+            panel.validate(^count)!
         }
     }
 }
@@ -209,7 +212,7 @@ NativeOverlayViewport: struct {
 
     new: fn(width: Int, height: Int, scale_milli: Int) -> NativeOverlayViewport NativeOverlayHostError! {
         viewport: NativeOverlayViewport{width: width, height: height, scale_milli: scale_milli}
-        viewport.validate()
+        viewport.validate()!
         viewport
     }
 
@@ -240,8 +243,8 @@ NativeOverlayViewport: struct {
     // The logical extent at this scale, rounded up, at least 1 and at most `available`.
     scaled_extent: fn(self, logical: Int, available: Int) -> Int {
         scaled: (logical * self.scale_milli + 999) /% 1000
-        if scaled < 1 -> return 1
-        if scaled > available -> return available
+        if scaled < 1 { return 1 }
+        if scaled > available { return available }
         scaled
     }
 }
@@ -295,20 +298,20 @@ NativeOverlayFrame: struct {
 
     node_count: fn(self) -> Int {
         ^total: 0
-        loop panel in self.panels -> total += overlay_panel_node_count(panel)
+        loop panel in self.panels { total += overlay_panel_node_count(panel) }
         total
     }
 }
 
 overlay_node_count: fn(node: NativeOverlayNode) -> Int {
     ^total: 1
-    loop child in node.children -> total += overlay_node_count(child)
+    loop child in node.children { total += overlay_node_count(child) }
     total
 }
 
 overlay_panel_node_count: fn(panel: NativeOverlayPanelFact) -> Int {
     ^total: 0
-    loop node in panel.nodes -> total += overlay_node_count(node)
+    loop node in panel.nodes { total += overlay_node_count(node) }
     total
 }
 
@@ -331,12 +334,12 @@ NativeOverlayHost: struct {
     // One real game-backend draw callback, bounded independently of frame history.
     last_native_draw: JetDevtoolsNativeDrawCommand?,
 
-    new: fn() -> NativeOverlayHost Never! {
+    new: fn() -> NativeOverlayHost {
         NativeOverlayHost.with_viewport(NATIVE_OVERLAY_DEFAULT_VIEWPORT)
     }
 
-    with_viewport: fn(viewport: NativeOverlayViewport) -> NativeOverlayHost Never! {
-        _: viewport.validate() ?? panic("invalid native overlay viewport: {err.message}")
+    with_viewport: fn(viewport: NativeOverlayViewport) -> NativeOverlayHost {
+        _: viewport.validate() !! panic("invalid native overlay viewport: {err.message}")
         NativeOverlayHost{
             state: NativeOverlayState{open: false, dock: .Floating, focused: false},
             viewport: viewport,
@@ -357,7 +360,11 @@ NativeOverlayHost: struct {
     }
 
     set_frame_capacity: fn(^self, capacity: Int) {
-        self.max_frames = if capacity < 1 -> 1 else if capacity > MAX_OVERLAY_FRAMES -> MAX_OVERLAY_FRAMES else -> capacity
+        self.max_frames = if {
+            capacity < 1 -> { 1 }
+            capacity > MAX_OVERLAY_FRAMES -> { MAX_OVERLAY_FRAMES }
+            else -> { capacity }
+        }
     }
 
     set_release_build: fn(^self, release_build: Bool) {
@@ -384,11 +391,11 @@ NativeOverlayHost: struct {
     }
 
     available_panels_for: fn(self, grants: [JetDevtoolsPanelCapability]) -> [JetDevtoolsPanelAvailability] {
-        panel_availability(.NativeOverlay, if self.release_build -> [JetDevtoolsPanelCapability]{} else -> grants)
+        panel_availability(.NativeOverlay, if self.release_build { [JetDevtoolsPanelCapability]{} } else { grants })
     }
 
     set_viewport: fn(^self, viewport: NativeOverlayViewport) NativeOverlayHostError! {
-        viewport.validate()
+        viewport.validate()!
         self.viewport = viewport
         self.push_frame()
     }
@@ -411,7 +418,7 @@ NativeOverlayHost: struct {
         if self.release_build {
             return
         }
-        if self.state.open -> self.close() else -> self.open()
+        if self.state.open { self.close() } else { self.open() }
     }
 
     set_dock: fn(^self, dock: DevtoolsDock) {
@@ -433,7 +440,7 @@ NativeOverlayHost: struct {
         if self.release_build {
             return Err(native_overlay_error("native overlay is excluded from release builds"))
         }
-        event.validate()
+        event.validate()!
         if self.session_id == .Val(session_id) {
             if session_id != event.session_id {
                 return Err(native_overlay_error("native overlay event belongs to a different session"))
@@ -447,8 +454,7 @@ NativeOverlayHost: struct {
                 return Err(native_overlay_error("native overlay event sequence is not increasing"))
             }
         }
-        ^revision_changed: false
-        if self.revision == .Val(revision) -> revision_changed = revision != event.revision
+        revision_changed: if self.revision == .Val(revision) { revision != event.revision } else { false }
         ^projected_panel_count: 0
         ^projected_node_count: 0
         if !revision_changed {
@@ -464,7 +470,7 @@ NativeOverlayHost: struct {
                         return Err(native_overlay_error("native overlay panel `{panel.panel_id}` freshness moved backwards"))
                     }
                     projected_node_count = projected_node_count - overlay_panel_node_count(previous) + overlay_panel_node_count(panel)
-                    next
+                    skip
                 }
             }
             projected_panel_count += 1
@@ -476,13 +482,13 @@ NativeOverlayHost: struct {
         if projected_node_count > MAX_OVERLAY_NODES {
             return Err(native_overlay_error("native overlay frame exceeds its node budget"))
         }
-        if revision_changed -> self.panels = [String:NativeOverlayPanelFact]{}
-        self.session_id = Val(event.session_id)
-        self.revision = Val(event.revision)
+        if revision_changed { self.panels = [String:NativeOverlayPanelFact]{} }
+        self.session_id = Val(event.session_id.copy())
+        self.revision = Val(event.revision.copy())
         self.sequence = Val(event.sequence)
         self.cursor = Val(event.sequence)
         self.observed_at_ms = event.observed_at_ms
-        loop panel in event.panels -> self.panels[panel.panel_id] = panel
+        loop panel in event.panels { self.panels[panel.panel_id] = panel.copy() }
         self.push_frame()
     }
 
@@ -491,38 +497,39 @@ NativeOverlayHost: struct {
             return Err(native_overlay_error("native overlay is excluded from release builds"))
         }
         self.cursor = None
-        if update.identity.cursor == .Val(cursor) -> self.cursor = Val(cursor.sequence)
+        if update.identity.cursor == .Val(cursor) { self.cursor = Val(cursor.sequence) }
         self.selection = None
         if update.selection == .Val(selected) {
-            item: if selected.item_key != "" -> String?{Val(selected.item_key)} else -> None
-            self.selection = Val(JetDevtoolsSelection.new(selected.panel_id, item))
+            item: if selected.item_key != "" { String?{Val(selected.item_key.copy())} } else { None }
+            self.selection = Val(JetDevtoolsSelection.new(selected.panel_id.copy(), item))
         }
-        if update.event == .Val(event) -> self.ingest(event) else if self.sequence != None {
-            self.push_frame()
+        if {
+            update.event == .Val(event) -> { self.ingest(event)! }
+            self.sequence != None -> { self.push_frame() }
         }
     }
 
     frame: fn(self) -> NativeOverlayFrame? {
-        if self.frames.len() == 0 -> return None
-        Val(self.frames[self.frames.len() - 1])
+        if self.frames.len() == 0 { return None }
+        Val(self.frames[self.frames.len() - 1].copy())
     }
 
     record_native_draw: fn(^self, command: JetDevtoolsNativeDrawCommand) {
-        if !self.release_build -> self.last_native_draw = Val(command)
+        if !self.release_build { self.last_native_draw = Val(command) }
     }
 
     // Canonical commands executed in the real backend's BeginDrawing/EndDrawing context.
     native_draw_commands: fn(self) -> [JetDevtoolsNativeDrawCommand] {
         ^commands: [JetDevtoolsNativeDrawCommand]{}
         frame: self.frame() ?? return commands
-        if self.release_build || !frame.open -> return commands
+        if self.release_build || !frame.open { return commands }
         bounds: frame.bounds
         bottom: bounds.y + bounds.height
         commands.push(JetDevtoolsNativeDrawCommand.Rectangle{x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height, color: JetDevtoolsNativeColor.new(16, 20, 28, 232)})
         commands.push(JetDevtoolsNativeDrawCommand.Text{text: "Jet Devtools [{frame.session_id}]", x: bounds.x + 12, y: bounds.y + 22, size: 18, color: JetDevtoolsNativeColor.new(255, 255, 255, 255)})
         ^y: bounds.y + 46
         loop panel in frame.panels {
-            if y >= bottom || commands.len() >= MAX_OVERLAY_NODES -> break
+            if y >= bottom || commands.len() >= MAX_OVERLAY_NODES { break }
             commands.push(JetDevtoolsNativeDrawCommand.Text{text: panel.title, x: bounds.x + 12, y: overlay_clamp_coordinate(y), size: 15, color: JetDevtoolsNativeColor.new(255, 220, 120, 255)})
             y += 18
             if panel.status != "" && y < bottom {
@@ -530,8 +537,8 @@ NativeOverlayHost: struct {
                 y += 16
             }
             loop node in panel.nodes {
-                append_native_node_commands(commands, node, bounds.x + 18, y, bottom, 0)
-                if y >= bottom || commands.len() >= MAX_OVERLAY_NODES -> break
+                append_native_node_commands(^commands, node, bounds.x + 18, ^y, bottom, 0)
+                if y >= bottom || commands.len() >= MAX_OVERLAY_NODES { break }
             }
         }
         commands
@@ -541,42 +548,42 @@ NativeOverlayHost: struct {
     route_input: fn(^self, input: NativeOverlayInput) -> NativeOverlayInputRoute {
         if input == {
             .Toggle -> {
-                if self.release_build -> return .Game
+                if self.release_build { return .Game }
                 self.toggle()
                 NativeOverlayInputRoute.Overlay
             }
             .Close -> {
-                if !self.state.open -> return .Game
+                if !self.state.open { return .Game }
                 self.close()
                 NativeOverlayInputRoute.Overlay
             }
             .Dock(dock) -> {
-                if !self.state.open -> return .Game
+                if !self.state.open { return .Game }
                 self.set_dock(dock)
                 NativeOverlayInputRoute.Overlay
             }
             .Focus(focused) -> {
-                if !self.state.open -> return .Game
+                if !self.state.open { return .Game }
                 self.set_focus(focused)
                 NativeOverlayInputRoute.Overlay
             }
             .Key(code, pressed) -> {
                 if pressed && code == self.toggle_key {
-                    if self.release_build -> return .Game
+                    if self.release_build { return .Game }
                     self.toggle()
                     return .Overlay
                 }
-                if self.captures_input() -> .Overlay else -> .Game
+                if self.captures_input() { .Overlay } else { .Game }
             }
-            .Pointer(x, y, _) -> if self.captures_input() || (self.state.open && self.viewport.overlay_rect(self.state.dock).contains(x, y)) -> .Overlay else -> .Game
-            .Gamepad(_, _, _) | .Text(_) | .Activate(_) -> if self.captures_input() -> .Overlay else -> .Game
+            .Pointer(x, y, _) -> if self.captures_input() || (self.state.open && self.viewport.overlay_rect(self.state.dock).contains(x, y)) { .Overlay } else { .Game }
+            .Gamepad(_, _, _) | .Text(_) | .Activate(_) -> if self.captures_input() { .Overlay } else { .Game }
         }
     }
 
     headless_projection: fn(event: NativeOverlayEvent) -> NativeOverlayFrame NativeOverlayHostError! {
         ^host: NativeOverlayHost.new()
         host.open()
-        host.ingest(event)
+        host.ingest(event)!
         host.frame() ?? return Err(native_overlay_error("native overlay did not produce a headless frame"))
     }
 
@@ -591,12 +598,12 @@ NativeOverlayHost: struct {
         self.next_frame_id += 1
         ^keys: self.panels.keys().to_list()
         keys.sort()
-        panels: loop key in keys -> self.panels[key]
+        panels: [loop key in keys { self.panels[key].copy() }]
         frame: NativeOverlayFrame{
             frame_id: frame_id,
             protocol: JET_DEVTOOLS_PROTOCOL,
-            session_id: session_id,
-            revision: revision,
+            session_id: session_id.copy(),
+            revision: revision.copy(),
             sequence: sequence,
             observed_at_ms: self.observed_at_ms,
             open: self.state.open,
@@ -604,21 +611,21 @@ NativeOverlayHost: struct {
             focused: self.is_focused(),
             viewport: self.viewport,
             bounds: self.viewport.overlay_rect(self.state.dock),
-            cursor: self.cursor,
-            selection: self.selection,
+            cursor: self.cursor.copy(),
+            selection: self.selection.copy(),
             panels: panels,
         }
         if self.frames.len() >= self.max_frames {
             first: self.frames.len() - self.max_frames + 1
-            self.frames = loop index in first..<self.frames.len() -> self.frames[index]
+            self.frames = [loop index in first..<self.frames.len() { self.frames[index].copy() }]
         }
         self.frames.push(frame)
     }
 }
 
 overlay_clamp_coordinate: fn(value: Int) -> Int {
-    if value > MAX_OVERLAY_COORDINATE -> return MAX_OVERLAY_COORDINATE
-    if value < -MAX_OVERLAY_COORDINATE - 1 -> return -MAX_OVERLAY_COORDINATE - 1
+    if value > MAX_OVERLAY_COORDINATE { return MAX_OVERLAY_COORDINATE }
+    if value < -MAX_OVERLAY_COORDINATE - 1 { return -MAX_OVERLAY_COORDINATE - 1 }
     value
 }
 
@@ -626,14 +633,14 @@ append_native_node_commands: fn(commands: ^[JetDevtoolsNativeDrawCommand], node:
     if y >= bottom || commands.len() >= MAX_OVERLAY_NODES {
         return
     }
-    ^text: node.label
-    if node.value == .Val(value) -> text = "{text}: {value}"
-    if node.status == .Val(status) -> text = "{text} [{status}]"
+    ^text: node.label.copy()
+    if node.value == .Val(value) { text = "{text}: {value}" }
+    if node.status == .Val(status) { text = "{text} [{status}]" }
     commands.push(JetDevtoolsNativeDrawCommand.Text{text: text, x: x + depth * 12, y: overlay_clamp_coordinate(y), size: 12, color: JetDevtoolsNativeColor.new(220, 230, 240, 255)})
     y += 16
     loop child in node.children {
-        append_native_node_commands(commands, child, x, y, bottom, depth + 1)
-        if y >= bottom || commands.len() >= MAX_OVERLAY_NODES -> break
+        append_native_node_commands(^commands, child, x, ^y, bottom, depth + 1)
+        if y >= bottom || commands.len() >= MAX_OVERLAY_NODES { break }
     }
 }
 
@@ -651,26 +658,26 @@ NativeOverlayHostBridge: struct {
         adapter.set_release_build(release_build)
         ^host: NativeOverlayHost.new()
         host.set_release_build(release_build)
-        NativeOverlayHostBridge{session: session, adapter: adapter, host: host, toggle_key_state: [String:Bool]{}}
+        NativeOverlayHostBridge{session: session.copy(), adapter: adapter, host: host, toggle_key_state: [String:Bool]{}}
     }
 
     frame: fn(self) -> NativeOverlayFrame? { self.host.frame() }
 
     impl JetDevtoolsNativeHost {
-        on_event: fn(^self, session_id: String, event: JetDevtoolsEvent) {
+        on_event: fn(^self, session_id: String, event: JetDevtoolsEvent) Err! {
             if session_id != self.session.id() {
                 return
             }
-            update: self.adapter.sync_session(self.session) ?? return
-            _: self.host.ingest_update(update)
+            update: self.adapter.sync_session(self.session) !! return
+            _: self.host.ingest_update(update)!
         }
 
-        on_window_open: fn(^self, window: JetDevtoolsNativeWindow) {
+        on_window_open: fn(^self, window: JetDevtoolsNativeWindow) Err! {
             if window.session_id != self.session.id() {
                 return
             }
-            viewport: NativeOverlayViewport.new(window.width, window.height, 1000) ?? return
-            _: self.host.set_viewport(viewport)
+            viewport: NativeOverlayViewport.new(window.width, window.height, 1000) !! return
+            _: self.host.set_viewport(viewport)!
         }
 
         on_window_close: fn(^self, session_id: String) {
@@ -681,7 +688,7 @@ NativeOverlayHostBridge: struct {
         }
 
         on_input: fn(^self, session_id: String, input: JetDevtoolsNativeInput) -> Bool {
-            if session_id != self.session.id() -> return false
+            if session_id != self.session.id() { return false }
             routed: if input == {
                 .Key(code, pressed) -> {
                     ^edge_pressed: pressed
@@ -690,17 +697,17 @@ NativeOverlayHostBridge: struct {
                         self.toggle_key_state[code] = pressed
                         edge_pressed = pressed && !was_pressed
                     }
-                    NativeOverlayInput.Key{code: code, pressed: edge_pressed}
+                    NativeOverlayInput.Key{code: code.copy(), pressed: edge_pressed}
                 }
-                .Gamepad(gamepad, control, pressed) -> NativeOverlayInput.Gamepad{gamepad: gamepad, control: control, pressed: pressed}
+                .Gamepad(gamepad, control, pressed) -> NativeOverlayInput.Gamepad{gamepad: gamepad, control: control.copy(), pressed: pressed}
             }
             self.host.route_input(routed) == .Overlay
         }
 
-        on_frame_begin: fn(^self, frame: JetDevtoolsNativeFrame) -> [JetDevtoolsNativeDrawCommand] {
-            if frame.session_id != self.session.id() -> return [JetDevtoolsNativeDrawCommand]{}
-            viewport: NativeOverlayViewport.new(frame.width, frame.height, 1000) ?? return [JetDevtoolsNativeDrawCommand]{}
-            if self.host.viewport != viewport -> _: self.host.set_viewport(viewport)
+        on_frame_begin: fn(^self, frame: JetDevtoolsNativeFrame) -> [JetDevtoolsNativeDrawCommand] Err! {
+            if frame.session_id != self.session.id() { return [JetDevtoolsNativeDrawCommand]{} }
+            viewport: NativeOverlayViewport.new(frame.width, frame.height, 1000) !! return [JetDevtoolsNativeDrawCommand]{}
+            if self.host.viewport != viewport { _: self.host.set_viewport(viewport)! }
             self.host.native_draw_commands()
         }
 

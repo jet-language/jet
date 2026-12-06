@@ -6,6 +6,9 @@ contracts, generated collection/module indexes, and non-obvious invariants.
 (Full historical per-module prose lives in git history:
 `git show 20be9d938a5:Docs/Spec/Reference/core-library.md`.)
 
+Terms such as stream, reader and event are used as
+[Jet vocabulary](../vocabulary.md) defines them.
+
 <!-- FEATURE_CLAIMS:BEGIN -->
 <!-- FEATURE_CLAIM: claim.core-foundation | Core foundations are reachable Jet software. -->
 <!-- FEATURE_CLAIM: claim.core-concurrency | Tasks and events share one runtime. -->
@@ -30,8 +33,8 @@ contracts, generated collection/module indexes, and non-obvious invariants.
   only the Core declarations reachable from the program; `jet check Core` checks
   all of `Core/` including uncalled functions and Core's own lints.
 - **Errors and optional values:** Fallible APIs return typed `#Error` results
-  (`T E!`). Use `??` for fallback or error propagation and `?` / `Option` for
-  absence; never use sentinel return values (`-1`, empty string) for failure.
+  (`T E!`). Use `!` to pass a failure up and `!!` to recover it, and `?` /
+  `??` / `Option` for absence; never use sentinel return values (`-1`, empty string) for failure.
 - **Byte streams:** Streaming readers/writers implement the shared `Reader` and
   `Writer` contracts (`Core/IO/`) so codecs, compression, TLS, and files compose
   without buffering whole payloads into memory.
@@ -80,6 +83,33 @@ contracts, generated collection/module indexes, and non-obvious invariants.
   a shared process-wide working directory or environment outside the task
   context, so parallel tests and tasks setting different directories never
   interfere.
+- **Global-state safety (`^name:` module globals):** Changeable module globals
+  stay owned by the main task and are safe across concurrency, purity, caching,
+  and tests: scoped `#Task(.Group)` workers may read module globals in parallel or
+  borrow disjoint fields/indices for writing (`E1101` on overlap), while
+  outliving tasks (`E1102`), detached group children (`E1106`), foreign C
+  callbacks (`E3203`) and `#Export(c)` functions (`E3219`) are refused unless
+  coordinated through `Shared{...}` (or raw word cells inside `#Unsafe`
+  runtime code). Reading changeable module state reaches `State.Read` and
+  changing it `State.Replace`, so a pure `-[]>` function that does either is
+  `E0740`; `#Memo` functions cannot do either (`E0938`). A browser
+  refuses task groups, so on the web only the main task touches a global; a
+  `#run` value's group workers, `#Task` branches and `para_*` workers read
+  globals while building as they do at run time. `jet test` resets mutable
+  module globals, `Shared{...}` holders and `#Memo` caches between tests, which
+  run in separate processes by default and in one process under `--serial`,
+  so tests never leak state across runs. See
+  [`Examples/Concurrency/GlobalStateSafety.jet`](../../../Examples/Concurrency/GlobalStateSafety.jet).
+- **Typed key paths (`KeyPath<T, V>`):** The prelude's `KeyPath<T, V>` is a
+  compiler-checked, copyable path to a stored field or nested stored-field
+  chain on struct `T` (or shared field on an enum). Leading-dot selectors
+  (`.title`, `.address.city`) construct a `KeyPath<T, V>` wherever expected,
+  and `KeyPath<T, V>{.address.city}` constructs one explicitly. Key paths
+  support `root[path]`, `root[path] = v`, `root[path] += delta`, `.get(root)`,
+  `.set(^root, v)`, `.modify(^root, f)`, `.then(next)`, `.name()`,
+  `.segments()`, `Equatable`, and `Display`, and power
+  `#EveryField(of: T, except: [.cache])`. See
+  [`Examples/Types/KeyPaths.jet`](../../../Examples/Types/KeyPaths.jet).
 
 ## Collection operations
 
@@ -96,7 +126,7 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | TryMutate | eager, in place | a Result | none | not applicable | AllocError when storage cannot grow | the receiver's own storage |
 | Build | eager | a fresh owned collection | none | the whole receiver is read | none | the whole output |
 | Copy | eager | an independent value; storage is shared until the first write | none | not applicable | none | none until the first write |
-| Adapt | lazy | an iterator that owns the adapted source | none | pulls only the items it yields or skips | none | none |
+| Adapt | lazy | an iterator that owns the adapted source | none | pulls only the items it yields or skips; drop_last reads its count ahead | none | none, except the items drop_last holds back and the copies repeat and cycle replay |
 | Window | lazy | an iterator of lists | none | pulls one window or chunk at a time | none | one window or chunk |
 | Disjoint | eager proof, borrowed windows | tracked exclusive ViewMut slots; edit_disjoint returns Unit | edit_disjoint invokes a callback with two lent views; the other methods have none | no callback runs for an invalid selection | String error for invalid bounds or overlapping selections | view descriptors only; the owner's elements are never copied |
 | Visit | eager on lists and maps, lazy on iterators | a List or Map on eager receivers, an iterator on iterator receivers | once per item, in source order | every item is visited | a callback Err is the whole result; no partial output | eager receivers buffer the output; iterators buffer nothing |
@@ -126,9 +156,11 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `Set<T>` | `bits()` | borrows | Measure | 0 | current |
 | `Set<T>` | `to_set()` | borrows | Copy | empty Set | current |
 | `Set<T>` | `add(item)` | exclusive, in place | Mutate | true | current |
+| `Set<T>` | `insert(item)` | exclusive, in place | Mutate | true | current |
 | `Set<T>` | `remove(item)` | exclusive, in place | Mutate | Unit | current |
 | `Set<T>` | `discard(item)` | exclusive, in place | Mutate | Unit | current |
 | `Set<T>` | `has(item)` | borrows | Measure | false | current |
+| `Set<T>` | `contains(item)` | borrows | Measure | false | current |
 | `Set<T>` | `pop(item)` | exclusive, in place | Mutate | None | current |
 | `Set<T>` | `take(item)` | exclusive, in place | Mutate | None | current |
 | `Set<T>` | `replace(item)` | exclusive, in place | Mutate | None | current |
@@ -225,6 +257,7 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `[K:V]` | `pop(key)` | exclusive, in place | Mutate | None | current |
 | `[K:V]` | `get(key)` | borrows | Lookup | None | current |
 | `[K:V]` | `has_key(key)` | borrows | Measure | false | current |
+| `[K:V]` | `contains_key(key)` | borrows | Measure | false | current |
 | `[K:V]` | `contains_value(value)` | borrows | Measure | false | current |
 | `[K:V]` | `pop_first()` | exclusive, in place | Mutate | None | current |
 | `[K:V]` | `update(map)` | exclusive, in place | Mutate | Unit | current |
@@ -241,6 +274,7 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `[K:V]` | `all(fn(key, value) { Bool })` | borrows | Decide | true | current |
 | `[K:V]` | `fold(seed, fn(acc, key, value) { acc })` | borrows | Fold | the seed | current |
 | `[K:V]` | `clear()` | exclusive, in place | Mutate | Unit | current |
+| `[K:V]` | `swap(key, key)` | exclusive, in place | Mutate | Unit | current |
 | `View<T>` | `map(fn(item) { T })` | borrows | Visit | empty list | current |
 | `View<T>` | `fold(seed, fn(acc, item) { acc })` | borrows | Fold | the seed | current |
 | `[T]` | `push(item)` | exclusive, in place | Mutate | Unit | current |
@@ -251,6 +285,7 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `[T]` | `remove(item, [RemoveBy])` | exclusive, in place | Mutate | None | current |
 | `[T]` | `pop()` | exclusive, in place | Mutate | None | current |
 | `[T]` | `reverse()` | exclusive, in place | Mutate | Unit | current |
+| `[T]` | `swap(Int, Int)` | exclusive, in place | Mutate | Unit | current |
 | `[T]` | `fill(Range, item)` | exclusive, in place | Mutate | Unit | current |
 | `[T]` | `fill_repeat(Range, [item])` | exclusive, in place | Mutate | Unit | current |
 | `[T]` | `clear()` | exclusive, in place | Mutate | Unit | current |
@@ -265,7 +300,7 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `[T]` | `edit_disjoint([Int], fn(ViewMut<item>, ViewMut<item>) { T })` | exclusive, in place | Disjoint | Err for a selection that does not name two items | current |
 | `[T]` | `replace(item, item)` | exclusive, in place | Decide | false | current |
 | `[T]` | `binary_search(item)` | borrows | Lookup | None | current |
-| `[T]` | `binary_search_by(fn(item) { T })` | borrows | Search | None | current |
+| `[T]` | `binary_search_by(fn(item) { the item's Ordering against the target })` | borrows | Search | None | current |
 | `[T]` | `random()` | borrows | Lookup | None | current |
 | `[T]` | `min_max()` | borrows | Lookup | None | current |
 | `[T]` | `min_max_by(fn(item) { T })` | borrows | Fold | None | current |
@@ -319,7 +354,7 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `[T]`, `Iter<T>` | `step_by(Int)` | borrows a list; consumes an iterator | Adapt | empty iterator | current |
 | `[T]`, `Iter<T>` | `repeat(Int)` | borrows a list; consumes an iterator | Adapt | empty iterator | current |
 | `[T]`, `Iter<T>` | `cycle(Int)` | borrows a list; consumes an iterator | Adapt | empty iterator | current |
-| `[T]`, `Iter<T>` | `drop_last(Int)` | borrows a list; consumes an iterator | Reorder | empty iterator | current |
+| `[T]`, `Iter<T>` | `drop_last(Int)` | borrows a list; consumes an iterator | Adapt | empty iterator | current |
 | `[T]`, `Iter<T>` | `chunks(Int)` | borrows a list; consumes an iterator | Window | empty iterator | current |
 | `[T]`, `Iter<T>` | `windows(Int)` | borrows a list; consumes an iterator | Window | empty iterator | current |
 | `[T]`, `Iter<T>` | `dedup()` | borrows a list; consumes an iterator | Adapt | empty iterator | current |
@@ -339,8 +374,8 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `[T]`, `Iter<T>` | `average()` | borrows a list; consumes an iterator | Drain | 0.0 | current |
 | `[T]`, `Iter<T>` | `join(String)` | borrows a list; consumes an iterator | Drain | empty string | current |
 | `[T]`, `Iter<T>` | `split(Int)` | borrows a list; consumes an iterator | Build | two empty lists | current |
-| `[T]`, `Iter<T>` | `is_sorted()` | borrows a list; consumes an iterator | Measure | true | current |
-| `[T]`, `Iter<T>` | `compare([item])` | borrows a list; consumes an iterator | Measure | 0 against an empty list | current |
+| `[T]`, `Iter<T>` | `is_sorted()` | borrows a list; consumes an iterator | Decide | true | current |
+| `[T]`, `Iter<T>` | `compare([item])` | borrows a list; consumes an iterator | Decide | 0 against an empty list | current |
 | `[T]`, `Iter<T>` | `is_empty()` | borrows a list; consumes an iterator | Measure | true | current |
 | `[T]`, `Iter<T>` | `len()` | borrows a list; consumes an iterator | Measure | 0 | current |
 | `[K:V]` | `len()` | borrows | Measure | 0 | current |
@@ -368,6 +403,130 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 
 <!-- END GENERATED COLLECTION OPERATIONS -->
 
+### Rust's stable iterator surface in Jet
+
+Each item of Rust's stable `std::iter` surface has one row here: the
+`Iterator` trait's methods, the iterator traits, and the `std::iter` module's
+types and functions. **Holds** is what Jet promises for that row;
+**Does not hold** is what it does not promise or refuses. Status `current` is
+shipped, `decided` is ratified but not shipped yet, and `none` has no Jet
+surface, so the row says what to write instead. Every Jet adapter is an
+`Iter<T>`: Jet has no public per-adapter type and no public iterator hierarchy.
+
+| Rust item | Jet | Status | Holds | Does not hold |
+| --- | --- | --- | --- | --- |
+| `Iterator::Item` | `Item` of the Prelude `Iterator` trait; `Iter<T>` yields `T` | current | one checked item type per pull, which is also the `loop` binding's type | the built-in `Iter<T>` does not implement the `Iterator` trait yet (decided) |
+| `Iterator::next` | `iter.next()` on a changeable `Iter<T>` binding | current | returns the next item or `None`; exactly that item is consumed and the rest stays in the source | a source is not promised to stay ended after its first `None` (see `fuse`) |
+| `Iterator::size_hint` | `size_hint()` | decided | a lower bound and an optional upper bound; equal bounds mean an exact length | no hint today; a hint never permits unchecked access |
+| `Iterator::count` | `len()` on an `Iter<T>`; `count_where(f)` | current | consumes the iterator and returns the number of items | no count without reading every item; the iterator can't be read afterwards |
+| `Iterator::last` | `List.last()` | none | a List gives its last item without reading the rest | no `Iter<T>` terminal keeps only the last item; `to_list().last()` buffers every item |
+| `Iterator::nth` | `skip(n).first()` | current | zero-based selection; out of range is `None` | `first()` consumes the source, so no remainder stays readable (borrowed reading is decided, see `by_ref`) |
+| `Iterator::step_by` | `step_by(n)` | current | lazy: the first item, then every n-th | no backward or fractional step |
+| `Iterator::chain` | `List.concat(list)` | none | two Lists join eagerly | no lazy chain of two iterators; `flatten()` reads List children, not iterator children (decided) |
+| `Iterator::zip` | `zip_short(a, b)`, strict `zip`, `zip_pad` | current | `zip_short` stops at the shorter source; items are records `{a, b}` | strict `zip` refuses unequal lengths (E0128) and never truncates silently |
+| `Iterator::map` | `lazy().map(f)` | current | lazy on `Iter`, eager on lists; one call per pulled item | a callback that can fail runs the whole source when `map` is called; a lazy failure at the pull still needs an owner decision |
+| `Iterator::for_each` | `each(f)` | current | eager, in order; a failing callback stops at that item and its failure is the result | after a failure the remainder is dropped, not kept (decided, see `by_ref`) |
+| `Iterator::filter` | `filter(f)` | current | lazy on `Iter`; the predicate runs once per item | the predicate can't change the item |
+| `Iterator::filter_map` | `filter_map(f)` with an Option or Result callback | current | keeps `Val` and `Ok` payloads and drops `None` and `Err` | a dropped `Err` is data and never propagates |
+| `Iterator::enumerate` | `indexed()` | current | items `{idx: Int, item: T}` from 0 | no start offset; no positional tuple |
+| `Iterator::peekable` | none | none | write a cursor struct over `next()` | no public peek of the next item |
+| `Iterator::skip_while` | `skip_while(f)` | current | lazy; once f fails, later items are never tested | the first kept item can't be skipped afterwards |
+| `Iterator::take_while` | `take_while(f)` | current | the item that ends `take_while` is consumed and not yielded | that item can't be recovered |
+| `Iterator::map_while` | `take_while(f)` then `map(g)` | none | the two-adapter form stops at the first failing test | no single adapter stops at the first `None` |
+| `Iterator::skip` | `skip(n)` | current | lazy; reads and drops n items at the first pull | skipped items are not observable |
+| `Iterator::take` | `take(n)` | current | pulls at most n items | never reads ahead past the n-th item |
+| `Iterator::scan` | `scan(seed, f)` | current | lazy; yields every accumulator value in order | no early stop by `None` and no emitted value separate from the state |
+| `Iterator::flat_map` | `flat_map(f)` | current | f returns a List; its items are yielded in order | f returning an iterator is not accepted (decided with `flatten`) |
+| `Iterator::flatten` | `flatten()` | current | flattens List items in order | iterator and view children are decided, not shipped |
+| `Iterator::fuse` | `fuse()` | decided | an ended wrapper stays ended | no `fuse()` today; a source that can resume after an empty poll is never labeled ended for good |
+| `Iterator::inspect` | `map(fn(x) { …; x })` | none | the map form observes each pulled item | no pass-through observation adapter |
+| `Iterator::by_ref` | `by_ref()` | decided | a scoped loan whose consumer leaves the remainder in the source | no borrowed consumer today; consumers take the iterator |
+| `Iterator::collect` | `to_list()` and `collect()` to a List; `to_set()`; `try_collect()` | current | List and Set destinations, in source order for List | other destinations (`FromIterator`) are decided; an expected type never picks the destination |
+| `Iterator::partition` | `partition(f)` | current | one predicate call per item; returns `{false_: [T], true_: [T]}` in source order | typed destinations are decided, not shipped |
+| `Iterator::try_fold` | `fold(seed, f)` with a failing callback | decided | the failure will end the fold at the failing item, and later items stay unread | `fold` refuses a callback that can fail today |
+| `Iterator::try_for_each` | `each(f)` with a failing callback | current | stops at the failing item, later items are never read, and the failure is the result | the source is consumed; a borrowed remainder is decided |
+| `Iterator::fold` | `fold(seed, f)` | current | seeded; an empty source gives the seed | no failing callback (see `try_fold`) |
+| `Iterator::reduce` | `fold(seed, f)`; Jet's `reduce(seed, f)` is seeded | none | the seeded forms cover a known identity | no unseeded reduce that returns `None` on an empty source |
+| `Iterator::all` | `all(f)` | current | stops at the first false; an empty source is true | items after the deciding one are never read |
+| `Iterator::any` | `any(f)` | current | stops at the first true; an empty source is false | items after the deciding one are never read |
+| `Iterator::find` | `find(f)` | current | returns the first match and stops there | the remainder is dropped, not kept |
+| `Iterator::find_map` | `filter_map(f).first()` | current | lazy; stops at the first kept payload | no single-call form |
+| `Iterator::position` | `position(f)` | current | the first matching index, or `None` | the remainder is dropped |
+| `Iterator::rposition` | `last_index_of(item)` by value | none | the last index of an equal item | no predicate search from the back; reading from both ends is decided |
+| `Iterator::max` | `max()` | current | `None` on an empty source | no maximum by a comparator; see `max_by` |
+| `Iterator::min` | `min()` | current | `None` on an empty source | no minimum by a comparator; see `min_by` |
+| `Iterator::max_by_key` | `max_by(key)` | current | on equal keys the last item wins, as in Rust | no binary comparator form |
+| `Iterator::max_by` | `max_by(key)` with a key | none | a key function covers ordered keys | no binary `Ordering` comparator |
+| `Iterator::min_by_key` | `min_by(key)` | current | `None` on an empty source | on equal keys the last item wins, where Rust keeps the first |
+| `Iterator::min_by` | `min_by(key)` with a key | none | a key function covers ordered keys | no binary `Ordering` comparator |
+| `Iterator::rev` | `Range.rev()`; `List.reverse()` and `Queue.reverse()` in place | none | a range counts down without building a list; lists and queues reverse their storage | no `Iter<T>` reversal; reading from both ends is decided, and a forward-only source is refused, never collected |
+| `Iterator::unzip` | `unzip()` | current | two Lists in source order | no other destinations |
+| `Iterator::copied` | none needed | none | items are values, so there is no reference item to copy | no implicit copy adapter; a costlier copy is written `.copy()` inside `map` |
+| `Iterator::cloned` | none needed | none | items are values | no implicit clone adapter; write `.copy()` inside `map` |
+| `Iterator::cycle` | `cycle(n)` (n items) and `repeat(n)` (n passes) | current; `cycle()` decided | bounded; only the copies a later round replays are kept | no unbounded `cycle()` today; a one-shot source will be refused, never buffered |
+| `Iterator::sum` | `sum()` | current | 0 on an empty source | no `Sum` trait for user number types |
+| `Iterator::product` | `product()` | current | 1 on an empty source | no `Product` trait for user number types |
+| `Iterator::cmp` | `compare(list)` | current | lexicographic -1, 0 or 1; stops at the first differing item | compares with a List, not with a second iterator |
+| `Iterator::partial_cmp` | none | none | `compare(list)` for a total order | no partial-order result |
+| `Iterator::eq` | `compare(list) == 0`; `List.equal(list)` | current | stops at the first differing item | no iterator-to-iterator equality |
+| `Iterator::ne` | `compare(list) != 0` | current | stops at the first differing item | no iterator-to-iterator form |
+| `Iterator::lt` | `compare(list) < 0` | current | lexicographic; a proper prefix is less | no iterator-to-iterator form |
+| `Iterator::le` | `compare(list) <= 0` | current | lexicographic | no iterator-to-iterator form |
+| `Iterator::gt` | `compare(list) > 0` | current | lexicographic | no iterator-to-iterator form |
+| `Iterator::ge` | `compare(list) >= 0` | current | lexicographic | no iterator-to-iterator form |
+| `Iterator::is_sorted` | `is_sorted()` | current | stops at the first decreasing pair | no partial-order sortedness |
+| `Iterator::is_sorted_by` | `is_sorted_by(key)` with a key | none | a key function covers ordered keys | no binary comparator |
+| `Iterator::is_sorted_by_key` | `is_sorted_by(key)` | current | stops at the first decreasing key | no cached keys; each key is computed when its item is read |
+| `std::iter::Iterator` | the Prelude `Iterator` trait (`Item`, `Error`, `next`) | current | a user cursor is a `loop` source through `Iterable` | the standard adapters on a user cursor are decided, not shipped |
+| `std::iter::IntoIterator` | the Prelude `Iterable` trait (`iter()`); `lazy()` on collections | current | `loop x in value` reads through `iter()` | no implicit conversion beyond `loop` and `lazy()` |
+| `std::iter::DoubleEndedIterator` | none | decided | front and back pulls never duplicate or skip an item | no back pulls today; a forward-only source will be refused |
+| `std::iter::ExactSizeIterator` | `size_hint()` with equal bounds | decided | an exact length only where the source proves it | `len()` today consumes the iterator; no exact length is claimed from a bound |
+| `std::iter::FusedIterator` | `fuse()` | decided | an ended wrapper stays ended | no fused marker today |
+| `std::iter::FromIterator` | `to_list()`, `collect()`, `to_set()` | decided | one destination protocol is decided | no general destination today |
+| `std::iter::Extend` | `List.extend(list)` | current for a List | appends a List in place | growing from any iterable is decided |
+| `std::iter::Sum` | `sum()` on number items | current | the terminal on Int and Float items | no public `Sum` trait |
+| `std::iter::Product` | `product()` on number items | current | the terminal on Int and Float items | no public `Product` trait |
+| `std::iter::Chain` | none | none | see `Iterator::chain` | no lazy chain type |
+| `std::iter::Cloned` | none needed | none | see `Iterator::cloned` | no adapter type |
+| `std::iter::Copied` | none needed | none | see `Iterator::copied` | no adapter type |
+| `std::iter::Cycle` | `Iter<T>` from `cycle(n)` | current | see `Iterator::cycle` | no public adapter type |
+| `std::iter::Empty` | `[T]{}.lazy()` | current | an `Iter<T>` that ends at once | no named empty type |
+| `std::iter::Enumerate` | `Iter<{idx: Int, item: T}>` from `indexed()` | current | see `Iterator::enumerate` | no public adapter type |
+| `std::iter::Filter` | `Iter<T>` from `filter(f)` | current | see `Iterator::filter` | no public adapter type |
+| `std::iter::FilterMap` | `Iter<U>` from `filter_map(f)` | current | see `Iterator::filter_map` | no public adapter type |
+| `std::iter::FlatMap` | `Iter<U>` from `flat_map(f)` | current | see `Iterator::flat_map` | no public adapter type |
+| `std::iter::Flatten` | `Iter<U>` from `flatten()` | current | see `Iterator::flatten` | no public adapter type |
+| `std::iter::FromFn` | a user struct with `impl Iterable` and `impl Iterator` | current | a user cursor is a `loop` source | no closure-built iterator; adapters on a user cursor are decided |
+| `std::iter::Fuse` | `fuse()` | decided | see `Iterator::fuse` | no public adapter type |
+| `std::iter::Inspect` | none | none | see `Iterator::inspect` | no adapter type |
+| `std::iter::Map` | `Iter<U>` from `map(f)` | current | see `Iterator::map` | no public adapter type |
+| `std::iter::MapWhile` | none | none | see `Iterator::map_while` | no adapter type |
+| `std::iter::Once` | `[x].lazy()` | current | an `Iter<T>` of one item | no named one-item type |
+| `std::iter::OnceWith` | none | none | `[make()].lazy()` runs `make` when built | no lazily made single item |
+| `std::iter::Peekable` | none | none | see `Iterator::peekable` | no adapter type |
+| `std::iter::Repeat` | `cycle()` on a replayable source | decided | an endless repeat only from a source that can replay | no endless repeat today |
+| `std::iter::RepeatN` | `[x].lazy().repeat(n)` | current | n copies of the item | no public adapter type |
+| `std::iter::RepeatWith` | none | none | a user cursor calls a maker per pull | no closure-driven endless source |
+| `std::iter::Rev` | `Range.rev()` | none | see `Iterator::rev` | no `Iter<T>` reversal |
+| `std::iter::Scan` | `Iter<U>` from `scan(seed, f)` | current | see `Iterator::scan` | no public adapter type |
+| `std::iter::Skip` | `Iter<T>` from `skip(n)` | current | see `Iterator::skip` | no public adapter type |
+| `std::iter::SkipWhile` | `Iter<T>` from `skip_while(f)` | current | see `Iterator::skip_while` | no public adapter type |
+| `std::iter::StepBy` | `Iter<T>` from `step_by(n)` | current | see `Iterator::step_by` | no public adapter type |
+| `std::iter::Successors` | none | none | a user cursor holds the current value | no successor-function source |
+| `std::iter::Take` | `Iter<T>` from `take(n)` | current | see `Iterator::take` | no public adapter type |
+| `std::iter::TakeWhile` | `Iter<T>` from `take_while(f)` | current | see `Iterator::take_while` | no public adapter type |
+| `std::iter::Zip` | `Iter<{a: A, b: B}>` from `zip_short(a, b)` | current | see `Iterator::zip` | no public adapter type |
+| `std::iter::chain` | `List.concat(list)` | none | see `Iterator::chain` | no lazy free `chain` |
+| `std::iter::empty` | `[T]{}.lazy()` | current | ends at once | no free `empty()` |
+| `std::iter::from_fn` | a user struct with `impl Iterable` and `impl Iterator` | current | see `std::iter::FromFn` | no closure-built iterator |
+| `std::iter::once` | `[x].lazy()` | current | one item | no free `once()` |
+| `std::iter::once_with` | none | none | see `std::iter::OnceWith` | no lazily made single item |
+| `std::iter::repeat` | `cycle()` on a replayable source | decided | see `std::iter::Repeat` | no endless repeat today |
+| `std::iter::repeat_n` | `[x].lazy().repeat(n)` | current | n copies | no free `repeat_n()` |
+| `std::iter::repeat_with` | none | none | see `std::iter::RepeatWith` | no closure-driven endless source |
+| `std::iter::successors` | none | none | see `std::iter::Successors` | no successor-function source |
+| `std::iter::zip` | free `zip_short(a, b)` | current | stops at the shorter source; free calls keep their labels | strict free `zip` refuses unequal lengths |
+
 ## `core` — built Core modules
 
 The canonical module registry is [`Core.rows`](../../../Compiler/Prelude/Core.rows),
@@ -375,7 +534,7 @@ and the loader's exported list is [`CoreModules.jet`](../../../Compiler/JetFound
 The list below is the source-facing module inventory. A module may be a
 namespace-only provider boundary; its presence in the registry does not imply
 that every provider operation is available on every target.
-The built-module inventory is a source-facing registry, not a missing-domain ledger (`D-STDLIBLEDGER1`). Memory management is opt-in scoped automatic GC through `#Policy(gc)`; collector state remains compiler-private while ordinary code keeps bare owned values (`D-OPTGC1`).
+The built-module inventory is a source-facing registry, not a missing-domain ledger. Memory management is ownership with no tracing collector: intentional cycles use `Shared.Weak` back-edges or `Slots`/`ID` handles.
 
 - `app`
 - `core`
@@ -384,16 +543,18 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.context`
 - `core.actor`
 - `core.archive`
-- `core.archive.gzip`
-- `core.archive.zstd`
 - `core.args`
 - `core.auth`
 - `core.build`
+- `core.cli`
 - `core.compiler`
 - `core.compiler.lang`
 - `core.collections`
 - `core.collections.set`
 - `core.color`
+- `core.compress`
+- `core.compress.gzip`
+- `core.compress.zstd`
 - `core.compute`
 - `core.compute.solve`
 - `core.crypto`
@@ -402,6 +563,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.crypto.uuid`
 - `core.crypto.vault`
 - `core.data`
+- `core.data.jmespath`
 - `core.data.arrow`
 - `core.data.loader`
 - `core.data.stream`
@@ -413,23 +575,33 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.data.sketch.tdigest`
 - `core.db`
 - `core.db.sql`
+- `core.db.query`
 - `core.encoding`
 - `core.encoding.base32`
 - `core.encoding.base64`
 - `core.encoding.binary`
+- `core.encoding.bson`
 - `core.encoding.cbor`
+- `core.encoding.codable`
 - `core.encoding.csv`
 - `core.encoding.eetf`
 - `core.encoding.hex`
 - `core.encoding.ini`
+- `core.encoding.migration`
+- `core.encoding.patchable`
+- `core.encoding.validate`
+- `core.effects` — `#Effect` provider traits, host defaults (`default:`), and pure deterministic test fakes for `Clock`, `FileSystem`, `Random`, `Environment`, `Console`, `Logger`, `Network`, `Database`, and `ProcessRunner`, swappable via `#Context(...)` with static effect discharge (see [`Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet`](../../../Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet))
 - `core.encoding.json`
 - `core.encoding.jsonl`
+- `core.encoding.jsonc`
 - `core.encoding.toml`
 - `core.encoding.xml`
 - `core.event`
 - `core.files`
+- `core.files.data`
 - `core.encoding.yaml`
 - `core.files.path`
+- `core.files.toolchain`
 - `core.files.sealed`
 - `core.game`
 - `core.git`
@@ -449,7 +621,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.math.combinatorics`
 - `core.math.stats`
 - `core.mem`
-- `core.mem.scope`
+- `core.meta`
 - `core.mod`
 - `core.net`
 - `core.net.mime`
@@ -458,20 +630,27 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.net.dtls`
 - `core.net.ws`
 - `core.net.ip`
+- `core.package` — the checked values a package's metadata states: `LicenseExpr` SPDX license expressions over the bundled SPDX License List, with `LicenseRef-` custom licenses
 - `core.perf` — patched-site `perf.zone` intervals, causal progress points, and heap marks unified with `#Frame(text) { … }` on the task's shared frame stack for `jet perf run` / `jet perf view`
 - `core.plugin`
+- `core.predicate` — `Predicate<T>`: one rule value that tests a row as a compiled function, spells its canonical source, and is read as SQL by `Table.where` and as the rules `#Check` generates `validate` from (see [`Examples/Data/TableWhere.jet`](../../../Examples/Data/TableWhere.jet) and [`Examples/Data/Check.jet`](../../../Examples/Data/Check.jet))
 - `core.prelude`
+- `jet_builtins` — the compiler-provided builtins module, first in the Core prelude ([`Core/package.jet`](../../../Core/package.jet))
 - `core.process`
 - `core.reactive`
 - `core.reactive.loadable`
 - `core.reflect`
 - `core.regex`
+- `core.retry` — the `#Retry.Retry(attempts:, backoff:)` wrap marker and `retry_run`, which call a value again while its failure's `Transient.transient()` answers true (see [`Examples/ErrorsAndEffects/Errors/TransientRetry.jet`](../../../Examples/ErrorsAndEffects/Errors/TransientRetry.jet))
 - `core.rt`
 - `core.service`
+- `core.states` — `States`: Core's reading of a `States{…}` member of a struct or enum body into its owner's states, moves, and groups (see [`Examples/Types/StatesDSL.jet`](../../../Examples/Types/StatesDSL.jet))
 - `core.sync`
 - `core.sys`
 - `core.tasks`
-- `core.term` — stdio handles, terminal style, and the `Interaction` provider trait (`TerminalInteraction` default; `ask`, `readline`, `choose`, `confirm`, `secret`, `input_secret`, `progress`, and `prompt_guided` dispatched via `context.interaction` / `#Context(interaction:)`; see [`Examples/Systems/Terminal/InteractionProvider.jet`](../../../Examples/Systems/Terminal/InteractionProvider.jet))
+- `core.tasks.protocol`
+- `core.target`
+- `core.term` — stdio handles, terminal style, and the `Interaction` provider trait (`TerminalInteraction` default; `ask`, `readline`, `choose`, `confirm`, `secret`, `input_secret`, and `progress` dispatched via `context.interaction` / `#Context(interaction:)`; `guided_mode` and `guided_page` for guided typed pages, which `#CLI` parses use through `core.args.cli_guided`; see [`Examples/Systems/Terminal/InteractionProvider.jet`](../../../Examples/Systems/Terminal/InteractionProvider.jet))
 - `core.testing` — deterministic tests, goldens, snapshots, and fake clocks; ambient `assert` renders aligned subexpression values on failure across `O0`/`O1`/`O2` with zero passing-path formatting, and `assert_eq` prints path-level structural diffs for structs, lists, maps, and text
 - `core.text`
 - `core.text.fmt`
@@ -512,38 +691,64 @@ storage, and mutating a sketch uses its `^self` receiver with an explicit `^` ca
 
 ### Grammar literals (`core.grammar`)
 
-`core.grammar` exports the `Grammar` checked-text head and `analyze(text, start, imports) -> GrammarPlan GrammarFaults!`. A top-level binding `Name: Grammar{"""…"""}` checks its rule notation while building and generates one struct or enum per parser rule, `{Name}Rule` and `{Name}Token` enums (plus `{Name}Slot` when `HOLE<slot=…>` is present), and methods `parse`, `parse_into`, `print`, and `print_into` (plus `parse_parts` and `check_parts` for hole-bearing grammars).
+`core.grammar` exports the `Grammar` DSL head and `analyze(text, start, imports) -> GrammarPlan GrammarFaults!`. A top-level binding `Name: Grammar{…}` checks its rule notation while building and generates one struct or enum per parser rule, `{Name}Rule` and `{Name}Token` enums (plus `{Name}Slot` when `HOLE<slot=…>` is present), and methods `parse`, `parse_into`, `print`, and `print_into` (plus `parse_parts` and `check_parts` for hole-bearing grammars).
 
 - `core.grammar.error` exports `GrammarError`, `TextPlace`, `TextSpot`, `GrammarFault`, `GrammarFaults`, and the `GrammarReport` fault variants reported by `Grammar{…}`.
 - `core.grammar.plan` exports `GrammarPlan`, `GrammarSource`, `GrammarScanner`, `GrammarPrinter`, and the analyzed rule/lexer/shape tables.
 - `core.grammar.sink` exports the `GrammarSink` trait consumed by `parse_into`.
 - `core.grammar.runtime` supplies the generated parser, scanner, cursor, and printer runtime helpers.
 
-Core's built-in checked-text heads (`SQL`, `HTML`, `Sh`, `URL`, `DateTime`, `Path`, `Regex`) and format parsers keep their grammars in private `Syntax/` parts under their owning packages so the grammars are checked during builds and deferred unless the owning surface is used. See [`Examples/Text/Grammar/`](../../../Examples/Text/Grammar/) (`Ini.jet`, `Calc.jet`, `LogLine.jet`, `Heads.jet`).
+Core's built-in DSL heads (`SQL`, `HTML`, `Sh`, `URL`, `DateTime`, `Path`, `Regex`) and format parsers keep their grammars in private `Syntax/` parts under their owning packages so the grammars are checked during builds and deferred unless the owning surface is used. `core.net.url` (`Core/Net/Syntax/URL.jet`) and `core.regex` (`Core/Regex/Syntax/Regex.jet`) run directly on those grammars for both runtime parsing and checked-head validation without hand-written parser fallbacks. See [`Examples/Text/Grammar/`](../../../Examples/Text/Grammar/) (`Ini.jet`, `Calc.jet`, `LogLine.jet`, `Heads.jet`).
 
-### Two-audience error boundaries (`Describe`)
+### Two-audience error boundaries (`Display` and `Debug`)
 
-The ambient Prelude trait `Describe` (`public() -> String Never!` and `detail() -> String Never!`) is implemented on `Err` and Core's own error types (`IOError`, `DBError`, `HTTPError`, `NetError`, `AuthError`, `ServiceError`, `PluginError`, `EncodingError`, `DataError`, `TaskFailure`, `ParseError`, `SendError`, `RangeError`, `TextError`, `UTF8Error`, `EnvError`, `AllocError`, `RegexError`, `TimeError`, `URLError`, `MIMEError`, `WsError`, `ArchiveError`, `CryptoError`, `FileCryptoError`, `UUIDError`, `ModError`, `GitError`, `EventConfigError`, `ImageError`, `AppError`, `CallError`, `Notice`, `BlobError`). Every Core boundary routes `public()` to external callers and `detail()` (with cause chains) to operators:
+Error types separate caller-safe text (`Display`: `"{error}"` / `error.display()`) from operator-facing diagnostics (`Debug`: `"{error:Debug}"` / `error.debug()`, including cause chains) on `Err` and Core's own error types (`IOError`, `DBError`, `HTTPError`, `NetError`, `AuthError`, `ServiceError`, `PluginError`, `EncodingError`, `DataError`, `TaskFailure`, `ParseError`, `SendError`, `RangeError`, `TextError`, `UTF8Error`, `EnvError`, `AllocError`, `RegexError`, `TimeError`, `URLError`, `MIMEError`, `WsError`, `ArchiveError`, `CryptoError`, `FileCryptoError`, `UUIDError`, `ModError`, `GitError`, `EventConfigError`, `ImageError`, `AppError`, `CallError`, `Notice`, `BlobError`). Core's HTTP, Web, CLI, Jobs, and MCP/tool boundaries accept `<E: [Display, Debug]>` (requiring an explicit `impl Display` on `#Error` types so caller text is never silently auto-derived), routing `Display` to external callers and `Debug` (with cause chains) to operators:
 
 - `core.http.server` / `core.web`: `HTTPErrorRecord`, `HTTPMux.on_error`, `HTTPMux.error_records`, `HTTPMux.respond_error`, `HTTPServer.on_error`, `HTTPServer.error_records`, `App.on_error`, `App.error_records`, `App.respond_error`.
-- `core.args`: `CLIErrorReport` (`from_error`, `log`, `emit`, `exit`), `ArgsSpec.report_error`, `ArgsSpec.fail_described`.
-- `core.jobs`: `JobError.from_describe`, `JobQueue.fail_described`, `JobQueue.fail_described_logged`.
+- `core.args`: `CLIErrorReport` (`from_error`, `log`, `emit`, `exit`), `ArgsSpec.report_error`, `ArgsSpec.fail_with_error`.
+- `core.jobs`: `JobError.from_error`, `JobQueue.fail_with_error`, `JobQueue.fail_with_error_logged`.
 - `core.service`: `ToolErrorReport` (`ok`, `from_error`, `caller_json`, `log`).
 
 See [`Examples/ErrorsAndEffects/Errors/TwoAudienceErrors.jet`](../../../Examples/ErrorsAndEffects/Errors/TwoAudienceErrors.jet).
+
+### Effect access classes and repeatability (`EffectAccess`, `#Repeatable`)
+
+Every Prelude and library effect declares its access class through `impl Effect { access: fn(self) -> EffectAccess { ... } }` alongside `irreversible: fn(self) -> Bool`:
+
+- `EffectAccess.Reads` — inspects kept state or records observational telemetry (`FS.Read`, `DB.Read`, `Net.Read`, `Env.Read`, `State.Read`, `Context.Read`, `IO`, `Log`, `Time`, `Rand`, `Exec.Args`, `GPU`).
+- `EffectAccess.Adds` — creates new kept data without overwriting existing records (`FS.Add`, `DB.Add`, `Net.Add`).
+- `EffectAccess.Replaces` — overwrites, removes, or mutates existing kept state (`FS.Replace`, `DB.Replace`, `DB.Schema`, `Net.Replace`, `Env.Replace`, `State.Replace`, `Exec.Exit`, `FFI`, `Browser`). A bare family such as `FS` is as strong as its strongest leaf, so it `Replaces`.
+
+Repeatability is checked separately through the `#Repeatable` marker (`Compiler/Prelude/Markers.jet`):
+
+- Read-only functions (`EffectAccess.Reads`) are automatically repeatable.
+- Leaf mutating operations audit their idempotency promise with `#Repeatable("reason")`: `sys.set`/`sys.unset` and `files.write`, `write_bytes`, `create_dir_all`, `remove`, `remove_dir`, `remove_all`, `copy`, and `truncate` carry it.
+- Checked `#Repeatable` functions are verified against every reached callee (`E0778` if a non-repeatable callee is reached).
+- `#Repeatable(key: expr)` deduplicates retries using a stable idempotency key derived from parameters and constants (`E0779` if the key reaches `Rand` or `Time`).
+- Retried `#App.Job` methods (`retries > 0`) must guard reached irreversible operations, including package effects whose `irreversible` returns `true`, with `#Repeatable`, `#Repeatable(key: ...)`, or `app.enqueue`, unless opted into `at_least_once: true` (`E0780`).
+- HTTP `GET` and `HEAD` routes enforce their declared handler effect row (`E0747`). `GET`, `HEAD`, and `OPTIONS` routes refuse non-transport `Replaces` mutations, and `Adds` unless the marker writes `side_adds: true` (`E0781`). `PUT` and `DELETE` routes must reach only repeatable work (`E0786`). `#Transact` refuses irreversible effects, package ones included (`E0746`).
+- Compile-time reflection exposes `EffectInfo.access`, `EffectInfo.open_world`, and `FunctionInfo.repeatable`, counting package effects a function reaches through callees; `jet run --preview` and `jet inspect rights --json` derive MCP `ToolAnnotations` from the same checked effect metadata, and `jet inspect rights` lists each reached package effect (`library_effects` in JSON).
 
 ### Writing Core in Jet
 
 Jet source packages under [`Core/`](../../../Core/) are compiled by the Jet
 compiler's normal frontend, like any other package.
 
-`Core.rows` is the declaration registry, `Core/**/*.jet` is the source for the
+`Core.rows` is the declaration registry, generated from `Core/**/*.jet` by
+`Tools/Agent/CoreRows.jet`; `Core/**/*.jet` is the source for the
 Jet-owned package surface, and provider code supplies operations that require
 an external runtime or operating-system capability. A change to an exported
-signature must update the source module, the registry, the relevant conformance
-corpus, and any examples that exercise the contract. The registry and loader
+signature or to a Core type's `impl` blocks must update the source module,
+regenerate the registry and `Compiler/Prelude/CoreTraits.rows`
+(`jet Tools/Agent/CoreRows.jet --write`), and update the relevant conformance
+corpus and any examples that exercise the contract. The registry and loader
 list are the executable authority; this reference explains the durable rules
 and points to those files instead of duplicating their generated details.
+`jet check Core/<Module>/<File>.jet` loads that source as the Core module it
+is, exactly as `jet test` does, so both report the same diagnostics;
+`JET=<jet> jet Tools/Agent/CoreCheckParity.jet` checks this for every
+`source_module` path in `Core.rows` and lists any doc example that only
+`jet test` compiles and that fails.
 The audited intrinsic/ABI kernel is the only provider seam; ordinary Core packages remain Jet source. Archive byte-format calls cross that seam only where the source implementation requires them.
 
 `core.net.tls` separates `tls.connect(host, port)` (which dials TCP and runs a
@@ -554,6 +759,33 @@ An App's route, mount and middleware registrations lower to its Jet `__http_*`
 methods after the existing escaping-callback admission. The original effects and
 resource conventions remain in force.
 
+TLS and DTLS read the host through the ordinary leaves of each read's own
+effect, so the rows say what a handshake touches and every denial form refuses
+it. The engine's certificate and session clock is the wall clock (`Time`), its
+DRBG seed is OS entropy (`Rand`, `core.crypto.random`), and a client's trust
+store reads `SSL_CERT_FILE` and `SSL_CERT_DIR` (`Env.Read`) and the CA bundle
+files and directories (`FS.Read`, through `core.files`). A client entry point
+(`tls.connect`, `tls.client`, `dtls.connect`, every `core.http` request)
+therefore declares `-[Net, Time, Rand, Env.Read, FS.Read, State.Replace]>`,
+and a server one `-[Net, Time, Rand, State.Replace]>` (`FS.Read` too when a
+DTLS server loads client roots from a file). These are conservative static
+rows: a configuration with only in-memory roots keeps them. A check of a key
+that runs before any connection seeds its generator from the key itself and
+draws no entropy: `ClientIdentity.from_pem`, the identity check of
+`app.bind(address, tls: server.tls(cert, key))`, and `core.app` push setup
+(`push.configure`, and the push services an app graph names as it binds). So
+`App.bind` is `-[Net, FS.Read, State]>`; a program that builds
+`server.tls(cert, key)` still reaches its handshake's `Time` and `Rand`, and
+each push draws OS entropy. Denying one of
+these effects (`--deny`, a package `authority` row, a dependency's grants)
+refuses the program at check time. A scoped `!FS.Read("…")` that covers a CA
+path stops the handshake at run time with a `PermissionDenied` error naming
+the path; the client never falls back to another bundle. Stream reads and
+writes stay `-[Net, Time.Wait]>`: the engine never renegotiates, so no read or
+write starts a handshake. A DTLS HelloVerifyRequest cookie dates itself with
+the monotonic clock, so a server's record reads stay under `Time.Wait` as
+well.
+
 Network streams (`TCPStream`, `UnixStream`, `TLSStream`, `DTLSSession`,
 `DTLSListener`, and `WsConn`) implement infallible `Close` (`close(handle)` and
 scope-exit cleanup) with zero network or wait effects leaked at scope exit, and
@@ -562,17 +794,75 @@ and `UnixStream`; `finish(...)` on `TLSStream`, `DTLSSession`, `DTLSListener`,
 and `WsConn`) so resource ownership comes solely from `impl Close` declarations,
 identical to any user-declared `Close` type.
 
+### File mappings (`core.files`)
+
+`core.files.map(path)` returns a native `MappedFile` whose borrowed byte views
+(`window`, `window_len`, `lines`, and `View<U8>` slices of `bytes`) read the
+mapped pages directly without cloning the file onto the heap, while keeping
+the bytes fixed against external writes and truncation (`MapKind.Clone`,
+`MapKind.Held`, or `MapKind.Copy` reported by `mapped.kind()`). Reading
+`mapped.bytes` as an owned `[U8]` copies the mapped bytes into a heap list.
+For callers that explicitly require a direct live `MAP_SHARED` mapping without
+clone, read-lease, or copy isolation, `core.files` provides `#Unsafe`
+`map_raw(path: Path | String) -[FS.Read]> MappedFile IOError!`, which exposes
+external writes live and requires every caller to vouch inside `#Unsafe("…")`
+that no external writer modifies or truncates the file while the mapping or
+any view into it is live.
+
+A writable mapping is `#Unsafe`
+`map_write(path: Path | String) -[FS.Read, FS.Replace]> MappedWrite IOError!`, a
+shared writable mapping (`MAP_SHARED`) of an existing file at the length it has
+when mapped. `write_at(offset, bytes)` and `map[i] = byte` store into the
+file's pages at once; `sync()` makes the stores durable (`msync`). A store
+outside the length is an `IOError` from `write_at` and a stop from an index
+store; the map never grows or shrinks the file. Reading `map[i]` copies one
+byte out, so no view of bytes a store changes leaves the map. While the map
+lives every other map of the file (by any path, in this or another process)
+is refused, and so is this process's writer of its path; closing or dropping
+the map releases the file. A host that cannot share a writable mapping of a
+file (a web page) reports `IOError.Unsupported`. Every caller vouches inside
+`#Unsafe("…")` that no other process truncates or replaces the file while the
+map lives: a store or read past a truncated end faults with `SIGBUS`, which
+the fault report names.
+
 ### Database crash consistency and storage model
 
-`core.db` provides whole-or-absent transaction crash recovery (`PRAGMA integrity_check = ok`)
-in rollback-journal (`DELETE`/`TRUNCATE`/`PERSIST`) and write-ahead log (`WAL`) modes under
+`core.db` verifies whole-or-absent transaction crash recovery (`PRAGMA integrity_check = ok`)
+in rollback-journal (`DELETE`, `TRUNCATE`, `PERSIST`) and write-ahead log (`WAL`) modes under
 a local POSIX durable storage model with `PRAGMA synchronous` set to `NORMAL`, `FULL`
 (default), or `EXTRA`, where the filesystem honors file `fsync` and directory `fsync`
 barriers and per-inode write isolation. Between sync barriers, unsynced writes may be
-dropped or reordered on crash. Network and remote filesystems (such as NFS, SMB/CIFS,
-SSHFS, 9p, GlusterFS, Ceph, Lustre, AFP, and WebDAV) receive **no untested atomicity or
-durability promise** and are refused by the crash-consistency harness alongside timeouts,
-invalid oracles, unsafe sync settings, and incomplete crash schedules.
+dropped or reordered on crash. `core.db.open` does not probe mount types at runtime;
+network and remote filesystems (such as NFS, SMB/CIFS, SSHFS, 9p, GlusterFS, Ceph, Lustre,
+AFP, and WebDAV) receive **no untested atomicity or durability promise** and are refused by
+the `db_crash_reopen` crash-consistency harness alongside timeouts, invalid oracles, unsafe
+sync settings, and incomplete crash schedules.
+
+### Service trees and typed workers
+
+`core.service` builds supervised workers directly from top-level functions on a
+`ServiceTree` (`service.tree(name)`):
+
+- `tree.worker(name, handler, capacity:)` registers a worker whose handler
+  `fn(Q) -> R Err!` (or infallible `fn(Q)` / `fn(Q) -> R`) runs once per
+  message in send order on its own task and returns `Endpoint<Q, R> ServiceError!`.
+- `tree.stateful_worker(name, handler, state:, capacity:)` keeps a `^S` first
+  parameter across messages, restarts from `state:` if the worker fails, and
+  returns `Endpoint<Q, R> ServiceError!`.
+- `tree.batched_worker(name, handler, batch:, wait:, capacity:)` gathers up to
+  `batch` waiting messages (waiting at most `wait`) and passes `[Q]` to the
+  handler, returning `Endpoint<Q, ()> ServiceError!`.
+- `endpoint.send(message)` accepts only the worker's message type `Q`
+  (`Jet.ValueTypeMismatch` / `E0112` otherwise; an enum handler that omits a
+  case fails with `Jet.NonExhaustiveDispatch` / `E0307`), refuses endpoints
+  whose handler returns a non-`()` reply, guiding callers to `endpoint.call`,
+  and returns `Refused<Q>!`.
+- `endpoint.call(message)` waits for the handler's reply and returns
+  `R Refused<Q>!`; if the worker fails mid-message, `call` returns a `Refused`
+  whose `reason` is `ServiceError.Ambiguous`.
+- For `Q: [Encode, Decode]`, `endpoint.send_durable(message, key:)` queues
+  durable at-least-once deliveries under an idempotency key and returns
+  `Delivery ServiceError!`.
 
 ### Examples in the repository
 
@@ -587,6 +877,9 @@ part include:
   for capability-bound I/O;
 - [`Examples/Data/JSON/JSONIntegerFidelity.jet`](../../../Examples/Data/JSON/JSONIntegerFidelity.jet)
   for typed encoding behavior;
+- [`Examples/Concurrency/ServiceWorkers.jet`](../../../Examples/Concurrency/ServiceWorkers.jet)
+  and [`Examples/Concurrency/Services/ServiceWorkers.jet`](../../../Examples/Concurrency/Services/ServiceWorkers.jet)
+  for typed service workers, replies, kept state, and batching;
 - [`Examples/Math/Compute/ComputeTensor.jet`](../../../Examples/Math/Compute/ComputeTensor.jet)
   and [`app_live.jet`](../../../Examples/Tooling/DevLoop/AppLive.jet)
   for compute and web surfaces;

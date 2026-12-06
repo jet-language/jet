@@ -11,7 +11,9 @@
 // skipped and never guessed, so every counterexample is one the program can
 // reach.
 use {
-    jet_foundation.[BodyTree, DeclTable, FnBody, Interner, Span, SymbolID, SymbolTable, TIndexProof, TLocal, Type, body_node, body_stmt, body_type, decl_table_key]
+    predicate: core.predicate
+    jet_foundation.[type_view, AccessConvention, BodyParameter, BodyTree, DeclTable, FnBody, Interner, Span, SymbolID, SymbolTable, TIndexProof, TLocal, TTypeDef, Type, body_node, body_stmt, body_type, decl_table_key]
+    jet_sema.[sema_predicate_info]
     jet_semindex.[semindex_doc_text]
 }
 
@@ -42,24 +44,28 @@ JetCLISolverPin: struct {
 }
 
 // The integer names a formula may read: parameters and immutable `let`s, and
-// the call pins in force.
+// the call pins in force. `owners`: the parameters whose Int fields are
+// names too (`b.seats`), each matched by its name and symbol.
 JetCLISolverScope: struct {
     names: [String],
     pins: [JetCLISolverPin],
+    owners: [JetCLISolverPin]{[JetCLISolverPin]{}},
 }
 
 // What a call obligation names its callee by: the run's declaration table
 // with the symbol table its keys are rows of, and each checked function's
-// name by key.
+// name by key. `types`: each struct with published rules, by its key and,
+// where no other struct shares it, its name.
 JetCLISolverCallees: struct {
     decls: DeclTable,
     symbols: SymbolTable,
     interner: Interner,
     names: [String:String],
+    types: [String:TTypeDef],
 }
 
-jet_cli_solver_unsupported: fn(detail: String) -> JetCLISolverUnknown Never! {
-    JetCLISolverUnknown{reason: "unsupported_formula", detail: detail}
+jet_cli_solver_unsupported: fn(detail: String) -> JetCLISolverUnknown {
+    JetCLISolverUnknown{reason: "unsupported_formula", detail: detail.copy()}
 }
 
 // Integer types the formula language covers and their value bounds: Int is
@@ -70,8 +76,8 @@ JetCLISolverBounds: struct {
     hi: Int?,
 }
 
-jet_cli_solver_type_bounds: fn(ty: Type) -> JetCLISolverBounds Never! {
-    if ty == {
+jet_cli_solver_type_bounds: fn(interner: Interner, ty: TypeID) -> JetCLISolverBounds {
+    if type_view(interner, ty) == {
         .Int -> JetCLISolverBounds{integer: true, lo: None, hi: None}
         .IntN(signed, bits) -> {
             if signed {
@@ -80,24 +86,24 @@ jet_cli_solver_type_bounds: fn(ty: Type) -> JetCLISolverBounds Never! {
             JetCLISolverBounds{integer: true, lo: Val(0), hi: Val(jet_cli_solver_pow2(bits) - 1)}
         }
         .InlineRange(base, lo, hi) -> {
-            if !jet_cli_solver_type_bounds(base).integer {
+            if !jet_cli_solver_type_bounds(interner, base).integer {
                 return JetCLISolverBounds{integer: false, lo: None, hi: None}
             }
             JetCLISolverBounds{integer: true, lo: Val(lo), hi: Val(hi)}
         }
-        .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> JetCLISolverBounds{integer: false, lo: None, hi: None}
+        .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> JetCLISolverBounds{integer: false, lo: None, hi: None}
     }
 }
 
-jet_cli_solver_pow2: fn(bits: Int) -> Int Never! { if bits > 0 -> 1 << bits else -> 1 }
+jet_cli_solver_pow2: fn(bits: Int) -> Int { if bits > 0 { 1 << bits } else { 1 } }
 
 // Fixed-width arithmetic can wrap or trap where the formula's integers
 // don't: such an obligation is `machine_overflow`. `Int` never overflows.
-jet_cli_solver_fixed_width: fn(ty: Type) -> Bool Never! {
-    if ty == {
+jet_cli_solver_fixed_width: fn(interner: Interner, ty: TypeID) -> Bool {
+    if type_view(interner, ty) == {
         .IntN(_, _) -> true
-        .InlineRange(base, _, _) -> jet_cli_solver_fixed_width(base)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .InlineRange(base, _, _) -> jet_cli_solver_fixed_width(interner, base)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
@@ -111,9 +117,9 @@ jet_cli_solver_lookup: fn(scope: JetCLISolverScope, local: TLocal) -> JetCLISolv
     }
     if pinned == .Val(pin) {
         value: pin.value ?? return Err(jet_cli_solver_unsupported("an argument that is not affine integer arithmetic"))
-        return Ok(value)
+        return Ok(value.copy())
     }
-    if scope.names.contains(name) -> return Ok(jet_cli_solver_variable(name))
+    if scope.names.contains(name) { return Ok(jet_cli_solver_variable(name)) }
     Err(jet_cli_solver_unsupported("`{name}`, which is not an affine integer the solver can follow"))
 }
 
@@ -130,35 +136,46 @@ jet_cli_solver_affine_of: fn(interner: Interner, tree: BodyTree, id: Int, scope:
         .Local(local) -> jet_cli_solver_lookup(scope, local)
         .Move(value) | .ExplicitCopy(value) | .DistinctRaw(value) -> jet_cli_solver_affine_of(interner, tree, value, scope)
         .Clone(value, _) -> jet_cli_solver_affine_of(interner, tree, value, scope)
+        .Field(receiver, field) -> {
+            // A field of a parameter whose type's rules the entry read
+            // (jet_cli_solver_field_facts) is the variable `param.field`.
+            if body_node(tree, receiver).kind == .Local(local) {
+                name: "{local.name}.{field.name}"
+                loop owner in scope.owners {
+                    if owner.name == local.name && owner.symbol == local.symbol_id && scope.names.contains(name) { return Ok(jet_cli_solver_variable(name)) }
+                }
+            }
+            Err(jet_cli_solver_unsupported("a field the solver can't follow"))
+        }
         .Unary(op, operand) -> {
             if op != .Neg {
                 return Err(jet_cli_solver_unsupported("an operator other than + - * and comparisons"))
             }
-            if jet_cli_solver_fixed_width(body_type(interner, tree, id)) {
+            if jet_cli_solver_fixed_width(interner, body_type(interner, tree, id)) {
                 return Err(jet_cli_solver_unknown("machine_overflow"))
             }
-            jet_cli_solver_scale(jet_cli_solver_affine_of(interner, tree, operand, scope), -1)
+            jet_cli_solver_scale(jet_cli_solver_affine_of(interner, tree, operand, scope)!, -1)
         }
         .Binary(op, _, _, lhs, rhs) -> {
             if op != .Add && op != .Sub && op != .Mul {
                 return Err(jet_cli_solver_unsupported("an operator other than + - * and comparisons"))
             }
-            if jet_cli_solver_fixed_width(body_type(interner, tree, id)) {
+            if jet_cli_solver_fixed_width(interner, body_type(interner, tree, id)) {
                 return Err(jet_cli_solver_unknown("machine_overflow"))
             }
-            left: jet_cli_solver_affine_of(interner, tree, lhs, scope)
-            right: jet_cli_solver_affine_of(interner, tree, rhs, scope)
-            if op == .Add -> return jet_cli_solver_combine(left, 1, right)
-            if op == .Sub -> return jet_cli_solver_combine(left, -1, right)
-            if left.terms.len() == 0 -> return jet_cli_solver_scale(right, left.constant)
-            if right.terms.len() == 0 -> return jet_cli_solver_scale(left, right.constant)
+            left: jet_cli_solver_affine_of(interner, tree, lhs, scope)!
+            right: jet_cli_solver_affine_of(interner, tree, rhs, scope)!
+            if op == .Add { return jet_cli_solver_combine(left, 1, right)! }
+            if op == .Sub { return jet_cli_solver_combine(left, -1, right)! }
+            if left.terms.len() == 0 { return jet_cli_solver_scale(right, left.constant)! }
+            if right.terms.len() == 0 { return jet_cli_solver_scale(left, right.constant)! }
             Err(jet_cli_solver_unsupported("variable multiplication"))
         }
-        .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .CompareChain(_, _, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> Err(jet_cli_solver_unsupported("a call or expression the solver doesn't cover"))
+        .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .CompareChain(_, _, _) | .StructLit(_) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> Err(jet_cli_solver_unsupported("a call or expression the solver doesn't cover"))
     }
 }
 
-jet_cli_solver_relation: fn(op: BinOp) -> String? Never! {
+jet_cli_solver_relation: fn(op: BinOp) -> String? {
     if op == {
         .Lt -> Val("<")
         .Le -> Val("<=")
@@ -173,10 +190,10 @@ jet_cli_solver_relation: fn(op: BinOp) -> String? Never! {
 // `lhs <op> rhs` over integers; any other operand type is unsupported.
 jet_cli_solver_comparison: fn(interner: Interner, tree: BodyTree, op: BinOp, lhs: Int, rhs: Int, scope: JetCLISolverScope) -> JetCLISolverBool JetCLISolverUnknown! {
     symbol: jet_cli_solver_relation(op) ?? return Err(jet_cli_solver_unsupported("an operator other than + - * and comparisons"))
-    if !jet_cli_solver_type_bounds(body_type(interner, tree, lhs)).integer || !jet_cli_solver_type_bounds(body_type(interner, tree, rhs)).integer {
+    if !jet_cli_solver_type_bounds(interner, body_type(interner, tree, lhs)).integer || !jet_cli_solver_type_bounds(interner, body_type(interner, tree, rhs)).integer {
         return Err(jet_cli_solver_unsupported("a comparison of values that are not integers"))
     }
-    jet_cli_solver_compare(jet_cli_solver_affine_of(interner, tree, lhs, scope), symbol, jet_cli_solver_affine_of(interner, tree, rhs, scope))
+    jet_cli_solver_compare(jet_cli_solver_affine_of(interner, tree, lhs, scope)!, symbol, jet_cli_solver_affine_of(interner, tree, rhs, scope)!)!
 }
 
 // Bool node `id` as a formula over the scope's names.
@@ -190,14 +207,14 @@ jet_cli_solver_bool_of: fn(interner: Interner, tree: BodyTree, id: Int, scope: J
             if op != .Not {
                 return Err(jet_cli_solver_unsupported("an operator other than + - * and comparisons"))
             }
-            jet_cli_solver_negate(jet_cli_solver_bool_of(interner, tree, operand, scope))
+            jet_cli_solver_negate(jet_cli_solver_bool_of(interner, tree, operand, scope)!)
         }
         .Binary(op, _, _, lhs, rhs) -> {
             if op == .And {
-                return Ok(JetCLISolverBool.And([JetCLISolverBool]{jet_cli_solver_bool_of(interner, tree, lhs, scope), jet_cli_solver_bool_of(interner, tree, rhs, scope)}))
+                return Ok(JetCLISolverBool.And([JetCLISolverBool]{jet_cli_solver_bool_of(interner, tree, lhs, scope)!, jet_cli_solver_bool_of(interner, tree, rhs, scope)!}))
             }
             if op == .Or {
-                return Ok(JetCLISolverBool.Or([JetCLISolverBool]{jet_cli_solver_bool_of(interner, tree, lhs, scope), jet_cli_solver_bool_of(interner, tree, rhs, scope)}))
+                return Ok(JetCLISolverBool.Or([JetCLISolverBool]{jet_cli_solver_bool_of(interner, tree, lhs, scope)!, jet_cli_solver_bool_of(interner, tree, rhs, scope)!}))
             }
             jet_cli_solver_comparison(interner, tree, op, lhs, rhs, scope)
         }
@@ -205,7 +222,7 @@ jet_cli_solver_bool_of: fn(interner: Interner, tree: BodyTree, id: Int, scope: J
             if operators.len() + 1 != operands.len() || hooks.contains(true) {
                 return Err(jet_cli_solver_unsupported("a comparison chain with hooks"))
             }
-            parts: loop index in 0..<operators.len() -> jet_cli_solver_comparison(interner, tree, operators[index], operands[index], operands[index + 1], scope)
+            parts: [loop index in 0..<operators.len() { jet_cli_solver_comparison(interner, tree, operators[index], operands[index], operands[index + 1], scope)! }]
             Ok(JetCLISolverBool.And(parts))
         }
         .IntLit(_, _) | .FloatLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> Err(jet_cli_solver_unsupported("a call or expression the solver doesn't cover"))
@@ -215,61 +232,105 @@ jet_cli_solver_bool_of: fn(interner: Interner, tree: BodyTree, id: Int, scope: J
 // `lo <= name <= hi` for each bound given.
 jet_cli_solver_bound_facts: fn(name: String, bounds: JetCLISolverBounds, facts: ^[JetCLISolverBool]) -> Bool JetCLISolverUnknown! {
     if bounds.lo == .Val(lo) {
-        facts.push(jet_cli_solver_compare(jet_cli_solver_variable(name), ">=", jet_cli_solver_constant(lo)))
+        facts.push(jet_cli_solver_compare(jet_cli_solver_variable(name), ">=", jet_cli_solver_constant(lo))!)
     }
     if bounds.hi == .Val(hi) {
-        facts.push(jet_cli_solver_compare(jet_cli_solver_variable(name), "<=", jet_cli_solver_constant(hi)))
+        facts.push(jet_cli_solver_compare(jet_cli_solver_variable(name), "<=", jet_cli_solver_constant(hi))!)
     }
     Ok(true)
 }
 
-// The function's integer parameters with their type bounds, then its
-// `#Pre` clauses: what every obligation inside it may assume.
-jet_cli_solver_entry: fn(interner: Interner, function: FnBody, scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> Bool JetCLISolverUnknown! {
+// The function's integer parameters with their type bounds, then what each
+// struct parameter's published rules say of its Int fields
+// (jet_cli_solver_field_facts), then its `#Pre` clauses: what every
+// obligation inside it may assume.
+jet_cli_solver_entry: fn(interner: Interner, function: FnBody, types: [String:TTypeDef], scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> Bool JetCLISolverUnknown! {
     loop parameter in function.params {
-        bounds: jet_cli_solver_type_bounds(parameter.ty)
-        if !bounds.integer -> next
+        jet_cli_solver_field_facts(interner, parameter, types, ^scope, ^facts)!
+        bounds: jet_cli_solver_type_bounds(interner, parameter.ty)
+        if !bounds.integer { skip }
         if scope.names.contains(parameter.name) {
             return Err(jet_cli_solver_unsupported("a shadowed name"))
         }
-        scope.names.push(parameter.name)
-        jet_cli_solver_bound_facts(parameter.name, bounds, facts)
+        scope.names.push(parameter.name.copy())
+        jet_cli_solver_bound_facts(parameter.name, bounds, ^facts)!
         if parameter.local.integer_bounds == .Val(known) {
-            jet_cli_solver_bound_facts(parameter.name, JetCLISolverBounds{integer: true, lo: Val(known.lo), hi: Val(known.hi)}, facts)
+            jet_cli_solver_bound_facts(parameter.name, JetCLISolverBounds{integer: true, lo: Val(known.lo), hi: Val(known.hi)}, ^facts)!
         }
     }
     loop contract in function.pre {
-        condition: jet_cli_solver_bool_of(interner, function.tree, contract.condition, scope) ?? return Err(jet_cli_solver_unsupported("a #Pre the solver can't read ({err.detail})"))
+        condition: jet_cli_solver_bool_of(interner, function.tree, contract.condition, scope) !! return Err(jet_cli_solver_unsupported("a #Pre the solver can't read ({err.detail})"))
         facts.push(condition)
     }
     Ok(true)
+}
+
+// The facts a value of struct parameter `parameter` holds wherever it
+// exists: each linear conjunct of its type's published rules (`#Check` and
+// `Int(lo..hi)` fields, core.predicate linear_facts) that reads only Int
+// fields, over the variables `parameter.field`, with each such field's type
+// bounds. A rule over another field type adds nothing, and a parameter the
+// function may write adds nothing, since its fields can change between reads.
+jet_cli_solver_field_facts: fn(interner: Interner, parameter: BodyParameter, types: [String:TTypeDef], scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> Bool JetCLISolverUnknown! {
+    if parameter.convention == AccessConvention.Write || parameter.local.mutable { return Ok(false) }
+    type_name: if type_view(interner, parameter.ty) == .Named(named) { named } else { return Ok(false) }
+    definition: types.get(type_name) ?? return Ok(false)
+    fields: if definition.kind == .Struct(declared, _) { declared } else { return Ok(false) }
+    ^read: false
+    loop rule in definition.predicates {
+        loop fact in predicate.linear_facts(sema_predicate_info(rule).expr) {
+            ^sum: jet_cli_solver_constant(0)
+            ^integer: true
+            loop (index, path) in fact.paths {
+                ^bounds: JetCLISolverBounds{integer: false, lo: None, hi: None}
+                loop field in fields {
+                    if field.name == path { bounds = jet_cli_solver_type_bounds(interner, field.ty) }
+                }
+                if !bounds.integer {
+                    integer = false
+                    break
+                }
+                name: "{parameter.name}.{path}"
+                if !scope.names.contains(name) {
+                    scope.names.push(name.copy())
+                    jet_cli_solver_bound_facts(name, bounds, ^facts)!
+                }
+                sum = jet_cli_solver_combine(sum, fact.coefficients[index], jet_cli_solver_variable(name))!
+            }
+            if !integer { skip }
+            facts.push(jet_cli_solver_compare(sum, fact.op, jet_cli_solver_constant(fact.constant))!)
+            read = true
+        }
+    }
+    if read { scope.owners.push(JetCLISolverPin{name: parameter.name.copy(), symbol: parameter.local.symbol_id.copy(), value: None}) }
+    Ok(read)
 }
 
 // Binds immutable integer `let` `local` to `init` and returns true when it
 // translates. A binding that doesn't stays out of scope, so reading it later
 // is unsupported.
 jet_cli_solver_let: fn(interner: Interner, tree: BodyTree, local: TLocal, init: Int, scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> Bool JetCLISolverUnknown! {
-    if scope.names.contains(local.name) -> return Err(jet_cli_solver_unsupported("a shadowed name"))
-    bounds: jet_cli_solver_type_bounds(local.ty)
-    if local.mutable || !bounds.integer -> return Ok(false)
-    value: jet_cli_solver_affine_of(interner, tree, init, scope) ?? return Ok(false)
-    facts.push(jet_cli_solver_compare(jet_cli_solver_variable(local.name), "==", value))
-    jet_cli_solver_bound_facts(local.name, bounds, facts)
-    scope.names.push(local.name)
+    if scope.names.contains(local.name) { return Err(jet_cli_solver_unsupported("a shadowed name")) }
+    bounds: jet_cli_solver_type_bounds(interner, local.ty)
+    if local.mutable || !bounds.integer { return Ok(false) }
+    value: jet_cli_solver_affine_of(interner, tree, init, scope) !! return Ok(false)
+    facts.push(jet_cli_solver_compare(jet_cli_solver_variable(local.name), "==", value)!)
+    jet_cli_solver_bound_facts(local.name, bounds, ^facts)!
+    scope.names.push(local.name.copy())
     Ok(true)
 }
 
 // The statements a contract body runs: the ContractScope's body, else the
 // function body.
-jet_cli_solver_body: fn(function: FnBody) -> [Int] Never! {
+jet_cli_solver_body: fn(function: FnBody) -> [Int] {
     if function.body.len() == 1 && body_stmt(function.tree, function.body[0]) == .ContractScope(_, body, _, _, _) {
         return body
     }
     function.body.copy()
 }
 
-jet_cli_solver_text: fn(source: String, span: Span) -> String Never! {
-    if span.start < 0 || span.start > span.end || span.end > source.bytes().len() -> return ""
+jet_cli_solver_text: fn(source: String, span: Span) -> String {
+    if span.start < 0 || span.start > span.end || span.end > source.bytes().len() { return "" }
     semindex_doc_text(source.bytes(), span.start, span.end)
 }
 
@@ -277,15 +338,15 @@ jet_cli_solver_text: fn(source: String, span: Span) -> String Never! {
 
 // Each index sema proved in range: the index's bounds `lo..hi` are assumed,
 // the list's `0..len-1` is the claim, over one variable `value`.
-jet_cli_solver_index_obligations: fn(function: FnBody, source: String, out: ^[JetCLISolverObligation]) Never! {
+jet_cli_solver_index_obligations: fn(function: FnBody, source: String, out: ^[JetCLISolverObligation]) {
     loop proof in function.index_proofs {
         text: jet_cli_solver_text(source, proof.span)
-        ^row: JetCLISolverObligation{kind: "fixed_index_bounds", function: function.name, callee: "", span: proof.span, claim: text, formula: None, reason: "", detail: "", pre: false}
-        formula: jet_cli_solver_index_formula(proof) ?? {
+        ^row: JetCLISolverObligation{kind: "fixed_index_bounds", function: function.name.copy(), callee: "", span: proof.span, claim: text, formula: None, reason: "", detail: "", pre: false}
+        formula: jet_cli_solver_index_formula(proof) !! {
             row.reason = err.reason
             row.detail = err.detail
             out.push(row)
-            next
+            skip
         }
         row.formula = Val(formula)
         out.push(row)
@@ -295,12 +356,12 @@ jet_cli_solver_index_obligations: fn(function: FnBody, source: String, out: ^[Je
 jet_cli_solver_index_formula: fn(proof: TIndexProof) -> JetCLISolverFormula JetCLISolverUnknown! {
     value: jet_cli_solver_variable("value")
     assumptions: [JetCLISolverBool]{
-        jet_cli_solver_compare(value, ">=", jet_cli_solver_constant(proof.lo)),
-        jet_cli_solver_compare(value, "<=", jet_cli_solver_constant(proof.hi)),
+        jet_cli_solver_compare(value, ">=", jet_cli_solver_constant(proof.lo))!,
+        jet_cli_solver_compare(value, "<=", jet_cli_solver_constant(proof.hi))!,
     }
     claim: [JetCLISolverBool]{
-        jet_cli_solver_compare(value, ">=", jet_cli_solver_constant(0)),
-        jet_cli_solver_compare(value, "<=", jet_cli_solver_constant(proof.len - 1)),
+        jet_cli_solver_compare(value, ">=", jet_cli_solver_constant(0))!,
+        jet_cli_solver_compare(value, "<=", jet_cli_solver_constant(proof.len - 1))!,
     }
     Ok(jet_cli_solver_formula(assumptions, claim))
 }
@@ -310,19 +371,19 @@ jet_cli_solver_index_formula: fn(proof: TIndexProof) -> JetCLISolverFormula JetC
 // One obligation per `#Post` clause, at the clause: the parameters, `#Pre`
 // and the body's affine immutable `let`s are assumed, `result` is the one
 // value the body returns, and the clause is the claim.
-jet_cli_solver_post_obligations: fn(interner: Interner, function: FnBody, source: String, out: ^[JetCLISolverObligation]) Never! {
+jet_cli_solver_post_obligations: fn(interner: Interner, function: FnBody, types: [String:TTypeDef], source: String, out: ^[JetCLISolverObligation]) {
     if function.body.len() != 1 {
         return
     }
     if body_stmt(function.tree, function.body[0]) == .ContractScope(_, body, post, result, _) {
         loop contract in post {
             claim: jet_cli_solver_text(source, body_node(function.tree, contract.condition).span)
-            ^row: JetCLISolverObligation{kind: "function_postcondition", function: function.name, callee: "", span: contract.span, claim: claim, formula: None, reason: "", detail: "", pre: function.pre.len() > 0}
-            formula: jet_cli_solver_post_formula(interner, function, body, contract, result) ?? {
+            ^row: JetCLISolverObligation{kind: "function_postcondition", function: function.name.copy(), callee: "", span: contract.span, claim: claim, formula: None, reason: "", detail: "", pre: function.pre.len() > 0}
+            formula: jet_cli_solver_post_formula(interner, function, types, body, contract, result) !! {
                 row.reason = err.reason
                 row.detail = err.detail
                 out.push(row)
-                next
+                skip
             }
             row.formula = Val(formula)
             out.push(row)
@@ -330,21 +391,21 @@ jet_cli_solver_post_obligations: fn(interner: Interner, function: FnBody, source
     }
 }
 
-jet_cli_solver_post_formula: fn(interner: Interner, function: FnBody, body: [Int], contract: BodyContract, result: TContractResult) -> JetCLISolverFormula JetCLISolverUnknown! {
+jet_cli_solver_post_formula: fn(interner: Interner, function: FnBody, types: [String:TTypeDef], body: [Int], contract: BodyContract, result: TContractResult) -> JetCLISolverFormula JetCLISolverUnknown! {
     tree: function.tree
     ^scope: JetCLISolverScope{names: [String]{}, pins: [JetCLISolverPin]{}}
     ^facts: [JetCLISolverBool]{}
-    jet_cli_solver_entry(interner, function, scope, facts)
-    name: if result.mode == .Direct -> result.carrier_local.name else -> result.binding_local.name
-    bounds: jet_cli_solver_type_bounds(result.binding_ty)
-    if !bounds.integer -> return Err(jet_cli_solver_unsupported("a result that is not an integer"))
-    if scope.names.contains(name) -> return Err(jet_cli_solver_unsupported("a shadowed name"))
+    jet_cli_solver_entry(interner, function, types, ^scope, ^facts)!
+    name: if result.mode == .Direct { result.carrier_local.name.copy() } else { result.binding_local.name.copy() }
+    bounds: jet_cli_solver_type_bounds(interner, result.binding_ty)
+    if !bounds.integer { return Err(jet_cli_solver_unsupported("a result that is not an integer")) }
+    if scope.names.contains(name) { return Err(jet_cli_solver_unsupported("a shadowed name")) }
     loop (index, id) in body {
         last: index + 1 == body.len()
         statement: body_stmt(tree, id)
         if statement == {
-            .Let(local, _, init, _, _, _) -> {
-                if last || !jet_cli_solver_let(interner, tree, local, init, scope, facts) {
+            .Let(local, _, init, _) -> {
+                if last || !jet_cli_solver_let(interner, tree, local, init, ^scope, ^facts)! {
                     return Err(jet_cli_solver_unsupported("a body that is not affine bindings and one return"))
                 }
             }
@@ -353,23 +414,23 @@ jet_cli_solver_post_formula: fn(interner: Interner, function: FnBody, body: [Int
                 if !last {
                     return Err(jet_cli_solver_unsupported("a body that is not affine bindings and one return"))
                 }
-                facts.push(jet_cli_solver_compare(jet_cli_solver_variable(name), "==", jet_cli_solver_affine_of(interner, tree, jet_cli_solver_returned(tree, returned, result), scope)))
+                facts.push(jet_cli_solver_compare(jet_cli_solver_variable(name), "==", jet_cli_solver_affine_of(interner, tree, jet_cli_solver_returned(tree, returned, result)!, scope)!)!)
             }
             .ExprStmt(value, _) -> {
                 if !last {
                     return Err(jet_cli_solver_unsupported("a body that is not affine bindings and one return"))
                 }
-                facts.push(jet_cli_solver_compare(jet_cli_solver_variable(name), "==", jet_cli_solver_affine_of(interner, tree, jet_cli_solver_returned(tree, value, result), scope)))
+                facts.push(jet_cli_solver_compare(jet_cli_solver_variable(name), "==", jet_cli_solver_affine_of(interner, tree, jet_cli_solver_returned(tree, value, result)!, scope)!)!)
             }
-            .Contract(_) | .ContractScope(_, _, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .SentryPolicy(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) | .GCEdit(_, _, _, _, _, _, _) -> return Err(jet_cli_solver_unsupported("a branch, loop or write in the body"))
+            .Contract(_) | .ContractScope(_, _, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> return Err(jet_cli_solver_unsupported("a branch, loop or write in the body"))
         }
     }
     if body.len() == 0 {
         return Err(jet_cli_solver_unsupported("a body that is not affine bindings and one return"))
     }
-    jet_cli_solver_bound_facts(name, bounds, facts)
+    jet_cli_solver_bound_facts(name, bounds, ^facts)!
     scope.names.push(name)
-    claim: jet_cli_solver_bool_of(interner, tree, contract.condition, scope)
+    claim: jet_cli_solver_bool_of(interner, tree, contract.condition, scope)!
     Ok(jet_cli_solver_formula(facts, [JetCLISolverBool]{claim}))
 }
 
@@ -377,13 +438,13 @@ jet_cli_solver_post_formula: fn(interner: Interner, function: FnBody, body: [Int
 // body's `Ok` payload, or an optional body's present value. A return of
 // `Err` or `None` doesn't check the `#Post`, so it has no formula here.
 jet_cli_solver_returned: fn(tree: BodyTree, id: Int, result: TContractResult) -> Int JetCLISolverUnknown! {
-    if result.mode == .Direct -> return Ok(id)
+    if result.mode == .Direct { return Ok(id) }
     node: body_node(tree, id)
     if result.mode == .ResultPayload {
-        if node.kind == .Ok(value) -> return Ok(value)
+        if node.kind == .Ok(value) { return Ok(value) }
     }
     if result.mode == .OptionPayload {
-        if node.kind == .Present(value) -> return Ok(value)
+        if node.kind == .Present(value) { return Ok(value) }
     }
     Err(jet_cli_solver_unsupported("a return that is not a plain value"))
 }
@@ -392,24 +453,24 @@ jet_cli_solver_returned: fn(tree: BodyTree, id: Int, result: TContractResult) ->
 
 // Whether InlineBlock `body` is a call sema pinned for its callee's `#Pre`:
 // argument `let`s, then Contract rows, then the call.
-jet_cli_solver_pin_block: fn(tree: BodyTree, body: [Int]) -> Bool Never! {
+jet_cli_solver_pin_block: fn(tree: BodyTree, body: [Int]) -> Bool {
     loop id in body {
-        if body_stmt(tree, id) == .Contract(contract) && contract.kind == .Pre -> return true
+        if body_stmt(tree, id) == .Contract(contract) && contract.kind == .Pre { return true }
     }
     false
 }
 
 // The callee a pinned call block ends in: its checked function's name, else
 // its declaration key, else "".
-jet_cli_solver_callee: fn(tree: BodyTree, body: [Int], callees: JetCLISolverCallees) -> String Never! {
-    if body.len() == 0 -> return ""
+jet_cli_solver_callee: fn(tree: BodyTree, body: [Int], callees: JetCLISolverCallees) -> String {
+    if body.len() == 0 { return "" }
     if body_stmt(tree, body[body.len() - 1]) == .ExprStmt(value, _) {
         node: body_node(tree, value)
         if node.kind == .Call(callee, _, _) {
             key: decl_table_key(callees.decls, callees.symbols, callee)
             return callees.names.get(key) ?? key
         }
-        if node.kind == .MethodCall(_, method, _, _) -> return method.name
+        if node.kind == .MethodCall(_, method, _, _) { return method.name }
     }
     ""
 }
@@ -419,31 +480,31 @@ jet_cli_solver_callee: fn(tree: BodyTree, body: [Int], callees: JetCLISolverCall
 // fallible caller returns `Ok(…)` and reaches a fallible call through `?`
 // (Try, TryWithContext): the call runs on every path, so it is scanned; a
 // context note runs only on failure, so it is not.
-jet_cli_solver_scan: fn(tree: BodyTree, id: Int, found: ^[Int]) Never! {
+jet_cli_solver_scan: fn(tree: BodyTree, id: Int, found: ^[Int]) {
     node: body_node(tree, id)
     if node.kind == {
         .InlineBlock(body) -> {
             loop item in body {
-                if body_stmt(tree, item) == .Let(_, _, init, _, _, _) {
-                    jet_cli_solver_scan(tree, init, found)
+                if body_stmt(tree, item) == .Let(_, _, init, _) {
+                    jet_cli_solver_scan(tree, init, ^found)
                 }
             }
-            if jet_cli_solver_pin_block(tree, body) -> found.push(id)
+            if jet_cli_solver_pin_block(tree, body) { found.push(id) }
         }
         .Binary(op, _, _, lhs, rhs) -> {
-            jet_cli_solver_scan(tree, lhs, found)
-            if op != .And && op != .Or -> jet_cli_solver_scan(tree, rhs, found)
+            jet_cli_solver_scan(tree, lhs, ^found)
+            if op != .And && op != .Or { jet_cli_solver_scan(tree, rhs, ^found) }
         }
-        .Unary(_, operand) -> jet_cli_solver_scan(tree, operand, found)
+        .Unary(_, operand) -> jet_cli_solver_scan(tree, operand, ^found)
         .Move(value) | .ExplicitCopy(value) | .DistinctRaw(value) -> {
-            jet_cli_solver_scan(tree, value, found)
+            jet_cli_solver_scan(tree, value, ^found)
         }
-        .Clone(value, _) -> jet_cli_solver_scan(tree, value, found)
-        .Ok(value) | .Present(value) -> { jet_cli_solver_scan(tree, value, found) }
-        .Try(value, _, _) -> { jet_cli_solver_scan(tree, value, found) }
-        .TryWithContext(inner, _, _, _, _, _) -> { jet_cli_solver_scan(tree, inner, found) }
+        .Clone(value, _) -> jet_cli_solver_scan(tree, value, ^found)
+        .Ok(value) | .Present(value) -> { jet_cli_solver_scan(tree, value, ^found) }
+        .Try(value, _, _) -> { jet_cli_solver_scan(tree, value, ^found) }
+        .TryWithContext(inner, _, _, _, _, _) -> { jet_cli_solver_scan(tree, inner, ^found) }
         .Call(_, _, args) -> {
-            loop arg in args -> jet_cli_solver_scan(tree, arg.value, found)
+            loop arg in args { jet_cli_solver_scan(tree, arg.value, ^found) }
         }
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .CompareChain(_, _, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .Absent | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
@@ -453,29 +514,29 @@ jet_cli_solver_scan: fn(tree: BodyTree, id: Int, found: ^[Int]) Never! {
 // function's leading straight-line statements assumes the parameters, `#Pre`,
 // the `let`s before it and the `#Pre` claims of the calls before it (a call
 // whose claim fails stops there). Any other pinned call is unsupported.
-jet_cli_solver_call_obligations: fn(function: FnBody, source: String, callees: JetCLISolverCallees, out: ^[JetCLISolverObligation]) Never! {
+jet_cli_solver_call_obligations: fn(function: FnBody, source: String, callees: JetCLISolverCallees, out: ^[JetCLISolverObligation]) {
     tree: function.tree
     ^scope: JetCLISolverScope{names: [String]{}, pins: [JetCLISolverPin]{}}
     ^facts: [JetCLISolverBool]{}
-    ^blocked: jet_cli_solver_entry_blocked(callees.interner, function, scope, facts)
+    ^blocked: jet_cli_solver_entry_blocked(callees.interner, function, callees.types, ^scope, ^facts)
     ^straight: [Int]{}
     loop id in jet_cli_solver_body(function) {
         statement: body_stmt(tree, id)
         ^found: [Int]{}
         if statement == {
-            .Let(_, _, init, _, _, _) -> jet_cli_solver_scan(tree, init, found)
-            .ExprStmt(value, _) -> jet_cli_solver_scan(tree, value, found)
+            .Let(_, _, init, _) -> jet_cli_solver_scan(tree, init, ^found)
+            .ExprStmt(value, _) -> jet_cli_solver_scan(tree, value, ^found)
             .Return(value, _) -> {
-                if value == .Val(returned) -> jet_cli_solver_scan(tree, returned, found)
+                if value == .Val(returned) { jet_cli_solver_scan(tree, returned, ^found) }
             }
-            .Contract(_) | .ContractScope(_, _, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .SentryPolicy(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) | .GCEdit(_, _, _, _, _, _, _) -> break
+            .Contract(_) | .ContractScope(_, _, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> break
         }
         loop block in found {
             straight.push(block)
-            jet_cli_solver_call_block(function, block, source, callees, blocked, scope, facts, out)
+            jet_cli_solver_call_block(function, block, source, callees, blocked, scope, ^facts, ^out)
         }
-        if blocked == "" && statement == .Let(local, _, init, _, _, _) {
-            blocked = jet_cli_solver_let_blocked(callees.interner, tree, local, init, scope, facts)
+        if blocked == "" && statement == .Let(local, _, init, _) {
+            blocked = jet_cli_solver_let_blocked(callees.interner, tree, local, init, ^scope, ^facts)
         }
     }
     loop node in tree.nodes {
@@ -484,7 +545,7 @@ jet_cli_solver_call_obligations: fn(function: FnBody, source: String, callees: J
             loop item in body {
                 if body_stmt(tree, item) == .Contract(contract) && contract.kind == .Pre {
                     claim: jet_cli_solver_text(source, body_node(tree, contract.condition).span)
-                    out.push(JetCLISolverObligation{kind: "call_precondition", function: function.name, callee: callee.copy(), span: contract.span, claim: claim, formula: None, reason: "unsupported_formula", detail: "a call behind a branch, a loop or a short-circuit", pre: function.pre.len() > 0})
+                    out.push(JetCLISolverObligation{kind: "call_precondition", function: function.name.copy(), callee: callee.copy(), span: contract.span, claim: claim, formula: None, reason: "unsupported_formula", detail: "a call behind a branch, a loop or a short-circuit", pre: function.pre.len() > 0})
                 }
             }
         }
@@ -492,48 +553,48 @@ jet_cli_solver_call_obligations: fn(function: FnBody, source: String, callees: J
 }
 
 // Why the function's parameters and `#Pre` can't be assumed, or "".
-jet_cli_solver_entry_blocked: fn(interner: Interner, function: FnBody, scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> String Never! {
-    ^_: jet_cli_solver_entry(interner, function, scope, facts) ?? return err.detail
+jet_cli_solver_entry_blocked: fn(interner: Interner, function: FnBody, types: [String:TTypeDef], scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> String {
+    ^_: jet_cli_solver_entry(interner, function, types, ^scope, ^facts) !! return err.detail
     ""
 }
 
 // Why a `let` leaves later reads ambiguous (it shadows a name), or "".
-jet_cli_solver_let_blocked: fn(interner: Interner, tree: BodyTree, local: TLocal, init: Int, scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> String Never! {
-    ^_: jet_cli_solver_let(interner, tree, local, init, scope, facts) ?? return err.detail
+jet_cli_solver_let_blocked: fn(interner: Interner, tree: BodyTree, local: TLocal, init: Int, scope: ^JetCLISolverScope, facts: ^[JetCLISolverBool]) -> String {
+    ^_: jet_cli_solver_let(interner, tree, local, init, ^scope, ^facts) !! return err.detail
     ""
 }
 
 // The obligations of one pinned call block. `blocked` is why the caller's
 // assumptions can't be read ("" when they can).
-jet_cli_solver_call_block: fn(function: FnBody, block: Int, source: String, callees: JetCLISolverCallees, blocked: String, scope: JetCLISolverScope, facts: ^[JetCLISolverBool], out: ^[JetCLISolverObligation]) Never! {
+jet_cli_solver_call_block: fn(function: FnBody, block: Int, source: String, callees: JetCLISolverCallees, blocked: String, scope: JetCLISolverScope, facts: ^[JetCLISolverBool], out: ^[JetCLISolverObligation]) {
     tree: function.tree
-    body: if body_node(tree, block).kind == .InlineBlock(items) -> items else -> [Int]{}
+    body: if body_node(tree, block).kind == .InlineBlock(items) { items } else { [Int]{} }
     callee: jet_cli_solver_callee(tree, body, callees)
     ^pinned: scope.copy()
     loop item in body {
         statement: body_stmt(tree, item)
-        if statement == .Let(local, _, init, _, _, _) {
-            value: jet_cli_solver_affine_of(callees.interner, tree, init, scope) ?? {
+        if statement == .Let(local, _, init, _) {
+            value: jet_cli_solver_affine_of(callees.interner, tree, init, scope) !! {
                 pinned.pins.push(JetCLISolverPin{name: local.name, symbol: local.symbol_id, value: None})
-                next
+                skip
             }
             pinned.pins.push(JetCLISolverPin{name: local.name, symbol: local.symbol_id, value: Val(value)})
-            next
+            skip
         }
         if statement == .Contract(contract) && contract.kind == .Pre {
             claim_text: jet_cli_solver_text(source, body_node(tree, contract.condition).span)
-            ^row: JetCLISolverObligation{kind: "call_precondition", function: function.name, callee: callee.copy(), span: contract.span, claim: claim_text, formula: None, reason: "", detail: "", pre: function.pre.len() > 0}
+            ^row: JetCLISolverObligation{kind: "call_precondition", function: function.name.copy(), callee: callee.copy(), span: contract.span, claim: claim_text, formula: None, reason: "", detail: "", pre: function.pre.len() > 0}
             if blocked != "" {
                 row.reason = "unsupported_formula"
-                row.detail = blocked
+                row.detail = blocked.copy()
                 out.push(row)
-                next
+                skip
             }
-            claim: jet_cli_solver_bool_of(callees.interner, tree, contract.condition, pinned) ?? {
+            claim: jet_cli_solver_bool_of(callees.interner, tree, contract.condition, pinned) !! {
                 row.reason = err.reason
                 row.detail = err.detail
                 out.push(row)
-                next
+                skip
             }
             row.formula = Val(jet_cli_solver_formula(facts.copy(), [JetCLISolverBool]{claim.copy()}))
             out.push(row)
@@ -551,7 +612,7 @@ JetCLISolverKeyedObligation: struct {
     obligation: JetCLISolverObligation,
 }
 
-jet_cli_solver_obligation_order: fn(left: JetCLISolverKeyedObligation, right: JetCLISolverKeyedObligation) -> Ordering Never! {
+jet_cli_solver_obligation_order: fn(left: JetCLISolverKeyedObligation, right: JetCLISolverKeyedObligation) -> Ordering {
     if left.obligation.span.start != right.obligation.span.start {
         return left.obligation.span.start <=> right.obligation.span.start
     }
@@ -567,15 +628,15 @@ jet_cli_solver_obligation_order: fn(left: JetCLISolverKeyedObligation, right: Je
 // Every obligation of the checked functions whose `source_file` is `file`.
 // Identical obligations are one: each instance of a generic body repeats
 // its claims.
-jet_cli_solver_obligations: fn(functions: [FnBody], callees: JetCLISolverCallees, file: String, source: String) -> [JetCLISolverObligation] Never! {
+jet_cli_solver_obligations: fn(functions: [FnBody], callees: JetCLISolverCallees, file: String, source: String) -> [JetCLISolverObligation] {
     ^out: [JetCLISolverObligation]{}
     loop function in functions {
-        if function.synthetic || function.source_file != file -> next
-        jet_cli_solver_index_obligations(function, source, out)
-        jet_cli_solver_call_obligations(function, source, callees, out)
-        jet_cli_solver_post_obligations(callees.interner, function, source, out)
+        if function.synthetic || function.source_file != file { skip }
+        jet_cli_solver_index_obligations(function, source, ^out)
+        jet_cli_solver_call_obligations(function, source, callees, ^out)
+        jet_cli_solver_post_obligations(callees.interner, function, callees.types, source, ^out)
     }
-    ^keyed: loop item in out -> JetCLISolverKeyedObligation{text: if item.formula == .Val(formula) -> jet_cli_solver_formula_json(formula) else -> "{item.reason}\t{item.detail}", obligation: item}
+    ^keyed: [loop item in out { JetCLISolverKeyedObligation{text: if item.formula == .Val(formula) { jet_cli_solver_formula_json(formula) } else { "{item.reason}\t{item.detail}" }, obligation: item} }]
     // A closure comparator: a compiler older than JetIR's named-comparator fix frees a named one's result twice.
     keyed.sort_by(fn(left: JetCLISolverKeyedObligation, right: JetCLISolverKeyedObligation) { jet_cli_solver_obligation_order(left, right) })
     ^kept: [JetCLISolverObligation]{}
@@ -585,7 +646,7 @@ jet_cli_solver_obligations: fn(functions: [FnBody], callees: JetCLISolverCallees
     ^prev_text: ""
     loop item in keyed.move() {
         if has_prev && prev_span == item.obligation.span && prev_kind == item.obligation.kind && prev_text == item.text {
-            next
+            skip
         }
         has_prev = true
         prev_span = item.obligation.span

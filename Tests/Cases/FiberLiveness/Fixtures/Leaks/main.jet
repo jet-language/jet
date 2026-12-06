@@ -10,7 +10,7 @@
 // census waits, up to 5 s, for them too.
 package: {
     name: "fiber_leaks"
-    authority: { allow: [FS, FS.Read, IO, Mem.Alloc, Time, Time.Wait] }
+    authority: { allow: [FS, FS.Read, IO, Time] }
 }
 
 use {
@@ -20,14 +20,14 @@ use {
 
 TASKS: 10000
 
-waiter: fn(rx: Receiver<Int>) -> Int { rx.receive() ?? 0 }
+waiter: fn(rx: Receiver<Int>) -> Int { rx.receive() !! 0 }
 
 round: fn() -> Int {
     { sender: tx, receiver: rx }: channel<Int>(capacity: 1)
     ^parked: [Task<Int>]{}
-    loop _ in 0..<TASKS -> parked.push(task waiter(rx))
+    loop _ in 0..<TASKS { parked.push(task waiter(rx)) }
     time.sleep(50ms)
-    loop i in 0..<parked.len() -> parked[i].cancel()
+    loop i in 0..<parked.len() { parked[i].cancel() }
     ^canceled: 0
     loop handle in parked {
         if handle.join() == {
@@ -41,10 +41,10 @@ round: fn() -> Int {
 
 // A /proc status field's number ("Threads:\t33", "VmSize:\t 123 kB").
 census: fn(path: String, prefix: String) -[FS]> Int {
-    text: files.read(path) ?? panic("read {path}")
+    text: files.read(path) !! panic("read {path}")
     loop line in text.lines() {
         if line.starts_with(prefix) {
-            return Int.parse(line.remove_prefix(prefix).remove_suffix("kB").trim()) ?? -1
+            return Int.parse(line.remove_prefix(prefix).remove_suffix("kB").trim()) !! -1
         }
     }
     -1
@@ -58,22 +58,22 @@ settled_kb: fn(base: Int) -[FS, Time.Wait]> Int {
     time.sleep(100ms)
     ^size: census("/proc/self/status", "VmSize:")
     loop _ in 0..<50 {
-        if base >= 0 && size - base <= BOUND_KB -> return size
+        if base >= 0 && size - base <= BOUND_KB { return size }
         time.sleep(100ms)
         next: census("/proc/self/status", "VmSize:")
-        if base < 0 && next == size -> return size
+        if base < 0 && next == size { return size }
         size = next
     }
     size
 }
 
 run: fn() {
-    first: round()
+    first: round()!
     size_first: settled_kb(-1)
     threads_first: census("/proc/self/status", "Threads:")
-    second: round()
+    second: round()!
     ^_: settled_kb(-1)
-    third: round()
+    third: round()!
     size_last: settled_kb(size_first)
     threads_last: census("/proc/self/status", "Threads:")
     print("canceled {first}, {second}, {third} of {TASKS}")

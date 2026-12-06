@@ -1,0 +1,108 @@
+// A `!!` recovery is a branch. Used as a value, its route hands back the
+// call's success type or leaves (`return`, `panic`, `break`, `skip`).
+// Written as its own statement line, it runs for its effect and the next
+// line runs, whatever the call would have handed back.
+// A statement recovery reads `err`, or discards it on purpose with `_: err`
+// and a comment saying why (`jet lint` lists one that does neither).
+// A format selector is a call, so `{value:Hex(4)!}`, `!(text)` and
+// `!! "fallback"` follow it as they follow any failing call.
+
+#Error
+StoreError: struct {
+    message: String,
+
+    impl Display {
+        display: fn(self) -> String { self.message.copy() }
+    }
+}
+
+save: fn(name: String) StoreError! {
+    if name == "" { return Err(StoreError{message: "empty name"}) }
+    Ok()
+}
+
+reserve: fn(slots: Int) -> Int StoreError! {
+    if slots > 3 { return Err(StoreError{message: "only 3 slots"}) }
+    Ok(slots)
+}
+
+checked_reading: fn(reading: Int) -> Int StoreError! {
+    if reading > 65535 { return Err(StoreError{message: "reading {reading} is too wide"}) }
+    Ok(reading)
+}
+
+Meter: struct {
+    reading: Int,
+
+    impl HexFormat {
+        hex: fn(self, digits: Int) -> String Err! {
+            reading: checked_reading(self.reading)!
+            "0x{reading:Hex(digits)}"
+        }
+    }
+}
+
+meter_line: fn(reading: Int) -> String Err! {
+    meter: Meter{reading: reading}
+    "meter {meter:Hex(4)!("meter line")}"
+}
+
+// The same block route works inside a task and a lambda: it reads `err`,
+// then returns the fallback from the task or lambda it sits in.
+slots_in_task: fn(slots: Int) -> Int {
+    ^answer: 0
+    workers: #Task(.Group) {
+        worker: #Task {
+            held: reserve(slots) !! {
+                print("task recovery: {err.message}")
+                return 0
+            }
+            held
+        }
+        answer = worker.join() !! -1
+    }
+    answer
+}
+
+slots_in_lambda: fn(slots: Int) -> Int {
+    reserve_or_zero: fn(n: Int) -> Int {
+        held: reserve(n) !! {
+            print("lambda recovery: {err.message}")
+            return 0
+        }
+        held
+    }
+    reserve_or_zero(slots)
+}
+
+run: fn() {
+    // Used as a value: the route gives the success type or leaves.
+    print("reserved: {reserve(2) !! 0}")
+    print("refused: {reserve(5) !! 0}")
+
+    // Statement recoveries run for their effect.
+    ^failures: 0
+    save("") !! { failures += 1 }
+    save("notes") !! { failures += 1 }
+    reserve(5) !! { print("reserve failed: {err.message}") }
+    reserve(2) !! { print("not printed: {err.message}") }
+    // The next save writes the same file.
+    save("") !! { _: err }
+    print("failures: {failures}")
+
+    // A failing format selector takes the call's marks.
+    print(meter_line(255) !! "no meter")
+    print(meter_line(70000) !! "no meter")
+    wide: Meter{reading: 70000}
+    print("wide {wide:Hex(4) !! "----"}")
+
+    print("in task: {slots_in_task(2) !! -1} {slots_in_task(8) !! -1}")
+    print("in lambda: {slots_in_lambda(3)} {slots_in_lambda(8)}")
+
+    // A route that leaves: `run` ends here, so the last line never prints.
+    held: reserve(9) !! {
+        print("reserve failed: {err.message}")
+        return
+    }
+    print("not printed: {held}")
+}

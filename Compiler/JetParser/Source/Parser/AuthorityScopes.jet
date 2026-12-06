@@ -2,27 +2,46 @@
 // `#FX(grant: FS, Net) { … }` also binds a scoped `Authority` handle. A
 // block's entries and a cap's (`#FX(FS.Read("data/")) Reader: struct { … }`)
 // are spelled as an effect row spells them: dotted paths, optionally with one
-// scope string; sema validates them against the effect vocabulary.
+// scope string, and `!` before a denial (`#FX(!FS) { … }`); sema validates
+// them against the effect vocabulary.
 use jet_foundation.[
     CallArg,
-    Expr,
     Marker,
     NamedSpan,
     Span,
-    Stmt,
+    authority_expand_bundle,
     effect_scope_argument_valid,
     effect_scope_name,
-    expr_span,
+    ASTTables,
+    ExprNode,
+    StmtNode,
+    UnOp,
+    ast_expr_call,
+    ast_expr_field,
+    ast_expr_ident,
+    ast_expr_kind,
+    ast_expr_method_call,
+    ast_expr_span,
+    ast_expr_str,
+    ast_expr_unary,
+    ast_add_stmt_authority_scope,
+    ast_view_owned,
 ]
 
-parser_authority_effect_path: fn(expr: Expr) -> String? {
-    if expr == {
-        .Ident(name, _, _) -> Val(name)
-        .Field(base, member, _, _) -> {
-            prefix: parser_authority_effect_path(base) ?? return None
-            Val("{prefix}.{member}")
+parser_authority_effect_path: fn(state: JetParserState, tables: ASTTables, expr: ExprNode) -> String? {
+    if ast_expr_kind(tables, expr) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expr)
+            Val(parser_name_text(state, ident_view.name))
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Field -> {
+            field_view: ast_expr_field(tables, expr)
+            base: field_view.base
+            member: field_view.member
+            prefix: parser_authority_effect_path(state, tables, base) ?? return None
+            Val("{prefix}.{parser_name_text(state, member)}")
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
@@ -32,31 +51,40 @@ parser_authority_effect_path: fn(expr: Expr) -> String? {
 // `Net("api.example.com")`) or, under the `!` prefix, a bounded memory
 // denial `Mem.Alloc(above: N)` or `Mem.Stack(above: N)`. A malformed entry is
 // reported here and gives None.
-parser_authority_effect_entry: fn(state: ^JetParserState, marker: Marker, expr: Expr, prefix: String) -> String? {
-    if parser_authority_effect_path(expr) == .Val(path) {
+parser_authority_effect_entry: fn(state: ^JetParserState, marker: Marker, expr: ExprNode, prefix: String) -> String? {
+    if parser_authority_effect_path(state, state.ast[0], expr) == .Val(path) {
         name: parser_authority_effect_unprefixed(path)
         if name == "Mem.Stack" {
-            parser_add_error_code(state, "E0119", expr_span(expr), "`Mem.Stack` needs a byte ceiling", "a stack denial bounds the bytes every call path may take; it has no unbounded form", "write `Mem.Stack(above: 65536)`")
+            parser_add_error_code(^state, "E0119", ast_expr_span(state.ast[0], expr), "`Mem.Stack` needs a byte ceiling", "a stack denial bounds the bytes every call path may take; it has no unbounded form", "write `Mem.Stack(above: 65536)`")
             return None
         }
         return Val(name)
     }
-    if expr == .Call(call, _) {
+    if ast_expr_kind(state.ast[0], expr) == .Call {
+        call_view: ast_expr_call(state.ast[0], expr)
+        call: call_view.call
         // A one-word call (`Net("api.example.com")`) has no `Effect.` prefix.
         if call.type_args.len() == 0 {
-            return parser_authority_scoped_entry(state, call.name, call.args, expr_span(expr), prefix)
+            return parser_authority_scoped_entry(^state, parser_name_text(state, call.name), call.args, ast_expr_span(state.ast[0], expr), prefix)
         }
     }
-    if expr == .MethodCall(receiver, method, method_span, owner_type_args, type_args, args, _) {
-        if owner_type_args.len() == 0 && type_args.len() == 0 {
+    if ast_expr_kind(state.ast[0], expr) == .MethodCall {
+        method_call_view: ast_expr_method_call(state.ast[0], expr)
+        receiver: method_call_view.receiver
+        method: method_call_view.method
+        method_span: method_call_view.method_span
+        empty_type_args: method_call_view.owner_type_args.len() == 0 && method_call_view.type_args.len() == 0
+        args: ast_view_owned(method_call_view.args)
+        if empty_type_args {
             // A method call's own span is its method name; the entry is
             // reported over its whole written path (`Mem.Alloc`).
-            if parser_authority_effect_path(receiver) == .Val(path) {
-                return parser_authority_scoped_entry(state, parser_authority_effect_unprefixed("{path}.{method}"), args, Span{start: parser_authority_path_span(receiver).start, end: method_span.end}, prefix)
+            if parser_authority_effect_path(state, state.ast[0], receiver) == .Val(path) {
+                start: parser_authority_path_span(state.ast[0], receiver).start
+                return parser_authority_scoped_entry(^state, parser_authority_effect_unprefixed("{path}.{parser_name_text(state, method)}"), args, Span{start: start, end: method_span.end}, prefix)
             }
         }
     }
-    parser_marker_shape_error(state, marker)
+    parser_marker_shape_error(^state, marker)
     None
 }
 
@@ -65,36 +93,38 @@ parser_authority_effect_entry: fn(state: ^JetParserState, marker: Marker, expr: 
 // reported at its argument, as the row parser reports it.
 parser_authority_scoped_entry: fn(state: ^JetParserState, base: String, args: [CallArg], span: Span, prefix: String) -> String? {
     if parser_memory_bounded(base) {
-        return parser_authority_memory_denial(state, base, args, span, prefix)
+        return parser_authority_memory_denial(^state, base, args, span, prefix)
     }
     ^scope: ""
     ^plain: false
     ^scope_span: span
-    if args.len() == 1 -> scope_span = expr_span(args[0].expr)
+    if args.len() == 1 { scope_span = ast_expr_span(state.ast[0], args[0].expr) }
     if args.len() == 1 && args[0].label == None && !args[0].spread {
-        if args[0].expr == .Str(parts, _, _) {
+        if ast_expr_kind(state.ast[0], args[0].expr) == .Str {
+            str_view: ast_expr_str(state.ast[0], args[0].expr)
+            parts: str_view.parts
             plain = true
             loop part in parts {
                 if part == {
-                    .Lit(text) -> scope = "{scope}{text}"
+                    .Lit(text) -> scope = "{scope}{parser_name_text(state, text)}"
                     .Interp(_, _) | .Byte(_) -> plain = false
                 }
             }
         }
     }
     if !plain {
-        parser_add_error_code(state, "E0119", scope_span, "`{base}(…)` takes one plain string scope", "an effect argument names a folder, a host or a device as fixed text", "write `{base}(\"templates/\")`")
+        parser_add_error_code(^state, "E0119", scope_span, "`{base}(…)` takes one plain string scope", "an effect argument names a folder, a host or a device as fixed text", "write `{base}(\"templates/\")`")
         return None
     }
     if !effect_scope_argument_valid(scope) {
-        parser_add_error_code(state, "E0119", scope_span, "`{base}(…)` needs a non-empty scope without quotes or backslashes", "a scope is a folder, a host or a device name", "write `{base}(\"templates/\")`")
+        parser_add_error_code(^state, "E0119", scope_span, "`{base}(…)` needs a non-empty scope without quotes or backslashes", "a scope is a folder, a host or a device name", "write `{base}(\"templates/\")`")
         return None
     }
     Val(effect_scope_name(base, scope))
 }
 
 parser_authority_effect_unprefixed: fn(path: ^^String) -> String {
-    if path.starts_with("Effect.") -> return path.slice(7, path.len())
+    if path.starts_with("Effect.") { return path.slice(7, path.len()) }
     path
 }
 
@@ -102,23 +132,19 @@ parser_authority_effect_unprefixed: fn(path: ^^String) -> String {
 // the row parser reads it: one `above:` argument, a positive integer byte
 // ceiling, and only under the `!` prefix.
 parser_authority_memory_denial: fn(state: ^JetParserState, base: String, args: [CallArg], span: Span, prefix: String) -> String? {
-    ^labeled: false
-    if args.len() == 1 && !args[0].spread && args[0].label == .Val(label) {
-        labeled = label.name == "above"
-    }
+    labeled: if args.len() == 1 && !args[0].spread && args[0].label == .Val(label) { parser_name_is(state, label.name, "above") } else { false }
     if !labeled {
-        parser_add_error_code(state, "E0119", span, "`{base}(…)` takes one argument, `above: Bytes`", "the bounded memory denial has one closed argument: `above: Bytes`", "write `{base}(above: 65536)`")
+        parser_add_error_code(^state, "E0119", span, "`{base}(…)` takes one argument, `above: Bytes`", "the bounded memory denial has one closed argument: `above: Bytes`", "write `{base}(above: 65536)`")
         return None
     }
-    ^bytes: 0
-    if args[0].expr == .Int(value, _, _, _, _) -> bytes = value
+    bytes: parser_int_literal(state.ast[0], args[0].expr) ?? 0
     if bytes <= 0 {
-        parser_add_error_code(state, "E0119", span, "`{base}(above: …)` needs a positive integer byte ceiling", "the bounded denial is checked at compile time and accepts a positive byte count", "write a positive byte count, such as `{base}(above: 65536)`")
+        parser_add_error_code(^state, "E0119", span, "`{base}(above: …)` needs a positive integer byte ceiling", "the bounded denial is checked at compile time and accepts a positive byte count", "write a positive byte count, such as `{base}(above: 65536)`")
         return None
     }
     name: "{base}(above: {bytes})"
     if prefix != "!" {
-        parser_add_error_code(state, "E0119", span, "`{name}` is only valid as a memory denial", "the `above: Bytes` argument parameterizes a prohibition, not a positive effect bound", "write `!{name}`")
+        parser_add_error_code(^state, "E0119", span, "`{name}` is only valid as a memory denial", "the `above: Bytes` argument parameterizes a prohibition, not a positive effect bound", "write `!{name}`")
         return None
     }
     Val(name)
@@ -127,25 +153,41 @@ parser_authority_memory_denial: fn(state: ^JetParserState, base: String, args: [
 // The whole written path `Log.Audit`; a field's own span is its member. A
 // bound authority (`#FX(authority: Log.Audit)`) is reported over this path,
 // a bare capability over its leaf.
-parser_authority_path_span: fn(expr: Expr) -> Span {
-    if expr == .Field(base, _, span, _) {
-        return Span{start: parser_authority_path_span(base).start, end: span.end}
+parser_authority_path_span: fn(tables: ASTTables, expr: ExprNode) -> Span {
+    if ast_expr_kind(tables, expr) == .Field {
+        field_view: ast_expr_field(tables, expr)
+        base: field_view.base
+        span: field_view.span
+        return Span{start: parser_authority_path_span(tables, base).start, end: span.end}
     }
-    expr_span(expr)
+    ast_expr_span(tables, expr)
 }
 
-parser_authority_scope_stmt: fn(state: ^JetParserState, marker: Marker, args: [CallArg], body: [Stmt], span: Span) -> Stmt? {
+// A bundle (`Ambient`) in the head stands for its members, each over its span.
+// A `!` entry is a denial: the block and every callee it reaches must not use
+// that effect. Memory is proven per function from its signature row, not per
+// block, so a memory denial is written on a function's row instead.
+parser_authority_scope_stmt: fn(state: ^JetParserState, marker: Marker, args: [CallArg], body: [StmtNode], span: Span) -> StmtNode? {
     ^caps: [NamedSpan]{}
     loop argument in args {
-        name: parser_authority_effect_entry(state, marker, argument.expr, "") ?? return None
-        cap_span: if argument.label == None -> expr_span(argument.expr) else -> parser_authority_path_span(argument.expr)
-        caps.push(NamedSpan{name: name, span: cap_span})
+        denied: ast_expr_kind(state.ast[0], argument.expr) == .Unary && ast_expr_unary(state.ast[0], argument.expr).op == UnOp.Not
+        prefix: if denied { "!" } else { "" }
+        entry: if denied { ast_expr_unary(state.ast[0], argument.expr).operand } else { argument.expr }
+        name: parser_authority_effect_entry(^state, marker, entry, prefix) ?? return None
+        cap_span: if argument.label == None { ast_expr_span(state.ast[0], argument.expr) } else { parser_authority_path_span(state.ast[0], argument.expr) }
+        loop expanded in authority_expand_bundle("{prefix}{name}") {
+            if expanded.starts_with("!Mem.") {
+                parser_add_error_code(^state, "E0119", cap_span, "a `#FX` block can't deny `{expanded.slice(1, expanded.len())}`", "memory use is proven per function from its signature row, not per block", "write `-[{expanded}]>` on a function that does this work, and call it from the block")
+                return None
+            }
+            caps.push(NamedSpan{name: parser_intern(^state, expanded), span: cap_span})
+        }
     }
     ^binding: NamedSpan?{None}
     ^caps_span: Span{start: marker.name_span.end, end: marker.span.end}
     if args.len() > 0 && args[0].label == .Val(label) {
         binding = Val(NamedSpan{name: label.name, span: label.span})
-        if caps.len() > 0 -> caps_span = Span{start: caps[0].span.start, end: marker.span.end}
+        if caps.len() > 0 { caps_span = Span{start: caps[0].span.start, end: marker.span.end} }
     }
-    Val(Stmt.AuthorityScope{caps: caps, caps_span: caps_span, binding: binding, body: body, span: span})
+    Val(ast_add_stmt_authority_scope(^state.ast[0], caps, caps_span, binding, [loop stmt in body { StmtNode{id: stmt.id} }], span))
 }

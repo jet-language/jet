@@ -1,0 +1,70 @@
+// A cancel that arrives while a Close runs is held until the close finishes
+// and is delivered at the task's next wait. The close signals the parent on
+// entry, the parent cancels the task, and the close then waits on a channel.
+// The first round prints its trace; the repeated rounds count the same order.
+use tasks: core.tasks
+
+rounds: fn() -> Int { 25 }
+
+Resource: struct {
+    name: String,
+    loud: Bool,
+    entered: Sender<Int>,
+    resume: Receiver<Int>,
+    finished: Shared<Int>,
+
+    impl Close {
+        close: fn(^^self) {
+            if self.loud { print("close {self.name}: entered") }
+            self.entered.send(1) !! panic("the entered channel closed")
+            ^_: self.resume.receive() !! panic("the resume channel closed")
+            ^guard: self.finished.guard_edit()
+            guard.value += 1
+            if self.loud { print("close {self.name}: finished") }
+        }
+    }
+}
+
+scoped: fn(loud: Bool, entered: Sender<Int>, resume: Receiver<Int>, finished: Shared<Int>) {
+    resource: Resource{name: "worker", loud: loud, entered: entered.copy(), resume: resume.copy(), finished: finished.copy()}
+    #Defer { close(resource) }
+    if loud { print("body") }
+}
+
+// Returns the worker's outcome label and whether the close finished before the
+// join reported it.
+round: fn(loud: Bool) -> String {
+    finished: Shared{0}
+    { sender: entered_sender, receiver: entered }: channel<Int>()
+    { sender: resume_sender, receiver: resume }: channel<Int>()
+    reached: Shared{0}
+    reached_w: reached.copy()
+    worker: task {
+        scoped(loud, entered_sender, resume, finished.copy())
+        tasks.yield_now()
+        ^guard: reached_w.guard_edit()
+        guard.value += 1
+    }
+    ^_: entered.receive() !! panic("the worker never entered its cleanup")
+    worker.cancel()
+    resume_sender.send(1) !! panic("the resume channel closed early")
+    label: if worker.join() == {
+        .Err(.Canceled) -> "canceled"
+        .Err(.DeadlineBlown) -> "deadline"
+        .Err(.Panicked(_)) -> "panicked"
+        .Ok(_) -> "finished"
+    }
+    closed: finished.guard_read().value == 1
+    ran_past: reached.guard_read().value != 0
+    "{label}:{closed}:{ran_past}"
+}
+
+run: fn() {
+    first: round(true)
+    print("worker: {first}")
+    ^same: 0
+    loop _ in 0..<rounds() {
+        if round(false) == "canceled:true:false" { same += 1 }
+    }
+    print("repeat: {same}/{rounds()} canceled after the close finished")
+}

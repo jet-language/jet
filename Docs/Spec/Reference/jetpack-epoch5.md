@@ -33,7 +33,7 @@ explicit writer, and a one-shot `--trust` never persists a grant.
 
 `package.jet` is the canonical package manifest. A migration-era `pkg.jet` can
 be folded into it by the transition journal; it is not a second package model.
-`jetpack.toml` is not a supported project input and is rejected with E1225.
+`jetpack.toml` is not a project input.
 Package identity, outputs, dependencies, policies, and root-only membership
 belong to the Package root.
 
@@ -96,25 +96,35 @@ resolution.
 ### Layer rules
 
 A Package may also order its modules (or workspace dependency packages) into
-named layers, lowest layer first, using `layers`:
+named layers, top layer first, using `layers`:
 
 ```jet
-layers: {
-    storage: ["storage"]
-    domain: ["domain"]
-    ui: ["ui"]
-}
+layers: [ui, app, domain, storage]
 ```
 
-Each entry maps a layer name to a list of module or package prefixes; the
-longest listed prefix assigns a module's layer, and listing the same module in
-more than one layer is a manifest error. Imports may only point to the same
-layer or a lower one. Every import edge pointing to a higher layer is refused
-with E0646 (`Jet.ImportPointsUpALayer`) in one pass, naming both modules and
-both layers, and is recorded as a denied `Structure.ImportEdge` fact. Dedicated
-test files are exempt so tests can exercise across layers, while production
-modules containing inline `#Test` blocks remain checked. Layer rules are
-erased before lowering and carry no runtime representation. See
+Multi-module or workspace layers group prefixes inside the same top-first list:
+
+```jet
+layers: [
+    services: ["core.http", "core.web"],
+    system: ["core.files", "core.net"],
+    data: ["core.text", "core.collections"],
+    prelude: ["core.prelude", "core.mem"],
+]
+```
+
+Each entry names either a single module/package prefix or a layer mapped to a
+list of module or package prefixes; the longest listed prefix assigns a
+module's layer, and listing the same layer or module more than once is a
+manifest error. Member packages listed in a workspace `package.jet`'s `members:`
+inherit the workspace's `layers:` table automatically when they declare none of
+their own. Imports may only point to the same layer or a lower (later) one.
+Every import edge pointing to a higher (earlier) layer is refused with E0646
+(`Jet.ImportPointsUpALayer`) in one pass, naming both modules and both layers,
+and is recorded as a denied `Structure.ImportEdge` fact. Dedicated test files
+are exempt so tests can exercise across layers, while production modules
+containing inline `#Test` blocks remain checked. Layer rules are erased before
+lowering and carry no runtime representation. See
 `Examples/Modules/Packages/LayerRules/package.jet`.
 
 `jet fmt` uses the typed Package and Config model for package files and declared
@@ -456,7 +466,7 @@ trust add <pattern>` pre-authorizes it). Its required secrets are checked
 report healthy (E1261) before `jet dev <entry>` runs in the environment.
 Jetpack reads `--trust`, `--offline`, `--yes`, `--env`, `--preset`,
 `--fixtures` and `--local-nix-catalog`. Every other word, such as
-`--watch=off` or the program's `-- <args>`, goes to `jet dev <entry>`.
+`--no-watch` or the program's `-- <args>`, goes to `jet dev <entry>`.
 
 ## Foreign flakes and bounded projection
 
@@ -560,13 +570,6 @@ and `services:` are module values of the source, and so is the reference in
 `base: oci("debian:{DEBIAN}")`. `kind: .Oci`, `from:`, `format:` and
 `target:` stay names. A value of the wrong shape (`expose: "8080"`) is still
 E1269 at the field.
-
-So are a system's service field values and the `options:` values that read
-a module value (`tuning.port: PORT * 2`); an option that reads none keeps
-its spelling (`network.hostName: laptop`, `.Default`). A fleet or vmtest
-host's override record (`system.web{ offset: 10, services: { … } }`) is
-computed the same way, its own fields read by name from the record's other
-fields in any order.
 
 A dev service's field values (`ports: [PORT]`) and the arguments of its
 readiness probe (`ready: tcp(port_of(PORT))`), a package generation's

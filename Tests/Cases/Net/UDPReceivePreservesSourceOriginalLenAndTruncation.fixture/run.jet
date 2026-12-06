@@ -1,0 +1,85 @@
+use {
+    net: core.net
+    time: core.time
+}
+
+run: fn() {
+    rx: net.udp_bind("127.0.0.1:0") !! {
+        print("bind rx failed")
+        return
+    }
+    tx: net.udp_bind("127.0.0.1:0") !! {
+        print("bind tx failed")
+        return
+    }
+    rx_addr: net.udp_local_addr(rx) !! {
+        print("rx local addr failed")
+        return
+    }
+    tx_addr: net.udp_local_addr(tx) !! {
+        print("tx local addr failed")
+        return
+    }
+    tx_host: net.socket_host(tx_addr)
+    tx_port: net.socket_port(tx_addr)
+    tx_str: net.socket_to_string(tx_addr)
+
+    // 1. udp_recv_from: untruncated datagram.
+    msg1: "hello udp datagram!"
+    sent1: net.udp_send_to(tx, msg1, rx_addr) !! -1
+    p1: net.udp_recv_from(rx, 64) !! {
+        print("recv1 failed")
+        return
+    }
+    p1_src: p1.host == tx_host && p1.port == tx_port && net.socket_to_string(net.udp_packet_addr(p1)) == tx_str
+    p1_ok: sent1 == 19 && p1.data.len() == 19 && p1.original_len == 19 && !p1.truncated && net.udp_packet_original_len(p1) == 19 && !net.udp_packet_truncated(p1) && net.udp_packet_data(p1) == msg1
+    print("recv_from exact: src={p1_src} ok={p1_ok}")
+
+    // 2. udp_recv_from: truncated datagram (25 sent, 8 limit).
+    msg2: "0123456789abcdefghijklmno"
+    sent2: net.udp_send_to(tx, msg2, rx_addr) !! -1
+    p2: net.udp_recv_from(rx, 8) !! {
+        print("recv2 failed")
+        return
+    }
+    p2_src: p2.host == tx_host && p2.port == tx_port && net.socket_to_string(net.udp_packet_addr(p2)) == tx_str
+    p2_ok: sent2 == 25 && p2.data.len() == 8 && p2.original_len == 25 && p2.truncated && net.udp_packet_original_len(p2) == 25 && net.udp_packet_truncated(p2) && net.udp_packet_data(p2) == "01234567"
+    print("recv_from trunc: src={p2_src} ok={p2_ok}")
+
+    // 3. UDPSocket.receive(deadline:): untruncated datagram.
+    wait: Duration{ns: 2000000000}
+    msg3: "deadline ok!"
+    sent3: tx.send_to(msg3.bytes(), rx_addr, deadline: wait) !! -1
+    p3: rx.receive(64, deadline: wait) !! {
+        print("recv3 failed")
+        return
+    }
+    p3_src: p3.host == tx_host && p3.port == tx_port && net.socket_to_string(net.udp_packet_addr(p3)) == tx_str
+    p3_ok: sent3 == 12 && p3.data.len() == 12 && p3.original_len == 12 && !p3.truncated && net.udp_packet_data(p3) == msg3
+    print("receive exact: src={p3_src} ok={p3_ok}")
+
+    // 4. UDPSocket.receive(deadline:): truncated datagram (20 sent, 5 limit).
+    msg4: "ABCDEFGHIJKLMNOPQRST"
+    sent4: tx.send_to(msg4.bytes(), rx_addr, deadline: wait) !! -1
+    p4: rx.receive(5, deadline: wait) !! {
+        print("recv4 failed")
+        return
+    }
+    p4_src: p4.host == tx_host && p4.port == tx_port && net.socket_to_string(net.udp_packet_addr(p4)) == tx_str
+    p4_ok: sent4 == 20 && p4.data.len() == 5 && p4.original_len == 20 && p4.truncated && net.udp_packet_data(p4) == "ABCDE"
+    print("receive trunc: src={p4_src} ok={p4_ok}")
+
+    // 5. UDPSocket.receive(0, deadline:): zero-byte peek keeps source, original_len, and truncated=true.
+    msg5: "1234567"
+    sent5: tx.send_to(msg5.bytes(), rx_addr, deadline: wait) !! -1
+    p5: rx.receive(0, deadline: wait) !! {
+        print("recv5 failed")
+        return
+    }
+    p5_src: p5.host == tx_host && p5.port == tx_port && net.socket_to_string(net.udp_packet_addr(p5)) == tx_str
+    p5_ok: sent5 == 7 && p5.data.len() == 0 && p5.original_len == 7 && p5.truncated
+    print("receive zero: src={p5_src} ok={p5_ok}")
+
+    rx.close() !! return
+    tx.close() !! return
+}

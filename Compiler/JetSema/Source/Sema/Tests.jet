@@ -1,4 +1,7 @@
 use jet_foundation.[
+    name_empty,
+    ast_name_text,
+    NameTable,
     Diagnostic,
     FnBody,
     Func,
@@ -10,40 +13,58 @@ use jet_foundation.[
     ast_func,
     checked_test_artifact_key,
     type_name,
+    ASTTables,
+    TypeID,
+    interner,
+    type_syntax,
+    type_view,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
+    delta_name_intern,
+    interner_fork_delta,
+    delta_name_text,
+    OWNED_ROLE_VALIDATE,
+    owned_trait_for_role,
 ]
 
 // Why the property-test runner can't synthesize values of `ty`, written in
 // the module row `module_index`, or None when it can: the scalar value types,
 // `[T]`, `T?` and fixed lists of a generatable element, and a struct with no
-// type parameters and no `validate` block whose stored fields all are.
+// type parameters whose stored fields all are, when it has no `Validate`
+// impl or its `Validate` is its `#Check` rules and testgen draws within them.
 // `seen` are the structs being generated around this one; each call leaves
 // it as it found it.
-sema_property_param_ungeneratable: fn(graph: SemaRegistrationGraph, module_index: Int, ty: Type, seen: ^[Int]) -> String? Never! {
-    if ty == {
+sema_property_param_ungeneratable: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, ty: TypeID, seen: ^[Int]) -> String? {
+    if types_view(graph.interner, type_delta, ty) == {
         .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .InlineRange(_, _, _) -> None
-        .List(inner) -> sema_property_param_ungeneratable(graph, module_index, inner, seen)
-        .Option(inner) -> sema_property_param_ungeneratable(graph, module_index, inner, seen)
-        .FixedList(elem, _) -> sema_property_param_ungeneratable(graph, module_index, elem, seen)
-        .Named(name) -> sema_property_struct_ungeneratable(graph, module_index, ty, name, seen)
-        .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val("`{type_name(ty)}` has no generator")
+        .List(inner) -> sema_property_param_ungeneratable(^type_delta, graph, module_index, inner, ^seen)
+        .Option(inner) -> sema_property_param_ungeneratable(^type_delta, graph, module_index, inner, ^seen)
+        .FixedList(elem, _) -> sema_property_param_ungeneratable(^type_delta, graph, module_index, elem, ^seen)
+        .Never -> sema_property_struct_ungeneratable(^type_delta, graph, module_index, ty, "Never", ^seen)
+        .Named(name) -> sema_property_struct_ungeneratable(^type_delta, graph, module_index, ty, name, ^seen)
+        .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val("`{type_name(types_syntax(graph.interner, type_delta, ty))}` has no generator")
     }
 }
 
 // sema_property_param_ungeneratable for the type `ty` that names `name`.
-sema_property_struct_ungeneratable: fn(graph: SemaRegistrationGraph, module_index: Int, ty: Type, name: String, seen: ^[Int]) -> String? Never! {
-    row: sema_type_resolve_nominal_row_at(graph, ty, module_index) ?? return Val("`{name}` has no generator")
+sema_property_struct_ungeneratable: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, ty: TypeID, name: String, seen: ^[Int]) -> String? {
+    row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, module_index) ?? return Val("`{name}` has no generator")
     key: (row.module_index << 32) | row.row
-    if seen.contains(key) -> return Val("`{name}` holds itself")
+    if seen.contains(key) { return Val("`{name}` holds itself") }
     if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
         if item == .Struct(definition) {
-            if definition.type_params.len() > 0 -> return Val("`{name}` has type parameters")
-            if definition.validate_span != None -> return Val("`{name}` validates its values")
+            if definition.type_params.len() > 0 { return Val("`{name}` has type parameters") }
+            if sema_property_struct_validates(^type_delta, graph, graph.modules[row.module_index].nominals[row.row]) {
+                if sema_property_checks_refusal(^type_delta, graph, row.module_index, row.row, name) == .Val(reason) { return Val(reason) }
+            }
             seen.push(key)
             loop field in definition.fields {
-                if field.computed != None -> next
-                reason: sema_property_param_ungeneratable(graph, row.module_index, field.ty, seen) ?? next
+                if field.computed != None { skip }
+                ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                reason: sema_property_param_ungeneratable(^type_delta, graph, row.module_index, ty_id, ^seen) ?? skip
                 ^_: seen.pop()
-                return Val("`{name}.{field.name}`: {reason}")
+                return Val("`{name}.{sema_graph_name_text(graph, field.name)}`: {reason}")
             }
             ^_: seen.pop()
             return None
@@ -52,14 +73,46 @@ sema_property_struct_ungeneratable: fn(graph: SemaRegistrationGraph, module_inde
     Val("`{name}` is not a struct")
 }
 
+// Whether `nominal` implements the trait that fills the Validate role: a
+// generated value could fail its checks.
+sema_property_struct_validates: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal) -> Bool {
+    validate: owned_trait_for_role(OWNED_ROLE_VALIDATE) ?? return false
+    sema_copy_nominal_has_impl(^type_delta, graph, nominal, validate.name).value
+}
+
+// Why testgen can't draw the validating struct `name` (nominal `nominal_row`
+// of module row `module_index`), or None when it can: its Validate is the
+// one its `#Check` rules generate and testgen draws within them
+// (sema_predicate_testgen_refusal). A hand-written `validate` could refuse
+// any value, so its struct is not drawn.
+sema_property_checks_refusal: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, nominal_row: Int, name: String) -> String? {
+    nominal: graph.modules[module_index].nominals[nominal_row]
+    rules: sema_predicate_rules(graph.modules[module_index].check_rules, nominal.symbol.name, [{name: String, lo: Int, hi: Int}]{})
+    if rules.len() == 0 { return Val("`{name}` validates its values") }
+    // The range the generator draws each integer field from (BuildTests.jet
+    // ir_test_generate): ±2^62, inside an `Int(lo..hi)` field's bounds.
+    limit: 4611686018427387904
+    ^int_fields: [{name: String, low: Int, high: Int}]{}
+    loop field in nominal.fields {
+        view: types_view(graph.interner, type_delta, field.ty)
+        if view == .InlineRange(_, lo, hi) {
+            int_fields.push({name: field.symbol.name.copy(), low: if lo < 0 - limit { 0 - limit } else { lo }, high: if hi > limit { limit } else { hi }})
+        } else if view == .Int {
+            int_fields.push({name: field.symbol.name.copy(), low: 0 - limit, high: limit})
+        }
+    }
+    sema_predicate_testgen_refusal(rules, name, int_fields)
+}
+
 // E0613: one row per parameter of a parameterized `#Test fn` in the module row
 // `module_index` whose type has no automatic generator, reported before the
 // test body's own diagnostics.
-sema_property_param_diagnostics: fn(graph: SemaRegistrationGraph, module_index: Int, test: TestDef) -> [Diagnostic] Never! {
+sema_property_param_diagnostics: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, test: TestDef) -> [Diagnostic] {
     ^diagnostics: [Diagnostic]{}
     loop parameter in test.params {
         ^seen: [Int]{}
-        reason: sema_property_param_ungeneratable(graph, module_index, parameter.ty, seen) ?? next
+        ty_id: types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
+        reason: sema_property_param_ungeneratable(^type_delta, graph, module_index, ty_id, ^seen) ?? skip
         diagnostics.push(
             sema_error(
                 "E0613",
@@ -107,26 +160,34 @@ sema_test_function_incomplete: fn(reason: String) -> SemaTestFunctionCheckResult
     }
 }
 
-sema_check_test_function: fn(test: TestDef, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: SemaScopeTable, host_hooks: SemaHostHookAccess?) -> SemaTestFunctionCheckResult {
+sema_check_test_function: fn(tables: ASTTables, test: TestDef, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: SemaScopeTable, host_hooks: SemaHostServices) -> SemaTestFunctionCheckResult {
     module_name: sema_scope_environment_module_text(environment, program)
-    ^key: checked_test_artifact_key(module_name, test)
+    key: checked_test_artifact_key(program.registration_graph.interner.names, module_name, test)
     // Registration minted the id (sema_registration_mint_tests).
     owner_id: sema_symbol_find(program, key) ?? return sema_test_function_incomplete("its test `{key}` has no registered id")
     ^scopes: sema_scope_snapshot(module_scopes)
     // Names the synthetic body `__test_<name>`. A runtime stop inside the test
     // names it `test "<name>"` (JetIR ir_build_tests).
-    ^synthetic: ast_func("{sema_test_synthetic_prefix()}{test.name ?? "anonymous"}", test.name_span, test.span)
-    synthetic.params = test.params
-    synthetic.pre = test.pre
-    synthetic.body = test.body
+    if scopes.type_delta.len() == 0 { scopes.type_delta.push(interner_fork_delta(program.registration_graph.interner)) }
+    ^syn_name_text: "{sema_test_synthetic_prefix()}{sema_program_name_text(program, test.name)}"
+    syn_name: delta_name_intern(program.registration_graph.interner, ^scopes.type_delta[0], syn_name_text)
+    ^synthetic: ast_func(syn_name, test.span, test.span)
+    synthetic.params = test.params.copy()
+    synthetic.pre = test.pre.copy()
+    synthetic.body = test.body.copy()
     synthetic.compiler_generated = true
+    // A test body keeps the default `Err` contract: its failures fail the test.
+    synthetic.return_type = Val(Type.Result{ok: Type.Named{name: "Unit"}, err: Type.Named{name: "Err"}})
+    ^type_delta: [InternerDelta]{}
     ^registered: false
     loop !registered {
-        ^symbol: sema_item_symbol(Item.Func{value: synthetic}, environment.module_identity, module_name, environment.source_file, environment.source_origin, environment.source_segments) ?? return sema_test_function_incomplete("its synthetic function symbol could not be formed")
-        symbol.id = owner_id
-        symbol.ty = Val(sema_function_symbol_type(synthetic, false, key, environment.source_file, environment.source_origin, environment.source_segments))
-        registered = sema_scope_add_module_symbol(scopes, symbol, key)
-        if !registered -> synthetic.name = "{synthetic.name}_"
+        fn_sig: sema_function_symbol_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, tables, synthetic, false, key, environment.source_file, environment.source_origin, environment.source_segments)
+        symbol: Symbol{id: owner_id, kind: SymbolKind.Function, name: "{syn_name_text}", module_identity: environment.module_identity, owner: None, span: synthetic.name_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, fn_sig)), visibility: 0}
+        registered = sema_scope_add_module_symbol(^scopes, symbol, key)
+        if !registered {
+            syn_name_text = "{syn_name_text}_"
+            synthetic.name = delta_name_intern(program.registration_graph.interner, ^scopes.type_delta[0], syn_name_text)
+        }
     }
     ^call_facts: [SemaCallSiteFact]{}
     ^comptime_requests: [SemaComptimeRequest]{}
@@ -134,12 +195,12 @@ sema_check_test_function: fn(test: TestDef, environment: SemaScopeEnvironment, p
     ^diagnostics: [Diagnostic]{}
     // The synthetic has no own generic parameters: its merged environment is
     // unchanged. The canonical read checker scopes and restores its name.
-    ^checked: sema_function_check_shared(synthetic, key, TFuncKind.TopLevel, false, environment, program, scopes, host_hooks, diagnostics, call_facts, comptime_requests, name_references)
+    checked: sema_function_check_shared(^type_delta, tables, synthetic, key, TFuncKind.TopLevel, false, environment, program, ^scopes, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
     ^function: FnBody?{None}
     if checked.value == .Val(value) {
         ^updated_value: value
-        updated_value.name = key
-        updated_value.module_name = environment.module_name
+        updated_value.name = key.copy()
+        updated_value.module_name = environment.module_name.copy()
         updated_value.module_identity = environment.module_identity
         updated_value.key = key
         updated_value.source_span = test.span
@@ -162,10 +223,10 @@ sema_check_test_function: fn(test: TestDef, environment: SemaScopeEnvironment, p
     }
 }
 
-sema_test_synthetic_prefix: fn() -> String Never! { "__test_" }
+sema_test_synthetic_prefix: fn() -> String { "__test_" }
 
 // The synthetic function of a `#Test` block. It is marked compiler-generated,
 // but its body is the user's test code.
-sema_test_synthetic_function: fn(func: Func) -> Bool Never! {
-    func.compiler_generated && func.name.starts_with(sema_test_synthetic_prefix())
+sema_test_synthetic_function: fn(ast_names: NameTable, func: Func) -> Bool {
+    func.compiler_generated && ast_name_text(ast_names, func.name).starts_with(sema_test_synthetic_prefix())
 }

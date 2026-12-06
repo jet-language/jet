@@ -15,11 +15,11 @@ compiler_json_peek: fn(state: I64) -> I64 {
 
 compiler_json_bump: fn(state: I64) {
     at: rt_text_word(wrapping(state + I64{16}))
-    data: rt_text_word(state)
-    if (rt_text_byte(wrapping(data + at)) == I64{10}) {
+    data_value: rt_text_word(state)
+    if (rt_text_byte(wrapping(data_value + at)) == I64{10}) {
         rt_text_store(wrapping(state + I64{24}), rt_text_word(wrapping(state + I64{24})) + I64{1})
     }
-    rt_text_store(wrapping(state + I64{16}), at + rt_text_width(wrapping(data + at)))
+    rt_text_store(wrapping(state + I64{16}), at + rt_text_width(wrapping(data_value + at)))
 }
 
 compiler_json_ws: fn(state: I64) {
@@ -32,7 +32,9 @@ compiler_json_ws: fn(state: I64) {
     }
 }
 
-compiler_json_error_owned: fn(state: I64, reason: I64) -> I64 {
+// A fresh EncodingError at the parser's line, stored as the parse's error;
+// the caller writes its reason slot.
+compiler_json_error_record: fn(state: I64) -> I64 {
     error: jet_rt_alloc(ENCODING_ERROR_BYTES, I64{8})
     encoding_store(wrapping(error + ENCODING_ERROR_FORMAT), I64{0})
     encoding_store(wrapping(error + ENCODING_ERROR_KIND), I64{0})
@@ -41,15 +43,15 @@ compiler_json_error_owned: fn(state: I64, reason: I64) -> I64 {
     encoding_store(wrapping(error + ENCODING_ERROR_LINE), rt_text_word(wrapping(state + I64{24})))
     encoding_store(wrapping(error + ENCODING_ERROR_COLUMN_PRESENT), I64{0})
     encoding_store(wrapping(error + ENCODING_ERROR_COLUMN), I64{0})
-    encoding_store(wrapping(error + ENCODING_ERROR_PATH), rt_text_copy(I64{1}, I64{0}))
-    encoding_store(wrapping(error + ENCODING_ERROR_REASON), reason)
+    rt_text_put_inline(wrapping(error + ENCODING_ERROR_PATH), I64{0}, I64{0})
     encoding_store(wrapping(error + ENCODING_ERROR_CAUSE), I64{0})
     rt_text_store(wrapping(state + I64{32}), error)
-    I64{0}
+    error
 }
 
 compiler_json_error: fn(state: I64, reason: I64) -> I64 {
-    compiler_json_error_owned(state, jet_rt_string_clone(reason))
+    jet_rt_string_clone_into(wrapping(compiler_json_error_record(state) + ENCODING_ERROR_REASON), reason)
+    I64{0}
 }
 
 compiler_json_hex4: fn(state: I64) -> I64 {
@@ -61,7 +63,7 @@ compiler_json_hex4: fn(state: I64) -> I64 {
             ^_: compiler_json_error(state, rt_static_text("truncated unicode escape"))
             return I64{-1}
         }
-        digit: if (ch >= I64{48} && ch <= I64{57}) -> ch - I64{48} else if (ch >= I64{65} && ch <= I64{70}) -> ch - I64{55} else if (ch >= I64{97} && ch <= I64{102}) -> ch - I64{87} else -> I64{-1}
+        digit: if (ch >= I64{48} && ch <= I64{57}) { ch - I64{48} } else if (ch >= I64{65} && ch <= I64{70}) { ch - I64{55} } else if (ch >= I64{97} && ch <= I64{102}) { ch - I64{87} } else { I64{-1} }
         if (digit == I64{-1}) {
             ^_: compiler_json_error(state, rt_static_text("invalid unicode escape"))
             return I64{-1}
@@ -116,7 +118,7 @@ compiler_json_string: fn(state: I64) -> I64 {
             break
         }
         compiler_json_bump(state)
-        if (ch == I64{34}) { return jet_rt_string_builder_finish(target) }
+        if (ch == I64{34}) { return target }
         if (ch == I64{92}) {
             escape: compiler_json_peek(state)
             if (escape == I64{-1}) {
@@ -125,9 +127,9 @@ compiler_json_string: fn(state: I64) -> I64 {
             }
             compiler_json_bump(state)
             if (escape == I64{117}) {
-                if !compiler_json_unicode(state, target) -> break
+                if !compiler_json_unicode(state, target) { break }
             } else {
-                scalar: if (escape == I64{34} || escape == I64{92} || escape == I64{47}) -> escape else if (escape == I64{98}) -> I64{8} else if (escape == I64{102}) -> I64{12} else if (escape == I64{110}) -> I64{10} else if (escape == I64{114}) -> I64{13} else if (escape == I64{116}) -> I64{9} else -> I64{-1}
+                scalar: if (escape == I64{34} || escape == I64{92} || escape == I64{47}) { escape } else if (escape == I64{98}) { I64{8} } else if (escape == I64{102}) { I64{12} } else if (escape == I64{110}) { I64{10} } else if (escape == I64{114}) { I64{13} } else if (escape == I64{116}) { I64{9} } else { I64{-1} }
                 if (scalar == I64{-1}) {
                     ^_: compiler_json_error(state, rt_static_text("invalid escape in string"))
                     break
@@ -152,14 +154,14 @@ compiler_json_number: fn(state: I64) -> I64 {
     start: rt_text_word(wrapping(state + I64{16}))
     if (compiler_json_peek(state) == I64{45}) { compiler_json_bump(state) }
     if (compiler_json_peek(state) == I64{48}) { compiler_json_bump(state) } else if (compiler_json_peek(state) >= I64{49} && compiler_json_peek(state) <= I64{57}) {
-        loop compiler_json_digit(state) -> compiler_json_bump(state)
+        loop compiler_json_digit(state) { compiler_json_bump(state) }
     } else { return compiler_json_error(state, rt_static_text("bad number")) }
     if (compiler_json_peek(state) == I64{46}) {
         compiler_json_bump(state)
         if !compiler_json_digit(state) {
             return compiler_json_error(state, rt_static_text("bad number"))
         }
-        loop compiler_json_digit(state) -> compiler_json_bump(state)
+        loop compiler_json_digit(state) { compiler_json_bump(state) }
     }
     ^exponent_start: I64{-1}
     ^exponent_negative: false
@@ -173,14 +175,14 @@ compiler_json_number: fn(state: I64) -> I64 {
         if !compiler_json_digit(state) {
             return compiler_json_error(state, rt_static_text("bad number"))
         }
-        loop compiler_json_digit(state) -> compiler_json_bump(state)
+        loop compiler_json_digit(state) { compiler_json_bump(state) }
     }
     end: rt_text_word(wrapping(state + I64{16}))
-    data: rt_text_word(state)
+    data_value: rt_text_word(state)
     ^digits: I64{0}
     ^at: start
     loop at < end {
-        byte: rt_text_byte(wrapping(data + at))
+        byte: rt_text_byte(wrapping(data_value + at))
         if (byte >= I64{48} && byte <= I64{57}) { digits += I64{1} }
         at += I64{1}
     }
@@ -190,11 +192,11 @@ compiler_json_number: fn(state: I64) -> I64 {
         return compiler_json_error(state, rt_static_text("JSON number exceeds the 1000000-digit limit"))
     }
     if (exponent_start != I64{-1}) {
-        limit: if exponent_negative -> I64{-9223372036854775808} else -> I64{-9223372036854775807}
+        limit: if exponent_negative { I64{-9223372036854775808} } else { I64{-9223372036854775807} }
         ^exponent: I64{0}
         at = exponent_start
         loop at < end {
-            digit: rt_text_byte(wrapping(data + at)) - I64{48}
+            digit: rt_text_byte(wrapping(data_value + at)) - I64{48}
             // The smallest exponent whose *10 stays >= limit: ceil(limit / 10), i.e. the
             // truncated quotient. `/%` floors, so divide the negated sign pair.
             if (exponent < -(limit /% I64{-10})) {
@@ -211,7 +213,9 @@ compiler_json_number: fn(state: I64) -> I64 {
             return compiler_json_error(state, rt_static_text("JSON number exponent exceeds the ±1000000 limit"))
         }
     }
-    dyn_new(DYN_NUMBER, rt_text_copy(wrapping(data + start), end - start))
+    tree: dyn_new(DYN_NUMBER, I64{0})
+    rt_text_copy_into(wrapping(tree + DYN_PAYLOAD), wrapping(data_value + start), end - start)
+    tree
 }
 
 compiler_json_word: fn(state: I64, word: I64, kind: I64, payload: I64) -> I64 {
@@ -231,10 +235,10 @@ compiler_json_container: fn(state: I64, depth: I64, object: Bool) -> I64 {
         return compiler_json_error(state, rt_static_text("JSON value is nested too deeply"))
     }
     compiler_json_bump(state)
-    kind: if object -> DYN_OBJECT else -> DYN_ARRAY
-    stride: if object -> DYN_ENTRY_BYTES else -> DYN_ELEMENT_BYTES
-    close: if object -> I64{125} else -> I64{93}
-    separator: if object -> rt_static_text("expected `,` or `}}`") else -> rt_static_text("expected `,` or `]`")
+    kind: if object { DYN_OBJECT } else { DYN_ARRAY }
+    stride: if object { DYN_ENTRY_BYTES } else { DYN_ELEMENT_BYTES }
+    close: if object { I64{125} } else { I64{93} }
+    separator: if object { rt_static_text("expected `,` or `}}`") } else { rt_static_text("expected `,` or `]`") }
     sequence: data_sequence_new(I64{0}, stride)
     loop {
         compiler_json_ws(state)
@@ -258,7 +262,7 @@ compiler_json_container: fn(state: I64, depth: I64, object: Bool) -> I64 {
             ^duplicate: false
             ^at: I64{0}
             loop at < length {
-                if jet_rt_string_eq(key, dyn_word(wrapping(wrapping(data + at * stride) + DYN_ENTRY_KEY))) {
+                if jet_rt_string_eq(key, wrapping(wrapping(data + at * stride) + DYN_ENTRY_KEY)) {
                     duplicate = true
                     break
                 }
@@ -270,18 +274,18 @@ compiler_json_container: fn(state: I64, depth: I64, object: Bool) -> I64 {
                 jet_rt_string_builder_push(reason, key)
                 rt_text_push_scalar(reason, I64{96})
                 jet_rt_string_drop(key)
-                ^_: compiler_json_error_owned(state, jet_rt_string_builder_finish(reason))
+                jet_rt_string_builder_finish_into(wrapping(compiler_json_error_record(state) + ENCODING_ERROR_REASON), reason)
                 break
             }
         }
         child: compiler_json_value(state, depth + I64{1})
         if (child == I64{0}) {
-            if object -> jet_rt_string_drop(key)
+            if object { jet_rt_string_drop(key) }
             break
         }
         slot: data_sequence_reserve(sequence, stride)
         if object {
-            dyn_store(wrapping(slot + DYN_ENTRY_KEY), key)
+            rt_text_settle(wrapping(slot + DYN_ENTRY_KEY), key)
             dyn_store(wrapping(slot + DYN_ENTRY_VALUE), child)
         } else { dyn_store(slot, child) }
         dyn_store(wrapping(sequence + DATA_SEQUENCE_LENGTH), dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH)) + I64{1})
@@ -318,7 +322,7 @@ compiler_json_value: fn(state: I64, depth: I64) -> I64 {
     if (ch == I64{34}) {
         text: compiler_json_string(state)
         if (text == I64{0}) { return I64{0} }
-        return dyn_new(DYN_TEXT, text)
+        return dyn_settle_text(DYN_TEXT, text)
     }
     if (ch == I64{91}) { return compiler_json_container(state, depth, false) }
     if (ch == I64{123}) { return compiler_json_container(state, depth, true) }
@@ -326,7 +330,7 @@ compiler_json_value: fn(state: I64, depth: I64) -> I64 {
     compiler_json_error(state, rt_static_text("expected a JSON value"))
 }
 
-#Export(c) jet_std_json_parse: fn(a0: I64, ok: I64, err: I64) -> I64 {
+#Export(c) jet_std_json_parse: fn(a0: I64, ok: I64, failure: I64) -> I64 {
     state: jet_rt_alloc(I64{40}, I64{8})
     rt_text_store(state, rt_text_data(a0))
     rt_text_store(wrapping(state + I64{8}), rt_text_len(a0))
@@ -342,7 +346,7 @@ compiler_json_value: fn(state: I64, depth: I64) -> I64 {
         }
     }
     if (tree == I64{0}) {
-        rt_text_store(err, rt_text_word(wrapping(state + I64{32})))
+        rt_text_store(failure, rt_text_word(wrapping(state + I64{32})))
         jet_rt_free(state, I64{40}, I64{8})
         return I64{0}
     }

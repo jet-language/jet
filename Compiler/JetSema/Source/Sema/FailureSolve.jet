@@ -1,6 +1,6 @@
-// Failure inference: the failure contracts sema infers for functions that
-// write none, solved over the program, and the diagnostics that wait on the
-// solve.
+// Failure inference: the failure contracts sema infers for functions whose
+// bodies write `Err!`, solved over the program, and the diagnostics that
+// wait on the solve.
 use jet_foundation.[
     FnBody,
     CompilerThreads,
@@ -20,35 +20,39 @@ use jet_foundation.[
     compiler_threads_partition,
     symbol_find,
     symbol_is_local,
-    symbol_table_key,
-    CodeModule,
+    ModuleDef,
     FactDecl,
+    Interner,
+    InternerDelta,
+    interner,
+    TYPE_ID_NEVER,
+    TFailureCarrier,
+    type_make,
+    type_view,
+    TypeView,
+    types_make,
+    type_none,
+    types_intern_syntax,
+    type_is_none,
+    types_view,
 ]
 
-// #3708: a function whose failure contract sema may infer. No contract was
-// written, and nothing else owns its return protocol. A computed field's
-// generated getter is the user's formula, so its failures are inferred like a
-// written method's: a read of `path: String -> stored_path` is no failure
-// source. A `#Memo` field's helper is not: its contract is fixed when it is
-// generated (sema_computed_field_memo_helper_func), because a contract inferred
-// after its body was checked would leave the body built for the other one.
-sema_failure_inference_candidate: fn(func: Func) -> Bool Never! {
-    if !sema_failure_contract_is_default(func.return_type) -> return false
-    if func.return_type == .Val(.Apply(name, _)) && name == "Stream" -> return false
-    if sema_computed_field_memo_helper_function(func) -> return false
-    (!func.compiler_generated || sema_computed_field_getter_function(func)) && !func.is_comptime && !func.is_job && func.every == None && func.inline_foreign == None && !func.gc_return && func.pre.len() == 0 && func.post.len() == 0 && func.web_marker == None && func.external_type == None
+// A function whose failure contract sema infers: its body writes `Err!`
+// (`-> T Err!`), and nothing else owns its return protocol.
+sema_failure_inference_candidate: fn(type_table: Interner, type_delta: ^[InternerDelta], func: Func) -> Bool {
+    if !sema_failure_contract_is_default(type_table, type_delta, if func.return_type == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }) { return false }
+    !func.compiler_generated && !func.is_comptime && !func.is_job && func.every == None && func.inline_foreign == None && func.pre.len() == 0 && func.post.len() == 0 && func.web_marker == None
 }
 
-// #3708 "Every function has the structured Error
-// route by default. Sema removes it when impossible." After every body is
-// checked, a greatest fixpoint over the bundle's propagation edges finds the
-// unannotated top-level functions and inherent methods whose failure set is
-// empty. A function used as a value keeps its declared callable type, and a
-// body with a failure source of its own stays fallible. The candidates of
-// each part of the modules `bounds` splits (sema_failure_module_bounds) are
-// found on its own thread, and the parts join in module order, so the solve
-// is the same for any thread count. Returns the inferred-infallible keys.
-sema_failure_solve: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], bounds: [Int]) -> [String] Never! {
+// After every body is checked, a greatest fixpoint over the bundle's
+// propagation edges finds the top-level functions and inherent methods that
+// write `Err!` and whose failure set is empty: those return no errors.
+// A function used as a value keeps its declared callable type, and a body
+// with a failure source of its own stays fallible. The candidates of each
+// part of the modules `bounds` splits (sema_failure_module_bounds) are found
+// on its own thread, and the parts join in module order, so the solve is the
+// same for any thread count. Returns the inferred-infallible keys.
+sema_failure_solve: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], bounds: [Int]) -> [String] {
     ^address_taken: [U32:Bool]{}
     loop module_result in modules {
         loop reference in module_result.name_references {
@@ -58,35 +62,8 @@ sema_failure_solve: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleRe
         }
     }
     ^candidates: [SemaFunctionFailureFacts]{}
-    loop part in sema_failure_candidate_parts(graph, modules, address_taken, bounds, 0) {
+    loop part in sema_failure_candidate_parts(^type_delta, graph, modules, address_taken, bounds, 0) {
         candidates.extend(part)
-    }
-    // Every declared function is checked as a body job; a per-callable
-    // `#Import(c)` declaration returns before its (empty) body, so its summary
-    // has no failure source and no edge. An unannotated import is therefore a
-    // candidate the solve proves infallible (a C function cannot fail) and
-    // projects onto `T Never!`, instead of an edge no fact ever resolves.
-    ^imports: [String]{}
-    loop module_index in 0..<graph.modules.len() {
-        loop row in 0..<graph.modules[module_index].functions.len() {
-            if !sema_function_is_guest_import(graph.modules[module_index].functions[row].declaration) {
-                next
-            }
-            id: graph.modules[module_index].functions[row].symbol.id
-            if address_taken.get(id.id) != None || !sema_failure_inference_candidate(graph.modules[module_index].functions[row].declaration) {
-                next
-            }
-            imports.push(symbol_table_key(graph.symbols, id))
-        }
-    }
-    if imports.len() > 0 {
-        ^taken: name_table_sized(candidates.len() + imports.len() + 1)
-        loop facts in candidates -> ^_: name_intern(taken, facts.function_key)
-        loop key in imports.move() {
-            if name_find(taken, key) != None -> next
-            ^_: name_intern(taken, key)
-            candidates.push(SemaFunctionFailureFacts{function_key: key, direct: false, edges: [String]{}})
-        }
     }
     sema_failure_fixpoint(candidates)
 }
@@ -98,7 +75,7 @@ SEMA_FAILURE_FACTS_PER_THREAD: 1024
 
 // Consecutive parts of `modules`, weighed by their failure facts, for as
 // many threads as `threads` admits (compiler_threads_partition).
-sema_failure_module_bounds: fn(modules: [SemaGraphModuleResult], threads: CompilerThreads) -> [Int] Never! {
+sema_failure_module_bounds: fn(modules: [SemaGraphModuleResult], threads: CompilerThreads) -> [Int] {
     ^weights: [Int]{}
     ^work: 0
     loop module_result in modules {
@@ -111,29 +88,30 @@ sema_failure_module_bounds: fn(modules: [SemaGraphModuleResult], threads: Compil
 // The solve's candidates of parts `at..<bounds.len() - 1`, in part order:
 // the first part on its own thread, the ones after it the same way, and
 // the last on this one.
-sema_failure_candidate_parts: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], address_taken: [U32:Bool], bounds: [Int], at: Int) -> [[SemaFunctionFailureFacts]] Never! {
+sema_failure_candidate_parts: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], address_taken: [U32:Bool], bounds: [Int], at: Int) -> [[SemaFunctionFailureFacts]] {
     ^done: [[SemaFunctionFailureFacts]]{}
-    if at + 1 >= bounds.len() -> return done
+    if at + 1 >= bounds.len() { return done }
     if at + 2 == bounds.len() {
         done.push(sema_failure_candidate_part(graph, modules, address_taken, bounds[at], bounds[at + 1]))
         return done
     }
-    task.group sema_failure_candidate_threads {
-        head: task sema_failure_candidate_part(graph, modules, address_taken, bounds[at], bounds[at + 1])
-        rest: sema_failure_candidate_parts(graph, modules, address_taken, bounds, at + 1)
+    sema_failure_candidate_threads: #Task(.Group) {
+        head: #Task sema_failure_candidate_part(graph, modules, address_taken, bounds[at], bounds[at + 1])
+        rest: sema_failure_candidate_parts(^type_delta, graph, modules, address_taken, bounds, at + 1)
         done.push(compiler_threads_joined(head))
-        loop part in rest.move() -> done.push(part)
+        loop part in rest.move() { done.push(part) }
     }
     done
 }
 
 // The solve's candidates among the failure facts of modules `from..<to`.
-sema_failure_candidate_part: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], address_taken: [U32:Bool], from: Int, to: Int) -> [SemaFunctionFailureFacts] Never! {
+sema_failure_candidate_part: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], address_taken: [U32:Bool], from: Int, to: Int) -> [SemaFunctionFailureFacts] {
+    ^type_delta: [InternerDelta]{}
     ^candidates: [SemaFunctionFailureFacts]{}
-    loop module_index in from..<to {
-        source_index: sema_registration_module_index(graph, modules[module_index].module_identity) ?? next
-        loop facts in modules[module_index].failure_facts {
-            sema_failure_add_candidate(graph, source_index, facts, address_taken, candidates)
+    loop module_index_value in from..<to {
+        source_index: sema_registration_module_index(graph, modules[module_index_value].module_identity) ?? skip
+        loop facts in modules[module_index_value].failure_facts {
+            sema_failure_add_candidate(^type_delta, graph, source_index, facts, address_taken, ^candidates)
         }
     }
     candidates
@@ -142,7 +120,7 @@ sema_failure_candidate_part: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
 // A function the solve may infer: its body has no failure source of its own,
 // it is not used as a value (`address_taken` holds the symbol ids of those
 // that are), and it is an inference candidate.
-sema_failure_add_candidate: fn(graph: SemaRegistrationGraph, source_index: Int, facts: SemaFunctionFailureFacts, address_taken: [U32:Bool], candidates: ^[SemaFunctionFailureFacts]) Never! {
+sema_failure_add_candidate: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, source_index: Int, facts: SemaFunctionFailureFacts, address_taken: [U32:Bool], candidates: ^[SemaFunctionFailureFacts]) {
     if facts.direct {
         return
     }
@@ -152,7 +130,7 @@ sema_failure_add_candidate: fn(graph: SemaRegistrationGraph, source_index: Int, 
         }
     }
     row: sema_registration_callable_row(graph, facts.function_key) ?? return
-    if !sema_failure_row_in_module(graph, row, source_index) || !sema_failure_row_candidate(graph, row) {
+    if !sema_failure_row_in_module(graph, row, source_index) || !sema_failure_row_candidate(^type_delta, graph, row) {
         return
     }
     candidates.push(facts.copy())
@@ -160,7 +138,7 @@ sema_failure_add_candidate: fn(graph: SemaRegistrationGraph, source_index: Int, 
 
 // Whether module `source_index` registers the callable at `row`; a method
 // is registered on its impl's module and on its type's.
-sema_failure_row_in_module: fn(graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow, source_index: Int) -> Bool Never! {
+sema_failure_row_in_module: fn(graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow, source_index: Int) -> Bool {
     if row == {
         .Function(module_index, _) -> return module_index == source_index
         .Foreign(module_index, _) -> return module_index == source_index
@@ -172,7 +150,7 @@ sema_failure_row_in_module: fn(graph: SemaRegistrationGraph, row: SemaRegistrati
             .ImplMethod(module_index, _, _) -> module_index
             .Function(_, _) | .Foreign(_, _) -> -1
         }
-        if declaring == source_index -> return true
+        if declaring == source_index { return true }
     }
     false
 }
@@ -181,16 +159,16 @@ sema_failure_row_in_module: fn(graph: SemaRegistrationGraph, row: SemaRegistrati
 // a top-level function, or an inherent method (one in its type's body or in
 // an `impl T { … }` block) that is an inference candidate. A trait-impl
 // method's return is its trait's, so it keeps the route it declares.
-sema_failure_row_candidate: fn(graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow) -> Bool Never! {
+sema_failure_row_candidate: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow) -> Bool {
     if row == {
-        .Function(module_index, index) -> return sema_failure_inference_candidate(graph.modules[module_index].functions[index].declaration)
+        .Function(module_index, index) -> return sema_failure_inference_candidate(graph.interner, ^type_delta, graph.modules[module_index].functions[index].declaration)
         .NominalMethod(module_index, owner, index) -> {
-            if !sema_failure_inference_candidate(graph.modules[module_index].nominals[owner].methods[index].declaration) {
+            if !sema_failure_inference_candidate(graph.interner, ^type_delta, graph.modules[module_index].nominals[owner].methods[index].declaration) {
                 return false
             }
         }
         .ImplMethod(module_index, owner, index) -> {
-            if !sema_failure_inference_candidate(graph.modules[module_index].impls[owner].methods[index].declaration) {
+            if !sema_failure_inference_candidate(graph.interner, ^type_delta, graph.modules[module_index].impls[owner].methods[index].declaration) {
                 return false
             }
         }
@@ -217,7 +195,7 @@ sema_failure_row_candidate: fn(graph: SemaRegistrationGraph, row: SemaRegistrati
 // Every registered row of the method at `row`. A method of an `impl T` block
 // is registered on the impl and again on the nominal `T`
 // (sema_registration_add_impl), under one key.
-sema_failure_method_rows: fn(graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow) -> [SemaRegistrationCallableRow] Never! {
+sema_failure_method_rows: fn(graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow) -> [SemaRegistrationCallableRow] {
     ^rows: [SemaRegistrationCallableRow]{}
     if row == {
         .NominalMethod(module_index, owner, index) -> {
@@ -250,12 +228,12 @@ sema_failure_method_rows: fn(graph: SemaRegistrationGraph, row: SemaRegistration
 // A nominal registers the methods of its own body first, then those of its
 // trait-impl blocks (sema_registration_nominal), then those of each `impl`
 // block (sema_registration_add_impl); this counts the first.
-sema_failure_inherent_method_count: fn(nominal: SemaRegistrationNominal) -> Int Never! {
+sema_failure_inherent_method_count: fn(nominal: SemaRegistrationNominal) -> Int {
     if nominal.source == .SourceAST(item) {
         if item == {
             .Struct(definition) -> return definition.methods.len()
             .Enum(definition) -> return definition.methods.len()
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     0
@@ -268,26 +246,26 @@ sema_failure_inherent_method_count: fn(nominal: SemaRegistrationNominal) -> Int 
 // edge is visited a bounded number of times instead of once per round. Each
 // candidate key has its id in `keys`; `inferred` and `dependents` are by id,
 // `ids` each candidate row's.
-sema_failure_fixpoint: fn(candidates: [SemaFunctionFailureFacts]) -> [String] Never! {
+sema_failure_fixpoint: fn(candidates: [SemaFunctionFailureFacts]) -> [String] {
     ^keys: name_table_sized(candidates.len() + 1)
     ^inferred: [Bool]{false}
-    ids: loop facts in candidates -> {
-        id: name_index(name_intern(keys, facts.function_key))
-        if id == inferred.len() -> inferred.push(true)
+    ids: [loop facts in candidates {
+        id: name_index(name_intern(^keys, facts.function_key))
+        if id == inferred.len() { inferred.push(true) }
         id
-    }
-    ^dependents: loop _ in inferred -> [Int]{}
+    }]
+    ^dependents: [loop _ in inferred { [Int]{} }]
     ^fallen: [Int]{}
     loop (row, facts) in candidates {
         own: ids[row]
         loop edge in facts.edges {
-            target: if name_find(keys, edge) == .Val(name) -> name_index(name) else -> 0
+            target: if name_find(keys, edge) == .Val(name) { name_index(name) } else { 0 }
             if !inferred[target] {
                 if inferred[own] {
                     inferred[own] = false
                     fallen.push(own)
                 }
-                next
+                skip
             }
             dependents[target].push(row)
         }
@@ -302,7 +280,7 @@ sema_failure_fixpoint: fn(candidates: [SemaFunctionFailureFacts]) -> [String] Ne
             }
         }
     }
-    solved: loop (row, facts) in candidates if inferred[ids[row]] -> facts.function_key
+    solved: [loop (row, facts) in candidates if inferred[ids[row]] { facts.function_key.copy() }]
     solved
 }
 
@@ -310,14 +288,16 @@ sema_failure_fixpoint: fn(candidates: [SemaFunctionFailureFacts]) -> [String] Ne
 // proved infallible (`solved` holds the infallible keys), and emit the rest
 // with the obligation mark removed. Returns whether any obligation survived
 // as an error.
-sema_failure_settle_obligations: fn(diagnostics: ^[Diagnostic], solved: NameTable) -> Bool Never! {
+sema_failure_settle_obligations: fn(diagnostics: ^[Diagnostic], solved: NameTable) -> Bool {
     mark: sema_failure_obligation_mark()
+    stale_mark: sema_failure_marks_stale_mark()
     pending: loop diagnostic in diagnostics {
-        if (diagnostic.detail ?? "").starts_with(mark) {
+        detail: diagnostic.detail.copy() ?? ""
+        if detail.starts_with(mark) || detail.starts_with(stale_mark) {
             break true
         }
     } ?? false
-    if !pending -> return false
+    if !pending { return false }
     // One pass moves each finding out and back in order (popped twice, so
     // none is copied): a discharged one stays out, a surviving one comes
     // back without the mark. Removing each discharged one in place would
@@ -331,17 +311,29 @@ sema_failure_settle_obligations: fn(diagnostics: ^[Diagnostic], solved: NameTabl
     loop held.len() > 0 {
         ^diagnostic: held.pop() ?? break
         detail: diagnostic.detail ?? ""
+        if detail.starts_with(stale_mark) {
+            lines: detail.split("\n").to_list()
+            callee: lines[0].replace(stale_mark, "")
+            // Stale-mark L0537 survives ONLY when the solve proved the callee infallible.
+            if name_find(solved, callee) == None { skip }
+            remainder: [loop line_index in 1..<lines.len() { lines[line_index].copy() }]
+            rest: remainder.join("\n")
+            diagnostic.detail = None
+            if rest != "" { diagnostic.detail = Val(rest) }
+            diagnostics.push(diagnostic)
+            skip
+        }
         if !detail.starts_with(mark) {
             diagnostics.push(diagnostic)
-            next
+            skip
         }
         lines: detail.split("\n").to_list()
         callee: lines[0].replace(mark, "")
-        if name_find(solved, callee) != None -> next
-        remainder: loop line_index in 1..<lines.len() -> lines[line_index]
+        if name_find(solved, callee) != None { skip }
+        remainder: [loop line_index in 1..<lines.len() { lines[line_index].copy() }]
         rest: remainder.join("\n")
         diagnostic.detail = None
-        if rest != "" -> diagnostic.detail = Val(rest)
+        if rest != "" { diagnostic.detail = Val(rest) }
         diagnostics.push(diagnostic)
         survived = true
     }
@@ -351,23 +343,24 @@ sema_failure_settle_obligations: fn(diagnostics: ^[Diagnostic], solved: NameTabl
 // Takes the union solve's pending line (sema_failure_union_pending_mark) off
 // each report in `diagnostics` that carries it: the solve's recheck replaced
 // every report of a body it projected, so one left stands as it was made.
-sema_failure_union_settle_reports: fn(diagnostics: ^[Diagnostic]) Never! {
+sema_failure_union_settle_reports: fn(diagnostics: ^[Diagnostic]) {
     mark: sema_failure_union_pending_mark()
     loop index in 0..<diagnostics.len() {
-        detail: diagnostics[index].detail ?? ""
-        if !detail.starts_with(mark) -> next
+        detail: diagnostics[index].detail.copy() ?? ""
+        if !detail.starts_with(mark) { skip }
         rest: detail.replace("{mark}\n", "")
         diagnostics[index].detail = None
-        if rest != "" -> diagnostics[index].detail = Val(rest)
+        if rest != "" { diagnostics[index].detail = Val(rest) }
     }
 }
 
 // E2404 repeated sites: every call of one callee whose failure domain has no
 // route into the same caller domain is one root, reported once at its first
-// site. `seen` carries the reported domains across the bundle's report lists.
-sema_failure_domain_dedupe: fn(diagnostics: ^[Diagnostic], seen: ^NameTable) Never! {
+// site. E2429 is one root per callable that writes no failure contract.
+// `seen` carries the reported roots across the bundle's report lists.
+sema_failure_domain_dedupe: fn(diagnostics: ^[Diagnostic], seen: ^NameTable) {
     repeated: loop diagnostic in diagnostics {
-        if diagnostic.code == "E2404" {
+        if diagnostic.code == "E2404" || diagnostic.code == "E2429" {
             break true
         }
     } ?? false
@@ -378,16 +371,18 @@ sema_failure_domain_dedupe: fn(diagnostics: ^[Diagnostic], seen: ^NameTable) Nev
     // are never copied.
     ^repeats: [Int]{}
     loop (index, diagnostic) in diagnostics {
-        detail: diagnostic.detail ?? ""
-        if diagnostic.code != "E2404" || !detail.starts_with("failure-domain:") -> next
-        key: detail.split("\n").to_list()[0]
+        detail: diagnostic.detail.copy() ?? ""
+        domain: diagnostic.code == "E2404" && detail.starts_with("failure-domain:")
+        unwritten: diagnostic.code == "E2429" && detail.starts_with("unwritten-failure:")
+        if !domain && !unwritten { skip }
+        key: detail.split("\n").to_list()[0].copy()
         if name_find(seen, key) != None {
             repeats.push(index)
-            next
+            skip
         }
-        ^_: name_intern(seen, key)
+        ^_: name_intern(^seen, key)
     }
-    loop repeats.pop() == .Val(index) -> ^_: diagnostics.remove(index, .Slot)
+    loop repeats.pop() == .Val(index) { ^_: diagnostics.remove(index, .Slot) }
 }
 
 // #3708 for one comptime function closure: the failure rows, function-value
@@ -402,7 +397,7 @@ SemaComptimeFailureClosure: struct {
     obligations: [Diagnostic]{[Diagnostic]{}},
 }
 
-sema_comptime_failure_closure_add: fn(graph: SemaRegistrationGraph, closure: ^SemaComptimeFailureClosure, result: SemaComptimeFunctionResult) Never! {
+sema_comptime_failure_closure_add: fn(graph: SemaRegistrationGraph, closure: ^SemaComptimeFailureClosure, result: SemaComptimeFunctionResult) {
     loop reference in result.name_references {
         if reference.kind == Val(SymbolKind.Function) && !symbol_is_local(reference.symbol.id) {
             closure.address_taken[reference.symbol.id.id] = true
@@ -414,7 +409,17 @@ sema_comptime_failure_closure_add: fn(graph: SemaRegistrationGraph, closure: ^Se
             closure.facts.push(facts.copy())
         }
     }
-    sema_comptime_push_obligations(result, closure.obligations)
+    sema_comptime_push_obligations(result, ^closure.obligations)
+}
+
+sema_diagnostics_have_pending_obligations: fn(diagnostics: [Diagnostic], start: Int) -> Bool {
+    mark: sema_failure_obligation_mark()
+    stale: sema_failure_marks_stale_mark()
+    loop index in start..<diagnostics.len() {
+        detail: diagnostics[index].detail.copy() ?? ""
+        if detail.starts_with(mark) || detail.starts_with(stale) { return true }
+    }
+    false
 }
 
 // Settles the closure's obligations with a solve over its rows; each one
@@ -422,42 +427,64 @@ sema_comptime_failure_closure_add: fn(graph: SemaRegistrationGraph, closure: ^Se
 // carrier, as every function compile-time evaluation reached does in the
 // bundle (sema_failure_project_infallible). Returns whether every obligation
 // was discharged.
-sema_comptime_failure_closure_settle: fn(graph: SemaRegistrationGraph, closure: SemaComptimeFailureClosure, diagnostics: ^[Diagnostic]) -> Bool Never! {
-    if closure.obligations.len() == 0 -> return true
+sema_comptime_failure_closure_settle: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, closure: SemaComptimeFailureClosure, diagnostics: ^[Diagnostic], item_start: Int) -> Bool {
+    has_diag_pending: sema_diagnostics_have_pending_obligations(diagnostics, item_start)
+    if closure.obligations.len() == 0 && !has_diag_pending { return true }
     ^candidates: [SemaFunctionFailureFacts]{}
     loop (index, facts) in closure.facts {
-        sema_failure_add_candidate(graph, closure.owners[index], facts, closure.address_taken, candidates)
+        sema_failure_add_candidate(^type_delta, graph, closure.owners[index], facts, closure.address_taken, ^candidates)
     }
     ^solved: name_table_sized(4)
-    loop key in sema_failure_fixpoint(candidates) -> ^_: name_intern(solved, key)
-    ^obligations: closure.obligations
-    if !sema_failure_settle_obligations(obligations, solved) -> return true
-    loop diagnostic in obligations -> diagnostics.push(diagnostic)
-    false
+    loop key in sema_failure_fixpoint(candidates) { ^_: name_intern(^solved, key) }
+    ^all_discharged: true
+    if has_diag_pending {
+        ^item_held: [Diagnostic]{}
+        loop diagnostics.len() > item_start {
+            diagnostic: diagnostics.pop() ?? break
+            item_held.push(diagnostic)
+        }
+        ^item_diags: [Diagnostic]{}
+        loop item_held.len() > 0 {
+            diagnostic: item_held.pop() ?? break
+            item_diags.push(diagnostic)
+        }
+        if sema_failure_settle_obligations(^item_diags, solved) { all_discharged = false }
+        loop diagnostic in item_diags { diagnostics.push(diagnostic) }
+    }
+    if closure.obligations.len() > 0 {
+        ^obligations: closure.obligations.copy()
+        if sema_failure_settle_obligations(^obligations, solved) {
+            loop diagnostic in obligations { diagnostics.push(diagnostic) }
+            all_discharged = false
+        }
+    }
+    all_discharged
 }
 
 // The diagnostic `diagnostic` defers to the failure solve: the key of the
-// unannotated callee it names (`sema_failure_defer_obligation`).
-sema_failure_obligation_callee: fn(diagnostic: Diagnostic, mark: String) -> String? Never! {
+// callee writing `Err!` it names (`sema_failure_defer_obligation`).
+sema_failure_obligation_callee: fn(diagnostic: Diagnostic, mark: String) -> String? {
     detail: diagnostic.detail ?? return None
-    if !detail.starts_with(mark) -> return None
+    if !detail.starts_with(mark) { return None }
     lines: detail.split("\n").to_list()
     Val(lines[0].replace(mark, ""))
 }
 
 // Whether a function check reported an error a keep-going trap answers for.
-// Before the failure solve (`pending_obligations`) an obligation against an
-// unannotated callee is not one yet: the solve discharges it, or the module
+// Before the failure solve (`pending_obligations`) an obligation against a
+// callee writing `Err!` is not one yet: the solve discharges it, or the module
 // that keeps it is checked again (`sema_failure_recheck_modules`).
-sema_check_function_failed: fn(diagnostics: [Diagnostic], start: Int, pending_obligations: Bool) -> Bool Never! {
+sema_check_function_failed: fn(diagnostics: [Diagnostic], start: Int, pending_obligations: Bool) -> Bool {
     mark: sema_failure_obligation_mark()
+    stale: sema_failure_marks_stale_mark()
     loop index in start..<diagnostics.len() {
-        if diagnostics[index].severity != DIAGNOSTIC_ERROR -> next
-        if pending_obligations && sema_failure_obligation_callee(diagnostics[index], mark) != None -> next
+        if diagnostics[index].severity != DIAGNOSTIC_ERROR { skip }
+        if pending_obligations && (sema_failure_obligation_callee(diagnostics[index], mark) != None || sema_failure_obligation_callee(diagnostics[index], stale) != None) { skip }
         // Provisional crypto-misuse reports (E2702) are suppressed if the
         // effect pass reports an error, and C callback safety rejections
-        // (E3203) still need the effect pass to check callback effect bounds.
-        if diagnostics[index].code == "E2702" || diagnostics[index].code == "E3203" -> next
+        // (E3203) and view-provenance rejections (E2305) keep a complete typed
+        // body that still needs the effect pass to check effect bounds (E0743).
+        if diagnostics[index].code == "E2702" || diagnostics[index].code == "E3203" || diagnostics[index].code == "E2305" { skip }
         return true
     }
     false
@@ -465,7 +492,7 @@ sema_check_function_failed: fn(diagnostics: [Diagnostic], start: Int, pending_ob
 
 // Whether `module_result` calls one of the functions `ids` holds (by symbol
 // id) or names one as a value.
-sema_failure_module_references: fn(module_result: SemaGraphModuleResult, ids: [U32:Bool]) -> Bool Never! {
+sema_failure_module_references: fn(module_result: SemaGraphModuleResult, ids: [U32:Bool]) -> Bool {
     loop fact in module_result.call_facts {
         if fact.callee == .Val(callee) && !symbol_is_local(callee) && ids.get(callee.id) != None {
             return true
@@ -491,32 +518,32 @@ sema_failure_module_references: fn(module_result: SemaGraphModuleResult, ids: [U
 // the solved graph: an inferring callback that deferred the callee's failure
 // takes the callee's carrier there, and a keep-going trap sees the error, as
 // it does once the obligations are settled.
-sema_failure_recheck_modules: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], unions: SemaFailureUnionProjected, infallible: [String]) -> [Int] Never! {
+sema_failure_recheck_modules: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], unions: SemaFailureUnionProjected, infallible: [String]) -> [Int] {
     ^union_ids: [U32:Bool]{}
     loop key in unions.keys {
-        if symbol_find(graph.symbols, key) == .Val(id) -> union_ids[id.id] = true
+        if symbol_find(graph.symbols, key) == .Val(id) { union_ids[id.id] = true }
     }
     ^declaring: [Bool]{}
-    loop _ in modules -> declaring.push(false)
-    loop module_index in unions.modules -> declaring[module_index] = true
+    loop _ in modules { declaring.push(false) }
+    loop module_index_value in unions.modules { declaring[module_index_value] = true }
     ^plain_keys: name_table_sized(infallible.len() + 1)
-    loop key in infallible -> ^_: name_intern(plain_keys, key)
+    loop key in infallible { ^_: name_intern(^plain_keys, key) }
     mark: sema_failure_obligation_mark()
     ^selected: [Int]{}
-    loop (module_index, module_result) in modules {
-        ^recheck: declaring[module_index]
+    loop (module_index_value, module_result) in modules {
+        ^recheck: declaring[module_index_value]
         if !recheck && union_ids.len() > 0 {
             recheck = sema_failure_module_references(module_result, union_ids)
         }
         if !recheck {
             loop diagnostic in module_result.diagnostics {
-                if diagnostic.severity != DIAGNOSTIC_ERROR -> next
+                if diagnostic.severity != DIAGNOSTIC_ERROR { skip }
                 callee: sema_failure_obligation_callee(diagnostic, mark)
-                recheck = if callee == .Val(key) -> key == "" || name_find(plain_keys, key) == None else -> unions.minted
-                if recheck -> break
+                recheck = if callee == .Val(key) { key == "" || name_find(plain_keys, key) == None } else { unions.minted }
+                if recheck { break }
             }
         }
-        if recheck -> selected.push(module_index)
+        if recheck { selected.push(module_index_value) }
     }
     selected
 }
@@ -527,40 +554,49 @@ sema_failure_recheck_modules: fn(graph: SemaRegistrationGraph, modules: [SemaGra
 // carrier, and a dropped call to one is a discarded result (L0508). Its call
 // sites keep the carrier they were checked against; lowering hands a
 // plain-return callee's value to any `Result` carrier a call site names.
-sema_failure_reconcile_infallible: fn(modules: ^[SemaGraphModuleResult], projected: [String], symbols: SymbolTable) Never! {
+sema_failure_reconcile_infallible: fn(type_table: ^Interner, modules: ^[SemaGraphModuleResult], projected: [String], symbols: SymbolTable) {
     if projected.len() == 0 {
         return
     }
     ^keys: name_table_sized(projected.len() + 1)
     ^ids: [U32:Bool]{}
     loop key in projected {
-        ^_: name_intern(keys, key)
-        if symbol_find(symbols, key) == .Val(id) -> ids[id.id] = true
+        ^_: name_intern(^keys, key)
+        if symbol_find(symbols, key) == .Val(id) { ids[id.id] = true }
     }
-    loop module_index in 0..<modules.len() {
-        loop function_index in 0..<modules[module_index].functions.len() {
-            if name_find(keys, modules[module_index].functions[function_index].key) != None {
-                sema_failure_reconcile_function(modules[module_index].functions[function_index])
+    loop module_index_value in 0..<modules.len() {
+        loop function_index in 0..<modules[module_index_value].functions.len() {
+            if name_find(keys, modules[module_index_value].functions[function_index].key) != None {
+                sema_failure_reconcile_function_in_table(^type_table, ^modules[module_index_value].functions[function_index])
             }
         }
-        loop fact_index in 0..<modules[module_index].call_facts.len() {
-            if !modules[module_index].call_facts[fact_index].discarded_if_infallible || modules[module_index].call_facts[fact_index].discarded {
-                next
+        loop fact_index in 0..<modules[module_index_value].call_facts.len() {
+            if !modules[module_index_value].call_facts[fact_index].discarded_if_infallible || modules[module_index_value].call_facts[fact_index].discarded {
+                skip
             }
-            if modules[module_index].call_facts[fact_index].callee == .Val(callee) && ids.get(callee.id) != None {
-                modules[module_index].call_facts[fact_index].discarded = true
+            if modules[module_index_value].call_facts[fact_index].callee == .Val(callee) && ids.get(callee.id) != None {
+                modules[module_index_value].call_facts[fact_index].discarded = true
             }
         }
     }
 }
 
 // One projected function's checked signature names the `T Never!` carrier
-// (sema_failure_reconcile_infallible).
-sema_failure_reconcile_function: fn(function: ^FnBody) Never! {
-    if function.ret == .Val(.Result(ok, _)) {
-        ret: Type.Result{ok: ok, err: Type.Named{name: "Never"}}
-        function.ret = Val(ret)
-        failure: sema_failure_carrier(Val(ret))
-        function.failure_carrier = failure
+// directly in `type_table` (sema_failure_reconcile_infallible).
+sema_failure_reconcile_function_in_table: fn(type_table: ^Interner, function: ^FnBody) {
+    if (!type_is_none(function.ret) && type_view(type_table, function.ret) == .Result(ok, _)) {
+        ret: type_make(^type_table, TypeView.Result{ok: ok, err: TYPE_ID_NEVER})
+        function.ret = ret
+        function.failure_carrier = TFailureCarrier.Infallible
+    }
+}
+
+// One projected function's checked signature names the `T Never!` carrier
+// against a read-only `type_table` + `^type_delta`.
+sema_failure_reconcile_function: fn(type_table: Interner, type_delta: ^[InternerDelta], function: ^FnBody) {
+    if (!type_is_none(function.ret) && types_view(type_table, type_delta, function.ret) == .Result(ok, _)) {
+        ret: types_make(type_table, ^type_delta, TypeView.Result{ok: ok, err: TYPE_ID_NEVER})
+        function.ret = ret
+        function.failure_carrier = TFailureCarrier.Infallible
     }
 }

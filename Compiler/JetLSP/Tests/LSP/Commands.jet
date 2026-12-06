@@ -6,6 +6,8 @@ use {
     cmd_process: core.process
     cmd_sys: core.sys
     jet_foundation.[foundation_json_quote]
+    jet_lsp.[lsp_checked_is_clean, lsp_update_document]
+    jet_semindex.[semindex_local_obligations_for_editor]
 }
 
 LSP_TEST_LENS_URI: "file:///w/app.jet"
@@ -33,13 +35,13 @@ Job: struct {
 `
 
 // Each lens as `range title command arguments`.
-lsp_test_lens_rows: fn(result: Dyn) -> [String] Never! {
+lsp_test_lens_rows: fn(result: Dyn) -> [String] {
     ^rows: [String]{}
     loop lens in lsp_test_rows(result) {
         command: lsp_test_field(lens, "command")
         ^arguments: [String]{}
         loop argument in lsp_test_rows(lsp_test_field(command, "arguments")) {
-            if argument == .Text(text) -> arguments.push("{text}")
+            if argument == .Text(text) { arguments.push("{text}") }
         }
         rows.push("{lsp_test_range(lsp_test_field(lens, "range"))} {lsp_test_text(command, "title")} {lsp_test_text(command, "command")} {arguments.join(",")}")
     }
@@ -48,8 +50,8 @@ lsp_test_lens_rows: fn(result: Dyn) -> [String] Never! {
 
 #Test("code lenses run the file on its run entry and its tests on each #Test") {
     ^server: lsp_test_server()
-    lsp_test_open(server, LSP_TEST_LENS_URI, LSP_TEST_LENS)
-    result: lsp_test_result(server, "textDocument/codeLens", "{{{lsp_test_text_document(LSP_TEST_LENS_URI)}}}")
+    lsp_test_open(^server, LSP_TEST_LENS_URI, LSP_TEST_LENS)
+    result: lsp_test_result(^server, "textDocument/codeLens", "{{{lsp_test_text_document(LSP_TEST_LENS_URI)}}}")
     assert_eq(
         lsp_test_lens_rows(result),
         [String]{
@@ -59,14 +61,14 @@ lsp_test_lens_rows: fn(result: Dyn) -> [String] Never! {
     )
 }
 
-lsp_test_impact_params: fn(arguments: String) -> String Never! {
+lsp_test_impact_params: fn(arguments: String) -> String {
     "{{\"command\":\"jet.impact\",\"arguments\":{arguments}}}"
 }
 
 #Test("jet.impact reports a symbol's call sites, callers and callees over the checked index") {
     ^server: lsp_test_main_server()
     uri: foundation_json_quote(LSP_TEST_MAIN_URI)
-    result: lsp_test_result(server, "workspace/executeCommand", lsp_test_impact_params("[{uri},\"add\",2]"))
+    result: lsp_test_result(^server, "workspace/executeCommand", lsp_test_impact_params("[{uri},\"add\",2]"))
     assert_eq(lsp_test_text(result, "symbol"), "add")
     assert(lsp_test_field(result, "found") == Dyn.Bool(true), "add is found")
     assert_eq(lsp_test_int(result, "depth_limit"), 2)
@@ -76,31 +78,31 @@ lsp_test_impact_params: fn(arguments: String) -> String Never! {
     assert_eq(upstream.len(), 1)
     assert_eq(lsp_test_text(upstream[0], "caller"), "run")
     assert_eq(lsp_test_rows(lsp_test_field(result, "downstream_callees")).len(), 0)
-    callees: lsp_test_result(server, "workspace/executeCommand", lsp_test_impact_params("[{uri},\"run\"]"))
+    callees: lsp_test_result(^server, "workspace/executeCommand", lsp_test_impact_params("[{uri},\"run\"]"))
     assert_eq(lsp_test_int(callees, "depth_limit"), 3)
     assert_eq(lsp_test_text(lsp_test_rows(lsp_test_field(callees, "downstream_callees"))[0], "callee"), "add")
-    clamped: lsp_test_result(server, "workspace/executeCommand", lsp_test_impact_params("[{uri},\"add\",0]"))
+    clamped: lsp_test_result(^server, "workspace/executeCommand", lsp_test_impact_params("[{uri},\"add\",0]"))
     assert_eq(lsp_test_int(clamped, "depth_limit"), 1)
 }
 
 #Test("executeCommand refuses an unknown command, malformed arguments and a closed document") {
     ^server: lsp_test_main_server()
     uri: foundation_json_quote(LSP_TEST_MAIN_URI)
-    assert_eq(lsp_test_error_code(server, "workspace/executeCommand", "{{\"command\":\"jet.unknown\",\"arguments\":[]}}"), -32602)
-    assert_eq(lsp_test_error_code(server, "workspace/executeCommand", "{{}}"), -32602)
-    assert_eq(lsp_test_error_code(server, "workspace/executeCommand", lsp_test_impact_params("[{uri}]")), -32602)
-    assert_eq(lsp_test_error_code(server, "workspace/executeCommand", lsp_test_impact_params("[{uri},\"add\",\"deep\"]")), -32602)
-    assert_eq(lsp_test_error_code(server, "workspace/executeCommand", lsp_test_impact_params("[\"file:///w/closed.jet\",\"add\"]")), -32602)
+    assert_eq(lsp_test_error_code(^server, "workspace/executeCommand", "{{\"command\":\"jet.unknown\",\"arguments\":[]}}"), -32602)
+    assert_eq(lsp_test_error_code(^server, "workspace/executeCommand", "{{}}"), -32602)
+    assert_eq(lsp_test_error_code(^server, "workspace/executeCommand", lsp_test_impact_params("[{uri}]")), -32602)
+    assert_eq(lsp_test_error_code(^server, "workspace/executeCommand", lsp_test_impact_params("[{uri},\"add\",\"deep\"]")), -32602)
+    assert_eq(lsp_test_error_code(^server, "workspace/executeCommand", lsp_test_impact_params("[\"file:///w/closed.jet\",\"add\"]")), -32602)
 }
 
-lsp_test_reasoning_params: fn(arguments: String) -> String Never! {
+lsp_test_reasoning_params: fn(arguments: String) -> String {
     "{{\"command\":\"jet.reasoning\",\"arguments\":{arguments}}}"
 }
 
 #Test("jet.reasoning answers the reasoning projection of the open document") {
     ^server: lsp_test_main_server()
     uri: foundation_json_quote(LSP_TEST_MAIN_URI)
-    result: lsp_test_result(server, "workspace/executeCommand", lsp_test_reasoning_params("[{uri},\"\",true]"))
+    result: lsp_test_result(^server, "workspace/executeCommand", lsp_test_reasoning_params("[{uri},\"\",true]"))
     assert_eq(lsp_test_text(result, "kind"), "jet.reasoning/v1")
     assert_eq(lsp_test_text(result, "selection"), "all")
     records: lsp_test_rows(lsp_test_field(result, "records"))
@@ -112,16 +114,89 @@ lsp_test_reasoning_params: fn(arguments: String) -> String Never! {
     assert_eq(lenses.len(), 9)
     assert_eq(lsp_test_text(lenses[8], "name"), "relationships")
     ^filed: 0
-    loop lens in lenses -> filed += lsp_test_rows(lsp_test_field(lens, "records")).len()
+    loop lens in lenses { filed += lsp_test_rows(lsp_test_field(lens, "records")).len() }
     assert_eq(filed, records.len())
     subject: lsp_test_text(records[0], "subject")
-    chosen: lsp_test_result(server, "workspace/executeCommand", lsp_test_reasoning_params("[{uri},{foundation_json_quote(subject)}]"))
+    chosen: lsp_test_result(^server, "workspace/executeCommand", lsp_test_reasoning_params("[{uri},{foundation_json_quote(subject)}]"))
     assert_eq(lsp_test_text(chosen, "selection"), subject)
     loop record in lsp_test_rows(lsp_test_field(chosen, "records")) {
         assert_eq(lsp_test_text(record, "subject"), subject)
     }
-    assert_eq(lsp_test_error_code(server, "workspace/executeCommand", lsp_test_reasoning_params("[]")), -32602)
-    assert_eq(lsp_test_error_code(server, "workspace/executeCommand", lsp_test_reasoning_params("[\"file:///w/closed.jet\"]")), -32602)
+    assert_eq(lsp_test_error_code(^server, "workspace/executeCommand", lsp_test_reasoning_params("[]")), -32602)
+    assert_eq(lsp_test_error_code(^server, "workspace/executeCommand", lsp_test_reasoning_params("[\"file:///w/closed.jet\"]")), -32602)
+    obligations: lsp_test_field(result, "local_obligations")
+    assert_eq(lsp_test_text(obligations, "schema"), "jet.local-obligations/v1")
+    assert_eq(lsp_test_text(obligations, "method"), "static_derivation")
+    assert_eq(lsp_test_text(obligations, "freshness"), "current")
+    assert_eq(lsp_test_text(obligations, "coverage"), "checked")
+    assert_eq(lsp_test_text(obligations, "runtime_execution"), "not_observed")
+    assert_eq(lsp_test_rows(lsp_test_field(obligations, "availability_matrix")).len(), 12)
+}
+
+#Test("jet.reasoning gates local_obligations on clean check: current, stale after edit/error, and unavailable when never clean") {
+    ^server: lsp_test_server()
+    clean_uri: "file:///w/obligations.jet"
+    clean_src: `run: fn() {
+    ^values: [Int]{1, 2}
+    values.push(3)
+    print("{values.len()}")
+}
+`
+    lsp_test_open(^server, clean_uri, clean_src)
+    clean_doc: server.diagnostic_state.docs.get(clean_uri) ?? panic("open doc missing")
+    clean_checked: server.check(clean_doc)
+    assert(lsp_checked_is_clean(clean_checked), "initial document must check clean")
+    if clean_checked.index == .Val(idx) {
+        server.clean_local_obligations[clean_uri] = semindex_local_obligations_for_editor(true, Val(idx.local_obligations), None, "", "")
+    }
+    server.published[clean_uri] = clean_checked
+
+    quoted_uri: foundation_json_quote(clean_uri)
+    fresh_res: lsp_test_result(^server, "workspace/executeCommand", lsp_test_reasoning_params("[{quoted_uri}]"))
+    fresh_lo: lsp_test_field(fresh_res, "local_obligations")
+    assert_eq(lsp_test_text(fresh_lo, "freshness"), "current")
+    assert_eq(lsp_test_text(fresh_lo, "coverage"), "checked")
+
+    // 1. Edit document text without a fresh check -> digest mismatch makes retained facts `stale`.
+    edited_src: `run: fn() {
+    ^values: [Int]{1, 2, 4}
+    values.push(3)
+    print("{values.len()}")
+}
+`
+    edit_params: lsp_test_json("{{\"textDocument\":{{\"uri\":{quoted_uri},\"version\":2}},\"contentChanges\":[{{\"text\":{foundation_json_quote(edited_src)}}}]}}")
+    assert_eq(lsp_update_document(^server.diagnostic_state, Val(edit_params), is_open: false), Val(clean_uri))
+    edited_res: lsp_test_result(^server, "workspace/executeCommand", lsp_test_reasoning_params("[{quoted_uri}]"))
+    edited_lo: lsp_test_field(edited_res, "local_obligations")
+    assert_eq(lsp_test_text(edited_lo, "freshness"), "stale")
+    assert_eq(lsp_test_text(edited_lo, "coverage"), "stale")
+
+    // 2. Edit document into invalid syntax and re-check -> clean-check gate must NOT present
+    // partial recovered state as fresh; it retains last clean check marked `stale`.
+    invalid_src: `run: fn() {
+    ^values: [Int]{1, 2}
+    values.push(
+`
+    bad_params: lsp_test_json("{{\"textDocument\":{{\"uri\":{quoted_uri},\"version\":3}},\"contentChanges\":[{{\"text\":{foundation_json_quote(invalid_src)}}}]}}")
+    assert_eq(lsp_update_document(^server.diagnostic_state, Val(bad_params), is_open: false), Val(clean_uri))
+    bad_doc: server.diagnostic_state.docs.get(clean_uri) ?? panic("open doc missing")
+    bad_checked: server.check(bad_doc)
+    assert(!lsp_checked_is_clean(bad_checked), "invalid syntax must not check clean")
+    server.published[clean_uri] = bad_checked
+    stale_res: lsp_test_result(^server, "workspace/executeCommand", lsp_test_reasoning_params("[{quoted_uri}]"))
+    stale_lo: lsp_test_field(stale_res, "local_obligations")
+    assert_eq(lsp_test_text(stale_lo, "freshness"), "stale")
+    assert_eq(lsp_test_text(stale_lo, "coverage"), "stale")
+
+    // 3. A document that has never passed a clean check must report `unavailable`,
+    // never empty checked facts.
+    broken_uri: "file:///w/never_clean.jet"
+    lsp_test_open(^server, broken_uri, "run: fn() {{ values.push(\n")
+    broken_res: lsp_test_result(^server, "workspace/executeCommand", lsp_test_reasoning_params("[{foundation_json_quote(broken_uri)}]"))
+    broken_lo: lsp_test_field(broken_res, "local_obligations")
+    assert_eq(lsp_test_text(broken_lo, "freshness"), "unavailable")
+    assert_eq(lsp_test_text(broken_lo, "coverage"), "unavailable")
+    assert_eq(lsp_test_rows(lsp_test_field(broken_lo, "points")).len(), 0)
 }
 
 LSPBudgetTestRoot: struct {
@@ -132,39 +207,45 @@ LSPBudgetTestRoot: struct {
     }
 }
 
-lsp_test_budget_params: fn(arguments: String) -> String Never! {
+lsp_test_budget_params: fn(arguments: String) -> String {
     "{{\"command\":\"jet.budgetReports\",\"arguments\":{arguments}}}"
 }
 
 #Test("jet.budgetReports projects verified canonical reports read-only and flags corrupted files") {
     root: "{cmd_sys.temp_dir()}/jet-lsp-budget-reports-{cmd_process.current_pid()}"
-    cmd_files.create_dir_all("{root}/src") ?? panic("create budget fixture dir")
-    owner: LSPBudgetTestRoot{path: root}
-    defer close(owner)
-    cmd_files.write("{root}/package.jet", `name: "app"
+    cmd_files.create_dir_all("{root}/src") !! panic("create budget fixture dir")
+    owner: LSPBudgetTestRoot{path: root.copy()}
+    #Defer { close(owner) }
+    cmd_files.write(
+        "{root}/package.jet",
+        `name: "app"
 version: "0.1.0"
-`) ?? panic("write package.jet")
-    cmd_files.write("{root}/src/run.jet", `perf.package: module {
+`,
+    ) !! panic("write package.jet")
+    cmd_files.write(
+        "{root}/src/run.jet",
+        `perf.package: module {
     budgets: [Budget{name: "api", scope: .Package, metric: .PublicApiItems, comparison: .Absolute, limit: .AtMost(10)}]
 }
 
 api: fn() {}
 
 run: fn() {}
-`) ?? panic("write src/run.jet")
+`,
+    ) !! panic("write src/run.jet")
 
     jet_bin: cmd_sys.get("JET") ?? "jet"
-    checked: cmd_process.cmd([String]{jet_bin, "budget", "check", "--json"}).cwd(root).env("NO_COLOR", "1").run() ?? panic("run jet budget check")
+    checked: cmd_process.cmd([String]{jet_bin, "budget", "check", "--json"}).cwd(root).env("NO_COLOR", "1").run() !! panic("run jet budget check")
     if !checked.success {
         panic("jet budget check failed ({checked.code}): {checked.output}\n{checked.errors}")
     }
     reports_dir: "{root}/.jet/perf/reports"
-    cmd_files.write("{reports_dir}/zzz_corrupt.json", "{{\"bad\":true}}\n") ?? panic("write corrupt report")
-    before_entries: cmd_files.list_dir(reports_dir) ?? panic("list reports before")
+    cmd_files.write("{reports_dir}/zzz_corrupt.json", "{{\"bad\":true}}\n") !! panic("write corrupt report")
+    before_entries: cmd_files.list_dir(reports_dir) !! panic("list reports before")
 
     ^server: lsp_test_server()
     uri: foundation_json_quote("file://{root}/src/run.jet")
-    result: lsp_test_result(server, "workspace/executeCommand", lsp_test_budget_params("[{uri}]"))
+    result: lsp_test_result(^server, "workspace/executeCommand", lsp_test_budget_params("[{uri}]"))
     assert_eq(lsp_test_text(result, "kind"), "jet.budget-reports/v1")
     assert_eq(lsp_test_text(result, "mode"), "read_only")
     reports: lsp_test_rows(lsp_test_field(result, "reports"))
@@ -174,7 +255,7 @@ run: fn() {}
     assert_eq(lsp_test_text(measurements[0], "budget_id"), "package:api")
     rejected: lsp_test_rows(lsp_test_field(result, "rejected"))
     assert_eq(rejected.len(), 1)
-    after_entries: cmd_files.list_dir(reports_dir) ?? panic("list reports after")
+    after_entries: cmd_files.list_dir(reports_dir) !! panic("list reports after")
     assert_eq(after_entries.len(), before_entries.len())
-    assert_eq(lsp_test_error_code(server, "workspace/executeCommand", lsp_test_budget_params("[]")), -32602)
+    assert_eq(lsp_test_error_code(^server, "workspace/executeCommand", lsp_test_budget_params("[]")), -32602)
 }

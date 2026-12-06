@@ -1,0 +1,36 @@
+# `jet build` indexes a build receipt under `.jet/build/receipts` (leaving
+# `.jet/receipts` absent), and `jet build --verify <ID>` resolves indexed
+# inputs, rebuilds natively, and proves byte-identical output.
+write: package.jet = "name: \"build_verify_ok\"\nversion: \"0.1.0\"\n"
+write: main.jet = "run: fn() {\n    print(\"deterministic native build\")\n}\n"
+
+step build: jet build main.jet
+exit: 0
+file: .jet/receipts absent
+file: .jet/build/receipts is-dir
+file: .jet/records/index.jsonl is-file
+file: .jet/records/index.jsonl ~ "\"engine\":\"jet-build-v1\"" # verify native build receipt engine in index
+capture: receipt_id = text file.after_first("\"engine\":\"jet-build-v1\",\"id\":\"").split("\"", 0) .jet/records/index.jsonl
+
+step verify_json: jet build --verify {cap:receipt_id} --json
+exit: 0
+json: stdout doc $.ok = true
+json: stdout doc $.outcome = "matched"
+json: stdout doc $.native_byte_identity = true
+json: stdout doc $.artifact_id = "{cap:receipt_id}"
+capture: expected_sha = text stdout.after_first("\"expected_sha256\":\"").split("\"", 0)
+json: stdout doc $.actual_sha256 = "{cap:expected_sha}"
+
+step verify_human: jet build --verify {cap:receipt_id}
+exit: 0
+stdout: ~ "BUILD VERIFY  matched {cap:receipt_id}" # verify human matched banner
+stdout: ~ "{cap:expected_sha}" # verify expected digest shown
+
+# Removing the emitted binary still verifies by rebuilding from indexed inputs.
+remove: .jet/build/main
+step verify_after_remove: jet build --verify {cap:receipt_id} --json
+exit: 0
+json: stdout doc $.ok = true
+json: stdout doc $.outcome = "matched"
+json: stdout doc $.native_byte_identity = true
+json: stdout doc $.actual_sha256 = "{cap:expected_sha}"

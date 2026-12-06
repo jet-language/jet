@@ -6,8 +6,8 @@
 // holds none. A text-keyed lookup is a map, set or tally keyed by `String`.
 // A payload enum is an enum declaration with a variant that carries a
 // payload: each of its values is a counted heap box. Counts are of the
-// source text, comments included, so a count falls only when the code
-// changes; a string or character literal is skipped, since what it spells
+// code only: a comment (`//`, `///` or `/* */`) is skipped, since it holds
+// no data, and so is a string or character literal, since what it spells
 // is text the compiler writes for another program, not compiler data. A
 // count never rises: `--check` refuses a file above its row, and a file
 // below its row until the row is lowered; `--write` lowers the rows to the
@@ -69,7 +69,7 @@ CompilerDataToken: struct {
 }
 
 compiler_data_at: fn(bytes: [U8], index: Int) -> Int {
-    if index < 0 || index >= bytes.len() -> return 0
+    if index < 0 || index >= bytes.len() { return 0 }
     Int{bytes[index]}
 }
 
@@ -80,16 +80,16 @@ compiler_data_word_byte: fn(value: Int) -> Bool {
 // The index after the raw string whose backtick fence starts at `start`.
 compiler_data_raw_end: fn(bytes: [U8], start: Int) -> Int {
     ^fence: 0
-    loop compiler_data_at(bytes, start + fence) == 96 -> fence += 1
+    loop compiler_data_at(bytes, start + fence) == 96 { fence += 1 }
     ^cursor: start + fence
     loop cursor < bytes.len() {
         if compiler_data_at(bytes, cursor) != 96 {
             cursor += 1
-            next
+            skip
         }
-        run: cursor
-        loop compiler_data_at(bytes, cursor) == 96 -> cursor += 1
-        if cursor - run == fence -> return cursor
+        run_start: cursor
+        loop compiler_data_at(bytes, cursor) == 96 { cursor += 1 }
+        if cursor - run_start == fence { return cursor }
     }
     bytes.len()
 }
@@ -103,17 +103,17 @@ compiler_data_interpolation_end: fn(bytes: [U8], open: Int) -> Int {
         value: compiler_data_at(bytes, cursor)
         if value == 34 {
             cursor = compiler_data_string_end(bytes, cursor)
-            next
+            skip
         }
         if value == 96 {
             cursor = compiler_data_raw_end(bytes, cursor)
-            next
+            skip
         }
-        if value == 10 -> return cursor
-        if value == 123 -> depth += 1
+        if value == 10 { return cursor }
+        if value == 123 { depth += 1 }
         if value == 125 {
             depth -= 1
-            if depth == 0 -> return cursor + 1
+            if depth == 0 { return cursor + 1 }
         }
         cursor += 1
     }
@@ -125,30 +125,30 @@ compiler_data_interpolation_end: fn(bytes: [U8], open: Int) -> Int {
 // interpolations, and ends at its closing quote or its line end.
 compiler_data_string_end: fn(bytes: [U8], start: Int) -> Int {
     triple: compiler_data_at(bytes, start + 1) == 34 && compiler_data_at(bytes, start + 2) == 34
-    ^cursor: if triple -> start + 3 else -> start + 1
+    ^cursor: if triple { start + 3 } else { start + 1 }
     loop cursor < bytes.len() {
         value: compiler_data_at(bytes, cursor)
         if value == 92 {
             cursor += 2
-            next
+            skip
         }
         if triple {
             if value == 34 && compiler_data_at(bytes, cursor + 1) == 34 && compiler_data_at(bytes, cursor + 2) == 34 {
                 return cursor + 3
             }
             cursor += 1
-            next
+            skip
         }
         if value == 123 && compiler_data_at(bytes, cursor + 1) == 123 {
             cursor += 2
-            next
+            skip
         }
         if value == 123 {
             cursor = compiler_data_interpolation_end(bytes, cursor)
-            next
+            skip
         }
-        if value == 34 -> return cursor + 1
-        if value == 10 -> return cursor
+        if value == 34 { return cursor + 1 }
+        if value == 10 { return cursor }
         cursor += 1
     }
     bytes.len()
@@ -160,12 +160,12 @@ compiler_data_char_end: fn(bytes: [U8], start: Int) -> Int {
     ^cursor: start + 1
     loop cursor < bytes.len() && cursor <= start + 12 {
         value: compiler_data_at(bytes, cursor)
-        if value == 10 -> break
+        if value == 10 { break }
         if value == 92 {
             cursor += 2
-            next
+            skip
         }
-        if value == 39 -> return cursor + 1
+        if value == 39 { return cursor + 1 }
         cursor += 1
     }
     start + 1
@@ -179,11 +179,11 @@ compiler_data_token: fn(bytes: [U8], from: Int) -> CompilerDataToken {
         value: compiler_data_at(bytes, cursor)
         if value == 32 || value == 9 || value == 10 || value == 13 {
             cursor += 1
-            next
+            skip
         }
         if value == 47 && compiler_data_at(bytes, cursor + 1) == 47 {
-            loop cursor < bytes.len() && compiler_data_at(bytes, cursor) != 10 -> cursor += 1
-            next
+            loop cursor < bytes.len() && compiler_data_at(bytes, cursor) != 10 { cursor += 1 }
+            skip
         }
         if value == 47 && compiler_data_at(bytes, cursor + 1) == 42 {
             cursor += 2
@@ -197,7 +197,7 @@ compiler_data_token: fn(bytes: [U8], from: Int) -> CompilerDataToken {
                     cursor += 2
                 } else { cursor += 1 }
             }
-            next
+            skip
         }
         if value == 34 {
             return CompilerDataToken{kind: COMPILER_DATA_OTHER, start: cursor, end: compiler_data_string_end(bytes, cursor)}
@@ -231,9 +231,9 @@ compiler_data_is_upper_word: fn(bytes: [U8], token: CompilerDataToken) -> Bool {
 
 compiler_data_is_word: fn(bytes: [U8], token: CompilerDataToken, word: String) -> Bool {
     spelled: word.bytes()
-    if token.kind != COMPILER_DATA_WORD || token.end - token.start != spelled.len() -> return false
+    if token.kind != COMPILER_DATA_WORD || token.end - token.start != spelled.len() { return false }
     loop index in 0..<spelled.len() {
-        if bytes[token.start + index] != spelled[index] -> return false
+        if bytes[token.start + index] != spelled[index] { return false }
     }
     true
 }
@@ -245,12 +245,12 @@ compiler_data_params_end: fn(bytes: [U8], open: CompilerDataToken) -> Int {
     ^cursor: open.start
     loop {
         token: compiler_data_token(bytes, cursor)
-        if token.kind == COMPILER_DATA_END -> return -1
+        if token.kind == COMPILER_DATA_END { return -1 }
         cursor = token.end
-        if compiler_data_is_punct(bytes, token, 60) -> depth += 1
+        if compiler_data_is_punct(bytes, token, 60) { depth += 1 }
         if compiler_data_is_punct(bytes, token, 62) {
             depth -= 1
-            if depth == 0 -> return cursor
+            if depth == 0 { return cursor }
         }
         if compiler_data_is_punct(bytes, token, 123) || compiler_data_is_punct(bytes, token, 125) {
             return -1
@@ -272,50 +272,50 @@ compiler_data_enum_body: fn(bytes: [U8], from: Int) -> {payload: Bool, end: Int}
     ^payload: false
     loop {
         token: compiler_data_token(bytes, cursor)
-        if token.kind == COMPILER_DATA_END -> return {payload: payload, end: cursor}
+        if token.kind == COMPILER_DATA_END { return {payload: payload, end: cursor} }
         cursor = token.end
-        value: if token.kind == COMPILER_DATA_PUNCT -> compiler_data_at(bytes, token.start) else -> 0
+        value: if token.kind == COMPILER_DATA_PUNCT { compiler_data_at(bytes, token.start) } else { 0 }
         if value == 123 || value == 40 || value == 91 {
             if depth == 1 {
                 resume = member
                 hash = false
             }
             depth += 1
-            next
+            skip
         }
         if value == 125 || value == 41 || value == 93 {
             depth -= 1
-            if depth == 0 -> return {payload: payload, end: cursor}
-            if depth == 1 -> member = resume
-            next
+            if depth == 0 { return {payload: payload, end: cursor} }
+            if depth == 1 { member = resume }
+            skip
         }
-        if depth > 1 -> next
+        if depth > 1 { skip }
         if token.kind == COMPILER_DATA_WORD {
             if hash {
                 hash = false
-                next
+                skip
             }
             if member && compiler_data_is_upper_word(bytes, token) {
                 after: compiler_data_token(bytes, token.end)
                 if compiler_data_is_punct(bytes, after, 58) {
                     member = false
-                    next
+                    skip
                 }
                 if compiler_data_is_punct(bytes, after, 40) && after.start == token.end {
                     payload = true
                 }
-                next
+                skip
             }
             member = false
-            next
+            skip
         }
         if value == 44 {
             member = true
-            next
+            skip
         }
         if value == 35 && member {
             hash = true
-            next
+            skip
         }
         member = false
     }
@@ -333,30 +333,30 @@ compiler_data_payload_enums: fn(text: String) -> Int {
     ^cursor: 0
     loop {
         token: compiler_data_token(bytes, cursor)
-        if token.kind == COMPILER_DATA_END -> break
+        if token.kind == COMPILER_DATA_END { break }
         cursor = token.end
         if token.kind == COMPILER_DATA_PUNCT {
             value: compiler_data_at(bytes, token.start)
-            if value == 123 || value == 40 || value == 91 -> depth += 1
-            if (value == 125 || value == 41 || value == 93) && depth > 0 -> depth -= 1
+            if value == 123 || value == 40 || value == 91 { depth += 1 }
+            if (value == 125 || value == 41 || value == 93) && depth > 0 { depth -= 1 }
             held = value == 46
-            next
+            skip
         }
-        if depth > 0 -> next
+        if depth > 0 { skip }
         word: token.kind == COMPILER_DATA_WORD
         if word && !held && compiler_data_is_upper_word(bytes, token) {
             ^colon: compiler_data_token(bytes, token.end)
             if compiler_data_is_punct(bytes, colon, 60) && colon.start == token.end {
                 params_end: compiler_data_params_end(bytes, colon)
-                if params_end >= 0 -> colon = compiler_data_token(bytes, params_end)
+                if params_end >= 0 { colon = compiler_data_token(bytes, params_end) }
             }
             head: compiler_data_token(bytes, colon.end)
             open: compiler_data_token(bytes, head.end)
             if compiler_data_is_punct(bytes, colon, 58) && compiler_data_is_word(bytes, head, "enum") && compiler_data_is_punct(bytes, open, 123) {
                 body: compiler_data_enum_body(bytes, open.end)
-                if body.payload -> count += 1
+                if body.payload { count += 1 }
                 cursor = body.end
-                next
+                skip
             }
         }
         held = compiler_data_is_word(bytes, token, "priv") || compiler_data_is_word(bytes, token, "pub")
@@ -366,12 +366,12 @@ compiler_data_payload_enums: fn(text: String) -> Int {
 
 // The bytes `start..<end` of `bytes` as text.
 compiler_data_piece: fn(bytes: [U8], start: Int, end: Int) -> String {
-    if start >= end -> return ""
-    String.from_bytes(bytes[start..(end - 1)]) ?? ""
+    if start >= end { return "" }
+    String.from_bytes(bytes[start..(end - 1)]) !! panic("compiler_data_piece: slice {start}..<{end} splits a UTF-8 sequence")
 }
 
-// The source of `text` between its string and character literals, piece by
-// piece; comments stay in the pieces.
+// The code of `text` between its comments and its string and character
+// literals, piece by piece.
 compiler_data_code_pieces: fn(text: String) -> [String] {
     bytes: text.bytes()
     ^pieces: [String]{}
@@ -381,14 +381,16 @@ compiler_data_code_pieces: fn(text: String) -> [String] {
         value: compiler_data_at(bytes, cursor)
         after: compiler_data_at(bytes, cursor + 1)
         if value == 47 && (after == 47 || after == 42) {
+            pieces.push(compiler_data_piece(bytes, start, cursor))
             cursor = compiler_data_token(bytes, cursor).start
-            next
+            start = cursor
+            skip
         }
         if value == 34 || value == 96 || value == 39 {
             pieces.push(compiler_data_piece(bytes, start, cursor))
-            cursor = if value == 34 -> compiler_data_string_end(bytes, cursor) else if value == 96 -> compiler_data_raw_end(bytes, cursor) else -> compiler_data_char_end(bytes, cursor)
+            cursor = if value == 34 { compiler_data_string_end(bytes, cursor) } else if value == 96 { compiler_data_raw_end(bytes, cursor) } else { compiler_data_char_end(bytes, cursor) }
             start = cursor
-            next
+            skip
         }
         cursor += 1
     }
@@ -414,19 +416,19 @@ compiler_data_empty: fn(counts: CompilerDataCounts) -> Bool {
 
 // Every `.jet` file under `path` with a nonzero count.
 compiler_data_scan: fn(path: String, found: ^[String:CompilerDataCounts]) -[FS]> CompilerDataError! {
-    kind: files.stat(path) ?? return Err(CompilerDataError{message: "cannot stat {path}: {err}"})
-    if kind.is_symlink -> return Ok()
+    kind: files.stat(path) !! return Err(CompilerDataError{message: "cannot stat {path}: {err:Debug}"})
+    if kind.is_symlink { return Ok() }
     if kind.is_dir {
-        loop child in files.list_dir(path) ?? return Err(CompilerDataError{message: "cannot list {path}: {err}"}) {
-            if child.name.starts_with(".") -> next
-            compiler_data_scan("{path}/{child.name}", found) ?? return Err(err)
+        loop child in files.list_dir(path) !! return Err(CompilerDataError{message: "cannot list {path}: {err:Debug}"}) {
+            if child.name.starts_with(".") { skip }
+            compiler_data_scan("{path}/{child.name}", ^found) !! return Err(err)
         }
         return Ok()
     }
-    if !path.ends_with(".jet") -> return Ok()
-    text: files.read(path) ?? return Err(CompilerDataError{message: "cannot read {path}: {err}"})
+    if !path.ends_with(".jet") { return Ok() }
+    text: files.read(path) !! return Err(CompilerDataError{message: "cannot read {path}: {err:Debug}"})
     counts: compiler_data_counts(text)
-    if !compiler_data_empty(counts) -> found[path] = counts
+    if !compiler_data_empty(counts) { found[path] = counts }
     Ok()
 }
 
@@ -434,24 +436,24 @@ compiler_data_scan: fn(path: String, found: ^[String:CompilerDataCounts]) -[FS]>
 compiler_data_rows: fn(ledger: String, problems: ^[String]) -> [String:CompilerDataCounts] {
     ^rows: [String:CompilerDataCounts]{}
     loop line in ledger.lines() {
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") { skip }
         cells: line.split("\t").to_list()
         if cells.len() != 4 {
             problems.push("malformed ledger row `{line}`: write the path and three counts, tab-separated")
-            next
+            skip
         }
-        row: CompilerDataCounts{text_keys: Int.parse(cells[1]) ?? -1, shared: Int.parse(cells[2]) ?? -1, payload_enums: Int.parse(cells[3]) ?? -1}
+        row: CompilerDataCounts{text_keys: Int.parse(cells[1]) !! -1, shared: Int.parse(cells[2]) !! -1, payload_enums: Int.parse(cells[3]) !! -1}
         if row.text_keys < 0 || row.shared < 0 || row.payload_enums < 0 {
             problems.push("malformed ledger row `{line}`: write the path and three counts, tab-separated")
-            next
+            skip
         }
         if rows.get(cells[0]) != None {
             problems.push("{cells[0]}: the ledger names it twice")
-            next
+            skip
         }
         if compiler_data_empty(row) {
             problems.push("{cells[0]}: an all-zero row is no row; delete it")
-            next
+            skip
         }
         rows[cells[0]] = row
     }
@@ -476,13 +478,13 @@ CompilerDataDiff: struct {
 compiler_data_diff: fn(found: [String:CompilerDataCounts], ledger: String) -> CompilerDataDiff {
     ^rises: [String]{}
     ^drops: [String]{}
-    rows: compiler_data_rows(ledger, rises)
+    rows: compiler_data_rows(ledger, ^rises)
     none: CompilerDataCounts{text_keys: 0, shared: 0, payload_enums: 0}
     loop (path, counts) in found {
         row: rows.get(path) ?? none
-        compiler_data_compare_one(path, "text-keyed lookups", counts.text_keys, row.text_keys, rises, drops)
-        compiler_data_compare_one(path, "Shared cells", counts.shared, row.shared, rises, drops)
-        compiler_data_compare_one(path, "payload enums", counts.payload_enums, row.payload_enums, rises, drops)
+        compiler_data_compare_one(path, "text-keyed lookups", counts.text_keys, row.text_keys, ^rises, ^drops)
+        compiler_data_compare_one(path, "Shared cells", counts.shared, row.shared, ^rises, ^drops)
+        compiler_data_compare_one(path, "payload enums", counts.payload_enums, row.payload_enums, ^rises, ^drops)
     }
     loop (path, _) in rows {
         if found.get(path) == None {
@@ -497,11 +499,11 @@ compiler_data_diff: fn(found: [String:CompilerDataCounts], ledger: String) -> Co
 // The ledger text for `found`, its rows in path order.
 compiler_data_ledger: fn(found: [String:CompilerDataCounts]) -> String {
     ^paths: [String]{}
-    loop (path, _) in found -> paths.push(path.copy())
+    loop (path, _) in found { paths.push(path.copy()) }
     paths.sort()
     ^lines: [String]{COMPILER_DATA_HEADER}
     loop path in paths {
-        counts: found.get(path) ?? next
+        counts: found.get(path) ?? skip
         lines.push("{path}\t{counts.text_keys}\t{counts.shared}\t{counts.payload_enums}")
     }
     "{lines.join("\n")}\n"
@@ -520,19 +522,19 @@ compiler_data_summary: fn(found: [String:CompilerDataCounts]) -> String {
 }
 
 compiler_data_main: fn(args: [String]) -[FS, IO]> Int CompilerDataError! {
-    mode: if args.len() == 0 -> "--check" else -> args[0]
+    mode: if args.len() == 0 { "--check" } else { args[0].copy() }
     if args.len() > 1 || (mode != "--check" && mode != "--write") {
         return Err(CompilerDataError{message: "usage: jet Tools/Agent/CompilerData.jet [--check|--write]"})
     }
     ^found: [String:CompilerDataCounts]{}
     loop package in COMPILER_DATA_PACKAGES {
-        compiler_data_scan("Compiler/{package}/Source", found) ?? return Err(err)
+        compiler_data_scan("Compiler/{package}/Source", ^found) !! return Err(err)
     }
-    ledger: files.read(COMPILER_DATA_LEDGER) ?? return Err(CompilerDataError{message: "cannot read {COMPILER_DATA_LEDGER}: {err}"})
+    ledger: files.read(COMPILER_DATA_LEDGER) !! return Err(CompilerDataError{message: "cannot read {COMPILER_DATA_LEDGER}: {err:Debug}"})
     diff: compiler_data_diff(found, ledger)
-    loop line in diff.rises -> term.eprint(line)
+    loop line in diff.rises { term.eprint(line) }
     if mode == "--check" {
-        loop line in diff.drops -> term.eprint(line)
+        loop line in diff.drops { term.eprint(line) }
         if diff.rises.len() > 0 || diff.drops.len() > 0 {
             term.eprint("compiler-data ratchet: {diff.rises.len()} rise(s), {diff.drops.len()} stale row(s)")
             return Ok(1)
@@ -544,14 +546,14 @@ compiler_data_main: fn(args: [String]) -[FS, IO]> Int CompilerDataError! {
         term.eprint("compiler-data ratchet: {diff.rises.len()} rise(s); the ledger only goes down")
         return Ok(1)
     }
-    files.write(COMPILER_DATA_LEDGER, compiler_data_ledger(found)) ?? return Err(CompilerDataError{message: "cannot write {COMPILER_DATA_LEDGER}: {err}"})
+    files.write(COMPILER_DATA_LEDGER, compiler_data_ledger(found)) !! return Err(CompilerDataError{message: "cannot write {COMPILER_DATA_LEDGER}: {err:Debug}"})
     print("compiler-data ratchet: wrote {COMPILER_DATA_LEDGER} ({compiler_data_summary(found)})")
     Ok(0)
 }
 
 run: fn() {
-    code: compiler_data_main(process.args()) ?? process.fail(1, err.message)
-    if code != 0 -> process.exit(code)
+    code: compiler_data_main(process.args()) !! process.fail(1, err.message)
+    if code != 0 { process.exit(code) }
 }
 
 #Test("the census counts text-keyed lookups, Shared cells and payload enums") {
@@ -562,9 +564,9 @@ run: fn() {
     assert_eq(counts.payload_enums, 1)
 }
 
-// A literal's text is another program's; a comment's text still counts.
-#Test("the census skips what string and character literals spell") {
-    text: "GEN: \"^seen: [String: Int] Set<String> Shared<X>\"\nQ: '\"'\nRAW: `Tally<String>`\n// a Shared<Y> cell, \"quoted\"\nkept: [String:Int]\n"
+// A literal's text is another program's, and a comment holds no data.
+#Test("the census skips what string and character literals and comments spell") {
+    text: "GEN: \"^seen: [String: Int] Set<String> Shared<X>\"\nQ: '\"'\nRAW: `Tally<String>`\n// a Shared<Y> cell, \"quoted\"\n/// a Shared<Z> doc, [String:Int]\n/* Set<String> */kept: [String:Int]\nheld: Shared<W>\n"
     counts: compiler_data_counts(text)
     assert_eq(counts.text_keys, 1)
     assert_eq(counts.shared, 1)
@@ -579,13 +581,13 @@ run: fn() {
         " Wire: enum {{\n        Plain,\n        #Rename(\"b\") Boxed(x: Int),\n}}\n",
         "#[Codable]\nWire: enum {{\n    Plain,\n    Boxed(\n        x: Int,\n    ),\n}}\n",
     }
-    loop source in layouts -> assert_eq(compiler_data_payload_enums(source), 1)
+    loop source in layouts { assert_eq(compiler_data_payload_enums(source), 1) }
     plain: [String]{
         "Wire: enum {{ Plain, Other }}\n",
         "Wire: enum {{\n    Plain,\n\n    make: fn(x: Int) -> Wire {{ Wire.Plain }}\n}}\n",
         "Wire: enum {{\n    Plain\n    impl Show {{\n        Boxed(x: Int)\n    }}\n}}\n",
     }
-    loop source in plain -> assert_eq(compiler_data_payload_enums(source), 0)
+    loop source in plain { assert_eq(compiler_data_payload_enums(source), 0) }
 }
 
 #Test("the ratchet refuses a rise, reports a drop and a stale row, and rejects bad rows") {

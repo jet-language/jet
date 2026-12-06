@@ -7,14 +7,14 @@ use {
     core.grammar.sink.[GrammarSink]
 }
 
-List: Grammar{"""
-    list   : '[' items+=item (',' items+=item)* ']' EOF ;
-    item   : name=NAME '(' args+=arg (',' args+=arg)* ')' # Call | HOLE<slot=Item> # Spliced ;
-    arg    : value=NUMBER # Number | name=NAME # Name | HOLE<slot=Value> # Hole ;
-    NAME   : [a-z]+ ;
-    NUMBER : [0-9]+ ;
-    WS     : [ \n]+ -> skip ;
-"""}
+List: Grammar{
+        list   : '[' items+=item (',' items+=item)* ']' EOF ;
+        item   : name=NAME '(' args+=arg (',' args+=arg)* ')' # Call | HOLE<slot=Item> # Spliced ;
+        arg    : value=NUMBER # Number | name=NAME # Name | HOLE<slot=Value> # Hole ;
+        NAME   : [a-z]+ ;
+        NUMBER : [0-9]+ ;
+        WS     : [ \n]+ -> skip ;
+}
 
 slot_name: fn(slot: ListSlot) -> String {
     if slot == {
@@ -24,7 +24,7 @@ slot_name: fn(slot: ListSlot) -> String {
 }
 
 rule_name: fn(rule: Int) -> String {
-    named: ListRule.from_int(rule) ?? return "?"
+    named: ListRule.from_int(rule) !! return "?"
     if named == {
         .List -> "list"
         .Item -> "item"
@@ -37,44 +37,42 @@ rule_name: fn(rule: Int) -> String {
 Events: struct {
     text: String,
     shown: String,
-}
 
-impl Events.GrammarSink {
-    open: fn(^self, rule: Int) Never! { self.shown = "{self.shown}({rule_name(rule)} " }
-    close: fn(^self, rule: Int) Never! { self.shown = "{self.shown}{rule_name(rule)}) " }
-    token: fn(^self, _kind: Int, start: Int, end: Int) Never! {
-        piece: self.text.slice(start, end).replace("\n", "\\n")
-        self.shown = "{self.shown}'{piece}' "
+    impl GrammarSink {
+        open: fn(^self, rule: Int) { self.shown = "{self.shown}({rule_name(rule)} " }
+        close: fn(^self, rule: Int) { self.shown = "{self.shown}{rule_name(rule)}) " }
+        token: fn(^self, _kind: Int, start: Int, end: Int) {
+            piece: self.text.slice(start, end).replace("\n", "\\n")
+            self.shown = "{self.shown}'{piece}' "
+        }
     }
 }
 
 check: fn(parts: [String]) {
-    if List.check_parts(parts) == {
-        .Ok(checked) -> {
-            names: loop slot in checked.slots -> slot_name(slot)
-            print("ok: {checked.shape.len()} parts, slots {names}")
-        }
-        .Err(errors) -> {
-            print("refused")
-            loop error in errors -> print("  {error}")
-        }
+    checked: List.check_parts(parts)
+    if checked.errors.len() > 0 {
+        print("refused")
+        loop error in checked.errors { print("  {error.message}") }
+        return
     }
+    names: [loop hole in checked.holes { slot_name(hole.slot) }]
+    print("ok: {parts.len()} parts, slots {names}")
 }
 
 events: fn(text: String) {
-    ^sink: Events{text: text, shown: ""}
-    if List.parse_into(text, sink) == {
+    ^sink: Events{text: text.copy(), shown: ""}
+    if List.parse_into(text, ^sink) == {
         .Ok(end) -> print("{sink.shown}=> {end}")
-        .Err(error) -> print("{sink.shown}=> error {error}")
+        .Err(error) -> print("{sink.shown}=> error {error:Debug}")
     }
 }
 
 round: fn(text: String) {
-    list: List.parse(text) ?? return print("{text}: no parse")
-    printed: list.print() ?? return print("{text}: no print")
-    again: List.parse(printed) ?? return print("{printed}: no reparse")
-    reprinted: again.print() ?? ""
-    print("{printed} {if reprinted == printed -> "same" else -> "different"}")
+    list: List.parse(text) !! return print("{text}: no parse")
+    printed: list.print() !! return print("{text}: no print")
+    again: List.parse(printed) !! return print("{printed}: no reparse")
+    reprinted: again.print() !! ""
+    print("{printed} {if reprinted == printed { "same" } else { "different" }}")
 }
 
 run: fn() {

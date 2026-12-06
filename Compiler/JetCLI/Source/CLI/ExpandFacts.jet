@@ -1,81 +1,75 @@
 // memory/layout/origin/reflect lenses: render only compiler-owned facts.
 use {
     jet_driver.[JetDriverDocModule]
-    jet_foundation.[BodyTree, TComptimeValue, Span, Diagnostic, Type, ast_comptime_value_show, body_each_expr_child, body_each_stmt_child, body_node, diagnostic_from_registry, diagnostic_registry_row, diagnostic_render, diagnostic_line_at, diagnostic_column_at, foundation_byte_text, type_name]
-    jet_sema.[SEMA_CALL_REFLECT_OF_API, SemaMemoryProjection, sema_call_site_detail, sema_user_template_ct_value]
+    jet_foundation.[BodyTree, Interner, InternerDelta, TComptimeValue, Span, Diagnostic, Type, ast_comptime_value_show, body_each_expr_child, body_each_stmt_child, body_node, diagnostic_from_registry, diagnostic_registry_row, diagnostic_render, diagnostic_line_at, diagnostic_column_at, foundation_byte_text, type_name]
+    jet_sema.[SemaCheckedMemoryFacts, SEMA_CALL_REFLECT_OF_API, SemaMemoryProjection, sema_call_site_detail, sema_user_template_ct_value]
     jet_semindex.[SemIndex]
 }
 
-jet_cli_expand_checked_show: fn(value: TComptimeValue) -> String Never! {
-    checked: sema_user_template_ct_value(value) ?? panic("checked reflection value has no canonical AST value")
+jet_cli_expand_checked_show: fn(type_table: Interner, value: TComptimeValue) -> String {
+    checked: sema_user_template_ct_value(type_table, [InternerDelta]{}, value) ?? panic("checked reflection value has no canonical AST value")
     ast_comptime_value_show(checked)
 }
 
-jet_cli_expand_checked_json: fn(value: TComptimeValue) -> JetCLIStatusValue Never! {
+jet_cli_expand_checked_json: fn(type_table: Interner, value: TComptimeValue) -> JetCLIStatusValue {
     if value == {
-        .Int(number) -> if number >= 0 -> jet_cli_status_int(number) else -> jet_cli_status_text("{number}")
+        .Int(number) -> if number >= 0 { jet_cli_status_int(number) } else { jet_cli_status_text("{number}") }
         .Bool(flag) -> jet_cli_status_bool(flag)
         .String(text) | .Function(text) -> jet_cli_status_text(text)
-        .Present(inner) -> jet_cli_expand_checked_json(inner)
+        .Present(inner) -> jet_cli_expand_checked_json(type_table, inner)
         .Failed(.Clean(_)) -> JetCLIStatusValue.Null
-        .List(values) -> jet_cli_status_array(loop entry in values -> jet_cli_expand_checked_json(entry))
-        .Struct(_, fields) -> jet_cli_status_object(loop field in fields -> jet_cli_status_field(field.name, jet_cli_expand_checked_json(field.value)))
-        .Float(_, _) | .Char(_) | .BigInt(_) | .Bytes(_) | .Map(_) | .Enum(_, _, _) | .Failed(_) | .Unit -> jet_cli_status_text(jet_cli_expand_checked_show(value))
+        .List(values) -> jet_cli_status_array([loop entry in values { jet_cli_expand_checked_json(type_table, entry) }])
+        .Struct(_, fields) -> jet_cli_status_object([loop field in fields { jet_cli_status_field(field.name, jet_cli_expand_checked_json(type_table, field.value)) }])
+        .Float(_, _) | .Char(_) | .BigInt(_) | .Bytes(_) | .Map(_) | .Enum(_, _, _) | .Failed(_) | .Unit -> jet_cli_status_text(jet_cli_expand_checked_show(type_table, value))
     }
 }
 
-jet_cli_expand_checked_field: fn(value: TComptimeValue, name: String) -> TComptimeValue? Never! {
+jet_cli_expand_checked_field: fn(value: TComptimeValue, name: String) -> TComptimeValue? {
     if value == .Struct(_, fields) {
         loop field in fields {
-            if field.name == name -> return Val(field.value)
+            if field.name == name { return Val(field.value.copy()) }
         }
     }
     None
 }
 
-jet_cli_expand_checked_display: fn(value: TComptimeValue?) -> String Never! {
-    checked: value ?? return "unknown"
+jet_cli_expand_checked_display: fn(type_table: Interner, value: TComptimeValue?) -> String {
+    checked: value.copy() ?? return "unknown"
     if checked == {
         .String(text) -> text
         .Int(number) -> "{number}"
         .Failed(.Clean(_)) -> "unknown"
         .Function(key) -> key
-        .Float(_, _) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit -> jet_cli_expand_checked_show(checked)
+        .Float(_, _) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit -> jet_cli_expand_checked_show(type_table, checked)
     }
 }
 
-jet_cli_expand_location: fn(fields: ^[JetCLIStatusField], modules: [JetDriverDocModule], source: String, span: Span) Never! {
+jet_cli_expand_location: fn(fields: ^[JetCLIStatusField], modules: [JetDriverDocModule], source: String, span: Span) {
     if jet_cli_expand_source(modules, source) == .Val(text) {
         fields.push(jet_cli_status_field("line", jet_cli_status_int(diagnostic_line_at(text, span.start))))
         fields.push(jet_cli_status_field("column", jet_cli_status_int(diagnostic_column_at(text, span.start))))
     }
 }
 
-jet_cli_expand_memory_status: fn(projection: SemaMemoryProjection?) -> {text: String, value: JetCLIStatusValue} Never! {
+jet_cli_expand_memory_status: fn(projection: SemaMemoryProjection?) -> {text: String, value: JetCLIStatusValue} {
     if projection == {
         .Val(.Proven) -> {text: "proven", value: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("kind", jet_cli_status_text("proven"))})}
-        .Val(.Violated(path, operation)) -> {text: "violated by {operation} through {path.join(" -> ")}", value: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("kind", jet_cli_status_text("violated")), jet_cli_status_field("operation", jet_cli_status_text(operation)), jet_cli_status_field("call_path", jet_cli_status_array(loop name in path -> jet_cli_status_text(name)))})}
-        .Val(.OpenWorld(path, reason)) -> {text: "open through {path.join(" -> ")}: {reason}", value: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("kind", jet_cli_status_text("open_world")), jet_cli_status_field("reason", jet_cli_status_text(reason)), jet_cli_status_field("call_path", jet_cli_status_array(loop name in path -> jet_cli_status_text(name)))})}
+        .Val(.Violated(path, operation)) -> {text: "violated by {operation} through {path.join(" -> ")}", value: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("kind", jet_cli_status_text("violated")), jet_cli_status_field("operation", jet_cli_status_text(operation)), jet_cli_status_field("call_path", jet_cli_status_array([loop name in path { jet_cli_status_text(name) }]))})}
+        .Val(.OpenWorld(path, reason)) -> {text: "open through {path.join(" -> ")}: {reason}", value: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("kind", jet_cli_status_text("open_world")), jet_cli_status_field("reason", jet_cli_status_text(reason)), jet_cli_status_field("call_path", jet_cli_status_array([loop name in path { jet_cli_status_text(name) }]))})}
         .None -> {text: "not projected", value: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("kind", jet_cli_status_text("not_projected"))})}
     }
 }
 
-jet_cli_expand_memory: fn(modules: [JetDriverDocModule], _index: SemIndex) -> [JetCLIExpandFact] Never! {
-    // Every DocModule shares this one checked graph; never duplicate its rows.
-    storage: loop unit in modules {
-        if unit.memory_facts == .Val(value) {
-            break value
-        }
-    } ?? return [JetCLIExpandFact]{}
-    permit: storage.guard_read()
+jet_cli_expand_memory: fn(modules: [JetDriverDocModule], memory_facts: SemaCheckedMemoryFacts?, _index: SemIndex) -> [JetCLIExpandFact] {
+    memory: memory_facts.copy() ?? return [JetCLIExpandFact]{}
     ^projections: [{fact: String, root: String}:Int]{}
-    loop (position, row) in permit.value.projections {
+    loop (position, row) in memory.projections {
         projections[{fact: row.fact, root: row.root}] = position
     }
     ^facts: [JetCLIExpandFact]{}
-    loop declaration in permit.value.declarations {
+    loop declaration in memory.declarations {
         loop root in declaration.roots {
-            projection: if projections.get({fact: declaration.fact, root: root}) == .Val(position) -> Val(permit.value.projections[position].projection) else -> SemaMemoryProjection?{None}
+            projection: if projections.get({fact: declaration.fact, root: root}) == .Val(position) { Val(memory.projections[position].projection.copy()) } else { SemaMemoryProjection?{None} }
             status: jet_cli_expand_memory_status(projection)
             ^fields: [JetCLIStatusField]{
                 jet_cli_status_field("fact", jet_cli_status_text(declaration.fact)),
@@ -85,7 +79,7 @@ jet_cli_expand_memory: fn(modules: [JetDriverDocModule], _index: SemIndex) -> [J
                 jet_cli_status_field("provenance", jet_cli_status_text(declaration.provenance)),
                 jet_cli_status_field("status", status.value),
             }
-            jet_cli_expand_location(fields, modules, declaration.source, declaration.span)
+            jet_cli_expand_location(^fields, modules, declaration.source, declaration.span)
             facts.push(JetCLIExpandFact{source: declaration.source, offset: declaration.span.start, name: root.copy(), text: "{root}: {declaration.fact} — {status.text} ({declaration.provenance})", value: jet_cli_status_object(fields)})
         }
     }
@@ -93,32 +87,32 @@ jet_cli_expand_memory: fn(modules: [JetDriverDocModule], _index: SemIndex) -> [J
     facts
 }
 
-jet_cli_expand_layout_missing: fn(value: TComptimeValue, names: [String]) -> Bool Never! {
+jet_cli_expand_layout_missing: fn(value: TComptimeValue, names: [String]) -> Bool {
     loop name in names {
         field: jet_cli_expand_checked_field(value, name) ?? return true
-        if field == .Failed(.Clean(_)) -> return true
+        if field == .Failed(.Clean(_)) { return true }
     }
     false
 }
 
-jet_cli_expand_layout_unavailable: fn(layout: TComptimeValue) -> Bool Never! {
-    if jet_cli_expand_layout_missing(layout, [String]{"size", "alignment", "stride"}) -> return true
+jet_cli_expand_layout_unavailable: fn(layout: TComptimeValue) -> Bool {
+    if jet_cli_expand_layout_missing(layout, [String]{"size", "alignment", "stride"}) { return true }
     fields: jet_cli_expand_checked_field(layout, "fields") ?? return true
     if fields == .List(values) {
         loop field in values {
-            if jet_cli_expand_layout_missing(field, [String]{"offset", "size"}) -> return true
+            if jet_cli_expand_layout_missing(field, [String]{"offset", "size"}) { return true }
         }
     }
     false
 }
 
-jet_cli_expand_layout_diagnostic: fn() -> Diagnostic Never! {
+jet_cli_expand_layout_diagnostic: fn() -> Diagnostic {
     row: diagnostic_registry_row("E0959") ?? panic("layout byte facts diagnostic is not registered")
     what: row.what.replace("{{type}}", "LayoutInfo").replace("{{member}}", "size")
     diagnostic_from_registry("E0959", None, what, row.why, row.fix)
 }
 
-jet_cli_expand_layout_bytes: fn(layout: TComptimeValue) -> JetCLIStatusValue Never! {
+jet_cli_expand_layout_bytes: fn(layout: TComptimeValue) -> JetCLIStatusValue {
     if !jet_cli_expand_layout_unavailable(layout) {
         return jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("status", jet_cli_status_text("available"))})
     }
@@ -141,21 +135,21 @@ jet_cli_expand_layout_bytes: fn(layout: TComptimeValue) -> JetCLIStatusValue Nev
     )
 }
 
-jet_cli_expand_layout_text: fn(layout: TComptimeValue) -> String Never! {
+jet_cli_expand_layout_text: fn(type_table: Interner, layout: TComptimeValue) -> String {
     ^header_parts: [String]{}
     loop name in
         ([String]{"kind", "size", "alignment", "stride", "requested_alignment", "effective_alignment", "target", "guarantee", "source"}) {
-        header_parts.push("{name}={jet_cli_expand_checked_display(jet_cli_expand_checked_field(layout, name))}")
+        header_parts.push("{name}={jet_cli_expand_checked_display(type_table, jet_cli_expand_checked_field(layout, name))}")
     }
     ^fields: [String]{}
     if jet_cli_expand_checked_field(layout, "fields") == .Val(.List(values)) {
         loop field in values {
-            name: jet_cli_expand_checked_display(jet_cli_expand_checked_field(field, "name"))
-            // A layout field's `type` is a TypeId; the line shows its name.
+            name: jet_cli_expand_checked_display(type_table, jet_cli_expand_checked_field(field, "name"))
+            // A layout field's `type` is a Type; the line shows its name.
             type_id: jet_cli_expand_checked_field(field, "type")
-            ty: jet_cli_expand_checked_display(if type_id == .Val(found) -> jet_cli_expand_checked_field(found, "name") else -> TComptimeValue?{None})
-            offset: jet_cli_expand_checked_display(jet_cli_expand_checked_field(field, "offset"))
-            size: jet_cli_expand_checked_display(jet_cli_expand_checked_field(field, "size"))
+            ty: jet_cli_expand_checked_display(type_table, if type_id == .Val(found) { jet_cli_expand_checked_field(found, "name") } else { TComptimeValue?{None} })
+            offset: jet_cli_expand_checked_display(type_table, jet_cli_expand_checked_field(field, "offset"))
+            size: jet_cli_expand_checked_display(type_table, jet_cli_expand_checked_field(field, "size"))
             fields.push("{name}:{ty}(offset={offset},size={size})")
         }
     }
@@ -167,7 +161,7 @@ jet_cli_expand_layout_text: fn(layout: TComptimeValue) -> String Never! {
     "{header_parts.join(" ")} byte_facts=unavailable fields=[{fields.join(",")}]\n{report}"
 }
 
-jet_cli_expand_layout: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandFact] Never! {
+jet_cli_expand_layout: fn(type_table: Interner, modules: [JetDriverDocModule]) -> [JetCLIExpandFact] {
     ^facts: [JetCLIExpandFact]{}
     loop unit in modules {
         loop row in unit.layout_facts {
@@ -178,43 +172,43 @@ jet_cli_expand_layout: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandFact] N
                     jet_cli_status_field("type", jet_cli_status_text(row.name)),
                     jet_cli_status_field("source", jet_cli_status_text(unit.path)),
                     jet_cli_status_field("span", jet_cli_expand_span(row.span, Val(unit.source))),
-                    jet_cli_status_field("layout", jet_cli_expand_checked_json(row.value)),
+                    jet_cli_status_field("layout", jet_cli_expand_checked_json(type_table, row.value)),
                     jet_cli_status_field("byte_facts", jet_cli_expand_layout_bytes(row.value)),
                 },
             )
-            facts.push(JetCLIExpandFact{source: unit.path, offset: row.span.start, name: row.name, text: "{unit.path}:{line}:{column}   {row.name}.reflect().layout   {jet_cli_expand_layout_text(row.value)}", value: value})
+            facts.push(JetCLIExpandFact{source: unit.path.copy(), offset: row.span.start, name: row.name.copy(), text: "{unit.path}:{line}:{column}   {row.name}.reflect().layout   {jet_cli_expand_layout_text(type_table, row.value)}", value: value})
         }
     }
-    jet_cli_expand_sort_facts(facts)
+    jet_cli_expand_sort_facts(^facts)
     facts
 }
 
-jet_cli_expand_origin_receiver: fn(source: String, span: Span) -> String Never! {
+jet_cli_expand_origin_receiver: fn(source: String, span: Span) -> String {
     bytes: source.bytes()
-    if span.start < 0 || span.end < span.start || span.end > bytes.len() -> return "value"
+    if span.start < 0 || span.end < span.start || span.end > bytes.len() { return "value" }
     text: foundation_byte_text(bytes, span.start, span.end).trim()
     if text.ends_with(".reflect().origin") {
         receiver: text.slice(0, text.len() - ".reflect().origin".len()).trim()
-        if receiver != "" -> return receiver
+        if receiver != "" { return receiver }
     }
     // The fact read `x.reflect().origin` is spanned at its member `origin`.
     if text == "origin" && foundation_byte_text(bytes, 0, span.start).ends_with(".reflect().") {
         words: jet_cli_find_words(foundation_byte_text(bytes, 0, span.start - ".reflect().".len()))
         if words.len() > 0 {
             receiver: words[words.len() - 1]
-            if receiver != "" -> return receiver
+            if receiver != "" { return receiver.copy() }
         }
     }
     "value"
 }
 
-jet_cli_expand_origin: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandFact] Never! {
+jet_cli_expand_origin: fn(type_table: Interner, modules: [JetDriverDocModule]) -> [JetCLIExpandFact] {
     ^facts: [JetCLIExpandFact]{}
     fact_type: type_name(Type.Option{inner: Type.Named{name: "OriginInfo"}})
     loop unit in modules {
         loop function in unit.functions {
             loop row in function.origin_facts {
-                receiver: row.receiver ?? jet_cli_expand_origin_receiver(unit.source, row.span)
+                receiver: row.receiver.copy() ?? jet_cli_expand_origin_receiver(unit.source, row.span)
                 line: diagnostic_line_at(unit.source, row.span.start)
                 column: diagnostic_column_at(unit.source, row.span.start)
                 value: jet_cli_status_object(
@@ -224,23 +218,23 @@ jet_cli_expand_origin: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandFact] N
                         jet_cli_status_field("type", jet_cli_status_text(fact_type)),
                         jet_cli_status_field("source", jet_cli_status_text(unit.path)),
                         jet_cli_status_field("span", jet_cli_expand_span(row.span, Val(unit.source))),
-                        jet_cli_status_field("value", jet_cli_expand_checked_json(row.value)),
+                        jet_cli_status_field("value", jet_cli_expand_checked_json(type_table, row.value)),
                     },
                 )
-                facts.push(JetCLIExpandFact{source: unit.path, offset: row.span.start, name: receiver.copy(), text: "{unit.path}:{line}:{column}   {receiver}.reflect().origin   {fact_type}={jet_cli_expand_checked_show(row.value)}", value: value})
+                facts.push(JetCLIExpandFact{source: unit.path.copy(), offset: row.span.start, name: receiver.copy(), text: "{unit.path}:{line}:{column}   {receiver}.reflect().origin   {fact_type}={jet_cli_expand_checked_show(type_table, row.value)}", value: value})
             }
         }
     }
-    jet_cli_expand_sort_facts(facts)
+    jet_cli_expand_sort_facts(^facts)
     facts
 }
 
 // The text of a `reflect.of` name argument: a literal String node.
-jet_cli_expand_reflect_text: fn(tree: BodyTree, id: Int) -> String Never! {
+jet_cli_expand_reflect_text: fn(tree: BodyTree, id: Int) -> String {
     ^text: ""
     if body_node(tree, id).kind == .StrLit(parts) {
         loop part in parts {
-            if part == .Literal(piece) -> text = "{text}{piece}"
+            if part == .Literal(piece) { text = "{text}{piece}" }
         }
     }
     text
@@ -249,10 +243,10 @@ jet_cli_expand_reflect_text: fn(tree: BodyTree, id: Int) -> String Never! {
 // The index after a `reflect.of` value's names at `names`, as sema laid them
 // out (sema_call_reflection_names): its type name and path, then a count of
 // declared types and each one's checked key, type name and path.
-jet_cli_expand_reflect_names_end: fn(tree: BodyTree, args: [Int], names: Int) -> Int Never! {
+jet_cli_expand_reflect_names_end: fn(tree: BodyTree, args: [Int], names: Int) -> Int {
     ^count: 0
     if names + 2 < args.len() {
-        if body_node(tree, args[names + 2]).kind == .IntLit(value, _) -> count = value
+        if body_node(tree, args[names + 2]).kind == .IntLit(value, _) { count = value }
     }
     names + 3 + count * 3
 }
@@ -262,20 +256,20 @@ jet_cli_expand_reflect_names_end: fn(tree: BodyTree, args: [Int], names: Int) ->
 // the stored fields, then the enum cases with their payload fields. The level
 // as text (`{field: Type} [Case {member: Type}]`), its fields and cases as
 // JSON, and the argument index after it.
-jet_cli_expand_reflect_level: fn(tree: BodyTree, args: [Int], at: Int) -> {text: String, fields: JetCLIStatusValue, cases: JetCLIStatusValue, next: Int} Never! {
+jet_cli_expand_reflect_level: fn(tree: BodyTree, args: [Int], at: Int) -> {text: String, fields: JetCLIStatusValue, cases: JetCLIStatusValue, next: Int} {
     fields: jet_cli_expand_reflect_fields(tree, args, at)
     ^count: 0
     if fields.next < args.len() {
-        if body_node(tree, args[fields.next]).kind == .IntLit(value, _) -> count = value
+        if body_node(tree, args[fields.next]).kind == .IntLit(value, _) { count = value }
     }
     ^next: fields.next + 1
     ^texts: [String]{}
     ^values: [JetCLIStatusValue]{}
     loop _ in 0..<count {
-        if next + 2 >= args.len() -> break
+        if next + 2 >= args.len() { break }
         name: jet_cli_expand_reflect_text(tree, args[next])
         payload: jet_cli_expand_reflect_fields(tree, args, next + 2)
-        texts.push(if payload.text == "" -> name else -> "{name} {payload.text}")
+        texts.push(if payload.text == "" { name } else { "{name} {payload.text}" })
         values.push(
             jet_cli_status_object(
                 [JetCLIStatusField]{
@@ -290,27 +284,27 @@ jet_cli_expand_reflect_level: fn(tree: BodyTree, args: [Int], at: Int) -> {text:
     ^text: fields.text
     if texts.len() != 0 {
         cases_text: "[{texts.join(", ")}]"
-        text = if text == "" -> cases_text else -> "{text} {cases_text}"
+        text = if text == "" { cases_text } else { "{text} {cases_text}" }
     }
     {text: text, fields: fields.value, cases: jet_cli_status_array(values), next: next}
 }
 
 // A field list of one level, read from the arguments at `at`: a count, then
 // each field's name and names followed by its own level.
-jet_cli_expand_reflect_fields: fn(tree: BodyTree, args: [Int], at: Int) -> {text: String, value: JetCLIStatusValue, next: Int} Never! {
+jet_cli_expand_reflect_fields: fn(tree: BodyTree, args: [Int], at: Int) -> {text: String, value: JetCLIStatusValue, next: Int} {
     ^count: 0
     if at < args.len() {
-        if body_node(tree, args[at]).kind == .IntLit(value, _) -> count = value
+        if body_node(tree, args[at]).kind == .IntLit(value, _) { count = value }
     }
     ^next: at + 1
     ^texts: [String]{}
     ^values: [JetCLIStatusValue]{}
     loop _ in 0..<count {
-        if next + 3 >= args.len() -> break
+        if next + 3 >= args.len() { break }
         name: jet_cli_expand_reflect_text(tree, args[next])
         path: jet_cli_expand_reflect_text(tree, args[next + 2])
         nested: jet_cli_expand_reflect_level(tree, args, jet_cli_expand_reflect_names_end(tree, args, next + 1))
-        texts.push(if nested.text == "" -> "{name}: {path}" else -> "{name}: {path} {nested.text}")
+        texts.push(if nested.text == "" { "{name}: {path}" } else { "{name}: {path} {nested.text}" })
         values.push(
             jet_cli_status_object(
                 [JetCLIStatusField]{
@@ -324,18 +318,18 @@ jet_cli_expand_reflect_fields: fn(tree: BodyTree, args: [Int], at: Int) -> {text
         )
         next = nested.next
     }
-    text: if texts.len() == 0 -> "" else -> "{{{texts.join(", ")}}}"
+    text: if texts.len() == 0 { "" } else { "{{{texts.join(", ")}}}" }
     {text: text, value: jet_cli_status_array(values), next: next}
 }
 
 // Each checked `reflect.of(x)` call below `id`, a call whose site `sites`
 // holds: the type it retains and every stored field it captures with that
 // type, one fact per call site.
-jet_cli_expand_reflect_expr: fn(unit: JetDriverDocModule, sites: [Int], tree: BodyTree, id: Int, facts: ^[JetCLIExpandFact]) Never! {
+jet_cli_expand_reflect_expr: fn(unit: JetDriverDocModule, sites: [Int], tree: BodyTree, id: Int, facts: ^[JetCLIExpandFact]) {
     node: body_node(tree, id)
     span: node.span
     if node.kind == .Call(_, _, call_args) && sites.contains(span.start) {
-        args: loop argument in call_args -> argument.value
+        args: [loop argument in call_args { argument.value }]
         if args.len() >= 5 {
             path: jet_cli_expand_reflect_text(tree, args[2])
             ^known: false
@@ -348,7 +342,7 @@ jet_cli_expand_reflect_expr: fn(unit: JetDriverDocModule, sites: [Int], tree: Bo
                 level: jet_cli_expand_reflect_level(tree, args, jet_cli_expand_reflect_names_end(tree, args, 1))
                 line: diagnostic_line_at(unit.source, span.start)
                 column: diagnostic_column_at(unit.source, span.start)
-                retained: if level.text == "" -> path else -> "{path} {level.text}"
+                retained: if level.text == "" { path.copy() } else { "{path} {level.text}" }
                 value: jet_cli_status_object(
                     [JetCLIStatusField]{
                         jet_cli_status_field("call", jet_cli_status_text("reflect.of")),
@@ -360,16 +354,16 @@ jet_cli_expand_reflect_expr: fn(unit: JetDriverDocModule, sites: [Int], tree: Bo
                         jet_cli_status_field("cases", level.cases),
                     },
                 )
-                facts.push(JetCLIExpandFact{source: unit.path, offset: span.start, name: path, text: "{unit.path}:{line}:{column}   reflect.of   retains {retained}", value: value})
+                facts.push(JetCLIExpandFact{source: unit.path.copy(), offset: span.start, name: path, text: "{unit.path}:{line}:{column}   reflect.of   retains {retained}", value: value})
             }
         }
     }
-    body_each_expr_child(tree, node, fn(child: Int) { jet_cli_expand_reflect_expr(unit, sites, tree, child, facts) })
+    body_each_expr_child(tree, node, fn(^facts, child: Int) { jet_cli_expand_reflect_expr(unit, sites, tree, child, ^facts) })
 }
 
 // Where `unit` calls the reflection: the call sites Sema recorded as
 // SEMA_CALL_REFLECT_OF_API's (sema_call_check_reflect_of).
-jet_cli_expand_reflect_sites: fn(unit: JetDriverDocModule) -> [Int] Never! {
+jet_cli_expand_reflect_sites: fn(unit: JetDriverDocModule) -> [Int] {
     ^sites: [Int]{}
     loop fact in unit.call_facts {
         if sema_call_site_detail(fact).intrinsic_api == .Val(api) && api == SEMA_CALL_REFLECT_OF_API {
@@ -379,17 +373,17 @@ jet_cli_expand_reflect_sites: fn(unit: JetDriverDocModule) -> [Int] Never! {
     sites
 }
 
-jet_cli_expand_reflect: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandFact] Never! {
+jet_cli_expand_reflect: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandFact] {
     ^facts: [JetCLIExpandFact]{}
     loop unit in modules {
         sites: jet_cli_expand_reflect_sites(unit)
-        if sites.len() == 0 -> next
+        if sites.len() == 0 { skip }
         loop function in unit.functions {
             loop statement in function.body {
-                body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(expression: Int) { jet_cli_expand_reflect_expr(unit, sites, function.tree, expression, facts) })
+                body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(^facts, expression: Int) { jet_cli_expand_reflect_expr(unit, sites, function.tree, expression, ^facts) })
             }
         }
     }
-    jet_cli_expand_sort_facts(facts)
+    jet_cli_expand_sort_facts(^facts)
     facts
 }

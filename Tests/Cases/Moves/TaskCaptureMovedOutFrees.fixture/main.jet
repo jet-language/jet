@@ -1,0 +1,116 @@
+use files: core.files
+
+// 4,194,304 8-byte Ints = 32 MiB resident payload.
+PAYLOAD_COUNT: 4 * 1024 * 1024
+PAYLOAD_KIB: 32 * 1024
+HALF_PAYLOAD_KIB: 16 * 1024
+
+proc_status_kib: fn(field: String) -> Int {
+    text: files.read("/proc/self/status") !! panic("read /proc/self/status")
+    loop line in text.lines() {
+        if line.starts_with(field) {
+            normalized: line.replace("\t", " ")
+            parts: normalized.trim().split(" ").filter(fn(part) { part != "" }).to_list()
+            if parts.len() >= 2 { return Int.parse(parts[1]) !! 0 }
+        }
+    }
+    0
+}
+
+reserve_ints: fn(count: Int) -> [Int] AllocError! {
+    List.try_with_capacity(count)!
+}
+
+alloc_ints: fn(count: Int, seed: Int) -> [Int] {
+    ^buf: reserve_ints(count) !! panic("reserve_ints failed")
+    loop i in 0..<count {
+        buf.push(i + seed)
+    }
+    buf
+}
+
+take_ints: fn(buf: ^^[Int]) -> Int {
+    buf.len()
+}
+
+// The `task f(x)` call form: `buf` arrives as the task's own value, so dropping
+// it here frees it while the spawning body still runs.
+drop_then_alloc: fn(buf: ^^[Int], count: Int, rss_before: Int) -> Int {
+    assert(buf.len() == count, "call-form payload length mismatch")
+    consume(buf)
+    rss_after: proc_status_kib("VmRSS:")
+    assert(rss_after + HALF_PAYLOAD_KIB < rss_before, "a `task f(x)` argument dropped by f must free it before the task exits (before={rss_before} kB, after={rss_after} kB)")
+    second: alloc_ints(count, 6)
+    hwm: proc_status_kib("VmHWM:")
+    assert(hwm < 2 * PAYLOAD_KIB, "peak RSS exceeded 2x payload size after a call-form drop (hwm={hwm} kB, limit={2 * PAYLOAD_KIB} kB)")
+    second.len()
+}
+
+run: fn() {
+    // Derive count from a runtime query so constant folding never turns the
+    // 32 MiB heap allocation into a static constant.
+    rss_base: proc_status_kib("VmRSS:")
+    count: if rss_base >= 0 { PAYLOAD_COUNT } else { 0 }
+
+    big_move: alloc_ints(count, 1)
+    rss_before: proc_status_kib("VmRSS:")
+    assert(rss_before >= PAYLOAD_KIB, "expected first 32 MiB allocation resident (rss={rss_before} kB)")
+
+    ^move_len: 0
+    g1: #Task(.Group) {
+        t: #Task ^^big_move {
+            moved_len: take_ints(big_move)
+            rss_after_move: proc_status_kib("VmRSS:")
+            assert(moved_len == count, "moved payload length mismatch")
+            assert(rss_after_move + HALF_PAYLOAD_KIB < rss_before, "moving captured value out must free it before task exits (before={rss_before} kB, after={rss_after_move} kB)")
+            second: alloc_ints(count, 2)
+            hwm_after_second: proc_status_kib("VmHWM:")
+            assert(hwm_after_second < 2 * PAYLOAD_KIB, "peak RSS exceeded 2x payload size after move-out (hwm={hwm_after_second} kB, limit={2 * PAYLOAD_KIB} kB)")
+            second.len()
+        }
+        move_len = t.join() !! panic("join g1 failed")
+    }
+    assert(move_len == count, "move-out task length mismatch")
+
+    big_drop: alloc_ints(count, 3)
+    rss_before_drop: proc_status_kib("VmRSS:")
+    assert(rss_before_drop >= PAYLOAD_KIB, "expected 32 MiB allocation resident before drop (rss={rss_before_drop} kB)")
+
+    ^drop_len: 0
+    g2: #Task(.Group) {
+        t: #Task ^^big_drop {
+            consume(big_drop)
+            rss_after_drop: proc_status_kib("VmRSS:")
+            assert(rss_after_drop + HALF_PAYLOAD_KIB < rss_before_drop, "dropping captured value must free it before task exits (before={rss_before_drop} kB, after={rss_after_drop} kB)")
+            second_drop: alloc_ints(count, 4)
+            hwm_after_drop: proc_status_kib("VmHWM:")
+            assert(hwm_after_drop < 2 * PAYLOAD_KIB, "peak RSS exceeded 2x payload size after drop (hwm={hwm_after_drop} kB, limit={2 * PAYLOAD_KIB} kB)")
+            second_drop.len()
+        }
+        drop_len = t.join() !! panic("join g2 failed")
+    }
+    assert(drop_len == count, "drop task length mismatch")
+
+    // A detached `task f(x)` whose `^^` parameter takes the capture.
+    big_call: alloc_ints(count, 5)
+    rss_before_call: proc_status_kib("VmRSS:")
+    call_task: task drop_then_alloc(big_call, count, rss_before_call)
+    call_len: call_task.join() !! panic("join call-form task failed")
+    assert(call_len == count, "call-form task length mismatch")
+
+    // An unmarked block body that moves its capture on as its last use.
+    big_body: alloc_ints(count, 7)
+    rss_before_body: proc_status_kib("VmRSS:")
+    body_task: task {
+        body_len: take_ints(big_body)
+        rss_after_body: proc_status_kib("VmRSS:")
+        assert(body_len == count, "body-move payload length mismatch")
+        assert(rss_after_body + HALF_PAYLOAD_KIB < rss_before_body, "a capture the task body moves on must free before the task exits (before={rss_before_body} kB, after={rss_after_body} kB)")
+        second_body: alloc_ints(count, 8)
+        hwm_after_body: proc_status_kib("VmHWM:")
+        assert(hwm_after_body < 2 * PAYLOAD_KIB, "peak RSS exceeded 2x payload size after a body move (hwm={hwm_after_body} kB, limit={2 * PAYLOAD_KIB} kB)")
+        second_body.len()
+    }
+    assert((body_task.join() !! panic("join body-move task failed")) == count, "body-move task length mismatch")
+    print("ok")
+}

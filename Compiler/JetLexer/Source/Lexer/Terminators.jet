@@ -3,18 +3,29 @@
 // Each output row is [event, raw_token_index, byte_position].
 use jet_foundation.[
     Diagnostic,
+    NAME_KW_FN,
+    NAME_MAIN,
+    NAME_SELF,
+    NAME_WELL_KNOWN_COUNT,
     Span,
+    ast_name_text,
     diagnostic_from_registry,
+    name_find,
+    name_index,
+    name_intern,
+    name_table_compilation,
+    name_table_merge_resolved,
+    name_table_resolve,
 ]
 
 // Facts hold four ints per token, so `index * 4 < facts.len()` is the bound
 // check without a division on every call.
-kind_at: fn(facts: [Int], index: Int) -> Int Never! {
-    if index < 0 || index * 4 >= facts.len() -> return 0
+kind_at: fn(facts: [Int], index: Int) -> Int {
+    if index < 0 || index * 4 >= facts.len() { return 0 }
     facts[index * 4]
 }
 
-ends_statement: fn(kind: Int) -> Bool Never! {
+ends_statement: fn(kind: Int) -> Bool {
     if kind == {
         TOKEN_IDENT -> true
         TOKEN_RAW_STRING -> true
@@ -45,7 +56,7 @@ ends_statement: fn(kind: Int) -> Bool Never! {
     }
 }
 
-suppresses_terminator: fn(kind: Int) -> Bool Never! {
+suppresses_terminator: fn(kind: Int) -> Bool {
     if kind == {
         TOKEN_FENCE_CLOSE -> true
         TOKEN_DOT -> true
@@ -80,16 +91,16 @@ suppresses_terminator: fn(kind: Int) -> Bool Never! {
     }
 }
 
-arrow: fn(kind: Int) -> Bool Never! {
+arrow: fn(kind: Int) -> Bool {
     if kind == {
         TOKEN_UNIFIED_ARROW -> true
         else -> false
     }
 }
 
-newline_between: fn(source: [U8], start: Int, end: Int) -> Bool Never! {
-    if start < 0 || start >= end || end > source.len() -> return false
-    if end - start == 1 -> return source[start] == (U8{10})
+newline_between: fn(source: [U8], start: Int, end: Int) -> Bool {
+    if start < 0 || start >= end || end > source.len() { return false }
+    if end - start == 1 { return source[start] == (U8{10}) }
     ^cursor: start
     loop cursor + 4 <= end {
         if source[cursor] == (U8{10}) || source[cursor + 1] == (U8{10}) || source[cursor + 2] == (U8{10}) || source[cursor + 3] == (U8{10}) {
@@ -98,23 +109,23 @@ newline_between: fn(source: [U8], start: Int, end: Int) -> Bool Never! {
         cursor += 4
     }
     loop cursor < end {
-        if source[cursor] == (U8{10}) -> return true
+        if source[cursor] == (U8{10}) { return true }
         cursor += 1
     }
     false
 }
 
-scope_member_starts_at: fn(facts: [Int], index: Int) -> Bool Never! {
+scope_member_starts_at: fn(facts: [Int], index: Int) -> Bool {
     if kind_at(facts, index) != TOKEN_DOT || kind_at(facts, index + 1) != TOKEN_IDENT {
         return false
     }
     ^cursor: index + 2
-    if kind_at(facts, cursor) == TOKEN_LBRACE -> return true
-    if kind_at(facts, cursor) != TOKEN_LPAREN -> return false
+    if kind_at(facts, cursor) == TOKEN_LBRACE { return true }
+    if kind_at(facts, cursor) != TOKEN_LPAREN { return false }
     ^depth: 0
     loop cursor * 4 < facts.len() {
         kind: kind_at(facts, cursor)
-        if kind == TOKEN_LPAREN -> depth += 1
+        if kind == TOKEN_LPAREN { depth += 1 }
         if kind == TOKEN_RPAREN {
             depth -= 1
             if depth == 0 {
@@ -122,23 +133,23 @@ scope_member_starts_at: fn(facts: [Int], index: Int) -> Bool Never! {
                 break
             }
         }
-        if kind == TOKEN_EOF -> return false
+        if kind == TOKEN_EOF { return false }
         cursor += 1
     }
     kind_at(facts, cursor) == TOKEN_LBRACE
 }
 
-leading_dot_variant: fn(facts: [Int], index: Int) -> Bool Never! {
+leading_dot_variant: fn(facts: [Int], index: Int) -> Bool {
     kind: kind_at(facts, index)
-    if kind == TOKEN_NULL -> return true
+    if kind == TOKEN_NULL { return true }
     kind == TOKEN_IDENT && facts[index * 4 + 3] == 1
 }
 
-skip_comment_tokens: fn(facts: [Int], index: Int) -> Int Never! {
+skip_comment_tokens: fn(facts: [Int], index: Int) -> Int {
     ^cursor: index
     loop {
         kind: kind_at(facts, cursor)
-        if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT -> cursor += 1 else -> break
+        if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT { cursor += 1 } else { break }
     }
     cursor
 }
@@ -148,7 +159,7 @@ skip_comment_tokens: fn(facts: [Int], index: Int) -> Int Never! {
 // none pins nothing, so finding its pins needs no parse (JetCLI ScriptDeps).
 // A `#` in a comment or a string, an attribute (`#Error`) and the `#!`
 // launch line are not code `#` tokens followed by a number.
-lex_may_pin_inline_version: fn(source: [U8]) -> Bool Never! {
+lex_may_pin_inline_version: fn(source: [U8]) -> Bool {
     facts: raw_token_facts(source, false)
     ^index: 0
     loop index * 4 < facts.len() {
@@ -163,14 +174,14 @@ lex_may_pin_inline_version: fn(source: [U8]) -> Bool Never! {
     false
 }
 
-dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool Never! {
-    if kind_at(facts, index) != TOKEN_DOT -> return false
+dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool {
+    if kind_at(facts, index) != TOKEN_DOT { return false }
     ^cursor: skip_comment_tokens(facts, index + 1)
     if kind_at(facts, cursor) == TOKEN_LBRACE {
         ^depth: 0
         loop cursor * 4 < facts.len() {
             kind: kind_at(facts, cursor)
-            if kind == TOKEN_LBRACE -> depth += 1
+            if kind == TOKEN_LBRACE { depth += 1 }
             if kind == TOKEN_RBRACE {
                 depth -= 1
                 if depth == 0 {
@@ -178,14 +189,14 @@ dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool Never
                     break
                 }
             }
-            if kind == TOKEN_EOF -> return false
+            if kind == TOKEN_EOF { return false }
             cursor += 1
         }
         cursor = skip_comment_tokens(facts, cursor)
         return arrow(kind_at(facts, cursor))
     }
     cursor = arm_name_end(facts, cursor)
-    if cursor < 0 -> return false
+    if cursor < 0 { return false }
     // Each structural or-pattern alternative has the same
     // leading-dot variant/path/payload shape. Keep consuming alternatives
     // before looking for a guard or arrow; otherwise a following arm's
@@ -193,9 +204,9 @@ dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool Never
     loop {
         cursor = skip_comment_tokens(facts, cursor)
         loop {
-            if kind_at(facts, cursor) != TOKEN_DOT -> break
+            if kind_at(facts, cursor) != TOKEN_DOT { break }
             variant: skip_comment_tokens(facts, cursor + 1)
-            if !leading_dot_variant(facts, variant) -> break
+            if !leading_dot_variant(facts, variant) { break }
             cursor = variant + 1
             cursor = skip_comment_tokens(facts, cursor)
         }
@@ -204,7 +215,7 @@ dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool Never
             ^depth: 0
             loop cursor * 4 < facts.len() {
                 kind: kind_at(facts, cursor)
-                if kind == TOKEN_LPAREN -> depth += 1
+                if kind == TOKEN_LPAREN { depth += 1 }
                 if kind == TOKEN_RPAREN {
                     depth -= 1
                     if depth == 0 {
@@ -212,17 +223,17 @@ dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool Never
                         break
                     }
                 }
-                if kind == TOKEN_EOF -> return false
+                if kind == TOKEN_EOF { return false }
                 cursor += 1
             }
         }
         cursor = skip_comment_tokens(facts, cursor)
-        if kind_at(facts, cursor) != TOKEN_PIPE -> break
+        if kind_at(facts, cursor) != TOKEN_PIPE { break }
         cursor += 1
         cursor = skip_comment_tokens(facts, cursor)
-        if kind_at(facts, cursor) != TOKEN_DOT -> return false
+        if kind_at(facts, cursor) != TOKEN_DOT { return false }
         cursor = arm_name_end(facts, skip_comment_tokens(facts, cursor + 1))
-        if cursor < 0 -> return false
+        if cursor < 0 { return false }
     }
     cursor = skip_comment_tokens(facts, cursor)
     // A braceless arm may add a Boolean guard after its complete
@@ -246,7 +257,7 @@ dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool Never
                 TOKEN_LBRACE -> true
                 else -> false
             }
-            if is_open_delimiter -> depth += 1 else {
+            if is_open_delimiter { depth += 1 } else {
                 is_close_delimiter: if kind == {
                     TOKEN_RPAREN -> true
                     TOKEN_RBRACKET -> true
@@ -255,7 +266,7 @@ dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool Never
                 }
                 if {
                     is_close_delimiter -> {
-                        if depth > 0 -> depth -= 1
+                        if depth > 0 { depth -= 1 }
                     }
                     arrow(kind) && depth == 0 -> {
                         return !newline_between(source, guard_start, facts[cursor * 4 + 1])
@@ -273,24 +284,24 @@ dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool Never
 // The end of an arm's name after its leading `.`: the modules that lead to a
 // type (`geo.`), the variant or type name, and the type arguments that name
 // one instance (`Box<Int, String>`); -1 when no arm name starts at `index`.
-arm_name_end: fn(facts: [Int], index: Int) -> Int Never! {
+arm_name_end: fn(facts: [Int], index: Int) -> Int {
     ^cursor: index
     loop kind_at(facts, cursor) == TOKEN_IDENT && facts[cursor * 4 + 3] != 1 && kind_at(facts, cursor + 1) == TOKEN_DOT {
         cursor += 2
     }
-    if !leading_dot_variant(facts, cursor) -> return -1
+    if !leading_dot_variant(facts, cursor) { return -1 }
     cursor += 1
-    if kind_at(facts, cursor) != TOKEN_LT -> return cursor
+    if kind_at(facts, cursor) != TOKEN_LT { return cursor }
     ^depth: 0
     loop cursor * 4 < facts.len() {
         kind: kind_at(facts, cursor)
         if kind == TOKEN_EOF || kind == TOKEN_LBRACE || kind == TOKEN_RBRACE || arrow(kind) {
             return -1
         }
-        if kind == TOKEN_LT -> depth += 1
-        if kind == TOKEN_GT -> depth -= 1
-        if kind == TOKEN_SHR -> depth -= 2
-        if depth <= 0 -> return cursor + 1
+        if kind == TOKEN_LT { depth += 1 }
+        if kind == TOKEN_GT { depth -= 1 }
+        if kind == TOKEN_SHR { depth -= 2 }
+        if depth <= 0 { return cursor + 1 }
         cursor += 1
     }
     -1
@@ -302,9 +313,9 @@ arm_name_end: fn(facts: [Int], index: Int) -> Int Never! {
 // complement `~name` written together. A continued exclusive-or or power line
 // keeps a space after its operator; a line that starts with `&` or `&&`
 // always continues the one above.
-place_mark_starts_at: fn(facts: [Int], index: Int) -> Bool Never! {
+place_mark_starts_at: fn(facts: [Int], index: Int) -> Bool {
     mark: kind_at(facts, index)
-    if mark != TOKEN_CARET && mark != TOKEN_TILDE -> return false
+    if mark != TOKEN_CARET && mark != TOKEN_TILDE { return false }
     name: kind_at(facts, index + 1)
     if name != TOKEN_IDENT && name != TOKEN_SELF && !(mark == TOKEN_CARET && name == TOKEN_FENCE_OPEN) {
         return false
@@ -315,7 +326,7 @@ place_mark_starts_at: fn(facts: [Int], index: Int) -> Bool Never! {
 // `{ member: local, … }: tuple` or `{^lo, hi}: bounds` at line start
 // destructures a record, so it begins a statement rather than continuing the
 // line above.
-tuple_rename_starts_at: fn(facts: [Int], index: Int) -> Bool Never! {
+tuple_rename_starts_at: fn(facts: [Int], index: Int) -> Bool {
     first: kind_at(facts, index + 1)
     if first != TOKEN_IDENT && !(first == TOKEN_CARET && kind_at(facts, index + 2) == TOKEN_IDENT) {
         return false
@@ -324,8 +335,8 @@ tuple_rename_starts_at: fn(facts: [Int], index: Int) -> Bool Never! {
     ^at: index
     loop at * 4 < facts.len() {
         kind: kind_at(facts, at)
-        if kind == TOKEN_EOF -> return false
-        if kind == TOKEN_LBRACE -> depth += 1
+        if kind == TOKEN_EOF { return false }
+        if kind == TOKEN_LBRACE { depth += 1 }
         if kind == TOKEN_RBRACE {
             depth -= 1
             if depth == 0 {
@@ -342,21 +353,21 @@ tuple_rename_starts_at: fn(facts: [Int], index: Int) -> Bool Never! {
 // begins a statement, such as a body's final value, rather than continuing
 // the line above: a `,` at its own level separates its members and its
 // first member is `name:` or a bare name.
-record_value_starts_at: fn(facts: [Int], index: Int) -> Bool Never! {
-    if kind_at(facts, index + 1) != TOKEN_IDENT -> return false
+record_value_starts_at: fn(facts: [Int], index: Int) -> Bool {
+    if kind_at(facts, index + 1) != TOKEN_IDENT { return false }
     first: kind_at(facts, index + 2)
-    if first != TOKEN_COLON && first != TOKEN_COMMA -> return false
+    if first != TOKEN_COLON && first != TOKEN_COMMA { return false }
     ^depth: 0
     ^at: index
     loop at * 4 < facts.len() {
         kind: kind_at(facts, at)
-        if kind == TOKEN_EOF -> return false
-        if kind == TOKEN_LBRACE || kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET -> depth += 1
+        if kind == TOKEN_EOF { return false }
+        if kind == TOKEN_LBRACE || kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET { depth += 1 }
         if kind == TOKEN_RBRACE || kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET {
             depth -= 1
-            if depth == 0 -> return false
+            if depth == 0 { return false }
         }
-        if kind == TOKEN_COMMA && depth == 1 -> return true
+        if kind == TOKEN_COMMA && depth == 1 { return true }
         at += 1
     }
     false
@@ -365,9 +376,9 @@ record_value_starts_at: fn(facts: [Int], index: Int) -> Bool Never! {
 // The token at `index` ends a statement at a line break. A postfix deref
 // `p.*` ends its line like the name it dereferences; any other trailing `*`
 // is a multiplication continued on the next line.
-ends_statement_at: fn(facts: [Int], index: Int) -> Bool Never! {
+ends_statement_at: fn(facts: [Int], index: Int) -> Bool {
     kind: kind_at(facts, index)
-    if kind == TOKEN_STAR -> return index > 0 && kind_at(facts, index - 1) == TOKEN_DOT
+    if kind == TOKEN_STAR { return index > 0 && kind_at(facts, index - 1) == TOKEN_DOT }
     ends_statement(kind)
 }
 
@@ -376,15 +387,15 @@ ends_statement_at: fn(facts: [Int], index: Int) -> Bool Never! {
 // (a `;` lands at the end of `previous`), 2 splits a header from its `->` or
 // `{` (E0986). An authored `;` takes the same decision, so it stands exactly
 // where a line break would end the statement.
-line_break_event: fn(source: [U8], facts: [Int], previous: Int, index: Int) -> Int Never! {
-    if !ends_statement_at(facts, previous) -> return 0
+line_break_event: fn(source: [U8], facts: [Int], previous: Int, index: Int) -> Int {
+    if !ends_statement_at(facts, previous) { return 0 }
     kind: kind_at(facts, index)
     previous_kind: kind_at(facts, previous)
     split: kind == TOKEN_UNIFIED_ARROW || kind == TOKEN_LBRACE
     if kind == TOKEN_LBRACE && (tuple_rename_starts_at(facts, index) || (previous_kind != TOKEN_RBRACE && record_value_starts_at(facts, index))) {
         return 1
     }
-    if split && previous_kind == TOKEN_RPAREN -> return 2
+    if split && previous_kind == TOKEN_RPAREN { return 2 }
     if (!suppresses_terminator(kind) || scope_member_starts_at(facts, index) || dispatch_arm_starts_at(source, facts, index) || place_mark_starts_at(facts, index)) && kind != TOKEN_RPAREN && kind != TOKEN_RBRACKET {
         return 1
     }
@@ -399,29 +410,29 @@ line_break_event: fn(source: [U8], facts: [Int], previous: Int, index: Int) -> I
 // is refused (E0447). The next code token is the first after `index` past
 // comments and further `;`; at the end of the source the `;` ends the
 // statement when a line break would.
-authored_semicolon_event: fn(source: [U8], facts: [Int], previous: Int, index: Int) -> Int Never! {
-    if previous < 0 -> return 4
-    if kind_at(facts, previous) == TOKEN_SEMI -> return 5
+authored_semicolon_event: fn(source: [U8], facts: [Int], previous: Int, index: Int) -> Int {
+    if previous < 0 { return 4 }
+    if kind_at(facts, previous) == TOKEN_SEMI { return 5 }
     ^following: skip_comment_tokens(facts, index + 1)
     loop kind_at(facts, following) == TOKEN_SEMI {
         following = skip_comment_tokens(facts, following + 1)
     }
     kind: kind_at(facts, following)
-    accepted: if kind == TOKEN_EOF || following * 4 >= facts.len() -> ends_statement_at(facts, previous) else -> line_break_event(source, facts, previous, following) == 1
-    if accepted -> 3 else -> 4
+    accepted: if kind == TOKEN_EOF || following * 4 >= facts.len() { ends_statement_at(facts, previous) } else { line_break_event(source, facts, previous, following) == 1 }
+    if accepted { 3 } else { 4 }
 }
 
-terminator_events: fn(source: [U8], facts: [Int]) -> [Int] Never! {
+terminator_events: fn(source: [U8], facts: [Int]) -> [Int] {
     facts_len: facts.len()
     ^events: [Int]{}
-    if facts_len > 64 -> events.try_reserve(facts_len /% 8) ?? ()
+    if facts_len > 64 { events.try_reserve(facts_len /% 8) !! () }
     ^last_code: -1
     ^index: 0
     loop index * 4 < facts_len {
         kind: facts[index * 4]
         if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT {
             index += 1
-            next
+            skip
         }
         if kind == TOKEN_EOF {
             if last_code >= 0 {
@@ -433,7 +444,7 @@ terminator_events: fn(source: [U8], facts: [Int]) -> [Int] Never! {
                 }
             }
             index += 1
-            next
+            skip
         }
         // Every authored `;` is an event and never lands as itself: an
         // accepted one becomes the terminator a line break would be.
@@ -442,9 +453,9 @@ terminator_events: fn(source: [U8], facts: [Int]) -> [Int] Never! {
             events.push(event)
             events.push(index)
             events.push(facts[index * 4 + 1])
-            if event == 3 -> last_code = index
+            if event == 3 { last_code = index }
             index += 1
-            next
+            skip
         }
         if last_code >= 0 {
             end: facts[last_code * 4 + 2]
@@ -471,17 +482,17 @@ terminator_events: fn(source: [U8], facts: [Int]) -> [Int] Never! {
 
 // Whether an event at fact `raw_index` stands for that fact itself: an
 // authored `;` (events 3 to 5) lands as its event, never as a token.
-terminator_events_take_fact: fn(events: [Int], event_index: Int, raw_index: Int) -> Bool Never! {
+terminator_events_take_fact: fn(events: [Int], event_index: Int, raw_index: Int) -> Bool {
     ^at_event: event_index
     event_count: events.len() /% 3
     loop at_event < event_count && events[at_event * 3 + 1] == raw_index {
-        if events[at_event * 3] >= 3 -> return true
+        if events[at_event * 3] >= 3 { return true }
         at_event += 1
     }
     false
 }
 
-split_spelling: fn(kind: Int) -> String Never! {
+split_spelling: fn(kind: Int) -> String {
     if kind == {
         TOKEN_UNIFIED_ARROW -> "->"
         TOKEN_LBRACE -> "{{"
@@ -539,18 +550,32 @@ terminator_events_apply: fn(facts: [Int], events: [Int], event_index: Int, raw_i
 lex_with_terminators: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool) -> Lexed {
     ^tables: token_tables()
     ^facts: [Int]{}
-    if source.len() > 16 -> facts.try_reserve(source.len()) ?? ()
-    scanned: raw_token_facts_range(source, config_surface, 0, source.len(), -1, facts)
+    if source.len() > 16 { facts.try_reserve(source.len()) !! () }
+    scanned: raw_token_facts_range(source, config_surface, 0, source.len(), -1, ^facts)
     tables.has_paste = scanned.has_paste
     events: terminator_events(source, facts)
     ^terminator_diagnostics: [Diagnostic]{}
-    lexed: lex_payload_from_facts(source, facts, events, config_surface, allow_reserved_identifiers, 0, 0, source.len(), tables, terminator_diagnostics)
+    lexed: lex_payload_from_facts(source, facts, events, config_surface, allow_reserved_identifiers, 0, 0, source.len(), ^tables, ^terminator_diagnostics)
     ^diagnostics: lexed.diagnostics.move()
     diagnostics.extend(terminator_diagnostics)
     Lexed{tokens: lexed.tokens.move(), tables: tables.move(), diagnostics: diagnostics.move()}
 }
 
 lex: fn(source: [U8]) -> Lexed { lex_with_terminators(source, false, false) }
+
+lex_with_dsl_overrides: fn(source: [U8], dsl_overrides: [Span]) -> Lexed {
+    ^tables: token_tables()
+    ^facts: [Int]{}
+    if source.len() > 16 { facts.try_reserve(source.len()) !! () }
+    scanned: raw_token_facts_range_with_overrides(source, false, 0, source.len(), -1, dsl_overrides, ^facts)
+    tables.has_paste = scanned.has_paste
+    events: terminator_events(source, facts)
+    ^terminator_diagnostics: [Diagnostic]{}
+    lexed: lex_payload_from_facts(source, facts, events, false, false, 0, 0, source.len(), ^tables, ^terminator_diagnostics)
+    ^diagnostics: lexed.diagnostics.move()
+    diagnostics.extend(terminator_diagnostics)
+    Lexed{tokens: lexed.tokens.move(), tables: tables.move(), diagnostics: diagnostics.move()}
+}
 
 lex_config: fn(source: [U8]) -> Lexed { lex_with_terminators(source, true, false) }
 
@@ -562,18 +587,18 @@ lex_generated: fn(source: [U8]) -> Lexed { lex_with_terminators(source, false, t
 // authored `;`'s alike. A comment after a terminator stays
 // with the statement before it. `jet eval` and the REPL part their one line
 // by these starts.
-statement_starts: fn(tokens: [Token]) -> [Int] Never! {
+statement_starts: fn(tokens: [Token]) -> [Int] {
     ^starts: [Int]{0}
     ^depth: 0
     ^ended: false
     loop token in tokens {
-        if token.kind == TOKEN_EOF -> break
+        if token.kind == TOKEN_EOF { break }
         if depth == 0 && token.kind == TOKEN_SEMI {
             ended = true
-            next
+            skip
         }
-        if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT -> next
-        if ended && starts[starts.len() - 1] < token.span.start -> starts.push(token.span.start)
+        if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT { skip }
+        if ended && starts[starts.len() - 1] < token.span.start { starts.push(token.span.start) }
         ended = false
         if token.kind == TOKEN_LBRACE || token.kind == TOKEN_LPAREN || token.kind == TOKEN_LBRACKET {
             depth += 1
@@ -583,4 +608,68 @@ statement_starts: fn(tokens: [Token]) -> [Int] Never! {
         }
     }
     starts
+}
+
+#Test("token_tables seeds the compilation well-known prefix so well-known tokens keep their ids") {
+    tables: token_tables()
+    assert_eq(name_find(tables.names, "main"), Val(NAME_MAIN))
+    assert_eq(name_find(tables.names, "self"), Val(NAME_SELF))
+    assert_eq(name_find(tables.names, "fn"), Val(NAME_KW_FN))
+    lexed: lex(`main: fn(self) { }`.bytes())
+    assert_eq(lexed.tokens[0].kind, TOKEN_IDENT)
+    assert_eq(lexed.tokens[0].decoded, NAME_MAIN)
+    assert_eq(lexed.tokens[2].kind, TOKEN_KW_FN)
+    assert_eq(lexed.tokens[2].decoded, NAME_KW_FN)
+    assert_eq(lexed.tokens[4].kind, TOKEN_SELF)
+    assert_eq(lexed.tokens[4].decoded, NAME_SELF)
+}
+
+#Test("lexer pre-interns touching dotted library marker paths without interning spaced dot arms") {
+    source: "#Server.Get\n#!Auth.Role.Admin\n#[Api.Route(path: \"/\"), !Audit.Log]\n#Through .Error\n"
+    lexed: lex(source.bytes())
+    assert_eq(name_find(lexed.tables.names, "Server.Get") != None, true)
+    assert_eq(name_find(lexed.tables.names, "Auth.Role") != None, true)
+    assert_eq(name_find(lexed.tables.names, "Auth.Role.Admin") != None, true)
+    assert_eq(name_find(lexed.tables.names, "Api.Route") != None, true)
+    assert_eq(name_find(lexed.tables.names, "Audit.Log") != None, true)
+    assert_eq(name_find(lexed.tables.names, "Through.Error"), None)
+}
+
+#Test("lexed_sweep_names remaps tokens, string parts and interpolations into the compilation NameTable") {
+    ^compilation: name_table_compilation()
+    _: name_intern(^compilation, "prior_a")
+    _: name_intern(^compilation, "prior_b")
+    ^lexed: lex(`hello: fn() -> String { "hi {world}" }`.bytes())
+    ^resolved: name_table_resolve(compilation, lexed.tables.names)
+    name_table_merge_resolved(^compilation, lexed.tables.names, ^resolved)
+    lexed_sweep_names(^lexed, resolved.remap)
+    hello_tok: lexed.tokens[0]
+    assert_eq(name_index(hello_tok.decoded) >= NAME_WELL_KNOWN_COUNT + 2, true)
+    assert_eq(ast_name_text(compilation, hello_tok.decoded), "hello")
+    assert_eq(token_decoded(lexed.tables, hello_tok), "hello")
+    assert_eq(token_text(lexed.tables, hello_tok), "hello")
+    assert_eq(token_find_name(lexed.tables, "hello"), Val(hello_tok.decoded))
+    assert_eq(lexed.tokens[2].decoded, NAME_KW_FN)
+    ^saw_world: false
+    ^saw_hi: false
+    loop tok in lexed.tokens {
+        if tok.kind == TOKEN_STRING && tok.literal >= 0 {
+            loop part in lexed.tables.literals[tok.literal].string_parts {
+                if part.kind == STRING_PART_TEXT && ast_name_text(compilation, part.text) == "hi " {
+                    assert_eq(token_name_text(lexed.tables, part.text), "hi ")
+                    saw_hi = true
+                }
+                if part.kind == STRING_PART_INTERPOLATION {
+                    loop nested in part.tokens {
+                        if nested.kind == TOKEN_IDENT && ast_name_text(compilation, nested.decoded) == "world" {
+                            assert_eq(token_decoded(lexed.tables, nested), "world")
+                            saw_world = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq(saw_hi, true)
+    assert_eq(saw_world, true)
 }

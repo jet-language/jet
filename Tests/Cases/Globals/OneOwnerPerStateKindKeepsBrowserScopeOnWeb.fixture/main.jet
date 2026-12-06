@@ -1,0 +1,47 @@
+// The browser's own state kinds keep one owner on the web target too: the
+// page's local and session storage and random stream are the process
+// default, and each `testing.world` owns its own, inherited by its tasks.
+// Two worlds start from none of each other's state, and neither clears nor
+// uses the page's: after both, the page's storage and stream are unchanged.
+use {
+    local: core.browser.storage.local
+    random: core.math.random
+    session: core.browser.storage.session
+    testing: core.testing
+}
+
+stored: fn() -[Browser]> String {
+    "local={local.get_or("theme", "missing")} session={session.get_or("tab", "missing")}"
+}
+
+inside_world: fn(label: String) -[Browser, IO, Rand, State]> {
+    print("{label} start: {stored()}")
+    local.set("theme", label)
+    session.set("tab", label)
+    random.seed(11)
+    draw: random.int(0, 1000000)
+    child: task stored() !! return
+    seen: child.join() !! return
+    print("{label} child: {seen}")
+    print("{label} draw: {draw}")
+}
+
+run: fn() {
+    local.set("theme", "page")
+    session.set("tab", "page")
+    random.seed(7)
+    first: random.int(0, 1000000)
+    second: random.int(0, 1000000)
+    random.seed(7)
+    again: random.int(0, 1000000)
+    print("page start: {stored()} first repeats: {first == again}")
+    testing.world(
+        fn(world) { inside_world("left") },
+    )
+    testing.world(
+        fn(world) { inside_world("right") },
+    )
+    next: random.int(0, 1000000)
+    print("page stream kept: {next == second}")
+    print("page end: {stored()}")
+}

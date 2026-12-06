@@ -681,40 +681,48 @@ TaskError: enum {
 
 // A remote call can fail on the way. This conversion is what lets a screen
 // call Crew through app.Remote: each transport failure has a case.
-impl app.CallError -> TaskError {
-    if self == {
-        .Unreachable(why) -> TaskError.Unreachable(why)
-        .Invalid(fields) -> TaskError.Invalid(fields)
-        .SignedOut -> TaskError.SignedOut
-        .UpdateRequired -> TaskError.UpdateRequired
+impl TaskError.From(app.CallError) {
+    from: fn(error: app.CallError) -> TaskError {
+        if error == {
+            .Unreachable(why) -> TaskError.Unreachable(why)
+            .Invalid(fields) -> TaskError.Invalid(fields)
+            .SignedOut -> TaskError.SignedOut
+            .UpdateRequired -> TaskError.UpdateRequired
+        }
     }
 }
 
 // A row policy's refusal is NotAllowed. A taken key the caller can read is a
 // conflict the client resolves by making a new ID; one it cannot read is
 // Denied, so it learns nothing about other projects.
-impl db.DBError -> TaskError {
-    if self == {
-        .Denied -> TaskError.NotAllowed
-        .Exists -> TaskError.Storage("that ID is taken")
-        .Closed | .Constraint(_) -> TaskError.Storage(self.summary())
+impl TaskError.From(db.DBError) {
+    from: fn(error: db.DBError) -> TaskError {
+        if error == {
+            .Denied -> TaskError.NotAllowed
+            .Exists -> TaskError.Storage("that ID is taken")
+            .Closed | .Constraint(_) -> TaskError.Storage(error.summary())
+        }
     }
 }
 
-impl app.BlobError -> TaskError {
-    if self == {
-        .WrongType -> TaskError.BadFile("Only images and PDF files can be attached.")
-        .TooLarge -> TaskError.BadFile("That file is larger than 10 MB.")
-        .Storage(why) -> TaskError.Storage(why)
+impl TaskError.From(app.BlobError) {
+    from: fn(error: app.BlobError) -> TaskError {
+        if error == {
+            .WrongType -> TaskError.BadFile("Only images and PDF files can be attached.")
+            .TooLarge -> TaskError.BadFile("That file is larger than 10 MB.")
+            .Storage(why) -> TaskError.Storage(why)
+        }
     }
 }
 
 // Entry points and tests run in the default error family.
-impl TaskError -> Err {
-    Err(describe(self))
+impl Err.From(TaskError) {
+    from: fn(error: TaskError) -> Err {
+        Err(describe(error))
+    }
 }
 
-describe: fn(error: TaskError) -> String Never! {
+describe: fn(error: TaskError) -> String {
     if error == {
         .SignedOut -> "signed out"
         .NotFound -> "not found"
@@ -729,15 +737,15 @@ describe: fn(error: TaskError) -> String Never! {
     }
 }
 
-new_task_id: fn() -> TaskID Never! {
+new_task_id: fn() -> TaskID {
     TaskID.from_string(app.new_id())
 }
 
-draft_of: fn(task: Task) -> TaskDraft Never! {
+draft_of: fn(task: Task) -> TaskDraft {
     TaskDraft{title: task.title, notes: task.notes, assignee: task.assignee, due: task.due}
 }
 
-status_label: fn(status: Status) -> String Never! {
+status_label: fn(status: Status) -> String {
     if status == {
         .Todo -> "To do"
         .Doing -> "Doing"
@@ -754,19 +762,19 @@ uses it again to decide whether to allow the move.
 
 ```jet
 // Checked on seed-b15. Plain functions over plain values: no effects, no I/O.
-can_edit: fn(role: Role) -> Bool Never! {
+can_edit: fn(role: Role) -> Bool {
     role == Role.Owner || role == Role.Member
 }
 
-can_move: fn(role: Role, from: Status, to: Status) -> Bool Never! {
-    if !can_edit(role) -> return false
-    if from == to -> return false
+can_move: fn(role: Role, from: Status, to: Status) -> Bool {
+    if !can_edit(role) { return false }
+    if from == to { return false }
     // Only an owner reopens finished work.
-    if from == Status.Done -> return role == Role.Owner
+    if from == Status.Done { return role == Role.Owner }
     true
 }
 
-next_status: fn(status: Status) -> Status Never! {
+next_status: fn(status: Status) -> Status {
     if status == {
         .Todo -> Status.Doing
         .Doing -> Status.Done
@@ -774,28 +782,28 @@ next_status: fn(status: Status) -> Status Never! {
     }
 }
 
-column: fn(tasks: [Task], status: Status) -> [Task] Never! {
+column: fn(tasks: [Task], status: Status) -> [Task] {
     out := [Task]{}
     loop t in tasks {
-        if t.status == status -> out.push(t.copy())
+        if t.status == status { out.push(t.copy()) }
     }
     out
 }
 
 // Tasks whose title holds every word of the query, in the order given.
-matching: fn(tasks: [Task], query: String) -> [Task] Never! {
+matching: fn(tasks: [Task], query: String) -> [Task] {
     words := [String]{}
     loop w in query.lower().split(" ") {
-        if w.len() > 0 -> words.push(w)
+        if w.len() > 0 { words.push(w) }
     }
     out := [Task]{}
     loop t in tasks {
         title: t.title.lower()
         hit := true
         loop w in words {
-            if !title.contains(w) -> hit = false
+            if !title.contains(w) { hit = false }
         }
-        if hit -> out.push(t.copy())
+        if hit { out.push(t.copy()) }
     }
     out
 }
@@ -923,7 +931,7 @@ attachment_policy: fn(row: Attachment, op: db.Op, who: db.Who, store: db.Store) 
 // update keeps `created_by`: the stored row is the one before this write.
 project_policy: fn(row: Project, op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
     account: account_of(who) ?? return Ok(true)
-    if op == db.Op.Insert -> return Ok(row.created_by == account)
+    if op == db.Op.Insert { return Ok(row.created_by == account) }
     role: role_of(store, row.id, account) ?? return Ok(false)
     if op == db.Op.Update {
         stored: projects_in(store).get(row.id) ?? return Ok(false)
@@ -956,7 +964,7 @@ member_policy: fn(row: Member, op: db.Op, who: db.Who, store: db.Store) -[DB.Rea
 // account reads its own and deletes it when it accepts; it cannot change it.
 invite_policy: fn(row: Invite, op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
     account: account_of(who) ?? return Ok(true)
-    if role_of(store, row.project, account) == Val(Role.Owner) -> return Ok(true)
+    if role_of(store, row.project, account) == Val(Role.Owner) { return Ok(true) }
     mine: auth.verified_email(account) == Val(row.email)
     Ok(mine && (op == db.Op.Read || op == db.Op.Delete))
 }
@@ -968,7 +976,7 @@ member_may: fn(store: db.Store, project: ProjectID, op: db.Op, who: db.Who) -[DB
 }
 
 // None for System, which may read and write every row.
-account_of: fn(who: db.Who) -> auth.AccountID? Never! {
+account_of: fn(who: db.Who) -> auth.AccountID? {
     if who == {
         .Account(account) -> Val(account)
         .System -> None
@@ -986,9 +994,9 @@ role_of: fn(store: db.Store, project: ProjectID, account: auth.AccountID) -[DB.R
 // policy sees it. No other account can claim a project whose members are
 // gone.
 first_owner: fn(store: db.Store, row: Member, account: auth.AccountID) -[DB.Read]> Bool db.DBError! {
-    if row.role != Role.Owner -> return Ok(false)
+    if row.role != Role.Owner { return Ok(false) }
     project: projects_in(store).get(row.project) ?? return Ok(false)
-    if project.created_by != account -> return Ok(false)
+    if project.created_by != account { return Ok(false) }
     Ok(members_in(store).query().filter(fn(m: Member) { m.project == row.project }).count() == 0)
 }
 
@@ -1001,15 +1009,15 @@ invited: fn(store: db.Store, row: Member, account: auth.AccountID) -[DB.Read, Ti
     Ok(found.role == row.role && found.expires >= time.today())
 }
 
-projects_in: fn(store: db.Store) -> db.Table<ProjectID, Project> Never! {
+projects_in: fn(store: db.Store) -> db.Table<ProjectID, Project> {
     store.table("projects", key: project_key)
 }
 
-members_in: fn(store: db.Store) -> db.Table<MemberKey, Member> Never! {
+members_in: fn(store: db.Store) -> db.Table<MemberKey, Member> {
     store.table("members", key: member_key)
 }
 
-invites_in: fn(store: db.Store) -> db.Table<InviteKey, Invite> Never! {
+invites_in: fn(store: db.Store) -> db.Table<InviteKey, Invite> {
     store.table("invites", key: invite_key)
 }
 ```
@@ -1033,17 +1041,19 @@ use {
 // defines one of its two types.
 // The frame shows the notice beside the control and announces it to screen
 // readers. A refused write that the screen had predicted is rolled back first.
-impl TaskError -> app.Notice {
-    if self == {
-        .Unreachable(_) -> app.Notice{text: "Can't reach Crewboard. Try again.", retry: true}
-        .Conflict(_) -> app.Notice{text: "Someone else changed this task. It now shows their version."}
-        .NotAllowed -> app.Notice{text: "You don't have permission to do that."}
-        .NotFound -> app.Notice{text: "That task no longer exists."}
-        .SignedOut -> app.Notice{text: "Sign in again to continue."}
-        .UpdateRequired -> app.Notice{text: "Update Crewboard to continue."}
-        .BadFile(why) -> app.Notice{text: why}
-        .LastOwner -> app.Notice{text: "A project needs an owner. Make someone else an owner first."}
-        .Invalid(_) | .Storage(_) -> app.Notice{text: "Couldn't save. Try again.", retry: true}
+impl app.Notice.From(TaskError) {
+    from: fn(error: TaskError) -> app.Notice {
+        if error == {
+            .Unreachable(_) -> app.Notice{text: "Can't reach Crewboard. Try again.", retry: true}
+            .Conflict(_) -> app.Notice{text: "Someone else changed this task. It now shows their version."}
+            .NotAllowed -> app.Notice{text: "You don't have permission to do that."}
+            .NotFound -> app.Notice{text: "That task no longer exists."}
+            .SignedOut -> app.Notice{text: "Sign in again to continue."}
+            .UpdateRequired -> app.Notice{text: "Update Crewboard to continue."}
+            .BadFile(why) -> app.Notice{text: why}
+            .LastOwner -> app.Notice{text: "A project needs an owner. Make someone else an owner first."}
+            .Invalid(_) | .Storage(_) -> app.Notice{text: "Couldn't save. Try again.", retry: true}
+        }
     }
 }
 ```
@@ -1265,7 +1275,7 @@ Crew: struct {
     #App.SignedIn
     update_task: fn(self, id: TaskID, version: Int, draft: TaskDraft) -[DB.Read, DB.Write]> Task TaskError! {
         task: self.tasks.get(id) ?? return Err(TaskError.NotFound)
-        if task.version != version -> return Err(TaskError.Conflict(task))
+        if task.version != version { return Err(TaskError.Conflict(task)) }
         self.check_assignee(task.project, draft)
         saved: self.tasks.put(Task{
             id: task.id,
@@ -1285,8 +1295,8 @@ Crew: struct {
     #App.SignedIn
     move_task: fn(self, id: TaskID, version: Int, to: Status) -[DB.Read, DB.Write]> Task TaskError! {
         task: self.tasks.get(id) ?? return Err(TaskError.NotFound)
-        if task.version != version -> return Err(TaskError.Conflict(task))
-        if !can_move(self.role_in(task.project), task.status, to) -> return Err(TaskError.NotAllowed)
+        if task.version != version { return Err(TaskError.Conflict(task)) }
+        if !can_move(self.role_in(task.project), task.status, to) { return Err(TaskError.NotAllowed) }
         Ok(self.tasks.put(Task{
             id: task.id,
             project: task.project,
@@ -1309,7 +1319,7 @@ Crew: struct {
     #[App.SignedIn, App.UploadCheck(method: "may_attach")]
     attach: fn(self, task: TaskID, file: app.Upload) -[DB.Read, DB.Write, FS.Write]> Attachment TaskError! {
         found: self.tasks.get(task) ?? return Err(TaskError.NotFound)
-        if !can_edit(self.role_in(found.project)) -> return Err(TaskError.NotAllowed)
+        if !can_edit(self.role_in(found.project)) { return Err(TaskError.NotAllowed) }
         blob: self.files.keep(file, allow: [app.Media]{app.Media.Image, app.Media.PDF})
         Ok(self.attachments.add(Attachment{
             blob: blob.id,
@@ -1326,7 +1336,7 @@ Crew: struct {
     // policy.
     may_attach: fn(self, task: TaskID) -[DB.Read]> TaskError! {
         found: self.tasks.get(task) ?? return Err(TaskError.NotFound)
-        if !can_edit(self.role_in(found.project)) -> return Err(TaskError.NotAllowed)
+        if !can_edit(self.role_in(found.project)) { return Err(TaskError.NotAllowed) }
         Ok()
     }
 
@@ -1390,7 +1400,7 @@ Crew: struct {
         email: auth.verified_email(app.caller()) ?? return Err(TaskError.NotAllowed)
         key: InviteKey{project: project, email: email}
         invite: self.invites.get(key) ?? return Err(TaskError.NotFound)
-        if invite.expires < time.today() -> return Err(TaskError.NotFound)
+        if invite.expires < time.today() { return Err(TaskError.NotFound) }
         self.members.add(Member{project: project, account: app.caller(), name: email, role: invite.role})
         self.invites.delete(key)
         Ok(ProjectCard{id: project, name: invite.project_name, open_tasks: 0})
@@ -1401,7 +1411,7 @@ Crew: struct {
     #App.SignedIn
     set_role: fn(self, project: ProjectID, account: auth.AccountID, role: Role) -[DB.Read, DB.Write]> Member TaskError! {
         found: self.members.get(MemberKey{project: project, account: account}) ?? return Err(TaskError.NotFound)
-        if found.role == Role.Owner && role != Role.Owner -> self.keep_an_owner(project)
+        if found.role == Role.Owner && role != Role.Owner { self.keep_an_owner(project) }
         Ok(self.members.put(Member{project: project, account: account, name: found.name, role: role}))
     }
 
@@ -1413,7 +1423,7 @@ Crew: struct {
     #App.SignedIn
     remove_member: fn(self, project: ProjectID, account: auth.AccountID) -[DB.Read, DB.Write]> Member TaskError! {
         found: self.members.get(MemberKey{project: project, account: account}) ?? return Err(TaskError.NotFound)
-        if found.role == Role.Owner -> self.keep_an_owner(project)
+        if found.role == Role.Owner { self.keep_an_owner(project) }
         self.members.delete(MemberKey{project: project, account: account})
         app.enqueue(fn() { self.unassign(project, account) })
         Ok(found)
@@ -1435,7 +1445,7 @@ Crew: struct {
     // task with the same title.
     #App.Webhook(path: "/hooks/github/:project", signature: app.Signature.GitHub, key: "webhook_secret")
     on_issue_event: fn(self, project: ProjectID, event: IssueEvent) -[DB.Read, DB.Write]> Int TaskError! {
-        if event.action != "closed" -> return Ok(0)
+        if event.action != "closed" { return Ok(0) }
         self.close_from_issue(project, event.issue.title)
     }
 
@@ -1471,7 +1481,7 @@ Crew: struct {
     tell_assignee: fn(self, id: TaskID) -[DB.Read, Net]> TaskError! {
         task: self.tasks.get(id) ?? return Ok()
         who: task.assignee ?? return Ok()
-        if !self.is_member(task.project, who) -> return Ok()
+        if !self.is_member(task.project, who) { return Ok() }
         app.notify(to: who, title: "Assigned to you", body: task.title, open: TaskView{id: task.id})
         Ok()
     }
@@ -1492,8 +1502,8 @@ Crew: struct {
     remind_due_today: fn(self) -[DB.Read, Net, Time]> TaskError! {
         today: time.today()
         loop t in self.tasks.query().filter(fn(t: Task) { due_on(t, today) }).collect() {
-            who: t.assignee ?? next
-            if !self.is_member(t.project, who) -> next
+            who: t.assignee ?? skip
+            if !self.is_member(t.project, who) { skip }
             app.notify(to: who, title: "Due today", body: t.title, open: TaskView{id: t.id})
         }
         Ok()
@@ -1503,7 +1513,7 @@ Crew: struct {
     // the project again since.
     #App.Job(retries: 5)
     unassign: fn(self, project: ProjectID, account: auth.AccountID) -[DB.Read, DB.Write]> TaskError! {
-        if self.is_member(project, account) -> return Ok()
+        if self.is_member(project, account) { return Ok() }
         loop t in self.tasks.query().filter(fn(t: Task) { t.project == project && assigned_to(t, account) }).collect() {
             self.tasks.put(Task{
                 id: t.id,
@@ -1540,18 +1550,18 @@ Crew: struct {
     // A push to a new assignee, queued in this transaction. enqueue's body is
     // one call of a job of this service: `task.id` is evaluated and encoded
     // here, and nothing else of `task` is kept.
-    priv after_assign: fn(self, task: Task, before: auth.AccountID?) Never! {
-        if task.assignee != before && task.assignee != None -> app.enqueue(fn() { self.tell_assignee(task.id) })
+    priv after_assign: fn(self, task: Task, before: auth.AccountID?) {
+        if task.assignee != before && task.assignee != None { app.enqueue(fn() { self.tell_assignee(task.id) }) }
     }
 
-    priv queue_invite: fn(self, project: ProjectID, email: String) Never! {
+    priv queue_invite: fn(self, project: ProjectID, email: String) {
         app.enqueue(fn() { self.send_invite(project, email) })
     }
 
     // A project keeps at least one owner.
     priv keep_an_owner: fn(self, project: ProjectID) -[DB.Read]> TaskError! {
         owners: self.members.query().filter(fn(m: Member) { m.project == project && m.role == Role.Owner }).count()
-        if owners < 2 -> return Err(TaskError.LastOwner)
+        if owners < 2 { return Err(TaskError.LastOwner) }
         Ok()
     }
 
@@ -1584,37 +1594,37 @@ open_crew: fn(path: String) -[DB.Read, DB.Write]> Crew TaskError! {
     })
 }
 
-task_key: fn(t: Task) -> TaskID Never! { t.id }
-task_text: fn(t: Task) -> String Never! { "{t.title} {t.notes}" }
-project_key: fn(p: Project) -> ProjectID Never! { p.id }
-member_key: fn(m: Member) -> MemberKey Never! { MemberKey{project: m.project, account: m.account} }
-invite_key: fn(i: Invite) -> InviteKey Never! { InviteKey{project: i.project, email: i.email} }
-attachment_key: fn(a: Attachment) -> app.BlobID Never! { a.blob }
+task_key: fn(t: Task) -> TaskID { t.id }
+task_text: fn(t: Task) -> String { "{t.title} {t.notes}" }
+project_key: fn(p: Project) -> ProjectID { p.id }
+member_key: fn(m: Member) -> MemberKey { MemberKey{project: m.project, account: m.account} }
+invite_key: fn(i: Invite) -> InviteKey { InviteKey{project: i.project, email: i.email} }
+attachment_key: fn(a: Attachment) -> app.BlobID { a.blob }
 
-due_on: fn(task: Task, day: time.LocalDate) -> Bool Never! {
+due_on: fn(task: Task, day: time.LocalDate) -> Bool {
     if task.due == {
         .Val(due) -> due == day && task.status != Status.Done
         .None -> false
     }
 }
 
-open_count: fn(tasks: [Task]) -> Int Never! {
+open_count: fn(tasks: [Task]) -> Int {
     count := 0
     loop t in tasks {
-        if t.status != Status.Done -> count += 1
+        if t.status != Status.Done { count += 1 }
     }
     count
 }
 
-name_of: fn(account: auth.AccountID) -> String Never! {
+name_of: fn(account: auth.AccountID) -> String {
     auth.verified_email(account) ?? "member"
 }
 
-is_open_for: fn(task: Task, account: auth.AccountID) -> Bool Never! {
+is_open_for: fn(task: Task, account: auth.AccountID) -> Bool {
     assigned_to(task, account) && task.status != Status.Done
 }
 
-assigned_to: fn(task: Task, account: auth.AccountID) -> Bool Never! {
+assigned_to: fn(task: Task, account: auth.AccountID) -> Bool {
     if task.assignee == {
         .Val(who) -> who == account
         .None -> false
@@ -1623,7 +1633,7 @@ assigned_to: fn(task: Task, account: auth.AccountID) -> Bool Never! {
 
 // A refusal of one imported row: each field path gains the row's index
 // (`tasks[3].assignee`), as the decoder's paths do.
-in_row: fn(error: TaskError, index: Int) -> TaskError Never! {
+in_row: fn(error: TaskError, index: Int) -> TaskError {
     if error == {
         .Invalid(fields) -> TaskError.Invalid(loop f in fields -> FieldError{path: "tasks[{index}].{f.path}", reason: f.reason})
         .SignedOut | .NotFound | .NotAllowed | .Conflict(_) | .BadFile(_) | .LastOwner | .Unreachable(_) | .UpdateRequired | .Storage(_) -> error
@@ -1648,9 +1658,9 @@ use {
 }
 
 // A fixed UUIDv7, as every ID is (model.jet).
-launch: fn() -> ProjectID Never! { ProjectID.from_string("0193a5e0-7c1a-7000-8000-000000000001") }
+launch: fn() -> ProjectID { ProjectID.from_string("0193a5e0-7c1a-7000-8000-000000000001") }
 
-sample: fn(status: Status, title: String) -> Task Never! {
+sample: fn(status: Status, title: String) -> Task {
     Task{id: new_task_id(), project: launch(), title: title, notes: "", status: status, assignee: None, due: None, version: 1}
 }
 
@@ -1783,18 +1793,18 @@ sample: fn(status: Status, title: String) -> Task Never! {
     })
 }
 
-add_task: fn(crew: Crew, owner: auth.AccountID) Never! {
+add_task: fn(crew: Crew, owner: auth.AccountID) {
     add_task_with_id(crew, owner, new_task_id())
 }
 
-add_task_with_id: fn(crew: Crew, owner: auth.AccountID, id: TaskID) Never! {
+add_task_with_id: fn(crew: Crew, owner: auth.AccountID, id: TaskID) {
     app.as_caller(owner, fn() {
         _: crew.create_task(id, launch(), TaskDraft{title: "Ship it", assignee: Val(app.caller())}) ?? panic("create")
     })
 }
 
 // The owner invites `member`, who accepts.
-join: fn(crew: Crew, owner: auth.AccountID, member: auth.AccountID) Never! {
+join: fn(crew: Crew, owner: auth.AccountID, member: auth.AccountID) {
     app.as_caller(owner, fn() {
         _: crew.invite(launch(), InviteDraft{email: "Bob@Example.com", role: Role.Member}) ?? panic("invite")
     })
@@ -1898,7 +1908,7 @@ join: fn(crew: Crew, owner: auth.AccountID, member: auth.AccountID) Never! {
     assert(!app.endpoints<Crew>().contains("may_attach"))
 }
 
-seed: fn(crew: Crew, owner: auth.AccountID) Never! {
+seed: fn(crew: Crew, owner: auth.AccountID) {
     crew.projects.put(Project{id: launch(), name: "Launch", webhook_secret: None, created_by: owner}) ?? panic("project")
     crew.members.put(Member{project: launch(), account: owner, name: "Ada", role: Role.Owner}) ?? panic("member")
 }
@@ -1931,7 +1941,7 @@ use {
 // in Logic/routes.jet. `.api<logic.Crew>` declares the service and its
 // address; the graph passes app.Remote<logic.Crew> to every screen that
 // takes one. Only the server entry mounts a real Crew (Web/web.jet).
-crewboard: fn() -> app.App Never! {
+crewboard: fn() -> app.App {
     app.new(title: "Crewboard")
         .theme(crew_theme())
         .api<logic.Crew>("/api", max_upload: 10000000)
@@ -1978,7 +1988,7 @@ projects: fn(crew: app.Remote<logic.Crew>, view: logic.ProjectsView) -> ui.Node 
         .Loaded(cards) -> ui.column([
             kit.heading("Your projects"),
             invitations(crew),
-            if cards.len() == 0 -> kit.empty("No projects yet. Make one, or accept an invitation.") else -> kit.list(cards, key: fn(card: logic.ProjectCard) { card.id }, row: project_row),
+            if cards.len() == 0 { kit.empty("No projects yet. Make one, or accept an invitation.") } else { kit.list(cards, key: fn(card: logic.ProjectCard) { card.id }, row: project_row) },
             new_project(crew),
         ])
     }
@@ -2065,7 +2075,7 @@ board: fn(crew: app.Remote<logic.Crew>, view: logic.BoardView) -> ui.Node {
             ui.row([
                 kit.heading(ui.verbatim(data.project.name)),
                 kit.search_field(view.q, label: "Filter tasks", on_change: fn(q: String) { app.replace(logic.BoardView{project: view.project, q: q}) }),
-                if logic.can_edit(data.role) -> kit.link_button("New task", to: logic.NewTask{project: view.project}) else -> ui.empty(),
+                if logic.can_edit(data.role) { kit.link_button("New task", to: logic.NewTask{project: view.project}) } else { ui.empty() },
             ]),
             // Three columns side by side; one column with a picker when narrow.
             ui.by_width(
@@ -2073,7 +2083,7 @@ board: fn(crew: app.Remote<logic.Crew>, view: logic.BoardView) -> ui.Node {
                 regular: wide_board(crew, data, view.q),
             ),
             members_panel(crew, data),
-            if data.role == logic.Role.Owner -> ui.column([invite_form(crew, view.project), webhook_key(crew, view.project)]) else -> ui.empty(),
+            if data.role == logic.Role.Owner { ui.column([invite_form(crew, view.project), webhook_key(crew, view.project)]) } else { ui.empty() },
         ])
     }
 }
@@ -2109,14 +2119,14 @@ card: fn(crew: app.Remote<logic.Crew>, role: logic.Role, task: logic.Task) -> ui
     ui.column([
         kit.link(logic.TaskView{id: task.id}, ui.text(ui.verbatim(task.title))),
         due_line(task),
-        if logic.can_move(role, task.status, next) -> kit.button("Move to {logic.status_label(next)}", on_click: fn() { _: crew.move_task(task.id, task.version, next) }) else -> ui.empty(),
+        if logic.can_move(role, task.status, next) { kit.button("Move to {logic.status_label(next)}", on_click: fn() { _: crew.move_task(task.id, task.version, next) }) } else { ui.empty() },
     ], style: ui.style(card_style))
 }
 
 due_line: fn(task: logic.Task) -> ui.Node {
     if task.due == {
         .None -> ui.empty()
-        .Val(day) -> ui.text(ui.date(day, .Short), style: if day < ui.today() && task.status != logic.Status.Done -> ui.style(overdue_style) else -> ui.style(muted_style))
+        .Val(day) -> ui.text(ui.date(day, .Short), style: if day < ui.today() && task.status != logic.Status.Done { ui.style(overdue_style) } else { ui.style(muted_style) })
     }
 }
 ```
@@ -2153,12 +2163,12 @@ member_row: fn(crew: app.Remote<logic.Crew>, role: logic.Role, m: logic.Member) 
     ui.row([
         ui.text(ui.verbatim(m.name)),
         ui.text(role_label(m.role)),
-        if role == logic.Role.Owner -> owner_tools(crew, m) else -> ui.empty(),
+        if role == logic.Role.Owner { owner_tools(crew, m) } else { ui.empty() },
     ])
 }
 
 owner_tools: fn(crew: app.Remote<logic.Crew>, m: logic.Member) -> ui.Node {
-    next: if m.role == logic.Role.Owner -> logic.Role.Member else -> logic.Role.Owner
+    next: if m.role == logic.Role.Owner { logic.Role.Member } else { logic.Role.Owner }
     ui.row([
         kit.button("Make {role_label(next)}", on_click: fn() { _: crew.set_role(m.project, m.account, next) }),
         kit.button("Remove", on_click: fn() { _: crew.remove_member(m.project, m.account) }),
@@ -2194,7 +2204,7 @@ webhook_key: fn(crew: app.Remote<logic.Crew>, project: logic.ProjectID) -> ui.No
     text: shown.get()
     ui.column([
         kit.button("New webhook key", on_click: fn() { make_key(crew, project, shown) }),
-        if text == "" -> ui.empty() else -> ui.text(ui.verbatim(text)),
+        if text == "" { ui.empty() } else { ui.text(ui.verbatim(text)) },
     ])
 }
 
@@ -2204,7 +2214,7 @@ make_key: fn(crew: app.Remote<logic.Crew>, project: logic.ProjectID, shown: ui.L
     Ok()
 }
 
-role_label: fn(role: logic.Role) -> String Never! {
+role_label: fn(role: logic.Role) -> String {
     if role == {
         .Owner -> "Owner"
         .Member -> "Member"
@@ -2239,7 +2249,7 @@ task_detail: fn(crew: app.Remote<logic.Crew>, view: logic.TaskView) -> ui.Node {
         .Idle | .Loading -> kit.spinner()
         .Failed(error) -> failed(error)
         .Loaded(page) -> ui.column([
-            if logic.can_edit(page.role) -> editor(crew, page) else -> read_only(page.task),
+            if logic.can_edit(page.role) { editor(crew, page) } else { read_only(page.task) },
             attachments(crew, page),
             viewing(crew, view.id),
         ])
@@ -2275,7 +2285,7 @@ editor: fn(crew: app.Remote<logic.Crew>, page: logic.TaskPage) -> ui.Node {
 attachments: fn(crew: app.Remote<logic.Crew>, page: logic.TaskPage) -> ui.Node {
     ui.column([
         kit.list(page.attachments, key: fn(a: logic.Attachment) { a.blob }, row: fn(a: logic.Attachment) { kit.download(app.blob_url(a.blob), label: a.name) }),
-        if logic.can_edit(page.role) -> attach_button(crew, page.task.id) else -> ui.empty(),
+        if logic.can_edit(page.role) { attach_button(crew, page.task.id) } else { ui.empty() },
     ])
 }
 
@@ -2287,7 +2297,7 @@ attach_button: fn(crew: app.Remote<logic.Crew>, id: logic.TaskID) -> ui.Node {
 // the line's place, quietly: the rest of the screen still works.
 viewing: fn(crew: app.Remote<logic.Crew>, id: logic.TaskID) -> ui.Node {
     if app.state(app.live(fn() { crew.viewers(id) })) == {
-        .Loaded(others) -> if others.len() > 1 -> ui.text("{others.len() - 1} others have this task open", one: "1 other has this task open", plural: others.len() - 1) else -> ui.empty()
+        .Loaded(others) -> if others.len() > 1 { ui.text("{others.len() - 1} others have this task open", one: "1 other has this task open", plural: others.len() - 1) } else { ui.empty() }
         .Failed(_) -> ui.text("Couldn't load who else is here.", style: ui.style(muted_style))
         .Idle | .Loading -> ui.empty()
     }
@@ -2351,7 +2361,7 @@ use {
 search: fn(crew: app.Remote<logic.Crew>, view: logic.SearchView) -> ui.Node {
     ui.column([
         kit.search_field(view.q, label: "Search tasks", debounce: 200ms, on_change: fn(q: String) { app.replace(logic.SearchView{q: q}) }),
-        if view.q.trim().len() < 2 -> kit.empty("Type at least two letters.") else -> results(crew, view.q),
+        if view.q.trim().len() < 2 { kit.empty("Type at least two letters.") } else { results(crew, view.q) },
     ])
 }
 
@@ -2359,7 +2369,7 @@ results: fn(crew: app.Remote<logic.Crew>, q: String) -> ui.Node {
     if app.state(app.live(fn() { crew.search(q) })) == {
         .Idle | .Loading -> kit.spinner()
         .Failed(error) -> failed(error)
-        .Loaded(found) -> if found.len() == 0 -> kit.empty("No tasks match.") else -> task_list(found)
+        .Loaded(found) -> if found.len() == 0 { kit.empty("No tasks match.") } else { task_list(found) }
     }
 }
 
@@ -2388,7 +2398,7 @@ mine: fn(crew: app.Remote<logic.Crew>, view: logic.MineView) -> ui.Node {
     if app.state(app.live(fn() { crew.mine() })) == {
         .Idle | .Loading -> kit.spinner()
         .Failed(error) -> failed(error)
-        .Loaded(tasks) -> if tasks.len() == 0 -> kit.empty("Nothing assigned to you.") else -> kit.list(tasks, key: fn(t: logic.Task) { t.id }, row: fn(t: logic.Task) { mine_row(crew, t) })
+        .Loaded(tasks) -> if tasks.len() == 0 { kit.empty("Nothing assigned to you.") } else { kit.list(tasks, key: fn(t: logic.Task) { t.id }, row: fn(t: logic.Task) { mine_row(crew, t) }) }
     }
 }
 
@@ -2589,15 +2599,19 @@ ExportError: enum {
     Disk(String),
 }
 
-impl logic.TaskError -> ExportError {
-    ExportError.Board(self)
+impl ExportError.From(logic.TaskError) {
+    from: fn(error: logic.TaskError) -> ExportError {
+        ExportError.Board(error)
+    }
 }
 
 // A failed export shows its notice by the menu bar; it never stops the app.
-impl ExportError -> app.Notice {
-    if self == {
-        .Disk(why) -> app.Notice{text: why}
-        .Board(_) -> app.Notice{text: "Couldn't load the board. Try again.", retry: true}
+impl app.Notice.From(ExportError) {
+    from: fn(error: ExportError) -> app.Notice {
+        if error == {
+            .Disk(why) -> app.Notice{text: why}
+            .Board(_) -> app.Notice{text: "Couldn't load the board. Try again.", retry: true}
+        }
     }
 }
 
@@ -2774,7 +2788,7 @@ the round-two review.
 | A generic type taken from an annotated closure parameter (r3) | `ui.drop_zone(..., on_drop: fn(task: logic.Task) {...})` gives `Jet.UninferableTypeArgument` | #6819 c4 |
 | A closure ending in a call that returns nothing, where `fn() -> R E!` is expected | `Jet.UninferableTypeArgument` for `R` | #6819 c5 |
 | A clean `validate` block (r3) | L0530 `Jet.RedundantFinalReturn` fires on `validate {` | #6819 c6 |
-| An error conversion declared in a dependency (r3) | the seed does not find `impl TaskError -> app.Notice` from `Screens` | #6819 c7 |
+| An error conversion declared in a dependency (r3) | the seed does not find `impl app.Notice.From(TaskError)` from `Screens` | #6819 c7 |
 | Policy write semantics and a creator rule (r4) | `db.Op`; an update judged on both rows; a policy's reads see the transaction's earlier writes but not the write being judged; the creator rule tied to `created_by` (r5) | #3709 c22 |
 | Removing members and changing roles (r4) | the last owner, live queries, assignments and System jobs after a removal | #6826 |
 | A webhook key an owner can set (r4) | `app.random_key`; `None` means 401 | #6820 |
@@ -3221,7 +3235,7 @@ use {
     logic
 }
 
-leak: fn(project: logic.Project) Never! {
+leak: fn(project: logic.Project) {
     print("key {project.webhook_secret}")
 }
 ```
@@ -3371,7 +3385,7 @@ use {
 // app.pending() is always 0.
 waiting: fn() -> ui.Node {
     n: app.pending()
-    if n == 0 -> ui.empty() else -> ui.text("{n} changes waiting to send", one: "1 change waiting to send", plural: n)
+    if n == 0 { ui.empty() } else { ui.text("{n} changes waiting to send", one: "1 change waiting to send", plural: n) }
 }
 ```
 
@@ -3668,7 +3682,7 @@ use {
 // lists the caller's projects and is rebuilt when that list changes. If the
 // list can't load, the tray keeps its last menu and adds a disabled first
 // item with the notice's text.
-with_tray: fn(graph: app.App) -> app.App Never! {
+with_tray: fn(graph: app.App) -> app.App {
     graph.with(native.tray(native.Symbol.Crewboard, tray_menu))
 }
 
@@ -3751,7 +3765,7 @@ use {
 // (Crew.remind_due_today), so they reach every device, the web too. A
 // browser runs nothing for a closed page, so native.background in a graph
 // built for the web output is a compile error.
-with_refresh: fn(graph: app.App) -> app.App Never! {
+with_refresh: fn(graph: app.App) -> app.App {
     graph.with(native.background(every: 30min, run: refresh_mine))
 }
 
@@ -3795,15 +3809,19 @@ ImportError: enum {
     Board(logic.TaskError),
 }
 
-impl logic.TaskError -> ImportError {
-    ImportError.Board(self)
+impl ImportError.From(logic.TaskError) {
+    from: fn(error: logic.TaskError) -> ImportError {
+        ImportError.Board(error)
+    }
 }
 
-impl ImportError -> app.Notice {
-    if self == {
-        .Unreadable(name) -> app.Notice{text: "Couldn't read {name}."}
-        .BadRows -> app.Notice{text: "That file needs title and notes columns."}
-        .Board(_) -> app.Notice{text: "Couldn't import the tasks. Try again.", retry: true}
+impl app.Notice.From(ImportError) {
+    from: fn(error: ImportError) -> app.Notice {
+        if error == {
+            .Unreadable(name) -> app.Notice{text: "Couldn't read {name}."}
+            .BadRows -> app.Notice{text: "That file needs title and notes columns."}
+            .Board(_) -> app.Notice{text: "Couldn't import the tasks. Try again.", retry: true}
+        }
     }
 }
 
@@ -3832,9 +3850,9 @@ import_file: fn(crew: app.Remote<logic.Crew>, project: logic.ProjectID, file: na
 // shows it as text (section 4.15). The import takes that one apostrophe off,
 // so an exported board imports as it was. The cost: a title that really
 // began with an apostrophe before one of those characters loses it.
-unescape: fn(cell: String) -> String Never! {
+unescape: fn(cell: String) -> String {
     loop lead in ["'=", "'+", "'-", "'@", "'\t", "'\r"] {
-        if cell.starts_with(lead) -> return String.from_bytes(cell.bytes().slice(1, cell.bytes().len())) ?? cell.copy()
+        if cell.starts_with(lead) { return String.from_bytes(cell.bytes().slice(1, cell.bytes().len())) !! cell.copy() }
     }
     cell.copy()
 }
@@ -3913,7 +3931,7 @@ use {
 // Desktop: crewboard://tasks/<id> does the same through a registered scheme.
 // The desktop app runs once per account: a second launch hands its address
 // to the running app, which opens it in a window, and then exits.
-with_scheme: fn(graph: app.App) -> app.App Never! {
+with_scheme: fn(graph: app.App) -> app.App {
     graph.with(native.url_scheme("crewboard"))
 }
 ```
@@ -4051,7 +4069,7 @@ comment_box: fn(task: logic.Task) -> ui.Node {
 // Live queries resubscribe and the offline queue sends on resume with no
 // code. An app that needs more registers it. A failed on_resume shows its
 // notice at the top of the window that came back.
-with_resume: fn(graph: app.App) -> app.App Never! {
+with_resume: fn(graph: app.App) -> app.App {
     graph.with(native.lifecycle(on_resume: check_session))
 }
 
@@ -4097,7 +4115,7 @@ landing: fn(view: LandingView) -> ui.Node {
     ])
 }
 
-landing_head: fn(view: LandingView) -> app.Head Never! {
+landing_head: fn(view: LandingView) -> app.Head {
     app.Head{
         title: "Crewboard: a task board for small teams",
         description: "Plan work in three columns. Works offline on the desktop and phones.",
@@ -4105,11 +4123,11 @@ landing_head: fn(view: LandingView) -> app.Head Never! {
     }
 }
 
-public_pages: fn() -> [LandingView] Never! {
+public_pages: fn() -> [LandingView] {
     [LandingView{}]
 }
 
-with_landing: fn(graph: app.App) -> app.App Never! {
+with_landing: fn(graph: app.App) -> app.App {
     graph
         .screen("/welcome", landing)
         .head(landing_head)
@@ -4139,7 +4157,7 @@ use {
 // Install: the web output writes the manifest, the icons and a service
 // worker. The worker caches the app shell and the hashed assets, and holds
 // the offline queue when the graph sets .offline(.Queue).
-with_web_delivery: fn(graph: app.App) -> app.App Never! {
+with_web_delivery: fn(graph: app.App) -> app.App {
     graph
         .stream(after: 50ms)
         .installable(name: "Crewboard", icon: "brand/icon.png", color: 0x2a5bd7)
@@ -4279,11 +4297,11 @@ CrewTheme: struct {
     radius: ui.Space,
 }
 
-crew_theme: fn() -> ui.Theme<CrewTheme> Never! {
+crew_theme: fn() -> ui.Theme<CrewTheme> {
     ui.theme(crew_tokens())
 }
 
-crew_tokens: fn() -> CrewTheme Never! {
+crew_tokens: fn() -> CrewTheme {
     CrewTheme{
         accent: ui.paint(light: ui.rgb(0x2a5bd7), dark: ui.rgb(0x7aa2ff)),
         surface: ui.paint(light: ui.rgb(0xf3f4f6), dark: ui.rgb(0x15171c)),
@@ -4300,7 +4318,7 @@ crew_tokens: fn() -> CrewTheme Never! {
 // A style is a plain function from the tokens to a Style; a node takes it
 // as `style: ui.style(card_style)`. Each field is set at most once in a
 // literal, so a value has no internal cascade to resolve.
-column_style: fn(t: CrewTheme) -> ui.Style Never! {
+column_style: fn(t: CrewTheme) -> ui.Style {
     ui.Style{
         background: t.surface,
         padding: t.gap,
@@ -4310,7 +4328,7 @@ column_style: fn(t: CrewTheme) -> ui.Style Never! {
     }
 }
 
-card_style: fn(t: CrewTheme) -> ui.Style Never! {
+card_style: fn(t: CrewTheme) -> ui.Style {
     ui.Style{
         background: t.card,
         padding: t.gap,
@@ -4323,11 +4341,11 @@ card_style: fn(t: CrewTheme) -> ui.Style Never! {
     }
 }
 
-overdue_style: fn(t: CrewTheme) -> ui.Style Never! {
+overdue_style: fn(t: CrewTheme) -> ui.Style {
     ui.Style{text_color: t.danger}
 }
 
-muted_style: fn(t: CrewTheme) -> ui.Style Never! {
+muted_style: fn(t: CrewTheme) -> ui.Style {
     ui.Style{text_color: t.muted, text: ui.TextStyle.Caption}
 }
 ```
@@ -4397,7 +4415,7 @@ card_b: fn(crew: app.Remote<logic.Crew>, role: logic.Role, task: logic.Task) -> 
     ui.column([
         kit.link(logic.TaskView{id: task.id}, ui.text(ui.verbatim(task.title))),
         due_b(task, t),
-        if logic.can_move(role, task.status, next) -> kit.button("Move to {logic.status_label(next)}", on_click: fn() { _: crew.move_task(task.id, task.version, next) }) else -> ui.empty(),
+        if logic.can_move(role, task.status, next) { kit.button("Move to {logic.status_label(next)}", on_click: fn() { _: crew.move_task(task.id, task.version, next) }) } else { ui.empty() },
     ], gap: t.gap)
         .padding(t.gap)
         .background(t.card)
@@ -4412,7 +4430,7 @@ due_b: fn(task: logic.Task, t: screens.CrewTheme) -> ui.Node {
     late: day < ui.today() && task.status != logic.Status.Done
     ui.text(ui.date(day, .Short))
         .text_style(ui.TextStyle.Caption)
-        .foreground(if late -> t.danger else -> t.muted)
+        .foreground(if late { t.danger } else { t.muted })
 }
 ```
 
@@ -4435,7 +4453,7 @@ use {
 // sheet.class("name") an error when the sheet has no such class. Braces are
 // doubled because `{` starts an interpolation in a Jet string. The layout
 // switch is a container query, as in plain CSS.
-board_sheet: fn() -> ui.Sheet Never! {
+board_sheet: fn() -> ui.Sheet {
     ui.sheet("""
         .board {{ container-type: inline-size; }}
         .columns {{ display: flex; gap: 12px; }}
@@ -4481,7 +4499,7 @@ column_c: fn(crew: app.Remote<logic.Crew>, data: logic.Board, q: String, status:
         kit.heading(logic.status_label(status), level: 3),
         kit.list(tasks, key: fn(task: logic.Task) { task.id }, row: fn(task: logic.Task) { card_c(crew, data.role, task, sheet) }),
     ]).class(sheet.class("column"))
-    if status == shown -> node.class(sheet.class("shown")) else -> node
+    if status == shown { node.class(sheet.class("shown")) } else { node }
 }
 
 card_c: fn(crew: app.Remote<logic.Crew>, role: logic.Role, task: logic.Task, sheet: ui.Sheet) -> ui.Node {
@@ -4489,14 +4507,14 @@ card_c: fn(crew: app.Remote<logic.Crew>, role: logic.Role, task: logic.Task, she
     ui.column([
         kit.link(logic.TaskView{id: task.id}, ui.text(ui.verbatim(task.title))),
         due_c(task, sheet),
-        if logic.can_move(role, task.status, next) -> kit.button("Move to {logic.status_label(next)}", on_click: fn() { _: crew.move_task(task.id, task.version, next) }) else -> ui.empty(),
+        if logic.can_move(role, task.status, next) { kit.button("Move to {logic.status_label(next)}", on_click: fn() { _: crew.move_task(task.id, task.version, next) }) } else { ui.empty() },
     ]).class(sheet.class("card"))
 }
 
 due_c: fn(task: logic.Task, sheet: ui.Sheet) -> ui.Node {
     day: task.due ?? return ui.empty()
     late: day < ui.today() && task.status != logic.Status.Done
-    ui.text(ui.date(day, .Short)).class(sheet.class(if late -> "due-late" else -> "due"))
+    ui.text(ui.date(day, .Short)).class(sheet.class(if late { "due-late" } else { "due" }))
 }
 ```
 
@@ -4851,7 +4869,7 @@ system_theme: fn() -> ui.Theme<screens.CrewTheme> {
 
 // Motion: a card eases its shadow over 150 ms. When the person asks for
 // reduced motion, every motion becomes an instant change.
-moving_card_style: fn(t: screens.CrewTheme) -> ui.Style Never! {
+moving_card_style: fn(t: screens.CrewTheme) -> ui.Style {
     ui.Style{
         background: t.card,
         shadow: ui.Shadow.Low,
@@ -5420,7 +5438,7 @@ names the criterion that lets the file switch.
 | Live queries, every screen | `app.live(fn() { crew.board(view.project) })` | the same; the closure is the target form, keyed by its one call (4.6) | — |
 | Jobs | `app.enqueue(fn() { self.tell_assignee(task.id) })` | the same; the body is one job call with codable arguments (4.14) | — |
 | Form fields | `f.text(f.title, ...)` in the file; the checked copy uses `f.text(kit.field("title"), ...)` (TR5) | `f.title`, a field derived per struct field | #6821 |
-| Handler errors | the stubs type a handler `fn() app.Notice!`; the checked copy widens it to `fn() E!` (TR6), because the seed does not find `impl TaskError -> app.Notice` from another package | `fn() app.Notice!` as written | #6819 c7 |
+| Handler errors | the stubs type a handler `fn() app.Notice!`; the checked copy widens it to `fn() E!` (TR6), because the seed does not find `impl app.Notice.From(TaskError)` from another package | `fn() app.Notice!` as written | #6819 c7 |
 | Drop zones | `ui.drop_zone(body, label:, on_drop: fn(task: logic.Task) {...})`, refused today (A.4) | the same, with `V` taken from the closure | #6819 c4 |
 | Styles | `ui.style(card_style)` with a named function | the same, or an inline closure `ui.style(fn(t: CrewTheme) {...})` | #6819 c4 |
 | Handlers that end in a call returning nothing | the handler type is `fn() E!` | `fn() -> R E!` where needed | #6819 c5 |
@@ -5725,7 +5743,7 @@ Live: struct<T, E> {
 }
 
 // How a remote call failed. Every client call can fail this way, so a
-// service's error type declares `impl app.CallError -> E`.
+// service's error type declares `impl E.From(app.CallError)`.
 #Error
 CallError: enum {
     // No answer: offline past the queue, timed out, or the server is down.
@@ -5824,102 +5842,102 @@ Blobs: struct {
     keep: fn(self, file: Upload, allow: [Media]) -[FS.Write]> Blob BlobError! { panic("stub") }
 }
 
-blobs: fn(name: String) -> Blobs Never! { Blobs{name: name} }
+blobs: fn(name: String) -> Blobs { Blobs{name: name} }
 
 // The address a client downloads a blob from. The download runs the read
 // policy of the row that holds the BlobID.
-blob_url: fn(id: BlobID) -> String Never! { panic("stub") }
+blob_url: fn(id: BlobID) -> String { panic("stub") }
 
 // Server: an outgoing mail transport (section 4.14).
 Mail: struct {
     url: String,
 }
 
-smtp: fn(url_env: String) -> Mail Never! { Mail{url: url_env} }
+smtp: fn(url_env: String) -> Mail { Mail{url: url_env} }
 
 App: struct {
     title: String,
 
-    theme: fn<T>(self, theme: T) -> App Never! { App{title: self.title} }
-    api: fn<S>(self, path: String, max_upload: Int{1000000}) -> App Never! { App{title: self.title} }
-    sign_in: fn<V>(self, view: V) -> App Never! { App{title: self.title} }
-    screen: fn<F>(self, path: String, view: F, signed_in: Bool{false}) -> App Never! { App{title: self.title} }
-    head: fn<F>(self, build: F) -> App Never! { App{title: self.title} }
-    cache: fn<V>(self, policy: CachePolicy) -> App Never! { App{title: self.title} }
-    sitemap: fn<F>(self, list: F) -> App Never! { App{title: self.title} }
-    stream: fn(self, after: Duration) -> App Never! { App{title: self.title} }
-    installable: fn(self, name: String, icon: String, color: Int) -> App Never! { App{title: self.title} }
-    error: fn<F>(self, view: F) -> App Never! { App{title: self.title} }
-    not_found: fn<F>(self, view: F) -> App Never! { App{title: self.title} }
-    mount: fn<S>(self, service: S) -> App Never! { App{title: self.title} }
-    accounts: fn<A>(self, store: A) -> App Never! { App{title: self.title} }
-    mail: fn(self, transport: Mail, from: String) -> App Never! { App{title: self.title} }
-    get: fn<R>(self, path: String, handler: fn() -> R) -> App Never! { App{title: self.title} }
-    offline: fn(self, mode: Offline) -> App Never! { App{title: self.title} }
-    window: fn(self, width: Int, height: Int) -> App Never! { App{title: self.title} }
-    open_in_window: fn<V>(self) -> App Never! { App{title: self.title} }
-    with: fn(self, plugin: Plugin) -> App Never! { App{title: self.title} }
-    serve: fn(self) Never! { panic("stub") }
+    theme: fn<T>(self, theme: T) -> App { App{title: self.title} }
+    api: fn<S>(self, path: String, max_upload: Int{1000000}) -> App { App{title: self.title} }
+    sign_in: fn<V>(self, view: V) -> App { App{title: self.title} }
+    screen: fn<F>(self, path: String, view: F, signed_in: Bool{false}) -> App { App{title: self.title} }
+    head: fn<F>(self, build: F) -> App { App{title: self.title} }
+    cache: fn<V>(self, policy: CachePolicy) -> App { App{title: self.title} }
+    sitemap: fn<F>(self, list: F) -> App { App{title: self.title} }
+    stream: fn(self, after: Duration) -> App { App{title: self.title} }
+    installable: fn(self, name: String, icon: String, color: Int) -> App { App{title: self.title} }
+    error: fn<F>(self, view: F) -> App { App{title: self.title} }
+    not_found: fn<F>(self, view: F) -> App { App{title: self.title} }
+    mount: fn<S>(self, service: S) -> App { App{title: self.title} }
+    accounts: fn<A>(self, store: A) -> App { App{title: self.title} }
+    mail: fn(self, transport: Mail, from: String) -> App { App{title: self.title} }
+    get: fn<R>(self, path: String, handler: fn() -> R) -> App { App{title: self.title} }
+    offline: fn(self, mode: Offline) -> App { App{title: self.title} }
+    window: fn(self, width: Int, height: Int) -> App { App{title: self.title} }
+    open_in_window: fn<V>(self) -> App { App{title: self.title} }
+    with: fn(self, plugin: Plugin) -> App { App{title: self.title} }
+    serve: fn(self) { panic("stub") }
 }
 
-new: fn(title: String) -> App Never! { App{title: title} }
+new: fn(title: String) -> App { App{title: title} }
 
 // A live query. The closure's body must be one call of an endpoint of an
 // app.Remote<S> with #Codable arguments, or a compile error; the subscription,
 // the device cache and #3709's sharing are keyed by that method and those
 // arguments.
-live: fn<T, E>(query: fn() -> T E!) -> Live<T, E> Never! { panic("stub") }
+live: fn<T, E>(query: fn() -> T E!) -> Live<T, E> { panic("stub") }
 
-state: fn<T, E>(binding: Live<T, E>) -> Loadable<T, E> Never! { panic("stub") }
+state: fn<T, E>(binding: Live<T, E>) -> Loadable<T, E> { panic("stub") }
 
 // The signed-in caller. Sema proves that every path to this call starts at
 // an #App.SignedIn endpoint or a test's `as_caller`; any other path is a
 // compile error that names it.
-caller: fn() -> auth.AccountID Never! { panic("stub") }
+caller: fn() -> auth.AccountID { panic("stub") }
 
 // For #App.Public methods: the caller if there is a session.
-maybe_caller: fn() -> auth.AccountID? Never! { panic("stub") }
+maybe_caller: fn() -> auth.AccountID? { panic("stub") }
 
 // A refusal that names a field of a decoded argument, from a rule that needs
 // the database. The form shows it beside the field, as it shows a `validate`
 // failure.
-field_error: fn(at: String, reason: String) -> FieldError Never! { FieldError{path: at, reason: reason} }
+field_error: fn(at: String, reason: String) -> FieldError { FieldError{path: at, reason: reason} }
 
 // A fresh UUIDv7, made where it is called: client IDs for offline creates.
-new_id: fn() -> String Never! { panic("stub") }
+new_id: fn() -> String { panic("stub") }
 
 // Server-only: 256 bits from the operating system's random source, as 64 hex
 // digits. A key for signatures, never an ID.
-random_key: fn() -[Rand]> String Never! { panic("stub") }
+random_key: fn() -[Rand]> String { panic("stub") }
 
 // Server-only: the accounts that have the screen state `key` open now and
 // whose last read of that screen's data passed its row policies. An account
 // whose read was refused or failed is not counted. A service method returns
 // it, so the method's own access rules decide who may see it.
-presence: fn<V>(key: V) -> [auth.AccountID] Never! { panic("stub") }
+presence: fn<V>(key: V) -> [auth.AccountID] { panic("stub") }
 
 // Writes the offline queue still holds.
-pending: fn() -> Int Never! { panic("stub") }
+pending: fn() -> Int { panic("stub") }
 
-go: fn<V>(view: V) Never! { panic("stub") }
+go: fn<V>(view: V) { panic("stub") }
 
-replace: fn<V>(view: V) Never! { panic("stub") }
+replace: fn<V>(view: V) { panic("stub") }
 
-go_back_or: fn<V>(view: V) Never! { panic("stub") }
+go_back_or: fn<V>(view: V) { panic("stub") }
 
-current: fn<V>() -> V? Never! { panic("stub") }
+current: fn<V>() -> V? { panic("stub") }
 
-url_of: fn<V>(view: V) -> String Never! { panic("stub") }
+url_of: fn<V>(view: V) -> String { panic("stub") }
 
 // A short message at the edge of the window; it never blocks input.
-toast: fn(message: String) Never! { panic("stub") }
+toast: fn(message: String) { panic("stub") }
 
 // Server-only: stores one job call in the current transaction (an outbox).
 // The body must be exactly one call of an #App.Job method of the same
 // service, with #Codable arguments; anything else is a compile error. The
 // arguments are evaluated and encoded here, so the outbox row holds the job's
 // name and their bytes, never a closure.
-enqueue: fn<E>(job: fn() E!) Never! { panic("stub") }
+enqueue: fn<E>(job: fn() E!) { panic("stub") }
 
 // Server-only: sends a push notification to every device the account
 // registered. `open` is the screen state a tap opens; it is a route of the
@@ -5930,19 +5948,19 @@ enqueue: fn<E>(job: fn() E!) Never! { panic("stub") }
 // Push as the `Topic` header and the notification's `tag`, so a repeated run
 // replaces each push it sent before, and two different pushes from one run
 // never replace each other.
-notify: fn<V>(to: auth.AccountID, title: String, body: String, open: V) -[Net]> Never! { panic("stub") }
+notify: fn<V>(to: auth.AccountID, title: String, body: String, open: V) -[Net]> { panic("stub") }
 
 // Server-only: sends a mail through the transport the server entry names.
 // Inside a job or a scheduled run, the mail's key, made from the run's key,
 // `to` and `link`, becomes the Message-ID, so a receiver that drops a
 // repeated Message-ID shows a repeated run's mail once.
-mail: fn<V>(to: String, subject: String, body: String, link: V) -[Net]> Never! { panic("stub") }
+mail: fn<V>(to: String, subject: String, body: String, link: V) -[Net]> { panic("stub") }
 
-test_account: fn(email: String) -> auth.AccountID Never! { panic("stub") }
+test_account: fn(email: String) -> auth.AccountID { panic("stub") }
 
-as_caller: fn(account: auth.AccountID, body: fn()) Never! { panic("stub") }
+as_caller: fn(account: auth.AccountID, body: fn()) { panic("stub") }
 
-endpoints: fn<S>() -> [String] Never! { panic("stub") }
+endpoints: fn<S>() -> [String] { panic("stub") }
 
 Reply: struct {
     status: Int,
@@ -5951,26 +5969,26 @@ Reply: struct {
 Screen: struct {
     id: Int,
 
-    press: fn(self, label: String) Never! { panic("stub") }
-    type: fn(self, label: String, text: String) Never! { panic("stub") }
-    shows: fn(self, text: String) -> Bool Never! { panic("stub") }
-    within: fn(self, label: String) -> Screen Never! { panic("stub") }
-    is: fn<V>(self, view: V) -> Bool Never! { panic("stub") }
+    press: fn(self, label: String) { panic("stub") }
+    type: fn(self, label: String, text: String) { panic("stub") }
+    shows: fn(self, text: String) -> Bool { panic("stub") }
+    within: fn(self, label: String) -> Screen { panic("stub") }
+    is: fn<V>(self, view: V) -> Bool { panic("stub") }
 }
 
 TestHost: struct {
     id: Int,
 
-    sign_up: fn(self, email: String) -> auth.AccountID Never! { panic("stub") }
-    open: fn<V>(self, view: V) -> Screen Never! { panic("stub") }
-    calls_sent: fn(self) -> Int Never! { panic("stub") }
-    raw_call: fn(self, method: String, body: String) -> Reply Never! { panic("stub") }
+    sign_up: fn(self, email: String) -> auth.AccountID { panic("stub") }
+    open: fn<V>(self, view: V) -> Screen { panic("stub") }
+    calls_sent: fn(self) -> Int { panic("stub") }
+    raw_call: fn(self, method: String, body: String) -> Reply { panic("stub") }
     // Runs the jobs the outbox holds, as the runner would after a commit.
-    run_jobs: fn(self) -> Int Never! { panic("stub") }
-    pushes_to: fn(self, account: auth.AccountID) -> Int Never! { panic("stub") }
+    run_jobs: fn(self) -> Int { panic("stub") }
+    pushes_to: fn(self, account: auth.AccountID) -> Int { panic("stub") }
 }
 
-test_host: fn(graph: App) -> TestHost Never! { panic("stub") }
+test_host: fn(graph: App) -> TestHost { panic("stub") }
 ```
 
 </details>
@@ -5994,17 +6012,17 @@ Node: struct {
     id: Int,
 
     // Option S1-B (section 6.2): modifiers return a new node.
-    padding: fn(self, value: Space) -> Node Never! { Node{id: self.id} }
-    background: fn(self, value: Paint) -> Node Never! { Node{id: self.id} }
-    corner_radius: fn(self, value: Space) -> Node Never! { Node{id: self.id} }
-    min_width: fn(self, value: Space) -> Node Never! { Node{id: self.id} }
-    shadow: fn(self, value: Shadow) -> Node Never! { Node{id: self.id} }
-    on_hover: fn(self, value: Shadow) -> Node Never! { Node{id: self.id} }
-    focus_ring: fn(self, value: Paint) -> Node Never! { Node{id: self.id} }
-    foreground: fn(self, value: Paint) -> Node Never! { Node{id: self.id} }
-    text_style: fn(self, value: TextStyle) -> Node Never! { Node{id: self.id} }
+    padding: fn(self, value: Space) -> Node { Node{id: self.id} }
+    background: fn(self, value: Paint) -> Node { Node{id: self.id} }
+    corner_radius: fn(self, value: Space) -> Node { Node{id: self.id} }
+    min_width: fn(self, value: Space) -> Node { Node{id: self.id} }
+    shadow: fn(self, value: Shadow) -> Node { Node{id: self.id} }
+    on_hover: fn(self, value: Shadow) -> Node { Node{id: self.id} }
+    focus_ring: fn(self, value: Paint) -> Node { Node{id: self.id} }
+    foreground: fn(self, value: Paint) -> Node { Node{id: self.id} }
+    text_style: fn(self, value: TextStyle) -> Node { Node{id: self.id} }
     // Option S1-C (section 6.2): a scoped class from a checked stylesheet.
-    class: fn(self, value: Class) -> Node Never! { Node{id: self.id} }
+    class: fn(self, value: Class) -> Node { Node{id: self.id} }
 }
 
 Color: struct {
@@ -6110,8 +6128,8 @@ Theme: struct<T> {
 Local: struct<T> {
     value: T,
 
-    get: fn(self) -> T Never! { self.value }
-    set: fn(self, value: T) Never! { panic("stub") }
+    get: fn(self) -> T { self.value }
+    set: fn(self, value: T) { panic("stub") }
 }
 
 DateStyle: enum {
@@ -6130,65 +6148,65 @@ Class: struct {
 Sheet: struct {
     id: Int,
 
-    class: fn(self, name: String) -> Class Never! { Class{name: name} }
+    class: fn(self, name: String) -> Class { Class{name: name} }
 }
 
 // Themes. accent and radius are D-THEME2's typed overrides; `tokens` is the
 // app's own token struct; `preset` swaps in a system-like look.
-theme: fn<T>(tokens: T, accent: Paint?{None}, radius: Space?{None}, font: Font?{None}, preset: Preset?{None}) -> Theme<T> Never! { Theme<T>{tokens: tokens} }
-rgb: fn(value: Int) -> Color Never! { Color{rgb: value} }
-paint: fn(light: Color, dark: Color, contrast_light: Color?{None}, contrast_dark: Color?{None}) -> Paint Never! { Paint{light: light, dark: dark, contrast_light: contrast_light, contrast_dark: contrast_dark} }
-px: fn(value: Int) -> Space Never! { Space{points: value} }
-at_least: fn(value: Space) -> Size Never! { Size{min: value} }
-outline: fn(paint: Paint, width: Space) -> Outline Never! { Outline{paint: paint, width: width} }
-ease: fn(duration: Duration) -> Motion Never! { Motion{duration: duration} }
-states: fn(hover: Style?{None}, pressed: Style?{None}, focused: Style?{None}, disabled: Style?{None}) -> States Never! { States{hover: hover, pressed: pressed, focused: focused, disabled: disabled} }
-asset: fn(path: String) -> Asset Never! { Asset{path: path} }
-font: fn(family: String, files: [Asset]) -> Font Never! { Font{family: family} }
+theme: fn<T>(tokens: T, accent: Paint?{None}, radius: Space?{None}, font: Font?{None}, preset: Preset?{None}) -> Theme<T> { Theme<T>{tokens: tokens} }
+rgb: fn(value: Int) -> Color { Color{rgb: value} }
+paint: fn(light: Color, dark: Color, contrast_light: Color?{None}, contrast_dark: Color?{None}) -> Paint { Paint{light: light, dark: dark, contrast_light: contrast_light, contrast_dark: contrast_dark} }
+px: fn(value: Int) -> Space { Space{points: value} }
+at_least: fn(value: Space) -> Size { Size{min: value} }
+outline: fn(paint: Paint, width: Space) -> Outline { Outline{paint: paint, width: width} }
+ease: fn(duration: Duration) -> Motion { Motion{duration: duration} }
+states: fn(hover: Style?{None}, pressed: Style?{None}, focused: Style?{None}, disabled: Style?{None}) -> States { States{hover: hover, pressed: pressed, focused: focused, disabled: disabled} }
+asset: fn(path: String) -> Asset { Asset{path: path} }
+font: fn(family: String, files: [Asset]) -> Font { Font{family: family} }
 
 // A style is a function from the theme tokens to a Style. The graph knows
 // its theme type T, so a style or a with_theme subtree that asks for other
 // tokens is a compile error (#6817).
-style: fn<T>(build: fn(T) -> Style) -> Styled Never! { panic("stub") }
+style: fn<T>(build: fn(T) -> Style) -> Styled { panic("stub") }
 // A subtree drawn with other tokens. Everything it does not set is inherited.
-with_theme: fn<T>(theme: Theme<T>, body: Node) -> Node Never! { panic("stub") }
+with_theme: fn<T>(theme: Theme<T>, body: Node) -> Node { panic("stub") }
 // S1-B: the current theme's tokens.
-tokens: fn<T>() -> T Never! { panic("stub") }
+tokens: fn<T>() -> T { panic("stub") }
 // S1-C: one stylesheet per file; class names are checked against it.
-sheet: fn(css: String) -> Sheet Never! { panic("stub") }
+sheet: fn(css: String) -> Sheet { panic("stub") }
 
 // Text (D-I18N1=A).
-text: fn(text: String, one: String?{None}, plural: Int?{None}, style: Styled?{None}) -> Node Never! { panic("stub") }
-verbatim: fn(value: String) -> String Never! { value.copy() }
-date: fn(day: time.LocalDate, style: DateStyle) -> String Never! { panic("stub") }
-today: fn() -> time.LocalDate Never! { panic("stub") }
+text: fn(text: String, one: String?{None}, plural: Int?{None}, style: Styled?{None}) -> Node { panic("stub") }
+verbatim: fn(value: String) -> String { value.copy() }
+date: fn(day: time.LocalDate, style: DateStyle) -> String { panic("stub") }
+today: fn() -> time.LocalDate { panic("stub") }
 
 // Layout (D-LAYOUT2=A).
-column: fn(children: [Node], gap: Space?{None}, align: Align?{None}, style: Styled?{None}) -> Node Never! { panic("stub") }
-row: fn(children: [Node], gap: Space?{None}, align: Align?{None}, style: Styled?{None}) -> Node Never! { panic("stub") }
-grid: fn(children: [Node], columns: Int, gap: Space?{None}, style: Styled?{None}) -> Node Never! { panic("stub") }
-spacer: fn() -> Node Never! { panic("stub") }
-empty: fn() -> Node Never! { panic("stub") }
-by_width: fn(compact: Node, regular: Node, wide: Node?{None}) -> Node Never! { panic("stub") }
+column: fn(children: [Node], gap: Space?{None}, align: Align?{None}, style: Styled?{None}) -> Node { panic("stub") }
+row: fn(children: [Node], gap: Space?{None}, align: Align?{None}, style: Styled?{None}) -> Node { panic("stub") }
+grid: fn(children: [Node], columns: Int, gap: Space?{None}, style: Styled?{None}) -> Node { panic("stub") }
+spacer: fn() -> Node { panic("stub") }
+empty: fn() -> Node { panic("stub") }
+by_width: fn(compact: Node, regular: Node, wide: Node?{None}) -> Node { panic("stub") }
 // A scroll container. A sticky child stays at the edge while the rest scrolls.
-scroll: fn(body: Node, sticky: Node?{None}) -> Node Never! { panic("stub") }
-image: fn(source: Asset, alt: String) -> Node Never! { panic("stub") }
+scroll: fn(body: Node, sticky: Node?{None}) -> Node { panic("stub") }
+image: fn(source: Asset, alt: String) -> Node { panic("stub") }
 
 // Screen-local state. `saved` also survives the app being stopped in the
 // background and restored (section 5, lifecycle).
-local: fn<T>(initial: T) -> Local<T> Never! { Local<T>{value: initial} }
-saved: fn<T>(initial: T) -> Local<T> Never! { Local<T>{value: initial} }
+local: fn<T>(initial: T) -> Local<T> { Local<T>{value: initial} }
+saved: fn<T>(initial: T) -> Local<T> { Local<T>{value: initial} }
 
 // Drag and drop inside the app. Every drag has a keyboard and single-pointer
 // form (WCAG 2.5.7): Space picks the item up, the arrow keys step through
 // the drop zones by their labels, Enter drops; a long press offers the same
 // list as a menu. So a drop zone must have a label.
-draggable: fn<V>(body: Node, value: V, label: String) -> Node Never! { panic("stub") }
-drop_zone: fn<V>(body: Node, label: String, on_drop: fn(V) app.Notice!) -> Node Never! { panic("stub") }
+draggable: fn<V>(body: Node, value: V, label: String) -> Node { panic("stub") }
+drop_zone: fn<V>(body: Node, label: String, on_drop: fn(V) app.Notice!) -> Node { panic("stub") }
 
 // Accessibility.
-label: fn(body: Node, text: String) -> Node Never! { panic("stub") }
-announce: fn(text: String) Never! { panic("stub") }
+label: fn(body: Node, text: String) -> Node { panic("stub") }
+announce: fn(text: String) { panic("stub") }
 ```
 
 </details>
@@ -6220,12 +6238,12 @@ Field: struct<T> {
 Form: struct<T> {
     id: Int,
 
-    text: fn(self, field: Field<String>, label: String) -> ui.Node Never! { panic("stub") }
-    text_area: fn(self, field: Field<String>, label: String) -> ui.Node Never! { panic("stub") }
-    email: fn(self, field: Field<String>, label: String) -> ui.Node Never! { panic("stub") }
-    password: fn(self, field: Field<#Secret String>, label: String, reveal: Bool{false}) -> ui.Node Never! { panic("stub") }
-    date: fn(self, field: Field<time.LocalDate?>, label: String) -> ui.Node Never! { panic("stub") }
-    pick: fn<V, O>(self, field: Field<V>, label: String, options: [O], show: fn(O) -> String, value: fn(O) -> V) -> ui.Node Never! { panic("stub") }
+    text: fn(self, field: Field<String>, label: String) -> ui.Node { panic("stub") }
+    text_area: fn(self, field: Field<String>, label: String) -> ui.Node { panic("stub") }
+    email: fn(self, field: Field<String>, label: String) -> ui.Node { panic("stub") }
+    password: fn(self, field: Field<#Secret String>, label: String, reveal: Bool{false}) -> ui.Node { panic("stub") }
+    date: fn(self, field: Field<time.LocalDate?>, label: String) -> ui.Node { panic("stub") }
+    pick: fn<V, O>(self, field: Field<V>, label: String, options: [O], show: fn(O) -> String, value: fn(O) -> V) -> ui.Node { panic("stub") }
 }
 
 SwipeAction: struct {
@@ -6238,43 +6256,43 @@ Icon: enum {
     Trash,
 }
 
-spinner: fn() -> ui.Node Never! { panic("stub") }
-heading: fn(text: String, level: Int{1}) -> ui.Node Never! { panic("stub") }
-empty: fn(text: String) -> ui.Node Never! { panic("stub") }
-notice: fn(text: String) -> ui.Node Never! { panic("stub") }
-badge: fn(body: ui.Node) -> ui.Node Never! { panic("stub") }
-link: fn<V>(to: V, body: ui.Node) -> ui.Node Never! { panic("stub") }
+spinner: fn() -> ui.Node { panic("stub") }
+heading: fn(text: String, level: Int{1}) -> ui.Node { panic("stub") }
+empty: fn(text: String) -> ui.Node { panic("stub") }
+notice: fn(text: String) -> ui.Node { panic("stub") }
+badge: fn(body: ui.Node) -> ui.Node { panic("stub") }
+link: fn<V>(to: V, body: ui.Node) -> ui.Node { panic("stub") }
 // `key` is each row's identity: ui.local state, focus and motion follow the
 // key when rows move, appear or are filtered out.
-list: fn<T, K>(items: [T], key: fn(T) -> K, row: fn(T) -> ui.Node) -> ui.Node Never! { panic("stub") }
+list: fn<T, K>(items: [T], key: fn(T) -> K, row: fn(T) -> ui.Node) -> ui.Node { panic("stub") }
 // A handler runs as a task: the button shows it is busy, refuses a second
 // press, and the task is canceled if the screen closes. Its error becomes
 // an app.Notice that the frame shows beside the button.
-button: fn(label: String, on_click: fn() app.Notice!) -> ui.Node Never! { panic("stub") }
+button: fn(label: String, on_click: fn() app.Notice!) -> ui.Node { panic("stub") }
 // An icon-only button must say what it does: `label` has no default.
-icon_button: fn(icon: Icon, label: String, on_click: fn() app.Notice!) -> ui.Node Never! { panic("stub") }
+icon_button: fn(icon: Icon, label: String, on_click: fn() app.Notice!) -> ui.Node { panic("stub") }
 // A link that saves a stored file. The server sends it as an attachment with
 // nosniff, after the read policy of the row that holds its BlobID.
-download: fn(url: String, label: String) -> ui.Node Never! { panic("stub") }
-link_button: fn<V>(label: String, to: V) -> ui.Node Never! { panic("stub") }
-search_field: fn(value: String, label: String, debounce: Duration?{None}, on_change: fn(String)) -> ui.Node Never! { panic("stub") }
-segmented: fn<T>(value: ui.Local<T>, options: [T], label: fn(T) -> String) -> ui.Node Never! { panic("stub") }
-form: fn<T, E>(initial: T, submit: String, on_submit: fn(T) E!, on_error: fn(E) -> FormReply, fields: fn(Form<T>) -> ui.Node) -> ui.Node Never! { panic("stub") }
+download: fn(url: String, label: String) -> ui.Node { panic("stub") }
+link_button: fn<V>(label: String, to: V) -> ui.Node { panic("stub") }
+search_field: fn(value: String, label: String, debounce: Duration?{None}, on_change: fn(String)) -> ui.Node { panic("stub") }
+segmented: fn<T>(value: ui.Local<T>, options: [T], label: fn(T) -> String) -> ui.Node { panic("stub") }
+form: fn<T, E>(initial: T, submit: String, on_submit: fn(T) E!, on_error: fn(E) -> FormReply, fields: fn(Form<T>) -> ui.Node) -> ui.Node { panic("stub") }
 // The system picker: files, and on phones the camera when `accept` holds
 // images. The browser's `accept` is a hint only; the server checks the bytes.
-file_button: fn(label: String, accept: [app.Media], max_bytes: Int, on_pick: fn(app.Upload) app.Notice!) -> ui.Node Never! { panic("stub") }
-progress: fn(done: Int, total: Int) -> ui.Node Never! { panic("stub") }
-swipe_row: fn(body: ui.Node, actions: [SwipeAction]) -> ui.Node Never! { panic("stub") }
-swipe_action: fn(label: String, run: fn() app.Notice!) -> SwipeAction Never! { SwipeAction{label: label} }
+file_button: fn(label: String, accept: [app.Media], max_bytes: Int, on_pick: fn(app.Upload) app.Notice!) -> ui.Node { panic("stub") }
+progress: fn(done: Int, total: Int) -> ui.Node { panic("stub") }
+swipe_row: fn(body: ui.Node, actions: [SwipeAction]) -> ui.Node { panic("stub") }
+swipe_action: fn(label: String, run: fn() app.Notice!) -> SwipeAction { SwipeAction{label: label} }
 // Overlays stack in one order per window: sheets and dialogs over the
 // screen, a popover over its anchor, notices and toasts over everything. A
 // dialog or a sheet holds focus while it is open, and Escape or Back closes it.
-dialog: fn(title: String, open: ui.Local<Bool>, body: ui.Node) -> ui.Node Never! { panic("stub") }
-sheet: fn(open: ui.Local<Bool>, body: ui.Node) -> ui.Node Never! { panic("stub") }
-popover: fn(anchor: ui.Node, body: ui.Node) -> ui.Node Never! { panic("stub") }
+dialog: fn(title: String, open: ui.Local<Bool>, body: ui.Node) -> ui.Node { panic("stub") }
+sheet: fn(open: ui.Local<Bool>, body: ui.Node) -> ui.Node { panic("stub") }
+popover: fn(anchor: ui.Node, body: ui.Node) -> ui.Node { panic("stub") }
 // The account screens the `auth` battery needs: sign-up, email confirmation,
 // password reset, passkeys and two-factor codes. They join the one route set.
-account_flows: fn() -> app.Plugin Never! { app.Plugin{name: "account_flows"} }
+account_flows: fn() -> app.Plugin { app.Plugin{name: "account_flows"} }
 ```
 
 </details>
@@ -6326,10 +6344,10 @@ PickedFile: struct {
     bytes: Int,
     media: app.Media?,
 
-    read: fn(self) -[IO]> [U8] Never! { panic("stub") }
-    text: fn(self) -[IO]> String? Never! { panic("stub") }
+    read: fn(self) -[IO]> [U8] { panic("stub") }
+    text: fn(self) -[IO]> String? { panic("stub") }
     // The handle as an upload argument; it streams when the call is sent.
-    upload: fn(self) -> app.Upload Never! { app.Upload{name: self.name, bytes: self.bytes} }
+    upload: fn(self) -> app.Upload { app.Upload{name: self.name, bytes: self.bytes} }
 }
 
 Place: struct {
@@ -6352,31 +6370,31 @@ Grant: enum {
 }
 
 // Menus, the menu bar and the tray (#6799).
-menu: fn(title: String, items: [MenuItem]) -> Menu Never! { Menu{title: title} }
-item: fn(title: String, key: String?{None}, enabled: Bool{true}, run: fn() app.Notice!) -> MenuItem Never! { MenuItem{title: title} }
-separator: fn() -> MenuItem Never! { MenuItem{title: ""} }
-quit_item: fn() -> MenuItem Never! { MenuItem{title: "Quit"} }
-edit_menu: fn() -> Menu Never! { Menu{title: "Edit"} }
-window_menu: fn() -> Menu Never! { Menu{title: "Window"} }
+menu: fn(title: String, items: [MenuItem]) -> Menu { Menu{title: title} }
+item: fn(title: String, key: String?{None}, enabled: Bool{true}, run: fn() app.Notice!) -> MenuItem { MenuItem{title: title} }
+separator: fn() -> MenuItem { MenuItem{title: ""} }
+quit_item: fn() -> MenuItem { MenuItem{title: "Quit"} }
+edit_menu: fn() -> Menu { Menu{title: "Edit"} }
+window_menu: fn() -> Menu { Menu{title: "Window"} }
 // If `build` fails, the bar or the tray keeps its last menu and adds a
 // disabled first item with the notice's text (and a Retry item when the
 // notice allows one).
-menu_bar: fn<S>(build: fn(S) -> [Menu] app.Notice!) -> app.Plugin Never! { app.Plugin{name: "menu_bar"} }
-tray: fn<S>(icon: Symbol, build: fn(S) -> [MenuItem] app.Notice!) -> app.Plugin Never! { app.Plugin{name: "tray"} }
-context_menu: fn(body: ui.Node, items: [MenuItem]) -> ui.Node Never! { panic("stub") }
+menu_bar: fn<S>(build: fn(S) -> [Menu] app.Notice!) -> app.Plugin { app.Plugin{name: "menu_bar"} }
+tray: fn<S>(icon: Symbol, build: fn(S) -> [MenuItem] app.Notice!) -> app.Plugin { app.Plugin{name: "tray"} }
+context_menu: fn(body: ui.Node, items: [MenuItem]) -> ui.Node { panic("stub") }
 
 // Phone navigation.
-tabs: fn(tabs: [Tab]) -> app.Plugin Never! { app.Plugin{name: "tabs"} }
-tab: fn<V>(view: V, title: String, icon: Symbol) -> Tab Never! { Tab{title: title} }
+tabs: fn(tabs: [Tab]) -> app.Plugin { app.Plugin{name: "tabs"} }
+tab: fn<V>(view: V, title: String, icon: Symbol) -> Tab { Tab{title: title} }
 
 // Links (#6804). On desktops a second launch through the scheme hands its
 // address to the running app, which opens it; the second process exits.
-app_links: fn(domain: String) -> app.Plugin Never! { app.Plugin{name: "app_links"} }
-url_scheme: fn(name: String) -> app.Plugin Never! { app.Plugin{name: "url_scheme"} }
+app_links: fn(domain: String) -> app.Plugin { app.Plugin{name: "app_links"} }
+url_scheme: fn(name: String) -> app.Plugin { app.Plugin{name: "url_scheme"} }
 
 // Notifications (#6800).
-push: fn() -> app.Plugin Never! { app.Plugin{name: "push"} }
-notify: fn<V>(title: String, body: String, open: V) -[IO]> Never! { panic("stub") }
+push: fn() -> app.Plugin { app.Plugin{name: "push"} }
+notify: fn<V>(title: String, body: String, open: V) -[IO]> { panic("stub") }
 
 // Background work (#6801) on desktops and phones. The system picks the
 // moment; `every` is a floor. In a graph built for the web output it is a
@@ -6385,33 +6403,33 @@ notify: fn<V>(title: String, body: String, open: V) -[IO]> Never! { panic("stub"
 // the frame shows when the app next opens and keeps until it is dismissed;
 // the app's log keeps it too, with the run's time. The next run starts on the
 // system's schedule as usual.
-background: fn<S>(every: Duration, run: fn(S) app.Notice!) -> app.Plugin Never! { app.Plugin{name: "background"} }
+background: fn<S>(every: Duration, run: fn(S) app.Notice!) -> app.Plugin { app.Plugin{name: "background"} }
 
 // Files (#6802).
-open_file: fn(types: [FileType]) -[IO]> PickedFile? Never! { panic("stub") }
-save_file: fn(suggested: String, types: [FileType]) -[IO]> String? Never! { panic("stub") }
+open_file: fn(types: [FileType]) -[IO]> PickedFile? { panic("stub") }
+save_file: fn(suggested: String, types: [FileType]) -[IO]> String? { panic("stub") }
 // A failed drop's notice shows beside the drop target, as a button's does.
-drop_files: fn(body: ui.Node, types: [FileType], on_drop: fn([PickedFile]) app.Notice!) -> ui.Node Never! { panic("stub") }
+drop_files: fn(body: ui.Node, types: [FileType], on_drop: fn([PickedFile]) app.Notice!) -> ui.Node { panic("stub") }
 
 // Camera, sensors and location (#6803).
-take_photo: fn() -[IO]> PickedFile? Never! { panic("stub") }
-location: fn() -[IO]> Place? Never! { panic("stub") }
+take_photo: fn() -[IO]> PickedFile? { panic("stub") }
+location: fn() -[IO]> Place? { panic("stub") }
 
 // Permissions (#6806).
-ask: fn(permission: Permission) -[IO]> Grant Never! { panic("stub") }
-open_settings: fn() -[IO]> Never! { panic("stub") }
+ask: fn(permission: Permission) -[IO]> Grant { panic("stub") }
+open_settings: fn() -[IO]> { panic("stub") }
 
 // Clipboard and share (#6805).
-copy_text: fn(text: String) -[IO]> Never! { panic("stub") }
-paste_text: fn() -[IO]> String? Never! { panic("stub") }
-share: fn(url: String) -[IO]> Never! { panic("stub") }
+copy_text: fn(text: String) -[IO]> { panic("stub") }
+paste_text: fn() -[IO]> String? { panic("stub") }
+share: fn(url: String) -[IO]> { panic("stub") }
 
 // Lifecycle (#6809). A failed `on_resume` shows its notice at the top of the
 // window that came back, and the frame announces it.
-lifecycle: fn<S>(on_resume: fn(S) app.Notice!) -> app.Plugin Never! { app.Plugin{name: "lifecycle"} }
+lifecycle: fn<S>(on_resume: fn(S) app.Notice!) -> app.Plugin { app.Plugin{name: "lifecycle"} }
 
 // D-THEME2's system-like preset.
-theme: fn() -> ui.Preset Never! { ui.Preset{name: "system"} }
+theme: fn() -> ui.Preset { ui.Preset{name: "system"} }
 ```
 
 </details>
@@ -6442,27 +6460,27 @@ Accounts: struct {
     path: String,
 
     // A new account must confirm its address before it signs in.
-    verify_email: fn(self) -> Accounts Never! { Accounts{path: self.path} }
+    verify_email: fn(self) -> Accounts { Accounts{path: self.path} }
     // A mailed, single-use link that expires after an hour.
-    reset_password: fn(self) -> Accounts Never! { Accounts{path: self.path} }
+    reset_password: fn(self) -> Accounts { Accounts{path: self.path} }
     // WebAuthn passkeys beside passwords.
-    passkeys: fn(self) -> Accounts Never! { Accounts{path: self.path} }
+    passkeys: fn(self) -> Accounts { Accounts{path: self.path} }
     // TOTP codes, with recovery codes, that an account may turn on.
-    two_factor: fn(self) -> Accounts Never! { Accounts{path: self.path} }
+    two_factor: fn(self) -> Accounts { Accounts{path: self.path} }
     // Per address and per network: failed sign-ins past the limit wait.
-    limit_sign_in: fn(self, per_minute: Int) -> Accounts Never! { Accounts{path: self.path} }
+    limit_sign_in: fn(self, per_minute: Int) -> Accounts { Accounts{path: self.path} }
 }
 
-sqlite: fn(path: String) -> Accounts Never! { Accounts{path: path} }
+sqlite: fn(path: String) -> Accounts { Accounts{path: path} }
 
 sign_in: fn(credentials: Credentials) SignInError! { panic("stub") }
 
-describe: fn(error: SignInError) -> String Never! { panic("stub") }
+describe: fn(error: SignInError) -> String { panic("stub") }
 
 // Server: the account's email address once it is confirmed, lowercased, as
 // the account store keeps every address. Callers compare it with addresses
 // they lowercased too.
-verified_email: fn(account: AccountID) -> String? Never! { panic("stub") }
+verified_email: fn(account: AccountID) -> String? { panic("stub") }
 ```
 
 `stubs/dbstub/db.jet`
@@ -6484,7 +6502,7 @@ DBError: enum {
     Exists,
     Constraint(String),
 
-    summary: fn(self) -> String Never! {
+    summary: fn(self) -> String {
         if self == {
             .Closed -> "closed"
             .Denied -> "denied"
@@ -6518,14 +6536,14 @@ Op: enum {
 Counts: struct<G> {
     id: Int,
 
-    of: fn(self, group: G) -> Int Never! { panic("stub") }
+    of: fn(self, group: G) -> Int { panic("stub") }
 }
 
 Rows: struct<T> {
     id: Int,
 
-    filter: fn(self, keep: fn(T) -> Bool) -> Rows<T> Never! { Rows<T>{id: self.id} }
-    limit: fn(self, count: Int) -> Rows<T> Never! { Rows<T>{id: self.id} }
+    filter: fn(self, keep: fn(T) -> Bool) -> Rows<T> { Rows<T>{id: self.id} }
+    limit: fn(self, count: Int) -> Rows<T> { Rows<T>{id: self.id} }
     collect: fn(self) -[DB.Read]> [T] DBError! { panic("stub") }
     count: fn(self) -[DB.Read]> Int DBError! { panic("stub") }
     count_by: fn<G>(self, group: fn(T) -> G) -[DB.Read]> Counts<G> DBError! { panic("stub") }
@@ -6534,10 +6552,10 @@ Rows: struct<T> {
 Table: struct<K, T> {
     name: String,
 
-    query: fn(self) -> Rows<T> Never! { Rows<T>{id: 0} }
+    query: fn(self) -> Rows<T> { Rows<T>{id: 0} }
     // Rows whose search text matches every word of `words`, through the
     // table's full-text index.
-    search: fn(self, words: String) -> Rows<T> Never! { Rows<T>{id: 0} }
+    search: fn(self, words: String) -> Rows<T> { Rows<T>{id: 0} }
     get: fn(self, key: K) -[DB.Read]> T? DBError! { panic("stub") }
     // Inserts; a taken key is DBError.Exists, or DBError.Denied when the
     // caller may not read the row that holds it.
@@ -6552,14 +6570,14 @@ Table: struct<K, T> {
     // Any other policy runs once per row, memoized per key within the
     // transaction; a memoized result is dropped when the transaction writes
     // a table the policy read. `jet inspect choices` names it.
-    guard: fn(self, policy: fn(T, Op, Who, Store) -> Bool DBError!) -> Table<K, T> Never! { Table<K, T>{name: self.name} }
+    guard: fn(self, policy: fn(T, Op, Who, Store) -> Bool DBError!) -> Table<K, T> { Table<K, T>{name: self.name} }
 }
 
 Store: struct {
     path: String,
 
     // `search` names the text the full-text index holds for a row.
-    table: fn<K, T>(self, name: String, key: fn(T) -> K, search: (fn(T) -> String)?{None}) -> Table<K, T> Never! { Table<K, T>{name: name} }
+    table: fn<K, T>(self, name: String, key: fn(T) -> K, search: (fn(T) -> String)?{None}) -> Table<K, T> { Table<K, T>{name: name} }
 }
 
 open: fn(path: String) -[DB.Read, DB.Write]> Store DBError! { Store{path: path} }
@@ -6900,7 +6918,7 @@ Found while checking these files. Each is filed under #6819.
 6. Every `validate {` block gets the warning `Jet.RedundantFinalReturn`
    (L0530), though it has no `return`: the four in `Logic/model.jet`, at
    lines 52, 65, 78 and 90 as written.
-7. Package B declares `impl Oops -> pa.Notice` for its own error and a type
+7. Package B declares `impl pa.Notice.From(Oops)` for its own error and a type
    from package A. The conversion works inside B, but package C does not
    find it. Propagating B's error with `_:` in C gives
    `Jet.MissingErrorConversion` or `Jet.ErrorNotPropagatable` (#6819 c7).

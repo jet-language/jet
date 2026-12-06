@@ -6,23 +6,23 @@ use files: core.files
 // every source-built hangar object. Each realized tree is copied into
 // `<dir>/<name>/` and `<dir>/<name>.sha256` records its A4 output hash, so a
 // later build is reproducible offline from pinned sources.
-cli_cmd_vendor: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time, Time.Wait]> Int Never! {
+cli_cmd_vendor: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time, Time.Wait, State]> Int {
     roots: pkg_resolve_roots()
     cwd: cli_current_dir()
     ^vendor_dir: files.join(cwd, "vendor")
     if parsed.positional.len() > 0 {
         requested: parsed.positional[0]
-        vendor_dir = if files.is_abs(requested) -> requested else -> files.join(cwd, requested)
+        vendor_dir = if files.is_abs(requested) { requested.copy() } else { files.join(cwd, requested) }
     }
     ^built: [StoreEntry]{}
     loop entry in store_list(verification, roots) {
-        if entry.envelope.provenance.contains("core-") -> built.push(entry)
+        if entry.envelope.provenance.contains("core-") { built.push(entry) }
     }
     if built.len() == 0 {
         theme.status("nothing to vendor: no source-built packages in the hangar.")
         return EXIT_OK
     }
-    files.create_dir_all(vendor_dir) ?? {
+    files.create_dir_all(vendor_dir) !! {
         theme.error("could not create the vendor directory", vendor_dir, "check write permissions here.")
         return EXIT_USER_ERROR
     }
@@ -30,7 +30,7 @@ cli_cmd_vendor: fn(verification: StoreVerification, theme: Theme, parsed: CLIPar
     loop entry in built {
         dest: files.join(vendor_dir, entry.name)
         files.remove_all(dest).drop("a missing previous vendor copy needs no removal")
-        cli_vendor_copy_dir(entry.out, dest) ?? {
+        cli_vendor_copy_dir(entry.out, dest) !! {
             theme.error("could not vendor a package", "copying {entry.out} failed", "check disk space and permissions.")
             return EXIT_USER_ERROR
         }
@@ -46,12 +46,12 @@ cli_cmd_vendor: fn(verification: StoreVerification, theme: Theme, parsed: CLIPar
 // Recursively copy a directory tree, preserving Unix modes. The copy follows
 // symlinks.
 cli_vendor_copy_dir: fn(src: String, dst: String) -[FS]> IOError! {
-    files.create_dir_all(dst)
-    loop item in files.list_dir(src) {
+    files.create_dir_all(dst)!
+    loop item in files.list_dir(src)! {
         to: files.join(dst, item.name)
-        if files.is_dir(item.path) -> cli_vendor_copy_dir(item.path, to) else {
-            files.copy2(item.path, to)
-            files.set_mode(to, files.stat(item.path).mode)
+        if files.is_dir(item.path) { cli_vendor_copy_dir(item.path, to)! } else {
+            files.copy2(item.path, to)!
+            files.set_mode(to, files.stat(item.path)!.mode)!
         }
     }
 }
@@ -60,8 +60,8 @@ cli_vendor_copy_dir: fn(src: String, dst: String) -[FS]> IOError! {
 // (audit contract, T4): source ref and recipe/action identity,
 // output hash, platform, closure, and signed producer facts. It executes
 // nothing, so it is safe to run against untrusted builds.
-cli_cmd_audit: fn(verification: StoreVerification, theme: Theme) -[IO, FS, Env, Time.Wait]> Int Never! {
-    snapshot: store_audit_read_only(verification, pkg_resolve_roots()) ?? {
+cli_cmd_audit: fn(verification: StoreVerification, theme: Theme) -[IO, FS, Env, Time.Wait, State]> Int {
+    snapshot: store_audit_read_only(verification, pkg_resolve_roots()) !! {
         theme.error("could not read Hangar provenance", err.message(), "repair the Hangar journal or metadata, then retry audit.")
         return EXIT_USAGE
     }
@@ -79,11 +79,11 @@ cli_cmd_audit: fn(verification: StoreVerification, theme: Theme) -[IO, FS, Env, 
     ^unverified_catalog: [String]{}
     loop entry in entries {
         theme.detail(theme.bold(entry.id))
-        provenance: if entry.envelope.provenance == "" -> "<none recorded>" else -> entry.envelope.provenance
+        provenance: if entry.envelope.provenance == "" { "<none recorded>" } else { entry.envelope.provenance.copy() }
         theme.detail("  Provenance: {provenance}")
         theme.detail("  Output Hash: {theme.gray(entry.envelope.output_hash)}")
         theme.detail("  Platform:    {theme.gray(entry.envelope.platform)}")
-        closure: if entry.references.len() == 0 -> "<none recorded>" else -> entry.references.join(",")
+        closure: if entry.references.len() == 0 { "<none recorded>" } else { entry.references.join(",") }
         theme.detail("  Closure:     {closure}")
         if ProducerRecord.decode(entry.producer_record) == {
             .Ok(producer) -> {
@@ -95,7 +95,7 @@ cli_cmd_audit: fn(verification: StoreVerification, theme: Theme) -[IO, FS, Env, 
                     theme.detail("  Catalog Trust: {trust}")
                     theme.detail("  Signature Chain: {chain}")
                     if chain != "present" {
-                        unverified_catalog.push(entry.id)
+                        unverified_catalog.push(entry.id.copy())
                         native_catalog: producer.provider == "jetpackage" && (producer.facts.get("source.kind") ?? "") == "local-unofficial-catalog"
                         if native_catalog {
                             theme.detail("  Trust Note: native recipe mapping is unverified; artifact bytes remain SHA-256-verified")
@@ -126,7 +126,7 @@ cli_cmd_audit: fn(verification: StoreVerification, theme: Theme) -[IO, FS, Env, 
     }
     if unverified_catalog.len() > 0 {
         theme.status("Audit: objects without a Nix index signature chain:")
-        loop id in unverified_catalog -> theme.detail("  {id}")
+        loop id in unverified_catalog { theme.detail("  {id}") }
     }
     EXIT_OK
 }

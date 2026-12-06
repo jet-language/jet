@@ -1,4 +1,4 @@
-// Hostile inputs for core.archive, core.archive.gzip and core.archive.zstd.
+// Hostile inputs for core.archive, core.compress.gzip and core.compress.zstd.
 // Every case ends in a typed error, never an empty or unchanged buffer.
 //
 // Memory profile per codec: every decoder bounds its *decoded output* at
@@ -9,17 +9,18 @@
 // `cargo test --test archive`, because materializing 64 MiB is too slow here.
 use {
     ar: core.archive
-    gz: core.archive.gzip
-    zs: core.archive.zstd
+    gz: core.compress.gzip
+    zs: core.compress.zstd
 }
 
 archive_case: fn(label: String, data: [U8]) {
-    body: ar.inflate(data) ?? {
+    body: ar.inflate(data) !! {
         kind: if err == {
             .Malformed -> "Malformed"
             .Unsupported -> "Unsupported"
             .Checksum -> "Checksum"
             .NotFound -> "NotFound"
+            .Limit -> "Limit"
         }
         print("deflate {label}: {kind}")
         return
@@ -28,7 +29,7 @@ archive_case: fn(label: String, data: [U8]) {
 }
 
 gzip_case: fn(label: String, data: [U8]) {
-    body: gz.decompress(data) ?? {
+    body: gz.decompress(data) !! {
         kind: if err == {
             .Read -> "Read"
             .Write -> "Write"
@@ -43,7 +44,7 @@ gzip_case: fn(label: String, data: [U8]) {
 }
 
 zstd_case: fn(label: String, data: [U8]) {
-    body: zs.decompress(data) ?? {
+    body: zs.decompress(data) !! {
         kind: if err == {
             .Read -> "Read"
             .Write -> "Write"
@@ -58,12 +59,13 @@ zstd_case: fn(label: String, data: [U8]) {
 }
 
 zip_case: fn(label: String, data: [U8]) {
-    names: ar.list(data) ?? {
+    names: ar.list(data) !! {
         kind: if err == {
             .Malformed -> "Malformed"
             .Unsupported -> "Unsupported"
             .Checksum -> "Checksum"
             .NotFound -> "NotFound"
+            .Limit -> "Limit"
         }
         print("zip {label}: {kind}")
         return
@@ -72,12 +74,13 @@ zip_case: fn(label: String, data: [U8]) {
 }
 
 tar_case: fn(label: String, data: [U8], name: String) {
-    body: ar.tar_get(data, name) ?? {
+    body: ar.tar_get(data, name) !! {
         kind: if err == {
             .Malformed -> "Malformed"
             .Unsupported -> "Unsupported"
             .Checksum -> "Checksum"
             .NotFound -> "NotFound"
+            .Limit -> "Limit"
         }
         print("tar {label}: {kind}")
         return
@@ -86,12 +89,13 @@ tar_case: fn(label: String, data: [U8], name: String) {
 }
 
 zip_create_case: fn(label: String, name: String, data: [U8]) {
-    written: ar.create(name, data) ?? {
+    written: ar.create(name, data) !! {
         kind: if err == {
             .Malformed -> "Malformed"
             .Unsupported -> "Unsupported"
             .Checksum -> "Checksum"
             .NotFound -> "NotFound"
+            .Limit -> "Limit"
         }
         print("zip create {label}: {kind}")
         return
@@ -100,12 +104,13 @@ zip_create_case: fn(label: String, name: String, data: [U8]) {
 }
 
 tar_add_case: fn(label: String, archive: [U8], name: String, data: [U8]) {
-    written: ar.tar_add(archive, name, data) ?? {
+    written: ar.tar_add(archive, name, data) !! {
         kind: if err == {
             .Malformed -> "Malformed"
             .Unsupported -> "Unsupported"
             .Checksum -> "Checksum"
             .NotFound -> "NotFound"
+            .Limit -> "Limit"
         }
         print("tar add {label}: {kind}")
         return
@@ -133,11 +138,11 @@ BitPacker: struct {
 
     // Huffman codes are packed most-significant bit first.
     code: fn(^self, value: Int, count: Int) {
-        loop k in 0..<count -> self.put(((value >> (count - 1 - k))) & 1, 1)
+        loop k in 0..<count { self.put(((value >> (count - 1 - k))) & 1, 1) }
     }
 
     finish: fn(^self) {
-        if self.n > 0 -> self.out.push(byte(self.acc))
+        if self.n > 0 { self.out.push(byte(self.acc)) }
     }
 }
 
@@ -147,7 +152,7 @@ deflate_repeat: fn(literal: Bool, matches: Int) -> [U8] {
     ^bits: BitPacker{out: [U8]{}, acc: 0, n: 0}
     bits.put(1, 1)
     bits.put(1, 2)
-    if literal -> bits.code(168, 8)
+    if literal { bits.code(168, 8) }
     loop _ in 0..<matches {
         bits.code(197, 8)
         bits.code(0, 5)
@@ -168,7 +173,7 @@ push16: fn(out: ^[U8], n: Int) {
 }
 
 push32: fn(out: ^[U8], n: Int) {
-    loop k in 0..<4 -> out.push(byte(n >> (8 * k)))
+    loop k in 0..<4 { out.push(byte(n >> (8 * k))) }
 }
 
 // A stored ZIP with `count` empty entries named "x" (CRC-32 of [] is 0).
@@ -178,28 +183,28 @@ zip_entries: fn(count: Int) -> [U8] {
     loop _ in 0..<count {
         offset: local.len()
         // Local header: version, flags, method, time, date, CRC, sizes, name.
-        push32(local, 0x04034b50)
-        loop v in ([Int]{20, 0, 0, 0, 0}) -> push16(local, v)
-        loop _ in 0..<3 -> push32(local, 0)
-        push16(local, 1)
-        push16(local, 0)
+        push32(^local, 0x04034b50)
+        loop v in ([Int]{20, 0, 0, 0, 0}) { push16(^local, v) }
+        loop _ in 0..<3 { push32(^local, 0) }
+        push16(^local, 1)
+        push16(^local, 0)
         local.push(U8{120})
         // Central header mirrors it and points back at the local offset.
-        push32(central, 0x02014b50)
-        loop v in ([Int]{20, 20, 0, 0, 0, 0}) -> push16(central, v)
-        loop _ in 0..<3 -> push32(central, 0)
-        loop v in ([Int]{1, 0, 0, 0, 0}) -> push16(central, v)
-        push32(central, 0)
-        push32(central, offset)
+        push32(^central, 0x02014b50)
+        loop v in ([Int]{20, 20, 0, 0, 0, 0}) { push16(^central, v) }
+        loop _ in 0..<3 { push32(^central, 0) }
+        loop v in ([Int]{1, 0, 0, 0, 0}) { push16(^central, v) }
+        push32(^central, 0)
+        push32(^central, offset)
         central.push(U8{120})
     }
     ^out: local.copy()
-    loop b in central -> out.push(b)
-    push32(out, 0x06054b50)
-    loop v in ([Int]{0, 0, (count) & 65535, (count) & 65535}) -> push16(out, v)
-    push32(out, central.len())
-    push32(out, local.len())
-    push16(out, 0)
+    loop b in central { out.push(b) }
+    push32(^out, 0x06054b50)
+    loop v in ([Int]{0, 0, (count) & 65535, (count) & 65535}) { push16(^out, v) }
+    push32(^out, central.len())
+    push32(^out, local.len())
+    push16(^out, 0)
     out
 }
 
@@ -216,7 +221,7 @@ patch_all: fn(data: [U8], from: [U8], to: [U8]) -> [U8] {
             }
         }
         if hit {
-            loop k in 0..<to.len() -> out[i + k] = to[k]
+            loop k in 0..<to.len() { out[i + k] = to[k] }
         }
         i += 1
     }
@@ -228,9 +233,9 @@ fix_tar_checksum: fn(data: [U8]) -> [U8] {
     ^out: data
     ^sum: 0
     loop k in 0..<512 {
-        if k >= 148 && k < 156 -> sum += 32 else -> sum += (Int{out[k]})
+        if k >= 148 && k < 156 { sum += 32 } else { sum += (Int{out[k]}) }
     }
-    loop k in 0..<6 -> out[148 + k] = byte(48 + (((sum >> (3 * (5 - k)))) & 7))
+    loop k in 0..<6 { out[148 + k] = byte(48 + (((sum >> (3 * (5 - k)))) & 7)) }
     out[154] = U8{0}
     out[155] = U8{32}
     out
@@ -241,7 +246,7 @@ run: fn() {
 
     // deflate: truncated stored block, a fixed-Huffman copy that points
     // before the start of the output, and a small valid expansion.
-    good_deflate: ar.deflate(hello) ?? panic("deflate")
+    good_deflate: ar.deflate(hello) !! panic("deflate")
     archive_case("roundtrip", good_deflate)
     archive_case("truncated", good_deflate[0..<(good_deflate.len() - 4)])
     archive_case("copy before start", deflate_repeat(false, 1))
@@ -249,7 +254,7 @@ run: fn() {
 
     // gzip: truncated member, bad CRC, a wrong ISIZE trailer, and a member
     // whose deflate payload copies before the start of its output.
-    good_gz: gz.compress(hello) ?? panic("gzip compress")
+    good_gz: gz.compress(hello) !! panic("gzip compress")
     gzip_case("roundtrip", good_gz)
     gzip_case("truncated", good_gz[0..<(good_gz.len() - 5)])
     ^bad_crc: good_gz.copy()
@@ -259,18 +264,18 @@ run: fn() {
     bad_isize[good_gz.len() - 1] = U8{127}
     gzip_case("isize mismatch", bad_isize)
     ^bad_payload: [U8]{31, 139, 8, 0, 0, 0, 0, 0, 0, 255}
-    loop b in deflate_repeat(false, 1) -> bad_payload.push(b)
-    loop _ in 0..<8 -> bad_payload.push(U8{0})
+    loop b in deflate_repeat(false, 1) { bad_payload.push(b) }
+    loop _ in 0..<8 { bad_payload.push(U8{0}) }
     gzip_case("bad payload", bad_payload)
 
     // zstd: truncated frame, bad content checksum, dictionary frame, and a
     // frame declaring 64 MiB + 1 bytes of content.
-    good_zs: zs.compress(hello) ?? panic("zstd compress")
+    good_zs: zs.compress(hello) !! panic("zstd compress")
     zstd_case("roundtrip", good_zs)
     zstd_case("truncated", good_zs[0..<(good_zs.len() - 3)])
     // FHD 0x24: single segment, 1-byte content size, content checksum.
     ^checked: [U8]{40, 181, 47, 253, 36, 3, 25, 0, 0, 106, 101, 116}
-    loop _ in 0..<4 -> checked.push(U8{0})
+    loop _ in 0..<4 { checked.push(U8{0}) }
     zstd_case("bad checksum", checked)
     // `printf jet | zstd --check`: the reference tool's XXH64 content checksum.
     zstd_case("reference checksum", [U8]{40, 181, 47, 253, 4, 88, 25, 0, 0, 106, 101, 116, 118, 204, 169, 85})
@@ -281,38 +286,38 @@ run: fn() {
 
     // zip: truncated archive, bad CRC, a declared size over 64 MiB, traversal
     // and absolute names on read, and one entry over the 4,096-entry cap.
-    good_zip: ar.create("entry.txt", hello) ?? panic("zip create")
+    good_zip: ar.create("entry.txt", hello) !! panic("zip create")
     zip_case("roundtrip", good_zip)
     zip_case("truncated", good_zip[0..<(good_zip.len() - 10)])
     ^bad_zip_crc: good_zip.copy()
     bad_zip_crc[14] = bad_zip_crc[14] ~ (U8{255})
     zip_case("bad crc", bad_zip_crc)
     ^zip_bomb: good_zip.copy()
-    loop k in 0..<4 -> zip_bomb[22 + k] = byte(0x04000001 >> (8 * k))
+    loop k in 0..<4 { zip_bomb[22 + k] = byte(0x04000001 >> (8 * k)) }
     zip_case("declared output bomb", zip_bomb)
-    dotted: ar.create("..xevil", hello) ?? panic("zip create")
+    dotted: ar.create("..xevil", hello) !! panic("zip create")
     zip_case("../ name", patch_all(dotted, "..xevil".bytes(), "../evil".bytes()))
-    rooted: ar.create("xetc", hello) ?? panic("zip create")
+    rooted: ar.create("xetc", hello) !! panic("zip create")
     zip_case("absolute name", patch_all(rooted, "xetc".bytes(), "/etc".bytes()))
     zip_case("4096 entries", zip_entries(4096))
     zip_case("4097 entries", zip_entries(4097))
 
     // tar: bad header checksum, missing end marker, traversal name on read,
     // and one entry over the 4,096-entry cap.
-    good_tar: ar.tar_add([U8]{}, "entry.txt", hello) ?? panic("tar add")
+    good_tar: ar.tar_add([U8]{}, "entry.txt", hello) !! panic("tar add")
     tar_case("roundtrip", good_tar, "entry.txt")
     ^bad_tar_sum: good_tar.copy()
     bad_tar_sum[0] = U8{69}
     tar_case("bad checksum", bad_tar_sum, "entry.txt")
     tar_case("missing end", good_tar[0..<(good_tar.len() - 1024)], "entry.txt")
-    tar_dotted: ar.tar_add([U8]{}, "xx/evil", hello) ?? panic("tar add")
+    tar_dotted: ar.tar_add([U8]{}, "xx/evil", hello) !! panic("tar add")
     tar_case("../ name", fix_tar_checksum(patch_all(tar_dotted, "xx/evil".bytes(), "../evil".bytes())), "../evil")
-    one: ar.tar_add([U8]{}, "e", [U8]{}) ?? panic("tar add")
+    one: ar.tar_add([U8]{}, "e", [U8]{}) !! panic("tar add")
     ^many: [U8]{}
     loop _ in 0..<4097 {
-        loop k in 0..<512 -> many.push(one[k])
+        loop k in 0..<512 { many.push(one[k]) }
     }
-    loop _ in 0..<1024 -> many.push(U8{0})
+    loop _ in 0..<1024 { many.push(U8{0}) }
     tar_case("4097 entries", many, "e")
 
     // Writers refuse hostile names instead of returning an empty or

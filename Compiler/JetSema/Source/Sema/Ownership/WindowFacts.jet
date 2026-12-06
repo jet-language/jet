@@ -11,6 +11,7 @@
 // receives the parameter as an argument, counts as resizing. This is a greatest
 // fixed point, so recursion that never resizes stays proven.
 use jet_foundation.[
+    ast_module_is_code,
     AccessConvention,
     COLLECTION_OPERATIONS,
     CallArg,
@@ -18,12 +19,10 @@ use jet_foundation.[
     CollectionReceivers,
     CollectionStatus,
     CompilerThreads,
-    Expr,
     Func,
     Item,
     NameTable,
     PlaceAccess,
-    Stmt,
     compiler_threads_admit,
     compiler_threads_joined,
     compiler_threads_partition,
@@ -31,6 +30,87 @@ use jet_foundation.[
     name_index,
     name_intern,
     name_table_sized,
+    ExprNode,
+    StmtNode,
+    ASTTables,
+    ast_expr_binary,
+    ast_expr_call,
+    ast_expr_call_value,
+    ast_expr_compare_chain,
+    ast_expr_copy,
+    ast_expr_deref,
+    ast_expr_enum_lit,
+    ast_expr_err,
+    ast_expr_field,
+    ast_expr_ident,
+    ast_expr_if,
+    ast_expr_index,
+    ast_expr_kind,
+    ast_expr_lambda,
+    ast_expr_list_lit,
+    ast_expr_map_lit,
+    ast_expr_member_spread,
+    ast_expr_method_call,
+    ast_expr_ok,
+    ast_expr_opt_field,
+    ast_expr_opt_method_call,
+    ast_expr_or_fallback,
+    ast_expr_paren,
+    ast_expr_pattern_test,
+    ast_expr_pipe,
+    ast_expr_place,
+    ast_expr_present,
+    ast_expr_ptr_from_addr,
+    ast_expr_range,
+    ast_expr_raw_of,
+    ast_expr_slice,
+    ast_expr_spread,
+    ast_expr_str,
+    ast_expr_struct_lit,
+    ast_expr_tainted,
+    ast_expr_try,
+    ast_expr_tuple_lit,
+    ast_expr_typed_lit,
+    ast_expr_unary,
+    ast_stmt_assign,
+    ast_stmt_assume_det,
+    ast_stmt_authority_scope,
+    ast_stmt_break_label_value,
+    ast_stmt_break_value,
+    ast_stmt_comptime_block,
+    ast_stmt_comptime_if,
+    ast_stmt_comptime_switch,
+    ast_stmt_context_block,
+    ast_stmt_counted_loop,
+    ast_stmt_defer,
+    ast_stmt_defer_close,
+    ast_stmt_expr,
+    ast_stmt_for,
+    ast_stmt_impure,
+    ast_stmt_kind,
+    ast_stmt_layout,
+    ast_stmt_live,
+    ast_stmt_loop,
+    ast_stmt_policy,
+    ast_stmt_reactive,
+    ast_stmt_region,
+    ast_stmt_return,
+    ast_stmt_scope_member,
+    ast_stmt_shield,
+    ast_stmt_switch,
+    ast_stmt_switched,
+    ast_stmt_task_group,
+    ast_stmt_transact,
+    ast_stmt_unsafe,
+    ast_stmt_val,
+    ast_stmt_while,
+    ast_stmt_yield,
+    ast_lvalue,
+    Interner,
+    InternerDelta,
+    interner,
+    ast_name_text,
+    Name,
 ]
 
 SemaWindowEdge: struct {
@@ -74,7 +154,7 @@ SemaWindowFunctionRow: struct {
 // (-1). A parameter every declaration of the name reads cannot resize the
 // list: no slot (None). A callee the bundle does not declare (a built-in such
 // as `print`) takes no write parameter, so it reads the list too.
-sema_window_edge_slot: fn(rows: [SemaWindowFunctionRow], positions: SemaWindowPositions, edge: SemaWindowEdge) -> Int? Never! {
+sema_window_edge_slot: fn(rows: [SemaWindowFunctionRow], positions: SemaWindowPositions, edge: SemaWindowEdge) -> Int? {
     id: sema_window_position_id(positions, sema_window_plain_name(edge.callee))
     ^writer: -1
     loop index in positions.rows[id] {
@@ -82,55 +162,55 @@ sema_window_edge_slot: fn(rows: [SemaWindowFunctionRow], positions: SemaWindowPo
             writer = index
         }
     }
-    if writer < 0 -> return None
-    if positions.rows[id].len() > 1 -> return Val(-1)
+    if writer < 0 { return None }
+    if positions.rows[id].len() > 1 { return Val(-1) }
     Val(sema_window_param_slot(writer, edge.index))
 }
 
 // Parameter `param` of the function in census row `row`, as one Int.
-sema_window_param_slot: fn(row: Int, param: Int) -> Int Never! { (row << 32) | param }
+sema_window_param_slot: fn(row: Int, param: Int) -> Int { (row << 32) | param }
 
 // The plain function name a possibly module-qualified callee spelling names.
-sema_window_plain_name: fn(callee: String) -> String Never! {
+sema_window_plain_name: fn(callee: String) -> String {
     parts: callee.split(".").to_list()
-    if parts.len() > 0 -> parts[parts.len() - 1] else -> callee
+    if parts.len() > 0 { parts[parts.len() - 1].copy() } else { callee.copy() }
 }
 
 // Whether `params` holds parameter `param` of `callee`, as a call spells it.
-sema_window_contains: fn(params: [SemaWindowParam], callee: String, param: String) -> Bool Never! {
+sema_window_contains: fn(params: [SemaWindowParam], callee: String, param: String) -> Bool {
     function: sema_window_plain_name(callee)
     loop proven in params {
-        if proven.function == function && proven.param == param -> return true
+        if proven.function == function && proven.param == param { return true }
     }
     false
 }
 
-sema_window_collect_rows: fn(items: [Item], rows: ^[SemaWindowFunctionRow]) {
+sema_window_collect_rows: fn(ast_names: NameTable, items: [Item], rows: ^[SemaWindowFunctionRow]) {
     loop item in items {
         if item == {
             .Func(func) -> {
-                rows.push(SemaWindowFunctionRow{name: func.name, params: loop param in func.params -> param.name, writes: loop param in func.params -> param.convention == AccessConvention.Write})
+                rows.push(SemaWindowFunctionRow{name: ast_name_text(ast_names, func.name), params: [loop param in func.params { ast_name_text(ast_names, param.name) }], writes: [loop param in func.params { param.convention == AccessConvention.Write }]})
             }
-            .CodeModule(definition) -> {
-                if definition.body == .Val(body) -> sema_window_collect_rows(body, rows)
+            .Module(definition) -> {
+                if ast_module_is_code(definition) && definition.body == .Val(body) { sema_window_collect_rows(ast_names, body, ^rows) }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
 
 // The candidates of every function in `items`, in the order
 // sema_window_collect_rows lists them; each body is scanned in place.
-sema_window_collect_candidates: fn(items: [Item], rows: [SemaWindowFunctionRow], positions: SemaWindowPositions, candidates: ^[SemaWindowCandidate]) {
+sema_window_collect_candidates: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], rows: [SemaWindowFunctionRow], positions: SemaWindowPositions, candidates: ^[SemaWindowCandidate]) {
     loop item in items {
         if item == {
-            .Func(func) -> { sema_window_function_candidates(func, rows, positions, candidates) }
-            .CodeModule(definition) -> {
-                if definition.body == .Val(body) {
-                    sema_window_collect_candidates(body, rows, positions, candidates)
+            .Func(func) -> { sema_window_function_candidates(type_table, ^type_delta, ast_names, tables, func, rows, positions, ^candidates) }
+            .Module(definition) -> {
+                if ast_module_is_code(definition) && definition.body == .Val(body) {
+                    sema_window_collect_candidates(type_table, ^type_delta, ast_names, tables, body, rows, positions, ^candidates)
                 }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -143,11 +223,11 @@ SemaWindowPositions: struct {
     rows: [[Int]],
 }
 
-sema_window_positions: fn(rows: [SemaWindowFunctionRow]) -> SemaWindowPositions Never! {
+sema_window_positions: fn(rows: [SemaWindowFunctionRow]) -> SemaWindowPositions {
     ^positions: SemaWindowPositions{names: name_table_sized(rows.len() * 2 + 2), rows: [[Int]]{[Int]{}}}
     loop (index, row) in rows {
-        id: name_index(name_intern(positions.names, row.name))
-        if id == positions.rows.len() -> positions.rows.push([Int]{})
+        id: name_index(name_intern(^positions.names, row.name))
+        if id == positions.rows.len() { positions.rows.push([Int]{}) }
         positions.rows[id].push(index)
     }
     positions
@@ -155,19 +235,19 @@ sema_window_positions: fn(rows: [SemaWindowFunctionRow]) -> SemaWindowPositions 
 
 // The id of function name `name` in `positions` (0, holding no position,
 // when the bundle declares no such function).
-sema_window_position_id: fn(positions: SemaWindowPositions, name: String) -> Int Never! {
+sema_window_position_id: fn(positions: SemaWindowPositions, name: String) -> Int {
     found: name_find(positions.names, name) ?? return 0
     name_index(found)
 }
 
 // `items` holds every module of the bundle, so the fact covers calls into
 // other modules, inline or file, bundle-wide.
-sema_fixed_length_write_params: fn(items: [Item]) -> [SemaWindowParam] Never! {
+sema_fixed_length_write_params: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item]) -> [SemaWindowParam] {
     ^rows: [SemaWindowFunctionRow]{}
-    sema_window_collect_rows(items, rows)
+    sema_window_collect_rows(ast_names, items, ^rows)
     positions: sema_window_positions(rows)
     ^candidates: [SemaWindowCandidate]{}
-    sema_window_collect_candidates(items, rows, positions, candidates)
+    sema_window_collect_candidates(type_table, ^type_delta, ast_names, tables, items, rows, positions, ^candidates)
     sema_window_fixed_length_params(rows, candidates)
 }
 
@@ -176,25 +256,25 @@ sema_fixed_length_write_params: fn(items: [Item]) -> [SemaWindowParam] Never! {
 // bundle list.
 SEMA_WINDOW_MIN_BYTES_PER_THREAD: 131072
 
-sema_fixed_length_write_params_in_graph: fn(graph: SemaRegistrationGraph) -> [SemaWindowParam] Never! {
+sema_fixed_length_write_params_in_graph: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph) -> [SemaWindowParam] {
     ^rows: [SemaWindowFunctionRow]{}
     loop module_index in 0..<graph.modules.len() {
-        sema_window_collect_rows(graph.modules[module_index].program.items, rows)
+        sema_window_collect_rows(graph.interner.names, graph.modules[module_index].program.items, ^rows)
     }
     positions: sema_window_positions(rows)
     ^candidates: [SemaWindowCandidate]{}
     loop module_index in 0..<graph.modules.len() {
-        sema_window_collect_candidates(graph.modules[module_index].program.items, rows, positions, candidates)
+        sema_window_collect_candidates(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.items, rows, positions, ^candidates)
     }
     sema_window_fixed_length_params(rows, candidates)
 }
 
-sema_fixed_length_write_params_in_graph_threads: fn(graph: SemaRegistrationGraph, threads: CompilerThreads) -> [SemaWindowParam] Never! {
+sema_fixed_length_write_params_in_graph_threads: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, threads: CompilerThreads) -> [SemaWindowParam] {
     ^rows: [SemaWindowFunctionRow]{}
     ^weights: [Int]{}
     ^work: 0
     loop module_index in 0..<graph.modules.len() {
-        sema_window_collect_rows(graph.modules[module_index].program.items, rows)
+        sema_window_collect_rows(graph.interner.names, graph.modules[module_index].program.items, ^rows)
         bytes: graph.modules[module_index].source.count_bytes()
         weights.push(bytes)
         work += bytes
@@ -204,70 +284,71 @@ sema_fixed_length_write_params_in_graph_threads: fn(graph: SemaRegistrationGraph
     ^candidates: [SemaWindowCandidate]{}
     if workers <= 1 {
         loop module_index in 0..<graph.modules.len() {
-            sema_window_collect_candidates(graph.modules[module_index].program.items, rows, positions, candidates)
+            sema_window_collect_candidates(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.items, rows, positions, ^candidates)
         }
     } else {
-        ^parts: sema_window_collect_candidate_parts(graph, rows, positions, compiler_threads_partition(weights, workers), 0)
+        ^parts: sema_window_collect_candidate_parts(^type_delta, graph, rows, positions, compiler_threads_partition(weights, workers), 0)
         parts.reverse()
         loop parts.len() > 0 {
-            ^part: parts.pop() ?? break
-            candidates.extend(part.move())
+            part: parts.pop() ?? break
+            candidates.extend(^^part)
         }
     }
     sema_window_fixed_length_params(rows, candidates)
 }
 
-sema_window_collect_candidate_parts: fn(graph: SemaRegistrationGraph, rows: [SemaWindowFunctionRow], positions: SemaWindowPositions, bounds: [Int], at: Int) -> [[SemaWindowCandidate]] Never! {
+sema_window_collect_candidate_parts: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, rows: [SemaWindowFunctionRow], positions: SemaWindowPositions, bounds: [Int], at: Int) -> [[SemaWindowCandidate]] {
     ^done: [[SemaWindowCandidate]]{}
-    if at + 1 >= bounds.len() -> return done
+    if at + 1 >= bounds.len() { return done }
     from: bounds[at]
     to: bounds[at + 1]
     if at + 2 == bounds.len() {
         done.push(sema_window_collect_candidate_range(graph, rows, positions, from, to))
         return done
     }
-    task.group sema_window_candidates_group {
-        head: task sema_window_collect_candidate_range(graph, rows, positions, from, to)
-        ^rest: sema_window_collect_candidate_parts(graph, rows, positions, bounds, at + 1)
+    sema_window_candidates_group: #Task(.Group) {
+        head: #Task sema_window_collect_candidate_range(graph, rows, positions, from, to)
+        rest: sema_window_collect_candidate_parts(^type_delta, graph, rows, positions, bounds, at + 1)
         done.push(compiler_threads_joined(head))
-        loop part in rest.move() -> done.push(part)
+        loop part in rest.move() { done.push(part) }
     }
     done
 }
 
-sema_window_collect_candidate_range: fn(graph: SemaRegistrationGraph, rows: [SemaWindowFunctionRow], positions: SemaWindowPositions, from: Int, to: Int) -> [SemaWindowCandidate] Never! {
+sema_window_collect_candidate_range: fn(graph: SemaRegistrationGraph, rows: [SemaWindowFunctionRow], positions: SemaWindowPositions, from: Int, to: Int) -> [SemaWindowCandidate] {
+    ^type_delta: [InternerDelta]{}
     ^candidates: [SemaWindowCandidate]{}
     loop module_index in from..<to {
-        sema_window_collect_candidates(graph.modules[module_index].program.items, rows, positions, candidates)
+        sema_window_collect_candidates(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.items, rows, positions, ^candidates)
     }
     candidates
 }
 
-sema_window_function_candidates: fn(func: Func, rows: [SemaWindowFunctionRow], positions: SemaWindowPositions, candidates: ^[SemaWindowCandidate]) {
-    id: sema_window_position_id(positions, func.name)
+sema_window_function_candidates: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, func: Func, rows: [SemaWindowFunctionRow], positions: SemaWindowPositions, candidates: ^[SemaWindowCandidate]) {
+    id: sema_window_position_id(positions, ast_name_text(ast_names, func.name))
     if positions.rows[id].len() != 1 {
         return
     }
     row: positions.rows[id][0]
     loop param_index in 0..<func.params.len() {
-        if func.params[param_index].convention != AccessConvention.Write -> next
-        ^is_list: if func.params[param_index].ty == {
+        if func.params[param_index].convention != AccessConvention.Write { skip }
+        is_list: if func.params[param_index].ty == {
             .List(_) -> true
-            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        if !is_list -> next
+        if !is_list { skip }
         ^scan: SemaWindowScan{resizes: false, onward: [SemaWindowEdge]{}}
-        sema_window_scan_body(func.body, func.params[param_index].name, scan)
-        if scan.resizes -> next
-        onward: loop edge in scan.onward -> {
-            slot: sema_window_edge_slot(rows, positions, edge) ?? next
+        sema_window_scan_body(type_table, ^type_delta, ast_names, tables, func.body, func.params[param_index].name, ^scan)
+        if scan.resizes { skip }
+        onward: [loop edge in scan.onward {
+            slot: sema_window_edge_slot(rows, positions, edge) ?? skip
             slot
-        }
+        }]
         candidates.push(SemaWindowCandidate{row: row, param: param_index, onward: onward})
     }
 }
 
-sema_window_fixed_length_params: fn(rows: [SemaWindowFunctionRow], candidates: [SemaWindowCandidate]) -> [SemaWindowParam] Never! {
+sema_window_fixed_length_params: fn(rows: [SemaWindowFunctionRow], candidates: [SemaWindowCandidate]) -> [SemaWindowParam] {
     // Greatest fixed point by worklist: a candidate falls once an onward
     // target is not proven, and each fall revisits only the candidates that
     // pass onward to it, instead of rechecking every candidate per round.
@@ -275,16 +356,16 @@ sema_window_fixed_length_params: fn(rows: [SemaWindowFunctionRow], candidates: [
     ^first: [Int:Int]{}
     loop (index, candidate) in candidates {
         slot: sema_window_param_slot(candidate.row, candidate.param)
-        if first.get(slot) == None -> first[slot] = index
+        if first.get(slot) == None { first[slot] = index }
     }
-    ^proven: (loop _ in candidates -> true)
-    ^dependents: (loop _ in candidates -> [Int]{})
+    ^proven: ([loop _ in candidates { true }])
+    ^dependents: ([loop _ in candidates { [Int]{} }])
     ^pending: [Int]{}
     loop (index, candidate) in candidates {
         loop target in candidate.onward {
             if first.get(target) == .Val(slot) {
                 dependents[slot].push(index)
-                next
+                skip
             }
             if proven[index] {
                 proven[index] = false
@@ -301,12 +382,12 @@ sema_window_fixed_length_params: fn(rows: [SemaWindowFunctionRow], candidates: [
             }
         }
     }
-    result: loop (index, candidate) in candidates if proven[index] -> SemaWindowParam{function: rows[candidate.row].name, param: rows[candidate.row].params[candidate.param]}
+    result: [loop (index, candidate) in candidates if proven[index] { SemaWindowParam{function: rows[candidate.row].name.copy(), param: rows[candidate.row].params[candidate.param].copy()} }]
     result
 }
 
 // Length-preserving list methods edit elements in place and keep the length.
-sema_window_length_preserving_method: fn(method: String) -> Bool Never! {
+sema_window_length_preserving_method: fn(method: String) -> Bool {
     method == "sort" || method == "sort_desc" || method == "sort_by" || method == "sort_by_key" || method == "reverse" || method == "swap" || method == "fill" || method == "shuffle" || method == "rotate_left" || method == "rotate_right"
 }
 
@@ -314,11 +395,11 @@ sema_window_length_preserving_method: fn(method: String) -> Bool Never! {
 // list methods that only read it; a length-preserving write keeps its length,
 // and any other method (a resizing write, a move, or a method the rows do not
 // name) may resize it.
-sema_window_method_may_resize: fn(method: String) -> Bool Never! {
+sema_window_method_may_resize: fn(method: String) -> Bool {
     if method == "len" || method == "is_empty" || method == "get" || method == "first" || method == "last" || method == "contains" || method == "index_of" || method == "count" || method == "slice" || method == "equal" || method == "lazy" || method == "join" || method == "copy" || sema_window_length_preserving_method(method) {
         return false
     }
-    if method == "push" || method == "append" || method == "pop" || method == "clear" || method == "insert" || method == "remove" || method == "extend" || method == "try_push" || method == "try_reserve" {
+    if method == "push" || method == "push_str" || method == "push_byte" || method == "append" || method == "pop" || method == "clear" || method == "insert" || method == "remove" || method == "extend" || method == "try_push" || method == "try_reserve" {
         return true
     }
     loop row in COLLECTION_OPERATIONS {
@@ -329,269 +410,542 @@ sema_window_method_may_resize: fn(method: String) -> Bool Never! {
     true
 }
 
-sema_window_is_param: fn(expr: Expr, param: String) -> Bool Never! {
-    if expr == {
-        .Paren(inner, _, _) -> return sema_window_is_param(inner, param)
-        .Ident(name, _, _) -> return name == param
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return false
+sema_window_is_param: fn(tables: ASTTables, expr: ExprNode, param: Name) -> Bool {
+    if ast_expr_kind(tables, expr) == {
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, expr)
+            inner: paren_view.value
+            sema_window_is_param(tables, inner, param)
+        }
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expr)
+            name: ident_view.name
+            name == param
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
 }
 
-sema_window_scan_args: fn(args: [CallArg], param: String, scan: ^SemaWindowScan) {
-    loop arg in args -> sema_window_scan_expr(arg.expr, param, scan)
+sema_window_scan_args: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, args: [CallArg], param: Name, scan: ^SemaWindowScan) {
+    loop arg in args { sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, arg.expr, param, ^scan) }
 }
 
 // A method that receives the whole parameter: the fact cannot read a method's
 // signature, so the method may write the list and resize it.
-sema_window_args_pass_param: fn(args: [CallArg], param: String) -> Bool Never! {
+sema_window_args_pass_param: fn(tables: ASTTables, args: [CallArg], param: Name) -> Bool {
     loop arg in args {
-        if sema_window_is_param(arg.expr, param) -> return true
+        if sema_window_is_param(tables, arg.expr, param) { return true }
     }
     false
 }
 
-sema_window_scan_optional: fn(expr: Expr?, param: String, scan: ^SemaWindowScan) {
-    if expr == .Val(value) -> sema_window_scan_expr(value, param, scan)
+sema_window_scan_optional: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode?, param: Name, scan: ^SemaWindowScan) {
+    if expr == .Val(value) { sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, value, param, ^scan) }
 }
 
-sema_window_scan_body: fn(body: [Stmt], param: String, scan: ^SemaWindowScan) {
-    loop statement in body -> sema_window_scan_statement(statement, param, scan)
+sema_window_scan_body: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], param: Name, scan: ^SemaWindowScan) {
+    loop statement in body { sema_window_scan_statement(type_table, ^type_delta, ast_names, tables, statement, param, ^scan) }
 }
 
-sema_window_scan_statement: fn(statement: Stmt, param: String, scan: ^SemaWindowScan) {
-    if statement == {
-        .Expr(expr) | .BreakValue(expr, _) | .Yield(expr, _) | .DeferClose(expr, _) -> {
-            sema_window_scan_expr(expr, param, scan)
+sema_window_scan_statement: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, statement: StmtNode, param: Name, scan: ^SemaWindowScan) {
+    if ast_stmt_kind(tables, statement) == {
+        .Expr -> {
+            expr_view: ast_stmt_expr(tables, statement)
+            expr: expr_view.expr
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, expr, param, ^scan)
         }
-        .Val(binding) -> { sema_window_scan_expr(binding.init, param, scan) }
-        .Assign(target, _, _, value) -> {
+        .BreakValue -> {
+            break_value_view: ast_stmt_break_value(tables, statement)
+            expr: break_value_view.value
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, expr, param, ^scan)
+        }
+        .Yield -> {
+            yield_view: ast_stmt_yield(tables, statement)
+            expr: yield_view.value
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, expr, param, ^scan)
+        }
+        .DeferClose -> {
+            defer_close_view: ast_stmt_defer_close(tables, statement)
+            expr: defer_close_view.close
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, expr, param, ^scan)
+        }
+        .Val -> {
+            val_view: ast_stmt_val(tables, statement)
+            binding: val_view.binding
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, binding.init, param, ^scan)
+        }
+        .Assign -> {
+            assign_view: ast_stmt_assign(tables, statement)
+            target: ast_lvalue(tables, assign_view.place)
+            value: assign_view.value
             if target == {
                 .Local(name, _) -> {
-                    if name == param -> scan.resizes = true
+                    if name == param { scan.resizes = true }
                 }
                 .Index(base, index, _, _) -> {
-                    sema_window_scan_expr(base, param, scan)
-                    sema_window_scan_expr(index, param, scan)
+                    sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
+                    sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, index, param, ^scan)
                 }
-                .Field(base, _, _) -> sema_window_scan_expr(base, param, scan)
+                .Field(base, _, _) -> sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
             }
-            sema_window_scan_expr(value, param, scan)
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, value, param, ^scan)
         }
-        .Return(value, _) -> { sema_window_scan_optional(value, param, scan) }
-        .BreakLabelValue(_, _, value, _) -> { sema_window_scan_expr(value, param, scan) }
-        .While(cond, body, _, _, _) -> {
-            sema_window_scan_expr(cond, param, scan)
-            sema_window_scan_body(body, param, scan)
+        .Return -> {
+            return_view: ast_stmt_return(tables, statement)
+            value: return_view.value
+            sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, value, param, ^scan)
         }
-        .For(_, _, _, kind, body, _, _, _, _) -> {
+        .BreakLabelValue -> {
+            break_label_value_view: ast_stmt_break_label_value(tables, statement)
+            value: break_label_value_view.value
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, value, param, ^scan)
+        }
+        .While -> {
+            while_view: ast_stmt_while(tables, statement)
+            cond: while_view.cond
+            body: while_view.body
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, cond, param, ^scan)
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
+        }
+        .For -> {
+            for_view: ast_stmt_for(tables, statement)
+            kind: for_view.kind
+            body: for_view.body
             if kind == {
                 .Range(start, end, step, _) -> {
-                    sema_window_scan_expr(start, param, scan)
-                    sema_window_scan_expr(end, param, scan)
-                    sema_window_scan_optional(step, param, scan)
+                    sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, start, param, ^scan)
+                    sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, end, param, ^scan)
+                    sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, step, param, ^scan)
                 }
-                .In(collection, step) -> {
-                    sema_window_scan_expr(collection, param, scan)
-                    sema_window_scan_optional(step, param, scan)
+                .In(collection, step, _) | .InMut(collection, step, _) -> {
+                    sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, collection, param, ^scan)
+                    sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, step, param, ^scan)
                 }
             }
-            sema_window_scan_body(body, param, scan)
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
         }
-        .Switch(subject, arms, else_body, _) | .ComptimeSwitch(subject, arms, else_body, _) -> {
-            sema_window_scan_expr(subject, param, scan)
+        .Switch -> {
+            switch_view: ast_stmt_switch(tables, statement)
+            subject: switch_view.subject
+            arms: switch_view.arms
+            else_body: switch_view.else_body
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, subject, param, ^scan)
             loop arm in arms {
-                sema_window_scan_expr(arm.cond, param, scan)
-                sema_window_scan_body(arm.body, param, scan)
+                sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, arm.cond, param, ^scan)
+                sema_window_scan_body(type_table, ^type_delta, ast_names, tables, arm.body, param, ^scan)
             }
-            if else_body == .Val(body) -> sema_window_scan_body(body, param, scan)
+            if else_body == .Val(body) { sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan) }
         }
-        .Loop(body, _, _, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Live(body, _) -> {
-            sema_window_scan_body(body, param, scan)
+        .ComptimeSwitch -> {
+            comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
+            subject: comptime_switch_view.subject
+            arms: comptime_switch_view.arms
+            else_body: comptime_switch_view.else_body
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, subject, param, ^scan)
+            loop arm in arms {
+                sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, arm.cond, param, ^scan)
+                sema_window_scan_body(type_table, ^type_delta, ast_names, tables, arm.body, param, ^scan)
+            }
+            if else_body == .Val(body) { sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan) }
         }
-        .Switched(_, body, _) | .Policy(_, body, _) | .ContextBlock(_, body, _) -> {
-            sema_window_scan_body(body, param, scan)
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            body: loop_view.body
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
         }
-        .Region(_, _, body, _) | .Layout(_, _, body, _) -> {
-            sema_window_scan_body(body, param, scan)
+        .Reactive -> {
+            reactive_view: ast_stmt_reactive(tables, statement)
+            body: reactive_view.body
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
         }
-        .ComptimeBlock(body, _, _) -> { sema_window_scan_body(body, param, scan) }
-        .Transact(_, _, body, _, _) -> { sema_window_scan_body(body, param, scan) }
-        .AuthorityScope(_, _, _, body, _) -> { sema_window_scan_body(body, param, scan) }
-        .CountedLoop(init, cond, step, body, _, _, _) -> {
-            sema_window_scan_expr(init.init, param, scan)
-            sema_window_scan_expr(cond, param, scan)
-            if step == .Val(inner) -> sema_window_scan_statement(inner, param, scan)
-            sema_window_scan_body(body, param, scan)
+        .Shield -> {
+            shield_view: ast_stmt_shield(tables, statement)
+            body: shield_view.body
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
         }
-        .Unsafe(_, audit, body, _) | .Impure(_, audit, body, _) -> {
-            sema_window_scan_optional(audit, param, scan)
-            sema_window_scan_body(body, param, scan)
+        .Defer -> {
+            defer_view: ast_stmt_defer(tables, statement)
+            body: defer_view.body
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
         }
-        .TaskGroup(_, _, args, body, _) -> {
-            sema_window_scan_optional(args.limit, param, scan)
-            sema_window_scan_optional(args.stack, param, scan)
-            sema_window_scan_body(body, param, scan)
+        .Live -> {
+            live_view: ast_stmt_live(tables, statement)
+            body: live_view.body
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
         }
-        .AssumeDet(_, reason, body, _) -> {
-            sema_window_scan_expr(reason, param, scan)
-            sema_window_scan_body(body, param, scan)
+        .Switched -> {
+            switched_view: ast_stmt_switched(tables, statement)
+            body: switched_view.body
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
         }
-        .ComptimeIf(cond, _, then_body, else_body, _, _) -> {
-            sema_window_scan_expr(cond, param, scan)
-            sema_window_scan_body(then_body, param, scan)
-            if else_body == .Val(body) -> sema_window_scan_body(body, param, scan)
+        .Policy -> {
+            policy_view: ast_stmt_policy(tables, statement)
+            body: policy_view.body
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
         }
-        .ScopeMember(_, _, args, _, body, _, _, _) -> {
-            loop arg in args -> sema_window_scan_expr(arg, param, scan)
-            sema_window_scan_body(body, param, scan)
+        .ContextBlock -> {
+            context_block_view: ast_stmt_context_block(tables, statement)
+            body: context_block_view.body
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
         }
-        .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
+        .Region -> {
+            region_view: ast_stmt_region(tables, statement)
+            body: region_view.body
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
+        }
+        .Layout -> {
+            layout_view: ast_stmt_layout(tables, statement)
+            body: layout_view.body
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
+        }
+        .ComptimeBlock -> {
+            comptime_block_view: ast_stmt_comptime_block(tables, statement)
+            body: comptime_block_view.body
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
+        }
+        .Transact -> {
+            transact_view: ast_stmt_transact(tables, statement)
+            body: transact_view.body
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
+        }
+        .AuthorityScope -> {
+            authority_scope_view: ast_stmt_authority_scope(tables, statement)
+            body: authority_scope_view.body
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
+        }
+        .CountedLoop -> {
+            counted_loop_view: ast_stmt_counted_loop(tables, statement)
+            init: counted_loop_view.init
+            cond: counted_loop_view.cond
+            step: counted_loop_view.step
+            body: counted_loop_view.body
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, init.init, param, ^scan)
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, cond, param, ^scan)
+            if step == .Val(inner) { sema_window_scan_statement(type_table, ^type_delta, ast_names, tables, inner, param, ^scan) }
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
+        }
+        .Unsafe -> {
+            unsafe_view: ast_stmt_unsafe(tables, statement)
+            audit: unsafe_view.audit_expr
+            body: unsafe_view.body
+            sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, audit, param, ^scan)
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
+        }
+        .Impure -> {
+            impure_view: ast_stmt_impure(tables, statement)
+            audit: impure_view.reason_expr
+            body: impure_view.body
+            sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, audit, param, ^scan)
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
+        }
+        .TaskGroup -> {
+            task_group_view: ast_stmt_task_group(tables, statement)
+            args: task_group_view.args
+            body: task_group_view.body
+            sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, args.limit, param, ^scan)
+            sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, args.stack, param, ^scan)
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
+        }
+        .AssumeDet -> {
+            assume_det_view: ast_stmt_assume_det(tables, statement)
+            reason: assume_det_view.reason_expr
+            body: assume_det_view.body
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, reason, param, ^scan)
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
+        }
+        .ComptimeIf -> {
+            comptime_if_view: ast_stmt_comptime_if(tables, statement)
+            cond: comptime_if_view.cond
+            then_body: comptime_if_view.then_body
+            else_body: comptime_if_view.else_body
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, cond, param, ^scan)
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, then_body.copy(), param, ^scan)
+            if else_body == .Val(body) { sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan) }
+        }
+        .ScopeMember -> {
+            scope_member_view: ast_stmt_scope_member(tables, statement)
+            args: scope_member_view.args
+            body: scope_member_view.body
+            loop arg in args { sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, arg, param, ^scan) }
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body.copy(), param, ^scan)
+        }
+        .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
     }
 }
 
-sema_window_scan_expr: fn(expr: Expr, param: String, scan: ^SemaWindowScan) {
-    if expr == {
-        .Place(inner, access, _, _) -> {
+sema_window_scan_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode, param: Name, scan: ^SemaWindowScan) {
+    if ast_expr_kind(tables, expr) == {
+        .Place -> {
+            place_view: ast_expr_place(tables, expr)
+            inner: place_view.value
+            access: place_view.access
             // A write window of the whole list (`edit: xs.in_place()`) can reach a resize.
-            if access == PlaceAccess.Write && sema_window_is_param(inner, param) {
+            if access == PlaceAccess.Write && sema_window_is_param(tables, inner, param) {
                 scan.resizes = true
             }
-            sema_window_scan_expr(inner, param, scan)
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, inner, param, ^scan)
         }
-        .MethodCall(receiver, method, _, _, _, args, _) -> {
-            if sema_window_is_param(receiver, param) && sema_window_method_may_resize(method) {
+        .MethodCall -> {
+            method_call_view: ast_expr_method_call(tables, expr)
+            receiver: method_call_view.receiver
+            method: method_call_view.method
+            args: method_call_view.args
+            if sema_window_is_param(tables, receiver, param) && sema_window_method_may_resize(ast_name_text(ast_names, method)) {
                 scan.resizes = true
             }
-            if sema_window_args_pass_param(args, param) -> scan.resizes = true
-            sema_window_scan_expr(receiver, param, scan)
-            sema_window_scan_args(args, param, scan)
+            if sema_window_args_pass_param(tables, args.copy(), param) { scan.resizes = true }
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, receiver, param, ^scan)
+            sema_window_scan_args(type_table, ^type_delta, ast_names, tables, args.copy(), param, ^scan)
         }
-        .OptMethodCall(receiver, _, _, _, args, _, _) -> {
-            if sema_window_args_pass_param(args, param) -> scan.resizes = true
-            sema_window_scan_expr(receiver, param, scan)
-            sema_window_scan_args(args, param, scan)
+        .OptMethodCall -> {
+            opt_method_call_view: ast_expr_opt_method_call(tables, expr)
+            receiver: opt_method_call_view.receiver
+            args: opt_method_call_view.args
+            if sema_window_args_pass_param(tables, args.copy(), param) { scan.resizes = true }
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, receiver, param, ^scan)
+            sema_window_scan_args(type_table, ^type_delta, ast_names, tables, args.copy(), param, ^scan)
         }
-        .Call(call, _) -> {
+        .Call -> {
+            call_view: ast_expr_call(tables, expr)
+            call: call_view.call
             loop index in 0..<call.args.len() {
-                if sema_window_is_param(call.args[index].expr, param) {
-                    scan.onward.push(SemaWindowEdge{callee: call.name, index: index})
+                if sema_window_is_param(tables, call.args[index].expr, param) {
+                    scan.onward.push(SemaWindowEdge{callee: ast_name_text(ast_names, call.name), index: index})
                 }
             }
-            sema_window_scan_args(call.args, param, scan)
+            sema_window_scan_args(type_table, ^type_delta, ast_names, tables, call.args, param, ^scan)
         }
         // A function value's parameters only read: a marked one can't be a value.
-        .CallValue(callee, args, _, _) -> {
-            sema_window_scan_expr(callee, param, scan)
-            sema_window_scan_args(args, param, scan)
+        .CallValue -> {
+            call_value_view: ast_expr_call_value(tables, expr)
+            callee: call_value_view.callee
+            args: call_value_view.args
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, callee, param, ^scan)
+            sema_window_scan_args(type_table, ^type_delta, ast_names, tables, args.copy(), param, ^scan)
         }
-        .Str(parts, _, _) -> {
+        .Str -> {
+            str_view: ast_expr_str(tables, expr)
+            parts: str_view.parts
             loop part in parts {
-                if part == .Interp(value, _) -> sema_window_scan_expr(value, param, scan)
+                if part == .Interp(value, _) { sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, value, param, ^scan) }
             }
         }
-        .ListLit(elements, _, _) -> {
-            loop element in elements -> sema_window_scan_expr(element, param, scan)
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(tables, expr)
+            elements: list_lit_view.elements
+            loop element in elements { sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, element, param, ^scan) }
         }
-        .CompareChain(operands, _, _, _, _) -> {
-            loop operand in operands -> sema_window_scan_expr(operand, param, scan)
+        .CompareChain -> {
+            compare_chain_view: ast_expr_compare_chain(tables, expr)
+            operands: compare_chain_view.operands
+            loop operand in operands { sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, operand, param, ^scan) }
         }
-        .MapLit(entries, _, _) -> {
+        .MapLit -> {
+            map_lit_view: ast_expr_map_lit(tables, expr)
+            entries: map_lit_view.entries
             loop entry in entries {
-                sema_window_scan_expr(entry.key, param, scan)
-                sema_window_scan_expr(entry.value, param, scan)
+                sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, entry.key, param, ^scan)
+                sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, entry.value, param, ^scan)
             }
         }
-        .MemberSpread(base, _, _, _) | .Spread(base, _, _) | .Deref(base, _, _) | .RawOf(base, _, _) | .Copy(base, _, _) -> {
-            sema_window_scan_expr(base, param, scan)
+        .MemberSpread -> {
+            member_spread_view: ast_expr_member_spread(tables, expr)
+            base: member_spread_view.base
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
         }
-        .Field(base, _, _, _) | .OptField(base, _, _, _, _, _) | .Tainted(base, _, _, _) | .Present(base, _, _) -> {
-            sema_window_scan_expr(base, param, scan)
+        .Spread -> {
+            spread_view: ast_expr_spread(tables, expr)
+            base: spread_view.value
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
         }
-        .Ok(base, _, _) | .Err(base, _, _) | .Paren(base, _, _) | .Unary(_, base, _, _) -> {
-            sema_window_scan_expr(base, param, scan)
+        .Deref -> {
+            deref_view: ast_expr_deref(tables, expr)
+            base: deref_view.value
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
         }
-        .PatternTest(subject, _, _, _) -> { sema_window_scan_expr(subject, param, scan) }
-        .PtrFromAddr(_, _, _, addr, _, _) -> { sema_window_scan_expr(addr, param, scan) }
-        .Pipe(head, steps, _, _) -> {
-            sema_window_scan_expr(head, param, scan)
-            loop step in steps -> sema_window_scan_expr(step.value, param, scan)
+        .RawOf -> {
+            raw_of_view: ast_expr_raw_of(tables, expr)
+            base: raw_of_view.value
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
         }
-        .Index(base, index, _, _, _) -> {
-            sema_window_scan_expr(base, param, scan)
-            sema_window_scan_expr(index, param, scan)
+        .Copy -> {
+            copy_view: ast_expr_copy(tables, expr)
+            base: copy_view.value
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
         }
-        .Slice(base, start, end, range, _, _) -> {
-            sema_window_scan_expr(base, param, scan)
-            sema_window_scan_expr(start, param, scan)
-            sema_window_scan_expr(end, param, scan)
-            sema_window_scan_optional(range, param, scan)
+        .Field -> {
+            field_view: ast_expr_field(tables, expr)
+            base: field_view.base
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
         }
-        .Range(start, end, _, _, _) | .Binary(_, start, end, _, _) -> {
-            sema_window_scan_expr(start, param, scan)
-            sema_window_scan_expr(end, param, scan)
+        .OptField -> {
+            opt_field_view: ast_expr_opt_field(tables, expr)
+            base: opt_field_view.base
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
         }
-        .Try(value, _, _, context, _) -> {
-            sema_window_scan_expr(value, param, scan)
-            sema_window_scan_optional(context, param, scan)
+        .Tainted -> {
+            tainted_view: ast_expr_tainted(tables, expr)
+            base: tainted_view.value
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
         }
-        .OrFallback(value, fallback, _, _, _) -> {
-            sema_window_scan_expr(value, param, scan)
+        .Present -> {
+            present_view: ast_expr_present(tables, expr)
+            base: present_view.value
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
+        }
+        .Ok -> {
+            ok_view: ast_expr_ok(tables, expr)
+            base: ok_view.value
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
+        }
+        .Err -> {
+            err_view: ast_expr_err(tables, expr)
+            base: err_view.value
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
+        }
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, expr)
+            base: paren_view.value
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
+        }
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expr)
+            base: unary_view.operand
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
+        }
+        .PatternTest -> {
+            pattern_test_view: ast_expr_pattern_test(tables, expr)
+            subject: pattern_test_view.subject
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, subject, param, ^scan)
+        }
+        .PtrFromAddr -> {
+            ptr_from_addr_view: ast_expr_ptr_from_addr(tables, expr)
+            addr: ptr_from_addr_view.addr
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, addr, param, ^scan)
+        }
+        .Pipe -> {
+            pipe_view: ast_expr_pipe(tables, expr)
+            head: pipe_view.head
+            steps: pipe_view.steps
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, head, param, ^scan)
+            loop step in steps { sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, step.value, param, ^scan) }
+        }
+        .Index -> {
+            index_view: ast_expr_index(tables, expr)
+            base: index_view.base
+            index: index_view.index
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, index, param, ^scan)
+        }
+        .Slice -> {
+            slice_view: ast_expr_slice(tables, expr)
+            base: slice_view.base
+            start: slice_view.start
+            end: slice_view.end
+            range: slice_view.range
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, base, param, ^scan)
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, start, param, ^scan)
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, end, param, ^scan)
+            sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, range, param, ^scan)
+        }
+        .Range -> {
+            range_view: ast_expr_range(tables, expr)
+            start: range_view.start
+            end: range_view.end
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, start, param, ^scan)
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, end, param, ^scan)
+        }
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expr)
+            start: binary_view.left
+            end: binary_view.right
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, start, param, ^scan)
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, end, param, ^scan)
+        }
+        .Try -> {
+            try_view: ast_expr_try(tables, expr)
+            value: try_view.value
+            context: try_view.context
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, value, param, ^scan)
+            sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, context, param, ^scan)
+        }
+        .OrFallback -> {
+            or_fallback_view: ast_expr_or_fallback(tables, expr)
+            value: or_fallback_view.value
+            fallback: or_fallback_view.fallback
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, value, param, ^scan)
             if fallback == {
-                .Value(inner) -> { sema_window_scan_expr(inner, param, scan) }
+                .Value(inner) -> { sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, inner, param, ^scan) }
                 .Block(body, inner, _) -> {
-                    sema_window_scan_body(body, param, scan)
-                    sema_window_scan_optional(inner, param, scan)
+                    sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body, param, ^scan)
+                    sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, inner, param, ^scan)
                 }
-                .Return(inner, _) -> { sema_window_scan_optional(inner, param, scan) }
-                .Panic(_, args) -> sema_window_scan_args(args, param, scan)
+                .Return(inner, _) -> { sema_window_scan_optional(type_table, ^type_delta, ast_names, tables, inner, param, ^scan) }
+                .Panic(_, args) -> sema_window_scan_args(type_table, ^type_delta, ast_names, tables, args, param, ^scan)
                 .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
         }
-        .If(cond, then_body, then_value, else_body, else_value, _, _) -> {
-            sema_window_scan_expr(cond, param, scan)
-            sema_window_scan_body(then_body, param, scan)
-            sema_window_scan_expr(then_value, param, scan)
-            sema_window_scan_body(else_body, param, scan)
-            sema_window_scan_expr(else_value, param, scan)
+        .If -> {
+            if_view: ast_expr_if(tables, expr)
+            cond: if_view.cond
+            then_body: if_view.then_body
+            then_value: if_view.then_value
+            else_body: if_view.else_body
+            else_value: if_view.else_value
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, cond, param, ^scan)
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, then_body.copy(), param, ^scan)
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, then_value, param, ^scan)
+            sema_window_scan_body(type_table, ^type_delta, ast_names, tables, else_body.copy(), param, ^scan)
+            sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, else_value, param, ^scan)
         }
-        .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields -> sema_window_scan_expr(field.value, param, scan)
+        .StructLit -> {
+            struct_lit_view: ast_expr_struct_lit(tables, expr)
+            fields: struct_lit_view.fields
+            loop field in fields { sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, field.value, param, ^scan) }
         }
-        .TupleLit(fields, _, _, _) -> {
-            loop field in fields -> sema_window_scan_expr(field.value, param, scan)
+        .TupleLit -> {
+            tuple_lit_view: ast_expr_tuple_lit(tables, expr)
+            fields: tuple_lit_view.fields
+            loop field in fields { sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, field.value, param, ^scan) }
         }
-        .EnumLit(_, _, _, args, _, _, _) -> {
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, expr)
+            args: enum_lit_view.args
             loop arg in args {
                 if arg == {
-                    .Positional(value) -> { sema_window_scan_expr(value, param, scan) }
-                    .Named(_, value) -> sema_window_scan_expr(value, param, scan)
+                    .Positional(value) -> { sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, value, param, ^scan) }
+                    .Named(_, value) -> sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, value, param, ^scan)
                 }
             }
         }
-        .Lambda(lambda, _) -> {
+        .Lambda -> {
+            lambda_view: ast_expr_lambda(tables, expr)
+            lambda: lambda_view.lambda
             if lambda.body == {
-                .Expr(value) -> { sema_window_scan_expr(value, param, scan) }
-                .Block(body) -> sema_window_scan_body(body, param, scan)
+                .Expr(value) -> { sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, value, param, ^scan) }
+                .Block(body) -> sema_window_scan_body(type_table, ^type_delta, ast_names, tables, body, param, ^scan)
             }
         }
-        .TypedLit(_, body, _, _) -> {
+        .TypedLit -> {
+            typed_lit_view: ast_expr_typed_lit(tables, expr)
+            body: typed_lit_view.body
             if body == {
                 .Fields(fields) -> {
-                    loop field in fields -> sema_window_scan_expr(field.value, param, scan)
+                    loop field in fields { sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, field.value, param, ^scan) }
                 }
                 .Elements(elements) -> {
-                    loop element in elements -> sema_window_scan_expr(element, param, scan)
+                    loop element in elements { sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, element, param, ^scan) }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        sema_window_scan_expr(entry.key, param, scan)
-                        sema_window_scan_expr(entry.value, param, scan)
+                        sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, entry.key, param, ^scan)
+                        sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, entry.value, param, ^scan)
                     }
                 }
-                .Value(value) -> sema_window_scan_expr(value, param, scan)
+                .Value(value) -> sema_window_scan_expr(type_table, ^type_delta, ast_names, tables, value, param, ^scan)
                 .ByteText(_) | .Empty -> {}
             }
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .Ident(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .Ident | .UnitLit | .Absent | .Todo | .NoElse | .ComptimeName | .TypeValue -> {}
     }
 }

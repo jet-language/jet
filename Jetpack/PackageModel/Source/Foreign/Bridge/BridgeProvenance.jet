@@ -2,7 +2,7 @@
 // boundary row appended to binder records, local archive identity inputs, and
 // pinned host-tool identities. Ported from jet_pkg_model::ForeignBridge.
 use {
-    jet_foundation.[ENV_JET_TARGET]
+    jet_environment_names.[ENV_JET_TARGET]
     bridge_core_files: core.files
     bridge_core_sys: core.sys
     bridge_core_process: core.process
@@ -34,18 +34,18 @@ ForeignProvenance: struct {
     fields: [String:[String]],
 
     // The first value recorded for a field.
-    value: fn(self, name: String) -> String? Never! {
+    value: fn(self, name: String) -> String? {
         values: self.fields.get(name) ?? return None
-        if values.len() == 0 -> return None
-        Val(values[0])
+        if values.len() == 0 { return None }
+        Val(values[0].copy())
     }
 }
 
 // The target identity used by adapters that do not receive a target argument.
 // An environment-provided target wins over host guessing.
-pkg_bridge_foreign_host_target: fn() -[Env]> String Never! {
-    if bridge_core_sys.get(ENV_JET_TARGET) == .Val(target) -> return target
-    if bridge_core_sys.get("TARGET") == .Val(target) -> return target
+pkg_bridge_foreign_host_target: fn() -[Env]> String {
+    if bridge_core_sys.get(ENV_JET_TARGET) == .Val(target) { return target }
+    if bridge_core_sys.get("TARGET") == .Val(target) { return target }
     "{bridge_core_sys.arch()}-{bridge_core_sys.name()}"
 }
 
@@ -64,22 +64,22 @@ pkg_bridge_append_line: fn(text: ^String, name: String, value: String) ForeignBr
     text = "{text}{name}={value}\n"
 }
 
-pkg_bridge_field_value: fn(fields: [{name: String, value: String}], name: String) -> String? Never! {
+pkg_bridge_field_value: fn(fields: [{name: String, value: String}], name: String) -> String? {
     loop field in fields {
-        if field.name == name -> return Val(field.value)
+        if field.name == name { return Val(field.value.copy()) }
     }
     None
 }
 
-pkg_bridge_bool_text: fn(value: Bool) -> String Never! { if value -> "true" else -> "false" }
+pkg_bridge_bool_text: fn(value: Bool) -> String { if value { "true" } else { "false" } }
 
 // The capability rows that follow every appended boundary row.
 pkg_bridge_append_capability_lines: fn(text: ^String, root: String) ForeignBridgeError! {
     capability: pkg_foreign_boundary_capability(root)
-    pkg_bridge_append_line(text, "boundary-mixed-debug", pkg_bridge_bool_text(capability.mixed_debug))
-    pkg_bridge_append_line(text, "boundary-native-export", pkg_bridge_bool_text(capability.native_export))
-    pkg_bridge_append_line(text, "boundary-build-host", pkg_bridge_bool_text(capability.build_host))
-    pkg_bridge_append_line(text, "boundary-reason", capability.reason)
+    pkg_bridge_append_line(^text, "boundary-mixed-debug", pkg_bridge_bool_text(capability.mixed_debug))!
+    pkg_bridge_append_line(^text, "boundary-native-export", pkg_bridge_bool_text(capability.native_export))!
+    pkg_bridge_append_line(^text, "boundary-build-host", pkg_bridge_bool_text(capability.build_host))!
+    pkg_bridge_append_line(^text, "boundary-reason", capability.reason)!
 }
 
 // Render the common queryable provenance format without publishing a file.
@@ -89,7 +89,7 @@ pkg_bridge_render_provenance: fn(identity: String, fields: [{name: String, value
     ^text: "schema={FOREIGN_BRIDGE_PROVENANCE_SCHEMA}\nidentity={identity}\n"
     ^has_boundary_fields: false
     loop field in fields {
-        if field.name.starts_with("boundary-") -> has_boundary_fields = true
+        if field.name.starts_with("boundary-") { has_boundary_fields = true }
     }
     // The binder of the record's `language` root, unless the record already
     // carries its boundary rows.
@@ -97,8 +97,8 @@ pkg_bridge_render_provenance: fn(identity: String, fields: [{name: String, value
     if pkg_bridge_field_value(fields, "language") == .Val(root) {
         descriptor = pkg_binder_descriptor(root)
     }
-    if has_boundary_fields -> descriptor = None
-    loop field in fields -> pkg_bridge_append_line(text, field.name, field.value)
+    if has_boundary_fields { descriptor = None }
+    loop field in fields { pkg_bridge_append_line(^text, field.name, field.value)! }
     if descriptor == .Val(boundary_descriptor) {
         ^abi_library: String?{None}
         if pkg_bridge_field_value(fields, "abi") == .Val(abi) {
@@ -110,24 +110,24 @@ pkg_bridge_render_provenance: fn(identity: String, fields: [{name: String, value
         }
         library: pkg_bridge_field_value(fields, "library") ?? (pkg_bridge_field_value(fields, "lib") ?? (abi_library ?? "not-recorded"))
         ^artifact_rows: [String]{}
-        loop artifact in artifacts -> artifact_rows.push("{artifact.name}:sha256-{artifact.digest}")
+        loop artifact in artifacts { artifact_rows.push("{artifact.name}:sha256-{artifact.digest}") }
         loaded_artifact: artifact_rows.join("|")
         source: pkg_bridge_field_value(fields, "source") ?? (pkg_bridge_field_value(fields, "source_path") ?? (pkg_bridge_field_value(fields, "type-library") ?? "not-recorded"))
         overlay: pkg_bridge_field_value(fields, "overlay") ?? (pkg_bridge_field_value(fields, "overlay-identity") ?? "none")
         generator: pkg_bridge_field_value(fields, "binder-schema") ?? (pkg_bridge_field_value(fields, "descriptor") ?? "not-recorded")
-        loaded_fallback: if loaded_artifact != "" -> Val(loaded_artifact) else -> None
+        loaded_fallback: if loaded_artifact != "" { Val(loaded_artifact) } else { None }
         implementation: pkg_bridge_field_value(fields, "generated") ?? (pkg_bridge_field_value(fields, "worker") ?? (pkg_bridge_field_value(fields, "archive") ?? (loaded_fallback ?? "not-recorded")))
         toolchain: pkg_bridge_field_value(fields, "toolchain") ?? (pkg_bridge_field_value(fields, "runtime") ?? (pkg_bridge_field_value(fields, "cc") ?? (pkg_bridge_field_value(fields, "compiler") ?? "not-recorded")))
         target: pkg_bridge_field_value(fields, "target") ?? (pkg_bridge_field_value(fields, "foreign-host-target") ?? pkg_bridge_foreign_host_target())
-        loaded: if loaded_artifact == "" -> "not-recorded" else -> loaded_artifact
+        loaded: if loaded_artifact == "" { "not-recorded" } else { loaded_artifact }
         boundary: ForeignBoundaryContract.new(boundary_descriptor, library, ForeignBoundaryIdentity.new(source, overlay, generator, implementation, toolchain, target)).with_artifact_coverage(ForeignArtifactCoverage.new(loaded, target, generator))
         loop field in boundary.provenance_fields() {
-            pkg_bridge_append_line(text, field.name, field.value)
+            pkg_bridge_append_line(^text, field.name, field.value)!
         }
-        pkg_bridge_append_capability_lines(text, boundary_descriptor.root)
+        pkg_bridge_append_capability_lines(^text, boundary_descriptor.root)!
     }
     loop artifact in artifacts {
-        pkg_bridge_append_line(text, "artifact.{artifact.name}", artifact.digest)
+        pkg_bridge_append_line(^text, "artifact.{artifact.name}", artifact.digest)!
     }
     Ok(text)
 }
@@ -135,12 +135,12 @@ pkg_bridge_render_provenance: fn(identity: String, fields: [{name: String, value
 // Write the queryable provenance sidecar for one published bridge: stage
 // beside the target, then rename into place.
 pkg_bridge_write_provenance: fn(path: String, identity: String, fields: [{name: String, value: String}], artifacts: [{name: String, digest: String}]) -[FS, Env]> ForeignBridgeError! {
-    text: pkg_bridge_render_provenance(identity, fields, artifacts)
+    text: pkg_bridge_render_provenance(identity, fields, artifacts)!
     temporary: bridge_core_files.with_suffix(path, ".tmp.{bridge_core_sys.pid()}")
-    bridge_core_files.write_bytes(temporary, text.bytes()) ?? return Err(pkg_bridge_error("could not stage {path}: {err}"))
-    bridge_core_files.rename(temporary, path) ?? {
-        bridge_core_files.remove(temporary) ?? ()
-        return Err(pkg_bridge_error("could not publish {path}: {err}"))
+    bridge_core_files.write_bytes(temporary, text.bytes()) !! return Err(pkg_bridge_error("could not stage {path}: {err:Debug}"))
+    bridge_core_files.rename(temporary, path) !! {
+        bridge_core_files.remove(temporary) !! ()
+        return Err(pkg_bridge_error("could not publish {path}: {err:Debug}"))
     }
 }
 
@@ -152,22 +152,22 @@ pkg_bridge_append_boundary_provenance: fn(text: ^String, descriptor: BinderDescr
             return
         }
     }
-    if !text.ends_with("\n") -> text = "{text}\n"
+    if !text.ends_with("\n") { text = "{text}\n" }
     boundary: ForeignBoundaryContract.new(descriptor, library, identity).with_artifact_coverage(coverage)
     loop field in boundary.provenance_fields() {
-        pkg_bridge_append_line(text, field.name, field.value)
+        pkg_bridge_append_line(^text, field.name, field.value)!
     }
-    pkg_bridge_append_capability_lines(text, descriptor.root)
+    pkg_bridge_append_capability_lines(^text, descriptor.root)!
 }
 
 // Append a boundary for an adapter that publishes a legacy text record.
 pkg_bridge_append_boundary_for_artifact: fn(text: ^String, descriptor: BinderDescriptor, library: String, source: String, archive: String, toolchain: String) -[FS, Env, Exec, Time.Wait]> ForeignBridgeError! {
-    source_digest: pkg_bridge_sha_file(source)
-    archive_digest: pkg_bridge_sha_file(archive)
+    source_digest: pkg_bridge_sha_file(source)!
+    archive_digest: pkg_bridge_sha_file(archive)!
     archive_name: bridge_core_files.basename(archive)
-    if archive_name == "" -> return Err(pkg_bridge_error("foreign artifact path has no file name"))
+    if archive_name == "" { return Err(pkg_bridge_error("foreign artifact path has no file name")) }
     target: pkg_bridge_foreign_host_target()
-    pkg_bridge_append_boundary_provenance(text, descriptor, library, ForeignBoundaryIdentity.new("source:{source}:sha256-{source_digest}", "none", descriptor.stamp(), "archive:{archive_name}:sha256-{archive_digest}", toolchain, target), ForeignArtifactCoverage.new("{archive_name}:sha256-{archive_digest}", target, descriptor.stamp()))
+    pkg_bridge_append_boundary_provenance(^text, descriptor, library, ForeignBoundaryIdentity.new("source:{source}:sha256-{source_digest}", "none", descriptor.stamp(), "archive:{archive_name}:sha256-{archive_digest}", toolchain, target), ForeignArtifactCoverage.new("{archive_name}:sha256-{archive_digest}", target, descriptor.stamp()))!
 }
 
 // The parsed schema, optional identity, and repeated fields of a sidecar.
@@ -178,7 +178,7 @@ ForeignProvenanceText: struct {
 }
 
 pkg_bridge_parse_provenance: fn(path: String) -[FS]> ForeignProvenanceText ForeignBridgeError! {
-    text: bridge_core_files.read(path) ?? return Err(pkg_bridge_error("could not read {path}: {err}"))
+    text: bridge_core_files.read(path) !! return Err(pkg_bridge_error("could not read {path}: {err:Debug}"))
     ^schema: String?{None}
     ^identity: String?{None}
     ^fields: [String:[String]]{}
@@ -213,27 +213,27 @@ pkg_bridge_parse_provenance: fn(path: String) -[FS]> ForeignProvenanceText Forei
 
 // `str::lines`: split on `\n`, drop one trailing `\r` per line, and drop the
 // empty tail after a final newline.
-pkg_bridge_text_lines: fn(text: String) -> [String] Never! {
+pkg_bridge_text_lines: fn(text: String) -> [String] {
     carriage_return: "\r"
     ^lines: [String]{}
-    loop line in text.split("\n") -> lines.push(line.removesuffix(carriage_return))
-    if lines.len() > 0 && lines[lines.len() - 1] == "" -> ^_: lines.pop()
+    loop line in text.split("\n") { lines.push(line.removesuffix(carriage_return)) }
+    if lines.len() > 0 && lines[lines.len() - 1] == "" { ^_: lines.pop() }
     lines
 }
 
 // Read and validate a bridge provenance sidecar.
 pkg_bridge_read_provenance: fn(path: String) -[FS]> ForeignProvenance ForeignBridgeError! {
-    parsed: pkg_bridge_parse_provenance(path)
+    parsed: pkg_bridge_parse_provenance(path)!
     identity: parsed.identity ?? return Err(pkg_bridge_error("bridge provenance has no identity: {path}"))
     if parsed.schema != FOREIGN_BRIDGE_PROVENANCE_SCHEMA {
         return Err(pkg_bridge_error("unsupported bridge provenance schema `{parsed.schema}`"))
     }
-    Ok(ForeignProvenance{schema: parsed.schema, identity: identity, fields: parsed.fields})
+    Ok(ForeignProvenance{schema: parsed.schema, identity: identity.copy(), fields: parsed.fields})
 }
 
 // Read the canonical boundary component embedded in a binder sidecar.
 pkg_bridge_read_boundary_provenance: fn(path: String) -[FS]> ForeignProvenance ForeignBridgeError! {
-    parsed: pkg_bridge_parse_provenance(path)
+    parsed: pkg_bridge_parse_provenance(path)!
     schema_rows: parsed.fields.get("boundary-schema") ?? [String]{}
     if schema_rows.len() == 0 || schema_rows[0] != FOREIGN_BOUNDARY_SCHEMA {
         return Err(pkg_bridge_error("foreign boundary provenance has no canonical boundary row: {path}"))
@@ -242,19 +242,19 @@ pkg_bridge_read_boundary_provenance: fn(path: String) -[FS]> ForeignProvenance F
     if digest_rows.len() == 0 {
         return Err(pkg_bridge_error("foreign boundary provenance has no digest: {path}"))
     }
-    Ok(ForeignProvenance{schema: FOREIGN_BOUNDARY_SCHEMA, identity: digest_rows[0], fields: parsed.fields})
+    Ok(ForeignProvenance{schema: FOREIGN_BOUNDARY_SCHEMA, identity: digest_rows[0].copy(), fields: parsed.fields})
 }
 
 // Resolve each named native library to the first exact local archive found
 // in the declared search paths. Missing candidates remain records, so adding
 // or replacing a local archive changes the identity.
-pkg_bridge_local_archive_inputs: fn(library_dirs: [String], libraries: [String]) -[FS, Env]> [ArchiveInput] Never! {
+pkg_bridge_local_archive_inputs: fn(library_dirs: [String], libraries: [String]) -[FS, Env]> [ArchiveInput] {
     ^inputs: [ArchiveInput]{}
-    if library_dirs.len() == 0 -> return inputs
+    if library_dirs.len() == 0 { return inputs }
     loop library in libraries {
         ^found: String?{None}
         loop directory in library_dirs {
-            if found != None -> break
+            if found != None { break }
             loop suffix in FOREIGN_BRIDGE_LOCAL_ARCHIVE_SUFFIXES {
                 candidate: bridge_core_files.join(directory, "lib{library}{suffix}")
                 if bridge_core_files.is_file(candidate) {
@@ -264,25 +264,25 @@ pkg_bridge_local_archive_inputs: fn(library_dirs: [String], libraries: [String])
             }
         }
         path: found ?? bridge_core_files.join(library_dirs[0], "lib{library}.a")
-        canonical: bridge_core_files.canonicalize(path) ?? path
+        canonical: bridge_core_files.canonicalize(path) !! path
         bytes: if bridge_core_files.read_bytes(canonical) == {
             .Ok(value) -> Val(value)
             .Err(_) -> None
         }
-        inputs.push(ArchiveInput{library: library, path: canonical, bytes: bytes})
+        inputs.push(ArchiveInput{library: library.copy(), path: canonical, bytes: bytes})
     }
     inputs
 }
 
 // Add local archive path/byte records to a binding identity.
 pkg_bridge_add_local_archive_inputs: fn(identity: ^ForeignIdentityBuilder, library_dirs: [String], libraries: [String]) -[FS, Env]> {
-    pkg_bridge_add_archive_inputs(identity, pkg_bridge_local_archive_inputs(library_dirs, libraries))
+    pkg_bridge_add_archive_inputs(^identity, pkg_bridge_local_archive_inputs(library_dirs, libraries))
 }
 
 // Add already-resolved archive records to an identity. Callers with a
 // provider-specific notion of local libraries use this without manufacturing
 // missing candidates for system or provisioned dependencies.
-pkg_bridge_add_archive_inputs: fn(identity: ^ForeignIdentityBuilder, inputs: [ArchiveInput]) Never! {
+pkg_bridge_add_archive_inputs: fn(identity: ^ForeignIdentityBuilder, inputs: [ArchiveInput]) {
     loop input in inputs {
         identity.field("linked_library", input.library.bytes())
         identity.field("linked_archive_path", input.path.bytes())
@@ -295,15 +295,15 @@ pkg_bridge_add_archive_inputs: fn(identity: ^ForeignIdentityBuilder, inputs: [Ar
 
 // Resolve one pinned host tool on PATH without the shell's executable suffix
 // rules. Windows toolchains commonly expose `cc.exe`/`ar.exe`.
-pkg_bridge_tool_path: fn(tool: String) -[FS, Env]> String? Never! {
+pkg_bridge_tool_path: fn(tool: String) -[FS, Env]> String? {
     search: bridge_core_sys.get("PATH") ?? return None
-    separator: if bridge_core_sys.family() == "windows" -> ";" else -> ":"
+    separator: if bridge_core_sys.family() == "windows" { ";" } else { ":" }
     loop directory in search.split(separator) {
         candidate: bridge_core_files.join(directory, tool)
-        if bridge_core_files.is_file(candidate) -> return Val(candidate)
+        if bridge_core_files.is_file(candidate) { return Val(candidate) }
         if bridge_core_sys.family() == "windows" {
             suffixed: bridge_core_files.join(directory, "{tool}.exe")
-            if bridge_core_files.is_file(suffixed) -> return Val(suffixed)
+            if bridge_core_files.is_file(suffixed) { return Val(suffixed) }
         }
     }
     None
@@ -311,25 +311,25 @@ pkg_bridge_tool_path: fn(tool: String) -[FS, Env]> String? Never! {
 
 // `<canonical path>;version=<first non-empty --version lines joined by ` | `>`,
 // `missing` when the tool is absent, `unavailable` when it cannot report.
-pkg_bridge_tool_identity: fn(tool: String) -[FS, Env, Exec, Time.Wait]> String Never! {
+pkg_bridge_tool_identity: fn(tool: String) -[FS, Env, Exec, Time.Wait]> String {
     found: pkg_bridge_tool_path(tool) ?? return "missing"
-    path: bridge_core_files.canonicalize(found) ?? found
+    path: bridge_core_files.canonicalize(found) !! found
     ^version: "unavailable"
-    if bridge_core_process.cmd([String]{path, "--version"}).run() == .Ok(receipt) {
+    if bridge_core_process.cmd([String]{path.copy(), "--version"}).run() == .Ok(receipt) {
         if receipt.success {
             ^rows: [String]{}
             loop line in pkg_bridge_text_lines("{receipt.output}{receipt.errors}") {
                 trimmed: line.trim()
-                if trimmed != "" -> rows.push(trimmed.copy())
+                if trimmed.copy() != "" { rows.push(trimmed.copy()) }
             }
             joined: rows.join(" | ")
-            if joined != "" -> version = joined
+            if joined != "" { version = joined }
         }
     }
     "{path};version={version}"
 }
 
 pkg_bridge_sha_file: fn(path: String) -[FS]> String ForeignBridgeError! {
-    bytes: bridge_core_files.read_bytes(path) ?? return Err(pkg_bridge_error("could not read {path}: {err}"))
+    bytes: bridge_core_files.read_bytes(path) !! return Err(pkg_bridge_error("could not read {path}: {err:Debug}"))
     Ok(pkg_sha256_hex(bytes))
 }

@@ -43,7 +43,7 @@
 | Rust reqwest / std | `reqwest::Error::is_timeout`, `is_connect`, `is_request` and `status()` (<https://docs.rs/reqwest/latest/reqwest/struct.Error.html>). `std::io::ErrorKind::{TimedOut, Interrupted, WouldBlock}` (<https://doc.rust-lang.org/std/io/enum.ErrorKind.html>). | Classification is a set of narrow predicates. Retry crates compose the policy from them. HTTP statuses (429/503) are a **response** property that reqwest turns into an error only through `error_for_status()`. Jet has no such lift today (§6.3). |
 | resilience4j Retry | `retryOnException(Predicate<Throwable>)`, `retryExceptions`/`ignoreExceptions`, `retryOnResult(Predicate)` and `IntervalFunction.ofExponentialBackoff`. Source: <https://resilience4j.readme.io/docs/retry> | **Take:** the retry decides with a predicate, and the default predicate is one classification. **Note:** the result predicate exists because statuses arrive as values. |
 | Polly v8 | A pipeline runs its strategies in the order they are added: outermost first, total timeout → retry → per-attempt timeout. Source: <https://www.pollydocs.org/pipelines/> | **Take:** `#[A, B]` order must have a stated outer-to-inner meaning (§5.4). |
-| Tower (Rust) `retry::Policy` | `retry(&mut self, req, result) -> Option<Future>` and `clone_request(&mut self, req) -> Option<Req>`. Returning `None` from `clone_request` means "cannot replay; do not retry". Source: <https://docs.rs/tower/latest/tower/retry/trait.Policy.html> | **The strongest attack on Q2:** a replay must be proven safe, not assumed. Jet already has the static analogue, E0780/E0778 (§5.5). The design must reuse it, not add a second one. |
+| Tower (Rust) `retry::Policy` | `retry(&mut self, req, result) -> Option<Future>` and `clone_request(&mut self, req) -> Option<Req>`. Returning `None` from `clone_request` means "cannot replay; do not retry". Source: <https://docs.rs/tower/latest/tower/retry/trait.Policy.html> | **The strongest attack on Q2:** a replay must be proven safe, not assumed. Jet already has the static analog, E0780/E0778 (§5.5). The design must reuse it, not add a second one. |
 | gRPC / AWS SDK | gRPC retries only configured status codes, with `UNAVAILABLE` the canonical transient code (<https://grpc.github.io/grpc/core/md_doc_statuscodes.html>). The AWS SDKs keep a fixed table of transient and throttling errors (<https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html>). | **Take:** a closed, per-code table owned by the library, which is what §6 builds. |
 
 ## 3. Where every fact lives today
@@ -67,7 +67,7 @@
   - Since `8b007a8d75c`, `PolicyCombine` has one case, `Tighten`, and a test asserts every row tightens (:182-186). The second table now repeats one constant per row.
   - `Runtime` is scoped to `POLICY_BODY_SCOPES` (:148).
   - `Unsafe`, `Impure` and `Nondeterministic` cover all scopes.
-- **The rows disagree with the behaviour.**
+- **The rows disagree with the behavior.**
   - The `Runtime` (Markers.jet:50-56), `Unsafe` (:59-65), `Impure` (:555-558) and `Nondeterministic` (:598-601) rows declare neither `inherits` nor `resolution`, so they read as site-bound and non-inheriting. Yet `POLICY_RULES` gives each of them a tightening, inherited reach.
   - `Deadline` (:651) says in a comment that "a nested deadline can only shorten; the earliest wins". That is `.Tighten`, but the row declares nothing.
 
@@ -255,7 +255,7 @@ Criterion 2 says "refused with a registered diagnostic", so the refusal codes mu
 
 - Criterion 4's text names `#Policy(retry(3, backoff: .exponential(100ms)), deadline(2s)) { … }`, which Q5 forbids.
 - Workers don't edit Tower. The orchestrator or owner must reword it as Q5 directs, for example "`#[Deadline(2s), Retry(3, backoff: .exponential(100ms))] { … }` wraps a block at runtime through the #7004 wrap role" (Ballot B0, administrative).
-- Also note that the current built-in `retry` does nothing (§3.5), so no runtime behaviour regresses when it is deleted.
+- Also note that the current built-in `retry` does nothing (§3.5), so no runtime behavior regresses when it is deleted.
 
 ### 4.5 `#Deadline` as a wrap marker (Q5) conflicts with live semantics
 
@@ -306,7 +306,7 @@ Criterion 2 says "refused with a registered diagnostic", so the refusal codes mu
 - **`#code { … }`** is a template value (`Expressions.jet:1349`, `parser_code_value_ahead`; `Compiler/JetParser/Source/Parser/BuildTemplates.jet:26-33`).
 - **`#run`.** It is lexed as `TOKEN_PREP` (`Entry.jet:647`), not as a marker. `#run fn` and `#run use` (`Spellings.jet:36-37`) are item heads, so a marker in front of them is a declaration marker. In a value position, `#run { … }` is refused with E0391 (`Expressions.jet:1221-1239`), and `#M #run { … }` gets the same refusal.
 - **Template paste `#{name}`** (`Spellings.jet:43`). The lexer reads it as one name word (`Compiler/JetParser/Source/Parser/State.jet:640-645`), so `#{` never starts a marker, and `#M #{x}` is M applied to the pasted name.
-- **Arguments are not parsed today.** `parser_parse_marker_value` reads no `(args)`, so today `#M(x)` takes `(x)` as its operand. The `#M(x) y` and `#M (x)` rows above are new behaviour, not a restatement of current behaviour.
+- **Arguments are not parsed today.** `parser_parse_marker_value` reads no `(args)`, so today `#M(x)` takes `(x)` as its operand. The `#M(x) y` and `#M (x)` rows above are new behavior, not a restatement of current behavior.
 
 **`?` inside the operand.** `?` is postfix, so in `#Retry(3) f()?` it binds inside the operand. Each attempt's failure goes to the wrapper (§5.3), not to the enclosing function. Propagating the wrapper's final failure takes a `?` outside the marked expression, for example `(#Retry(3) f())?`. The two look alike and mean different things, so a parser test and a UI snapshot pin both (C-11).
 
@@ -339,7 +339,7 @@ Criterion 2 says "refused with a registered diagnostic", so the refusal codes mu
 - **What Q2 covers.** Q2's lint covers outer `^` mutations, which is local state.
 - **What it misses.** External effects such as a non-idempotent `Net` call or a DB write are covered for `#App.Job(retries:)` by E0780 and E0778 (§3.6), but not for blocks.
 - **One mechanism (I8).** The same analysis must apply to every multi-attempt wrap:
-  - generalise `rare.job_retry` to a "multi-attempt wrapper" fact on the lowered block or function;
+  - generalize `rare.job_retry` to a "multi-attempt wrapper" fact on the lowered block or function;
   - reword E0780's registered meaning from "A retried `#App.Job`" to cover any multi-attempt wrapper (I4: keep the registry text in step) (C-14).
 - **What counts as multi-attempt is open.** Q2 keeps wrap signatures plain `fn() -> R E!`, so the compiler must decide which wraps are multi-attempt. That goes to **Ballot B3**:
   - (A) Infer it: sema proves whether the wrap body can call `f` more than once, reusing the at-most-once analysis that backs `#Once` (`Markers.jet`, `Once [.FunctionType]`).
@@ -434,7 +434,7 @@ The card can't close while any item remains. Each item lands with its UI snapsho
 19. `Compiler/JetSema/Source/Sema/MarkerRules.jet:250-273` (derive), `validate_sites` (no site-less skip), `attach_impl_markers` and `attach_without_cap` (no name skips), and `item_applications` (every site-bearing item kind attaches).
 20. `Compiler/JetSema/Source/Sema/MarkerModules.jet:958-985`: delete the "not built yet" path. In `sema_marker_module_check_builtin_sites` (:987), remove the `#FX` text and the `MARKER_ALLOW` skip.
 21. `Compiler/JetSema/Source/Sema/CallablePolicies.jet`: delete it into #7004, including `sema_policy_builtin`, the `__jet_policy_*` synthesis and its two E0355 uses (:116, :269).
-22. `Compiler/JetSema/Source/Sema/Effects/Checks.jet:11330+`: generalise E0780 and E0778 from `rare.job_retry` to multi-attempt wraps.
+22. `Compiler/JetSema/Source/Sema/Effects/Checks.jet:11330+`: generalize E0780 and E0778 from `rare.job_retry` to multi-attempt wraps.
 
 ### Diagnostics (`Compiler/Prelude/Diagnostics.jet` + UI snapshots)
 

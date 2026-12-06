@@ -30,7 +30,7 @@ repair, assistance, or preference study. Ordinary persona work keeps its
 existing project loops and does not collect controlled-trial paperwork.
 
 The retained T1 fixture at
-[`Docs/Audits/Raw/2393R2/fixtures.json`](../../Docs/audits/raw/2393-r2/fixtures.json)
+[`Docs/Audits/Raw/2393R2/fixtures.json`](../../../Docs/Audits/Raw/2393R2/fixtures.json)
 is task data, not participant evidence. Freeze its bytes, argument vectors,
 the fresh Jet binary identity, prompt, allowlisted current documentation,
 tools, time limits, and expected results before launch. The initial pilot is

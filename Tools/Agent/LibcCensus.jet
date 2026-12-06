@@ -40,7 +40,7 @@ CensusError: struct {
     message: String,
 }
 
-census_fail: fn(message: String) -> CensusError Never! { CensusError{message: message} }
+census_fail: fn(message: String) -> CensusError { CensusError{message: message.copy()} }
 
 // Covered: the Jet names do the family's job. Partial: they do part of it; the
 // note says what is missing. Language: the language itself does the job, with
@@ -54,7 +54,7 @@ Coverage: enum {
     Gap,
 }
 
-coverage_label: fn(coverage: Coverage) -> String Never! {
+coverage_label: fn(coverage: Coverage) -> String {
     if coverage == {
         .Covered -> "covered"
         .Partial -> "partial"
@@ -98,7 +98,7 @@ FAMILIES: [Family]{
     {area: "Math", header: "math.h", standard: C23, names: "exp exp2 expm1 log log10 log1p log2 logp1", variants: "f l", jet: "core.math.exp core.math.exp2 core.math.exp_m1 core.math.ln core.math.log10 core.math.ln_1p core.math.log2", coverage: .Covered, note: "correctly rounded; logp1 is C23's name for log1p; the f forms are all-F32 calls"},
     {area: "Math", header: "math.h", standard: C23, names: "pow sqrt cbrt hypot", variants: "f l", jet: "Float.pow core.math.sqrt core.math.cbrt core.math.hypot", coverage: .Covered, note: "correctly rounded; the f forms are all-F32 calls"},
     {area: "Math", header: "math.h", standard: C23, names: "erf erfc lgamma tgamma", variants: "f l", jet: "core.math.erf core.math.erfc core.math.lgamma core.math.gamma", coverage: .Covered, note: "correctly rounded; the f forms are all-F32 calls"},
-    {area: "Math", header: "math.h", standard: C23, names: "ceil floor trunc round lround llround", variants: "f l", jet: "core.math.ceil core.math.floor core.math.trunc core.math.round", coverage: .Partial, note: "math.round returns Int (saturating, NaN gives 0), so C round's Float result, which passes NaN, the infinities and |x| >= 2^63 through, is a gap (ballot D-ROUND-EVEN1 option A); lround and llround are round followed by an Int conversion"},
+    {area: "Math", header: "math.h", standard: C23, names: "ceil floor trunc round lround llround", variants: "f l", jet: "core.math.ceil core.math.floor core.math.trunc core.math.round", coverage: .Covered, note: "each returns its argument's own type, Float or F32, and a NaN or an infinity is itself; lround and llround are math.round followed by an Int conversion"},
     {area: "Math", header: "math.h", standard: C23, names: "rint nearbyint lrint llrint roundeven", variants: "f l", jet: "core.math.round_even", coverage: .Covered, note: "Jet fixes round-to-nearest-even, so rint and nearbyint are round_even; lrint and llrint are round_even followed by an Int conversion; the f forms are all-F32 calls"},
     {area: "Math", header: "math.h", standard: C23, names: "frexp ldexp modf scalbn scalbln ilogb llogb logb", variants: "f l", jet: "core.math.frexp core.math.ldexp core.math.modf core.math.scaleb core.math.ilogb core.math.logb", coverage: .Covered, note: "ldexpf, scalbnf and logbf are all-F32 calls with an Int exponent; frexpf and modff are all-F32 calls with F32 parts, musl 1.2.5's frexpf.c and modff.c"},
     {area: "Math", header: "math.h", standard: C23, names: "fmod remainder remquo", variants: "f l", jet: "core.math.fmod core.math.remainder core.math.rem_quo", coverage: .Covered, note: "musl 1.2.5's algorithms, bit for bit; fmodf, remainderf and remquof are all-F32 calls"},
@@ -251,10 +251,11 @@ FAMILIES: [Family]{
     // ---- Memory ----
     {area: "Memory", header: "stdlib.h", standard: C23, names: "malloc calloc realloc free aligned_alloc free_sized free_aligned_sized memalignment", variants: "", jet: "core.mem.Arena core.mem.Pool", coverage: .Language, note: "values are owned and freed by the language; arenas and pools for explicit lifetimes"},
     {area: "Memory", header: "stdlib.h", standard: POSIX, names: "reallocarray posix_memalign", variants: "", jet: "core.mem.Arena", coverage: .Language, note: "values are owned and freed by the language"},
-    {area: "Memory", header: "sys/mman.h", standard: POSIX, names: "mmap munmap posix_madvise", variants: "", jet: "core.files.map core.files.MappedFile core.files.MappedFile.advise", coverage: .Covered, note: "read-only private file mappings"},
-    {area: "Memory", header: "sys/mman.h", standard: POSIX, names: "msync mprotect", variants: "", jet: "", coverage: .Gap, note: "no writable mappings (ballot D-MAP-WRITE1)"},
+    {area: "Memory", header: "sys/mman.h", standard: POSIX, names: "mmap munmap posix_madvise", variants: "", jet: "core.files.map core.files.MappedFile core.files.MappedFile.advise core.files.map_write core.files.MappedWrite", coverage: .Covered, note: "read-only file mappings, private or (map_raw) shared, and shared writable ones (map_write)"},
+    {area: "Memory", header: "sys/mman.h", standard: POSIX, names: "msync", variants: "", jet: "core.files.map_write core.files.MappedWrite core.files.MappedWrite.sync", coverage: .Covered, note: "sync is msync(MS_SYNC) over a shared writable file mapping"},
+    {area: "Memory", header: "sys/mman.h", standard: POSIX, names: "mprotect", variants: "", jet: "", coverage: .NotNeeded, note: "the runtime alone changes page protection (stack guard pages, executable stub pages); a safe program owns no page whose protection it may change (owner ruling on #6696)"},
     {area: "Memory", header: "sys/mman.h", standard: POSIX, names: "mlock munlock mlockall", variants: "", jet: "core.sys.lock_memory core.crypto.Secret", coverage: .Covered, note: "a Secret's pages are locked; lock_memory locks the whole program until it ends"},
-    {area: "Memory", header: "sys/mman.h", standard: POSIX, names: "munlockall", variants: "", jet: "", coverage: .NotNeeded, note: "it would silently undo a Secret's page locks, and nothing safe needs a process-wide unlock (owner ruling on #6696)"},
+    {area: "Memory", header: "sys/mman.h", standard: POSIX, names: "munlockall", variants: "", jet: "", coverage: .NotNeeded, note: "it would silently undo a Secret's page locks, and nothing safe needs a process-wide unlock (Main decided Jet does not need it; owner ruling on #6696)"},
     {area: "Memory", header: "sys/mman.h", standard: POSIX, names: "posix_mem_offset posix_typed_mem_get_info posix_typed_mem_open", variants: "", jet: "", coverage: .NotNeeded, note: "no typed memory objects (owner ruling on #6696)"},
     // ---- Processes ----
     {area: "Processes", header: "unistd.h", standard: POSIX, names: "fork _Fork", variants: "", jet: "core.sys.fork", coverage: .Covered, note: ""},
@@ -313,7 +314,7 @@ FAMILIES: [Family]{
     {area: "Threads", header: "pthread.h", standard: POSIX, names: "pthread_condattr_init pthread_condattr_destroy pthread_condattr_getclock pthread_condattr_setclock pthread_condattr_getpshared pthread_condattr_setpshared", variants: "", jet: "", coverage: .NotNeeded, note: "deadlines use the monotonic clock, and conditions are not shared between processes (owner ruling on #6696)"},
     {area: "Threads", header: "pthread.h", standard: POSIX, names: "pthread_rwlock_init pthread_rwlock_destroy pthread_rwlock_rdlock pthread_rwlock_wrlock pthread_rwlock_unlock", variants: "", jet: "Shared.guard_read Shared.guard_edit", coverage: .Covered, note: "a Shared<T> cell is the reader-writer lock: guard_read holds shared read access and guard_edit exclusive write access, each released on every exit"},
     {area: "Threads", header: "pthread.h", standard: POSIX, names: "pthread_rwlock_tryrdlock pthread_rwlock_timedrdlock pthread_rwlock_clockrdlock pthread_rwlock_trywrlock pthread_rwlock_timedwrlock pthread_rwlock_clockwrlock", variants: "", jet: "Shared.try_guard_read Shared.try_guard_edit Shared.guard_read_within Shared.guard_edit_within", coverage: .Covered, note: "the guard when the permit is free now (try_) or comes within a Duration on the monotonic clock (_within), else None"},
-    {area: "Threads", header: "pthread.h", standard: POSIX, names: "pthread_rwlockattr_init pthread_rwlockattr_destroy pthread_rwlockattr_getpshared pthread_rwlockattr_setpshared", variants: "", jet: "", coverage: .NotNeeded, note: "process sharing is the only attribute, and Jet has no process-shared locks: a Shared cell serves the tasks of one process, and processes share words of core.sys.SharedMemory with compare_exchange (owner ruling on #6696)"},
+    {area: "Threads", header: "pthread.h", standard: POSIX, names: "pthread_rwlockattr_init pthread_rwlockattr_destroy pthread_rwlockattr_getpshared pthread_rwlockattr_setpshared", variants: "", jet: "", coverage: .NotNeeded, note: "process sharing is the only attribute, and Jet has no process-shared locks: a Shared cell serves the tasks of one process, and processes share words of core.sys.SharedMemory with compare_exchange (Main decided Jet does not need it; owner ruling on #6696)"},
     {area: "Threads", header: "pthread.h", standard: POSIX, names: "pthread_spin_init pthread_spin_destroy pthread_spin_lock pthread_spin_trylock pthread_spin_unlock", variants: "", jet: "", coverage: .NotNeeded, note: "use core.tasks.lock; whether to spin is the runtime's choice (owner ruling on #6696)"},
     {area: "Threads", header: "pthread.h", standard: POSIX, names: "pthread_barrier_init pthread_barrier_destroy pthread_barrier_wait pthread_barrierattr_init pthread_barrierattr_destroy pthread_barrierattr_getpshared pthread_barrierattr_setpshared", variants: "", jet: "core.tasks.waitall", coverage: .Partial, note: "waiting for a set of tasks; no reusable barrier"},
     {area: "Threads", header: "pthread.h", standard: POSIX, names: "pthread_once", variants: "", jet: "core.tasks.Once.new core.tasks.Once.call", coverage: .Covered, note: ""},
@@ -402,52 +403,52 @@ FAMILIES: [Family]{
     {area: "Random numbers", header: "stdlib.h", standard: C23, names: "rand srand", variants: "", jet: "core.math.random.rng core.math.random.seed core.math.random.int", coverage: .Covered, note: ""},
     {area: "Random numbers", header: "stdlib.h", standard: POSIX, names: "random srandom initstate setstate drand48 erand48 jrand48 lrand48 mrand48 nrand48 seed48 srand48 lcong48", variants: "", jet: "core.math.random.rng core.math.random.seed core.math.random.float core.math.random.int", coverage: .Covered, note: "a seeded generator value replaces the hidden state"},
     // ---- Dynamic loading ----
-    {area: "Dynamic loading", header: "dlfcn.h", standard: POSIX, names: "dlopen dlsym dlclose dlerror dladdr", variants: "", jet: "core.mod.load core.mod.unload core.plugin.load", coverage: .Partial, note: "Jet modules and plugins; no C shared objects or symbol lookup by name"},
+    {area: "Dynamic loading", header: "dlfcn.h", standard: POSIX, names: "dlopen dlsym dlclose dlerror dladdr", variants: "", jet: "core.mod.load core.plugin.load", coverage: .Partial, note: "Jet modules and plugins; no C shared objects or symbol lookup by name"},
     // ---- Databases ----
     {area: "Databases", header: "ndbm.h", standard: POSIX, names: "dbm_open dbm_close dbm_fetch dbm_store dbm_delete dbm_firstkey dbm_nextkey dbm_error dbm_clearerr", variants: "", jet: "core.db", coverage: .Partial, note: "an SQL database; no ndbm key-value file"},
 }
 
 // One C name of a family, or its pattern.
-family_names: fn(family: Family) -> [String] Never! {
+family_names: fn(family: Family) -> [String] {
     ^out: [String]{}
     ^suffixes: [String]{}
     if family.variants != "" {
-        loop suffix in family.variants.split(" ") -> suffixes.push(suffix.copy())
+        loop suffix in family.variants.split(" ") { suffixes.push(suffix.copy()) }
     }
     loop name in family.names.split(" ") {
         out.push(name.copy())
-        if name.contains("*") -> next
-        loop suffix in suffixes -> out.push("{name}{suffix}")
+        if name.contains("*") { skip }
+        loop suffix in suffixes { out.push("{name}{suffix}") }
     }
     out
 }
 
-is_pattern: fn(name: String) -> Bool Never! { name.contains("*") }
+is_pattern: fn(name: String) -> Bool { name.contains("*") }
 
 // The compiler's Core structure: `jet inspect structure --core --json`, run by
 // $JET, else `jet` on PATH.
 core_structure: fn() -[Env, Exec, Time.Wait]> Dyn CensusError! {
     jet: process.env_get_or("JET", "jet")
-    asked: process.cmd([String]{jet, "inspect", "structure", "--core", "--json"}).env("NO_COLOR", "1").output_limit(16777216).run() ?? return Err(census_fail("`{jet} inspect structure --core --json` could not start: {err}"))
+    asked: process.cmd([String]{jet.copy(), "inspect", "structure", "--core", "--json"}).env("NO_COLOR", "1").output_limit(16777216).run() !! return Err(census_fail("`{jet} inspect structure --core --json` could not start: {err:Debug}"))
     if asked.code != 0 || asked.signal != None {
         return Err(census_fail("`{jet} inspect structure --core --json` failed: {process.combined_output(asked).trim()}"))
     }
-    answer: json.parse(asked.output) ?? return Err(census_fail("`{jet} inspect structure --core --json` printed no JSON: {err}"))
+    answer: json.parse(asked.output) !! return Err(census_fail("`{jet} inspect structure --core --json` printed no JSON: {err:Debug}"))
     core: answer.get("core") ?? return Err(census_fail("`{jet} inspect structure --core --json` printed no `core` object"))
     Ok(core)
 }
 
 // The items of array field `key` of a JSON object; none when it is absent.
-json_items: fn(value: Dyn, key: String) -> [Dyn] Never! {
+json_items: fn(value: Dyn, key: String) -> [Dyn] {
     found: value.get(key) ?? return [Dyn]{}
-    if found == .Array(entries) -> return entries.copy()
+    if found == .Array(entries) { return entries.copy() }
     [Dyn]{}
 }
 
 // Text field `key` of a JSON object, or "" when it is absent or not text.
-json_text: fn(value: Dyn, key: String) -> String Never! {
+json_text: fn(value: Dyn, key: String) -> String {
     found: value.get(key) ?? return ""
-    if found == .Text(content) -> return content.copy()
+    if found == .Text(content) { return content.copy() }
     ""
 }
 
@@ -457,22 +458,22 @@ core_exports: fn(core: Dyn) -> [String:[String]] CensusError! {
     loop entry in json_items(core, "modules") {
         ^members: [String]{}
         loop member in json_items(entry, "members") {
-            if member == .Text(name) -> members.push(name.copy())
+            if member == .Text(name) { members.push(name.copy()) }
         }
         out[json_text(entry, "module")] = members
     }
-    if out.len() == 0 -> return Err(census_fail("{CORE_PRELUDE_PATH} exports no modules"))
+    if out.len() == 0 { return Err(census_fail("{CORE_PRELUDE_PATH} exports no modules")) }
     Ok(out)
 }
 
 // The first source file of each Core module, keyed by module; runtime units
 // are no module's source.
-core_sources: fn(core: Dyn) -> [String:String] Never! {
+core_sources: fn(core: Dyn) -> [String:String] {
     ^out: [String:String]{}
     loop source in json_items(core, "sources") {
         module_name: json_text(source, "module")
         if (source.get("runtime") ?? Dyn.Null) == .Bool(true) || out.get(module_name) != None {
-            next
+            skip
         }
         out[module_name] = json_text(source, "path")
     }
@@ -482,20 +483,20 @@ core_sources: fn(core: Dyn) -> [String:String] Never! {
 // Whether `source` declares method `method` of `type_name`: a `method: fn`
 // line (after any markers) inside the type's `Type: struct {` body or one of
 // its `impl Type` blocks.
-declares_method: fn(source: String, type_name: String, method: String) -> Bool Never! {
+declares_method: fn(source: String, type_name: String, method: String) -> Bool {
     ^inside: false
     loop line in source.split("\n") {
         if line == "}}" {
             inside = false
-            next
+            skip
         }
         if !line.starts_with(" ") && line != "" {
             inside = line.starts_with("{type_name}: struct {{") || line.starts_with("impl {type_name} {{") || line.starts_with("impl {type_name}.")
-            next
+            skip
         }
-        if !inside -> next
+        if !inside { skip }
         item: line.trim()
-        if item.starts_with("{method}: fn") || item.contains(") {method}: fn") -> return true
+        if item.starts_with("{method}: fn") || item.contains(") {method}: fn") { return true }
     }
     false
 }
@@ -514,24 +515,24 @@ METHOD_RECEIVERS: [String:[String]]{
 
 // Whether `owner.method` is a built-in method, static or collection operation,
 // or a `Shared<T>` method that sema dispatches.
-builtin_resolves: fn(owner: String, method: String, methods: String, statics: String, collections: String, shared: String) -> Bool Never! {
-    if owner == "Shared" -> return shared.contains("method == \"{method}\"")
+builtin_resolves: fn(owner: String, method: String, methods: String, statics: String, collections: String, shared: String) -> Bool {
+    if owner == "Shared" { return shared.contains("method == \"{method}\"") }
     receivers: METHOD_RECEIVERS.get(owner) ?? [String]{}
     loop receiver in receivers {
         if methods.contains("receiver: BuiltinMethodReceiver.{receiver}, name: \"{method}\"") {
             return true
         }
     }
-    if statics.contains("owner: \"{owner}\", method: \"{method}\"") -> return true
+    if statics.contains("owner: \"{owner}\", method: \"{method}\"") { return true }
     collections.contains("receivers: CollectionReceivers.{owner}, name: \"{method}\"")
 }
 
 // Every claimed Jet name that does not resolve.
 unresolved: fn(exports: [String:[String]], sources: [String:String]) -[FS]> [String] CensusError! {
-    methods: files.read(BUILTIN_METHODS_PATH) ?? return Err(census_fail("cannot read {BUILTIN_METHODS_PATH}: {err}"))
-    statics: files.read(BUILTIN_STATICS_PATH) ?? return Err(census_fail("cannot read {BUILTIN_STATICS_PATH}: {err}"))
-    collections: files.read(COLLECTIONS_PATH) ?? return Err(census_fail("cannot read {COLLECTIONS_PATH}: {err}"))
-    shared: files.read(SHARED_OWNER_PATH) ?? return Err(census_fail("cannot read {SHARED_OWNER_PATH}: {err}"))
+    methods: files.read(BUILTIN_METHODS_PATH) !! return Err(census_fail("cannot read {BUILTIN_METHODS_PATH}: {err:Debug}"))
+    statics: files.read(BUILTIN_STATICS_PATH) !! return Err(census_fail("cannot read {BUILTIN_STATICS_PATH}: {err:Debug}"))
+    collections: files.read(COLLECTIONS_PATH) !! return Err(census_fail("cannot read {COLLECTIONS_PATH}: {err:Debug}"))
+    shared: files.read(SHARED_OWNER_PATH) !! return Err(census_fail("cannot read {SHARED_OWNER_PATH}: {err:Debug}"))
     ^problems: [String]{}
     loop family in FAMILIES {
         if family.coverage == .NotNeeded && !family.note.contains(OWNER_RULING) {
@@ -541,15 +542,15 @@ unresolved: fn(exports: [String:[String]], sources: [String:String]) -[FS]> [Str
             if family.coverage == .Covered || family.coverage == .Partial {
                 problems.push("{family.names}: a {coverage_label(family.coverage)} family names no Jet API")
             }
-            next
+            skip
         }
         if family.coverage == .Gap || family.coverage == .NotNeeded {
             problems.push("{family.names}: a {coverage_label(family.coverage)} family names Jet API {family.jet}")
         }
         loop claim in family.jet.split(" ") {
-            if claim == "F32" || claim == "Float" -> next
+            if claim == "F32" || claim == "Float" { skip }
             if claim.starts_with("core.") {
-                if exports.has_key(claim) -> next
+                if exports.has_key(claim) { skip }
                 cut: claim.rpartition(".")
                 owner: cut.head
                 member: cut.tail
@@ -558,30 +559,30 @@ unresolved: fn(exports: [String:[String]], sources: [String:String]) -[FS]> [Str
                     if !members.contains(member) {
                         problems.push("{family.names}: {claim} is not exported by {CORE_PRELUDE_PATH}")
                     }
-                    next
+                    skip
                 }
                 type_cut: owner.rpartition(".")
                 home: type_cut.head
                 type_name: type_cut.tail
                 if !(exports.get(home) ?? [String]{}).contains(type_name) {
                     problems.push("{family.names}: {claim}: {owner} is neither a module nor a type exported by {CORE_PRELUDE_PATH}")
-                    next
+                    skip
                 }
                 path: sources.get(home) ?? ""
                 if path == "" {
                     problems.push("{family.names}: {claim}: {CORE_PRELUDE_PATH} names no source file for {home}")
-                    next
+                    skip
                 }
-                source: files.read(path) ?? return Err(census_fail("cannot read {path}: {err}"))
+                source: files.read(path) !! return Err(census_fail("cannot read {path}: {err:Debug}"))
                 if !declares_method(source, type_name, member) {
                     problems.push("{family.names}: {claim}: {path} declares no method {member} of {type_name}")
                 }
-                next
+                skip
             }
             cut: claim.partition(".")
             if cut.sep == "" {
                 problems.push("{family.names}: {claim} is neither core.<module>.<member> nor <Type>.<method>")
-                next
+                skip
             }
             if !builtin_resolves(cut.head, cut.tail, methods, statics, collections, shared) {
                 problems.push("{family.names}: {claim} is not a built-in method, static or collection operation, or a Shared method")
@@ -591,7 +592,7 @@ unresolved: fn(exports: [String:[String]], sources: [String:String]) -[FS]> [Str
     ^seen: [String:String]{}
     loop family in FAMILIES {
         loop name in family_names(family) {
-            if seen.has_key(name) -> problems.push("{name} is listed twice")
+            if seen.has_key(name) { problems.push("{name} is listed twice") }
             seen[name] = family.header
         }
     }
@@ -599,38 +600,38 @@ unresolved: fn(exports: [String:[String]], sources: [String:String]) -[FS]> [Str
 }
 
 // The order areas first appear in FAMILIES.
-areas: fn() -> [String] Never! {
+areas: fn() -> [String] {
     ^out: [String]{}
     loop family in FAMILIES {
-        if !out.contains(family.area) -> out.push(family.area.copy())
+        if !out.contains(family.area) { out.push(family.area.copy()) }
     }
     out
 }
 
-function_count: fn(family: Family) -> Int Never! {
+function_count: fn(family: Family) -> Int {
     ^count: 0
     loop name in family_names(family) {
-        if !is_pattern(name) -> count += 1
+        if !is_pattern(name) { count += 1 }
     }
     count
 }
 
-cell: fn(text: String) -> String Never! { if text == "" -> "" else -> text.replace("|", "\\|") }
+cell: fn(text: String) -> String { if text == "" { "" } else { text.replace("|", "\\|") } }
 
-code_list: fn(text: String) -> String Never! {
-    if text == "" -> return ""
+code_list: fn(text: String) -> String {
+    if text == "" { return "" }
     ^parts: [String]{}
-    loop word in text.split(" ") -> parts.push("`{word}`")
+    loop word in text.split(" ") { parts.push("`{word}`") }
     parts.join(" ")
 }
 
-c_names: fn(family: Family) -> String Never! {
+c_names: fn(family: Family) -> String {
     shown: code_list(family.names)
-    if family.variants == "" -> return shown
+    if family.variants == "" { return shown }
     "{shown} (and the {family.variants.split(" ").join(", ")} forms)"
 }
 
-report: fn() -> String Never! {
+report: fn() -> String {
     ^lines: [String]{}
     lines.push("# libc census")
     lines.push("")
@@ -654,7 +655,7 @@ report: fn() -> String Never! {
     loop area in areas() {
         ^counts: [Int]{0, 0, 0, 0, 0, 0, 0}
         loop family in FAMILIES {
-            if family.area != area -> next
+            if family.area != area { skip }
             counts[0] = counts[0] + 1
             counts[1] = counts[1] + function_count(family)
             slot: if family.coverage == {
@@ -666,7 +667,7 @@ report: fn() -> String Never! {
             }
             counts[slot] = counts[slot] + 1
         }
-        loop index in 0..<7 -> totals[index] = totals[index] + counts[index]
+        loop index in 0..<7 { totals[index] = totals[index] + counts[index] }
         lines.push("| {area} | {counts[0]} | {counts[1]} | {counts[2]} | {counts[3]} | {counts[4]} | {counts[5]} | {counts[6]} |")
     }
     lines.push("| **Total** | {totals[0]} | {totals[1]} | {totals[2]} | {totals[3]} | {totals[4]} | {totals[5]} | {totals[6]} |")
@@ -677,10 +678,10 @@ report: fn() -> String Never! {
     loop area in areas() {
         ^rows: [String]{}
         loop family in FAMILIES {
-            if family.area != area -> next
+            if family.area != area { skip }
             if family.coverage == {
                 .Gap -> {
-                    rows.push(if family.note == "" -> "- GAP: {c_names(family)} (`{family.header}`)" else -> "- GAP: {c_names(family)} (`{family.header}`): {family.note}")
+                    rows.push(if family.note == "" { "- GAP: {c_names(family)} (`{family.header}`)" } else { "- GAP: {c_names(family)} (`{family.header}`): {family.note}" })
                 }
                 .Partial -> {
                     rows.push("- partial: {c_names(family)} (`{family.header}`): {family.note}")
@@ -688,11 +689,11 @@ report: fn() -> String Never! {
                 .Covered | .Language | .NotNeeded -> {}
             }
         }
-        if rows.len() == 0 -> next
+        if rows.len() == 0 { skip }
         lines.push("")
         lines.push("### {area}")
         lines.push("")
-        loop row in rows -> lines.push(row)
+        loop row in rows { lines.push(row) }
     }
     lines.push("")
     lines.push("## Families")
@@ -703,7 +704,7 @@ report: fn() -> String Never! {
         lines.push("| Header | Standard | C functions | Jet | Status | Note |")
         lines.push("| --- | --- | --- | --- | --- | --- |")
         loop family in FAMILIES {
-            if family.area != area -> next
+            if family.area != area { skip }
             lines.push("| `{family.header}` | {family.standard} | {cell(c_names(family))} | {cell(code_list(family.jet))} | {coverage_label(family.coverage)} | {cell(family.note)} |")
         }
     }
@@ -712,22 +713,22 @@ report: fn() -> String Never! {
 
 census_main: fn(args: [String]) -[Env, Exec, FS, Time.Wait]> String CensusError! {
     check_only: args.len() == 1 && args[0] == "--check"
-    if args.len() > 1 || (args.len() == 1 && !check_only) -> return Err(census_fail(USAGE))
-    core: core_structure() ?? return Err(err)
-    exports: core_exports(core) ?? return Err(err)
-    problems: unresolved(exports, core_sources(core)) ?? return Err(err)
+    if args.len() > 1 || (args.len() == 1 && !check_only) { return Err(census_fail(USAGE)) }
+    core: core_structure() !! return Err(err)
+    exports: core_exports(core) !! return Err(err)
+    problems: unresolved(exports, core_sources(core)) !! return Err(err)
     if problems.len() > 0 {
         return Err(census_fail("libc census: {problems.len()} row problem(s)\n{problems.join("\n")}"))
     }
-    if check_only -> return Ok("libc census: every Jet API of {FAMILIES.len()} families resolves")
+    if check_only { return Ok("libc census: every Jet API of {FAMILIES.len()} families resolves") }
     Ok(report())
 }
 
 #Test("every Jet API the census names exists") {
-    core: core_structure() ?? panic(err.message)
-    exports: core_exports(core) ?? panic(err.message)
-    problems: unresolved(exports, core_sources(core)) ?? panic(err.message)
+    core: core_structure() !! panic(err.message)
+    exports: core_exports(core) !! panic(err.message)
+    problems: unresolved(exports, core_sources(core)) !! panic(err.message)
     assert_eq(problems.join("\n"), "")
 }
 
-run: fn() { print(census_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(census_main(process.args()) !! process.fail(1, err.message)) }

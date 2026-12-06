@@ -206,7 +206,7 @@ footgun. No peer lets one defer spelling mean "read at exit" in one scope and
     #Defer(scope: .Fn) { close(f) }; f.read()` stays legal, just as
     `defer close(f)` lets `f` be used until scope exit today.
   - For `.Block` scope the second clause is empty, so the law reduces exactly
-    to today's `defer`. There is no behaviour change for the 159 existing
+    to today's `defer`. There is no behavior change for the 159 existing
     statement-form `defer` lines.
 - **Rejections (new codes, UI snapshots).**
   - An inner-lifetime name that is not movable: a borrowed view, a `Cell`
@@ -311,7 +311,7 @@ interrupts it. Ballot B2 picks the failure law for all kinds:
   the effect must not run.
 - **E0746 attribution law.** Today hook bodies are exempt from the
   irreversible-effect check (`Effects/Checks.jet` `.OnCommit | .OnRollback`
-  under `.TransactCollect`). Generalise: a `#Defer` body's effects are checked
+  under `.TransactCollect`). Generalize: a `#Defer` body's effects are checked
   at its target scope's exit point. A body targeting a transaction scope
   (`.Ok`, `.Err`, or `.Always`) or any scope outside the transaction runs after
   the outcome is fixed, so it is exempt. A `#Defer` targeting a block *inside*

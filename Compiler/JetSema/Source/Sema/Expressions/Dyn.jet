@@ -3,31 +3,74 @@
 // literal variants, methods and typed accessors, and the `encode`/`decode`
 // codec calls that cross between it and a typed value.
 use jet_foundation.[
+    ast_over_name_text,
+    name_empty,
+    ast_name_text,
+    NameTable,
     AST_NODE_GENERATED,
     AccessConvention,
     BodyHandleOp,
     CallArg,
     Diagnostic,
-    Expr,
+    NodeKind,
     PlaceAccess,
     Span,
     Type,
     TypeTupleField,
     UnOp,
-    expr_source_span,
     type_name,
     module_is_core,
+    type_written_head,
+    ASTTables,
+    ExprNode,
+    ast_add_expr_place,
+    ast_over_expr_bool,
+    ast_over_expr_field,
+    ast_over_expr_float,
+    ast_over_expr_ident,
+    ast_over_expr_index,
+    ast_over_expr_int,
+    ast_over_expr_kind,
+    ast_over_expr_paren,
+    ast_over_expr_place,
+    ast_over_expr_source_span,
+    ast_over_expr_span,
+    ast_over_expr_str,
+    ast_over_expr_typed_lit,
+    ast_over_expr_unary,
+    TYPE_ID_BOOL,
+    TYPE_ID_FLOAT,
+    TYPE_ID_INT,
+    TYPE_ID_STRING,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_is_none,
+    type_none,
+    type_syntax,
+    type_view,
+    TYPE_ID_U8,
+    TypeIDTupleField,
+    TypeView,
+    types_make,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
 ]
 
-sema_dyn_type: fn() -> Type Never! { Type.Named{name: "Dyn"} }
+sema_dyn_type: fn(type_table: Interner, type_delta: ^[InternerDelta]) -> TypeID { types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_DYN}) }
 
-sema_data_decode_error: fn() -> Type Never! { Type.List{element: Type.Named{name: "FieldError"}} }
+sema_data_decode_error: fn(type_table: Interner, type_delta: ^[InternerDelta]) -> TypeID {
+    elem: types_make(type_table, ^type_delta, TypeView.Named{name: "FieldError"})
+    types_make(type_table, ^type_delta, TypeView.List{element: elem})
+}
 
-sema_data_result: fn(ok: Type, err: Type) -> Type Never! { Type.Result{ok: ok, err: err} }
+sema_data_result: fn(type_table: Interner, type_delta: ^[InternerDelta], ok: TypeID, failure: TypeID) -> TypeID { types_make(type_table, ^type_delta, TypeView.Result{ok: ok, err: failure}) }
 
-sema_dyn_is_type: fn(ty: Type) -> Bool Never! { ty == (Type.Named{name: "Dyn"}) }
+sema_dyn_is_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool { types_view(type_table, type_delta, ty) == TypeView.Named{name: SEMA_CORE_DYN} }
 
-sema_dyn_is_member: fn(name: String) -> Bool Never! {
+sema_dyn_is_member: fn(name: String) -> Bool {
     name == "get" || name == "has" || name == "keys" || name == "remove" || name == "len" || name == "decode" || name == "to_text" || name == "field" || name == "at" || name == "int" || name == "float" || name == "text" || name == "bool" || name == "equal_unordered" || name == "encode"
 }
 
@@ -36,123 +79,178 @@ sema_dyn_member_error: fn(name: String, span: Span) -> Diagnostic {
 }
 
 sema_dyn_condition_error: fn(span: Span) -> Diagnostic {
-    sema_error("E0173", span, "a `Dyn` value is not a condition", "Dyn has no implicit truthiness", "write `if d.decode<Bool>() ?? false -> …`")
+    sema_error("E0173", span, "a `Dyn` value is not a condition", "Dyn has no implicit truthiness", "write `if d.decode<Bool>() ?? false {{ … }}`")
 }
 
-sema_dyn_wrappable: fn(ty: Type) -> Bool Never! {
-    if ty == {
+sema_dyn_wrappable: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Int | .Float | .String | .Bool -> true
-        .Named(name) -> name == "Dyn" || name == "DateTime" || name == "ZonedDateTime"
-        .List(element) | .FixedList(element, _) -> element == (Type.IntN{signed: false, bits: 8}) || sema_dyn_wrappable(element)
-        .Map(key, _, value) -> key == Type.String && sema_dyn_wrappable(value)
+        .Never -> false
+        .Named(name) -> name == SEMA_CORE_DYN || name == "DateTime" || name == "ZonedDateTime"
+        .List(element) | .FixedList(element, _) -> types_view(type_table, type_delta, element) == TypeView.IntN{signed: false, bits: 8} || sema_dyn_wrappable(type_table, type_delta, element)
+        .Map(key, _, value) -> key == TYPE_ID_STRING && sema_dyn_wrappable(type_table, type_delta, value)
         .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
-sema_dyn_site: fn(expr: Expr) -> String Never! {
-    return if expr == {
-        .Ident(name, _, _) -> name
-        .Field(base, member, _, _) -> "{sema_dyn_site(base)}.{member}"
-        .Index(base, index, _, _, _) -> "{sema_dyn_site(base)}[{sema_dyn_site(index)}]"
-        .Paren(inner, _, _) | .Place(inner, _, _, _) -> sema_dyn_site(inner)
-        .Int(value, _, _, _, _) -> "{value}"
-        .Float(value, _, _, raw, _) -> raw ?? "{value}"
-        .Bool(value, _, _) -> if value -> "true" else -> "false"
-        .Unary(op, inner, _, _) -> {
-            literal: if inner == {
-                .Int(_, _, _, _, _) | .Float(_, _, _, _, _) -> true
-                .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+sema_dyn_site: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String {
+    return if ast_over_expr_kind(tables, own, expr) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, expr)
+            name: ident_view.name
+            ast_over_name_text(ast_names, own, name)
+        }
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, expr)
+            base: field_view.base
+            member: field_view.member
+            "{sema_dyn_site(ast_names, tables, own, base)}.{ast_over_name_text(ast_names, own, member)}"
+        }
+        .Index -> {
+            index_view: ast_over_expr_index(tables, own, expr)
+            base: index_view.base
+            index: index_view.index
+            "{sema_dyn_site(ast_names, tables, own, base)}[{sema_dyn_site(ast_names, tables, own, index)}]"
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expr)
+            inner: paren_view.value
+            sema_dyn_site(ast_names, tables, own, inner)
+        }
+        .Place -> {
+            place_view: ast_over_expr_place(tables, own, expr)
+            inner: place_view.value
+            sema_dyn_site(ast_names, tables, own, inner)
+        }
+        .Int -> {
+            int_view: ast_over_expr_int(tables, own, expr)
+            value: int_view.value
+            "{value}"
+        }
+        .Float -> {
+            float_view: ast_over_expr_float(tables, own, expr)
+            value: float_view.value
+            raw: float_view.raw
+            (if raw != name_empty() { ast_over_name_text(ast_names, own, raw) } else { "{value}" })
+        }
+        .Bool -> {
+            bool_view: ast_over_expr_bool(tables, own, expr)
+            value: bool_view.value
+            if value { "true" } else { "false" }
+        }
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, expr)
+            op: unary_view.op
+            inner: unary_view.operand
+            literal: if ast_over_expr_kind(tables, own, inner) == {
+                .Int | .Float -> true
+                .Str | .StrMatchLit | .BinMatchLit | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
             }
-            if op == UnOp.Neg && literal -> return "-{sema_dyn_site(inner)}"
+            if op == UnOp.Neg && literal { return "-{sema_dyn_site(ast_names, tables, own, inner)}" }
             "…"
         }
-        .Str(parts, _, _) -> {
+        .Str -> {
+            str_view: ast_over_expr_str(tables, own, expr)
+            parts: str_view.parts
             ^text: ""
             loop part in parts {
-                if part == .Lit(piece) -> text = "{text}{piece}" else -> return "…"
+                if part == .Lit(piece) { text = "{text}{ast_over_name_text(ast_names, own, piece)}" } else { return "…" }
             }
             "\"{text}\""
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> "…"
+        .StrMatchLit | .BinMatchLit | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> "…"
     }
 }
 
-sema_dyn_index_operation: fn(ty: Type, site: String, span: Span, index_span: Span, check: ^SemaBodyCheck) -> BodyHandleOp? {
-    location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, span)
-    resolved: sema_expr_expected_type(ty, check.environment.*, check.program.*)
-    if resolved == Type.String {
-        return Val(BodyHandleOp.DynIndexKey{site: site, location: location})
+sema_dyn_index_operation: fn(type_delta: ^[InternerDelta], ty: TypeID, site: String, span: Span, index_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> BodyHandleOp? {
+    location: sema_expression_panic_location(environment, program, check.scopes, span)
+    resolved: sema_expr_expected_type(^type_delta, ty, environment, program)
+    if resolved == TYPE_ID_STRING {
+        return Val(BodyHandleOp.DynIndexKey{site: site.copy(), location: location})
     }
-    if resolved == Type.Int -> return Val(BodyHandleOp.DynIndexAt{site: site, location: location})
-    check.diagnostics.push(sema_error("E0505", index_span, "Dyn index must be String or Int, not {sema_type_show(ty)}", "Dyn indexes object keys and array positions", "use a String key or an Int index"))
+    if resolved == TYPE_ID_INT { return Val(BodyHandleOp.DynIndexAt{site: site.copy(), location: location}) }
+    check.diagnostics.push(sema_error("E0505", index_span, "Dyn index must be String or Int, not {sema_type_show(program.registration_graph.interner, type_delta, ty)}", "Dyn indexes object keys and array positions", "use a String key or an Int index"))
     None
 }
 
-sema_dyn_try_member: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_dyn_try_member: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if method != "get" && method != "has" && method != "keys" && method != "remove" && method != "len" {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
-    count: if method == "keys" || method == "len" -> 0 else -> 1
-    if !sema_data_check_explicit_type_args(method, type_args, 0, span, check.diagnostics) || args.len() != count {
+    count: if method == "keys" || method == "len" { 0 } else { 1 }
+    if !sema_data_check_explicit_type_args(method, type_args, 0, span, ^check.diagnostics) || args.len() != count {
         if args.len() != count {
-            sema_data_arity_diagnostic(method, count, args.len(), span, check.diagnostics)
+            sema_data_arity_diagnostic(method, count, args.len(), span, ^check.diagnostics)
         }
-        sema_data_check_discarded_arguments(args, check)
+        sema_data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^typed: [TExpr]{}
     ^operation: BodyHandleOp.DynKeys
-    ^result_ty: Type.List{element: Type.String}
+    ^result_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: TYPE_ID_STRING})
     if method == "len" {
-        operation = BodyHandleOp.DynLen{site: "{sema_dyn_site(receiver)}.len()", location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, span)}
-        result_ty = Type.Int
+        operation = BodyHandleOp.DynLen{site: "{sema_dyn_site(program.registration_graph.interner.names, tables, check.tables_own, receiver)}.len()", location: sema_expression_panic_location(environment, program, check.scopes, span)}
+        result_ty = TYPE_ID_INT
     }
     if count == 1 {
-        sema_data_check_labels(method, args, [String]{}, span, check.diagnostics)
-        argument: sema_check_expression(args[0].expr, if method == "get" -> None else -> Val(Type.String), check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-        result_ty = Type.Option{inner: sema_dyn_type()}
+        sema_data_check_labels(program.registration_graph.interner.names, method, args, [String]{}, span, ^check.diagnostics)
+        argument: sema_check_expression(^type_delta, tables, args[0].expr, if method == "get" { type_none() } else { TYPE_ID_STRING }, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        _df_194_1: sema_dyn_type(program.registration_graph.interner, ^type_delta)
+        result_ty = types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: _df_194_1})
         if method == "get" {
-            index_ty: sema_expr_expected_type(argument.ty, check.environment.*, check.program.*)
-            if index_ty != Type.String && index_ty != Type.Int {
-                check.diagnostics.push(sema_error("E0505", args[0].span, "Dyn index must be String or Int, not {sema_type_show(argument.ty)}", "Dyn indexes object keys and array positions", "use a String key or an Int index"))
+            index_ty: sema_expr_expected_type(^type_delta, argument.ty, environment, program)
+            if index_ty != TYPE_ID_STRING && index_ty != TYPE_ID_INT {
+                check.diagnostics.push(sema_error("E0505", args[0].span, "Dyn index must be String or Int, not {sema_type_show(program.registration_graph.interner, type_delta, argument.ty)}", "Dyn indexes object keys and array positions", "use a String key or an Int index"))
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
-            operation = if index_ty == Type.String -> BodyHandleOp.DynGetKey else -> BodyHandleOp.DynGetAt
+            operation = if index_ty == TYPE_ID_STRING { BodyHandleOp.DynGetKey } else { BodyHandleOp.DynGetAt }
         }
         if method == "has" {
             operation = BodyHandleOp.DynHas
-            result_ty = Type.Bool
+            result_ty = TYPE_ID_BOOL
         }
-        if method == "remove" -> operation = BodyHandleOp.DynRemove
+        if method == "remove" { operation = BodyHandleOp.DynRemove }
         typed.push(argument)
     }
-    convention: if method == "remove" -> AccessConvention.Write else -> AccessConvention.Read
-    if !sema_ownership_check_call_receiver(check, receiver, convention, span) {
+    convention: if method == "remove" { AccessConvention.Write } else { AccessConvention.Read }
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, convention, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     // Dyn reads report no receiver convention, so a written mark on the
     // receiver is not compared with one.
-    if method != "remove" -> sema_receiver_mark_forget(check.state, receiver)
-    value: sema_tree_node(result_ty, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: typed}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    if method != "remove" { sema_receiver_mark_forget(tables, check.tables_own, ^check.state, receiver) }
+    value: sema_tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: operation, args: typed}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
-sema_data_is_json_name: fn(name: String) -> Bool Never! {
-    name == "Dyn" || name == "JSON" || name == "TOML" || name == "YAML" || name == "CSV"
+// `Dyn`, the data tree the checker owns. A data format (JSON, TOML, YAML,
+// CSV) is a Core module that reads and writes this one tree; no format is a
+// type of its own.
+sema_data_is_dyn_name: fn(name: String) -> Bool {
+    name == SEMA_CORE_DYN
 }
 
-sema_data_type_name: fn(ty: Type) -> String? {
-    if ty == {
+// The type whose impls answer trait `trait_name` for `name`: the tree, whose
+// impls Core writes for it by name (`impl Dyn.Encode`, `impl Dyn.Decode` in
+// core.encoding). None for any other name.
+sema_data_trait_owner: fn(name: String, trait_name: String) -> String? {
+    if !sema_data_is_dyn_name(name) { return None }
+    Val(SEMA_CORE_DYN)
+}
+
+sema_data_type_name: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
+    if types_view(type_table, type_delta, ty) == {
+        .Never -> Val("Never")
         .Named(name) -> Val(name)
         .Apply(name, _) -> Val(name)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
-sema_data_label: fn(argument: CallArg) -> String? {
+sema_data_label: fn(ast_names: NameTable, argument: CallArg) -> String? {
     if argument.label == {
         .Val(label) -> {
-            return Val(label.name)
+            return Val(ast_name_text(ast_names, label.name))
         }
         .None -> {
             return None
@@ -160,154 +258,155 @@ sema_data_label: fn(argument: CallArg) -> String? {
     }
 }
 
-sema_data_check_label: fn(name: String, argument: CallArg, allowed: [String], span: Span, diagnostics: ^[Diagnostic]) {
-    label: sema_data_label(argument) ?? return
-    if sema_serde_has_name(allowed, label) -> return
+sema_data_check_label: fn(ast_names: NameTable, name: String, argument: CallArg, allowed: [String], span: Span, diagnostics: ^[Diagnostic]) {
+    label: sema_data_label(ast_names, argument) ?? return
+    if allowed.contains(label) { return }
     diagnostics.push(sema_error("E0104", argument.span, "`{name}` does not accept the argument label `{label}`", "this builtin has a fixed argument-label contract", "remove the label or use one of the documented labels"))
 }
 
-sema_data_check_labels: fn(name: String, args: [CallArg], allowed: [String], span: Span, diagnostics: ^[Diagnostic]) {
+sema_data_check_labels: fn(ast_names: NameTable, name: String, args: [CallArg], allowed: [String], span: Span, diagnostics: ^[Diagnostic]) {
     loop argument in args {
-        sema_data_check_label(name, argument, allowed, span, diagnostics)
+        sema_data_check_label(ast_names, name, argument, allowed, span, ^diagnostics)
     }
 }
 
-sema_data_check_argument: fn(name: String, index: Int, argument: CallArg, expected: Type, check: ^SemaBodyCheck) -> TExpr? {
-    sema_check_expression(argument.expr, Val(expected), check)
+sema_data_check_argument: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, index: Int, argument: CallArg, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    sema_check_expression(^type_delta, tables, argument.expr, expected, program, environment, ^check)
 }
 
-sema_data_check_discarded_arguments: fn(args: [CallArg], check: ^SemaBodyCheck) Never! {
-    loop argument in args -> ^_: sema_check_expression(argument.expr, None, check)
+sema_data_check_discarded_arguments: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
 }
 
 sema_data_arity_diagnostic: fn(name: String, expected: Int, actual: Int, span: Span, diagnostics: ^[Diagnostic]) {
-    diagnostics.push(sema_error("E0104", span, "`{name}` expects {expected} argument{if expected == 1 -> "" else -> "s"}, got {actual}", "this Core operation has a fixed arity", "pass exactly {expected} argument{if expected == 1 -> "" else -> "s"}"))
+    diagnostics.push(sema_error("E0104", span, "`{name}` expects {expected} argument{if expected == 1 { "" } else { "s" }}, got {actual}", "this Core operation has a fixed arity", "pass exactly {expected} argument{if expected == 1 { "" } else { "s" }}"))
 }
 
-sema_data_check_explicit_type_args: fn(name: String, type_args: [Type], expected: Int, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
-    if type_args.len() == expected -> return true
-    diagnostics.push(sema_error("E0119", span, "`{name}` expects {expected} type argument{if expected == 1 -> "" else -> "s"}, got {type_args.len()}", "explicit type arguments must match the operation's declared generic shape", "provide exactly {expected} type argument{if expected == 1 -> "" else -> "s"}"))
+sema_data_check_explicit_type_args: fn(name: String, type_args: [TypeID], expected: Int, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+    if type_args.len() == expected { return true }
+    diagnostics.push(sema_error("E0119", span, "`{name}` expects {expected} type argument{if expected == 1 { "" } else { "s" }}, got {type_args.len()}", "explicit type arguments must match the operation's declared generic shape", "provide exactly {expected} type argument{if expected == 1 { "" } else { "s" }}"))
     false
 }
 
 // `value.encode()`, or the storage codec's `value.encode_stored()` (`method`).
-sema_data_check_encode: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_data_check_encode: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if args.len() != 0 || type_args.len() != 0 {
-        sema_data_arity_diagnostic(method, 0, args.len(), span, check.diagnostics)
-        sema_data_check_discarded_arguments(args, check)
+        sema_data_arity_diagnostic(method, 0, args.len(), span, ^check.diagnostics)
+        sema_data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
         if type_args.len() != 0 {
-            sema_data_check_explicit_type_args(method, type_args, 0, span, check.diagnostics)
+            sema_data_check_explicit_type_args(method, type_args, 0, span, ^check.diagnostics)
         }
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     stored: method == "encode_stored"
-    if stored && sema_data_stored_codec_hidden(receiver_value.ty, method, span, check) {
+    if stored && sema_data_stored_codec_hidden(type_delta, receiver_value.ty, method, span, program, environment, ^check) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    admitted: if stored -> sema_serde_stored_is_admissible(check, receiver_value.ty, SemaSerdeDirection.Encode) else -> sema_serde_type_is_admissible(check.environment.*, check.program.*, receiver_value.ty, SemaSerdeDirection.Encode)
+    admitted: if stored { sema_codec_trait_stored_satisfied(^type_delta, program, environment, check, receiver_value.ty, SemaCodecDirection.Encode) } else { sema_codec_trait_satisfied(^type_delta, environment, program, receiver_value.ty, SemaCodecDirection.Encode) }
     if !admitted {
-        fix: sema_serde_shape_fix(receiver_value.ty, "Encode") ?? "derive `Encode` on this type, or write its Encode implementation"
-        check.diagnostics.push(sema_error("E0905", span, "`{type_name(receiver_value.ty)}` does not implement `Encode`", "`.{method}()` can only call the value's Encode contract", fix))
+        fix: sema_codec_trait_shape_fix(program.registration_graph.interner, type_delta, receiver_value.ty, "Encode") ?? "derive `Encode` on this type, or write its Encode implementation"
+        check.diagnostics.push(sema_error("E0905", span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, receiver_value.ty))}` does not implement `Encode`", "`.{method}()` can only call the value's Encode contract", fix))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    if !sema_ownership_check_call_receiver(check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    ^value: sema_tree_node(sema_dyn_type(), TExprKind.HandleMethod{receiver: receiver_value, operation: BodyHandleOp.SerdeEncode{stored: stored}, args: [TExpr]{}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    _df_298_2: sema_dyn_type(program.registration_graph.interner, ^type_delta)
+    value: sema_tree_node(program.registration_graph.interner, type_delta, _df_298_2, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: BodyHandleOp.SerdeEncode{stored: stored}, args: [TExpr]{}}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
 // The storage codec (`value.encode_stored()`, `tree.decode_stored<T>()`)
 // keeps the `#Secret` fields the wire codec leaves off, so only Core and the
 // derived codec bodies call it; anywhere else `method` does not exist (E0102).
-sema_data_stored_codec_hidden: fn(owner: Type, method: String, span: Span, check: ^SemaBodyCheck) -> Bool {
-    if module_is_core(check.environment.module_identity) || check.context.compiler_generated {
+sema_data_stored_codec_hidden: fn(type_delta: [InternerDelta], owner: TypeID, method: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    if module_is_core(environment.module_identity) || check.context.compiler_generated {
         return false
     }
-    check.diagnostics.push(sema_error("E0102", span, "`{type_name(owner)}` has no method `{method}`", "the storage codec keeps `#Secret` fields, so only Core's stored tables and derived codecs call it", "call `.encode()` or `.decode<T>()`, which leave `#Secret` fields off the wire"))
+    check.diagnostics.push(sema_error("E0102", span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, owner))}` has no method `{method}`", "the storage codec keeps `#Secret` fields, so only Core's stored tables and derived codecs call it", "call `.encode()` or `.decode<T>()`, which leave `#Secret` fields off the wire"))
     true
 }
 
 SemaDataAccessorContract: struct {
-    result_type: Type,
+    result_type: TypeID,
     operation: BodyHandleOp,
-    argument_types: [Type],
+    argument_types: [TypeID],
 }
 
-sema_data_accessor_contract: fn(method: String, receiver_ty: Type, alias: Bool) -> SemaDataAccessorContract? {
-    ^data: if alias -> sema_dyn_type() else -> receiver_ty
-    ^error: sema_data_decode_error()
+sema_data_accessor_contract: fn(type_table: Interner, type_delta: ^[InternerDelta], method: String, receiver_ty: TypeID) -> SemaDataAccessorContract? {
+    error: sema_data_decode_error(type_table, ^type_delta)
     if method == {
-        "field" -> Val(SemaDataAccessorContract{result_type: sema_data_result(data, error), operation: if alias -> BodyHandleOp.JSONField else -> BodyHandleOp.DynField, argument_types: [Type]{Type.String}})
-        "at" -> Val(SemaDataAccessorContract{result_type: sema_data_result(data, error), operation: if alias -> BodyHandleOp.JSONAt else -> BodyHandleOp.DynAt, argument_types: [Type]{Type.Int}})
-        "int" -> Val(SemaDataAccessorContract{result_type: sema_data_result(Type.Int, error), operation: if alias -> BodyHandleOp.JSONInt else -> BodyHandleOp.DynInt, argument_types: [Type]{}})
-        "text" -> Val(SemaDataAccessorContract{result_type: sema_data_result(Type.String, error), operation: if alias -> BodyHandleOp.JSONText else -> BodyHandleOp.DynText, argument_types: [Type]{}})
-        "bool" -> Val(SemaDataAccessorContract{result_type: sema_data_result(Type.Bool, error), operation: if alias -> BodyHandleOp.JSONBool else -> BodyHandleOp.DynBool, argument_types: [Type]{}})
-        "float" -> Val(SemaDataAccessorContract{result_type: sema_data_result(Type.Float, error), operation: if alias -> BodyHandleOp.JSONFloat else -> BodyHandleOp.DynFloat, argument_types: [Type]{}})
-        "to_text" -> Val(SemaDataAccessorContract{result_type: Type.Option{inner: Type.String}, operation: if alias -> BodyHandleOp.JSONToText else -> BodyHandleOp.DynToText, argument_types: [Type]{}})
-        "equal_unordered" -> Val(SemaDataAccessorContract{result_type: Type.Bool, operation: if alias -> BodyHandleOp.JSONEqualUnordered else -> BodyHandleOp.DynEqualUnordered, argument_types: [Type]{Type.Named{name: "Dyn"}}})
+        "field" -> Val(SemaDataAccessorContract{result_type: sema_data_result(type_table, ^type_delta, receiver_ty, error), operation: BodyHandleOp.DynField, argument_types: [TypeID]{TYPE_ID_STRING}})
+        "at" -> Val(SemaDataAccessorContract{result_type: sema_data_result(type_table, ^type_delta, receiver_ty, error), operation: BodyHandleOp.DynAt, argument_types: [TypeID]{TYPE_ID_INT}})
+        "int" -> Val(SemaDataAccessorContract{result_type: sema_data_result(type_table, ^type_delta, TYPE_ID_INT, error), operation: BodyHandleOp.DynInt, argument_types: [TypeID]{}})
+        "text" -> Val(SemaDataAccessorContract{result_type: sema_data_result(type_table, ^type_delta, TYPE_ID_STRING, error), operation: BodyHandleOp.DynText, argument_types: [TypeID]{}})
+        "bool" -> Val(SemaDataAccessorContract{result_type: sema_data_result(type_table, ^type_delta, TYPE_ID_BOOL, error), operation: BodyHandleOp.DynBool, argument_types: [TypeID]{}})
+        "float" -> Val(SemaDataAccessorContract{result_type: sema_data_result(type_table, ^type_delta, TYPE_ID_FLOAT, error), operation: BodyHandleOp.DynFloat, argument_types: [TypeID]{}})
+        "to_text" -> Val(SemaDataAccessorContract{result_type: types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_STRING}), operation: BodyHandleOp.DynToText, argument_types: [TypeID]{}})
+        "equal_unordered" -> Val(SemaDataAccessorContract{result_type: TYPE_ID_BOOL, operation: BodyHandleOp.DynEqualUnordered, argument_types: [TypeID]{types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_DYN})}})
         else -> None
     }
 }
 
-sema_data_try_accessor: fn(receiver: Expr, receiver_value: TExpr, name: String, method: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    ^alias: name != "Dyn"
-    contract: sema_data_accessor_contract(method, receiver_value.ty, alias) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+sema_data_try_accessor: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    contract: sema_data_accessor_contract(program.registration_graph.interner, ^type_delta, method, receiver_value.ty) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     if type_args.len() != 0 {
-        sema_data_check_explicit_type_args(method, type_args, 0, span, check.diagnostics)
-        sema_data_check_discarded_arguments(args, check)
+        sema_data_check_explicit_type_args(method, type_args, 0, span, ^check.diagnostics)
+        sema_data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if args.len() != contract.argument_types.len() {
-        sema_data_arity_diagnostic(method, contract.argument_types.len(), args.len(), span, check.diagnostics)
-        sema_data_check_discarded_arguments(args, check)
+        sema_data_arity_diagnostic(method, contract.argument_types.len(), args.len(), span, ^check.diagnostics)
+        sema_data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    typed: loop (index, argument) in args -> {
-        sema_data_check_label(method, argument, [String]{}, span, check.diagnostics)
-        value: sema_data_check_argument(method, index, argument, contract.argument_types[index], check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    typed: [loop (index, argument) in args {
+        sema_data_check_label(program.registration_graph.interner.names, method, argument, [String]{}, span, ^check.diagnostics)
+        value: sema_data_check_argument(^type_delta, tables, method, index, argument, contract.argument_types[index], program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         value
-    }
-    if !sema_ownership_check_call_receiver(check, receiver, AccessConvention.Read, span) {
+    }]
+    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    sema_receiver_mark_forget(check.state, receiver)
-    ^value: sema_tree_node(contract.result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: contract.operation, args: typed}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    sema_receiver_mark_forget(tables, check.tables_own, ^check.state, receiver)
+    value: sema_tree_node(program.registration_graph.interner, type_delta, contract.result_type, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: contract.operation, args: typed}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
-sema_data_literal_expected: fn(ty: Type, variant: String) -> Type? {
-    if !sema_data_is_json_name(sema_data_type_name(ty) ?? "") -> return None
+sema_data_literal_expected: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID, variant: String) -> TypeID {
+    if !sema_data_is_dyn_name(sema_data_type_name(type_table, type_delta, ty) ?? "") { return type_none() }
     if variant == {
         "Null" -> {
-            return None
+            return type_none()
         }
         "Bool" -> {
-            return Val(Type.Bool)
+            return TYPE_ID_BOOL
         }
         "Int" -> {
-            return Val(Type.Int)
+            return TYPE_ID_INT
         }
         "Float" -> {
-            return Val(Type.Float)
+            return TYPE_ID_FLOAT
         }
         "Text" -> {
-            return Val(Type.String)
+            return TYPE_ID_STRING
         }
         "Bytes" -> {
-            return Val(Type.List{element: Type.IntN{signed: false, bits: 8}})
+            return types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_U8})
         }
         "DateTime" -> {
-            return Val(Type.Named{name: "ZonedDateTime"})
+            return types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_ZONED_DATE_TIME})
         }
         "Array" -> {
-            return Val(Type.List{element: sema_dyn_type()})
+            _df_386_3: sema_dyn_type(type_table, ^type_delta)
+            return types_make(type_table, ^type_delta, TypeView.List{element: _df_386_3})
         }
         "Object" -> {
-            return Val(Type.Map{key: Type.String, key_span: None, value: sema_dyn_type()})
+            _df_389_4: sema_dyn_type(type_table, ^type_delta)
+            return types_make(type_table, ^type_delta, TypeView.Map{key: TYPE_ID_STRING, key_span: None, value: _df_389_4})
         }
         else -> {
-            return None
+            return type_none()
         }
     }
 }
@@ -316,183 +415,239 @@ sema_data_literal_expected: fn(ty: Type, variant: String) -> Type? {
 // `[{key: String, value: Dyn}]`. A list literal, a literal written with that
 // list type, or a local of that type is handed over in list order; anything
 // else is a Map from `String` keys to `Dyn`, which hands over its sorted order.
-sema_data_object_pairs_type: fn() -> Type Never! {
-    Type.List{element: sema_data_object_pair_type()}
+sema_data_object_pairs_type: fn(type_table: Interner, type_delta: ^[InternerDelta]) -> TypeID {
+    pair_type: sema_data_object_pair_type(type_table, ^type_delta)
+    types_make(type_table, ^type_delta, TypeView.List{element: pair_type})
 }
 
 // One `{key, value}` entry of the object pair list.
-sema_data_object_pair_type: fn() -> Type Never! {
-    Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "key", ty: Type.String}, TypeTupleField{name: "value", ty: sema_dyn_type()}}}
+sema_data_object_pair_type: fn(type_table: Interner, type_delta: ^[InternerDelta]) -> TypeID {
+    _df_408_5: sema_dyn_type(type_table, ^type_delta)
+    types_make(type_table, ^type_delta, TypeView.Tuple{fields: [TypeIDTupleField]{TypeIDTupleField{name: "key", ty: TYPE_ID_STRING}, TypeIDTupleField{name: "value", ty: _df_408_5}}})
 }
 
-sema_data_object_pairs_argument: fn(argument: Expr, scopes: SemaScopeTable) -> Bool {
-    if argument == {
-        .ListLit(_, _, _) -> return true
-        .TypedLit(head, _, _, _) -> {
-            written: head ?? return false
-            return sema_data_is_object_pairs_type(written)
+sema_data_object_pairs_argument: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, argument: ExprNode, scopes: SemaScopeTable) -> Bool {
+    if ast_over_expr_kind(tables, own, argument) == {
+        .ListLit -> true
+        .TypedLit -> {
+            typed_lit_view: ast_over_expr_typed_lit(tables, own, argument)
+            head: typed_lit_view.head
+            written: head.copy()
+            if type_is_none(if written == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }) { return false }
+            sema_data_is_object_pairs_type(type_table, type_delta, if written == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() })
         }
-        .Ident(name, _, _) -> {
-            index: sema_scope_resolve_index(scopes, name) ?? return false
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, argument)
+            name: ident_view.name
+            index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, name)) ?? return false
             ty: scopes.bindings[index].symbol.ty ?? return false
-            return sema_data_is_object_pairs_type(ty)
+            sema_data_is_object_pairs_type(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty))
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return false
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
 // Pattern bindings spell the value type `Data`; declared locals spell `Dyn`.
-sema_data_is_object_pairs_type: fn(ty: Type) -> Bool Never! {
-    if ty == {
+sema_data_is_object_pairs_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .List(element) -> {
-            if element == {
-                .Tuple(fields) -> return fields.len() == 2 && fields[0].name == "key" && fields[0].ty == Type.String && fields[1].name == "value" && sema_data_is_json_name(sema_data_type_name(fields[1].ty) ?? "")
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
+            if types_view(type_table, type_delta, element) == {
+                .Tuple(fields) -> return fields.len() == 2 && fields[0].name == "key" && fields[0].ty == TYPE_ID_STRING && fields[1].name == "value" && sema_data_is_dyn_name(sema_data_type_name(type_table, type_delta, fields[1].ty) ?? "")
+                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
     }
 }
 
-sema_data_literal_variant_valid: fn(ty: Type, variant: String) -> Bool Never! {
-    sema_data_is_json_name(sema_data_type_name(ty) ?? "") && (variant == "Null" || variant == "Bool" || variant == "Int" || variant == "Float" || variant == "Text" || variant == "Bytes" || variant == "DateTime" || variant == "Array" || variant == "Object")
+sema_data_literal_variant_valid: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, variant: String) -> Bool {
+    sema_data_is_dyn_name(sema_data_type_name(type_table, type_delta, ty) ?? "") && (variant == "Null" || variant == "Bool" || variant == "Int" || variant == "Float" || variant == "Text" || variant == "Bytes" || variant == "DateTime" || variant == "Array" || variant == "Object")
 }
 
-sema_data_argument_is_borrowed: fn(argument: Expr, scopes: SemaScopeTable) -> Bool Never! {
-    if argument == {
-        .Ident(name, _, _) -> {
-            index: sema_scope_resolve_index(scopes, name) ?? return false
-            return sema_ownership_binding_is_borrowed_param(scopes.bindings[index])
+sema_data_argument_is_borrowed: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, argument: ExprNode, scopes: SemaScopeTable) -> Bool {
+    if ast_over_expr_kind(tables, own, argument) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, argument)
+            name: ident_view.name
+            index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, name)) ?? return false
+            sema_ownership_binding_is_borrowed_param(scopes.bindings[index])
         }
-        .Field(base, _, _, _) | .Index(base, _, _, _, _) | .Paren(base, _, _) -> return sema_data_argument_is_borrowed(base, scopes)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, argument)
+            base: field_view.base
+            sema_data_argument_is_borrowed(ast_names, tables, own, base, scopes)
+        }
+        .Index -> {
+            index_view: ast_over_expr_index(tables, own, argument)
+            base: index_view.base
+            sema_data_argument_is_borrowed(ast_names, tables, own, base, scopes)
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, argument)
+            base: paren_view.value
+            sema_data_argument_is_borrowed(ast_names, tables, own, base, scopes)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
 }
 
-sema_call_try_data_literal: fn(ty: Type, variant: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    known_type: sema_data_type_name(ty) ?? ""
-    if !sema_data_is_json_name(known_type) {
+sema_call_try_data_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables, ty: TypeID, variant: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    known_type: sema_data_type_name(program.registration_graph.interner, type_delta, ty) ?? ""
+    if !sema_data_is_dyn_name(known_type) {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     // `Dyn.object()` is an empty object and `Dyn.from(value)` calls the value's
     // Encode contract.
-    if sema_data_is_json_name(known_type) && (variant == "object" || variant == "from") {
-        count: if variant == "object" -> 0 else -> 1
+    if sema_data_is_dyn_name(known_type) && (variant == "object" || variant == "from") {
+        count: if variant == "object" { 0 } else { 1 }
         if args.len() != count {
-            sema_data_arity_diagnostic("Dyn.{variant}", count, args.len(), span, check.diagnostics)
-            sema_data_check_discarded_arguments(args, check)
+            sema_data_arity_diagnostic("Dyn.{variant}", count, args.len(), span, ^check.diagnostics)
+            sema_data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         if variant == "object" {
-            map: sema_tree_node(Type.Map{key: Type.String, key_span: None, value: sema_dyn_type()}, TExprKind.MapLit{entries: [TMapEntry]{}}, span)
-            value: sema_tree_node(sema_dyn_type(), TExprKind.JSONLit{variant: "Object", arg: Val(map), clone_arg: false}, span)
-            return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+            _df_491_6: sema_dyn_type(program.registration_graph.interner, ^type_delta)
+            map: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Map{key: TYPE_ID_STRING, key_span: None, value: _df_491_6}), TExprKind.MapLit{entries: [TMapEntry]{}}, span)
+            _df_492_7: sema_dyn_type(program.registration_graph.interner, ^type_delta)
+            value: sema_tree_node(program.registration_graph.interner, type_delta, _df_492_7, TExprKind.JSONLit{variant: "Object", arg: Val(map), clone_arg: false}, span)
+            return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)}
         }
-        sema_data_check_labels("Dyn.from", args, [String]{}, span, check.diagnostics)
-        value: sema_check_expression(args[0].expr, None, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        sema_data_check_labels(program.registration_graph.interner.names, "Dyn.from", args, [String]{}, span, ^check.diagnostics)
+        value: sema_check_expression(^type_delta, tables, args[0].expr, type_none(), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         // `Dyn.from`: the unencodable value is the error, at that value.
-        if !sema_serde_type_is_admissible(check.environment.*, check.program.*, value.ty, SemaSerdeDirection.Encode) {
-            fix: sema_serde_shape_fix(value.ty, "Encode") ?? "derive or implement `Encode` on this type"
-            check.diagnostics.push(sema_error("E0905", args[0].span, "`{type_name(value.ty)}` does not implement `Encode`", "`Dyn.from` calls the value's Encode contract", fix))
+        if !sema_codec_trait_satisfied(^type_delta, environment, program, value.ty, SemaCodecDirection.Encode) {
+            fix: sema_codec_trait_shape_fix(program.registration_graph.interner, type_delta, value.ty, "Encode") ?? "derive or implement `Encode` on this type"
+            check.diagnostics.push(sema_error("E0905", args[0].span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, value.ty))}` does not implement `Encode`", "`Dyn.from` calls the value's Encode contract", fix))
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        return sema_data_check_encode(args[0].expr, value, "encode", [CallArg]{}, [Type]{}, span, expected, check)
+        return sema_data_check_encode(^type_delta, tables, args[0].expr, value, "encode", [CallArg]{}, [TypeID]{}, span, expected, program, environment, ^check)
     }
-    private_number: sema_data_is_json_name(known_type) && variant == "Number" && check.context.unsafe_depth > 0
-    if !private_number && !sema_data_literal_variant_valid(ty, variant) {
-        check.diagnostics.push(sema_error("E0304", span, "`{type_name(ty)}` has no variant `{variant}`", "Dyn exposes closed compiler-owned literal variants", "check the variant name"))
-        sema_data_check_discarded_arguments(args, check)
+    private_number: sema_data_is_dyn_name(known_type) && variant == "Number" && check.context.unsafe_depth > 0
+    if !private_number && !sema_data_literal_variant_valid(program.registration_graph.interner, type_delta, ty, variant) {
+        check.diagnostics.push(sema_error("E0304", span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, ty))}` has no variant `{variant}`", "Dyn exposes closed compiler-owned literal variants", "check the variant name"))
+        sema_data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    ^expected_payload: sema_data_literal_expected(ty, variant)
-    if private_number -> expected_payload = Val(Type.String)
+    ^expected_payload: sema_data_literal_expected(program.registration_graph.interner, ^type_delta, ty, variant)
+    if private_number { expected_payload = TYPE_ID_STRING }
     // A pair-list literal or local keeps its arrival order; anything else is
     // read as a Map.
-    if variant == "Object" && args.len() == 1 && sema_data_object_pairs_argument(args[0].expr, check.scopes) {
-        expected_payload = Val(sema_data_object_pairs_type())
+    if variant == "Object" && args.len() == 1 && sema_data_object_pairs_argument(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, args[0].expr, check.scopes) {
+        expected_payload = sema_data_object_pairs_type(program.registration_graph.interner, ^type_delta)
     }
-    ^expected_count: if expected_payload == None -> 0 else -> 1
+    expected_count: if type_is_none(expected_payload) { 0 } else { 1 }
     if args.len() != expected_count {
-        sema_data_arity_diagnostic("{type_name(ty)}.{variant}", expected_count, args.len(), span, check.diagnostics)
-        sema_data_check_discarded_arguments(args, check)
+        sema_data_arity_diagnostic("{type_name(types_syntax(program.registration_graph.interner, type_delta, ty))}.{variant}", expected_count, args.len(), span, ^check.diagnostics)
+        sema_data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^payload: TExpr?{None}
     ^clone_arg: false
-    if expected_payload == .Val(want) {
+    if !type_is_none(expected_payload) {
+        want: expected_payload
         argument: args[0]
-        value: sema_check_expression(argument.expr, Val(want), check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        value: sema_check_expression(^type_delta, tables, argument.expr, want, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         payload = Val(value)
-        ^borrowed: sema_data_argument_is_borrowed(argument.expr, check.scopes)
-        if argument.convention != AccessConvention.Move && borrowed && !sema_ownership_type_is_copy(want) {
-            if sema_ownership_type_cloneable(want) == (Val(true)) -> clone_arg = true
-            shown: sema_expression_simple_place_text(argument.expr)
+        borrowed: sema_data_argument_is_borrowed(program.registration_graph.interner.names, tables, check.tables_own, argument.expr, check.scopes)
+        if argument.convention != AccessConvention.Move && borrowed && !sema_ownership_type_is_copy(program.registration_graph.interner, ^type_delta, want) {
+            if sema_ownership_type_cloneable(program.registration_graph.interner, ^type_delta, want) == (Val(true)) { clone_arg = true }
+            shown: sema_expression_simple_place_text(program.registration_graph.interner.names, tables, check.tables_own, argument.expr)
             ^what: "implicit clone of this consumed expression"
             ^fix: "call `.copy()` on the highlighted expression to copy it explicitly"
             if shown == .Val(text) {
                 what = "implicit clone of `{text}`"
                 fix = "write `{text}.copy()` to copy explicitly"
             }
-            check.diagnostics.push(sema_error("E0209", expr_source_span(argument.expr), what, "`{variant}` stores its own copy of this value", fix))
+            check.diagnostics.push(sema_error("E0209", ast_over_expr_source_span(tables, check.tables_own, argument.expr), what, "`{variant}` stores its own copy of this value", fix))
         }
-        if argument.convention == AccessConvention.Move -> clone_arg = false
-        taken: if argument.convention == AccessConvention.Move -> Expr.Place{value: argument.expr, access: PlaceAccess.Take, span: argument.span, id: AST_NODE_GENERATED} else -> argument.expr
+        if argument.convention == AccessConvention.Move { clone_arg = false }
+        taken: if argument.convention == AccessConvention.Move { ast_add_expr_place(^check.tables_own, ExprNode{id: argument.expr.id}, PlaceAccess.Take, argument.span, AST_NODE_GENERATED) } else { argument.expr }
         // A fresh payload (a literal or call) had its moves recorded by the
         // check above; only a named place is consumed here.
-        fresh: argument.convention != AccessConvention.Move && sema_ownership_places_from_expr_in_state(argument.expr, check.scopes, check.state).len() == 0
-        if !clone_arg && !fresh && !sema_ownership_consume_expression(check.state, taken, check.scopes, "`{type_name(ty)}.{variant}`", check.diagnostics) {
+        fresh: argument.convention != AccessConvention.Move && sema_ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, argument.expr, check.scopes, check.state).len() == 0
+        dyn_ty_name: type_name(types_syntax(program.registration_graph.interner, type_delta, ty))
+        if !clone_arg && !fresh && !sema_ownership_consume_expression(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, taken, check.scopes, "`{dyn_ty_name}.{variant}`", ^check.diagnostics) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
     }
-    ^value: sema_tree_node(sema_dyn_type(), TExprKind.JSONLit{variant: variant, arg: payload, clone_arg: clone_arg}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    _df_553_8: sema_dyn_type(program.registration_graph.interner, ^type_delta)
+    value: sema_tree_node(program.registration_graph.interner, type_delta, _df_553_8, TExprKind.JSONLit{variant: variant.copy(), arg: payload, clone_arg: clone_arg}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
 // The value methods a `Dyn` or data-alias receiver takes, and `encode`
 // /`encode_stored` on any receiver that declares no method of that name.
 // `resolved_ty` is the receiver's checked type.
-sema_dyn_try_method: fn(receiver: Expr, receiver_value: TExpr, resolved_ty: Type, method: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if (method == "encode" || method == "encode_stored") && !sema_expr_declares_own_method(check, receiver_value.ty, method) {
-        return sema_data_check_encode(receiver, receiver_value, method, args, type_args, span, expected, check)
+sema_dyn_try_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, resolved_ty: TypeID, method: String, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if (method == "encode" || method == "encode_stored") && !sema_expr_declares_own_method(^type_delta, program, environment, check, receiver_value.ty, method) {
+        return sema_data_check_encode(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
     }
-    if resolved_ty == {
-        .Named(name) -> {
-            if sema_data_is_json_name(name) {
-                if name == "Dyn" {
-                    special: sema_dyn_try_member(receiver, receiver_value, method, args, type_args, span, expected, check)
-                    if special.handled -> return special
+    if types_view(program.registration_graph.interner, type_delta, resolved_ty) == {
+        .Named(_) | .Never -> {
+            name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, resolved_ty))
+            if sema_data_is_dyn_name(name) {
+                if name == SEMA_CORE_DYN {
+                    special: sema_dyn_try_member(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
+                    if special.handled { return special }
                 }
                 if method == "decode" || method == "decode_stored" {
                     if args.len() != 0 {
-                        sema_data_arity_diagnostic("Dyn.{method}<T>", 0, args.len(), span, check.diagnostics)
-                        sema_data_check_discarded_arguments(args, check)
+                        sema_data_arity_diagnostic("Dyn.{method}<T>", 0, args.len(), span, ^check.diagnostics)
+                        sema_data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
                         return SemaMethodSpecialCheck{handled: true, value: None}
                     }
-                    if !sema_data_check_explicit_type_args("Dyn.{method}<T>", type_args, 1, span, check.diagnostics) {
+                    if !sema_data_check_explicit_type_args("Dyn.{method}<T>", type_args, 1, span, ^check.diagnostics) {
                         return SemaMethodSpecialCheck{handled: true, value: None}
                     }
                     stored: method == "decode_stored"
-                    if stored && sema_data_stored_codec_hidden(receiver_value.ty, method, span, check) {
+                    if stored && sema_data_stored_codec_hidden(type_delta, receiver_value.ty, method, span, program, environment, ^check) {
                         return SemaMethodSpecialCheck{handled: true, value: None}
                     }
                     ^target: type_args[0]
-                    graph: check.program.registration_graph
-                    target = sema_type_resolve_declared_with_generics(graph, target, check.environment.module_identity, check.environment.generic_params)
-                    admitted: if stored -> sema_serde_stored_is_admissible(check, target, SemaSerdeDirection.Decode) else -> sema_serde_type_is_admissible(check.environment.*, check.program.*, target, SemaSerdeDirection.Decode)
+                    graph: program.registration_graph
+                    target = sema_type_resolve_declared_with_generics(^type_delta, graph, target, environment.module_identity, environment.generic_params)
+                    admitted: if stored { sema_codec_trait_stored_satisfied(^type_delta, program, environment, check, target, SemaCodecDirection.Decode) } else { sema_codec_trait_satisfied(^type_delta, environment, program, target, SemaCodecDirection.Decode) }
                     if !admitted {
-                        fix: sema_serde_shape_fix(target, "Decode") ?? "derive `Decode` on `{type_name(target)}`, or write `impl {type_name(target)}.Decode`"
-                        check.diagnostics.push(sema_error("E0905", span, "`{type_name(target)}` does not implement `Decode`", "`Dyn.{method}<{type_name(target)}>()` can only call the type's Decode contract", fix))
+                        fix: sema_codec_trait_shape_fix(program.registration_graph.interner, type_delta, target, "Decode") ?? "derive `Decode` on `{type_name(types_syntax(program.registration_graph.interner, type_delta, target))}`, or write `impl {type_name(types_syntax(program.registration_graph.interner, type_delta, target))}.Decode`"
+                        check.diagnostics.push(sema_error("E0905", span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, target))}` does not implement `Decode`", "`Dyn.{method}<{type_name(types_syntax(program.registration_graph.interner, type_delta, target))}>()` can only call the type's Decode contract", fix))
                     }
-                    if !sema_ownership_check_call_receiver(check, receiver, AccessConvention.Read, span) {
+                    if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
                         return SemaMethodSpecialCheck{handled: true, value: None}
                     }
-                    ^value: sema_tree_node(sema_data_result(target, sema_data_decode_error()), TExprKind.HandleMethod{receiver: receiver_value, operation: BodyHandleOp.DynDecode{ty: target, stored: stored}, args: [TExpr]{}}, span)
-                    return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+                    _df_596_9: sema_data_decode_error(program.registration_graph.interner, ^type_delta)
+                    _df_596_10: sema_data_result(program.registration_graph.interner, ^type_delta, target, _df_596_9)
+                    value: sema_tree_node(program.registration_graph.interner, type_delta, _df_596_10, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: BodyHandleOp.DynDecode{ty: target, stored: stored}, args: [TExpr]{}}, span)
+                    return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
                 }
-                return sema_data_try_accessor(receiver, receiver_value, name, method, args, type_args, span, expected, check)
+                return sema_data_try_accessor(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
             }
         }
         .Apply(_, _) | .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     SemaMethodSpecialCheck{handled: false, value: None}
+}
+
+// (`FieldError.under`): one shared transform frames every error of a child
+// Result under a path segment while keeping its success type. Generated codecs
+// use it at each field boundary, and a hand-written codec at each child it
+// decodes; it is an error-list helper, not another decode API. It consumes
+// the child's carrier, so a decode call written as the child keeps its Result
+// rather than propagating it.
+sema_data_check_field_error_under: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if args.len() != 2 {
+        sema_data_arity_diagnostic("FieldError.under", 2, args.len(), span, ^check.diagnostics)
+        sema_data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    segment: sema_data_check_argument(^type_delta, tables, "FieldError.under", 0, args[0], TYPE_ID_STRING, program, environment, ^check)
+    inner: sema_check_expression_carrier(^type_delta, tables, args[1].expr, type_none(), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    segment_value: segment ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    framed: if types_view(program.registration_graph.interner, type_delta, inner.ty) == .Result(_, failure) { failure == sema_data_decode_error(program.registration_graph.interner, ^type_delta) } else { false }
+    if !framed {
+        check.diagnostics.push(sema_error("E0905", ast_over_expr_span(tables, check.tables_own, args[1].expr), "`FieldError.under` expects a result with `[FieldError]` errors", "the framing helper preserves the child result and prefixes every accumulated decode failure", "pass a typed decode/accessor result, such as `tree.field(\"name\")?.decode<T>()`"))
+    }
+    segment_row: sema_arena_adopt(program.registration_graph.interner, ^check.context, segment_value)
+    inner_row: sema_arena_adopt(program.registration_graph.interner, ^check.context, inner)
+    value: sema_node(program.registration_graph.interner, ^check.context, inner.ty, NodeKind.DecodeUnder{segment: segment_row, inner: inner_row}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }

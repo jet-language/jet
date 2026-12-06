@@ -1,0 +1,118 @@
+use {
+    spkw_files: core.files
+}
+
+// The isolated WASM package kind has one word, `sandbox`
+// (Jetpack/Foundation/Source/SyntaxRegistry.jet `TARGET_SANDBOX`). `plugin` is
+// no package kind: a manifest that writes it gets the ordinary unknown-target
+// error, and no source, registry, doc or example names the kind, its budget
+// target class, or its guests with it. The host loader `core.plugin` and the
+// build-graph plugins are other things and stay out of scope.
+SPKW_ROOTS: [String]{"Compiler", "Core", "Jetpack", "Docs/Spec", "Examples"}
+
+SPKW_SKIPPED: [String]{".jet", "target", "node_modules", "build"}
+
+SPKW_TEXT: [String]{".jet", ".md", ".tsv", ".rows", ".wit", ".wat", ".out", ".case"}
+
+// Spellings of `plugin` as the package kind, matched on the lower-cased line.
+SPKW_FORBIDDEN: [String]{
+    "target: plugin",
+    "plugin {{ export",
+    "plugin {{{{ export",
+    "packagetarget.plugin",
+    "plugin(export",
+    ".plugin(_)",
+    "freestanding|plugin",
+    "`.plugin`",
+    "\"plugin\", \"osimage\"",
+    "application plugin",
+    "application-plugin",
+    "application_plugin",
+    "applicationplugin",
+    "sandboxed plugin",
+    "plugin package kind",
+    "plugin kind",
+    "plugin target",
+    "plugin guest",
+}
+
+// Lines about build-graph or third-party plugins, which keep their word.
+SPKW_OTHER_PLUGINS: [String]{"build plugin", "build-plugin", "buildplugin", "composer plugin"}
+
+// The one file that spells `plugin` as a kind on purpose: the test proving the
+// manifest refuses it.
+SPKW_REFUSAL_PROOF: "Jetpack/PackageModel/Tests/PackageViews.jet"
+
+spkw_walk: fn(path: String, out: ^[String]) {
+    if !spkw_files.is_dir(path) {
+        ^text: false
+        loop suffix in SPKW_TEXT {
+            if path.ends_with(suffix) { text = true }
+        }
+        if text { out.push(path.copy()) }
+        return
+    }
+    loop child in (spkw_files.list_dir(path) !! panic("list {path}: {err}")) {
+        if !SPKW_SKIPPED.contains(child.name) { spkw_walk(child.path, ^out) }
+    }
+}
+
+// Whether a `targets: [..]` list on the line names `plugin` as one entry.
+spkw_target_list_names_plugin: fn(line: String) -> Bool {
+    opened: line.partition("targets: [")
+    if opened.sep == "" { return false }
+    loop entry in opened.tail.partition("]").head.split(",") {
+        if entry.trim() == "plugin" { return true }
+    }
+    false
+}
+
+// The kind spelling a line carries, or None.
+spkw_line_hit: fn(line: String) -> String? {
+    lower: line.to_lower()
+    loop other in SPKW_OTHER_PLUGINS {
+        if lower.contains(other) { return None }
+    }
+    loop form in SPKW_FORBIDDEN {
+        if lower.contains(form) { return Val(form.copy()) }
+    }
+    if spkw_target_list_names_plugin(lower) { return Val("targets: [.., plugin]") }
+    None
+}
+
+spkw_findings: fn() -[FS]> [String] {
+    ^paths: [String]{}
+    loop root in SPKW_ROOTS { spkw_walk(root, ^paths) }
+    ^findings: [String]{}
+    loop path in paths {
+        if path == SPKW_REFUSAL_PROOF { skip }
+        source: spkw_files.read(path) !! skip
+        ^number: 0
+        loop line in source.lines() {
+            number += 1
+            if spkw_line_hit(line) == .Val(form) {
+                findings.push("{path}:{number}: `{form}` names the sandbox package kind `plugin`; write `sandbox`")
+            }
+        }
+    }
+    findings.sort()
+    findings
+}
+
+#Test("sandbox_package_kind_word: no source, doc or example spells the sandbox package kind `plugin`") {
+    guards_enter_root()
+    findings: spkw_findings()
+    assert(findings.len() == 0, "the sandbox package kind is spelled `plugin`:\n{findings.join("\n")}")
+}
+
+#Test("sandbox_package_kind_word: the scan catches each kind spelling and spares other plugins") {
+    assert_eq(spkw_line_hit("    mathkit: {{ target: plugin }}"), Val("target: plugin"))
+    assert_eq(spkw_line_hit("kit: {{ targets: [library, plugin] }}"), Val("targets: [.., plugin]"))
+    assert_eq(spkw_line_hit("        .Plugin(export) -> export"), Val("plugin(export"))
+    assert_eq(spkw_line_hit("Class(Native|Web|Freestanding|Plugin|OSImage)"), Val("freestanding|plugin"))
+    assert_eq(spkw_line_hit("// A sandboxed plugin runs untrusted code."), Val("sandboxed plugin"))
+    assert_eq(spkw_line_hit("    owned: b.fresh[plugin]"), None)
+    assert_eq(spkw_line_hit("targets: [loop target in graph.targets {{ target.kind }}]"), None)
+    assert_eq(spkw_line_hit("// a build plugin target runs before the compile"), None)
+    assert_eq(spkw_line_hit("mathkit: sandbox {{ export: \"mathkit\" }}"), None)
+}

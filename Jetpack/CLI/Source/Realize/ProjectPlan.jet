@@ -32,12 +32,12 @@ RunPlan: struct {
 
     // A plan with no packages over `table`: job-only projects, `-p`-only
     // shells, `use`, and the foreign-flake projection start here.
-    empty: fn(project_root: String, table: SourceTable) -> RunPlan Never! {
+    empty: fn(project_root: String, table: SourceTable) -> RunPlan {
         RunPlan{
-            project_root: project_root,
+            project_root: project_root.copy(),
             refs: [RefSpec]{},
             adapters: [AdapterPlan]{},
-            table: table,
+            table: table.copy(),
             label: JETPACK_PROMPT_LABEL,
             prompt_path: PromptPathMode.Short,
             prompt_strip: PromptStripMode.Off,
@@ -48,7 +48,7 @@ RunPlan: struct {
     }
 
     // The reference an adapter realization is recorded under.
-    adapter_reference: fn(adapter: AdapterPlan) -> String Never! {
+    adapter_reference: fn(adapter: AdapterPlan) -> String {
         "adapt:{adapter.name}:{adapter.source}"
     }
 }
@@ -57,24 +57,24 @@ RunPlan: struct {
 // Environment and workspace commands run from a project subdirectory keep
 // this one root so planning, trust, dotenv composition, managed state, and
 // explicit refs share the same project identity.
-cli_project_env_root: fn(cache: ^WorkspaceDeclarationCache, start: String) -[IO, FS, Env, Exec, Time.Wait]> String Never! {
-    cli_project_root(cache, start)
+cli_project_env_root: fn(cache: ^WorkspaceDeclarationCache, start: String) -[IO, FS, Env, Exec, Time.Wait, State]> String {
+    cli_project_root(^cache, start)
 }
 
 // Build a plan from the project `env.jet` (the no-explicit-ref path).
-cli_load_project_plan: fn(cache: ^WorkspaceDeclarationCache, theme: Theme) -[IO, FS, Env, Exec, Time.Wait]> RunPlan CLIError! {
-    cli_load_project_plan_with_selections(cache, theme, None, None)
+cli_load_project_plan: fn(cache: ^WorkspaceDeclarationCache, theme: Theme) -[IO, FS, Env, Exec, Time.Wait, State]> RunPlan CLIError! {
+    cli_load_project_plan_with_selections(^cache, theme, None, None)!
 }
 
-cli_load_project_plan_with_selections: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, requested_preset: String?, requested_environment: String?) -[IO, FS, Env, Exec, Time.Wait]> RunPlan CLIError! {
+cli_load_project_plan_with_selections: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, requested_preset: String?, requested_environment: String?) -[IO, FS, Env, Exec, Time.Wait, State]> RunPlan CLIError! {
     cwd: cli_current_dir()
-    dir: cli_project_env_root(cache, cwd)
-    src: files.read(EnvFile.path_in(dir)) ?? {
+    dir: cli_project_env_root(^cache, cwd)
+    src: files.read(EnvFile.path_in(dir)) !! {
         theme.error("nothing to do", "no ref was given and there is no {ENV_FILE} here.", "try `jet run fastfetch@jetpack`, or `jet add <ref>` first.")
         return Err(CLIError.Reported(EXIT_USAGE))
     }
     if envmodel_is_module_surface(src) {
-        return cli_typed_plan(theme, src, dir, requested_preset, requested_environment)
+        return cli_typed_plan(theme, src, dir, requested_preset, requested_environment)!
     }
     if requested_environment == .Val(name) {
         theme.error_coded(
@@ -87,8 +87,8 @@ cli_load_project_plan_with_selections: fn(cache: ^WorkspaceDeclarationCache, the
     }
     env_file: EnvFile.parse(src)
     ^table: env_file.source_table()
-    cli_ensure_builtin_sources(table)
-    refs: cli_classify_all(theme, env_file.refs(), table)
+    cli_ensure_builtin_sources(^table)
+    refs: cli_classify_all(theme, env_file.refs(), table)!
     ^plan: RunPlan.empty(dir, table)
     plan.refs = refs
     plan.label = env_file.prompt_label()
@@ -96,20 +96,20 @@ cli_load_project_plan_with_selections: fn(cache: ^WorkspaceDeclarationCache, the
 }
 
 // Add `package` to `refs` once, keeping first-seen order.
-cli_push_package_ref: fn(refs: ^[String], package: String) Never! {
-    if !refs.contains(package) -> refs.push(package.copy())
+cli_push_package_ref: fn(refs: ^[String], package: String) {
+    if !refs.contains(package) { refs.push(package.copy()) }
 }
 
 // Evaluate the typed `module { … }` env surface (U3/U6/U8) into a plan.
 // Source refs merge across modules, `Pkg` sugar resolves to
 // `package@source` refs, and the merged `prompt` becomes the shell label.
-cli_typed_plan: fn(theme: Theme, src: String, dir: String, requested_preset: String?, requested_environment: String?) -[IO, FS, Env, Exec, Time.Wait]> RunPlan CLIError! {
-    plan: envmodel_evaluate_env_with_selections(src, dir, requested_preset, requested_environment) ?? {
+cli_typed_plan: fn(theme: Theme, src: String, dir: String, requested_preset: String?, requested_environment: String?) -[IO, FS, Env, Exec, Time.Wait, State]> RunPlan CLIError! {
+    plan: envmodel_evaluate_env_with_selections(src, dir, requested_preset, requested_environment) !! {
         term.eprint(diagnostic_render_all(ENV_FILE, src, [Diagnostic]{err.diagnostic}, false))
         return Err(CLIError.Reported(EXIT_USAGE))
     }
     ^table: plan.table
-    cli_ensure_builtin_sources(table)
+    cli_ensure_builtin_sources(^table)
     // A formatter package, the selected preset's packages, the language
     // expansion's packages, integration packages, and the catalog package of
     // an enabled service with no explicit `run:` all realize like the
@@ -118,27 +118,27 @@ cli_typed_plan: fn(theme: Theme, src: String, dir: String, requested_preset: Str
     // trust, and activation disagree if the catalog changes.
     ^package_refs: plan.package_refs
     if plan.lifecycle.formatter == .Val(formatter) {
-        cli_push_package_ref(package_refs, formatter.package)
+        cli_push_package_ref(^package_refs, formatter.package)
     }
     if plan.selected_preset == .Val(preset) {
-        loop package in preset.packages -> cli_push_package_ref(package_refs, package)
+        loop package in preset.packages { cli_push_package_ref(^package_refs, package) }
     }
     expansion: plan.language_expansion
-    loop package in expansion.packages -> cli_push_package_ref(package_refs, package)
+    loop package in expansion.packages { cli_push_package_ref(^package_refs, package) }
     loop integration in plan.integrations {
-        loop package in integration.packages -> cli_push_package_ref(package_refs, package)
+        loop package in integration.packages { cli_push_package_ref(^package_refs, package) }
     }
     loop service in plan.dev_services {
         if service.enable && service.run == None {
             if services_catalog_pkg_ref(service.name) == .Val(package) {
-                cli_push_package_ref(package_refs, package)
+                cli_push_package_ref(^package_refs, package)
             }
         }
     }
-    refs: cli_classify_all(theme, package_refs, table)
+    refs: cli_classify_all(theme, package_refs, table)!
     Ok(
         RunPlan{
-            project_root: dir,
+            project_root: dir.copy(),
             refs: refs,
             adapters: plan.adapters,
             table: table,
@@ -156,11 +156,11 @@ cli_typed_plan: fn(theme: Theme, src: String, dir: String, requested_preset: Str
                 dev_services: plan.dev_services,
                 lifecycle: plan.lifecycle,
                 presets: plan.presets,
-                languages: expansion.selections,
+                languages: expansion.selections.copy(),
                 selected_preset: plan.selected_preset,
-                language_expansion: expansion,
-                language_packs: expansion.packs,
-                language_projections: expansion.projections,
+                language_expansion: expansion.copy(),
+                language_packs: expansion.packs.copy(),
+                language_projections: expansion.projections.copy(),
                 files: plan.files,
                 integrations: plan.integrations,
                 integration_facts: plan.integration_facts,
@@ -172,10 +172,10 @@ cli_typed_plan: fn(theme: Theme, src: String, dir: String, requested_preset: Str
 
 // Classify a sequence of `package@source` refs against `table`, printing the
 // first failure and exiting 2.
-cli_classify_all: fn(theme: Theme, raws: [String], table: SourceTable) -[IO, Time.Wait]> [RefSpec] CLIError! {
+cli_classify_all: fn(theme: Theme, raws: [String], table: SourceTable) -[IO, Time.Wait, State]> [RefSpec] CLIError! {
     ^refs: [RefSpec]{}
     loop raw in raws {
-        spec: RefSpec.classify_in(raw, table) ?? {
+        spec: RefSpec.classify_in(raw, table) !! {
             cli_ref_error(theme, err)
             return Err(CLIError.Reported(EXIT_USAGE))
         }

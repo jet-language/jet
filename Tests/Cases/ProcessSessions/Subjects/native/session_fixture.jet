@@ -11,7 +11,7 @@ use {
 }
 
 output: fn(size: String) {
-    if size == "small" -> print("ok") else -> print("0123456789abcdef0123456789abcdef")
+    if size == "small" { print("ok") } else { print("0123456789abcdef0123456789abcdef") }
 }
 
 cpu: fn() {
@@ -32,7 +32,7 @@ memory: fn() {
 
 descriptors: fn() {
     ^handles: [FileReader]{}
-    path: if sys.family() == "windows" -> "NUL" else -> "/dev/null"
+    path: if sys.family() == "windows" { "NUL" } else { "/dev/null" }
     loop {
         if files.open(path) == {
             .Ok(handle) -> { handles.push(handle) }
@@ -43,7 +43,7 @@ descriptors: fn() {
 
 tree: fn(pid_file: String) {
     executable: sys.executable()
-    child: process.cmd([executable, "descendant", pid_file]).spawn() ?? panic("spawn descendant")
+    child: process.cmd([executable, "descendant", pid_file]).spawn() !! panic("spawn descendant")
     loop { time.sleep(1s) }
 }
 
@@ -52,14 +52,14 @@ tree: fn(pid_file: String) {
 // so the descendant rejoins its parent's group before it reports its pid.
 descendant: fn(pid_file: String) {
     #Unsafe("the fixture's descendant rejoins the process group of the tree that spawned it") {
-        group: sys.getpgid(sys.getppid()) ?? panic("read the tree's process group")
-        sys.setpgid(0, group) ?? panic("join the tree's process group")
+        group: sys.getpgid(sys.getppid()) !! panic("read the tree's process group")
+        sys.setpgid(0, group) !! panic("join the tree's process group")
     }
     // The pid file appears whole, by rename: a tree killed while this child
     // writes leaves no empty or partial pid file behind.
     staging: "{pid_file}.part"
-    files.write(staging, "{process.current_pid()}") ?? panic("write descendant pid")
-    files.rename(staging, pid_file) ?? panic("publish descendant pid")
+    files.write(staging, "{process.current_pid()}") !! panic("write descendant pid")
+    files.rename(staging, pid_file) !! panic("publish descendant pid")
     loop { time.sleep(1s) }
 }
 
@@ -69,11 +69,11 @@ kill_pending: fn(status: String) -> Bool {
     loop line in status.lines() {
         if line.starts_with("SigPnd:") || line.starts_with("ShdPnd:") {
             mask: line.bytes().slice(7, line.bytes().len())
-            digits: String.from_bytes(mask) ?? ""
+            digits: String.from_bytes(mask) !! ""
             hex: digits.trim().bytes()
             if hex.len() >= 3 {
-                digit: String.from_bytes(hex.slice(hex.len() - 3, hex.len() - 2)) ?? ""
-                if digit != "" && "13579bdfBDF".contains(digit) -> return true
+                digit: String.from_bytes(hex.slice(hex.len() - 3, hex.len() - 2)) !! ""
+                if digit != "" && "13579bdfBDF".contains(digit) { return true }
             }
         }
     }
@@ -91,7 +91,7 @@ kill_pending: fn(status: String) -> Bool {
 // run again.
 reaped_how: fn(pid: String) -> String {
     if !sys.is_linux() {
-        target: Int.parse(pid) ?? panic("descendant pid {pid} is not an integer")
+        target: Int.parse(pid) !! panic("descendant pid {pid} is not an integer")
         ^gone: false
         #Unsafe("kill -0 only asks whether the killed descendant still exists") {
             if sys.kill(target, 0) == {
@@ -99,17 +99,17 @@ reaped_how: fn(pid: String) -> String {
                 .Err(_) -> gone = true
             }
         }
-        return if gone -> "gone" else -> ""
+        return if gone { "gone" } else { "" }
     }
-    stat: files.read("/proc/{pid}/stat") ?? return "gone"
+    stat: files.read("/proc/{pid}/stat") !! return "gone"
     rest: stat.cut_last(")")?.after ?? return "gone"
     fields: rest.trim().split(" ").to_list()
     state: fields.get(0) ?? ""
-    if state == "Z" || state == "X" || state == "x" -> return "zombie"
-    flags: Int.parse(fields.get(6) ?? "") ?? 0
-    if flags & 4 != 0 -> return "exiting in state {state}"
-    status: files.read("/proc/{pid}/status") ?? return "gone"
-    if kill_pending(status) -> return "kill pending in state {state}"
+    if state == "Z" || state == "X" || state == "x" { return "zombie" }
+    flags: Int.parse(fields.get(6) ?? "") !! 0
+    if flags & 4 != 0 { return "exiting in state {state}" }
+    status: files.read("/proc/{pid}/status") !! return "gone"
+    if kill_pending(status) { return "kill pending in state {state}" }
     ""
 }
 
@@ -118,30 +118,39 @@ reaped_how: fn(pid: String) -> String {
 // tree writes a fresh file instead of truncating this one.
 reaped: fn(pid_files: [String]) {
     loop pid_file in pid_files {
-        pid: (files.read(pid_file) ?? panic("read descendant pid file {pid_file}")).trim()
+        pid: (files.read(pid_file) !! panic("read descendant pid file {pid_file}")).trim()
         ^how: reaped_how(pid)
         loop _ in 0..<200 {
-            if how != "" -> break
+            if how != "" { break }
             time.sleep(10ms)
             how = reaped_how(pid)
         }
         if how == "" {
-            stat: files.read("/proc/{pid}/stat") ?? ""
-            wchan: files.read("/proc/{pid}/wchan") ?? ""
+            stat: files.read("/proc/{pid}/stat") !! ""
+            wchan: files.read("/proc/{pid}/wchan") !! ""
             process.fail(1, "pipeline descendant {pid} survived timeout ({pid_file}): stat {stat.trim()} wchan {wchan}")
         }
-        files.remove(pid_file) ?? panic("remove descendant pid file {pid_file}")
+        files.remove(pid_file) !! panic("remove descendant pid file {pid_file}")
     }
 }
 
 run: fn() {
     args: process.args()
     mode: args.get(0) ?? ""
-    if mode == "output" -> output(args.get(1) ?? "large") else if mode == "cpu" -> cpu() else if mode == "memory" {
-        memory()
-    } else if mode == "files" { descriptors() } else if mode == "tree" {
-        tree(args.get(1) ?? panic("tree needs a pid file"))
-    } else if mode == "descendant" {
-        descendant(args.get(1) ?? panic("descendant needs a pid file"))
-    } else if mode == "reaped" { reaped(args.slice(1, args.len())) } else { process.exit(2) }
+    if {
+        mode == "output" -> output(args.get(1) ?? "large")
+        mode == "cpu" -> cpu()
+        mode == "memory" -> {
+            memory()
+        }
+        mode == "files" -> { descriptors() }
+        mode == "tree" -> {
+            tree(args.get(1) ?? panic("tree needs a pid file"))
+        }
+        mode == "descendant" -> {
+            descendant(args.get(1) ?? panic("descendant needs a pid file"))
+        }
+        mode == "reaped" -> { reaped(args.slice(1, args.len())) }
+        else -> { process.exit(2) }
+    }
 }

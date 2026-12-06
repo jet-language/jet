@@ -16,7 +16,7 @@ use {
 
 s1_authority_manifest_error: fn(text: String) -> Diagnostic {
     if Manifest.parse("package.jet", text) == {
-        .Err(error) -> return error.diagnostic
+        .Err(error) -> error.diagnostic
         .Ok(_) -> panic("malformed package must fail")
     }
 }
@@ -32,7 +32,7 @@ s1_authority_manifest_error: fn(text: String) -> Diagnostic {
 }
 
 #Test("authority allow takes a scoped grant as jet run --allow does") {
-    facts: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ allow: [IO, FS.Read(\"data/\"), Net(\"api.example.com\")], deny: [FS.Read(\"data/private/\"), Mem.Alloc(above: 65536)] }}\n", "package.jet") ?? panic("scoped allow parses")
+    facts: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ allow: [IO, FS.Read(\"data/\"), Net(\"api.example.com\")], deny: [FS.Read(\"data/private/\"), Mem.Alloc(above: 65536)] }}\n", "package.jet") !! panic("scoped allow parses")
     assert_eq(facts.effects_allow, Val([String]{"IO", "FS.Read(\"data/\")", "Net(\"api.example.com\")"}))
     assert_eq(facts.effects_deny, Val([String]{"FS.Read(\"data/private/\")", "Mem.Alloc(above: 65536)"}))
     unquoted: s1_authority_manifest_error("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ allow: [FS.Read(data)] }}\n")
@@ -42,6 +42,17 @@ s1_authority_manifest_error: fn(text: String) -> Diagnostic {
     assert(memory.why.contains("belongs only in an `authority.deny` list"), memory.why)
     needs: s1_authority_manifest_error("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ needs: [FS.Read(\"data/\")] }}\n")
     assert(needs.why.contains("`FS.Read(\"data/\")` is the right `FS.Read` with a scope argument"), needs.why)
+}
+
+#Test("a deny-only right in allow is refused with its deletion") {
+    loop right in [String]{"Mem.Alloc", "Mem", "Panic", "Time.Wait", "Unsafe"} {
+        diagnostic: s1_authority_manifest_error("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ allow: [IO, {right}] }}\n")
+        assert_eq(diagnostic.code, "E1221")
+        assert(diagnostic.why.contains("`{right}` is deny-only"), diagnostic.why)
+        assert(diagnostic.why.contains("delete it from `authority.allow`"), diagnostic.why)
+    }
+    facts: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ allow: [IO], deny: [Mem.Alloc, Panic, Time.Wait, Unsafe] }}\n", "package.jet") !! panic("deny-only rights parse in deny")
+    assert_eq(facts.effects_deny, Val([String]{"Mem.Alloc", "Panic", "Time.Wait", "Unsafe"}))
 }
 
 #Test("retired_authority_fields_name_the_new_block") {
@@ -55,13 +66,13 @@ s1_authority_manifest_error: fn(text: String) -> Diagnostic {
 }
 
 #Test("policy_keeps_unsafe_mode_and_package_floors") {
-    facts: PackageFacts.parse("\nname: \"demo\"\nversion: \"0.1.0\"\npolicy: {{ unsafe: .Deny, gc: true, explicit_units: true, copies: .Explicit, sentries: .On }}\nauthority: {{ deny: [Mem.Alloc] }}\n", "package.jet") ?? panic("policy floors")
+    facts: PackageFacts.parse("\nname: \"demo\"\nversion: \"0.1.0\"\npolicy: {{ unsafe: .Deny, explicit_units: true, copies: .Explicit }}\nauthority: {{ deny: [Mem.Alloc] }}\n", "package.jet") !! panic("policy floors")
     // `unsafe:` is a package-only field: `.Deny` is an empty path list beside
     // the source policy declarations, never one of them.
     assert_eq(facts.policy.unsafe_paths, Val([String]{}))
     ^keys: [String]{}
-    loop declaration in facts.policy.declarations -> keys.push(policy_key_name(declaration.key))
-    assert_eq(keys, [String]{"gc", "explicit_units", "copies", "sentries"})
+    loop declaration in facts.policy.declarations { keys.push(policy_key_name(declaration.key)) }
+    assert_eq(keys, [String]{"explicit_units", "copies"})
     assert_eq(facts.authority.deny, Val([String]{"Mem.Alloc"}))
     assert_eq(facts.authority.trust, None)
     assert(facts.authority.providers.is_empty())
@@ -84,7 +95,7 @@ s1_authority_manifest_error: fn(text: String) -> Diagnostic {
 }
 
 #Test("e1220_keeps_dependency_and_effect_provenance_after_key_move") {
-    manifest: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ allow: [FS] }}\n", "package.jet") ?? panic("authority holds")
+    manifest: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ allow: [FS] }}\n", "package.jet") !! panic("authority holds")
     entries: [PackageEffects]{PackageEffects{name: "netdep", effects: [String]{"Net"}, effect_chains: [String:[String]]{}, effect_witnesses: [String:EffectBudgetWitness]{}, panic_sites: [String]{}, boundary_span: Val(Span{start: 4, end: 12})}}
     diagnostics: pkg_effect_enforce(entries, manifest)
     assert_eq(diagnostics.len(), 1)
@@ -99,7 +110,7 @@ s1_authority_manifest_error: fn(text: String) -> Diagnostic {
 }
 
 #Test("i9_parser_reads_one_authority_block") {
-    facts: PackageFacts.parse("\nname: \"authority_tiers\"\nversion: \"0.1.0\"\nauthority: {{\n    allow: [IO], deny: [Exec],\n    grants: {{ \"image-codec\": [FS.Read] }},\n    trust: {{ default: prompt, ci: {{ prompt: deny }}, services: {{ stripe: allow }}, require: none }},\n    providers: {{ nix: {{ registry: \"nixpkgs\", deny: [\"openssl-1.0\"] }} }},\n}}\n", "package.jet") ?? panic("authority")
+    facts: PackageFacts.parse("\nname: \"authority_tiers\"\nversion: \"0.1.0\"\nauthority: {{\n    allow: [IO], deny: [Exec],\n    grants: {{ \"image-codec\": [FS.Read] }},\n    trust: {{ default: prompt, ci: {{ prompt: deny }}, services: {{ stripe: allow }}, require: none }},\n    providers: {{ nix: {{ registry: \"nixpkgs\", deny: [\"openssl-1.0\"] }} }},\n}}\n", "package.jet") !! panic("authority")
     assert_eq(facts.authority.allow, Val([String]{"IO"}))
     assert_eq(facts.authority.grants.len(), 1)
     ^requirement: ProvenanceRequirement?{None}

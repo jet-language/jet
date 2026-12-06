@@ -12,10 +12,10 @@
 // captured output and the unit is skipped whole, as a first `.skip { }` member
 // skips it. With no running unit (no capture) nothing happens.
 #Export(c) jet_testing_skip: fn(line: I64) {
-    if jet_rt_test_capture_print(line) -> jet_rt_test_skip_scope(true)
+    if jet_rt_test_capture_print(line) { jet_rt_test_skip_scope(true) }
 }
 
-testing_flag: fn(value: Bool) -> I64 { if value -> I64{1} else -> I64{0} }
+testing_flag: fn(value: Bool) -> I64 { if value { I64{1} } else { I64{0} } }
 
 testing_has_nul: fn(text: I64) -> Bool {
     ^at: I64{0}
@@ -26,96 +26,110 @@ testing_has_nul: fn(text: I64) -> Bool {
     false
 }
 
-// EvidenceRead24: ok@0, owned text@8, missing@16.
-testing_evidence_new: fn(ok: I64, text: I64, missing: I64) -> I64 {
-    value: jet_rt_alloc(I64{24}, I64{8})
+// EvidenceRead40: ok@0, String text@8, missing@32. The caller fills the
+// text value.
+testing_evidence_new: fn(ok: I64, missing: I64) -> I64 {
+    value: jet_rt_alloc(I64{40}, I64{8})
     rt_text_store(value, ok)
-    rt_text_store(wrapping(value + I64{8}), text)
-    rt_text_store(wrapping(value + I64{16}), missing)
+    rt_text_store(wrapping(value + I64{32}), missing)
     value
 }
 
 #Export(c) jet_rt_record_new_jet_testing_evidence_read: fn(ok: Bool, text: I64, missing: Bool) -> I64 {
-    testing_evidence_new(testing_flag(ok), jet_rt_string_clone(text), testing_flag(missing))
+    value: testing_evidence_new(testing_flag(ok), testing_flag(missing))
+    jet_rt_string_clone_into(wrapping(value + I64{8}), text)
+    value
 }
 
 #Export(c) jet_rt_record_get_jet_testing_evidence_read_ok: fn(value: I64) -> Bool {
     rt_text_word(value) != I64{0}
 }
 
-#Export(c) jet_rt_record_get_jet_testing_evidence_read_text: fn(value: I64) -> I64 {
-    jet_rt_string_clone(rt_text_word(wrapping(value + I64{8})))
+#Export(c) jet_rt_record_get_jet_testing_evidence_read_text_into: fn(out: I64, value: I64) {
+    jet_rt_string_clone_into(out, wrapping(value + I64{8}))
 }
 
 #Export(c) jet_rt_record_get_jet_testing_evidence_read_missing: fn(value: I64) -> Bool {
-    rt_text_word(wrapping(value + I64{16})) != I64{0}
+    rt_text_word(wrapping(value + I64{32})) != I64{0}
 }
 
 #Export(c) jet_rt_handle_clone_jet_testing_evidence_read: fn(value: I64) -> I64 {
-    testing_evidence_new(rt_text_word(value), jet_rt_string_clone(rt_text_word(wrapping(value + I64{8}))), rt_text_word(wrapping(value + I64{16})))
+    result: testing_evidence_new(rt_text_word(value), rt_text_word(wrapping(value + I64{32})))
+    jet_rt_string_clone_into(wrapping(result + I64{8}), wrapping(value + I64{8}))
+    result
 }
 
 #Export(c) jet_rt_handle_drop_jet_testing_evidence_read: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    jet_rt_string_drop(rt_text_word(wrapping(value + I64{8})))
-    jet_rt_free(value, I64{24}, I64{8})
+    jet_rt_string_drop(wrapping(value + I64{8}))
+    jet_rt_free(value, I64{40}, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_jet_testing_evidence_read: fn(left: I64, right: I64) -> Bool {
-    rt_text_word(left) == rt_text_word(right) && rt_text_word(wrapping(left + I64{16})) == rt_text_word(wrapping(right + I64{16})) && jet_rt_string_eq(rt_text_word(wrapping(left + I64{8})), rt_text_word(wrapping(right + I64{8})))
+    rt_text_word(left) == rt_text_word(right) && rt_text_word(wrapping(left + I64{32})) == rt_text_word(wrapping(right + I64{32})) && jet_rt_string_eq(wrapping(left + I64{8}), wrapping(right + I64{8}))
 }
 
 // std.fs.read_to_string: NotFound is `missing`; every other failure
 // (including invalid UTF-8 and std's NUL refusal) is not.
 #Export(c) jet_testing_evidence_read_raw: fn(path: I64) -> I64 {
     if testing_has_nul(path) {
-        return testing_evidence_new(I64{0}, jet_rt_string_builder_new(), I64{0})
+        value: testing_evidence_new(I64{0}, I64{0})
+        rt_text_put_inline(wrapping(value + I64{8}), I64{0}, I64{0})
+        return value
     }
     scratch: jet_rt_alloc(I64{8}, I64{8})
     status: env_read_file(path, scratch)
     out: rt_text_word(scratch)
     jet_rt_free(scratch, I64{8}, I64{8})
-    if (status == I64{1}) { return testing_evidence_new(I64{1}, out, I64{0}) }
+    value: testing_evidence_new(if (status == I64{1}) { I64{1} } else { I64{0} }, if (status == I64{0}) { I64{1} } else { I64{0} })
+    if (status == I64{1}) {
+        rt_text_settle(wrapping(value + I64{8}), out)
+        return value
+    }
     if (status < I64{0}) { jet_rt_string_drop(out) }
-    testing_evidence_new(I64{0}, jet_rt_string_builder_new(), if (status == I64{0}) -> I64{1} else -> I64{0})
+    rt_text_put_inline(wrapping(value + I64{8}), I64{0}, I64{0})
+    value
 }
 
-// TempFacts16: pid@0 (u64), owned thread text@8.
-testing_facts_new: fn(pid: I64, thread: I64) -> I64 {
-    value: jet_rt_alloc(I64{16}, I64{8})
+// TempFacts32: pid@0 (u64), String thread@8. The caller fills the thread.
+testing_facts_new: fn(pid: I64) -> I64 {
+    value: jet_rt_alloc(I64{32}, I64{8})
     rt_text_store(value, pid)
-    rt_text_store(wrapping(value + I64{8}), thread)
     value
 }
 
 #Export(c) jet_rt_record_new_jet_testing_temp_facts: fn(pid: I64, thread: I64) -> I64 {
-    testing_facts_new(pid, jet_rt_string_clone(thread))
+    value: testing_facts_new(pid)
+    jet_rt_string_clone_into(wrapping(value + I64{8}), thread)
+    value
 }
 
 #Export(c) jet_rt_record_get_jet_testing_temp_facts_pid: fn(value: I64) -> I64 {
     rt_text_word(value)
 }
 
-#Export(c) jet_rt_record_get_jet_testing_temp_facts_thread: fn(value: I64) -> I64 {
-    jet_rt_string_clone(rt_text_word(wrapping(value + I64{8})))
+#Export(c) jet_rt_record_get_jet_testing_temp_facts_thread_into: fn(out: I64, value: I64) {
+    jet_rt_string_clone_into(out, wrapping(value + I64{8}))
 }
 
 #Export(c) jet_rt_handle_clone_jet_testing_temp_facts: fn(value: I64) -> I64 {
-    testing_facts_new(rt_text_word(value), jet_rt_string_clone(rt_text_word(wrapping(value + I64{8}))))
+    result: testing_facts_new(rt_text_word(value))
+    jet_rt_string_clone_into(wrapping(result + I64{8}), wrapping(value + I64{8}))
+    result
 }
 
 #Export(c) jet_rt_handle_drop_jet_testing_temp_facts: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    jet_rt_string_drop(rt_text_word(wrapping(value + I64{8})))
-    jet_rt_free(value, I64{16}, I64{8})
+    jet_rt_string_drop(wrapping(value + I64{8}))
+    jet_rt_free(value, I64{32}, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_jet_testing_temp_facts: fn(left: I64, right: I64) -> Bool {
-    rt_text_word(left) == rt_text_word(right) && jet_rt_string_eq(rt_text_word(wrapping(left + I64{8})), rt_text_word(wrapping(right + I64{8})))
+    rt_text_word(left) == rt_text_word(right) && jet_rt_string_eq(wrapping(left + I64{8}), wrapping(right + I64{8}))
 }
 
 // std.thread.ThreadId: a process-unique counter, assigned to a thread the
@@ -151,28 +165,30 @@ testing_thread_id: fn() -> I64 {
     jet_rt_string_builder_push(thread, rt_static_text("ThreadId("))
     rt_text_push_number(thread, testing_thread_id())
     jet_rt_string_builder_push(thread, rt_static_text(")"))
-    testing_facts_new(host_call(I64{39}, I64{0}, I64{0}, I64{0}), thread)
+    value: testing_facts_new(host_call(I64{39}, I64{0}, I64{0}, I64{0}))
+    jet_rt_string_builder_finish_into(wrapping(value + I64{8}), thread)
+    value
 }
 
-// TempPath32: inline [U8] header@0 (len, cap, data), owned text@24.
+// TempPath48: inline [U8] header@0 (len, cap, data), String text@24.
 #Export(c) jet_rt_record_new_jet_testing_temp_path: fn(path: I64, text: I64) -> I64 {
-    value: jet_rt_alloc(I64{32}, I64{8})
+    value: jet_rt_alloc(I64{48}, I64{8})
     coll_copy(path, value, I64{24})
     jet_rt_free(path, I64{24}, I64{8})
-    rt_text_store(wrapping(value + I64{24}), jet_rt_string_clone(text))
+    jet_rt_string_clone_into(wrapping(value + I64{24}), text)
     value
 }
 
 #Export(c) jet_rt_record_get_jet_testing_temp_path_path: fn(value: I64) -> I64 { value }
 
-#Export(c) jet_rt_record_get_jet_testing_temp_path_text: fn(value: I64) -> I64 {
-    jet_rt_string_clone(rt_text_word(wrapping(value + I64{24})))
+#Export(c) jet_rt_record_get_jet_testing_temp_path_text_into: fn(out: I64, value: I64) {
+    jet_rt_string_clone_into(out, wrapping(value + I64{24}))
 }
 
 #Export(c) jet_rt_handle_clone_jet_testing_temp_path: fn(value: I64) -> I64 {
-    result: jet_rt_alloc(I64{32}, I64{8})
+    result: jet_rt_alloc(I64{48}, I64{8})
     data_u8_list_copy_into(value, result)
-    rt_text_store(wrapping(result + I64{24}), jet_rt_string_clone(rt_text_word(wrapping(value + I64{24}))))
+    jet_rt_string_clone_into(wrapping(result + I64{24}), wrapping(value + I64{24}))
     result
 }
 
@@ -181,8 +197,8 @@ testing_thread_id: fn() -> I64 {
         return
     }
     data_u8_list_drop_fields(value)
-    jet_rt_string_drop(rt_text_word(wrapping(value + I64{24})))
-    jet_rt_free(value, I64{32}, I64{8})
+    jet_rt_string_drop(wrapping(value + I64{24}))
+    jet_rt_free(value, I64{48}, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_jet_testing_temp_path: fn(left: I64, right: I64) -> Bool {
@@ -191,7 +207,7 @@ testing_thread_id: fn() -> I64 {
     if !rt_text_equal_bytes(rt_text_word(wrapping(left + I64{16})), rt_text_word(wrapping(right + I64{16})), length) {
         return false
     }
-    jet_rt_string_eq(rt_text_word(wrapping(left + I64{24})), rt_text_word(wrapping(right + I64{24})))
+    jet_rt_string_eq(wrapping(left + I64{24}), wrapping(right + I64{24}))
 }
 
 // std.env.temp_dir() (TMPDIR from the process environment, else /tmp) joined
@@ -216,26 +232,27 @@ testing_thread_id: fn() -> I64 {
     }
     rt_text_append(bytes, rt_text_data(name), name_length)
     length: rt_text_len(bytes)
-    value: jet_rt_alloc(I64{32}, I64{8})
+    value: jet_rt_alloc(I64{48}, I64{8})
     rt_text_store(value, length)
     rt_text_store(wrapping(value + I64{8}), length)
     rt_text_store(wrapping(value + I64{16}), host_startup_bytes(rt_text_data(bytes), length))
-    rt_text_store(wrapping(value + I64{24}), rt_text_lossy(rt_text_data(bytes), length))
+    rt_text_lossy_into(wrapping(value + I64{24}), rt_text_data(bytes), length)
     jet_rt_string_drop(bytes)
     value
 }
 
-// TempRemove24: ok@0, missing@8, owned cause@16.
-testing_remove_new: fn(ok: I64, missing: I64, cause: I64) -> I64 {
-    value: jet_rt_alloc(I64{24}, I64{8})
+// TempRemove40: ok@0, missing@8, String cause@16. The caller fills the cause.
+testing_remove_new: fn(ok: I64, missing: I64) -> I64 {
+    value: jet_rt_alloc(I64{40}, I64{8})
     rt_text_store(value, ok)
     rt_text_store(wrapping(value + I64{8}), missing)
-    rt_text_store(wrapping(value + I64{16}), cause)
     value
 }
 
 #Export(c) jet_rt_record_new_jet_testing_temp_remove: fn(ok: Bool, missing: Bool, cause: I64) -> I64 {
-    testing_remove_new(testing_flag(ok), testing_flag(missing), jet_rt_string_clone(cause))
+    value: testing_remove_new(testing_flag(ok), testing_flag(missing))
+    jet_rt_string_clone_into(wrapping(value + I64{16}), cause)
+    value
 }
 
 #Export(c) jet_rt_record_get_jet_testing_temp_remove_ok: fn(value: I64) -> Bool {
@@ -246,74 +263,82 @@ testing_remove_new: fn(ok: I64, missing: I64, cause: I64) -> I64 {
     rt_text_word(wrapping(value + I64{8})) != I64{0}
 }
 
-#Export(c) jet_rt_record_get_jet_testing_temp_remove_cause: fn(value: I64) -> I64 {
-    jet_rt_string_clone(rt_text_word(wrapping(value + I64{16})))
+#Export(c) jet_rt_record_get_jet_testing_temp_remove_cause_into: fn(out: I64, value: I64) {
+    jet_rt_string_clone_into(out, wrapping(value + I64{16}))
 }
 
 #Export(c) jet_rt_handle_clone_jet_testing_temp_remove: fn(value: I64) -> I64 {
-    testing_remove_new(rt_text_word(value), rt_text_word(wrapping(value + I64{8})), jet_rt_string_clone(rt_text_word(wrapping(value + I64{16}))))
+    result: testing_remove_new(rt_text_word(value), rt_text_word(wrapping(value + I64{8})))
+    jet_rt_string_clone_into(wrapping(result + I64{16}), wrapping(value + I64{16}))
+    result
 }
 
 #Export(c) jet_rt_handle_drop_jet_testing_temp_remove: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    jet_rt_string_drop(rt_text_word(wrapping(value + I64{16})))
-    jet_rt_free(value, I64{24}, I64{8})
+    jet_rt_string_drop(wrapping(value + I64{16}))
+    jet_rt_free(value, I64{40}, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_jet_testing_temp_remove: fn(left: I64, right: I64) -> Bool {
-    rt_text_word(left) == rt_text_word(right) && rt_text_word(wrapping(left + I64{8})) == rt_text_word(wrapping(right + I64{8})) && jet_rt_string_eq(rt_text_word(wrapping(left + I64{16})), rt_text_word(wrapping(right + I64{16})))
+    rt_text_word(left) == rt_text_word(right) && rt_text_word(wrapping(left + I64{8})) == rt_text_word(wrapping(right + I64{8})) && jet_rt_string_eq(wrapping(left + I64{16}), wrapping(right + I64{16}))
 }
 
 // std.fs.remove_dir_all over the opaque path bytes.
-#Export(c) jet_testing_temp_remove_raw: fn(data: I64, length: I64) -> I64 {
-    path: rt_text_copy(data, length)
-    result: if testing_has_nul(path) -> I64{-2147483648} else -> files_remove_dir_all(path)
+#Export(c) jet_testing_temp_remove_raw: fn(data_value: I64, length: I64) -> I64 {
+    path: rt_text_copy(data_value, length)
+    result: if testing_has_nul(path) { I64{-2147483648} } else { files_remove_dir_all(path) }
     jet_rt_string_drop(path)
+    value: testing_remove_new(if (result < I64{0}) { I64{0} } else { I64{1} }, if (result == I64{-2}) { I64{1} } else { I64{0} })
+    cause: wrapping(value + I64{16})
     if (result == I64{-2147483648}) {
-        return testing_remove_new(I64{0}, I64{0}, jet_rt_string_clone(rt_static_text("file name contained an unexpected NUL byte")))
+        jet_rt_string_clone_into(cause, rt_static_text("file name contained an unexpected NUL byte"))
+    } else if (result < I64{0}) {
+        jet_rt_string_builder_finish_into(cause, host_errno_cause(-result))
+    } else {
+        rt_text_put_inline(cause, I64{0}, I64{0})
     }
-    if (result < I64{0}) {
-        return testing_remove_new(I64{0}, if (result == I64{-2}) -> I64{1} else -> I64{0}, host_errno_cause(-result))
-    }
-    testing_remove_new(I64{1}, I64{0}, jet_rt_string_builder_new())
+    value
 }
 
-// TempCreate16: ok@0, owned cause@8.
-testing_create_new: fn(ok: I64, cause: I64) -> I64 {
-    value: jet_rt_alloc(I64{16}, I64{8})
+// TempCreate32: ok@0, String cause@8. The caller fills the cause.
+testing_create_new: fn(ok: I64) -> I64 {
+    value: jet_rt_alloc(I64{32}, I64{8})
     rt_text_store(value, ok)
-    rt_text_store(wrapping(value + I64{8}), cause)
     value
 }
 
 #Export(c) jet_rt_record_new_jet_testing_temp_create: fn(ok: Bool, cause: I64) -> I64 {
-    testing_create_new(testing_flag(ok), jet_rt_string_clone(cause))
+    value: testing_create_new(testing_flag(ok))
+    jet_rt_string_clone_into(wrapping(value + I64{8}), cause)
+    value
 }
 
 #Export(c) jet_rt_record_get_jet_testing_temp_create_ok: fn(value: I64) -> Bool {
     rt_text_word(value) != I64{0}
 }
 
-#Export(c) jet_rt_record_get_jet_testing_temp_create_cause: fn(value: I64) -> I64 {
-    jet_rt_string_clone(rt_text_word(wrapping(value + I64{8})))
+#Export(c) jet_rt_record_get_jet_testing_temp_create_cause_into: fn(out: I64, value: I64) {
+    jet_rt_string_clone_into(out, wrapping(value + I64{8}))
 }
 
 #Export(c) jet_rt_handle_clone_jet_testing_temp_create: fn(value: I64) -> I64 {
-    testing_create_new(rt_text_word(value), jet_rt_string_clone(rt_text_word(wrapping(value + I64{8}))))
+    result: testing_create_new(rt_text_word(value))
+    jet_rt_string_clone_into(wrapping(result + I64{8}), wrapping(value + I64{8}))
+    result
 }
 
 #Export(c) jet_rt_handle_drop_jet_testing_temp_create: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    jet_rt_string_drop(rt_text_word(wrapping(value + I64{8})))
-    jet_rt_free(value, I64{16}, I64{8})
+    jet_rt_string_drop(wrapping(value + I64{8}))
+    jet_rt_free(value, I64{32}, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_jet_testing_temp_create: fn(left: I64, right: I64) -> Bool {
-    rt_text_word(left) == rt_text_word(right) && jet_rt_string_eq(rt_text_word(wrapping(left + I64{8})), rt_text_word(wrapping(right + I64{8})))
+    rt_text_word(left) == rt_text_word(right) && jet_rt_string_eq(wrapping(left + I64{8}), wrapping(right + I64{8}))
 }
 
 // stat (following links) reports a directory.
@@ -333,9 +358,9 @@ testing_mkdir: fn(path: I64, length: I64) -> I64 {
     rt_text_bytes_copy(name, path, length)
     rt_text_put(wrapping(name + length), I64{0})
     ^result: I64{-4}
-    loop result == (I64{-4}) -> result = host_call(I64{83}, name, I64{511}, I64{0})
+    loop result == (I64{-4}) { result = host_call(I64{83}, name, I64{511}, I64{0}) }
     jet_rt_free(name, length + I64{1}, I64{1})
-    if (result < I64{0}) -> result else -> I64{0}
+    if (result < I64{0}) { result } else { I64{0} }
 }
 
 // Path.parent's byte length: drop trailing separators, the last component,
@@ -362,7 +387,7 @@ testing_create_dir_all: fn(path: I64, length: I64) -> I64 {
     first: testing_mkdir(path, length)
     if (first == I64{0}) { return I64{0} }
     if (first != I64{-2}) {
-        if testing_is_dir(path, length) -> return I64{0}
+        if testing_is_dir(path, length) { return I64{0} }
         return first
     }
     parent: testing_parent_length(path, length)
@@ -375,27 +400,36 @@ testing_create_dir_all: fn(path: I64, length: I64) -> I64 {
 }
 
 // std.fs.create_dir_all over the opaque path bytes.
-#Export(c) jet_testing_temp_create_raw: fn(data: I64, length: I64) -> I64 {
-    owned: rt_text_copy(data, length)
+#Export(c) jet_testing_temp_create_raw: fn(data_value: I64, length: I64) -> I64 {
+    owned: rt_text_copy(data_value, length)
     nul: testing_has_nul(owned)
     jet_rt_string_drop(owned)
+    value: testing_create_new(if nul { I64{0} } else { I64{1} })
+    cause: wrapping(value + I64{8})
     if nul {
-        return testing_create_new(I64{0}, jet_rt_string_clone(rt_static_text("file name contained an unexpected NUL byte")))
+        jet_rt_string_clone_into(cause, rt_static_text("file name contained an unexpected NUL byte"))
+        return value
     }
-    result: testing_create_dir_all(data, length)
+    result: testing_create_dir_all(data_value, length)
     if (result == I64{-2147483647}) {
-        return testing_create_new(I64{0}, jet_rt_string_clone(rt_static_text("failed to create whole tree")))
+        rt_text_store(value, I64{0})
+        jet_rt_string_clone_into(cause, rt_static_text("failed to create whole tree"))
+    } else if (result < I64{0}) {
+        rt_text_store(value, I64{0})
+        jet_rt_string_builder_finish_into(cause, host_errno_cause(-result))
+    } else {
+        rt_text_put_inline(cause, I64{0}, I64{0})
     }
-    if (result < I64{0}) { return testing_create_new(I64{0}, host_errno_cause(-result)) }
-    testing_create_new(I64{1}, jet_rt_string_builder_new())
+    value
 }
 
-// text[start..end]: Core passes in-bounds char-boundary byte offsets as U64
-// words.
-#Export(c) jet_testing_text_window_raw: fn(text: I64, start: I64, end: I64) -> I64 {
+// text[start..end] as the String value at `out` (empty after a stop): Core
+// passes in-bounds char-boundary byte offsets as U64 words.
+#Export(c) jet_testing_text_window_raw_into: fn(out: I64, text: I64, start: I64, end: I64) {
+    rt_text_put_inline(out, I64{0}, I64{0})
     first: jet_int_owned_to_i64(start)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if (jet_scheduler_native_propagate() != I64{0}) { return }
     last: jet_int_owned_to_i64(end)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    rt_text_copy(wrapping(rt_text_data(text) + first), last - first)
+    if (jet_scheduler_native_propagate() != I64{0}) { return }
+    rt_text_copy_into(out, wrapping(rt_text_data(text) + first), last - first)
 }

@@ -8,7 +8,7 @@
 // marks fall just past each written `fail()`.
 use {
     core.encoding.[Dyn]
-    jet_foundation.[Diagnostic, Span, TOOL_STAGE_LSP_COMPLETION, TOOL_STAGE_LSP_SEMANTIC_TOKENS, foundation_json_integer, foundation_json_quote, foundation_parse_protocol_json, interner_empty]
+    jet_foundation.[Diagnostic, Span, TOOL_STAGE_LSP_COMPLETION, TOOL_STAGE_LSP_SEMANTIC_TOKENS, foundation_json_integer, foundation_json_quote, foundation_parse_protocol_json, interner]
     jet_parser.[parse_source]
     jet_driver.[JetDriverDocModule, JetDriverSourceDocument, JetDriverToolStageItem]
     jet_semindex.[SemEffectProjection, semindex_build, semindex_build_symbols]
@@ -17,11 +17,11 @@ use {
 
 LSPFixtureChecker: struct {
     impl LSPChecker {
-        check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> LSPChecked Never! {
+        check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI]> LSPChecked {
             ^modules: [JetDriverDocModule]{}
             ^diagnostics: [Diagnostic]{}
             loop overlay in overlays {
-                ^parsed: parse_source(overlay.source.bytes())
+                parsed: parse_source(overlay.source.bytes())
                 alias: lsp_fixture_alias(overlay.path)
                 modules.push(
                     JetDriverDocModule{
@@ -33,20 +33,21 @@ LSPFixtureChecker: struct {
                         block_spans: parsed.program.block_spans.move(),
                         imports: parsed.program.imports.move(),
                         tables: parsed.program.tables.move(),
+                        ast_names: parsed.names.move(),
                         module_name: alias,
                     },
                 )
-                if overlay.path == entry -> diagnostics = parsed.diagnostics.move()
+                if overlay.path == entry { diagnostics = parsed.diagnostics.move() }
             }
-            index: semindex_build(modules, interner_empty(), SemEffectProjection{required: [String]{}, granted: [String]{}, denied: [String]{}, authority: ""})
+            index: semindex_build(modules, interner(), SemEffectProjection{required: [String]{}, granted: [String]{}, denied: [String]{}, authority: ""})
             symbols: semindex_build_symbols(index, modules)
             LSPChecked{diagnostics: diagnostics, modules: modules, index: Val(index), symbols: symbols}
         }
 
-        stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> [[JetDriverToolStageItem]] Never! {
+        stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI]> [[JetDriverToolStageItem]] {
             ^bytes: [U8]{}
             loop overlay in overlays.move() {
-                if overlay.path == entry -> bytes = overlay.source.bytes()
+                if overlay.path == entry { bytes = overlay.source.bytes() }
             }
             ^answers: [[JetDriverToolStageItem]]{}
             loop body in bodies {
@@ -68,24 +69,9 @@ LSPFixtureChecker: struct {
             answers
         }
 
-        failure_marks: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> [Int] Never! {
-            ^sites: [Int]{}
-            loop overlay in overlays {
-                if overlay.path != entry -> next
-                text: overlay.source
-                ^at: text.find("fail()")
-                loop at >= 0 {
-                    sites.push(at + 6)
-                    later: (String.from_bytes(text.bytes().slice(at + 6, text.bytes().len())) ?? panic("a cut after `fail()` keeps whole characters")).find("fail()")
-                    at = if later < 0 -> -1 else -> at + 6 + later
-                }
-            }
-            sites
-        }
-
         // The saved workspace below `/w`: `ClosedFirst` in `/w/first`,
         // `DiskSecond` in `/w/second` and `AddedThird` in `/w/third`.
-        sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] Never! {
+        sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] {
             ^saved: [JetDriverSourceDocument]{}
             if lsp_path_below("/w/first/closed.jet", root) {
                 saved.push(JetDriverSourceDocument{path: "/w/first/closed.jet", source: "ClosedFirst: fn() {{}}\n"})
@@ -102,10 +88,10 @@ LSPFixtureChecker: struct {
 }
 
 // `/w/main.jet` is the module `main`.
-lsp_fixture_alias: fn(path: String) -> String Never! {
+lsp_fixture_alias: fn(path: String) -> String {
     ^parts: path.split("/").to_list()
     name: parts.pop() ?? ""
-    if name.ends_with(".jet") -> return name.removesuffix(".jet")
+    if name.ends_with(".jet") { return name.removesuffix(".jet") }
     name
 }
 
@@ -121,22 +107,22 @@ run: fn() -> Int {
 }
 `
 
-lsp_test_json: fn(text: String) -> Dyn Never! {
+lsp_test_json: fn(text: String) -> Dyn {
     foundation_parse_protocol_json(text) ?? panic("fixture JSON does not parse: {text}")
 }
 
-lsp_test_server: fn() -> LSPServer Never! { lsp_server(LSPFixtureChecker{}) }
+lsp_test_server: fn() -> LSPServer { lsp_server(LSPFixtureChecker{}) }
 
 // Opens `text` at `uri` as version 1, unpublished.
-lsp_test_open: fn(server: ^LSPServer, uri: String, text: String) Never! {
+lsp_test_open: fn(server: ^LSPServer, uri: String, text: String) {
     params: lsp_test_json("{{\"textDocument\":{{\"uri\":{foundation_json_quote(uri)},\"languageId\":\"jet\",\"version\":1,\"text\":{foundation_json_quote(text)}}}}}")
-    assert_eq(lsp_update_document(server.diagnostic_state, Val(params), is_open: true), Val(uri))
+    assert_eq(lsp_update_document(^server.diagnostic_state, Val(params), is_open: true), Val(uri))
 }
 
 // A server with the main fixture open.
-lsp_test_main_server: fn() -> LSPServer Never! {
+lsp_test_main_server: fn() -> LSPServer {
     ^server: lsp_test_server()
-    lsp_test_open(server, LSP_TEST_MAIN_URI, LSP_TEST_MAIN)
+    lsp_test_open(^server, LSP_TEST_MAIN_URI, LSP_TEST_MAIN)
     server
 }
 
@@ -148,52 +134,52 @@ lsp_test_publish: fn(server: ^LSPServer, uri: String) {
 
 // The whole response to one request with id 1.
 lsp_test_response: fn(server: ^LSPServer, method: String, params: String) -> Dyn {
-    lsp_test_json(lsp_handle_request(server, method, Val(lsp_test_json(params)), Dyn.Int(1)))
+    lsp_test_json(lsp_handle_request(^server, method, Val(lsp_test_json(params)), Dyn.Int(1)))
 }
 
 lsp_test_result: fn(server: ^LSPServer, method: String, params: String) -> Dyn {
-    lsp_member(lsp_test_response(server, method, params), "result") ?? panic("{method} answered without a result")
+    lsp_member(lsp_test_response(^server, method, params), "result") ?? panic("{method} answered without a result")
 }
 
 lsp_test_error_code: fn(server: ^LSPServer, method: String, params: String) -> Int {
-    error: lsp_member(lsp_test_response(server, method, params), "error") ?? panic("{method} answered without an error")
+    error: lsp_member(lsp_test_response(^server, method, params), "error") ?? panic("{method} answered without an error")
     lsp_test_int(error, "code")
 }
 
-lsp_test_text_document: fn(uri: String) -> String Never! {
+lsp_test_text_document: fn(uri: String) -> String {
     "\"textDocument\":{{\"uri\":{foundation_json_quote(uri)}}}"
 }
 
 // Positional request params on the document.
-lsp_test_at: fn(uri: String, line: Int, character: Int) -> String Never! {
+lsp_test_at: fn(uri: String, line: Int, character: Int) -> String {
     "{{{lsp_test_text_document(uri)},\"position\":{{\"line\":{line},\"character\":{character}}}}}"
 }
 
-lsp_test_rows: fn(value: Dyn) -> [Dyn] Never! {
-    if value == .Array(rows) -> return rows.copy()
+lsp_test_rows: fn(value: Dyn) -> [Dyn] {
+    if value == .Array(rows) { return rows.copy() }
     panic("expected a JSON array")
 }
 
-lsp_test_member_count: fn(value: Dyn) -> Int Never! {
-    if value == .Object(fields) -> return fields.len()
+lsp_test_member_count: fn(value: Dyn) -> Int {
+    if value == .Object(fields) { return fields.len() }
     panic("expected a JSON object")
 }
 
-lsp_test_field: fn(value: Dyn, key: String) -> Dyn Never! {
+lsp_test_field: fn(value: Dyn, key: String) -> Dyn {
     lsp_member(value, key) ?? panic("no `{key}` member")
 }
 
-lsp_test_int: fn(value: Dyn, key: String) -> Int Never! {
+lsp_test_int: fn(value: Dyn, key: String) -> Int {
     foundation_json_integer(lsp_test_field(value, key)) ?? panic("`{key}` is not an integer")
 }
 
-lsp_test_text: fn(value: Dyn, key: String) -> String Never! {
-    if lsp_test_field(value, key) == .Text(text) -> return text
+lsp_test_text: fn(value: Dyn, key: String) -> String {
+    if lsp_test_field(value, key) == .Text(text) { return text }
     panic("`{key}` is not a string")
 }
 
 // A range as `start_line:start_character-end_line:end_character`.
-lsp_test_range: fn(value: Dyn) -> String Never! {
+lsp_test_range: fn(value: Dyn) -> String {
     start: lsp_test_field(value, "start")
     end: lsp_test_field(value, "end")
     "{lsp_test_int(start, "line")}:{lsp_test_int(start, "character")}-{lsp_test_int(end, "line")}:{lsp_test_int(end, "character")}"

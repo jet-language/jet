@@ -1,0 +1,52 @@
+// A service configuration in INI, read three ways: the raw Dyn tree (text
+// values in source order, DEFAULT as written), a Codable struct (DEFAULT
+// inherited, each value converted by its declared type, a continued value
+// joined by a line feed), and back to INI text from the struct.
+use {
+    ini: core.encoding.ini
+    json: core.encoding.json
+}
+
+Database: struct {
+    host: String,
+    port: Int,
+    timeout: Float,
+}
+
+HTTP: struct {
+    host: String,
+    port: U16,
+    tls: Bool,
+    banner: String,
+}
+
+Settings: struct {
+    database: Database,
+    http: HTTP,
+}
+
+format_fields: fn(errs: [FieldError]) -> String {
+    ^parts: [String]{}
+    loop e in errs { parts.push("{e.path}:{e.reason}") }
+    parts.join("; ")
+}
+
+run: fn() {
+    config: "; shared settings\n[DEFAULT]\nhost = 127.0.0.1\n\n[database]\nport = 5432\ntimeout = 2.5\n\n[http]\nhost = 0.0.0.0\nport: 8443\ntls = TRUE\n# the banner spans two lines\nbanner = Welcome\n    to jet\n"
+
+    tree: ini.parse(config) !! panic("parse")
+    tree_text: json.to_string(tree) !! panic("render")
+    print("tree={tree_text}")
+
+    settings: ini.decode<Settings>(config) !! panic("decode: {format_fields(err)}")
+    print("database={settings.database.host}:{settings.database.port} timeout={settings.database.timeout}")
+    print("http={settings.http.host}:{settings.http.port} tls={settings.http.tls} banner={settings.http.banner:Debug}")
+
+    if ini.decode<Settings>(config.replace("timeout = 2.5", "timeout = fast")) == {
+        .Ok(_) -> panic("bad timeout accepted")
+        .Err(errs) -> print("invalid={format_fields(errs)}")
+    }
+
+    written: ini.to_string(settings) !! panic("to_string")
+    print(written.trim_end())
+}

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Summarize a compiler trace written with `jet build --trace=<path>`
-// (`--trace-detail=functions` adds per-function spans).
+// Summarize a compiler trace written with `jet build --trace-file <path>`
+// (`--trace-detail functions` adds per-function spans).
 //
 //   node Tools/Perf/JetcTrace/summarize.mjs <trace.json> [--watch[=seconds]]
 //

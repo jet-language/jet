@@ -6,89 +6,89 @@
 // the provider retains, invoked through the typed lazy.callback helper with
 // the payload's slot lent for the call (its result written to the
 // provider's slot), and released once by the release helper.
-use jet_foundation.[Span, BodyEnumArg, BodyEnumPayload, BodyHandleOp, TConstantDef, Type, type_carrier_identity]
+use jet_foundation.[Span, BodyEnumArg, BodyEnumPayload, BodyHandleOp, TConstantDef, Type, type_carrier_identity, TYPE_ID_INT, TYPE_ID_UNIT, TypeID, TypeView, interner, type_is_none, type_view]
 
 // The compiler-known `Event<T>`.
-ir_event_type: fn(ty: Type) -> Bool Never! {
-    if ir_untag(ty) == .Apply(name, args) -> return name == "Event" && args.len() == 1
+ir_event_type: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) { return name == "Event" && args.len() == 1 }
     false
 }
 
-ir_event_row: fn(m: ^IRModule, p: IRProgram, ty: Type) -> Int Never! {
-    tid: ir_intern_tid(m, p, ty)
-    ir_intern_type(m, type_carrier_identity(ty), ir_owned_layout(IRTypeKind.Pointer, tid, "jet_rt_handle_drop_jet_event", "jet_rt_handle_clone_jet_event"))
+ir_event_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Int {
+    tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, ty))
+    ir_owned_row(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), IRTypeKind.Pointer, tid, "jet_rt_handle_drop_jet_event", "jet_rt_handle_clone_jet_event")
 }
 
 // core.event's `event_make<T>(policy)` (Build.jet IR_CORE_INTRINSICS): the
 // provider borrows the policy, which is released here when consumed.
-ir_event_with_policy: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, args: [Int], span: Span) -> Int Never! {
-    if !ir_event_type(result_ty) {
-        return ir_fail_slot(b, span, "Event.with_policy producing {ir_type_name(result_ty)}")
+ir_event_with_policy: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, args: [Int], span: Span) -> Int {
+    if !ir_event_type(m, p, result_ty) {
+        return ir_fail_slot(^b, span, "Event.with_policy producing {ir_type_name(m, p, result_ty)}")
     }
     if args.len() != 1 {
-        return ir_fail_slot(b, span, "Event.with_policy with {args.len()} arguments")
+        return ir_fail_slot(^b, span, "Event.with_policy with {args.len()} arguments")
     }
-    policy: ir_expr(m, p, b, args[0])
-    if ir_failed(b) || policy < 0 -> return -1
-    event_row: ir_event_row(m, p, result_ty)
-    event: ir_runtime(m, b, "jet_event_with_policy", [Int]{policy}, event_row)
-    ir_release(m, b, policy)
+    policy: ir_expr(^m, p, ^b, args[0])
+    if ir_failed(b) || policy < 0 { return -1 }
+    event_row: ir_event_row(^m, p, result_ty)
+    event: ir_runtime(^m, ^b, "jet_event_with_policy", [Int]{policy}, event_row)
+    ir_release(m, ^b, policy)
     event
 }
 
 // A fresh synchronous `Event<T>` of type `ty`, as `event.point<T>()` makes
 // it: a declared event point's (ir_point_new).
-ir_event_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, span: Span) -> Int Never! {
-    policy_ty: Type.Named{name: "EventPolicy"}
-    policy_row: ir_value_type(m, p, policy_ty) ?? return ir_type_fail(b, span, policy_ty)
-    policy: ir_runtime(m, b, "jet_event_policy_sync", [Int]{}, policy_row)
-    event_row: ir_event_row(m, p, ty)
-    event: ir_runtime(m, b, "jet_event_with_policy", [Int]{policy}, event_row)
-    ir_release(m, b, policy)
+ir_event_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, span: Span) -> Int {
+    policy_ty: ir_type_make(^m, p, TypeView.Named{name: IR_CORE_EVENT_POLICY})
+    policy_row: ir_value_type(^m, p, policy_ty) ?? return ir_type_fail(m, p, ^b, span, policy_ty)
+    policy: ir_runtime(^m, ^b, "jet_event_policy_sync", [Int]{}, policy_row)
+    event_row: ir_event_row(^m, p, ty)
+    event: ir_runtime(^m, ^b, "jet_event_with_policy", [Int]{policy}, event_row)
+    ir_release(m, ^b, policy)
     event
 }
 
 // Every `core.event` method row the providers implement, by the provider
 // symbol sema put on the operation; None leaves any other to ir_handle_method.
-ir_event_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int? Never! {
+ir_event_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int? {
     symbol: if operation == {
         .EventMethod(route) -> route
-        .DurationNew(_, _) | .LinesIter | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .JSONField | .JSONAt | .JSONInt | .JSONText | .JSONBool | .JSONFloat | .JSONToText | .JSONEqualUnordered | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> {
+        .DurationNew(_, _) | .LinesIter | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> {
             return None
         }
     }
     if ir_event_listen_export(symbol) == .Val(listen) {
         if symbol.ends_with(".on") {
-            return Val(ir_event_listen(m, p, b, ty, receiver, args, listen, false, false, span))
+            return Val(ir_event_listen(^m, p, ^b, ty, receiver, args, listen, false, false, span))
         }
         if symbol.ends_with(".once") {
-            return Val(ir_event_listen(m, p, b, ty, receiver, args, listen, false, true, span))
+            return Val(ir_event_listen(^m, p, ^b, ty, receiver, args, listen, false, true, span))
         }
         if symbol.ends_with(".on_priority") {
-            return Val(ir_event_listen(m, p, b, ty, receiver, args, listen, true, false, span))
+            return Val(ir_event_listen(^m, p, ^b, ty, receiver, args, listen, true, false, span))
         }
     }
     if symbol == "jet_std.JetEvent.emit" {
-        return Val(ir_event_emit(m, p, b, ty, receiver, args, span))
+        return Val(ir_event_emit(^m, p, ^b, ty, receiver, args, span))
     }
-    if symbol == "jet_std.JetHook.run" -> return Val(ir_hook_run(m, p, b, ty, receiver, args, span))
+    if symbol == "jet_std.JetHook.run" { return Val(ir_hook_run(^m, p, ^b, ty, receiver, args, span)) }
     if symbol == "jet_std.JetDecisionHook.run" {
-        return Val(ir_decision_hook_run(m, p, b, ty, receiver, args, span))
+        return Val(ir_decision_hook_run(^m, p, ^b, ty, receiver, args, span))
     }
     if symbol == "jet_std.JetAsyncEvent.emit_async" {
-        return Val(ir_async_emit(m, p, b, ty, receiver, args, span))
+        return Val(ir_async_emit(^m, p, ^b, ty, receiver, args, span))
     }
     if symbol == "jet_std.JetDispatchReport.failures" {
-        return Val(ir_dispatch_report_failures(m, p, b, ty, receiver, args, span))
+        return Val(ir_dispatch_report_failures(^m, p, ^b, ty, receiver, args, span))
     }
     if symbol == "jet_std.JetFfiCallbackEvent.stop" {
-        return Val(ir_ffi_callback_event_stop(m, p, b, receiver, args, span))
+        return Val(ir_ffi_callback_event_stop(^m, p, ^b, receiver, args, span))
     }
     export: if symbol == {
         "jet_std.JetEvent.listener_count" -> "jet_event_listener_count"
-        "jet_std.JetEvent.trace" -> "jet_event_trace"
+        "jet_std.JetEvent.trace" -> "jet_event_trace_into"
         "jet_std.JetHook.listener_count" | "jet_std.JetDecisionHook.listener_count" -> "jet_hook_listener_count"
-        "jet_std.JetHook.trace" -> "jet_hook_trace"
+        "jet_std.JetHook.trace" -> "jet_hook_trace_into"
         "jet_std.JetAsyncEvent.close" -> "jet_async_event_close"
         "jet_std.JetAsyncEvent.listener_count" -> "jet_async_event_listener_count"
         "jet_std.JetAsyncEvent.queued_count" -> "jet_async_event_queued_count"
@@ -102,39 +102,39 @@ ir_event_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receive
         "jet_std.JetEventScope.active_count" -> "jet_event_scope_active_count"
         "jet_std.JetSubscription.unsubscribe" -> "jet_subscription_unsubscribe"
         "jet_std.JetSubscription.active" -> "jet_subscription_active"
-        "jet_std.JetEventTrace.summary" -> "jet_event_trace_summary"
+        "jet_std.JetEventTrace.summary" -> "jet_event_trace_summary_into"
         "jet_std.JetEventTrace.delivered" -> "jet_event_trace_delivered"
         "jet_std.JetEventTrace.queued" -> "jet_event_trace_queued"
         "jet_std.JetEventTrace.dropped" -> "jet_event_trace_dropped"
         else -> ""
     }
-    if export == "" -> return None
-    Val(ir_event_query(m, p, b, ty, receiver, args, export, span))
+    if export == "" { return None }
+    Val(ir_event_query(^m, p, ^b, ty, receiver, args, export, span))
 }
 
 // The provider registration of a family's on / once / on_priority row.
-ir_event_listen_export: fn(symbol: String) -> String? Never! {
-    if symbol.starts_with("jet_std.JetEvent.") -> return Val("jet_event_listen")
+ir_event_listen_export: fn(symbol: String) -> String? {
+    if symbol.starts_with("jet_std.JetEvent.") { return Val("jet_event_listen") }
     if symbol.starts_with("jet_std.JetHook.") || symbol.starts_with("jet_std.JetDecisionHook.") {
         return Val("jet_hook_listen")
     }
-    if symbol.starts_with("jet_std.JetAsyncEvent.") -> return Val("jet_async_event_listen")
+    if symbol.starts_with("jet_std.JetAsyncEvent.") { return Val("jet_async_event_listen") }
     None
 }
 
 // A receiver-only method: Unit, an owned exact Int, a Bool, an owned String
 // or a payload-free enum's ordinal word.
-ir_event_query: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, args: [Int], export: String, span: Span) -> Int Never! {
-    if args.len() != 0 -> return ir_fail_slot(b, span, "{export} with {args.len()} arguments")
-    handle: ir_expr(m, p, b, receiver)
-    if ir_failed(b) || handle < 0 -> return -1
+ir_event_query: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, args: [Int], export: String, span: Span) -> Int {
+    if args.len() != 0 { return ir_fail_slot(^b, span, "{export} with {args.len()} arguments") }
+    handle: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || handle < 0 { return -1 }
     ^result: -1
-    if ir_unit_type(ty) -> _: ir_runtime(m, b, export, [Int]{handle}, -1) else {
-        row: ir_value_type(m, p, ty) ?? return ir_type_fail(b, span, ty)
-        result = ir_runtime(m, b, export, [Int]{handle}, row)
-        b.fresh[result] = m.types[row].drop != ""
+    if ir_unit_type(m, p, ty) { _: ir_runtime(^m, ^b, export, [Int]{handle}, -1) } else {
+        row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+        result = ir_runtime(^m, ^b, export, [Int]{handle}, row)
+        b.fresh[result] = m.types[row].drop.id != U32{0}
     }
-    ir_release(m, b, handle)
+    ir_release(m, ^b, handle)
     result
 }
 
@@ -143,72 +143,74 @@ ir_event_query: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver
 // priority crosses as a native word. A handler of a `T Never!` function
 // hands back its Result carrier, so the provider's slot gets its Ok payload
 // (lazy.carried), as a handler typed `-> T` writes it.
-ir_event_listen: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, args: [Int], export: String, prioritized: Bool, once: Bool, span: Span) -> Int Never! {
-    if args.len() != (if prioritized -> 3 else -> 2) {
-        return ir_fail_slot(b, span, "Event listener registration with {args.len()} arguments")
+ir_event_listen: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, args: [Int], export: String, prioritized: Bool, once: Bool, span: Span) -> Int {
+    if args.len() != (if prioritized { 3 } else { 2 }) {
+        return ir_fail_slot(^b, span, "Event listener registration with {args.len()} arguments")
     }
-    handler_ty: ir_ty(m, p, b, args[args.len() - 1])
+    handler_ty: ir_ty(^m, p, b, args[args.len() - 1])
     closure_ty: handler_ty
     ^carried: false
-    if ir_untag(closure_ty) == .Fn(params, fn_ret, _, _, _, _) {
+    if ir_type_view(m, p, ir_untag(m, p, closure_ty)) == .Fn(params, fn_ret, _, _, _, _) {
         if params.len() != 1 {
-            return ir_fail_slot(b, span, "Event handler taking {params.len()} parameters")
+            return ir_fail_slot(^b, span, "Event handler taking {params.len()} parameters")
         }
-        if fn_ret == .Val(ret) {
-            if ir_never_carrier_success(ret) == .Val(success) -> carried = !ir_unit_type(success)
+        if !type_is_none(fn_ret) {
+            ret: fn_ret
+            success: ir_never_carrier_success(m, p, ret)
+            if !type_is_none(success) { carried = !ir_unit_type(m, p, success) }
         }
-    } else { return ir_fail_slot(b, span, "Event handler of {ir_type_name(closure_ty)}") }
-    row: ir_value_type(m, p, ty) ?? return ir_type_fail(b, span, ty)
-    event: ir_expr(m, p, b, receiver)
-    if ir_failed(b) || event < 0 -> return -1
-    scope: ir_expr(m, p, b, args[0])
-    if ir_failed(b) || scope < 0 -> return -1
-    ^priority: ir_word_const(m, b, 0)
+    } else { return ir_fail_slot(^b, span, "Event handler of {ir_type_name(m, p, closure_ty)}") }
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    event: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || event < 0 { return -1 }
+    scope: ir_expr(^m, p, ^b, args[0])
+    if ir_failed(b) || scope < 0 { return -1 }
+    ^priority: ir_word_const(^m, ^b, 0)
     if prioritized {
-        value: ir_expr(m, p, b, args[1])
-        if ir_failed(b) || value < 0 -> return -1
-        if ir_untag(ir_ty(m, p, b, args[1])) == Type.Int {
-            word_row: ir_word_row(m)
-            priority = ir_runtime(m, b, "jet_int_owned_to_i64", [Int]{value}, word_row)
+        value: ir_expr(^m, p, ^b, args[1])
+        if ir_failed(b) || value < 0 { return -1 }
+        if ir_untag(m, p, ir_ty(^m, p, b, args[1])) == TYPE_ID_INT {
+            word_row: ir_word_row(^m)
+            priority = ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{value}, word_row)
         } else { priority = value }
-        if priority != value -> ir_release(m, b, value)
+        if priority != value { ir_release(m, ^b, value) }
     }
-    closure: ir_expr(m, p, b, args[args.len() - 1])
-    if ir_failed(b) || closure < 0 -> return -1
-    handed: ir_closure_handover(m, p, b, closure, span)
-    if handed.held < 0 -> return -1
+    closure: ir_expr(^m, p, ^b, args[args.len() - 1])
+    if ir_failed(b) || closure < 0 { return -1 }
+    handed: ir_closure_handover(^m, p, ^b, closure, span)
+    if handed.held < 0 { return -1 }
     held: handed.held
-    invoke_id: ir_lazy_helper(m, p, b, if carried -> "carried" else -> "callback", closure_ty, span)
-    if invoke_id < 0 -> return -1
-    invoke: ir_lazy_address(m, b, invoke_id)
+    invoke_id: ir_lazy_helper(^m, p, ^b, if carried { "carried" } else { "callback" }, closure_ty, span)
+    if invoke_id < 0 { return -1 }
+    invoke: ir_lazy_address(^m, ^b, invoke_id)
     release: handed.release
-    once_word: ir_word_const(m, b, if once -> 1 else -> 0)
-    subscription: ir_runtime(m, b, export, [Int]{event, scope, priority, once_word, held, invoke, release}, row)
+    once_word: ir_word_const(^m, ^b, if once { 1 } else { 0 })
+    subscription: ir_runtime(^m, ^b, export, [Int]{event, scope, priority, once_word, held, invoke, release}, row)
     b.fresh[subscription] = true
-    ir_release(m, b, scope)
-    ir_release(m, b, event)
+    ir_release(m, ^b, scope)
+    ir_release(m, ^b, event)
     subscription
 }
 
 // emit(payload): the payload's native slot is lent to every handler and a
 // consumed payload is released after the dispatch; the result is the
 // dispatch's EventTrace.
-ir_event_emit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, args: [Int], span: Span) -> Int Never! {
-    if args.len() != 1 -> return ir_fail_slot(b, span, "Event.emit with {args.len()} arguments")
-    row: ir_value_type(m, p, ty) ?? return ir_type_fail(b, span, ty)
-    event: ir_expr(m, p, b, receiver)
-    if ir_failed(b) || event < 0 -> return -1
+ir_event_emit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, args: [Int], span: Span) -> Int {
+    if args.len() != 1 { return ir_fail_slot(^b, span, "Event.emit with {args.len()} arguments") }
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    event: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || event < 0 { return -1 }
     ^payload: -1
-    ^slot: ir_word_const(m, b, 0)
-    if !ir_unit_type(ir_ty(m, p, b, args[0])) {
-        payload = ir_expr(m, p, b, args[0])
-        if ir_failed(b) || payload < 0 -> return -1
-        slot = ir_lazy_value_slot(m, b, payload)
+    ^slot: ir_word_const(^m, ^b, 0)
+    if !ir_unit_type(m, p, ir_ty(^m, p, b, args[0])) {
+        payload = ir_expr(^m, p, ^b, args[0])
+        if ir_failed(b) || payload < 0 { return -1 }
+        slot = ir_lazy_value_slot(^m, ^b, payload)
     }
-    trace: ir_runtime(m, b, "jet_event_emit", [Int]{event, slot}, row)
+    trace: ir_runtime(^m, ^b, "jet_event_emit", [Int]{event, slot}, row)
     b.fresh[trace] = true
-    ir_release(m, b, payload)
-    ir_release(m, b, event)
+    ir_release(m, ^b, payload)
+    ir_release(m, ^b, event)
     trace
 }
 
@@ -216,74 +218,74 @@ ir_event_emit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver:
 // and DecisionHook<T, E> (one hook box), AsyncEvent<T, E> and
 // DispatchReport<E>; None for any other type, a declared one of the same
 // name included.
-ir_event_family_row: fn(m: ^IRModule, p: IRProgram, ty: Type) -> Int? Never! {
-    if ir_untag(ty) == .Apply(name, args) {
+ir_event_family_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Int? {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
         handle: if name == {
-            "Hook" | "DecisionHook" -> if args.len() == 2 -> "hook" else -> ""
-            "AsyncEvent" -> if args.len() == 2 -> "async_event" else -> ""
-            "DispatchReport" -> if args.len() == 1 -> "dispatch_report" else -> ""
+            "Hook" | "DecisionHook" -> if args.len() == 2 { "hook" } else { "" }
+            "AsyncEvent" -> if args.len() == 2 { "async_event" } else { "" }
+            "DispatchReport" -> if args.len() == 1 { "dispatch_report" } else { "" }
             else -> ""
         }
-        if handle == "" || ir_type_def(p, name) != None -> return None
-        tid: ir_intern_tid(m, p, ty)
-        return Val(ir_intern_type(m, type_carrier_identity(ty), ir_owned_layout(IRTypeKind.Pointer, tid, "jet_rt_handle_drop_jet_{handle}", "jet_rt_handle_clone_jet_{handle}")))
+        if handle == "" || ir_type_def(p, name) != None { return None }
+        tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, ty))
+        return Val(ir_owned_row(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), IRTypeKind.Pointer, tid, "jet_rt_handle_drop_jet_{handle}", "jet_rt_handle_clone_jet_{handle}"))
     }
     None
 }
 
 // core.event's `hook_make<T, R>(fallback)`: the hook takes over the moved
 // fallback under R's descriptor.
-ir_hook_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, args: [Int], span: Span) -> Int Never! {
-    if args.len() != 1 -> return ir_fail_slot(b, span, "Hook.new with {args.len()} arguments")
-    fallback: ir_expr(m, p, b, args[0])
-    if ir_failed(b) -> return -1
-    ir_hook_make(m, p, b, result_ty, fallback, span)
+ir_hook_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, args: [Int], span: Span) -> Int {
+    if args.len() != 1 { return ir_fail_slot(^b, span, "Hook.new with {args.len()} arguments") }
+    fallback: ir_expr(^m, p, ^b, args[0])
+    if ir_failed(b) { return -1 }
+    ir_hook_make(^m, p, ^b, result_ty, fallback, span)
 }
 
 // A Hook<T, R> of type `result_ty` that takes over the moved `fallback`
 // (no slot for a unit R) under R's descriptor.
-ir_hook_make: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, fallback: Int, span: Span) -[]> Int {
-    row: ir_event_family_row(m, p, result_ty) ?? return ir_fail_slot(b, span, "Hook.new producing {ir_type_name(result_ty)}")
-    fallback_ty: ir_type_args(ir_untag(result_ty))[1].copy()
-    ^slot: ir_word_const(m, b, 0)
-    if !ir_unit_type(fallback_ty) {
-        if fallback < 0 -> return -1
-        slot = ir_reactive_moved_slot(m, p, b, fallback, span)
-        if ir_failed(b) -> return -1
+ir_hook_make: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, fallback: Int, span: Span) -[]> Int {
+    row: ir_event_family_row(^m, p, result_ty) ?? return ir_fail_slot(^b, span, "Hook.new producing {ir_type_name(m, p, result_ty)}")
+    fallback_ty: ir_type_args(m, p, ir_untag(m, p, result_ty))[1].copy()
+    ^slot: ir_word_const(^m, ^b, 0)
+    if !ir_unit_type(m, p, fallback_ty) {
+        if fallback < 0 { return -1 }
+        slot = ir_reactive_moved_slot(^m, p, ^b, fallback, span)
+        if ir_failed(b) { return -1 }
     }
-    meta: ir_lazy_meta(m, p, b, fallback_ty, span)
-    if meta < 0 -> return -1
-    hook: ir_runtime(m, b, "jet_hook_new", [Int]{slot, meta}, row)
+    meta: ir_lazy_meta(^m, p, ^b, fallback_ty, span)
+    if meta < 0 { return -1 }
+    hook: ir_runtime(^m, ^b, "jet_hook_new", [Int]{slot, meta}, row)
     b.fresh[hook] = true
     hook
 }
 
 // core.event's `decision_hook_make<T, E>(policy)`.
-ir_decision_hook_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, args: [Int], span: Span) -> Int Never! {
+ir_decision_hook_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, args: [Int], span: Span) -> Int {
     if args.len() != 1 {
-        return ir_fail_slot(b, span, "DecisionHook.new with {args.len()} arguments")
+        return ir_fail_slot(^b, span, "DecisionHook.new with {args.len()} arguments")
     }
-    policy: ir_expr(m, p, b, args[0])
-    if ir_failed(b) || policy < 0 -> return -1
-    ir_decision_hook_make(m, p, b, result_ty, policy, span)
+    policy: ir_expr(^m, p, ^b, args[0])
+    if ir_failed(b) || policy < 0 { return -1 }
+    ir_decision_hook_make(^m, p, ^b, result_ty, policy, span)
 }
 
 // A DecisionHook<T, E> of type `result_ty` under `policy`, which is
 // released here: the provider takes its ordinal word.
-ir_decision_hook_make: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, policy: Int, span: Span) -[]> Int {
-    row: ir_event_family_row(m, p, result_ty) ?? return ir_fail_slot(b, span, "DecisionHook.new producing {ir_type_name(result_ty)}")
-    hook: ir_runtime(m, b, "jet_decision_hook_new", [Int]{policy}, row)
+ir_decision_hook_make: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, policy: Int, span: Span) -[]> Int {
+    row: ir_event_family_row(^m, p, result_ty) ?? return ir_fail_slot(^b, span, "DecisionHook.new producing {ir_type_name(m, p, result_ty)}")
+    hook: ir_runtime(^m, ^b, "jet_decision_hook_new", [Int]{policy}, row)
     b.fresh[hook] = true
-    ir_release(m, b, policy)
+    ir_release(m, ^b, policy)
     hook
 }
 
 // Whether `ty` is a declared point's carrier: core.event's Event<T>,
 // Hook<T, R> or DecisionHook<T, E>, not a declared type of the same name.
-ir_point_type: fn(p: IRProgram, ty: Type) -[]> Bool {
-    if ir_untag(ty) == .Apply(name, args) {
-        if ir_type_def(p, name) != None -> return false
-        if name == "Event" -> return args.len() == 1
+ir_point_type: fn(p: IRProgram, ty: TypeID) -[]> Bool {
+    if type_view(p.interner, ir_interner_untag(p.interner, ty)) == .Apply(name, args) {
+        if ir_type_def(p, name) != None { return false }
+        if name == "Event" { return args.len() == 1 }
         return (name == "Hook" || name == "DecisionHook") && args.len() == 2
     }
     false
@@ -293,23 +295,24 @@ ir_point_type: fn(p: IRProgram, ty: Type) -[]> Bool {
 // a synchronous Event, a Hook over the landed fallback or a DecisionHook
 // under the landed policy (ir_point_holder_read, ir_storage_start_helper).
 ir_point_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, definition: TConstantDef, span: Span) -[]> Int {
-    if ir_untag(definition.ty) == .Apply(name, args) {
+    if ir_type_view(m, p, ir_untag(m, p, definition.ty)) == .Apply(name, args) {
         if name == {
-            "Event" -> return ir_event_new(m, p, b, definition.ty, span)
+            "Event" -> return ir_event_new(^m, p, ^b, definition.ty, span)
             "Hook" -> {
-                fallback: if ir_unit_type(args[1]) -> -1 else -> ir_comptime(m, p, b, args[1], definition.value, span)
-                if ir_failed(b) -> return -1
-                return ir_hook_make(m, p, b, definition.ty, fallback, span)
+                fallback: if ir_unit_type(m, p, args[1]) { -1 } else { ir_comptime(^m, p, ^b, args[1], definition.value, span) }
+                if ir_failed(b) { return -1 }
+                return ir_hook_make(^m, p, ^b, definition.ty, fallback, span)
             }
             "DecisionHook" -> {
-                policy: ir_comptime(m, p, b, Type.Named{name: "HookPolicy"}, definition.value, span)
-                if ir_failed(b) || policy < 0 -> return -1
-                return ir_decision_hook_make(m, p, b, definition.ty, policy, span)
+                named_id: ir_type_make(^m, p, TypeView.Named{name: IR_CORE_HOOK_POLICY})
+                policy: ir_comptime(^m, p, ^b, named_id, definition.value, span)
+                if ir_failed(b) || policy < 0 { return -1 }
+                return ir_decision_hook_make(^m, p, ^b, definition.ty, policy, span)
             }
             else -> {}
         }
     }
-    ir_fail_slot(b, span, "point of {ir_type_name(definition.ty)}")
+    ir_fail_slot(^b, span, "point of {ir_type_name(m, p, definition.ty)}")
 }
 
 // core.event's `async_event_make<T, E>(policy, failures)`: an
@@ -318,23 +321,23 @@ ir_point_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, definition: TConstan
 // provider keeps E's descriptor and the handler result's
 // (`Result<Unit, E>`): it reads each handler's Ok or Err and keeps an Err's
 // E for its DispatchReport.
-ir_async_event_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, event_ty: Type, args: [Int], span: Span) -> Int Never! {
-    row: ir_event_family_row(m, p, event_ty) ?? return ir_fail_slot(b, span, "AsyncEvent.new producing {ir_type_name(event_ty)}")
-    if args.len() != 2 -> return ir_fail_slot(b, span, "AsyncEvent.new with {args.len()} arguments")
-    ^failure_ty: ir_type_args(ir_untag(event_ty))[1].copy()
-    e_meta: ir_lazy_meta(m, p, b, failure_ty, span)
-    if e_meta < 0 -> return -1
-    handled_ty: Type.Result{ok: Type.Named{name: "Unit"}, err: failure_ty.move()}
-    r_meta: ir_lazy_meta(m, p, b, handled_ty, span)
-    if r_meta < 0 -> return -1
-    policy: ir_expr(m, p, b, args[0])
-    if ir_failed(b) || policy < 0 -> return -1
-    failures: ir_expr(m, p, b, args[1])
-    if ir_failed(b) || failures < 0 -> return -1
-    event: ir_runtime(m, b, "jet_async_event_new", [Int]{policy, failures, e_meta, r_meta}, row)
+ir_async_event_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, event_ty: TypeID, args: [Int], span: Span) -> Int {
+    row: ir_event_family_row(^m, p, event_ty) ?? return ir_fail_slot(^b, span, "AsyncEvent.new producing {ir_type_name(m, p, event_ty)}")
+    if args.len() != 2 { return ir_fail_slot(^b, span, "AsyncEvent.new with {args.len()} arguments") }
+    failure_ty: ir_type_args(m, p, ir_untag(m, p, event_ty))[1].copy()
+    e_meta: ir_lazy_meta(^m, p, ^b, failure_ty, span)
+    if e_meta < 0 { return -1 }
+    handled_ty: ir_type_make(^m, p, TypeView.Result{ok: TYPE_ID_UNIT, err: failure_ty.move()})
+    r_meta: ir_lazy_meta(^m, p, ^b, handled_ty, span)
+    if r_meta < 0 { return -1 }
+    policy: ir_expr(^m, p, ^b, args[0])
+    if ir_failed(b) || policy < 0 { return -1 }
+    failures: ir_expr(^m, p, ^b, args[1])
+    if ir_failed(b) || failures < 0 { return -1 }
+    event: ir_runtime(^m, ^b, "jet_async_event_new", [Int]{policy, failures, e_meta, r_meta}, row)
     b.fresh[event] = true
-    ir_release(m, b, failures)
-    ir_release(m, b, policy)
+    ir_release(m, ^b, failures)
+    ir_release(m, ^b, policy)
     event
 }
 
@@ -342,108 +345,108 @@ ir_async_event_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, event_ty: Type
 // DispatchFailure<E> boxes in the lowering's enum layout from the words
 // passed here (the runtime's FAILURE_* offsets in AsyncEvents.jet), each
 // Handler payload a clone of the report's E.
-ir_dispatch_report_failures: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, args: [Int], span: Span) -> Int Never! {
+ir_dispatch_report_failures: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, args: [Int], span: Span) -> Int {
     if args.len() != 0 {
-        return ir_fail_slot(b, span, "DispatchReport.failures with {args.len()} arguments")
+        return ir_fail_slot(^b, span, "DispatchReport.failures with {args.len()} arguments")
     }
-    failure_ty: if ir_untag(ty) == .List(element) -> element.copy() else -> {
-        return ir_fail_slot(b, span, "DispatchReport.failures producing {ir_type_name(ty)}")
+    failure_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .List(element) { element.copy() } else {
+        return ir_fail_slot(^b, span, "DispatchReport.failures producing {ir_type_name(m, p, ty)}")
     }
-    failure_row: ir_value_type(m, p, failure_ty) ?? return ir_type_fail(b, span, failure_ty)
+    failure_row: ir_value_type(^m, p, failure_ty) ?? return ir_type_fail(m, p, ^b, span, failure_ty)
     if m.types[failure_row].kind != .Pointer {
-        return ir_fail_slot(b, span, "DispatchReport failures of {ir_type_name(failure_ty)}")
+        return ir_fail_slot(^b, span, "DispatchReport failures of {ir_type_name(m, p, failure_ty)}")
     }
-    failure_def: ir_enum_def(m, p, failure_row) ?? return ir_fail_slot(b, span, "DispatchFailure without a declaration")
+    failure_def: ir_enum_def(m, p, failure_row) ?? return ir_fail_slot(^b, span, "DispatchFailure without a declaration")
     failure_args: ir_row_args(m, p, failure_row)
-    handler: ir_event_variant(m, p, failure_def, failure_args, "Handler") ?? return ir_fail_slot(b, span, "layout of DispatchFailure.Handler")
-    panicked: ir_event_variant(m, p, failure_def, failure_args, "Panic") ?? return ir_fail_slot(b, span, "layout of DispatchFailure.Panic")
-    bytes: ir_enum_box_size(m, p, failure_def, failure_args) ?? return ir_fail_slot(b, span, "layout of DispatchFailure")
-    report: ir_expr(m, p, b, receiver)
-    if ir_failed(b) || report < 0 -> return -1
+    handler: ir_event_variant(^m, p, failure_def, failure_args, "Handler") ?? return ir_fail_slot(^b, span, "layout of DispatchFailure.Handler")
+    panicked: ir_event_variant(^m, p, failure_def, failure_args, "Panic") ?? return ir_fail_slot(^b, span, "layout of DispatchFailure.Panic")
+    bytes: ir_enum_box_size(^m, p, failure_def, failure_args) ?? return ir_fail_slot(^b, span, "layout of DispatchFailure")
+    report: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || report < 0 { return -1 }
     words: [Int]{
-        ir_word_const(m, b, ir_align8(bytes)),
-        ir_word_const(m, b, handler.index),
-        ir_word_const(m, b, handler.offset),
-        ir_word_const(m, b, panicked.index),
-        ir_word_const(m, b, panicked.offset),
+        ir_word_const(^m, ^b, ir_align8(bytes)),
+        ir_word_const(^m, ^b, handler.index),
+        ir_word_const(^m, ^b, handler.offset),
+        ir_word_const(^m, ^b, panicked.index),
+        ir_word_const(^m, ^b, panicked.offset),
     }
-    layout: ir_out_slot(m, b, words.len())
+    layout: ir_out_slot(p, ^m, ^b, words.len())
     loop (position, word) in words {
-        ir_emit(b.f, IROp.Store, -1, layout, position * 8, word, b.line)
+        ir_emit(^b.f, IROp.Store, -1, layout, position * 8, word, b.line)
     }
-    result: ir_event_out_value(m, p, b, ty, "jet_dispatch_report_failures", [Int]{report, layout}, span)
-    ir_release(m, b, report)
+    result: ir_event_out_value(^m, p, ^b, ty, "jet_dispatch_report_failures", [Int]{report, layout}, span)
+    ir_release(m, ^b, report)
     result
 }
 
 // A value the runtime writes to frame storage through `export(args, out)`.
-ir_event_out_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, export: String, args: [Int], span: Span) -> Int Never! {
+ir_event_out_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, export: String, args: [Int], span: Span) -> Int {
     ^call_args: args.copy()
-    if ir_unit_type(ty) {
-        call_args.push(ir_word_const(m, b, 0))
-        _: ir_runtime(m, b, export, call_args, -1)
+    if ir_unit_type(m, p, ty) {
+        call_args.push(ir_word_const(^m, ^b, 0))
+        _: ir_runtime(^m, ^b, export, call_args, -1)
         return -1
     }
-    row: ir_value_type(m, p, ty) ?? return ir_type_fail(b, span, ty)
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     // The runtime writes one descriptor stride (at least a word).
     stride: ir_align8(ir_list_stride(m, row))
-    bytes: if stride < 8 -> 8 else -> stride
+    bytes: if stride < 8 { 8 } else { stride }
     if m.types[row].kind == .Aggregate {
-        storage: ir_fresh_temp(m, b, row)
-        ir_emit(b.f, IROp.StackAddress, storage, bytes, 8, -1, b.line)
+        storage: ir_fresh_temp(m, ^b, row)
+        ir_emit(^b.f, IROp.StackAddress, storage, bytes, 8, -1, b.line)
         call_args.push(storage)
-        _: ir_runtime(m, b, export, call_args, -1)
+        _: ir_runtime(^m, ^b, export, call_args, -1)
         return storage
     }
-    out: ir_out_slot(m, b, bytes.div_euclid(8))
+    out: ir_out_slot(p, ^m, ^b, bytes.div_nonneg(8))
     call_args.push(out)
-    _: ir_runtime(m, b, export, call_args, -1)
-    value: ir_load_at(m, b, out, 0, row)
+    _: ir_runtime(^m, ^b, export, call_args, -1)
+    value: ir_load_at(m, ^b, out, 0, row)
     b.fresh[value] = true
     value
 }
 
 // The lent slot of a call's payload argument (a word 0 for Unit) and the
 // payload value to release after the call (-1 for none).
-ir_event_lent_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, arg: Int) -> {slot: Int, value: Int} Never! {
-    if ir_unit_type(ir_ty(m, p, b, arg)) {
-        ^_: ir_expr(m, p, b, arg)
-        return {slot: ir_word_const(m, b, 0), value: -1}
+ir_event_lent_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, arg: Int) -> {slot: Int, value: Int} {
+    if ir_unit_type(m, p, ir_ty(^m, p, b, arg)) {
+        ^_: ir_expr(^m, p, ^b, arg)
+        return {slot: ir_word_const(^m, ^b, 0), value: -1}
     }
-    value: ir_expr(m, p, b, arg)
-    if ir_failed(b) || value < 0 -> return {slot: -1, value: -1}
-    {slot: ir_lazy_value_slot(m, b, value), value: value}
+    value: ir_expr(^m, p, ^b, arg)
+    if ir_failed(b) || value < 0 { return {slot: -1, value: -1} }
+    {slot: ir_lazy_value_slot(^m, ^b, value), value: value}
 }
 
 // Hook.run(payload, fallback): the payload is lent to every handler, the
 // fallback moves to the provider, and the result R comes back in frame
 // storage. A run of a point no handler can reach (IRProgram.quiet_points)
 // is its fallback: no call, no hook and no cell.
-ir_hook_run: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, args: [Int], span: Span) -> Int Never! {
-    if args.len() != 2 -> return ir_fail_slot(b, span, "Hook.run with {args.len()} arguments")
-    if ir_quiet_point_read(p, b, receiver) -> return ir_quiet_hook_run(m, p, b, ty, args, span)
-    hook: ir_expr(m, p, b, receiver)
-    if ir_failed(b) || hook < 0 -> return -1
-    payload: ir_event_lent_payload(m, p, b, args[0])
-    if ir_failed(b) || payload.slot < 0 -> return -1
-    ^fallback_slot: ir_word_const(m, b, 0)
-    fallback: ir_expr(m, p, b, args[1])
-    if ir_failed(b) -> return -1
-    if !ir_unit_type(ty) {
-        if fallback < 0 -> return -1
-        fallback_slot = ir_reactive_moved_slot(m, p, b, fallback, span)
-        if ir_failed(b) -> return -1
+ir_hook_run: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, args: [Int], span: Span) -> Int {
+    if args.len() != 2 { return ir_fail_slot(^b, span, "Hook.run with {args.len()} arguments") }
+    if ir_quiet_point_read(p, b, receiver) { return ir_quiet_hook_run(^m, p, ^b, ty, args, span) }
+    hook: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || hook < 0 { return -1 }
+    payload: ir_event_lent_payload(^m, p, ^b, args[0])
+    if ir_failed(b) || payload.slot < 0 { return -1 }
+    ^fallback_slot: ir_word_const(^m, ^b, 0)
+    fallback: ir_expr(^m, p, ^b, args[1])
+    if ir_failed(b) { return -1 }
+    if !ir_unit_type(m, p, ty) {
+        if fallback < 0 { return -1 }
+        fallback_slot = ir_reactive_moved_slot(^m, p, ^b, fallback, span)
+        if ir_failed(b) { return -1 }
     }
-    result: ir_event_out_value(m, p, b, ty, "jet_hook_run", [Int]{hook, payload.slot, fallback_slot}, span)
-    ir_release(m, b, payload.value)
-    ir_release(m, b, hook)
+    result: ir_event_out_value(^m, p, ^b, ty, "jet_hook_run", [Int]{hook, payload.slot, fallback_slot}, span)
+    ir_release(m, ^b, payload.value)
+    ir_release(m, ^b, hook)
     result
 }
 
 // Whether node `receiver` reads a declared point no handler can reach
 // (IRProgram.quiet_points).
 ir_quiet_point_read: fn(p: IRProgram, b: IRBuilder, receiver: Int) -[]> Bool {
-    if p.quiet_points.len() == 0 -> return false
+    if p.quiet_points.len() == 0 { return false }
     if ir_body_node(p, b, receiver).kind == .ConstRef(symbol) {
         row: ir_constant_row(p, ir_body_symbol_key(p, b, symbol)) ?? return false
         return p.quiet_points.get(row) != None
@@ -454,30 +457,30 @@ ir_quiet_point_read: fn(p: IRProgram, b: IRBuilder, receiver: Int) -[]> Bool {
 // A quiet point's run(payload, fallback): the payload is evaluated and
 // dropped, as the provider would after a run no handler hears, and the
 // result is the owned fallback.
-ir_quiet_hook_run: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, args: [Int], span: Span) -[]> Int {
-    payload: ir_expr(m, p, b, args[0])
-    if ir_failed(b) -> return -1
-    fallback: ir_expr(m, p, b, args[1])
-    if ir_failed(b) -> return -1
-    ir_release(m, b, payload)
-    if ir_unit_type(ty) -> return -1
-    if fallback < 0 -> return -1
+ir_quiet_hook_run: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, args: [Int], span: Span) -[]> Int {
+    payload: ir_expr(^m, p, ^b, args[0])
+    if ir_failed(b) { return -1 }
+    fallback: ir_expr(^m, p, ^b, args[1])
+    if ir_failed(b) { return -1 }
+    ir_release(m, ^b, payload)
+    if ir_unit_type(m, p, ty) { return -1 }
+    if fallback < 0 { return -1 }
     // An integer literal's constant is the run's own value: it moves out
     // instead of cloning, as a binding's does.
-    if ir_body_node(p, b, args[1]).kind == .IntLit(_, _) -> b.fresh[fallback] = true
-    owned: if b.fresh[fallback] -> fallback else -> ir_copy_value(m, p, b, fallback, span)
-    if ir_failed(b) -> return -1
+    if ir_body_node(p, b, args[1]).kind == .IntLit(_, _) { b.fresh[fallback] = true }
+    owned: if b.fresh[fallback] { fallback } else { ir_copy_value(^m, p, ^b, fallback, span) }
+    if ir_failed(b) { return -1 }
     b.fresh[owned] = true
     owned
 }
 
 // The (variant index, single payload offset) of `variant` in enum row
 // `row` applied to `args`; a payload-free variant's offset is 0.
-ir_event_variant: fn(m: ^IRModule, p: IRProgram, row: Int, args: [Type], variant: String) -> {index: Int, offset: Int}? Never! {
+ir_event_variant: fn(m: ^IRModule, p: IRProgram, row: Int, args: [TypeID], variant: String) -> {index: Int, offset: Int}? {
     index: ir_variant_index(p, row, variant) ?? return None
-    members: ir_variant_members(m, p, row, args, index) ?? return None
-    if members.len() == 0 -> return Val({index: index, offset: 0})
-    if members.len() != 1 || members[0].boxed -> return None
+    members: ir_variant_members(^m, p, row, args, index) ?? return None
+    if members.len() == 0 { return Val({index: index, offset: 0}) }
+    if members.len() != 1 || members[0].boxed { return None }
     Val({index: index, offset: members[0].offset})
 }
 
@@ -486,111 +489,112 @@ ir_event_variant: fn(m: ^IRModule, p: IRProgram, row: Int, args: [Type], variant
 // DECISION_* / OUTCOME_* offsets in EventHooks.jet). A run of a point no
 // handler can reach (IRProgram.quiet_points) is `HookOutcome.Continue` over
 // its own payload: no call, no hook and no cell.
-ir_decision_hook_run: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, args: [Int], span: Span) -> Int Never! {
+ir_decision_hook_run: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, args: [Int], span: Span) -> Int {
     if args.len() != 1 {
-        return ir_fail_slot(b, span, "DecisionHook.run with {args.len()} arguments")
+        return ir_fail_slot(^b, span, "DecisionHook.run with {args.len()} arguments")
     }
     if ir_quiet_point_read(p, b, receiver) {
-        return ir_enum_value(m, p, b, ty, "HookOutcome", "Continue", BodyEnumPayload.Positional{args: [BodyEnumArg]{BodyEnumArg{value: args[0]}}}, span)
+        return ir_enum_value(^m, p, ^b, ty, "HookOutcome", "Continue", BodyEnumPayload.Positional{args: [BodyEnumArg]{BodyEnumArg{value: args[0]}}}, span)
     }
-    outcome_row: ir_value_type(m, p, ty) ?? return ir_type_fail(b, span, ty)
-    type_args: ir_type_args(ir_untag(ty))
+    outcome_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    type_args: ir_type_args(m, p, ir_untag(m, p, ty))
     if type_args.len() != 2 || m.types[outcome_row].kind != .Pointer {
-        return ir_fail_slot(b, span, "DecisionHook.run producing {ir_type_name(ty)}")
+        return ir_fail_slot(^b, span, "DecisionHook.run producing {ir_type_name(m, p, ty)}")
     }
-    decision_ty: Type.Apply{name: "HookDecision", args: type_args.copy()}
-    decision_row: ir_value_type(m, p, decision_ty) ?? return ir_type_fail(b, span, decision_ty)
+    decision_ty: ir_type_make(^m, p, TypeView.Apply{name: IR_CORE_HOOK_DECISION, args: type_args.copy()})
+    decision_row: ir_value_type(^m, p, decision_ty) ?? return ir_type_fail(m, p, ^b, span, decision_ty)
     if m.types[decision_row].kind != .Pointer {
-        return ir_fail_slot(b, span, "DecisionHook decisions of {ir_type_name(decision_ty)}")
+        return ir_fail_slot(^b, span, "DecisionHook decisions of {ir_type_name(m, p, decision_ty)}")
     }
-    outcome_def: ir_enum_def(m, p, outcome_row) ?? return ir_fail_slot(b, span, "HookOutcome without a declaration")
-    decision_def: ir_enum_def(m, p, decision_row) ?? return ir_fail_slot(b, span, "HookDecision without a declaration")
+    outcome_def: ir_enum_def(m, p, outcome_row) ?? return ir_fail_slot(^b, span, "HookOutcome without a declaration")
+    decision_def: ir_enum_def(m, p, decision_row) ?? return ir_fail_slot(^b, span, "HookDecision without a declaration")
     outcome_args: ir_row_args(m, p, outcome_row)
     decision_args: ir_row_args(m, p, decision_row)
-    transform: ir_event_variant(m, p, decision_def, decision_args, "Transform") ?? return ir_fail_slot(b, span, "layout of HookDecision.Transform")
-    cancel: ir_event_variant(m, p, decision_def, decision_args, "Cancel") ?? return ir_fail_slot(b, span, "layout of HookDecision.Cancel")
-    fail: ir_event_variant(m, p, decision_def, decision_args, "Fail") ?? return ir_fail_slot(b, span, "layout of HookDecision.Fail")
-    kept: ir_event_variant(m, p, outcome_def, outcome_args, "Continue") ?? return ir_fail_slot(b, span, "layout of HookOutcome.Continue")
-    canceled: ir_event_variant(m, p, outcome_def, outcome_args, "Cancel") ?? return ir_fail_slot(b, span, "layout of HookOutcome.Cancel")
-    failed: ir_event_variant(m, p, outcome_def, outcome_args, "Fail") ?? return ir_fail_slot(b, span, "layout of HookOutcome.Fail")
-    bytes: ir_enum_box_size(m, p, outcome_def, outcome_args) ?? return ir_fail_slot(b, span, "layout of HookOutcome")
-    hook: ir_expr(m, p, b, receiver)
-    if ir_failed(b) || hook < 0 -> return -1
-    payload: ir_event_lent_payload(m, p, b, args[0])
-    if ir_failed(b) || payload.slot < 0 -> return -1
-    t_meta: ir_lazy_meta(m, p, b, type_args[0], span)
-    if t_meta < 0 -> return -1
-    e_meta: ir_lazy_meta(m, p, b, type_args[1], span)
-    if e_meta < 0 -> return -1
-    d_meta: ir_lazy_meta(m, p, b, decision_ty, span)
-    if d_meta < 0 -> return -1
+    transform: ir_event_variant(^m, p, decision_def, decision_args, "Transform") ?? return ir_fail_slot(^b, span, "layout of HookDecision.Transform")
+    cancel: ir_event_variant(^m, p, decision_def, decision_args, "Cancel") ?? return ir_fail_slot(^b, span, "layout of HookDecision.Cancel")
+    fail: ir_event_variant(^m, p, decision_def, decision_args, "Fail") ?? return ir_fail_slot(^b, span, "layout of HookDecision.Fail")
+    kept: ir_event_variant(^m, p, outcome_def, outcome_args, "Continue") ?? return ir_fail_slot(^b, span, "layout of HookOutcome.Continue")
+    canceled: ir_event_variant(^m, p, outcome_def, outcome_args, "Cancel") ?? return ir_fail_slot(^b, span, "layout of HookOutcome.Cancel")
+    failed: ir_event_variant(^m, p, outcome_def, outcome_args, "Fail") ?? return ir_fail_slot(^b, span, "layout of HookOutcome.Fail")
+    bytes: ir_enum_box_size(^m, p, outcome_def, outcome_args) ?? return ir_fail_slot(^b, span, "layout of HookOutcome")
+    hook: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || hook < 0 { return -1 }
+    payload: ir_event_lent_payload(^m, p, ^b, args[0])
+    if ir_failed(b) || payload.slot < 0 { return -1 }
+    t_meta: ir_lazy_meta(^m, p, ^b, type_args[0], span)
+    if t_meta < 0 { return -1 }
+    e_meta: ir_lazy_meta(^m, p, ^b, type_args[1], span)
+    if e_meta < 0 { return -1 }
+    d_meta: ir_lazy_meta(^m, p, ^b, decision_ty, span)
+    if d_meta < 0 { return -1 }
     words: [Int]{
         t_meta,
         e_meta,
         d_meta,
-        ir_word_const(m, b, transform.index),
-        ir_word_const(m, b, transform.offset),
-        ir_word_const(m, b, cancel.index),
-        ir_word_const(m, b, fail.index),
-        ir_word_const(m, b, fail.offset),
-        ir_word_const(m, b, ir_align8(bytes)),
-        ir_word_const(m, b, kept.index),
-        ir_word_const(m, b, kept.offset),
-        ir_word_const(m, b, canceled.index),
-        ir_word_const(m, b, failed.index),
-        ir_word_const(m, b, failed.offset),
+        ir_word_const(^m, ^b, transform.index),
+        ir_word_const(^m, ^b, transform.offset),
+        ir_word_const(^m, ^b, cancel.index),
+        ir_word_const(^m, ^b, fail.index),
+        ir_word_const(^m, ^b, fail.offset),
+        ir_word_const(^m, ^b, ir_align8(bytes)),
+        ir_word_const(^m, ^b, kept.index),
+        ir_word_const(^m, ^b, kept.offset),
+        ir_word_const(^m, ^b, canceled.index),
+        ir_word_const(^m, ^b, failed.index),
+        ir_word_const(^m, ^b, failed.offset),
     }
-    layout: ir_out_slot(m, b, words.len())
+    layout: ir_out_slot(p, ^m, ^b, words.len())
     loop (position, word) in words {
-        ir_emit(b.f, IROp.Store, -1, layout, position * 8, word, b.line)
+        ir_emit(^b.f, IROp.Store, -1, layout, position * 8, word, b.line)
     }
-    outcome: ir_runtime(m, b, "jet_decision_hook_run", [Int]{hook, payload.slot, layout}, outcome_row)
+    outcome: ir_runtime(^m, ^b, "jet_decision_hook_run", [Int]{hook, payload.slot, layout}, outcome_row)
     b.fresh[outcome] = true
-    ir_release(m, b, payload.value)
-    ir_release(m, b, hook)
+    ir_release(m, ^b, payload.value)
+    ir_release(m, ^b, hook)
     outcome
 }
 
 // AsyncEvent.emit_async(payload): the entry takes over the moved payload
 // under T's descriptor and its task's result is the DispatchReport.
-ir_async_emit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, args: [Int], span: Span) -> Int Never! {
+ir_async_emit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, args: [Int], span: Span) -> Int {
     if args.len() != 1 {
-        return ir_fail_slot(b, span, "AsyncEvent.emit_async with {args.len()} arguments")
+        return ir_fail_slot(^b, span, "AsyncEvent.emit_async with {args.len()} arguments")
     }
-    element: ir_task_element(ty) ?? return ir_fail_slot(b, span, "AsyncEvent.emit_async producing {ir_type_name(ty)}")
-    task_row: ir_value_type(m, p, ty) ?? return ir_type_fail(b, span, ty)
-    payload_ty: ir_ty(m, p, b, args[0])
-    event: ir_expr(m, p, b, receiver)
-    if ir_failed(b) || event < 0 -> return -1
-    ^slot: ir_word_const(m, b, 0)
-    payload: ir_expr(m, p, b, args[0])
-    if ir_failed(b) -> return -1
-    if !ir_unit_type(payload_ty) {
-        if payload < 0 -> return -1
-        slot = ir_reactive_moved_slot(m, p, b, payload, span)
-        if ir_failed(b) -> return -1
+    element: ir_task_element(m, p, ty)
+    if type_is_none(element) { return ir_fail_slot(^b, span, "AsyncEvent.emit_async producing {ir_type_name(m, p, ty)}") }
+    task_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    payload_ty: ir_ty(^m, p, b, args[0])
+    event: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || event < 0 { return -1 }
+    ^slot: ir_word_const(^m, ^b, 0)
+    payload: ir_expr(^m, p, ^b, args[0])
+    if ir_failed(b) { return -1 }
+    if !ir_unit_type(m, p, payload_ty) {
+        if payload < 0 { return -1 }
+        slot = ir_reactive_moved_slot(^m, p, ^b, payload, span)
+        if ir_failed(b) { return -1 }
     }
-    meta: ir_lazy_meta(m, p, b, payload_ty, span)
-    if meta < 0 -> return -1
-    report_meta: ir_lazy_meta(m, p, b, element, span)
-    if report_meta < 0 -> return -1
-    emitted: ir_runtime(m, b, "jet_async_event_emit", [Int]{event, slot, meta, report_meta}, task_row)
+    meta: ir_lazy_meta(^m, p, ^b, payload_ty, span)
+    if meta < 0 { return -1 }
+    report_meta: ir_lazy_meta(^m, p, ^b, element, span)
+    if report_meta < 0 { return -1 }
+    emitted: ir_runtime(^m, ^b, "jet_async_event_emit", [Int]{event, slot, meta, report_meta}, task_row)
     b.fresh[emitted] = true
-    ir_release(m, b, event)
+    ir_release(m, ^b, event)
     emitted
 }
 
 // `FfiCallbackEvent<T>.stop()`: loads the registration token at offset 0 of
 // the stack-borrowed event aggregate and closes admission without blocking.
-ir_ffi_callback_event_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, args: [Int], span: Span) -> Int Never! {
+ir_ffi_callback_event_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, args: [Int], span: Span) -> Int {
     if args.len() != 0 {
-        return ir_fail_slot(b, span, "FfiCallbackEvent.stop with {args.len()} arguments")
+        return ir_fail_slot(^b, span, "FfiCallbackEvent.stop with {args.len()} arguments")
     }
-    event: ir_expr(m, p, b, receiver)
-    if ir_failed(b) || event < 0 -> return -1
-    word_row: ir_word_row(m)
-    id: ir_load_at(m, b, event, 0, word_row)
-    _: ir_runtime(m, b, "jet_rt_ffi_callback_event_stop", [Int]{id}, -1)
-    ir_release(m, b, event)
+    event: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || event < 0 { return -1 }
+    word_row: ir_word_row(^m)
+    id: ir_load_at(m, ^b, event, 0, word_row)
+    _: ir_runtime(^m, ^b, "jet_rt_ffi_callback_event_stop", [Int]{id}, -1)
+    ir_release(m, ^b, event)
     return -1
 }

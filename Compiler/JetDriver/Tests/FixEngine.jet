@@ -5,12 +5,12 @@ use {
     jet_foundation.[Span, TextEdit]
 }
 
-fix_require: fn(ok: Bool, detail: String) Never! {
-    if !ok -> panic("FixEngine: {detail}")
+fix_require: fn(ok: Bool, detail: String) {
+    if !ok { panic("FixEngine: {detail}") }
 }
 
 #Test("fix_engine") {
-    unchanged: jet_driver_apply_edits("abc", [TextEdit]{}) ?? panic("empty edits")
+    unchanged: jet_driver_apply_edits("abc", [TextEdit]{}) !! panic("empty edits")
     fix_require(unchanged == "abc", "empty edits preserve bytes")
     inserted: jet_driver_apply_edits(
         "abc",
@@ -18,7 +18,7 @@ fix_require: fn(ok: Bool, detail: String) Never! {
             TextEdit{span: Span{start: 1, end: 1}, new_text: "first"},
             TextEdit{span: Span{start: 1, end: 1}, new_text: "second"},
         },
-    ) ?? panic("same-point inserts")
+    ) !! panic("same-point inserts")
     fix_require(inserted == "afirstsecondbc", "stable insertion order")
     replaced: jet_driver_apply_edits(
         "héllo",
@@ -26,24 +26,22 @@ fix_require: fn(ok: Bool, detail: String) Never! {
             TextEdit{span: Span{start: 5, end: 6}, new_text: "!"},
             TextEdit{span: Span{start: 1, end: 3}, new_text: "e"},
         },
-    ) ?? panic("ordered UTF-8 replacement")
+    ) !! panic("ordered UTF-8 replacement")
     fix_require(replaced == "hell!", "original UTF-8 byte spans, source order")
-    clamped: jet_driver_apply_edits("abc", [TextEdit]{TextEdit{span: Span{start: 10, end: 20}, new_text: "!"}}) ?? panic("clamped edit")
+    clamped: jet_driver_apply_edits("abc", [TextEdit]{TextEdit{span: Span{start: 10, end: 20}, new_text: "!"}}) !! panic("clamped edit")
     fix_require(clamped == "abc!", "out-of-bounds insertion clamps once")
-    ^overlap: false
-    if jet_driver_apply_edits(
+    overlap: if jet_driver_apply_edits(
         "abc",
         [TextEdit]{
             TextEdit{span: Span{start: 10, end: 20}, new_text: "first"},
             TextEdit{span: Span{start: 15, end: 25}, new_text: "second"},
         },
     ) == .Err(.Overlap(first, second)) {
-        overlap = first == Span{start: 10, end: 20} && second == Span{start: 15, end: 25}
-    }
+        first == Span{start: 10, end: 20} && second == Span{start: 15, end: 25}
+    } else { false }
     fix_require(overlap, "overlap rejected before bounds clamping")
-    ^boundary: false
-    if jet_driver_apply_edits("héllo", [TextEdit]{TextEdit{span: Span{start: 2, end: 3}, new_text: "e"}}) == .Err(.Boundary(span)) {
-        boundary = span == Span{start: 2, end: 3}
-    }
+    boundary: if jet_driver_apply_edits("héllo", [TextEdit]{TextEdit{span: Span{start: 2, end: 3}, new_text: "e"}}) == .Err(.Boundary(span)) {
+        span == Span{start: 2, end: 3}
+    } else { false }
     fix_require(boundary, "a span inside one UTF-8 character is refused, not a stop")
 }

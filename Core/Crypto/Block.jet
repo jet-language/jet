@@ -17,6 +17,7 @@ use {
     cipher: __core_crypto_cipher
     ctime: __core_crypto_ctime
     des: __core_crypto_des
+    crypto_rt: jet.runtime.crypto
 }
 
 /// Why an ARIA or Camellia operation failed.
@@ -24,6 +25,19 @@ use {
 BlockError: enum {
     BadInputData,
     InvalidInputLength,
+
+    impl Display {
+        display: fn(self) -> String { "Invalid cipher block input." }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .BadInputData -> "block cipher error: BadInputData"
+                .InvalidInputLength -> "block cipher error: InvalidInputLength"
+            }
+        }
+    }
 }
 
 /// A key of another length than 16, 24 or 32 bytes, or a stream offset
@@ -47,15 +61,15 @@ BLOCK_SIZE: 16
 /// A key whose schedule runs one 16-byte block in place; the shared modes
 /// run on it. `s` is four words of scratch state the caller wipes.
 Block128: trait {
-    crypt_block: fn(self, s: ^[U32], b: ^[U8]) Never!,
+    crypt_block: fn(self, s: ^[U32], b: ^[U8]),
 }
 
-get_le32: fn(b: [U8], off: Int) -> U32 Never! {
+get_le32: fn(b: [U8], off: Int) -> U32 {
     U32{b[off]} | U32{b[off + 1]} << 8 | U32{b[off + 2]} << 16 | U32{b[off + 3]} << 24
 }
 
 // The bytes are cut from the word without a range check on a secret.
-put_le32: fn(out: ^[U8], at: Int, w: U32) Never! {
+put_le32: fn(out: ^[U8], at: Int, w: U32) {
     out[at] = wrapping(U8{w})
     out[at + 1] = wrapping(U8{w >> 8})
     out[at + 2] = wrapping(U8{w >> 16})
@@ -63,17 +77,13 @@ put_le32: fn(out: ^[U8], at: Int, w: U32) Never! {
 }
 
 // The S-box entry for the byte of x at `shift`, read in constant time.
-sbox: fn(packed: [U64], x: U32, shift: Int) -> U32 Never! {
+sbox: fn(packed: [U64], x: U32, shift: Int) -> U32 {
     wrapping(U32{ctime.table_entry(packed, 3, U64{(x >> shift) & U32{255}})})
 }
 
-wipe_u32s: fn(w: ^[U32]) Never! {
-    loop i in 0..<w.len() -> w[i] = U32{0}
-}
+wipe_u32s: fn(w: ^[U32]) { crypto_rt.wipe_u32(^w) }
 
-wipe_bytes: fn(b: ^[U8]) Never! {
-    loop i in 0..<b.len() -> b[i] = U8{0}
-}
+wipe_bytes: fn(b: ^[U8]) { crypto_rt.wipe(^b) }
 
 // ---------------------------------------------------------------------------
 // ARIA (aria.c).
@@ -88,23 +98,23 @@ ARIAKey: struct {
     impl Close {
         close: fn(^^self) {
             ^rk: self.rk.move()
-            loop i in 0..<rk.len() -> rk[i] = U32{0}
+            crypto_rt.wipe_u32(^rk)
         }
     }
 
     impl Block128 {
-        crypt_block: fn(self, s: ^[U32], b: ^[U8]) Never! { aria_block(self, s, b) }
+        crypt_block: fn(self, s: ^[U32], b: ^[U8]) { aria_block(self, ^s, ^b) }
     }
 
     impl cipher.ForwardBlock {
-        encrypt_one: fn(self, b: ^[U8]) Never! { forward_one(self, b) }
+        encrypt_one: fn(self, b: ^[U8]) { forward_one(self, ^b) }
 
-        ctr32_blocks: fn(self, ctr: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never! {
-            forward_ctr32(self, ctr, src, off, count, out)
+        ctr32_blocks: fn(self, ctr: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) {
+            forward_ctr32(self, ^ctr, src, off, count, ^out)
         }
 
-        cbc_blocks: fn(self, iv: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never! {
-            forward_cbc(self, iv, src, off, count, out)
+        cbc_blocks: fn(self, iv: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) {
+            forward_cbc(self, ^iv, src, off, count, ^out)
         }
     }
 }
@@ -126,18 +136,18 @@ ARIA_RC: [U32]{
 }
 
 // (A B C D) -> (B A D C): ARIA_P1, the byte swap within each half.
-aria_p1: fn(x: U32) -> U32 Never! { (x >> 8) & U32{0x00FF00FF} ~ (x & U32{0x00FF00FF}) << 8 }
+aria_p1: fn(x: U32) -> U32 { (x >> 8) & U32{0x00FF00FF} ~ (x & U32{0x00FF00FF}) << 8 }
 
 // (A B C D) -> (C D A B): ARIA_P2, the 16-bit rotation.
-aria_p2: fn(x: U32) -> U32 Never! { (x >> 16) ~ x << 16 }
+aria_p2: fn(x: U32) -> U32 { (x >> 16) ~ x << 16 }
 
 // (A B C D) -> (D C B A): ARIA_P3, the byte reversal.
-aria_p3: fn(x: U32) -> U32 Never! {
+aria_p3: fn(x: U32) -> U32 {
     (x << 24) | (x << 8) & U32{0x00FF0000} | (x >> 8) & U32{0x0000FF00} | x >> 24
 }
 
 // The affine diffusion layer A on the four words at s[at..] (aria_a).
-aria_a: fn(s: ^[U32], at: Int) Never! {
+aria_a: fn(s: ^[U32], at: Int) {
     ^a: s[at]
     ^b: s[at + 1]
     ^c: s[at + 2]
@@ -166,50 +176,50 @@ aria_a: fn(s: ^[U32], at: Int) Never! {
     s[at + 3] = d
 }
 
-aria_sub: fn(x: U32, sa: [U64], sb: [U64], sc: [U64], sd: [U64]) -> U32 Never! {
+aria_sub: fn(x: U32, sa: [U64], sb: [U64], sc: [U64], sd: [U64]) -> U32 {
     sbox(sa, x, 0) ~ sbox(sb, x, 8) << 8 ~ sbox(sc, x, 16) << 16 ~ sbox(sd, x, 24) << 24
 }
 
 // The substitution layer SL1 (the odd rounds) on s[0..4].
-aria_sl1: fn(s: ^[U32]) Never! {
-    loop i in 0..<4 -> s[i] = aria_sub(s[i], ARIA_SB1, ARIA_SB2, ARIA_IS1, ARIA_IS2)
+aria_sl1: fn(s: ^[U32]) {
+    loop i in 0..<4 { s[i] = aria_sub(s[i], ARIA_SB1, ARIA_SB2, ARIA_IS1, ARIA_IS2) }
 }
 
 // The substitution layer SL2 (the even rounds) on s[0..4].
-aria_sl2: fn(s: ^[U32]) Never! {
-    loop i in 0..<4 -> s[i] = aria_sub(s[i], ARIA_IS1, ARIA_IS2, ARIA_SB1, ARIA_SB2)
+aria_sl2: fn(s: ^[U32]) {
+    loop i in 0..<4 { s[i] = aria_sub(s[i], ARIA_IS1, ARIA_IS2, ARIA_SB1, ARIA_SB2) }
 }
 
 // t = w[p..] ^ CK, the step FO and FE start with.
-aria_round_key_in: fn(w: [U32], p: Int, ck: Int, t: ^[U32]) Never! {
-    loop i in 0..<4 -> t[i] = w[p + i] ~ ARIA_RC[4 * ck + i]
+aria_round_key_in: fn(w: [U32], p: Int, ck: Int, t: ^[U32]) {
+    loop i in 0..<4 { t[i] = w[p + i] ~ ARIA_RC[4 * ck + i] }
 }
 
 // w[r..] = A(t) ^ w[x..], the step FO and FE end with.
-aria_round_key_out: fn(w: ^[U32], r: Int, x: Int, t: ^[U32]) Never! {
-    aria_a(t, 0)
-    loop i in 0..<4 -> w[r + i] = t[i] ~ w[x + i]
+aria_round_key_out: fn(w: ^[U32], r: Int, x: Int, t: ^[U32]) {
+    aria_a(^t, 0)
+    loop i in 0..<4 { w[r + i] = t[i] ~ w[x + i] }
 }
 
 // w[r..] = FO(w[p..], CK) ^ w[x..] (aria_fo_xor); `t` is scratch.
-aria_fo_xor: fn(w: ^[U32], r: Int, p: Int, ck: Int, x: Int, t: ^[U32]) Never! {
-    aria_round_key_in(w, p, ck, t)
-    aria_sl1(t)
-    aria_round_key_out(w, r, x, t)
+aria_fo_xor: fn(w: ^[U32], r: Int, p: Int, ck: Int, x: Int, t: ^[U32]) {
+    aria_round_key_in(w, p, ck, ^t)
+    aria_sl1(^t)
+    aria_round_key_out(^w, r, x, ^t)
 }
 
 // w[r..] = FE(w[p..], CK) ^ w[x..] (aria_fe_xor); `t` is scratch.
-aria_fe_xor: fn(w: ^[U32], r: Int, p: Int, ck: Int, x: Int, t: ^[U32]) Never! {
-    aria_round_key_in(w, p, ck, t)
-    aria_sl2(t)
-    aria_round_key_out(w, r, x, t)
+aria_fe_xor: fn(w: ^[U32], r: Int, p: Int, ck: Int, x: Int, t: ^[U32]) {
+    aria_round_key_in(w, p, ck, ^t)
+    aria_sl2(^t)
+    aria_round_key_out(^w, r, x, ^t)
 }
 
 // rk[r..] = w[a..] ^ (w[b..] <<< n), the big-endian 128-bit rotation of the
 // key schedule (aria_rot128).
-aria_rot128: fn(rk: ^[U32], r: Int, w: [U32], a: Int, b: Int, n: Int) Never! {
+aria_rot128: fn(rk: ^[U32], r: Int, w: [U32], a: Int, b: Int, n: Int) {
     n1: n %% 32
-    n2: if n1 != 0 -> 32 - n1 else -> 0
+    n2: if n1 != 0 { 32 - n1 } else { 0 }
     ^j: (n /% 32) %% 4
     ^t: aria_p3(w[b + j])
     loop i in 0..<4 {
@@ -224,37 +234,37 @@ aria_rot128: fn(rk: ^[U32], r: Int, w: [U32], a: Int, b: Int, n: Int) Never! {
 /// An ARIA key schedule for encryption (mbedtls_aria_setkey_enc).
 aria_setkey_enc: fn(key: [#Secret U8]) -> ARIAKey BlockError! {
     bits: 8 * key.len()
-    if bits != 128 && bits != 192 && bits != 256 -> return Err(.BadInputData)
+    if bits != 128 && bits != 192 && bits != 256 { return Err(.BadInputData) }
     ^w: des.subkeys(16)
-    loop i in 0..<4 -> w[i] = get_le32(key, 4 * i)
-    loop i in 0..<((bits - 128) /% 32) -> w[4 + i] = get_le32(key, 16 + 4 * i)
+    loop i in 0..<4 { w[i] = get_le32(key, 4 * i) }
+    loop i in 0..<((bits - 128) /% 32) { w[4 + i] = get_le32(key, 16 + 4 * i) }
     ^t: des.subkeys(4)
     ^i: (bits - 128) >> 6
     nr: 12 + 2 * i
-    aria_fo_xor(w, 4, 0, i, 4, t)
-    i = if i < 2 -> i + 1 else -> 0
-    aria_fe_xor(w, 8, 4, i, 0, t)
-    i = if i < 2 -> i + 1 else -> 0
-    aria_fo_xor(w, 12, 8, i, 4, t)
+    aria_fo_xor(^w, 4, 0, i, 4, ^t)
+    i = if i < 2 { i + 1 } else { 0 }
+    aria_fe_xor(^w, 8, 4, i, 0, ^t)
+    i = if i < 2 { i + 1 } else { 0 }
+    aria_fo_xor(^w, 12, 8, i, 4, ^t)
     ^rk: des.subkeys(68)
     loop k in 0..<4 {
         next_w: 4 * ((k + 1) %% 4)
-        aria_rot128(rk, 4 * k, w, 4 * k, next_w, 128 - 19)
-        aria_rot128(rk, 4 * (k + 4), w, 4 * k, next_w, 128 - 31)
-        aria_rot128(rk, 4 * (k + 8), w, 4 * k, next_w, 61)
-        aria_rot128(rk, 4 * (k + 12), w, 4 * k, next_w, 31)
+        aria_rot128(^rk, 4 * k, w, 4 * k, next_w, 128 - 19)
+        aria_rot128(^rk, 4 * (k + 4), w, 4 * k, next_w, 128 - 31)
+        aria_rot128(^rk, 4 * (k + 8), w, 4 * k, next_w, 61)
+        aria_rot128(^rk, 4 * (k + 12), w, 4 * k, next_w, 31)
     }
-    aria_rot128(rk, 64, w, 0, 4, 19)
+    aria_rot128(^rk, 64, w, 0, 4, 19)
     // w holds enough to rebuild the round keys.
-    wipe_u32s(w)
-    wipe_u32s(t)
+    wipe_u32s(^w)
+    wipe_u32s(^t)
     Ok(ARIAKey{rk: rk, nr: nr})
 }
 
 /// An ARIA key schedule for decryption: the encryption round keys in
 /// reverse order, the middle ones through A (mbedtls_aria_setkey_dec).
 aria_setkey_dec: fn(key: [U8]) -> ARIAKey BlockError! {
-    ^k: aria_setkey_enc(key)
+    ^k: aria_setkey_enc(key)!
     ^i: 0
     ^j: k.nr
     loop i < j {
@@ -266,31 +276,31 @@ aria_setkey_dec: fn(key: [U8]) -> ARIAKey BlockError! {
         i += 1
         j -= 1
     }
-    loop r in 1..<k.nr -> aria_a(k.rk, 4 * r)
+    loop r in 1..<k.nr { aria_a(^k.rk, 4 * r) }
     Ok(k)
 }
 
-aria_add_key: fn(s: ^[U32], rk: [U32], round: Int) Never! {
-    loop c in 0..<4 -> s[c] = s[c] ~ rk[4 * round + c]
+aria_add_key: fn(s: ^[U32], rk: [U32], round: Int) {
+    loop c in 0..<4 { s[c] = s[c] ~ rk[4 * round + c] }
 }
 
 // One block in place through the key's rounds (mbedtls_aria_crypt_ecb).
-aria_block: fn(k: ARIAKey, s: ^[U32], b: ^[U8]) Never! {
-    loop c in 0..<4 -> s[c] = get_le32(b, 4 * c)
+aria_block: fn(k: ARIAKey, s: ^[U32], b: ^[U8]) {
+    loop c in 0..<4 { s[c] = get_le32(b, 4 * c) }
     ^i: 0
     loop {
-        aria_add_key(s, k.rk, i)
+        aria_add_key(^s, k.rk, i)
         i += 1
-        aria_sl1(s)
-        aria_a(s, 0)
-        aria_add_key(s, k.rk, i)
+        aria_sl1(^s)
+        aria_a(^s, 0)
+        aria_add_key(^s, k.rk, i)
         i += 1
-        aria_sl2(s)
-        if i >= k.nr -> break
-        aria_a(s, 0)
+        aria_sl2(^s)
+        if i >= k.nr { break }
+        aria_a(^s, 0)
     }
-    aria_add_key(s, k.rk, i)
-    loop c in 0..<4 -> put_le32(b, 4 * c, s[c])
+    aria_add_key(^s, k.rk, i)
+    loop c in 0..<4 { put_le32(^b, 4 * c, s[c]) }
 }
 
 // ---------------------------------------------------------------------------
@@ -306,23 +316,23 @@ CamelliaKey: struct {
     impl Close {
         close: fn(^^self) {
             ^rk: self.rk.move()
-            loop i in 0..<rk.len() -> rk[i] = U32{0}
+            crypto_rt.wipe_u32(^rk)
         }
     }
 
     impl Block128 {
-        crypt_block: fn(self, s: ^[U32], b: ^[U8]) Never! { camellia_block(self, s, b) }
+        crypt_block: fn(self, s: ^[U32], b: ^[U8]) { camellia_block(self, ^s, ^b) }
     }
 
     impl cipher.ForwardBlock {
-        encrypt_one: fn(self, b: ^[U8]) Never! { forward_one(self, b) }
+        encrypt_one: fn(self, b: ^[U8]) { forward_one(self, ^b) }
 
-        ctr32_blocks: fn(self, ctr: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never! {
-            forward_ctr32(self, ctr, src, off, count, out)
+        ctr32_blocks: fn(self, ctr: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) {
+            forward_ctr32(self, ^ctr, src, off, count, ^out)
         }
 
-        cbc_blocks: fn(self, iv: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never! {
-            forward_cbc(self, iv, src, off, count, out)
+        cbc_blocks: fn(self, iv: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) {
+            forward_cbc(self, ^iv, src, off, count, ^out)
         }
     }
 }
@@ -573,10 +583,10 @@ CAMELLIA_TRANSPOSES: [Int]{
     -1,
 }
 
-rotl1: fn(x: U32) -> U32 Never! { (x << 1) | x >> 31 }
+rotl1: fn(x: U32) -> U32 { (x << 1) | x >> 31 }
 
 // s[z..z + 2] ^= F(s[x..x + 2], k0 k1) (camellia_feistel).
-camellia_feistel: fn(s: ^[U32], x: Int, k0: U32, k1: U32, z: Int) Never! {
+camellia_feistel: fn(s: ^[U32], x: Int, k0: U32, k1: U32, z: Int) {
     ^a: s[x] ~ k0
     ^b: s[x + 1] ~ k1
     a = (sbox(CAMELLIA_SB1, a, 24) << 24) | sbox(CAMELLIA_SB2, a, 16) << 16 | sbox(CAMELLIA_SB3, a, 8) << 8 | sbox(CAMELLIA_SB4, a, 0)
@@ -589,39 +599,39 @@ camellia_feistel: fn(s: ^[U32], x: Int, k0: U32, k1: U32, z: Int) Never! {
     s[z + 1] = s[z + 1] ~ a
 }
 
-sigma: fn(i: Int) -> U32 Never! { des.get_be32(CAMELLIA_SIGMA, 4 * i) }
+sigma: fn(i: Int) -> U32 { des.get_be32(CAMELLIA_SIGMA, 4 * i) }
 
 /// A Camellia key schedule for encryption (mbedtls_camellia_setkey_enc).
 camellia_setkey_enc: fn(key: [#Secret U8]) -> CamelliaKey BlockError! {
     bits: 8 * key.len()
-    if bits != 128 && bits != 192 && bits != 256 -> return Err(.BadInputData)
-    nr: if bits == 128 -> 3 else -> 4
-    idx: if bits == 128 -> 0 else -> 1
+    if bits != 128 && bits != 192 && bits != 256 { return Err(.BadInputData) }
+    nr: if bits == 128 { 3 } else { 4 }
+    idx: if bits == 128 { 0 } else { 1 }
     ^t: cipher.zero_bytes(32)
-    loop i in 0..<key.len() -> t[i] = key[i]
+    loop i in 0..<key.len() { t[i] = key[i] }
     if bits == 192 {
-        loop i in 0..<8 -> t[24 + i] = ~t[16 + i]
+        loop i in 0..<8 { t[24 + i] = ~t[16 + i] }
     }
     // KL, KR, KA, KB.
     ^kc: des.subkeys(16)
-    loop i in 0..<8 -> kc[i] = des.get_be32(t, 4 * i)
-    loop i in 0..<4 -> kc[8 + i] = kc[i] ~ kc[4 + i]
-    camellia_feistel(kc, 8, sigma(0), sigma(1), 10)
-    camellia_feistel(kc, 10, sigma(2), sigma(3), 8)
-    loop i in 0..<4 -> kc[8 + i] = kc[8 + i] ~ kc[i]
-    camellia_feistel(kc, 8, sigma(4), sigma(5), 10)
-    camellia_feistel(kc, 10, sigma(6), sigma(7), 8)
+    loop i in 0..<8 { kc[i] = des.get_be32(t, 4 * i) }
+    loop i in 0..<4 { kc[8 + i] = kc[i] ~ kc[4 + i] }
+    camellia_feistel(^kc, 8, sigma(0), sigma(1), 10)
+    camellia_feistel(^kc, 10, sigma(2), sigma(3), 8)
+    loop i in 0..<4 { kc[8 + i] = kc[8 + i] ~ kc[i] }
+    camellia_feistel(^kc, 8, sigma(4), sigma(5), 10)
+    camellia_feistel(^kc, 10, sigma(6), sigma(7), 8)
     if bits > 128 {
-        loop i in 0..<4 -> kc[12 + i] = kc[4 + i] ~ kc[8 + i]
-        camellia_feistel(kc, 12, sigma(8), sigma(9), 14)
-        camellia_feistel(kc, 14, sigma(10), sigma(11), 12)
+        loop i in 0..<4 { kc[12 + i] = kc[4 + i] ~ kc[8 + i] }
+        camellia_feistel(^kc, 12, sigma(8), sigma(9), 14)
+        camellia_feistel(^kc, 14, sigma(10), sigma(11), 12)
     }
     ^rk: des.subkeys(68)
     ^tk: des.subkeys(20)
     loop part in 0..<4 {
         // KR and KB exist only for the longer keys (SHIFT_AND_PLACE).
-        if bits == 128 && (part == 1 || part == 3) -> next
-        loop i in 0..<4 -> tk[i] = kc[4 * part + i]
+        if bits == 128 && (part == 1 || part == 3) { skip }
+        loop i in 0..<4 { tk[i] = kc[4 * part + i] }
         loop i in 1..<5 {
             if CAMELLIA_SHIFTS[16 * idx + 4 * part + i - 1] == 1 {
                 shift: (15 * i) %% 32
@@ -632,24 +642,24 @@ camellia_setkey_enc: fn(key: [#Secret U8]) -> CamelliaKey BlockError! {
         }
         loop i in 0..<20 {
             at: CAMELLIA_INDEXES[80 * idx + 20 * part + i]
-            if at != -1 -> rk[at] = tk[i]
+            if at != -1 { rk[at] = tk[i] }
         }
     }
     loop i in 0..<20 {
         from: CAMELLIA_TRANSPOSES[20 * idx + i]
-        if from != -1 -> rk[32 + 12 * idx + i] = rk[from]
+        if from != -1 { rk[32 + 12 * idx + i] = rk[from] }
     }
-    wipe_bytes(t)
-    wipe_u32s(kc)
-    wipe_u32s(tk)
+    wipe_bytes(^t)
+    wipe_u32s(^kc)
+    wipe_u32s(^tk)
     Ok(CamelliaKey{rk: rk, nr: nr})
 }
 
 /// A Camellia key schedule for decryption: the encryption subkeys in the
 /// reverse order (mbedtls_camellia_setkey_dec).
 camellia_setkey_dec: fn(key: [U8]) -> CamelliaKey BlockError! {
-    enc: camellia_setkey_enc(key)
-    idx: if enc.nr == 4 -> 1 else -> 0
+    enc: camellia_setkey_enc(key)!
+    idx: if enc.nr == 4 { 1 } else { 0 }
     ^rk: des.subkeys(68)
     ^r: 0
     ^sk: 48 + 16 * idx
@@ -676,15 +686,15 @@ camellia_setkey_dec: fn(key: [U8]) -> CamelliaKey BlockError! {
 
 // One block in place through the key's subkeys (mbedtls_camellia_crypt_ecb;
 // the direction is the schedule's).
-camellia_block: fn(k: CamelliaKey, s: ^[U32], b: ^[U8]) Never! {
-    loop c in 0..<4 -> s[c] = des.get_be32(b, 4 * c) ~ k.rk[c]
+camellia_block: fn(k: CamelliaKey, s: ^[U32], b: ^[U8]) {
+    loop c in 0..<4 { s[c] = des.get_be32(b, 4 * c) ~ k.rk[c] }
     ^r: 4
     ^groups: k.nr
     loop groups > 0 {
         groups -= 1
         loop _ in 0..<3 {
-            camellia_feistel(s, 0, k.rk[r], k.rk[r + 1], 2)
-            camellia_feistel(s, 2, k.rk[r + 2], k.rk[r + 3], 0)
+            camellia_feistel(^s, 0, k.rk[r], k.rk[r + 1], 2)
+            camellia_feistel(^s, 2, k.rk[r + 2], k.rk[r + 3], 0)
             r += 4
         }
         if groups > 0 {
@@ -696,10 +706,10 @@ camellia_block: fn(k: CamelliaKey, s: ^[U32], b: ^[U8]) Never! {
             r += 4
         }
     }
-    des.put_be32(b, 0, s[2] ~ k.rk[r])
-    des.put_be32(b, 4, s[3] ~ k.rk[r + 1])
-    des.put_be32(b, 8, s[0] ~ k.rk[r + 2])
-    des.put_be32(b, 12, s[1] ~ k.rk[r + 3])
+    des.put_be32(^b, 0, s[2] ~ k.rk[r])
+    des.put_be32(^b, 4, s[3] ~ k.rk[r + 1])
+    des.put_be32(^b, 8, s[0] ~ k.rk[r + 2])
+    des.put_be32(^b, 12, s[1] ~ k.rk[r + 3])
 }
 
 // ---------------------------------------------------------------------------
@@ -708,11 +718,11 @@ camellia_block: fn(k: CamelliaKey, s: ^[U32], b: ^[U8]) Never! {
 /// One 16-byte block through the key in its schedule's direction
 /// (mbedtls_aria_crypt_ecb, mbedtls_camellia_crypt_ecb).
 block_crypt_ecb: fn<K: Block128>(k: K, block: [U8]) -> [U8] BlockError! {
-    if block.len() != BLOCK_SIZE -> return Err(.InvalidInputLength)
+    if block.len() != BLOCK_SIZE { return Err(.InvalidInputLength) }
     ^s: des.subkeys(4)
     ^out: block.copy()
-    k.crypt_block(s, out)
-    wipe_u32s(s)
+    k.crypt_block(^s, ^out)
+    wipe_u32s(^s)
     Ok(out)
 }
 
@@ -720,7 +730,7 @@ block_crypt_ecb: fn<K: Block128>(k: K, block: [U8]) -> [U8] BlockError! {
 /// next call. The key's schedule must match `mode` (mbedtls_aria_crypt_cbc,
 /// mbedtls_camellia_crypt_cbc).
 block_crypt_cbc: fn<K: Block128>(k: K, mode: BlockMode, iv: ^[U8], input: [U8]) -> [U8] BlockError! {
-    if input.len() %% BLOCK_SIZE != 0 || iv.len() != BLOCK_SIZE -> return Err(.InvalidInputLength)
+    if input.len() %% BLOCK_SIZE != 0 || iv.len() != BLOCK_SIZE { return Err(.InvalidInputLength) }
     ^s: des.subkeys(4)
     ^out: cipher.zero_bytes(input.len())
     ^buf: cipher.zero_bytes(BLOCK_SIZE)
@@ -728,16 +738,16 @@ block_crypt_cbc: fn<K: Block128>(k: K, mode: BlockMode, iv: ^[U8], input: [U8]) 
         at: BLOCK_SIZE * b
         if mode == {
             .Encrypt -> {
-                loop i in 0..<BLOCK_SIZE -> buf[i] = input[at + i] ~ iv[i]
-                k.crypt_block(s, buf)
+                loop i in 0..<BLOCK_SIZE { buf[i] = input[at + i] ~ iv[i] }
+                k.crypt_block(^s, ^buf)
                 loop i in 0..<BLOCK_SIZE {
                     out[at + i] = buf[i]
                     iv[i] = buf[i]
                 }
             }
             .Decrypt -> {
-                loop i in 0..<BLOCK_SIZE -> buf[i] = input[at + i]
-                k.crypt_block(s, buf)
+                loop i in 0..<BLOCK_SIZE { buf[i] = input[at + i] }
+                k.crypt_block(^s, ^buf)
                 loop i in 0..<BLOCK_SIZE {
                     out[at + i] = buf[i] ~ iv[i]
                     iv[i] = input[at + i]
@@ -745,8 +755,8 @@ block_crypt_cbc: fn<K: Block128>(k: K, mode: BlockMode, iv: ^[U8], input: [U8]) 
             }
         }
     }
-    wipe_u32s(s)
-    wipe_bytes(buf)
+    wipe_u32s(^s)
+    wipe_bytes(^buf)
     Ok(out)
 }
 
@@ -755,17 +765,17 @@ block_crypt_cbc: fn<K: Block128>(k: K, mode: BlockMode, iv: ^[U8], input: [U8]) 
 /// mbedtls_camellia_crypt_cfb128).
 block_crypt_cfb128: fn<K: Block128>(k: K, mode: BlockMode, iv_off: ^Int, iv: ^[U8], input: [U8]) -> [U8] BlockError! {
     ^n: iv_off
-    if n < 0 || n >= BLOCK_SIZE || iv.len() != BLOCK_SIZE -> return Err(.BadInputData)
+    if n < 0 || n >= BLOCK_SIZE || iv.len() != BLOCK_SIZE { return Err(.BadInputData) }
     ^s: des.subkeys(4)
     ^out: cipher.zero_bytes(input.len())
     loop i in 0..<input.len() {
-        if n == 0 -> k.crypt_block(s, iv)
+        if n == 0 { k.crypt_block(^s, ^iv) }
         c: input[i]
         out[i] = c ~ iv[n]
-        iv[n] = if mode == .Decrypt -> c else -> out[i]
+        iv[n] = if mode == .Decrypt { c } else { out[i] }
         n = (n + 1) %% BLOCK_SIZE
     }
-    wipe_u32s(s)
+    wipe_u32s(^s)
     iv_off = n
     Ok(out)
 }
@@ -783,14 +793,14 @@ block_crypt_ctr: fn<K: Block128>(k: K, nc_off: ^Int, nonce_counter: ^[U8], strea
     ^out: cipher.zero_bytes(input.len())
     loop i in 0..<input.len() {
         if n == 0 {
-            loop c in 0..<BLOCK_SIZE -> stream_block[c] = nonce_counter[c]
-            k.crypt_block(s, stream_block)
-            cipher.increment(nonce_counter, BLOCK_SIZE)
+            loop c in 0..<BLOCK_SIZE { stream_block[c] = nonce_counter[c] }
+            k.crypt_block(^s, ^stream_block)
+            cipher.increment(^nonce_counter, BLOCK_SIZE)
         }
         out[i] = input[i] ~ stream_block[n]
         n = (n + 1) %% BLOCK_SIZE
     }
-    wipe_u32s(s)
+    wipe_u32s(^s)
     nc_off = n
     Ok(out)
 }
@@ -800,43 +810,43 @@ block_crypt_ctr: fn<K: Block128>(k: K, nc_off: ^Int, nonce_counter: ^[U8], strea
 // gcm.c and ccm.c run ARIA and Camellia through the cipher layer. The key
 // must hold an encryption schedule (aria_setkey_enc, camellia_setkey_enc).
 
-forward_one: fn<K: Block128>(k: K, b: ^[U8]) Never! {
+forward_one: fn<K: Block128>(k: K, b: ^[U8]) {
     ^s: des.subkeys(4)
-    k.crypt_block(s, b)
-    wipe_u32s(s)
+    k.crypt_block(^s, ^b)
+    wipe_u32s(^s)
 }
 
-forward_ctr32: fn<K: Block128>(k: K, ctr: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never! {
+forward_ctr32: fn<K: Block128>(k: K, ctr: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) {
     if count <= 0 {
         return
     }
-    cipher.reserve(out, count * BLOCK_SIZE)
+    cipher.reserve(^out, count * BLOCK_SIZE)
     ^s: des.subkeys(4)
     ^ks: cipher.zero_bytes(BLOCK_SIZE)
     loop b in 0..<count {
-        loop i in 0..<BLOCK_SIZE -> ks[i] = ctr[i]
-        k.crypt_block(s, ks)
-        cipher.increment(ctr, 4)
+        loop i in 0..<BLOCK_SIZE { ks[i] = ctr[i] }
+        k.crypt_block(^s, ^ks)
+        cipher.increment(^ctr, 4)
         at: off + BLOCK_SIZE * b
-        loop i in 0..<BLOCK_SIZE -> out.push(src[at + i] ~ ks[i])
+        loop i in 0..<BLOCK_SIZE { out.push(src[at + i] ~ ks[i]) }
     }
-    wipe_u32s(s)
-    wipe_bytes(ks)
+    wipe_u32s(^s)
+    wipe_bytes(^ks)
 }
 
-forward_cbc: fn<K: Block128>(k: K, iv: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never! {
+forward_cbc: fn<K: Block128>(k: K, iv: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) {
     if count <= 0 {
         return
     }
-    cipher.reserve(out, count * BLOCK_SIZE)
+    cipher.reserve(^out, count * BLOCK_SIZE)
     ^s: des.subkeys(4)
     loop b in 0..<count {
         at: off + BLOCK_SIZE * b
-        loop i in 0..<BLOCK_SIZE -> iv[i] = iv[i] ~ src[at + i]
-        k.crypt_block(s, iv)
-        loop i in 0..<BLOCK_SIZE -> out.push(iv[i])
+        loop i in 0..<BLOCK_SIZE { iv[i] = iv[i] ~ src[at + i] }
+        k.crypt_block(^s, ^iv)
+        loop i in 0..<BLOCK_SIZE { out.push(iv[i]) }
     }
-    wipe_u32s(s)
+    wipe_u32s(^s)
 }
 
 ARIA_SB1: [U64]{
@@ -1207,49 +1217,49 @@ CAMELLIA_SIGMA: [U8]{
     }
     plain: [U8]{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF}
     // RFC 5794 appendix A.3, ARIA-256.
-    a_enc: aria_setkey_enc(key) ?? panic("key")
-    a_ct: block_crypt_ecb(a_enc, plain) ?? panic("ecb")
+    a_enc: aria_setkey_enc(key) !! panic("key")
+    a_ct: block_crypt_ecb(a_enc, plain) !! panic("ecb")
     assert(a_ct == [U8]{0xF9, 0x2B, 0xD7, 0xC7, 0x9F, 0xB7, 0x2E, 0x2F, 0x2B, 0x8F, 0x80, 0xC1, 0x97, 0x2D, 0x24, 0xFC})
-    a_dec: aria_setkey_dec(key) ?? panic("key")
-    assert((block_crypt_ecb(a_dec, a_ct) ?? panic("ecb")) == plain)
+    a_dec: aria_setkey_dec(key) !! panic("key")
+    assert((block_crypt_ecb(a_dec, a_ct) !! panic("ecb")) == plain)
     // RFC 3713 appendix A, 128-bit key.
     c_key: [U8]{0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10}
-    c_enc: camellia_setkey_enc(c_key) ?? panic("key")
-    c_ct: block_crypt_ecb(c_enc, c_key) ?? panic("ecb")
+    c_enc: camellia_setkey_enc(c_key) !! panic("key")
+    c_ct: block_crypt_ecb(c_enc, c_key) !! panic("ecb")
     assert(c_ct == [U8]{0x67, 0x67, 0x31, 0x38, 0x54, 0x96, 0x69, 0x73, 0x08, 0x57, 0x06, 0x56, 0x48, 0xEA, 0xBE, 0x43})
-    c_dec: camellia_setkey_dec(c_key) ?? panic("key")
-    assert((block_crypt_ecb(c_dec, c_ct) ?? panic("ecb")) == c_key)
+    c_dec: camellia_setkey_dec(c_key) !! panic("key")
+    assert((block_crypt_ecb(c_dec, c_ct) !! panic("ecb")) == c_key)
     // CBC, CFB128 and CTR round trips, with the streams split mid-block.
     ^two: plain.copy()
-    loop b in key -> two.push(b)
+    loop b in key { two.push(b) }
     ^iv: c_key.copy()
-    sealed: block_crypt_cbc(c_enc, .Encrypt, iv, two) ?? panic("cbc")
+    sealed: block_crypt_cbc(c_enc, .Encrypt, ^iv, two) !! panic("cbc")
     ^iv2: c_key.copy()
-    assert((block_crypt_cbc(c_dec, .Decrypt, iv2, sealed) ?? panic("cbc")) == two)
+    assert((block_crypt_cbc(c_dec, .Decrypt, ^iv2, sealed) !! panic("cbc")) == two)
     assert(iv == iv2)
-    assert(block_crypt_cbc(a_enc, .Encrypt, iv, [U8]{1, 2, 3}) == .Err(.InvalidInputLength))
+    assert(block_crypt_cbc(a_enc, .Encrypt, ^iv, [U8]{1, 2, 3}) == .Err(.InvalidInputLength))
     ^off: 0
     ^civ: c_key.copy()
-    head: block_crypt_cfb128(a_enc, .Encrypt, off, civ, cipher.bytes_of(two, 0, 5)) ?? panic("cfb")
-    tail: block_crypt_cfb128(a_enc, .Encrypt, off, civ, cipher.bytes_of(two, 5, two.len() - 5)) ?? panic("cfb")
+    head: block_crypt_cfb128(a_enc, .Encrypt, ^off, ^civ, cipher.bytes_of(two, 0, 5)) !! panic("cfb")
+    tail: block_crypt_cfb128(a_enc, .Encrypt, ^off, ^civ, cipher.bytes_of(two, 5, two.len() - 5)) !! panic("cfb")
     assert(off == (two.len() %% 16))
     ^whole: head.copy()
-    loop b in tail -> whole.push(b)
+    loop b in tail { whole.push(b) }
     ^doff: 0
     ^div: c_key.copy()
-    assert((block_crypt_cfb128(a_enc, .Decrypt, doff, div, whole) ?? panic("cfb")) == two)
+    assert((block_crypt_cfb128(a_enc, .Decrypt, ^doff, ^div, whole) !! panic("cfb")) == two)
     ^bad: 16
-    assert(block_crypt_cfb128(a_enc, .Encrypt, bad, div, two) == .Err(.BadInputData))
+    assert(block_crypt_cfb128(a_enc, .Encrypt, ^bad, ^div, two) == .Err(.BadInputData))
     ^n: 0
     ^ctr: cipher.zero_bytes(16)
     ^stream: cipher.zero_bytes(16)
-    first: block_crypt_ctr(c_enc, n, ctr, stream, cipher.bytes_of(two, 0, 7)) ?? panic("ctr")
-    rest: block_crypt_ctr(c_enc, n, ctr, stream, cipher.bytes_of(two, 7, two.len() - 7)) ?? panic("ctr")
+    first: block_crypt_ctr(c_enc, ^n, ^ctr, ^stream, cipher.bytes_of(two, 0, 7)) !! panic("ctr")
+    rest: block_crypt_ctr(c_enc, ^n, ^ctr, ^stream, cipher.bytes_of(two, 7, two.len() - 7)) !! panic("ctr")
     ^joined: first.copy()
-    loop b in rest -> joined.push(b)
+    loop b in rest { joined.push(b) }
     ^n2: 0
     ^ctr2: cipher.zero_bytes(16)
     ^stream2: cipher.zero_bytes(16)
-    assert((block_crypt_ctr(c_enc, n2, ctr2, stream2, joined) ?? panic("ctr")) == two)
+    assert((block_crypt_ctr(c_enc, ^n2, ^ctr2, ^stream2, joined) !! panic("ctr")) == two)
     assert(camellia_setkey_enc([U8]{1, 2, 3}) == .Err(.BadInputData))
 }

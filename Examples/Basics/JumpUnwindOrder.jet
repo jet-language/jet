@@ -1,0 +1,84 @@
+// A jump may leave an unwinding block (`#Transact`, `#Task(.Group)`, `#Context`,
+// `#Frame`): every scope it leaves runs its cleanup, innermost first, before
+// control moves, a transaction left by a jump rolls back, and a context or
+// frame left by a jump is popped.
+use term: core.term
+
+// `return` leaves two frames at once: the inner frame's cleanup runs first.
+framed: fn() -> String {
+    #Defer { print("framed ends") }
+    #Frame("outer frame") {
+        #Defer { print("outer frame ends") }
+        #Frame("inner frame") {
+            #Defer { print("inner frame ends") }
+            return "left both frames"
+        }
+    }
+    "not reached"
+}
+
+run: fn() {
+    ^total: 0
+    loop i in 0..<3 {
+        #Defer { print("loop body {i} ends") }
+        #Transact {
+            #Defer { print("transaction {i} ends") }
+            total += 10
+            if i == 1 { break }
+        }
+        print("after transaction {i}")
+    }
+    // The second transaction was left by `break`, so its write rolled back.
+    print(total)
+    // A child the body already joined has ended before the jump leaves.
+    loop round in 0..<2 {
+        g: #Task(.Group) {
+            #Defer { print("group {round} ends") }
+            child: #Task {
+                #Defer { print("child {round} ends") }
+                round * 10
+            }
+            print("in group {round}, child gave {child.join() !! -1}")
+            if round == 0 { skip }
+        }
+        print("after group {round}")
+    }
+    loop round in 0..<3 {
+        #Defer { print("context round {round} ends") }
+        #Context(print: term.PrintStyle{int_base: .Hex, int_min_digits: 4}) {
+            #Defer { print("context body {round} ends") }
+            print(255)
+            if round == 0 { skip }
+            if round == 1 { break }
+        }
+        print("after context {round}")
+    }
+    // The context was left by `skip` and `break`, so `print` is plain again.
+    print(255)
+    print(framed())
+}
+// --- expected output --------------------------------------------------
+// transaction 0 ends
+// after transaction 0
+// loop body 0 ends
+// transaction 1 ends
+// loop body 1 ends
+// 10
+// child 0 ends
+// in group 0, child gave 0
+// group 0 ends
+// child 1 ends
+// in group 1, child gave 10
+// group 1 ends
+// after group 1
+// 00ff
+// context body 0 ends
+// context round 0 ends
+// 00ff
+// context body 1 ends
+// context round 1 ends
+// 255
+// inner frame ends
+// outer frame ends
+// framed ends
+// left both frames

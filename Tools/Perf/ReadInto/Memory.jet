@@ -139,21 +139,21 @@ fail: fn(message: String) -[Exec, IO]> Never { process.fail(1, "memory: {message
 argument: fn(argv: [String], name: String, fallback: String) -> String {
     loop at in 0..<argv.len() {
         if argv[at] == name {
-            return if at + 1 < argv.len() -> argv[at + 1].copy() else -> fallback.copy()
+            return if at + 1 < argv.len() { argv[at + 1].copy() } else { fallback.copy() }
         }
     }
     fallback.copy()
 }
 
 run_program: fn(argv: [String], cwd: String{"."}) -> ProcessReceipt {
-    process.cmd(argv).cwd(cwd).timeout(time.duration_seconds(300)).run() ?? fail("{argv.join(" ")}: {err}")
+    process.cmd(argv).cwd(cwd).timeout(time.duration_seconds(300)).run() !! fail("{argv.join(" ")}: {err:Debug}")
 }
 
 pair_row: fn(repo: String) -> Row {
-    text: files.read(files.join(repo, MANIFEST)) ?? fail("{MANIFEST}: {err}")
-    manifest: json.decode<Manifest>(text) ?? fail("{MANIFEST}: {err}")
+    text: files.read(files.join(repo, MANIFEST)) !! fail("{MANIFEST}: {err:Debug}")
+    manifest: json.decode<Manifest>(text) !! fail("{MANIFEST}: {err:Debug}")
     loop row in manifest.performance_surface_pairs.pairs {
-        if row.id == PAIR -> return row
+        if row.id == PAIR { return row }
     }
     fail("{PAIR} has no row in {MANIFEST}")
 }
@@ -162,15 +162,15 @@ pair_row: fn(repo: String) -> Row {
 // `allocator`, the counting allocator line, to the source's own package
 // block; a plain build passes "".
 build: fn(jet: String, source: String, dir: String, allocator: String) -> String {
-    files.create_dir_all(dir) ?? fail("{dir}: {err}")
-    package: regex.compile_with(`^package: \{\n`, regex.flags(false, true, false)) ?? fail("the package pattern: {err}")
-    text: if allocator == "" -> source.copy() else -> package.replace_first(source, "package: {{\n{allocator}\n")
+    files.create_dir_all(dir) !! fail("{dir}: {err:Debug}")
+    package: regex.compile_with(`^package: \{\n`, regex.flags(false, true, false)) !! fail("the package pattern: {err:Debug}")
+    text: if allocator == "" { source.copy() } else { package.replace_first(source, "package: {{\n{allocator}\n") }
     if allocator != "" && text == source {
         fail("the pair source has no `package: {{` line to take the counting allocator")
     }
-    files.write(files.join(dir, "main.jet"), text) ?? fail("{dir}/main.jet: {err}")
+    files.write(files.join(dir, "main.jet"), text) !! fail("{dir}/main.jet: {err:Debug}")
     out: files.join(dir, "out")
-    built: run_program([String]{jet, "build", "-O2", "--quiet", "--output-dir={out}", "main.jet"}, dir)
+    built: run_program([String]{jet, "build", "-O2", "--quiet", "--output-dir", out.copy(), "main.jet"}, dir)
     binary: files.join(out, "main")
     if !built.success || !files.exists(binary) {
         fail("build {dir} failed:\n{built.output}{built.errors}")
@@ -180,12 +180,12 @@ build: fn(jet: String, source: String, dir: String, allocator: String) -> String
 
 counted_run: fn(jet: String, binary: String) -> Counted {
     spec: process.cmd([String]{jet, "debug", binary}).env("NO_COLOR", "1").stdin(.Stream).stdout(.Capture).stderr(.Capture).timeout(time.duration_seconds(300))
-    ^child: spec.spawn() ?? fail("{jet} debug {binary}: {err}")
+    child: spec.spawn() !! fail("{jet} debug {binary}: {err:Debug}")
     child.stdin.write_bytes(DEBUG_COMMANDS.bytes()).drop("a session that stopped reading says why on stderr")
     child.stdin.close()
-    result: child.wait() ?? fail("{jet} debug {binary}: {err}")
-    facts: regex.match(Regex{"Allocator: counting, (\d+) allocations, high water (\d+) bytes\nProgram finished\n"}, result.output) ?? fail("no counting-policy facts from jet debug:\n{result.output}{result.errors}")
-    reads: regex.match(Regex{"reads=(\d+)"}, result.output) ?? fail("no reads= line in the program's output: {result.output}")
+    result: child.wait() !! fail("{jet} debug {binary}: {err:Debug}")
+    facts: regex.match(Regex{Allocator: counting, (\d+) allocations, high water (\d+) bytes\nProgram finished\n}, result.output) ?? fail("no counting-policy facts from jet debug:\n{result.output}{result.errors}")
+    reads: regex.match(Regex{reads=(\d+)}, result.output) ?? fail("no reads= line in the program's output: {result.output}")
     allocations: facts.group_int(1) ?? fail("the allocation count is out of Int range")
     count: reads.group_int(1) ?? fail("the read count is out of Int range")
     Counted{allocations: allocations, reads: count, allocations_per_read: Float.from_int(allocations) / Float.from_int(count), peak_live_heap_bytes: facts.group_int(2) ?? fail("the high-water mark is out of Int range")}
@@ -196,10 +196,10 @@ counted_run: fn(jet: String, binary: String) -> Counted {
 // `env -i`, with no environment at all, so both twins measure the same.
 peak_rss: fn(repo: String, binary: String, expected: String) -> Int {
     lines: run_program([String]{"python3", files.join(repo, TIMER), "--", "env", "-i", binary}).output.trim().split("\n").to_list()
-    sample: json.decode<Sample>(lines[lines.len() - 1]) ?? fail("{binary}: the timer printed no sample: {err}")
-    if sample.exit_code != 0 -> fail("{binary} exited {sample.exit_code}")
+    sample: json.decode<Sample>(lines[lines.len() - 1]) !! fail("{binary}: the timer printed no sample: {err:Debug}")
+    if sample.exit_code != 0 { fail("{binary} exited {sample.exit_code}") }
     printed: run_program([String]{binary}).output
-    if printed != expected -> fail("{binary} printed {json.to_string(printed) ?? "?"}")
+    if printed != expected { fail("{binary} printed {json.to_string(printed) !! "?"}") }
     sample.peak_rss_kb
 }
 
@@ -229,7 +229,7 @@ paired_bootstrap: fn(surface: [Int], plain: [Int]) -> Interval {
 // The harness's rule: only strictly below plain is a win. The counts are
 // exact, so they compare directly; RSS is sampled at page resolution, so it
 // is judged like wall time, on its paired runs' bootstrap interval.
-strict: fn(surface: Float, plain: Float) -> String { if surface < plain -> "win" else -> "loss" }
+strict: fn(surface: Float, plain: Float) -> String { if surface < plain { "win" } else { "loss" } }
 
 judged: fn(ratio: Float, interval: Interval) -> String {
     if {
@@ -240,12 +240,12 @@ judged: fn(ratio: Float, interval: Interval) -> String {
 }
 
 cpu_model: fn() -> String? {
-    found: regex.match(Regex{"model name\s*:\s*(.*)"}, files.read("/proc/cpuinfo") ?? "") ?? return None
+    found: regex.match(Regex{model name\s*:\s*(.*)}, files.read("/proc/cpuinfo") !! "") ?? return None
     Val(found.groups[0].copy())
 }
 
 measure: fn(repo: String, argv: [String]) -> Evidence {
-    jet: files.absolute(argument(argv, "--artifact", process.env_get_or("JET", "jet"))) ?? fail("--artifact: {err}")
+    jet: files.absolute(argument(argv, "--artifact", process.env_get_or("JET", "jet"))) !! fail("--artifact: {err:Debug}")
     row: pair_row(repo)
     scratch: files.join(argument(argv, "--scratch", sys.temp_dir()), "read-into-memory-{process.current_pid()}")
     surface_plain: build(jet, row.surface_source, files.join(scratch, "surface"), "")
@@ -259,11 +259,11 @@ measure: fn(repo: String, argv: [String]) -> Evidence {
     ^plain_rss: [Int]{}
     // Alternate which arm runs first, surface first on even trials.
     loop index in 0..<TRIALS {
-        if index %% 2 == 0 -> surface_rss.push(peak_rss(repo, surface_plain, row.expected_output))
+        if index %% 2 == 0 { surface_rss.push(peak_rss(repo, surface_plain, row.expected_output)) }
         plain_rss.push(peak_rss(repo, plain_plain, row.expected_output))
-        if index %% 2 == 1 -> surface_rss.push(peak_rss(repo, surface_plain, row.expected_output))
+        if index %% 2 == 1 { surface_rss.push(peak_rss(repo, surface_plain, row.expected_output)) }
     }
-    files.remove_all(scratch) ?? ()
+    files.remove_all(scratch) !! ()
     // Each metric's upper middle value, as the shared harness takes it.
     per_read_surface: stats.median_high(runs.surface.map(fn(sample) { sample.allocations_per_read })) ?? fail("no counted runs")
     per_read_plain: stats.median_high(runs.plain.map(fn(sample) { sample.allocations_per_read })) ?? fail("no counted runs")
@@ -273,7 +273,7 @@ measure: fn(repo: String, argv: [String]) -> Evidence {
     peak_plain: stats.median_high_int(plain_rss) ?? fail("no RSS samples")
     ratio: Float.from_int(peak_surface) / Float.from_int(peak_plain)
     interval: paired_bootstrap(surface_rss, plain_rss)
-    artifact: files.read_bytes(jet) ?? fail("{jet}: {err}")
+    artifact: files.read_bytes(jet) !! fail("{jet}: {err:Debug}")
     Evidence{
         schema: "jet.gauntlet.performance-surface-memory.v1",
         id: PAIR,
@@ -308,16 +308,16 @@ measure: fn(repo: String, argv: [String]) -> Evidence {
 
 run: fn() {
     script: sys.executable()
-    if !script.ends_with(TOOL) -> fail("run this file from its place in the checkout ({TOOL})")
+    if !script.ends_with(TOOL) { fail("run this file from its place in the checkout ({TOOL})") }
     repo: script.removesuffix(TOOL)
     argv: process.args()
     ^result: measure(repo, argv)
     if argv.contains("--write") {
         path: files.join(repo, pair_row(repo).memory_evidence_file ?? fail("the {PAIR} row has no memory_evidence_file"))
-        files.write(path, "{json.to_string_pretty(result) ?? fail("the evidence: {err}")}\n") ?? fail("{path}: {err}")
+        files.write(path, "{json.to_string_pretty(result) !! fail("the evidence: {err:Debug}")}\n") !! fail("{path}: {err:Debug}")
     }
     result.counted_runs = None
     result.surface_rss_kb = None
     result.plain_rss_kb = None
-    print(json.to_string_pretty(result) ?? fail("the summary: {err}"))
+    print(json.to_string_pretty(result) !! fail("the summary: {err:Debug}"))
 }

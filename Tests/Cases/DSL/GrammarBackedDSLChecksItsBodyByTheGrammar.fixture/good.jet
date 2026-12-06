@@ -1,0 +1,48 @@
+use {
+    core.grammar.[Grammar]
+}
+
+// A grammar-backed DSL: its body parses by the grammar's first rule, and a
+// `{expr}` hole sits only where the grammar has a `HOLE`.
+KV: struct {
+    text: String,
+
+    impl DSL {
+        grammar: fn() -[]> Grammar? {
+            Val(Grammar{
+                doc   : items+=entry+ EOF ;
+                entry : key=IDENT '=' item=value ';' ;
+                value : text=NUM # Number | HOLE<slot=Value> # Spliced ;
+                IDENT : [a-z]+ ;
+                NUM   : [0-9]+ ;
+                WS    : [ \n]+ -> skip ;
+            })
+        }
+
+        encode_hole: fn<T: Display>(value: T, _slot: DSLSlot) -[]> String { "{value}" }
+
+        build: fn(shape: [String], holes: [String]) -[]> KV {
+            ^out: shape[0].copy()
+            loop i in 0..<holes.len() {
+                out = "{out}{holes[i]}{shape[i + 1]}"
+            }
+            KV{text: out.trim().copy()}
+        }
+    }
+}
+
+kv_of: fn(n: Int) -> String { KV{size = {n}; depth = 2;}.text }
+
+AT_COMPTIME: #run kv_of(7)
+
+// A module value's literal checks and builds its holes while building too.
+SIZE: 9
+AT_BUILD: KV{size = {SIZE};}
+
+run: fn() {
+    n: 41 + 1
+    print(KV{answer = {n};}.text)
+    print(kv_of(3))
+    print(AT_COMPTIME)
+    print(AT_BUILD.text)
+}

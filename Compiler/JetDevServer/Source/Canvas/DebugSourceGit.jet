@@ -28,13 +28,13 @@ DebugSessions: struct {
     // ends its adapter, stale when the source changed under it.
     answer: fn(^self, host: ^PausedEvaluateHost, debug_host: CanvasDebugHost, state: Shared<CanvasHostState>, path: String, source_id: String, request: String) -> String CanvasDebugError! {
         requested: json_string_field(request, "session_id")
-        answered: if canvas_debug_payload(self.debugs, debug_host, state, path, source_id, request) == {
+        answered: if canvas_debug_payload(^self.debugs, debug_host, state, path, source_id, request) == {
             .Ok(found) -> found
             .Err(failure) -> {
                 if requested == .Val(id) && !self.debugs.sessions.has_key(id) {
                     if {
-                        failure.kind == "conflict" -> self.stale_paused_session(host, id)
-                        else -> self.clear_paused_session(host, id)
+                        failure.kind == "conflict" -> self.stale_paused_session(^host, id)
+                        else -> self.clear_paused_session(^host, id)
                     }
                 }
                 return Err(failure)
@@ -42,21 +42,21 @@ DebugSessions: struct {
         }
         if requested == .Val(id) {
             if {
-                !answered.running -> self.clear_paused_session(host, id)
-                else -> self.resume_paused_session(host, id)
+                !answered.running -> self.clear_paused_session(^host, id)
+                else -> self.resume_paused_session(^host, id)
             }
         }
         if answered.running && answered.snapshot == .Val(snapshot) {
             session: self.debugs.sessions.get(answered.id) ?? return Ok(answered.document)
             build_id: if canvas_files.read_bytes(answered.image) == {
-                .Ok(bytes) -> Val("sha256-{sha256_hex_bytes(sha256_bytes(bytes[0..<bytes.len()]))}")
+                .Ok(bytes) -> Val("sha256-{sha256_hex_bytes(sha256_bytes(bytes))}")
                 .Err(_) -> None
             }
             source: PausedDebugSource{source_id: session.source_id, revision: session.revision, build_id: build_id, world_id: None}
-            identity: SessionIdentity.new(answered.id, session.source_id, session.revision, snapshot.pause_id(), snapshot.frame_id()) ?? return Err(canvas_debug_error("execution", err.message))
+            identity: SessionIdentity.new(answered.id, session.source_id, session.revision, snapshot.pause_id(), snapshot.frame_id()) !! return Err(canvas_debug_error("execution", err.message))
             scope_id: "scope-{answered.id}"
-            authority: paused_debugger_authority(scope_id) ?? return Err(canvas_debug_error("execution", err.message))
-            adapter: paused_debug_session_adapter(identity, source, scope_id, snapshot, authority) ?? return Err(canvas_debug_error("execution", err.message))
+            authority: paused_debugger_authority(scope_id) !! return Err(canvas_debug_error("execution", err.message))
+            adapter: paused_debug_session_adapter(identity, source, scope_id, snapshot, authority) !! return Err(canvas_debug_error("execution", err.message))
             self.adapters[answered.id] = adapter
         }
         Ok(answered.document)
@@ -77,111 +77,111 @@ DebugSessions: struct {
     // The program of session `id` ended.
     clear_paused_session: fn(^self, host: ^PausedEvaluateHost, id: String) {
         ^adapter: self.adapters.remove(id) ?? {
-            debug_clear_host_session(host, id)
+            debug_clear_host_session(^host, id)
             return
         }
-        adapter.exit(host)
+        adapter.exit(^host)
     }
 
     // The program of session `id` runs on from its stop.
     resume_paused_session: fn(^self, host: ^PausedEvaluateHost, id: String) {
         ^adapter: self.adapters.remove(id) ?? {
-            debug_clear_host_session(host, id)
+            debug_clear_host_session(^host, id)
             return
         }
-        adapter.resume(host)
+        adapter.resume(^host)
     }
 
     // Session `id` ended because its source changed.
     stale_paused_session: fn(^self, host: ^PausedEvaluateHost, id: String) {
         ^adapter: self.adapters.remove(id) ?? {
-            debug_clear_host_session(host, id)
+            debug_clear_host_session(^host, id)
             return
         }
-        adapter.stale(host)
+        adapter.stale(^host)
     }
 
     cancel_paused_session: fn(^self, host: ^PausedEvaluateHost, id: String, reason: String) CanvasDebugError! {
         ^adapter: self.adapters.remove(id) ?? {
-            debug_clear_host_session(host, id)
+            debug_clear_host_session(^host, id)
             return Ok()
         }
-        adapter.cancel(host, reason) ?? return Err(canvas_debug_error("execution", err.message))
+        adapter.cancel(^host, reason) !! return Err(canvas_debug_error("execution", err.message))
         Ok()
     }
 
     cancel_all_paused_sessions: fn(^self, host: ^PausedEvaluateHost, reason: String) CanvasDebugError! {
         ^ids: [String]{}
-        loop entry in self.adapters -> ids.push(entry.key)
-        loop id in ids -> self.cancel_paused_session(host, id, reason) ?? return Err(err)
+        loop entry in self.adapters { ids.push(entry.key.copy()) }
+        loop id in ids { self.cancel_paused_session(^host, id, reason) !! return Err(err) }
         Ok()
     }
 }
 
 // No sessions yet, each to be built by `jet`, the running `jet` itself.
-debug_sessions: fn(jet: String) -> DebugSessions Never! {
+debug_sessions: fn(jet: String) -> DebugSessions {
     DebugSessions{debugs: canvas_debug_sessions(jet), adapters: [String:PausedDebugSessionAdapter]{}}
 }
 
-debug_clear_host_session: fn(host: ^PausedEvaluateHost, id: String) Never! {
+debug_clear_host_session: fn(host: ^PausedEvaluateHost, id: String) {
     if host.session == .Val(injected) {
-        if injected.identity.session_id == id -> host.clear_session()
+        if injected.identity.session_id == id { host.clear_session() }
     }
 }
 
 // The whitespace-separated words of `text`.
-debug_words: fn(text: String) -> [String] Never! {
+debug_words: fn(text: String) -> [String] {
     ^words: [String]{}
     ^current: ""
     loop ch in text.chars() {
         piece: "{ch}"
         if {
             piece == " " || piece == "\t" || piece == "\n" || piece == "\r" -> {
-                if current != "" -> words.push(current)
+                if current != "" { words.push(current) }
                 current = ""
             }
             else -> current = "{current}{piece}"
         }
     }
-    if current != "" -> words.push(current)
+    if current != "" { words.push(current) }
     words
 }
 
-canonical_path: fn(path: String) -> String Never! {
+canonical_path: fn(path: String) -> String {
     if canvas_files.canonicalize(path) == {
         .Ok(resolved) -> resolved
-        .Err(_) -> path
+        .Err(_) -> path.copy()
     }
 }
 
-git_root: fn(path: String) -> String? Never! {
+git_root: fn(path: String) -> String? {
     directory: canvas_files.dirname(path)
-    text: git_output(if directory == "" -> "." else -> directory, [String]{"rev-parse", "--show-toplevel"}) ?? return None
+    text: git_output(if directory == "" { "." } else { directory }, [String]{"rev-parse", "--show-toplevel"}) ?? return None
     root: text.trim()
-    if root == "" -> return None
-    Val(root)
+    if root.copy() == "" { return None }
+    Val(root.copy())
 }
 
-git_relative_path: fn(root: String, path: String) -> String Never! {
+git_relative_path: fn(root: String, path: String) -> String {
     absolute: canonical_path(path)
     base: canonical_path(root)
-    ^relative: absolute
+    ^relative: absolute.copy()
     if absolute.starts_with("{base}/") && absolute.split_once("{base}/") == .Val(parts) {
         relative = parts.after
     }
     relative.replace("\\", "/")
 }
 
-git_output: fn(root: String, args: [String]) -> String? Never! {
+git_output: fn(root: String, args: [String]) -> String? {
     argv: [String]{"git", "-C", root, ...args}
     if canvas_process.cmd(argv).stdout(.Capture).stderr(.Capture).output_limit(MAX_DEBUG_CHILD_OUTPUT_BYTES).run() == {
-        .Ok(receipt) -> if receipt.success -> Val(receipt.output) else -> None
+        .Ok(receipt) -> if receipt.success { Val(receipt.output) } else { None }
         .Err(_) -> None
     }
 }
 
-untracked_diff: fn(rel: String, src: String) -> String Never! {
+untracked_diff: fn(rel: String, src: String) -> String {
     ^pieces: [String]{"--- /dev/null\n+++ b/{rel}\n"}
-    loop line in canvas_debug_lines(src) -> pieces.push("+{line}\n")
+    loop line in canvas_debug_lines(src) { pieces.push("+{line}\n") }
     pieces.join("")
 }

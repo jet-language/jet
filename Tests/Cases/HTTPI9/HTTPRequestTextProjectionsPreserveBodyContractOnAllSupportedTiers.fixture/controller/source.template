@@ -6,20 +6,20 @@ use {
 PEER_CRLF: "\r\n"
 
 prefix: fn(raw: [U8], want: [U8]) -> Bool {
-    if raw.len() < want.len() -> return false
-    loop i in 0..<want.len() { if raw[i] != want[i] -> return false }
+    if raw.len() < want.len() { return false }
+    loop i in 0..<want.len() { if raw[i] != want[i] { return false } }
     return true
 }
 contains_bytes: fn(raw: [U8], want: [U8], ascii_casefold: Bool) -> Bool {
-    if raw.len() < want.len() -> return false
+    if raw.len() < want.len() { return false }
     loop start in 0..<(raw.len() - want.len() + 1) {
         ^same: true
         loop i in 0..<want.len() {
             ^n: Int{raw[start + i]}
-            if ascii_casefold && n >= 65 && n <= 90 -> n += 32
-            if n != (Int{want[i]}) -> same = false
+            if ascii_casefold && n >= 65 && n <= 90 { n += 32 }
+            if n != (Int{want[i]}) { same = false }
         }
-        if same -> return true
+        if same { return true }
     }
     return false
 }
@@ -27,7 +27,7 @@ request_head: fn(stream: ^TCPStream) -> [U8] {
     // Original request_head10-23: 5s per read,512-byte reads, positive read, <=64KiB bound, exact CRLFCRLF terminator.
     ^request: [U8]{}
     loop !contains_bytes(request, [U8]{13,10,13,10}, false) {
-        block: stream.read_bytes(512, deadline: 5s) ?? panic("request read")
+        block: stream.read_bytes(512, deadline: 5s) !! panic("request read")
         assert(block.len() > 0)
         loop byte in block { request.push(byte) }
         assert(request.len() <= 65536)
@@ -35,23 +35,23 @@ request_head: fn(stream: ^TCPStream) -> [U8] {
     return request
 }
 publish: fn(listener: TCPListener, path: String) {
-    address: listener.local_addr() ?? panic("address")
-    files.write_atomic(path, address.bytes()) ?? panic("publish address")
+    address: listener.local_addr() !! panic("address")
+    files.write_atomic(path, address.bytes()) !! panic("publish address")
 }
 use process: core.process
 subject: fn(mode: String, path: String) -> ProcessReceipt {
     if mode != "aot" {
         ^argv: [String]{"{jet}", "run"}
         argv.push(path.copy())
-        return process.cmd(argv).run() ?? panic("run subject")
+        return process.cmd(argv).run() !! panic("run subject")
     }
     // Compile happens INSIDE the runner task. `jet build` places the artifact beside the
     // package root under .jet/build/<entry stem>; its progress output is not a receipt.
-    build: process.cmd([String]{"{jet}", "build", path}).run() ?? panic("build subject")
+    build: process.cmd([String]{"{jet}", "build", path}).run() !! panic("build subject")
     assert(build.success)
     artifact: files.join(files.dirname(path), ".jet/build/main")
     assert(files.exists(artifact))
-    return process.cmd([String]{artifact}).run() ?? panic("run artifact")
+    return process.cmd([String]{artifact}).run() !! panic("run artifact")
 }
 retry_connect: fn(address: String, started: Instant) -> TCPStream {
     loop {
@@ -66,17 +66,17 @@ retry_connect: fn(address: String, started: Instant) -> TCPStream {
 }
 use sys: core.sys
 reserve_address: fn() -> String {
-    reservation: net.tcp_listen("127.0.0.1:0") ?? panic("reserve port")
-    return reservation.local_addr() ?? panic("address")
+    reservation: net.tcp_listen("127.0.0.1:0") !! panic("reserve port")
+    return reservation.local_addr() !! panic("address")
     // Returning drops the only listener before the runner is spawned.
 }
 reset_errno: fn() -> Int {
     // std::sys::pal::{unix,windows}::os::decode_error_kind: ONLY ECONNRESET.
     // libc Linux/Android104, Darwin/BSD54; Winsock WSAECONNRESET10054.
     host: sys.name()
-    if host == "linux" || host == "android" -> return 104
-    if host == "macos" || host == "darwin" || host == "osx" || host == "freebsd" || host == "openbsd" || host == "netbsd" -> return 54
-    if host == "windows" -> return 10054
+    if host == "linux" || host == "android" { return 104 }
+    if host == "macos" || host == "darwin" || host == "osx" || host == "freebsd" || host == "openbsd" || host == "netbsd" { return 54 }
+    if host == "windows" { return 10054 }
     panic("raw-net-io-kind: host ECONNRESET constant is not mapped")
 }
 run: fn() {
@@ -86,23 +86,23 @@ run: fn() {
     loop mode in modes {
         address: reserve_address()
         port: address.split(":").to_list()[1].copy()
-        source: files.read("{work}/server/main.template") ?? panic("source")
-        files.write("{work}/server/main.jet", source.replace("__PORT__", port)) ?? panic("stage source")
+        source: files.read("{work}/server/main.template") !! panic("source")
+        files.write("{work}/server/main.jet", source.replace("__PORT__", port)) !! panic("stage source")
         runner: task { subject(mode, "{work}/server/main.jet") }
         // Original clock starts after runner spawn; AOT build is not moved outside the budget.
         started: time.instant()
         loop index in 0..<5 {
-            ^client: retry_connect(address, started)
+            client: retry_connect(address, started)
             ^body: "hello".bytes()
-            if index == 4 -> body = [U8]{0, 255, 1}
+            if index == 4 { body = [U8]{0, 255, 1} }
             path: paths[index]
-            client.write_bytes("POST {path} HTTP/1.1{PEER_CRLF}Host: local{PEER_CRLF}Content-Length: {body.len()}{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}".bytes()) ?? panic("header")
-            client.write_bytes(body) ?? panic("body")
+            client.write_bytes("POST {path} HTTP/1.1{PEER_CRLF}Host: local{PEER_CRLF}Content-Length: {body.len()}{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}".bytes()) !! panic("header")
+            client.write_bytes(body) !! panic("body")
             ^response: [U8]{}
             loop {
                 if client.read_bytes(8192, deadline: 10s) == {
                     .Ok(block) -> {
-                        if block.len() == 0 -> break
+                        if block.len() == 0 { break }
                         loop byte in block { response.push(byte) }
                     }
                     .Err(error) -> {
@@ -115,7 +115,7 @@ run: fn() {
                     }
                 }
             }
-            text: String.from_bytes(response) ?? panic("UTF-8 HTTP response")
+            text: String.from_bytes(response) !! panic("UTF-8 HTTP response")
             assert(text.starts_with("HTTP/1.1 200"))
             ^separator: -1
             raw: text.bytes()
@@ -128,7 +128,7 @@ run: fn() {
             assert(separator >= 0)
             assert_eq(text.slice(separator + 4..<text.len()), expected[index])
         }
-        output: runner.join() ?? panic("server runner")
+        output: runner.join() !! panic("server runner")
         assert_eq(output.code, 0)
         assert_eq(output.output, "")
         assert_eq(output.errors, "")

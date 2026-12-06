@@ -1,0 +1,28 @@
+# Claim: a SELECT run once per row of a loop over database rows (L0308,
+# `sql_query_in_row_loop`) is a cost warning, not a tidy error: `jet check`
+# lists it and succeeds, `jet build` succeeds, `jet run` never shows it,
+# `--deny-warnings` fails both check and build on it, and a `--release`
+# build keeps it advisory.
+fixture: SQLQueryInRowLoop.fixture
+env: NO_COLOR=1
+step: jet run main.jet
+exit: 0
+stdout+stderr: !~ "Jet.SqlQueryInRowLoop" # run never shows the warning
+step: jet check main.jet
+exit: 0
+stderr: ~ "Warning: Jet.SqlQueryInRowLoop: This query runs once for every row of the loop around it" # check lists the query as a warning
+stderr: ~ "main.jet:18:23" # at the query the loop repeats
+stderr: ~ "has no errors (1 warning)" # and passes
+step: jet build main.jet
+exit: 0
+stderr: !~ "Error: Jet.SqlQueryInRowLoop" # a warning never fails a build
+step: jet check --deny-warnings main.jet
+exit: 1
+stderr: ~ "Jet.SqlQueryInRowLoop: This query runs once for every row of the loop around it" # the flag fails check on it
+stderr: ~ "1 warning denied by `--deny-warnings`" # the summary names the flag
+step: jet build --deny-warnings main.jet
+exit: 1
+stderr: ~ "1 warning denied by `--deny-warnings`" # and fails build on it
+step: jet build --release main.jet
+exit: 0
+stderr: !~ "denied by" # a release keeps the warning advisory

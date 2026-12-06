@@ -6,36 +6,36 @@
 use {
     cli_files: core.files
     jet_driver.[JetDriverCheckedProjectionResult, JetDriverCompileMode, JetDriverSourceDocument, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, jet_driver_checked_projection, jet_driver_check_outcome, jet_driver_present_diagnostics]
-    jet_foundation.[Item, JobRegistry, JobFact, JobArgumentSchema, JobSkip, JobCachePolicy, StringMapEntry]
+    jet_foundation.[Item, JobRegistry, JobFact, JobArgumentSchema, JobSkip, JobCachePolicy, StringMapEntry, ast_name_text]
 }
 
 // `jet jobs` (JetCLIPlan.Jobs): check `file`; a failing check reports as
 // `jet check` does, a clean one lists its jobs, or under `json` prints the
 // `jobs` status.
-jet_cli_compile_jobs: fn(file: String, color: Bool, json: Bool) -> JetDriverVerbOutput {
+jet_cli_compile_jobs: fn(file: String, color: Bool, json: Bool) -> JetDriverVerbOutput Err! {
     prepared: jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{}, color, None, JetDriverCompileMode.Program)
     if prepared == {
         .Refused(output) -> output.move()
         .Prepared(request, snapshot) -> {
             // copy: the request moves into the projection below.
             profile: request.profile.copy()
-            projection: jet_driver_checked_projection(request.move())
+            projection: jet_driver_checked_projection(^^request)!
             diagnostics: jet_driver_present_diagnostics(projection.compile.diagnostics, snapshot, projection.compile.generated_source_files)
             if jet_cli_errors(diagnostics).len() > 0 {
-                source: cli_files.read(file) ?? ""
-                if json -> return jet_cli_check_json_outcome(file, source, diagnostics, 0, profile)
+                source: cli_files.read(file) !! ""
+                if json { return jet_cli_check_json_outcome(file, source, diagnostics, 0, profile) }
                 return jet_driver_check_outcome(file, source, diagnostics, color, false)
             }
-            if projection.compile.internal_problem == .Val(problem) -> return jet_cli_ice(problem)
+            if projection.compile.internal_problem == .Val(problem) { return jet_cli_ice(problem) }
             registry: jet_cli_jobs_metadata_registry(projection) ?? return jet_cli_ice("a clean `jet jobs` check kept no checked entry")
-            stdout: if json -> jet_cli_jobs_metadata_json(registry) else -> jet_cli_jobs_text(registry)
+            stdout: if json { jet_cli_jobs_metadata_json(registry) } else { jet_cli_jobs_text(registry) }
             JetDriverVerbOutput{stdout: stdout, stderr: "", exit_code: JET_DRIVER_EXIT_OK}
         }
     }
 }
 
-jet_cli_jobs_metadata_registry: fn(projection: JetDriverCheckedProjectionResult) -> JobRegistry? Never! {
-    if !projection.compile.complete || projection.compile.internal_problem != None -> return None
+jet_cli_jobs_metadata_registry: fn(projection: JetDriverCheckedProjectionResult) -> JobRegistry? {
+    if !projection.compile.complete || projection.compile.internal_problem != None { return None }
     entry: projection.entry_module ?? panic("a completed jobs projection lost its checked entry")
     if entry < 0 || entry >= projection.compile.doc_modules.len() || !projection.source_modules.contains(entry) {
         panic("a completed jobs projection lost its checked entry source owner")
@@ -47,17 +47,18 @@ jet_cli_jobs_metadata_registry: fn(projection: JetDriverCheckedProjectionResult)
     // The jobs listed are the projection's job rows, the list E1294 names
     // (jet_driver_job_rows); the items carry their metadata.
     ^declared: [String:Bool]{}
-    loop row in projection.job_rows -> declared[row.name] = true
+    loop row in projection.job_rows { declared[row.name] = true }
+    doc_module: projection.compile.doc_modules[entry]
     ^items: [Item]{}
-    loop item in projection.compile.doc_modules[entry].items {
+    loop item in doc_module.items {
         if item == .Func(function) {
-            if function.is_job && declared.get(function.name) != None -> items.push(item.copy())
+            if function.is_job && declared.get(ast_name_text(doc_module.ast_names, function.name)) != None { items.push(item.copy()) }
         }
     }
-    Val(JobRegistry.from_items(items))
+    Val(JobRegistry.from_items(doc_module.ast_names, doc_module.tables, items))
 }
 
-jet_cli_job_metadata_argument: fn(argument: JobArgumentSchema) -> JetCLIStatusValue Never! {
+jet_cli_job_metadata_argument: fn(argument: JobArgumentSchema) -> JetCLIStatusValue {
     zone: if argument.zone == {
         .PositionalOnly -> "PositionalOnly"
         .Either -> "Either"
@@ -76,15 +77,15 @@ jet_cli_job_metadata_argument: fn(argument: JobArgumentSchema) -> JetCLIStatusVa
     )
 }
 
-jet_cli_job_metadata_skip: fn(skip: JobSkip?) -> JetCLIStatusValue Never! {
-    value: skip ?? return JetCLIStatusValue.Null
+jet_cli_job_metadata_skip: fn(skip: JobSkip?) -> JetCLIStatusValue {
+    value: skip.copy() ?? return JetCLIStatusValue.Null
     if value == {
         .Always(reason) -> jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("kind", jet_cli_status_text("always")), jet_cli_status_field("reason", jet_cli_status_text(reason))})
         .UnlessPlatform(platform) -> jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("kind", jet_cli_status_text("unless-platform")), jet_cli_status_field("platform", jet_cli_status_text(platform))})
     }
 }
 
-jet_cli_job_metadata_cache: fn(cache: JobCachePolicy) -> String Never! {
+jet_cli_job_metadata_cache: fn(cache: JobCachePolicy) -> String {
     if cache == {
         .Uncached -> "uncached"
         .Local -> "local"
@@ -94,17 +95,17 @@ jet_cli_job_metadata_cache: fn(cache: JobCachePolicy) -> String Never! {
 
 // The limits in lexical name order; a later entry of one name replaces an
 // earlier one.
-jet_cli_job_metadata_limits: fn(limits: [StringMapEntry]) -> [StringMapEntry] Never! {
+jet_cli_job_metadata_limits: fn(limits: [StringMapEntry]) -> [StringMapEntry] {
     ^values: [String:String]{}
-    loop entry in limits -> values[entry.key] = entry.value
+    loop entry in limits { values[entry.key] = entry.value.copy() }
     ^names: values.keys().to_list()
     names.sort()
-    loop name in names -> StringMapEntry{key: name.copy(), value: values[name]}
+    [loop name in names { StringMapEntry{key: name.copy(), value: values[name].copy()} }]
 }
 
-jet_cli_job_metadata_status: fn(job: JobFact) -> JetCLIStatusValue Never! {
-    arguments: loop argument in job.arguments -> jet_cli_job_metadata_argument(argument)
-    limits: loop entry in jet_cli_job_metadata_limits(job.limits) -> jet_cli_status_field(entry.key, jet_cli_status_text(entry.value))
+jet_cli_job_metadata_status: fn(job: JobFact) -> JetCLIStatusValue {
+    arguments: [loop argument in job.arguments { jet_cli_job_metadata_argument(argument) }]
+    limits: [loop entry in jet_cli_job_metadata_limits(job.limits) { jet_cli_status_field(entry.key, jet_cli_status_text(entry.value)) }]
     jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("name", jet_cli_status_text(job.name)),
@@ -126,26 +127,26 @@ jet_cli_job_metadata_status: fn(job: JobFact) -> JetCLIStatusValue Never! {
 }
 
 // `jet jobs --json`: the `jobs` status, one row per declared job.
-jet_cli_jobs_metadata_json: fn(registry: JobRegistry) -> String Never! {
-    jobs: loop job in registry.jobs() -> jet_cli_job_metadata_status(job)
+jet_cli_jobs_metadata_json: fn(registry: JobRegistry) -> String {
+    jobs: [loop job in registry.jobs() { jet_cli_job_metadata_status(job) }]
     "{jet_cli_status_render("jobs", true, [JetCLIStatusField]{jet_cli_status_field("jobs", jet_cli_status_array(jobs))})}\n"
 }
 
 // A job's listing detail: its typed arguments, documentation, schedule, and
 // each policy that differs from the default (`parallel` 1 is the default).
-jet_cli_job_metadata_detail: fn(job: JobFact) -> String Never! {
+jet_cli_job_metadata_detail: fn(job: JobFact) -> String {
     ^parts: [String]{}
-    arguments: loop argument in job.arguments -> argument.display()
-    if arguments.len() > 0 -> parts.push("({arguments.join(", ")})")
+    arguments: [loop argument in job.arguments { argument.display() }]
+    if arguments.len() > 0 { parts.push("({arguments.join(", ")})") }
     if job.doc == .Val(doc) {
-        if doc != "" -> parts.push(doc.replace("\n", " "))
+        if doc != "" { parts.push(doc.replace("\n", " ")) }
     }
-    if job.schedule == .Val(schedule) -> parts.push("(every {schedule})")
-    if job.after.len() > 0 -> parts.push("(after {job.after.join(", ")})")
-    if job.inputs.len() > 0 -> parts.push("(inputs {job.inputs.join(", ")})")
-    if job.outputs.len() > 0 -> parts.push("(outputs {job.outputs.join(", ")})")
-    if job.packages.len() > 0 -> parts.push("(packages {job.packages.join(", ")})")
-    if job.cwd == .Val(cwd) -> parts.push("(cwd {cwd})")
+    if job.schedule == .Val(schedule) { parts.push("(every {schedule})") }
+    if job.after.len() > 0 { parts.push("(after {job.after.join(", ")})") }
+    if job.inputs.len() > 0 { parts.push("(inputs {job.inputs.join(", ")})") }
+    if job.outputs.len() > 0 { parts.push("(outputs {job.outputs.join(", ")})") }
+    if job.packages.len() > 0 { parts.push("(packages {job.packages.join(", ")})") }
+    if job.cwd == .Val(cwd) { parts.push("(cwd {cwd})") }
     if job.skip == .Val(skip) {
         label: if skip == {
             .Always(reason) -> "always ({reason})"
@@ -153,27 +154,27 @@ jet_cli_job_metadata_detail: fn(job: JobFact) -> String Never! {
         }
         parts.push("(skip {label})")
     }
-    if job.cache != .Uncached -> parts.push("(cache {jet_cli_job_metadata_cache(job.cache)})")
+    if job.cache != .Uncached { parts.push("(cache {jet_cli_job_metadata_cache(job.cache)})") }
     if job.limits.len() > 0 {
-        limits: loop entry in jet_cli_job_metadata_limits(job.limits) -> "{entry.key}={entry.value}"
+        limits: [loop entry in jet_cli_job_metadata_limits(job.limits) { "{entry.key}={entry.value}" }]
         parts.push("(limits {limits.join(", ")})")
     }
-    if job.parallel != 1 -> parts.push("(parallel {job.parallel})")
+    if job.parallel != 1 { parts.push("(parallel {job.parallel})") }
     parts.join(" ")
 }
 
 // `jet jobs`: one line per job, its name padded to the longest name, then its
 // `[scope]` and its detail.
-jet_cli_jobs_text: fn(registry: JobRegistry) -> String Never! {
-    if registry.jobs().len() == 0 -> return "No jobs declared.\n"
+jet_cli_jobs_text: fn(registry: JobRegistry) -> String {
+    if registry.jobs().len() == 0 { return "No jobs declared.\n" }
     ^width: 0
     loop job in registry.jobs() {
-        if job.name.len() > width -> width = job.name.len()
+        if job.name.len() > width { width = job.name.len() }
     }
     ^lines: [String]{}
     loop job in registry.jobs() {
         detail: jet_cli_job_metadata_detail(job)
-        suffix: if detail == "" -> "" else -> " {detail}"
+        suffix: if detail == "" { "" } else { " {detail}" }
         lines.push("{jet_cli_pad(job.name, width)}  [{job.scope_name()}]{suffix}\n")
     }
     lines.join("")

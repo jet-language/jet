@@ -1,0 +1,51 @@
+use cbor: core.encoding.cbor
+
+limit_check: fn(label: String, payload: [U8], exact: Int) {
+    ok_opts: cbor.CBOROptions{max_depth: 256, max_items: 1000000, max_bytes: exact, require_canonical: false}
+    if cbor.parse(payload, ok_opts) == {
+        .Ok(_) -> { print("{label} at {exact}: ok") }
+        .Err(error) -> print("{label} at {exact}: unexpected {error.kind_name()}: {error.reason}")
+    }
+    tight_opts: cbor.CBOROptions{max_depth: 256, max_items: 1000000, max_bytes: exact - 1, require_canonical: false}
+    if cbor.parse(payload, tight_opts) == {
+        .Ok(_) -> { print("{label} at {exact - 1}: unexpectedly accepted") }
+        .Err(error) -> print("{label} at {exact - 1}: {error.kind_name()}: {error.reason}")
+    }
+}
+
+run: fn() {
+    // Definite byte string of 8 bytes: exact requested capacity = 8 (input is 9 bytes, so input bound is 9; use 2-item array of 8-byte bstr: 2*32 + 4 + 8 = 76? Let's test exact array/string/map peaks!)
+    // Single 12-byte text string: bytes(12) + peak String copy(12) = 24 bytes.
+    text12: [U8]{108, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108}
+    limit_check("text12", text12, 24)
+
+    // Definite 2-element array ["x", "y"]: 2*32 + 1("x") + 4("$[1]") + 1("y") + 1(copy) = 71 bytes peak.
+    arr_xy: [U8]{130, 97, 120, 97, 121}
+    limit_check("array_xy", arr_xy, 71)
+
+    // Indefinite 2-element array [_ "x", "y"]: same exact peak 71 bytes.
+    indef_xy: [U8]{159, 97, 120, 97, 121, 255}
+    limit_check("indef_xy", indef_xy, 71)
+
+    // Definite 1-entry map {"a": 1}: 1*56 + 1("a") + 6("$[\"a\"]") = 63 bytes peak.
+    map_a1: [U8]{161, 97, 97, 1}
+    limit_check("map_a1", map_a1, 63)
+
+    // Error paths: oversized 64-bit array header (2^64-1) fails under tiny max_bytes without boxed Int growth.
+    hostile_arr: [U8]{155, 255, 255, 255, 255, 255, 255, 255, 255}
+    tiny: cbor.CBOROptions{max_depth: 256, max_items: 1000000, max_bytes: 16, require_canonical: false}
+    if cbor.parse(hostile_arr, tiny) == {
+        .Ok(_) -> { print("hostile_arr: unexpectedly accepted") }
+        .Err(error) -> {
+            print("hostile_arr: {error.kind_name()} at {error.byte_offset}: {error.reason}")
+        }
+    }
+
+    // Error path: truncated nested array releases scoped charges cleanly and reports exact path.
+    trunc_nested: [U8]{129, 130, 97, 120}
+    room: cbor.CBOROptions{max_depth: 256, max_items: 1000000, max_bytes: 120, require_canonical: false}
+    if cbor.parse(trunc_nested, room) == {
+        .Ok(_) -> { print("trunc_nested: unexpectedly accepted") }
+        .Err(error) -> print("trunc_nested: {error.kind_name()} path={error.path}: {error.reason}")
+    }
+}

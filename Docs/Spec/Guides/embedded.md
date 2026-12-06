@@ -56,7 +56,7 @@ jet build --target board.virt_aarch64 path/to/firmware.jet
 
 A no-OS profile has no host filesystem, process, or network fallback. A call
 that needs a service the machine lacks is refused where it is written, at
-`jet check --target=<machine>` and again at `jet build`, before any image is
+`jet check --target <machine>` and again at `jet build`, before any image is
 made. A `core.files.read` call checked for `board.sensor_v1` is refused at the
 call with E3301: "`files.read` is not available on a no-OS target." The cases
 in [`Tests/Cases/TargetMachines`](../../../Tests/Cases/TargetMachines/)

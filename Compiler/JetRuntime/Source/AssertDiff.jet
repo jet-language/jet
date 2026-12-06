@@ -1,11 +1,9 @@
-// Power-assert waterfall alignment (`jet_rt_assert_diagram`) and structural
+// Power-assert waterfall alignment (`jet_rt_assert_diagram_into`) and structural
 // text diffing (`jet_rt_assert_diff_text`) for failing `assert` / `assert_eq`
 // stops (#7013). Called strictly on the failure path.
 
 ASSERT_DIFF_LIMIT: I64{32}
 ASSERT_DIAGRAM_MAX_ENTRIES: I64{64}
-ASSERT_DIAGRAM_MAX_VALUE: I64{120}
-ASSERT_TEXT_MAX_LINES: I64{256}
 
 assert_diff_push_spaces: fn(builder: I64, count: I64) {
     ^i: I64{0}
@@ -15,28 +13,21 @@ assert_diff_push_spaces: fn(builder: I64, count: I64) {
     }
 }
 
+// A diagram row's gutter: its `|` stands under the quoted source line's,
+// which the stop report (Trap.jet trap_context) writes two spaces in, then
+// the line number's `digits`, then " | ".
 assert_diff_push_gutter: fn(builder: I64, digits: I64) {
-    assert_diff_push_spaces(builder, digits)
+    assert_diff_push_spaces(builder, digits + I64{2})
     // " | " = 0x20, 0x7c, 0x20 -> 32 | (124 << 8) | (32 << 16) = 2128928
     rt_text_push_word(builder, I64{2128928}, I64{3})
 }
 
 assert_diff_push_single_line: fn(builder: I64, text: I64) {
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     length: rt_text_len(text)
-    limit: if (length > ASSERT_DIAGRAM_MAX_VALUE) -> ASSERT_DIAGRAM_MAX_VALUE else -> length
     ^at: I64{0}
-    ^cut: limit
-    if (length > ASSERT_DIAGRAM_MAX_VALUE) {
-        // Step back from UTF-8 continuation bytes (0x80..0xBF).
-        loop cut > (I64{0}) {
-            b: rt_text_byte(wrapping(data + cut))
-            if (b < I64{128} || b >= I64{192}) { break }
-            cut -= I64{1}
-        }
-    }
-    loop at < cut {
-        b: rt_text_byte(wrapping(data + at))
+    loop at < length {
+        b: rt_text_byte(wrapping(data_value + at))
         if (b == I64{10} || b == I64{13}) {
             rt_text_push_word(builder, I64{32}, I64{1})
         } else {
@@ -44,18 +35,21 @@ assert_diff_push_single_line: fn(builder: I64, text: I64) {
         }
         at += I64{1}
     }
-    if (length > ASSERT_DIAGRAM_MAX_VALUE) {
-        jet_rt_string_builder_push(builder, rt_static_text("..."))
-    }
 }
 
 // Render aligned subexpression values directly under the failing `assert`
-// source line. `cols` and `texts` point to `count` 8-byte words on the
-// caller's frame (`col` = 1-based character column on the source line, `text`
-// = Debug String handle or 0 when a conditional subexpression was not reached).
-#Export(c) jet_rt_assert_diagram: fn(line: I64, count: I64, cols: I64, texts: I64) -> I64 {
+// source line, as the String value at `out`. `cols` and `texts` point to
+// `count` 8-byte words on the caller's frame (`col` = 1-based character column
+// on the source line, `text` = the address of a Debug String value, or 0 when a
+// conditional subexpression was not reached).
+#Export(c) jet_rt_assert_diagram_into: fn(out: I64, line: I64, count: I64, cols: I64, texts: I64) {
+    jet_rt_string_builder_finish_into(out, rt_assert_diagram(line, count, cols, texts))
+}
+
+// jet_rt_assert_diagram_into's text, or 0 without a reached capture.
+rt_assert_diagram: fn(line: I64, count: I64, cols: I64, texts: I64) -> I64 {
     if (count <= I64{0} || cols == I64{0} || texts == I64{0}) { return I64{0} }
-    cap: if (count > ASSERT_DIAGRAM_MAX_ENTRIES) -> ASSERT_DIAGRAM_MAX_ENTRIES else -> count
+    cap: if (count > ASSERT_DIAGRAM_MAX_ENTRIES) { ASSERT_DIAGRAM_MAX_ENTRIES } else { count }
     buf_bytes: cap * I64{16}
     buf: jet_rt_alloc_8(buf_bytes)
     if (buf == I64{0}) { return I64{0} }
@@ -109,7 +103,7 @@ assert_diff_push_single_line: fn(builder: I64, text: I64) {
         s += I64{1}
     }
     ^digits: I64{1}
-    ^rem: if (line < I64{1}) -> I64{1} else -> line
+    ^rem: if (line < I64{1}) { I64{1} } else { line }
     loop rem >= (I64{10}) {
         digits += I64{1}
         rem = rem /% I64{10}
@@ -148,30 +142,42 @@ assert_diff_push_single_line: fn(builder: I64, text: I64) {
         row -= I64{1}
     }
     jet_rt_free_8(buf, buf_bytes)
-    jet_rt_string_builder_finish(builder)
+    builder
 }
 
-assert_diff_push_quoted_slice: fn(builder: I64, data: I64, start: I64, length: I64) {
-    slice: rt_text_copy(wrapping(data + start), length)
+assert_diff_push_quoted_slice: fn(builder: I64, data_value: I64, start: I64, length: I64) {
+    slice: rt_text_copy(wrapping(data_value + start), length)
     rt_text_push_debug_str(builder, slice, false)
     jet_rt_string_drop(slice)
 }
 
-assert_diff_has_newline: fn(data: I64, length: I64) -> Bool {
+assert_diff_has_newline: fn(data_value: I64, length: I64) -> Bool {
     ^i: I64{0}
     loop i < length {
-        if (rt_text_byte(wrapping(data + i)) == I64{10}) { return true }
+        if (rt_text_byte(wrapping(data_value + i)) == I64{10}) { return true }
         i += I64{1}
     }
     false
 }
 
-assert_diff_split_lines: fn(data: I64, length: I64, starts: I64, lens: I64) -> I64 {
+// Line slots `assert_diff_split_lines` can fill: one per newline plus the
+// trailing segment, so the start/length arrays are sized to the whole text.
+assert_diff_line_slots: fn(data_value: I64, length: I64) -> I64 {
+    ^count: I64{1}
+    ^i: I64{0}
+    loop i < length {
+        if (rt_text_byte(wrapping(data_value + i)) == I64{10}) { count += I64{1} }
+        i += I64{1}
+    }
+    count
+}
+
+assert_diff_split_lines: fn(data_value: I64, length: I64, starts: I64, lens: I64) -> I64 {
     ^count: I64{0}
     ^start: I64{0}
     ^i: I64{0}
-    loop i < length && count < ASSERT_TEXT_MAX_LINES {
-        if (rt_text_byte(wrapping(data + i)) == I64{10}) {
+    loop i < length {
+        if (rt_text_byte(wrapping(data_value + i)) == I64{10}) {
             rt_text_store(wrapping(starts + count * I64{8}), start)
             rt_text_store(wrapping(lens + count * I64{8}), i - start)
             count += I64{1}
@@ -179,7 +185,7 @@ assert_diff_split_lines: fn(data: I64, length: I64, starts: I64, lens: I64) -> I
         }
         i += I64{1}
     }
-    if (start <= length && count < ASSERT_TEXT_MAX_LINES && (start < length || count == I64{0})) {
+    if (start <= length && (start < length || count == I64{0})) {
         rt_text_store(wrapping(starts + count * I64{8}), start)
         rt_text_store(wrapping(lens + count * I64{8}), length - start)
         count += I64{1}
@@ -205,6 +211,220 @@ assert_diff_bump_count: fn(builder: I64, count_addr: I64) -> Bool {
     true
 }
 
+assert_diff_compute_lcs: fn(r_data: I64, r_starts: I64, r_lens: I64, rn: I64, l_data: I64, l_starts: I64, l_lens: I64, ln: I64) -> I64 {
+    rows: rn + I64{1}
+    cols: ln + I64{1}
+    // Refuse a table whose byte size would overflow I64 (2^60 - 1 = I64 max / 8).
+    if (cols > I64{1152921504606846975} /% rows) { return I64{0} }
+    dp_bytes: rows * cols * I64{8}
+    dp: jet_rt_alloc_8(dp_bytes)
+    if (dp == I64{0}) { return I64{0} }
+    ^z: I64{0}
+    total_cells: rows * cols
+    loop z < total_cells {
+        rt_text_store(wrapping(dp + z * I64{8}), I64{0})
+        z += I64{1}
+    }
+    ^row: rn - I64{1}
+    loop row >= (I64{0}) {
+        rs: rt_text_word(wrapping(r_starts + row * I64{8}))
+        rl: rt_text_word(wrapping(r_lens + row * I64{8}))
+        ^col: ln - I64{1}
+        loop col >= (I64{0}) {
+            ls: rt_text_word(wrapping(l_starts + col * I64{8}))
+            ll: rt_text_word(wrapping(l_lens + col * I64{8}))
+            idx: (row * cols + col) * I64{8}
+            if assert_diff_line_eq(r_data, rs, rl, l_data, ls, ll) {
+                diag: rt_text_word(wrapping(dp + ((row + I64{1}) * cols + col + I64{1}) * I64{8}))
+                rt_text_store(wrapping(dp + idx), diag + I64{1})
+            } else {
+                down: rt_text_word(wrapping(dp + ((row + I64{1}) * cols + col) * I64{8}))
+                across: rt_text_word(wrapping(dp + (row * cols + col + I64{1}) * I64{8}))
+                rt_text_store(wrapping(dp + idx), if (down > across) { down } else { across })
+            }
+            col -= I64{1}
+        }
+        row -= I64{1}
+    }
+    dp
+}
+
+assert_diff_utf8_boundary: fn(data_value: I64, length: I64, limit: I64) -> I64 {
+    ^cut: if (limit < length) { limit } else { length }
+    loop cut > (I64{0}) && cut < length {
+        b: rt_text_byte(wrapping(data_value + cut))
+        if (b < I64{128} || b >= I64{192}) { break }
+        cut -= I64{1}
+    }
+    cut
+}
+
+assert_diff_split_lines_bounded: fn(data_value: I64, length: I64, starts: I64, lens: I64, out_truncated: I64) -> I64 {
+    end: assert_diff_utf8_boundary(data_value, length, I64{65536})
+    ^count: I64{0}
+    ^start: I64{0}
+    ^i: I64{0}
+    loop i < end {
+        if (rt_text_byte(wrapping(data_value + i)) == I64{10}) {
+            rt_text_store(wrapping(starts + count * I64{8}), start)
+            rt_text_store(wrapping(lens + count * I64{8}), i - start)
+            count += I64{1}
+            start = i + I64{1}
+        }
+        i += I64{1}
+    }
+    if (start < i) {
+        rt_text_store(wrapping(starts + count * I64{8}), start)
+        rt_text_store(wrapping(lens + count * I64{8}), i - start)
+        count += I64{1}
+    }
+    rt_text_store(out_truncated, if (end < length) { I64{1} } else { I64{0} })
+    count
+}
+
+assert_diff_unified_push: fn(builder: I64, data_value: I64, length: I64, used_addr: I64, trunc_addr: I64) {
+    if (rt_text_word(trunc_addr) != I64{0}) { return }
+    used: rt_text_word(used_addr)
+    avail: I64{32768} - used
+    if (length <= avail) {
+        ^k: I64{0}
+        loop k < length {
+            rt_text_push_word(builder, rt_text_byte(wrapping(data_value + k)), I64{1})
+            k += I64{1}
+        }
+        rt_text_store(used_addr, used + length)
+        return
+    }
+    marker: rt_static_text("\n... diff output truncated ...\n")
+    m_len: rt_text_len(marker)
+    if (avail >= m_len) {
+        end: assert_diff_utf8_boundary(data_value, length, avail - m_len)
+        ^k: I64{0}
+        loop k < end {
+            rt_text_push_word(builder, rt_text_byte(wrapping(data_value + k)), I64{1})
+            k += I64{1}
+        }
+        jet_rt_string_builder_push(builder, marker)
+        rt_text_store(used_addr, used + end + m_len)
+    }
+    rt_text_store(trunc_addr, I64{1})
+}
+
+assert_diff_unified_push_str: fn(builder: I64, text: I64, used_addr: I64, trunc_addr: I64) {
+    assert_diff_unified_push(builder, rt_text_data(text), rt_text_len(text), used_addr, trunc_addr)
+}
+
+assert_diff_unified_push_line: fn(builder: I64, prefix_byte: I64, data_value: I64, start: I64, length: I64, used_addr: I64, trunc_addr: I64) {
+    if (rt_text_word(trunc_addr) != I64{0}) { return }
+    used: rt_text_word(used_addr)
+    total: I64{1} + length + I64{1}
+    avail: I64{32768} - used
+    if (total <= avail) {
+        rt_text_push_word(builder, prefix_byte, I64{1})
+        ^k: I64{0}
+        loop k < length {
+            rt_text_push_word(builder, rt_text_byte(wrapping(data_value + start + k)), I64{1})
+            k += I64{1}
+        }
+        rt_text_push_word(builder, I64{10}, I64{1})
+        rt_text_store(used_addr, used + total)
+        return
+    }
+    marker: rt_static_text("\n... diff output truncated ...\n")
+    m_len: rt_text_len(marker)
+    if (avail >= m_len) {
+        budget: avail - m_len
+        if (budget > I64{0}) {
+            rt_text_push_word(builder, prefix_byte, I64{1})
+            end: assert_diff_utf8_boundary(wrapping(data_value + start), length, budget - I64{1})
+            ^k: I64{0}
+            loop k < end {
+                rt_text_push_word(builder, rt_text_byte(wrapping(data_value + start + k)), I64{1})
+                k += I64{1}
+            }
+        }
+        jet_rt_string_builder_push(builder, marker)
+        rt_text_store(used_addr, I64{32768})
+    }
+    rt_text_store(trunc_addr, I64{1})
+}
+
+// Single-source bounded unified LCS diff used by `core.testing` and `JetTestKit`,
+// sharing `assert_diff_compute_lcs` and `assert_diff_line_eq` with `jet_rt_assert_diff_text`;
+// the diff is the String value at `out`.
+#Export(c) jet_rt_unified_diff_into: fn(out: I64, path: I64, expected: I64, actual: I64) {
+    e_data: rt_text_data(expected)
+    e_len: rt_text_len(expected)
+    a_data: rt_text_data(actual)
+    a_len: rt_text_len(actual)
+    e_cap: assert_diff_line_slots(e_data, e_len)
+    a_cap: assert_diff_line_slots(a_data, a_len)
+    meta_bytes: ((e_cap + a_cap) * I64{2} + I64{4}) * I64{8}
+    meta: jet_rt_alloc_8(meta_bytes)
+    if (meta == I64{0}) {
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
+    }
+    e_starts: meta
+    e_lens: wrapping(meta + e_cap * I64{8})
+    a_starts: wrapping(meta + e_cap * I64{16})
+    a_lens: wrapping(a_starts + a_cap * I64{8})
+    tail: wrapping(meta + (e_cap + a_cap) * I64{16})
+    e_trunc: tail
+    a_trunc: wrapping(tail + I64{8})
+    used_addr: wrapping(tail + I64{16})
+    trunc_addr: wrapping(tail + I64{24})
+    rt_text_store(used_addr, I64{0})
+    rt_text_store(trunc_addr, I64{0})
+    en: assert_diff_split_lines_bounded(e_data, e_len, e_starts, e_lens, e_trunc)
+    an: assert_diff_split_lines_bounded(a_data, a_len, a_starts, a_lens, a_trunc)
+    dp: assert_diff_compute_lcs(e_data, e_starts, e_lens, en, a_data, a_starts, a_lens, an)
+    if (dp == I64{0}) {
+        jet_rt_free_8(meta, meta_bytes)
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
+    }
+    builder: jet_rt_string_builder_new()
+    assert_diff_unified_push_str(builder, rt_static_text("--- expected "), used_addr, trunc_addr)
+    assert_diff_unified_push_str(builder, path, used_addr, trunc_addr)
+    assert_diff_unified_push_str(builder, rt_static_text("\n+++ actual "), used_addr, trunc_addr)
+    assert_diff_unified_push_str(builder, path, used_addr, trunc_addr)
+    assert_diff_unified_push_str(builder, rt_static_text("\n"), used_addr, trunc_addr)
+    if (rt_text_word(e_trunc) != I64{0}) {
+        assert_diff_unified_push_str(builder, rt_static_text("# expected input truncated\n"), used_addr, trunc_addr)
+    }
+    if (rt_text_word(a_trunc) != I64{0}) {
+        assert_diff_unified_push_str(builder, rt_static_text("# actual input truncated\n"), used_addr, trunc_addr)
+    }
+    hdr: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(hdr, rt_static_text("@@ -1,"))
+    rt_text_push_number(hdr, en)
+    jet_rt_string_builder_push(hdr, rt_static_text(" +1,"))
+    rt_text_push_number(hdr, an)
+    jet_rt_string_builder_push(hdr, rt_static_text(" @@\n"))
+    assert_diff_unified_push_str(builder, hdr, used_addr, trunc_addr)
+    jet_rt_string_drop(hdr)
+    cols: an + I64{1}
+    ^row: I64{0}
+    ^col: I64{0}
+    loop row < en || col < an {
+        if (row < en && col < an && assert_diff_line_eq(e_data, rt_text_word(wrapping(e_starts + row * I64{8})), rt_text_word(wrapping(e_lens + row * I64{8})), a_data, rt_text_word(wrapping(a_starts + col * I64{8})), rt_text_word(wrapping(a_lens + col * I64{8})))) {
+            assert_diff_unified_push_line(builder, I64{32}, e_data, rt_text_word(wrapping(e_starts + row * I64{8})), rt_text_word(wrapping(e_lens + row * I64{8})), used_addr, trunc_addr)
+            row += I64{1}
+            col += I64{1}
+        } else if (col < an && (row == en || rt_text_word(wrapping(dp + (row * cols + col + I64{1}) * I64{8})) > rt_text_word(wrapping(dp + ((row + I64{1}) * cols + col) * I64{8})))) {
+            assert_diff_unified_push_line(builder, I64{43}, a_data, rt_text_word(wrapping(a_starts + col * I64{8})), rt_text_word(wrapping(a_lens + col * I64{8})), used_addr, trunc_addr)
+            col += I64{1}
+        } else if (row < en) {
+            assert_diff_unified_push_line(builder, I64{45}, e_data, rt_text_word(wrapping(e_starts + row * I64{8})), rt_text_word(wrapping(e_lens + row * I64{8})), used_addr, trunc_addr)
+            row += I64{1}
+        }
+    }
+    jet_rt_free_8(dp, (en + I64{1}) * (an + I64{1}) * I64{8})
+    jet_rt_free_8(meta, meta_bytes)
+    jet_rt_string_builder_finish_into(out, builder)
+}
+
 // Structural text diff for `assert_eq`: `left` is `got`, `right` is `expected`,
 // `path` is "" at top level or a dotted/indexed path when nested inside a
 // struct, list, or map. Appends formatted diff lines to `builder` and tracks
@@ -216,51 +436,25 @@ assert_diff_bump_count: fn(builder: I64, count_addr: I64) -> Bool {
     r_data: rt_text_data(right)
     r_len: rt_text_len(right)
     if (l_len == r_len && rt_text_equal_bytes(l_data, r_data, l_len)) { return }
-    path_len: if (path != I64{0}) -> rt_text_len(path) else -> I64{0}
+    path_len: if (path != I64{0}) { rt_text_len(path) } else { I64{0} }
     if (assert_diff_has_newline(l_data, l_len) || assert_diff_has_newline(r_data, r_len)) {
-        meta_bytes: ASSERT_TEXT_MAX_LINES * I64{8} * I64{4}
+        r_cap: assert_diff_line_slots(r_data, r_len)
+        l_cap: assert_diff_line_slots(l_data, l_len)
+        meta_bytes: (r_cap + l_cap) * I64{16}
         meta: jet_rt_alloc_8(meta_bytes)
         if (meta == I64{0}) { return }
         r_starts: meta
-        r_lens: wrapping(meta + ASSERT_TEXT_MAX_LINES * I64{8})
-        l_starts: wrapping(meta + ASSERT_TEXT_MAX_LINES * I64{16})
-        l_lens: wrapping(meta + ASSERT_TEXT_MAX_LINES * I64{24})
+        r_lens: wrapping(meta + r_cap * I64{8})
+        l_starts: wrapping(meta + r_cap * I64{16})
+        l_lens: wrapping(l_starts + l_cap * I64{8})
         rn: assert_diff_split_lines(r_data, r_len, r_starts, r_lens)
         ln: assert_diff_split_lines(l_data, l_len, l_starts, l_lens)
-        rows: rn + I64{1}
         cols: ln + I64{1}
-        dp_bytes: rows * cols * I64{8}
-        dp: jet_rt_alloc_8(dp_bytes)
+        dp_bytes: (rn + I64{1}) * cols * I64{8}
+        dp: assert_diff_compute_lcs(r_data, r_starts, r_lens, rn, l_data, l_starts, l_lens, ln)
         if (dp == I64{0}) {
             jet_rt_free_8(meta, meta_bytes)
             return
-        }
-        ^z: I64{0}
-        total_cells: rows * cols
-        loop z < total_cells {
-            rt_text_store(wrapping(dp + z * I64{8}), I64{0})
-            z += I64{1}
-        }
-        ^row: rn - I64{1}
-        loop row >= (I64{0}) {
-            rs: rt_text_word(wrapping(r_starts + row * I64{8}))
-            rl: rt_text_word(wrapping(r_lens + row * I64{8}))
-            ^col: ln - I64{1}
-            loop col >= (I64{0}) {
-                ls: rt_text_word(wrapping(l_starts + col * I64{8}))
-                ll: rt_text_word(wrapping(l_lens + col * I64{8}))
-                idx: (row * cols + col) * I64{8}
-                if assert_diff_line_eq(r_data, rs, rl, l_data, ls, ll) {
-                    diag: rt_text_word(wrapping(dp + ((row + I64{1}) * cols + col + I64{1}) * I64{8}))
-                    rt_text_store(wrapping(dp + idx), diag + I64{1})
-                } else {
-                    down: rt_text_word(wrapping(dp + ((row + I64{1}) * cols + col) * I64{8}))
-                    across: rt_text_word(wrapping(dp + (row * cols + col + I64{1}) * I64{8}))
-                    rt_text_store(wrapping(dp + idx), if (down > across) -> down else -> across)
-                }
-                col -= I64{1}
-            }
-            row -= I64{1}
         }
         ^ri: I64{0}
         ^li: I64{0}
@@ -268,7 +462,7 @@ assert_diff_bump_count: fn(builder: I64, count_addr: I64) -> Bool {
             if (ri < rn && li < ln && assert_diff_line_eq(r_data, rt_text_word(wrapping(r_starts + ri * I64{8})), rt_text_word(wrapping(r_lens + ri * I64{8})), l_data, rt_text_word(wrapping(l_starts + li * I64{8})), rt_text_word(wrapping(l_lens + li * I64{8})))) {
                 ri += I64{1}
                 li += I64{1}
-                next
+                skip
             }
             if (!assert_diff_bump_count(builder, count_addr)) { break }
             jet_rt_string_builder_push(builder, rt_static_text("  "))
@@ -307,7 +501,7 @@ assert_diff_bump_count: fn(builder: I64, count_addr: I64) -> Bool {
     }
     // Single-line string diff: locate first differing Unicode scalar index.
     if (!assert_diff_bump_count(builder, count_addr)) { return }
-    min_len: if (l_len < r_len) -> l_len else -> r_len
+    min_len: if (l_len < r_len) { l_len } else { r_len }
     ^diff_byte: I64{0}
     loop diff_byte < min_len {
         if (rt_text_byte(wrapping(l_data + diff_byte)) != rt_text_byte(wrapping(r_data + diff_byte))) { break }

@@ -1,0 +1,60 @@
+// A user allocator kept in a record field or a list element serves a
+// `#Context(allocator: …)` block as a local one does, on every tier.
+use core.mem
+
+Counter: struct {
+    region: mem.Region,
+    kept: [mem.Block],
+    taken: Int,
+    given: Int,
+
+    impl mem.Allocator {
+        allocate: fn(^self, size: Int, align: Int) -> mem.Block mem.AllocError! {
+            block: self.region.claim(size, align) ?? return Err(mem.AllocError{requested_bytes: size, allocator: "Counter"})
+            self.taken += 1
+            Ok(block)
+        }
+
+        release: fn(^self, block: ^^mem.Block) {
+            self.given += 1
+            self.kept.push(block)
+        }
+
+        resize: fn(^self, block: ^mem.Block, new_size: Int) -> Bool {
+            if new_size <= 0 || new_size >= block.size() { return false }
+            self.kept.push(block.split(new_size))
+            true
+        }
+    }
+}
+
+Holder: struct {
+    counter: Counter,
+}
+
+counter: fn() -> Counter {
+    region: mem.Region.reserve(1 << 20) !! panic("reserve")
+    Counter{region: region, kept: [mem.Block]{}, taken: 0, given: 0}
+}
+
+run: fn() {
+    ^holder: Holder{counter: counter()}
+    #Context(allocator: holder.counter) {
+        ^squares: [Int]{}
+        loop i in 0..<100 { squares.push(i * i) }
+        print("field: {squares.len()} squares, the last {squares[99]}")
+    }
+    print("field served: {holder.counter.taken > 0} back: {holder.counter.taken == holder.counter.given}")
+    ^allocs: [Counter]{}
+    allocs.push(counter())
+    #Context(allocator: allocs[0]) {
+        ^names: ""
+        loop i in 0..<20 { names += "name {i}, " }
+        print("element: {names.count_bytes()} bytes of names")
+    }
+    print("element served: {allocs[0].taken > 0} back: {allocs[0].taken == allocs[0].given}")
+    #Unsafe("each counter's kept blocks were claimed from its region, which unmaps them all") {
+        consume(holder)
+        consume(allocs)
+    }
+}

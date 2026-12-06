@@ -21,22 +21,19 @@ use {
         core_declarations_read,
         core_declarations_source_problems,
         core_decl_lang_type_problem,
-        core_decl_mem_problem,
-        core_decl_mem_tier_problem,
-        core_decl_syntax_constants,
         core_enum_payload_variants,
         core_enum_variant_payload,
     ]
-    corpus_manifest.[guards_enter_root]
+    corpus_manifest.[guards_enter_root, core_doc_sig_problems]
     core_guard_files: core.files
 }
 
 // Core.rows's declarations as the checkout has them, read with the build's
 // other inputs.
 core_guard_declared: fn() -[FS]> CoreDeclarations CoreDeclarationError! {
-    source: core_guard_files.read(CORE_DECLARATIONS_CORE_PATH) ?? panic("{CORE_DECLARATIONS_CORE_PATH} did not read")
-    parts: core_guard_files.read(CORE_DECLARATIONS_PARTS_PATH) ?? panic("{CORE_DECLARATIONS_PARTS_PATH} did not read")
-    core_declarations_read(source, parts, CORE_DECLARATIONS_SYNTAX_FILES, CORE_DECLARATIONS_RUNTIME_FILES, EFFECT_VOCABULARY_ROWS)
+    source: core_guard_files.read(CORE_DECLARATIONS_CORE_PATH) !! panic("{CORE_DECLARATIONS_CORE_PATH} did not read")
+    parts: core_guard_files.read(CORE_DECLARATIONS_PARTS_PATH) !! panic("{CORE_DECLARATIONS_PARTS_PATH} did not read")
+    core_declarations_read(source, parts, CORE_DECLARATIONS_SYNTAX_FILES, CORE_DECLARATIONS_RUNTIME_FILES, EFFECT_VOCABULARY_ROWS)!
 }
 
 // The text of every source `declared` names (its source rows and parts, and
@@ -44,27 +41,24 @@ core_guard_declared: fn() -[FS]> CoreDeclarations CoreDeclarationError! {
 core_guard_sources: fn(declared: CoreDeclarations) -[FS]> [CoreDeclarationFile] {
     ^paths: [String]{}
     loop row in declared.source_rows {
-        if !paths.contains(row.path) -> paths.push(row.path.copy())
+        if !paths.contains(row.path) { paths.push(row.path.copy()) }
     }
     loop part in declared.parts {
-        if !paths.contains(part.path) -> paths.push(part.path.copy())
+        if !paths.contains(part.path) { paths.push(part.path.copy()) }
     }
     if !paths.contains(CORE_DECLARATIONS_ENCODING_PATH) {
         paths.push(CORE_DECLARATIONS_ENCODING_PATH)
     }
-    loop path in paths -> CoreDeclarationFile{path: path.copy(), text: core_guard_files.read(path) ?? panic("{path} did not read")}
+    [loop path in paths { CoreDeclarationFile{path: path.copy(), text: core_guard_files.read(path) !! panic("{path} did not read")} }]
 }
 
 #Test("the declarations the build reads pass every check against the checkout") {
     guards_enter_root()
-    declared: core_guard_declared() ?? panic("Core.rows was refused: {err.message}")
+    declared: core_guard_declared() !! panic("Core.rows was refused: {err.message}")
     assert(!core_guard_files.exists("Compiler/JetFoundation/Source/Registry/CoreCalls.jet"), "CoreCalls.jet must stay deleted")
     assert(!core_guard_files.exists("Compiler/JetFoundation/Source/Registry/CoreCallRows.jet"), "CoreCallRows.jet must stay deleted")
     sources: core_guard_sources(declared)
     assert_eq(core_declarations_source_problems(declared, sources).join("\n"), "")
-    constants: core_decl_syntax_constants(CORE_DECLARATIONS_SYNTAX_FILES) ?? panic("the Syntax constants did not read: {err.message}")
-    assert_eq(core_decl_mem_problem(CORE_DECLARATIONS, CORE_DECLARATIONS_SYNTAX_FILES, constants) ?? panic("the core.mem tiers did not read: {err.message}"), "")
-    assert_eq(core_decl_mem_tier_problem(declared, CORE_DECLARATIONS_SYNTAX_FILES, sources) ?? panic("the core.mem tiers did not read: {err.message}"), "")
     assert_eq(core_decl_lang_type_problem(CORE_DECLARATIONS, "Effect", EFFECT_VOCABULARY_ROOTS, "the effect vocabulary's roots"), "")
     assert(core_decl_lang_type_problem(CORE_DECLARATIONS, "Effect", [String]{"Net", "Rand"}, "the effect vocabulary's roots").ends_with("; write `Effect:plain(Net|Rand)`"))
     assert(core_decl_lang_type_problem(CORE_DECLARATIONS, "SideEffect", [String]{"C"}, "the cases").contains("has no `SideEffect:plain(…)` type"))
@@ -72,12 +66,12 @@ core_guard_sources: fn(declared: CoreDeclarations) -[FS]> [CoreDeclarationFile] 
 
 #Test("Core.rows has zero dispatcher_row lines and refuses any") {
     guards_enter_root()
-    source: core_guard_files.read(CORE_DECLARATIONS_CORE_PATH) ?? panic("{CORE_DECLARATIONS_CORE_PATH} did not read")
-    parts: core_guard_files.read(CORE_DECLARATIONS_PARTS_PATH) ?? panic("{CORE_DECLARATIONS_PARTS_PATH} did not read")
+    source: core_guard_files.read(CORE_DECLARATIONS_CORE_PATH) !! panic("{CORE_DECLARATIONS_CORE_PATH} did not read")
+    parts: core_guard_files.read(CORE_DECLARATIONS_PARTS_PATH) !! panic("{CORE_DECLARATIONS_PARTS_PATH} did not read")
     ^dispatcher_lines: [String]{}
     loop line in source.lines() {
         trimmed: line.trim()
-        if trimmed.starts_with("dispatcher_row ") || trimmed == "dispatcher_row" {
+        if trimmed.starts_with("dispatcher_row ") || trimmed.copy() == "dispatcher_row" {
             dispatcher_lines.push(trimmed.copy())
         }
     }
@@ -96,7 +90,7 @@ core_guard_sources: fn(declared: CoreDeclarations) -[FS]> [CoreDeclarationFile] 
 // row's name to the plan.
 #Test("core.testing's Test has one method per jet test setting row") {
     guards_enter_root()
-    source: core_guard_files.read("Core/Testing/Testing.jet") ?? ""
+    source: core_guard_files.read("Core/Testing/Testing.jet") !! ""
     ^missing: ""
     loop row in JET_TEST_SETTINGS {
         if !source.contains("\n    {row.name}: fn(self") || !source.contains("test_setting(self, \"{row.name}\", ") {
@@ -108,14 +102,14 @@ core_guard_sources: fn(declared: CoreDeclarations) -[FS]> [CoreDeclarationFile] 
 
 #Test("an enum list carries its payloads into the Core enum payload rows") {
     guards_enter_root()
-    declared: core_guard_declared() ?? panic("Core.rows was refused: {err.message}")
+    declared: core_guard_declared() !! panic("Core.rows was refused: {err.message}")
     ^payloads: [String]{}
     loop entry in declared.modules {
-        if entry.name != "core.term" -> next
+        if entry.name != "core.term" { skip }
         loop leaf in entry.types {
-            if leaf.name != "Key" -> next
+            if leaf.name != "Key" { skip }
             loop (at, variant) in leaf.variants {
-                if leaf.payloads[at] != "" -> payloads.push("{variant}({leaf.payloads[at]})")
+                if leaf.payloads[at] != "" { payloads.push("{variant}({leaf.payloads[at]})") }
             }
         }
     }
@@ -123,8 +117,8 @@ core_guard_sources: fn(declared: CoreDeclarations) -[FS]> [CoreDeclarationFile] 
     assert_eq((core_enum_payload_variants("Key") ?? [String]{}).len(), 23)
     assert_eq((core_enum_variant_payload("DataEvent", "Bytes") ?? panic("DataEvent.Bytes has no payload row")).len(), 1)
     assert_eq((core_enum_variant_payload("Key", "Enter") ?? panic("Key.Enter has no payload row")).len(), 0)
-    source: core_guard_files.read(CORE_DECLARATIONS_CORE_PATH) ?? panic("{CORE_DECLARATIONS_CORE_PATH} did not read")
-    parts: core_guard_files.read(CORE_DECLARATIONS_PARTS_PATH) ?? panic("{CORE_DECLARATIONS_PARTS_PATH} did not read")
+    source: core_guard_files.read(CORE_DECLARATIONS_CORE_PATH) !! panic("{CORE_DECLARATIONS_CORE_PATH} did not read")
+    parts: core_guard_files.read(CORE_DECLARATIONS_PARTS_PATH) !! panic("{CORE_DECLARATIONS_PARTS_PATH} did not read")
     qualified: source.replace("|F(Int)|", "|F(term.Int)|")
     if core_declarations_read(qualified, parts, CORE_DECLARATIONS_SYNTAX_FILES, CORE_DECLARATIONS_RUNTIME_FILES, EFFECT_VOCABULARY_ROWS) == {
         .Ok(_) -> { panic("a qualified payload in a Core.rows list was read") }
@@ -134,31 +128,14 @@ core_guard_sources: fn(declared: CoreDeclarations) -[FS]> [CoreDeclarationFile] 
     }
 }
 
-#Test("a core.mem item whose declaration disagrees with its gate tier is named") {
-    guards_enter_root()
-    declared: core_guard_declared() ?? panic("Core.rows was refused: {err.message}")
-    // `from_addr` is tiered Audit but declared plain; `stream_store` is
-    // tiered Import but declared `#Unsafe`.
-    drifted: [CoreDeclarationFile]{
-        CoreDeclarationFile{
-            path: "Core/Mem/Mem.jet",
-            text: "from_addr: fn<T>(addr: Int) -> *T Never!\n#Unsafe(\"a reason\") stream_store: fn<T>(dst: ^T, value: T) Never!\n",
-        },
-    }
-    problem: core_decl_mem_tier_problem(declared, CORE_DECLARATIONS_SYNTAX_FILES, drifted) ?? panic("the core.mem tiers did not read: {err.message}")
-    assert(problem.contains("not tiered Audit=stream_store"))
-    assert(problem.contains(",from_addr,"))
-    assert(!problem.contains("address_of"))
-}
-
 #Test("every Compiler/JetBackend/Source/*ABI.jet is generated from the Core declarations") {
     guards_enter_root()
-    entries: core_guard_files.list_dir("Compiler/JetBackend/Source") ?? panic("list Compiler/JetBackend/Source: {err}")
+    entries: core_guard_files.list_dir("Compiler/JetBackend/Source") !! panic("list Compiler/JetBackend/Source: {err}")
     ^generated: [String]{}
     ^hand: [String]{}
     loop entry in entries {
-        if !entry.name.ends_with("ABI.jet") -> next
-        text: core_guard_files.read(entry.path) ?? panic("{entry.path} did not read")
+        if !entry.name.ends_with("ABI.jet") { skip }
+        text: core_guard_files.read(entry.path) !! panic("{entry.path} did not read")
         if text.starts_with("// Generated by Tools/Agent/") {
             generated.push(entry.name.copy())
         } else {
@@ -172,7 +149,7 @@ core_guard_sources: fn(declared: CoreDeclarations) -[FS]> [CoreDeclarationFile] 
 
 #Test("core.time Civil and Period checked methods keep one Core method identity") {
     guards_enter_root()
-    time_src: core_guard_files.read("Core/Time/Time.jet") ?? panic("Core/Time/Time.jet did not read")
+    time_src: core_guard_files.read("Core/Time/Time.jet") !! panic("Core/Time/Time.jet did not read")
     // Each checked Civil/Period method has one body in Core/Time/Time.jet.
     required: [String]{
         "LocalDate: struct {{",
@@ -180,10 +157,10 @@ core_guard_sources: fn(declared: CoreDeclarations) -[FS]> [CoreDeclarationFile] 
         "DateTime: struct {{",
         "ZonedDateTime: struct {{",
         "Period: struct {{",
-        "    add_period: fn(self, value: Period) -> LocalDate Never! {{",
-        "    add_period: fn(self, value: Period) -> DateTime Never! {{",
-        "    add_period: fn(self, value: Period) -> ZonedDateTime Never! {{",
-        "    total_in: fn(self, unit: String, anchor: DateTime | LocalDate) -> Float Never! {{",
+        "    add_period: fn(self, value: Period) -> LocalDate {{",
+        "    add_period: fn(self, value: Period) -> DateTime {{",
+        "    add_period: fn(self, value: Period) -> ZonedDateTime {{",
+        "    total_in: fn(self, unit: String, anchor: DateTime | LocalDate) -> Float {{",
     }
     loop needle in required {
         assert(time_src.contains(needle), "Core/Time/Time.jet missing canonical Civil/Period declaration: {needle}")
@@ -192,15 +169,24 @@ core_guard_sources: fn(declared: CoreDeclarations) -[FS]> [CoreDeclarationFile] 
     forbid: [String]{"JetDate.", "JetDateTime.", "JetPeriod.", "JetLocalTime.", "JetZonedDateTime."}
     for_dirs: [String]{"Compiler/JetSema/Source", "Compiler/JetIR/Source"}
     loop dir in for_dirs {
-        entries: core_guard_files.walk_files(dir) ?? panic("walk {dir}: {err}")
+        entries: core_guard_files.walk_files(dir) !! panic("walk {dir}: {err}")
         loop raw in entries {
-            entry: raw ?? next
-            if !entry.path.ends_with(".jet") || entry.path.ends_with("RuntimeRoutes.jet") -> next
-            text: core_guard_files.read(entry.path) ?? next
+            entry: raw !! skip
+            if !entry.path.ends_with(".jet") || entry.path.ends_with("RuntimeRoutes.jet") { skip }
+            text: core_guard_files.read(entry.path) !! skip
             loop sym in forbid {
                 assert(!text.contains(sym), "duplicate Civil/Period lowering identity `{sym}` in {entry.path}")
             }
         }
     }
+}
+
+#Test("core-library.md documented public Core signatures match live Core declarations") {
+    guards_enter_root()
+    doc: core_guard_files.read("Docs/Spec/Reference/core-library.md") !! panic("Docs/Spec/Reference/core-library.md did not read")
+    assert_eq(core_doc_sig_problems(doc).join("\n"), "")
+    drifted: doc.replace("and returns\n  `R Refused<Q>!`", "and returns\n  `R ServiceError!`")
+    assert(drifted != doc, "negative fixture must mutate endpoint.call return signature")
+    assert(core_doc_sig_problems(drifted).join("\n").contains("endpoint.call"))
 }
 

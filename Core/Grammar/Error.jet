@@ -20,7 +20,8 @@ TextSpot: struct {
 }
 
 /// Why a generated parser refused its input, or why `print` refused a value.
-/// Shown as `3:14: expected "]", found end of line`.
+/// Its `Debug` text reads `grammar error at 3:14 (offset 40): expected "]",
+/// found end of line`.
 #Error
 GrammarError: struct {
     line: Int,
@@ -30,8 +31,12 @@ GrammarError: struct {
     found: String,
 
     impl Display {
-        display: fn(self) -> String {
-            "{self.line}:{self.column}: {grammar_error_text(self.expected, self.found)}"
+        display: fn(self) -> String { "Input did not match expected grammar." }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            "grammar error at {self.line}:{self.column} (offset {self.offset}): {grammar_error_text(self.expected, self.found)}"
         }
     }
 }
@@ -39,16 +44,16 @@ GrammarError: struct {
 /// The text after `line:column: ` in a shown `GrammarError`: `expected "]",
 /// found end of line`, `expected NAME or "*", found ","`, or `unexpected ","`
 /// when nothing in particular was expected.
-grammar_error_text: fn(expected: [String], found: String) -> String Never! {
-    if expected.len() == 0 -> return "unexpected {found}"
+grammar_error_text: fn(expected: [String], found: String) -> String {
+    if expected.len() == 0 { return "unexpected {found}" }
     "expected {expected_list(expected)}, found {found}"
 }
 
 /// `a`, `a or b`, `a, b or c`.
-expected_list: fn(items: [String]) -> String Never! {
+expected_list: fn(items: [String]) -> String {
     ^out: ""
     loop (index, item) in items {
-        if index == 0 -> out = item.copy() else if index == items.len() - 1 {
+        if index == 0 { out = item.copy() } else if index == items.len() - 1 {
             out = "{out} or {item}"
         } else { out = "{out}, {item}" }
     }
@@ -57,8 +62,8 @@ expected_list: fn(items: [String]) -> String Never! {
 
 /// How an error shows a literal, or text the parser found: in double
 /// quotes, or single quotes when it holds a double quote.
-literal_name: fn(text: String) -> String Never! {
-    if text.contains("\"") -> return "'{text}'"
+literal_name: fn(text: String) -> String {
+    if text.contains("\"") { return "'{text}'" }
     "\"{text}\""
 }
 
@@ -70,9 +75,9 @@ TextPlace: struct {
 
 /// The place of byte `offset` in `text`. A line ends after `\n`; an offset
 /// past the end is the place after the last character.
-text_place: fn(text: String, offset: Int) -> TextPlace Never! {
+text_place: fn(text: String, offset: Int) -> TextPlace {
     bytes: text.bytes()
-    stop: if offset > bytes.len() -> bytes.len() else -> offset
+    stop: if offset > bytes.len() { bytes.len() } else { offset }
     ^line: 1
     ^column: 1
     ^i: 0
@@ -92,9 +97,9 @@ text_place: fn(text: String, offset: Int) -> TextPlace Never! {
 }
 
 /// A `GrammarError` at byte `offset` of `text`.
-grammar_error_at: fn(text: String, offset: Int, expected: [String], found: String) -> GrammarError Never! {
+grammar_error_at: fn(text: String, offset: Int, expected: [String], found: String) -> GrammarError {
     place: text_place(text, offset)
-    GrammarError{line: place.line, column: place.column, offset: offset, expected: expected, found: found}
+    GrammarError{line: place.line, column: place.column, offset: offset, expected: expected.copy(), found: found.copy()}
 }
 
 /// What is wrong with a grammar literal. Each kind is one registered
@@ -122,13 +127,20 @@ GrammarFault: struct {
     fix: String,
 
     impl Display {
-        display: fn(self) -> String { self.message.copy() }
+        display: fn(self) -> String { "Invalid grammar definition." }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self.fix != "" { return "grammar fault [{self.kind:Debug}] at {self.at:Debug}: {self.message} (fix: {self.fix})" }
+            "grammar fault [{self.kind:Debug}] at {self.at:Debug}: {self.message}"
+        }
     }
 }
 
 /// A fault in the first (only) part of a grammar literal.
-grammar_fault: fn(kind: GrammarFaultKind, offset: Int, message: String, fix: String) -> GrammarFault Never! {
-    GrammarFault{kind: kind, at: TextSpot{part: 0, offset: offset}, message: message, fix: fix}
+grammar_fault: fn(kind: GrammarFaultKind, offset: Int, message: String, fix: String) -> GrammarFault {
+    GrammarFault{kind: kind, at: TextSpot{part: 0, offset: offset}, message: message.copy(), fix: fix.copy()}
 }
 
 /// Every fault a grammar literal has, in the order they point at: build it
@@ -138,25 +150,29 @@ GrammarFaults: struct {
     faults: [GrammarFault],
 
     impl Display {
-        display: fn(self) -> String { grammar_faults_text(self.faults) }
+        display: fn(self) -> String { "Invalid grammar definition." }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "grammar faults ({self.faults.len()}): {grammar_faults_text(self.faults)}" }
     }
 }
 
-grammar_faults_text: fn(faults: [GrammarFault]) -> String Never! {
+priv grammar_faults_text: fn(faults: [GrammarFault]) -> String {
     ^out: [String]{}
-    loop fault in faults -> out.push(fault.message.copy())
+    loop fault in faults { out.push(fault.message.copy()) }
     out.join("\n")
 }
 
 /// The faults, ordered by the spot they point at.
-grammar_faults: fn(faults: [GrammarFault]) -> GrammarFaults Never! {
+grammar_faults: fn(faults: [GrammarFault]) -> GrammarFaults {
     ^sorted: faults.copy()
     ^i: 1
     loop i < sorted.len() {
         ^k: i
         loop k > 0 && fault_after(sorted[k - 1], sorted[k]) {
-            held: sorted[k - 1]
-            sorted[k - 1] = sorted[k]
+            held: sorted[k - 1].copy()
+            sorted[k - 1] = sorted[k].copy()
             sorted[k] = held
             k -= 1
         }
@@ -165,8 +181,8 @@ grammar_faults: fn(faults: [GrammarFault]) -> GrammarFaults Never! {
     GrammarFaults{faults: sorted}
 }
 
-fault_after: fn(a: GrammarFault, b: GrammarFault) -> Bool Never! {
-    if a.at.part != b.at.part -> return a.at.part > b.at.part
+priv fault_after: fn(a: GrammarFault, b: GrammarFault) -> Bool {
+    if a.at.part != b.at.part { return a.at.part > b.at.part }
     a.at.offset > b.at.offset
 }
 
@@ -187,7 +203,7 @@ GrammarReport: enum {
     Unprintable(UnprintableFault),
 
     /// The fault this reports.
-    fault: fn(self) -> GrammarFault Never! {
+    fault: fn(self) -> GrammarFault {
         if self == {
             .Notation(found) -> reported_fault(.Notation, found.at, found.message, found.remedy)
             .UndefinedRule(found) -> reported_fault(.UndefinedRule, found.at, found.message, found.remedy)
@@ -201,14 +217,22 @@ GrammarReport: enum {
             .Unprintable(found) -> reported_fault(.Unprintable, found.at, found.message, found.remedy)
         }
     }
+
+    impl Display {
+        display: fn(self) -> String { "Invalid grammar definition." }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { self.fault().debug() }
+    }
 }
 
-priv reported_fault: fn(kind: GrammarFaultKind, at: TextSpot, message: String, remedy: String) -> GrammarFault Never! {
+priv reported_fault: fn(kind: GrammarFaultKind, at: TextSpot, message: String, remedy: String) -> GrammarFault {
     GrammarFault{kind: kind, at: TextSpot{part: at.part, offset: at.offset}, message: message.copy(), fix: remedy.copy()}
 }
 
 /// The report of `fault`, under its kind's code.
-grammar_report: fn(fault: GrammarFault) -> GrammarReport Never! {
+grammar_report: fn(fault: GrammarFault) -> GrammarReport {
     at: TextSpot{part: fault.at.part, offset: fault.at.offset}
     message: fault.message.copy()
     remedy: fault.fix.copy()
@@ -223,6 +247,23 @@ grammar_report: fn(fault: GrammarFault) -> GrammarReport Never! {
         .TokenClash -> GrammarReport.TokenClash(TokenClashFault{at: at, message: message, remedy: remedy})
         .FieldShape -> GrammarReport.FieldShape(FieldShapeFault{at: at, message: message, remedy: remedy})
         .Unprintable -> GrammarReport.Unprintable(UnprintableFault{at: at, message: message, remedy: remedy})
+    }
+}
+
+/// The registered code a fault of `kind` reports under: the `code` of its
+/// kind's fault type below.
+grammar_fault_code: fn(kind: GrammarFaultKind) -> String {
+    if kind == {
+        .Notation -> "E2716"
+        .UndefinedRule -> "E2717"
+        .StartRule -> "E2718"
+        .LeftRecursive -> "E2719"
+        .Ambiguous -> "E2720"
+        .TooComplex -> "E2721"
+        .EmptyRepeat -> "E2722"
+        .TokenClash -> "E2723"
+        .FieldShape -> "E2724"
+        .Unprintable -> "E2725"
     }
 }
 

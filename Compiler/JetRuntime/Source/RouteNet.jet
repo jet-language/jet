@@ -42,16 +42,17 @@ NET_UDP_PACKET_BYTES: I64{96}
     net_word(value, I64{24})
 }
 
-// The peer host is derived, not stored: a fresh String of the IP (an IPv6
-// scope as `%N`, no brackets), the form net.socket_addr(host, port) parses.
-#Export(c) jet_rt_handle_field_jet_udp_packet_host: fn(value: I64) -> I64 {
+// The peer host is derived, not stored: a fresh String value at `out` of the
+// IP (an IPv6 scope as `%N`, no brackets), the form net.socket_addr(host,
+// port) parses.
+#Export(c) jet_rt_handle_field_jet_udp_packet_host: fn(value: I64, out: I64) {
     text: jet_rt_string_builder_new()
     ip_show_into(text, value)
     if (net_word(value, I64{0}) == I64{6} && net_word(value, I64{40}) != I64{0}) {
         jet_rt_string_builder_push(text, rt_static_text("%"))
         rt_text_push_number(text, net_word(value, I64{40}))
     }
-    jet_rt_string_builder_finish(text)
+    jet_rt_string_builder_finish_into(out, text)
 }
 
 #Export(c) jet_net_raw_udp_packet_addr: fn(packet: I64) -> I64 { net_copy(packet, I64{56}) }
@@ -61,16 +62,16 @@ NET_UDP_PACKET_BYTES: I64{96}
 // min(n, cap) bytes, truncated when n > cap.
 net_udp_receive: fn(value: I64, limit: I64, positive: Bool, ceiling: I64, explicit: Bool, deadline: I64, output: I64, error: I64) -> I64 {
     operation: rt_static_text("udp receive")
-    if !net_udp_open(value, operation, error) -> return I64{0}
+    if !net_udp_open(value, operation, error) { return I64{0} }
     native: jet_int_owned_to_i64(limit)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if (positive && native <= I64{0}) {
-        return net_route_fail_take(NET_ERROR_INVALID_INPUT, operation, I64{0}, jet_rt_string_clone(rt_static_text("udp receive limit must be positive")), I64{0}, error)
+        return net_route_fail(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_static_text("udp receive limit must be positive"), I64{0}, error)
     }
     if (!positive && native < I64{0}) {
-        return net_route_fail_take(NET_ERROR_INVALID_INPUT, operation, I64{0}, jet_rt_string_clone(rt_static_text("udp receive limit must be non-negative")), I64{0}, error)
+        return net_route_fail(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_static_text("udp receive limit must be non-negative"), I64{0}, error)
     }
-    cap: if (native < ceiling) -> native else -> ceiling
+    cap: if (native < ceiling) { native } else { ceiling }
     scratch: jet_rt_alloc(I64{48}, I64{8})
     if !net_udp_deadline_enter(value, explicit, deadline, operation, wrapping(scratch + I64{32}), error) {
         jet_rt_free(scratch, I64{48}, I64{8})
@@ -84,10 +85,10 @@ net_udp_receive: fn(value: I64, limit: I64, positive: Bool, ceiling: I64, explic
         ^received: jet_socket_receive_from_raw(jet_udp_socket_fd_raw(value), buffer, I64{65535}, packet, scratch)
         if (received >= I64{0}) {
             if (received > I64{65535}) { received = I64{65535} }
-            kept: if (received < cap) -> received else -> cap
-            data: if (kept == I64{0}) -> I64{0} else -> jet_rt_alloc(kept * RT_HOST_U8_STRIDE, I64{8})
+            kept: if (received < cap) { received } else { cap }
+            data: if (kept == I64{0}) { I64{0} } else { jet_rt_alloc(kept * RT_HOST_U8_STRIDE, I64{8}) }
             if (kept != I64{0}) { rt_text_bytes_copy(data, buffer, kept * RT_HOST_U8_STRIDE) }
-            net_put(packet, I64{56}, if (received > cap) -> I64{1} else -> I64{0})
+            net_put(packet, I64{56}, if (received > cap) { I64{1} } else { I64{0} })
             net_put(packet, I64{64}, kept)
             net_put(packet, I64{72}, kept)
             net_put(packet, I64{80}, data)
@@ -98,7 +99,7 @@ net_udp_receive: fn(value: I64, limit: I64, positive: Bool, ceiling: I64, explic
         }
         code: net_word(scratch, I64{8})
         if (code == I64{11} || code == I64{4}) {
-            if !net_udp_wait(jet_udp_socket_fd_raw(value), true, operation, scratch, error) -> break
+            if !net_udp_wait(jet_udp_socket_fd_raw(value), true, operation, scratch, error) { break }
         } else {
             ^_: net_route_errno(operation, I64{0}, code, error)
             break

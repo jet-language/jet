@@ -18,7 +18,7 @@ ignore_matcher_alloc: fn(count: I64) -> I64 {
     matcher: jet_rt_alloc(I64{24}, I64{8})
     rt_text_store(matcher, I64{1})
     rt_text_store(wrapping(matcher + I64{8}), count)
-    rt_text_store(wrapping(matcher + I64{16}), if (count == I64{0}) -> I64{0} else -> jet_rt_alloc(count * I64{8}, I64{8}))
+    rt_text_store(wrapping(matcher + I64{16}), if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * I64{8}, I64{8}) })
     matcher
 }
 
@@ -61,10 +61,10 @@ ignore_matcher_drop: fn(matcher: I64) {
 }
 
 // Number of backslashes immediately before byte `index`.
-ignore_backslashes_before: fn(data: I64, index: I64) -> I64 {
+ignore_backslashes_before: fn(data_value: I64, index: I64) -> I64 {
     ^count: I64{0}
     ^at: index
-    loop at > (I64{0}) && rt_text_byte(wrapping(wrapping(data + at) - I64{1})) == (I64{92}) {
+    loop at > (I64{0}) && rt_text_byte(wrapping(wrapping(data_value + at) - I64{1})) == (I64{92}) {
         count += I64{1}
         at -= I64{1}
     }
@@ -72,30 +72,30 @@ ignore_backslashes_before: fn(data: I64, index: I64) -> I64 {
 }
 
 // JetFsIgnoreRule.parse on one `lines()` item; 0 for no rule.
-ignore_rule_parse: fn(data: I64, length: I64, base: I64) -> I64 {
+ignore_rule_parse: fn(data_value: I64, length: I64, base: I64) -> I64 {
     ^end: length
-    if (end > I64{0} && rt_text_byte(wrapping(wrapping(data + end) - I64{1})) == I64{13}) {
+    if (end > I64{0} && rt_text_byte(wrapping(wrapping(data_value + end) - I64{1})) == I64{13}) {
         end -= I64{1}
     }
     // trim_unescaped_trailing_spaces
-    loop end > (I64{0}) && rt_text_byte(wrapping(wrapping(data + end) - I64{1})) == (I64{32}) {
-        if (ignore_backslashes_before(data, end - I64{1}) & I64{1} != I64{0}) { break }
+    loop end > (I64{0}) && rt_text_byte(wrapping(wrapping(data_value + end) - I64{1})) == (I64{32}) {
+        if (ignore_backslashes_before(data_value, end - I64{1}) & I64{1} != I64{0}) { break }
         end -= I64{1}
     }
-    if (end == I64{0} || rt_text_byte(data) == I64{35}) { return I64{0} }
+    if (end == I64{0} || rt_text_byte(data_value) == I64{35}) { return I64{0} }
     ^start: I64{0}
     ^flags: I64{0}
-    if (rt_text_byte(data) == I64{33}) {
+    if (rt_text_byte(data_value) == I64{33}) {
         flags |= IGNORE_NEGATED
         start = I64{1}
     }
     if (start == end) { return I64{0} }
     // ends_with_unescaped('/')
-    if (rt_text_byte(wrapping(wrapping(data + end) - I64{1})) == I64{47} && (ignore_backslashes_before(wrapping(data + start), end - I64{1} - start) & I64{1}) == I64{0}) {
+    if (rt_text_byte(wrapping(wrapping(data_value + end) - I64{1})) == I64{47} && (ignore_backslashes_before(wrapping(data_value + start), end - I64{1} - start) & I64{1}) == I64{0}) {
         flags |= IGNORE_DIRECTORY_ONLY
         end -= I64{1}
     }
-    if (start < end && rt_text_byte(wrapping(data + start)) == I64{47}) {
+    if (start < end && rt_text_byte(wrapping(data_value + start)) == I64{47}) {
         flags |= IGNORE_ANCHORED
         start += I64{1}
     }
@@ -104,8 +104,8 @@ ignore_rule_parse: fn(data: I64, length: I64, base: I64) -> I64 {
     ^escaped: false
     ^at: start
     loop at < end {
-        byte: rt_text_byte(wrapping(data + at))
-        if escaped -> escaped = false else if (byte == I64{92}) { escaped = true } else if (byte == I64{47}) {
+        byte: rt_text_byte(wrapping(data_value + at))
+        if escaped { escaped = false } else if (byte == I64{92}) { escaped = true } else if (byte == I64{47}) {
             flags |= IGNORE_HAS_SEPARATOR
             break
         }
@@ -124,7 +124,7 @@ ignore_rule_parse: fn(data: I64, length: I64, base: I64) -> I64 {
     rule: jet_rt_alloc(I64{32}, I64{8})
     rt_text_store(rule, I64{1})
     rt_text_store(wrapping(rule + I64{8}), rt_text_copy(wrapping(base_data + base_start), base_end - base_start))
-    rt_text_store(wrapping(rule + I64{16}), rt_text_copy(wrapping(data + start), end - start))
+    rt_text_store(wrapping(rule + I64{16}), rt_text_copy(wrapping(data_value + start), end - start))
     rt_text_store(wrapping(rule + I64{24}), flags)
     rule
 }
@@ -141,18 +141,18 @@ ignore_matcher_extend: fn(matcher: I64, base: I64, text: I64) -> I64 {
         files_words_push(rules, rule)
         at += I64{1}
     }
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     length: rt_text_len(text)
     ^start: I64{0}
     loop start < length {
         ^end: start
-        loop end < length && rt_text_byte(wrapping(data + end)) != (I64{10}) -> end += I64{1}
+        loop end < length && rt_text_byte(wrapping(data_value + end)) != (I64{10}) { end += I64{1} }
         ^line_end: end
         // lines(): "\r\n" drops the '\r'; an unterminated last line keeps it.
-        if (end < length && line_end > start && rt_text_byte(wrapping(wrapping(data + line_end) - I64{1})) == I64{13}) {
+        if (end < length && line_end > start && rt_text_byte(wrapping(wrapping(data_value + line_end) - I64{1})) == I64{13}) {
             line_end -= I64{1}
         }
-        rule: ignore_rule_parse(wrapping(data + start), line_end - start, base)
+        rule: ignore_rule_parse(wrapping(data_value + start), line_end - start, base)
         if (rule != I64{0}) { files_words_push(rules, rule) }
         start = end + I64{1}
     }
@@ -168,11 +168,11 @@ ignore_matcher_extend: fn(matcher: I64, base: I64, text: I64) -> I64 {
 }
 
 // Decode valid UTF-8 bytes into one scalar word per char.
-ignore_scalars: fn(data: I64, length: I64) -> I64 {
+ignore_scalars: fn(data_value: I64, length: I64) -> I64 {
     words: files_words_new()
     ^at: I64{0}
     loop at < length {
-        scalar: trap_scalar(wrapping(data + at))
+        scalar: trap_scalar(wrapping(data_value + at))
         files_words_push(words, scalar.code)
         at += scalar.width
     }
@@ -187,7 +187,7 @@ ignore_bracket: fn(pattern: I64, count: I64, start: I64, text: I64) -> I64 {
         first: rt_text_word(wrapping(pattern + index * I64{8}))
         negated = first == I64{33} || first == I64{94}
     }
-    if negated -> index += I64{1}
+    if negated { index += I64{1} }
     ^matched: false
     ^has_item: false
     loop index < count && rt_text_word(wrapping(pattern + index * I64{8})) != (I64{93}) {
@@ -208,8 +208,8 @@ ignore_bracket: fn(pattern: I64, count: I64, start: I64, text: I64) -> I64 {
         } else if (text >= I64{0} && first == text) { matched = true }
     }
     if (index >= count || !has_item) { return I64{-1} }
-    result: if negated -> !matched else -> matched
-    (index + I64{1}) * I64{2} + (if result -> I64{1} else -> I64{0})
+    result: if negated { !matched } else { matched }
+    (index + I64{1}) * I64{2} + (if result { I64{1} } else { I64{0} })
 }
 
 // glob_component_matches over scalars: memo[p][t] filled from the end, the same
@@ -229,7 +229,7 @@ ignore_component_matches: fn(pattern_data: I64, pattern_length: I64, text_data: 
         ^ti: total
         loop ti >= (I64{0}) {
             present: ti < total
-            scalar: if present -> rt_text_word(wrapping(text + ti * I64{8})) else -> I64{-1}
+            scalar: if present { rt_text_word(wrapping(text + ti * I64{8})) } else { I64{-1} }
             ^result: false
             if (pi == count) { result = ti == total } else {
                 wanted: rt_text_word(wrapping(pattern + pi * I64{8}))
@@ -260,7 +260,7 @@ ignore_component_matches: fn(pattern_data: I64, pattern_length: I64, text_data: 
                     }
                 }
             }
-            rt_text_put(wrapping(wrapping(memo + pi * width) + ti), if result -> I64{1} else -> I64{0})
+            rt_text_put(wrapping(wrapping(memo + pi * width) + ti), if result { I64{1} } else { I64{0} })
             ti -= I64{1}
         }
         pi -= I64{1}
@@ -273,12 +273,12 @@ ignore_component_matches: fn(pattern_data: I64, pattern_length: I64, text_data: 
 }
 
 // split_components: (start, end) word pairs of the non-empty '/' parts.
-ignore_parts: fn(data: I64, length: I64) -> I64 {
+ignore_parts: fn(data_value: I64, length: I64) -> I64 {
     parts: files_words_new()
     ^at: I64{0}
     loop at < length {
         ^end: at
-        loop end < length && rt_text_byte(wrapping(data + end)) != (I64{47}) -> end += I64{1}
+        loop end < length && rt_text_byte(wrapping(data_value + end)) != (I64{47}) { end += I64{1} }
         if (end > at) {
             files_words_push(parts, at)
             files_words_push(parts, end)
@@ -328,7 +328,7 @@ ignore_path_matches: fn(pattern: I64, pattern_parts: I64, limit: I64, path: I64,
                     result = ignore_component_matches(wrapping(pattern + start), end - start, wrapping(path + part_start), ignore_part_end(path_parts, ti) - part_start)
                 }
             }
-            rt_text_put(wrapping(wrapping(memo + pi * width) + ti), if result -> I64{1} else -> I64{0})
+            rt_text_put(wrapping(wrapping(memo + pi * width) + ti), if result { I64{1} } else { I64{0} })
             ti -= I64{1}
         }
         pi -= I64{1}
@@ -397,7 +397,7 @@ ignore_matcher_ignored: fn(matcher: I64, relative: I64, is_dir: Bool) -> Bool {
     ^at: I64{0}
     loop at < length {
         byte: rt_text_byte(wrapping(rt_text_data(relative) + at))
-        rt_text_put(wrapping(replaced + at), if (byte == I64{92}) -> I64{47} else -> byte)
+        rt_text_put(wrapping(replaced + at), if (byte == I64{92}) { I64{47} } else { byte })
         at += I64{1}
     }
     parts: ignore_parts(replaced, length)
@@ -420,7 +420,7 @@ ignore_matcher_ignored: fn(matcher: I64, relative: I64, is_dir: Bool) -> Bool {
             index += I64{1}
         }
         jet_rt_free(prefix, length + I64{1}, I64{1})
-        if !result -> result = ignore_rules_answer(matcher, replaced, length, is_dir)
+        if !result { result = ignore_rules_answer(matcher, replaced, length, is_dir) }
     }
     files_words_free(parts)
     jet_rt_free(replaced, length + I64{1}, I64{1})

@@ -16,8 +16,8 @@ use {
 // UTF-8 byte length is `count_bytes()` (or `text.byte_count`).
 len: fn(receiver: String) -> Int { receiver.chars().len() }
 
-// Unicode 17 case mapping (jet_unicode_lower/upper,
-// jet_text_casefold/title/capitalize/swapcase).
+// Unicode 17 case mapping (jet_unicode_lower_into/upper_into,
+// jet_text_casefold_into/title_into/capitalize_into/swapcase_into).
 lower: fn(receiver: String) -> String { string_unicode.lower(receiver) }
 
 to_lower: fn(receiver: String) -> String { string_unicode.lower(receiver) }
@@ -90,7 +90,7 @@ isascii: fn(receiver: String) -> Bool { ascii_only(receiver) }
 
 ascii_only: fn(text: String) -> Bool {
     loop b in string_unicode.utf8_bytes(text) {
-        if b > (U8{127}) -> return false
+        if b > (U8{127}) { return false }
     }
     true
 }
@@ -102,60 +102,58 @@ isdigit: fn(receiver: String) -> Bool { ascii_digits(receiver) }
 
 ascii_digits: fn(text: String) -> Bool {
     raw: string_unicode.utf8_bytes(text)
-    if raw.len() == 0 -> return false
+    if raw.len() == 0 { return false }
     loop b in raw {
-        if b < (U8{48}) || b > (U8{57}) -> return false
+        if b < (U8{48}) || b > (U8{57}) { return false }
     }
     true
 }
 
-// UTF-8 byte offset, -1 when absent; an empty needle matches at 0 (find) or at
-// the byte length (rfind).
-find: fn(receiver: String, needle: String) -> Int {
+// UTF-8 byte offset, None when absent; an empty needle matches at 0 (find) or
+// at the byte length (rfind).
+find: fn(receiver: String, needle: String) -> Int? {
     byte_find(string_unicode.utf8_bytes(receiver), string_unicode.utf8_bytes(needle), false)
 }
 
-rfind: fn(receiver: String, needle: String) -> Int {
+rfind: fn(receiver: String, needle: String) -> Int? {
     byte_find(string_unicode.utf8_bytes(receiver), string_unicode.utf8_bytes(needle), true)
 }
 
-byte_find: fn(raw: [U8], needle: [U8], last: Bool) -> Int {
-    if needle.len() > raw.len() -> return -1
+byte_find: fn(raw: [U8], needle: [U8], last: Bool) -> Int? {
+    if needle.len() > raw.len() { return None }
     span: raw.len() - needle.len()
     loop k in 0..<(span + 1) {
-        at: if last -> span - k else -> k
-        if bytes_match_at(raw, at, needle) -> return at
+        at: if last { span - k } else { k }
+        if bytes_match_at(raw, at, needle) { return at }
     }
-    -1
+    None
 }
 
 bytes_match_at: fn(raw: [U8], at: Int, needle: [U8]) -> Bool {
     loop j in 0..<needle.len() {
-        if raw[at + j] != needle[j] -> return false
+        if raw[at + j] != needle[j] { return false }
     }
     true
 }
 
 byte_text: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
-    loop i in start..<end -> out.push(raw[i])
-    String.from_bytes(out) ?? panic("a split at a matched UTF-8 needle stays on scalar boundaries")
+    loop i in start..<end { out.push(raw[i]) }
+    String.from_bytes(out) !! panic("a split at a matched UTF-8 needle stays on scalar boundaries")
 }
 
 // Split around the first/last `sep`; absent -> (text, "", "") / ("", "", text).
 partition: fn(receiver: String, sep: String) -> {head: String, sep: String, tail: String} {
     raw: string_unicode.utf8_bytes(receiver)
     needle: string_unicode.utf8_bytes(sep)
-    at: byte_find(raw, needle, false)
-    if at < 0 -> return {head: receiver.copy(), sep: "", tail: ""}
+    at: byte_find(raw, needle, false) ?? return {head: receiver.copy(), sep: "", tail: ""}
     {head: byte_text(raw, 0, at), sep: sep.copy(), tail: byte_text(raw, at + needle.len(), raw.len())}
 }
 
 rpartition: fn(receiver: String, sep: String) -> {head: String, sep: String, tail: String} {
     raw: string_unicode.utf8_bytes(receiver)
     needle: string_unicode.utf8_bytes(sep)
-    at: byte_find(raw, needle, true)
-    if at < 0 -> return {head: "", sep: "", tail: receiver.copy()}
+    at: byte_find(raw, needle, true) ?? return {head: "", sep: "", tail: receiver.copy()}
     {head: byte_text(raw, 0, at), sep: sep.copy(), tail: byte_text(raw, at + needle.len(), raw.len())}
 }
 
@@ -177,12 +175,12 @@ remove_suffix: fn(receiver: String, suffix: String) -> String {
 strip_affix: fn(text: String, affix: String, front: Bool) -> String {
     raw: string_unicode.utf8_bytes(text)
     cut: string_unicode.utf8_bytes(affix)
-    if cut.len() > raw.len() -> return text.copy()
-    base: if front -> 0 else -> raw.len() - cut.len()
+    if cut.len() > raw.len() { return text.copy() }
+    base: if front { 0 } else { raw.len() - cut.len() }
     loop j in 0..<cut.len() {
-        if raw[base + j] != cut[j] -> return text.copy()
+        if raw[base + j] != cut[j] { return text.copy() }
     }
-    if front -> return byte_text(raw, cut.len(), raw.len())
+    if front { return byte_text(raw, cut.len(), raw.len()) }
     byte_text(raw, 0, raw.len() - cut.len())
 }
 
@@ -190,7 +188,7 @@ strip_affix: fn(text: String, affix: String, front: Bool) -> String {
 // multiple of tabsize, and tabsize <= 0 drops tabs.
 expandtabs: fn(receiver: String, tabsize: Int) -> String {
     raw: string_unicode.utf8_bytes(receiver)
-    width: if tabsize < 0 -> 0 else -> tabsize
+    width: if tabsize < 0 { 0 } else { tabsize }
     ^out: [U8]{}
     ^column: 0
     ^at: 0
@@ -200,16 +198,16 @@ expandtabs: fn(receiver: String, tabsize: Int) -> String {
         if b == (U8{9}) {
             if width > 0 {
                 spaces: width - (column %% width)
-                loop _ in 0..<spaces -> out.push(U8{32})
+                loop _ in 0..<spaces { out.push(U8{32}) }
                 column += spaces
             }
         } else {
-            loop i in at..<(at + step) -> out.push(raw[i])
-            if b == (U8{10}) || b == (U8{13}) -> column = 0 else -> column += 1
+            loop i in at..<(at + step) { out.push(raw[i]) }
+            if b == (U8{10}) || b == (U8{13}) { column = 0 } else { column += 1 }
         }
         at += step
     }
-    String.from_bytes(out) ?? panic("tab expansion keeps whole UTF-8 scalars")
+    String.from_bytes(out) !! panic("tab expansion keeps whole UTF-8 scalars")
 }
 
 // Unicode 17.0.0 canonical composition (NFC).
@@ -243,13 +241,13 @@ compare: fn(receiver: String, other: String) -> Int {
     a: string_unicode.utf8_bytes(receiver)
     b: string_unicode.utf8_bytes(other)
     ^n: a.len()
-    if b.len() < n -> n = b.len()
+    if b.len() < n { n = b.len() }
     loop i in 0..<n {
-        if a[i] < b[i] -> return -1
-        if a[i] > b[i] -> return 1
+        if a[i] < b[i] { return -1 }
+        if a[i] > b[i] { return 1 }
     }
-    if a.len() < b.len() -> return -1
-    if a.len() > b.len() -> return 1
+    if a.len() < b.len() { return -1 }
+    if a.len() > b.len() { return 1 }
     0
 }
 
@@ -260,11 +258,11 @@ reverse: fn(receiver: String) -> String {
     ^end: raw.len()
     loop end > 0 {
         ^start: end - 1
-        loop start > 0 && (raw[start] & U8{192}) == (U8{128}) -> start -= 1
-        loop i in start..<end -> out.push(raw[i])
+        loop start > 0 && (raw[start] & U8{192}) == (U8{128}) { start -= 1 }
+        loop i in start..<end { out.push(raw[i]) }
         end = start
     }
-    String.from_bytes(out) ?? panic("reversed scalars are valid UTF-8")
+    String.from_bytes(out) !! panic("reversed scalars are valid UTF-8")
 }
 
 // Width counts scalars; a leading `+`/`-` stays in front.
@@ -272,16 +270,16 @@ zfill: fn(receiver: String, width: Int) -> String {
     raw: string_unicode.utf8_bytes(receiver)
     ^length: 0
     loop b in raw {
-        if (b & U8{192}) != (U8{128}) -> length += 1
+        if (b & U8{192}) != (U8{128}) { length += 1 }
     }
-    if width <= length -> return receiver.copy()
+    if width <= length { return receiver.copy() }
     ^out: [U8]{}
     ^body: 0
     if raw.len() > 0 && (raw[0] == (U8{43}) || raw[0] == (U8{45})) {
         out.push(raw[0])
         body = 1
     }
-    loop _ in 0..<(width - length) -> out.push(U8{48})
-    loop i in body..<raw.len() -> out.push(raw[i])
-    String.from_bytes(out) ?? panic("zero-filled text is valid UTF-8")
+    loop _ in 0..<(width - length) { out.push(U8{48}) }
+    loop i in body..<raw.len() { out.push(raw[i]) }
+    String.from_bytes(out) !! panic("zero-filled text is valid UTF-8")
 }

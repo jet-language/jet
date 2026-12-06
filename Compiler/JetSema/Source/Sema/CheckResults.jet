@@ -21,6 +21,7 @@ use jet_foundation.[
     TTestFact,
     Type,
     compiler_take_rows,
+    TypeID,
 ]
 
 SemaResult: struct {
@@ -78,6 +79,11 @@ SemaGraphModuleResult: struct {
     // Why `complete` is false, one line per cause, so a no-diagnostic
     // incomplete module still names what stopped it.
     incomplete_reasons: [String]{[String]{}},
+    // The compiler faults (AGENTS.md I2) this module's check caught and went
+    // past, one line each ("{label}: {cause}"): a runtime stop at a body
+    // task's join (SemaFunctionResult.fault). The driver reports each as an
+    // internal compiler error once every phase has reported.
+    faults: [String]{[String]{}},
     // Keys of the Prelude error conversions sema injected into this module
     // after its bodies. They have no registration row, so the driver's identity
     // check admits exactly these keys beside the registered declarations.
@@ -131,7 +137,7 @@ SemaCheckedFacts: struct {
 // its own thread. The nominals stay, with the positions that index them. The
 // modules pop off whole and go back in order, so no fact moves one at a time
 // and none drops here.
-sema_graph_modules_take_checked_facts: fn(modules: ^[SemaGraphModuleResult]) -> [SemaCheckedFacts] Never! {
+sema_graph_modules_take_checked_facts: fn(modules: ^[SemaGraphModuleResult]) -> [SemaCheckedFacts] {
     ^taken: [SemaCheckedFacts]{}
     ^kept: [SemaGraphModuleResult]{}
     loop {
@@ -178,7 +184,7 @@ SemaFunctionFailureFacts: struct {
     direct: Bool,
     edges: [String],
     // This body's default-route row.
-    union_members: [Type]{[Type]{}},
+    union_members: [TypeID]{[TypeID]{}},
     union_cases: [SemaFailureCase]{[SemaFailureCase]{}},
     union_edges: [String]{[String]{}},
     union_general: Bool{false},
@@ -206,20 +212,20 @@ SemaRegistrationPackagePolicy: struct {
 
 // A checked item expression as a flat body of its own; its Flat nodes are
 // rows of `context.arena`.
-sema_publish_expression: fn(value: TExpr, program: SemaProgramTables, context: ^SemaCheckContext) -> BodyExpr Never! {
-    ^flat: BodyFlat{tree: body_tree_new(), arena: context.arena.tree, into_arena: false}
-    root: body_flat_expr(value, flat)
+sema_publish_expression: fn(value: TExpr, program: SemaProgramTables, context: ^SemaCheckContext) -> BodyExpr {
+    ^flat: BodyFlat{tree: body_tree_new(), arena: context.arena.tree.copy(), into_arena: false}
+    root: body_flat_expr(program.registration_graph.interner, [InternerDelta]{}, value, ^flat)
     // The arena's syntax column lends itself to the resolve only when an
     // arena row waits on it.
     lends: flat.out_arena_rows.len() > 0
-    ^syntax: if lends -> compiler_take_rows<Type>(context.arena.arena_syntax) else -> [Type]{}
-    body_flat_resolve_types(flat, syntax, program, context)
-    if lends -> context.arena.arena_syntax = syntax.move()
+    syntax: if lends { compiler_take_rows<TypeID>(^context.arena.arena_syntax) } else { [TypeID]{} }
+    body_flat_resolve_types(^flat, syntax, program, ^context)
+    if lends { context.arena.arena_syntax = syntax.move() }
     ^tree: flat.tree.move()
-    sema_precise_bind(tree, program)
+    sema_precise_bind(^tree, program)
     // The expression's own symbol keys leave with it (body_flat_function).
-    tree.symbols = context.arena.tree.symbols
-    body_tree_finish(tree)
+    tree.symbols = context.arena.tree.symbols.copy()
+    body_tree_finish(^tree)
     BodyExpr{root: root, tree: tree.move()}
 }
 
@@ -280,14 +286,14 @@ SemaFinalized: struct {
     graph: SemaRegistrationGraph,
 }
 
-sema_name_facts_empty: fn() -> NameFacts Never! {
+sema_name_facts_empty: fn() -> NameFacts {
     NameFacts{modules: [NameModule]{}, declarations: [NameDeclaration]{}, aliases: [NameAlias]{}, references: [NameReference]{}, structure_facts: [StructureFact]{}}
 }
 
-sema_check_body_job_index: fn(job: SemaBodyJob) -> Int Never! {
-    if job == {
-        .TopLevel(index) -> index
-        .NominalMethod(ordinal, _, _) | .ImplMethod(ordinal, _, _) -> ordinal
+sema_check_body_job_index: fn(job: SemaBodyJob) -> Int {
+    if job.kind == {
+        .TopLevel -> job.owner
+        .NominalMethod | .ImplMethod -> job.ordinal
     }
 }
 
@@ -311,23 +317,27 @@ SemaFunctionResult: struct {
     eval_answers: [SemaEvalProbeAnswer]{[SemaEvalProbeAnswer]{}},
     // The calls of `#Recorded` callees the body makes (Calls/Recorded.jet).
     recorded_calls: [SemaRecordedCall]{[SemaRecordedCall]{}},
+    // The compiler fault that ended the check, when it ended on one: a
+    // runtime stop caught at its task's join (sema_keep_going_stop_result).
+    fault: String?{None},
 }
 
-sema_function_compute_facts: fn(function_key: String, context: ^^SemaCheckContext) -> SemaComputeFunctionFacts Never! {
+sema_function_compute_facts: fn(function_key: String, context: ^^SemaCheckContext) -> SemaComputeFunctionFacts {
     SemaComputeFunctionFacts{
-        function_key: function_key,
+        function_key: function_key.copy(),
         compute_calls: context.compute_calls.move(),
         autodiff_obligations: context.autodiff_obligations.move(),
         autodiff_safe_panic: context.autodiff_safe_panic,
         autodiff_unsafe_panic: context.autodiff_unsafe_panic,
         generic_crossings: context.generic_crossings.move(),
         generic_calls: context.generic_calls.move(),
+        generic_duties: context.generic_duties.move(),
     }
 }
 
 // A function's result: `value` when its check completed, None when it did
 // not, with the facts its check gathered taken out of the spent context.
-sema_function_result: fn(value: ^^FnBody?, function_key: String, context: ^^SemaCheckContext) -> SemaFunctionResult Never! {
+sema_function_result: fn(value: ^^FnBody?, function_key: String, context: ^^SemaCheckContext) -> SemaFunctionResult {
     complete: value != None
     SemaFunctionResult{
         value: value.move(),
@@ -336,7 +346,7 @@ sema_function_result: fn(value: ^^FnBody?, function_key: String, context: ^^Sema
         copy_events: context.copy_events.move(),
         comptime_body_sources: context.comptime_body_sources.move(),
         compute_facts: SemaComputeFunctionFacts{
-            function_key: function_key,
+            function_key: function_key.copy(),
             compute_calls: context.compute_calls.move(),
             autodiff_obligations: context.autodiff_obligations.move(),
             autodiff_safe_panic: context.autodiff_safe_panic,
@@ -346,9 +356,10 @@ sema_function_result: fn(value: ^^FnBody?, function_key: String, context: ^^Sema
             // call is checked for what it sends.
             generic_crossings: context.generic_crossings.move(),
             generic_calls: context.generic_calls.move(),
+            generic_duties: context.generic_duties.move(),
         },
         failure: Val(SemaFunctionFailureFacts{
-            function_key: function_key,
+            function_key: function_key.copy(),
             direct: context.failure_direct_source,
             edges: context.failure_edges.move(),
             union_members: context.failure_union_members.move(),
@@ -356,14 +367,14 @@ sema_function_result: fn(value: ^^FnBody?, function_key: String, context: ^^Sema
             union_edges: sema_failure_union_edges_once(context.failure_union_edges.move()),
             union_general: context.failure_union_general || context.failure_direct_source,
         }),
-        incomplete_reasons: if complete -> [String]{} else -> context.incomplete_reasons.move(),
-        failed_locals: if complete -> None else -> Val(context.arena.tree.symbols.move()),
+        incomplete_reasons: if complete { [String]{} } else { context.incomplete_reasons.move() },
+        failed_locals: if complete { None } else { Val(context.arena.tree.symbols.move()) },
         eval_answers: context.eval_walk.answers.move(),
         recorded_calls: context.recorded_calls.move(),
     }
 }
 
-sema_function_check_unavailable: fn(function_key: String, reason: String) -> SemaFunctionResult Never! {
+sema_function_check_unavailable: fn(function_key: String, reason: String) -> SemaFunctionResult {
     SemaFunctionResult{
         value: None,
         complete: false,

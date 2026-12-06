@@ -151,6 +151,11 @@
             export PATH="${jetRuntimePath}:$PATH"
             ${jetRustHelperHook}
             ${jetRuntimeLibraryHook}
+            # `jet` runs only the engine beside it or the one JETPACK_BIN
+            # names, never a `jetpack` on PATH: an admitted $JET runs $JETPACK.
+            if [ -n "$bin" ] && [ "${name}" = jet ] && [ -n "''${JETPACK:-}" ] && [ -z "''${JETPACK_BIN:-}" ]; then
+              export JETPACK_BIN="$JETPACK"
+            fi
             if [ -z "$bin" ] && [ "${name}" = jet ]; then
               release="$(readlink -f "''${JET_SEEDS:-$HOME/.local/share/jet-seeds}/current" 2>/dev/null || true)"
               if [ -n "$release" ] && [ -x "$release/jet" ] && [ -f "$release/IDENTITY" ]; then

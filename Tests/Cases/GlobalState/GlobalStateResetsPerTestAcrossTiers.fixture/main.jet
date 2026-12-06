@@ -1,0 +1,69 @@
+use {
+    local_storage: core.browser.storage.local
+    session_storage: core.browser.storage.session
+}
+
+^hits: 0
+^notes: [String]{"init"}
+SHARED_COUNT: Shared{10}
+
+#Memo
+square_memo: fn(n: Int) -> Int {
+    n * n
+}
+
+bump_shared: fn(expected: Int, next_value: Int) {
+    ^g: SHARED_COUNT.guard_edit()
+    assert_eq(g.value, expected)
+    g.value = next_value
+}
+
+#Test("first test mutates module globals and shared state") {
+    assert_eq(hits, 0)
+    assert_eq(notes.len(), 1)
+    assert_eq(notes[0], "init")
+    assert_eq(local_storage.get("k"), None)
+    assert_eq(session_storage.get("s"), None)
+    #Unsafe("test raw global write") {
+        hits = 42
+        notes = [String]{"init", "from-first"}
+    }
+    local_storage.set("k", "from-first")
+    session_storage.set("s", "from-first")
+    bump_shared(10, 99)
+    assert_eq(square_memo(7), 49)
+    assert_eq(hits, 42)
+    assert_eq(notes.len(), 2)
+    assert_eq(local_storage.get("k"), Val("from-first"))
+    assert_eq(session_storage.get("s"), Val("from-first"))
+}
+
+#Test("second test observes cleanly reset module globals and shared state") {
+    assert_eq(hits, 0)
+    assert_eq(notes.len(), 1)
+    assert_eq(notes[0], "init")
+    assert_eq(local_storage.get("k"), None)
+    assert_eq(session_storage.get("s"), None)
+    #Unsafe("test raw global write") {
+        hits = 7
+        notes = [String]{"init", "from-second"}
+    }
+    local_storage.set("k", "from-second")
+    session_storage.set("s", "from-second")
+    bump_shared(10, 55)
+    assert_eq(square_memo(7), 49)
+    assert_eq(hits, 7)
+    assert_eq(notes.len(), 2)
+    assert_eq(local_storage.get("k"), Val("from-second"))
+    assert_eq(session_storage.get("s"), Val("from-second"))
+}
+
+#Test("third test observes cleanly reset module globals again") {
+    assert_eq(hits, 0)
+    assert_eq(notes.len(), 1)
+    assert_eq(notes[0], "init")
+    assert_eq(local_storage.get("k"), None)
+    assert_eq(session_storage.get("s"), None)
+    g: SHARED_COUNT.guard_read()
+    assert_eq(g.value, 10)
+}

@@ -21,7 +21,8 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 - [AuditedGateLadder](Effects/AuditedGateLadder.jet) — All audited escapes use the same policy ladder.
 - [AuthorityAllowFlag](Effects/AuthorityAllowFlag.jet) — Application authority, command-line acknowledgment: this file has no package block, so a plain run names the environment and clock reads it makes.
 - [AuthorityDenied](Effects/AuthorityDenied.jet) — Application authority, a written deny: a deny wins over every grant, including `-A`.
-- [AuthorityDenyFlag](Effects/AuthorityDenyFlag.jet) — Application authority, command-line denial: its golden runs it as `jet run -A --deny=Env authority_deny_flag.jet` (expected/effects/authority_deny_flag.case).
+- [AuthorityDenyFlag](Effects/AuthorityDenyFlag.jet) — Application authority, command-line denial: its golden runs it as `jet run -A --deny Env authority_deny_flag.jet` (expected/effects/authority_deny_flag.case).
+- [AuthorityDesignatedPath](Effects/AuthorityDesignatedPath.jet) — Application authority, a path typed on the command line: `input` is a `Path`, so the path a run types for it is designated, and reading it is granted by argument.
 - [AuthorityPackageGrant](Effects/AuthorityPackageGrant.jet) — Application authority, written grant: a leading package block adds rights under `authority`.
 - [AuthorityPartial](Effects/AuthorityPartial.jet) — Application authority, partial declaration: the written row lists Env, but the program also reads the clock.
 - [AuthorityUndeclared](Effects/AuthorityUndeclared.jet) — Application authority, no declaration: a file with no package block may use every effect nothing denies.
@@ -32,12 +33,16 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 - [EffectDeclarations](Effects/EffectDeclarations.jet)
 - [EffectGrant](Effects/EffectGrant.jet)
 - [EffectHigherOrder](Effects/EffectHigherOrder.jet) — Effects flow through higher-order calls.
+- [EffectLeaves](Effects/EffectLeaves.jet) — Every file operation names one leaf of `FS` by what it does to kept data: `FS.Read`, `FS.Add` or `FS.Replace`, with `#Repeatable` on the overwrites.
 - [EffectLevers](Effects/EffectLevers.jet) — Expert effect levers.
 - [EffectProhibition](Effects/EffectProhibition.jet) — effect prohibition -[!E]>.
+- [EffectProviderTraits](Effects/EffectProviderTraits.jet) — `#Effect` provider traits unite service operations and effect rows, letting `#Context` swap implementations, discharge effects to `-[]>`, or substitute handler effects with LIFO restoration.
 - [EffectRowLayers](Effects/EffectRowLayers.jet) — Every layer that bounds effects, in one program.
 - [Effects](Effects/Effects.jet) — Effect system: every function carries an inferred effect set — the ambient powers its body reaches.
+- [EffectSpellings](Effects/EffectSpellings.jet) — One effect list, three spellings: the package's `authority:` row, `#FX(...)` (with `#FX()` as the empty cap), and the arrow row, beside the `State`, `Context.Read` and ambient rows.
 - [EffectTraitBound](Effects/EffectTraitBound.jet) — A trait method may declare an effect upper bound.
 - [EffectTree](Effects/EffectTree.jet) — The ten effect names (`Net`, `FS`, `DB`, …) are tree ROOTS.
+- [FFIBridge](Effects/FFIBridge.jet) — `FFI` is the one root for foreign calls and a kind of `Unsafe`: a granted C call runs, and `-[!Unsafe]>` keeps a function to Jet code.
 - [FileScope](Effects/FileScope.jet)
 - [GenericRow](Effects/GenericRow.jet) — A generic type's row belongs to each instance: what `Traced` does through its type parameter is charged to the caller that writes `Traced<Parser>`.
 - [LibraryEffect](Effects/LibraryEffect.jet) — A library effect written as a type: `SQL` implements `Effect`, and the `#FX(…)` above it names the kernel effects a row that names `SQL` may do.
@@ -47,7 +52,7 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 - [Pure](Effects/Pure.jet)
 - [ScopedEffects](Effects/ScopedEffects.jet) — An effect argument names a scope: `-[FS.Read("ScopedEffects.jet")]>` reads that one file, a folder scope covers the files below it, and a scoped denial refuses only its folder.
 - [SelfMutation](Effects/SelfMutation.jet) — Self-mutation in `^self` methods.
-- [SingleUse](Effects/SingleUse.jet) — Single-use (must-consume) values.
+- [Linear](Effects/Linear.jet) — Linear (must-consume) values.
 - [SmartContext](Effects/SmartContext.jet) — Smart Context — `#Context(field: value) { … }`.
 - [Taint](Effects/Taint.jet) — External values carry origin facts until a typed decode or an explicit #Scrub gate clears them.
 - [TraitCap](Effects/TraitCap.jet) — A trait cap and a method bound together: `#FX(…)` above a trait bounds every implementation of its methods, and a row on one method narrows it further.
@@ -64,6 +69,7 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 - [DefaultErrValue](Errors/DefaultErrValue.jet) — Err is both the default error type and its constructor.
 - [ErrorContext](Errors/ErrorContext.jet) — Automatic `?`-propagation trail (dev builds) + lazy `?` notes.
 - [Errors](Errors/Errors.jet)
+- [FailureMarks](Errors/FailureMarks.jet) — Explicit `!` failure marks on propagating calls, `call()!.member`, `call()!.method()`, `call()!(note)`, `loop!`, and local `!!` handling.
 - [FallbackChain](Errors/FallbackChain.jet) — `a ??
 - [FallibleArmTables](Errors/FallibleArmTables.jet) — A decision table is the value of a fallible function.
 - [FallibleRun](Errors/FallibleRun.jet) — Optional success and typed failure use prefix roles.
@@ -78,10 +84,11 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 - [PropagationJourney](Errors/PropagationJourney.jet) — A failure that propagates automatically reports where it started (`failed here`) and every call it passed through on the way out, origin first.
 - [QqControl](Errors/QqControl.jet) — `??
 - [RadixParse](Errors/RadixParse.jet) — `Int.from_radix(text, base)` is the explicit-base sibling of `Int.parse`: both return `Int ParseError!`, so bad digits or a base outside 2..=36 reach the…
+- [RecoveryBranches](Errors/RecoveryBranches.jet) — A `!!` recovery is a branch: as a value its route gives the success type or leaves, as a statement line it runs for its effect; a failing format selector takes a call's marks.
 - [ResultTable](Errors/ResultTable.jet) — A result's outcomes are handled by the ordinary pattern table, `if value == { … }`, with one arm per case; a one-line table separates its arms with commas.
-- [RollbackTrait](Errors/RollbackTrait.jet)
 - [Transact](Errors/Transact.jet)
-- [TwoAudienceErrors](Errors/TwoAudienceErrors.jet) — Two-audience errors via `Describe`: callers receive `public()` while operators receive `detail()` with full diagnostics and cause chains across `Err`, Core errors, CLI, job reports, and MCP tool results.
+- [TransientRetry](Errors/TransientRetry.jet) — `Transient` names the failures worth retrying; `#Retry` from `core.retry` calls the marked code again only while its failure is transient.
+- [TwoAudienceErrors](Errors/TwoAudienceErrors.jet) — Two-audience errors via `Display` / `Debug`: callers receive `public()` while operators receive `detail()` with full diagnostics and cause chains across `Err`, Core errors, CLI, job reports, and MCP tool results.
 - [TypedErrorFamilies](Errors/TypedErrorFamilies.jet)
 - [UnionErrorContract](Errors/UnionErrorContract.jet) — A whole-union error contract `T (E1 | E2)!` lets one callable fail with any listed error domain.
 - [UnitFailureContract](Errors/UnitFailureContract.jet)

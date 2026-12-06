@@ -13,81 +13,78 @@
 // result.
 use {
     core.encoding.[Dyn]
-    jet_foundation.[Item, Span, TraitImplBlock, Type]
-    jet_semindex.[SemDef, SemIndex]
+    jet_foundation.[NameTable, ast_name_text, name_empty, Item, Span, TraitImplBlock, Type]
+    jet_semindex.[SemDef, SemIndex, semindex_display_path]
 }
 
 // The span of each impl head in `checked`'s modules whose trait (with
 // `traits`) or type is the declaration `def`: the span of the name the editor
 // shows for it (the trait's, else the type's).
-lsp_impl_spans: fn(checked: LSPChecked, index: SemIndex, def: SemDef, spans: ^[LSPTarget], traits: Bool{false}) Never! {
+lsp_impl_spans: fn(checked: LSPChecked, index: SemIndex, def: SemDef, spans: ^[LSPTarget], traits: Bool{false}) {
     loop module_ref in checked.modules {
-        lsp_collect_impl_spans(index, def, module_ref.path, module_ref.items, spans, traits: traits)
+        lsp_collect_impl_spans(module_ref.ast_names, index, def, module_ref.path, module_ref.items, ^spans, traits: traits)
     }
 }
 
-lsp_collect_impl_spans: fn(index: SemIndex, def: SemDef, module_path: String, items: [Item], spans: ^[LSPTarget], traits: Bool{false}) Never! {
+lsp_collect_impl_spans: fn(ast_names: NameTable, index: SemIndex, def: SemDef, module_path: String, items: [Item], spans: ^[LSPTarget], traits: Bool{false}) {
     loop item in items {
         if item == {
             .Impl(implementation) -> {
-                if implementation.is_generated_serde -> next
-                span: implementation.trait_span ?? implementation.type_span
+                if implementation.is_generated_serde { skip }
+                span: implementation.trait_span.copy() ?? implementation.type_span
                 if !traits {
-                    lsp_impl_span_add(index, def, module_path, implementation.type_name, span, spans)
+                    lsp_impl_span_add(index, def, module_path, ast_name_text(ast_names, implementation.type_name), span, ^spans)
                 }
-                if traits && implementation.trait_name == .Val(trait_name) {
-                    lsp_impl_span_add(index, def, module_path, trait_name, span, spans, traits: true)
+                if traits && implementation.trait_name != name_empty() {
+                    lsp_impl_span_add(index, def, module_path, ast_name_text(ast_names, implementation.trait_name), span, ^spans, traits: true)
                 }
             }
             .Struct(structure) -> {
-                lsp_collect_trait_block_spans(index, def, module_path, structure.name, structure.trait_impls, spans, traits: traits)
+                lsp_collect_trait_block_spans(ast_names, index, def, module_path, ast_name_text(ast_names, structure.name), structure.trait_impls, ^spans, traits: traits)
             }
             .Enum(enumeration) -> {
-                lsp_collect_trait_block_spans(index, def, module_path, enumeration.name, enumeration.trait_impls, spans, traits: traits)
+                lsp_collect_trait_block_spans(ast_names, index, def, module_path, ast_name_text(ast_names, enumeration.name), enumeration.trait_impls, ^spans, traits: traits)
             }
-            .CodeModule(code_module) -> {
+            .Module(code_module) -> {
                 if code_module.body == .Val(body) {
-                    lsp_collect_impl_spans(index, def, module_path, body, spans, traits: traits)
+                    lsp_collect_impl_spans(ast_names, index, def, module_path, body, ^spans, traits: traits)
                 }
             }
-            .GenericModule(generic) -> {
-                lsp_collect_impl_spans(index, def, module_path, generic.body, spans, traits: traits)
-            }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
 
 // The trait blocks in the body of the type `owner`.
-lsp_collect_trait_block_spans: fn(index: SemIndex, def: SemDef, module_path: String, owner: String, blocks: [TraitImplBlock], spans: ^[LSPTarget], traits: Bool{false}) Never! {
+lsp_collect_trait_block_spans: fn(ast_names: NameTable, index: SemIndex, def: SemDef, module_path: String, owner: String, blocks: [TraitImplBlock], spans: ^[LSPTarget], traits: Bool{false}) {
     loop block in blocks {
-        if block.compiler_generated -> next
+        if block.compiler_generated { skip }
         if traits {
-            lsp_impl_span_add(index, def, module_path, block.trait_name, block.trait_span, spans, traits: true)
+            lsp_impl_span_add(index, def, module_path, ast_name_text(ast_names, block.trait_name), block.trait_span, ^spans, traits: true)
         }
-        if !traits -> lsp_impl_span_add(index, def, module_path, owner, block.trait_span, spans)
+        if !traits { lsp_impl_span_add(index, def, module_path, owner, block.trait_span, ^spans) }
     }
 }
 
 // Adds `span` when `name`, written in `module_path`, names `def`.
-lsp_impl_span_add: fn(index: SemIndex, def: SemDef, module_path: String, name: String, span: Span, spans: ^[LSPTarget], traits: Bool{false}) Never! {
+lsp_impl_span_add: fn(index: SemIndex, def: SemDef, module_path: String, name: String, span: Span, spans: ^[LSPTarget], traits: Bool{false}) {
     if lsp_slot_is(index, lsp_named_type_slot(index, module_path, name, traits: traits), def) {
-        spans.push(LSPTarget{module_path: module_path, span: span})
+        spans.push(LSPTarget{module_path: module_path.copy(), span: span})
     }
 }
 
 // Whether `def` is the declaration at `slot`.
-lsp_slot_is: fn(index: SemIndex, slot: Int?, def: SemDef) -> Bool Never! {
-    found: slot ?? return false
+lsp_slot_is: fn(index: SemIndex, slot: Int?, def: SemDef) -> Bool {
+    found: slot.copy() ?? return false
     named: index.definitions[found].def
     named.identity == def.identity && named.module_path == def.module_path
 }
 
 // The trait a trait method's requirement belongs to, when `def` is one.
-lsp_requirement_trait: fn(index: SemIndex, def: SemDef) -> Int? Never! {
+lsp_requirement_trait: fn(index: SemIndex, def: SemDef) -> Int? {
     loop member in index.members {
         if member.origin != "trait_requirement" || member.identity != def.identity || member.module_path != def.module_path {
-            next
+            skip
         }
         return lsp_named_type_slot(index, member.module_path, member.owner, traits: true)
     }
@@ -95,20 +92,20 @@ lsp_requirement_trait: fn(index: SemIndex, def: SemDef) -> Int? Never! {
 }
 
 // Each name span in `checked`'s modules implementing `def`.
-lsp_implementation_spans: fn(checked: LSPChecked, index: SemIndex, def: SemDef) -> [LSPTarget] Never! {
+lsp_implementation_spans: fn(checked: LSPChecked, index: SemIndex, def: SemDef) -> [LSPTarget] {
     ^spans: [LSPTarget]{}
     if {
         lsp_hierarchy_trait_kind(def.kind) -> {
-            lsp_impl_spans(checked, index, def, spans, traits: true)
+            lsp_impl_spans(checked, index, def, ^spans, traits: true)
         }
-        lsp_hierarchy_type_kind(def.kind) -> lsp_impl_spans(checked, index, def, spans)
+        lsp_hierarchy_type_kind(def.kind) -> lsp_impl_spans(checked, index, def, ^spans)
         else -> {
             trait_slot: lsp_requirement_trait(index, def) ?? return spans
             loop member in index.members {
-                if member.origin != "trait_impl" || member.name != def.name -> next
-                named: lsp_named_type_slot(index, member.module_path, member.origin_trait, traits: true) ?? next
+                if member.origin != "trait_impl" || member.name != def.name { skip }
+                named: lsp_named_type_slot(index, member.module_path, member.origin_trait, traits: true) ?? skip
                 if named == trait_slot {
-                    spans.push(LSPTarget{module_path: member.module_path, span: member.span})
+                    spans.push(LSPTarget{module_path: member.module_path.copy(), span: member.span})
                 }
             }
         }
@@ -118,13 +115,13 @@ lsp_implementation_spans: fn(checked: LSPChecked, index: SemIndex, def: SemDef) 
 
 // Places the implementations of `def` in `checked` not yet seen. A span past
 // its module's text is generated code, with no place in the file.
-lsp_place_implementations: fn(checked: LSPChecked, def: SemDef, seen: ^[String:Bool], found: ^[LSPLocation]) Never! {
+lsp_place_implementations: fn(checked: LSPChecked, def: SemDef, seen: ^[String:Bool], found: ^[LSPLocation]) {
     index: checked.index ?? return
     loop target in lsp_implementation_spans(checked, index, def) {
-        location: lsp_location(checked, target.module_path, target.span) ?? next
-        if target.span.end > location.source.count_bytes() -> next
+        location: lsp_location(checked, target.module_path, target.span) ?? skip
+        if target.span.end > location.source.count_bytes() { skip }
         key: "{location.uri}:{target.span.start}"
-        if seen.has_key(key) -> next
+        if seen.has_key(key) { skip }
         seen[key] = true
         found.push(location)
     }
@@ -136,21 +133,21 @@ lsp_place_implementations: fn(checked: LSPChecked, def: SemDef, seen: ^[String:B
 lsp_open_implementations: fn(server: LSPServer, view: LSPView, def: SemDef) -> [LSPLocation] {
     ^found: [LSPLocation]{}
     ^seen: [String:Bool]{}
-    lsp_place_implementations(view.checked, def, seen, found)
+    lsp_place_implementations(view.checked, def, ^seen, ^found)
     declaring: view.checked.modules[lsp_module_index(view.checked, def.module_path) ?? return found]
-    if declaring.physical_path == "" -> return found
+    if declaring.physical_path == "" { return found }
     ^uris: server.published.keys().to_list()
     uris.sort()
     loop uri in uris {
-        if uri == view.uri -> next
+        if uri == view.uri { skip }
         checked: server.published[uri]
-        index: checked.index ?? next
+        index: checked.index ?? skip
         loop module_ref in checked.modules {
             if !lsp_source_paths_equal(module_ref.physical_path, declaring.physical_path) || module_ref.source != declaring.source {
-                next
+                skip
             }
-            if lsp_definition_at(index, LSPTarget{module_path: module_ref.path, span: def.def_span}) == .Val(same) {
-                lsp_place_implementations(checked, same, seen, found)
+            if lsp_definition_at(index, LSPTarget{module_path: module_ref.path.copy(), span: def.def_span}) == .Val(same) {
+                lsp_place_implementations(checked, same, ^seen, ^found)
             }
             break
         }
@@ -172,32 +169,33 @@ lsp_implementation_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> Str
 
 // Adds the slot of each named type `ty` mentions, written in `module_path`,
 // outermost first, each once.
-lsp_type_slots: fn(index: SemIndex, module_path: String, ty: Type, slots: ^[Int]) Never! {
+lsp_type_slots: fn(index: SemIndex, module_path: String, ty: Type, slots: ^[Int]) {
     if ty == {
-        .Named(name) -> { lsp_type_slot_add(index, module_path, name, slots) }
+        .Never -> { lsp_type_slot_add(index, module_path, "Never", ^slots) }
+        .Named(name) -> { lsp_type_slot_add(index, module_path, name, ^slots) }
         .Apply(name, args) -> {
-            lsp_type_slot_add(index, module_path, name, slots)
-            loop arg in args -> lsp_type_slots(index, module_path, arg, slots)
+            lsp_type_slot_add(index, module_path, name, ^slots)
+            loop arg in args { lsp_type_slots(index, module_path, arg, ^slots) }
         }
         .TraitObject(bounds) -> {
-            loop bound in bounds -> lsp_type_slot_add(index, module_path, bound, slots)
+            loop bound in bounds { lsp_type_slot_add(index, module_path, bound, ^slots) }
         }
         .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) -> {
-            lsp_type_slots(index, module_path, inner, slots)
+            lsp_type_slots(index, module_path, inner, ^slots)
         }
         .Map(key, _, value) -> {
-            lsp_type_slots(index, module_path, key, slots)
-            lsp_type_slots(index, module_path, value, slots)
+            lsp_type_slots(index, module_path, key, ^slots)
+            lsp_type_slots(index, module_path, value, ^slots)
         }
         .Result(ok, err) -> {
-            lsp_type_slots(index, module_path, ok, slots)
-            lsp_type_slots(index, module_path, err, slots)
+            lsp_type_slots(index, module_path, ok, ^slots)
+            lsp_type_slots(index, module_path, err, ^slots)
         }
         .Union(members) -> {
-            loop member in members -> lsp_type_slots(index, module_path, member, slots)
+            loop member in members { lsp_type_slots(index, module_path, member, ^slots) }
         }
         .Tuple(fields) -> {
-            loop field in fields -> lsp_type_slots(index, module_path, field.ty, slots)
+            loop field in fields { lsp_type_slots(index, module_path, field.ty, ^slots) }
         }
         .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
     }
@@ -205,30 +203,30 @@ lsp_type_slots: fn(index: SemIndex, module_path: String, ty: Type, slots: ^[Int]
 
 // Adds the slot of the type `name` names, as the index displays it, unless
 // it is there already.
-lsp_type_slot_add: fn(index: SemIndex, module_path: String, name: String, slots: ^[Int]) Never! {
-    slot: if index.display_paths.get(name) == .Val(shown) -> lsp_named_type_slot(index, module_path, shown) else -> lsp_named_type_slot(index, module_path, name)
-    if slot == .Val(found) && !slots.contains(found) -> slots.push(found)
+lsp_type_slot_add: fn(index: SemIndex, module_path: String, name: String, slots: ^[Int]) {
+    slot: if semindex_display_path(index, name) == .Val(shown) { lsp_named_type_slot(index, module_path, shown) } else { lsp_named_type_slot(index, module_path, name) }
+    if slot == .Val(found) && !slots.contains(found) { slots.push(found) }
 }
 
 // The slots of the named types a declaration's value has: a binding's, a
 // parameter's or a field's type, a function's return type, a variant's enum,
 // and a type itself.
-lsp_value_type_slots: fn(index: SemIndex, def: SemDef) -> [Int] Never! {
+lsp_value_type_slots: fn(index: SemIndex, def: SemDef) -> [Int] {
     ^slots: [Int]{}
     if def.kind == {
         .Local(_, ty) -> {
-            if ty == .Val(shown) -> lsp_type_slots(index, def.module_path, shown, slots)
+            if ty == .Val(shown) { lsp_type_slots(index, def.module_path, shown, ^slots) }
         }
-        .Param(ty) -> { lsp_type_slots(index, def.module_path, ty, slots) }
-        .Field(ty, _) -> { lsp_type_slots(index, def.module_path, ty, slots) }
+        .Param(ty) -> { lsp_type_slots(index, def.module_path, ty, ^slots) }
+        .Field(ty, _) -> { lsp_type_slots(index, def.module_path, ty, ^slots) }
         .Function(callable) -> {
             if callable.return_type == .Val(returned) {
-                lsp_type_slots(index, def.module_path, returned, slots)
+                lsp_type_slots(index, def.module_path, returned, ^slots)
             }
         }
-        .EnumVariant(parent) -> lsp_type_slot_add(index, def.module_path, parent, slots)
+        .EnumVariant(parent) -> lsp_type_slot_add(index, def.module_path, parent, ^slots)
         .Struct(_, _) | .Enum(_, _) | .Trait | .Type(_) -> {
-            lsp_type_slot_add(index, def.module_path, def.name, slots)
+            lsp_type_slot_add(index, def.module_path, def.name, ^slots)
         }
         .Module | .Tag | .Const -> {}
     }
@@ -244,7 +242,7 @@ lsp_type_definition_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> St
     ^rows: [String]{}
     loop slot in lsp_value_type_slots(index, def) {
         declared: index.definitions[slot].def
-        rows.push(lsp_location_json(lsp_location(at.view.checked, declared.module_path, declared.def_span) ?? next))
+        rows.push(lsp_location_json(lsp_location(at.view.checked, declared.module_path, declared.def_span) ?? skip))
     }
     lsp_response(id, "[{rows.join(",")}]")
 }

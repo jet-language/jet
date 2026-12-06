@@ -1,8 +1,13 @@
 // #6251 c1: a `fn(…) { … }` lambda checks as a function
 // value. The call fixes what a passed lambda leaves out, and a written result
 // is the type its body must produce.
+use {
+    once_ui_files: core.files
+    jet_foundation.[diagnostic_render_all]
+}
+
 fn_lambda_errors: fn(source: String) -> [String] {
-    codes: loop diagnostic in core_failure_record_diagnostics(source, "user/fixture") if diagnostic.code.starts_with("E") -> "{diagnostic.code}: {diagnostic.what}"
+    codes: [loop diagnostic in core_failure_record_diagnostics(source, "user/fixture") if diagnostic.code.starts_with("E") { "{diagnostic.code}: {diagnostic.what}" }]
     codes
 }
 
@@ -14,7 +19,7 @@ run: fn() {
     b: apply(square, a)
     c: apply(fn(n: Int) -> Int {
         doubled: n * 2
-        if doubled > 100 -> return 0
+        if doubled > 100 { return 0 }
         doubled + 1
     }, b)
     d: apply(fn(n) { n - c }, c)
@@ -35,11 +40,11 @@ run: fn() {
 }
 
 #Test("a named function that can't fail binds a callback's failure parameter to Never") {
-    accepted: `apply: fn<E>(f: fn(Int) -> Int? E!, n: Int) -> Int? E! { f(n) }
-step: fn<E>(f: fn(Int) -> Int E!, n: Int) -> Int E! { f(n) }
+    accepted: `apply: fn<E>(f: fn(Int) -> Int? E!, n: Int) -> Int? E! { f(n)! }
+step: fn<E>(f: fn(Int) -> Int E!, n: Int) -> Int E! { f(n)! }
 run: fn() {
     lower: fn(n: Int) -> Int? {
-        if n > 0 -> Val(n - 1) else -> None
+        if n > 0 { Val(n - 1) } else { None }
     }
     a: apply(lower, 4) ?? 0
     next: fn(n: Int) -> Int { n + 1 }
@@ -50,21 +55,21 @@ run: fn() {
     assert_eq(fn_lambda_errors(accepted).join("; "), "")
 }
 
-#Test("a stored lambda that writes a captured local refuses that local's later use") {
+#Test("a lambda that writes a captured local can't be stored, returned, or handed off") {
     holder: `Holder: struct {
     action: fn() -[]>,
 }
 `
     in_field: `run: fn() {
     ^k: 0
-    h: Holder{action: fn() { k += 1 }}
+    h: Holder{action: fn(^k) { k += 1 }}
     h.action()
     print(k)
 }
 `
     in_list: `run: fn() {
     ^j: 0
-    list: [fn() -[]>]{fn() { j += 1 }}
+    list: [fn() -[]>]{fn(^j) { j += 1 }}
     act: list[0]
     act()
     print(j)
@@ -72,46 +77,60 @@ run: fn() {
 `
     by_method: `run: fn() {
     ^items: [Int]{}
-    h: Holder{action: fn() { items.push(1) }}
+    h: Holder{action: fn(^items) { items.push(1) }}
     h.action()
     print(items.len())
 }
 `
     assigned_later: `run: fn() {
     ^n: 0
-    stored: fn() { n += 1 }
+    stored: fn(^n) { n += 1 }
     kept: [stored]
     act: kept[0]
     act()
     n = 5
 }
 `
-    loop body in [in_field, in_list, by_method, assigned_later] {
-        source: "{holder}{body}"
-        found: fn_lambda_errors(source)
-        assert(found.len() == 1 && found[0].starts_with("E0204") && found[0].contains("stored lambda"), "{found.join("; ")}: {source}")
-    }
-    accepted: `counter: fn() -> fn() -> Int {
+    returned: `counter: fn() -> fn() -> Int {
     ^n: 0
-    fn() {
+    fn(^n) {
         n += 1
         n
     }
 }
-fill: fn(values: ^[Int]) {
-    h: Holder{action: fn() { values.push(1) }}
+run: fn() {}
+`
+    parameter_in_field: `fill: fn(values: ^[Int]) {
+    h: Holder{action: fn(^values) { values.push(1) }}
     h.action()
+    print(values.len())
+}
+run: fn() {}
+`
+    loop body in [in_field, in_list, by_method, assigned_later, returned, parameter_in_field] {
+        source: "{holder}{body}"
+        found: fn_lambda_errors(source)
+        assert(found.len() == 1 && found[0].starts_with("E0233") && found[0].contains("can't be stored"), "{found.join("; ")}: {source}")
+    }
+    accepted: `twice: fn(action: fn() -[]>) {
+    action()
+    action()
+}
+fill: fn(values: ^[Int]) {
+    twice(fn(^values) { values.push(1) })
     print(values.len())
 }
 run: fn() {
     ^k: 0
-    bump: fn(n: Int) { k += n }
+    bump: fn(^k, n: Int) { k += n }
     bump(2)
     print(k)
-    tick: counter()
-    print(tick())
+    ^ticks: 0
+    tick: fn(^ticks) { ticks += 1 }
+    twice(tick)
+    print(ticks)
     ^values: [Int]{}
-    fill(values)
+    fill(^values)
     ^base: 10
     reads: [fn() -[]> Int]{fn() { base + 1 }}
     base = 20
@@ -120,4 +139,148 @@ run: fn() {
 }
 `
     assert_eq(fn_lambda_errors("{holder}{accepted}").join("; "), "")
+}
+
+#Test("once_fn_sema_rules") {
+    accepted: `keep: fn(log: ^^[String], code: Int) -> Int { log.len() + code }
+finish: fn(code: Int, cb: #Once fn(Int) -> Int) -> Int { cb(code) }
+forward: fn(code: Int, cb: #Once fn(Int) -> Int) -> Int { finish(code, cb) }
+Holder: struct {
+    cb: #Once fn(Int) -> Int,
+}
+store: fn(cb: ^^#Once fn(Int) -> Int) -> Holder { Holder{cb: cb} }
+make_once: fn(log: ^^[String]) -> #Once fn(Int) -> Int {
+    fn(code) { keep(^^log, code) }
+}
+borrow_read: fn(prefix: String, code: Int) -> Int {
+    finish(code, fn(n) { prefix.len() + n })
+}
+run: fn() {
+    log1: [String]{"a", "b"}
+    a: finish(7, fn(code) { keep(^^log1, code) })
+    log2: [String]{"c"}
+    b: forward(3, fn(code) { keep(^^log2, code) })
+    log3: [String]{"d"}
+    h: store(fn(code) { keep(^^log3, code) })
+    c: (h.cb)(5)
+    log4: [String]{"e"}
+    list: [#Once fn(Int) -> Int]{make_once(^^log4)}
+    d: (list[0])(2)
+    rep: fn(n: Int) -> Int { n * 2 }
+    e: finish(4, rep)
+    f: rep(5)
+    g: borrow_read("hi", 1)
+    log5: [String]{"f"}
+    cb_task: make_once(^^log5)
+    t: task { cb_task(10) }
+    k: t.join() !! 0
+    print(a + b + c + d + e + f + g + k)
+}
+`
+    assert_eq(fn_lambda_errors(accepted).join("; "), "")
+
+    second_call: `bad: fn(cb: #Once fn(Int)) {
+    cb(1)
+    cb(2)
+}
+run: fn() {}
+`
+    second_errs: fn_lambda_errors(second_call)
+    assert(second_errs.len() == 1 && second_errs[0].starts_with("E0121"), "second call must be E0121: {second_errs.join("; ")}")
+
+    loop_call: `bad: fn(cb: #Once fn(Int)) {
+    loop i in 0..<3 {
+        cb(i)
+    }
+}
+run: fn() {}
+`
+    loop_errs: fn_lambda_errors(loop_call)
+    assert(loop_errs.len() == 1 && loop_errs[0].starts_with("E0121"), "loop call must be E0121: {loop_errs.join("; ")}")
+
+    forward_then_call: `finish: fn(code: Int, cb: #Once fn(Int)) { cb(code) }
+bad: fn(cb: #Once fn(Int)) {
+    finish(1, cb)
+    cb(2)
+}
+run: fn() {}
+`
+    fwd_errs: fn_lambda_errors(forward_then_call)
+    assert(fwd_errs.len() == 1 && fwd_errs[0].starts_with("E0121"), "forward then call must be E0121: {fwd_errs.join("; ")}")
+
+    store_call_scoped_struct: `Holder: struct { cb: #Once fn(Int) }
+bad: fn(cb: #Once fn(Int)) -> Holder { Holder{cb: cb} }
+run: fn() {}
+`
+    store_struct_errs: fn_lambda_errors(store_call_scoped_struct)
+    assert(store_struct_errs.len() == 1 && store_struct_errs[0].starts_with("E0120"), "storing call-scoped #Once in struct must be E0120: {store_struct_errs.join("; ")}")
+
+    store_call_scoped_list: `bad: fn(cb: #Once fn(Int)) -> [#Once fn(Int)] { [#Once fn(Int)]{cb} }
+run: fn() {}
+`
+    store_list_errs: fn_lambda_errors(store_call_scoped_list)
+    assert(store_list_errs.len() == 1 && store_list_errs[0].starts_with("E0120"), "storing call-scoped #Once in list must be E0120: {store_list_errs.join("; ")}")
+
+    return_call_scoped: `bad: fn(cb: #Once fn(Int)) -> #Once fn(Int) { cb }
+run: fn() {}
+`
+    ret_errs: fn_lambda_errors(return_call_scoped)
+    assert(ret_errs.len() == 1 && ret_errs[0].starts_with("E0120"), "returning call-scoped #Once must be E0120: {ret_errs.join("; ")}")
+
+    send_call_scoped_task: `bad: fn(cb: #Once fn(Int)) {
+    t: task { cb(1) }
+    _ : t.join() !! ()
+}
+run: fn() {}
+`
+    task_errs: fn_lambda_errors(send_call_scoped_task)
+    assert(task_errs.len() >= 1 && task_errs[0].starts_with("E0120"), "sending call-scoped #Once to task must be E0120: {task_errs.join("; ")}")
+
+    take_call_scoped: `take_it: fn(cb: ^^#Once fn(Int)) { cb(1) }
+bad: fn(cb: #Once fn(Int)) { take_it(cb) }
+run: fn() {}
+`
+    take_errs: fn_lambda_errors(take_call_scoped)
+    assert(take_errs.len() == 1 && take_errs[0].starts_with("E0120"), "passing call-scoped #Once to ^^#Once must be E0120: {take_errs.join("; ")}")
+
+    once_to_repeatable_arg: `repeat: fn(cb: fn(Int)) {
+    cb(1)
+    cb(2)
+}
+bad: fn(cb: #Once fn(Int)) { repeat(cb) }
+run: fn() {}
+`
+    mismatch_errs: fn_lambda_errors(once_to_repeatable_arg)
+    assert(mismatch_errs.len() == 1 && mismatch_errs[0].starts_with("E0113"), "#Once to repeatable arg must be E0113: {mismatch_errs.join("; ")}")
+
+    once_to_repeatable_ret: `bad: fn(cb: ^^#Once fn(Int)) -> fn(Int) { cb }
+run: fn() {}
+`
+    mismatch_ret_errs: fn_lambda_errors(once_to_repeatable_ret)
+    assert(mismatch_ret_errs.len() == 1 && mismatch_ret_errs[0].starts_with("E0113"), "#Once to repeatable return must be E0113: {mismatch_ret_errs.join("; ")}")
+
+    scrub_once: `#Scrub(Once)
+bad: fn(x: Int) -> Int { x }
+run: fn() {}
+`
+    scrub_errs: fn_lambda_errors(scrub_once)
+    assert(scrub_errs.len() >= 1 && scrub_errs[0].starts_with("E0733"), "#Scrub(Once) must be refused: {scrub_errs.join("; ")}")
+}
+
+once_fn_render_ui: fn(rel_path: String) -> String {
+    source: once_ui_files.read(rel_path) !! panic("cannot read {rel_path}: {err:Debug}")
+    diags: [loop diagnostic in core_failure_record_diagnostics(source, "user/ui") if diagnostic.code.starts_with("E") { diagnostic }]
+    diagnostic_render_all(rel_path, source, diags, false)
+}
+
+#Test("once_fn_ui_snapshots") {
+    baseline: once_fn_render_ui("Tests/UI/lambda_move_capture_repeated_call.jet")
+    expected_baseline: once_ui_files.read("Tests/UI/lambda_move_capture_repeated_call.stderr") !! panic("cannot read baseline stderr")
+    assert_eq(baseline, expected_baseline)
+    loop name in ([String]{"once_fn_second_call", "once_fn_loop_call", "once_fn_call_scoped_store", "once_fn_repeatable_mismatch"}) {
+        rendered: once_fn_render_ui("Tests/UI/{name}.jet")
+        stderr_path: "Tests/UI/{name}.stderr"
+        expected: once_ui_files.read(stderr_path) !! panic("cannot read {stderr_path}: {err:Debug}")
+        assert_eq(rendered, expected)
+    }
 }

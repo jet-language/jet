@@ -1,0 +1,39 @@
+package: {
+    name: "context_dir_cannot_escape_file_authority_scope"
+    authority: { allow: [FS.Read("data/"), FS.Replace("data/"), IO] }
+}
+
+use files: core.files
+
+verdict: fn(error: IOError) -> String {
+    if error == .PermissionDenied(context) {
+        cause: context.cause.copy() ?? ""
+        if cause.starts_with("Jet.EffectBoundExceeded: ") { return "refused" }
+    }
+    "failed"
+}
+
+read_via_context_dir: fn(dir: String, rel: String) -[FS.Read]> String {
+    #Context(dir: dir) {
+        text: files.read(rel) !! return verdict(err)
+        return "{text.trim()}"
+    }
+    "unreachable"
+}
+
+write_via_context_dir: fn(dir: String, rel: String) -[FS.Replace]> String {
+    #Context(dir: dir) {
+        files.write(rel, "ok") !! return verdict(err)
+        return "written"
+    }
+    "unreachable"
+}
+
+run: fn() {
+    print("inside: {read_via_context_dir("data", "inside.txt")}")
+    print("outside dir: {read_via_context_dir("outside", "secret.txt")}")
+    print("dotdot escape: {read_via_context_dir("data", "../outside/secret.txt")}")
+    print("write inside: {write_via_context_dir("data", "note.txt")}")
+    print("write outside dir: {write_via_context_dir("outside", "escape.txt")}")
+    print("outside write exists: {files.exists("outside/escape.txt")}")
+}

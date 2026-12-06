@@ -15,8 +15,8 @@ fs_lock_call: fn(value: I64, errno: I64) -> I64 {
 
 fs_lock_wait: fn(acquired: Bool, timed_out: Bool, errno: I64, deadline: I64) -> I64 {
     wait: jet_rt_alloc(I64{40}, I64{8})
-    rt_text_store(wait, if acquired -> I64{1} else -> I64{0})
-    rt_text_store(wrapping(wait + I64{8}), if timed_out -> I64{1} else -> I64{0})
+    rt_text_store(wait, if acquired { I64{1} } else { I64{0} })
+    rt_text_store(wrapping(wait + I64{8}), if timed_out { I64{1} } else { I64{0} })
     rt_text_store(wrapping(wait + I64{16}), errno)
     rt_text_store(wrapping(wait + I64{24}), I64{1})
     rt_text_store(wrapping(wait + I64{32}), deadline)
@@ -39,15 +39,15 @@ fs_lock_identity: fn(result: I64, facts: I64) -> I64 {
     rt_text_store(identity, rt_text_word(facts))
     rt_text_store(wrapping(identity + I64{8}), inode & I64{4294967295})
     rt_text_store(wrapping(identity + I64{16}), (inode >> I64{32}) & I64{4294967295})
-    rt_text_store(wrapping(identity + I64{24}), if (kind == I64{32768}) -> I64{1} else -> I64{0})
-    rt_text_store(wrapping(identity + I64{32}), if (kind == I64{40960}) -> I64{1} else -> I64{0})
+    rt_text_store(wrapping(identity + I64{24}), if (kind == I64{32768}) { I64{1} } else { I64{0} })
+    rt_text_store(wrapping(identity + I64{32}), if (kind == I64{40960}) { I64{1} } else { I64{0} })
     identity
 }
 
 // OpenOptions read+write+create, mode 0o600, O_NOFOLLOW|O_CLOEXEC. std's
 // open retries EINTR; a path NUL is an error without an OS code (errno 0).
 #Export(c) jet_fs_lock_open_raw: fn(path: I64) -> I64 {
-    if fs_text_has_nul(path) -> return fs_lock_call(I64{-1}, I64{0})
+    if fs_text_has_nul(path) { return fs_lock_call(I64{-1}, I64{0}) }
     name: fd_c_fs_path(path)
     ^opened: I64{0}
     loop {
@@ -55,7 +55,7 @@ fs_lock_identity: fn(result: I64, facts: I64) -> I64 {
         if (opened != I64{-4}) { break }
     }
     fd_c_fs_path_drop(name)
-    if (opened < I64{0}) -> fs_lock_call(I64{-1}, -opened) else -> fs_lock_call(opened, I64{0})
+    if (opened < I64{0}) { fs_lock_call(I64{-1}, -opened) } else { fs_lock_call(opened, I64{0}) }
 }
 
 // flock(LOCK_EX|LOCK_NB) once.
@@ -63,7 +63,7 @@ fs_lock_identity: fn(result: I64, facts: I64) -> I64 {
     native: host_native_int(fd)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     locked: host_call(I64{73}, native, I64{6}, I64{0})
-    if (locked == I64{0}) -> fs_lock_call(I64{0}, I64{0}) else -> fs_lock_call(I64{-1}, -locked)
+    if (locked == I64{0}) { fs_lock_call(I64{0}, I64{0}) } else { fs_lock_call(I64{-1}, -locked) }
 }
 
 // A negative descriptor is the disarmed source guard: nothing to close.
@@ -72,7 +72,7 @@ fs_lock_identity: fn(result: I64, facts: I64) -> I64 {
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if (native < I64{0}) { return I64{0} }
     closed: host_call(I64{3}, native, I64{0}, I64{0})
-    jet_int_owned_from_i64(if (closed == I64{0}) -> I64{0} else -> -closed)
+    jet_int_owned_from_i64(if (closed == I64{0}) { I64{0} } else { -closed })
 }
 
 #Export(c) jet_fs_lock_fd_identity_raw: fn(fd: I64) -> I64 {
@@ -90,10 +90,10 @@ fs_lock_identity: fn(result: I64, facts: I64) -> I64 {
 
 // symlink_metadata: lstat, never following the final link.
 #Export(c) jet_fs_lock_path_identity_raw: fn(path: I64) -> I64 {
-    if fs_text_has_nul(path) -> return fs_lock_identity(I64{0}, I64{0})
+    if fs_text_has_nul(path) { return fs_lock_identity(I64{0}, I64{0}) }
     scratch: jet_rt_alloc(I64{160}, I64{8})
     jet_fs_stat_raw(path, false, scratch, wrapping(scratch + I64{128}))
-    result: if (rt_text_word(wrapping(scratch + I64{128})) != I64{0}) -> -rt_text_word(wrapping(scratch + I64{136})) else -> I64{0}
+    result: if (rt_text_word(wrapping(scratch + I64{128})) != I64{0}) { -rt_text_word(wrapping(scratch + I64{136})) } else { I64{0} }
     identity: fs_lock_identity(result, scratch)
     jet_rt_free(scratch, I64{160}, I64{8})
     identity
@@ -125,8 +125,8 @@ fs_lock_sleep: fn(nanos: I64) {
     if bounded {
         if (carried != I64{0}) { deadline = carried } else {
             sample: time_host_monotonic_i64()
-            span: if (timeout > I64{0}) -> timeout else -> I64{0}
-            deadline = if (sample > I64{9223372036854775807} - span) -> I64{9223372036854775807} else -> sample + span
+            span: if (timeout > I64{0}) { timeout } else { I64{0} }
+            deadline = if (sample > I64{9223372036854775807} - span) { I64{9223372036854775807} } else { sample + span }
             if (deadline < I64{1}) { deadline = I64{1} }
         }
     }
@@ -136,14 +136,14 @@ fs_lock_sleep: fn(nanos: I64) {
             return fs_lock_wait(false, true, I64{0}, deadline)
         }
         first = false
-        locked: host_call(I64{73}, native, if bounded -> I64{6} else -> I64{2}, I64{0})
+        locked: host_call(I64{73}, native, if bounded { I64{6} } else { I64{2} }, I64{0})
         if (locked == I64{0}) { return fs_lock_wait(true, false, I64{0}, deadline) }
         errno: -locked
-        if (errno == I64{4}) { next }
+        if (errno == I64{4}) { skip }
         if (!bounded || errno != I64{11}) { return fs_lock_wait(false, false, errno, deadline) }
         remaining: deadline - time_host_monotonic_i64()
         if (remaining <= I64{0}) { return fs_lock_wait(false, true, I64{0}, deadline) }
-        fs_lock_sleep(if (remaining < I64{1000000}) -> remaining else -> I64{1000000})
+        fs_lock_sleep(if (remaining < I64{1000000}) { remaining } else { I64{1000000} })
     }
 }
 
@@ -233,15 +233,12 @@ fs_lock_identity_out: fn(identity: I64, device: I64, low: I64, high: I64, regula
     jet_fd_retain_raw(value)
 }
 
-// Out receives a read-only view (data, len, cap) of the immutable owner path with
-// no owner word of its own: a caller copies the bytes, never clones or drops it.
-#Export(c) jet_rt_handle_field_jet_file_lock_owner_stored_path: fn(value: I64, out: I64) {
-    coll_copy(fd_word(value, I64{24}), out, I64{24})
-}
+// Out receives the owner's lent immutable path (host_text_lend).
+#Export(c) jet_rt_handle_field_jet_file_lock_owner_stored_path: fn(value: I64, out: I64) { host_text_lend(fd_word(value, I64{24}), out) }
 
 fs_lock_flag: fn(word: I64) -> Bool { word != I64{0} }
 
-fs_lock_byte: fn(flag: U8) -> I64 { if (flag != U8{0}) -> I64{1} else -> I64{0} }
+fs_lock_byte: fn(flag: U8) -> I64 { if (flag != U8{0}) { I64{1} } else { I64{0} } }
 
 #Export(c) jet_rt_record_new_jet_fs_lock_call: fn(m0: I64, m1: I64, m2: I64) -> I64 {
     value: host_native_int(m0)

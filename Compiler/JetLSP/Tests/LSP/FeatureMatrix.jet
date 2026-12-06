@@ -41,7 +41,7 @@ LSPMatrixRow: struct {
     reason: String,
 }
 
-lsp_matrix_repo_root: fn() -[FS.Read, Env]> String Never! {
+lsp_matrix_repo_root: fn() -[FS.Read, Env]> String {
     if lsp_matrix_sys.get("JET_TOOLCHAIN_ROOT") == .Val(env_root) {
         if lsp_matrix_files.is_file("{env_root}/Tests/Cases/LSP/lsp-feature-construct-matrix.tsv") {
             return env_root
@@ -61,51 +61,53 @@ LSPMatrixParsed: struct {
     error: String,
 }
 
-lsp_matrix_known_failing: fn(root: String) -[FS.Read]> [String:Bool] Never! {
+lsp_matrix_known_failing: fn(root: String) -[FS.Read]> [String:Bool] {
     ^failing: [String:Bool]{}
-    text: lsp_matrix_files.read("{root}/Tests/known-failing.tsv") ?? return failing
+    text: lsp_matrix_files.read("{root}/Tests/known-failing.tsv") !! return failing
     loop line in text.lines() {
         trimmed: line.trim()
-        if trimmed == "" || trimmed.starts_with("#") -> next
-        cols: trimmed.split("\t").to_list()
-        if cols.len() > 0 -> failing[cols[0].trim()] = true
+        if trimmed.copy() == "" || trimmed.starts_with("#") { skip }
+        cols: trimmed.copy().split("\t").to_list()
+        if cols.len() > 0 { failing[cols[0].trim()] = true }
     }
     failing
 }
 
-lsp_matrix_parse: fn(text: String) -> LSPMatrixParsed Never! {
+lsp_matrix_parse: fn(text: String) -> LSPMatrixParsed {
     lines: text.lines()
-    if lines.len() == 0 -> return LSPMatrixParsed{rows: [LSPMatrixRow]{}, error: "matrix is empty"}
+    if lines.len() == 0 { return LSPMatrixParsed{rows: [LSPMatrixRow]{}, error: "matrix is empty"} }
     if lines[0].trim() != "feature\tconstruct\tstatus\twitness\treason" {
         return LSPMatrixParsed{rows: [LSPMatrixRow]{}, error: "unexpected header `{lines[0]}`"}
     }
     ^rows: [LSPMatrixRow]{}
     loop idx in 1..<lines.len() {
         raw: lines[idx].trim()
-        if raw == "" || raw.starts_with("#") -> next
+        if raw == "" || raw.starts_with("#") { skip }
         cols: raw.split("\t").to_list()
         if cols.len() != 5 {
             return LSPMatrixParsed{rows: [LSPMatrixRow]{}, error: "line {idx + 1}: expected 5 tab-separated columns, got {cols.len()}"}
         }
-        rows.push(LSPMatrixRow{
-            line: idx + 1,
-            feature: cols[0].trim(),
-            construct: cols[1].trim(),
-            status: cols[2].trim(),
-            witness: cols[3].trim(),
-            reason: cols[4].trim(),
-        })
+        rows.push(
+            LSPMatrixRow{
+                line: idx + 1,
+                feature: cols[0].trim(),
+                construct: cols[1].trim(),
+                status: cols[2].trim(),
+                witness: cols[3].trim(),
+                reason: cols[4].trim(),
+            },
+        )
     }
     LSPMatrixParsed{rows: rows, error: ""}
 }
 
-lsp_matrix_validate: fn(root: String, rows: [LSPMatrixRow], known_failing: [String:Bool]) -[FS.Read]> [String] Never! {
+lsp_matrix_validate: fn(root: String, rows: [LSPMatrixRow], known_failing: [String:Bool]) -[FS.Read]> [String] {
     ^errors: [String]{}
     ^seen: [String:Bool]{}
     ^feature_ok: [String:Bool]{}
-    loop f in LSP_MATRIX_FEATURES -> feature_ok[f] = true
+    loop f in LSP_MATRIX_FEATURES { feature_ok[f] = true }
     ^construct_ok: [String:Bool]{}
-    loop c in LSP_MATRIX_CONSTRUCTS -> construct_ok[c] = true
+    loop c in LSP_MATRIX_CONSTRUCTS { construct_ok[c] = true }
 
     loop row in rows {
         if !feature_ok.has_key(row.feature) {
@@ -121,7 +123,7 @@ lsp_matrix_validate: fn(root: String, rows: [LSPMatrixRow], known_failing: [Stri
         seen[key] = true
         if row.status != "applicable" && row.status != "na" {
             errors.push("line {row.line} (`{row.feature}` x `{row.construct}`): invalid status `{row.status}`")
-            next
+            skip
         }
         if row.reason == "" || row.reason == "-" {
             errors.push("line {row.line} (`{row.feature}` x `{row.construct}`): missing reason")
@@ -129,13 +131,13 @@ lsp_matrix_validate: fn(root: String, rows: [LSPMatrixRow], known_failing: [Stri
         if row.status == "applicable" {
             if row.witness == "" || row.witness == "-" || !row.witness.ends_with(".case") {
                 errors.push("line {row.line} (`{row.feature}` x `{row.construct}`): applicable cell must name a .case witness, got `{row.witness}`")
-                next
+                skip
             }
             rel: "Tests/Cases/LSP/{row.witness}"
             if known_failing.has_key(rel) {
                 errors.push("line {row.line} (`{row.feature}` x `{row.construct}`): witness `{rel}` is listed in Tests/known-failing.tsv")
             }
-            text: lsp_matrix_files.read("{root}/{rel}") ?? {
+            text: lsp_matrix_files.read("{root}/{rel}") !! {
                 errors.push("line {row.line} (`{row.feature}` x `{row.construct}`): witness `{rel}` does not exist")
                 ""
             }
@@ -155,9 +157,7 @@ lsp_matrix_validate: fn(root: String, rows: [LSPMatrixRow], known_failing: [Stri
 
     loop f in LSP_MATRIX_FEATURES {
         loop c in LSP_MATRIX_CONSTRUCTS {
-            if !seen.has_key("{f}\t{c}") {
-                errors.push("missing matrix cell `{f}` x `{c}`")
-            }
+            if !seen.has_key("{f}\t{c}") { errors.push("missing matrix cell `{f}` x `{c}`") }
         }
     }
     errors
@@ -165,15 +165,13 @@ lsp_matrix_validate: fn(root: String, rows: [LSPMatrixRow], known_failing: [Stri
 
 #Test("lsp_feature_construct_matrix_is_complete_witnessed_and_honest") {
     root: lsp_matrix_repo_root()
-    text: lsp_matrix_files.read("{root}/Tests/Cases/LSP/lsp-feature-construct-matrix.tsv") ?? panic("cannot read lsp-feature-construct-matrix.tsv")
+    text: lsp_matrix_files.read("{root}/Tests/Cases/LSP/lsp-feature-construct-matrix.tsv") !! panic("cannot read lsp-feature-construct-matrix.tsv")
     parsed: lsp_matrix_parse(text)
-    if parsed.error != "" -> panic("matrix parse error: {parsed.error}")
+    if parsed.error != "" { panic("matrix parse error: {parsed.error}") }
     assert_eq(parsed.rows.len(), LSP_MATRIX_FEATURES.len() * LSP_MATRIX_CONSTRUCTS.len())
     known_failing: lsp_matrix_known_failing(root)
     problems: lsp_matrix_validate(root, parsed.rows, known_failing)
-    if problems.len() > 0 {
-        panic("feature-construct matrix failed:\n{problems.join("\n")}")
-    }
+    if problems.len() > 0 { panic("feature-construct matrix failed:\n{problems.join("\n")}") }
 }
 
 #Test("lsp_feature_construct_matrix_validator_rejects_missing_unwitnessed_and_dishonest_na") {

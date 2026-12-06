@@ -1,13 +1,18 @@
 use {
     jet_foundation.[
+        ASTTables,
         ContractClause,
-        Expr,
+        ExprNode,
         Item,
         Marker,
         Param,
         Span,
         TestDef,
-        expr_span,
+        ast_expr_kind,
+        ast_expr_span,
+        ast_expr_str,
+        name_empty,
+        Name,
     ]
     jet_lexer.[
         TOKEN_DOT,
@@ -18,26 +23,29 @@ use {
 }
 
 // `#Test.X` is a qualified marker from a module aliased `test`, not a test.
-parser_test_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    parser_current_kind(state) == TOKEN_HASH && parser_kind_at(state, 1) == TOKEN_IDENT && parser_value_at(state, 1) == "Test" && parser_kind_at(state, 2) != TOKEN_DOT
+parser_test_ahead: fn(state: ^JetParserState) -> Bool {
+    parser_current_kind(^state) == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value_at(^state, 1) == "Test" && parser_kind_at(^state, 2) != TOKEN_DOT
 }
 
-parser_test_name: fn(value: Expr) -> {name: String?, span: Span} {
-    if value == {
-        .Str(parts, span, _) -> {
+parser_test_name: fn(tables: ASTTables, value: ExprNode) -> {name: Name, span: Span} {
+    if ast_expr_kind(tables, value) == {
+        .Str -> {
+            str_view: ast_expr_str(tables, value)
+            parts: str_view.parts
+            span: str_view.span
             if parts.len() == 1 {
-                if parts[0] == .Lit(text) -> return {name: Val(text), span: span}
+                if parts[0] == .Lit(text) { return {name: text, span: span} }
             }
-            {name: None, span: span}
+            {name: name_empty(), span: span}
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {name: None, span: expr_span(value)}
+        .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {name: name_empty(), span: ast_expr_span(tables, value)}
     }
 }
 
-parser_test_name_of: fn(value: Expr?, fallback: Span) -> {name: String?, span: Span} {
+parser_test_name_of: fn(tables: ASTTables, value: ExprNode?, fallback: Span) -> {name: Name, span: Span} {
     if value == {
-        .Val(expression) -> parser_test_name(expression)
-        .None -> {name: None, span: fallback}
+        .Val(expression) -> parser_test_name(tables, expression)
+        .None -> {name: name_empty(), span: fallback}
     }
 }
 
@@ -47,29 +55,29 @@ parser_test_name_of: fn(value: Expr?, fallback: Span) -> {name: String?, span: S
 // markers (`markers`, the ones written above it) are its precondition: a
 // generated case that fails one is rejected, not run.
 parser_parse_test: fn(state: ^JetParserState, markers: [Marker]) -> Item {
-    marker: parser_parse_marker(state)
-    bound: parser_bind_marker_arguments(state, marker, [String]{"name", "faults", "expected_fail"}, 0)
-    ^values: [Expr?]{None, None, None}
-    if bound == .Val(found) -> values = found
+    marker: parser_parse_marker(^state)
+    bound: parser_bind_marker_arguments(^state, marker, [String]{"name", "faults", "expected_fail"}, 0)
+    ^values: [ExprNode?]{None, None, None}
+    if bound == .Val(found) { values = found }
     faults: values[1]
     expected_fail: values[2]
-    if parser_current_kind(state) == TOKEN_KW_FN {
+    if parser_current_kind(^state) == TOKEN_KW_FN {
         ^pre: [ContractClause]{}
         loop written in markers {
-            if written.name == "Pre" && parser_contract_clause(state, written) == .Val(clause) {
+            if parser_name_is(state, written.name, "Pre") && parser_contract_clause(^state, written) == .Val(clause) {
                 pre.push(clause)
             }
         }
-        start: parser_bump(state)
-        name: parser_expect_name(state, "after `fn` in a property test")
-        params: parser_parse_param_list(state)
-        body: parser_parse_block(state)
-        value: TestDef{span: parser_cover(marker.span, body.span), name: Val(parser_value(state, name)), name_expr: None, faults_expr: faults, faults: [String]{}, expected_fail_expr: expected_fail, expected_fail: false, marker_name_span: marker.span, name_prefix: None, name_span: name.span, params: params.move(), fn_keyword_span: Val(start.span), body: body.statements, pre: pre}
+        start: parser_bump(^state)
+        name: parser_expect_name(^state, "after `fn` in a property test")
+        params: parser_parse_param_list(^state)
+        body: parser_parse_block(^state)
+        value: TestDef{span: parser_cover(marker.span, body.span), name: name.decoded, name_expr: None, faults_expr: faults.copy(), faults: [String]{}, expected_fail_expr: expected_fail.copy(), expected_fail: false, marker_name_span: marker.span, name_prefix: name_empty(), name_span: name.span, params: params.move(), fn_keyword_span: Val(start.span), body: body.statements, pre: pre}
         return Item.Test{value: value}
     }
     first: values[0]
-    if bound != None && first == None -> parser_marker_shape_error(state, marker)
-    named: parser_test_name_of(first, marker.span)
-    body: parser_parse_block(state)
-    Item.Test{value: TestDef{span: parser_cover(marker.span, body.span), name: named.name, name_expr: first, faults_expr: faults, faults: [String]{}, expected_fail_expr: expected_fail, expected_fail: false, marker_name_span: marker.span, name_prefix: None, name_span: named.span, params: [Param]{}, fn_keyword_span: None, body: body.statements}}
+    if bound != None && first == None { parser_marker_shape_error(^state, marker) }
+    named: parser_test_name_of(state.ast[0], first, marker.span)
+    body: parser_parse_block(^state)
+    Item.Test{value: TestDef{span: parser_cover(marker.span, body.span), name: named.name, name_expr: first.copy(), faults_expr: faults.copy(), faults: [String]{}, expected_fail_expr: expected_fail.copy(), expected_fail: false, marker_name_span: marker.span, name_prefix: name_empty(), name_span: named.span, params: [Param]{}, fn_keyword_span: None, body: body.statements}}
 }

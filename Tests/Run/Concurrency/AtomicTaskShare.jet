@@ -1,4 +1,4 @@
-// A `task.group` child shares the Atomic cells it reads with their owner: an
+// A `#Task(.Group)` child shares the Atomic cells it reads with their owner: an
 // Atomic argument, one several tasks add to, an Atomic a task block captures
 // and the Atomics a struct holds inline are each the one cell the owner
 // reads after the join. A task that takes its cell (`task ^^cell`) owns it,
@@ -6,7 +6,7 @@
 // a group can't borrow a cell (Tests/UI/atomic_task_capture_outlives_its_cell).
 package: {
     name: "atomic_task_share"
-    authority: { allow: [IO, Mem.Alloc, Mem.Rc] }
+    authority: { allow: [IO] }
 }
 
 Flags: struct {
@@ -40,34 +40,34 @@ bump: fn(counter: Shared<Counter>) -> Int {
 }
 
 run: fn() {
-    flag: Atomic<Bool>.try_new(false) ?? panic("no flag")
-    count: Atomic<Int>.try_new(0) ?? panic("no count")
-    captured: Atomic<Bool>.try_new(false) ?? panic("no flag")
+    flag: Atomic<Bool>.try_new(false) !! panic("no flag")
+    count: Atomic<Int>.try_new(0) !! panic("no count")
+    captured: Atomic<Bool>.try_new(false) !! panic("no flag")
     flags: Flags{done: false, count: 0}
-    task.group shared {
-        raised: task raise(flag)
-        print("argument: joined {raised.join() ?? -1}, owner sees {flag.load()}")
+    shared: #Task(.Group) {
+        raised: #Task raise(flag)
+        print("argument: joined {raised.join() !! -1}, owner sees {flag.load()}")
 
         ^adders: [Task<Int>]{}
-        loop by in 1..<5 -> adders.push(task add(count, by))
-        loop adder in adders -> _: adder.join() ?? -1
+        loop by in 1..<5 { adders.push(#Task add(count, by)) }
+        loop adder in adders { _: adder.join() !! -1 }
         print("four tasks: owner sees {count.load()}")
 
-        block: task { raise(captured) }
-        print("task block: joined {block.join() ?? -1}, owner sees {captured.load()}")
+        block: #Task { raise(captured) }
+        print("task block: joined {block.join() !! -1}, owner sees {captured.load()}")
 
-        marked: task mark(flags)
-        print("struct member: joined {marked.join() ?? -1}, owner sees {flags.done.load()} and {flags.count.load()}")
+        marked: #Task mark(flags)
+        print("struct member: joined {marked.join() !! -1}, owner sees {flags.done.load()} and {flags.count.load()}")
     }
 
-    word: Atomic<Int>.try_new(3) ?? panic("no word")
+    word: Atomic<Int>.try_new(3) !! panic("no word")
     owned: task ^^word {
         _: word.add(4)
         word.load()
     }
-    print("taken: the task's own cell holds {owned.join() ?? -1}")
+    print("taken: the task's own cell holds {owned.join() !! -1}")
 
     counter: Shared{Counter{hits: 0}}
     bumped: task bump(counter)
-    print("shared: joined {bumped.join() ?? -1}, owner sees {counter.hits}")
+    print("shared: joined {bumped.join() !! -1}, owner sees {counter.hits}")
 }

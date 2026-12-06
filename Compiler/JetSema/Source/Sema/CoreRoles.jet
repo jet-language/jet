@@ -2,22 +2,26 @@
 // Role marker, makes the function, method or trait it marks the one that
 // fills role `AbsF32`. Lowering then finds that declaration through its role
 // (FnBody.role and JetIR ir_core_role_row), never through its name.
-use jet_foundation.[CORE_BUILTINS_MODULE, Diagnostic, Marker, ModuleID, Span, Symbol, module_is_core, owned_trait_for_role]
+use jet_foundation.[CORE_BUILTINS_MODULE, Diagnostic, Marker, ModuleID, Span, Symbol, ast_expr_enum_lit, ast_expr_kind, module_is_core, owned_trait_for_role]
 
 // The jet_builtins marker that gives a Core function its role.
 SEMA_CORE_ROLE_MARKER: "Role"
 
 // The role that `markers`, written on a function of module
 // `module_identity`, give it: the RoleKind case that `#Builtin.Role(.X)`
-// names. "" when no role marker marks it. Only a Core function fills a role.
+// names, read through that module's AST tables. "" when no role marker marks
+// it. Only a Core function fills a role.
 sema_core_role: fn(markers: [Marker], graph: SemaRegistrationGraph, module_identity: ModuleID) -> String {
-    if !module_is_core(module_identity) -> return ""
+    if !module_is_core(module_identity) { return "" }
     loop marker in markers {
         if marker.args.len() != 1 || !sema_core_builtin_marker(marker, graph, module_identity, SEMA_CORE_ROLE_MARKER) {
-            next
+            skip
         }
         if marker.args[0] == .Expr(value) {
-            if value == .EnumLit(_, variant, _, _, _, _, _) -> return "{variant}"
+            index: sema_registration_module_index(graph, module_identity) ?? return ""
+            if ast_expr_kind(graph.modules[index].program.tables, value) == .EnumLit {
+                return "{sema_graph_name_text(graph, ast_expr_enum_lit(graph.modules[index].program.tables, value).variant)}"
+            }
         }
     }
     ""
@@ -26,11 +30,11 @@ sema_core_role: fn(markers: [Marker], graph: SemaRegistrationGraph, module_ident
 // Whether `marker`, written in module `module_identity`, applies the
 // jet_builtins marker `name` (`#Builtin.Role`, `#Builtin.Needs`).
 sema_core_builtin_marker: fn(marker: Marker, graph: SemaRegistrationGraph, module_identity: ModuleID, name: String) -> Bool {
-    if marker.negated -> return false
+    if marker.negated { return false }
     resolved: sema_marker_module_resolve_application(graph, module_identity, marker)
-    if resolved.status != "found" -> return false
+    if resolved.status != "found" { return false }
     declaration: resolved.declaration ?? return false
-    if declaration.name != name -> return false
+    if sema_graph_name_text(graph, declaration.name) != name { return false }
     index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? return false
     graph.modules[index].module_name == CORE_BUILTINS_MODULE
 }
@@ -44,14 +48,14 @@ SemaCoreRoleFunction: struct {
 // The top-level Core functions that fill one of `roles` (sema_core_role).
 sema_core_role_functions: fn(graph: SemaRegistrationGraph, roles: [String]) -> [SemaCoreRoleFunction] {
     ^found: [SemaCoreRoleFunction]{}
-    if roles.len() == 0 -> return found
+    if roles.len() == 0 { return found }
     loop module_row in graph.modules {
-        if !module_is_core(module_row.module_identity) -> next
+        if !module_is_core(module_row.module_identity) { skip }
         loop function in module_row.functions {
-            if function.declaration.markers.len() == 0 -> next
+            if function.declaration.markers.len() == 0 { skip }
             role: sema_core_role(function.declaration.markers, graph, module_row.module_identity)
             if role != "" && roles.contains(role) {
-                found.push(SemaCoreRoleFunction{module_identity: module_row.module_identity, name: function.declaration.name})
+                found.push(SemaCoreRoleFunction{module_identity: module_row.module_identity, name: sema_graph_name_text(graph, function.declaration.name)})
             }
         }
     }
@@ -73,8 +77,8 @@ SEMA_CORE_ROLE_RECEIPT_ATTACH: "ReceiptAttach"
 // no loaded Core function fills it.
 sema_core_role_function: fn(graph: SemaRegistrationGraph, role: String) -> SemaCoreRoleFunction? {
     found: sema_core_role_functions(graph, [String]{role})
-    if found.len() == 0 -> return None
-    Val(found[0])
+    if found.len() == 0 { return None }
+    Val(found[0].copy())
 }
 
 // Whether `name` is a top-level function of Core module `module_row` that
@@ -86,9 +90,9 @@ sema_core_role_filler: fn(graph: SemaRegistrationGraph, module_row: SemaRegistra
 // The role that `name`, a top-level function of Core module `module_row`,
 // fills, or "" when it fills none.
 sema_core_function_role: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, name: String) -> String {
-    if !module_is_core(module_row.module_identity) -> return ""
+    if !module_is_core(module_row.module_identity) { return "" }
     loop function in module_row.functions {
-        if function.declaration.name != name || function.declaration.markers.len() == 0 -> next
+        if sema_graph_name_text(graph, function.declaration.name) != name || function.declaration.markers.len() == 0 { skip }
         return sema_core_role(function.declaration.markers, graph, module_row.module_identity)
     }
     ""
@@ -98,9 +102,9 @@ sema_core_function_role: fn(graph: SemaRegistrationGraph, module_row: SemaRegist
 // the role of the method it declares by that name, or "" when that fills none.
 sema_core_method_role: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, method: String) -> String {
     module_row: graph.modules[row.module_index]
-    if !module_is_core(module_row.module_identity) -> return ""
+    if !module_is_core(module_row.module_identity) { return "" }
     loop function in module_row.nominals[row.row].methods {
-        if function.declaration.name != method || function.declaration.markers.len() == 0 -> next
+        if sema_graph_name_text(graph, function.declaration.name) != method || function.declaration.markers.len() == 0 { skip }
         return sema_core_role(function.declaration.markers, graph, module_row.module_identity)
     }
     ""
@@ -113,9 +117,9 @@ sema_core_method_role: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRow
 sema_core_point_constructor: fn(graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow) -[]> Bool {
     if row == .Function(declaring, index) {
         module_row: graph.modules[declaring]
-        if !module_is_core(module_row.module_identity) -> return false
+        if !module_is_core(module_row.module_identity) { return false }
         markers: module_row.functions[index].declaration.markers
-        if markers.len() == 0 -> return false
+        if markers.len() == 0 { return false }
         return sema_core_role(markers, graph, module_row.module_identity).ends_with("Point")
     }
     false
@@ -124,12 +128,12 @@ sema_core_point_constructor: fn(graph: SemaRegistrationGraph, row: SemaRegistrat
 // The role the top-level Core function `symbol` names fills
 // (sema_core_role); "" for any other callee.
 sema_core_symbol_role: fn(graph: SemaRegistrationGraph, symbol: Symbol) -> String {
-    if !module_is_core(symbol.module_identity) -> return ""
+    if !module_is_core(symbol.module_identity) { return "" }
     row: sema_registration_callable_row(graph, sema_registration_symbol_key(graph, symbol.id)) ?? return ""
     if row == .Function(declaring, index) {
         module_row: graph.modules[declaring]
         markers: module_row.functions[index].declaration.markers
-        if markers.len() == 0 -> return ""
+        if markers.len() == 0 { return "" }
         return sema_core_role(markers, graph, module_row.module_identity)
     }
     ""
@@ -162,7 +166,7 @@ SemaCoreRoleProblem: struct {
 // Where jet_builtins' RoleKind enum is registered, when it is.
 sema_core_role_kind: fn(graph: SemaRegistrationGraph) -> SemaCoreRoleKind? {
     loop (module_index, module_row) in graph.modules {
-        if module_row.module_name != CORE_BUILTINS_MODULE -> next
+        if module_row.module_name != CORE_BUILTINS_MODULE { skip }
         loop (nominal_index, nominal) in module_row.nominals {
             if nominal.kind == SemaRegistrationNominalKind.Enum && nominal.symbol.name == SEMA_CORE_ROLE_KIND {
                 return SemaCoreRoleKind{module_index: module_index, nominal_index: nominal_index}
@@ -175,7 +179,7 @@ sema_core_role_kind: fn(graph: SemaRegistrationGraph) -> SemaCoreRoleKind? {
 // The RoleKind case that `role` names: its row among the enum's cases.
 sema_core_role_case: fn(graph: SemaRegistrationGraph, kind: SemaCoreRoleKind, role: String) -> Int? {
     loop (index, variant) in graph.modules[kind.module_index].nominals[kind.nominal_index].variants {
-        if variant.symbol.name == role -> return index
+        if variant.symbol.name == role { return index }
     }
     None
 }
@@ -193,32 +197,32 @@ sema_core_roles_check: fn(graph: ^SemaRegistrationGraph) -> SemaCoreRoleFill {
     }
     ^problems: [SemaCoreRoleProblem]{}
     loop (module_index, module_row) in graph.modules {
-        if !module_is_core(module_row.module_identity) -> next
+        if !module_is_core(module_row.module_identity) { skip }
         loop function in module_row.functions {
-            if function.declaration.markers.len() == 0 -> next
+            if function.declaration.markers.len() == 0 { skip }
             role: sema_core_role(function.declaration.markers, graph, module_row.module_identity)
-            if role == "" -> next
-            sema_core_role_record(graph, kind, role, function.declaration.name, function.declaration.name_span, module_index, fillers, problems)
+            if role == "" { skip }
+            sema_core_role_record(graph, kind, role, sema_graph_name_text(graph, function.declaration.name), function.declaration.name_span, module_index, ^fillers, ^problems)
         }
         loop nominal in module_row.nominals {
             loop method in nominal.methods {
-                if method.declaration.markers.len() == 0 -> next
+                if method.declaration.markers.len() == 0 { skip }
                 role: sema_core_role(method.declaration.markers, graph, module_row.module_identity)
-                if role == "" -> next
-                sema_core_role_record(graph, kind, role, "{nominal.symbol.name}.{method.declaration.name}", method.declaration.name_span, module_index, fillers, problems)
+                if role == "" { skip }
+                sema_core_role_record(graph, kind, role, "{nominal.symbol.name}.{sema_graph_name_text(graph, method.declaration.name)}", method.declaration.name_span, module_index, ^fillers, ^problems)
             }
             if nominal.source == .SourceAST(item) {
                 if item == .Trait(definition) {
                     role: sema_core_role(definition.markers, graph, module_row.module_identity)
                     if role != "" {
-                        sema_core_role_record(graph, kind, role, definition.name, definition.name_span, module_index, fillers, problems)
+                        sema_core_role_record(graph, kind, role, sema_graph_name_text(graph, definition.name), definition.name_span, module_index, ^fillers, ^problems)
                     }
                 }
             }
         }
     }
     loop problem in problems {
-        sema_registration_push_graph_diagnostic(graph, problem.module_index, problem.diagnostic)
+        sema_registration_push_graph_diagnostic(^graph, problem.module_index, problem.diagnostic)
     }
     SemaCoreRoleFill{kind: kind, fillers: fillers}
 }
@@ -228,7 +232,7 @@ sema_core_roles_check: fn(graph: ^SemaRegistrationGraph) -> SemaCoreRoleFill {
 sema_core_role_record: fn(graph: SemaRegistrationGraph, kind: SemaCoreRoleKind, role: String, name: String, span: Span, module_index: Int, fillers: ^[String], problems: ^[SemaCoreRoleProblem]) {
     slot: sema_core_role_case(graph, kind, role) ?? return
     if {
-        fillers[slot] == "" -> fillers[slot] = name
+        fillers[slot] == "" -> fillers[slot] = name.copy()
         else -> {
             problems.push(SemaCoreRoleProblem{module_index: module_index, diagnostic: sema_duplicate_core_role(name, role, fillers[slot], span)})
         }
@@ -236,8 +240,8 @@ sema_core_role_record: fn(graph: SemaRegistrationGraph, kind: SemaCoreRoleKind, 
 }
 
 // The compiler-owned trait that fills `role`, or "" when none does.
-sema_core_role_owned_filler: fn(role: String) -> String Never! {
-    ^owned: owned_trait_for_role(role) ?? return ""
+sema_core_role_owned_filler: fn(role: String) -> String {
+    owned: owned_trait_for_role(role) ?? return ""
     owned.name.move()
 }
 
@@ -246,9 +250,9 @@ sema_core_role_owned_filler: fn(role: String) -> String Never! {
 // function fills is E1015, at the case.
 sema_core_roles_check_filled: fn(graph: ^SemaRegistrationGraph, fill: SemaCoreRoleFill) {
     kind: fill.kind ?? return
-    problems: loop (index, variant) in graph.modules[kind.module_index].nominals[kind.nominal_index].variants if fill.fillers[index] == "" -> sema_missing_core_role(variant.symbol.name, variant.symbol.span)
+    problems: [loop (index, variant) in graph.modules[kind.module_index].nominals[kind.nominal_index].variants if fill.fillers[index] == "" { sema_missing_core_role(variant.symbol.name, variant.symbol.span) }]
     loop problem in problems {
-        sema_registration_push_graph_diagnostic(graph, kind.module_index, problem)
+        sema_registration_push_graph_diagnostic(^graph, kind.module_index, problem)
     }
 }
 

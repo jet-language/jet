@@ -22,13 +22,13 @@ use {
 }
 
 // MemSetTypeFlag: replace the datatype bits (and MEM_Zero) with f.
-set_type_flag: fn(m: ^Mem, f: Int) Never! {
+set_type_flag: fn(m: ^Mem, f: Int) {
     m.flags = clear_bits(m.flags, MEM_TYPE_MASK | MEM_ZERO) | f
 }
 
 // sqlite3VdbeMemTranslate: re-encode a text value as enc (utf.c); the
 // datatype and subtype bits are kept.
-mem_translate: fn(m: ^Mem, enc: Int) Never! {
+mem_translate: fn(m: ^Mem, enc: Int) {
     m.z = util.translate(m.z, m.enc, enc)
     if m.enc != base.UTF8 && enc != base.UTF8 {
         m.enc = enc
@@ -40,7 +40,7 @@ mem_translate: fn(m: ^Mem, enc: Int) Never! {
 
 // sqlite3VdbeChangeEncoding: give a text value encoding enc; any other
 // value only takes enc as its encoding.
-change_encoding: fn(m: ^Mem, enc: Int) Never! {
+change_encoding: fn(m: ^Mem, enc: Int) {
     if m.flags & MEM_STR == 0 {
         m.enc = enc
         return
@@ -48,20 +48,20 @@ change_encoding: fn(m: ^Mem, enc: Int) Never! {
     if m.enc == enc {
         return
     }
-    mem_translate(m, enc)
+    mem_translate(^m, enc)
 }
 
 // sqlite3VdbeMemHandleBom: a UTF-16 text starting with a byte-order mark
 // loses it and takes the encoding it names.
-handle_bom: fn(m: ^Mem) Never! {
+handle_bom: fn(m: ^Mem) {
     if m.z.len() <= 1 {
         return
     }
     b1: Int{m.z[0]}
     b2: Int{m.z[1]}
     ^bom: 0
-    if b1 == 254 && b2 == 255 -> bom = base.UTF16BE
-    if b1 == 255 && b2 == 254 -> bom = base.UTF16LE
+    if b1 == 254 && b2 == 255 { bom = base.UTF16BE }
+    if b1 == 255 && b2 == 254 { bom = base.UTF16LE }
     if bom == 0 {
         return
     }
@@ -71,106 +71,106 @@ handle_bom: fn(m: ^Mem) Never! {
 
 // sqlite3VdbeMemExpandBlob: a MEM_Zero blob gets its zero bytes appended.
 // A no-change NULL (MEM_Null|MEM_Zero, nothing to expand) is left as is.
-expand_blob: fn(m: ^Mem) Never! {
+expand_blob: fn(m: ^Mem) {
     if m.flags & MEM_ZERO == 0 {
         return
     }
     if m.z.len() + m.i <= 0 && m.flags & MEM_BLOB == 0 {
         return
     }
-    loop _k in 0..<m.i -> m.z.push(U8{0})
+    loop _k in 0..<m.i { m.z.push(U8{0}) }
     m.flags = clear_bits(m.flags, MEM_ZERO)
 }
 
 // vdbeMemRenderNum: the text of an INTEGER, REAL or IntReal value. A REAL
 // renders as "%!.15g" into a 32-byte buffer, as sqlite3VdbeMemStringify
 // sizes it.
-render_num: fn(m: Mem) -> [U8] Never! {
-    if m.flags & MEM_INT != 0 -> return "{m.i}".bytes()
-    r: if m.flags & MEM_INT_REAL != 0 -> util.int_to_double(m.i) else -> m.r
+render_num: fn(m: Mem) -> [U8] {
+    if m.flags & MEM_INT != 0 { return "{m.i}".bytes() }
+    r: if m.flags & MEM_INT_REAL != 0 { util.int_to_double(m.i) } else { m.r }
     printf.snprintf(32, "%!.15g".bytes(), [Mem]{base.mem_real(r)})
 }
 
 // sqlite3VdbeMemStringify: add the text of a number in encoding enc; with
 // `force` the numeric datatypes are dropped.
-stringify: fn(m: ^Mem, enc: Int, force: Bool) Never! {
+stringify: fn(m: ^Mem, enc: Int, force: Bool) {
     m.z = render_num(m)
     m.enc = base.UTF8
     m.flags |= MEM_STR
-    if force -> m.flags = clear_bits(m.flags, MEM_INT | MEM_REAL | MEM_INT_REAL)
-    change_encoding(m, enc)
+    if force { m.flags = clear_bits(m.flags, MEM_INT | MEM_REAL | MEM_INT_REAL) }
+    change_encoding(^m, enc)
 }
 
 // sqlite3RealToI64: (i64)r, saturating outside the 64-bit range.
-real_to_i64: fn(r: Float) -> Int Never! {
-    if r < -9223372036854774784.0 -> return base.I64_MIN
-    if r > 9223372036854774784.0 -> return base.I64_MAX
+real_to_i64: fn(r: Float) -> Int {
+    if r < -9223372036854774784.0 { return base.I64_MIN }
+    if r > 9223372036854774784.0 { return base.I64_MAX }
     checked(Int{math.trunc(r)}) ?? 0
 }
 
 // sqlite3RealSameAsInt: r1 and the integer i taken from it are the same
 // value, within the 2^51 range where every such REAL is exact.
-real_same_as_int: fn(r1: Float, i: Int) -> Bool Never! {
-    if r1 == 0.0 -> return true
+real_same_as_int: fn(r1: Float, i: Int) -> Bool {
+    if r1 == 0.0 { return true }
     math.to_bits(r1) == math.to_bits(util.int_to_double(i)) && i >= -2251799813685248 && i < 2251799813685248
 }
 
 // sqlite3VdbeIntValue: the integer a value reads as; a REAL truncates and a
 // text or blob reads its leading integer (sqlite3Atoi64).
-int_value: fn(m: Mem) -> Int Never! {
+int_value: fn(m: Mem) -> Int {
     f: m.flags
-    if f & (MEM_INT | MEM_INT_REAL) != 0 -> return m.i
-    if f & MEM_REAL != 0 -> return real_to_i64(m.r)
-    if f & (MEM_STR | MEM_BLOB) != 0 -> return util.atoi64(m.z, m.enc).value
+    if f & (MEM_INT | MEM_INT_REAL) != 0 { return m.i }
+    if f & MEM_REAL != 0 { return real_to_i64(m.r) }
+    if f & (MEM_STR | MEM_BLOB) != 0 { return util.atoi64(m.z, m.enc).value }
     0
 }
 
 // sqlite3VdbeRealValue: the REAL a value reads as; a text or blob reads
 // its leading number (sqlite3AtoF).
-real_value: fn(m: Mem) -> Float Never! {
+real_value: fn(m: Mem) -> Float {
     f: m.flags
-    if f & MEM_REAL != 0 -> return m.r
-    if f & (MEM_INT | MEM_INT_REAL) != 0 -> return util.int_to_double(m.i)
-    if f & (MEM_STR | MEM_BLOB) != 0 -> return util.atof(m.z, m.enc).value
+    if f & MEM_REAL != 0 { return m.r }
+    if f & (MEM_INT | MEM_INT_REAL) != 0 { return util.int_to_double(m.i) }
+    if f & (MEM_STR | MEM_BLOB) != 0 { return util.atof(m.z, m.enc).value }
     Float{0}
 }
 
 // sqlite3VdbeBooleanValue: true unless zero; if_null for NULL.
-boolean_value: fn(m: Mem, if_null: Bool) -> Bool Never! {
-    if m.flags & (MEM_INT | MEM_INT_REAL) != 0 -> return m.i != 0
-    if m.flags & MEM_NULL != 0 -> return if_null
+boolean_value: fn(m: Mem, if_null: Bool) -> Bool {
+    if m.flags & (MEM_INT | MEM_INT_REAL) != 0 { return m.i != 0 }
+    if m.flags & MEM_NULL != 0 { return if_null }
     real_value(m) != 0.0
 }
 
 // sqlite3VdbeIntegerAffinity: a REAL or IntReal becomes an INTEGER when the
 // round trip is exact and the integer is neither extreme (ticket #3922).
-integer_affinity: fn(m: ^Mem) Never! {
+integer_affinity: fn(m: ^Mem) {
     if m.flags & MEM_INT_REAL != 0 {
-        set_type_flag(m, MEM_INT)
+        set_type_flag(^m, MEM_INT)
         return
     }
     ix: real_to_i64(m.r)
     if m.r == util.int_to_double(ix) && ix > base.I64_MIN && ix < base.I64_MAX {
         m.i = ix
-        set_type_flag(m, MEM_INT)
+        set_type_flag(^m, MEM_INT)
     }
 }
 
 // sqlite3VdbeMemIntegerify.
-integerify: fn(m: ^Mem) Never! {
+integerify: fn(m: ^Mem) {
     m.i = int_value(m)
-    set_type_flag(m, MEM_INT)
+    set_type_flag(^m, MEM_INT)
 }
 
 // sqlite3VdbeMemRealify.
-realify: fn(m: ^Mem) Never! {
+realify: fn(m: ^Mem) {
     m.r = real_value(m)
-    set_type_flag(m, MEM_REAL)
+    set_type_flag(^m, MEM_REAL)
 }
 
 // sqlite3VdbeMemNumerify: force an INTEGER or REAL, converting as much of
 // a text or blob as reads as a number.
-numerify: fn(m: ^Mem) Never! {
+numerify: fn(m: ^Mem) {
     if m.flags & (MEM_INT | MEM_REAL | MEM_INT_REAL | MEM_NULL) == 0 {
         rc: util.atof(m.z, m.enc)
         m.r = rc.value
@@ -189,23 +189,23 @@ numerify: fn(m: ^Mem) Never! {
         }
         if as_int {
             m.i = ix
-            set_type_flag(m, MEM_INT)
-        } else { set_type_flag(m, MEM_REAL) }
+            set_type_flag(^m, MEM_INT)
+        } else { set_type_flag(^m, MEM_REAL) }
     }
     m.flags = clear_bits(m.flags, MEM_STR | MEM_BLOB | MEM_ZERO)
 }
 
 // alsoAnInt (vdbe.c): the integer a REAL from text equals, else the text's
 // own integer when it is wholly one.
-also_an_int: fn(m: Mem, r: Float) -> Int? Never! {
+also_an_int: fn(m: Mem, r: Float) -> Int? {
     ix: real_to_i64(r)
-    if real_same_as_int(r, ix) -> return Val(ix)
+    if real_same_as_int(r, ix) { return Val(ix) }
     util.atoi64_ok(m.z, m.enc)
 }
 
 // applyNumericAffinity (vdbe.c): a text that looks like a number becomes
 // one, and loses its text; with try_for_int a whole REAL becomes INTEGER.
-apply_numeric_affinity: fn(m: ^Mem, try_for_int: Bool) Never! {
+apply_numeric_affinity: fn(m: ^Mem, try_for_int: Bool) {
     rc: util.atof(m.z, m.enc)
     if rc.kind <= 0 {
         return
@@ -221,7 +221,7 @@ apply_numeric_affinity: fn(m: ^Mem, try_for_int: Bool) Never! {
     if !done {
         m.r = rc.value
         m.flags |= MEM_REAL
-        if try_for_int -> integer_affinity(m)
+        if try_for_int { integer_affinity(^m) }
     }
     m.flags = clear_bits(m.flags, MEM_STR)
 }
@@ -229,16 +229,16 @@ apply_numeric_affinity: fn(m: ^Mem, try_for_int: Bool) Never! {
 // applyAffinity / sqlite3ValueApplyAffinity (vdbe.c): the numeric
 // affinities turn number-like text into numbers (preferring INTEGER), TEXT
 // renders numbers as text, BLOB and NONE change nothing.
-apply_affinity: fn(m: ^Mem, aff: Int, enc: Int) Never! {
+apply_affinity: fn(m: ^Mem, aff: Int, enc: Int) {
     if aff >= base.AFF_NUMERIC {
         if m.flags & MEM_INT == 0 {
             if m.flags & (MEM_REAL | MEM_INT_REAL) == 0 {
-                if m.flags & MEM_STR != 0 -> apply_numeric_affinity(m, true)
-            } else if aff <= base.AFF_REAL { integer_affinity(m) }
+                if m.flags & MEM_STR != 0 { apply_numeric_affinity(^m, true) }
+            } else if aff <= base.AFF_REAL { integer_affinity(^m) }
         }
     } else if aff == base.AFF_TEXT {
         if m.flags & MEM_STR == 0 && m.flags & (MEM_REAL | MEM_INT | MEM_INT_REAL) != 0 {
-            stringify(m, enc, true)
+            stringify(^m, enc, true)
         }
         m.flags = clear_bits(m.flags, MEM_REAL | MEM_INT | MEM_INT_REAL)
     }
@@ -246,31 +246,31 @@ apply_affinity: fn(m: ^Mem, aff: Int, enc: Int) Never! {
 
 // sqlite3VdbeMemCast: CAST(m AS aff), which converts even when data is
 // lost. NULL stays NULL.
-cast: fn(m: ^Mem, aff: Int, enc: Int) Never! {
+cast: fn(m: ^Mem, aff: Int, enc: Int) {
     if m.flags & MEM_NULL != 0 {
         return
     }
     if aff == base.AFF_BLOB {
         if m.flags & MEM_BLOB == 0 {
-            apply_affinity(m, base.AFF_TEXT, enc)
-            if m.flags & MEM_STR != 0 -> set_type_flag(m, MEM_BLOB)
+            apply_affinity(^m, base.AFF_TEXT, enc)
+            if m.flags & MEM_STR != 0 { set_type_flag(^m, MEM_BLOB) }
         } else { m.flags = clear_bits(m.flags, clear_bits(MEM_TYPE_MASK, MEM_BLOB)) }
-    } else if aff == base.AFF_NUMERIC { numerify(m) } else if aff == base.AFF_INTEGER {
-        integerify(m)
-    } else if aff == base.AFF_REAL { realify(m) } else {
+    } else if aff == base.AFF_NUMERIC { numerify(^m) } else if aff == base.AFF_INTEGER {
+        integerify(^m)
+    } else if aff == base.AFF_REAL { realify(^m) } else {
         // MEM_Str == MEM_Blob >> 3: a blob is reread as text.
         m.flags |= (m.flags & MEM_BLOB) >> 3
-        apply_affinity(m, base.AFF_TEXT, enc)
+        apply_affinity(^m, base.AFF_TEXT, enc)
         m.flags = clear_bits(m.flags, MEM_INT | MEM_REAL | MEM_INT_REAL | MEM_BLOB | MEM_ZERO)
-        if enc != base.UTF8 && m.z.len() & 1 == 1 -> _: m.z.pop()
-        change_encoding(m, enc)
+        if enc != base.UTF8 && m.z.len() & 1 == 1 { _: m.z.pop() }
+        change_encoding(^m, enc)
     }
 }
 
 // computeNumericType (vdbe.c): MEM_Int or MEM_Real for a text or blob,
 // setting i or r; flags are unchanged.
-compute_numeric_type: fn(m: ^Mem) -> Int Never! {
-    expand_blob(m)
+compute_numeric_type: fn(m: ^Mem) -> Int {
+    expand_blob(^m)
     rc: util.atof(m.z, m.enc)
     m.r = rc.value
     if rc.kind <= 0 {
@@ -295,36 +295,36 @@ compute_numeric_type: fn(m: ^Mem) -> Int Never! {
 
 // numericType (vdbe.c): the numeric datatype bits of a value, computing
 // them for a text or blob.
-numeric_type: fn(m: ^Mem) -> Int Never! {
+numeric_type: fn(m: ^Mem) -> Int {
     nums: MEM_INT | MEM_REAL | MEM_INT_REAL | MEM_NULL
-    if m.flags & nums != 0 -> return m.flags & nums
-    compute_numeric_type(m)
+    if m.flags & nums != 0 { return m.flags & nums }
+    compute_numeric_type(^m)
 }
 
 // sqlite3VdbeMemSetNull.
-set_null: fn(m: ^Mem) Never! {
+set_null: fn(m: ^Mem) {
     m.flags = MEM_NULL
     m.z = [U8]{}
 }
 
 // sqlite3VdbeMemSetZeroBlob: a blob of n zero bytes, kept unexpanded.
-set_zero_blob: fn(m: ^Mem, n: Int) Never! {
+set_zero_blob: fn(m: ^Mem, n: Int) {
     m.flags = MEM_BLOB | MEM_ZERO
     m.z = [U8]{}
-    m.i = if n < 0 -> 0 else -> n
+    m.i = if n < 0 { 0 } else { n }
     m.enc = base.UTF8
 }
 
 // sqlite3VdbeMemSetInt64.
-set_int64: fn(m: ^Mem, v: Int) Never! {
+set_int64: fn(m: ^Mem, v: Int) {
     m.z = [U8]{}
     m.i = v
     m.flags = MEM_INT
 }
 
 // sqlite3VdbeMemSetDouble: a NaN leaves NULL.
-set_double: fn(m: ^Mem, r: Float) Never! {
-    set_null(m)
+set_double: fn(m: ^Mem, r: Float) {
+    set_null(^m)
     if math.is_nan(r) {
         return
     }
@@ -334,24 +334,24 @@ set_double: fn(m: ^Mem, r: Float) Never! {
 
 // sqlite3VdbeMemTooBig: a text or blob longer than `limit` bytes
 // (SQLITE_LIMIT_LENGTH), counting a blob's zero tail.
-too_big: fn(m: Mem, limit: Int) -> Bool Never! {
-    if m.flags & (MEM_STR | MEM_BLOB) == 0 -> return false
+too_big: fn(m: Mem, limit: Int) -> Bool {
+    if m.flags & (MEM_STR | MEM_BLOB) == 0 { return false }
     ^n: m.z.len()
-    if m.flags & MEM_ZERO != 0 -> n += m.i
+    if m.flags & MEM_ZERO != 0 { n += m.i }
     n > limit
 }
 
 // sqlite3VdbeMemCopy / sqlite3_value_dup: an independent copy.
-mem_copy: fn(m: Mem) -> Mem Never! {
+mem_copy: fn(m: Mem) -> Mem {
     Mem{flags: m.flags, i: m.i, r: m.r, z: m.z.copy(), enc: m.enc, subtype: m.subtype}
 }
 
 // The length of z as a C string of encoding enc: up to the first 0x00 byte
 // in UTF-8, the first 0x0000 unit in UTF-16, and never past `limit`.
-c_text_len: fn(z: [U8], enc: Int, limit: Int) -> Int Never! {
-    if enc == base.UTF8 -> return printf.c_len(z)
+c_text_len: fn(z: [U8], enc: Int, limit: Int) -> Int {
+    if enc == base.UTF8 { return printf.c_len(z) }
     ^n: 0
-    loop n <= limit && n + 1 < z.len() && (z[n] != (U8{0}) || z[n + 1] != (U8{0})) -> n += 2
+    loop n <= limit && n + 1 < z.len() && (z[n] != (U8{0}) || z[n + 1] != (U8{0})) { n += 2 }
     n
 }
 
@@ -359,88 +359,88 @@ c_text_len: fn(z: [U8], enc: Int, limit: Int) -> Int Never! {
 // when enc is 0. With n >= 0 the value is the first n bytes; with n < 0 it
 // runs to the C string's terminator. Longer than `limit` bytes is
 // SQLITE_TOOBIG and leaves NULL; a UTF-16 byte-order mark is consumed.
-set_str: fn(m: ^Mem, z: [U8], n: Int, enc_in: Int, limit: Int) -> Int Never! {
+set_str: fn(m: ^Mem, z: [U8], n: Int, enc_in: Int, limit: Int) -> Int {
     ^enc: enc_in
     ^nbyte: n
     ^flags: MEM_STR
-    if nbyte < 0 -> nbyte = c_text_len(z, enc, limit) else if enc == 0 {
+    if nbyte < 0 { nbyte = c_text_len(z, enc, limit) } else if enc == 0 {
         flags = MEM_BLOB
         enc = base.UTF8
     }
     if nbyte > limit {
-        set_null(m)
+        set_null(^m)
         return base.TOOBIG
     }
-    m.z = z[0..<(if nbyte < z.len() -> nbyte else -> z.len())].copy()
+    m.z = z[0..<(if nbyte < z.len() { nbyte } else { z.len() })].copy()
     m.flags = flags
     m.enc = enc
-    if enc > base.UTF8 -> handle_bom(m)
+    if enc > base.UTF8 { handle_bom(^m) }
     base.OK
 }
 
 // sqlite3ValueText: the text of a value in encoding enc, made its text
 // representation (a number keeps its numeric datatype, a blob gains
 // MEM_Str); false for NULL.
-value_text: fn(m: ^Mem, enc: Int) -> Bool Never! {
-    if m.flags & MEM_STR != 0 && m.enc == enc -> return true
-    if m.flags & MEM_NULL != 0 -> return false
+value_text: fn(m: ^Mem, enc: Int) -> Bool {
+    if m.flags & MEM_STR != 0 && m.enc == enc { return true }
+    if m.flags & MEM_NULL != 0 { return false }
     if m.flags & (MEM_BLOB | MEM_STR) != 0 {
-        expand_blob(m)
+        expand_blob(^m)
         m.flags |= MEM_STR
-        if m.enc != enc -> change_encoding(m, enc)
-    } else { stringify(m, enc, false) }
+        if m.enc != enc { change_encoding(^m, enc) }
+    } else { stringify(^m, enc, false) }
     true
 }
 
 // sqlite3ValueBytes: the byte length of the value as text of encoding enc
 // (as a blob for a blob).
-value_bytes: fn(m: ^Mem, enc: Int) -> Int Never! {
+value_bytes: fn(m: ^Mem, enc: Int) -> Int {
     f: m.flags
-    if f & MEM_STR != 0 && m.enc == enc -> return m.z.len()
-    if f & MEM_STR != 0 && enc != base.UTF8 && m.enc != base.UTF8 -> return m.z.len()
+    if f & MEM_STR != 0 && m.enc == enc { return m.z.len() }
+    if f & MEM_STR != 0 && enc != base.UTF8 && m.enc != base.UTF8 { return m.z.len() }
     if f & MEM_BLOB != 0 {
-        if f & MEM_ZERO != 0 -> return m.z.len() + m.i
+        if f & MEM_ZERO != 0 { return m.z.len() + m.i }
         return m.z.len()
     }
-    if f & MEM_NULL != 0 -> return 0
-    if value_text(m, enc) -> return m.z.len()
+    if f & MEM_NULL != 0 { return 0 }
+    if value_text(^m, enc) { return m.z.len() }
     0
 }
 
 // sqlite3_value_blob: the bytes of a text or blob, which becomes a blob
 // too (an empty one reads as no pointer, false); other values read as
 // their text.
-value_blob: fn(m: ^Mem) -> Bool Never! {
+value_blob: fn(m: ^Mem) -> Bool {
     if m.flags & (MEM_BLOB | MEM_STR) != 0 {
-        expand_blob(m)
+        expand_blob(^m)
         m.flags |= MEM_BLOB
         return m.z.len() != 0
     }
-    value_text(m, base.UTF8)
+    value_text(^m, base.UTF8)
 }
 
 // sqlite3_value_int: the low 32 bits of sqlite3_value_int64, signed.
-value_int: fn(m: Mem) -> Int Never! { printf.to_c_int(int_value(m)) }
+value_int: fn(m: Mem) -> Int { printf.to_c_int(int_value(m)) }
 
 // sqlite3_value_subtype.
-value_subtype: fn(m: Mem) -> Int Never! {
-    if m.flags & MEM_SUBTYPE != 0 -> return m.subtype
+value_subtype: fn(m: Mem) -> Int {
+    if m.flags & MEM_SUBTYPE != 0 { return m.subtype }
     0
 }
 
 // sqlite3_value_nochange: the unchanged-column NULL of a virtual-table
 // UPDATE.
-value_nochange: fn(m: Mem) -> Bool Never! { m.flags & (MEM_NULL | MEM_ZERO) == MEM_NULL | MEM_ZERO }
+value_nochange: fn(m: Mem) -> Bool { m.flags & (MEM_NULL | MEM_ZERO) == MEM_NULL | MEM_ZERO }
 
 // sqlite3_value_frombind.
-value_frombind: fn(m: Mem) -> Bool Never! { m.flags & MEM_FROM_BIND != 0 }
+value_frombind: fn(m: Mem) -> Bool { m.flags & MEM_FROM_BIND != 0 }
 
 // sqlite3_value_numeric_type: a TEXT that reads as a number without loss
 // becomes one; the resulting datatype.
-value_numeric_type: fn(m: ^Mem) -> Int Never! {
+value_numeric_type: fn(m: ^Mem) -> Int {
     t: base.value_type(m)
-    if t != base.SQL_TEXT -> return t
-    apply_numeric_affinity(m, false)
+    if t != base.SQL_TEXT { return t }
+    apply_numeric_affinity(^m, false)
     base.value_type(m)
 }
 
@@ -452,48 +452,48 @@ SQLArgs: struct {
     used: Int,
 
     impl PrintfArgs {
-        int_arg: fn(^self) -> Int Never! {
-            if self.used >= self.args.len() -> return 0
+        int_arg: fn(^self) -> Int {
+            if self.used >= self.args.len() { return 0 }
             self.used += 1
             int_value(self.args[self.used - 1])
         }
 
-        double_arg: fn(^self) -> Float Never! {
-            if self.used >= self.args.len() -> return Float{0}
+        double_arg: fn(^self) -> Float {
+            if self.used >= self.args.len() { return Float{0} }
             self.used += 1
             real_value(self.args[self.used - 1])
         }
 
-        next_text: fn(^self, out: ^[U8]) -> Bool Never! {
-            if self.used >= self.args.len() -> return false
+        next_text: fn(^self, out: ^[U8]) -> Bool {
+            if self.used >= self.args.len() { return false }
             self.used += 1
-            ^m: self.args[self.used - 1]
-            if !value_text(m, base.UTF8) {
+            ^m: self.args[self.used - 1].copy()
+            if !value_text(^m, base.UTF8) {
                 self.args[self.used - 1] = m
                 return false
             }
             out.clear()
-            loop b in m.z -> out.push(b)
+            loop b in m.z { out.push(b) }
             self.args[self.used - 1] = m
             true
         }
     }
 }
 
-new_sql_args: fn(args: [Mem]) -> SQLArgs Never! { SQLArgs{args: args, used: 0} }
+new_sql_args: fn(args: [Mem]) -> SQLArgs { SQLArgs{args: args.copy(), used: 0} }
 
 // SQL printf(fmt, args...) as func.c printfFunc renders it.
-sql_printf: fn(fmt: [U8], args: [Mem], limit: Int) -> [U8]? Never! {
+sql_printf: fn(fmt: [U8], args: [Mem], limit: Int) -> [U8]? {
     ^acc: printf.str_new(limit)
     acc.printf_flags = printf.PRINTF_SQLFUNC
     ^list: new_sql_args(args)
-    printf.str_vappendf(acc, fmt, list)
-    if acc.acc_error != 0 -> return None
+    printf.str_vappendf(^acc, fmt, ^list)
+    if acc.acc_error != 0 { return None }
     acc.text.copy()
 }
 
 // A UTF-8 text value.
-sql_text: fn(s: String) -> Mem Never! { base.mem_text(s.bytes(), base.UTF8) }
+sql_text: fn(s: String) -> Mem { base.mem_text(s.bytes(), base.UTF8) }
 
 #Test("numbers render as SQLite renders them") {
     ^m: base.mem_real(0.1)
@@ -601,5 +601,5 @@ sql_text: fn(s: String) -> Mem Never! { base.mem_text(s.bytes(), base.UTF8) }
 
 #Test("SQL printf reads its arguments as sqlite3_value_*") {
     out: sql_printf("%d|%s|%.1f|%s|%q".bytes(), [Mem]{sql_text("12x"), base.mem_real(2.5), sql_text("3"), base.mem_null(), base.mem_int(7)}, 1000000000) ?? panic("printf")
-    assert_eq(String.from_bytes(out) ?? "", "12|2.5|3.0||7")
+    assert_eq(String.from_bytes(out) !! panic("core.db.engine.mem test: {err:Debug}"), "12|2.5|3.0||7")
 }

@@ -9,6 +9,7 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#include "JetStringValue.h"
 // A text body is 32 bytes behind an 8-byte owner word; text() builds an
 // immortal view (cap 0 over a real buffer) that no clone or drop touches.
 typedef struct { const unsigned char *data; int64_t length, capacity, cache; } Text;
@@ -28,12 +29,12 @@ extern void jet_rt_vault_clear_test_authorizer(void);
 extern int64_t jet_rt_vault_test_authorize(const Text *);
 extern void jet_rt_vault_set_test_trust_path(const Text *);
 extern const Text *jet_rt_vault_test_trust_path(void);
-extern void jet_rt_vault_set_test_fault(const Text *);
+extern void jet_rt_vault_set_test_fault(const JetString *);
 extern _Bool jet_rt_vault_test_fault(const Text *);
 extern void *jet_rt_vault_test_barrier_new(int64_t);
 extern void jet_rt_vault_test_barrier_wait(void *);
 extern void jet_rt_vault_test_barrier_drop(void *);
-extern void jet_rt_vault_set_test_backup_barrier(const Text *, void *, void *);
+extern void jet_rt_vault_set_test_backup_barrier(const JetString *, void *, void *);
 extern void jet_rt_vault_test_pause_after_backup(const Text *);
 static atomic_uint destroyed, released, completed;
 static _Thread_local unsigned this_thread_destroyed;
@@ -71,7 +72,7 @@ static void *thread_hooks(void *raw) {
     jet_rt_thread_attach();
     defaults();
     Text local = text(name), preview = text("generate SigningKey release"), main_fault = text("cancel-before-install");
-    jet_rt_vault_set_test_fault(&local);
+    jet_rt_vault_set_test_fault(JET_STRING_ARG(&local));
     jet_rt_vault_set_test_trust_path(&local);
     assert(jet_rt_vault_test_fault(&local));
     assert(!jet_rt_vault_test_fault(&main_fault));
@@ -87,7 +88,7 @@ static void *backup_writer(void *unused) {
     (void)unused;
     jet_rt_thread_attach();
     Text root = text("/vault/selected"), fault = text("writer");
-    jet_rt_vault_set_test_fault(&fault); // witnesses writer TLS destructor, too
+    jet_rt_vault_set_test_fault(JET_STRING_ARG(&fault)); // witnesses writer TLS destructor, too
     for (unsigned round = 0; round < 8; ++round) {
         jet_rt_vault_test_pause_after_backup(&root);
         atomic_store(&completed, round + 1);
@@ -135,7 +136,7 @@ int main(int argc, char **argv) {
     negative("null", 70, "vault test hooks initializer received a null destructor", 0);
     negative("different", 70, "vault test hooks initializer changed its destructor", 0);
     Text main_fault = text("cancel-before-install"), other_fault = text("cancel-before-install-extra"), trust_path = text("/vault/main-trust");
-    jet_rt_vault_set_test_fault(&main_fault);
+    jet_rt_vault_set_test_fault(JET_STRING_ARG(&main_fault));
     assert(jet_rt_vault_test_fault(&main_fault) && !jet_rt_vault_test_fault(&other_fault));
     jet_rt_vault_set_test_trust_path(&trust_path);
     jet_rt_vault_set_test_trust_path(jet_rt_vault_test_trust_path()); // borrowed alias survives replacement
@@ -153,7 +154,7 @@ int main(int argc, char **argv) {
     assert(jet_rt_vault_test_fault(&main_fault));
     void *entered = jet_rt_vault_test_barrier_new(2), *resume = jet_rt_vault_test_barrier_new(2);
     Text root = text("/vault/selected"), wrong = text("/vault/other");
-    jet_rt_vault_set_test_backup_barrier(&root, entered, resume);
+    jet_rt_vault_set_test_backup_barrier(JET_STRING_ARG(&root), entered, resume);
     jet_rt_vault_test_pause_after_backup(&wrong); // must not enter either barrier
     pthread_t writer; assert(pthread_create(&writer, NULL, backup_writer, NULL) == 0);
     for (unsigned round = 0; round < 8; ++round) {

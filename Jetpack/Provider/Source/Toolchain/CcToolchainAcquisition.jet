@@ -6,24 +6,24 @@ use files: core.files
 
 // The native provider's cache expectation for a toolchain ref: the verified
 // Hangar descriptor's identity, or None when there is none yet.
-provider_cc_toolchain_cache_expectation: fn(verification: StoreVerification, spec: RefSpec, ctx: ProviderCtx) -[FS, Env, Time]> CacheExpectation? Never! {
-    target: provider_cc_toolchain_requested_target(spec) ?? return None
-    descriptor: provider_cc_toolchain_resolve_for_target(verification, ctx.store_dir, target, ctx.fixtures != None) ?? return None
+provider_cc_toolchain_cache_expectation: fn(verification: StoreVerification, spec: RefSpec, ctx: ProviderCtx) -[FS, Env, Time, State]> CacheExpectation? {
+    target: provider_cc_toolchain_requested_target(spec) !! return None
+    descriptor: provider_cc_toolchain_resolve_for_target(verification, ctx.store_dir, target, ctx.fixtures != None) !! return None
     Val(CacheExpectation{identity: descriptor.cache_identity(ctx), owned_output: Val(descriptor.root), allow_unsigned_local: true})
 }
 
 // The download plan for toolchain refs: cached when Hangar already holds a
 // verified descriptor, new for a fixture bundle or a covered pack target.
-provider_cc_toolchain_plan_downloads: fn(verification: StoreVerification, specs: [RefSpec], ctx: ProviderCtx) -[IO, FS, Env, Net, Time, Time.Wait]> DownloadPlan ProviderError! {
+provider_cc_toolchain_plan_downloads: fn(verification: StoreVerification, specs: [RefSpec], ctx: ProviderCtx) -[IO, FS, Env, Net, Time, Time.Wait, State]> DownloadPlan ProviderError! {
     ^plan: DownloadPlan.empty()
     loop spec in specs {
-        target: provider_cc_toolchain_requested_target(spec) ?? {
+        target: provider_cc_toolchain_requested_target(spec) !! {
             return Err(ProviderError.Unsupported(err.message()))
         }
         if provider_cc_toolchain_resolve_for_target(verification, ctx.store_dir, target, ctx.fixtures != None) == {
             .Ok(_) -> {
-                plan.add_item(PlanItem{package: spec.raw, state: PlanState.Cached, download_bytes: Val(0), disk_bytes: None})
-                next
+                plan.add_item(PlanItem{package: spec.raw.copy(), state: PlanState.Cached, download_bytes: Val(0), disk_bytes: None})
+                skip
             }
             .Err(error) -> {
                 if !error.is_missing_descriptor(target) {
@@ -36,8 +36,8 @@ provider_cc_toolchain_plan_downloads: fn(verification: StoreVerification, specs:
                 if provider_cc_fixture_manifest(fixtures, target) == {
                     .Ok(manifest) -> {
                         if manifest != None {
-                            plan.add_item(PlanItem{package: spec.raw, state: PlanState.New, download_bytes: None, disk_bytes: None})
-                            next
+                            plan.add_item(PlanItem{package: spec.raw.copy(), state: PlanState.New, download_bytes: None, disk_bytes: None})
+                            skip
                         }
                     }
                     .Err(error) -> { return Err(ProviderError.Unsupported(error.message())) }
@@ -45,18 +45,18 @@ provider_cc_toolchain_plan_downloads: fn(verification: StoreVerification, specs:
             }
             .None -> {}
         }
-        provider_cc_pack_covered_target(target) ?? {
+        provider_cc_pack_covered_target(target) !! {
             return Err(ProviderError.Unsupported(err.message()))
         }
-        plan.add_item(PlanItem{package: spec.raw, state: PlanState.New, download_bytes: None, disk_bytes: None})
+        plan.add_item(PlanItem{package: spec.raw.copy(), state: PlanState.New, download_bytes: None, disk_bytes: None})
     }
     Ok(plan)
 }
 
 // Realize a toolchain ref: the verified Hangar descriptor, else a fixture
 // bundle, else the target entry built from this jet's toolchain pack.
-provider_cc_toolchain_realize: fn(verification: StoreVerification, spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait]> Realized ProviderError! {
-    target: provider_cc_toolchain_requested_target(spec) ?? {
+provider_cc_toolchain_realize: fn(verification: StoreVerification, spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Realized ProviderError! {
+    target: provider_cc_toolchain_requested_target(spec) !! {
         return Err(ProviderError.Unsupported(err.message()))
     }
     if provider_cc_toolchain_resolve_for_target(verification, ctx.store_dir, target, ctx.fixtures != None) == {
@@ -72,7 +72,7 @@ provider_cc_toolchain_realize: fn(verification: StoreVerification, spec: RefSpec
             if provider_cc_fixture_manifest(fixtures, target) == {
                 .Ok(found) -> {
                     if found == {
-                        .Val(manifest) -> return provider_cc_provision_fixture(spec, ctx, manifest)
+                        .Val(manifest) -> return provider_cc_provision_fixture(spec, ctx, manifest)!
                         .None -> {}
                     }
                 }
@@ -81,23 +81,23 @@ provider_cc_toolchain_realize: fn(verification: StoreVerification, spec: RefSpec
         }
         .None -> {}
     }
-    provider_cc_realize_pack(verification, spec, ctx, target)
+    provider_cc_realize_pack(verification, spec, ctx, target)!
 }
 
-provider_cc_realized_from_descriptor: fn(spec: RefSpec, ctx: ProviderCtx, descriptor: CcToolchainDescriptor, source_state: SourceState) -[FS, Env]> Realized Never! {
+provider_cc_realized_from_descriptor: fn(spec: RefSpec, ctx: ProviderCtx, descriptor: CcToolchainDescriptor, source_state: SourceState) -[FS, Env]> Realized {
     Realized{
         name: CC_TOOLCHAIN_PACKAGE,
-        version: descriptor.version,
-        reference: spec.raw,
-        out: descriptor.root,
+        version: descriptor.version.copy(),
+        reference: spec.raw.copy(),
+        out: descriptor.root.copy(),
         bin: files.join(descriptor.root, "bin"),
         rlib: "",
-        envelope: descriptor.envelope,
+        envelope: descriptor.envelope.copy(),
         cache_identity: descriptor.cache_identity(ctx),
         source_state: source_state,
-        named_outputs: [String:String]{"out": descriptor.root},
-        references: descriptor.references,
-        producer: descriptor.producer,
+        named_outputs: [String:String]{"out": descriptor.root.copy()},
+        references: descriptor.references.copy(),
+        producer: descriptor.producer.copy(),
     }
 }
 
@@ -108,14 +108,14 @@ provider_cc_provision_fixture: fn(spec: RefSpec, ctx: ProviderCtx, manifest: CcB
     if manifest.host != host {
         return Err(ProviderError.Unsupported("C toolchain bundle host `{manifest.host}` does not match this machine `{host}`"))
     }
-    bundle_root: provider_cc_manifest_bundle_root(ctx.fixtures, manifest) ?? {
+    bundle_root: provider_cc_manifest_bundle_root(ctx.fixtures, manifest) !! {
         return Err(ProviderError.BadOutput(err.message()))
     }
-    provider_cc_ensure_real_directory(ctx.store_dir) ?? {
+    provider_cc_ensure_real_directory(ctx.store_dir) !! {
         return Err(ProviderError.BadOutput(err.message()))
     }
     digest: manifest.bundle_sha256.removeprefix("sha256-").bytes()
-    suffix: pkg_bytes_text(digest, 0, if digest.len() < 12 -> digest.len() else -> 12)
+    suffix: pkg_bytes_text(digest, 0, if digest.len() < 12 { digest.len() } else { 12 })
     staging: files.join(ctx.store_dir, ".{CC_TOOLCHAIN_PACKAGE}-{manifest.version}-{suffix}.partial")
     output: files.join(ctx.store_dir, "{CC_TOOLCHAIN_PACKAGE}-{manifest.version}-{suffix}")
     if provider_cc_node_exists(staging) || provider_cc_node_exists(output) {
@@ -131,19 +131,19 @@ provider_cc_provision_fixture: fn(spec: RefSpec, ctx: ProviderCtx, manifest: CcB
 }
 
 provider_cc_publish_fixture: fn(spec: RefSpec, ctx: ProviderCtx, manifest: CcBundleManifest, bundle_root: String, staging: String, output: String) -[FS, Env]> Realized CcToolchainError! {
-    provider_cc_copy_tree(bundle_root, staging)
-    store_seal_local_output(staging) ?? {
+    provider_cc_copy_tree(bundle_root, staging)!
+    store_seal_local_output(staging) !! {
         return Err(CcToolchainError.Invalid("could not seal C toolchain bundle: {err.message()}"))
     }
-    provider_cc_verify_manifest_payload(staging, manifest)
-    actual_bundle: pkg_try_output_hash_of(staging) ?? {
+    provider_cc_verify_manifest_payload(staging, manifest)!
+    actual_bundle: pkg_try_output_hash_of(staging) !! {
         return Err(CcToolchainError.Invalid("could not hash C toolchain bundle: {err.message()}"))
     }
     if actual_bundle != manifest.bundle_sha256 {
         return Err(CcToolchainError.Invalid("C toolchain bundle digest mismatch: expected {manifest.bundle_sha256}, got {actual_bundle}"))
     }
-    files.rename(staging, output) ?? {
-        return Err(CcToolchainError.Invalid("could not publish C toolchain bundle: {err}"))
+    files.rename(staging, output) !! {
+        return Err(CcToolchainError.Invalid("could not publish C toolchain bundle: {err:Debug}"))
     }
     ^descriptor: manifest.descriptor(output, output)
     descriptor.envelope = Envelope.for_output(output, spec.raw, CC_TOOLCHAIN_RECIPE_ID)
@@ -154,8 +154,8 @@ provider_cc_publish_fixture: fn(spec: RefSpec, ctx: ProviderCtx, manifest: CcBun
         Realized{
             name: CC_TOOLCHAIN_PACKAGE,
             version: descriptor.version,
-            reference: spec.raw,
-            out: output,
+            reference: spec.raw.copy(),
+            out: output.copy(),
             bin: files.join(output, "bin"),
             rlib: "",
             envelope: descriptor.envelope,
@@ -172,41 +172,41 @@ provider_cc_publish_fixture: fn(spec: RefSpec, ctx: ProviderCtx, manifest: CcBun
 // generic `jet-cc-toolchain.json` for the host target. None when neither is a
 // regular file.
 provider_cc_fixture_manifest: fn(fixtures: String, target: String) -[FS, Env]> CcBundleManifest? CcToolchainError! {
-    normalized: provider_cc_normalize_target(target)
+    normalized: provider_cc_normalize_target(target)!
     host: provider_cc_toolchain_host_target_triple()
     exact: files.join(fixtures, "{CC_TOOLCHAIN_FIXTURE_MANIFEST}-{normalized}.json")
     generic: files.join(fixtures, "{CC_TOOLCHAIN_FIXTURE_MANIFEST}.json")
     path: provider_cc_fixture_manifest_path(exact, generic, normalized == host) ?? return Ok(None)
-    bytes: provider_cc_read_bounded_file(path, CC_TOOLCHAIN_MAX_MANIFEST_BYTES, "C toolchain manifest")
-    text: String.from_bytes(bytes) ?? return Err(CcToolchainError.Invalid("C toolchain manifest is not UTF-8"))
-    Ok(Val(CcBundleManifest.parse(text, files.basename(path), normalized, host)))
+    bytes: provider_cc_read_bounded_file(path, CC_TOOLCHAIN_MAX_MANIFEST_BYTES, "C toolchain manifest")!
+    text: String.from_bytes(bytes) !! return Err(CcToolchainError.Invalid("C toolchain manifest is not UTF-8"))
+    Ok(Val(CcBundleManifest.parse(text, files.basename(path), normalized, host)!))
 }
 
 // The exact manifest, else the generic one for the host target.
-provider_cc_fixture_manifest_path: fn(exact: String, generic: String, host_target: Bool) -[FS]> String? Never! {
-    if provider_cc_is_regular_file(exact) -> return Val(exact)
-    if host_target && provider_cc_is_regular_file(generic) -> return Val(generic)
+provider_cc_fixture_manifest_path: fn(exact: String, generic: String, host_target: Bool) -[FS]> String? {
+    if provider_cc_is_regular_file(exact) { return Val(exact) }
+    if host_target && provider_cc_is_regular_file(generic) { return Val(generic) }
     None
 }
 
 // A regular file that is not a symlink.
-provider_cc_is_regular_file: fn(path: String) -[FS]> Bool Never! {
-    metadata: files.stat(path) ?? return false
+provider_cc_is_regular_file: fn(path: String) -[FS]> Bool {
+    metadata: files.stat(path) !! return false
     metadata.is_file && !metadata.is_symlink
 }
 
 // `symlink_metadata(path).is_ok()`.
-provider_cc_node_exists: fn(path: String) -[FS]> Bool Never! {
-    _: files.stat(path) ?? return false
+provider_cc_node_exists: fn(path: String) -[FS]> Bool {
+    _: files.stat(path) !! return false
     true
 }
 
 // The manifest's bundle directory under the fixture root.
 provider_cc_manifest_bundle_root: fn(fixtures: String?, manifest: CcBundleManifest) -[FS]> String CcToolchainError! {
-    fixture_root: fixtures ?? return Err(CcToolchainError.Invalid("C toolchain fixture root is missing"))
-    root: provider_cc_checked_relative_path(fixture_root, manifest.bundle, "bundle")
-    metadata: files.stat(root) ?? {
-        return Err(CcToolchainError.Invalid("C toolchain bundle is unavailable: {err}"))
+    fixture_root: fixtures.copy() ?? return Err(CcToolchainError.Invalid("C toolchain fixture root is missing"))
+    root: provider_cc_checked_relative_path(fixture_root, manifest.bundle, "bundle")!
+    metadata: files.stat(root) !! {
+        return Err(CcToolchainError.Invalid("C toolchain bundle is unavailable: {err:Debug}"))
     }
     if metadata.is_symlink || !metadata.is_dir {
         return Err(CcToolchainError.Invalid("C toolchain bundle is not a real directory"))
@@ -215,10 +215,10 @@ provider_cc_manifest_bundle_root: fn(fixtures: String?, manifest: CcBundleManife
 }
 
 provider_cc_verify_manifest_payload: fn(root: String, manifest: CcBundleManifest) -[FS, Env]> CcToolchainError! {
-    provider_cc_verify_file(root, manifest.compiler, manifest.compiler_sha256, "compiler")
-    provider_cc_verify_file(root, manifest.cxx, manifest.cxx_sha256, "C++ compiler")
-    provider_cc_verify_file(root, manifest.linker, manifest.linker_sha256, "linker")
-    provider_cc_verify_tree(root, manifest.sysroot, manifest.sysroot_sha256, "sysroot")
+    provider_cc_verify_file(root, manifest.compiler, manifest.compiler_sha256, "compiler")!
+    provider_cc_verify_file(root, manifest.cxx, manifest.cxx_sha256, "C++ compiler")!
+    provider_cc_verify_file(root, manifest.linker, manifest.linker_sha256, "linker")!
+    provider_cc_verify_tree(root, manifest.sysroot, manifest.sysroot_sha256, "sysroot")!
 }
 
 // Node and byte counts spent while copying a fixture bundle.
@@ -230,7 +230,7 @@ CcCopyBudget: struct {
 // Copy a bundle tree in name order, refusing symlinks and special files and
 // preserving permission bits, within the node and byte limits.
 provider_cc_copy_tree: fn(source: String, destination: String) -[FS]> CcToolchainError! {
-    _: provider_cc_copy_tree_node(source, destination, CcCopyBudget{nodes: 0, bytes: 0})
+    _: provider_cc_copy_tree_node(source, destination, CcCopyBudget{nodes: 0, bytes: 0})!
 }
 
 provider_cc_copy_tree_node: fn(source: String, destination: String, spent: CcCopyBudget) -[FS]> CcCopyBudget CcToolchainError! {
@@ -239,27 +239,27 @@ provider_cc_copy_tree_node: fn(source: String, destination: String, spent: CcCop
     if budget.nodes > CC_TOOLCHAIN_MAX_BUNDLE_NODES {
         return Err(CcToolchainError.Invalid("C toolchain bundle has too many filesystem nodes"))
     }
-    metadata: files.stat(source) ?? {
-        return Err(CcToolchainError.Invalid("read C toolchain bundle: {err}"))
+    metadata: files.stat(source) !! {
+        return Err(CcToolchainError.Invalid("read C toolchain bundle: {err:Debug}"))
     }
     if metadata.is_symlink {
         return Err(CcToolchainError.Invalid("C toolchain bundle contains symlink `{source}`"))
     }
     if metadata.is_dir {
-        files.create_dir_all(destination) ?? {
-            return Err(CcToolchainError.Invalid("create C toolchain bundle directory: {err}"))
+        files.create_dir_all(destination) !! {
+            return Err(CcToolchainError.Invalid("create C toolchain bundle directory: {err:Debug}"))
         }
-        children: files.list_dir(source) ?? {
-            return Err(CcToolchainError.Invalid("read C toolchain bundle directory: {err}"))
+        children: files.list_dir(source) !! {
+            return Err(CcToolchainError.Invalid("read C toolchain bundle directory: {err:Debug}"))
         }
         ^names: [String]{}
-        loop child in children -> names.push(child.name)
+        loop child in children { names.push(child.name) }
         names.sort()
         loop name in names {
-            budget = provider_cc_copy_tree_node(files.join(source, name), files.join(destination, name), budget)
+            budget = provider_cc_copy_tree_node(files.join(source, name), files.join(destination, name), budget)!
         }
-        files.set_mode(destination, metadata.mode) ?? {
-            return Err(CcToolchainError.Invalid("preserve C toolchain bundle permissions: {err}"))
+        files.set_mode(destination, metadata.mode) !! {
+            return Err(CcToolchainError.Invalid("preserve C toolchain bundle permissions: {err:Debug}"))
         }
         return Ok(budget)
     }
@@ -270,15 +270,15 @@ provider_cc_copy_tree_node: fn(source: String, destination: String, spent: CcCop
         }
         parent: files.dirname(destination)
         if parent != "" {
-            files.create_dir_all(parent) ?? {
-                return Err(CcToolchainError.Invalid("create C toolchain bundle parent: {err}"))
+            files.create_dir_all(parent) !! {
+                return Err(CcToolchainError.Invalid("create C toolchain bundle parent: {err:Debug}"))
             }
         }
-        files.copy2(source, destination) ?? {
-            return Err(CcToolchainError.Invalid("copy C toolchain bundle file: {err}"))
+        files.copy2(source, destination) !! {
+            return Err(CcToolchainError.Invalid("copy C toolchain bundle file: {err:Debug}"))
         }
-        files.set_mode(destination, metadata.mode) ?? {
-            return Err(CcToolchainError.Invalid("preserve C toolchain file permissions: {err}"))
+        files.set_mode(destination, metadata.mode) !! {
+            return Err(CcToolchainError.Invalid("preserve C toolchain file permissions: {err:Debug}"))
         }
         return Ok(budget)
     }
@@ -287,11 +287,11 @@ provider_cc_copy_tree_node: fn(source: String, destination: String, spent: CcCop
 
 // Create the Hangar directory and insist it is a real directory.
 provider_cc_ensure_real_directory: fn(path: String) -[FS]> CcToolchainError! {
-    files.create_dir_all(path) ?? {
-        return Err(CcToolchainError.Invalid("create Hangar directory: {err}"))
+    files.create_dir_all(path) !! {
+        return Err(CcToolchainError.Invalid("create Hangar directory: {err:Debug}"))
     }
-    metadata: files.stat(path) ?? {
-        return Err(CcToolchainError.Invalid("inspect Hangar directory: {err}"))
+    metadata: files.stat(path) !! {
+        return Err(CcToolchainError.Invalid("inspect Hangar directory: {err:Debug}"))
     }
     if metadata.is_symlink || !metadata.is_dir {
         return Err(CcToolchainError.Invalid("Hangar path `{path}` is not a real directory"))
@@ -301,7 +301,7 @@ provider_cc_ensure_real_directory: fn(path: String) -[FS]> CcToolchainError! {
 // Best-effort removal of a failed staging tree; a symlink is removed itself,
 // never followed.
 provider_cc_remove_tree: fn(path: String) -[FS]> {
-    metadata: files.stat(path) ?? return
+    metadata: files.stat(path) !! return
     if metadata.is_dir && !metadata.is_symlink {
         files.remove_all(path).drop("best-effort cleanup of a failed C toolchain staging tree")
         return

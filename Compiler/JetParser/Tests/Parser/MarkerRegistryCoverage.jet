@@ -1,9 +1,9 @@
 // Ports of the marker-row walks from the deleted (#6096 marker-registry-coverage).
-// Each active row of the one marker source (Compiler/Prelude/Markers.jet, read as
+// Each row of the one marker source (Compiler/Prelude/Markers.jet, read as
 // MARKER_SOURCE) is written at one of its own declared sites and driven through
 // the parser, formatter and reflection.
 use {
-    jet_foundation.[CORE_FORMAT_NAMES, Diagnostic, SemaNameCase, TAppliedRule, TAppliedRuleArgKind, TAppliedRuleArgumentMenu, TAppliedRuleCatalog, foundation_core_argument_menus, registration_marker_rules, rule_arg_declaration, sema_casing_has_case]
+    jet_foundation.[CORE_FORMAT_NAMES, Diagnostic, InternerDelta, SemaNameCase, TAppliedRule, TAppliedRuleArgKind, TAppliedRuleArgumentMenu, TAppliedRuleCatalog, foundation_core_argument_menus, interner_empty, name_table_compilation, registration_marker_rules, rule_arg_declaration, sema_casing_has_case]
     jet_lexer.[lex, lex_generated]
     jet_parser.[jet_format_source, parse_generated_source, parse_source]
     jet_sema.[SemaScopeMembersMarkerRegistry, SemaScopeMembersMarkerRule, sema_comptime_reflection_marker_rule, sema_marker_rules_build_catalog, sema_scope_members_registry_add_applied_catalog]
@@ -17,14 +17,10 @@ mrc_catalog: fn() -> TAppliedRuleCatalog {
     sema_marker_rules_build_catalog(registration_marker_rules(), menus) ?? panic("the applied-rule catalog must build")
 }
 
-// A retired row stays declared only so old sources parse; the parser reports
-// each use with its migration (`#State`, E0175), so no walk covers it.
-mrc_row_is_active: fn(rule: TAppliedRule) -> Bool { rule.name != "State" }
-
 // Sites no source text can spell. An operator impl spells the Impl site after
 // its header (`impl W.Add(Int) #Commutative { … }`).
 mrc_site_is_source_renderable: fn(site: String) -> Bool {
-    site != "Package" && site != "Operation" && site != "Text"
+    site != "Package"
 }
 
 // One placeholder per parameter; a closed menu offers its first variant.
@@ -42,22 +38,24 @@ mrc_placeholder: fn(kind: TAppliedRuleArgKind, source_type: String, menus: [TApp
         .StringOrMenu -> "\"x\""
         .Ident -> "x"
         .Any -> "1"
-        .EffectRoots -> "[FS.Write]"
+        .EffectRoots -> "[FS.Replace]"
     }
 }
 
 mrc_arguments_required: fn(rule: TAppliedRule) -> Bool {
     loop param in rule.signature.params {
-        if param.default_source == None -> return true
+        if param.default_source == None { return true }
     }
     rule.signature.params.is_empty() && rule.signature.variadic != None
 }
 
-// Parentheses exactly when the signature needs them.
+// Parentheses exactly when the signature needs them. `#Copy` has a meaning
+// only negated (`#!Copy`).
 mrc_spelling: fn(rule: TAppliedRule, menus: [TAppliedRuleArgumentMenu]) -> String {
-    if rule.name == "Test" -> return "#Test(\"coverage\")"
-    if !mrc_arguments_required(rule) -> return "#{rule.name}"
-    if rule.name == "UnitFamily" -> return "#UnitFamily(Length, dimension)"
+    if rule.name == "Test" { return "#Test(\"coverage\")" }
+    if rule.name == "Copy" { return "#!Copy" }
+    if !mrc_arguments_required(rule) { return "#{rule.name}" }
+    if rule.name == "UnitFamily" { return "#UnitFamily(Length, dimension)" }
     ^args: [String]{}
     loop param in rule.signature.params {
         if param.default_source == None {
@@ -75,7 +73,7 @@ mrc_spelling: fn(rule: TAppliedRule, menus: [TAppliedRuleArgumentMenu]) -> Strin
         "Pre" | "Post" -> "true"
         else -> ""
     }
-    if first != "" -> args[0] = first
+    if first != "" { args[0] = first }
     "#{rule.name}({args.join(", ")})"
 }
 
@@ -143,7 +141,15 @@ mrc_program_at: fn(marker: String, rule: TAppliedRule, site: String) -> String? 
         "Parameter" -> return Val("helper: fn({marker} a: Int) {{\n}}\n\nrun: fn() {{\n}}\n")
         "Expression" -> return Val("run: fn() {{\n    value: {marker}\n}}\n")
         "Test" -> return Val("{marker} {{\n    print(\"ok\")\n}}\n\nrun: fn() {{\n}}\n")
-        "Arm" -> return Val("run: fn() {{\n    x: 1\n    if x == {{\n        1 -> print(\"one\") {marker}\n        else -> print(\"other\")\n    }}\n}}\n")
+        // An arm marker is written before the arm; `#CatchAll` marks the final `else`.
+        "Arm" -> {
+            if marker.starts_with("#CatchAll") {
+                return Val("run: fn() {{\n    x: 1\n    if x == {{\n        1 -> print(\"one\")\n        {marker} else -> print(\"other\")\n    }}\n}}\n")
+            }
+            return Val("run: fn() {{\n    x: 1\n    if x == {{\n        {marker} 1 -> print(\"one\")\n        else -> print(\"other\")\n    }}\n}}\n")
+        }
+        "Trait" -> return Val("{marker}\nShape: trait {{\n    area: fn(self) -> Int,\n}}\n\nrun: fn() {{\n}}\n")
+        "FunctionType" -> return Val("run: fn(cb: {marker} fn()) {{\n    cb()\n}}\n")
         else -> return None
     }
 }
@@ -157,9 +163,9 @@ mrc_render: fn(diagnostics: [Diagnostic]) -> [String] {
 // it.
 mrc_rejected_the_marker: fn(source: String) -> [String] {
     generated: source.contains("#Bindgen")
-    lexed: if generated -> lex_generated(source.bytes()) else -> lex(source.bytes())
-    if !lexed.diagnostics.is_empty() -> return mrc_render(lexed.diagnostics)
-    parsed: if generated -> parse_generated_source(source.bytes()) else -> parse_source(source.bytes())
+    lexed: if generated { lex_generated(source.bytes()) } else { lex(source.bytes()) }
+    if !lexed.diagnostics.is_empty() { return mrc_render(lexed.diagnostics) }
+    parsed: if generated { parse_generated_source(source.bytes()) } else { parse_source(source.bytes()) }
     ^rejected: [String]{}
     loop diagnostic in parsed.diagnostics {
         if diagnostic.code == "E0927" || diagnostic.code == "E0355" {
@@ -177,20 +183,19 @@ mrc_rejected_the_marker: fn(source: String) -> [String] {
     assert(catalog.rows.len() > 20, "the marker catalog must hold the active rows")
     ^ghosts: [String]{}
     loop rule in catalog.rows {
-        if !mrc_row_is_active(rule) -> next
         marker: mrc_spelling(rule, catalog.argument_menus)
         ^renderable: [String]{}
         loop site in rule.sites {
-            if mrc_site_is_source_renderable(site) -> renderable.push(site)
+            if mrc_site_is_source_renderable(site) { renderable.push(site) }
         }
         if renderable.is_empty() {
             ghosts.push("#{rule.name} declares only interior sites {rule.sites.join(", ")}, so no source can reach it")
-            next
+            skip
         }
         ^rejections: [String]{}
         ^reached: false
         loop site in renderable {
-            source: mrc_program_at(marker, rule, site) ?? next
+            source: mrc_program_at(marker, rule, site) ?? skip
             rejected: mrc_rejected_the_marker(source)
             if rejected.is_empty() {
                 reached = true
@@ -214,15 +219,17 @@ mrc_rejected_the_marker: fn(source: String) -> [String] {
 #Test("every_active_row_walks_parse_validate_format_highlight_reflect") {
     catalog: mrc_catalog()
     ^registry: SemaScopeMembersMarkerRegistry{applied_rules: catalog.rows, argument_menus: catalog.argument_menus, marker_rules: [SemaScopeMembersMarkerRule]{}, known_marker_names: [String]{}, function_allowed_markers: [String]{}, block_allowed_markers: [String]{}, format_names: CORE_FORMAT_NAMES}
-    assert(sema_scope_members_registry_add_applied_catalog(registry, catalog), "the applied catalog must register once")
+    assert(sema_scope_members_registry_add_applied_catalog(^registry, catalog), "the applied catalog must register once")
+    type_table: interner_empty()
+    ^type_delta: [InternerDelta]{}
+    ast_names: name_table_compilation()
     ^failures: [String]{}
     loop rule in catalog.rows {
-        if !mrc_row_is_active(rule) -> next
         marker: mrc_spelling(rule, catalog.argument_menus)
         ^found: String?{None}
         loop site in rule.sites {
-            if !mrc_site_is_source_renderable(site) -> next
-            source: mrc_program_at(marker, rule, site) ?? next
+            if !mrc_site_is_source_renderable(site) { skip }
+            source: mrc_program_at(marker, rule, site) ?? skip
             if mrc_rejected_the_marker(source).is_empty() {
                 found = Val(source)
                 break
@@ -230,7 +237,7 @@ mrc_rejected_the_marker: fn(source: String) -> [String] {
         }
         source: found ?? {
             failures.push("`{marker}` has no parseable declared site")
-            next
+            skip
         }
         if !source.contains("#Bindgen") {
             once: jet_format_source(source, false)
@@ -243,9 +250,9 @@ mrc_rejected_the_marker: fn(source: String) -> [String] {
                 }
             }
         }
-        reflected: sema_comptime_reflection_marker_rule(registry, rule.name)
+        reflected: sema_comptime_reflection_marker_rule(type_table, ^type_delta, ast_names, registry, rule.name)
         if reflected == .Val(row) {
-            if row.name != rule.name -> failures.push("`{marker}` reflects as `{row.name}`")
+            if row.name != rule.name { failures.push("`{marker}` reflects as `{row.name}`") }
         } else { failures.push("`{marker}` is missing from reflection") }
     }
     assert_eq(failures.join("\n"), "")
@@ -259,7 +266,7 @@ mrc_rejected_the_marker: fn(source: String) -> [String] {
     assert(catalog.rows.len() > 20, "the marker catalog must hold the active rows")
     ^wrong: [String]{}
     loop rule in catalog.rows {
-        if !sema_casing_has_case(rule.name, SemaNameCase.Pascal) -> wrong.push("#{rule.name}")
+        if !sema_casing_has_case(rule.name, SemaNameCase.Pascal) { wrong.push("#{rule.name}") }
     }
     assert_eq(wrong.join(", "), "")
 }

@@ -23,21 +23,45 @@
 // operator operand and a written value alike. A constant computed from other
 // constants keeps its own type.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
     AccessConvention,
     BinOp,
     DIAGNOSTIC_ERROR,
     Diagnostic,
-    Expr,
     Span,
     Symbol,
     SymbolKind,
     Type,
     UnOp,
     diagnostic_with_label,
-    expr_span,
     type_identity_equal,
     type_name,
     module_none,
+    ASTTables,
+    ExprNode,
+    ast_add_expr_binary,
+    ast_add_expr_unary,
+    ast_tables_over,
+    ast_tables_swap,
+    ast_over_expr_binary,
+    ast_over_expr_float,
+    ast_over_expr_ident,
+    ast_over_expr_int,
+    ast_over_expr_kind,
+    ast_over_expr_paren,
+    ast_over_expr_span,
+    ast_over_expr_unary,
+    TYPE_ID_INT,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_is_none,
+    type_none,
+    type_syntax,
+    types_intern_syntax,
+    types_syntax,
 ]
 
 // The read of a number name at one use: `handled` when this module decided
@@ -50,40 +74,77 @@ SemaNumberNameRead: struct {
 // The literal a binding of `init` keeps: `init` itself when it is a number
 // literal with no width or type suffix, a negated one, or arithmetic on them,
 // with each immutable number name replaced by its own literal. None for any
-// other initializer.
-sema_expr_number_literal_init: fn(init: Expr, scopes: SemaScopeTable) -> Expr? Never! {
-    if init == .Int(_, _, width, _, _) {
-        if width != None -> return None
+// other initializer. The rebuilt negations and arithmetic go into `built`,
+// the check's own tables (SemaBodyCheck `tables_own`), taken apart from the
+// check because `scopes` is the body's table or, for a module constant, an
+// empty one.
+sema_expr_number_literal_init: fn(ast_names: NameTable, tables: ASTTables, init: ExprNode, scopes: SemaScopeTable, own: ^ASTTables) -> ExprNode? {
+    if ast_over_expr_kind(tables, own, init) == .Int {
+        int_view: ast_over_expr_int(tables, own, init)
+        width: int_view.width
+        if width != None { return None }
         // copy: the binding statement keeps its initializer; the scope row keeps this one.
         return Val(init.copy())
     }
-    if init == .Float(_, _, is_f32, _, _) {
-        if is_f32 -> return None
+    if ast_over_expr_kind(tables, own, init) == .Float {
+        float_view: ast_over_expr_float(tables, own, init)
+        is_f32: float_view.is_f32
+        if is_f32 { return None }
         // copy: the binding statement keeps its initializer; the scope row keeps this one.
         return Val(init.copy())
     }
-    if init == .Unary(op, operand, span, id) {
-        if op != UnOp.Neg -> return None
-        inner: sema_expr_number_literal_init(operand, scopes) ?? return None
-        return Val(Expr.Unary{op: op, operand: inner, span: span, id: id})
+    if ast_over_expr_kind(tables, own, init) == .Unary {
+        unary_view: ast_over_expr_unary(tables, own, init)
+        op: unary_view.op
+        operand: unary_view.operand
+        span: unary_view.span
+        id: unary_view.id
+        if op != UnOp.Neg { return None }
+        inner: sema_expr_number_literal_init(ast_names, tables, operand, scopes, ^own) ?? return None
+        return Val(ast_add_expr_unary(^own, op, inner, span, id))
     }
-    if init == .Binary(op, left, right, span, id) {
-        if !sema_expr_number_literal_operator(op) -> return None
-        left_literal: sema_expr_number_literal_init(left, scopes) ?? return None
-        right_literal: sema_expr_number_literal_init(right, scopes) ?? return None
-        return Val(Expr.Binary{op: op, left: left_literal, right: right_literal, span: span, id: id})
+    if ast_over_expr_kind(tables, own, init) == .Binary {
+        binary_view: ast_over_expr_binary(tables, own, init)
+        op: binary_view.op
+        left: binary_view.left
+        right: binary_view.right
+        span: binary_view.span
+        id: binary_view.id
+        if !sema_expr_number_literal_operator(op) { return None }
+        left_literal: sema_expr_number_literal_init(ast_names, tables, left, scopes, ^own) ?? return None
+        right_literal: sema_expr_number_literal_init(ast_names, tables, right, scopes, ^own) ?? return None
+        return Val(ast_add_expr_binary(^own, op, left_literal, right_literal, span, id))
     }
-    if init == .Ident(name, _, _) {
-        index: sema_scope_resolve_index(scopes, name) ?? return None
-        if scopes.bindings[index].mutable -> return None
+    if ast_over_expr_kind(tables, own, init) == .Ident {
+        ident_view: ast_over_expr_ident(tables, own, init)
+        name: ident_view.name
+        index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, name)) ?? return None
+        if scopes.bindings[index].mutable { return None }
         // copy: the named binding's row keeps its literal for its own uses.
         return Val((scopes.bindings[index].number_literal ?? return None).copy())
     }
     None
 }
 
+// Whether a module constant's value `init` is a number literal a binding
+// keeps (sema_expr_number_literal_init). A constant's value names no local,
+// so no name stands for a literal.
+sema_expr_number_literal_constant: fn(tables: ASTTables, own: ASTTables, init: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, init) == .Int { return ast_over_expr_int(tables, own, init).width == None }
+    if ast_over_expr_kind(tables, own, init) == .Float { return !ast_over_expr_float(tables, own, init).is_f32 }
+    if ast_over_expr_kind(tables, own, init) == .Unary {
+        unary_view: ast_over_expr_unary(tables, own, init)
+        return unary_view.op == UnOp.Neg && sema_expr_number_literal_constant(tables, own, unary_view.operand)
+    }
+    if ast_over_expr_kind(tables, own, init) == .Binary {
+        binary_view: ast_over_expr_binary(tables, own, init)
+        return sema_expr_number_literal_operator(binary_view.op) && sema_expr_number_literal_constant(tables, own, binary_view.left) && sema_expr_number_literal_constant(tables, own, binary_view.right)
+    }
+    false
+}
+
 // The operators of number arithmetic: a literal on each side gives a number.
-sema_expr_number_literal_operator: fn(op: BinOp) -> Bool Never! {
+sema_expr_number_literal_operator: fn(op: BinOp) -> Bool {
     if op == {
         .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow -> true
         .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> false
@@ -92,20 +153,23 @@ sema_expr_number_literal_operator: fn(op: BinOp) -> Bool Never! {
 
 // Whether `name` is a number name whose own type a numeric slot of type
 // `required` refuses: neither that type nor one that widens into it.
-sema_expr_number_name_refused: fn(name: String, required: Type, scopes: SemaScopeTable) -> Bool Never! {
+sema_expr_number_name_refused: fn(type_table: Interner, type_delta: [InternerDelta], name: String, required: TypeID, scopes: SemaScopeTable) -> Bool {
     index: sema_scope_resolve_index(scopes, name) ?? return false
-    if scopes.bindings[index].number_literal == None -> return false
+    if scopes.bindings[index].number_literal == None { return false }
     own: scopes.bindings[index].symbol.ty ?? return false
-    !type_identity_equal(own, required) && sema_expr_numeric_widening_to(own, required) != (Val(true))
+    ^local_delta: type_delta.copy()
+    own_id: types_intern_syntax(type_table, ^local_delta, own)
+    !type_identity_equal(own, types_syntax(type_table, local_delta, required)) && sema_expr_numeric_widening_to(type_table, local_delta, own_id, required) != (Val(true))
 }
 
 // Whether `name` is a module constant of this module bound to a number
 // literal (sema_expr_number_constant_row) whose own type a numeric slot of
 // type `required` refuses, as sema_expr_number_name_refused asks of a name.
-sema_expr_number_constant_refused: fn(name: String, required: Type, check: SemaBodyCheck) -> Bool {
-    index: sema_expr_number_constant_row(name, check) ?? return false
-    own: sema_scope_binding_type(check.environment.*, check.scopes, index) ?? return false
-    !type_identity_equal(own, required) && sema_expr_numeric_widening_to(own, required) != (Val(true))
+sema_expr_number_constant_refused: fn(type_delta: ^[InternerDelta], name: String, required: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    index: sema_expr_number_constant_row(name, program, environment, check) ?? return false
+    own: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
+    if type_is_none(own) { return false }
+    !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, own), types_syntax(program.registration_graph.interner, type_delta, required)) && sema_expr_numeric_widening_to(program.registration_graph.interner, type_delta, own, required) != (Val(true))
 }
 
 // Reads the number name `name` (scope row `index`) at `span`, where `expected`
@@ -113,26 +177,28 @@ sema_expr_number_constant_refused: fn(name: String, required: Type, check: SemaB
 // literal doesn't fit there either: the caller reads the name as usual and
 // reports the mismatch. `noted` when the caller already read the name at
 // `span` (an operator's left operand, read before its right one is known).
-sema_expr_number_name_read: fn(name: String, span: Span, index: Int, expected: Type?, noted: Bool, check: ^SemaBodyCheck) -> SemaNumberNameRead {
+sema_expr_number_name_read: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, span: Span, index: Int, expected: TypeID, noted: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaNumberNameRead {
     unhandled: SemaNumberNameRead{handled: false, value: None}
-    wanted: expected ?? return unhandled
+    wanted: TypeID{id: expected.id}
+    if type_is_none(wanted) { return unhandled }
     // copy: the scope row keeps its literal for the name's other uses.
     literal: (check.scopes.bindings[index].number_literal ?? return unhandled).copy()
-    own: sema_scope_binding_type(check.environment.*, check.scopes, index) ?? return unhandled
+    own: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
+    if type_is_none(own) { return unhandled }
     // A use the name's own type serves, or widens into, reads the name.
-    required: sema_call_resolved_type(wanted, check.environment.*, check.program.*)
-    if sema_call_type_assignable(required, own, check) ?? true -> return unhandled
-    if sema_expr_numeric_widening_to(own, required) == (Val(true)) -> return unhandled
+    required: sema_call_resolved_type(^type_delta, wanted, environment, program)
+    if sema_call_type_assignable(^type_delta, required, own, program, environment, check) ?? true { return unhandled }
+    if sema_expr_numeric_widening_to(program.registration_graph.interner, type_delta, own, required) == (Val(true)) { return unhandled }
     ^trial: [Diagnostic]{}
-    ^fitted: sema_probe_expression(literal, expected, check, trial) ?? return sema_expr_number_unfit(name, span, required, literal, trial.move(), check.diagnostics)
+    fitted: sema_probe_expression(^type_delta, tables, literal, expected, program, environment, ^check, ^trial) ?? return sema_expr_number_unfit(program.registration_graph.interner, type_delta, tables, check.tables_own, name, span, required, literal, ^^trial, ^check.diagnostics)
     if sema_has_error_since(trial, 0) {
-        return sema_expr_number_unfit(name, span, required, literal, trial.move(), check.diagnostics)
+        return sema_expr_number_unfit(program.registration_graph.interner, type_delta, tables, check.tables_own, name, span, required, literal, ^^trial, ^check.diagnostics)
     }
     binding: check.scopes.bindings[index].symbol.span
     if check.scopes.bindings[index].mutable {
         loop decided in check.context.number_retypes_known {
             if sema_expr_number_same_binding(decided.binding, binding) {
-                check.diagnostics.push(sema_expr_number_retype_conflict(name, decided, fitted.ty, span, check.environment.*))
+                check.diagnostics.push(sema_expr_number_retype_conflict(program.registration_graph.interner, type_delta, name, decided, fitted.ty, span, environment))
                 return SemaNumberNameRead{handled: true, value: None}
             }
         }
@@ -141,12 +207,12 @@ sema_expr_number_name_read: fn(name: String, span: Span, index: Int, expected: T
         return unhandled
     }
     if !noted {
-        check.context.name_references.push(sema_name_reference(span, sema_scope_binding_symbol(check.environment.*, check.scopes, index), Val(SymbolKind.Local)))
-        if !sema_ownership_note_reference(check.state, name, span, check.scopes, AccessConvention.Read) {
+        check.context.name_references.push(sema_name_reference(span, sema_scope_binding_symbol(environment, check.scopes, index), Val(SymbolKind.Local)))
+        if !sema_ownership_note_reference(^check.state, name, span, check.scopes, AccessConvention.Read) {
             return SemaNumberNameRead{handled: true, value: None}
         }
     }
-    ^value: sema_check_expression(literal, expected, check) ?? return SemaNumberNameRead{handled: true, value: None}
+    ^value: sema_check_expression(^type_delta, tables, literal, expected, program, environment, ^check) ?? return SemaNumberNameRead{handled: true, value: None}
     value.span = span
     SemaNumberNameRead{handled: true, value: Val(value)}
 }
@@ -156,63 +222,96 @@ sema_expr_number_name_read: fn(name: String, span: Span, index: Int, expected: T
 // the reference. Not handled for a constant of another module, one with a
 // written type, a mutable, `#Persist` or comptime one, or one whose value is
 // not a literal.
-sema_expr_number_constant_read: fn(name: String, span: Span, index: Int, expected: Type?, check: ^SemaBodyCheck) -> SemaNumberNameRead {
-    read: sema_expr_number_constant_reread(name, span, index, expected, check)
+sema_expr_number_constant_read: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, span: Span, index: Int, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaNumberNameRead {
+    read: sema_expr_number_constant_reread(^type_delta, tables, name, span, index, expected, program, environment, ^check)
     if read.value != None {
-        check.context.name_references.push(sema_name_reference(span, sema_scope_binding_symbol(check.environment.*, check.scopes, index), Val(SymbolKind.Constant)))
+        check.context.name_references.push(sema_name_reference(span, sema_scope_binding_symbol(environment, check.scopes, index), Val(SymbolKind.Constant)))
     }
     read
+}
+
+// Declaring module row and expression handle of a plain numeric constant.
+SemaNumberConstLiteral: struct {
+    module_index: Int,
+    expression: ExprNode,
 }
 
 // sema_expr_number_constant_read without noting the reference: the caller
 // already read the name at `span` (an operator's left operand, read before
 // its right one is known).
-sema_expr_number_constant_reread: fn(name: String, span: Span, index: Int, expected: Type?, check: ^SemaBodyCheck) -> SemaNumberNameRead {
+sema_expr_number_constant_reread: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, span: Span, index: Int, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaNumberNameRead {
     unhandled: SemaNumberNameRead{handled: false, value: None}
-    wanted: expected ?? return unhandled
-    symbol: sema_scope_binding_symbol(check.environment.*, check.scopes, index)
-    if symbol.module_identity != check.environment.module_identity -> return unhandled
-    own: sema_scope_binding_type(check.environment.*, check.scopes, index) ?? return unhandled
-    required: sema_call_resolved_type(wanted, check.environment.*, check.program.*)
-    if sema_call_type_assignable(required, own, check) ?? true -> return unhandled
-    if sema_expr_numeric_widening_to(own, required) == (Val(true)) -> return unhandled
-    literal: sema_expr_number_constant_literal(symbol, check.program.*) ?? return unhandled
+    wanted: TypeID{id: expected.id}
+    if type_is_none(wanted) { return unhandled }
+    symbol: sema_scope_binding_symbol(environment, check.scopes, index)
+    if symbol.module_identity != environment.module_identity { return unhandled }
+    own: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
+    if type_is_none(own) { return unhandled }
+    required: sema_call_resolved_type(^type_delta, wanted, environment, program)
+    if sema_call_type_assignable(^type_delta, required, own, program, environment, check) ?? true { return unhandled }
+    if sema_expr_numeric_widening_to(program.registration_graph.interner, type_delta, own, required) == (Val(true)) { return unhandled }
+    found: sema_expr_number_constant_literal(symbol, program) ?? return unhandled
+    const_tables: program.registration_graph.modules[found.module_index].program.tables
+    ^const_own: ast_tables_over(const_tables)
+    sema_sync_own_names_from_context(^const_own, check.context)
+    ast_tables_swap(^check.tables_own, ^const_own)
     ^trial: [Diagnostic]{}
-    _: sema_probe_expression(literal, expected, check, trial) ?? return sema_expr_number_unfit(name, span, required, literal, trial.move(), check.diagnostics)
-    if sema_has_error_since(trial, 0) {
-        return sema_expr_number_unfit(name, span, required, literal, trial.move(), check.diagnostics)
+    ^result: SemaNumberNameRead{handled: true, value: None}
+    if sema_probe_expression(^type_delta, const_tables, found.expression, expected, program, environment, ^check, ^trial) == None || sema_has_error_since(trial, 0) {
+        result = sema_expr_number_unfit(program.registration_graph.interner, type_delta, const_tables, check.tables_own, name, span, required, found.expression, ^^trial, ^check.diagnostics)
+    } else if sema_check_expression(^type_delta, const_tables, found.expression, expected, program, environment, ^check) == .Val(checked) {
+        ^value: checked
+        value.span = span
+        result = SemaNumberNameRead{handled: true, value: Val(value)}
     }
-    ^value: sema_check_expression(literal, expected, check) ?? return SemaNumberNameRead{handled: true, value: None}
-    value.span = span
-    SemaNumberNameRead{handled: true, value: Val(value)}
+    ast_tables_swap(^check.tables_own, ^const_own)
+    result
 }
 
 // The number literal the module constant `symbol` is bound to, when it has
 // no written type and is neither mutable, `#Persist` nor comptime. The row's
 // `typed`, not its declaration's type, tells a written type: the compile-time
 // run types every constant's declaration with its staged value's type.
-sema_expr_number_constant_literal: fn(symbol: Symbol, program: SemaProgramTables) -> Expr? {
+sema_expr_number_constant_literal: fn(symbol: Symbol, program: SemaProgramTables) -> SemaNumberConstLiteral? {
     graph: program.registration_graph
     module_index: sema_registration_module_index(graph, symbol.module_identity) ?? return None
+    const_tables: graph.modules[module_index].program.tables
     loop constant in graph.modules[module_index].constants {
-        if constant.symbol.id != symbol.id -> next
-        if constant.typed || constant.declaration.mutable || constant.declaration.is_persist || constant.declaration.is_comptime || constant.declaration.ct != None {
-            return None
-        }
-        // A constant's value names no local, so no body scope is consulted.
-        return sema_expr_number_literal_init(constant.declaration.value, sema_scope_init(module_none()))
+        if constant.symbol.id != symbol.id { skip }
+        if !sema_expr_number_constant_plain(constant) { return None }
+        if !sema_expr_number_literal_constant(const_tables, const_tables, constant.declaration.value) { return None }
+        return Val(SemaNumberConstLiteral{module_index: module_index, expression: constant.declaration.value})
     }
     None
 }
 
+// Whether the module constant `symbol` is bound to a number literal
+// (sema_expr_number_constant_literal), asked without building it.
+sema_expr_number_constant_folds: fn(symbol: Symbol, program: SemaProgramTables) -> Bool {
+    graph: program.registration_graph
+    module_index: sema_registration_module_index(graph, symbol.module_identity) ?? return false
+    const_tables: graph.modules[module_index].program.tables
+    loop constant in graph.modules[module_index].constants {
+        if constant.symbol.id != symbol.id { skip }
+        return sema_expr_number_constant_plain(constant) && sema_expr_number_literal_constant(const_tables, const_tables, constant.declaration.value)
+    }
+    false
+}
+
+// A constant row with no written type that is neither mutable, `#Persist`
+// nor comptime.
+sema_expr_number_constant_plain: fn(constant: SemaRegistrationConstant) -> Bool {
+    !constant.typed && !constant.declaration.mutable && !constant.declaration.is_persist && !constant.declaration.is_comptime && constant.declaration.ct == None
+}
+
 // The scope row of `name` when it is a module constant of this module bound
 // to a number literal (sema_expr_number_constant_literal).
-sema_expr_number_constant_row: fn(name: String, check: SemaBodyCheck) -> Int? {
+sema_expr_number_constant_row: fn(name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Int? {
     index: sema_scope_resolve_index(check.scopes, name) ?? return None
-    if check.scopes.bindings[index].symbol.kind != SymbolKind.Constant -> return None
-    symbol: sema_scope_binding_symbol(check.environment.*, check.scopes, index)
-    if symbol.module_identity != check.environment.module_identity -> return None
-    if sema_expr_number_constant_literal(symbol, check.program.*) == None -> return None
+    if check.scopes.bindings[index].symbol.kind != SymbolKind.Constant { return None }
+    symbol: sema_scope_binding_symbol(environment, check.scopes, index)
+    if symbol.module_identity != environment.module_identity { return None }
+    if !sema_expr_number_constant_folds(symbol, program) { return None }
     Val(index)
 }
 
@@ -220,14 +319,14 @@ sema_expr_number_constant_row: fn(name: String, check: SemaBodyCheck) -> Int? {
 // U8): the refusals the literal written at the use gets, reported at the use
 // and pointing at the number. Handled once one is reported; any other
 // refusal is the caller's ordinary mismatch.
-sema_expr_number_unfit: fn(name: String, span: Span, required: Type, literal: Expr, trial: ^^[Diagnostic], diagnostics: ^[Diagnostic]) -> SemaNumberNameRead {
+sema_expr_number_unfit: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, name: String, span: Span, required: TypeID, literal: ExprNode, trial: ^^[Diagnostic], diagnostics: ^[Diagnostic]) -> SemaNumberNameRead {
     ^reported: false
-    if !sema_expr_is_numeric(required) && sema_expr_precise_name(required) == None {
+    if !sema_expr_is_numeric(type_table, type_delta, required) && sema_expr_precise_name(type_table, type_delta, required) == None {
         return SemaNumberNameRead{handled: false, value: None}
     }
-    number: expr_span(literal)
+    number: ast_over_expr_span(tables, own, literal)
     loop refusal in trial.move() {
-        if refusal.severity != DIAGNOSTIC_ERROR -> next
+        if refusal.severity != DIAGNOSTIC_ERROR { skip }
         ^moved: refusal
         moved.span = Val(span)
         diagnostics.push(diagnostic_with_label(moved, number, "`{name}` is this number"))
@@ -240,26 +339,28 @@ sema_expr_number_unfit: fn(name: String, span: Span, required: Type, literal: Ex
 // both are numbers, neither widens into the other, and they are not an exact
 // number beside an Int (which meets it as the same value) or a Complex beside
 // a plain number (which lifts into it).
-sema_expr_number_types_refused: fn(left: Type, right: Type) -> Bool {
-    if type_identity_equal(left, right) -> return false
-    left_precise: sema_expr_precise_name(left)
-    right_precise: sema_expr_precise_name(right)
-    if !sema_expr_is_numeric(left) && left_precise == None -> return false
-    if !sema_expr_is_numeric(right) && right_precise == None -> return false
-    if left_precise == (Val("Complex")) || right_precise == (Val("Complex")) -> return false
-    if (left_precise != None && right == Type.Int) || (right_precise != None && left == Type.Int) {
+sema_expr_number_types_refused: fn(type_table: Interner, type_delta: [InternerDelta], left: TypeID, right: TypeID) -> Bool {
+    if type_identity_equal(types_syntax(type_table, type_delta, left), types_syntax(type_table, type_delta, right)) { return false }
+    left_precise: sema_expr_precise_name(type_table, type_delta, left)
+    right_precise: sema_expr_precise_name(type_table, type_delta, right)
+    if !sema_expr_is_numeric(type_table, type_delta, left) && left_precise == None { return false }
+    if !sema_expr_is_numeric(type_table, type_delta, right) && right_precise == None { return false }
+    if left_precise == (Val("Complex")) || right_precise == (Val("Complex")) || left_precise == (Val("Quaternion")) || right_precise == (Val("Quaternion")) { return false }
+    if (left_precise != None && right == TYPE_ID_INT) || (right_precise != None && left == TYPE_ID_INT) {
         return false
     }
-    sema_expr_numeric_join(left, right) == None
+    type_is_none(sema_expr_numeric_join(type_table, type_delta, left, right))
 }
 
 // Whether `expr` is a bare number name: a local bound to a number literal, or
 // a module constant of this module bound to one.
-sema_expr_number_name_operand: fn(expr: Expr, check: SemaBodyCheck) -> Bool {
-    if expr == .Ident(name, _, _) {
-        index: sema_scope_resolve_index(check.scopes, name) ?? return false
-        if check.scopes.bindings[index].number_literal != None -> return true
-        return sema_expr_number_constant_row(name, check) != None
+sema_expr_number_name_operand: fn(tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    if ast_over_expr_kind(tables, check.tables_own, expr) == .Ident {
+        ident_view: ast_over_expr_ident(tables, check.tables_own, expr)
+        name: ident_view.name
+        index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return false
+        if check.scopes.bindings[index].number_literal != None { return true }
+        return sema_expr_number_constant_row(sema_name_text(program, check.context, name), program, environment, check) != None
     }
     false
 }
@@ -269,38 +370,42 @@ sema_expr_number_name_operand: fn(expr: Expr, check: SemaBodyCheck) -> Bool {
 // sema_expr_number_constant_read): `price * rate` with `price: Float` and
 // `rate: 0.5` multiplies two Floats, as does `price * RATE` with a module
 // constant `RATE: 0.5`, and `total + price` makes a changeable name `total` a Float.
-sema_expr_number_operand_read: fn(operand: Expr, other: Type, noted: Bool, check: ^SemaBodyCheck) -> SemaNumberNameRead {
+sema_expr_number_operand_read: fn(type_delta: ^[InternerDelta], tables: ASTTables, operand: ExprNode, other: TypeID, noted: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaNumberNameRead {
     unhandled: SemaNumberNameRead{handled: false, value: None}
-    if operand == .Ident(name, span, _) {
-        index: sema_scope_resolve_index(check.scopes, name) ?? return unhandled
-        own: sema_scope_binding_type(check.environment.*, check.scopes, index) ?? return unhandled
-        if !sema_expr_number_types_refused(own, other) -> return unhandled
+    if ast_over_expr_kind(tables, check.tables_own, operand) == .Ident {
+        ident_view: ast_over_expr_ident(tables, check.tables_own, operand)
+        name: ident_view.name
+        span: ident_view.span
+        index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return unhandled
+        own: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
+        if type_is_none(own) { return unhandled }
+        if !sema_expr_number_types_refused(program.registration_graph.interner, type_delta, own, other) { return unhandled }
         if check.scopes.bindings[index].number_literal != None {
-            return sema_expr_number_name_read(name, span, index, Val(other), noted, check)
+            return sema_expr_number_name_read(^type_delta, tables, sema_name_text(program, check.context, name), span, index, other, noted, program, environment, ^check)
         }
-        if check.scopes.bindings[index].symbol.kind != SymbolKind.Constant -> return unhandled
-        if noted -> return sema_expr_number_constant_reread(name, span, index, Val(other), check)
-        return sema_expr_number_constant_read(name, span, index, Val(other), check)
+        if check.scopes.bindings[index].symbol.kind != SymbolKind.Constant { return unhandled }
+        if noted { return sema_expr_number_constant_reread(^type_delta, tables, sema_name_text(program, check.context, name), span, index, other, program, environment, ^check) }
+        return sema_expr_number_constant_read(^type_delta, tables, sema_name_text(program, check.context, name), span, index, other, program, environment, ^check)
     }
     unhandled
 }
 
 // Whether the scope row `index` is a changeable number name no pass has decided a
 // type for yet, so a write may decide it (sema_expr_number_target_retype).
-sema_expr_number_target_open: fn(index: Int, check: SemaBodyCheck) -> Bool Never! {
+sema_expr_number_target_open: fn(index: Int, check: SemaBodyCheck) -> Bool {
     if !check.scopes.bindings[index].mutable || check.scopes.bindings[index].number_literal == None {
         return false
     }
-    sema_expr_number_retype(check.scopes.bindings[index].symbol.span, check.context.number_retypes_known) == None
+    type_is_none(sema_expr_number_retype(check.scopes.bindings[index].symbol.span, check.context.number_retypes_known))
 }
 
 // A value a written changeable number name reads without a type asked for: a name
 // that is not itself a number name, a field, or an element. It has its own
 // type, which may decide the target's (`total = price`).
-sema_expr_number_target_value_typed: fn(expr: Expr, check: SemaBodyCheck) -> Bool {
-    if expr == .Ident(_, _, _) -> return !sema_expr_number_name_operand(expr, check)
-    if expr == .Field(_, _, _, _) || expr == .Index(_, _, _, _, _) -> return true
-    if expr == .Paren(inner, _, _) -> return sema_expr_number_target_value_typed(inner, check)
+sema_expr_number_target_value_typed: fn(tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    if ast_over_expr_kind(tables, check.tables_own, expr) == .Ident { return !sema_expr_number_name_operand(tables, expr, program, environment, check) }
+    if ast_over_expr_kind(tables, check.tables_own, expr) == .Field || ast_over_expr_kind(tables, check.tables_own, expr) == .Index { return true }
+    if ast_over_expr_kind(tables, check.tables_own, expr) == .Paren { return sema_expr_number_target_value_typed(tables, ast_over_expr_paren(tables, check.tables_own, expr).value, program, environment, check) }
     false
 }
 
@@ -308,18 +413,18 @@ sema_expr_number_target_value_typed: fn(expr: Expr, check: SemaBodyCheck) -> Boo
 // at scope row `index` (sema_expr_number_target_open), whose value has the
 // type `offered` that the name's own type refuses, is a use of that type:
 // when the name's literal takes it, the next pass declares the name at it.
-sema_expr_number_target_retype: fn(index: Int, offered: Type, name_span: Span, check: ^SemaBodyCheck) {
+sema_expr_number_target_retype: fn(type_delta: ^[InternerDelta], tables: ASTTables, index: Int, offered: TypeID, name_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     if !sema_expr_number_target_open(index, check) {
         return
     }
     own: check.scopes.bindings[index].symbol.ty ?? return
-    if !sema_expr_number_types_refused(own, offered) {
+    if !sema_expr_number_types_refused(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, own), offered) {
         return
     }
     // copy: the scope row keeps its literal for the name's other uses.
     literal: (check.scopes.bindings[index].number_literal ?? return).copy()
     ^trial: [Diagnostic]{}
-    ^fitted: sema_probe_expression(literal, Val(offered), check, trial) ?? return
+    fitted: sema_probe_expression(^type_delta, tables, literal, offered, program, environment, ^check, ^trial) ?? return
     if sema_has_error_since(trial, 0) {
         return
     }
@@ -329,18 +434,18 @@ sema_expr_number_target_retype: fn(index: Int, offered: Type, name_span: Span, c
 
 // The type an earlier pass decided for the changeable number binding `binding`, or
 // None.
-sema_expr_number_retype: fn(binding: Span, known: [SemaNumberRetype]) -> Type? Never! {
+sema_expr_number_retype: fn(binding: Span, known: [SemaNumberRetype]) -> TypeID {
     loop decided in known {
         // copy: the decided type stays in the pass's list; the binding declares its own.
-        if sema_expr_number_same_binding(decided.binding, binding) -> return Val(decided.ty.copy())
+        if sema_expr_number_same_binding(decided.binding, binding) { return decided.ty }
     }
-    None
+    type_none()
 }
 
 // The refusals found by a check pass become known decisions: the earliest
 // use of each binding not yet decided. Returns whether one was added, which is
 // when another pass is due.
-sema_expr_number_accept_retypes: fn(known: ^[SemaNumberRetype], found: ^^[SemaNumberRetype]) -> Bool Never! {
+sema_expr_number_accept_retypes: fn(known: ^[SemaNumberRetype], found: ^^[SemaNumberRetype]) -> Bool {
     known_before: known.len()
     loop retype in found.move() {
         ^decided: -1
@@ -361,35 +466,35 @@ sema_expr_number_accept_retypes: fn(known: ^[SemaNumberRetype], found: ^^[SemaNu
 
 // E0112 for a changeable number name that an earlier use already made `decided.ty`,
 // at a use that needs `wanted`: one error that names both uses.
-sema_expr_number_retype_conflict: fn(name: String, decided: SemaNumberRetype, wanted: Type, span: Span, environment: SemaScopeEnvironment) -> Diagnostic {
+sema_expr_number_retype_conflict: fn(type_table: Interner, type_delta: [InternerDelta], name: String, decided: SemaNumberRetype, wanted: TypeID, span: Span, environment: SemaScopeEnvironment) -> Diagnostic {
     line: sema_source_line_at(environment.source_segments, decided.use_span) ?? 0
-    report: sema_error("E0112", span, "`{name}` is a {type_name(decided.ty)} for its use on line {line}, but this use needs a {type_name(wanted)}", "a changeable number name takes the type of the first use that refuses its default, and one name holds one type", "convert the value at one of the two uses, or give each use its own name")
-    diagnostic_with_label(report, decided.use_span, "this use makes `{name}` a {type_name(decided.ty)}")
+    report: sema_error("E0112", span, "`{name}` is a {type_name(types_syntax(type_table, type_delta, decided.ty))} for its use on line {line}, but this use needs a {type_name(types_syntax(type_table, type_delta, wanted))}", "a changeable number name takes the type of the first use that refuses its default, and one name holds one type", "convert the value at one of the two uses, or give each use its own name")
+    diagnostic_with_label(report, decided.use_span, "this use makes `{name}` a {type_name(types_syntax(type_table, type_delta, decided.ty))}")
 }
 
 // A write to the changeable number name `name` whose value the type an earlier use
 // decided refuses (`^count: 0`, made a U8 by `take8(count)`, then
 // `count = line.len()`): each E0108 reported since `since` at the written
 // value or at the name also points at the use that decided the type.
-sema_expr_number_label_write: fn(name: String, name_span: Span, value: Span, since: Int, check: ^SemaBodyCheck) {
+sema_expr_number_label_write: fn(type_table: Interner, type_delta: [InternerDelta], name: String, name_span: Span, value: Span, since: Int, check: ^SemaBodyCheck) {
     index: sema_scope_resolve_index(check.scopes, name) ?? return
     if !check.scopes.bindings[index].mutable || check.scopes.bindings[index].number_literal == None {
         return
     }
     binding: check.scopes.bindings[index].symbol.span
     loop decided in check.context.number_retypes_known {
-        if !sema_expr_number_same_binding(decided.binding, binding) -> next
+        if !sema_expr_number_same_binding(decided.binding, binding) { skip }
         loop at in since..<check.diagnostics.len() {
-            reported: check.diagnostics[at].span ?? next
+            reported: check.diagnostics[at].span ?? skip
             if check.diagnostics[at].code != "E0108" || (reported.start != value.start && reported.start != name_span.start) {
-                next
+                skip
             }
-            check.diagnostics[at] = diagnostic_with_label(check.diagnostics[at], decided.use_span, "this use makes `{name}` a {type_name(decided.ty)}")
+            check.diagnostics[at] = diagnostic_with_label(check.diagnostics[at].copy(), decided.use_span, "this use makes `{name}` a {type_name(types_syntax(type_table, type_delta, decided.ty))}")
         }
         return
     }
 }
 
-sema_expr_number_same_binding: fn(left: Span, right: Span) -> Bool Never! {
+sema_expr_number_same_binding: fn(left: Span, right: Span) -> Bool {
     left.start == right.start && left.end == right.end
 }

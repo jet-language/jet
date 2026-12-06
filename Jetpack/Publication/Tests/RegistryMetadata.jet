@@ -23,17 +23,17 @@ use {
     sys: core.sys
 }
 
-publication_metadata_test_dependency: fn(name: String, roles: [String], enabled: Bool) -> PublicationRegistryDependency Never! {
-    PublicationRegistryDependency{name: name, requirements: [String]{"*"}, roles: roles, prefer: [String]{}, reject: [String]{}, strict: false, enabled_by_default: enabled}
+publication_metadata_test_dependency: fn(name: String, roles: [String], enabled: Bool) -> PublicationRegistryDependency {
+    PublicationRegistryDependency{name: name.copy(), requirements: [String]{"*"}, roles: roles.copy(), prefer: [String]{}, reject: [String]{}, strict: false, enabled_by_default: enabled}
 }
 
-publication_metadata_test_model: fn(dependencies: [PublicationRegistryDependency], active: [String]) -> PublicationRegistryPackageMetadata Never! {
-    PublicationRegistryPackageMetadata{name: "rolekit", version: "1.0.0", dependencies: dependencies, active_features: active, canonical_text: "original lock text"}
+publication_metadata_test_model: fn(dependencies: [PublicationRegistryDependency], active: [String]) -> PublicationRegistryPackageMetadata {
+    PublicationRegistryPackageMetadata{name: "rolekit", version: "1.0.0", dependencies: dependencies.copy(), active_features: active.copy(), canonical_text: "original lock text"}
 }
 
-publication_metadata_test_names: fn(metadata: PublicationRegistryPackageMetadata) -> [String] Never! {
+publication_metadata_test_names: fn(metadata: PublicationRegistryPackageMetadata) -> [String] {
     ^out: [String]{}
-    loop dependency in metadata.active_dependencies() -> out.push(dependency.name)
+    loop dependency in metadata.active_dependencies() { out.push(dependency.name) }
     out
 }
 
@@ -86,11 +86,11 @@ publication_metadata_test_names: fn(metadata: PublicationRegistryPackageMetadata
 // Raw registry.json input: the fixed head, then a test's member text.
 PUBLICATION_METADATA_TEST_HEAD: "{{\"name\":\"rolekit\",\"version\":\"1.0.0\""
 
-publication_metadata_test_parse: fn(fields: String) -> PublicationRegistryPackageMetadata Never! {
-    publication_parse_registry_package_metadata("{PUBLICATION_METADATA_TEST_HEAD}{fields}}}", "rolekit", "1.0.0") ?? panic("valid metadata")
+publication_metadata_test_parse: fn(fields: String) -> PublicationRegistryPackageMetadata {
+    publication_parse_registry_package_metadata("{PUBLICATION_METADATA_TEST_HEAD}{fields}}}", "rolekit", "1.0.0") !! panic("valid metadata")
 }
 
-publication_metadata_test_refusal: fn(text: String, detail: String) Never! {
+publication_metadata_test_refusal: fn(text: String, detail: String) {
     if publication_parse_registry_package_metadata(text, "rolekit", "1.0.0") == {
         .Ok(_) -> { panic("invalid metadata accepted") }
         .Err(error) -> {
@@ -107,21 +107,21 @@ publication_metadata_test_refusal: fn(text: String, detail: String) Never! {
 #Test("publication registry_fetch_applies_artifact_dependency_roles_features_and_constraints metadata") {
     // Exact original registry.json fixture, with all original production edges.
     text: "{{\"name\":\"rolekit\",\"version\":\"1.0.0\",\"dependencies\":{{\"runtime\":\"^1.0\"}},\"build_dependencies\":{{\"buildtool\":\"1.0.0\"}},\"dev_dependencies\":{{\"devkit\":\"1.0.0\"}},\"optional_dependencies\":{{\"trace\":\"1.0.0\"}},\"features\":{{\"default\":[\"trace\"]}},\"constraints\":{{\"runtime\":{{\"require\":\"^1.0\",\"prefer\":\"1.0.1\",\"reject\":[\"1.0.1\"],\"strict\":true}}}}}}"
-    model: publication_parse_registry_package_metadata(text, "rolekit", "1.0.0") ?? panic("original fixture")
+    model: publication_parse_registry_package_metadata(text, "rolekit", "1.0.0") !! panic("original fixture")
     assert_eq(publication_metadata_test_names(model), [String]{"buildtool", "runtime", "trace"})
     assert(model.contains_dependency("devkit"))
-    runtime: model.active_dependencies()[1]
+    runtime: model.active_dependencies()[1].copy()
     assert_eq(runtime.requirements, [String]{"^1.0"})
     assert_eq(runtime.prefer, [String]{"1.0.1"})
     assert_eq(runtime.reject, [String]{"1.0.1"})
     assert(runtime.strict)
     assert_eq(model.canonical(), text)
     // Semantic locked replay must preserve canonical, not a re-encoded object.
-    replay: publication_parse_registry_package_metadata(model.canonical(), "rolekit", "1.0.0") ?? panic("locked metadata replay")
+    replay: publication_parse_registry_package_metadata(model.canonical(), "rolekit", "1.0.0") !! panic("locked metadata replay")
     assert_eq(replay, model)
     tampered: text.replace("\"build_dependencies\":{{\"buildtool\":\"1.0.0\"}}", "\"build_dependencies\":{{\"runtime\":\"1.0.0\"}}")
     assert(tampered != text)
-    changed: publication_parse_registry_package_metadata(tampered, "rolekit", "1.0.0") ?? panic("valid tamper")
+    changed: publication_parse_registry_package_metadata(tampered, "rolekit", "1.0.0") !! panic("valid tamper")
     assert(changed != model)
     // The immutable artifact hash (not canonical()) must reject this valid
     // tamper before Hangar ingest; composed original test remains #4262.
@@ -131,15 +131,15 @@ publication_metadata_test_refusal: fn(text: String, detail: String) Never! {
     model: publication_metadata_test_parse(",\"dependencies\":{{\"d\":\"*\"}},\"build_dependencies\":{{\"b\":\"*\"}},\"tool_dependencies\":{{\"t\":\"*\"}},\"dev_dependencies\":{{\"dev\":\"*\"}},\"test_dependencies\":{{\"test\":\"*\"}},\"optional_dependencies\":{{\"o\":\"*\"}},\"peer_dependencies\":{{\"p\":\"*\"}},\"plugin_dependencies\":{{\"plugin\":\"*\"}},\"target_dependencies\":{{\"target\":\"*\"}}")
     assert_eq(publication_metadata_test_names(model), [String]{"b", "d", "p", "plugin", "t", "target"})
     assert_eq(model.dependencies.len(), 9)
-    loop i in 0..<model.dependencies.len() -> assert_eq(model.dependencies[i].roles.len(), 1)
+    loop i in 0..<model.dependencies.len() { assert_eq(model.dependencies[i].roles.len(), 1) }
 }
 
 #Test("publication metadata descriptor merge stable lists and boolean OR") {
     ^dependencies: [String:PublicationRegistryDependency]{}
     first: Dyn.Object([String:Dyn]{"require": Dyn.Text("^1"), "prefer": Dyn.Text("~1.2"), "reject": pkg_json_texts([String]{"1.2.3", "1.0.0", "1.2.3"}), "strict": Dyn.Bool(true), "default": Dyn.Bool(true)})
-    publication_merge_registry_dependency(dependencies, "x", first, "optional") ?? panic("first descriptor")
-    publication_merge_registry_dependency(dependencies, "x", Dyn.Text("^1"), "normal") ?? panic("duplicate requirement")
-    publication_merge_registry_dependency(dependencies, "x", Dyn.Text(">=1.1"), "build") ?? panic("second requirement")
+    publication_merge_registry_dependency(^dependencies, "x", first, "optional") !! panic("first descriptor")
+    publication_merge_registry_dependency(^dependencies, "x", Dyn.Text("^1"), "normal") !! panic("duplicate requirement")
+    publication_merge_registry_dependency(^dependencies, "x", Dyn.Text(">=1.1"), "build") !! panic("second requirement")
     x: dependencies["x"]
     assert_eq(x.roles, [String]{"build", "normal", "optional"})
     assert_eq(x.requirements, [String]{"^1", ">=1.1"})
@@ -177,7 +177,7 @@ publication_metadata_test_refusal: fn(text: String, detail: String) Never! {
 #Test("publication metadata canonical joins trimmed lines not JSON recoding") {
     cr: "\r"
     text: "  {{\n \"name\":\"rolekit\",{cr}\n \"version\":\"1.0.0\",\n \"unknown\": \"line\\nvalue\"\n }}  \n"
-    model: publication_parse_registry_package_metadata(text, "rolekit", "1.0.0") ?? panic("multiline")
+    model: publication_parse_registry_package_metadata(text, "rolekit", "1.0.0") !! panic("multiline")
     assert_eq(model.canonical(), "{{\"name\":\"rolekit\",\"version\":\"1.0.0\",\"unknown\": \"line\\nvalue\"}}")
 }
 
@@ -196,13 +196,13 @@ publication_metadata_test_refusal: fn(text: String, detail: String) Never! {
 
 #Test("publication metadata unsafe dependency names") {
     loop name in
-        ([String]{"", ".", "..", "a/b", "a\\b", "a\n", "a\t", String.from_bytes([U8]{127}) ?? panic("DEL")}) {
+        ([String]{"", ".", "..", "a/b", "a\\b", "a\n", "a\t", String.from_bytes([U8]{127}) !! panic("DEL")}) {
         if publication_validate_registry_dependency_name(name) == .Ok(_) {
             panic("unsafe dependency name accepted")
         }
     }
     loop name in ([String]{"a b", "é", "@scope", "a.b", "a#b"}) {
-        publication_validate_registry_dependency_name(name) ?? panic("Rust allows safe component")
+        publication_validate_registry_dependency_name(name) !! panic("Rust allows safe component")
     }
 }
 
@@ -245,11 +245,11 @@ publication_metadata_test_refusal: fn(text: String, detail: String) Never! {
     }
 }
 
-publication_metadata_test_root: fn(label: String) -[FS, Env]> String Never! {
+publication_metadata_test_root: fn(label: String) -[FS, Env]> String {
     scratch: sys.get("JET_SCRATCH_ROOT") ?? (sys.get("JET_STATE_ROOT") ?? files.join(sys.get("XDG_CACHE_HOME") ?? files.join(sys.get("HOME") ?? panic("HOME"), ".cache"), "jet-dev"))
     root: files.join(scratch, "registry-metadata-{label}-{sys.pid()}")
     files.remove_all(root).drop("fixture may be absent")
-    files.create_dir_all(root) ?? panic("create metadata fixture")
+    files.create_dir_all(root) !! panic("create metadata fixture")
     root
 }
 
@@ -261,16 +261,16 @@ publication_metadata_test_root: fn(label: String) -[FS, Env]> String Never! {
             .Err(error) -> panic("missing metadata")
         }) == None,
     )
-    publication_validate_registry_metadata_file(root, "rolekit", "1.0.0") ?? panic("missing metadata permitted")
-    files.write(files.join(root, "registry.json"), "{{\"name\":\"rolekit\",\"version\":\"1.0.0\"}}") ?? panic("metadata fixture")
+    publication_validate_registry_metadata_file(root, "rolekit", "1.0.0") !! panic("missing metadata permitted")
+    files.write(files.join(root, "registry.json"), "{{\"name\":\"rolekit\",\"version\":\"1.0.0\"}}") !! panic("metadata fixture")
     assert(
         (if publication_read_registry_package_metadata(root, "rolekit", "1.0.0") == {
             .Ok(found) -> found
             .Err(error) -> panic("read held metadata")
         }) == .Val(_),
     )
-    publication_validate_registry_metadata_file(root, "rolekit", "1.0.0") ?? panic("publish validation")
-    files.remove_all(root) ?? panic("cleanup")
+    publication_validate_registry_metadata_file(root, "rolekit", "1.0.0") !! panic("publish validation")
+    files.remove_all(root) !! panic("cleanup")
 }
 
 #Test("publication metadata checked reader byte limit and UTF8") {
@@ -278,7 +278,7 @@ publication_metadata_test_root: fn(label: String) -[FS, Env]> String Never! {
     path: files.join(root, "registry.json")
     valid: "{{\"name\":\"rolekit\",\"version\":\"1.0.0\"}}"
     exact_padding: " ".repeat(PUBLICATION_MAX_REGISTRY_PACKAGE_METADATA_BYTES - valid.bytes().len())
-    files.write(path, "{valid}{exact_padding}") ?? panic("exact byte limit")
+    files.write(path, "{valid}{exact_padding}") !! panic("exact byte limit")
     assert(
         (if publication_read_registry_package_metadata(root, "rolekit", "1.0.0") == {
             .Ok(found) -> found
@@ -286,7 +286,7 @@ publication_metadata_test_root: fn(label: String) -[FS, Env]> String Never! {
         }) == .Val(_),
     )
     over_padding: " ".repeat(PUBLICATION_MAX_REGISTRY_PACKAGE_METADATA_BYTES + 1 - valid.bytes().len())
-    files.write(path, "{valid}{over_padding}") ?? panic("over byte limit")
+    files.write(path, "{valid}{over_padding}") !! panic("over byte limit")
     if publication_read_registry_package_metadata(root, "rolekit", "1.0.0") == {
         .Ok(_) -> { panic("oversized metadata accepted") }
         .Err(error) -> {
@@ -300,7 +300,7 @@ publication_metadata_test_root: fn(label: String) -[FS, Env]> String Never! {
             }
         }
     }
-    files.write_bytes(path, [U8]{255}) ?? panic("invalid UTF8")
+    files.write_bytes(path, [U8]{255}) !! panic("invalid UTF8")
     if publication_read_registry_package_metadata(root, "rolekit", "1.0.0") == {
         .Ok(_) -> { panic("invalid UTF8 accepted") }
         .Err(error) -> {
@@ -314,13 +314,13 @@ publication_metadata_test_root: fn(label: String) -[FS, Env]> String Never! {
             }
         }
     }
-    files.remove_all(root) ?? panic("cleanup")
+    files.remove_all(root) !! panic("cleanup")
 }
 
 #Test("publication metadata checked reader refuses directory symlink and hardlink") {
     root: publication_metadata_test_root("links")
     path: files.join(root, "registry.json")
-    files.create_dir_all(path) ?? panic("directory")
+    files.create_dir_all(path) !! panic("directory")
     if publication_read_registry_package_metadata(root, "rolekit", "1.0.0") == {
         .Ok(_) -> { panic("directory accepted") }
         .Err(error) -> {
@@ -334,33 +334,33 @@ publication_metadata_test_root: fn(label: String) -[FS, Env]> String Never! {
             }
         }
     }
-    files.remove_all(path) ?? panic("remove directory")
+    files.remove_all(path) !! panic("remove directory")
     outside: files.join(root, "outside.json")
-    files.write(outside, "{{\"name\":\"rolekit\",\"version\":\"1.0.0\"}}") ?? panic("outside")
-    files.symlink(outside, path) ?? panic("symlink")
+    files.write(outside, "{{\"name\":\"rolekit\",\"version\":\"1.0.0\"}}") !! panic("outside")
+    files.symlink(outside, path) !! panic("symlink")
     if publication_read_registry_package_metadata(root, "rolekit", "1.0.0") == .Ok(_) {
         panic("symlink accepted")
     }
-    files.remove(path) ?? panic("remove symlink")
-    files.hard_link(outside, path) ?? panic("hardlink")
+    files.remove(path) !! panic("remove symlink")
+    files.hard_link(outside, path) !! panic("hardlink")
     if publication_read_registry_package_metadata(root, "rolekit", "1.0.0") == .Ok(_) {
         panic("hardlink accepted")
     }
-    files.remove_all(root) ?? panic("cleanup")
+    files.remove_all(root) !! panic("cleanup")
 }
 
 #Test("publication metadata checked reader refuses artifact ancestor symlink") {
     root: publication_metadata_test_root("ancestors")
     outside: files.join(root, "outside")
     alias: files.join(root, "alias")
-    files.create_dir_all(files.join(outside, "artifact")) ?? panic("artifact")
-    files.write(files.join(outside, "artifact/registry.json"), "{{\"name\":\"rolekit\",\"version\":\"1.0.0\"}}") ?? panic("outside metadata")
-    files.symlink(outside, alias) ?? panic("ancestor link")
+    files.create_dir_all(files.join(outside, "artifact")) !! panic("artifact")
+    files.write(files.join(outside, "artifact/registry.json"), "{{\"name\":\"rolekit\",\"version\":\"1.0.0\"}}") !! panic("outside metadata")
+    files.symlink(outside, alias) !! panic("ancestor link")
     if publication_read_registry_package_metadata(files.join(alias, "artifact"), "rolekit", "1.0.0") == .Ok(_) {
         panic("ancestor link accepted")
     }
-    assert_eq(files.read(files.join(outside, "artifact/registry.json")) ?? panic("outside retained"), "{{\"name\":\"rolekit\",\"version\":\"1.0.0\"}}")
-    files.remove_all(root) ?? panic("cleanup")
+    assert_eq(files.read(files.join(outside, "artifact/registry.json")) !! panic("outside retained"), "{{\"name\":\"rolekit\",\"version\":\"1.0.0\"}}")
+    files.remove_all(root) !! panic("cleanup")
 }
 
 #Test("publication registry_feature_cycle_fails_before_staging original") {
@@ -368,10 +368,10 @@ publication_metadata_test_root: fn(label: String) -[FS, Env]> String Never! {
     root: publication_metadata_test_root("cycle")
     repo: files.join(root, "registry")
     source: files.join(root, "source")
-    files.create_dir_all(repo) ?? panic("registry")
-    files.create_dir_all(source) ?? panic("source")
-    files.write(files.join(source, "package.jet"), "package bytes") ?? panic("package")
-    files.write(files.join(source, "registry.json"), "{{\"name\":\"cycle-kit\",\"version\":\"1.0.0\",\"features\":{{\"default\":[\"loop\"],\"loop\":[\"default\"]}}}}") ?? panic("cycle")
+    files.create_dir_all(repo) !! panic("registry")
+    files.create_dir_all(source) !! panic("source")
+    files.write(files.join(source, "package.jet"), "package bytes") !! panic("package")
+    files.write(files.join(source, "registry.json"), "{{\"name\":\"cycle-kit\",\"version\":\"1.0.0\",\"features\":{{\"default\":[\"loop\"],\"loop\":[\"default\"]}}}}") !! panic("cycle")
     if publication_publish_artifact(repo, source, "cycle-kit", "1.0.0", "") == {
         .Ok(_) -> { panic("cyclic default feature closure published") }
         .Err(error) -> {
@@ -385,8 +385,8 @@ publication_metadata_test_root: fn(label: String) -[FS, Env]> String Never! {
             }
         }
     }
-    assert(!files.exists(publication_artifact_path(repo, "cycle-kit", "1.0.0") ?? panic("artifact path")))
-    files.remove_all(root) ?? panic("cleanup")
+    assert(!files.exists(publication_artifact_path(repo, "cycle-kit", "1.0.0") !! panic("artifact path")))
+    files.remove_all(root) !! panic("cleanup")
 }
 
 // Missing artifact/hash consumers.
@@ -394,8 +394,8 @@ publication_metadata_test_root: fn(label: String) -[FS, Env]> String Never! {
     root: publication_metadata_test_root("corrupt-artifact")
     repo: files.join(root, "registry")
     artifact: files.join(repo, "artifacts/corruptkit/1.0.0")
-    files.create_dir_all(artifact) ?? panic("artifact")
-    files.write(files.join(artifact, "package.jet"), "not-the-published-bytes") ?? panic("source")
+    files.create_dir_all(artifact) !! panic("artifact")
+    files.write(files.join(artifact, "package.jet"), "not-the-published-bytes") !! panic("source")
     ^entry: publication_index_test_entry("corruptkit", "1.0.0", false)
     entry.content_hash = "sha256-not-the-tree"
     if publication_verify_artifact(repo, entry) == {
@@ -404,28 +404,28 @@ publication_metadata_test_root: fn(label: String) -[FS, Env]> String Never! {
         }
         .Ok(_) | .Err(_) -> panic("corrupt artifact accepted or wrong refusal")
     }
-    files.remove_all(root) ?? panic("cleanup")
+    files.remove_all(root) !! panic("cleanup")
 }
 
 #Test("publication registry_artifact_hash_covers_auxiliary_files original") {
     root: publication_metadata_test_root("artifact-auxiliary-hash")
     repo: files.join(root, "registry")
     source: files.join(root, "source")
-    files.create_dir_all(repo) ?? panic("registry")
-    files.create_dir_all(source) ?? panic("source")
-    files.write(files.join(source, "package.jet"), "package bytes") ?? panic("package")
-    files.write(files.join(source, "registry.json"), "{{\"name\":\"asset-kit\",\"version\":\"1.0.0\"}}") ?? panic("metadata")
-    files.write(files.join(source, "embedded.bin"), "published asset") ?? panic("asset")
-    expected: publication_registry_artifact_hash(source) ?? panic("hash")
-    files.write(files.join(source, "embedded.bin"), "tampered asset") ?? panic("tamper")
+    files.create_dir_all(repo) !! panic("registry")
+    files.create_dir_all(source) !! panic("source")
+    files.write(files.join(source, "package.jet"), "package bytes") !! panic("package")
+    files.write(files.join(source, "registry.json"), "{{\"name\":\"asset-kit\",\"version\":\"1.0.0\"}}") !! panic("metadata")
+    files.write(files.join(source, "embedded.bin"), "published asset") !! panic("asset")
+    expected: publication_registry_artifact_hash(source) !! panic("hash")
+    files.write(files.join(source, "embedded.bin"), "tampered asset") !! panic("tamper")
     if publication_publish_artifact(repo, source, "asset-kit", "1.0.0", expected) == {
         .Err(.InvalidInput(context)) -> {
             assert((context.cause ?? "").contains("source hash changed"))
         }
         .Ok(_) | .Err(_) -> panic("changed auxiliary artifact accepted or wrong refusal")
     }
-    assert(!files.exists(publication_artifact_path(repo, "asset-kit", "1.0.0") ?? panic("path")))
-    files.remove_all(root) ?? panic("cleanup")
+    assert(!files.exists(publication_artifact_path(repo, "asset-kit", "1.0.0") !! panic("path")))
+    files.remove_all(root) !! panic("cleanup")
 }
 
 #Test("publication registry_artifact_parent_symlink_is_rejected_before_hashing original") {
@@ -433,10 +433,10 @@ publication_metadata_test_root: fn(label: String) -[FS, Env]> String Never! {
         root: publication_metadata_test_root("artifact-parent-symlink")
         repo: files.join(root, "registry")
         outside: files.join(root, "outside")
-        files.create_dir_all(repo) ?? panic("registry")
-        files.create_dir_all(files.join(outside, "escape-kit/1.0.0")) ?? panic("outside")
-        files.write(files.join(outside, "escape-kit/1.0.0/package.jet"), "must not be followed") ?? panic("outside bytes")
-        files.symlink(outside, files.join(repo, "artifacts")) ?? panic("link")
+        files.create_dir_all(repo) !! panic("registry")
+        files.create_dir_all(files.join(outside, "escape-kit/1.0.0")) !! panic("outside")
+        files.write(files.join(outside, "escape-kit/1.0.0/package.jet"), "must not be followed") !! panic("outside bytes")
+        files.symlink(outside, files.join(repo, "artifacts")) !! panic("link")
         ^entry: publication_index_test_entry("escape-kit", "1.0.0", false)
         entry.content_hash = "sha256-unchecked"
         if publication_verify_artifact(repo, entry) == {
@@ -446,7 +446,7 @@ publication_metadata_test_root: fn(label: String) -[FS, Env]> String Never! {
             .Ok(_) | .Err(_) -> panic("artifact ancestor link accepted or wrong refusal")
         }
         assert(files.is_file(files.join(outside, "escape-kit/1.0.0/package.jet")))
-        files.remove_all(root) ?? panic("cleanup")
+        files.remove_all(root) !! panic("cleanup")
     }
 }
 
@@ -457,10 +457,10 @@ publication_metadata_test_root: fn(label: String) -[FS, Env]> String Never! {
         root: publication_metadata_test_root("interrupted-artifact")
         repo: files.join(root, "registry")
         source: files.join(root, "source")
-        files.create_dir_all(repo) ?? panic("registry")
-        files.create_dir_all(source) ?? panic("source")
-        files.write(files.join(source, "package.jet"), "package bytes") ?? panic("package")
-        files.symlink("package.jet", files.join(source, "linked.jet")) ?? panic("link")
+        files.create_dir_all(repo) !! panic("registry")
+        files.create_dir_all(source) !! panic("source")
+        files.write(files.join(source, "package.jet"), "package bytes") !! panic("package")
+        files.symlink("package.jet", files.join(source, "linked.jet")) !! panic("link")
         if publication_publish_artifact(repo, source, "atomic-kit", "1.0.0", "sha256-invalid-source") == {
             .Ok(_) -> { panic("unsupported source nodes must abort the staged publication") }
             .Err(error) -> {
@@ -472,11 +472,11 @@ publication_metadata_test_root: fn(label: String) -[FS, Env]> String Never! {
                 }
             }
         }
-        assert(!files.exists(publication_artifact_path(repo, "atomic-kit", "1.0.0") ?? panic("artifact path")))
+        assert(!files.exists(publication_artifact_path(repo, "atomic-kit", "1.0.0") !! panic("artifact path")))
         package_dir: files.join(repo, "artifacts/atomic-kit")
         if files.is_dir(package_dir) {
-            assert_eq((files.list_dir(package_dir) ?? panic("list staging")).len(), 0)
+            assert_eq((files.list_dir(package_dir) !! panic("list staging")).len(), 0)
         }
-        files.remove_all(root) ?? panic("cleanup")
+        files.remove_all(root) !! panic("cleanup")
     }
 }

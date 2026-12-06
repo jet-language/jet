@@ -14,6 +14,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <dirent.h>
+#include "JetStringValue.h"
 typedef struct { const unsigned char *data; int64_t length, capacity; } Text;
 typedef struct { int64_t length, capacity; Text **data; } TextList;
 extern void jet_rt_alloc_init(void);
@@ -94,11 +95,11 @@ extern void killed_writers_lock_never_blocks_the_next_write(const Text *, void *
 extern void jet_rt_vault_fixture_guard(const Text *, void *, void **);
 extern void lock_drop_never_unlinks_an_inode_substituted_after_its_check(void *, const Text *);
 extern void anonymous_temp_substitution_never_reaches_the_visible_store(const Text *, const Text *, const Text *, const Text *, const Text *);
-extern void jet_rt_vault_set_test_fault(const Text *);
+extern void jet_rt_vault_set_test_fault(const JetString *);
 extern void *jet_rt_vault_test_barrier_new(int64_t);
 extern void jet_rt_vault_test_barrier_wait(void *);
 extern void jet_rt_vault_test_barrier_drop(void *);
-extern void jet_rt_vault_set_test_backup_barrier(const Text *, void *, void *);
+extern void jet_rt_vault_set_test_backup_barrier(const JetString *, void *, void *);
 static unsigned unavailable_calls;
 static int64_t unavailable_entropy(void *context, void *out, int64_t count) {
     assert(context == NULL && count == 32);
@@ -145,7 +146,7 @@ static void zeroization_fixture(void) {
     stored_key_bytes_are_redacted_and_zeroized_on_drop(&name, &bytes, &redacted, &forbidden, parts);
     assert(bytes.length == 0 && bytes.capacity == 0 && bytes.data == NULL);
     ByteList *clone_key;
-    memcpy(&clone_key, (const unsigned char *)parts[1] + 176, sizeof(clone_key));
+    memcpy(&clone_key, (const unsigned char *)parts[1] + 192, sizeof(clone_key));
     assert(clone_key->length == 32 && clone_key->capacity == 32);
     assert(memcmp(clone_key->data, data, 32) == 0);
     // Seed830-861 serialization golden, independently computed with Node's
@@ -170,8 +171,8 @@ static void zeroization_fixture(void) {
     // A pure Debug golden separately witnesses field order, fixed-array list
     // rendering and all64 unsigned generation bits; Debug never validates codec.
     unsigned char *record = parts[0];
-    memset(record + 16, 0xff, 8);
-    memset(record + 72, 3, 32); memset(record + 104, 4, 32); memset(record + 136, 5, 32);
+    memset(record + 32, 0xff, 8);
+    memset(record + 88, 3, 32); memset(record + 120, 4, 32); memset(record + 152, 5, 32);
     Text *shown = jet_rt_vault_record_fixture_debug(record);
     const char *golden = "VaultRecord { name: \"transport\", key_type: 2, generation: 18446744073709551615, status: Active, provenance: Imported, opaque_id: [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2], created_unix_ms: 10, status_unix_ms: 10, record_hash: [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3], public_key_hash: [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4], reason_hash: [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5], origin: None, key: \"<redacted>\" }";
     assert(shown->length == (int64_t)strlen(golden) && memcmp(shown->data, golden, strlen(golden)) == 0);
@@ -595,10 +596,10 @@ static void filesystem_batch_b(void) {
     unsigned char operation[512], preview[512], zeros[72] = {0};
     size_t op_len = 0, preview_len = 0;
     fixture_append(operation, &op_len, "JVLT2 operation", 15);
-    fixture_append(operation, &op_len, plan + 40, 16);
-    fixture_append(operation, &op_len, plan + 56, 8);
-    fixture_append(operation, &op_len, plan + 64, 32);
+    fixture_append(operation, &op_len, plan + 72, 16);
+    fixture_append(operation, &op_len, plan + 88, 8);
     fixture_append(operation, &op_len, plan + 96, 32);
+    fixture_append(operation, &op_len, plan + 128, 32);
     fixture_append(operation, &op_len, (const unsigned char[]){2,1}, 2);
     fixture_append_uint(operation, &op_len, 7, 2);
     fixture_append(operation, &op_len, "release", 7);
@@ -608,17 +609,17 @@ static void filesystem_batch_b(void) {
     fixture_append(operation, &op_len, zeros, 16);
     fixture_append(operation, &op_len, zeros, 32);
     fixture_append_uint(operation, &op_len, 0, 2);
-    fixture_append(operation, &op_len, plan + 128, 32);
     fixture_append(operation, &op_len, plan + 160, 32);
+    fixture_append(operation, &op_len, plan + 192, 32);
     fixture_append(operation, &op_len, zeros, 32);
     Text operation_stream = {operation, (int64_t)op_len, 0};
     jet_rt_vault_fixture_operation(raw_plan, &operation_stream);
     fixture_authorizer(1);
     void *write; jet_rt_vault_fixture_binding_authorize(raw_plan, &reason, &write);
     fixture_append(preview, &preview_len, "JVLT2 authority preview", 23);
-    fixture_append(preview, &preview_len, plan + 216, 32);
+    fixture_append(preview, &preview_len, plan + 248, 32);
     fixture_append(preview, &preview_len, (const unsigned char[]){2,1}, 2);
-    fixture_append(preview, &preview_len, plan + 40, 16);
+    fixture_append(preview, &preview_len, plan + 72, 16);
     fixture_append_uint(preview, &preview_len, 0, 8);
     fixture_append_uint(preview, &preview_len, 7, 2);
     fixture_append(preview, &preview_len, "release", 7);
@@ -627,7 +628,7 @@ static void filesystem_batch_b(void) {
     fixture_append_uint(preview, &preview_len, 0, 2);
     fixture_append_uint(preview, &preview_len, 23, 2);
     fixture_append(preview, &preview_len, "approved release signer", 23);
-    fixture_append(preview, &preview_len, plan + 280, 8);
+    fixture_append(preview, &preview_len, plan + 312, 8);
     Text preview_stream = {preview, (int64_t)preview_len, 0};
     exact_operation_preview_provider_and_session_are_bound(&root, raw_plan, write, &preview_stream);
     jet_rt_vault_fixture_generate_plan(&root, &name, &empty, &raw_plan);
@@ -637,7 +638,7 @@ static void filesystem_batch_b(void) {
     static const char hex[] = "0123456789abcdef";
     size_t at = strlen(grant);
     for (size_t i = 0; i < 16; ++i) {
-        unsigned char byte = plan[40 + i];
+        unsigned char byte = plan[72 + i];
         grant[at++] = hex[byte >> 4]; grant[at++] = hex[byte & 15];
     }
     grant[at++] = '\n';
@@ -709,7 +710,7 @@ static void filesystem_batch_c(void) {
     fixture_path(store_path, sizeof(store_path), faults, ".jet/secrets.age");
     assert(access(store_path, F_OK) == -1 && errno == ENOENT);
     fixture_no_name(faults, ".next.", ".secrets.age.backup");
-    jet_rt_vault_set_test_fault(&cancel_after);
+    jet_rt_vault_set_test_fault(JET_STRING_ARG(&cancel_after));
     jet_rt_vault_fixture_fault_commit(&root, &name, &empty, &initial, &cancel_after, -1, &first);
     jet_rt_vault_fixture_durability(&root, &name, &empty, &rotate_fault, &durability);
     fixture_path(backup_path, sizeof(backup_path), faults, ".jet/.secrets.age.backup");
@@ -724,7 +725,7 @@ static void filesystem_batch_c(void) {
     Text rotation = text("concurrent rotation");
     void *objects[2]; jet_rt_vault_fixture_concurrent_prepare(&root, &name, &empty, &initial, &rotation, objects);
     void *entered = jet_rt_vault_test_barrier_new(2), *release = jet_rt_vault_test_barrier_new(2);
-    jet_rt_vault_set_test_backup_barrier(&root, entered, release);
+    jet_rt_vault_set_test_backup_barrier(JET_STRING_ARG(&root), entered, release);
     VaultWriter writer = {&root, &durability, objects[0], objects[1]};
     int64_t thread = jet_rt_vault_fixture_spawn(fixture_writer, (intptr_t)&writer); assert(thread >= 0);
     jet_rt_vault_test_barrier_wait(entered);

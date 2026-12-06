@@ -13,6 +13,7 @@ use {
         LockSource,
         LockedBrowser,
         LockedBuildContribution,
+        LockedCore,
         LockedPackage,
         LockedRevision,
         LockedSourceChannel,
@@ -52,16 +53,16 @@ use {
     files: core.files
 }
 
-pkg_lock_test_tricky: fn(label: String) -> String Never! { "{label} \"quoted\" \\ slash" }
+pkg_lock_test_tricky: fn(label: String) -> String { "{label} \"quoted\" \\ slash" }
 
-pkg_lock_test_parse_error: fn(raw: String) -> String Never! {
+pkg_lock_test_parse_error: fn(raw: String) -> String {
     if pkg_lock_parse(raw) == {
         .Ok(_) -> panic("lock text must be rejected")
         .Err(error) -> error.message()
     }
 }
 
-pkg_lock_test_rejects: fn(raw: String) -> Bool Never! {
+pkg_lock_test_rejects: fn(raw: String) -> Bool {
     if pkg_lock_parse(raw) == {
         .Ok(_) -> false
         .Err(_) -> true
@@ -70,7 +71,7 @@ pkg_lock_test_rejects: fn(raw: String) -> Bool Never! {
 
 // The previous-schema lock fixture, as the BuildMetadataCompat case's
 // lock-v0.lock holds it.
-pkg_lock_test_v0_fixture: fn() -> String Never! {
+pkg_lock_test_v0_fixture: fn() -> String {
     [String]{
         "version = 0",
         "",
@@ -91,7 +92,7 @@ pkg_lock_test_v0_fixture: fn() -> String Never! {
 }
 
 // The reported diagnostic of a failed lock operation.
-pkg_lock_test_reported: fn(error: LockError) -> Diagnostic Never! {
+pkg_lock_test_reported: fn(error: LockError) -> Diagnostic {
     if error == {
         .Reported(diagnostic) -> diagnostic
         .Invalid(_) | .UnsupportedVersion(_) | .IO(_) | .Incomplete(_) -> panic("expected a registered lock diagnostic, got {error.message()}")
@@ -106,7 +107,7 @@ pkg_lock_test_reported: fn(error: LockError) -> Diagnostic Never! {
     envelope.catalog_trust = pkg_lock_test_tricky("catalog-trust")
 
     ^package: pkg_lock_test_pkg("package", Val(envelope))
-    package.source = LockSource.Nix{reference: local_nix, output: output}
+    package.source = LockSource.Nix{reference: local_nix, output: output.copy()}
     package.nix_closure = Val(pkg_lock_test_nix_closure(output))
     package.receipt = Val(pkg_lock_test_tricky("receipt"))
     package.provenance = Val(DependencyProvenance{transparency: Val(pkg_lock_test_tricky("transparency")), publisher: Val(pkg_lock_test_tricky("publisher")), build: Val(pkg_lock_test_tricky("build"))})
@@ -159,30 +160,43 @@ pkg_lock_test_reported: fn(error: LockError) -> Diagnostic Never! {
         build_grants: [BuildGrant]{BuildGrant{subject: pkg_lock_test_tricky("build-grant"), effects: [String]{pkg_lock_test_tricky("grant")}}},
     }
     lock.comptime_inputs = [ComptimeInput]{ComptimeInput{path: pkg_lock_test_tricky("comptime-path"), hash: "sha256-input"}}
-    lock.toolchains = [LockedToolchain]{LockedToolchain{id: pkg_lock_test_tricky("toolchain-id"), channel: pkg_lock_test_tricky("toolchain-channel"), version: pkg_lock_test_tricky("toolchain-version"), envelope: envelope}}
+    lock.toolchains = [LockedToolchain]{LockedToolchain{id: pkg_lock_test_tricky("toolchain-id"), channel: pkg_lock_test_tricky("toolchain-channel"), version: pkg_lock_test_tricky("toolchain-version"), envelope: envelope.copy()}}
     lock.browsers = [LockedBrowser]{LockedBrowser{engine: pkg_lock_test_tricky("browser-engine"), version: pkg_lock_test_tricky("browser-version"), binary: pkg_lock_test_tricky("browser-binary"), protocol: pkg_lock_test_tricky("browser-protocol"), size: 42, envelope: envelope, driver: pkg_lock_test_tricky("browser-driver"), driver_size: 7}}
     lock.source_channels = [LockedSourceChannel]{LockedSourceChannel{name: pkg_lock_test_tricky("source-name"), channel: pkg_lock_test_tricky("source-channel"), exact: pkg_lock_test_tricky("source-exact")}}
+    lock.core = Val(LockedCore{version: "0.0.1", bundle: pkg_lock_test_tricky("core-bundle"), digest: "sha256:{pkg_lock_test_nix_digest("c")}"})
 
     first: pkg_lock_write(lock)
-    parsed: pkg_lock_parse(first) ?? panic("portable Nix closure parses")
+    parsed: pkg_lock_parse(first) !! panic("portable Nix closure parses")
     assert_eq(parsed.packages[0].nix_closure, Val(pkg_lock_test_nix_closure(pkg_lock_test_nix_digest("a"))))
+    assert_eq(parsed.core, lock.core)
+    assert(first.contains("\n[core]\nversion = \"0.0.1\"\n"))
     assert(first.bytes().len() <= PKG_MAX_LOCK_BYTES)
-    ^current: first
+    ^current: first.copy()
     loop cycle in 1..<33 {
-        loaded: pkg_lock_parse(current) ?? panic("lock must parse on cycle {cycle}")
+        loaded: pkg_lock_parse(current) !! panic("lock must parse on cycle {cycle}")
         current = pkg_lock_write(loaded)
         assert_eq(current, first)
     }
+}
+
+#Test("a lock's [core] section holds exactly version, bundle and digest") {
+    base: pkg_lock_write(pkg_lock_test_base_lock([LockedPackage]{}, [LockedToolchain]{}))
+    whole: "{base}\n[core]\nversion = \"0.0.1\"\nbundle = \"jet-a0.0.46\"\ndigest = \"sha256:00\"\n"
+    parsed: pkg_lock_parse(whole) !! panic("a complete [core] section parses")
+    assert_eq(parsed.core, Val(LockedCore{version: "0.0.1", bundle: "jet-a0.0.46", digest: "sha256:00"}))
+    assert_eq(parsed.packages.len(), 0)
+    assert(pkg_lock_test_rejects("{base}\n[core]\nversion = \"0.0.1\"\nbundle = \"jet-a0.0.46\"\n"))
+    assert(pkg_lock_test_rejects("{whole}name = \"core\"\n"))
 }
 
 #Test("nix lock requires complete portable closure") {
     output: pkg_lock_test_nix_digest("a")
     other_output: pkg_lock_test_nix_digest("b")
     ^package: pkg_lock_test_pkg("nix", None)
-    package.source = LockSource.Nix{reference: "nixpkgs#hello", output: output}
-    assert(pkg_lock_test_rejects(pkg_lock_write(pkg_lock_test_base_lock([LockedPackage]{package}, [LockedToolchain]{}))))
+    package.source = LockSource.Nix{reference: "nixpkgs#hello", output: output.copy()}
+    assert(pkg_lock_test_rejects(pkg_lock_write(pkg_lock_test_base_lock([LockedPackage]{package.copy()}, [LockedToolchain]{}))))
 
-    ^complete: package
+    ^complete: package.copy()
     complete.nix_closure = Val(pkg_lock_test_nix_closure(output))
     complete_raw: pkg_lock_write(pkg_lock_test_base_lock([LockedPackage]{complete}, [LockedToolchain]{}))
     assert(!pkg_lock_test_rejects(complete_raw))
@@ -198,7 +212,7 @@ pkg_lock_test_reported: fn(error: LockError) -> Diagnostic Never! {
 
 // Exercise finishing a partial package directly: its owned parse results must
 // survive validation and retain every field in the completed package.
-pkg_lock_test_partial_nix: fn(output: String) -> PartialPackage Never! {
+pkg_lock_test_partial_nix: fn(output: String) -> PartialPackage {
     record: pkg_lock_test_nix_closure(output)
     PartialPackage{
         name: Val("nix-owned"),
@@ -222,7 +236,7 @@ pkg_lock_test_partial_nix: fn(output: String) -> PartialPackage Never! {
     }
 }
 
-pkg_lock_test_finish_error: fn(partial: PartialPackage) -> String Never! {
+pkg_lock_test_finish_error: fn(partial: PartialPackage) -> String {
     if partial.finish() == {
         .Ok(_) -> panic("partial package must be rejected")
         .Err(error) -> error.message()
@@ -249,13 +263,13 @@ pkg_lock_test_finish_error: fn(partial: PartialPackage) -> String Never! {
     partial.envelope = Val(envelope)
     partial.receipt = Val("receipt")
     partial.provenance = Val(provenance)
-    finished: partial.finish() ?? panic("matching owned Nix package must finish")
+    finished: partial.finish() !! panic("matching owned Nix package must finish")
     assert_eq(
         finished,
         LockedPackage{
             name: "nix-owned",
             version: "1.2.3",
-            source: LockSource.Nix{reference: "nixpkgs#hello", output: output},
+            source: LockSource.Nix{reference: "nixpkgs#hello", output: output.copy()},
             nix_closure: Val(pkg_lock_test_nix_closure(output)),
             locked: Val(LockedRevision{rev: "revision", tree_hash: "tree", last_modified: 42}),
             fingerprint: "fingerprint",
@@ -282,9 +296,9 @@ pkg_lock_test_finish_error: fn(partial: PartialPackage) -> String Never! {
         name: Val("path-owned"),
         version: Val("2.0.0"),
         source_raw: Val("{{ path = \"../dependency\" }}"),
-        envelope: Val(envelope),
+        envelope: Val(envelope.copy()),
     }
-    finished: partial.finish() ?? panic("non-Nix package without closure must finish")
+    finished: partial.finish() !! panic("non-Nix package without closure must finish")
     assert_eq(finished.source, LockSource.Path("../dependency"))
     assert_eq(finished.nix_closure, None)
     assert_eq(finished.envelope, Val(envelope))
@@ -319,19 +333,19 @@ pkg_lock_test_finish_error: fn(partial: PartialPackage) -> String Never! {
     wrong_platform.envelope = Val(pkg_lock_test_env(output, "aarch64-linux", "", "platform"))
     assert_eq(pkg_lock_test_finish_error(wrong_platform), "Nix envelope identity disagrees with its closure record")
 
-    unrealized: pkg_lock_test_partial_nix(output).finish() ?? panic("Nix closure without envelope must finish")
+    unrealized: pkg_lock_test_partial_nix(output).finish() !! panic("Nix closure without envelope must finish")
     assert_eq(unrealized.nix_closure, Val(pkg_lock_test_nix_closure(output)))
     assert_eq(unrealized.envelope, None)
 }
 
 #Test("lock Nix validation borrows owned records until package construction") {
     output: pkg_lock_test_nix_digest("a")
-    source: LockSource.Nix{reference: "nixpkgs#hello", output: output}
+    source: LockSource.Nix{reference: "nixpkgs#hello", output: output.copy()}
     closure: Val(pkg_lock_test_nix_closure(output))
     envelope: Val(pkg_lock_test_env(output, "x86_64-linux", "signature", "provenance"))
-    pkg_lock_validate_package_nix(source, closure, envelope) ?? panic("matching Nix records must validate")
+    pkg_lock_validate_package_nix(source, closure, envelope) !! panic("matching Nix records must validate")
     package: LockedPackage{name: "owned", version: "1.0.0", source: source, nix_closure: closure, envelope: envelope}
-    assert_eq(package.source, LockSource.Nix{reference: "nixpkgs#hello", output: output})
+    assert_eq(package.source, LockSource.Nix{reference: "nixpkgs#hello", output: output.copy()})
     assert_eq(package.nix_closure, Val(pkg_lock_test_nix_closure(output)))
     assert_eq(package.envelope, Val(pkg_lock_test_env(output, "x86_64-linux", "signature", "provenance")))
 }
@@ -340,14 +354,14 @@ pkg_lock_test_finish_error: fn(partial: PartialPackage) -> String Never! {
     source: LockSource.Path("../dependency")
     closure: NixClosureRecord?{None}
     envelope: Val(pkg_lock_test_env("sha256-path", "aarch64-linux", "", "path"))
-    pkg_lock_validate_package_nix(source, closure, envelope) ?? panic("non-Nix record without closure must validate")
+    pkg_lock_validate_package_nix(source, closure, envelope) !! panic("non-Nix record without closure must validate")
     package: LockedPackage{name: "owned", version: "1.0.0", source: source, nix_closure: closure, envelope: envelope}
     assert_eq(package.source, LockSource.Path("../dependency"))
     assert_eq(package.nix_closure, None)
     assert_eq(package.envelope, Val(pkg_lock_test_env("sha256-path", "aarch64-linux", "", "path")))
 }
 
-pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord?, envelope: LockEnvelope?) -> String Never! {
+pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord?, envelope: LockEnvelope?) -> String {
     if pkg_lock_validate_package_nix(source, closure, envelope) == {
         .Ok(_) -> panic("package identities must be rejected")
         .Err(error) -> error.message()
@@ -357,15 +371,15 @@ pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord
 #Test("lock Nix validation keeps exact refusal messages and precedence") {
     output: pkg_lock_test_nix_digest("a")
     other: pkg_lock_test_nix_digest("b")
-    source: LockSource.Nix{reference: "nixpkgs#hello", output: output}
+    source: LockSource.Nix{reference: "nixpkgs#hello", output: output.copy()}
     closure: Val(pkg_lock_test_nix_closure(output))
     wrong_envelope: Val(pkg_lock_test_env(other, "aarch64-linux", "", "mismatch"))
     assert_eq(pkg_lock_test_validation_error(source, None, wrong_envelope), "Nix package is missing its portable closure record")
-    assert_eq(pkg_lock_test_validation_error(LockSource.Nix{reference: "nixpkgs#hello", output: other}, closure, wrong_envelope), "Nix source output disagrees with its closure record")
+    assert_eq(pkg_lock_test_validation_error(LockSource.Nix{reference: "nixpkgs#hello", output: other.copy()}, closure, wrong_envelope), "Nix source output disagrees with its closure record")
     assert_eq(pkg_lock_test_validation_error(LockSource.Root, closure, wrong_envelope), "portable Nix closure record attached to a non-Nix package")
     assert_eq(pkg_lock_test_validation_error(source, closure, Val(pkg_lock_test_env(other, "x86_64-linux", "", "hash"))), "Nix envelope identity disagrees with its closure record")
     assert_eq(pkg_lock_test_validation_error(source, closure, Val(pkg_lock_test_env(output, "aarch64-linux", "", "platform"))), "Nix envelope identity disagrees with its closure record")
-    pkg_lock_validate_package_nix(source, closure, None) ?? panic("unrealized Nix records must validate")
+    pkg_lock_validate_package_nix(source, closure, None) !! panic("unrealized Nix records must validate")
 }
 
 #Test("lock writer deduplicates replayed records and stays bounded") {
@@ -376,13 +390,13 @@ pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord
     first: pkg_lock_write(lock)
     assert_eq(first.split("[[package]]").to_list().len() - 1, 2)
     assert(first.bytes().len() <= PKG_MAX_LOCK_BYTES)
-    parsed: pkg_lock_parse(first) ?? panic("canonical lock must parse")
+    parsed: pkg_lock_parse(first) !! panic("canonical lock must parse")
     assert_eq(parsed.packages[0].name, "duplicate")
     envelope: parsed.packages[0].envelope ?? panic("envelope")
     assert_eq(envelope.provenance, "new")
-    ^current: first
+    ^current: first.copy()
     loop cycle in 1..<33 {
-        current = pkg_lock_write(pkg_lock_parse(current) ?? panic("cycle {cycle} must parse"))
+        current = pkg_lock_write(pkg_lock_parse(current) !! panic("cycle {cycle} must parse"))
         assert_eq(current, first)
         assert(current.bytes().len() <= PKG_MAX_LOCK_BYTES)
     }
@@ -393,7 +407,7 @@ pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord
         allow: Val([String]{"Net"}),
         deny: Val([String]{"Exec"}),
         needs: [String]{"FS.Read", "Net.Connect"},
-        grants: [PackageGrant]{PackageGrant{package: "image-codec", rights: [String]{"FS.Read"}}},
+        grants: [PackageGrant]{PackageGrant{package: "image-codec", allow: Val([String]{"FS.Read"})}},
         trust: Val(TrustPolicy{
             default: Val(TrustDecision.Prompt),
             ci_prompt: Val(TrustDecision.Deny),
@@ -412,7 +426,7 @@ pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord
     assert(raw.contains("grants: {{"))
     assert(raw.contains("trust: {{"))
     assert(raw.contains("providers: {{"))
-    parsed: pkg_lock_parse(raw) ?? panic("authority lock parses")
+    parsed: pkg_lock_parse(raw) !! panic("authority lock parses")
     assert_eq(parsed.authority, Val(authority))
 }
 
@@ -443,8 +457,8 @@ pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord
     }
     ^lock: pkg_lock_test_base_lock([LockedPackage]{}, [LockedToolchain]{})
     lock.workspace_source_digest = Val("sha256-workspace")
-    lock.workspace_overlay_policy = policy
-    back: pkg_lock_parse(pkg_lock_write(lock)) ?? panic("workspace overlay lock must parse")
+    lock.workspace_overlay_policy = policy.copy()
+    back: pkg_lock_parse(pkg_lock_write(lock)) !! panic("workspace overlay lock must parse")
     assert_eq(back.workspace_source_digest, lock.workspace_source_digest)
     assert_eq(back.workspace_overlay_policy, policy)
 }
@@ -505,7 +519,7 @@ pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord
 }
 
 #Test("lock parser preserves empty array members") {
-    lock: pkg_lock_parse("version = 1\n[root]\ndependencies = [\"\", \"kept\"]\n") ?? panic("valid lock array")
+    lock: pkg_lock_parse("version = 1\n[root]\ndependencies = [\"\", \"kept\"]\n") !! panic("valid lock array")
     assert_eq(lock.root_dependencies, [String]{"", "kept"})
 }
 
@@ -517,9 +531,9 @@ pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord
     ^envelope: pkg_lock_test_env(output, "x86_64-linux", "", "canonical-source")
     envelope.catalog_tier = "official-signed"
     envelope.catalog_trust = "verified"
-    pkg_lock_record_nix_realization(scratch.path, "ripgrep", "15.2.0", "ripgrep@default", output, closure, envelope) ?? panic("record Nix realization")
-    raw: files.read(files.join(scratch.path, ".jet/lock")) ?? panic("read lock")
-    lock: pkg_lock_parse(raw) ?? panic("parse")
+    pkg_lock_record_nix_realization(scratch.path, "ripgrep", "15.2.0", "ripgrep@default", output, closure, envelope) !! panic("record Nix realization")
+    raw: files.read(files.join(scratch.path, ".jet/lock")) !! panic("read lock")
+    lock: pkg_lock_parse(raw) !! panic("parse")
     channel: lock.find_source_channel("default") ?? panic("recorded Nix source channel")
     assert_eq(channel.exact, "github:NixOS/nixpkgs#{pkg_lock_test_repeat("a", 40)}")
     package: lock.find_package("ripgrep") ?? panic("recorded package")
@@ -533,11 +547,11 @@ pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord
     first.content_hash = Val("sha256-cargo-checksum")
     first.source = LockSource.Foreign{language: "rust", reference: "base64@0.22.1", output: "sha256-bridge"}
     first.provenance = Val(DependencyProvenance{transparency: None, publisher: None, build: Val("{PKG_RUST_BRIDGE_PROVENANCE_PREFIX}bridge-key")})
-    pkg_lock_record_rust_bridge(scratch.path, "bridge-key", [LockedPackage]{first}) ?? panic("record bridge")
+    pkg_lock_record_rust_bridge(scratch.path, "bridge-key", [LockedPackage]{first.copy()}) !! panic("record bridge")
     lock: pkg_lock_load(scratch.path) ?? panic("reload")
     ^records: [LockedPackage]{}
     loop package in lock.packages {
-        if package.name == "base64" -> records.push(package)
+        if package.name == "base64" { records.push(package) }
     }
     assert_eq(records.len(), 1)
     assert_eq(records[0].version, "0.22.1")
@@ -550,11 +564,11 @@ pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord
     second.version = "0.22.2"
     second.source = LockSource.Foreign{language: "rust", reference: "base64@0.22.2", output: "sha256-bridge-2"}
     second.provenance = Val(DependencyProvenance{transparency: None, publisher: None, build: Val("{PKG_RUST_BRIDGE_PROVENANCE_PREFIX}bridge-key-2")})
-    pkg_lock_record_rust_bridge(scratch.path, "bridge-key-2", [LockedPackage]{second}) ?? panic("record second bridge")
+    pkg_lock_record_rust_bridge(scratch.path, "bridge-key-2", [LockedPackage]{second}) !! panic("record second bridge")
     relock: pkg_lock_load(scratch.path) ?? panic("reload")
     ^versions: [String]{}
     loop package in relock.packages {
-        if package.name == "base64" -> versions.push(package.version)
+        if package.name == "base64" { versions.push(package.version) }
     }
     assert_eq(versions, [String]{"0.22.2"})
 }
@@ -563,9 +577,9 @@ pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord
     scratch: pkg_lock_test_project("lock-writer")
     path: files.join(scratch.path, UNIFIED_LOCK_FILE)
     original: "version = 1\n[root]\ndependencies = []\n"
-    files.write(path, pkg_lock_test_repeat("stale lock bytes\n", 128)) ?? panic("seed stale lock")
-    pkg_lock_write_atomically(scratch.path, original.bytes()) ?? panic("small lock write")
-    assert_eq(files.read(path) ?? panic("read"), original)
+    files.write(path, pkg_lock_test_repeat("stale lock bytes\n", 128)) !! panic("seed stale lock")
+    pkg_lock_write_atomically(scratch.path, original.bytes()) !! panic("small lock write")
+    assert_eq(files.read(path) !! panic("read"), original)
     oversized: pkg_lock_test_repeat("x", PKG_MAX_LOCK_BYTES + 1)
     if pkg_lock_write_atomically(scratch.path, oversized.bytes()) == {
         .Ok(_) -> { panic("oversized lock must be refused") }
@@ -574,40 +588,40 @@ pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord
             assert(error.message().contains("1 MiB"))
         }
     }
-    assert_eq(files.read(path) ?? panic("read"), original)
+    assert_eq(files.read(path) !! panic("read"), original)
 }
 
 #Test("atomic lock writer rejects preexisting managed directory symlink") {
-    root_scratch: files.temp_dir("lock-writer-managed-link") ?? panic("root")
-    outside_scratch: files.temp_dir("lock-writer-managed-link-outside") ?? panic("outside")
+    root_scratch: files.temp_dir("lock-writer-managed-link") !! panic("root")
+    outside_scratch: files.temp_dir("lock-writer-managed-link-outside") !! panic("outside")
     outside_lock: files.join(outside_scratch.path, "lock")
     sentinel: "external lock must remain unchanged\n"
-    files.write(outside_lock, sentinel) ?? panic("sentinel")
-    files.symlink(outside_scratch.path, files.join(root_scratch.path, ".jet")) ?? panic("managed directory link")
+    files.write(outside_lock, sentinel) !! panic("sentinel")
+    files.symlink(outside_scratch.path, files.join(root_scratch.path, ".jet")) !! panic("managed directory link")
     if pkg_lock_write_atomically(root_scratch.path, "new lock bytes\n".bytes()) == {
         .Ok(_) -> { panic("a managed-directory symlink must be rejected") }
         .Err(error) -> assert(error.message().contains("could not atomically publish"))
     }
-    assert_eq(files.read(outside_lock) ?? panic("read sentinel"), sentinel)
+    assert_eq(files.read(outside_lock) !! panic("read sentinel"), sentinel)
 }
 
 #Test("atomic lock writer rejects swapped ancestor without touching external target") {
-    parent: files.temp_dir("lock-writer-ancestor-swap") ?? panic("parent")
+    parent: files.temp_dir("lock-writer-ancestor-swap") !! panic("parent")
     workspace: files.join(parent.path, "workspace")
     root: files.join(workspace, "project")
     outside: files.join(parent.path, "outside")
     outside_lock: files.join(outside, "project/.jet/lock")
-    files.create_dir_all(files.join(root, ".jet")) ?? panic("project")
-    files.create_dir_all(files.join(outside, "project/.jet")) ?? panic("outside project")
+    files.create_dir_all(files.join(root, ".jet")) !! panic("project")
+    files.create_dir_all(files.join(outside, "project/.jet")) !! panic("outside project")
     sentinel: "external ancestor target must remain unchanged\n"
-    files.write(outside_lock, sentinel) ?? panic("sentinel")
-    files.rename(workspace, files.join(parent.path, "workspace-old")) ?? panic("move workspace")
-    files.symlink(outside, workspace) ?? panic("swap ancestor")
+    files.write(outside_lock, sentinel) !! panic("sentinel")
+    files.rename(workspace, files.join(parent.path, "workspace-old")) !! panic("move workspace")
+    files.symlink(outside, workspace) !! panic("swap ancestor")
     if pkg_lock_write_atomically(root, "new lock bytes\n".bytes()) == {
         .Ok(_) -> { panic("a swapped ancestor must be rejected") }
         .Err(error) -> assert(error.message().contains("could not atomically publish"))
     }
-    assert_eq(files.read(outside_lock) ?? panic("read sentinel"), sentinel)
+    assert_eq(files.read(outside_lock) !! panic("read sentinel"), sentinel)
 }
 
 #Test("repeated source channel updates are byte identical and bounded") {
@@ -616,10 +630,10 @@ pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord
     path: files.join(scratch.path, UNIFIED_LOCK_FILE)
     ^first: [U8]{}
     loop cycle in 1..<33 {
-        pkg_lock_record_source_channel(scratch.path, source) ?? panic("valid test lock record")
-        bytes: files.read_bytes(path) ?? panic("read lock")
+        pkg_lock_record_source_channel(scratch.path, source) !! panic("valid test lock record")
+        bytes: files.read_bytes(path) !! panic("read lock")
         assert(bytes.len() <= PKG_MAX_LOCK_BYTES)
-        if cycle == 1 -> first = bytes
+        if cycle == 1 { first = bytes.copy() }
         assert_eq(bytes, first)
     }
 }
@@ -627,7 +641,7 @@ pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord
 #Test("bounded lock reader rejects oversized line") {
     scratch: pkg_lock_test_project("lock-reader")
     path: files.join(scratch.path, UNIFIED_LOCK_FILE)
-    files.write(path, "version = 1\n{pkg_lock_test_repeat("x", PKG_MAX_LOCK_VALUE_BYTES + 1)}\n") ?? panic("seed")
+    files.write(path, "version = 1\n{pkg_lock_test_repeat("x", PKG_MAX_LOCK_VALUE_BYTES + 1)}\n") !! panic("seed")
     if pkg_lock_read_text(path) == {
         .Ok(_) -> { panic("oversized line must be rejected") }
         .Err(error) -> assert(error.message().contains("1 MiB safety limit"))
@@ -638,7 +652,7 @@ pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord
 #Test("bounded lock reader rejects oversized file") {
     scratch: pkg_lock_test_project("lock-file-reader")
     path: files.join(scratch.path, UNIFIED_LOCK_FILE)
-    files.write(path, "version = 1\n{pkg_lock_test_repeat("x\n", PKG_MAX_LOCK_BYTES /% 2 + 1)}") ?? panic("seed")
+    files.write(path, "version = 1\n{pkg_lock_test_repeat("x\n", PKG_MAX_LOCK_BYTES /% 2 + 1)}") !! panic("seed")
     if pkg_lock_read_text(path) == {
         .Ok(_) -> { panic("oversized file must be rejected") }
         .Err(error) -> assert(error.message().contains("lock file exceeds"))

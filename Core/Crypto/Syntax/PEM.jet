@@ -1,20 +1,37 @@
 // Private grammar for RFC 7468 / RFC 1421 PEM armor blocks (`core.crypto`).
 use {
     core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
 }
 
-priv Armor: Grammar{"""
-    armor    : '-----BEGIN ' begin_label=LABEL '-----' trail=SP? eol1=EOL enc=enc_hdr? lines+=b64_line+ '-----END ' end_label=LABEL '-----' end_sp=SP? end_eol=EOL? ;
-    enc_hdr  : 'Proc-Type: 4,ENCRYPTED' eol1=EOL 'DEK-Info: ' alg=ALG ',' iv=HEX eol2=EOL ;
-    b64_line : text=B64 eol=EOL ;
+priv Armor: Grammar{
+        armor    : '-----BEGIN ' begin_label=LABEL '-----' trail=SP? eol1=EOL enc=enc_hdr? lines+=b64_line+ '-----END ' end_label=LABEL '-----' end_sp=SP? end_eol=EOL? ;
+        enc_hdr  : 'Proc-Type: 4,ENCRYPTED' eol1=EOL 'DEK-Info: ' alg=ALG ',' iv=HEX eol2=EOL ;
+        b64_line : text=B64 eol=EOL ;
 
-    LABEL    : [A-Z0-9 ]+ ;
-    ALG      : [A-Z0-9\-]+ ;
-    HEX      : [0-9A-Fa-f]+ ;
-    B64      : [A-Za-z0-9+/=] [A-Za-z0-9+/= \t]* ;
-    SP       : ' ' ;
-    EOL      : '\r'? '\n' ;
-"""}
+        LABEL    : [A-Z0-9 ]+ ;
+        ALG      : [A-Z0-9\-]+ ;
+        HEX      : [0-9A-Fa-f]+ ;
+        B64      : [A-Za-z0-9+/=] [A-Za-z0-9+/= \t]* ;
+        SP       : ' ' ;
+        EOL      : '\r'? '\n' ;
+}
+
+// Prefix grammar for the encapsulation boundary immediately after
+// `-----BEGIN ...-----`: optional space + line end, followed by optional
+// RFC 1421 `Proc-Type: 4,ENCRYPTED` and `DEK-Info` header line(s), stopping
+// at the first byte of the Base64 body.
+priv EncapPrefix: Grammar{
+        encap_prefix : sp=SP? eol=EOL enc=enc_block? rest=BODY_CHAR? ;
+        enc_block    : 'Proc-Type: 4,ENCRYPTED' eol1=EOL deks+=dek_line* ;
+        dek_line     : 'DEK-Info: ' alg=ALG ',' iv=RAW_IV? eol=EOL ;
+
+        ALG          : [A-Z0-9\-]+ ;
+        RAW_IV       : [^\r\n]+ ;
+        BODY_CHAR    : [^\r\n] ;
+        SP           : ' ' ;
+        EOL          : '\r'? '\n' ;
+}
 
 ParsedArmor: struct {
     label: String,
@@ -23,14 +40,107 @@ ParsedArmor: struct {
     body: String,
 }
 
+EncapHeaderStatus: enum {
+    Plain(body_offset: Int),
+    Encrypted(body_offset: Int, alg: String, iv_hex: String),
+    MissingHeaderEOL,
+    InvalidHeader,
+    UnknownAlg,
+}
+
+priv EncapSink: struct {
+    saw_header_eol: Bool,
+    saw_proc_type: Bool,
+    in_dek: Bool,
+    alg_start: Int,
+    alg_end: Int,
+    iv_start: Int,
+    iv_end: Int,
+    dek_count: Int,
+    body_start: Int,
+
+    impl GrammarSink {
+        open: fn(^self, rule: Int) {
+            r: EncapPrefixRule.from_int(rule) !! EncapPrefixRule.EncapPrefix
+            if r == .EncBlock { self.saw_proc_type = true }
+            if r == .DekLine {
+                self.in_dek = true
+                self.dek_count += 1
+                self.alg_start = -1
+                self.alg_end = -1
+                self.iv_start = -1
+                self.iv_end = -1
+            }
+        }
+
+        close: fn(^self, rule: Int) {
+            r: EncapPrefixRule.from_int(rule) !! EncapPrefixRule.EncapPrefix
+            if r == .DekLine { self.in_dek = false }
+        }
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            t: EncapPrefixToken.from_int(kind) !! EncapPrefixToken.Eof
+            if t == .Eol && !self.saw_proc_type { self.saw_header_eol = true }
+            if t == .BodyChar && self.body_start < 0 { self.body_start = start }
+            if self.in_dek {
+                if t == .Alg {
+                    self.alg_start = start
+                    self.alg_end = end
+                } else if t == .RawIv {
+                    self.iv_start = start
+                    self.iv_end = end
+                }
+            }
+        }
+    }
+}
+
+priv slice_ascii: fn(bytes: [U8], start: Int, end: Int) -> String {
+    if start < 0 || end < start || end > bytes.len() { return "" }
+    String.from_bytes(bytes[start..<end]) !! panic("core.crypto.syntax.pem.slice_ascii: Core-built text is not UTF-8: {err:Debug}")
+}
+
+/// Parses the header line ending and optional RFC 1421 `Proc-Type` / `DEK-Info`
+/// encapsulation headers immediately following `-----BEGIN ...-----` using the
+/// checked `EncapPrefix` grammar.
+parse_encap_prefix: fn(text: String) -> EncapHeaderStatus {
+    ^sink: EncapSink{
+        saw_header_eol: false,
+        saw_proc_type: false,
+        in_dek: false,
+        alg_start: -1,
+        alg_end: -1,
+        iv_start: -1,
+        iv_end: -1,
+        dek_count: 0,
+        body_start: -1,
+    }
+    if EncapPrefix.parse_into(text, ^sink) == {
+        .Ok(consumed) -> {
+            body_off: if sink.body_start >= 0 { sink.body_start } else { consumed }
+            if !sink.saw_proc_type { return EncapHeaderStatus.Plain{body_offset: body_off} }
+            if sink.dek_count == 0 { return EncapHeaderStatus.UnknownAlg }
+            raw: text.bytes()
+            alg: slice_ascii(raw, sink.alg_start, sink.alg_end)
+            iv_hex: slice_ascii(raw, sink.iv_start, sink.iv_end)
+            EncapHeaderStatus.Encrypted{body_offset: body_off, alg: alg, iv_hex: iv_hex}
+        }
+        .Err(_) -> {
+            if !sink.saw_header_eol { return EncapHeaderStatus.MissingHeaderEOL }
+            if sink.in_dek && sink.alg_start >= 0 && sink.iv_start < 0 { return EncapHeaderStatus.UnknownAlg }
+            EncapHeaderStatus.InvalidHeader
+        }
+    }
+}
+
 /// Parses a complete PEM armor block via the checked grammar, verifying that
 /// the BEGIN and END labels match.
-parse_armor: fn(text: String) -> ParsedArmor? Never! {
+parse_armor: fn(text: String) -> ParsedArmor? {
     block: if Armor.parse(text) == {
         .Ok(parsed) -> parsed
         .Err(_) -> return None
     }
-    if block.begin_label != block.end_label -> return None
+    if block.begin_label != block.end_label { return None }
     ^cipher: ""
     ^iv_hex: ""
     if block.enc == .Val(hdr) {
@@ -38,15 +148,15 @@ parse_armor: fn(text: String) -> ParsedArmor? Never! {
         iv_hex = hdr.iv
     }
     ^body: ""
-    loop line in block.lines -> body = "{body}{line.text}{line.eol}"
+    loop line in block.lines { body = "{body}{line.text}{line.eol}" }
     Val(ParsedArmor{label: block.begin_label, cipher: cipher, iv_hex: iv_hex, body: body})
 }
 
 /// Parses a PEM block and formats it back through the grammar's checked printer.
-print_armor: fn(text: String) -> String? Never! {
+print_armor: fn(text: String) -> String? {
     if Armor.parse(text) == {
         .Ok(block) -> {
-            if block.begin_label != block.end_label -> return None
+            if block.begin_label != block.end_label { return None }
             if block.print() == {
                 .Ok(printed) -> Val(printed)
                 .Err(_) -> None

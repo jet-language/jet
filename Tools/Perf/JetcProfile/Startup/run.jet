@@ -34,11 +34,11 @@ SCHEMA: "jet.native-host-shape-pair.v1"
 
 USAGE: "usage: startup.mjs PAIR_DIRECTORY NEW_RECEIPT_FILE"
 
-ELAPSED: Regex{"Elapsed \(wall clock\) time \(h:mm:ss or m:ss\):\s*(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)"}
+ELAPSED: Regex{Elapsed \(wall clock\) time \(h:mm:ss or m:ss\):\s*(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)}
 
-HEX64: Regex{"[0-9a-f]{{64}}"}
+HEX64: Regex{[0-9a-f]{64}}
 
-TRIAL: Regex{"trial-[0-9]+"}
+TRIAL: Regex{trial-[0-9]+}
 
 METRICS: [String]{"wall_ns", "compile_ns", "pre_parse_ns"}
 
@@ -82,21 +82,21 @@ crash: fn(message: String) -[Exec, IO]> Never {
 }
 
 read_text: fn(file: String) -[FS]> String MeasureError! {
-    Ok(files.read(file) ?? return Err(read_failure(file, err)))
+    Ok(files.read(file) !! return Err(read_failure(file, err)))
 }
 
 read_json: fn(file: String) -[FS]> Dyn MeasureError! {
-    text: read_text(file)
-    Ok(json.parse(text) ?? return Err(MeasureError{message: "{err}", syntax: true}))
+    text: read_text(file)!
+    Ok(json.parse(text) !! return Err(MeasureError{message: "{err:Debug}", syntax: true}))
 }
 
 // fs.realpathSync: a missing path is node's lstat ENOENT.
 real_path: fn(path: String) -[Env, FS]> String MeasureError! {
-    resolved: files.canonicalize(path) ?? {
+    resolved: files.canonicalize(path) !! {
         if err == .NotFound(_) {
-            return Err(measure_error("ENOENT: no such file or directory, lstat '{files.collapse(files.absolute(path) ?? path)}'"))
+            return Err(measure_error("ENOENT: no such file or directory, lstat '{files.collapse(files.absolute(path) !! path)}'"))
         }
-        return Err(measure_error("{err}"))
+        return Err(measure_error("{err:Debug}"))
     }
     Ok(resolved)
 }
@@ -105,7 +105,7 @@ real_path: fn(path: String) -[Env, FS]> String MeasureError! {
 startup_receipt: fn(text: String) -> Receipt MeasureError! {
     ^fields: [String:String]{}
     loop line in text.split("\n") {
-        if line == "" -> next
+        if line == "" { skip }
         parts: line.partition("=")
         if parts.sep == "" || parts.head == "" {
             return Err(measure_error("invalid canonical startup receipt"))
@@ -115,8 +115,8 @@ startup_receipt: fn(text: String) -> Receipt MeasureError! {
     Ok(
         Receipt{
             complete: fields.get("complete") == Val("true"),
-            report_count: if fields.get("report_count") == .Val(count) -> safe_number(number_from_text(count)) else -> None,
-            source_bytes: if fields.get("source_bytes") == .Val(bytes) -> safe_number(number_from_text(bytes)) else -> None,
+            report_count: if fields.get("report_count") == .Val(count) { safe_number(number_from_text(count)) } else { None },
+            source_bytes: if fields.get("source_bytes") == .Val(bytes) { safe_number(number_from_text(bytes)) } else { None },
             selected_factory_tier: fields.get("selected_factory_tier"),
             actual_factory_tier: fields.get("actual_factory_tier"),
             compiler_identity: fields.get("compiler_identity"),
@@ -126,22 +126,22 @@ startup_receipt: fn(text: String) -> Receipt MeasureError! {
 
 // startupInputHash's walk: [name, sha256] of every regular file in name order.
 walk_inputs: fn(root: String, relative: String, out: ^[String]) -[FS]> MeasureError! {
-    listed: files.list_dir(files.join(root, relative)) ?? return Err(measure_error("{err}"))
+    listed: files.list_dir(files.join(root, relative)) !! return Err(measure_error("{err:Debug}"))
     ^names: [String]{}
-    loop entry in listed -> names.push(entry.name.copy())
+    loop entry in listed { names.push(entry.name.copy()) }
     names.sort()
     loop name in names {
-        child: if relative == "" -> name.copy() else -> "{relative}/{name}"
+        child: if relative == "" { name.copy() } else { "{relative}/{name}" }
         path: files.join(root, child)
-        info: files.stat(path) ?? return Err(measure_error("{err}"))
+        info: files.stat(path) !! return Err(measure_error("{err:Debug}"))
         if info.is_dir {
-            walk_inputs(root, child, out)
-            next
+            walk_inputs(root, child, ^out)!
+            skip
         }
         if !info.is_file {
             return Err(measure_error("startup inputs must be an immutable regular-file snapshot"))
         }
-        bytes: files.read_bytes(path) ?? return Err(measure_error("{err}"))
+        bytes: files.read_bytes(path) !! return Err(measure_error("{err:Debug}"))
         out.push("[{json_quote(child)},{json_quote(crypto.sha256(bytes).hex())}]")
     }
     Ok()
@@ -149,12 +149,12 @@ walk_inputs: fn(root: String, relative: String, out: ^[String]) -[FS]> MeasureEr
 
 startup_input_hash: fn(root: String) -[FS]> String MeasureError! {
     ^entries: [String]{}
-    walk_inputs(root, "", entries)
-    if entries.len() == 0 -> return Err(measure_error("startup input snapshot is empty"))
+    walk_inputs(root, "", ^entries)!
+    if entries.len() == 0 { return Err(measure_error("startup input snapshot is empty")) }
     Ok(crypto.sha256("[{entries.join(",")}]").hex())
 }
 
-boundaries: fn(events: [Dyn], cat: String, name: String, ph: String) -> [Dyn] Never! {
+boundaries: fn(events: [Dyn], cat: String, name: String, ph: String) -> [Dyn] {
     events.filter(fn(event) { is_text(event.get("cat"), cat) && is_text(event.get("name"), name) && is_text(event.get("ph"), ph) })
 }
 
@@ -165,13 +165,13 @@ startup_timing: fn(events: [Dyn], time_text: String, entry: String) -> Timing Me
     ends: boundaries(events, "compile", "compile", "E")
     parse_begins: boundaries(events, "parse", entry, "B")
     parse_ends: boundaries(events, "parse", entry, "E")
-    if ([[Dyn]]{begins, ends, parse_begins, parse_ends}).any(fn(rows) { rows.len() != 1 }) {
+    if ([[Dyn]]{begins.copy(), ends.copy(), parse_begins.copy(), parse_ends.copy()}).any(fn(rows) { rows.len() != 1 }) {
         return Err(measure_error("missing or ambiguous compile/selected-entry parse boundaries"))
     }
     begin: begins[0]
     // begin, end, parse and parse_end, as safe integers.
-    ts: ([Dyn]{begin, ends[0], parse_begins[0], parse_ends[0]}).filter_map(fn(event) { safe_integer(event.get("ts")) }).to_list()
-    if ([Dyn]{ends[0], parse_begins[0], parse_ends[0]}).any(fn(event) { !same(event.get("pid"), begin.get("pid")) || !same(event.get("tid"), begin.get("tid")) }) || ts.len() != 4 || !(ts[0] < ts[2] && ts[2] <= ts[3] && ts[3] <= ts[1]) {
+    ts: ([Dyn]{begin.copy(), ends[0].copy(), parse_begins[0].copy(), parse_ends[0].copy()}).filter_map(fn(event) { safe_integer(event.get("ts")) }).to_list()
+    if ([Dyn]{ends[0].copy(), parse_begins[0].copy(), parse_ends[0].copy()}).any(fn(event) { !same(event.get("pid"), begin.get("pid")) || !same(event.get("tid"), begin.get("tid")) }) || ts.len() != 4 || !(ts[0] < ts[2] && ts[2] <= ts[3] && ts[3] <= ts[1]) {
         return Err(measure_error("invalid compile/selected-entry parse boundaries"))
     }
     clock: ELAPSED.match(time_text) ?? return Err(measure_error("missing process wall time"))
@@ -188,7 +188,7 @@ startup_timing: fn(events: [Dyn], time_text: String, entry: String) -> Timing Me
     )
 }
 
-timing_of: fn(timing: Timing, name: String) -> Int Never! {
+timing_of: fn(timing: Timing, name: String) -> Int {
     if name == {
         "wall_ns" -> timing.wall_ns
         "compile_ns" -> timing.compile_ns
@@ -198,7 +198,7 @@ timing_of: fn(timing: Timing, name: String) -> Int Never! {
 
 // The high median of timing `name` over `trials`. The lambda captures the
 // parameter, which it only reads, so the caller's `name` stays its own.
-median_timing: fn(trials: [Trial], name: String) -> Int? Never! {
+median_timing: fn(trials: [Trial], name: String) -> Int? {
     stats.median_high_int(trials.map(fn(row) { timing_of(row.timing, name) }))
 }
 
@@ -236,15 +236,15 @@ compare_startup: fn(plain: [Trial], optimized: [Trial]) -> [{key: String, value:
             return Err(measure_error("missing or invalid startup timing"))
         }
     }
-    check_identity(plain)
-    check_identity(optimized)
+    check_identity(plain)!
+    check_identity(optimized)!
     ^metrics: [{key: String, value: Dyn}]{}
     ^wins: true
     loop name in METRICS {
         base: median_timing(plain, name) ?? return Err(measure_error("no startup trials"))
         candidate: median_timing(optimized, name) ?? return Err(measure_error("no startup trials"))
-        verdict: if candidate < base -> "win" else -> "loss"
-        if candidate >= base -> wins = false
+        verdict: if candidate < base { "win" } else { "loss" }
+        if candidate >= base { wins = false }
         ^row: [{key: String, value: Dyn}]{}
         row.push({key: "plain_ns", value: Dyn.Text("{base}")})
         row.push({key: "optimized_ns", value: Dyn.Text("{candidate}")})
@@ -256,47 +256,47 @@ compare_startup: fn(plain: [Trial], optimized: [Trial]) -> [{key: String, value:
     out.push({key: "trials", value: Dyn.Int(plain.len())})
     out.push({key: "artifact_sha256", value: Dyn.Text(oracle.artifact_sha256.copy())})
     out.push({key: "metrics", value: Dyn.Object(metrics)})
-    out.push({key: "verdict", value: Dyn.Text(if wins -> "win" else -> "loss")})
+    out.push({key: "verdict", value: Dyn.Text(if wins { "win" } else { "loss" })})
     Ok(out)
 }
 
 // The arm's trial-N directories in name order.
 trial_names: fn(root: String, arm: String) -[FS]> [String] MeasureError! {
-    listed: files.list_dir(files.join(root, arm)) ?? return Err(measure_error("{err}"))
+    listed: files.list_dir(files.join(root, arm)) !! return Err(measure_error("{err:Debug}"))
     ^names: listed.map(fn(entry) { entry.name.copy() }).filter(fn(name) { TRIAL.full_match(name) })
     names.sort()
     Ok(names)
 }
 
 read_trial: fn(dir: String, pair: Dyn, input_root: String, entry: String) -[Env, FS]> Trial MeasureError! {
-    exit_code: js_trim(read_text(files.join(dir, "rc")))
-    if exit_code != "0" -> return Err(measure_error("startup process failed"))
-    invocation: read_json(files.join(dir, "invocation.json"))
+    exit_code: js_trim(read_text(files.join(dir, "rc"))!)
+    if exit_code != "0" { return Err(measure_error("startup process failed")) }
+    invocation: read_json(files.join(dir, "invocation.json"))!
     // realpathSync(undefined) resolves the path "undefined".
-    root_text: if invocation.get("source_root") == None -> "undefined" else -> text_of(invocation.get("source_root")) ?? return Err(measure_error("The \"path\" argument must be of type string"))
-    source_root: real_path(root_text)
+    root_text: if invocation.get("source_root") == None { "undefined" } else { text_of(invocation.get("source_root")) ?? return Err(measure_error("The \"path\" argument must be of type string")) }
+    source_root: real_path(root_text)!
     if source_root != input_root || !same(invocation.get("source_sha256"), pair.get("source_sha256")) || !same(invocation.get("entry"), pair.get("entry")) {
         return Err(measure_error("startup trial did not use the actual matched input snapshot and entry"))
     }
-    receipt: startup_receipt(read_text(files.join(dir, "receipt")))
+    receipt: startup_receipt(read_text(files.join(dir, "receipt"))!)!
     if !receipt.complete || receipt.report_count != Val(0) {
         return Err(measure_error("startup compile did not complete"))
     }
     trace_file: files.join(dir, "trace.json")
-    trace_bytes: files.read_bytes(trace_file) ?? return Err(read_failure(trace_file, err))
+    trace_bytes: files.read_bytes(trace_file) !! return Err(read_failure(trace_file, err))
     if !is_text(invocation.get("trace_sha256"), crypto.sha256(trace_bytes).hex()) {
         return Err(measure_error("startup trace differs from the recorded completed process"))
     }
     completed: completed_from(Val(0), invocation.get("process_pid"), invocation.get("process_started_unix_ms"), invocation.get("process_finished_unix_ms"))
-    events: read_trace(trace_file, Val(completed))
+    events: read_trace(trace_file, Val(completed))!
     artifact_file: files.join(dir, "out.rs")
-    artifact: files.read_bytes(artifact_file) ?? return Err(read_failure(artifact_file, err))
+    artifact: files.read_bytes(artifact_file) !! return Err(read_failure(artifact_file, err))
     Ok(
         Trial{
             receipt: receipt,
             source_sha256: text_of(invocation.get("source_sha256")) ?? "",
             artifact_sha256: crypto.sha256(artifact).hex(),
-            timing: startup_timing(events, read_text(files.join(dir, "time.txt")), entry),
+            timing: startup_timing(events, read_text(files.join(dir, "time.txt"))!, entry)!,
         },
     )
 }
@@ -304,33 +304,33 @@ read_trial: fn(dir: String, pair: Dyn, input_root: String, entry: String) -[Env,
 read_arm: fn(root: String, arm: String, trials: [String], pair: Dyn, input_root: String, entry: String) -[Env, FS]> [Trial] MeasureError! {
     ^out: [Trial]{}
     loop name in trials {
-        out.push(read_trial(files.join(files.join(root, arm), name), pair, input_root, entry))
+        out.push(read_trial(files.join(files.join(root, arm), name), pair, input_root, entry)!)
     }
     Ok(out)
 }
 
 // compareStartupDirectory.
 compare_directory: fn(root: String) -[Env, FS]> Compared MeasureError! {
-    pair: read_json(files.join(root, "pair.json"))
+    pair: read_json(files.join(root, "pair.json"))!
     if !is_text(pair.get("schema"), SCHEMA) || !HEX64.full_match(js_string(pair.get("source_sha256"))) || !truthy(pair.get("machine")) || !truthy(pair.get("build_profile")) {
         return Err(measure_error("startup pair must record shared source hash, machine, and build profile"))
     }
-    input_root: real_path(files.join(root, "inputs"))
-    if !is_text(pair.get("source_sha256"), startup_input_hash(input_root)) {
+    input_root: real_path(files.join(root, "inputs"))!
+    if !is_text(pair.get("source_sha256"), startup_input_hash(input_root)!) {
         return Err(measure_error("startup input snapshot differs from the paired source hash"))
     }
     pinned: measure_error("startup pair must pin its relative source entry")
     entry: text_of(pair.get("entry")) ?? return Err(pinned)
-    if files.is_absolute(entry) || files.relative(real_path(files.join(input_root, entry)), input_root) != entry || !files.is_file(files.join(input_root, entry)) {
+    if files.is_absolute(entry) || files.relative(real_path(files.join(input_root, entry))!, input_root) != entry || !files.is_file(files.join(input_root, entry)) {
         return Err(pinned)
     }
-    trials: trial_names(root, "plain")
-    if trials.join("\n") != trial_names(root, "optimized").join("\n") {
+    trials: trial_names(root, "plain")!
+    if trials.join("\n") != trial_names(root, "optimized")!.join("\n") {
         return Err(measure_error("unmatched startup trial directories"))
     }
-    plain: read_arm(root, "plain", trials, pair, input_root, entry)
-    optimized: read_arm(root, "optimized", trials, pair, input_root, entry)
-    ^out: compare_startup(plain, optimized)
+    plain: read_arm(root, "plain", trials, pair, input_root, entry)!
+    optimized: read_arm(root, "optimized", trials, pair, input_root, entry)!
+    ^out: compare_startup(plain, optimized)!
     wins: out[4].value == Dyn.Text("win")
     out.push({key: "pair", value: pair})
     out.push({key: "trial_directories", value: Dyn.Array(trials.map(fn(name) { Dyn.Text(name.copy()) }))})
@@ -339,12 +339,12 @@ compare_directory: fn(root: String) -[Env, FS]> Compared MeasureError! {
 
 run: fn() {
     argv: process.args()
-    if argv.len() < 2 || argv[0] == "" || argv[1] == "" -> crash(USAGE)
-    root: files.collapse(files.absolute(argv[0]) ?? crash("{err}"))
-    compared: compare_directory(root) ?? crash(err.message)
+    if argv.len() < 2 || argv[0] == "" || argv[1] == "" { crash(USAGE) }
+    root: files.collapse(files.absolute(argv[0]) !! crash("{err:Debug}"))
+    compared: compare_directory(root) !! crash(err.message)
     text: json_stringify(compared.receipt, 2)
-    if files.lexists(argv[1]) -> crash("EEXIST: file already exists, open '{argv[1]}'")
-    files.write(argv[1], "{text}\n") ?? crash(read_failure(argv[1], err).message)
+    if files.lexists(argv[1]) { crash("EEXIST: file already exists, open '{argv[1]}'") }
+    files.write(argv[1], "{text}\n") !! crash(read_failure(argv[1], err).message)
     print(text)
-    if !compared.win -> process.exit(1)
+    if !compared.win { process.exit(1) }
 }

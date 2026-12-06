@@ -1,0 +1,98 @@
+package: {
+    name: "memory_shared_edit_binds_locking_arguments_first"
+    version: "0.1.0"
+    authority: { allow: [IO] }
+}
+
+// A statement that edits a shared cell runs only the edit under the cell's
+// write lock. An argument, right side or index that may lock the same cell
+// again (a call given the handle, a function value that captures it, a field
+// read through it) runs first, as if bound ahead of the statement; run inside
+// the edit, it would wait forever on the lock the edit holds. Once one value
+// of a statement binds first, every index and argument that reads a name
+// (`picks[0]`, `row`) binds too, in the statement's order, so it still reads
+// the value it had before an argument that writes that name runs
+// (`bump(^at)`, the unmarked `picks.remove(0)`, a lambda writing a capture),
+// as on a plain local list. A Unit closure's last line is a statement of its
+// own and binds the same way.
+Holder: struct {
+    xs: [Int],
+    n: Int,
+}
+
+Rows: struct {
+    rows: [[Int]],
+}
+
+bump: fn(n: ^Int) -> Int {
+    n += 1
+    3
+}
+
+make: fn(h: Shared<Holder>) -> Int {
+    h.xs.push(1)
+    7
+}
+
+size: fn(h: Shared<Holder>) -> Int {
+    h.xs.len()
+}
+
+last: fn(h: Shared<Holder>) -> Int {
+    h.xs.len() - 1
+}
+
+twice: fn(action: fn()) {
+    action()
+    action()
+}
+
+run: fn() {
+    shared: Shared{Holder{xs: [], n: 0}}
+    shared.xs.push(make(shared))
+    print(shared.xs.len())
+    shared.n = make(shared)
+    shared.n += make(shared)
+    print("{shared.n} {shared.xs.len()}")
+    shared.xs.push(size(shared))
+    shared.xs.push(shared.n + 1)
+    shared.xs[last(shared)] = 5
+    count: fn() -> Int { shared.xs.len() }
+    shared.xs.push(count())
+    #Transact {
+        shared.xs.push(make(shared))
+    }
+    print(shared.xs)
+    grid: Shared{Rows{rows: [[Int]{}, [Int]{}]}}
+    ^at: 0
+    grid.rows[at].push(bump(^at))
+    print("{at} {grid.rows[0].len()} {grid.rows[1].len()}")
+    cells: Shared{Rows{rows: [[Int]{}, [Int]{}]}}
+    ^picks: [0, 1]
+    cells.rows[picks[0]].push(picks.remove(0) ?? 9)
+    print("{picks} {cells.rows}")
+    ^row: 0
+    step: fn(^row) -> Int {
+        row += 1
+        5
+    }
+    cells.rows[row].push(step())
+    print("{row} {cells.rows}")
+    ^local: [[Int]{}, [Int]{}]
+    ^order: [0, 1]
+    local[order[0]].push(order.remove(0) ?? 9)
+    print("{order} {local}")
+    ^next: 0
+    advance: fn(^next) -> Int {
+        next += 1
+        5
+    }
+    local[next].push(advance())
+    print("{next} {local}")
+    tally: Shared{Holder{xs: [], n: 0}}
+    record: fn() { tally.xs.push(size(tally) + 10) }
+    record()
+    record()
+    twice(fn() { tally.xs.push(tally.xs.len() + 100) })
+    print(tally.xs)
+}

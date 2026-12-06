@@ -562,7 +562,7 @@ try {
 
     $jetArgs = @("build", "--lib", "--locked", "--output", $Output)
     if (-not [String]::IsNullOrEmpty($Profile)) {
-        $jetArgs += "--profile=$Profile"
+        $jetArgs += @("--profile", $Profile)
     }
     $jetArgs += $entryRel
     $jetStatus = Invoke-JetBuild $jetCommand $jetArgs $runProject $TimeoutSeconds $rustcCommand $linkerPath

@@ -1,17 +1,21 @@
 // Lexical groups own shared task states. The state is independent of each
 // consumable handle: explicit join may take an outcome before lexical cleanup.
-// Group96B refs0 mutex8 closing16 limit24 active32 waiterHead40 childrenList48
-// stack72 openNext80 opener88. A limit of zero is unbounded, explicit limits
+// Group104B refs0 mutex8 closing16 limit24 active32 waiterHead40 childrenList48
+// stack72 openNext80 opener88 canceled96. A limit of zero is unbounded, explicit limits
 // clamp to1. stack is the stack size its tasks' fibers take (Fiber.jet
 // fiber_stack_class; 0, the default size): a new group inherits the running
 // task's, and a `stack:` request (jet_rt_native_task_group_stack) replaces it
 // before any task starts. opener is the control of the task that opened the
 // group; that control lists its open groups through openNext until the group
-// closes, so a cancel of the opener reaches the group's children.
+// closes, so a cancel of the opener reaches the group's children. canceled is
+// set when the group's block is left by a failure (jet_rt_native_task_group_fail)
+// or by `g.cancel()` (jet_rt_native_task_group_cancel): its close cancels the
+// unfinished children before it joins them, and a child spawned after it
+// starts canceled.
 // Public Group handles16B: sharedState0 owner8; clone handles never close.
 task_group_new: fn(limit: I64) -> I64 {
-    group: jet_rt_alloc(I64{96}, I64{8})
-    thread_zero(group, I64{96})
+    group: jet_rt_alloc(I64{104}, I64{8})
+    thread_zero(group, I64{104})
     sync_store(group, I64{1})
     sync_store(wrapping(group + I64{24}), limit)
     sync_store(wrapping(group + I64{72}), fiber_stack_current())
@@ -22,10 +26,10 @@ task_group_new: fn(limit: I64) -> I64 {
 #Export(c) jet_rt_native_task_group_new: fn() -> I64 { task_group_new(I64{0}) }
 
 #Export(c) jet_rt_native_task_group_with_limit: fn(limit: I64) -> I64 {
-    task_group_new(if (limit < I64{1}) -> I64{1} else -> limit)
+    task_group_new(if (limit < I64{1}) { I64{1} } else { limit })
 }
 
-// `task.group g(stack: bytes)`: the group's tasks, and the groups and tasks
+// `g: #Task(.Group, stack: bytes)`: the group's tasks, and the groups and tasks
 // they open, run on fibers of at least `bytes` of stack.
 #Export(c) jet_rt_native_task_group_stack: fn(handle: I64, bytes: I64) {
     sync_store(wrapping(sync_load(handle) + I64{72}), fiber_stack_class(scheduler_root_required(), bytes))
@@ -34,7 +38,7 @@ task_group_new: fn(limit: I64) -> I64 {
 task_group_handle: fn(state: I64, owner: Bool) -> I64 {
     handle: jet_rt_alloc(I64{16}, I64{8})
     sync_store(handle, state)
-    sync_store(wrapping(handle + I64{8}), if owner -> I64{1} else -> I64{0})
+    sync_store(wrapping(handle + I64{8}), if owner { I64{1} } else { I64{0} })
     handle
 }
 
@@ -49,7 +53,7 @@ task_group_unref: fn(group: I64) {
     if (capacity != I64{0}) {
         jet_rt_free(sync_load(wrapping(header + I64{16})), capacity * I64{8}, I64{8})
     }
-    jet_rt_free(group, I64{96}, I64{8})
+    jet_rt_free(group, I64{104}, I64{8})
 }
 
 // The running task lists the group among its open groups. The listing holds a
@@ -104,10 +108,10 @@ task_group_cancel_children: fn(group: I64) {
     sync_mutex_lock(wrapping(group + I64{8}))
     header: wrapping(group + I64{48})
     count: sync_load(header)
-    data: sync_load(wrapping(header + I64{16}))
+    data_value: sync_load(wrapping(header + I64{16}))
     ^at: I64{0}
     loop at < count {
-        child: sync_load(wrapping(data + at * I64{8}))
+        child: sync_load(wrapping(data_value + at * I64{8}))
         if (sync_load(wrapping(child + I64{152})) == I64{0}) {
             task_retain(child)
             scheduler_words_push(children, child)
@@ -229,7 +233,9 @@ task_group_register: fn(group: I64, child: I64) {
     task_retain(child)
     sync_mutex_lock(wrapping(group + I64{8}))
     scheduler_words_push(wrapping(group + I64{48}), child)
+    canceled: sync_load(wrapping(group + I64{96})) != I64{0}
     sync_mutex_unlock(wrapping(group + I64{8}))
+    if canceled { task_cancel_once(child) }
 }
 
 task_group_close: fn(group: I64) {
@@ -241,8 +247,11 @@ task_group_close: fn(group: I64) {
     sync_store(wrapping(group + I64{16}), I64{1})
     task_group_waiters_wake(group)
     sync_mutex_unlock(wrapping(group + I64{8}))
-    cancel_children: jet_scheduler_native_status() == I64{2} || (scheduler_task_canceled() && !scheduler_shielded())
-    if cancel_children -> task_group_cancel_children(group)
+    // A group cancels its unfinished children when its block is left by a
+    // failure or a stop (panic, trap, cancel, deadline, exit) or after
+    // `g.cancel()`; a fallthrough, `return`, `break` or `skip` waits for them.
+    cancel_children: sync_load(wrapping(group + I64{96})) != I64{0} || jet_scheduler_native_status() != I64{0} || (scheduler_task_canceled() && !scheduler_shielded())
+    if cancel_children { task_group_cancel_children(group) }
     // The children stay listed while they drain, so a cancel that reaches the
     // opener meanwhile still finds them.
     header: wrapping(group + I64{48})
@@ -253,21 +262,22 @@ task_group_close: fn(group: I64) {
         child: sync_load(wrapping(sync_load(wrapping(header + I64{16})) + at * I64{8}))
         sync_mutex_unlock(wrapping(group + I64{8}))
         // A close joins each child: one no carrier is left to start runs here.
-        if cancel_children -> task_cancel_once(child) else -> task_run_stolen(child)
+        if cancel_children { task_cancel_once(child) } else { task_run_stolen(child) }
         task_drain(child)
         at += I64{1}
     }
+    sentry_sync()
     count: sync_load(header)
     capacity: sync_load(wrapping(header + I64{8}))
-    data: sync_load(wrapping(header + I64{16}))
+    data_value: sync_load(wrapping(header + I64{16}))
     thread_zero(header, I64{24})
     sync_mutex_unlock(wrapping(group + I64{8}))
     at = I64{0}
     loop at < count {
-        task_drop(sync_load(wrapping(data + at * I64{8})))
+        task_drop(sync_load(wrapping(data_value + at * I64{8})))
         at += I64{1}
     }
-    if (capacity != I64{0}) { jet_rt_free(data, capacity * I64{8}, I64{8}) }
+    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * I64{8}, I64{8}) }
     task_group_unlist(group)
     // A closer canceled and not shielded unwinds as `Canceled` once every
     // child has ended.
@@ -277,10 +287,29 @@ task_group_close: fn(group: I64) {
 }
 
 // JetTaskGroup.close(^self): any handle (owner or clone) closes the shared
-// group and joins every registered child, canceling them first under a pending
-// deadline or a cancel of the closer outside #Shield. Repeated closes (the
-// owner's drop) no-op.
+// group and joins every registered child, canceling them first when the
+// group's block was left by a failure, under a pending stop, after
+// `g.cancel()`, or under a cancel of the closer outside #Shield. Repeated
+// closes (the owner's drop) no-op.
 #Export(c) jet_rt_native_task_group_close: fn(handle: I64) { task_group_close(sync_load(handle)) }
+
+// A `return` on a failing `E!` rail leaves the group's block (JetIR
+// BuildScopes.jet ir_groups_failure_exit): the close its drop runs
+// cancels the unfinished children before it joins them.
+#Export(c) jet_rt_native_task_group_fail: fn(handle: I64) {
+    group: sync_load(handle)
+    sync_mutex_lock(wrapping(group + I64{8}))
+    sync_store(wrapping(group + I64{96}), I64{1})
+    sync_mutex_unlock(wrapping(group + I64{8}))
+}
+
+// `g.cancel()`: cancels every unfinished child of the group now, those a
+// helper spawned through a `Group` parameter too; a child spawned into it
+// afterwards starts canceled, and its close cancels before it joins.
+#Export(c) jet_rt_native_task_group_cancel: fn(handle: I64) {
+    jet_rt_native_task_group_fail(handle)
+    task_group_cancel_children(sync_load(handle))
+}
 
 #Export(c) jet_rt_handle_clone_jet_task_group: fn(handle: I64) -> I64 {
     state: sync_load(handle)
@@ -299,13 +328,13 @@ task_group_close: fn(group: I64) {
 task_order_before: fn(left: I64, right: I64) -> Bool {
     lh: sync_load(wrapping(left + I64{120}))
     rh: sync_load(wrapping(right + I64{120}))
-    if lh != rh -> return (lh ~ I64{-9223372036854775808}) < (rh ~ I64{-9223372036854775808})
+    if lh != rh { return (lh ~ I64{-9223372036854775808}) < (rh ~ I64{-9223372036854775808}) }
     (sync_load(wrapping(left + I64{112})) ~ I64{-9223372036854775808}) < (sync_load(wrapping(right + I64{112})) ~ I64{-9223372036854775808})
 }
 
 task_selection_wait_check: fn(kind: I64) -> I64 {
     if (scheduler_deadline_check(kind) != I64{0}) { return jet_scheduler_native_status() }
-    if scheduler_task_canceled() && !scheduler_shielded() -> scheduler_deliver_cancel()
+    if scheduler_task_canceled() && !scheduler_shielded() { scheduler_deliver_cancel() }
     jet_scheduler_native_propagate()
 }
 
@@ -357,7 +386,7 @@ task_selection: fn(handles: I64, count: I64, kind: I64, flatten: Bool) -> I64 {
                 (sync_load(wrapping(child + I64{24})) == I64{0}) -> pending = true
                 else -> {
                     failed: task_result_failed(child, flatten)
-                    if !failed -> successes += I64{1}
+                    if !failed { successes += I64{1} }
                     eligible: kind == I64{1} || failed || kind == I64{2}
                     if eligible && (earliest < I64{0} || task_order_before(child, sync_load(wrapping(handles + earliest * I64{8})))) {
                         earliest = at
@@ -392,6 +421,7 @@ task_selection: fn(handles: I64, count: I64, kind: I64, flatten: Bool) -> I64 {
         }
         if (winner >= I64{0}) {
             jet_rt_string_drop(wait_kind)
+            sentry_sync()
             return winner
         }
         // The canonical task selector yields without consuming any child result.
@@ -420,16 +450,16 @@ task_group_handles: fn(list: I64, spawn: Bool, meta: I64, invoke: I64, release: 
 #Export(c) jet_rt_native_task_group: fn(kind: I64, flatten: I64, list: I64, spawn: I64, body_meta: I64, invoke: I64, release: I64, ok_meta: I64, out: I64) -> I64 {
     handles: task_group_handles(list, (spawn & I64{255}) != I64{0}, body_meta, invoke, release)
     count: sync_load(handles)
-    data: sync_load(wrapping(handles + I64{16}))
-    winner: task_selection(data, count, kind, (flatten & I64{255}) != I64{0})
+    data_value: sync_load(wrapping(handles + I64{16}))
+    winner: task_selection(data_value, count, kind, (flatten & I64{255}) != I64{0})
     ^success: I64{0}
     if (winner >= I64{0}) {
-        chosen: sync_load(wrapping(data + winner * I64{8}))
+        chosen: sync_load(wrapping(data_value + winner * I64{8}))
         if {
             (kind != I64{0} || task_result_failed(chosen, (flatten & I64{255}) != I64{0})) -> {
                 success = task_take_outcome(chosen, (flatten & I64{255}) != I64{0}, out)
-                sync_store(wrapping(data + winner * I64{8}), I64{0})
-                task_selection_drain(data, count, true)
+                sync_store(wrapping(data_value + winner * I64{8}), I64{0})
+                task_selection_drain(data_value, count, true)
             }
             else -> {
                 element_meta: sync_load(wrapping(ok_meta + I64{56}))
@@ -438,9 +468,9 @@ task_group_handles: fn(list: I64, spawn: Bool, meta: I64, invoke: I64, release: 
                 ^at: I64{0}
                 success = I64{1}
                 loop at < count {
-                    child: sync_load(wrapping(data + at * I64{8}))
+                    child: sync_load(wrapping(data_value + at * I64{8}))
                     got: task_take_outcome(child, (flatten & I64{255}) != I64{0}, slot)
-                    sync_store(wrapping(data + at * I64{8}), I64{0})
+                    sync_store(wrapping(data_value + at * I64{8}), I64{0})
                     if (got == I64{0}) {
                         sync_store(out, sync_load(slot))
                         success = I64{0}
@@ -454,7 +484,7 @@ task_group_handles: fn(list: I64, spawn: Bool, meta: I64, invoke: I64, release: 
                     coll_list_drop(values, element_meta, I64{0})
                 }
                 jet_rt_free(values, I64{24}, I64{8})
-                task_selection_drain(data, count, success == I64{0})
+                task_selection_drain(data_value, count, success == I64{0})
             }
         }
     }
@@ -486,7 +516,7 @@ task_group_handles: fn(list: I64, spawn: Bool, meta: I64, invoke: I64, release: 
                 loop at < count {
                     child: sync_load(wrapping(owned_handles + at * I64{8}))
                     meta: sync_load(wrapping(child + I64{40}))
-                    result_meta: if task_should_flatten(child, (flatten & I64{255}) != I64{0}) -> sync_load(wrapping(meta + I64{56})) else -> meta
+                    result_meta: if task_should_flatten(child, (flatten & I64{255}) != I64{0}) { sync_load(wrapping(meta + I64{56})) } else { meta }
                     owned_meta: coll_meta_copy(result_meta)
                     slot: coll_slot_new(owned_meta)
                     sync_store(wrapping(prepared + at * I64{16}), owned_meta)

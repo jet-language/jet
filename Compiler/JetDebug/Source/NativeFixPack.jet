@@ -120,14 +120,14 @@ NATIVE_FIX_PACK_PLT32: 4
 
 // The pack whose file is `elf`. None when it isn't an x86-64 relocatable
 // ELF object this code can read.
-native_fix_pack: fn(elf: ^^[U8]) -> NativeFixPack? Never! {
+native_fix_pack: fn(elf: ^^[U8]) -> NativeFixPack? {
     if elf.len() < 64 || link_debug_le(elf, 0, 4) != 0x464c457f || link_debug_le(elf, 16, 2) != 1 || link_debug_le(elf, 18, 2) != 62 {
         return None
     }
     headers: link_debug_addr(elf, 40)
     size: link_debug_le(elf, 58, 2)
     count: link_debug_le(elf, 60, 2)
-    if headers <= 0 || size < 64 || count <= 0 || headers + count * size > elf.len() -> return None
+    if headers <= 0 || size < 64 || count <= 0 || headers + count * size > elf.len() { return None }
     ^pack: NativeFixPack{elf: [U8]{}, kinds: [Int]{}, flags: [Int]{}, offsets: [Int]{}, sizes: [Int]{}, aligns: [Int]{}, relas: [Int]{}, rela_rows: [Int]{}, names: [String]{}, sections: [Int]{}, values: [Int]{}, defined: [String:Int]{}, owners: [Int]{}, readers: [Int:[Int]]{}}
     ^symtab: -1
     ^xindex: -1
@@ -142,32 +142,32 @@ native_fix_pack: fn(elf: ^^[U8]) -> NativeFixPack? Never! {
         pack.relas.push(0)
         pack.rela_rows.push(0)
         pack.owners.push(-1)
-        if kind == NATIVE_FIX_PACK_SYMTAB -> symtab = k
-        if kind == NATIVE_FIX_PACK_SYMTAB_SHNDX -> xindex = k
+        if kind == NATIVE_FIX_PACK_SYMTAB { symtab = k }
+        if kind == NATIVE_FIX_PACK_SYMTAB_SHNDX { xindex = k }
     }
     // Each RELA table, onto the section it relocates.
     loop k in 0..<count {
-        if pack.kinds[k] != NATIVE_FIX_PACK_RELA -> next
+        if pack.kinds[k] != NATIVE_FIX_PACK_RELA { skip }
         target: link_debug_le(elf, headers + k * size + 44, 4)
         if target <= 0 || target >= count || pack.offsets[k] < 0 || pack.sizes[k] < 0 || pack.offsets[k] + pack.sizes[k] > elf.len() {
             return None
         }
         pack.relas[target] = pack.offsets[k]
-        pack.rela_rows[target] = pack.sizes[k].div_euclid(24)
+        pack.rela_rows[target] = pack.sizes[k].div_nonneg(24)
     }
-    if symtab < 0 -> return None
+    if symtab < 0 { return None }
     strings: link_debug_le(elf, headers + symtab * size + 40, 4)
-    if strings <= 0 || strings >= count -> return None
+    if strings <= 0 || strings >= count { return None }
     table: pack.offsets[symtab]
-    rows: pack.sizes[symtab].div_euclid(24)
-    if table < 0 || rows < 0 || table + rows * 24 > elf.len() -> return None
+    rows: pack.sizes[symtab].div_nonneg(24)
+    if table < 0 || rows < 0 || table + rows * 24 > elf.len() { return None }
     if xindex >= 0 && (pack.offsets[xindex] < 0 || pack.offsets[xindex] + 4 * rows > elf.len()) {
         return None
     }
     loop s in 0..<rows {
         at: table + s * 24
         name_at: link_debug_le(elf, at, 4)
-        name: if name_at == 0 -> "" else -> x64_jetline_text(elf, pack.offsets[strings] + name_at)
+        name: if name_at == 0 { "" } else { x64_jetline_text(elf, pack.offsets[strings] + name_at) }
         info: link_debug_le(elf, at + 4, 1)
         // An index past the header's field is in SHT_SYMTAB_SHNDX; one in
         // the reserved range is absolute or common.
@@ -177,9 +177,9 @@ native_fix_pack: fn(elf: ^^[U8]) -> NativeFixPack? Never! {
             stored >= 0xff00 -> -1
             else -> stored
         }
-        section: if found >= count -> -1 else -> found
+        section: if found >= count { -1 } else { found }
         if name != "" && section > 0 {
-            if !pack.defined.has_key(name) -> pack.defined[name] = s
+            if !pack.defined.has_key(name) { pack.defined[name] = s }
             // STT_OBJECT and STT_FUNC.
             if (info & 15 == 1 || info & 15 == 2) && pack.owners[section] < 0 {
                 pack.owners[section] = s
@@ -193,10 +193,10 @@ native_fix_pack: fn(elf: ^^[U8]) -> NativeFixPack? Never! {
     loop k in 0..<count {
         loop row in 0..<pack.rela_rows[k] {
             symbol: link_debug_le(elf, pack.relas[k] + 24 * row + 12, 4)
-            if symbol < 0 || symbol >= rows -> next
+            if symbol < 0 || symbol >= rows { skip }
             target: pack.sections[symbol]
-            if target <= 0 || (pack.flags[target] & NATIVE_FIX_PACK_WRITE) == 0 -> next
-            if pack.readers.get(target) == None -> pack.readers[target] = [Int]{}
+            if target <= 0 || (pack.flags[target] & NATIVE_FIX_PACK_WRITE) == 0 { skip }
+            if pack.readers.get(target) == None { pack.readers[target] = [Int]{} }
             pack.readers[target].push(k)
             pack.readers[target].push(row)
         }
@@ -207,10 +207,10 @@ native_fix_pack: fn(elf: ^^[U8]) -> NativeFixPack? Never! {
 
 // Where the image has its one symbol named `name`. None when it has none or
 // several.
-native_fix_pack_image: fn(symbols: NativeFixSymbols, name: String) -> Int? Never! {
-    if name == "" -> return None
+native_fix_pack_image: fn(symbols: NativeFixSymbols, name: String) -> Int? {
+    if name == "" { return None }
     slot: symbols.slots.get(name) ?? return None
-    if symbols.named[slot].len() != 1 -> return None
+    if symbols.named[slot].len() != 1 { return None }
     Val(symbols.named[slot][0].address)
 }
 
@@ -218,25 +218,25 @@ native_fix_pack_image: fn(symbols: NativeFixSymbols, name: String) -> Int? Never
 // its function or object of the same name is, or, for writable data, where
 // a function of the image that reads it reaches it. None when the image
 // holds neither.
-native_fix_pack_held: fn(pack: NativeFixPack, symbols: NativeFixSymbols, code: NativeCode, s: Int) -> Int? Never! {
+native_fix_pack_held: fn(pack: NativeFixPack, symbols: NativeFixSymbols, code: NativeCode, s: Int) -> Int? {
     owner: pack.owners[s]
     if owner >= 0 {
         if native_fix_pack_image(symbols, pack.names[owner]) == .Val(address) {
             return Val(address - pack.values[owner])
         }
     }
-    if (pack.flags[s] & NATIVE_FIX_PACK_WRITE) == 0 -> return None
+    if (pack.flags[s] & NATIVE_FIX_PACK_WRITE) == 0 { return None }
     readers: pack.readers.get(s) ?? return None
-    loop k in 0..<readers.len().div_euclid(2) {
+    loop k in 0..<readers.len().div_nonneg(2) {
         from: readers[2 * k]
         reader: pack.owners[from]
-        if reader < 0 || (pack.flags[from] & NATIVE_FIX_PACK_EXEC) == 0 -> next
-        found: native_fix_pack_image(symbols, pack.names[reader]) ?? next
+        if reader < 0 || (pack.flags[from] & NATIVE_FIX_PACK_EXEC) == 0 { skip }
+        found: native_fix_pack_image(symbols, pack.names[reader]) ?? skip
         at: pack.relas[from] + 24 * readers[2 * k + 1]
         kind: link_debug_le(pack.elf, at + 8, 4)
-        if kind != NATIVE_FIX_PACK_PC32 && kind != NATIVE_FIX_PACK_PLT32 -> next
+        if kind != NATIVE_FIX_PACK_PC32 && kind != NATIVE_FIX_PACK_PLT32 { skip }
         place: found - pack.values[reader] + link_debug_addr(pack.elf, at)
-        if place < code.address || place + 4 > code.address + code.bytes.len() -> next
+        if place < code.address || place + 4 > code.address + code.bytes.len() { skip }
         field: native_number(code.bytes, place - code.address, 4, X64DebugEncoding.Signed)
         symbol: link_debug_le(pack.elf, at + 12, 4)
         addend: native_number(pack.elf, at + 16, 8, X64DebugEncoding.Signed)
@@ -251,7 +251,7 @@ native_fix_pack_held: fn(pack: NativeFixPack, symbols: NativeFixSymbols, code: N
 // placed. It must be loaded data or code that keeps no per-thread data.
 // When it is writable, only code the image also lacks may read it, so it
 // holds none of the program's state.
-native_fix_pack_placeable: fn(pack: NativeFixPack, symbols: NativeFixSymbols, s: Int) -> Bool Never! {
+native_fix_pack_placeable: fn(pack: NativeFixPack, symbols: NativeFixSymbols, s: Int) -> Bool {
     kind: pack.kinds[s]
     flags: pack.flags[s]
     if (kind != NATIVE_FIX_PACK_PROGBITS && kind != NATIVE_FIX_PACK_NOBITS) || (flags & NATIVE_FIX_PACK_ALLOC) == 0 || (flags & NATIVE_FIX_PACK_TLS) != 0 || pack.sizes[s] < 0 {
@@ -260,13 +260,13 @@ native_fix_pack_placeable: fn(pack: NativeFixPack, symbols: NativeFixSymbols, s:
     if kind == NATIVE_FIX_PACK_PROGBITS && (pack.offsets[s] < 0 || pack.offsets[s] + pack.sizes[s] > pack.elf.len()) {
         return false
     }
-    if (flags & NATIVE_FIX_PACK_WRITE) == 0 -> return true
+    if (flags & NATIVE_FIX_PACK_WRITE) == 0 { return true }
     readers: pack.readers.get(s) ?? return true
-    loop k in 0..<readers.len().div_euclid(2) {
+    loop k in 0..<readers.len().div_nonneg(2) {
         from: readers[2 * k]
-        if (pack.flags[from] & NATIVE_FIX_PACK_EXEC) == 0 -> return false
+        if (pack.flags[from] & NATIVE_FIX_PACK_EXEC) == 0 { return false }
         reader: pack.owners[from]
-        if reader >= 0 && native_fix_pack_image(symbols, pack.names[reader]) != None -> return false
+        if reader >= 0 && native_fix_pack_image(symbols, pack.names[reader]) != None { return false }
     }
     true
 }
@@ -274,10 +274,10 @@ native_fix_pack_placeable: fn(pack: NativeFixPack, symbols: NativeFixSymbols, s:
 // The name a relocation of the pack reaches by its symbol `symbol`, in
 // section `target`: the symbol's own, or, for a section's symbol, that
 // section's function or object.
-native_fix_pack_named: fn(pack: NativeFixPack, symbol: Int, target: Int) -> String Never! {
-    if pack.names[symbol] != "" || target <= 0 -> return pack.names[symbol]
+native_fix_pack_named: fn(pack: NativeFixPack, symbol: Int, target: Int) -> String {
+    if pack.names[symbol] != "" || target <= 0 { return pack.names[symbol].copy() }
     owner: pack.owners[target]
-    if owner < 0 -> "" else -> pack.names[owner]
+    if owner < 0 { "" } else { pack.names[owner].copy() }
 }
 
 // What native_fix_pack_place places a runtime routine for: an edit's call of
@@ -297,22 +297,22 @@ NativeFixPackUse: enum {
 // a symbol that neither the pack nor the image defines (for a placed
 // condition, one the pack leaves undefined), or when one has a relocation
 // of another kind.
-native_fix_pack_reach: fn(pack: NativeFixPack, symbols: NativeFixSymbols, code: NativeCode, start: Int, rows: [Int:Int], held: [Int:Int], purpose: NativeFixPackUse) -> NativeFixReach? Never! {
+native_fix_pack_reach: fn(pack: NativeFixPack, symbols: NativeFixSymbols, code: NativeCode, start: Int, rows: [Int:Int], held: [Int:Int], purpose: NativeFixPackUse) -> NativeFixReach? {
     fresh: purpose == .Fresh
     ^reach: NativeFixReach{placed: [Int]{}, held: [Int:Int]{}}
     ^seen: [Int:Bool]{}
     ^pending: [Int]{start}
     loop pending.len() > 0 {
         s: pending.pop() ?? -1
-        if s <= 0 || s >= pack.kinds.len() -> return None
-        if seen.has_key(s) || rows.has_key(s) || held.has_key(s) -> next
+        if s <= 0 || s >= pack.kinds.len() { return None }
+        if seen.has_key(s) || rows.has_key(s) || held.has_key(s) { skip }
         seen[s] = true
         afresh: fresh && (pack.flags[s] & NATIVE_FIX_PACK_EXEC) != 0
         if !afresh && native_fix_pack_held(pack, symbols, code, s) == .Val(address) {
             reach.held[s] = address
-            next
+            skip
         }
-        if !native_fix_pack_placeable(pack, symbols, s) -> return None
+        if !native_fix_pack_placeable(pack, symbols, s) { return None }
         reach.placed.push(s)
         loop row in 0..<pack.rela_rows[s] {
             at: pack.relas[s] + 24 * row
@@ -321,14 +321,14 @@ native_fix_pack_reach: fn(pack: NativeFixPack, symbols: NativeFixSymbols, code: 
                 return None
             }
             symbol: link_debug_le(pack.elf, at + 12, 4)
-            if symbol < 0 || symbol >= pack.sections.len() -> return None
+            if symbol < 0 || symbol >= pack.sections.len() { return None }
             target: pack.sections[symbol]
-            if fresh && native_place_routed(native_fix_pack_named(pack, symbol, target)) -> next
+            if fresh && native_place_routed(native_fix_pack_named(pack, symbol, target)) { skip }
             if target == 0 {
                 if fresh || native_fix_pack_image(symbols, pack.names[symbol]) == None {
                     return None
                 }
-                next
+                skip
             }
             pending.push(target)
         }
@@ -343,7 +343,7 @@ native_fix_pack_reach: fn(pack: NativeFixPack, symbols: NativeFixSymbols, code: 
 // every routine it reaches but those native_place_routed names, whose
 // relocations are `routed`. `symbols` are the image's symbols and `code`
 // its code. A function it can't place stays out of `entries`.
-native_fix_pack_place: fn(pack: NativeFixPack, symbols: NativeFixSymbols, code: NativeCode, wanted: [String:Int], offset: Int, purpose: NativeFixPackUse) -> NativeFixLoads Never! {
+native_fix_pack_place: fn(pack: NativeFixPack, symbols: NativeFixSymbols, code: NativeCode, wanted: [String:Int], offset: Int, purpose: NativeFixPackUse) -> NativeFixLoads {
     fresh: purpose == .Fresh
     ^loads: NativeFixLoads{loaded: [NativeFixLoaded]{}, entries: [String:Int]{}, end: offset}
     // Each placed section's row in `loads.loaded`, and each held one's
@@ -352,20 +352,20 @@ native_fix_pack_place: fn(pack: NativeFixPack, symbols: NativeFixSymbols, code: 
     ^held: [Int:Int]{}
     loop place in 0..<wanted.len() {
         loop (symbol, at) in wanted {
-            if at != place -> next
-            root: pack.defined.get(symbol) ?? next
+            if at != place { skip }
+            root: pack.defined.get(symbol) ?? skip
             start: pack.sections[root]
-            reach: native_fix_pack_reach(pack, symbols, code, start, rows, held, purpose) ?? next
-            if !rows.has_key(start) && !reach.placed.contains(start) -> next
+            reach: native_fix_pack_reach(pack, symbols, code, start, rows, held, purpose) ?? skip
+            if !rows.has_key(start) && !reach.placed.contains(start) { skip }
             loop s in reach.placed {
-                align: if pack.aligns[s] > 0 -> pack.aligns[s] else -> 1
-                loads.end = (loads.end + align - 1).div_euclid(align) * align
+                align: if pack.aligns[s] > 0 { pack.aligns[s] } else { 1 }
+                loads.end = (loads.end + align - 1).div_nonneg(align) * align
                 rows[s] = loads.loaded.len()
-                bytes: if pack.kinds[s] == NATIVE_FIX_PACK_PROGBITS -> pack.elf[pack.offsets[s]..<pack.offsets[s] + pack.sizes[s]] else -> loop _ in 0..<pack.sizes[s] -> U8{0}
+                bytes: if pack.kinds[s] == NATIVE_FIX_PACK_PROGBITS { pack.elf[pack.offsets[s]..<pack.offsets[s] + pack.sizes[s]] } else { [loop _ in 0..<pack.sizes[s] { U8{0} }] }
                 loads.loaded.push(NativeFixLoaded{bytes: bytes, offset: loads.end, relocs: [NativeFixLoadedReloc]{}})
                 loads.end += pack.sizes[s]
             }
-            loop (s, address) in reach.held -> held[s] = address
+            loop (s, address) in reach.held { held[s] = address }
             loop s in reach.placed {
                 ^relocs: [NativeFixLoadedReloc]{}
                 loop row in 0..<pack.rela_rows[s] {
@@ -375,15 +375,15 @@ native_fix_pack_place: fn(pack: NativeFixPack, symbols: NativeFixSymbols, code: 
                     field: link_debug_addr(pack.elf, entry)
                     kind: link_debug_le(pack.elf, entry + 8, 4)
                     addend: native_number(pack.elf, entry + 16, 8, X64DebugEncoding.Signed)
-                    placed: if target == 0 -> -1 else -> rows.get(target) ?? -1
+                    placed: if target == 0 { -1 } else { rows.get(target) ?? -1 }
                     name: native_fix_pack_named(pack, symbol_row, target)
                     // A routed routine is the trampoline's; a symbol the
                     // pack leaves undefined is the image's; a section's is
                     // placed or held.
                     reloc: if {
                         fresh && native_place_routed(name) -> {
-                            owner: if target > 0 -> pack.owners[target] else -> -1
-                            start_value: if owner >= 0 -> pack.values[owner] else -> 0
+                            owner: if target > 0 { pack.owners[target] } else { -1 }
+                            start_value: if owner >= 0 { pack.values[owner] } else { 0 }
                             NativeFixLoadedReloc{at: field, kind: kind, loaded: -1, address: pack.values[symbol_row] - start_value, addend: addend, routed: name}
                         }
                         target == 0 -> NativeFixLoadedReloc{at: field, kind: kind, loaded: -1, address: native_fix_pack_image(symbols, pack.names[symbol_row]) ?? 0, addend: addend}
@@ -405,12 +405,12 @@ native_fix_pack_place: fn(pack: NativeFixPack, symbols: NativeFixSymbols, code: 
 // placed from the pack, where it can place them (native_fix_pack_place),
 // after its data. The traps of the functions left then follow those
 // sections.
-native_fix_pack_load: fn(plan: ^NativeFixPlan, pack: NativeFixPack, symbols: NativeFixSymbols, code: NativeCode) Never! {
+native_fix_pack_load: fn(plan: ^NativeFixPlan, pack: NativeFixPack, symbols: NativeFixSymbols, code: NativeCode) {
     if plan.absent.len() == 0 {
         return
     }
     loads: native_fix_pack_place(pack, symbols, code, plan.absent, plan.traps, .Absent)
-    native_fix_pack_add(plan, loads.move())
+    native_fix_pack_add(^plan, ^^loads)
 }
 
 // `plan`, a placed condition's (NativePlace.jet), with the runtime routines
@@ -418,30 +418,30 @@ native_fix_pack_load: fn(plan: ^NativeFixPlan, pack: NativeFixPack, symbols: Nat
 // NATIVE_PLACE_PACKED it calls) placed afresh from the pack, where it can
 // place them (native_fix_pack_place), after its data. The traps of the
 // absent functions it didn't place then follow those sections.
-native_fix_pack_fresh: fn(plan: ^NativeFixPlan, pack: NativeFixPack, symbols: NativeFixSymbols, code: NativeCode, wanted: [String:Int]) Never! {
+native_fix_pack_fresh: fn(plan: ^NativeFixPlan, pack: NativeFixPack, symbols: NativeFixSymbols, code: NativeCode, wanted: [String:Int]) {
     if wanted.len() == 0 {
         return
     }
     loads: native_fix_pack_place(pack, symbols, code, wanted, plan.traps, .Fresh)
-    native_fix_pack_add(plan, loads.move())
+    native_fix_pack_add(^plan, ^^loads)
 }
 
 // `plan` with the sections `loads` places at its traps, which then follow
 // them, less those of the functions `loads` placed.
-native_fix_pack_add: fn(plan: ^NativeFixPlan, loads: ^^NativeFixLoads) Never! {
+native_fix_pack_add: fn(plan: ^NativeFixPlan, loads: ^^NativeFixLoads) {
     if loads.entries.len() == 0 {
         return
     }
     ^left: [String:Int]{}
     loop place in 0..<plan.absent.len() {
         loop (symbol, at) in plan.absent {
-            if at == place && !loads.entries.has_key(symbol) -> left[symbol] = left.len()
+            if at == place && !loads.entries.has_key(symbol) { left[symbol] = left.len() }
         }
     }
     traps: loads.end
     plan.absent = left.move()
     plan.traps = traps
-    plan.size = (traps + NATIVE_FIX_TRAP * plan.absent.len() + 8 + NATIVE_FIX_PAGE - 1).div_euclid(NATIVE_FIX_PAGE) * NATIVE_FIX_PAGE
+    plan.size = (traps + NATIVE_FIX_TRAP * plan.absent.len() + 8 + NATIVE_FIX_PAGE - 1).div_nonneg(NATIVE_FIX_PAGE) * NATIVE_FIX_PAGE
     plan.loaded = loads.loaded.move()
     plan.entries = loads.entries.move()
 }
@@ -449,9 +449,9 @@ native_fix_pack_add: fn(plan: ^NativeFixPlan, loads: ^^NativeFixLoads) Never! {
 // Writes the pack's sections `loaded` into `region`, which is mapped at
 // `base`, with every relocation resolved, a routed one at the address
 // `routes` gives its routine.
-native_fix_pack_write: fn(region: ^[U8], loaded: [NativeFixLoaded], base: Int, routes: [String:Int]) Never! {
+native_fix_pack_write: fn(region: ^[U8], loaded: [NativeFixLoaded], base: Int, routes: [String:Int]) {
     loop placed in loaded {
-        loop (k, byte) in placed.bytes -> region[placed.offset + k] = byte
+        loop (k, byte) in placed.bytes { region[placed.offset + k] = byte }
         loop reloc in placed.relocs {
             at: placed.offset + reloc.at
             reached: if {
@@ -459,9 +459,9 @@ native_fix_pack_write: fn(region: ^[U8], loaded: [NativeFixLoaded], base: Int, r
                 reloc.loaded >= 0 -> base + loaded[reloc.loaded].offset + reloc.addend
                 else -> reloc.address + reloc.addend
             }
-            width: if reloc.kind == NATIVE_FIX_PACK_R64 -> 8 else -> 4
-            value: if width == 8 -> reached else -> reached - (base + at)
-            native_fix_put(region, at, value, width)
+            width: if reloc.kind == NATIVE_FIX_PACK_R64 { 8 } else { 4 }
+            value: if width == 8 { reached } else { reached - (base + at) }
+            native_fix_put(^region, at, value, width)
         }
     }
 }
@@ -470,16 +470,16 @@ native_fix_pack_write: fn(region: ^[U8], loaded: [NativeFixLoaded], base: Int, r
     // The pack's section 1 is jet_int_mul's 16 bytes. They call the image's
     // jet_rt_alloc at 1 and take the address of section 2's constant at 8,
     // by the two relocations at 24.
-    ^elf: loop _ in 0..<72 -> U8{0x90}
-    loop k in 16..<24 -> elf[k] = U8{7}
-    native_fix_put(elf, 24, 1, 8)
-    native_fix_put(elf, 32, NATIVE_FIX_PACK_PLT32, 4)
-    native_fix_put(elf, 36, 1, 4)
-    native_fix_put(elf, 40, -4, 8)
-    native_fix_put(elf, 48, 8, 8)
-    native_fix_put(elf, 56, NATIVE_FIX_PACK_PC32, 4)
-    native_fix_put(elf, 60, 2, 4)
-    native_fix_put(elf, 64, -4, 8)
+    ^elf: [loop _ in 0..<72 { U8{0x90} }]
+    loop k in 16..<24 { elf[k] = U8{7} }
+    native_fix_put(^elf, 24, 1, 8)
+    native_fix_put(^elf, 32, NATIVE_FIX_PACK_PLT32, 4)
+    native_fix_put(^elf, 36, 1, 4)
+    native_fix_put(^elf, 40, -4, 8)
+    native_fix_put(^elf, 48, 8, 8)
+    native_fix_put(^elf, 56, NATIVE_FIX_PACK_PC32, 4)
+    native_fix_put(^elf, 60, 2, 4)
+    native_fix_put(^elf, 64, -4, 8)
     ^defined: [String:Int]{}
     defined["jet_int_mul"] = 3
     pack: NativeFixPack{elf: elf, kinds: [Int]{0, NATIVE_FIX_PACK_PROGBITS, NATIVE_FIX_PACK_PROGBITS}, flags: [Int]{0, NATIVE_FIX_PACK_ALLOC | NATIVE_FIX_PACK_EXEC, NATIVE_FIX_PACK_ALLOC}, offsets: [Int]{0, 0, 16}, sizes: [Int]{0, 16, 8}, aligns: [Int]{0, 16, 8}, relas: [Int]{0, 24, 0}, rela_rows: [Int]{0, 2, 0}, names: [String]{"", "jet_rt_alloc", "", "jet_int_mul"}, sections: [Int]{0, 0, 2, 1}, values: [Int]{0, 0, 0, 0}, defined: defined, owners: [Int]{-1, 3, -1}, readers: [Int:[Int]]{}}
@@ -493,9 +493,9 @@ native_fix_pack_write: fn(region: ^[U8], loaded: [NativeFixLoaded], base: Int, r
     edit: NativeFixEdit{object: object, functions: [X64CompiledFunction]{expression}, debug: [X64FunctionDebug]{}}
     targets: NativeFixTargets{functions: [Int:Int]{}, data: [Int:Int]{}, runtime: [String:Int]{}, clashed: [String:Bool]{}}
     found: NativeFixPlan{changed: [Int]{}, pieces: [NativeFixPiece]{}, size: 0, targets: targets, placed: [Int:Int]{}, copied: [Int:Int]{}}
-    ^plan: native_fix_place_all(edit, symbols, found, "p.eval") ?? panic("refused: {err.detail}")
+    ^plan: native_fix_place_all(edit, symbols, found, "p.eval") !! panic("refused: {err.detail}")
     assert_eq(plan.traps, 11)
-    native_fix_pack_load(plan, pack, symbols, NativeCode{address: 0x401000, bytes: [U8]{}})
+    native_fix_pack_load(^plan, pack, symbols, NativeCode{address: 0x401000, bytes: [U8]{}})
     // jet_int_mul's code is at 16 and its constant at 32; the trap left for
     // jet_int_compare follows at 40.
     assert_eq(plan.entries.get("jet_int_mul"), Val(16))
@@ -520,16 +520,16 @@ native_fix_pack_write: fn(region: ^[U8], loaded: [NativeFixLoaded], base: Int, r
     // The pack's section 1 is jet_rt_string_drop's 16 bytes. They call
     // jet_rt_free_8 at 1, which the pack leaves undefined, and take the
     // address of section 2's constant at 8, by the two relocations at 24.
-    ^elf: loop _ in 0..<72 -> U8{0x90}
-    loop k in 16..<24 -> elf[k] = U8{7}
-    native_fix_put(elf, 24, 1, 8)
-    native_fix_put(elf, 32, NATIVE_FIX_PACK_PLT32, 4)
-    native_fix_put(elf, 36, 1, 4)
-    native_fix_put(elf, 40, -4, 8)
-    native_fix_put(elf, 48, 8, 8)
-    native_fix_put(elf, 56, NATIVE_FIX_PACK_PC32, 4)
-    native_fix_put(elf, 60, 2, 4)
-    native_fix_put(elf, 64, -4, 8)
+    ^elf: [loop _ in 0..<72 { U8{0x90} }]
+    loop k in 16..<24 { elf[k] = U8{7} }
+    native_fix_put(^elf, 24, 1, 8)
+    native_fix_put(^elf, 32, NATIVE_FIX_PACK_PLT32, 4)
+    native_fix_put(^elf, 36, 1, 4)
+    native_fix_put(^elf, 40, -4, 8)
+    native_fix_put(^elf, 48, 8, 8)
+    native_fix_put(^elf, 56, NATIVE_FIX_PACK_PC32, 4)
+    native_fix_put(^elf, 60, 2, 4)
+    native_fix_put(^elf, 64, -4, 8)
     ^defined: [String:Int]{}
     defined["jet_rt_string_drop"] = 3
     pack: NativeFixPack{elf: elf, kinds: [Int]{0, NATIVE_FIX_PACK_PROGBITS, NATIVE_FIX_PACK_PROGBITS}, flags: [Int]{0, NATIVE_FIX_PACK_ALLOC | NATIVE_FIX_PACK_EXEC, NATIVE_FIX_PACK_ALLOC}, offsets: [Int]{0, 0, 16}, sizes: [Int]{0, 16, 8}, aligns: [Int]{0, 16, 8}, relas: [Int]{0, 24, 0}, rela_rows: [Int]{0, 2, 0}, names: [String]{"", "jet_rt_free_8", "", "jet_rt_string_drop"}, sections: [Int]{0, 0, 2, 1}, values: [Int]{0, 0, 0, 0}, defined: defined, owners: [Int]{-1, 3, -1}, readers: [Int:[Int]]{}}
@@ -542,11 +542,11 @@ native_fix_pack_write: fn(region: ^[U8], loaded: [NativeFixLoaded], base: Int, r
     edit: NativeFixEdit{object: object, functions: [X64CompiledFunction]{condition}, debug: [X64FunctionDebug]{}}
     targets: NativeFixTargets{functions: [Int:Int]{}, data: [Int:Int]{}, runtime: [String:Int]{}, clashed: [String:Bool]{}}
     found: NativeFixPlan{changed: [Int]{}, pieces: [NativeFixPiece]{}, size: 0, targets: targets, placed: [Int:Int]{}, copied: [Int:Int]{}}
-    ^plan: native_fix_place_all(edit, symbols, found, "p.eval") ?? panic("refused: {err.detail}")
+    ^plan: native_fix_place_all(edit, symbols, found, "p.eval") !! panic("refused: {err.detail}")
     assert_eq(plan.absent.len(), 0)
     ^wanted: [String:Int]{}
     wanted["jet_rt_string_drop"] = 0
-    native_fix_pack_fresh(plan, pack, symbols, NativeCode{address: 0x401000, bytes: [U8]{}}, wanted)
+    native_fix_pack_fresh(^plan, pack, symbols, NativeCode{address: 0x401000, bytes: [U8]{}}, wanted)
     // jet_rt_string_drop's code is at 16 and its constant at 32; its call
     // of jet_rt_free_8 is routed, not placed.
     assert_eq(plan.entries.get("jet_rt_string_drop"), Val(16))
@@ -564,7 +564,7 @@ native_fix_pack_write: fn(region: ^[U8], loaded: [NativeFixLoaded], base: Int, r
     assert_eq(native_number(region, 24, 4, X64DebugEncoding.Signed), 4)
     assert_eq(region[32], U8{7})
     // Without the route, an evaluation's load leaves it to the image.
-    ^held: native_fix_place_all(edit, symbols, found, "p.eval") ?? panic("refused: {err.detail}")
-    native_fix_pack_load(held, pack, symbols, NativeCode{address: 0x401000, bytes: [U8]{}})
+    ^held: native_fix_place_all(edit, symbols, found, "p.eval") !! panic("refused: {err.detail}")
+    native_fix_pack_load(^held, pack, symbols, NativeCode{address: 0x401000, bytes: [U8]{}})
     assert_eq(held.loaded.len(), 0)
 }

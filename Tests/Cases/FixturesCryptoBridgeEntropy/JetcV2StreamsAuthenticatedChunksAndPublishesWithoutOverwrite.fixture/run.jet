@@ -8,13 +8,13 @@ use {
 
 filled: fn(value: Int, count: Int) -> [U8] {
     ^out: [U8]{}
-    loop _ in 0..<count -> out.push((U8{value}))
+    loop _ in 0..<count { out.push((U8{value})) }
     out
 }
 
 cut: fn(bytes: [U8], start: Int, end: Int) -> [U8] {
     ^out: [U8]{}
-    loop i in start..<end -> out.push(bytes[i])
+    loop i in start..<end { out.push(bytes[i]) }
     out
 }
 
@@ -24,8 +24,8 @@ hex: fn(text: String) -> [U8] {
     loop i in 0..<(raw.len() /% 2) {
         a: Int{raw[2 * i]}
         b: Int{raw[2 * i + 1]}
-        high: if a <= 57 -> a - 48 else -> a - 87
-        low: if b <= 57 -> b - 48 else -> b - 87
+        high: if a <= 57 { a - 48 } else { a - 87 }
+        low: if b <= 57 { b - 48 } else { b - 87 }
         out.push((U8{high * 16 + low}))
     }
     out
@@ -33,22 +33,22 @@ hex: fn(text: String) -> [U8] {
 
 little: fn(bytes: [U8], at: Int, width: Int) -> Int {
     ^out: 0
-    loop i in 0..<width -> out |= Int{bytes[at + i]} << (8 * i)
+    loop i in 0..<width { out |= Int{bytes[at + i]} << (8 * i) }
     out
 }
 
 store_little: fn(bytes: ^[U8], at: Int, width: Int, value: Int) {
-    loop i in 0..<width -> bytes[at + i] = (U8{(value >> (8 * i)) & 255})
+    loop i in 0..<width { bytes[at + i] = (U8{(value >> (8 * i)) & 255}) }
 }
 
 #Test("jetc_v2_streams_authenticated_chunks_and_publishes_without_overwrite") {
     ^plain: filled(90, 1048576 + 17)
     plain[0] = (U8{1})
     plain[1048576] = (U8{2})
-    files.write_bytes("source.bin", plain) ?? panic("source")
-    recipient: crypto.X25519SecretKey.new_random() ?? panic("recipient")
-    sealed.seal([recipient.public_key()], Path.from("source.bin"), Path.from("sealed.jetc")) ?? panic("seal")
-    encoded: files.read_bytes("sealed.jetc") ?? panic("encoded")
+    files.write_bytes("source.bin", plain) !! panic("source")
+    recipient: crypto.X25519SecretKey.new_random() !! panic("recipient")
+    sealed.seal([recipient.public_key()], Path.from("source.bin"), Path.from("sealed.jetc")) !! panic("seal")
+    encoded: files.read_bytes("sealed.jetc") !! panic("encoded")
     assert_eq(cut(encoded, 0, 8), [U8]{74, 69, 84, 67, 2, 1, 1, 0})
     header_len: little(encoded, 8, 4)
     body_len: little(encoded, 12, 8)
@@ -60,19 +60,19 @@ store_little: fn(bytes: ^[U8], at: Int, width: Int, value: Int) {
     final_at: 5 + 1048576 + 16
     assert_eq(little(body, final_at, 4), 17)
     assert_eq(body[final_at + 4], U8{1})
-    sealed.open(recipient, Path.from("sealed.jetc"), Path.from("restored.bin")) ?? panic("open")
-    assert_eq(files.read_bytes("restored.bin") ?? panic("restored"), plain)
-    wrong: crypto.X25519SecretKey.new_random() ?? panic("wrong")
+    sealed.open(recipient, Path.from("sealed.jetc"), Path.from("restored.bin")) !! panic("open")
+    assert_eq(files.read_bytes("restored.bin") !! panic("restored"), plain)
+    wrong: crypto.X25519SecretKey.new_random() !! panic("wrong")
     if sealed.open(wrong, Path.from("sealed.jetc"), Path.from("wrong.bin")) == {
         .Ok(_) -> { panic("wrong recipient opened") }
         .Err(error) -> assert_eq(error, crypto.FileCryptoError.OpenFailed)
     }
     assert(!files.exists("wrong.bin"))
-    files.write_bytes("restored.bin", "do not replace".bytes()) ?? panic("sentinel")
+    files.write_bytes("restored.bin", "do not replace".bytes()) !! panic("sentinel")
     // Ratified DestinationExists, not drift PublishFailed: core.files.sealed's publication.
     if sealed.open(recipient, Path.from("sealed.jetc"), Path.from("restored.bin")) == {
         .Ok(_) -> { panic("sealed.open replaced an existing destination") }
         .Err(error) -> assert_eq(error, crypto.FileCryptoError.DestinationExists)
     }
-    assert_eq(files.read_bytes("restored.bin") ?? panic("preserved"), "do not replace".bytes())
+    assert_eq(files.read_bytes("restored.bin") !! panic("preserved"), "do not replace".bytes())
 }

@@ -5,7 +5,7 @@
 // keeps its parameters.
 //
 // A KeyBy type (one whose TypeInfo lists its `key` method) compares its keys
-// alone. Any other type is read by its TypeId's `kind`: an enum's variants,
+// alone. Any other type is read by its Type's `kind`: an enum's variants,
 // a struct's fields, and a distinct type's base, the `base` binding.
 //
 // Enum equality/order match `self` once per variant, then dispatch `rhs`
@@ -24,6 +24,15 @@ impl Equatable.Derive {
                     return self.key() == rhs.key()
                 } else {
                     #if target.identity.kind == .Enum {
+                        #loop field in target.reflect().fields {
+                            #if field.type.name == target.reflect().name {
+                                if self.#{field}.equal(rhs.#{field}) == false {
+                                    return false
+                                }
+                            } else {
+                                if self.#{field} != rhs.#{field} { return false }
+                            }
+                        }
                         #loop left in target.reflect().cases {
                             if self == {
                                 .#{left} -> {
@@ -35,7 +44,7 @@ impl Equatable.Derive {
                                                         return false
                                                     }
                                                 } else {
-                                                    if self.#{field} != rhs.#{field} -> return false
+                                                    if self.#{field} != rhs.#{field} { return false }
                                                 }
                                             }
                                             return true
@@ -51,7 +60,7 @@ impl Equatable.Derive {
                     } else {
                         #if target.identity.kind == .Struct {
                             #loop field in target.reflect().fields {
-                                if self.#{field} != rhs.#{field} -> return false
+                                if self.#{field} != rhs.#{field} { return false }
                             }
                             return true
                         } else {
@@ -75,11 +84,24 @@ impl Comparable.Derive {
                 #if target.reflect().has_method("key") {
                     left: self.key()
                     right: rhs.key()
-                    if left < right -> return .Less
-                    if left > right -> return .Greater
+                    if left < right { return .Less }
+                    if left > right { return .Greater }
                     return .Equal
                 } else {
                     #if target.identity.kind == .Enum {
+                        #if target.reflect().fields.len() > 0 {
+                            ^shared_order: Ordering.Equal
+                            #loop field in target.reflect().fields {
+                                if shared_order == .Equal {
+                                    #if field.type.name == target.reflect().name || field.type.name == "Float" || field.type.name == "F32" {
+                                        shared_order = self.#{field}.compare(rhs.#{field})
+                                    } else {
+                                        if self.#{field} < rhs.#{field} { shared_order = .Less }
+                                        if self.#{field} > rhs.#{field} { shared_order = .Greater }
+                                    }
+                                }
+                            }
+                        }
                         ^rhs_variant_index: 0
                         #loop right in target.reflect().cases {
                             if rhs == {
@@ -90,8 +112,11 @@ impl Comparable.Derive {
                         #loop left in target.reflect().cases {
                             if self == {
                                 .#{left} -> {
-                                    if rhs_variant_index > left.index -> return .Less
-                                    if rhs_variant_index < left.index -> return .Greater
+                                    if rhs_variant_index > left.index { return .Less }
+                                    if rhs_variant_index < left.index { return .Greater }
+                                    #if target.reflect().fields.len() > 0 {
+                                        if shared_order != .Equal { return shared_order }
+                                    }
                                     if rhs == {
                                         .#{left} -> {
                                             #loop field in left.reflect().fields {
@@ -104,7 +129,7 @@ impl Comparable.Derive {
                                                         .Equal -> {}
                                                     }
                                                 } else {
-                                                    if self.#{field} < rhs.#{field} -> return .Less
+                                                    if self.#{field} < rhs.#{field} { return .Less }
                                                     if self.#{field} > rhs.#{field} {
                                                         return .Greater
                                                     }
@@ -130,8 +155,8 @@ impl Comparable.Derive {
                                         .Equal -> {}
                                     }
                                 } else {
-                                    if self.#{field} < rhs.#{field} -> return .Less
-                                    if self.#{field} > rhs.#{field} -> return .Greater
+                                    if self.#{field} < rhs.#{field} { return .Less }
+                                    if self.#{field} > rhs.#{field} { return .Greater }
                                 }
                             }
                             return .Equal
@@ -139,8 +164,8 @@ impl Comparable.Derive {
                             #if target.identity.generic_bindings[0].type.name == "Float" || target.identity.generic_bindings[0].type.name == "F32" {
                                 return self.raw().compare(rhs.raw())
                             } else {
-                                if self.raw() < rhs.raw() -> return .Less
-                                if self.raw() > rhs.raw() -> return .Greater
+                                if self.raw() < rhs.raw() { return .Less }
+                                if self.raw() > rhs.raw() { return .Greater }
                                 return .Equal
                             }
                         }

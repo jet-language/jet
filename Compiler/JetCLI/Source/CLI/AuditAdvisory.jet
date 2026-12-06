@@ -41,17 +41,12 @@ JetCLIAdvisoryAuditFlag: enum {
     Missing,
 }
 
-// `--name <value>` or `--name=<value>` in `args`.
-jet_cli_advisory_audit_flag: fn(args: [String], name: String) -> JetCLIAdvisoryAuditFlag Never! {
+// `--name <value>` in `args`.
+jet_cli_advisory_audit_flag: fn(args: [String], name: String) -> JetCLIAdvisoryAuditFlag {
     loop (index, word) in args {
         if word == name {
             value: args.get(index + 1) ?? return .Missing
-            if value.starts_with("-") -> return .Missing
-            return .Given{value: value}
-        }
-        if word.starts_with("{name}=") {
-            value: word.removeprefix("{name}=")
-            if value == "" -> return .Missing
+            if value.starts_with("-") { return .Missing }
             return .Given{value: value}
         }
     }
@@ -59,7 +54,7 @@ jet_cli_advisory_audit_flag: fn(args: [String], name: String) -> JetCLIAdvisoryA
 }
 
 // One failed audit, as a jet.status/v1 line under `--json`.
-jet_cli_advisory_audit_fail: fn(diagnostic: Diagnostic, exit_code: Int, color: Bool, json: Bool) -> JetDriverVerbOutput Never! {
+jet_cli_advisory_audit_fail: fn(diagnostic: Diagnostic, exit_code: Int, color: Bool, json: Bool) -> JetDriverVerbOutput {
     diagnostics: [Diagnostic]{diagnostic}
     if json {
         return JetDriverVerbOutput{stdout: jet_cli_reports_status_json("audit", false, None, "", "", diagnostics), stderr: "", exit_code: exit_code}
@@ -67,11 +62,11 @@ jet_cli_advisory_audit_fail: fn(diagnostic: Diagnostic, exit_code: Int, color: B
     JetDriverVerbOutput{stdout: "", stderr: diagnostic_render_all("", "", diagnostics, color), exit_code: exit_code}
 }
 
-jet_cli_advisory_audit_fail_one: fn(diagnostic: Diagnostic, color: Bool, json: Bool) -> JetDriverVerbOutput Never! {
+jet_cli_advisory_audit_fail_one: fn(diagnostic: Diagnostic, color: Bool, json: Bool) -> JetDriverVerbOutput {
     jet_cli_advisory_audit_fail(diagnostic, JET_DRIVER_EXIT_USER_ERROR, color, json)
 }
 
-jet_cli_advisory_audit: fn(root: String, args: [String], color: Bool, json: Bool) -[FS, Env, Time]> JetDriverVerbOutput Never! {
+jet_cli_advisory_audit: fn(root: String, args: [String], color: Bool, json: Bool) -[FS, Env, Time]> JetDriverVerbOutput {
     ^advisory_db: String?{None}
     if jet_cli_advisory_audit_flag(args, "--advisory-db") == {
         .Absent -> {}
@@ -88,30 +83,30 @@ jet_cli_advisory_audit: fn(root: String, args: [String], color: Bool, json: Bool
     // a package that fails to load is its own diagnostic.
     ^cache: WorkspaceDeclarationCache.new()
     ^exceptions: [PackagePolicyException]{}
-    if pkg_package_facts_for_root(cache, root) == {
+    if pkg_package_facts_for_root(^cache, root) == {
         .Val(facts) -> exceptions = facts.policy.exceptions
         .None -> {}
         .Err(error) -> return jet_cli_advisory_audit_fail_one(error.diagnostic, color, json)
     }
     lock_path: cli_files.join(cli_files.join(root, ".jet"), "lock")
-    lock_text: cli_files.read(lock_path) ?? {
+    lock_text: cli_files.read(lock_path) !! {
         if !cli_files.exists(lock_path) {
             return jet_cli_advisory_audit_fail_one(publication_e2611("the unified lockfile", "run `jet fetch`, review the lock, then run `jet inspect audit` again"), color, json)
         }
         return jet_cli_advisory_audit_fail_one(publication_e2611("a readable unified lockfile", "repair `{lock_path}` and run `jet inspect audit` again: {jet_cli_io_error_text(err)}"), color, json)
     }
-    lock: pkg_lock_parse(lock_text) ?? return jet_cli_advisory_audit_fail_one(publication_e2611("a valid unified lockfile", "repair `{lock_path}`: {err.message()}"), color, json)
-    configured: if advisory_db == .Val(path) -> Val(path) else -> publication_advisory_feed_path(root)
+    lock: pkg_lock_parse(lock_text) !! return jet_cli_advisory_audit_fail_one(publication_e2611("a valid unified lockfile", "repair `{lock_path}`: {err.message()}"), color, json)
+    configured: if advisory_db == .Val(path) { Val(path) } else { publication_advisory_feed_path(root) }
     feed_path: configured ?? return jet_cli_advisory_audit_fail_one(publication_e2611("a signed advisory database", "pass --advisory-db <path>, set JET_ADVISORY_DB, or add .jet/advisories.db"), color, json)
-    feed_text: cli_files.read(feed_path) ?? return jet_cli_advisory_audit_fail_one(publication_e2611("a readable signed advisory database", "repair `{feed_path}` and retry: {jet_cli_io_error_text(err)}"), color, json)
-    feed: publication_parse_advisory_feed(feed_text) ?? return jet_cli_advisory_audit_fail_one(err.diagnostic, color, json)
+    feed_text: cli_files.read(feed_path) !! return jet_cli_advisory_audit_fail_one(publication_e2611("a readable signed advisory database", "repair `{feed_path}` and retry: {jet_cli_io_error_text(err)}"), color, json)
+    feed: publication_parse_advisory_feed(feed_text) !! return jet_cli_advisory_audit_fail_one(err.diagnostic, color, json)
     trust_path: publication_advisory_trust_path(root)
-    trust_text: cli_files.read(trust_path) ?? return jet_cli_advisory_audit_fail_one(publication_e2610("advisory trust root", "could not read `{trust_path}`: {jet_cli_io_error_text(err)}"), color, json)
-    trust: publication_parse_advisory_trust(trust_text) ?? return jet_cli_advisory_audit_fail_one(err.diagnostic, color, json)
-    report: publication_audit_advisory_feed_with_source_exceptions(lock, feed, trust, publication_advisory_now(), exceptions) ?? return jet_cli_advisory_audit_fail_one(err.diagnostic, color, json)
+    trust_text: cli_files.read(trust_path) !! return jet_cli_advisory_audit_fail_one(publication_e2610("advisory trust root", "could not read `{trust_path}`: {jet_cli_io_error_text(err)}"), color, json)
+    trust: publication_parse_advisory_trust(trust_text) !! return jet_cli_advisory_audit_fail_one(err.diagnostic, color, json)
+    report: publication_audit_advisory_feed_with_source_exceptions(lock, feed, trust, publication_advisory_now(), exceptions) !! return jet_cli_advisory_audit_fail_one(err.diagnostic, color, json)
     if explain == .Val(id) {
         loop advisory in feed.advisories {
-            if advisory.id == id -> return jet_cli_advisory_audit_explain(advisory, json)
+            if advisory.id == id { return jet_cli_advisory_audit_explain(advisory, json) }
         }
         return jet_cli_advisory_audit_usage("the verified advisory feed has no advisory `{id}`", JET_DRIVER_EXIT_USER_ERROR, color, json)
     }
@@ -119,10 +114,10 @@ jet_cli_advisory_audit: fn(root: String, args: [String], color: Bool, json: Bool
     ^critical: 0
     loop found in report.matches {
         diagnostics.push(found.diagnostic)
-        if found.severity == .Critical -> critical += 1
+        if found.severity == .Critical { critical += 1 }
     }
     failed: critical > 0 || report.maturity.len() > 0
-    exit_code: if failed -> JET_DRIVER_EXIT_USER_ERROR else -> JET_DRIVER_EXIT_OK
+    exit_code: if failed { JET_DRIVER_EXIT_USER_ERROR } else { JET_DRIVER_EXIT_OK }
     if json {
         fields: [JetCLIStatusField]{
             jet_cli_status_field("sequence", jet_cli_status_int(report.receipt.sequence)),
@@ -152,8 +147,8 @@ jet_cli_advisory_audit: fn(root: String, args: [String], color: Bool, json: Bool
 }
 
 // `--explain <id>`: one advisory of the verified feed.
-jet_cli_advisory_audit_explain: fn(advisory: PublicationAdvisory, json: Bool) -> JetDriverVerbOutput Never! {
-    fixed: if advisory.fixed == .Val(version) -> "{version}" else -> "none known"
+jet_cli_advisory_audit_explain: fn(advisory: PublicationAdvisory, json: Bool) -> JetDriverVerbOutput {
+    fixed: if advisory.fixed == .Val(version) { "{version}" } else { "none known" }
     if json {
         fields: [JetCLIStatusField]{
             jet_cli_status_field("id", jet_cli_status_text(advisory.id)),
@@ -171,6 +166,6 @@ jet_cli_advisory_audit_explain: fn(advisory: PublicationAdvisory, json: Bool) ->
 
 // A refused `jet inspect audit` input: a usage error (exit 2) for a flag
 // without its value, a user error (exit 1) for an id the feed lacks.
-jet_cli_advisory_audit_usage: fn(what: String, exit_code: Int, color: Bool, json: Bool) -> JetDriverVerbOutput Never! {
+jet_cli_advisory_audit_usage: fn(what: String, exit_code: Int, color: Bool, json: Bool) -> JetDriverVerbOutput {
     jet_cli_advisory_audit_fail(diagnostic_from_registry("E2104", None, what, jet_cli_why("E2104"), "run `jet inspect audit [--advisory-db <path>] [--explain <advisory-id>]`"), exit_code, color, json)
 }

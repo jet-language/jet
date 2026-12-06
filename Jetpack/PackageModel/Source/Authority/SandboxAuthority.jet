@@ -22,7 +22,7 @@ SandboxAuthorityError: enum {
     MissingRoot(String),
     NoFollow(AuthorityError),
 
-    message: fn(self) -> String Never! {
+    message: fn(self) -> String {
         if self == {
             .InvalidRight(right) -> "unknown authority right `{right}`"
             .Widened(error) -> error.message()
@@ -40,17 +40,17 @@ HostImportDecision: struct {
     import: HostImportFact,
     verdict: AuthorityVerdict,
 
-    check: fn(authority: CanonicalAuthority, import: HostImportFact) -> HostImportDecision Never! {
-        HostImportDecision{import: import, verdict: pkg_authority_decide_import(authority, import)}
+    check: fn(authority: CanonicalAuthority, import: HostImportFact) -> HostImportDecision {
+        HostImportDecision{import: import.copy(), verdict: pkg_authority_decide_import(authority, import)}
     }
 
-    is_allowed: fn(self) -> Bool Never! { self.verdict == AuthorityVerdict.Allowed }
+    is_allowed: fn(self) -> Bool { self.verdict == AuthorityVerdict.Allowed }
 }
 
 // `Authority::decide_import`: one typed host import against an authority,
 // without letting an adapter reinterpret the right.
-pkg_authority_decide_import: fn(authority: CanonicalAuthority, import: HostImportFact) -> AuthorityVerdict Never! {
-    if authority.allows_operation(import.required_right) -> return AuthorityVerdict.Allowed
+pkg_authority_decide_import: fn(authority: CanonicalAuthority, import: HostImportFact) -> AuthorityVerdict {
+    if authority.allows_operation(import.required_right) { return AuthorityVerdict.Allowed }
     AuthorityVerdict.Missing
 }
 
@@ -61,11 +61,11 @@ NoFollowRoot: struct {
     priv resolver: AuthorityResolver,
 
     new: fn(right: String, resolver: ^^AuthorityResolver) -> NoFollowRoot SandboxAuthorityError! {
-        canonical: authority_parse_right(right) ?? return Err(SandboxAuthorityError.InvalidRight(right))
+        canonical: authority_parse_right(right) ?? return Err(SandboxAuthorityError.InvalidRight(right.copy()))
         Ok(NoFollowRoot{right: canonical, resolver: resolver})
     }
 
-    root: fn(self) -> String Never! { self.resolver.root.copy() }
+    root: fn(self) -> String { self.resolver.root.copy() }
 
     checked_file: fn(self, path: String) -[FS, Env]> CheckedFile SandboxAuthorityError! {
         if self.resolver.checked_file(path) == {
@@ -86,11 +86,11 @@ SandboxAuthority: struct {
     lend: fn(package: PackageAuthority, host: CanonicalAuthority, requested: [String], roots: ^^[NoFollowRoot]) -> SandboxAuthority SandboxAuthorityError! {
         ^needs: [String]{}
         loop right in package.needs {
-            parsed: authority_parse_right(right) ?? return Err(SandboxAuthorityError.InvalidRight(right))
+            parsed: authority_parse_right(right) ?? return Err(SandboxAuthorityError.InvalidRight(right.copy()))
             needs.push(parsed)
         }
         needs = authority_holds(needs)
-        authority: host.tighten(requested) ?? return Err(SandboxAuthorityError.Widened(err))
+        authority: host.tighten(requested) !! return Err(SandboxAuthorityError.Widened(err))
         loop right in authority.holds {
             if !authority_covers_any(needs, right) {
                 return Err(SandboxAuthorityError.UndeclaredRight(right))
@@ -104,8 +104,8 @@ SandboxAuthority: struct {
         Ok(SandboxAuthority{authority: authority, needs: needs, roots: roots})
     }
 
-    verdict: fn(self, right: String) -> AuthorityVerdict Never! {
-        if self.authority.allows(right) -> return AuthorityVerdict.Allowed
+    verdict: fn(self, right: String) -> AuthorityVerdict {
+        if self.authority.allows(right) { return AuthorityVerdict.Allowed }
         AuthorityVerdict.Missing
     }
 
@@ -113,27 +113,27 @@ SandboxAuthority: struct {
     // authority computes the verdict, and the guest must have declared it.
     authorize_import: fn(self, import: HostImportFact) SandboxAuthorityError! {
         if pkg_authority_decide_import(self.authority, import) != AuthorityVerdict.Allowed {
-            return Err(SandboxAuthorityError.MissingNeed(import.required_right))
+            return Err(SandboxAuthorityError.MissingNeed(import.required_right.copy()))
         }
         if !authority_covers_any(self.needs, import.required_right) {
-            return Err(SandboxAuthorityError.UndeclaredRight(import.required_right))
+            return Err(SandboxAuthorityError.UndeclaredRight(import.required_right.copy()))
         }
     }
 
     // The canonical typed decision for a host import; adapters use this row
     // instead of reconstructing a policy from `needs` or a resource path.
-    import_decision: fn(self, import: HostImportFact) -> HostImportDecision Never! {
+    import_decision: fn(self, import: HostImportFact) -> HostImportDecision {
         HostImportDecision.check(self.authority, import)
     }
 
     // Authorize and open a file import through a matching no-follow root.
     checked_file: fn(self, import: HostImportFact, path: String) -[FS, Env]> CheckedFile SandboxAuthorityError! {
-        self.authorize_import(import)
+        self.authorize_import(import)!
         loop root in self.roots {
             if authority_covers(root.right, import.required_right) || authority_covers(import.required_right, root.right) {
-                return root.checked_file(path)
+                return root.checked_file(path)!
             }
         }
-        Err(SandboxAuthorityError.MissingRoot(import.required_right))
+        Err(SandboxAuthorityError.MissingRoot(import.required_right.copy()))
     }
 }

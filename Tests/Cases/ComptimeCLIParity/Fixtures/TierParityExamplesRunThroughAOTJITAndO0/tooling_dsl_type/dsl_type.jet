@@ -1,0 +1,43 @@
+// A `DSL` type is ordinary nominal data plus one ordinary `DSL` impl. A
+// `distinct String` type needs only `parse`: its literal is the body text,
+// with each `{hole}` passed through `encode_hole`. `parse` runs once, before
+// the program runs, on the raw body between the braces; an error it returns
+// is a build error at the literal. `Token.from(text)` runs the same `parse`
+// on run-time text and returns its first error message.
+Token: distinct String
+
+impl Token.DSL {
+    parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> {
+        split: DSLSpan.split_holes(raw, false, false, false, false)
+        if split.parts.join("").trim() == "" && split.hole_spans.len() == 0 {
+            return DSLParseResult{
+                shape: [String]?{None},
+                holes: [DSLHoleSpec<DSLSlot>]{},
+                tokens: [DSLToken]{},
+                errors: [DSLError]{DSLError{span: DSLSpan{start: 0, end: raw.count_bytes()}, message: "a Token cannot be empty"}},
+            }
+        }
+        holes: [loop hspan in split.hole_spans { DSLHoleSpec{span: hspan, slot: DSLSlot.Text} }]
+        DSLParseResult{shape: Val(split.parts), holes: holes, tokens: [DSLToken]{}, errors: [DSLError]{}}
+    }
+
+    encode_hole: fn<T: Display>(value: T, _slot: DSLSlot) -[]> String { "[{value}]" }
+}
+
+show: fn(value: Token) {
+    #Unsafe("DSL example output") { print(value.raw()) }
+}
+
+run: fn() {
+    literal: Token{accepted {7}}
+    show(literal)
+
+    if Token.from("accepted") == {
+        .Ok(value) -> { show(value) }
+        .Err(message) -> print("rejected: {message}")
+    }
+    if Token.from("   ") == {
+        .Ok(value) -> { show(value) }
+        .Err(message) -> print("rejected: {message}")
+    }
+}

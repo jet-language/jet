@@ -1,6 +1,7 @@
 // Native process-edge stops: registered stops exit 70; IR Never is a defect
-// (101). Text handles borrow the one E4 JetText ABI: [ptr, byte length,
-// capacity], three 8-byte words.
+// (101). A text argument is a String value (inline, owned or a view) or a
+// runtime handle; its bytes are read through rt_text_data / rt_text_len,
+// which read either.
 
 // Word reads borrow an initialized word of a live JetText or static require
 // descriptor; byte reads borrow one initialized byte of a live UTF-8 carrier.
@@ -40,7 +41,7 @@ trap_unmap: fn(address: I64, bytes: I64) {
 }
 
 // `bytes` rounded up to whole 4 KiB pages, as the system maps them.
-trap_pages: fn(bytes: I64) -> I64 Never! { wrapping(bytes + I64{4095}) & I64{-4096} }
+trap_pages: fn(bytes: I64) -> I64 { wrapping(bytes + I64{4095}) & I64{-4096} }
 
 // The stop rail's root half (Scheduler.jet jet_rt_trap_root): a code word
 // that every control's creation installs (scheduler_control_new). Only a
@@ -82,7 +83,7 @@ trap_write: fn(address: I64, count: I64) {
     ^at: I64{0}
     loop at < count {
         written: trap_syscall(I64{1}, I64{2}, address + at, count - at, I64{0}, I64{0}, I64{0})
-        if (written == I64{-4}) { next }
+        if (written == I64{-4}) { skip }
         if (written <= I64{0}) {
             return
         }
@@ -116,7 +117,7 @@ trap_write_word_raw: fn(word: I64, count: I64) {
         #Unsafe("the OS leaf borrows a stack word; generated calls have 1..8 valid bytes") {
             written = os_write_word_i64(I64{2}, remaining, length)
         }
-        if (written == I64{-4}) { next }
+        if (written == I64{-4}) { skip }
         if (written <= I64{0} || written >= length) {
             return
         }
@@ -136,13 +137,13 @@ rt_trap_invalid_box_layout: fn() {
     reason: rt_static_text("invalid box layout")
     trap_stop(I64{1}, rt_text_data(reason), rt_text_len(reason), I64{0}, I64{0})
     trap_root_prepare()
-    jet_rt_stdout_flush()
+    host_stdout_drain()
     trap_invalid_layout_head()
     trap_footer(I64{0})
 }
 
 trap_write_handle: fn(handle: I64) {
-    trap_write(trap_word(handle), trap_word(wrapping(handle + I64{8})))
+    trap_write(rt_text_data(handle), rt_text_len(handle))
 }
 
 // A stop under the process root is published to it (the root half returns
@@ -170,9 +171,10 @@ trap_defect_exit: fn(status: I64) {
 // reports, publishes or ends the process calls it before any of that, and
 // Tests/Guards/runtime_stop_door.jet holds every JetRuntime routine to it.
 // Served comptime code (ComptimeServe.jet) reports the stop to the compiler
-// here as `kind` and its words (JetBackend Image/ComptimeWire.jet: 1 a
-// message's bytes and length, 2 shift (count, count unsigned, bits, and in
-// `d` the direction, 0 left), 3 list bounds, 4 require, 5 todo; 6, a refused
+// here as `kind` and its words (1 a message's bytes and length, 2 shift
+// (count, count unsigned, bits, and in `d` the direction, 0 left), 3 list
+// bounds, 4 require, 5 todo; shifts and list bounds reach the compiler as
+// their message, JetBackend Image/ComptimeWire.jet; 6, a refused
 // effect, goes back as REFUSED) and never comes back, so no served stop is
 // published to the serve entry's root and answered as the call's value. Any
 // other program runs the context's stop
@@ -200,7 +202,7 @@ trap_stop: fn(kind: I64, a: I64, b: I64, c: I64, d: I64) {
 // metadata is already initialized before Thread's bootstrap/attach stage; its
 // unbounded raw mutex/flush path has no TLS, allocation, or user callbacks.
 trap_gs_failure: fn() {
-    jet_rt_stdout_flush()
+    host_stdout_drain()
     trap_defect_unreachable_head()
     trap_defect_newline()
     loop { trap_defect_exit(EXIT_ICE) }
@@ -230,7 +232,7 @@ trap_root_prepare: fn() {
         return
     }
     if (observe != I64{0}) {
-        jet_rt_stdout_flush()
+        host_stdout_drain()
         ^_: coll_call1(observe, I64{0})
     }
 }
@@ -238,11 +240,11 @@ trap_root_prepare: fn() {
 // Keep both the value and divisor non-positive: neither I64.MIN's negation
 // nor I64.MIN / -1 is evaluated. Decimal output needs no heap or scratch map.
 trap_number: fn(value: I64) {
-    ^number: if (value > I64{0}) -> -value else -> value
+    ^number: if (value > I64{0}) { -value } else { value }
     ^divisor: I64{-1}
     // Both operands are negative, hence the floor quotient is nonnegative.
     // Negating divisor is safe (its magnitude never exceeds 10^18).
-    loop number /% (I64{-10}) >= -divisor -> divisor *= I64{10}
+    loop number /% (I64{-10}) >= -divisor { divisor *= I64{10} }
     if (value < I64{0}) { trap_write_word(I64{45}, I64{1}) }
     loop {
         // Same-sign operands make floor division the decimal digit quotient.
@@ -254,7 +256,7 @@ trap_number: fn(value: I64) {
     }
 }
 
-trap_line: fn(line: I64) -> I64 Never! {
+trap_line: fn(line: I64) -> I64 {
     if (line < I64{0} || line > I64{4294967295}) { return I64{0} }
     line
 }
@@ -265,7 +267,7 @@ trap_header: fn(code: I64) {
 }
 
 trap_header_bytes: fn(code: I64) {
-    jet_rt_stdout_flush()
+    host_stdout_drain()
     if {
         (code == I64{0}) -> trap_msg_header_panic()
         (code == I64{1}) -> trap_msg_header_numeric()
@@ -291,6 +293,10 @@ trap_context: fn(file: I64, file_len: I64, line: I64, function: I64, function_le
         trap_write(file, file_len)
         trap_msg_colon()
         trap_number(line)
+        if (column > I64{0} && source_len != I64{0}) {
+            trap_msg_colon()
+            trap_number(column)
+        }
         if (function_len != I64{0}) {
             trap_msg_in_function()
             trap_write(function, function_len)
@@ -313,6 +319,11 @@ trap_context: fn(file: I64, file_len: I64, line: I64, function: I64, function_le
         spaces += I64{1}
     }
     trap_msg_gutter_line()
+    // Two spaces put the number's `|` under the bar and caret lines' `|`
+    // (`digits + 3` columns in), so the caret stands under its column of
+    // the source, as a compile-time report's excerpt does.
+    trap_msg_space()
+    trap_msg_space()
     trap_number(line)
     trap_msg_gutter_source()
     trap_write(source, source_len)
@@ -329,7 +340,7 @@ trap_context: fn(file: I64, file_len: I64, line: I64, function: I64, function_le
         spaces += I64{1}
     }
     spaces = I64{0}
-    length: if (caret < I64{1}) -> I64{1} else -> caret
+    length: if (caret < I64{1}) { I64{1} } else { caret }
     loop spaces < length {
         trap_msg_caret()
         spaces += I64{1}
@@ -368,6 +379,77 @@ trap_user_frame: fn(name: I64, name_len: I64, file: I64, file_len: I64, line: I6
     }
     trap_msg_newline()
     true
+}
+
+// Whether `name` is a synthetic compiler entry, generated wrapper,
+// test-harness, or anonymous lambda wrapper frame (`entry`, `__jet_*` such as
+// the `__jet_entry_run` argument-parsing entry, `test.*`, `*.lambda@*`) that
+// user backtraces omit.
+trap_synthetic_frame: fn(name: I64, name_len: I64) -> Bool {
+    entry: rt_static_text("entry")
+    if (name_len == rt_text_len(entry) && rt_text_equal_bytes(name, rt_text_data(entry), name_len)) {
+        return true
+    }
+    generated_prefix: rt_static_text("__jet_")
+    generated_len: rt_text_len(generated_prefix)
+    if (name_len >= generated_len && rt_text_equal_bytes(name, rt_text_data(generated_prefix), generated_len)) {
+        return true
+    }
+    test_prefix: rt_static_text("test.")
+    prefix_len: rt_text_len(test_prefix)
+    if (name_len >= prefix_len && rt_text_equal_bytes(name, rt_text_data(test_prefix), prefix_len)) {
+        return true
+    }
+    lambda_tag: rt_static_text(".lambda@")
+    tag_data: rt_text_data(lambda_tag)
+    tag_len: rt_text_len(lambda_tag)
+    ^i: I64{0}
+    loop wrapping(i + tag_len) <= name_len {
+        if rt_text_equal_bytes(wrapping(name + i), tag_data, tag_len) {
+            return true
+        }
+        i += I64{1}
+    }
+    false
+}
+
+// Emit one caller frame of a `backtrace: full` walk (Fault.jet). `state` bit 0
+// tracks whether the innermost non-Core frame (already reported by
+// trap_context or the end of the inlined callers text) has been skipped; bit 1
+// tracks whether the `Backtrace:` header has already been written. That
+// frame is skipped even when it is synthetic: a lambda or generated wrapper
+// that holds the stop's inlined body is the stop's own frame, so the next
+// user frame is a caller to print.
+trap_backtrace_frame: fn(name: I64, name_len: I64, file: I64, file_len: I64, line: I64, state: I64) -> I64 {
+    if (file_len == I64{0} || trap_core_site(file, file_len)) {
+        return state
+    }
+    if (state & I64{1} == I64{0}) {
+        return state | I64{1}
+    }
+    if trap_synthetic_frame(name, name_len) {
+        return state
+    }
+    if (state & I64{2} == I64{0}) {
+        trap_write_static(rt_static_text("Backtrace:\n"))
+    }
+    trap_write_static(rt_static_text("  "))
+    trap_write(name, name_len)
+    trap_write_static(rt_static_text(" at "))
+    trap_write(file, file_len)
+    trap_msg_colon()
+    trap_number(trap_line(line))
+    trap_msg_newline()
+    state | I64{2}
+}
+
+// Print caller frames after a stop's primary frame when `backtrace: full` is
+// active (`brief` prints only the stopping frame; `off` prints none).
+trap_backtrace: fn(inlined: I64, inlined_len: I64) {
+    if !fault_frames_full() {
+        return
+    }
+    trace_backtrace_walk(inlined, inlined_len)
 }
 
 trap_footer: fn(code: I64) {
@@ -525,10 +607,10 @@ trap_process_stop: fn(code: I64, message: I64, message_len: I64) {
 // unless it names another. A task body publishes the raw message. A code
 // with no generated footer is a Jet defect: the host form, exit 101.
 #Export(c) jet_rt_coded_stop: fn(code: I64, message: I64) {
-    data: rt_text_data(message)
+    data_value: rt_text_data(message)
     length: rt_text_len(message)
-    trap_stop(I64{1}, data, length, I64{0}, I64{0})
-    trap_coded_report(code, data, length, false)
+    trap_stop(I64{1}, data_value, length, I64{0}, I64{0})
+    trap_coded_report(code, data_value, length, false)
 }
 
 // The stop of the registered row `code` at the stopping task's own line: the
@@ -539,32 +621,32 @@ trap_process_stop: fn(code: I64, message: I64, message_len: I64) {
 // `Authority` narrowed outside its held rights (Authority.jet
 // authority_narrow_failure, E0712).
 trap_located_stop: fn(code: I64, message: I64) {
-    data: rt_text_data(message)
+    data_value: rt_text_data(message)
     length: rt_text_len(message)
-    trap_stop(I64{1}, data, length, I64{0}, I64{0})
-    trap_coded_report(code, data, length, true)
+    trap_stop(I64{1}, data_value, length, I64{0}, I64{0})
+    trap_coded_report(code, data_value, length, true)
 }
 
 // A stop of the registered row `code` past the stop door, with the
 // message's `length` bytes at `data`. The first line of the message is the
 // row's `what`; when `located`, the stopping task's innermost frame outside
 // Core follows it as the `-->` line, before the message's other lines.
-trap_coded_report: fn(code: I64, data: I64, length: I64, located: Bool) {
+trap_coded_report: fn(code: I64, data_value: I64, length: I64, located: Bool) {
     code_data: rt_text_data(code)
     code_length: rt_text_len(code)
-    word_length: if (code_length > I64{8}) -> I64{8} else -> code_length
+    word_length: if (code_length > I64{8}) { I64{8} } else { code_length }
     ^word: I64{0}
     ^at: I64{0}
     loop at < word_length {
         word |= host_u8_get(code_data, at) << (at * I64{8})
         at += I64{1}
     }
-    test_scope_record_raw_stop(word, word_length, data, length)
-    if rt_task_panic_publish_recorded(data, length) {
+    test_scope_record_raw_stop(word, word_length, data_value, length)
+    if rt_task_panic_publish_recorded(data_value, length) {
         return
     }
     trap_root_prepare()
-    jet_rt_stdout_flush()
+    host_stdout_drain()
     if (code_length != I64{5} || !trap_coded_registered(word)) {
         trap_msg_inactive_row_head()
         trap_write(code_data, code_length)
@@ -577,13 +659,13 @@ trap_coded_report: fn(code: I64, data: I64, length: I64, located: Bool) {
     ^first: length
     if located {
         first = I64{0}
-        loop first < length && host_u8_get(data, first) != (I64{10}) -> first += I64{1}
+        loop first < length && host_u8_get(data_value, first) != (I64{10}) { first += I64{1} }
     }
-    trap_write(data, first)
+    trap_write(data_value, first)
     trap_msg_newline()
     if (located && !fault_frames_off()) { ^_: trap_user_location(false) }
     if (first < length) {
-        trap_write(wrapping(data + first + I64{1}), length - first - I64{1})
+        trap_write(wrapping(data_value + first + I64{1}), length - first - I64{1})
         trap_msg_newline()
     }
     trap_coded_footer(word)
@@ -600,28 +682,28 @@ trap_coded_report: fn(code: I64, data: I64, length: I64, located: Bool) {
 // the whole process at once: no root capture or task stop, the report
 // straight to fd 2 and exit 70 (trap_process_stop).
 #Export(c) jet_rt_stack_overflow_stop: fn(function: I64, function_len: I64, file: I64, file_len: I64, line: I64, source: I64, source_len: I64) {
-    name: jet_rt_string_from_static(function, function_len)
+    name: rt_text_lossy(function, function_len)
     message: jet_rt_string_builder_new()
     jet_rt_string_builder_push(message, rt_static_text("Stack overflow in `"))
     jet_rt_string_builder_push(message, name)
     jet_rt_string_builder_push(message, rt_static_text("`"))
     jet_rt_string_drop(name)
-    data: rt_text_data(message)
+    data_value: rt_text_data(message)
     length: rt_text_len(message)
-    trap_stop(I64{1}, data, length, I64{0}, I64{0})
+    trap_stop(I64{1}, data_value, length, I64{0}, I64{0})
     trap_defect_prepare()
-    jet_rt_stdout_flush()
+    host_stdout_drain()
     trap_head_e3012()
-    trap_write(data, length)
+    trap_write(data_value, length)
     trap_msg_newline()
-    trap_context(file, file_len, trap_line(line), function, function_len, source, source_len, I64{1}, I64{1})
+    trap_context(file, file_len, trap_line(line), function, function_len, source, source_len, I64{0}, I64{1})
     trap_footer_e3012()
     trap_defect_exit(EXIT_RUNTIME_PANIC)
 }
 
-// ShiftOutOfRange: "Shifting {left|right} by {count} bits is out of range (this
-// type is {bits} bits wide)". The count prints in the shifted type's signedness
-// (1 = unsigned), as the seed's i128 operand does.
+// ShiftOutOfRange: "shifting {left|right} by {count} bits is out of range (this
+// type is {bits} bits wide)". The count prints in the shift count's signedness
+// (1 = unsigned).
 #Export(c) jet_rt_fixed_shift_stop: fn(direction: I64, count: I64, count_unsigned: I64, bits: I64, file: I64, file_len: I64, line: I64) {
     trap_stop(I64{2}, count, count_unsigned, bits, direction)
     message: trap_shift_reason(direction, count, count_unsigned, bits)
@@ -630,17 +712,17 @@ trap_coded_report: fn(code: I64, data: I64, length: I64, located: Bool) {
 }
 
 // jet_rt_fixed_shift_stop's message, an owned String (the stop handler's
-// too, Context.jet context_on_stop_message).
+// too, Context.jet context_on_stop_message_into).
 trap_shift_reason: fn(direction: I64, count: I64, count_unsigned: I64, bits: I64) -> I64 {
     message: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(message, rt_static_text("Shifting "))
-    jet_rt_string_builder_push(message, if (direction == I64{0}) -> rt_static_text("left") else -> rt_static_text("right"))
+    jet_rt_string_builder_push(message, rt_static_text("shifting "))
+    jet_rt_string_builder_push(message, if (direction == I64{0}) { rt_static_text("left") } else { rt_static_text("right") })
     jet_rt_string_builder_push(message, rt_static_text(" by "))
-    digits: if (count_unsigned != I64{0}) -> jet_rt_u64_to_string(count) else -> jet_rt_i64_to_string(count)
+    digits: if (count_unsigned != I64{0}) { rt_u64_to_string(count) } else { rt_i64_to_string(count) }
     jet_rt_string_builder_push(message, digits)
     jet_rt_string_drop(digits)
     jet_rt_string_builder_push(message, rt_static_text(" bits is out of range (this type is "))
-    width: jet_rt_i64_to_string(bits)
+    width: rt_i64_to_string(bits)
     jet_rt_string_builder_push(message, width)
     jet_rt_string_drop(width)
     jet_rt_string_builder_push(message, rt_static_text(" bits wide)"))
@@ -692,7 +774,7 @@ trap_native_index_range_root: fn() {
 
 #Export(c) jet_rt_panic_message: fn(message: I64, message_len: I64) {
     trap_stop(I64{1}, message, message_len, I64{0}, I64{0})
-    if trap_task_site_begin() -> trap_task_site_end(message, message_len)
+    if trap_task_site_begin() { trap_task_site_end(message, message_len) }
     if rt_task_panic_publish(message, message_len, I64{0}) {
         return
     }
@@ -714,24 +796,24 @@ trap_native_index_range_root: fn() {
         }
         return
     }
-    trap_stop(I64{3}, len, native, I64{0}, I64{0})
-    message: trap_list_bounds_reason(len, native)
-    published: rt_task_panic_publish(rt_text_data(message), rt_text_len(message), I64{1})
-    jet_rt_string_drop(message)
-    if published {
+    trap_list_position_stop(len, native)
+}
+
+// The list-position stop of a runtime routine, which has no source site of
+// its own (jet_rt_panic_list_bounds, TextBytes.jet jet_raw_string_byte): the
+// one list-index reason, at the user's call that reached it (trap_context).
+trap_list_position_stop: fn(len: I64, index: I64) {
+    trap_stop(I64{3}, len, index, I64{0}, I64{0})
+    message: trap_list_bounds_reason(len, index)
+    if rt_task_panic_publish(rt_text_data(message), rt_text_len(message), I64{1}) {
+        jet_rt_string_drop(message)
         return
     }
     trap_header(I64{1})
-    trap_msg_list_head()
-    trap_number(len)
-    trap_msg_list_noun(len)
-    trap_msg_list_position()
-    trap_number(native)
-    if {
-        (native == len) -> trap_msg_list_count_hint()
-        (native < I64{0}) -> trap_msg_list_negative_hint()
-    }
-    trap_msg_list_end()
+    trap_write(rt_text_data(message), rt_text_len(message))
+    jet_rt_string_drop(message)
+    trap_msg_message_end()
+    trap_context(I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
     trap_footer(I64{1})
 }
 
@@ -800,7 +882,7 @@ trap_build_msg_list_noun: fn(builder: I64, len: I64) {
     trap_msg_message_end()
     if !fault_frames_off() {
         trap_write(context, context_len)
-        area: if (trap_u32(wrapping(site + I64{16})) != I64{0}) -> I64{0} else -> first
+        area: if (trap_u32(wrapping(site + I64{16})) != I64{0}) { I64{0} } else { first }
         trap_bounds_locals(area, first, second, third, wrapping(context + context_len), labels_len)
     }
     trap_footer(I64{1})
@@ -826,7 +908,7 @@ trap_bounds_locals: fn(area: I64, first: I64, second: I64, third: I64, labels: I
         kind: trap_byte(wrapping(labels + at))
         start: wrapping(at + I64{1})
         ^end: start
-        loop trap_byte(wrapping(labels + end)) != (I64{10}) -> end = wrapping(end + I64{1})
+        loop trap_byte(wrapping(labels + end)) != (I64{10}) { end = wrapping(end + I64{1}) }
         trap_write(wrapping(labels + start), wrapping(end - start))
         word: if {
             area != (I64{0}) -> trap_word(wrapping(area + slot * I64{8}))
@@ -835,9 +917,9 @@ trap_bounds_locals: fn(area: I64, first: I64, second: I64, third: I64, labels: I
             else -> third
         }
         text: if {
-            kind == (I64{102}) -> jet_rt_float_debug(rt_f64_from_bits(word))
-            kind == (I64{98}) -> jet_rt_bool_to_string(if (word & I64{255} != I64{0}) -> U8{1} else -> U8{0})
-            else -> jet_rt_int_to_string(word)
+            kind == (I64{102}) -> rt_float_debug(rt_f64_from_bits(word))
+            kind == (I64{98}) -> rt_bool_to_string(if (word & I64{255} != I64{0}) { U8{1} } else { U8{0} })
+            else -> rt_int_to_string(word)
         }
         trap_write_handle(text)
         jet_rt_string_drop(text)
@@ -853,7 +935,7 @@ trap_bounds_locals: fn(area: I64, first: I64, second: I64, third: I64, labels: I
 // access. The index is the native word the check compared, so no exact-Int
 // seam is crossed and nothing here stops.
 #Export(c) jet_rt_report_list_bounds: fn(len: I64, index: I64, file: I64, file_len: I64, line: I64) {
-    jet_rt_stdout_flush()
+    host_stdout_drain()
     trap_msg_report_list_head()
     trap_number(len)
     trap_msg_list_noun(len)
@@ -873,19 +955,19 @@ trap_bounds_locals: fn(area: I64, first: I64, second: I64, third: I64, labels: I
 trap_host_fault: fn(message: I64, length: I64) {
     trap_stop(I64{1}, message, length, I64{0}, I64{0})
     trap_defect_prepare()
-    jet_rt_stdout_flush()
+    host_stdout_drain()
     trap_write(message, length)
     trap_msg_newline()
     trap_defect_exit(EXIT_ICE)
 }
 
-// IR Never and the runtime's own defects (a shared text written in place) are
+// IR Never and the runtime's own defects (a static text written in place) are
 // not a program-side stop. A thread/source/backtrace prefix is not Jet
 // semantics; preserve the unreachable body and status 101.
 #Export(c) jet_rt_unreachable: fn(reason: I64, length: I64) {
     trap_stop(I64{1}, reason, length, I64{0}, I64{0})
     trap_defect_prepare()
-    jet_rt_stdout_flush()
+    host_stdout_drain()
     trap_msg_unreachable()
     trap_write(reason, length)
     trap_msg_newline()
@@ -901,7 +983,7 @@ rt_seq_capacity_overflow_stop: fn() {
     reason: rt_static_text("capacity overflow")
     trap_stop(I64{1}, rt_text_data(reason), rt_text_len(reason), I64{0}, I64{0})
     trap_defect_prepare()
-    jet_rt_stdout_flush()
+    host_stdout_drain()
     trap_write_static(reason)
     trap_msg_newline()
     trap_defect_exit(EXIT_ICE)
@@ -932,7 +1014,7 @@ rt_seq_index_oob_stop: fn(length: I64, index: I64) {
     trap_stop(I64{1}, rt_text_data(reason), rt_text_len(reason), I64{0}, I64{0})
     jet_rt_string_drop(reason)
     trap_defect_prepare()
-    jet_rt_stdout_flush()
+    host_stdout_drain()
     alloc_write_word(I64{8462017926321696361}, I64{8})
     alloc_write_word(I64{8462090116149485684}, I64{8})
     alloc_write_word(I64{7307218077177046126}, I64{8})
@@ -950,7 +1032,7 @@ rt_seq_index_oob_stop: fn(length: I64, index: I64) {
 }
 
 #Export(c) jet_panic: fn(file: I64, line: I64, message: I64) {
-    trap_simple(I64{0}, trap_word(file), trap_word(wrapping(file + I64{8})), trap_line(line), trap_word(message), trap_word(wrapping(message + I64{8})))
+    trap_simple(I64{0}, rt_text_data(file), rt_text_len(file), trap_line(line), rt_text_data(message), rt_text_len(message))
 }
 
 // record_index_stop publishes this exact seed reason: "record variant index out
@@ -966,21 +1048,24 @@ trap_rich: fn(file: I64, line: I64, function: I64, source: I64, column: I64, car
     // Task bodies receive the original message, never the rendered report
     // (architecture.md TaskFailure.Panicked); the report context goes with
     // it as the stop's site.
-    trap_stop(I64{1}, trap_word(message), trap_word(wrapping(message + I64{8})), I64{0}, I64{0})
+    message_data: rt_text_data(message)
+    message_len: rt_text_len(message)
+    trap_stop(I64{1}, message_data, message_len, I64{0}, I64{0})
     if trap_task_site_begin() {
-        trap_context(trap_word(file), trap_word(wrapping(file + I64{8})), trap_line(line), trap_word(function), trap_word(wrapping(function + I64{8})), trap_word(source), trap_word(wrapping(source + I64{8})), trap_line(column), trap_line(caret))
-        trap_task_site_end(trap_word(message), trap_word(wrapping(message + I64{8})))
+        trap_context(rt_text_data(file), rt_text_len(file), trap_line(line), rt_text_data(function), rt_text_len(function), rt_text_data(source), rt_text_len(source), trap_line(column), trap_line(caret))
+        trap_task_site_end(message_data, message_len)
     }
-    if rt_task_panic_publish(trap_word(message), trap_word(wrapping(message + I64{8})), I64{0}) {
+    if rt_task_panic_publish(message_data, message_len, I64{0}) {
         return
     }
-    production_receipt_write(I64{0}, trap_word(file), trap_word(wrapping(file + I64{8})), trap_line(line), trap_word(function), trap_word(wrapping(function + I64{8})))
+    production_receipt_write(I64{0}, rt_text_data(file), rt_text_len(file), trap_line(line), rt_text_data(function), rt_text_len(function))
     trap_header(I64{0})
     trap_write_handle(message)
     trap_msg_message_end()
-    trap_context(trap_word(file), trap_word(wrapping(file + I64{8})), trap_line(line), trap_word(function), trap_word(wrapping(function + I64{8})), trap_word(source), trap_word(wrapping(source + I64{8})), trap_line(column), trap_line(caret))
+    trap_context(rt_text_data(file), rt_text_len(file), trap_line(line), rt_text_data(function), rt_text_len(function), rt_text_data(source), rt_text_len(source), trap_line(column), trap_line(caret))
     trap_locals(locals)
-    trap_joined_site(trap_word(message), trap_word(wrapping(message + I64{8})))
+    trap_backtrace(I64{0}, I64{0})
+    trap_joined_site(message_data, message_len)
     trap_footer(I64{0})
 }
 
@@ -998,18 +1083,18 @@ trap_rich: fn(file: I64, line: I64, function: I64, source: I64, column: I64, car
     trap_msg_todo_expected()
     trap_write_handle(expected_type)
     trap_msg_message_end()
-    trap_context(trap_word(file), trap_word(wrapping(file + I64{8})), trap_line(line), I64{0}, I64{0}, I64{0}, I64{0}, I64{1}, I64{1})
+    trap_context(rt_text_data(file), rt_text_len(file), trap_line(line), I64{0}, I64{0}, I64{0}, I64{0}, I64{1}, I64{1})
     trap_footer(I64{2})
 }
 
 // A pending core.testing evidence failure (`golden`, `snap`, `fixture`) is
 // what a failed `assert`/`assert_eq` of that result reports: its message is
 // the stop's message and its detail (the path, then any bounded diff) the
-// locals line. An explicit `panic` (kind 2) and a failed contract clause
-// (kind 3) keep their own text. The stop does not return, so the pair stays
-// owned by the thread's test state.
+// locals line. An explicit `panic` (kind 2), a failed contract clause (kind 3)
+// and a rich numeric/division-by-zero stop (kind 4) keep their own text. The
+// stop does not return, so the pair stays owned by the thread's test state.
 #Export(c) jet_rt_require_stop: fn(kind: I64, descriptor: I64, message: I64, left: I64, right: I64, locals: I64) {
-    state: if (kind >= I64{2}) -> I64{0} else -> test_scope_pending_failure()
+    state: if (kind >= I64{2}) { I64{0} } else { test_scope_pending_failure() }
     if (state == I64{0}) {
         trap_require_stop(kind, descriptor, message, left, right, locals)
         return
@@ -1018,6 +1103,10 @@ trap_rich: fn(file: I64, line: I64, function: I64, source: I64, column: I64, car
 }
 
 trap_require_stop: fn(kind: I64, descriptor: I64, message: I64, left: I64, right: I64, locals: I64) {
+    if (kind == I64{4}) {
+        trap_numeric_descriptor_stop(descriptor, message, locals)
+        return
+    }
     trap_stop(I64{4}, kind, message, left, right)
     if (kind == I64{3}) {
         trap_contract_stop(descriptor, message, locals)
@@ -1040,9 +1129,9 @@ trap_require_stop: fn(kind: I64, descriptor: I64, message: I64, left: I64, right
     // that re-raises this failure names where it stopped (trap_task_site_end).
     if trap_task_site_begin() {
         trap_context(trap_word(descriptor), trap_word(wrapping(descriptor + I64{8})), trap_line(trap_word(wrapping(descriptor + I64{16}))), trap_word(wrapping(descriptor + I64{24})), trap_word(wrapping(descriptor + I64{32})), trap_word(wrapping(descriptor + I64{40})), trap_word(wrapping(descriptor + I64{48})), trap_line(trap_word(wrapping(descriptor + I64{56}))), trap_line(trap_word(wrapping(descriptor + I64{64}))))
-        trap_task_site_end(trap_word(raw), trap_word(wrapping(raw + I64{8})))
+        trap_task_site_end(rt_text_data(raw), rt_text_len(raw))
     }
-    published: rt_task_panic_publish(trap_word(raw), trap_word(wrapping(raw + I64{8})), I64{0})
+    published: rt_task_panic_publish(rt_text_data(raw), rt_text_len(raw), I64{0})
     if (kind == I64{1}) { jet_rt_string_drop(raw) }
     if published {
         return
@@ -1064,11 +1153,35 @@ trap_require_stop: fn(kind: I64, descriptor: I64, message: I64, left: I64, right
     if (kind == I64{0}) { trap_detail(left) }
     if (kind == I64{1}) { trap_detail(message) }
     trap_locals(locals)
+    trap_backtrace(trap_word(wrapping(descriptor + I64{72})), trap_word(wrapping(descriptor + I64{80})))
     // An equality stop's message is its operands, never a joined reason.
     if (kind != I64{1}) {
-        trap_joined_site(trap_word(message), trap_word(wrapping(message + I64{8})))
+        trap_joined_site(rt_text_data(message), rt_text_len(message))
     }
     trap_footer(I64{0})
+}
+
+// Rich E3010 numeric/division-by-zero stop carrying the 11-word descriptor
+// (file, line, function, source line, 1-based column, caret width, and any
+// inlined callers at offsets 72..88).
+trap_numeric_descriptor_stop: fn(descriptor: I64, message: I64, locals: I64) {
+    data_value: rt_text_data(message)
+    length: rt_text_len(message)
+    trap_stop(I64{1}, data_value, length, I64{0}, I64{0})
+    if trap_task_site_begin() {
+        trap_context(trap_word(descriptor), trap_word(wrapping(descriptor + I64{8})), trap_line(trap_word(wrapping(descriptor + I64{16}))), trap_word(wrapping(descriptor + I64{24})), trap_word(wrapping(descriptor + I64{32})), trap_word(wrapping(descriptor + I64{40})), trap_word(wrapping(descriptor + I64{48})), trap_line(trap_word(wrapping(descriptor + I64{56}))), trap_line(trap_word(wrapping(descriptor + I64{64}))))
+        trap_task_site_end(data_value, length)
+    }
+    if rt_task_panic_publish(data_value, length, I64{1}) {
+        return
+    }
+    production_receipt_write(I64{1}, trap_word(descriptor), trap_word(wrapping(descriptor + I64{8})), trap_line(trap_word(wrapping(descriptor + I64{16}))), trap_word(wrapping(descriptor + I64{24})), trap_word(wrapping(descriptor + I64{32})))
+    trap_header(I64{1})
+    trap_write(data_value, length)
+    trap_msg_message_end()
+    trap_descriptor_context(descriptor, locals)
+    trap_backtrace(trap_word(wrapping(descriptor + I64{72})), trap_word(wrapping(descriptor + I64{80})))
+    trap_footer(I64{1})
 }
 
 // A require-style stop's location (IR ir_stop's 88-byte descriptor) and its
@@ -1085,7 +1198,7 @@ trap_detail: fn(detail: I64) {
     if (detail == I64{0} || fault_frames_off()) {
         return
     }
-    if (trap_word(wrapping(detail + I64{8})) > I64{0}) {
+    if (rt_text_len(detail) > I64{0}) {
         trap_write_handle(detail)
     }
 }
@@ -1096,7 +1209,7 @@ trap_locals: fn(locals: I64) {
     if (locals == I64{0} || fault_frames_off()) {
         return
     }
-    if (trap_word(wrapping(locals + I64{8})) > I64{0}) {
+    if (rt_text_len(locals) > I64{0}) {
         trap_msg_locals()
         trap_write_handle(locals)
         trap_msg_newline()
@@ -1108,14 +1221,14 @@ trap_locals: fn(locals: I64) {
 // the row's Why quotes it. A task body publishes that message as a `panic`
 // does; an expectation frame records it under E3005.
 trap_contract_stop: fn(descriptor: I64, message: I64, locals: I64) {
-    data: trap_word(message)
-    length: trap_word(wrapping(message + I64{8}))
-    test_scope_record_raw_stop(TEST_SCOPE_E3005, I64{5}, data, length)
-    if rt_task_panic_publish_recorded(data, length) {
+    data_value: rt_text_data(message)
+    length: rt_text_len(message)
+    test_scope_record_raw_stop(TEST_SCOPE_E3005, I64{5}, data_value, length)
+    if rt_task_panic_publish_recorded(data_value, length) {
         return
     }
     trap_root_prepare()
-    jet_rt_stdout_flush()
+    host_stdout_drain()
     trap_msg_header_contract()
     trap_write_handle(message)
     trap_msg_newline()
@@ -1126,14 +1239,14 @@ trap_contract_stop: fn(descriptor: I64, message: I64, locals: I64) {
     trap_exit(EXIT_RUNTIME_PANIC)
 }
 
-trap_range_end: fn(start: I64, end: I64, exclusive: U8, len: I64) -> I64 Never! {
+trap_range_end: fn(start: I64, end: I64, exclusive: U8, len: I64) -> I64 {
     if (start < I64{0} || end < I64{0} || start > end) { return I64{-1} }
     if (exclusive != U8{0}) {
-        if end <= len -> return end
+        if end <= len { return end }
         return I64{-1}
     }
     // end < len proves end + 1 cannot overflow, even at I64.MAX.
-    if end < len -> return end + I64{1}
+    if end < len { return end + I64{1} }
     I64{-1}
 }
 
@@ -1141,7 +1254,7 @@ trap_range_stop: fn(view: Bool, start: I64, end: I64, exclusive: U8, len: I64, f
     // The report's message, less its closing backtick, for served code.
     reason: jet_rt_string_builder_new()
     trap_build_msg_range_head(reason)
-    if view -> trap_build_msg_range_view(reason) else -> trap_build_msg_range_slice(reason)
+    if view { trap_build_msg_range_view(reason) } else { trap_build_msg_range_slice(reason) }
     rt_text_push_word(reason, I64{32}, I64{1})
     rt_text_push_number(reason, len)
     trap_build_msg_range_items(reason)
@@ -1154,10 +1267,16 @@ trap_range_stop: fn(view: Bool, start: I64, end: I64, exclusive: U8, len: I64, f
     }
     rt_text_push_word(reason, I64{41}, I64{1})
     trap_stop(I64{1}, rt_text_data(reason), rt_text_len(reason), I64{0}, I64{0})
+    // A task carries the raw reason, as a list bounds stop's does; its
+    // frames then leave by their stop edges (JetIR ir_stop_return).
+    if rt_task_panic_publish(rt_text_data(reason), rt_text_len(reason), I64{0}) {
+        jet_rt_string_drop(reason)
+        return
+    }
     jet_rt_string_drop(reason)
     trap_header(I64{0})
     trap_msg_range_head()
-    if view -> trap_msg_range_view() else -> trap_msg_range_slice()
+    if view { trap_msg_range_view() } else { trap_msg_range_slice() }
     trap_msg_space()
     trap_number(len)
     trap_msg_range_items()
@@ -1185,7 +1304,7 @@ trap_range_stop: fn(view: Bool, start: I64, end: I64, exclusive: U8, len: I64, f
     I64{0}
 }
 
-trap_debug_escaped: fn(code: I64) -> Bool Never! {
+trap_debug_escaped: fn(code: I64) -> Bool {
     ranges: TRAP_DEBUG_RANGES
     ^low: I64{0}
     ^high: TRAP_DEBUG_RANGE_COUNT
@@ -1226,7 +1345,7 @@ trap_scalar: fn(address: I64) -> TrapScalar {
 
 // NUL uses the generic \u{0} escape, CR uses \r, and
 // printable braces are copied unchanged so the result lexes to equal text.
-trap_debug_short: fn(code: I64) -> I64 Never! {
+trap_debug_short: fn(code: I64) -> I64 {
     if (code == I64{9}) { return I64{116} }
     if (code == I64{10}) { return I64{110} }
     if (code == I64{13}) { return I64{114} }
@@ -1236,7 +1355,12 @@ trap_debug_short: fn(code: I64) -> I64 Never! {
 
 // Jet text quoting shares the exact debug escaper, except NUL is \u{0} here
 // rather than \0. One table, decoder and escape loop.
-#Export(c) jet_rt_require_debug_string: fn(value: I64) -> I64 {
+#Export(c) jet_rt_require_debug_string_into: fn(out: I64, value: I64) {
+    jet_rt_string_builder_finish_into(out, rt_require_debug_string(value))
+}
+
+// jet_rt_require_debug_string_into's text as a fresh handle.
+rt_require_debug_string: fn(value: I64) -> I64 {
     capacity: rt_text_len(value) * I64{10} + I64{2}
     result: rt_text_builder_with_capacity(capacity)
     rt_text_push_debug_str(result, value, false)

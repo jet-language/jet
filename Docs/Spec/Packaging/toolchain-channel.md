@@ -2,7 +2,7 @@
 
 This page defines the static toolchain channel consumed by `jet self update`.
 The executable contract is the
-[`toolchain-channel-v1` schema](../../Site/Dist/dl/toolchain-channel-v1.schema.json),
+[`toolchain-channel-v1` schema](../../Site/Static/dl/toolchain-channel-v1.schema.json),
 the verifier is in
 [`Jetpack/Recipe/Source/Toolchain/`](../../../Jetpack/Recipe/Source/Toolchain/), and the
 staging and update checks are
@@ -126,7 +126,7 @@ and the explicit local-only override:
 
 ```sh
 jet self update \
-  --endpoint file:///absolute/path/to/Docs/Site/Dist/dl/fixtures/unsigned \
+  --endpoint file:///absolute/path/to/Docs/Site/Static/dl/fixtures/unsigned \
   --channel stable \
   --platform x86_64-unknown-linux-gnu \
   --allow-unofficial \

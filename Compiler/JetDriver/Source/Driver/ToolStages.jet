@@ -11,6 +11,9 @@
 // moment it reaches (jet_driver_moment_plan).
 use {
     jet_foundation.[
+        NameTable,
+        ast_name_text,
+
         COMPILER_EVENTS,
         COMPILER_EVENT_PAYLOADS,
         CompilerEventRecord,
@@ -68,13 +71,13 @@ JetDriverToolStageItem: struct {
 // first: a capitalized marker path (so not `#run { … }`), a package's or the
 // prelude's (`#SQL(User) { … }`), directly followed by its arguments, if any,
 // and `{`.
-jet_driver_tool_stage_blocks: fn(source: String) -> [JetDriverToolStageBlock] Never! {
+jet_driver_tool_stage_blocks: fn(source: String) -> [JetDriverToolStageBlock] {
     lexed: lex(source.bytes())
     tokens: lexed.tokens
     ^blocks: [JetDriverToolStageBlock]{}
     loop index in 0..<tokens.len() {
         if tokens[index].kind != TOKEN_HASH || index + 1 >= tokens.len() || tokens[index + 1].kind != TOKEN_IDENT {
-            next
+            skip
         }
         ^path: token_text(lexed.tables, tokens[index + 1])
         ^cursor: index + 2
@@ -85,18 +88,18 @@ jet_driver_tool_stage_blocks: fn(source: String) -> [JetDriverToolStageBlock] Ne
         if cursor < tokens.len() && tokens[cursor].kind == TOKEN_LPAREN {
             ^depth: 0
             loop cursor < tokens.len() {
-                if tokens[cursor].kind == TOKEN_LPAREN -> depth += 1
-                if tokens[cursor].kind == TOKEN_RPAREN -> depth -= 1
+                if tokens[cursor].kind == TOKEN_LPAREN { depth += 1 }
+                if tokens[cursor].kind == TOKEN_RPAREN { depth -= 1 }
                 cursor += 1
-                if depth == 0 -> break
+                if depth == 0 { break }
             }
         }
-        if cursor >= tokens.len() || tokens[cursor].kind != TOKEN_LBRACE -> next
+        if cursor >= tokens.len() || tokens[cursor].kind != TOKEN_LBRACE { skip }
         open: tokens[cursor].span.end
         ^depth: 0
         ^close: -1
         loop cursor < tokens.len() && tokens[cursor].kind != TOKEN_EOF {
-            if tokens[cursor].kind == TOKEN_LBRACE -> depth += 1
+            if tokens[cursor].kind == TOKEN_LBRACE { depth += 1 }
             if tokens[cursor].kind == TOKEN_RBRACE {
                 depth -= 1
                 if depth == 0 {
@@ -106,10 +109,10 @@ jet_driver_tool_stage_blocks: fn(source: String) -> [JetDriverToolStageBlock] Ne
             }
             cursor += 1
         }
-        if close < open -> next
+        if close < open { skip }
         segments: path.split(".").to_list()
         last: segments[segments.len() - 1].bytes()
-        if last[0] < (U8{65}) || last[0] > (U8{90}) -> next
+        if last[0] < (U8{65}) || last[0] > (U8{90}) { skip }
         blocks.push(JetDriverToolStageBlock{marker: path, body: Span{start: open, end: close}})
     }
     blocks
@@ -120,18 +123,18 @@ jet_driver_tool_stage_blocks: fn(source: String) -> [JetDriverToolStageBlock] Ne
 // from a parse of each source that spells `#On`, with no check. The plan
 // calls only those hooks, so a document whose blocks reach none of these
 // markers (jet_driver_tool_stage_hooked) needs no compile for the stage.
-jet_driver_tool_stage_snapshot_markers: fn(snapshot: JetDriverAuthorizedSourceSnapshot, stage: String) -> [String] Never! {
+jet_driver_tool_stage_snapshot_markers: fn(snapshot: JetDriverAuthorizedSourceSnapshot, stage: String) -> [String] {
     ^markers: [String]{}
     loop root in snapshot.roots {
         loop file in root.files {
             if !file.relative_path.ends_with(".jet") || !jet_driver_tool_stage_spells_on(file.source) {
-                next
+                skip
             }
             parsed: parse_source(file.source.bytes())
             loop item in parsed.program.items {
                 if item == .Func(func) {
                     loop marker in func.markers {
-                        hook: stage_hook(marker) ?? next
+                        hook: stage_hook(parsed.names, parsed.program.tables, parsed.program.tables, marker) ?? skip
                         if hook.stage == stage && !markers.contains(hook.marker) {
                             markers.push(hook.marker)
                         }
@@ -146,21 +149,21 @@ jet_driver_tool_stage_snapshot_markers: fn(snapshot: JetDriverAuthorizedSourceSn
 // Whether `source` may hold an `#On` marker: a `#`, any blank, then the word
 // `On`. Text that only mentions one (a comment, a string) passes too, and
 // its parse finds no hook.
-jet_driver_tool_stage_spells_on: fn(source: String) -> Bool Never! {
+jet_driver_tool_stage_spells_on: fn(source: String) -> Bool {
     bytes: source.bytes()
     loop at in 0..<bytes.len() {
-        if bytes[at] != (U8{35}) -> next
+        if bytes[at] != (U8{35}) { skip }
         ^cursor: at + 1
         loop cursor < bytes.len() && (bytes[cursor] == (U8{32}) || bytes[cursor] == (U8{9}) || bytes[cursor] == (U8{10}) || bytes[cursor] == (U8{13})) {
             cursor += 1
         }
         if cursor + 1 >= bytes.len() || bytes[cursor] != (U8{79}) || bytes[cursor + 1] != (U8{110}) {
-            next
+            skip
         }
-        if cursor + 2 == bytes.len() -> return true
+        if cursor + 2 == bytes.len() { return true }
         after: bytes[cursor + 2]
         word: (after >= (U8{48}) && after <= (U8{57})) || (after >= (U8{65}) && after <= (U8{90})) || (after >= (U8{97}) && after <= (U8{122})) || after == (U8{95})
-        if !word -> return true
+        if !word { return true }
     }
     false
 }
@@ -168,7 +171,7 @@ jet_driver_tool_stage_spells_on: fn(source: String) -> Bool Never! {
 // Whether one of `blocks` may reach a hook of one of `markers`: the last
 // segments of their markers agree, as jet_driver_tool_stage_reaches needs
 // before it asks about the import.
-jet_driver_tool_stage_hooked: fn(blocks: [JetDriverToolStageBlock], markers: [String]) -> Bool Never! {
+jet_driver_tool_stage_hooked: fn(blocks: [JetDriverToolStageBlock], markers: [String]) -> Bool {
     loop block in blocks {
         loop marker in markers {
             if jet_driver_tool_stage_leaf(block.marker) == jet_driver_tool_stage_leaf(marker) {
@@ -180,13 +183,13 @@ jet_driver_tool_stage_hooked: fn(blocks: [JetDriverToolStageBlock], markers: [St
 }
 
 // The last segment of a marker path (`Query` of `Tools.Query`).
-jet_driver_tool_stage_leaf: fn(path: String) -> String Never! { path.rpartition(".").tail }
+jet_driver_tool_stage_leaf: fn(path: String) -> String { path.rpartition(".").tail }
 
 // The calls `stage` makes on the document `modules[document]`: each hook of
 // the stage that a module the document imports declares, on each block of
 // its marker, in hook then block order; only on the block holding byte `at`
 // when one is given. The program imports each hook module once.
-jet_driver_tool_stage_plan: fn(modules: [JetDriverDocModule], document: Int, stage: String, at: Int{-1}) -> JetDriverToolStagePlan Never! {
+jet_driver_tool_stage_plan: fn(modules: [JetDriverDocModule], document: Int, stage: String, at: Int{-1}) -> JetDriverToolStagePlan {
     ^bodies: [Span]{}
     if document < 0 || document >= modules.len() {
         return JetDriverToolStagePlan{bodies: bodies, program: ""}
@@ -198,18 +201,18 @@ jet_driver_tool_stage_plan: fn(modules: [JetDriverDocModule], document: Int, sta
     ^uses: [String]{"jet_tool_stage_compiler: core.compiler"}
     ^values: [String]{}
     loop (index, module_ref) in modules {
-        if index == document || blocks.len() == 0 -> next
-        imported: jet_driver_tool_stage_import(imports, module_ref.module_name) ?? next
+        if index == document || blocks.len() == 0 { skip }
+        imported: jet_driver_tool_stage_import(modules[document].ast_names, imports, module_ref.module_name) ?? skip
         ^slot: -1
         loop item in module_ref.items {
             if item == .Func(func) {
                 loop marker in func.markers {
-                    hook: stage_hook(marker) ?? next
-                    if hook.stage != stage -> next
+                    hook: stage_hook(module_ref.ast_names, module_ref.tables, module_ref.tables, marker) ?? skip
+                    if hook.stage != stage { skip }
                     loop block in blocks {
-                        if at >= 0 && (at < block.body.start || at > block.body.end) -> next
-                        if !jet_driver_tool_stage_reaches(block.marker, hook.marker, imports[imported].alias) {
-                            next
+                        if at >= 0 && (at < block.body.start || at > block.body.end) { skip }
+                        if !jet_driver_tool_stage_reaches(block.marker, hook.marker, ast_name_text(modules[document].ast_names, imports[imported].alias)) {
+                            skip
                         }
                         if slot < 0 {
                             slot = uses.len() - 1
@@ -218,20 +221,20 @@ jet_driver_tool_stage_plan: fn(modules: [JetDriverDocModule], document: Int, sta
                         start: jet_driver_tool_stage_position(bytes, block.body.start)
                         text: jet_config_string_escape(foundation_byte_text(bytes, block.body.start, block.body.end))
                         argument: "jet_tool_stage_compiler.MarkerBlock{{marker: \"{jet_config_string_escape(block.marker)}\", text: \"{text}\", line: {start.line}, column: {start.column}}}"
-                        values.push("\n{JET_DRIVER_TOOL_STAGE_VALUE}_{bodies.len()}: #run {{ jet_tool_stage_{slot}.{func.name}({argument}) }}\n")
+                        values.push("\n{JET_DRIVER_TOOL_STAGE_VALUE}_{bodies.len()}: #run {{ jet_tool_stage_{slot}.{ast_name_text(module_ref.ast_names, func.name)}({argument}) }}\n")
                         bodies.push(block.body)
                     }
                 }
             }
         }
     }
-    if bodies.len() == 0 -> return JetDriverToolStagePlan{bodies: bodies, program: ""}
+    if bodies.len() == 0 { return JetDriverToolStagePlan{bodies: bodies, program: ""} }
     JetDriverToolStagePlan{bodies: bodies, program: "{jet_driver_tool_stage_uses(uses)}{values.join("")}"}
 }
 
 // A stage program's `use` block, one import per row (`alias: module`).
-jet_driver_tool_stage_uses: fn(rows: [String]) -> String Never! {
-    lines: loop row in rows -> "    {row}\n"
+jet_driver_tool_stage_uses: fn(rows: [String]) -> String {
+    lines: [loop row in rows { "    {row}\n" }]
     "use {{\n{lines.join("")}}}\n"
 }
 
@@ -241,7 +244,7 @@ JetDriverToolStagePosition: struct {
     column: Int,
 }
 
-jet_driver_tool_stage_position: fn(bytes: [U8], offset: Int) -> JetDriverToolStagePosition Never! {
+jet_driver_tool_stage_position: fn(bytes: [U8], offset: Int) -> JetDriverToolStagePosition {
     ^line: 1
     ^column: 1
     loop at in 0..<offset {
@@ -258,15 +261,15 @@ jet_driver_tool_stage_position: fn(bytes: [U8], offset: Int) -> JetDriverToolSta
 
 // The document's import that reaches the package of the module
 // `module_name`, by its index in `imports`.
-jet_driver_tool_stage_import: fn(imports: [ImportDecl], module_name: String) -> Int? Never! {
+jet_driver_tool_stage_import: fn(ast_names: NameTable, imports: [ImportDecl], module_name: String) -> Int? {
     package: module_name.partition(".").head
     loop (index, declaration) in imports {
         imported: if declaration.kind == {
-            .Module(name, _) -> name
-            .Unqualified(module_alias, _, _, _, _) -> module_alias
+            .Module(name, _) -> ast_name_text(ast_names, name)
+            .Unqualified(module_alias, _, _, _, _) -> ast_name_text(ast_names, module_alias)
             .File(_, _) -> ""
         }
-        if imported != "" && imported.partition(".").head == package -> return Val(index)
+        if imported != "" && imported.partition(".").head == package { return Val(index) }
     }
     None
 }
@@ -274,21 +277,21 @@ jet_driver_tool_stage_import: fn(imports: [ImportDecl], module_name: String) -> 
 // Whether a block written `#written` is a block of the hook's `marker` from the
 // package the document imports as `alias`: the last segments agree, and a
 // qualified block names that import.
-jet_driver_tool_stage_reaches: fn(written: String, marker: String, alias: String) -> Bool Never! {
-    if jet_driver_tool_stage_leaf(written) != jet_driver_tool_stage_leaf(marker) -> return false
+jet_driver_tool_stage_reaches: fn(written: String, marker: String, alias: String) -> Bool {
+    if jet_driver_tool_stage_leaf(written) != jet_driver_tool_stage_leaf(marker) { return false }
     segments: written.split(".").to_list()
     segments.len() == 1 || (segments.len() == 2 && segments[0] == sema_casing_marker_qualifier(alias))
 }
 
 // Each call's answer rows, read from the values of the program's compile, in
 // call order; a call with no readable value answers nothing.
-jet_driver_tool_stage_answers: fn(stage: String, bodies: [Span], values: ^^[SemaComptimeItemValue]) -> [[JetDriverToolStageItem]] Never! {
+jet_driver_tool_stage_answers: fn(stage: String, bodies: [Span], values: ^^[SemaComptimeItemValue]) -> [[JetDriverToolStageItem]] {
     ^answers: [[JetDriverToolStageItem]]{}
-    loop _ in bodies -> answers.push([JetDriverToolStageItem]{})
+    loop _ in bodies { answers.push([JetDriverToolStageItem]{}) }
     loop value in values.move() {
-        if value.kind != SemaComptimeItemKind.Constant -> next
+        if value.kind != SemaComptimeItemKind.Constant { skip }
         loop (index, body) in bodies {
-            if !symbol_key_names(value.key, "{JET_DRIVER_TOOL_STAGE_VALUE}_{index}") -> next
+            if !symbol_key_names(value.key, "{JET_DRIVER_TOOL_STAGE_VALUE}_{index}") { skip }
             answers[index] = jet_driver_tool_stage_rows(stage, body, value.value.move())
             break
         }
@@ -296,10 +299,10 @@ jet_driver_tool_stage_answers: fn(stage: String, bodies: [Span], values: ^^[Sema
     answers
 }
 
-jet_driver_tool_stage_rows: fn(stage: String, body: Span, value: ^^TComptimeValue) -> [JetDriverToolStageItem] Never! {
+jet_driver_tool_stage_rows: fn(stage: String, body: Span, value: ^^TComptimeValue) -> [JetDriverToolStageItem] {
     ^rows: [JetDriverToolStageItem]{}
     if stage == TOOL_STAGE_FMT_BLOCK {
-        if jet_driver_tool_stage_text(value.move()) == .Val(text) {
+        if jet_driver_tool_stage_text(^^value) == .Val(text) {
             rows.push(JetDriverToolStageItem{at: body.start, length: body.end - body.start, label: text})
         }
         return rows
@@ -307,7 +310,7 @@ jet_driver_tool_stage_rows: fn(stage: String, body: Span, value: ^^TComptimeValu
     if value.move() == .List(elements) {
         loop element in elements.move() {
             if element.move() == .Struct(_, fields) {
-                if jet_driver_tool_stage_row(stage, body, fields.move()) == .Val(row) {
+                if jet_driver_tool_stage_row(stage, body, ^^fields) == .Val(row) {
                     rows.push(row)
                 }
             }
@@ -318,28 +321,28 @@ jet_driver_tool_stage_rows: fn(stage: String, body: Span, value: ^^TComptimeValu
 
 // One element of a list answer as a row, None when it is malformed or out of
 // its block.
-jet_driver_tool_stage_row: fn(stage: String, body: Span, fields: ^^[TComptimeField]) -> JetDriverToolStageItem? Never! {
+jet_driver_tool_stage_row: fn(stage: String, body: Span, fields: ^^[TComptimeField]) -> JetDriverToolStageItem? {
     ^row: JetDriverToolStageItem{at: 0, length: 0, label: ""}
     ^labeled: false
     ^kinded: false
     loop field in fields.move() {
         if field.name == "at" || field.name == "length" {
             if field.value == .Int(number) {
-                if field.name == "at" -> row.at = number else -> row.length = number
+                if field.name == "at" { row.at = number } else { row.length = number }
             }
-            next
+            skip
         }
         if field.name == "label" {
-            row.label = jet_driver_tool_stage_text(field.value.move()) ?? next
+            row.label = jet_driver_tool_stage_text(field.value.move()) ?? skip
             labeled = true
         } else if field.name == "detail" {
-            row.detail = jet_driver_tool_stage_text(field.value.move()) ?? next
+            row.detail = jet_driver_tool_stage_text(field.value.move()) ?? skip
         } else if field.name == "kind" {
-            row.kind = jet_driver_tool_stage_text(field.value.move()) ?? next
+            row.kind = jet_driver_tool_stage_text(field.value.move()) ?? skip
             kinded = true
         }
     }
-    if row.at < 0 || row.length < 0 || row.at + row.length > body.end - body.start -> return None
+    if row.at < 0 || row.length < 0 || row.at + row.length > body.end - body.start { return None }
     if stage == TOOL_STAGE_LSP_COMPLETION && labeled {
         row.at = body.start
         row.length = 0
@@ -358,12 +361,12 @@ jet_driver_tool_stage_row: fn(stage: String, body: Span, fields: ^^[TComptimeFie
 }
 
 // A String value, or the String an optional holds.
-jet_driver_tool_stage_text: fn(value: ^^TComptimeValue) -> String? Never! {
+jet_driver_tool_stage_text: fn(value: ^^TComptimeValue) -> String? {
     if value == .Present(_) {
-        if value.move() == .Present(inner) -> return jet_driver_tool_stage_text(inner.move())
+        if value.move() == .Present(inner) { return jet_driver_tool_stage_text(^^inner) }
         return None
     }
-    if value.move() == .String(text) -> return Val(text)
+    if value.move() == .String(text) { return Val(text) }
     None
 }
 
@@ -399,20 +402,20 @@ JetDriverBuildAction: struct {
 // moment `moment` (`build.link`): its module's file (`tools.jet`;
 // `lib/tools.jet` for `lib.tools`) marks the function `#On(<moment>)`. Read
 // from a parse, with no check; the program that calls the hook checks it.
-jet_driver_link_stage_declared: fn(snapshot: JetDriverAuthorizedSourceSnapshot, hook: String, moment: String) -> Bool Never! {
+jet_driver_link_stage_declared: fn(snapshot: JetDriverAuthorizedSourceSnapshot, hook: String, moment: String) -> Bool {
     path: hook.rpartition(".")
     file_path: "{path.head.replace(".", "/")}.jet"
     loop root in snapshot.roots {
         loop file in root.files {
             if file.relative_path != file_path && !file.relative_path.ends_with("/{file_path}") {
-                next
+                skip
             }
             parsed: parse_source(file.source.bytes())
             loop item in parsed.program.items {
-                if item == .Func(func) && func.name == path.tail {
+                if item == .Func(func) && ast_name_text(parsed.names, func.name) == path.tail {
                     loop marker in func.markers {
-                        stage: stage_hook(marker) ?? next
-                        if stage.stage == moment -> return true
+                        stage: stage_hook(parsed.names, parsed.program.tables, parsed.program.tables, marker) ?? skip
+                        if stage.stage == moment { return true }
                     }
                 }
             }
@@ -424,13 +427,13 @@ jet_driver_link_stage_declared: fn(snapshot: JetDriverAuthorizedSourceSnapshot, 
 // The program that calls the link hook `hook` (a module path and a function
 // name joined by `.`, `tools.relink`) on `inputs`, as a tool stage's program
 // calls its hooks: its `{JET_DRIVER_LINK_STAGE_VALUE}` is the hook's answer.
-jet_driver_link_stage_program: fn(hook: String, inputs: JetDriverLinkInputs) -> String Never! {
+jet_driver_link_stage_program: fn(hook: String, inputs: JetDriverLinkInputs) -> String {
     // Jet's own link reads the objects, then the libraries.
     ^linked: [TComptimeValue]{}
-    loop object in inputs.objects -> linked.push(TComptimeValue.String{value: object})
-    loop library in inputs.libraries -> linked.push(TComptimeValue.String{value: library})
-    default: compiler_event_payload("BuildAction", [TComptimeValue]{TComptimeValue.String{value: "link"}, jet_driver_moment_strings([String]{}), TComptimeValue.List{values: linked}, jet_driver_moment_strings([String]{inputs.output}), TComptimeValue.List{values: [TComptimeValue]{}}})
-    payload: compiler_event_payload("LinkInputs", [TComptimeValue]{jet_driver_moment_strings(inputs.objects), jet_driver_moment_strings(inputs.libraries), jet_driver_moment_strings(inputs.args), TComptimeValue.String{value: inputs.output_name}, TComptimeValue.String{value: inputs.output}, default.move()})
+    loop object in inputs.objects { linked.push(TComptimeValue.String{value: object.copy()}) }
+    loop library in inputs.libraries { linked.push(TComptimeValue.String{value: library.copy()}) }
+    default: compiler_event_payload("BuildAction", [TComptimeValue]{TComptimeValue.String{value: "link"}, jet_driver_moment_strings([String]{}), TComptimeValue.List{values: linked}, jet_driver_moment_strings([String]{inputs.output.copy()}), TComptimeValue.List{values: [TComptimeValue]{}}})
+    payload: compiler_event_payload("LinkInputs", [TComptimeValue]{jet_driver_moment_strings(inputs.objects), jet_driver_moment_strings(inputs.libraries), jet_driver_moment_strings(inputs.args), TComptimeValue.String{value: inputs.output_name.copy()}, TComptimeValue.String{value: inputs.output.copy()}, default.move()})
     jet_driver_link_stage_call(hook, jet_driver_moment_payload_source(payload, "LinkInputs"))
 }
 
@@ -438,15 +441,15 @@ jet_driver_link_stage_program: fn(hook: String, inputs: JetDriverLinkInputs) -> 
 // file at `path` the build made for the output `output_name`: its
 // core.compiler `Artifact`, whose `next` is the path the hook's step writes
 // the next file to. Each path is relative to the package root.
-jet_driver_post_link_stage_program: fn(hook: String, output_name: String, path: String, next: String) -> String Never! {
-    payload: compiler_event_payload("Artifact", [TComptimeValue]{TComptimeValue.String{value: output_name}, TComptimeValue.String{value: path}, TComptimeValue.String{value: next}})
+jet_driver_post_link_stage_program: fn(hook: String, output_name: String, path: String, next: String) -> String {
+    payload: compiler_event_payload("Artifact", [TComptimeValue]{TComptimeValue.String{value: output_name.copy()}, TComptimeValue.String{value: path.copy()}, TComptimeValue.String{value: next.copy()}})
     jet_driver_link_stage_call(hook, jet_driver_moment_payload_source(payload, "Artifact"))
 }
 
 // The program whose `{JET_DRIVER_LINK_STAGE_VALUE}` is the answer of the
 // hook `hook` called on `given`, a payload expression
 // (jet_driver_moment_payload_source).
-jet_driver_link_stage_call: fn(hook: String, given: String) -> String Never! {
+jet_driver_link_stage_call: fn(hook: String, given: String) -> String {
     path: hook.rpartition(".")
     ^uses: jet_driver_moment_uses()
     uses.push("jet_moment_hook_0: {path.head}")
@@ -455,28 +458,28 @@ jet_driver_link_stage_call: fn(hook: String, given: String) -> String Never! {
 
 // The imports every hook program's payloads name: core.build, core.compiler
 // and core.compiler.lang, under the aliases jet_driver_moment_type spells.
-jet_driver_moment_uses: fn() -> [String] Never! {
+jet_driver_moment_uses: fn() -> [String] {
     [String]{"jet_moment_build: core.build", "jet_moment_compiler: core.compiler", "jet_moment_lang: core.compiler.lang"}
 }
 
 // `values` as a payload's `[String]`.
-jet_driver_moment_strings: fn(values: [String]) -> TComptimeValue Never! {
+jet_driver_moment_strings: fn(values: [String]) -> TComptimeValue {
     ^items: [TComptimeValue]{}
-    loop value in values -> items.push(TComptimeValue.String{value: value})
+    loop value in values { items.push(TComptimeValue.String{value: value.copy()}) }
     TComptimeValue.List{values: items}
 }
 
 // The Jet spelling, in a hook program, of the payload row type `ty`
 // (COMPILER_EVENT_PAYLOADS): a scalar as itself, an `Effect` as
 // core.compiler.lang's, and a payload struct as its home module's.
-jet_driver_moment_type: fn(ty: String) -> String Never! {
+jet_driver_moment_type: fn(ty: String) -> String {
     if ty == {
         "String" | "Int" | "Bool" -> return "{ty}"
         "Effect" -> return "jet_moment_lang.Effect"
         else -> {}
     }
     loop row in COMPILER_EVENT_PAYLOADS {
-        if row.name == ty && row.home == "core.build" -> return "jet_moment_build.{ty}"
+        if row.name == ty && row.home == "core.build" { return "jet_moment_build.{ty}" }
     }
     "jet_moment_compiler.{ty}"
 }
@@ -486,24 +489,24 @@ jet_driver_moment_type: fn(ty: String) -> String Never! {
 // variant and a payload struct as its literal, each field by its row's
 // type. A payload holds nothing else; anything else is the empty text,
 // which the program's check refuses.
-jet_driver_moment_payload_source: fn(value: TComptimeValue, ty: String) -> String Never! {
+jet_driver_moment_payload_source: fn(value: TComptimeValue, ty: String) -> String {
     if ty.starts_with("[") && ty.ends_with("]") {
         item: ty.removeprefix("[").removesuffix("]")
         ^items: [String]{}
         if value == .List(values) {
-            loop each in values -> items.push(jet_driver_moment_payload_source(each, item))
+            loop each in values { items.push(jet_driver_moment_payload_source(each, item)) }
         }
         return "[{jet_driver_moment_type(item)}]{{{items.join(", ")}}}"
     }
     if value == {
         .String(text) -> "\"{jet_config_string_escape(text)}\""
         .Int(number) -> "{number}"
-        .Bool(flag) -> if flag -> "true" else -> "false"
+        .Bool(flag) -> if flag { "true" } else { "false" }
         .Enum(_, variant, _) -> "{jet_driver_moment_type(ty)}.{variant}"
         .Struct(_, fields) -> {
             ^members: [String]{}
             loop row in COMPILER_EVENT_PAYLOADS {
-                if row.name != ty -> next
+                if row.name != ty { skip }
                 loop (index, field) in row.fields {
                     if index < fields.len() {
                         members.push("{field.name}: {jet_driver_moment_payload_source(fields[index].value, field.ty)}")
@@ -543,21 +546,21 @@ JetDriverMomentPlan: struct {
 // hook's file is found (jet_driver_link_stage_declared). Read from a parse
 // of each source that spells `#On`, with no check; the program that calls
 // the hooks checks them.
-jet_driver_moment_hooks: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [JetDriverMomentHook] Never! {
+jet_driver_moment_hooks: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [JetDriverMomentHook] {
     ^hooks: [JetDriverMomentHook]{}
-    if snapshot.roots.len() == 0 -> return hooks
+    if snapshot.roots.len() == 0 { return hooks }
     loop file in snapshot.roots[0].files {
         if !file.relative_path.ends_with(".jet") || !jet_driver_tool_stage_spells_on(file.source) {
-            next
+            skip
         }
         home: file.relative_path.removesuffix(".jet").replace("/", ".")
         parsed: parse_source(file.source.bytes())
         loop item in parsed.program.items {
             if item == .Func(func) {
                 loop marker in func.markers {
-                    hook: stage_hook(marker) ?? next
+                    hook: stage_hook(parsed.names, parsed.program.tables, parsed.program.tables, marker) ?? skip
                     if hook.marker == "" && jet_driver_moment_told(hook.stage) {
-                        hooks.push(JetDriverMomentHook{moment: hook.stage, hook: "{home}.{func.name}"})
+                        hooks.push(JetDriverMomentHook{moment: hook.stage, hook: "{home}.{ast_name_text(parsed.names, func.name)}"})
                     }
                 }
             }
@@ -567,9 +570,9 @@ jet_driver_moment_hooks: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [Jet
 }
 
 // Whether `moment` is a row of COMPILER_EVENTS whose hook answers nothing.
-jet_driver_moment_told: fn(moment: String) -> Bool Never! {
+jet_driver_moment_told: fn(moment: String) -> Bool {
     loop row in COMPILER_EVENTS {
-        if row.name == moment -> return row.answer == ""
+        if row.name == moment { return row.answer == "" }
     }
     false
 }
@@ -578,7 +581,7 @@ jet_driver_moment_told: fn(moment: String) -> Bool Never! {
 // moment names, in record then hook order, as a tool stage's program calls
 // its hooks; each hook module is imported once. No calls and no program when
 // no hook hooks a moment of `records`.
-jet_driver_moment_plan: fn(hooks: [JetDriverMomentHook], records: [CompilerEventRecord]) -> JetDriverMomentPlan Never! {
+jet_driver_moment_plan: fn(hooks: [JetDriverMomentHook], records: [CompilerEventRecord]) -> JetDriverMomentPlan {
     ^uses: jet_driver_moment_uses()
     ^modules: [String]{}
     ^calls: [Int]{}
@@ -586,11 +589,11 @@ jet_driver_moment_plan: fn(hooks: [JetDriverMomentHook], records: [CompilerEvent
     ^body: ""
     loop record in records {
         loop (index, hook) in hooks {
-            if hook.moment != record.name -> next
+            if hook.moment != record.name { skip }
             path: hook.hook.rpartition(".")
             ^slot: -1
             loop (at, imported) in modules {
-                if imported == path.head -> slot = at
+                if imported == path.head { slot = at }
             }
             if slot < 0 {
                 slot = modules.len()
@@ -602,18 +605,18 @@ jet_driver_moment_plan: fn(hooks: [JetDriverMomentHook], records: [CompilerEvent
             calls.push(index)
         }
     }
-    if calls.len() == 0 -> return JetDriverMomentPlan{calls: calls, starts: starts, program: ""}
+    if calls.len() == 0 { return JetDriverMomentPlan{calls: calls, starts: starts, program: ""} }
     head: jet_driver_tool_stage_uses(uses)
-    loop index in 0..<starts.len() -> starts[index] = starts[index] + head.count_bytes()
+    loop index in 0..<starts.len() { starts[index] = starts[index] + head.count_bytes() }
     JetDriverMomentPlan{calls: calls, starts: starts, program: "{head}{body}"}
 }
 
 // The `BuildAction` a link stage's program answered, read from the values of
 // its compile; None when it has none or it is malformed.
-jet_driver_link_stage_action: fn(values: ^^[SemaComptimeItemValue]) -> JetDriverBuildAction? Never! {
+jet_driver_link_stage_action: fn(values: ^^[SemaComptimeItemValue]) -> JetDriverBuildAction? {
     loop value in values.move() {
         if value.kind != SemaComptimeItemKind.Constant || !symbol_key_names(value.key, JET_DRIVER_LINK_STAGE_VALUE) {
-            next
+            skip
         }
         return jet_driver_build_action_of(value.value)
     }
@@ -622,17 +625,17 @@ jet_driver_link_stage_action: fn(values: ^^[SemaComptimeItemValue]) -> JetDriver
 
 // The `BuildAction` `value` holds; None when it is no such struct. Each
 // effect is read as its name.
-jet_driver_build_action_of: fn(value: TComptimeValue) -> JetDriverBuildAction? Never! {
-    fields: if value == .Struct(_, fields) -> fields else -> {
+jet_driver_build_action_of: fn(value: TComptimeValue) -> JetDriverBuildAction? {
+    fields: if value == .Struct(_, fields) { fields } else {
         return None
     }
     ^action: JetDriverBuildAction{name: "", run: [String]{}, inputs: [String]{}, outputs: [String]{}, allow: [String]{}}
     loop field in fields {
         if field.name == "name" {
-            if field.value == .String(text) -> action.name = text else -> return None
-            next
+            if field.value == .String(text) { action.name = text } else { return None }
+            skip
         }
-        items: if field.value == .List(items) -> items else -> {
+        items: if field.value == .List(items) { items } else {
             return None
         }
         ^words: [String]{}

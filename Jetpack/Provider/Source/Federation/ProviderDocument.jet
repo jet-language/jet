@@ -7,7 +7,7 @@
 // Normalize one provider-native metadata document into the shared fact
 // model. The report stays separate from `MetadataFacts`: unsupported or
 // ambiguous fields remain visible instead of becoming silent defaults.
-provider_normalize_document: fn(family: ProviderFamily, document: String) -> ProviderFactReport Never! {
+provider_normalize_document: fn(family: ProviderFamily, document: String) -> ProviderFactReport {
     native_format: provider_document_format(family, document)
     ^report: if family == {
         .Npm -> ProviderFactReport.npm_document(document)
@@ -35,18 +35,18 @@ provider_normalize_document: fn(family: ProviderFamily, document: String) -> Pro
         }
     }
     report.native_format = native_format
-    report.native_document = document
+    report.native_document = document.copy()
     report
 }
 
 // The native document's format label.
-provider_document_format: fn(family: ProviderFamily, document: String) -> String Never! {
+provider_document_format: fn(family: ProviderFamily, document: String) -> String {
     if family == {
         .Npm | .Vcpkg | .Homebrew | .JetRegistry | .Github | .Binary | .SwiftPM | .RubyGems | .Cpan | .Packagist -> "json"
-        .PyPI -> if provider_graph_json_parses(document) -> "json" else -> "python-metadata"
-        .NuGet -> if provider_graph_json_parses(document) -> "json" else -> "xml"
-        .Conan -> if provider_graph_json_parses(document) -> "json" else -> "conan"
-        .Nix -> if provider_graph_json_parses(document) -> "json" else -> "nix"
+        .PyPI -> if provider_graph_json_parses(document) { "json" } else { "python-metadata" }
+        .NuGet -> if provider_graph_json_parses(document) { "json" } else { "xml" }
+        .Conan -> if provider_graph_json_parses(document) { "json" } else { "conan" }
+        .Nix -> if provider_graph_json_parses(document) { "json" } else { "nix" }
         .Cargo -> "toml"
         .Maven -> "xml"
         .Cran -> "dcf"
@@ -56,7 +56,7 @@ provider_document_format: fn(family: ProviderFamily, document: String) -> String
 }
 
 // PyPI: a JSON API object, else Core Metadata text.
-provider_pypi_document: fn(document: String) -> ProviderFactReport Never! {
+provider_pypi_document: fn(document: String) -> ProviderFactReport {
     if provider_graph_json_root(document) == {
         .Val(object) -> ProviderFactReport.pypi_json_document(object)
         .None -> ProviderFactReport.pypi_metadata_document(document)
@@ -64,7 +64,7 @@ provider_pypi_document: fn(document: String) -> ProviderFactReport Never! {
 }
 
 // NuGet: a JSON lock or assets object, else XML.
-provider_nuget_document: fn(document: String) -> ProviderFactReport Never! {
+provider_nuget_document: fn(document: String) -> ProviderFactReport {
     if provider_graph_json_root(document) == {
         .Val(object) -> ProviderFactReport.nuget_json_document(object)
         .None -> ProviderFactReport.nuget_xml_document(document)
@@ -72,7 +72,7 @@ provider_nuget_document: fn(document: String) -> ProviderFactReport Never! {
 }
 
 // Conan: a JSON record or graph lock, else recipe text.
-provider_conan_document: fn(document: String) -> ProviderFactReport Never! {
+provider_conan_document: fn(document: String) -> ProviderFactReport {
     if provider_graph_json_root(document) == {
         .Val(object) -> ProviderFactReport.conan_json_document(object)
         .None -> ProviderFactReport.conan_recipe_document(document)
@@ -82,7 +82,7 @@ provider_conan_document: fn(document: String) -> ProviderFactReport Never! {
 impl MetadataFacts {
     // Name, version, license, dependencies, scripts, and bins from a
     // package.json.
-    from_npm: fn(package_json: String) -> MetadataFacts Never! {
+    from_npm: fn(package_json: String) -> MetadataFacts {
         object: provider_graph_json_root(package_json) ?? [String:Dyn]{}
         ^facts: MetadataFacts.empty(ProviderFamily.Npm, pkg_json_text(object.get("name") ?? Dyn.Null) ?? "")
         facts.version = pkg_json_text(object.get("version") ?? Dyn.Null) ?? ""
@@ -105,7 +105,7 @@ impl MetadataFacts {
 }
 
 impl ProviderFactReport {
-    is_lossless: fn(self) -> Bool Never! {
+    is_lossless: fn(self) -> Bool {
         self.losses.len() == 0 && self.conflicts.len() == 0 && self.shared_facts().is_lossless()
     }
 
@@ -139,11 +139,11 @@ impl ProviderFactReport {
     // Lower the report into the shared carrier for `reference`. The native
     // document stays byte-for-byte on the carrier; the typed projection is
     // additive.
-    shared_facts_for: fn(self, reference: String) -> ProviderFacts Never! {
+    shared_facts_for: fn(self, reference: String) -> ProviderFacts {
         ^shared: ProviderFacts.for_reference(self.facts.family.label(), reference)
         shared.set_resolved_source(self.facts.source_identity)
         shared.set_native_document(self.native_format, self.native_document)
-        provider_add_metadata_facts(shared, self.facts)
+        provider_add_metadata_facts(^shared, self.facts)
         identity: self.facts.identity_selector()
         if !shared.selector.is_exact() && identity.value != "" {
             shared.set_resolved_selector("#{identity.key}={identity.value}", "provider.metadata")
@@ -168,14 +168,14 @@ impl ProviderFactReport {
     }
 
     // The carrier for the report's own exact reference.
-    shared_facts: fn(self) -> ProviderFacts Never! {
+    shared_facts: fn(self) -> ProviderFacts {
         identity: self.facts.identity_selector()
         label: self.facts.family.label()
-        reference: if identity.value == "" -> "{self.facts.name}@{label}" else -> "{self.facts.name}@{label}#{identity.key}={identity.value}"
+        reference: if identity.value == "" { "{self.facts.name}@{label}" } else { "{self.facts.name}@{label}#{identity.key}={identity.value}" }
         self.shared_facts_for(reference)
     }
 
-    export_json: fn(self) -> String Never! { self.shared_facts().to_json() }
+    export_json: fn(self) -> String { self.shared_facts().to_json() }
 
     // A semantic-lock record carrying the shared carrier; a lossy report is
     // refused before it can enter the lock.
@@ -194,15 +194,15 @@ impl ProviderFactReport {
         if !preserve_source_authority && requested.qualified_reference() != shared.qualified_reference() {
             return Err(ProviderGraphError{message: "provider lock reference `{reference}` disagrees with metadata identity `{shared.qualified_reference()}`"})
         }
-        locked: if preserve_source_authority -> requested else -> shared
+        locked: if preserve_source_authority { requested } else { shared }
         qualified_reference: locked.qualified_reference()
         ^rationale: LockRationale.empty()
-        rationale.owner_package = owner_package
+        rationale.owner_package = owner_package.copy()
         rationale.reason = "provider-native facts lowered through the shared carrier"
-        rationale.source_ref = reference
+        rationale.source_ref = reference.copy()
         rationale.provider = self.facts.family.label()
-        rationale.exact_output = self.facts.source_identity
-        identity: LockIdentity{kind: LockRecordKind.Package, key: "provider:{qualified_reference}", exact: qualified_reference, hash: locked.digest(), platform: platform}
+        rationale.exact_output = self.facts.source_identity.copy()
+        identity: LockIdentity{kind: LockRecordKind.Package, key: "provider:{qualified_reference}", exact: qualified_reference, hash: locked.digest(), platform: platform.copy()}
         ^record: SemanticRecord.new(identity, rationale)
         record.future_fields["provider-facts"] = locked.to_json()
         record.future_fields["provider-facts-digest"] = locked.digest()
@@ -212,13 +212,13 @@ impl ProviderFactReport {
 
 // Copy the report's metadata, typed projection, and replacement candidates
 // onto the shared carrier.
-provider_add_metadata_facts: fn(shared: ^ProviderFacts, facts: MetadataFacts) Never! {
+provider_add_metadata_facts: fn(shared: ^ProviderFacts, facts: MetadataFacts) {
     scalars: [{key: String, value: String}]{
-        {key: "package.name", value: facts.name},
-        {key: "package.version", value: facts.version},
-        {key: "package.source", value: facts.source_identity},
-        {key: "package.integrity", value: facts.integrity_hash},
-        {key: "package.license", value: facts.license},
+        {key: "package.name", value: facts.name.copy()},
+        {key: "package.version", value: facts.version.copy()},
+        {key: "package.source", value: facts.source_identity.copy()},
+        {key: "package.integrity", value: facts.integrity_hash.copy()},
+        {key: "package.license", value: facts.license.copy()},
     }
     loop scalar in scalars {
         if scalar.value != "" {
@@ -226,14 +226,14 @@ provider_add_metadata_facts: fn(shared: ^ProviderFacts, facts: MetadataFacts) Ne
         }
     }
     lists: [{key: String, values: [String]}]{
-        {key: "package.dependencies", values: facts.dependencies},
-        {key: "package.dev_dependencies", values: facts.dev_dependencies},
-        {key: "package.build_dependencies", values: facts.build_dependencies},
-        {key: "package.scripts", values: facts.scripts},
-        {key: "package.platforms", values: facts.platforms},
-        {key: "package.bins", values: facts.bins},
-        {key: "package.trust_roots", values: facts.trust_roots},
-        {key: "package.todos", values: facts.todos},
+        {key: "package.dependencies", values: facts.dependencies.copy()},
+        {key: "package.dev_dependencies", values: facts.dev_dependencies.copy()},
+        {key: "package.build_dependencies", values: facts.build_dependencies.copy()},
+        {key: "package.scripts", values: facts.scripts.copy()},
+        {key: "package.platforms", values: facts.platforms.copy()},
+        {key: "package.bins", values: facts.bins.copy()},
+        {key: "package.trust_roots", values: facts.trust_roots.copy()},
+        {key: "package.todos", values: facts.todos.copy()},
     }
     loop list in lists {
         if list.values.len() > 0 {
@@ -244,7 +244,7 @@ provider_add_metadata_facts: fn(shared: ^ProviderFacts, facts: MetadataFacts) Ne
     typed_keys.sort()
     loop key in typed_keys {
         ^values: [ProviderFactValue]{}
-        loop value in facts.typed[key] -> values.push(provider_typed_projection_value(value))
+        loop value in facts.typed[key] { values.push(provider_typed_projection_value(value)) }
         shared.add_fact(key, ProviderFactValue.List(values), "provider.native_projection")
     }
     if facts.replacement_candidates.len() > 0 {
@@ -253,9 +253,9 @@ provider_add_metadata_facts: fn(shared: ^ProviderFacts, facts: MetadataFacts) Ne
             ^fields: [String:ProviderFactValue]{}
             fields["foreign_identity"] = ProviderFactValue.Text(candidate.foreign_identity.ref_string())
             fields["native_identity"] = ProviderFactValue.Text(candidate.native_identity.ref_string())
-            fields["license"] = ProviderFactValue.Text(candidate.license)
+            fields["license"] = ProviderFactValue.Text(candidate.license.copy())
             fields["proof_status"] = ProviderFactValue.Text(candidate.proof_status.debug_name())
-            fields["proof_digest"] = ProviderFactValue.Text(candidate.proof_digest)
+            fields["proof_digest"] = ProviderFactValue.Text(candidate.proof_digest.copy())
             fields["covered_public_symbols"] = provider_fact_text_list(candidate.covered_public_symbols)
             fields["unsupported_symbols"] = provider_fact_text_list(candidate.unsupported_symbols)
             fields["platforms"] = provider_fact_text_list(candidate.platforms)
@@ -266,23 +266,23 @@ provider_add_metadata_facts: fn(shared: ^ProviderFacts, facts: MetadataFacts) Ne
     }
 }
 
-provider_fact_text_list: fn(values: [String]) -> ProviderFactValue Never! {
+provider_fact_text_list: fn(values: [String]) -> ProviderFactValue {
     ^items: [ProviderFactValue]{}
-    loop value in values -> items.push(ProviderFactValue.Text(value))
+    loop value in values { items.push(ProviderFactValue.Text(value.copy())) }
     ProviderFactValue.List(items)
 }
 
 // A typed fact's JSON as a fact value, or its text when it is not JSON.
-provider_typed_projection_value: fn(value: String) -> ProviderFactValue Never! {
+provider_typed_projection_value: fn(value: String) -> ProviderFactValue {
     if pkg_json_parse_protocol(value) == {
         .Parsed(tree) -> ProviderFactValue.from_json_tree(tree)
-        .Failed(_) -> ProviderFactValue.Text(value)
+        .Failed(_) -> ProviderFactValue.Text(value.copy())
     }
 }
 
 impl ProofStatus {
     // The `{:?}` spelling carried in replacement facts.
-    debug_name: fn(self) -> String Never! {
+    debug_name: fn(self) -> String {
         if self == {
             .Missing -> "Missing"
             .Failed -> "Failed"

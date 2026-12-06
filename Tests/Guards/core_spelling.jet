@@ -1,0 +1,61 @@
+// Core spelling: every name Core declares or calls is spelled the American
+// way. The census reads the code of Core's Jet sources (identifiers and every
+// part of one; comments and string text are not names) for the AS_WORDS
+// British spellings of american_spelling.jet. A word a Core file quotes from
+// an external name (an AS_QUOTED row for that file) passes;
+// american_spelling.jet keeps that row's count.
+
+// `text` with every byte outside Jet code (a `//` comment, string text) made
+// a space, so only names remain.
+core_spelling_code: fn(text: String) -> String {
+    bytes: text.bytes()
+    ^mask: [Bool]{}
+    loop _ in 0..<bytes.len() { mask.push(false) }
+    as_jet_code(bytes, ^mask)
+    ^code: [U8]{}
+    loop at in 0..<bytes.len() { code.push(if mask[at] { bytes[at] } else { U8{32} }) }
+    String.from_bytes(code) !! ""
+}
+
+// The findings for `git grep -n` output `lines`: each British word in the
+// code of a Core Jet source that no AS_QUOTED row of its file keeps.
+core_spelling_findings: fn(lines: [String], words: [String:String]) -> [String] {
+    ^quoted: [String:Bool]{}
+    loop row in AS_QUOTED { quoted["{row.path}\t{row.word}"] = true }
+    ^code_lines: [String]{}
+    loop line in lines {
+        parts: line.split(":").to_list()
+        if parts.len() < 3 || !parts[0].starts_with("Core/") || !parts[0].ends_with(".jet") { skip }
+        ^text: parts[2].copy()
+        loop index in 3..<parts.len() { text = "{text}:{parts[index]}" }
+        code_lines.push("{parts[0]}:{parts[1]}:{core_spelling_code(text)}")
+    }
+    ^findings: [String]{}
+    loop hit in as_hits(code_lines, words) {
+        if quoted.get("{hit.path}\t{hit.word.to_lower()}") != None { skip }
+        findings.push("{hit.path}:{hit.line}: `{hit.word}` is British; write `{as_cased(hit.word, words[hit.word.to_lower()])}`")
+    }
+    findings
+}
+
+#Test("core_spelling: a British word or identifier part in Core's code is a finding, and string text is not") {
+    words: as_word_map()
+    findings: core_spelling_findings([String]{
+        "Core/Paint/Paint.jet:4:Colour: struct {{ behaviour: Int }} // the colour",
+        "Core/Paint/Paint.jet:9:recolour_all: fn() -> [String] {{ [\"the colour\", \"zlib-acknowledgement\", \"{{colour_of(x)}}\"] }}",
+        "Core/DB/DB.jet:12:lustre_mount: fn() -> Bool {{ true }}",
+        "Docs/a.md:3:colour",
+    }, words)
+    assert_eq(findings, [String]{
+        "Core/Paint/Paint.jet:4: `Colour` is British; write `Color`",
+        "Core/Paint/Paint.jet:4: `behaviour` is British; write `behavior`",
+        "Core/Paint/Paint.jet:9: `recolour` is British; write `recolor`",
+        "Core/Paint/Paint.jet:9: `colour` is British; write `color`",
+    })
+}
+
+#Test("core_spelling: Core's names spell each word the American way") {
+    guards_enter_root()
+    words: as_word_map()
+    assert_eq(core_spelling_findings(as_grep([String]{":(glob)Core/**/*.jet"}), words).join("\n"), "")
+}

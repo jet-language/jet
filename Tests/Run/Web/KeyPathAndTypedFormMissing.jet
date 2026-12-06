@@ -1,0 +1,78 @@
+// Runtime proof: a `.field` selector where a KeyPath<M, T> is expected unifies
+// T with the field's type across concrete and generic models and positions,
+// and forms.typed<Model> refuses a field absent from the runtime
+// WebFormInput with WebFormError.Missing.
+use forms: core.web.forms
+
+Point: struct {
+    x: Int,
+    label: String,
+}
+
+Box: struct<A> {
+    item: A,
+    tag: String,
+}
+
+Holder: struct {
+    target: KeyPath<Point, Int>,
+}
+
+ShipForm: struct {
+    carrier: String,
+    tracking: String,
+}
+
+check_pair: fn<T>(field: KeyPath<Point, T>, _val: T) -> String { field.name() }
+
+check_box: fn<T>(field: KeyPath<Box<Int>, T>, _val: T) -> String { field.name() }
+
+get_x: fn() -> KeyPath<Point, Int> { .x }
+
+check_validate_missing: fn(form: forms.WebFormTyped<ShipForm>) -> Bool {
+    chain: form.validate(.tracking, on: .Blur, with: fn(_: String) Never! {}) !! return err == forms.WebFormError.Missing
+    _: chain
+    false
+}
+
+run: fn() {
+    p: Point{x: 42, label: "ok"}
+    b: Box<Int>{item: 7, tag: "box"}
+    s: ShipForm{carrier: "Parcel", tracking: "PX-41"}
+    print("{check_pair(.x, p.x)} {check_pair(.label, p.label)}")
+    print("{check_box(.item, b.item)} {check_box(.tag, b.tag)}")
+    holder: Holder{target: .x}
+    print("{get_x().name()} {holder.target.name()}")
+
+    spec: forms.WebFormFieldSpec{
+        name: "carrier",
+        value_type: forms.WebFormValueType.String,
+        required: true,
+        default: None,
+        label: "Carrier",
+        control: forms.WebFormControl.Text,
+        group: "",
+        wire_name: "carrier",
+    }
+    inp: forms.input("ShipForm", [forms.WebFormFieldSpec]{spec}) !! panic("input")
+    ^form: forms.typed<ShipForm>(inp, "/ship") !! panic("typed")
+    form.set(.carrier, s.carrier) !! panic("carrier set")
+
+    ^missing_set: false
+    form.set(.tracking, s.tracking) !! {
+        missing_set = err == forms.WebFormError.Missing
+        ()
+    }
+    ^missing_blur: false
+    form.blur(.tracking) !! {
+        missing_blur = err == forms.WebFormError.Missing
+        ()
+    }
+    ^missing_focus: false
+    form.focus(.tracking) !! {
+        missing_focus = err == forms.WebFormError.Missing
+        ()
+    }
+    missing_validate: check_validate_missing(form)
+    print("missing={missing_set},{missing_blur},{missing_focus},{missing_validate}")
+}

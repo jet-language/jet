@@ -1,0 +1,61 @@
+use {
+    crypto: core.crypto
+}
+
+unmask: fn(encoded: String) -> [U8] {
+    ^out: [U8]{}
+    loop b in encoded.bytes() { out.push(wrapping(b + U8{1})) }
+    out
+}
+
+all_zero: fn(bytes: [U8]) -> Bool {
+    loop b in bytes {
+        if b != U8{0} { return false }
+    }
+    true
+}
+
+run: fn() {
+    // 1. Direct wipe on buffer with spare capacity (pushed 64 bytes, popped 32)
+    ^buf: [U8]{}
+    loop b in unmask("RDBQDS^KHUD^AXSDR^B@M@QX^//////1") { buf.push(b) }
+    loop b in unmask("RDBQDS^RO@QD^B@O^B@M@QX^///////2") { buf.push(b) }
+    loop _ in 0..<32 { _: buf.pop() }
+    assert(buf.len() == 32)
+    crypto.wipe(^buf)
+    assert(buf.len() == 32)
+    assert(all_zero(buf))
+
+    // 2. Shared buffer stays intact while wiped copy zeroes in place
+    ^original: [U8]{U8{11}, U8{22}, U8{33}, U8{44}}
+    kept: original.copy()
+    crypto.wipe(^original)
+    assert(all_zero(original))
+    assert(kept[0] == U8{11} && kept[3] == U8{44})
+
+    // 3. Secret with spare capacity closes and wipes via runtime Secret
+    ^sec_buf: [U8]{}
+    loop b in unmask("RDBQDS^KHUD^AXSDR^B@M@QX^//////1") { sec_buf.push(b) }
+    loop b in unmask("RDBQDS^RO@QD^B@O^B@M@QX^///////2") { sec_buf.push(b) }
+    loop _ in 0..<32 { _: sec_buf.pop() }
+    sec: crypto.Secret.from_bytes(sec_buf.move())
+    assert(crypto.constant_time_equal(sec, sec))
+    close(sec)
+
+    // 4. SigningKey, X25519SecretKey, and SharedSecret all close cleanly via runtime Secret
+    signer: crypto.SigningKey.from_bytes(unmask("RHFMHMF^JDX^RDBQDS^B@M@QX^/////3")) !! panic("signing key")
+    vk: signer.public_key()
+    sig: crypto.sign(signer, "msg".bytes()) !! panic("sign")
+    assert(crypto.verify(vk, "msg".bytes(), sig) !! panic("verify"))
+    close(signer)
+
+    x_priv: crypto.X25519SecretKey.from_bytes(unmask("W14408^OQHU^RDBQDS^B@M@QX^/////4")) !! panic("x25519 key")
+    peer_priv: crypto.X25519SecretKey.from_bytes(unmask("BKNRDC^RDBQDS^VHODC^B@M@QX^////5")) !! panic("peer key")
+    peer_pub: peer_priv.public_key()
+    shared: crypto.x25519(x_priv, peer_pub) !! panic("x25519 shared")
+    close(shared)
+    close(x_priv)
+    close(peer_priv)
+
+    print("close_check: ok")
+}

@@ -31,20 +31,20 @@ LinkClosure: struct {
     transitive: [String],
 
     // The overlay's libraries without the primary or repeats, sorted.
-    new: fn(primary: String, transitive: [String]) -> LinkClosure Never! {
+    new: fn(primary: String, transitive: [String]) -> LinkClosure {
         ^links: [String]{}
         loop link in transitive {
-            if link == primary || links.contains(link) -> next
+            if link == primary || links.contains(link) { skip }
             links.push(link.copy())
         }
         links.sort()
-        LinkClosure{primary: primary, transitive: links}
+        LinkClosure{primary: primary.copy(), transitive: links}
     }
 
     // The complete deterministic link list, primary first.
-    libraries: fn(self) -> [String] Never! {
-        ^out: [String]{self.primary}
-        loop link in self.transitive -> out.push(link.copy())
+    libraries: fn(self) -> [String] {
+        ^out: [String]{self.primary.copy()}
+        loop link in self.transitive { out.push(link.copy()) }
         out
     }
 }
@@ -60,30 +60,30 @@ HandleOverlay: struct {
     // Explicit transitive libraries this binding needs.
     links: [String],
 
-    empty: fn() -> HandleOverlay Never! {
+    empty: fn() -> HandleOverlay {
         HandleOverlay{close_functions: [String:String]{}, thread_safety: [String:ThreadSafety]{}, links: [String]{}}
     }
 
-    with_close: fn(self, handle: String, symbol: String) -> HandleOverlay Never! {
+    with_close: fn(self, handle: String, symbol: String) -> HandleOverlay {
         ^out: self
-        out.close_functions[handle] = symbol
+        out.close_functions[handle] = symbol.copy()
         out
     }
 
-    with_thread_safety: fn(self, handle: String, safety: ThreadSafety) -> HandleOverlay Never! {
+    with_thread_safety: fn(self, handle: String, safety: ThreadSafety) -> HandleOverlay {
         ^out: self
         out.thread_safety[handle] = safety
         out
     }
 
-    with_link: fn(self, library: String) -> HandleOverlay Never! {
+    with_link: fn(self, library: String) -> HandleOverlay {
         ^out: self
         out.links.push(library.copy())
         out
     }
 
     // The first close mapping for the typedef, its Jet name, or its tag.
-    close_for: fn(self, typedef_name: String, jet_name: String, struct_tag: String) -> String? Never! {
+    close_for: fn(self, typedef_name: String, jet_name: String, struct_tag: String) -> String? {
         keys: [String]{typedef_name, jet_name, struct_tag}
         loop key in keys {
             if self.close_functions.get(key) == {
@@ -94,7 +94,7 @@ HandleOverlay: struct {
         None
     }
 
-    thread_safety_for: fn(self, typedef_name: String, jet_name: String, struct_tag: String) -> ThreadSafety Never! {
+    thread_safety_for: fn(self, typedef_name: String, jet_name: String, struct_tag: String) -> ThreadSafety {
         keys: [String]{typedef_name, jet_name, struct_tag}
         loop key in keys {
             if self.thread_safety.get(key) == {
@@ -164,7 +164,7 @@ OpaqueHandleDiscovery: struct {
     // Discover opaque struct-pointer typedefs and resolve their ownership
     // facts. `source` is the original header or the binder's cleaned
     // declaration stream; unsupported declarations are left to the binder.
-    discover: fn(source: String, lib: String, overlay: HandleOverlay) -> OpaqueHandleDiscovery Never! {
+    discover: fn(source: String, lib: String, overlay: HandleOverlay) -> OpaqueHandleDiscovery {
         declarations: pkg_opaque_split_declarations(pkg_opaque_strip_comments_and_directives(source))
         complete_tags: pkg_opaque_complete_struct_tags(declarations)
         ^alias_decls: [String:OpaqueAliasDecl]{}
@@ -176,7 +176,7 @@ OpaqueHandleDiscovery: struct {
         }
         ^opaque: [String:OpaqueHandleShape]{}
         loop name in pkg_opaque_sorted_keys(alias_decls.keys().to_list()) {
-            resolved: pkg_opaque_resolve_alias(name, alias_decls, complete_tags, [String]{}) ?? next
+            resolved: pkg_opaque_resolve_alias(name, alias_decls, complete_tags, [String]{}) ?? skip
             if resolved.pointer_depth <= 1 && !complete_tags.contains(resolved.struct_tag) {
                 opaque[name] = resolved
             }
@@ -196,20 +196,20 @@ OpaqueHandleDiscovery: struct {
             shape: opaque[typedef_name]
             ^candidates: [String]{}
             loop prototype in prototypes {
-                if prototype.params.len() != 1 -> next
-                if !pkg_opaque_matches_shape(prototype.params[0], typedef_name, shape) -> next
+                if prototype.params.len() != 1 { skip }
+                if !pkg_opaque_matches_shape(prototype.params[0], typedef_name, shape) { skip }
                 if pkg_opaque_conventional_close_name(prototype.name, typedef_name, shape.struct_tag) {
                     candidates.push(prototype.name)
                 }
             }
-            jet_name: pkg_opaque_unique_name(used_names, foundation_generated_type_name(pkg_opaque_handle_name_seed(typedef_name), "Handle"))
+            jet_name: pkg_opaque_unique_name(^used_names, foundation_generated_type_name(pkg_opaque_handle_name_seed(typedef_name), "Handle"))
             ^close: ""
             ^close_source: CloseSource.Conventional
             if overlay.close_for(typedef_name, jet_name, shape.struct_tag) == {
                 .Val(symbol) -> {
                     if !pkg_opaque_is_ident(symbol) {
                         unresolved.push({reason: "overlay close symbol `{symbol}` for opaque handle `{typedef_name}` is not a valid C identifier", typedef_name: typedef_name.copy()})
-                        next
+                        skip
                     }
                     close = symbol
                     close_source = CloseSource.Overlay
@@ -217,13 +217,13 @@ OpaqueHandleDiscovery: struct {
                 .None -> {
                     if candidates.len() == 0 {
                         unresolved.push({reason: "opaque handle `{typedef_name}` has no conventional close function; provide an overlay close mapping", typedef_name: typedef_name.copy()})
-                        next
+                        skip
                     }
                     if candidates.len() > 1 {
                         unresolved.push({typedef_name: typedef_name.copy(), reason: "opaque handle `{typedef_name}` has ambiguous conventional close functions ({candidates.join(", ")}); provide an overlay close mapping"})
-                        next
+                        skip
                     }
-                    close = candidates[0]
+                    close = candidates[0].copy()
                 }
             }
             safety: overlay.thread_safety_for(typedef_name, jet_name, shape.struct_tag)
@@ -239,45 +239,45 @@ OpaqueHandleDiscovery: struct {
             )
         }
         ^handle_indices: [String:Int]{}
-        loop index in 0..<handles.len() -> handle_indices[handles[index].typedef_name] = index
+        loop index in 0..<handles.len() { handle_indices[handles[index].typedef_name] = index }
         OpaqueHandleDiscovery{handles: handles, unresolved: unresolved, opaque: opaque, handle_indices: handle_indices}
     }
 
     // The owned handle a C parameter or return type spells, if any.
-    handle_for_type: fn(self, c_type: String) -> HandleFact? Never! {
+    handle_for_type: fn(self, c_type: String) -> HandleFact? {
         loop alias in pkg_opaque_sorted_keys(self.opaque.keys().to_list()) {
-            if !pkg_opaque_matches_shape(c_type, alias, self.opaque[alias]) -> next
-            index: self.handle_indices.get(alias) ?? next
-            return Val(self.handles[index])
+            if !pkg_opaque_matches_shape(c_type, alias, self.opaque[alias]) { skip }
+            index: self.handle_indices.get(alias) ?? skip
+            return Val(self.handles[index].copy())
         }
         None
     }
 
     // Why the opaque typedef a C type spells could not become a handle.
-    unresolved_reason_for_type: fn(self, c_type: String) -> String? Never! {
+    unresolved_reason_for_type: fn(self, c_type: String) -> String? {
         loop alias in pkg_opaque_sorted_keys(self.opaque.keys().to_list()) {
-            if !pkg_opaque_matches_shape(c_type, alias, self.opaque[alias]) -> next
+            if !pkg_opaque_matches_shape(c_type, alias, self.opaque[alias]) { skip }
             loop entry in self.unresolved {
-                if entry.typedef_name == alias -> return Val(entry.reason)
+                if entry.typedef_name == alias { return Val(entry.reason.copy()) }
             }
         }
         None
     }
 
-    is_close_function: fn(self, function: String, c_type: String) -> Bool Never! {
+    is_close_function: fn(self, function: String, c_type: String) -> Bool {
         handle: self.handle_for_type(c_type) ?? return false
         handle.close == function
     }
 }
 
-pkg_opaque_sorted_keys: fn(keys: [String]) -> [String] Never! {
+pkg_opaque_sorted_keys: fn(keys: [String]) -> [String] {
     ^out: keys
     out.sort()
     out
 }
 
 // `name_t` names its handle `name`.
-pkg_opaque_handle_name_seed: fn(typedef_name: String) -> String Never! {
+pkg_opaque_handle_name_seed: fn(typedef_name: String) -> String {
     if typedef_name.ends_with("_t") && typedef_name != "_t" {
         return typedef_name.removesuffix("_t")
     }
@@ -287,21 +287,21 @@ pkg_opaque_handle_name_seed: fn(typedef_name: String) -> String Never! {
 // Whether `function` is `<stem><verb>`, `<stem>_<verb>`, or `<verb>_<stem>`
 // for a close verb and a stem of the typedef or struct tag (lowercase, snake,
 // or any leading run of snake words).
-pkg_opaque_conventional_close_name: fn(function: String, typedef_name: String, struct_tag: String) -> Bool Never! {
+pkg_opaque_conventional_close_name: fn(function: String, typedef_name: String, struct_tag: String) -> Bool {
     ^stems: [String]{}
     spellings: [String]{typedef_name, struct_tag}
     loop spelling in spellings {
         ^raw: spelling
-        loop raw.starts_with("_") -> raw = raw.removeprefix("_")
-        loop raw.ends_with("_t") -> raw = raw.removesuffix("_t")
-        if raw == "" -> next
+        loop raw.starts_with("_") { raw = raw.removeprefix("_") }
+        loop raw.ends_with("_t") { raw = raw.removesuffix("_t") }
+        if raw == "" { skip }
         stems.push(raw.to_lower())
         snake: pkg_opaque_camel_to_snake(raw)
         stems.push(snake.copy())
         parts: snake.split("_").to_list()
         ^prefix: ""
         loop index in 0..<parts.len() {
-            prefix = if index == 0 -> parts[index] else -> "{prefix}_{parts[index]}"
+            prefix = if index == 0 { parts[index].copy() } else { "{prefix}_{parts[index]}" }
             stems.push(prefix.copy())
         }
     }
@@ -309,14 +309,14 @@ pkg_opaque_conventional_close_name: fn(function: String, typedef_name: String, s
     loop stem in stems {
         loop verb in OPAQUE_HANDLE_CLOSE_VERBS {
             forms: [String]{[String]{stem.copy(), verb.copy()}.join(""), "{stem}_{verb}", "{verb}_{stem}"}
-            if forms.contains(wanted) -> return true
+            if forms.contains(wanted) { return true }
         }
     }
     false
 }
 
 // ASCII camel case to snake case; every other non-alphanumeric run is one `_`.
-pkg_opaque_camel_to_snake: fn(raw: String) -> String Never! {
+pkg_opaque_camel_to_snake: fn(raw: String) -> String {
     ^out: [U8]{}
     ^previous_lower: false
     loop byte in raw.bytes() {
@@ -325,68 +325,68 @@ pkg_opaque_camel_to_snake: fn(raw: String) -> String Never! {
         lower: code >= 97 && code <= 122
         digit: code >= 48 && code <= 57
         ends_underscore: out.len() > 0 && Int{out[out.len() - 1]} == 95
-        if upper && previous_lower && !ends_underscore -> out.push(U8{95})
+        if upper && previous_lower && !ends_underscore { out.push(U8{95}) }
         if {
             upper || lower || digit -> {
-                out.push(if upper -> U8{code + 32} else -> byte)
+                out.push(if upper { U8{code + 32} } else { byte })
                 previous_lower = lower || digit
             }
             else -> {
-                if !(out.len() > 0 && Int{out[out.len() - 1]} == 95) -> out.push(U8{95})
+                if !(out.len() > 0 && Int{out[out.len() - 1]} == 95) { out.push(U8{95}) }
                 previous_lower = false
             }
         }
     }
     ^end: out.len()
-    loop end > 0 && (Int{out[end - 1]}) == 95 -> end -= 1
+    loop end > 0 && (Int{out[end - 1]}) == 95 { end -= 1 }
     pkg_bytes_text(out, 0, end)
 }
 
 // Whether a C type spells the opaque typedef `alias`: through its struct tag
 // with exactly one `*`, or through the alias with the `*` the typedef itself
 // does not carry.
-pkg_opaque_matches_shape: fn(raw: String, alias: String, shape: OpaqueHandleShape) -> Bool Never! {
+pkg_opaque_matches_shape: fn(raw: String, alias: String, shape: OpaqueHandleShape) -> Bool {
     actual: pkg_opaque_parse_type_shape(pkg_opaque_parameter_type(raw))
     base: actual.base ?? return false
     if actual.struct_tag == {
         .Val(found) -> {
-            if found == shape.struct_tag -> return actual.pointer_depth == 1
+            if found == shape.struct_tag { return actual.pointer_depth == 1 }
         }
         .None -> {}
     }
-    if base != alias -> return false
+    if base != alias { return false }
     // A typedef that already names a pointer is written without another `*`;
     // one naming an incomplete struct is written with exactly one `*`.
-    expected: if shape.pointer_depth == 0 -> 1 else -> 0
+    expected: if shape.pointer_depth == 0 { 1 } else { 0 }
     actual.pointer_depth == expected
 }
 
 // A prototype parameter's C type without its declarator name, so `gzFile
 // file` is the type `gzFile`, not a type named `file`.
-pkg_opaque_parameter_type: fn(input: String) -> String Never! {
+pkg_opaque_parameter_type: fn(input: String) -> String {
     raw: input.trim()
     bytes: raw.bytes()
     ^position: bytes.len() - 1
-    loop position >= 0 && pkg_bytes_is_word(Int{bytes[position]}) -> position -= 1
-    if position < 0 -> return raw
+    loop position >= 0 && pkg_bytes_is_word(Int{bytes[position]}) { position -= 1 }
+    if position < 0 { return raw.copy() }
     tail: pkg_bytes_text(bytes, position + 1, bytes.len())
     separator: Int{bytes[position]}
     separates: separator == 42 || separator == 32 || (separator >= 9 && separator <= 13)
     if pkg_opaque_is_ident(tail) && separates {
         declared: pkg_bytes_text(bytes, 0, position + 1).trim()
-        if declared != "" -> return declared
+        if declared != "" { return declared }
     }
-    raw
+    raw.copy()
 }
 
 // Resolve a typedef through alias chains to its opaque shape; `path` holds
 // the aliases already on this chain so a cycle resolves to nothing.
-pkg_opaque_resolve_alias: fn(name: String, aliases: [String:OpaqueAliasDecl], complete_tags: [String], path: [String]) -> OpaqueHandleShape? Never! {
-    if path.contains(name) -> return None
+pkg_opaque_resolve_alias: fn(name: String, aliases: [String:OpaqueAliasDecl], complete_tags: [String], path: [String]) -> OpaqueHandleShape? {
+    if path.contains(name) { return None }
     decl: aliases.get(name) ?? return None
     if decl.base == {
-        .Opaque -> Val(OpaqueHandleShape{struct_tag: name, pointer_depth: decl.pointer_depth})
-        .Struct(struct_tag) -> if complete_tags.contains(struct_tag) -> None else -> Val(OpaqueHandleShape{struct_tag: struct_tag, pointer_depth: decl.pointer_depth})
+        .Opaque -> Val(OpaqueHandleShape{struct_tag: name.copy(), pointer_depth: decl.pointer_depth})
+        .Struct(struct_tag) -> if complete_tags.contains(struct_tag) { None } else { Val(OpaqueHandleShape{struct_tag: struct_tag, pointer_depth: decl.pointer_depth}) }
         .Other -> None
         .Alias(other) -> {
             ^chain: path
@@ -398,19 +398,19 @@ pkg_opaque_resolve_alias: fn(name: String, aliases: [String:OpaqueAliasDecl], co
 }
 
 // Struct tags some declaration defines with a body.
-pkg_opaque_complete_struct_tags: fn(declarations: [String]) -> [String] Never! {
+pkg_opaque_complete_struct_tags: fn(declarations: [String]) -> [String] {
     ^complete: [String]{}
     loop declaration in declarations {
         tokens: pkg_opaque_tokenize(declaration)
         // A tag is complete when a `{` follows its name anywhere later.
         ^last_brace: -1
         loop index in 0..<tokens.len() {
-            if tokens[index] == "{{" -> last_brace = index
+            if tokens[index] == "{{" { last_brace = index }
         }
         loop index in 0..<(tokens.len() - 2) {
-            if tokens[index] != "struct" || !pkg_opaque_is_ident(tokens[index + 1]) -> next
+            if tokens[index] != "struct" || !pkg_opaque_is_ident(tokens[index + 1]) { skip }
             if last_brace >= index + 2 && !complete.contains(tokens[index + 1]) {
-                complete.push(tokens[index + 1])
+                complete.push(tokens[index + 1].copy())
             }
         }
     }
@@ -419,18 +419,18 @@ pkg_opaque_complete_struct_tags: fn(declarations: [String]) -> [String] Never! {
 
 // `typedef <type> name`; function-pointer typedefs need a declarator parser
 // and are never guessed as handles.
-pkg_opaque_parse_typedef: fn(declaration: String) -> {name: String, decl: OpaqueAliasDecl}? Never! {
+pkg_opaque_parse_typedef: fn(declaration: String) -> {name: String, decl: OpaqueAliasDecl}? {
     tokens: pkg_opaque_tokenize(declaration)
-    if tokens.len() == 0 || tokens[0] != "typedef" -> return None
-    if tokens[1..<tokens.len()].contains("(") -> return None
+    if tokens.len() == 0 || tokens[0] != "typedef" { return None }
+    if tokens[1..<tokens.len()].contains("(") { return None }
     ^alias_position: tokens.len() - 1
-    loop alias_position >= 0 && !pkg_opaque_is_ident(tokens[alias_position]) -> alias_position -= 1
-    if alias_position <= 0 -> return None
+    loop alias_position >= 0 && !pkg_opaque_is_ident(tokens[alias_position]) { alias_position -= 1 }
+    if alias_position <= 0 { return None }
     ^type_tokens: [String]{}
-    loop index in 1..<alias_position -> type_tokens.push(tokens[index])
+    loop index in 1..<alias_position { type_tokens.push(tokens[index].copy()) }
     ^pointer_depth: 0
     loop token in type_tokens {
-        if token == "*" -> pointer_depth += 1
+        if token == "*" { pointer_depth += 1 }
     }
     ^base: OpaqueAliasBase.Other
     ^struct_position: -1
@@ -443,21 +443,21 @@ pkg_opaque_parse_typedef: fn(declaration: String) -> {name: String, decl: Opaque
     if {
         struct_position >= 0 -> {
             if struct_position + 1 < type_tokens.len() && pkg_opaque_is_ident(type_tokens[struct_position + 1]) {
-                base = OpaqueAliasBase.Struct(type_tokens[struct_position + 1])
+                base = OpaqueAliasBase.Struct(type_tokens[struct_position + 1].copy())
             }
         }
         pointer_depth > 0 && type_tokens.contains("void") && pkg_opaque_only_void_pointer(type_tokens) -> {
             base = OpaqueAliasBase.Opaque
         }
         type_tokens.len() == 1 && pkg_opaque_is_ident(type_tokens[0]) -> {
-            base = OpaqueAliasBase.Alias(type_tokens[0])
+            base = OpaqueAliasBase.Alias(type_tokens[0].copy())
         }
         else -> {}
     }
-    Val({decl: OpaqueAliasDecl{base: base, pointer_depth: pointer_depth}, name: tokens[alias_position]})
+    Val({decl: OpaqueAliasDecl{base: base, pointer_depth: pointer_depth}, name: tokens[alias_position].copy()})
 }
 
-pkg_opaque_only_void_pointer: fn(tokens: [String]) -> Bool Never! {
+pkg_opaque_only_void_pointer: fn(tokens: [String]) -> Bool {
     loop token in tokens {
         if token == {
             "void" | "const" | "volatile" | "restrict" | "*" -> {}
@@ -468,34 +468,34 @@ pkg_opaque_only_void_pointer: fn(tokens: [String]) -> Bool Never! {
 }
 
 // `<return type> name(<params>)` with nothing after the closing paren.
-pkg_opaque_parse_prototype: fn(declaration: String) -> OpaqueCPrototype? Never! {
-    if declaration.contains("{{") || declaration.trim_start().starts_with("typedef") -> return None
+pkg_opaque_parse_prototype: fn(declaration: String) -> OpaqueCPrototype? {
+    if declaration.contains("{{") || declaration.trim_start().starts_with("typedef") { return None }
     bytes: declaration.bytes()
     ^open: -1
     ^close: -1
     loop index in 0..<bytes.len() {
         code: Int{bytes[index]}
-        if code == 40 && open < 0 -> open = index
-        if code == 41 -> close = index
+        if code == 40 && open < 0 { open = index }
+        if code == 41 { close = index }
     }
-    if open < 0 || close < 0 || close < open -> return None
-    if pkg_bytes_text(bytes, close + 1, bytes.len()).trim() != "" -> return None
+    if open < 0 || close < 0 || close < open { return None }
+    if pkg_bytes_text(bytes, close + 1, bytes.len()).trim() != "" { return None }
     before: pkg_bytes_text(bytes, 0, open).trim()
-    if before.contains("(") -> return None
+    if before.contains("(") { return None }
     before_bytes: before.bytes()
-    ^name_start: before_bytes.len()
-    loop name_start > 0 && pkg_bytes_is_word(Int{before_bytes[name_start - 1]}) -> name_start -= 1
-    name: pkg_bytes_text(before_bytes, name_start, before_bytes.len())
-    if !pkg_opaque_is_ident(name) -> return None
-    if pkg_bytes_text(before_bytes, 0, name_start).trim() == "" -> return None
+    ^name_start_value: before_bytes.len()
+    loop name_start_value > 0 && pkg_bytes_is_word(Int{before_bytes[name_start_value - 1]}) { name_start_value -= 1 }
+    name: pkg_bytes_text(before_bytes, name_start_value, before_bytes.len())
+    if !pkg_opaque_is_ident(name) { return None }
+    if pkg_bytes_text(before_bytes, 0, name_start_value).trim() == "" { return None }
     params: pkg_opaque_split_params(pkg_bytes_text(bytes, open + 1, close).trim()) ?? return None
     Val(OpaqueCPrototype{name: name, params: params})
 }
 
 // Top-level comma-separated parameters; `void` or nothing is none, and an
 // empty or unbalanced parameter rejects the prototype.
-pkg_opaque_split_params: fn(text: String) -> [String]? Never! {
-    if text == "" || text == "void" -> return Val([String]{})
+pkg_opaque_split_params: fn(text: String) -> [String]? {
+    if text == "" || text == "void" { return Val([String]{}) }
     bytes: text.bytes()
     ^params: [String]{}
     ^start: 0
@@ -506,12 +506,12 @@ pkg_opaque_split_params: fn(text: String) -> [String]? Never! {
             40 | 91 -> depth += 1
             41 | 93 -> {
                 depth -= 1
-                if depth < 0 -> return None
+                if depth < 0 { return None }
             }
             44 -> {
                 if depth == 0 {
                     param: pkg_bytes_text(bytes, start, index)
-                    if param.trim() == "" -> return None
+                    if param.trim() == "" { return None }
                     params.push(param)
                     start = index + 1
                 }
@@ -520,14 +520,14 @@ pkg_opaque_split_params: fn(text: String) -> [String]? Never! {
         }
     }
     last: pkg_bytes_text(bytes, start, bytes.len())
-    if depth != 0 || last.trim() == "" -> return None
+    if depth != 0 || last.trim() == "" { return None }
     params.push(last)
     Val(params)
 }
 
 // The base type name, struct tag, and pointer depth a C type spells;
 // qualifiers and integer modifiers are ignored.
-pkg_opaque_parse_type_shape: fn(raw: String) -> OpaqueCTypeShape Never! {
+pkg_opaque_parse_type_shape: fn(raw: String) -> OpaqueCTypeShape {
     ^shape: OpaqueCTypeShape{base: None, struct_tag: None, pointer_depth: 0}
     ^previous_struct: false
     loop token in pkg_opaque_tokenize(raw) {
@@ -550,15 +550,15 @@ pkg_opaque_parse_type_shape: fn(raw: String) -> OpaqueCTypeShape Never! {
 }
 
 // ASCII identifier runs plus `* ( ) { } [ ]`; everything else separates.
-pkg_opaque_tokenize: fn(text: String) -> [String] Never! {
+pkg_opaque_tokenize: fn(text: String) -> [String] {
     bytes: text.bytes()
     ^tokens: [String]{}
     ^start: -1
     loop index in 0..<bytes.len() {
         code: Int{bytes[index]}
         if pkg_bytes_is_word(code) {
-            if start < 0 -> start = index
-            next
+            if start < 0 { start = index }
+            skip
         }
         if start >= 0 {
             tokens.push(pkg_bytes_text(bytes, start, index))
@@ -571,13 +571,13 @@ pkg_opaque_tokenize: fn(text: String) -> [String] Never! {
             else -> {}
         }
     }
-    if start >= 0 -> tokens.push(pkg_bytes_text(bytes, start, bytes.len()))
+    if start >= 0 { tokens.push(pkg_bytes_text(bytes, start, bytes.len())) }
     tokens
 }
 
 // Declarations end at a `;` outside braces; text after the last one is
 // dropped.
-pkg_opaque_split_declarations: fn(text: String) -> [String] Never! {
+pkg_opaque_split_declarations: fn(text: String) -> [String] {
     bytes: text.bytes()
     ^declarations: [String]{}
     ^start: 0
@@ -602,7 +602,7 @@ pkg_opaque_split_declarations: fn(text: String) -> [String] Never! {
 // Drop block comments (each becomes one space), line comments, and
 // preprocessor directives with their `\` continuation lines. Kept lines end
 // in LF.
-pkg_opaque_strip_comments_and_directives: fn(text: String) -> String Never! {
+pkg_opaque_strip_comments_and_directives: fn(text: String) -> String {
     bytes: text.bytes()
     ^kept: [U8]{}
     ^index: 0
@@ -615,12 +615,12 @@ pkg_opaque_strip_comments_and_directives: fn(text: String) -> String Never! {
                 loop index + 1 < bytes.len() && !(Int{bytes[index]} == 42 && Int{bytes[index + 1]} == 47) {
                     index += 1
                 }
-                index = if index + 2 < bytes.len() -> index + 2 else -> bytes.len()
+                index = if index + 2 < bytes.len() { index + 2 } else { bytes.len() }
                 kept.push(U8{32})
             }
             code == 47 && next_code == 47 -> {
                 index += 2
-                loop index < bytes.len() && (Int{bytes[index]}) != 10 -> index += 1
+                loop index < bytes.len() && (Int{bytes[index]}) != 10 { index += 1 }
             }
             else -> {
                 kept.push(bytes[index])
@@ -633,21 +633,21 @@ pkg_opaque_strip_comments_and_directives: fn(text: String) -> String Never! {
     // `str::lines`: a final LF ends the last line, and a CR is dropped only
     // before an LF.
     ends_with_newline: content.ends_with("\n")
-    count: if ends_with_newline -> segments.len() - 1 else -> segments.len()
+    count: if ends_with_newline { segments.len() - 1 } else { segments.len() }
     ^out: [String]{}
     ^continued: false
     loop position in 0..<count {
-        line: if position < segments.len() - 1 -> pkg_opaque_without_trailing_cr(segments[position]) else -> segments[position]
+        line: if position < segments.len() - 1 { pkg_opaque_without_trailing_cr(segments[position]) } else { segments[position].copy() }
         if continued || line.trim_start().starts_with("#") {
             continued = line.trim_end().ends_with("\\")
-            next
+            skip
         }
         out.push("{line}\n")
     }
     out.join("")
 }
 
-pkg_opaque_without_trailing_cr: fn(line: String) -> String Never! {
+pkg_opaque_without_trailing_cr: fn(line: String) -> String {
     bytes: line.bytes()
     if bytes.len() > 0 && (Int{bytes[bytes.len() - 1]}) == 13 {
         return pkg_bytes_text(bytes, 0, bytes.len() - 1)
@@ -656,7 +656,7 @@ pkg_opaque_without_trailing_cr: fn(line: String) -> String Never! {
 }
 
 // `preferred`, or `preferred_2`, `preferred_3`, … when taken.
-pkg_opaque_unique_name: fn(used: ^[String], preferred: String) -> String Never! {
+pkg_opaque_unique_name: fn(used: ^[String], preferred: String) -> String {
     if !used.contains(preferred) {
         used.push(preferred.copy())
         return preferred.copy()
@@ -673,13 +673,13 @@ pkg_opaque_unique_name: fn(used: ^[String], preferred: String) -> String Never! 
 }
 
 // An ASCII C identifier.
-pkg_opaque_is_ident: fn(value: String) -> Bool Never! {
+pkg_opaque_is_ident: fn(value: String) -> Bool {
     bytes: value.bytes()
-    if bytes.len() == 0 -> return false
+    if bytes.len() == 0 { return false }
     first: Int{bytes[0]}
-    if first >= 48 && first <= 57 -> return false
+    if first >= 48 && first <= 57 { return false }
     loop byte in bytes {
-        if !pkg_bytes_is_word(Int{byte}) -> return false
+        if !pkg_bytes_is_word(Int{byte}) { return false }
     }
     true
 }

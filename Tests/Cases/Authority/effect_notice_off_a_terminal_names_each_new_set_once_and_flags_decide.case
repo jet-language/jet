@@ -1,0 +1,62 @@
+# Claim: off a terminal, as on one, `jet run` names the program's
+# unacknowledged effects in one stderr line and says nothing on a rerun with
+# the same set: the last set named is kept per entry under
+# $XDG_STATE_HOME/jet/effects. When that store can't be written, every run
+# names the set. `--json` reports the set as one `run.effects` status. `-A`
+# and a matching `--allow` acknowledge the effect, so the run names nothing
+# and the kept set is dropped; `--deny` refuses it with E1803 before the
+# program runs.
+fixture: EffectNoticeOffATerminalNamesEachNewSetOnceAndFlagsDecide.fixture
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+env: XDG_STATE_HOME={work}/state
+step first: jet run tool.jet
+exit: 0
+stdout: = "env read: true\n"
+stderr: = "note: tool.jet reads environment variables (-A hides this)\n"
+entries: state/jet/effects >= 1 # the set named is kept for the next run
+step again: jet run tool.jet
+exit: 0
+stdout: = "env read: true\n"
+stderr: = "" # the same set is not named twice, even off a terminal
+write: blocked/jet/effects = "a file, not a folder"
+step unwritable: jet run tool.jet
+env: XDG_STATE_HOME={work}/blocked
+exit: 0
+stdout: = "env read: true\n"
+stderr: = "note: tool.jet reads environment variables (-A hides this)\n"
+step unwritable_again: jet run tool.jet
+env: XDG_STATE_HOME={work}/blocked
+exit: 0
+stdout: = "env read: true\n"
+stderr: = "note: tool.jet reads environment variables (-A hides this)\n" # a store that can't be written names the set on every run
+step json: jet run --json tool.jet
+exit: 0
+stdout: = "env read: true\n"
+stderr: !~ "note:" # the status replaces the line
+json: stderr ndjson $[?action="run.effects"] #= 1
+json: stderr ndjson $[?action="run.effects"][0].schema = "jet.status/v1"
+json: stderr ndjson $[?action="run.effects"][0].effects #= 1
+json: stderr ndjson $[?action="run.effects"][0].authority = "application default"
+step allow_all: jet run -A tool.jet
+exit: 0
+stdout: = "env read: true\n"
+stderr: = ""
+step forgotten: jet run tool.jet
+exit: 0
+stdout: = "env read: true\n"
+stderr: = "note: tool.jet reads environment variables (-A hides this)\n" # the acknowledged run dropped the kept set, so it is named again
+step allow: jet run --allow Env tool.jet
+exit: 0
+stdout: = "env read: true\n"
+stderr: = ""
+step json_acknowledged: jet run --json --allow Env tool.jet
+exit: 0
+stdout: = "env read: true\n"
+stderr: !~ "run.effects" # nothing left to name, so no status
+step deny: jet run --deny Env tool.jet
+exit: 1
+stdout: empty
+stderr: ~ "Error: Jet.ApplicationAuthorityDenied: Application authority denies `Env" # the deny refuses the run
+stderr: ~ "Drop `--deny Env` from the command to allow it" # the Fix names the deny to drop
+stderr: !~ "note:" # a refused run names nothing

@@ -16,26 +16,34 @@ Run a lesson from the repository root, for example `jet run Examples/Concurrency
 - [DetachedTask](DetachedTask.jet) — Fire-and-forget task with `.detach()`.
 - [DeterministicWorld](DeterministicWorld.jet)
 - [EventLifecycle](EventLifecycle.jet) — Synchronous Event registration order, priority, once, unsubscribe, scope cancellation and scope teardown, on every tier.
-- [FreezeCapture](FreezeCapture.jet) — `freeze` makes one owned snapshot that any task may read.
+- [FreezeCapture](FreezeCapture.jet) — `x.freeze()` makes one owned snapshot that any task may read.
 - [NativeResourceStreams](NativeResourceStreams.jet) — Channel, timer and file-line streams stay native.
-- [Protocol](Protocol.jet) — Declare the exchange once; compiler generates ordered Payment.Client / Payment.Server handles over #SingleUse + typestate (E0150 on out-of-order send/recv).
+- [Protocol](Protocol.jet) — Declare the exchange once; core.tasks.protocol's `Protocol` generates ordered Payment.Client / Payment.Server handles over #Linear + typestate (E0150 on out-of-order send/recv).
 - [RaceCancel](RaceCancel.jet) — Race returns first success; losers cancel at runtime, a busy loser at its next loop iteration.
 - [ScopedBorrowBands](ScopedBorrowBands.jet) — A task group joins every child, so a child may borrow a place its owner still gives access.
 - [SelectChannel](SelectChannel.jet) — A readiness table waits on plain endpoints.
 - [SharedStaleRevision](SharedStaleRevision.jet) — A publication must match the committed Shared revision it observed; the older result is rejected without overwriting new.
 - [ShieldCommit](ShieldCommit.jet) — Cancellation is deferred inside `#Shield`.
 - [SyncCRDT](SyncCRDT.jet) — Shipped CRDT values and the database row policy check.
-- [TaskAllNamed](TaskAllNamed.jet) — Positional and named `task.all` run the same branches the same way; the named form returns a record of branch names.
+- [TaskAllNamed](TaskAllNamed.jet) — Positional and named `#Task` run the same branches the same way; the named form returns a record of branch names.
 - [TaskBlocked](TaskBlocked.jet) — A detached child blocked on a full channel when run returns is canceled at its send, and the process exits 0.
 - [TaskCPUClock](TaskCPUClock.jet) — Each task has its own CPU clock, which advances only while the task runs.
 - [TaskControls](TaskControls.jet) — Coroutine-grade control via task handles (internal substrate).
-- [TaskGroup](TaskGroup.jet) — Structured `task.group` with nested combinators.
+- [TaskGroup](TaskGroup.jet) — Structured `#Task(.Group)` with nested combinators.
 - [TaskGroupParameter](TaskGroupParameter.jet) — Pass a task group to a named helper.
 - [TaskPanic](TaskPanic.jet) — A joined child keeps its panic text and task identity on the TaskFailure rail.
+- [TaskNestedJoin](TaskNestedJoin.jet) — `task f()` of a fallible `f` is a `Task<T E!>`; its join matches `.Ok(.Ok(v))`, `.Ok(.Err(e))` and `.Err(failure)` directly.
 - [Tasks](Tasks.jet)
 - [TasksJoinAll](TasksJoinAll.jet) — A bound `Task` handle owes `join`.
 - [TaskStateDuty](TaskStateDuty.jet) — Task state and join duty are compiler facts.
 - [TaskTimeoutDeadline](TaskTimeoutDeadline.jet)
+
+## Context
+
+- [ReadFields](Context/ReadFields.jet) — Every `context` field read in source under `Context.Read`, outside and inside a block that sets it.
+- [ScratchBlock](Context/ScratchBlock.jet) — A `#Context(allocator: context.scratch)` block serves its values from the task's scratch arena; what leaves moves out first.
+- [Trace](Context/Trace.jet) — `context.trace` reads the calling task's frames, innermost first.
+- [TypedKeys](Context/TypedKeys.jet) — `#ContextKey` constants set by `#Context` blocks, read by `context.get` and inherited by spawned tasks.
 
 ## Parallel
 

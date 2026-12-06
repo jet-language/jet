@@ -1,0 +1,56 @@
+// Managed C callbacks also refuse transitive task-context reads (E3218),
+// unsynchronized changeable module state (E3219), and opaque function values
+// whose captures and context reads cannot be verified (E1102).
+use source: c.source
+
+^global_count: 0
+
+read_ctx_helper: fn() -> Int {
+    context.thread
+}
+
+read_global_helper: fn() -> Int {
+    global_count
+}
+
+named_reads_global: fn(event: FfiCallbackEvent<I64>) {
+    print(global_count)
+    _: event.value
+}
+
+reject_transitive_context: fn() -> FfiCallbackRegistration {
+    source.on_data(fn(event) {
+        _: read_ctx_helper()
+        _: event.value
+    })
+}
+
+reject_global_lambda: fn() -> FfiCallbackRegistration {
+    source.on_data(fn(event) {
+        print(global_count)
+        _: event.value
+    })
+}
+
+reject_global_named: fn() -> FfiCallbackRegistration {
+    source.on_data(named_reads_global)
+}
+
+reject_global_transitive: fn() -> FfiCallbackRegistration {
+    source.on_data(fn(event) {
+        _: read_global_helper()
+        _: event.value
+    })
+}
+
+reject_opaque_fn: fn(cb: fn(FfiCallbackEvent<I64>)) -> FfiCallbackRegistration {
+    source.on_data(cb)
+}
+
+run: fn() {
+    _: reject_transitive_context()
+    _: reject_global_lambda()
+    _: reject_global_named()
+    _: reject_global_transitive()
+    _: reject_opaque_fn(fn(event) { _: event.value })
+}

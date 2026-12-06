@@ -33,7 +33,7 @@ SECRET_PATH: "/etc/jet-secret/prod-vault.key"
 SECRET_SQL: "SELECT api_secret FROM tenant_credentials WHERE id = 42"
 SECRET_HOST: "10.20.30.40:5432"
 
-assert_no_leaks: fn(label: String, text: String) Never! {
+assert_no_leaks: fn(label: String, text: String) {
     assert(!text.contains(SECRET_PATH), "{label} leaked file path: {text}")
     assert(!text.contains("prod-vault.key"), "{label} leaked file name: {text}")
     assert(!text.contains("SELECT"), "{label} leaked SQL: {text}")
@@ -45,19 +45,19 @@ assert_no_leaks: fn(label: String, text: String) Never! {
 }
 
 raw_http_get: fn(addr: String, path: String) -[Net]> String NetError! {
-    stream: net.tcp_connect(addr)
+    stream: net.tcp_connect(addr)!
     crlf: "\r\n"
-    stream.write_bytes("GET {path} HTTP/1.1{crlf}Host: localhost{crlf}Connection: close{crlf}{crlf}".bytes())
+    stream.write_bytes("GET {path} HTTP/1.1{crlf}Host: localhost{crlf}Connection: close{crlf}{crlf}".bytes())!
     ^parts: [String]{}
     loop {
-        chunk: stream.read(8192)
-        if chunk == "" -> break
+        chunk: stream.read(8192)!
+        if chunk == "" { break }
         parts.push(chunk)
     }
     Ok(parts.join(""))
 }
 
-split_http_wire: fn(wire: String) -> {head: String, body: String} Never! {
+split_http_wire: fn(wire: String) -> {head: String, body: String} {
     sep: "\r\n\r\n"
     found: wire.split_once(sep) ?? panic("missing HTTP header/body separator")
     {head: found.before, body: found.after}
@@ -68,7 +68,7 @@ boom_page: fn() -> web.WebPage Err! {
     Err(Err("query {SECRET_SQL} on {SECRET_HOST} failed", code: "ERR_DB_500", cause: inner_cause))
 }
 
-prove_http_500: fn() -[FS.Read, Net, Time]> (HTTPError | NetError | TaskFailure)! {
+prove_http_500: fn() -[Net, FS.Read, State, Time, Rand]> (HTTPError | NetError | TaskFailure)! {
     captured: Shared{[HTTPErrorRecord]{}}
     sink_ref: captured.copy()
     app: web.app()
@@ -87,35 +87,35 @@ prove_http_500: fn() -[FS.Read, Net, Time]> (HTTPError | NetError | TaskFailure)
         panic(panic_msg.copy())
     })
 
-    listening: app.bind("127.0.0.1:0")
-    addr: listening.local_addr()
+    listening: app.bind("127.0.0.1:0")!
+    addr: listening.local_addr()!
     serving: task {
-        listening.serve() ?? panic("serve failed: {err}")
+        listening.serve() !! panic("serve failed: {err}")
     }
 
-    wire1: raw_http_get(addr, "/boom-http")
+    wire1: raw_http_get(addr, "/boom-http")!
     parts1: split_http_wire(wire1)
     assert(parts1.head.starts_with("HTTP/1.1 500 "), "expected 500 status line: {parts1.head}")
     assert_no_leaks("http /boom-http headers", parts1.head)
     assert_no_leaks("http /boom-http body", parts1.body)
     assert_eq(parts1.body, "Internal Server Error.")
 
-    wire2: raw_http_get(addr, "/boom-page")
+    wire2: raw_http_get(addr, "/boom-page")!
     parts2: split_http_wire(wire2)
     assert(parts2.head.starts_with("HTTP/1.1 500 "), "expected 500 status line: {parts2.head}")
     assert_no_leaks("http /boom-page headers", parts2.head)
     assert_no_leaks("http /boom-page body", parts2.body)
     assert(parts2.body.contains("Request failed (ERR_DB_500)."), "expected public message in /boom-page body: {parts2.body}")
 
-    wire3: raw_http_get(addr, "/boom-panic")
+    wire3: raw_http_get(addr, "/boom-panic")!
     parts3: split_http_wire(wire3)
     assert(parts3.head.starts_with("HTTP/1.1 500 "), "expected 500 status line: {parts3.head}")
     assert_no_leaks("http /boom-panic headers", parts3.head)
     assert_no_leaks("http /boom-panic body", parts3.body)
     assert_eq(parts3.body, "An internal error occurred.")
 
-    _: listening.shutdown(grace: 2s)
-    _: serving.join()
+    _: listening.shutdown(grace: 2s)!
+    _: serving.join()!
 
     records: app.error_records()
     assert_eq(records.len(), 3)
@@ -146,10 +146,10 @@ prove_http_500: fn() -[FS.Read, Net, Time]> (HTTPError | NetError | TaskFailure)
     Ok()
 }
 
-prove_jobs_boundary: fn() Never! {
+prove_jobs_boundary: fn() {
     cause: Err("open {SECRET_PATH}: EACCES")
     wrapped: Err("query {SECRET_SQL} failed", code: "ERR_JOB_500", cause: cause)
-    job_err: JobError.from_describe("SyncJobError", wrapped)
+    job_err: JobError.from_error("SyncJobError", wrapped)
     assert_eq(job_err.type_id, "SyncJobError")
     assert_eq(job_err.reason, "Request failed (ERR_JOB_500).")
     assert_no_leaks("JobError.reason", job_err.reason)
@@ -159,13 +159,13 @@ prove_jobs_boundary: fn() Never! {
     assert(op_detail.contains("caused by:"), "job operator detail missing cause chain")
     assert(op_detail.contains(SECRET_PATH), "job operator detail missing cause path")
 
-    db_job_err: JobError.from_describe("DBError", DBError.Failed("{SECRET_SQL} at {SECRET_PATH}"))
+    db_job_err: JobError.from_error("DBError", DBError.Failed("{SECRET_SQL} at {SECRET_PATH}"))
     assert_no_leaks("DBError JobError.reason", db_job_err.reason)
     db_detail: db_job_err.detail ?? panic("missing DBError JobError.detail")
     assert(db_detail.contains(SECRET_SQL), "DBError job detail missing SQL")
 }
 
-prove_cli_and_mcp_boundaries: fn() Never! {
+prove_cli_and_mcp_boundaries: fn() {
     cause: Err("open {SECRET_PATH}: EACCES")
     wrapped: Err("query {SECRET_SQL} on {SECRET_HOST}", code: "ERR_BOUNDARY", cause: cause)
 
@@ -193,128 +193,128 @@ prove_cli_and_mcp_boundaries: fn() Never! {
     assert(tool_rep.operator_detail.contains(SECRET_PATH))
 }
 
-prove_core_errors: fn() -[FS.Read]> Never! {
+prove_core_errors: fn() -[FS.Read]> {
     // Untyped Err with unsafe path stuffed into code:
     bad_code: Err("open {SECRET_PATH}: EACCES", code: SECRET_PATH)
-    assert_eq(bad_code.public(), "An internal error occurred.")
-    assert_no_leaks("Err(unsafe code).public()", bad_code.public())
-    assert(bad_code.detail().contains(SECRET_PATH))
+    assert_eq(bad_code.display(), "An internal error occurred.")
+    assert_no_leaks("Err(unsafe code).display()", bad_code.display())
+    assert(bad_code.debug().contains(SECRET_PATH))
 
-    // Real IOError from missing secret path implementing Describe directly
+    // Real IOError from missing secret path implementing Display directly
     if files.read(SECRET_PATH) == {
         .Ok(_) -> panic("unexpected read of secret path")
         .Err(io_err) -> {
-            assert_no_leaks("IOError.public()", io_err.public())
-            assert(io_err.detail().contains(SECRET_PATH), "IOError.detail() missing path: {io_err.detail()}")
+            assert_no_leaks("IOError.display()", io_err.display())
+            assert(io_err.debug().contains(SECRET_PATH), "IOError.debug() missing path: {io_err.debug()}")
             io_cli: CLIErrorReport.from_error(io_err)
             assert_no_leaks("CLIErrorReport(IOError).public_message", io_cli.public_message)
             assert(io_cli.detail.contains(SECRET_PATH), "CLIErrorReport(IOError).detail missing path")
         }
     }
 
-    // Real UTF8Error from invalid bytes implementing Describe directly
+    // Real UTF8Error from invalid bytes implementing Display directly
     if String.from_bytes([U8]{255, 254}) == {
         .Ok(_) -> panic("unexpected UTF-8 decode of invalid bytes")
         .Err(utf8_err) -> {
-            assert_eq(utf8_err.public(), "Invalid UTF-8 text.")
-            assert(utf8_err.detail().len() > 0)
+            assert_eq(utf8_err.display(), "Invalid UTF-8 text.")
+            assert(utf8_err.debug().len() > 0)
         }
     }
 
-    // RangeError (ambient runtime error implementing Describe directly)
+    // RangeError (ambient runtime error implementing Display directly)
     if Duration.seconds(9223372036854775807) == {
         .Ok(_) -> panic("unexpected overflowing duration")
         .Err(range_err) -> {
-            assert_no_leaks("RangeError.public()", range_err.public())
-            assert(range_err.detail().len() > 0)
+            assert_no_leaks("RangeError.display()", range_err.display())
+            assert(range_err.debug().len() > 0)
         }
     }
 
     // DBError
     db_err: DBError.Failed("{SECRET_SQL} at {SECRET_PATH}")
-    assert_no_leaks("DBError.public()", db_err.public())
-    assert(db_err.detail().contains(SECRET_SQL))
+    assert_no_leaks("DBError.display()", db_err.display())
+    assert(db_err.debug().contains(SECRET_SQL))
 
     // HTTPError
     http_err: HTTPError.Connect{address: SECRET_HOST}
-    assert_no_leaks("HTTPError.public()", http_err.public())
-    assert(http_err.detail().contains(SECRET_HOST))
+    assert_no_leaks("HTTPError.display()", http_err.display())
+    assert(http_err.debug().contains(SECRET_HOST))
 
     // NetError
     net_err: NetError.ConnectionRefused(NetErrorDetail{operation: "connect", address: SECRET_HOST, name: "", message: "refused", os_code: Val(111)})
-    assert_no_leaks("NetError.public()", net_err.public())
-    assert(net_err.detail().contains(SECRET_HOST))
+    assert_no_leaks("NetError.display()", net_err.display())
+    assert(net_err.debug().contains(SECRET_HOST))
 
     // AuthError
     auth_err: AuthError.WrongAudience{expected: "internal-api-{SECRET_HOST}", actual: "public"}
-    assert_no_leaks("AuthError.public()", auth_err.public())
-    assert(auth_err.detail().contains(SECRET_HOST))
+    assert_no_leaks("AuthError.display()", auth_err.display())
+    assert(auth_err.debug().contains(SECRET_HOST))
 
     // ServiceError
     svc_err: ServiceError.Revoked("worker at {SECRET_HOST} revoked")
-    assert_no_leaks("ServiceError.public()", svc_err.public())
-    assert(svc_err.detail().contains(SECRET_HOST))
+    assert_no_leaks("ServiceError.display()", svc_err.display())
+    assert(svc_err.debug().contains(SECRET_HOST))
 
     // Core-declared DataError, ImageError, EventConfigError
     data_err: DataError{kind: DataErrorKind.Decode, operation: "select", row: Val(1), column: Val(2), index: None, reason: SECRET_SQL, cause: None}
-    assert_no_leaks("DataError.public()", data_err.public())
-    assert(data_err.detail().contains(SECRET_SQL))
+    assert_no_leaks("DataError.display()", data_err.display())
+    assert(data_err.debug().contains(SECRET_SQL))
 
-    assert(ImageError.Malformed.public().len() > 0)
-    assert(EventConfigError.InvalidCapacity.public().len() > 0)
+    assert(ImageError.Malformed.display().len() > 0)
+    assert(EventConfigError.InvalidCapacity.display().len() > 0)
 
     // TaskFailure
     tf: TaskFailure.Panicked("panic at {SECRET_PATH}: {SECRET_SQL}")
-    assert_no_leaks("TaskFailure.public()", tf.public())
-    assert(tf.detail().contains(SECRET_PATH))
+    assert_no_leaks("TaskFailure.display()", tf.display())
+    assert(tf.debug().contains(SECRET_PATH))
 
     // ParseError
     if Int.parse("secret-token-{SECRET_PATH}") == {
         .Ok(_) -> panic("unexpected int parse")
         .Err(pe) -> {
-            assert_no_leaks("ParseError.public()", pe.public())
-            assert(pe.detail().contains(SECRET_PATH))
+            assert_no_leaks("ParseError.display()", pe.display())
+            assert(pe.debug().contains(SECRET_PATH))
         }
     }
 
     // EncodingError, FormatError, HexError
     enc_err: EncodingError.new(EncodingFormat.JSON, EncodingErrorKind.Syntax, 12, Val(1), Val(13), SECRET_PATH, SECRET_SQL)
-    assert_no_leaks("EncodingError.public()", enc_err.public())
-    assert(enc_err.detail().contains(SECRET_PATH))
+    assert_no_leaks("EncodingError.display()", enc_err.display())
+    assert(enc_err.debug().contains(SECRET_PATH))
     fmt_err: FormatError{format: "json", reason: SECRET_SQL}
-    assert_no_leaks("FormatError.public()", fmt_err.public())
-    assert(fmt_err.detail().contains(SECRET_SQL))
+    assert_no_leaks("FormatError.display()", fmt_err.display())
+    assert(fmt_err.debug().contains(SECRET_SQL))
     hex_err: HexError.new("bad byte at {SECRET_PATH}")
-    assert_no_leaks("HexError.public()", hex_err.public())
+    assert_no_leaks("HexError.display()", hex_err.display())
 
     // AllocError, RegexError, TimeError, EnvError, URLError, MIMEError, WsError, ArchiveError, CryptoError, UUIDError, ModError, GitError, FormDecodeError
     alloc_err: AllocError{requested_bytes: 999999999, allocator: SECRET_PATH}
-    assert_no_leaks("AllocError.public()", alloc_err.public())
-    assert(!alloc_err.public().contains("999999999"))
-    assert(alloc_err.detail().contains("999999999"))
+    assert_no_leaks("AllocError.display()", alloc_err.display())
+    assert(!alloc_err.display().contains("999999999"))
+    assert(alloc_err.debug().contains("999999999"))
 
     rx_err: RegexError{offset: 4, reason: SECRET_SQL}
-    assert_no_leaks("RegexError.public()", rx_err.public())
+    assert_no_leaks("RegexError.display()", rx_err.display())
     tm_err: TimeError.new(SECRET_PATH)
-    assert_no_leaks("TimeError.public()", tm_err.public())
-    assert(EnvError.InvalidName.public().len() > 0)
-    assert(URLError.Syntax.public().len() > 0)
-    assert(MIMEError.Syntax.public().len() > 0)
+    assert_no_leaks("TimeError.display()", tm_err.display())
+    assert(EnvError.InvalidName.display().len() > 0)
+    assert(URLError.Syntax.display().len() > 0)
+    assert(MIMEError.Syntax.display().len() > 0)
     ws_err: WsError.IO{operation: SECRET_PATH}
-    assert_no_leaks("WsError.public()", ws_err.public())
-    assert(ArchiveError.Checksum.public().len() > 0)
-    assert(CryptoError.VerifyFailed.public().len() > 0)
-    assert(FileCryptoError.OpenFailed.public().len() > 0)
+    assert_no_leaks("WsError.display()", ws_err.display())
+    assert(ArchiveError.Checksum.display().len() > 0)
+    assert(CryptoError.VerifyFailed.display().len() > 0)
+    assert(FileCryptoError.OpenFailed.display().len() > 0)
     uuid_err: UUIDError{reason: SECRET_PATH}
-    assert_no_leaks("UUIDError.public()", uuid_err.public())
+    assert_no_leaks("UUIDError.display()", uuid_err.display())
     mod_err: ModError.NotFound(SECRET_PATH)
-    assert_no_leaks("ModError.public()", mod_err.public())
-    assert(GitError.NoApply.public().len() > 0)
-    assert(FormDecodeError.Escape.public().len() > 0)
+    assert_no_leaks("ModError.display()", mod_err.display())
+    assert(GitError.NoApply.display().len() > 0)
+    assert(FormDecodeError.Escape.display().len() > 0)
 }
 
 run: fn() (HTTPError | IOError | NetError | ServiceError | TaskFailure)! {
-    prove_http_500()
+    prove_http_500()!
     print("http_500_ok")
     prove_jobs_boundary()
     print("jobs_ok")

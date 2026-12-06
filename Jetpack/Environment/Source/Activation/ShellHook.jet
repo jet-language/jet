@@ -39,8 +39,8 @@ env_hook_git_hooks_environment: fn(root: String, relative: String) -[FS, Env]> [
     if relative.trim() == "" || files.is_absolute(relative) || env_hook_has_parent_component(relative) {
         return Err(EnvironmentError.Activation("git hook path `{relative}` must be a non-empty project-relative path without `..`"))
     }
-    project: files.canonicalize(root) ?? return Err(EnvironmentError.Activation("could not resolve project root for git hooks: {err}"))
-    hooks: files.canonicalize(files.join(project, relative)) ?? return Err(EnvironmentError.Activation("git hook path `{relative}` does not name an existing directory: {err}"))
+    project: files.canonicalize(root) !! return Err(EnvironmentError.Activation("could not resolve project root for git hooks: {err:Debug}"))
+    hooks: files.canonicalize(files.join(project, relative)) !! return Err(EnvironmentError.Activation("git hook path `{relative}` does not name an existing directory: {err:Debug}"))
     if !files.is_dir(hooks) {
         return Err(EnvironmentError.Activation("git hook path `{relative}` does not name a directory"))
     }
@@ -60,7 +60,7 @@ env_hook_git_hooks_environment: fn(root: String, relative: String) -[FS, Env]> [
 // double-registers. It also installs the bare `jet` / Alt-? help-app prefill
 // widgets so a normal shell gets the same editable-buffer behavior as a
 // branded jetpack subshell.
-env_hook_render_hook: fn(kind: ShellKind) -> String Never! {
+env_hook_render_hook: fn(kind: ShellKind) -> String {
     export: ENV_EXPORT_VERB
     lines: if kind == {
         .Bash -> [String]{
@@ -112,7 +112,7 @@ EnvHookActivation: struct {
     // names are checked here, at the render boundary, so no name can carry
     // shell syntax.
     render_activate: fn(self, kind: ShellKind) -> String EnvironmentError! {
-        self.validate()
+        self.validate()!
         vars: env_hook_render_vars(kind, self.vars)
         unset: env_hook_render_unset(kind, self.unset)
         lines: if kind == {
@@ -138,21 +138,21 @@ EnvHookActivation: struct {
 
     validate: fn(self) EnvironmentError! {
         loop name in envmodel_sorted_keys(self.vars) {
-            if !envmodel_valid_env_name(name) -> return Err(env_hook_invalid_name(name))
+            if !envmodel_valid_env_name(name) { return Err(env_hook_invalid_name(name)) }
         }
         loop name in self.unset {
-            if !envmodel_valid_env_name(name) -> return Err(env_hook_invalid_name(name))
+            if !envmodel_valid_env_name(name) { return Err(env_hook_invalid_name(name)) }
         }
     }
 }
 
-env_hook_invalid_name: fn(name: String) -> EnvironmentError Never! {
+env_hook_invalid_name: fn(name: String) -> EnvironmentError {
     EnvironmentError.Activation("activation variable '{name}' is not a valid environment name")
 }
 
 // The statements that unload the active env: restore `base_path` (the
 // `PATH` from before the env loaded) and clear every marker.
-env_hook_render_unload: fn(kind: ShellKind, base_path: String) -> String Never! {
+env_hook_render_unload: fn(kind: ShellKind, base_path: String) -> String {
     names: [String]{
         JETPACK_ENV_MARKER,
         JETPACK_REF_VAR,
@@ -170,7 +170,7 @@ env_hook_render_unload: fn(kind: ShellKind, base_path: String) -> String Never! 
     "{path_line}{env_hook_render_unset(kind, names)}"
 }
 
-env_hook_render_vars: fn(kind: ShellKind, vars: [String:String]) -> String Never! {
+env_hook_render_vars: fn(kind: ShellKind, vars: [String:String]) -> String {
     ^out: [String]{}
     loop name in envmodel_sorted_keys(vars) {
         line: if kind == {
@@ -182,7 +182,7 @@ env_hook_render_vars: fn(kind: ShellKind, vars: [String:String]) -> String Never
     out.join("")
 }
 
-env_hook_render_unset: fn(kind: ShellKind, names: [String]) -> String Never! {
+env_hook_render_unset: fn(kind: ShellKind, names: [String]) -> String {
     ^out: [String]{}
     loop name in names {
         line: if kind == {
@@ -196,9 +196,9 @@ env_hook_render_unset: fn(kind: ShellKind, names: [String]) -> String Never! {
 
 // POSIX single quote (bash/zsh): wrap in quotes, closing, escaping, and
 // reopening for any embedded single quote.
-env_hook_sh_quote: fn(text: String) -> String Never! { "'{text.replace("'", "'\\''")}'" }
+env_hook_sh_quote: fn(text: String) -> String { "'{text.replace("'", "'\\''")}'" }
 
 // fish single quote: inside quotes fish treats only `\` and `'` specially.
-env_hook_fish_quote: fn(text: String) -> String Never! {
+env_hook_fish_quote: fn(text: String) -> String {
     "'{text.replace("\\", "\\\\").replace("'", "\\'")}'"
 }

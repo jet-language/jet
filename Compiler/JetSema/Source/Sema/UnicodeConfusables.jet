@@ -1,0 +1,960 @@
+// UTS #39 confusable-skeleton and mixed-script look-alike identifier tidy check (L0307).
+//
+// Two distinct NFC names in one package with the same UTS #39 skeleton (such as
+// Latin `a` and Cyrillic `а`), a non-ASCII name whose skeleton matches a Jet
+// keyword, or a single name mixing incompatible scripts (such as Latin +
+// Cyrillic `pаy`) emits one `L0307` (`Jet.LookAlikeName`) tidy error.
+// Pure-ASCII names never collide with one another, and standard single-script
+// or East Asian + Latin combinations pass cleanly.
+use {
+    jet_foundation.[
+        ast_module_is_code,
+        ast_module_is_template,
+        ast_module_is_instance,
+        ast_name_text,
+        NameTable,
+        name_empty,
+        ASTTables,
+        BindPattern,
+        Diagnostic,
+        Func,
+        Item,
+        Program,
+        Span,
+        diagnostic_with_label,
+        ident_utf8_scalar,
+        module_is_core,
+        name_find,
+        name_index,
+        name_intern,
+        name_table_sized,
+        ExprNode,
+        StmtNode,
+        ast_expr_if,
+        ast_expr_kind,
+        ast_expr_lambda,
+        ast_stmt_assume_det,
+        ast_stmt_authority_scope,
+        ast_stmt_comptime_block,
+        ast_stmt_comptime_if,
+        ast_stmt_comptime_switch,
+        ast_stmt_context_block,
+        ast_stmt_counted_loop,
+        ast_stmt_defer,
+        ast_stmt_defer_close,
+        ast_stmt_expr,
+        ast_stmt_for,
+        ast_stmt_impure,
+        ast_stmt_kind,
+        ast_stmt_layout,
+        ast_stmt_live,
+        ast_stmt_loop,
+        ast_stmt_policy,
+        ast_stmt_reactive,
+        ast_stmt_region,
+        ast_stmt_return,
+        ast_stmt_shield,
+        ast_stmt_switch,
+        ast_stmt_switched,
+        ast_stmt_task_group,
+        ast_stmt_transact,
+        ast_stmt_unsafe,
+        ast_stmt_val,
+        ast_stmt_while,
+        ast_stmt_yield,
+        ast_view_owned,
+]
+    unicode: core.text
+}
+
+SEMA_SCRIPT_COMMON: 0
+SEMA_SCRIPT_LATIN: 1
+SEMA_SCRIPT_CYRILLIC: 2
+SEMA_SCRIPT_GREEK: 3
+SEMA_SCRIPT_DEVANAGARI: 4
+SEMA_SCRIPT_ARABIC: 5
+SEMA_SCRIPT_HEBREW: 6
+SEMA_SCRIPT_HAN: 7
+SEMA_SCRIPT_HIRAGANA: 8
+SEMA_SCRIPT_KATAKANA: 9
+SEMA_SCRIPT_HANGUL: 10
+SEMA_SCRIPT_ARMENIAN: 11
+SEMA_SCRIPT_GEORGIAN: 12
+SEMA_SCRIPT_THAI: 13
+SEMA_SCRIPT_BOPOMOFO: 14
+SEMA_SCRIPT_CHEROKEE: 15
+SEMA_SCRIPT_OTHER: 16
+
+sema_confusable_script_name: fn(script: Int) -> String {
+    if script == {
+        SEMA_SCRIPT_LATIN -> "Latin"
+        SEMA_SCRIPT_CYRILLIC -> "Cyrillic"
+        SEMA_SCRIPT_GREEK -> "Greek"
+        SEMA_SCRIPT_DEVANAGARI -> "Devanagari"
+        SEMA_SCRIPT_ARABIC -> "Arabic"
+        SEMA_SCRIPT_HEBREW -> "Hebrew"
+        SEMA_SCRIPT_HAN -> "Han"
+        SEMA_SCRIPT_HIRAGANA -> "Hiragana"
+        SEMA_SCRIPT_KATAKANA -> "Katakana"
+        SEMA_SCRIPT_HANGUL -> "Hangul"
+        SEMA_SCRIPT_ARMENIAN -> "Armenian"
+        SEMA_SCRIPT_GEORGIAN -> "Georgian"
+        SEMA_SCRIPT_THAI -> "Thai"
+        SEMA_SCRIPT_BOPOMOFO -> "Bopomofo"
+        SEMA_SCRIPT_CHEROKEE -> "Cherokee"
+        else -> "another script"
+    }
+}
+
+sema_confusable_has_non_ascii: fn(text: String) -> Bool {
+    loop byte in text.bytes() {
+        if (Int{byte}) >= 128 { return true }
+    }
+    false
+}
+
+// Decode all UTF-8 scalar codepoints of `text`.
+sema_confusable_codepoints: fn(text: String) -> [Int] {
+    bytes: text.bytes()
+    n: bytes.len()
+    ^cps: [Int]{}
+    ^at: 0
+    loop at < n {
+        b0: Int{bytes[at]}
+        cp: ident_utf8_scalar(bytes, at)
+        if cp >= 0 { cps.push(cp) }
+        step: if {
+            b0 < 128 -> 1
+            b0 >= 194 && b0 <= 223 -> 2
+            b0 >= 224 && b0 <= 239 -> 3
+            b0 >= 240 && b0 <= 244 -> 4
+            else -> 1
+        }
+        at += step
+    }
+    cps
+}
+
+// Append UTF-8 bytes of one Unicode scalar `cp` to `out`.
+sema_confusable_push_utf8: fn(out: ^[U8], cp: Int) {
+    if {
+        cp < 0x80 -> out.push(U8{cp})
+        cp < 0x800 -> {
+            out.push(U8{0xC0 | (cp >> 6)})
+            out.push(U8{0x80 | (cp & 0x3F)})
+        }
+        cp < 0x10000 -> {
+            out.push(U8{0xE0 | (cp >> 12)})
+            out.push(U8{0x80 | ((cp >> 6) & 0x3F)})
+            out.push(U8{0x80 | (cp & 0x3F)})
+        }
+        else -> {
+            out.push(U8{0xF0 | (cp >> 18)})
+            out.push(U8{0x80 | ((cp >> 12) & 0x3F)})
+            out.push(U8{0x80 | ((cp >> 6) & 0x3F)})
+            out.push(U8{0x80 | (cp & 0x3F)})
+        }
+    }
+}
+
+// Classify one scalar into its UTS #39 script bucket; digits, `_`, combining
+// marks, math compatibility symbols and punctuation return SEMA_SCRIPT_COMMON.
+sema_confusable_script: fn(cp: Int) -> Int {
+    if {
+        (cp >= 0x0041 && cp <= 0x005A) || (cp >= 0x0061 && cp <= 0x007A) -> SEMA_SCRIPT_LATIN
+        (cp >= 0x00C0 && cp <= 0x024F) || (cp >= 0x1E00 && cp <= 0x1EFF) || (cp >= 0x2C60 && cp <= 0x2C7F) || (cp >= 0xA720 && cp <= 0xA7FF) || (cp >= 0xAB30 && cp <= 0xAB6F) -> SEMA_SCRIPT_LATIN
+        (cp >= 0x0370 && cp <= 0x03FF) || (cp >= 0x1F00 && cp <= 0x1FFF) -> SEMA_SCRIPT_GREEK
+        (cp >= 0x0400 && cp <= 0x052F) || (cp >= 0x2DE0 && cp <= 0x2DFF) || (cp >= 0xA640 && cp <= 0xA69F) || (cp >= 0x1C80 && cp <= 0x1C8F) -> SEMA_SCRIPT_CYRILLIC
+        (cp >= 0x0530 && cp <= 0x058F) -> SEMA_SCRIPT_ARMENIAN
+        (cp >= 0x0590 && cp <= 0x05FF) -> SEMA_SCRIPT_HEBREW
+        (cp >= 0x0600 && cp <= 0x06FF) || (cp >= 0x0750 && cp <= 0x077F) || (cp >= 0x08A0 && cp <= 0x08FF) -> SEMA_SCRIPT_ARABIC
+        (cp >= 0x0900 && cp <= 0x097F) || (cp >= 0xA8E0 && cp <= 0xA8FF) -> SEMA_SCRIPT_DEVANAGARI
+        (cp >= 0x0E00 && cp <= 0x0E7F) -> SEMA_SCRIPT_THAI
+        (cp >= 0x10A0 && cp <= 0x10FF) || (cp >= 0x2D00 && cp <= 0x2D2F) || (cp >= 0x1C90 && cp <= 0x1CBF) -> SEMA_SCRIPT_GEORGIAN
+        (cp >= 0x13A0 && cp <= 0x13FF) || (cp >= 0xAB70 && cp <= 0xABBF) -> SEMA_SCRIPT_CHEROKEE
+        (cp >= 0x3040 && cp <= 0x309F) -> SEMA_SCRIPT_HIRAGANA
+        (cp >= 0x30A0 && cp <= 0x30FF) || (cp >= 0x31F0 && cp <= 0x31FF) -> SEMA_SCRIPT_KATAKANA
+        (cp >= 0x3100 && cp <= 0x312F) || (cp >= 0x31A0 && cp <= 0x31BF) -> SEMA_SCRIPT_BOPOMOFO
+        (cp >= 0xAC00 && cp <= 0xD7AF) || (cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0x3130 && cp <= 0x318F) -> SEMA_SCRIPT_HANGUL
+        (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF) || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0x20000 && cp <= 0x2FA1F) -> SEMA_SCRIPT_HAN
+        // Common / Inherited: ASCII digits, `_`, combining marks, math compatibility profile.
+        cp < 0x0080 || (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF) || (cp >= 0x1DC0 && cp <= 0x1DFF) || (cp >= 0x2000 && cp <= 0x22FF) || (cp >= 0xFE20 && cp <= 0xFE2F) || (cp >= 0x00B2 && cp <= 0x00B9) || (cp >= 0x1D400 && cp <= 0x1D7FF) -> SEMA_SCRIPT_COMMON
+        // Fullwidth ASCII letters belong to Latin.
+        (cp >= 0xFF21 && cp <= 0xFF3A) || (cp >= 0xFF41 && cp <= 0xFF5A) -> SEMA_SCRIPT_LATIN
+        cp >= 0xFF10 && cp <= 0xFF19 -> SEMA_SCRIPT_COMMON
+        else -> SEMA_SCRIPT_OTHER
+    }
+}
+
+// Returns a human-readable script pair (e.g. "Latin and Cyrillic") when `name`
+// violates UTS #39 highly-restrictive mixed-script rules; None when single-script
+// or an allowed East Asian + Latin combination.
+sema_confusable_mixed_script: fn(name: String) -> String? {
+    if !sema_confusable_has_non_ascii(name) { return None }
+    cps: sema_confusable_codepoints(name)
+    ^scripts: [Int]{}
+    loop cp in cps {
+        script: sema_confusable_script(cp)
+        if script == SEMA_SCRIPT_COMMON { skip }
+        if !scripts.contains(script) { scripts.push(script) }
+    }
+    if scripts.len() <= 1 { return None }
+    // UTS #39 Highly Restrictive: Latin may combine with Han/Hiragana/Katakana,
+    // Han/Hangul, or Han/Bopomofo.
+    ^only_jpan: true
+    ^only_kore: true
+    ^only_hanb: true
+    loop script in scripts {
+        if script != SEMA_SCRIPT_LATIN && script != SEMA_SCRIPT_HAN && script != SEMA_SCRIPT_HIRAGANA && script != SEMA_SCRIPT_KATAKANA {
+            only_jpan = false
+        }
+        if script != SEMA_SCRIPT_LATIN && script != SEMA_SCRIPT_HAN && script != SEMA_SCRIPT_HANGUL {
+            only_kore = false
+        }
+        if script != SEMA_SCRIPT_LATIN && script != SEMA_SCRIPT_HAN && script != SEMA_SCRIPT_BOPOMOFO {
+            only_hanb = false
+        }
+    }
+    if only_jpan || only_kore || only_hanb { return None }
+    Val("{sema_confusable_script_name(scripts[0])} and {sema_confusable_script_name(scripts[1])}")
+}
+
+// Map one scalar to its UTS #39 confusable prototype ASCII/Latin string, or ""
+// to keep the scalar unchanged. Covers Cyrillic, Greek, Armenian, Cherokee,
+// Latin look-alikes, Fullwidth ASCII, Roman numerals, and Mathematical
+// Alphanumeric Symbols.
+sema_confusable_map_scalar: fn(cp: Int) -> String {
+    // Fullwidth ASCII letters and digits (U+FF10..U+FF5A).
+    if cp >= 0xFF10 && cp <= 0xFF19 {
+        b: [U8]{U8{48 + (cp - 0xFF10)}}
+        return String.from_bytes(b) !! panic("sema_confusable_map_scalar: a scalar's UTF-8 bytes are UTF-8")
+    }
+    if cp >= 0xFF21 && cp <= 0xFF3A {
+        b: [U8]{U8{65 + (cp - 0xFF21)}}
+        return String.from_bytes(b) !! panic("sema_confusable_map_scalar: a scalar's UTF-8 bytes are UTF-8")
+    }
+    if cp >= 0xFF41 && cp <= 0xFF5A {
+        b: [U8]{U8{97 + (cp - 0xFF41)}}
+        return String.from_bytes(b) !! panic("sema_confusable_map_scalar: a scalar's UTF-8 bytes are UTF-8")
+    }
+    // Mathematical Alphanumeric Symbols (U+1D400..U+1D6A3 Latin styles, U+1D7CE..U+1D7FF digits).
+    if cp >= 0x1D400 && cp <= 0x1D6A3 {
+        offset: (cp - 0x1D400) % 52
+        b: [U8]{U8{if offset < 26 { 65 + offset } else { 97 + (offset - 26) }}}
+        return String.from_bytes(b) !! panic("sema_confusable_map_scalar: a scalar's UTF-8 bytes are UTF-8")
+    }
+    if cp >= 0x1D7CE && cp <= 0x1D7FF {
+        b: [U8]{U8{48 + ((cp - 0x1D7CE) % 10)}}
+        return String.from_bytes(b) !! panic("sema_confusable_map_scalar: a scalar's UTF-8 bytes are UTF-8")
+    }
+    if cp == {
+        // Cyrillic uppercase confusables
+        0x0410 -> "A"
+        0x0412 -> "B"
+        0x0421 -> "C"
+        0x0415 -> "E"
+        0x041D -> "H"
+        0x0406 -> "I"
+        0x0408 -> "J"
+        0x041A -> "K"
+        0x041C -> "M"
+        0x041E -> "O"
+        0x0420 -> "P"
+        0x0405 -> "S"
+        0x0422 -> "T"
+        0x0425 -> "X"
+        0x04AE -> "Y"
+        0x0417 -> "3"
+        // Cyrillic lowercase confusables
+        0x0430 -> "a"
+        0x0441 -> "c"
+        0x0435 -> "e"
+        0x0455 -> "s"
+        0x0456 -> "i"
+        0x0458 -> "j"
+        0x043E -> "o"
+        0x0440 -> "p"
+        0x0443 -> "y"
+        0x0445 -> "x"
+        0x043A -> "k"
+        0x043C -> "m"
+        0x0433 -> "r"
+        0x043F -> "n"
+        0x0442 -> "t"
+        0x0432 -> "B"
+        0x0437 -> "3"
+        0x0451 -> "e"
+        0x0457 -> "i"
+        0x045E -> "y"
+        0x04CF -> "l"
+        0x04C0 -> "I"
+        0x04BB -> "h"
+        0x0501 -> "d"
+        0x051B -> "q"
+        0x051D -> "w"
+        0x0475 -> "v"
+        // Greek uppercase confusables
+        0x0391 -> "A"
+        0x0392 -> "B"
+        0x0395 -> "E"
+        0x0396 -> "Z"
+        0x0397 -> "H"
+        0x0399 -> "I"
+        0x039A -> "K"
+        0x039C -> "M"
+        0x039D -> "N"
+        0x039F -> "O"
+        0x03A1 -> "P"
+        0x03A4 -> "T"
+        0x03A5 -> "Y"
+        0x03A7 -> "X"
+        // Greek lowercase confusables
+        0x03B1 -> "a"
+        0x03B2 -> "B"
+        0x03B5 -> "e"
+        0x03B9 -> "i"
+        0x03BA -> "k"
+        0x03BD -> "v"
+        0x03BF -> "o"
+        0x03C1 -> "p"
+        0x03C2 -> "c"
+        0x03C4 -> "t"
+        0x03C5 -> "u"
+        0x03C7 -> "x"
+        0x03C9 -> "w"
+        // Armenian & Cherokee look-alikes
+        0x0570 -> "h"
+        0x0578 -> "n"
+        0x0585 -> "o"
+        0x057D -> "u"
+        0x0563 -> "g"
+        0x0566 -> "q"
+        0x13A0 -> "D"
+        0x13A1 -> "R"
+        0x13A2 -> "T"
+        0x13A9 -> "Y"
+        0x13AA -> "A"
+        0x13AB -> "J"
+        0x13AC -> "E"
+        0x13B3 -> "W"
+        0x13B7 -> "M"
+        0x13BB -> "H"
+        0x13BE -> "G"
+        0x13C0 -> "G"
+        0x13C2 -> "h"
+        0x13C3 -> "Z"
+        0x13CF -> "b"
+        0x13D2 -> "R"
+        0x13DA -> "S"
+        0x13DE -> "L"
+        0x13DF -> "C"
+        0x13E2 -> "P"
+        0x13E6 -> "P"
+        0x13EE -> "K"
+        0x13F4 -> "B"
+        // Latin extended / letterlike / Roman numeral look-alikes
+        0x0131 -> "i"
+        0x0237 -> "j"
+        0x017F -> "s"
+        0x0261 -> "g"
+        0x00DF -> "ss"
+        0x2113 -> "l"
+        0x2160 -> "I"
+        0x2161 -> "II"
+        0x2162 -> "III"
+        0x2163 -> "IV"
+        0x2164 -> "V"
+        0x2165 -> "VI"
+        0x2169 -> "X"
+        0x216B -> "XII"
+        0x216C -> "L"
+        0x216D -> "C"
+        0x216E -> "D"
+        0x216F -> "M"
+        0x2170 -> "i"
+        0x2171 -> "ii"
+        0x2172 -> "iii"
+        0x2173 -> "iv"
+        0x2174 -> "v"
+        0x2179 -> "x"
+        0x217C -> "l"
+        0x217D -> "c"
+        0x217E -> "d"
+        0x217F -> "m"
+        else -> ""
+    }
+}
+
+// UTS #39 skeleton(X): NFD(X), map confusable scalars, NFD again.
+sema_confusable_skeleton: fn(text: String) -> String {
+    if !sema_confusable_has_non_ascii(text) { return "{text}" }
+    decomposed: unicode.nfd(text)
+    cps: sema_confusable_codepoints(decomposed)
+    ^out: [U8]{}
+    loop cp in cps {
+        mapped: sema_confusable_map_scalar(cp)
+        if {
+            mapped != "" -> {
+                loop byte in mapped.bytes() { out.push(byte) }
+            }
+            else -> sema_confusable_push_utf8(^out, cp)
+        }
+    }
+    unicode.nfd(String.from_bytes(out) !! text)
+}
+
+sema_confusable_is_keyword: fn(word: String) -> Bool {
+    word == "fn" || word == "if" || word == "else" || word == "loop" || word == "break" || word == "skip" || word == "return" || word == "yield" || word == "struct" || word == "enum" || word == "trait" || word == "impl" || word == "use" || word == "priv" || word == "true" || word == "false" || word == "None" || word == "self" || word == "module" || word == "extern" || word == "in" || word == "as"
+}
+
+SemaConfusableDecl: struct {
+    name: String,
+    span: Span,
+    module_index: Int,
+    source_file: String,
+}
+
+SemaConfusableFinding: struct {
+    name: String,
+    span: Span,
+    module_index: Int,
+    other_name: String?,
+    other_span: Span?,
+    other_module_index: Int,
+    what: String,
+    why: String,
+    fix: String,
+}
+
+sema_confusable_push_decl: fn(out: ^[SemaConfusableDecl], name: String, span: Span, module_index: Int, source_file: String) {
+    if name == "" || name == "_" || name.starts_with("__") || name.starts_with("\u{0}") || span.start == span.end {
+        return
+    }
+    out.push(SemaConfusableDecl{name: name.copy(), span: span, module_index: module_index, source_file: source_file.copy()})
+}
+
+sema_confusable_collect_bind_pattern: fn(ast_names: NameTable, pattern: BindPattern, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
+    loop entry in sema_casing_bind_names(pattern) {
+        if entry.rename == .Val(rename) {
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, rename.name), rename.span, module_index, source_file)
+        } else {
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, entry.name), entry.span, module_index, source_file)
+        }
+    }
+}
+
+sema_confusable_collect_stmts: fn(ast_names: NameTable, tables: ASTTables, stmts: [StmtNode], out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
+    loop stmt in stmts {
+        if ast_stmt_kind(tables, stmt) == {
+            .Val -> {
+                val_view: ast_stmt_val(tables, stmt)
+                binding: val_view.binding.move()
+                if binding.pattern == {
+                    .Val(pattern) -> sema_confusable_collect_bind_pattern(ast_names, pattern, ^out, module_index, source_file)
+                    .None -> sema_confusable_push_decl(^out, ast_name_text(ast_names, binding.name), binding.name_span, module_index, source_file)
+                }
+                sema_confusable_collect_expr(ast_names, tables, binding.init, ^out, module_index, source_file)
+            }
+            .Expr -> {
+                expr_view: ast_stmt_expr(tables, stmt)
+                expr: expr_view.expr
+                sema_confusable_collect_expr(ast_names, tables, expr, ^out, module_index, source_file)
+            }
+            .Yield -> {
+                yield_view: ast_stmt_yield(tables, stmt)
+                expr: yield_view.value
+                sema_confusable_collect_expr(ast_names, tables, expr, ^out, module_index, source_file)
+            }
+            .DeferClose -> {
+                defer_close_view: ast_stmt_defer_close(tables, stmt)
+                expr: defer_close_view.close
+                sema_confusable_collect_expr(ast_names, tables, expr, ^out, module_index, source_file)
+            }
+            .Return -> {
+                return_view: ast_stmt_return(tables, stmt)
+                value: return_view.value
+                if value == .Val(expr) { sema_confusable_collect_expr(ast_names, tables, expr, ^out, module_index, source_file) }
+            }
+            .Loop -> {
+                loop_view: ast_stmt_loop(tables, stmt)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(loop_view.body)
+                label: loop_view.label
+                if label == .Val(named) { sema_confusable_push_decl(^out, ast_name_text(ast_names, named.name), named.span, module_index, source_file) }
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .While -> {
+                while_view: ast_stmt_while(tables, stmt)
+                cond: while_view.cond
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(while_view.body)
+                label: while_view.label
+                if label == .Val(named) { sema_confusable_push_decl(^out, ast_name_text(ast_names, named.name), named.span, module_index, source_file) }
+                sema_confusable_collect_expr(ast_names, tables, cond, ^out, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .For -> {
+                for_view: ast_stmt_for(tables, stmt)
+                variable: for_view.var
+                variable_span: for_view.var_span
+                var2: for_view.var2
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(for_view.body)
+                label: for_view.label
+                sema_confusable_push_decl(^out, ast_name_text(ast_names, variable), variable_span, module_index, source_file)
+                if var2 == .Val(second) { sema_confusable_push_decl(^out, ast_name_text(ast_names, second.name), second.span, module_index, source_file) }
+                if label == .Val(named) { sema_confusable_push_decl(^out, ast_name_text(ast_names, named.name), named.span, module_index, source_file) }
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .CountedLoop -> {
+                counted_loop_view: ast_stmt_counted_loop(tables, stmt)
+                init: counted_loop_view.init
+                cond: counted_loop_view.cond
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(counted_loop_view.body)
+                label: counted_loop_view.label
+                sema_confusable_push_decl(^out, ast_name_text(ast_names, init.name), init.name_span, module_index, source_file)
+                sema_confusable_collect_expr(ast_names, tables, init.init, ^out, module_index, source_file)
+                sema_confusable_collect_expr(ast_names, tables, cond, ^out, module_index, source_file)
+                if label == .Val(named) { sema_confusable_push_decl(^out, ast_name_text(ast_names, named.name), named.span, module_index, source_file) }
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .Defer -> {
+                defer_view: ast_stmt_defer(tables, stmt)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(defer_view.body)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .Reactive -> {
+                reactive_view: ast_stmt_reactive(tables, stmt)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(reactive_view.body)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .Shield -> {
+                shield_view: ast_stmt_shield(tables, stmt)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(shield_view.body)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .Live -> {
+                live_view: ast_stmt_live(tables, stmt)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(live_view.body)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .Unsafe -> {
+                unsafe_view: ast_stmt_unsafe(tables, stmt)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(unsafe_view.body)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .Impure -> {
+                impure_view: ast_stmt_impure(tables, stmt)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(impure_view.body)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .AssumeDet -> {
+                assume_det_view: ast_stmt_assume_det(tables, stmt)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(assume_det_view.body)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .Transact -> {
+                transact_view: ast_stmt_transact(tables, stmt)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(transact_view.body)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .Switch -> {
+                switch_view: ast_stmt_switch(tables, stmt)
+                subject: switch_view.subject
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: ast_view_owned(switch_view.arms)
+                else_body: switch_view.else_body
+                sema_confusable_collect_expr(ast_names, tables, subject, ^out, module_index, source_file)
+                loop arm in arms {
+                    sema_confusable_collect_expr(ast_names, tables, arm.cond, ^out, module_index, source_file)
+                    sema_confusable_collect_stmts(ast_names, tables, arm.body, ^out, module_index, source_file)
+                }
+                if else_body == .Val(body) { sema_confusable_collect_stmts(ast_names, tables, body.copy(), ^out, module_index, source_file) }
+            }
+            .ComptimeSwitch -> {
+                comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
+                subject: comptime_switch_view.subject
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: ast_view_owned(comptime_switch_view.arms)
+                else_body: comptime_switch_view.else_body
+                sema_confusable_collect_expr(ast_names, tables, subject, ^out, module_index, source_file)
+                loop arm in arms {
+                    sema_confusable_collect_expr(ast_names, tables, arm.cond, ^out, module_index, source_file)
+                    sema_confusable_collect_stmts(ast_names, tables, arm.body, ^out, module_index, source_file)
+                }
+                if else_body == .Val(body) { sema_confusable_collect_stmts(ast_names, tables, body.copy(), ^out, module_index, source_file) }
+            }
+            .ComptimeIf -> {
+                comptime_if_view: ast_stmt_comptime_if(tables, stmt)
+                cond: comptime_if_view.cond
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                then_body: ast_view_owned(comptime_if_view.then_body)
+                else_body: comptime_if_view.else_body
+                sema_confusable_collect_expr(ast_names, tables, cond, ^out, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, then_body, ^out, module_index, source_file)
+                if else_body == .Val(body) { sema_confusable_collect_stmts(ast_names, tables, body.copy(), ^out, module_index, source_file) }
+            }
+            .Region -> {
+                region_view: ast_stmt_region(tables, stmt)
+                name: region_view.name
+                name_span: region_view.name_span
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(region_view.body)
+                sema_confusable_push_decl(^out, ast_name_text(ast_names, name), name_span, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .Layout -> {
+                layout_view: ast_stmt_layout(tables, stmt)
+                name: layout_view.name
+                name_span: layout_view.name_span
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(layout_view.body)
+                sema_confusable_push_decl(^out, ast_name_text(ast_names, name), name_span, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .TaskGroup -> {
+                task_group_view: ast_stmt_task_group(tables, stmt)
+                name: task_group_view.name
+                name_span: task_group_view.name_span
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(task_group_view.body)
+                if name != name_empty() { sema_confusable_push_decl(^out, ast_name_text(ast_names, name), name_span, module_index, source_file) }
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .ContextBlock -> {
+                context_block_view: ast_stmt_context_block(tables, stmt)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(context_block_view.body)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .Switched -> {
+                switched_view: ast_stmt_switched(tables, stmt)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(switched_view.body)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .Policy -> {
+                policy_view: ast_stmt_policy(tables, stmt)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(policy_view.body)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .ComptimeBlock -> {
+                comptime_block_view: ast_stmt_comptime_block(tables, stmt)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(comptime_block_view.body)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .AuthorityScope -> {
+                authority_scope_view: ast_stmt_authority_scope(tables, stmt)
+                handle: authority_scope_view.binding
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(authority_scope_view.body)
+                if handle == .Val(named) { sema_confusable_push_decl(^out, ast_name_text(ast_names, named.name), named.span, module_index, source_file) }
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+            }
+            .Assign | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .ScopeMember -> {}
+        }
+    }
+}
+
+sema_confusable_collect_expr: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
+    if ast_expr_kind(tables, expr) == {
+        .Lambda -> {
+            lambda_view: ast_expr_lambda(tables, expr)
+            lambda: lambda_view.lambda
+            loop param in lambda.params {
+                sema_confusable_push_decl(^out, ast_name_text(ast_names, param.name), param.name_span, module_index, source_file)
+            }
+            if lambda.body == {
+                .Block(body) -> sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+                .Expr(v) -> sema_confusable_collect_expr(ast_names, tables, v, ^out, module_index, source_file)
+            }
+        }
+        .If -> {
+            if_view: ast_expr_if(tables, expr)
+            cond: if_view.cond
+            then_body: if_view.then_body
+            then_value: if_view.then_value
+            else_body: if_view.else_body
+            else_value: if_view.else_value
+            sema_confusable_collect_expr(ast_names, tables, cond, ^out, module_index, source_file)
+            sema_confusable_collect_stmts(ast_names, tables, then_body.copy(), ^out, module_index, source_file)
+            sema_confusable_collect_expr(ast_names, tables, then_value, ^out, module_index, source_file)
+            sema_confusable_collect_stmts(ast_names, tables, else_body.copy(), ^out, module_index, source_file)
+            sema_confusable_collect_expr(ast_names, tables, else_value, ^out, module_index, source_file)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> {}
+    }
+}
+
+sema_confusable_collect_func: fn(ast_names: NameTable, tables: ASTTables, func: Func, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
+    sema_confusable_push_decl(^out, ast_name_text(ast_names, func.name), func.name_span, module_index, source_file)
+    loop tp in func.type_params {
+        sema_confusable_push_decl(^out, ast_name_text(ast_names, tp.name), tp.name_span, module_index, source_file)
+    }
+    loop param in func.params {
+        sema_confusable_push_decl(^out, ast_name_text(ast_names, param.name), param.name_span, module_index, source_file)
+    }
+    sema_confusable_collect_stmts(ast_names, tables, func.body, ^out, module_index, source_file)
+}
+
+sema_confusable_collect_item: fn(ast_names: NameTable, tables: ASTTables, item: Item, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
+    if item == {
+        .Func(func) -> sema_confusable_collect_func(ast_names, tables, func, ^out, module_index, source_file)
+        .Const(definition) -> {
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+            sema_confusable_collect_expr(ast_names, tables, definition.value, ^out, module_index, source_file)
+        }
+        .Struct(definition) -> {
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+            loop tp in definition.type_params { sema_confusable_push_decl(^out, ast_name_text(ast_names, tp.name), tp.name_span, module_index, source_file) }
+            loop field in definition.fields { sema_confusable_push_decl(^out, ast_name_text(ast_names, field.name), field.name_span, module_index, source_file) }
+            loop method in definition.methods { sema_confusable_collect_func(ast_names, tables, method, ^out, module_index, source_file) }
+            loop block in definition.trait_impls {
+                loop method in block.methods { sema_confusable_collect_func(ast_names, tables, method, ^out, module_index, source_file) }
+            }
+        }
+        .Enum(definition) -> {
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+            loop tp in definition.type_params { sema_confusable_push_decl(^out, ast_name_text(ast_names, tp.name), tp.name_span, module_index, source_file) }
+            loop variant in definition.variants { sema_confusable_push_decl(^out, ast_name_text(ast_names, variant.name), variant.name_span, module_index, source_file) }
+            loop method in definition.methods { sema_confusable_collect_func(ast_names, tables, method, ^out, module_index, source_file) }
+            loop block in definition.trait_impls {
+                loop method in block.methods { sema_confusable_collect_func(ast_names, tables, method, ^out, module_index, source_file) }
+            }
+        }
+        .Trait(definition) -> {
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+            loop method in definition.methods { sema_confusable_push_decl(^out, ast_name_text(ast_names, method.name), method.name_span, module_index, source_file) }
+        }
+        .Distinct(definition) -> {
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+        }
+        .TypeAlias(definition) -> {
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+            loop tp in definition.type_params { sema_confusable_push_decl(^out, ast_name_text(ast_names, tp.name), tp.name_span, module_index, source_file) }
+        }
+        .UnitFamily(definition) -> {
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.family), definition.family_span, module_index, source_file)
+            loop member in definition.members { sema_confusable_push_decl(^out, ast_name_text(ast_names, member.name), member.name_span, module_index, source_file) }
+        }
+        .Tag(definition) -> {
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+        }
+        .Impl(definition) -> {
+            loop method in definition.methods { sema_confusable_collect_func(ast_names, tables, method, ^out, module_index, source_file) }
+        }
+        .Module(definition) -> {
+            if {
+                ast_module_is_template(definition) -> {
+                    if definition.body == .Val(body) {
+                        sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+                        loop child in body { sema_confusable_collect_item(ast_names, tables, child, ^out, module_index, source_file) }
+                    }
+                }
+                ast_module_is_instance(definition) -> {
+                    sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+                }
+                ast_module_is_code(definition) -> {
+                    sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+                    if definition.body == .Val(body) {
+                        loop child in body { sema_confusable_collect_item(ast_names, tables, child, ^out, module_index, source_file) }
+                    }
+                }
+                definition.config != None -> {
+                    sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+                }
+                else -> {}
+            }
+        }
+        .Test(definition) -> sema_confusable_collect_stmts(ast_names, tables, definition.body, ^out, module_index, source_file)
+        .EffectDecl(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+    }
+}
+
+sema_confusable_collect_program: fn(ast_names: NameTable, program: Program, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
+    loop decl in program.imports {
+        if decl.alias != name_empty() {
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, decl.alias), decl.alias_span, module_index, source_file)
+        }
+    }
+    loop item in program.items {
+        sema_confusable_collect_item(ast_names, program.tables, item, ^out, module_index, source_file)
+    }
+}
+
+// Compute all L0307 look-alike findings for one package's declarations:
+// 1. Mixed-script single identifiers (UTS #39 mixed-script check).
+// 2. Non-ASCII identifiers whose UTS #39 skeleton matches a Jet keyword.
+// 3. Cross-declaration confusables: two distinct NFC names with the same
+//    UTS #39 skeleton where at least one contains a non-ASCII scalar.
+sema_confusable_findings: fn(decls: [SemaConfusableDecl]) -> [SemaConfusableFinding] {
+    ^findings: [SemaConfusableFinding]{}
+    // Keep only the first declaration of each distinct NFC name in the package.
+    ^seen_names: name_table_sized(decls.len() * 2 + 8)
+    ^unique: [SemaConfusableDecl]{}
+    loop decl in decls {
+        if name_find(seen_names, decl.name) != None { skip }
+        ^_: name_intern(^seen_names, decl.name)
+        unique.push(SemaConfusableDecl{name: decl.name.copy(), span: decl.span, module_index: decl.module_index, source_file: decl.source_file.copy()})
+    }
+    // Fast skip when every declaration in the package is pure ASCII.
+    ^any_non_ascii: false
+    loop decl in unique {
+        if sema_confusable_has_non_ascii(decl.name) {
+            any_non_ascii = true
+            break
+        }
+    }
+    if !any_non_ascii { return findings }
+
+    ^skeleton_table: name_table_sized(unique.len() * 2 + 8)
+    ^skeleton_owner: [Int]{}
+    ^reported_name: [Bool]{}
+    loop _ in 0..<unique.len() { reported_name.push(false) }
+
+    // Pass 1: cross-declaration confusables (and keyword look-alikes).
+    loop (idx, decl) in unique {
+        non_ascii: sema_confusable_has_non_ascii(decl.name)
+        skeleton: sema_confusable_skeleton(decl.name)
+        if non_ascii && sema_confusable_is_keyword(skeleton) {
+            findings.push(SemaConfusableFinding{
+                name: decl.name,
+                span: decl.span,
+                module_index: decl.module_index,
+                other_name: None,
+                other_span: None,
+                other_module_index: -1,
+                what: "`{decl.name}` looks like keyword `{skeleton}`",
+                why: "Names from different scripts or with confusable characters can look identical in review while referring to distinct bindings",
+                fix: "Rename `{decl.name}` so every name in the package is visually distinct and uses one script",
+            })
+            reported_name[idx] = true
+            skip
+        }
+        sk_id: name_index(name_intern(^skeleton_table, skeleton))
+        loop skeleton_owner.len() <= sk_id { skeleton_owner.push(-1) }
+        prev_idx: skeleton_owner[sk_id]
+        if prev_idx < 0 {
+            skeleton_owner[sk_id] = idx
+            skip
+        }
+        prev: unique[prev_idx]
+        if non_ascii || sema_confusable_has_non_ascii(prev.name) {
+            findings.push(SemaConfusableFinding{
+                name: decl.name,
+                span: decl.span,
+                module_index: decl.module_index,
+                other_name: Val(prev.name.copy()),
+                other_span: Val(prev.span),
+                other_module_index: prev.module_index,
+                what: "`{decl.name}` looks like `{prev.name}`",
+                why: "Names from different scripts or with confusable characters can look identical in review while referring to distinct bindings",
+                fix: "Rename `{decl.name}` so every name in the package is visually distinct and uses one script",
+            })
+            reported_name[idx] = true
+        }
+    }
+
+    // Pass 2: single-identifier mixed-script look-alikes not already reported above.
+    loop (idx, decl) in unique {
+        if reported_name[idx] { skip }
+        if sema_confusable_mixed_script(decl.name) == .Val(scripts) {
+            findings.push(SemaConfusableFinding{
+                name: decl.name,
+                span: decl.span,
+                module_index: decl.module_index,
+                other_name: None,
+                other_span: None,
+                other_module_index: -1,
+                what: "`{decl.name}` mixes scripts ({scripts}), which can look like another word",
+                why: "Names from different scripts or with confusable characters can look identical in review while referring to distinct bindings",
+                fix: "Rename `{decl.name}` so every name in the package is visually distinct and uses one script",
+            })
+        }
+    }
+    findings
+}
+
+// Run UTS #39 confusable and mixed-script checks across every user package in
+// `inputs`, attaching exact file locations for each `L0307` tidy error.
+sema_confusable_check_inputs: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], diagnostics: ^[Diagnostic]) {
+    ^pkg_table: name_table_sized(16)
+    ^pkg_decls: [[SemaConfusableDecl]]{}
+    loop (index, input) in inputs {
+        if !input.check_casing || module_is_core(input.module_identity) { skip }
+        pkg_id: name_index(name_intern(^pkg_table, input.package_identity))
+        loop pkg_decls.len() <= pkg_id { pkg_decls.push([SemaConfusableDecl]{}) }
+        sema_confusable_collect_program(ast_names, input.program, ^pkg_decls[pkg_id], index, input.source_file)
+    }
+    loop decls in pkg_decls {
+        if decls.len() == 0 { skip }
+        findings: sema_confusable_findings(decls)
+        loop finding in findings {
+            ^diag: sema_lint("L0307", finding.span, finding.what, finding.why, finding.fix)
+            if finding.other_name == .Val(other) && finding.other_span == .Val(other_span) && finding.other_module_index == finding.module_index {
+                segs: inputs[finding.module_index].source_segments
+                primary_loc: sema_source_location_at(segs, finding.span)
+                other_loc: sema_source_location_at(segs, other_span)
+                same_segment: if {
+                    primary_loc == .Val(pl) && other_loc == .Val(ol) -> pl.source_path == ol.source_path && pl.aggregate_start == ol.aggregate_start
+                    else -> segs.len() == 0
+                }
+                if same_segment {
+                    diag = diagnostic_with_label(^^diag, other_span, "`{other}` declared here")
+                }
+            }
+            ^batch: [Diagnostic]{diag}
+            sema_attach_diagnostic_source_locations(^batch, 0, inputs[finding.module_index].source_segments)
+            loop d in batch { diagnostics.push(d) }
+        }
+    }
+}
+
+#Test("UTS 39 confusable skeleton and mixed-script checks catch look-alikes without false positives") {
+    // Latin `a` and Cyrillic `а` (U+0430) share one skeleton.
+    assert_eq(sema_confusable_skeleton("a"), sema_confusable_skeleton("а"))
+    assert_eq(sema_confusable_skeleton("pay"), sema_confusable_skeleton("pаy"))
+    assert_eq(sema_confusable_skeleton("if"), sema_confusable_skeleton("іf"))
+    // Clean single-script names (Latin, Devanagari, Greek, math subscripts) pass mixed-script.
+    assert(sema_confusable_mixed_script("café") == None, "accents in Latin are single-script")
+    assert(sema_confusable_mixed_script("नमस्ते") == None, "Devanagari with combining marks is single-script")
+    assert(sema_confusable_mixed_script("v₀") == None, "Latin with math subscript is single-script")
+    assert(sema_confusable_mixed_script("∂f") == None, "Latin with math symbol is single-script")
+    assert(sema_confusable_mixed_script("user名") == None, "Latin + Han is UTS 39 highly restrictive")
+    // Mixed-script look-alikes are caught.
+    assert(sema_confusable_mixed_script("pаy") != None, "Latin + Cyrillic must be flagged")
+    assert(sema_confusable_mixed_script("αbc") != None, "Greek + Latin must be flagged")
+    // Package-level findings: cross-declaration Latin `a` + Cyrillic `а`, keyword look-alike, mixed-script.
+    decls: [SemaConfusableDecl]{
+        SemaConfusableDecl{name: "a", span: Span{start: 0, end: 1}, module_index: 0, source_file: "m.jet"},
+        SemaConfusableDecl{name: "а", span: Span{start: 10, end: 12}, module_index: 0, source_file: "m.jet"},
+        SemaConfusableDecl{name: "іf", span: Span{start: 20, end: 23}, module_index: 0, source_file: "m.jet"},
+        SemaConfusableDecl{name: "pаy", span: Span{start: 30, end: 34}, module_index: 0, source_file: "m.jet"},
+        SemaConfusableDecl{name: "नमस्ते", span: Span{start: 40, end: 58}, module_index: 0, source_file: "m.jet"},
+    }
+    findings: sema_confusable_findings(decls)
+    assert_eq(findings.len(), 3)
+    assert_eq(findings[0].what, "`а` looks like `a`")
+    assert_eq(findings[0].other_name ?? "", "a")
+    assert_eq(findings[1].what, "`іf` looks like keyword `if`")
+    assert(findings[2].what.contains("mixes scripts (Latin and Cyrillic)"), "mixed-script finding")
+    // Pure-ASCII names never trigger confusable findings against each other.
+    ascii_decls: [SemaConfusableDecl]{
+        SemaConfusableDecl{name: "m", span: Span{start: 0, end: 1}, module_index: 0, source_file: "m.jet"},
+        SemaConfusableDecl{name: "rn", span: Span{start: 5, end: 7}, module_index: 0, source_file: "m.jet"},
+        SemaConfusableDecl{name: "x1", span: Span{start: 10, end: 12}, module_index: 0, source_file: "m.jet"},
+        SemaConfusableDecl{name: "xl", span: Span{start: 15, end: 17}, module_index: 0, source_file: "m.jet"},
+    }
+    assert_eq(sema_confusable_findings(ascii_decls).len(), 0)
+}

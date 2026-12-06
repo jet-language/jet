@@ -10,12 +10,15 @@ use {
 }
 
 LSP_CONFORMANCE_INVENTORY: "Tests/Cases/LSP/lsp-3.18-inventory.tsv"
+
 LSP_CONFORMANCE_CASES_DIR: "Tests/Cases/LSP"
+
 LSP_CONFORMANCE_REQUESTS: "Compiler/JetLSP/Source/LSP/Requests.jet"
+
 LSP_CONFORMANCE_KNOWN_FAILING: "Tests/known-failing.tsv"
 
-lsp_conformance_repo_root: fn() -[FS.Read, Env]> String Never! {
-    if conf_files.is_file(LSP_CONFORMANCE_INVENTORY) -> return "."
+lsp_conformance_repo_root: fn() -[FS.Read, Env]> String {
+    if conf_files.is_file(LSP_CONFORMANCE_INVENTORY) { return "." }
     conf_sys.get("JET_TOOLCHAIN_ROOT") ?? "."
 }
 
@@ -28,7 +31,7 @@ LSPConformanceRow: struct {
     reason: String,
 }
 
-lsp_conformance_parse_inventory: fn(text: String, errors: ^[String]) -> [LSPConformanceRow] Never! {
+lsp_conformance_parse_inventory: fn(text: String, errors: ^[String]) -> [LSPConformanceRow] {
     ^rows: [LSPConformanceRow]{}
     ^seen: [String:Bool]{}
     lines: text.lines()
@@ -41,89 +44,89 @@ lsp_conformance_parse_inventory: fn(text: String, errors: ^[String]) -> [LSPConf
     }
     loop index in 1..<lines.len() {
         raw: lines[index].trim()
-        if raw == "" -> next
+        if raw == "" { skip }
         cols: raw.split("\t").to_list()
         if cols.len() != 5 {
             errors.push("line {index + 1}: expected 5 tab-separated columns, got {cols.len()}")
-            next
+            skip
         }
         method: cols[0].trim()
         if seen.has_key(method) {
             errors.push("line {index + 1}: duplicate method `{method}`")
-            next
+            skip
         }
         seen[method] = true
-        rows.push(LSPConformanceRow{
-            line: index + 1,
-            method: method,
-            category: cols[1].trim(),
-            status: cols[2].trim(),
-            witness: cols[3].trim(),
-            reason: cols[4].trim(),
-        })
+        rows.push(
+            LSPConformanceRow{
+                line: index + 1,
+                method: method,
+                category: cols[1].trim(),
+                status: cols[2].trim(),
+                witness: cols[3].trim(),
+                reason: cols[4].trim(),
+            },
+        )
     }
     rows
 }
 
-lsp_conformance_unimplemented_excuse: fn(reason: String) -> Bool Never! {
+lsp_conformance_unimplemented_excuse: fn(reason: String) -> Bool {
     lower: reason.to_lower()
     forbidden: [String]{"unimplemented", "not implemented", "not yet", "todo", "tbd", "planned", "stub", "coming soon"}
     loop word in forbidden {
-        if lower.contains(word) -> return true
+        if lower.contains(word) { return true }
     }
     false
 }
 
-lsp_conformance_witness_corpus: fn(root: String, case_path: String) -[FS.Read]> String? Never! {
-    case_text: conf_files.read(case_path) ?? return None
+lsp_conformance_witness_corpus: fn(root: String, case_path: String) -[FS.Read]> String? {
+    case_text: conf_files.read(case_path) !! return None
     ^combined: "{case_text}"
     loop line in case_text.lines() {
         split: line.partition("Messages/")
-        if split.sep == "" -> next
+        if split.sep == "" { skip }
         tail_words: split.tail.trim().split(" ").to_list()
-        if tail_words.len() == 0 -> next
+        if tail_words.len() == 0 { skip }
         msg_path: "{root}/{LSP_CONFORMANCE_CASES_DIR}/Messages/{tail_words[0].trim()}"
-        if conf_files.read(msg_path) == .Ok(msg_text) {
-            combined = "{combined}\n{msg_text}"
-        }
+        if conf_files.read(msg_path) == .Ok(msg_text) { combined = "{combined}\n{msg_text}" }
     }
     Val(combined)
 }
 
-lsp_conformance_known_failing_set: fn(root: String) -[FS.Read]> [String:Bool] Never! {
+lsp_conformance_known_failing_set: fn(root: String) -[FS.Read]> [String:Bool] {
     ^failing: [String:Bool]{}
-    text: conf_files.read("{root}/{LSP_CONFORMANCE_KNOWN_FAILING}") ?? return failing
+    text: conf_files.read("{root}/{LSP_CONFORMANCE_KNOWN_FAILING}") !! return failing
     loop line in text.lines() {
         trimmed: line.trim()
-        if trimmed == "" || trimmed.starts_with("#") -> next
-        cols: trimmed.split("\t").to_list()
-        if cols.len() > 0 -> failing[cols[0].trim()] = true
+        if trimmed.copy() == "" || trimmed.starts_with("#") { skip }
+        cols: trimmed.copy().split("\t").to_list()
+        if cols.len() > 0 { failing[cols[0].trim()] = true }
     }
     failing
 }
 
-lsp_conformance_validate_rows: fn(root: String, rows: [LSPConformanceRow], check_files: Bool, failing: [String:Bool]) -[FS.Read]> [String] Never! {
+lsp_conformance_validate_rows: fn(root: String, rows: [LSPConformanceRow], check_files: Bool, failing: [String:Bool]) -[FS.Read]> [String] {
     ^errors: [String]{}
     loop row in rows {
         if row.status == "applicable" {
             if row.witness == "" || row.witness == "-" {
                 errors.push("line {row.line} (`{row.method}`): applicable row has no witness")
-                next
+                skip
             }
             if !row.witness.ends_with(".case") {
                 errors.push("line {row.line} (`{row.method}`): witness `{row.witness}` is not a .case file")
-                next
+                skip
             }
             if check_files {
                 rel_path: "{LSP_CONFORMANCE_CASES_DIR}/{row.witness}"
                 case_path: "{root}/{rel_path}"
                 if failing.has_key(rel_path) {
                     errors.push("line {row.line} (`{row.method}`): witness `{rel_path}` is in Tests/known-failing.tsv")
-                    next
+                    skip
                 }
                 corpus: lsp_conformance_witness_corpus(root, case_path) ?? {
                     errors.push("line {row.line} (`{row.method}`): witness `{rel_path}` does not exist")
-                    next
+                    skip
                 }
                 if !corpus.contains("content-length: jet self lsp") {
                     errors.push("line {row.line} (`{row.method}`): witness `{row.witness}` does not exercise real stdio transport (`jet self lsp`)")
@@ -151,44 +154,44 @@ lsp_conformance_validate_rows: fn(root: String, rows: [LSPConformanceRow], check
 
 // Extracts quoted method strings matched inside `lsp_handle_request` and
 // `lsp_handle_notification` in `Requests.jet` (excluding MCP `resources/*`).
-lsp_conformance_implemented_methods: fn(source: String) -> [String] Never! {
+lsp_conformance_implemented_methods: fn(source: String) -> [String] {
     ^methods: [String]{}
     ^in_dispatch: false
     loop line in source.lines() {
         trimmed: line.trim()
         if trimmed.starts_with("lsp_handle_request:") || trimmed.starts_with("lsp_handle_notification:") {
             in_dispatch = true
-            next
+            skip
         }
-        if trimmed == "}}" {
+        if trimmed.copy() == "}}" {
             in_dispatch = false
-            next
+            skip
         }
-        if !in_dispatch -> next
-        if !trimmed.starts_with("\"") -> next
+        if !in_dispatch { skip }
+        if !trimmed.starts_with("\"") { skip }
         rest: trimmed.removeprefix("\"")
         parts: rest.partition("\"")
-        if parts.sep == "" -> next
+        if parts.sep == "" { skip }
         method: parts.head
-        if method.starts_with("resources/") -> next
-        if !methods.contains(method) -> methods.push("{method}")
+        if method.starts_with("resources/") { skip }
+        if !methods.contains(method) { methods.push("{method}") }
     }
     methods
 }
 
 #Test("lsp_conformance_inventory_is_complete_witnessed_and_honest") {
     root: lsp_conformance_repo_root()
-    text: conf_files.read("{root}/{LSP_CONFORMANCE_INVENTORY}") ?? panic("missing {LSP_CONFORMANCE_INVENTORY}")
+    text: conf_files.read("{root}/{LSP_CONFORMANCE_INVENTORY}") !! panic("missing {LSP_CONFORMANCE_INVENTORY}")
     ^errors: [String]{}
-    rows: lsp_conformance_parse_inventory(text, errors)
+    rows: lsp_conformance_parse_inventory(text, ^errors)
     assert(rows.len() >= 80, "LSP 3.18 inventory must cover the specification surface")
     failing: lsp_conformance_known_failing_set(root)
-    loop problem in lsp_conformance_validate_rows(root, rows, true, failing) -> errors.push(problem)
+    loop problem in lsp_conformance_validate_rows(root, rows, true, failing) { errors.push(problem) }
 
-    requests_src: conf_files.read("{root}/{LSP_CONFORMANCE_REQUESTS}") ?? panic("missing {LSP_CONFORMANCE_REQUESTS}")
+    requests_src: conf_files.read("{root}/{LSP_CONFORMANCE_REQUESTS}") !! panic("missing {LSP_CONFORMANCE_REQUESTS}")
     ^applicable: [String:Bool]{}
     loop row in rows {
-        if row.status == "applicable" -> applicable[row.method] = true
+        if row.status == "applicable" { applicable[row.method] = true }
     }
     loop method in lsp_conformance_implemented_methods(requests_src) {
         if !applicable.has_key(method) {

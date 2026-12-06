@@ -5,7 +5,7 @@ use {
 
 ENV_FILE_TEST_SAMPLE: #run { """
 use pkg: jetpack
-shell: fn() -> [JSON] {{
+shell: fn() -> [Dyn] {{
     return [
         pkg.source("nixpkgs"),
         pkg.packages(["ripgrep", "fd", "claude-code"]),
@@ -16,7 +16,7 @@ shell: fn() -> [JSON] {{
 
 ENV_FILE_TEST_NAMED: #run { """
 use pkg: jetpack
-shell: fn() -> [JSON] {{
+shell: fn() -> [Dyn] {{
     return [
         pkg.source("stable", "NixOS/nixpkgs/nixos-24.05@github"),
         pkg.source("unstable", "NixOS/nixpkgs/nixpkgs-unstable@github"),
@@ -28,7 +28,7 @@ shell: fn() -> [JSON] {{
 
 ENV_FILE_TEST_CORE_REPO: #run { """
 use pkg: jetpack
-shell: fn() -> [JSON] {{
+shell: fn() -> [Dyn] {{
     return [
         pkg.source("mine", "./jet-pkgs", "core"),
         pkg.packages(["hello@mine"])
@@ -36,14 +36,14 @@ shell: fn() -> [JSON] {{
 }}
 """ }
 
-env_file_test_scratch: fn() -> String { files.tmpdir("jpk-env-") ?? panic("claim scratch dir") }
+env_file_test_scratch: fn() -> String { files.tmpdir("jpk-env-") !! panic("claim scratch dir") }
 
 env_file_test_classify: fn(raw: String) -> RefSpec {
-    RefSpec.classify(raw) ?? panic("{raw} should classify")
+    RefSpec.classify(raw) !! panic("{raw} should classify")
 }
 
 env_file_test_classify_in: fn(raw: String, table: SourceTable) -> RefSpec {
-    RefSpec.classify_in(raw, table) ?? panic("{raw} should classify against the table")
+    RefSpec.classify_in(raw, table) !! panic("{raw} should classify against the table")
 }
 
 env_file_test_sorted: fn(values: [String]) -> [String] {
@@ -90,7 +90,7 @@ env_file_test_sorted: fn(values: [String]) -> [String] {
 #Test("render roundtrips named") {
     file: EnvFile.parse(ENV_FILE_TEST_NAMED)
     rendered: file.render()
-    assert(rendered.contains("shell: fn() -> [JSON]"))
+    assert(rendered.contains("shell: fn() -> [Dyn]"))
     assert(rendered.contains("pkg.packages([\"ripgrep@stable\", \"neovim@unstable\"]),"))
     reparsed: EnvFile.parse(rendered)
     assert_eq(file.named, reparsed.named)
@@ -110,7 +110,7 @@ env_file_test_sorted: fn(values: [String]) -> [String] {
     hostile: "$(touch pwned); `id`; \"quote\" {{interpolation}}\nnext"
     ^file: EnvFile.empty()
     file.default_source = Val(hostile)
-    file.packages = [String]{hostile}
+    file.packages = [String]{hostile.copy()}
     file.prompt = Val(hostile)
 
     rendered: file.render()
@@ -140,39 +140,39 @@ env_file_test_sorted: fn(values: [String]) -> [String] {
 
 #Test("add creates and dedupes") {
     dir: env_file_test_scratch()
-    first: EnvFile.add(dir, env_file_test_classify("ripgrep@jetpack")) ?? panic("add ripgrep")
+    first: EnvFile.add(dir, env_file_test_classify("ripgrep@jetpack")) !! panic("add ripgrep")
     assert_eq(first.packages, [String]{"ripgrep"})
     // Adding again is a no-op.
-    again: EnvFile.add(dir, env_file_test_classify("ripgrep@jetpack")) ?? panic("re-add ripgrep")
+    again: EnvFile.add(dir, env_file_test_classify("ripgrep@jetpack")) !! panic("re-add ripgrep")
     assert_eq(again.packages, [String]{"ripgrep"})
-    both: EnvFile.add(dir, env_file_test_classify("fd@jetpack")) ?? panic("add fd")
+    both: EnvFile.add(dir, env_file_test_classify("fd@jetpack")) !! panic("add fd")
     assert_eq(both.packages, [String]{"fd", "ripgrep"})
     files.remove_all(dir).drop("scratch cleanup")
 }
 
 #Test("remove edits file") {
     dir: env_file_test_scratch()
-    EnvFile.add(dir, env_file_test_classify("ripgrep@jetpack")) ?? panic("add ripgrep")
-    EnvFile.add(dir, env_file_test_classify("fd@jetpack")) ?? panic("add fd")
-    removed: EnvFile.remove(dir, env_file_test_classify("fd@jetpack")) ?? panic("remove fd")
+    EnvFile.add(dir, env_file_test_classify("ripgrep@jetpack")) !! panic("add ripgrep")
+    EnvFile.add(dir, env_file_test_classify("fd@jetpack")) !! panic("add fd")
+    removed: EnvFile.remove(dir, env_file_test_classify("fd@jetpack")) !! panic("remove fd")
     assert(removed.removed)
     assert_eq(removed.file.packages, [String]{"ripgrep"})
-    missing: EnvFile.remove(dir, env_file_test_classify("nope@jetpack")) ?? panic("remove missing")
+    missing: EnvFile.remove(dir, env_file_test_classify("nope@jetpack")) !! panic("remove missing")
     assert(!missing.removed)
     files.remove_all(dir).drop("scratch cleanup")
 }
 
 #Test("add named source entry keeps prefix") {
     dir: env_file_test_scratch()
-    files.write(EnvFile.path_in(dir), EnvFile.parse(ENV_FILE_TEST_NAMED).render()) ?? panic("write env.jet")
+    files.write(EnvFile.path_in(dir), EnvFile.parse(ENV_FILE_TEST_NAMED).render()) !! panic("write env.jet")
     table: EnvFile.parse(ENV_FILE_TEST_NAMED).source_table()
     // Adding under a declared named source stores it prefixed and preserves
     // the source declarations.
-    added: EnvFile.add(dir, env_file_test_classify_in("fd@unstable", table)) ?? panic("add fd@unstable")
+    added: EnvFile.add(dir, env_file_test_classify_in("fd@unstable", table)) !! panic("add fd@unstable")
     assert(added.packages.contains("fd@unstable"))
     assert(added.named.len() == 2, "named sources must survive an edit")
     // Removing it by its full ref works.
-    removed: EnvFile.remove(dir, env_file_test_classify_in("fd@unstable", table)) ?? panic("remove fd@unstable")
+    removed: EnvFile.remove(dir, env_file_test_classify_in("fd@unstable", table)) !! panic("remove fd@unstable")
     assert(removed.removed)
     assert(!removed.file.packages.contains("fd@unstable"))
     files.remove_all(dir).drop("scratch cleanup")

@@ -1,0 +1,37 @@
+# A Core `#Effect` provider trait names the service root it provides
+# (`#Effect(parent: Time)` on `core.effects.Clock`), so the trait and the root
+# are one effect: a member-imported `Clock` resolves in rows, a `-[Time]>` row
+# covers a `Clock.now_ms()` call, `-[!Time]>` refuses an uninstalled `Clock`
+# reached through a callee, a `#Context(Clock: …)` install discharges it so the
+# same `-[!Time]>` function checks and runs on every tier, and `--deny` takes
+# the trait name as its root.
+write: time_is_clock.jet = "use core.effects.[Clock]\n\nstamp: fn() -[Time]> Int { Clock.now_ms() }\n\nrun: fn() -[IO, Time]> {\n    print(\"{stamp() > 0}\")\n}\n"
+write: deny_time.jet = "use core.effects.[Clock]\n\nstamp: fn() -[Clock]> Int { Clock.now_ms() }\n\npure_stamp: fn() -[!Time]> Int { stamp() }\n\nrun: fn() -[IO, Time]> {\n    print(\"{pure_stamp()}\")\n}\n"
+write: install.jet = "use core.effects.[Clock, FixedClock]\n\nstamp: fn() -[Clock]> Int { Clock.now_ms() }\n\npure_stamp: fn() -[!Time]> Int {\n    ^v: 0\n    #Context(Clock: FixedClock{at_ms: 5}) { v = stamp() }\n    v\n}\n\nrun: fn() {\n    print(\"{pure_stamp()}\")\n}\n"
+write: plain.jet = "run: fn() {\n    print(\"ok\")\n}\n"
+env: NO_COLOR=1
+step: jet check time_is_clock.jet
+exit: 0
+step: jet run time_is_clock.jet
+exit: 0
+stdout: = "true\n"
+step: jet check deny_time.jet
+exit: 1
+stderr: ~ "`pure_stamp` reaches the `Time` effect" # the uninstalled Clock is charged as Time
+step: jet check install.jet
+exit: 0
+step: jet run -O0 install.jet
+exit: 0
+stdout: = "5\n"
+step: jet run -O1 install.jet
+exit: 0
+stdout: = "5\n"
+step: jet run -O2 install.jet
+exit: 0
+stdout: = "5\n"
+step: jet run --deny Clock plain.jet
+exit: 0
+stdout: = "ok\n" # `Clock` is a right: the root `Time`
+step: jet run --deny FileSystem plain.jet
+exit: 0
+stdout: = "ok\n" # `FileSystem` is a right: the root `FS`

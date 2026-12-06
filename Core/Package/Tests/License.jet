@@ -1,0 +1,137 @@
+use {
+    package: core.package
+    core.package.[ExceptionID, License, LicenseError, LicenseExpr, SpdxID]
+}
+
+license_expr: fn(text: String) -> LicenseExpr {
+    LicenseExpr.parse(text) !! panic("`{text}` should parse: {err:Debug}")
+}
+
+license_refusal: fn(text: String) -> LicenseError? {
+    _: LicenseExpr.parse(text) !! return Val(err)
+    None
+}
+
+single_license_refusal: fn(text: String) -> LicenseError? {
+    _: License.parse(text) !! return Val(err)
+    None
+}
+
+license_check_refusal: fn(expr: LicenseExpr) -> LicenseError? {
+    if expr.check() == .Err(error) { return Val(error) }
+    None
+}
+
+spdx: fn(text: String) -> License {
+    License.Spdx(SpdxID.parse(text) !! panic("`{text}` should be listed: {err:Debug}"))
+}
+
+listed_exception: fn(text: String) -> ExceptionID {
+    ExceptionID.parse(text) !! panic("`{text}` should be listed: {err:Debug}")
+}
+
+#Test("license expressions read listed ids ignoring case and write the list's spelling") {
+    expr: license_expr("mit OR apache-2.0")
+    assert_eq(expr, LicenseExpr.Or([LicenseExpr]{LicenseExpr.One(spdx("MIT")), LicenseExpr.One(spdx("Apache-2.0"))}))
+    assert_eq(expr.to_string(), "MIT OR Apache-2.0")
+    assert_eq(license_expr("  MIT\n").to_string(), "MIT")
+    assert_eq(license_expr("((MIT))").to_string(), "MIT")
+    assert_eq(license_expr("gpl-2.0-ONLY+").to_string(), "GPL-2.0-only+")
+    assert_eq(license_expr("GPL-2.0-only+"), LicenseExpr.OrLater(spdx("GPL-2.0-only")))
+    assert_eq(package.spdx_list_version(), "3.29.0")
+    assert(package.spdx_license_ids().contains("MIT"))
+    assert(!package.spdx_license_ids().contains("GPL-2.0+"))
+    assert(package.spdx_exception_ids().contains("LLVM-exception"))
+}
+
+#Test("license operators nest by precedence and parentheses survive only where they matter") {
+    mixed: license_expr("MIT OR Apache-2.0 AND BSD-3-Clause")
+    assert_eq(mixed, LicenseExpr.Or([LicenseExpr]{LicenseExpr.One(spdx("MIT")), LicenseExpr.And([LicenseExpr]{LicenseExpr.One(spdx("Apache-2.0")), LicenseExpr.One(spdx("BSD-3-Clause"))})}))
+    assert_eq(mixed.to_string(), "MIT OR Apache-2.0 AND BSD-3-Clause")
+    grouped: license_expr("(MIT OR Apache-2.0) AND BSD-3-Clause")
+    assert_eq(grouped, LicenseExpr.And([LicenseExpr]{LicenseExpr.Or([LicenseExpr]{LicenseExpr.One(spdx("MIT")), LicenseExpr.One(spdx("Apache-2.0"))}), LicenseExpr.One(spdx("BSD-3-Clause"))}))
+    assert_eq(grouped.to_string(), "(MIT OR Apache-2.0) AND BSD-3-Clause")
+    assert_eq(license_expr("MIT AND (Apache-2.0 AND Zlib)").to_string(), "MIT AND Apache-2.0 AND Zlib")
+    assert_eq(license_expr("(MIT AND Zlib) OR (Apache-2.0 AND (ISC OR 0BSD))").to_string(), "MIT AND Zlib OR Apache-2.0 AND (ISC OR 0BSD)")
+    loop text in [String]{"MIT OR Apache-2.0 AND BSD-3-Clause", "(MIT OR Apache-2.0) AND BSD-3-Clause", "MIT AND Zlib OR Apache-2.0 AND (ISC OR 0BSD)"} {
+        assert_eq(license_expr(license_expr(text).to_string()), license_expr(text))
+    }
+}
+
+#Test("WITH attaches a listed exception to one license and binds tighter than AND") {
+    expr: license_expr("Apache-2.0 WITH llvm-EXCEPTION AND MIT")
+    assert_eq(expr, LicenseExpr.And([LicenseExpr]{LicenseExpr.With{base: LicenseExpr.One(spdx("Apache-2.0")), exception: listed_exception("LLVM-exception")}, LicenseExpr.One(spdx("MIT"))}))
+    assert_eq(expr.to_string(), "Apache-2.0 WITH LLVM-exception AND MIT")
+    later: license_expr("GPL-2.0-or-later+ WITH Classpath-exception-2.0")
+    assert_eq(later, LicenseExpr.With{base: LicenseExpr.OrLater(spdx("GPL-2.0-or-later")), exception: listed_exception("Classpath-exception-2.0")})
+    assert_eq(license_expr("LicenseRef-Acme WITH LLVM-exception").to_string(), "LicenseRef-Acme WITH LLVM-exception")
+    assert_eq(license_refusal("(MIT OR Apache-2.0) WITH LLVM-exception"), Val(LicenseError.CompoundWith))
+    assert_eq(license_refusal("(MIT) WITH LLVM-exception"), Val(LicenseError.CompoundWith))
+    assert_eq(license_refusal("MIT WITH Not-An-Exception"), Val(LicenseError.UnknownException("Not-An-Exception")))
+    assert_eq(license_refusal("MIT WITH MIT"), Val(LicenseError.UnknownException("MIT")))
+}
+
+#Test("unknown ids and NONE or NOASSERTION are refused while deprecated ids stay readable") {
+    assert_eq(license_refusal("Acme-1.0"), Val(LicenseError.UnknownLicense("Acme-1.0")))
+    assert_eq(license_refusal("MIT OR Acme-1.0+"), Val(LicenseError.UnknownLicense("Acme-1.0")))
+    assert_eq(license_refusal("NONE"), Val(LicenseError.NoLicense("NONE")))
+    assert_eq(license_refusal("MIT OR noassertion"), Val(LicenseError.NoLicense("noassertion")))
+    assert_eq(license_refusal(""), Val(LicenseError.Empty))
+    assert_eq(license_refusal(" \t\n"), Val(LicenseError.Empty))
+    deprecated: SpdxID.parse("gpl-2.0") !! panic("GPL-2.0 is listed: {err:Debug}")
+    assert_eq(deprecated.to_string(), "GPL-2.0")
+    assert(deprecated.is_deprecated())
+    assert_eq(license_expr("GPL-2.0+").to_string(), "GPL-2.0+")
+    current: SpdxID.parse("MIT") !! panic("MIT is listed: {err:Debug}")
+    assert(!current.is_deprecated())
+    assert(listed_exception("Nokia-Qt-exception-1.1").is_deprecated())
+    assert(!listed_exception("LLVM-exception").is_deprecated())
+}
+
+#Test("custom license references keep their document qualification and refuse plus") {
+    qualified: license_expr("DocumentRef-spdx-tool-1.2:LicenseRef-MIT-Style-2 OR LicenseRef-Acme.Internal")
+    assert_eq(qualified, LicenseExpr.Or([LicenseExpr]{LicenseExpr.One(License.Custom("DocumentRef-spdx-tool-1.2:LicenseRef-MIT-Style-2")), LicenseExpr.One(License.Custom("LicenseRef-Acme.Internal"))}))
+    assert_eq(qualified.to_string(), "DocumentRef-spdx-tool-1.2:LicenseRef-MIT-Style-2 OR LicenseRef-Acme.Internal")
+    assert_eq(license_expr(qualified.to_string()), qualified)
+    loop text in [String]{"LicenseRef-", "LicenseRef-a+b", "licenseref-acme", "DocumentRef-x:", "DocumentRef-:LicenseRef-a", "DocumentRef-a:LicenseRef-", "DocumentRef-a:b:LicenseRef-c", "Acme:Thing"} {
+        assert_eq(license_refusal(text), Val(LicenseError.MalformedCustom(text)))
+    }
+    assert_eq(license_refusal("LicenseRef-Acme+"), Val(LicenseError.CustomOrLater("LicenseRef-Acme+")))
+    assert_eq(license_refusal("DocumentRef-a:LicenseRef-b+"), Val(LicenseError.CustomOrLater("DocumentRef-a:LicenseRef-b+")))
+    assert_eq(License.parse("LicenseRef-Acme") !! panic("custom reference: {err:Debug}"), License.Custom("LicenseRef-Acme"))
+    assert_eq(single_license_refusal("LicenseRef-a_b"), Val(LicenseError.MalformedCustom("LicenseRef-a_b")))
+    assert_eq(single_license_refusal("Acme-1.0"), Val(LicenseError.UnknownLicense("Acme-1.0")))
+}
+
+#Test("malformed license expressions are refused with the place they break") {
+    loop text in [String]{"MIT +", "MIT OR", "(MIT", "MIT)", "MIT Apache-2.0", "MIT WITH", "MIT WITH LLVM-exception WITH LLVM-exception", "MIT/Apache-2.0", "OR MIT", "MIT AND AND Zlib", "MIT WITH (LLVM-exception)"} {
+        if license_refusal(text) == {
+            .Val(.Syntax(_)) -> {}
+            .Val(other) -> panic("`{text}` should be a syntax refusal, not {other:Debug}")
+            .None -> panic("`{text}` should be refused")
+        }
+    }
+    assert_eq(license_refusal("MIT and Apache-2.0"), Val(LicenseError.Syntax("SPDX operators are upper case: write `AND`, not `and`")))
+    assert_eq(license_refusal("MIT with LLVM-exception"), Val(LicenseError.Syntax("SPDX operators are upper case: write `WITH`, not `with`")))
+}
+
+#Test("check refuses hand-built license values no parse produces") {
+    acme: License.Custom("LicenseRef-Acme")
+    assert_eq(license_check_refusal(LicenseExpr.OrLater(acme)), Val(LicenseError.CustomOrLater("LicenseRef-Acme+")))
+    compound: LicenseExpr.And([LicenseExpr]{LicenseExpr.One(spdx("MIT")), LicenseExpr.One(spdx("Zlib"))})
+    assert_eq(license_check_refusal(LicenseExpr.With{base: compound, exception: listed_exception("LLVM-exception")}), Val(LicenseError.CompoundWith))
+    assert_eq(license_check_refusal(LicenseExpr.Or([LicenseExpr]{LicenseExpr.One(spdx("MIT"))})), Val(LicenseError.TooFewOperands("OR")))
+    assert_eq(license_check_refusal(LicenseExpr.And([LicenseExpr]{})), Val(LicenseError.TooFewOperands("AND")))
+    assert_eq(license_check_refusal(LicenseExpr.Or([LicenseExpr]{LicenseExpr.One(spdx("MIT")), LicenseExpr.One(License.Custom("Acme"))})), Val(LicenseError.MalformedCustom("Acme")))
+    assert_eq(license_check_refusal(LicenseExpr.Or([LicenseExpr]{LicenseExpr.One(spdx("MIT")), LicenseExpr.OrLater(acme)})), Val(LicenseError.CustomOrLater("LicenseRef-Acme+")))
+    assert_eq(license_check_refusal(LicenseExpr.With{base: LicenseExpr.OrLater(spdx("GPL-2.0-or-later")), exception: listed_exception("Classpath-exception-2.0")}), None)
+    loop text in [String]{"MIT OR Apache-2.0 AND BSD-3-Clause", "Apache-2.0 WITH LLVM-exception", "DocumentRef-a:LicenseRef-b OR GPL-3.0-only+"} {
+        assert_eq(license_check_refusal(license_expr(text)), None)
+    }
+}
+
+#Test("identities name every license, or-later license, and exception on every branch") {
+    expr: license_expr("MIT OR (GPL-2.0-only+ WITH Classpath-exception-2.0 AND LicenseRef-Acme) OR mit")
+    assert_eq(expr.identities(), [String]{"Classpath-exception-2.0", "GPL-2.0-only+", "LicenseRef-Acme", "MIT"})
+    assert_eq(license_expr("Apache-2.0").identities(), [String]{"Apache-2.0"})
+}

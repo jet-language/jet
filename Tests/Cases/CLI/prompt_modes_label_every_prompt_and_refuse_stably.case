@@ -1,0 +1,66 @@
+# Guided input in every mode: a named terminal edits a labeled form in place
+# (colored unless NO_COLOR), a dumb terminal asks one labeled line per
+# field, and CI or a non-terminal stdin asks nothing and never blocks, giving
+# the parse's own refusal and exit 2. No mode enters the alternate screen.
+requires: os:unix
+fixture: Fixtures/GuidedInput
+env: NO_COLOR=1
+normalize: replace "\r" ""
+step: jet run -A -O0 main.jet -- rollback
+unset: CI
+stdin: null
+exit: 2
+stdout: empty
+stderr: ~ "missing required argument: release" # no terminal: the refusal, never a prompt
+stderr: !~ "release: " # no prompt is shown
+step: jet build -O2 main.jet
+unset: CI
+exit: 0
+step: {work}/.jet/build/main rollback
+unset: CI
+stdin: null
+exit: 2
+stdout: empty
+stderr: ~ "missing required argument: release" # a closed prompt refuses as a missing argument
+step: {work}/.jet/build/main rollback
+env: CI=1
+pty: true
+exit: 2
+stdout: ~ "missing required argument: release" # CI never asks, even on a terminal
+stdout: !~ "release: " # no prompt is shown
+step: {work}/.jet/build/main rollback
+unset: CI
+pty: true
+pty-send: "\r" after 400ms
+pty-send: "7\r" after 200ms
+exit: 0
+stdout: ~ "[1/1] region (deployment region) [eu]: " # a dumb terminal: one labeled line per field
+stdout: ~ "main rollback\n[1/1] release: " # the line prompt follows the command it completes
+stdout: ~ "rollback release=7 region=eu" # the answers parse as argv
+stdout: !~ "\u001b[" # plain lines: no cursor movement or color
+step: {work}/.jet/build/main rollback
+unset: CI
+env: TERM=xterm-256color
+pty: true size 24x120
+pty-send: "\r" after 400ms
+pty-send: "7" after 200ms
+pty-send: "\r" after 200ms
+exit: 0
+stdout: ~ "> region: eu" # the answered field is echoed
+stdout: ~ "    deployment region" # the field's help under it
+stdout: ~ "> release: 7" # the answered field is echoed
+stdout: ~ "rollback release=7 region=eu" # the answers parse as argv
+stdout: !~ "\u001b[1m" # NO_COLOR: no color
+stdout: !~ "\u001b[?1049h" # no alternate screen
+step: {work}/.jet/build/main rollback
+unset: CI
+env: TERM=xterm-256color
+unset: NO_COLOR
+unset: CLICOLOR
+pty: true size 24x120
+pty-send: "\r" after 400ms
+pty-send: "7\r" after 200ms
+exit: 0
+stdout: ~ "\u001b[1mmain\u001b[0m" # the page title in bold
+stdout: ~ "rollback release=7 region=eu" # the answers parse as argv
+stdout: !~ "\u001b[?1049h" # the alternate screen is never entered

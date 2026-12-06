@@ -4,8 +4,8 @@
 // (jet_cli_unacknowledged): the floor, the entry package's `allow` row,
 // `--allow` and `-A` acknowledge. The last set named is kept per canonical
 // entry path under `$XDG_STATE_HOME/jet/effects` (else
-// `~/.local/state/jet/effects`), so an interactive rerun names the set again
-// only when it changed. When standard input is not a terminal, or the store
+// `~/.local/state/jet/effects`), so a rerun names the set again only when it
+// changed, from a terminal, a pipe, a shell loop or CI alike. When the store
 // can't be written, every run names it. `--json` reports the set as one
 // `run.effects` status instead, on every run that has one. A remote run
 // (RemoteRun.jet) asks before it starts instead, and only for effects it was
@@ -23,10 +23,12 @@ JET_CLI_EFFECT_RECORD: "jet.effects/v1"
 
 // Name the unacknowledged effects of `authority` for a run of `file`, as
 // `json` asks, unless the store shows this entry already named exactly them.
-// A remote run (`invocation.remote`, RemoteRun.jet) asks its first-run
-// question instead, about the effects its own `allow` row would hide; the
-// output is the stop when the answer is not yes.
-jet_cli_effect_notice: fn(file: String, source: String, authority: JetCLIAuthority, invocation: JetCLIInvocationAuthority?, color: Bool, json: Bool) -> JetDriverVerbOutput? {
+// The paths the command line designates (Designate.jet) are named beside
+// them as granted by argument. A remote run (`invocation.remote`,
+// RemoteRun.jet) asks its first-run question instead, about the effects its
+// own `allow` row would hide; the output is the stop when the answer is not
+// yes.
+jet_cli_effect_notice: fn(file: String, source: String, authority: JetCLIAuthority, invocation: JetCLIInvocationAuthority?, color: Bool, json: Bool, designations: [JetCLIDesignation]) -> JetDriverVerbOutput? {
     if invocation == .Val(rows) {
         if rows.remote == .Val(origin) {
             return jet_cli_remote_run_consent(origin, file, source, jet_cli_remote_run_unacknowledged(authority, rows), color, json)
@@ -34,28 +36,30 @@ jet_cli_effect_notice: fn(file: String, source: String, authority: JetCLIAuthori
     }
     rights: jet_cli_unacknowledged(authority)
     if json {
-        if rights.len() > 0 -> notice_term.eprint(jet_cli_run_effects_json(authority, rights))
+        if rights.len() > 0 { notice_term.eprint(jet_cli_run_effects_json(authority, rights)) }
         return None
     }
-    if notice_term.stdin().is_tty() && jet_cli_effect_store_seen(file, rights) -> return None
-    if rights.len() > 0 -> notice_term.eprint(jet_cli_effect_notice_line(file, rights))
+    if jet_cli_effect_store_seen(file, rights) { return None }
+    if rights.len() > 0 { notice_term.eprint(jet_cli_effect_notice_line(file, rights, designations)) }
     None
 }
 
-// `note: tool.jet reads files and uses the network (-A hides this)`. Code
-// given on standard input (`jet run -`) or the command line (`jet -e`) has no
-// file name of its own.
-jet_cli_effect_notice_line: fn(file: String, rights: [String]) -> String Never! {
+// `note: tool.jet reads files and uses the network (-A hides this)`, and
+// with designated paths `note: wc.jet reads files; reading `notes.txt` is
+// granted by argument (-A hides this)`. Code given on standard input (`jet run -`) or
+// the command line (`jet -e`) has no file name of its own.
+jet_cli_effect_notice_line: fn(file: String, rights: [String], designations: [JetCLIDesignation]) -> String {
     program: if {
         jet_cli_stdin_entry(file) -> "the program on standard input"
-        jet_cli_kept_entry(file, "eval") -> "this code"
-        else -> file
+        jet_cli_entry_of_kind(file, "eval") -> "this code"
+        else -> file.copy()
     }
-    "note: {program} {jet_cli_effect_words(rights)} (-A hides this)"
+    granted: if designations.len() == 0 { "" } else { "; {jet_cli_designated_words(designations)} is granted by argument" }
+    "note: {program} {jet_cli_effect_words(rights)}{granted} (-A hides this)"
 }
 
 // The `run.effects` status: `effects` are the rights the notice names.
-jet_cli_run_effects_json: fn(authority: JetCLIAuthority, rights: [String]) -> String Never! {
+jet_cli_run_effects_json: fn(authority: JetCLIAuthority, rights: [String]) -> String {
     jet_cli_status_render(
         "run.effects",
         true,
@@ -72,7 +76,7 @@ jet_cli_run_effects_json: fn(authority: JetCLIAuthority, rights: [String]) -> St
 // state directory.
 jet_cli_state_dir: fn(name: String) -> String? {
     if notice_sys.get("XDG_STATE_HOME") == .Val(state) {
-        if state.starts_with("/") -> return Val("{state}/jet/{name}")
+        if state.starts_with("/") { return Val("{state}/jet/{name}") }
     }
     home: notice_sys.home_dir() ?? return None
     Val("{home}/.local/state/jet/{name}")
@@ -84,7 +88,7 @@ jet_cli_state_dir: fn(name: String) -> String? {
 // False when the store can't be read or written, so the run names the set.
 jet_cli_effect_store_seen: fn(file: String, rights: [String]) -> Bool {
     directory: jet_cli_state_dir("effects") ?? return false
-    canonical: notice_files.realpath(file) ?? file.copy()
+    canonical: notice_files.realpath(file) !! file.copy()
     path: "{directory}/{notice_crypto.sha256(canonical.bytes()).hex()}"
     if rights.len() == 0 {
         notice_files.remove(path).drop("a missing record names no set")
@@ -92,13 +96,13 @@ jet_cli_effect_store_seen: fn(file: String, rights: [String]) -> Bool {
     }
     record: "{JET_CLI_EFFECT_RECORD}\n{canonical}\n{rights.join(",")}\n"
     if notice_files.read(path) == .Ok(kept) {
-        if kept == record -> return true
+        if kept == record { return true }
     }
-    notice_files.create_dir_all(directory) ?? return false
+    notice_files.create_dir_all(directory) !! return false
     // Written beside its place and renamed into it, so a concurrent run never
     // reads part of it.
     staged: "{path}.{notice_sys.pid()}"
-    notice_files.write(staged, record) ?? return false
+    notice_files.write(staged, record) !! return false
     if notice_files.rename(staged, path) == .Err(_) {
         notice_files.remove(staged).drop("a staged record is never read")
         return false

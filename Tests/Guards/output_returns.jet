@@ -1,0 +1,1062 @@
+// No public API in Core, Jetpack, Compiler or Tools has an output-only `^`
+// write-access parameter: each returns a value, tuple or struct instead.
+// Real in-place edits, buffer reuse, streams/writers, receiver mutations
+// (`^self`), move-in parameters (`^^T`), private helpers, and foreign
+// boundaries (`#Import`/`#Export`/`extern`) keep `^`.
+use {
+    output_returns_files: core.files
+}
+
+OUTPUT_RETURNS_ROOTS: [String]{"Jetpack", "Compiler", "Tools"}
+
+OUTPUT_RETURNS_SKIPPED_DIRS: [String]{"Tests", ".jet", "target", "node_modules", "Snapshots", "Fixtures"}
+
+OutputReturnsPassTarget: struct {
+    callee: String,
+    arg_index: Int,
+}
+
+OutputReturnsParamRecord: struct {
+    file: String,
+    line: Int,
+    fn_name: String,
+    param_name: String,
+    param_index: Int,
+    param_type: String,
+    has_whole_assign: Bool,
+    has_read_or_edit: Bool,
+    pass_targets: [OutputReturnsPassTarget],
+}
+
+OutputReturnsFinding: struct {
+    file: String,
+    line: Int,
+    fn_name: String,
+    param_name: String,
+    param_type: String,
+    reason: String,
+}
+
+priv output_returns_byte: fn(raw: [U8], index: Int) -> Int {
+    if index < 0 || index >= raw.len() { return -1 }
+    Int{raw[index]}
+}
+
+priv output_returns_ident_byte: fn(b: Int) -> Bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+priv output_returns_is_space: fn(b: Int) -> Bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+priv output_returns_is_hspace: fn(b: Int) -> Bool {
+    b == 32 || b == 9
+}
+
+priv output_returns_slice: fn(raw: [U8], start: Int, end: Int) -> String {
+    if start >= end || start < 0 || end > raw.len() { return "" }
+    String.from_bytes_lossy(raw[start..<end])
+}
+
+priv output_returns_count_newlines: fn(raw: [U8], start: Int, end: Int) -> Int {
+    ^count: 0
+    ^i: start
+    loop i < end && i < raw.len() {
+        if raw[i] == U8{10} { count += 1 }
+        i += 1
+    }
+    count
+}
+
+// Advance past a `//` line comment starting at `pos`.
+priv output_returns_skip_line_comment: fn(raw: [U8], pos: Int) -> Int {
+    ^i: pos + 2
+    loop i < raw.len() && raw[i] != U8{10} { i += 1 }
+    i
+}
+
+// Advance past a nested `/* ... */` block comment starting at `pos`.
+priv output_returns_skip_block_comment: fn(raw: [U8], pos: Int) -> Int {
+    ^i: pos + 2
+    ^depth: 1
+    loop i < raw.len() && depth > 0 {
+        b: output_returns_byte(raw, i)
+        next: output_returns_byte(raw, i + 1)
+        if b == 47 && next == 42 {
+            depth += 1
+            i += 2
+            skip
+        }
+        if b == 42 && next == 47 {
+            depth -= 1
+            i += 2
+            skip
+        }
+        i += 1
+    }
+    i
+}
+
+// Advance past a fenced backtick raw string starting at `pos`.
+priv output_returns_skip_backtick: fn(raw: [U8], pos: Int) -> Int {
+    ^fence: 0
+    loop output_returns_byte(raw, pos + fence) == 96 { fence += 1 }
+    ^i: pos + fence
+    loop i < raw.len() {
+        if output_returns_byte(raw, i) != 96 {
+            i += 1
+            skip
+        }
+        ^run: 0
+        loop output_returns_byte(raw, i + run) == 96 { run += 1 }
+        i += run
+        if run == fence { return i }
+    }
+    raw.len()
+}
+
+// Advance past a `'...'` char literal starting at `pos`.
+priv output_returns_skip_char: fn(raw: [U8], pos: Int) -> Int {
+    ^i: pos + 1
+    loop i < raw.len() {
+        b: output_returns_byte(raw, i)
+        if b == 92 {
+            i += 2
+            skip
+        }
+        if b == 39 { return i + 1 }
+        i += 1
+    }
+    raw.len()
+}
+
+// Advance past a `"..."` or `"""..."""` string literal, respecting `{expr}` interpolations.
+priv output_returns_skip_string: fn(raw: [U8], pos: Int) -> Int {
+    triple: output_returns_byte(raw, pos + 1) == 34 && output_returns_byte(raw, pos + 2) == 34
+    ^i: if triple { pos + 3 } else { pos + 1 }
+    loop i < raw.len() {
+        b: output_returns_byte(raw, i)
+        if b == 92 {
+            i += 2
+            skip
+        }
+        if triple {
+            if b == 34 && output_returns_byte(raw, i + 1) == 34 && output_returns_byte(raw, i + 2) == 34 {
+                return i + 3
+            }
+        } else {
+            if b == 34 { return i + 1 }
+        }
+        if b == 123 {
+            if output_returns_byte(raw, i + 1) == 123 {
+                i += 2
+                skip
+            }
+            i = output_returns_skip_interp_block(raw, i + 1)
+            skip
+        }
+        if b == 125 && output_returns_byte(raw, i + 1) == 125 {
+            i += 2
+            skip
+        }
+        i += 1
+    }
+    raw.len()
+}
+
+// Advance past code inside a string interpolation `{ ... }` until its matching `}`.
+priv output_returns_skip_interp_block: fn(raw: [U8], pos: Int) -> Int {
+    ^i: pos
+    ^depth: 1
+    loop i < raw.len() && depth > 0 {
+        b: output_returns_byte(raw, i)
+        if b == 34 {
+            i = output_returns_skip_string(raw, i)
+            skip
+        }
+        if b == 39 {
+            i = output_returns_skip_char(raw, i)
+            skip
+        }
+        if b == 96 {
+            i = output_returns_skip_backtick(raw, i)
+            skip
+        }
+        if b == 47 && output_returns_byte(raw, i + 1) == 47 {
+            i = output_returns_skip_line_comment(raw, i)
+            skip
+        }
+        if b == 47 && output_returns_byte(raw, i + 1) == 42 {
+            i = output_returns_skip_block_comment(raw, i)
+            skip
+        }
+        if b == 123 { depth += 1 }
+        if b == 125 { depth -= 1 }
+        i += 1
+    }
+    i
+}
+
+// Find the matching closing delimiter (`}`, `)`, `]`, `>`) for the opener at `pos`.
+priv output_returns_match_delim: fn(raw: [U8], pos: Int, open: Int, close: Int) -> Int {
+    ^depth: 0
+    ^i: pos
+    loop i < raw.len() {
+        b: output_returns_byte(raw, i)
+        if b == 34 {
+            i = output_returns_skip_string(raw, i)
+            skip
+        }
+        if b == 39 {
+            i = output_returns_skip_char(raw, i)
+            skip
+        }
+        if b == 96 {
+            i = output_returns_skip_backtick(raw, i)
+            skip
+        }
+        if b == 47 && output_returns_byte(raw, i + 1) == 47 {
+            i = output_returns_skip_line_comment(raw, i)
+            skip
+        }
+        if b == 47 && output_returns_byte(raw, i + 1) == 42 {
+            i = output_returns_skip_block_comment(raw, i)
+            skip
+        }
+        if b == open { depth += 1 }
+        if b == close {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+        i += 1
+    }
+    -1
+}
+
+// Extract live Jet code from a body or parameter slice: strips comments and literal
+// text inside strings/chars/backticks while keeping expressions inside `{...}`
+// string interpolations so reads like `text = "{text}{line}"` are visible.
+priv output_returns_extract_code_range: fn(raw: [U8], start: Int, stop_on_close_brace: Bool, out: ^[U8]) -> Int {
+    ^i: start
+    ^brace_depth: 0
+    loop i < raw.len() {
+        b: output_returns_byte(raw, i)
+        if b == 47 && output_returns_byte(raw, i + 1) == 47 {
+            i = output_returns_skip_line_comment(raw, i)
+            skip
+        }
+        if b == 47 && output_returns_byte(raw, i + 1) == 42 {
+            i = output_returns_skip_block_comment(raw, i)
+            out.push(U8{32})
+            skip
+        }
+        if b == 96 {
+            i = output_returns_skip_backtick(raw, i)
+            out.push(U8{32})
+            out.push(U8{34})
+            out.push(U8{34})
+            out.push(U8{32})
+            skip
+        }
+        if b == 39 {
+            i = output_returns_skip_char(raw, i)
+            out.push(U8{32})
+            out.push(U8{39})
+            out.push(U8{39})
+            out.push(U8{32})
+            skip
+        }
+        if b == 34 {
+            triple: output_returns_byte(raw, i + 1) == 34 && output_returns_byte(raw, i + 2) == 34
+            i = if triple { i + 3 } else { i + 1 }
+            out.push(U8{32})
+            out.push(U8{40})
+            out.push(U8{32})
+            loop i < raw.len() {
+                sb: output_returns_byte(raw, i)
+                if sb == 92 {
+                    i += 2
+                    skip
+                }
+                if triple {
+                    if sb == 34 && output_returns_byte(raw, i + 1) == 34 && output_returns_byte(raw, i + 2) == 34 {
+                        i += 3
+                        break
+                    }
+                } else {
+                    if sb == 34 {
+                        i += 1
+                        break
+                    }
+                }
+                if sb == 123 {
+                    if output_returns_byte(raw, i + 1) == 123 {
+                        i += 2
+                        skip
+                    }
+                    out.push(U8{32})
+                    out.push(U8{44})
+                    out.push(U8{32})
+                    i = output_returns_extract_code_range(raw, i + 1, true, ^out)
+                    skip
+                }
+                if sb == 125 && output_returns_byte(raw, i + 1) == 125 {
+                    i += 2
+                    skip
+                }
+                i += 1
+            }
+            out.push(U8{32})
+            out.push(U8{41})
+            out.push(U8{32})
+            skip
+        }
+        if stop_on_close_brace {
+            if b == 123 { brace_depth += 1 }
+            if b == 125 {
+                if brace_depth == 0 { return i + 1 }
+                brace_depth -= 1
+            }
+        }
+        out.push(raw[i])
+        i += 1
+    }
+    i
+}
+
+priv output_returns_extract_code: fn(text: String) -> [U8] {
+    raw: text.bytes()
+    ^out: [U8]{}
+    ^_: output_returns_extract_code_range(raw, 0, false, ^out)
+    out
+}
+
+// Split a comma-separated parameter list at top-level delimiter depth.
+priv output_returns_split_top_level: fn(text: String, sep: Int) -> [String] {
+    raw: text.bytes()
+    ^parts: [String]{}
+    ^start: 0
+    ^parens: 0
+    ^brackets: 0
+    ^braces: 0
+    ^angles: 0
+    ^i: 0
+    loop i < raw.len() {
+        b: output_returns_byte(raw, i)
+        if b == 34 {
+            i = output_returns_skip_string(raw, i)
+            skip
+        }
+        if b == 39 {
+            i = output_returns_skip_char(raw, i)
+            skip
+        }
+        if b == 96 {
+            i = output_returns_skip_backtick(raw, i)
+            skip
+        }
+        if b == 47 && output_returns_byte(raw, i + 1) == 47 {
+            i = output_returns_skip_line_comment(raw, i)
+            skip
+        }
+        if b == 47 && output_returns_byte(raw, i + 1) == 42 {
+            i = output_returns_skip_block_comment(raw, i)
+            skip
+        }
+        if b == 40 { parens += 1 }
+        if b == 41 { parens -= 1 }
+        if b == 91 { brackets += 1 }
+        if b == 93 { brackets -= 1 }
+        if b == 123 { braces += 1 }
+        if b == 125 { braces -= 1 }
+        if b == 60 { angles += 1 }
+        if b == 62 && angles > 0 { angles -= 1 }
+        if b == sep && parens == 0 && brackets == 0 && braces == 0 && angles == 0 {
+            parts.push(output_returns_slice(raw, start, i))
+            start = i + 1
+        }
+        i += 1
+    }
+    parts.push(output_returns_slice(raw, start, raw.len()))
+    parts
+}
+
+// Find the enclosing call `callee(..., ^param, ...)` for a `^param` argument at `caret_pos`.
+priv output_returns_find_pass_target: fn(code: [U8], caret_pos: Int) -> OutputReturnsPassTarget? {
+    ^j: caret_pos - 1
+    ^parens: 0
+    ^brackets: 0
+    ^braces: 0
+    ^arg_index: 0
+    loop j >= 0 {
+        b: output_returns_byte(code, j)
+        if b == 41 { parens += 1 }
+        if b == 93 { brackets += 1 }
+        if b == 125 { braces += 1 }
+        if b == 91 && brackets > 0 { brackets -= 1 }
+        if b == 123 && braces > 0 { braces -= 1 }
+        if b == 40 {
+            if parens == 0 && brackets == 0 && braces == 0 {
+                // Skip optional generic args `callee<...>(...)` and whitespace before `(`.
+                ^k: j - 1
+                loop k >= 0 && output_returns_is_space(output_returns_byte(code, k)) { k -= 1 }
+                if k >= 0 && output_returns_byte(code, k) == 62 {
+                    ^adepth: 1
+                    k -= 1
+                    loop k >= 0 && adepth > 0 {
+                        if output_returns_byte(code, k) == 62 { adepth += 1 }
+                        if output_returns_byte(code, k) == 60 { adepth -= 1 }
+                        k -= 1
+                    }
+                    loop k >= 0 && output_returns_is_space(output_returns_byte(code, k)) { k -= 1 }
+                }
+                name_end: k + 1
+                loop k >= 0 && output_returns_ident_byte(output_returns_byte(code, k)) { k -= 1 }
+                name_start: k + 1
+                if name_start < name_end {
+                    callee: output_returns_slice(code, name_start, name_end)
+                    return Val(OutputReturnsPassTarget{callee: callee, arg_index: arg_index})
+                }
+                return None
+            }
+            if parens > 0 { parens -= 1 }
+        }
+        if b == 44 && parens == 0 && brackets == 0 && braces == 0 {
+            arg_index += 1
+        }
+        j -= 1
+    }
+    None
+}
+
+// Whether `code` matches `word` as a standalone identifier at `pos`.
+priv output_returns_word_at: fn(code: [U8], pos: Int, word: [U8]) -> Bool {
+    if pos + word.len() > code.len() { return false }
+    if pos > 0 && output_returns_ident_byte(output_returns_byte(code, pos - 1)) { return false }
+    if pos + word.len() < code.len() && output_returns_ident_byte(output_returns_byte(code, pos + word.len())) {
+        return false
+    }
+    loop k in 0..<word.len() {
+        if code[pos + k] != word[k] { return false }
+    }
+    true
+}
+
+priv output_returns_is_compound_op: fn(b1: Int, b2: Int) -> Bool {
+    b2 == 61 && (b1 == 43 || b1 == 45 || b1 == 42 || b1 == 47 || b1 == 37 || b1 == 38 || b1 == 124 || b1 == 94 || b1 == 126)
+}
+
+// Analyze how write-access parameter `param_name` is used inside extracted body `code`.
+priv output_returns_analyze_param: fn(file: String, line: Int, fn_name: String, param_name: String, param_index: Int, param_type: String, code: [U8]) -> OutputReturnsParamRecord {
+    word: param_name.bytes()
+    ^has_whole_assign: false
+    ^has_read_or_edit: false
+    ^pass_targets: [OutputReturnsPassTarget]{}
+    ^i: 0
+    loop i < code.len() {
+        if !output_returns_word_at(code, i, word) {
+            i += 1
+            skip
+        }
+        start: i
+        end: i + word.len()
+        // Previous horizontal non-space byte.
+        ^p: start - 1
+        loop p >= 0 && output_returns_is_hspace(output_returns_byte(code, p)) { p -= 1 }
+        prev_ch: output_returns_byte(code, p)
+        // Skip field accesses like `other.param`.
+        if prev_ch == 46 {
+            i = end
+            skip
+        }
+        // Next horizontal non-space byte.
+        ^q: end
+        loop q < code.len() && output_returns_is_hspace(output_returns_byte(code, q)) { q += 1 }
+        next_ch: output_returns_byte(code, q)
+        next2_ch: output_returns_byte(code, q + 1)
+        // Skip struct literal field labels (`Type{ param: expr }`) and local shadow decls.
+        if next_ch == 58 && next2_ch != 58 {
+            i = end
+            skip
+        }
+        if {
+            // Whole overwrite `param = rhs` (not `==`).
+            next_ch == 61 && next2_ch != 61 -> {
+                has_whole_assign = true
+            }
+            // Compound assignment `param += ...` etc. is a real in-place edit.
+            output_returns_is_compound_op(next_ch, next2_ch) -> {
+                has_read_or_edit = true
+            }
+            // Field or method access (`param.field`, `param.push(...)`, `param.clear()`, `param.move()`).
+            next_ch == 46 -> {
+                has_read_or_edit = true
+            }
+            // Element indexing (`param[i]`).
+            next_ch == 91 -> {
+                has_read_or_edit = true
+            }
+            // Forwarding `^param` (not `^^param`) to a callee.
+            prev_ch == 94 && output_returns_byte(code, p - 1) != 94 -> {
+                if output_returns_find_pass_target(code, p) == .Val(target) {
+                    pass_targets.push(target)
+                } else {
+                    has_read_or_edit = true
+                }
+            }
+            // Any other occurrence reads `param`'s value.
+            else -> {
+                has_read_or_edit = true
+            }
+        }
+        i = end
+    }
+    OutputReturnsParamRecord{
+        file: file.copy(),
+        line: line,
+        fn_name: fn_name.copy(),
+        param_name: param_name.copy(),
+        param_index: param_index,
+        param_type: param_type.copy(),
+        has_whole_assign: has_whole_assign,
+        has_read_or_edit: has_read_or_edit,
+        pass_targets: pass_targets,
+    }
+}
+
+priv output_returns_marker_is_foreign: fn(marker_name: String, raw_attr: String) -> Bool {
+    if marker_name == "Import" || marker_name == "Export" || marker_name == "Extern" || marker_name == "Foreign" || marker_name == "FFI" || marker_name == "Builtin.Role" {
+        return true
+    }
+    if raw_attr.contains("Import(") || raw_attr.contains("Export(") || raw_attr.contains("Extern") || raw_attr.contains("FFI(") || raw_attr.contains("Builtin.Role") {
+        return true
+    }
+    false
+}
+
+priv output_returns_marker_is_test: fn(marker_name: String, raw_attr: String) -> Bool {
+    if marker_name == "Test" || marker_name == "Test.Skip" { return true }
+    if raw_attr.contains("Test(") || raw_attr.contains("Test.Skip") { return true }
+    false
+}
+
+// Scope kind for brace stack:
+// 0 = public container (module, struct, enum), 1 = public impl, 2 = skipped (priv / test).
+priv output_returns_scan_source: fn(file: String, source: String, only_impl_blocks: Bool, records: ^[OutputReturnsParamRecord]) {
+    raw: source.bytes()
+    ^line: 1
+    ^i: 0
+    ^scope_stack: [Int]{}
+    ^pending_scope: 0
+    ^line_start: true
+    ^line_priv: false
+    ^marker_foreign: false
+    ^marker_test: false
+    loop i < raw.len() {
+        b: output_returns_byte(raw, i)
+        if b == 10 {
+            line += 1
+            line_start = true
+            line_priv = false
+            i += 1
+            skip
+        }
+        if b == 34 {
+            end: output_returns_skip_string(raw, i)
+            line += output_returns_count_newlines(raw, i, end)
+            i = end
+            line_start = false
+            skip
+        }
+        if b == 39 {
+            end: output_returns_skip_char(raw, i)
+            line += output_returns_count_newlines(raw, i, end)
+            i = end
+            line_start = false
+            skip
+        }
+        if b == 96 {
+            end: output_returns_skip_backtick(raw, i)
+            line += output_returns_count_newlines(raw, i, end)
+            i = end
+            line_start = false
+            skip
+        }
+        if b == 47 && output_returns_byte(raw, i + 1) == 47 {
+            i = output_returns_skip_line_comment(raw, i)
+            skip
+        }
+        if b == 47 && output_returns_byte(raw, i + 1) == 42 {
+            end: output_returns_skip_block_comment(raw, i)
+            line += output_returns_count_newlines(raw, i, end)
+            i = end
+            skip
+        }
+        if b == 123 {
+            scope_stack.push(pending_scope)
+            pending_scope = 0
+            line_start = false
+            marker_foreign = false
+            marker_test = false
+            i += 1
+            skip
+        }
+        if b == 125 {
+            if scope_stack.len() > 0 { ^_: scope_stack.pop() }
+            line_start = false
+            i += 1
+            skip
+        }
+        if output_returns_is_space(b) {
+            i += 1
+            skip
+        }
+        ^in_skip: false
+        ^in_impl: false
+        loop kind in scope_stack {
+            if kind == 2 { in_skip = true }
+            if kind == 1 { in_impl = true }
+        }
+        if b == 35 {
+            // Marker `#Name(...)` or `#[Attr1, Attr2]`.
+            if output_returns_byte(raw, i + 1) == 91 {
+                closed: output_returns_match_delim(raw, i + 1, 91, 93)
+                if closed >= 0 {
+                    attr_text: output_returns_slice(raw, i, closed + 1)
+                    if output_returns_marker_is_foreign("", attr_text) { marker_foreign = true }
+                    if output_returns_marker_is_test("", attr_text) {
+                        marker_test = true
+                        pending_scope = 2
+                    }
+                    line += output_returns_count_newlines(raw, i, closed + 1)
+                    i = closed + 1
+                    skip
+                }
+            }
+            ^m_end: i + 1
+            loop m_end < raw.len() && (output_returns_ident_byte(output_returns_byte(raw, m_end)) || output_returns_byte(raw, m_end) == 46) {
+                m_end += 1
+            }
+            marker_name: output_returns_slice(raw, i + 1, m_end)
+            if output_returns_marker_is_test(marker_name, "") {
+                marker_test = true
+                pending_scope = 2
+            }
+            if output_returns_marker_is_foreign(marker_name, "") {
+                marker_foreign = true
+            }
+            if m_end < raw.len() && output_returns_byte(raw, m_end) == 40 {
+                closed: output_returns_match_delim(raw, m_end, 40, 41)
+                if closed >= 0 {
+                    line += output_returns_count_newlines(raw, i, closed + 1)
+                    i = closed + 1
+                    skip
+                }
+            }
+            i = m_end
+            skip
+        }
+        if output_returns_ident_byte(b) {
+            ^w_end: i
+            loop w_end < raw.len() && output_returns_ident_byte(output_returns_byte(raw, w_end)) { w_end += 1 }
+            word: output_returns_slice(raw, i, w_end)
+            if line_start && word == "priv" {
+                line_priv = true
+                pending_scope = 2
+                i = w_end
+                skip
+            }
+            if word == "extern" {
+                marker_foreign = true
+                i = w_end
+                skip
+            }
+            if word == "impl" {
+                pending_scope = if line_priv { 2 } else { 1 }
+                line_start = false
+                i = w_end
+                skip
+            }
+            if word == "module" || word == "struct" || word == "enum" || word == "trait" {
+                pending_scope = if line_priv { 2 } else { 0 }
+                line_start = false
+                i = w_end
+                skip
+            }
+            ^k: w_end
+            loop k < raw.len() && output_returns_is_hspace(output_returns_byte(raw, k)) { k += 1 }
+            if !in_skip && !line_priv && !marker_test && line_start && k < raw.len() && output_returns_byte(raw, k) == 58 {
+                ^m: k + 1
+                loop m < raw.len() && output_returns_is_hspace(output_returns_byte(raw, m)) { m += 1 }
+                if m + 2 <= raw.len() && output_returns_slice(raw, m, m + 2) == "fn" && (m + 2 == raw.len() || !output_returns_ident_byte(output_returns_byte(raw, m + 2))) {
+                    ^p: m + 2
+                    loop p < raw.len() && output_returns_is_space(output_returns_byte(raw, p)) { p += 1 }
+                    if p < raw.len() && output_returns_byte(raw, p) == 60 {
+                        g_close: output_returns_match_delim(raw, p, 60, 62)
+                        if g_close >= 0 {
+                            p = g_close + 1
+                            loop p < raw.len() && output_returns_is_space(output_returns_byte(raw, p)) { p += 1 }
+                        }
+                    }
+                    if p < raw.len() && output_returns_byte(raw, p) == 40 {
+                        p_close: output_returns_match_delim(raw, p, 40, 41)
+                        if p_close >= 0 {
+                            params_str: output_returns_slice(raw, p + 1, p_close)
+                            // Find body `{` at depth 0 (or stop if bodyless signature).
+                            ^h: p_close + 1
+                            ^pd: 0
+                            ^bd: 0
+                            ^body_open: -1
+                            loop h < raw.len() {
+                                c2: output_returns_byte(raw, h)
+                                if c2 == 34 {
+                                    h = output_returns_skip_string(raw, h)
+                                    skip
+                                }
+                                if c2 == 39 {
+                                    h = output_returns_skip_char(raw, h)
+                                    skip
+                                }
+                                if c2 == 96 {
+                                    h = output_returns_skip_backtick(raw, h)
+                                    skip
+                                }
+                                if c2 == 47 && output_returns_byte(raw, h + 1) == 47 {
+                                    h = output_returns_skip_line_comment(raw, h)
+                                    skip
+                                }
+                                if c2 == 47 && output_returns_byte(raw, h + 1) == 42 {
+                                    h = output_returns_skip_block_comment(raw, h)
+                                    skip
+                                }
+                                if c2 == 40 { pd += 1 }
+                                if c2 == 41 { pd -= 1 }
+                                if c2 == 91 { bd += 1 }
+                                if c2 == 93 { bd -= 1 }
+                                if c2 == 123 && pd == 0 && bd == 0 {
+                                    body_open = h
+                                    break
+                                }
+                                if c2 == 10 && pd == 0 && bd == 0 {
+                                    ^q: h + 1
+                                    loop q < raw.len() && output_returns_is_space(output_returns_byte(raw, q)) { q += 1 }
+                                    tail: output_returns_slice(raw, q, if q + 8 < raw.len() { q + 8 } else { raw.len() })
+                                    if q < raw.len() && output_returns_byte(raw, q) != 123 && !tail.starts_with("where") && !tail.starts_with("->") && !tail.starts_with("-[") {
+                                        break
+                                    }
+                                }
+                                h += 1
+                            }
+                            if body_open >= 0 {
+                                body_close: output_returns_match_delim(raw, body_open, 123, 125)
+                                if body_close > body_open {
+                                    if (!only_impl_blocks || in_impl) && !marker_foreign && !word.starts_with("__") {
+                                        raw_params: output_returns_split_top_level(params_str, 44)
+                                        ^extracted_body: [U8]{}
+                                        ^body_ready: false
+                                        ^arg_index: 0
+                                        loop raw_param in raw_params {
+                                            cleaned: String.from_bytes_lossy(output_returns_extract_code(raw_param)).trim()
+                                            if cleaned == "" { skip }
+                                            if cleaned == "self" || cleaned == "^self" || cleaned == "*self" {
+                                                // Methods omit `self` from the explicit argument list in `obj.method(...)`.
+                                                skip
+                                            }
+                                            cleaned_bytes: cleaned.bytes()
+                                            ^colon_at: -1
+                                            loop ci in 0..<cleaned_bytes.len() {
+                                                if cleaned_bytes[ci] == U8{58} {
+                                                    colon_at = ci
+                                                    break
+                                                }
+                                            }
+                                            if colon_at > 0 {
+                                                ^pname: output_returns_slice(cleaned_bytes, 0, colon_at).trim()
+                                                if pname.starts_with("^") { pname = pname.removeprefix("^").trim() }
+                                                ptype: output_returns_slice(cleaned_bytes, colon_at + 1, cleaned_bytes.len()).trim()
+                                                // Match `^T` write-access borrow, excluding `^^T` move-in owned parameter.
+                                                if ptype.starts_with("^") && !ptype.starts_with("^^") {
+                                                    if !body_ready {
+                                                        extracted_body = output_returns_extract_code(output_returns_slice(raw, body_open + 1, body_close))
+                                                        body_ready = true
+                                                    }
+                                                    records.push(output_returns_analyze_param(file.copy(), line, word.copy(), pname, arg_index, ptype, extracted_body))
+                                                }
+                                            }
+                                            arg_index += 1
+                                        }
+                                    }
+                                    line += output_returns_count_newlines(raw, i, body_close + 1)
+                                    i = body_close + 1
+                                    line_start = false
+                                    line_priv = false
+                                    marker_foreign = false
+                                    marker_test = false
+                                    pending_scope = 0
+                                    skip
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            marker_foreign = false
+            marker_test = false
+            line_start = false
+            i = w_end
+            skip
+        }
+        line_start = false
+        i += 1
+    }
+}
+
+priv output_returns_record_key: fn(fn_name: String, param_index: Int) -> String {
+    "{fn_name}#{param_index}"
+}
+
+// Classify all collected public `^` parameters with fixed-point transitive propagation
+// so wrappers that only forward `^out` to an output-only callee are also flagged.
+priv output_returns_classify: fn(records: [OutputReturnsParamRecord]) -> [OutputReturnsFinding] {
+    ^is_output_only: [Bool]{}
+    ^out_keys: [String:Bool]{}
+    ^all_keys: [String:Bool]{}
+    loop rec in records {
+        key: output_returns_record_key(rec.fn_name, rec.param_index)
+        all_keys[key] = true
+        direct: rec.has_whole_assign && !rec.has_read_or_edit
+        is_output_only.push(direct)
+        if direct { out_keys[key] = true }
+    }
+    ^changed: true
+    loop changed {
+        changed = false
+        loop idx in 0..<records.len() {
+            if is_output_only[idx] { skip }
+            rec: records[idx]
+            if rec.has_read_or_edit || rec.pass_targets.len() == 0 { skip }
+            ^all_targets_out: true
+            ^saw_out_target: false
+            loop target in rec.pass_targets {
+                tkey: output_returns_record_key(target.callee, target.arg_index)
+                if out_keys.get(tkey) ?? false {
+                    saw_out_target = true
+                } else {
+                    all_targets_out = false
+                    break
+                }
+            }
+            if saw_out_target && all_targets_out {
+                is_output_only[idx] = true
+                out_keys[output_returns_record_key(rec.fn_name, rec.param_index)] = true
+                changed = true
+            }
+        }
+    }
+    ^findings: [OutputReturnsFinding]{}
+    loop idx in 0..<records.len() {
+        if !is_output_only[idx] { skip }
+        rec: records[idx]
+        reason: if rec.has_whole_assign {
+            "parameter `{rec.param_name}: {rec.param_type}` is only overwritten by whole assignment without reading or editing its input"
+        } else {
+            "parameter `{rec.param_name}: {rec.param_type}` is only forwarded to an output-only parameter"
+        }
+        findings.push(OutputReturnsFinding{
+            file: rec.file.copy(),
+            line: rec.line,
+            fn_name: rec.fn_name.copy(),
+            param_name: rec.param_name.copy(),
+            param_type: rec.param_type.copy(),
+            reason: reason,
+        })
+    }
+    findings
+}
+
+priv output_returns_scan_one: fn(file: String, source: String) -> [OutputReturnsFinding] {
+    ^records: [OutputReturnsParamRecord]{}
+    output_returns_scan_source(file, source, false, ^records)
+    output_returns_classify(records)
+}
+
+// Parse every public `source_module <mod> path <file> ...` row from `Compiler/Prelude/Core.rows`.
+priv output_returns_public_core_files: fn() -> [String] {
+    rows_text: output_returns_files.read("Compiler/Prelude/Core.rows") !! panic("read Compiler/Prelude/Core.rows: {err}")
+    ^files: [String]{}
+    loop raw_line in rows_text.lines() {
+        trimmed: raw_line.trim()
+        if !trimmed.starts_with("source_module ") { skip }
+        parts: trimmed.copy().split(" ").to_list()
+        if parts.len() >= 4 && parts[2] == "path" {
+            path: parts[3]
+            if !files.contains(path) { files.push(path.copy()) }
+        }
+    }
+    files
+}
+
+// Parse any `CoreSourceParts.tsv` part that attaches `impl` methods to a public Core type.
+priv output_returns_core_impl_part_files: fn() -> [String] {
+    parts_text: output_returns_files.read("Compiler/Prelude/CoreSourceParts.tsv") !! panic("read Compiler/Prelude/CoreSourceParts.tsv: {err}")
+    ^files: [String]{}
+    loop raw_line in parts_text.lines() {
+        if raw_line.starts_with("#") || raw_line.trim() == "" { skip }
+        cols: raw_line.split("\t").to_list()
+        if cols.len() >= 6 && cols[5].trim() != "" {
+            path: cols[2].trim()
+            if path != "" && !files.contains(path) { files.push(path) }
+        }
+    }
+    files
+}
+
+priv output_returns_walk: fn(path: String, out: ^[String]) {
+    if !output_returns_files.is_dir(path) {
+        if path.ends_with(".jet") && !path.ends_with("/package.jet") && path != "package.jet" {
+            out.push(path.copy())
+        }
+        return
+    }
+    loop child in (output_returns_files.list_dir(path) !! panic("list {path}: {err}")) {
+        ^skipped: false
+        loop name in OUTPUT_RETURNS_SKIPPED_DIRS {
+            if child.name == name { skipped = true }
+        }
+        if !skipped { output_returns_walk(child.path, ^out) }
+    }
+}
+
+#Test("output_returns catches synthetic output-only write parameters") {
+    direct_out: "compute: fn(n: Int, out: ^Int) -> Bool {{\n    out = n * 2\n    true\n}}\n"
+    f1: output_returns_scan_one("synthetic.jet", direct_out)
+    assert_eq(f1.len(), 1)
+    assert_eq(f1[0].fn_name, "compute")
+    assert_eq(f1[0].param_name, "out")
+
+    branching_out: "try_split: fn(ok: Bool, out: ^Int) -> Bool {{\n    if ok {{\n        out = 42\n        return true\n    }}\n    false\n}}\n"
+    f2: output_returns_scan_one("synthetic.jet", branching_out)
+    assert_eq(f2.len(), 1)
+    assert_eq(f2[0].fn_name, "try_split")
+
+    transitive_out: "inner: fn(x: Int, out: ^Int) {{\n    out = x + 1\n}}\nouter: fn(x: Int, result: ^Int) {{\n    inner(x, ^result)\n}}\n"
+    f3: output_returns_scan_one("synthetic.jet", transitive_out)
+    assert_eq(f3.len(), 2)
+    assert_eq(f3[0].fn_name, "inner")
+    assert_eq(f3[1].fn_name, "outer")
+}
+
+#Test("output_returns allows real edits, buffer reuse, streams, priv helpers, and foreign boundaries") {
+    allowed: """
+// Real in-place edits
+bump: fn(counter: ^Int) {{
+    counter += 1
+}}
+
+set_flag: fn(state: ^State) {{
+    state.ready = true
+}}
+
+next_seed: fn(state: ^U64) -> U64 {{
+    state = state * 6364136223846793005 + 1
+    state
+}}
+
+swap_pair: fn<T>(a: ^T, b: ^T) {{
+    tmp: a.move()
+    a = b.move()
+    b = tmp
+}}
+
+append_interp: fn(text: ^String, line: String) {{
+    text = "{{text}}{{line}}\n"
+}}
+
+// Buffer reuse and streams
+reuse_list: fn(buf: ^[U8]) {{
+    buf.clear()
+    buf.push(U8{{1}})
+}}
+
+reuse_string: fn(out: ^String) {{
+    out = ""
+    out += "hello"
+}}
+
+stream_write: fn(out: ^[U8], b: U8) {{
+    out.push(b)
+}}
+
+// Receiver mutation and move-in parameters
+impl Thing {{
+    reset: fn(^self) {{
+        self.value = 0
+    }}
+}}
+
+consume: fn(item: ^^String) -> Int {{
+    item.len()
+}}
+
+// Private helpers
+priv internal_fill: fn(out: ^Int) {{
+    out = 99
+}}
+
+priv module {{
+    hidden_fill: fn(out: ^Int) {{
+        out = 7
+    }}
+}}
+
+// Foreign boundaries
+#Import(c)
+c_fill: fn(out: ^Int) {{
+    out = 1
+}}
+
+#Export(c)
+c_exported_fill: fn(out: ^Int) {{
+    out = 2
+}}
+"""
+    f: output_returns_scan_one("allowed.jet", allowed)
+    assert_eq(f.len(), 0)
+}
+
+#Test("output_returns reports zero output-only public write parameters across Core, Jetpack, Compiler, and Tools") {
+    guards_enter_root()
+    ^records: [OutputReturnsParamRecord]{}
+
+    core_files: output_returns_public_core_files()
+    assert(core_files.len() > 100, "expected over 100 public Core source modules from Core.rows, got {core_files.len()}")
+    loop path in core_files {
+        text: output_returns_files.read(path) !! panic("read {path}: {err}")
+        output_returns_scan_source(path, text, false, ^records)
+    }
+
+    core_impl_parts: output_returns_core_impl_part_files()
+    loop path in core_impl_parts {
+        text: output_returns_files.read(path) !! panic("read {path}: {err}")
+        output_returns_scan_source(path, text, true, ^records)
+    }
+
+    ^repo_files: [String]{}
+    loop root in OUTPUT_RETURNS_ROOTS {
+        output_returns_walk(root, ^repo_files)
+    }
+    repo_files.sort()
+    assert(repo_files.len() > 200, "expected over 200 Jet sources across Jetpack, Compiler, and Tools, got {repo_files.len()}")
+    loop path in repo_files {
+        text: output_returns_files.read(path) !! panic("read {path}: {err}")
+        output_returns_scan_source(path, text, false, ^records)
+    }
+
+    findings: output_returns_classify(records)
+    ^lines: [String]{}
+    loop finding in findings {
+        lines.push("{finding.file}:{finding.line} `{finding.fn_name}` ({finding.param_name}: {finding.param_type}): {finding.reason}")
+    }
+    assert_eq(lines.join("\n"), "")
+}

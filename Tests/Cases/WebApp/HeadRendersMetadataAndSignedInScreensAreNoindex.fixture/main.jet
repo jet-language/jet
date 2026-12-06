@@ -21,11 +21,11 @@ InboxView: struct {
     box: String,
 }
 
-guide: fn(view: GuideView) -> String Never! { "Guide {view.slug}" }
+guide: fn(view: GuideView) -> String { "Guide {view.slug}" }
 
-inbox: fn(view: InboxView) -> String Never! { "Box {view.box}" }
+inbox: fn(view: InboxView) -> String { "Box {view.box}" }
 
-guide_head: fn(view: GuideView) -> app.Head Never! {
+guide_head: fn(view: GuideView) -> app.Head {
     app.Head{
         title: "Crew help: {view.slug}",
         description: Val("Answers about \"{view.slug}\" & more"),
@@ -34,7 +34,7 @@ guide_head: fn(view: GuideView) -> app.Head Never! {
     }
 }
 
-inbox_head: fn(view: InboxView) -> app.Head Never! {
+inbox_head: fn(view: InboxView) -> app.Head {
     app.Head{title: "Crew mail: {view.box}", canonical: false}
 }
 
@@ -43,33 +43,36 @@ inbox_head: fn(view: InboxView) -> app.Head Never! {
 // written HOST.
 query: fn(addr: String, path: String, name: String, value: String) HTTPError! {
     ^fields: http.headers()
-    if name != "" -> fields = http.headers_set(fields, name, value)
-    answer: http.send_request(http.request_with(.Get, "http://{addr}{path}", fields, http.body_text("")))
-    page: answer.text()
-    start: page.find("<head>")
-    end: page.find("</head>")
-    head: if start >= 0 && end > start -> page.slice(start + 6, end) else -> "no head"
+    if name != "" { fields = http.headers_set(fields, name, value) }
+    answer: http.send_request(http.request_with(.Get, "http://{addr}{path}", fields, http.body_text("")))!
+    page: answer.text()!
+    ^head: "no head"
+    if page.find("<head>") == .Val(start) {
+        if page.find("</head>") == .Val(end) {
+            if end > start { head = page.slice(start + 6, end) }
+        }
+    }
     print("{path}: {answer.status}")
     print(head.replace(addr, "HOST"))
 }
 
 run: fn() (HTTPError | NetError | TaskFailure)! {
-    auth.register_user("ann", "ann's password hash") ?? panic("ann registers")
-    session: auth.password_login("ann", "ann's password hash", time.now_utc().to_unix_ms(), 3600000) ?? panic("ann signs in")
+    auth.register_user("ann", "ann's password hash") !! panic("ann registers")
+    session: auth.password_login("ann", "ann's password hash", time.now_utc().to_unix_ms(), 3600000) !! panic("ann signs in")
     _: app.new("Crew")
         .screen("/guides/:slug", guide)
         .head(guide_head)
         .screen("/inbox/:box", inbox, signed_in: true)
         .head(inbox_head)
     served: web.app()
-    listener: net.tcp_listen("127.0.0.1:0")
-    addr: listener.local_addr()
+    listener: net.tcp_listen("127.0.0.1:0")!
+    addr: listener.local_addr()!
     serving: task {
-        loop _ in 0..<4 { served.serve_once(listener) }
+        loop _ in 0..<4 { served.serve_once(listener)! }
     }
-    query(addr, "/guides/faq?from=mail", "", "")
-    query(addr, "/guides/draft", "", "")
-    query(addr, "/inbox/mine", "", "")
-    query(addr, "/inbox/mine", "authorization", "Bearer {auth.session_id(session)}")
-    serving.join()
+    query(addr, "/guides/faq?from=mail", "", "")!
+    query(addr, "/guides/draft", "", "")!
+    query(addr, "/inbox/mine", "", "")!
+    query(addr, "/inbox/mine", "authorization", "Bearer {auth.session_id(session)}")!
+    serving.join()!
 }

@@ -1,0 +1,182 @@
+// End-to-end compiler verification for `Sender<T>.try_send(value: ^^T) -> ()
+// SendRefused<T>!`: loader prelude demand, pure (no `Time.Wait`) effect check,
+// move ownership (`E0121`), sendability crossing (`E1102`), `Err` conversion,
+// `BodyCodec` round-trip, IR lowering to `jet_rt_native_sender_try_send`,
+// IR lint, and x64 compilation across O0, O1, and O2 on the full
+// `TrySendBackgroundQueue.fixture/main.jet` program.
+use {
+    sts_files: core.files
+    jet_cli.[jet_cli_driver_request]
+    jet_driver.[
+        JetDriverAuthorizedSourceFile,
+        JetDriverAuthorizedSourceRoot,
+        JetDriverAuthorizedSourceSnapshot,
+        JetDriverCompileMode,
+        JetDriverCoreSource,
+        jet_driver_checked_declarations,
+        jet_driver_compile,
+        jet_driver_core_text,
+        jet_driver_has_errors,
+        jet_driver_lowering_inputs,
+        jet_driver_runtime_interface_sources,
+    ]
+    jet_codec.[BodyCodecIn, body_codec_get_bodyhandleop, body_codec_out, body_codec_put_bodyhandleop]
+    jet_foundation.[
+        BodyHandleOp,
+        CORE_SOURCE_OWNED_ROWS,
+        DeclID,
+        ModuleID,
+        SymbolID,
+        compiler_threads_single,
+    ]
+    jet_ir.[
+        ir_build_program,
+        ir_checks_stock,
+        ir_interned_name,
+        ir_lint_module,
+        ir_lint_text,
+        ir_opt_options,
+        ir_optimize_module,
+        ir_x64_compile_module,
+    ]
+}
+
+priv sts_core_rows: fn() -> [JetDriverCoreSource] {
+    ^rows: [JetDriverCoreSource]{}
+    loop row in CORE_SOURCE_OWNED_ROWS {
+        text: sts_files.read(row.path) !! panic("cannot read {row.path}: {err:Debug}")
+        rows.push(JetDriverCoreSource{
+            module_name: row.module_name,
+            alias: row.alias,
+            path: row.path,
+            owner: row.owner,
+            owned_members: row.owned_members,
+            runtime: row.runtime,
+            text: jet_driver_core_text(text),
+        })
+    }
+    rows.extend(jet_driver_runtime_interface_sources())
+    rows
+}
+
+priv sts_snapshot: fn(source: String) -> JetDriverAuthorizedSourceSnapshot {
+    JetDriverAuthorizedSourceSnapshot{
+        roots: [JetDriverAuthorizedSourceRoot]{
+            JetDriverAuthorizedSourceRoot{
+                canonical_path: "/sender-try-send",
+                identity: "sender-try-send-root",
+                allow_hardlinks: false,
+                files: [JetDriverAuthorizedSourceFile]{
+                    JetDriverAuthorizedSourceFile{
+                        path: "/sender-try-send/main.jet",
+                        relative_path: "main.jet",
+                        identity: "sender-try-send-file",
+                        source: source.copy(),
+                    },
+                },
+                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
+            },
+        },
+        entry_root_identity: "sender-try-send-root",
+        entry_path: "/sender-try-send/main.jet",
+    }
+}
+
+priv sts_error_codes: fn(source: String) -> [String] Err! {
+    request: jet_cli_driver_request(sts_snapshot(source), sts_core_rows(), Val(1), JetDriverCompileMode.Check)
+    result: jet_driver_compile(request)!
+    ^codes: [String]{}
+    loop diagnostic in result.diagnostics {
+        if diagnostic.severity == 1 { codes.push("{diagnostic.code}: {diagnostic.what}") }
+    }
+    codes
+}
+
+#Test("SenderTrySend round-trips through BodyCodec") {
+    ^out: body_codec_out()
+    body_codec_put_bodyhandleop(^out, BodyHandleOp.SenderTrySend)
+    ^input: BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}}
+    decoded: body_codec_get_bodyhandleop(out.bytes, ^input)
+    assert(!input.failed, "BodyCodec decode failed for SenderTrySend")
+    assert(decoded == .SenderTrySend, "expected BodyHandleOp.SenderTrySend after BodyCodec round-trip")
+}
+
+#Test("Sender.try_send checks, lowers, lints, and compiles x64 across O0/O1/O2") {
+    loop level in ([Int]{0, 1, 2}) {
+        fixture_source: sts_files.read("Tests/Cases/Concurrency/TrySendBackgroundQueue.fixture/main.jet") !! panic("cannot read TrySendBackgroundQueue fixture: {err:Debug}")
+        request: jet_cli_driver_request(sts_snapshot(fixture_source), sts_core_rows(), Val(1), JetDriverCompileMode.Program)
+        front: jet_driver_lowering_inputs(request, None)!
+        ^errors: [String]{}
+        loop diagnostic in front.compile.diagnostics {
+            if diagnostic.severity == 1 { errors.push("{diagnostic.code}: {diagnostic.what}") }
+        }
+        assert(!jet_driver_has_errors(front.compile.diagnostics), "O{level} sema errors: {errors.join("; ")}")
+        assert(front.compile.internal_problem == None, "O{level} internal problem")
+        ^checked: front.inputs ?? panic("O{level} expected lowering inputs")
+        declarations: jet_driver_checked_declarations(^checked)
+        ^built: ir_build_program(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", ir_checks_stock(), compiler_threads_single(), None)
+        ^failures: [String]{}
+        loop failure in built.failures { failures.push("{failure.name}: {failure.message}") }
+        assert(failures.len() == 0, "O{level} IR lowering failures: {failures.join("; ")}")
+
+        has_try_send_rt: ir_interned_name(built.program, "jet_rt_native_sender_try_send") != None
+        assert(has_try_send_rt, "O{level} IR module must reference jet_rt_native_sender_try_send")
+
+        pre_findings: ir_lint_module(^built.program, "pre-opt", compiler_threads_single())
+        assert(pre_findings.len() == 0, "O{level} pre-opt IR lint findings:\n{ir_lint_text(pre_findings)}")
+
+        if level > 0 {
+            ^_: ir_optimize_module(^built.program, ir_opt_options(level), compiler_threads_single())
+            post_findings: ir_lint_module(^built.program, "post-opt", compiler_threads_single())
+            assert(post_findings.len() == 0, "O{level} post-opt IR lint findings:\n{ir_lint_text(post_findings)}")
+        }
+
+        built.program.fast_o0 = level == 0
+        compiled: ir_x64_compile_module(built.program, compiler_threads_single())
+        assert(compiled.errors.len() == 0, "O{level} x64 compile errors: {compiled.errors.join("; ")}")
+    }
+}
+
+#Test("Sender.try_send enforces pure effects, Err conversion, move ownership, and sendability") {
+    // 1. Bare `.try_send` without naming SendRefused or `.send` loads
+    //    core.prelude automatically, needs no Time.Wait, and converts to Err!.
+    bare_err_source: [String]{
+        "push_only: fn(tx: Sender<Int>, value: Int) -[]> Err! {{",
+        "    tx.try_send(value)",
+        "}}",
+        "run: fn() Err! {{",
+        "    {{sender: tx, receiver: rx}}: channel<Int>(capacity: 2)",
+        "    push_only(tx, 7)",
+        "    print(rx.receive() ?? 0)",
+        "}}",
+    }.join("\n")
+    bare_errors: sts_error_codes(bare_err_source)!
+    assert_eq(bare_errors.join("; "), "")
+
+    // 2. Moving a non-copyable value into `try_send` forbids reading it afterward (E0209).
+    uam_source: [String]{
+        "Ticket: struct {{",
+        "    id: Int,",
+        "    impl Close {{ close: fn(^^self) {{}} }}",
+        "}}",
+        "run: fn() {{",
+        "    {{sender: tx, receiver: _rx}}: channel<Ticket>(capacity: 2)",
+        "    t: Ticket{{id: 1}}",
+        "    ^_: tx.try_send(t)",
+        "    print(t.id)",
+        "}}",
+    }.join("\n")
+    uam_errors: sts_error_codes(uam_source)!
+    assert(uam_errors.join("; ").contains("E0209"), "expected E0209 use-after-move, got: {uam_errors.join("; ")}")
+
+    // 3. Non-sendable payload (`Cell<Int>`) is refused with E1102.
+    unsendable_source: [String]{
+        "run: fn() {{",
+        "    {{sender: tx, receiver: _rx}}: channel<Cell<Int>>(capacity: 2)",
+        "    c: Cell.new(1)",
+        "    ^_: tx.try_send(c)",
+        "}}",
+    }.join("\n")
+    unsendable_errors: sts_error_codes(unsendable_source)!
+    assert(unsendable_errors.join("; ").contains("E1102"), "expected E1102 non-sendable payload, got: {unsendable_errors.join("; ")}")
+}

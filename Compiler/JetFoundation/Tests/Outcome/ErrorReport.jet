@@ -19,7 +19,7 @@ use jet_foundation.[
     jet_error_report_from_json,
 ]
 
-outcome_test_report: fn() -> JetErrorReport Never! {
+outcome_test_report: fn() -> JetErrorReport {
     JetErrorReport{
         code: Val("CFG404"),
         message: "loading config",
@@ -32,15 +32,15 @@ outcome_test_report: fn() -> JetErrorReport Never! {
     }
 }
 
-outcome_test_wire: fn() -> String Never! {
+outcome_test_wire: fn() -> String {
     "{{\"schema\":\"jet.err/v1\",\"message\":\"loading config\",\"code\":\"CFG404\",\"cause\":{{\"schema\":\"jet.err/v1\",\"message\":\"disk offline\",\"code\":\"IO001\",\"cause\":null,\"typed_identity\":\"IoError\"}},\"typed_identity\":\"IoError\",\"context_frames\":[{{\"text\":\"while loading app.toml\",\"file\":\"config.jet\",\"line\":42}}],\"origin\":{{\"fn_name\":\"load\",\"file\":\"config.jet\",\"line\":40,\"column\":12,\"note\":\"\",\"hops\":1}},\"source_journey\":[{{\"fn_name\":\"run\",\"file\":\"config.jet\",\"line\":42,\"column\":5,\"note\":\"\",\"hops\":1}}],\"conversion_history\":[{{\"source\":\"IoError\",\"target\":\"ConfigError\"}}]}}"
 }
 
-outcome_test_tree: fn() -> Dyn Never! {
+outcome_test_tree: fn() -> Dyn {
     Dyn.Object([String:Dyn]{"schema": Dyn.Text("jet.err/v1"), "message": Dyn.Text("plain"), "code": Dyn.Null, "cause": Dyn.Null})
 }
 
-outcome_test_decode_refusal: fn(tree: Dyn, expected: String) Never! {
+outcome_test_decode_refusal: fn(tree: Dyn, expected: String) {
     actual: if jet_error_report_from_json(tree) == {
         .Ok(_) -> panic("invalid report accepted")
         .Err(error) -> error.message
@@ -48,7 +48,7 @@ outcome_test_decode_refusal: fn(tree: Dyn, expected: String) Never! {
     assert(actual == expected)
 }
 
-outcome_test_wire_refusal: fn(wire: String, expected: String) Never! {
+outcome_test_wire_refusal: fn(wire: String, expected: String) {
     actual: if JetErrorReport.from_json(wire) == {
         .Ok(_) -> panic("invalid report wire accepted")
         .Err(error) -> error.message
@@ -89,7 +89,7 @@ outcome_test_wire_refusal: fn(wire: String, expected: String) Never! {
 #Test("error report causes null object array and optional omission") {
     plain: JetErrorReport{message: "plain"}
     assert(plain.to_json() == "{{\"schema\":\"jet.err/v1\",\"message\":\"plain\",\"code\":null,\"cause\":null}}")
-    one: JetErrorReport{message: "one", causes: [JetErrorReport]{plain}}
+    one: JetErrorReport{message: "one", causes: [JetErrorReport]{plain.copy()}}
     two: JetErrorReport{message: "two", causes: [JetErrorReport]{one, plain}}
     assert(two.to_json() == "{{\"schema\":\"jet.err/v1\",\"message\":\"two\",\"code\":null,\"cause\":[{{\"schema\":\"jet.err/v1\",\"message\":\"one\",\"code\":null,\"cause\":{{\"schema\":\"jet.err/v1\",\"message\":\"plain\",\"code\":null,\"cause\":null}}}},{{\"schema\":\"jet.err/v1\",\"message\":\"plain\",\"code\":null,\"cause\":null}}]}}")
     empty_identity: JetErrorReport{message: "", code: Val(""), typed_identity: Val("")}
@@ -114,7 +114,7 @@ outcome_test_wire_refusal: fn(wire: String, expected: String) Never! {
 }
 
 #Test("error report protocol quote matches Unicode control policy") {
-    controls: String.from_bytes([U8]{U8{8}, U8{12}, U8{127}, U8{194}, U8{128}}) ?? panic("bad fixture")
+    controls: String.from_bytes([U8]{U8{8}, U8{12}, U8{127}, U8{194}, U8{128}}) !! panic("bad fixture")
     report: JetErrorReport{message: "a\"b\\c\n\t{controls}é🚀"}
     assert(report.to_json() == "{{\"schema\":\"jet.err/v1\",\"message\":\"a\\\"b\\\\c\\n\\t\\u0008\\u000c\\u007f\\u0080é🚀\",\"code\":null,\"cause\":null}}")
     assert(jet_error_json_encode_value(Dyn.Text(controls)) == "\"\\u0008\\u000c\\u007f\\u0080\"")
@@ -123,12 +123,12 @@ outcome_test_wire_refusal: fn(wire: String, expected: String) Never! {
 #Test("error report typed tree decode preserves all carrier facts") {
     ^root: [String:Dyn]{"schema": Dyn.Text("jet.err/v1"), "message": Dyn.Text("typed"), "code": Dyn.Text("E3502"), "cause": Dyn.Array([Dyn]{outcome_test_tree(), outcome_test_tree()}), "typed_identity": Dyn.Text("BuildError.DuplicateTargetName")}
     frame: Dyn.Object([String:Dyn]{"fn_name": Dyn.Text("build"), "file": Dyn.Text("package.jet"), "line": Dyn.Int(4294967295), "column": Dyn.Int(4294967295), "note": Dyn.Text("origin"), "hops": Dyn.Int(4294967295)})
-    root["origin"] = frame
-    root["source_journey"] = Dyn.Array([Dyn]{frame, frame})
+    root["origin"] = frame.copy()
+    root["source_journey"] = Dyn.Array([Dyn]{frame.copy(), frame})
     root["context_frames"] = Dyn.Array([Dyn]{Dyn.Object([String:Dyn]{"text": Dyn.Text("context"), "file": Dyn.Text("package.jet"), "line": Dyn.Int(4294967295)})})
     root["conversion_history"] = Dyn.Array([Dyn]{Dyn.Object([String:Dyn]{"source": Dyn.Text("BuildError"), "target": Dyn.Text("Err")})})
     root["details"] = Dyn.Object([String:Dyn]{"variant": Dyn.Text("DuplicateTargetName"), "fields": Dyn.Object([String:Dyn]{"name": Dyn.Text("app"), "nested": Dyn.Array([Dyn]{Dyn.Bool(false), Dyn.Int(-9223372036854775808)})}), "source_span": Dyn.Object([String:Dyn]{"start": Dyn.Int(4294967295), "end": Dyn.Int(0)})})
-    report: jet_error_report_from_json(Dyn.Object(root)) ?? panic("typed tree rejected")
+    report: jet_error_report_from_json(Dyn.Object(root)) !! panic("typed tree rejected")
     assert(report.causes.len() == 2 && report.context_frames[0].line == 4294967295)
     origin: report.origin ?? panic("lost origin")
     assert(origin.column == 4294967295 && origin.hops == 4294967295)
@@ -175,15 +175,15 @@ outcome_test_wire_refusal: fn(wire: String, expected: String) Never! {
 
 // #3598 original wire read witnesses remain exact, never a fallback parser.
 #Test("error report protocol original structured roundtrip") {
-    report: JetErrorReport.from_json(outcome_test_wire()) ?? panic("original wire refused")
+    report: JetErrorReport.from_json(outcome_test_wire()) !! panic("original wire refused")
     assert(report == outcome_test_report())
 }
 
 #Test("error report protocol canonical equality and duplicate refusal") {
     wire: JetErrorReport{message: "plain"}.to_json()
-    assert((JetErrorReport.from_json(wire) ?? panic("canonical wire rejected")).to_json() == wire)
+    assert((JetErrorReport.from_json(wire) !! panic("canonical wire rejected")).to_json() == wire)
     bad: [String]{" {wire}", "{wire}\n", "{{\"message\":\"plain\",\"schema\":\"jet.err/v1\",\"code\":null,\"cause\":null}}", "{{\"schema\":\"jet.err/v1\",\"message\":\"plain\",\"code\":null,\"cause\":[]}}", "{{\"schema\":\"jet.err/v1\",\"message\":\"plain\",\"code\":null,\"cause\":null,\"context_frames\":[]}}", "{{\"schema\":\"jet.err/v1\",\"message\":\"plain\",\"code\":null,\"cause\":null,\"unknown\":true}}"}
-    loop text in bad -> outcome_test_wire_refusal(text, "error report is not canonical")
+    loop text in bad { outcome_test_wire_refusal(text, "error report is not canonical") }
     outcome_test_wire_refusal("{{\"schema\":\"jet.err/v1\",\"message\":\"plain\",\"code\":null,\"cause\":null,\"message\":\"other\"}}", "invalid error report: duplicate object key `message` (first at line 1, column 24)")
     outcome_test_wire_refusal("", "invalid error report: expected a JSON value")
     outcome_test_wire_refusal("{{\"schema\":\"jet.err/v1\",\"message\":\"plain\",\"code\":null,\"cause\":1}}", "error report cause is not null, an object, or an array")
@@ -195,9 +195,9 @@ outcome_test_wire_refusal: fn(wire: String, expected: String) Never! {
     report.details = Val(JetErrorDetails{variant: "Typed", fields: [JetErrorField]{JetErrorField{name: "ordered", value: "{{\"z\":null,\"a\":[false,1.25,9223372036854775808]}}"}}, source_span: Val(JetErrorSpan{start: 4294967295, end: 0})})
     report.origin = Val(JetErrorJourneyFrame{fn_name: "max", file: "max.jet", line: 4294967295, column: 4294967295, note: "note", hops: 4294967295})
     wire: report.to_json()
-    restored: JetErrorReport.from_json(wire) ?? panic("rich canonical report rejected")
+    restored: JetErrorReport.from_json(wire) !! panic("rich canonical report rejected")
     assert(restored == report)
-    ^fields: [String:Dyn]{"variant": Dyn.Text("Typed"), "fields": Dyn.Object([String:Dyn]{}), "source_span": Dyn.Object([String:Dyn]{"start": Dyn.Int(4294967296), "end": Dyn.Int(0)})}
+    fields: [String:Dyn]{"variant": Dyn.Text("Typed"), "fields": Dyn.Object([String:Dyn]{}), "source_span": Dyn.Object([String:Dyn]{"start": Dyn.Int(4294967296), "end": Dyn.Int(0)})}
     message: if jet_error_details_from_json(Dyn.Object(fields)) == {
         .Ok(_) -> panic("u32 span overflow accepted")
         .Err(error) -> error.message
@@ -256,16 +256,16 @@ outcome_test_wire_refusal: fn(wire: String, expected: String) Never! {
 
 #Test("error report protocol depth64 strict syntax and no protocol byte ceiling") {
     ^nested: [U8]{}
-    loop _ in 0..<65 -> nested.push(U8{91})
+    loop _ in 0..<65 { nested.push(U8{91}) }
     nested.push(U8{48})
-    loop _ in 0..<65 -> nested.push(U8{93})
-    hostile: String.from_bytes(nested) ?? panic("bad depth fixture")
+    loop _ in 0..<65 { nested.push(U8{93}) }
+    hostile: String.from_bytes(nested) !! panic("bad depth fixture")
     outcome_test_wire_refusal(hostile, "invalid error report: JSON value is nested too deeply")
     ^text: [U8]{}
-    loop _ in 0..<1048577 -> text.push(U8{120})
-    message: String.from_bytes(text) ?? panic("bad long fixture")
+    loop _ in 0..<1048577 { text.push(U8{120}) }
+    message: String.from_bytes(text) !! panic("bad long fixture")
     report: JetErrorReport{message: message}
     wire: report.to_json()
-    assert((JetErrorReport.from_json(wire) ?? panic("Outcome acquired a protocol byte ceiling")).to_json() == wire)
+    assert((JetErrorReport.from_json(wire) !! panic("Outcome acquired a protocol byte ceiling")).to_json() == wire)
     outcome_test_wire_refusal("{{\"schema\":\"jet.err/v1\",\"message\":\"\\u0070lain\",\"code\":null,\"cause\":null}}", "error report is not canonical")
 }

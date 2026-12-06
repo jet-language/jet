@@ -87,12 +87,12 @@ are not use counts.
    - Auto-deriving `Display` blurs user text with developer text, which is
      exactly the `Display`/`Debug` split the cut tries to sharpen.
    - **Ballot needed:** choose between "`Display` auto-derives structurally
-     (today's `Printable` behaviour)" and "`{}` of a non-`Display` type is an
+     (today's `Printable` behavior)" and "`{}` of a non-`Display` type is an
      error whose fix is `{x:Debug}`". The second option is stricter and
      touches far more code: 217 `Printable` lines plus every interpolation of
      a plain struct in Examples and Tests.
 4. **`Renderable` → "Display into a target" and `Serialize` → `Encode` need
-   their real behaviour checked first.** Both have no methods and are
+   their real behavior checked first.** Both have no methods and are
    `derived: true`, so they are compiler-only facts.
    - The cutover must list every sema or codegen reader of the
      `Renderable`/`Serialize` facts: 53 and 11 lines respectively.
@@ -110,7 +110,7 @@ are not use counts.
 - `Compiler/Prelude/Traits.jet`:
   - Delete `Printable`, `Serialize` and `Renderable`.
   - Change `Display.requires` to empty and add `bundle`.
-  - Choose the auto-derive behaviour per attack 3.
+  - Choose the auto-derive behavior per attack 3.
 - Rerender `OwnedTraitRows.jet` with `Tools/Agent/OwnedTraitRows.jet --check`.
 - `Compiler/Prelude/Markers.jet:376`: delete the `Printable` marker.
 - Update `spec.md:1205-1211` and `spec.md:1241`.
@@ -161,7 +161,7 @@ are not use counts.
    - (b) Treat `#X: false` as positional grammar for `#!X`, not as a second
      opt-out, and delete only `deny: [auto_derive]`.
 
-   Option (b) honours "preserving in-body markers" with zero new syntax.
+   Option (b) honors "preserving in-body markers" with zero new syntax.
    Recommend (b). Either way it needs a **ballot** because it is user syntax
    (I7).
 2. **`deny: [auto_derive]` is not a per-type opt-out.** It is a package-wide
@@ -181,7 +181,7 @@ are not use counts.
    - `#SingleUse` (linear, use exactly once) is a stronger fact than
      move-only. It cannot be spelled as an opt-out, so `#Linear` would be a
      *rename*, not a deletion. That is net zero under I8's 1-in/1-out rule.
-     Recommend keeping `#SingleUse` and deleting only `#MoveOnly` in favour
+     Recommend keeping `#SingleUse` and deleting only `#MoveOnly` in favor
      of `#!Copy`.
    - Sweep all 181 `#SingleUse` and 28 `#MoveOnly` lines.
 4. **`#Repeatable`/`#Replayable` are not shown to overlap.**
@@ -390,7 +390,7 @@ are not use counts.
    - `Mul`/`Div` impls whose `Output` type is *computed* from the operand
      dimensions. That is type-level arithmetic through `Output: type`
      (`Traits.jet:85-104`), and it has no precedent in live trait resolution.
-   - Proof that `Length/Length` normalises to the dimensionless `PlaneAngle`
+   - Proof that `Length/Length` normalizes to the dimensionless `PlaneAngle`
      and still stays nominally distinct, as the Prelude declares today
      (`Units.jet:197`).
    - Affine handling: `Temperature` with an offset cannot be multiplied, and a
@@ -464,7 +464,7 @@ are not use counts.
   `it` loop. It must also respect the card's ruling that `<>` stays in `if`
   tables.
 - **#7043 (done):** the `#Error` + `Describe` auto-lift must keep its met
-  behaviour. Add a regression criterion on #7065 c2.
+  behavior. Add a regression criterion on #7065 c2.
 - **#7056 (ready):** the Core export source of truth must give Core modules
   `Module` records before E0629 can be retired.
 - **#7046 (ready):** DSL traits may depend on `Display` and `Renderable`.

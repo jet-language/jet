@@ -38,31 +38,31 @@ JetDriverLayoutDominant: struct {
 // The ratio, in tenths, from which one case is noted as setting the size.
 JET_DRIVER_LAYOUT_DOMINANT_TENTHS: 20
 
-jet_driver_layout_record_field: fn(value: TComptimeValue, name: String) -> TComptimeValue? Never! {
+jet_driver_layout_record_field: fn(value: TComptimeValue, name: String) -> TComptimeValue? {
     if value == .Struct(_, fields) {
         loop field in fields {
-            if field.name == name -> return Val(field.value)
+            if field.name == name { return Val(field.value.copy()) }
         }
     }
     None
 }
 
 // A known Int member; an absent optional is None.
-jet_driver_layout_record_int: fn(value: TComptimeValue, name: String) -> Int? Never! {
+jet_driver_layout_record_int: fn(value: TComptimeValue, name: String) -> Int? {
     found: jet_driver_layout_record_field(value, name) ?? return None
-    if found == .Int(number) -> return Val(number)
+    if found == .Int(number) { return Val(number) }
     if found == .Present(inner) {
-        if inner == .Int(number) -> return Val(number)
+        if inner == .Int(number) { return Val(number) }
     }
     None
 }
 
-jet_driver_layout_record_text: fn(value: TComptimeValue, name: String) -> String? Never! {
-    if jet_driver_layout_record_field(value, name) == .Val(.String(text)) -> Val(text) else -> None
+jet_driver_layout_record_text: fn(value: TComptimeValue, name: String) -> String? {
+    if jet_driver_layout_record_field(value, name) == .Val(.String(text)) { Val(text) } else { None }
 }
 
 // The record's byte facts, None when any of them is unknown.
-jet_driver_layout_summary: fn(layout: TComptimeValue) -> JetDriverLayoutSummary? Never! {
+jet_driver_layout_summary: fn(layout: TComptimeValue) -> JetDriverLayoutSummary? {
     kind: jet_driver_layout_record_text(layout, "kind") ?? return None
     target: jet_driver_layout_record_text(layout, "target") ?? return None
     enumeration: (jet_driver_layout_record_text(layout, "source") ?? "") == "enum declaration"
@@ -76,36 +76,36 @@ jet_driver_layout_summary: fn(layout: TComptimeValue) -> JetDriverLayoutSummary?
             name: jet_driver_layout_record_text(field, "name") ?? return None
             offset: jet_driver_layout_record_int(field, "offset") ?? return None
             bytes: jet_driver_layout_record_int(field, "size") ?? return None
-            if enumeration && kind == "default" && offset > 0 -> boxed = true
+            if enumeration && kind == "default" && offset > 0 { boxed = true }
             members.push(JetDriverLayoutMember{name: name, offset: offset, size: bytes})
         }
     }
     Val(JetDriverLayoutSummary{kind: kind, target: target, enumeration: enumeration, boxed: boxed, size: size, alignment: alignment, stride: stride, members: members})
 }
 
-jet_driver_layout_bytes: fn(count: Int) -> String Never! {
-    if count == 1 -> "1 byte" else -> "{count} bytes"
+jet_driver_layout_bytes: fn(count: Int) -> String {
+    if count == 1 { "1 byte" } else { "{count} bytes" }
 }
 
 // The summary as one line: the type's bytes, then each field or case.
-jet_driver_layout_line: fn(summary: JetDriverLayoutSummary) -> String Never! {
+jet_driver_layout_line: fn(summary: JetDriverLayoutSummary) -> String {
     head: "{jet_driver_layout_bytes(summary.size)}, alignment {summary.alignment}"
     if summary.enumeration && summary.kind == "default" {
         if !summary.boxed {
-            names: loop member in summary.members -> member.name
+            names: [loop member in summary.members { member.name.copy() }]
             return "{head}: the tag; cases: {names.join(", ")}"
         }
         ^cases: [String]{}
         loop member in summary.members {
-            if member.offset == 0 -> cases.push("{member.name} (tag only)") else {
+            if member.offset == 0 { cases.push("{member.name} (tag only)") } else {
                 cases.push("{member.name} at {member.offset} ({jet_driver_layout_bytes(member.size)})")
             }
         }
         return "{head}: a pointer to a box of an 8-byte tag and the case's fields; cases: {cases.join(", ")}"
     }
-    label: if summary.enumeration -> "cases" else -> "fields"
-    if summary.members.len() == 0 -> return "{head}, stride {summary.stride}; no {label}"
-    members: loop member in summary.members -> "{member.name} at {member.offset} ({jet_driver_layout_bytes(member.size)})"
+    label: if summary.enumeration { "cases" } else { "fields" }
+    if summary.members.len() == 0 { return "{head}, stride {summary.stride}; no {label}" }
+    members: [loop member in summary.members { "{member.name} at {member.offset} ({jet_driver_layout_bytes(member.size)})" }]
     "{head}, stride {summary.stride}; {label}: {members.join(", ")}"
 }
 
@@ -113,29 +113,29 @@ jet_driver_layout_line: fn(summary: JetDriverLayoutSummary) -> String Never! {
 // JET_DRIVER_LAYOUT_DOMINANT_TENTHS tenths of the next widest case's. A case
 // at offset 0 has no payload; a type with no second payload has none to
 // compare and no note.
-jet_driver_layout_dominant: fn(summary: JetDriverLayoutSummary) -> JetDriverLayoutDominant? Never! {
-    if !summary.enumeration -> return None
+jet_driver_layout_dominant: fn(summary: JetDriverLayoutSummary) -> JetDriverLayoutDominant? {
+    if !summary.enumeration { return None }
     ^widest: -1
     ^runner: -1
     loop (index, member) in summary.members {
-        if member.offset == 0 -> next
+        if member.offset == 0 { skip }
         if widest < 0 || member.size > summary.members[widest].size {
             runner = widest
             widest = index
         } else if runner < 0 || member.size > summary.members[runner].size { runner = index }
     }
-    if widest < 0 || runner < 0 -> return None
+    if widest < 0 || runner < 0 { return None }
     top: summary.members[widest]
     second: summary.members[runner]
-    if second.size <= 0 || top.size == second.size -> return None
+    if second.size <= 0 || top.size == second.size { return None }
     tenths: top.size * 10 /% second.size
-    if tenths < JET_DRIVER_LAYOUT_DOMINANT_TENTHS -> return None
-    Val(JetDriverLayoutDominant{case_name: top.name, size: top.size, next_name: second.name, next_size: second.size, tenths: tenths})
+    if tenths < JET_DRIVER_LAYOUT_DOMINANT_TENTHS { return None }
+    Val(JetDriverLayoutDominant{case_name: top.name.copy(), size: top.size, next_name: second.name.copy(), next_size: second.size, tenths: tenths})
 }
 
 // A ratio in tenths as `2.2x`.
-jet_driver_layout_ratio: fn(tenths: Int) -> String Never! { "{tenths /% 10}.{tenths % 10}x" }
+jet_driver_layout_ratio: fn(tenths: Int) -> String { "{tenths /% 10}.{tenths % 10}x" }
 
-jet_driver_layout_dominant_note: fn(dominant: JetDriverLayoutDominant) -> String Never! {
+jet_driver_layout_dominant_note: fn(dominant: JetDriverLayoutDominant) -> String {
     "case `{dominant.case_name}` sets the size: its {jet_driver_layout_bytes(dominant.size)} are {jet_driver_layout_ratio(dominant.tenths)} the next case's (`{dominant.next_name}`, {jet_driver_layout_bytes(dominant.next_size)}), at or past the {jet_driver_layout_ratio(JET_DRIVER_LAYOUT_DOMINANT_TENTHS)} this note marks"
 }

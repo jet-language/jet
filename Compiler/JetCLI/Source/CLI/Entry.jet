@@ -11,7 +11,6 @@ use {
     cli_files: core.files
     jet_driver.[
         JetDriverAuthorizedSourceFile,
-        JetDriverCompileResult,
         JET_DRIVER_EXIT_USAGE,
         JET_DRIVER_EXIT_USER_ERROR,
         jet_driver_inline_package,
@@ -22,6 +21,7 @@ use {
     jet_foundation.[
         AppAuthorizedDirectory,
         BuildOptionKind,
+        BuildOptionPolicyRule,
         Diagnostic,
         DIAGNOSTIC_ERROR,
         Program,
@@ -29,6 +29,9 @@ use {
         build_option_list_value,
         build_option_row,
         diagnostic_from_registry,
+        NameTable,
+        ParseResult,
+        ast_name_text,
     ]
     jet_lexer.[
         TOKEN_BLOCK_COMMENT,
@@ -39,6 +42,7 @@ use {
         TOKEN_FALSE,
         TOKEN_HASH,
         TOKEN_IDENT,
+        TOKEN_INT,
         TOKEN_KW_FN,
         TOKEN_KW_MODULE,
         TOKEN_KW_USE,
@@ -119,6 +123,9 @@ JetCLIManifest: struct {
     // `build: { fast: Build{ optimize: O2 } }`: each profile's fields that
     // name a build-option row (JET_BUILD_OPTIONS), as written.
     profiles: [JetCLIBuildProfile],
+    // `policy: { build_options: { optimize: O2, bounds: .Forbid } }`: build
+    // option pins and forbids enforced by this package's policy.
+    option_policies: [BuildOptionPolicyRule]{[BuildOptionPolicyRule]{}},
 }
 
 JetCLIBuildProfile: struct {
@@ -174,52 +181,52 @@ JetCLIWorkspacePlan: enum {
 }
 
 // `root` joined with a root-relative path.
-jet_cli_entry_join: fn(root: String, relative: String) -> String Never! {
-    if root == "/" -> return "/{relative}"
+jet_cli_entry_join: fn(root: String, relative: String) -> String {
+    if root == "/" { return "/{relative}" }
     "{root}/{relative}"
 }
 
 // The last path component.
-jet_cli_file_name: fn(path: String) -> String Never! {
+jet_cli_file_name: fn(path: String) -> String {
     ^parts: path.split("/").to_list()
-    parts.pop() ?? path
+    parts.pop() ?? path.copy()
 }
 
 // `checked_file`: the regular file at `root/relative`, else None.
-jet_cli_checked_file: fn(root: String, relative: String) -[FS]> String? Never! {
+jet_cli_checked_file: fn(root: String, relative: String) -[FS]> String? {
     path: jet_cli_entry_join(root, relative)
-    if cli_files.is_symlink(path) || !cli_files.is_file(path) -> return None
+    if cli_files.is_symlink(path) || !cli_files.is_file(path) { return None }
     Val(path)
 }
 
 // A resolution shape this port does not read yet: refused, never guessed.
-jet_cli_entry_not_ported: fn(command: String, shape: String, color: Bool) -> JetCLIPlan Never! {
+jet_cli_entry_not_ported: fn(command: String, shape: String, color: Bool) -> JetCLIPlan {
     jet_cli_not_ported("{command} <{shape}>", color)
 }
 
 // The tokens of `source` without comments.
-jet_cli_significant_tokens: fn(tokens: [Token]) -> [Token] Never! {
+jet_cli_significant_tokens: fn(tokens: [Token]) -> [Token] {
     ^kept: [Token]{}
     loop token in tokens {
-        if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT -> next
+        if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT { skip }
         kept.push(token.copy())
     }
     kept
 }
 
-jet_cli_is_manifest_string: fn(kind: Int) -> Bool Never! {
+jet_cli_is_manifest_string: fn(kind: Int) -> Bool {
     kind == TOKEN_STRING || kind == TOKEN_RAW_STRING
 }
 
 // The index of the bracket closing the one at `open` (any of `{[(`), or -1.
-jet_cli_matching_close: fn(tokens: [Token], open: Int) -> Int Never! {
+jet_cli_matching_close: fn(tokens: [Token], open: Int) -> Int {
     ^depth: 0
     loop index in open..<tokens.len() {
         kind: tokens[index].kind
-        if kind == TOKEN_LBRACE || kind == TOKEN_LBRACKET || kind == TOKEN_LPAREN -> depth += 1
+        if kind == TOKEN_LBRACE || kind == TOKEN_LBRACKET || kind == TOKEN_LPAREN { depth += 1 }
         if kind == TOKEN_RBRACE || kind == TOKEN_RBRACKET || kind == TOKEN_RPAREN {
             depth -= 1
-            if depth == 0 -> return index
+            if depth == 0 { return index }
         }
     }
     -1
@@ -227,17 +234,17 @@ jet_cli_matching_close: fn(tokens: [Token], open: Int) -> Int Never! {
 
 // A `members:` value: `["./a", "./b"]`, `find("./dir")`, or a list mixing
 // both. `None` when the value is any other (computed) expression.
-jet_cli_member_refs: fn(tokens: [Token], tables: TokenTables, value: Int) -> [JetCLIMemberRef]? Never! {
+jet_cli_member_refs: fn(tokens: [Token], tables: TokenTables, value: Int) -> [JetCLIMemberRef]? {
     ^refs: [JetCLIMemberRef]{}
-    if value >= tokens.len() -> return None
+    if value >= tokens.len() { return None }
     if tokens[value].kind == TOKEN_IDENT {
         found: jet_cli_find_member_ref(tokens, tables, value) ?? return None
         refs.push(found)
         return Val(refs)
     }
-    if tokens[value].kind != TOKEN_LBRACKET -> return None
+    if tokens[value].kind != TOKEN_LBRACKET { return None }
     close: jet_cli_matching_close(tokens, value)
-    if close < 0 -> return None
+    if close < 0 { return None }
     ^index: value + 1
     loop index < close {
         token: tokens[index]
@@ -259,8 +266,8 @@ jet_cli_member_refs: fn(tokens: [Token], tables: TokenTables, value: Int) -> [Je
 }
 
 // `find("./dir")` at `index`.
-jet_cli_find_member_ref: fn(tokens: [Token], tables: TokenTables, index: Int) -> JetCLIMemberRef? Never! {
-    if index + 3 >= tokens.len() || token_decoded(tables, tokens[index]) != "find" -> return None
+jet_cli_find_member_ref: fn(tokens: [Token], tables: TokenTables, index: Int) -> JetCLIMemberRef? {
+    if index + 3 >= tokens.len() || token_decoded(tables, tokens[index]) != "find" { return None }
     if tokens[index + 1].kind != TOKEN_LPAREN || !jet_cli_is_manifest_string(tokens[index + 2].kind) || tokens[index + 3].kind != TOKEN_RPAREN {
         return None
     }
@@ -270,14 +277,14 @@ jet_cli_find_member_ref: fn(tokens: [Token], tables: TokenTables, index: Int) ->
 // `entry: name`, `entry: file.name`, or `entry: "file.name"` inside one
 // output body, or another `field` written the same ways (a Library's
 // `name: "pulse"`).
-jet_cli_output_field: fn(tokens: [Token], tables: TokenTables, open: Int, close: Int, field: String) -> String? Never! {
+jet_cli_output_field: fn(tokens: [Token], tables: TokenTables, open: Int, close: Int, field: String) -> String? {
     loop index in open + 1..<close {
         if tokens[index].kind != TOKEN_IDENT || token_decoded(tables, tokens[index]) != field || index + 2 >= close || tokens[index + 1].kind != TOKEN_COLON {
-            next
+            skip
         }
         value: tokens[index + 2]
-        if jet_cli_is_manifest_string(value.kind) -> return Val(token_decoded(tables, value))
-        if value.kind != TOKEN_IDENT -> return None
+        if jet_cli_is_manifest_string(value.kind) { return Val(token_decoded(tables, value)) }
+        if value.kind != TOKEN_IDENT { return None }
         if index + 4 < close && tokens[index + 3].kind == TOKEN_DOT && tokens[index + 4].kind == TOKEN_IDENT {
             return Val("{token_decoded(tables, value)}.{token_decoded(tables, tokens[index + 4])}")
         }
@@ -287,19 +294,19 @@ jet_cli_output_field: fn(tokens: [Token], tables: TokenTables, open: Int, close:
 }
 
 // `outputs: { app: .Executable{ entry: app.run }, lib: .Library{} }`.
-jet_cli_outputs: fn(tokens: [Token], tables: TokenTables, open: Int, close: Int) -> [JetCLIOutputFact] Never! {
+jet_cli_outputs: fn(tokens: [Token], tables: TokenTables, open: Int, close: Int) -> [JetCLIOutputFact] {
     ^outputs: [JetCLIOutputFact]{}
     ^index: open + 1
     loop index < close {
         if tokens[index].kind != TOKEN_IDENT || index + 2 >= close || tokens[index + 1].kind != TOKEN_COLON {
             index += 1
-            next
+            skip
         }
         // `name: .Kind{ … }`, or `name: Kind{ … }` as the driver's manifest reader also accepts.
-        kind_index: if tokens[index + 2].kind == TOKEN_DOT -> index + 3 else -> index + 2
+        kind_index: if tokens[index + 2].kind == TOKEN_DOT { index + 3 } else { index + 2 }
         if kind_index >= close || tokens[kind_index].kind != TOKEN_IDENT {
             index += 1
-            next
+            skip
         }
         name: token_decoded(tables, tokens[index])
         kind: token_decoded(tables, tokens[kind_index])
@@ -308,7 +315,7 @@ jet_cli_outputs: fn(tokens: [Token], tables: TokenTables, open: Int, close: Int)
         index = kind_index + 1
         if index < close && tokens[index].kind == TOKEN_LBRACE {
             body_close: jet_cli_matching_close(tokens, index)
-            if body_close < 0 -> break
+            if body_close < 0 { break }
             entry = jet_cli_output_field(tokens, tables, index, body_close, "entry")
             artifact = jet_cli_output_field(tokens, tables, index, body_close, "name")
             index = body_close + 1
@@ -324,29 +331,29 @@ jet_cli_outputs: fn(tokens: [Token], tables: TokenTables, open: Int, close: Int)
 // `post_link: [tools.sign]`). A policy field (`build: { allow: Exec }`) or
 // another nested value (`settings: { ... }`) is skipped; PackageModel reads
 // and checks the whole block when the compile loads it.
-jet_cli_build_profiles: fn(tokens: [Token], tables: TokenTables, open: Int, close: Int) -> [JetCLIBuildProfile] Never! {
+jet_cli_build_profiles: fn(tokens: [Token], tables: TokenTables, open: Int, close: Int) -> [JetCLIBuildProfile] {
     ^profiles: [JetCLIBuildProfile]{}
     ^index: open + 1
     loop index < close {
         if tokens[index].kind != TOKEN_IDENT || index + 3 >= close || tokens[index + 1].kind != TOKEN_COLON || tokens[index + 2].kind != TOKEN_IDENT || token_decoded(tables, tokens[index + 2]) != "Build" || tokens[index + 3].kind != TOKEN_LBRACE {
             if tokens[index].kind == TOKEN_LBRACE || tokens[index].kind == TOKEN_LBRACKET || tokens[index].kind == TOKEN_LPAREN {
                 skipped: jet_cli_matching_close(tokens, index)
-                if skipped < 0 -> break
+                if skipped < 0 { break }
                 index = skipped
             }
             index += 1
-            next
+            skip
         }
         name: token_decoded(tables, tokens[index])
         body: index + 3
         body_close: jet_cli_matching_close(tokens, body)
-        if body_close < 0 || body_close > close -> break
+        if body_close < 0 || body_close > close { break }
         ^fields: [JetCLIProfileField]{}
         ^field: body + 1
         loop field < body_close {
             if tokens[field].kind == TOKEN_IDENT && field + 2 < body_close && tokens[field + 1].kind == TOKEN_COLON && tokens[field + 2].kind == TOKEN_LBRACKET {
                 list_close: jet_cli_matching_close(tokens, field + 2)
-                if list_close < 0 || list_close > body_close -> break
+                if list_close < 0 || list_close > body_close { break }
                 ^items: [String]{}
                 ^strings: true
                 ^paths: true
@@ -363,7 +370,7 @@ jet_cli_build_profiles: fn(tokens: [Token], tables: TokenTables, open: Int, clos
                             items.push(path.text)
                             strings = false
                             at = path.end
-                            next
+                            skip
                         }
                         // Only commas stand between the items.
                         else -> {
@@ -380,21 +387,21 @@ jet_cli_build_profiles: fn(tokens: [Token], tables: TokenTables, open: Int, clos
                     fields.push(JetCLIProfileField{name: field_name, value: build_option_list_value(items), list: true})
                 }
                 field = list_close + 1
-                next
+                skip
             }
             if tokens[field].kind == TOKEN_LBRACE || tokens[field].kind == TOKEN_LBRACKET || tokens[field].kind == TOKEN_LPAREN {
                 skipped: jet_cli_matching_close(tokens, field)
-                if skipped < 0 -> break
+                if skipped < 0 { break }
                 field = skipped + 1
-                next
+                skip
             }
-            if tokens[field].kind == TOKEN_IDENT && field + 2 < body_close && tokens[field + 1].kind == TOKEN_COLON && (tokens[field + 2].kind == TOKEN_IDENT || tokens[field + 2].kind == TOKEN_TRUE || tokens[field + 2].kind == TOKEN_FALSE || tokens[field + 2].kind == TOKEN_UNIT_NUMBER || jet_cli_is_manifest_string(tokens[field + 2].kind)) {
+            if tokens[field].kind == TOKEN_IDENT && field + 2 < body_close && tokens[field + 1].kind == TOKEN_COLON && (tokens[field + 2].kind == TOKEN_IDENT || tokens[field + 2].kind == TOKEN_TRUE || tokens[field + 2].kind == TOKEN_FALSE || tokens[field + 2].kind == TOKEN_INT || tokens[field + 2].kind == TOKEN_UNIT_NUMBER || jet_cli_is_manifest_string(tokens[field + 2].kind)) {
                 kind: tokens[field + 2].kind
                 ^end: field + 3
                 value: if {
                     kind == TOKEN_TRUE -> "true"
                     kind == TOKEN_FALSE -> "false"
-                    // A Duration field: `action_timeout: 10min`.
+                    // A Duration or Size field: `action_timeout: 10min`, `temp_storage: 64KiB`.
                     kind == TOKEN_UNIT_NUMBER -> "{token_decoded(tables, tokens[field + 2])}{token_suffix(tables, tokens[field + 2])}"
                     // A word, or a Hook field's path: `link: tools.relink`.
                     kind == TOKEN_IDENT -> {
@@ -406,7 +413,7 @@ jet_cli_build_profiles: fn(tokens: [Token], tables: TokenTables, open: Int, clos
                 }
                 fields.push(JetCLIProfileField{name: token_decoded(tables, tokens[field]), value: value, list: false})
                 field = end
-                next
+                skip
             }
             field += 1
         }
@@ -416,9 +423,87 @@ jet_cli_build_profiles: fn(tokens: [Token], tables: TokenTables, open: Int, clos
     profiles
 }
 
+// `policy: { build_options: { optimize: O2, bounds: .Forbid } }`: build-option
+// pins and forbids declared in a package manifest or inline package block.
+jet_cli_policy_build_options: fn(tokens: [Token], tables: TokenTables, open: Int, close: Int, origin: String) -> [BuildOptionPolicyRule] {
+    ^rules: [BuildOptionPolicyRule]{}
+    ^index: open + 1
+    loop index < close {
+        if tokens[index].kind == TOKEN_IDENT && index + 2 < close && tokens[index + 1].kind == TOKEN_COLON && token_decoded(tables, tokens[index]) == "build_options" && tokens[index + 2].kind == TOKEN_LBRACE {
+            body: index + 2
+            body_close: jet_cli_matching_close(tokens, body)
+            if body_close < 0 || body_close > close { break }
+            ^at: body + 1
+            loop at < body_close {
+                if tokens[at].kind != TOKEN_IDENT || at + 2 >= body_close || tokens[at + 1].kind != TOKEN_COLON {
+                    if tokens[at].kind == TOKEN_LBRACE || tokens[at].kind == TOKEN_LBRACKET || tokens[at].kind == TOKEN_LPAREN {
+                        skipped: jet_cli_matching_close(tokens, at)
+                        if skipped < 0 { break }
+                        at = skipped + 1
+                        skip
+                    }
+                    at += 1
+                    skip
+                }
+                opt_name: token_decoded(tables, tokens[at])
+                val_at: at + 2
+                if tokens[val_at].kind == TOKEN_DOT && val_at + 1 < body_close && tokens[val_at + 1].kind == TOKEN_IDENT && token_decoded(tables, tokens[val_at + 1]) == "Forbid" {
+                    rules.push(BuildOptionPolicyRule{name: opt_name, value: "", forbid: true, site: "in policy.build_options of {origin}"})
+                    at = val_at + 2
+                    skip
+                }
+                if tokens[val_at].kind == TOKEN_LBRACKET {
+                    list_close: jet_cli_matching_close(tokens, val_at)
+                    if list_close < 0 || list_close > body_close { break }
+                    ^items: [String]{}
+                    ^item_at: val_at + 1
+                    loop item_at < list_close {
+                        if jet_cli_is_manifest_string(tokens[item_at].kind) {
+                            items.push(token_decoded(tables, tokens[item_at]))
+                        }
+                        item_at += 1
+                    }
+                    rules.push(BuildOptionPolicyRule{name: opt_name, value: build_option_list_value(items), forbid: false, site: "in policy.build_options of {origin}"})
+                    at = list_close + 1
+                    skip
+                }
+                if tokens[val_at].kind == TOKEN_IDENT || tokens[val_at].kind == TOKEN_TRUE || tokens[val_at].kind == TOKEN_FALSE || tokens[val_at].kind == TOKEN_INT || tokens[val_at].kind == TOKEN_UNIT_NUMBER || jet_cli_is_manifest_string(tokens[val_at].kind) {
+                    kind: tokens[val_at].kind
+                    ^end: val_at + 1
+                    value: if {
+                        kind == TOKEN_TRUE -> "true"
+                        kind == TOKEN_FALSE -> "false"
+                        kind == TOKEN_UNIT_NUMBER -> "{token_decoded(tables, tokens[val_at])}{token_suffix(tables, tokens[val_at])}"
+                        kind == TOKEN_IDENT -> {
+                            path: jet_cli_manifest_path(tokens, tables, val_at, body_close)
+                            end = path.end
+                            path.text
+                        }
+                        else -> token_decoded(tables, tokens[val_at])
+                    }
+                    rules.push(BuildOptionPolicyRule{name: opt_name, value: value, forbid: false, site: "in policy.build_options of {origin}"})
+                    at = end
+                    skip
+                }
+                at += 1
+            }
+            index = body_close + 1
+            skip
+        }
+        if tokens[index].kind == TOKEN_LBRACE || tokens[index].kind == TOKEN_LBRACKET || tokens[index].kind == TOKEN_LPAREN {
+            skipped: jet_cli_matching_close(tokens, index)
+            if skipped < 0 { break }
+            index = skipped + 1
+            skip
+        }
+        index += 1
+    }
+    rules
+}
+
 // The dotted name that starts at the word `at` (`tools.relink`, or one
 // word), before `close`: its text and the index past it.
-jet_cli_manifest_path: fn(tokens: [Token], tables: TokenTables, at: Int, close: Int) -> {text: String, end: Int} Never! {
+jet_cli_manifest_path: fn(tokens: [Token], tables: TokenTables, at: Int, close: Int) -> {text: String, end: Int} {
     ^text: token_decoded(tables, tokens[at])
     ^end: at + 1
     loop end + 1 < close && tokens[end].kind == TOKEN_DOT && tokens[end + 1].kind == TOKEN_IDENT {
@@ -430,7 +515,7 @@ jet_cli_manifest_path: fn(tokens: [Token], tables: TokenTables, at: Int, close: 
 
 // Whether profile field `name` is a Hooks build option, whose list holds
 // hook paths rather than strings.
-jet_cli_hooks_field: fn(name: String) -> Bool Never! {
+jet_cli_hooks_field: fn(name: String) -> Bool {
     row: build_option_row(name) ?? return false
     row.kind == BuildOptionKind.Hooks
 }
@@ -438,28 +523,28 @@ jet_cli_hooks_field: fn(name: String) -> Bool Never! {
 // The top-level `package.jet` fields entry resolution reads. A field the
 // reader cannot follow stays empty; the compile reports the manifest's own
 // shape errors.
-jet_cli_manifest_facts: fn(source: String, origin: String) -> JetCLIManifest Never! {
-    ^facts: JetCLIManifest{name: "", origin: origin, members: [JetCLIMemberRef]{}, outputs: [JetCLIOutputFact]{}, default_run: None, profiles: [JetCLIBuildProfile]{}}
+jet_cli_manifest_facts: fn(source: String, origin: String) -> JetCLIManifest {
+    ^facts: JetCLIManifest{name: "", origin: origin.copy(), members: [JetCLIMemberRef]{}, outputs: [JetCLIOutputFact]{}, default_run: None, profiles: [JetCLIBuildProfile]{}}
     lexed: lex_config(source.bytes())
     tokens: jet_cli_significant_tokens(lexed.tokens)
     ^depth: 0
     ^index: 0
     loop index < tokens.len() {
         token: tokens[index]
-        if token.kind == TOKEN_EOF -> break
+        if token.kind == TOKEN_EOF { break }
         if token.kind == TOKEN_LBRACE || token.kind == TOKEN_LBRACKET || token.kind == TOKEN_LPAREN {
             depth += 1
             index += 1
-            next
+            skip
         }
         if token.kind == TOKEN_RBRACE || token.kind == TOKEN_RBRACKET || token.kind == TOKEN_RPAREN {
             depth -= 1
             index += 1
-            next
+            skip
         }
         if depth != 0 || token.kind != TOKEN_IDENT || index + 2 >= tokens.len() || tokens[index + 1].kind != TOKEN_COLON {
             index += 1
-            next
+            skip
         }
         field: token_decoded(lexed.tables, token)
         ^value: index + 2
@@ -473,13 +558,13 @@ jet_cli_manifest_facts: fn(source: String, origin: String) -> JetCLIManifest Nev
                 facts.members = jet_cli_member_refs(tokens, lexed.tables, value) ?? [JetCLIMemberRef]{}
             }
             "outputs" -> {
-                if tokens[value].kind == TOKEN_DOT -> value += 1
+                if tokens[value].kind == TOKEN_DOT { value += 1 }
                 if value < tokens.len() && tokens[value].kind == TOKEN_LBRACE {
                     close: jet_cli_matching_close(tokens, value)
                     if close > value {
                         facts.outputs = jet_cli_outputs(tokens, lexed.tables, value, close)
                         index = close + 1
-                        next
+                        skip
                     }
                 }
             }
@@ -488,7 +573,7 @@ jet_cli_manifest_facts: fn(source: String, origin: String) -> JetCLIManifest Nev
                     close: jet_cli_matching_close(tokens, value)
                     loop field_index in value + 1..<close {
                         if tokens[field_index].kind != TOKEN_IDENT || token_decoded(lexed.tables, tokens[field_index]) != "run" || field_index + 2 >= close || tokens[field_index + 1].kind != TOKEN_COLON {
-                            next
+                            skip
                         }
                         selected: tokens[field_index + 2]
                         if selected.kind == TOKEN_IDENT || jet_cli_is_manifest_string(selected.kind) {
@@ -503,7 +588,17 @@ jet_cli_manifest_facts: fn(source: String, origin: String) -> JetCLIManifest Nev
                     if close > value {
                         facts.profiles = jet_cli_build_profiles(tokens, lexed.tables, value, close)
                         index = close + 1
-                        next
+                        skip
+                    }
+                }
+            }
+            "policy" -> {
+                if tokens[value].kind == TOKEN_LBRACE {
+                    close: jet_cli_matching_close(tokens, value)
+                    if close > value {
+                        facts.option_policies = jet_cli_policy_build_options(tokens, lexed.tables, value, close, facts.origin)
+                        index = close + 1
+                        skip
                     }
                 }
             }
@@ -516,22 +611,22 @@ jet_cli_manifest_facts: fn(source: String, origin: String) -> JetCLIManifest Nev
 
 // The facts of the Package rooted at `root`: its `package.jet`, else the
 // inline `package: { }` block of its stock entry. None for a loose root.
-jet_cli_root_manifest: fn(root: String) -[FS]> JetCLIManifest? Never! {
+jet_cli_root_manifest: fn(root: String) -[FS]> JetCLIManifest? {
     if jet_cli_checked_file(root, JET_CLI_PACKAGE_FILE) == .Val(path) {
-        source: cli_files.read(path) ?? return None
+        source: cli_files.read(path) !! return None
         return Val(jet_cli_manifest_facts(source, path))
     }
     carrier: jet_cli_inline_carrier(root) ?? return None
-    source: cli_files.read(carrier) ?? return None
+    source: cli_files.read(carrier) !! return None
     block: jet_driver_inline_package(source)
-    if !block.found -> return None
+    if !block.found { return None }
     Val(jet_cli_manifest_facts(jet_driver_inline_package_body(source, block), carrier))
 }
 
 // The manifest facts `file` (whose bytes are `source`) compiles under: its
 // own inline `package: { }` block, else the `package.jet` at or above it.
 // None for a loose file.
-jet_cli_file_manifest: fn(file: String, source: String) -[FS]> JetCLIManifest? Never! {
+jet_cli_file_manifest: fn(file: String, source: String) -[FS]> JetCLIManifest? {
     block: jet_driver_inline_package(source)
     if block.found {
         return Val(jet_cli_manifest_facts(jet_driver_inline_package_body(source, block), file))
@@ -543,13 +638,13 @@ jet_cli_file_manifest: fn(file: String, source: String) -[FS]> JetCLIManifest? N
 // `checked_inline_package_entry`: the stock entry (`run.jet`, then
 // `src/run.jet`) whose leading `package: { }` block makes `root` a Package. A
 // malformed block is reported by the compile that reads it.
-jet_cli_inline_carrier: fn(root: String) -[FS]> String? Never! {
+jet_cli_inline_carrier: fn(root: String) -[FS]> String? {
     loop relative in JET_CLI_STOCK_ENTRIES {
-        path: jet_cli_checked_file(root, relative) ?? next
-        source: cli_files.read(path) ?? next
+        path: jet_cli_checked_file(root, relative) ?? skip
+        source: cli_files.read(path) !! skip
         block: jet_driver_inline_package(source)
-        if block.error == .Val(failure) -> next
-        if block.found -> return Val(path)
+        if block.error == .Val(failure) { skip }
+        if block.found { return Val(path) }
     }
     None
 }
@@ -557,11 +652,11 @@ jet_cli_inline_carrier: fn(root: String) -[FS]> String? Never! {
 // `top_level_function_lines`: the lines where a top-level `<wanted>: fn` is
 // declared, read from the lexed tokens, so no string form, comment or method
 // counts.
-jet_cli_top_level_function_lines: fn(source: String, wanted: String) -> [Int] Never! {
+jet_cli_top_level_function_lines: fn(source: String, wanted: String) -> [Int] {
     bytes: source.bytes()
     lexed: lex(bytes)
     tokens: jet_cli_significant_tokens(lexed.tokens)
-    starts: loop index in jet_cli_top_level_function_heads(tokens, lexed.tables, wanted) -> tokens[index].span.start
+    starts: [loop index in jet_cli_top_level_function_heads(tokens, lexed.tables, wanted) { tokens[index].span.start }]
     jet_cli_offset_lines(bytes, starts)
 }
 
@@ -569,7 +664,7 @@ jet_cli_top_level_function_lines: fn(source: String, wanted: String) -> [Int] Ne
 // the one parameter of type `Build` the Driver's build query selects
 // (BuildQueries.jet jet_driver_item_is_build_entry); any other top-level
 // `build: fn` is ordinary code.
-jet_cli_build_entry_lines: fn(source: String) -> [Int] Never! {
+jet_cli_build_entry_lines: fn(source: String) -> [Int] {
     bytes: source.bytes()
     lexed: lex(bytes)
     tokens: jet_cli_significant_tokens(lexed.tokens)
@@ -577,7 +672,7 @@ jet_cli_build_entry_lines: fn(source: String) -> [Int] Never! {
     loop index in jet_cli_top_level_function_heads(tokens, lexed.tables, "build") {
         open: index + 3
         if open + 4 >= tokens.len() || tokens[open].kind != TOKEN_LPAREN || tokens[open + 1].kind != TOKEN_IDENT || tokens[open + 2].kind != TOKEN_COLON {
-            next
+            skip
         }
         if tokens[open + 3].kind == TOKEN_IDENT && token_decoded(lexed.tables, tokens[open + 3]) == "Build" && tokens[open + 4].kind == TOKEN_RPAREN {
             starts.push(tokens[index].span.start)
@@ -588,15 +683,15 @@ jet_cli_build_entry_lines: fn(source: String) -> [Int] Never! {
 
 // The index of each `<wanted>: fn` head in `tokens` at brace depth 0 and not
 // after a `.`.
-jet_cli_top_level_function_heads: fn(tokens: [Token], tables: TokenTables, wanted: String) -> [Int] Never! {
+jet_cli_top_level_function_heads: fn(tokens: [Token], tables: TokenTables, wanted: String) -> [Int] {
     ^heads: [Int]{}
     ^depth: 0
     loop index in 0..<tokens.len() {
         kind: tokens[index].kind
-        if kind == TOKEN_LBRACE -> depth += 1
-        if kind == TOKEN_RBRACE -> depth -= 1
-        if depth != 0 || kind != TOKEN_IDENT || index + 2 >= tokens.len() -> next
-        if index > 0 && tokens[index - 1].kind == TOKEN_DOT -> next
+        if kind == TOKEN_LBRACE { depth += 1 }
+        if kind == TOKEN_RBRACE { depth -= 1 }
+        if depth != 0 || kind != TOKEN_IDENT || index + 2 >= tokens.len() { skip }
+        if index > 0 && tokens[index - 1].kind == TOKEN_DOT { skip }
         if tokens[index + 1].kind == TOKEN_COLON && tokens[index + 2].kind == TOKEN_KW_FN && token_decoded(tables, tokens[index]) == wanted {
             heads.push(index)
         }
@@ -605,14 +700,14 @@ jet_cli_top_level_function_heads: fn(tokens: [Token], tables: TokenTables, wante
 }
 
 // The 1-based line of each byte offset in `starts` (ascending) of `bytes`.
-jet_cli_offset_lines: fn(bytes: [U8], starts: [Int]) -> [Int] Never! {
+jet_cli_offset_lines: fn(bytes: [U8], starts: [Int]) -> [Int] {
     ^lines: [Int]{}
     ^line: 1
     ^at: 0
     loop start in starts {
         loop {
-            if at >= start || at >= bytes.len() -> break
-            if bytes[at] == (U8{10}) -> line += 1
+            if at >= start || at >= bytes.len() { break }
+            if bytes[at] == (U8{10}) { line += 1 }
             at += 1
         }
         lines.push(line)
@@ -621,54 +716,54 @@ jet_cli_offset_lines: fn(bytes: [U8], starts: [Int]) -> [Int] Never! {
 }
 
 // A source that lexes and parses with no error.
-jet_cli_parsed_program: fn(source: String) -> Program? Never! {
+jet_cli_parsed_program: fn(source: String) -> ParseResult? {
     parsed: jet_driver_parse_user_source(source)
     loop diagnostic in parsed.diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR -> return None
+        if diagnostic.severity == DIAGNOSTIC_ERROR { return None }
     }
-    Val(parsed.program)
+    Val(parsed)
 }
 
 // How many top-level functions named `wanted` a program declares.
-jet_cli_function_count: fn(program: Program, wanted: String) -> Int Never! {
+jet_cli_function_count: fn(ast_names: NameTable, program: Program, wanted: String) -> Int {
     ^count: 0
     loop item in program.items {
         if item == .Func(function) {
-            if function.name == wanted -> count += 1
+            if ast_name_text(ast_names, function.name) == wanted { count += 1 }
         }
     }
     count
 }
 
 // `discover_source_files` under `root`, or the problem that stopped the walk.
-jet_cli_discover_sources: fn(root: String, files: ^[JetDriverAuthorizedSourceFile]) -[FS]> String? Never! {
+jet_cli_discover_sources: fn(root: String, files: ^[JetDriverAuthorizedSourceFile]) -[FS]> String? {
     ^unretained: [AppAuthorizedDirectory]{}
     ^budget: JetCLISourceBudget{entries: 0, bytes: 0, files: 0}
-    jet_cli_walk_sources(root, "", 0, files, unretained, false, budget)
+    jet_cli_walk_sources(root, "", 0, ^files, ^unretained, false, ^budget)
 }
 
 // `source_files_checked`: the package's discovered sources without the reserved
 // manifest, environment, config, and workspace files and without a root or
 // `src/` retired `main.jet`.
-jet_cli_package_sources: fn(root: String, files: ^[JetDriverAuthorizedSourceFile]) -[FS]> String? Never! {
+jet_cli_package_sources: fn(root: String, files: ^[JetDriverAuthorizedSourceFile]) -[FS]> String? {
     ^discovered: [JetDriverAuthorizedSourceFile]{}
-    if jet_cli_discover_sources(root, discovered) == .Val(problem) -> return Val(problem)
+    if jet_cli_discover_sources(root, ^discovered) == .Val(problem) { return Val(problem) }
     loop file in discovered {
         name: jet_cli_file_name(file.relative_path)
-        if JET_CLI_RESERVED_SOURCE_NAMES.contains(name) -> next
+        if JET_CLI_RESERVED_SOURCE_NAMES.contains(name) { skip }
         files.push(file)
     }
     None
 }
 
 // The directory part of a root-relative path ("" for a root file).
-jet_cli_relative_parent: fn(relative: String) -> String Never! {
+jet_cli_relative_parent: fn(relative: String) -> String {
     parts: relative.split("/").to_list()
-    if parts.len() <= 1 -> return ""
+    if parts.len() <= 1 { return "" }
     jet_cli_prefix(parts, parts.len() - 1).join("/")
 }
 
-jet_cli_runnable_kind: fn(kind: String) -> Bool Never! { kind == "Executable" || kind == "Service" }
+jet_cli_runnable_kind: fn(kind: String) -> Bool { kind == "Executable" || kind == "Service" }
 
 JetCLIStockEntry: enum {
     Found(entry: JetCLIEntry),
@@ -679,82 +774,82 @@ JetCLIStockEntry: enum {
 
 // The Package rule failed with this message. A shape this port does not read
 // yet. An identifier as `is_identifier` reads one.
-jet_cli_is_identifier: fn(part: String) -> Bool Never! {
-    if part.len() == 0 -> return false
+jet_cli_is_identifier: fn(part: String) -> Bool {
+    if part.len() == 0 { return false }
     loop (index, byte) in part.bytes() {
         code: Int{byte}
         letter: (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95
         digit: code >= 48 && code <= 57
-        if !letter && !(digit && index > 0) -> return false
+        if !letter && !(digit && index > 0) { return false }
     }
     true
 }
 
 // `entry_file_checked`: the source file a typed output's `entry:` names.
-jet_cli_output_entry_file: fn(root: String, output: JetCLIOutputFact) -[FS]> JetCLIEntry? Never! {
+jet_cli_output_entry_file: fn(root: String, output: JetCLIOutputFact) -[FS]> JetCLIEntry? {
     entry: output.entry ?? return None
     parts: entry.split(".").to_list()
-    if parts.len() != 1 && parts.len() != 2 -> return None
+    if parts.len() != 1 && parts.len() != 2 { return None }
     loop part in parts {
-        if !jet_cli_is_identifier(part) -> return None
+        if !jet_cli_is_identifier(part) { return None }
     }
     if parts.len() == 1 && parts[0] == "run" {
         loop relative in JET_CLI_STOCK_ENTRIES {
-            path: jet_cli_checked_file(root, relative) ?? next
+            path: jet_cli_checked_file(root, relative) ?? skip
             return Val(JetCLIEntry{path: path, callable: Val("run")})
         }
         return None
     }
     ^files: [JetDriverAuthorizedSourceFile]{}
-    if jet_cli_package_sources(root, files) != None -> return None
+    if jet_cli_package_sources(root, ^files) != None { return None }
     if parts.len() == 1 {
         ^found: [String]{}
         loop file in files {
             declared: jet_cli_top_level_function_lines(file.source, parts[0]).len()
-            loop _index in 0..<declared -> found.push(file.path)
+            loop _index in 0..<declared { found.push(file.path) }
         }
-        if found.len() != 1 -> return None
-        return Val(JetCLIEntry{path: found[0], callable: Val(parts[0])})
+        if found.len() != 1 { return None }
+        return Val(JetCLIEntry{path: found[0].copy(), callable: Val(parts[0].copy())})
     }
     // `entry: file.callable` names the one member file whose stem is `file`,
     // declaring exactly one top-level `callable`. Every source must parse.
-    ^programs: [Program]{}
+    ^programs: [ParseResult]{}
     loop file in files {
         block: jet_driver_inline_package(file.source)
-        if block.error != None -> return None
+        if block.error != None { return None }
         programs.push(jet_cli_parsed_program(jet_driver_mask_inline_package(file.source, block)) ?? return None)
     }
     ^selected: -1
     loop (index, file) in files {
-        if jet_cli_file_name(file.relative_path) == JET_CLI_PACKAGE_FILE -> next
-        if jet_cli_stem(file.relative_path) != parts[0] -> next
-        if selected >= 0 -> return None
+        if jet_cli_file_name(file.relative_path) == JET_CLI_PACKAGE_FILE { skip }
+        if jet_cli_stem(file.relative_path) != parts[0] { skip }
+        if selected >= 0 { return None }
         selected = index
     }
-    if selected < 0 || jet_cli_function_count(programs[selected], parts[1]) != 1 -> return None
-    Val(JetCLIEntry{path: files[selected].path, callable: Val(parts[1])})
+    if selected < 0 || jet_cli_function_count(programs[selected].names, programs[selected].program, parts[1]) != 1 { return None }
+    Val(JetCLIEntry{path: files[selected].path.copy(), callable: Val(parts[1].copy())})
 }
 
 // `resolve_run_entry_checked` for the facts `manifest` (`None` =
 // `PackageFacts.default()`, whose origin is empty): the canonical `run.jet`
 // (root, then `src/`) after the retired-entry migration, the refusal of a
 // leftover `main.jet`, else the selected runnable output.
-jet_cli_resolve_run_entry: fn(root: String, manifest: JetCLIManifest?, _notices: ^[String]) -[FS]> JetCLIStockEntry Never! {
-    origin: if manifest == .Val(facts) -> facts.origin else -> ""
+jet_cli_resolve_run_entry: fn(root: String, manifest: JetCLIManifest?, _notices: ^[String]) -[FS]> JetCLIStockEntry {
+    origin: if manifest == .Val(facts) { facts.origin } else { "" }
     loop relative in JET_CLI_STOCK_ENTRIES {
-        path: jet_cli_checked_file(root, relative) ?? next
+        path: jet_cli_checked_file(root, relative) ?? skip
         return JetCLIStockEntry.Found{entry: JetCLIEntry{path: path, callable: Val("run")}}
     }
-    facts: manifest ?? return JetCLIStockEntry.Absent
+    facts: manifest.copy() ?? return JetCLIStockEntry.Absent
     ^compatible: [String]{}
     loop output in facts.outputs {
-        if jet_cli_runnable_kind(output.kind) -> compatible.push(output.name)
+        if jet_cli_runnable_kind(output.kind) { compatible.push(output.name) }
     }
-    if compatible.len() == 0 -> return JetCLIStockEntry.Absent
+    if compatible.len() == 0 { return JetCLIStockEntry.Absent }
     compatible.sort()
     ^selected: ""
     if {
-        compatible.len() == 1 -> selected = compatible[0]
+        compatible.len() == 1 -> selected = compatible[0].copy()
         facts.default_run == .Val(chosen) -> selected = chosen
         else -> {
             // ComposeError.Conflict, behind the facts origin.
@@ -762,7 +857,7 @@ jet_cli_resolve_run_entry: fn(root: String, manifest: JetCLIManifest?, _notices:
         }
     }
     loop output in facts.outputs {
-        if output.name != selected -> next
+        if output.name != selected { skip }
         if !jet_cli_runnable_kind(output.kind) {
             return JetCLIStockEntry.Failed{message: "{origin}: conflicting `outputs.run` from `{origin}` ({output.name}) and `{origin}` (selected output is incompatible with the Executable or Service intent)"}
         }
@@ -773,7 +868,7 @@ jet_cli_resolve_run_entry: fn(root: String, manifest: JetCLIManifest?, _notices:
 }
 
 // Whether `byte` can appear inside a Jet identifier.
-jet_cli_is_ident_byte: fn(byte: U8) -> Bool Never! {
+jet_cli_is_ident_byte: fn(byte: U8) -> Bool {
     code: Int{byte}
     (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code == 95
 }
@@ -781,7 +876,7 @@ jet_cli_is_ident_byte: fn(byte: U8) -> Bool Never! {
 // Fast sound prefilter for `jet_cli_package_run_member`: whether `source`
 // contains the word `run` followed by optional spaces/tabs and `:`. Any file
 // declaring a top-level `run: fn` matches this; files that don't need no parse.
-jet_cli_source_may_declare_run: fn(source: String) -> Bool Never! {
+jet_cli_source_may_declare_run: fn(source: String) -> Bool {
     bytes: source.bytes()
     len: bytes.len()
     ^at: 0
@@ -793,7 +888,7 @@ jet_cli_source_may_declare_run: fn(source: String) -> Bool Never! {
                 loop next_at < len && (bytes[next_at] == (U8{32}) || bytes[next_at] == (U8{9})) {
                     next_at += 1
                 }
-                if next_at < len && bytes[next_at] == (U8{58}) -> return true
+                if next_at < len && bytes[next_at] == (U8{58}) { return true }
             }
         }
         at += 1
@@ -803,22 +898,22 @@ jet_cli_source_may_declare_run: fn(source: String) -> Bool Never! {
 
 // `package_run_member`: the first discovered source (not `package.jet`) that
 // parses cleanly and declares a top-level `run: fn`.
-jet_cli_package_run_member: fn(root: String) -[FS]> String? Never! {
+jet_cli_package_run_member: fn(root: String) -[FS]> String? {
     ^files: [JetDriverAuthorizedSourceFile]{}
-    if jet_cli_discover_sources(root, files) != None -> return None
+    if jet_cli_discover_sources(root, ^files) != None { return None }
     loop file in files {
-        if jet_cli_file_name(file.relative_path) == JET_CLI_PACKAGE_FILE -> next
-        if !jet_cli_source_may_declare_run(file.source) -> next
-        program: jet_cli_parsed_program(file.source) ?? next
-        if jet_cli_function_count(program, "run") > 0 -> return Val(file.path)
+        if jet_cli_file_name(file.relative_path) == JET_CLI_PACKAGE_FILE { skip }
+        if !jet_cli_source_may_declare_run(file.source) { skip }
+        parsed: jet_cli_parsed_program(file.source) ?? skip
+        if jet_cli_function_count(parsed.names, parsed.program, "run") > 0 { return Val(file.path) }
     }
     None
 }
 
 // `find_project_entry_with_callable`: the stock entry of the project rooted at
 // `root`.
-jet_cli_find_project_entry: fn(root_path: String, command: String, color: Bool, notices: ^[String]) -[FS, Env]> JetCLIEntryFound Never! {
-    jet_cli_find_project_entry_at(root_path, command, color, notices, true)
+jet_cli_find_project_entry: fn(root_path: String, command: String, color: Bool, notices: ^[String]) -[FS, Env]> JetCLIEntryFound {
+    jet_cli_find_project_entry_at(root_path, command, color, ^notices, true)
 }
 
 // The stock entry; without `run_member` a package without `run.jet` or
@@ -826,14 +921,14 @@ jet_cli_find_project_entry: fn(root_path: String, command: String, color: Bool, 
 // member for `run: fn`. Without `first_source` it skips reading every source
 // file of a library package whose entry won't be used (e.g. a depended
 // workspace member checked through its dependents).
-jet_cli_find_project_entry_at: fn(root_path: String, command: String, color: Bool, notices: ^[String], run_member: Bool, first_source: Bool{true}) -[FS, Env]> JetCLIEntryFound Never! {
-    root: cli_files.realpath(root_path) ?? root_path
+jet_cli_find_project_entry_at: fn(root_path: String, command: String, color: Bool, notices: ^[String], run_member: Bool, first_source: Bool{true}) -[FS, Env]> JetCLIEntryFound {
+    root: cli_files.realpath(root_path) !! root_path.copy()
     ^package: JetCLIManifest?{None}
     if jet_cli_checked_file(root, JET_CLI_PACKAGE_FILE) != None {
         package = jet_cli_root_manifest(root)
     }
     if package != None {
-        if jet_cli_resolve_run_entry(root, package, notices) == {
+        if jet_cli_resolve_run_entry(root, package, ^notices) == {
             .Found(entry) -> return JetCLIEntryFound.Entry{entry: entry}
             .Failed(message) -> {
                 return JetCLIEntryFound.Refused{plan: jet_cli_fail("E2105", message, jet_cli_why("E2105"), "repair the typed Package output or point at a `.jet` file directly", color, JET_DRIVER_EXIT_USER_ERROR)}
@@ -847,7 +942,7 @@ jet_cli_find_project_entry_at: fn(root_path: String, command: String, color: Boo
     // An inline `package: { }` root: its carrier is the stock `run.jet` the
     // Package rule selects first, so the inline facts resolve to the same
     // canonical entry the default facts do below.
-    if jet_cli_resolve_run_entry(root, None, notices) == {
+    if jet_cli_resolve_run_entry(root, None, ^notices) == {
         .Found(entry) -> return JetCLIEntryFound.Entry{entry: entry}
         .Failed(message) -> {
             return JetCLIEntryFound.Refused{plan: jet_cli_fail("E2105", message, jet_cli_why("E2105"), "keep one project entry, using `run.jet`, or point at a `.jet` file directly", color, JET_DRIVER_EXIT_USER_ERROR)}
@@ -871,8 +966,8 @@ jet_cli_find_project_entry_at: fn(root_path: String, command: String, color: Boo
             }
             if first_source {
                 ^files: [JetDriverAuthorizedSourceFile]{}
-                if jet_cli_package_sources(root, files) == .None && files.len() > 0 {
-                    return JetCLIEntryFound.Entry{entry: JetCLIEntry{path: files[0].path, callable: None}}
+                if jet_cli_package_sources(root, ^files) == .None && files.len() > 0 {
+                    return JetCLIEntryFound.Entry{entry: JetCLIEntry{path: files[0].path.copy(), callable: None}}
                 }
             }
         }
@@ -881,7 +976,7 @@ jet_cli_find_project_entry_at: fn(root_path: String, command: String, color: Boo
 }
 
 // `command_role_file`: the package-root home of a command.
-jet_cli_command_role_file: fn(command: String) -> String? Never! {
+jet_cli_command_role_file: fn(command: String) -> String? {
     if command == "run" || command == "build" || command == "dev" || command == "test" {
         return Val("{command}.jet")
     }
@@ -893,11 +988,11 @@ jet_cli_command_role_file: fn(command: String) -> String? Never! {
 // The scope is the package-root role home, then the other root files, or the
 // `src/` files when the root declares none. One declaring function is the
 // override; more than one is ambiguous (E3540), listed home first.
-jet_cli_command_override: fn(root_path: String, command: String, color: Bool) -[FS, Env]> JetCLIEntryFound Never! {
+jet_cli_command_override: fn(root_path: String, command: String, color: Bool) -[FS, Env]> JetCLIEntryFound {
     role: jet_cli_command_role_file(command) ?? return JetCLIEntryFound.Absent
-    root: cli_files.realpath(root_path) ?? root_path
+    root: cli_files.realpath(root_path) !! root_path.copy()
     ^files: [JetDriverAuthorizedSourceFile]{}
-    if jet_cli_package_sources(root, files) == .Val(problem) {
+    if jet_cli_package_sources(root, ^files) == .Val(problem) {
         return JetCLIEntryFound.Refused{plan: jet_cli_fail("E2105", problem, "command resolution uses the checked package source tree", "repair the package source and run the command again", color, JET_DRIVER_EXIT_USER_ERROR)}
     }
     ^role_files: [JetDriverAuthorizedSourceFile]{}
@@ -916,41 +1011,41 @@ jet_cli_command_override: fn(root_path: String, command: String, color: Bool) -[
     }
     ^paths: [String]{}
     ^locations: [String]{}
-    loop file in role_files -> jet_cli_command_override_lines(file, command, paths, locations)
-    loop file in root_files -> jet_cli_command_override_lines(file, command, paths, locations)
+    loop file in role_files { jet_cli_command_override_lines(file, command, ^paths, ^locations) }
+    loop file in root_files { jet_cli_command_override_lines(file, command, ^paths, ^locations) }
     if paths.len() == 0 {
-        loop file in src_files -> jet_cli_command_override_lines(file, command, paths, locations)
+        loop file in src_files { jet_cli_command_override_lines(file, command, ^paths, ^locations) }
     }
-    if paths.len() == 0 -> return JetCLIEntryFound.Absent
+    if paths.len() == 0 { return JetCLIEntryFound.Absent }
     if paths.len() > 1 {
         ^listed: locations[0].copy()
         loop index in 1..<locations.len() {
-            separator: if index == locations.len() - 1 -> " and " else -> ", "
+            separator: if index == locations.len() - 1 { " and " } else { ", " }
             listed = "{listed}{separator}{locations[index]}"
         }
         return JetCLIEntryFound.Refused{plan: jet_cli_fail("E3540", "One {command} command has multiple overrides: {listed}.", "A command scope can select one override or the stock default, but multiple overrides are ambiguous.", "Keep one fn {command} in the package scope, or remove the other command override.", color, JET_DRIVER_EXIT_USER_ERROR)}
     }
-    JetCLIEntryFound.Entry{entry: JetCLIEntry{path: paths[0], callable: Val(command)}}
+    JetCLIEntryFound.Entry{entry: JetCLIEntry{path: paths[0].copy(), callable: Val(command.copy())}}
 }
 
 // Each top-level `fn <command>` of `file`: its path, and its location as the
 // package-relative `file:line`. For `build` that is the build entry
 // `build: fn(b: Build)`: the build query runs no other `build: fn`.
-jet_cli_command_override_lines: fn(file: JetDriverAuthorizedSourceFile, command: String, paths: ^[String], locations: ^[String]) Never! {
-    lines: if command == "build" -> jet_cli_build_entry_lines(file.source) else -> jet_cli_top_level_function_lines(file.source, command)
+jet_cli_command_override_lines: fn(file: JetDriverAuthorizedSourceFile, command: String, paths: ^[String], locations: ^[String]) {
+    lines: if command == "build" { jet_cli_build_entry_lines(file.source) } else { jet_cli_top_level_function_lines(file.source, command) }
     loop line in lines {
         paths.push(file.path.copy())
         locations.push("`{file.relative_path}:{line}`")
     }
 }
 
-jet_cli_find_command_entry: fn(root: String, command: String, use_override: Bool, color: Bool, notices: ^[String]) -[FS, Env]> JetCLIEntryFound Never! {
-    stock: jet_cli_find_project_entry(root, command, color, notices)
+jet_cli_find_command_entry: fn(root: String, command: String, use_override: Bool, color: Bool, notices: ^[String]) -[FS, Env]> JetCLIEntryFound {
+    stock: jet_cli_find_project_entry(root, command, color, ^notices)
     if stock == {
         .Refused(_) -> return stock
         .Entry(_) | .Absent -> {}
     }
-    if !use_override -> return stock
+    if !use_override { return stock }
     if jet_cli_command_override(root, command, color) == {
         .Entry(entry) -> return JetCLIEntryFound.Entry{entry: entry}
         .Refused(plan) -> return JetCLIEntryFound.Refused{plan: plan}
@@ -960,39 +1055,39 @@ jet_cli_find_command_entry: fn(root: String, command: String, use_override: Bool
 }
 
 // `declares_workspace_module`: a top-level `workspace: module` declaration.
-jet_cli_declares_workspace_module: fn(source: String) -> Bool Never! {
+jet_cli_declares_workspace_module: fn(source: String) -> Bool {
     lexed: lex(source.bytes())
     tokens: jet_cli_significant_tokens(lexed.tokens)
     ^depth: 0
     loop index in 0..<tokens.len() {
         kind: tokens[index].kind
-        if kind == TOKEN_LBRACE -> depth += 1
-        if kind == TOKEN_RBRACE -> depth -= 1
-        if depth == 0 && jet_cli_workspace_module_head(tokens, lexed.tables, index) -> return true
+        if kind == TOKEN_LBRACE { depth += 1 }
+        if kind == TOKEN_RBRACE { depth -= 1 }
+        if depth == 0 && jet_cli_workspace_module_head(tokens, lexed.tables, index) { return true }
     }
     false
 }
 
 // Whether a `workspace: module` head starts at `index` (not after a `.`).
-jet_cli_workspace_module_head: fn(tokens: [Token], tables: TokenTables, index: Int) -> Bool Never! {
-    if index > 0 && tokens[index - 1].kind == TOKEN_DOT -> return false
+jet_cli_workspace_module_head: fn(tokens: [Token], tables: TokenTables, index: Int) -> Bool {
+    if index > 0 && tokens[index - 1].kind == TOKEN_DOT { return false }
     index + 2 < tokens.len() && tokens[index].kind == TOKEN_IDENT && tokens[index + 1].kind == TOKEN_COLON && tokens[index + 2].kind == TOKEN_KW_MODULE && token_decoded(tables, tokens[index]) == "workspace"
 }
 
 // A top-level `#Target(Web)` marker: the program builds for the browser. A
 // source that never spells `Target` holds none, and is not lexed.
-jet_cli_declares_web_target: fn(source: String) -> Bool Never! {
-    if !source.contains("Target") -> return false
+jet_cli_declares_web_target: fn(source: String) -> Bool {
+    if !source.contains("Target") { return false }
     lexed: lex(source.bytes())
     tokens: jet_cli_significant_tokens(lexed.tokens)
     ^depth: 0
     loop index in 0..<tokens.len() {
         kind: tokens[index].kind
-        if kind == TOKEN_LBRACE -> depth += 1
-        if kind == TOKEN_RBRACE -> depth -= 1
-        if kind != TOKEN_HASH || depth != 0 || index + 4 >= tokens.len() -> next
+        if kind == TOKEN_LBRACE { depth += 1 }
+        if kind == TOKEN_RBRACE { depth -= 1 }
+        if kind != TOKEN_HASH || depth != 0 || index + 4 >= tokens.len() { skip }
         if tokens[index + 1].kind != TOKEN_IDENT || token_decoded(lexed.tables, tokens[index + 1]) != "Target" || tokens[index + 2].kind != TOKEN_LPAREN {
-            next
+            skip
         }
         if tokens[index + 3].kind == TOKEN_IDENT && token_decoded(lexed.tables, tokens[index + 3]) == "Web" && tokens[index + 4].kind == TOKEN_RPAREN {
             return true
@@ -1003,13 +1098,13 @@ jet_cli_declares_web_target: fn(source: String) -> Bool Never! {
 
 // A `web.app()` (or `core.web.app()`) builder: the program is a full-stack App
 // whose `run: fn` serves it, so `jet run` runs it natively.
-jet_cli_declares_web_app: fn(source: String) -> Bool Never! {
+jet_cli_declares_web_app: fn(source: String) -> Bool {
     lexed: lex(source.bytes())
     tokens: jet_cli_significant_tokens(lexed.tokens)
     loop index in 0..<tokens.len() {
-        if index + 3 >= tokens.len() -> break
+        if index + 3 >= tokens.len() { break }
         if tokens[index].kind != TOKEN_IDENT || token_decoded(lexed.tables, tokens[index]) != "web" || tokens[index + 1].kind != TOKEN_DOT {
-            next
+            skip
         }
         if tokens[index + 2].kind == TOKEN_IDENT && token_decoded(lexed.tables, tokens[index + 2]) == "app" && tokens[index + 3].kind == TOKEN_LPAREN {
             return true
@@ -1018,8 +1113,8 @@ jet_cli_declares_web_app: fn(source: String) -> Bool Never! {
     false
 }
 
-jet_cli_declares_workspace_members: fn(source: String) -> Bool Never! {
-    if !jet_cli_declares_workspace_module(source) -> return false
+jet_cli_declares_workspace_members: fn(source: String) -> Bool {
+    if !jet_cli_declares_workspace_module(source) { return false }
     lexed: lex(source.bytes())
     loop token in jet_cli_significant_tokens(lexed.tokens) {
         if token.kind == TOKEN_IDENT && token_decoded(lexed.tables, token) == "members" {
@@ -1030,18 +1125,18 @@ jet_cli_declares_workspace_members: fn(source: String) -> Bool Never! {
 }
 
 // The E1239 report for two declaring sources.
-jet_cli_ambiguous_workspace: fn(paths: [String], color: Bool) -> JetCLIPlan Never! {
+jet_cli_ambiguous_workspace: fn(paths: [String], color: Bool) -> JetCLIPlan {
     ^names: [String]{}
-    loop path in paths -> names.push(jet_cli_file_name(path))
+    loop path in paths { names.push(jet_cli_file_name(path)) }
     jet_cli_fail("E1239", "`workspace: module` is declared in more than one file: `{names.join("`, `")}`", "the workspace authority is discovered by declaration, so exactly one file may declare `workspace: module {{ … }}`", "keep one declaration and delete the others", color, JET_DRIVER_EXIT_USER_ERROR)
 }
 
-jet_cli_no_workspace_module: fn(color: Bool) -> JetCLIPlan Never! {
+jet_cli_no_workspace_module: fn(color: Bool) -> JetCLIPlan {
     jet_cli_fail("E0995", "`workspace.jet` must declare `workspace: module {{ … }}`", "`workspace.jet` is the monorepo workspace index; it must contain exactly one `workspace: module {{ members: … }}` body", "write `workspace: module {{ members: find(\"./packages\") }}` in `workspace.jet`", color, JET_DRIVER_EXIT_USER_ERROR)
 }
 
 // Is a workspace source (or its failure) present at a directory?
-jet_cli_workspace_present: fn(source: JetCLIWorkspaceSource) -> Bool Never! {
+jet_cli_workspace_present: fn(source: JetCLIWorkspaceSource) -> Bool {
     if source == {
         .Absent -> return false
         .Index(_) | .Authority(_) | .Failed(_) -> {}
@@ -1050,30 +1145,30 @@ jet_cli_workspace_present: fn(source: JetCLIWorkspaceSource) -> Bool Never! {
 }
 
 // `Path.parent` for an upward authority walk: None above `/`.
-jet_cli_walk_up: fn(dir: String) -> String? Never! {
-    if dir == "/" -> return None
+jet_cli_walk_up: fn(dir: String) -> String? {
+    if dir == "/" { return None }
     jet_cli_parent(dir)
 }
 
 // `resolve_workspace_source` at `dir`: a Package root with `members:` owns
 // membership; otherwise the one top-level `.jet` file that declares `module
 // workspace` (an index when it is `workspace.jet` or lists members).
-jet_cli_workspace_source: fn(dir: String, color: Bool) -[FS]> JetCLIWorkspaceSource Never! {
+jet_cli_workspace_source: fn(dir: String, color: Bool) -[FS]> JetCLIWorkspaceSource {
     if jet_cli_checked_file(dir, JET_CLI_PACKAGE_FILE) == .Val(manifest_path) {
-        source: cli_files.read(manifest_path) ?? ""
+        source: cli_files.read(manifest_path) !! ""
         if jet_cli_manifest_facts(source, manifest_path).members.len() > 0 {
             return JetCLIWorkspaceSource.Index{path: manifest_path}
         }
     }
-    ^names: cli_files.listdir(dir) ?? return JetCLIWorkspaceSource.Absent
+    ^names: cli_files.listdir(dir) !! return JetCLIWorkspaceSource.Absent
     names.sort()
     ^canonical: String?{None}
     ^authorities: [String]{}
     ^malformed_canonical: false
     loop name in names {
-        if !name.ends_with(".jet") -> next
-        path: jet_cli_checked_file(dir, name) ?? next
-        source: cli_files.read(path) ?? next
+        if !name.ends_with(".jet") { skip }
+        path: jet_cli_checked_file(dir, name) ?? skip
+        source: cli_files.read(path) !! skip
         if {
             jet_cli_declares_workspace_module(source) -> {
                 if {
@@ -1084,7 +1179,7 @@ jet_cli_workspace_source: fn(dir: String, color: Bool) -[FS]> JetCLIWorkspaceSou
                 }
             }
             else -> {
-                if name == JET_CLI_WORKSPACE_FILE -> malformed_canonical = true
+                if name == JET_CLI_WORKSPACE_FILE { malformed_canonical = true }
             }
         }
     }
@@ -1092,12 +1187,12 @@ jet_cli_workspace_source: fn(dir: String, color: Bool) -[FS]> JetCLIWorkspaceSou
         return JetCLIWorkspaceSource.Failed{plan: jet_cli_no_workspace_module(color)}
     }
     if canonical == .Val(index) {
-        if authorities.len() == 0 -> return JetCLIWorkspaceSource.Index{path: index}
+        if authorities.len() == 0 { return JetCLIWorkspaceSource.Index{path: index} }
         ^paths: [String]{index}
-        loop path in authorities -> paths.push(path)
+        loop path in authorities { paths.push(path) }
         return JetCLIWorkspaceSource.Failed{plan: jet_cli_ambiguous_workspace(paths, color)}
     }
-    if authorities.len() == 1 -> return JetCLIWorkspaceSource.Authority{path: authorities[0]}
+    if authorities.len() == 1 { return JetCLIWorkspaceSource.Authority{path: authorities[0].copy()} }
     if authorities.len() > 1 {
         return JetCLIWorkspaceSource.Failed{plan: jet_cli_ambiguous_workspace(authorities, color)}
     }
@@ -1106,19 +1201,19 @@ jet_cli_workspace_source: fn(dir: String, color: Bool) -[FS]> JetCLIWorkspaceSou
 
 // The `members:` references of a `workspace.jet` index: the field of its
 // one `workspace: module { }` body.
-jet_cli_workspace_module_members: fn(source: String) -> [JetCLIMemberRef]? Never! {
+jet_cli_workspace_module_members: fn(source: String) -> [JetCLIMemberRef]? {
     lexed: lex(source.bytes())
     tokens: jet_cli_significant_tokens(lexed.tokens)
     ^depth: 0
     loop index in 0..<tokens.len() {
         kind: tokens[index].kind
-        if kind == TOKEN_LBRACE -> depth += 1
-        if kind == TOKEN_RBRACE -> depth -= 1
+        if kind == TOKEN_LBRACE { depth += 1 }
+        if kind == TOKEN_RBRACE { depth -= 1 }
         if depth != 0 || !jet_cli_workspace_module_head(tokens, lexed.tables, index) || index + 3 >= tokens.len() || tokens[index + 3].kind != TOKEN_LBRACE {
-            next
+            skip
         }
         close: jet_cli_matching_close(tokens, index + 3)
-        if close < 0 -> return None
+        if close < 0 { return None }
         ^inner: 0
         loop field in index + 4..<close {
             field_kind: tokens[field].kind
@@ -1139,20 +1234,20 @@ jet_cli_workspace_module_members: fn(source: String) -> [JetCLIMemberRef]? Never
 
 // One `find("./dir")` scan: the immediate subdirectories holding `package.jet`,
 // root-relative and sorted.
-jet_cli_find_member_dirs: fn(root: String, raw: String) -[FS]> [String]? Never! {
+jet_cli_find_member_dirs: fn(root: String, raw: String) -[FS]> [String]? {
     ^relative: raw
-    if relative.starts_with("./") -> relative = relative.slice(2..<relative.len())
-    if raw == "" || raw.starts_with("/") || raw.split("/").to_list().contains("..") -> return None
+    if relative.starts_with("./") { relative = relative.slice(2..<relative.len()) }
+    if raw == "" || raw.starts_with("/") || raw.split("/").to_list().contains("..") { return None }
     scan: jet_cli_entry_join(root, relative)
-    if cli_files.is_symlink(scan) || !cli_files.is_dir(scan) -> return None
-    ^names: cli_files.listdir(scan) ?? return None
+    if cli_files.is_symlink(scan) || !cli_files.is_dir(scan) { return None }
+    ^names: cli_files.listdir(scan) !! return None
     names.sort()
     ^found: [String]{}
     loop name in names {
         child: jet_cli_entry_join(scan, name)
-        if cli_files.is_symlink(child) || !cli_files.is_dir(child) -> next
+        if cli_files.is_symlink(child) || !cli_files.is_dir(child) { skip }
         if jet_cli_checked_file(child, JET_CLI_PACKAGE_FILE) != None {
-            found.push(if relative == "" || relative == "." -> name else -> "{relative}/{name}")
+            found.push(if relative == "" || relative == "." { name } else { "{relative}/{name}" })
         }
     }
     Val(found)
@@ -1161,8 +1256,8 @@ jet_cli_find_member_dirs: fn(root: String, raw: String) -[FS]> [String]? Never! 
 // `evaluate_checked_source` for literal member lists and `find("./dir")`: each
 // member's path and its `package.jet` name. Member validation failures and
 // computed expressions are not ported yet.
-jet_cli_workspace_members: fn(root: String, index_path: String, command: String, color: Bool) -[FS, Env]> JetCLIWorkspacePlan Never! {
-    source: cli_files.read(index_path) ?? return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "unreadable workspace index", color)}
+jet_cli_workspace_members: fn(root: String, index_path: String, command: String, color: Bool) -[FS, Env]> JetCLIWorkspacePlan {
+    source: cli_files.read(index_path) !! return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "unreadable workspace index", color)}
     ^refs: [JetCLIMemberRef]{}
     if {
         jet_cli_file_name(index_path) == JET_CLI_PACKAGE_FILE -> {
@@ -1179,10 +1274,10 @@ jet_cli_workspace_members: fn(root: String, index_path: String, command: String,
     loop member in refs {
         if !member.find {
             paths.push(member.path)
-            next
+            skip
         }
         found: jet_cli_find_member_dirs(root, member.path) ?? return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "workspace whose `find` directory is missing", color)}
-        loop path in found -> paths.push(path)
+        loop path in found { paths.push(path) }
     }
     ^members: [JetCLIWorkspaceMember]{}
     ^seen: [String]{}
@@ -1191,9 +1286,9 @@ jet_cli_workspace_members: fn(root: String, index_path: String, command: String,
             return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "workspace member outside the workspace root", color)}
         }
         directory: jet_cli_entry_join(root, path)
-        canonical: cli_files.realpath(directory) ?? return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "workspace with a missing member", color)}
+        canonical: cli_files.realpath(directory) !! return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "workspace with a missing member", color)}
         manifest_path: jet_cli_checked_file(canonical, JET_CLI_PACKAGE_FILE) ?? return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "workspace member without package.jet", color)}
-        manifest: jet_cli_manifest_facts(cli_files.read(manifest_path) ?? "", manifest_path)
+        manifest: jet_cli_manifest_facts(cli_files.read(manifest_path) !! "", manifest_path)
         if seen.contains(canonical) || manifest.members.len() > 0 {
             return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "workspace with a duplicate or nested member", color)}
         }
@@ -1208,10 +1303,10 @@ jet_cli_workspace_members: fn(root: String, index_path: String, command: String,
     JetCLIWorkspacePlan.Members{members: members}
 }
 
-jet_cli_looks_like_workspace_lock: fn(raw: String) -> Bool Never! {
+jet_cli_looks_like_workspace_lock: fn(raw: String) -> Bool {
     loop raw_line in raw.lines() {
         line: raw_line.trim()
-        if line == "[[workspace_member]]" || line == "[[workspace_overlay]]" || line == "[[workspace_overlay_package]]" || line == "[[workspace_build_grant]]" {
+        if line.copy() == "[[workspace_member]]" || line.copy() == "[[workspace_overlay]]" || line.copy() == "[[workspace_overlay_package]]" || line.copy() == "[[workspace_build_grant]]" {
             return true
         }
         if line.starts_with("workspace_source_digest") || line.starts_with("workspace_policy_allow_unfree") || line.starts_with("workspace_policy_build_deny") {
@@ -1225,11 +1320,11 @@ jet_cli_looks_like_workspace_lock: fn(raw: String) -> Bool Never! {
 // as `find_package_root_checked`: walk up from `start`; a workspace boundary
 // stops the walk (its own `package.jet` is the root); the nearest `package.jet`
 // is the manifest root; an inline-Package stock entry wins.
-jet_cli_find_package_root: fn(start: String, color: Bool) -[FS, Env]> JetCLIRootFound Never! {
+jet_cli_find_package_root: fn(start: String, color: Bool) -[FS, Env]> JetCLIRootFound {
     ^cache: WorkspaceDeclarationCache.new()
-    if jet_cli_find_package_root_checked(cache, start) == {
+    if jet_cli_find_package_root_checked(^cache, start) == {
         .Ok(found) -> {
-            if found == .Val(root) -> return JetCLIRootFound.Root{path: root}
+            if found == .Val(root) { return JetCLIRootFound.Root{path: root} }
             JetCLIRootFound.Absent
         }
         .Err(error) -> JetCLIRootFound.Refused{plan: JetCLIPlan.Diagnostics{file: JET_CLI_PACKAGE_FILE, source: "", report: error.diagnostic, color: color, notice: ""}}
@@ -1239,13 +1334,13 @@ jet_cli_find_package_root: fn(start: String, color: Bool) -[FS, Env]> JetCLIRoot
 // The entry of the selected workspace member: its scanned stock entry
 // resolved in full (the `run: fn` member parse included), or its override.
 // The scan already wrote the member's notices.
-jet_cli_workspace_member_entry: fn(member_root: String, scanned: JetCLIEntry, from_stock: Bool, command: String, color: Bool) -[FS, Env]> JetCLIEntryFound Never! {
-    if !from_stock -> return JetCLIEntryFound.Entry{entry: scanned}
+jet_cli_workspace_member_entry: fn(member_root: String, scanned: JetCLIEntry, from_stock: Bool, command: String, color: Bool) -[FS, Env]> JetCLIEntryFound {
+    if !from_stock { return JetCLIEntryFound.Entry{entry: scanned.copy()} }
     ^written: [String]{}
-    if jet_cli_find_project_entry_at(member_root, command, color, written, true) == .Entry(entry) {
-        if cli_files.is_file(entry.path) -> return JetCLIEntryFound.Entry{entry: entry}
+    if jet_cli_find_project_entry_at(member_root, command, color, ^written, true) == .Entry(entry) {
+        if cli_files.is_file(entry.path) { return JetCLIEntryFound.Entry{entry: entry} }
     }
-    JetCLIEntryFound.Entry{entry: scanned}
+    JetCLIEntryFound.Entry{entry: scanned.copy()}
 }
 
 // The members of a workspace that can run `command`, in index order, with
@@ -1266,16 +1361,16 @@ JetCLIWorkspaceRunnableFound: enum {
 // stock entry of a member is resolved without the `run: fn` member parse:
 // whether it can run needs only that it has an entry file; a selected
 // member's entry is resolved in full (jet_cli_workspace_member_entry).
-jet_cli_workspace_runnable: fn(root: String, members: [JetCLIWorkspaceMember], command: String, use_override: Bool, color: Bool, notices: ^[String]) -[FS, Env]> JetCLIWorkspaceRunnableFound Never! {
+jet_cli_workspace_runnable: fn(root: String, members: [JetCLIWorkspaceMember], command: String, use_override: Bool, color: Bool, notices: ^[String]) -[FS, Env]> JetCLIWorkspaceRunnableFound {
     ^runnable: [JetCLIWorkspaceMember]{}
     ^entries: [JetCLIEntry]{}
     ^stocks: [Bool]{}
     loop member in members {
         member_root: jet_cli_entry_join(root, member.path)
         ^stock: JetCLIEntry?{None}
-        if jet_cli_find_project_entry_at(member_root, command, color, notices, false) == {
+        if jet_cli_find_project_entry_at(member_root, command, color, ^notices, false) == {
             .Entry(entry) -> {
-                if cli_files.is_file(entry.path) -> stock = Val(entry)
+                if cli_files.is_file(entry.path) { stock = Val(entry) }
             }
             .Refused(plan_refused) -> return JetCLIWorkspaceRunnableFound.Refused{plan: plan_refused}
             .Absent -> {}
@@ -1305,15 +1400,15 @@ jet_cli_workspace_runnable: fn(root: String, members: [JetCLIWorkspaceMember], c
 // `cwd`, compiles. A workspace with more than one runnable member is ambiguous
 // unless `-p <member>` picks one; otherwise the nearest package's stock entry
 // (or its command override).
-jet_cli_resolve_bare_entry: fn(command: String, cwd: String, member_flag: String?, use_override: Bool, color: Bool, notices: ^[String]) -[FS, Env]> JetCLIEntryFound Never! {
-    root: cli_files.realpath(cwd) ?? return JetCLIEntryFound.Absent
+jet_cli_resolve_bare_entry: fn(command: String, cwd: String, member_flag: String?, use_override: Bool, color: Bool, notices: ^[String]) -[FS, Env]> JetCLIEntryFound {
+    root: cli_files.realpath(cwd) !! return JetCLIEntryFound.Absent
     source: jet_cli_workspace_source(root, color)
-    if source == .Failed(plan) -> return JetCLIEntryFound.Refused{plan: plan}
+    if source == .Failed(plan) { return JetCLIEntryFound.Refused{plan: plan} }
     if !jet_cli_workspace_present(source) {
         // A workspace lock is a checked member index: a stale one with no
         // workspace source is E1202.
         if jet_cli_checked_file(root, ".jet/lock") == .Val(lock_path) {
-            if jet_cli_looks_like_workspace_lock(cli_files.read(lock_path) ?? "") {
+            if jet_cli_looks_like_workspace_lock(cli_files.read(lock_path) !! "") {
                 return JetCLIEntryFound.Refused{plan: jet_cli_entry_not_ported(command, "project with a workspace lock", color)}
             }
         }
@@ -1325,7 +1420,7 @@ jet_cli_resolve_bare_entry: fn(command: String, cwd: String, member_flag: String
             .Members(members) -> members_plan = members
         }
         ^found: JetCLIWorkspaceRunnable{members: [JetCLIWorkspaceMember]{}, entries: [JetCLIEntry]{}, stocks: [Bool]{}}
-        if jet_cli_workspace_runnable(root, members_plan, command, use_override, color, notices) == {
+        if jet_cli_workspace_runnable(root, members_plan, command, use_override, color, ^notices) == {
             .Refused(refusal) -> return JetCLIEntryFound.Refused{plan: refusal}
             .Found(scanned) -> found = scanned
         }
@@ -1339,7 +1434,7 @@ jet_cli_resolve_bare_entry: fn(command: String, cwd: String, member_flag: String
                 }
             }
             ^names: [String]{}
-            loop member in members_plan -> names.push(member.name)
+            loop member in members_plan { names.push(member.name) }
             return JetCLIEntryFound.Refused{plan: jet_cli_fail("E2104", "no workspace member named `{want}`", jet_cli_why("E2104"), "pick one of: {names.join(", ")}", color, JET_DRIVER_EXIT_USAGE)}
         }
         if runnable.len() == 1 {
@@ -1347,13 +1442,13 @@ jet_cli_resolve_bare_entry: fn(command: String, cwd: String, member_flag: String
         }
         if runnable.len() >= 2 {
             ^names: [String]{}
-            loop member in runnable -> names.push(member.name)
+            loop member in runnable { names.push(member.name.copy()) }
             return JetCLIEntryFound.Refused{plan: jet_cli_fail("E2104", "`jet {command}` is ambiguous — {names.len()} workspace members can run", "this workspace declares multiple runnable members: {names.join(", ")}", "pick one with `jet {command} -p <member>`, or run its file directly", color, JET_DRIVER_EXIT_USAGE)}
         }
     }
     if jet_cli_find_package_root(root, color) == {
         .Root(package_root) -> {
-            return jet_cli_find_command_entry(package_root, command, use_override, color, notices)
+            return jet_cli_find_command_entry(package_root, command, use_override, color, ^notices)
         }
         .Refused(plan) -> return JetCLIEntryFound.Refused{plan: plan}
         .Absent -> {}
@@ -1363,12 +1458,13 @@ jet_cli_resolve_bare_entry: fn(command: String, cwd: String, member_flag: String
 
 // `jet check` of a workspace root checks code instead of picking an entry:
 // the entries, in index order, of the members no other member depends on.
-// Their compiles load every other member through their dependency closures,
-// and a failing member's errors are reported inline before its E0626.
-jet_cli_workspace_check_entries: fn(dir: String, color: Bool, notices: ^[String]) -[FS, Env]> JetCLIWorkspaceCheck Never! {
-    root: cli_files.realpath(dir) ?? return JetCLIWorkspaceCheck.Absent
+// One compile checks them all and loads every other member through their
+// dependency closures; a failing member's errors are reported inline before
+// its E0626 (Host.jet jet_cli_check_workspace).
+jet_cli_workspace_check_entries: fn(dir: String, color: Bool, notices: ^[String]) -[FS, Env]> JetCLIWorkspaceCheck {
+    root: cli_files.realpath(dir) !! return JetCLIWorkspaceCheck.Absent
     source: jet_cli_workspace_source(root, color)
-    if source == .Failed(plan) -> return JetCLIWorkspaceCheck.Refused{plan: plan}
+    if source == .Failed(plan) { return JetCLIWorkspaceCheck.Refused{plan: plan} }
     ^index_path: ""
     if source == {
         .Index(path) -> index_path = path
@@ -1382,26 +1478,26 @@ jet_cli_workspace_check_entries: fn(dir: String, color: Bool, notices: ^[String]
     ^directories: [String]{}
     loop member in members {
         member_root: jet_cli_entry_join(root, member.path)
-        directories.push(cli_files.realpath(member_root) ?? member_root)
+        directories.push(cli_files.realpath(member_root) !! member_root)
     }
     ^depended: [String]{}
     loop directory in directories {
-        manifest_path: jet_cli_checked_file(directory, JET_CLI_PACKAGE_FILE) ?? next
-        manifest: pkg_manifest_parse(manifest_path, cli_files.read(manifest_path) ?? "") ?? next
+        manifest_path: jet_cli_checked_file(directory, JET_CLI_PACKAGE_FILE) ?? skip
+        manifest: pkg_manifest_parse(manifest_path, cli_files.read(manifest_path) !! "") !! skip
         loop name in manifest.dependencies.keys() {
             if manifest.dependencies[name] == .Path(path) {
-                target: cli_files.realpath(jet_cli_entry_join(directory, path)) ?? next
-                if target != directory && !depended.contains(target) -> depended.push(target)
+                target: cli_files.realpath(jet_cli_entry_join(directory, path)) !! skip
+                if target != directory && !depended.contains(target) { depended.push(target) }
             }
         }
     }
     ^entries: [String]{}
     ^found: false
     loop directory in directories {
-        if depended.contains(directory) -> next
-        if jet_cli_find_project_entry_at(directory, "check", color, notices, true, first_source: true) == {
+        if depended.contains(directory) { skip }
+        if jet_cli_find_project_entry_at(directory, "check", color, ^notices, true, first_source: true) == {
             .Entry(entry) -> {
-                if !cli_files.is_file(entry.path) -> next
+                if !cli_files.is_file(entry.path) { skip }
                 found = true
                 entries.push(entry.path.copy())
             }
@@ -1410,17 +1506,17 @@ jet_cli_workspace_check_entries: fn(dir: String, color: Bool, notices: ^[String]
         }
     }
     loop directory in directories {
-        if !depended.contains(directory) -> next
-        if jet_cli_find_project_entry_at(directory, "check", color, notices, false, first_source: !found) == {
+        if !depended.contains(directory) { skip }
+        if jet_cli_find_project_entry_at(directory, "check", color, ^notices, false, first_source: !found) == {
             .Entry(entry) -> {
-                if !cli_files.is_file(entry.path) -> next
+                if !cli_files.is_file(entry.path) { skip }
                 found = true
             }
             .Refused(plan) -> return JetCLIWorkspaceCheck.Refused{plan: plan}
             .Absent -> {}
         }
     }
-    if !found -> return JetCLIWorkspaceCheck.Absent
+    if !found { return JetCLIWorkspaceCheck.Absent }
     JetCLIWorkspaceCheck.Members{entries: entries}
 }
 
@@ -1436,8 +1532,8 @@ JetCLIWorkspaceTest: enum {
     Refused(plan: JetCLIPlan),
 }
 
-jet_cli_workspace_fan_out_members: fn(dir: String, command: String, argv: [String], use_override: Bool, color: Bool, notices: ^[String]) -[FS, Env]> JetCLIWorkspaceTest Never! {
-    root: cli_files.realpath(dir) ?? return JetCLIWorkspaceTest.Absent
+jet_cli_workspace_fan_out_members: fn(dir: String, command: String, argv: [String], use_override: Bool, color: Bool, notices: ^[String]) -[FS, Env]> JetCLIWorkspaceTest {
+    root: cli_files.realpath(dir) !! return JetCLIWorkspaceTest.Absent
     ^index_path: ""
     if jet_cli_workspace_source(root, color) == {
         .Index(path) -> index_path = path
@@ -1449,28 +1545,28 @@ jet_cli_workspace_fan_out_members: fn(dir: String, command: String, argv: [Strin
         .Members(found) -> members = found
     }
     ^runnable: [JetCLIWorkspaceMember]{}
-    if jet_cli_workspace_runnable(root, members, command, use_override, color, notices) == {
+    if jet_cli_workspace_runnable(root, members, command, use_override, color, ^notices) == {
         .Refused(refusal) -> return JetCLIWorkspaceTest.Refused{plan: refusal}
         .Found(scanned) -> runnable = scanned.members
     }
     ^picks: [Int]{}
     ^picked: false
     loop (index, item) in argv {
-        if item == "--" -> break
+        if item == "--" { break }
         ^refusal: JetCLIPlan?{None}
         if {
             item.starts_with("-p=") -> {
-                refusal = jet_cli_workspace_pick(runnable, item.slice(3..<item.len()), command, color, picks)
+                refusal = jet_cli_workspace_pick(runnable, item.slice(3..<item.len()), command, color, ^picks)
             }
             item == "-p" && index + 1 < argv.len() -> {
-                refusal = jet_cli_workspace_pick(runnable, argv[index + 1], command, color, picks)
+                refusal = jet_cli_workspace_pick(runnable, argv[index + 1], command, color, ^picks)
             }
-            else -> next
+            else -> skip
         }
-        if refusal == .Val(plan) -> return JetCLIWorkspaceTest.Refused{plan: plan}
+        if refusal == .Val(plan) { return JetCLIWorkspaceTest.Refused{plan: plan} }
         picked = true
     }
-    if !picked && runnable.len() < 2 -> return JetCLIWorkspaceTest.Absent
+    if !picked && runnable.len() < 2 { return JetCLIWorkspaceTest.Absent }
     ^names: [String]{}
     ^directories: [String]{}
     ^at: 0
@@ -1486,33 +1582,33 @@ jet_cli_workspace_fan_out_members: fn(dir: String, command: String, argv: [Strin
 
 // Adds the index of the member of `runnable` named `want` to `picks`, once;
 // the refusal, naming the members that can run `jet <command>`, when none is.
-jet_cli_workspace_pick: fn(runnable: [JetCLIWorkspaceMember], want: String, command: String, color: Bool, picks: ^[Int]) -> JetCLIPlan? Never! {
+jet_cli_workspace_pick: fn(runnable: [JetCLIWorkspaceMember], want: String, command: String, color: Bool, picks: ^[Int]) -> JetCLIPlan? {
     loop (at, candidate) in runnable {
         if candidate.name == want {
-            if !picks.contains(at) -> picks.push(at)
+            if !picks.contains(at) { picks.push(at) }
             return None
         }
     }
     ^hint: "pick one of:"
     loop (at, member) in runnable {
-        hint = if at == 0 -> "{hint} {member.name}" else -> "{hint}, {member.name}"
+        hint = if at == 0 { "{hint} {member.name}" } else { "{hint}, {member.name}" }
     }
     Val(jet_cli_fail("E2104", "no workspace member named `{want}` can run `jet {command}`", jet_cli_why("E2104"), hint, color, JET_DRIVER_EXIT_USAGE))
 }
 
 // `missing_bare_entry`: no file and no project (E2104). `jet dev` names what
 // it lacks: a file to watch.
-jet_cli_missing_bare_entry: fn(command: String, _cwd: String, color: Bool) -[FS, Env]> JetCLIPlan Never! {
+jet_cli_missing_bare_entry: fn(command: String, _cwd: String, color: Bool) -[FS, Env]> JetCLIPlan {
     missing: "no file given and no `package.jet` found in this directory or above"
-    what: if command == "dev" -> "`jet dev` needs a file to watch: {missing}" else -> missing
+    what: if command == "dev" { "`jet dev` needs a file to watch: {missing}" } else { missing }
     jet_cli_fail("E2104", what, jet_cli_why("E2104"), "run `jet {command} <file.jet>` or cd into a project", color, JET_DRIVER_EXIT_USAGE)
 }
 
 // `resolve_command_target` for a directory `raw`: the shared bare rule when it
 // yields a real file, else `resolve_source_path`'s project entry.
-jet_cli_resolve_directory_target: fn(command: String, raw: String, member_flag: String?, use_override: Bool, color: Bool) -[FS, Env]> JetCLITarget Never! {
+jet_cli_resolve_directory_target: fn(command: String, raw: String, member_flag: String?, use_override: Bool, color: Bool) -[FS, Env]> JetCLITarget {
     ^notices: [String]{}
-    resolved: jet_cli_resolve_bare_entry(command, raw, member_flag, use_override, color, notices)
+    resolved: jet_cli_resolve_bare_entry(command, raw, member_flag, use_override, color, ^notices)
     if resolved == {
         .Entry(entry) -> {
             if cli_files.is_file(entry.path) {
@@ -1529,11 +1625,11 @@ jet_cli_resolve_directory_target: fn(command: String, raw: String, member_flag: 
 // entry. A missing entry beside a package is read, and so reported, by the
 // caller; no package at all is E2105. `notices` are the stderr notices written
 // so far.
-jet_cli_resolve_source_path: fn(command: String, raw: String, color: Bool, notices: [String]) -[FS, Env]> JetCLITarget Never! {
+jet_cli_resolve_source_path: fn(command: String, raw: String, color: Bool, notices: [String]) -[FS, Env]> JetCLITarget {
     ^written: notices
-    root: cli_files.realpath(raw) ?? raw
+    root: cli_files.realpath(raw) !! raw.copy()
     ^entry: ""
-    found_entry: jet_cli_find_project_entry(root, command, color, written)
+    found_entry: jet_cli_find_project_entry(root, command, color, ^written)
     if found_entry == {
         .Entry(found) -> { entry = found.path }
         .Refused(plan) -> return JetCLITarget.Refused{plan: jet_cli_with_notices(written, plan)}
@@ -1548,13 +1644,13 @@ jet_cli_resolve_source_path: fn(command: String, raw: String, color: Bool, notic
 }
 
 // The notices resolution wrote, ahead of the report that stopped it.
-jet_cli_with_notices: fn(notices: [String], plan: ^^JetCLIPlan) -> JetCLIPlan Never! {
-    if notices.len() == 0 -> return plan
+jet_cli_with_notices: fn(notices: [String], plan: ^^JetCLIPlan) -> JetCLIPlan {
+    if notices.len() == 0 { return plan }
     if plan == {
         .Done(output) -> return jet_cli_done(output.stdout, "{notices.join("")}{output.stderr}", output.exit_code)
         .Refused(report, color, exit_code, notice) -> return JetCLIPlan.Refused{report: report.move(), color: color, exit_code: exit_code, notice: "{notices.join("")}{notice}"}
         .Diagnostics(file, source, report, color, notice) -> return JetCLIPlan.Diagnostics{file: file.move(), source: source.move(), report: report.move(), color: color, notice: "{notices.join("")}{notice}"}
-        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_, _, _, _, _, _) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .ForeignBind(_, _, _) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Cache(_, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditCopies(_, _, _, _, _) | .AuditForeign(_, _, _, _, _) | .CompilerService(_) | .Repl(_, _, _, _) | .LSP | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _) | .Budget(_, _, _, _) | .AuditWrites(_, _, _, _, _) -> {}
+        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .ForeignBind(_, _, _) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .CompilerService(_) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {}
     }
     plan
 }
@@ -1562,10 +1658,12 @@ jet_cli_with_notices: fn(notices: [String], plan: ^^JetCLIPlan) -> JetCLIPlan Ne
 // `package_is_library_only`: a project check of a library package runs in Check
 // mode and never demands `run: fn`. A package is a library when every declared
 // output is a Library, or when it declares none and no member file defines a
-// top-level `run: fn`. A clean compile already parsed every member, so its load
-// facts answer that; a compile with errors may have stopped before some member,
-// so the members are parsed here.
-jet_cli_package_is_library_only: fn(entry: String, compiled: JetDriverCompileResult) -[FS, Env]> Bool Never! {
+// top-level `run: fn`. A clean compile already parsed every member, so its
+// load facts (`run_members`: how many paths JetDriverCompileResult's or a
+// workspace root's JetDriverRootReport run_member_paths lists) answer that;
+// a compile with errors (`run_members` None) may have stopped before some
+// member, so the members are parsed here.
+jet_cli_package_is_library_only: fn(entry: String, run_members: Int?) -[FS, Env]> Bool {
     folder: jet_cli_parent(entry) ?? "."
     ^root: ""
     if jet_cli_find_package_root(folder, false) == {
@@ -1575,27 +1673,25 @@ jet_cli_package_is_library_only: fn(entry: String, compiled: JetDriverCompileRes
     facts: jet_cli_root_manifest(root) ?? return false
     if facts.outputs.len() > 0 {
         loop output in facts.outputs {
-            if output.kind != "Library" -> return false
+            if output.kind != "Library" { return false }
         }
         return true
     }
-    if jet_cli_errors(compiled.diagnostics).len() == 0 {
-        return compiled.run_member_paths.len() == 0
-    }
+    if run_members == .Val(count) { return count == 0 }
     jet_cli_package_run_member(root) == .None
 }
 
-jet_cli_entry_lacks_callable: fn(source: String, callable: String) -> Bool Never! {
+jet_cli_entry_lacks_callable: fn(source: String, callable: String) -> Bool {
     block: jet_driver_inline_package(source)
-    if block.error != None -> return false
-    program: jet_cli_parsed_program(jet_driver_mask_inline_package(source, block)) ?? return false
-    jet_cli_function_count(program, callable) == 0
+    if block.error != None { return false }
+    parsed: jet_cli_parsed_program(jet_driver_mask_inline_package(source, block)) ?? return false
+    jet_cli_function_count(parsed.names, parsed.program, callable) == 0
 }
 
 // The callable a project check of `file` starts at: the one a selected
 // `outputs:` entry `file.callable` names when it resolves to `file`, else
 // `run`.
-jet_cli_project_entry_callable: fn(file: String) -[FS, Env]> String Never! {
+jet_cli_project_entry_callable: fn(file: String) -[FS, Env]> String {
     folder: jet_cli_parent(file) ?? "."
     ^root: ""
     if jet_cli_find_package_root(folder, false) == {
@@ -1604,8 +1700,8 @@ jet_cli_project_entry_callable: fn(file: String) -[FS, Env]> String Never! {
     }
     facts: jet_cli_root_manifest(root) ?? return "run"
     ^notices: [String]{}
-    if jet_cli_resolve_run_entry(root, Val(facts), notices) == .Found(entry) {
-        if entry.path == file -> return entry.callable ?? "run"
+    if jet_cli_resolve_run_entry(root, Val(facts), ^notices) == .Found(entry) {
+        if entry.path == file { return entry.callable ?? "run" }
     }
     "run"
 }
@@ -1615,31 +1711,31 @@ jet_cli_project_entry_callable: fn(file: String) -[FS, Env]> String Never! {
 // E2393 at the import. The file's own bytes decide first: only a file that
 // imports `project.<module>` walks its ancestors for an owning context, so
 // checking any other file reads exactly the sources `jet run` of it reads.
-jet_cli_missing_project_context: fn(file: String, source: String) -[FS, Env]> Diagnostic? Never! {
+jet_cli_missing_project_context: fn(file: String, source: String) -[FS, Env]> Diagnostic? {
     block: jet_driver_inline_package(source)
-    if block.found || block.error != None -> return None
+    if block.found || block.error != None { return None }
     masked: jet_driver_mask_inline_package(source, block)
     lexed: lex(masked.bytes())
-    if lexed.diagnostics.len() > 0 -> return None
+    if lexed.diagnostics.len() > 0 { return None }
     ^span: Span?{None}
-    if jet_cli_parsed_program(masked) == .Val(program) {
-        loop declaration in program.imports {
+    if jet_cli_parsed_program(masked) == .Val(parsed) {
+        loop declaration in parsed.program.imports {
             if declaration.kind == {
                 .Module(name, import_span) -> {
-                    if name.starts_with("project.") -> span = Val(import_span)
+                    if ast_name_text(parsed.names, name).starts_with("project.") { span = Val(import_span) }
                 }
                 .Unqualified(module_alias, _, _, _, import_span) -> {
-                    if module_alias.starts_with("project.") -> span = Val(import_span)
+                    if ast_name_text(parsed.names, module_alias).starts_with("project.") { span = Val(import_span) }
                 }
                 .File(_, _) -> {}
             }
-            if span != None -> break
+            if span != None { break }
         }
     }
     if span == .None {
         tokens: lexed.tokens
         loop index in 0..<tokens.len() {
-            if index + 3 >= tokens.len() -> break
+            if index + 3 >= tokens.len() { break }
             if tokens[index].kind == TOKEN_KW_USE && tokens[index + 1].kind == TOKEN_IDENT && token_decoded(lexed.tables, tokens[index + 1]) == "project" && tokens[index + 2].kind == TOKEN_DOT && tokens[index + 3].kind == TOKEN_IDENT {
                 span = Val(Span{start: tokens[index + 1].span.start, end: tokens[index + 3].span.end})
                 break
@@ -1652,7 +1748,7 @@ jet_cli_missing_project_context: fn(file: String, source: String) -[FS, Env]> Di
         .Root(_) -> return None
         .Absent | .Refused(_) -> {}
     }
-    ^dir: cli_files.realpath(parent) ?? parent
+    ^dir: cli_files.realpath(parent) !! parent
     loop {
         if jet_cli_workspace_source(dir, false) == {
             .Index(_) | .Authority(_) -> return None

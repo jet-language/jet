@@ -1,0 +1,125 @@
+// The hand arm of the uuid grammar pair (Tools/Perf/GrammarPair.jet): the
+// hand-written UUID reader core.crypto.uuid had before its Identifier
+// grammar, run N times over the pair's corpus, one UUID per corpus line. It
+// checks the length and the four dashes, then decodes the 32 hex digits
+// into 16 bytes. Grammar/main.jet reads the same lines through the
+// Identifier grammar of Core/Crypto/Syntax/UUID.jet into the same bytes, and
+// both print the same digest.
+use {
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: core.crypto.uuid `parse_uuid` before its UUID grammar.
+parse_uuid: fn(text: String) -> [U8]? {
+    raw: text.bytes()
+    if raw.len() != 36 { return None }
+    if raw[8] != (U8{45}) || raw[13] != (U8{45}) || raw[18] != (U8{45}) || raw[23] != (U8{45}) {
+        return None
+    }
+    ^digits: [U8]{}
+    loop i in 0..<raw.len() {
+        if raw[i] != (U8{45}) { digits.push(raw[i]) }
+    }
+    if digits.len() != 32 { return None }
+    ^out: [U8]{}
+    loop i in 0..<16 {
+        hi: hex_value(digits[i * 2]) ?? return None
+        lo: hex_value(digits[i * 2 + 1]) ?? return None
+        out.push(wrapping(U8{((hi << 4)) | lo}))
+    }
+    Val(out.copy())
+}
+
+// copy: core.crypto.uuid `hex_value`.
+hex_value: fn(b: U8) -> Int? {
+    n: Int{b}
+    if n >= 48 && n <= 57 { return Val(n - 48) }
+    if n >= 65 && n <= 70 { return Val(n - 55) }
+    if n >= 97 && n <= 102 { return Val(n - 87) }
+    None
+}
+
+// copy: core.crypto.uuid `format_uuid` and `hex_digit`.
+format_uuid: fn(bytes: [U8]) -> String? {
+    if bytes.len() != 16 { return None }
+    ^out: [U8]{}
+    loop i in 0..<16 {
+        if i == 4 || i == 6 || i == 8 || i == 10 { out.push(U8{45}) }
+        value: Int{bytes[i]}
+        out.push(hex_digit(value >> 4))
+        out.push(hex_digit((value) & 15))
+    }
+    Val(String.from_bytes(out) !! panic("format_uuid: Core-built text is not UTF-8: {err:Debug}"))
+}
+
+hex_digit: fn(n: Int) -> U8 {
+    if n < 10 { return U8{48 + n} }
+    U8{87 + n}
+}
+
+corpus_lines: fn(text: String) -> [String] {
+    ^lines: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [[U8]?] {
+    ^out: [[U8]?]{}
+    loop line in lines { out.push(parse_uuid(line)) }
+    out
+}
+
+// The bytes of the UUIDs read: each pass sums them, so none is dead work.
+byte_sum: fn(rows: [[U8]?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        bytes: row.copy() ?? skip
+        loop b in bytes { sum += Int{b} }
+    }
+    sum
+}
+
+// A polynomial hash of one text's bytes, folded into `hash`, with a
+// separator so that adjacent texts cannot trade bytes.
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [[U8]?]) -> String {
+    ^problems: 0
+    ^hash: 7
+    loop row in rows {
+        if row == {
+            .Val(bytes) -> { hash = mix(hash, format_uuid(bytes) ?? "unformatted") }
+            .None -> {
+                problems += 1
+                hash = mix(hash, "refused")
+            }
+        }
+    }
+    "uuids {rows.len()} refused {problems} sum {byte_sum(rows)} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(text)
+    first: read_all(lines)
+    per_pass: byte_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += byte_sum(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

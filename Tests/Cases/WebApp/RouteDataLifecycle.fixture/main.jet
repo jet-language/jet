@@ -33,25 +33,25 @@ BoardView: struct {
 }
 
 // A task's title; it reads the tasks table.
-task_title: fn(id: String) -[DB.Read]> String TaskError! {
+task_title: fn(id: String) -[DB.Read, State]> String TaskError! {
     ^store: STORE.guard_edit()
     store.value.title_runs += 1
     scope: store.value.tasks ?? return Err(TaskError.Unopened)
-    rows: scope.query(SQL{"SELECT title FROM tasks WHERE id = {id}"}) ?? return Err(TaskError.Read)
-    if rows.len() == 0 -> return "none"
-    db.row_text(rows[0], "title") ?? "?"
+    rows: scope.query(SQL{SELECT title FROM tasks WHERE id = {id}}) !! return Err(TaskError.Read)
+    if rows.len() == 0 { return "none" }
+    db.row_text(rows[0], "title") !! "?"
 }
 
 // How many tasks there are; it reads the tasks table too.
-task_count: fn() -[DB.Read]> Int TaskError! {
+task_count: fn() -[DB.Read, State]> Int TaskError! {
     ^store: STORE.guard_edit()
     store.value.count_runs += 1
     scope: store.value.tasks ?? return Err(TaskError.Unopened)
-    rows: scope.query(SQL{"SELECT id FROM tasks"}) ?? return Err(TaskError.Read)
+    rows: scope.query(SQL{SELECT id FROM tasks}) !! return Err(TaskError.Read)
     rows.len()
 }
 
-shown: fn(state: Loadable<String, TaskError>) -> String Never! {
+shown: fn(state: Loadable<String, TaskError>) -> String {
     if state == {
         .Loaded(text) -> text.copy()
         .Failed(_) -> "failed"
@@ -59,7 +59,7 @@ shown: fn(state: Loadable<String, TaskError>) -> String Never! {
     }
 }
 
-counted: fn(state: Loadable<Int, TaskError>) -> String Never! {
+counted: fn(state: Loadable<Int, TaskError>) -> String {
     if state == {
         .Loaded(count) -> "{count}"
         .Failed(_) -> "failed"
@@ -67,39 +67,39 @@ counted: fn(state: Loadable<Int, TaskError>) -> String Never! {
     }
 }
 
-shows: fn(page: String) -> String Never! {
+shows: fn(page: String) -> String {
     ^store: STORE.guard_edit()
     store.value.page = page.copy()
     page.copy()
 }
 
-task_screen: fn(view: TaskView) -> String Never! {
+task_screen: fn(view: TaskView) -> String {
     title: app.live(task_title, view.id.copy())
     count: app.live(task_count)
     shows("{shown(app.state(title))} of {counted(app.state(count))}")
 }
 
-board_screen: fn(view: BoardView) -> String Never! {
+board_screen: fn(view: BoardView) -> String {
     count: app.live(task_count)
     shows("{view.name}: {counted(app.state(count))} tasks")
 }
 
-graph: fn() -> app.App Never! {
+graph: fn() -> app.App {
     app.new("Tasks").screen("/tasks/:id", task_screen).screen("/boards/:name", board_screen)
 }
 
 // The page shown, the query runs and the bindings the registry holds.
-after: fn(step: String) -> String Never! {
+after: fn(step: String) -> String {
     store: STORE.guard_read()
     stats: app.live_stats()
-    queries: stats.split("queries=").to_list()[1].split(",").to_list()[0]
-    invalidations: stats.split("invalidations=").to_list()[1].split(",").to_list()[0]
+    queries: stats.split("queries=").to_list()[1].split(",").to_list()[0].copy()
+    invalidations: stats.split("invalidations=").to_list()[1].split(",").to_list()[0].copy()
     "{step}: {store.value.page} | title runs={store.value.title_runs} count runs={store.value.count_runs} | queries={queries} invalidations={invalidations}"
 }
 
 add_task: fn(scope: db.DBScope, id: String, title: String) {
     owner: "alice"
-    _: scope.execute(SQL{"INSERT INTO tasks (owner, id, title) VALUES ({owner}, {id}, {title})"}) ?? panic("insert task")
+    _: scope.execute(SQL{INSERT INTO tasks (owner, id, title) VALUES ({owner}, {id}, {title})}) !! panic("insert task")
 }
 
 remember: fn(tasks: db.DBScope) {
@@ -109,12 +109,12 @@ remember: fn(tasks: db.DBScope) {
 
 run: fn() {
     conn: db.open_memory()
-    task_policy: db.policy("tasks", "owner == user") ?? panic("tasks policy")
-    note_policy: db.policy("notes", "owner == user") ?? panic("notes policy")
+    task_policy: db.policy("tasks", "owner == user") !! panic("tasks policy")
+    note_policy: db.policy("notes", "owner == user") !! panic("notes policy")
     tasks: conn.with_policy(task_policy, "alice")
     notes: conn.with_policy(note_policy, "alice")
-    _: db.migrate(tasks, "tasks-v1", [db.SQL]{SQL{"CREATE TABLE tasks (owner TEXT, id TEXT, title TEXT)"}}) ?? panic("migrate tasks")
-    _: db.migrate(notes, "notes-v1", [db.SQL]{SQL{"CREATE TABLE notes (owner TEXT, body TEXT)"}}) ?? panic("migrate notes")
+    _: db.migrate(tasks, "tasks-v1", [db.SQL]{SQL{CREATE TABLE tasks (owner TEXT, id TEXT, title TEXT)}}) !! panic("migrate tasks")
+    _: db.migrate(notes, "notes-v1", [db.SQL]{SQL{CREATE TABLE notes (owner TEXT, body TEXT)}}) !! panic("migrate notes")
     add_task(tasks, "7", "seven")
     add_task(tasks, "8", "eight")
     remember(tasks)
@@ -137,7 +137,7 @@ run: fn() {
     // A write outside the screen's read set leaves its data current.
     owner: "alice"
     body: "hello"
-    _: notes.execute(SQL{"INSERT INTO notes (owner, body) VALUES ({owner}, {body})"}) ?? panic("insert note")
+    _: notes.execute(SQL{INSERT INTO notes (owner, body) VALUES ({owner}, {body})}) !! panic("insert note")
     app.go(TaskView{id: "8"})
     print(after("after a note insert"))
 
@@ -145,7 +145,7 @@ run: fn() {
     // refetches it.
     renamed: "eight!"
     id: "8"
-    _: tasks.execute(SQL{"UPDATE tasks SET title = {renamed} WHERE id = {id}"}) ?? panic("update task")
+    _: tasks.execute(SQL{UPDATE tasks SET title = {renamed} WHERE id = {id}}) !! panic("update task")
     app.go(TaskView{id: "8"})
     print(after("after a task update"))
 

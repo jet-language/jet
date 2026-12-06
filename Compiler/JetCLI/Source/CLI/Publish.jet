@@ -9,8 +9,10 @@ use {
     publish_files: core.files
     publish_process: core.process
     publish_sys: core.sys
-    jet_driver.[JetDriverCompileMode, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, jet_driver_present_diagnostics]
-    jet_foundation.[Diagnostic, PublicAPIItem, diagnostic_from_registry, diagnostic_render_all]
+    publish_time: core.time
+    jet_environment_names.[ENV_JET_REGISTRY_ID_TOKEN]
+    jet_driver.[JetDriverCompileMode, JetDriverDocModule, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, jet_driver_present_diagnostics]
+    jet_foundation.[Interner, InternerDelta, interner, Diagnostic, PublicAPIItem, diagnostic_from_registry, diagnostic_render_all]
     jet_pkg_model.[
         pkg_api_snapshot_render,
         pkg_diagnostic_from_row,
@@ -26,19 +28,24 @@ use {
         PublicationIndexEntry,
         PublicationPublishCheckout,
         publication_api_baseline,
+        publication_api_changes,
         publication_api_snapshot_items,
         publication_artifact_path,
         publication_assess_name,
+        publication_bump_label,
+        publication_classify_api_change,
         publication_classify_bump,
         publication_cleanup_publish_checkout,
         publication_community_gate_error,
         publication_community_gate_status,
         publication_community_open,
         publication_core_reviewed,
-        publication_diff_public_api,
         publication_e1218,
         publication_e1234,
         publication_e2607,
+        publication_e2612,
+        publication_e2614,
+        publication_example_coverage,
         publication_ensure_index_clone,
         publication_ensure_registry_root_key,
         publication_find_entry,
@@ -61,12 +68,16 @@ use {
         publication_read_public_key,
         publication_read_registry_root_key,
         publication_refresh_registry_metadata,
+        publication_require_short_lived,
         publication_registry_artifact_hash,
-        publication_release_may_break,
+        publication_release_covers,
+        publication_required_release,
         publication_require_core_review,
         publication_sign,
+        publication_trusted_publish,
         publication_validate_published_license,
         publication_validate_takeover,
+        publication_with_examples,
         publication_write_api_snapshot,
         publication_write_index_entry,
         publication_parse_semver,
@@ -80,64 +91,64 @@ JetCLIPublishLog: struct {
     stderr: String,
     color: Bool,
 
-    out: fn(^self, line: String) Never! { self.stdout = "{self.stdout}{line}\n" }
+    out: fn(^self, line: String) { self.stdout = "{self.stdout}{line}\n" }
 
-    raw_out: fn(^self, text: String) Never! { self.stdout = "{self.stdout}{text}" }
+    raw_out: fn(^self, text: String) { self.stdout = "{self.stdout}{text}" }
 
-    err: fn(^self, text: String) Never! { self.stderr = "{self.stderr}{text}" }
+    err: fn(^self, text: String) { self.stderr = "{self.stderr}{text}" }
 
-    render: fn(^self, diagnostic: Diagnostic) Never! {
+    render: fn(^self, diagnostic: Diagnostic) {
         self.stderr = "{self.stderr}{diagnostic_render_all("package.jet", "", [Diagnostic]{diagnostic}, self.color)}"
     }
 
     // `cli_error!(code, what)`: the code's shared Why and Fix.
-    error: fn(^self, code: String, what: String) Never! {
+    error: fn(^self, code: String, what: String) {
         shared: jet_cli_diagnostic_copy(code)
         self.stderr = "{self.stderr}{jet_cli_report_output("", code, what, shared.why, shared.fix, self.color, JET_DRIVER_EXIT_USER_ERROR).stderr}"
     }
 
-    finish: fn(self, exit_code: Int) -> JetDriverVerbOutput Never! {
-        JetDriverVerbOutput{stdout: self.stdout, stderr: self.stderr, exit_code: exit_code}
+    finish: fn(self, exit_code: Int) -> JetDriverVerbOutput {
+        JetDriverVerbOutput{stdout: self.stdout.copy(), stderr: self.stderr.copy(), exit_code: exit_code}
     }
 }
 
-jet_cli_publish_plan: fn(jet_argv: [String], color: Bool, quiet: Bool) -> JetCLIPlan Never! {
-    if jet_cli_has(jet_argv, "--to") -> return jet_cli_not_ported("registry publish --to", color)
+jet_cli_publish_plan: fn(jet_argv: [String], color: Bool, quiet: Bool) -> JetCLIPlan {
+    if jet_cli_has(jet_argv, "--to") { return jet_cli_not_ported("registry publish --to", color) }
     JetCLIPlan.Publish{force: jet_argv.contains("--force"), no_sign: jet_argv.contains("--no-sign"), quiet: quiet, color: color}
 }
 
 // `jet registry yank <version> [--message <reason>]`; a missing version is E2606.
-jet_cli_yank_plan: fn(jet_argv: [String], color: Bool) -> JetCLIPlan Never! {
+jet_cli_yank_plan: fn(jet_argv: [String], color: Bool) -> JetCLIPlan {
     ^words: [String]{}
     ^skip_next: false
     loop argument in jet_argv {
         if skip_next {
             skip_next = false
-            next
+            skip
         }
-        if argument == "--message" {
+        if argument == "--message" || jet_cli_value_flag(argument) {
             skip_next = true
-            next
+            skip
         }
-        if !argument.starts_with("-") -> words.push(argument.copy())
+        if !argument.starts_with("-") { words.push(argument.copy()) }
     }
     // words[0] is the command word `yank`.
     if words.len() < 2 || words[1] == "" {
         return JetCLIPlan.Refused{report: pkg_diagnostic_from_row("E2606", [{name: String, value: String}]{}, None), color: color, exit_code: JET_DRIVER_EXIT_USER_ERROR, notice: ""}
     }
-    JetCLIPlan.Yank{version: words[1], message: jet_cli_option_value(jet_argv, "--message"), color: color}
+    JetCLIPlan.Yank{version: words[1].copy(), message: jet_cli_option_value(jet_argv, "--message"), color: color}
 }
 
 // The package root at or above the working directory.
-jet_cli_publish_root: fn() -[FS, Env]> String? Never! {
-    jet_cli_inspect_package_root(publish_files.cwd() ?? ".")
+jet_cli_publish_root: fn() -[FS, Env]> String? {
+    jet_cli_inspect_package_root(publish_files.cwd() !! ".")
 }
 
-jet_cli_publish_no_root: fn(command: String) -> JetDriverVerbOutput Never! {
+jet_cli_publish_no_root: fn(command: String) -> JetDriverVerbOutput {
     jet_cli_plain_failure("Error: no package.jet found — run `jet registry {command}` inside a project\n", "E2104", "no package.jet found", "run `jet registry {command}` inside a project", JET_DRIVER_EXIT_USER_ERROR)
 }
 
-jet_cli_publish_missing: fn(error: IOError) -> Bool Never! {
+jet_cli_publish_missing: fn(error: IOError) -> Bool {
     if error == {
         .NotFound(_) -> true
         .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> false
@@ -146,23 +157,23 @@ jet_cli_publish_missing: fn(error: IOError) -> Bool Never! {
 
 // `git status --porcelain` lines; empty when clean, or when the root is not
 // a git work tree (or git is absent), so a non-git project is not broken.
-jet_cli_publish_dirty_files: fn(root: String) -[Env, Exec, Time.Wait]> [String] Never! {
-    status: publish_process.cmd([String]{"git", "status", "--porcelain"}).cwd(root).stdout(.Capture).stderr(.Capture).run() ?? return [String]{}
-    if !status.success -> return [String]{}
+jet_cli_publish_dirty_files: fn(root: String) -[Env, Exec, Time.Wait]> [String] {
+    status: publish_process.cmd([String]{"git", "status", "--porcelain"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return [String]{}
+    if !status.success { return [String]{} }
     ^dirty: [String]{}
     loop line in status.output.lines() {
-        if line.trim() != "" -> dirty.push(line)
+        if line.trim() != "" { dirty.push(line) }
     }
     dirty
 }
 
 // True when the registry already carries a metadata chain: a transparency
 // checkpoint, or a non-empty (or non-directory) `metadata`.
-jet_cli_publish_has_metadata_chain: fn(repo: String) -[FS]> Bool Never! {
+jet_cli_publish_has_metadata_chain: fn(repo: String) -[FS]> Bool {
     checkpoint: publish_files.join(publish_files.join(repo, "transparency"), "checkpoint")
     if {
         publish_files.stat(checkpoint) == .Err(error) -> {
-            if !jet_cli_publish_missing(error) -> return true
+            if !jet_cli_publish_missing(error) { return true }
         }
         else -> { return true }
     }
@@ -173,56 +184,56 @@ jet_cli_publish_has_metadata_chain: fn(repo: String) -[FS]> Bool Never! {
             return !jet_cli_publish_missing(error)
         }
     }
-    if info.is_symlink || !info.is_dir -> return true
-    entries: publish_files.list_dir(metadata) ?? return true
+    if info.is_symlink || !info.is_dir { return true }
+    entries: publish_files.list_dir(metadata) !! return true
     entries.len() > 0
 }
 
 // The source hash and plan fingerprint for the index entry: the lock's root
 // entry when it records a fingerprint, else the registry artifact hash.
-jet_cli_publish_hashes: fn(root: String, name: String) -[FS, Env]> {content_hash: String, fingerprint: String} Never! {
+jet_cli_publish_hashes: fn(root: String, name: String) -[FS, Env]> {content_hash: String, fingerprint: String} {
     if pkg_lock_load(root) == .Val(lock) {
         loop package in lock.packages {
             is_root: if package.source == {
                 .Root -> true
                 .Path(_) | .Git(_, _) | .Nix(_, _) | .Cran(_, _, _, _, _) | .LuaRocks(_, _, _, _, _) | .Registry(_, _, _, _, _, _, _, _) | .Foreign(_, _, _) -> false
             }
-            if package.name != name && !is_root -> next
-            if package.fingerprint == "" -> break
+            if package.name != name && !is_root { skip }
+            if package.fingerprint == "" { break }
             recorded: package.content_hash ?? ""
-            content_hash: if recorded != "" -> recorded else -> publication_registry_artifact_hash(root) ?? foundation_tree_hash(root)
+            content_hash: if recorded != "" { recorded } else { publication_registry_artifact_hash(root) !! foundation_tree_hash(root) }
             return {content_hash: content_hash, fingerprint: package.fingerprint}
         }
     }
-    content_hash: publication_registry_artifact_hash(root) ?? foundation_tree_hash(root)
+    content_hash: publication_registry_artifact_hash(root) !! foundation_tree_hash(root)
     {content_hash: content_hash, fingerprint: pkg_lock_compute_fingerprint(content_hash, [String]{}, "")}
 }
 
 // Runs this `jet` with `args` in `root`; None when it could not start.
-jet_cli_publish_self: fn(root: String, args: [String]) -[Env, Exec, Time.Wait]> {success: Bool, code: Int, stdout: String, stderr: String}? Never! {
+jet_cli_publish_self: fn(root: String, args: [String]) -[Env, Exec, Time.Wait]> {success: Bool, code: Int, stdout: String, stderr: String}? {
     ^argv: [String]{publish_sys.executable()}
-    loop arg in args -> argv.push(arg.copy())
-    ran: publish_process.cmd(argv).cwd(root).stdout(.Capture).stderr(.Capture).run() ?? return None
+    loop arg in args { argv.push(arg.copy()) }
+    ran: publish_process.cmd(argv).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return None
     Val({success: ran.success, code: ran.code, stdout: ran.output, stderr: ran.errors})
 }
 
 // The removal failure of a checkout, reported before the primary failure.
 jet_cli_publish_drop_checkout: fn(log: ^JetCLIPublishLog, checkout: PublicationPublishCheckout) -[FS]> {
     if publication_cleanup_publish_checkout(checkout) == .Err(error) {
-        log.error("E2105", "couldn't remove registry checkout `{checkout.path}`: {error}")
+        log.error("E2105", "couldn't remove registry checkout `{checkout.path}`: {error:Debug}")
     }
 }
 
-jet_cli_publish_checkout_failed: fn(log: JetCLIPublishLog, checkout: PublicationPublishCheckout, diagnostic: Diagnostic) -[FS]> JetDriverVerbOutput Never! {
+jet_cli_publish_checkout_failed: fn(log: JetCLIPublishLog, checkout: PublicationPublishCheckout, diagnostic: Diagnostic) -[FS]> JetDriverVerbOutput {
     ^failed: log
-    jet_cli_publish_drop_checkout(failed, checkout)
+    jet_cli_publish_drop_checkout(^failed, checkout)
     failed.render(diagnostic)
     failed.finish(JET_DRIVER_EXIT_USER_ERROR)
 }
 
-jet_cli_publish_checkout_error: fn(log: JetCLIPublishLog, checkout: PublicationPublishCheckout, code: String, what: String) -[FS]> JetDriverVerbOutput Never! {
+jet_cli_publish_checkout_error: fn(log: JetCLIPublishLog, checkout: PublicationPublishCheckout, code: String, what: String) -[FS]> JetDriverVerbOutput {
     ^failed: log
-    jet_cli_publish_drop_checkout(failed, checkout)
+    jet_cli_publish_drop_checkout(^failed, checkout)
     failed.error(code, what)
     failed.finish(JET_DRIVER_EXIT_USER_ERROR)
 }
@@ -248,21 +259,48 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
     dirty: jet_cli_publish_dirty_files(root)
     if dirty.len() > 0 {
         if !force {
-            log.render(pkg_diagnostic_from_row("E2605", [{name: String, value: String}]{{name: "name", value: name}, {name: "version", value: version}}, None))
+            log.render(pkg_diagnostic_from_row("E2605", [{name: String, value: String}]{{name: "name", value: name.copy()}, {name: "version", value: version.copy()}}, None))
             log.err("\n  Uncommitted changes ({dirty.len()}):\n")
             loop (index, line) in dirty {
-                if index >= 10 -> break
+                if index >= 10 { break }
                 log.err("    {line}\n")
             }
-            if dirty.len() > 10 -> log.err("    … and {dirty.len() - 10} more\n")
+            if dirty.len() > 10 { log.err("    … and {dirty.len() - 10} more\n") }
             return log.finish(JET_DRIVER_EXIT_USER_ERROR)
         }
         log.err("Warning: working tree has {dirty.len()} uncommitted change(s) — publishing anyway (--force)\n")
         loop (index, line) in dirty {
-            if index >= 5 -> break
+            if index >= 5 { break }
             log.err("  {line}\n")
         }
-        if dirty.len() > 5 -> log.err("  … and {dirty.len() - 5} more\n")
+        if dirty.len() > 5 { log.err("  … and {dirty.len() - 5} more\n") }
+    }
+
+    // Refusing leftover `debug(...)` traces runs before registry key or
+    // network access and is never bypassed by `--force`.
+    ^entry_notices: [String]{}
+    ^entry: ""
+    if jet_cli_find_project_entry(root, "publish", color, ^entry_notices) == {
+        .Entry(found) -> entry = found.path
+        .Refused(plan) -> return jet_cli_publish_refusal(plan, color)
+        .Absent -> {}
+    }
+    if entry != "" && publish_files.is_file(entry) {
+        if jet_cli_publish_debug_trace_refusal(entry, color) == .Val(refused) {
+            log.err(refused)
+            return log.finish(JET_DRIVER_EXIT_USER_ERROR)
+        }
+    }
+
+    // Trusted publishing: an identity token in the environment must be a
+    // short-lived one (E2613), refused before any key, clone or mutation.
+    presented_token: publish_sys.get(ENV_JET_REGISTRY_ID_TOKEN) ?? ""
+    id_token: if presented_token == "" { String?{None} } else { Val(presented_token) }
+    if id_token == .Val(token) {
+        if publication_require_short_lived(name, token) == .Err(error) {
+            log.render(error.diagnostic)
+            return log.finish(JET_DRIVER_EXIT_USER_ERROR)
+        }
     }
 
     // E1292 and key creation happen before progress, cloning or mutation;
@@ -285,7 +323,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
     if publication_read_public_key(registry.name) == {
         .Val(registry_public) -> {
             if publication_ensure_registry_root_key(registry.name, registry_public) == .Err(error) {
-                log.error("E2105", "registry root-key pin failed: {error}")
+                log.error("E2105", "registry root-key pin failed: {error:Debug}")
                 return log.finish(JET_DRIVER_EXIT_USER_ERROR)
             }
         }
@@ -297,23 +335,16 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
         }
     }
 
-    if !quiet -> log.out("Publishing `{name}` v{version} ...")
-    if !quiet -> log.out("[1/3] Checking build ...")
-    ^notices: [String]{}
-    ^entry: ""
-    if jet_cli_find_project_entry(root, "publish", color, notices) == {
-        .Entry(found) -> entry = found.path
-        .Refused(plan) -> return jet_cli_publish_refusal(plan, color)
-        .Absent -> {}
-    }
+    if !quiet { log.out("Publishing `{name}` v{version} ...") }
+    if !quiet { log.out("[1/4] Checking build ...") }
     ^build_ok: false
     if {
         entry != "" && publish_files.is_file(entry) -> {
-            if jet_cli_publish_self(root, [String]{"check", entry}) == {
+            if jet_cli_publish_self(root, [String]{"check", entry.copy()}) == {
                 .Val(checked) -> {
                     if {
                         checked.success -> {
-                            if !quiet -> log.out("  Build: OK")
+                            if !quiet { log.out("  Build: OK") }
                             build_ok = true
                         }
                         force -> {
@@ -331,16 +362,50 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
             }
         }
         else -> {
-            log.err("  Build: failed — no project entry `{if entry == "" -> root else -> entry}` was found\n")
+            log.err("  Build: failed — no project entry `{if entry == "" { root } else { entry }}` was found\n")
         }
     }
 
-    // Gate step 2: the project's real test command, before any registry mutation.
-    if !quiet -> log.out("[2/3] Checking tests ...")
+    // Gate step 2: every `///` example of the package runs and passes before
+    // any registry access, and `--force` never bypasses it (E2614). Coverage
+    // is the share of public functions a passing example documents; the
+    // index records it with the gate status. The example run's report is
+    // progress on stdout, so the refusal on stderr is the diagnostic alone.
+    if !quiet { log.out("[2/4] Checking doc examples ...") }
+    public_api: jet_cli_publish_public_api(root, entry, name, color) !! JetCLIPublishAPI{rows: [PublicAPIItem]{}, documented: [String]{}, examples: 0, refusal: "The compile stopped before sema produced the package's public API\n"}
+    if public_api.refusal != "" {
+        log.error("E2104", "the public API snapshot needs a package that compiles; `jet check` must pass before publishing")
+        log.err(public_api.refusal)
+        return log.finish(JET_DRIVER_EXIT_USER_ERROR)
+    }
+    api: public_api.rows
+    coverage: publication_example_coverage(api, public_api.documented)
+    if public_api.examples > 0 {
+        if jet_cli_publish_self(root, [String]{"test", entry.copy(), "--docs"}) == {
+            .Val(ran) -> {
+                if !ran.success {
+                    log.raw_out(ran.stdout)
+                    log.raw_out(ran.stderr)
+                    log.out("  Examples: failed (`jet test --docs` exited with {ran.code})")
+                    log.render(publication_e2614(name, version))
+                    return log.finish(JET_DRIVER_EXIT_USER_ERROR)
+                }
+            }
+            .None -> {
+                log.out("  Examples: failed — couldn't start `jet test --docs`")
+                log.render(publication_e2614(name, version))
+                return log.finish(JET_DRIVER_EXIT_USER_ERROR)
+            }
+        }
+    }
+    if !quiet { log.out("  Examples: OK — {public_api.examples} passed; {coverage.covered} of {coverage.public} public functions have a passing example") }
+
+    // Gate step 3: the project's real test command, before any registry mutation.
+    if !quiet { log.out("[3/4] Checking tests ...") }
     ^tests_ok: false
     if {
         entry == "" || !publish_files.is_file(entry) -> {
-            log.err("  Tests: failed — no project entry `{if entry == "" -> root else -> entry}` was found\n")
+            log.err("  Tests: failed — no project entry `{if entry == "" { root } else { entry }}` was found\n")
         }
         jet_cli_publish_self(root, [String]{"test", entry, "--show-default"}) == .Val(tested) -> {
             if {
@@ -362,24 +427,17 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
     }
 
     if !build_ok || !tests_ok {
-        if !force -> return log.finish(JET_DRIVER_EXIT_USER_ERROR)
+        if !force { return log.finish(JET_DRIVER_EXIT_USER_ERROR) }
         log.err("Warning: pre-publish gate failed — publishing anyway (--force)\n")
         log.err("  This publish would be rejected by a registry that enforces the pre-publish gate.\n")
     }
 
-    // Gate step 3 (E1218): sema's public API rows against the snapshot the
-    // registry holds for the highest published version below this one. The
-    // registry copy is the baseline, never the local cache, so clearing
+    // Gate step 4 (E1218, E2612): sema's public API rows against the snapshot
+    // the registry holds for the highest published version below this one.
+    // The registry copy is the baseline, never the local cache, so clearing
     // `.jet/` cannot wave a breaking change through.
-    if !quiet -> log.out("[3/3] Checking public API ...")
-    public_api: jet_cli_publish_public_api(root, entry, name, color) ?? JetCLIPublishAPI{rows: [PublicAPIItem]{}, refusal: "The compile stopped before sema produced the package's public API\n"}
-    if public_api.refusal != "" {
-        log.error("E2104", "the public API snapshot needs a package that compiles; `jet check` must pass before publishing")
-        log.err(public_api.refusal)
-        return log.finish(JET_DRIVER_EXIT_USER_ERROR)
-    }
-    api: public_api.rows
-    source_repo: publication_ensure_index_clone(registry) ?? {
+    if !quiet { log.out("[4/4] Checking public API ...") }
+    source_repo: publication_ensure_index_clone(registry) !! {
         log.render(err.diagnostic)
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
@@ -396,8 +454,8 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
             return log.finish(JET_DRIVER_EXIT_USER_ERROR)
         }
     }
-    released: publication_read_entries(source_repo, name) ?? {
-        log.render(publication_e2607("registry index", "{err}"))
+    released: publication_read_entries(source_repo, name) !! {
+        log.render(publication_e2607("registry index", "{err:Debug}"))
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
     release: publication_parse_semver(version) ?? {
@@ -412,31 +470,43 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
                     return log.finish(JET_DRIVER_EXIT_USER_ERROR)
                 }
                 .Err(error) -> {
-                    log.render(publication_e2607("registry API snapshot", "{error}"))
+                    log.render(publication_e2607("registry API snapshot", "{error:Debug}"))
                     return log.finish(JET_DRIVER_EXIT_USER_ERROR)
                 }
             }
             before: publication_parse_semver(baseline.version) ?? release
-            breaking: publication_diff_public_api(publication_api_snapshot_items(snapshot), api)
+            // The change is classified patch, minor or major from the API and
+            // effect rows; the written version must reach the smallest
+            // release of that class (E1218 for a break, E2612 for new API).
+            changes: publication_api_changes(publication_api_snapshot_items(snapshot), api)
+            change: publication_classify_api_change(changes)
+            required: publication_required_release(before, change)
+            kind: publication_bump_label(change)
             if {
-                breaking.len() == 0 -> {
+                publication_release_covers(release, required) -> {
                     if !quiet {
-                        log.out("  Semver: OK — public API compatible with v{baseline.version}")
-                    }
-                }
-                publication_release_may_break(before, release) -> {
-                    if !quiet {
-                        log.out("  Semver: OK — v{version} is a breaking release after v{baseline.version} ({breaking.len()} breaking change(s))")
+                        if changes.breaking.len() == 0 {
+                            log.out("  Semver: OK — public API compatible with v{baseline.version} ({kind} change)")
+                        } else {
+                            log.out("  Semver: OK — v{version} is a breaking release after v{baseline.version} ({changes.breaking.len()} breaking change(s))")
+                        }
                     }
                 }
                 force -> {
-                    log.err("Warning: v{version} breaks {breaking.len()} public API item(s) of v{baseline.version} without a breaking version bump (Jet.BreakingChangeNotMajor) — publishing anyway (--force)\n")
-                    loop change in breaking -> log.err("  {change.description}\n")
+                    log.err("Warning: v{version} is too small for the {kind} change since v{baseline.version}; the smallest such release is v{required} — publishing anyway (--force)\n")
+                    loop change_row in changes.breaking { log.err("  {change_row.description}\n") }
+                    loop change_row in changes.compatible { log.err("  {change_row.description}\n") }
                 }
                 else -> {
                     bump: publication_classify_bump(before, release)
-                    loop change in breaking {
-                        log.render(publication_e1218(baseline.version, version, bump, change, before.major + 1))
+                    if changes.breaking.len() > 0 {
+                        loop change_row in changes.breaking {
+                            log.render(publication_e1218(baseline.version, version, bump, change_row, required))
+                        }
+                    } else {
+                        loop change_row in changes.compatible {
+                            log.render(publication_e2612(baseline.version, version, bump, change_row, required))
+                        }
                     }
                     return log.finish(JET_DRIVER_EXIT_USER_ERROR)
                 }
@@ -444,19 +514,19 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
         }
         !quiet -> { log.out("  Semver: first release — no earlier published API to compare") }
     }
-    api_snapshot: pkg_api_snapshot_render(name, version, loop row in api -> row.signature.copy())
-    if !quiet -> log.out("\nOK: `{name}` v{version} passes the pre-publish gate.")
+    api_snapshot: pkg_api_snapshot_render(name, version, [loop row in api { row.signature.copy() }])
+    if !quiet { log.out("\nOK: `{name}` v{version} passes the pre-publish gate.") }
     if !quiet {
         log.out("Publishing to registry index `{publication_redact_registry_url(registry.url)}` ...")
     }
 
     hashes: jet_cli_publish_hashes(root, name)
-    checkout: publication_prepare_publish_checkout(registry) ?? {
+    checkout: publication_prepare_publish_checkout(registry) !! {
         log.render(err.diagnostic)
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
     repo: checkout.path
-    existing_entries: publication_read_entries(repo, name) ?? return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry index", "{err}"))
+    existing_entries: publication_read_entries(repo, name) !! return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry index", "{err:Debug}"))
     // The version check runs on the fresh checkout too: a concurrent publisher may land
     // this version between the source-clone check above and this checkout.
     loop published in existing_entries {
@@ -467,7 +537,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
 
     // #1912: name policy before signing, staging or index mutation; a
     // warning is visible and non-blocking, a block refuses.
-    existing_names: publication_package_names(repo) ?? return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry index", "{err}"))
+    existing_names: publication_package_names(repo) !! return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry index", "{err:Debug}"))
     name_policy: publication_assess_name(name, existing_names)
     if publication_name_diagnostic(name_policy, name) == .Val(diagnostic) {
         if publication_name_is_blocked(name_policy) {
@@ -476,13 +546,19 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
         log.render(diagnostic)
     }
 
+    // A registry that names a trusted publisher for the package takes the
+    // release only with that publisher's verified identity token (E2615);
+    // the identity rides in the index entry, so the log record names it.
+    publisher: publication_trusted_publish(repo, registry.name, name, id_token, publish_time.unix_ms(publish_time.now()) /% 1000) !! return jet_cli_publish_checkout_failed(log, checkout, err.diagnostic)
+    if publisher != "" && !quiet { log.out("  Publisher: {publisher}") }
+
     // c146: sign the content hash. The public key is TOFU-pinned into the
     // index on the first version and repeated only for a reviewed takeover.
     ^public_key: ""
     ^signature: ""
     if {
         no_sign -> {
-            if !quiet -> log.out("  Signing: skipped (--no-sign); tier-B checksum still applies.")
+            if !quiet { log.out("  Signing: skipped (--no-sign); tier-B checksum still applies.") }
         }
         else -> {
             if generated_seed != "" && !quiet {
@@ -491,15 +567,15 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
                 log.out("    `jet registry key backup` writes this to {generated_seed} — losing it means losing your ability to publish signed updates.")
             }
             seed_path: publication_key_paths(registry.name).seed_path
-            signature = publication_sign(seed_path, hashes.content_hash) ?? return jet_cli_publish_checkout_failed(log, checkout, err.diagnostic)
+            signature = publication_sign(seed_path, hashes.content_hash) !! return jet_cli_publish_checkout_failed(log, checkout, err.diagnostic)
             local_public_key: publication_read_public_key(registry.name) ?? ""
             pinned: publication_pinned_public_key(existing_entries) ?? ""
-            public_key = if pinned != "" && pinned == local_public_key.trim() -> "" else -> local_public_key
-            if !quiet -> log.out("  Signing: signed content hash with the `{registry.name}` key.")
+            public_key = if pinned != "" && pinned == local_public_key.trim() { "" } else { local_public_key }
+            if !quiet { log.out("  Signing: signed content hash with the `{registry.name}` key.") }
         }
     }
 
-    ^gate_status: publication_core_reviewed()
+    ^gate_status: publication_with_examples(publication_core_reviewed(), coverage)
     if registry.tier == {
         .Core -> {
             if publication_require_core_review(repo, name, version) == .Err(error) {
@@ -507,9 +583,9 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
             }
         }
         .Community -> {
-            candidate: PublicationIndexEntry{name: name, version: version, content_hash: hashes.content_hash, fingerprint: hashes.fingerprint, yanked: false, tier: .Community, gate_status: publication_core_reviewed(), public_key: public_key, signature: signature}
+            candidate: PublicationIndexEntry{name: name.copy(), version: version.copy(), content_hash: hashes.content_hash, fingerprint: hashes.fingerprint, yanked: false, tier: .Community, gate_status: publication_core_reviewed(), public_key: public_key.copy(), signature: signature.copy()}
             chain: jet_cli_publish_has_metadata_chain(repo)
-            status: publication_community_gate_status(root, existing_entries, candidate, registry.name, chain, name_policy)
+            status: publication_with_examples(publication_community_gate_status(root, existing_entries, candidate, registry.name, chain, name_policy), coverage)
             if !publication_community_open(status) {
                 return jet_cli_publish_checkout_failed(log, checkout, publication_community_gate_error(name, version, status))
             }
@@ -517,40 +593,40 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
         }
     }
 
-    artifact: publication_artifact_path(repo, name, version) ?? return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry artifact path: {err}")
-    index: publication_index_entry_path(repo, name) ?? return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry index path: {err}")
+    artifact: publication_artifact_path(repo, name, version) !! return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry artifact path: {err:Debug}")
+    index: publication_index_entry_path(repo, name) !! return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry index path: {err:Debug}")
     ^paths: [String]{artifact, index}
     if publication_publish_artifact(repo, root, name, version, hashes.content_hash) == .Err(error) {
-        return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry source artifact", "{error}"))
+        return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry source artifact", "{error:Debug}"))
     }
     if publication_write_api_snapshot(repo, name, version, api_snapshot) == {
         .Ok(path) -> { paths.push(path) }
         .Err(error) -> {
-            return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry API snapshot", "{error}"))
+            return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry API snapshot", "{error:Debug}"))
         }
     }
-    entry_record: PublicationIndexEntry{name: name, version: version, content_hash: hashes.content_hash, fingerprint: hashes.fingerprint, yanked: false, tier: registry.tier, gate_status: gate_status, public_key: public_key, signature: signature}
+    entry_record: PublicationIndexEntry{name: name.copy(), version: version.copy(), content_hash: hashes.content_hash, fingerprint: hashes.fingerprint, yanked: false, tier: registry.tier, gate_status: gate_status, public_key: public_key, signature: signature, publisher: publisher}
     if publication_validate_takeover(repo, existing_entries, entry_record) == .Err(error) {
         return jet_cli_publish_checkout_failed(log, checkout, error.diagnostic)
     }
     if publication_write_index_entry(repo, entry_record) == .Err(error) {
         diagnostic: if error == {
             .AlreadyExists(_) -> publication_e1234(name, version)
-            .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .Unsupported(_) -> publication_e2607("registry index", "{error}")
+            .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .Unsupported(_) -> publication_e2607("registry index", "{error:Debug}")
         }
         return jet_cli_publish_checkout_failed(log, checkout, diagnostic)
     }
     // A keyless first publish has no metadata chain to
     // refresh; an established registry still fails closed without its root key.
     if !no_sign || jet_cli_publish_has_metadata_chain(repo) {
-        metadata: publication_refresh_registry_metadata(repo, registry.name) ?? return jet_cli_publish_checkout_failed(log, checkout, err.diagnostic)
-        loop path in metadata.paths -> paths.push(path)
+        metadata: publication_refresh_registry_metadata(repo, registry.name) !! return jet_cli_publish_checkout_failed(log, checkout, err.diagnostic)
+        loop path in metadata.paths { paths.push(path) }
     }
     if publication_push_index(registry, repo, "publish {name} {version}", paths, Val(entry_record)) == .Err(error) {
         return jet_cli_publish_checkout_failed(log, checkout, error.diagnostic)
     }
     if publication_cleanup_publish_checkout(checkout) == .Err(error) {
-        log.error("E2105", "couldn't remove registry checkout `{checkout.path}`: {error}")
+        log.error("E2105", "couldn't remove registry checkout `{checkout.path}`: {error:Debug}")
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
     if !quiet {
@@ -572,42 +648,107 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
 // entry module's names bare and another module's under its name. A file's
 // head cap is the row of its module: the entry's under the package's name.
 // `refusal` is the rendered failure when the package does not compile.
+// `documented` names, as the rows name them, each item a `///` example in a
+// package module documents; `examples` counts the examples `jet test --docs`
+// runs over the package's sources.
 JetCLIPublishAPI: struct {
     rows: [PublicAPIItem],
+    documented: [String],
+    examples: Int,
     refusal: String,
 }
 
-jet_cli_publish_public_api: fn(root: String, entry: String, package: String, color: Bool) -> JetCLIPublishAPI {
-    compiled: jet_cli_compile_file(entry, color, None, JetDriverCompileMode.Doc)
+// Refuses any leftover `debug(...)` trace (L3405/E3405) in the package before
+// publication, even when `--force` is passed.
+jet_cli_publish_debug_trace_refusal: fn(entry: String, color: Bool) -> String? {
+    compiled: jet_cli_compile_file(entry, color, None, JetDriverCompileMode.Check) !! return None
     if compiled == {
-        .Refused(refusal) -> JetCLIPublishAPI{rows: [PublicAPIItem]{}, refusal: refusal.stderr.copy()}
+        .Refused(_) -> None
         .Compiled(result, snapshot) -> {
-            errors: jet_cli_errors(jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files))
-            if errors.len() > 0 {
-                return JetCLIPublishAPI{rows: [PublicAPIItem]{}, refusal: diagnostic_render_all("", "", errors, color)}
+            presented: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
+            ^traces: [Diagnostic]{}
+            loop diagnostic in presented.move() {
+                if diagnostic.code == "E3405" || diagnostic.code == "L3405" {
+                    traces.push(^^diagnostic)
+                }
             }
-            package_root: publish_files.realpath(root) ?? root
-            managed: publish_files.join(package_root, ".jet")
-            entry_path: publish_files.realpath(entry) ?? entry
-            ^rows: [PublicAPIItem]{}
-            loop doc in result.doc_modules {
-                path: publish_files.realpath(doc.physical_path) ?? doc.physical_path
-                if !path.starts_with("{package_root}/") || path.starts_with("{managed}/") -> next
-                module_name: if doc.module_name == "" -> doc.alias else -> doc.module_name
-                is_entry: path == entry_path
-                prefix: if is_entry -> "" else -> "{module_name}."
-                sema_public_api_items(doc.items, doc.functions, prefix, rows)
-                sema_public_api_reexport_rows(doc.reexports, prefix, rows)
-                sema_public_api_cap(doc.file_cap, if is_entry -> package else -> module_name, rows)
-            }
-            JetCLIPublishAPI{rows: sema_public_api_canonical(rows), refusal: ""}
+            if traces.len() == 0 { return None }
+            Val(diagnostic_render_all("", "", traces, color))
         }
     }
 }
 
+jet_cli_publish_public_api: fn(root: String, entry: String, package: String, color: Bool) -> JetCLIPublishAPI Err! {
+    compiled: jet_cli_compile_file(entry, color, None, JetDriverCompileMode.Doc)!
+    if compiled == {
+        .Refused(refusal) -> JetCLIPublishAPI{rows: [PublicAPIItem]{}, documented: [String]{}, examples: 0, refusal: refusal.stderr.copy()}
+        .Compiled(result, snapshot) -> {
+            errors: jet_cli_errors(jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files))
+            if errors.len() > 0 {
+                return JetCLIPublishAPI{rows: [PublicAPIItem]{}, documented: [String]{}, examples: 0, refusal: diagnostic_render_all("", "", errors, color)}
+            }
+            ^examples: 0
+            if snapshot.roots.len() > 0 {
+                loop file in snapshot.roots[0].files {
+                    examples += jet_cli_doctest_file(file.path, file.relative_path, file.source).tests.len()
+                }
+            }
+            JetCLIPublishAPI{rows: jet_cli_public_api_rows(result.doc_interner ?? interner(), result.doc_modules, root, entry, package), documented: jet_cli_publish_documented(result.doc_modules, root, entry), examples: examples, refusal: ""}
+        }
+    }
+}
+
+// The one public API projection `jet registry publish` gates and `jet inspect
+// exports` prints: the rows of every checked module that lives in the package
+// at `root` (not under `.jet/`, not a dependency), canonically ordered.
+jet_cli_public_api_rows: fn(type_table: Interner, modules: [JetDriverDocModule], root: String, entry: String, package: String) -> [PublicAPIItem] {
+    package_root: publish_files.realpath(root) !! root.copy()
+    entry_path: publish_files.realpath(entry) !! entry.copy()
+    ^rows: [PublicAPIItem]{}
+    loop doc in modules {
+        prefix: jet_cli_public_api_prefix(doc, package_root, entry_path) ?? skip
+        ^td: [InternerDelta]{}
+        sema_public_api_items(type_table, ^td, doc.ast_names, doc.tables, doc.items, doc.functions, prefix, ^rows)
+        sema_public_api_reexport_rows(doc.reexports, prefix, ^rows)
+        sema_public_api_cap(doc.file_cap, if prefix == "" { package } else { jet_cli_public_api_module(doc) }, ^rows)
+    }
+    sema_public_api_canonical(rows)
+}
+
+jet_cli_public_api_module: fn(doc: JetDriverDocModule) -> String {
+    if doc.module_name == "" { doc.alias.copy() } else { doc.module_name.copy() }
+}
+
+// The prefix the API rows of `doc` carry: empty for the entry module, the
+// module's name and a dot for another module of the package, None for a
+// module outside the package at `package_root` or under its `.jet/`.
+jet_cli_public_api_prefix: fn(doc: JetDriverDocModule, package_root: String, entry_path: String) -> String? {
+    path: publish_files.realpath(doc.physical_path) !! doc.physical_path.copy()
+    if !path.starts_with("{package_root}/") || path.starts_with("{publish_files.join(package_root, ".jet")}/") { return None }
+    if path == entry_path { return Val("") }
+    Val("{jet_cli_public_api_module(doc)}.")
+}
+
+// Each item a `///` example of a package module documents
+// (jet_cli_doctest_item), named as jet_cli_public_api_rows names its row.
+jet_cli_publish_documented: fn(modules: [JetDriverDocModule], root: String, entry: String) -> [String] {
+    package_root: publish_files.realpath(root) !! root.copy()
+    entry_path: publish_files.realpath(entry) !! entry.copy()
+    ^documented: [String]{}
+    loop doc in modules {
+        prefix: jet_cli_public_api_prefix(doc, package_root, entry_path) ?? skip
+        lines: doc.source.split("\n").to_list()
+        loop test in jet_cli_doctest_file(doc.physical_path, doc.path, doc.source).tests {
+            item: jet_cli_doctest_item(lines, test.line)
+            if item != "" { documented.push("{prefix}{item}") }
+        }
+    }
+    documented
+}
+
 // A yank flips the version's `yanked` flag in place; the line
 // stays, so the version stays reserved but leaves new resolution.
-jet_cli_yank: fn(version: String, message: String?, color: Bool) -[FS, Env, Exec, Net, Time, Time.Wait]> JetDriverVerbOutput Never! {
+jet_cli_yank: fn(version: String, message: String?, color: Bool) -[FS, Env, Exec, Net, Time, Time.Wait, State]> JetDriverVerbOutput {
     ^log: JetCLIPublishLog{stdout: "", stderr: "", color: color}
     if publication_parse_semver(version) == None {
         log.error("E2104", "`{version}` is not a valid SemVer version (expected major.minor.patch)")
@@ -624,10 +765,10 @@ jet_cli_yank: fn(version: String, message: String?, color: Bool) -[FS, Env, Exec
     name: manifest.package.name
     registry: publication_resolve_publish_registry()
     if publication_read_registry_root_key(registry.name) == .Err(error) {
-        log.error("E2105", "registry root-key pin is unavailable: {error}")
+        log.error("E2105", "registry root-key pin is unavailable: {error:Debug}")
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
-    checkout: publication_prepare_publish_checkout(registry) ?? {
+    checkout: publication_prepare_publish_checkout(registry) !! {
         log.render(err.diagnostic)
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
@@ -639,43 +780,43 @@ jet_cli_yank: fn(version: String, message: String?, color: Bool) -[FS, Env, Exec
             }
         }
         .Err(error) -> {
-            return jet_cli_publish_checkout_error(log, checkout, "E1235", "couldn't update the registry index: {error}")
+            return jet_cli_publish_checkout_error(log, checkout, "E1235", "couldn't update the registry index: {error:Debug}")
         }
     }
     yanked: if publication_find_entry(repo, name, version) == {
         .Ok(found) -> found ?? return jet_cli_publish_checkout_error(log, checkout, "E2105", "yanked registry entry disappeared during publication")
         .Err(error) -> {
-            return jet_cli_publish_checkout_error(log, checkout, "E2105", "couldn't read the yanked registry entry: {error}")
+            return jet_cli_publish_checkout_error(log, checkout, "E2105", "couldn't read the yanked registry entry: {error:Debug}")
         }
     }
-    index: publication_index_entry_path(repo, name) ?? return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry index path: {err}")
-    metadata: publication_refresh_registry_metadata(repo, registry.name) ?? return jet_cli_publish_checkout_failed(log, checkout, err.diagnostic)
+    index: publication_index_entry_path(repo, name) !! return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry index path: {err:Debug}")
+    metadata: publication_refresh_registry_metadata(repo, registry.name) !! return jet_cli_publish_checkout_failed(log, checkout, err.diagnostic)
     ^paths: [String]{index}
-    loop path in metadata.paths -> paths.push(path)
+    loop path in metadata.paths { paths.push(path) }
     if publication_push_index(registry, repo, "yank {name} {version}", paths, Val(yanked)) == .Err(error) {
         return jet_cli_publish_checkout_failed(log, checkout, error.diagnostic)
     }
     if publication_cleanup_publish_checkout(checkout) == .Err(error) {
-        log.error("E2105", "couldn't remove registry checkout `{checkout.path}`: {error}")
+        log.error("E2105", "couldn't remove registry checkout `{checkout.path}`: {error:Debug}")
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
     log.out("OK: yanked `{name}` v{version} in {publication_redact_registry_url(registry.url)}")
-    if message == .Val(reason) -> log.out("  Reason: {reason}")
+    if message == .Val(reason) { log.out("  Reason: {reason}") }
     log.out("  The version stays reserved (immutable); it is hidden from new resolution.")
     log.finish(JET_DRIVER_EXIT_OK)
 }
 
 // `cli_error!(@fix code, what, fix)`: the code's shared Why with a specific Fix.
-jet_cli_publish_report: fn(code: String, what: String, fix: String) -> Diagnostic Never! {
+jet_cli_publish_report: fn(code: String, what: String, fix: String) -> Diagnostic {
     diagnostic_from_registry(code, None, what, jet_cli_diagnostic_copy(code).why, fix)
 }
 
 // A refused project-entry plan as this command's output.
-jet_cli_publish_refusal: fn(plan: JetCLIPlan, color: Bool) -> JetDriverVerbOutput Never! {
+jet_cli_publish_refusal: fn(plan: JetCLIPlan, color: Bool) -> JetDriverVerbOutput {
     if plan == {
-        .Done(done) -> JetDriverVerbOutput{stdout: done.stdout, stderr: done.stderr, exit_code: done.exit_code}
-        .Refused(report, report_color, exit_code, notice) -> JetDriverVerbOutput{stdout: "", stderr: "{notice}{diagnostic_render_all("", "", [Diagnostic]{report}, report_color)}", exit_code: exit_code}
-        .Diagnostics(_, _, _, _, _) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_, _, _, _, _, _) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .ForeignBind(_, _, _) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Cache(_, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditCopies(_, _, _, _, _) | .AuditForeign(_, _, _, _, _) | .CompilerService(_) | .Repl(_, _, _, _) | .LSP | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _) | .Budget(_, _, _, _) | .AuditWrites(_, _, _, _, _) -> {
+        .Done(done) -> JetDriverVerbOutput{stdout: done.stdout.copy(), stderr: done.stderr.copy(), exit_code: done.exit_code}
+        .Refused(report, report_color, exit_code, notice) -> JetDriverVerbOutput{stdout: "", stderr: "{notice}{diagnostic_render_all("", "", [Diagnostic]{report.copy()}, report_color)}", exit_code: exit_code}
+        .Diagnostics(_, _, _, _, _) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .ForeignBind(_, _, _) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .CompilerService(_) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {
             shared: jet_cli_diagnostic_copy("E2105")
             jet_cli_report_output("", "E2105", "the package's project entry could not be resolved for `jet registry publish`", shared.why, shared.fix, color, JET_DRIVER_EXIT_USER_ERROR)
         }

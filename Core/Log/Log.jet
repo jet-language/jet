@@ -11,6 +11,8 @@ package: {
 
 use {
     core: core
+    crypto: core.crypto
+    files: core.files
     rt: jet.runtime.log
     filter_syntax: __core_log_syntax_filter
     internal.[code_level, covering_rank, emit, enabled_for, level_name, level_rank, module_path_valid, parse_filter, render_filter]
@@ -52,9 +54,9 @@ LogSpan: struct {
     id: Int,
     name: String,
 
-    id: fn(self) -> Int Never! { self.id }
+    id: fn(self) -> Int { self.id }
 
-    name: fn(self) -> String Never! { self.name }
+    name: fn(self) -> String { self.name.copy() }
 
     impl Close {
         close: fn(^^self) { rt.span_close(self) }
@@ -71,75 +73,81 @@ LogLevel: enum {
     Fatal,
 }
 
-debug: fn(message: String, at: SourceLocation{#caller}) -[Log]> Never! {
-    emit(.Debug, message, [LogField]{}, at.module)
+debug: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
+    emit(.Debug, message, [LogField]{}, at, None)
 }
 
-info: fn(message: String, at: SourceLocation{#caller}) -[Log]> Never! {
-    emit(.Info, message, [LogField]{}, at.module)
+info: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
+    emit(.Info, message, [LogField]{}, at, None)
 }
 
-warn: fn(message: String, at: SourceLocation{#caller}) -[Log]> Never! {
-    emit(.Warn, message, [LogField]{}, at.module)
+warn: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
+    emit(.Warn, message, [LogField]{}, at, None)
 }
 
-error: fn(message: String, at: SourceLocation{#caller}) -[Log]> Never! {
-    emit(.Error, message, [LogField]{}, at.module)
+error: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
+    emit(.Error, message, [LogField]{}, at, None)
 }
 
 /// Emit a message at a caller-selected level.
-log: fn(level: LogLevel, message: String, at: SourceLocation{#caller}) -[Log]> Never! {
-    emit(level, message, [LogField]{}, at.module)
+log: fn(level: LogLevel, message: String?, at: SourceLocation{#caller}) -[Log]> {
+    emit(level, message, [LogField]{}, at, None)
 }
 
-critical: fn(message: String, at: SourceLocation{#caller}) -[Log]> Never! {
-    emit(.Critical, message, [LogField]{}, at.module)
+critical: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
+    emit(.Critical, message, [LogField]{}, at, None)
 }
 
-fatal: fn(message: String, at: SourceLocation{#caller}) -[Log]> Never! {
-    emit(.Fatal, message, [LogField]{}, at.module)
+fatal: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
+    emit(.Fatal, message, [LogField]{}, at, None)
 }
 
-debug_fields: fn(message: String, fields: [LogField], at: SourceLocation{#caller}) -[Log]> Never! {
-    emit(.Debug, message, fields, at.module)
+debug_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
+    emit(.Debug, message, fields, at, None)
 }
 
-info_fields: fn(message: String, fields: [LogField], at: SourceLocation{#caller}) -[Log]> Never! {
-    emit(.Info, message, fields, at.module)
+info_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
+    emit(.Info, message, fields, at, None)
 }
 
-warn_fields: fn(message: String, fields: [LogField], at: SourceLocation{#caller}) -[Log]> Never! {
-    emit(.Warn, message, fields, at.module)
+warn_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
+    emit(.Warn, message, fields, at, None)
 }
 
-error_fields: fn(message: String, fields: [LogField], at: SourceLocation{#caller}) -[Log]> Never! {
-    emit(.Error, message, fields, at.module)
+error_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
+    emit(.Error, message, fields, at, None)
 }
 
-field: fn(key: String, value: String) -> LogField Never! {
-    LogField{key: key, value: value, kind: "string", redacted: false}
+field: fn(key: String, value: String) -> LogField {
+    LogField{key: key.copy(), value: value.copy(), kind: "string", redacted: false}
 }
 
-int: fn(key: String, value: Int) -> LogField Never! {
-    LogField{key: key, value: "{value}", kind: "int", redacted: false}
+int: fn(key: String, value: Int) -> LogField {
+    LogField{key: key.copy(), value: "{value}", kind: "int", redacted: false}
 }
 
-float: fn(key: String, value: Float) -> LogField Never! {
-    LogField{key: key, value: "{value}", kind: "float", redacted: false}
+float: fn(key: String, value: Float) -> LogField {
+    LogField{key: key.copy(), value: "{value}", kind: "float", redacted: false}
 }
 
-bool: fn(key: String, value: Bool) -> LogField Never! {
-    LogField{key: key, value: "{value}", kind: "bool", redacted: false}
+bool: fn(key: String, value: Bool) -> LogField {
+    LogField{key: key.copy(), value: "{value}", kind: "bool", redacted: false}
 }
 
-redact: fn(key: String) -> LogField Never! {
-    LogField{key: key, value: "[redacted]", kind: "redacted", redacted: true}
+redact: fn(key: String) -> LogField {
+    LogField{key: key.copy(), value: "[redacted]", kind: "redacted", redacted: true}
+}
+
+/// Developer-supplied event key field, kept distinct from compiler-verified
+/// source-site identity (`source_site.id`) and emitter identity (`emitter`).
+event: fn(key: String) -> LogField {
+    field("event", key)
 }
 
 /// Open the span `name` and enter it: the calling thread's records carry it
 /// until the block that holds the returned span ends, on every path out of
 /// it (an early return or a failure too), or until `close` takes it.
-span: fn(name: String) -[Log]> LogSpan Never! {
+span: fn(name: String) -[Log]> LogSpan {
     allocated: rt.span_allocate(name)
     opened: LogSpan{id: allocated.id, name: allocated.name}
     rt.span_enter(opened)
@@ -148,7 +156,7 @@ span: fn(name: String) -[Log]> LogSpan Never! {
 
 /// End `span` before its block does; it takes the span, so a span closes
 /// once.
-close: fn(span: ^^LogSpan) -[Log]> Never! {}
+close: fn(log_span: ^^LogSpan) -[Log]> {}
 
 /// Select the record sink. `stderr` (JSON lines on stderr) and the `json`,
 /// `jsonl` and `text` file sinks are supported. An unsupported kind, or a
@@ -156,7 +164,7 @@ close: fn(span: ^^LogSpan) -[Log]> Never! {}
 /// record that names the rejected setting instead of returning silently.
 /// The sink is the process's: records from every thread, task and handler
 /// reach it, each line whole.
-set_sink: fn(kind: String, path: String) -[Log]> Never! {
+set_sink: fn(kind: String, path: String) -[Log]> {
     normalized: ascii_lower(trim(kind))
     if normalized == "stderr" {
         rt.format_store(1)
@@ -168,36 +176,139 @@ set_sink: fn(kind: String, path: String) -[Log]> Never! {
     if (normalized == "jsonl" || normalized == "text") && trim(path).len() == 0 {
         return reject_setting("log.set_sink: the `{normalized}` sink needs a file path; the sink is unchanged")
     }
-    rt.format_store(if normalized == "text" -> 2 else -> 1)
+    rt.format_store(if normalized == "text" { 2 } else { 1 })
     rt.sink_store(path)
 }
 
-sample_every: fn(n: Int) -[Log]> Never! {
+sample_every: fn(n: Int) -[Log]> {
     if n > 0 {
         rt.sample_store(n)
         rt.sample_count_store(0)
+    } else {
+        reject_setting("log.sample_every: sample interval must be positive; sampling is unchanged")
     }
 }
 
-counter: fn(name: String, value: Int) -> LogField Never! {
+counter: fn(name: String, value: Int) -> LogField {
     rt.metric_publish(name, value)
     LogField{key: "metric.counter.{name}", value: "{value}", kind: "counter", redacted: false}
 }
 
-otlp_file: fn(path: String) -[Log, FS]> Never! {
-    if trim(path).len() > 0 -> set_sink("jsonl", path)
+otlp_file: fn(path: String) -[Log, FS]> {
+    cleaned: trim(path)
+    if cleaned.len() > 0 { set_sink("jsonl", cleaned) } else {
+        rt.exporter_error_record()
+        reject_setting("log.otlp_file: path must be non-empty; the sink is unchanged")
+    }
+}
+
+/// Process-wide observability counters and bounded retention state.
+LogStats: struct {
+    emitted: Int,
+    sampled_dropped: Int,
+    retention_dropped: Int,
+    sink_errors: Int,
+    exporter_errors: Int,
+    retained: Int,
+    retention_capacity: Int,
+}
+
+/// Read the process's live runtime observability counters and retention state.
+stats: fn() -[Log]> LogStats {
+    LogStats{
+        emitted: rt.stats_load(0),
+        sampled_dropped: rt.stats_load(1),
+        retention_dropped: rt.stats_load(2),
+        sink_errors: rt.stats_load(3),
+        exporter_errors: rt.stats_load(4),
+        retained: rt.stats_load(5),
+        retention_capacity: rt.stats_load(6),
+    }
+}
+
+/// Reset the process's observability counters to zero.
+reset_stats: fn() -[Log]> { rt.stats_reset() }
+
+/// Configure the bounded process retention ring capacity (0 disables in-memory
+/// retention). When full, new emitted records evict the oldest retained record
+/// and increment `stats().retention_dropped` without blocking callers.
+set_retention: fn(capacity: Int) -[Log]> {
+    if capacity < 0 {
+        return reject_setting("log.set_retention: capacity must be non-negative; retention is unchanged")
+    }
+    rt.retention_store(capacity)
+}
+
+/// Return the currently retained log lines in oldest-to-newest order.
+retained_records: fn() -[Log]> [String] {
+    count: rt.stats_load(5)
+    ^out: [String]{}
+    loop i in 0..<count {
+        out.push(rt.retained_get(i))
+    }
+    out
+}
+
+/// Bounded in-memory span retention buffer whose drops are reported into
+/// runtime observability counters.
+SpanRetention: struct {
+    capacity: Int,
+    spans: [TraceSpan],
+    dropped: Int,
+}
+
+/// Create a bounded span retention buffer holding at most `capacity` spans.
+span_retention: fn(capacity: Int) -> SpanRetention {
+    bounded: if capacity < 0 { 0 } else { capacity }
+    SpanRetention{capacity: bounded, spans: [TraceSpan]{}, dropped: 0}
+}
+
+/// Retain `span` in `buffer` if capacity permits; otherwise increment both
+/// `buffer.dropped` and the process's runtime `retention_dropped` counter
+/// without panicking or blocking.
+retain_span: fn(buffer: ^SpanRetention, log_span: ^^TraceSpan) -[Log]> Bool {
+    if buffer.capacity <= 0 || buffer.spans.len() >= buffer.capacity {
+        buffer.dropped += 1
+        rt.retention_drop_record(1)
+        return false
+    }
+    buffer.spans.push(log_span)
+    true
+}
+
+/// Export `spans` as OTLP/HTTP JSON to `path`. Exporter failures increment
+/// `stats().exporter_errors` and return `false` without panicking or blocking
+/// request execution.
+export_otlp_traces_file: fn(path: String, service: String, spans: [TraceSpan]) -[Log, FS]> Bool {
+    cleaned: trim(path)
+    if cleaned.len() == 0 {
+        rt.exporter_error_record()
+        return false
+    }
+    payload: otlp_traces_json(service, spans)
+    files.write(cleaned, payload) !! {
+        rt.exporter_error_record()
+        return false
+    }
+    true
 }
 
 /// Set the level of the module at `path` (`shop.db`) and every module under
 /// it; "" is every module. The code's levels rank above the package's `log:`
 /// field and below JET_LOG and `--log`: when either names the same path, its
 /// level stays, and this call logs one `warn` note that says so.
-set_level: fn(level: LogLevel, path: String{""}, at: SourceLocation{#caller}) -[Log]> Never! {
+set_level: fn(level: LogLevel, path: String{""}, at: SourceLocation{#caller}) -[Log]> {
     code_level(level_rank(level), path, at)
 }
 
-set_trace_id: fn(id: String) -[Log]> Never! {
-    if trim(id).len() > 0 -> rt.trace_store(id)
+set_trace_id: fn(id: String) -[Log]> {
+    if normalize_trace_id(id) == {
+        .None -> reject_setting("log.set_trace_id: trace id must not contain whitespace or control characters; trace id is unchanged")
+        .Val(cleaned) -> {
+            if cleaned.len() == 0 { return }
+            rt.trace_store(cleaned)
+        }
+    }
 }
 
 /// Apply comma-separated settings without handing the whole grammar to the
@@ -207,9 +318,9 @@ set_trace_id: fn(id: String) -[Log]> Never! {
 /// setting or value is reported as an error record and otherwise ignored. The
 /// host owns the sink and process-global cells; Jet owns normalization and
 /// dispatch.
-setup: fn(spec: String) -[Log]> Never! {
+setup: fn(spec: String) -[Log]> {
     loop raw in split_csv(spec) {
-        if trim(raw).len() == 0 -> next
+        if trim(raw).len() == 0 { skip }
         pair: split_once(raw, "=")
         key: ascii_lower(trim(pair.left))
         value: trim(pair.right)
@@ -220,7 +331,7 @@ setup: fn(spec: String) -[Log]> Never! {
             }
             key == "sink" -> {
                 sink: ascii_lower(value)
-                if sink == "stderr" || sink == "stdout" -> set_sink(sink, "") else {
+                if sink == "stderr" || sink == "stdout" { set_sink(sink, "") } else {
                     set_sink("jsonl", value)
                 }
             }
@@ -228,95 +339,213 @@ setup: fn(spec: String) -[Log]> Never! {
             (key == "sample" || key == "sample_every") && (parse_int(value) ?? 0) > 0 -> {
                 sample_every(parse_int(value) ?? 0)
             }
-            key == "trace_id" && value.len() > 0 -> set_trace_id(value)
+            key == "trace_id" && value.len() > 0 -> {
+                set_trace_id(if has_control_bytes(pair.right) { pair.right } else { value })
+            }
             else -> reject_setting("log.setup: unsupported setting `{trim(raw)}`; it was ignored")
         }
     }
 }
 
-is_format: fn(name: String) -> Bool { name == "auto" || name == "json" || name == "text" }
+priv is_format: fn(name: String) -> Bool { name == "auto" || name == "json" || name == "text" }
 
-format_code: fn(name: String) -> Int Never! {
-    if name == "json" -> return 1
-    if name == "text" -> return 2
+priv format_code: fn(name: String) -> Int {
+    if name == "json" { return 1 }
+    if name == "text" { return 2 }
     0
 }
 
-reject_setting: fn(message: String) -[Log]> { rt.record_emit("error", message, [LogField]{}) }
+priv has_control_bytes: fn(text: String) -> Bool {
+    loop b in text.bytes() {
+        n: Int{b}
+        if n < 32 || n == 127 { return true }
+    }
+    false
+}
 
-disable: fn() -[Log]> Never! { rt.disabled_store(true) }
+priv has_trace_whitespace_or_control: fn(text: String) -> Bool {
+    loop b in text.bytes() {
+        n: Int{b}
+        if n <= 32 || n == 127 { return true }
+    }
+    false
+}
 
-flush: fn() -[Log]> Never! { rt.flush() }
+priv normalize_trace_id: fn(id: String) -> String? {
+    if has_control_bytes(id) { return None }
+    cleaned: trim(id)
+    if cleaned.len() == 0 { return Val("") }
+    if has_trace_whitespace_or_control(cleaned) { return None }
+    Val(cleaned)
+}
+
+priv is_redacted: fn(item: LogField) -> Bool {
+    item.redacted || ascii_lower(trim(item.kind)) == "redacted"
+}
+
+priv valid_int_text: fn(text: String) -> Bool {
+    raw: text.bytes()
+    if raw.len() == 0 { return false }
+    ^i: 0
+    if Int{raw[0]} == 45 {
+        if raw.len() == 1 { return false }
+        i = 1
+    }
+    if Int{raw[i]} == 48 && i + 1 < raw.len() { return false }
+    loop i < raw.len() {
+        d: Int{raw[i]}
+        if d < 48 || d > 57 { return false }
+        i += 1
+    }
+    true
+}
+
+priv valid_float_text: fn(text: String) -> Bool {
+    raw: text.bytes()
+    if raw.len() == 0 { return false }
+    ^i: 0
+    if Int{raw[0]} == 45 {
+        if raw.len() == 1 { return false }
+        i = 1
+    }
+    start_digits: i
+    ^digits: 0
+    loop i < raw.len() && Int{raw[i]} >= 48 && Int{raw[i]} <= 57 {
+        digits += 1
+        i += 1
+    }
+    if digits == 0 { return false }
+    if digits > 1 && Int{raw[start_digits]} == 48 { return false }
+    if i < raw.len() && Int{raw[i]} == 46 {
+        i += 1
+        ^frac: 0
+        loop i < raw.len() && Int{raw[i]} >= 48 && Int{raw[i]} <= 57 {
+            frac += 1
+            i += 1
+        }
+        if frac == 0 { return false }
+    }
+    if i < raw.len() && (Int{raw[i]} == 101 || Int{raw[i]} == 69) {
+        i += 1
+        if i < raw.len() && (Int{raw[i]} == 43 || Int{raw[i]} == 45) { i += 1 }
+        ^exp: 0
+        loop i < raw.len() && Int{raw[i]} >= 48 && Int{raw[i]} <= 57 {
+            exp += 1
+            i += 1
+        }
+        if exp == 0 { return false }
+    }
+    i == raw.len()
+}
+
+priv valid_json_scalar: fn(kind: String, value: String) -> Bool {
+    if kind == "bool" { return value == "true" || value == "false" }
+    if kind == "int" || kind == "counter" { return valid_int_text(value) }
+    if kind == "float" { return valid_float_text(value) }
+    false
+}
+
+priv normalize_field: fn(item: LogField) -> LogField {
+    if is_redacted(item) {
+        return LogField{key: item.key.copy(), value: "[redacted]", kind: "redacted", redacted: true}
+    }
+    if item.kind == "string" {
+        return LogField{key: item.key.copy(), value: item.value.copy(), kind: "string", redacted: false}
+    }
+    if (item.kind == "int" || item.kind == "float" || item.kind == "bool" || item.kind == "counter") && valid_json_scalar(item.kind, item.value) {
+        return LogField{key: item.key.copy(), value: item.value.copy(), kind: item.kind.copy(), redacted: false}
+    }
+    LogField{key: item.key.copy(), value: item.value.copy(), kind: "string", redacted: false}
+}
+
+priv reject_setting: fn(message: String) -[Log]> { rt.record_emit("error", message, [LogField]{}) }
+
+disable: fn() -[Log]> { rt.disabled_store(true) }
+
+flush: fn() -[Log]> { rt.flush() }
 
 /// Whether a record at `level` from the calling module would be written.
-enabled: fn(level: LogLevel, at: SourceLocation{#caller}) -[Log]> Bool Never! {
+enabled: fn(level: LogLevel, at: SourceLocation{#caller}) -[Log]> Bool {
     enabled_for(level_rank(level), at.module)
 }
 
-normalize_fields: fn(fields: [LogField]) -> [LogField] {
-    ^needs_normalization: false
-    loop i in 0..<fields.len() {
-        if fields[i].redacted || (fields[i].kind != "string" && fields[i].kind != "int" && fields[i].kind != "float" && fields[i].kind != "bool" && fields[i].kind != "counter") {
-            needs_normalization = true
-            break
-        }
-    }
-    if !needs_normalization -> return fields.copy()
+priv normalize_fields: fn(fields: [LogField]) -> [LogField] {
     ^out: [LogField]{}
-    loop field in fields {
-        if field.redacted {
-            out.push(LogField{key: field.key, value: "[redacted]", kind: "redacted", redacted: true})
-        } else if field.kind != "string" && field.kind != "int" && field.kind != "float" && field.kind != "bool" && field.kind != "counter" {
-            out.push(LogField{key: field.key, value: field.value, kind: "string", redacted: false})
-        } else { out.push(field.copy()) }
-    }
+    loop item in fields { out.push(normalize_field(item)) }
     out
 }
 
 // One pair of a level filter: `path` "" is every module.
-FilterPair: struct {
+priv FilterPair: struct {
     path: String,
     rank: Int,
 }
 
 // The level cell caches the resolution: 0 is unresolved, 1-6 is the one
 // level every module has, and FILTER_PER_MODULE means a source names a module.
-FILTER_PER_MODULE: 7
+priv FILTER_PER_MODULE: 7
 
 // The sources below the code's levels and above them (`rt.config_load`).
-CONFIG_PACKAGE: 0
+priv CONFIG_PACKAGE: 0
 
-CONFIG_ENV: 1
+priv CONFIG_ENV: 1
 
-CONFIG_FLAG: 2
+priv CONFIG_FLAG: 2
 
 // Level resolution, the filter text and the record leaf: not part of the
 // log surface.
 priv internal: module {
-    enabled_for: fn(rank: Int, path: String) -[Log]> Bool Never! {
-        if rt.disabled_load() -> return false
+    enabled_for: fn(rank: Int, path: String) -[Log]> Bool {
+        if rt.disabled_load() { return false }
         rank >= threshold(path)
     }
 
-    emit: fn(level: LogLevel, message: String, fields: [LogField], path: String) -[Log]> {
-        // `fatal` always ends the process with exit 1 (ledger #1474); the host
+    emit: fn(level: LogLevel, message: String?, fields: [LogField], at: SourceLocation, explicit_site: SourceSite?, attach_ambient: Bool{true}) -[Log]> {
+        path: at.module
+        // `fatal` always ends the process with exit 1; the host
         // applies the level filter to the record and still exits, so a disabled
         // or filtered logger must not skip the call.
         if level != .Fatal && !enabled_for(level_rank(level), path) {
             return
         }
-        ^tagged: [LogField]{LogField{key: "module", value: path, kind: "string", redacted: false}}
-        loop item in normalize_fields(fields) -> tagged.push(item)
+        attached_site: if explicit_site == .Val(site) {
+            Val(site)
+        } else if attach_ambient {
+            mode_code: rt.source_site_mode_load()
+            if {
+                mode_code == 1 -> Val(source_site(at: at))
+                mode_code == 2 -> Val(source_site_redacted())
+                mode_code == 3 -> Val(source_site_unavailable())
+                else -> SourceSite?{None}
+            }
+        } else {
+            SourceSite?{None}
+        }
+        has_emitter: if attached_site == .Val(site) { site.emitter.trim().len() > 0 } else { false }
+        ^tagged: [LogField]{LogField{key: "module", value: path.copy(), kind: "string", redacted: false}}
+        loop item in normalize_fields(fields) {
+            if item.key == "source_site" || item.key.starts_with("source_site.") { skip }
+            if has_emitter && item.key == "emitter" { skip }
+            tagged.push(item)
+        }
+        if attached_site == .Val(site) {
+            loop item in source_site_fields(site) { tagged.push(item) }
+        }
         // The runtime keeps sink selection, sampling, timestamps and
-        // telemetry fan-out.
-        rt.record_emit(level_name(level), message, tagged)
+        // telemetry fan-out. Prefixing the fixed level name with `-` encodes
+        // an absent message payload (`None`) cleanly without colliding with
+        // any user message string (including explicit `""`).
+        if message == {
+            .Val(text) -> rt.record_emit(level_name(level), text, tagged)
+            .None -> rt.record_emit("-{level_name(level)}", "", tagged)
+        }
         if level == .Fatal {
             flush()
             rt.process_exit(1)
         }
     }
 
-    level_rank: fn(level: LogLevel) -> Int Never! {
+    level_rank: fn(level: LogLevel) -> Int {
         if level == {
             .Debug -> 1
             .Info -> 2
@@ -327,10 +556,10 @@ priv internal: module {
         }
     }
 
-    level_name: fn(level: LogLevel) -> String Never! { rank_name(level_rank(level)) }
+    level_name: fn(level: LogLevel) -> String { rank_name(level_rank(level)) }
 
     // The filter spelling of a rank (1 is `debug` … 6 is `fatal`).
-    rank_name: fn(rank: Int) -> String Never! {
+    rank_name: fn(rank: Int) -> String {
         if rank == {
             1 -> "debug"
             2 -> "info"
@@ -342,7 +571,7 @@ priv internal: module {
     }
 
     // The rank of a level's filter spelling, or 0 for any other text.
-    name_rank: fn(name: String) -> Int Never! {
+    name_rank: fn(name: String) -> Int {
         if name == {
             "debug" -> 1
             "info" -> 2
@@ -355,9 +584,9 @@ priv internal: module {
     }
 
     // The rank a record of module `path` must reach.
-    threshold: fn(path: String) -[Log]> Int Never! {
+    threshold: fn(path: String) -[Log]> Int {
         cached: rt.level_load()
-        if cached > 0 && cached < FILTER_PER_MODULE -> return cached
+        if cached > 0 && cached < FILTER_PER_MODULE { return cached }
         pairs: merged_filter()
         if cached == 0 {
             if pairs.len() == 1 {
@@ -371,18 +600,18 @@ priv internal: module {
 
     // Every source's pairs, the stock `info` first; a later source's pair
     // replaces an earlier pair for the same path.
-    merged_filter: fn() -[Log]> [FilterPair] Never! {
+    merged_filter: fn() -[Log]> [FilterPair] {
         ^pairs: [FilterPair]{FilterPair{path: "", rank: 2}}
         texts: [String]{rt.config_load(CONFIG_PACKAGE), rt.filter_load(), rt.config_load(CONFIG_ENV), rt.config_load(CONFIG_FLAG)}
         loop text in texts {
-            loop pair in parse_filter(text) -> put_pair(pairs, pair.path, pair.rank)
+            loop pair in parse_filter(text) { put_pair(^pairs, pair.path, pair.rank) }
         }
         pairs
     }
 
     // The rank of the longest pair path that covers `path`: the path itself or
     // a dotted prefix of it, and "" covers every path.
-    covering_rank: fn(pairs: [FilterPair], path: String) -> Int Never! {
+    covering_rank: fn(pairs: [FilterPair], path: String) -> Int {
         ^best: -1
         ^rank: 2
         loop pair in pairs {
@@ -394,15 +623,15 @@ priv internal: module {
         rank
     }
 
-    path_covers: fn(prefix: String, path: String) -> Bool Never! {
-        if prefix == "" || prefix == path -> return true
+    path_covers: fn(prefix: String, path: String) -> Bool {
+        if prefix == "" || prefix == path { return true }
         path.starts_with("{prefix}.")
     }
 
     // The rank `pairs` give exactly `path`, or 0.
-    pair_rank: fn(pairs: [FilterPair], path: String) -> Int Never! {
+    pair_rank: fn(pairs: [FilterPair], path: String) -> Int {
         loop pair in pairs {
-            if pair.path == path -> return pair.rank
+            if pair.path == path { return pair.rank }
         }
         0
     }
@@ -410,52 +639,52 @@ priv internal: module {
     put_pair: fn(pairs: ^[FilterPair], path: String, rank: Int) {
         loop i in 0..<pairs.len() {
             if pairs[i].path == path {
-                pairs[i] = FilterPair{path: path, rank: rank}
+                pairs[i] = FilterPair{path: path.copy(), rank: rank}
                 return
             }
         }
-        pairs.push(FilterPair{path: path, rank: rank})
+        pairs.push(FilterPair{path: path.copy(), rank: rank})
     }
 
     // The pairs of a filter text. The compiler and the runtime have already
     // checked each source; a pair that is not `level` or `module=level` is
     // skipped.
-    parse_filter: fn(text: String) -> [FilterPair] Never! {
+    parse_filter: fn(text: String) -> [FilterPair] {
         ^pairs: [FilterPair]{}
-        if text == "" -> return pairs
+        if text == "" { return pairs }
         loop raw in split_csv(text) {
             item: trim(raw)
-            if item.len() == 0 -> next
-            parsed: filter_syntax.parse_entry(item) ?? next
+            if item.len() == 0 { skip }
+            parsed: filter_syntax.parse_entry(item) ?? skip
             rank: name_rank(parsed.level)
-            if rank > 0 -> put_pair(pairs, parsed.path, rank)
+            if rank > 0 { put_pair(^pairs, parsed.path, rank) }
         }
         pairs
     }
 
-    render_filter: fn(pairs: [FilterPair]) -> String Never! {
+    render_filter: fn(pairs: [FilterPair]) -> String {
         ^text: ""
         loop pair in pairs {
-            item: if pair.path == "" -> rank_name(pair.rank) else -> "{pair.path}={rank_name(pair.rank)}"
-            text = if text == "" -> item else -> "{text},{item}"
+            item: if pair.path == "" { rank_name(pair.rank) } else { "{pair.path}={rank_name(pair.rank)}" }
+            text = if text == "" { item } else { "{text},{item}" }
         }
         text
     }
 
     // A dotted module path: identifier segments joined by `.`.
-    module_path_valid: fn(path: String) -> Bool Never! {
-        if path.len() == 0 -> return false
+    module_path_valid: fn(path: String) -> Bool {
+        if path.len() == 0 { return false }
         ^start: true
         loop b in path.bytes() {
             n: Int{b}
             if n == 46 {
-                if start -> return false
+                if start { return false }
                 start = true
-                next
+                skip
             }
             letter: (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 95
             digit: n >= 48 && n <= 57
-            if !letter && !(digit && !start) -> return false
+            if !letter && !(digit && !start) { return false }
             start = false
         }
         !start
@@ -469,18 +698,18 @@ priv internal: module {
             return reject_setting("log.set_level: `{path}` is not a dotted module path; the level is unchanged")
         }
         ^pairs: parse_filter(rt.filter_load())
-        put_pair(pairs, path, rank)
+        put_pair(^pairs, path, rank)
         rt.filter_store(render_filter(pairs))
         rt.level_store(0)
         operators: [Int]{CONFIG_FLAG, CONFIG_ENV}
         loop source in operators {
             kept: pair_rank(parse_filter(rt.config_load(source)), path)
             if kept > 0 {
-                operator: if source == CONFIG_FLAG -> "--log" else -> "JET_LOG"
-                target: if path == "" -> "every module" else -> "`{path}`"
+                operator: if source == CONFIG_FLAG { "--log" } else { "JET_LOG" }
+                target: if path == "" { "every module" } else { "`{path}`" }
                 note: "log.set_level({rank_name(rank)}) at {at} for {target} is kept below {operator}, which sets {rank_name(kept)}"
                 if !rt.disabled_load() {
-                    rt.record_emit("warn", note, [LogField]{LogField{key: "module", value: at.module, kind: "string", redacted: false}})
+                    rt.record_emit("warn", note, [LogField]{LogField{key: "module", value: at.module.copy(), kind: "string", redacted: false}})
                 }
                 return
             }
@@ -488,25 +717,25 @@ priv internal: module {
     }
 }
 
-canon_mode: fn(mode: String) -> String {
+priv canon_mode: fn(mode: String) -> String {
     normalized: ascii_lower(trim(mode))
-    if normalized == "text" -> return "text"
+    if normalized == "text" { return "text" }
     "json"
 }
 
-escape: fn(text: String) -> String {
+priv escape: fn(text: String) -> String {
     ^out: [U8]{}
     loop b in text.bytes() {
         n: Int{b}
         if n == 92 {
             out.push(U8{92})
             out.push(U8{92})
-            next
+            skip
         }
         if n == 34 {
             out.push(U8{92})
             out.push(U8{34})
-            next
+            skip
         }
         if n == 8 || n == 9 || n == 10 || n == 12 || n == 13 {
             out.push(U8{92})
@@ -518,7 +747,7 @@ escape: fn(text: String) -> String {
                 13 -> out.push(U8{114})
                 else -> { ^_: 0 }
             }
-            next
+            skip
         }
         if n < 32 {
             out.push(U8{92})
@@ -527,68 +756,373 @@ escape: fn(text: String) -> String {
             out.push(U8{48})
             out.push(hex_digit(n >> 4))
             out.push(hex_digit((n) & 15))
-            next
+            skip
         }
         out.push(b)
     }
-    String.from_bytes(out) ?? text
+    String.from_bytes(out) !! text.copy()
 }
 
-hex_digit: fn(value: Int) -> U8 {
+priv hex_digit: fn(value: Int) -> U8 {
     n: (value) & 15
-    if n < 10 -> return U8{48 + n}
+    if n < 10 { return U8{48 + n} }
     U8{87 + n}
 }
 
-trim: fn(text: String) -> String {
+priv trim: fn(text: String) -> String {
     raw: text.bytes()
     ^a: 0
     ^b: raw.len()
     loop {
-        if a >= b -> return ""
-        if !is_space(raw[a]) -> break
+        if a >= b { return "" }
+        if !is_space(raw[a]) { break }
         a += 1
     }
     loop {
-        if b <= a -> return ""
-        if !is_space(raw[b - 1]) -> break
+        if b <= a { return "" }
+        if !is_space(raw[b - 1]) { break }
         b -= 1
     }
     ^out: [U8]{}
     ^i: a
     loop {
-        if i >= b -> return String.from_bytes(out) ?? ""
+        if i >= b { return String.from_bytes(out) !! panic("core.log.log.trim: Core-built text is not UTF-8: {err:Debug}") }
         out.push(raw[i])
         i += 1
     }
 }
 
-is_space: fn(b: U8) -> Bool {
+priv is_space: fn(b: U8) -> Bool {
     n: b
     n == 32 || n == 9 || n == 10 || n == 13
 }
 
-split_csv: fn(text: String) -> [String] {
+priv split_csv: fn(text: String) -> [String] {
     ^out: [String]{}
     ^cur: [U8]{}
     loop b in text.bytes() {
         if {
             b == (U8{44}) -> {
-                out.push(String.from_bytes(cur) ?? "")
+                out.push(String.from_bytes(cur) !! panic("core.log.log.split_csv: Core-built text is not UTF-8: {err:Debug}"))
                 cur = [U8]{}
             }
             else -> cur.push(b)
         }
     }
-    out.push(String.from_bytes(cur) ?? "")
+    out.push(String.from_bytes(cur) !! panic("core.log.log.split_csv: Core-built text is not UTF-8: {err:Debug}"))
     out
+}
+
+/// Current schema version for optional `core.log` source-site metadata.
+SOURCE_SITE_SCHEMA_VERSION: 1
+
+/// Availability state of optional source-site metadata on a log record.
+SourceSiteState: enum {
+    Known,
+    Redacted,
+    Unavailable,
+}
+
+/// Thread-local source-site emission mode for runtime log calls.
+SourceSiteMode: enum {
+    Off,
+    Known,
+    Redacted,
+    Unavailable,
+}
+
+/// Optional, versioned, compiler-verified source-site metadata for a log
+/// record. Kept strictly separate from any developer-supplied `event` key and
+/// from the `emitter` identity.
+SourceSite: struct {
+    version: Int,
+    state: SourceSiteState,
+    site_id: String,
+    content_hash: String,
+    file: String,
+    line: Int,
+    column: Int,
+    emitter: String{""},
+}
+
+/// Verified navigation target returned after checking a source file's content
+/// identity against a `SourceSite`.
+SourceNavigation: struct {
+    file: String,
+    line: Int,
+    column: Int,
+    site_id: String,
+    content_hash: String,
+    source_line: String,
+}
+
+/// Outcome of verifying a `SourceSite` before navigating to its source line.
+SourceLookupOutcome: enum {
+    Verified(SourceNavigation),
+    HashMismatch{expected: String, actual: String},
+    PreludeRejected(String),
+    Redacted,
+    Unavailable(String),
+    IOError(String),
+}
+
+/// Configure whether runtime `core.log` calls emit optional source-site
+/// metadata (`.Off` by default).
+set_source_site_mode: fn(mode: SourceSiteMode) -[Log]> {
+    code: if mode == {
+        .Off -> 0
+        .Known -> 1
+        .Redacted -> 2
+        .Unavailable -> 3
+    }
+    rt.source_site_mode_store(code)
+}
+
+/// Return the calling thread's current source-site emission mode.
+source_site_mode: fn() -[Log]> SourceSiteMode {
+    code: rt.source_site_mode_load()
+    if code == {
+        1 -> .Known
+        2 -> .Redacted
+        3 -> .Unavailable
+        else -> .Off
+    }
+}
+
+priv is_prelude_source: fn(file: String, module_name: String) -> Bool {
+    cleaned: trim(file)
+    if cleaned.starts_with("<corelib>/") { return true }
+    if cleaned == "Core/Prelude/Prelude.jet" || cleaned.starts_with("Core/Prelude/") || cleaned.contains("/Core/Prelude/") {
+        return true
+    }
+    mod_clean: trim(module_name)
+    if mod_clean == "core.prelude" || mod_clean.starts_with("core.prelude.") { return true }
+    false
+}
+
+priv is_valid_relative_source_path: fn(path: String) -> Bool {
+    if path.len() == 0 || has_control_bytes(path) { return false }
+    if path.starts_with("/") || path.starts_with("\\") { return false }
+    if path == ".." || path.starts_with("../") || path.ends_with("/..") || path.contains("/../") {
+        return false
+    }
+    true
+}
+
+priv is_valid_sha256_tag: fn(tag: String) -> Bool {
+    if !tag.starts_with("sha256:") { return false }
+    raw: tag.bytes()
+    if raw.len() != 71 { return false }
+    loop i in 7..<71 {
+        b: Int{raw[i]}
+        digit: b >= 48 && b <= 57
+        hex_lower: b >= 97 && b <= 102
+        if !digit && !hex_lower { return false }
+    }
+    true
+}
+
+priv compute_source_site_id: fn(file: String, line: Int, column: Int, content_hash: String) -> String {
+    payload: "v{SOURCE_SITE_SCHEMA_VERSION}|{file}|{line}|{column}|{content_hash}"
+    digest: crypto.sha256(payload.bytes()).hex()
+    prefix: slice_ascii(digest.bytes(), 0, 16)
+    "site:v{SOURCE_SITE_SCHEMA_VERSION}:{prefix}"
+}
+
+priv source_site_state_name: fn(state: SourceSiteState) -> String {
+    if state == {
+        .Known -> "known"
+        .Redacted -> "redacted"
+        .Unavailable -> "unavailable"
+    }
+}
+
+/// Construct a compiler-verified `SourceSite` from the call site's
+/// `SourceLocation`. Fixed Prelude metadata or incomplete/unhashed locations
+/// are never reported as `.Known` and instead become `.Unavailable`.
+source_site: fn(emitter: String{"core.log"}, at: SourceLocation{#caller}) -> SourceSite {
+    clean_emitter: trim(emitter)
+    if is_prelude_source(at.file, at.module) {
+        return source_site_unavailable(emitter: clean_emitter)
+    }
+    if !is_valid_relative_source_path(at.file) || at.line <= 0 || at.column <= 0 || !is_valid_sha256_tag(at.source_hash) {
+        return source_site_unavailable(emitter: clean_emitter)
+    }
+    site_id: compute_source_site_id(at.file, at.line, at.column, at.source_hash)
+    SourceSite{
+        version: SOURCE_SITE_SCHEMA_VERSION,
+        state: .Known,
+        site_id: site_id,
+        content_hash: at.source_hash.copy(),
+        file: at.file.copy(),
+        line: at.line,
+        column: at.column,
+        emitter: clean_emitter,
+    }
+}
+
+/// Construct an explicitly redacted versioned `SourceSite` that stores no
+/// source path, hash, line, or column.
+source_site_redacted: fn(emitter: String{"core.log"}) -> SourceSite {
+    SourceSite{
+        version: SOURCE_SITE_SCHEMA_VERSION,
+        state: .Redacted,
+        site_id: "[redacted]",
+        content_hash: "[redacted]",
+        file: "[redacted]",
+        line: 0,
+        column: 0,
+        emitter: trim(emitter),
+    }
+}
+
+/// Construct an explicitly unavailable versioned `SourceSite` with absent
+/// location fields.
+source_site_unavailable: fn(emitter: String{"core.log"}) -> SourceSite {
+    SourceSite{
+        version: SOURCE_SITE_SCHEMA_VERSION,
+        state: .Unavailable,
+        site_id: "",
+        content_hash: "",
+        file: "",
+        line: 0,
+        column: 0,
+        emitter: trim(emitter),
+    }
+}
+
+/// Scrub any `SourceSite` into `.Redacted` state while preserving schema
+/// version and separate emitter identity.
+redact_source_site: fn(site: SourceSite) -> SourceSite {
+    SourceSite{
+        version: site.version,
+        state: .Redacted,
+        site_id: "[redacted]",
+        content_hash: "[redacted]",
+        file: "[redacted]",
+        line: 0,
+        column: 0,
+        emitter: trim(site.emitter),
+    }
+}
+
+/// Project a `SourceSite` into canonical typed `LogField`s shared across text,
+/// JSON, runtime sink, and OTLP telemetry views.
+source_site_fields: fn(site: SourceSite) -> [LogField] {
+    ^out: [LogField]{
+        int("source_site.version", site.version),
+        field("source_site.state", source_site_state_name(site.state)),
+    }
+    if site.state == {
+        .Known -> {
+            if site.site_id != "" { out.push(field("source_site.id", site.site_id)) }
+            if site.content_hash != "" { out.push(field("source_site.content_hash", site.content_hash)) }
+            if site.file != "" { out.push(field("source_site.file", site.file)) }
+            if site.line > 0 { out.push(int("source_site.line", site.line)) }
+            if site.column > 0 { out.push(int("source_site.column", site.column)) }
+        }
+        .Redacted -> {
+            out.push(redact("source_site.id"))
+            out.push(redact("source_site.content_hash"))
+            out.push(redact("source_site.file"))
+        }
+        .Unavailable -> {}
+    }
+    clean_emitter: trim(site.emitter)
+    if clean_emitter != "" {
+        out.push(field("emitter", clean_emitter))
+    }
+    out
+}
+
+priv source_line_at: fn(text: String, line_number: Int) -> String? {
+    if line_number <= 0 { return None }
+    raw: text.bytes()
+    ^current: 1
+    ^start: 0
+    loop i in 0..<raw.len() {
+        if raw[i] == U8{10} {
+            if current == line_number {
+                end: if i > start && raw[i - 1] == U8{13} { i - 1 } else { i }
+                return Val(slice_ascii(raw, start, end))
+            }
+            current += 1
+            start = i + 1
+        }
+    }
+    if current == line_number && start <= raw.len() {
+        end: if raw.len() > start && raw[raw.len() - 1] == U8{13} { raw.len() - 1 } else { raw.len() }
+        return Val(slice_ascii(raw, start, end))
+    }
+    None
+}
+
+priv validate_source_site_for_lookup: fn(site: SourceSite) -> SourceLookupOutcome? {
+    if site.version != SOURCE_SITE_SCHEMA_VERSION {
+        return Val(SourceLookupOutcome.Unavailable("unsupported source_site version {site.version}"))
+    }
+    if site.state == {
+        .Redacted -> return Val(SourceLookupOutcome.Redacted)
+        .Unavailable -> return Val(SourceLookupOutcome.Unavailable("source site is unavailable"))
+        .Known -> {}
+    }
+    if is_prelude_source(site.file, "") {
+        return Val(SourceLookupOutcome.PreludeRejected(site.file.copy()))
+    }
+    if !is_valid_relative_source_path(site.file) || site.line <= 0 || site.column <= 0 {
+        return Val(SourceLookupOutcome.Unavailable("invalid source site location"))
+    }
+    if !is_valid_sha256_tag(site.content_hash) {
+        return Val(SourceLookupOutcome.Unavailable("invalid source site content hash"))
+    }
+    expected_id: compute_source_site_id(site.file, site.line, site.column, site.content_hash)
+    if site.site_id != expected_id {
+        return Val(SourceLookupOutcome.Unavailable("source site identity does not match metadata"))
+    }
+    None
+}
+
+/// Verify `site`'s content identity (SHA-256) against `source_text` before
+/// navigating to `site.line`. Refuses Prelude paths, redacted/unavailable
+/// sites, tampered identities, and drifted file content.
+verify_source_site: fn(site: SourceSite, source_text: String) -> SourceLookupOutcome {
+    if validate_source_site_for_lookup(site) == .Val(rejected) {
+        return rejected
+    }
+    actual_hash: "sha256:{crypto.sha256(source_text.bytes()).hex()}"
+    if actual_hash != site.content_hash {
+        return SourceLookupOutcome.HashMismatch{expected: site.content_hash.copy(), actual: actual_hash}
+    }
+    line_text: source_line_at(source_text, site.line) ?? return SourceLookupOutcome.Unavailable("line {site.line} out of range")
+    SourceLookupOutcome.Verified(SourceNavigation{
+        file: site.file.copy(),
+        line: site.line,
+        column: site.column,
+        site_id: site.site_id.copy(),
+        content_hash: actual_hash,
+        source_line: line_text,
+    })
+}
+
+/// Read the source file referenced by `site` (relative to `root_dir`, or the
+/// current working directory when `root_dir` is `""`), verify its SHA-256
+/// content identity before navigating, and return the verified source line.
+lookup_source_site: fn(site: SourceSite, root_dir: String{""}) -[FS.Read]> SourceLookupOutcome {
+    if validate_source_site_for_lookup(site) == .Val(rejected) {
+        return rejected
+    }
+    base: trim(root_dir)
+    target: if base == "" { site.file.copy() } else { "{base}/{site.file}" }
+    text: files.read(target) !! return SourceLookupOutcome.IOError("could not read {site.file}")
+    verify_source_site(site, text)
 }
 
 /// A structured log event shared by formatters and handlers.
 LogRecord: struct {
     level: LogLevel,
-    message: String,
+    message: String?,
     fields: [LogField],
+    source_site: SourceSite?{None},
 }
 
 /// A deterministic formatter. `text` is human-readable; every other mode is
@@ -603,15 +1137,54 @@ Handler: struct {
     mode: String,
 }
 
-record: fn(level: LogLevel, message: String, fields: [LogField]) -> LogRecord Never! {
-    LogRecord{level: level, message: message, fields: fields}
+record: fn(level: LogLevel, message: String?, fields: [LogField]) -> LogRecord {
+    LogRecord{level: level, message: message.copy(), fields: normalize_fields(fields), source_site: None}
 }
 
-formatter: fn(mode: String) -> Formatter Never! { Formatter{mode: canon_mode(mode)} }
+/// Construct a `LogRecord` carrying optional compiler-verified `SourceSite`
+/// metadata from the call site.
+record_at: fn(level: LogLevel, message: String?, fields: [LogField], emitter: String{"core.log"}, at: SourceLocation{#caller}) -> LogRecord {
+    LogRecord{
+        level: level,
+        message: message.copy(),
+        fields: normalize_fields(fields),
+        source_site: Val(source_site(emitter: emitter, at: at)),
+    }
+}
 
-handler: fn(level: LogLevel) -> Handler Never! { Handler{minimum: level, mode: "json"} }
+/// Return a copy of `event` with `site` attached (or cleared when `None`).
+with_source_site: fn(log_record: LogRecord, site: SourceSite?) -> LogRecord {
+    LogRecord{
+        level: log_record.level,
+        message: log_record.message.copy(),
+        fields: normalize_fields(log_record.fields),
+        source_site: site.copy(),
+    }
+}
 
-handler_format: fn(target: Handler, mode: String) -> Handler Never! {
+/// Return the canonical normalized attributes of `event`, including optional
+/// `source_site.*` metadata and separate `emitter` when attached, for parity
+/// across text, JSON, and OTLP telemetry views.
+record_attributes: fn(log_record: LogRecord) -> [LogField] {
+    ^out: [LogField]{}
+    has_emitter: if log_record.source_site == .Val(site) { site.emitter.trim().len() > 0 } else { false }
+    loop raw in log_record.fields {
+        item: normalize_field(raw)
+        if item.key == "source_site" || item.key.starts_with("source_site.") { skip }
+        if has_emitter && item.key == "emitter" { skip }
+        out.push(item)
+    }
+    if log_record.source_site == .Val(site) {
+        loop item in source_site_fields(site) { out.push(item) }
+    }
+    out
+}
+
+formatter: fn(mode: String) -> Formatter { Formatter{mode: canon_mode(mode)} }
+
+handler: fn(level: LogLevel) -> Handler { Handler{minimum: level, mode: "json"} }
+
+handler_format: fn(target: Handler, mode: String) -> Handler {
     Handler{minimum: target.minimum, mode: canon_mode(mode)}
 }
 
@@ -622,38 +1195,46 @@ handler_format: fn(target: Handler, mode: String) -> Handler Never! {
 /// to `handle`.
 #ContextKey logger: Handler{minimum: .Info, mode: "json"}
 
-format: fn(target: Formatter, event: LogRecord) -> String Never! {
+format: fn(target: Formatter, log_record: LogRecord) -> String {
     mode: canon_mode(target.mode)
-    if mode == "text" -> return render_text(event)
-    render_json(event)
+    if mode == "text" { return render_text(log_record) }
+    render_json(log_record)
 }
 
-handle: fn(target: Handler, event: LogRecord, at: SourceLocation{#caller}) -[Log]> Never! {
-    if level_rank(event.level) < level_rank(target.minimum) {
+handle: fn(target: Handler, log_record: LogRecord, at: SourceLocation{#caller}) -[Log]> {
+    if level_rank(log_record.level) < level_rank(target.minimum) {
         return
     }
-    formatter: Formatter{mode: canon_mode(target.mode)}
-    if formatter.mode == "text" {
-        emit(event.level, format(formatter, event), [LogField]{}, at.module)
-    } else { emit(event.level, event.message, event.fields, at.module) }
+    fmt: Formatter{mode: canon_mode(target.mode)}
+    if fmt.mode == "text" {
+        emit(log_record.level, format(fmt, log_record), [LogField]{}, at, None, attach_ambient: false)
+    } else { emit(log_record.level, log_record.message, log_record.fields, at, log_record.source_site) }
 }
 
-render_text: fn(event: LogRecord) -> String {
-    ^line: "{level_name(event.level)}: {event.message}"
-    loop field in event.fields {
-        ^value: field.value
-        if field.redacted -> value = "[redacted]"
-        line = "{line} {field.key}={value}"
+priv render_text: fn(log_record: LogRecord) -> String {
+    ^line: if log_record.message == {
+        .None -> level_name(log_record.level)
+        .Val(text) -> "{level_name(log_record.level)}: {text}"
+    }
+    loop item in record_attributes(log_record) {
+        line = "{line} {item.key}={item.value}"
     }
     line
 }
 
-render_json: fn(event: LogRecord) -> String {
-    ^line: "{{\"level\":\"{level_name(event.level)}\",\"msg\":\"{escape(event.message)}\""
-    loop field in event.fields {
-        if field.redacted -> line = "{line},\"{escape(field.key)}\":\"[redacted]\"" else if field.kind == "int" || field.kind == "float" || field.kind == "bool" || field.kind == "counter" {
-            line = "{line},\"{escape(field.key)}\":{field.value}"
-        } else { line = "{line},\"{escape(field.key)}\":\"{escape(field.value)}\"" }
+priv render_json: fn(log_record: LogRecord) -> String {
+    ^line: if log_record.message == {
+        .None -> "{{\"level\":\"{level_name(log_record.level)}\""
+        .Val(text) -> "{{\"level\":\"{level_name(log_record.level)}\",\"body\":\"{escape(text)}\""
+    }
+    loop item in record_attributes(log_record) {
+        if item.redacted {
+            line = "{line},\"{escape(item.key)}\":\"[redacted]\""
+        } else if item.kind == "int" || item.kind == "float" || item.kind == "bool" || item.kind == "counter" {
+            line = "{line},\"{escape(item.key)}\":{item.value}"
+        } else {
+            line = "{line},\"{escape(item.key)}\":\"{escape(item.value)}\""
+        }
     }
     line = "{line}}}"
     line
@@ -664,77 +1245,80 @@ Pair: struct {
     right: String,
 }
 
-split_once: fn(text: String, sep: String) -> Pair {
+priv split_once: fn(text: String, sep: String) -> Pair {
     hay: text.bytes()
     nd: sep.bytes()
-    if nd.len() == 0 || nd.len() > hay.len() -> return {left: text, right: ""}
+    if nd.len() == 0 || nd.len() > hay.len() { return {left: text.copy(), right: ""} }
     loop i in 0..<(hay.len() - nd.len() + 1) {
         if matches_at(hay, nd, i) {
             return {left: slice_ascii(hay, 0, i), right: slice_ascii(hay, i + nd.len(), hay.len())}
         }
     }
-    {left: text, right: ""}
+    {left: text.copy(), right: ""}
 }
 
-matches_at: fn(hay: [U8], needle: [U8], offset: Int) -> Bool {
+priv matches_at: fn(hay: [U8], needle: [U8], offset: Int) -> Bool {
     loop j in 0..<needle.len() {
-        if hay[offset + j] != needle[j] -> return false
+        if hay[offset + j] != needle[j] { return false }
     }
     true
 }
 
-slice_ascii: fn(raw: [U8], start: Int, end: Int) -> String {
+priv slice_ascii: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i >= end -> return String.from_bytes(out) ?? ""
+        if i >= end { return String.from_bytes(out) !! panic("core.log.log.slice_ascii: Core-built text is not UTF-8: {err:Debug}") }
         out.push(raw[i])
         i += 1
     }
 }
 
-ascii_lower: fn(text: String) -> String {
+priv ascii_lower: fn(text: String) -> String {
     ^out: [U8]{}
     loop b in text.bytes() {
         n: b
-        if n >= 65 && n <= 90 -> out.push(U8{n + 32}) else -> out.push(b)
+        if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(b) }
     }
-    String.from_bytes(out) ?? text
+    String.from_bytes(out) !! text.copy()
 }
 
-parse_int: fn(text: String) -> Int? {
+priv parse_int: fn(text: String) -> Int? {
     ^n: 0
     ^any: false
     loop b in text.bytes() {
         d: b
-        if d < 48 || d > 57 -> return None
-        if n > 922337203685477580 || (n == 922337203685477580 && d > 7) -> return None
+        if d < 48 || d > 57 { return None }
+        if n > 922337203685477580 || (n == 922337203685477580 && d > 7) { return None }
         n = n * 10 + (d - 48)
         any = true
     }
-    if !any -> return None
+    if !any { return None }
     Val(n)
 }
 
-add: fn(event: LogRecord, field: LogField) -> LogRecord Never! {
-    ^fields: event.fields
-    fields.push(field.copy())
-    LogRecord{level: event.level, message: event.message, fields: fields}
+add: fn(log_record: LogRecord, log_field: LogField) -> LogRecord {
+    ^fields: normalize_fields(log_record.fields)
+    fields.push(normalize_field(log_field))
+    LogRecord{level: log_record.level, message: log_record.message.copy(), fields: fields, source_site: log_record.source_site.copy()}
 }
 
-group: fn(event: LogRecord, prefix: String) -> LogRecord Never! {
+group: fn(log_record: LogRecord, prefix: String) -> LogRecord {
     ^fields: [LogField]{}
-    loop field in event.fields {
-        fields.push(LogField{key: "{prefix}.{field.key}", value: field.value, kind: field.kind, redacted: field.redacted})
+    loop raw in log_record.fields {
+        item: normalize_field(raw)
+        fields.push(LogField{key: "{prefix}.{item.key}", value: item.value, kind: item.kind, redacted: item.redacted})
     }
-    LogRecord{level: event.level, message: event.message, fields: fields}
+    LogRecord{level: log_record.level, message: log_record.message.copy(), fields: fields, source_site: log_record.source_site.copy()}
 }
 
-time: fn(event: LogRecord, timestamp: Int) -> LogRecord Never! {
-    add(event, int("time", timestamp))
+time: fn(log_record: LogRecord, timestamp: Int) -> LogRecord {
+    add(log_record, int("time", timestamp))
 }
 
-clear: fn(event: LogRecord) -> LogRecord Never! { record(event.level, event.message, [LogField]{}) }
+clear: fn(log_record: LogRecord) -> LogRecord {
+    LogRecord{level: log_record.level, message: log_record.message.copy(), fields: [LogField]{}, source_site: log_record.source_site.copy()}
+}
 
 /// The role of a traced span, as OTLP numbers it.
 SpanKind: enum {
@@ -771,22 +1355,32 @@ TraceSpan: struct {
 /// The OTLP/HTTP JSON export request (`ExportTraceServiceRequest`) that
 /// carries `spans` for the service named `service`: one resource, one
 /// instrumentation scope, the spans in the order given.
-otlp_traces_json: fn(service: String, spans: [TraceSpan]) -> String Never! {
+otlp_traces_json: fn(service: String, spans: [TraceSpan]) -> String {
     ^rows: [String]{}
-    loop item in spans -> rows.push(otlp_span_json(item))
+    loop item in spans { rows.push(otlp_span_json(item)) }
     "{{\"resourceSpans\":[{{\"resource\":{{\"attributes\":[{otlp_attribute_json(field("service.name", service))}]}},\"scopeSpans\":[{{\"scope\":{{\"name\":\"core.log\"}},\"spans\":[{rows.join(",")}]}}]}}]}}"
 }
 
 // One span object. OTLP's JSON mapping writes IDs as hex, 64-bit integers
-// as decimal strings and enums as their numbers.
-priv otlp_span_json: fn(item: TraceSpan) -> String Never! {
-    parent: if item.parent_span_id == "" -> "" else -> ",\"parentSpanId\":\"{escape(item.parent_span_id)}\""
+// as decimal strings and enums as their numbers; absent optional fields stay
+// absent rather than empty strings.
+priv otlp_span_json: fn(item: TraceSpan) -> String {
+    ^parts: [String]{}
+    if item.trace_id != "" { parts.push("\"traceId\":\"{escape(item.trace_id)}\"") }
+    if item.span_id != "" { parts.push("\"spanId\":\"{escape(item.span_id)}\"") }
+    if item.parent_span_id != "" { parts.push("\"parentSpanId\":\"{escape(item.parent_span_id)}\"") }
+    if item.name != "" { parts.push("\"name\":\"{escape(item.name)}\"") }
+    parts.push("\"kind\":{otlp_kind(item.kind)}")
+    parts.push("\"startTimeUnixNano\":\"{item.start_ns}\"")
+    parts.push("\"endTimeUnixNano\":\"{item.end_ns}\"")
     ^attributes: [String]{}
-    loop attribute in item.attributes -> attributes.push(otlp_attribute_json(attribute))
-    "{{\"traceId\":\"{escape(item.trace_id)}\",\"spanId\":\"{escape(item.span_id)}\"{parent},\"name\":\"{escape(item.name)}\",\"kind\":{otlp_kind(item.kind)},\"startTimeUnixNano\":\"{item.start_ns}\",\"endTimeUnixNano\":\"{item.end_ns}\",\"attributes\":[{attributes.join(",")}],\"status\":{otlp_status_json(item.status)}}}"
+    loop attribute in item.attributes { attributes.push(otlp_attribute_json(attribute)) }
+    parts.push("\"attributes\":[{attributes.join(",")}]")
+    parts.push("\"status\":{otlp_status_json(item.status)}")
+    "{{{parts.join(",")}}}"
 }
 
-priv otlp_kind: fn(kind: SpanKind) -> Int Never! {
+priv otlp_kind: fn(kind: SpanKind) -> Int {
     if kind == {
         .Internal -> 1
         .Server -> 2
@@ -796,24 +1390,25 @@ priv otlp_kind: fn(kind: SpanKind) -> Int Never! {
     }
 }
 
-priv otlp_status_json: fn(status: SpanStatus) -> String Never! {
+priv otlp_status_json: fn(status: SpanStatus) -> String {
     if status == {
         .Unset -> "{{}}"
         .Ok -> "{{\"code\":1}}"
-        .Error(message) -> "{{\"code\":2,\"message\":\"{escape(message)}\"}}"
+        .Error(message) -> if message == "" { "{{\"code\":2}}" } else { "{{\"code\":2,\"message\":\"{escape(message)}\"}}" }
     }
 }
 
 // One `KeyValue`: a field's kind picks its `AnyValue` member.
-priv otlp_attribute_json: fn(attribute: LogField) -> String Never! {
+priv otlp_attribute_json: fn(attribute: LogField) -> String {
+    item: normalize_field(attribute)
     value: if {
-        attribute.redacted -> "{{\"stringValue\":\"[redacted]\"}}"
-        attribute.kind == "int" || attribute.kind == "counter" -> "{{\"intValue\":\"{escape(attribute.value)}\"}}"
-        attribute.kind == "float" -> "{{\"doubleValue\":{attribute.value}}}"
-        attribute.kind == "bool" -> "{{\"boolValue\":{attribute.value}}}"
-        else -> "{{\"stringValue\":\"{escape(attribute.value)}\"}}"
+        item.redacted -> "{{\"stringValue\":\"[redacted]\"}}"
+        item.kind == "int" || item.kind == "counter" -> "{{\"intValue\":\"{escape(item.value)}\"}}"
+        item.kind == "float" -> "{{\"doubleValue\":{item.value}}}"
+        item.kind == "bool" -> "{{\"boolValue\":{item.value}}}"
+        else -> "{{\"stringValue\":\"{escape(item.value)}\"}}"
     }
-    "{{\"key\":\"{escape(attribute.key)}\",\"value\":{value}}}"
+    "{{\"key\":\"{escape(item.key)}\",\"value\":{value}}}"
 }
 
 #Test("log level policy uses raw state") {
@@ -923,3 +1518,382 @@ priv otlp_attribute_json: fn(attribute: LogField) -> String Never! {
     assert_eq(otlp_traces_json("crew", [TraceSpan]{server, statement}), expected)
     assert_eq(otlp_traces_json("crew", [TraceSpan]{}), "{{\"resourceSpans\":[{{\"resource\":{{\"attributes\":[{{\"key\":\"service.name\",\"value\":{{\"stringValue\":\"crew\"}}}}]}},\"scopeSpans\":[{{\"scope\":{{\"name\":\"core.log\"}},\"spans\":[]}}]}}]}}")
 }
+
+priv test_redaction_views: fn(raw_secret: String) -> {scrubbed: Bool, grouped_ok: Bool, text_view: String, json_view: String, otlp_view: String} {
+    rec: record(.Info, "auth", [LogField]{
+        field("user", "ada"),
+        int("attempt", 2),
+        float("latency", 1.5),
+        bool("ok", false),
+        LogField{key: "token", value: raw_secret.copy(), kind: "string", redacted: true},
+        LogField{key: "cookie", value: raw_secret.copy(), kind: "redacted", redacted: false},
+        LogField{key: "secret_hdr", value: raw_secret.copy(), kind: " REDACTED ", redacted: false},
+    })
+    added: add(rec, LogField{key: "pin", value: raw_secret.copy(), kind: "int", redacted: true})
+    grouped: group(added, "req")
+    scrubbed: rec.fields[4].value == "[redacted]" && rec.fields[5].value == "[redacted]" && rec.fields[5].redacted && rec.fields[6].value == "[redacted]" && rec.fields[6].redacted && added.fields[7].value == "[redacted]"
+    grouped_ok: grouped.fields[4].key == "req.token" && grouped.fields[4].value == "[redacted]"
+    text_view: format(formatter("text"), added)
+    json_view: format(formatter("json"), added)
+    otlp_view: otlp_traces_json("svc", [TraceSpan]{
+        TraceSpan{
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736",
+            span_id: "00f067aa0ba902b7",
+            parent_span_id: "",
+            name: "auth",
+            kind: .Server,
+            start_ns: 10,
+            end_ns: 20,
+            attributes: added.fields,
+            status: .Ok,
+        },
+    })
+    {scrubbed: scrubbed, grouped_ok: grouped_ok, text_view: text_view, json_view: json_view, otlp_view: otlp_view}
+}
+
+#Test("redacted fields scrub at construction and never leak across text, JSON, or OTLP views") {
+    raw_secret: "TOP-SECRET-999"
+    views: test_redaction_views(raw_secret)
+    assert(views.scrubbed)
+    assert(views.grouped_ok)
+    assert(!views.text_view.contains(raw_secret))
+    assert(!views.json_view.contains(raw_secret))
+    assert(!views.otlp_view.contains(raw_secret))
+    assert(views.text_view.contains("token=[redacted]") && views.text_view.contains("cookie=[redacted]") && views.text_view.contains("secret_hdr=[redacted]") && views.text_view.contains("pin=[redacted]"))
+    assert(views.json_view.contains("\"token\":\"[redacted]\"") && views.json_view.contains("\"cookie\":\"[redacted]\"") && views.json_view.contains("\"secret_hdr\":\"[redacted]\"") && views.json_view.contains("\"pin\":\"[redacted]\""))
+    assert(views.otlp_view.contains("\"key\":\"token\",\"value\":{{\"stringValue\":\"[redacted]\"}}") && views.otlp_view.contains("\"key\":\"cookie\",\"value\":{{\"stringValue\":\"[redacted]\"}}") && views.otlp_view.contains("\"key\":\"secret_hdr\",\"value\":{{\"stringValue\":\"[redacted]\"}}"))
+}
+
+priv test_absent_views: fn() -> {no_msg_text: String, no_msg_json: String, empty_msg_text: String, empty_msg_json: String, default_text: String, default_json: String, bad_num_json: String, zero_num_json: String} {
+    no_msg: record(.Warn, None, [LogField]{int("code", 404)})
+    empty_msg: record(.Warn, "", [LogField]{int("code", 404)})
+    default_rec: LogRecord{level: .Debug, message: None, fields: [LogField]{}}
+    bad_num: record(.Info, "check", [LogField]{
+        LogField{key: "n", value: "NaN", kind: "float", redacted: false},
+        LogField{key: "i1", value: "01", kind: "int", redacted: false},
+        LogField{key: "i2", value: "-01", kind: "int", redacted: false},
+        LogField{key: "f1", value: "00.5", kind: "float", redacted: false},
+        LogField{key: "f2", value: "01.5", kind: "float", redacted: false},
+    })
+    zero_num: record(.Info, "zeros", [LogField]{
+        LogField{key: "z0", value: "0", kind: "int", redacted: false},
+        LogField{key: "zm", value: "-0", kind: "int", redacted: false},
+        LogField{key: "zf", value: "0.5", kind: "float", redacted: false},
+        LogField{key: "zmf", value: "-0.5", kind: "float", redacted: false},
+        LogField{key: "ze", value: "0e2", kind: "float", redacted: false},
+    })
+    {
+        no_msg_text: format(formatter("text"), no_msg),
+        no_msg_json: format(formatter("json"), no_msg),
+        empty_msg_text: format(formatter("text"), empty_msg),
+        empty_msg_json: format(formatter("json"), empty_msg),
+        default_text: format(formatter("text"), default_rec),
+        default_json: format(formatter("json"), default_rec),
+        bad_num_json: format(formatter("json"), bad_num),
+        zero_num_json: format(formatter("json"), zero_num),
+    }
+}
+
+#Test("absent payloads stay absent while explicit empty messages emit empty body across text, JSON, and OTLP views") {
+    views: test_absent_views()
+    assert_eq(views.no_msg_text, "warn code=404")
+    assert_eq(views.no_msg_json, "{{\"level\":\"warn\",\"code\":404}}")
+    assert(!views.no_msg_json.contains("\"body\""))
+    assert(!views.no_msg_json.contains("\"msg\""))
+
+    assert_eq(views.empty_msg_text, "warn:  code=404")
+    assert_eq(views.empty_msg_json, "{{\"level\":\"warn\",\"body\":\"\",\"code\":404}}")
+    assert(!views.empty_msg_json.contains("\"msg\""))
+
+    assert_eq(views.default_text, "debug")
+    assert_eq(views.default_json, "{{\"level\":\"debug\"}}")
+
+    // Record transforms preserve None vs Val("") without conflating them.
+    kept_none: clear(group(add(record(.Info, None, [LogField]{}), int("k", 1)), "p"))
+    kept_empty: clear(group(add(record(.Info, "", [LogField]{}), int("k", 1)), "p"))
+    assert_eq(format(formatter("json"), kept_none), "{{\"level\":\"info\"}}")
+    assert_eq(format(formatter("json"), kept_empty), "{{\"level\":\"info\",\"body\":\"\"}}")
+
+    bare_span: otlp_traces_json("svc", [TraceSpan]{
+        TraceSpan{
+            trace_id: "",
+            span_id: "",
+            parent_span_id: "",
+            name: "",
+            kind: .Internal,
+            start_ns: 1,
+            end_ns: 2,
+            attributes: [LogField]{},
+            status: .Error(""),
+        },
+    })
+    assert(!bare_span.contains("\"traceId\""))
+    assert(!bare_span.contains("\"spanId\""))
+    assert(!bare_span.contains("\"parentSpanId\""))
+    assert(!bare_span.contains("\"name\":\"\""))
+    assert(!bare_span.contains("\"message\""))
+    assert(bare_span.contains("\"status\":{{\"code\":2}}"))
+
+    // Malformed scalar kinds including leading zeros quote cleanly as JSON strings,
+    // and JSON formatter emits canonical "body" matching the sink schema.
+    assert_eq(views.bad_num_json, "{{\"level\":\"info\",\"body\":\"check\",\"n\":\"NaN\",\"i1\":\"01\",\"i2\":\"-01\",\"f1\":\"00.5\",\"f2\":\"01.5\"}}")
+    assert_eq(views.zero_num_json, "{{\"level\":\"info\",\"body\":\"zeros\",\"z0\":0,\"zm\":-0,\"zf\":0.5,\"zmf\":-0.5,\"ze\":0e2}}")
+}
+
+#Test("trace id normalization rejects trailing control bytes and internal whitespace") {
+    assert(!has_control_bytes("4bf92f3577b34da6a3ce929d0e0e4736"))
+    assert(has_control_bytes("trace-1\nfake=admin"))
+    assert(has_control_bytes("trace-1\rfake"))
+    assert(has_control_bytes("trace-1\r\n"))
+    assert(has_control_bytes("trace\t1"))
+
+    assert_eq(normalize_trace_id("trace-1") ?? "", "trace-1")
+    assert_eq(normalize_trace_id("trace-42") ?? "", "trace-42")
+    assert_eq(normalize_trace_id("  trace-1  ") ?? "", "trace-1")
+    assert_eq(normalize_trace_id("4bf92f3577b34da6a3ce929d0e0e4736") ?? "", "4bf92f3577b34da6a3ce929d0e0e4736")
+
+    assert(normalize_trace_id("trace-1\r\n") == None)
+    assert(normalize_trace_id("deadbeef\r\n") == None)
+    assert(normalize_trace_id("trace-1 principal=admin") == None)
+    assert(normalize_trace_id("4bf92f3577b34da6a3ce929d0e0e4736 principal=admin") == None)
+    assert(normalize_trace_id("trace-1\nfake=admin") == None)
+    assert(normalize_trace_id("trace\t1") == None)
+}
+
+#Test("optional versioned source-site states stay separate from event keys and emitter across text, JSON, and OTLP views") {
+    sample_source: "fn run() {{\n    log.info(\"placed\")\n}}\n"
+    sample_hash: "sha256:{crypto.sha256(sample_source.bytes()).hex()}"
+    loc: SourceLocation{file: "app/orders.jet", line: 2, column: 5, function: "run", module: "app.orders", source_hash: sample_hash}
+
+    known_site: source_site(emitter: "orders.service", at: loc)
+    assert_eq(known_site.version, SOURCE_SITE_SCHEMA_VERSION)
+    assert(known_site.state == .Known)
+    assert_eq(known_site.file, "app/orders.jet")
+    assert_eq(known_site.line, 2)
+    assert_eq(known_site.column, 5)
+    assert_eq(known_site.content_hash, sample_hash)
+    assert_eq(known_site.emitter, "orders.service")
+    assert(known_site.site_id.starts_with("site:v1:"))
+
+    // Developer-supplied `event` key stays distinct from compiler-verified `source_site.id` and `emitter`.
+    rec_known: with_source_site(record(.Info, "placed", [LogField]{event("order.placed"), field("source_site.id", "spoofed")}), Val(known_site))
+    text_known: format(formatter("text"), rec_known)
+    json_known: format(formatter("json"), rec_known)
+    otlp_known: otlp_traces_json("orders", [TraceSpan]{
+        TraceSpan{
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736",
+            span_id: "00f067aa0ba902b7",
+            parent_span_id: "",
+            name: "place",
+            kind: .Server,
+            start_ns: 1,
+            end_ns: 2,
+            attributes: record_attributes(rec_known),
+            status: .Ok,
+        },
+    })
+    assert(text_known.contains("event=order.placed"))
+    assert(text_known.contains("source_site.version=1"))
+    assert(text_known.contains("source_site.state=known"))
+    assert(text_known.contains("source_site.id={known_site.site_id}"))
+    assert(text_known.contains("source_site.file=app/orders.jet"))
+    assert(text_known.contains("emitter=orders.service"))
+    assert(!text_known.contains("spoofed"))
+    assert(json_known.contains("\"event\":\"order.placed\""))
+    assert(json_known.contains("\"source_site.version\":1"))
+    assert(json_known.contains("\"source_site.state\":\"known\""))
+    assert(json_known.contains("\"source_site.id\":\"{known_site.site_id}\""))
+    assert(json_known.contains("\"source_site.line\":2"))
+    assert(json_known.contains("\"source_site.column\":5"))
+    assert(json_known.contains("\"emitter\":\"orders.service\""))
+    assert(!json_known.contains("spoofed"))
+    assert(otlp_known.contains("\"key\":\"event\",\"value\":{{\"stringValue\":\"order.placed\"}}"))
+    assert(otlp_known.contains("\"key\":\"source_site.id\",\"value\":{{\"stringValue\":\"{known_site.site_id}\"}}"))
+    assert(otlp_known.contains("\"key\":\"emitter\",\"value\":{{\"stringValue\":\"orders.service\"}}"))
+    assert(!otlp_known.contains("spoofed"))
+
+    // Redacted state masks site details across every view while preserving emitter.
+    redacted_site: redact_source_site(known_site)
+    rec_redacted: with_source_site(record(.Info, "placed", [LogField]{event("order.placed")}), Val(redacted_site))
+    text_redacted: format(formatter("text"), rec_redacted)
+    json_redacted: format(formatter("json"), rec_redacted)
+    assert(text_redacted.contains("source_site.state=redacted"))
+    assert(text_redacted.contains("source_site.file=[redacted]"))
+    assert(!text_redacted.contains("app/orders.jet"))
+    assert(!text_redacted.contains(known_site.site_id))
+    assert(json_redacted.contains("\"source_site.state\":\"redacted\""))
+    assert(json_redacted.contains("\"source_site.id\":\"[redacted]\""))
+    assert(json_redacted.contains("\"source_site.content_hash\":\"[redacted]\""))
+    assert(json_redacted.contains("\"source_site.file\":\"[redacted]\""))
+    assert(!json_redacted.contains("source_site.line"))
+    assert(!json_redacted.contains("app/orders.jet"))
+    assert(json_redacted.contains("\"emitter\":\"orders.service\""))
+
+    // Unavailable state leaves location fields absent rather than empty strings.
+    unavailable_site: source_site_unavailable(emitter: "orders.service")
+    rec_unavail: with_source_site(record(.Info, None, [LogField]{}), Val(unavailable_site))
+    json_unavail: format(formatter("json"), rec_unavail)
+    assert_eq(json_unavail, "{{\"level\":\"info\",\"source_site.version\":1,\"source_site.state\":\"unavailable\",\"emitter\":\"orders.service\"}}")
+}
+
+#Test("source lookup checks content identity before navigating and rejects fixed Prelude metadata") {
+    source_v1: "line1\n    log.info(\"ok\")\nline3\n"
+    source_v2: "line1\n    log.info(\"edited\")\nline3\n"
+    hash_v1: "sha256:{crypto.sha256(source_v1.bytes()).hex()}"
+    loc: SourceLocation{file: "src/app.jet", line: 2, column: 5, function: "run", module: "app", source_hash: hash_v1}
+    site: source_site(at: loc)
+
+    // Matching content verifies and navigates to the exact source line.
+    verified_ok: if verify_source_site(site, source_v1) == {
+        .Verified(nav) -> nav.file == "src/app.jet" && nav.line == 2 && nav.column == 5 && trim(nav.source_line) == "log.info(\"ok\")" && nav.content_hash == hash_v1
+        .HashMismatch(_, _) | .PreludeRejected(_) | .Redacted | .Unavailable(_) | .IOError(_) -> false
+    }
+    assert(verified_ok)
+
+    // Modified content fails hash verification before navigating.
+    mismatch_ok: if verify_source_site(site, source_v2) == {
+        .HashMismatch(expected, actual) -> expected == hash_v1 && actual != hash_v1
+        .Verified(_) | .PreludeRejected(_) | .Redacted | .Unavailable(_) | .IOError(_) -> false
+    }
+    assert(mismatch_ok)
+
+    // Fixed Prelude metadata is rejected both on construction and on lookup.
+    prelude_loc: SourceLocation{file: "<corelib>/Core/Prelude/Prelude.jet", line: 149, column: 1, function: "display", module: "core.prelude", source_hash: hash_v1}
+    assert(source_site(at: prelude_loc).state == .Unavailable)
+    prelude_loc2: SourceLocation{file: "Core/Prelude/Prelude.jet", line: 149, column: 1, function: "display", module: "core.prelude", source_hash: hash_v1}
+    assert(source_site(at: prelude_loc2).state == .Unavailable)
+
+    forged_prelude: SourceSite{
+        version: SOURCE_SITE_SCHEMA_VERSION,
+        state: .Known,
+        site_id: compute_source_site_id("Core/Prelude/Prelude.jet", 149, 1, hash_v1),
+        content_hash: hash_v1,
+        file: "Core/Prelude/Prelude.jet",
+        line: 149,
+        column: 1,
+        emitter: "core.log",
+    }
+    prelude_rejected: if verify_source_site(forged_prelude, source_v1) == {
+        .PreludeRejected(path) -> path == "Core/Prelude/Prelude.jet"
+        .Verified(_) | .HashMismatch(_, _) | .Redacted | .Unavailable(_) | .IOError(_) -> false
+    }
+    assert(prelude_rejected)
+}
+
+#Test("runtime log stats observe sampling drops, retention evictions, and sink/exporter failures without blocking") {
+    saved_level: rt.level_load()
+    saved_filter: rt.filter_load()
+    saved_disabled: rt.disabled_load()
+    rt.filter_store("")
+    rt.level_store(0)
+    rt.disabled_store(false)
+    set_level(.Info)
+    set_source_site_mode(.Off)
+    reset_stats()
+    set_retention(2)
+
+    // Point sink at an unwritable nested path and verify errors are observed without blocking.
+    set_sink("jsonl", "/nonexistent-jet-log-unit-test-dir/impossible.jsonl")
+    sample_every(2)
+    info("one")
+    info("two")
+    info("three")
+    info("four")
+    info("five")
+    flush()
+
+    st: stats()
+    // 5 calls at sample_every(2): 3 attempt emit (1, 3, 5), 2 sampled out (2, 4).
+    // Retention capacity 2 holds 2 lines and evicts 1 line.
+    // All 3 writes + 1 flush fail on the unwritable path.
+    assert_eq(st.sampled_dropped, 2)
+    assert_eq(st.retained, 2)
+    assert_eq(st.retention_capacity, 2)
+    assert_eq(st.retention_dropped, 1)
+    assert_eq(st.emitted, 0)
+    assert(st.sink_errors >= 4)
+    assert(st.exporter_errors >= 4)
+    lines: retained_records()
+    assert_eq(lines.len(), 2)
+    assert(lines[0].contains("\"body\":\"three\""))
+    assert(lines[1].contains("\"body\":\"five\""))
+
+    // Bounded SpanRetention reports drops into runtime retention_dropped.
+    ^ring: span_retention(1)
+    assert(retain_span(^ring, TraceSpan{trace_id: "", span_id: "1", parent_span_id: "", name: "a", kind: .Internal, start_ns: 0, end_ns: 1, attributes: [LogField]{}, status: .Ok}))
+    assert(!retain_span(^ring, TraceSpan{trace_id: "", span_id: "2", parent_span_id: "", name: "b", kind: .Internal, start_ns: 1, end_ns: 2, attributes: [LogField]{}, status: .Ok}))
+    assert_eq(ring.dropped, 1)
+    assert_eq(stats().retention_dropped, 2)
+
+    // Non-blocking failed OTLP trace file export records exporter error.
+    before_exp: stats().exporter_errors
+    assert(!export_otlp_traces_file("/nonexistent-jet-log-unit-test-dir/spans.json", "svc", ring.spans))
+    assert_eq(stats().exporter_errors, before_exp + 1)
+
+    // Restore thread & process logger state.
+    sample_every(1)
+    set_retention(0)
+    set_sink("stderr", "")
+    reset_stats()
+    rt.filter_store(saved_filter)
+    rt.level_store(saved_level)
+    rt.disabled_store(saved_disabled)
+}
+
+#Test("User fields cannot spoof source_site keys or duplicate emitter") {
+    saved_disabled: rt.disabled_load()
+    saved_level: rt.level_load()
+    saved_filter: rt.filter_load()
+    saved_mode: source_site_mode()
+    rt.disabled_store(false)
+    rt.level_store(0)
+    rt.filter_store("")
+
+    spoof_fields: [LogField]{
+        field("event", "order.placed"),
+        field("source_site", "fake"),
+        field("source_site.id", "forged-id"),
+        field("source_site.state", "known"),
+        field("emitter", "spoofed"),
+    }
+
+    // Even when SourceSite is None / Off, reserved source_site* keys never leak.
+    plain: record(.Info, "placed", spoof_fields)
+    plain_json: format(formatter("json"), plain)
+    plain_text: format(formatter("text"), plain)
+    assert(!plain_json.contains("source_site"))
+    assert(!plain_text.contains("source_site"))
+    assert(plain_json.contains("\"event\":\"order.placed\""))
+
+    // When SourceSite carries emitter, user emitter is stripped so JSON has one emitter key.
+    site: source_site_redacted(emitter: "orders.service")
+    attached: with_source_site(plain, Val(site))
+    attached_json: format(formatter("json"), attached)
+    assert(!attached_json.contains("forged-id"))
+    assert(!attached_json.contains("spoofed"))
+    assert(attached_json.contains("\"emitter\":\"orders.service\""))
+    assert_eq(attached_json.split("\"emitter\":").len(), 2)
+
+    // Runtime sink also strips source_site* in Off mode and does not double-attach in handle text mode.
+    set_source_site_mode(.Off)
+    set_retention(4)
+    reset_stats()
+    info_fields("sink_check", spoof_fields)
+    set_source_site_mode(.Known)
+    text_handler: handler_format(handler(.Info), "text")
+    handle(text_handler, attached)
+    retained: retained_records()
+    assert_eq(retained.len(), 2)
+    assert(!retained[0].contains("source_site"))
+    assert(!retained[0].contains("forged-id"))
+    assert_eq(retained[1].split("source_site.version").len(), 2)
+
+    set_source_site_mode(saved_mode)
+    set_retention(0)
+    reset_stats()
+    rt.filter_store(saved_filter)
+    rt.level_store(saved_level)
+    rt.disabled_store(saved_disabled)
+}
+
+

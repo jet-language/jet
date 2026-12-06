@@ -13,29 +13,51 @@
 // Core's, is the canonical order of a written effect row.
 // `irreversible: fn(self) -> Bool` says which effects a `#Transact` rollback
 // can't take back; a family is irreversible when any of its cases is.
+// `access: fn(self) -> EffectAccess` says what an effect does to kept data:
+// a `Read` leaf only reads it, an `Add` leaf adds to it without touching what
+// is there, and a `Replace` leaf may change or remove it. A bare family
+// (`FS`) names every leaf, so it is as strong as its strongest one.
 // `Panic`, `Mem`, `Time.Wait` and `Unsafe` are deny-only: a policy may refuse
-// them but never has to grant them. Reading the task context
-// (`context.deadline`) is no effect: it is an implicit input of every
-// function, as its arguments are.
+// them but never has to grant them. `State` and `Context` need no grant
+// either, but a row or ceiling names them like any effect: reading or
+// changing module state is `State.Read` or `State.Replace`, and reading the
+// task context in source (`context.deadline`) is `Context.Read`. A struct
+// effect whose `impl Effect` names a `parent:` root is a kind of that root:
+// `FFI` is a kind of `Unsafe`, so `!Unsafe` refuses foreign calls too, while
+// `FFI` itself stays grantable. A struct whose `impl Effect` holds only
+// `members:` is a bundle, a name for those effects and no effect itself.
 
-Net: struct {
+Net: enum {
+    Read,
+    Add,
+    Replace,
+
+    action: fn(self) -> String { if self == .Read { "reads from the network" } else if self == .Add { "sends new data over the network" } else { "changes data over the network" } }
+    root_action: fn() -> String { "uses the network" }
+
     impl Effect {
-        irreversible: fn(self) -> Bool { true }
-        access: fn(self) -> EffectAccess { .Replaces }
+        irreversible: fn(self) -> Bool { self == .Add || self == .Replace }
+        access: fn(self) -> EffectAccess { if self == .Read { .Reads } else if self == .Add { .Adds } else { .Replaces } }
     }
 }
 
 FS: enum {
     Read,
-    Write,
+    Add,
+    Replace,
+
+    action: fn(self) -> String { if self == .Read { "reads files" } else if self == .Add { "adds files" } else { "changes or removes files" } }
+    root_action: fn() -> String { "reads and writes files" }
 
     impl Effect {
-        irreversible: fn(self) -> Bool { self == .Write }
-        access: fn(self) -> EffectAccess { if self == .Read -> .Reads else -> .Replaces }
+        irreversible: fn(self) -> Bool { self == .Add || self == .Replace }
+        access: fn(self) -> EffectAccess { if self == .Read { .Reads } else if self == .Add { .Adds } else { .Replaces } }
     }
 }
 
 IO: struct {
+    action: fn(self) -> String { "prints text or reads input" }
+
     impl Effect {
         access: fn(self) -> EffectAccess { .Reads }
     }
@@ -43,6 +65,9 @@ IO: struct {
 
 Time: enum {
     Wait,
+
+    action: fn(self) -> String { "waits" }
+    root_action: fn() -> String { "reads the clock" }
 
     impl Effect {
         access: fn(self) -> EffectAccess { .Reads }
@@ -52,14 +77,51 @@ Time: enum {
 Rand: enum {
     Draw,
 
+    action: fn(self) -> String { "draws random numbers" }
+
     impl Effect {
         access: fn(self) -> EffectAccess { .Reads }
     }
 }
 
-Env: struct {
+Env: enum {
+    Read,
+    Replace,
+
+    action: fn(self) -> String { if self == .Read { "reads environment variables" } else { "changes environment variables" } }
+    root_action: fn() -> String { "reads and changes environment variables" }
+
     impl Effect {
-        access: fn(self) -> EffectAccess { .Replaces }
+        access: fn(self) -> EffectAccess { if self == .Read { .Reads } else { .Replaces } }
+    }
+}
+
+// Module state: reading a module's `^` binding by name, or through a function
+// that does, is `State.Read`; writing one, or a cell reached through a read
+// parameter, `self`, an alias or a capture, is `State.Replace`. A function's
+// own locals, the cells it builds and a `^` parameter its caller lends are
+// free. No grant is needed; a row or ceiling names them like any effect.
+State: enum {
+    Read,
+    Replace,
+
+    action: fn(self) -> String { if self == .Read { "reads module state" } else { "changes module state" } }
+    root_action: fn() -> String { "reads and changes module state" }
+
+    impl Effect {
+        access: fn(self) -> EffectAccess { if self == .Read { .Reads } else { .Replaces } }
+    }
+}
+
+// Reading the task context in source (`context.deadline`). No grant is
+// needed; a row or ceiling names it like any effect.
+Context: enum {
+    Read,
+
+    action: fn(self) -> String { "reads the task context" }
+
+    impl Effect {
+        access: fn(self) -> EffectAccess { .Reads }
     }
 }
 
@@ -67,75 +129,61 @@ Exec: enum {
     Exit,
     Args,
 
+    action: fn(self) -> String { if self == .Exit { "ends its own process" } else { "reads its arguments" } }
+    root_action: fn() -> String { "starts other programs" }
+
     impl Effect {
         irreversible: fn(self) -> Bool { self == .Exit }
-        access: fn(self) -> EffectAccess { if self == .Exit -> .Replaces else -> .Reads }
+        access: fn(self) -> EffectAccess { if self == .Exit { .Replaces } else { .Reads } }
     }
 }
 
 GPU: struct {
+    action: fn(self) -> String { "uses the GPU" }
+
     impl Effect {
         access: fn(self) -> EffectAccess { .Reads }
     }
 }
 
-// The foreign languages: a call into one has that language's leaf. This is
-// the one foreign-language list; Tools/Agent/CoreSourceRows.jet writes the
-// `#FFI(<lang>)` language menu (Core/Compiler/Lang.jet) from these cases,
-// and Jetpack's binder table (BinderDescriptor.jet) is checked against them.
-FFI: enum {
-    Go,
-    Java,
-    DotNet,
-    Fortran,
-    Cobol,
-    Tcl,
-    Lua,
-    Ada,
-    Pascal,
-    Dart,
-    PowerShell,
-    Perl,
-    Ruby,
-    Php,
-    R,
-    Com,
-    C,
-    Cpp,
-    Asm,
-    Py,
-    Octave,
-    Rust,
-    JS,
-    Swift,
+// Calling foreign code. `FFI` is a kind of `Unsafe`: `!Unsafe` refuses a
+// foreign call as it refuses any `#Unsafe` code, while `FFI` itself stays
+// grantable. A binding package names its language under this root with its
+// own `#Effect` kind, `parent: FFI` (`c.FFI`, `python.FFI`).
+FFI: struct {
+    action: fn(self) -> String { "calls foreign code" }
 
     impl Effect {
+        parent: Unsafe,
         irreversible: fn(self) -> Bool { true }
         access: fn(self) -> EffectAccess { .Replaces }
     }
 }
 
 Browser: struct {
+    action: fn(self) -> String { "uses browser APIs" }
+
     impl Effect {
         access: fn(self) -> EffectAccess { .Replaces }
     }
 }
 
 Panic: struct {
+    action: fn(self) -> String { "can stop with a panic" }
+
     impl Effect {
         access: fn(self) -> EffectAccess { .Reads }
     }
 }
 
-// Hidden memory costs: allocation, reference counting, stack use and
-// collection by the opt-in tracing collector. A `-[!Mem.Gc]>` row proves the
-// code never collects. `Mem.Stack` is only ever denied with a byte ceiling,
-// `!Mem.Stack(above: N)`.
+// Hidden memory costs: allocation, reference counting and stack use.
+// `Mem.Stack` is only ever denied with a byte ceiling, `!Mem.Stack(above: N)`.
 Mem: enum {
     Alloc,
     Rc,
     Stack,
-    Gc,
+
+    action: fn(self) -> String { "allocates memory" }
 
     impl Effect {
         access: fn(self) -> EffectAccess { .Reads }
@@ -148,7 +196,18 @@ Mem: enum {
 // Core reaches none. `-[!Unsafe]>`, a cap's `!Unsafe` or a policy's
 // `deny: [Unsafe]` refuses every such path.
 Unsafe: struct {
+    action: fn(self) -> String { "reaches `#Unsafe` code" }
+
     impl Effect {
         access: fn(self) -> EffectAccess { .Reads }
+    }
+}
+
+// What every function may do without naming it: allocate and stop with a
+// panic. A row, cap or policy naming `Ambient` names its members, so
+// `-[Ambient]>` admits what `-[]>` admits, and `-[!Ambient]>` refuses both.
+Ambient: struct {
+    impl Effect {
+        members: [Mem.Alloc, Panic],
     }
 }

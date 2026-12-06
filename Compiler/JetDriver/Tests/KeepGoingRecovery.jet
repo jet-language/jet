@@ -16,14 +16,14 @@ use {
 }
 
 priv kg_recovery_file: fn(root: String, rel: String, source: String) -> JetDriverAuthorizedSourceFile {
-    JetDriverAuthorizedSourceFile{path: "{root}/{rel}", relative_path: rel, identity: "{root}:{rel}", source: source}
+    JetDriverAuthorizedSourceFile{path: "{root}/{rel}", relative_path: rel.copy(), identity: "{root}:{rel}", source: source.copy()}
 }
 
-priv kg_recovery_check: fn(files: [JetDriverAuthorizedSourceFile], entry_path: String) -> [Diagnostic] {
-    root: JetDriverAuthorizedSourceRoot{canonical_path: "/app", identity: "app-root", allow_hardlinks: false, files: files, foreign_cache_files: []}
-    snapshot: JetDriverAuthorizedSourceSnapshot{roots: [JetDriverAuthorizedSourceRoot]{root}, entry_root_identity: "app-root", entry_path: entry_path}
+priv kg_recovery_check: fn(files: [JetDriverAuthorizedSourceFile], entry_path: String) -> [Diagnostic] Err! {
+    root: JetDriverAuthorizedSourceRoot{canonical_path: "/app", identity: "app-root", allow_hardlinks: false, files: files.copy(), foreign_cache_files: []}
+    snapshot: JetDriverAuthorizedSourceSnapshot{roots: [JetDriverAuthorizedSourceRoot]{root}, entry_root_identity: "app-root", entry_path: entry_path.copy()}
     request: jet_cli_driver_request(snapshot, [JetDriverCoreSource]{}, Val(1), JetDriverCompileMode.Check)
-    jet_driver_compile_keep_going(request, JetDriverKeepGoing{skip: [String]{}}).diagnostics
+    jet_driver_compile_keep_going(request, JetDriverKeepGoing{skip: [String]{}})!.diagnostics
 }
 
 #Test("keep_going_lexer_error_does_not_hide_package_sema_errors") {
@@ -40,12 +40,12 @@ edition: "2026"
         kg_recovery_file("/app", "run.jet", `run: fn() {}
 `),
     }
-    diagnostics: kg_recovery_check(files, "/app/run.jet")
+    diagnostics: kg_recovery_check(files, "/app/run.jet")!
     ^saw_lex: false
     ^saw_sema: false
     loop diagnostic in diagnostics {
-        if diagnostic.code == "E0001" -> saw_lex = true
-        if diagnostic.code == "E0107" && diagnostic.what.contains("missing_name") -> saw_sema = true
+        if diagnostic.code == "E0001" { saw_lex = true }
+        if diagnostic.code == "E0107" && diagnostic.what.contains("missing_name") { saw_sema = true }
     }
     assert(saw_lex, "expected E0001 lexer error from lex_bad.jet")
     assert(saw_sema, "expected E0107 sema error from sema_bad.jet alongside E0001")
@@ -65,12 +65,12 @@ run: fn() {}
     files: [JetDriverAuthorizedSourceFile]{
         kg_recovery_file("/app", "main.jet", source),
     }
-    diagnostics: kg_recovery_check(files, "/app/main.jet")
+    diagnostics: kg_recovery_check(files, "/app/main.jet")!
     ^saw_parse: false
     ^saw_sema: false
     loop diagnostic in diagnostics {
-        if diagnostic.code == "E0002" || diagnostic.code == "E0003" -> saw_parse = true
-        if diagnostic.code == "E0107" && diagnostic.what.contains("missing_after_parse_error") -> saw_sema = true
+        if diagnostic.code == "E0002" || diagnostic.code == "E0003" { saw_parse = true }
+        if diagnostic.code == "E0107" && diagnostic.what.contains("missing_after_parse_error") { saw_sema = true }
     }
     assert(saw_parse, "expected parse error from broken_syntax")
     assert(saw_sema, "expected E0107 sema error from other_item in the same file")
@@ -83,12 +83,12 @@ run: fn() {}
     files: [JetDriverAuthorizedSourceFile]{
         kg_recovery_file("/app", "main.jet", source),
     }
-    diagnostics: kg_recovery_check(files, "/app/main.jet")
+    diagnostics: kg_recovery_check(files, "/app/main.jet")!
     ^saw_e0931: false
     ^saw_dup: false
     loop diagnostic in diagnostics {
-        if diagnostic.code == "E0931" -> saw_e0931 = true
-        if diagnostic.code == "E0105" -> saw_dup = true
+        if diagnostic.code == "E0931" { saw_e0931 = true }
+        if diagnostic.code == "E0105" { saw_dup = true }
     }
     assert(saw_e0931, "expected E0931 invalid signed derive error")
     assert(!saw_dup, "aborted marker must not parse the following item twice")
@@ -104,13 +104,13 @@ run: fn() {
     files: [JetDriverAuthorizedSourceFile]{
         kg_recovery_file("/app", "main.jet", source),
     }
-    diagnostics: kg_recovery_check(files, "/app/main.jet")
+    diagnostics: kg_recovery_check(files, "/app/main.jet")!
     ^saw_unknown_core: false
     ^saw_no_edge: false
     ^unlinked_bad: false
     loop diagnostic in diagnostics {
-        if diagnostic.code == "E1001" -> saw_unknown_core = true
-        if diagnostic.what.contains("no resolved graph edge") -> saw_no_edge = true
+        if diagnostic.code == "E1001" { saw_unknown_core = true }
+        if diagnostic.what.contains("no resolved graph edge") { saw_no_edge = true }
         if (diagnostic.code == "E0107" || diagnostic.code == "E0102") && diagnostic.what.contains("`bad`") && diagnostic.cause.len() == 0 {
             unlinked_bad = true
         }
@@ -131,12 +131,12 @@ run: fn() {}
     files: [JetDriverAuthorizedSourceFile]{
         kg_recovery_file("/app", "main.jet", source),
     }
-    diagnostics: kg_recovery_check(files, "/app/main.jet")
+    diagnostics: kg_recovery_check(files, "/app/main.jet")!
     ^saw_dup: false
     ^saw_sym_key: false
     loop diagnostic in diagnostics {
-        if diagnostic.code == "E0105" -> saw_dup = true
-        if diagnostic.what.contains("share one canonical symbol key") -> saw_sym_key = true
+        if diagnostic.code == "E0105" { saw_dup = true }
+        if diagnostic.what.contains("share one canonical symbol key") { saw_sym_key = true }
     }
     assert(saw_dup, "expected E0105 duplicate method error")
     assert(!saw_sym_key, "duplicate method must not emit internal E0003 symbol-key cascade")
@@ -151,12 +151,12 @@ run: fn() {}
     files: [JetDriverAuthorizedSourceFile]{
         kg_recovery_file("/app", "main.jet", source),
     }
-    diagnostics: kg_recovery_check(files, "/app/main.jet")
+    diagnostics: kg_recovery_check(files, "/app/main.jet")!
     ^saw_missing: false
     ^saw_stalled: false
     loop diagnostic in diagnostics {
-        if diagnostic.code == "E0102" && diagnostic.what.contains("missing_comptime_helper") -> saw_missing = true
-        if diagnostic.what.contains("stalled without a proven cycle") -> saw_stalled = true
+        if diagnostic.code == "E0102" && diagnostic.what.contains("missing_comptime_helper") { saw_missing = true }
+        if diagnostic.what.contains("stalled without a proven cycle") { saw_stalled = true }
     }
     assert(saw_missing, "expected E0102 unknown function on BASE")
     assert(!saw_stalled, "dependent comptime item must not emit internal stalled E0003")

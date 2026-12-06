@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 
 struct EnvError { int64_t tag; };
 struct Text { const unsigned char *data; int64_t length, capacity; };
@@ -16,17 +17,17 @@ extern int64_t jet_rt_record_tag_env_error(const struct EnvError *);
 extern struct EnvError *jet_rt_handle_clone_env_error(const struct EnvError *);
 extern bool jet_rt_handle_eq_env_error(const struct EnvError *, const struct EnvError *);
 extern void jet_rt_handle_drop_env_error(struct EnvError *);
-extern struct Text *jet_rt_handle_show_env_error(const struct EnvError *);
-extern struct Text *jet_rt_handle_debug_env_error(const struct EnvError *);
-extern struct Text *jet_rt_handle_display_env_error(const struct EnvError *);
+JET_STRING_INTO(jet_rt_handle_show_env_error, const struct EnvError *)
+JET_STRING_INTO(jet_rt_handle_debug_env_error, const struct EnvError *)
+JET_STRING_INTO(jet_rt_handle_display_env_error, const struct EnvError *)
 extern void jet_rt_string_drop(struct Text *);
 
-static void exact_text(struct Text *text, const char *expected) {
-    assert(text != NULL);
+// A rendering is a String value the caller owns.
+static void exact_text(JetString text, const char *expected) {
     const size_t length = strlen(expected);
-    assert(text->length == (int64_t)length);
-    assert(length == 0 || (text->data != NULL && memcmp(text->data, expected, length) == 0));
-    jet_rt_string_drop(text);
+    assert(jet_string_len(&text) == (int64_t)length);
+    assert(length == 0 || memcmp(jet_string_data(&text), expected, length) == 0);
+    jet_rt_string_drop((struct Text *)(void *)&text);
 }
 
 int main(void) {

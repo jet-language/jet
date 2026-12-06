@@ -29,7 +29,7 @@ JavaScalar: enum {
     Float,
     Void,
 
-    jet: fn(self) -> String Never! {
+    jet: fn(self) -> String {
         if self == {
             .Int -> "Int"
             .Float -> "Float"
@@ -37,7 +37,7 @@ JavaScalar: enum {
         }
     }
 
-    c: fn(self) -> String Never! {
+    c: fn(self) -> String {
         if self == {
             .Int -> "int64_t"
             .Float -> "double"
@@ -46,7 +46,7 @@ JavaScalar: enum {
     }
 
     // The `jvalue` union member an argument fills.
-    jni_field: fn(self) -> String Never! {
+    jni_field: fn(self) -> String {
         if self == {
             .Float -> "d"
             .Int | .Void -> "j"
@@ -54,7 +54,7 @@ JavaScalar: enum {
     }
 
     // The JVM type-descriptor letter.
-    descriptor: fn(self) -> String Never! {
+    descriptor: fn(self) -> String {
         if self == {
             .Int -> "J"
             .Float -> "D"
@@ -63,7 +63,7 @@ JavaScalar: enum {
     }
 
     // The C statement a failing wrapper returns with.
-    default_return: fn(self) -> String Never! {
+    default_return: fn(self) -> String {
         if self == {
             .Int -> "return 0;"
             .Float -> "return 0.0;"
@@ -74,7 +74,7 @@ JavaScalar: enum {
 
 // JavaScalar picks from the built-in Jet types (TYPE_NAMES), apart from
 // `Void`, a JVM method that returns nothing.
-JAVA_SCALAR_COUNT: #run effect_vocabulary_enum_view_count("Foreign/Binders/Java.jet", embed_file("Java.jet"), "JavaScalar", TYPE_NAMES, "TYPE_NAMES", [String]{"Void"})
+JAVA_SCALAR_COUNT: #run effect_vocabulary_enum_view_count("Foreign/Binders/Java.jet", embed_file("Java.jet"), "JavaScalar", TYPE_NAMES, "TYPE_NAMES", [String]{"Void"})!
 
 JavaMethod: struct {
     name: String,
@@ -98,24 +98,24 @@ JavaSurface: struct {
 
 // Compile and bind the public class of the Java source at `source_path`.
 pkg_java_bind: fn(source_path: String, source: String, lib: String, cache: String) -[FS, Env, Exec, Time.Wait]> JavaBindResult ForeignBindError! {
-    pkg_binder_require_lib_name(lib)
-    path: pkg_binder_canonicalize(source_path, "could not resolve Java source")
-    on_disk: pkg_binder_read_text(path, "could not read Java source")
+    pkg_binder_require_lib_name(lib)!
+    path: pkg_binder_canonicalize(source_path, "could not resolve Java source")!
+    on_disk: pkg_binder_read_text(path, "could not read Java source")!
     if on_disk != source {
         return Err(ForeignBindError.Source("Java source text does not match the declared source file"))
     }
-    descriptor: pkg_binder_descriptor_for(JAVA_MODULE_ROOT, "Java")
+    descriptor: pkg_binder_descriptor_for(JAVA_MODULE_ROOT, "Java")!
     class: pkg_java_file_stem(path)
     if !pkg_binder_is_ident(class) {
         return Err(ForeignBindError.Source("Java source needs an identifier filename matching its public class"))
     }
-    pkg_binder_create_dir_all(cache, "could not create JVM binding cache")
+    pkg_binder_create_dir_all(cache, "could not create JVM binding cache")!
     classes: files.join(cache, "{lib}.classes")
     pkg_binder_remove_tree_quiet(classes)
-    pkg_binder_create_dir_all(classes, "could not create JVM class cache")
-    pkg_binder_run_reporting_detail([String]{"javac", "-encoding", "UTF-8", "-d", classes, path}, "javac", PKG_JAVA_TOOL_ACTION)
-    javap: pkg_binder_run_reporting_detail([String]{"javap", "-s", "-public", "-classpath", classes, class}, "javap", PKG_JAVA_TOOL_ACTION)
-    surface: pkg_java_parse_javap(class, String.from_bytes_lossy(javap.stdout))
+    pkg_binder_create_dir_all(classes, "could not create JVM class cache")!
+    pkg_binder_run_reporting_detail([String]{"javac", "-encoding", "UTF-8", "-d", classes.copy(), path.copy()}, "javac", PKG_JAVA_TOOL_ACTION)!
+    javap: pkg_binder_run_reporting_detail([String]{"javap", "-s", "-public", "-classpath", classes.copy(), class.copy()}, "javap", PKG_JAVA_TOOL_ACTION)!
+    surface: pkg_java_parse_javap(class, String.from_bytes_lossy(javap.stdout))!
     java_home: sys.get("JAVA_HOME") ?? return Err(ForeignBindError.ToolMissing("JAVA_HOME"))
     host: VariantOS.current()
     jvm_dir: files.join(java_home, "lib/server")
@@ -127,10 +127,10 @@ pkg_java_bind: fn(source_path: String, source: String, lib: String, cache: Strin
     object: files.join(cache, "{abi}.o")
     archive: files.join(cache, "lib{abi}.a")
     bridge_source: pkg_java_render_c(lib, surface, classes)
-    pkg_binder_write(bridge, bridge_source, "could not write JNI bridge")
+    pkg_binder_write(bridge, bridge_source, "could not write JNI bridge")!
     include: files.join(java_home, "include")
-    pkg_binder_run_reporting_detail([String]{"cc", "-std=c11", "-fPIC", "-c", "-I", include, "-I", files.join(include, host.java_include()), bridge, "-o", object}, "cc", PKG_JAVA_TOOL_ACTION)
-    pkg_binder_run_reporting_detail([String]{"ar", "rcs", archive, object}, "ar", PKG_JAVA_TOOL_ACTION)
+    pkg_binder_run_reporting_detail([String]{"cc", "-std=c11", "-fPIC", "-c", "-I", include.copy(), "-I", files.join(include, host.java_include()), bridge.copy(), "-o", object.copy()}, "cc", PKG_JAVA_TOOL_ACTION)!
+    pkg_binder_run_reporting_detail([String]{"ar", "rcs", archive.copy(), object.copy()}, "ar", PKG_JAVA_TOOL_ACTION)!
     pkg_binder_remove_file_quiet(object)
     pkg_binder_remove_file_quiet(bridge)
     javac_identity: pkg_bridge_tool_identity("javac")
@@ -155,7 +155,7 @@ pkg_java_bind: fn(source_path: String, source: String, lib: String, cache: Strin
     builder.field("cc", cc_identity.bytes())
     builder.field("ar", ar_identity.bytes())
     identity: builder.finish()
-    source_digest: pkg_bridge_sha_file(path) ?? return Err(pkg_binder_scalar_bridge_error(err))
+    source_digest: pkg_bridge_sha_file(path) !! return Err(pkg_binder_scalar_bridge_error(err))
     fields: [{name: String, value: String}]{
         {name: "language", value: language},
         {name: "abi", value: abi},
@@ -173,20 +173,20 @@ pkg_java_bind: fn(source_path: String, source: String, lib: String, cache: Strin
         {name: "cc", value: cc_identity},
         {name: "ar", value: ar_identity},
     }
-    archive_digest: pkg_bridge_sha_file(archive) ?? return Err(pkg_binder_scalar_bridge_error(err))
+    archive_digest: pkg_bridge_sha_file(archive) !! return Err(pkg_binder_scalar_bridge_error(err))
     artifacts: [{name: String, digest: String}]{{name: files.basename(archive), digest: archive_digest}}
-    provenance: pkg_bridge_render_provenance(identity, fields, artifacts) ?? return Err(pkg_binder_scalar_bridge_error(err))
+    provenance: pkg_bridge_render_provenance(identity, fields, artifacts) !! return Err(pkg_binder_scalar_bridge_error(err))
     ^bound: [String]{}
-    loop method in surface.methods -> bound.push(method.name)
+    loop method in surface.methods { bound.push(method.name) }
     bound.push("new")
     Ok(JavaBindResult{source: pkg_java_render_jet(lib, surface), bound: bound, archive: archive, jvm_dir: jvm_dir, provenance: provenance})
 }
 
 // `Path::file_stem`: the file name without its last extension.
-pkg_java_file_stem: fn(path: String) -> String Never! {
+pkg_java_file_stem: fn(path: String) -> String {
     name: files.basename(path)
     at: pkg_binder_rfind(name, ".")
-    if at <= 0 -> return name
+    if at <= 0 { return name }
     pkg_binder_slice(name, 0, at)
 }
 
@@ -202,12 +202,12 @@ pkg_java_parse_javap: fn(class: String, text: String) -> JavaSurface ForeignBind
     loop index in 0..<pairs {
         sig: lines[index].trim()
         desc: lines[index + 1].trim()
-        if !sig.starts_with("public ") || !desc.starts_with("descriptor:") -> next
+        if !sig.starts_with("public ") || !desc.starts_with("descriptor:") { skip }
         ^stripped: desc
-        loop stripped.starts_with("descriptor:") -> stripped = stripped.removeprefix("descriptor:")
+        loop stripped.starts_with("descriptor:") { stripped = stripped.removeprefix("descriptor:") }
         descriptor: stripped.trim()
         if sig.contains(" {class}(") || sig.starts_with("public {class}(") {
-            types: pkg_java_descriptor_types(descriptor.copy())
+            types: pkg_java_descriptor_types(descriptor.copy())!
             if types.result != JavaScalar.Void {
                 return Err(ForeignBindError.Source("JVM constructor descriptor must return void"))
             }
@@ -216,18 +216,18 @@ pkg_java_parse_javap: fn(class: String, text: String) -> JavaSurface ForeignBind
             }
             ctor = types.params
             has_ctor = true
-            next
+            skip
         }
         open: pkg_binder_find(sig, "(", 0)
-        if open < 0 -> return Err(ForeignBindError.Source("malformed javap method signature"))
+        if open < 0 { return Err(ForeignBindError.Source("malformed javap method signature")) }
         words: pkg_binder_words(pkg_binder_slice(sig, 0, open).trim())
-        name: if words.len() > 0 -> words[words.len() - 1] else -> ""
-        if !pkg_binder_is_ident(name) -> next
+        name: if words.len() > 0 { words[words.len() - 1].copy() } else { "" }
+        if !pkg_binder_is_ident(name) { skip }
         if names.contains(name) {
             return Err(ForeignBindError.Source("overloaded Java method `{name}` needs an explicit overlay"))
         }
         names.push(name.copy())
-        types: pkg_java_descriptor_types(descriptor.copy())
+        types: pkg_java_descriptor_types(descriptor.copy())!
         if types.result == JavaScalar.Void {
             return Err(ForeignBindError.Source("void Java method `{name}` needs a typed overlay"))
         }
@@ -239,7 +239,7 @@ pkg_java_parse_javap: fn(class: String, text: String) -> JavaSurface ForeignBind
     if methods.len() == 0 {
         return Err(ForeignBindError.Source("no supported public Java methods were discovered"))
     }
-    Ok(JavaSurface{class: class, ctor: ctor, methods: methods})
+    Ok(JavaSurface{class: class.copy(), ctor: ctor, methods: methods})
 }
 
 // `(JD)J`-style descriptors over long, double, and void only.
@@ -259,7 +259,7 @@ pkg_java_descriptor_types: fn(value: String) -> JavaDescriptorTypes ForeignBindE
         }
     }
     code: pkg_bytes_code(raw, close + 1)
-    if code != 74 && code != 68 && code != 86 -> return Err(ForeignBindError.Source(unsupported))
+    if code != 74 && code != 68 && code != 86 { return Err(ForeignBindError.Source(unsupported)) }
     result: if code == {
         74 -> JavaScalar.Int
         68 -> JavaScalar.Float
@@ -269,39 +269,39 @@ pkg_java_descriptor_types: fn(value: String) -> JavaDescriptorTypes ForeignBindE
 }
 
 // `arg0: Int, arg1: Float`.
-pkg_java_params_jet: fn(params: [JavaScalar]) -> String Never! {
+pkg_java_params_jet: fn(params: [JavaScalar]) -> String {
     ^parts: [String]{}
-    loop index in 0..<params.len() -> parts.push("arg{index}: {params[index].jet()}")
+    loop index in 0..<params.len() { parts.push("arg{index}: {params[index].jet()}") }
     parts.join(", ")
 }
 
 // `arg0, arg1`.
-pkg_java_args: fn(count: Int) -> String Never! {
+pkg_java_args: fn(count: Int) -> String {
     ^parts: [String]{}
-    loop index in 0..<count -> parts.push("arg{index}")
+    loop index in 0..<count { parts.push("arg{index}") }
     parts.join(", ")
 }
 
-pkg_java_render_jet: fn(lib: String, surface: JavaSurface) -> String Never! {
+pkg_java_render_jet: fn(lib: String, surface: JavaSurface) -> String {
     abi: "jet_java_{lib}"
     ctor_params: pkg_java_params_jet(surface.ctor)
     ^out: [String]{"#Import c.{abi}: module {{\n    new: fn({ctor_params}) Int = \"{abi}_new\"\n    take_error: fn() -> Int = \"{abi}_take_error\"\n    close: fn(handle: Int) = \"{abi}_close\"\n"}
     loop method in surface.methods {
         receiver: pkg_java_receiver(method, "handle: Int")
-        result: if method.result == JavaScalar.Void -> "" else -> " {method.result.jet()}"
+        result: if method.result == JavaScalar.Void { "" } else { " {method.result.jet()}" }
         out.push("    {method.name}: fn({receiver}{pkg_java_params_jet(method.params)}){result} = \"{abi}_{method.name}\"\n")
     }
     out.push("}}\nuse abi: c.{abi}\n\nHandle: struct {{ value: Int }}\n#Error\nJavaError: enum {{ Exception }}\n\n")
-    out.push("new: fn({ctor_params}) -[FFI.Java]> Handle JavaError! {{\n    value: abi.new({pkg_java_args(surface.ctor.len())})\n    if abi.take_error() != 0 {{ return Err(JavaError.Exception) }}\n    return Ok(Handle{{ value: value }})\n}}\n\n")
-    out.push("close: fn(^^handle: Handle) -[FFI.Java]> {{}}\n\nimpl Handle.Close {{\n    close: fn(^^self) {{ abi.close(self.value) }}\n}}\n\n")
+    out.push("new: fn({ctor_params}) -[FFI]> Handle JavaError! {{\n    value: abi.new({pkg_java_args(surface.ctor.len())})\n    if abi.take_error() != 0 {{ return Err(JavaError.Exception) }}\n    return Ok(Handle{{ value: value }})\n}}\n\n")
+    out.push("close: fn(^^handle: Handle) -[FFI]> {{}}\n\nimpl Handle.Close {{\n    close: fn(^^self) {{ abi.close(self.value) }}\n}}\n\n")
     loop method in surface.methods {
         receiver: pkg_java_receiver(method, "handle: Handle")
         call_receiver: pkg_java_receiver(method, "handle.value")
         call: "abi.{method.name}({call_receiver}{pkg_java_args(method.params.len())})"
         if method.result == JavaScalar.Void {
-            out.push("{method.name}: fn({receiver}{pkg_java_params_jet(method.params)}) -[FFI.Java]> {{\n    {call}\n    if abi.take_error() != 0 {{ panic(\"Java exception\") }}\n}}\n\n")
+            out.push("{method.name}: fn({receiver}{pkg_java_params_jet(method.params)}) -[FFI]> {{\n    {call}\n    if abi.take_error() != 0 {{ panic(\"Java exception\") }}\n}}\n\n")
         } else {
-            out.push("{method.name}: fn({receiver}{pkg_java_params_jet(method.params)}) -[FFI.Java]> {method.result.jet()} !JavaError {{\n    value: {call}\n    if abi.take_error() != 0 {{ return Err(JavaError.Exception) }}\n    return Ok(value)\n}}\n\n")
+            out.push("{method.name}: fn({receiver}{pkg_java_params_jet(method.params)}) -[FFI]> {method.result.jet()} !JavaError {{\n    value: {call}\n    if abi.take_error() != 0 {{ return Err(JavaError.Exception) }}\n    return Ok(value)\n}}\n\n")
         }
     }
     out.join("")
@@ -309,13 +309,13 @@ pkg_java_render_jet: fn(lib: String, surface: JavaSurface) -> String Never! {
 
 // The leading receiver of an instance method (`handle`, then `, ` when the
 // method has parameters); empty for a static method.
-pkg_java_receiver: fn(method: JavaMethod, receiver: String) -> String Never! {
-    if method.is_static -> return ""
-    if method.params.len() == 0 -> return receiver.copy()
+pkg_java_receiver: fn(method: JavaMethod, receiver: String) -> String {
+    if method.is_static { return "" }
+    if method.params.len() == 0 { return receiver.copy() }
     "{receiver}, "
 }
 
-pkg_java_render_c: fn(lib: String, surface: JavaSurface, classes: String) -> String Never! {
+pkg_java_render_c: fn(lib: String, surface: JavaSurface, classes: String) -> String {
     abi: "jet_java_{lib}"
     class: pkg_java_c_escape(surface.class)
     ^out: [String]{pkg_binder_fill_template(PKG_JAVA_BRIDGE_C, [String:String]{"abi": abi, "classes": pkg_java_c_escape(classes)})}
@@ -323,47 +323,47 @@ pkg_java_render_c: fn(lib: String, surface: JavaSurface, classes: String) -> Str
     out.push("int64_t {abi}_new({pkg_java_params_c(surface.ctor)}){{last_error=0;JNIEnv*e=env();if(!e)return 0;jclass c=(*e)->FindClass(e,\"{class}\");if(!c){{fail(e);return 0;}}jmethodID m=(*e)->GetMethodID(e,c,\"<init>\",\"{ctor_descriptor}\");if(!m){{fail(e);return 0;}}{pkg_java_emit_jvalues(surface.ctor)}jobject local=(*e)->NewObjectA(e,c,m,a);if(!local||(*e)->ExceptionCheck(e)){{fail(e);return 0;}}jobject global=(*e)->NewGlobalRef(e,local);(*e)->DeleteLocalRef(e,local);if(!global){{fail(e);return 0;}}pthread_mutex_lock(&lock);for(int i=0;i<1024;i++){{if(!handles[i]){{handles[i]=global;pthread_mutex_unlock(&lock);return i+1;}}}}pthread_mutex_unlock(&lock);(*e)->DeleteGlobalRef(e,global);fail(e);return 0;}}\n")
     loop method in surface.methods {
         fallback: method.result.default_return()
-        receiver: if method.is_static -> "" else -> "int64_t handle"
-        separator: if !method.is_static && method.params.len() > 0 -> "," else -> ""
-        statics: if method.is_static -> "Static" else -> ""
-        target: if method.is_static -> "c" else -> "obj"
-        lookup: if method.is_static -> "" else -> "jobject obj=get_handle(e,handle);if(!obj){fallback}"
+        receiver: if method.is_static { "" } else { "int64_t handle" }
+        separator: if !method.is_static && method.params.len() > 0 { "," } else { "" }
+        statics: if method.is_static { "Static" } else { "" }
+        target: if method.is_static { "c" } else { "obj" }
+        lookup: if method.is_static { "" } else { "jobject obj=get_handle(e,handle);if(!obj){fallback}" }
         call: if method.result == {
             .Int -> "jlong value=(*e)->Call{statics}LongMethodA(e,{target},id,a);"
             .Float -> "jdouble value=(*e)->Call{statics}DoubleMethodA(e,{target},id,a);"
             .Void -> "(*e)->Call{statics}VoidMethodA(e,{target},id,a);"
         }
-        returned: if method.result == JavaScalar.Void -> "" else -> "return value;"
+        returned: if method.result == JavaScalar.Void { "" } else { "return value;" }
         out.push("{method.result.c()} {abi}_{method.name}({receiver}{separator}{pkg_java_params_c(method.params)}){{last_error=0;JNIEnv*e=env();if(!e){fallback}jclass c=(*e)->FindClass(e,\"{class}\");if(!c){{fail(e);{fallback}}}{lookup}jmethodID id=(*e)->Get{statics}MethodID(e,c,\"{method.name}\",\"{pkg_java_descriptor(method.params, method.result)}\");if(!id){{fail(e);{fallback}}}{pkg_java_emit_jvalues(method.params)}{call}if((*e)->ExceptionCheck(e)){{fail(e);{fallback}}}{returned}}}\n")
     }
     out.join("")
 }
 
 // `int64_t arg0,double arg1`.
-pkg_java_params_c: fn(params: [JavaScalar]) -> String Never! {
+pkg_java_params_c: fn(params: [JavaScalar]) -> String {
     ^parts: [String]{}
-    loop index in 0..<params.len() -> parts.push("{params[index].c()} arg{index}")
+    loop index in 0..<params.len() { parts.push("{params[index].c()} arg{index}") }
     parts.join(",")
 }
 
 // `jvalue a[N];a[0].j=arg0;...` with at least one slot.
-pkg_java_emit_jvalues: fn(params: [JavaScalar]) -> String Never! {
-    slots: if params.len() > 1 -> params.len() else -> 1
+pkg_java_emit_jvalues: fn(params: [JavaScalar]) -> String {
+    slots: if params.len() > 1 { params.len() } else { 1 }
     ^out: [String]{"jvalue a[{slots}];"}
-    loop index in 0..<params.len() -> out.push("a[{index}].{params[index].jni_field()}=arg{index};")
+    loop index in 0..<params.len() { out.push("a[{index}].{params[index].jni_field()}=arg{index};") }
     out.join("")
 }
 
-pkg_java_descriptor: fn(params: [JavaScalar], result: JavaScalar) -> String Never! {
+pkg_java_descriptor: fn(params: [JavaScalar], result: JavaScalar) -> String {
     ^out: [String]{"("}
-    loop scalar in params -> out.push(scalar.descriptor())
+    loop scalar in params { out.push(scalar.descriptor()) }
     out.push(")")
     out.push(result.descriptor())
     out.join("")
 }
 
 // The JNI bridge's C-string escaping: backslashes and quotes only.
-pkg_java_c_escape: fn(value: String) -> String Never! {
+pkg_java_c_escape: fn(value: String) -> String {
     value.replace("\\", "\\\\").replace("\"", "\\\"")
 }
 

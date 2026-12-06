@@ -10,7 +10,7 @@ use {
     ]
 }
 
-devserver_test_request: fn(raw: String) -> DevserverRequest Never! {
+devserver_test_request: fn(raw: String) -> DevserverRequest {
     if DevserverRequest.read(raw.bytes()) == {
         .Ok(value) -> if value == {
             .Val(request) -> request
@@ -24,14 +24,14 @@ devserver_test_request: fn(raw: String) -> DevserverRequest Never! {
     }
 }
 
-devserver_test_request_fails: fn(raw: String) -> Bool Never! {
+devserver_test_request_fails: fn(raw: String) -> Bool {
     if DevserverRequest.read(raw.bytes()) == {
         .Err(_) -> true
         .Ok(_) -> false
     }
 }
 
-devserver_test_header_error: fn(lines: [String]) -> String Never! {
+devserver_test_header_error: fn(lines: [String]) -> String {
     if devserver_request_headers(devserver_http.headers_parse(lines)) == {
         .Err(.InvalidData(message)) -> message
         .Ok(_) | .Err(_) -> {
@@ -72,7 +72,7 @@ devserver_test_header_error: fn(lines: [String]) -> String Never! {
 #Test("aggregate_request_headers_are_bounded_before_parse") {
     cr: "\r"
     ^lines: [String]{"GET / HTTP/1.1{cr}\nHost: localhost{cr}\n"}
-    loop index in 0..<8 -> lines.push("X-Fill-{index}: {"x".repeat(4090)}{cr}\n")
+    loop index in 0..<8 { lines.push("X-Fill-{index}: {"x".repeat(4090)}{cr}\n") }
     lines.push("{cr}\n")
     assert(devserver_test_request_fails(lines.join("")))
 }
@@ -80,7 +80,7 @@ devserver_test_header_error: fn(lines: [String]) -> String Never! {
 #Test("request_header_count_is_bounded_before_parse") {
     cr: "\r"
     ^lines: [String]{"GET / HTTP/1.1{cr}\nHost: localhost{cr}\n"}
-    loop index in 0..<(MAX_REQUEST_HEADER_COUNT + 1) -> lines.push("X-Count-{index}: y{cr}\n")
+    loop index in 0..<(MAX_REQUEST_HEADER_COUNT + 1) { lines.push("X-Count-{index}: y{cr}\n") }
     lines.push("{cr}\n")
     assert(devserver_test_request_fails(lines.join("")))
 }
@@ -114,7 +114,7 @@ devserver_test_header_error: fn(lines: [String]) -> String Never! {
     assert_eq(devserver_test_header_error([String]{"Transfer-Encoding: chunked"}), "devserver does not accept transfer-encoded requests")
     // Transfer-Encoding's first occurrence is already refused; no dead
     // duplicate-only branch or replacement message is manufactured.
-    headers: devserver_request_headers(devserver_http.headers_parse([String]{"X-Trace: first", "x-trace: last"})) ?? panic("ordinary duplicate")
+    headers: devserver_request_headers(devserver_http.headers_parse([String]{"X-Trace: first", "x-trace: last"})) !! panic("ordinary duplicate")
     assert_eq(headers.get("x-trace"), Val("last"))
 }
 
@@ -162,7 +162,7 @@ devserver_test_header_error: fn(lines: [String]) -> String Never! {
 // The #4428 query values through Core's tolerant form decoder, and a binary
 // body through Core's parser.
 #Test("query_values_decode_tolerantly_and_binary_bodies_stay_bytes") {
-    r: String.from_bytes([U8]{239, 191, 189}) ?? panic("U+FFFD")
+    r: String.from_bytes([U8]{239, 191, 189}) !! panic("U+FFFD")
     assert_eq(devserver_query_param("/x?q=a+b", "q"), Val("a b"))
     assert_eq(devserver_query_param("/x?q=%G0%2%", "q"), Val("%G0%2%"))
     assert_eq(devserver_query_param("/x?q=%FF", "q"), Val(r))
@@ -174,7 +174,8 @@ devserver_test_header_error: fn(lines: [String]) -> String Never! {
     raw.push(U8{0})
     raw.push(U8{255})
     raw.push(U8{128})
-    request: DevserverRequest.read(raw) ?? panic("binary upload rejected or incomplete")
+    parsed: DevserverRequest.read(raw) !! panic("binary upload rejected")
+    request: parsed ?? panic("binary upload incomplete")
     assert_eq(request.body, [U8]{0, 255, 128})
 }
 // Static traversal/authority and owned Canvas route tests (1275–1498) are T2.

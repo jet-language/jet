@@ -20,8 +20,7 @@ become part of a program. The boundary is visible in source:
   `name: #run { ... }`, the final expression supplies the prepared value.
   That value retains its checked initializer type: numeric widths, empty-list
   element types, optional elements, and function return types are not inferred
-  again from the evaluator's erased value representation. The retired
-  `@ { ... }` spelling teaches `#run { ... }` (E0388).
+  again from the evaluator's erased value representation.
 - `NAME: #run expression` forces a binding to evaluate during compilation (a
   plain `NAME: value` also folds while building when it can).
 - Compiler facts use `x.reflect().fact` (such as `T.reflect().fields`) and the
@@ -46,7 +45,7 @@ area: fn(width: Int, height: Int) -> Int { width * height }
 run: fn() {
     cells: #run area(WIDTH, HEIGHT)
     #run {
-        if cells > 100 -> panic("the grid is too large")
+        if cells > 100 { panic("the grid is too large") }
     }
     print("cells: {cells}")
 }
@@ -72,7 +71,7 @@ such a value is never placed in static data.
 
 Compile-time code runs as native O0 code over the program's own runtime, so
 what a run does works the same while building: Shared cells, tasks and
-`task.all`, a select over channels, runtime kernels such as Core math and
+`#Task`, a select over channels, runtime kernels such as Core math and
 SHA-256, and allocation in a fixed backing
 ([`native_o0_shared_tasks_select`](../../../Tests/Cases/Comptime/native_o0_shared_tasks_select.case)).
 A foreign (`#FFI`) function is not linked into compile-time code, so a call
@@ -278,7 +277,7 @@ Compile-time effects are classified by what they can observe:
 
 | Tier | Allowed work | Reproducibility rule |
 |---|---|---|
-| 0 | Pure Jet values and effect-free Core calls | No external input is read. |
+| 0 | Pure Jet values, effect-free Core calls, and task-context reads | No external input is read. A context read (`Context.Read`) sees the build's root context: `context.thread` is 0, `context.deadline` is `None` and every key holds its default. |
 | 1 | `embed_file`, `embed_bytes`, `find(glob)`, and pinned `net.fetch(url, sha256:)` | File inputs and their hashes are recorded in `.jet/lock`, and a fetch's hash is the pin written in the source; equal inputs produce equal values. Each file read is an input of the build identity: editing it rebuilds under `jet build` and reruns under `jet dev`. |
 | 2 | Ambient filesystem, environment, process, clock, random, or unpinned network access | The source uses `#Impure("reason")`, and the build invocation grants `impure`. |
 
@@ -339,7 +338,7 @@ use fs: core.files
 
 run: fn() {
     #Impure("read an explicitly approved ambient input") {
-        config: #run { fs.read("config.txt") ?? "default" }
+        config: #run { fs.read("config.txt") !! "default" }
         print(config.trim())
     }
 }
@@ -399,7 +398,7 @@ values for the package's declared settings and, on its own toolchain, that
 triple's `#build.target.*` and `#build.cpu.*` facts
 ([`OutputSettings`](../../../Examples/Metaprogramming/BuildTime/OutputSettings/run.jet)).
 `b.plan()` or `b.default(target)` hands the graph to the driver. The
-[programmable builds](../spec.md#programmable-builds) section of the spec owns
+[programmable builds](packages-and-builds.md#programmable-builds) section of the spec owns
 each operation's rules, including the generated-module diagnostics.
 
 The checked example [`Reflect.jet`](../../../Examples/Metaprogramming/Reflection/Reflect.jet)
@@ -414,7 +413,7 @@ build: fn(b: Build) {
         if {
             info.name == "CustomerID" -> {
                 if {
-                    info.marker(Comparable) != None -> { next }
+                    info.marker(Comparable) != None -> { skip }
                     else -> {
                         b.error(info.span, "REFLECT", "missing marker",
                             "#Comparable was lost",
@@ -422,7 +421,7 @@ build: fn(b: Build) {
                     }
                 }
             }
-            else -> { next }
+            else -> { skip }
         }
     }
     app: b.add_executable("distinct_reflect", ["distinct_reflect.jet"], [])
@@ -454,20 +453,20 @@ with `b.error`, which fails the build before anything runs. A generator feeds
 the names it checked to `b.generate`:
 
 ```jet
-build: fn(b: Build) {
+build: fn(b: Build) Err! {
     ^checked: [String]{}
     loop binding in b.program.foreign() {
         if !binding.verified {
             b.error(binding.span, "FFI01", "`{binding.name}` has no verified evidence",
                 "a foreign binding is used only when every obligation was checked",
                 "regenerate the binding with `jet inspect bind`")
-            next
+            skip
         }
         checked.push(binding.name)
     }
     b.generate("checked_bindings") {
         checked_bindings: fn() -> [String] { #{checked} }
-    }
+    }!
 }
 ```
 
@@ -499,13 +498,13 @@ that local's value into the generated items as a Jet literal, so build
 reflection can feed generated code:
 
 ```jet
-build: fn(b: Build) {
+build: fn(b: Build) Err! {
     loop function in b.program.functions() {
         if function.name == "wrapped" {
-            operation: function.arithmetic[0].operation
+            module: function.module
             b.generate("reflection_values") {
-                reflected_operation: fn() -> String { #{operation} }
-            }
+                reflected_module: fn() -> String { #{module} }
+            }!
         }
     }
 }
@@ -531,11 +530,11 @@ Jet has two related reflection paths:
    In a generic body it is the record of the type each instance fills `T`
    with, the record `X.reflect()` gives for that type: a program builds one
    for each type its calls fill `T` with, and a generic function no call
-   reaches builds none. In a generic body, `TypeId{T}` is likewise the
-   TypeId of the type each instance fills `T` with, which every type has,
+   reaches builds none. In a generic body, `Type{T}` is likewise the
+   Type of the type each instance fills `T` with, which every type has,
    while `T.reflect()` over a type with no `TypeInfo` record (a `String`) is
    E0302 at the read. Compile-time code in a generic body that reads
-   `T.reflect()` or `TypeId{T}`, a `#if` condition or a `name: #run value`,
+   `T.reflect()` or `Type{T}`, a `#if` condition or a `name: #run value`,
    runs once for each of those types, and each instance reads its own
    answer. Such a `#if` checks both arms in the generic body, while each
    instance builds only the arm it takes: a `T.reflect()` read that only the
@@ -544,22 +543,23 @@ Jet has two related reflection paths:
    `name: #run value` is an ordinary local that holds the instance's answer.
    `reflect.of(value)` returns the runtime reflection floor for a value.
 
-Each struct field's `FieldInfo` carries its `type`, a TypeId (below), its
+Each struct field's `FieldInfo` carries its `type`, a Type (below), its
 `offset` in bytes (`None` where the layout is not computed) and its
 `default`: `None` for a field without a written default, else a
 `DefaultInfo` whose `source` is the `SourceSpan` of the default expression.
 Reading `default` never runs the expression. A template that splices a
 field's `default` (or any reflected record no program literal can name,
-such as a TypeId) into generated code splices the record itself, so the
+such as a Type) into generated code splices the record itself, so the
 generated code matches it as it would in ordinary code. Every rung reads
 the same answers, as
 [`FieldFacts`](../../../Examples/Metaprogramming/Reflection/FieldFacts/run.jet)
 shows: a marker body, a marker that adds a method to the type it marks, a
 comptime constant, ordinary code through `Rock.reflect()` and fn build each
-print a field's type, default span and offset. An enum has no stored fields,
-so its `fields` is empty; its cases are its `cases` (below). A template
+print a field's type, default span and offset. An enum's `fields` lists the
+shared fields declared before its cases (empty when it declares none); its
+cases are its `cases` (below). A template
 compares a field's type by its `name` (`field.type.name == "Float"`) or,
-across modules, by its `identity`. A TypeInfo's own `identity` is the TypeId
+across modules, by its `identity`. A TypeInfo's own `identity` is the Type
 of the type it describes, the one a field of that type reads as its `type`,
 so `field.type.identity == Ore.reflect().identity.identity` holds for a field
 of type `Ore`.
@@ -580,7 +580,7 @@ every other type's is empty. A case inside a group is one leaf: in
 Each `CaseInfo` also carries its `wire_name`, the name
 serialization writes (the case's own `#Rename` text, else its name in the
 enum's `#Rename(.Case)` casing); its `payload`, a `CasePayload`: `.Unit`,
-`.Single(TypeId)` for one positional value, or `.Named([FieldInfo])` for
+`.Single(Type)` for one positional value, or `.Named([FieldInfo])` for
 named fields in declaration order; its `index` among the enum's leaf cases;
 its `discriminant`, the number the case writes (`Write = 4` reads `Val(4)`,
 a case that writes none reads `None`); its `markers`; the `span` of its
@@ -606,7 +606,7 @@ lists them at `Int`.
 A `FunctionInfo` and a `MethodInfo` share one typed contract: `signature` is
 a `CallableSignature`. Its `params` is a `[ParamInfo]` in declaration order,
 the receiver included; its `return_type` is the success type the callable
-returns, a `TypeId?` that is `None` when it returns no value; its `effects` is an `EffectInfo`;
+returns, a `Type?` that is `None` when it returns no value; its `effects` is an `EffectInfo`;
 its `calling_convention` is a `CallingConvention` (`Jet`, `Kernel` for a
 `#Kernel` function, or `Foreign` for one whose body is inline foreign code); and
 its `generic_bindings` is a `[GenericBindingInfo]`, empty on a declaration,
@@ -627,7 +627,7 @@ its owner's parameters the same way.
 
 Each `ParamInfo` carries the parameter's `name`; the `label` a call writes
 (its public label, else its name); its `zone` (`ParamZone`: `PositionalOnly`,
-`Either` or `LabelOnly`); its `type`, a TypeId; its `access` (`ParamAccess`: `Read`,
+`Either` or `LabelOnly`); its `type`, a Type; its `access` (`ParamAccess`: `Read`,
 `Write` for a `^` parameter, or `Move` for a `^^` one); its `default`, a
 `DefaultInfo?` read the same way as a field's and never run; and whether it is
 `variadic`. A catalog reads a callable's parameters without parsing a
@@ -655,7 +655,7 @@ reads its `name`, its `signature` (a `CallableSignature` whose parameters are
 positional and whose `effects` declares no row), the `span` and `location` of
 the name, and its `captures`, a `[CaptureInfo]` in the order the captured
 bindings are declared. Each `CaptureInfo` carries the binding's `name`, its
-`type` (a TypeId), the `span` where it is declared, and its `mode`, the `CaptureMode` the
+`type` (a Type), the `span` where it is declared, and its `mode`, the `CaptureMode` the
 checker chose: `Read` in place, `Write` to the owner's binding, `Copy` into an
 escaping closure, `Materialize` for an owned copy of a view, or `Move` when the
 closure takes the value. Reading it is not a use of the closure value, so it
@@ -688,8 +688,8 @@ run: fn() {
 A `SourceSpan` names a stretch of source text: its `file` is the source file
 of the module whose text holds it, the same path its `SourceLocation` names,
 and `start` and `end` are byte offsets into that module's text. Every span a
-declaration record, a `CommentInfo`, a `FunctionInfo`'s arithmetic or the
-semantic index carries names its file. A span of a text that is no module's
+declaration record, a `CommentInfo` or the semantic index carries names its
+file. A span of a text that is no module's
 file reads `file` as `""`: a token or node of a text given to `compiler.lex`
 or `compiler.parse` as a value, and the call site of a failed compiler query.
 A span a build session hands back keeps the `file` it was given.
@@ -721,16 +721,16 @@ A `TypeInfo` lists what the type implements, and its `identity` what it binds
 and what kind of type it is:
 
 - `traits` has one `TraitInfo` per trait the type implements, with its `name`,
-  its `associated_types` (`AssociatedTypeInfo` `name` and `type`, a TypeId) and the
+  its `associated_types` (`AssociatedTypeInfo` `name` and `type`, a Type) and the
   `methods` the implementation gives. Ask whether a type implements a trait by
   looking for its name in `traits`; there is no string `implements` query.
 - `constants` has one `ConstantInfo` per associated constant of those traits:
-  its `name`, the `trait_name` that declares it, its declared `type` (a TypeId), and its
+  its `name`, the `trait_name` that declares it, its declared `type` (a Type), and its
   `value` as `print` shows it (`None` when the value is not known at
   compile time, which is reported where the implementation gives it). A
   constant the implementation leaves out reads the trait's default.
 - `identity.generic_bindings` pairs each type parameter with the type written
-  for it (a `GenericBindingInfo` `name` and `type`, a TypeId)
+  for it (a `GenericBindingInfo` `name` and `type`, a Type)
   when the type is named with its arguments: `Pair<Int, String>.reflect()`
   binds `A` to `Int` and `B` to `String`. Naming the generic type alone, or
   reflecting its declaration in a marker body, gives an empty list. A type
@@ -744,25 +744,34 @@ and what kind of type it is:
   builtin number reflects too: `I32.reflect().identity.kind` is
   `.Number(signed: true, float: false)` and binds `bits` to 32, `U8`'s is
   unsigned with 8 bits and `F32`'s is a 32-bit float. Its `identity` is the
-  number type's `TypeId`, so `F64` and `Float` reflect one identity. A
+  number type's `Type`, so `F64` and `Float` reflect one identity. A
   `distinct` type's kind is `.Distinct`, and it binds its base type as
   `base`.
 
 [`TypeFacts`](../../../Examples/Metaprogramming/Reflection/TypeFacts/run.jet)
-reads all three: a marker body, a comptime constant, ordinary code and fn
-build list the same constants and values, `Pair<Int, String>` binds `A` and
-`B` at each rung, and the builtin numbers and a `distinct` one's base report
-their form.
+reads all three: a marker body, a comptime constant and fn build list the
+same constants and values, `Pair<Int, String>` binds `A` and `B` at each
+rung, and the builtin numbers and a `distinct` one's base report their form.
 
-A type name is also a value of the prelude's `Type` wherever a `Type` is
+A type name is also a value of the compiler's `Type` wherever a `Type` is
 expected: `counts[Position] = 2` keys a map by type, `if t == { Position -> … }`
 switches on one, `Type{Rock}` names one explicitly and `type_of(p)` is the
 static type of a name or field path. A builtin type's name is one too:
 `counts[Int] = 1` works as `counts[Position] = 2` does. Two values are equal
-exactly when they name one type, so `Box<Int>` and `Box<String>` are different
-keys.
+exactly when they name one type, by its definition, module and generic
+arguments, so `Box<Int>` and `Box<String>` are different keys.
 [`TypeValues`](../../../Examples/Metaprogramming/Reflection/TypeValues.jet)
 uses each form.
+
+A `Type`'s members (`identity`, `name`, `signature`, `generic_bindings`,
+`kind`, `field_names`) are compile-time facts: a marker body, a `#run`
+constant, a DSL's `accepts` and fn build read them. The running program holds
+a `Type` as one opaque word that compares, hashes, keys a map and displays
+its path; a member read the running program reaches from `run`, `main` or an
+exported function is **E0956**, so ordinary
+code that needs a fact reads it in a `#run` constant, and a field's type
+compares with `==` (`Pair<Int, String>.reflect().fields[0].type == Int`). No
+word is promised to be the same in another process or build.
 
 [`reflect.jet`](../../../Examples/Metaprogramming/Reflection/Reflect.jet) combines typed
 fact reads with `T.reflect()`. [`reflect-value.jet`](../../../Examples/Metaprogramming/Reflection/ReflectValue.jet)
@@ -783,8 +792,8 @@ run: fn() {
     print(value.type_name())
     print(value.path())
     print(value.display())
-    loop field in value.fields() ->
-        print("{field.name()}:{field.value().type_name()}")
+    loop field in value.fields() {
+        print("{field.name()}:{field.value().type_name()}") }
 }
 ```
 
@@ -818,7 +827,7 @@ parses `display()`. A capture is complete or refused: `reflect.of(x)` retains
 every stored field of `x`, and a stored field that can't be reflected the way
 `x` itself is (one that does not show, or one bearing a secret) refuses the
 whole call with E0112 naming the field. A capture is an ordinary copy of the
-value, so a value that can't be copied (one holding a `#SingleUse` value,
+value, so a value that can't be copied (one holding a `#Linear` value,
 resource state or a borrowed loan) is refused with E0112 too.
 
 Reflection costs only what a program reflects. A program that imports
@@ -887,8 +896,21 @@ reads `target.marker(T)` at every site kind a marker body runs on, and
 [`PackageMarker`](../../../Examples/Metaprogramming/Reflection/PackageMarker/run.jet)
 runs one on the package record: a header line above `package.jet`'s first
 field.
+`info.predicates()` on a `TypeInfo` lists the rules the type publishes as
+core.predicate `PredicateInfo` values: each `#Check` rule, the type's first
+and then each field's, then one `Range` rule per `Int(lo..hi)` field. Each
+carries its `origin`, the `site` it is written on (`""` on the type), the key
+`path` a failure is reported at (`""` for the value itself), its `message`
+and its structure (`source()` spells it). These are the values the prover,
+decode, the schema exports, form actions and the test generator read, and a
+type with no rules lists none. The compiler answers it from the reflected
+declaration, so the record is one it knows where the call is written (a
+written `Booking.reflect()`, or a prepared constant's); a record it can't
+name there is E0956. The list is built with `PredicateInfo.of` on every tier
+and while compiling, as
+[`Predicates`](../../../Examples/Data/Predicates.jet) shows.
 A PackageInfo's `settings` lists the built package's settings, one
-SettingInfo each: the setting's `name`, its `type` (a TypeId), its `default`,
+SettingInfo each: the setting's `name`, its `type` (a Type), its `default`,
 the value this build `selected`, and its `contributions`, one ContributionInfo
 per writer from least to most explicit. A ContributionInfo has the writer's
 `value`, its `source`, the SourceSpan of the manifest entry that writes it
@@ -921,7 +943,7 @@ the one its `identity` carries (`shapes` in `fn:shapes.area`), and every
 other record of the index (a reference, a call, a structural node) spells
 its module the same way. The `path` of a function, method,
 trait or constant is the `identity` of its record, and a type's is the
-`identity` of its TypeInfo's TypeId. A type's record is
+`identity` of its TypeInfo's Type. A type's record is
 in `b.program.types()` and a function's in `functions()`. A method's
 MethodInfo is in its type's or trait's `methods`. `traits()` lists a
 TraitInfo for each trait a module declares, and `constants()` a ConstantInfo
@@ -934,9 +956,9 @@ every function body checked.
 prints each declaration's kind, path and scope beside the record its path
 finds.
 
-A TypeId names a type: `identity` qualifies each declared type it names by
+A Type names a type: `identity` qualifies each declared type it names by
 its module, as TypeInfo's `identity` does (the `Point` of module `shapes`
-is `shapes.Point`), so two TypeIds name one type exactly when their
+is `shapes.Point`), so two Types name one type exactly when their
 identities are equal; `name` is the type as the root module writes it, the
 same wherever the type is reflected: each declared type by its leaf name
 (`Point`), qualified only where the leaf names another type or none from
@@ -1054,6 +1076,87 @@ Taint: struct {
 }
 ```
 
+## Wrap markers
+
+A marker whose `impl Marker` block holds a `wrap` member runs code around
+each entry to what it marks:
+
+```jet
+Audit: struct {
+    topic: String,
+
+    impl Marker {
+        sites: [.Function, .Expression],
+        wrap: fn(self, call: fn() -> String) -> String { "{self.topic}:{call()}" }
+    }
+}
+
+#Audit("users.load")
+load: fn() -> String { "ok" }
+```
+
+`wrap` takes the marker's value and the marked body as a closure with no
+parameters, and returns what the body returns; it may be generic over the
+body's result and failure (`wrap: fn<R, F: Transient>(self, call: fn() -> R
+F!) -[Time.Wait]> R F!`). Any other shape is E0980, and a second `wrap` is
+E0105. The compiler lowers the marker into the target, so
+`load` is checked and built as `load: fn() -> String { Audit{topic:
+"users.load"}.wrap(fn() -> String { "ok" }) }`: every entry runs the wrap (a
+direct call, a method value, recursion), the function keeps its labels,
+defaults, effects and failures, and the wrap may call `call` once, many times
+or not at all. Markers wrap outer to inner in written order, and a group's
+wrap members wrap where the group is written, in its order.
+
+A wrap marker lists only sites with a body: `.Function`, `.Method`, `.Block`
+and `.Expression`. Another site, or an `inherits` or `jumps` setting, is
+E0978, and a wrap marker on a declaration with no body, such as a trait
+method, is E0979. At `.Expression`, `#Audit("value") load()` wraps that one
+value. At `.Block`, a marked block wraps the block: a value block
+`x: #Audit("block") { … }`, whose last value is what `call()` returns, or a
+block on its own line, `#Audit("step") { … }`, whose last value the
+statement drops. When `call` is fallible (`fn() -> R
+F!`), a marked fallible value such as `#Retry.Retry(…) load(id)` passes its
+failure to `call`, as if written `load(id)!` inside it, and the marked value
+is the wrap's result, failure included. A failure in the block passes to the
+wrap, which decides what to do with it; a `return`, or a `break` or `skip`
+that would leave the block, is E0983, since it would leave the wrap midway.
+
+`apply(Audit("users.load"), load)` wraps a function value the same way,
+outermost first; applying to a value that is already wrapped keeps its wraps
+inside the new ones. A name in `apply` that is no wrap marker is E0982.
+`jet expand FILE` (the `source` lens, `--lens source`) prints each checked
+file whole as the compiler checks it, with what each marker made inlined
+where it stands: each wrap lowered around a function, an expression or a
+block, each generated item and each derived member (a derived codec's
+body is generated only where a call demands it, and its label says so when
+none does), under a comment naming the marker, its role and where it was
+written. The text carries no timing,
+so it is the same every run, and it is also written to the file's companion
+`.jet/expanded/<path>.expanded.jet` beside the entry. `--marker Audit` keeps
+what one marker made, and `--lens all` shows every other lens, one section
+each ([`WrapMarkerSites.jet`](../../../Examples/Basics/Functions/WrapMarkerSites.jet)).
+
+Core's `Retry` marker (core.retry, written through its import as
+`#Retry.Retry(attempts: n, backoff: d)`) is a wrap marker: it calls the
+marked value again while its failure's `Transient.transient()` says the
+failure may clear, waiting `d` and doubling the wait before each later call
+([`TransientRetry.jet`](../../../Examples/ErrorsAndEffects/Errors/TransientRetry.jet)).
+
+Each application of a package marker is charged one marker role, a rung of
+`Meta` in `core.compiler`, against the package that declares the marker:
+`Meta.Note` for a marker with no `expand`, `check` or `wrap` member, which
+only tags its target; `Meta.Check` for a `check:` member or an `expand`
+template written `-[]>`; `Meta.Generate` for an `expand` template that may
+write code; and `Meta.Wrap` for a wrap. `Meta.Rewrite`, replacing a
+declaration's body, is the expert rung above them, which only the root
+build's `Compiler` value reaches. The four role rungs are deny-only: no
+grant has to name one, and a root `authority.deny` that names one, or the
+declaring package's grant line denying it (`authority.grants: { "dep": {
+deny: [Meta.Wrap] } }`), refuses the application with E1220. A grant line
+written as a list, `"dep": [Net]`, is the shorthand of `"dep": { allow:
+[Net] }`; a line with only `deny` keeps the root's budget as the
+dependency's limit, less what it denies, and a denial wins over any grant.
+
 ## The metadata contract
 
 The owner-controlled lexical ledger names these ratified fact roots
@@ -1096,7 +1199,7 @@ variants are:
 
 `MetadataError` carries the failure, the query spelling, and an optional
 `SourceSpan`. A missing fact is therefore distinguishable from a checked empty
-collection. Opaque `SnapshotId`, `TypeId`, `DeclarationHandle`, `ScopeId`,
+collection. Opaque `SnapshotId`, `Type`, `DeclarationHandle`, `ScopeId`,
 `NodeId`, and `ValueHandle` values are compiler-issued identities; source names
 and casts cannot manufacture them. The compiler defines the canonical names
 and fields; this page is not a catalog of them.
@@ -1131,8 +1234,11 @@ existing `Generated` value. Generation cannot replace an existing body,
 signature, or type.
 
 More powerful operations are effects, not a separate opt-in. The `Meta`
-effects in `core.compiler` (`Generate`, `Include`, `Rewrite`, `Types` and
-`Raw`) are allowed unless a row denies them, and reading the program needs
+effects in `core.compiler` (the role rungs `Note`, `Check`, `Generate` and
+`Wrap`; `Include`, which no operation performs yet; and the expert
+`Rewrite`, `Code` with its `Code.Types` and `Code.Raw`, and `Host`) are
+allowed unless a row denies them, except that an expert one is held only
+by the root package naming it, and reading the program needs
 none. Operations above checked generation also need the `Compiler` value,
 which only the root package's own build source makes (`b.compiler(app)`). A
 `b.compiler` call written in any other package is E0776, even when the root
@@ -1156,12 +1262,12 @@ reaches it, a dependency's function included, and a dependency's own `allow`
 row widens nothing for its importer.
 `meta.add_struct("Name", fields, scope: "name")` declares the struct `Name`
 of `fields`, a list of `CompilerField{name:, type:}` values, as the
-generated module `name`, and returns the new struct's TypeId. A field's
+generated module `name`, and returns the new struct's Type. A field's
 name may be computed, and the build host refuses one that is not one
-snake_case identifier (E0357). Its type is a TypeId, which only the
+snake_case identifier (E0357). Its type is a Type, which only the
 compiler makes: a type the build file sees written as a value, bare
-(`type: I64`, `type: [String]`, `type: geo.Point`) or as `TypeId{Point}`
-and checked where it is written, a reflected field's `type`, the TypeId an
+(`type: I64`, `type: [String]`, `type: geo.Point`) or as `Type{Point}`
+and checked where it is written, a reflected field's `type`, the Type an
 earlier `meta.add_struct` returned, or one `meta.find_type` found. A
 String there is a mismatch (E0108). The generated
 module shares the root module's namespace and imports nothing, so the
@@ -1173,7 +1279,7 @@ root imports, is refused when the build runs (E3502). It uses
 code a build computes is written. `meta.add` of source text uses
 `Meta.Code.Types` and `Meta.Code.Raw` as well.
 `meta.find_type(text)` reads `text` as one type's spelling and gives its
-TypeId, each type it names read as the root module reads it (`geo.Point`
+Type, each type it names read as the root module reads it (`geo.Point`
 through its `use geo`) or as a struct the value's target already made.
 Text that is not one type, or that names a type neither knows, gives
 `None`. It only reads, so it needs no Meta effect.
@@ -1187,10 +1293,10 @@ program, and its original text is withdrawn from its file. A line `#{f.body}`
 in the block, written with the name the call gives `f`, pastes the original
 body there, so a rewrite can wrap it. Rewrites of one function compose in the
 order they run: a later rewrite's paste is the body the earlier ones made, so
-the last rewrite registered is the outermost. It uses `Meta.Code.Rewrite`,
-which a row denies with `-[!Meta.Code.Rewrite]>`.
-`Meta.Code` and its leaves `Meta.Code.Raw`, `Meta.Code.Types` and
-`Meta.Code.Rewrite` are expert effects: no package holds one by default, and
+the last rewrite registered is the outermost. It uses `Meta.Rewrite`,
+which a row denies with `-[!Meta.Rewrite]>`.
+`Meta.Code`, its leaves `Meta.Code.Raw` and `Meta.Code.Types`, and
+`Meta.Rewrite` are expert effects: no package holds one by default, and
 holding `Meta` holds none of them. The main package holds one by naming it,
 or `Meta.Code`, in its `authority.allow` row, and a dependency holds one only
 through the main package's `authority.grants` line for it; a function that
@@ -1219,7 +1325,7 @@ The authority and the consent a build grants freeze when `build` returns:
 every later call on its `Build` or `Compiler` values is refused, so the
 actions and compiles after it read the frozen state. A module a `Compiler`
 value made records both: its `authority`, the Meta effect its call performed
-(`Meta.Generate` for `meta.add`, `Meta.Code.Rewrite` for `meta.rewrite_body`), and
+(`Meta.Generate` for `meta.add`, `Meta.Rewrite` for `meta.rewrite_body`), and
 its `consent`, the dependency a `meta.allow_rewrite` line allowed (null for
 the root's own code). Both appear in its provenance, and both are inputs of
 its check node, so a change to either is a new identity for that module and
@@ -1246,7 +1352,7 @@ is `None`; a marker's `check` rule hears all three. The watched name is a functi
 elsewhere is another callee, and any other name is refused (E0104). Watching
 only reads, so it needs no Meta effect, and the build refuses a value whose
 build has returned. A handler that rewrites a heard function `f` uses
-`Meta.Code.Rewrite` like any other caller; `f.package` is the identity of the
+`Meta.Rewrite` like any other caller; `f.package` is the identity of the
 package that declares it.
 `meta.stages()` lists the moments the build's checked program reached before
 its build ran, each a `compiler.Event` (so the program writes `use

@@ -1,28 +1,28 @@
 // Retain the declaration-comptime result on the same AST field that owns it.
 // Schema.shape_fact_from_struct reads Field.default_ct, not source expressions.
-use jet_foundation.[Program, Item, TComptimeValue, SymbolID, SymbolTable, symbol_find]
+use jet_foundation.[Program, Item, TComptimeValue, SymbolID, SymbolTable, symbol_find, Interner, InternerDelta, NameTable, ast_name_text]
 
-sema_checked_shape_defaults: fn(program: ^^Program, registered: SemaRegistrationModule, symbols: SymbolTable, values: [SemaComptimeItemValue]) -> Program Never! {
+sema_checked_shape_defaults: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, program: ^^Program, registered: SemaRegistrationModule, symbols: SymbolTable, values: [SemaComptimeItemValue]) -> Program {
     ^updated_program: program.move()
     ^defaults: [U32:TComptimeValue]{}
     loop value in values {
         if value.module_identity != registered.module_identity || value.kind != SemaComptimeItemKind.FieldDefault {
-            next
+            skip
         }
-        destination: symbol_find(symbols, value.destination_key) ?? next
-        if defaults.get(destination.id) == .None -> defaults[destination.id] = value.value
+        destination: symbol_find(symbols, value.destination_key) ?? skip
+        if defaults.get(destination.id) == .None { defaults[destination.id] = value.value.copy() }
     }
-    if defaults.len() == 0 -> return updated_program
+    if defaults.len() == 0 { return updated_program }
     ^reversed: [Item]{}
     loop updated_program.items.len() > 0 {
-        if updated_program.items.pop() == .Val(item) -> reversed.push(item)
+        if updated_program.items.pop() == .Val(item) { reversed.push(item) }
     }
     loop reversed.len() > 0 {
         item: reversed.pop() ?? break
         ^nominal_index: Int?{None}
         if item == .Struct(definition) {
             loop (candidate_index, candidate) in registered.nominals {
-                if candidate.symbol.name == definition.name -> nominal_index = Val(candidate_index)
+                if candidate.symbol.name == ast_name_text(ast_names, definition.name) { nominal_index = Val(candidate_index) }
             }
         }
         if nominal_index == .Val(owner_index) {
@@ -31,19 +31,19 @@ sema_checked_shape_defaults: fn(program: ^^Program, registered: SemaRegistration
                 owner: registered.nominals[owner_index]
                 loop field_index in 0..<updated.fields.len() {
                     field: updated.fields[field_index]
-                    if field.default_ct != None -> next
+                    if field.default_ct != None { skip }
                     ^destination: SymbolID?{None}
                     loop checked in owner.fields {
-                        if checked.symbol.name == field.name -> destination = Val(checked.symbol.id)
+                        if checked.symbol.name == ast_name_text(ast_names, field.name) { destination = Val(checked.symbol.id) }
                     }
-                    found: destination ?? next
-                    value: defaults.get(found.id) ?? next
-                    retained: sema_user_template_ct_value(value) ?? next
+                    found: destination ?? skip
+                    value: defaults.get(found.id) ?? skip
+                    retained: sema_user_template_ct_value(type_table, type_delta, value) ?? skip
                     updated.fields[field_index].default_ct = Val(retained)
                 }
                 updated_program.items.push(Item.Struct{value: updated})
             }
-            next
+            skip
         }
         updated_program.items.push(item)
     }

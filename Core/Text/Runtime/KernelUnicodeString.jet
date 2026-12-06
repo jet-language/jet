@@ -29,21 +29,21 @@ UNICODE_STRING_VERSION: "17.0.0"
 // #4318/#4392: the bootstrap byte builtin below still materializes a Vec.
 // Native cutover must retain String's original UTF-8 owner without copying;
 // callers do not claim allocation parity until that borrowed-result leaf lands.
-utf8_bytes: fn(text: String) -> [U8] Never! { text.bytes() }
+utf8_bytes: fn(text: String) -> [U8] { text.bytes() }
 
 // One caller-owned UTF-8 output buffer.
-append_mapping: fn(out: ^[U8], cp: Int, index: View<U8>, pool: View<U8>) Never! {
+append_mapping: fn(out: ^[U8], cp: Int, index: View<U8>, pool: View<U8>) {
     if text_asset.mapping(index, pool, cp) == .Val(span) {
         loop i in span.start..<(span.start + span.length) {
-            append_cp(out, text_asset.scalar(pool, i))
+            append_cp(^out, text_asset.scalar(pool, i))
         }
         return
     }
-    append_cp(out, cp)
+    append_cp(^out, cp)
 }
 
 // Compare the pinned full mapping without allocating a one-scalar String.
-mapping_changes: fn(cp: Int, index: View<U8>, pool: View<U8>) -> Bool Never! {
+mapping_changes: fn(cp: Int, index: View<U8>, pool: View<U8>) -> Bool {
     if text_asset.mapping(index, pool, cp) == .Val(span) {
         return span.length != 1 || text_asset.scalar(pool, span.start) != cp
     }
@@ -51,7 +51,7 @@ mapping_changes: fn(cp: Int, index: View<U8>, pool: View<U8>) -> Bool Never! {
 }
 
 // Final sigma: ignore Case_Ignorable in both directions.
-final_sigma: fn(chars: [Int], at: Int, cased: [U8], ignorable: [U8]) -> Bool Never! {
+final_sigma: fn(chars: [Int], at: Int, cased: [U8], ignorable: [U8]) -> Bool {
     ^before: false
     ^i: at - 1
     loop i >= 0 {
@@ -62,29 +62,29 @@ final_sigma: fn(chars: [Int], at: Int, cased: [U8], ignorable: [U8]) -> Bool Nev
         }
         i -= 1
     }
-    if !before -> return false
+    if !before { return false }
     i = at + 1
     loop i < chars.len() {
         cp: chars[i]
-        if !text_asset.asset_contains(ignorable, cp) -> return !text_asset.asset_contains(cased, cp)
+        if !text_asset.asset_contains(ignorable, cp) { return !text_asset.asset_contains(cased, cp) }
         i += 1
     }
     true
 }
 
 // Decode only the current UTF-8 scalar. String's checked owner guarantees UTF-8.
-scalar_at: fn(raw: [U8], at: Int) -> Int Never! {
+scalar_at: fn(raw: [U8], at: Int) -> Int {
     width: utf8_width_at(raw, at)
     ^cp: Int{raw[at]}
-    if width == 2 -> cp &= 31
-    if width == 3 -> cp &= 15
-    if width == 4 -> cp &= 7
-    loop k in 1..<width -> cp = (cp << 6) | (Int{raw[at + k]} & 63)
+    if width == 2 { cp &= 31 }
+    if width == 3 { cp &= 15 }
+    if width == 4 { cp &= 7 }
+    loop k in 1..<width { cp = (cp << 6) | (Int{raw[at + k]} & 63) }
     cp
 }
 
 // Only lowercase collects scalars.
-lower: fn(text: String) -> String Never! {
+lower: fn(text: String) -> String {
     lower_index: text_unicode_lower_index.UNICODE_LOWER_INDEX
     lower_pool: text_unicode_lower_pool.UNICODE_LOWER_POOL
     cased_asset: text_unicode_cased.UNICODE_CASED
@@ -102,28 +102,28 @@ lower: fn(text: String) -> String Never! {
     ^out: [U8]{}
     loop i in 0..<chars.len() {
         cp: chars[i]
-        if cp == 931 && final_sigma(chars, i, cased_asset, ignorable_asset) -> append_cp(out, 962) else {
-            append_mapping(out, cp, index, pool)
+        if cp == 931 && final_sigma(chars, i, cased_asset, ignorable_asset) { append_cp(^out, 962) } else {
+            append_mapping(^out, cp, index, pool)
         }
     }
-    String.from_bytes(out) ?? panic("Unicode lowercase produced invalid UTF-8")
+    String.from_bytes(out) !! panic("Unicode lowercase produced invalid UTF-8")
 }
 
 // Streaming input, full expansion into one buffer.
-upper: fn(text: String) -> String Never! {
+upper: fn(text: String) -> String {
     upper_index: text_unicode_upper_index.UNICODE_UPPER_INDEX
     upper_pool: text_unicode_upper_pool.UNICODE_UPPER_POOL
     map_stream(text, upper_index, upper_pool)
 }
 
 // Default C+F fold; no locale or Final_Sigma condition.
-casefold: fn(text: String) -> String Never! {
+casefold: fn(text: String) -> String {
     fold_index: text_unicode_fold_index.UNICODE_FOLD_INDEX
     fold_pool: text_unicode_fold_pool.UNICODE_FOLD_POOL
     map_stream(text, fold_index, fold_pool)
 }
 
-map_stream: fn(text: String, index_asset: [U8], pool_asset: [U8]) -> String Never! {
+map_stream: fn(text: String, index_asset: [U8], pool_asset: [U8]) -> String {
     assert(text_asset.valid(index_asset, 4, 11) && text_asset.valid(pool_asset, 1, 3), "invalid Unicode mapping assets")
     index: index_asset[40..<index_asset.len()]
     pool: pool_asset[40..<pool_asset.len()]
@@ -131,15 +131,15 @@ map_stream: fn(text: String, index_asset: [U8], pool_asset: [U8]) -> String Neve
     ^out: [U8]{}
     ^at: 0
     loop at < raw.len() {
-        append_mapping(out, scalar_at(raw, at), index, pool)
+        append_mapping(^out, scalar_at(raw, at), index, pool)
         at += utf8_width_at(raw, at)
     }
-    String.from_bytes(out) ?? panic("Unicode mapping produced invalid UTF-8")
+    String.from_bytes(out) !! panic("Unicode mapping produced invalid UTF-8")
 }
 
 // Word membership is Alphabetic OR Numeric; interior lowercase is scalar-local
 // (NOT whole-word FinalSigma), including expansions.
-title: fn(text: String) -> String Never! {
+title: fn(text: String) -> String {
     title_index_asset: text_unicode_title_index.UNICODE_TITLE_INDEX
     title_pool_asset: text_unicode_title_pool.UNICODE_TITLE_POOL
     lower_index_asset: text_unicode_lower_index.UNICODE_LOWER_INDEX
@@ -159,38 +159,38 @@ title: fn(text: String) -> String Never! {
     loop at < raw.len() {
         cp: scalar_at(raw, at)
         if text_asset.asset_contains(alphabetic, cp) || text_asset.asset_contains(numeric, cp) {
-            if word_start -> append_mapping(out, cp, title_index, title_pool) else {
-                append_mapping(out, cp, lower_index, lower_pool)
+            if word_start { append_mapping(^out, cp, title_index, title_pool) } else {
+                append_mapping(^out, cp, lower_index, lower_pool)
             }
             word_start = false
         } else {
-            append_cp(out, cp)
+            append_cp(^out, cp)
             word_start = true
         }
         at += utf8_width_at(raw, at)
     }
-    String.from_bytes(out) ?? panic("Unicode title mapping produced invalid UTF-8")
+    String.from_bytes(out) !! panic("Unicode title mapping produced invalid UTF-8")
 }
 
 // Only the suffix participates in FinalSigma context.
-capitalize: fn(text: String) -> String Never! {
+capitalize: fn(text: String) -> String {
     raw: utf8_bytes(text)
-    if raw.len() == 0 -> return ""
+    if raw.len() == 0 { return "" }
     title_index_asset: text_unicode_title_index.UNICODE_TITLE_INDEX
     title_pool_asset: text_unicode_title_pool.UNICODE_TITLE_POOL
     assert(text_asset.valid(title_index_asset, 4, 11) && text_asset.valid(title_pool_asset, 1, 3), "invalid Unicode mapping assets")
     title_index: title_index_asset[40..<title_index_asset.len()]
     title_pool: title_pool_asset[40..<title_pool_asset.len()]
     ^out: [U8]{}
-    append_mapping(out, scalar_at(raw, 0), title_index, title_pool)
-    ^rest: text.slice(1, text.len())  // #4303: String-typed lowercase input.
-    loop byte in utf8_bytes(lower(rest)) -> out.push(byte)
-    String.from_bytes(out) ?? panic("Unicode capitalization produced invalid UTF-8")
+    append_mapping(^out, scalar_at(raw, 0), title_index, title_pool)
+    rest: text.slice(1, text.len())  // #4303: String-typed lowercase input.
+    loop byte in utf8_bytes(lower(rest)) { out.push(byte) }
+    String.from_bytes(out) !! panic("Unicode capitalization produced invalid UTF-8")
 }
 
 // Uppercase wins when both mappings change (titlecase digraphs). Sigma is
 // scalar-local here, unlike lowercase's FinalSigma.
-swapcase: fn(text: String) -> String Never! {
+swapcase: fn(text: String) -> String {
     cased: text_unicode_cased.UNICODE_CASED
     upper_index_asset: text_unicode_upper_index.UNICODE_UPPER_INDEX
     upper_pool_asset: text_unicode_upper_pool.UNICODE_UPPER_POOL
@@ -208,33 +208,33 @@ swapcase: fn(text: String) -> String Never! {
     loop at < raw.len() {
         cp: scalar_at(raw, at)
         if {
-            !text_asset.asset_contains(cased, cp) -> append_cp(out, cp)
+            !text_asset.asset_contains(cased, cp) -> append_cp(^out, cp)
             mapping_changes(cp, upper_index, upper_pool) -> {
-                append_mapping(out, cp, upper_index, upper_pool)
+                append_mapping(^out, cp, upper_index, upper_pool)
             }
-            else -> append_mapping(out, cp, lower_index, lower_pool)
+            else -> append_mapping(^out, cp, lower_index, lower_pool)
         }
         at += utf8_width_at(raw, at)
     }
-    String.from_bytes(out) ?? panic("Unicode swapcase produced invalid UTF-8")
+    String.from_bytes(out) !! panic("Unicode swapcase produced invalid UTF-8")
 }
 
 // Cased + changed opposite full mapping, not the Lowercase/Uppercase properties
 // used by istitle. Public cutover is owner-gated: titlecase digraph U+01C5 has
 // BOTH predicates true in this source contract.
-is_lower: fn(text: String) -> Bool Never! {
+is_lower: fn(text: String) -> Bool {
     index: text_unicode_upper_index.UNICODE_UPPER_INDEX
     pool: text_unicode_upper_pool.UNICODE_UPPER_POOL
     all_cased_change(text, index, pool)
 }
 
-is_upper: fn(text: String) -> Bool Never! {
+is_upper: fn(text: String) -> Bool {
     index: text_unicode_lower_index.UNICODE_LOWER_INDEX
     pool: text_unicode_lower_pool.UNICODE_LOWER_POOL
     all_cased_change(text, index, pool)
 }
 
-all_cased_change: fn(text: String, index_asset: [U8], pool_asset: [U8]) -> Bool Never! {
+all_cased_change: fn(text: String, index_asset: [U8], pool_asset: [U8]) -> Bool {
     assert(text_asset.valid(index_asset, 4, 11) && text_asset.valid(pool_asset, 1, 3), "invalid Unicode mapping assets")
     index: index_asset[40..<index_asset.len()]
     pool: pool_asset[40..<pool_asset.len()]
@@ -245,7 +245,7 @@ all_cased_change: fn(text: String, index_asset: [U8], pool_asset: [U8]) -> Bool 
     loop at < raw.len() {
         cp: scalar_at(raw, at)
         if text_asset.asset_contains(cased, cp) {
-            if !mapping_changes(cp, index, pool) -> return false
+            if !mapping_changes(cp, index, pool) { return false }
             saw = true
         }
         at += utf8_width_at(raw, at)
@@ -256,26 +256,26 @@ all_cased_change: fn(text: String, index_asset: [U8], pool_asset: [U8]) -> Bool 
 // The sole deliberately byte-preserving ASCII kernel. Existing
 // String.to_ascii_lower/to_ascii_upper routing is a native/tier gate; these
 // private-module policies do not add a public core.text spelling.
-ascii_lower: fn(text: String) -> String Never! { ascii_case(text, false) }
+ascii_lower: fn(text: String) -> String { ascii_case(text, false) }
 
-ascii_upper: fn(text: String) -> String Never! { ascii_case(text, true) }
+ascii_upper: fn(text: String) -> String { ascii_case(text, true) }
 
-ascii_case: fn(text: String, upper: Bool) -> String Never! {
+ascii_case: fn(text: String, to_upper: Bool) -> String {
     raw: utf8_bytes(text)
     ^out: [U8]{}
     loop byte in raw {
         if {
-            upper && byte >= (U8{97}) && byte <= (U8{122}) -> out.push(byte - U8{32})
-            !upper && byte >= (U8{65}) && byte <= (U8{90}) -> out.push(byte + U8{32})
+            to_upper && byte >= (U8{97}) && byte <= (U8{122}) -> out.push(byte - U8{32})
+            !to_upper && byte >= (U8{65}) && byte <= (U8{90}) -> out.push(byte + U8{32})
             else -> out.push(byte)
         }
     }
-    String.from_bytes(out) ?? panic("ASCII mapping produced invalid UTF-8")
+    String.from_bytes(out) !! panic("ASCII mapping produced invalid UTF-8")
 }
 
 // Literal source, NOT equality with title(text). Owner gate: repeated uppercase
 // is accepted; uncased alphabetic is rejected.
-is_title: fn(text: String) -> Bool Never! {
+is_title: fn(text: String) -> Bool {
     uppercase: text_unicode_uppercase.UNICODE_UPPERCASE
     lowercase: text_unicode_lowercase.UNICODE_LOWERCASE
     alphabetic: text_unicode_alphabetic.UNICODE_ALPHABETIC
@@ -292,7 +292,7 @@ is_title: fn(text: String) -> Bool Never! {
             }
             text_asset.asset_contains(lowercase, cp) -> {
                 has_cased = true
-                if expect_upper -> return false
+                if expect_upper { return false }
             }
             text_asset.asset_contains(alphabetic, cp) -> return false
             else -> { expect_upper = true }
@@ -303,37 +303,37 @@ is_title: fn(text: String) -> Bool Never! {
 }
 
 // Pinned scalar properties, no scalar list.
-is_alphabetic: fn(text: String) -> Bool Never! {
+is_alphabetic: fn(text: String) -> Bool {
     asset: text_unicode_alphabetic.UNICODE_ALPHABETIC
     all_property(text, asset)
 }
 
-is_numeric: fn(text: String) -> Bool Never! {
+is_numeric: fn(text: String) -> Bool {
     asset: text_unicode_numeric.UNICODE_NUMERIC
     all_property(text, asset)
 }
 
-is_whitespace: fn(text: String) -> Bool Never! {
+is_whitespace: fn(text: String) -> Bool {
     asset: text_unicode_white_space.UNICODE_WHITE_SPACE
     all_property(text, asset)
 }
 
-all_property: fn(text: String, asset: [U8]) -> Bool Never! {
+all_property: fn(text: String, asset: [U8]) -> Bool {
     raw: utf8_bytes(text)
-    if raw.len() == 0 -> return false
+    if raw.len() == 0 { return false }
     ^at: 0
     loop at < raw.len() {
-        if !text_asset.asset_contains(asset, scalar_at(raw, at)) -> return false
+        if !text_asset.asset_contains(asset, scalar_at(raw, at)) { return false }
         at += utf8_width_at(raw, at)
     }
     true
 }
 
-is_alnum: fn(text: String) -> Bool Never! {
+is_alnum: fn(text: String) -> Bool {
     alphabetic: text_unicode_alphabetic.UNICODE_ALPHABETIC
     numeric: text_unicode_numeric.UNICODE_NUMERIC
     raw: utf8_bytes(text)
-    if raw.len() == 0 -> return false
+    if raw.len() == 0 { return false }
     ^at: 0
     loop at < raw.len() {
         cp: scalar_at(raw, at)
@@ -347,16 +347,16 @@ is_alnum: fn(text: String) -> Bool Never! {
 
 // The first scalar is `_` or Alphabetic and every later scalar is `_`,
 // Alphabetic, or Numeric (char::is_alphanumeric).
-is_identifier: fn(text: String) -> Bool Never! {
+is_identifier: fn(text: String) -> Bool {
     alphabetic: text_unicode_alphabetic.UNICODE_ALPHABETIC
     numeric: text_unicode_numeric.UNICODE_NUMERIC
     raw: utf8_bytes(text)
-    if raw.len() == 0 -> return false
+    if raw.len() == 0 { return false }
     ^at: 0
     loop at < raw.len() {
         cp: scalar_at(raw, at)
         if cp != 95 && !text_asset.asset_contains(alphabetic, cp) {
-            if at == 0 || !text_asset.asset_contains(numeric, cp) -> return false
+            if at == 0 || !text_asset.asset_contains(numeric, cp) { return false }
         }
         at += utf8_width_at(raw, at)
     }
@@ -365,22 +365,23 @@ is_identifier: fn(text: String) -> Bool Never! {
 
 // Empty is printable; only General_Category Cc fails. Format, separators,
 // unassigned scalars and non-ASCII letters remain printable.
-isprintable: fn(text: String) -> Bool Never! {
+isprintable: fn(text: String) -> Bool {
     category: text_unicode_category.UNICODE_GENERAL_CATEGORY
     raw: utf8_bytes(text)
     ^at: 0
     loop at < raw.len() {
-        if text_asset.asset_tag(category, scalar_at(raw, at), 8) == 0 -> return false
+        if text_asset.asset_tag(category, scalar_at(raw, at), 8) == 0 { return false }
         at += utf8_width_at(raw, at)
     }
     true
 }
 
-// Rust jet_unicode_trim_view:91-94 (borrowed scalar extent, no allocation) is not
-// ported: String.slice exposes no borrowed str extent with checked `from text`
-// provenance until #4392 (E2307), so `.trim_view()` keeps its Rust route.
+// `.trim_view()` (a borrowed scalar extent, no allocation) has no kernel here:
+// Jet text has no borrowed view type to return that extent as (a returned
+// `String` slice owns its bytes), so it keeps its builtin route
+// (jet_unicode_trim_view).
 
-trim_bounds: fn(text: String, left: Bool, right: Bool) -> {start: Int, end: Int} Never! {
+trim_bounds: fn(text: String, left: Bool, right: Bool) -> {start: Int, end: Int} {
     whitespace_asset: text_unicode_white_space.UNICODE_WHITE_SPACE
     raw: utf8_bytes(text)
     ^start: 0
@@ -390,7 +391,7 @@ trim_bounds: fn(text: String, left: Bool, right: Bool) -> {start: Int, end: Int}
     ^leading: true
     loop at < raw.len() {
         space: text_asset.asset_contains(whitespace_asset, scalar_at(raw, at))
-        if leading && space -> start = scalar + 1
+        if leading && space { start = scalar + 1 }
         if !space {
             leading = false
             end = scalar + 1
@@ -398,31 +399,31 @@ trim_bounds: fn(text: String, left: Bool, right: Bool) -> {start: Int, end: Int}
         scalar += 1
         at += utf8_width_at(raw, at)
     }
-    if !left -> start = 0
-    if !right -> end = scalar
-    if end < start -> end = start
+    if !left { start = 0 }
+    if !right { end = scalar }
+    if end < start { end = start }
     {start: start, end: end}
 }
 
 // trim_start, trim_end and trim.
-trim_start: fn(text: String) -> String Never! {
+trim_start: fn(text: String) -> String {
     bounds: trim_bounds(text, true, false)
     text.slice(bounds.start, bounds.end)
 }
 
-trim_end: fn(text: String) -> String Never! {
+trim_end: fn(text: String) -> String {
     bounds: trim_bounds(text, false, true)
     text.slice(bounds.start, bounds.end)
 }
 
-trim: fn(text: String) -> String Never! {
+trim: fn(text: String) -> String {
     bounds: trim_bounds(text, true, true)
     text.slice(bounds.start, bounds.end)
 }
 
 // Fields separated by White_Space runs; no empty fields. Field bytes are copied
 // whole, so UTF-8 sequences stay intact.
-split_whitespace: fn(text: String) -> [String] Never! {
+split_whitespace: fn(text: String) -> [String] {
     whitespace_asset: text_unicode_white_space.UNICODE_WHITE_SPACE
     raw: utf8_bytes(text)
     ^out: [String]{}
@@ -435,25 +436,25 @@ split_whitespace: fn(text: String) -> [String] Never! {
             out.push(utf8_field(raw, start, at))
             start = -1
         }
-        if !space && start < 0 -> start = at
+        if !space && start < 0 { start = at }
         at += width
     }
-    if start >= 0 -> out.push(utf8_field(raw, start, raw.len()))
+    if start >= 0 { out.push(utf8_field(raw, start, raw.len())) }
     out
 }
 
-utf8_field: fn(raw: [U8], start: Int, end: Int) -> String Never! {
-    String.from_bytes(raw[start..<end]) ?? panic("whitespace split keeps UTF-8 fields intact")
+utf8_field: fn(raw: [U8], start: Int, end: Int) -> String {
+    String.from_bytes(raw[start..<end]) !! panic("whitespace split keeps UTF-8 fields intact")
 }
 
 // Constant-storage two-way substring search: linear time without needle copies.
 // A reversed accessor implements rfind with the same search policy.
-byte_at: fn(bytes: [U8], at: Int, reverse: Bool) -> U8 Never! {
-    if reverse -> return bytes[bytes.len() - 1 - at]
+byte_at: fn(bytes: [U8], at: Int, reverse: Bool) -> U8 {
+    if reverse { return bytes[bytes.len() - 1 - at] }
     bytes[at]
 }
 
-maximal_suffix: fn(needle: [U8], reverse: Bool, order: Bool) -> {split: Int, period: Int} Never! {
+maximal_suffix: fn(needle: [U8], reverse: Bool, order: Bool) -> {split: Int, period: Int} {
     ^suffix: -1
     ^candidate: 0
     ^offset: 1
@@ -485,10 +486,10 @@ maximal_suffix: fn(needle: [U8], reverse: Bool, order: Bool) -> {split: Int, per
 find_bytes: fn(hay: [U8], needle: [U8], from: Int, reverse: Bool) -> Int? {
     size: needle.len()
     if size == 0 {
-        if reverse -> return Val(hay.len())
+        if reverse { return Val(hay.len()) }
         return Val(from)
     }
-    if from < 0 || from > hay.len() || size > hay.len() - from -> return None
+    if from < 0 || from > hay.len() || size > hay.len() - from { return None }
     first: maximal_suffix(needle, reverse, true)
     second: maximal_suffix(needle, reverse, false)
     ^split: first.split
@@ -508,44 +509,44 @@ find_bytes: fn(hay: [U8], needle: [U8], from: Int, reverse: Bool) -> Int? {
     }
     if !periodic {
         period = split
-        if size - split > period -> period = size - split
+        if size - split > period { period = size - split }
         period += 1
     }
     ^position: from
     ^memory: 0
     loop position <= hay.len() - size {
         ^i: split
-        if memory > i -> i = memory
+        if memory > i { i = memory }
         loop i < size && byte_at(needle, i, reverse) == byte_at(hay, position + i, reverse) {
             i += 1
         }
         if i < size {
             position = position + i - split + 1
             memory = 0
-            next
+            skip
         }
         i = split
         loop i > memory && byte_at(needle, i - 1, reverse) == byte_at(hay, position + i - 1, reverse) {
             i -= 1
         }
         if i <= memory {
-            if reverse -> return Val(hay.len() - position - size)
+            if reverse { return Val(hay.len() - position - size) }
             return Val(position)
         }
         position += period
-        if periodic -> memory = size - period
+        if periodic { memory = size - period }
     }
     None
 }
 
-scalar_offset: fn(raw: [U8], byte: Int) -> Int Never! {
+scalar_offset: fn(raw: [U8], byte: Int) -> Int {
     ^at: 0
-    ^count: 0
+    ^total: 0
     loop at < byte {
         at += utf8_width_at(raw, at)
-        count += 1
+        total += 1
     }
-    count
+    total
 }
 
 // index_of and last_index_of: scalar, not byte.
@@ -562,18 +563,18 @@ last_index_of: fn(text: String, needle: String) -> Int? {
 }
 
 // Nonoverlapping; empty needle counts zero.
-count: fn(text: String, needle: String) -> Int Never! {
+count: fn(text: String, needle: String) -> Int {
     nd: utf8_bytes(needle)
-    if nd.len() == 0 -> return 0
+    if nd.len() == 0 { return 0 }
     raw: utf8_bytes(text)
     ^from: 0
-    ^count: 0
+    ^total: 0
     loop {
         at: find_bytes(raw, nd, from, false) ?? break
-        count += 1
+        total += 1
         from = at + nd.len()
     }
-    count
+    total
 }
 
 // split_once and cut_last: absent, never success with invented empty fields.
@@ -596,14 +597,14 @@ split_at: fn(text: String, sep: String, reverse: Bool) -> {before: String, after
     Val({before: text.slice(0, head), after: text.slice(tail, end)})
 }
 
-utf8_width_at: fn(raw: [U8], at: Int) -> Int Never! {
-    if at < 0 || at >= raw.len() -> return 1
+utf8_width_at: fn(raw: [U8], at: Int) -> Int {
+    if at < 0 || at >= raw.len() { return 1 }
     first: raw[at]
-    if first < 128 -> return 1
+    if first < 128 { return 1 }
     if first >= 194 && first <= 223 {
         if at + 1 < raw.len() {
             second: raw[at + 1]
-            if second >= 128 && second <= 191 -> return 2
+            if second >= 128 && second <= 191 { return 2 }
         }
         return 1
     }
@@ -613,7 +614,7 @@ utf8_width_at: fn(raw: [U8], at: Int) -> Int Never! {
             third: raw[at + 2]
             if second >= 128 && second <= 191 && third >= 128 && third <= 191 {
                 if first != 224 || second >= 160 {
-                    if first != 237 || second <= 159 -> return 3
+                    if first != 237 || second <= 159 { return 3 }
                 }
             }
         }
@@ -626,7 +627,7 @@ utf8_width_at: fn(raw: [U8], at: Int) -> Int Never! {
             fourth: raw[at + 3]
             if second >= 128 && second <= 191 && third >= 128 && third <= 191 && fourth >= 128 && fourth <= 191 {
                 if first != 240 || second >= 144 {
-                    if first != 244 || second <= 143 -> return 4
+                    if first != 244 || second <= 143 { return 4 }
                 }
             }
         }
@@ -635,10 +636,10 @@ utf8_width_at: fn(raw: [U8], at: Int) -> Int Never! {
 }
 
 // Write into the caller's UTF-8 buffer: normalization allocates no per-scalar strings.
-append_cp: fn(out: ^[U8], cp: Int) Never! {
+append_cp: fn(out: ^[U8], cp: Int) {
     ^n: cp
-    if n < 0 || n > 1114111 || (n >= 55296 && n <= 57343) -> n = 65533
-    if n < 128 -> out.push(U8{n}) else if n < 2048 {
+    if n < 0 || n > 1114111 || (n >= 55296 && n <= 57343) { n = 65533 }
+    if n < 128 { out.push(U8{n}) } else if n < 2048 {
         out.push(U8{Int{192} | (n >> 6)})
         out.push(U8{Int{128} | (n & Int{63})})
     } else if n < 65536 {

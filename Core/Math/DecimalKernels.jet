@@ -1,0 +1,157 @@
+// Compiler-private part of core.math: the parsing, rounding and exact conversion
+// behind Decimal and Fraction, the stop text of a conversion that loses
+// value, and the kind names of the dynamic values they decode from.
+use {
+    core.math.[Decimal, Fraction, Rounding, __decimal_from_int, __decimal_normalized, abs, digits, exact_power]
+    core.prelude.[max]
+    __core_math_bits.[magnitude_rounds_up]
+}
+
+// `value` rounded in `mode` to a whole Fraction (denominator 1), exactly. The
+// denominator is positive, so the numerator carries the sign.
+priv fraction_rounded: fn(value: Fraction, mode: Rounding) -> Fraction {
+    negative: value.num_value < 0
+    magnitude: abs(value.num_value)
+    ^quotient: magnitude /% value.den_value
+    if magnitude_rounds_up(negative, quotient, magnitude %% value.den_value, value.den_value, mode) {
+        quotient += 1
+    }
+    Fraction{num_value: if negative { -quotient } else { quotient }, den_value: 1}
+}
+
+priv decimal_decoded: fn(text: String) -> Decimal [FieldError]! {
+    value: decimal_parse(text) ?? return Err([FieldError]{FieldError{path: "", reason: "expected Decimal: invalid Decimal string"}})
+    Ok(value)
+}
+
+priv math_dyn_kind: fn(tree: Dyn) -> String {
+    if tree == {
+        .Null -> "Null"
+        .Bool(_) -> "Bool"
+        .Int(_) -> "Int"
+        .Float(_) -> "Float"
+        .Number(_) -> "number"
+        .Text(_) -> "Text"
+        .Bytes(_) -> "Bytes"
+        .DateTime(_) -> "DateTime"
+        .Array(_) -> "a list"
+        .Object(_) -> "an object"
+    }
+}
+
+priv decimal_try_fraction: fn(value: Fraction) -> Decimal? {
+    ^remaining: value.den_value
+    ^twos: 0
+    ^fives: 0
+    loop remaining %% 2 == 0 {
+        remaining = remaining /% 2
+        twos += 1
+    }
+    loop remaining %% 5 == 0 {
+        remaining = remaining /% 5
+        fives += 1
+    }
+    if remaining != 1 { return None }
+    places: max(twos, fives)
+    scaled: value.num_value * exact_power(10, places) /% value.den_value
+    Val(__decimal_normalized(scaled, places))
+}
+
+// The E3010 text of `Int{x}` over an exact number that isn't whole: it names
+// every rounding that makes the value whole.
+priv int_exact_stop_text: fn(source: String) -> String {
+    "Int{{x}} needs a whole {source}; pick the rounding with math.trunc, math.floor, math.ceil, math.round or math.round_even"
+}
+
+priv decimal_signed: fn(value: Decimal) -> Int {
+    if value.negative { -value.magnitude } else { value.magnitude.copy() }
+}
+
+// The exact Decimal a decimal spelling (sign, digits with one optional point,
+// optional exponent) names, or None for any other text.
+priv decimal_parse: fn(text: String) -> Decimal? {
+    bytes: text.trim().bytes()
+    if bytes.len() == 0 { return None }
+    ^index: 0
+    ^negative: false
+    if bytes[0] == (U8{45}) || bytes[0] == (U8{43}) {
+        negative = bytes[0] == (U8{45})
+        index = 1
+    }
+    ^magnitude: 0
+    ^raw_digits: 0
+    ^fractional: 0
+    ^point: false
+    mantissa_start: index
+    loop index < bytes.len() && bytes[index] != (U8{101}) && bytes[index] != (U8{69}) {
+        byte: bytes[index]
+        if byte == (U8{46}) {
+            if point { return None }
+            point = true
+        } else {
+            if byte < (U8{48}) || byte > (U8{57}) { return None }
+            raw_digits += 1
+            if raw_digits > 1000000 { return None }
+            if point { fractional += 1 }
+        }
+        index += 1
+    }
+    if raw_digits == 0 { return None }
+    // The spelling is checked before any arithmetic, so an over-limit
+    // coefficient fails at once; 18 digits per step keeps the big-integer
+    // accumulation to one multiply per chunk.
+    ^chunk: 0
+    ^chunk_digits: 0
+    ^at: mantissa_start
+    loop at < index {
+        byte: bytes[at]
+        if byte != (U8{46}) {
+            chunk = chunk * 10 + Int{byte} - 48
+            chunk_digits += 1
+            if chunk_digits == 18 {
+                magnitude = magnitude * 1000000000000000000 + chunk
+                chunk = 0
+                chunk_digits = 0
+            }
+        }
+        at += 1
+    }
+    if chunk_digits > 0 { magnitude = magnitude * exact_power(10, chunk_digits) + chunk }
+    ^exponent: 0
+    if index < bytes.len() {
+        index += 1
+        ^exponent_negative: false
+        if index < bytes.len() && (bytes[index] == (U8{45}) || bytes[index] == (U8{43})) {
+            exponent_negative = bytes[index] == (U8{45})
+            index += 1
+        }
+        exponent_start: index
+        loop index < bytes.len() {
+            byte: bytes[index]
+            if byte < (U8{48}) || byte > (U8{57}) { return None }
+            exponent = exponent * 10 + Int{byte} - 48
+            if exponent > 1000000 { return None }
+            index += 1
+        }
+        if index == exponent_start { return None }
+        if exponent_negative { exponent = -exponent }
+    }
+    ^places: fractional - exponent
+    if places < 0 {
+        if raw_digits - places > 1000000 { return None }
+        magnitude *= exact_power(10, -places)
+        places = 0
+    }
+    Val(Decimal{negative: negative && magnitude != 0, magnitude: magnitude, scale: places})
+}
+
+// `value` rounded in `mode` to a whole Decimal (scale 0), exactly.
+priv decimal_rounded: fn(value: Decimal, mode: Rounding) -> Decimal {
+    denominator: exact_power(10, value.scale)
+    ^quotient: value.magnitude /% denominator
+    if magnitude_rounds_up(value.negative, quotient, value.magnitude %% denominator, denominator, mode) {
+        quotient += 1
+    }
+    if value.negative { quotient = -quotient }
+    __decimal_from_int(quotient)
+}

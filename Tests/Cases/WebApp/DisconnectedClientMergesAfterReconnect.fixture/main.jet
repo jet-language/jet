@@ -12,14 +12,16 @@ use {
 NoteError: enum {
     Denied(String),
     Unreachable(String),
-}
 
-impl app.CallError -> NoteError {
-    if self == {
-        .Unreachable(why) -> NoteError.Unreachable(why)
-        .Invalid(errors) -> NoteError.Unreachable("{errors.len()} invalid arguments")
-        .SignedOut -> NoteError.Unreachable("signed out")
-        .UpdateRequired -> NoteError.Unreachable("update required")
+    impl From(app.CallError) {
+        from: fn(error: app.CallError) -> NoteError {
+            if error == {
+                .Unreachable(why) -> NoteError.Unreachable(why.copy())
+                .Invalid(errors) -> NoteError.Unreachable("{errors.len()} invalid arguments")
+                .SignedOut -> NoteError.Unreachable("signed out")
+                .UpdateRequired -> NoteError.Unreachable("update required")
+            }
+        }
     }
 }
 
@@ -33,7 +35,7 @@ Notes: struct {
         ^ran: self.runs.guard_edit()
         ran.value += 1
         receipt: app.sync(doc, self.session)
-        if receipt.starts_with("SyncError(") -> return Err(NoteError.Denied(receipt))
+        if receipt.starts_with("SyncError(") { return Err(NoteError.Denied(receipt)) }
         Ok(receipt)
     }
 }
@@ -50,13 +52,13 @@ write: fn(client: ^Client, note: String) {
     client.local = crdt.list_push(client.local, client.name, note)
 }
 
-publish: fn(client: Client) -> String { send(client.notes, crdt.list_show(client.local)) }
+publish: fn(client: Client) -> String Err! { send(client.notes, crdt.list_show(client.local))! }
 
 send: fn(notes: app.Remote<Notes>, doc: String) -> String { shown(notes.publish(doc)) }
 
 // What a publish gave, as text.
 shown: fn(reply: String NoteError!) -> String {
-    receipt: reply ?? {
+    receipt: reply.copy() !! {
         if err == {
             .Denied(why) -> return "denied: {why}"
             .Unreachable(why) -> return "unreachable: {why}"
@@ -75,18 +77,18 @@ run: fn() {
     service: Notes{session: "notes", runs: counter.copy()}
     ^phone: Client{name: "phone", notes: app.remote(service.copy(), client: "phone"), local: crdt.list_new()}
     ^desk: Client{name: "desk", notes: app.remote(service.copy(), client: "desk"), local: crdt.list_new()}
-    write(phone, "draft")
-    print("phone: {publish(phone)}")
+    write(^phone, "draft")
+    print("phone: {publish(phone)!}")
     app.disconnect("phone")
-    write(phone, "offline edit")
-    print("phone cut off: {publish(phone)}")
+    write(^phone, "offline edit")
+    print("phone cut off: {publish(phone)!}")
     print("server runs: {runs(counter)}")
-    write(desk, "server edit")
-    print("desk: {publish(desk)}")
+    write(^desk, "server edit")
+    print("desk: {publish(desk)!}")
     app.reconnect("phone")
-    merged: publish(phone)
+    merged: publish(phone)!
     print("phone reconnected: {merged}")
-    seen: publish(desk)
+    seen: publish(desk)!
     print("desk reads: {seen}")
     print("converged: {merged == seen}")
     print("server runs: {runs(counter)}")

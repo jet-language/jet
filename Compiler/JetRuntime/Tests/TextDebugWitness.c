@@ -6,16 +6,16 @@
 #include <stdio.h>
 #include <string.h>
 #include "TextDebugGoldens.h"
+#include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length,capacity; } Text;
 extern void jet_rt_alloc_init(void);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
 extern Text *jet_rt_string_from_static(const void *,int64_t);
 extern Text *jet_rt_string_builder_new(void);
 extern void jet_rt_string_builder_push_static(Text *,const void *,int64_t);
-extern Text *jet_rt_string_builder_finish(Text *);
 extern void jet_rt_string_drop(Text *);
 extern void rt_text_push_rust_debug_str(Text *,Text *);
-extern Text *jet_rt_require_debug_string(Text *);
+extern void jet_rt_require_debug_string_into(JetString *,Text *);
 static struct { void *pointer; int64_t size,align; unsigned frees; } watched[8];
 static size_t count;
 static unsigned intercepted;
@@ -31,7 +31,7 @@ static void watch(void *p,int64_t size,int64_t align) {
     assert(count<8);for(size_t i=0;i<count;++i) assert(watched[i].pointer!=p);
     watched[count].pointer=p;watched[count].size=size;watched[count].align=align;watched[count++].frees=0;
 }
-static void watch_text(Text *t) { watch((char *)(t)-8,104,8);if((const char *)t->data!=(const char *)t+32) watch(t->data,t->capacity,1); }
+static void watch_text(Text *t) { jet_text_watch_blocks(t,watch); }
 int main(void) {
     assert(jet_rt_alloc_check_observe(0, (int64_t)(uintptr_t)observe_free) == 1);
     jet_rt_alloc_init();
@@ -42,8 +42,8 @@ int main(void) {
         rt_text_push_rust_debug_str(builder,input);
         jet_rt_string_builder_push_static(builder,"|",1);
         rt_text_push_rust_debug_str(builder,input);
-        Text *output=jet_rt_string_builder_finish(builder);
-        assert(output==builder && output!=input);
+        Text *output=builder;
+        assert(output!=input);
         int64_t n=debug_goldens[i].expected_length;
         assert(output->length==8+2*n);
         assert(memcmp(output->data,"prefix:",7)==0);
@@ -52,15 +52,18 @@ int main(void) {
         assert(memcmp(output->data+8+n,debug_goldens[i].expected,(size_t)n)==0);
         assert(input->length==debug_goldens[i].input_length);
         assert(memcmp(input->data,debug_goldens[i].input,(size_t)input->length)==0);
-        Text *jet_debug=jet_rt_require_debug_string(input);
+        // The quoted text is a String value written into this cell; the
+        // checked heap sees its owner's release when the value drops.
+        JetString jet_debug;jet_rt_require_debug_string_into(&jet_debug,input);
         // Jet Debug uses \u{0} where a C-style escape would use \0. Only
         // vector 2 contains NUL; every other byte/escape class must match exactly.
         const char *jet_expected=i==2 ? "\"\\u{0}\\t\\r\\n\\u{1}\\u{7}\\u{8}\\u{b}\\u{c}\\u{1b}\\u{1f}\\u{7f}\"" : debug_goldens[i].expected;
         int64_t jet_length=i==2 ? (int64_t)strlen(jet_expected) : n;
-        assert(jet_debug->length==jet_length);
-        assert(memcmp(jet_debug->data,jet_expected,(size_t)jet_length)==0);
-        watch_text(input);watch_text(output);watch_text(jet_debug);unsigned before=intercepted;
-        jet_rt_string_drop(input);jet_rt_string_drop(output);jet_rt_string_drop(jet_debug);
+        assert(jet_string_len(&jet_debug)==jet_length);
+        assert(memcmp(jet_string_data(&jet_debug),jet_expected,(size_t)jet_length)==0);
+        watch_text(input);watch_text(output);
+        unsigned before=intercepted;
+        jet_rt_string_drop(input);jet_rt_string_drop(output);jet_rt_string_drop((Text *)(void *)&jet_debug);
         assert(intercepted>before);for(size_t j=0;j<count;++j) assert(watched[j].frees==1);count=0;
     }
     puts("text-debug witness OK (36 pinned Rust vectors)");return 0;

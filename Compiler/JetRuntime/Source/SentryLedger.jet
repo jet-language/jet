@@ -7,17 +7,17 @@ sentry_ledger_stat: fn(path: I64, scratch: I64) -> I64 {
 
 sentry_ledger_parent: fn(path: I64, scratch: I64) -> Bool {
     length: rt_text_len(path)
-    data: rt_text_data(path)
+    data_value: rt_text_data(path)
     ^end: I64{-1}
     ^at: I64{0}
     loop at < length {
-        if (trap_byte(wrapping(data + at)) == I64{47}) { end = at }
+        if (trap_byte(wrapping(data_value + at)) == I64{47}) { end = at }
         at += I64{1}
     }
     if (end < I64{0}) { return true }
-    parent_len: if (end == I64{0}) -> I64{1} else -> end
+    parent_len: if (end == I64{0}) { I64{1} } else { end }
     parent: jet_rt_alloc(parent_len + I64{1}, I64{1})
-    coll_copy(data, parent, parent_len)
+    coll_copy(data_value, parent, parent_len)
     trap_put(wrapping(parent + parent_len), I64{0})
     status: sentry_ledger_stat(parent, scratch)
     ^valid: false
@@ -57,16 +57,16 @@ sentry_ledger_parent: fn(path: I64, scratch: I64) -> Bool {
 
 sentry_ledger_write: fn(path: I64, row: I64) {
     length: rt_text_len(path)
-    data: rt_text_data(path)
+    data_value: rt_text_data(path)
     ^at: I64{0}
     loop at < length {
-        if (trap_byte(wrapping(data + at)) == I64{0}) {
+        if (trap_byte(wrapping(data_value + at)) == I64{0}) {
             return
         }
         at += I64{1}
     }
     name: jet_rt_alloc(length + I64{1}, I64{1})
-    coll_copy(data, name, length)
+    coll_copy(data_value, name, length)
     trap_put(wrapping(name + length), I64{0})
     scratch: jet_rt_alloc(I64{144}, I64{8})
     sync_mutex_lock(sentry_root)
@@ -87,7 +87,7 @@ sentry_ledger_write: fn(path: I64, row: I64) {
             count: rt_text_len(row)
             loop used < count {
                 written: trap_syscall(I64{1}, fd, rt_text_data(row) + used, count - used, I64{0}, I64{0}, I64{0})
-                if (written == I64{-4}) { next }
+                if (written == I64{-4}) { skip }
                 if (written <= I64{0}) { break }
                 used += written
             }
@@ -127,6 +127,10 @@ sentry_ledger: fn(fault: I64, gate: I64, detail: I64) {
     repairs: if {
         (code == I64{2}) -> services_msg_ledger_repairs2()
         (code == I64{3}) -> services_msg_ledger_repairs3()
+        (code == I64{4}) -> services_msg_ledger_repairs4()
+        (code == I64{5}) -> services_msg_ledger_repairs5()
+        (code == I64{6}) -> services_msg_ledger_repairs6()
+        (code == I64{7}) -> services_msg_ledger_repairs7()
         else -> services_msg_ledger_repairs1()
     }
     sentry_append_owned(row, repairs)

@@ -6,39 +6,39 @@
 // (which x86-64 indexed addressing already folds for free) by a running
 // induction variable initialized before the loop and stepped by `step * stride`
 // alongside `idx`.
-use jet_foundation.[Type, compiler_threads_single]
+use jet_foundation.[Type, compiler_threads_single, TYPE_ID_BOOL, TYPE_ID_I64]
 
 // Whether `stride` is worth strength-reducing (not a free x86-64 SIB scale
 // and small enough that `step * stride` fits an x86-64 imm32).
-ir_strength_worth: fn(stride: Int, step: Int) -> Bool Never! {
-    if stride == 0 || stride == 1 || stride == 2 || stride == 4 || stride == 8 -> return false
-    if stride < -1048576 || stride > 1048576 -> return false
-    if step < -1024 || step > 1024 || step == 0 -> return false
+ir_strength_worth: fn(stride: Int, step: Int) -> Bool {
+    if stride == 0 || stride == 1 || stride == 2 || stride == 4 || stride == 8 { return false }
+    if stride < -1048576 || stride > 1048576 { return false }
+    if step < -1024 || step > 1024 || step == 0 { return false }
     delta: stride * step
     delta >= -2147483648 && delta <= 2147483647
 }
 
 // Rewrites derived linear induction variables in `f`.
 // Returns the number of multiplications strength-reduced.
-ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
+ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int {
     count: f.op.len()
-    if count < 6 -> return 0
+    if count < 6 { return 0 }
     ^has_loop: false
     ^has_mul: false
     loop at in 0..<count {
         op: f.op[at]
-        if op == .Loop -> has_loop = true else if op == .Mul -> has_mul = true
-        if has_loop && has_mul -> break
+        if op == .Loop { has_loop = true } else if op == .Mul { has_mul = true }
+        if has_loop && has_mul { break }
     }
-    if !has_loop || !has_mul -> return 0
+    if !has_loop || !has_mul { return 0 }
 
     slots: f.slot_type.len()
-    ^writes: loop _ in 0..<slots -> 0
-    ^write_at: loop _ in 0..<slots -> -1
-    ^const_val: loop _ in 0..<slots -> 0
-    ^is_const: loop _ in 0..<slots -> false
-    ^dropped: loop _ in 0..<slots -> false
-    ^read_count: loop _ in 0..<slots -> 0
+    ^writes: [loop _ in 0..<slots { 0 }]
+    ^write_at: [loop _ in 0..<slots { -1 }]
+    ^const_val: [loop _ in 0..<slots { 0 }]
+    ^is_const: [loop _ in 0..<slots { false }]
+    ^dropped: [loop _ in 0..<slots { false }]
+    ^read_count: [loop _ in 0..<slots { 0 }]
     loop at in 0..<count {
         w: ir_x64_write(f, at)
         if w >= 0 {
@@ -48,29 +48,29 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
         op: f.op[at]
         if op == .Drop || op == .Close {
             s: f.a[at]
-            if s >= 0 && s < slots -> dropped[s] = true
+            if s >= 0 && s < slots { dropped[s] = true }
         }
         form: ir_x64_read_form(op)
         if form != IR_X64_READS_NONE {
             a: f.a[at]
-            if form != IR_X64_READS_ARGS && a >= 0 && a < slots -> read_count[a] = read_count[a] + 1
+            if form != IR_X64_READS_ARGS && a >= 0 && a < slots { read_count[a] = read_count[a] + 1 }
             if form == IR_X64_READS_AB {
                 b: f.b[at]
-                if b >= 0 && b < slots -> read_count[b] = read_count[b] + 1
+                if b >= 0 && b < slots { read_count[b] = read_count[b] + 1 }
             } else if form == IR_X64_READS_AC {
                 c: f.c[at]
-                if c >= 0 && c < slots -> read_count[c] = read_count[c] + 1
+                if c >= 0 && c < slots { read_count[c] = read_count[c] + 1 }
             } else if form == IR_X64_READS_ARGS || form == IR_X64_READS_A_ARGS {
                 first: f.b[at]
                 loop index in first..<(first + f.c[at]) {
                     r: f.args[index]
-                    if r >= 0 && r < slots -> read_count[r] = read_count[r] + 1
+                    if r >= 0 && r < slots { read_count[r] = read_count[r] + 1 }
                 }
             }
         }
         if op == .If || op == .BrIf {
             r: f.a[at]
-            if r >= 0 && r < slots -> read_count[r] = read_count[r] + 1
+            if r >= 0 && r < slots { read_count[r] = read_count[r] + 1 }
         }
     }
     loop s in 0..<slots {
@@ -85,8 +85,8 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     // - post_ops[step_at]: instructions to insert right after `step_at`
     // - kill[at]: drop original Mul (and fused Add)
     // - replace_slot[old]: substitute `old` reads with `new` slot
-    ^kill: loop _ in 0..<count -> false
-    ^replace_slot: loop _ in 0..<slots -> -1
+    ^kill: [loop _ in 0..<count { false }]
+    ^replace_slot: [loop _ in 0..<slots { -1 }]
     ^pre_at: [Int]{}
     ^pre_code: IROptCode{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     ^post_at: [Int]{}
@@ -95,9 +95,9 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
 
     // Process innermost loops only (loops that contain no nested Loop).
     loop loop_at in 0..<count {
-        if f.op[loop_at] != .Loop -> next
+        if f.op[loop_at] != .Loop { skip }
         loop_end: f.a[loop_at]
-        if loop_end <= loop_at + 2 || loop_end >= count -> next
+        if loop_end <= loop_at + 2 || loop_end >= count { skip }
         ^has_inner: false
         loop k in (loop_at + 1)..<loop_end {
             if f.op[k] == .Loop {
@@ -105,12 +105,12 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                 break
             }
         }
-        if has_inner -> next
+        if has_inner { skip }
 
         // Count writes inside this loop per slot, and record top-level mask.
-        ^loop_writes: loop _ in 0..<slots -> 0
-        ^loop_write_at: loop _ in 0..<slots -> -1
-        ^top_level: loop _ in 0..<(loop_end - loop_at) -> false
+        ^loop_writes: [loop _ in 0..<slots { 0 }]
+        ^loop_write_at: [loop _ in 0..<slots { -1 }]
+        ^top_level: [loop _ in 0..<(loop_end - loop_at) { false }]
         ^if_depth: 0
         loop k in (loop_at + 1)..<loop_end {
             op: f.op[k]
@@ -121,50 +121,50 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             }
             if op == .End {
                 opener: f.a[k]
-                if opener > loop_at && f.op[opener] == .If -> if_depth -= 1
-                next
+                if opener > loop_at && f.op[opener] == .If { if_depth -= 1 }
+                skip
             }
-            if op == .Else -> next
+            if op == .Else { skip }
             if op == .If {
                 if_depth += 1
-                next
+                skip
             }
-            if if_depth == 0 -> top_level[k - loop_at] = true
+            if if_depth == 0 { top_level[k - loop_at] = true }
         }
 
         // Identify single-write constant-stepped 64-bit word induction variables.
-        ^iv_step: loop _ in 0..<slots -> 0
-        ^iv_at: loop _ in 0..<slots -> -1
+        ^iv_step: [loop _ in 0..<slots { 0 }]
+        ^iv_at: [loop _ in 0..<slots { -1 }]
         loop s in 0..<slots {
-            if loop_writes[s] != 1 || dropped[s] -> next
+            if loop_writes[s] != 1 || dropped[s] { skip }
             st: loop_write_at[s]
-            if st <= loop_at || !top_level[st - loop_at] -> next
+            if st <= loop_at || !top_level[st - loop_at] { skip }
             s_row: f.slot_type[s]
-            if m.types[s_row].kind != .Word || m.types[s_row].bits != 64 -> next
+            if m.types[s_row].kind != .Word || m.types[s_row].bits != 64 { skip }
             op: f.op[st]
-            if (op != .Add && op != .Sub) || f.c[st] != IR_OVERFLOW_WRAP -> next
-            if f.dst[st] != s -> next
+            if (op != .Add && op != .Sub) || f.c[st] != IR_OVERFLOW_WRAP { skip }
+            if f.dst[st] != s { skip }
             ^step: 0
             if op == .Add {
-                if f.a[st] == s && f.b[st] >= 0 && is_const[f.b[st]] -> step = const_val[f.b[st]] else if f.b[st] == s && f.a[st] >= 0 && is_const[f.a[st]] {
+                if f.a[st] == s && f.b[st] >= 0 && is_const[f.b[st]] { step = const_val[f.b[st]] } else if f.b[st] == s && f.a[st] >= 0 && is_const[f.a[st]] {
                     step = const_val[f.a[st]]
                 }
             } else if f.a[st] == s && f.b[st] >= 0 && is_const[f.b[st]] {
                 step = 0 - const_val[f.b[st]]
             }
-            if step == 0 -> next
+            if step == 0 { skip }
             iv_step[s] = step
             iv_at[s] = st
         }
 
         // Scan top-level Mul(idx, stride) before idx's step.
         loop mul_at in (loop_at + 1)..<loop_end {
-            if !top_level[mul_at - loop_at] || kill[mul_at] -> next
-            if f.op[mul_at] != .Mul || f.c[mul_at] != IR_OVERFLOW_WRAP -> next
+            if !top_level[mul_at - loop_at] || kill[mul_at] { skip }
+            if f.op[mul_at] != .Mul || f.c[mul_at] != IR_OVERFLOW_WRAP { skip }
             scaled: f.dst[mul_at]
-            if scaled < f.param_count || writes[scaled] != 1 || dropped[scaled] -> next
+            if scaled < f.param_count || writes[scaled] != 1 || dropped[scaled] { skip }
             scaled_row: f.slot_type[scaled]
-            if m.types[scaled_row].kind != .Word || m.types[scaled_row].bits != 64 -> next
+            if m.types[scaled_row].kind != .Word || m.types[scaled_row].bits != 64 { skip }
 
             ^idx: -1
             ^stride: 0
@@ -179,10 +179,10 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                     stride = const_val[a]
                 }
             }
-            if idx < 0 -> next
+            if idx < 0 { skip }
             step_at: iv_at[idx]
             step: iv_step[idx]
-            if mul_at >= step_at || !ir_strength_worth(stride, step) -> next
+            if mul_at >= step_at || !ir_strength_worth(stride, step) { skip }
 
             // Check if `scaled` is used ONLY by one top-level `addr = Add(base, scaled)`
             // with loop-invariant `base` before `step_at`.
@@ -190,8 +190,8 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             ^base: -1
             if read_count[scaled] == 1 {
                 loop k in (mul_at + 1)..<step_at {
-                    if !top_level[k - loop_at] || kill[k] -> next
-                    if f.op[k] != .Add || f.c[k] != IR_OVERFLOW_WRAP -> next
+                    if !top_level[k - loop_at] || kill[k] { skip }
+                    if f.op[k] != .Add || f.c[k] != IR_OVERFLOW_WRAP { skip }
                     if f.a[k] == scaled && f.b[k] >= 0 && loop_writes[f.b[k]] == 0 {
                         add_at = k
                         base = f.b[k]
@@ -217,23 +217,23 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                     use_base = base
                 } else { add_at = -1 }
             }
-            if replace_slot[target_old] >= 0 -> next
+            if replace_slot[target_old] >= 0 { skip }
 
             // Verify every read of `target_old` lies inside `(mul_at..step_at)` so
             // stepping the new IV right after `step_at` never alters any read.
-            def_pos: if add_at >= 0 -> add_at else -> mul_at
+            def_pos: if add_at >= 0 { add_at } else { mul_at }
             ^reads: [Int]{}
             ^reads_safe: true
             loop k in 0..<count {
-                if k > def_pos && k < step_at -> next
-                ir_x64_reads_into(f, k, reads)
-                if f.op[k] == .If || f.op[k] == .BrIf -> reads.push(f.a[k])
+                if k > def_pos && k < step_at { skip }
+                ir_x64_reads_into(f, k, ^reads)
+                if f.op[k] == .If || f.op[k] == .BrIf { reads.push(f.a[k]) }
                 if reads.contains(target_old) {
                     reads_safe = false
                     break
                 }
             }
-            if !reads_safe -> next
+            if !reads_safe { skip }
 
             // When fusing `base + idx * stride` into a running pointer, avoid
             // keeping both `base` and `ptr` live simultaneously across the loop
@@ -241,14 +241,14 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             if use_base >= 0 {
                 ^base_escapes: false
                 loop k in (loop_end + 1)..<count {
-                    ir_x64_reads_into(f, k, reads)
-                    if f.op[k] == .If || f.op[k] == .BrIf -> reads.push(f.a[k])
+                    ir_x64_reads_into(f, k, ^reads)
+                    if f.op[k] == .If || f.op[k] == .BrIf { reads.push(f.a[k]) }
                     if reads.contains(use_base) {
                         base_escapes = true
                         break
                     }
                 }
-                if base_escapes -> next
+                if base_escapes { skip }
             }
 
             // Check whether `idx` is provably initialized to 0 before the loop
@@ -257,61 +257,61 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             ^back: loop_at - 1
             loop back >= 0 {
                 bop: f.op[back]
-                if bop == .End || bop == .Else || bop == .If || bop == .Loop -> break
+                if bop == .End || bop == .Else || bop == .If || bop == .Loop { break }
                 if ir_x64_write(f, back) == idx {
-                    if bop == .Const && f.a[back] == 0 -> idx_zero = true
+                    if bop == .Const && f.a[back] == 0 { idx_zero = true }
                     break
                 }
                 back -= 1
             }
 
             line: f.code_line[def_pos]
-            iv_slot: ir_slot(f, target_ty, IRSlotKind.Temp, -1, 0)
-            c_delta: ir_slot(f, target_ty, IRSlotKind.Temp, -1, 0)
+            iv_slot: ir_slot(^f, target_ty, IRSlotKind.Temp, -1, 0)
+            c_delta: ir_slot(^f, target_ty, IRSlotKind.Temp, -1, 0)
             delta: step * stride
 
             // Preheader initialization before `loop_at`.
             pre_at.push(loop_at)
-            ir_opt_code_put(pre_code, IROp.Const, c_delta, delta, -1, -1, line)
+            ir_opt_code_put(^pre_code, IROp.Const, c_delta, delta, -1, -1, line)
             if use_base >= 0 {
                 if idx_zero {
                     pre_at.push(loop_at)
-                    ir_opt_code_put(pre_code, IROp.Move, iv_slot, use_base, -1, -1, line)
+                    ir_opt_code_put(^pre_code, IROp.Move, iv_slot, use_base, -1, -1, line)
                 } else {
-                    c_stride: ir_slot(f, f.slot_type[idx], IRSlotKind.Temp, -1, 0)
-                    init_scaled: ir_slot(f, f.slot_type[scaled], IRSlotKind.Temp, -1, 0)
+                    c_stride: ir_slot(^f, f.slot_type[idx], IRSlotKind.Temp, -1, 0)
+                    init_scaled: ir_slot(^f, f.slot_type[scaled], IRSlotKind.Temp, -1, 0)
                     pre_at.push(loop_at)
-                    ir_opt_code_put(pre_code, IROp.Const, c_stride, stride, -1, -1, line)
+                    ir_opt_code_put(^pre_code, IROp.Const, c_stride, stride, -1, -1, line)
                     pre_at.push(loop_at)
-                    ir_opt_code_put(pre_code, IROp.Mul, init_scaled, idx, c_stride, IR_OVERFLOW_WRAP, line)
+                    ir_opt_code_put(^pre_code, IROp.Mul, init_scaled, idx, c_stride, IR_OVERFLOW_WRAP, line)
                     pre_at.push(loop_at)
-                    ir_opt_code_put(pre_code, IROp.Add, iv_slot, use_base, init_scaled, IR_OVERFLOW_WRAP, line)
+                    ir_opt_code_put(^pre_code, IROp.Add, iv_slot, use_base, init_scaled, IR_OVERFLOW_WRAP, line)
                 }
             } else {
                 if idx_zero {
                     pre_at.push(loop_at)
-                    ir_opt_code_put(pre_code, IROp.Const, iv_slot, 0, -1, -1, line)
+                    ir_opt_code_put(^pre_code, IROp.Const, iv_slot, 0, -1, -1, line)
                 } else {
-                    c_stride: ir_slot(f, target_ty, IRSlotKind.Temp, -1, 0)
+                    c_stride: ir_slot(^f, target_ty, IRSlotKind.Temp, -1, 0)
                     pre_at.push(loop_at)
-                    ir_opt_code_put(pre_code, IROp.Const, c_stride, stride, -1, -1, line)
+                    ir_opt_code_put(^pre_code, IROp.Const, c_stride, stride, -1, -1, line)
                     pre_at.push(loop_at)
-                    ir_opt_code_put(pre_code, IROp.Mul, iv_slot, idx, c_stride, IR_OVERFLOW_WRAP, line)
+                    ir_opt_code_put(^pre_code, IROp.Mul, iv_slot, idx, c_stride, IR_OVERFLOW_WRAP, line)
                 }
             }
 
             // Step `iv_slot += delta` right after `step_at`.
             post_at.push(step_at)
-            ir_opt_code_put(post_code, IROp.Add, iv_slot, iv_slot, c_delta, IR_OVERFLOW_WRAP, f.code_line[step_at])
+            ir_opt_code_put(^post_code, IROp.Add, iv_slot, iv_slot, c_delta, IR_OVERFLOW_WRAP, f.code_line[step_at])
 
             kill[mul_at] = true
-            if add_at >= 0 -> kill[add_at] = true
+            if add_at >= 0 { kill[add_at] = true }
             replace_slot[target_old] = iv_slot
             reduced += 1
         }
     }
 
-    if reduced == 0 -> return 0
+    if reduced == 0 { return 0 }
 
     // Rebuild `f` inserting preheader ops before `loop_at`, post-step ops after
     // `step_at`, dropping killed ops, and rewriting reads of replaced slots.
@@ -334,7 +334,7 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     loop at in 0..<count {
         if pre_rows.get(at) == .Val(list) {
             loop pi in list {
-                ir_opt_code_put(code, pre_code.op[pi], pre_code.dst[pi], pre_code.a[pi], pre_code.b[pi], pre_code.c[pi], pre_code.line[pi])
+                ir_opt_code_put(^code, pre_code.op[pi], pre_code.dst[pi], pre_code.a[pi], pre_code.b[pi], pre_code.c[pi], pre_code.line[pi])
             }
         }
         if !kill[at] {
@@ -357,19 +357,19 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                     a = replace_slot[a]
                 }
             } else if op == .Load || op == .Offset || op == .Move || op == .Copy || op == .Neg || op == .Not || op == .Sqrt || op == .Convert || op == .IntBig || op == .Return || op == .If || op == .BrIf {
-                if a >= 0 && a < slots && replace_slot[a] >= 0 -> a = replace_slot[a]
+                if a >= 0 && a < slots && replace_slot[a] >= 0 { a = replace_slot[a] }
             } else if op == .Store || op == .StreamStore {
-                if a >= 0 && a < slots && replace_slot[a] >= 0 -> a = replace_slot[a]
-                if c >= 0 && c < slots && replace_slot[c] >= 0 -> c = replace_slot[c]
-            } else if op == .Add || op == .Sub || op == .Mul || op == .Div || op == .Rem || op == .FloorDiv || op == .Mod || op == .BitAnd || op == .BitOr || op == .BitXor || op == .Shl || op == .Shr || op == .Eq || op == .Ne || op == .Lt || op == .Le || op == .Gt || op == .Ge || op == .CopyBytes || op == .Concat {
-                if a >= 0 && a < slots && replace_slot[a] >= 0 -> a = replace_slot[a]
-                if b >= 0 && b < slots && replace_slot[b] >= 0 -> b = replace_slot[b]
+                if a >= 0 && a < slots && replace_slot[a] >= 0 { a = replace_slot[a] }
+                if c >= 0 && c < slots && replace_slot[c] >= 0 { c = replace_slot[c] }
+            } else if op == .Add || op == .Sub || op == .Mul || op == .Div || op == .Rem || op == .FloorDiv || op == .Mod || op == .BitAnd || op == .BitOr || op == .BitXor || op == .Shl || op == .Shr || op == .Eq || op == .Ne || op == .Lt || op == .Le || op == .Gt || op == .Ge || op == .CopyBytes {
+                if a >= 0 && a < slots && replace_slot[a] >= 0 { a = replace_slot[a] }
+                if b >= 0 && b < slots && replace_slot[b] >= 0 { b = replace_slot[b] }
             }
-            ir_opt_code_put(code, op, dst, a, b, c, f.code_line[at])
+            ir_opt_code_put(^code, op, dst, a, b, c, f.code_line[at])
         }
         if post_rows.get(at) == .Val(list) {
             loop pi in list {
-                ir_opt_code_put(code, post_code.op[pi], post_code.dst[pi], post_code.a[pi], post_code.b[pi], post_code.c[pi], post_code.line[pi])
+                ir_opt_code_put(^code, post_code.op[pi], post_code.dst[pi], post_code.a[pi], post_code.b[pi], post_code.c[pi], post_code.line[pi])
             }
         }
     }
@@ -380,54 +380,54 @@ ir_opt_strength: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     f.b = code.b.move()
     f.c = code.c.move()
     f.code_line = code.line.move()
-    ir_opt_compact(f)
+    ir_opt_compact(^f)
     reduced
 }
 
 #Test("Strength reduction replaces base + i * 24 inside a counted loop with ptr += 24") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(m, Type.IntN{signed: true, bits: 64})
-    flag: ir_scalar_type_row(m, Type.Bool)
-    ^g: ir_function_new("stride24", "test:strength.jet.stride24", "", "strength.jet", 1)
-    base: ir_slot(g, word, IRSlotKind.Param, ir_intern_name(m, "base"), 1)
-    n: ir_slot(g, word, IRSlotKind.Param, ir_intern_name(m, "n"), 1)
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+    ^g: ir_function_new(^m, "stride24", "test:strength.jet.stride24", "", "strength.jet", 1)
+    base: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "base"), 1)
+    n: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     g.result = word
-    total: ir_slot(g, word, IRSlotKind.Local, ir_intern_name(m, "total"), 2)
-    i: ir_slot(g, word, IRSlotKind.Local, ir_intern_name(m, "i"), 2)
-    c1: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    c24: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    cond: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    scaled: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    addr: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    val: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(g, IROp.Const, total, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, i, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, c1, 1, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, c24, 24, -1, -1, 2)
-    ^_: ir_open(g, IROp.Block, 3)
-    ^_: ir_open(g, IROp.Loop, 3)
-    ^_: ir_emit(g, IROp.Ge, cond, i, n, -1, 3)
-    ^_: ir_emit(g, IROp.BrIf, -1, cond, 1, -1, 3)
-    ^_: ir_emit(g, IROp.Mul, scaled, i, c24, IR_OVERFLOW_WRAP, 4)
-    ^_: ir_emit(g, IROp.Add, addr, base, scaled, IR_OVERFLOW_WRAP, 4)
-    ^_: ir_emit(g, IROp.Load, val, addr, 0, -1, 4)
-    ^_: ir_emit(g, IROp.Add, total, total, val, IR_OVERFLOW_WRAP, 4)
-    ^_: ir_emit(g, IROp.Add, i, i, c1, IR_OVERFLOW_WRAP, 5)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 5)
-    ir_end(g, 5)
-    ir_end(g, 5)
-    ^_: ir_emit(g, IROp.Return, -1, total, -1, -1, 6)
+    total: ir_slot(^g, word, IRSlotKind.Local, ir_intern_name(^m, "total"), 2)
+    i: ir_slot(^g, word, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
+    c1: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    c24: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    cond: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    scaled: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    addr: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    val: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g, IROp.Const, total, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, i, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, c1, 1, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, c24, 24, -1, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 3)
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Ge, cond, i, n, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, cond, 1, -1, 3)
+    ^_: ir_emit(^g, IROp.Mul, scaled, i, c24, IR_OVERFLOW_WRAP, 4)
+    ^_: ir_emit(^g, IROp.Add, addr, base, scaled, IR_OVERFLOW_WRAP, 4)
+    ^_: ir_emit(^g, IROp.Load, val, addr, 0, -1, 4)
+    ^_: ir_emit(^g, IROp.Add, total, total, val, IR_OVERFLOW_WRAP, 4)
+    ^_: ir_emit(^g, IROp.Add, i, i, c1, IR_OVERFLOW_WRAP, 5)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 5)
+    ir_end(^g, 5)
+    ir_end(^g, 5)
+    ^_: ir_emit(^g, IROp.Return, -1, total, -1, -1, 6)
     m.entry = 0
-    ir_function_bind(m, g.key, 0)
+    ir_function_bind_name(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true
-    report: ir_optimize_module(m, options, compiler_threads_single())
+    report: ir_optimize_module(^m, options, compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     f: m.functions[0]
     ^muls: 0
     loop at in 0..<f.op.len() {
-        if f.op[at] == .Mul -> muls += 1
+        if f.op[at] == .Mul { muls += 1 }
     }
     assert_eq(muls, 0)
 }

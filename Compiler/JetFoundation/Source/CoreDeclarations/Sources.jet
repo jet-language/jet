@@ -11,6 +11,8 @@
 // jet_cli, not in jet_foundation, so a Core source edit rebuilds only the
 // package that embeds the sources.
 
+use textparse: core.text.parse
+
 CORE_DECLARATIONS_ENCODING_PATH: "Core/Encoding/Encoding.jet"
 
 // One name an owned wrapper may call a runtime unit through: `alias.` for a
@@ -29,14 +31,14 @@ CoreDeclUse: struct {
 }
 
 // `[A-Za-z0-9_.]` from byte `start`: the end of the run.
-core_decl_path_end: fn(bytes: [U8], start: Int) -> Int Never! {
+core_decl_path_end: fn(bytes: [U8], start: Int) -> Int {
     ^end: start
-    loop end < bytes.len() && (core_decl_word(Int{bytes[end]}) || Int{bytes[end]} == 46) -> end += 1
+    loop end < bytes.len() && (core_decl_word(Int{bytes[end]}) || Int{bytes[end]} == 46) { end += 1 }
     end
 }
 
 // Whether byte `at` of `bytes` starts `word` followed by whitespace.
-core_decl_word_then_space: fn(text: String, at: Int, word: String) -> Bool Never! {
+core_decl_word_then_space: fn(text: String, at: Int, word: String) -> Bool {
     bytes: text.bytes()
     end: at + core_decl_len(word)
     end < bytes.len() && foundation_byte_text(bytes, at, end) == word && core_decl_space(Int{bytes[end]})
@@ -46,18 +48,18 @@ core_decl_word_then_space: fn(text: String, at: Int, word: String) -> Bool Never
 // is malformed. An attribute is `#` and a dotted name, then optionally one
 // parenthesized argument list (`#Test("…")`, `#Builtin.Role(.HookPoint)`)
 // whose nested parentheses and quoted text are skipped whole.
-core_decl_attributes_end: fn(line: String) -> Int Never! {
+core_decl_attributes_end: fn(line: String) -> Int {
     bytes: line.bytes()
     ^at: core_decl_skip_space(bytes, 0)
     loop at < bytes.len() && (Int{bytes[at]}) == 35 {
-        if core_decl_name_end(bytes, at + 1) == at + 1 -> return -1
+        if core_decl_name_end(bytes, at + 1) == at + 1 { return -1 }
         ^end: core_decl_path_end(bytes, at + 1)
         if end < bytes.len() && (Int{bytes[end]}) == 40 {
             end = core_decl_arguments_end(bytes, end)
-            if end < 0 -> return -1
+            if end < 0 { return -1 }
         }
         after: core_decl_after_space(bytes, end)
-        if after < 0 -> return -1
+        if after < 0 { return -1 }
         at = after
     }
     at
@@ -72,14 +74,14 @@ core_decl_arguments_end: fn(bytes: [U8], open: Int) -[]> Int {
         code: Int{bytes[at]}
         if code == 34 {
             close: core_decl_quote_end(bytes, at)
-            if close < 0 -> return -1
+            if close < 0 { return -1 }
             at = close + 1
-            next
+            skip
         }
-        if code == 40 -> depth += 1
+        if code == 40 { depth += 1 }
         if code == 41 {
             depth -= 1
-            if depth == 0 -> return at + 1
+            if depth == 0 { return at + 1 }
         }
         at += 1
     }
@@ -87,25 +89,25 @@ core_decl_arguments_end: fn(bytes: [U8], open: Int) -[]> Int {
 }
 
 // The name of the `name: fn` declaration at byte `at` of `line`, or "".
-core_decl_fn_name_at: fn(line: String, at: Int) -> String Never! {
-    if at < 0 -> return ""
+core_decl_fn_name_at: fn(line: String, at: Int) -> String {
+    if at < 0 { return "" }
     bytes: line.bytes()
     name_end: core_decl_name_end(bytes, at)
-    if name_end == at || !core_decl_tail(line, name_end).starts_with(": fn") -> return ""
+    if name_end == at || !core_decl_tail(line, name_end).starts_with(": fn") { return "" }
     following: name_end + 4
-    if following < bytes.len() && core_decl_word(Int{bytes[following]}) -> return ""
+    if following < bytes.len() && core_decl_word(Int{bytes[following]}) { return "" }
     foundation_byte_text(bytes, at, name_end)
 }
 
 // The name a `name: fn` declaration line declares after any attributes; ""
 // when the line declares none.
-core_decl_fn_name: fn(line: String) -> String Never! {
+core_decl_fn_name: fn(line: String) -> String {
     core_decl_fn_name_at(line, core_decl_attributes_end(line))
 }
 
 // core_decl_fn_name, also reading a private `priv name: fn` line: a Core
 // module owns its private `__` members as it owns its public ones.
-core_decl_member_fn_name: fn(line: String) -> String Never! {
+core_decl_member_fn_name: fn(line: String) -> String {
     at: core_decl_attributes_end(line)
     if at >= 0 && core_decl_word_then_space(line, at, "priv") {
         return core_decl_fn_name_at(line, core_decl_skip_space(line.bytes(), at + 4))
@@ -115,17 +117,17 @@ core_decl_member_fn_name: fn(line: String) -> String Never! {
 
 // The end of `<…>` at byte `at`, `at` when no `<` is there, or -1 when it
 // is not closed.
-core_decl_generics_end: fn(bytes: [U8], at: Int) -> Int Never! {
-    if at >= bytes.len() || (Int{bytes[at]}) != 60 -> return at
+core_decl_generics_end: fn(bytes: [U8], at: Int) -> Int {
+    if at >= bytes.len() || (Int{bytes[at]}) != 60 { return at }
     ^end: at + 1
-    loop end < bytes.len() && (Int{bytes[end]}) != 62 -> end += 1
-    if end >= bytes.len() -> return -1
+    loop end < bytes.len() && (Int{bytes[end]}) != 62 { end += 1 }
+    if end >= bytes.len() { return -1 }
     end + 1
 }
 
 // Whether byte `at` is a `:` that no `=` follows.
-core_decl_declares_at: fn(bytes: [U8], at: Int) -> Bool Never! {
-    if at < 0 || at >= bytes.len() || (Int{bytes[at]}) != 58 -> return false
+core_decl_declares_at: fn(bytes: [U8], at: Int) -> Bool {
+    if at < 0 || at >= bytes.len() || (Int{bytes[at]}) != 58 { return false }
     at + 1 >= bytes.len() || Int{bytes[at + 1]} != 61
 }
 
@@ -133,16 +135,16 @@ core_decl_declares_at: fn(bytes: [U8], at: Int) -> Bool Never! {
 // or `Name<T>: Type<T>`, after any `#Attr` attributes and an optional
 // `pub` or `priv`), or "". Any other column-0 declaration counts too, which
 // only widens the owned-type existence check.
-core_decl_type_name: fn(line: String) -> String Never! {
+core_decl_type_name: fn(line: String) -> String {
     bytes: line.bytes()
-    start: if bytes.len() > 0 && (Int{bytes[0]}) == 35 -> core_decl_attributes_end(line) else -> 0
-    if start < 0 -> return ""
+    start: if bytes.len() > 0 && (Int{bytes[0]}) == 35 { core_decl_attributes_end(line) } else { 0 }
+    if start < 0 { return "" }
     word: if {
         core_decl_word_then_space(line, start, "pub") -> 3
         core_decl_word_then_space(line, start, "priv") -> 4
         else -> 0
     }
-    at: if word > 0 -> core_decl_skip_space(bytes, start + word) else -> start
+    at: if word > 0 { core_decl_skip_space(bytes, start + word) } else { start }
     name_end: core_decl_name_end(bytes, at)
     if name_end == at || !core_decl_declares_at(bytes, core_decl_generics_end(bytes, name_end)) {
         return ""
@@ -153,32 +155,31 @@ core_decl_type_name: fn(line: String) -> String Never! {
 // Whether `line` starts a top-level item: a column-0 declaration (dotted
 // names allowed, after an optional `pub` or `priv`), an `impl` or an
 // attribute.
-core_decl_top_declaration: fn(line: String) -> Bool Never! {
+core_decl_top_declaration: fn(line: String) -> Bool {
     bytes: line.bytes()
-    if bytes.len() == 0 -> return false
-    if (Int{bytes[0]}) == 35 -> return true
+    if bytes.len() == 0 { return false }
+    if (Int{bytes[0]}) == 35 { return true }
     if line.starts_with("impl") && (bytes.len() == 4 || !core_decl_word(Int{bytes[4]})) {
         return true
     }
-    ^at: 0
-    if core_decl_word_then_space(line, 0, "pub") || core_decl_word_then_space(line, 0, "priv") {
-        at = core_decl_skip_space(bytes, if line.starts_with("pub") -> 3 else -> 4)
-    }
-    if core_decl_name_end(bytes, at) == at -> return false
+    at: if core_decl_word_then_space(line, 0, "pub") || core_decl_word_then_space(line, 0, "priv") {
+        core_decl_skip_space(bytes, if line.starts_with("pub") { 3 } else { 4 })
+    } else { 0 }
+    if core_decl_name_end(bytes, at) == at { return false }
     core_decl_declares_at(bytes, core_decl_generics_end(bytes, core_decl_path_end(bytes, at)))
 }
 
 // The target of a `use NAME…` line; `text` is a comment-free, trimmed line.
-core_decl_use_line: fn(text: String) -> CoreDeclUse? Never! {
-    if !core_decl_word_then_space(text, 0, "use") -> return None
+core_decl_use_line: fn(text: String) -> CoreDeclUse? {
+    if !core_decl_word_then_space(text, 0, "use") { return None }
     core_decl_use_at(text, core_decl_skip_space(text.bytes(), 3))
 }
 
 // The target of one entry of a `use {` block, a comment-free, trimmed line.
-core_decl_use_entry: fn(text: String) -> CoreDeclUse? Never! { core_decl_use_at(text, 0) }
+core_decl_use_entry: fn(text: String) -> CoreDeclUse? { core_decl_use_at(text, 0) }
 
 // The `use` target starting at byte `start` of `text`.
-core_decl_use_at: fn(text: String, start: Int) -> CoreDeclUse? Never! {
+core_decl_use_at: fn(text: String, start: Int) -> CoreDeclUse? {
     bytes: text.bytes()
     ^at: start
     ^alias: ""
@@ -187,7 +188,7 @@ core_decl_use_at: fn(text: String, start: Int) -> CoreDeclUse? Never! {
         alias = foundation_byte_text(bytes, at, alias_end)
         at = core_decl_skip_space(bytes, alias_end + 1)
     }
-    if core_decl_name_end(bytes, at) == at -> return None
+    if core_decl_name_end(bytes, at) == at { return None }
     path_end: core_decl_path_end(bytes, at)
     if core_decl_skip_space(bytes, path_end) >= bytes.len() {
         return Val(CoreDeclUse{alias: alias, target: foundation_byte_text(bytes, at, path_end), items: None})
@@ -195,73 +196,72 @@ core_decl_use_at: fn(text: String, start: Int) -> CoreDeclUse? Never! {
     if (Int{bytes[path_end]}) != 91 || path_end - at < 2 || (Int{bytes[path_end - 1]}) != 46 {
         return None
     }
-    close: core_decl_tail(text, path_end + 1).find("]")
-    if close < 0 || core_decl_skip_space(bytes, path_end + 2 + close) < bytes.len() -> return None
+    close: textparse.find(core_decl_tail(text, path_end + 1), "]") ?? return None
+    if core_decl_skip_space(bytes, path_end + 2 + close) < bytes.len() { return None }
     Val(CoreDeclUse{alias: alias, target: foundation_byte_text(bytes, at, path_end - 1), items: Val(foundation_byte_text(bytes, path_end + 1, path_end + 1 + close))})
 }
 
 // `local` occurs in `body` after a byte that does not continue a name.
-core_decl_calls_local: fn(body: String, local: String) -> Bool Never! {
+core_decl_calls_local: fn(body: String, local: String) -> Bool {
     bytes: body.bytes()
     ^start: 0
     loop {
-        found: core_decl_tail(body, start).find(local)
-        if found < 0 -> return false
+        found: textparse.find(core_decl_tail(body, start), local) ?? return false
         at: start + found
-        if at == 0 -> return true
+        if at == 0 { return true }
         before: Int{bytes[at - 1]}
-        if !core_decl_word(before) && before != 46 -> return true
+        if !core_decl_word(before) && before != 46 { return true }
         start = at + 1
     }
 }
 
 // The locals one `use` target binds when it names a runtime unit.
-core_decl_runtime_locals: fn(entry: CoreDeclUse, units: [String]) -> [CoreDeclRuntimeLocal] Never! {
+core_decl_runtime_locals: fn(entry: CoreDeclUse, units: [String]) -> [CoreDeclRuntimeLocal] {
     ^out: [CoreDeclRuntimeLocal]{}
     if entry.items == .Val(list) {
-        if !units.contains(entry.target) -> return out
+        if !units.contains(entry.target) { return out }
         loop item in core_decl_names(list) {
-            parts: loop part in item.split(" as ") -> part.trim()
-            name: if parts.len() > 1 -> parts[1] else -> parts[0]
+            parts: [loop part in item.split(" as ") { part.trim() }]
+            name: if parts.len() > 1 { parts[1].copy() } else { parts[0].copy() }
             out.push(CoreDeclRuntimeLocal{local: "{name}(", unit: entry.target.copy()})
         }
         return out
     }
     segments: entry.target.split(".").to_list()
     if units.contains(entry.target) {
-        local: if entry.alias != "" -> "{entry.alias}." else -> "{segments[segments.len() - 1]}."
+        local: if entry.alias != "" { "{entry.alias}." } else { "{segments[segments.len() - 1]}." }
         out.push(CoreDeclRuntimeLocal{local: local, unit: entry.target.copy()})
         return out
     }
-    if segments.len() < 2 -> return out
+    if segments.len() < 2 { return out }
     unit: segments[0..<segments.len() - 1].join(".")
-    if !units.contains(unit) -> return out
-    local: if entry.alias != "" -> "{entry.alias}(" else -> "{segments[segments.len() - 1]}("
+    if !units.contains(unit) { return out }
+    local: if entry.alias != "" { "{entry.alias}(" } else { "{segments[segments.len() - 1]}(" }
     out.push(CoreDeclRuntimeLocal{local: local, unit: unit})
     out
 }
 
 // Every local a source's `use` lines bind to a runtime unit.
-core_decl_source_locals: fn(lines: [String], units: [String]) -> [CoreDeclRuntimeLocal] Never! {
+core_decl_source_locals: fn(lines: [String], units: [String]) -> [CoreDeclRuntimeLocal] {
     ^locals: [CoreDeclRuntimeLocal]{}
     ^in_block: false
     loop line in lines {
         if in_block {
             if line.trim() == "}}" {
                 in_block = false
-                next
+                skip
             }
             if core_decl_use_entry(core_decl_line(line)) == .Val(entry) {
-                loop local in core_decl_runtime_locals(entry, units) -> locals.push(local)
+                loop local in core_decl_runtime_locals(entry, units) { locals.push(local) }
             }
-            next
+            skip
         }
         if line.trim() == "use {{" {
             in_block = true
-            next
+            skip
         }
         if core_decl_use_line(core_decl_line(line)) == .Val(entry) {
-            loop local in core_decl_runtime_locals(entry, units) -> locals.push(local)
+            loop local in core_decl_runtime_locals(entry, units) { locals.push(local) }
         }
     }
     locals
@@ -269,7 +269,7 @@ core_decl_source_locals: fn(lines: [String], units: [String]) -> [CoreDeclRuntim
 
 // The runtime unit the owned wrapper `member: fn` of a source calls instead
 // of its `module_name.member` provider, or "" when it calls none.
-core_decl_wrapper_unit: fn(lines: [String], locals: [CoreDeclRuntimeLocal], module_name: String, member: String) -> String Never! {
+core_decl_wrapper_unit: fn(lines: [String], locals: [CoreDeclRuntimeLocal], module_name: String, member: String) -> String {
     ^start: -1
     loop (index, line) in lines {
         if core_decl_fn_name(line) == member {
@@ -277,39 +277,38 @@ core_decl_wrapper_unit: fn(lines: [String], locals: [CoreDeclRuntimeLocal], modu
             break
         }
     }
-    if start < 0 -> return ""
+    if start < 0 { return "" }
     ^end: start + 1
-    loop end < lines.len() && !core_decl_top_declaration(lines[end]) -> end += 1
+    loop end < lines.len() && !core_decl_top_declaration(lines[end]) { end += 1 }
     body: lines[start..<end].join("\n")
-    if body.contains("{module_name}.{member}(") -> return ""
+    if body.contains("{module_name}.{member}(") { return "" }
     loop entry in locals {
-        if core_decl_calls_local(body, entry.local) -> return entry.unit.copy()
+        if core_decl_calls_local(body, entry.local) { return entry.unit.copy() }
     }
     ""
 }
 
 // What is wrong with the EncodingFormat enum of `encoding`, or "".
-core_decl_encoding_problem: fn(encoding: String, formats: [CoreDeclarationFormat]) -> String Never! {
+core_decl_encoding_problem: fn(encoding_value: String, formats: [CoreDeclarationFormat]) -> String {
     head: "EncodingFormat: enum {{\n"
-    open: if encoding.starts_with(head) -> 0 else -> encoding.find("\n{head}")
-    if open < 0 -> return "{CORE_DECLARATIONS_ENCODING_PATH} declares no EncodingFormat enum"
-    body_start: if open == 0 -> core_decl_len(head) else -> open + 1 + core_decl_len(head)
-    close: core_decl_tail(encoding, body_start).find("\n}}")
-    if close < 0 -> return "{CORE_DECLARATIONS_ENCODING_PATH} declares no EncodingFormat enum"
+    found: if encoding_value.starts_with(head) { Val(0) } else { textparse.find(encoding_value, "\n{head}") }
+    open: found ?? return "{CORE_DECLARATIONS_ENCODING_PATH} declares no EncodingFormat enum"
+    body_start: if open == 0 { core_decl_len(head) } else { open + 1 + core_decl_len(head) }
+    close: textparse.find(core_decl_tail(encoding_value, body_start), "\n}}") ?? return "{CORE_DECLARATIONS_ENCODING_PATH} declares no EncodingFormat enum"
     // The cases are the body's first lines; a blank line ends them, and the
     // enum's own methods and impls follow it.
     ^cases: [String]{}
-    loop line in foundation_byte_text(encoding.bytes(), body_start, body_start + close).split("\n") {
+    loop line in foundation_byte_text(encoding_value.bytes(), body_start, body_start + close).split("\n") {
         trimmed: line.trim().removesuffix(",")
-        if trimmed == "" && cases.len() > 0 -> break
-        if trimmed != "" -> cases.push(trimmed)
+        if trimmed == "" && cases.len() > 0 { break }
+        if trimmed != "" { cases.push(trimmed) }
     }
-    variants: loop format in formats -> format.variant
+    variants: [loop format in formats { format.variant.copy() }]
     if cases.join(" ") != variants.join(" ") {
         return "{CORE_DECLARATIONS_ENCODING_PATH}: EncodingFormat cases ({cases.join(" ")}) differ from the format_row lines in {CORE_DECLARATIONS_CORE_PATH} ({variants.join(" ")}); edit the rows, then make the enum repeat them in order"
     }
     loop format in formats {
-        if !encoding.contains(".{format.variant} -> \"{format.label}\"") {
+        if !encoding_value.contains(".{format.variant} -> \"{format.label}\"") {
             return "{CORE_DECLARATIONS_ENCODING_PATH}: EncodingFormat.as_str does not label .{format.variant} as \"{format.label}\" like its format_row at {CORE_DECLARATIONS_CORE_PATH}:{format.line}"
         }
     }
@@ -319,21 +318,20 @@ core_decl_encoding_problem: fn(encoding: String, formats: [CoreDeclarationFormat
 // The byte offset just inside `<name>: enum {` in one Core source text (at a
 // line start after spaces or tabs and an optional `pub`), or -1 when the text
 // does not declare it (a compiler-owned family).
-core_decl_enum_body_start: fn(text: String, name: String) -> Int Never! {
+core_decl_enum_body_start: fn(text: String, name: String) -> Int {
     bytes: text.bytes()
     needle: "{name}:"
     ^start: 0
     loop {
-        found: core_decl_tail(text, start).find(needle)
-        if found < 0 -> return -1
+        found: textparse.find(core_decl_tail(text, start), needle) ?? return -1
         at: start + found
         start = at + 1
         ^back: at
-        loop back > 0 && (Int{bytes[back - 1]} == 32 || Int{bytes[back - 1]} == 9) -> back -= 1
+        loop back > 0 && (Int{bytes[back - 1]} == 32 || Int{bytes[back - 1]} == 9) { back -= 1 }
         ^line_start: back == 0 || Int{bytes[back - 1]} == 10
         if !line_start {
             ^word: at
-            loop word > 0 && core_decl_space(Int{bytes[word - 1]}) -> word -= 1
+            loop word > 0 && core_decl_space(Int{bytes[word - 1]}) { word -= 1 }
             if word < at && word >= 3 && foundation_byte_text(bytes, word - 3, word) == "pub" {
                 ^pub_start: word - 3
                 loop pub_start > 0 && (Int{bytes[pub_start - 1]} == 32 || Int{bytes[pub_start - 1]} == 9) {
@@ -342,19 +340,19 @@ core_decl_enum_body_start: fn(text: String, name: String) -> Int Never! {
                 line_start = pub_start == 0 || Int{bytes[pub_start - 1]} == 10
             }
         }
-        if !line_start -> next
+        if !line_start { skip }
         keyword: core_decl_skip_space(bytes, at + core_decl_len(needle))
-        if foundation_byte_text(bytes, keyword, if keyword + 4 <= bytes.len() -> keyword + 4 else -> bytes.len()) != "enum" {
-            next
+        if foundation_byte_text(bytes, keyword, if keyword + 4 <= bytes.len() { keyword + 4 } else { bytes.len() }) != "enum" {
+            skip
         }
         brace: core_decl_skip_space(bytes, keyword + 4)
-        if brace < bytes.len() && (Int{bytes[brace]}) == 123 -> return brace + 1
+        if brace < bytes.len() && (Int{bytes[brace]}) == 123 { return brace + 1 }
     }
 }
 
 // The variant names of the enum body at byte `open`: the upper-case names at
 // its top level; payloads, discriminants and methods are skipped.
-core_decl_enum_variants: fn(text: String, open: Int) -> [String] Never! {
+core_decl_enum_variants: fn(text: String, open: Int) -> [String] {
     bytes: text.bytes()
     ^end: open
     ^depth: 1
@@ -366,7 +364,7 @@ core_decl_enum_variants: fn(text: String, open: Int) -> [String] Never! {
         }
         end += 1
     }
-    kept: loop line in foundation_byte_text(bytes, open, end - 1).split("\n") -> if line.find(COMMENT_PREFIX) < 0 -> line else -> foundation_byte_text(line.bytes(), 0, line.find(COMMENT_PREFIX))
+    kept: [loop line in foundation_byte_text(bytes, open, end - 1).split("\n") { if textparse.find(line, COMMENT_PREFIX) == .Val(comment) { foundation_byte_text(line.bytes(), 0, comment) } else { line } }]
     body: kept.join("\n")
     code_bytes: body.bytes()
     ^variants: [String]{}
@@ -377,33 +375,33 @@ core_decl_enum_variants: fn(text: String, open: Int) -> [String] Never! {
         if code == 40 || code == 91 || code == 123 {
             nesting += 1
             index += 1
-            next
+            skip
         }
         if code == 41 || code == 93 || code == 125 {
             nesting -= 1
             index += 1
-            next
+            skip
         }
         if nesting != 0 || !(core_decl_lower(code) || core_decl_upper(code) || code == 95) {
             index += 1
-            next
+            skip
         }
         ^word_end: index + 1
         loop word_end < code_bytes.len() && core_decl_word(Int{code_bytes[word_end]}) {
             word_end += 1
         }
         word: foundation_byte_text(code_bytes, index, word_end)
-        if word == "fn" || word == "impl" -> break
-        if core_decl_upper(code) -> variants.push(word)
+        if word == "fn" || word == "impl" { break }
+        if core_decl_upper(code) { variants.push(word) }
         index = word_end
     }
     variants
 }
 
 // The text of the source at `path` among `sources`, if any.
-core_decl_source_text: fn(sources: [CoreDeclarationFile], path: String) -> String? Never! {
+core_decl_source_text: fn(sources: [CoreDeclarationFile], path: String) -> String? {
     loop file in sources {
-        if file.path == path -> return Val(file.text.copy())
+        if file.path == path { return Val(file.text.copy()) }
     }
     None
 }
@@ -414,33 +412,33 @@ core_decl_source_text: fn(sources: [CoreDeclarationFile], path: String) -> Strin
 // as `<module>.<owner>`.
 core_decl_registry_types: fn() -> NameTable CoreDeclarationError! {
     ^names: name_table_sized(2)
-    loop row in IR_RUNTIME_HANDLES -> ^_: name_intern(names, row.jet_name)
-    loop row in CORE_RECORD_FIELD_ROWS -> ^_: name_intern(names, row.owner)
-    loop row in CORE_RECORD_LITERAL_ROWS -> ^_: name_intern(names, row.owner)
-    loop row in CORE_ENUM_PAYLOAD_ROWS -> ^_: name_intern(names, row.enum_name)
+    loop row in IR_RUNTIME_HANDLES { ^_: name_intern(^names, row.jet_name) }
+    loop row in CORE_RECORD_FIELD_ROWS { ^_: name_intern(^names, row.owner) }
+    loop row in CORE_RECORD_LITERAL_ROWS { ^_: name_intern(^names, row.owner) }
+    loop row in CORE_ENUM_PAYLOAD_ROWS { ^_: name_intern(^names, row.enum_name) }
     loop row in BUILTIN_STATIC_ROWS {
-        if row.module_name != "" -> ^_: name_intern(names, "{row.module_name}.{row.owner}")
+        if row.module_name != "" { ^_: name_intern(^names, "{row.module_name}.{row.owner}") }
     }
-    constants: core_decl_syntax_constants(CORE_DECLARATIONS_SYNTAX_FILES) ?? return Err(err)
+    constants: core_decl_syntax_constants(CORE_DECLARATIONS_SYNTAX_FILES) !! return Err(err)
     loop id in 1..<name_count(constants.names) {
-        if !name_text(constants.names, Name{id: U32{id}}).starts_with("TYPE_") -> next
-        ^_: name_intern(names, constants.values[id])
+        if !name_text(constants.names, Name{id: U32{id}}).starts_with("TYPE_") { skip }
+        ^_: name_intern(^names, constants.values[id])
     }
     Ok(names)
 }
 
 // The source paths of `listing`: its `source_module` rows, then the parts
 // attached to it; empty for a module with no source rows.
-core_decl_module_paths: fn(declared: CoreDeclarations, listing: CoreDeclarationModule) -> [String] Never! {
+core_decl_module_paths: fn(declared: CoreDeclarations, listing: CoreDeclarationModule) -> [String] {
     ^paths: [String]{}
     loop row in declared.source_rows {
         if row.module_name == listing.name && !paths.contains(row.path) {
             paths.push(row.path.copy())
         }
     }
-    if paths.len() == 0 -> return paths
+    if paths.len() == 0 { return paths }
     loop part in declared.parts {
-        if part.owner == listing.name && !paths.contains(part.path) -> paths.push(part.path.copy())
+        if part.owner == listing.name && !paths.contains(part.path) { paths.push(part.path.copy()) }
     }
     paths
 }
@@ -448,19 +446,19 @@ core_decl_module_paths: fn(declared: CoreDeclarations, listing: CoreDeclarationM
 // Every type leaf of `listing`, a module with source rows, that none of its
 // sources (`paths`) declares and that is no `from(core.x)` re-export and no
 // name a compiler registry owns (`owned`).
-core_decl_undeclared_leaves: fn(sources: [CoreDeclarationFile], listing: CoreDeclarationModule, paths: [String], owned: NameTable) -> [String] Never! {
+core_decl_undeclared_leaves: fn(sources: [CoreDeclarationFile], listing: CoreDeclarationModule, paths: [String], owned: NameTable) -> [String] {
     ^problems: [String]{}
     ^declares: name_table_sized(2)
     loop path in paths {
-        text: core_decl_source_text(sources, path) ?? next
+        text: core_decl_source_text(sources, path) ?? skip
         loop line in core_decl_source_lines(text) {
             name: core_decl_type_name(line)
-            if name != "" -> ^_: name_intern(declares, name)
+            if name != "" { ^_: name_intern(^declares, name) }
         }
     }
     loop leaf in listing.types {
         if leaf.from_module != "" || name_find(declares, leaf.name) != None || name_find(owned, leaf.name) != None || name_find(owned, "{listing.name}.{leaf.name}") != None {
-            next
+            skip
         }
         problems.push("{CORE_DECLARATIONS_CORE_PATH}:{listing.line}: Core type leaf {leaf.name} of {listing.name} is declared by none of its sources ({paths.join(", ")}) and is no from() re-export, runtime handle, record, enum payload, {listing.name} static or Syntax TYPE_ constant; declare it in a source, re-export it with from(), or drop it")
     }
@@ -469,16 +467,16 @@ core_decl_undeclared_leaves: fn(sources: [CoreDeclarationFile], listing: CoreDec
 
 // Whether the attributes that open `line` name `Error`: `#Error`,
 // `#Error("…")` or a group such as `#[Equatable, Error]`.
-core_decl_marks_error: fn(line: String) -> Bool Never! {
+core_decl_marks_error: fn(line: String) -> Bool {
     if line.starts_with("#[") {
         loop name in line.removeprefix("#[").partition("]").head.split(",") {
-            if name.trim() == MARKER_ERROR -> return true
+            if name.trim() == MARKER_ERROR { return true }
         }
         return false
     }
     attribute: "#{MARKER_ERROR}"
     loop word in line.split(" ") {
-        if word == attribute || word.starts_with("{attribute}(") -> return true
+        if word == attribute || word.starts_with("{attribute}(") { return true }
     }
     false
 }
@@ -486,42 +484,52 @@ core_decl_marks_error: fn(line: String) -> Bool Never! {
 // The names `listing` exports, as a member or a defining type leaf, that one
 // of its sources (`paths`) declares with the `#Error` attribute, on the
 // declaration's line or on the attribute lines just above it.
-core_decl_error_leaves: fn(sources: [CoreDeclarationFile], listing: CoreDeclarationModule, paths: [String]) -> [String] Never! {
+core_decl_error_leaves: fn(sources: [CoreDeclarationFile], listing: CoreDeclarationModule, paths: [String]) -> [String] {
     ^marked: [String]{}
     loop path in paths {
-        text: core_decl_source_text(sources, path) ?? next
+        text: core_decl_source_text(sources, path) ?? skip
         ^pending: false
         loop line in core_decl_source_lines(text) {
             attributed: line.starts_with("#")
-            if attributed && core_decl_marks_error(line) -> pending = true
+            if attributed && core_decl_marks_error(line) { pending = true }
             name: core_decl_type_name(line)
             named: name != ""
-            if named && pending -> marked.push(name)
-            if !attributed || named -> pending = false
+            if named && pending { marked.push(name) }
+            if !attributed || named { pending = false }
         }
     }
-    ^leaves: loop member in listing.members if marked.contains(member) -> member
+    ^leaves: [loop member in listing.members if marked.contains(member) { member.copy() }]
     loop leaf in listing.types {
         if leaf.from_module == "" && marked.contains(leaf.name) && !leaves.contains(leaf.name) {
-            leaves.push(leaf.name)
+            leaves.push(leaf.name.copy())
         }
     }
     leaves
 }
 
+// The module a column-0 `priv(toolchain) name: module` line declares, or "".
+core_decl_toolchain_module: fn(line: String) -> String {
+    prefix: "priv(toolchain) "
+    if !line.starts_with(prefix) { return "" }
+    rest: line.removeprefix(prefix).trim_start()
+    parts: rest.partition(":")
+    if parts.tail.trim().partition(COMMENT_PREFIX).head.trim() != "module" { return "" }
+    parts.head.trim().copy()
+}
+
 // Every problem with the sources `declared` names, in check order.
-core_declarations_source_problems: fn(declared: CoreDeclarations, sources: [CoreDeclarationFile]) -> [String] Never! {
+core_declarations_source_problems: fn(declared: CoreDeclarations, sources: [CoreDeclarationFile]) -> [String] {
     ^problems: [String]{}
     loop file in sources {
         if !file.path.starts_with("Core/") {
             problems.push("Core source row {file.path} is outside Core/")
         }
     }
-    owned: core_decl_registry_types() ?? return [String]{"{CORE_DECLARATIONS_CORE_PATH}: {err.message}"}
+    owned: core_decl_registry_types() !! return [String]{"{CORE_DECLARATIONS_CORE_PATH}: {err.message}"}
     ^marked: [String]{}
     loop listing in declared.modules {
         paths: core_decl_module_paths(declared, listing)
-        if paths.len() == 0 -> next
+        if paths.len() == 0 { skip }
         loop problem in core_decl_undeclared_leaves(sources, listing, paths, owned) {
             problems.push(problem)
         }
@@ -537,21 +545,43 @@ core_declarations_source_problems: fn(declared: CoreDeclarations, sources: [Core
             problems.push("{CORE_DECLARATIONS_CORE_PATH}: error_types lists {name}, which is no Core type leaf a source of its module declares #Error; drop it or mark its declaration #Error")
         }
     }
+    // toolchain_only lists exactly the modules a Core source declares
+    // `priv(toolchain) name: module`, each named under its declaring module.
+    ^toolchain: [String]{}
+    loop listing in declared.modules {
+        loop path in core_decl_module_paths(declared, listing) {
+            text: core_decl_source_text(sources, path) ?? skip
+            loop line in core_decl_source_lines(text) {
+                name: core_decl_toolchain_module(line)
+                if name == "" { skip }
+                child: "{listing.name}.{name}"
+                toolchain.push(child.copy())
+                if !declared.toolchain_only.contains(child) {
+                    problems.push("{CORE_DECLARATIONS_CORE_PATH}:{listing.line}: {path} declares `priv(toolchain) {name}: module` but toolchain_only does not list {child}; add it to toolchain_only")
+                }
+            }
+        }
+    }
+    loop name in declared.toolchain_only {
+        if !toolchain.contains(name) {
+            problems.push("{CORE_DECLARATIONS_CORE_PATH}: toolchain_only lists {name}, which no Core source declares `priv(toolchain)`; drop it or declare the module `priv(toolchain)`")
+        }
+    }
     loop row in declared.source_rows {
         found: core_decl_source_text(sources, row.path)
         if found == None {
             problems.push("{CORE_DECLARATIONS_CORE_PATH}:{row.line}: Core source module path {row.path} is not a Core source row")
-            next
+            skip
         }
         text: found
         lines: core_decl_source_lines(text)
-        functions: loop line in lines if core_decl_member_fn_name(line) != "" -> core_decl_member_fn_name(line)
+        functions: [loop line in lines if core_decl_member_fn_name(line) != "" { core_decl_member_fn_name(line) }]
         loop member in row.members {
             if !functions.contains(member) {
                 problems.push("{CORE_DECLARATIONS_CORE_PATH}:{row.line}: Core source module does not define owned member `{row.module_name}.{member}` target `{member}` in {row.path}")
             }
         }
-        types: loop line in lines if core_decl_type_name(line) != "" -> core_decl_type_name(line)
+        types: [loop line in lines if core_decl_type_name(line) != "" { core_decl_type_name(line) }]
         loop leaf in row.owned_types {
             if !types.contains(leaf) {
                 problems.push("{CORE_DECLARATIONS_CORE_PATH}:{row.line}: Core source module does not declare owned type `{row.module_name}.{leaf}` in {row.path}")
@@ -559,11 +589,11 @@ core_declarations_source_problems: fn(declared: CoreDeclarations, sources: [Core
         }
         // A Core.rows enum leaf of this module that the source defines lists
         // the variants the source declares.
-        owner: core_declarations_module(declared.modules, row.module_name) ?? next
+        owner: core_declarations_module(declared.modules, row.module_name) ?? skip
         loop leaf in owner.types {
-            if leaf.generic_arity > 0 || leaf.variants.len() == 0 -> next
+            if leaf.generic_arity > 0 || leaf.variants.len() == 0 { skip }
             open: core_decl_enum_body_start(text, leaf.name)
-            if open < 0 -> next
+            if open < 0 { skip }
             listed: core_decl_enum_variants(text, open).join("|")
             variants: leaf.variants.join("|")
             if listed != variants {
@@ -571,11 +601,12 @@ core_declarations_source_problems: fn(declared: CoreDeclarations, sources: [Core
             }
         }
     }
+    loop problem in core_decl_runtime_privacy_problems(declared, sources) { problems.push(problem) }
     if declared.formats.len() > 0 {
         if core_decl_source_text(sources, CORE_DECLARATIONS_ENCODING_PATH) == {
             .Val(encoding) -> {
                 problem: core_decl_encoding_problem(encoding, declared.formats)
-                if problem != "" -> problems.push(problem)
+                if problem != "" { problems.push(problem) }
             }
             None -> problems.push("{CORE_DECLARATIONS_ENCODING_PATH} is not a Core source row")
         }
@@ -583,11 +614,40 @@ core_declarations_source_problems: fn(declared: CoreDeclarations, sources: [Core
     problems
 }
 
+// The declaration that keeps a Core area's runtime units inside Core: the
+// area's own source declares its `runtime` namespace `priv(package)`, so an
+// import from outside Core meets the ordinary private-module rule.
+CORE_DECLARATIONS_RUNTIME_PRIVACY: "priv(package) runtime: module"
+
+// Each Core area that holds runtime units and whose own source does not
+// declare CORE_DECLARATIONS_RUNTIME_PRIVACY at top level.
+core_decl_runtime_privacy_problems: fn(declared: CoreDeclarations, sources: [CoreDeclarationFile]) -> [String] {
+    ^problems: [String]{}
+    ^areas: [String]{}
+    loop unit in declared.runtime {
+        segments: unit.module_name.split(".").to_list()
+        if segments.len() < 3 { skip }
+        area: "core.{segments[1]}"
+        if areas.contains(area) { skip }
+        areas.push(area.copy())
+        ^declares: false
+        loop row in declared.source_rows {
+            if row.module_name != area || row.owner != "" { skip }
+            text: core_decl_source_text(sources, row.path) ?? skip
+            if core_decl_source_lines(text).contains(CORE_DECLARATIONS_RUNTIME_PRIVACY) { declares = true }
+        }
+        if !declares {
+            problems.push("Core area `{area}` holds runtime units, so its source must declare `{CORE_DECLARATIONS_RUNTIME_PRIVACY}`")
+        }
+    }
+    problems
+}
+
 // The Core.rows line of the first `source_module` row of `module_name` that
 // owns `member`, or 0.
-core_decl_first_owner: fn(rows: [CoreDeclarationSource], module_name: String, member: String) -> Int Never! {
+core_decl_first_owner: fn(rows: [CoreDeclarationSource], module_name: String, member: String) -> Int {
     loop row in rows {
-        if row.module_name == module_name && row.members.contains(member) -> return row.line
+        if row.module_name == module_name && row.members.contains(member) { return row.line }
     }
     0
 }
@@ -595,16 +655,16 @@ core_decl_first_owner: fn(rows: [CoreDeclarationSource], module_name: String, me
 // The files `text` names with an `embed_bytes` or `embed_file` call outside
 // comments, each once in source order, as written (relative to the file's
 // own directory).
-core_decl_embedded_names: fn(text: String) -> [String] Never! {
+core_decl_embedded_names: fn(text: String) -> [String] {
     ^names: [String]{}
     loop line in text.split("\n") {
-        if line.trim_start().starts_with(COMMENT_PREFIX) -> next
+        if line.trim_start().starts_with(COMMENT_PREFIX) { skip }
         loop call in ([String]{"embed_bytes(\"", "embed_file(\""}) {
             ^rest: line.copy()
             loop rest.contains(call) {
                 after: rest.partition(call).tail
                 name: after.partition("\"").head
-                if name != "" && !names.contains(name) -> names.push(name)
+                if name != "" && !names.contains(name) { names.push(name) }
                 rest = after
             }
         }
@@ -614,23 +674,23 @@ core_decl_embedded_names: fn(text: String) -> [String] Never! {
 
 // The repository directory of the Core file at `path` (`Core/UI` for
 // `Core/UI/Xkb.jet`).
-core_decl_directory: fn(path: String) -> String Never! {
+core_decl_directory: fn(path: String) -> String {
     parts: path.split("/").to_list()
-    if parts.len() <= 1 -> return ""
+    if parts.len() <= 1 { return "" }
     parts[0..<parts.len() - 1].join("/")
 }
 
 // Every Core asset: each file a source embeds, as a repository path beside
 // that source, once, in row order. A row file another source embeds is
 // already built in as text, so it is not an asset.
-core_declarations_assets: fn(sources: [CoreDeclarationFile]) -> [String] Never! {
-    row_paths: loop file in sources -> file.path
+core_declarations_assets: fn(sources: [CoreDeclarationFile]) -> [String] {
+    row_paths: [loop file in sources { file.path.copy() }]
     ^assets: [String]{}
     loop file in sources {
         directory: core_decl_directory(file.path)
         loop name in core_decl_embedded_names(file.text) {
             asset: "{directory}/{name}"
-            if row_paths.contains(asset) || assets.contains(asset) -> next
+            if row_paths.contains(asset) || assets.contains(asset) { skip }
             assets.push(asset)
         }
     }

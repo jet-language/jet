@@ -28,7 +28,7 @@ STORE_SEAL_SEQUENCE: Shared{ProcessSequence{next: 0}}
 StoreVerification: struct {
     state: Shared<StoreVerificationState>,
 
-    new: fn() -[Env]> StoreVerification Never! {
+    new: fn() -[Env, State]> StoreVerification {
         StoreVerification{
             state: Shared{StoreVerificationState{
                 seal_memo_armed: false,
@@ -71,7 +71,7 @@ SealRootKind: enum {
     File,
     Symlink,
 
-    as_str: fn(self) -> String Never! {
+    as_str: fn(self) -> String {
         if self == {
             .Directory -> "directory"
             .File -> "file"
@@ -79,7 +79,7 @@ SealRootKind: enum {
         }
     }
 
-    parse: fn(value: String) -> SealRootKind? Never! {
+    parse: fn(value: String) -> SealRootKind? {
         if value == {
             "directory" -> Val(SealRootKind.Directory)
             "file" -> Val(SealRootKind.File)
@@ -96,7 +96,7 @@ SealRecord: struct {
     tuple_digest: String,
 }
 
-store_seal_census_note: fn(verification: StoreVerification, path: String) Never! {
+store_seal_census_note: fn(verification: StoreVerification, path: String) {
     state: verification.state
     ^permit: state.guard_edit()
     if !permit.value.seal_census_enabled {
@@ -107,63 +107,63 @@ store_seal_census_note: fn(verification: StoreVerification, path: String) Never!
 
 // Render the census when enabled: total checks, distinct objects, and the
 // most re-walked objects. `None` unless `JETPACK_SEAL_CENSUS` is set.
-store_seal_census_report: fn(verification: StoreVerification) -> String? Never! {
+store_seal_census_report: fn(verification: StoreVerification) -> String? {
     state: verification.state
     permit: state.guard_read()
-    if !permit.value.seal_census_enabled -> return None
-    counts: permit.value.seal_census
+    if !permit.value.seal_census_enabled { return None }
+    counts: permit.value.seal_census.copy()
     ^total: 0
-    loop count in counts.values() -> total += count
+    loop count in counts.values() { total += count }
     ^rows: [{path: String, count: Int}]{}
-    loop path in store_sorted_keys_int(counts) -> rows.push({path: path, count: counts[path]})
+    loop path in store_sorted_keys_int(counts) { rows.push({path: path, count: counts[path]}) }
     rows.sort_by(fn(left: {path: String, count: Int}, right: {path: String, count: Int}) { right.count <=> left.count })
     ^out: "seal census: {total} checks across {counts.len()} objects\n"
     ^shown: 0
     loop row in rows {
-        if shown == 15 -> break
+        if shown == 15 { break }
         out = "{out}  {store_seal_pad_left("{row.count}", 6)}  {row.path}\n"
         shown += 1
     }
     Val(out)
 }
 
-store_sorted_keys_int: fn(map: [String:Int]) -> [String] Never! {
+store_sorted_keys_int: fn(map: [String:Int]) -> [String] {
     ^keys: map.keys().to_list()
     keys.sort()
     keys
 }
 
-store_seal_pad_left: fn(text: String, width: Int) -> String Never! {
+store_seal_pad_left: fn(text: String, width: Int) -> String {
     ^out: text
-    loop out.len() < width -> out = " {out}"
+    loop out.len() < width { out = " {out}" }
     out
 }
 
 // One owner keeps the armed view until command exit; library owners begin
 // strictly disarmed.
-store_arm_command_memo: fn(verification: StoreVerification) Never! {
+store_arm_command_memo: fn(verification: StoreVerification) {
     state: verification.state
     ^permit: state.guard_edit()
     permit.value.seal_memo_armed = true
 }
 
-store_seal_memo_get: fn(verification: StoreVerification, path: String) -> String? Never! {
+store_seal_memo_get: fn(verification: StoreVerification, path: String) -> String? {
     state: verification.state
     permit: state.guard_read()
-    if !permit.value.seal_memo_armed -> return None
+    if !permit.value.seal_memo_armed { return None }
     permit.value.seal_memo.get(path)
 }
 
-store_seal_memo_put: fn(verification: StoreVerification, path: String, digest: String) Never! {
+store_seal_memo_put: fn(verification: StoreVerification, path: String, digest: String) {
     state: verification.state
     ^permit: state.guard_edit()
     if !permit.value.seal_memo_armed {
         return
     }
-    permit.value.seal_memo[path] = digest
+    permit.value.seal_memo[path] = digest.copy()
 }
 
-store_seal_memo_forget: fn(verification: StoreVerification, path: String) Never! {
+store_seal_memo_forget: fn(verification: StoreVerification, path: String) {
     state: verification.state
     ^permit: state.guard_edit()
     if !permit.value.seal_memo_armed {
@@ -182,11 +182,11 @@ store_check_seal: fn(verification: StoreVerification, path: String, hangar: Stri
     }
     digest: store_object_digest_for_path(path, hangar) ?? return Ok(None)
     seal_path: files.join(files.join(hangar, STORE_SEALS_DIR), digest)
-    record: store_seal_read_record(seal_path) ?? return Ok(None)
-    if record.digest != digest -> return Ok(None)
+    record: (store_seal_read_record(seal_path) !! None) ?? return Ok(None)
+    if record.digest != digest { return Ok(None) }
     root_kind: store_seal_root_kind(path) ?? return Ok(None)
-    if record.root_kind != root_kind -> return Ok(None)
-    table: pkg_seal_tuple_table(path) ?? return Ok(None)
+    if record.root_kind != root_kind { return Ok(None) }
+    table: pkg_seal_tuple_table(path) !! return Ok(None)
     if table.node_count == record.tuple_count && table.digest == record.tuple_digest {
         store_seal_memo_put(verification, path, record.digest)
         return Ok(Val(record.digest))
@@ -202,28 +202,28 @@ store_write_seal: fn(verification: StoreVerification, path: String, hangar: Stri
         return Err(StoreError.InvalidInput("cannot seal a non-canonical Hangar object"))
     }
     root_kind: store_seal_root_kind(path) ?? return Err(StoreError.InvalidData("cannot seal an unsupported Hangar object root"))
-    table: pkg_seal_tuple_table(path)
+    table: pkg_seal_tuple_table(path)!
     record: "{STORE_SEAL_MAGIC}\nschema={STORE_SEAL_SCHEMA}\ndigest={digest}\nroot-kind={root_kind.as_str()}\ntuples={table.node_count}:{table.digest}\n"
     seals: files.join(hangar, STORE_SEALS_DIR)
-    store_seal_ensure_real_directory(seals, "Hangar seal directory")
+    store_seal_ensure_real_directory(seals, "Hangar seal directory")!
     target: files.join(seals, digest)
     sequence: process_sequence_take(STORE_SEAL_SEQUENCE)
     temporary: files.join(seals, ".{digest}-{process.current_pid()}-{sequence}{STORE_SEAL_PARTIAL_SUFFIX}")
-    store_seal_publish(temporary, target, record.bytes()) ?? {
+    store_seal_publish(temporary, target, record.bytes()) !! {
         files.remove(temporary).drop("the seal partial may never have been created")
         return Err(err)
     }
-    store_sync_store_directory(seals)
+    store_sync_store_directory(seals)!
     // The caller just full-hashed this object under the Hangar lock; the
     // fresh seal is the strongest verdict a command can hold.
     store_seal_memo_put(verification, path, digest)
 }
 
 store_seal_publish: fn(temporary: String, target: String, bytes: [U8]) StoreError! {
-    ^file: files.create(temporary, if_exists: .Refuse)
-    file.write_bytes(bytes)
-    file.fsync()
-    files.rename(temporary, target)
+    ^file: files.create_new(temporary)!
+    file.write_bytes(bytes)!
+    file.fsync()!
+    files.rename(temporary, target)!
 }
 
 // Remove a seal when its canonical object is rolled back or quarantined.
@@ -239,10 +239,10 @@ store_remove_seal: fn(verification: StoreVerification, path: String, hangar: Str
             if metadata.is_symlink || !metadata.is_file {
                 return Err(StoreError.InvalidData("Hangar seal is not a regular file: {seal}"))
             }
-            files.remove(seal)
+            files.remove(seal)!
         }
         .Err(error) -> {
-            if !StoreError.IO(error).is_not_found() -> return Err(StoreError.IO(error))
+            if !StoreError.IO(error.copy()).is_not_found() { return Err(StoreError.IO(error)) }
         }
     }
 }
@@ -253,7 +253,7 @@ store_recover_seals: fn(hangar: String) -> Int StoreError! {
     metadata: if files.stat(seals) == {
         .Ok(metadata) -> metadata
         .Err(error) -> {
-            if StoreError.IO(error).is_not_found() -> return Ok(0)
+            if StoreError.IO(error.copy()).is_not_found() { return Ok(0) }
             return Err(StoreError.IO(error))
         }
     }
@@ -261,13 +261,13 @@ store_recover_seals: fn(hangar: String) -> Int StoreError! {
         return Err(StoreError.InvalidData("Hangar seal directory is not a real directory; repair the path before recovery"))
     }
     ^swept: 0
-    loop entry in files.list_dir(seals) {
-        if !entry.name.starts_with(".") || !entry.name.ends_with(STORE_SEAL_PARTIAL_SUFFIX) -> next
-        node: files.stat(entry.path)
+    loop entry in files.list_dir(seals)! {
+        if !entry.name.starts_with(".") || !entry.name.ends_with(STORE_SEAL_PARTIAL_SUFFIX) { skip }
+        node: files.stat(entry.path)!
         if node.is_symlink || !node.is_file {
             return Err(StoreError.InvalidData("Hangar seal partial is not a regular file: {entry.path}"))
         }
-        files.remove(entry.path)
+        files.remove(entry.path)!
         swept += 1
     }
     Ok(swept)
@@ -276,14 +276,14 @@ store_recover_seals: fn(hangar: String) -> Int StoreError! {
 // Identify only `hangar/objects/<digest>`, including callers that use a
 // symlinked path to the Hangar root. The object itself is never
 // canonicalized because a symlink root is a valid admitted object shape.
-store_object_digest_for_path: fn(path: String, hangar: String) -> String? Never! {
-    objects: files.canonicalize(files.join(hangar, STORE_OBJECTS_DIR)) ?? return None
+store_object_digest_for_path: fn(path: String, hangar: String) -> String? {
+    objects: files.canonicalize(files.join(hangar, STORE_OBJECTS_DIR)) !! return None
     parent_path: files.dirname(path)
-    if parent_path == "" -> return None
-    parent: files.canonicalize(parent_path) ?? return None
-    if parent != objects -> return None
+    if parent_path == "" { return None }
+    parent: files.canonicalize(parent_path) !! return None
+    if parent != objects { return None }
     name: files.basename(path)
-    if !store_seal_valid_digest(name) -> return None
+    if !store_seal_valid_digest(name) { return None }
     Val(name)
 }
 
@@ -291,47 +291,48 @@ store_seal_read_record: fn(path: String) -> SealRecord? StoreError! {
     metadata: if files.stat(path) == {
         .Ok(metadata) -> metadata
         .Err(error) -> {
-            if StoreError.IO(error).is_not_found() -> return Ok(None)
+            if StoreError.IO(error.copy()).is_not_found() { return Ok(None) }
             return Err(StoreError.IO(error))
         }
     }
     if metadata.is_symlink || !metadata.is_file || metadata.size > STORE_MAX_SEAL_BYTES {
         return Ok(None)
     }
-    bytes: files.read_bytes(path)
-    if bytes.len() > STORE_MAX_SEAL_BYTES -> return Ok(None)
-    text: String.from_bytes(bytes) ?? ""
+    bytes: files.read_bytes(path)!
+    if bytes.len() > STORE_MAX_SEAL_BYTES { return Ok(None) }
+    // A seal that is not UTF-8 is malformed, the same as one that does not parse.
+    text: String.from_bytes(bytes) !! return Ok(None)
     Ok(store_seal_parse_record(text))
 }
 
-store_seal_parse_record: fn(text: String) -> SealRecord? Never! {
+store_seal_parse_record: fn(text: String) -> SealRecord? {
     lines: store_text_lines(text)
-    if lines.len() != 5 || lines[0] != STORE_SEAL_MAGIC || lines[1] != "schema=1" -> return None
+    if lines.len() != 5 || lines[0] != STORE_SEAL_MAGIC || lines[1] != "schema=1" { return None }
     if !lines[2].starts_with("digest=") || !lines[3].starts_with("root-kind=") || !lines[4].starts_with("tuples=") {
         return None
     }
     digest: lines[2].removeprefix("digest=")
-    if !store_seal_valid_digest(digest) -> return None
+    if !store_seal_valid_digest(digest) { return None }
     root_kind: SealRootKind.parse(lines[3].removeprefix("root-kind=")) ?? return None
     tuples: lines[4].removeprefix("tuples=")
     pair: tuples.split_once(":") ?? return None
-    if !store_seal_all_digits(pair.before) -> return None
-    tuple_count: Int.parse(pair.before) ?? return None
-    if !store_seal_valid_digest(pair.after) -> return None
+    if !store_seal_all_digits(pair.before) { return None }
+    tuple_count: Int.parse(pair.before) !! return None
+    if !store_seal_valid_digest(pair.after) { return None }
     Val(SealRecord{digest: digest, root_kind: root_kind, tuple_count: tuple_count, tuple_digest: pair.after})
 }
 
-store_seal_all_digits: fn(text: String) -> Bool Never! {
-    if text == "" -> return false
+store_seal_all_digits: fn(text: String) -> Bool {
+    if text == "" { return false }
     loop byte in text.bytes() {
         code: Int{byte}
-        if code < 48 || code > 57 -> return false
+        if code < 48 || code > 57 { return false }
     }
     true
 }
 
-store_seal_root_kind: fn(path: String) -> SealRootKind? Never! {
-    metadata: files.stat(path) ?? return None
+store_seal_root_kind: fn(path: String) -> SealRootKind? {
+    metadata: files.stat(path) !! return None
     if {
         metadata.is_symlink -> Val(SealRootKind.Symlink)
         metadata.is_dir -> Val(SealRootKind.Directory)
@@ -340,8 +341,8 @@ store_seal_root_kind: fn(path: String) -> SealRootKind? Never! {
     }
 }
 
-store_seal_valid_digest: fn(value: String) -> Bool Never! {
-    if !value.starts_with("sha256-") -> return false
+store_seal_valid_digest: fn(value: String) -> Bool {
+    if !value.starts_with("sha256-") { return false }
     store_is_lower_hex(value.removeprefix("sha256-"), 64)
 }
 
@@ -353,9 +354,9 @@ store_seal_ensure_real_directory: fn(path: String, label: String) StoreError! {
             }
         }
         .Err(error) -> {
-            if !StoreError.IO(error).is_not_found() -> return Err(StoreError.IO(error))
-            files.create_dir_all(path)
-            created: files.stat(path)
+            if !StoreError.IO(error.copy()).is_not_found() { return Err(StoreError.IO(error)) }
+            files.create_dir_all(path)!
+            created: files.stat(path)!
             if created.is_symlink || !created.is_dir {
                 return Err(StoreError.InvalidData("{label} is not a real directory; repair the path before writing"))
             }
@@ -365,7 +366,7 @@ store_seal_ensure_real_directory: fn(path: String, label: String) StoreError! {
 
 // Test seam for the memo lifetime: a fresh run starts disarmed, which this
 // models by disarming and clearing the memo.
-store_disarm_command_memo: fn(verification: StoreVerification) Never! {
+store_disarm_command_memo: fn(verification: StoreVerification) {
     state: verification.state
     ^permit: state.guard_edit()
     permit.value.seal_memo_armed = false

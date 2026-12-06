@@ -1,0 +1,59 @@
+// I9 parity test: pure `#Effect` provider traits discharged via `#Context`
+// produce byte-identical results in `#run` comptime and at runtime (O0/O1/O2).
+#Effect(access: .Reads, action: "reads the clock")
+WallClock: trait {
+    now_ms: fn(self) -> Int
+}
+
+#Effect(access: .Adds, action: "records audit entries")
+AuditLog: trait {
+    record: fn(^self, entry: String)
+}
+
+FixedClock: struct {
+    at_ms: Int,
+
+    impl WallClock {
+        now_ms: fn(self) -> Int { self.at_ms }
+    }
+}
+
+AuditBuffer: struct {
+    entries: [String],
+
+    impl AuditLog {
+        record: fn(^self, entry: String) {
+            self.entries.push(entry.copy())
+        }
+    }
+}
+
+stamp: fn(label: String) -[WallClock, AuditLog]> String {
+    ts: WallClock.now_ms()
+    msg: "{label}@{ts}"
+    AuditLog.record(msg)
+    msg
+}
+
+compute_pure: fn() -[]> String {
+    ^audit: AuditBuffer{entries: [String]{}}
+    ^first: ""
+    ^nested: ""
+    ^restored: 0
+    #Context(WallClock: FixedClock{at_ms: 1000}, AuditLog: ^audit) {
+        first = stamp("a")
+        #Context(WallClock: FixedClock{at_ms: 2500}) {
+            nested = stamp("b")
+        }
+        restored = WallClock.now_ms()
+    }
+    "{first}|{nested}|{restored}|{audit.entries.join(",")}"
+}
+
+COMPTIME_VALUE: #run compute_pure()
+
+run: fn() -[IO]> {
+    runtime_value: compute_pure()
+    assert_eq(COMPTIME_VALUE, runtime_value)
+    print("parity={COMPTIME_VALUE}")
+}

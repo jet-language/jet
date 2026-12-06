@@ -1,16 +1,37 @@
-use service: core.service
+use {
+    service: core.service
+    tasks: core.tasks
+}
 
-worker: fn() {}
+Gate: struct {
+    entered: tasks.Semaphore,
+    release: tasks.Semaphore,
+    out: Sender<String>,
+}
+
+worker: fn(gate: ^Gate, message: String) {
+    gate.entered.release()
+    _: gate.release.acquire()
+    gate.out.send(message.copy()) !! {}
+}
 
 run: fn() {
+    entered: tasks.Semaphore.new(0)
+    release: tasks.Semaphore.new(0)
+    { sender: tx, receiver: rx }: channel<String>()
     ^tree: service.tree("pinned-rollback")
-    endpoint: tree.mailbox_worker("api", worker, capacity: 1) ?? panic("worker")
-    tree.start() ?? panic("start")
-    tree.send(endpoint, "queued") ?? panic("send")
-    tree.drain_worker(endpoint) ?? panic("drain")
-    generation: tree.handoff_generation() ?? panic("handoff")
+    endpoint: tree.stateful_worker("api", worker, state: Gate{entered: entered.copy(), release: release.copy(), out: tx}, capacity: 1) !! panic("worker")
+    tree.start() !! panic("start")
+    tree.send(endpoint, "hold") !! panic("hold")
+    _: entered.acquire()
+    tree.send(endpoint, "queued") !! panic("send")
+    tree.drain_worker(endpoint) !! panic("drain")
+    generation: tree.handoff_generation() !! panic("handoff")
     print("handoff:{generation}")
-    print("rolled:{tree.rollback_generation() ?? panic("rollback")}")
-    print("message:{tree.receive(endpoint) ?? panic("receive")}")
-    tree.stop() ?? panic("stop")
+    print("rolled:{tree.rollback_generation() !! panic("rollback")}")
+    release.release()
+    release.release()
+    _: rx.receive() !! panic("hold receive")
+    print("message:{rx.receive() !! panic("receive")}")
+    tree.stop() !! panic("stop")
 }

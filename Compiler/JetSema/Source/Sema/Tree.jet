@@ -10,7 +10,6 @@ use jet_foundation.[
     Call,
     CopyFact,
     DerivationRecord,
-    Expr,
     Field,
     FrameSchedule,
     KernelProof,
@@ -44,7 +43,6 @@ use jet_foundation.[
     TForInMethod,
     TForeignProvenance,
     TFuncKind,
-    TGCPromotion,
     TGenericParam,
     TIndexKind,
     TIntegerWidth,
@@ -54,15 +52,18 @@ use jet_foundation.[
     TMethodRef,
     TNumericOp,
     TOptionProbe,
+    LocalObligationPoint,
     TOriginProjection,
     TPanicLoc,
     TPatternBindingFact,
     TPatternPosition,
     TStaticOwner,
     TTextPatternPart,
+    TDeferSpec,
     TTransactionSnapshot,
     TTryConvert,
     TTypedGoal,
+    TCatchAllFact,
     TIndexProof,
     TUnaryOp,
     TUnitRoundingMode,
@@ -77,6 +78,9 @@ use jet_foundation.[
     ViewProvenanceMap,
     WebBucket,
     WebPartitionMarker,
+    Interner,
+    InternerDelta,
+    types_syntax,
 ]
 
 TStrPart: enum {
@@ -94,8 +98,8 @@ TCallArg: struct {
     mut_borrow: Bool,
     fn_coerce: TFnCoerce?,
     widen_to_vec: Bool,
-    widen_to_union: Type?,
-    box_as_trait: Type?,
+    widen_to_union: TypeID,
+    box_as_trait: TypeID,
     label: String?,
     spread: Bool,
 }
@@ -132,7 +136,7 @@ TPatternShape: enum {
 
 // TPatternShape, the checked patterns, picks from Pattern, the parsed ones;
 // the checked `Text` and `Binary` are the parsed `StrMatch` and `BinMatch`.
-TPATTERN_SHAPE_COUNT: #run effect_vocabulary_view_count("Sema/Tree.jet", embed_file("Tree.jet"), "TPatternShape", "AST/Patterns.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Patterns.jet"), "Pattern", [String]{"Text", "Binary"})
+TPATTERN_SHAPE_COUNT: #run effect_vocabulary_view_count("Sema/Tree.jet", embed_file("Tree.jet"), "TPatternShape", "AST/Nodes.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Nodes.jet"), "ASTPatternKind", [String]{"Text", "Binary"})!
 
 // S31: `inner` is a nested payload pattern (`.Val(.Rect(w, h))`).
 
@@ -164,7 +168,7 @@ TPatternBinding: enum {
 // field and the rest, so a new slot kind is a PatSlot case first. While the
 // compiler builds, TPATTERN_BINDING_COUNT stops the build naming any case
 // PatSlot lacks.
-TPATTERN_BINDING_COUNT: #run effect_vocabulary_view_count("Sema/Tree.jet", embed_file("Tree.jet"), "TPatternBinding", "AST/Patterns.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Patterns.jet"), "PatSlot", [String]{})
+TPATTERN_BINDING_COUNT: #run effect_vocabulary_view_count("Sema/Tree.jet", embed_file("Tree.jet"), "TPatternBinding", "AST/Patterns.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Patterns.jet"), "PatSlot", [String]{})!
 
 TPatternField: enum {
     Bind(field: String, local: String, span: Span),
@@ -176,7 +180,7 @@ TPatternField: enum {
 // a checked `.Case{field: pat, …}` entry is its parsed entry. While the
 // compiler builds, TPATTERN_FIELD_COUNT stops the build naming any case
 // StructPatField lacks.
-TPATTERN_FIELD_COUNT: #run effect_vocabulary_view_count("Sema/Tree.jet", embed_file("Tree.jet"), "TPatternField", "AST/Patterns.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Patterns.jet"), "StructPatField", [String]{})
+TPATTERN_FIELD_COUNT: #run effect_vocabulary_view_count("Sema/Tree.jet", embed_file("Tree.jet"), "TPatternField", "AST/Patterns.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Patterns.jet"), "StructPatField", [String]{})!
 
 TMapPatternEntry: struct {
     key: TExpr,
@@ -186,7 +190,7 @@ TMapPatternEntry: struct {
 }
 
 // Logical key identity ignores source spelling and resolved constant aliases.
-tree_pattern_key_identity: fn(key: TExpr, context: SemaCheckContext) -> String? Never! {
+tree_pattern_key_identity: fn(key: TExpr, context: SemaCheckContext) -> String? {
     if key.kind == {
         .IntLit(value, _) -> Val("int:{value}")
         .StrLit(value) -> Val("text:{value}")
@@ -198,7 +202,7 @@ tree_pattern_key_identity: fn(key: TExpr, context: SemaCheckContext) -> String? 
             .IntLit(_, _) | .FloatLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> None
         }
         .EnumLit(owner, variant, _) -> Val("enum:{owner}:{variant}")
-        .Unary(op, value) -> if op == TUnaryOp.Neg && value.kind == .IntLit(number, _) -> Val("int:{-number}") else -> None
+        .Unary(op, value) -> if op == TUnaryOp.Neg && value.kind == .IntLit(number, _) { Val("int:{-number}") } else { None }
         .CtLit(value) -> if value == {
             .Int(number) -> Val("int:{number}")
             .BigInt(number) -> Val("int:{number}")
@@ -223,7 +227,7 @@ TIfCond: enum {
     IfLet(pattern: TPattern, subj: TExpr),
 }
 
-// A checked `task.group g(limit: n, stack: bytes)`'s arguments.
+// A checked `g: #Task(.Group, limit: n, stack: bytes)`'s arguments.
 TTaskGroupArgs: struct {
     limit: TExpr?,
     stack: TExpr?,
@@ -243,7 +247,7 @@ TContract: struct {
 TStmt: enum {
     Contract(contract: TContract),
     ContractScope(pre: [TContract], body: [TStmt], post: [TContract], result: TContractResult, span: Span),
-    Let(local: TLocal, let_ty: TLetTy, init: TExpr, gc_promotion: TGCPromotion?, gc_transferred: Bool, span: Span),
+    Let(local: TLocal, let_ty: TLetTy, init: TExpr, span: Span),
     RefutableBind(pattern: TPattern, init: TExpr, fallback: [TStmt], span: Span),
     TupleDestructure(temp: TLocal, init: TExpr, move_fields: Bool, binds: [TDestructureBinding], span: Span),
     StructDestructure(temp: TLocal, init: TExpr, move_fields: Bool, binds: [TDestructureBinding], span: Span),
@@ -272,7 +276,6 @@ TStmt: enum {
     MixedSwitch(subject: TExpr, class: TBranchClass, arms: [TMixedArm], else_body: [TStmt]?, span: Span),
     Unsafe(gate: TUnsafeGate, body: [TStmt]),
     UnsafeBlock(gate: TUnsafeGate, body: [TStmt], span: Span),
-    SentryPolicy(enabled: Bool, body: [TStmt], span: Span),
     Impure(body: [TStmt], span: Span),
     Reactive(executable: TLambda, span: Span),
     Region(body: [TStmt], span: Span),
@@ -280,10 +283,9 @@ TStmt: enum {
     ContextBlock(guards: [TContextGuard], body: [TStmt], span: Span),
     Live(body: [TStmt], span: Span),
     Shield(body: [TStmt], span: Span),
-    Defer(body: [TStmt], span: Span),
+    Defer(spec: TDeferSpec, body: [TStmt], span: Span),
     ScopeMember(kind: TScopeMemberKind, body: [TStmt], span: Span),
-    Transact(handle: TLocal?, snapshots: [TTransactionSnapshot], stm: TLocal?, body: [TStmt], span: Span),
-    GCEdit(root: String, slot: String, edges: [String], replace_all: Bool, index_temp: TExpr?, statement: TStmt, span: Span),
+    Transact(snapshots: [TTransactionSnapshot], stm: TLocal?, body: [TStmt], span: Span),
 }
 
 // An `#On(.Deep)` body: emitted only in a function the compile's
@@ -306,6 +308,11 @@ TContextGuard: struct {
     field: String,
     value: TExpr,
     key: String{""},
+    effect_trait: String{""},
+    effect_token: String{""},
+    borrowed: Bool{false},
+    concrete_type: TypeID{TypeID{id: U32{0}}},
+    handler_methods: [String]{[String]{}},
 }
 
 TUnitRounding: struct {
@@ -319,11 +326,11 @@ TExprKind: enum {
     Local(local: TLocal),
     InlineBlock(body: [TStmt]),
     CtLit(value: TComptimeValue),
-    Call(callee: DeclID, type_args: [Type], args: [TCallArg]),
-    IndirectCall(callee: TExpr, type_args: [Type], args: [TCallArg], signature: Type),
-    MethodCall(receiver: TExpr, method: TMethodRef, type_args: [Type], args: [TCallArg]),
+    Call(callee: DeclID, type_args: [TypeID], args: [TCallArg]),
+    IndirectCall(callee: TExpr, type_args: [TypeID], args: [TCallArg], signature: TypeID),
+    MethodCall(receiver: TExpr, method: TMethodRef, type_args: [TypeID], args: [TCallArg]),
     DistinctCtor(argument: TExpr),
-    TraitBox(value: TExpr, target: Type),
+    TraitBox(value: TExpr, target: TypeID),
     UnitConvert(argument: TExpr, scale: String, offset: String, rounding: TUnitRounding?, fallible: Bool, relative_uncertainty: Float?, file: String, line: Int),
     MathBuiltin(type_name: String, function: String, args: [TExpr]),
     PreciseBuiltin(type_name: String, function: String, args: [TExpr]),
@@ -341,7 +348,7 @@ TExprKind: enum {
     Slice(base: TExpr, start: TExpr, end: TExpr, range: TExpr?, location: TPanicLoc),
     Range(start: TExpr, end: TExpr, exclusive: Bool),
     Tuple(values: [TExpr]),
-    List(values: [TExpr], trait_coercion: Type?),
+    List(values: [TExpr], trait_coercion: TypeID),
     Map(entries: [TMapEntry]),
     Try(value: TExpr, conversion: TTryConvert, failure: TFailureCarrier),
     TryWithContext(inner: TExpr, note: TExpr?, convert: TTryConvert, file: String, line: Int, function: String),
@@ -349,7 +356,7 @@ TExprKind: enum {
     Borrow(place: TExpr, access: AccessConvention),
     RawAddressOf(place: TPlace),
     Deref(value: TExpr),
-    PtrFromAddr(address: TExpr, element: Type),
+    PtrFromAddr(address: TExpr, element: TypeID),
     LayoutLiteral(value: TExpr),
     LayoutCompare(op: BinOp, lhs: TExpr, rhs: TExpr),
     SharedGuardValue(guard: TExpr),
@@ -365,7 +372,7 @@ TExprKind: enum {
     Clone(value: TExpr, fact: CopyFact),
     ExplicitCopy(value: TExpr),
     MaterializeView(value: TExpr),
-    StaticCall(owner: TStaticOwner, owner_type: Type?, method: TMethodRef, type_args: [Type], args: [TCallArg]),
+    StaticCall(owner: TStaticOwner, owner_type: TypeID, method: TMethodRef, type_args: [TypeID], args: [TCallArg]),
     BuiltinMethod(receiver: TExpr, operation: TBuiltinOp, args: [TExpr]),
     IfExpr(cond: TIfCond, then_body: [TStmt], then_value: TExpr, else_body: [TStmt], else_value: TExpr),
     RawOf(value: TExpr),
@@ -399,7 +406,7 @@ TExprKind: enum {
 // row of a node already flattened, not a kind of its own. While the compiler
 // builds, TEXPR_KIND_COUNT stops the build naming any other case NodeKind
 // lacks.
-TEXPR_KIND_COUNT: #run effect_vocabulary_view_count("Sema/Tree.jet", embed_file("Tree.jet"), "TExprKind", "Facts/Body.jet", embed_file("toolchain:Compiler/JetFoundation/Source/Facts/Body.jet"), "NodeKind", [String]{"Flat"})
+TEXPR_KIND_COUNT: #run effect_vocabulary_view_count("Sema/Tree.jet", embed_file("Tree.jet"), "TExprKind", "Facts/Body.jet", embed_file("toolchain:Compiler/JetFoundation/Source/Facts/Body.jet"), "NodeKind", [String]{"Flat"})!
 
 // #4318: `fact` is the sema decision behind the copy; IR keeps it on Copy.
 // A node the checker built as row `index` of its arena (sema_node): the
@@ -411,7 +418,7 @@ TEXPR_KIND_COUNT: #run effect_vocabulary_view_count("Sema/Tree.jet", embed_file(
 // one in its context (sema_check_record_expr_id). A node built without one is
 // AST_NODE_GENERATED and takes a fresh id when it is flattened.
 TExpr: struct {
-    ty: Type,
+    ty: TypeID,
     kind: TExprKind,
     span: Span,
     id: Int{-1},
@@ -421,10 +428,10 @@ TExpr: struct {
 // Gives `value` a type other than the one its checked source node has (a
 // coercion or wrapper retyping a checked node): the node leaves its source
 // id and takes a function-local one of its own when it is flattened.
-tree_expr_retype: fn(value: ^TExpr, ty: Type) Never! {
+tree_expr_retype: fn(type_table: Interner, type_delta: [InternerDelta], value: ^TExpr, ty: TypeID) {
     value.ty = ty
     value.id = AST_NODE_GENERATED
-    value.type_id = type_id_well_known(ty)
+    value.type_id = type_id_well_known(types_syntax(type_table, type_delta, ty))
 }
 
 TStructFieldValue: struct {
@@ -466,21 +473,21 @@ TOrFallback: enum {
 // fallback into a value, so a new fallback is an OrFallback case first. While
 // the compiler builds, TOR_FALLBACK_COUNT stops the build naming any case
 // OrFallback lacks.
-TOR_FALLBACK_COUNT: #run effect_vocabulary_view_count("Sema/Tree.jet", embed_file("Tree.jet"), "TOrFallback", "AST/Patterns.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Patterns.jet"), "OrFallback", [String]{})
+TOR_FALLBACK_COUNT: #run effect_vocabulary_view_count("Sema/Tree.jet", embed_file("Tree.jet"), "TOrFallback", "AST/Patterns.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Patterns.jet"), "OrFallback", [String]{})!
 
 THostCall: enum {
     Method(receiver: TExpr, method: String, args: [TExpr]),
-    CellGuardProject(receiver: TExpr, paths: [[String]], result_type: Type, editable: Bool, edit_paths_disjoint: Bool),
     OptionProbe(inner: TExpr, kind: TOptionProbe),
     TupleIndex(base: TExpr, index: Int),
     SwitchSubjectValue,
     YieldSend(value: TExpr),
-    NumericBounds(ty: Type, member: String),
+    NumericBounds(ty: TypeID, member: String),
     ComptimeInput(builtin: String, path: TExpr, pin: String?),
     MemoStats(function: DeclID, bound: String),
     ContextRead(field: String),
     ContextGet(key: String, default: TExpr, equatable: Bool),
     DebugTrace(write: TExpr),
+    EffectCall(effect_key: String, effect_token: String, trait_name: String, default_provider: String, method: TMethodRef, type_args: [TypeID], args: [TCallArg]),
 }
 
 // A Tier-1 comptime input (`embed_file`, `embed_bytes`, `find`): its
@@ -507,9 +514,6 @@ THostCall: enum {
 
 TCoreClosureKind: enum {
     Spawn(group: TExpr?, site: Int, label: String?, executable: TLambda),
-    Guard(executable: TLambda),
-    OnCommit(handle_name: String, executable: TLambda),
-    OnRollback(handle_name: String, executable: TLambda),
     UIClickSlot(executable: TLambda),
     UIDropSlot(executable: TLambda),
     ReactiveDerived(executable: TLambda),
@@ -521,7 +525,6 @@ TCoreClosureKind: enum {
 
 TFnValueKind: enum {
     NamedFn(function: DeclID?, lambda: TLambda?),
-    Policy(fn_type: Type, policy_args: [TCallArg], policy_conventions: [AccessConvention], wrapper: DeclID?, captures: [TCapture], callee: TExpr),
     Call(callee: TExpr, args: [TCallArg]),
     Send(value: TExpr),
 }
@@ -558,8 +561,8 @@ TLambda: struct {
     host_param_conventions: [AccessConvention]?,
     source_params: [String],
     source_param_symbols: [SymbolID],
-    param_types: [Type],
-    ret: Type?,
+    param_types: [TypeID],
+    ret: TypeID,
     is_move: Bool,
     boxed: Bool,
     rc: Bool,
@@ -599,9 +602,7 @@ TFunc: struct {
     foreign: TForeignProvenance?,
     params: [TParameter],
     web_param_reconstructions: [TWebParamReconstruction],
-    ret: Type?,
-    gc_return: Bool,
-    gc_scope: Bool,
+    ret: TypeID,
     return_view_provenance: ViewProvenanceMap?,
     generic_params: [TGenericParam],
     is_main: Bool,
@@ -625,6 +626,7 @@ TFunc: struct {
     kind: TFuncKind,
     origin_facts: [TOriginProjection]{[TOriginProjection]{}},
     typed_goals: [TTypedGoal]{[TTypedGoal]{}},
+    catch_alls: [TCatchAllFact]{[TCatchAllFact]{}},
     // The fixed-list indexes sema proved in range, and the checked `#Pre`
     // clauses; only the solver reads them (FnBody).
     index_proofs: [TIndexProof]{[TIndexProof]{}},
@@ -633,13 +635,15 @@ TFunc: struct {
     effect_scope: String{""},
     // Its scoped `#FX(…)` blocks' frames (FnBody.effect_scope_regions).
     effect_scope_regions: [BodyEffectScopeRegion]{[BodyEffectScopeRegion]{}},
+    local_obligations: [LocalObligationPoint]{[LocalObligationPoint]{}},
+    local_obligations_truncated: Bool{false},
 }
 
 TParameter: struct {
     local: TLocal,
     name: String,
     span: Span,
-    ty: Type,
+    ty: TypeID,
     convention: AccessConvention,
     public_label: String,
     zone: ParamZone,
@@ -652,17 +656,17 @@ TPlace: enum {
     Expr(value: TExpr),
 }
 
-tree_each_pattern_child: fn(pattern: TPattern, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_pattern_child: fn(pattern: TPattern, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     tree_each_pattern_shape_child(pattern.shape, visit)
 }
 
-tree_each_pattern_shape_child: fn(shape: TPatternShape, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_pattern_shape_child: fn(shape: TPatternShape, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if shape == {
         .Variant(_, slots, _, _) | .List(slots, _, _) -> {
             loop slot in slots { tree_each_pattern_slot_child(slot, visit) }
         }
         .Present(_, _, inner, _) | .Ok(_, _, inner, _) | .Err(_, _, inner, _) -> {
-            if inner == .Val(nested) -> tree_each_pattern_shape_child(nested.shape, visit)
+            if inner == .Val(nested) { tree_each_pattern_shape_child(nested.shape, visit) }
         }
         .Map(entries, _, _) -> {
             loop entry in entries {
@@ -686,7 +690,7 @@ tree_each_pattern_shape_child: fn(shape: TPatternShape, visit: fn(TExpr) -[Mem.A
     }
 }
 
-tree_each_pattern_slot_child: fn(slot: TPatternBinding, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_pattern_slot_child: fn(slot: TPatternBinding, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if slot == {
         .Value(value) -> { visit(value) }
         .Nested(inner) -> tree_each_pattern_shape_child(inner.shape, visit)
@@ -694,7 +698,7 @@ tree_each_pattern_slot_child: fn(slot: TPatternBinding, visit: fn(TExpr) -[Mem.A
     }
 }
 
-tree_each_if_cond_child: fn(condition: TIfCond, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_if_cond_child: fn(condition: TIfCond, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if condition == {
         .Plain(value) -> { visit(value) }
         .And(left, right) -> {
@@ -708,7 +712,7 @@ tree_each_if_cond_child: fn(condition: TIfCond, visit: fn(TExpr) -[Mem.Alloc, Me
     }
 }
 
-tree_each_lambda_child: fn(lambda: TLambda, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_lambda_child: fn(lambda: TLambda, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if lambda.executable == {
         .Expr(value) -> { visit(value) }
         .Block(body) -> {
@@ -717,11 +721,11 @@ tree_each_lambda_child: fn(lambda: TLambda, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc
     }
 }
 
-tree_each_stmt_list_child: fn(statements: [TStmt], visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_stmt_list_child: fn(statements: [TStmt], visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     loop statement in statements { tree_each_stmt_child(statement, visit) }
 }
 
-tree_each_match_arm_child: fn(arms: [TMatchArm], visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_match_arm_child: fn(arms: [TMatchArm], visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     loop arm in arms {
         tree_each_pattern_child(arm.pattern, visit)
         tree_each_stmt_list_child(arm.body, visit)
@@ -732,7 +736,7 @@ tree_each_match_arm_child: fn(arms: [TMatchArm], visit: fn(TExpr) -[Mem.Alloc, M
 // exactly one `if`, the shape sema gives every N-arm decision table) is
 // followed by direct recursion over read parameters, one frame per arm:
 // each link is read in place, never copied.
-tree_each_else_child: fn(else_body: [TStmt]?, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_else_child: fn(else_body: [TStmt]?, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if else_body == .Val(statements) {
         loop statement in statements {
             if statement == .If(condition, then_body, nested_else, _, _) {
@@ -744,7 +748,7 @@ tree_each_else_child: fn(else_body: [TStmt]?, visit: fn(TExpr) -[Mem.Alloc, Mem.
     }
 }
 
-tree_each_stmt_child: fn(statement: TStmt, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_stmt_child: fn(statement: TStmt, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if statement == {
         .Contract(contract) -> {
             visit(contract.condition)
@@ -762,7 +766,7 @@ tree_each_stmt_child: fn(statement: TStmt, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc,
             }
             ^_: result
         }
-        .Let(_, _, init, _, _, _) -> { visit(init) }
+        .Let(_, _, init, _) -> { visit(init) }
         .RefutableBind(pattern, init, fallback, _) -> {
             tree_each_pattern_child(pattern, visit)
             visit(init)
@@ -779,12 +783,12 @@ tree_each_stmt_child: fn(statement: TStmt, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc,
             visit(value)
         }
         .Return(value, _) -> {
-            if value == Val(nested) -> visit(nested)
+            if value == Val(nested) { visit(nested) }
         }
         .ExprStmt(value, _) -> { visit(value) }
         .TaskGroup(_, args, body, _) -> {
-            if args.limit == Val(nested) -> visit(nested)
-            if args.stack == Val(nested) -> visit(nested)
+            if args.limit == Val(nested) { visit(nested) }
+            if args.stack == Val(nested) { visit(nested) }
             tree_each_stmt_list_child(body, visit)
         }
         .DeferClose(close, _, _) -> { visit(close) }
@@ -801,20 +805,20 @@ tree_each_stmt_child: fn(statement: TStmt, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc,
         .CountedLoop(_, init, condition, step, _, body, _) -> {
             tree_each_stmt_child(init, visit)
             visit(condition)
-            if step == Val(nested) -> tree_each_stmt_child(nested, visit)
+            if step == Val(nested) { tree_each_stmt_child(nested, visit) }
             tree_each_stmt_list_child(body, visit)
         }
         .ForRange(_, _, start, end, step, _, body, _, _) -> {
             visit(start)
             visit(end)
-            if step == Val(nested) -> visit(nested)
+            if step == Val(nested) { visit(nested) }
             tree_each_stmt_list_child(body, visit)
         }
         .Range(_, _, source, start, end, step, _, _, body, _) -> {
-            if source == Val(nested_source) -> visit(nested_source)
+            if source == Val(nested_source) { visit(nested_source) }
             visit(start)
             visit(end)
-            if step == Val(nested_step) -> visit(nested_step)
+            if step == Val(nested_step) { visit(nested_step) }
             tree_each_stmt_list_child(body, visit)
         }
         .BreakValue(_, value, _) -> { visit(value) }
@@ -825,7 +829,7 @@ tree_each_stmt_child: fn(statement: TStmt, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc,
         .EnumMatch(scrutinee, arms, else_body, _, _) -> {
             visit(scrutinee)
             tree_each_match_arm_child(arms, visit)
-            if else_body == Val(nested) -> tree_each_stmt_list_child(nested, visit)
+            if else_body == Val(nested) { tree_each_stmt_list_child(nested, visit) }
         }
         .RangeSwitch(subject, arms, else_body, _) -> {
             visit(subject)
@@ -835,10 +839,10 @@ tree_each_stmt_child: fn(statement: TStmt, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc,
         .ForIn(_, _, _, source, collection, step, _, _, _, _, body, _) -> {
             visit(source)
             visit(collection)
-            if step == Val(nested) -> visit(nested)
+            if step == Val(nested) { visit(nested) }
             tree_each_stmt_list_child(body, visit)
         }
-        .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) -> {
+        .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(_, body, _) -> {
             tree_each_stmt_list_child(body, visit)
         }
         .MixedSwitch(subject, _, arms, else_body, _) -> {
@@ -847,16 +851,16 @@ tree_each_stmt_child: fn(statement: TStmt, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc,
                 visit(arm.condition)
                 tree_each_stmt_list_child(arm.body, visit)
             }
-            if else_body == Val(nested) -> tree_each_stmt_list_child(nested, visit)
+            if else_body == Val(nested) { tree_each_stmt_list_child(nested, visit) }
         }
         .Unsafe(_, body) -> tree_each_stmt_list_child(body, visit)
-        .UnsafeBlock(_, body, _) | .SentryPolicy(_, body, _) -> {
+        .UnsafeBlock(_, body, _) -> {
             tree_each_stmt_list_child(body, visit)
         }
         .Reactive(executable, _) -> { tree_each_lambda_child(executable, visit) }
         .Layout(_, _, body, _) -> { tree_each_stmt_list_child(body, visit) }
         .ContextBlock(guards, body, _) -> {
-            loop guard in guards -> visit(guard.value)
+            loop guard in guards { visit(guard.value) }
             tree_each_stmt_list_child(body, visit)
         }
         .ScopeMember(kind, body, _) -> {
@@ -866,27 +870,23 @@ tree_each_stmt_child: fn(statement: TStmt, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc,
             }
             tree_each_stmt_list_child(body, visit)
         }
-        .Transact(_, _, _, body, _) -> { tree_each_stmt_list_child(body, visit) }
-        .GCEdit(_, _, _, _, index_temp, edited, _) -> {
-            if index_temp == Val(nested) -> visit(nested)
-            tree_each_stmt_child(edited, visit)
-        }
+        .Transact(_, _, body, _) -> { tree_each_stmt_list_child(body, visit) }
         .Break(_, _) | .Continue(_, _) -> {}
     }
 }
 
-tree_each_place_child: fn(place: TPlace, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_place_child: fn(place: TPlace, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if place == {
         .Expr(value) -> { visit(value) }
         .Local(_) -> {}
     }
 }
 
-tree_each_require_child: fn(requirement: TRequireKind, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_require_child: fn(requirement: TRequireKind, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if requirement == {
         .Require(condition, message) -> {
             visit(condition)
-            if message == Val(message_value) -> visit(message_value)
+            if message == Val(message_value) { visit(message_value) }
         }
         .RequireEq(left, right, _) -> {
             visit(left)
@@ -896,18 +896,18 @@ tree_each_require_child: fn(requirement: TRequireKind, visit: fn(TExpr) -[Mem.Al
     }
 }
 
-tree_each_or_fallback_child: fn(fallback: TOrFallback, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_or_fallback_child: fn(fallback: TOrFallback, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if fallback == {
         .Value(value) -> { visit(value) }
         .Return(value) -> {
-            if value == Val(nested) -> visit(nested)
+            if value == Val(nested) { visit(nested) }
         }
         .Panic(message, _) -> visit(message)
         .Break | .Continue | .BreakLabel(_) | .ContinueLabel(_) -> {}
     }
 }
 
-tree_each_list_spread_child: fn(parts: [TListSpreadPart], visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_list_spread_child: fn(parts: [TListSpreadPart], visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     loop part in parts {
         if part == {
             .Element(value) | .Spread(value) -> visit(value)
@@ -915,40 +915,38 @@ tree_each_list_spread_child: fn(parts: [TListSpreadPart], visit: fn(TExpr) -[Mem
     }
 }
 
-tree_each_host_call_child: fn(call: THostCall, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_host_call_child: fn(call: THostCall, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if call == {
         .Method(receiver, _, args) -> {
             visit(receiver)
-            loop value in args -> visit(value)
+            loop value in args { visit(value) }
         }
-        .CellGuardProject(receiver, _, _, _, _) -> { visit(receiver) }
         .OptionProbe(inner, _) -> { visit(inner) }
         .TupleIndex(base, _) -> { visit(base) }
         .YieldSend(value) -> { visit(value) }
         .ComptimeInput(_, path, _) -> { visit(path) }
         .DebugTrace(write) -> { visit(write) }
         .ContextGet(_, default, _) -> visit(default)
+        .EffectCall(_, _, _, _, _, _, args) -> {
+            loop arg in args { visit(arg.value) }
+        }
         .SwitchSubjectValue | .NumericBounds(_, _) | .MemoStats(_, _) | .ContextRead(_) -> {}
     }
 }
 
-tree_each_core_closure_child: fn(kind: TCoreClosureKind, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_core_closure_child: fn(kind: TCoreClosureKind, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if kind == {
         .Spawn(group, _, _, executable) -> {
-            if group == Val(group_value) -> visit(group_value)
+            if group == Val(group_value) { visit(group_value) }
             tree_each_lambda_child(executable, visit)
         }
-        .Guard(executable) -> tree_each_lambda_child(executable, visit)
         .ReactiveDerived(executable) | .ReactiveEffect(executable) | .UIReactiveRender(executable) | .UIClickSlot(executable) | .UIDropSlot(executable) -> {
-            tree_each_lambda_child(executable, visit)
-        }
-        .OnCommit(_, executable) | .OnRollback(_, executable) -> {
             tree_each_lambda_child(executable, visit)
         }
     }
 }
 
-tree_each_expr_child: fn(expression: TExpr, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_expr_child: fn(expression: TExpr, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if expression.kind == {
         .StrLit(parts) -> {
             loop part in parts {
@@ -960,23 +958,23 @@ tree_each_expr_child: fn(expression: TExpr, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc
         }
         .InlineBlock(body) -> { tree_each_stmt_list_child(body, visit) }
         .Call(_, _, args) -> {
-            loop argument in args -> visit(argument.value)
+            loop argument in args { visit(argument.value) }
         }
         .IndirectCall(callee, _, args, _) -> {
             visit(callee)
-            loop argument in args -> visit(argument.value)
+            loop argument in args { visit(argument.value) }
         }
         .MethodCall(receiver, _, _, args) -> {
             visit(receiver)
-            loop argument in args -> visit(argument.value)
+            loop argument in args { visit(argument.value) }
         }
         .DistinctCtor(argument) | .TraitBox(argument, _) -> { visit(argument) }
         .UnitConvert(argument, _, _, rounding, _, _, _, _) -> {
             visit(argument)
-            if rounding == Val(rounding_value) -> visit(rounding_value.digits)
+            if rounding == Val(rounding_value) { visit(rounding_value.digits) }
         }
         .MathBuiltin(_, _, args) | .PreciseBuiltin(_, _, args) -> {
-            loop value in args -> visit(value)
+            loop value in args { visit(value) }
         }
         .Print(value) | .Drop(value) | .Close(value) | .Move(value) -> { visit(value) }
         .RequireStop(kind, _, _) -> { tree_each_require_child(kind, visit) }
@@ -985,11 +983,11 @@ tree_each_expr_child: fn(expression: TExpr, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc
             visit(rhs)
         }
         .CompareChain(operands, _, _) -> {
-            loop value in operands -> visit(value)
+            loop value in operands { visit(value) }
         }
         .Unary(_, operand) -> { visit(operand) }
         .StructLit(fields) -> {
-            loop field in fields -> visit(field.value)
+            loop field in fields { visit(field.value) }
         }
         .Field(receiver, _) -> { visit(receiver) }
         .Index(base, index, _, _, _, _) -> {
@@ -1000,14 +998,14 @@ tree_each_expr_child: fn(expression: TExpr, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc
             visit(base)
             visit(start)
             visit(end)
-            if range == Val(range_value) -> visit(range_value)
+            if range == Val(range_value) { visit(range_value) }
         }
         .Range(start, end, _) -> {
             visit(start)
             visit(end)
         }
         .Tuple(values) | .List(values, _) -> {
-            loop value in values -> visit(value)
+            loop value in values { visit(value) }
         }
         .Map(entries) | .MapLit(entries) -> {
             loop entry in entries {
@@ -1018,10 +1016,10 @@ tree_each_expr_child: fn(expression: TExpr, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc
         .EnumLit(_, _, payload) -> {
             if payload == {
                 .Positional(args) -> {
-                    loop argument in args -> visit(argument.value)
+                    loop argument in args { visit(argument.value) }
                 }
                 .Named(fields) -> {
-                    loop field in fields -> visit(field.value.value)
+                    loop field in fields { visit(field.value.value) }
                 }
                 .Unit -> {}
             }
@@ -1030,7 +1028,7 @@ tree_each_expr_child: fn(expression: TExpr, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc
         .Try(value, _, _) -> { visit(value) }
         .TryWithContext(inner, note, _, _, _, _) -> {
             visit(inner)
-            if note == Val(note_value) -> visit(note_value)
+            if note == Val(note_value) { visit(note_value) }
         }
         .Lambda(value) -> { tree_each_lambda_child(value, visit) }
         .Borrow(place, _) -> { visit(place) }
@@ -1050,13 +1048,13 @@ tree_each_expr_child: fn(expression: TExpr, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc
         }
         .HostCall(call) -> { tree_each_host_call_child(call, visit) }
         .JSONLit(_, argument, _) -> {
-            if argument == Val(argument_value) -> visit(argument_value)
+            if argument == Val(argument_value) { visit(argument_value) }
         }
         .AllocNew(_, args) -> {
-            loop argument in args -> visit(argument.value)
+            loop argument in args { visit(argument.value) }
         }
         .ListLit(values) -> {
-            loop value in values -> visit(value)
+            loop value in values { visit(value) }
         }
         .ListSpread(parts) -> { tree_each_list_spread_child(parts, visit) }
         .PoolSlot(pool, id, _, _, _, _) -> {
@@ -1065,11 +1063,11 @@ tree_each_expr_child: fn(expression: TExpr, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc
         }
         .Clone(value, _) | .ExplicitCopy(value) | .MaterializeView(value) -> { visit(value) }
         .StaticCall(_, _, _, _, args) -> {
-            loop argument in args -> visit(argument.value)
+            loop argument in args { visit(argument.value) }
         }
         .BuiltinMethod(receiver, _, args) -> {
             visit(receiver)
-            loop value in args -> visit(value)
+            loop value in args { visit(value) }
         }
         .IfExpr(cond, then_body, then_value, else_body, else_value) -> {
             tree_each_if_cond_child(cond, visit)
@@ -1093,7 +1091,7 @@ tree_each_expr_child: fn(expression: TExpr, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc
         }
         .ClosureMethod(receiver, _, args) -> {
             visit(receiver)
-            loop value in args -> visit(value)
+            loop value in args { visit(value) }
         }
         .NumericMethod(receiver, _) -> { visit(receiver) }
         .NumericBinaryMethod(receiver, _, argument) -> {
@@ -1106,7 +1104,7 @@ tree_each_expr_child: fn(expression: TExpr, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc
         }
         .HandleMethod(receiver, _, args) -> {
             visit(receiver)
-            loop value in args -> visit(value)
+            loop value in args { visit(value) }
         }
         .CoreClosureCall(kind) -> tree_each_core_closure_child(kind, visit)
         .TaskGroupAll(tasks) | .TaskGroupRace(tasks) | .TaskGroupAny(tasks) -> { visit(tasks) }
@@ -1117,25 +1115,21 @@ tree_each_expr_child: fn(expression: TExpr, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc
         .SelectAfter(builder, duration, value) -> {
             visit(builder)
             visit(duration)
-            if value == Val(nested) -> visit(nested)
+            if value == Val(nested) { visit(nested) }
         }
         .FnValue(kind) -> tree_each_fn_value_child(kind, visit)
         .IntLit(_, _) | .Local(_) | .CtLit(_) | .Flat(_) -> {}
     }
 }
 
-tree_each_fn_value_child: fn(kind: TFnValueKind, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+tree_each_fn_value_child: fn(kind: TFnValueKind, visit: fn(TExpr) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if kind == {
         .NamedFn(_, lambda) -> {
-            if lambda == Val(lambda_value) -> tree_each_lambda_child(lambda_value, visit)
-        }
-        .Policy(_, policy_args, _, _, _, callee) -> {
-            loop argument in policy_args -> visit(argument.value)
-            visit(callee)
+            if lambda == Val(lambda_value) { tree_each_lambda_child(lambda_value, visit) }
         }
         .Call(callee, args) -> {
             visit(callee)
-            loop argument in args -> visit(argument.value)
+            loop argument in args { visit(argument.value) }
         }
         .Send(value) -> visit(value)
     }

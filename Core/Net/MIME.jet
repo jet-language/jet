@@ -5,6 +5,7 @@
 // table is the same one CoreLib uses for static HTTP files; unknown
 // extensions are absent, never `application/octet-stream`.
 use {
+    core.prelude.[Transient]
     mime_syntax: __core_net_syntax_mime
 }
 
@@ -12,10 +13,17 @@ use {
 MIMEError: enum {
     Syntax,
 
-    impl Describe {
-        public: fn(self) -> String Never! { "Invalid media type." }
+    impl Display {
+        display: fn(self) -> String { "Invalid media type." }
+    }
 
-        detail: fn(self) -> String Never! { "invalid MIME syntax" }
+    impl Debug {
+        debug: fn(self) -> String { "invalid MIME syntax" }
+    }
+
+    // The same text never parses on a second try.
+    impl Transient {
+        transient: fn(self) -[]> Bool { false }
     }
 }
 
@@ -25,31 +33,31 @@ MIME: struct {
     priv parameters: [[String]],
 
     /// The lowercase top-level type, such as `text`.
-    media_type: fn(self) -> String Never! { self.top.copy() }
+    media_type: fn(self) -> String { self.top.copy() }
 
     /// The lowercase subtype, such as `html`.
-    subtype: fn(self) -> String Never! { self.sub.copy() }
+    subtype: fn(self) -> String { self.sub.copy() }
 
     /// `type/subtype` without parameters.
-    essence: fn(self) -> String Never! { "{self.top}/{self.sub}" }
+    essence: fn(self) -> String { "{self.top}/{self.sub}" }
 
     /// The value of the named parameter; names compare case-insensitively.
-    param: fn(self, name: String) -> String? Never! {
+    param: fn(self, name: String) -> String? {
         key: ascii_lower(name)
         loop row in self.parameters {
-            if row[0] == key -> return Val(row[1].copy())
+            if row[0] == key { return Val(row[1].copy()) }
         }
         None
     }
 
     /// Validated `[name, value]` parameter rows in source order.
-    params: fn(self) -> [[String]] Never! { self.parameters.copy() }
+    params: fn(self) -> [[String]] { self.parameters.copy() }
 
     /// Canonical essence followed by parameters in their original order.
-    to_string: fn(self) -> String Never! {
+    to_string: fn(self) -> String {
         ^out: self.essence()
         loop row in self.parameters {
-            if row.len() == 2 -> out = "{out}; {row[0]}={row[1]}"
+            if row.len() == 2 { out = "{out}; {row[0]}={row[1]}" }
         }
         out
     }
@@ -60,7 +68,7 @@ parse: fn(text: String) -> MIME MIMEError! {
     Ok(MIME{top: parsed.top, sub: parsed.sub, parameters: parsed.params})
 }
 
-from_extension: fn(ext: String) -> String? Never! {
+from_extension: fn(ext: String) -> String? {
     key: ascii_lower(trim_dot(ext))
     if key == {
         "html" | "htm" -> Val("text/html")
@@ -88,7 +96,7 @@ from_extension: fn(ext: String) -> String? Never! {
     }
 }
 
-extension: fn(mime: String) -> String? Never! {
+extension: fn(mime: String) -> String? {
     essence: ascii_lower(trim_params(mime))
     if essence == {
         "text/html" -> Val("html")
@@ -115,81 +123,60 @@ extension: fn(mime: String) -> String? Never! {
     }
 }
 
-trim_dot: fn(ext: String) -> String Never! {
+priv trim_dot: fn(ext: String) -> String {
     raw: ext.bytes()
     ^i: 0
-    loop i < raw.len() && raw[i] == (U8{46}) -> i += 1
-    if i > 0 -> return slice(raw, i, raw.len())
+    loop i < raw.len() && raw[i] == (U8{46}) { i += 1 }
+    if i > 0 { return slice(raw, i, raw.len()) }
     return ext.copy()
 }
 
-trim_params: fn(mime: String) -> String Never! {
+priv trim_params: fn(mime: String) -> String {
     raw: mime.bytes()
     loop i in 0..<raw.len() {
-        if raw[i] == (U8{59}) -> return trim_ascii(slice(raw, 0, i))
+        if raw[i] == (U8{59}) { return trim_ascii(slice(raw, 0, i)) }
     }
     trim_ascii(mime)
 }
 
-trim_ascii: fn(text: String) -> String Never! {
+priv trim_ascii: fn(text: String) -> String {
     raw: text.bytes()
     ^start: 0
     ^end: raw.len()
     loop {
-        if start >= end -> return ""
+        if start >= end { return "" }
         n: Int{raw[start]}
-        if n == 32 || n == 9 || n == 10 || n == 13 -> start += 1 else -> break
+        if n == 32 || n == 9 || n == 10 || n == 13 { start += 1 } else { break }
     }
     loop {
-        if end <= start -> return ""
+        if end <= start { return "" }
         n: Int{raw[end - 1]}
-        if n == 32 || n == 9 || n == 10 || n == 13 -> end -= 1 else -> break
+        if n == 32 || n == 9 || n == 10 || n == 13 { end -= 1 } else { break }
     }
     slice(raw, start, end)
 }
 
-ascii_lower: fn(text: String) -> String Never! {
+priv ascii_lower: fn(text: String) -> String {
     ^out: [U8]{}
     loop b in text.bytes() {
         n: b
-        if n >= 65 && n <= 90 -> out.push(U8{n + 32}) else -> out.push(b)
+        if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(b) }
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! panic("core.net.mime.ascii_lower: Core-built text is not UTF-8: {err:Debug}")
 }
 
-mime_token: fn(text: String) -> Bool Never! {
-    raw: text.bytes()
-    if raw.len() == 0 -> return false
-    loop b in raw {
-        n: Int{b}
-        if (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || (n >= 48 && n <= 57) -> next
-        if n == 33 || n == 35 || n == 36 || n == 38 || n == 45 || n == 94 || n == 95 || n == 46 || n == 43 {
-            next
-        }
-        return false
-    }
-    true
-}
-
-index_of: fn(raw: [U8], needle: Int) -> Int Never! {
-    loop i in 0..<raw.len() {
-        if (Int{raw[i]}) == needle -> return i
-    }
-    -1
-}
-
-slice: fn(raw: [U8], start: Int, end: Int) -> String Never! {
+priv slice: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i >= end -> return String.from_bytes(out) ?? ""
+        if i >= end { return String.from_bytes(out) !! panic("core.net.mime.slice: Core-built text is not UTF-8: {err:Debug}") }
         out.push(raw[i])
         i += 1
     }
 }
 
 #Test("MIME render preserves parameter order") {
-    value: parse("Text/Plain; Charset=\"UTF-8\"; boundary=abc") ?? panic("valid MIME")
+    value: parse("Text/Plain; Charset=\"UTF-8\"; boundary=abc") !! panic("valid MIME")
     assert(value.to_string() == "text/plain; charset=UTF-8; boundary=abc")
     charset: Val("UTF-8")
     assert(value.param("CHARSET") == charset)
@@ -197,16 +184,16 @@ slice: fn(raw: [U8], start: Int, end: Int) -> String Never! {
 }
 
 #Test("MIME grammar parses trimmed, structured, and empty-semicolon types and rejects malformed ones") {
-    svg: parse("  image/svg+xml ; ; charset=utf-8 ; ") ?? panic("valid svg mime")
+    svg: parse("  image/svg+xml ; ; charset=utf-8 ; ") !! panic("valid svg mime")
     assert_eq(svg.essence(), "image/svg+xml")
     assert_eq(svg.param("charset"), Val("utf-8"))
-    vnd: parse("application/vnd.api+json; version=1") ?? panic("valid vnd mime")
+    vnd: parse("application/vnd.api+json; version=1") !! panic("valid vnd mime")
     assert_eq(vnd.media_type(), "application")
     assert_eq(vnd.subtype(), "vnd.api+json")
     assert_eq(vnd.param("version"), Val("1"))
     for_bad: [String]{"", "text", "text/", "/plain", "a/b/c", "text/plain; badparam", "text/plain; =v"}
     loop bad in for_bad {
-        if parse(bad) == .Ok(_) -> panic("expected MIME parse to reject `{bad}`")
+        if parse(bad) == .Ok(_) { panic("expected MIME parse to reject `{bad}`") }
     }
 }
 

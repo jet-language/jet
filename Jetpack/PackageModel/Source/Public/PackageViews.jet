@@ -5,7 +5,17 @@
 // `@build.*` spelling. Git credentials and URL query/fragment text are redacted
 // before they cross the projection.
 use {
-    jetpack_foundation.[BUILD_FIELD_OPTIMIZE, ENV_FILE, PACKAGE_FILE, UNIFIED_LOCK_FILE]
+    jetpack_foundation.[
+        BUILD_FIELD_OPTIMIZE,
+        ENV_FILE,
+        PACKAGE_FILE,
+        TARGET_EXAMPLE,
+        TARGET_EXECUTABLE,
+        TARGET_LIBRARY,
+        TARGET_SANDBOX,
+        TARGET_TEST,
+        UNIFIED_LOCK_FILE,
+    ]
     jet_foundation.[OutputKind, RuntimeLayer, build_option_row, jet_ring_layer_name]
 }
 
@@ -123,12 +133,12 @@ ProfileView: struct {
 
     // A canonical profile projection from an environment-model declaration,
     // without coupling the package model to the EnvModel area.
-    from_parts: fn(name: String, extends: [String], packages: [String], collisions: [{key: String, value: String}], sources: [String]) -> ProfileView Never! {
+    from_parts: fn(name: String, extends: [String], packages: [String], collisions: [{key: String, value: String}], sources: [String]) -> ProfileView {
         ^pairs: [KeyValueView]{}
         loop collision in collisions {
-            pairs.push(KeyValueView{key: collision.key, value: collision.value})
+            pairs.push(KeyValueView{key: collision.key.copy(), value: collision.value.copy()})
         }
-        ProfileView{name: name, extends: extends, packages: packages, collisions: pairs, sources: sources}
+        ProfileView{name: name.copy(), extends: extends.copy(), packages: packages.copy(), collisions: pairs, sources: sources.copy()}
     }
 }
 
@@ -139,20 +149,20 @@ ProfileSetView: struct {
     profiles: [ProfileView],
 
     // A schema-versioned profile set that keeps profile order.
-    from_profiles: fn(profiles: [ProfileView]) -> ProfileSetView Never! {
-        ProfileSetView{schema_version: PACKAGE_MODEL_SCHEMA_VERSION, file: ENV_FILE, profiles: profiles}
+    from_profiles: fn(profiles: [ProfileView]) -> ProfileSetView {
+        ProfileSetView{schema_version: PACKAGE_MODEL_SCHEMA_VERSION, file: ENV_FILE, profiles: profiles.copy()}
     }
 }
 
 // Project one uncomposed package declaration into the public manifest view.
-pkg_manifest_view_from_facts: fn(facts: PackageFacts) -> ManifestView Never! {
+pkg_manifest_view_from_facts: fn(facts: PackageFacts) -> ManifestView {
     ManifestView{
         schema_version: PACKAGE_MODEL_SCHEMA_VERSION,
         file: PACKAGE_FILE,
-        jet: facts.jet,
-        edition: facts.edition,
-        description: facts.description,
-        license: facts.license,
+        jet: facts.jet.copy(),
+        edition: facts.edition.copy(),
+        description: facts.description.copy(),
+        license: facts.license.copy(),
         repository: pkg_view_redacted_repository(facts.repository),
         layer: pkg_view_layer(facts.layer),
         targets: pkg_target_profile_views(facts.targets),
@@ -164,14 +174,14 @@ pkg_manifest_view_from_facts: fn(facts: PackageFacts) -> ManifestView Never! {
 }
 
 // Project composed package facts into the public package view.
-pkg_package_view_from_facts: fn(facts: PackageFacts) -> PackageView Never! {
+pkg_package_view_from_facts: fn(facts: PackageFacts) -> PackageView {
     PackageView{
         schema_version: PACKAGE_MODEL_SCHEMA_VERSION,
         file: PACKAGE_FILE,
-        jet: facts.jet,
-        edition: facts.edition,
-        description: facts.description,
-        license: facts.license,
+        jet: facts.jet.copy(),
+        edition: facts.edition.copy(),
+        description: facts.description.copy(),
+        license: facts.license.copy(),
         repository: pkg_view_redacted_repository(facts.repository),
         layer: pkg_view_layer(facts.layer),
         targets: pkg_target_profile_views(facts.targets),
@@ -183,7 +193,7 @@ pkg_package_view_from_facts: fn(facts: PackageFacts) -> PackageView Never! {
 }
 
 // Project the lock model without authority or secret-bearing source fields.
-pkg_lock_view_from_lock: fn(lock: LockFile) -> LockView Never! {
+pkg_lock_view_from_lock: fn(lock: LockFile) -> LockView {
     ^packages: [LockedPackageView]{}
     loop package in lock.packages {
         revision: if package.locked == {
@@ -192,14 +202,14 @@ pkg_lock_view_from_lock: fn(lock: LockFile) -> LockView Never! {
         }
         packages.push(
             LockedPackageView{
-                name: package.name,
-                version: package.version,
+                name: package.name.copy(),
+                version: package.version.copy(),
                 source_kind: pkg_lock_source_kind(package.source),
                 source: pkg_lock_source_reference(package.source),
                 revision: revision,
-                fingerprint: package.fingerprint,
-                content_hash: package.content_hash,
-                dependencies: package.dependencies,
+                fingerprint: package.fingerprint.copy(),
+                content_hash: package.content_hash.copy(),
+                dependencies: package.dependencies.copy(),
                 layer: pkg_view_layer(package.layer),
                 inferred_layer: pkg_view_layer(package.inferred_layer),
             },
@@ -209,23 +219,23 @@ pkg_lock_view_from_lock: fn(lock: LockFile) -> LockView Never! {
         schema_version: PACKAGE_MODEL_SCHEMA_VERSION,
         file: UNIFIED_LOCK_FILE,
         version: lock.version,
-        root_dependencies: lock.root_dependencies,
+        root_dependencies: lock.root_dependencies.copy(),
         packages: packages,
     }
 }
 
-pkg_view_layer: fn(layer: RuntimeLayer?) -> String? Never! {
-    value: layer ?? return None
+pkg_view_layer: fn(layer: RuntimeLayer?) -> String? {
+    value: layer.copy() ?? return None
     Val(jet_ring_layer_name(value))
 }
 
-pkg_view_redacted_repository: fn(repository: String?) -> String? Never! {
-    value: repository ?? return None
+pkg_view_redacted_repository: fn(repository: String?) -> String? {
+    value: repository.copy() ?? return None
     Val(pkg_redact_repository_url(value))
 }
 
 // Dependencies in name order.
-pkg_dependency_views: fn(dependencies: [String:DepSource]) -> [DependencyView] Never! {
+pkg_dependency_views: fn(dependencies: [String:DepSource]) -> [DependencyView] {
     ^names: dependencies.keys().to_list()
     names.sort()
     ^out: [DependencyView]{}
@@ -235,27 +245,28 @@ pkg_dependency_views: fn(dependencies: [String:DepSource]) -> [DependencyView] N
     out
 }
 
-pkg_package_target_name: fn(target: PackageTarget) -> String Never! {
+// A target's manifest spelling: the registry word `pkg_parse_target` reads.
+pkg_package_target_name: fn(target: PackageTarget) -> String {
     if target == {
-        .Library -> "library"
-        .Executable -> "executable"
-        .Test -> "test"
-        .Example -> "example"
-        .Plugin(_) -> "plugin"
+        .Library -> TARGET_LIBRARY
+        .Executable -> TARGET_EXECUTABLE
+        .Test -> TARGET_TEST
+        .Example -> TARGET_EXAMPLE
+        .Sandbox(_) -> TARGET_SANDBOX
     }
 }
 
-pkg_package_target_views: fn(packages: [PackageEntry]) -> [PackageTargetView] Never! {
+pkg_package_target_views: fn(packages: [PackageEntry]) -> [PackageTargetView] {
     ^out: [PackageTargetView]{}
     loop package in packages {
         ^targets: [String]{}
-        loop target in package.targets -> targets.push(pkg_package_target_name(target))
-        out.push(PackageTargetView{name: package.name, targets: targets})
+        loop target in package.targets { targets.push(pkg_package_target_name(target)) }
+        out.push(PackageTargetView{name: package.name.copy(), targets: targets})
     }
     out
 }
 
-pkg_target_profile_views: fn(targets: PackageTargets) -> [TargetProfileView] Never! {
+pkg_target_profile_views: fn(targets: PackageTargets) -> [TargetProfileView] {
     ^out: [TargetProfileView]{}
     loop selection in targets.iter() {
         out.push(TargetProfileView{name: selection.name, profile: selection.profile.as_str()})
@@ -263,7 +274,7 @@ pkg_target_profile_views: fn(targets: PackageTargets) -> [TargetProfileView] Nev
     out
 }
 
-pkg_output_kind_name: fn(kind: OutputKind) -> String Never! {
+pkg_output_kind_name: fn(kind: OutputKind) -> String {
     if kind == {
         .Library -> "library"
         .Executable -> "executable"
@@ -276,19 +287,19 @@ pkg_output_kind_name: fn(kind: OutputKind) -> String Never! {
 }
 
 // Outputs in output-name order.
-pkg_output_views: fn(outputs: [String:OutputFact]) -> [OutputView] Never! {
+pkg_output_views: fn(outputs: [String:OutputFact]) -> [OutputView] {
     ^names: outputs.keys().to_list()
     names.sort()
     ^out: [OutputView]{}
     loop name in names {
         output: outputs[name]
-        out.push(OutputView{name: output.name, kind: pkg_output_kind_name(output.kind), entry: output.entry})
+        out.push(OutputView{name: output.name.copy(), kind: pkg_output_kind_name(output.kind), entry: output.entry.copy()})
     }
     out
 }
 
-pkg_build_panic_name: fn(panic_mode: BuildPanic?) -> String? Never! {
-    mode: panic_mode ?? return None
+pkg_build_panic_name: fn(panic_mode: BuildPanic?) -> String? {
+    mode: panic_mode.copy() ?? return None
     if mode == {
         .Unwind -> Val("unwind")
         .Abort -> Val("abort")
@@ -296,12 +307,12 @@ pkg_build_panic_name: fn(panic_mode: BuildPanic?) -> String? Never! {
 }
 
 // The `optimize` build-option row's `jet build` stock.
-pkg_build_stock_optimize: fn() -> String Never! {
-    if build_option_row(BUILD_FIELD_OPTIMIZE) == .Val(row) -> return row.stock_build.copy()
+pkg_build_stock_optimize: fn() -> String {
+    if build_option_row(BUILD_FIELD_OPTIMIZE) == .Val(row) { return row.stock_build.copy() }
     panic("the build-option table has no `optimize` row")
 }
 
-pkg_build_profile_views: fn(profiles: [BuildProfileDef]) -> [BuildProfileView] Never! {
+pkg_build_profile_views: fn(profiles: [BuildProfileDef]) -> [BuildProfileView] {
     ^out: [BuildProfileView]{}
     loop profile in profiles {
         optimize: if profile.optimize == {
@@ -310,20 +321,20 @@ pkg_build_profile_views: fn(profiles: [BuildProfileDef]) -> [BuildProfileView] N
         }
         out.push(
             BuildProfileView{
-                name: profile.name,
+                name: profile.name.copy(),
                 optimize: optimize,
                 debug_info: profile.debug_info,
                 small: profile.small,
                 panic: pkg_build_panic_name(profile.panic),
-                game_development_stripping: profile.game_development_stripping,
-                game_cook_mode: profile.game_cook_mode,
+                game_development_stripping: profile.game_development_stripping.copy(),
+                game_cook_mode: profile.game_cook_mode.copy(),
             },
         )
     }
     out
 }
 
-pkg_lock_source_kind: fn(source: LockSource) -> String Never! {
+pkg_lock_source_kind: fn(source: LockSource) -> String {
     if source == {
         .Root -> "root"
         .Path(_) -> "path"
@@ -336,7 +347,7 @@ pkg_lock_source_kind: fn(source: LockSource) -> String Never! {
     }
 }
 
-pkg_lock_source_reference: fn(source: LockSource) -> String? Never! {
+pkg_lock_source_reference: fn(source: LockSource) -> String? {
     if source == {
         .Root -> None
         .Path(_) -> None
@@ -351,7 +362,7 @@ pkg_lock_source_reference: fn(source: LockSource) -> String? Never! {
 
 // Drop query/fragment text and any `user[:password]@` from a repository URL's
 // authority; a URL without `://` keeps everything before `?`/`#`.
-pkg_redact_repository_url: fn(value: String) -> String Never! {
+pkg_redact_repository_url: fn(value: String) -> String {
     raw: value.bytes()
     ^end: raw.len()
     loop index in 0..<raw.len() {
@@ -370,7 +381,7 @@ pkg_redact_repository_url: fn(value: String) -> String Never! {
             break
         }
     }
-    if separator < 0 -> return base
+    if separator < 0 { return base }
     authority_start: separator + 3
     ^authority_end: bytes.len()
     loop index in authority_start..<bytes.len() {
@@ -382,8 +393,8 @@ pkg_redact_repository_url: fn(value: String) -> String Never! {
     }
     ^at: -1
     loop index in authority_start..<authority_end {
-        if (Int{bytes[index]}) == 64 -> at = index
+        if (Int{bytes[index]}) == 64 { at = index }
     }
-    if at < 0 -> return base
+    if at < 0 { return base }
     "{pkg_bytes_text(bytes, 0, authority_start)}{pkg_bytes_text(bytes, at + 1, authority_end)}{pkg_bytes_text(bytes, authority_end, bytes.len())}"
 }

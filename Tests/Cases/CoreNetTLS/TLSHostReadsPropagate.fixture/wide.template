@@ -1,0 +1,26 @@
+// The same calls under rows that name every host read they make: they
+// check, and against a live TLS server whose CA the system trust store
+// finds through SSL_CERT_FILE, the handshake and the HTTPS request succeed.
+use {
+    net: core.net
+    tls: core.net.tls
+    http: core.http
+}
+
+dial: fn() -[Net, Time, Rand, Env.Read, FS.Read, State]> String NetError! {
+    tcp: net.tcp_connect("127.0.0.1:{free-port:tls}") !! panic("connect")
+    secure: tls.client(tcp, server_name: "localhost", deadline: 5s)!
+    name: secure.peer_identity().verified_server_name
+    secure.finish() !! panic("close: {err}")
+    Ok(name)
+}
+
+fetch_status: fn() -[Net, Time, Rand, Env.Read, FS.Read, State]> Int {
+    response: http.get("https://localhost:{free-port:tls}/") !! panic("https: {err}")
+    response.status
+}
+
+run: fn() {
+    print("handshake verified {dial() !! panic("handshake: {err}")}")
+    print("https status {fetch_status()}")
+}

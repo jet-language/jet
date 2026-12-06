@@ -14,6 +14,10 @@ use {
     builtin: jet_builtins
 }
 
+// The units under `Core/Prelude/Runtime/` implement this module and stay
+// inside Core.
+priv(package) runtime: module
+
 // The number families: one generic definition per number
 // kind, over the compiler's storage, and only standard sizes. These names
 // resolve like any other, so a program's own `Signed` shadows them. Applied
@@ -56,32 +60,40 @@ F32: IEEE<8, 23>
 
 F64: IEEE<11, 52>
 
+// The stream emission effect: a `-> Stream<T>` function installs a lazy
+// generator handler for `Emit<T>` automatically; a `#Context(Emit<T>: ...)`
+// block installs a synchronous collector or custom handler without a fiber.
+#Effect
+Emit: trait<T> {
+    emit: fn(^self, item: T)
+}
+
 // `keep` is the compiler's identity/use-site barrier. The other helpers,
 // including the optional-to-failure view, are ordinary reachable Jet bodies.
-keep: fn<T>(value: T) -> T Never! { value }
+keep: fn<T>(value: T) -> T { value.copy() }
 
-identity: fn(value: ^^String) -> String Never! { value }
+identity: fn(value: ^^String) -> String { value }
 
-always: fn(value: Bool) -> Bool Never! { value }
+always: fn(value: Bool) -> Bool { value }
 
-identity_int: fn(value: Int) -> Int Never! { value }
+identity_int: fn(value: Int) -> Int { value }
 
-identity_float: fn(value: Float) -> Float Never! { value }
+identity_float: fn(value: Float) -> Float { value }
 
-identity_bool: fn(value: Bool) -> Bool Never! { value }
+identity_bool: fn(value: Bool) -> Bool { value }
 
-const_int: fn(value: Int, ignored: Int) -> Int Never! {
+const_int: fn(value: Int, ignored: Int) -> Int {
     _: ignored
     value
 }
 
-const_bool: fn(value: Bool, ignored: Bool) -> Bool Never! {
+const_bool: fn(value: Bool, ignored: Bool) -> Bool {
     _: ignored
     value
 }
 
-not_bool: fn(value: Bool) -> Bool Never! {
-    if value -> return false
+not_bool: fn(value: Bool) -> Bool {
+    if value { return false }
     true
 }
 
@@ -90,34 +102,34 @@ not_bool: fn(value: Bool) -> Bool Never! {
 // String, Char, or a type that implements Comparable. They order by
 // `compare`, so Floats follow IEEE 754 totalOrder (-NaN < -inf < ... < -0.0 <
 // +0.0 < ... < +inf < NaN). Among equal values the first argument wins.
-min: fn<T: Comparable>(a: T, b: T, rest: ...T) -> T Never! {
+min: fn<T: Comparable>(a: T, b: T, rest: ...T) -> T {
     ^best: a
-    if b.compare(best) == .Less -> best = b
+    if b.compare(best) == .Less { best = b.copy() }
     loop value in rest {
-        if value.compare(best) == .Less -> best = value
+        if value.compare(best) == .Less { best = value.copy() }
     }
     best
 }
 
-max: fn<T: Comparable>(a: T, b: T, rest: ...T) -> T Never! {
+max: fn<T: Comparable>(a: T, b: T, rest: ...T) -> T {
     ^best: a
-    if b.compare(best) == .Greater -> best = b
+    if b.compare(best) == .Greater { best = b.copy() }
     loop value in rest {
-        if value.compare(best) == .Greater -> best = value
+        if value.compare(best) == .Greater { best = value.copy() }
     }
     best
 }
 
 // Reversed bounds are accepted: `clamp(x, 10, 0)` clamps to `0..=10`.
-clamp: fn<T: Comparable>(x: T, lo: T, hi: T) -> T Never! {
+clamp: fn<T: Comparable>(x: T, lo: T, hi: T) -> T {
     if hi.compare(lo) == .Less {
-        if x.compare(hi) == .Less -> return hi
-        if x.compare(lo) == .Greater -> return lo
-        return x
+        if x.compare(hi) == .Less { return hi.copy() }
+        if x.compare(lo) == .Greater { return lo.copy() }
+        return x.copy()
     }
-    if x.compare(lo) == .Less -> return lo
-    if x.compare(hi) == .Greater -> return hi
-    x
+    if x.compare(lo) == .Less { return lo.copy() }
+    if x.compare(hi) == .Greater { return hi.copy() }
+    x.copy()
 }
 
 // The caller materializes the receiver and then `why`,
@@ -144,6 +156,7 @@ SourceLocation: struct {
     column: Int,
     function: String,
     module: String{""},
+    source_hash: String{""},
 
     impl Display {
         display: fn(self) -> String { "{self.file}:{self.line}:{self.column}" }
@@ -157,7 +170,7 @@ SourceLocation: struct {
 // calls it on the stopped program's own value. It can't fail, so the
 // debugger calls it as the program calls an infallible method.
 DebugView: trait {
-    debug_view: fn(self) -> [DebugItem] Never!,
+    debug_view: fn(self) -> [DebugItem],
 }
 
 // One row of a DebugView: the text before the colon, and the text after it.
@@ -166,45 +179,127 @@ DebugItem: struct {
     value: String,
 }
 
-// Errors with two audiences: `public()` returns caller-safe text that never
-// exposes causes, file paths, stack or guest trap frames, SQL queries, internal
-// addresses, OS error codes, or secret values; `detail()` returns the full
-// operator-facing diagnostic text including any cause chain. Every Core boundary
-// (HTTP, CLI, jobs, MCP tool results) chooses `public()` for external callers
-// and records/logs `detail()` for operators.
-Describe: trait {
-    public: fn(self) -> String Never!,
-    detail: fn(self) -> String Never!,
+priv KeyPathOps: struct<T, V> {
+    reader: fn(T) -> V,
+    writer: fn(^T, ^^V),
+    modifier: fn(^T, ^^fn(^V)),
 }
 
-// A type as a value. Where a `Type` is expected a type name is one
-// (`counts[Position] = 2`, `if t == { Position -> … }`); `Type{Rock}` names
-// one explicitly, and `type_of(p)` is the static type of a name or field
-// path, read without evaluating it. Two values are equal exactly when they
-// name one type, generic arguments included (`Box<Int>` is not
-// `Box<String>`), so a `Type` keys a map. It displays its path, each declared
-// type qualified by its module (`shop.Box<Int>`). Inside a generic body
-// `Type{V}` names the type each instance fills `V` with, equal to that
-// type's written `Type{…}`. Only the compiler builds one: no text becomes a
-// `Type`, and nothing casts through it.
-Type: struct {
-    priv path: String,
+// A typed, compiler-checked path to a stored field (or nested stored field
+// chain) of type `V` inside `T`: the one way a program names a field as a
+// value. Where a `KeyPath<T, V>` is expected, a leading-dot chain (`.title`,
+// `.address.city`) is one, a name `T` doesn't declare is a build error at the
+// dot, and `V` is the leaf field's type; `KeyPath<T, V>{.a.b}` names one
+// explicitly. Only the compiler builds one: no text becomes a `KeyPath`. A
+// library reads the dotted path with `name()`. Supports reading (`u[p]` /
+// `p.get(u)`), in-place writing (`u[p] = v` / `p.set(^u, v)`), in-place
+// modification (`p.modify(^u, f)`), composition (`p.then(q)`), `Display`, and
+// `Equatable`.
+KeyPath: struct<T, V> {
+    priv path_name: String,
+    priv ops: Shared<KeyPathOps<T, V>>,
+
+    // The canonical dotted field path, e.g. `"address.city"`.
+    name: fn(self) -> String { self.path_name.copy() }
+
+    // The individual field segments along this path, e.g. `["address", "city"]`.
+    segments: fn(self) -> [String] {
+        ^parts: [String]{}
+        loop part in self.path_name.split(".") {
+            parts.push(part)
+        }
+        parts
+    }
+
+    // Reads the addressed field from `root`.
+    get: fn(self, root: T) -> V {
+        guard: self.ops.guard_read()
+        guard.value.reader(root)
+    }
+
+    // Writes `value` into the addressed field of `root` in place.
+    set: fn(self, root: ^T, value: ^^V) {
+        guard: self.ops.guard_read()
+        guard.value.writer(^root, ^^value)
+    }
+
+    // Applies `f` to the addressed field of `root`. A failure of `f` is this
+    // call's, and leaves the field as it was.
+    modify: fn<E>(self, root: ^T, f: ^^fn(^V) E!) E! {
+        ^value: self.get(root)
+        f(^value)!
+        self.set(^root, ^^value)
+    }
+
+    // Composes this path `T -> V` with a further path `V -> W`.
+    then: fn<W>(self, next: KeyPath<V, W>) -> KeyPath<T, W> {
+        a_r: self.ops.copy()
+        b_r: next.ops.copy()
+        a_w: self.ops.copy()
+        b_w: next.ops.copy()
+        a_m: self.ops.copy()
+        b_m: next.ops.copy()
+        KeyPath<T, W>{
+            path_name: "{self.path_name}.{next.path_name}",
+            ops: Shared{KeyPathOps<T, W>{
+                reader: fn(root: T) -> W Never! {
+                    ga: a_r.guard_read()
+                    mid: ga.value.reader(root)
+                    gb: b_r.guard_read()
+                    gb.value.reader(mid)
+                },
+                writer: fn(root: ^T, value: ^^W) Never! {
+                    ga: a_w.guard_read()
+                    b_in: b_w.copy()
+                    vslot: Shared{[W]{value.move()}}
+                    ga.value.modifier(^root, fn(mid: ^V) Never! {
+                        gb: b_in.guard_read()
+                        ^gv: vslot.guard_edit()
+                        if gv.value.pop() == .Val(val) {
+                            gb.value.writer(^mid, ^^val)
+                        }
+                    })
+                },
+                modifier: fn(root: ^T, f: ^^fn(^W)) Never! {
+                    ga: a_m.guard_read()
+                    b_in: b_m.copy()
+                    fslot: Shared{[fn(^W)]{f.move()}}
+                    ga.value.modifier(^root, fn(mid: ^V) Never! {
+                        gb: b_in.guard_read()
+                        ^gf: fslot.guard_edit()
+                        if gf.value.pop() == .Val(cb) {
+                            gb.value.modifier(^mid, ^^cb)
+                        }
+                    })
+                },
+            }},
+        }
+    }
+
+    impl Equatable {
+        equal: fn(self, rhs: KeyPath<T, V>) -> Bool { self.path_name == rhs.path_name }
+    }
 
     impl Display {
-        display: fn(self) -> String { "{self.path}" }
+        display: fn(self) -> String { "{self.path_name}" }
     }
 }
 
-// One stored field of `Model`, whose type is `T`. Where a `FieldRef<M, T>` is
-// expected, a bare `.name` is one: `form.validate(.carrier, …)` names
-// `M`'s field `carrier`, a name `M` doesn't declare is a build error at the
-// dot, and `T` is that field's type. Only the compiler builds one: no text
-// becomes a `FieldRef`. A library reads the field's name with `name()`.
-FieldRef: struct<Model, T> {
-    priv name: String,
-
-    // The field's name, as `Model` declares it.
-    name: fn(self) -> String Never! { self.name }
+// Whether a failure may clear if the same request is made again unchanged.
+// `transient()` is true only when the failure names a condition outside the
+// program that the library knows may clear without any change to the
+// request, and the failure is not a cancellation, a resource-limit stop, or
+// an outcome the library knows is ambiguous: an exchange cut off after its
+// bytes may have reached the peer (a broken or reset connection), or a case
+// named so. A wait that expired or a connection that was refused is true. A
+// local closed handle, a free-text case that groups failures from both sides
+// of that line, and any deterministic failure are false. It says nothing
+// about whether a request is safe to send twice, or about the time left: a
+// retry marker reads it through this trait, and its own count and the
+// caller's deadline bound the attempts. `Err` reads the answer its source
+// error gave when `?` or `!` lifted it; an `Err` written by hand reads false.
+Transient: trait {
+    transient: fn(self) -[]> Bool,
 }
 
 // A send the channel refused: its receiving end is gone, or the sending task
@@ -216,17 +311,99 @@ FieldRef: struct<Model, T> {
 SendError: struct<T> {
     value: T,
 
-    impl Describe {
-        public: fn(self) -> String Never! { "Channel is closed." }
+    impl Display {
+        display: fn(self) -> String { "Channel is closed." }
+    }
 
-        detail: fn(self) -> String Never! { "send on a closed channel" }
+    impl Debug {
+        debug: fn(self) -> String { "send on a closed channel" }
+    }
+
+    // A closed channel stays closed.
+    impl Transient {
+        transient: fn(self) -[]> Bool { false }
+    }
+}
+
+// Why a non-blocking channel send did not enqueue its value: the bounded
+// channel is full, or the channel is closed / all receivers are gone. Both
+// variants hand the unsent value back to the caller without copying.
+#Error
+SendRefused: enum<T> {
+    Full(T),
+    Closed(T),
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .Full(_) -> "Channel is full."
+                .Closed(_) -> "Channel is closed."
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .Full(_) -> "channel is full"
+                .Closed(_) -> "send on a closed channel"
+            }
+        }
+    }
+
+    // Backpressure and a closed channel: the caller decides.
+    impl Transient {
+        transient: fn(self) -[]> Bool { false }
+    }
+}
+
+// Why a bounded `Slots<T, N>` refused a value: it already holds `N` values
+// (`Full`), or every index its element type's index width numbers is used
+// (`Spent`).
+RefusedReason: enum {
+    Full,
+    Spent,
+}
+
+// A value a bounded `Slots<T, N>` refused, handed back untouched with the
+// reason, so `jobs.add(job) !! { backlog.push(err.value); return }` keeps
+// the job. A program never has to spell it: the bounded `add` fails with
+// `Refused<T>` for the store's `T`, and passes it up as the default `Err`
+// like any Core error. It lives in the prelude because `Slots` needs no
+// `use`, so neither does what its `add` fails with.
+#Error
+Refused: struct<T> {
+    value: T,
+    reason: RefusedReason,
+
+    impl Display {
+        display: fn(self) -> String {
+            if self.reason == {
+                .Full -> "Store is full."
+                .Spent -> "Store has used every index."
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self.reason == {
+                .Full -> "the store is full"
+                .Spent -> "the store has used every index"
+            }
+        }
+    }
+
+    // A full or spent store is a resource stop: the caller decides.
+    impl Transient {
+        transient: fn(self) -[]> Bool { false }
     }
 }
 
 // How a task's join fails: the task was canceled, ran past its deadline, or
 // stopped on a failure it did not handle, with that failure's text. It lives
 // in the prelude because every program can reach it without naming it: a
-// join (`h.join()`, `task.all`, a group) fails with it, and the runtime's
+// join (`h.join()`, `#Task`, a group) fails with it, and the runtime's
 // scheduler builds it by its position. A `!` contract may name it, but it is
 // not in the standard error family: no conversion takes it to `Err`.
 #Error
@@ -235,22 +412,30 @@ TaskFailure: enum {
     DeadlineBlown,
     Panicked(String),
 
-    impl Describe {
-        public: fn(self) -> String Never! {
+    impl Display {
+        display: fn(self) -> String {
             if self == {
                 .Canceled -> "Request was canceled."
                 .DeadlineBlown -> "Request timed out."
                 .Panicked(_) -> "An internal error occurred."
             }
         }
+    }
 
-        detail: fn(self) -> String Never! {
+    impl Debug {
+        debug: fn(self) -> String {
             if self == {
                 .Canceled -> "task canceled"
                 .DeadlineBlown -> "task deadline exceeded"
                 .Panicked(message) -> "task panicked: {message}"
             }
         }
+    }
+
+    // A cancellation, a blown deadline or a panic: trying again past them
+    // would break the caller's budget or repeat a bug.
+    impl Transient {
+        transient: fn(self) -[]> Bool { false }
     }
 }
 
@@ -265,18 +450,21 @@ ParseError: struct {
     message: String,
 
     impl Display {
-        display: fn(self) -> String { self.message.copy() }
+        display: fn(self) -> String { "Invalid numeric input." }
     }
 
-    impl Describe {
-        public: fn(self) -> String Never! { "Invalid numeric input." }
+    impl Debug {
+        debug: fn(self) -> String { self.message.copy() }
+    }
 
-        detail: fn(self) -> String Never! { self.message.copy() }
+    // The same text never parses on a second try.
+    impl Transient {
+        transient: fn(self) -[]> Bool { false }
     }
 }
 
-impl Err.Describe {
-    public: fn(self) -> String Never! {
+impl Err.Display {
+    display: fn(self) -> String {
         if self.code == .Val(code) {
             raw: code.bytes()
             if raw.len() > 0 && raw.len() <= 64 {
@@ -289,23 +477,25 @@ impl Err.Describe {
                         break
                     }
                 }
-                if safe -> return "Request failed ({code})."
+                if safe { return "Request failed ({code})." }
             }
         }
         "An internal error occurred."
     }
+}
 
-    detail: fn(self) -> String Never! {
-        head: if self.code == .Val(code) && code.bytes().len() > 0 -> "[{code}] {self.message}" else -> "{self.message}"
+impl Err.Debug {
+    debug: fn(self) -> String {
+        head: if self.code == .Val(code) && code.bytes().len() > 0 { "[{code}] {self.message}" } else { "{self.message}" }
         if self.cause == .Val(inner) {
-            return "{head}\ncaused by: {inner.detail()}"
+            return "{head}\ncaused by: {inner:Debug}"
         }
         head
     }
 }
 
-impl IOError.Describe {
-    public: fn(self) -> String Never! {
+impl IOError.Display {
+    display: fn(self) -> String {
         if self == {
             .InvalidInput(_) -> "Invalid input."
             .NotFound(_) -> "Resource not found."
@@ -319,42 +509,337 @@ impl IOError.Describe {
             .Protocol(_) | .Other(_) -> "An I/O error occurred."
         }
     }
-
-    detail: fn(self) -> String Never! { "{self}" }
 }
 
-impl RangeError.Describe {
-    public: fn(self) -> String Never! { "Value out of range." }
-
-    detail: fn(self) -> String Never! { self.reason.copy() }
+// The operator text: the kind, the operation it failed in, the resource it
+// named and the cause the platform gave.
+impl IOError.Debug {
+    debug: fn(self) -> String {
+        if self == .ResourceLimit(limit) {
+            label: if limit == {
+                .WallTime -> "wall time"
+                .CPUTime -> "CPU time"
+                .Memory -> "memory"
+                .OpenFiles -> "open file handles"
+                .Output -> "output"
+            }
+            return "process resource limit exceeded: {label}"
+        }
+        kind: if self == {
+            .InvalidInput(_) -> "invalid input"
+            .NotFound(_) -> "not found"
+            .PermissionDenied(_) -> "permission denied"
+            .TimedOut(_) -> "timed out"
+            .Canceled(_) -> "canceled"
+            .Closed(_) -> "closed"
+            .Protocol(_) -> "protocol error"
+            .AlreadyExists(_) | .Unsupported(_) | .Other(_) | .ResourceLimit(_) -> "I/O error"
+        }
+        context: if self == {
+            .InvalidInput(found) -> found
+            .NotFound(found) -> found
+            .PermissionDenied(found) -> found
+            .TimedOut(found) -> found
+            .Canceled(found) -> found
+            .Closed(found) -> found
+            .Protocol(found) -> found
+            .AlreadyExists(found) -> found
+            .Unsupported(found) -> found
+            .Other(found) -> found
+            .ResourceLimit(_) -> return kind
+        }
+        operation: if context.operation == {
+            .Read -> "read"
+            .Write -> "write"
+            .Flush -> "flush"
+            .Connect -> "connect"
+            .Accept -> "accept"
+            .Close -> "close"
+            .Resolve -> "resolve"
+            .Codec -> "codec"
+        }
+        ^text: "{kind} during {operation}"
+        if context.resource == .Val(resource) { text = "{text} `{resource}`" }
+        if context.cause == .Val(cause) { text = "{text}: {cause}" }
+        text
+    }
 }
 
-impl TextError.Describe {
-    public: fn(self) -> String Never! { "Invalid text format." }
-
-    detail: fn(self) -> String Never! { self.message.copy() }
+// Only a wait that expired may clear. `Closed` covers both a local closed
+// handle and an exchange cut off mid-way (a broken pipe), so it is false; a
+// cancellation and a resource-limit stop are never transient.
+impl IOError.Transient {
+    transient: fn(self) -[]> Bool {
+        if self == {
+            .TimedOut(_) -> true
+            .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> false
+        }
+    }
 }
 
-impl UTF8Error.Describe {
-    public: fn(self) -> String Never! { "Invalid UTF-8 text." }
-
-    detail: fn(self) -> String Never! { self.message.copy() }
+impl RangeError.Display {
+    display: fn(self) -> String { "Value out of range." }
 }
 
-// What a `CheckedText` type's `check` learned from a literal's parts:
-// `shape`, computed once while building and handed to `build`, and one slot
-// per hole, the kind of position the hole sits in, handed to `encode_hole`
-// (Core/prelude.jet). A program reaches it without naming it: every checked
-// text literal runs a `check` that returns one.
-Checked: struct<Shape, Slot> {
-    shape: Shape,
-    slots: [Slot],
+impl RangeError.Debug {
+    debug: fn(self) -> String { self.reason.copy() }
 }
 
-// The one slot of a `CheckedText` type that declares no `Slot`: every hole
-// is text.
-TextSlot: enum {
+impl RangeError.Transient {
+    transient: fn(self) -[]> Bool { false }
+}
+
+impl TextError.Display {
+    display: fn(self) -> String { "Invalid text format." }
+}
+
+impl TextError.Debug {
+    debug: fn(self) -> String { self.message.copy() }
+}
+
+impl TextError.Transient {
+    transient: fn(self) -[]> Bool { false }
+}
+
+impl UTF8Error.Display {
+    display: fn(self) -> String { "Invalid UTF-8 text." }
+}
+
+impl UTF8Error.Debug {
+    debug: fn(self) -> String { self.message.copy() }
+}
+
+impl UTF8Error.Transient {
+    transient: fn(self) -[]> Bool { false }
+}
+
+// A byte range `[start, end)` relative to a DSL literal's raw body.
+DSLSpan: struct {
+    start: Int,
+    end: Int,
+
+    /// Slices raw UTF-8 bytes `[from, to)` into a String.
+    byte_slice: fn(bytes: [U8], from: Int, to: Int) -[]> String {
+        lo: if from < 0 { 0 } else { from }
+        hi: if to > bytes.len() { bytes.len() } else { to }
+        if hi <= lo { return "" }
+        ^out: [U8]{}
+        loop i in lo..<hi { out.push(bytes[i]) }
+        String.from_bytes(out) !! panic("core.prelude.prelude.byte_slice: Core-built text is not UTF-8: {err:Debug}")
+    }
+
+    /// Maps a `(part, offset)` pair from a part-based checker back to the exact byte offset in `raw`.
+    part_offset: fn(split: DSLBracedSplit, part: Int, offset: Int) -[]> Int {
+        if part < 0 || part >= split.part_starts.len() { return 0 }
+        base: split.part_starts[part]
+        off: if offset < 0 { 0 } else { offset }
+        base + off
+    }
+
+    /// Splits `raw` into literal parts around balanced `{expr}` Jet holes while
+    /// respecting nested `{}` and quotes inside holes.
+    split_holes: fn(raw: String, skip_single: Bool, skip_double: Bool, skip_backslash: Bool, skip_sql_comments: Bool) -[]> DSLBracedSplit {
+        bytes: raw.bytes()
+        n: bytes.len()
+        ^parts: [String]{}
+        ^hole_spans: [DSLSpan]{}
+        ^part_starts: [Int]{0}
+        ^part_from: 0
+        ^i: 0
+        loop i < n {
+            b: Int{bytes[i]}
+            if skip_backslash && b == 92 && i + 1 < n {
+                i += 2
+                skip
+            }
+            if skip_sql_comments && b == 45 && i + 1 < n && (Int{bytes[i + 1]}) == 45 {
+                loop i < n && (Int{bytes[i]}) != 10 { i += 1 }
+                skip
+            }
+            if skip_sql_comments && b == 47 && i + 1 < n && (Int{bytes[i + 1]}) == 42 {
+                i += 2
+                loop i + 1 < n && !((Int{bytes[i]}) == 42 && (Int{bytes[i + 1]}) == 47) { i += 1 }
+                if i + 1 < n { i += 2 }
+                skip
+            }
+            if skip_single && b == 39 {
+                i += 1
+                loop i < n {
+                    if skip_backslash && (Int{bytes[i]}) == 92 && i + 1 < n {
+                        i += 2
+                        skip
+                    }
+                    if (Int{bytes[i]}) == 39 {
+                        if i + 1 < n && (Int{bytes[i + 1]}) == 39 && !skip_backslash {
+                            i += 2
+                            skip
+                        }
+                        i += 1
+                        break
+                    }
+                    i += 1
+                }
+                skip
+            }
+            if skip_double && b == 34 {
+                i += 1
+                loop i < n {
+                    if skip_backslash && (Int{bytes[i]}) == 92 && i + 1 < n {
+                        i += 2
+                        skip
+                    }
+                    if (Int{bytes[i]}) == 34 {
+                        i += 1
+                        break
+                    }
+                    i += 1
+                }
+                skip
+            }
+            if b == 123 {
+                ^depth: 1
+                ^j: i + 1
+                loop j < n && depth > 0 {
+                    hb: Int{bytes[j]}
+                    if hb == 34 {
+                        j += 1
+                        loop j < n {
+                            if (Int{bytes[j]}) == 92 && j + 1 < n {
+                                j += 2
+                                skip
+                            }
+                            if (Int{bytes[j]}) == 34 {
+                                j += 1
+                                break
+                            }
+                            j += 1
+                        }
+                        skip
+                    }
+                    if hb == 39 {
+                        j += 1
+                        loop j < n {
+                            if (Int{bytes[j]}) == 92 && j + 1 < n {
+                                j += 2
+                                skip
+                            }
+                            if (Int{bytes[j]}) == 39 {
+                                j += 1
+                                break
+                            }
+                            j += 1
+                        }
+                        skip
+                    }
+                    if hb == 123 { depth += 1
+                    } else if hb == 125 { depth -= 1 }
+                    if depth == 0 { break }
+                    j += 1
+                }
+                if depth == 0 && j > i + 1 {
+                    parts.push(DSLSpan.byte_slice(bytes, part_from, i))
+                    hole_spans.push(DSLSpan{start: i + 1, end: j})
+                    part_from = j + 1
+                    part_starts.push(part_from)
+                    i = j + 1
+                    skip
+                }
+            }
+            i += 1
+        }
+        parts.push(DSLSpan.byte_slice(bytes, part_from, n))
+        DSLBracedSplit{parts: parts, hole_spans: hole_spans, part_starts: part_starts}
+    }
+}
+
+// One Jet expression hole discovered inside a DSL literal's raw body,
+// paired with the contextual slot it sits in.
+DSLHoleSpec: struct<Slot> {
+    span: DSLSpan,
+    slot: Slot,
+}
+
+// One semantic token inside a DSL literal's raw body. `kind` indexes the LSP
+// semantic token palette (`0=keyword`, `1=type`, `2=function`, `3=variable`,
+// `4=parameter`, `5=property`, `6=enumMember`, `7=string`, `8=number`,
+// `9=comment`, `10=operator`, `11=namespace`, `12=decorator`).
+DSLToken: struct {
+    span: DSLSpan,
+    kind: Int,
+    modifiers: Int{0},
+
+    keyword: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 0} }
+    type_tok: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 1} }
+    func: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 2} }
+    variable: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 3} }
+    parameter: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 4} }
+    property: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 5} }
+    enum_member: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 6} }
+    string: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 7} }
+    number: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 8} }
+    comment: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 9} }
+    operator: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 10} }
+    namespace: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 11} }
+    decorator: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 12} }
+}
+
+// One compile-time parse or validation error inside a DSL literal's raw body.
+// `code` names the registered diagnostic it reports under, and an empty
+// `why` then reads that row's; an empty or unregistered `code` reports
+// `Jet.DSLRejected`.
+DSLError: struct {
+    span: DSLSpan,
+    message: String,
+    why: String{""},
+    fix: String{""},
+    code: String{""},
+}
+
+// Error-recovering parse result returned by `DSL.parse(raw)`. Even when
+// `errors` is non-empty, partial `tokens` and `holes` may be returned so LSP
+// highlighting and embedded Jet checking survive mid-keystroke edits.
+DSLParseResult: struct<Shape, Slot> {
+    shape: Shape?,
+    holes: [DSLHoleSpec<Slot>],
+    tokens: [DSLToken],
+    errors: [DSLError],
+}
+
+// The default slot of a `DSL` type that declares no `Slot`.
+DSLSlot: enum {
     Text,
+}
+
+// Result of `ExpandItems.expand_items(name)`: Jet source text for the items
+// the binding declares, or diagnostics reported at the binding's name when
+// expansion is refused. `members` names the types `source` declares inside
+// the binding: a declared `Client` is the binding `Name`'s `Name.Client`.
+// `copied[i]`, a range of `source`, is the literal's text at `copied_from[i]`
+// (a range of the literal's raw body) written there unchanged, so the
+// compiler reports what it finds in that text where the author wrote it.
+ExpandItemsResult: struct {
+    source: String,
+    errors: [DSLError]{[DSLError]{}},
+    members: [String]{[String]{}},
+    copied: [DSLSpan]{[DSLSpan]{}},
+    copied_from: [DSLSpan]{[DSLSpan]{}},
+}
+
+// Compile-time item-expanding declaration protocol: an immutable module binding
+// `Name: Head{...}` whose head type implements `ExpandItems` expands at
+// registration into the Jet items returned by `expand_items(self, name)`, with
+// `expand_data(self)` bound directly as structured comptime data.
+ExpandItems: trait {
+    Data: type,
+    expand_items: fn(self, name: String) -[Meta.Generate]> ExpandItemsResult,
+    expand_data: fn(self) -[]> Data,
+}
+
+// Result of splitting a raw DSL body into literal pieces around balanced `{expr}` holes.
+DSLBracedSplit: struct {
+    parts: [String],
+    hole_spans: [DSLSpan],
+    part_starts: [Int],
 }
 
 // The phase of the compiled copy an expression runs in: `#phase` is
@@ -374,15 +859,15 @@ Phase: enum {
 // and its layout comes from this declaration.
 CasePayload: enum {
     Unit,
-    Single(TypeId),
+    Single(Type),
     Named([FieldInfo]),
 }
 
-// What a type is, as its TypeId reads it (`T.reflect().identity.kind`): a
+// What a type is, as its `Type` reads it (`T.reflect().identity.kind`): a
 // named type's declaration kind, or the shape of a constructed one. A
 // number's kind says whether it is signed and whether it is a float; its
 // width is its `bits` generic binding. It lives in the prelude because every
-// program can reach it without naming it: each reflected TypeId holds one.
+// program can reach it without naming it: each reflected `Type` holds one.
 TypeKind: enum {
     Struct,
     Enum,
@@ -421,7 +906,6 @@ Diagnostic: trait {
     // The pipeline stages that report it.
     stage: [DiagnosticStage]{[.Sema]},
     moment: DiagnosticMoment{.Compile},
-    status: DiagnosticStatus{.Active},
     // A one-line summary. None: the `what` text.
     meaning: String?{None},
     // Whether `jet explain` prints the what, why and fix texts in full.
@@ -495,14 +979,6 @@ DiagnosticMoment: enum {
     Tool,
 }
 
-// A retired code no longer fires; it stays so old logs remain explainable.
-// A reserved code holds its number for a rule not yet reported.
-DiagnosticStatus: enum {
-    Active,
-    Reserved,
-    Retired,
-}
-
 // Why an error refuses a program. `.Soundness`: accepting it could cause a
 // memory, type, aliasing or resource fault. `.Opinion`: it would run safely,
 // and Jet refuses it for clarity or style.
@@ -570,13 +1046,81 @@ CompilerWrittenPart: enum {
     Hole(name: String?, span: SourceSpan),
 }
 
+// An argument's expression as a `check` or `lower` rule hears it in
+// `CompilerArg.expr`: one node, its `kind`, its `text` (the name, member,
+// operator or literal as written; empty for a node that spells none), its
+// `type` (a Type; `_` when the build does not know it), its `span` and its
+// operands in `args`, in written order. `fn(u) { u.age >= 18 }` is a
+// `.Lambda` whose args are the `.Param` `u` and its body: the `.Binary`
+// `>=` over the `.Field` `age` of the `.Param` `u` and the `.Int` `18`.
+ExprInfo: struct {
+    kind: ExprInfoKind,
+    text: String,
+    type: Type,
+    span: SourceSpan,
+    args: [ExprInfo],
+}
+
+// What one ExprInfo node is. `.Lambda`: its parameters (each a `.Param`)
+// then its body, whose type is the lambda's result type: one expression as
+// itself, any other block as a `.Block`. `.Block`: a lambda body's
+// statements in order, a binding `name: value` a `.Let` named `name` over
+// `value`, any other statement that is not an expression an `.Other`.
+// `.Param`: a parameter of an enclosing lambda, or a name that reads one.
+// `.Name`: any other name. `.Field`: a member read of its one operand.
+// `.Binary` and `.Unary`: an operator over its operands. `.Call`: a call of
+// the function its text names, with its arguments. `.Method`: a method
+// call, its receiver then its arguments. `.Try`: `call()!`, its operand.
+// `.Int`, `.Float`, `.String` (one without holes) and `.Bool`: a literal.
+// `.Template`: a String with holes, its text runs (each a `.String`) and
+// its holes' expressions in written order. `.List`: a list literal of its
+// items. `.Other`: any other expression, with no text and no operands.
+ExprInfoKind: enum {
+    Lambda,
+    Block,
+    Let,
+    Param,
+    Name,
+    Field,
+    Binary,
+    Unary,
+    Call,
+    Method,
+    Try,
+    Int,
+    Float,
+    String,
+    Template,
+    Bool,
+    List,
+    Other,
+}
+
+// What a marker's `lower` rule answers for a call it lowers: the call that
+// replaces it, of the function `function` names, which the marker's own
+// module declares, with `args` in order. The replacement is checked where
+// the call is written, as if written there.
+CompilerLowering: struct {
+    function: String,
+    args: [CompilerLoweredArg],
+}
+
+// One argument of a CompilerLowering: a literal the rule writes, or a part
+// of the lowered call, an ExprInfo the rule heard, passed as it is written.
+CompilerLoweredArg: enum {
+    Text(value: String),
+    Int(value: Int),
+    Bool(value: Bool),
+    Written(expr: ExprInfo),
+}
+
 // A marker is a struct that implements Marker: its fields are what a use
 // site passes (`#Label("x")`), and the constants are the rule's settings,
 // each a value known while compiling. The same `impl Marker` block may name a
 // fixed marker stack (`group: #[…]`, which takes no settings), a companion
 // rule (`companion: [Rule, .Site]`) and the `expand: fn(self, target: Target)`
-// template. A package marker can't set `inherits`, `resolution` or `scopes`:
-// only Jet's own markers change how the compiler checks code. A value tag is
+// template. A package marker can't set `inherits`, `resolution`, `scopes` or
+// `jumps`: only Jet's own markers change how the compiler checks code. A value tag is
 // a field-less marker struct with `sites: [.TypeUse]`: its `#FX(!…)` row is
 // what its values may not reach, and only its block also takes `from` (the
 // effects or functions whose results carry it), `timing` (a TagTiming case)
@@ -594,10 +1138,15 @@ Marker: trait {
     resolution: MarkerResolution{.SiteBound},
     // The scopes an inheriting setting may be written on.
     scopes: [MarkerScope]{[]},
+    // What a jump (`return`, `break`, `skip`, a propagated failure) may do at
+    // the edge of the marked body. A block or statement marker must say.
+    jumps: MarkerJumps{.Transparent},
 }
 
 // A place a marker is written. `TypeUse` is a type where it is used, which a
-// value tag marks (`#CardNumber String`).
+// value tag marks (`#CardNumber String`). `Expression` is one value, in front
+// of it (`#Retry(3) fetch()`), and the value block a marker opens
+// (`#Retry(3) { … }`).
 Site: enum {
     Package,
     File,
@@ -616,13 +1165,11 @@ Site: enum {
     Variant,
     Parameter,
     Test,
-    Operation,
-    Text,
+    // A match arm, in front of it (`#Through 1 -> { a() }`).
     Arm,
     TypeUse,
+    FunctionType,
 }
-
-// A match arm, after its body (`1 -> { a() } #Through`).
 
 // How an inner marker setting meets the one it inherits: it applies only
 // where written, replaces the outer one, merges with it, or may only tighten it.
@@ -631,6 +1178,16 @@ MarkerResolution: enum {
     Override,
     Merge,
     Tighten,
+}
+
+// The jump class of a marked body. `Sealed`: no jump may leave it, and a
+// failure inside must be handled inside. `Unwinding`: jumps may leave, and
+// every scope they exit runs its cleanup first, innermost first.
+// `Transparent`: jumps pass through as if the marker were not written.
+MarkerJumps: enum {
+    Sealed,
+    Unwinding,
+    Transparent,
 }
 
 // A scope an inheriting marker setting is written on.
@@ -653,7 +1210,7 @@ EffectAccess: enum {
     // Derives MCP ToolAnnotations from this EffectAccess class, repeatability
     // fact, and whether the operation's effect row reaches an open-world
     // external boundary (`Net`, `Browser`, `Exec`, or `FFI`).
-    tool_annotations: fn(self, repeatable: Bool, open_world: Bool) -> ToolAnnotations Never! {
+    tool_annotations: fn(self, repeatable: Bool, open_world: Bool) -> ToolAnnotations {
         read_only: self == EffectAccess.Reads
         ToolAnnotations{
             read_only_hint: read_only,
@@ -735,15 +1292,16 @@ Gate: enum {
 // A foreign language: the root its modules are imported under (`c` in
 // `use c.stdio`). A type that implements it adds the language, Core's own
 // below and a package's alike, and no local module may take a language's
-// root as its name or alias (E1002).
+// root as its name or alias (E1002). Calls into a language carry the binding
+// package's own kind of the open `FFI` root (`c.FFI`, `python.FFI`).
 Language: trait {
     // The import root: `c`, `py`, `zig`.
     root: String,
 }
 
-// The languages the toolchain's binders bind, in the order of the `FFI`
-// effect's cases; Jetpack's binder table (BinderDescriptor.jet) registers one
-// binder for each of these roots, in this order.
+// The languages the toolchain's binders bind; Jetpack's binder table
+// (BinderDescriptor.jet) registers one binder for each of these roots, in
+// this order.
 GoLanguage: struct {
     impl Language {
         root: "go",

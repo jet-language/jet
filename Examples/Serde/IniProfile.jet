@@ -1,0 +1,84 @@
+// INI profile: `parse` reads a document into a Dyn tree of section Objects
+// whose values are text exactly as written, in source order; `decode<T>`
+// reads the same text into a Codable struct, converting each value by its
+// declared type; duplicates, malformed lines and oversized text are errors
+// that name their line.
+use {
+    core.encoding.[EncodingError, EncodingLimits]
+    ini: core.encoding.ini
+    json: core.encoding.json
+}
+
+#Codable
+Server: struct {
+    host: String,
+    port: U16,
+    ratio: Float,
+    debug: Bool,
+}
+
+#Codable
+Service: struct {
+    server: Server,
+}
+
+format_loc: fn(failure: EncodingError) -> String {
+    line: failure.line.copy() ?? -1
+    col: failure.column.copy() ?? -1
+    "line={line} col={col} path={failure.path} kind={failure.kind} reason={failure.reason}"
+}
+
+format_fields: fn(errs: [FieldError]) -> String {
+    ^parts: [String]{}
+    loop e in errs { parts.push("{e.path}:{e.reason}") }
+    parts.join("; ")
+}
+
+run: fn() {
+    config: "# service settings\n[server]\nport = 08080\nhost = example.org\nratio = 1.50\ndebug = on\n"
+
+    // 1. The tree keeps section and key order and every value's text.
+    tree: ini.parse(config) !! panic("parse: {err}")
+    tree_text: json.to_string(tree) !! panic("render")
+    print("ini.tree={tree_text}")
+
+    // 2. Codable decode converts by declared type.
+    service: ini.decode<Service>(config) !! panic("decode: {format_fields(err)}")
+    print("ini.decode={service.server.host}:{service.server.port} ratio={service.server.ratio} debug={service.server.debug}")
+
+    // 3. A value its type refuses is reported at its path.
+    if ini.decode<Service>("[server]\nhost = h\nport = 70000\nratio = 1\ndebug = maybe\n") == {
+        .Ok(_) -> panic("typed refusal accepted")
+        .Err(errs) -> print("ini.typed={format_fields(errs)}")
+    }
+
+    // 4. The strict profile: each malformed document fails at its line.
+    malformed: [String]{
+        "[server]\nport = 1\n[server]\n",
+        "[server]\nport = 1\nport = 2\n",
+        "port = 1\n[server]\n",
+        "[server]\nport\n",
+        "[server\n",
+    }
+    loop text in malformed {
+        if ini.parse(text) == {
+            .Ok(_) -> panic("malformed INI accepted")
+            .Err(err) -> print("ini.malformed={format_loc(err)}")
+        }
+    }
+
+    // 5. Limits bound the text and each value.
+    ^small: EncodingLimits.safe()
+    small.max_total_bytes = Val(16)
+    if ini.parse(config, small) == {
+        .Ok(_) -> panic("oversized INI accepted")
+        .Err(err) -> print("ini.limit={format_loc(err)}")
+    }
+
+    // 6. Writing keeps the order; parse reads the output back to the same tree.
+    written: ini.to_string(tree) !! panic("to_string")
+    again: ini.parse(written) !! panic("reparse")
+    again_text: json.to_string(again) !! panic("render")
+    print("ini.round_trip={again_text == tree_text}")
+    print(written.trim_end())
+}

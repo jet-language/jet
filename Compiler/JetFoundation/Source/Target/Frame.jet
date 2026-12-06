@@ -35,54 +35,54 @@ JetFrameTypes: struct {
     fixed_storage: [Int],
 }
 
-jet_frame_types: fn(defs: ^^[TTypeDef]) -> JetFrameTypes Never! {
+jet_frame_types: fn(type_table: Interner, type_delta: [InternerDelta], defs: ^^[TTypeDef]) -> JetFrameTypes {
     owned: defs.move()
     ^keys: name_column_table(owned.len() * 2)
     ^rows: name_column(owned.len() * 2)
-    loop (index, definition) in owned { name_column_set_first(keys, rows, definition.key, index) }
-    loop (index, definition) in owned { name_column_set_first(keys, rows, definition.name, index) }
+    loop (index, definition) in owned { name_column_set_first(^keys, ^rows, definition.key, index) }
+    loop (index, definition) in owned { name_column_set_first(^keys, ^rows, definition.name, index) }
     // -3 not yet computed, -2 generic, -1 unknown/cycle, >= 0 cached storage bytes.
     ^fixed: [Int]{}
-    if owned.len() > 0 -> fixed.try_reserve(owned.len()) ?? ()
-    loop definition in owned { fixed.push(if definition.generic_params.len() > 0 -> -2 else -> -3) }
+    if owned.len() > 0 { fixed.try_reserve(owned.len()) !! () }
+    loop definition in owned { fixed.push(if definition.generic_params.len() > 0 { -2 } else { -3 }) }
     ^types: JetFrameTypes{defs: owned.move(), keys: keys.move(), rows: rows.move(), fixed_storage: fixed.move()}
     // Precompute every non-generic declaration's storage once.
     ^laying: [Int]{}
     loop row in 0..<types.defs.len() {
-        if types.fixed_storage[row] == -3 -> ^_: jet_frame_precompute_row(types, row, laying)
+        if types.fixed_storage[row] == -3 { ^_: jet_frame_precompute_row(type_table, type_delta, ^types, row, ^laying) }
     }
     types
 }
 
-jet_frame_precompute_row: fn(types: ^JetFrameTypes, row: Int, laying: ^[Int]) -> Int Never! {
+jet_frame_precompute_row: fn(type_table: Interner, type_delta: [InternerDelta], types: ^JetFrameTypes, row: Int, laying: ^[Int]) -> Int {
     cached: types.fixed_storage[row]
-    if cached != -3 -> return cached
+    if cached != -3 { return cached }
     loop active in laying {
-        if active == row -> return -1
+        if active == row { return -1 }
     }
     laying.push(row)
     ^result: -1
     if types.defs[row].kind == {
         .Enum(_, _) | .UnitFamily(_, _) -> { result = 0 }
-        .Distinct(base, _) -> { result = jet_frame_precompute_type(types, base, laying) }
-        .Alias(target) -> { result = jet_frame_precompute_type(types, target, laying) }
+        .Distinct(base, _) -> { result = jet_frame_precompute_type(type_table, type_delta, ^types, base, ^laying) }
+        .Alias(target) -> { result = jet_frame_precompute_type(type_table, type_delta, ^types, target, ^laying) }
         .Struct(fields, _) -> {
             ^total: 0
             ^ok: true
             loop field_idx in 0..<fields.len() {
-                if fields[field_idx].computed -> next
+                if fields[field_idx].computed { skip }
                 if types.defs[row].boxed_edges.contains(fields[field_idx].name) {
                     total += 8
-                    next
+                    skip
                 }
-                bytes: jet_frame_precompute_type(types, fields[field_idx].ty, laying)
+                bytes: jet_frame_precompute_type(type_table, type_delta, ^types, fields[field_idx].ty, ^laying)
                 if bytes < 0 {
                     ok = false
                     break
                 }
                 total += jet_frame_member_bytes(bytes)
             }
-            if ok -> result = if total < 8 -> 8 else -> total
+            if ok { result = if total < 8 { 8 } else { total } }
         }
     }
     ^_: laying.pop()
@@ -90,48 +90,49 @@ jet_frame_precompute_row: fn(types: ^JetFrameTypes, row: Int, laying: ^[Int]) ->
     result
 }
 
-jet_frame_precompute_type: fn(types: ^JetFrameTypes, ty: Type, laying: ^[Int]) -> Int Never! {
-    if ty == {
+jet_frame_precompute_type: fn(type_table: Interner, type_delta: [InternerDelta], types: ^JetFrameTypes, ty: TypeID, laying: ^[Int]) -> Int {
+    if types_view(type_table, type_delta, ty) == {
         .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) | .Measure(_) -> 0
         .List(_) | .Map(_, _, _) -> 24
-        .InlineRange(base, _, _) | .Quantity(base, _) -> jet_frame_precompute_type(types, base, laying)
-        .Tagged(_, inner) -> jet_frame_precompute_type(types, inner, laying)
+        .InlineRange(base, _, _) | .Quantity(base, _) -> jet_frame_precompute_type(type_table, type_delta, ^types, base, ^laying)
+        .Tagged(_, inner) -> jet_frame_precompute_type(type_table, type_delta, ^types, inner, ^laying)
         .Tuple(fields) -> {
             ^total: 0
             loop field in fields {
-                bytes: jet_frame_precompute_type(types, field.ty, laying)
-                if bytes < 0 -> return -1
+                bytes: jet_frame_precompute_type(type_table, type_delta, ^types, field.ty, ^laying)
+                if bytes < 0 { return -1 }
                 total += jet_frame_member_bytes(bytes)
             }
             total
         }
         .FixedList(elem, len) -> {
             if len == .Literal(_, count) {
-                element: jet_frame_precompute_type(types, elem, laying)
-                if element < 0 -> return -1
+                element: jet_frame_precompute_type(type_table, type_delta, ^types, elem, ^laying)
+                if element < 0 { return -1 }
                 inline: count * jet_frame_member_bytes(element)
-                return if inline > 24 -> inline else -> 24
+                return if inline > 24 { inline } else { 24 }
             }
             -1
         }
+        .Never -> 0
         .Named(name) -> {
-            if name == "Unit" || name == "()" || name == "Never" -> return 0
+            if name == "Unit" || name == "()" { return 0 }
             row: name_column_get(types.keys, types.rows, name) ?? return -1
-            if types.fixed_storage[row] == -2 -> return -1
-            jet_frame_precompute_row(types, row, laying)
+            if types.fixed_storage[row] == -2 { return -1 }
+            jet_frame_precompute_row(type_table, type_delta, ^types, row, ^laying)
         }
         .Apply(name, args) -> {
             if name == "SharedSnapshot" && args.len() == 2 {
-                captured: jet_frame_precompute_type(types, args[1], laying)
-                if captured < 0 -> return -1
+                captured: jet_frame_precompute_type(type_table, type_delta, ^types, args[1], ^laying)
+                if captured < 0 { return -1 }
                 return 16 + jet_frame_member_bytes(captured)
             }
             if name_column_get(types.keys, types.rows, name) == None {
                 return JET_FRAME_CARRIER_BYTES
             }
             ^active_keys: [String]{}
-            loop idx in laying -> active_keys.push(types.defs[idx].key)
-            jet_frame_nominal(types, name, args, [String:Int]{}, active_keys) ?? -1
+            loop idx in laying { active_keys.push(types.defs[idx].key.copy()) }
+            jet_frame_nominal(type_table, type_delta, types, name, args, JetFrameEnv{}, active_keys) ?? -1
         }
     }
 }
@@ -139,43 +140,43 @@ jet_frame_precompute_type: fn(types: ^JetFrameTypes, ty: Type, laying: ^[Int]) -
 // Fast zero-allocation storage lookup for top-level value types (empty env and
 // empty laying stack), consulting precomputed `fixed_storage` for every
 // non-generic nominal declaration.
-jet_frame_storage_fast: fn(types: JetFrameTypes, ty: Type) -> Int? Never! {
-    if ty == {
-        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) | .Measure(_) -> Val(0)
+jet_frame_storage_fast: fn(type_table: Interner, type_delta: [InternerDelta], types: JetFrameTypes, ty: TypeID) -> Int? {
+    if types_view(type_table, type_delta, ty) == {
+        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) | .Measure(_) | .Never -> Val(0)
         .List(_) | .Map(_, _, _) -> Val(24)
-        .InlineRange(base, _, _) | .Quantity(base, _) -> jet_frame_storage_fast(types, base)
-        .Tagged(_, inner) -> jet_frame_storage_fast(types, inner)
+        .InlineRange(base, _, _) | .Quantity(base, _) -> jet_frame_storage_fast(type_table, type_delta, types, base)
+        .Tagged(_, inner) -> jet_frame_storage_fast(type_table, type_delta, types, inner)
         .Named(name) -> {
-            if name == "Unit" || name == "()" || name == "Never" -> return Val(0)
+            if name == "Unit" || name == "()" { return Val(0) }
             row: name_column_get(types.keys, types.rows, name) ?? return None
             cached: types.fixed_storage[row]
-            if cached >= 0 -> Val(cached) else -> None
+            if cached >= 0 { Val(cached) } else { None }
         }
         .Tuple(fields) -> {
             ^total: 0
             loop field in fields {
-                bytes: jet_frame_storage_fast(types, field.ty) ?? return None
+                bytes: jet_frame_storage_fast(type_table, type_delta, types, field.ty) ?? return None
                 total += jet_frame_member_bytes(bytes)
             }
             Val(total)
         }
         .FixedList(elem, len) -> {
             if len == .Literal(_, count) {
-                element: jet_frame_storage_fast(types, elem) ?? return None
+                element: jet_frame_storage_fast(type_table, type_delta, types, elem) ?? return None
                 inline: count * jet_frame_member_bytes(element)
-                return Val(if inline > 24 -> inline else -> 24)
+                return Val(if inline > 24 { inline } else { 24 })
             }
             None
         }
         .Apply(name, args) -> {
             if name == "SharedSnapshot" && args.len() == 2 {
-                captured: jet_frame_storage_fast(types, args[1]) ?? return None
+                captured: jet_frame_storage_fast(type_table, type_delta, types, args[1]) ?? return None
                 return Val(16 + jet_frame_member_bytes(captured))
             }
             if name_column_get(types.keys, types.rows, name) == None {
                 return Val(JET_FRAME_CARRIER_BYTES)
             }
-            jet_frame_nominal(types, name, args, [String:Int]{}, [String]{})
+            jet_frame_nominal(type_table, type_delta, types, name, args, JetFrameEnv{}, [String]{})
         }
     }
 }
@@ -186,60 +187,75 @@ jet_frame_storage_fast: fn(types: JetFrameTypes, ty: Type) -> Int? Never! {
 // its storage, plus up to 8 bytes of padding to 16-byte alignment. None:
 // `ty` names a type with no known size, such as a generic parameter no
 // instance has bound.
-jet_frame_value_bytes: fn(types: JetFrameTypes, ty: Type) -> Int? Never! {
-    storage: jet_frame_storage_fast(types, ty) ?? return None
-    slot: if storage == 0 -> 16 else -> 24 + storage
+jet_frame_value_bytes: fn(type_table: Interner, type_delta: [InternerDelta], types: JetFrameTypes, ty: TypeID) -> Int? {
+    storage: jet_frame_storage_fast(type_table, type_delta, types, ty) ?? return None
+    slot: if storage == 0 { 16 } else { 24 + storage }
     Val(JET_FRAME_VALUE_SLOTS * slot)
+}
+
+// The generic parameters of the declaration at `row` of the frame types,
+// each bound at its position in `bound`: a type parameter to its argument's
+// storage, a number parameter to its length. Row -1 binds none.
+JetFrameEnv: struct {
+    row: Int{-1},
+    bound: [Int]{[Int]{}},
+}
+
+// What `env` binds parameter `name` to.
+jet_frame_bound: fn(types: JetFrameTypes, env: JetFrameEnv, name: String) -> Int? {
+    if env.row < 0 { return None }
+    loop (index, parameter) in types.defs[env.row].generic_params {
+        if parameter.name == name { return Val(env.bound[index]) }
+    }
+    None
 }
 
 // The stack storage a value of `ty` takes beside its home word, as JetIR
 // BuildTypes.jet ir_value_type lays it out, rounded up to 8 bytes. It is 0
 // for a value carried in one word.
-// - `env` binds each generic parameter of the declaration being sized: a
-//   type parameter to its argument's storage, a number parameter to its
-//   length.
+// - `env` binds each generic parameter of the declaration being sized.
 // - `laying` holds the declarations being sized. A declaration reached
 //   again inline has no finite size.
-jet_frame_storage_bytes: fn(types: JetFrameTypes, ty: Type, env: [String:Int], laying: [String]) -> Int? Never! {
-    if ty == {
-        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) | .Measure(_) -> Val(0)
+jet_frame_storage_bytes: fn(type_table: Interner, type_delta: [InternerDelta], types: JetFrameTypes, ty: TypeID, env: JetFrameEnv, laying: [String]) -> Int? {
+    if types_view(type_table, type_delta, ty) == {
+        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) | .Measure(_) | .Never -> Val(0)
         // A list or map header: its length, capacity and data address.
         .List(_) | .Map(_, _, _) -> Val(24)
-        .InlineRange(base, _, _) | .Quantity(base, _) -> jet_frame_storage_bytes(types, base, env, laying)
-        .Tagged(_, inner) -> jet_frame_storage_bytes(types, inner, env, laying)
+        .InlineRange(base, _, _) | .Quantity(base, _) -> jet_frame_storage_bytes(type_table, type_delta, types, base, env, laying)
+        .Tagged(_, inner) -> jet_frame_storage_bytes(type_table, type_delta, types, inner, env, laying)
         .Tuple(fields) -> {
             ^total: 0
             loop field in fields {
-                bytes: jet_frame_storage_bytes(types, field.ty, env, laying) ?? return None
+                bytes: jet_frame_storage_bytes(type_table, type_delta, types, field.ty, env, laying) ?? return None
                 total += jet_frame_member_bytes(bytes)
             }
             Val(total)
         }
         // `[T#N]` is inline, or the List of its N elements.
         .FixedList(elem, len) -> {
-            count: jet_frame_measure(len, env) ?? return None
-            element: jet_frame_storage_bytes(types, elem, env, laying) ?? return None
+            count: jet_frame_measure(types, len, env) ?? return None
+            element: jet_frame_storage_bytes(type_table, type_delta, types, elem, env, laying) ?? return None
             inline: count * jet_frame_member_bytes(element)
-            Val(if inline > 24 -> inline else -> 24)
+            Val(if inline > 24 { inline } else { 24 })
         }
-        .Named(name) -> jet_frame_nominal(types, name, [Type]{}, env, laying)
-        .Apply(name, args) -> jet_frame_nominal(types, name, args, env, laying)
+        .Named(name) -> jet_frame_nominal(type_table, type_delta, types, name, [TypeID]{}, env, laying)
+        .Apply(name, args) -> jet_frame_nominal(type_table, type_delta, types, name, args, env, laying)
     }
 }
 
 // The bytes a member of `storage` takes in an aggregate: a one-word value
 // takes its word.
-jet_frame_member_bytes: fn(storage: Int) -> Int Never! { if storage == 0 -> 8 else -> storage }
+jet_frame_member_bytes: fn(storage: Int) -> Int { if storage == 0 { 8 } else { storage } }
 
 // The length of a fixed list of `measure`, with each number parameter read
 // from `env`.
-jet_frame_measure: fn(measure: Measure, env: [String:Int]) -> Int? Never! {
+jet_frame_measure: fn(types: JetFrameTypes, measure: Measure, env: JetFrameEnv) -> Int? {
     if measure == {
         .Literal(_, value) -> Val(value)
-        .Symbol(_, name) -> env.get(name)
+        .Symbol(_, name) -> jet_frame_bound(types, env, name)
         .Combined(_, rule, left, right) -> {
-            l: jet_frame_measure(left, env) ?? return None
-            r: jet_frame_measure(right, env) ?? return None
+            l: jet_frame_measure(types, left, env) ?? return None
+            r: jet_frame_measure(types, right, env) ?? return None
             if rule == {
                 .Add -> Val(l + r)
                 .Mul -> Val(l * r)
@@ -261,32 +277,30 @@ jet_frame_measure: fn(measure: Measure, env: [String:Int]) -> Int? Never! {
 // so it takes at least JET_FRAME_CARRIER_BYTES. An applied name with no
 // declaration is such a carrier. A bare name with no declaration has no
 // known size.
-jet_frame_nominal: fn(types: JetFrameTypes, name: String, args: [Type], env: [String:Int], laying: [String]) -> Int? Never! {
+jet_frame_nominal: fn(type_table: Interner, type_delta: [InternerDelta], types: JetFrameTypes, name: String, args: [TypeID], env: JetFrameEnv, laying: [String]) -> Int? {
     if args.len() == 0 {
-        if env.len() > 0 {
-            if env.get(name) == .Val(bound) -> return Val(bound)
-        }
-        if name == "Unit" || name == "()" || name == "Never" -> return Val(0)
+        if jet_frame_bound(types, env, name) == .Val(bound) { return Val(bound) }
+        if name == "Unit" || name == "()" { return Val(0) }
     }
     if name == "SharedSnapshot" && args.len() == 2 {
-        captured: jet_frame_storage_bytes(types, args[1], env, laying) ?? return None
+        captured: jet_frame_storage_bytes(type_table, type_delta, types, args[1], env, laying) ?? return None
         return Val(16 + jet_frame_member_bytes(captured))
     }
     row: name_column_get(types.keys, types.rows, name) ?? {
-        if args.len() == 0 -> return None
+        if args.len() == 0 { return None }
         return Val(JET_FRAME_CARRIER_BYTES)
     }
     if args.len() == 0 && types.fixed_storage[row] >= 0 && laying.len() == 0 {
         return Val(types.fixed_storage[row])
     }
     definition: types.defs[row]
-    if laying.contains(definition.key) -> return None
-    if definition.generic_params.len() != args.len() -> return None
-    if args.len() == 0 && types.fixed_storage[row] >= 0 -> return Val(types.fixed_storage[row])
-    ^params: [String:Int]{}
-    loop (index, parameter) in definition.generic_params {
-        bound: if args[index] == .Measure(measure) -> jet_frame_measure(measure, env) else -> jet_frame_storage_bytes(types, args[index], env, laying)
-        params[parameter.name.copy()] = bound ?? return None
+    if laying.contains(definition.key) { return None }
+    if definition.generic_params.len() != args.len() { return None }
+    if args.len() == 0 && types.fixed_storage[row] >= 0 { return Val(types.fixed_storage[row]) }
+    ^params: JetFrameEnv{row: row, bound: [Int]{}}
+    loop index in 0..<args.len() {
+        bound: if types_view(type_table, type_delta, args[index]) == .Measure(measure) { jet_frame_measure(types, measure, env) } else { jet_frame_storage_bytes(type_table, type_delta, types, args[index], env, laying) }
+        params.bound.push(bound ?? return None)
     }
     ^inner: laying
     inner.push(definition.key.copy())
@@ -294,20 +308,20 @@ jet_frame_nominal: fn(types: JetFrameTypes, name: String, args: [Type], env: [St
         .Struct(fields, _) -> {
             ^total: 0
             loop field in fields {
-                if field.computed -> next
+                if field.computed { skip }
                 if definition.boxed_edges.contains(field.name) {
                     total += 8
-                    next
+                    skip
                 }
-                bytes: jet_frame_storage_bytes(types, field.ty, params, inner) ?? return None
+                bytes: jet_frame_storage_bytes(type_table, type_delta, types, field.ty, params, inner) ?? return None
                 total += jet_frame_member_bytes(bytes)
             }
-            if total < 8 -> 8 else -> total
+            if total < 8 { 8 } else { total }
         }
         .Enum(_, _) | .UnitFamily(_, _) -> 0
-        .Distinct(base, _) -> jet_frame_storage_bytes(types, base, params, inner) ?? return None
-        .Alias(target) -> jet_frame_storage_bytes(types, target, params, inner) ?? return None
+        .Distinct(base, _) -> jet_frame_storage_bytes(type_table, type_delta, types, base, params, inner) ?? return None
+        .Alias(target) -> jet_frame_storage_bytes(type_table, type_delta, types, target, params, inner) ?? return None
     }
-    if args.len() > 0 && declared < JET_FRAME_CARRIER_BYTES -> return Val(JET_FRAME_CARRIER_BYTES)
+    if args.len() > 0 && declared < JET_FRAME_CARRIER_BYTES { return Val(JET_FRAME_CARRIER_BYTES) }
     Val(declared)
 }

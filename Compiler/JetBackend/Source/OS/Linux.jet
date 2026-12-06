@@ -198,9 +198,9 @@ os_syscall: fn(number: Int, a1: Int, a2: Int, a3: Int, a4: Int, a5: Int, a6: Int
 }
 
 // Whether a system call result is `-errno` rather than a value.
-os_failed: fn(result: Int) -> Bool Never! { result < 0 && result > -4096 }
+os_failed: fn(result: Int) -> Bool { result < 0 && result > -4096 }
 
-os_page_round: fn(size: Int) -> Int Never! {
+os_page_round: fn(size: Int) -> Int {
     size + (OS_PAGE_SIZE - size % OS_PAGE_SIZE) % OS_PAGE_SIZE
 }
 
@@ -234,7 +234,7 @@ os_map: fn(size: Int, protection: Int) -> Int {
 os_map_with: fn(address: Int, size: Int, protection: Int, flags: Int, fd: Int, offset: Int) -> Int {
     #Unsafe("the caller owns `address .. address + size` when it names one, so a fixed mapping replaces only its own pages; the pages mapped are the caller's alone") {
         mapped: Int{os_map_untracked_i64(I64{address}, I64{os_page_round(size)}, I64{protection}, I64{flags}, I64{fd}, I64{offset})}
-        if !os_failed(mapped) -> core_mem.mapped(mapped, size)
+        if !os_failed(mapped) { core_mem.mapped(mapped, size) }
         mapped
     }
 }
@@ -487,9 +487,9 @@ os_wait4_i64: fn(pid: I64, status: I64, options: I64, rusage: I64) -> I64 {
     }
 }
 
-os_ptrace_i64: fn(request: I64, pid: I64, addr: I64, data: I64) -> I64 {
+os_ptrace_i64: fn(request: I64, pid: I64, addr: I64, data_value: I64) -> I64 {
     #Unsafe("ptrace(2) acts on traced process `pid` with caller-vetted `addr` and `data`") {
-        os_syscall_i64(I64{101}, request, pid, addr, data, I64{0}, I64{0})
+        os_syscall_i64(I64{101}, request, pid, addr, data_value, I64{0}, I64{0})
     }
 }
 
@@ -2044,6 +2044,25 @@ os_equal_64_i64: fn(left: I64, right: I64) -> I64 {
     add rax, rcx
     shr rax, 16 ; -> return
     ; clobbers rcx, xmm0, xmm1, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7
+    """
+}
+
+// One 32-byte step of the runtime's C string length (RawWords.jet strlen):
+// bit i of the result is set when byte i of the 32 bytes at `at` is 0.
+// SSE2 is baseline on x86-64, so every x86-64 processor runs it.
+#[Unsafe("the caller holds the 32 bytes at at readable"), FFI(asm)]
+os_zero_mask_32_i64: fn(at: I64) -> I64 {
+    """
+    movups xmm0, xmmword ptr [{at}]
+    movups xmm1, xmmword ptr [{at} + 16]
+    pxor xmm2, xmm2
+    pcmpeqb xmm0, xmm2
+    pcmpeqb xmm1, xmm2
+    pmovmskb rax, xmm0
+    pmovmskb rcx, xmm1
+    shl rcx, 16
+    or rax, rcx ; -> return
+    ; clobbers rcx, xmm0, xmm1, xmm2
     """
 }
 

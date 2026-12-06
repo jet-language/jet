@@ -5,22 +5,34 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "JetStringValue.h"
 // A heap text is this 32-byte body behind its 8-byte owner word.
 typedef struct { unsigned char *data; int64_t length,capacity,cache; } Text;
 _Static_assert(sizeof(Text)==32,"refcounted text body");
 extern void jet_rt_alloc_init(void);
 extern Text *jet_rt_string_from_static(const unsigned char *,int64_t);
 extern void jet_rt_string_drop(Text *);
-extern Text *jet_text_nfc(Text *);
-extern Text *jet_text_normalize_nfc(Text *);
+// Both routes write their String value into the caller's cell.
+extern void jet_text_nfc_into(JetString *,const JetString *);
+extern void jet_text_normalize_nfc_into(JetString *,const JetString *);
 static FILE *seed;
-static int equal(const Text *a,const Text *b) {
-    return a->length==b->length && (!a->length || memcmp(a->data,b->data,(size_t)a->length)==0);
+static int equal(const JetString *a,const Text *b) {
+    return jet_string_len(a)==b->length && (!b->length || memcmp(jet_string_data(a),b->data,(size_t)b->length)==0);
+}
+static int same(const JetString *a,const JetString *b) {
+    return jet_string_len(a)==jet_string_len(b) && (!jet_string_len(a) || memcmp(jet_string_data(a),jet_string_data(b),(size_t)jet_string_len(a))==0);
 }
 static int64_t owners(const Text *t) { return *(const int64_t *)((const char *)t-8) & 0x3fffffffffffffff; }
-static int ascii(const Text *t) {
-    for(int64_t i=0;i<t->length;++i) if(t->data[i]>=0x80) return 0;
+static int ascii(const unsigned char *data,int64_t length) {
+    for(int64_t i=0;i<length;++i) if(data[i]>=0x80) return 0;
     return 1;
+}
+// A value that holds no bytes of its own: inline, or owned by a handle that
+// it is the one holder of.
+static int fresh(const JetString *value) {
+    if(jet_string_is_inline(value)) return 1;
+    uint64_t owner=jet_string_owner(value);
+    return jet_string_is_owned(value) && owner && owners((const Text *)(uintptr_t)owner)==1;
 }
 static Text *scalars(const char *s) {
     size_t size=strlen(s)*4+1, used=0;
@@ -39,24 +51,30 @@ static Text *scalars(const char *s) {
 }
 static void check(Text *input,Text *expected,size_t row,unsigned column) {
     assert(owners(input)==1);
-    Text *a=jet_text_nfc(input),*b=jet_text_normalize_nfc(input);
-    if(!equal(a,expected) || !equal(b,expected)) {
+    JetString in=jet_string_of_handle(input),a,b; jet_text_nfc_into(&a,&in); jet_text_normalize_nfc_into(&b,&in);
+    if(!equal(&a,expected) || !equal(&b,expected)) {
         fprintf(stderr,"NFC mismatch row %zu column %u\n",row,column); abort();
     }
     if(seed && row) {
         char line[16384]; assert(fgets(line,sizeof(line),seed));
-        Text *oracle=scalars(line); assert(equal(a,oracle) && equal(b,oracle));
+        Text *oracle=scalars(line); assert(equal(&a,oracle) && equal(&b,oracle));
         jet_rt_string_drop(oracle);
     }
-    // ASCII text is already NFC: both routes share the input by refcount.
-    // Every other input yields two fresh owners over fresh bytes.
-    int shared=ascii(input);
-    if(shared) assert(a==input && b==input && owners(input)==3);
-    else assert(a!=input && b!=input && a!=b && owners(a)==1 && owners(b)==1 && a->data!=input->data && b->data!=input->data && a->data!=b->data);
-    Text *again=jet_text_nfc(a); assert(equal(again,a));
-    if(ascii(a)) assert(again==a && owners(a)==(shared?4:2));
-    else assert(again!=a && owners(again)==1 && again->data!=a->data);
-    jet_rt_string_drop(again); jet_rt_string_drop(a); jet_rt_string_drop(b);
+    // ASCII text is already NFC: each route's value holds the input itself
+    // (inline when it fits). Every other input yields two fresh values over
+    // fresh bytes.
+    uint64_t whole=(uint64_t)(uintptr_t)input;
+    if(ascii(input->data,input->length)) {
+        if(input->length<=JET_STRING_INLINE_MAX) assert(jet_string_is_inline(&a) && jet_string_is_inline(&b) && owners(input)==1);
+        else assert(jet_string_owner(&a)==whole && jet_string_owner(&b)==whole && owners(input)==3);
+    } else {
+        assert(fresh(&a) && fresh(&b) && jet_string_owner(&a)!=whole && jet_string_owner(&b)!=whole);
+        assert(jet_string_data(&a)!=input->data && jet_string_data(&b)!=input->data && jet_string_data(&a)!=jet_string_data(&b));
+    }
+    JetString again; jet_text_nfc_into(&again,&a); assert(same(&again,&a));
+    if(ascii(jet_string_data(&a),jet_string_len(&a))) assert(jet_string_is_inline(&again) || jet_string_data(&again)==jet_string_data(&a));
+    else assert(fresh(&again) && jet_string_data(&again)!=jet_string_data(&a));
+    jet_rt_string_drop((Text *)(void *)&again); jet_rt_string_drop((Text *)(void *)&a); jet_rt_string_drop((Text *)(void *)&b);
     assert(owners(input)==1);
 }
 static void focused(const char *input,const char *expected) {

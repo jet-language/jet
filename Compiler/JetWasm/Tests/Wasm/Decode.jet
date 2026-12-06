@@ -17,22 +17,22 @@ use jet_wasm.[
     wasm_is_component,
 ]
 
-component_of: fn(bytes: ^^[U8]) -> WasmComponent Never! {
+component_of: fn(bytes: ^^[U8]) -> WasmComponent {
     if wasm_decode_component(bytes) == {
         .Ok(component) -> component
         .Err(error) -> panic("decode failed: {error.render()}")
     }
 }
 
-component_failure: fn(bytes: ^^[U8]) -> String Never! {
+component_failure: fn(bytes: ^^[U8]) -> String {
     if wasm_decode_component(bytes) == {
         .Ok(_) -> ""
         .Err(error) -> error.render()
     }
 }
 
-raw_module_failure: fn(values: [Int]) -> String Never! {
-    bytes: loop value in values -> U8{value}
+raw_module_failure: fn(values: [Int]) -> String {
+    bytes: [loop value in values { U8{value} }]
     if wasm_decode_module(bytes) == {
         .Ok(_) -> ""
         .Err(error) -> error.render()
@@ -40,9 +40,9 @@ raw_module_failure: fn(values: [Int]) -> String Never! {
 }
 
 // The decode failure of a module with the standard header followed by `sections`.
-module_failure: fn(sections: [Int]) -> String Never! {
+module_failure: fn(sections: [Int]) -> String {
     ^values: [Int]{0, 0x61, 0x73, 0x6d, 1, 0, 0, 0}
-    loop value in sections -> values.push(value)
+    loop value in sections { values.push(value) }
     raw_module_failure(values)
 }
 
@@ -76,7 +76,7 @@ module_failure: fn(sections: [Int]) -> String Never! {
     assert_eq(component.core_instances[0].source, 0)
     assert_eq(component.core_memories.len(), 1)
     assert_eq(component.core_memories[0].name, "memory")
-    names: loop entry in component.exports -> entry.name
+    names: [loop entry in component.exports { entry.name }]
     assert_eq(names, [String]{"scale", "hypot", "gcd", "is-enabled", "greet"})
     greet: component.export_named("greet") ?? panic("greet export")
     assert_eq(greet.sort, WASM_SORT_FUNC)
@@ -130,7 +130,10 @@ module_failure: fn(sections: [Int]) -> String Never! {
 }
 
 #Test("text and non-component inputs fail with the component diagnostic") {
-    assert_eq(component_failure(fixture("Examples/Modules/Packages/PluginFailure/malformed_guest.wasm")), "not a WebAssembly Component: magic header not detected (at byte 0)")
+    // A text file handed over as a guest: built here, so no example ships a
+    // malformed artifact.
+    text: [loop byte in "deliberately malformed Component fixture\n".bytes() { byte }]
+    assert_eq(component_failure(text), "not a WebAssembly Component: magic header not detected (at byte 0)")
     assert_eq(component_failure(fixture("Tests/Run/Foundations/Capabilities/guest/hostile/capability_guest.wasm")), "not a WebAssembly Component: magic header not detected (at byte 0)")
     core_header: [U8]{U8{0}, U8{0x61}, U8{0x73}, U8{0x6d}, U8{1}, U8{0}, U8{0}, U8{0}}
     assert_eq(component_failure(core_header), "not a WebAssembly Component: this is a core module (at byte 4)")

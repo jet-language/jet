@@ -1,0 +1,49 @@
+# The core.crypto envelope contract. The safe surface (seal, open, sign,
+# verify) takes no nonce and no algorithm and fails closed with typed refusals,
+# the same on O0, O1 and O2. A caller-chosen nonce or algorithm runs only
+# through core.crypto.expert inside an audited `#Unsafe` region, where the
+# XChaCha20-Poly1305 tag matches draft-irtf-cfrg-xchacha-03 appendix A.3.1
+# (c0875924c1c7987947deafd8780acf49). Ordinary code cannot print, compare,
+# reflect or serialize a secret value or secret key.
+fixture: CryptoEnvelopeContract.fixture
+env: NO_COLOR=1
+step: jet run -O0 safe_roundtrip.jet
+exit: 0
+stdout: = "seal: fresh nonce per seal = true\nopen: round trip = true\nopen: wrong recipient -> refused OpenFailed\nopen: wrong aad -> refused OpenFailed\nopen: flipped tag bit -> refused OpenFailed\nseal: no recipients -> refused KeyRejected\nsign: signature bytes = 64\nverify: genuine = true\nverify: altered message = false\nverify: other key = false\nsignature: short bytes -> refused Length\n"
+stderr: empty
+step: jet run -O1 safe_roundtrip.jet
+exit: 0
+stdout: = "seal: fresh nonce per seal = true\nopen: round trip = true\nopen: wrong recipient -> refused OpenFailed\nopen: wrong aad -> refused OpenFailed\nopen: flipped tag bit -> refused OpenFailed\nseal: no recipients -> refused KeyRejected\nsign: signature bytes = 64\nverify: genuine = true\nverify: altered message = false\nverify: other key = false\nsignature: short bytes -> refused Length\n"
+stderr: empty
+step: jet run -O2 safe_roundtrip.jet
+exit: 0
+stdout: = "seal: fresh nonce per seal = true\nopen: round trip = true\nopen: wrong recipient -> refused OpenFailed\nopen: wrong aad -> refused OpenFailed\nopen: flipped tag bit -> refused OpenFailed\nseal: no recipients -> refused KeyRejected\nsign: signature bytes = 64\nverify: genuine = true\nverify: altered message = false\nverify: other key = false\nsignature: short bytes -> refused Length\n"
+stderr: empty
+step: jet run -O0 expert_gated.jet
+exit: 0
+stdout: = "xchacha20poly1305: ciphertext+tag bytes = 130\nxchacha20poly1305: tag = c0875924c1c7987947deafd8780acf49\nxchacha20poly1305: round trip = true\naes256gcm: round trip = true\n"
+stderr: empty
+step: jet run -O1 expert_gated.jet
+exit: 0
+stdout: = "xchacha20poly1305: ciphertext+tag bytes = 130\nxchacha20poly1305: tag = c0875924c1c7987947deafd8780acf49\nxchacha20poly1305: round trip = true\naes256gcm: round trip = true\n"
+stderr: empty
+step: jet run -O2 expert_gated.jet
+exit: 0
+stdout: = "xchacha20poly1305: ciphertext+tag bytes = 130\nxchacha20poly1305: tag = c0875924c1c7987947deafd8780acf49\nxchacha20poly1305: round trip = true\naes256gcm: round trip = true\n"
+stderr: empty
+step: jet check expert_outside_unsafe.jet
+exit: 1
+stderr: ~ "Error: Jet.CryptoExpertNotAllowed: `core.crypto.expert.xchacha20poly1305_seal` requires an audited `#Unsafe` region" # a caller-chosen nonce needs the expert gate
+stderr: ~ "Error: Jet.CryptoExpertNotAllowed: `core.crypto.expert.aes256gcm_seal` requires an audited `#Unsafe` region" # a caller-chosen algorithm needs the expert gate
+stderr: count "Error: Jet.UnknownArgumentLabel: `core.crypto.seal` has no parameter labeled `nonce`" = 1 # the safe seal has no nonce parameter
+stderr: count "Error: Jet.UnknownArgumentLabel: `core.crypto.seal` has no parameter labeled `algorithm`" = 1 # nor an algorithm parameter
+stderr: count "Error: Jet.CryptoExpertNotAllowed" = 2 # one refusal per expert call
+stderr: !~ "Jet.Panic" # a rejected fallible Core call reports, never stops the compiler
+file: .jet/build absent
+step: jet check secret_exposure.jet
+exit: 1
+stderr: ~ "Error: Jet.ValueTypeMismatch: Secret-bearing `Secret` cannot be printed" # print refuses a Secret
+stderr: ~ "Error: Jet.EqualityNotSupported: Secret-bearing `Secret` values cannot use `==`" # == refuses a Secret
+stderr: ~ "Error: Jet.ValueTypeMismatch: Secret-bearing `SigningKey` cannot be reflected" # reflection refuses a signing key
+stderr: ~ "Error: Jet.UnknownMethod: `encode` is forbidden on secret-bearing `X25519SecretKey`" # serialization refuses an X25519 secret key
+stderr: ~ "4 problems found" # each exposure is its own report

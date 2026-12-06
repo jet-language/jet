@@ -65,68 +65,68 @@ use {
     publication_advisory_crypto: core.crypto
 }
 
-publication_advisory_test_version: fn(raw: String) -> PublicationSemVer Never! {
+publication_advisory_test_version: fn(raw: String) -> PublicationSemVer {
     publication_parse_semver(raw) ?? panic("invalid advisory test version")
 }
 
-publication_advisory_test_feed: fn(records: String) -> PublicationAdvisoryFeed Never! {
+publication_advisory_test_feed: fn(records: String) -> PublicationAdvisoryFeed {
     key: "00".repeat(32)
     id: publication_advisory_key_id(key) ?? panic("key id")
     if publication_parse_advisory_feed("{PUBLICATION_ADVISORY_FEED_MAGIC}\nfeed|1|100|200000|86400|{id}|{key}|sig\n{records}") == {
-        .Ok(feed) -> return feed
+        .Ok(feed) -> feed
         .Err(error) -> panic(error.diagnostic.what)
     }
 }
 
 // Real Core Ed25519 deterministic fixture. No RNG/helper/mock provider.
 publication_advisory_test_signed_feed: fn(seed: [U8]) -> PublicationAdvisoryFeed PublicationDiagnosticError! {
-    key: crypto.SigningKey.from_bytes(seed) ?? panic("32 byte seed fixture")
+    key: crypto.SigningKey.from_bytes(seed) !! panic("32 byte seed fixture")
     public: hex.encode(key.public_key().bytes)
     close(key)
     ^feed: publication_advisory_test_feed("")
-    feed.public_key = public
+    feed.public_key = public.copy()
     feed.key_id = publication_advisory_key_id(public) ?? panic("valid key")
-    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex())
+    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex())!
     Ok(feed)
 }
 
-publication_advisory_test_policy: fn(feed: PublicationAdvisoryFeed, now: Int) -> PublicationAdvisoryPolicy Never! {
+publication_advisory_test_policy: fn(feed: PublicationAdvisoryFeed, now: Int) -> PublicationAdvisoryPolicy {
     // Authorization takes an already-verified snapshot; this fixture tests that
     // function's policy rules, not feed verification or the signature trust seam.
-    PublicationAdvisoryPolicy{feed: feed, trust: PublicationAdvisoryTrustRoot{public_key: feed.public_key}, receipt: PublicationAdvisoryReceipt{sequence: feed.sequence, digest: publication_advisory_feed_digest(feed), key_id: feed.key_id, issued_at: feed.issued_at, expires_at: feed.expires_at, maturity_seconds: 86400}, now: now}
+    PublicationAdvisoryPolicy{feed: feed.copy(), trust: PublicationAdvisoryTrustRoot{public_key: feed.public_key.copy()}, receipt: PublicationAdvisoryReceipt{sequence: feed.sequence, digest: publication_advisory_feed_digest(feed), key_id: feed.key_id.copy(), issued_at: feed.issued_at, expires_at: feed.expires_at, maturity_seconds: 86400}, now: now}
 }
 
-publication_advisory_test_lock: fn(name: String, version: String, source: LockSource) -> LockFile Never! {
+publication_advisory_test_lock: fn(name: String, version: String, source: LockSource) -> LockFile {
     ^lock: LockFile.empty()
-    lock.packages.push(LockedPackage{name: name, version: version, source: source, fingerprint: "sha256-aabb"})
+    lock.packages.push(LockedPackage{name: name.copy(), version: version.copy(), source: source.copy(), fingerprint: "sha256-aabb"})
     lock
 }
 
-publication_advisory_test_parse_error: fn(text: String) -> Diagnostic Never! {
+publication_advisory_test_parse_error: fn(text: String) -> Diagnostic {
     if publication_parse_advisory_feed(text) == {
         .Ok(_) -> panic("expected malformed feed")
-        .Err(error) -> return error.diagnostic
+        .Err(error) -> error.diagnostic
     }
 }
 
-publication_advisory_test_trust_error: fn(text: String) -> Diagnostic Never! {
+publication_advisory_test_trust_error: fn(text: String) -> Diagnostic {
     if publication_parse_advisory_trust(text) == {
         .Ok(_) -> panic("expected malformed trust")
-        .Err(error) -> return error.diagnostic
+        .Err(error) -> error.diagnostic
     }
 }
 
-publication_advisory_test_verify_error: fn(feed: PublicationAdvisoryFeed, trust: PublicationAdvisoryTrustRoot, now: Int) -> Diagnostic Never! {
+publication_advisory_test_verify_error: fn(feed: PublicationAdvisoryFeed, trust: PublicationAdvisoryTrustRoot, now: Int) -> Diagnostic {
     if publication_verify_advisory_feed(feed, trust, now) == {
         .Ok(_) -> panic("expected rejected feed")
-        .Err(error) -> return error.diagnostic
+        .Err(error) -> error.diagnostic
     }
 }
 
-publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPolicy, package: String, version: String, exception: PackagePolicyException?) -> Diagnostic Never! {
+publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPolicy, package: String, version: String, exception: PackagePolicyException?) -> Diagnostic {
     if publication_authorize_registry_candidate_with_source_exception(policy, package, version, exception) == {
         .Ok(_) -> panic("expected denied candidate")
-        .Err(error) -> return error.diagnostic
+        .Err(error) -> error.diagnostic
     }
 }
 
@@ -150,7 +150,7 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
 
 #Test("publication signed_advisory_feed_parser_binds_exact_policy_targets") {
     fixture: publication_advisory_test_feed("release|mylib#1.0.3|100|third-party\nadvisory|ADV-1|mylib|^1.0|1.0.5|security fix|high\nexception|mylib#1.0.3|incident response|security-team|200000\n")
-    feed: publication_parse_advisory_feed(publication_advisory_feed_text(fixture).replace("feed|1|", "feed|7|")) ?? panic("signed feed records should parse")
+    feed: publication_parse_advisory_feed(publication_advisory_feed_text(fixture).replace("feed|1|", "feed|7|")) !! panic("signed feed records should parse")
     assert_eq(feed.sequence, 7)
     assert_eq(feed.releases[0].source_class, PublicationSourceClass.ThirdParty)
     assert_eq(feed.exceptions[0].package, "mylib")
@@ -160,7 +160,7 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
 
 #Test("publication advisory_trust_and_policy_fail_closed") {
     assert_eq(publication_advisory_test_trust_error("public_key=00\npublic_key=11\n").code, "E2607")
-    revoked: publication_parse_advisory_trust("public_key=00\nrevoked_key=00\n") ?? panic("trust")
+    revoked: publication_parse_advisory_trust("public_key=00\nrevoked_key=00\n") !! panic("trust")
     assert(revoked.revoked_keys.contains("00"))
     assert_eq(publication_advisory_test_trust_error("public_key=00\nmin_sequence=1\naccepted_digest=bad\n").code, "E2607")
     diagnostic: publication_e2609("mylib", "1.0.3", 86500, .ThirdParty)
@@ -202,7 +202,7 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
     }
     assert_eq(publication_advisory_test_trust_error("").code, "E2610")
     assert_eq(publication_advisory_test_trust_error("public_key=00\naccepted_digest=sha256-{"00".repeat(32)}").code, "E2610")
-    trust: publication_parse_advisory_trust("# comment\npublic_key=00\nmin_sequence=+1\nrevoked_key=11\nrevoked_key=11\nrevoked_key=22") ?? panic("trust")
+    trust: publication_parse_advisory_trust("# comment\npublic_key=00\nmin_sequence=+1\nrevoked_key=11\nrevoked_key=11\nrevoked_key=22") !! panic("trust")
     assert_eq(trust.min_sequence, 1)
     assert_eq(trust.revoked_keys.len(), 2)
 }
@@ -218,25 +218,25 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
 }
 
 #Test("publication advisory authorization maturity exact exceptions and advisory precedence") {
-    ^feed: publication_advisory_test_feed("release|freshlib#1.2.0|100|third-party\n")
+    feed: publication_advisory_test_feed("release|freshlib#1.2.0|100|third-party\n")
     ^policy: publication_advisory_test_policy(feed, 200)
     immature: publication_advisory_test_authorization_error(policy, "freshlib", "1.2.0", None)
     assert_eq(immature.code, "E2609")
     assert(immature.what.contains("freshlib#1.2.0"))
     assert_eq(publication_advisory_test_authorization_error(policy, "freshlib", "bad", None).code, "E2610")
     assert_eq(publication_advisory_test_authorization_error(policy, "freshlib", "1.2.1", None).code, "E2610")
-    ^exception: PackagePolicyException{id: "JSA-2026-0001", scope: "freshlib#1.2.0", reason: "urgent security fix", expires_at: 1000}
-    publication_authorize_registry_candidate_with_source_exception(policy, "freshlib", "1.2.0", Val(exception)) ?? panic("active source exception")
+    exception: PackagePolicyException{id: "JSA-2026-0001", scope: "freshlib#1.2.0", reason: "urgent security fix", expires_at: 1000}
+    publication_authorize_registry_candidate_with_source_exception(policy, "freshlib", "1.2.0", Val(exception)) !! panic("active source exception")
     loop invalid in
         ([PackagePolicyException]{PackagePolicyException{id: "", scope: exception.scope, reason: exception.reason, expires_at: 1000}, PackagePolicyException{id: exception.id, scope: "freshlib#1.2.1", reason: exception.reason, expires_at: 1000}, PackagePolicyException{id: exception.id, scope: exception.scope, reason: " ", expires_at: 1000}, PackagePolicyException{id: exception.id, scope: exception.scope, reason: exception.reason, expires_at: 200}}) {
         assert_eq(publication_advisory_test_authorization_error(policy, "freshlib", "1.2.0", Val(invalid)).code, "E2610")
     }
     policy.now = 86500
-    publication_authorize_registry_candidate(policy, "freshlib", "1.2.0") ?? panic("mature boundary")
+    publication_authorize_registry_candidate(policy, "freshlib", "1.2.0") !! panic("mature boundary")
     policy.now = 86499
     assert_eq(publication_advisory_test_authorization_error(policy, "freshlib", "1.2.0", None).code, "E2609")
     policy.feed.exceptions = [PublicationAdvisoryException]{PublicationAdvisoryException{package: "freshlib", version: publication_advisory_test_version("1.2.0"), reason: "urgent", reviewer: "team", expires_at: 86500}}
-    publication_authorize_registry_candidate(policy, "freshlib", "1.2.0") ?? panic("feed exception")
+    publication_authorize_registry_candidate(policy, "freshlib", "1.2.0") !! panic("feed exception")
     policy.feed.advisories = publication_advisory_test_feed("advisory|A|freshlib|^1||risk|low\n").advisories
     assert_eq(publication_advisory_test_authorization_error(policy, "freshlib", "1.2.0", Val(exception)).code, "E2610")
     policy.now = 200
@@ -247,7 +247,7 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
         ([PublicationSourceClass]{PublicationSourceClass.FirstParty, PublicationSourceClass.Workspace}) {
         policy.feed.advisories = [PublicationAdvisory]{}
         policy.feed.releases[0].source_class = source
-        publication_authorize_registry_candidate(policy, "freshlib", "1.2.0") ?? panic("source class maturity exemption")
+        publication_authorize_registry_candidate(policy, "freshlib", "1.2.0") !! panic("source class maturity exemption")
     }
     assert_eq(publication_advisory_saturating_add(PUBLICATION_U64_MAX - 10, 11), PUBLICATION_U64_MAX)
 }
@@ -275,7 +275,7 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
 #Test("publication audit_e2603_on_vulnerable_dep") {
     lock: publication_advisory_test_lock("crypto-lib", "0.9.0", .Root)
     feed: publication_advisory_test_feed("advisory|JET-2026-SEC-001|crypto-lib|^0|0.9.5|Timing side-channel in AES-GCM|critical\n")
-    matches: publication_audit_lockfile(lock, feed.advisories) ?? panic("audit")
+    matches: publication_audit_lockfile(lock, feed.advisories) !! panic("audit")
     assert_eq(matches.len(), 1)
     diagnostic: matches[0].diagnostic
     assert_eq(diagnostic.code, "E2603")
@@ -289,10 +289,10 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
 #Test("publication audit_non_critical_is_advisory") {
     lock: publication_advisory_test_lock("util-lib", "1.0.0", .Root)
     feed: publication_advisory_test_feed("advisory|JET-2026-INFO-1|util-lib|^1|1.0.2|Minor info leak in debug logs|low\n")
-    matches: publication_audit_lockfile(lock, feed.advisories) ?? panic("audit")
+    matches: publication_audit_lockfile(lock, feed.advisories) !! panic("audit")
     assert_eq(matches.len(), 1)
     assert_eq(matches[0].severity, PublicationSeverity.Low)
-    loop matched in matches -> assert(matched.severity != PublicationSeverity.Critical)
+    loop matched in matches { assert(matched.severity != PublicationSeverity.Critical) }
 }
 
 #Test("publication advisory lock maturity all sources and source summaries") {
@@ -300,26 +300,26 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
     lock.packages.push(LockedPackage{name: "local", version: "1.0.0", source: .Path("local")})
     lock.packages.push(LockedPackage{name: "mylib", version: "1.0.0", source: .Git{url: "https://example.invalid/repo", selector: "main"}})
     ^feed: publication_advisory_test_feed("")
-    missing: publication_lock_maturity_diagnostics(lock, feed, 86400, 200, [PackagePolicyException]{}) ?? panic("maturity")
+    missing: publication_lock_maturity_diagnostics(lock, feed, 86400, 200, [PackagePolicyException]{}) !! panic("maturity")
     assert_eq(missing.maturity.len(), 1)
     assert_eq(missing.maturity[0].code, "E2610")
     feed = publication_advisory_test_feed("release|mylib#1.0.0|100|third-party\n")
-    immature: publication_lock_maturity_diagnostics(lock, feed, 86400, 200, [PackagePolicyException]{}) ?? panic("maturity")
+    immature: publication_lock_maturity_diagnostics(lock, feed, 86400, 200, [PackagePolicyException]{}) !! panic("maturity")
     assert_eq(immature.maturity[0].code, "E2609")
     exception: PackagePolicyException{id: "JSA-2026-0001", scope: "mylib#1.0.0", reason: "urgent security fix", expires_at: 1000}
-    excepted: publication_lock_maturity_diagnostics(lock, feed, 86400, 200, [PackagePolicyException]{exception}) ?? panic("exception")
+    excepted: publication_lock_maturity_diagnostics(lock, feed, 86400, 200, [PackagePolicyException]{exception.copy()}) !! panic("exception")
     assert_eq(excepted.maturity.len(), 0)
     assert_eq(excepted.source_exceptions[0], exception.summary())
-    expired: publication_lock_maturity_diagnostics(lock, feed, 86400, 1000, [PackagePolicyException]{exception}) ?? panic("expired")
+    expired: publication_lock_maturity_diagnostics(lock, feed, 86400, 1000, [PackagePolicyException]{exception}) !! panic("expired")
     assert_eq(expired.maturity.len(), 1)
     assert_eq(expired.source_exceptions.len(), 0)
 }
 
 #Test("publication signed advisory receipt rollback revocation fork freshness and tamper") {
-    seed: hex.decode("01".repeat(32)) ?? panic("seed")
-    ^feed: publication_advisory_test_signed_feed(seed) ?? panic("sign")
-    ^trust: publication_parse_advisory_trust("public_key={feed.public_key}\nmin_sequence=1\n") ?? panic("trust")
-    receipt: publication_verify_advisory_feed(feed, trust, 200) ?? panic("verified")
+    seed: hex.decode("01".repeat(32)) !! panic("seed")
+    ^feed: publication_advisory_test_signed_feed(seed) !! panic("sign")
+    ^trust: publication_parse_advisory_trust("public_key={feed.public_key}\nmin_sequence=1\n") !! panic("trust")
+    receipt: publication_verify_advisory_feed(feed, trust, 200) !! panic("verified")
     assert_eq(receipt.sequence, 1)
     assert_eq(receipt.maturity_seconds, 86400)
     assert_eq(receipt.digest, publication_advisory_feed_digest(feed))
@@ -332,7 +332,7 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
     trust.revoked_keys = [String]{}
     trust.accepted_digest = Val(receipt.digest)
     feed.maturity_seconds = 86401
-    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex()) ?? panic("sign fork")
+    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex()) !! panic("sign fork")
     assert(publication_advisory_test_verify_error(feed, trust, 200).what.contains("forked"))
     trust.accepted_digest = None
     feed.maturity_seconds = 1
@@ -344,38 +344,38 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
     feed.issued_at = 501
     assert(publication_advisory_test_verify_error(feed, trust, 200).what.contains("future"))
     feed.issued_at = 100
-    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex()) ?? panic("sign restored")
+    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex()) !! panic("sign restored")
     feed.maturity_seconds = 86401
     tampered: publication_advisory_test_verify_error(feed, trust, 200)
     assert_eq(tampered.code, "E2610")
     assert(tampered.what.contains("signature does not verify"))
     feed.maturity_seconds = 0
-    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex()) ?? panic("sign default")
-    default_receipt: publication_verify_advisory_feed(feed, trust, 200) ?? panic("default")
+    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex()) !! panic("sign default")
+    default_receipt: publication_verify_advisory_feed(feed, trust, 200) !! panic("default")
     assert_eq(default_receipt.maturity_seconds, 86400)
 }
 
 #Test("publication signed advisory audit source and feed exceptions clear only maturity") {
-    seed: hex.decode("01".repeat(32)) ?? panic("seed")
-    ^feed: publication_advisory_test_signed_feed(seed) ?? panic("sign")
+    seed: hex.decode("01".repeat(32)) !! panic("seed")
+    ^feed: publication_advisory_test_signed_feed(seed) !! panic("sign")
     feed.releases = publication_advisory_test_feed("release|mylib#1.0.0|100|third-party\n").releases
-    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex()) ?? panic("sign release")
+    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex()) !! panic("sign release")
     trust: PublicationAdvisoryTrustRoot{public_key: feed.public_key, min_sequence: 1}
     lock: publication_advisory_test_lock("mylib", "1.0.0", .Root)
-    immature: publication_audit_advisory_feed(lock, feed, trust, 200) ?? panic("audit")
+    immature: publication_audit_advisory_feed(lock, feed, trust, 200) !! panic("audit")
     assert_eq(immature.maturity[0].code, "E2609")
     exception: PackagePolicyException{id: "JSA-2026-0001", scope: "mylib#1.0.0", reason: "urgent security fix", expires_at: 1000}
-    source: publication_audit_advisory_feed_with_source_exceptions(lock, feed, trust, 200, [PackagePolicyException]{exception}) ?? panic("source exception")
+    source: publication_audit_advisory_feed_with_source_exceptions(lock, feed, trust, 200, [PackagePolicyException]{exception.copy()}) !! panic("source exception")
     assert_eq(source.maturity.len(), 0)
     assert_eq(source.source_exceptions[0], exception.summary())
     feed.exceptions = publication_advisory_test_feed("exception|mylib#1.0.0|urgent security fix|security-team|1000\n").exceptions
-    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex()) ?? panic("sign exception")
-    excepted: publication_audit_advisory_feed(lock, feed, trust, 200) ?? panic("feed exception")
+    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex()) !! panic("sign exception")
+    excepted: publication_audit_advisory_feed(lock, feed, trust, 200) !! panic("feed exception")
     assert_eq(excepted.maturity.len(), 0)
     assert_eq(excepted.matches.len(), 0)
     feed.advisories = publication_advisory_test_feed("advisory|A|mylib|^1||risk|critical\n").advisories
-    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex()) ?? panic("sign advisory")
-    risky: publication_audit_advisory_feed_with_source_exceptions(lock, feed, trust, 200, [PackagePolicyException]{exception}) ?? panic("risky audit")
+    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex()) !! panic("sign advisory")
+    risky: publication_audit_advisory_feed_with_source_exceptions(lock, feed, trust, 200, [PackagePolicyException]{exception}) !! panic("risky audit")
     assert_eq(risky.maturity.len(), 0)
     assert_eq(risky.matches[0].severity, PublicationSeverity.Critical)
 }
@@ -385,19 +385,19 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
     scratch: sys.get("JET_SCRATCH_ROOT") ?? (sys.get("JET_STATE_ROOT") ?? files.join(sys.get("XDG_CACHE_HOME") ?? files.join(home, ".cache"), "jet-dev"))
     root: files.join(scratch, "jet-advisory-native-{sys.pid()}")
     files.remove_all(root).drop("stale fixture may be absent")
-    files.create_dir_all(files.join(root, ".jet")) ?? panic("mkdir")
+    files.create_dir_all(files.join(root, ".jet")) !! panic("mkdir")
     ^previous: [String:String?]{}
     loop name in
         ([String]{"JET_KEYS_DIR", "JET_ADVISORY_DB", "JET_ADVISORY_PUBLIC_KEY", "JET_ADVISORY_TRUST"}) {
         previous[name] = sys.get(name)
     }
     sys.set("JET_KEYS_DIR", files.join(root, "keys"))
-    generated: publication_keygen("advisory", false) ?? panic("native keygen #3597/#3593")
+    generated: publication_keygen("advisory", false) !! panic("native keygen #3597/#3593")
     ^feed: publication_advisory_test_feed("")
     feed.public_key = generated.public_key_hex
     feed.key_id = publication_advisory_key_id(feed.public_key) ?? panic("id")
-    feed.signature = publication_sign_advisory_feed(feed, generated.seed_path) ?? panic("sign")
-    files.write(files.join(files.join(root, ".jet"), "advisories.db"), publication_advisory_feed_text(feed)) ?? panic("feed")
+    feed.signature = publication_sign_advisory_feed(feed, generated.seed_path) !! panic("sign")
+    files.write(files.join(files.join(root, ".jet"), "advisories.db"), publication_advisory_feed_text(feed)) !! panic("feed")
     sys.set("JET_ADVISORY_DB", files.join(files.join(root, ".jet"), "advisories.db"))
     sys.set("JET_ADVISORY_PUBLIC_KEY", feed.public_key)
     sys.set("JET_ADVISORY_TRUST", "environment path must not be trusted")
@@ -408,17 +408,17 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
     loop name in previous.keys() {
         if previous[name] == {
             .Val(value) -> { sys.set(name, value) }
-            .None -> { _: sys.unset(name) ?? panic("restore env") }
+            .None -> { _: sys.unset(name) !! panic("restore env") }
         }
     }
-    files.remove_all(root) ?? panic("cleanup")
+    files.remove_all(root) !! panic("cleanup")
 }
 
 // Foreign bridges are dependencies, never root/path maturity exemptions.
 #Test("publication audit_lockfile_includes_foreign_rust_bridge_packages") {
     lock: publication_advisory_test_lock("base64", "0.22.1", .Foreign{language: "rust", reference: "base64@0.22.1", output: "sha256-bridge"})
     feed: publication_advisory_test_feed("advisory|RUSTSEC-TEST|base64|^0.22||bridge advisory|high\n")
-    matches: publication_audit_lockfile(lock, feed.advisories) ?? panic("foreign audit")
+    matches: publication_audit_lockfile(lock, feed.advisories) !! panic("foreign audit")
     assert_eq(matches.len(), 1)
     assert_eq(matches[0].severity, PublicationSeverity.High)
     assert(matches[0].diagnostic.what.contains("base64"))
@@ -427,14 +427,14 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
 #Test("publication maturity_window_applies_to_foreign_rust_bridge_packages") {
     lock: publication_advisory_test_lock("base64", "0.22.1", .Foreign{language: "rust", reference: "base64@0.22.1", output: "sha256-bridge"})
     feed: publication_advisory_test_feed("release|base64#0.22.1|100|third-party\n")
-    immature: publication_lock_maturity_diagnostics(lock, feed, 86400, 200, [PackagePolicyException]{}) ?? panic("foreign maturity")
+    immature: publication_lock_maturity_diagnostics(lock, feed, 86400, 200, [PackagePolicyException]{}) !! panic("foreign maturity")
     assert_eq(immature.source_exceptions.len(), 0)
     assert_eq(immature.maturity.len(), 1)
     assert_eq(immature.maturity[0].code, "E2609")
     assert(immature.maturity[0].what.contains("base64#0.22.1"))
-    mature: publication_lock_maturity_diagnostics(lock, feed, 86400, 86500, [PackagePolicyException]{}) ?? panic("mature foreign")
+    mature: publication_lock_maturity_diagnostics(lock, feed, 86400, 86500, [PackagePolicyException]{}) !! panic("mature foreign")
     assert_eq(mature.maturity.len(), 0)
-    missing: publication_lock_maturity_diagnostics(lock, publication_advisory_test_feed(""), 86400, 200, [PackagePolicyException]{}) ?? panic("missing foreign")
+    missing: publication_lock_maturity_diagnostics(lock, publication_advisory_test_feed(""), 86400, 200, [PackagePolicyException]{}) !! panic("missing foreign")
     assert_eq(missing.maturity.len(), 1)
     assert_eq(missing.maturity[0].code, "E2610")
 }
@@ -442,7 +442,7 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
 #Test("publication audit_lockfile_emits_e2603") {
     lock: publication_advisory_test_lock("mylib", "1.0.3", .Root)
     feed: publication_advisory_test_feed("advisory|ADV-001|mylib|^1.0|1.0.5|XSS in template engine|medium\n")
-    matches: publication_audit_lockfile(lock, feed.advisories) ?? panic("medium audit")
+    matches: publication_audit_lockfile(lock, feed.advisories) !! panic("medium audit")
     assert_eq(matches.len(), 1)
     assert_eq(matches[0].diagnostic.code, "E2603")
     assert_eq(matches[0].severity, PublicationSeverity.Medium)
@@ -452,7 +452,7 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
     lock: publication_advisory_test_lock("mylib", "1.0.3", .Root)
     feed: publication_advisory_test_feed("advisory|ADV-002|mylib|^1.0||Heap overflow|critical\n")
     assert_eq(feed.advisories[0].severity, PublicationSeverity.Critical)
-    matches: publication_audit_lockfile(lock, feed.advisories) ?? panic("critical audit")
+    matches: publication_audit_lockfile(lock, feed.advisories) !! panic("critical audit")
     assert_eq(matches.len(), 1)
     assert_eq(matches[0].severity, PublicationSeverity.Critical)
 }

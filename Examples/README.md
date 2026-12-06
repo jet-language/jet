@@ -14,7 +14,7 @@ each lesson teaches the safe default first.
 | 1 | [Basics](Basics/) | Values, output, loops, branches and functions: the shortest path through Jet. |
 | 2 | [Types](Types/) | Structs, enums, optionals, traits, patterns and units of measure. |
 | 3 | [Collections](Collections/) | Lists, maps, sets, queues and the iterator adapters over them. |
-| 4 | [Text](Text/) | Strings, formatting, Unicode, regular expressions and checked text. |
+| 4 | [Text](Text/) | Strings, formatting, Unicode, regular expressions and DSL literals. |
 | 5 | [Math](Math/) | Numbers, exact arithmetic, operators, randomness and numeric compute. |
 | 6 | [Memory](Memory/) | Ownership, views, shared state, allocation and the unsafe tier. |
 | 7 | [ErrorsAndEffects](ErrorsAndEffects/) | Failures and how they travel, effects and authority, and contracts. |
@@ -57,7 +57,7 @@ jet test Compiler --profile golden
 It runs each golden at every optimization level: `O0` is `jet run`, and
 `O1` and `O2` check the same golden through `jet build` and the built
 binary (same stdin, arguments and working directory). `-O0`
-narrows a run to the first, `--filter=Basics/` to one area.
+narrows a run to the first, `--filter Basics/` to one area.
 
 The suite reads the central known-failing ledger (`Tests/known-failing.tsv`)
 and a `# KNOWN-FAILING` header in an example's `.case`. An owned failure
@@ -132,7 +132,7 @@ making the long form the only path.
 | Teach first | Keep beside it as expert |
 | --- | --- |
 | `#CLI` typed entry arguments | Raw `process.args()` walks |
-| `para_map` / `task.group` | Hand-rolled channels, tasks, and joins |
+| `para_map` / `#Task(.Group)` | Hand-rolled channels, tasks, and joins |
 | `files.open(...).lines()` streaming | Materializing all file text before processing |
 
 [`Basics/FirstHour.jet`](Basics/FirstHour.jet) and its
@@ -154,14 +154,14 @@ the same source.
 
 | Source | Rule it demonstrates | Normative decisions | UI/snapshot check | Command |
 | --- | --- | --- | --- | --- |
-| [`Basics/LoopForms.jet`](Basics/LoopForms.jet) | One `loop` keyword covers infinite, conditional, source, list-pair, map-pair and index-only loops, inclusive and exclusive ranges, strides and countdowns, and eager value-position collection; `next` advances the source and `break` leaves. | S19 loops (D-LOOP-HEADER2, D-LOOP-ADVANCE2, D-LOOPEVAL1, D-COMPREHENSION1, D-LOOP-COMMA1, D-LOOP-IN1), D-LOOP-SUBJECT1, S22/S72 ranges with D-RANGE-EXCL1 and D-RANGE-BACKWARD1, S23 loop control | [`Basics/LoopForms.out`](Basics/LoopForms.out) | `jet run Examples/Basics/LoopForms.jet` |
+| [`Basics/LoopForms.jet`](Basics/LoopForms.jet) | One `loop` keyword covers infinite, conditional, source, list-pair, map-pair and index-only loops, inclusive and exclusive ranges, strides and countdowns, and eager value-position collection; `skip` advances the source and `break` leaves. | S19 loops (D-LOOP-HEADER2, D-LOOP-ADVANCE2, D-LOOPEVAL1, D-COMPREHENSION1, D-LOOP-COMMA1, D-LOOP-IN1), D-LOOP-SUBJECT1, S22/S72 ranges with D-RANGE-EXCL1 and D-RANGE-BACKWARD1, S23 loop control | [`Basics/LoopForms.out`](Basics/LoopForms.out) | `jet run Examples/Basics/LoopForms.jet` |
 | [`Tests/UI/list_loop_mutate.jet`](../Tests/UI/list_loop_mutate.jet) | While a loop reads `nums`, its body may not change `nums`; E0507 asks for one intent: a separate result, a fixed snapshot, or an explicit work queue. The recorded repair [`list_loop_mutate.fixed.jet`](../Tests/UI/list_loop_mutate.fixed.jet) is the legal form: a fixed index domain computed once. | S19 (the source is evaluated once and read for the whole body, D-LOOPEVAL1); E0507 `Jet.CollectionChangedWhileRead` | [`Tests/UI/list_loop_mutate.stderr`](../Tests/UI/list_loop_mutate.stderr) | `jet check Tests/UI/list_loop_mutate.jet` |
-| [`ErrorsAndEffects/Errors/Errors.jet`](ErrorsAndEffects/Errors/Errors.jet) | `Ok`/`Err`, unmarked propagation, `??` fallback recovery, and an explicit result-pattern table are distinct routes. | S7 propagation, S34 failure-returning return, S71 `??` fallback, D-FAIL-MODEL1, D-FAIL-CARRIER1, S68 `if` arm tables | [`ErrorsAndEffects/Errors/Errors.out`](ErrorsAndEffects/Errors/Errors.out) | `jet run Examples/ErrorsAndEffects/Errors/Errors.jet` |
-| [`Tests/UI/fallible_entry_unhandled.jet`](../Tests/UI/fallible_entry_unhandled.jet) | An unmarked fallible call propagates only into a caller whose failure type it can reach. A `#Error` failure reaches the default `Err` of a `run` that names no failure type by its text, but this `ParseError` holds a function and has no text, so E2402 rejects the call. The recorded repair [`fallible_entry_unhandled.fixed.jet`](../Tests/UI/fallible_entry_unhandled.fixed.jet) recovers locally with `??`. | S7 propagation, S71 `??` fallback, D-FAIL-CONV1; E2402 `Jet.MissingErrorConversion` | [`Tests/UI/fallible_entry_unhandled.stderr`](../Tests/UI/fallible_entry_unhandled.stderr) | `jet check Tests/UI/fallible_entry_unhandled.jet` |
+| [`ErrorsAndEffects/Errors/Errors.jet`](ErrorsAndEffects/Errors/Errors.jet) | `Ok`/`Err`, unmarked propagation, `!!` failure recovery, and an explicit result-pattern table are distinct routes. | S7 propagation, S34 failure-returning return, S71 `??` fallback, D-FAIL-MODEL1, D-FAIL-CARRIER1, S68 `if` arm tables | [`ErrorsAndEffects/Errors/Errors.out`](ErrorsAndEffects/Errors/Errors.out) | `jet run Examples/ErrorsAndEffects/Errors/Errors.jet` |
+| [`Tests/UI/fallible_entry_unhandled.jet`](../Tests/UI/fallible_entry_unhandled.jet) | An unmarked fallible call propagates only into a caller whose failure type it can reach. A `#Error` failure reaches the default `Err` of a `run` that names no failure type by its text, but this `ParseError` holds a function and has no text, so E2402 rejects the call. The recorded repair [`fallible_entry_unhandled.fixed.jet`](../Tests/UI/fallible_entry_unhandled.fixed.jet) recovers locally with `!!`. | S7 propagation, S71 `??` fallback, D-FAIL-CONV1; E2402 `Jet.MissingErrorConversion` | [`Tests/UI/fallible_entry_unhandled.stderr`](../Tests/UI/fallible_entry_unhandled.stderr) | `jet check Tests/UI/fallible_entry_unhandled.jet` |
 | [`ErrorsAndEffects/Errors/TypedErrorFamilies.jet`](ErrorsAndEffects/Errors/TypedErrorFamilies.jet) | One declared `impl Target.From(Source)` rail changes only the error carrier and preserves the success payload. | D-FAIL-CONV1, S7 propagation, S71 `??` fallback | [`ErrorsAndEffects/Errors/TypedErrorFamilies.out`](ErrorsAndEffects/Errors/TypedErrorFamilies.out) | `jet run Examples/ErrorsAndEffects/Errors/TypedErrorFamilies.jet` |
 | [`Tests/UI/error_family_missing_conversion.jet`](../Tests/UI/error_family_missing_conversion.jet) | A plain fallible call propagates into a different error family only through a declared conversion; without `impl AppErr.From(FileErr)`, E2404 rejects `read_config(path)` inside `load`. The recorded repair [`error_family_missing_conversion.fixed.jet`](../Tests/UI/error_family_missing_conversion.fixed.jet) declares that conversion and checks clean. | D-FAIL-CONV1, S7 propagation; E2404 `Jet.ErrorNotPropagatable` | [`Tests/UI/error_family_missing_conversion.stderr`](../Tests/UI/error_family_missing_conversion.stderr) | `jet check Tests/UI/error_family_missing_conversion.jet` |
-| [`Memory/ScopeGuard.jet`](Memory/ScopeGuard.jet) | A scope guard runs once at scope exit in reverse registration order, including plain-call failure propagation before the caller's `??` fallback; it remains distinct from resource-only `defer close`. | S63 / D-SHAPE-RESOURCE1 / D-SHAPE-RESOURCE2 resource cleanup, S7 propagation, S71 `??` fallback | [`Memory/ScopeGuard.out`](Memory/ScopeGuard.out) | `jet run Examples/Memory/ScopeGuard.jet` |
-| [`Tests/UI/scope_guard_discarded.jet`](../Tests/UI/scope_guard_discarded.jet) | A `ScopeGuard` left as a bare statement is dropped at once, so E0419 rejects it. The recorded repair [`scope_guard_discarded.fixed.jet`](../Tests/UI/scope_guard_discarded.fixed.jet) binds it, so the callback runs when the scope exits. | S63 resource cleanup; E0419 `Jet.MustUseIgnored` | [`Tests/UI/scope_guard_discarded.stderr`](../Tests/UI/scope_guard_discarded.stderr) | `jet check Tests/UI/scope_guard_discarded.jet` |
+| [`Memory/DeferNoAlloc.jet`](Memory/DeferNoAlloc.jet) | A block `#Defer` and a run-once `#Defer(scope: .Fn)` are fixed frame records, so a function that denies `Mem.Alloc` uses both; only a `scope: .Fn` cleanup inside a loop needs heap storage. | S63 resource cleanup | [`Memory/DeferNoAlloc.out`](Memory/DeferNoAlloc.out) | `jet run Examples/Memory/DeferNoAlloc.jet` |
+| [`Memory/DeferOutcomes.jet`](Memory/DeferOutcomes.jet) | `#Defer` cleanups run once at their target scope's end, newest first, on every exit including plain-call failure propagation before the caller's `!!` fallback; `.Ok`/`.Err` filter on the scope's outcome and `scope: .Fn` aims an inner-block cleanup at the function end. | S63 resource cleanup, S7 propagation, S71 fallback | [`Memory/DeferOutcomes.out`](Memory/DeferOutcomes.out) | `jet run Examples/Memory/DeferOutcomes.jet` |
 
 [`Basics/StructCallWord.jet`](Basics/StructCallWord.jet) demonstrates
 fixed-width FNV results in record fields, direct and wrapper calls, and record

@@ -1,9 +1,10 @@
 /// Automatic scope-end cleanup is the safety net. A
 /// still-live local whose type implements `Close` is closed exactly once when
 /// its scope ends: on success, an early return, a returned error, `break` and
-/// `next`. Deferred closes run first, then the automatic closes in reverse
-/// declaration order. A value moved to a new owner is closed by that owner,
-/// never twice.
+/// `skip`. A `#Defer { close(x) }` runs where it was written among the scope's
+/// cleanups: the automatic closes and deferred closes run in reverse order of
+/// their declarations and defers, so a local declared after the defer closes
+/// first. A value moved to a new owner is closed by that owner, never twice.
 Resource: struct {
     name: String,
 
@@ -34,7 +35,7 @@ early: fn(stop: Bool) {
 
 fallible: fn(fail: Bool) -> Int StepFail! {
     held: Resource{name: "error path"}
-    if fail -> return Err(StepFail.Bad)
+    if fail { return Err(StepFail.Bad) }
     print("fallible body {held.name}")
     Ok(1)
 }
@@ -42,15 +43,15 @@ fallible: fn(fail: Bool) -> Int StepFail! {
 looped: fn() {
     loop n in [0, 1, 2] {
         item: Resource{name: "loop {n}"}
-        if n == 0 -> next
-        if n == 1 -> break
+        if n == 0 { skip }
+        if n == 1 { break }
         print("unreached {item.name}")
     }
 }
 
 ordered: fn() {
     deferred: Resource{name: "deferred"}
-    defer close(deferred)
+    #Defer { close(deferred) }
     automatic: Resource{name: "automatic"}
     print("ordered body {automatic.name}")
 }
@@ -58,7 +59,7 @@ ordered: fn() {
 consume: fn(resource: ^^Resource) { print("consume {resource.name}") }
 
 make: fn(name: String) -> Resource {
-    made: Resource{name: name}
+    made: Resource{name: name.copy()}
     made
 }
 
@@ -76,8 +77,8 @@ run: fn() {
     success()
     early(true)
     early(false)
-    print("fallible {fallible(true) ?? -1}")
+    print("fallible {fallible(true) !! -1}")
     looped()
-    ordered()
+    ordered()!
     moved()
 }

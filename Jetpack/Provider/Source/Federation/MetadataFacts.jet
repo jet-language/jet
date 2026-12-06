@@ -24,10 +24,10 @@ MetadataFacts: struct {
     replacement_candidates: [ReplacementCandidate],
     conflicts: [String],
 
-    empty: fn(family: ProviderFamily, name: String) -> MetadataFacts Never! {
+    empty: fn(family: ProviderFamily, name: String) -> MetadataFacts {
         MetadataFacts{
             family: family,
-            name: name,
+            name: name.copy(),
             version: "",
             source_identity: "",
             integrity_hash: "",
@@ -48,21 +48,21 @@ MetadataFacts: struct {
 
     // Name, version, license, and dependency keys from a flat Cargo.toml read
     // (`normalize_cargo`); a `build =` line records a build script.
-    from_cargo_manifest: fn(cargo_toml: String) -> MetadataFacts Never! {
+    from_cargo_manifest: fn(cargo_toml: String) -> MetadataFacts {
         ^facts: MetadataFacts.empty(ProviderFamily.Cargo, provider_toml_string(cargo_toml, "name") ?? "")
         facts.version = provider_toml_string(cargo_toml, "version") ?? ""
         facts.license = provider_toml_string(cargo_toml, "license") ?? ""
         facts.dependencies = provider_toml_dependency_keys(cargo_toml, "[dependencies]")
         facts.build_dependencies = provider_toml_dependency_keys(cargo_toml, "[build-dependencies]")
-        if cargo_toml.contains("build =") -> facts.scripts.push("build.rs")
+        if cargo_toml.contains("build =") { facts.scripts.push("build.rs") }
         facts.source_identity = "cargo:{facts.name}@{facts.version}"
         facts
     }
 
     // A PyPI distribution (`normalize_pypi`); dynamic metadata is a todo.
-    from_pypi: fn(name: String, version: String, dynamic_metadata: Bool) -> MetadataFacts Never! {
+    from_pypi: fn(name: String, version: String, dynamic_metadata: Bool) -> MetadataFacts {
         ^facts: MetadataFacts.empty(ProviderFamily.PyPI, name)
-        facts.version = version
+        facts.version = version.copy()
         facts.source_identity = "pypi:{name}@{version}"
         if dynamic_metadata {
             facts.todos.push("dynamic metadata must be resolved before build execution")
@@ -71,21 +71,21 @@ MetadataFacts: struct {
     }
 
     // A SwiftPM package pinned by revision (`normalize_swiftpm`).
-    from_swiftpm: fn(name: String, revision: String) -> MetadataFacts Never! {
+    from_swiftpm: fn(name: String, revision: String) -> MetadataFacts {
         ^facts: MetadataFacts.empty(ProviderFamily.SwiftPM, name)
-        facts.version = revision
+        facts.version = revision.copy()
         facts.source_identity = "swiftpm:{name}@{revision}"
-        facts.integrity_hash = revision
+        facts.integrity_hash = revision.copy()
         facts.typed["provider.revision"] = [String]{revision}
         facts
     }
 
     // Record one typed text fact, replacing any earlier value.
-    add_typed_text: fn(^self, key: String, value: String) Never! {
+    add_typed_text: fn(^self, key: String, value: String) {
         self.typed[key] = [String]{value}
     }
 
-    first_typed: fn(self, key: String) -> String? Never! {
+    first_typed: fn(self, key: String) -> String? {
         values: self.typed.get(key) ?? return None
         values.get(0)
     }
@@ -93,14 +93,14 @@ MetadataFacts: struct {
     // The selector key and value that identify this package exactly: a
     // binary's digest, a SwiftPM revision, a GitHub release revision when
     // unversioned, else the version, else the digest. Empty when none.
-    identity_selector: fn(self) -> {key: String, value: String} Never! {
+    identity_selector: fn(self) -> {key: String, value: String} {
         if self.family == ProviderFamily.Binary {
-            return {key: "digest", value: self.integrity_hash}
+            return {key: "digest", value: self.integrity_hash.copy()}
         }
         if self.family == ProviderFamily.SwiftPM {
             if self.first_typed("provider.revision") == {
                 .Val(revision) -> {
-                    if revision != "" -> return {key: "revision", value: revision}
+                    if revision != "" { return {key: "revision", value: revision} }
                 }
                 .None -> {}
             }
@@ -115,8 +115,8 @@ MetadataFacts: struct {
                 .None -> {}
             }
         }
-        if self.version != "" -> return {key: "version", value: self.version}
-        if self.integrity_hash != "" -> return {key: "digest", value: self.integrity_hash}
+        if self.version != "" { return {key: "version", value: self.version.copy()} }
+        if self.integrity_hash != "" { return {key: "digest", value: self.integrity_hash.copy()} }
         {key: "version", value: ""}
     }
 }
@@ -132,84 +132,84 @@ ProviderFactReport: struct {
 
     // A report over `facts` that loses the package name or exact identity
     // when either is missing; the facts' conflicts carry over.
-    with_identity: fn(facts: MetadataFacts) -> ProviderFactReport Never! {
+    with_identity: fn(facts: MetadataFacts) -> ProviderFactReport {
         ^losses: [String]{}
-        if facts.name == "" -> losses.push("provider metadata has no package name")
+        if facts.name == "" { losses.push("provider metadata has no package name") }
         if facts.identity_selector().value == "" {
             losses.push("provider metadata has no exact version, revision, or digest")
         }
         conflicts: facts.conflicts
-        ProviderFactReport{facts: facts, losses: losses, conflicts: conflicts, native_format: "", native_document: ""}
+        ProviderFactReport{facts: facts.copy(), losses: losses, conflicts: conflicts.copy(), native_format: "", native_document: ""}
     }
 
     // A report that could not read the document at all.
-    unreadable: fn(family: ProviderFamily, name: String, loss: String) -> ProviderFactReport Never! {
+    unreadable: fn(family: ProviderFamily, name: String, loss: String) -> ProviderFactReport {
         ProviderFactReport{facts: MetadataFacts.empty(family, name), losses: [String]{loss}, conflicts: [String]{}, native_format: "", native_document: ""}
     }
 
     // Keep the native document and its format beside the typed facts.
-    retaining: fn(self, native_format: String, document: String) -> ProviderFactReport Never! {
+    retaining: fn(self, native_format: String, document: String) -> ProviderFactReport {
         ^out: self
-        out.native_format = native_format
-        out.native_document = document
+        out.native_format = native_format.copy()
+        out.native_document = document.copy()
         out
     }
 }
 
 // The first `key = value` line's value with its quotes trimmed.
-provider_toml_string: fn(raw: String, key: String) -> String? Never! {
+provider_toml_string: fn(raw: String, key: String) -> String? {
     loop line in provider_lines(raw) {
-        pair: line.trim().split_once("=") ?? next
-        if pair.before.trim() == key -> return Val(provider_trim_quotes(pair.after.trim()))
+        pair: line.trim().split_once("=") ?? skip
+        if pair.before.trim() == key { return Val(provider_trim_quotes(pair.after.trim())) }
     }
     None
 }
 
 // Every leading `"` trimmed from both ends (`trim_matches('"')`).
-provider_trim_quotes: fn(value: String) -> String Never! {
+provider_trim_quotes: fn(value: String) -> String {
     ^out: value
-    loop out.starts_with("\"") -> out = out.removeprefix("\"")
-    loop out.ends_with("\"") -> out = out.removesuffix("\"")
+    loop out.starts_with("\"") { out = out.removeprefix("\"") }
+    loop out.ends_with("\"") { out = out.removesuffix("\"") }
     out
 }
 
 // Keys assigned under the exact `section` header.
-provider_toml_dependency_keys: fn(raw: String, section: String) -> [String] Never! {
+provider_toml_dependency_keys: fn(raw: String, section: String) -> [String] {
     ^keys: [String]{}
     ^inside: false
     loop raw_line in provider_lines(raw) {
         line: raw_line.trim()
         if line.starts_with("[") {
             inside = line == section
-            next
+            skip
         }
-        if !inside -> next
-        pair: line.copy().split_once("=") ?? next
+        if !inside { skip }
+        pair: line.copy().split_once("=") ?? skip
         keys.push(pair.before.trim())
     }
     keys
 }
 
 // Values in first-seen order without repeats.
-provider_distinct_values: fn(values: [String]) -> [String] Never! {
+provider_distinct_values: fn(values: [String]) -> [String] {
     ^distinct: [String]{}
     loop value in values {
-        if !distinct.contains(value) -> distinct.push(value.copy())
+        if !distinct.contains(value) { distinct.push(value.copy()) }
     }
     distinct
 }
 
 // `name@version`, or whichever half is present.
-provider_format_dependency: fn(raw_name: String, raw_version: String) -> String Never! {
+provider_format_dependency: fn(raw_name: String, raw_version: String) -> String {
     name: raw_name.trim()
     version: raw_version.trim()
-    if name == "" -> return version
-    if version == "" -> return name
+    if name == "" { return version.copy() }
+    if version == "" { return name.copy() }
     "{name}@{version}"
 }
 
 // Sorted without repeats (`sort` then `dedup`).
-provider_sorted_unique: fn(values: [String]) -> [String] Never! {
+provider_sorted_unique: fn(values: [String]) -> [String] {
     ^out: provider_distinct_values(values)
     out.sort()
     out

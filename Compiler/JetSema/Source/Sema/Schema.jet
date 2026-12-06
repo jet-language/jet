@@ -1,5 +1,7 @@
 // 2: canonical published-schema wire snapshot.
-use jet_foundation.[StructDef, Type, foundation_byte_text, type_name]
+use jet_foundation.[ASTTables, Diagnostic, NameTable, StructDef, Type, foundation_byte_text, name_column, name_column_get, name_column_set, name_column_table, type_name, ast_name_text]
+use textparse: core.text.parse
+use predicate: core.predicate
 
 SNAPSHOT_VERSION: U32{1}
 
@@ -13,17 +15,22 @@ SchemaSnapshotError: struct {
     message: String,
 }
 
+// `checks`: one `check <path>: <source>` line per `#Check` rule
+// (core.predicate schema_line), so a snapshot diff names a tightened rule.
+// An `Int(lo..hi)` field's range is already its `field` line's type.
 SchemaSnapshot: struct {
     schema_version: U32,
     type_name: String,
     published_version: String,
     squashed_before: String?,
     fields: [SnapshotField],
+    checks: [String]{[String]{}},
 
-    write: fn(self) -> String Never! {
+    write: fn(self) -> String {
         ^fragments: [String]{"schema_version = {self.schema_version}\ntype = {self.type_name}\npublished_version = {self.published_version}\n"}
-        if self.squashed_before == .Val(before) -> fragments.push("squashed_before = {before}\n")
-        loop field in self.fields -> fragments.push("field {field.name}: {field.ty}\n")
+        if self.squashed_before == .Val(before) { fragments.push("squashed_before = {before}\n") }
+        loop field in self.fields { fragments.push("field {field.name}: {field.ty}\n") }
+        loop check in self.checks { fragments.push("{check}\n") }
         fragments.join("")
     }
 
@@ -33,14 +40,15 @@ SchemaSnapshot: struct {
         ^published: String?{None}
         ^before: String?{None}
         ^fields: [SnapshotField]{}
+        ^checks: [String]{}
         loop untrimmed in raw.split("\n") {
             line: untrimmed.trim()
-            if line == "" -> next
+            if line.copy() == "" { skip }
             if {
                 line.starts_with("schema_version = ") -> {
                     rest: line.after("schema_version = ")
                     bytes: rest.bytes()
-                    ^index: if rest.starts_with("+") -> 1 else -> 0
+                    ^index: if rest.starts_with("+") { 1 } else { 0 }
                     ^number: 0
                     if index == bytes.len() {
                         return Err(SchemaSnapshotError{message: "invalid schema_version: {rest}"})
@@ -60,24 +68,61 @@ SchemaSnapshot: struct {
                 line.starts_with("squashed_before = ") -> before = Val(line.after("squashed_before = "))
                 line.starts_with("field ") -> {
                     rest: line.after("field ")
-                    colon: rest.find(":")
-                    if colon < 0 {
-                        return Err(SchemaSnapshotError{message: "malformed field line: {line}"})
-                    }
+                    colon: textparse.find(rest.copy(), ":") ?? return Err(SchemaSnapshotError{message: "malformed field line: {line}"})
                     bytes: rest.bytes()
                     fields.push(SnapshotField{name: foundation_byte_text(bytes, 0, colon).trim(), ty: foundation_byte_text(bytes, colon + 1, bytes.len()).trim()})
                 }
+                line.starts_with("check ") -> checks.push(line.copy())
                 else -> return Err(SchemaSnapshotError{message: "unknown line in schema snapshot: {line}"})
             }
         }
         version: schema_version ?? return Err(SchemaSnapshotError{message: "missing schema_version"})
-        type_name: name ?? return Err(SchemaSnapshotError{message: "missing type"})
+        type_name_value: name ?? return Err(SchemaSnapshotError{message: "missing type"})
         published_version: published ?? return Err(SchemaSnapshotError{message: "missing published_version"})
-        Ok(SchemaSnapshot{schema_version: version, type_name: type_name, published_version: published_version, squashed_before: before, fields: fields})
+        Ok(SchemaSnapshot{schema_version: version, type_name: type_name_value, published_version: published_version, squashed_before: before, fields: fields, checks: checks})
     }
 }
 
-snapshot_from_struct: fn(definition: StructDef, version: String) -> SchemaSnapshot Never! {
-    fields: loop field_index in 0..<definition.fields.len() -> SnapshotField{name: definition.fields[field_index].name, ty: type_name(definition.fields[field_index].ty)}
-    SchemaSnapshot{schema_version: SNAPSHOT_VERSION, type_name: definition.name, published_version: version, squashed_before: None, fields: fields}
+// The published snapshots a check compares against, by the type name each
+// is cached under: `rows` binds a name to its row of `snapshots`.
+SchemaSnapshots: struct {
+    names: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+    snapshots: [SchemaSnapshot]{[SchemaSnapshot]{}},
+}
+
+// Caches `snapshot` under `name`, in place of one cached there before.
+sema_schema_snapshots_put: fn(set: ^SchemaSnapshots, name: String, snapshot: ^^SchemaSnapshot) {
+    if name_column_get(set.names, set.rows, name) == .Val(row) {
+        set.snapshots[row] = snapshot.move()
+        return
+    }
+    name_column_set(^set.names, ^set.rows, name, set.snapshots.len())
+    set.snapshots.push(^^snapshot)
+}
+
+sema_schema_snapshots_get: fn(set: SchemaSnapshots, name: String) -> SchemaSnapshot? {
+    row: name_column_get(set.names, set.rows, name) ?? return None
+    Val(set.snapshots[row].copy())
+}
+
+// The snapshot of `definition` as published at `version`: its written wire
+// fields, then a line per `#Check` rule it declares (Checks.jet
+// sema_checks_read over `source`, the module's text). A malformed rule
+// publishes no line; the check reports it.
+snapshot_from_struct: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, source: String, version: String) -> SchemaSnapshot {
+    ^fields: [SnapshotField]{}
+    loop field_index in 0..<definition.fields.len() {
+        field: definition.fields[field_index]
+        if sema_wire_field_is_synthetic(ast_name_text(ast_names, field.name)) { skip }
+        fields.push(SnapshotField{name: ast_name_text(ast_names, field.name), ty: type_name(field.ty)})
+    }
+    ^ignored: [Diagnostic]{}
+    ^rules: [SemaCheckRule]{}
+    if sema_checks_has_marker(ast_names, definition) && sema_checks_read(ast_names, tables, definition, source, ^ignored) == .Val(uses) {
+        loop each in uses { rules.push(each.rule.copy()) }
+    }
+    name: ast_name_text(ast_names, definition.name)
+    checks: [loop rule in sema_predicate_rules(rules, name, [{name: String, lo: Int, hi: Int}]{}) { predicate.schema_line(sema_predicate_info(rule)) }]
+    SchemaSnapshot{schema_version: SNAPSHOT_VERSION, type_name: name, published_version: version.copy(), squashed_before: None, fields: fields, checks: checks}
 }

@@ -49,34 +49,34 @@ CanvasDebugEdge: struct {
 // one's, when the graph allows exactly one way within the line it left.
 canvas_host_debug_place: fn(state: Shared<CanvasHostState>, revision: String, stops: [Span]) -> CanvasDebugPlace {
     ^place: CanvasDebugPlace{graph_id: "", node_id: "", wire_ids: [String]{}, wires_truncated: false}
-    if stops.len() == 0 -> return place
+    if stops.len() == 0 { return place }
     root: canvas_debug_graph_root(state, revision) ?? return place
     ^nodes: [CanvasDebugRecord]{}
-    canvas_debug_records(root, "node_id", nodes)
+    canvas_debug_records(root, "node_id", ^nodes)
     ^wires: [CanvasDebugRecord]{}
-    canvas_debug_records(root, "wire_id", wires)
+    canvas_debug_records(root, "wire_id", ^wires)
     // The statements: the nodes control wires join, by their spans' starts.
     ^edges: [CanvasDebugEdge]{}
     ^starts: [String:Int]{}
     loop wire in wires {
-        if wire.kind != "control" -> next
+        if wire.kind != "control" { skip }
         edge: CanvasDebugEdge{id: wire.id, from: canvas_debug_pin_node(wire.from_pin), to: canvas_debug_pin_node(wire.to_pin)}
-        if edge.from == "" || edge.to == "" -> next
+        if edge.from == "" || edge.to == "" { skip }
         starts[edge.from] = -1
         starts[edge.to] = -1
         edges.push(edge)
     }
     loop node in nodes {
-        if starts.has_key(node.id) -> starts[node.id] = node.span.start
+        if starts.has_key(node.id) { starts[node.id] = node.span.start }
     }
     active: stops[stops.len() - 1]
     place.node_id = canvas_debug_statement(nodes, starts, active)
     if place.node_id == "" {
         ^width: -1
         loop node in nodes {
-            if !spans_touch(node.span, active) -> next
-            span_width: if node.span.end > node.span.start -> node.span.end - node.span.start else -> 0
-            if width >= 0 && span_width >= width -> next
+            if !spans_touch(node.span, active) { skip }
+            span_width: if node.span.end > node.span.start { node.span.end - node.span.start } else { 0 }
+            if width >= 0 && span_width >= width { skip }
             width = span_width
             place.node_id = node.id
         }
@@ -85,35 +85,35 @@ canvas_host_debug_place: fn(state: Shared<CanvasHostState>, revision: String, st
     loop index in 1..<stops.len() {
         from: canvas_debug_statement(nodes, starts, stops[index - 1])
         to: canvas_debug_statement(nodes, starts, stops[index])
-        if from == "" || to == "" || from == to -> next
+        if from == "" || to == "" || from == to { skip }
         ^found: [String]{}
         ^taken: [String]{}
-        canvas_debug_walk(edges, starts, from, to, stops[index - 1], taken, found)
-        if found.len() != 1 -> next
-        loop wire in found[0].split("\n").to_list() -> path.push(wire)
+        canvas_debug_walk(edges, starts, from, to, stops[index - 1], ^taken, ^found)
+        if found.len() != 1 { skip }
+        loop wire in found[0].split("\n").to_list() { path.push(wire) }
     }
-    first: if path.len() > CANVAS_DEBUG_MAX_WIRE_PATH -> path.len() - CANVAS_DEBUG_MAX_WIRE_PATH else -> 0
+    first: if path.len() > CANVAS_DEBUG_MAX_WIRE_PATH { path.len() - CANVAS_DEBUG_MAX_WIRE_PATH } else { 0 }
     place.wires_truncated = first > 0
-    loop index in first..<path.len() -> place.wire_ids.push(path[index])
+    loop index in first..<path.len() { place.wire_ids.push(path[index].copy()) }
     place.graph_id = canvas_debug_graph_id(place.node_id)
     place
 }
 
 // The statement a stop on `line` sits at: of the statements that start on
 // the line, the first, and of those the widest; "" when none does.
-canvas_debug_statement: fn(nodes: [CanvasDebugRecord], starts: [String:Int], line: Span) -> String Never! {
+canvas_debug_statement: fn(nodes: [CanvasDebugRecord], starts: [String:Int], line: Span) -> String {
     ^found: ""
     ^start: -1
     ^width: -1
     loop node in nodes {
         if !starts.has_key(node.id) || node.span.start < line.start || node.span.start > line.end {
-            next
+            skip
         }
         span_width: node.span.end - node.span.start
         if start >= 0 && (node.span.start > start || (node.span.start == start && span_width <= width)) {
-            next
+            skip
         }
-        found = node.id
+        found = node.id.copy()
         start = node.span.start
         width = span_width
     }
@@ -124,38 +124,38 @@ canvas_debug_statement: fn(nodes: [CanvasDebugRecord], starts: [String:Int], lin
 // statements that start on `line` (the rest of the line a step left), each
 // as its wire ids joined by newlines, until a second is found. `taken` is the
 // way so far.
-canvas_debug_walk: fn(edges: [CanvasDebugEdge], starts: [String:Int], at: String, to: String, line: Span, taken: ^[String], found: ^[String]) Never! {
+canvas_debug_walk: fn(edges: [CanvasDebugEdge], starts: [String:Int], at: String, to: String, line: Span, taken: ^[String], found: ^[String]) {
     if found.len() > 1 || taken.len() >= CANVAS_DEBUG_MAX_STEP_WIRES {
         return
     }
     loop edge in edges {
-        if edge.from != at || taken.contains(edge.id) -> next
+        if edge.from != at || taken.contains(edge.id) { skip }
         if edge.to == to {
-            taken.push(edge.id)
+            taken.push(edge.id.copy())
             found.push(taken.join("\n"))
             _: taken.pop()
-            next
+            skip
         }
         start: starts.get(edge.to) ?? -1
-        if start < line.start || start > line.end -> next
-        taken.push(edge.id)
-        canvas_debug_walk(edges, starts, edge.to, to, line, taken, found)
+        if start < line.start || start > line.end { skip }
+        taken.push(edge.id.copy())
+        canvas_debug_walk(edges, starts, edge.to, to, line, ^taken, ^found)
         _: taken.pop()
     }
 }
 
 // The node a pin belongs to: the pin id before its `:input:` or `:output:`
 // part; "" when it has neither.
-canvas_debug_pin_node: fn(pin: String) -> String Never! {
-    if pin.split_once(":input:") == .Val(parts) -> return parts.before
-    if pin.split_once(":output:") == .Val(parts) -> return parts.before
+canvas_debug_pin_node: fn(pin: String) -> String {
+    if pin.split_once(":input:") == .Val(parts) { return parts.before }
+    if pin.split_once(":output:") == .Val(parts) { return parts.before }
     ""
 }
 
 // The last good graph document, parsed, when it is of `revision`.
 canvas_debug_graph_root: fn(state: Shared<CanvasHostState>, revision: String) -> Dyn? {
     permit: state.guard_read()
-    if permit.value.version == 0 || permit.value.accepted_revision != revision -> return None
+    if permit.value.version == 0 || permit.value.accepted_revision != revision { return None }
     if foundation_json_parse(permit.value.graph) == {
         .Ok(root) -> Val(root)
         .Err(_) -> None
@@ -165,7 +165,7 @@ canvas_debug_graph_root: fn(state: Shared<CanvasHostState>, revision: String) ->
 // Every object under `value` that carries a string `id_key` and a
 // `source_span` object, in document order, with its `wire_kind`,
 // `from_pin` and `to_pin` when it has them.
-canvas_debug_records: fn(value: Dyn, id_key: String, records: ^[CanvasDebugRecord]) Never! {
+canvas_debug_records: fn(value: Dyn, id_key: String, records: ^[CanvasDebugRecord]) {
     if value == {
         .Object(members) -> {
             ^id: String?{None}
@@ -174,43 +174,43 @@ canvas_debug_records: fn(value: Dyn, id_key: String, records: ^[CanvasDebugRecor
             ^from_pin: ""
             ^to_pin: ""
             loop member in members {
-                if member.key == id_key && member.value == .Text(text) -> id = Val(text)
-                if member.key == "source_span" -> span = canvas_debug_span(member.value)
-                if member.key == "wire_kind" && member.value == .Text(text) -> kind = text
-                if member.key == "from_pin" && member.value == .Text(text) -> from_pin = text
-                if member.key == "to_pin" && member.value == .Text(text) -> to_pin = text
+                if member.key == id_key && member.value == .Text(text) { id = Val(text.copy()) }
+                if member.key == "source_span" { span = canvas_debug_span(member.value) }
+                if member.key == "wire_kind" && member.value == .Text(text) { kind = text.copy() }
+                if member.key == "from_pin" && member.value == .Text(text) { from_pin = text.copy() }
+                if member.key == "to_pin" && member.value == .Text(text) { to_pin = text.copy() }
             }
             if id == .Val(found) && span == .Val(range) {
                 records.push(CanvasDebugRecord{id: found, span: range, kind: kind, from_pin: from_pin, to_pin: to_pin})
             }
-            loop member in members -> canvas_debug_records(member.value, id_key, records)
+            loop member in members { canvas_debug_records(member.value, id_key, ^records) }
         }
         .Array(items) -> {
-            loop item in items -> canvas_debug_records(item, id_key, records)
+            loop item in items { canvas_debug_records(item, id_key, ^records) }
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> {}
     }
 }
 
-canvas_debug_span: fn(value: Dyn) -> Span? Never! {
+canvas_debug_span: fn(value: Dyn) -> Span? {
     if value == .Object(members) {
         ^start: Int?{None}
         ^end: Int?{None}
         loop member in members {
-            if member.key == "start" -> start = foundation_json_integer(member.value)
-            if member.key == "end" -> end = foundation_json_integer(member.value)
+            if member.key == "start" { start = foundation_json_integer(member.value) }
+            if member.key == "end" { end = foundation_json_integer(member.value) }
         }
-        if start == .Val(first) && end == .Val(last) -> return Val(Span{start: first, end: last})
+        if start == .Val(first) && end == .Val(last) { return Val(Span{start: first, end: last}) }
     }
     None
 }
 
 // The graph a node id names: the id before its `:entry`, `:stmt:` or
 // `:expr:` part.
-canvas_debug_graph_id: fn(node_id: String) -> String Never! {
+canvas_debug_graph_id: fn(node_id: String) -> String {
     markers: [String]{":entry", ":stmt:", ":expr:"}
     loop marker in markers {
-        if node_id.split_once(marker) == .Val(parts) -> return parts.before
+        if node_id.split_once(marker) == .Val(parts) { return parts.before }
     }
     ""
 }

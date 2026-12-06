@@ -2,6 +2,8 @@
 // The caller supplies the selected target triple; unsupported targets are errors,
 // never host-derived fallbacks.
 use jet_foundation.[
+    ast_name_text,
+    NameTable,
     Diagnostic,
     Func,
     InlineAsmContract,
@@ -12,17 +14,17 @@ use jet_foundation.[
 ]
 
 // `source` is the bytes of the module's text, which holds the body at its span.
-sema_inline_assembly_contract: fn(function: Func, target: String, source: [U8], diagnostics: ^[Diagnostic]) -> InlineAsmContract? {
+sema_inline_assembly_contract: fn(ast_names: NameTable, function: Func, target: String, source: [U8], diagnostics: ^[Diagnostic]) -> InlineAsmContract? {
     inline: function.inline_foreign ?? return None
     ^contract: InlineAsmContract?{None}
-    if inline_assembly_contract(function, target) == {
+    if inline_assembly_contract(ast_names, function, target) == {
         .NotAssembly -> return None
         .Checked(checked) -> contract = Val(checked)
         .Incomplete(problem) -> {
             diagnostics.push(sema_error("E3223", inline.source_span, "this inline assembly operand contract is incomplete", problem, "bind each Jet parameter as `{{name}}`, mark one result with `; -> return`, and list overwritten registers on `; clobbers …`"))
         }
     }
-    if !sema_inline_assembly_encoded(inline, target, source, diagnostics) -> return None
+    if !sema_inline_assembly_encoded(ast_names, inline, target, source, ^diagnostics) { return None }
     contract
 }
 
@@ -32,9 +34,9 @@ sema_inline_assembly_contract: fn(function: Func, target: String, source: [U8], 
 // which the backend assembles; at the body string where that text is not at
 // hand.
 // Only x86-64 has the template assembler.
-sema_inline_assembly_encoded: fn(inline: InlineForeign, target: String, bytes: [U8], diagnostics: ^[Diagnostic]) -> Bool {
-    if target != "x86_64" && !target.starts_with("x86_64-") -> return true
-    ^body: inline.source
+sema_inline_assembly_encoded: fn(ast_names: NameTable, inline: InlineForeign, target: String, bytes: [U8], diagnostics: ^[Diagnostic]) -> Bool {
+    if target != "x86_64" && !target.starts_with("x86_64-") { return true }
+    ^body: ast_name_text(ast_names, inline.source)
     ^offset: -1
     span: inline.source_span
     if span.start >= 0 && span.end >= span.start && span.end <= bytes.len() {
@@ -45,9 +47,9 @@ sema_inline_assembly_encoded: fn(inline: InlineForeign, target: String, bytes: [
                 if open < 0 {
                     open = at + 3
                     at += 3
-                    next
+                    skip
                 }
-                body = String.from_bytes(bytes.slice(open, at)) ?? break
+                body = String.from_bytes(bytes.slice(open, at)) !! break
                 offset = open
                 break
             }
@@ -57,7 +59,7 @@ sema_inline_assembly_encoded: fn(inline: InlineForeign, target: String, bytes: [
     ^encoded: true
     loop word in inline_assembly_x64_unencoded(body) {
         encoded = false
-        site: if offset >= 0 -> Span{start: offset + word.start, end: offset + word.end} else -> span
+        site: if offset >= 0 { Span{start: offset + word.start, end: offset + word.end} } else { span }
         diagnostics.push(sema_error("E3221", site, "Jet's x86-64 template assembler has no encoding for `{word.mnemonic}`", "an `#FFI(asm)` body is assembled by the compiler's own x86-64 encoder, which encodes only the instructions it lists, so this line has no bytes to emit", "use an instruction the template assembler encodes, or write this code in an `#FFI(c)` body"))
     }
     encoded

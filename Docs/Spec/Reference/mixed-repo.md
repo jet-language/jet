@@ -35,10 +35,10 @@ Run these commands from the package root after the relevant bind step:
 
 ```sh
 jet check run.jet
-jet build --profile=debug run.jet
-jet test --coverage --profile=debug run.jet
-jet run --profile=debug run.jet
-jet perf run run.jet --profile=debug --out .jet/profile.jettrace
+jet build --profile debug run.jet
+jet test --coverage --profile debug run.jet
+jet run --profile debug run.jet
+jet perf run run.jet --profile debug --out .jet/profile.jettrace
 jet perf view .jet/profile.jettrace --json
 jet debug run.jet
 ```
@@ -55,7 +55,7 @@ The release-profile run is available when the host fixture needs the optimized
 boundary:
 
 ```sh
-jet run --profile=release run.jet
+jet run --profile release run.jet
 ```
 
 ## Bind commands
@@ -64,7 +64,7 @@ The bind command is selected by the foreign source surface:
 
 | Host surface | Bind command | Jet import | Boundary |
 | --- | --- | --- | --- |
-| C | `jet inspect bind counter.h --pkg counter` | `use counter: "counter.h"` | checked C ABI |
+| C | none: the compile binds the header (`jet inspect bind counter.h --pkg counter` exports a binding for `use counter: c.counter`) | `use counter: "counter.h"` | checked C ABI |
 | C++ | `jet inspect bind cpp counter.hpp --target <triple> --clang <absolute-clang++> --ar <absolute-ar> --pkg counter --namespace acme -I . -L . -l counter_impl -l pthread` | `use cpp: cpp.counter` | clang-generated C++ shim |
 | JVM | `JAVA_HOME=<jdk> jet inspect bind java Counter.java --pkg counter` | `use counter: java.counter` | embedded JNI bridge |
 | JavaScript | `jet inspect bind js ops.d.ts --runtime ops.mjs --pkg ops` | `use ops: js.ops` | supervised Node scalar sidecar |
@@ -102,11 +102,15 @@ The integration matrix keeps these cases close to the normal loop:
   boundary and C++ calls a Jet callback.
 - Java, JavaScript, Python, and C++ failures become checked fallback results;
   foreign exception text is not copied into the user transcript.
-- Corrupt C, C++, JavaScript, or Python descriptors produce E3208 before a
-  stale binding is used. Rebinding regenerates the cache.
+- A C header import is bound in memory on every compile, so its binding
+  always follows the current header and local archive; the compile neither
+  reads nor writes `.jet/bindings/c` for it.
+- Corrupt descriptors in an explicit `jet inspect bind` C, C++, JavaScript, or
+  Python binding produce E3208 before the binding is used. Rebinding
+  regenerates it.
 - C++ link metadata changed to another target produces E3201 rather than a
   plausible but wrong ABI.
-- A changed local C/C++ archive changes the binding identity and fails with
+- A changed local C++ archive changes the binding identity and fails with
   E3208 before the native link. Required symbols are inventoried with the
   provisioned `nm`; missing symbols fail closed.
 - Stripped host debug data is treated as a new byte identity. The release run

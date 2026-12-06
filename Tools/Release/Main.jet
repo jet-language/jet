@@ -48,13 +48,13 @@ Options: struct {
     dry_run: Bool,
 }
 
-usage: fn() -> String Never! {
+usage: fn() -> String {
     "{ADMIT_USAGE}\n{BUILD_USAGE}\nusage: jet run Tools/Release/Main.jet -- candidate DIR [--evidence EVDIR]... [--key REGISTRY]\n       jet run Tools/Release/Main.jet -- publish DIR [--key REGISTRY] [--dry-run]"
 }
 
 parse_args: fn(args: [String]) -> Options Problem! {
     ^options: Options{command: "", dir: "", evidence: [String]{}, key: RELEASE_KEY, dry_run: false}
-    if args.len() == 0 -> return Err(problem(INPUT, usage()))
+    if args.len() == 0 { return Err(problem(INPUT, usage())) }
     options.command = args[0].copy()
     if options.command != "candidate" && options.command != "publish" {
         return Err(problem(INPUT, "unknown command {options.command}: want admit, rows, build, candidate or publish\n{usage()}"))
@@ -64,12 +64,12 @@ parse_args: fn(args: [String]) -> Options Problem! {
         arg: args[index]
         if {
             arg == "--evidence" || arg == "--key" -> {
-                if index + 1 >= args.len() -> return Err(problem(INPUT, "{arg} needs a value"))
-                if arg == "--evidence" -> options.evidence.push(args[index + 1].copy()) else {
+                if index + 1 >= args.len() { return Err(problem(INPUT, "{arg} needs a value")) }
+                if arg == "--evidence" { options.evidence.push(args[index + 1].copy()) } else {
                     options.key = args[index + 1].copy()
                 }
                 index += 2
-                next
+                skip
             }
             arg == "--dry-run" -> options.dry_run = true
             arg.starts_with("-") -> return Err(problem(INPUT, "unknown option {arg}\n{usage()}"))
@@ -78,7 +78,7 @@ parse_args: fn(args: [String]) -> Options Problem! {
         }
         index += 1
     }
-    if options.dir == "" -> return Err(problem(INPUT, "DIR is required\n{usage()}"))
+    if options.dir == "" { return Err(problem(INPUT, "DIR is required\n{usage()}")) }
     if options.command == "candidate" && options.dry_run {
         return Err(problem(INPUT, "--dry-run belongs to publish"))
     }
@@ -89,7 +89,7 @@ parse_args: fn(args: [String]) -> Options Problem! {
 }
 
 // What origin and GitHub say, asked with git and gh.
-gather_remote: fn(root: String, commit: String, programs: Programs) -[Exec, Time.Wait]> Remote Never! {
+gather_remote: fn(root: String, commit: String, programs: Programs) -[Exec, Time.Wait]> Remote {
     ^remote: Remote{slug: "", origin_tags: [Tag]{}, local_tags: [String]{}, released: [String]{}, on_origin_dev: false, tree: "", problems: [Problem]{}}
     remote.slug = github_slug(run_argv([String]{"git", "-C", root, "remote", "get-url", "origin"}, root).output)
     // The a0.0.N tags and the a0_NNN ones published before them (Gate.jet release_number).
@@ -99,7 +99,7 @@ gather_remote: fn(root: String, commit: String, programs: Programs) -[Exec, Time
     }
     remote.origin_tags = remote_tags(listed.output)
     loop line in run_argv([String]{"git", "-C", root, "tag", "-l", "a0.0.*", "a0_*"}, root).output.split("\n").to_list() {
-        if line.trim() != "" -> remote.local_tags.push(line.trim().copy())
+        if line.trim() != "" { remote.local_tags.push(line.trim().copy()) }
     }
     if remote.slug != "" {
         released: run_argv(with_args(programs.gh, [String]{"release", "list", "-R", remote.slug, "--limit", "1000", "--json", "tagName", "--jq", ".[].tagName"}), root)
@@ -107,7 +107,7 @@ gather_remote: fn(root: String, commit: String, programs: Programs) -[Exec, Time
             remote.problems.push(problem(REMOTE, "gh release list failed: {released.errors.trim()}"))
         }
         loop line in released.output.split("\n").to_list() {
-            if line.trim() != "" -> remote.released.push(line.trim().copy())
+            if line.trim() != "" { remote.released.push(line.trim().copy()) }
         }
     }
     if is_hex(commit, 40) {
@@ -117,25 +117,25 @@ gather_remote: fn(root: String, commit: String, programs: Programs) -[Exec, Time
     remote
 }
 
-release_main: fn(args: [String]) -[FS, Env, Exec, IO, Time, Time.Wait]> Int Never! {
-    root: files.absolute(".") ?? {
-        term.eprint("release: cannot resolve the checkout: {err}")
+release_main: fn(args: [String]) -[FS, Env, Exec, IO, Time, Time.Wait]> Int {
+    root: files.absolute(".") !! {
+        term.eprint("release: cannot resolve the checkout: {err:Debug}")
         return 2
     }
     if !files.exists(files.join(root, SUPPORT_MATRIX_PATH)) {
         term.eprint("release: run from the checkout root: {SUPPORT_MATRIX_PATH} is not here")
         return 2
     }
-    command: if args.len() > 0 -> args[0].copy() else -> ""
-    if command == "admit" -> return admit_main(args[1..<args.len()], root)
-    if command == "build" -> return build_main(args[1..<args.len()], root)
-    if command == "rows" -> return rows_main(args[1..<args.len()], root)
-    options: parse_args(args) ?? {
+    command: if args.len() > 0 { args[0].copy() } else { "" }
+    if command == "admit" { return admit_main(args[1..<args.len()], root) }
+    if command == "build" { return build_main(args[1..<args.len()], root) }
+    if command == "rows" { return rows_main(args[1..<args.len()], root) }
+    options: parse_args(args) !! {
         term.eprint("release: {err.text}")
         return 2
     }
-    dir: files.absolute(options.dir) ?? {
-        term.eprint("release: cannot resolve {options.dir}: {err}")
+    dir: files.absolute(options.dir) !! {
+        term.eprint("release: cannot resolve {options.dir}: {err:Debug}")
         return 2
     }
     if !files.is_dir(dir) {
@@ -145,11 +145,11 @@ release_main: fn(args: [String]) -[FS, Env, Exec, IO, Time, Time.Wait]> Int Neve
     programs: Programs{gh: [String]{"gh"}, jet: [String]{"jet"}}
     remote: gather_remote(root, read_release(dir).commit, programs)
     trusted: publication_read_public_key(options.key) ?? ""
-    outcome: if options.command == "candidate" -> candidate_step(dir, root, options.evidence, Signer{seed_path: publication_key_paths(options.key).seed_path, public_key: trusted}, remote, programs) else -> publish_step(dir, root, trusted, remote, programs, dry_run: options.dry_run)
+    outcome: if options.command == "candidate" { candidate_step(dir, root, options.evidence, Signer{seed_path: publication_key_paths(options.key).seed_path, public_key: trusted}, remote, programs) } else { publish_step(dir, root, trusted, remote, programs, dry_run: options.dry_run) }
     loop line in outcome.report {
-        if outcome.problems.len() == 0 -> print(line) else -> term.eprint(line)
+        if outcome.problems.len() == 0 { print(line) } else { term.eprint(line) }
     }
-    if outcome.problems.len() == 0 -> 0 else -> 1
+    if outcome.problems.len() == 0 { 0 } else { 1 }
 }
 
 run: fn() { process.exit(release_main(process.args())) }

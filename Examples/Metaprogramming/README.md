@@ -54,8 +54,8 @@ Run a lesson from the repository root, for example `jet run Examples/Metaprogram
 
 ## Derives
 
-- [AutoDerivePolicy](Derives/AutoDerivePolicy/) — Auto-derive policy: Package policy sets the default.
-- [FieldTypes](Derives/FieldTypes.jet) — A reflected record names its type `type`, a TypeId: a derive reads `field.type.name`, and so does `T.reflect()`; its `identity` names a declared type by its module.
+- [AutoDerivePolicy](Derives/AutoDerivePolicy/) — Auto-derive policy: A struct or enum derives its structural traits by default.
+- [FieldTypes](Derives/FieldTypes.jet) — A reflected record names its type `type`, a Type: a derive reads `field.type.name`, and so does `T.reflect()`; its `identity` names a declared type by its module.
 - [MarkerDerives](Derives/MarkerDerives.jet)
 - [SerdeDerive](Derives/SerdeDerive.jet)
 - [TraitDerive](Derives/TraitDerive.jet) — A trait's derive: `impl Describe.Derive` holds the template that `#Describe` expands for each marked type, and the template writes that type's `Describe` impl.
@@ -103,5 +103,6 @@ Run a lesson from the repository root, for example `jet run Examples/Metaprogram
 - [ReflectedInspector](Reflection/ReflectedInspector/) — An entity editor driven by field metadata: inspector, edits, undo, and versioned text files.
 - [ReflectionRungs](Reflection/ReflectionRungs/) — Every rung reads a declaration the same way: a marker body, a marker that adds a method to the type it marks, a comptime constant and fn build each read the type's name, kind, identity, module, field and marker counts, and the typed `marker(Label)` argument, and each prints the same line.
 - [TypeFacts](Reflection/TypeFacts/) — A TypeInfo lists the associated constants its traits give, with their values; the generic bindings of a type named with its arguments; and, for a number type, its signedness and width in bits.
+- [TypeTokens](Reflection/TypeTokens.jet) — A running program holds a `Type` as one opaque word.
 - [TypeValues](Reflection/TypeValues.jet) — Type values: a type name is a value of type `Type` wherever a `Type` is expected.
 - [UserRuleBody](Reflection/UserRuleBody.jet) — A source rule with a body adds an ordinary method.

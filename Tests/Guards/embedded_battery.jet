@@ -38,17 +38,17 @@ embedded_battery_functions: fn(source: String) -> [EmbeddedBatteryFunction] {
     ^body: ""
     loop line in source.lines() {
         if name == "" {
-            if line.starts_with(" ") || line.starts_with("/") || line.starts_with("#") -> next
+            if line.starts_with(" ") || line.starts_with("/") || line.starts_with("#") { skip }
             if line.split_once(": fn(") == .Val(parts) {
                 name = parts.before
                 body = ""
             }
-            next
+            skip
         }
         if line == "}}" {
-            found.push(EmbeddedBatteryFunction{name: name, body: body})
+            found.push(EmbeddedBatteryFunction{name: name, body: body.copy()})
             name = ""
-            next
+            skip
         }
         body = "{body}{line}\n"
     }
@@ -61,10 +61,10 @@ embedded_battery_calls: fn(text: String, name: String) -> Bool {
     loop {
         parts: rest.split_once("{name}(") ?? return false
         bytes: parts.before.bytes()
-        if bytes.len() == 0 -> return true
+        if bytes.len() == 0 { return true }
         last: bytes[bytes.len() - 1]
         identifier: (last >= U8{97} && last <= U8{122}) || (last >= U8{65} && last <= U8{90}) || (last >= U8{48} && last <= U8{57}) || last == U8{95}
-        if !identifier -> return true
+        if !identifier { return true }
         rest = parts.after
     }
 }
@@ -74,24 +74,24 @@ embedded_battery_calls: fn(text: String, name: String) -> Bool {
 embedded_battery_unreached: fn(functions: [EmbeddedBatteryFunction], example: String) -> [String] {
     ^reached: [String]{}
     loop function in functions {
-        if example.contains("embedded.{function.name}(") -> reached.push(function.name)
+        if example.contains("embedded.{function.name}(") { reached.push(function.name.copy()) }
     }
     ^index: 0
     loop index < reached.len() {
         caller: reached[index]
         index += 1
         loop function in functions {
-            if function.name != caller -> next
+            if function.name != caller { skip }
             loop callee in functions {
                 if !reached.contains(callee.name) && embedded_battery_calls(function.body, callee.name) {
-                    reached.push(callee.name)
+                    reached.push(callee.name.copy())
                 }
             }
         }
     }
     ^missing: [String]{}
     loop function in functions {
-        if !reached.contains(function.name) -> missing.push(function.name)
+        if !reached.contains(function.name) { missing.push(function.name.copy()) }
     }
     missing
 }
@@ -100,10 +100,10 @@ embedded_battery_unreached: fn(functions: [EmbeddedBatteryFunction], example: St
 embedded_battery_gates: fn(functions: [EmbeddedBatteryFunction]) -> [String] {
     ^gates: [String]{}
     loop function in functions {
-        if function.name != "open_core_gates" -> next
+        if function.name != "open_core_gates" { skip }
         loop line in function.body.lines() {
             if line.trim().split_once("\"") == .Val(opened) {
-                if opened.after.split_once("\"") == .Val(closed) -> gates.push(closed.before)
+                if opened.after.split_once("\"") == .Val(closed) { gates.push(closed.before) }
             }
         }
     }
@@ -112,8 +112,8 @@ embedded_battery_gates: fn(functions: [EmbeddedBatteryFunction]) -> [String] {
 
 #Test("the embedded host replay reaches every function of the embedded battery") {
     guards_enter_root()
-    source: embedded_battery_files.read(EMBEDDED_BATTERY_SOURCE) ?? panic("read {EMBEDDED_BATTERY_SOURCE}: {err}")
-    example: embedded_battery_files.read(EMBEDDED_BATTERY_EXAMPLE) ?? panic("read {EMBEDDED_BATTERY_EXAMPLE}: {err}")
+    source: embedded_battery_files.read(EMBEDDED_BATTERY_SOURCE) !! panic("read {EMBEDDED_BATTERY_SOURCE}: {err}")
+    example: embedded_battery_files.read(EMBEDDED_BATTERY_EXAMPLE) !! panic("read {EMBEDDED_BATTERY_EXAMPLE}: {err}")
     functions: embedded_battery_functions(source)
     assert(functions.len() > 30, "the battery scan found too few functions: {functions.len()}")
     missing: embedded_battery_unreached(functions, example)
@@ -122,8 +122,8 @@ embedded_battery_gates: fn(functions: [EmbeddedBatteryFunction]) -> [String] {
 
 #Test("the embedded host replay prints every open hardware gate and claims no hardware proof") {
     guards_enter_root()
-    source: embedded_battery_files.read(EMBEDDED_BATTERY_SOURCE) ?? panic("read {EMBEDDED_BATTERY_SOURCE}: {err}")
-    golden: embedded_battery_files.read(EMBEDDED_BATTERY_GOLDEN) ?? panic("read {EMBEDDED_BATTERY_GOLDEN}: {err}")
+    source: embedded_battery_files.read(EMBEDDED_BATTERY_SOURCE) !! panic("read {EMBEDDED_BATTERY_SOURCE}: {err}")
+    golden: embedded_battery_files.read(EMBEDDED_BATTERY_GOLDEN) !! panic("read {EMBEDDED_BATTERY_GOLDEN}: {err}")
     gates: embedded_battery_gates(embedded_battery_functions(source))
     assert(gates.len() > 0, "{EMBEDDED_BATTERY_SOURCE} names no open gate")
     ^printed: [String]{}
@@ -141,9 +141,9 @@ embedded_battery_gates: fn(functions: [EmbeddedBatteryFunction]) -> [String] {
 #Test("the embedded battery replaces the domain-foundations probe and the docs link to it") {
     guards_enter_root()
     assert(!embedded_battery_files.exists("{EMBEDDED_BATTERY_PROBE}/pkg"), "the replaced probe package is back under {EMBEDDED_BATTERY_PROBE}/pkg")
-    report: embedded_battery_files.read("{EMBEDDED_BATTERY_PROBE}/probe.md") ?? panic("read the probe report: {err}")
+    report: embedded_battery_files.read("{EMBEDDED_BATTERY_PROBE}/probe.md") !! panic("read the probe report: {err}")
     assert(report.contains(EMBEDDED_BATTERY_SOURCE) && report.contains("Examples/LowLevel/Embedded/Battery"), "the probe report does not point at the battery and its replay")
-    readme: embedded_battery_files.read(EMBEDDED_BATTERY_README) ?? panic("read {EMBEDDED_BATTERY_README}: {err}")
+    readme: embedded_battery_files.read(EMBEDDED_BATTERY_README) !! panic("read {EMBEDDED_BATTERY_README}: {err}")
     assert(readme.contains("(Embedded/Battery/)"), "{EMBEDDED_BATTERY_README} does not link the embedded battery replay")
 }
 

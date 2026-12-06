@@ -29,25 +29,38 @@ Pair: struct {
 }
 
 /// One place library code runs inside the compiler: the code its author
-/// writes and the row it runs under. The Meta effects are declared beside
-/// this file, in Meta.jet; reading the program needs none.
+/// writes, the row that code runs under, and the Meta rung (`charge`) each
+/// application is charged against the package declaring it ("" when nothing
+/// is charged). The Meta effects are declared beside this file, in Meta.jet;
+/// reading the program needs no row entry.
 ExtensionPoint: struct {
     name: String,
     entry: String,
     row: [String],
+    charge: String,
 }
 
-/// Every extension point and its row. A marker whose `expand` writes its own
-/// row may narrow it to `-[]>`, which makes it a lint: it reads the program and
-/// may reject or warn, but writes no declarations. A tool stage hook runs when
-/// a tool (`jet fmt`, the language server) reads a block of its marker in a
+/// Every extension point, its row and its rung, from the weakest rung to the
+/// strongest. A marker with no member only tags its target. A marker whose
+/// `expand` writes its own row may narrow it to `-[]>`, which makes it a lint:
+/// it reads the program and may reject or warn, but writes no declarations,
+/// like a `check` member. A `wrap` member runs around every entry of its
+/// target's body; its row is its own run-time row, and the effects of the
+/// wrapped body pass through it. Replacing a body is done only by the root
+/// build's `Compiler` value from `build: fn`. A tool stage hook runs when a
+/// tool (`jet fmt`, the language server) reads a block of its marker in a
 /// file that imports its package.
 EXTENSION_POINTS: [ExtensionPoint]{
-    ExtensionPoint{name: "Compile-time value", entry: `#run { … }`, row: [String]{}},
-    ExtensionPoint{name: "Marker expansion", entry: "Marker.expand(self, target: Target)", row: [String]{"Meta.Generate"}},
-    ExtensionPoint{name: "Derive", entry: "Derive.expand(target: Target)", row: [String]{"Meta.Generate"}},
-    ExtensionPoint{name: "Lint", entry: "Marker.expand(self, target: Target)", row: [String]{}},
-    ExtensionPoint{name: "Tool stage", entry: "#On(stage, Marker) fn(block: MarkerBlock)", row: [String]{}},
+    ExtensionPoint{name: "Compile-time value", entry: `#run { … }`, row: [String]{}, charge: ""},
+    ExtensionPoint{name: "Note", entry: `impl Marker { sites: [...] }`, row: [String]{}, charge: "Meta.Note"},
+    ExtensionPoint{name: "Lint", entry: "Marker.expand(self, target: Target)", row: [String]{}, charge: "Meta.Check"},
+    ExtensionPoint{name: "Check", entry: "Marker.check(self, call: CompilerCall)", row: [String]{}, charge: "Meta.Check"},
+    ExtensionPoint{name: "Marker expansion", entry: "Marker.expand(self, target: Target)", row: [String]{"Meta.Generate"}, charge: "Meta.Generate"},
+    ExtensionPoint{name: "Derive", entry: "Derive.expand(target: Target)", row: [String]{"Meta.Generate"}, charge: "Meta.Generate"},
+    ExtensionPoint{name: "Item expansion", entry: "ExpandItems.expand_items(self, name: String)", row: [String]{"Meta.Generate"}, charge: "Meta.Generate"},
+    ExtensionPoint{name: "Wrap", entry: "Marker.wrap(self, call: fn() -> R F!) -> R F!", row: [String]{}, charge: "Meta.Wrap"},
+    ExtensionPoint{name: "Body rewrite", entry: `meta.rewrite_body(f, #code { … }) in build: fn`, row: [String]{"Meta.Rewrite"}, charge: "Meta.Rewrite"},
+    ExtensionPoint{name: "Tool stage", entry: "#On(stage, Marker) fn(block: MarkerBlock)", row: [String]{}, charge: ""},
 }
 
 /// One block of a marker as a tool stage hands it to a package's
@@ -101,14 +114,14 @@ CompilerStage: enum {
 SnapshotID: struct {
     priv digest: String,
 
-    text: fn(self) -> String Never! { self.digest.copy() }
+    text: fn(self) -> String { self.digest.copy() }
 }
 
 /// A compiler-issued authorization scope, named by a `Denied` failure.
 ScopeID: struct {
     priv name: String,
 
-    text: fn(self) -> String Never! { self.name.copy() }
+    text: fn(self) -> String { self.name.copy() }
 }
 
 /// Why a metadata query has no complete answer. A missing fact is never an
@@ -133,6 +146,19 @@ MetadataError: struct {
     impl Display {
         display: fn(self) -> String {
             if self.kind == {
+                .Unavailable(_, _) -> "Compiler metadata is unavailable."
+                .Unsupported(_) -> "Unsupported metadata query."
+                .Stale(_, _) -> "Compiler metadata snapshot is stale."
+                .Invalid(_) -> "Compiler metadata check failed."
+                .Denied(_, _) -> "Compiler metadata query denied."
+                .Truncated(_, _) -> "Compiler metadata result exceeded limit."
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            detail_msg: if self.kind == {
                 .Unavailable(stage, reason) -> {
                     needed: if stage == {
                         .Parsed -> "parsing"
@@ -149,6 +175,7 @@ MetadataError: struct {
                 .Denied(scope, reason) -> "{self.query}: denied in {scope.text()}: {reason}"
                 .Truncated(limit, observed) -> "{self.query}: {observed} rows match, over the limit of {limit}"
             }
+            "metadata error: {detail_msg}"
         }
     }
 }
@@ -185,7 +212,7 @@ SchemaSnapshot: struct {
     priv id: SnapshotID,
     priv facts: [SchemaFact],
 
-    identity: fn(self) -> SnapshotID Never! { self.id.copy() }
+    identity: fn(self) -> SnapshotID { self.id.copy() }
 }
 
 /// Where a program fact sits: its package, its module, and the type or
@@ -215,7 +242,7 @@ ProgramFact: struct {
 }
 
 /// One record of a run's receipt: the claim the run answered (`name` is the
-/// command's verb, `detail` the claim key), a typed section it published
+/// act, `detail` its locked closure), a typed section it published
 /// (the section's name and type name), or a record it consumed or produced
 /// (the record's artifact id and record kind).
 RunFact: struct {
@@ -223,7 +250,7 @@ RunFact: struct {
     name: String,
     detail: String,
     /// The row's stable identity: `digest#kind:key`, where `digest` is the
-    /// receipt's and `key` is the claim's verb, the section's name, or a
+    /// receipt's and `key` is the claim's act, the section's name, or a
     /// consumed or produced record's `record-kind/artifact-id`.
     identity: String,
     /// The receipt's digest.
@@ -240,7 +267,7 @@ RunReceipt: struct {
     status: Int,
     /// The receipt's digest, which authenticates its body.
     digest: String,
-    /// The claim: the command's verb (`left`) and the claim key (`right`).
+    /// The claim: the act (`left`) and its locked closure (`right`).
     priv claim: Pair,
     /// Each section's name (`left`) and type name (`right`), in name order.
     priv sections: [Pair],
@@ -305,12 +332,21 @@ CheckedProgram: struct {
 }
 
 /// One settle round (`compiler.settled`): its number, from 1, the program as
-/// it stands, and the declarations the round added. A program settles in at
-/// most 16 rounds.
+/// it stands, the declarations the round added, and the `FunctionInfo` of
+/// each function the program declares, in module path then declaration
+/// order, each module's written methods after its functions: its name,
+/// module, identity (a method's names its owner, `main.Point.norm`), span,
+/// markers, effect rows, direct `callees` and `#Recorded` calls with their
+/// loop nesting. A program settles in at most 16 rounds. Each
+/// `#On(compiler.settled)` hook of a loaded module (the package's, a
+/// dependency's or Core's) reads the round once the program checks with no
+/// errors and answers the findings the check reports, each made with
+/// `reject(finding, at: part)`.
 Round: struct {
     round: Int,
     program: CheckedProgram,
     new_items: [Declaration],
+    functions: [FunctionInfo],
 }
 
 /// A file a build makes (`compiler.emitted`, `build.before_write`,
@@ -415,7 +451,7 @@ profiles: fn() -> CompilerProfileSet CompilerPackageError!
 /// The running toolchain's executable schema, the store
 /// `FactSource.Schema(snapshot)` names.
 #Import(jet.compiler, symbol: "compiler.schema")
-schema: fn() -> SchemaSnapshot Never!
+schema: fn() -> SchemaSnapshot
 
 /// The recorded run in the receipt file at `path` under the package root, read
 /// by the compiler's one receipt reader.
@@ -439,7 +475,7 @@ query: fn(source: FactSource, kind: FactKind, at: QueryTime?{None}, limit: Int?{
                 return Err(fact_kind_refusal(kind, "schema"))
             }
             loop fact in snapshot.facts {
-                if fact.kind == kind -> rows.push(Fact.Schema{fact: fact.copy()})
+                if fact.kind == kind { rows.push(Fact.Schema{fact: fact.copy()}) }
             }
         }
         .Program(program) -> {
@@ -456,17 +492,17 @@ query: fn(source: FactSource, kind: FactKind, at: QueryTime?{None}, limit: Int?{
                     scope: FactScope{package: package.name.copy(), module: info.module.copy(), item: info.name.copy()}
                     if kind == FactKind.Marker {
                         loop marker in info.markers {
-                            rows.push(program_fact(kind, marker.name, info.identity.identity, scope, revision, seen))
+                            rows.push(program_fact(kind, marker.name, info.identity.identity, scope, revision, ^seen))
                         }
                     } else if kind == FactKind.MarkerArg {
                         loop marker in info.markers {
                             loop arg in marker.args {
-                                rows.push(program_fact(kind, "{marker.name}.{arg.name}", info.identity.identity, scope, revision, seen))
+                                rows.push(program_fact(kind, "{marker.name}.{arg.name}", info.identity.identity, scope, revision, ^seen))
                             }
                         }
                     } else {
                         loop fact in info.facts {
-                            rows.push(program_fact(kind, fact.name, info.identity.identity, scope, revision, seen))
+                            rows.push(program_fact(kind, fact.name, info.identity.identity, scope, revision, ^seen))
                         }
                     }
                 }
@@ -477,7 +513,7 @@ query: fn(source: FactSource, kind: FactKind, at: QueryTime?{None}, limit: Int?{
                         ^seen: [String]{}
                         scope: FactScope{package: package.name.copy(), module: function.module.copy(), item: function.name.copy()}
                         loop fact in function.facts {
-                            rows.push(program_fact(kind, fact.name, function.identity, scope, revision, seen))
+                            rows.push(program_fact(kind, fact.name, function.identity, scope, revision, ^seen))
                         }
                     }
                 }
@@ -519,9 +555,9 @@ query: fn(source: FactSource, kind: FactKind, at: QueryTime?{None}, limit: Int?{
 
 // The rows `query` builds, not part of the compiler surface.
 priv query_rows: module {
-    // The kind's spelling in a row's identity, as `jet inspect facts --kind=`
+    // The kind's spelling in a row's identity, as `jet inspect facts --kind`
     // spells it.
-    fact_kind_word: fn(kind: FactKind) -> String Never! {
+    fact_kind_word: fn(kind: FactKind) -> String {
         if kind == {
             .Marker -> "marker"
             .MarkerArg -> "marker-arg"
@@ -534,7 +570,7 @@ priv query_rows: module {
     }
 
     // A store's refusal of a kind it doesn't hold.
-    fact_kind_refusal: fn(kind: FactKind, store: String) -> MetadataError Never! {
+    fact_kind_refusal: fn(kind: FactKind, store: String) -> MetadataError {
         noun: if kind == {
             .Marker -> "marker"
             .MarkerArg -> "marker-argument"
@@ -549,19 +585,19 @@ priv query_rows: module {
 
     // One program row. `seen` holds the names already given on this subject,
     // so a repeated name gets its `@n` identity.
-    program_fact: fn(kind: FactKind, name: String, subject: String, scope: FactScope, revision: SnapshotID, seen: ^[String]) -> Fact Never! {
+    program_fact: fn(kind: FactKind, name: String, subject: String, scope: FactScope, revision: SnapshotID, seen: ^[String]) -> Fact {
         word: fact_kind_word(kind)
         ^repeat: 0
         loop earlier in seen {
-            if earlier == name -> repeat += 1
+            if earlier == name { repeat += 1 }
         }
         seen.push(name.copy())
-        identity: if repeat == 0 -> "{subject}#{word}:{name}" else -> "{subject}#{word}:{name}@{repeat}"
+        identity: if repeat == 0 { "{subject}#{word}:{name}" } else { "{subject}#{word}:{name}@{repeat}" }
         Fact.Program{fact: ProgramFact{kind: kind, name: name.copy(), subject: subject.copy(), identity: identity, scope: scope.copy(), source: revision.copy()}}
     }
 
     // One run row; `key` names the row within its kind.
-    run_fact: fn(kind: FactKind, name: String, detail: String, key: String, digest: SnapshotID) -> Fact Never! {
+    run_fact: fn(kind: FactKind, name: String, detail: String, key: String, digest: SnapshotID) -> Fact {
         Fact.Run{fact: RunFact{kind: kind, name: name.copy(), detail: detail.copy(), identity: "{digest.text()}#{fact_kind_word(kind)}:{key}", source: digest.copy()}}
     }
 }

@@ -24,20 +24,20 @@ Check: struct {
 }
 
 run: fn(check: Check) {
-    here: files.collapse(files.absolute(".") ?? process.fail(1, "{err}"))
-    printed: files.read(check.stdout) ?? process.fail(1, "{err}")
-    ^keep: [Bool]{}
+    here: files.collapse(files.absolute(".") !! process.fail(1, "{err:Debug}"))
+    printed: files.read(check.stdout) !! process.fail(1, "{err:Debug}")
+    ^kept: [Bool]{}
     loop line in printed.lines() {
         text: line.replace(here, "<case>")
-        if text.starts_with("| program |") -> keep = steady_columns(text)
-        if !text.starts_with("| ") || text.starts_with("| program |") || text.starts_with("| ---") || keep.len() == 0 {
+        if text.starts_with("| program |") { kept = steady_columns(text) }
+        if !text.starts_with("| ") || text.starts_with("| program |") || text.starts_with("| ---") || kept.len() == 0 {
             print(text)
-            next
+            skip
         }
         cells: text.removeprefix("| ").removesuffix(" |").split(" | ").to_list()
         ^shown: [String]{}
         loop (i, cell) in cells {
-            shown.push(if i < keep.len() && !keep[i] -> "~" else -> cell.copy())  // copy: the row is rebuilt
+            shown.push(if i < kept.len() && !kept[i] { "~" } else { cell.copy() })  // copy: the row is rebuilt
         }
         print("| {shown.join(" | ")} |")
     }
@@ -49,8 +49,8 @@ run: fn(check: Check) {
     }
     table: files.join(here, "out/table.tsv")
     if files.exists(table) && !files.exists(gains) {
-        same: (files.read(table) ?? "") == printed
-        print("table.tsv is the printed table: {if same -> "yes" else -> "no"}")
+        same: (files.read(table) !! "") == printed
+        print("table.tsv is the printed table: {if same { "yes" } else { "no" }}")
     }
 }
 
@@ -69,7 +69,7 @@ print_gains: fn(report: Dyn, here: String) -[IO, Time.Wait]> {
                         codes.push(show(field(run, "code"), here))
                     }
                     print("{entry.key}: bytes {show(field(entry.value, "bytes"), here)}, codes [{codes.join(",")}]")
-                    next
+                    skip
                 }
                 print("{entry.key}: {show(entry.value, here)}")
             }
@@ -81,50 +81,50 @@ print_results: fn(report: Dyn, here: String) -[IO, Time.Wait]> {
     loop key in ["runs", "interleaved", "statistic", "cpu", "gates"] {
         print("{key}: {show(field(report, key), here)}")
     }
-    loop row in list(field(report, "rows")) -> print("row: {show(row, here)}")
+    loop row in list(field(report, "rows")) { print("row: {show(row, here)}") }
 }
 
 // Per column of a gains table, whether it prints the same every run: the
 // program, the bytes, the bytes change and the output.
-steady_columns: fn(header: String) -> [Bool] Never! {
+steady_columns: fn(header: String) -> [Bool] {
     names: header.removeprefix("| ").removesuffix(" |").split(" | ").to_list()
-    ^keep: [Bool]{}
+    ^kept: [Bool]{}
     loop (i, name) in names {
-        keep.push(STEADY.contains(name) || (name == "change" && i > 0 && names[i - 1] == "candidate bytes"))
+        kept.push(STEADY.contains(name) || (name == "change" && i > 0 && names[i - 1] == "candidate bytes"))
     }
-    keep
+    kept
 }
 
 read_json: fn(path: String) -[Exec, FS, IO]> Dyn {
-    text: files.read(path) ?? process.fail(1, "{err}")
-    json.parse(text) ?? process.fail(1, err.display_text())
+    text: files.read(path) !! process.fail(1, "{err:Debug}")
+    json.parse(text) !! process.fail(1, err.display_text())
 }
 
-field: fn(value: Dyn, key: String) -> Dyn Never! { value.get(key) ?? Dyn.Null }
+field: fn(value: Dyn, key: String) -> Dyn { value.get(key) ?? Dyn.Null }
 
-list: fn(value: Dyn) -> [Dyn] Never! {
-    if value == .Array(items) -> return items.copy()  // copy: the caller keeps the items
+list: fn(value: Dyn) -> [Dyn] {
+    if value == .Array(items) { return items.copy() }  // copy: the caller keeps the items
     [Dyn]{}
 }
 
-show: fn(value: Dyn, here: String) -> String Never! {
+show: fn(value: Dyn, here: String) -> String {
     if value == .Object(entries) {
         ^shown: [String]{}
-        loop entry in entries -> shown.push("{entry.key}: {show(entry.value, here)}")
+        loop entry in entries { shown.push("{entry.key}: {show(entry.value, here)}") }
         shown.sort()
         return "{{{shown.join(", ")}}}"
     }
     if value == {
         .Null -> "null"
-        .Bool(flag) -> if flag -> "true" else -> "false"
-        .Text(text) -> json.to_string(text.replace(here, "<case>")) ?? text.copy()  // copy: the fallback is the text as is
-        .Int(_) | .Float(_) | .Number(_) -> number(value.float() ?? math.NAN)
+        .Bool(flag) -> if flag { "true" } else { "false" }
+        .Text(text) -> json.to_string(text.replace(here, "<case>")) !! text.copy()  // copy: the fallback is the text as is
+        .Int(_) | .Float(_) | .Number(_) -> number(value.float() !! math.NAN)
         .Bytes(_) | .DateTime(_) | .Object(_) -> value.to_text() ?? "?"
         .Array(items) -> "[{items.map(fn(item) { show(item, here) }).join(", ")}]"
     }
 }
 
-number: fn(value: Float) -> String Never! {
+number: fn(value: Float) -> String {
     if math.is_integer(value) {
         whole: Int{value}
         return "{whole}"

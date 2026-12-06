@@ -6,67 +6,67 @@ use {
 
 // The shipped process-default store survives evaluator runs and reloads. In a
 // page, local storage is the page's localStorage (storage.page_ask).
-LocalStorage: struct {
+priv LocalStorage: struct {
     entries: [String:String],
 }
 
-init_local_storage: fn() -> Shared<LocalStorage> Never! {
+priv init_local_storage: fn() -> Shared<LocalStorage> {
     Shared{LocalStorage{entries: [String:String]{}}}
 }
 
-get: fn(key: String) -[Browser]> String? Never! {
+get: fn(key: String) -[Browser]> String? {
     if storage.world_entries("core.browser.storage.local") == .Val(entries) {
         return entries.get(key)
     }
     read: storage.page_get("local", key)
-    if read.page -> return read.value
-    state: core.mem.__process_shared(init_local_storage)
+    if read.page { return read.value }
+    state: core.mem.__world_shared(init_local_storage)
     guard: state.guard_read()
     guard.value.entries.get(key)
 }
 
-set: fn(key: String, value: String) -[Browser]> Never! {
+set: fn(key: String, value: String) -[Browser, State.Replace]> {
     if storage.world_set("core.browser.storage.local", key, value) {
         return
     }
     if storage.page_ask("local", "set", key, value) != None {
         return
     }
-    state: core.mem.__process_shared(init_local_storage)
+    state: core.mem.__world_shared(init_local_storage)
     ^guard: state.guard_edit()
     _: guard.value.entries.add(key.copy(), value.copy())
 }
 
-remove: fn(key: String) -[Browser]> Never! {
+remove: fn(key: String) -[Browser, State.Replace]> {
     if storage.world_remove("core.browser.storage.local", key) {
         return
     }
     if storage.page_ask("local", "remove", key, "") != None {
         return
     }
-    state: core.mem.__process_shared(init_local_storage)
+    state: core.mem.__world_shared(init_local_storage)
     ^guard: state.guard_edit()
     _: guard.value.entries.remove(key)
 }
 
-clear: fn() -[Browser]> Never! {
+clear: fn() -[Browser, State.Replace]> {
     if storage.world_clear("core.browser.storage.local") {
         return
     }
     if storage.page_ask("local", "clear", "", "") != None {
         return
     }
-    state: core.mem.__process_shared(init_local_storage)
+    state: core.mem.__world_shared(init_local_storage)
     ^guard: state.guard_edit()
     guard.value.entries.clear()
 }
 
-get_or: fn(key: String, fallback: String) -> String Never! { get(key) ?? fallback }
+get_or: fn(key: String, fallback: String) -> String { get(key) ?? fallback.copy() }
 
-has: fn(key: String) -> Bool Never! { get(key) != None }
+has: fn(key: String) -> Bool { get(key) != None }
 
 // An explicit Browser-only caller bounds the inferred effects of both helpers.
-test_helper_effects: fn() -[Browser]> Never! {
+priv test_helper_effects: fn() -[Browser, State.Replace]> {
     key: "Core.browser.storage.local.helper.effects"
     remove(key)
     assert_eq(get_or(key, "fallback"), "fallback")
@@ -109,8 +109,8 @@ test_helper_effects: fn() -[Browser]> Never! {
     second: task {
         loop i in 0..<64 { set("Core.local.second.{i}", "{i}") }
     }
-    first.join() ?? panic("first storage writer failed")
-    second.join() ?? panic("second storage writer failed")
+    first.join() !! panic("first storage writer failed")
+    second.join() !! panic("second storage writer failed")
     loop i in 0..<64 {
         assert_eq(get("Core.local.first.{i}"), Val("{i}"))
         assert_eq(get("Core.local.second.{i}"), Val("{i}"))

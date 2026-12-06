@@ -8,10 +8,10 @@
 // each byte once. A refill is one read of up to the capacity: a pipe or file
 // costs one syscall per 64 KiB rather than per byte, and a terminal or a pipe
 // still returns as soon as a line arrives. Before any read of stdin, pending
-// stdout is written (jet_rt_stdout_flush): whatever the program printed is
-// out before it waits for more input, a prompt on a terminal and a filter's
-// lines on a pipe alike, while a pipe-to-pipe copy still writes stdout once
-// per buffer.
+// stdout is written (Host.jet host_stdout_drain): whatever the program
+// printed is out before it waits for more input, a prompt on a terminal and a
+// filter's lines on a pipe alike, while a pipe-to-pipe copy still writes
+// stdout once per buffer.
 ^terminal_input_root: I64{0}
 
 TERM_INPUT_CAPACITY: I64{65536}
@@ -75,10 +75,10 @@ term_input_fill: fn(retry: Bool, ebadf_eof: Bool) -> I64 {
     }
     rt_text_store(wrapping(root + I64{16}), I64{0})
     rt_text_store(wrapping(root + I64{24}), I64{0})
-    jet_rt_stdout_flush()
+    host_stdout_drain()
     loop {
         got: rt_prove_stdin_read(buffer, TERM_INPUT_CAPACITY)
-        if (got == I64{-4} && retry) { next }
+        if (got == I64{-4} && retry) { skip }
         if (got == I64{-9} && ebadf_eof) { return I64{0} }
         if (got > I64{0}) { rt_text_store(wrapping(root + I64{24}), got) }
         return got
@@ -92,12 +92,12 @@ term_input_fill: fn(retry: Bool, ebadf_eof: Bool) -> I64 {
 term_input_take: fn(into: I64, capacity: I64) -> I64 {
     buffered: term_input_buffered()
     if (buffered > I64{0}) {
-        count: if (buffered < capacity) -> buffered else -> capacity
+        count: if (buffered < capacity) { buffered } else { capacity }
         rt_text_bytes_copy(into, term_input_next(), count)
         term_input_consume(count)
         return count
     }
-    jet_rt_stdout_flush()
+    host_stdout_drain()
     rt_prove_stdin_read(into, capacity)
 }
 
@@ -129,15 +129,15 @@ term_input_take: fn(into: I64, capacity: I64) -> I64 {
     if (invalid != I64{0}) {
         jet_rt_string_drop(invalid)
         if (failure != I64{0}) { jet_rt_string_drop(failure) }
-        failure = jet_rt_string_clone(rt_static_text("stream did not contain valid UTF-8"))
+        failure = rt_static_text("stream did not contain valid UTF-8")
     }
     if (failure != I64{0}) {
         jet_rt_string_drop(value)
-        rt_text_store(output, jet_rt_string_builder_new())
+        rt_text_put_inline(output, I64{0}, I64{0})
         rt_text_store(error_tag, I64{1})
-        rt_text_store(error, failure)
+        rt_text_settle(error, failure)
     } else {
-        rt_text_store(output, value)
+        jet_rt_string_builder_finish_into(output, value)
         rt_text_store(error_tag, I64{0})
     }
 }

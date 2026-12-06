@@ -15,6 +15,7 @@ use {
     time: core.time
     rt: jet.runtime.time
     tasks_rt: jet.runtime.tasks
+    core.prelude.[Transient]
 }
 
 // Timer creation and scheduler identity are host cells. Scheduler channels
@@ -23,18 +24,20 @@ use {
 // monotonic clock for a timer's deadline, names the waiting leaf `Time.Wait`.
 // The compiler builds a call of `after` as the runtime timer's, handed T's
 // descriptor (Build.jet IR_CORE_INTRINSICS); the body only names that
-// operation.
-#Builtin.Role(.InlineTimerAfter) after: fn<T>(delay: time.Duration, value: T) -[Time.Wait]> Receiver<T> Never! {
+// operation, and the monotonic clock read the timer makes for its deadline,
+// so a call reaches the `Time.Wait` its row declares.
+#Builtin.Role(.InlineTimerAfter) after: fn<T>(delay: time.Duration, value: T) -[Time.Wait]> Receiver<T> {
+    _: rt.clock_mono_ns()
     core.tasks.after(delay, value)
 }
 
-interval: fn(period: time.Duration) -[Time.Wait]> Receiver<Int> Never! {
+interval: fn(period: time.Duration) -[Time.Wait]> Receiver<Int> {
     tasks_rt.interval(interval_milliseconds(period))
 }
 
-interval_milliseconds: fn(period: time.Duration) -> Int Never! {
+priv interval_milliseconds: fn(period: time.Duration) -> Int {
     milliseconds: period.ns /% 1000000
-    if milliseconds < 1 -> return 1
+    if milliseconds < 1 { return 1 }
     milliseconds
 }
 
@@ -43,38 +46,38 @@ interval_milliseconds: fn(period: time.Duration) -> Int Never! {
 // `channel<T>()` and `channel<T>(capacity)` are calls of these, which the
 // compiler builds as the runtime channel's, handed T's descriptor (Build.jet
 // IR_CORE_INTRINSICS); a body only names that operation.
-#Builtin.Role(.InlineChannelNew) priv channel_pair: fn<T>() -> {sender: Sender<T>, receiver: Receiver<T>} Never! {
+#Builtin.Role(.InlineChannelNew) priv channel_pair: fn<T>() -> {sender: Sender<T>, receiver: Receiver<T>} {
     channel_pair<T>()
 }
 
-#Builtin.Role(.InlineChannelBounded) priv bounded_pair: fn<T>(capacity: Int) -> {sender: Sender<T>, receiver: Receiver<T>} Never! {
-    bounded_pair<T>(capacity)
+#Builtin.Role(.InlineChannelBounded) priv bounded_pair: fn<T>(buffer_size: Int) -> {sender: Sender<T>, receiver: Receiver<T>} {
+    bounded_pair<T>(buffer_size)
 }
 
 #Test("a channel preserves its named sender and receiver") {
     pair: channel_pair<Int>()
-    test_send(pair.sender, 41) ?? panic("channel closed")
-    assert_eq(pair.receiver.receive() ?? panic("channel closed"), 41)
+    test_send(pair.sender, 41) !! panic("channel closed")
+    assert_eq(pair.receiver.receive() !! panic("channel closed"), 41)
     pair.sender.close()
 }
 
 #Test("a bounded channel preserves its named sender and receiver") {
     pair: bounded_pair<Int>(1)
-    test_send(pair.sender, 42) ?? panic("bounded channel closed")
-    assert_eq(pair.receiver.receive() ?? panic("bounded channel closed"), 42)
+    test_send(pair.sender, 42) !! panic("bounded channel closed")
+    assert_eq(pair.receiver.receive() !! panic("bounded channel closed"), 42)
     pair.sender.close()
 }
 
 // A test's send; the test holds the receiver, so a refusal is its bug.
-priv test_send: fn(sender: Sender<Int>, value: Int) Err! { sender.send(value) }
+priv test_send: fn(sender: Sender<Int>, value: Int) Err! { sender.send(value)! }
 
 impl Condition {
-    notify_one: fn(self) Never! { tasks_rt.condition_notify_one(self) }
+    notify_one: fn(self) { tasks_rt.condition_notify_one(self) }
 
-    notify_all: fn(self) Never! { tasks_rt.condition_notify_all(self) }
+    notify_all: fn(self) { tasks_rt.condition_notify_all(self) }
 }
 
-yield_now: fn() -[Time.Wait]> Never! { host_yield() }
+yield_now: fn() -[Time.Wait]> { host_yield() }
 
 /// The running task's identity. Two reads by one task are equal and differ
 /// from every other running task's; a finished task's identity can be reused.
@@ -87,7 +90,7 @@ TaskID: struct {
     }
 }
 
-current_task: fn() -> TaskID Never! { TaskID{value: tasks_rt.task_identity()} }
+current_task: fn() -> TaskID { TaskID{value: tasks_rt.task_identity()} }
 
 /// A task the runtime has submitted and no carrier runs yet, as a scheduler
 /// provider holds it. Only the runtime's hook makes one (`queued_task`, under
@@ -108,17 +111,18 @@ QueuedTask: struct {
 /// The build binds the runtime's queue to that type's `push` and `pop` when
 /// it links the program, so a spawn compiles to the same code under every
 /// scheduler and no call goes through a table.
+#Effect(action: "schedules spawned tasks")
 Scheduler: trait {
-    push: fn(^self, task: QueuedTask) Never!,
-    pop: fn(^self) -> QueuedTask? Never!,
+    push: fn(^self, task: QueuedTask),
+    pop: fn(^self) -> QueuedTask?,
 }
 
 /// The task the runtime handed its scheduler hook as `handle`.
 #Unsafe("`handle` is a task the runtime submitted that no carrier has taken, and it goes back to the runtime once")
-queued_task: fn(handle: Int) -> QueuedTask Never! { QueuedTask{handle: handle} }
+queued_task: fn(handle: Int) -> QueuedTask { QueuedTask{handle: handle} }
 
 /// The runtime's handle of `task`, which the scheduler hook hands back.
-queued_handle: fn(task: QueuedTask) -> Int Never! { task.handle }
+queued_handle: fn(task: QueuedTask) -> Int { task.handle }
 
 /// Runs one piece of work at most once across every task that shares the Once
 /// (pthread_once, call_once); copies share one state. A caller that arrives
@@ -127,21 +131,21 @@ queued_handle: fn(task: QueuedTask) -> Int Never! { task.handle }
 Once: struct {
     priv done: Shared<Bool>,
 
-    new: fn() -> Once Never! { {done: Shared{false}} }
+    new: fn() -> Once { {done: Shared{false}} }
 
     /// Runs `work` unless this Once has already run it; true when this call
     /// ran it. The work must not call the same Once. A failure of `work` is
     /// this call's, unchanged, and leaves the work not yet run.
-    call: fn<E>(self, work: fn() E!) -> Bool E! {
+    call: fn<E>(self, work: fn() E!) -[Time.Wait, State.Replace]> Bool E! {
         ^guard: self.done.guard_edit()
-        if guard.value -> return false
-        work()
+        if guard.value { return false }
+        work()!
         guard.value = true
         true
     }
 
-    /// Whether the work has run.
-    is_done: fn(self) -> Bool Never! {
+    /// Whether the work has run; waits while a `call` holds the Once.
+    is_done: fn(self) -[Time.Wait]> Bool {
         guard: self.done.guard_read()
         guard.value
     }
@@ -156,23 +160,24 @@ Semaphore: struct {
     priv changed: Condition,
 
     /// A semaphore holding `count` units (none when `count` is negative).
-    new: fn(count: Int) -> Semaphore Never! {
-        {count: Shared{if count < 0 -> 0 else -> count}, changed: Condition.new()}
+    new: fn(count: Int) -> Semaphore {
+        {count: Shared{if count < 0 { 0 } else { count }}, changed: Condition.new()}
     }
 
     /// Takes a unit, waiting until one is free; false when the wait ends
     /// without one, as when the task is canceled.
-    acquire: fn(self) -[Time.Wait]> Bool Never! {
+    acquire: fn(self) -[Time.Wait, State.Replace]> Bool {
         ^guard: self.count.guard_edit()
-        guard.wait(self.changed, fn(units) { units > 0 }) ?? return false
+        guard.wait(self.changed, fn(units) { units > 0 }) !! return false
         guard.value -= 1
         true
     }
 
-    /// Takes a unit when one is free, without waiting.
-    try_acquire: fn(self) -> Bool Never! {
+    /// Takes a unit when one is free, without waiting for one; it still
+    /// waits its turn at the count's lock.
+    try_acquire: fn(self) -[Time.Wait, State.Replace]> Bool {
         ^guard: self.count.guard_edit()
-        if guard.value <= 0 -> return false
+        if guard.value <= 0 { return false }
         guard.value -= 1
         true
     }
@@ -180,8 +185,8 @@ Semaphore: struct {
     /// Takes a unit, waiting at most `limit` for one (sem_timedwait); false
     /// when none came in time or the task is canceled. A timer task marks
     /// the wait expired under the count's guard, so the waiter can't miss it.
-    acquire_within: fn(self, limit: time.Duration) -[Time.Wait]> Bool Never! {
-        if self.try_acquire() -> return true
+    acquire_within: fn(self, limit: time.Duration) -[Time.Wait, State.Replace]> Bool {
+        if self.try_acquire() { return true }
         expired: Shared{false}
         alarm: task self.expire(expired, limit)
         taken: self.take_unless(expired)
@@ -195,38 +200,38 @@ Semaphore: struct {
     }
 
     // After `limit`, marks `expired` and wakes every waiter.
-    priv expire: fn(self, expired: Shared<Bool>, limit: time.Duration) -[Time.Wait]> Never! {
+    priv expire: fn(self, expired: Shared<Bool>, limit: time.Duration) -[Time.Wait, State.Replace]> {
         timeout(limit)
-        ^_guard: self.count.guard_edit()
+        _guard: self.count.guard_edit()
         ^flag: expired.guard_edit()
         flag.value = true
         self.changed.notify_all()
     }
 
     // Takes a unit, waiting until one is free or `expired` is set.
-    priv take_unless: fn(self, expired: Shared<Bool>) -[Time.Wait]> Bool Never! {
+    priv take_unless: fn(self, expired: Shared<Bool>) -[Time.Wait, State.Replace]> Bool {
         ^guard: self.count.guard_edit()
-        guard.wait(self.changed, fn(units) { units > 0 || Semaphore.is_set(expired) }) ?? return false
-        if guard.value <= 0 -> return false
+        guard.wait(self.changed, fn(units) { units > 0 || Semaphore.is_set(expired) }) !! return false
+        if guard.value <= 0 { return false }
         guard.value -= 1
         true
     }
 
     // Whether the flag `expired` holds true.
-    priv is_set: fn(expired: Shared<Bool>) -> Bool Never! {
+    priv is_set: fn(expired: Shared<Bool>) -> Bool {
         flag: expired.guard_read()
         flag.value
     }
 
     /// Returns a unit and wakes one waiting `acquire`.
-    release: fn(self) Never! {
+    release: fn(self) -[Time.Wait, State.Replace]> {
         ^guard: self.count.guard_edit()
         guard.value += 1
         self.changed.notify_one()
     }
 
     /// The free units now; another task may change it at once.
-    value: fn(self) -> Int Never! {
+    value: fn(self) -[Time.Wait]> Int {
         guard: self.count.guard_read()
         guard.value
     }
@@ -237,43 +242,43 @@ Semaphore: struct {
 /// stands still while it is parked; on a plain thread it is the thread's CPU
 /// time. Only the difference of two reads by the same task means anything.
 /// A deterministic world has no CPU clock to control, so it rejects the read.
-cpu_ns: fn() -[Time]> Int Never! {
+cpu_ns: fn() -[Time]> Int {
     rt.reject_uncontrolled("task CPU clock")
     tasks_rt.task_cpu_ns()
 }
 
 /// Receive from a scheduler channel: the next value, or None once the
 /// channel is closed and drained.
-recv: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? Never! {
-    value: rx.receive() ?? return None
+recv: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? {
+    value: rx.receive() !! return None
     Val(value)
 }
 
 /// Blocking receive spellings used by queue/future adapters.
-get: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? Never! { recv(rx) }
+get: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? { recv(rx) }
 
-result: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? Never! { recv(rx) }
+result: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? { recv(rx) }
 
-wait: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? Never! { recv(rx) }
+wait: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? { recv(rx) }
 
 /// One receive per receiver, in order; None where a channel closed drained.
-waitall: fn<T>(receivers: [Receiver<T>]) -[Time.Wait]> [T?] Never! {
+waitall: fn<T>(receivers: [Receiver<T>]) -[Time.Wait]> [T?] {
     ^out: [T?]{}
-    loop rx in receivers -> out.push(recv(rx))
+    loop rx in receivers { out.push(recv(rx)) }
     out
 }
 
 /// The index of the receiver that answered and its value (None when that
 /// channel closed drained). The list must not be empty.
-waitany: fn<T>(receivers: [Receiver<T>]) -[Time.Wait]> {index: Int, value: T?} Never! {
-    if receivers.len() == 0 -> panic("waitany needs at least one receiver")
+waitany: fn<T>(receivers: [Receiver<T>]) -[Time.Wait]> {index: Int, value: T?} {
+    if receivers.len() == 0 { panic("waitany needs at least one receiver") }
     // Receiver readiness is owned by the scheduler's opaque handle. This
     // convenience rail keeps the deterministic first-arm selection; callers
     // needing a true race should use the host select surface.
     {index: 0, value: recv(receivers[0])}
 }
 
-host_yield: fn() -[Time.Wait]> { tasks_rt.yield_now() }
+priv host_yield: fn() -[Time.Wait]> { tasks_rt.yield_now() }
 
 /// Joins the scheduler's carrier and timer threads, the safe step before a
 /// raw exec or fork that needs a single-threaded process. False, with nothing
@@ -282,26 +287,26 @@ host_yield: fn() -[Time.Wait]> { tasks_rt.yield_now() }
 /// each joined thread has left the process by the return, so a thread count
 /// read next sees none of them. The threads start again on the next task or
 /// timer.
-quiesce: fn() -[Exec]> Bool Never! { tasks_rt.quiesce() }
+quiesce: fn() -[Exec]> Bool { tasks_rt.quiesce() }
 
 /// Receiver metadata is owned by the scheduler's typed handle.
-is_timer: fn<T>(rx: Receiver<T>) -> Bool Never! { rx.is_timer() }
+is_timer: fn<T>(rx: Receiver<T>) -> Bool { rx.is_timer() }
 
-is_interval: fn<T>(rx: Receiver<T>) -> Bool Never! { rx.is_interval() }
+is_interval: fn<T>(rx: Receiver<T>) -> Bool { rx.is_interval() }
 
-is_canceled: fn<T>(rx: Receiver<T>) -> Bool Never! { rx.is_canceled() }
+is_canceled: fn<T>(rx: Receiver<T>) -> Bool { rx.is_canceled() }
 
-is_ready: fn<T>(rx: Receiver<T>) -> Bool Never! { rx.is_ready() }
+is_ready: fn<T>(rx: Receiver<T>) -> Bool { rx.is_ready() }
 
-delay_ms: fn<T>(rx: Receiver<T>) -> Int Never! { rx.delay_ms() }
+delay_ms: fn<T>(rx: Receiver<T>) -> Int { rx.delay_ms() }
 
-timeout: fn(delay: time.Duration) -[Time.Wait]> Never! { _: recv(core.tasks.after(delay, 0)) }
+timeout: fn(delay: time.Duration) -[Time.Wait]> { _: recv(core.tasks.after(delay, 0)) }
 
-try_recv: fn<T>(rx: Receiver<T>) -> T? Never! { rx.try_receive() }
+try_recv: fn<T>(rx: Receiver<T>) -> T? { rx.try_receive() }
 
 /// Closing the receiver wakes blocked consumers and is the host cancellation
 /// operation. The returned handle remains usable for identity/ownership.
-cancel: fn<T>(rx: Receiver<T>) -[Time]> Receiver<T> Never! {
+cancel: fn<T>(rx: Receiver<T>) -[Time]> Receiver<T> {
     rx.close()
     rx.copy()
 }
@@ -322,7 +327,7 @@ GroupFailure: enum {
     Canceled,
 
     impl Display {
-        display: fn(self) -> String Never! {
+        display: fn(self) -> String {
             if self == {
                 .RestartExhausted(worker, restarts, window, last_failure) -> "worker `{worker}` exhausted restart limit ({restarts} in {window.ns /% 1000000}ms): {last_failure}"
                 .Canceled -> "supervised group canceled"
@@ -330,11 +335,24 @@ GroupFailure: enum {
         }
     }
 
-    impl Describe {
-        public: fn(self) -> String Never! { self.display() }
-
-        detail: fn(self) -> String Never! { self.display() }
+    impl Debug {
+        debug: fn(self) -> String { self.display() }
     }
+
+    // A worker that spent its restarts keeps failing, and a canceled group
+    // stays canceled.
+    impl Transient {
+        transient: fn(self) -[]> Bool {
+            if self == {
+                .RestartExhausted(_, _, _, _) | .Canceled -> false
+            }
+        }
+    }
+}
+
+#Test("GroupFailure is never transient") {
+    assert(!GroupFailure.RestartExhausted{worker: "fetch", restarts: 3, window: time.Duration{60s}, last_failure: "refused"}.transient())
+    assert(!GroupFailure.Canceled.transient())
 }
 
 priv SupervisedRunner: struct {
@@ -363,14 +381,14 @@ SupervisedGroup: struct {
 
     /// Spawns a named worker under this group's restart policy. Does nothing
     /// if the group has already been canceled or failed.
-    spawn: fn(self, name: String, work: ^^fn() Err!) -[Time.Wait]> Never! {
+    spawn: fn(self, name: String, work: ^^fn() Err!) -[Time.Wait, State.Replace]> {
         id: supervised_alloc_id(self.state) ?? return
         worker_name: name.copy()
         policy: self.policy.copy()
         state: self.state.copy()
         done: self.done_tx.copy()
         runner: task supervised_worker_entry(id, worker_name, policy, state, done, work)
-        rejected: supervised_register(self.state, id, runner.move())
+        rejected: supervised_register(self.state, id, ^^runner)
         loop handle in rejected {
             if handle.join() == {
                 .Ok(_) -> {}
@@ -380,54 +398,54 @@ SupervisedGroup: struct {
     }
 
     /// Cancels every running worker and stops all further restarts.
-    cancel: fn(self) Never! {
+    cancel: fn(self) -[Time.Wait, State.Replace]> {
         ^guard: self.state.guard_edit()
         guard.value.canceled = true
-        loop entry in guard.value.runners -> entry.task_handle.cancel()
+        loop entry in guard.value.runners { entry.task_handle.cancel() }
     }
 
     /// Waits for every worker in the group to finish and joins them all.
     /// If this task is canceled while waiting, every worker is canceled and
     /// joined before unwinding so no worker outlives the group.
-    wait: fn(self) -[Time.Wait]> GroupFailure! {
-        defer { supervised_cancel_and_join_all(self.state) }
+    wait: fn(self) -[Time.Wait, State.Replace]> GroupFailure! {
+        #Defer { supervised_cancel_and_join_all(self.state) }
         loop {
-            if supervised_runner_count(self.state) == 0 -> break
-            finished_id: self.done_rx.receive() ?? break
+            if supervised_runner_count(self.state) == 0 { break }
+            finished_id: self.done_rx.receive() !! break
             supervised_join_by_id(self.state, finished_id)
         }
         supervised_join_remaining(self.state)
         guard: self.state.guard_read()
-        if guard.value.failure == .Val(report) -> return Err(report.copy())
-        if guard.value.canceled -> return Err(GroupFailure.Canceled)
+        if guard.value.failure == .Val(report) { return Err(report.copy()) }
+        if guard.value.canceled { return Err(GroupFailure.Canceled) }
         Ok()
     }
 
     impl Close {
-        close: fn(^^self) Never! { supervised_cancel_and_join_all(self.state) }
+        close: fn(^^self) -[Time.Wait, State.Replace]> { supervised_cancel_and_join_all(self.state) }
     }
 }
 
 /// Creates a new supervised task group with `policy`.
-supervised_group: fn(policy: RestartPolicy) -> SupervisedGroup Never! {
+supervised_group: fn(policy: RestartPolicy) -> SupervisedGroup {
     { sender: done_tx, receiver: done_rx }: channel_pair<Int>()
     SupervisedGroup{
-        policy: policy,
+        policy: policy.copy(),
         state: Shared{SupervisedState{next_id: 1, canceled: false, failure: None, runners: [SupervisedRunner]{}}},
         done_tx: done_tx,
         done_rx: done_rx,
     }
 }
 
-priv supervised_alloc_id: fn(state: Shared<SupervisedState>) -> Int? Never! {
+priv supervised_alloc_id: fn(state: Shared<SupervisedState>) -> Int? {
     ^guard: state.guard_edit()
-    if guard.value.canceled || guard.value.failure != None -> return None
+    if guard.value.canceled || guard.value.failure != None { return None }
     id: guard.value.next_id
     guard.value.next_id += 1
     Val(id)
 }
 
-priv supervised_register: fn(state: Shared<SupervisedState>, id: Int, runner: ^^Task<Int>) -> [Task<Int>] Never! {
+priv supervised_register: fn(state: Shared<SupervisedState>, id: Int, runner: ^^Task<Int>) -> [Task<Int>] {
     ^guard: state.guard_edit()
     if guard.value.canceled || guard.value.failure != None {
         runner.cancel()
@@ -437,24 +455,24 @@ priv supervised_register: fn(state: Shared<SupervisedState>, id: Int, runner: ^^
     [Task<Int>]{}
 }
 
-priv supervised_stopped: fn(state: Shared<SupervisedState>) -> Bool Never! {
+priv supervised_stopped: fn(state: Shared<SupervisedState>) -> Bool {
     guard: state.guard_read()
     guard.value.canceled || guard.value.failure != None
 }
 
-priv supervised_runner_count: fn(state: Shared<SupervisedState>) -> Int Never! {
+priv supervised_runner_count: fn(state: Shared<SupervisedState>) -> Int {
     guard: state.guard_read()
     guard.value.runners.len()
 }
 
-priv supervised_fail: fn(state: Shared<SupervisedState>, failure: GroupFailure) Never! {
+priv supervised_fail: fn(state: Shared<SupervisedState>, failure: GroupFailure) {
     ^guard: state.guard_edit()
-    if guard.value.failure == None -> guard.value.failure = Val(failure)
+    if guard.value.failure == None { guard.value.failure = Val(failure) }
     guard.value.canceled = true
-    loop entry in guard.value.runners -> entry.task_handle.cancel()
+    loop entry in guard.value.runners { entry.task_handle.cancel() }
 }
 
-priv supervised_take_by_id: fn(state: Shared<SupervisedState>, target: Int) -> [Task<Int>] Never! {
+priv supervised_take_by_id: fn(state: Shared<SupervisedState>, target: Int) -> [Task<Int>] {
     ^guard: state.guard_edit()
     ^found: [Task<Int>]{}
     ^kept: [SupervisedRunner]{}
@@ -471,7 +489,7 @@ priv supervised_take_by_id: fn(state: Shared<SupervisedState>, target: Int) -> [
     found
 }
 
-priv supervised_join_by_id: fn(state: Shared<SupervisedState>, target: Int) Never! {
+priv supervised_join_by_id: fn(state: Shared<SupervisedState>, target: Int) {
     found: supervised_take_by_id(state, target)
     loop handle in found {
         if handle.join() == {
@@ -481,19 +499,19 @@ priv supervised_join_by_id: fn(state: Shared<SupervisedState>, target: Int) Neve
     }
 }
 
-priv supervised_take_all: fn(state: Shared<SupervisedState>, cancel_each: Bool) -> [Task<Int>] Never! {
+priv supervised_take_all: fn(state: Shared<SupervisedState>, cancel_each: Bool) -> [Task<Int>] {
     ^guard: state.guard_edit()
-    if cancel_each -> guard.value.canceled = true
+    if cancel_each { guard.value.canceled = true }
     ^taken: [Task<Int>]{}
     loop {
         entry: guard.value.runners.pop() ?? break
-        if cancel_each -> entry.task_handle.cancel()
+        if cancel_each { entry.task_handle.cancel() }
         taken.push(entry.task_handle)
     }
     taken
 }
 
-priv supervised_join_remaining: fn(state: Shared<SupervisedState>) Never! {
+priv supervised_join_remaining: fn(state: Shared<SupervisedState>) {
     taken: supervised_take_all(state, false)
     loop handle in taken {
         if handle.join() == {
@@ -503,7 +521,7 @@ priv supervised_join_remaining: fn(state: Shared<SupervisedState>) Never! {
     }
 }
 
-priv supervised_cancel_and_join_all: fn(state: Shared<SupervisedState>) Never! {
+priv supervised_cancel_and_join_all: fn(state: Shared<SupervisedState>) {
     taken: supervised_take_all(state, true)
     loop handle in taken {
         if handle.join() == {
@@ -520,7 +538,7 @@ priv supervised_worker_entry: fn(
     state: Shared<SupervisedState>,
     done: Sender<Int>,
     work: fn() Err!,
-) -[Time.Wait]> Int Never! {
+) -[Time.Wait, State.Replace]> Int {
     supervised_worker_loop(id, name, policy, state, done, work)
     0
 }
@@ -532,8 +550,8 @@ priv supervised_worker_loop: fn(
     state: Shared<SupervisedState>,
     done: Sender<Int>,
     work: fn() Err!,
-) -[Time.Wait]> Never! {
-    defer {
+) -[Time.Wait, State.Replace]> {
+    #Defer {
         if done.send(id) == {
             .Ok(_) -> {}
             .Err(_) -> {}
@@ -541,13 +559,13 @@ priv supervised_worker_loop: fn(
     }
     ^restarts: [Int]{}
     loop {
-        if supervised_stopped(state) -> return
+        if supervised_stopped(state) { return }
         ^outcome: String?{None}
-        task.group attempt_group {
-            attempt: task {
+        attempt_group: #Task(.Group) {
+            attempt: #Task {
                 if work() == {
                     .Ok(_) -> None
-                    .Err(failure) -> Val(failure.detail())
+                    .Err(failure) -> Val(failure.debug())
                 }
             }
             if attempt.join() == {
@@ -558,22 +576,22 @@ priv supervised_worker_loop: fn(
             }
         }
         failure: outcome ?? return
-        if supervised_stopped(state) -> return
+        if supervised_stopped(state) { return }
         now: rt.clock_mono_ns()
-        window_ns: if policy.window.ns < 0 -> 0 else -> policy.window.ns
+        window_ns: if policy.window.ns < 0 { 0 } else { policy.window.ns }
         ^kept: [Int]{}
         loop ts in restarts {
-            if now - ts <= window_ns -> kept.push(ts)
+            if now - ts <= window_ns { kept.push(ts) }
         }
         restarts = kept
-        limit: if policy.limit < 0 -> 0 else -> policy.limit
+        limit: if policy.limit < 0 { 0 } else { policy.limit }
         if restarts.len() >= limit {
             supervised_fail(
                 state,
                 GroupFailure.RestartExhausted{
                     worker: name.copy(),
                     restarts: limit,
-                    window: policy.window,
+                    window: policy.window.copy(),
                     last_failure: failure,
                 },
             )
@@ -594,16 +612,46 @@ TaskState: struct {
     generation: Int,
 }
 
-// Pure value-state transitions; these are separate from the runtime channel.
-channel: fn(capacity: Int) -> TaskState Never! {
-    ^cap: capacity
-    if cap < 0 -> cap = 0
-    TaskState{values: [Int]{}, capacity: cap, closed: false, locked: false, generation: 0}
+/// Failure of a `TaskState` transition: a closed or full channel never drops a
+/// value silently, a held or closed lock never reports success without locking,
+/// and a non-positive capacity never means unbounded.
+#Error
+TaskStateError: enum {
+    Closed,
+    Full(value: Int),
+    AlreadyLocked,
+    InvalidCapacity(capacity: Int),
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .Closed -> "channel is closed"
+                .Full(value) -> "channel is full; value {value} was not accepted"
+                .AlreadyLocked -> "lock is already held"
+                .InvalidCapacity(capacity) -> "channel capacity must be at least 1, not {capacity}"
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { self.display() }
+    }
 }
 
-put: fn(state: TaskState, value: Int) -> TaskState Never! {
-    if state.closed -> return state.copy()
-    if state.capacity > 0 && state.values.len() >= state.capacity -> return state.copy()
+impl Err.From(TaskStateError) {
+    from: fn(error: TaskStateError) -> Err { return Err(error.display()) }
+}
+
+// Pure value-state transitions; these are separate from the runtime channel.
+channel: fn(buffer_size: Int) -> TaskState TaskStateError! {
+    if buffer_size < 1 { return Err(TaskStateError.InvalidCapacity{capacity: buffer_size}) }
+    TaskState{values: [Int]{}, capacity: buffer_size, closed: false, locked: false, generation: 0}
+}
+
+put: fn(state: TaskState, value: Int) -> TaskState TaskStateError! {
+    if state.closed { return Err(TaskStateError.Closed) }
+    if state.capacity < 1 { return Err(TaskStateError.InvalidCapacity{capacity: state.capacity}) }
+    if state.values.len() >= state.capacity { return Err(TaskStateError.Full{value: value}) }
     ^values: state.values.copy()
     values.push(value)
     TaskState{
@@ -615,53 +663,56 @@ put: fn(state: TaskState, value: Int) -> TaskState Never! {
     }
 }
 
-clear: fn(state: TaskState) -> TaskState Never! {
-    if state.values.len() == 0 -> return state.copy()
+clear: fn(state: TaskState) -> TaskState {
+    if state.values.len() == 0 { return state.copy() }
     TaskState{values: [Int]{}, capacity: state.capacity, closed: state.closed, locked: state.locked, generation: state.generation + 1}
 }
 
-shutdown: fn(state: TaskState) -> TaskState Never! {
-    if state.closed -> return state.copy()
+shutdown: fn(state: TaskState) -> TaskState {
+    if state.closed { return state.copy() }
     TaskState{values: state.values.copy(), capacity: state.capacity, closed: true, locked: state.locked, generation: state.generation + 1}
 }
 
-stop: fn(state: TaskState) -> TaskState Never! { shutdown(state) }
+stop: fn(state: TaskState) -> TaskState { shutdown(state) }
 
-reset: fn(state: TaskState) -> TaskState Never! {
+reset: fn(state: TaskState) -> TaskState {
     TaskState{values: [Int]{}, capacity: state.capacity, closed: false, locked: false, generation: state.generation + 1}
 }
 
-lock: fn() -> TaskState Never! { channel(1) }
+lock: fn() -> TaskState {
+    TaskState{values: [Int]{}, capacity: 1, closed: false, locked: false, generation: 0}
+}
 
-acquire: fn(state: TaskState) -> TaskState Never! {
-    if state.closed || state.locked -> return state.copy()
+acquire: fn(state: TaskState) -> TaskState TaskStateError! {
+    if state.closed { return Err(TaskStateError.Closed) }
+    if state.locked { return Err(TaskStateError.AlreadyLocked) }
     TaskState{values: state.values.copy(), capacity: state.capacity, closed: state.closed, locked: true, generation: state.generation + 1}
 }
 
-release: fn(state: TaskState) -> TaskState Never! {
-    if !state.locked -> return state.copy()
+release: fn(state: TaskState) -> TaskState {
+    if !state.locked { return state.copy() }
     TaskState{values: state.values.copy(), capacity: state.capacity, closed: state.closed, locked: false, generation: state.generation + 1}
 }
 
-notify: fn(state: TaskState) -> TaskState Never! {
+notify: fn(state: TaskState) -> TaskState {
     TaskState{values: state.values.copy(), capacity: state.capacity, closed: state.closed, locked: state.locked, generation: state.generation + 1}
 }
 
-start: fn<T>(rx: Receiver<T>) -> Receiver<T> Never! { rx.copy() }
+start: fn<T>(rx: Receiver<T>) -> Receiver<T> { rx.copy() }
 
-run: fn() -[Time.Wait]> Never! { yield_now() }
+run: fn() -[Time.Wait]> { yield_now() }
 
-is_closed: fn(state: TaskState) -> Bool Never! { state.closed }
+is_closed: fn(state: TaskState) -> Bool { state.closed }
 
-is_locked: fn(state: TaskState) -> Bool Never! { state.locked }
+is_locked: fn(state: TaskState) -> Bool { state.locked }
 
-size: fn(state: TaskState) -> Int Never! { state.values.len() }
+size: fn(state: TaskState) -> Int { state.values.len() }
 
-capacity: fn(state: TaskState) -> Int Never! { state.capacity }
+capacity: fn(state: TaskState) -> Int { state.capacity }
 
-generation: fn(state: TaskState) -> Int Never! { state.generation }
+generation: fn(state: TaskState) -> Int { state.generation }
 
-spawn_name: fn(name: String) -> String Never! { name.copy() }
+spawn_name: fn(name: String) -> String { name.copy() }
 
 #Test("a Once runs its work once, however many tasks call it") {
     once: Once.new()
@@ -680,10 +731,10 @@ spawn_name: fn(name: String) -> String Never! { name.copy() }
     counted: hits.guard_read()
     assert_eq(counted.value, 1)
     shared: Once.new()
-    task.group callers {
-        first: task shared.call(fn() {})
-        second: task shared.call(fn() {})
-        assert((first.join() ?? false) != (second.join() ?? false))
+    callers: #Task(.Group) {
+        first: #Task shared.call(fn() {})
+        second: #Task shared.call(fn() {})
+        assert((first.join() !! false) != (second.join() !! false))
     }
     assert(shared.is_done())
 }
@@ -692,10 +743,10 @@ spawn_name: fn(name: String) -> String Never! { name.copy() }
     units: Semaphore.new(1)
     assert(units.try_acquire())
     assert(!units.try_acquire())
-    task.group waiters {
-        waiter: task units.acquire()
+    waiters: #Task(.Group) {
+        waiter: #Task units.acquire()
         units.release()
-        assert(waiter.join() ?? false)
+        assert(waiter.join() !! false)
     }
     assert_eq(units.value(), 0)
     units.release()
@@ -707,13 +758,13 @@ spawn_name: fn(name: String) -> String Never! { name.copy() }
 #Test("a Semaphore's timed acquire gives up in time and takes a unit that comes") {
     units: Semaphore.new(0)
     assert(!units.acquire_within(20ms))
-    task.group helpers {
-        helper: task {
+    helpers: #Task(.Group) {
+        helper: #Task {
             time.sleep(10ms)
             units.release()
         }
         assert(units.acquire_within(10s))
-        helper.join() ?? panic("the releasing task failed")
+        helper.join() !! panic("the releasing task failed")
     }
     assert_eq(units.value(), 0)
     units.release()
@@ -724,7 +775,7 @@ spawn_name: fn(name: String) -> String Never! { name.copy() }
     mine: current_task()
     assert_eq(mine, current_task())
     other: task current_task()
-    theirs: other.join() ?? panic("identity task failed")
+    theirs: other.join() !! panic("identity task failed")
     assert(mine != theirs)
     seven: TaskID{value: 7}
     assert_eq(seven.display(), "task 7")
@@ -736,7 +787,7 @@ spawn_name: fn(name: String) -> String Never! { name.copy() }
 #Test("the task CPU clock advances while the task computes") {
     before: cpu_ns()
     ^total: 0
-    loop n in 0..<3000000 -> total += n % 7
+    loop n in 0..<3000000 { total += n % 7 }
     assert(total > 0)
     assert(cpu_ns() - before > 0)
 }
@@ -749,33 +800,69 @@ spawn_name: fn(name: String) -> String Never! { name.copy() }
     assert_eq(interval_milliseconds(time.Duration{ns: 2000000}), 2)
 }
 
-#Test("task value channels preserve the source value and reject full or closed writes") {
-    initial: channel(1)
-    written: put(initial, 7)
+#Test("task value channels preserve the source value and reject full, closed, or non-positive capacity writes with errors") {
+    initial: channel(1)!
+    written: put(initial, 7)!
     assert_eq(size(initial), 0)
     assert_eq(size(written), 1)
     assert_eq(generation(written), 1)
-    full: put(written, 8)
-    assert_eq(full.values, [Int]{7})
-    assert_eq(generation(full), 1)
+    assert(
+        if put(written, 8) == {
+            .Ok(_) -> false
+            .Err(.Full(value)) -> value == 8
+            .Err(_) -> false
+        },
+    )
     closed: shutdown(written)
     assert_eq(is_closed(closed), true)
     assert_eq(generation(stop(closed)), generation(closed))
-    assert_eq(generation(put(closed, 9)), generation(closed))
+    assert(
+        if put(closed, 9) == {
+            .Ok(_) -> false
+            .Err(.Closed) -> true
+            .Err(_) -> false
+        },
+    )
     emptied: clear(written)
     assert_eq(size(emptied), 0)
     assert_eq(generation(emptied), 2)
     assert_eq(generation(clear(emptied)), 2)
-    assert_eq(capacity(channel(-1)), 0)
+    assert(
+        if channel(0) == {
+            .Ok(_) -> false
+            .Err(.InvalidCapacity(cap)) -> cap == 0
+            .Err(_) -> false
+        },
+    )
+    assert(
+        if channel(-1) == {
+            .Ok(_) -> false
+            .Err(.InvalidCapacity(cap)) -> cap == -1
+            .Err(_) -> false
+        },
+    )
+    assert(
+        if put(TaskState{values: [Int]{}, capacity: 0, closed: false, locked: false, generation: 0}, 1) == {
+            .Ok(_) -> false
+            .Err(.InvalidCapacity(cap)) -> cap == 0
+            .Err(_) -> false
+        },
+    )
 }
 
-#Test("task lock transitions advance generations only for changes or notifications") {
+#Test("task lock transitions reject double acquire or closed acquire and advance generations for changes") {
     initial: lock()
-    held: acquire(initial)
+    held: acquire(initial)!
     assert_eq(is_locked(initial), false)
     assert_eq(is_locked(held), true)
     assert_eq(generation(held), 1)
-    assert_eq(generation(acquire(held)), 1)
+    assert(
+        if acquire(held) == {
+            .Ok(_) -> false
+            .Err(.AlreadyLocked) -> true
+            .Err(_) -> false
+        },
+    )
     released: release(held)
     assert_eq(is_locked(released), false)
     assert_eq(generation(released), 2)
@@ -783,7 +870,15 @@ spawn_name: fn(name: String) -> String Never! { name.copy() }
     signaled: notify(held)
     assert_eq(is_locked(signaled), true)
     assert_eq(generation(signaled), 2)
-    restarted: reset(shutdown(signaled))
+    closed: shutdown(signaled)
+    assert(
+        if acquire(closed) == {
+            .Ok(_) -> false
+            .Err(.Closed) -> true
+            .Err(_) -> false
+        },
+    )
+    restarted: reset(closed)
     assert_eq(is_closed(restarted), false)
     assert_eq(is_locked(restarted), false)
     assert_eq(size(restarted), 0)
@@ -791,7 +886,7 @@ spawn_name: fn(name: String) -> String Never! { name.copy() }
     assert_eq(generation(restarted), 4)
 }
 
-priv test_bump: fn(cell: Shared<Int>, delta: Int) -> Int Never! {
+priv test_bump: fn(cell: Shared<Int>, delta: Int) -> Int {
     ^guard: cell.guard_edit()
     guard.value += delta
     guard.value
@@ -823,7 +918,7 @@ priv test_bump: fn(cell: Shared<Int>, delta: Int) -> Int Never! {
     group: supervised_group(RestartPolicy{limit: 3, window: 5s, backoff: 5ms})
     group.spawn("recovering", fn() Err! {
         n: test_bump(counter, 1)
-        if n <= 3 -> panic("transient {n}")
+        if n <= 3 { panic("transient {n}") }
         Ok()
     })
     if group.wait() == {
@@ -843,7 +938,7 @@ priv test_bump: fn(cell: Shared<Int>, delta: Int) -> Int Never! {
     group.spawn("looping_worker", fn() Err! {
         _: test_bump(started_w, 1)
         _: test_bump(active_w, 1)
-        defer { _: test_bump(active_w, -1) }
+        #Defer { _: test_bump(active_w, -1) }
         if entered_tx.send(1) == {
             .Ok(_) -> {}
             .Err(_) -> {}
@@ -851,7 +946,7 @@ priv test_bump: fn(cell: Shared<Int>, delta: Int) -> Int Never! {
         time.sleep(2s)
         panic("should not reach after cancel")
     })
-    _: entered_rx.receive() ?? panic("worker never started")
+    _: entered_rx.receive() !! panic("worker never started")
     group.cancel()
     if group.wait() == {
         .Err(.Canceled) -> {}
@@ -865,3 +960,35 @@ priv test_bump: fn(cell: Shared<Int>, delta: Int) -> Int Never! {
     assert_eq(active.guard_read().value, 0)
 }
 
+// Effects: +1 when the shielded body finishes, +100 if code after the shield
+// runs. The body sleeps only after `go`, which the test sends after the
+// cancel, so the cancel always arrives inside the shield.
+priv test_shielded_sleeper: fn(entered: Sender<Int>, go: Receiver<Int>, effects: Shared<Int>) -> Int {
+    #Shield {
+        entered.send(1) !! panic("the test dropped its entered channel")
+        _: go.receive() !! panic("the test dropped its release channel")
+        time.sleep(15ms)
+        _: test_bump(effects, 1)
+    }
+    _: test_bump(effects, 100)
+    1
+}
+
+#Test("shield: a cancel reaching a task asleep in #Shield lands after the body's effects") {
+    loop _ in 0..<20 {
+        effects: Shared{0}
+        { sender: entered_tx, receiver: entered_rx }: bounded_pair<Int>(1)
+        { sender: release_tx, receiver: release_rx }: bounded_pair<Int>(1)
+        worker: task { test_shielded_sleeper(entered_tx, release_rx, effects.copy()) }
+        _: entered_rx.receive() !! panic("the worker never entered its shield")
+        worker.cancel()
+        release_tx.send(1) !! panic("the worker dropped its release channel")
+        canceled: if worker.join() == {
+            .Err(.Canceled) -> true
+            .Err(_) -> false
+            .Ok(_) -> false
+        }
+        assert(canceled)
+        assert_eq(effects.guard_read().value, 1)
+    }
+}

@@ -4,7 +4,7 @@
 use {
     cli_files: core.files
     jet_driver.[JetDriverAuthorizedSourceSnapshot, JetDriverCompileMode, JetDriverCompileResult, JetDriverDocModule, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, jet_driver_present_diagnostics]
-    jet_foundation.[BodyTree, FnBody, Span, TTypedGoal, body_each_expr_child, body_each_stmt_child, body_node, diagnostic_line_at, diagnostic_render_all, type_name]
+    jet_foundation.[Interner, interner, type_syntax, BodyTree, FnBody, Span, TTypedGoal, body_each_expr_child, body_each_stmt_child, body_node, diagnostic_line_at, diagnostic_render_all, type_name]
     jet_semindex.[SemEffect, semindex_doc_text]
 }
 
@@ -16,39 +16,40 @@ JetCLIFillGoal: struct {
 
 // The goal of the `todo` at `span`: the last goal row checked inside it (a
 // parenthesized `todo` keeps the row of the goal it wraps).
-jet_cli_fill_goal: fn(rows: [TTypedGoal], span: Span) -> JetCLIFillGoal Never! {
+jet_cli_fill_goal: fn(rows: [TTypedGoal], span: Span) -> JetCLIFillGoal {
     ^goal: JetCLIFillGoal{span: span, row: -1}
     loop (index, row) in rows {
-        if row.span.start >= span.start && row.span.end <= span.end -> goal.row = index
+        if row.span.start >= span.start && row.span.end <= span.end { goal.row = index }
     }
     goal
 }
 
-jet_cli_fill_expr: fn(tree: BodyTree, expression: Int, rows: [TTypedGoal], goals: ^[JetCLIFillGoal]) Never! {
+jet_cli_fill_expr: fn(tree: BodyTree, expression: Int, rows: [TTypedGoal], goals: ^[JetCLIFillGoal]) {
     node: body_node(tree, expression)
     if node.kind == .Never(reason, _) && reason == "todo" {
         goals.push(jet_cli_fill_goal(rows, node.span))
     }
-    body_each_expr_child(tree, node, fn(child: Int) { jet_cli_fill_expr(tree, child, rows, goals) })
+    body_each_expr_child(tree, node, fn(^goals, child: Int) { jet_cli_fill_expr(tree, child, rows, ^goals) })
 }
 
-jet_cli_fill_function_name: fn(function: FnBody) -> String Never! {
+jet_cli_fill_function_name: fn(type_table: Interner?, function: FnBody) -> String {
     if function.kind == {
         .Method(_, owner) | .TraitMethod(_, _, owner, _, _) -> {
-            return "{type_name(owner)}.{function.name}"
+            owner_ty: if type_table == .Val(it) { type_syntax(it, owner) } else { type_syntax(interner(), owner) }
+            return "{type_name(owner_ty)}.{function.name}"
         }
         .TopLevel -> {}
     }
-    function.name
+    function.name.copy()
 }
 
 // The goal card's required effects: the function's solved row without the
 // deny-only rows (`Panic`, `Mem`, `Unsafe`), which no positive ceiling has to
 // list (spec.md "`Panic` and `Mem` are deny-only rows"); the hole's own `#Todo`
 // panic is one of them.
-jet_cli_fill_effects: fn(function: FnBody, alias: String, facts: [SemEffect]) -> String Never! {
-    local: jet_cli_fill_function_name(function)
-    keys: [String]{"{alias}.{local}", local, function.name}
+jet_cli_fill_effects: fn(type_table: Interner?, function: FnBody, alias: String, facts: [SemEffect]) -> String {
+    local: jet_cli_fill_function_name(type_table, function)
+    keys: [String]{"{alias}.{local}", local, function.name.copy()}
     loop key in keys {
         loop fact in facts {
             if fact.function == key {
@@ -58,7 +59,7 @@ jet_cli_fill_effects: fn(function: FnBody, alias: String, facts: [SemEffect]) ->
                         required.push(row.copy())
                     }
                 }
-                return if required.len() == 0 -> "none" else -> "[{required.join(", ")}]"
+                return if required.len() == 0 { "none" } else { "[{required.join(", ")}]" }
             }
         }
     }
@@ -66,10 +67,10 @@ jet_cli_fill_effects: fn(function: FnBody, alias: String, facts: [SemEffect]) ->
 }
 
 jet_cli_fill_candidate_checks: fn(file: String, source: String, span: Span, candidate: String) -> Bool JetCLIReadError! {
-    if span.start < 0 || span.start > span.end || span.end > source.bytes().len() -> return false
+    if span.start < 0 || span.start > span.end || span.end > source.bytes().len() { return false }
     bytes: source.bytes()
     replacement: "{semindex_doc_text(bytes, 0, span.start)}{candidate}{semindex_doc_text(bytes, span.end, bytes.len())}"
-    compiled: jet_cli_compile_entry(file, false, None, JetDriverCompileMode.Doc, Val(replacement), None) ?? return Err(jet_cli_read_error("the fill candidate compiler failed before returning diagnostics"))
+    compiled: jet_cli_compile_entry(file, false, None, JetDriverCompileMode.Doc, Val(replacement), None) !! return Err(jet_cli_read_error("the fill candidate compiler failed before returning diagnostics"))
     if compiled == {
         .Refused(_) -> false
         .Compiled(result, _) -> {
@@ -79,7 +80,7 @@ jet_cli_fill_candidate_checks: fn(file: String, source: String, span: Span, cand
 }
 
 // The type-appropriate literal a goal of type `expected` may also take, or "".
-jet_cli_fill_literal: fn(expected: String) -> String Never! {
+jet_cli_fill_literal: fn(expected: String) -> String {
     if expected == {
         "Int" -> "0"
         "Float" | "F32" -> "0.0"
@@ -87,7 +88,7 @@ jet_cli_fill_literal: fn(expected: String) -> String Never! {
         "String" -> "\"\""
         "Char" -> "'a'"
         "Unit" | "()" -> "()"
-        else -> if expected.ends_with("?") -> "null" else -> ""
+        else -> if expected.ends_with("?") { "null" } else { "" }
     }
 }
 
@@ -103,24 +104,24 @@ jet_cli_fill_card: fn(unit: JetDriverDocModule, span: Span, goal_line: Int, name
         checked -> {
             literal: jet_cli_fill_literal(goal.expected)
             loop candidate in goal.candidates {
-                if !candidate.ends_with("(…)") && jet_cli_fill_candidate_checks(unit.physical_path, unit.source, span, candidate) {
+                if !candidate.ends_with("(…)") && jet_cli_fill_candidate_checks(unit.physical_path, unit.source, span, candidate)! {
                     values.push(jet_cli_status_text(candidate))
                     listed = "{listed}    {values.len()}. {candidate} (checked)\n"
                 }
             }
-            if literal != "" && !goal.candidates.contains(literal) && jet_cli_fill_candidate_checks(unit.physical_path, unit.source, span, literal) {
+            if literal != "" && !goal.candidates.contains(literal) && jet_cli_fill_candidate_checks(unit.physical_path, unit.source, span, literal)! {
                 values.push(jet_cli_status_text(literal))
                 listed = "{listed}    {values.len()}. {literal} (checked)\n"
             }
         }
         else -> {
-            loop candidate in goal.candidates -> values.push(jet_cli_status_text(candidate))
+            loop candidate in goal.candidates { values.push(jet_cli_status_text(candidate)) }
         }
     }
     ^text: "Goal: {unit.path}:{goal_line} ({name})\n  Expected type: {goal.expected}\n  Required effects: {effects}\n"
     if {
         !checked -> {
-            shown: if goal.candidates.len() == 0 -> "none in scope" else -> goal.candidates.join(", ")
+            shown: if goal.candidates.len() == 0 { "none in scope" } else { goal.candidates.join(", ") }
             text = "{text}  Candidates: {shown}\n"
         }
         values.len() == 0 -> {
@@ -144,37 +145,37 @@ jet_cli_fill_card: fn(unit: JetDriverDocModule, span: Span, goal_line: Int, name
 }
 
 jet_cli_fill_report: fn(result: JetDriverCompileResult, file: String?, line: Int?, checked: Bool, json: Bool) -> String? JetCLIReadError! {
-    index: jet_cli_checked_semindex(result) ?? return Err(jet_cli_read_error("the checked semantic index could not be read for fill"))
+    index: jet_cli_checked_semindex(result) !! return Err(jet_cli_read_error("the checked semantic index could not be read for fill"))
     ^text: ""
     ^cards: [JetCLIStatusValue]{}
     loop unit in result.doc_modules {
         if file == .Val(filter) && jet_cli_report_path(jet_cli_report_cwd(), unit.physical_path) != jet_cli_report_path(jet_cli_report_cwd(), filter) {
-            next
+            skip
         }
         loop function in unit.functions {
-            if function.synthetic -> next
+            if function.synthetic { skip }
             ^goals: [JetCLIFillGoal]{}
             loop statement in function.body {
-                body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(expression: Int) { jet_cli_fill_expr(function.tree, expression, function.typed_goals, goals) })
+                body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(^goals, expression: Int) { jet_cli_fill_expr(function.tree, expression, function.typed_goals, ^goals) })
             }
             loop goal in goals {
                 goal_line: diagnostic_line_at(unit.source, goal.span.start)
-                if line == .Val(filter_line) && filter_line != goal_line -> next
-                name: jet_cli_fill_function_name(function)
-                effects: jet_cli_fill_effects(function, unit.alias, index.effects)
+                if line == .Val(filter_line) && filter_line != goal_line { skip }
+                name: jet_cli_fill_function_name(result.doc_interner, function)
+                effects: jet_cli_fill_effects(result.doc_interner, function, unit.alias, index.effects)
                 if {
                     goal.row >= 0 -> {
-                        text = "{text}{jet_cli_fill_card(unit, goal.span, goal_line, name, effects, function.typed_goals[goal.row], checked, cards)}"
+                        text = "{text}{jet_cli_fill_card(unit, goal.span, goal_line, name, effects, function.typed_goals[goal.row], checked, ^cards)!}"
                     }
                     else -> {
                         unknown: TTypedGoal{span: goal.span, expected: "(unknown)", candidates: [String]{}}
-                        text = "{text}{jet_cli_fill_card(unit, goal.span, goal_line, name, effects, unknown, checked, cards)}"
+                        text = "{text}{jet_cli_fill_card(unit, goal.span, goal_line, name, effects, unknown, checked, ^cards)!}"
                     }
                 }
             }
         }
     }
-    if cards.len() == 0 -> return None
+    if cards.len() == 0 { return None }
     if json {
         return Val(jet_cli_status_render("fill", true, [JetCLIStatusField]{jet_cli_status_field("fill", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("goals", jet_cli_status_array(cards))}))}))
     }
@@ -186,30 +187,30 @@ jet_cli_fill_report: fn(result: JetDriverCompileResult, file: String?, line: Int
 // file once more as Doc and prints each card with its ranked in-scope
 // candidates, unchecked (`jet fill` checks them).
 jet_cli_check_goal_cards: fn(file: String, color: Bool) -> String JetCLIReadError! {
-    compiled: jet_cli_compile_file(file, color, None, JetDriverCompileMode.Doc) ?? return Err(jet_cli_read_error("the goal-card projection of `{file}` failed before returning diagnostics"))
+    compiled: jet_cli_compile_file(file, color, None, JetDriverCompileMode.Doc) !! return Err(jet_cli_read_error("the goal-card projection of `{file}` failed before returning diagnostics"))
     if compiled == {
         .Refused(_) -> Err(jet_cli_read_error("the goal-card projection of `{file}` was refused after its check passed"))
         .Compiled(result, _) -> {
-            report: jet_cli_fill_report(result, Val(file), None, false, false)
+            report: jet_cli_fill_report(result, Val(file), None, false, false)!
             report ?? ""
         }
     }
 }
 
-jet_cli_compile_fill: fn(target: String, json: Bool, color: Bool) -> JetDriverVerbOutput {
+jet_cli_compile_fill: fn(target: String, json: Bool, color: Bool) -> JetDriverVerbOutput Err! {
     ^file: target
     ^line: Int?{None}
     colon: jet_cli_find_byte(target, 58, true)
     if colon >= 0 {
         suffix: jet_cli_find_text(target, colon + 1, target.bytes().len())
-        number: Int.parse(suffix) ?? -1
+        number: Int.parse(suffix) !! -1
         if number >= 0 {
             file = jet_cli_find_text(target, 0, colon)
             line = Val(number)
         }
     }
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    compiled: jet_cli_compile_file(file, color, None, JetDriverCompileMode.Doc)
+    compiled: jet_cli_compile_file(file, color, None, JetDriverCompileMode.Doc)!
     if compiled == {
         .Refused(refusal) -> { output = refusal.move() }
         .Compiled(result, snapshot) -> {
@@ -222,19 +223,19 @@ jet_cli_compile_fill: fn(target: String, json: Bool, color: Bool) -> JetDriverVe
 jet_cli_fill_result: fn(file: String, line: Int?, json: Bool, color: Bool, result: JetDriverCompileResult, snapshot: JetDriverAuthorizedSourceSnapshot) -> JetDriverVerbOutput {
     if jet_cli_errors(result.diagnostics).len() > 0 {
         diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
-        source: cli_files.read(file) ?? ""
+        source: cli_files.read(file) !! ""
         if json {
             return JetDriverVerbOutput{stdout: jet_cli_reports_status_json("inspect", false, jet_cli_report_base(file), file, source, diagnostics), stderr: "", exit_code: JET_DRIVER_EXIT_USER_ERROR}
         }
         return JetDriverVerbOutput{stdout: "", stderr: diagnostic_render_all(file, source, diagnostics, color), exit_code: JET_DRIVER_EXIT_USER_ERROR}
     }
-    if result.internal_problem == .Val(problem) -> return jet_cli_ice(problem)
+    if result.internal_problem == .Val(problem) { return jet_cli_ice(problem) }
     checked_report: if jet_cli_fill_report(result, Val(file), line, true, json) == {
         .Ok(value) -> value
         .Err(error) -> {
             return jet_cli_ice(error.message)
         }
     }
-    report: checked_report ?? if json -> jet_cli_status_render("fill", true, [JetCLIStatusField]{jet_cli_status_field("fill", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("goals", jet_cli_status_array([JetCLIStatusValue]{}))}))}) else -> "no goals found in '{file}'"
+    report: checked_report ?? if json { jet_cli_status_render("fill", true, [JetCLIStatusField]{jet_cli_status_field("fill", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("goals", jet_cli_status_array([JetCLIStatusValue]{}))}))}) } else { "no goals found in '{file}'" }
     JetDriverVerbOutput{stdout: "{report}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }

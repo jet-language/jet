@@ -272,12 +272,12 @@ DBFile: struct {
 }
 
 // A file that is not open (memset to zero, pMethods 0).
-os_closed_file: fn() -> DBFile Never! {
+os_closed_file: fn() -> DBFile {
     DBFile{path: "", fd: -1, lock: LOCK_NONE, ctrl: 0, last_errno: 0, chunk: 0, sector_size: 0, device: 0, inode: -1, mmap_size_max: 0, flags: 0, readonly_shm: false, shm: os_shm_closed()}
 }
 
 // pager.c isOpen(): the file has io methods.
-os_is_open: fn(file: DBFile) -> Bool Never! { file.fd >= 0 }
+os_is_open: fn(file: DBFile) -> Bool { file.fd >= 0 }
 
 // The result of xFullPathname: the canonical path, and whether a symbolic
 // link was followed (SQLITE_OK_SYMLINK).
@@ -287,17 +287,17 @@ FullPath: struct {
 }
 
 // sqliteErrorFromPosixError: the result code of a failed lock call.
-os_lock_error: fn(errno: Int, ioerr: Int) -> Int Never! {
+os_lock_error: fn(errno: Int, ioerr: Int) -> Int {
     if errno == OS_EACCES || errno == OS_EAGAIN || errno == OS_ETIMEDOUT || errno == OS_EBUSY || errno == OS_EINTR || errno == OS_ENOLCK {
         return base.BUSY
     }
-    if errno == OS_EPERM -> return base.PERM
+    if errno == OS_EPERM { return base.PERM }
     ioerr
 }
 
 // unixFileLock: one fcntl record-lock call on [start, start+len) of the
 // file; 0, or the negated errno.
-os_file_lock: fn(fd: Int, kind: Int, start: Int, len: Int) -[DB]> Int Never! {
+os_file_lock: fn(fd: Int, kind: Int, start: Int, len: Int) -[DB]> Int {
     rt.vfs_lock(fd, OS_F_OFD_SETLK, kind, start, len)
 }
 
@@ -320,14 +320,14 @@ os_open: fn(path: String?, flags_in: Int, psow: Bool{true}, modeof: String?{None
     is_new_jrnl: is_create && (e_type == OPEN_SUPER_JOURNAL || e_type == OPEN_MAIN_JOURNAL || e_type == OPEN_WAL)
     ^name: ""
     if path == {
-        .Val(given) -> { name = given }
-        .None -> name = os_get_tempname() ?? return Err(err)
+        .Val(given) -> { name = given.copy() }
+        .None -> name = os_get_tempname() !! return Err(err)
     }
     ^open_flags: 0
-    if is_readonly -> open_flags |= OS_O_RDONLY
-    if is_readwrite -> open_flags |= OS_O_RDWR
-    if is_create -> open_flags |= OS_O_CREAT
-    if is_exclusive -> open_flags = open_flags | OS_O_EXCL | OS_O_NOFOLLOW
+    if is_readonly { open_flags |= OS_O_RDONLY }
+    if is_readwrite { open_flags |= OS_O_RDWR }
+    if is_create { open_flags |= OS_O_CREAT }
+    if is_exclusive { open_flags = open_flags | OS_O_EXCL | OS_O_NOFOLLOW }
     open_flags |= OS_O_NOFOLLOW
     // findCreateFileMode: a journal or WAL file takes its database's
     // permissions (and, for root, its owner); a delete-on-close file is 0600.
@@ -340,7 +340,7 @@ os_open: fn(path: String?, flags_in: Int, psow: Bool{true}, modeof: String?{None
             if bytes[n] == OS_DASH {
                 db: os_bytes_text(bytes, n)
                 mode: rt.vfs_mode(db)
-                if mode < 0 -> return Err(base.fail(base.IOERR_FSTAT))
+                if mode < 0 { return Err(base.fail(base.IOERR_FSTAT)) }
                 open_mode = mode
                 owner_of = db
                 break
@@ -350,13 +350,13 @@ os_open: fn(path: String?, flags_in: Int, psow: Bool{true}, modeof: String?{None
     } else if is_delete { open_mode = 384 } else if flags & OPEN_URI != 0 {
         if modeof == .Val(source) {
             mode: rt.vfs_mode(source)
-            if mode < 0 -> return Err(base.fail(base.IOERR_FSTAT))
+            if mode < 0 { return Err(base.fail(base.IOERR_FSTAT)) }
             open_mode = mode
         }
     }
     // When VFS tracing is active, note whether a newly created file existed before open.
     trace_check_create: is_create && !is_delete && os_trace_matches(name)
-    existed_before: if trace_check_create -> rt.vfs_access(name, OS_F_OK) == 0 else -> true
+    existed_before: if trace_check_create { rt.vfs_access(name, OS_F_OK) == 0 } else { true }
     ^fd: rt.vfs_open(name, open_flags, open_mode)
     ^rc: base.OK
     if fd < 0 {
@@ -373,27 +373,27 @@ os_open: fn(path: String?, flags_in: Int, psow: Bool{true}, modeof: String?{None
         }
     }
     if fd < 0 {
-        if rc == base.OK -> rc = base.CANTOPEN
+        if rc == base.OK { rc = base.CANTOPEN }
         return Err(base.fail(rc))
     }
-    if trace_check_create && !existed_before -> os_trace_emit_create(name)
+    if trace_check_create && !existed_before { os_trace_emit_create(name) }
     if open_mode != 0 && flags & (OPEN_WAL | OPEN_MAIN_JOURNAL) != 0 {
         // robustFchown: a root process gives the journal its database's owner.
         _: rt.vfs_chown_like(fd, owner_of)
     }
-    if is_delete -> _: rt.vfs_unlink(name)
+    if is_delete { _: rt.vfs_unlink(name) }
     ^ctrl: 0
-    if is_delete -> ctrl |= UNIXFILE_DELETE
-    if is_readonly -> ctrl |= UNIXFILE_RDONLY
+    if is_delete { ctrl |= UNIXFILE_DELETE }
+    if is_readonly { ctrl |= UNIXFILE_RDONLY }
     no_lock: e_type != OPEN_MAIN_DB
-    if no_lock -> ctrl |= UNIXFILE_NOLOCK
-    if is_new_jrnl -> ctrl |= UNIXFILE_DIRSYNC
-    if flags & OPEN_URI != 0 -> ctrl |= UNIXFILE_URI
+    if no_lock { ctrl |= UNIXFILE_NOLOCK }
+    if is_new_jrnl { ctrl |= UNIXFILE_DIRSYNC }
+    if flags & OPEN_URI != 0 { ctrl |= UNIXFILE_URI }
     // fillInUnixFile.
-    if psow -> ctrl |= UNIXFILE_PSOW
+    if psow { ctrl |= UNIXFILE_PSOW }
     ^file: os_closed_file()
     file.fd = fd
-    file.path = path ?? ""
+    file.path = path.copy() ?? ""
     file.ctrl = ctrl
     file.flags = flags
     file.readonly_shm = readonly_shm
@@ -411,19 +411,19 @@ os_open: fn(path: String?, flags_in: Int, psow: Bool{true}, modeof: String?{None
 }
 
 // The text of bytes[0..<n].
-os_bytes_text: fn(bytes: [U8], n: Int) -> String Never! {
+os_bytes_text: fn(bytes: [U8], n: Int) -> String {
     ^out: [U8]{}
-    loop i in 0..<n -> out.push(bytes[i])
-    String.from_bytes(out) ?? ""
+    loop i in 0..<n { out.push(bytes[i]) }
+    String.from_bytes(out) !! panic("core.db.engine.os.os_bytes_text: Core-built text is not UTF-8: {err:Debug}")
 }
 
 // sqlite3OsClose: unixClose (unlock, then closeUnixFile) or nolockClose. A
 // file that is not open is left alone.
-os_close: fn(file: ^DBFile) -[DB]> Never! {
+os_close: fn(file: ^DBFile) -[DB]> {
     if file.fd < 0 {
         return
     }
-    os_unlock(file, LOCK_NONE) ?? ()
+    os_unlock(^file, LOCK_NONE) !! ()
     _: rt.vfs_close(file.fd)
     file.fd = -1
     file.lock = LOCK_NONE
@@ -432,8 +432,8 @@ os_close: fn(file: ^DBFile) -[DB]> Never! {
 // sqlite3OsRead: unixRead (seekAndRead) of `amt` bytes at `offset` into
 // buf[0..<amt]. A short read zero-fills the rest and is IOERR_SHORT_READ.
 os_read: fn(file: ^DBFile, buf: ^[U8], amt: Int, offset: Int) -[DB]> SQLError! {
-    got: rt.vfs_read(file.fd, offset, buf, 0, amt)
-    if got == amt -> return Ok()
+    got: rt.vfs_read(file.fd, offset, ^buf, 0, amt)
+    if got == amt { return Ok() }
     if got < 0 {
         file.last_errno = 0 - got
         if file.last_errno == OS_ERANGE || file.last_errno == OS_EIO || file.last_errno == OS_ENXIO {
@@ -442,7 +442,7 @@ os_read: fn(file: ^DBFile, buf: ^[U8], amt: Int, offset: Int) -[DB]> SQLError! {
         return Err(base.fail(base.IOERR_READ))
     }
     file.last_errno = 0
-    loop i in got..<amt -> buf[i] = U8{0}
+    loop i in got..<amt { buf[i] = U8{0} }
     Err(base.fail(base.IOERR_SHORT_READ))
 }
 
@@ -465,7 +465,7 @@ os_write: fn(file: ^DBFile, data: [U8], amt: Int, offset: Int) -[DB]> SQLError! 
 // sqlite3OsTruncate: unixTruncate, rounded up to a whole chunk.
 os_truncate: fn(file: ^DBFile, size: Int) -[DB]> SQLError! {
     ^n: size
-    if file.chunk > 0 -> n = ((n + file.chunk - 1) /% file.chunk) * file.chunk
+    if file.chunk > 0 { n = ((n + file.chunk - 1) /% file.chunk) * file.chunk }
     got: rt.vfs_truncate(file.fd, n)
     if got < 0 {
         file.last_errno = 0 - got
@@ -480,7 +480,7 @@ os_truncate: fn(file: ^DBFile, size: Int) -[DB]> SQLError! {
 // UNIXFILE_DIRSYNC is set, ignoring a directory that cannot be opened or
 // synced.
 os_sync: fn(file: ^DBFile, flags: Int) -[DB]> SQLError! {
-    if flags == 0 -> return Ok()
+    if flags == 0 { return Ok() }
     got: rt.vfs_sync(file.fd)
     if got < 0 {
         file.last_errno = 0 - got
@@ -501,18 +501,18 @@ os_sync: fn(file: ^DBFile, flags: Int) -[DB]> SQLError! {
 
 // openDirectory: a read-only descriptor on the directory holding `path`
 // (its text up to the last '/', "/" or "."), or a negative value.
-os_open_directory: fn(path: String) -[DB]> Int Never! {
+os_open_directory: fn(path: String) -[DB]> Int {
     bytes: path.bytes()
     // sqlite3_snprintf(MAX_PATHNAME, ...) keeps at most MAX_PATHNAME-1 bytes.
-    ^n: if bytes.len() < MAX_PATHNAME -> bytes.len() else -> MAX_PATHNAME - 1
+    n: if bytes.len() < MAX_PATHNAME { bytes.len() } else { MAX_PATHNAME - 1 }
     ^ii: n
-    loop ii > 0 && (ii == n || bytes[ii] != OS_SLASH) -> ii -= 1
+    loop ii > 0 && (ii == n || bytes[ii] != OS_SLASH) { ii -= 1 }
     ^dir: ""
-    if ii > 0 -> dir = os_bytes_text(bytes, ii) else if n > 0 && bytes[0] == OS_SLASH -> dir = "/" else {
+    if ii > 0 { dir = os_bytes_text(bytes, ii) } else if n > 0 && bytes[0] == OS_SLASH { dir = "/" } else {
         dir = "."
     }
     fd: rt.vfs_open(dir, OS_O_RDONLY, 0)
-    if fd < 0 -> return -1
+    if fd < 0 { return -1 }
     fd
 }
 
@@ -524,7 +524,7 @@ os_file_size: fn(file: ^DBFile) -[DB]> Int SQLError! {
         file.last_errno = 0 - size
         return Err(base.fail(base.IOERR_FSTAT))
     }
-    if size == 1 -> return Ok(0)
+    if size == 1 { return Ok(0) }
     Ok(size)
 }
 
@@ -536,17 +536,17 @@ os_file_size: fn(file: ^DBFile) -[DB]> Int SQLError! {
 // PENDING byte (the file is then PENDING) and then the SHARED range; if
 // that fails the file stays PENDING.
 os_lock: fn(file: ^DBFile, level: Int) -[DB]> SQLError! {
-    if file.ctrl & UNIXFILE_NOLOCK != 0 -> return Ok()
-    if file.lock >= level -> return Ok()
+    if file.ctrl & UNIXFILE_NOLOCK != 0 { return Ok() }
+    if file.lock >= level { return Ok() }
     if level == LOCK_SHARED || (level == LOCK_EXCLUSIVE && file.lock == LOCK_RESERVED) {
-        kind: if level == LOCK_SHARED -> OS_F_RDLCK else -> OS_F_WRLCK
+        kind: if level == LOCK_SHARED { OS_F_RDLCK } else { OS_F_WRLCK }
         got: os_file_lock(file.fd, kind, PENDING_BYTE, 1)
         if got < 0 {
             rc: os_lock_error(0 - got, base.IOERR_LOCK)
-            if rc != base.BUSY -> file.last_errno = 0 - got
+            if rc != base.BUSY { file.last_errno = 0 - got }
             return Err(base.fail(rc))
         }
-        if level == LOCK_EXCLUSIVE -> file.lock = LOCK_PENDING
+        if level == LOCK_EXCLUSIVE { file.lock = LOCK_PENDING }
     }
     if level == LOCK_SHARED {
         ^rc: base.OK
@@ -563,16 +563,16 @@ os_lock: fn(file: ^DBFile, level: Int) -[DB]> SQLError! {
             rc = base.IOERR_UNLOCK
         }
         if rc != base.OK {
-            if rc != base.BUSY -> file.last_errno = errno
+            if rc != base.BUSY { file.last_errno = errno }
             return Err(base.fail(rc))
         }
     } else {
-        start: if level == LOCK_RESERVED -> RESERVED_BYTE else -> SHARED_FIRST
-        len: if level == LOCK_RESERVED -> 1 else -> SHARED_SIZE
+        start: if level == LOCK_RESERVED { RESERVED_BYTE } else { SHARED_FIRST }
+        len: if level == LOCK_RESERVED { 1 } else { SHARED_SIZE }
         got: os_file_lock(file.fd, OS_F_WRLCK, start, len)
         if got < 0 {
             rc: os_lock_error(0 - got, base.IOERR_LOCK)
-            if rc != base.BUSY -> file.last_errno = 0 - got
+            if rc != base.BUSY { file.last_errno = 0 - got }
             return Err(base.fail(rc))
         }
     }
@@ -585,8 +585,8 @@ os_lock: fn(file: ^DBFile, level: Int) -[DB]> SQLError! {
 // SHARED range again and unlocks the PENDING and RESERVED bytes; going to
 // NONE unlocks the whole file.
 os_unlock: fn(file: ^DBFile, level: Int) -[DB]> SQLError! {
-    if file.ctrl & UNIXFILE_NOLOCK != 0 -> return Ok()
-    if file.lock <= level -> return Ok()
+    if file.ctrl & UNIXFILE_NOLOCK != 0 { return Ok() }
+    if file.lock <= level { return Ok() }
     if file.lock > LOCK_SHARED {
         if level == LOCK_SHARED {
             // Another process breaking the protocol is the only way this
@@ -619,8 +619,8 @@ os_unlock: fn(file: ^DBFile, level: Int) -[DB]> SQLError! {
 // holds more than SHARED, or another descriptor holds the RESERVED byte;
 // false on a file without locking (nolockCheckReservedLock).
 os_check_reserved_lock: fn(file: ^DBFile) -[DB]> Bool SQLError! {
-    if file.ctrl & UNIXFILE_NOLOCK != 0 -> return Ok(false)
-    if file.lock > LOCK_SHARED -> return Ok(true)
+    if file.ctrl & UNIXFILE_NOLOCK != 0 { return Ok(false) }
+    if file.lock > LOCK_SHARED { return Ok(true) }
     got: rt.vfs_lock(file.fd, OS_F_OFD_GETLK, OS_F_WRLCK, RESERVED_BYTE, 1)
     if got < 0 {
         file.last_errno = 0 - got
@@ -630,29 +630,29 @@ os_check_reserved_lock: fn(file: ^DBFile) -[DB]> Bool SQLError! {
 }
 
 // SQLITE_FCNTL_LOCKSTATE.
-os_lock_state: fn(file: DBFile) -> Int Never! { file.lock }
+os_lock_state: fn(file: DBFile) -> Int { file.lock }
 
 // SQLITE_FCNTL_LAST_ERRNO.
-os_last_errno: fn(file: DBFile) -> Int Never! { file.last_errno }
+os_last_errno: fn(file: DBFile) -> Int { file.last_errno }
 
 // SQLITE_FCNTL_CHUNK_SIZE.
-os_set_chunk_size: fn(file: ^DBFile, size: Int) Never! { file.chunk = size }
+os_set_chunk_size: fn(file: ^DBFile, size: Int) { file.chunk = size }
 
 // SQLITE_FCNTL_SIZE_HINT: fcntlSizeHint. With a chunk size set, grow the
 // file to `size` rounded up to a whole chunk by writing one byte at the end
 // of each new block and at the last byte.
 os_size_hint: fn(file: ^DBFile, size: Int) -[DB]> SQLError! {
-    if file.chunk <= 0 -> return Ok()
+    if file.chunk <= 0 { return Ok() }
     current: rt.vfs_size(file.fd)
-    if current < 0 -> return Err(base.fail(base.IOERR_FSTAT))
+    if current < 0 { return Err(base.fail(base.IOERR_FSTAT)) }
     target: ((size + file.chunk - 1) /% file.chunk) * file.chunk
-    if target <= current -> return Ok()
+    if target <= current { return Ok() }
     zero: [U8]{U8{0}}
     ^at: (current /% SIZE_HINT_BLOCK) * SIZE_HINT_BLOCK + SIZE_HINT_BLOCK - 1
     loop at < target + SIZE_HINT_BLOCK - 1 {
-        if at >= target -> at = target - 1
+        if at >= target { at = target - 1 }
         wrote: rt.vfs_write(file.fd, at, zero, 0, 1)
-        if wrote != 1 -> return Err(base.fail(base.IOERR_WRITE))
+        if wrote != 1 { return Err(base.fail(base.IOERR_WRITE)) }
         os_trace_emit_write(file.path, at, zero, 1)
         at += SIZE_HINT_BLOCK
     }
@@ -661,69 +661,66 @@ os_size_hint: fn(file: ^DBFile, size: Int) -[DB]> SQLError! {
 
 // unixModeBit: `arg` < 0 asks whether `mask` is set (1 or 0); 0 clears it
 // and any other value sets it. The answer, or `arg`.
-os_mode_bit: fn(file: ^DBFile, mask: Int, arg: Int) -> Int Never! {
+os_mode_bit: fn(file: ^DBFile, mask: Int, arg: Int) -> Int {
     if arg < 0 {
-        if file.ctrl & mask != 0 -> return 1
+        if file.ctrl & mask != 0 { return 1 }
         return 0
     }
-    if arg == 0 -> file.ctrl = file.ctrl & (mask ~ 255) else -> file.ctrl |= mask
+    if arg == 0 { file.ctrl = file.ctrl & (mask ~ 255) } else { file.ctrl |= mask }
     arg
 }
 
 // SQLITE_FCNTL_PERSIST_WAL.
-os_persist_wal: fn(file: ^DBFile, arg: Int) -> Int Never! {
-    os_mode_bit(file, UNIXFILE_PERSIST_WAL, arg)
+os_persist_wal: fn(file: ^DBFile, arg: Int) -> Int {
+    os_mode_bit(^file, UNIXFILE_PERSIST_WAL, arg)
 }
 
 // SQLITE_FCNTL_POWERSAFE_OVERWRITE.
-os_powersafe_overwrite: fn(file: ^DBFile, arg: Int) -> Int Never! {
-    os_mode_bit(file, UNIXFILE_PSOW, arg)
+os_powersafe_overwrite: fn(file: ^DBFile, arg: Int) -> Int {
+    os_mode_bit(^file, UNIXFILE_PSOW, arg)
 }
 
 // SQLITE_FCNTL_VFSNAME.
-os_vfs_name: fn() -> String Never! { "unix" }
-
-// SQLITE_FCNTL_TEMPFILENAME: a fresh temporary-file name, or empty text.
-os_temp_filename: fn() -[DB]> String Never! { os_get_tempname() ?? "" }
+os_vfs_name: fn() -> String { "unix" }
 
 // SQLITE_FCNTL_HAS_MOVED: fileHasMoved. A locking file whose path no longer
 // names the inode it was opened on (renamed or unlinked) has moved.
-os_has_moved: fn(file: DBFile) -[DB]> Bool Never! {
-    if file.inode < 0 -> return false
+os_has_moved: fn(file: DBFile) -[DB]> Bool {
+    if file.inode < 0 { return false }
     inode: rt.vfs_inode(file.path)
     inode < 0 || inode != file.inode
 }
 
 // SQLITE_FCNTL_MMAP_SIZE: set the mmap limit to `limit` (capped at
 // SQLITE_MAX_MMAP_SIZE; a negative limit only asks) and answer the old one.
-os_mmap_size: fn(file: ^DBFile, limit: Int) -> Int Never! {
+os_mmap_size: fn(file: ^DBFile, limit: Int) -> Int {
     ^new_limit: limit
-    if new_limit > MAX_MMAP_SIZE -> new_limit = MAX_MMAP_SIZE
+    if new_limit > MAX_MMAP_SIZE { new_limit = MAX_MMAP_SIZE }
     old: file.mmap_size_max
-    if new_limit >= 0 && new_limit != old -> file.mmap_size_max = new_limit
+    if new_limit >= 0 && new_limit != old { file.mmap_size_max = new_limit }
     old
 }
 
 // setDeviceCharacteristics: on first use the sector size is
 // SQLITE_DEFAULT_SECTOR_SIZE and the device is power-safe-overwrite when
 // UNIXFILE_PSOW was set.
-os_device_setup: fn(file: ^DBFile) Never! {
+os_device_setup: fn(file: ^DBFile) {
     if file.sector_size != 0 {
         return
     }
-    if file.ctrl & UNIXFILE_PSOW != 0 -> file.device |= IOCAP_POWERSAFE_OVERWRITE
+    if file.ctrl & UNIXFILE_PSOW != 0 { file.device |= IOCAP_POWERSAFE_OVERWRITE }
     file.sector_size = DEFAULT_SECTOR_SIZE
 }
 
 // sqlite3OsSectorSize: unixSectorSize.
-os_sector_size: fn(file: ^DBFile) -> Int Never! {
-    os_device_setup(file)
+os_sector_size: fn(file: ^DBFile) -> Int {
+    os_device_setup(^file)
     file.sector_size
 }
 
 // sqlite3OsDeviceCharacteristics: unixDeviceCharacteristics.
-os_device_characteristics: fn(file: ^DBFile) -> Int Never! {
-    os_device_setup(file)
+os_device_characteristics: fn(file: ^DBFile) -> Int {
+    os_device_setup(^file)
     file.device
 }
 
@@ -733,7 +730,7 @@ os_device_characteristics: fn(file: ^DBFile) -> Int Never! {
 os_delete: fn(path: String, dir_sync: Bool) -[DB]> SQLError! {
     got: rt.vfs_unlink(path)
     if got < 0 {
-        if 0 - got == OS_ENOENT -> return Err(base.fail(base.IOERR_DELETE_NOENT))
+        if 0 - got == OS_ENOENT { return Err(base.fail(base.IOERR_DELETE_NOENT)) }
         return Err(base.fail(base.IOERR_DELETE))
     }
     os_trace_emit_delete(path)
@@ -742,7 +739,7 @@ os_delete: fn(path: String, dir_sync: Bool) -[DB]> SQLError! {
         if dirfd >= 0 {
             synced: rt.vfs_sync(dirfd)
             _: rt.vfs_close(dirfd)
-            if synced < 0 -> return Err(base.fail(base.IOERR_DIR_FSYNC))
+            if synced < 0 { return Err(base.fail(base.IOERR_DIR_FSYNC)) }
             os_trace_emit_dirsync(path)
         }
     }
@@ -751,8 +748,8 @@ os_delete: fn(path: String, dir_sync: Bool) -[DB]> SQLError! {
 
 // sqlite3OsAccess: unixAccess. EXISTS is true for a path stat(2) finds that
 // is not an empty regular file; READWRITE is access(R_OK|W_OK).
-os_access: fn(path: String, flags: Int) -[DB]> Bool Never! {
-    if flags == ACCESS_EXISTS -> return rt.vfs_exists(path, false)
+os_access: fn(path: String, flags: Int) -[DB]> Bool {
+    if flags == ACCESS_EXISTS { return rt.vfs_exists(path, false) }
     rt.vfs_access(path, OS_W_OK_R_OK) == 0
 }
 
@@ -768,7 +765,7 @@ DBPath: struct {
 
 // appendOnePathElement: append name (not "." and not empty) to the path,
 // with ".." removing the last element, and follow it when it is a link.
-os_path_append_one: fn(p: ^DBPath, name: [U8]) -[DB]> Never! {
+os_path_append_one: fn(p: ^DBPath, name: [U8]) -[DB]> {
     n: name.len()
     if name[0] == OS_DOT {
         if n == 1 {
@@ -778,7 +775,7 @@ os_path_append_one: fn(p: ^DBPath, name: [U8]) -[DB]> Never! {
             if p.out.len() > 1 {
                 loop {
                     last: p.out.pop() ?? break
-                    if last == OS_SLASH -> break
+                    if last == OS_SLASH { break }
                 }
             }
             return
@@ -789,14 +786,14 @@ os_path_append_one: fn(p: ^DBPath, name: [U8]) -[DB]> Never! {
         return
     }
     p.out.push(OS_SLASH)
-    loop b in name -> p.out.push(b)
+    loop b in name { p.out.push(b) }
     if p.rc != base.OK {
         return
     }
-    at: String.from_bytes(p.out.copy()) ?? ""
+    at: String.from_bytes(p.out.copy()) !! panic("core.db.engine.os.os_path_append_one: Core-built text is not UTF-8: {err:Debug}")
     mode: rt.vfs_lstat_mode(at)
     if mode < 0 {
-        if 0 - mode != OS_ENOENT -> p.rc = base.CANTOPEN
+        if 0 - mode != OS_ENOENT { p.rc = base.CANTOPEN }
         return
     }
     if mode & OS_S_IFMT != OS_S_IFLNK {
@@ -815,24 +812,24 @@ os_path_append_one: fn(p: ^DBPath, name: [U8]) -[DB]> Never! {
         return
     }
     target: link.bytes()
-    keep: if target[0] == OS_SLASH -> 0 else -> p.out.len() - (n + 1)
-    loop p.out.len() > keep -> _: p.out.pop()
-    os_path_append_all(p, target)
+    keep: if target[0] == OS_SLASH { 0 } else { p.out.len() - (n + 1) }
+    loop p.out.len() > keep { _: p.out.pop() }
+    os_path_append_all(^p, target)
 }
 
 // appendAllPathElements: append each '/'-separated element of path.
-os_path_append_all: fn(p: ^DBPath, path: [U8]) -[DB]> Never! {
+os_path_append_all: fn(p: ^DBPath, path: [U8]) -[DB]> {
     ^i: 0
     ^j: 0
     loop {
-        loop i < path.len() && path[i] != OS_SLASH -> i += 1
+        loop i < path.len() && path[i] != OS_SLASH { i += 1 }
         if i > j {
             ^name: [U8]{}
-            loop k in j..<i -> name.push(path[k])
-            os_path_append_one(p, name)
+            loop k in j..<i { name.push(path[k]) }
+            os_path_append_one(^p, name)
         }
         j = i + 1
-        if i >= path.len() -> break
+        if i >= path.len() { break }
         i += 1
     }
 }
@@ -846,12 +843,12 @@ os_full_pathname: fn(path: String) -[DB]> FullPath SQLError! {
     bytes: path.bytes()
     if bytes.len() == 0 || bytes[0] != OS_SLASH {
         cwd: rt.vfs_cwd()
-        if cwd.count_bytes() == 0 -> return Err(base.fail(base.CANTOPEN))
-        os_path_append_all(p, cwd.bytes())
+        if cwd.count_bytes() == 0 { return Err(base.fail(base.CANTOPEN)) }
+        os_path_append_all(^p, cwd.bytes())
     }
-    os_path_append_all(p, bytes)
-    if p.rc != base.OK || p.out.len() < 2 -> return Err(base.fail(base.CANTOPEN))
-    full: String.from_bytes(p.out) ?? return Err(base.fail(base.CANTOPEN))
+    os_path_append_all(^p, bytes)
+    if p.rc != base.OK || p.out.len() < 2 { return Err(base.fail(base.CANTOPEN)) }
+    full: String.from_bytes(p.out) !! return Err(base.fail(base.CANTOPEN))
     Ok(FullPath{path: full, symlink: p.symlinks > 0})
 }
 
@@ -902,15 +899,15 @@ DBShm: struct {
 }
 
 // No shared memory (pShm 0).
-os_shm_closed: fn() -> DBShm Never! {
+os_shm_closed: fn() -> DBShm {
     DBShm{open: false, fd: -1, path: "", readonly: false, unlocked: false, n_region: 0, sz_region: 0, shared_mask: 0, excl_mask: 0}
 }
 
 // unixShmSystemLock: one record lock (F_UNLCK, F_RDLCK or F_WRLCK) on
 // bytes [ofst, ofst+n) of the -shm file; BUSY when it cannot be taken.
-os_shm_system_lock: fn(file: DBFile, kind: Int, ofst: Int, n: Int) -[DB]> Int Never! {
-    if file.shm.fd < 0 -> return base.OK
-    if os_file_lock(file.shm.fd, kind, ofst, n) < 0 -> return base.BUSY
+os_shm_system_lock: fn(file: DBFile, kind: Int, ofst: Int, n: Int) -[DB]> Int {
+    if file.shm.fd < 0 { return base.OK }
+    if os_file_lock(file.shm.fd, kind, ofst, n) < 0 { return base.BUSY }
     base.OK
 }
 
@@ -919,19 +916,19 @@ os_shm_system_lock: fn(file: DBFile, kind: Int, ofst: Int, n: Int) -[DB]> Int Ne
 // write-locks the DMS byte and truncates the file to 3 bytes first, and a
 // read-only one is left unlocked and answers READONLY_CANTINIT. A DMS
 // write lock held elsewhere (another connection initializing) is BUSY.
-os_shm_lock_dms: fn(file: ^DBFile) -[DB]> Int Never! {
+os_shm_lock_dms: fn(file: ^DBFile) -[DB]> Int {
     got: rt.vfs_lock(file.shm.fd, OS_F_OFD_GETLK, OS_F_WRLCK, SHM_DMS, 1)
     ^rc: base.OK
-    if got < 0 -> rc = base.IOERR_LOCK else if got == OS_F_UNLCK {
+    if got < 0 { rc = base.IOERR_LOCK } else if got == OS_F_UNLCK {
         if file.shm.readonly {
             file.shm.unlocked = true
             rc = base.READONLY_CANTINIT
         } else {
             rc = os_shm_system_lock(file, OS_F_WRLCK, SHM_DMS, 1)
-            if rc == base.OK && rt.vfs_truncate(file.shm.fd, 3) < 0 -> rc = base.IOERR_SHMOPEN
+            if rc == base.OK && rt.vfs_truncate(file.shm.fd, 3) < 0 { rc = base.IOERR_SHMOPEN }
         }
     } else if got == OS_F_WRLCK { rc = base.BUSY }
-    if rc == base.OK -> rc = os_shm_system_lock(file, OS_F_RDLCK, SHM_DMS, 1)
+    if rc == base.OK { rc = os_shm_system_lock(file, OS_F_RDLCK, SHM_DMS, 1) }
     rc
 }
 
@@ -939,22 +936,22 @@ os_shm_lock_dms: fn(file: ^DBFile) -[DB]> Int Never! {
 // permissions (read-write unless the readonly_shm URI parameter is set,
 // falling back to read-only) and take the DMS lock. READONLY_CANTINIT
 // leaves the shared memory open but unlocked.
-os_shm_open: fn(file: ^DBFile) -[DB]> Int Never! {
+os_shm_open: fn(file: ^DBFile) -[DB]> Int {
     mode: rt.vfs_mode(file.path)
-    if mode < 0 -> return base.IOERR_FSTAT
+    if mode < 0 { return base.IOERR_FSTAT }
     name: "{file.path}-shm"
     ^fd: -1
     ^readonly: false
-    if !file.readonly_shm -> fd = rt.vfs_open(name, OS_O_RDWR | OS_O_CREAT | OS_O_NOFOLLOW, mode)
+    if !file.readonly_shm { fd = rt.vfs_open(name, OS_O_RDWR | OS_O_CREAT | OS_O_NOFOLLOW, mode) }
     if fd < 0 {
         fd = rt.vfs_open(name, OS_O_RDONLY | OS_O_NOFOLLOW, mode)
-        if fd < 0 -> return base.CANTOPEN
+        if fd < 0 { return base.CANTOPEN }
         readonly = true
     }
     // robustFchown: a root process gives the -shm file its database's owner.
     _: rt.vfs_chown_like(fd, file.path)
     file.shm = DBShm{open: true, fd: fd, path: name, readonly: readonly, unlocked: false, n_region: 0, sz_region: 0, shared_mask: 0, excl_mask: 0}
-    rc: os_shm_lock_dms(file)
+    rc: os_shm_lock_dms(^file)
     if rc != base.OK && rc != base.READONLY_CANTINIT {
         // shm_open_err: unixShmPurge.
         _: rt.vfs_close(fd)
@@ -968,15 +965,15 @@ os_shm_open: fn(file: ^DBFile) -[DB]> Int Never! {
 // `mapped` reports whether the region lies inside the -shm file; with
 // `extend` the file grows to hold it, one byte at the end of each 4096-byte
 // page. A read-only -shm file answers READONLY.
-os_shm_map: fn(file: ^DBFile, region: Int, sz_region: Int, extend: Bool, mapped: ^Bool) -[DB]> Int Never! {
+os_shm_map: fn(file: ^DBFile, region: Int, sz_region: Int, extend: Bool, mapped: ^Bool) -[DB]> Int {
     mapped = false
     if !file.shm.open {
-        rc: os_shm_open(file)
-        if rc != base.OK -> return rc
+        rc: os_shm_open(^file)
+        if rc != base.OK { return rc }
     }
     if file.shm.unlocked {
-        rc: os_shm_lock_dms(file)
-        if rc != base.OK -> return rc
+        rc: os_shm_lock_dms(^file)
+        if rc != base.OK { return rc }
         file.shm.unlocked = false
     }
     ^rc: base.OK
@@ -985,9 +982,9 @@ os_shm_map: fn(file: ^DBFile, region: Int, sz_region: Int, extend: Bool, mapped:
         n_byte: n_req * sz_region
         file.shm.sz_region = sz_region
         size: rt.vfs_size(file.shm.fd)
-        if size < 0 -> return base.IOERR_SHMSIZE
+        if size < 0 { return base.IOERR_SHMSIZE }
         if size < n_byte && !extend {
-            if file.shm.readonly -> return base.READONLY
+            if file.shm.readonly { return base.READONLY }
             return base.OK
         }
         if size < n_byte {
@@ -1001,22 +998,22 @@ os_shm_map: fn(file: ^DBFile, region: Int, sz_region: Int, extend: Bool, mapped:
         file.shm.n_region = n_req
     }
     mapped = file.shm.n_region > region
-    if file.shm.readonly && rc == base.OK -> rc = base.READONLY
+    if file.shm.readonly && rc == base.OK { rc = base.READONLY }
     rc
 }
 
 // Read `n` bytes of the shared memory at byte `offset` into buf[at..].
 // What lies past the end of the file reads as zero.
-os_shm_read: fn(file: ^DBFile, offset: Int, buf: ^[U8], at: Int, n: Int) -[DB]> Int Never! {
-    got: rt.vfs_read(file.shm.fd, offset, buf, at, n)
-    if got < 0 -> return base.IOERR_SHMMAP
-    loop i in got..<n -> buf[at + i] = U8{0}
+os_shm_read: fn(file: ^DBFile, offset: Int, buf: ^[U8], at: Int, n: Int) -[DB]> Int {
+    got: rt.vfs_read(file.shm.fd, offset, ^buf, at, n)
+    if got < 0 { return base.IOERR_SHMMAP }
+    loop i in got..<n { buf[at + i] = U8{0} }
     base.OK
 }
 
 // Write data[at..<at+n] to the shared memory at byte `offset`.
-os_shm_write: fn(file: ^DBFile, offset: Int, data: [U8], at: Int, n: Int) -[DB]> Int Never! {
-    if rt.vfs_write(file.shm.fd, offset, data, at, n) != n -> return base.IOERR_SHMMAP
+os_shm_write: fn(file: ^DBFile, offset: Int, data: [U8], at: Int, n: Int) -[DB]> Int {
+    if rt.vfs_write(file.shm.fd, offset, data, at, n) != n { return base.IOERR_SHMMAP }
     base.OK
 }
 
@@ -1024,13 +1021,13 @@ os_shm_write: fn(file: ^DBFile, offset: Int, data: [U8], at: Int, n: Int) -[DB]>
 // of LOCK|SHARED, LOCK|EXCLUSIVE, UNLOCK|SHARED and UNLOCK|EXCLUSIVE. A
 // shared lock already held is kept; an exclusive lock is BUSY while this
 // connection holds one of the slots shared (the aLock check).
-os_shm_lock: fn(file: ^DBFile, ofst: Int, n: Int, flags: Int) -[DB]> Int Never! {
-    if !file.shm.open -> return base.IOERR_SHMLOCK
+os_shm_lock: fn(file: ^DBFile, ofst: Int, n: Int, flags: Int) -[DB]> Int {
+    if !file.shm.open { return base.IOERR_SHMLOCK }
     mask: (1 << (ofst + n)) - (1 << ofst)
     held: file.shm.excl_mask | file.shm.shared_mask
     unlock: flags & SHM_UNLOCK != 0
     work: (unlock && held & mask != 0) || (flags == SHM_SHARED | SHM_LOCK && file.shm.shared_mask & mask == 0) || flags == SHM_EXCLUSIVE | SHM_LOCK
-    if !work -> return base.OK
+    if !work { return base.OK }
     keep: mask ~ 65535
     if unlock {
         rc: os_shm_system_lock(file, OS_F_UNLCK, ofst + SHM_BASE, n)
@@ -1042,85 +1039,85 @@ os_shm_lock: fn(file: ^DBFile, ofst: Int, n: Int, flags: Int) -[DB]> Int Never! 
     }
     if flags & SHM_SHARED != 0 {
         rc: os_shm_system_lock(file, OS_F_RDLCK, ofst + SHM_BASE, n)
-        if rc == base.OK -> file.shm.shared_mask |= mask
+        if rc == base.OK { file.shm.shared_mask |= mask }
         return rc
     }
-    if file.shm.shared_mask & mask != 0 -> return base.BUSY
+    if file.shm.shared_mask & mask != 0 { return base.BUSY }
     rc: os_shm_system_lock(file, OS_F_WRLCK, ofst + SHM_BASE, n)
-    if rc == base.OK -> file.shm.excl_mask |= mask
+    if rc == base.OK { file.shm.excl_mask |= mask }
     rc
 }
 
 // sqlite3OsShmUnmap: unixShmUnmap. Close this connection's shared memory,
 // which drops its locks, and with `delete` unlink the -shm file.
-os_shm_unmap: fn(file: ^DBFile, delete: Bool) -[DB]> Never! {
+os_shm_unmap: fn(file: ^DBFile, delete: Bool) -[DB]> {
     if !file.shm.open {
         return
     }
-    if delete && file.shm.fd >= 0 -> _: rt.vfs_unlink(file.shm.path)
-    if file.shm.fd >= 0 -> _: rt.vfs_close(file.shm.fd)
+    if delete && file.shm.fd >= 0 { _: rt.vfs_unlink(file.shm.path) }
+    if file.shm.fd >= 0 { _: rt.vfs_close(file.shm.fd) }
     file.shm = os_shm_closed()
 }
 
 // sqlite3OsRandomness: unixRandomness, `n` bytes from the system's random
 // source. If that fails, the first 12 bytes are the time in seconds and a
 // zero process id, the rest zero.
-os_randomness: fn(n: Int) -[DB]> [U8] Never! {
+os_randomness: fn(n: Int) -[DB]> [U8] {
     ^buf: [U8]{}
-    loop _i in 0..<n -> buf.push(U8{0})
-    got: rt.vfs_random(buf)
-    if got == n -> return buf
-    loop i in 0..<n -> buf[i] = U8{0}
+    loop _i in 0..<n { buf.push(U8{0}) }
+    got: rt.vfs_random(^buf)
+    if got == n { return buf }
+    loop i in 0..<n { buf[i] = U8{0} }
     ^t: rt.vfs_now_ms() /% 1000
     loop i in 0..<8 {
-        if i < n -> buf[i] = U8{t & 255}
+        if i < n { buf[i] = U8{t & 255} }
         t = t >> 8
     }
     buf
 }
 
 // sqlite3OsSleep: unixSleep; the microseconds slept.
-os_sleep: fn(micros: Int) -[DB]> Int Never! { rt.vfs_sleep(micros) }
+os_sleep: fn(micros: Int) -[DB]> Int { rt.vfs_sleep(micros) }
 
 // sqlite3OsCurrentTimeInt64: unixCurrentTimeInt64, the Julian day number
 // times 86400000.
-os_current_time: fn() -[DB]> Int Never! { 24405875 * 8640000 + rt.vfs_now_ms() }
+os_current_time: fn() -[DB]> Int { 24405875 * 8640000 + rt.vfs_now_ms() }
 
 // The time it is by the clock os_current_time reads, in Unix milliseconds.
-os_unix_ms: fn() -[DB]> Int Never! { rt.vfs_now_ms() }
+os_unix_ms: fn() -[DB]> Int { rt.vfs_now_ms() }
 
 // The process-wide sqlite3_temp_directory (PRAGMA temp_store_directory).
 OSTempDirectory: struct {
     dir: String?,
 }
 
-init_os_temp_directory: fn() -> Shared<OSTempDirectory> Never! {
+init_os_temp_directory: fn() -> Shared<OSTempDirectory> {
     Shared{OSTempDirectory{dir: None}}
 }
 
 // sqlite3_temp_directory.
-os_temp_directory: fn() -> String? Never! {
-    guard: core.mem.__process_shared(init_os_temp_directory).guard_read()
-    guard.value.dir
+os_temp_directory: fn() -> String? {
+    guard: core.mem.__world_shared(init_os_temp_directory).guard_read()
+    guard.value.dir.copy()
 }
 
 // Set sqlite3_temp_directory (None clears it).
-os_set_temp_directory: fn(dir: String?) Never! {
-    ^guard: core.mem.__process_shared(init_os_temp_directory).guard_edit()
-    guard.value.dir = dir
+os_set_temp_directory: fn(dir: String?) {
+    ^guard: core.mem.__world_shared(init_os_temp_directory).guard_edit()
+    guard.value.dir = dir.copy()
 }
 
 // unixTempFileDir: the first of sqlite3_temp_directory, /var/tmp, /usr/tmp,
 // /tmp and "." that is a directory this process can write and search.
-os_temp_file_dir: fn() -[DB]> String? Never! {
+os_temp_file_dir: fn() -[DB]> String? {
     ^candidates: [String]{}
-    if os_temp_directory() == .Val(dir) -> candidates.push(dir)
+    if os_temp_directory() == .Val(dir) { candidates.push(dir) }
     candidates.push("/var/tmp")
     candidates.push("/usr/tmp")
     candidates.push("/tmp")
     candidates.push(".")
     loop dir in candidates {
-        if rt.vfs_exists(dir, true) && rt.vfs_access(dir, OS_X_OK_W_OK) == 0 -> return Val(dir)
+        if rt.vfs_exists(dir, true) && rt.vfs_access(dir, OS_X_OK_W_OK) == 0 { return Val(dir) }
     }
     None
 }
@@ -1139,15 +1136,15 @@ os_get_tempname: fn() -[DB]> String SQLError! {
         loop i in 0..<8 {
             b: Int{r[7 - i]}
             loop half in 0..<2 {
-                digit: if half == 0 -> b >> 4 else -> b & 15
-                if digit != 0 || hex.len() > 0 || (i == 7 && half == 1) -> hex.push(digits[digit])
+                digit: if half == 0 { b >> 4 } else { b & 15 }
+                if digit != 0 || hex.len() > 0 || (i == 7 && half == 1) { hex.push(digits[digit]) }
             }
         }
-        tail: String.from_bytes(hex) ?? ""
+        tail: String.from_bytes(hex) !! panic("core.db.engine.os.os_get_tempname: Core-built text is not UTF-8: {err:Debug}")
         name: "{dir}/etilqs_{tail}"
-        if name.count_bytes() > MAX_PATHNAME - 2 || limit > 10 -> return Err(base.fail(base.ERROR))
+        if name.count_bytes() > MAX_PATHNAME - 2 || limit > 10 { return Err(base.fail(base.ERROR)) }
         limit += 1
-        if rt.vfs_access(name, OS_F_OK) != 0 -> return Ok(name)
+        if rt.vfs_access(name, OS_F_OK) != 0 { return Ok(name) }
     }
 }
 
@@ -1160,17 +1157,17 @@ OSPrng: struct {
     n: Int,
 }
 
-init_os_prng: fn() -> Shared<OSPrng> Never! {
+init_os_prng: fn() -> Shared<OSPrng> {
     ^s: [Int]{}
-    loop _i in 0..<16 -> s.push(0)
+    loop _i in 0..<16 { s.push(0) }
     ^out: [U8]{}
-    loop _i in 0..<64 -> out.push(U8{0})
+    loop _i in 0..<64 { out.push(U8{0}) }
     Shared{OSPrng{s: s, out: out, n: 0}}
 }
 
 // sqlite3_randomness(N, pBuf): `n` bytes. `n` <= 0 resets the generator,
 // which reseeds from the VFS on its next use.
-os_random_bytes: fn(n: Int) -[DB]> [U8] Never! {
+os_random_bytes: fn(n: Int) -[DB]> [U8] {
     ^result: [U8]{}
     ^guard: core.mem.__process_shared(init_os_prng).guard_edit()
     if n <= 0 {
@@ -1197,12 +1194,12 @@ os_random_bytes: fn(n: Int) -[DB]> [U8] Never! {
     loop {
         if need <= guard.value.n {
             start: guard.value.n - need
-            loop i in 0..<need -> result.push(guard.value.out[start + i])
+            loop i in 0..<need { result.push(guard.value.out[start + i]) }
             guard.value.n -= need
             break
         }
         if guard.value.n > 0 {
-            loop i in 0..<guard.value.n -> result.push(guard.value.out[i])
+            loop i in 0..<guard.value.n { result.push(guard.value.out[i]) }
             need -= guard.value.n
         }
         guard.value.s[12] = (guard.value.s[12] + 1) & U32_MASK
@@ -1215,17 +1212,17 @@ os_random_bytes: fn(n: Int) -[DB]> [U8] Never! {
 // The RFC 7539 ChaCha20 block function (random.c chacha_block): twenty
 // rounds over the 16-word state, added back to the input, as 64
 // little-endian bytes.
-chacha_block: fn(input: [Int]) -> [U8] Never! {
+chacha_block: fn(input: [Int]) -> [U8] {
     ^x: input.copy()
     loop _i in 0..<10 {
-        chacha_qr(x, 0, 4, 8, 12)
-        chacha_qr(x, 1, 5, 9, 13)
-        chacha_qr(x, 2, 6, 10, 14)
-        chacha_qr(x, 3, 7, 11, 15)
-        chacha_qr(x, 0, 5, 10, 15)
-        chacha_qr(x, 1, 6, 11, 12)
-        chacha_qr(x, 2, 7, 8, 13)
-        chacha_qr(x, 3, 4, 9, 14)
+        chacha_qr(^x, 0, 4, 8, 12)
+        chacha_qr(^x, 1, 5, 9, 13)
+        chacha_qr(^x, 2, 6, 10, 14)
+        chacha_qr(^x, 3, 7, 11, 15)
+        chacha_qr(^x, 0, 5, 10, 15)
+        chacha_qr(^x, 1, 6, 11, 12)
+        chacha_qr(^x, 2, 7, 8, 13)
+        chacha_qr(^x, 3, 4, 9, 14)
     }
     ^out: [U8]{}
     loop i in 0..<16 {
@@ -1239,7 +1236,7 @@ chacha_block: fn(input: [Int]) -> [U8] Never! {
 }
 
 // random.c QR(a, b, c, d): one ChaCha quarter round on 32-bit words.
-chacha_qr: fn(x: ^[Int], a: Int, b: Int, c: Int, d: Int) Never! {
+chacha_qr: fn(x: ^[Int], a: Int, b: Int, c: Int, d: Int) {
     x[a] = (x[a] + x[b]) & U32_MASK
     x[d] = chacha_rotl(x[d] ~ x[a], 16)
     x[c] = (x[c] + x[d]) & U32_MASK
@@ -1251,11 +1248,11 @@ chacha_qr: fn(x: ^[Int], a: Int, b: Int, c: Int, d: Int) Never! {
 }
 
 // random.c ROTL on a 32-bit word.
-chacha_rotl: fn(v: Int, n: Int) -> Int Never! { ((v << n) | v >> (32 - n)) & U32_MASK }
+chacha_rotl: fn(v: Int, n: Int) -> Int { ((v << n) | v >> (32 - n)) & U32_MASK }
 
 // Opt-in process-wide VFS mutation and sync boundary trace recorder.
-// Inactive (zero I/O) unless explicitly enabled for a database directory
-// via os_trace_start / Store.trace_vfs.
+// Inactive (zero I/O and zero locks: single atomic load fast path) unless
+// explicitly enabled for a database directory via os_trace_start.
 OSTraceState: struct {
     active: Bool,
     prefix: String,
@@ -1265,49 +1262,54 @@ OSTraceState: struct {
     seq: Int,
 }
 
-init_os_trace: fn() -> Shared<OSTraceState> Never! {
+init_os_trace: fn() -> Shared<OSTraceState> {
     Shared{OSTraceState{active: false, prefix: "", trace_path: "", fd: -1, off: 0, seq: 0}}
 }
 
+priv os_trace_is_active: fn() -[DB]> Bool {
+    guard: core.mem.__world_shared(init_os_trace).guard_read()
+    guard.value.active
+}
+
 // Directory prefix ending in '/' for a canonical full pathname.
-os_dir_prefix: fn(path: String) -> String Never! {
+os_dir_prefix: fn(path: String) -> String {
     bytes: path.bytes()
     ^last_slash: -1
     loop i in 0..<bytes.len() {
-        if bytes[i] == OS_SLASH -> last_slash = i
+        if bytes[i] == OS_SLASH { last_slash = i }
     }
-    if last_slash < 0 -> return ""
+    if last_slash < 0 { return "" }
     os_bytes_text(bytes, last_slash + 1)
 }
 
 // Relative filename below `prefix`, or empty string when `path` is outside
 // `prefix` or names the trace output file itself.
-os_trace_rel: fn(prefix: String, trace_path: String, path: String) -> String Never! {
-    if prefix.count_bytes() == 0 || path.count_bytes() <= prefix.count_bytes() -> return ""
-    if path == trace_path -> return ""
-    if !path.starts_with(prefix) -> return ""
+os_trace_rel: fn(prefix: String, trace_path: String, path: String) -> String {
+    if prefix.count_bytes() == 0 || path.count_bytes() <= prefix.count_bytes() { return "" }
+    if path == trace_path { return "" }
+    if !path.starts_with(prefix) { return "" }
     raw: path.bytes()
     ^out: [U8]{}
-    loop i in prefix.count_bytes()..<raw.len() -> out.push(raw[i])
-    String.from_bytes(out) ?? ""
+    loop i in prefix.count_bytes()..<raw.len() { out.push(raw[i]) }
+    String.from_bytes(out) !! panic("core.db.engine.os.os_trace_rel: Core-built text is not UTF-8: {err:Debug}")
 }
 
-os_trace_matches: fn(path: String) -> Bool Never! {
-    guard: core.mem.__process_shared(init_os_trace).guard_read()
-    if !guard.value.active -> return false
+os_trace_matches: fn(path: String) -[DB]> Bool {
+    guard: core.mem.__world_shared(init_os_trace).guard_read()
+    if !guard.value.active { return false }
     os_trace_rel(guard.value.prefix, guard.value.trace_path, path).count_bytes() > 0
 }
 
-os_trace_start: fn(prefix: String, trace_path: String) -[DB]> Bool Never! {
-    full_trace: if os_full_pathname(trace_path) == .Ok(fp) -> fp.path else -> trace_path.copy()
+os_trace_start: fn(prefix: String, trace_path: String) -[DB]> Bool {
+    full_trace: if os_full_pathname(trace_path) == .Ok(fp) { fp.path } else { trace_path.copy() }
     fd: rt.vfs_open(full_trace, OS_O_RDWR | OS_O_CREAT | OS_O_NOFOLLOW, 384)
-    if fd < 0 -> return false
+    if fd < 0 { return false }
     if rt.vfs_truncate(fd, 0) < 0 {
         _: rt.vfs_close(fd)
         return false
     }
-    ^guard: core.mem.__process_shared(init_os_trace).guard_edit()
-    if guard.value.fd >= 0 -> _: rt.vfs_close(guard.value.fd)
+    ^guard: core.mem.__world_shared(init_os_trace).guard_edit()
+    if guard.value.fd >= 0 { _: rt.vfs_close(guard.value.fd) }
     guard.value.active = true
     guard.value.prefix = prefix.copy()
     guard.value.trace_path = full_trace
@@ -1317,8 +1319,8 @@ os_trace_start: fn(prefix: String, trace_path: String) -[DB]> Bool Never! {
     true
 }
 
-os_trace_stop: fn() -[DB]> Never! {
-    ^guard: core.mem.__process_shared(init_os_trace).guard_edit()
+os_trace_stop: fn() -[DB]> {
+    ^guard: core.mem.__world_shared(init_os_trace).guard_edit()
     if guard.value.fd >= 0 {
         _: rt.vfs_sync(guard.value.fd)
         _: rt.vfs_close(guard.value.fd)
@@ -1331,7 +1333,7 @@ os_trace_stop: fn() -[DB]> Never! {
     guard.value.seq = 0
 }
 
-os_trace_append: fn(state: ^OSTraceState, line: String) -[DB]> Never! {
+os_trace_append: fn(state: ^OSTraceState, line: String) -[DB]> {
     if !state.active || state.fd < 0 {
         return
     }
@@ -1341,10 +1343,10 @@ os_trace_append: fn(state: ^OSTraceState, line: String) -[DB]> Never! {
         return
     }
     wrote: rt.vfs_write(state.fd, state.off, bytes, 0, n)
-    if wrote > 0 -> state.off += wrote
+    if wrote > 0 { state.off += wrote }
 }
 
-os_trace_hex: fn(data: [U8], amt: Int) -> String Never! {
+os_trace_hex: fn(data: [U8], amt: Int) -> String {
     digits: "0123456789abcdef".bytes()
     ^out: [U8]{}
     loop i in 0..<amt {
@@ -1352,11 +1354,12 @@ os_trace_hex: fn(data: [U8], amt: Int) -> String Never! {
         out.push(digits[b >> 4])
         out.push(digits[b & 15])
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! panic("core.db.engine.os.os_trace_hex: Core-built text is not UTF-8: {err:Debug}")
 }
 
-os_trace_emit_create: fn(path: String) -[DB]> Never! {
-    ^guard: core.mem.__process_shared(init_os_trace).guard_edit()
+os_trace_emit_create: fn(path: String) -[DB]> {
+    if !os_trace_is_active() { return }
+    ^guard: core.mem.__world_shared(init_os_trace).guard_edit()
     if !guard.value.active {
         return
     }
@@ -1366,11 +1369,12 @@ os_trace_emit_create: fn(path: String) -[DB]> Never! {
     }
     seq: guard.value.seq
     guard.value.seq += 1
-    os_trace_append(guard.value, "CREATE|{seq}|{rel}|.\n")
+    os_trace_append(^guard.value, "CREATE|{seq}|{rel}|.\n")
 }
 
-os_trace_emit_write: fn(path: String, offset: Int, data: [U8], amt: Int) -[DB]> Never! {
-    ^guard: core.mem.__process_shared(init_os_trace).guard_edit()
+os_trace_emit_write: fn(path: String, offset: Int, data: [U8], amt: Int) -[DB]> {
+    if !os_trace_is_active() { return }
+    ^guard: core.mem.__world_shared(init_os_trace).guard_edit()
     if !guard.value.active {
         return
     }
@@ -1381,11 +1385,12 @@ os_trace_emit_write: fn(path: String, offset: Int, data: [U8], amt: Int) -[DB]> 
     seq: guard.value.seq
     guard.value.seq += 1
     hex: os_trace_hex(data, amt)
-    os_trace_append(guard.value, "WRITE|{seq}|{rel}|{offset}|{amt}|{hex}\n")
+    os_trace_append(^guard.value, "WRITE|{seq}|{rel}|{offset}|{amt}|{hex}\n")
 }
 
-os_trace_emit_truncate: fn(path: String, size: Int) -[DB]> Never! {
-    ^guard: core.mem.__process_shared(init_os_trace).guard_edit()
+os_trace_emit_truncate: fn(path: String, size: Int) -[DB]> {
+    if !os_trace_is_active() { return }
+    ^guard: core.mem.__world_shared(init_os_trace).guard_edit()
     if !guard.value.active {
         return
     }
@@ -1395,11 +1400,12 @@ os_trace_emit_truncate: fn(path: String, size: Int) -[DB]> Never! {
     }
     seq: guard.value.seq
     guard.value.seq += 1
-    os_trace_append(guard.value, "TRUNCATE|{seq}|{rel}|{size}\n")
+    os_trace_append(^guard.value, "TRUNCATE|{seq}|{rel}|{size}\n")
 }
 
-os_trace_emit_sync: fn(path: String, flags: Int) -[DB]> Never! {
-    ^guard: core.mem.__process_shared(init_os_trace).guard_edit()
+os_trace_emit_sync: fn(path: String, flags: Int) -[DB]> {
+    if !os_trace_is_active() { return }
+    ^guard: core.mem.__world_shared(init_os_trace).guard_edit()
     if !guard.value.active {
         return
     }
@@ -1409,11 +1415,12 @@ os_trace_emit_sync: fn(path: String, flags: Int) -[DB]> Never! {
     }
     seq: guard.value.seq
     guard.value.seq += 1
-    os_trace_append(guard.value, "SYNC|{seq}|{rel}|{flags}\n")
+    os_trace_append(^guard.value, "SYNC|{seq}|{rel}|{flags}\n")
 }
 
-os_trace_emit_delete: fn(path: String) -[DB]> Never! {
-    ^guard: core.mem.__process_shared(init_os_trace).guard_edit()
+os_trace_emit_delete: fn(path: String) -[DB]> {
+    if !os_trace_is_active() { return }
+    ^guard: core.mem.__world_shared(init_os_trace).guard_edit()
     if !guard.value.active {
         return
     }
@@ -1423,11 +1430,12 @@ os_trace_emit_delete: fn(path: String) -[DB]> Never! {
     }
     seq: guard.value.seq
     guard.value.seq += 1
-    os_trace_append(guard.value, "DELETE|{seq}|{rel}\n")
+    os_trace_append(^guard.value, "DELETE|{seq}|{rel}\n")
 }
 
-os_trace_emit_dirsync: fn(path: String) -[DB]> Never! {
-    ^guard: core.mem.__process_shared(init_os_trace).guard_edit()
+os_trace_emit_dirsync: fn(path: String) -[DB]> {
+    if !os_trace_is_active() { return }
+    ^guard: core.mem.__world_shared(init_os_trace).guard_edit()
     if !guard.value.active {
         return
     }
@@ -1437,7 +1445,7 @@ os_trace_emit_dirsync: fn(path: String) -[DB]> Never! {
     }
     seq: guard.value.seq
     guard.value.seq += 1
-    os_trace_append(guard.value, "DIRSYNC|{seq}|.\n")
+    os_trace_append(^guard.value, "DIRSYNC|{seq}|.\n")
 }
 
 #Test("chacha_block matches the RFC 7539 2.3.2 test vector") {

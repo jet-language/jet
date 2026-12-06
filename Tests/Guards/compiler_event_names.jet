@@ -21,7 +21,7 @@ COMPILER_EVENT_NAMING_ROOTS: [String]{"Compiler/JetCLI/Source", "Compiler/JetDri
 
 // A dotted `compiler.` or `build.` word not preceded by a name or a dot; the
 // second group is the word.
-COMPILER_EVENT_SPELLING: Regex{"(^|[^A-Za-z0-9_.])((compiler|build)[.][a-z_]+)"}
+COMPILER_EVENT_SPELLING: Regex{(^|[^A-Za-z0-9_.])((compiler|build)[.][a-z_]+)}
 
 // The text between `open` and the next `close` after it in `line`, or "".
 compiler_event_between: fn(line: String, open: String, close: String) -> String {
@@ -35,7 +35,7 @@ compiler_event_rows: fn(text: String) -> [String] {
     ^rows: [String]{}
     loop line in text.lines() {
         if line.starts_with("COMPILER_EVENT_") && line.contains(": \"") {
-            parts: line.split_once(": ") ?? next
+            parts: line.split_once(": ") ?? skip
             names[parts.before] = parts.after.trim().removeprefix("\"").removesuffix("\"")
         }
         if line.trim().starts_with("CompilerEvent{{name: ") {
@@ -60,25 +60,25 @@ compiler_event_payload_rows: fn(text: String) -> [String] {
         word: line.trim()
         if {
             word.starts_with("CompilerEventPayload{{") -> {
-                if current != "" -> rows.push("{current}@{home}: {fields.join(", ")}")
+                if current != "" { rows.push("{current}@{home}: {fields.join(", ")}") }
                 current = ""
                 home = "core.compiler"
                 opened = true
                 fields = [String]{}
             }
             opened && word.starts_with("name: \"") -> {
-                current = compiler_event_between(word, "name: \"", "\"")
+                current = compiler_event_between(word.copy(), "name: \"", "\"")
                 opened = false
             }
             current != "" && word.starts_with("home: \"") -> {
-                home = compiler_event_between(word, "home: \"", "\"")
+                home = compiler_event_between(word.copy(), "home: \"", "\"")
             }
             word.starts_with("CompilerEventField{{name: ") -> {
                 fields.push("{compiler_event_between(word, "name: \"", "\"")} {compiler_event_between(word, "ty: \"", "\"")}")
             }
         }
     }
-    if current != "" -> rows.push("{current}@{home}: {fields.join(", ")}")
+    if current != "" { rows.push("{current}@{home}: {fields.join(", ")}") }
     rows
 }
 
@@ -89,12 +89,12 @@ compiler_event_block: fn(text: String, head: String) -> [String] {
     ^inside: false
     loop line in text.lines() {
         if !inside {
-            if line == head -> inside = true
-            next
+            if line == head { inside = true }
+            skip
         }
-        if line == "}}" -> return members
+        if line == "}}" { return members }
         word: line.trim()
-        if word == "" || word.starts_with("//") -> next
+        if word.copy() == "" || word.starts_with("//") { skip }
         members.push(word.removesuffix(","))
     }
     members
@@ -103,12 +103,12 @@ compiler_event_block: fn(text: String, head: String) -> [String] {
 // Every Jet source under `directory`, in directory order.
 compiler_event_sources_under: fn(directory: String) -> [String] {
     ^found: [String]{}
-    entries: compiler_event_files.list_dir(directory) ?? panic("read {directory}: {err}")
+    entries: compiler_event_files.list_dir(directory) !! panic("read {directory}: {err}")
     loop entry in entries {
-        if entry.name.starts_with(".") -> next
+        if entry.name.starts_with(".") { skip }
         if {
             entry.is_dir -> {
-                loop path in compiler_event_sources_under(entry.path) -> found.push(path)
+                loop path in compiler_event_sources_under(entry.path) { found.push(path) }
             }
             entry.name.ends_with(".jet") -> found.push(entry.path)
         }
@@ -123,10 +123,10 @@ compiler_event_spelled: fn(path: String, text: String, names: [String]) -> [Stri
     ^number: 0
     loop line in text.lines() {
         number += 1
-        if line.trim().starts_with("//") -> next
+        if line.trim().starts_with("//") { skip }
         loop spelled in COMPILER_EVENT_SPELLING.matches(line) {
             word: spelled.group(2) ?? ""
-            if names.contains(word) -> found.push("{path}:{number}: {word}")
+            if names.contains(word) { found.push("{path}:{number}: {word}") }
         }
     }
     found
@@ -134,8 +134,8 @@ compiler_event_spelled: fn(path: String, text: String, names: [String]) -> [Stri
 
 #Test("compiler event rows and core.compiler.Event declare the same moments and payloads") {
     guards_enter_root()
-    rows_text: compiler_event_files.read(COMPILER_EVENT_ROWS_PATH) ?? panic("read {COMPILER_EVENT_ROWS_PATH}: {err}")
-    core_text: compiler_event_files.read(COMPILER_EVENT_CORE_PATH) ?? panic("read {COMPILER_EVENT_CORE_PATH}: {err}")
+    rows_text: compiler_event_files.read(COMPILER_EVENT_ROWS_PATH) !! panic("read {COMPILER_EVENT_ROWS_PATH}: {err}")
+    core_text: compiler_event_files.read(COMPILER_EVENT_CORE_PATH) !! panic("read {COMPILER_EVENT_CORE_PATH}: {err}")
     rows: compiler_event_rows(rows_text)
     payloads: compiler_event_payload_rows(rows_text)
     assert(rows.len() > 0 && payloads.len() > 0, "{COMPILER_EVENT_ROWS_PATH} lists no moment or no payload")
@@ -146,21 +146,21 @@ compiler_event_spelled: fn(path: String, text: String, names: [String]) -> [Stri
         problems.push("the rows list {rows.len()} moments, core.compiler.Event declares {variants.len()} variants")
     }
     ^payload_names: [String]{}
-    loop payload in payloads -> payload_names.push((payload.split_once("@") ?? next).before)
+    loop payload in payloads { payload_names.push((payload.split_once("@") ?? skip).before) }
     loop (index, row) in rows {
         words: row.split(" ").to_list()
         name: words[0]
         if !name.starts_with("compiler.") && !name.starts_with("build.") {
             problems.push("moment `{name}` is neither a compiler. nor a build. name")
         }
-        if seen.contains(name) -> problems.push("moment `{name}` is listed twice")
+        if seen.contains(name) { problems.push("moment `{name}` is listed twice") }
         seen.push(name.copy())
         if !payload_names.contains(words[2]) {
             problems.push("moment `{name}` carries `{words[2]}`, which no payload row declares")
         }
         if index < variants.len() {
             declared: variants[index]
-            variant: if declared.split_once("(") == .Val(cut) -> cut.before else -> declared
+            variant: if declared.split_once("(") == .Val(cut) { cut.before } else { declared.copy() }
             payload: compiler_event_between(declared, ": ", ")")
             if variant != words[1] || payload != words[2] {
                 problems.push("row {index + 1} is `{words[1]}({words[2]})`, core.compiler.Event declares `{declared}`")
@@ -168,16 +168,16 @@ compiler_event_spelled: fn(path: String, text: String, names: [String]) -> [Stri
         }
     }
     loop payload in payloads {
-        parts: payload.split_once(": ") ?? next
-        named: parts.before.split_once("@") ?? next
+        parts: payload.split_once(": ") ?? skip
+        named: parts.before.split_once("@") ?? skip
         home_path: COMPILER_EVENT_HOME_PATHS.get(named.after) ?? {
             problems.push("payload `{named.before}` names home `{named.after}`, which COMPILER_EVENT_HOME_PATHS doesn't list")
-            next
+            skip
         }
-        home_text: compiler_event_files.read(home_path) ?? panic("read {home_path}: {err}")
+        home_text: compiler_event_files.read(home_path) !! panic("read {home_path}: {err}")
         ^declared: [String]{}
         loop member in compiler_event_block(home_text, "{named.before}: struct {{") {
-            field: member.split_once(": ") ?? next
+            field: member.split_once(": ") ?? skip
             declared.push("{field.before} {field.after}")
         }
         if declared.join(", ") != parts.after {
@@ -189,16 +189,16 @@ compiler_event_spelled: fn(path: String, text: String, names: [String]) -> [Stri
 
 #Test("JetCLI and JetDriver name a compiler event only through its row constant") {
     guards_enter_root()
-    rows_text: compiler_event_files.read(COMPILER_EVENT_ROWS_PATH) ?? panic("read {COMPILER_EVENT_ROWS_PATH}: {err}")
+    rows_text: compiler_event_files.read(COMPILER_EVENT_ROWS_PATH) !! panic("read {COMPILER_EVENT_ROWS_PATH}: {err}")
     ^names: [String]{}
     loop row in compiler_event_rows(rows_text) {
-        names.push((row.split_once(" ") ?? next).before.copy())
+        names.push((row.split_once(" ") ?? skip).before.copy())
     }
     ^found: [String]{}
     loop root in COMPILER_EVENT_NAMING_ROOTS {
         loop path in compiler_event_sources_under(root) {
-            text: compiler_event_files.read(path) ?? panic("read {path}: {err}")
-            loop place in compiler_event_spelled(path, text, names) -> found.push(place)
+            text: compiler_event_files.read(path) !! panic("read {path}: {err}")
+            loop place in compiler_event_spelled(path, text, names) { found.push(place) }
         }
     }
     assert(found.len() == 0, "these lines write a compiler event's name by hand; use its COMPILER_EVENT_ constant from {COMPILER_EVENT_ROWS_PATH}:\n{found.join("\n")}")

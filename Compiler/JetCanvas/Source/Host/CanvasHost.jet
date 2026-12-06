@@ -37,6 +37,14 @@ CANVAS_HOST_TEXT: "text/plain; charset=utf-8"
 #Error
 CanvasHostError: struct {
     message: String,
+
+    impl Display {
+        display: fn(self) -> String { "Canvas host request failed." }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "canvas host error: {self.message}" }
+    }
 }
 
 CanvasHostClient: struct {
@@ -102,14 +110,14 @@ CanvasHostRoute: enum {
 // A new session for `entry`, listening on `host`; its port is set once the
 // listener is bound (canvas_host_bound).
 canvas_host_new: fn(entry: String, source_id: String, host: String) -[Env, Rand]> Shared<CanvasHostState> CanvasHostError! {
-    secret: host_random.token_hex(CANVAS_HOST_SECRET_BYTES) ?? return Err(CanvasHostError{message: "couldn't make the Canvas session secret: {err}"})
+    secret: host_random.token_hex(CANVAS_HOST_SECRET_BYTES) !! return Err(CanvasHostError{message: "couldn't make the Canvas session secret: {err:Debug}"})
     Ok(
         Shared{CanvasHostState{
             id: "jet-session-{host_sys.pid()}-1",
             secret: secret,
-            entry: entry,
-            source_id: source_id,
-            host: host,
+            entry: entry.copy(),
+            source_id: source_id.copy(),
+            host: host.copy(),
             port: 0,
             state: "starting",
             source_revision: "",
@@ -147,7 +155,7 @@ canvas_host_publish_graph: fn(state: Shared<CanvasHostState>, revision: String, 
     ^permit: state.guard_edit()
     permit.value.state = "ready"
     permit.value.source_revision = revision.copy()  // copy: the session reports it as current and as accepted
-    permit.value.accepted_revision = revision
+    permit.value.accepted_revision = revision.copy()
     permit.value.diagnostic_code = ""
     permit.value.diagnostic = ""
     permit.value.diagnostic_revision = ""
@@ -163,10 +171,10 @@ canvas_host_publish_failure: fn(state: Shared<CanvasHostState>, revision: String
     ^permit: state.guard_edit()
     permit.value.state = "error"
     permit.value.source_revision = revision.copy()  // copy: the session reports it as current and as the failing revision
-    permit.value.diagnostic_revision = revision
-    permit.value.diagnostic_code = code
+    permit.value.diagnostic_revision = revision.copy()
+    permit.value.diagnostic_code = code.copy()
     permit.value.failure = Val(canvas_machine_output("canvas.graph", false, query_error("diagnostic", rendered)))
-    permit.value.diagnostic = rendered
+    permit.value.diagnostic = rendered.copy()
     permit.value.last_build_ms = build_ms
 }
 
@@ -178,7 +186,7 @@ canvas_host_tick: fn(state: Shared<CanvasHostState>) {
     tick: permit.value.tick
     ^expired: false
     loop client in permit.value.clients {
-        if tick - client.seen > CANVAS_HOST_CLIENT_TICKS -> expired = true
+        if tick - client.seen > CANVAS_HOST_CLIENT_TICKS { expired = true }
     }
     if !expired {
         return
@@ -195,18 +203,25 @@ canvas_host_tick: fn(state: Shared<CanvasHostState>) {
 // The listener's routes: every GET and POST goes through canvas_host_answer,
 // which checks the session before it routes. A POST transaction or debug
 // request goes to the dev loop through `edits`.
-canvas_host_app: fn(state: Shared<CanvasHostState>, edits: Sender<CanvasHostEdit>) -[Net, FS.Read, Time.Wait]> App {
+canvas_host_app: fn(state: Shared<CanvasHostState>, edits: Sender<CanvasHostEdit>) -[Net, FS.Read, Time.Wait, State]> App {
     mux: host_web.app()
     reads: state.copy()  // copy: each route's handler holds its own handle on the one session
     posts: state.copy()  // copy: each route's handler holds its own handle on the one session
     // The handlers route on the request's own path; `rest` only satisfies
-    // the catch-all's one typed input. A failed answer is a 500 naming why.
-    mux.get("/*rest", fn(request: HTTPRequest, rest: String) { Ok(canvas_host_answer(reads, request, None) ?? host_server.response(500, "{err}")) })
-    mux.post("/*rest", fn(request: HTTPRequest, rest: String) { Ok(canvas_host_answer(posts, request, Val(edits)) ?? host_server.response(500, "{err}")) })
+    // the catch-all's one typed input. A failed answer routes through the HTTP
+    // boundary so callers receive only public() while operators get detail().
+    mux.get("/*rest", fn(request: HTTPRequest, rest: String) {
+        answer: canvas_host_answer(reads, request, None) !! return Err(host_http.HTTPError.IO{operation: err.debug()})
+        Ok(answer)
+    })
+    mux.post("/*rest", fn(request: HTTPRequest, rest: String) {
+        answer: canvas_host_answer(posts, request, Val(edits)) !! return Err(host_http.HTTPError.IO{operation: err.debug()})
+        Ok(answer)
+    })
     mux
 }
 
-canvas_host_answer: fn(state: Shared<CanvasHostState>, request: HTTPRequest, edits: Sender<CanvasHostEdit>?) -> HTTPResponse {
+canvas_host_answer: fn(state: Shared<CanvasHostState>, request: HTTPRequest, edits: Sender<CanvasHostEdit>?) -> HTTPResponse Err! {
     target: request.path.partition("?")
     path: target.head
     query: target.tail
@@ -231,7 +246,7 @@ canvas_host_answer: fn(state: Shared<CanvasHostState>, request: HTTPRequest, edi
         .Page(_) | .PanelPage | .App | .Session | .Project | .Graph | .Source | .Status | .Version -> {}
         .Transaction | .Debug | .Profile -> {
             if edits == .Val(sender) && request.method == "POST" {
-                return canvas_host_transaction(state, request, sender, route)
+                return canvas_host_transaction(state, request, sender, route)!
             }
             return canvas_host_response(405, CANVAS_HOST_TEXT, "method not allowed")
         }
@@ -260,13 +275,13 @@ canvas_host_answer: fn(state: Shared<CanvasHostState>, request: HTTPRequest, edi
     }
 }
 
-canvas_host_route: fn(path: String, query: String) -> CanvasHostRoute Never! {
-    if path == "/__jet_dev_status" -> return .Status
-    if path == "/__jet_dev_version" -> return .Version
+canvas_host_route: fn(path: String, query: String) -> CanvasHostRoute {
+    if path == "/__jet_dev_status" { return .Status }
+    if path == "/__jet_dev_version" { return .Version }
     if path == "/" {
-        if (canvas_host_query(query, "jet_panel") ?? "") == "1" -> return .PanelPage
-        if (canvas_host_query(query, "jet_panel_app") ?? "") == "1" -> return .App
-        if (canvas_host_query(query, "jet_panel_graph") ?? "") == "1" -> return .Graph
+        if (canvas_host_query(query, "jet_panel") ?? "") == "1" { return .PanelPage }
+        if (canvas_host_query(query, "jet_panel_app") ?? "") == "1" { return .App }
+        if (canvas_host_query(query, "jet_panel_graph") ?? "") == "1" { return .Graph }
         return .Unknown
     }
     if path == "/__jet_dev_disconnect" || path == "/__jet_perf_browser" || path == "/__jet_web/stream" || canvas_host_devtools_path(path) {
@@ -275,7 +290,7 @@ canvas_host_route: fn(path: String, query: String) -> CanvasHostRoute Never! {
     base: canvas_host_base(path) ?? return .Unknown
     rest: path.slice(base.len(), path.len())
     if rest == "" || rest == "/" {
-        return .Page{base: if base == "/panel" -> "/panel" else -> "/canvas"}
+        return .Page{base: if base == "/panel" { "/panel" } else { "/canvas" }}
     }
     if rest == {
         "/app.js" -> .App
@@ -291,17 +306,17 @@ canvas_host_route: fn(path: String, query: String) -> CanvasHostRoute Never! {
     }
 }
 
-canvas_host_base: fn(path: String) -> String? Never! {
+canvas_host_base: fn(path: String) -> String? {
     bases: [String]{"/__jet_canvas", "/canvas", "/panel"}
     loop base in bases {
-        if path == base || path.starts_with("{base}/") -> return Val(base)
+        if path == base || path.starts_with("{base}/") { return Val(base) }
     }
     None
 }
 
-canvas_host_devtools_path: fn(path: String) -> Bool Never! {
-    if path == "/__jet_devtools" -> return true
-    if !path.starts_with("/__jet_devtools/") -> return false
+canvas_host_devtools_path: fn(path: String) -> Bool {
+    if path == "/__jet_devtools" { return true }
+    if !path.starts_with("/__jet_devtools/") { return false }
     if path.slice(16, path.len()) == {
         "workbench" | "commands" | "assets" | "state" | "reconnect" | "action" | "selection" | "cursor" | "swap" | "recording" | "error" | "paused/inspect" | "paused/evaluate" | "style" -> true
         else -> false
@@ -310,9 +325,9 @@ canvas_host_devtools_path: fn(path: String) -> Bool Never! {
 
 // The pages and script a browser opens before it holds the secret in a
 // header: they may come without an Origin.
-canvas_host_bootstrap_path: fn(path: String, query: String) -> Bool Never! {
-    if path == "/" -> return query == "jet_panel=1" || query == "jet_panel_app=1"
-    if path == "/__jet_devtools" || path == "/__jet_devtools/workbench" -> return true
+canvas_host_bootstrap_path: fn(path: String, query: String) -> Bool {
+    if path == "/" { return query == "jet_panel=1" || query == "jet_panel_app=1" }
+    if path == "/__jet_devtools" || path == "/__jet_devtools/workbench" { return true }
     base: canvas_host_base(path) ?? return false
     rest: path.slice(base.len(), path.len())
     rest == "" || rest == "/" || rest == "/app.js"
@@ -324,11 +339,11 @@ canvas_host_bootstrap_path: fn(path: String, query: String) -> Bool Never! {
 // compared in constant time.
 canvas_host_authorized: fn(state: Shared<CanvasHostState>, request: HTTPRequest, route: CanvasHostRoute, path: String, query: String) -> Bool {
     method: request.method
-    if method != "GET" && method != "POST" -> return false
-    if request.header("transfer-encoding") != None -> return false
-    if method == "POST" && request.header("content-length") == None -> return false
-    if method == "GET" && !canvas_host_body_empty(request) -> return false
-    if !canvas_host_single_security_headers(request) -> return false
+    if method != "GET" && method != "POST" { return false }
+    if request.header("transfer-encoding") != None { return false }
+    if method == "POST" && request.header("content-length") == None { return false }
+    if method == "GET" && !canvas_host_body_empty(request) { return false }
+    if !canvas_host_single_security_headers(request) { return false }
     if route == {
         .Unknown -> return false
         .Page(_) | .PanelPage | .App | .Session | .Project | .Graph | .Source | .Transaction | .Debug | .Profile | .Status | .Version | .Unbuilt -> {}
@@ -346,14 +361,14 @@ canvas_host_authorized: fn(state: Shared<CanvasHostState>, request: HTTPRequest,
             }
         }
         .None -> {
-            if !canvas_host_bootstrap_path(path, query) && !same_origin -> return false
+            if !canvas_host_bootstrap_path(path, query) && !same_origin { return false }
         }
     }
-    if canvas_host_session_count(query) > 1 -> return false
+    if canvas_host_session_count(query) > 1 { return false }
     from_query: canvas_host_query(query, "session")
     if request.header("authorization") == {
         .Val(authorization) -> {
-            if !authorization.starts_with("Bearer ") -> return false
+            if !authorization.starts_with("Bearer ") { return false }
             if !canvas_host_same_secret(authorization.slice(7, authorization.len()), permit.value.secret) {
                 return false
             }
@@ -370,80 +385,80 @@ canvas_host_authorized: fn(state: Shared<CanvasHostState>, request: HTTPRequest,
 }
 
 // A GET carries no body: a 0-byte read of it succeeds.
-canvas_host_body_empty: fn(request: HTTPRequest) -> Bool Never! {
-    text: request.text(0) ?? return false
+canvas_host_body_empty: fn(request: HTTPRequest) -> Bool {
+    text: request.text(0) !! return false
     text.len() == 0
 }
 
 // Each header the session check reads appears at most once.
-canvas_host_single_security_headers: fn(request: HTTPRequest) -> Bool Never! {
+canvas_host_single_security_headers: fn(request: HTTPRequest) -> Bool {
     ^seen: [String]{}
     loop field in request.headers.fields {
         name: field.name.to_ascii_lower()
         if name != "authorization" && name != "content-length" && name != "host" && name != "origin" && name != "transfer-encoding" {
-            next
+            skip
         }
-        if seen.contains(name) -> return false
+        if seen.contains(name) { return false }
         seen.push(name)
     }
     true
 }
 
-canvas_host_host_allowed: fn(value: String, bind_host: String, port: Int) -> Bool Never! {
+canvas_host_host_allowed: fn(value: String, bind_host: String, port: Int) -> Bool {
     wanted: value.trim().to_ascii_lower()
-    if wanted == "{canvas_host_url_host(bind_host)}:{port}".to_ascii_lower() -> return true
-    if !canvas_host_loopback(bind_host) -> return false
+    if wanted == "{canvas_host_url_host(bind_host)}:{port}".to_ascii_lower() { return true }
+    if !canvas_host_loopback(bind_host) { return false }
     wanted == ("localhost:{port}") || wanted == ("127.0.0.1:{port}") || wanted == ("[::1]:{port}")
 }
 
-canvas_host_origin_allowed: fn(value: String, bind_host: String, port: Int) -> Bool Never! {
+canvas_host_origin_allowed: fn(value: String, bind_host: String, port: Int) -> Bool {
     wanted: value.trim().to_ascii_lower()
-    if wanted == "http://{canvas_host_url_host(bind_host)}:{port}".to_ascii_lower() -> return true
-    if !canvas_host_loopback(bind_host) -> return false
+    if wanted == "http://{canvas_host_url_host(bind_host)}:{port}".to_ascii_lower() { return true }
+    if !canvas_host_loopback(bind_host) { return false }
     wanted == ("http://localhost:{port}") || wanted == ("http://127.0.0.1:{port}") || wanted == ("http://[::1]:{port}")
 }
 
-canvas_host_loopback: fn(host: String) -> Bool Never! {
+canvas_host_loopback: fn(host: String) -> Bool {
     lowered: host.to_ascii_lower()
     lowered == "localhost" || lowered == "::1" || lowered.starts_with("127.")
 }
 
 // An IPv6 literal is bracketed in a URL.
-canvas_host_url_host: fn(host: String) -> String Never! {
-    if host.contains(":") -> return "[{host}]"
+canvas_host_url_host: fn(host: String) -> String {
+    if host.contains(":") { return "[{host}]" }
     host.copy()  // copy: the caller builds an address from it
 }
 
-canvas_host_same_secret: fn(left: String, right: String) -> Bool Never! {
+canvas_host_same_secret: fn(left: String, right: String) -> Bool {
     a: left.bytes()
     b: right.bytes()
     ^difference: a.len() ~ b.len()
-    longest: if a.len() > b.len() -> a.len() else -> b.len()
+    longest: if a.len() > b.len() { a.len() } else { b.len() }
     loop index in 0..<longest {
-        x: if index < a.len() -> Int{a[index]} else -> 0
-        y: if index < b.len() -> Int{b[index]} else -> 0
+        x: if index < a.len() { Int{a[index]} } else { 0 }
+        y: if index < b.len() { Int{b[index]} } else { 0 }
         difference |= x ~ y
     }
     difference == 0
 }
 
 // How many `session` names the query carries.
-canvas_host_session_count: fn(query: String) -> Int Never! {
-    if query == "" -> return 0
+canvas_host_session_count: fn(query: String) -> Int {
+    if query == "" { return 0 }
     ^count: 0
     loop part in query.split("&") {
-        if part.partition("=").head == "session" -> count += 1
+        if part.partition("=").head == "session" { count += 1 }
     }
     count
 }
 
 // The first `key` value of `query`, its name matched as written and its
 // value form-decoded (`+` is a space).
-canvas_host_query: fn(query: String, key: String) -> String? Never! {
-    if query == "" -> return None
+canvas_host_query: fn(query: String, key: String) -> String? {
+    if query == "" { return None }
     loop part in query.split("&") {
         pair: part.partition("=")
-        if pair.head == key -> return Val(host_http.form_component_decode(pair.tail))
+        if pair.head == key { return Val(host_http.form_component_decode(pair.tail)) }
     }
     None
 }
@@ -463,13 +478,13 @@ canvas_host_note_client: fn(state: Shared<CanvasHostState>, client: String) {
     if permit.value.clients.len() >= CANVAS_HOST_MAX_CLIENTS {
         return
     }
-    permit.value.clients.push(CanvasHostClient{id: client, seen: tick})
+    permit.value.clients.push(CanvasHostClient{id: client.copy(), seen: tick})
 }
 
-canvas_host_has_control: fn(text: String) -> Bool Never! {
+canvas_host_has_control: fn(text: String) -> Bool {
     loop byte in text.bytes() {
         b: Int{byte}
-        if b < 32 || b == 127 -> return true
+        if b < 32 || b == 127 { return true }
     }
     false
 }
@@ -498,7 +513,7 @@ canvas_host_graph: fn(state: Shared<CanvasHostState>, source_id: String?) -> HTT
         }
     }
     served: canvas_host_take_graph(state)
-    canvas_host_response(if served.ok -> 200 else -> 409, CANVAS_HOST_JSON, canvas_host_with_session(state, served.body))
+    canvas_host_response(if served.ok { 200 } else { 409 }, CANVAS_HOST_JSON, canvas_host_with_session(state, served.body))
 }
 
 CanvasHostGraph: struct {
@@ -548,12 +563,12 @@ canvas_host_with_session: fn(state: Shared<CanvasHostState>, body: String) -> St
 }
 
 // The machine-output envelope every Canvas answer travels in.
-canvas_machine_output: fn(action: String, ok: Bool, payload: String) -> String Never! {
+canvas_machine_output: fn(action: String, ok: Bool, payload: String) -> String {
     "{{\"schema\":\"jet.report/v1\",\"action\":{json_str(action)},\"ok\":{json_bool(ok)},\"reports\":[],\"canvas\":{payload.trim()}}}"
 }
 
-canvas_host_json_value: fn(text: String) -> String Never! {
-    if text == "" -> return "null"
+canvas_host_json_value: fn(text: String) -> String {
+    if text == "" { return "null" }
     json_str(text)
 }
 
@@ -566,9 +581,9 @@ canvas_host_session_json: fn(state: Shared<CanvasHostState>) -> String {
 
 canvas_host_session_json_of: fn(s: CanvasHostState) -> String {
     empty_view: "{{\"revision\":null,\"source_id\":null,\"payload\":null}}"
-    graph_view: if s.graph_view_revision == "" -> empty_view else -> "{{\"revision\":{json_str(s.graph_view_revision)},\"source_id\":{canvas_host_json_value(s.source_id)},\"payload\":{json_str(s.graph)}}}"
+    graph_view: if s.graph_view_revision == "" { empty_view.copy() } else { "{{\"revision\":{json_str(s.graph_view_revision)},\"source_id\":{canvas_host_json_value(s.source_id)},\"payload\":{json_str(s.graph)}}}" }
     listener: "{{\"canvas\":{{\"host\":{canvas_host_json_value(s.host)},\"port\":{s.port},\"transport\":\"canvas\",\"listener\":\"canvas\",\"shared\":false}}}}"
-    receipts: loop receipt in s.receipts -> "{{\"kind\":{canvas_host_json_value(receipt.kind)},\"status\":{canvas_host_json_value(receipt.status)},\"before\":{canvas_host_json_value(receipt.before)},\"after\":{canvas_host_json_value(receipt.after)},\"client\":{canvas_host_json_value(receipt.client)},\"output\":null,\"live\":null}}"
+    receipts: [loop receipt in s.receipts { "{{\"kind\":{canvas_host_json_value(receipt.kind)},\"status\":{canvas_host_json_value(receipt.status)},\"before\":{canvas_host_json_value(receipt.before)},\"after\":{canvas_host_json_value(receipt.after)},\"client\":{canvas_host_json_value(receipt.client)},\"output\":null,\"live\":null}}" }]
     "{{\"id\":{canvas_host_json_value(s.id)},\"protocol\":null,\"session_id\":null,\"source_id\":null,\"build_id\":null,\"revision\":null,\"world_id\":null,\"values\":[],\"entry\":{canvas_host_json_value(s.entry)},\"project_context\":{{\"source_id\":{canvas_host_json_value(s.source_id)}}},\"source_revision\":{canvas_host_json_value(s.source_revision)},\"accepted_revision\":{canvas_host_json_value(s.accepted_revision)},\"last_good_revision\":{canvas_host_json_value(s.accepted_revision)},\"last_good_program\":null,\"state\":{canvas_host_json_value(s.state)},\"diagnostic_code\":{canvas_host_json_value(s.diagnostic_code)},\"diagnostic\":{canvas_host_json_value(s.diagnostic)},\"diagnostic_revision\":{canvas_host_json_value(s.diagnostic_revision)},\"last_good_views\":{{\"graph\":{graph_view},\"debugger\":{empty_view},\"runtime\":{empty_view}}},\"clients\":{s.clients.len()},\"run\":{{\"output\":null,\"target\":null}},\"debugger\":{{\"state\":\"idle\",\"session_id\":null,\"source_id\":null,\"revision\":null,\"tier\":null}},\"tests\":{{\"state\":\"idle\"}},\"history\":{{\"count\":{s.receipts.len()},\"receipts\":[{receipts.join(",")}]}},\"listeners\":{listener},\"custom_servers\":{{\"owner\":\"application\",\"transport\":\"application\",\"reload\":\"source-transaction\",\"listener\":null}}}}"
 }
 
@@ -580,20 +595,20 @@ canvas_host_status_json: fn(state: Shared<CanvasHostState>) -> String {
 
 canvas_host_status_json_of: fn(s: CanvasHostState) -> String {
     clients: s.clients.len()
-    plural: if clients == 1 -> "" else -> "s"
+    plural: if clients == 1 { "" } else { "s" }
     failed: s.state == "error"
-    word: if failed -> "error" else -> "ready"
-    ^rest: if failed -> "{s.diagnostic_code} · {clients} client{plural}" else -> "localhost:{s.port} · {clients} client{plural}"
+    word: if failed { "error" } else { "ready" }
+    ^rest: if failed { "{s.diagnostic_code} · {clients} client{plural}" } else { "localhost:{s.port} · {clients} client{plural}" }
     if !failed && s.last_build_ms > 0 {
         tenths: (s.last_build_ms + 50) /% 100
         rest = "{rest} · built {tenths /% 10}.{tenths % 10}s"
     }
-    accepted: if s.version > 0 -> "{s.version}" else -> "null"
-    candidate: if failed -> "{s.version + 1}" else -> accepted
-    diagnostic_revision: if failed -> candidate else -> "null"
+    accepted: if s.version > 0 { "{s.version}" } else { "null" }
+    candidate: if failed { "{s.version + 1}" } else { accepted.copy() }
+    diagnostic_revision: if failed { candidate.copy() } else { "null" }
     "{{\"version\":{s.version},\"state\":{json_str(word)},\"message\":{json_str("{word} · {rest}")},\"file\":{json_str(s.entry)},\"code\":{json_str(s.diagnostic_code)},\"diagnostic\":{json_str(s.diagnostic)},\"clients\":{clients},\"last_build_ms\":{s.last_build_ms},\"candidate\":{candidate},\"diagnostic_revision\":{diagnostic_revision},\"accepted_revision\":{accepted},\"last_good_revision\":{accepted}}}"
 }
 
-canvas_host_response: fn(status: Int, content_type: String, body: String) -> HTTPResponse Never! {
+canvas_host_response: fn(status: Int, content_type: String, body: String) -> HTTPResponse {
     host_server.response(status, body).header("content-type", content_type)
 }

@@ -1,0 +1,43 @@
+# Census probe, shared cells and guards: the near misses in safe.jet are
+# accepted and run the same on O0, O1 and O2. A writing call whose argument
+# may lock the same cell (E0229), a returned lambda that holds a cell guard
+# (E0236), a guard mapped to a computed field (E0215), a guard split onto one
+# field twice (E0216), a `?.` write through a plain optional (E0178) and a
+# changeable `#Persist` shared handle (E0647) are refused.
+fixture: SharedCell.fixture
+env: NO_COLOR=1
+step safe: jet check safe.jet
+exit: 0
+step o0: jet run -O0 safe.jet
+exit: 0
+stdout: = "10\n1 2\n5\n4\n"
+step o1: jet run -O1 safe.jet
+exit: 0
+stdout: = "10\n1 2\n5\n4\n"
+step o2: jet run -O2 safe.jet
+exit: 0
+stdout: = "10\n1 2\n5\n4\n"
+step edit_argument_lock: jet check unsafe_edit_argument_lock.jet
+exit: 1
+stderr: ~ "Error: Jet.SharedEditArgumentMayLock" # the argument may lock `shared` again (E0229)
+stderr: ~ "unsafe_edit_argument_lock.jet:13:29" # at the argument
+step guard_returned: jet check unsafe_guard_escapes.jet
+exit: 1
+stderr: ~ "Error: Jet.LambdaCarriesGuard" # the returned lambda would keep the guard (E0236)
+stderr: ~ "unsafe_guard_escapes.jet:5:5" # at the lambda
+step guard_map: jet check unsafe_guard_map.jet
+exit: 1
+stderr: ~ "Error: Jet.InvalidGuardMap" # a computed field has no stored place (E0215)
+stderr: ~ "unsafe_guard_map.jet:10:18" # at the projection
+step guard_split: jet check unsafe_guard_split.jet
+exit: 1
+stderr: ~ "Error: Jet.InvalidGuardSplit" # two writers of one field (E0216)
+stderr: ~ "unsafe_guard_split.jet:11:14" # at the split
+step link_not_shared: jet check unsafe_link_not_shared.jet
+exit: 1
+stderr: ~ "Error: Jet.LinkPlaceNotShared" # `?.` writes only through a weak link (E0178)
+stderr: ~ "unsafe_link_not_shared.jet:9:9" # at the write
+step persist_handle: jet check unsafe_persist_handle.jet
+exit: 1
+stderr: ~ "Error: Jet.PersistSharedHandleChangeable" # a persisted handle cannot be reassigned (E0647)
+stderr: ~ "unsafe_persist_handle.jet:7:18" # at the binding

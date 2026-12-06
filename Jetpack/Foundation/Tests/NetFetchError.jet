@@ -75,8 +75,8 @@ foundation_fetch_test_redirect_error: fn(current: String, location: String, deta
 }
 
 #Test("HTTPS plain-response handshake classification policy") {
-    // The Rust https_default_build_has_tls_backend server proof is owed by
-    // transport, not replaced by this classification of its TLS failure detail.
+    // The live HTTPS server proof (a default build has a TLS backend) belongs
+    // to transport, not to this classification of its TLS failure detail.
     url: "https://localhost:443/data"
     error: foundation_fetch_http_error(url, "Connection Failed: TLS handshake: received corrupt message")
     foundation_fetch_test_fields(
@@ -94,9 +94,9 @@ foundation_fetch_test_redirect_error: fn(current: String, location: String, deta
     detail: "raw detail: café\nserver refused"
     url: "http://api.example.test/data"
     errors: [FoundationFetchError]{
-        FoundationFetchError.IO(detail),
+        FoundationFetchError.IO(detail.copy()),
         foundation_fetch_http_error(url, detail),
-        FoundationFetchError.Scheme(detail),
+        FoundationFetchError.Scheme(detail.copy()),
         foundation_fetch_http_error("https://api.example.test/data", detail),
     }
     loop error in errors {
@@ -169,31 +169,31 @@ foundation_fetch_test_redirect_error: fn(current: String, location: String, deta
 }
 
 #Test("redirect absolute and root relative preserve original URL spelling") {
-    assert_eq(foundation_fetch_resolve_redirect("no scheme", "https://other/../é?q=1#f") ?? panic("absolute"), "https://other/../é?q=1#f")
-    assert_eq(foundation_fetch_resolve_redirect("https://host/old", "http://other/new") ?? panic("absolute downgrade"), "http://other/new")
-    assert_eq(foundation_fetch_resolve_redirect("https://user:pass@[::1]:443/old", "/../é?q=1#f") ?? panic("root relative"), "https://user:pass@[::1]:443/../é?q=1#f")
-    assert_eq(foundation_fetch_resolve_redirect("http://host", "/") ?? panic("no current path"), "http://host/")
-    assert_eq(foundation_fetch_resolve_redirect("ftp://host/old", "/new") ?? panic("current scheme"), "ftp://host/new")
-    assert_eq(foundation_fetch_resolve_redirect("https://host?q=1#f", "/new") ?? panic("lexical authority"), "https://host?q=1#f/new")
-    assert_eq(foundation_fetch_resolve_redirect("https://host://extra/old", "/new") ?? panic("split once"), "https://host:/new")
-    assert_eq(foundation_fetch_resolve_redirect("https://host/old", "https://") ?? panic("absolute empty authority"), "https://")
+    assert_eq(foundation_fetch_resolve_redirect("no scheme", "https://other/../é?q=1#f") !! panic("absolute"), "https://other/../é?q=1#f")
+    assert_eq(foundation_fetch_resolve_redirect("https://host/old", "http://other/new") !! panic("absolute downgrade"), "http://other/new")
+    assert_eq(foundation_fetch_resolve_redirect("https://user:pass@[::1]:443/old", "/../é?q=1#f") !! panic("root relative"), "https://user:pass@[::1]:443/../é?q=1#f")
+    assert_eq(foundation_fetch_resolve_redirect("http://host", "/") !! panic("no current path"), "http://host/")
+    assert_eq(foundation_fetch_resolve_redirect("ftp://host/old", "/new") !! panic("current scheme"), "ftp://host/new")
+    assert_eq(foundation_fetch_resolve_redirect("https://host?q=1#f", "/new") !! panic("lexical authority"), "https://host?q=1#f/new")
+    assert_eq(foundation_fetch_resolve_redirect("https://host://extra/old", "/new") !! panic("split once"), "https://host:/new")
+    assert_eq(foundation_fetch_resolve_redirect("https://host/old", "https://") !! panic("absolute empty authority"), "https://")
 }
 
 #Test("scheme relative hostile controls retain Rust root relative semantics") {
     // These are exact resolver results, NOT permission to connect. Core URL.join
     // would change the authority and is deliberately not used by this policy.
-    assert_eq(foundation_fetch_resolve_redirect("https://public.test/old", "//127.0.0.1/private") ?? panic("double slash"), "https://public.test//127.0.0.1/private")
-    assert_eq(foundation_fetch_resolve_redirect("http://public.test/old", "///evil.test/x") ?? panic("triple slash"), "http://public.test///evil.test/x")
-    assert_eq(foundation_fetch_resolve_redirect("https://public.test/old", "/https://evil.test/x") ?? panic("embedded scheme"), "https://public.test/https://evil.test/x")
+    assert_eq(foundation_fetch_resolve_redirect("https://public.test/old", "//127.0.0.1/private") !! panic("double slash"), "https://public.test//127.0.0.1/private")
+    assert_eq(foundation_fetch_resolve_redirect("http://public.test/old", "///evil.test/x") !! panic("triple slash"), "http://public.test///evil.test/x")
+    assert_eq(foundation_fetch_resolve_redirect("https://public.test/old", "/https://evil.test/x") !! panic("embedded scheme"), "https://public.test/https://evil.test/x")
 }
 
 #Test("redirect missing scheme fails but empty authority is retained lexically") {
     foundation_fetch_test_redirect_error("host/path", "/new", "redirect URL has no authority")
     foundation_fetch_test_redirect_error("", "//host/new", "redirect URL has no authority")
     foundation_fetch_test_redirect_error("https:/host", "/new", "redirect URL has no authority")
-    assert_eq(foundation_fetch_resolve_redirect("https:///old", "/new") ?? panic("empty host"), "https:///new")
-    assert_eq(foundation_fetch_resolve_redirect("https://", "/new") ?? panic("empty rest"), "https:///new")
-    assert_eq(foundation_fetch_resolve_redirect("://host/old", "/new") ?? panic("empty scheme"), "://host/new")
+    assert_eq(foundation_fetch_resolve_redirect("https:///old", "/new") !! panic("empty host"), "https:///new")
+    assert_eq(foundation_fetch_resolve_redirect("https://", "/new") !! panic("empty rest"), "https:///new")
+    assert_eq(foundation_fetch_resolve_redirect("://host/old", "/new") !! panic("empty scheme"), "://host/new")
     loop location in
         ([String]{"", "relative", "../new", "?query", "#fragment", "ftp://host/new", "HTTPS://host/new", " https://host/new"}) {
         foundation_fetch_test_redirect_error("https://host/old", location, "redirect Location must be an absolute or root-relative URL")
@@ -201,8 +201,8 @@ foundation_fetch_test_redirect_error: fn(current: String, location: String, deta
 }
 
 #Test("unsupported_scheme_names_allowed_schemes error construction") {
-    // Rust unsupported_scheme_names_allowed_schemes exercises fetch; this slice
-    // ports its shared Scheme construction only. Fetch refusal is transport's row.
+    // Fetch refusing the scheme is transport's row; this covers the shared
+    // Scheme construction only.
     error: foundation_fetch_scheme_error("ftp://example.invalid/data")
     assert_eq(error.to_string(), "unsupported URL scheme `ftp`; expected `file://`, `http://`, or `https://`")
     assert_eq(error.diagnostic_code(), "E3414")
@@ -215,8 +215,8 @@ foundation_fetch_test_redirect_error: fn(current: String, location: String, deta
     // Claims may run inside an assembled scratch project, so the repository is
     // named by JETPACK_TEST_REPO_ROOT, never the working directory.
     root: net_fetch_error_test_sys.get("JETPACK_TEST_REPO_ROOT") ?? panic("JETPACK_TEST_REPO_ROOT must name the Jet repository whose committed fixtures the claims read")
-    cert: net_fetch_error_test_files.read(net_fetch_error_test_files.join(root, "Tests/Fixtures/TLS/localhost.cert.pem")) ?? panic("certificate fixture missing")
-    key: net_fetch_error_test_files.read(net_fetch_error_test_files.join(root, "Tests/Fixtures/TLS/localhost.key.pem")) ?? panic("key fixture missing")
+    cert: net_fetch_error_test_files.read(net_fetch_error_test_files.join(root, "Tests/Fixtures/TLS/localhost.cert.pem")) !! panic("certificate fixture missing")
+    key: net_fetch_error_test_files.read(net_fetch_error_test_files.join(root, "Tests/Fixtures/TLS/localhost.key.pem")) !! panic("key fixture missing")
     assert(cert.contains("BEGIN CERTIFICATE"))
     assert(cert.contains("DNS:localhost") || cert.contains("MIID"))
     assert(key.contains("BEGIN PRIVATE KEY"))

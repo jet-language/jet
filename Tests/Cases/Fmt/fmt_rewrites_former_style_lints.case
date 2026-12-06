@@ -1,0 +1,37 @@
+# Claim: a last-line `return value` and a positional `Bool` parameter are no
+# report: `jet check` on a library that ends bodies in `return value` and takes
+# a positional `Bool` lists no warning in text and no report in JSON, through
+# the library itself and through the entry that imports it.
+# Claim: the last-line `return value` is a `jet fmt --simplify` rewrite
+# instead: it writes the bare value and keeps every early return, reports
+# nothing, a second pass changes nothing, and the program prints the same
+# before and after. Plain `jet fmt` leaves the return as written.
+env: NO_COLOR=1
+write: lib.jet = "port: fn(host: String, secure: Bool) -> Int {\n    if secure { return 443 }\n    return host.count_bytes() + 80\n}\n\nlabel: fn(code: Int) -> String {\n    if code > 0 {\n        return \"positive\"\n    }\n    return \"other\"\n}\n"
+write: main.jet = "use lib: \"./lib\"\n\nrun: fn() {\n    print(lib.port(\"db\", true))\n    print(lib.port(\"db\", false))\n    print(lib.label(1))\n    print(lib.label(0))\n}\n"
+step: jet check --verbose lib.jet
+exit: 0
+stderr: !~ "Warning:" # neither style point is a report
+stderr: ~ "has no problems" # and the library checks clean
+step: jet check --json lib.jet
+exit: 0
+json: stdout doc $.reports #= 0 # no machine report either
+step: jet check main.jet
+exit: 0
+stderr: !~ "Warning:" # the importing entry lists none for its library
+step: jet run main.jet
+exit: 0
+stdout: = "443\n82\npositive\nother\n"
+step: jet fmt lib.jet
+exit: 0
+file: lib.jet ~ "    return host.count_bytes() + 80\n}" # plain fmt keeps the return as written
+step: jet fmt --simplify lib.jet
+exit: 0
+stdout: = "" # the rewrite reports nothing
+stderr: = ""
+file: lib.jet = "port: fn(host: String, secure: Bool) -> Int {\n    if secure { return 443 }\n    host.count_bytes() + 80\n}\n\nlabel: fn(code: Int) -> String {\n    if code > 0 { return \"positive\" }\n    \"other\"\n}\n" # bare last-line values; early returns stay
+step: jet fmt --simplify --check lib.jet
+exit: 0 # a second pass changes nothing
+step: jet run main.jet
+exit: 0
+stdout: = "443\n82\npositive\nother\n" # the program prints the same

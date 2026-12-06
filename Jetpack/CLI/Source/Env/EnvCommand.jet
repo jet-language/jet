@@ -24,7 +24,7 @@ EnvSubverb: enum {
     Info,
     FetchToolchain,
 
-    parse: fn(word: String) -> EnvSubverb? Never! {
+    parse: fn(word: String) -> EnvSubverb? {
         if word == {
             ENV_HOOK_VERB -> Val(EnvSubverb.Hook)
             ENV_EXPORT_VERB -> Val(EnvSubverb.Export)
@@ -37,27 +37,27 @@ EnvSubverb: enum {
     }
 }
 
-cli_cmd_env: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
+cli_cmd_env: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     ^cache: WorkspaceDeclarationCache.new()
     // One env command verifies each Hangar object once.
     store_arm_command_memo(verification)
     if parsed.positional.len() == 0 {
-        return cli_cmd_env_project(verification, cache, theme, parsed)
+        return cli_cmd_env_project(verification, ^cache, theme, parsed)
     }
     first: parsed.positional[0]
     if EnvSubverb.parse(first) != None {
-        return cli_cmd_env_project(verification, cache, theme, parsed)
+        return cli_cmd_env_project(verification, ^cache, theme, parsed)
     }
     // `jet env <name>` selects one `env.<name>` module.
     ^routed: parsed
-    routed.flags.environment = Val(first)
+    routed.flags.environment = Val(first.copy())
     routed.positional = [String]{}
-    cli_cmd_env_project(verification, cache, theme, routed)
+    cli_cmd_env_project(verification, ^cache, theme, routed)
 }
 
 // The largest unit with at most nine trimmed fractional digits (`1.5ms`,
 // `12µs`, `2.000001s`).
-cli_debug_duration: fn(duration: time.Duration) -> String Never! {
+cli_debug_duration: fn(duration: time.Duration) -> String {
     ns: duration.ns
     unit: if {
         ns >= 1000000000 -> {divisor: 1000000000, digits: 9, name: "s"}
@@ -67,28 +67,28 @@ cli_debug_duration: fn(duration: time.Duration) -> String Never! {
     }
     whole: ns /% unit.divisor
     fraction: ns %% unit.divisor
-    if fraction == 0 -> return "{whole}{unit.name}"
+    if fraction == 0 { return "{whole}{unit.name}" }
     ^text: "{fraction}"
-    loop text.len() < unit.digits -> text = "0{text}"
-    loop text.ends_with("0") -> text = text.removesuffix("0")
+    loop text.len() < unit.digits { text = "0{text}" }
+    loop text.ends_with("0") { text = text.removesuffix("0") }
     "{whole}.{text}{unit.name}"
 }
 
-cli_cmd_env_project: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
+cli_cmd_env_project: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     if parsed.positional.len() > 0 {
         if EnvSubverb.parse(parsed.positional[0]) == .Val(subverb) {
             return if subverb == {
                 .Hook -> cli_cmd_env_hook(theme, parsed)
-                .Export -> cli_cmd_env_export(verification, cache, theme, parsed)
-                .Test -> cli_cmd_env_test(verification, cache, theme, parsed)
-                .Sync -> cli_cmd_env_sync(cache, theme, parsed)
-                .Info -> cli_cmd_env_info(cache, theme, parsed)
+                .Export -> cli_cmd_env_export(verification, ^cache, theme, parsed)
+                .Test -> cli_cmd_env_test(verification, ^cache, theme, parsed)
+                .Sync -> cli_cmd_env_sync(^cache, theme, parsed)
+                .Info -> cli_cmd_env_info(^cache, theme, parsed)
                 .FetchToolchain -> cli_cmd_env_fetch_toolchain(verification, theme, parsed)
             }
         }
     }
     ready_started: time.start()
-    project_dir: cli_project_env_root(cache, cli_current_dir())
+    project_dir: cli_project_env_root(^cache, cli_current_dir())
     // U16: a project's own `env.*` always wins; the foreign-flake fallback
     // applies only when the project declares none, or `--flake` forces it.
     // An explicit `-p` request is never silently discarded by the passive
@@ -107,25 +107,25 @@ cli_cmd_env_project: fn(verification: StoreVerification, cache: ^WorkspaceDeclar
         return cli_enter_foreign_flake(verification, theme, project_dir, flake_path, parsed)
     }
     roots: pkg_resolve_roots()
-    if roots.dev_mode -> theme.detail(theme.gray("user-owned hangar: using {roots.root}"))
+    if roots.dev_mode { theme.detail(theme.gray("user-owned hangar: using {roots.root}")) }
     // JETPACK_TIMING=1 prints one line per entry phase. A 100 percent cache
     // hit has no work beyond reading the stamp and projecting the closure.
     timing: sys.get(ENV_JETPACK_TIMING) != None
     cli_env_timing_mark(timing, ready_started, "roots")
-    ^flags: parsed.flags
+    ^flags: parsed.flags.copy()
     // U16: `-p` needs no manifest at all; the "nothing to do" refusal
     // applies only when neither an env file nor ad-hoc packages exist.
     has_env_file: files.is_file(EnvFile.path_in(project_dir))
     ^plan: RunPlan.empty(project_dir, cli_builtin_table())
     if has_env_file || parsed.flags.packages.len() == 0 {
-        plan = cli_load_project_plan_with_selections(cache, theme, parsed.flags.preset, parsed.flags.environment) ?? return cli_exit_for(theme, err)
+        plan = cli_load_project_plan_with_selections(^cache, theme, parsed.flags.preset, parsed.flags.environment) !! return cli_exit_for(theme, err)
     }
     cli_env_timing_mark(timing, ready_started, "plan-loaded")
     // U16: ad-hoc `-p` packages become ordinary Jetpack refs in the same plan.
     loop name in parsed.flags.packages {
         plan.refs.push(RefSpec{source: RefSource.Jetpack, package: name.copy(), raw: "{name}{REF_PROVIDER_AT}{REF_SOURCE_JETPACK}"})
     }
-    cli_apply_locked_channels(theme, project_dir, plan.table, flags) ?? return cli_exit_for(theme, err)
+    cli_apply_locked_channels(theme, project_dir, ^plan.table, flags) !! return cli_exit_for(theme, err)
     // U19: `jet env` never runs a project function, but it realizes the
     // project's declared packages, so first entry gates on trust.
     if trust_gate_with_environment(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, flags.trust) == .Val(code) {
@@ -139,9 +139,9 @@ cli_cmd_env_project: fn(verification: StoreVerification, cache: ^WorkspaceDeclar
         .Err(_) -> None
     }
     reuse_verified_store: cli_receipt_secret_matches(previous_receipt, secret_identity)
-    cli_validate_declared_secrets_with_reuse(theme, project_dir, plan.secrets, plan.environment.active_environment, reuse_verified_store) ?? return cli_exit_for(theme, err)
+    cli_validate_declared_secrets_with_reuse(theme, project_dir, plan.secrets, plan.environment.active_environment, reuse_verified_store) !! return cli_exit_for(theme, err)
     cli_env_timing_mark(timing, ready_started, "secrets-validated")
-    fingerprints: cli_environment_entry_definition_fingerprint(project_dir, parsed.flags.preset, parsed.flags.environment, plan, secret_identity)
+    ^fingerprints: cli_environment_entry_definition_fingerprint(project_dir, parsed.flags.preset, parsed.flags.environment, plan, secret_identity)
     receipt_matches_plan: if previous_receipt == {
         .Val(receipt) -> cli_env_entry_matches_plan(receipt, plan)
         .None -> false
@@ -167,9 +167,8 @@ cli_cmd_env_project: fn(verification: StoreVerification, cache: ^WorkspaceDeclar
     // An exact environment receipt reuses its checked leases directly.
     // Otherwise the same authenticated Store boundary as every package
     // consumer replays the locked Nix admissions and forwards their leases.
-    ^locked_nix_replayed: false
-    if !warm_reused {
-        locked_nix_replayed = cli_replay_locked_nix(verification, theme, roots, project_dir, plan.refs, plan.table, flags.offline, flags.local_nix_catalog != None, warm) ?? {
+    locked_nix_replayed: if {
+        !warm_reused -> cli_replay_locked_nix(verification, theme, roots, project_dir, plan.refs, plan.table, flags.offline, flags.local_nix_catalog != None, ^warm) !! {
             theme.error_coded(
                 "E1350",
                 "locked Nix closure could not be replayed",
@@ -178,42 +177,55 @@ cli_cmd_env_project: fn(verification: StoreVerification, cache: ^WorkspaceDeclar
             )
             return EXIT_USER_ERROR
         }
+        else -> false
     }
     // Package catalog policy is needed only to realize a miss; consulting it
     // before a verified warm hit would make the hit depend on an unrelated
     // catalog.
     if !warm_reused && !locked_nix_replayed {
-        cli_configure_project_catalog(theme, roots, project_dir, plan, flags) ?? return cli_exit_for(theme, err)
+        cli_configure_project_catalog(theme, roots, project_dir, plan, ^flags) !! return cli_exit_for(theme, err)
     }
     cli_env_timing_mark(timing, ready_started, "catalog-configured")
-    composed: cli_compose_env_scoped_with_warm(verification, theme, roots, flags, plan, RealizeScope.Project, true, warm, !warm_reused) ?? return cli_exit_for(theme, err)
+    composed: cli_compose_env_scoped_with_warm(verification, theme, roots, flags, plan, RealizeScope.Project, true, warm, !warm_reused) !! return cli_exit_for(theme, err)
     ^env: composed.env.move()
+    #Defer { cli_release_env_leases(^env) }
     stats: composed.stats
+    // Cold realization and lock sealing update `.jet/lock`, which is part of
+    // the definition fingerprint; refresh before stamping the env-entry receipt
+    // so the next entry reuses the verified warm stamp immediately.
+    if !warm_reused {
+        fingerprints = cli_environment_entry_definition_fingerprint(project_dir, parsed.flags.preset, parsed.flags.environment, plan, secret_identity)
+    }
     hook: fingerprints.hook
-    if hook == .Val(hook_hash) -> env.vars[ENV_HOOK_ACTIVE_HASH_VAR] = hook_hash
+    if hook == .Val(hook_hash) { env.vars[ENV_HOOK_ACTIVE_HASH_VAR] = hook_hash.copy() }
     cli_env_timing_mark(timing, ready_started, "env-composed")
     if flags.prep {
+        cli_release_env_leases(^env)
         cli_auto_clean_after_success(verification, theme, roots)
-        cli_record_env_entry_receipt(theme, project_dir, roots, fingerprints.definition, secret_identity ?? "", stats) ?? theme.detail("couldn't record env entry: {err.message()}")
+        cli_record_env_entry_receipt(theme, project_dir, roots, fingerprints.definition, secret_identity ?? "", stats) !! theme.detail("couldn't record env entry: {err.message()}")
         return EXIT_OK
     }
     entry: cli_find_project_entry(project_dir)
-    cli_run_lifecycle_hooks(verification, cache, theme, parsed, roots, project_dir, entry, env, plan.environment.lifecycle.on_enter, "on_enter") ?? return cli_exit_for(theme, err)
+    cli_run_lifecycle_hooks(verification, ^cache, theme, parsed, roots, project_dir, entry, ^env, plan.environment.lifecycle.on_enter, "on_enter") !! {
+        env.release_leases()
+        return cli_exit_for(theme, err)
+    }
     cli_env_timing_mark(timing, ready_started, "lifecycle-hooks")
-    cli_announce_env_ready(theme, project_dir, roots, warm_reused, time.elapsed(ready_started), fingerprints.definition, secret_identity ?? "", stats) ?? theme.detail("couldn't record env entry: {err.message()}")
+    cli_announce_env_ready(theme, project_dir, roots, warm_reused, time.elapsed(ready_started), fingerprints.definition, secret_identity ?? "", stats) !! theme.detail("couldn't record env entry: {err.message()}")
     cli_env_timing_mark(timing, ready_started, "announced")
-    command: parsed.command ?? [String]{}
+    command: parsed.command.copy() ?? [String]{}
     code: if {
         command.len() > 0 && warm_reused -> env.exec_command(command)
         command.len() > 0 -> env.run_command(command)
         else -> env.enter(theme, ShellKind.detect())
     }
+    cli_release_env_leases(^env)
     if code == 0 {
         cli_auto_clean_after_success(verification, theme, roots)
         // A warm entry reused its exact receipt; its stats realized nothing,
         // so a rewrite would record an empty selection set.
         if !warm_reused {
-            cli_record_env_entry_receipt(theme, project_dir, roots, fingerprints.definition, secret_identity ?? "", stats) ?? theme.detail("couldn't refresh env entry: {err.message()}")
+            cli_record_env_entry_receipt(theme, project_dir, roots, fingerprints.definition, secret_identity ?? "", stats) !! theme.detail("couldn't refresh env entry: {err.message()}")
         }
     }
     code
@@ -221,22 +233,22 @@ cli_cmd_env_project: fn(verification: StoreVerification, cache: ^WorkspaceDeclar
 
 // JETPACK_TIMING=1 prints one line per entry phase.
 cli_env_timing_mark: fn(timing: Bool, started: time.Stopwatch, label: String) -[IO, Time]> {
-    if timing -> term.eprint("TIMING {label}: {cli_debug_duration(time.elapsed(started))}\n")
+    if timing { term.eprint("TIMING {label}: {cli_debug_duration(time.elapsed(started))}\n") }
 }
 
 // Whether the previous receipt was written under the same, non-empty secret
 // validation identity, so declared-secret validation can reuse the verified
 // store.
-cli_receipt_secret_matches: fn(receipt: EnvEntryReceipt?, identity: String?) -> Bool Never! {
-    found: receipt ?? return false
-    current: identity ?? return false
+cli_receipt_secret_matches: fn(receipt: EnvEntryReceipt?, identity: String?) -> Bool {
+    found: receipt.copy() ?? return false
+    current: identity.copy() ?? return false
     found.secret_identity != "" && found.secret_identity == current
 }
 
 // Replay every lock-pinned Nix admission through the Store authority and
 // fold the checked realizations into `warm`. False when the project lock
 // pins no Nix package; an error when it pins only part of the closure.
-cli_replay_locked_nix: fn(verification: StoreVerification, theme: Theme, roots: HangarRoots, project_dir: String, refs: [RefSpec], table: SourceTable, offline: Bool, local_nix_catalog: Bool, warm: ^[VerifiedRealization]?) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Bool CLIError! {
+cli_replay_locked_nix: fn(verification: StoreVerification, theme: Theme, roots: HangarRoots, project_dir: String, refs: [RefSpec], table: SourceTable, offline: Bool, local_nix_catalog: Bool, warm: ^[VerifiedRealization]?) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Bool CLIError! {
     if pkg_lock_load_strict(project_dir) == {
         .Val(_) -> {}
         .None -> return Ok(false)
@@ -248,7 +260,7 @@ cli_replay_locked_nix: fn(verification: StoreVerification, theme: Theme, roots: 
             nix_refs.push(spec.copy())
         }
     }
-    if nix_refs.len() == 0 -> return Ok(false)
+    if nix_refs.len() == 0 { return Ok(false) }
     ^locked: [RefSpec]{}
     ^missing_real_nix: false
     loop spec in nix_refs {
@@ -259,11 +271,11 @@ cli_replay_locked_nix: fn(verification: StoreVerification, theme: Theme, roots: 
                 return Err(CLIError.Other(error.message()))
             }
         }
-        if pinned -> locked.push(spec) else if pkg_lock_registry_realization(project_dir, "jetpackage", spec.raw) == None {
+        if pinned { locked.push(spec) } else if pkg_lock_registry_realization(project_dir, "jetpackage", spec.raw) == None {
             missing_real_nix = true
         }
     }
-    if locked.len() == 0 -> return Ok(false)
+    if locked.len() == 0 { return Ok(false) }
     if missing_real_nix {
         return Err(CLIError.Other("project lock has only a partial Nix closure; refusing catalog fallback"))
     }
@@ -271,38 +283,38 @@ cli_replay_locked_nix: fn(verification: StoreVerification, theme: Theme, roots: 
         fixtures: None,
         store_dir: roots.hangar_dir(),
         offline: offline,
-        project_dir: Val(project_dir),
+        project_dir: Val(project_dir.copy()),
         nix_index: None,
-        nix_roots: Val(roots),
+        nix_roots: Val(roots.copy()),
         allow_local_nix_catalog: local_nix_catalog,
     }
     ^checked: [VerifiedRealization]{}
     loop spec in locked {
-        realized: store_realize_verified(verification, roots, ctx, RealizeRequest.Package{spec: spec.copy(), table: table}) ?? {
+        realized: store_realize_verified(verification, roots, ctx, RealizeRequest.Package{spec: spec.copy(), table: table.copy()}) !! {
             return Err(CLIError.Other("could not verify locked Nix admission for `{spec.raw}`: {err.message()}"))
         }
         checked.push(realized)
     }
     // Replayed admissions replace the warm entries for the same reference;
     // the rest stay where they are.
-    if warm == None -> warm = Val([VerifiedRealization]{})
+    if warm == None { warm = Val([VerifiedRealization]{}) }
     if warm.in_place() == .Val(existing) {
         ^replaced: [String]{}
-        loop replacement in checked -> replaced.push(replacement.metadata().reference)
+        loop replacement in checked { replaced.push(replacement.metadata().reference) }
         ^index: 0
         loop index < existing.len() {
             if replaced.contains(existing[index].metadata().reference) {
                 ^_: existing.remove(index, .Slot)
             } else { index += 1 }
         }
-        loop replacement in checked.move() -> existing.push(replacement)
+        loop replacement in checked.move() { existing.push(replacement) }
     }
     theme.detail("verified fully locked Nix admissions")
     Ok(true)
 }
 
 // Whether a ref resolves through the Jetpack/nixpkgs package catalog.
-cli_ref_needs_package_catalog: fn(plan: RunPlan, spec: RefSpec) -> Bool Never! {
+cli_ref_needs_package_catalog: fn(plan: RunPlan, spec: RefSpec) -> Bool {
     if spec.source == {
         .Jetpack | .Nixpkgs -> true
         .Named(name) -> {
@@ -313,9 +325,9 @@ cli_ref_needs_package_catalog: fn(plan: RunPlan, spec: RefSpec) -> Bool Never! {
     }
 }
 
-cli_plan_needs_package_catalog: fn(plan: RunPlan) -> Bool Never! {
+cli_plan_needs_package_catalog: fn(plan: RunPlan) -> Bool {
     loop spec in plan.refs {
-        if cli_ref_needs_package_catalog(plan, spec) -> return true
+        if cli_ref_needs_package_catalog(plan, spec) { return true }
     }
     false
 }
@@ -323,32 +335,32 @@ cli_plan_needs_package_catalog: fn(plan: RunPlan) -> Bool Never! {
 // A complete project lock is its own package authority. Once every
 // catalog-backed ref has a portable Nix record, discovery would only add an
 // unrelated catalog precondition before Store can replay the project CAS.
-cli_plan_has_complete_locked_catalog: fn(plan: RunPlan) -[FS]> Bool Never! {
+cli_plan_has_complete_locked_catalog: fn(plan: RunPlan) -[FS]> Bool {
     ^found: false
     loop spec in plan.refs {
-        if !cli_ref_needs_package_catalog(plan, spec) -> next
+        if !cli_ref_needs_package_catalog(plan, spec) { skip }
         found = true
-        if pkg_lock_locked_nix_package(plan.project_root, spec.raw) == None -> return false
+        if pkg_lock_locked_nix_package(plan.project_root, spec.raw) == None { return false }
     }
     found
 }
 
 // `<root>/config/local-catalogs/<sha256(canonical project path)>`.
-cli_project_catalog_binding: fn(roots: HangarRoots, project_dir: String) -[FS, Env]> String Never! {
-    project: files.canonicalize(project_dir) ?? project_dir
+cli_project_catalog_binding: fn(roots: HangarRoots, project_dir: String) -[FS, Env]> String {
+    project: files.canonicalize(project_dir) !! project_dir.copy()
     files.join(files.join(roots.root, "config/local-catalogs"), crypto.sha256(project.bytes()).hex())
 }
 
 // The local catalog this project chose before, when it still exists.
-cli_remembered_project_catalog: fn(roots: HangarRoots, project_dir: String) -[FS, Env]> String? Never! {
-    recorded: files.read(cli_project_catalog_binding(roots, project_dir)) ?? return None
+cli_remembered_project_catalog: fn(roots: HangarRoots, project_dir: String) -[FS, Env]> String? {
+    recorded: files.read(cli_project_catalog_binding(roots, project_dir)) !! return None
     catalog: recorded.trim()
-    if !files.is_dir(catalog) -> return None
-    Val(catalog)
+    if !files.is_dir(catalog.copy()) { return None }
+    Val(catalog.copy())
 }
 
 // A catalog the project builds itself under `target-nixfeed/feed`.
-cli_detected_project_catalog: fn(project_dir: String) -[FS]> String? Never! {
+cli_detected_project_catalog: fn(project_dir: String) -[FS]> String? {
     catalog: files.join(project_dir, "target-nixfeed/feed")
     if files.is_dir(files.join(catalog, "index-v1")) || files.is_file(files.join(catalog, "recipes-v1.json")) {
         return Val(catalog)
@@ -358,14 +370,14 @@ cli_detected_project_catalog: fn(project_dir: String) -[FS]> String? Never! {
 
 cli_remember_project_catalog: fn(roots: HangarRoots, project_dir: String, catalog: String) -[FS, Env]> IOError! {
     binding: cli_project_catalog_binding(roots, project_dir)
-    files.create_dir_all(files.dirname(binding))
-    files.write(binding, "{catalog}\n")
+    files.create_dir_all(files.dirname(binding))!
+    files.write(binding, "{catalog}\n")!
 }
 
 // Choose the local unofficial package catalog before a realization that
 // needs one, when no official signed index is configured. The choice is
 // remembered per project; the prompt itself is the grant.
-cli_configure_project_catalog: fn(theme: Theme, roots: HangarRoots, project_dir: String, plan: RunPlan, flags: ^CLIFlags) -[IO, FS, Env, Net, Time, Time.Wait]> CLIError! {
+cli_configure_project_catalog: fn(theme: Theme, roots: HangarRoots, project_dir: String, plan: RunPlan, flags: ^CLIFlags) -[IO, FS, Env, Net, Time, Time.Wait, Context.Read, State]> CLIError! {
     if flags.local_nix_catalog != None || !cli_plan_needs_package_catalog(plan) || cli_plan_has_complete_locked_catalog(plan) {
         return
     }
@@ -388,17 +400,17 @@ cli_configure_project_catalog: fn(theme: Theme, roots: HangarRoots, project_dir:
         return
     }
     answer: theme.choose_local_catalog(detected, flags.assume_yes) ?? return Err(CLIError.Reported(EXIT_USAGE))
-    chosen: if files.is_abs(answer) -> answer else -> files.join(project_dir, answer)
-    catalog: files.canonicalize(chosen) ?? {
-        theme.error_coded("E1348", "the selected local package catalog is unavailable", "`{chosen}` could not be opened: {err}", "choose an existing catalog directory")
+    chosen: if files.is_abs(answer) { answer } else { files.join(project_dir, answer) }
+    catalog: files.canonicalize(chosen) !! {
+        theme.error_coded("E1348", "the selected local package catalog is unavailable", "`{chosen}` could not be opened: {err:Debug}", "choose an existing catalog directory")
         return Err(CLIError.Reported(EXIT_USAGE))
     }
-    NixIndexClient.from_local_catalog(catalog, flags.offline) ?? {
+    NixIndexClient.from_local_catalog(catalog, flags.offline) !! {
         ProviderError.NixIndex(err).report(theme)
         return Err(CLIError.Reported(EXIT_USAGE))
     }
-    cli_remember_project_catalog(roots, project_dir, catalog) ?? {
-        theme.error_coded("E1348", "the local package catalog choice could not be remembered", "{err}", "check the user Hangar permissions and retry")
+    cli_remember_project_catalog(roots, project_dir, catalog) !! {
+        theme.error_coded("E1348", "the local package catalog choice could not be remembered", "{err:Debug}", "check the user Hangar permissions and retry")
         return Err(CLIError.Reported(EXIT_USAGE))
     }
     theme.status("catalog saved for this project")
@@ -408,21 +420,22 @@ cli_configure_project_catalog: fn(theme: Theme, roots: HangarRoots, project_dir:
 // `jet env test [-- command]`: run lifecycle hooks and checks with a clean
 // child environment. Without a command the declared checks are the whole
 // operation.
-cli_cmd_env_test: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
-    project_dir: cli_project_env_root(cache, cli_current_dir())
+cli_cmd_env_test: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
+    project_dir: cli_project_env_root(^cache, cli_current_dir())
     roots: pkg_resolve_roots()
-    ^plan: cli_load_project_plan_with_selections(cache, theme, parsed.flags.preset, parsed.flags.environment) ?? return cli_exit_for(theme, err)
-    cli_apply_locked_channels(theme, project_dir, plan.table, parsed.flags) ?? return cli_exit_for(theme, err)
+    ^plan: cli_load_project_plan_with_selections(^cache, theme, parsed.flags.preset, parsed.flags.environment) !! return cli_exit_for(theme, err)
+    cli_apply_locked_channels(theme, project_dir, ^plan.table, parsed.flags) !! return cli_exit_for(theme, err)
     if trust_gate_with_environment(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) == .Val(code) {
         return code
     }
-    cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) ?? return cli_exit_for(theme, err)
-    ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) ?? return cli_exit_for(theme, err)
+    cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) !! return cli_exit_for(theme, err)
+    ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) !! return cli_exit_for(theme, err)
+    #Defer { cli_release_env_leases(^env) }
     entry: cli_find_project_entry(project_dir)
-    cli_run_lifecycle_hooks_clean(verification, cache, theme, parsed, roots, project_dir, entry, env, plan.environment.lifecycle.on_enter, "on_enter") ?? return cli_exit_for(theme, err)
-    cli_run_lifecycle_hooks_clean(verification, cache, theme, parsed, roots, project_dir, entry, env, plan.environment.lifecycle.checks, "check") ?? return cli_exit_for(theme, err)
+    cli_run_lifecycle_hooks_clean(verification, ^cache, theme, parsed, roots, project_dir, entry, ^env, plan.environment.lifecycle.on_enter, "on_enter") !! return cli_exit_for(theme, err)
+    cli_run_lifecycle_hooks_clean(verification, ^cache, theme, parsed, roots, project_dir, entry, ^env, plan.environment.lifecycle.checks, "check") !! return cli_exit_for(theme, err)
     if parsed.command == .Val(command) {
-        if command.len() > 0 -> return env.run_clean_command(command)
+        if command.len() > 0 { return env.run_clean_command(command) }
     }
     theme.ok("environment checks passed in a clean process")
     EXIT_OK
@@ -437,28 +450,28 @@ JETPACK_DEV_VERB: "__dev"
 // `run: fn`) runs as `jet dev <entry>` inside the project environment, after
 // the trust gate, the declared-secret check, the `on_enter` hooks and every
 // enabled dev service reporting healthy.
-cli_cmd_dev: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
+cli_cmd_dev: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     ^cache: WorkspaceDeclarationCache.new()
     roots: pkg_resolve_roots()
-    if roots.dev_mode -> theme.detail(theme.gray("user-owned hangar: using {roots.root}"))
-    project_dir: cli_project_env_root(cache, cli_current_dir())
+    if roots.dev_mode { theme.detail(theme.gray("user-owned hangar: using {roots.root}")) }
+    project_dir: cli_project_env_root(^cache, cli_current_dir())
     entry: cli_find_project_entry(project_dir)
     if !cli_has_dev_or_run_entry(entry) {
         theme.error_coded("E1254", "this project has no `jet dev` entry", "`jet dev` runs the entry file's top-level `dev: fn()` if it defines one, else `run: fn()`; `{entry}` defines neither", "add `dev: fn() {{ … }}` (a custom dev command) or `run: fn() {{ … }}` (the default) to the entry file.")
         return EXIT_USAGE
     }
-    ^plan: cli_load_project_plan_with_selections(cache, theme, parsed.flags.preset, parsed.flags.environment) ?? return cli_exit_for(theme, err)
-    cli_apply_locked_channels(theme, project_dir, plan.table, parsed.flags) ?? return cli_exit_for(theme, err)
+    ^plan: cli_load_project_plan_with_selections(^cache, theme, parsed.flags.preset, parsed.flags.environment) !! return cli_exit_for(theme, err)
+    cli_apply_locked_channels(theme, project_dir, ^plan.table, parsed.flags) !! return cli_exit_for(theme, err)
     if trust_gate_with_environment(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) == .Val(code) {
         return code
     }
-    cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) ?? return cli_exit_for(theme, err)
-    ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) ?? return cli_exit_for(theme, err)
-    cli_run_lifecycle_hooks(verification, cache, theme, parsed, roots, project_dir, entry, env, plan.environment.lifecycle.on_enter, "on_enter") ?? return cli_exit_for(theme, err)
+    cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) !! return cli_exit_for(theme, err)
+    ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) !! return cli_exit_for(theme, err)
+    #Defer { cli_release_env_leases(^env) }
+    cli_run_lifecycle_hooks(verification, ^cache, theme, parsed, roots, project_dir, entry, ^env, plan.environment.lifecycle.on_enter, "on_enter") !! return cli_exit_for(theme, err)
     if plan.dev_services.len() > 0 {
         order: cli_services_order_or_report(theme, plan.dev_services, None, SERVICES_ORDER_FIX_DECLARE) ?? return EXIT_USAGE
-        before_start: fn(svc: DevServicePlan) { cli_service_before_start(verification, cache, theme, parsed, roots, project_dir, entry, svc) }
-        _: services_up_ordered_with(ServiceHost.Platform, project_dir, env, plan.dev_services, order, cli_service_health_timeout(), before_start) ?? {
+        _: services_up_ordered_with(ServiceHost.Platform, project_dir, ^env, plan.dev_services, order, cli_service_health_timeout(), fn(^cache, svc: DevServicePlan) { cli_service_before_start(verification, ^cache, theme, parsed, roots, project_dir, entry, svc)! }) !! {
             cli_report_service_start_error(theme, "couldn't start dev services", err.message)
             return EXIT_USAGE
         }
@@ -466,9 +479,11 @@ cli_cmd_dev: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed
     theme.status("running {theme.bold(entry)}")
     ^command: [String]{envmodel_find_jet_binary(), "dev", entry}
     if parsed.command == .Val(words) {
-        loop word in words -> command.push(word.copy())
+        loop word in words { command.push(word.copy()) }
     }
-    env.run_command(command)
+    code: env.run_command(command)
+    env.release_leases()
+    code
 }
 
 // `jet env fetch-toolchain`: put this jet's C toolchain pack in the Hangar
@@ -478,27 +493,27 @@ cli_cmd_dev: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed
 // built once per pack) is content-sealed under the Hangar's objects, and
 // shared by every project. `--json` prints the pack root, the musl sysroot
 // and the versions; jet's native C link (ForeignLink.jet) reads both paths.
-cli_cmd_env_fetch_toolchain: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
+cli_cmd_env_fetch_toolchain: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Int {
     if parsed.positional.len() > 1 {
         theme.error_coded("E2102", "`jet env fetch-toolchain` takes no arguments", "unexpected `{parsed.positional[1]}`", "run `jet env fetch-toolchain` on its own")
         return EXIT_USAGE
     }
-    asset: provider_cc_pack_asset_for_host() ?? {
+    asset: provider_cc_pack_asset_for_host() !! {
         cli_cc_report_provider_error(ProviderError.Unsupported(err.message()))
         return EXIT_USER_ERROR
     }
-    tools: provider_cc_pack_ensure(verification, pkg_resolve_roots(), asset, provider_cc_pack_default_sources(), parsed.flags.offline) ?? {
+    tools: provider_cc_pack_ensure(verification, pkg_resolve_roots(), asset, provider_cc_pack_default_sources(), parsed.flags.offline) !! {
         cli_cc_report_provider_error(err)
         return EXIT_USER_ERROR
     }
     // The host's architecture with musl: x86_64-unknown-linux-gnu runs
     // x86_64-unknown-linux-musl programs.
     musl_target: "{tools.asset.host.partition("-").head}-unknown-linux-musl"
-    spec: RefSpec.classify("cc-toolchain@jetpack#target={musl_target}") ?? {
-        cli_cc_report_provider_error(ProviderError.Unsupported("the pack's musl target `{musl_target}` is not a toolchain reference: {err}"))
+    spec: RefSpec.classify("cc-toolchain@jetpack#target={musl_target}") !! {
+        cli_cc_report_provider_error(ProviderError.Unsupported("the pack's musl target `{musl_target}` is not a toolchain reference: {err:Debug}"))
         return EXIT_USER_ERROR
     }
-    musl: cli_cc_resolve_toolchain(verification, pkg_resolve_roots(), spec, None, parsed.flags.offline, cli_current_dir()) ?? {
+    musl: cli_cc_resolve_toolchain(verification, pkg_resolve_roots(), spec, None, parsed.flags.offline, cli_current_dir()) !! {
         cli_cc_report_provider_error(err)
         return EXIT_USER_ERROR
     }
@@ -513,19 +528,19 @@ cli_cmd_env_fetch_toolchain: fn(verification: StoreVerification, theme: Theme, p
 }
 
 // `jet env sync`: show and optionally apply the complete managed-file plan.
-cli_cmd_env_sync: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
-    project_dir: cli_project_env_root(cache, cli_current_dir())
-    ^plan: cli_load_project_plan_with_selections(cache, theme, parsed.flags.preset, parsed.flags.environment) ?? return cli_exit_for(theme, err)
-    cli_apply_locked_channels(theme, project_dir, plan.table, parsed.flags) ?? return cli_exit_for(theme, err)
-    file_plan: env_files_plan(project_dir, plan.environment.files) ?? {
+cli_cmd_env_sync: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
+    project_dir: cli_project_env_root(^cache, cli_current_dir())
+    ^plan: cli_load_project_plan_with_selections(^cache, theme, parsed.flags.preset, parsed.flags.environment) !! return cli_exit_for(theme, err)
+    cli_apply_locked_channels(theme, project_dir, ^plan.table, parsed.flags) !! return cli_exit_for(theme, err)
+    file_plan: env_files_plan(project_dir, plan.environment.files) !! {
         theme.error("couldn't plan managed environment files", err.message(), "resolve the reported path or ownership conflict, then run `jet env sync` again.")
         return EXIT_USAGE
     }
-    source_snapshot: if plan.environment.files.len() == 0 -> String?{None} else -> Val(file_plan.source_snapshot_hash())
+    source_snapshot: if plan.environment.files.len() == 0 { String?{None} } else { Val(file_plan.source_snapshot_hash()) }
     if trust_gate_with_environment_and_snapshot(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, source_snapshot, parsed.flags.trust) == .Val(code) {
         return code
     }
-    cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) ?? return cli_exit_for(theme, err)
+    cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) !! return cli_exit_for(theme, err)
     loop action in file_plan.actions {
         verb: if action.kind == {
             .Create -> "create"
@@ -533,15 +548,15 @@ cli_cmd_env_sync: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CL
             .Preserve -> "preserve"
             .Unchanged -> "unchanged"
         }
-        sensitive: if action.sensitive -> " sensitive" else -> ""
+        sensitive: if action.sensitive { " sensitive" } else { "" }
         theme.status("{verb} {action.destination} ({action.mode.as_str()}, sha256={action.digest}){sensitive}")
     }
     if !file_plan.has_changes() {
         theme.ok("managed environment files are up to date")
         return EXIT_OK
     }
-    if !theme.confirm_apply(parsed.flags.assume_yes) -> return EXIT_OK
-    report: file_plan.apply() ?? {
+    if !theme.confirm_apply(parsed.flags.assume_yes) { return EXIT_OK }
+    report: file_plan.apply() !! {
         theme.error("managed environment file sync failed", err.message(), "no partial file change was retained.")
         return EXIT_USAGE
     }
@@ -551,11 +566,11 @@ cli_cmd_env_sync: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CL
 
 // The foreign flake/devenv file in `dir`, if either exists. `flake.nix` wins
 // when both are present.
-cli_foreign_flake_path: fn(dir: String) -[FS]> String? Never! {
+cli_foreign_flake_path: fn(dir: String) -[FS]> String? {
     flake: files.join(dir, FOREIGN_FLAKE_FILE)
-    if files.is_file(flake) -> return Val(flake)
+    if files.is_file(flake) { return Val(flake) }
     devenv: files.join(dir, FOREIGN_DEVENV_FILE)
-    if files.is_file(devenv) -> return Val(devenv)
+    if files.is_file(devenv) { return Val(devenv) }
     None
 }
 
@@ -563,10 +578,10 @@ cli_foreign_flake_path: fn(dir: String) -[FS]> String? Never! {
 // through the typed `env: module.*` surface or the Phase-1 `pkg.*` directive
 // surface. A malformed typed surface still counts as declared, so this never
 // masks that error by falling through to a foreign flake.
-cli_project_declares_env: fn(dir: String) -[FS, Env, Exec, Time.Wait]> Bool Never! {
-    src: files.read(EnvFile.path_in(dir)) ?? return false
+cli_project_declares_env: fn(dir: String) -[FS, Env, Exec, Time.Wait]> Bool {
+    src: files.read(EnvFile.path_in(dir)) !! return false
     if envmodel_is_module_surface(src) {
-        plan: envmodel_evaluate_env(src, dir) ?? return true
+        plan: envmodel_evaluate_env(src, dir) !! return true
         lifecycle: plan.lifecycle
         return plan.environment_names.len() > 0 || lifecycle.dotenv.len() > 0 || lifecycle.unset.len() > 0 || lifecycle.on_enter.len() > 0 || lifecycle.checks.len() > 0 || lifecycle.git_hooks_path != None || lifecycle.formatter != None || lifecycle.reload_explicit || plan.presets.len() > 0 || plan.languages.len() > 0 || plan.files.len() > 0 || plan.dev_services.len() > 0 || plan.package_refs.len() > 0 || plan.prompt != None || plan.secrets.len() > 0
     }
@@ -578,13 +593,13 @@ cli_project_declares_env: fn(dir: String) -[FS, Env, Exec, Time.Wait]> Bool Neve
 // native evaluator as `bridge flake`. Package lists become ordinary Jetpack
 // refs and fields with no `env.*` meaning are reported as L0204 losses.
 // Jetpack never delegates this product path to an installed `nix` binary.
-cli_enter_foreign_flake: fn(verification: StoreVerification, theme: Theme, project_dir: String, flake_path: String, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
+cli_enter_foreign_flake: fn(verification: StoreVerification, theme: Theme, project_dir: String, flake_path: String, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     if trust_gate_flake(theme, trust_store_path(), project_dir, flake_path, parsed.flags.trust) == .Val(code) {
         return code
     }
     parent: files.dirname(flake_path)
-    flake_dir: if parent == "" -> project_dir else -> parent
-    facts: provider_read_devshell_facts(flake_dir, None) ?? {
+    flake_dir: if parent == "" { project_dir.copy() } else { parent }
+    facts: provider_read_devshell_facts(flake_dir, None) !! {
         err.report(theme)
         return EXIT_USER_ERROR
     }
@@ -601,12 +616,15 @@ cli_enter_foreign_flake: fn(verification: StoreVerification, theme: Theme, proje
         plan.refs.push(RefSpec{source: RefSource.Jetpack, package: package.copy(), raw: "{package}@{REF_SOURCE_JETPACK}"})
     }
     theme.status("entering native projection of foreign shell: {theme.bold(flake_path)}")
-    ^env: cli_compose_env(verification, theme, pkg_resolve_roots(), parsed.flags, plan) ?? return cli_exit_for(theme, err)
-    command: parsed.command ?? [String]{}
-    if {
+    ^env: cli_compose_env(verification, theme, pkg_resolve_roots(), parsed.flags, plan) !! return cli_exit_for(theme, err)
+    #Defer { cli_release_env_leases(^env) }
+    command: parsed.command.copy() ?? [String]{}
+    code: if {
         command.len() > 0 && parsed.flags.pure -> env.run_clean_command(command)
         command.len() > 0 -> env.run_command(command)
         parsed.flags.pure -> env.enter_clean(theme, ShellKind.detect())
         else -> env.enter(theme, ShellKind.detect())
     }
+    env.release_leases()
+    code
 }

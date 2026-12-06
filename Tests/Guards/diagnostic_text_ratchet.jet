@@ -1,0 +1,167 @@
+// The diagnostic text ratchet: three counts over the typed rows of
+// Compiler/Prelude/Diagnostics.jet, printed on every run, that may only fall:
+// - active rows that no Tests/UI or Tests/UILint snapshot shows (the
+//   diagnostic census's `ui` carriage, Tests/Guards/diagnostic_census.jet);
+// - rows whose Why is empty or the generic placeholder ("The registered …
+//   rule applies here");
+// - rows with a decision ID (`D-…`, or a short `S8`/`U4` citation as
+//   Tests/Guards/decisions.jet reads them) in a user-facing column: the
+//   meaning, What, Why, Fix or next fix.
+// A count above its ceiling fails, naming the rows; a count below it fails
+// until its TEXT_RATCHET_* ceiling is lowered to it, so the ratchet keeps
+// every fall. Each count reaches 0.
+
+TEXT_RATCHET_NO_UI: 164
+
+TEXT_RATCHET_GENERIC_WHY: 0
+
+TEXT_RATCHET_DECISION_ID: 0
+
+// One typed row's user-facing texts as written: its meaning, What, Why, Fix
+// and next fix, each the source text of its literal.
+TextRatchetRow: struct {
+    name: String,
+    code: String,
+    why: String,
+    texts: [String],
+}
+
+// The text column a row line opens: a `what`/`why`/`fix` body or a
+// one-line `meaning`/`fix_next` constant; "" for any other line.
+text_ratchet_column: fn(line: String) -> String {
+    loop column in [String]{"what", "why", "fix"} {
+        if line.starts_with("        {column}: fn(") { return column }
+    }
+    loop column in [String]{"meaning", "fix_next"} {
+        if line.starts_with("        {column}: ") { return column }
+    }
+    ""
+}
+
+// The rows of registry source `text`, read as dc_registered_rows reads the
+// names and codes: each text column's literal is its body's one line (a
+// one-line body `{ "…" }` keeps the whole line) or its constant's line.
+text_ratchet_rows: fn(text: String) -> [TextRatchetRow] {
+    ^rows: [TextRatchetRow]{}
+    ^name: ""
+    ^code: ""
+    ^why: ""
+    ^texts: [String]{}
+    ^open: false
+    ^column: ""
+    ^body: [String]{}
+    loop line in text.split("\n") {
+        if column != "" {
+            if line == "        }}" {
+                joined: body.join("\n")
+                // copy: the Why outlives the joined body, which the row keeps.
+                if column == "why" { why = joined.trim().copy() }
+                texts.push(joined)
+                column = ""
+                body = [String]{}
+            } else {
+                // copy: the body keeps the line past this split.
+                body.push(line.copy())
+            }
+            skip
+        }
+        if !line.starts_with(" ") && line.ends_with(": struct {{") {
+            name = "Jet.{dc_slice(line, 0, line.count_bytes() - 10)}"
+        } else if line == "    impl Diagnostic {{" {
+            code = ""
+            why = ""
+            texts = [String]{}
+            open = true
+        } else if open && line.starts_with("        code: \"") && line.ends_with("\",") {
+            code = dc_slice(line, 15, line.count_bytes() - 2)
+        } else if open && text_ratchet_column(line) != "" {
+            opened: text_ratchet_column(line)
+            if line.ends_with("{{") && (opened == "what" || opened == "why" || opened == "fix") {
+                column = opened
+            } else {
+                // copy: the row keeps the line, and a Why's line twice, past
+                // this split.
+                if opened == "why" { why = line.copy() }
+                texts.push(line.copy())
+            }
+        } else if line == "    }}" && open {
+            assert(code != "", "diagnostic impl without a code before line `{line}`")
+            // copy: the name outlives this row; the next row's code and Why
+            // replace these.
+            rows.push(TextRatchetRow{name: name.copy(), code: code.copy(), why: why.copy(), texts: replace(^texts, [String]{})})
+            open = false
+        }
+    }
+    assert(rows.len() > 100, "the typed diagnostic rows must be readable")
+    rows
+}
+
+// Whether `why`, a Why's source text, is empty or the generic placeholder.
+text_ratchet_generic_why: fn(why: String) -> Bool {
+    if why == "" || why.ends_with("{{ \"\" }}") || why == "\"\"" { return true }
+    at: why.find("The registered ") ?? return false
+    dc_slice(why, at, why.count_bytes()).contains(" rule applies here")
+}
+
+// Whether any of `texts` cites a decision ID.
+text_ratchet_decision: fn(texts: [String]) -> Bool {
+    texts.any(fn(text) { decision_id_in_line(text) || short_decision_id_in_line(text) })
+}
+
+// The ratchet's problems for one count: `found` lists the rows the count
+// holds, `ceiling` is its TEXT_RATCHET_* constant.
+text_ratchet_check: fn(label: String, constant: String, found: [String], ceiling: Int, problems: ^[String]) {
+    print("diagnostic text ratchet: {found.len()} {label} (ceiling {ceiling})")
+    if found.len() > ceiling {
+        problems.push("{found.len()} {label}, above the ceiling {ceiling}; it may only fall:\n  {found.join("\n  ")}")
+    }
+    if found.len() < ceiling {
+        problems.push("{found.len()} {label}, below the ceiling {ceiling}: lower {constant} to {found.len()}")
+    }
+}
+
+#Test("diagnostic text ratchet reads each row's user-facing texts and counts generic Whys and decision IDs") {
+    good: "Good: struct {{\n    impl Diagnostic {{\n        code: \"E9001\",\n        meaning: \"A plain meaning\",\n\n        what: fn(self) -> String {{ \"Short\" }}\n\n        why: fn(self) -> String {{\n            \"A real reason\"\n        }}\n\n        fix: fn(self) -> String {{ \"Do it\" }}\n    }}\n}}\n\n"
+    bad: "Bad: struct {{\n    impl Diagnostic {{\n        code: \"E9002\",\n        meaning: \"A meaning\",\n        fix_next: \"see (S8)\",\n\n        what: fn(self) -> String {{ \"Short\" }}\n\n        why: fn(self) -> String {{\n            \"The registered sema rule applies here\"\n        }}\n\n        fix: fn(self) -> String {{ \"Do it\" }}\n    }}\n}}\n\n"
+    quiet: "Quiet: struct {{\n    impl Diagnostic {{\n        code: \"E9003\",\n        safety_reason: \"cites (S8) outside the user columns\",\n        meaning: \"A meaning\",\n\n        what: fn(self) -> String {{ \"Short\" }}\n\n        why: fn(self) -> String {{ \"\" }}\n\n        fix: fn(self) -> String {{ \"Do it\" }}\n    }}\n}}\n\n"
+    ^source: ""
+    loop _ in 0..<40 { source = "{source}{good}{bad}{quiet}" }
+    rows: text_ratchet_rows(source)
+    assert_eq(rows.len(), 120)
+    assert_eq(rows[0].name, "Jet.Good")
+    assert_eq(rows[0].code, "E9001")
+    assert_eq(rows[0].texts.len(), 4)
+    assert(!text_ratchet_generic_why(rows[0].why) && !text_ratchet_decision(rows[0].texts))
+    assert_eq(rows[1].code, "E9002")
+    assert(text_ratchet_generic_why(rows[1].why))
+    assert(text_ratchet_decision(rows[1].texts))
+    assert_eq(rows[2].code, "E9003")
+    assert(text_ratchet_generic_why(rows[2].why))
+    assert(!text_ratchet_decision(rows[2].texts))
+    assert(text_ratchet_generic_why("        why: fn(self) -> String {{ \"\" }}"))
+    ^problems: [String]{}
+    text_ratchet_check("rows", "TEXT_RATCHET_TEST", [String]{"E9002"}, 0, ^problems)
+    text_ratchet_check("rows", "TEXT_RATCHET_TEST", [String]{}, 1, ^problems)
+    assert_eq(problems.len(), 2)
+    assert(problems[1].ends_with("lower TEXT_RATCHET_TEST to 0"), problems[1])
+}
+
+#Test("diagnostic text ratchet: rows without a ui snapshot, generic Whys and decision IDs in user-facing columns only fall") {
+    guards_enter_root()
+    census: census_rows(dc_registered_rows(), census_emitted(), census_carriers())
+    ^no_ui: [String]{}
+    loop row in census {
+        if row.status == "active" && row.carriage != "ui" { no_ui.push("{row.code} {row.name}") }
+    }
+    ^generic: [String]{}
+    ^decision: [String]{}
+    loop row in text_ratchet_rows(dc_read("Compiler/Prelude/Diagnostics.jet")) {
+        if text_ratchet_generic_why(row.why) { generic.push("{row.code} {row.name}") }
+        if text_ratchet_decision(row.texts) { decision.push("{row.code} {row.name}") }
+    }
+    ^problems: [String]{}
+    text_ratchet_check("active rows without a ui snapshot", "TEXT_RATCHET_NO_UI", no_ui, TEXT_RATCHET_NO_UI, ^problems)
+    text_ratchet_check("rows with a generic Why", "TEXT_RATCHET_GENERIC_WHY", generic, TEXT_RATCHET_GENERIC_WHY, ^problems)
+    text_ratchet_check("rows with a decision ID in a user-facing column", "TEXT_RATCHET_DECISION_ID", decision, TEXT_RATCHET_DECISION_ID, ^problems)
+    assert(problems.len() == 0, problems.join("\n"))
+}

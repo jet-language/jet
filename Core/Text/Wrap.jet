@@ -15,72 +15,106 @@ use unicode: core.text
 //
 // Python `textwrap` plus display-column-safe width, indentation, and escaping.
 // Width is measured in terminal display columns using `core.text`.
-wrap: fn(text: String, width: Int) -> [String] Never! {
+
+/// The words of `text` filled into lines of at most `width` columns.
+///
+/// ```jet
+/// wrap("the quick brown fox", 10) == [String]{"the quick", "brown fox"} // => true
+/// ```
+wrap: fn(text: String, width: Int) -> [String] {
     spec: wrapper(width)
     wrap_with(text, spec)
 }
 
-fill: fn(text: String, width: Int) -> String Never! {
+/// `wrap`'s lines joined with `\n`.
+///
+/// ```jet
+/// fill("the quick brown fox", 10) == "the quick\nbrown fox" // => true
+/// ```
+fill: fn(text: String, width: Int) -> String {
     lines: wrap(text, width)
     ^s: ""
     ^i: 0
     loop i < lines.len() {
-        if i == 0 -> s = lines[0] else -> s = "{s}\n{lines[i]}"
+        if i == 0 { s = lines[0].copy() } else { s = "{s}\n{lines[i]}" }
         i += 1
     }
     s
 }
 
-shorten: fn(text: String, width: Int, placeholder: String) -> String Never! {
-    if width <= 0 -> return ""
-    if unicode.display_width(text) <= width -> return text.copy()
+/// `text` when it fits `width` columns, else its leading whole words and
+/// `placeholder` within `width`.
+///
+/// ```jet
+/// shorten("Hello world, how are you", 12, "...") // => Hello...
+/// shorten("short", 12, "...") // => short
+/// ```
+shorten: fn(text: String, width: Int, placeholder: String) -> String {
+    if width <= 0 { return "" }
+    if unicode.display_width(text) <= width { return text.copy() }
     shorten_text(text, width, placeholder, false)
 }
 
-indent: fn(text: String, prefix: String) -> String Never! {
+/// Each line of `text` prefixed with `prefix`.
+///
+/// ```jet
+/// indent("a\nb", "> ") == "> a\n> b" // => true
+/// ```
+indent: fn(text: String, prefix: String) -> String {
     lines: split_lines(text)
     ^s: ""
     ^i: 0
     loop i < lines.len() {
         piece: "{prefix}{lines[i]}"
-        if i == 0 -> s = piece else -> s = "{s}\n{piece}"
+        if i == 0 { s = piece } else { s = "{s}\n{piece}" }
         i += 1
     }
     s
 }
 
-dedent: fn(text: String) -> String Never! {
+/// `text` without the leading spaces and tabs every non-blank line shares.
+///
+/// ```jet
+/// dedent("  a\n    b") == "a\n  b" // => true
+/// ```
+dedent: fn(text: String) -> String {
     lines: split_lines(text)
     ^margin: -1
     loop line in lines {
-        if is_blank(line) -> next
+        if is_blank(line) { skip }
         m: leading_spaces(line)
-        if margin < 0 || m < margin -> margin = m
+        if margin < 0 || m < margin { margin = m }
     }
-    if margin <= 0 -> return text.copy()
+    if margin <= 0 { return text.copy() }
     ^s: ""
     ^i: 0
     loop i < lines.len() {
-        ^line: lines[i]
+        ^line: lines[i].copy()
         if !is_blank(line) && line.bytes().len() >= margin {
             line = slice_b(line.bytes(), margin, line.bytes().len())
         }
-        if i == 0 -> s = line else -> s = "{s}\n{line}"
+        if i == 0 { s = line } else { s = "{s}\n{line}" }
         i += 1
     }
     s
 }
 
-expand_tabs: fn(text: String, tabsize: Int) -> String Never! {
+/// Tabs replaced by spaces up to the next multiple of `tabsize` display
+/// columns (8 when `tabsize` is not positive); a line break resets the column.
+///
+/// ```jet
+/// expand_tabs("a\tb", 4) == "a   b" // => true
+/// ```
+expand_tabs: fn(text: String, tabsize: Int) -> String {
     ^size: tabsize
-    if size <= 0 -> size = 8
+    if size <= 0 { size = 8 }
     ^out: ""
     ^col: 0
     cr: "\r"
     crlf: "{cr}\n"
     loop cluster in unicode.graphemes(text) {
         if cluster == "\t" {
-            ^n: size - (col % size)
+            n: size - (col % size)
             ^i: 0
             loop i < n {
                 out = "{out} "
@@ -89,7 +123,7 @@ expand_tabs: fn(text: String, tabsize: Int) -> String Never! {
             col += n
         } else {
             out = "{out}{cluster}"
-            if cluster == "\n" || cluster == cr || cluster == crlf -> col = 0 else {
+            if cluster == "\n" || cluster == cr || cluster == crlf { col = 0 } else {
                 col += unicode.display_width(cluster)
             }
         }
@@ -97,10 +131,16 @@ expand_tabs: fn(text: String, tabsize: Int) -> String Never! {
     out
 }
 
-html_escape: fn(text: String, quote: Bool) -> String Never! {
+/// `&`, `<` and `>` as entities, and the quotes too when `quote` is true.
+///
+/// ```jet
+/// html_escape("<a href='x'>", true) // => &lt;a href=&#x27;x&#x27;&gt;
+/// html_escape("a & 'b'", false) // => a &amp; 'b'
+/// ```
+html_escape: fn(text: String, quote: Bool) -> String {
     ^out: ""
     loop scalar in unicode.scalars(text) {
-        if scalar == "&" -> out = "{out}&amp;" else if scalar == "<" -> out = "{out}&lt;" else if scalar == ">" {
+        if scalar == "&" { out = "{out}&amp;" } else if scalar == "<" { out = "{out}&lt;" } else if scalar == ">" {
             out = "{out}&gt;"
         } else if quote && scalar == "\"" { out = "{out}&quot;" } else if quote && scalar == "'" {
             out = "{out}&#x27;"
@@ -109,7 +149,12 @@ html_escape: fn(text: String, quote: Bool) -> String Never! {
     out
 }
 
-html_unescape: fn(text: String) -> String Never! {
+/// The entities `html_escape` writes (and `&apos;`) decoded.
+///
+/// ```jet
+/// html_unescape("&lt;p&gt; &amp; &apos;") // => <p> & '
+/// ```
+html_unescape: fn(text: String) -> String {
     ^s: replace_all(text, "&amp;", "&")
     s = replace_all(s, "&lt;", "<")
     s = replace_all(s, "&gt;", ">")
@@ -119,7 +164,7 @@ html_unescape: fn(text: String) -> String Never! {
     s
 }
 
-split_ws: fn(text: String) -> [String] Never! {
+priv split_ws: fn(text: String) -> [String] {
     ^out: [String]{}
     ^current: ""
     loop scalar in unicode.scalars(text) {
@@ -130,17 +175,17 @@ split_ws: fn(text: String) -> [String] Never! {
             }
         } else { current = "{current}{scalar}" }
     }
-    if current.bytes().len() > 0 -> out.push(current)
+    if current.bytes().len() > 0 { out.push(current) }
     out
 }
 
-split_ws_preserving: fn(text: String) -> [String] Never! {
+priv split_ws_preserving: fn(text: String) -> [String] {
     ^out: [String]{}
     ^current: ""
     ^current_whitespace: false
     ^has_current: false
     loop scalar in unicode.scalars(text) {
-        ^whitespace: unicode.is_whitespace(scalar)
+        whitespace: unicode.is_whitespace(scalar)
         if has_current && whitespace != current_whitespace {
             out.push(current)
             current = ""
@@ -150,11 +195,11 @@ split_ws_preserving: fn(text: String) -> [String] Never! {
         current_whitespace = whitespace
         has_current = true
     }
-    if has_current -> out.push(current)
+    if has_current { out.push(current) }
     out
 }
 
-split_lines: fn(text: String) -> [String] {
+priv split_lines: fn(text: String) -> [String] {
     raw: text.bytes()
     ^out: [String]{}
     ^start: 0
@@ -162,7 +207,7 @@ split_lines: fn(text: String) -> [String] {
     loop i < raw.len() {
         if raw[i] == (U8{10}) {
             ^end: i
-            if end > start && raw[end - 1] == (U8{13}) -> end -= 1
+            if end > start && raw[end - 1] == (U8{13}) { end -= 1 }
             out.push(slice_b(raw, start, end))
             start = i + 1
         }
@@ -172,56 +217,56 @@ split_lines: fn(text: String) -> [String] {
     out
 }
 
-is_blank: fn(text: String) -> Bool {
+priv is_blank: fn(text: String) -> Bool {
     loop b in text.bytes() {
         n: b
-        if n != 32 && n != 9 -> return false
+        if n != 32 && n != 9 { return false }
     }
     true
 }
 
-leading_spaces: fn(text: String) -> Int {
+priv leading_spaces: fn(text: String) -> Int {
     ^n: 0
     loop b in text.bytes() {
-        if b == (U8{32}) || b == (U8{9}) -> n += 1 else -> return n
+        if b == (U8{32}) || b == (U8{9}) { n += 1 } else { return n }
     }
     n
 }
 
-slice_b: fn(raw: [U8], start: Int, end: Int) -> String {
+priv slice_b: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i >= end || i < 0 || i >= raw.len() -> return String.from_bytes(out) ?? ""
+        if i >= end || i < 0 || i >= raw.len() { return String.from_bytes(out) !! panic("core.text.wrap.slice_b: Core-built text is not UTF-8: {err:Debug}") }
         out.push(raw[i])
         i += 1
     }
 }
 
-replace_all: fn(text: String, old: String, new: String) -> String {
-    if old.bytes().len() == 0 -> return text.copy()
+priv replace_all: fn(text: String, old: String, new: String) -> String {
+    if old.bytes().len() == 0 { return text.copy() }
     ^out: ""
     ^i: 0
     loop {
         rest: slice_b(text.bytes(), i, text.bytes().len())
         j: find_at(rest, old)
-        if j < 0 -> return "{out}{rest}"
+        if j < 0 { return "{out}{rest}" }
         out = "{out}{slice_b(rest.bytes(), 0, j)}{new}"
         i = i + j + old.bytes().len()
     }
 }
 
-find_at: fn(text: String, needle: String) -> Int {
+priv find_at: fn(text: String, needle: String) -> Int {
     raw: text.bytes()
     nd: needle.bytes()
-    if nd.len() == 0 -> return 0
-    if nd.len() > raw.len() -> return -1
+    if nd.len() == 0 { return 0 }
+    if nd.len() > raw.len() { return -1 }
     loop i in 0..<(raw.len() - nd.len() + 1) {
         ^ok: true
         loop j in 0..<nd.len() {
-            if raw[i + j] != nd[j] -> ok = false
+            if raw[i + j] != nd[j] { ok = false }
         }
-        if ok -> return i
+        if ok { return i }
     }
     -1
 }
@@ -239,7 +284,14 @@ Wrapper: struct {
     tabsize: Int,
 }
 
-wrapper: fn(width: Int) -> Wrapper Never! {
+/// The `textwrap` defaults at `width`: whitespace dropped, long words and
+/// hyphens broken, no line limit, tabs of 8 and placeholder ` [...]`.
+///
+/// ```jet
+/// wrapper(20).width // => 20
+/// wrapper(20).max_lines // => 0
+/// ```
+wrapper: fn(width: Int) -> Wrapper {
     {
         width: width,
         initial_indent: "",
@@ -254,36 +306,44 @@ wrapper: fn(width: Int) -> Wrapper Never! {
     }
 }
 
-wrap_with: fn(text: String, spec: Wrapper) -> [String] Never! {
-    if spec.width <= 0 -> return [String]{text}
+/// `text` wrapped by every setting of `spec`; past `max_lines`, the last kept
+/// line ends with the placeholder.
+///
+/// ```jet
+/// ^spec: wrapper(10)
+/// spec.max_lines = 1
+/// wrap_with("the quick brown fox", spec) == [String]{"the [...]"} // => true
+/// ```
+wrap_with: fn(text: String, spec: Wrapper) -> [String] {
+    if spec.width <= 0 { return [String]{text} }
     ^body: text
-    if spec.expand_tabs -> body = expand_tabs(body, spec.tabsize)
+    if spec.expand_tabs { body = expand_tabs(body, spec.tabsize) }
     ^words: split_ws(body)
-    if !spec.drop_whitespace -> words = split_ws_preserving(body)
+    if !spec.drop_whitespace { words = split_ws_preserving(body) }
     ^out: [String]{}
-    ^line_indent: spec.initial_indent
+    ^line_indent: spec.initial_indent.copy()
     ^indent_width: unicode.display_width(line_indent)
     ^line: line_indent.copy()
     ^line_has_text: false
     loop piece in words {
-        if spec.drop_whitespace && is_blank(piece) -> next
+        if spec.drop_whitespace && is_blank(piece) { skip }
         if line_has_text {
             ^separator: " "
-            if !spec.drop_whitespace -> separator = ""
+            if !spec.drop_whitespace { separator = "" }
             trial: "{line}{separator}{piece}"
             if unicode.display_width(trial) <= spec.width {
                 line = trial
-                next
+                skip
             }
             out.push(line)
-            line_indent = spec.subsequent_indent
+            line_indent = spec.subsequent_indent.copy()
             indent_width = unicode.display_width(line_indent)
             line = line_indent.copy()
             line_has_text = false
         }
         ^capacity: spec.width - indent_width
-        if capacity <= 0 -> capacity = 1
-        ^piece_width: unicode.display_width(piece)
+        if capacity <= 0 { capacity = 1 }
+        piece_width: unicode.display_width(piece)
         if piece_width <= capacity || !spec.break_long_words {
             line = "{line_indent}{piece}"
             line_has_text = true
@@ -302,26 +362,26 @@ wrap_with: fn(text: String, spec: Wrapper) -> [String] Never! {
                 } else {
                     out.push("{line_indent}{chunks[0]}")
                     remaining = join_chunks(chunks, 1)
-                    line_indent = spec.subsequent_indent
+                    line_indent = spec.subsequent_indent.copy()
                     indent_width = unicode.display_width(line_indent)
                     line = line_indent.copy()
                     line_has_text = false
                     capacity = spec.width - indent_width
-                    if capacity <= 0 -> capacity = 1
+                    if capacity <= 0 { capacity = 1 }
                 }
             }
         }
     }
-    if line_has_text -> out.push(line)
+    if line_has_text { out.push(line) }
     if spec.max_lines > 0 && out.len() > spec.max_lines {
         ^keep: [String]{}
         ^i: 0
         loop i < spec.max_lines {
             if i + 1 == spec.max_lines {
-                ^last_indent: spec.initial_indent
-                if i > 0 -> last_indent = spec.subsequent_indent
+                ^last_indent: spec.initial_indent.copy()
+                if i > 0 { last_indent = spec.subsequent_indent.copy() }
                 keep.push(line_with_placeholder(out[i], last_indent, spec.width, spec.placeholder))
-            } else { keep.push(out[i]) }
+            } else { keep.push(out[i].copy()) }
             i += 1
         }
         return keep
@@ -329,38 +389,62 @@ wrap_with: fn(text: String, spec: Wrapper) -> [String] Never! {
     out
 }
 
-fill_with: fn(text: String, spec: Wrapper) -> String Never! { join_lines(wrap_with(text, spec)) }
+/// `wrap_with`'s lines joined with `\n`.
+///
+/// ```jet
+/// fill_with("the quick brown fox", wrapper(10)) == "the quick\nbrown fox" // => true
+/// ```
+fill_with: fn(text: String, spec: Wrapper) -> String { join_lines(wrap_with(text, spec)) }
 
-indent_with: fn(text: String, prefix: String, predicate_nonblank: Bool) -> String Never! {
+/// Each line of `text` prefixed with `prefix`, or only the non-blank lines
+/// when `predicate_nonblank` is true.
+///
+/// ```jet
+/// indent_with("a\n\nb", "> ", true) == "> a\n\n> b" // => true
+/// indent_with("a\n\nb", "> ", false) == "> a\n> \n> b" // => true
+/// ```
+indent_with: fn(text: String, prefix: String, predicate_nonblank: Bool) -> String {
     lines: split_lines(text)
     ^s: ""
     ^i: 0
     loop i < lines.len() {
-        ^line: lines[i]
-        if !predicate_nonblank || !is_blank(line) -> line = "{prefix}{line}"
-        if i == 0 -> s = line else -> s = "{s}\n{line}"
+        ^line: lines[i].copy()
+        if !predicate_nonblank || !is_blank(line) { line = "{prefix}{line}" }
+        if i == 0 { s = line } else { s = "{s}\n{line}" }
         i += 1
     }
     s
 }
 
-wrap_paragraphs: fn(text: String, width: Int) -> String Never! {
+/// Each blank-line-separated paragraph filled to `width`, joined by a blank
+/// line.
+///
+/// ```jet
+/// wrap_paragraphs("one two three\n\nfour", 7) == "one two\nthree\n\nfour" // => true
+/// ```
+wrap_paragraphs: fn(text: String, width: Int) -> String {
     paras: split_paragraphs(text)
     ^s: ""
     ^i: 0
     loop i < paras.len() {
         filled: fill(paras[i], width)
-        if i == 0 -> s = filled else -> s = "{s}\n\n{filled}"
+        if i == 0 { s = filled } else { s = "{s}\n\n{filled}" }
         i += 1
     }
     s
 }
 
-hanging_indent: fn(text: String, first: String, rest: String, width: Int) -> String Never! {
+/// `text` filled to `width` with `first` before the first line and `rest`
+/// before each later one.
+///
+/// ```jet
+/// hanging_indent("one two three", "1. ", "   ", 10) == "1. one two\n   three" // => true
+/// ```
+hanging_indent: fn(text: String, first: String, rest: String, width: Int) -> String {
     spec: Wrapper{
         width: width,
-        initial_indent: first,
-        subsequent_indent: rest,
+        initial_indent: first.copy(),
+        subsequent_indent: rest.copy(),
         expand_tabs: true,
         drop_whitespace: true,
         break_long_words: true,
@@ -372,11 +456,11 @@ hanging_indent: fn(text: String, first: String, rest: String, width: Int) -> Str
     fill_with(text, spec)
 }
 
-break_word: fn(word: String, width: Int, break_on_hyphens: Bool) -> [String] Never! {
-    if width <= 0 -> return [String]{word}
+priv break_word: fn(word: String, width: Int, break_on_hyphens: Bool) -> [String] {
+    if width <= 0 { return [String]{word} }
     units: unicode.graphemes(word)
     ^out: [String]{}
-    if units.len() == 0 -> return out
+    if units.len() == 0 { return out }
     ^start: 0
     loop start < units.len() {
         ^i: start
@@ -396,22 +480,22 @@ break_word: fn(word: String, width: Int, break_on_hyphens: Bool) -> [String] Nev
                 break
             }
             current_width += unit_width
-            if unit == "-" -> last_hyphen = i + 1
+            if unit == "-" { last_hyphen = i + 1 }
             i += 1
         }
-        if i <= start -> i = start + 1
+        if i <= start { i = start + 1 }
         ^end: i
         if overflowed && break_on_hyphens && last_hyphen > start && last_hyphen < i {
             end = last_hyphen
         }
-        if end <= start -> end = start + 1
+        if end <= start { end = start + 1 }
         out.push(join_units(units, start, end))
         start = end
     }
     out
 }
 
-join_units: fn(units: [String], start: Int, end: Int) -> String {
+priv join_units: fn(units: [String], start: Int, end: Int) -> String {
     ^out: ""
     ^i: start
     loop i < end {
@@ -421,7 +505,7 @@ join_units: fn(units: [String], start: Int, end: Int) -> String {
     out
 }
 
-join_chunks: fn(chunks: [String], start: Int) -> String {
+priv join_chunks: fn(chunks: [String], start: Int) -> String {
     ^out: ""
     ^i: start
     loop i < chunks.len() {
@@ -431,29 +515,29 @@ join_chunks: fn(chunks: [String], start: Int) -> String {
     out
 }
 
-shorten_text: fn(text: String, width: Int, placeholder: String, force_placeholder: Bool) -> String Never! {
-    if width <= 0 -> return ""
-    ^placeholder_width: unicode.display_width(placeholder)
-    ^text_width: unicode.display_width(text)
-    if !force_placeholder && text_width <= width -> return text.copy()
-    if force_placeholder && text_width + placeholder_width <= width -> return "{text}{placeholder}"
-    if placeholder_width > width -> return take_width(placeholder, width)
-    ^available: width - placeholder_width
-    ^prefix: word_prefix(text, available)
+priv shorten_text: fn(text: String, width: Int, placeholder: String, force_placeholder: Bool) -> String {
+    if width <= 0 { return "" }
+    placeholder_width: unicode.display_width(placeholder)
+    text_width: unicode.display_width(text)
+    if !force_placeholder && text_width <= width { return text.copy() }
+    if force_placeholder && text_width + placeholder_width <= width { return "{text}{placeholder}" }
+    if placeholder_width > width { return take_width(placeholder, width) }
+    available: width - placeholder_width
+    prefix: word_prefix(text, available)
     "{prefix}{placeholder}"
 }
 
-word_prefix: fn(text: String, width: Int) -> String Never! {
-    if width <= 0 -> return ""
+priv word_prefix: fn(text: String, width: Int) -> String {
+    if width <= 0 { return "" }
     words: split_ws(text)
-    if words.len() == 0 -> return ""
+    if words.len() == 0 { return "" }
     ^current: ""
     ^i: 0
     loop i < words.len() {
-        ^candidate: words[i]
-        if current.bytes().len() > 0 -> candidate = "{current} {words[i]}"
-        if unicode.display_width(candidate) <= width -> current = candidate else {
-            if current.bytes().len() == 0 -> return take_width(words[i], width)
+        ^candidate: words[i].copy()
+        if current.bytes().len() > 0 { candidate = "{current} {words[i]}" }
+        if unicode.display_width(candidate) <= width { current = candidate } else {
+            if current.bytes().len() == 0 { return take_width(words[i], width) }
             return current
         }
         i += 1
@@ -461,8 +545,8 @@ word_prefix: fn(text: String, width: Int) -> String Never! {
     current
 }
 
-take_width: fn(text: String, width: Int) -> String Never! {
-    if width <= 0 -> return ""
+priv take_width: fn(text: String, width: Int) -> String {
+    if width <= 0 { return "" }
     ^out: ""
     ^current_width: 0
     clusters: unicode.graphemes(text)
@@ -470,7 +554,7 @@ take_width: fn(text: String, width: Int) -> String Never! {
     loop i < clusters.len() {
         cluster: clusters[i]
         cluster_width: unicode.display_width(cluster)
-        if current_width + cluster_width > width -> return out
+        if current_width + cluster_width > width { return out }
         out = "{out}{cluster}"
         current_width += cluster_width
         i += 1
@@ -478,10 +562,10 @@ take_width: fn(text: String, width: Int) -> String Never! {
     out
 }
 
-line_with_placeholder: fn(line: String, line_indent: String, width: Int, placeholder: String) -> String Never! {
-    ^capacity: width - unicode.display_width(line_indent)
-    if capacity <= 0 -> return line_indent.copy()
-    ^indent_bytes: line_indent.bytes().len()
+priv line_with_placeholder: fn(line: String, line_indent: String, width: Int, placeholder: String) -> String {
+    capacity: width - unicode.display_width(line_indent)
+    if capacity <= 0 { return line_indent.copy() }
+    indent_bytes: line_indent.bytes().len()
     ^content: line
     if line.bytes().len() >= indent_bytes {
         content = slice_b(line.bytes(), indent_bytes, line.bytes().len())
@@ -489,17 +573,17 @@ line_with_placeholder: fn(line: String, line_indent: String, width: Int, placeho
     "{line_indent}{shorten_text(content, capacity, placeholder, true)}"
 }
 
-join_lines: fn(lines: [String]) -> String {
+priv join_lines: fn(lines: [String]) -> String {
     ^s: ""
     ^i: 0
     loop i < lines.len() {
-        if i == 0 -> s = lines[0] else -> s = "{s}\n{lines[i]}"
+        if i == 0 { s = lines[0].copy() } else { s = "{s}\n{lines[i]}" }
         i += 1
     }
     s
 }
 
-split_paragraphs: fn(text: String) -> [String] {
+priv split_paragraphs: fn(text: String) -> [String] {
     lines: split_lines(text)
     ^out: [String]{}
     ^cur: ""
@@ -511,13 +595,13 @@ split_paragraphs: fn(text: String) -> [String] {
                 cur = ""
                 started = false
             }
-            next
+            skip
         }
-        if started -> cur = "{cur} {line}" else {
+        if started { cur = "{cur} {line}" } else {
             cur = line
             started = true
         }
     }
-    if started -> out.push(cur)
+    if started { out.push(cur) }
     out
 }

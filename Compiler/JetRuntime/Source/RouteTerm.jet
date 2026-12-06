@@ -28,7 +28,7 @@ term_read_line: fn(value: I64) -> I64 {
                 failure = -got
                 break
             }
-            next
+            skip
         }
         start: term_input_next()
         run: rt_line_run(start, buffered)
@@ -47,25 +47,25 @@ term_read_line: fn(value: I64) -> I64 {
     value: jet_rt_string_builder_new()
     code: term_read_line(value)
     count: rt_text_len(value)
-    ^failure: if (code == I64{0}) -> I64{0} else -> host_errno_cause(code)
+    ^failure: if (code == I64{0}) { I64{0} } else { host_errno_cause(code) }
     if (failure == I64{0}) {
         invalid: text_bytes_utf8_error(rt_text_data(value), rt_text_len(value))
         if (invalid != I64{0}) {
             jet_rt_string_drop(invalid)
-            failure = jet_rt_string_clone(rt_static_text("stream did not contain valid UTF-8"))
+            failure = rt_static_text("stream did not contain valid UTF-8")
         }
     }
-    // The caller lends the tuple's Bool byte, Text word and Option<Text>
-    // tag/payload words.
+    // The caller lends the tuple's Bool byte, Text value and Option<Text>
+    // tag/value cells.
     if (failure != I64{0}) {
         jet_rt_string_drop(value)
         rt_text_put(eof, I64{0})
-        rt_text_store(line, jet_rt_string_builder_new())
+        rt_text_put_inline(line, I64{0}, I64{0})
         rt_text_store(error_tag, I64{1})
-        rt_text_store(error, failure)
+        rt_text_settle(error, failure)
     } else {
-        rt_text_put(eof, if (count == I64{0}) -> I64{1} else -> I64{0})
-        rt_text_store(line, value)
+        rt_text_put(eof, if (count == I64{0}) { I64{1} } else { I64{0} })
+        jet_rt_string_builder_finish_into(line, value)
         rt_text_store(error_tag, I64{0})
     }
 }
@@ -86,11 +86,11 @@ stdin_line_take: fn(error: I64) -> I64 {
     if (buffered > I64{0}) {
         start: term_input_next()
         scan: stdin_line_scan(start, buffered)
-        run: if (scan < I64{0}) -> wrapping(I64{0} - scan) else -> scan
+        run: if (scan < I64{0}) { wrapping(I64{0} - scan) } else { scan }
         if (rt_text_byte(wrapping(wrapping(start + run) - I64{1})) == I64{10}) {
             end: stdin_line_end(start, run)
-            invalid: if (scan < I64{0}) -> text_bytes_utf8_error(start, end) else -> I64{0}
-            line: if (invalid == I64{0}) -> rt_text_copy(start, end) else -> I64{0}
+            invalid: if (scan < I64{0}) { text_bytes_utf8_error(start, end) } else { I64{0} }
+            line: if (invalid == I64{0}) { rt_text_copy(start, end) } else { I64{0} }
             term_input_consume(run)
             sync_sole_exit(terminal_input_root, sole)
             if (invalid != I64{0}) {
@@ -123,11 +123,11 @@ stdin_line_take: fn(error: I64) -> I64 {
 }
 
 // The length of the `count` bytes at `data` without their trailing LFs and CRs.
-stdin_line_end: fn(data: I64, count: I64) -> I64 {
+stdin_line_end: fn(data_value: I64, count: I64) -> I64 {
     ^end: count
     loop {
         if (end == I64{0}) { break }
-        last: rt_text_byte(wrapping(data + end - I64{1}))
+        last: rt_text_byte(wrapping(data_value + end - I64{1}))
         if (last != I64{10} && last != I64{13}) { break }
         end = wrapping(end - I64{1})
     }
@@ -163,7 +163,7 @@ stdin_line_scan: fn(start: I64, count: I64) -> I64 {
 }
 
 stdin_utf8_error: fn(error: I64) -> I64 {
-    ^_: compiler_fs_error(HOST_IO_KIND_OTHER, HOST_IO_OP_READ, rt_static_text("stdin"), I64{0}, jet_rt_string_clone(rt_static_text("stream did not contain valid UTF-8")), error)
+    ^_: compiler_fs_error(HOST_IO_KIND_OTHER, HOST_IO_OP_READ, rt_static_text("stdin"), I64{0}, rt_static_text("stream did not contain valid UTF-8"), error)
     I64{-1}
 }
 
@@ -177,24 +177,24 @@ stdin_utf8_error: fn(error: I64) -> I64 {
         return I64{1}
     }
     rt_text_store(some, I64{1})
-    rt_text_store(line, value)
+    rt_text_settle(line, value)
     I64{1}
 }
 
 // `loop line in stdin().lines()` (JetIR BuildLazy ir_line_next_body): Core
 // StdinHandle.read_line (Core/Term/Term.jet) without its Result and Option
 // boxes. The "IO.Read" fault checkpoint, then one line (stdin_line_take):
-// 1 with the line moved into `output`, 0 at end of input, 2 with the IOError
-// read_line would return in `error`.
+// 1 with the line moved into the String value at `output`, 0 at end of
+// input, 2 with the IOError read_line would return in `error`.
 #Export(c) jet_stdin_lines_next: fn(output: I64, error: I64) -> I64 {
     if jet_fault_should_fail(rt_static_text("IO.Read")) {
-        ^_: host_io_other_take(HOST_IO_OP_READ, jet_rt_string_clone(rt_static_text("stdin")), jet_rt_string_clone(rt_static_text("fault injected: IO.Read")), error)
+        ^_: host_io_other(HOST_IO_OP_READ, rt_static_text("stdin"), rt_static_text("fault injected: IO.Read"), error)
         return I64{2}
     }
     value: stdin_line_take(error)
     if (value < I64{0}) { return I64{2} }
     if (value == I64{0}) { return I64{0} }
-    rt_text_store(output, value)
+    rt_text_settle(output, value)
     I64{1}
 }
 
@@ -230,14 +230,14 @@ stdin_utf8_error: fn(error: I64) -> I64 {
     if (failure == I64{0}) {
         failure = text_bytes_utf8_error(rt_text_data(value), rt_text_len(value))
     }
-    // The caller lends the tuple's Text word and Option<Text> tag/payload words.
+    // The caller lends the tuple's Text value and Option<Text> tag/value cells.
     if (failure != I64{0}) {
         jet_rt_string_drop(value)
-        rt_text_store(output, jet_rt_string_builder_new())
+        rt_text_put_inline(output, I64{0}, I64{0})
         rt_text_store(error_tag, I64{1})
-        rt_text_store(error, failure)
+        rt_text_settle(error, failure)
     } else {
-        rt_text_store(output, value)
+        jet_rt_string_builder_finish_into(output, value)
         rt_text_store(error_tag, I64{0})
     }
 }
@@ -248,9 +248,9 @@ stdin_utf8_error: fn(error: I64) -> I64 {
 // Core rejects a negative `n` before the call. `n` is a lent exact-Int
 // carrier, read saturated (Int.jet int_saturated): one beyond I64 asks for
 // as many bytes as I64.MAX does.
-#Export(c) jet_terminal8_take: fn(n_int: I64, data: I64, length: I64, error_tag: I64, error: I64) {
+#Export(c) jet_terminal8_take: fn(n_int: I64, data_value: I64, length: I64, error_tag: I64, error: I64) {
     n: int_saturated(n_int)
-    capacity: if (n > I64{0}) -> n else -> I64{0}
+    capacity: if (n > I64{0}) { n } else { I64{0} }
     ^got: I64{0}
     ^buffer: I64{0}
     if (capacity != I64{0}) {
@@ -262,16 +262,16 @@ stdin_utf8_error: fn(error: I64) -> I64 {
     }
     if (got < I64{0}) {
         jet_rt_free(buffer, capacity, I64{8})
-        rt_text_store(data, I64{0})
+        rt_text_store(data_value, I64{0})
         rt_text_store(length, I64{0})
         rt_text_store(error_tag, I64{1})
-        rt_text_store(error, host_errno_cause(-got))
+        jet_rt_string_builder_finish_into(error, host_errno_cause(-got))
         return
     }
     if (buffer == I64{0}) {
-        rt_text_store(data, I64{0})
+        rt_text_store(data_value, I64{0})
         rt_text_store(length, I64{0})
-    } else { compiler_fs_bytes_take(buffer, capacity, got, data, length) }
+    } else { compiler_fs_bytes_take(buffer, capacity, got, data_value, length) }
     rt_text_store(error_tag, I64{0})
 }
 
@@ -283,18 +283,18 @@ stdin_utf8_error: fn(error: I64) -> I64 {
 // (ProveJournal.jet rt_prove_stdin_wait). Core rejects a negative `n`. Both
 // `n` and `wait` are lent exact-Int carriers, read saturated (Int.jet
 // int_saturated), as jet_terminal8_take's `n` is.
-#Export(c) jet_terminal8_take_within: fn(n_int: I64, wait_int: I64, data: I64, length: I64, error_tag: I64, error: I64, waited_out: I64) {
+#Export(c) jet_terminal8_take_within: fn(n_int: I64, wait_int: I64, data_value: I64, length: I64, error_tag: I64, error: I64, waited_out: I64) {
     n: int_saturated(n_int)
     wait: int_saturated(wait_int)
-    capacity: if (n > I64{0}) -> n else -> I64{0}
+    capacity: if (n > I64{0}) { n } else { I64{0} }
     ^got: I64{0}
     ^buffer: I64{0}
     ^late: false
     if (capacity != I64{0}) {
         sync_mutex_lock(terminal_input_root)
         if (term_input_buffered() == I64{0}) {
-            jet_rt_stdout_flush()
-            late = rt_prove_stdin_wait(capacity, if (wait > I64{0}) -> wait else -> I64{0}) == I64{0}
+            host_stdout_drain()
+            late = rt_prove_stdin_wait(capacity, if (wait > I64{0}) { wait } else { I64{0} }) == I64{0}
         }
         if (!late) {
             buffer = jet_rt_alloc(capacity, I64{8})
@@ -305,31 +305,31 @@ stdin_utf8_error: fn(error: I64) -> I64 {
     }
     // The caller lends the tuple's [U8] words, Option<Text> tag/payload words
     // and Bool byte.
-    rt_text_put(waited_out, if late -> I64{1} else -> I64{0})
+    rt_text_put(waited_out, if late { I64{1} } else { I64{0} })
     if (got < I64{0}) {
         jet_rt_free(buffer, capacity, I64{8})
-        rt_text_store(data, I64{0})
+        rt_text_store(data_value, I64{0})
         rt_text_store(length, I64{0})
         rt_text_store(error_tag, I64{1})
-        rt_text_store(error, host_errno_cause(-got))
+        jet_rt_string_builder_finish_into(error, host_errno_cause(-got))
         return
     }
     if (buffer == I64{0}) {
-        rt_text_store(data, I64{0})
+        rt_text_store(data_value, I64{0})
         rt_text_store(length, I64{0})
-    } else { compiler_fs_bytes_take(buffer, capacity, got, data, length) }
+    } else { compiler_fs_bytes_take(buffer, capacity, got, data_value, length) }
     rt_text_store(error_tag, I64{0})
 }
 
 // One stdin read of up to six bytes (the buffered ones first; a failed read is
 // no bytes) and the key decoder's platform, 1 for Unix.
-#Export(c) jet_terminal8_key_bytes: fn(data: I64, length: I64, platform: I64) {
+#Export(c) jet_terminal8_key_bytes: fn(data_value: I64, length: I64, platform: I64) {
     buffer: jet_rt_alloc(I64{8}, I64{8})
     sync_mutex_lock(terminal_input_root)
     ^got: term_input_take(buffer, I64{6})
     sync_mutex_unlock(terminal_input_root)
     if (got < I64{0}) { got = I64{0} }
-    compiler_fs_bytes_take(buffer, I64{8}, got, data, length)
+    compiler_fs_bytes_take(buffer, I64{8}, got, data_value, length)
     rt_text_store(platform, I64{1})
 }
 
@@ -345,7 +345,7 @@ stdin_utf8_error: fn(error: I64) -> I64 {
     rows: packed & I64{65535}
     columns: (packed >> I64{16}) & I64{65535}
     none: I64{0}
-    if result != none || rows <= none || columns <= none -> return none
+    if result != none || rows <= none || columns <= none { return none }
     rt_text_store(height, jet_int_owned_from_i64(rows))
     rt_text_store(width, jet_int_owned_from_i64(columns))
     I64{1}
@@ -419,7 +419,7 @@ term_tcsetattr: fn(fd: I64, termios: I64) -> I64 {
     next: jet_rt_alloc(I64{64}, I64{8})
     rt_text_bytes_copy(next, mode, I64{64})
     flags: net_load_uint(wrapping(next + I64{12}), I64{4})
-    cleared: if raw -> flags & I64{4294967285} else -> flags & I64{4294967287}
+    cleared: if raw { flags & I64{4294967285} } else { flags & I64{4294967287} }
     net_store_uint(wrapping(next + I64{12}), I64{4}, cleared)
     if raw {
         net_store_uint(wrapping(wrapping(next + I64{17}) + I64{6}), I64{1}, I64{1})

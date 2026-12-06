@@ -5,7 +5,7 @@
 // parts at the bounds `compiler_threads_partition` returns. It moves each
 // part out of its job list by popping from the end, so a part holds its jobs
 // last-first and its thread pops them first-first; runs one `task` per part
-// inside a `task.group`; and joins the tasks in part order. Parts are
+// inside a `#Task(.Group)`; and joins the tasks in part order. Parts are
 // consecutive and joined in order, so every result, diagnostic, and emitted
 // byte is the same for any thread count. When one thread is admitted the
 // phase runs the same jobs inline, in the same order, on the calling thread.
@@ -28,7 +28,7 @@ CompilerThreads: struct {
 }
 
 // One thread: every phase runs its jobs inline, in order.
-compiler_threads_single: fn() -> CompilerThreads Never! {
+compiler_threads_single: fn() -> CompilerThreads {
     CompilerThreads{cap: Val(1), cores: 1, memory_available: None}
 }
 
@@ -41,14 +41,14 @@ compiler_threads_single: fn() -> CompilerThreads Never! {
 // the host reported free: `parallel_scratch` bytes once (the step's jobs
 // copied out for their threads, say) plus `scratch_per_thread` bytes for each
 // thread.
-compiler_threads_admit: fn(threads: CompilerThreads, items: Int, work: Int, min_work_per_thread: Int, scratch_per_thread: Int, parallel_scratch: Int) -> Int Never! {
+compiler_threads_admit: fn(threads: CompilerThreads, items: Int, work: Int, min_work_per_thread: Int, scratch_per_thread: Int, parallel_scratch: Int) -> Int {
     ^limit: compiler_threads_limit(threads)
-    if limit > items -> limit = items
-    loop limit > 1 && limit * min_work_per_thread > work -> limit -= 1
+    if limit > items { limit = items }
+    loop limit > 1 && limit * min_work_per_thread > work { limit -= 1 }
     if threads.memory_available == .Val(free) {
-        loop limit > 1 && parallel_scratch + limit * scratch_per_thread > free -> limit -= 1
+        loop limit > 1 && parallel_scratch + limit * scratch_per_thread > free { limit -= 1 }
     }
-    if limit < 1 -> return 1
+    if limit < 1 { return 1 }
     limit
 }
 
@@ -56,11 +56,11 @@ compiler_threads_admit: fn(threads: CompilerThreads, items: Int, work: Int, min_
 // it has none, never more than the cores and at least one; while other
 // compiles run in this process (compiler_threads_join), this compile's share
 // of that (compiler_threads_share).
-compiler_threads_limit: fn(threads: CompilerThreads) -> Int Never! {
-    cores: if threads.cores < 1 -> 1 else -> threads.cores
-    ^limit: threads.cap ?? cores
-    if limit > cores -> limit = cores
-    if limit < 1 -> limit = 1
+compiler_threads_limit: fn(threads: CompilerThreads) -> Int {
+    cores: if threads.cores < 1 { 1 } else { threads.cores }
+    ^limit: threads.cap.copy() ?? cores
+    if limit > cores { limit = cores }
+    if limit < 1 { limit = 1 }
     permit: COMPILER_THREADS_COMPILES.guard_read()
     compiler_threads_share(limit, permit.value)
 }
@@ -76,33 +76,33 @@ compiler_threads_limit: fn(threads: CompilerThreads) -> Int Never! {
 COMPILER_THREADS_COMPILES: Shared{0}
 
 // One more compile runs at once with the others of this process.
-compiler_threads_join: fn() Never! {
+compiler_threads_join: fn() {
     ^held: COMPILER_THREADS_COMPILES.guard_edit()
     held.value += 1
 }
 
 // A compile that joined (compiler_threads_join) ends, or waits on work
 // outside the compiler holding none of its threads.
-compiler_threads_leave: fn() Never! {
+compiler_threads_leave: fn() {
     ^held: COMPILER_THREADS_COMPILES.guard_edit()
-    if held.value > 0 -> held.value -= 1
+    if held.value > 0 { held.value -= 1 }
 }
 
 // One of `compiles` compiles' share of `limit` threads: an equal part,
 // rounded down, at least one; the whole limit for a compile alone.
-compiler_threads_share: fn(limit: Int, compiles: Int) -> Int Never! {
-    if compiles < 2 -> return limit
+compiler_threads_share: fn(limit: Int, compiles: Int) -> Int {
+    if compiles < 2 { return limit }
     share: limit /% compiles
-    if share < 1 -> return 1
+    if share < 1 { return 1 }
     share
 }
 
 // `threads` capped at `count` threads (at least one).
-compiler_threads_capped: fn(threads: CompilerThreads, count: Int) -> CompilerThreads Never! {
+compiler_threads_capped: fn(threads: CompilerThreads, count: Int) -> CompilerThreads {
     ^limit: compiler_threads_limit(threads)
-    if count < limit -> limit = count
-    if limit < 1 -> limit = 1
-    CompilerThreads{cap: Val(limit), cores: threads.cores, memory_available: threads.memory_available}
+    if count < limit { limit = count }
+    if limit < 1 { limit = 1 }
+    CompilerThreads{cap: Val(limit), cores: threads.cores, memory_available: threads.memory_available.copy()}
 }
 
 // The threads a step may use beside another step that holds `held` of
@@ -111,7 +111,7 @@ compiler_threads_capped: fn(threads: CompilerThreads, count: Int) -> CompilerThr
 // and the runtime then asks busy threads to take turns at their loops' polls
 // (JetRuntime Scheduler.jet scheduler_checks_arm_turns), which costs CPU and
 // gains no wall time.
-compiler_threads_beside: fn(threads: CompilerThreads, held: Int) -> CompilerThreads Never! {
+compiler_threads_beside: fn(threads: CompilerThreads, held: Int) -> CompilerThreads {
     compiler_threads_capped(threads, compiler_threads_limit(threads) - held)
 }
 
@@ -146,9 +146,9 @@ compiler_threads_beside: fn(threads: CompilerThreads, held: Int) -> CompilerThre
 // `bounds[p]` is the first job of part `p` and `bounds[workers]` is the job
 // count. Each part holds about an equal share of the total weight (a job
 // weighs at least 1); a part is empty when one heavy job covers its share.
-compiler_threads_partition: fn(weights: [Int], workers: Int) -> [Int] Never! {
+compiler_threads_partition: fn(weights: [Int], workers: Int) -> [Int] {
     ^total: 0
-    loop weight in weights -> total += if weight < 1 -> 1 else -> weight
+    loop weight in weights { total += if weight < 1 { 1 } else { weight } }
     ^bounds: [Int]{0}
     ^reached: 0
     ^part: 1
@@ -157,7 +157,7 @@ compiler_threads_partition: fn(weights: [Int], workers: Int) -> [Int] Never! {
             bounds.push(index)
             part += 1
         }
-        reached += if weight < 1 -> 1 else -> weight
+        reached += if weight < 1 { 1 } else { weight }
     }
     loop part < workers {
         bounds.push(weights.len())
@@ -171,21 +171,21 @@ compiler_threads_partition: fn(weights: [Int], workers: Int) -> [Int] Never! {
 // step: heaviest first, equal weights in job order (a stable merge of the
 // indexes), so a heavy job starts while light ones remain to fill the
 // threads' tails. `order[rank]` is the job index claimed at `rank`.
-compiler_threads_heaviest_first: fn(weights: [Int]) -> [Int] Never! {
+compiler_threads_heaviest_first: fn(weights: [Int]) -> [Int] {
     count: weights.len()
     ^order: [Int]{}
-    loop index in 0..<count -> order.push(index)
-    if count < 2 -> return order
+    loop index in 0..<count { order.push(index) }
+    if count < 2 { return order }
     ^scratch: [Int]{}
-    loop _ in 0..<count -> scratch.push(0)
+    loop _ in 0..<count { scratch.push(0) }
     ^width: 1
     loop width < count {
         ^start: 0
         loop start < count {
             ^middle: start + width
-            if middle > count -> middle = count
+            if middle > count { middle = count }
             ^end: start + width + width
-            if end > count -> end = count
+            if end > count { end = count }
             ^left: start
             ^right: middle
             ^out: start
@@ -214,7 +214,7 @@ compiler_threads_heaviest_first: fn(weights: [Int]) -> [Int] Never! {
             }
             start = end
         }
-        loop index in 0..<count -> order[index] = scratch[index]
+        loop index in 0..<count { order[index] = scratch[index] }
         width += width
     }
     order
@@ -222,7 +222,7 @@ compiler_threads_heaviest_first: fn(weights: [Int]) -> [Int] Never! {
 
 // A failed compiler thread's panic text, re-raised on the caller unchanged so
 // an internal error reads the same with any thread count.
-compiler_threads_failure_text: fn(failure: TaskFailure) -> String Never! {
+compiler_threads_failure_text: fn(failure: TaskFailure) -> String {
     if failure == {
         .Panicked(reason) -> reason
         .DeadlineBlown -> "a compiler thread passed its deadline"
@@ -236,14 +236,14 @@ compiler_threads_failure_text: fn(failure: TaskFailure) -> String Never! {
 // compile, as one internal compiler error (exit 101) with the worker's own
 // text (compiler_threads_failure_text). This checks nothing about the input:
 // it only carries a stop that already happened on another thread back.
-compiler_threads_failed: fn(failure: TaskFailure) -> Never Never! {
+compiler_threads_failed: fn(failure: TaskFailure) -> Never {
     panic(compiler_threads_failure_text(failure))
 }
 
 // Joins a compiler thread's task and returns its value. Every phase joins
 // through here; a failed join ends the compile (compiler_threads_failed).
-compiler_threads_joined: fn<T>(handle: ^^Task<T>) -> T Never! {
-    handle.join() ?? compiler_threads_failed(err)
+compiler_threads_joined: fn<T>(handle: ^^Task<T>) -> T {
+    handle.join() !! compiler_threads_failed(err)
 }
 
 // Joins a compiler task and returns its value, or its TaskFailure instead of
@@ -251,11 +251,11 @@ compiler_threads_joined: fn<T>(handle: ^^Task<T>) -> T Never! {
 // runtime stop (E3010/E3012/panic) inside an item becomes that item's failure
 // while the remaining items continue.
 compiler_threads_try_join: fn<T>(handle: ^^Task<T>) -> T TaskFailure! {
-    handle.join()
+    handle.join()!
 }
 
 // Takes a value back from a handoff list: one in a phase's lock-guarded
-// shared state, or the local list a `task.group` block fills for the code
+// shared state, or the local list a `#Task(.Group)` block fills for the code
 // after the group (a group block is no expression, so its value leaves
 // through a list; a failed child re-raises at its join inside the block).
 // Every phase hands values to and from its threads this way: the phase's own
@@ -263,7 +263,7 @@ compiler_threads_try_join: fn<T>(handle: ^^Task<T>) -> T TaskFailure! {
 // every path, so the list always holds it. This checks nothing about the
 // input; it stops only if a phase's handoff code itself pops more than it
 // pushed.
-compiler_threads_taken: fn<T>(rows: ^[T]) -> T Never! {
+compiler_threads_taken: fn<T>(rows: ^[T]) -> T {
     rows.pop() ?? panic("a compiler phase took back a value its threads were never handed")
 }
 
@@ -271,6 +271,6 @@ compiler_threads_taken: fn<T>(rows: ^[T]) -> T Never! {
 // workers it joins before it takes any, and a failed worker re-raises at that
 // join (compiler_threads_joined), so a joined phase's slot holds its value:
 // this checks nothing about the input.
-compiler_threads_slot_taken: fn<T>(slot: ^^T?) -> T Never! {
+compiler_threads_slot_taken: fn<T>(slot: ^^T?) -> T {
     slot.move() ?? panic("a compiler thread's slot was taken before its worker filled it")
 }

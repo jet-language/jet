@@ -24,26 +24,28 @@ JetCLICoreAsset: struct {
     bytes: [U8],
 }
 
-// The built-in Core sources and the assets they embed, computed in one #run
-// so the Core source tree is read once rather than twice in the same batch.
+// The built-in Core manifest (Core/package.jet), sources and the assets they
+// embed, computed in one #run so the Core source tree is read once rather
+// than twice in the same batch.
 JetCLICoreBundle: struct {
+    manifest: String,
     sources: [CoreDeclarationFile],
     assets: [JetCLICoreAsset],
 }
 
 jet_cli_core_bundle_build: fn() -> JetCLICoreBundle {
-    sources: loop row in CORE_SOURCE_OWNED_ROWS -> CoreDeclarationFile{path: row.path.copy(), text: embed_file("toolchain:{row.path}")}
-    assets: loop path in core_declarations_assets(sources) -> JetCLICoreAsset{bytes: embed_bytes("toolchain:{path}"), path: path}
-    JetCLICoreBundle{sources: sources, assets: assets}
+    sources: [loop row in CORE_SOURCE_OWNED_ROWS { CoreDeclarationFile{path: row.path.copy(), text: embed_file("toolchain:{row.path}")} }]
+    assets: [loop path in core_declarations_assets(sources) { JetCLICoreAsset{bytes: embed_bytes("toolchain:{path}"), path: path} }]
+    JetCLICoreBundle{manifest: embed_file("toolchain:{JET_CLI_CORE_MANIFEST_PATH}"), sources: sources, assets: assets}
 }
 
 JET_CLI_CORE_BUNDLE: #run jet_cli_core_bundle_build()
 
 // The built-in text of the Core source row at repository path `path`
 // (`Core/App/App.jet`), or None when no row has that path.
-jet_cli_core_source_text: fn(path: String) -> String? Never! {
+jet_cli_core_source_text: fn(path: String) -> String? {
     loop file in JET_CLI_CORE_BUNDLE.sources {
-        if file.path == path -> return Val(file.text.copy())
+        if file.path == path { return Val(file.text.copy()) }
     }
     None
 }
@@ -51,9 +53,9 @@ jet_cli_core_source_text: fn(path: String) -> String? Never! {
 // The built-in bytes of the Core asset at repository path `path`
 // (`Core/UI/XkbTables/keysym_values.bin`), or None when no Core source embeds
 // that path.
-jet_cli_core_asset_bytes: fn(path: String) -> [U8]? Never! {
+jet_cli_core_asset_bytes: fn(path: String) -> [U8]? {
     loop asset in JET_CLI_CORE_BUNDLE.assets {
-        if asset.path == path -> return Val(asset.bytes.copy())
+        if asset.path == path { return Val(asset.bytes.copy()) }
     }
     None
 }
@@ -68,8 +70,8 @@ jet_cli_core_asset_bytes: fn(path: String) -> [U8]? Never! {
 // Core is the built-in one (jet_cli_core_tree_matches). A tree whose Core
 // differs, as while Core is being edited, checks and compiles every Core
 // function a program calls.
-jet_cli_core_binding: fn(entry: String, core_tests: String) -> Bool Never! {
-    if core_tests != "" || !jet_cli_runtime_embedded() -> return false
+jet_cli_core_binding: fn(entry: String, core_tests: String) -> Bool {
+    if core_tests != "" || !jet_cli_runtime_embedded() { return false }
     toolchain: jet_cli_named_toolchain(entry) ?? return true
     jet_cli_core_tree_matches(toolchain)
 }
@@ -101,7 +103,7 @@ JetCLICoreBodiesRecords: struct {
     at: Int,
 
     impl SemaCoreBodiesRecords {
-        read: fn(self, at: Int, size: Int) -[FS, FFI.Asm]> [U8]? {
+        read: fn(self, at: Int, size: Int) -[FS, FFI, State]> [U8]? {
             x64_self_read(self.at + at, size)
         }
     }
@@ -109,26 +111,28 @@ JetCLICoreBodiesRecords: struct {
 
 // Whether the Core of the toolchain tree `toolchain` is the Core built into
 // this jet (JET_CLI_CORE_BUNDLE): its Core rows
-// (jet_cli_toolchain_core_rows), then each row's file and each embedded
-// asset, byte for byte, up to the first difference. A tree that matches
+// (jet_cli_toolchain_core_rows), then its manifest, each row's file and each
+// embedded asset, byte for byte, up to the first difference. A tree that matches
 // costs one read of its Core files, about 20 MB, and no hash.
-jet_cli_core_tree_matches: fn(toolchain: String) -> Bool Never! {
-    rows: jet_cli_toolchain_core_rows(toolchain) ?? return false
-    if rows.len() != CORE_SOURCE_OWNED_ROWS.len() -> return false
+jet_cli_core_tree_matches: fn(toolchain: String) -> Bool {
+    rows: jet_cli_toolchain_core_rows(toolchain) !! return false
+    if rows.len() != CORE_SOURCE_OWNED_ROWS.len() { return false }
+    manifest: cli_files.read(jet_cli_authority_path(toolchain, JET_CLI_CORE_MANIFEST_PATH)) !! return false
+    if manifest != JET_CLI_CORE_BUNDLE.manifest { return false }
     ^built_in: [String:Int]{}
-    loop (index, file) in JET_CLI_CORE_BUNDLE.sources -> built_in[file.path] = index
+    loop (index, file) in JET_CLI_CORE_BUNDLE.sources { built_in[file.path] = index }
     loop (index, row) in rows {
         known: CORE_SOURCE_OWNED_ROWS[index]
         if row.path != known.path || row.module_name != known.module_name || row.alias != known.alias || row.owner != known.owner || row.owned_members != known.owned_members || row.impl_types != known.impl_types || row.runtime != known.runtime {
             return false
         }
         at: built_in.get(row.path) ?? return false
-        text: cli_files.read(jet_cli_authority_path(toolchain, row.path)) ?? return false
-        if text != JET_CLI_CORE_BUNDLE.sources[at].text -> return false
+        text: cli_files.read(jet_cli_authority_path(toolchain, row.path)) !! return false
+        if text != JET_CLI_CORE_BUNDLE.sources[at].text { return false }
     }
     loop asset in JET_CLI_CORE_BUNDLE.assets {
-        bytes: cli_files.read_bytes(jet_cli_authority_path(toolchain, asset.path)) ?? return false
-        if bytes != asset.bytes -> return false
+        bytes: cli_files.read_bytes(jet_cli_authority_path(toolchain, asset.path)) !! return false
+        if bytes != asset.bytes { return false }
     }
     true
 }

@@ -1,0 +1,800 @@
+// The side payloads of the interner's type rows (TypeIDs.jet): a FixedList's
+// length and a Measure's measure, a Tagged type's tag, a Quantity's dimension,
+// and a Fn type's metadata (its effect bound, parameter contract, call
+// metadata and return view provenance). A payload is a tree of nodes, each
+// one row of the interner's `nodes` side table: a form tag (TYPE_NODE_*) and
+// scalar operands, hash-consed as a type row is, so equal payloads are one
+// row, and that row is the side word of the type that carries the payload.
+// A node names text by its `Name` in the interner's NameTable, and another
+// node by its row (index plus one; 0 is none), always one interned before it.
+// A list is a chain of CELL rows, each holding one element and the next cell
+// (0 ends it, so 0 is the empty list); an optional list is a LIST row over
+// its chain (0 is none).
+//
+// | Form | name | label | first | second | third | fourth | value | low, high |
+// |---|---|---|---|---|---|---|---|---|
+// | CELL | element text | element text | element node | next cell | element cells | | element number | element span |
+// | LIST | | | first cell | | | | | |
+// | MEASURE_LITERAL, MEASURE_SIGNED | kind | | | | | | value | |
+// | MEASURE_SYMBOL | kind | symbol | | | | | | |
+// | MEASURE_COMBINED | kind | | left | right | | | rule | |
+// | TAG_USER | name | | | | | | | |
+// | TAG_INTERNAL | | | | | | | internal tag | |
+// | DIMENSION | | | axis cells | | | | | |
+// | FN | | | effect LIST | contract LIST | CALL | provenance LIST | | |
+// | CALL | | | name cells | default cells | variadic cells | CALL_MORE | flags (type_node_call_flags) | |
+// | CALL_MORE | | | convention cells | policy cells | | | | |
+// | DEFAULT | source file | owner key | | | | | parameter index | span |
+// | SOURCE_RECEIVER | | | | | | | | |
+// | SOURCE_PARAMETER | | | | | | | index | |
+// | SOURCE_STATIC | module path | name | | | | | | |
+//
+// The cells of each list hold, by list:
+//
+// | List | cell operands |
+// |---|---|
+// | effect bound | name, span |
+// | parameter contract | name (the label), value (the zone) |
+// | call names | name |
+// | call defaults | first (a DEFAULT; 0 is none) |
+// | variadic flags, conventions | value |
+// | policies | name, third (argument cells: name) |
+// | dimension axes | name, first (the exponent measure) |
+// | provenance entries | first (slot cells: name), third (path cells), value (1 when mutable) |
+// | provenance paths | first (the source), third (projection cells: value, the projection; name, a field's) |
+TypeNode: struct {
+    form: U8,
+    name: U32{0},
+    label: U32{0},
+    first: U32{0},
+    second: U32{0},
+    third: U32{0},
+    fourth: U32{0},
+    value: Int{0},
+    low: Int{0},
+    high: Int{0},
+}
+
+TYPE_NODE_CELL: U8{1}
+TYPE_NODE_LIST: U8{2}
+TYPE_NODE_MEASURE_LITERAL: U8{3}
+TYPE_NODE_MEASURE_SIGNED: U8{4}
+TYPE_NODE_MEASURE_SYMBOL: U8{5}
+TYPE_NODE_MEASURE_COMBINED: U8{6}
+TYPE_NODE_TAG_USER: U8{7}
+TYPE_NODE_TAG_INTERNAL: U8{8}
+TYPE_NODE_DIMENSION: U8{9}
+TYPE_NODE_FN: U8{10}
+TYPE_NODE_CALL: U8{11}
+TYPE_NODE_CALL_MORE: U8{12}
+TYPE_NODE_DEFAULT: U8{13}
+TYPE_NODE_SOURCE_RECEIVER: U8{14}
+TYPE_NODE_SOURCE_PARAMETER: U8{15}
+TYPE_NODE_SOURCE_STATIC: U8{16}
+
+// Where a reader's nodes and names live: rows up to `nodes` and names below
+// `names` are the shared interner's, the rest the reader's own (an
+// InternerDelta's). An interner reads all of its own as shared.
+TypeNodeBase: struct {
+    nodes: Int,
+    names: Int,
+}
+
+// A Fn type's metadata, as its FN node spells it.
+TypeFnMetadata: struct {
+    effect_bound: [EffectRowEntry]?,
+    param_contract: [CallContractRow]?,
+    call_metadata: FunctionCallMetadata?,
+    return_view_provenance: ViewProvenanceMap?,
+}
+
+type_node_hash: fn(node: TypeNode) -> Int {
+    ^hash: type_hash_word(U32{0x811c9dc5}, U32{node.form})
+    hash = type_hash_word(hash, node.name)
+    hash = type_hash_word(hash, node.label)
+    hash = type_hash_word(hash, node.first)
+    hash = type_hash_word(hash, node.second)
+    hash = type_hash_word(hash, node.third)
+    hash = type_hash_word(hash, node.fourth)
+    hash = type_hash_word(hash, U32{node.value & 0xffffffff})
+    hash = type_hash_word(hash, U32{(node.value >> 32) & 0xffffffff})
+    hash = type_hash_word(hash, U32{node.low & 0xffffffff})
+    hash = type_hash_word(hash, U32{node.high & 0xffffffff})
+    Int{hash}
+}
+
+// --- Codes of the payloads' closed enums, as a node's `value` holds them ---
+
+type_node_internal_tag_code: fn(tag: InternalTag) -> Int {
+    if tag == {
+        .CoreCryptoNominal -> 0
+        .DeterministicClock -> 1
+        .SystemClock -> 2
+        .ExpiringSecretLoan -> 3
+        .SharedGuardRead -> 4
+        .SharedGuardEdit -> 5
+        .TerminalFactSet -> 6
+        .CppCallbackABI -> 7
+        .AllocatorView -> 8
+    }
+}
+
+type_node_internal_tag: fn(code: Int) -> InternalTag {
+    if code == {
+        0 -> InternalTag.CoreCryptoNominal
+        1 -> InternalTag.DeterministicClock
+        2 -> InternalTag.SystemClock
+        3 -> InternalTag.ExpiringSecretLoan
+        4 -> InternalTag.SharedGuardRead
+        5 -> InternalTag.SharedGuardEdit
+        6 -> InternalTag.TerminalFactSet
+        7 -> InternalTag.CppCallbackABI
+        else -> InternalTag.AllocatorView
+    }
+}
+
+type_node_rule_code: fn(rule: MeasureRule) -> Int {
+    if rule == {
+        .Add -> 0
+        .Mul -> 1
+        .Match -> 2
+    }
+}
+
+type_node_rule: fn(code: Int) -> MeasureRule {
+    if code == {
+        0 -> MeasureRule.Add
+        1 -> MeasureRule.Mul
+        else -> MeasureRule.Match
+    }
+}
+
+type_node_zone_code: fn(zone: ParamZone) -> Int {
+    if zone == {
+        .PositionalOnly -> 0
+        .Either -> 1
+        .LabelOnly -> 2
+    }
+}
+
+type_node_zone: fn(code: Int) -> ParamZone {
+    if code == {
+        0 -> ParamZone.PositionalOnly
+        1 -> ParamZone.Either
+        else -> ParamZone.LabelOnly
+    }
+}
+
+type_node_convention_code: fn(convention: AccessConvention) -> Int {
+    if convention == {
+        .Read -> 0
+        .Write -> 1
+        .Move -> 2
+    }
+}
+
+type_node_convention: fn(code: Int) -> AccessConvention {
+    if code == {
+        0 -> AccessConvention.Read
+        1 -> AccessConvention.Write
+        else -> AccessConvention.Move
+    }
+}
+
+type_node_projection_code: fn(projection: ViewSourceProjection) -> Int {
+    if projection == {
+        .Field(_) -> 0
+        .Index -> 1
+        .Range -> 2
+    }
+}
+
+// --- Interning a payload into an interner ---
+
+type_node_put: fn(table: ^Interner, node: TypeNode) -> U32 {
+    type_sides_intern(^table.nodes, node, type_node_hash(node))
+}
+
+type_node_name: fn(table: ^Interner, text: String) -> U32 { name_intern(^table.names, text).id }
+
+type_node_cell: fn(table: ^Interner, cell: ^TypeNode, chain: U32) -> U32 {
+    cell.form = TYPE_NODE_CELL
+    cell.second = chain
+    type_node_put(^table, cell)
+}
+
+type_node_measure: fn(table: ^Interner, measure: Measure) -> U32 {
+    if measure == {
+        .Literal(kind, value) -> {
+            kind_name: type_node_name(^table, kind)
+            type_node_put(^table, TypeNode{form: TYPE_NODE_MEASURE_LITERAL, name: kind_name, value: value})
+        }
+        .SignedLiteral(kind, value) -> {
+            kind_name: type_node_name(^table, kind)
+            type_node_put(^table, TypeNode{form: TYPE_NODE_MEASURE_SIGNED, name: kind_name, value: value})
+        }
+        .Symbol(kind, name) -> {
+            kind_name: type_node_name(^table, kind)
+            symbol: type_node_name(^table, name)
+            type_node_put(^table, TypeNode{form: TYPE_NODE_MEASURE_SYMBOL, name: kind_name, label: symbol})
+        }
+        .Combined(kind, rule, left, right) -> {
+            left_row: type_node_measure(^table, left)
+            right_row: type_node_measure(^table, right)
+            kind_name: type_node_name(^table, kind)
+            type_node_put(^table, TypeNode{form: TYPE_NODE_MEASURE_COMBINED, name: kind_name, first: left_row, second: right_row, value: type_node_rule_code(rule)})
+        }
+    }
+}
+
+type_node_tag: fn(table: ^Interner, marker: TagMarker) -> U32 {
+    if marker == {
+        .User(name) -> {
+            user: type_node_name(^table, name)
+            type_node_put(^table, TypeNode{form: TYPE_NODE_TAG_USER, name: user})
+        }
+        .Internal(internal_tag) -> type_node_put(^table, TypeNode{form: TYPE_NODE_TAG_INTERNAL, value: type_node_internal_tag_code(internal_tag)})
+    }
+}
+
+type_node_dimension: fn(table: ^Interner, dimension: Dimension) -> U32 {
+    ^chain: U32{0}
+    ^at: dimension.axes.len()
+    loop at > 0 {
+        at -= 1
+        exponent: type_node_measure(^table, dimension.axes[at].exponent)
+        ^cell: TypeNode{form: TYPE_NODE_CELL, name: type_node_name(^table, dimension.axes[at].name), first: exponent}
+        chain = type_node_cell(^table, ^cell, chain)
+    }
+    type_node_put(^table, TypeNode{form: TYPE_NODE_DIMENSION, first: chain})
+}
+
+type_node_names: fn(table: ^Interner, texts: [String]) -> U32 {
+    ^chain: U32{0}
+    ^at: texts.len()
+    loop at > 0 {
+        at -= 1
+        ^cell: TypeNode{form: TYPE_NODE_CELL, name: type_node_name(^table, texts[at])}
+        chain = type_node_cell(^table, ^cell, chain)
+    }
+    chain
+}
+
+type_node_view_paths: fn(table: ^Interner, paths: [ViewSourcePath]) -> U32 {
+    ^chain: U32{0}
+    ^at: paths.len()
+    loop at > 0 {
+        at -= 1
+        path: paths[at]
+        ^projections: U32{0}
+        ^index: path.projections.len()
+        loop index > 0 {
+            index -= 1
+            ^projection: TypeNode{form: TYPE_NODE_CELL, value: type_node_projection_code(path.projections[index])}
+            if path.projections[index] == .Field(field) { projection.name = type_node_name(^table, field) }
+            projections = type_node_cell(^table, ^projection, projections)
+        }
+        source: if path.source == {
+            .Receiver -> type_node_put(^table, TypeNode{form: TYPE_NODE_SOURCE_RECEIVER})
+            .Parameter(parameter) -> type_node_put(^table, TypeNode{form: TYPE_NODE_SOURCE_PARAMETER, value: parameter})
+            .Static(module_path, name) -> {
+                module_name: type_node_name(^table, module_path)
+                static_name: type_node_name(^table, name)
+                type_node_put(^table, TypeNode{form: TYPE_NODE_SOURCE_STATIC, name: module_name, label: static_name})
+            }
+        }
+        ^cell: TypeNode{form: TYPE_NODE_CELL, first: source, third: projections}
+        chain = type_node_cell(^table, ^cell, chain)
+    }
+    chain
+}
+
+type_node_call: fn(table: ^Interner, metadata: FunctionCallMetadata) -> U32 {
+    names: type_node_names(^table, metadata.names)
+    ^defaults: U32{0}
+    ^at: metadata.defaults.len()
+    loop at > 0 {
+        at -= 1
+        ^cell: TypeNode{form: TYPE_NODE_CELL}
+        if metadata.defaults[at] == .Val(default) {
+            source_file: type_node_name(^table, default.source_file)
+            owner_key: type_node_name(^table, default.owner_key)
+            cell.first = type_node_put(^table, TypeNode{form: TYPE_NODE_DEFAULT, name: source_file, label: owner_key, value: default.parameter_index, low: default.span.start, high: default.span.end})
+        }
+        defaults = type_node_cell(^table, ^cell, defaults)
+    }
+    ^variadic: U32{0}
+    at = metadata.variadic.len()
+    loop at > 0 {
+        at -= 1
+        ^cell: TypeNode{form: TYPE_NODE_CELL, value: if metadata.variadic[at] { 1 } else { 0 }}
+        variadic = type_node_cell(^table, ^cell, variadic)
+    }
+    ^conventions: U32{0}
+    at = metadata.conventions.len()
+    loop at > 0 {
+        at -= 1
+        ^cell: TypeNode{form: TYPE_NODE_CELL, value: type_node_convention_code(metadata.conventions[at])}
+        conventions = type_node_cell(^table, ^cell, conventions)
+    }
+    more: type_node_put(^table, TypeNode{form: TYPE_NODE_CALL_MORE, first: conventions})
+    type_node_put(^table, TypeNode{form: TYPE_NODE_CALL, first: names, second: defaults, third: variadic, fourth: more, value: type_node_call_flags(metadata)})
+}
+
+// A CALL node's value: 1 for a `#Once` function, plus 2 for one with no copy.
+type_node_call_flags: fn(metadata: FunctionCallMetadata) -> Int {
+    ^flags: 0
+    if metadata.once { flags += 1 }
+    if metadata.unique { flags += 2 }
+    flags
+}
+
+// The FN node of a Fn type's metadata; 0 when it has none.
+type_node_fn: fn(table: ^Interner, effect_bound: [EffectRowEntry]?, param_contract: [CallContractRow]?, call_metadata: FunctionCallMetadata?, return_view_provenance: ViewProvenanceMap?) -> U32 {
+    if effect_bound == None && param_contract == None && call_metadata == None && return_view_provenance == None { return U32{0} }
+    ^effects: U32{0}
+    if effect_bound == .Val(entries) {
+        ^chain: U32{0}
+        ^at: entries.len()
+        loop at > 0 {
+            at -= 1
+            ^cell: TypeNode{form: TYPE_NODE_CELL, name: type_node_name(^table, entries[at].name), low: entries[at].span.start, high: entries[at].span.end}
+            chain = type_node_cell(^table, ^cell, chain)
+        }
+        effects = type_node_put(^table, TypeNode{form: TYPE_NODE_LIST, first: chain})
+    }
+    ^contracts: U32{0}
+    if param_contract == .Val(rows) {
+        ^chain: U32{0}
+        ^at: rows.len()
+        loop at > 0 {
+            at -= 1
+            ^cell: TypeNode{form: TYPE_NODE_CELL, name: type_node_name(^table, rows[at].label), value: type_node_zone_code(rows[at].zone)}
+            chain = type_node_cell(^table, ^cell, chain)
+        }
+        contracts = type_node_put(^table, TypeNode{form: TYPE_NODE_LIST, first: chain})
+    }
+    call: if call_metadata == .Val(metadata) { type_node_call(^table, metadata) } else { U32{0} }
+    ^provenance: U32{0}
+    if return_view_provenance == .Val(map) {
+        ^chain: U32{0}
+        ^at: map.entries.len()
+        loop at > 0 {
+            at -= 1
+            slot: type_node_names(^table, map.entries[at].slot)
+            paths: type_node_view_paths(^table, map.entries[at].value.sources)
+            ^cell: TypeNode{form: TYPE_NODE_CELL, first: slot, third: paths, value: if map.entries[at].value.mutable { 1 } else { 0 }}
+            chain = type_node_cell(^table, ^cell, chain)
+        }
+        provenance = type_node_put(^table, TypeNode{form: TYPE_NODE_LIST, first: chain})
+    }
+    type_node_put(^table, TypeNode{form: TYPE_NODE_FN, first: effects, second: contracts, third: call, fourth: provenance})
+}
+
+// --- Interning a payload into a worker's InternerDelta over `shared` ---
+
+delta_node_put: fn(shared: Interner, delta: ^InternerDelta, node: TypeNode) -> U32 {
+    delta_sides_intern(shared.nodes, ^delta.nodes, delta.base.nodes, node, type_node_hash(node))
+}
+
+delta_node_name: fn(shared: Interner, delta: ^InternerDelta, text: String) -> U32 { delta_name_intern(shared, ^delta, text).id }
+
+delta_node_cell: fn(shared: Interner, delta: ^InternerDelta, cell: ^TypeNode, chain: U32) -> U32 {
+    cell.form = TYPE_NODE_CELL
+    cell.second = chain
+    delta_node_put(shared, ^delta, cell)
+}
+
+delta_node_measure: fn(shared: Interner, delta: ^InternerDelta, measure: Measure) -> U32 {
+    if measure == {
+        .Literal(kind, value) -> {
+            kind_name: delta_node_name(shared, ^delta, kind)
+            delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_MEASURE_LITERAL, name: kind_name, value: value})
+        }
+        .SignedLiteral(kind, value) -> {
+            kind_name: delta_node_name(shared, ^delta, kind)
+            delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_MEASURE_SIGNED, name: kind_name, value: value})
+        }
+        .Symbol(kind, name) -> {
+            kind_name: delta_node_name(shared, ^delta, kind)
+            symbol: delta_node_name(shared, ^delta, name)
+            delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_MEASURE_SYMBOL, name: kind_name, label: symbol})
+        }
+        .Combined(kind, rule, left, right) -> {
+            left_row: delta_node_measure(shared, ^delta, left)
+            right_row: delta_node_measure(shared, ^delta, right)
+            kind_name: delta_node_name(shared, ^delta, kind)
+            delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_MEASURE_COMBINED, name: kind_name, first: left_row, second: right_row, value: type_node_rule_code(rule)})
+        }
+    }
+}
+
+delta_node_tag: fn(shared: Interner, delta: ^InternerDelta, marker: TagMarker) -> U32 {
+    if marker == {
+        .User(name) -> {
+            user: delta_node_name(shared, ^delta, name)
+            delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_TAG_USER, name: user})
+        }
+        .Internal(internal_tag) -> delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_TAG_INTERNAL, value: type_node_internal_tag_code(internal_tag)})
+    }
+}
+
+delta_node_dimension: fn(shared: Interner, delta: ^InternerDelta, dimension: Dimension) -> U32 {
+    ^chain: U32{0}
+    ^at: dimension.axes.len()
+    loop at > 0 {
+        at -= 1
+        exponent: delta_node_measure(shared, ^delta, dimension.axes[at].exponent)
+        ^cell: TypeNode{form: TYPE_NODE_CELL, name: delta_node_name(shared, ^delta, dimension.axes[at].name), first: exponent}
+        chain = delta_node_cell(shared, ^delta, ^cell, chain)
+    }
+    delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_DIMENSION, first: chain})
+}
+
+delta_node_names: fn(shared: Interner, delta: ^InternerDelta, texts: [String]) -> U32 {
+    ^chain: U32{0}
+    ^at: texts.len()
+    loop at > 0 {
+        at -= 1
+        ^cell: TypeNode{form: TYPE_NODE_CELL, name: delta_node_name(shared, ^delta, texts[at])}
+        chain = delta_node_cell(shared, ^delta, ^cell, chain)
+    }
+    chain
+}
+
+delta_node_view_paths: fn(shared: Interner, delta: ^InternerDelta, paths: [ViewSourcePath]) -> U32 {
+    ^chain: U32{0}
+    ^at: paths.len()
+    loop at > 0 {
+        at -= 1
+        path: paths[at]
+        ^projections: U32{0}
+        ^index: path.projections.len()
+        loop index > 0 {
+            index -= 1
+            ^projection: TypeNode{form: TYPE_NODE_CELL, value: type_node_projection_code(path.projections[index])}
+            if path.projections[index] == .Field(field) { projection.name = delta_node_name(shared, ^delta, field) }
+            projections = delta_node_cell(shared, ^delta, ^projection, projections)
+        }
+        source: if path.source == {
+            .Receiver -> delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_SOURCE_RECEIVER})
+            .Parameter(parameter) -> delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_SOURCE_PARAMETER, value: parameter})
+            .Static(module_path, name) -> {
+                module_name: delta_node_name(shared, ^delta, module_path)
+                static_name: delta_node_name(shared, ^delta, name)
+                delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_SOURCE_STATIC, name: module_name, label: static_name})
+            }
+        }
+        ^cell: TypeNode{form: TYPE_NODE_CELL, first: source, third: projections}
+        chain = delta_node_cell(shared, ^delta, ^cell, chain)
+    }
+    chain
+}
+
+delta_node_call: fn(shared: Interner, delta: ^InternerDelta, metadata: FunctionCallMetadata) -> U32 {
+    names: delta_node_names(shared, ^delta, metadata.names)
+    ^defaults: U32{0}
+    ^at: metadata.defaults.len()
+    loop at > 0 {
+        at -= 1
+        ^cell: TypeNode{form: TYPE_NODE_CELL}
+        if metadata.defaults[at] == .Val(default) {
+            source_file: delta_node_name(shared, ^delta, default.source_file)
+            owner_key: delta_node_name(shared, ^delta, default.owner_key)
+            cell.first = delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_DEFAULT, name: source_file, label: owner_key, value: default.parameter_index, low: default.span.start, high: default.span.end})
+        }
+        defaults = delta_node_cell(shared, ^delta, ^cell, defaults)
+    }
+    ^variadic: U32{0}
+    at = metadata.variadic.len()
+    loop at > 0 {
+        at -= 1
+        ^cell: TypeNode{form: TYPE_NODE_CELL, value: if metadata.variadic[at] { 1 } else { 0 }}
+        variadic = delta_node_cell(shared, ^delta, ^cell, variadic)
+    }
+    ^conventions: U32{0}
+    at = metadata.conventions.len()
+    loop at > 0 {
+        at -= 1
+        ^cell: TypeNode{form: TYPE_NODE_CELL, value: type_node_convention_code(metadata.conventions[at])}
+        conventions = delta_node_cell(shared, ^delta, ^cell, conventions)
+    }
+    more: delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_CALL_MORE, first: conventions})
+    delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_CALL, first: names, second: defaults, third: variadic, fourth: more, value: type_node_call_flags(metadata)})
+}
+
+delta_node_fn: fn(shared: Interner, delta: ^InternerDelta, effect_bound: [EffectRowEntry]?, param_contract: [CallContractRow]?, call_metadata: FunctionCallMetadata?, return_view_provenance: ViewProvenanceMap?) -> U32 {
+    if effect_bound == None && param_contract == None && call_metadata == None && return_view_provenance == None { return U32{0} }
+    ^effects: U32{0}
+    if effect_bound == .Val(entries) {
+        ^chain: U32{0}
+        ^at: entries.len()
+        loop at > 0 {
+            at -= 1
+            ^cell: TypeNode{form: TYPE_NODE_CELL, name: delta_node_name(shared, ^delta, entries[at].name), low: entries[at].span.start, high: entries[at].span.end}
+            chain = delta_node_cell(shared, ^delta, ^cell, chain)
+        }
+        effects = delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_LIST, first: chain})
+    }
+    ^contracts: U32{0}
+    if param_contract == .Val(rows) {
+        ^chain: U32{0}
+        ^at: rows.len()
+        loop at > 0 {
+            at -= 1
+            ^cell: TypeNode{form: TYPE_NODE_CELL, name: delta_node_name(shared, ^delta, rows[at].label), value: type_node_zone_code(rows[at].zone)}
+            chain = delta_node_cell(shared, ^delta, ^cell, chain)
+        }
+        contracts = delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_LIST, first: chain})
+    }
+    call: if call_metadata == .Val(metadata) { delta_node_call(shared, ^delta, metadata) } else { U32{0} }
+    ^provenance: U32{0}
+    if return_view_provenance == .Val(map) {
+        ^chain: U32{0}
+        ^at: map.entries.len()
+        loop at > 0 {
+            at -= 1
+            slot: delta_node_names(shared, ^delta, map.entries[at].slot)
+            paths: delta_node_view_paths(shared, ^delta, map.entries[at].value.sources)
+            ^cell: TypeNode{form: TYPE_NODE_CELL, first: slot, third: paths, value: if map.entries[at].value.mutable { 1 } else { 0 }}
+            chain = delta_node_cell(shared, ^delta, ^cell, chain)
+        }
+        provenance = delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_LIST, first: chain})
+    }
+    delta_node_put(shared, ^delta, TypeNode{form: TYPE_NODE_FN, first: effects, second: contracts, third: call, fourth: provenance})
+}
+
+// --- Reading a payload back: `shared`'s rows, then `nodes` and `names` past `base` ---
+
+// Every row and name of `table` is its own.
+type_node_base: fn(table: Interner) -> TypeNodeBase {
+    TypeNodeBase{nodes: table.nodes.rows.len(), names: table.names.texts.len()}
+}
+
+delta_node_base: fn(delta: InternerDelta) -> TypeNodeBase {
+    TypeNodeBase{nodes: delta.base.nodes, names: delta.base.names}
+}
+
+type_node_at: fn(shared: Interner, nodes: TypeSides<TypeNode>, base: TypeNodeBase, row: U32) -> TypeNode {
+    at: Int{row}
+    if at <= base.nodes { return shared.nodes.rows[at - 1] }
+    nodes.rows[at - base.nodes - 1]
+}
+
+type_node_text: fn(shared: Interner, names: NameTable, base: TypeNodeBase, name: U32) -> String {
+    at: Int{name}
+    if at < base.names { return name_text(shared.names, Name{id: name}) }
+    name_text(names, Name{id: U32{at - base.names + 1}})
+}
+
+type_node_measure_of: fn(shared: Interner, nodes: TypeSides<TypeNode>, names: NameTable, base: TypeNodeBase, row: U32) -> Measure {
+    node: type_node_at(shared, nodes, base, row)
+    kind: type_node_text(shared, names, base, node.name)
+    if node.form == TYPE_NODE_MEASURE_LITERAL { return Measure.Literal{kind: kind, value: node.value} }
+    if node.form == TYPE_NODE_MEASURE_SIGNED { return Measure.SignedLiteral{kind: kind, value: node.value} }
+    if node.form == TYPE_NODE_MEASURE_SYMBOL { return Measure.Symbol{kind: kind, name: type_node_text(shared, names, base, node.label)} }
+    Measure.Combined{kind: kind, rule: type_node_rule(node.value), left: type_node_measure_of(shared, nodes, names, base, node.first), right: type_node_measure_of(shared, nodes, names, base, node.second)}
+}
+
+type_node_tag_of: fn(shared: Interner, nodes: TypeSides<TypeNode>, names: NameTable, base: TypeNodeBase, row: U32) -> TagMarker {
+    node: type_node_at(shared, nodes, base, row)
+    if node.form == TYPE_NODE_TAG_USER { return TagMarker.User{name: type_node_text(shared, names, base, node.name)} }
+    TagMarker.Internal{internal_tag: type_node_internal_tag(node.value)}
+}
+
+type_node_dimension_of: fn(shared: Interner, nodes: TypeSides<TypeNode>, names: NameTable, base: TypeNodeBase, row: U32) -> Dimension {
+    ^axes: [DimensionAxis]{}
+    ^cell: type_node_at(shared, nodes, base, row).first
+    loop cell != 0 {
+        node: type_node_at(shared, nodes, base, cell)
+        axes.push(DimensionAxis{name: type_node_text(shared, names, base, node.name), exponent: type_node_measure_of(shared, nodes, names, base, node.first)})
+        cell = node.second
+    }
+    Dimension{axes: axes}
+}
+
+type_node_names_of: fn(shared: Interner, nodes: TypeSides<TypeNode>, names: NameTable, base: TypeNodeBase, first: U32) -> [String] {
+    ^texts: [String]{}
+    ^cell: first
+    loop cell != 0 {
+        node: type_node_at(shared, nodes, base, cell)
+        texts.push(type_node_text(shared, names, base, node.name))
+        cell = node.second
+    }
+    texts
+}
+
+type_node_view_paths_of: fn(shared: Interner, nodes: TypeSides<TypeNode>, names: NameTable, base: TypeNodeBase, first: U32) -> [ViewSourcePath] {
+    ^paths: [ViewSourcePath]{}
+    ^cell: first
+    loop cell != 0 {
+        node: type_node_at(shared, nodes, base, cell)
+        held: type_node_at(shared, nodes, base, node.first)
+        source: if {
+            held.form == TYPE_NODE_SOURCE_RECEIVER -> ViewSource.Receiver
+            held.form == TYPE_NODE_SOURCE_PARAMETER -> ViewSource.Parameter{index: held.value}
+            else -> ViewSource.Static{module_path: type_node_text(shared, names, base, held.name), name: type_node_text(shared, names, base, held.label)}
+        }
+        ^projections: [ViewSourceProjection]{}
+        ^at: node.third
+        loop at != 0 {
+            projection: type_node_at(shared, nodes, base, at)
+            projections.push(if projection.value == {
+                0 -> ViewSourceProjection.Field{name: type_node_text(shared, names, base, projection.name)}
+                1 -> ViewSourceProjection.Index
+                else -> ViewSourceProjection.Range
+            })
+            at = projection.second
+        }
+        paths.push(ViewSourcePath{source: source, projections: projections})
+        cell = node.second
+    }
+    paths
+}
+
+type_node_call_of: fn(shared: Interner, nodes: TypeSides<TypeNode>, names: NameTable, base: TypeNodeBase, row: U32) -> FunctionCallMetadata {
+    call: type_node_at(shared, nodes, base, row)
+    more: type_node_at(shared, nodes, base, call.fourth)
+    ^defaults: [FunctionDefaultRef?]{}
+    ^cell: call.second
+    loop cell != 0 {
+        node: type_node_at(shared, nodes, base, cell)
+        if {
+            node.first == 0 -> defaults.push(None)
+            else -> {
+                held: type_node_at(shared, nodes, base, node.first)
+                defaults.push(Val(FunctionDefaultRef{source_file: type_node_text(shared, names, base, held.name), owner_key: type_node_text(shared, names, base, held.label), parameter_index: held.value, span: Span{start: held.low, end: held.high}}))
+            }
+        }
+        cell = node.second
+    }
+    ^variadic: [Bool]{}
+    cell = call.third
+    loop cell != 0 {
+        node: type_node_at(shared, nodes, base, cell)
+        variadic.push(node.value != 0)
+        cell = node.second
+    }
+    ^conventions: [AccessConvention]{}
+    cell = more.first
+    loop cell != 0 {
+        node: type_node_at(shared, nodes, base, cell)
+        conventions.push(type_node_convention(node.value))
+        cell = node.second
+    }
+    FunctionCallMetadata{names: type_node_names_of(shared, nodes, names, base, call.first), defaults: defaults, variadic: variadic, conventions: conventions, once: call.value % 2 == 1, unique: call.value >= 2}
+}
+
+// The metadata FN node `row` spells; all none for row 0.
+type_node_fn_of: fn(shared: Interner, nodes: TypeSides<TypeNode>, names: NameTable, base: TypeNodeBase, row: U32) -> TypeFnMetadata {
+    ^metadata: TypeFnMetadata{effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
+    if row == 0 { return metadata }
+    held: type_node_at(shared, nodes, base, row)
+    if held.first != 0 {
+        ^entries: [EffectRowEntry]{}
+        ^cell: type_node_at(shared, nodes, base, held.first).first
+        loop cell != 0 {
+            node: type_node_at(shared, nodes, base, cell)
+            entries.push(EffectRowEntry{name: type_node_text(shared, names, base, node.name), span: Span{start: node.low, end: node.high}})
+            cell = node.second
+        }
+        metadata.effect_bound = Val(entries)
+    }
+    if held.second != 0 {
+        ^rows: [CallContractRow]{}
+        ^cell: type_node_at(shared, nodes, base, held.second).first
+        loop cell != 0 {
+            node: type_node_at(shared, nodes, base, cell)
+            rows.push(CallContractRow{label: type_node_text(shared, names, base, node.name), zone: type_node_zone(node.value)})
+            cell = node.second
+        }
+        metadata.param_contract = Val(rows)
+    }
+    if held.third != 0 { metadata.call_metadata = Val(type_node_call_of(shared, nodes, names, base, held.third)) }
+    if held.fourth != 0 {
+        ^entries: [ViewProvenanceEntry]{}
+        ^cell: type_node_at(shared, nodes, base, held.fourth).first
+        loop cell != 0 {
+            node: type_node_at(shared, nodes, base, cell)
+            entries.push(ViewProvenanceEntry{slot: type_node_names_of(shared, nodes, names, base, node.first), value: ViewProvenance{sources: type_node_view_paths_of(shared, nodes, names, base, node.third), mutable: node.value != 0}})
+            cell = node.second
+        }
+        metadata.return_view_provenance = Val(ViewProvenanceMap{entries: entries})
+    }
+    metadata
+}
+
+// The payloads of an interner's own side rows.
+type_measure_of: fn(table: Interner, row: U32) -> Measure { type_node_measure_of(table, table.nodes, table.names, type_node_base(table), row) }
+
+type_tag_of: fn(table: Interner, row: U32) -> TagMarker { type_node_tag_of(table, table.nodes, table.names, type_node_base(table), row) }
+
+type_dimension_of: fn(table: Interner, row: U32) -> Dimension { type_node_dimension_of(table, table.nodes, table.names, type_node_base(table), row) }
+
+type_fn_metadata_of: fn(table: Interner, row: U32) -> TypeFnMetadata { type_node_fn_of(table, table.nodes, table.names, type_node_base(table), row) }
+
+// The payloads of a worker delta's side rows, shared or its own.
+delta_measure_of: fn(shared: Interner, delta: InternerDelta, row: U32) -> Measure { type_node_measure_of(shared, delta.nodes, delta.names, delta_node_base(delta), row) }
+
+delta_tag_of: fn(shared: Interner, delta: InternerDelta, row: U32) -> TagMarker { type_node_tag_of(shared, delta.nodes, delta.names, delta_node_base(delta), row) }
+
+delta_dimension_of: fn(shared: Interner, delta: InternerDelta, row: U32) -> Dimension { type_node_dimension_of(shared, delta.nodes, delta.names, delta_node_base(delta), row) }
+
+delta_fn_metadata_of: fn(shared: Interner, delta: InternerDelta, row: U32) -> TypeFnMetadata { type_node_fn_of(shared, delta.nodes, delta.names, delta_node_base(delta), row) }
+
+// --- Merging a worker's own nodes ---
+
+// Worker node `node` renumbered: its names through `remap`, and its node
+// operands past `mark` (the fork's last shared row) through `rows`, the
+// new row of each own row before it.
+type_node_merged: fn(node: TypeNode, remap: InternerRemap, mark: Int, rows: [U32]) -> TypeNode {
+    TypeNode{
+        form: node.form,
+        name: type_merged_name(remap, node.name),
+        label: type_merged_name(remap, node.label),
+        first: type_remap_side(node.first, mark, rows),
+        second: type_remap_side(node.second, mark, rows),
+        third: type_remap_side(node.third, mark, rows),
+        fourth: type_remap_side(node.fourth, mark, rows),
+        value: node.value,
+        low: node.low,
+        high: node.high,
+    }
+}
+
+// Adds the worker's own nodes (`worker`'s rows from `first` on, numbered
+// from `mark` plus one) to `into` in row order; returns each one's row there.
+type_nodes_merge: fn(into: ^Interner, worker: TypeSides<TypeNode>, first: Int, mark: Int, remap: InternerRemap) -> [U32] {
+    ^rows: [U32]{}
+    loop at in first..<worker.rows.len() {
+        node: type_node_merged(worker.rows[at], remap, mark, rows)
+        rows.push(type_node_put(^into, node))
+    }
+    rows
+}
+
+// Adds worker delta `from`'s own nodes to `into`, a delta over the same
+// `shared`; returns each one's row in (`shared`, `into`).
+delta_nodes_merge: fn(shared: Interner, into: ^InternerDelta, from: TypeSides<TypeNode>, mark: Int, remap: InternerRemap) -> [U32] {
+    ^rows: [U32]{}
+    loop at in 0..<from.rows.len() {
+        node: type_node_merged(from.rows[at], remap, mark, rows)
+        rows.push(delta_node_put(shared, ^into, node))
+    }
+    rows
+}
+
+#Test("every side payload round-trips through its nodes, shared or a delta's own") {
+    ^table: interner()
+    measure: Measure.Combined{kind: "len", rule: MeasureRule.Mul, left: Measure.Symbol{kind: "len", name: "N"}, right: Measure.SignedLiteral{kind: "len", value: -3}}
+    measure_row: type_node_measure(^table, measure)
+    assert_eq(type_measure_of(table, measure_row), measure)
+    assert_eq(type_node_measure(^table, measure), measure_row)
+    dimension: Dimension{axes: [DimensionAxis]{DimensionAxis{name: "m", exponent: Measure.SignedLiteral{kind: "dimension", value: 1}}, DimensionAxis{name: "s", exponent: Measure.SignedLiteral{kind: "dimension", value: -2}}}}
+    assert_eq(type_dimension_of(table, type_node_dimension(^table, dimension)), dimension)
+    user: TagMarker.User{name: "Celsius"}
+    assert_eq(type_tag_of(table, type_node_tag(^table, user)), user)
+    internal: TagMarker.Internal{internal_tag: InternalTag.CppCallbackABI}
+    assert_eq(type_tag_of(table, type_node_tag(^table, internal)), internal)
+    effects: [EffectRowEntry]{EffectRowEntry{name: "IO", span: Span{start: 1, end: 2}}}
+    contract: [CallContractRow]{CallContractRow{label: "to", zone: ParamZone.LabelOnly}}
+    call: FunctionCallMetadata{names: [String]{"a", "to"}, defaults: [FunctionDefaultRef?]{None, Val(FunctionDefaultRef{source_file: "a.jet", owner_key: "f", parameter_index: 1, span: Span{start: 4, end: 9}})}, variadic: [Bool]{false, true}, conventions: [AccessConvention]{AccessConvention.Read, AccessConvention.Move}, once: true}
+    provenance: ViewProvenanceMap{entries: [ViewProvenanceEntry]{ViewProvenanceEntry{slot: [String]{"items"}, value: ViewProvenance{sources: [ViewSourcePath]{ViewSourcePath{source: ViewSource.Parameter{index: 0}, projections: [ViewSourceProjection]{ViewSourceProjection.Field{name: "rows"}, ViewSourceProjection.Index}}, ViewSourcePath{source: ViewSource.Static{module_path: "app", name: "TABLE"}, projections: [ViewSourceProjection]{}}}, mutable: true}}}}
+    fn_row: type_node_fn(^table, Val(effects), Val(contract), Val(call), Val(provenance))
+    read: type_fn_metadata_of(table, fn_row)
+    assert_eq(read.effect_bound, Val(effects))
+    assert_eq(read.param_contract, Val(contract))
+    assert_eq(read.call_metadata, Val(call))
+    assert_eq(read.return_view_provenance, Val(provenance))
+    assert_eq(type_node_fn(^table, None, None, None, None), U32{0})
+    // A delta finds the shared rows and adds its own past the base.
+    ^delta: interner_fork_delta(table)
+    assert_eq(delta_node_measure(table, ^delta, measure), measure_row)
+    assert_eq(delta.nodes.rows.len(), 0)
+    fresh: Measure.Symbol{kind: "len", name: "Fresh"}
+    own: delta_node_measure(table, ^delta, fresh)
+    assert(Int{own} > delta.base.nodes)
+    assert_eq(delta_measure_of(table, delta, own), fresh)
+    assert_eq(delta_measure_of(table, delta, measure_row), measure)
+    assert_eq(delta_fn_metadata_of(table, delta, delta_node_fn(table, ^delta, Val(effects), Val(contract), Val(call), Val(provenance))).call_metadata, Val(call))
+}

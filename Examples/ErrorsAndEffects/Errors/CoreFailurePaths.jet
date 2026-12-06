@@ -1,0 +1,210 @@
+// Core failure paths: malformed input, EOF, limits, I/O failure, cancellation,
+// and an unsupported target each produce a repairable, redacted diagnostic;
+// scoped Core resources unwind in one LIFO cleanup order on early failure;
+// and archive `deflate`, `compress`, and `tar_add` return typed `ArchiveError`.
+package: {
+    name: "core_failure_paths"
+    authority: { allow: [Env, FS, IO, Net, Rand, Time] }
+}
+
+use {
+    archive: core.archive
+    core.archive.[ArchiveError]
+    core.encoding.[EncodingLimits]
+    core.net.[NetError, TCPListener]
+    csv: core.encoding.csv
+    files: core.files
+    json: core.encoding.json
+    net: core.net
+    time: core.time
+    ws: core.net.ws
+}
+
+CleanupLog: struct {
+    entries: [String],
+}
+
+TraceGuard: struct {
+    label: String,
+    log: Shared<CleanupLog>,
+
+    impl Close {
+        close: fn(^^self) {
+            guard: self.log.guard_edit()
+            guard.value.entries.push("close:{self.label}")
+        }
+    }
+}
+
+failing_core_path: fn(root_path: String, lock_path: String, log: Shared<CleanupLog>) -[FS, Env]> [U8] IOError! {
+    _outer: TraceGuard{label: "outer", log: log.copy()}
+    _lock: files.lock(lock_path)!
+    _inner: TraceGuard{label: "inner", log: log.copy()}
+    files.read_bytes("{root_path}/missing-secret.txt")!
+}
+
+read_trace: fn(log: Shared<CleanupLog>) -> String {
+    guard: log.guard_read()
+    guard.value.entries.join(", ")
+}
+
+run_io_cleanup_scope: fn(log: Shared<CleanupLog>) -[FS, Env, IO, State]> String {
+    dir: files.temp_dir("core_failure_paths") !! panic("temp_dir")
+    saved_root: dir.path.copy()
+    lock_path: "{saved_root}/resource.lock"
+
+    if failing_core_path(saved_root, lock_path, log) == {
+        .Ok(_) -> panic("expected missing file error")
+        .Err(io_err) -> {
+            pub_msg: io_err.display()
+            detail_msg: io_err.debug()
+            assert(!pub_msg.contains("missing-secret.txt"))
+            assert(!pub_msg.contains(saved_root))
+            assert(!pub_msg.contains("ENOENT"))
+            assert(detail_msg.contains("missing-secret.txt"))
+            detail_norm: detail_msg.replace(saved_root, "<tmp>")
+            print("io.public={pub_msg}")
+            print("io.detail={detail_norm}")
+        }
+    }
+
+    print("cleanup.order={read_trace(log)}")
+
+    if files.try_lock(lock_path) == {
+        .Ok(.Val(_reacquired)) -> print("cleanup.lock=released_and_reacquired")
+        .Ok(.None) -> panic("expected lock to be released on error unwind")
+        .Err(_) -> panic("unexpected try_lock io error")
+    }
+
+    saved_root
+}
+
+accept_until_canceled: fn(listener: TCPListener, started: Sender<Int>) -[Net, Time.Wait]> NetError {
+    started.send(1) !! panic("started send")
+    if listener.accept() == {
+        .Ok(_) -> panic("expected canceled accept")
+        .Err(err) -> err
+    }
+}
+
+trigger_canceled_accept: fn() -[Net, Time.Wait]> NetError {
+    loop _ in 0..<16 {
+        listener: net.tcp_listen("127.0.0.1:0") !! panic("tcp_listen")
+        { sender: started_tx, receiver: started_rx }: channel<Int>(capacity: 1)
+        worker: task accept_until_canceled(listener, started_tx)
+        _: started_rx.receive() !! panic("started recv")
+        time.sleep(20ms)
+        worker.cancel()
+        if worker.join() == {
+            .Ok(cancel_err) -> return cancel_err
+            .Err(failure) -> {
+                if failure != TaskFailure.Canceled { panic("unexpected accept worker failure: {failure}") }
+            }
+        }
+    }
+    panic("expected NetError.Canceled from canceled accept")
+}
+
+expect_archive_ok: fn(result: [U8] ArchiveError!, label: String) -> [U8] {
+    result.copy() !! panic("{label} failed")
+}
+
+expect_archive_err: fn(result: [U8] ArchiveError!, label: String) -> ArchiveError {
+    if result == {
+        .Ok(_) -> panic("expected {label} to fail with ArchiveError")
+        .Err(err) -> err
+    }
+}
+
+bytes_to_text: fn(bytes: [U8]) -> String {
+    String.from_bytes(bytes) !! panic("expected utf8 bytes")
+}
+
+run: fn() {
+    // 1. Malformed input
+    if json.parse("{{\"count\": }}") == {
+        .Ok(_) -> panic("expected malformed json error")
+        .Err(err) -> {
+            assert(!err.display().contains("count"))
+            print("malformed.public={err.display()}")
+            print("malformed.detail={err.debug()}")
+        }
+    }
+
+    // 2. Truncated input / EOF
+    if csv.parse("name,note\nalice,\"unterminated", header: true) == {
+        .Ok(_) -> panic("expected truncated csv error")
+        .Err(err) -> {
+            assert(err.kind == .Truncated)
+            assert(!err.display().contains("alice"))
+            print("eof.public={err.display()}")
+            print("eof.detail={err.debug()}")
+        }
+    }
+
+    // 3. Limits
+    ^tight: EncodingLimits.safe()
+    tight.max_depth = 2
+    if json.parse("[[[1]]]", limits: tight) == {
+        .Ok(_) -> panic("expected depth limit error")
+        .Err(err) -> {
+            assert(err.kind == .Limit)
+            print("limit.public={err.display()}")
+            print("limit.detail={err.debug()}")
+        }
+    }
+
+    // 4. I/O failure + LIFO cleanup order + real FileLock and TempDir release
+    log: Shared{CleanupLog{entries: [String]{}}}
+    saved_root: run_io_cleanup_scope(log)
+    assert(!files.exists(saved_root))
+    print("cleanup.temp_dir=removed")
+
+    // 5. Real cancellation from a Core TCP accept wait
+    cancel_err: trigger_canceled_accept()
+    if cancel_err == {
+        .Canceled(_) -> {}
+        .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .ConnectionReset(_) | .NotConnected(_) | .Closed(_) | .Timeout(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> panic("expected NetError.Canceled, got {cancel_err.debug()}")
+    }
+    assert(!cancel_err.display().contains("127.0.0.1"))
+    print("cancel.public={cancel_err.display()}")
+    print("cancel.detail={cancel_err.debug()}")
+
+    // 6. Real unsupported target from Core WebSocket URL validation (no socket opened)
+    if ws.connect("wss://example.com") == {
+        .Ok(_) -> panic("expected ws unsupported target error")
+        .Err(err) -> {
+            assert(err == .UnsupportedTarget)
+            assert(!err.display().contains("example.com"))
+            print("unsupported.public={err.display()}")
+            print("unsupported.detail={err.debug()}")
+        }
+    }
+
+    // 7. Archive deflate, compress, and tar_add return typed ArchiveError
+    payload: "core failure paths".bytes()
+
+    deflated: expect_archive_ok(archive.deflate(payload), "deflate")
+    inflated: expect_archive_ok(archive.inflate(deflated), "inflate")
+    print("archive.deflate=ok roundtrip={bytes_to_text(inflated)}")
+
+    compressed: expect_archive_ok(archive.compress(payload), "compress")
+    decompressed: expect_archive_ok(archive.decompress(compressed), "decompress")
+    print("archive.compress=ok roundtrip={bytes_to_text(decompressed)}")
+
+    tar_bytes: expect_archive_ok(archive.tar_add([U8]{}, "notes/hello.txt", payload), "tar_add")
+    extracted: expect_archive_ok(archive.tar_get(tar_bytes, "notes/hello.txt"), "tar_get")
+    print("archive.tar_add=ok entry={bytes_to_text(extracted)}")
+
+    tar_bad: expect_archive_err(archive.tar_add([U8]{}, "../escape.txt", payload), "tar_add traversal")
+    print("archive.tar_add.err=public:{tar_bad.display()} | detail:{tar_bad.debug()}")
+
+    inflate_bad: expect_archive_err(archive.inflate([U8]{U8{0xFF}, U8{0xFF}}), "inflate malformed")
+    print("archive.inflate.err=public:{inflate_bad.display()} | detail:{inflate_bad.debug()}")
+
+    decompress_bad: expect_archive_err(archive.decompress([U8]{U8{0x00}, U8{0x01}}), "decompress malformed")
+    print("archive.decompress.err=public:{decompress_bad.display()} | detail:{decompress_bad.debug()}")
+
+    tar_missing: expect_archive_err(archive.tar_get(tar_bytes, "missing.txt"), "tar_get missing")
+    print("archive.tar_get.err=public:{tar_missing.display()} | detail:{tar_missing.debug()}")
+}

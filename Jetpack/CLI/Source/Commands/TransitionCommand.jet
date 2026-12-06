@@ -4,7 +4,7 @@
 // Transition. `--check` previews the plan without writing; `--json` prints the
 // status object.
 
-cli_cmd_split: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time, Time.Wait]> Int Never! {
+cli_cmd_split: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time, Time.Wait, State]> Int {
     if parsed.positional.len() == 0 {
         theme.error_coded("E2104", "`jet split` needs a target", "a split moves one named fact out of `package.jet`, so it has to know which one", "use `jet split env` or `jet split package <name>`")
         return EXIT_USAGE
@@ -18,7 +18,7 @@ cli_cmd_split: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time, Time.Wai
         theme.error_coded("E2104", "`jet split package` needs a Package name", "a split moves one named fact out of `package.jet`, so it has to know which one", "use `jet split package <name>`")
         return EXIT_USAGE
     }
-    target: if kind == "env" -> SplitTarget.Environment else -> SplitTarget.Package(parsed.positional[1])
+    target: if kind == "env" { SplitTarget.Environment } else { SplitTarget.Package(parsed.positional[1].copy()) }
     check_only: parsed.flags.transition_check
     if env_transition_split(cli_current_dir(), target, check_only) == {
         .Ok(result) -> cli_transition_result(TRANSITION_SPLIT_VERB, result, check_only, parsed.flags.json)
@@ -26,7 +26,7 @@ cli_cmd_split: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time, Time.Wai
     }
 }
 
-cli_cmd_fold: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time, Time.Wait]> Int Never! {
+cli_cmd_fold: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time, Time.Wait, State]> Int {
     if parsed.positional.len() == 0 {
         theme.error_coded("E2104", "`jet fold` needs a generated transition path", "a fold reverses the one split that generated that file", "use `jet fold package/env.jet` or `jet fold packages/<name>/package.jet`")
         return EXIT_USAGE
@@ -41,9 +41,9 @@ cli_cmd_fold: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time, Time.Wait
 
 // The changed files, the package graph fingerprints, and either the preview
 // notice or the journal that a later fold reverses.
-cli_transition_result: fn(verb: String, result: TransitionResult, check_only: Bool, json: Bool) -[IO]> Int Never! {
+cli_transition_result: fn(verb: String, result: TransitionResult, check_only: Bool, json_value: Bool) -[IO]> Int {
     summary: result.summary
-    if json {
+    if json_value {
         ^changes: [Dyn]{}
         loop change in summary.changes {
             changes.push(report_status_object(StatusFields.new().with("path", Dyn.Text(change.path)).with("action", Dyn.Text(change.action.as_str()))))
@@ -59,13 +59,13 @@ cli_transition_result: fn(verb: String, result: TransitionResult, check_only: Bo
                     .with("after", Dyn.Text(summary.after_fingerprint))
                     .with("journal", Dyn.Text(summary.journal))
                     .with("changes", Dyn.Array(changes)),
-            ) ?? return cli_status_encoding_error(err),
+            ) !! return cli_status_encoding_error(err),
         )
         return EXIT_OK
     }
     loop change in summary.changes {
         action: change.action.as_str()
-        if check_only -> print("Would {action}: {change.path}") else {
+        if check_only { print("Would {action}: {change.path}") } else {
             print("{action.capitalize()}d {change.path}.")
         }
     }
@@ -75,21 +75,18 @@ cli_transition_result: fn(verb: String, result: TransitionResult, check_only: Bo
         print("Package graph before: {summary.before_fingerprint}")
         print("Package graph after: {summary.after_fingerprint}")
     }
-    if check_only -> print("No files changed.") else {
+    if check_only { print("No files changed.") } else {
         print("Transition journal: {summary.journal}")
     }
     EXIT_OK
 }
 
-// A refused transition, coded by what it refused: a retired manifest
-// (E1226), a destination that already exists (E1252), a journal that no
-// longer matches the files (E1204), or a Package input without the required
-// typed shape (E1215).
-cli_transition_error: fn(theme: Theme, error: EnvironmentError) -[IO, Time.Wait]> Int Never! {
+// A refused transition, coded by what it refused: a destination that already
+// exists (E1252), a journal that no longer matches the files (E1204), or a
+// Package input without the required typed shape (E1215).
+cli_transition_error: fn(theme: Theme, error: EnvironmentError) -[IO, Time.Wait, State]> Int {
     message: error.message()
-    if message.contains("pkg.jet") || message.contains("retired") {
-        theme.error_coded("E1226", message, "the package transition accepts only the current package manifest and its recorded migration path", "rename the retired manifest to `package.jet` in the project root")
-    } else if message.contains("already exists") {
+    if message.contains("already exists") {
         theme.error_coded("E1252", message, "a transition never overwrites an existing package manifest or generated role file", "review the existing file, or run the transition in an empty package root")
     } else if message.contains("journal") || message.contains("fingerprint") {
         theme.error_coded("E1204", message, "a recorded package transition no longer matches the files on disk, so Jet refuses a stale or tampered replay", "restore the recorded files or remove the stale transition journal and make a fresh checked transition")

@@ -6,19 +6,19 @@
 
 impl MetadataFacts {
     // Record one typed fact holding the compact JSON of `value`.
-    add_typed_json: fn(^self, key: String, value: Dyn) Never! {
+    add_typed_json: fn(^self, key: String, value: Dyn) {
         self.typed[key] = [String]{pkg_json_render(value)}
     }
 
     // Keep every native top-level field in the typed projection under
     // `namespace`, beside the byte-for-byte native document.
-    add_json_projection: fn(^self, namespace: String, object: [String:Dyn]) Never! {
-        loop key in object.keys().to_list() -> self.add_typed_json("{namespace}.{key}", object[key])
+    add_json_projection: fn(^self, namespace: String, object: [String:Dyn]) {
+        loop key in object.keys().to_list() { self.add_typed_json("{namespace}.{key}", object[key]) }
     }
 
     // Record a typed JSON fact that may be declared more than once; a second,
     // different value is a conflict and both values are kept.
-    add_conflicting_typed_json: fn(^self, key: String, value: Dyn) Never! {
+    add_conflicting_typed_json: fn(^self, key: String, value: Dyn) {
         rendered: pkg_json_render(value)
         existing: self.typed.get(key) ?? [String]{}
         loop previous in existing {
@@ -28,49 +28,49 @@ impl MetadataFacts {
             }
         }
         ^values: existing
-        if !values.contains(rendered) -> values.push(rendered)
+        if !values.contains(rendered) { values.push(rendered) }
         self.typed[key] = values
     }
 }
 
 // The non-blank string at `key`.
-provider_graph_json_string: fn(object: [String:Dyn], key: String) -> String? Never! {
+provider_graph_json_string: fn(object: [String:Dyn], key: String) -> String? {
     value: object.get(key) ?? return None
     text: pkg_json_text(value) ?? return None
-    if text.trim() == "" -> return None
+    if text.trim() == "" { return None }
     Val(text)
 }
 
 // A JSON whole number (no fraction or exponent). Strict `json.parse` keeps
 // every number as its exact lexeme (#4602).
-provider_graph_json_int: fn(value: Dyn) -> Int? Never! { foundation_json_integer(value) }
+provider_graph_json_int: fn(value: Dyn) -> Int? { foundation_json_integer(value) }
 
 // The first non-blank string among `keys`.
-provider_graph_json_first_string: fn(object: [String:Dyn], keys: [String]) -> String? Never! {
+provider_graph_json_first_string: fn(object: [String:Dyn], keys: [String]) -> String? {
     loop key in keys {
-        value: provider_graph_json_string(object, key) ?? next
+        value: provider_graph_json_string(object, key) ?? skip
         return Val(value)
     }
     None
 }
 
 // The first present of two optional values.
-provider_graph_either: fn<T>(first: T?, second: T?) -> T? Never! {
+provider_graph_either: fn<T>(first: T?, second: T?) -> T? {
     if first == {
         .Val(value) -> Val(value)
-        .None -> second
+        .None -> second.copy()
     }
 }
 
 // The keys of the object at `key`, in document order.
-provider_graph_json_keys: fn(object: [String:Dyn], key: String) -> [String] Never! {
+provider_graph_json_keys: fn(object: [String:Dyn], key: String) -> [String] {
     value: object.get(key) ?? return [String]{}
     fields: pkg_json_object(value) ?? return [String]{}
     fields.keys().to_list()
 }
 
 // Strings of the array at `key`; an object item contributes its `name`.
-provider_graph_json_array_strings: fn(object: [String:Dyn], key: String) -> [String] Never! {
+provider_graph_json_array_strings: fn(object: [String:Dyn], key: String) -> [String] {
     value: object.get(key) ?? return [String]{}
     items: pkg_json_array(value) ?? return [String]{}
     ^out: [String]{}
@@ -78,37 +78,37 @@ provider_graph_json_array_strings: fn(object: [String:Dyn], key: String) -> [Str
         if pkg_json_text(item) == {
             .Val(text) -> {
                 out.push(text)
-                next
+                skip
             }
             .None -> {}
         }
-        fields: pkg_json_object(item) ?? next
-        name_value: fields.get("name") ?? next
-        name: pkg_json_text(name_value) ?? next
+        fields: pkg_json_object(item) ?? skip
+        name_value: fields.get("name") ?? skip
+        name: pkg_json_text(name_value) ?? skip
         out.push(name)
     }
     out
 }
 
 // A string's text, anything else as compact JSON.
-provider_graph_json_value_text: fn(value: Dyn) -> String Never! {
+provider_graph_json_value_text: fn(value: Dyn) -> String {
     if value == {
         .Text(text) -> text
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> pkg_json_render(value)
     }
 }
 
-provider_graph_is_text: fn(value: Dyn) -> Bool Never! { pkg_json_text(value) != None }
+provider_graph_is_text: fn(value: Dyn) -> Bool { pkg_json_text(value) != None }
 
-provider_graph_is_non_blank_text: fn(value: Dyn) -> Bool Never! {
+provider_graph_is_non_blank_text: fn(value: Dyn) -> Bool {
     text: pkg_json_text(value) ?? return false
     text.trim() != ""
 }
 
-provider_graph_is_bool: fn(value: Dyn) -> Bool Never! { pkg_json_bool(value) != None }
+provider_graph_is_bool: fn(value: Dyn) -> Bool { pkg_json_bool(value) != None }
 
 // One string, or an array of only strings.
-provider_graph_json_string_list: fn(value: Dyn) -> [String]? Never! {
+provider_graph_json_string_list: fn(value: Dyn) -> [String]? {
     if pkg_json_text(value) == {
         .Val(text) -> return Val([String]{text})
         .None -> {}
@@ -123,7 +123,7 @@ provider_graph_json_string_list: fn(value: Dyn) -> [String]? Never! {
 }
 
 // The document's root object, or None when it is not a JSON object.
-provider_graph_json_root: fn(document: String) -> [String:Dyn]? Never! {
+provider_graph_json_root: fn(document: String) -> [String:Dyn]? {
     if pkg_json_parse_protocol(document) == {
         .Parsed(tree) -> pkg_json_object(tree)
         .Failed(_) -> None
@@ -131,7 +131,7 @@ provider_graph_json_root: fn(document: String) -> [String:Dyn]? Never! {
 }
 
 // Whether the document parses as any JSON value.
-provider_graph_json_parses: fn(document: String) -> Bool Never! {
+provider_graph_json_parses: fn(document: String) -> Bool {
     if pkg_json_parse_protocol(document) == {
         .Parsed(_) -> true
         .Failed(_) -> false
@@ -139,23 +139,23 @@ provider_graph_json_parses: fn(document: String) -> Bool Never! {
 }
 
 // The report with extra losses and conflicts appended.
-provider_graph_finish: fn(facts: MetadataFacts, losses: [String], conflicts: [String]) -> ProviderFactReport Never! {
+provider_graph_finish: fn(facts: MetadataFacts, losses: [String], conflicts: [String]) -> ProviderFactReport {
     ^report: ProviderFactReport.with_identity(facts)
-    loop loss in losses -> report.losses.push(loss.copy())
-    loop conflict in conflicts -> report.conflicts.push(conflict.copy())
+    loop loss in losses { report.losses.push(loss.copy()) }
+    loop conflict in conflicts { report.conflicts.push(conflict.copy()) }
     report
 }
 
 impl ProviderFactReport {
     // An npm package.json, or a packument with exactly one version.
-    npm_document: fn(document: String) -> ProviderFactReport Never! {
+    npm_document: fn(document: String) -> ProviderFactReport {
         object: provider_graph_json_root(document) ?? return ProviderFactReport.unreadable(ProviderFamily.Npm, "npm", "package.json is not valid JSON")
         ^facts: MetadataFacts.empty(ProviderFamily.Npm, provider_graph_json_string(object, "name") ?? "")
-        ^metadata: object
+        ^metadata: object.copy()
         ^is_packument: false
         ^losses: [String]{}
         ^conflicts: [String]{}
-        if facts.name == "" -> losses.push("npm metadata has no package name")
+        if facts.name == "" { losses.push("npm metadata has no package name") }
         facts.version = provider_graph_json_string(object, "version") ?? ""
         if object.has_key("version") && facts.version == "" {
             losses.push("npm metadata `version` must be a non-empty string")
@@ -166,11 +166,11 @@ impl ProviderFactReport {
                     if pkg_json_object(raw_versions) == {
                         .Val(versions) -> {
                             if versions.len() == 1 {
-                                version: versions.keys().to_list()[0]
+                                version: versions.keys().to_list()[0].copy()
                                 if pkg_json_object(versions[version]) == {
                                     .Val(package) -> {
-                                        facts.version = version
-                                        metadata = package
+                                        facts.version = version.copy()
+                                        metadata = package.copy()
                                         is_packument = true
                                         facts.add_json_projection("provider.npm.version.{version}", package)
                                     }
@@ -204,7 +204,7 @@ impl ProviderFactReport {
                         facts.bins = values.keys().to_list()
                     }
                     .None -> {
-                        if provider_graph_is_text(bin) -> facts.bins = [String]{facts.name} else {
+                        if provider_graph_is_text(bin) { facts.bins = [String]{facts.name} } else {
                             losses.push("npm `bin` must be a string or object")
                         }
                     }
@@ -212,7 +212,7 @@ impl ProviderFactReport {
             }
             .None -> {}
         }
-        if facts.name == "" -> facts.name = provider_graph_json_string(metadata, "name") ?? ""
+        if facts.name == "" { facts.name = provider_graph_json_string(metadata, "name") ?? "" }
         separate_package: is_packument && !pkg_json_objects_equal(metadata, object)
         if separate_package {
             top_name: provider_graph_json_string(object, "name")
@@ -236,7 +236,7 @@ impl ProviderFactReport {
         }
         facts.source_identity = "npm:{facts.name}@{facts.version}"
         facts.add_json_projection("provider.npm.native", object)
-        if separate_package -> facts.add_json_projection("provider.npm.package", metadata)
+        if separate_package { facts.add_json_projection("provider.npm.package", metadata) }
         dependency_sets: [{field: String, kind: String}]{
             {field: "dependencies", kind: "runtime"},
             {field: "devDependencies", kind: "dev"},
@@ -245,7 +245,7 @@ impl ProviderFactReport {
             {field: "bundledDependencies", kind: "bundled"},
         }
         loop set in dependency_sets {
-            value: metadata.get(set.field) ?? next
+            value: metadata.get(set.field) ?? skip
             bundled: set.field == "bundledDependencies"
             if !bundled {
                 if pkg_json_object(value) == {
@@ -256,7 +256,7 @@ impl ProviderFactReport {
                                 losses.push("npm `{set.field}.{name}` must retain a string requirement")
                             }
                         }
-                        next
+                        skip
                     }
                     .None -> {}
                 }
@@ -270,7 +270,7 @@ impl ProviderFactReport {
                                 losses.push("npm `bundledDependencies[{index}]` must be a package name")
                             }
                         }
-                        next
+                        skip
                     }
                     .None -> {}
                 }
@@ -284,7 +284,7 @@ impl ProviderFactReport {
                 if pkg_json_object(optional_value) == {
                     .Val(optional) -> {
                         loop name in runtime.keys().to_list() {
-                            requirement: optional.get(name) ?? next
+                            requirement: optional.get(name) ?? skip
                             if runtime[name] != requirement {
                                 losses.push("npm dependency `{name}` has different runtime and optional requirements")
                             }
@@ -313,10 +313,10 @@ impl ProviderFactReport {
         }
         platform_keys: [String]{"os", "cpu"}
         loop key in platform_keys {
-            value: metadata.get(key) ?? next
+            value: metadata.get(key) ?? skip
             if provider_graph_json_string_list(value) == {
                 .Val(values) -> {
-                    loop item in values -> facts.platforms.push("{key}:{item}")
+                    loop item in values { facts.platforms.push("{key}:{item}") }
                     facts.add_typed_json("provider.npm.platform.{key}", value)
                 }
                 .None -> losses.push("npm `{key}` must be a string or string array")
@@ -347,7 +347,7 @@ impl ProviderFactReport {
             {field: "dist-tags", target: "provider.npm.channel.dist_tags"},
         }
         loop projection in projections {
-            value: metadata.get(projection.field) ?? next
+            value: metadata.get(projection.field) ?? skip
             facts.add_typed_json(projection.target, value)
         }
         if metadata.get("yanked") == {
@@ -364,7 +364,7 @@ impl ProviderFactReport {
                     .Val(dist) -> {
                         dist_keys: [String]{"integrity", "shasum", "tarball"}
                         loop key in dist_keys {
-                            value: dist.get(key) ?? next
+                            value: dist.get(key) ?? skip
                             facts.add_typed_json("provider.npm.dist.{key}", value)
                             if !provider_graph_is_non_blank_text(value) {
                                 losses.push("npm dist field `{key}` must be a non-empty string")
@@ -381,23 +381,23 @@ impl ProviderFactReport {
     }
 
     // A PyPI JSON API record (`info` plus artifact `urls`).
-    pypi_json_document: fn(object: [String:Dyn]) -> ProviderFactReport Never! {
+    pypi_json_document: fn(object: [String:Dyn]) -> ProviderFactReport {
         info_object: pkg_json_object(object.get("info") ?? Dyn.Null)
         has_info: info_object == .Val(_)
-        info: info_object ?? object
+        info: info_object ?? object.copy()
         ^facts: MetadataFacts.empty(ProviderFamily.PyPI, provider_graph_either(provider_graph_json_string(info, "name"), provider_graph_json_string(object, "name")) ?? "")
         facts.version = provider_graph_either(provider_graph_json_string(info, "version"), provider_graph_json_string(object, "version")) ?? ""
         facts.license = provider_graph_json_string(info, "license") ?? ""
         facts.add_json_projection("provider.pypi.native", object)
-        if has_info -> facts.add_json_projection("provider.pypi.info", info)
+        if has_info { facts.add_json_projection("provider.pypi.info", info) }
         ^losses: [String]{}
         ^conflicts: [String]{}
-        if !object.has_key("info") -> losses.push("PyPI JSON has no `info` object")
-        if object.has_key("info") && !has_info -> losses.push("PyPI `info` must be an object")
+        if !object.has_key("info") { losses.push("PyPI JSON has no `info` object") }
+        if object.has_key("info") && !has_info { losses.push("PyPI `info` must be an object") }
         if has_info {
             root_fields: [String]{"name", "version"}
             loop field in root_fields {
-                value: object.get(field) ?? next
+                value: object.get(field) ?? skip
                 if !provider_graph_is_text(value) {
                     losses.push("PyPI top-level `{field}` must be a string")
                 }
@@ -405,14 +405,14 @@ impl ProviderFactReport {
         }
         info_fields: [String]{"name", "version", "license", "summary", "home_page", "download_url", "author", "author_email", "maintainer", "maintainer_email", "requires_python", "description_content_type"}
         loop field in info_fields {
-            value: info.get(field) ?? next
-            if !provider_graph_is_text(value) -> losses.push("PyPI `info.{field}` must be a string")
+            value: info.get(field) ?? skip
+            if !provider_graph_is_text(value) { losses.push("PyPI `info.{field}` must be a string") }
         }
         if has_info {
             identity_fields: [String]{"name", "version"}
             loop field in identity_fields {
-                info_value: provider_graph_json_string(info, field) ?? next
-                root_value: provider_graph_json_string(object, field) ?? next
+                info_value: provider_graph_json_string(info, field) ?? skip
+                root_value: provider_graph_json_string(object, field) ?? skip
                 if info_value != root_value {
                     conflicts.push("PyPI metadata declares conflicting {field} values: {info_value}, {root_value}")
                 }
@@ -420,7 +420,7 @@ impl ProviderFactReport {
         }
         text_fields: [String]{"summary", "home_page", "download_url", "author", "author_email", "maintainer", "maintainer_email", "requires_python", "description_content_type"}
         loop key in text_fields {
-            value: provider_graph_json_string(info, key) ?? next
+            value: provider_graph_json_string(info, key) ?? skip
             namespace: if key == {
                 "home_page" | "download_url" | "author" | "author_email" | "maintainer" | "maintainer_email" -> "provider.pypi.source"
                 "requires_python" -> "provider.pypi.variant"
@@ -435,13 +435,13 @@ impl ProviderFactReport {
             {field: "project_urls", kind: "project_url"},
         }
         loop list_field in list_fields {
-            value: info.get(list_field.field) ?? next
+            value: info.get(list_field.field) ?? skip
             if pkg_json_array(value) == {
                 .Val(items) -> {
                     loop index in 0..<items.len() {
                         text: pkg_json_text(items[index]) ?? {
                             losses.push("PyPI `{list_field.field}[{index}]` must be a string")
-                            next
+                            skip
                         }
                         if list_field.field == {
                             "requires_dist" -> {
@@ -462,7 +462,7 @@ impl ProviderFactReport {
                             }
                         }
                     }
-                    next
+                    skip
                 }
                 .None -> {}
             }
@@ -477,7 +477,7 @@ impl ProviderFactReport {
                                 .None -> losses.push("PyPI project URL `{name}` must be a string")
                             }
                         }
-                        next
+                        skip
                     }
                     .None -> {}
                 }
@@ -511,7 +511,7 @@ impl ProviderFactReport {
             {field: "import_namespaces", target: "provider.pypi.metadata.import_namespaces"},
         }
         loop projection in json_projections {
-            value: info.get(projection.field) ?? next
+            value: info.get(projection.field) ?? skip
             facts.add_typed_json(projection.target, value)
         }
         ^artifact_hashes: [{filename: String, digest: String}]{}
@@ -519,7 +519,7 @@ impl ProviderFactReport {
         loop index in 0..<urls.len() {
             url: pkg_json_object(urls[index]) ?? {
                 losses.push("PyPI `urls[{index}]` must be an object")
-                next
+                skip
             }
             facts.add_json_projection("provider.pypi.artifact.{index}", url)
             ^filename: provider_graph_json_string(url, "filename") ?? ""
@@ -533,14 +533,14 @@ impl ProviderFactReport {
                         .Val(digests) -> {
                             algorithms: [String]{"md5", "sha256", "sha384", "sha512"}
                             loop algorithm in algorithms {
-                                raw_digest: digests.get(algorithm) ?? next
+                                raw_digest: digests.get(algorithm) ?? skip
                                 digest: pkg_json_text(raw_digest) ?? {
                                     losses.push("PyPI artifact `{filename}` digest `{algorithm}` must be a string")
-                                    next
+                                    skip
                                 }
                                 if digest.trim() == "" {
                                     losses.push("PyPI artifact `{filename}` digest `{algorithm}` must not be empty")
-                                    next
+                                    skip
                                 }
                                 if algorithm == "sha256" {
                                     artifact_hashes.push({filename: filename, digest: digest})
@@ -582,7 +582,7 @@ impl ProviderFactReport {
                 conflicts.push("PyPI artifact `{left.filename}` has conflicting sha256 digests")
             }
         }
-        if artifact_hashes.len() == 1 -> facts.integrity_hash = artifact_hashes[0].digest
+        if artifact_hashes.len() == 1 { facts.integrity_hash = artifact_hashes[0].digest.copy() }
         vulnerabilities: pkg_json_array(object.get("vulnerabilities") ?? Dyn.Null) ?? [Dyn]{}
         loop index in 0..<vulnerabilities.len() {
             facts.add_typed_json("provider.pypi.advisory.vulnerability.{index}", vulnerabilities[index])
@@ -603,7 +603,7 @@ impl ProviderFactReport {
     }
 
     // A SwiftPM Package.resolved (v1 `object.pins`, v2/v3 `pins`).
-    swiftpm_document: fn(document: String) -> ProviderFactReport Never! {
+    swiftpm_document: fn(document: String) -> ProviderFactReport {
         root: provider_graph_json_root(document) ?? return ProviderFactReport.unreadable(ProviderFamily.SwiftPM, "swiftpm", "Package.resolved is not valid JSON")
         root_pins: root.get("pins")
         nested: pkg_json_object(root.get("object") ?? Dyn.Null) ?? [String:Dyn]{}
@@ -642,7 +642,7 @@ impl ProviderFactReport {
             }
             pin_fields: [String]{"identity", "package", "location", "repositoryURL", "kind"}
             loop field in pin_fields {
-                value: pin.get(field) ?? next
+                value: pin.get(field) ?? skip
                 if !provider_graph_is_text(value) {
                     losses.push("SwiftPM pin `{field}` must be a string")
                 }
@@ -665,7 +665,7 @@ impl ProviderFactReport {
             if has_state {
                 state_fields: [String]{"version", "revision", "branch"}
                 loop field in state_fields {
-                    value: state.get(field) ?? next
+                    value: state.get(field) ?? skip
                     if !provider_graph_is_text(value) && value != Dyn.Null {
                         losses.push("SwiftPM pin `{facts.name}` state field `{field}` must be a string or null")
                     }
@@ -677,7 +677,7 @@ impl ProviderFactReport {
             facts.version = provider_graph_either(version, revision) ?? ""
             if revision == {
                 .Val(exact) -> {
-                    facts.integrity_hash = exact
+                    facts.integrity_hash = exact.copy()
                     facts.add_typed_text("provider.revision", exact)
                 }
                 .None -> {}
@@ -705,7 +705,7 @@ impl ProviderFactReport {
                 losses.push("SwiftPM pin `{facts.name}` has no state object")
             }
             pinned: facts.first_typed("provider.revision") ?? ""
-            source: if pinned != "" -> pinned else -> facts.version
+            source: if pinned != "" { pinned } else { facts.version }
             facts.source_identity = "swiftpm:{facts.name}@{source}"
         } else {
             facts.name = "swiftpm-lock"
@@ -713,11 +713,11 @@ impl ProviderFactReport {
             loop index in 0..<pins.len() {
                 pin: pkg_json_object(pins[index]) ?? {
                     losses.push("SwiftPM pin {index} is not an object")
-                    next
+                    skip
                 }
                 identity: provider_graph_json_first_string(pin, [String]{"identity", "package"}) ?? {
                     losses.push("SwiftPM pin {index} has no package identity")
-                    next
+                    skip
                 }
                 identities.push(identity)
             }
@@ -726,11 +726,11 @@ impl ProviderFactReport {
             if pins.len() > 1 {
                 losses.push("Package.resolved contains multiple pins; normalize each pin before realization")
                 loop left_index in 0..<pins.len() {
-                    left: pkg_json_object(pins[left_index]) ?? next
-                    left_identity: provider_graph_json_first_string(left, [String]{"identity", "package"}) ?? next
+                    left: pkg_json_object(pins[left_index]) ?? skip
+                    left_identity: provider_graph_json_first_string(left, [String]{"identity", "package"}) ?? skip
                     loop right_index in (left_index + 1)..<pins.len() {
-                        right: pkg_json_object(pins[right_index]) ?? next
-                        right_identity: provider_graph_json_first_string(right, [String]{"identity", "package"}) ?? next
+                        right: pkg_json_object(pins[right_index]) ?? skip
+                        right_identity: provider_graph_json_first_string(right, [String]{"identity", "package"}) ?? skip
                         if left_identity == right_identity && pins[left_index] != pins[right_index] {
                             conflicts.push("SwiftPM pin `{left_identity}` has conflicting native states")
                         }

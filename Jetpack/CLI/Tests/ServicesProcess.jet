@@ -35,9 +35,9 @@ use {
 #Test("services up refuses an untrusted dev services project without a terminal") {
     claim: ServicesClaim.new("untrusted")
     claim.write_untrusted_project("fixture: {{ run: [\"sh\", \"-c\", \"echo fixture-started; sleep 30\"] }}", "run: fn() {{}}\n")
-    ^child: claim.jetpack_in(claim.project, [String]{"services", "up", "--no-color"}, cli_test_no_env()).stdin(.Stream).spawn() ?? panic("spawn services up")
+    child: claim.jetpack_in(claim.project, [String]{"services", "up", "--no-color"}, cli_test_no_env()).stdin(.Stream).spawn() !! panic("spawn services up")
     child.stdin.close()
-    out: child.wait() ?? panic("wait for services up")
+    out: child.wait() !! panic("wait for services up")
     assert_eq(out.code, 2)
     assert(out.errors.contains("Jet.UntrustedEnvironment"), "stderr: {out.errors}")
     assert(!files.exists(claim.service_dir("fixture")), "an untrusted project must not start its services")
@@ -48,14 +48,14 @@ use {
     claim: ServicesClaim.new("nested-services")
     claim.write_project("fixture: {{ run: [\"sh\", \"-c\", \"echo nested-started; sleep 30\"] }}", "run: fn() {{}}\n")
     nested: files.join(claim.project, "src/nested")
-    files.create_dir_all(nested) ?? panic("create nested dir")
-    up: claim.jetpack_in(nested, [String]{"services", "up", "--no-color"}, cli_test_no_env()).run() ?? panic("run services up")
+    files.create_dir_all(nested) !! panic("create nested dir")
+    up: claim.jetpack_in(nested, [String]{"services", "up", "--no-color"}, cli_test_no_env()).run() !! panic("run services up")
     assert(up.success, up.errors)
     assert(files.is_file(files.join(claim.project, ".jet/services/fixture/pid")))
     assert(!files.exists(files.join(nested, ".jet/services/fixture/pid")))
-    health: claim.jetpack_in(nested, [String]{"services", "health", "--no-color"}, cli_test_no_env()).run() ?? panic("run services health")
+    health: claim.jetpack_in(nested, [String]{"services", "health", "--no-color"}, cli_test_no_env()).run() !! panic("run services health")
     assert(health.success, health.errors)
-    down: claim.jetpack_in(nested, [String]{"services", "down", "--no-color"}, cli_test_no_env()).run() ?? panic("run services down")
+    down: claim.jetpack_in(nested, [String]{"services", "down", "--no-color"}, cli_test_no_env()).run() !! panic("run services down")
     assert(down.success, down.errors)
     claim.remove()
 }
@@ -81,7 +81,7 @@ use {
     output: "{out.output}{out.errors}"
     assert(output.contains("Jet.ServiceNeverHealthy"), "output: {output}")
     service_dir: claim.service_dir("timeout")
-    lifecycle: files.read(files.join(service_dir, "lifecycle")) ?? panic("read lifecycle")
+    lifecycle: files.read(files.join(service_dir, "lifecycle")) !! panic("read lifecycle")
     assert(lifecycle.contains("phase=failed"), lifecycle)
     assert(lifecycle.contains("recovery=startup-failed"), lifecycle)
     assert(files.is_file(files.join(service_dir, "supervisor.error")))
@@ -102,14 +102,14 @@ use {
 // supervisor after a nested source-file change.
 #Test("services watch restarts after nested file change") {
     claim: ServicesClaim.new("watch-nested")
-    files.create_dir_all(files.join(claim.project, "src/nested")) ?? panic("create nested source")
-    files.write(files.join(claim.project, "src/nested/input"), "one\n") ?? panic("write input")
+    files.create_dir_all(files.join(claim.project, "src/nested")) !! panic("create nested source")
+    files.write(files.join(claim.project, "src/nested/input"), "one\n") !! panic("write input")
     claim.write_project("fixture: {{ run: [\"sh\", \"-c\", \"echo started >> restart-count; sleep 30\"], watch: [\"src\"] }}", "run: fn() {{}}\n")
     up: claim.run([String]{"services", "up", "--no-color"}, cli_test_no_env())
     assert(up.success, up.errors)
     count: files.join(claim.project, ".jet/services/fixture/data/restart-count")
     cli_test_wait_for_file_lines(count, 1)
-    files.write(files.join(claim.project, "src/nested/input"), "two with a changed length\n") ?? panic("change input")
+    files.write(files.join(claim.project, "src/nested/input"), "two with a changed length\n") !! panic("change input")
     cli_test_wait_for_file_lines(count, 2)
     health: claim.run([String]{"services", "health", "--no-color"}, cli_test_no_env())
     assert(health.success, health.errors)
@@ -142,7 +142,7 @@ use {
     claim.write_project("database: {{ run: [\"sleep\", \"30\"] }}, api: {{ run: [\"sleep\", \"30\"], after: [\"database\"] }}", "run: fn() {{}}\n")
     up: claim.run([String]{"services", "up", "--no-color"}, cli_test_no_env())
     assert(up.success, up.errors)
-    lifecycle: files.read(files.join(claim.service_dir("api"), "lifecycle")) ?? panic("read lifecycle")
+    lifecycle: files.read(files.join(claim.service_dir("api"), "lifecycle")) !! panic("read lifecycle")
     assert(lifecycle.contains("backend=linux-systemd-user"), lifecycle)
     assert(lifecycle.contains("containment=delegated-cgroup"), lifecycle)
     assert(lifecycle.contains("phase=ready"), lifecycle)
@@ -153,7 +153,7 @@ use {
     assert(health.output.contains("\"after\":[\"database\"]"), health.output)
     down: claim.run([String]{"services", "down", "--no-color"}, cli_test_no_env())
     assert(down.success, down.errors)
-    stopped: files.read(files.join(claim.service_dir("api"), "lifecycle")) ?? panic("read lifecycle")
+    stopped: files.read(files.join(claim.service_dir("api"), "lifecycle")) !! panic("read lifecycle")
     assert(stopped.contains("phase=stopped"), stopped)
     claim.remove()
 }
@@ -170,12 +170,12 @@ use {
     assert(up.success, up.errors)
     child_file: files.join(claim.service_dir("fixture"), "data/child.pid")
     cli_test_wait_for_file_lines(child_file, 1)
-    child_pid: Int.parse((files.read(child_file) ?? panic("read child pid")).trim()) ?? panic("child pid is an integer")
-    pid_text: files.read(files.join(claim.service_dir("fixture"), "pid")) ?? panic("read service pid")
+    child_pid: Int.parse((files.read(child_file) !! panic("read child pid")).trim()) !! panic("child pid is an integer")
+    pid_text: files.read(files.join(claim.service_dir("fixture"), "pid")) !! panic("read service pid")
     ^service_pid: -1
     loop line in pid_text.lines() {
         if line.starts_with("pid=") && service_pid < 0 {
-            service_pid = Int.parse(line.removeprefix("pid=")) ?? -1
+            service_pid = Int.parse(line.removeprefix("pid=")) !! -1
         }
     }
     assert(service_pid >= 0)
@@ -202,18 +202,18 @@ use {
     service_dir: claim.service_dir("fixture")
     child_file: files.join(service_dir, "data/child.pid")
     cli_test_wait_for_file_lines(child_file, 1)
-    child_pid: Int.parse((files.read(child_file) ?? panic("read child pid")).trim()) ?? panic("child pid is an integer")
+    child_pid: Int.parse((files.read(child_file) !! panic("read child pid")).trim()) !! panic("child pid is an integer")
     assert(cli_test_process_is_alive(child_pid), "descendant must outlive the leader")
-    files.write(files.join(service_dir, "data/exit.flag"), "exit\n") ?? panic("write exit flag")
+    files.write(files.join(service_dir, "data/exit.flag"), "exit\n") !! panic("write exit flag")
     cli_test_wait_for_file_contains(files.join(service_dir, "lifecycle"), "phase=failed")
     watch: time.start()
     loop cli_test_process_is_alive(child_pid) {
-        assert(time.elapsed(watch).ns < 3000000000, "supervisor left a descendant alive after leader exit: child={child_pid}, lifecycle={files.read(files.join(service_dir, "lifecycle")) ?? ""}, pid_state={files.read(files.join(service_dir, "pid")) ?? ""}")
+        assert(time.elapsed(watch).ns < 3000000000, "supervisor left a descendant alive after leader exit: child={child_pid}, lifecycle={files.read(files.join(service_dir, "lifecycle")) !! ""}, pid_state={files.read(files.join(service_dir, "pid")) !! ""}")
         time.sleep(time.duration_ms(25))
     }
     retained: time.start()
     loop files.exists(files.join(service_dir, "pid")) {
-        assert(time.elapsed(retained).ns < 5000000000, "supervisor retained PID after cleanup: lifecycle={files.read(files.join(service_dir, "lifecycle")) ?? ""}")
+        assert(time.elapsed(retained).ns < 5000000000, "supervisor retained PID after cleanup: lifecycle={files.read(files.join(service_dir, "lifecycle")) !! ""}")
         time.sleep(time.duration_ms(50))
     }
     claim.remove()
@@ -260,7 +260,7 @@ use {
     assert(files.is_file(api_pid))
     cli_test_wait_for_missing(api_pid)
     cli_test_wait_for_file_contains(files.join(claim.service_dir("api"), "supervisor.error"), "dependency `database` failed")
-    lifecycle: files.read(files.join(claim.service_dir("api"), "lifecycle")) ?? panic("read lifecycle")
+    lifecycle: files.read(files.join(claim.service_dir("api"), "lifecycle")) !! panic("read lifecycle")
     assert(lifecycle.contains("recovery=dependency-failed"), lifecycle)
     down: claim.run([String]{"services", "down", "--no-color"}, cli_test_health_timeout("1500"))
     assert(down.success, down.errors)

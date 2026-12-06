@@ -19,7 +19,7 @@ use {
     ]
     jet_cli.[jet_cli_driver_request, jet_cli_native_session_at]
     jet_foundation.[CompilerTraceSink]
-    jet_sema.[SchemaSnapshot]
+    jet_sema.[SchemaSnapshots]
 }
 
 // A trace sink that appends each span's open and close, each counter and
@@ -28,30 +28,30 @@ AheadTrace: struct {
     path: String,
 
     impl CompilerTraceSink {
-        begin: fn(self, name: String, detail: String, index: Int, total: Int) -[FS, Time]> Never! {
-            ahead_files.append_all(self.path, "> {name} {detail} ({index}/{total})\n") ?? panic("cannot write the trace: {err}")
+        begin: fn(self, name: String, detail: String, index: Int, total: Int) -[FS, Time]> {
+            ahead_files.append_all(self.path, "> {name} {detail} ({index}/{total})\n") !! panic("cannot write the trace: {err:Debug}")
         }
 
-        begin_item: fn(self, name: String, file: String, item: String) -[FS, Time]> Never! {
-            ahead_files.append_all(self.path, "> {name} {item} ({file})\n") ?? panic("cannot write the trace: {err}")
+        begin_item: fn(self, name: String, file: String, item: String) -[FS, Time]> {
+            ahead_files.append_all(self.path, "> {name} {item} ({file})\n") !! panic("cannot write the trace: {err:Debug}")
         }
 
-        end: fn(self, name: String, items: Int) -[FS, Time]> Never! {
-            ahead_files.append_all(self.path, "< {name} items={items}\n") ?? panic("cannot write the trace: {err}")
+        end: fn(self, name: String, items: Int) -[FS, Time]> {
+            ahead_files.append_all(self.path, "< {name} items={items}\n") !! panic("cannot write the trace: {err:Debug}")
         }
 
-        progress: fn(self, name: String, done: Int, total: Int) -[FS, Time]> Never! {
-            line: if name.starts_with("counters.") -> "{name} = {done}\n" else -> "~ {name} {done}/{total}\n"
-            ahead_files.append_all(self.path, line) ?? panic("cannot write the trace: {err}")
+        progress: fn(self, name: String, done: Int, total: Int) -[FS, Time]> {
+            line: if name.starts_with("counters.") { "{name} = {done}\n" } else { "~ {name} {done}/{total}\n" }
+            ahead_files.append_all(self.path, line) !! panic("cannot write the trace: {err:Debug}")
         }
 
-        functions: fn(self) -[]> Bool Never! { false }
+        functions: fn(self) -[]> Bool { false }
 
-        cpu_ns: fn(self) -[Time]> Int Never! { 0 }
+        cpu_ns: fn(self) -[Time]> Int { 0 }
     }
 }
 
-ahead_sink: fn(trace: ^^AheadTrace) -> CompilerTraceSink Never! { trace.move() }
+ahead_sink: fn(trace: ^^AheadTrace) -> CompilerTraceSink { trace.move() }
 
 // The compiler under test, never this test binary, owns the runtime pack
 // the local values run on.
@@ -64,21 +64,21 @@ ahead_runtime_dir: fn() -> String {
 
 // Every local value names only module functions: each is computed ahead,
 // in the build that computes `NINE`.
-AHEAD_SOURCE: "square: fn(n: Int) -> Int {{\n    n * n\n}}\n\nrepeat: fn(word: String, times: Int) -> String {{\n    ^out: \"\"\n    loop _ in 0..<times -> out = \"{{out}}{{word}}\"\n    out\n}}\n\nNINE: #run square(3)\n\nshow: fn(count: Int) -> String {{\n    label: repeat(\"=\", 2)\n    \"{{label}}{{count}}\"\n}}\n\nrun: fn() {{\n    four: square(2)\n    word: repeat(\"ab\", 3)\n    print(\"{{four}} {{word}} {{show(four)}} {{NINE}}\")\n}}\n"
+AHEAD_SOURCE: "square: fn(n: Int) -> Int {{\n    n * n\n}}\n\nrepeat: fn(word: String, times: Int) -> String {{\n    ^out: \"\"\n    loop _ in 0..<times {{ out = \"{{out}}{{word}}\" }}\n    out\n}}\n\nNINE: #run square(3)\n\nshow: fn(count: Int) -> String {{\n    label: repeat(\"=\", 2)\n    \"{{label}}{{count}}\"\n}}\n\nrun: fn() {{\n    four: square(2)\n    word: repeat(\"ab\", 3)\n    print(\"{{four}} {{word}} {{show(four)}} {{NINE}}\")\n}}\n"
 
 // `pick`'s `if` is not read ahead: the landing of `four` and `pick` builds
 // a program that computes only `pick`.
-AHEAD_MIXED_SOURCE: "square: fn(n: Int) -> Int {{\n    n * n\n}}\n\nrun: fn() {{\n    four: square(2)\n    pick: if square(1) > 0 -> square(3) else -> square(4)\n    print(\"{{four}} {{pick}}\")\n}}\n"
+AHEAD_MIXED_SOURCE: "square: fn(n: Int) -> Int {{\n    n * n\n}}\n\nrun: fn() {{\n    four: square(2)\n    pick: if square(1) > 0 {{ square(3) }} else {{ square(4) }}\n    print(\"{{four}} {{pick}}\")\n}}\n"
 
 // `NINETY`'s closure checks `scaled`, whose `pick` is not read ahead from
 // the text: the closure's check stages it, and the build that computes
 // `NINETY` computes it too.
-AHEAD_CLOSURE_SOURCE: "square: fn(n: Int) -> Int {{\n    n * n\n}}\n\nscaled: fn() -> Int {{\n    pick: if square(1) > 0 -> square(3) else -> square(4)\n    pick * 10\n}}\n\nNINETY: #run scaled()\n\nrun: fn() {{\n    print(\"{{NINETY}} {{scaled()}}\")\n}}\n"
+AHEAD_CLOSURE_SOURCE: "square: fn(n: Int) -> Int {{\n    n * n\n}}\n\nscaled: fn() -> Int {{\n    pick: if square(1) > 0 {{ square(3) }} else {{ square(4) }}\n    pick * 10\n}}\n\nNINETY: #run scaled()\n\nrun: fn() {{\n    print(\"{{NINETY}} {{scaled()}}\")\n}}\n"
 
 // `line`'s closure checks `late`, which holds a `#run` local that no pass of
 // the module's comptime run lands: `line` is not computed ahead, and the
 // landing computes it after `big`, so `late`'s body holds `big`.
-AHEAD_RUN_SITE_SOURCE: "fact: fn(n: Int) -> Int {{\n    if n <= 1 -> return 1\n    n * fact(n - 1)\n}}\n\nearly: fn() -> String {{\n    line: late()\n    line\n}}\n\nlate: fn() -> String {{\n    big: #run fact(5)\n    \"late {{big}}\"\n}}\n\nrun: fn() {{\n    print(early())\n}}\n"
+AHEAD_RUN_SITE_SOURCE: "fact: fn(n: Int) -> Int {{\n    if n <= 1 {{ return 1 }}\n    n * fact(n - 1)\n}}\n\nearly: fn() -> String {{\n    line: late()\n    line\n}}\n\nlate: fn() -> String {{\n    big: #run fact(5)\n    \"late {{big}}\"\n}}\n\nrun: fn() {{\n    print(early())\n}}\n"
 
 // `ten`'s closure checks `plus_nine`, which reads `NINE`: the build that
 // computes `NINE` lands before `ten` is checked, and `ten` lands from a
@@ -94,7 +94,7 @@ ahead_request: fn(path: String, source: String, threads: Int) -> JetDriverCompil
                 canonical_path: "/local-values-ahead",
                 identity: "local-values-ahead-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/local-values-ahead/main.jet", relative_path: "main.jet", identity: "local-values-ahead-file", source: source}},
+                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/local-values-ahead/main.jet", relative_path: "main.jet", identity: "local-values-ahead-file", source: source.copy()}},
                 foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
             },
         },
@@ -102,9 +102,9 @@ ahead_request: fn(path: String, source: String, threads: Int) -> JetDriverCompil
         entry_path: "/local-values-ahead/main.jet",
     }
     ^request: jet_cli_driver_request(snapshot, [JetDriverCoreSource]{}, Val(threads), JetDriverCompileMode.Program)
-    request.schema_snapshots = Val([String:SchemaSnapshot]{})
+    request.schema_snapshots = Val(SchemaSnapshots{})
     request.eval_config.native = Val(jet_cli_native_session_at(ahead_runtime_dir()) ?? panic("the compiler under test has no runtime pack"))
-    request.trace_sink = Val(ahead_sink(AheadTrace{path: path}))
+    request.trace_sink = Val(ahead_sink(AheadTrace{path: path.copy()}))
     request
 }
 
@@ -124,7 +124,7 @@ ahead_programs: fn(trace: String) -> Int {
     ^built: 0
     loop line in trace.split("\n") {
         if line.starts_with("counters.comptime.programs_built = ") {
-            built += Int.parse(line.remove_prefix("counters.comptime.programs_built = ")) ?? panic("a programs_built counter is not a count: {line}")
+            built += Int.parse(line.remove_prefix("counters.comptime.programs_built = ")) !! panic("a programs_built counter is not a count: {line}")
         }
     }
     built
@@ -134,8 +134,8 @@ ahead_programs: fn(trace: String) -> Int {
 ahead_landing_checks: fn(trace: String, item: String) -> Bool {
     ^landing: false
     loop line in trace.split("\n") {
-        if line.starts_with("> comptime.land.open") -> landing = true
-        if landing && line.starts_with("> comptime.check {item} (") -> return true
+        if line.starts_with("> comptime.land.open") { landing = true }
+        if landing && line.starts_with("> comptime.check {item} (") { return true }
     }
     false
 }
@@ -144,26 +144,26 @@ ahead_landing_checks: fn(trace: String, item: String) -> Bool {
 ahead_checked_after_build: fn(trace: String, item: String) -> Bool {
     ^built: false
     loop line in trace.split("\n") {
-        if line.starts_with("< comptime.build") -> built = true
-        if line.starts_with("> comptime.check {item} (") -> return built
+        if line.starts_with("< comptime.build") { built = true }
+        if line.starts_with("> comptime.check {item} (") { return built }
     }
     false
 }
 
 // Compiles `source` with `verify` on one compiler thread, its trace going to
 // `path`; returns the trace.
-ahead_compile: fn(path: String, source: String, verify: Bool) -> String {
-    ahead_compile_on(path, source, verify, 1)
+ahead_compile: fn(path: String, source: String, verify: Bool) -> String Err! {
+    ahead_compile_on(path, source, verify, 1)!
 }
 
 // Compiles `source` as ahead_compile does, on `threads` compiler threads.
-ahead_compile_on: fn(path: String, source: String, verify: Bool, threads: Int) -> String {
-    ahead_files.write(path, "") ?? panic("cannot start the trace: {err}")
+ahead_compile_on: fn(path: String, source: String, verify: Bool, threads: Int) -> String Err! {
+    ahead_files.write(path, "") !! panic("cannot start the trace: {err:Debug}")
     ^request: ahead_request(path, source, threads)
     request.recheck_verify = verify
-    front: jet_driver_lowering_inputs(request, None)
-    trace: ahead_files.read(path) ?? panic("cannot read the trace: {err}")
-    problems: loop diagnostic in front.compile.diagnostics -> "{diagnostic.code} {diagnostic.what}"
+    front: jet_driver_lowering_inputs(request, None)!
+    trace: ahead_files.read(path) !! panic("cannot read the trace: {err:Debug}")
+    problems: [loop diagnostic in front.compile.diagnostics { "{diagnostic.code} {diagnostic.what}" }]
     assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics) && front.inputs != None, "recheck_verify {verify}: the program did not compile: {front.compile.internal_problem:Debug} {problems:Debug}")
     assert(trace.contains("counters.sema.local_values_spliced = "), "recheck_verify {verify}: the local values did not land:\n{trace}")
     assert(!trace.contains("counters.sema.local_values_refused"), "recheck_verify {verify}: a pass fell back to the full recheck:\n{trace}")
@@ -174,40 +174,40 @@ ahead_compile_on: fn(path: String, source: String, verify: Bool, threads: Int) -
     path: ahead_files.join(ahead_sys.temp_dir(), "jet-local-values-ahead-{ahead_process.current_pid()}.trace")
     loop threads in ([Int]{1, 4}) {
         loop verify in ([Bool]{false, true}) {
-            trace: ahead_compile_on(path, AHEAD_SOURCE, verify, threads)
+            trace: ahead_compile_on(path, AHEAD_SOURCE, verify, threads)!
             assert(ahead_programs_built(trace) == 1, "recheck_verify {verify}, {threads} threads: the landing built a program of its own:\n{trace}")
             assert(ahead_programs(trace) == 1, "recheck_verify {verify}, {threads} threads: the values computed ahead were not computed in the build of `NINE`:\n{trace}")
         }
     }
-    ahead_files.remove(path) ?? panic("cannot remove the trace: {err}")
+    ahead_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
 }
 
 #Test("a_landing_computes_the_values_not_computed_ahead") {
     path: ahead_files.join(ahead_sys.temp_dir(), "jet-local-values-mixed-{ahead_process.current_pid()}.trace")
     loop verify in ([Bool]{false, true}) {
-        trace: ahead_compile(path, AHEAD_MIXED_SOURCE, verify)
+        trace: ahead_compile(path, AHEAD_MIXED_SOURCE, verify)!
         assert(trace.contains("< comptime.land.splice items=2"), "recheck_verify {verify}: `four` and `pick` did not land together:\n{trace}")
         assert(ahead_programs_built(trace) == 2, "recheck_verify {verify}: `pick` did not land in a build of its own:\n{trace}")
     }
-    ahead_files.remove(path) ?? panic("cannot remove the trace: {err}")
+    ahead_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
 }
 
 #Test("a_local_value_a_closure_stages_is_computed_in_its_build") {
     path: ahead_files.join(ahead_sys.temp_dir(), "jet-local-values-closure-{ahead_process.current_pid()}.trace")
     loop verify in ([Bool]{false, true}) {
-        trace: ahead_compile(path, AHEAD_CLOSURE_SOURCE, verify)
+        trace: ahead_compile(path, AHEAD_CLOSURE_SOURCE, verify)!
         assert(ahead_programs_built(trace) == 1, "recheck_verify {verify}: `pick` landed in a build of its own:\n{trace}")
     }
-    ahead_files.remove(path) ?? panic("cannot remove the trace: {err}")
+    ahead_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
 }
 
 #Test("a_value_whose_closure_reaches_a_run_local_lands_after_it") {
     path: ahead_files.join(ahead_sys.temp_dir(), "jet-local-values-run-site-{ahead_process.current_pid()}.trace")
     loop verify in ([Bool]{false, true}) {
-        trace: ahead_compile(path, AHEAD_RUN_SITE_SOURCE, verify)
+        trace: ahead_compile(path, AHEAD_RUN_SITE_SOURCE, verify)!
         assert(ahead_landing_checks(trace, "line"), "recheck_verify {verify}: `line` was computed ahead of `big`:\n{trace}")
     }
-    ahead_files.remove(path) ?? panic("cannot remove the trace: {err}")
+    ahead_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
 }
 
 // On one thread `ten`'s closure waits on `NINE` and is checked again once it
@@ -217,7 +217,7 @@ ahead_compile_on: fn(path: String, source: String, verify: Bool, threads: Int) -
     path: ahead_files.join(ahead_sys.temp_dir(), "jet-local-values-reads-{ahead_process.current_pid()}.trace")
     loop threads in ([Int]{1, 4}) {
         loop verify in ([Bool]{false, true}) {
-            trace: ahead_compile_on(path, AHEAD_READS_SOURCE, verify, threads)
+            trace: ahead_compile_on(path, AHEAD_READS_SOURCE, verify, threads)!
             assert(ahead_programs_built(trace) == 1, "recheck_verify {verify}, {threads} threads: the landing built a program of its own:\n{trace}")
             assert(ahead_programs(trace) == 2, "recheck_verify {verify}, {threads} threads: `ten` was not computed after `NINE` landed:\n{trace}")
             if threads > 1 {
@@ -225,5 +225,5 @@ ahead_compile_on: fn(path: String, source: String, verify: Bool, threads: Int) -
             }
         }
     }
-    ahead_files.remove(path) ?? panic("cannot remove the trace: {err}")
+    ahead_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
 }

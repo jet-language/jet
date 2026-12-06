@@ -48,19 +48,19 @@ FetchRecord: struct {
 }
 
 recipe_do_fetch: fn(url: String, sha256: String, ctx: RecipeBuildContext, transport: RecipeTransport?, report: ^RunReport) -[FS, Env, Net, Rand]> RecipeDiagnostic! {
-    if recipe_credentialed_fetch_url(url) -> return Err(RecipeDiagnostic.e1236_credentialed_url())
+    if recipe_credentialed_fetch_url(url) { return Err(RecipeDiagnostic.e1236_credentialed_url()) }
     // A locked fetch must carry a path-safe, canonical SHA-256 key (checked in
     // validate too, defensively). An unchecked lock value never selects a
     // cache path.
-    if !recipe_valid_sha256(sha256) -> return Err(RecipeDiagnostic.e1236_invalid_hash(url, sha256))
-    cache_root: PinnedRecipeDirectory.open_or_create(ctx.fetch_cache) ?? return Err(RecipeDiagnostic.e1236_fetch(url, "opening fetch cache: {err.message()}"))
+    if !recipe_valid_sha256(sha256) { return Err(RecipeDiagnostic.e1236_invalid_hash(url, sha256)) }
+    cache_root: PinnedRecipeDirectory.open_or_create(ctx.fetch_cache) !! return Err(RecipeDiagnostic.e1236_fetch(url, "opening fetch cache: {err.message()}"))
     cached: files.join(cache_root.path(), sha256)
     if recipe_read_file_nofollow(cached, RECIPE_MAX_READ_BYTES) == {
         .Ok(cached_bytes) -> {
             // Offline-satisfiable only after re-verifying the immutable key. A
             // corrupt or stale cache entry never becomes trusted input.
             if pkg_sha256_hex(cached_bytes) == sha256 {
-                report.fetches.push(FetchRecord{url: url, sha256: sha256})
+                report.fetches.push(FetchRecord{url: url.copy(), sha256: sha256.copy()})
                 report.add_effect("net.fetch")
                 return
             }
@@ -77,7 +77,7 @@ recipe_do_fetch: fn(url: String, sha256: String, ctx: RecipeBuildContext, transp
     }
     // Not cached: acquire the bytes. `file://` is offline-safe.
     bytes: if {
-        url.starts_with("file://") -> recipe_read_file_nofollow(url.removeprefix("file://"), RECIPE_MAX_READ_BYTES) ?? return Err(RecipeDiagnostic.e1236_fetch(url, err.message()))
+        url.starts_with("file://") -> recipe_read_file_nofollow(url.removeprefix("file://"), RECIPE_MAX_READ_BYTES) !! return Err(RecipeDiagnostic.e1236_fetch(url, err.message()))
         // A network fetch under `--offline` with no cache hit is ungranted.
         ctx.offline -> {
             return Err(RecipeDiagnostic.e1236_offline(url))
@@ -85,8 +85,8 @@ recipe_do_fetch: fn(url: String, sha256: String, ctx: RecipeBuildContext, transp
         // No transport injected for a remote scheme: the build seam holds no
         // network capability. The caller must vendor or mirror the source.
         else -> {
-            remote: transport ?? return Err(RecipeDiagnostic.e1236_no_transport(url))
-            remote.fetch(url) ?? return Err(RecipeDiagnostic.e1236_fetch(url, err.message()))
+            remote: transport.copy() ?? return Err(RecipeDiagnostic.e1236_no_transport(url))
+            remote.fetch(url) !! return Err(RecipeDiagnostic.e1236_fetch(url, err.message()))
         }
     }
     if bytes.len() > RECIPE_MAX_READ_BYTES {
@@ -94,8 +94,8 @@ recipe_do_fetch: fn(url: String, sha256: String, ctx: RecipeBuildContext, transp
     }
     // Verify the locked hash before the bytes are ever used.
     got: pkg_sha256_hex(bytes)
-    if got != sha256 -> return Err(RecipeDiagnostic.e1236_mismatch(url, sha256, got))
-    temporary_name: cache_root.fresh_name("jet-fetch") ?? return Err(RecipeDiagnostic.e1236_fetch(url, "allocating cache staging: {err.message()}"))
+    if got != sha256 { return Err(RecipeDiagnostic.e1236_mismatch(url, sha256, got)) }
+    temporary_name: cache_root.fresh_name("jet-fetch") !! return Err(RecipeDiagnostic.e1236_fetch(url, "allocating cache staging: {err.message()}"))
     if cache_root.publish_new_file(temporary_name, sha256, bytes) == {
         .Err(error) -> {
             cache_root.remove_name(temporary_name).drop("an unpublished fetch staging file is scratch")
@@ -107,28 +107,28 @@ recipe_do_fetch: fn(url: String, sha256: String, ctx: RecipeBuildContext, transp
         .Err(error) -> return Err(RecipeDiagnostic.e1236_fetch(url, "syncing fetch cache: {error.message()}"))
         .Ok(_) -> {}
     }
-    report.fetches.push(FetchRecord{url: url, sha256: sha256})
+    report.fetches.push(FetchRecord{url: url.copy(), sha256: sha256.copy()})
     report.add_effect("net.fetch")
 }
 
 // Exactly 64 ASCII hexadecimal characters.
-recipe_valid_sha256: fn(value: String) -> Bool Never! {
+recipe_valid_sha256: fn(value: String) -> Bool {
     raw: value.bytes()
-    if raw.len() != 64 -> return false
+    if raw.len() != 64 { return false }
     loop byte in raw {
-        if !recipe_is_hex_digit(Int{byte}) -> return false
+        if !recipe_is_hex_digit(Int{byte}) { return false }
     }
     true
 }
 
-recipe_is_hex_digit: fn(code: Int) -> Bool Never! {
+recipe_is_hex_digit: fn(code: Int) -> Bool {
     (code >= 48 && code <= 57) || (code >= 97 && code <= 102) || (code >= 65 && code <= 70)
 }
 
 // A declared input digest names `actual_hex` bare or with a `sha256-` /
 // `sha256:` prefix.
-recipe_digest_matches: fn(declared: String, actual_hex: String) -> Bool Never! {
-    if declared == actual_hex -> return true
+recipe_digest_matches: fn(declared: String, actual_hex: String) -> Bool {
+    if declared == actual_hex { return true }
     if declared.starts_with("sha256-") && declared.removeprefix("sha256-") == actual_hex {
         return true
     }
@@ -138,12 +138,12 @@ recipe_digest_matches: fn(declared: String, actual_hex: String) -> Bool Never! {
 // Build hooks cannot receive a credential provider. URL userinfo and
 // credential query or fragment fields are refused at the recipe boundary so
 // the secret never reaches transport, cache metadata, diagnostics, or logs.
-recipe_credentialed_fetch_url: fn(url: String) -> Bool Never! {
-    if pkg_text_has_control(url) -> return true
+recipe_credentialed_fetch_url: fn(url: String) -> Bool {
+    if pkg_text_has_control(url) { return true }
     scheme: url.split_once("://") ?? return false
     rest: scheme.after
     authority: recipe_until_any(rest, "/?#")
-    if authority.contains("@") -> return true
+    if authority.contains("@") { return true }
     query_and_fragment: rest.split_once("?")
     if query_and_fragment == {
         .None -> {
@@ -160,38 +160,38 @@ recipe_credentialed_fetch_url: fn(url: String) -> Bool Never! {
 }
 
 // The prefix of `text` before the first byte listed in `stops`.
-recipe_until_any: fn(text: String, stops: String) -> String Never! {
+recipe_until_any: fn(text: String, stops: String) -> String {
     raw: text.bytes()
     stop_bytes: stops.bytes()
     loop index in 0..<raw.len() {
-        if stop_bytes.contains(raw[index]) -> return pkg_bytes_text(raw, 0, index)
+        if stop_bytes.contains(raw[index]) { return pkg_bytes_text(raw, 0, index) }
     }
     text.copy()
 }
 
 // `&`/`;`-separated fields, any of whose keys is credential-shaped.
-recipe_credential_fields: fn(fields: String) -> Bool Never! {
+recipe_credential_fields: fn(fields: String) -> Bool {
     loop group in fields.split("&") {
         loop field in group.split(";") {
             key: field.split_once("=")?.before ?? field
-            if recipe_credential_field_key(key) -> return true
+            if recipe_credential_field_key(key) { return true }
         }
     }
     false
 }
 
-recipe_credential_field_key: fn(raw: String) -> Bool Never! {
+recipe_credential_field_key: fn(raw: String) -> Bool {
     key: pkg_ascii_lower(recipe_percent_decode_ascii(raw.trim())).replace("-", "_")
-    if RECIPE_CREDENTIAL_KEYS.contains(key) -> return true
+    if RECIPE_CREDENTIAL_KEYS.contains(key) { return true }
     loop suffix in RECIPE_CREDENTIAL_SUFFIXES {
-        if key.ends_with(suffix) -> return true
+        if key.ends_with(suffix) { return true }
     }
     false
 }
 
 // Decode `%XX` escapes byte by byte; each decoded byte becomes the scalar of
 // the same value, undecodable escapes stay literal.
-recipe_percent_decode_ascii: fn(value: String) -> String Never! {
+recipe_percent_decode_ascii: fn(value: String) -> String {
     bytes: value.bytes()
     ^decoded: [U8]{}
     ^index: 0
@@ -200,19 +200,19 @@ recipe_percent_decode_ascii: fn(value: String) -> String Never! {
             high: recipe_hex_value(Int{bytes[index + 1]})
             low: recipe_hex_value(Int{bytes[index + 2]})
             if high >= 0 && low >= 0 {
-                recipe_push_latin1(decoded, high * 16 + low)
+                recipe_push_latin1(^decoded, high * 16 + low)
                 index += 3
-                next
+                skip
             }
         }
-        recipe_push_latin1(decoded, Int{bytes[index]})
+        recipe_push_latin1(^decoded, Int{bytes[index]})
         index += 1
     }
-    String.from_bytes(decoded) ?? panic("Latin-1 scalars always encode as UTF-8")
+    String.from_bytes(decoded) !! panic("Latin-1 scalars always encode as UTF-8")
 }
 
 // Append the UTF-8 encoding of the scalar U+0000..U+00FF with value `code`.
-recipe_push_latin1: fn(out: ^[U8], code: Int) Never! {
+recipe_push_latin1: fn(out: ^[U8], code: Int) {
     if code < 128 {
         out.push(U8{code})
         return
@@ -222,7 +222,7 @@ recipe_push_latin1: fn(out: ^[U8], code: Int) Never! {
 }
 
 // The value of one hexadecimal digit, or -1.
-recipe_hex_value: fn(code: Int) -> Int Never! {
+recipe_hex_value: fn(code: Int) -> Int {
     if {
         code >= 48 && code <= 57 -> code - 48
         code >= 97 && code <= 102 -> code - 87
@@ -234,7 +234,7 @@ recipe_hex_value: fn(code: Int) -> Int Never! {
 // The only environment a recipe tool may observe. The native backend clears
 // the inherited environment and maps `JET_BUILD_OUTPUT` to the private output
 // mount; this map carries only declared deterministic values, in key order.
-recipe_build_env: fn() -> [String:String] Never! {
+recipe_build_env: fn() -> [String:String] {
     ^env: [String:String]{}
     env[ENV_JET_PROFILE] = "default"
     env["SOURCE_DATE_EPOCH"] = "0"

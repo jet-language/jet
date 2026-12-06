@@ -1,8 +1,9 @@
-// The six generic Rust spellings are not physical exports. Exercise their
+// The six generic spellings are not physical exports. Exercise their
 // already-existing, typed Lower-selected Jet providers without another shim.
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "JetStringValue.h"
 
 typedef int64_t W;
 typedef struct { W len, cap, data; } Header;
@@ -25,7 +26,7 @@ extern void jet_rt_native_select_wait(W, W, W, W, W);
 extern void jet_rt_native_atexit(W);
 extern void jet_rt_task_exit_handlers(void);
 extern W jet_rt_native_iter_from_list(W, W, W);
-extern W jet_rt_native_iter_progress(W, W, W);
+extern W jet_rt_native_iter_progress(W, JetString *, JetString *);
 extern W jet_rt_native_iter_next(W);
 extern void jet_rt_native_iter_drop(W);
 static const Meta word_meta = {8,0,0,0,0,0,2,0,0};
@@ -77,7 +78,7 @@ int main(int argc, char **argv, char **envp) {
     jet_rt_native_shared_drop(shared);
     puts("shared read=7 edit=8 read=8");
 
-    W tx, rx, payload = 42, arm = -99, selected = 0;
+    W tx = 0, rx = 0, payload = 42, arm = -99, selected = 0;
     jet_rt_native_channel(0, 0, addr(&tx), addr(&rx));
     jet_rt_native_sender_send(tx, addr(&payload), addr(&word_meta));
     Header recvs = receiver_list(rx), timers = {0};
@@ -105,7 +106,7 @@ int main(int argc, char **argv, char **envp) {
     Header source = {2,2,addr(items)};
     W iter = jet_rt_native_iter_from_list(addr(&source), addr(&word_meta), 1);
     Text description = {(unsigned char *)"work",4,0}, format = {(unsigned char *)"",0,0};
-    W progress = jet_rt_native_iter_progress(iter, addr(&description), addr(&format));
+    W progress = jet_rt_native_iter_progress(iter, JET_STRING_ARG(addr(&description)), JET_STRING_ARG(addr(&format)));
     for (W expected = 4; expected <= 5; ++expected) {
         W slot = jet_rt_native_iter_next(progress);
         assert(slot && *(W *)(uintptr_t)slot == expected);

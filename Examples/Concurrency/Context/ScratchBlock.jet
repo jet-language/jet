@@ -1,0 +1,88 @@
+// `#Context(allocator: context.scratch) { … }` serves the list buffers, boxes
+// and text that the block's code makes, in the functions it calls too, from
+// the task's scratch arena. The block's end rewinds the arena to where the
+// block began, and a nested block rewinds to its own start. Nothing in the
+// program calls a reset or names a mark, and dropping a scratch value frees
+// nothing. A value that leaves the block (written to an older local, pushed
+// onto an older list, put in a map, returned, or joined from a task) moves
+// out of the scratch arena first, so it keeps its value after later blocks
+// reuse the same bytes. Each task has its own scratch arena.
+// Run with: jet run Examples/Concurrency/Context/ScratchBlock.jet
+
+squares: fn(n: Int) -> [Int] {
+    ^out: [Int]{}
+    loop i in 0..<n { out.push(i * i) }
+    out
+}
+
+total: fn(values: [Int]) -> Int {
+    ^sum: 0
+    loop value in values { sum += value }
+    sum
+}
+
+// The work list lives only inside the block; the sum leaves as a plain Int.
+frame_total: fn(n: Int) -> Int {
+    ^result: 0
+    #Context(allocator: context.scratch) { result = total(squares(n)) }
+    result
+}
+
+// A list made in a scratch block and returned moves out before the block
+// rewinds.
+kept_squares: fn(n: Int) -> [Int] {
+    #Context(allocator: context.scratch) {
+        built: squares(n)
+        if built.len() > 0 { return built }
+    }
+    [Int]{}
+}
+
+// Fills the scratch arena from its start with other values.
+scribble: fn() -> Int {
+    ^filled: 0
+    #Context(allocator: context.scratch) {
+        loop round in 0..<40 {
+            ^junk: [Int]{}
+            loop i in 0..<64 { junk.push(-1 - round - i) }
+            filled += junk.len()
+        }
+    }
+    filled
+}
+
+run: fn() {
+    print("frame total: {frame_total(30)}")
+
+    ^older: [[Int]]{}
+    ^table: [String:[Int]]{}
+    ^line: ""
+    ^nested: 0
+    #Context(allocator: context.scratch) {
+        older.push(squares(30))
+        table["squares"] = squares(30)
+        // Text that `to_string` and interpolation build comes from the arena
+        // too, and moves out when it is written to the older `line`.
+        line = "total {total(squares(30)).to_string()}"
+        ^holder: [Int]{}
+        #Context(allocator: context.scratch) { holder = squares(30) }
+        #Context(allocator: context.scratch) {
+            ^junk: [Int]{}
+            loop i in 0..<256 { junk.push(-1 - i) }
+        }
+        nested = total(holder)
+    }
+    returned: kept_squares(30)
+    ^from_task: 0
+    workers: #Task(.Group) {
+        worker: #Task { frame_total(30) }
+        from_task = worker.join() !! panic("worker failed")
+    }
+    print("scribbled {scribble()}")
+    print("pushed: {total(older[0])}")
+    print("map entry: {total(table["squares"])}")
+    print("outer text: {line}")
+    print("nested move: {nested}")
+    print("returned: {total(returned)}")
+    print("task: {from_task}")
+}

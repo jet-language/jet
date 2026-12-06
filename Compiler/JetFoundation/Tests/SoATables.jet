@@ -1,0 +1,200 @@
+// Unit tests for flat SoA ASTTables, 4-byte #!Equatable node handles,
+// NodeRange-backed View<T> slices, overlay tables, deep subtree copy across
+// tables, and structural equality.
+use jet_foundation.[
+    ASTExprKind,
+    ASTPatternKind,
+    ASTStmtKind,
+    AST_NODE_GENERATED,
+    BinOp,
+    ExprNode,
+    Item,
+    PatSlot,
+    PatternNode,
+    Span,
+    StmtNode,
+    StrPart,
+    ast_add_expr_binary,
+    ast_add_expr_ident,
+    ast_add_expr_int,
+    ast_add_expr_list_lit,
+    ast_add_expr_str,
+    ast_add_pattern_or,
+    ast_add_pattern_variant,
+    ast_add_stmt_comptime_if,
+    ast_add_stmt_expr,
+    ast_add_stmt_return,
+    ast_binding,
+    ast_const,
+    ast_copy_expr,
+    ast_copy_item,
+    ast_copy_pattern,
+    ast_copy_stmt,
+    ast_expr_binary,
+    ast_expr_equal,
+    ast_expr_id,
+    ast_expr_ident,
+    ast_expr_int,
+    ast_expr_kind,
+    ast_expr_list_lit,
+    ast_expr_span,
+    ast_expr_str,
+    ast_over_expr_binary,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_owns_expr,
+    ast_pattern_equal,
+    ast_pattern_kind,
+    ast_pattern_or,
+    ast_pattern_variant,
+    ast_stmt_comptime_if,
+    ast_stmt_equal,
+    ast_stmt_expr,
+    ast_stmt_kind,
+    ast_stmt_return,
+    ast_tables,
+    ast_tables_over,
+    name_intern,
+    name_table_compilation,
+]
+
+#Test("SoA ASTTables round-trip builds and reads exprs, stmts, patterns, and list views") {
+    ^names: name_table_compilation()
+    n_x: name_intern(^names, "x")
+    n_42: name_intern(^names, "42")
+    n_val_eq: name_intern(^names, "val=")
+    n_some: name_intern(^names, "Some")
+    n_other: name_intern(^names, "Other")
+    n_v: name_intern(^names, "v")
+    ^t: ast_tables()
+    s1: Span{start: 0, end: 1}
+    s2: Span{start: 4, end: 6}
+    s3: Span{start: 0, end: 6}
+    lhs: ast_add_expr_ident(^t, n_x, s1, 10)
+    rhs: ast_add_expr_int(^t, 42, s2, None, n_42, 20)
+    bin: ast_add_expr_binary(^t, BinOp.Add, lhs, rhs, s3, 30)
+    assert_eq(Int{lhs.id}, 1)
+    assert_eq(Int{rhs.id}, 2)
+    assert_eq(Int{bin.id}, 3)
+    assert(ast_expr_kind(t, bin) == ASTExprKind.Binary)
+    assert_eq(ast_expr_span(t, bin), s3)
+    assert_eq(ast_expr_id(t, bin), 30)
+    bv: ast_expr_binary(t, bin)
+    assert(bv.op == BinOp.Add)
+    assert_eq(ast_expr_ident(t, bv.left).name, n_x)
+    iv: ast_expr_int(t, bv.right)
+    assert_eq(iv.value, 42)
+    assert_eq(iv.raw, n_42)
+
+    // NodeRange-backed list views (View<ExprNode>, View<StrPart>)
+    list: ast_add_expr_list_lit(^t, [ExprNode]{lhs, rhs, bin}, s3, 40)
+    lv: ast_expr_list_lit(t, list)
+    assert_eq(lv.elements.len(), 3)
+    assert_eq(Int{lv.elements[2].id}, Int{bin.id})
+
+    str_expr: ast_add_expr_str(^t, [StrPart]{StrPart.Lit{text: n_val_eq}, StrPart.Interp{expr: lhs, format: None}}, s3, 50)
+    sv: ast_expr_str(t, str_expr)
+    assert_eq(sv.parts.len(), 2)
+
+    // Statements with optional list (`[StmtNode]?`)
+    st_expr: ast_add_stmt_expr(^t, bin)
+    st_ret: ast_add_stmt_return(^t, Val(lhs), s1)
+    st_cif: ast_add_stmt_comptime_if(^t, lhs, s1, [StmtNode]{st_expr}, Val([StmtNode]{st_ret}), s3, Val(true))
+    assert(ast_stmt_kind(t, st_cif) == ASTStmtKind.ComptimeIf)
+    cv: ast_stmt_comptime_if(t, st_cif)
+    assert_eq(cv.then_body.len(), 1)
+    assert(cv.else_body != None)
+    assert(cv.selected_then == Val(true))
+    assert(ast_stmt_kind(t, cv.then_body[0]) == ASTStmtKind.Expr)
+    assert_eq(Int{ast_stmt_expr(t, cv.then_body[0]).expr.id}, Int{bin.id})
+
+    // Patterns
+    p1: ast_add_pattern_variant(^t, n_some, [PatSlot]{PatSlot.Bind{name: n_v, span: s1}}, true, s1)
+    p2: ast_add_pattern_variant(^t, n_other, [PatSlot]{PatSlot.Value{value: rhs}}, true, s2)
+    por: ast_add_pattern_or(^t, [PatternNode]{p1, p2}, s3)
+    assert(ast_pattern_kind(t, por) == ASTPatternKind.Or)
+    pv: ast_pattern_or(t, por)
+    assert_eq(pv.alternatives.len(), 2)
+    assert_eq(ast_pattern_variant(t, pv.alternatives[0]).variant, n_some)
+}
+
+#Test("SoA ASTTables overlay reads both base and overlay nodes without colliding") {
+    ^names: name_table_compilation()
+    n_bx: name_intern(^names, "base_x")
+    n_by: name_intern(^names, "base_y")
+    n_oz: name_intern(^names, "over_z")
+    ^base: ast_tables()
+    s1: Span{start: 0, end: 1}
+    s2: Span{start: 2, end: 3}
+    base_x: ast_add_expr_ident(^base, n_bx, s1, 1)
+    base_y: ast_add_expr_ident(^base, n_by, s2, 2)
+
+    ^own: ast_tables_over(base)
+    over_z: ast_add_expr_ident(^own, n_oz, s2, AST_NODE_GENERATED)
+    over_bin: ast_add_expr_binary(^own, BinOp.Mul, base_x, over_z, s2, AST_NODE_GENERATED)
+
+    assert(!ast_over_owns_expr(own, base_x))
+    assert(!ast_over_owns_expr(own, base_y))
+    assert(ast_over_owns_expr(own, over_z))
+    assert(ast_over_owns_expr(own, over_bin))
+    assert(Int{over_z.id} > Int{base_y.id})
+
+    assert(ast_over_expr_kind(base, own, over_bin) == ASTExprKind.Binary)
+    bv: ast_over_expr_binary(base, own, over_bin)
+    assert_eq(ast_over_expr_ident(base, own, bv.left).name, n_bx)
+    assert_eq(ast_over_expr_ident(base, own, bv.right).name, n_oz)
+}
+
+#Test("SoA deep copy and structural equality across independent ASTTables") {
+    ^names: name_table_compilation()
+    n_p1: name_intern(^names, "pad1")
+    n_p2: name_intern(^names, "pad2")
+    n_p3: name_intern(^names, "pad3")
+    n_alpha: name_intern(^names, "alpha")
+    n_k: name_intern(^names, "K")
+    n_val: name_intern(^names, "Val")
+    n_v: name_intern(^names, "v")
+    ^src: ast_tables()
+    s1: Span{start: 0, end: 1}
+    s2: Span{start: 4, end: 5}
+    s3: Span{start: 0, end: 5}
+    // Pre-seed dst with dummy nodes so copied IDs are guaranteed different from src IDs.
+    ^dst: ast_tables()
+    _: ast_add_expr_ident(^dst, n_p1, s1, 1)
+    _: ast_add_expr_ident(^dst, n_p2, s1, 2)
+    _: ast_add_expr_ident(^dst, n_p3, s1, 3)
+
+    a: ast_add_expr_ident(^src, n_alpha, s1, 10)
+    b: ast_add_expr_int(^src, 7, s2, None, name_intern(^names, ""), 11)
+    sum: ast_add_expr_binary(^src, BinOp.Add, a, b, s3, 12)
+    diff: ast_add_expr_binary(^src, BinOp.Sub, a, b, s3, 13)
+
+    copied: ast_copy_expr(src, src, sum, ^dst)
+    assert(Int{copied.id} != Int{sum.id})
+    assert(ast_expr_equal(src, sum, dst, copied))
+    assert(!ast_expr_equal(src, diff, dst, copied))
+
+    // Deep-copy an Item containing the expression and verify structural equality.
+    const_item: Item.Const{value: ast_const(n_k, s1, s3, sum)}
+    copied_item: ast_copy_item(src, src, const_item, ^dst)
+    if copied_item == .Const(cd) {
+        assert(Int{cd.value.id} != Int{sum.id})
+        assert(ast_expr_equal(src, sum, dst, cd.value))
+    } else {
+        panic("expected Const item")
+    }
+
+    // Stmt and pattern deep-copy + structural equality.
+    st: ast_add_stmt_return(^src, Val(sum), s3)
+    copied_st: ast_copy_stmt(src, src, st, ^dst)
+    assert(ast_stmt_equal(src, st, dst, copied_st))
+    assert(ast_stmt_return(dst, copied_st).value != None)
+
+    pat: ast_add_pattern_variant(^src, n_val, [PatSlot]{PatSlot.Value{value: sum}}, true, s3)
+    copied_pat: ast_copy_pattern(src, pat, ^dst)
+    assert(ast_pattern_equal(src, pat, dst, copied_pat))
+
+    // Sanity check binding helper
+    b_rec: ast_binding(n_v, s1, false, sum, None)
+    assert_eq(Int{b_rec.init.id}, Int{sum.id})
+}

@@ -1,0 +1,251 @@
+// Foreign binding cache resolution across active foreign language roots,
+// planned-root reservation, Windows-gated COM, atomic member-list validation,
+// inline foreign alias collision, namespace re-export, and split ABI/wrapper
+// binding caches.
+use {
+    jet_driver.[
+        JetDriverAuthorizedSourceFile,
+        JetDriverCompileMode,
+        JetDriverCompileRequest,
+        JetDriverCompileResult,
+        jet_driver_active_foreign_cache_directories,
+        jet_driver_compile,
+    ]
+    jet_pkg_model.[
+        pkg_binder_descriptor,
+    ]
+}
+
+foreign_cache_file: fn(relative: String, source: String) -> JetDriverAuthorizedSourceFile {
+    JetDriverAuthorizedSourceFile{
+        path: "/seams-fixture/{relative}",
+        relative_path: relative.copy(),
+        identity: "cache:{relative}",
+        source: source.copy(),
+    }
+}
+
+foreign_cache_compile: fn(source: String, caches: [JetDriverAuthorizedSourceFile]) -> JetDriverCompileResult Err! {
+    ^request: seams_request(source, JetDriverCompileMode.Program)
+    request.core_sources = idiom_core_rows()
+    request.authorized_sources.roots[0].foreign_cache_files = caches.copy()
+    jet_driver_compile(request)!
+}
+
+foreign_cache_errors: fn(result: JetDriverCompileResult) -> [String] {
+    ^errors: [String]{}
+    loop diagnostic in result.diagnostics {
+        if diagnostic.severity == 1 { errors.push("{diagnostic.code}: {diagnostic.what}") }
+    }
+    errors
+}
+
+#Test("active foreign cache directories include active languages and exclude planned roots") {
+    dirs: jet_driver_active_foreign_cache_directories()
+    assert(dirs.contains(".jet/bindings/c"), "missing c")
+    assert(dirs.contains(".jet/bindings/cpp"), "missing cpp")
+    assert(dirs.contains(".jet/bindings/js"), "missing js")
+    assert(dirs.contains(".jet/bindings/py"), "missing py")
+    assert(dirs.contains(".jet/bindings/go"), "missing go")
+    assert(dirs.contains(".jet/bindings/cobol"), "missing cobol")
+    assert(dirs.contains(".jet/bindings/php"), "missing php")
+    assert(dirs.contains(".jet/bindings/ruby"), "missing ruby")
+    assert(!dirs.contains(".jet/bindings/swift"), "swift is planned")
+    assert(!dirs.contains(".jet/bindings/rust"), "rust is planned")
+    assert(!dirs.contains(".jet/bindings/asm"), "asm is planned")
+}
+
+#Test("active js import uses generated binding cache for alias and member list") {
+    source: [String]{
+        "use {{",
+        "    plot: js.plotly",
+        "    js.[d3]",
+        "}}",
+        "",
+        "run: fn() {{",
+        "    print(plot.scatter())",
+        "    print(d3.select())",
+        "}}",
+        "",
+    }
+    caches: [JetDriverAuthorizedSourceFile]{
+        foreign_cache_file(".jet/bindings/js/plotly.jet", "scatter: fn() -> Int {{ return 7 }}\n"),
+        foreign_cache_file(".jet/bindings/js/d3.jet", "select: fn() -> Int {{ return 8 }}\n"),
+    }
+    result: foreign_cache_compile(source.join("\n"), caches)!
+    errors: foreign_cache_errors(result)
+    assert(errors.len() == 0, errors.join("; "))
+}
+
+#Test("active js canonical-stamped cache is accepted while planned swift stays reserved") {
+    js_desc: pkg_binder_descriptor("js") ?? panic("missing js descriptor")
+    caches: [JetDriverAuthorizedSourceFile]{
+        foreign_cache_file(".jet/bindings/js/plotly.jet", "// jet-ffi-descriptor={js_desc.stamp()}\nscatter: fn() -> Int {{ return 7 }}\n"),
+    }
+    ok_result: foreign_cache_compile("use plot: js.plotly\n\nrun: fn() {{}}\n", caches)!
+    ok_errors: foreign_cache_errors(ok_result)
+    assert(ok_errors.len() == 0, ok_errors.join("; "))
+
+    swift_alias: foreign_cache_compile("use foundation: swift.foundation\n\nrun: fn() {{}}\n", caches)!
+    alias_errors: foreign_cache_errors(swift_alias)
+    assert(alias_errors.len() >= 1 && alias_errors[0].starts_with("E1002: ") && alias_errors[0].contains("`swift` is reserved"), alias_errors.join("; "))
+
+    swift_list: foreign_cache_compile("use swift.[foundation, ui]\n\nrun: fn() {{}}\n", caches)!
+    list_errors: foreign_cache_errors(swift_list)
+    assert(list_errors.len() == 1 && list_errors[0].starts_with("E1002: ") && list_errors[0].contains("`swift` is reserved"), list_errors.join("; "))
+}
+
+#Test("inline module foreign imports and pub namespace re-exports resolve through binding cache") {
+    caches: [JetDriverAuthorizedSourceFile]{
+        foreign_cache_file(".jet/bindings/js/plotly.jet", "scatter: fn() -> Int {{ return 7 }}\n"),
+        foreign_cache_file(".jet/bindings/js/d3.jet", "select: fn() -> Int {{ return 8 }}\n"),
+    }
+    inline_source: [String]{
+        "use js.[d3]",
+        "",
+        "nested: module {{",
+        "    use inner_plot: js.plotly",
+        "",
+        "    inner: fn() -> Int {{ return inner_plot.scatter() }}",
+        "}}",
+        "",
+        "run: fn() {{",
+        "    print(d3.select())",
+        "    print(nested.inner())",
+        "}}",
+        "",
+    }
+    inline_result: foreign_cache_compile(inline_source.join("\n"), caches)!
+    inline_errors: foreign_cache_errors(inline_result)
+    assert(inline_errors.len() == 0, inline_errors.join("; "))
+
+    reexport_source: [String]{
+        "nested: module {{",
+        "    plots: js.plotly",
+        "}}",
+        "",
+        "run: fn() {{ print(nested.plots.scatter()) }}",
+        "",
+    }
+    reexport_result: foreign_cache_compile(reexport_source.join("\n"), caches)!
+    reexport_errors: foreign_cache_errors(reexport_result)
+    assert(reexport_errors.len() == 0, reexport_errors.join("; "))
+
+    inline_list_source: [String]{
+        "nested: module {{",
+        "    use js.[d3]",
+        "    inner: fn() -> Int {{ return d3.select() }}",
+        "}}",
+        "",
+        "run: fn() {{ print(nested.inner()) }}",
+        "",
+    }
+    inline_list_result: foreign_cache_compile(inline_list_source.join("\n"), caches)!
+    inline_list_errors: foreign_cache_errors(inline_list_result)
+    assert(inline_list_errors.len() == 0, inline_list_errors.join("; "))
+}
+
+#Test("foreign js import without cache does not invent symbols") {
+    result: foreign_cache_compile("use plot: js.plotly\n\nrun: fn() {{ print(plot.scatter()) }}\n", [JetDriverAuthorizedSourceFile]{})!
+    errors: foreign_cache_errors(result)
+    assert(errors.len() >= 1 && errors.join("; ").contains("scatter"), errors.join("; "))
+}
+
+#Test("com import is honestly Windows-gated with E3260 on non-Windows host") {
+    result: foreign_cache_compile("use excel: com.excel\n\nrun: fn() {{ print(1) }}\n", [JetDriverAuthorizedSourceFile]{})!
+    errors: foreign_cache_errors(result)
+    assert(errors.len() == 1 && errors[0].starts_with("E3260: ") && errors[0].contains("needs a Windows host"), errors.join("; "))
+}
+
+#Test("foreign member list rejects one invalid dotted member with E0611 without partial import") {
+    result: foreign_cache_compile("use c.[zlib.missing, sqlite3]\n\nrun: fn() {{ print(1) }}\n", [JetDriverAuthorizedSourceFile]{})!
+    errors: foreign_cache_errors(result)
+    assert(errors.len() == 1 && errors[0].starts_with("E0611: ") && errors[0].contains("foreign library namespace"), errors.join("; "))
+}
+
+#Test("inline foreign alias collision in one scope reports E0105 import name used twice") {
+    source: [String]{
+        "duplicate: module {{",
+        "    use {{",
+        "        lib: c.c",
+        "        lib: c.m",
+        "    }}",
+        "}}",
+        "",
+        "run: fn() {{ print(1) }}",
+        "",
+    }
+    result: foreign_cache_compile(source.join("\n"), [JetDriverAuthorizedSourceFile]{})!
+    errors: foreign_cache_errors(result)
+    assert(errors.len() == 1 && errors[0].starts_with("E0105: ") && errors[0].contains("The import name `lib` is used twice"), errors.join("; "))
+}
+
+#Test("cobol cache without descriptor stamp fails closed with E3208") {
+    cobol_cache: "#Import c.jet_cobol_payroll: module {{\n    apply_minor: fn(value: Int) -> Int = \"jet_cobol_payroll_apply_minor\"\n}}\n"
+    caches: [JetDriverAuthorizedSourceFile]{
+        foreign_cache_file(".jet/bindings/cobol/payroll.jet", cobol_cache),
+    }
+    result: foreign_cache_compile("use payroll: cobol.payroll\n\nrun: fn() {{ print(payroll.apply_minor(1)) }}\n", caches)!
+    errors: foreign_cache_errors(result)
+    assert(errors.len() >= 1 && errors[0].starts_with("E3208: "), errors.join("; "))
+}
+
+#Test("split ABI and safe wrapper caches for cpp and py resolve without duplicate definition") {
+    cpp_desc: pkg_binder_descriptor("cpp") ?? panic("missing cpp descriptor")
+    cpp_cache: [String]{
+        "// jet-ffi-descriptor={cpp_desc.stamp()}",
+        "#Import c.jet_cpp_counter: module {{",
+        "    take_error: fn() -> Int = \"jet_cpp_counter_take_error\"",
+        "    apply: fn(value: Int) -> Int = \"jet_cpp_counter_apply\"",
+        "}}",
+        "use abi: c.jet_cpp_counter",
+        "",
+        "#Error",
+        "CppError: enum {{ Exception }}",
+        "",
+        "apply: fn(value: Int) -[FFI]> Int CppError! {{",
+        "    result_value: abi.apply(value)",
+        "    if abi.take_error() != 0 {{ return Err(CppError.Exception) }}",
+        "    return Ok(result_value)",
+        "}}",
+        "",
+    }
+    py_desc: pkg_binder_descriptor("py") ?? panic("missing py descriptor")
+    py_cache: [String]{
+        "// jet-ffi-descriptor={py_desc.stamp()}",
+        "#Import c.jet_py_ops: module {{",
+        "    add: fn(arg0: Int, arg1: Int) -> Int = \"jet_py_ops_add\"",
+        "    take_error: fn() -> Int = \"jet_py_ops_take_error\"",
+        "}}",
+        "use abi: c.jet_py_ops",
+        "",
+        "#Error",
+        "PyError: enum {{ Failed }}",
+        "",
+        "add: fn(arg0: Int, arg1: Int) -[FFI]> Int PyError! {{",
+        "    value: abi.add(arg0, arg1)",
+        "    if abi.take_error() != 0 {{ return Err(PyError.Failed) }}",
+        "    return Ok(value)",
+        "}}",
+        "",
+    }
+    caches: [JetDriverAuthorizedSourceFile]{
+        foreign_cache_file(".jet/bindings/cpp/counter.jet", cpp_cache.join("\n")),
+        foreign_cache_file(".jet/bindings/py/ops.jet", py_cache.join("\n")),
+    }
+    main_source: [String]{
+        "use {{",
+        "    cpp_mod: cpp.counter",
+        "    py_mod: py.ops",
+        "}}",
+        "",
+        "run: fn() {{",
+        "    print(cpp_mod.apply(41) ?? -1)",
+        "    print(py_mod.add(20, 22) ?? -1)",
+        "}}",
+        "",
+    }
+    result: foreign_cache_compile(main_source.join("\n"), caches)!
+    errors: foreign_cache_errors(result)
+    assert(errors.len() == 0, errors.join("; "))
+}

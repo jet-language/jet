@@ -8,12 +8,12 @@ WasmError: struct {
     message: String,
     offset: Int,
 
-    new: fn(message: String, offset: Int) -> WasmError Never! {
-        WasmError{message: message, offset: offset}
+    new: fn(message: String, offset: Int) -> WasmError {
+        WasmError{message: message.copy(), offset: offset}
     }
 
-    render: fn(self) -> String Never! {
-        if self.offset < 0 -> return self.message.copy()
+    render: fn(self) -> String {
+        if self.offset < 0 { return self.message.copy() }
         "{self.message} (at byte {self.offset})"
     }
 }
@@ -25,30 +25,30 @@ TWO_63: 9223372036854775808
 TWO_64: 18446744073709551616
 
 // A signed value of `bits` bits (two's complement) from its unsigned pattern.
-wasm_signed: fn(value: Int, bits: Int) -> Int Never! {
+wasm_signed: fn(value: Int, bits: Int) -> Int {
     half: 1 << (bits - 1)
-    if value >= half -> value - (1 << bits) else -> value
+    if value >= half { value - (1 << bits) } else { value }
 }
 
 // The unsigned pattern of `bits` bits of a signed or unsigned value.
-wasm_unsigned: fn(value: Int, bits: Int) -> Int Never! {
+wasm_unsigned: fn(value: Int, bits: Int) -> Int {
     full: 1 << bits
     ^wrapped: value % full
-    if wrapped < 0 -> wrapped += full
+    if wrapped < 0 { wrapped += full }
     wrapped
 }
 
 // Lowercase hexadecimal digits of a non-negative value (for diagnostics).
-wasm_hex: fn(value: Int) -> String Never! {
+wasm_hex: fn(value: Int) -> String {
     digits: "0123456789abcdef".bytes()
     ^out: [U8]{}
     ^rest: value
     loop {
         out.insert(0, digits[rest % 16])
         rest /%= 16
-        if rest == 0 -> break
+        if rest == 0 { break }
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! panic("wasm_hex: whole characters of UTF-8 text are UTF-8")
 }
 
 WasmReader: struct {
@@ -56,14 +56,14 @@ WasmReader: struct {
     at: Int,
     end: Int,
 
-    new: fn(bytes: ^^[U8]) -> WasmReader Never! {
+    new: fn(bytes: ^^[U8]) -> WasmReader {
         count: bytes.len()
         WasmReader{bytes: bytes, at: 0, end: count}
     }
 
-    done: fn(self) -> Bool Never! { self.at >= self.end }
+    done: fn(self) -> Bool { self.at >= self.end }
 
-    fail: fn(self, message: String) -> WasmError Never! { WasmError.new(message, self.at) }
+    fail: fn(self, message: String) -> WasmError { WasmError.new(message, self.at) }
 
     byte: fn(^self) -> Int WasmError! {
         if self.at >= self.end {
@@ -75,7 +75,7 @@ WasmReader: struct {
     }
 
     peek: fn(self) -> Int? {
-        if self.at >= self.end -> return None
+        if self.at >= self.end { return None }
         Val(Int{self.bytes[self.at]})
     }
 
@@ -85,11 +85,11 @@ WasmReader: struct {
         ^result: 0
         ^shift: 0
         loop shift < bits {
-            b: self.byte() ?? return Err(WasmError.new("unexpected end of LEB128 integer", start))
+            b: self.byte() !! return Err(WasmError.new("unexpected end of LEB128 integer", start))
             result |= (b & 0x7f) << shift
             shift += 7
             if b & 0x80 == 0 {
-                if result >= (1 << bits) -> return Err(WasmError.new("integer too large", start))
+                if result >= (1 << bits) { return Err(WasmError.new("integer too large", start)) }
                 return Ok(result)
             }
         }
@@ -102,11 +102,11 @@ WasmReader: struct {
         ^result: 0
         ^shift: 0
         loop shift < bits {
-            b: self.byte() ?? return Err(WasmError.new("unexpected end of LEB128 integer", start))
+            b: self.byte() !! return Err(WasmError.new("unexpected end of LEB128 integer", start))
             result |= (b & 0x7f) << shift
             shift += 7
             if b & 0x80 == 0 {
-                if b & 0x40 != 0 -> result -= 1 << shift
+                if b & 0x40 != 0 { result -= 1 << shift }
                 low: 0 - (1 << (bits - 1))
                 high: 1 << (bits - 1)
                 if result < low || result >= high {
@@ -118,7 +118,7 @@ WasmReader: struct {
         Err(WasmError.new("integer representation too long", start))
     }
 
-    u32: fn(^self) -> Int WasmError! { self.unsigned(32) }
+    u32: fn(^self) -> Int WasmError! { self.unsigned(32)! }
 
     // A little-endian fixed-width unsigned pattern of `count` bytes.
     fixed: fn(^self, count: Int) -> Int WasmError! {
@@ -126,7 +126,7 @@ WasmReader: struct {
             return Err(WasmError.new("unexpected end of fixed-width value", self.at))
         }
         ^value: 0
-        loop k in 0..<count -> value |= Int{self.bytes[self.at + k]} << (8 * k)
+        loop k in 0..<count { value |= Int{self.bytes[self.at + k]} << (8 * k) }
         self.at += count
         Ok(value)
     }
@@ -137,41 +137,41 @@ WasmReader: struct {
         }
         slice: self.bytes[self.at..<(self.at + count)]
         self.at += count
-        Ok(slice)
+        Ok(slice.copy())
     }
 
     name: fn(^self) -> String WasmError! {
         start: self.at
-        count: self.u32()
-        raw: self.slice(count)
-        String.from_bytes(raw) ?? return Err(WasmError.new("malformed UTF-8 encoding", start))
+        count: self.u32()!
+        raw: self.slice(count)!
+        String.from_bytes(raw) !! return Err(WasmError.new("malformed UTF-8 encoding", start))
     }
 }
 
 // Writing the binary format (the text reader's data segments and tests).
-wasm_put_unsigned: fn(out: ^[U8], value: Int) Never! {
+wasm_put_unsigned: fn(out: ^[U8], value: Int) {
     ^rest: value
     ^more: true
     loop more {
         b: rest & 0x7f
         rest >>= 7
         more = rest != 0
-        out.push(U8{if more -> b | 0x80 else -> b})
+        out.push(U8{if more { b | 0x80 } else { b }})
     }
 }
 
-wasm_put_signed: fn(out: ^[U8], value: Int) Never! {
+wasm_put_signed: fn(out: ^[U8], value: Int) {
     ^rest: value
     ^more: true
     loop more {
         b: rest & 0x7f
         rest >>= 7
         more = !((rest == 0 && b & 0x40 == 0) || (rest == -1 && b & 0x40 != 0))
-        out.push(U8{if more -> b | 0x80 else -> b})
+        out.push(U8{if more { b | 0x80 } else { b }})
     }
 }
 
-wasm_put_fixed: fn(out: ^[U8], value: Int, count: Int) Never! {
+wasm_put_fixed: fn(out: ^[U8], value: Int, count: Int) {
     pattern: wasm_unsigned(value, 8 * count)
-    loop k in 0..<count -> out.push(U8{(pattern >> (8 * k)) & 255})
+    loop k in 0..<count { out.push(U8{(pattern >> (8 * k)) & 255}) }
 }

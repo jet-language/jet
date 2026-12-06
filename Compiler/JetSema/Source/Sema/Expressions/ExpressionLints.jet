@@ -1,0 +1,518 @@
+// Expression lints: request body limits, unit rewraps, path and string
+// building habits, and zero divisors.
+use jet_foundation.[
+    ast_over_name_is,
+    ast_over_name_text,
+    name_empty,
+    NameTable,
+    Name,
+    BinOp,
+    CallArg,
+    Diagnostic,
+    QuantityKind,
+    Span,
+    Type,
+    UnOp,
+    diagnostic_with_edit,
+    TextEdit,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_binary,
+    ast_over_expr_bool,
+    ast_over_expr_call,
+    ast_over_expr_ident,
+    ast_over_expr_int,
+    ast_over_expr_kind,
+    ast_over_expr_method_call,
+    ast_over_expr_paren,
+    ast_over_expr_source_start,
+    ast_over_expr_span,
+    ast_over_expr_str,
+    ast_over_expr_unary,
+    TYPE_ID_STRING,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_is_none,
+    TypeView,
+    types_make,
+    types_view,
+    ast_view_owned,
+]
+
+// L0516: `request.body().text(limit)` with the default
+// limit repeats what `request.text()` / `response.text()` already do.
+// The default is Core/HTTP/HTTP.jet `C_MAX_BODY_BYTES`.
+SEMA_HTTP_DEFAULT_TEXT_LIMIT: 1048576
+
+sema_expr_lint_default_body_text: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, receiver: ExprNode, receiver_type: TypeID, args: [CallArg], check: ^SemaBodyCheck) {
+    if args.len() != 1 {
+        return
+    }
+    ^start: 0
+    if ast_over_expr_kind(tables, check.tables_own, receiver) == .MethodCall {
+        method_call_view: ast_over_expr_method_call(tables, check.tables_own, receiver)
+        owner: method_call_view.receiver
+        receiver_method: method_call_view.method
+        if !(sema_check_name_text(ast_names, check.context, receiver_method) == "body") {
+            return
+        }
+        start = ast_over_expr_span(tables, check.tables_own, owner).start
+    } else {
+        return
+    }
+    if types_view(type_table, type_delta, receiver_type) == .Named(name) {
+        if sema_call_reflection_leaf_name(name) != "Body" {
+            return
+        }
+    } else {
+        return
+    }
+    limit: sema_expr_lint_int_constant(ast_names, tables, check.tables_own, args[0].expr, check.scopes) ?? return
+    if limit != SEMA_HTTP_DEFAULT_TEXT_LIMIT {
+        return
+    }
+    span: Span{start: start, end: ast_over_expr_span(tables, check.tables_own, args[0].expr).end + 1}
+    check.diagnostics.push(sema_lint("L0516", span, "The default HTTP body text limit is passed through a lower-level body call", "`request.text()` and `response.text()` already read the body with the same default cap as `body().text({SEMA_HTTP_DEFAULT_TEXT_LIMIT})`", "Replace `body().text({SEMA_HTTP_DEFAULT_TEXT_LIMIT})` with `text()`"))
+}
+
+// L0518: `"{x:Fixed(n)}".replace(",", "")` removes grouping separators that
+// plain `Fixed(n)` output never has, so the cleanup changes nothing. The AST
+// keeps no call-end span, so the edit deletes from the receiver's end through
+// the byte after the last argument, the call's `)` as written.
+sema_expr_lint_fixed_cleanup: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, receiver: ExprNode, receiver_type: TypeID, args: [CallArg], method_span: Span, diagnostics: ^[Diagnostic]) {
+    if receiver_type != TYPE_ID_STRING || args.len() != 2 {
+        return
+    }
+    loop arg in args {
+        if arg.label != None || arg.spread {
+            return
+        }
+    }
+    if !sema_expr_is_string_literal(ast_names, tables, own, args[0].expr, ",") || !sema_expr_is_string_literal(ast_names, tables, own, args[1].expr, "") {
+        return
+    }
+    if ast_over_expr_kind(tables, own, receiver) == .Str {
+        str_view: ast_over_expr_str(tables, own, receiver)
+        parts: str_view.parts
+        if parts.len() != 1 {
+            return
+        }
+        if parts[0] == .Interp(_, .Val(selector)) {
+            if selector.name == Name{id: U32{327}} {
+                lint: sema_lint("L0518", method_span, "Plain `Fixed(n)` output immediately removes grouping separators", "`Fixed(n)` is machine-plain; deleting this cleanup preserves the same text", "Delete `.replace(\",\", \"\")` from the `Fixed(n)` projection")
+                diagnostics.push(diagnostic_with_edit(lint, TextEdit{span: Span{start: ast_over_expr_span(tables, own, receiver).end, end: ast_over_expr_span(tables, own, args[1].expr).end + 1}, new_text: ""}))
+            }
+        }
+    }
+}
+
+// L1141: `compute.gradient(f)(…)` calls the derivative a transform
+// returns without naming it; the report covers the transform call. A direct
+// form (`compute.gradient(f, w)`) returns values, not a callable.
+sema_expr_lint_inline_autodiff: fn(tables: ASTTables, callee: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    if check.context.compiler_generated {
+        return
+    }
+    unparened: sema_failure_union_unparen(tables, check.tables_own, callee)
+    if ast_over_expr_kind(tables, check.tables_own, unparened) == .MethodCall {
+        method_view: ast_over_expr_method_call(tables, check.tables_own, unparened)
+        owner: method_view.receiver
+        member: method_view.method
+        args: method_view.args
+        if !sema_name_is(program, check.context, member, "gradient") && !sema_name_is(program, check.context, member, "value_and_gradient") && !sema_name_is(program, check.context, member, "vjp") && sema_name_text(program, check.context, member) != "jvp" {
+            return
+        }
+        if args.len() == 0 {
+            return
+        }
+        loop (index, argument) in args {
+            if index == 0 { skip }
+            if argument.label == .Val(label) && sema_name_is(program, check.context, label.name, "wrt") { skip }
+            return
+        }
+        alias: sema_shared_access_without_parens_name(program.registration_graph.interner.names, tables, check.tables_own, owner) ?? return
+        if !sema_expr_core_module_alias_visible(alias, check.scopes) {
+            return
+        }
+        if sema_call_core_import_module(environment, program, alias) != (Val("core.compute")) {
+            return
+        }
+        target: sema_shared_access_without_parens_name(program.registration_graph.interner.names, tables, check.tables_own, args[0].expr) ?? "f"
+        span: Span{start: ast_over_expr_source_start(tables, check.tables_own, owner), end: args[args.len() - 1].span.end + 1}
+        check.diagnostics.push(sema_lint("L1141", span, "An autodiff transform result is called inline", "The transform arity returns a callable; inline calls make it unclear whether a direct gradient or a derivative function was requested", "Bind the derivative first, then call the binding: `d_{target}: {alias}.{sema_name_text(program, check.context, member)}({target})`"))
+    }
+}
+
+// L0519: `Meter.from_float(value.raw() * 2)` unwraps a linear unit, scales the
+// scalar and rewraps the same unit, which `value * 2` says directly. A point of
+// an affine family keeps its explicit form.
+sema_expr_lint_unit_scalar_rewrap: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, args: [CallArg], method_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    if !method.starts_with("from_") || args.len() != 1 || args[0].label != None || args[0].spread {
+        return
+    }
+    unit_name: sema_shared_access_without_parens_name(program.registration_graph.interner.names, tables, check.tables_own, receiver) ?? return
+    unit: sema_expr_unit_fact(type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: unit_name}), environment, program) ?? return
+    if unit.kind == QuantityKind.Point {
+        return
+    }
+    scale: sema_failure_union_unparen(tables, check.tables_own, args[0].expr)
+    if ast_over_expr_kind(tables, check.tables_own, scale) == .Binary {
+        binary_view: ast_over_expr_binary(tables, check.tables_own, scale)
+        operator: binary_view.op
+        left: binary_view.left
+        right: binary_view.right
+        if operator != BinOp.Mul && operator != BinOp.Div {
+            return
+        }
+        scaled: sema_expr_lint_unit_projection(^type_delta, tables, left, unit.name, program, environment, check) && sema_expr_lint_direct_scalar(program.registration_graph.interner.names, tables, check.tables_own, right)
+        if scaled || (operator == BinOp.Mul && sema_expr_lint_direct_scalar(program.registration_graph.interner.names, tables, check.tables_own, left) && sema_expr_lint_unit_projection(^type_delta, tables, right, unit.name, program, environment, check)) {
+            check.diagnostics.push(sema_lint("L0519", method_span, "A policy-free unit unwrap/scale/rewrap can use direct scalar unit arithmetic", "The expression unwraps a linear unit, applies one scalar operation, and immediately rewraps the same unit", "Use `unit * scalar`, `scalar * unit`, or `unit / scalar` directly"))
+        }
+    }
+}
+
+// `name.raw()` where `name` is a binding of the unit `unit_name`.
+sema_expr_lint_unit_projection: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, unit_name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    unparened: sema_failure_union_unparen(tables, check.tables_own, expr)
+    if ast_over_expr_kind(tables, check.tables_own, unparened) == .MethodCall {
+        method_view: ast_over_expr_method_call(tables, check.tables_own, unparened)
+        inner: method_view.receiver
+        method: method_view.method
+        args: method_view.args
+        if method != Name{id: U32{345}} || args.len() != 0 { return false }
+        if ast_over_expr_kind(tables, check.tables_own, inner) == .Ident {
+            ident_view: ast_over_expr_ident(tables, check.tables_own, inner)
+            name: ident_view.name
+            index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return false
+            ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
+            if type_is_none(ty) { return false }
+            fact: sema_expr_unit_fact(type_delta, ty, environment, program) ?? return false
+            return fact.name == unit_name
+        }
+    }
+    false
+}
+
+// A scalar operand that is a literal, a name, a negated literal or
+// `Float.from_int` of one, so no call result is folded into the rewrite.
+sema_expr_lint_direct_scalar: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    ^current: sema_failure_union_unparen(tables, own, expr)
+    loop {
+        if ast_over_expr_kind(tables, own, current) == {
+            .Int | .Float | .Ident -> return true
+            .Unary -> {
+                unary_view: ast_over_expr_unary(tables, own, current)
+                op: unary_view.op
+                inner: unary_view.operand
+                if op != UnOp.Neg { return false }
+                unwrapped: sema_failure_union_unparen(tables, own, inner)
+                return ast_over_expr_kind(tables, own, unwrapped) == .Int || ast_over_expr_kind(tables, own, unwrapped) == .Float
+            }
+            .MethodCall -> {
+                method_call_view: ast_over_expr_method_call(tables, own, current)
+                owner: method_call_view.receiver
+                method: method_call_view.method
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                args: ast_view_owned(method_call_view.args)
+                if !ast_over_name_is(ast_names, own, method, "from_int") || args.len() != 1 || sema_shared_access_without_parens_name(ast_names, tables, own, owner) != Val("Float") {
+                    return false
+                }
+                current = sema_failure_union_unparen(tables, own, args[0].expr)
+            }
+            .Str | .StrMatchLit | .BinMatchLit | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return false
+        }
+    }
+}
+
+sema_expr_is_string_literal: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, expected: String) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == .Str {
+        str_view: ast_over_expr_str(tables, own, expr)
+        parts: str_view.parts
+        if parts.len() == 1 && parts[0] == .Lit(text) { return ast_over_name_text(ast_names, own, text) == expected }
+        return parts.len() == 0 && expected == ""
+    }
+    false
+}
+
+// An integer a lint can read without running code: a literal, a sum,
+// difference, product or negation of such integers, or a
+// `name: #run { … }` local already folded.
+sema_expr_lint_int_constant: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, scopes: SemaScopeTable) -> Int? {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Int -> {
+            int_view: ast_over_expr_int(tables, own, expr)
+            value: int_view.value
+            raw: int_view.raw
+            Val(sema_expr_exact_integer_literal(value, (if raw != name_empty() { Val(ast_over_name_text(ast_names, own, raw)) } else { None })))
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expr)
+            inner: paren_view.value
+            sema_expr_lint_int_constant(ast_names, tables, own, inner, scopes)
+        }
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, expr)
+            op: unary_view.op
+            operand: unary_view.operand
+            if op != UnOp.Neg { return None }
+            value: sema_expr_lint_int_constant(ast_names, tables, own, operand, scopes) ?? return None
+            Val(-value)
+        }
+        .Binary -> {
+            binary_view: ast_over_expr_binary(tables, own, expr)
+            op: binary_view.op
+            left: binary_view.left
+            right: binary_view.right
+            if op != BinOp.Add && op != BinOp.Sub && op != BinOp.Mul { return None }
+            lhs: sema_expr_lint_int_constant(ast_names, tables, own, left, scopes) ?? return None
+            rhs: sema_expr_lint_int_constant(ast_names, tables, own, right, scopes) ?? return None
+            if op == {
+                .Add -> return Val(lhs + rhs)
+                .Sub -> return Val(lhs - rhs)
+                .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> return Val(lhs * rhs)
+            }
+        }
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, expr)
+            name: ident_view.name
+            index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, name)) ?? return None
+            if scopes.bindings[index].prepared == .Val(known) {
+                if known == .Int(value) { return Val(value) }
+            }
+            None
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {
+            None
+        }
+    }
+}
+
+// L0517: `child != base && !child.starts_with("{base}/")`
+// over the texts of two typed normalized Paths repeats the separator-aware
+// lexical containment `Path.is_within()` owns.
+sema_expr_lint_path_prefix: fn(ast_names: NameTable, tables: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, span: Span, check: ^SemaBodyCheck) {
+    if op != BinOp.And {
+        return
+    }
+    ^child: ""
+    ^base: ""
+    if ast_over_expr_kind(tables, check.tables_own, left) == .Binary {
+        binary_view: ast_over_expr_binary(tables, check.tables_own, left)
+        left_op: binary_view.op
+        left_child: binary_view.left
+        left_base: binary_view.right
+        if left_op != BinOp.Ne {
+            return
+        }
+        child = sema_expr_lint_ident(ast_names, tables, check.tables_own, left_child)
+        base = sema_expr_lint_ident(ast_names, tables, check.tables_own, left_base)
+    }
+    if child == "" || base == "" {
+        return
+    }
+    if ast_over_expr_kind(tables, check.tables_own, right) == .Unary {
+        unary_view: ast_over_expr_unary(tables, check.tables_own, right)
+        right_op: unary_view.op
+        call: unary_view.operand
+        if right_op != UnOp.Not {
+            return
+        }
+        if ast_over_expr_kind(tables, check.tables_own, call) == .MethodCall {
+            method_call_view: ast_over_expr_method_call(tables, check.tables_own, call)
+            call_receiver: method_call_view.receiver
+            call_method: method_call_view.method
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            call_args: ast_view_owned(method_call_view.args)
+            if !(sema_check_name_text(ast_names, check.context, call_method) == "starts_with") || call_args.len() != 1 || sema_expr_lint_ident(ast_names, tables, check.tables_own, call_receiver) != child {
+                return
+            }
+            if !sema_expr_lint_dir_prefix(ast_names, tables, check.tables_own, call_args[0].expr, base) {
+                return
+            }
+        } else {
+            return
+        }
+    } else {
+        return
+    }
+    if !sema_expr_lint_normalized_path_text(child, check.scopes) || !sema_expr_lint_normalized_path_text(base, check.scopes) {
+        return
+    }
+    check.diagnostics.push(sema_lint("L0517", span, "A typed normalized Path is checked with a string prefix", "`Path.is_within()` owns separator-aware lexical containment; converting both paths to strings repeats that policy", "Replace the string comparison with `Path.is_within()`"))
+}
+
+// `"{base}/"`: the text of `base` followed by one separator.
+sema_expr_lint_dir_prefix: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, base: String) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == .Str {
+        str_view: ast_over_expr_str(tables, own, expr)
+        parts: str_view.parts
+        if parts.len() != 2 { return false }
+        if parts[0] == .Interp(part, _) {
+            if sema_expr_lint_ident(ast_names, tables, own, part) != base { return false }
+        } else { return false }
+        if parts[1] == .Lit(text) { return ast_over_name_is(ast_names, own, text, "/") }
+    }
+    false
+}
+
+sema_expr_lint_ident: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String {
+    // copy: the name is returned past the read-only `expr` it lives in.
+    if ast_over_expr_kind(tables, own, expr) == .Ident { return ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, expr).name) }
+    ""
+}
+
+// A bare name, looking through parentheses.
+sema_expr_simple_text_operand: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expr)
+            inner: paren_view.value
+            sema_expr_simple_text_operand(ast_names, tables, own, inner)
+        }
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, expr)
+            name: ident_view.name
+            // copy: the binding owns its `name`; `name` is a field of a borrowed node's view.
+            ast_over_name_text(ast_names, own, name.copy())
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> ""
+    }
+}
+
+// One `+` operand as a piece of an interpolated string: a name or an Int or
+// Bool literal as `{…}`, a plain string literal as its text. None when the
+// operand has no short spelling, or its text needs escaping.
+sema_expr_text_piece: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, expr) == .Paren { return sema_expr_text_piece(ast_names, tables, own, ast_over_expr_paren(tables, own, expr).value) }
+    name: sema_expr_simple_text_operand(ast_names, tables, own, expr)
+    if name != "" { return Val("{{{name}}}") }
+    if ast_over_expr_kind(tables, own, expr) == .Int { return Val("{{{ast_over_expr_int(tables, own, expr).value}}}") }
+    if ast_over_expr_kind(tables, own, expr) == .Bool { return Val("{{{ast_over_expr_bool(tables, own, expr).value}}}") }
+    if ast_over_expr_kind(tables, own, expr) == .Str {
+        str_view: ast_over_expr_str(tables, own, expr)
+        parts: str_view.parts
+        ^text: ""
+        loop part in parts {
+            if part == .Lit(piece) { text = "{text}{ast_over_name_text(ast_names, own, piece)}" } else { return None }
+        }
+        if text.contains("{{") || text.contains("}}") || text.contains("\"") || text.contains("\\") || text.contains("\n") {
+            return None
+        }
+        return Val(text)
+    }
+    None
+}
+
+// Text joined with `+` teaches interpolation.
+sema_expr_text_plus: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, left: ExprNode, right: ExprNode, span: Span) -> Diagnostic {
+    left_name: sema_expr_simple_text_operand(ast_names, tables, own, left)
+    right_name: sema_expr_simple_text_operand(ast_names, tables, own, right)
+    if left_name != "" && right_name != "" {
+        joined: sema_error("E0109", span, "text values `{left_name}` and `{right_name}` aren't joined with `+`", "there's one way to build text: interpolation", "write the pieces inside one string: \"{{{left_name}}}{{{right_name}}}\"")
+        return diagnostic_with_edit(joined, TextEdit{span: span, new_text: "\"{{{left_name}}}{{{right_name}}}\""})
+    }
+    if sema_expr_text_piece(ast_names, tables, own, left) == .Val(left_piece) {
+        if sema_expr_text_piece(ast_names, tables, own, right) == .Val(right_piece) {
+            joined: sema_error("E0109", span, "text isn't joined with `+`", "there's one way to build text: interpolation", "write the pieces inside one string: \"{left_piece}{right_piece}\"")
+            return diagnostic_with_edit(joined, TextEdit{span: span, new_text: "\"{left_piece}{right_piece}\""})
+        }
+    }
+    sema_error("E0109", span, "text isn't joined with `+`", "there's one way to build text: interpolation", "write the pieces inside one interpolated string (schematic: the checked operands are not simple names)")
+}
+
+// Whether `expr` is the call `str(value)`.
+sema_expr_str_call: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == .Call {
+        call_view: ast_over_expr_call(tables, own, expr)
+        call: call_view.call
+        return ast_over_name_is(ast_names, own, call.name, "str") && call.type_args.len() == 0 && call.args.len() == 1
+    }
+    false
+}
+
+// A `+` chain piece's text inside the one interpolated string: `str(value)`
+// reads as its argument. None for a piece with no short spelling.
+sema_expr_str_chain_piece: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, expr) == .Call {
+        call_view: ast_over_expr_call(tables, own, expr)
+        call: call_view.call
+        if !sema_expr_str_call(ast_names, tables, own, expr) { return None }
+        return sema_expr_text_piece(ast_names, tables, own, call.args[0].expr)
+    }
+    sema_expr_text_piece(ast_names, tables, own, expr)
+}
+
+// `"n=" + str(n)`: text another language builds from `str(…)` and `+`. The
+// edit writes the whole chain as one interpolated string, `"n={n}"`. None
+// unless some piece calls `str` while nothing in scope is named `str`, and
+// every piece is text, a name, a number or `str` of one.
+sema_expr_str_chain_habit: fn(tables: ASTTables, left: ExprNode, right: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic? {
+    ^called: sema_expr_str_call(program.registration_graph.interner.names, tables, check.tables_own, right)
+    ^operand: left
+    loop !called {
+        if ast_over_expr_kind(tables, check.tables_own, operand) == .Binary && ast_over_expr_binary(tables, check.tables_own, operand).op == BinOp.Add {
+            binary_view: ast_over_expr_binary(tables, check.tables_own, operand)
+            called = sema_expr_str_call(program.registration_graph.interner.names, tables, check.tables_own, binary_view.right)
+            operand = binary_view.left
+        } else {
+            called = sema_expr_str_call(program.registration_graph.interner.names, tables, check.tables_own, operand)
+            break
+        }
+    }
+    if !called || sema_scope_resolve_index(check.scopes, "str") != None { return None }
+    ^text: sema_expr_str_chain_piece(program.registration_graph.interner.names, tables, check.tables_own, right) ?? return None
+    ^start: 0
+    operand = left
+    loop {
+        if ast_over_expr_kind(tables, check.tables_own, operand) == .Binary && ast_over_expr_binary(tables, check.tables_own, operand).op == BinOp.Add {
+            binary_view: ast_over_expr_binary(tables, check.tables_own, operand)
+            piece: sema_expr_str_chain_piece(program.registration_graph.interner.names, tables, check.tables_own, binary_view.right) ?? return None
+            text = "{piece}{text}"
+            operand = binary_view.left
+        } else {
+            piece: sema_expr_str_chain_piece(program.registration_graph.interner.names, tables, check.tables_own, operand) ?? return None
+            text = "{piece}{text}"
+            start = ast_over_expr_span(tables, check.tables_own, operand).start
+            break
+        }
+    }
+    ^end: ast_over_expr_span(tables, check.tables_own, right).end
+    if ast_over_expr_kind(tables, check.tables_own, right) == .Call {
+        call_view: ast_over_expr_call(tables, check.tables_own, right)
+        call: call_view.call
+        end = sema_call_close_paren_end(program, environment, check, ast_over_expr_span(tables, check.tables_own, call.args[0].expr).end) ?? return None
+    }
+    span: Span{start: start, end: end}
+    habit: sema_error("E0109", span, "text isn't built with `str(…)` and `+`", "there's one way to build text: interpolation; a value goes inside the string as `{{value}}`", "write `\"{text}\"`")
+    Val(diagnostic_with_edit(habit, TextEdit{span: span, new_text: "\"{text}\""}))
+}
+
+sema_expr_lint_normalized_path_text: fn(name: String, scopes: SemaScopeTable) -> Bool {
+    index: sema_scope_resolve_index(scopes, name) ?? return false
+    scopes.bindings[index].normalized_path_text
+}
+
+// L0532: an integer `/`, `/%`, `%` or `%%` whose divisor is a literal or
+// constant-folded zero stops every run with E3010. Only integer operands are
+// read; Float, Decimal and unit carriers keep their own zero rules.
+sema_expr_lint_zero_divisor: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, op: BinOp, right: ExprNode, dividend: TypeID, divisor: TypeID, span: Span, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
+    if op != BinOp.Div && op != BinOp.FloorDiv && op != BinOp.Mod && op != BinOp.Rem {
+        return
+    }
+    spelling: if op == {
+        .Div -> "/"
+        .FloorDiv -> "/%"
+        .Mod -> "%"
+        .Add | .Sub | .Mul | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> "%%"
+    }
+    if !sema_expr_is_integer(type_table, type_delta, dividend) || !sema_expr_is_integer(type_table, type_delta, divisor) {
+        return
+    }
+    value: sema_expr_lint_int_constant(ast_names, tables, own, right, scopes) ?? return
+    if value != 0 {
+        return
+    }
+    diagnostics.push(sema_lint("L0532", span, "This `{spelling}` always divides by zero", "The divisor folds to 0 at compile time, so every run of this line stops with Jet.ArithmeticOrBoundsFailure (divided by zero)", "Divide by a value that can't be zero, or check the divisor and handle zero before dividing"))
+}

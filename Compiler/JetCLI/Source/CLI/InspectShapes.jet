@@ -29,29 +29,32 @@ use {
         TShapeFieldNames,
         TShapeFormatName,
         Type,
-        ast_expr,
         diagnostic_from_registry,
         effect_vocabulary_view_count,
         type_name,
+        ast_expr_kind,
+        ast_expr_str,
+        NameTable,
+        ast_name_text,
     ]
-    jet_sema.[sema_checked_rename_case, sema_checked_wire_case, sema_registration_cli_arg_text, sema_serde_items_skips]
+    jet_sema.[sema_checked_rename_case, sema_checked_wire_case, sema_field_wire_skips]
 }
 
 // The non-codec projections: `#Rename`'s parameters beyond its shared `name`.
-jet_cli_shape_named_projections: fn() -> [String] Never! {
+jet_cli_shape_named_projections: fn() -> [String] {
     ^named: [String]{}
     loop parameter in RENAME_PARAMETERS {
-        if parameter != "name" -> named.push(parameter)
+        if parameter != "name" { named.push(parameter) }
     }
     named
 }
 
 // `ShapeProjectionKind.ALL`, in order: Core's codec formats, then the
 // non-codec projections.
-jet_cli_shape_projections: fn() -> [String] Never! {
+jet_cli_shape_projections: fn() -> [String] {
     ^projections: [String]{}
-    loop format in CORE_FORMAT_NAMES -> projections.push(format)
-    loop projection in jet_cli_shape_named_projections() -> projections.push(projection)
+    loop format in CORE_FORMAT_NAMES { projections.push(format) }
+    loop projection in jet_cli_shape_named_projections() { projections.push(projection) }
     projections
 }
 
@@ -104,7 +107,7 @@ JetCLIShapeBuild: enum {
 }
 
 // `ShapeError` display text.
-jet_cli_shape_type: fn(source: String, ty: Type) -> JetCLIShapeType Never! {
+jet_cli_shape_type: fn(source: String, ty: Type) -> JetCLIShapeType {
     if ty == {
         .Int | .IntN(_, _) -> JetCLIShapeType.Int
         .Float | .Float32 -> JetCLIShapeType.Float
@@ -113,6 +116,7 @@ jet_cli_shape_type: fn(source: String, ty: Type) -> JetCLIShapeType Never! {
         .List(inner) | .FixedList(inner, _) -> JetCLIShapeType.Array{inner: jet_cli_shape_type(source, inner)}
         .Option(inner) -> JetCLIShapeType.Optional{inner: jet_cli_shape_type(source, inner)}
         .Shared(inner) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Quantity(inner, _) -> jet_cli_shape_type(source, inner)
+        .Never -> JetCLIShapeType.Object{source: source.copy(), type_name: "Never"}
         .Named(name) -> if name == {
             "Bool" -> JetCLIShapeType.Bool
             "Int" | "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" -> JetCLIShapeType.Int
@@ -120,16 +124,16 @@ jet_cli_shape_type: fn(source: String, ty: Type) -> JetCLIShapeType Never! {
             "String" | "Char" -> JetCLIShapeType.Text
             "Bytes" -> JetCLIShapeType.Bytes
             "Number" -> JetCLIShapeType.Number
-            else -> JetCLIShapeType.Object{source: source, type_name: name}
+            else -> JetCLIShapeType.Object{source: source.copy(), type_name: name.copy()}
         }
-        .Apply(name, _) -> JetCLIShapeType.Unknown{name: name}
+        .Apply(name, _) -> JetCLIShapeType.Unknown{name: name.copy()}
         .Map(_, _, _) -> JetCLIShapeType.Unknown{name: "Map"}
         .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .Union(_) | .Case(_, _) | .Measure(_) -> JetCLIShapeType.Unknown{name: type_name(ty)}
     }
 }
 
 // `shape_encoding`, as `ShapeEncoding.as_str`.
-jet_cli_shape_encoding: fn(ty: JetCLIShapeType) -> String Never! {
+jet_cli_shape_encoding: fn(ty: JetCLIShapeType) -> String {
     if ty == {
         .Bool -> "Bool"
         .Int -> "Int"
@@ -142,7 +146,7 @@ jet_cli_shape_encoding: fn(ty: JetCLIShapeType) -> String Never! {
     }
 }
 
-jet_cli_shape_type_label: fn(ty: JetCLIShapeType) -> String Never! {
+jet_cli_shape_type_label: fn(ty: JetCLIShapeType) -> String {
     if ty == {
         .Bool -> "Bool"
         .Int -> "Int"
@@ -159,7 +163,7 @@ jet_cli_shape_type_label: fn(ty: JetCLIShapeType) -> String Never! {
 
 // Schema.jet `shape_default`: only scalar and byte defaults project; aggregate
 // values intentionally have no ShapeDefault.
-jet_cli_shape_default: fn(value: CtValue) -> JetCLIStatusValue? Never! {
+jet_cli_shape_default: fn(value: CtValue) -> JetCLIStatusValue? {
     if value == {
         .Int(number) -> Val(jet_cli_status_int(number))
         .Float(number) -> {
@@ -172,25 +176,27 @@ jet_cli_shape_default: fn(value: CtValue) -> JetCLIStatusValue? Never! {
         .Bool(flag) -> Val(jet_cli_status_bool(flag))
         .Char(code) -> Val(jet_cli_status_text("{code}"))
         .Str(text) -> Val(jet_cli_status_text(text))
-        .Bytes(bytes) -> Val(jet_cli_status_array(loop byte in bytes -> jet_cli_status_int(Int{byte})))
+        .Bytes(bytes) -> Val(jet_cli_status_array([loop byte in bytes { jet_cli_status_int(Int{byte}) }]))
         .Present(inner) -> jet_cli_shape_default(inner)
         .BigInt(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Failed(_) | .Unit | .Closure(_) -> None
     }
 }
 
-jet_cli_shape_marker: fn(markers: [Marker], name: String) -> Marker? Never! {
+jet_cli_shape_marker: fn(ast_names: NameTable, markers: [Marker], name: String) -> Marker? {
     loop marker in markers {
-        if marker.name == name -> return Val(marker)
+        if ast_name_text(ast_names, marker.name) == name { return Val(marker.copy()) }
     }
     None
 }
 
 // The first literal part of a string expression of `tables`.
-jet_cli_shape_static_string: fn(tables: ASTTables, argument: MarkerCallArg) -> String? Never! {
+jet_cli_shape_static_string: fn(ast_names: NameTable, tables: ASTTables, argument: MarkerCallArg) -> String? {
     if argument == .Expr(expression) {
-        if ast_expr(tables, expression) == .Str(parts, _, _) {
+        if ast_expr_kind(tables, expression) == .Str {
+            str_view: ast_expr_str(tables, expression)
+            parts: str_view.parts
             if parts.len() > 0 {
-                if parts[0] == .Lit(text) -> return Val(text)
+                if parts[0] == .Lit(text) { return Val(ast_name_text(ast_names, text)) }
             }
         }
     }
@@ -198,92 +204,98 @@ jet_cli_shape_static_string: fn(tables: ASTTables, argument: MarkerCallArg) -> S
 }
 
 // `shape_marker_string`: the first argument, or the argument labeled `label`.
-jet_cli_shape_marker_string: fn(tables: ASTTables, marker: Marker, label: String?) -> String? Never! {
-    wanted: label ?? {
-        if marker.args.len() == 0 -> return None
-        return jet_cli_shape_static_string(tables, marker.args[0])
+jet_cli_shape_marker_string: fn(ast_names: NameTable, tables: ASTTables, marker: Marker, label: String?) -> String? {
+    wanted: label.copy() ?? {
+        if marker.args.len() == 0 { return None }
+        return jet_cli_shape_static_string(ast_names, tables, marker.args[0])
     }
     loop index in 0..<marker.arg_labels.len() {
         if marker.arg_labels[index] == .Val(written) {
-            if written.name == wanted {
-                if index >= marker.args.len() -> return None
-                return jet_cli_shape_static_string(tables, marker.args[index])
+            if ast_name_text(ast_names, written.name) == wanted {
+                if index >= marker.args.len() { return None }
+                return jet_cli_shape_static_string(ast_names, tables, marker.args[index])
             }
         }
     }
     None
 }
 
+jet_cli_shape_arg_text: fn(ast_names: NameTable, tables: ASTTables, markers: [Marker], label: String) -> String? {
+    marker: jet_cli_shape_marker(ast_names, markers, "Arg") ?? return None
+    jet_cli_shape_marker_string(ast_names, tables, marker, Val(label))
+}
+
 // `shape_field_names` over `ShapeFieldNames.from_source`; the markers'
 // arguments are nodes of `tables`.
-jet_cli_shape_field_names: fn(tables: ASTTables, structure: StructDef, field: Field) -> TShapeFieldNames Never! {
-    rename: jet_cli_shape_marker(field.serde_markers, "Rename")
+jet_cli_shape_field_names: fn(ast_names: NameTable, tables: ASTTables, structure: StructDef, field: Field) -> TShapeFieldNames {
+    rename: jet_cli_shape_marker(ast_names, field.serde_markers, "Rename")
     ^shared: String?{None}
-    if rename == .Val(marker) -> shared = jet_cli_shape_marker_string(tables, marker, None)
-    text: shared ?? sema_checked_wire_case(sema_checked_rename_case(structure.serde_markers), field.name)
-    ^names: TShapeFieldNames{text: text, formats: [TShapeFormatName]{}, args: text.replace("_", "-"), env: jet_cli_shape_env_name(text), db: None, layout: None}
+    if rename == .Val(marker) { shared = jet_cli_shape_marker_string(ast_names, tables, marker, None) }
+    text: shared ?? sema_checked_wire_case(sema_checked_rename_case(ast_names, tables, tables, structure.serde_markers), ast_name_text(ast_names, field.name))
+    ^names: TShapeFieldNames{text: text.copy(), formats: [TShapeFormatName]{}, args: text.replace("_", "-"), env: jet_cli_shape_env_name(text), db: None, layout: None}
     if rename == .Val(marker) {
         // Each label beyond `#Rename`'s parameters keys a codec format.
         loop label in marker.arg_labels {
-            written: label ?? next
-            if RENAME_PARAMETERS.contains(written.name) -> next
-            key: jet_cli_shape_marker_string(tables, marker, Val(written.name)) ?? next
-            names.formats.push(TShapeFormatName{format: written.name, name: key})
+            written: label ?? skip
+            written_name: ast_name_text(ast_names, written.name)
+            if RENAME_PARAMETERS.contains(written_name) { skip }
+            key: jet_cli_shape_marker_string(ast_names, tables, marker, Val(ast_name_text(ast_names, written.name))) ?? skip
+            names.formats.push(TShapeFormatName{format: written_name, name: key})
         }
-        if jet_cli_shape_marker_string(tables, marker, Val("args")) == .Val(args) {
+        if jet_cli_shape_marker_string(ast_names, tables, marker, Val("args")) == .Val(args) {
             names.args = args
         }
-        if jet_cli_shape_marker_string(tables, marker, Val("env")) == .Val(env) -> names.env = env
-        names.db = jet_cli_shape_marker_string(tables, marker, Val("db"))
-        names.layout = jet_cli_shape_marker_string(tables, marker, Val("layout"))
+        if jet_cli_shape_marker_string(ast_names, tables, marker, Val("env")) == .Val(env) { names.env = env }
+        names.db = jet_cli_shape_marker_string(ast_names, tables, marker, Val("db"))
+        names.layout = jet_cli_shape_marker_string(ast_names, tables, marker, Val("layout"))
     }
-    if sema_registration_cli_arg_text(field.serde_markers, "env") == .Val(env) -> names.env = env
+    if jet_cli_shape_arg_text(ast_names, tables, field.serde_markers, "env") == .Val(env) { names.env = env }
     names
 }
 
-jet_cli_shape_name_for: fn(names: TShapeFieldNames, projection: String) -> String Never! {
+jet_cli_shape_name_for: fn(names: TShapeFieldNames, projection: String) -> String {
     if projection == {
-        "args" -> names.args
-        "env" -> names.env
-        "db" -> names.db ?? names.text
-        "layout" -> names.layout ?? names.text
-        else -> names.format_key(projection) ?? names.text
+        "args" -> names.args.copy()
+        "env" -> names.env.copy()
+        "db" -> names.db.copy() ?? names.text.copy()
+        "layout" -> names.layout.copy() ?? names.text.copy()
+        else -> names.format_key(projection) ?? names.text.copy()
     }
 }
 
 // `shape_env_name`: `-` to `_`, then ASCII uppercase.
-jet_cli_shape_env_name: fn(source: String) -> String Never! {
+jet_cli_shape_env_name: fn(source: String) -> String {
     ^bytes: source.replace("-", "_").bytes()
     loop index in 0..<bytes.len() {
         code: Int{bytes[index]}
-        if code >= 97 && code <= 122 -> bytes[index] = U8{code - 32}
+        if code >= 97 && code <= 122 { bytes[index] = U8{code - 32} }
     }
-    String.from_bytes(bytes) ?? ""
+    String.from_bytes(bytes) !! panic("jet_cli_shape_env_name: whole characters of UTF-8 text are UTF-8")
 }
 
 // A name that is blank or holds a NUL byte.
-jet_cli_shape_bad_name: fn(name: String) -> Bool Never! {
-    if name.trim() == "" -> return true
+jet_cli_shape_bad_name: fn(name: String) -> Bool {
+    if name.trim() == "" { return true }
     loop byte in name.bytes() {
-        if byte == (U8{0}) -> return true
+        if byte == (U8{0}) { return true }
     }
     false
 }
 
 // `ShapeFieldNames.validate`: the first invalid slot, in order.
-jet_cli_shape_bad_slot: fn(names: TShapeFieldNames) -> String? Never! {
-    ^slots: [String?]{Val(names.text)}
+jet_cli_shape_bad_slot: fn(names: TShapeFieldNames) -> String? {
+    ^slots: [String?]{Val(names.text.copy())}
     ^labels: [String]{"text"}
     loop entry in names.formats {
-        slots.push(Val(entry.name))
-        labels.push(entry.format)
+        slots.push(Val(entry.name.copy()))
+        labels.push(entry.format.copy())
     }
-    named: [String?]{Val(names.args), Val(names.env), names.db, names.layout}
-    loop slot in named -> slots.push(slot)
-    loop label in jet_cli_shape_named_projections() -> labels.push(label)
+    named: [String?]{Val(names.args.copy()), Val(names.env.copy()), names.db.copy(), names.layout.copy()}
+    loop slot in named { slots.push(slot) }
+    loop label in jet_cli_shape_named_projections() { labels.push(label) }
     loop index in 0..<slots.len() {
         if slots[index] == .Val(name) {
-            if jet_cli_shape_bad_name(name) -> return Val(labels[index])
+            if jet_cli_shape_bad_name(name) { return Val(labels[index].copy()) }
         }
     }
     None
@@ -291,14 +303,14 @@ jet_cli_shape_bad_slot: fn(names: TShapeFieldNames) -> String? Never! {
 
 // `shape_fact_from_struct`, with the checks of `ShapeFact.new` and
 // `with_layout` a declared record can fail.
-jet_cli_shape_fact: fn(tables: ASTTables, source: String, structure: StructDef) -> JetCLIShapeBuild Never! {
+jet_cli_shape_fact: fn(ast_names: NameTable, tables: ASTTables, source: String, structure: StructDef) -> JetCLIShapeBuild {
     ^fields: [JetCLIShapeField]{}
     loop (order, field) in structure.fields {
         ty: jet_cli_shape_type(source, field.ty)
-        default: if field.default_ct == .Val(value) -> jet_cli_shape_default(value) else -> None
-        short: sema_registration_cli_arg_text(field.serde_markers, "short")
-        skip: field.computed != None || sema_serde_items_skips(field)
-        fields.push(JetCLIShapeField{name: field.name, ty: ty.copy(), order: order, names: jet_cli_shape_field_names(tables, structure, field), encoding: jet_cli_shape_encoding(ty), default: default, skip: skip, short: short})
+        default: if field.default_ct == .Val(value) { jet_cli_shape_default(value) } else { None }
+        short: jet_cli_shape_arg_text(ast_names, tables, field.serde_markers, "short")
+        skip: field.computed != None || sema_field_wire_skips(ast_names, tables, tables, field)
+        fields.push(JetCLIShapeField{name: ast_name_text(ast_names, field.name), ty: ty.copy(), order: order, names: jet_cli_shape_field_names(ast_names, tables, structure, field), encoding: jet_cli_shape_encoding(ty), default: default, skip: skip, short: short})
     }
     ^seen: [String]{}
     loop field in fields {
@@ -326,7 +338,7 @@ jet_cli_shape_fact: fn(tables: ASTTables, source: String, structure: StructDef) 
     loop projection in jet_cli_shape_projections() {
         ^names: [String]{}
         loop field in fields {
-            if field.skip -> next
+            if field.skip { skip }
             name: jet_cli_shape_name_for(field.names, projection)
             if names.contains(name) {
                 return JetCLIShapeBuild.Invalid{error: "duplicate {projection} projection name {name}"}
@@ -349,31 +361,31 @@ jet_cli_shape_fact: fn(tables: ASTTables, source: String, structure: StructDef) 
             .Columnar -> layout = "columnar"
         }
     }
-    JetCLIShapeBuild.Fact{fact: JetCLIShapeFact{source: source, type_name: structure.name, fields: fields, layout: layout, alignment: alignment}}
+    JetCLIShapeBuild.Fact{fact: JetCLIShapeFact{source: source.copy(), type_name: ast_name_text(ast_names, structure.name), fields: fields, layout: layout, alignment: alignment}}
 }
 
 // The codec formats a field's names report: Core's, in order, then each other
 // format its `#Rename` labels.
-jet_cli_shape_format_labels: fn(names: TShapeFieldNames) -> [String] Never! {
+jet_cli_shape_format_labels: fn(names: TShapeFieldNames) -> [String] {
     ^labels: [String]{}
-    loop format in CORE_FORMAT_NAMES -> labels.push(format)
+    loop format in CORE_FORMAT_NAMES { labels.push(format) }
     loop entry in names.formats {
-        if !labels.contains(entry.format) -> labels.push(entry.format)
+        if !labels.contains(entry.format) { labels.push(entry.format.copy()) }
     }
     labels
 }
 
-jet_cli_shape_names_value: fn(names: TShapeFieldNames) -> JetCLIStatusValue Never! {
+jet_cli_shape_names_value: fn(names: TShapeFieldNames) -> JetCLIStatusValue {
     ^ignored: [String]{}
     ^rows: [JetCLIStatusField]{jet_cli_status_field("text", jet_cli_status_text(names.text))}
     loop format in jet_cli_shape_format_labels(names) {
         key: names.format_key(format)
         absent: key == None
         rows.push(jet_cli_status_field("{format}", jet_cli_status_optional_text(key)))
-        if absent -> ignored.push(format)
+        if absent { ignored.push(format) }
     }
-    if names.db == None -> ignored.push("db")
-    if names.layout == None -> ignored.push("layout")
+    if names.db == None { ignored.push("db") }
+    if names.layout == None { ignored.push("layout") }
     rows.push(jet_cli_status_field("args", jet_cli_status_text(names.args)))
     rows.push(jet_cli_status_field("env", jet_cli_status_text(names.env)))
     rows.push(jet_cli_status_field("db", jet_cli_status_optional_text(names.db)))
@@ -383,11 +395,11 @@ jet_cli_shape_names_value: fn(names: TShapeFieldNames) -> JetCLIStatusValue Neve
 }
 
 // The projected fields: unskipped, in order; only `args` carries `short`.
-jet_cli_shape_projection_value: fn(fact: JetCLIShapeFact, projection: String) -> JetCLIStatusValue Never! {
+jet_cli_shape_projection_value: fn(fact: JetCLIShapeFact, projection: String) -> JetCLIStatusValue {
     ^rows: [JetCLIStatusValue]{}
     loop field in fact.fields {
-        if field.skip -> next
-        short: if projection == "args" -> field.short else -> String?{None}
+        if field.skip { skip }
+        short: if projection == "args" { field.short.copy() } else { String?{None} }
         rows.push(
             jet_cli_status_object(
                 [JetCLIStatusField]{
@@ -413,8 +425,8 @@ jet_cli_shape_projection_value: fn(fact: JetCLIShapeFact, projection: String) ->
     )
 }
 
-jet_cli_shape_fact_value: fn(fact: JetCLIShapeFact) -> JetCLIStatusValue Never! {
-    fields: loop field in fact.fields -> jet_cli_status_object(
+jet_cli_shape_fact_value: fn(fact: JetCLIShapeFact) -> JetCLIStatusValue {
+    fields: [loop field in fact.fields { jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("source_name", jet_cli_status_text(field.name)),
             jet_cli_status_field("type", jet_cli_status_text(jet_cli_shape_type_label(field.ty))),
@@ -426,9 +438,9 @@ jet_cli_shape_fact_value: fn(fact: JetCLIShapeFact) -> JetCLIStatusValue Never! 
             jet_cli_status_field("short", jet_cli_status_optional_text(field.short)),
             jet_cli_status_field("doc", JetCLIStatusValue.Null),
         },
-    )
-    projections: loop projection in jet_cli_shape_projections() -> jet_cli_shape_projection_value(fact, projection)
-    alignment: if fact.alignment == .Val(value) -> jet_cli_status_int(value) else -> JetCLIStatusValue.Null
+    ) }]
+    projections: [loop projection in jet_cli_shape_projections() { jet_cli_shape_projection_value(fact, projection) }]
+    alignment: if fact.alignment == .Val(value) { jet_cli_status_int(value) } else { JetCLIStatusValue.Null }
     jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field(
@@ -477,13 +489,13 @@ jet_cli_shape_fact_value: fn(fact: JetCLIShapeFact) -> JetCLIStatusValue Never! 
     )
 }
 
-jet_cli_shape_name_text: fn(value: String?) -> String Never! { value ?? "ignored" }
+jet_cli_shape_name_text: fn(value: String?) -> String { value.copy() ?? "ignored" }
 
-jet_cli_shape_fact_text: fn(fact: JetCLIShapeFact) -> String Never! {
+jet_cli_shape_fact_text: fn(fact: JetCLIShapeFact) -> String {
     ^out: "Shape {fact.source}.{fact.type_name} (encoding=Object, layout={fact.layout})\n  Dimensions: Known {{ rank: 1, width: {fact.fields.len()} }}\n"
     ^projected: 0
     loop field in fact.fields {
-        if !field.skip -> projected += 1
+        if !field.skip { projected += 1 }
         out = "{out}  Field {field.name}: {jet_cli_shape_type_label(field.ty)} (order={field.order}, encoding={field.encoding}, skipped={field.skip})\n"
         names: field.names
         ^formats: ""
@@ -509,13 +521,13 @@ JetCLIShapeLayout: struct {
 }
 
 // The layout rows of the checked modules, by source, then type name.
-jet_cli_shape_layouts: fn(modules: [JetDriverDocModule]) -> [JetCLIShapeLayout] Never! {
+jet_cli_shape_layouts: fn(modules: [JetDriverDocModule]) -> [JetCLIShapeLayout] {
     ^rows: [JetCLIShapeLayout]{}
     loop checked in modules {
         loop row in checked.layout_facts {
             target: jet_driver_layout_record_text(row.value, "target") ?? "unknown"
             kind: jet_driver_layout_record_text(row.value, "kind") ?? "unknown"
-            rows.push(JetCLIShapeLayout{source: checked.path, type_name: row.name, target: target, kind: kind, summary: jet_driver_layout_summary(row.value)})
+            rows.push(JetCLIShapeLayout{source: checked.path.copy(), type_name: row.name.copy(), target: target, kind: kind, summary: jet_driver_layout_summary(row.value)})
         }
     }
     rows.sort_by(fn(left: JetCLIShapeLayout, right: JetCLIShapeLayout) { (left.source <=> right.source).then(left.type_name <=> right.type_name) })
@@ -524,7 +536,7 @@ jet_cli_shape_layouts: fn(modules: [JetDriverDocModule]) -> [JetCLIShapeLayout] 
 
 // A layout row as JSON. A layout is a fact of this target and this compiler,
 // never a promise: `promised` is always false.
-jet_cli_shape_layout_value: fn(layout: JetCLIShapeLayout, compiler: String) -> JetCLIStatusValue Never! {
+jet_cli_shape_layout_value: fn(layout: JetCLIShapeLayout, compiler: String) -> JetCLIStatusValue {
     ^fields: [JetCLIStatusField]{
         jet_cli_status_field("source", jet_cli_status_text(layout.source)),
         jet_cli_status_field("type", jet_cli_status_text(layout.type_name)),
@@ -533,20 +545,20 @@ jet_cli_shape_layout_value: fn(layout: JetCLIShapeLayout, compiler: String) -> J
         jet_cli_status_field("promised", jet_cli_status_bool(false)),
         jet_cli_status_field("kind", jet_cli_status_text(layout.kind)),
     }
-    summary: layout.summary ?? {
+    summary: layout.summary.copy() ?? {
         loop name in ([String]{"size", "alignment", "stride", "boxed", "summary", "dominant"}) {
             fields.push(jet_cli_status_field(name, JetCLIStatusValue.Null))
         }
         fields.push(jet_cli_status_field("members", jet_cli_status_array([JetCLIStatusValue]{})))
         return jet_cli_status_object(fields)
     }
-    members: loop member in summary.members -> jet_cli_status_object(
+    members: [loop member in summary.members { jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("name", jet_cli_status_text(member.name)),
             jet_cli_status_field("offset", jet_cli_status_int(member.offset)),
             jet_cli_status_field("size", jet_cli_status_int(member.size)),
         },
-    )
+    ) }]
     ^dominant: JetCLIStatusValue.Null
     if jet_driver_layout_dominant(summary) == .Val(found) {
         dominant = jet_cli_status_object(
@@ -571,7 +583,7 @@ jet_cli_shape_layout_value: fn(layout: JetCLIShapeLayout, compiler: String) -> J
 
 // A layout row as one human line, naming the target and the compiler whose
 // fact it is and that it is not promised.
-jet_cli_shape_layout_text: fn(layout: JetCLIShapeLayout, compiler: String) -> String Never! {
+jet_cli_shape_layout_text: fn(layout: JetCLIShapeLayout, compiler: String) -> String {
     ^facts: "byte facts unknown"
     if layout.summary == .Val(summary) {
         facts = jet_driver_layout_line(summary)
@@ -583,16 +595,16 @@ jet_cli_shape_layout_text: fn(layout: JetCLIShapeLayout, compiler: String) -> St
 }
 
 // `run_shapes`: module display identity, then type name.
-jet_cli_inspect_shapes: fn(modules: [JetDriverDocModule], json: Bool, color: Bool) -> JetDriverVerbOutput Never! {
+jet_cli_inspect_shapes: fn(modules: [JetDriverDocModule], json: Bool, color: Bool) -> JetDriverVerbOutput {
     ^facts: [JetCLIShapeFact]{}
     loop checked in modules {
         source: checked.path
         loop item in checked.items {
             if item == .Struct(structure) {
-                if jet_cli_shape_fact(checked.tables, source, structure) == {
+                if jet_cli_shape_fact(checked.ast_names, checked.tables, source, structure) == {
                     .Fact(fact) -> { facts.push(fact) }
                     .Invalid(error) -> {
-                        what: "could not project shape `{structure.name}` from `{source}`: {error}"
+                        what: "could not project shape `{ast_name_text(checked.ast_names, structure.name)}` from `{source}`: {error}"
                         why: "the checked declaration could not form one canonical shape fact"
                         fix: "fix the declaration's field names, types, or format markers"
                         if json {
@@ -609,12 +621,12 @@ jet_cli_inspect_shapes: fn(modules: [JetDriverDocModule], json: Bool, color: Boo
     layouts: jet_cli_shape_layouts(modules)
     compiler: jet_cli_compiler_identity() ?? "unversioned"
     if json {
-        values: loop fact in facts -> jet_cli_shape_fact_value(fact)
-        layout_values: loop layout in layouts -> jet_cli_shape_layout_value(layout, compiler)
+        values: [loop fact in facts { jet_cli_shape_fact_value(fact) }]
+        layout_values: [loop layout in layouts { jet_cli_shape_layout_value(layout, compiler) }]
         return JetDriverVerbOutput{stdout: "{jet_cli_status_render("inspect.shapes", true, [JetCLIStatusField]{jet_cli_status_field("shapes", jet_cli_status_array(values)), jet_cli_status_field("layouts", jet_cli_status_array(layout_values))})}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
-    ^out: if facts.len() == 0 -> "No shape facts declared.\n" else -> ""
-    loop fact in facts -> out = "{out}{jet_cli_shape_fact_text(fact)}"
-    loop layout in layouts -> out = "{out}{jet_cli_shape_layout_text(layout, compiler)}"
+    ^out: if facts.len() == 0 { "No shape facts declared.\n" } else { "" }
+    loop fact in facts { out = "{out}{jet_cli_shape_fact_text(fact)}" }
+    loop layout in layouts { out = "{out}{jet_cli_shape_layout_text(layout, compiler)}" }
     JetDriverVerbOutput{stdout: out, stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }

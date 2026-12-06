@@ -47,11 +47,11 @@ Body: enum {
 }
 
 status_kb: fn(field: String) -> Int {
-    status: files.read("/proc/self/status") ?? panic("read /proc/self/status")
+    status: files.read("/proc/self/status") !! panic("read /proc/self/status")
     loop line in status.split("\n") {
-        if !line.starts_with(field) -> next
+        if !line.starts_with(field) { skip }
         loop part in line.slice(field.len(), line.len()).trim().split(" ") {
-            if part.len() > 0 -> return Int.parse(part.copy()) ?? panic("{field} field")
+            if part.len() > 0 { return Int.parse(part.copy()) !! panic("{field} field") }
         }
     }
     panic("no {field} line")
@@ -59,7 +59,7 @@ status_kb: fn(field: String) -> Int {
 
 chain: fn(depth: Int) -> Chain {
     ^link: Chain.End
-    loop _ in 0..<depth -> link = Chain.Link{next: link.move()}
+    loop _ in 0..<depth { link = Chain.Link{next: link.move()} }
     link
 }
 
@@ -80,10 +80,10 @@ one_allocation_per_link: fn() {
     loop _ in 0..<CHAINS { chains.push(chain(CHAIN_DEPTH)) }
     grown: status_kb("VmRSS:") - before
     ^links: 0
-    loop link in chains -> links += chain_depth(link)
-    if links != CHAINS * CHAIN_DEPTH -> panic("built {links} links")
+    loop link in chains { links += chain_depth(link) }
+    if links != CHAINS * CHAIN_DEPTH { panic("built {links} links") }
     per_link: grown * 1024 /% links
-    if per_link >= 80 -> panic("a chain link costs {per_link} bytes: its edge is wrapped")
+    if per_link >= 80 { panic("a chain link costs {per_link} bytes: its edge is wrapped") }
     print("chain links: {links}, one allocation each, warm chain {chain_depth(warm)}")
 }
 
@@ -92,13 +92,13 @@ eval: fn(expr: Expr) -> Int {
         .Num(value) -> value
         .Neg(inner) -> 0 - eval(inner)
         .Add(left, right) -> eval(left) + eval(right)
-        .Maybe(inner) -> if inner == .Val(present) -> eval(present) else -> 7
+        .Maybe(inner) -> if inner == .Val(present) { eval(present) } else { 7 }
     }
 }
 
 // Rewrites the left operand of an Add in place through a write window.
 rewrite_left: fn(expr: ^Expr, value: Int) {
-    if expr.in_place() == .Add(left, _) -> left = Expr.Num{value: value}
+    if expr.in_place() == .Add(left, _) { left = Expr.Num{value: value} }
 }
 
 expressions: fn(from: Int, to: Int) -> Int {
@@ -107,9 +107,9 @@ expressions: fn(from: Int, to: Int) -> Int {
         leaf: Expr.Maybe{inner: Val(Expr.Neg{inner: Expr.Num{value: i % 13}})}
         a: Expr.Add{left: Expr.Num{value: i % 7}, right: Expr.Add{left: leaf, right: Expr.Maybe{inner: None}}}
         ^b: a.copy()
-        rewrite_left(b, 100)
+        rewrite_left(^b, 100)
         ^c: b.copy()
-        rewrite_left(c, 1000)
+        rewrite_left(^c, 1000)
         if eval(a) != i % 7 - i % 13 + 7 {
             panic("a write through a copy's edge showed in the original")
         }
@@ -122,8 +122,8 @@ expressions: fn(from: Int, to: Int) -> Int {
 }
 
 scope_depth: fn(scope: Scope) -> Int {
-    up: if scope.parent == .Val(parent) -> scope_depth(parent) else -> 0
-    down: if scope.body == .Nested(inner) -> scope_depth(inner) else -> 0
+    up: if scope.parent == .Val(parent) { scope_depth(parent) } else { 0 }
+    down: if scope.body == .Nested(inner) { scope_depth(inner) } else { 0 }
     1 + up + down + scope.name.len()
 }
 
@@ -135,7 +135,7 @@ scopes: fn(from: Int, to: Int) -> Int {
         root: Scope{name: "r{i}", parent: None, body: Body.Empty}
         child: Scope{name: "c", parent: Val(root.copy()), body: Body.Nested{scope: Scope{name: "n{i}", parent: None, body: Body.Empty}}}
         ^other: child.copy()
-        detach(other)
+        detach(^other)
         other.body = Body.Empty
         if scope_depth(child) != scope_depth(root) + 2 + scope_depth(Scope{name: "n{i}", parent: None, body: Body.Empty}) {
             panic("a write through a copy's edge showed in the original")
@@ -145,17 +145,17 @@ scopes: fn(from: Int, to: Int) -> Int {
     total
 }
 
-measure: fn(name: String, scenario: fn(Int, Int) -> Int, warm: Int) {
-    first: scenario(0, warm)
+measure: fn(name: String, scenario: fn(Int, Int) -> Int Err!, warm: Int) Err! {
+    first: scenario(0, warm)!
     before: status_kb("VmHWM:")
-    second: scenario(warm, 9 * warm)
+    second: scenario(warm, 9 * warm)!
     grown: status_kb("VmHWM:") - before
-    if grown > GROWTH_KB -> panic("{name}: peak RSS grew {grown} kB over {8 * warm} rounds")
+    if grown > GROWTH_KB { panic("{name}: peak RSS grew {grown} kB over {8 * warm} rounds") }
     print("{name}: flat, checksum {first + second}")
 }
 
 run: fn() {
     one_allocation_per_link()
-    measure("expression edges copied and rewritten", expressions, 50000)
-    measure("scope edges through an Option and an enum", scopes, 50000)
+    measure("expression edges copied and rewritten", expressions, 50000)!
+    measure("scope edges through an Option and an enum", scopes, 50000)!
 }

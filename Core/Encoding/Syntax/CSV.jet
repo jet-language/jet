@@ -3,28 +3,28 @@ use {
     core.grammar.[Grammar]
 }
 
-priv Sheet: Grammar{"""
-    sheet       : first=record rest+=next_record* EOF ;
-    next_record : EOL row=record ;
-    record      : first=field rest+=next_field* ;
-    next_field  : ',' item=field ;
-    field       : raw=QUOTED # Quoted
-                | raw=PLAIN # Plain
-                | # Empty
-                ;
-    QUOTED      : '"' ('""' | [^"])* '"' ;
-    PLAIN       : [^,"\r\n]+ ;
-    EOL         : '\r'? '\n' ;
-"""}
+priv Sheet: Grammar{
+        sheet       : first=record rest+=next_record* EOF ;
+        next_record : EOL row=record ;
+        record      : first=field rest+=next_field* ;
+        next_field  : ',' item=field ;
+        field       : raw=QUOTED # Quoted
+                    | raw=PLAIN # Plain
+                    | # Empty
+                    ;
+        QUOTED      : '"' ('""' | [^"])* '"' ;
+        PLAIN       : [^,"\r\n]+ ;
+        EOL         : '\r'? '\n' ;
+}
 
 CSVParsedRow: struct {
     line: Int,
     fields: [String],
 }
 
-priv csv_unquote: fn(raw: String) -> String Never! {
+priv csv_unquote: fn(raw: String) -> String {
     bytes: raw.bytes()
-    if bytes.len() < 2 -> return raw.copy()
+    if bytes.len() < 2 { return raw.copy() }
     ^out: [U8]{}
     ^i: 1
     end: bytes.len() - 1
@@ -37,18 +37,18 @@ priv csv_unquote: fn(raw: String) -> String Never! {
             i += 1
         }
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! panic("core.encoding.syntax.csv.csv_unquote: Core-built text is not UTF-8: {err:Debug}")
 }
 
-priv csv_count_newlines: fn(raw: String) -> Int Never! {
+priv csv_count_newlines: fn(raw: String) -> Int {
     ^count: 0
     loop b in raw.bytes() {
-        if b == (U8{10}) -> count += 1
+        if b == (U8{10}) { count += 1 }
     }
     count
 }
 
-priv csv_cell_text: fn(item: Field) -> String Never! {
+priv csv_cell_text: fn(item: Field) -> String {
     if item == {
         .Quoted(raw) -> csv_unquote(raw)
         .Plain(raw) -> raw.copy()
@@ -56,27 +56,27 @@ priv csv_cell_text: fn(item: Field) -> String Never! {
     }
 }
 
-priv csv_cell_newlines: fn(item: Field) -> Int Never! {
+priv csv_cell_newlines: fn(item: Field) -> Int {
     if item == {
         .Quoted(raw) -> csv_count_newlines(raw)
         .Plain(_) | .Empty -> 0
     }
 }
 
-priv csv_record_is_empty_sentinel: fn(rec: Record) -> Bool Never! {
+priv csv_record_is_empty_sentinel: fn(rec: Record) -> Bool {
     rec.rest.len() == 0 && rec.first == .Empty
 }
 
-priv csv_is_blank_fields: fn(fields: [String]) -> Bool Never! {
+priv csv_is_blank_fields: fn(fields: [String]) -> Bool {
     loop f in fields {
-        if f.bytes().len() > 0 -> return false
+        if f.bytes().len() > 0 { return false }
     }
     true
 }
 
-csv_parse_rows: fn(text: String, header: Bool, skip_blank: Bool) -> [CSVParsedRow]? Never! {
-    if text.bytes().len() == 0 -> return Val([CSVParsedRow]{})
-    parsed: Sheet.parse(text) ?? return None
+csv_parse_rows: fn(text: String, header: Bool, skip_blank: Bool) -> [CSVParsedRow]? {
+    if text.bytes().len() == 0 { return Val([CSVParsedRow]{}) }
+    parsed: Sheet.parse(text) !! return None
     ^rows: [CSVParsedRow]{}
     ^line: 1
     ^record_index: 0
@@ -89,13 +89,13 @@ csv_parse_rows: fn(text: String, header: Bool, skip_blank: Bool) -> [CSVParsedRo
         first_nl += csv_cell_newlines(cell_item.item)
     }
     keep_first: (!header || record_index > 0) && (!skip_blank || !csv_is_blank_fields(first_fields))
-    if keep_first -> rows.push(CSVParsedRow{line: line, fields: first_fields.move()})
+    if keep_first { rows.push(CSVParsedRow{line: line, fields: first_fields.move()}) }
     line += first_nl + 1
     record_index += 1
     total_rest: parsed.rest.len()
     loop (idx, next_rec) in parsed.rest {
         is_last: idx + 1 == total_rest
-        if is_last && csv_record_is_empty_sentinel(next_rec.row) -> break
+        if is_last && csv_record_is_empty_sentinel(next_rec.row) { break }
         row_line: line
         ^fields: [String]{csv_cell_text(next_rec.row.first)}
         ^nl: csv_cell_newlines(next_rec.row.first)
@@ -103,8 +103,8 @@ csv_parse_rows: fn(text: String, header: Bool, skip_blank: Bool) -> [CSVParsedRo
             fields.push(csv_cell_text(cell_item.item))
             nl += csv_cell_newlines(cell_item.item)
         }
-        keep: (!header || record_index > 0) && (!skip_blank || !csv_is_blank_fields(fields))
-        if keep -> rows.push(CSVParsedRow{line: row_line, fields: fields.move()})
+        retain: (!header || record_index > 0) && (!skip_blank || !csv_is_blank_fields(fields))
+        if retain { rows.push(CSVParsedRow{line: row_line, fields: fields.move()}) }
         line += nl + 1
         record_index += 1
     }

@@ -29,7 +29,7 @@ jet_cli_explain_marker_site: fn(site: String) -> JetCLIMarkerSite JetCLIReadErro
 
 // `sources` holds the text of the files the declarations name, so the chain
 // reads `file:line:col`.
-jet_cli_explain_policy_lookup: fn(key: PolicyKey, declarations: [PolicyDeclaration], sources: [PolicySourceText]) -> DiagnosticExplanation? Never! {
+jet_cli_explain_policy_lookup: fn(key: PolicyKey, declarations: [PolicyDeclaration], sources: [PolicySourceText]) -> DiagnosticExplanation? {
     effective: if policy_resolve(key, declarations) == {
         .Val(value) -> value
         .None -> {
@@ -41,7 +41,7 @@ jet_cli_explain_policy_lookup: fn(key: PolicyKey, declarations: [PolicyDeclarati
     }
     name: policy_key_name(key)
     Val(DiagnosticExplanation{
-        code: name,
+        code: name.copy(),
         stage: "policy",
         meaning: "effective scoped policy `{name}`",
         what: Val(policy_explain(effective, sources)),
@@ -51,22 +51,22 @@ jet_cli_explain_policy_lookup: fn(key: PolicyKey, declarations: [PolicyDeclarati
     })
 }
 
-jet_cli_explain_marker_offset: fn(source: String, line: U64) -> Int Never! {
+jet_cli_explain_marker_offset: fn(source: String, line: U64) -> Int {
     // A user `--line 0` names no line after the first; `line - 1` on U64 would trap.
     if (line <= U64{1}) { return 0 }
     ^remaining: line - U64{1}
     loop (index, byte) in source.bytes() {
-        if (byte != U8{10}) { next }
+        if (byte != U8{10}) { skip }
         remaining -= U64{1}
         if (remaining == U64{0}) { return index + 1 }
     }
     source.bytes().len()
 }
 
-jet_cli_explain_loaded_policy: fn(key: PolicyKey, loaded: JetDriverSourceQueryResult, site: String?, line: U64?, color: Bool, json: Bool) -> JetCLIPlan Never! {
+jet_cli_explain_loaded_policy: fn(key: PolicyKey, loaded: JetDriverSourceQueryResult, site: String?, line: U64?, color: Bool, json: Bool) -> JetCLIPlan {
     if !loaded.complete {
         ^stderr: ""
-        loop diagnostic in loaded.diagnostics -> stderr = "{stderr}{diagnostic.what}\n"
+        loop diagnostic in loaded.diagnostics { stderr = "{stderr}{diagnostic.what}\n" }
         return jet_cli_done("", stderr, JET_DRIVER_EXIT_USER_ERROR)
     }
     ^declarations: [PolicyDeclaration]{}
@@ -76,10 +76,10 @@ jet_cli_explain_loaded_policy: fn(key: PolicyKey, loaded: JetDriverSourceQueryRe
             source_module: loaded.modules[0]
             offset: jet_cli_explain_marker_offset(source_module.source, number)
             loop declaration in source_module.program.policy_declarations {
-                if declaration.key != key -> next
+                if declaration.key != key { skip }
                 if declaration.scope == PolicyScope.Function || declaration.scope == PolicyScope.Block {
-                    target: declaration.target ?? next
-                    if offset < target.start || offset > target.end -> next
+                    target: declaration.target ?? skip
+                    if offset < target.start || offset > target.end { skip }
                 }
                 declarations.push(declaration.copy())
             }
@@ -88,7 +88,7 @@ jet_cli_explain_loaded_policy: fn(key: PolicyKey, loaded: JetDriverSourceQueryRe
             // Whole-file policy queries combine every loaded module, not just entry.
             loop source_module in loaded.modules {
                 loop declaration in source_module.program.policy_declarations {
-                    if declaration.key == key -> declarations.push(declaration.copy())
+                    if declaration.key == key { declarations.push(declaration.copy()) }
                 }
             }
         }
@@ -101,7 +101,7 @@ jet_cli_explain_loaded_policy: fn(key: PolicyKey, loaded: JetDriverSourceQueryRe
             }
         } ?? false
         if named {
-            sources.push(PolicySourceText{path: source_module.path, text: diagnostic_source_text(source_module.source)})
+            sources.push(PolicySourceText{path: source_module.path.copy(), text: diagnostic_source_text(source_module.source)})
         }
     }
     explanation: jet_cli_explain_policy_lookup(key, declarations, sources) ?? {

@@ -1,0 +1,72 @@
+// The hand arm of the toml grammar pair (Tools/Perf/GrammarPair.jet): Core's
+// hand-written TOML parser (`core.encoding.toml.parse`) run N times over the
+// corpus. Grammar/main.jet reads the same corpus through a `Grammar` literal
+// and prints the exact same digest.
+use {
+    files: core.files
+    toml: core.encoding.toml
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+mix_dyn: fn(hash: Int, value: Dyn) -> Int {
+    if value == {
+        .Text(s) -> mix(hash, s)
+        .Int(n) -> mix(hash, "{n}")
+        .Bool(b) -> mix(hash, if b { "true" } else { "false" })
+        .Array(items) -> {
+            ^h: (hash * 31 + items.len()) %% 4294967296
+            loop item in items { h = mix_dyn(h, item) }
+            h
+        }
+        .Object(fields) -> {
+            ^h: (hash * 31 + fields.len()) %% 4294967296
+            loop entry in fields {
+                h = mix(h, entry.key)
+                h = mix_dyn(h, entry.value)
+            }
+            h
+        }
+        .Number(s) -> mix(hash, s)
+        .Null | .Float(_) | .Bytes(_) | .DateTime(_) -> hash
+    }
+}
+
+count_entries: fn(doc: Dyn) -> Int {
+    if doc == .Object(fields) {
+        ^n: 0
+        loop entry in fields {
+            if entry.value == .Object(sub) { n += sub.len() } else { n += 1 }
+        }
+        return n
+    }
+    0
+}
+
+digest: fn(doc: Dyn) -> String {
+    entries: count_entries(doc)
+    "entries {entries} hash {mix_dyn(7, doc)}"
+}
+
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    first: toml.parse(text) !! panic("toml parse failed: {err:Debug}")
+    first_count: count_entries(first)
+    ^total: first_count
+    loop _ in 1..<args.n {
+        doc: toml.parse(text) !! panic("toml parse failed: {err:Debug}")
+        total += count_entries(doc)
+    }
+    if total != first_count * args.n { panic("toml entry count changed") }
+    print(digest(first))
+}

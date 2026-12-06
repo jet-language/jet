@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <pthread.h>
+#include "JetStringValue.h"
 
 // A text owner holds the address of its block's [data, len, cap] words
 // (JetRuntime Text.jet); the runtime allocates and releases the block.
@@ -14,7 +15,7 @@ extern void jet_rt_alloc_init(void);
 extern Text *jet_rt_string_from_static(const char *, int64_t);
 extern void jet_rt_string_drop(Text *);
 extern void *jet_rt_test_unit_outcome(Text *, bool, bool, Text *, Text *);
-extern Text *jet_rt_test_outcome_wire(void *);
+extern void jet_rt_test_outcome_wire_into(JetString *, void *);
 extern void jet_rt_test_outcome_drop(void *);
 extern bool jet_rt_test_finish_wire(Text *);
 extern void jet_rt_thread_init(void);
@@ -45,12 +46,20 @@ extern void jet_rt_testing_clear_failure(void);
 
 static Text *text(const char *s, int64_t n) { return jet_rt_string_from_static(s, n); }
 static void drop_text(Text *value) { jet_rt_string_drop(value); }
-static Text *outcome(const char *name, bool expected, bool skip, const char *out, const char *err) {
+static JetString outcome(const char *name, bool expected, bool skip, const char *out, const char *err) {
     Text *borrowed = text(name, (int64_t)strlen(name));
     void *value = jet_rt_test_unit_outcome(borrowed, expected, skip,
         text(out, (int64_t)strlen(out)), err ? text(err, (int64_t)strlen(err)) : NULL);
     drop_text(borrowed); // The outcome must own a clone of the borrowed name.
-    return jet_rt_test_outcome_wire(value);
+    JetString wire;
+    jet_rt_test_outcome_wire_into(&wire, value);
+    return wire;
+}
+// The wire is a String value the runtime wrote into the caller's cell.
+static void expect_wire_value(JetString wire, const char *expected) {
+    assert(jet_string_len(&wire) == (int64_t)strlen(expected));
+    assert(memcmp(jet_string_data(&wire), expected, strlen(expected)) == 0);
+    drop_text((Text *)(void *)&wire);
 }
 static void expect_wire(Text *wire, const char *expected) {
     assert(wire->len == (int64_t)strlen(expected));
@@ -270,12 +279,12 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && strcmp(argv[1], "wire") == 0) {
-        expect_wire(outcome("ok", false, false, "", NULL), "1 2 0 0 -\nok");
-        expect_wire(outcome("bad", false, false, "line\n", "diagnostic"), "0 3 5 10 -\nbadline\ndiagnostic");
-        expect_wire(outcome("expected", true, false, "", "stop"), "3 8 0 4 -\nexpectedstop");
-        expect_wire(outcome("surprise", true, false, "", NULL), "2 8 0 0 -\nsurprise");
-        expect_wire(outcome("skip", false, true, "", NULL), "5 4 0 0 -\nskip");
-        expect_wire(outcome("skip expected", true, true, "", NULL), "7 13 0 0 -\nskip expected");
+        expect_wire_value(outcome("ok", false, false, "", NULL), "1 2 0 0 -\nok");
+        expect_wire_value(outcome("bad", false, false, "line\n", "diagnostic"), "0 3 5 10 -\nbadline\ndiagnostic");
+        expect_wire_value(outcome("expected", true, false, "", "stop"), "3 8 0 4 -\nexpectedstop");
+        expect_wire_value(outcome("surprise", true, false, "", NULL), "2 8 0 0 -\nsurprise");
+        expect_wire_value(outcome("skip", false, true, "", NULL), "5 4 0 0 -\nskip");
+        expect_wire_value(outcome("skip expected", true, true, "", NULL), "7 13 0 0 -\nskip expected");
         Text *name = text("drop", 4);
         jet_rt_test_outcome_drop(jet_rt_test_unit_outcome(name, false, false, text("", 0), NULL));
         drop_text(name);
@@ -314,7 +323,7 @@ int main(int argc, char **argv) {
         jet_rt_test_finish_wire(wire);
         return 99;
     }
-    Text *rows[] = {
+    JetString rows[] = {
         outcome("pass", false, false, "pass-out\n", NULL),
         outcome("fail", false, false, "fail-out\n", "fail diagnostic"),
         outcome("expected", true, false, "expected-out\n", "expected diagnostic"),
@@ -323,14 +332,14 @@ int main(int argc, char **argv) {
         outcome("quoted \"\x01\x7f\xc2\x80\xe4\xb8\xad", false, false, "UTF8 \xc3\xa9\xe4\xb8\xad\n", NULL),
     };
     int64_t length = 0;
-    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) length += rows[i]->len;
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) length += jet_string_len(&rows[i]);
     char *bytes = malloc((size_t)length);
     assert(bytes);
     int64_t at = 0;
     for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
-        memcpy(bytes + at, rows[i]->ptr, (size_t)rows[i]->len);
-        at += rows[i]->len;
-        drop_text(rows[i]);
+        memcpy(bytes + at, jet_string_data(&rows[i]), (size_t)jet_string_len(&rows[i]));
+        at += jet_string_len(&rows[i]);
+        drop_text((Text *)(void *)&rows[i]);
     }
     Text *wire = text(bytes, length);
     free(bytes);

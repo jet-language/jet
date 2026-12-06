@@ -3,6 +3,16 @@
 use {
     evidence_sys: core.sys
     evidence_files: core.files
+    jet_environment_names.[
+        ENV_JET_EVIDENCE_BUILD_REVISION,
+        ENV_JET_EVIDENCE_PROFILE,
+        ENV_JET_EVIDENCE_REPORT,
+        ENV_JET_EVIDENCE_REPORT_ID,
+        ENV_JET_EVIDENCE_REVISION,
+        ENV_JET_EVIDENCE_SOURCE_REVISION,
+        ENV_JET_EVIDENCE_TARGET,
+        ENV_JET_EVIDENCE_TOOLCHAIN,
+    ]
 }
 
 EVIDENCE_REPORT_ENV: ENV_JET_EVIDENCE_REPORT
@@ -22,23 +32,23 @@ EVIDENCE_BUILD_REVISION_ENV: ENV_JET_EVIDENCE_BUILD_REVISION
 EVIDENCE_REVISION_ENV: ENV_JET_EVIDENCE_REVISION
 
 // EvidenceBuild.from_environment: an unset variable is the empty string.
-evidence_build_from_environment: fn() -[Env]> EvidenceBuild Never! {
+evidence_build_from_environment: fn() -[Env]> EvidenceBuild {
     EvidenceBuild{toolchain: evidence_sys.get(EVIDENCE_TOOLCHAIN_ENV) ?? "", target: evidence_sys.get(EVIDENCE_TARGET_ENV) ?? "", profile: evidence_sys.get(EVIDENCE_PROFILE_ENV) ?? ""}
 }
 
 // EvidenceRevision.from_environment.
-evidence_revision_from_environment: fn() -[Env]> EvidenceRevision Never! {
+evidence_revision_from_environment: fn() -[Env]> EvidenceRevision {
     EvidenceRevision{source: evidence_sys.get(EVIDENCE_SOURCE_REVISION_ENV) ?? "", build: evidence_sys.get(EVIDENCE_BUILD_REVISION_ENV) ?? "", revision: evidence_sys.get(EVIDENCE_REVISION_ENV) ?? ""}
 }
 
 // The report id a test producer stamps on its records; "test-run" when unset.
-evidence_report_id_from_environment: fn() -[Env]> String Never! {
+evidence_report_id_from_environment: fn() -[Env]> String {
     evidence_sys.get(EVIDENCE_REPORT_ID_ENV) ?? "test-run"
 }
 
 // EvidenceRecord.from_test_codes with its provenance read from the environment.
 evidence_record_from_test_environment: fn(kind_code: Int, state: Int, name: String, message: String, file: String, line: U32) -[Env]> EvidenceRecord EvidenceCodecError! {
-    evidence_record_from_test_codes(kind_code, state, name, message, file, line, evidence_report_id_from_environment(), evidence_build_from_environment(), evidence_revision_from_environment())
+    evidence_record_from_test_codes(kind_code, state, name, message, file, line, evidence_report_id_from_environment(), evidence_build_from_environment(), evidence_revision_from_environment())!
 }
 
 // EvidenceReport.read.
@@ -46,18 +56,18 @@ evidence_report_read: fn(path: String) -[FS.Read]> EvidenceReport EvidenceCodecE
     bytes: if evidence_files.read_bytes(path) == {
         .Ok(value) -> value
         .Err(error) -> {
-            return Err(evidence_codec_error("{error}"))
+            return Err(evidence_codec_error("{error:Debug}"))
         }
     }
-    evidence_report_from_bytes(bytes, U64.MAX)
+    evidence_report_from_bytes(bytes, U64.MAX)!
 }
 
 // EvidenceReport.write.
-evidence_report_write: fn(report: EvidenceReport, path: String) -[FS.Write]> EvidenceCodecError! {
-    bytes: evidence_report_encode(report)
+evidence_report_write: fn(report: EvidenceReport, path: String) -[FS.Replace]> EvidenceCodecError! {
+    bytes: evidence_report_encode(report)!
     if evidence_files.write_bytes(path, bytes) == {
         .Ok(_) -> return
-        .Err(error) -> { return Err(evidence_codec_error("{error}")) }
+        .Err(error) -> { return Err(evidence_codec_error("{error:Debug}")) }
     }
 }
 
@@ -71,21 +81,21 @@ EvidenceCaptureContext: struct {
     property_case: Bool,
 }
 
-evidence_capture_context: fn(expected_failure: Bool, property_case: Bool) -> EvidenceCaptureContext Never! {
-    EvidenceCaptureContext{expectation: if expected_failure -> EvidenceExpectation.ExpectedFailure else -> EvidenceExpectation.Ordinary, property_case: property_case}
+evidence_capture_context: fn(expected_failure: Bool, property_case: Bool) -> EvidenceCaptureContext {
+    EvidenceCaptureContext{expectation: if expected_failure { EvidenceExpectation.ExpectedFailure } else { EvidenceExpectation.Ordinary }, property_case: property_case}
 }
 
 // `stable_token`: the framed FNV/golden-ratio pair.
-evidence_stable_token: fn(parts: [String]) -> String Never! {
+evidence_stable_token: fn(parts: [String]) -> String {
     ^state: DerivationHashState{first: U64{0xcbf29ce484222325}, second: U64{0x9e3779b185ebca87}}
-    loop part in parts -> derivation_hash_frame(state, part)
+    loop part in parts { derivation_hash_frame(^state, part) }
     derivation_hash_hex(state)
 }
 
 evidence_write_record_from_codes: fn(path: String, kind: Int, state: Int, name: String, message: String, file: String, line: U32, context: EvidenceCaptureContext) -[FS, Env]> EvidenceCodecError! {
-    ^record: evidence_record_from_test_environment(kind, state, name, message, file, line)
+    ^record: evidence_record_from_test_environment(kind, state, name, message, file, line)!
     if record.outcome == EvidenceOutcome.Passed || record.outcome == EvidenceOutcome.Failed {
-        if evidence_record_set_expectation(record, context.expectation) == .Err(error) {
+        if evidence_record_set_expectation(^record, context.expectation) == .Err(error) {
             return Err(evidence_codec_error(evidence_expectation_error_text(error)))
         }
     }
@@ -97,14 +107,14 @@ evidence_write_record_from_codes: fn(path: String, kind: Int, state: Int, name: 
         record.identity.evidence_id = evidence_stable_token([String]{record.identity.evidence_id, "caught_by", "property_case"})
     }
     derivation: evidence_record_checked_derivation(record)
-    evidence_record_set_derivation(record, derivation)
-    evidence_write_record_with_derivation(path, record, derivation)
+    evidence_record_set_derivation(^record, derivation)
+    evidence_write_record_with_derivation(path, record, derivation)!
 }
 
 evidence_write_record_with_derivation: fn(path: String, record: EvidenceRecord, derivation: DerivationRecord) -[FS, Env]> EvidenceCodecError! {
     ^frame: [U8]{}
-    evidence_encode_record_with_derivation(record, derivation, frame)
-    evidence_append_frame(path, frame)
+    evidence_encode_record_with_derivation(record, derivation, ^frame)!
+    evidence_append_frame(path, frame)!
 }
 
 // `append_frame`: one frame appended under the report's exclusive lock, writing
@@ -118,51 +128,51 @@ evidence_append_frame: fn(path: String, frame: [U8]) -[FS, Env]> EvidenceCodecEr
     ^writer: if evidence_files.append(path) == {
         .Ok(opened) -> opened
         .Err(error) -> {
-            return Err(evidence_codec_error("{error}"))
+            return Err(evidence_codec_error("{error:Debug}"))
         }
     }
     guard: if evidence_files.lock(path) == {
         .Ok(held) -> held
         .Err(error) -> {
             close(writer)
-            return Err(evidence_codec_error("{error}"))
+            return Err(evidence_codec_error("{error:Debug}"))
         }
     }
-    result: evidence_append_locked(path, writer, frame)
+    result: evidence_append_locked(path, ^writer, frame)!
     close(writer)
     close(guard)
     result
 }
 
 evidence_append_locked: fn(path: String, writer: ^evidence_files.FileWriter, frame: [U8]) -[FS]> EvidenceCodecError! {
-    info: writer.stat() ?? return Err(evidence_codec_error("{err}"))
+    info: writer.stat() !! return Err(evidence_codec_error("{err:Debug}"))
     if {
         info.size == 0 -> {
             ^header: EVIDENCE_REPORT_MAGIC.bytes()
-            evidence_put_number(header, U64{EVIDENCE_REPORT_VERSION}, 2)
-            writer.write_bytes(header) ?? return Err(evidence_codec_error("{err}"))
+            evidence_put_number(^header, U64{EVIDENCE_REPORT_VERSION}, 2)
+            writer.write_bytes(header) !! return Err(evidence_codec_error("{err:Debug}"))
         }
         info.size < 10 -> { return Err(evidence_codec_error("truncated evidence report header")) }
         else -> {
-            header: evidence_read_header(path) ?? return Err(evidence_codec_error("{err}"))
+            header: evidence_read_header(path) !! return Err(evidence_codec_error("{err:Debug}"))
             ^expected: EVIDENCE_REPORT_MAGIC.bytes()
-            evidence_put_number(expected, U64{EVIDENCE_REPORT_VERSION}, 2)
+            evidence_put_number(^expected, U64{EVIDENCE_REPORT_VERSION}, 2)
             if header != expected {
                 return Err(evidence_codec_error("evidence report schema conflict"))
             }
         }
     }
-    writer.write_bytes(frame) ?? return Err(evidence_codec_error("{err}"))
-    writer.flush() ?? return Err(evidence_codec_error("{err}"))
+    writer.write_bytes(frame) !! return Err(evidence_codec_error("{err:Debug}"))
+    writer.flush() !! return Err(evidence_codec_error("{err:Debug}"))
 }
 
 // The first ten bytes of the report.
 evidence_read_header: fn(path: String) -[FS.Read]> [U8] IOError! {
-    ^reader: evidence_files.open(path)
+    ^reader: evidence_files.open(path)!
     ^header: [U8]{}
     loop header.len() < 10 {
-        chunk: reader.read_bytes(10 - header.len())
-        if chunk.len() == 0 -> break
+        chunk: reader.read_bytes(10 - header.len())!
+        if chunk.len() == 0 { break }
         header.extend(chunk)
     }
     close(reader)

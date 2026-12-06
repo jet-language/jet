@@ -1,0 +1,67 @@
+// The `#Task` marker runs concurrent branches and joins them: `#Task { … }`
+// waits for every branch (`.All`, the default), `#Task(.Race) { … }` keeps
+// the first successful result and `#Task(.Any) { … }` the first completed
+// one. `#Task(.Group) { … }` opens a structured task group: inside it a bare
+// `#Task` spawns one child, and the group joins every child at its closing
+// brace. Bind the group, `g: #Task(.Group) { … }`, to pass it to a helper.
+package: {
+    name: "task_marker"
+    authority: { allow: [IO, Time] }
+}
+
+use time: core.time
+
+Counter: struct {
+    hits: Int,
+}
+
+square: fn(n: Int) -> Int { n * n }
+
+slow_square: fn(n: Int) -> Int {
+    time.sleep(200ms)
+    n * n
+}
+
+bump: fn(counter: Shared<Counter>) -> Int {
+    counter.hits += 1
+    1
+}
+
+// A `Group` parameter is the caller's live group: a bare `#Task` here spawns
+// into it, and the caller's group joins the child.
+report: fn(group: Group, value: Int) {
+    handle: #Task value * value
+    print("helper child: {handle.join() !! panic("child task failed")}")
+}
+
+run: fn() {
+    both: #Task {square(3), square(4)} !! panic("#Task failed")
+    print("all: {both}")
+    named: #Task(.All) {first: square(5), second: square(6)} !! panic("#Task failed")
+    print("named: {named.first} {named.second}")
+    winner: #Task(.Race) {slow_square(7), square(8)} !! panic("race failed")
+    print("race: {winner}")
+    any: #Task(.Any) {slow_square(9), {
+        time.sleep(1ms)
+        square(10)
+    }} !! panic("any failed")
+    print("any: {any}")
+    #Task(.Group) {
+        a: #Task square(11)
+        b: #Task {
+            time.sleep(1ms)
+            square(12)
+        }
+        print("group: {(a.join() !! panic("child task failed")) + (b.join() !! panic("child task failed"))}")
+    }
+    // Every branch edits one `Shared` cell; each edit is one locked step.
+    counter: Shared{Counter{hits: 0}}
+    #Task(.Group, limit: 2) {
+        edits: #Task(.All) {bump(counter), bump(counter), bump(counter)} !! panic("#Task failed")
+        print("edits: {edits}")
+    }
+    print("shared hits: {counter.hits}")
+    g: #Task(.Group) {
+        report(g, 13)
+    }
+}

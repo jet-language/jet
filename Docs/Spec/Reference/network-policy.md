@@ -19,7 +19,7 @@ Network access is tied to an operation the user requested:
   and protocol facts that the requested operation needs.
 - `jet self doctor` stays offline unless the user writes `--online`.
 - A build may use a network effect only when its declared build work requires it
-  and the user grants that effect, for example `--allow=Net`.
+  and the user grants that effect, for example `--allow Net`.
 - A program that the user runs may use its own declared network effects.
 
 Ordinary local commands such as `jet check`, `jet build`, and `jet fmt` do not
@@ -37,7 +37,7 @@ explicit:
 | `jetpack` / `jet` registry fetch (`Provider/fetch`, sparse index, script registries) | user-requested add/update/fetch/vendor | package name, version constraint, HTTPS URL for that artifact, and protocol headers required by the fetch |
 | `jetpack doctor` / `jet self doctor --online` | explicit `--online` | TCP reachability probe to the configured registry host |
 | Recipe `fetch(url, sha256:)` during a build | declared locked fetch in the recipe | bytes from the named URL |
-| Build with `--allow=Net` and user-program network effects | user opt-in or program code | only what that build step or program declares |
+| Build with `--allow Net` and user-program network effects | user opt-in or program code | only what that build step or program declares |
 
 There is no background usage, crash sender, or analytics sender in `jet` or
 `jetpack`.

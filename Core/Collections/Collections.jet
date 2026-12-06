@@ -48,7 +48,13 @@ Row: struct<T> {
     __slot: U32,
 
     /// The row's position in its table: 0 for the first `add`.
-    index: fn(self) -> Int Never! { Int{self.__slot} }
+    ///
+    /// ```jet
+    /// ^table: Rows<String>{}
+    /// _first: table.add("a")
+    /// table.add("b").index() // => 1
+    /// ```
+    index: fn(self) -> Int { Int{self.__slot} }
 }
 
 /// An add-only table of `T` rows, reached through the `Row<T>` handles `add`
@@ -59,63 +65,85 @@ Rows: struct<T> {
     __rows: [T]{[]},
 
     /// Appends `value` and returns its handle. Panics past 4294967295 rows.
-    add: fn(^self, value: ^^T) -> Row<T> Never! {
+    ///
+    /// ```jet
+    /// ^table: Rows<String>{}
+    /// row: table.add("a")
+    /// row.index() // => 0
+    /// table[row] // => a
+    /// ```
+    add: fn(^self, value: ^^T) -> Row<T> {
         count: self.__rows.len()
-        if count >= 4294967295 -> panic("Rows.add: a table holds at most 4294967295 rows")
+        if count >= 4294967295 { panic("Rows.add: a table holds at most 4294967295 rows") }
         slot: checked(U32{count}) ?? panic("Rows.add: a table holds at most 4294967295 rows")
         self.__rows.push(value)
         Row<T>{__slot: slot}
     }
 
     /// How many rows the table holds.
-    len: fn(self) -> Int Never! { self.__rows.len() }
+    ///
+    /// ```jet
+    /// ^table: Rows<Int>{}
+    /// _row: table.add(7)
+    /// table.len() // => 1
+    /// ```
+    len: fn(self) -> Int { self.__rows.len() }
 
-    is_empty: fn(self) -> Bool Never! { self.__rows.len() == 0 }
+    /// Whether the table holds no rows.
+    ///
+    /// ```jet
+    /// empty: Rows<Int>{}
+    /// empty.is_empty() // => true
+    /// ^table: Rows<Int>{}
+    /// _row: table.add(7)
+    /// table.is_empty() // => false
+    /// ```
+    is_empty: fn(self) -> Bool { self.__rows.len() == 0 }
 }
 
-copy_ints: fn(xs: [Int]) -> [Int] {
+priv copy_ints: fn(xs: [Int]) -> [Int] {
     ^out: [Int]{}
-    loop x in xs -> out.push(x)
+    loop x in xs { out.push(x) }
     out
 }
 
 // #4884 compiler-internal sort kernel. These are ordinary private Source
 // functions, not exports or runtime-name routes. Comparisons borrow the
 // original storage; payloads move only after the full stable order is known.
-collection_sort_order: fn<T, E>(values: View<T>, compare: fn(T, T) -> Ordering E!, descending: Bool) -> [Int] E! {
+priv collection_sort_order: fn<T, E>(values: View<T>, compare: fn(T, T) -> Ordering E!, descending: Bool) -> [Int] E! {
     count: values.len()
     ^order: [Int]{}
-    loop index in 0..<count -> order.push(index)
-    if count < 2 -> return order.move()
+    loop index in 0..<count { order.push(index) }
+    if count < 2 { return order.move() }
     ^spare: [Int]{}
-    loop _index in 0..<count -> spare.push(0)
+    loop _index in 0..<count { spare.push(0) }
     ^width: 1
     ^order_active: true
     loop width < count {
         ^start: 0
         loop start < count {
             ^left_count: width
-            if left_count > count - start -> left_count = count - start
+            if left_count > count - start { left_count = count - start }
             middle: start + left_count
             ^right_count: width
-            if right_count > count - middle -> right_count = count - middle
+            if right_count > count - middle { right_count = count - middle }
             finish: middle + right_count
             ^left: start
             ^right: middle
             ^target: start
             loop left < middle && right < finish {
-                left_position: if order_active -> order[left] else -> spare[left]
-                right_position: if order_active -> order[right] else -> spare[right]
-                verdict: compare(values[left_position], values[right_position])
-                take_right: if descending -> verdict == Ordering.Less else -> verdict == Ordering.Greater
+                left_position: if order_active { order[left] } else { spare[left] }
+                right_position: if order_active { order[right] } else { spare[right] }
+                verdict: compare(values[left_position], values[right_position])!
+                take_right: if descending { verdict == Ordering.Less } else { verdict == Ordering.Greater }
                 if take_right {
-                    if order_active -> spare[target] = right_position else {
+                    if order_active { spare[target] = right_position } else {
                         order[target] = right_position
                     }
                     right += 1
                 } else {
                     // Equal keys always select the original left run.
-                    if order_active -> spare[target] = left_position else {
+                    if order_active { spare[target] = left_position } else {
                         order[target] = left_position
                     }
                     left += 1
@@ -123,36 +151,36 @@ collection_sort_order: fn<T, E>(values: View<T>, compare: fn(T, T) -> Ordering E
                 target += 1
             }
             loop left < middle {
-                position: if order_active -> order[left] else -> spare[left]
-                if order_active -> spare[target] = position else -> order[target] = position
+                position: if order_active { order[left] } else { spare[left] }
+                if order_active { spare[target] = position } else { order[target] = position }
                 left += 1
                 target += 1
             }
             loop right < finish {
-                position: if order_active -> order[right] else -> spare[right]
-                if order_active -> spare[target] = position else -> order[target] = position
+                position: if order_active { order[right] } else { spare[right] }
+                if order_active { spare[target] = position } else { order[target] = position }
                 right += 1
                 target += 1
             }
             start = finish
         }
         order_active = !order_active
-        if width >= count - width -> width = count else -> width += width
+        if width >= count - width { width = count } else { width += width }
     }
-    if order_active -> order.move() else -> spare.move()
+    if order_active { order.move() } else { spare.move() }
 }
 
 // order[new] = old. Pop retains the receiver's allocation, and each payload
 // enters exactly one empty optional slot before returning in sorted order.
 // No indexed payload read, owning copy, or default T is needed.
-collection_sort_apply_order: fn<T>(rows: ^[T], order: [Int]) Never! {
+priv collection_sort_apply_order: fn<T>(rows: ^[T], order: [Int]) {
     count: rows.len()
     if count < 2 {
         return
     }
     ^changed: false
     loop index in 0..<count {
-        if order[index] != index -> changed = true
+        if order[index] != index { changed = true }
     }
     if !changed {
         return
@@ -163,52 +191,64 @@ collection_sort_apply_order: fn<T>(rows: ^[T], order: [Int]) Never! {
         destinations.push(0)
         slots.push(None)
     }
-    loop index in 0..<count -> destinations[order[index]] = index
+    loop index in 0..<count { destinations[order[index]] = index }
     loop rows.len() > 0 {
         original: rows.len() - 1
-        ^row: rows.pop() ?? panic("a nonempty sort receiver failed to pop")
+        row: rows.pop() ?? panic("a nonempty sort receiver failed to pop")
         slots[count - 1 - destinations[original]] = Val(row)
     }
     loop slots.len() > 0 {
-        ^slot: slots.pop() ?? panic("a nonempty sort slot list failed to pop")
-        ^row: slot.move() ?? panic("a sort permutation left an empty slot")
+        slot: slots.pop() ?? panic("a nonempty sort slot list failed to pop")
+        row: slot.move() ?? panic("a sort permutation left an empty slot")
         rows.push(row)
     }
 }
 
 // The declared borrowed return checks the range as a View, not an owning List.
-collection_sort_view: fn<T>(values: [T]) -> View<T> Never! from values { values[0..<values.len()] }
+priv collection_sort_view: fn<T>(values: [T]) -> View<T> from values { values[0..<values.len()] }
 
-collection_sort_by_compare: fn<T, E>(rows: ^[T], compare: ^^fn(T, T) -> Ordering E!) E! {
+priv collection_sort_by_compare: fn<T, E>(rows: ^[T], compare: ^^fn(T, T) -> Ordering E!) E! {
     window: collection_sort_view<T>(rows)
-    ^order: collection_sort_order<T, E>(window, compare, false)
-    collection_sort_apply_order<T>(rows, order)
+    order: collection_sort_order<T, E>(window, compare, false)!
+    collection_sort_apply_order<T>(^rows, order)
 }
 
-collection_sort_by_key: fn<T, K: Comparable, E>(rows: ^[T], key: ^^fn(T) -> K E!, descending: Bool) E! {
+priv collection_sort_by_key: fn<T, K: Comparable, E>(rows: ^[T], key: ^^fn(T) -> K E!, descending: Bool) E! {
     ^keys: [K]{}
     loop index in 0..<rows.len() {
-        ^value: key(rows[index])
+        value: key(rows[index])!
         keys.push(value)
     }
     window: collection_sort_view<K>(keys)
-    ^order: collection_sort_order<K, Never>(window, fn(a: K, b: K) { a <=> b }, descending)
+    order: collection_sort_order<K, Never>(window, fn(a: K, b: K) { a <=> b }, descending)
     // Normal key Close observes sorted order, whereas an earlier Err/Stop
     // closes only the initialized input prefix. The receiver is still intact
     // throughout key evaluation and every comparison.
-    collection_sort_apply_order<K>(keys, order)
-    collection_sort_apply_order<T>(rows, order)
+    collection_sort_apply_order<K>(^keys, order)
+    collection_sort_apply_order<T>(^rows, order)
 }
 
-counter_entries: fn(c: Counter) -> Int {
+priv counter_entries: fn(c: Counter) -> Int {
     ^n: c.keys.len()
-    if c.counts.len() < n -> n = c.counts.len()
+    if c.counts.len() < n { n = c.counts.len() }
     n
 }
 
-counter: fn() -> Counter Never! { Counter{keys: [String]{}, counts: [Int]{}} }
+/// An empty counter.
+///
+/// ```jet
+/// total(counter()) // => 0
+/// ```
+counter: fn() -> Counter { Counter{keys: [String]{}, counts: [Int]{}} }
 
-counter_from: fn(keys: [String]) -> Counter Never! {
+/// One count per occurrence of each key, keys in first-seen order.
+///
+/// ```jet
+/// c: counter_from([String]{"a", "b", "a"})
+/// get(c, "a") // => 2
+/// names(c) == [String]{"a", "b"} // => true
+/// ```
+counter_from: fn(keys: [String]) -> Counter {
     ^out_keys: [String]{}
     ^out_counts: [Int]{}
     loop key in keys {
@@ -228,15 +268,22 @@ counter_from: fn(keys: [String]) -> Counter Never! {
     Counter{keys: out_keys, counts: out_counts}
 }
 
-add: fn(c: Counter, key: String, n: Int) -> Counter Never! {
-    ^entries: counter_entries(c)
+/// `c` with `n` added to `key`'s count; a count that reaches 0 drops its key.
+///
+/// ```jet
+/// c: add(counter_from([String]{"a", "b"}), "b", 3)
+/// get(c, "b") // => 4
+/// names(add(c, "a", -1)) == [String]{"b"} // => true
+/// ```
+add: fn(c: Counter, key: String, n: Int) -> Counter {
+    entries: counter_entries(c)
     ^target_count: n
     ^first_target: -1
     ^i: 0
     loop i < entries {
         if c.keys[i] == key {
             target_count += c.counts[i]
-            if first_target < 0 -> first_target = i
+            if first_target < 0 { first_target = i }
         }
         i += 1
     }
@@ -262,15 +309,32 @@ add: fn(c: Counter, key: String, n: Int) -> Counter Never! {
     Counter{keys: keys, counts: counts}
 }
 
-inc: fn(c: Counter, key: String) -> Counter Never! { add(c, key, 1) }
+/// `c` with one more `key`.
+///
+/// ```jet
+/// get(inc(counter(), "x"), "x") // => 1
+/// ```
+inc: fn(c: Counter, key: String) -> Counter { add(c, key, 1) }
 
-dec: fn(c: Counter, key: String) -> Counter Never! { add(c, key, -1) }
+/// `c` with one less `key`; a count that reaches 0 drops its key.
+///
+/// ```jet
+/// get(dec(counter_from([String]{"x", "x"}), "x"), "x") // => 1
+/// names(dec(counter_from([String]{"x"}), "x")).len() // => 0
+/// ```
+dec: fn(c: Counter, key: String) -> Counter { add(c, key, -1) }
 
-get: fn(c: Counter, key: String) -> Int Never! {
+/// `key`'s count, 0 for an unseen key.
+///
+/// ```jet
+/// get(counter_from([String]{"a", "a"}), "a") // => 2
+/// get(counter_from([String]{"a"}), "z") // => 0
+/// ```
+get: fn(c: Counter, key: String) -> Int {
     ^acc: 0
     ^found: false
     ^i: 0
-    ^entries: counter_entries(c)
+    entries: counter_entries(c)
     loop i < entries {
         if c.keys[i] == key {
             acc += c.counts[i]
@@ -278,18 +342,28 @@ get: fn(c: Counter, key: String) -> Int Never! {
         }
         i += 1
     }
-    if found -> return acc
+    if found { return acc }
     0
 }
 
-set_count: fn(c: Counter, key: String, n: Int) -> Counter Never! {
+/// `c` with `key`'s count set to `n`.
+///
+/// ```jet
+/// get(set_count(counter_from([String]{"a"}), "a", 5), "a") // => 5
+/// ```
+set_count: fn(c: Counter, key: String, n: Int) -> Counter {
     cur: get(c, key)
     add(c, key, n - cur)
 }
 
-total: fn(c: Counter) -> Int Never! {
+/// The sum of every count.
+///
+/// ```jet
+/// total(counter_from([String]{"a", "b", "a"})) // => 3
+/// ```
+total: fn(c: Counter) -> Int {
     ^acc: 0
-    ^entries: counter_entries(c)
+    entries: counter_entries(c)
     ^i: 0
     loop i < entries {
         acc += c.counts[i]
@@ -298,9 +372,14 @@ total: fn(c: Counter) -> Int Never! {
     acc
 }
 
-names: fn(c: Counter) -> [String] Never! {
+/// The keys in insertion order.
+///
+/// ```jet
+/// names(counter_from([String]{"b", "a", "b"})) == [String]{"b", "a"} // => true
+/// ```
+names: fn(c: Counter) -> [String] {
     ^out: [String]{}
-    ^entries: counter_entries(c)
+    entries: counter_entries(c)
     ^i: 0
     loop i < entries {
         out.push(c.keys[i].copy())
@@ -309,10 +388,15 @@ names: fn(c: Counter) -> [String] Never! {
     out
 }
 
-elements: fn(c: Counter) -> [String] Never! {
+/// Each key repeated by its count, keys in insertion order.
+///
+/// ```jet
+/// elements(counter_from([String]{"a", "b", "a"})) == [String]{"a", "a", "b"} // => true
+/// ```
+elements: fn(c: Counter) -> [String] {
     ^out: [String]{}
     ^i: 0
-    ^entries: counter_entries(c)
+    entries: counter_entries(c)
     loop i < entries {
         ^n: c.counts[i]
         loop n > 0 {
@@ -324,14 +408,19 @@ elements: fn(c: Counter) -> [String] Never! {
     out
 }
 
-/// Highest counts first. Ties keep insertion order.
-most_common: fn(c: Counter, k: Int) -> Counter Never! {
-    ^entries: counter_entries(c)
-    if k == 0 -> return Counter{keys: [String]{}, counts: [Int]{}}
+/// Highest counts first. Ties keep insertion order. A negative `k` keeps all.
+///
+/// ```jet
+/// top: most_common(counter_from([String]{"a", "b", "b", "c"}), 2)
+/// names(top) == [String]{"b", "a"} // => true
+/// ```
+most_common: fn(c: Counter, k: Int) -> Counter {
+    entries: counter_entries(c)
+    if k == 0 { return Counter{keys: [String]{}, counts: [Int]{}} }
     ^limit: k
-    if k < 0 || limit > entries -> limit = entries
+    if k < 0 || limit > entries { limit = entries }
     ^used: [Bool]{}
-    loop _ in 0..<entries -> used.push(false)
+    loop _ in 0..<entries { used.push(false) }
     ^keys: [String]{}
     ^counts: [Int]{}
     ^pick: 0
@@ -340,11 +429,11 @@ most_common: fn(c: Counter, k: Int) -> Counter Never! {
         ^i: 0
         loop i < entries {
             if !used[i] {
-                if best < 0 || c.counts[i] > c.counts[best] -> best = i
+                if best < 0 || c.counts[i] > c.counts[best] { best = i }
             }
             i += 1
         }
-        if best < 0 -> break
+        if best < 0 { break }
         used[best] = true
         keys.push(c.keys[best].copy())
         counts.push(c.counts[best])
@@ -353,10 +442,10 @@ most_common: fn(c: Counter, k: Int) -> Counter Never! {
     Counter{keys: keys, counts: counts}
 }
 
-remove_counter_at: fn(keys: ^[String], counts: ^[Int], index: Int) {
+priv remove_counter_at: fn(keys: ^[String], counts: ^[Int], index: Int) {
     ^i: index
     loop i + 1 < keys.len() {
-        keys[i] = keys[i + 1]
+        keys[i] = keys[i + 1].copy()
         counts[i] = counts[i + 1]
         i += 1
     }
@@ -364,12 +453,12 @@ remove_counter_at: fn(keys: ^[String], counts: ^[Int], index: Int) {
     _: counts.pop()
 }
 
-apply_counter_delta: fn(keys: ^[String], counts: ^[Int], key: String, delta: Int) {
+priv apply_counter_delta: fn(keys: ^[String], counts: ^[Int], key: String, delta: Int) {
     ^i: 0
     loop i < keys.len() {
         if keys[i] == key {
-            ^next: counts[i] + delta
-            if next == 0 -> remove_counter_at(keys, counts, i) else -> counts[i] = next
+            next: counts[i] + delta
+            if next == 0 { remove_counter_at(^keys, ^counts, i) } else { counts[i] = next }
             return
         }
         i += 1
@@ -380,8 +469,8 @@ apply_counter_delta: fn(keys: ^[String], counts: ^[Int], key: String, delta: Int
     }
 }
 
-counter_copy: fn(c: Counter) -> Counter {
-    ^entries: counter_entries(c)
+priv counter_copy: fn(c: Counter) -> Counter {
+    entries: counter_entries(c)
     ^keys: [String]{}
     ^counts: [Int]{}
     ^i: 0
@@ -393,210 +482,270 @@ counter_copy: fn(c: Counter) -> Counter {
     Counter{keys: keys, counts: counts}
 }
 
-subtract: fn(a: Counter, b: Counter) -> Counter Never! {
-    ^out: counter_copy(a)
+/// `a` with each count of `b` taken away; a count that reaches 0 drops its key.
+///
+/// ```jet
+/// c: subtract(counter_from([String]{"a", "a", "b"}), counter_from([String]{"a", "b"}))
+/// get(c, "a") // => 1
+/// names(c) == [String]{"a"} // => true
+/// ```
+subtract: fn(a: Counter, b: Counter) -> Counter {
+    out: counter_copy(a)
     ^keys: out.keys
     ^counts: out.counts
     ^i: 0
-    ^entries: counter_entries(b)
+    entries: counter_entries(b)
     loop i < entries {
-        apply_counter_delta(keys, counts, b.keys[i], -b.counts[i])
+        apply_counter_delta(^keys, ^counts, b.keys[i], -b.counts[i])
         i += 1
     }
     Counter{keys: keys, counts: counts}
 }
 
-merge_add: fn(a: Counter, b: Counter) -> Counter Never! {
-    ^out: counter_copy(a)
+/// `a` with each count of `b` added.
+///
+/// ```jet
+/// c: merge_add(counter_from([String]{"a"}), counter_from([String]{"a", "b"}))
+/// get(c, "a") // => 2
+/// get(c, "b") // => 1
+/// ```
+merge_add: fn(a: Counter, b: Counter) -> Counter {
+    out: counter_copy(a)
     ^keys: out.keys
     ^counts: out.counts
     ^i: 0
-    ^entries: counter_entries(b)
+    entries: counter_entries(b)
     loop i < entries {
-        apply_counter_delta(keys, counts, b.keys[i], b.counts[i])
+        apply_counter_delta(^keys, ^counts, b.keys[i], b.counts[i])
         i += 1
     }
     Counter{keys: keys, counts: counts}
 }
 
-clear_counter: fn(_c: Counter) -> Counter Never! { counter() }
+/// An empty counter.
+///
+/// ```jet
+/// total(clear_counter(counter_from([String]{"a"}))) // => 0
+/// ```
+clear_counter: fn(_c: Counter) -> Counter { counter() }
 
-sift_down: fn(xs: ^[Int], start: Int, end: Int) {
+priv sift_down: fn(xs: ^[Int], start: Int, end: Int) {
     ^i: start
     loop {
-        ^left: i * 2 + 1
+        left: i * 2 + 1
         if left >= end {
             return
         }
         ^smallest: i
-        if xs[left] < xs[smallest] -> smallest = left
-        ^right: left + 1
-        if right < end && xs[right] < xs[smallest] -> smallest = right
+        if xs[left] < xs[smallest] { smallest = left }
+        right: left + 1
+        if right < end && xs[right] < xs[smallest] { smallest = right }
         if smallest == i {
             return
         }
-        ^current: xs[i]
-        ^child: xs[smallest]
+        current: xs[i]
+        child: xs[smallest]
         xs[i] = child
         xs[smallest] = current
         i = smallest
     }
 }
 
-sift_up: fn(xs: ^[Int], start: Int) {
+priv sift_up: fn(xs: ^[Int], start: Int) {
     ^i: start
     loop i > 0 {
-        ^parent: (i - 1) /% 2
+        parent: (i - 1) /% 2
         if xs[i] >= xs[parent] {
             return
         }
-        ^current: xs[i]
-        ^ancestor: xs[parent]
+        current: xs[i]
+        ancestor: xs[parent]
         xs[i] = ancestor
         xs[parent] = current
         i = parent
     }
 }
 
-heapify: fn(xs: [Int]) -> [Int] Never! {
+/// A copy of `xs` arranged as a binary min-heap.
+///
+/// ```jet
+/// heapify([Int]{5, 3, 1}) == [Int]{1, 3, 5} // => true
+/// ```
+heapify: fn(xs: [Int]) -> [Int] {
     ^out: copy_ints(xs)
-    ^n: out.len()
+    n: out.len()
     if n > 1 {
         ^i: n /% 2
         loop {
-            sift_down(out, i, n)
-            if i == 0 -> break
+            sift_down(^out, i, n)
+            if i == 0 { break }
             i -= 1
         }
     }
     out
 }
 
-heappush: fn(xs: [Int], value: Int) -> [Int] Never! {
+/// A copy of the heap `xs` with `value` added.
+///
+/// ```jet
+/// heappush([Int]{1, 3, 5}, 0) == [Int]{0, 1, 5, 3} // => true
+/// ```
+heappush: fn(xs: [Int], value: Int) -> [Int] {
     ^out: copy_ints(xs)
     out.push(value)
-    ^last: out.len() - 1
-    sift_up(out, last)
+    last: out.len() - 1
+    sift_up(^out, last)
     out
 }
 
-heappop: fn(xs: [Int]) -> {heap: [Int], value: Int?} Never! {
-    if xs.len() == 0 -> return {heap: [Int]{}, value: None}
-    if xs.len() == 1 -> return {heap: [Int]{}, value: Val(xs[0])}
-    ^last: xs[xs.len() - 1]
+/// The smallest value of the heap `xs` and the heap without it; an empty
+/// heap gives None.
+///
+/// ```jet
+/// popped: heappop([Int]{1, 3, 5})
+/// popped.value == Val(1) // => true
+/// popped.heap == [Int]{3, 5} // => true
+/// heappop([Int]{}).value == None // => true
+/// ```
+heappop: fn(xs: [Int]) -> {heap: [Int], value: Int?} {
+    if xs.len() == 0 { return {heap: [Int]{}, value: None} }
+    if xs.len() == 1 { return {heap: [Int]{}, value: Val(xs[0])} }
+    last: xs[xs.len() - 1]
     ^rest: [Int]{last}
     ^i: 1
     loop i < xs.len() - 1 {
         rest.push(xs[i])
         i += 1
     }
-    ^rest_len: rest.len()
-    sift_down(rest, 0, rest_len)
+    rest_len: rest.len()
+    sift_down(^rest, 0, rest_len)
     {heap: rest, value: Val(xs[0])}
 }
 
-heappushpop: fn(xs: [Int], value: Int) -> {heap: [Int], value: Int} Never! {
-    if xs.len() == 0 || value <= xs[0] -> return {heap: copy_ints(xs), value: value}
-    ^popped: xs[0]
+/// Push `value`, then pop the smallest: `value` itself when it is no larger
+/// than the heap's top.
+///
+/// ```jet
+/// heappushpop([Int]{1, 3, 5}, 0).value // => 0
+/// swapped: heappushpop([Int]{1, 3, 5}, 4)
+/// swapped.value // => 1
+/// swapped.heap == [Int]{3, 4, 5} // => true
+/// ```
+heappushpop: fn(xs: [Int], value: Int) -> {heap: [Int], value: Int} {
+    if xs.len() == 0 || value <= xs[0] { return {heap: copy_ints(xs), value: value} }
+    popped: xs[0]
     ^rest: [Int]{value}
     ^i: 1
     loop i < xs.len() {
         rest.push(xs[i])
         i += 1
     }
-    ^rest_len: rest.len()
-    sift_down(rest, 0, rest_len)
+    rest_len: rest.len()
+    sift_down(^rest, 0, rest_len)
     {heap: rest, value: popped}
 }
 
-heapreplace: fn(xs: [Int], value: Int) -> {heap: [Int], value: Int?} Never! {
-    if xs.len() == 0 -> return {heap: [Int]{value}, value: None}
-    ^popped: xs[0]
+/// Pop the smallest, then push `value`; an empty heap pops None.
+///
+/// ```jet
+/// replaced: heapreplace([Int]{1, 3, 5}, 4)
+/// replaced.value == Val(1) // => true
+/// replaced.heap == [Int]{3, 4, 5} // => true
+/// heapreplace([Int]{}, 7).value == None // => true
+/// ```
+heapreplace: fn(xs: [Int], value: Int) -> {heap: [Int], value: Int?} {
+    if xs.len() == 0 { return {heap: [Int]{value}, value: None} }
+    popped: xs[0]
     ^rest: [Int]{value}
     ^i: 1
     loop i < xs.len() {
         rest.push(xs[i])
         i += 1
     }
-    ^rest_len: rest.len()
-    sift_down(rest, 0, rest_len)
+    rest_len: rest.len()
+    sift_down(^rest, 0, rest_len)
     {heap: rest, value: Val(popped)}
 }
 
-max_sift_down: fn(xs: ^[Int], start: Int, end: Int) {
+priv max_sift_down: fn(xs: ^[Int], start: Int, end: Int) {
     ^i: start
     loop {
-        ^left: i * 2 + 1
+        left: i * 2 + 1
         if left >= end {
             return
         }
         ^largest: i
-        if xs[left] > xs[largest] -> largest = left
-        ^right: left + 1
-        if right < end && xs[right] > xs[largest] -> largest = right
+        if xs[left] > xs[largest] { largest = left }
+        right: left + 1
+        if right < end && xs[right] > xs[largest] { largest = right }
         if largest == i {
             return
         }
-        ^current: xs[i]
-        ^child: xs[largest]
+        current: xs[i]
+        child: xs[largest]
         xs[i] = child
         xs[largest] = current
         i = largest
     }
 }
 
-max_sift_up: fn(xs: ^[Int], start: Int) {
+priv max_sift_up: fn(xs: ^[Int], start: Int) {
     ^i: start
     loop i > 0 {
-        ^parent: (i - 1) /% 2
+        parent: (i - 1) /% 2
         if xs[i] <= xs[parent] {
             return
         }
-        ^current: xs[i]
-        ^ancestor: xs[parent]
+        current: xs[i]
+        ancestor: xs[parent]
         xs[i] = ancestor
         xs[parent] = current
         i = parent
     }
 }
 
-max_heappush: fn(xs: [Int], value: Int) -> [Int] {
+priv max_heappush: fn(xs: [Int], value: Int) -> [Int] {
     ^out: copy_ints(xs)
     out.push(value)
-    ^last: out.len() - 1
-    max_sift_up(out, last)
+    last: out.len() - 1
+    max_sift_up(^out, last)
     out
 }
 
-max_heapreplace: fn(xs: [Int], value: Int) -> [Int] {
+priv max_heapreplace: fn(xs: [Int], value: Int) -> [Int] {
     ^out: copy_ints(xs)
     out[0] = value
-    ^out_len: out.len()
-    max_sift_down(out, 0, out_len)
+    out_len: out.len()
+    max_sift_down(^out, 0, out_len)
     out
 }
 
-max_heappop: fn(xs: [Int]) -> {heap: [Int], value: Int?} {
-    if xs.len() == 0 -> return {heap: [Int]{}, value: None}
-    if xs.len() == 1 -> return {heap: [Int]{}, value: Val(xs[0])}
-    ^popped: xs[0]
-    ^last: xs[xs.len() - 1]
+priv max_heappop: fn(xs: [Int]) -> {heap: [Int], value: Int?} {
+    if xs.len() == 0 { return {heap: [Int]{}, value: None} }
+    if xs.len() == 1 { return {heap: [Int]{}, value: Val(xs[0])} }
+    popped: xs[0]
+    last: xs[xs.len() - 1]
     ^rest: [Int]{last}
     ^i: 1
     loop i < xs.len() - 1 {
         rest.push(xs[i])
         i += 1
     }
-    ^rest_len: rest.len()
-    max_sift_down(rest, 0, rest_len)
+    rest_len: rest.len()
+    max_sift_down(^rest, 0, rest_len)
     {heap: rest, value: Val(popped)}
 }
 
-nsmallest: fn(n: Int, xs: [Int]) -> [Int] Never! {
-    if n <= 0 -> return [Int]{}
+/// The `n` smallest values of `xs`, ascending.
+///
+/// ```jet
+/// nsmallest(2, [Int]{5, 1, 4, 2}) == [Int]{1, 2} // => true
+/// ```
+nsmallest: fn(n: Int, xs: [Int]) -> [Int] {
+    if n <= 0 { return [Int]{} }
     ^h: [Int]{}
     loop x in xs {
-        if h.len() < n -> h = max_heappush(h, x) else if h.len() > 0 && x < h[0] {
+        if h.len() < n { h = max_heappush(h, x) } else if h.len() > 0 && x < h[0] {
             h = max_heapreplace(h, x)
         }
     }
@@ -610,7 +759,7 @@ nsmallest: fn(n: Int, xs: [Int]) -> [Int] Never! {
     ^i: 0
     ^j: out.len() - 1
     loop i < j {
-        ^tmp: out[i]
+        tmp: out[i]
         out[i] = out[j]
         out[j] = tmp
         i += 1
@@ -619,11 +768,16 @@ nsmallest: fn(n: Int, xs: [Int]) -> [Int] Never! {
     out
 }
 
-nlargest: fn(n: Int, xs: [Int]) -> [Int] Never! {
-    if n <= 0 -> return [Int]{}
+/// The `n` largest values of `xs`, descending.
+///
+/// ```jet
+/// nlargest(2, [Int]{5, 1, 4, 2}) == [Int]{5, 4} // => true
+/// ```
+nlargest: fn(n: Int, xs: [Int]) -> [Int] {
+    if n <= 0 { return [Int]{} }
     ^h: [Int]{}
     loop x in xs {
-        if h.len() < n -> h = heappush(h, x) else if h.len() > 0 && x > h[0] {
+        if h.len() < n { h = heappush(h, x) } else if h.len() > 0 && x > h[0] {
             pair: heapreplace(h, x)
             h = pair.heap
         }
@@ -638,7 +792,7 @@ nlargest: fn(n: Int, xs: [Int]) -> [Int] Never! {
     ^i: 0
     ^j: out.len() - 1
     loop i < j {
-        ^tmp: out[i]
+        tmp: out[i]
         out[i] = out[j]
         out[j] = tmp
         i += 1
@@ -647,7 +801,12 @@ nlargest: fn(n: Int, xs: [Int]) -> [Int] Never! {
     out
 }
 
-merge_sorted: fn(left: [Int], right: [Int]) -> [Int] Never! {
+/// The ascending lists `left` and `right` merged into one ascending list.
+///
+/// ```jet
+/// merge_sorted([Int]{1, 4}, [Int]{2, 3, 5}) == [Int]{1, 2, 3, 4, 5} // => true
+/// ```
+merge_sorted: fn(left: [Int], right: [Int]) -> [Int] {
     ^out: [Int]{}
     ^i: 0
     ^j: 0
@@ -671,27 +830,42 @@ merge_sorted: fn(left: [Int], right: [Int]) -> [Int] Never! {
     out
 }
 
-bisect_left: fn(xs: [Int], value: Int) -> Int Never! {
+/// Where `value` goes in the ascending `xs`, before any equal values.
+///
+/// ```jet
+/// bisect_left([Int]{1, 2, 2, 3}, 2) // => 1
+/// ```
+bisect_left: fn(xs: [Int], value: Int) -> Int {
     ^lo: 0
     ^hi: xs.len()
     loop lo < hi {
-        ^mid: lo + (hi - lo) /% 2
-        if xs[mid] < value -> lo = mid + 1 else -> hi = mid
+        mid: lo + (hi - lo) /% 2
+        if xs[mid] < value { lo = mid + 1 } else { hi = mid }
     }
     lo
 }
 
-bisect_right: fn(xs: [Int], value: Int) -> Int Never! {
+/// Where `value` goes in the ascending `xs`, after any equal values.
+///
+/// ```jet
+/// bisect_right([Int]{1, 2, 2, 3}, 2) // => 3
+/// ```
+bisect_right: fn(xs: [Int], value: Int) -> Int {
     ^lo: 0
     ^hi: xs.len()
     loop lo < hi {
-        ^mid: lo + (hi - lo) /% 2
-        if xs[mid] <= value -> lo = mid + 1 else -> hi = mid
+        mid: lo + (hi - lo) /% 2
+        if xs[mid] <= value { lo = mid + 1 } else { hi = mid }
     }
     lo
 }
 
-insort_left: fn(xs: [Int], value: Int) -> [Int] Never! {
+/// A copy of the ascending `xs` with `value` inserted at `bisect_left`.
+///
+/// ```jet
+/// insort_left([Int]{1, 3}, 2) == [Int]{1, 2, 3} // => true
+/// ```
+insort_left: fn(xs: [Int], value: Int) -> [Int] {
     i: bisect_left(xs, value)
     ^out: [Int]{}
     ^k: 0
@@ -707,7 +881,12 @@ insort_left: fn(xs: [Int], value: Int) -> [Int] Never! {
     out
 }
 
-insort_right: fn(xs: [Int], value: Int) -> [Int] Never! {
+/// A copy of the ascending `xs` with `value` inserted at `bisect_right`.
+///
+/// ```jet
+/// insort_right([Int]{1, 2, 3}, 2) == [Int]{1, 2, 2, 3} // => true
+/// ```
+insort_right: fn(xs: [Int], value: Int) -> [Int] {
     i: bisect_right(xs, value)
     ^out: [Int]{}
     ^k: 0
@@ -727,10 +906,15 @@ insort_right: fn(xs: [Int], value: Int) -> [Int] Never! {
 /// and JavaScript's `slice` and `subarray` take them: a negative bound counts
 /// from the end, a bound past either end stops there, and an end that is not
 /// past the start gives an empty list.
-slice_clamped: fn<T>(items: [T], start: Int, end: Int) -> [T] Never! {
+///
+/// ```jet
+/// slice_clamped([Int]{1, 2, 3, 4, 5}, -2, 99) == [Int]{4, 5} // => true
+/// slice_clamped([Int]{1, 2, 3}, 2, 1).len() // => 0
+/// ```
+slice_clamped: fn<T>(items: [T], start: Int, end: Int) -> [T] {
     from: clamped_bound(start, items.len())
     to: clamped_bound(end, items.len())
-    if to <= from -> return [T]{}
+    if to <= from { return [T]{} }
     items.slice(from, to)
 }
 
@@ -743,32 +927,32 @@ slice_clamped: fn<T>(items: [T], start: Int, end: Int) -> [T] Never! {
 /// clamped_bound(7, 5) // => 5
 /// clamped_bound(2, 5) // => 2
 /// ```
-clamped_bound: fn(at: Int, len: Int) -> Int Never! {
+priv clamped_bound: fn(at: Int, len: Int) -> Int {
     if {
-        at < 0 -> if len + at < 0 -> 0 else -> len + at
+        at < 0 -> if len + at < 0 { 0 } else { len + at }
         at > len -> len
         else -> at
     }
 }
 
-map_entries: fn(m: OrderedMap) -> Int Never! {
+priv map_entries: fn(m: OrderedMap) -> Int {
     ^n: m.keys.len()
-    if m.values.len() < n -> n = m.values.len()
+    if m.values.len() < n { n = m.values.len() }
     n
 }
 
-string_index: fn(xs: [String], key: String) -> Int {
+priv string_index: fn(xs: [String], key: String) -> Int {
     ^i: 0
     loop i < xs.len() {
-        if xs[i] == key -> return i
+        if xs[i] == key { return i }
         i += 1
     }
     -1
 }
 
-layer_from: fn(keys: [String], values: [String]) -> Layer {
+priv layer_from: fn(keys: [String], values: [String]) -> Layer {
     ^n: keys.len()
-    if values.len() < n -> n = values.len()
+    if values.len() < n { n = values.len() }
     ^out_keys: [String]{}
     ^out_values: [String]{}
     ^i: 0
@@ -782,24 +966,43 @@ layer_from: fn(keys: [String], values: [String]) -> Layer {
     Layer{keys: out_keys, values: out_values}
 }
 
-ordered_map: fn() -> OrderedMap Never! { OrderedMap{keys: [String]{}, values: [String]{}} }
+/// An empty ordered map.
+///
+/// ```jet
+/// map_len(ordered_map()) // => 0
+/// ```
+ordered_map: fn() -> OrderedMap { OrderedMap{keys: [String]{}, values: [String]{}} }
 
-map_get: fn(m: OrderedMap, key: String) -> String? Never! {
+/// `key`'s value, or None.
+///
+/// ```jet
+/// m: map_set(ordered_map(), "a", "1")
+/// map_get(m, "a") == Val("1") // => true
+/// map_get(m, "z") == None // => true
+/// ```
+map_get: fn(m: OrderedMap, key: String) -> String? {
     ^i: 0
-    ^entries: map_entries(m)
+    entries: map_entries(m)
     loop i < entries {
-        if m.keys[i] == key -> return Val(m.values[i].copy())
+        if m.keys[i] == key { return Val(m.values[i].copy()) }
         i += 1
     }
     None
 }
 
-map_set: fn(m: OrderedMap, key: String, value: String) -> OrderedMap Never! {
+/// `m` with `key` set to `value`; a replaced key keeps its position.
+///
+/// ```jet
+/// m: map_set(map_set(map_set(ordered_map(), "b", "1"), "a", "2"), "b", "3")
+/// map_keys(m) == [String]{"b", "a"} // => true
+/// map_values(m) == [String]{"3", "2"} // => true
+/// ```
+map_set: fn(m: OrderedMap, key: String, value: String) -> OrderedMap {
     ^keys: [String]{}
     ^values: [String]{}
     ^found: false
     ^i: 0
-    ^entries: map_entries(m)
+    entries: map_entries(m)
     loop i < entries {
         if m.keys[i] == key {
             if !found {
@@ -820,11 +1023,17 @@ map_set: fn(m: OrderedMap, key: String, value: String) -> OrderedMap Never! {
     OrderedMap{keys: keys, values: values}
 }
 
-map_remove: fn(m: OrderedMap, key: String) -> OrderedMap Never! {
+/// `m` without `key`.
+///
+/// ```jet
+/// m: map_set(map_set(ordered_map(), "a", "1"), "b", "2")
+/// map_keys(map_remove(m, "a")) == [String]{"b"} // => true
+/// ```
+map_remove: fn(m: OrderedMap, key: String) -> OrderedMap {
     ^keys: [String]{}
     ^values: [String]{}
     ^i: 0
-    ^entries: map_entries(m)
+    entries: map_entries(m)
     loop i < entries {
         if m.keys[i] != key {
             keys.push(m.keys[i].copy())
@@ -835,10 +1044,15 @@ map_remove: fn(m: OrderedMap, key: String) -> OrderedMap Never! {
     OrderedMap{keys: keys, values: values}
 }
 
-map_keys: fn(m: OrderedMap) -> [String] Never! {
+/// The keys in insertion order.
+///
+/// ```jet
+/// map_keys(map_set(map_set(ordered_map(), "z", "1"), "a", "2")) == [String]{"z", "a"} // => true
+/// ```
+map_keys: fn(m: OrderedMap) -> [String] {
     ^out: [String]{}
     ^i: 0
-    ^entries: map_entries(m)
+    entries: map_entries(m)
     loop i < entries {
         out.push(m.keys[i].copy())
         i += 1
@@ -846,10 +1060,15 @@ map_keys: fn(m: OrderedMap) -> [String] Never! {
     out
 }
 
-map_values: fn(m: OrderedMap) -> [String] Never! {
+/// The values in key insertion order.
+///
+/// ```jet
+/// map_values(map_set(map_set(ordered_map(), "z", "1"), "a", "2")) == [String]{"1", "2"} // => true
+/// ```
+map_values: fn(m: OrderedMap) -> [String] {
     ^out: [String]{}
     ^i: 0
-    ^entries: map_entries(m)
+    entries: map_entries(m)
     loop i < entries {
         out.push(m.values[i].copy())
         i += 1
@@ -857,32 +1076,69 @@ map_values: fn(m: OrderedMap) -> [String] Never! {
     out
 }
 
-map_contains: fn(m: OrderedMap, key: String) -> Bool Never! { map_get(m, key) != None }
+/// Whether `m` holds `key`.
+///
+/// ```jet
+/// map_contains(map_set(ordered_map(), "a", "1"), "a") // => true
+/// map_contains(ordered_map(), "a") // => false
+/// ```
+map_contains: fn(m: OrderedMap, key: String) -> Bool { map_get(m, key) != None }
 
-map_len: fn(m: OrderedMap) -> Int Never! { map_entries(m) }
+/// How many keys `m` holds.
+///
+/// ```jet
+/// map_len(map_set(map_set(ordered_map(), "a", "1"), "a", "2")) // => 1
+/// ```
+map_len: fn(m: OrderedMap) -> Int { map_entries(m) }
 
-chain: fn() -> Chain Never! { Chain{layers: [Layer]{}} }
+/// An empty chain.
+///
+/// ```jet
+/// chain_contains(chain(), "a") // => false
+/// ```
+chain: fn() -> Chain { Chain{layers: [Layer]{}} }
 
-chain_push: fn(c: Chain, keys: [String], values: [String]) -> Chain Never! {
+/// `c` with a new front layer of `keys` paired with `values`; a repeated key
+/// keeps its first value.
+///
+/// ```jet
+/// base: chain_push(chain(), [String]{"k", "b"}, [String]{"base", "1"})
+/// top: chain_push(base, [String]{"k"}, [String]{"top"})
+/// chain_get(top, "k") == Val("top") // => true
+/// chain_get(top, "b") == Val("1") // => true
+/// ```
+chain_push: fn(c: Chain, keys: [String], values: [String]) -> Chain {
     ^layers: [Layer]{layer_from(keys, values)}
-    loop layer in c.layers -> layers.push(layer_from(layer.keys, layer.values))
+    loop layer in c.layers { layers.push(layer_from(layer.keys, layer.values)) }
     Chain{layers: layers}
 }
 
-chain_get: fn(c: Chain, key: String) -> String? Never! {
+/// `key`'s value in the first layer that holds it, or None.
+///
+/// ```jet
+/// c: chain_push(chain(), [String]{"a"}, [String]{"1"})
+/// chain_get(c, "a") == Val("1") // => true
+/// chain_get(c, "z") == None // => true
+/// ```
+chain_get: fn(c: Chain, key: String) -> String? {
     loop layer in c.layers {
         ^i: 0
         ^entries: layer.keys.len()
-        if layer.values.len() < entries -> entries = layer.values.len()
+        if layer.values.len() < entries { entries = layer.values.len() }
         loop i < entries {
-            if layer.keys[i] == key -> return Val(layer.values[i].copy())
+            if layer.keys[i] == key { return Val(layer.values[i].copy()) }
             i += 1
         }
     }
     None
 }
 
-chain_contains: fn(c: Chain, key: String) -> Bool Never! { chain_get(c, key) != None }
+/// Whether any layer of `c` holds `key`.
+///
+/// ```jet
+/// chain_contains(chain_push(chain(), [String]{"a"}, [String]{"1"}), "a") // => true
+/// ```
+chain_contains: fn(c: Chain, key: String) -> Bool { chain_get(c, key) != None }
 
 #Test("slice_clamped holds its bounds inside the list, as a Python slice does") {
     items: [Int]{1, 2, 3, 4, 5}

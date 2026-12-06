@@ -46,9 +46,9 @@ RealizeScope: enum {
 // current project's env file (`jetpack use ripgrep@stable`) and any workspace
 // member (`jetpack use logging`, `jetpack use packages/logging`, Slice B,
 // ). Prints the diagnostic on failure.
-cli_classify_or_report: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, raw: String) -[IO, FS, Env, Exec, Time.Wait]> RefSpec RefError! {
-    table: cli_cwd_table(cache)
-    index: cli_cwd_workspace_index(cache)
+cli_classify_or_report: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, raw: String) -[IO, FS, Env, Exec, Time.Wait, State]> RefSpec RefError! {
+    table: cli_cwd_table(^cache)
+    index: cli_cwd_workspace_index(^cache)
     if RefSpec.classify_with_workspace(raw, table, index) == {
         .Ok(spec) -> Ok(spec)
         .Err(error) -> {
@@ -74,14 +74,14 @@ cli_classify_or_report: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, raw:
 // The current directory is the project lock context for realization
 // commands, even before the first project file exists. The filesystem root
 // is the one deliberate no-project context and never receives `/.jet/lock`.
-cli_current_project_dir: fn() -[FS, Env]> String? Never! {
-    dir: sys.current_dir() ?? return None
-    if files.dirname(dir) == dir || dir == "/" -> return None
+cli_current_project_dir: fn() -[FS, Env]> String? {
+    dir: sys.current_dir() !! return None
+    if files.dirname(dir) == dir || dir == "/" { return None }
     Val(dir)
 }
 
 // The project lock context a scope realizes against.
-cli_scope_project_dir: fn(scope: RealizeScope) -[FS, Env]> String? Never! {
+cli_scope_project_dir: fn(scope: RealizeScope) -[FS, Env]> String? {
     if scope == {
         .Project -> cli_current_project_dir()
         .UserProfile | .Use -> None
@@ -91,41 +91,41 @@ cli_scope_project_dir: fn(scope: RealizeScope) -[FS, Env]> String? Never! {
 // Fixtures are a testing/offline mechanism only: `--offline` also honors
 // `JETPACK_FIXTURES`, while an online run honors only an explicit
 // `--fixtures <dir>`.
-cli_effective_fixtures: fn(flags: CLIFlags) -[Env]> String? Never! {
-    if flags.offline -> return cli_fixtures_for(flags)
-    flags.fixtures
+cli_effective_fixtures: fn(flags: CLIFlags) -[Env]> String? {
+    if flags.offline { return cli_fixtures_for(flags) }
+    flags.fixtures.copy()
 }
 
-cli_provider_ctx: fn(roots: HangarRoots, flags: CLIFlags, fixtures: String?, project_dir: String?, nix_index: ^^NixIndexClient?, nix_roots: HangarRoots?) -[Env]> ProviderCtx Never! {
+cli_provider_ctx: fn(roots: HangarRoots, flags: CLIFlags, fixtures: String?, project_dir: String?, nix_index: ^^NixIndexClient?, nix_roots: HangarRoots?) -[Env]> ProviderCtx {
     ProviderCtx{
-        fixtures: fixtures,
+        fixtures: fixtures.copy(),
         store_dir: roots.hangar_dir(),
         offline: flags.offline,
-        project_dir: project_dir,
+        project_dir: project_dir.copy(),
         nix_index: nix_index,
-        nix_roots: nix_roots,
+        nix_roots: nix_roots.copy(),
         allow_local_nix_catalog: flags.local_nix_catalog != None,
     }
 }
 
 // The signed index client (or the explicit local catalog) for Nix refs.
-cli_nix_index_client: fn(roots: HangarRoots, flags: CLIFlags) -[FS, Env, Net, Time]> NixIndexClient NixIndexError! {
+cli_nix_index_client: fn(roots: HangarRoots, flags: CLIFlags) -[FS, Env, Net, Time, Rand, State]> NixIndexClient NixIndexError! {
     if flags.local_nix_catalog == .Val(catalog) {
-        return NixIndexClient.from_local_catalog(catalog, flags.offline)
+        return NixIndexClient.from_local_catalog(catalog, flags.offline)!
     }
-    NixIndexClient.from_roots_with_mode(roots, flags.offline)
+    NixIndexClient.from_roots_with_mode(roots, flags.offline)!
 }
 
 // A cached plan row for a recorded Hangar entry.
-cli_cached_plan_item: fn(spec: RefSpec, entry: StoreEntry) -[FS]> PlanItem Never! {
-    PlanItem{package: spec.raw, state: PlanState.Cached, download_bytes: Val(0), disk_bytes: Val(store_dir_size(entry.out))}
+cli_cached_plan_item: fn(spec: RefSpec, entry: StoreEntry) -[FS]> PlanItem {
+    PlanItem{package: spec.raw.copy(), state: PlanState.Cached, download_bytes: Val(0), disk_bytes: Val(store_dir_size(entry.out))}
 }
 
 // Assemble the acquisition plan before provider realization. Nix narinfo is
 // read here for its signed closure sizes; payload admission remains behind the
 // caller's single confirmation gate. `progress` is the planning live region's
 // sink, when one is drawn.
-cli_plan_downloads: fn(verification: StoreVerification, theme: Theme, roots: HangarRoots, flags: CLIFlags, table: SourceTable, specs: [RefSpec], scope: RealizeScope, progress: ProgressHandle?) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> DownloadPlan CLIError! {
+cli_plan_downloads: fn(verification: StoreVerification, theme: Theme, roots: HangarRoots, flags: CLIFlags, table: SourceTable, specs: [RefSpec], scope: RealizeScope, progress: ProgressHandle?) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> DownloadPlan CLIError! {
     store_dir: roots.hangar_dir()
     project_dir: cli_scope_project_dir(scope)
     fixtures: cli_effective_fixtures(flags)
@@ -134,9 +134,9 @@ cli_plan_downloads: fn(verification: StoreVerification, theme: Theme, roots: Han
     ^plan: DownloadPlan.empty()
     loop spec in specs {
         uses_nix: provider_uses_nix_provider_for_project(spec, table, flags.offline, store_dir, project_dir)
-        if uses_nix && fixtures != None -> next
+        if uses_nix && fixtures != None { skip }
         if uses_nix && flags.local_nix_catalog == None && provider_needs_nix_bridge(spec, table, flags.offline, store_dir, project_dir) != None {
-            next
+            skip
         }
         // Prompt planning is a routing pass, not the cache authority. A
         // persisted user-profile candidate keeps the fully cached entry path
@@ -147,7 +147,7 @@ cli_plan_downloads: fn(verification: StoreVerification, theme: Theme, roots: Han
             permitted: !uses_nix || cli_catalog_permitted(entry, allow_local)
             if permitted {
                 plan.add_item(cli_cached_plan_item(spec, entry))
-                next
+                skip
             }
         }
         // Do not resolve the closure just to decide whether a prompt is
@@ -167,7 +167,7 @@ cli_plan_downloads: fn(verification: StoreVerification, theme: Theme, roots: Han
             }
         } else { pending.push(spec.copy()) }
     }
-    if pending.len() == 0 -> return Ok(plan)
+    if pending.len() == 0 { return Ok(plan) }
     ^pending_uses_nix: false
     loop spec in pending {
         if provider_uses_nix_provider_for_project(spec, table, flags.offline, store_dir, project_dir) {
@@ -176,15 +176,15 @@ cli_plan_downloads: fn(verification: StoreVerification, theme: Theme, roots: Han
     }
     ^nix_index: NixIndexClient?{None}
     if pending_uses_nix && fixtures == None {
-        client: cli_nix_index_client(roots, flags) ?? {
+        client: cli_nix_index_client(roots, flags) !! {
             ProviderError.NixIndex(err).report(theme)
             return Err(CLIError.Reported(EXIT_USAGE))
         }
         nix_index = Val(client)
     }
     ^ctx: cli_provider_ctx(roots, flags, fixtures, project_dir, nix_index, Val(roots))
-    ctx.progress = progress
-    downloads: provider_plan_downloads(verification, pending, table, ctx) ?? {
+    ctx.progress = progress.copy()
+    downloads: provider_plan_downloads(verification, pending, table, ctx) !! {
         err.report(theme)
         return Err(CLIError.Reported(EXIT_USAGE))
     }
@@ -194,9 +194,9 @@ cli_plan_downloads: fn(verification: StoreVerification, theme: Theme, roots: Han
 
 // Realize one ref, recording it in the store and printing progress. `table`
 // resolves named sources it is empty for direct CLI refs.
-cli_realize_ref: fn(verification: StoreVerification, theme: Theme, roots: HangarRoots, flags: CLIFlags, table: SourceTable, spec: RefSpec, name_w: Int) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> {entry: StoreEntry, state: SourceState}? Never! {
+cli_realize_ref: fn(verification: StoreVerification, theme: Theme, roots: HangarRoots, flags: CLIFlags, table: SourceTable, spec: RefSpec, name_w: Int) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> {entry: StoreEntry, state: SourceState}? {
     ^live: LiveRegion?{None}
-    if cli_realize_ref_outcome(verification, theme, roots, flags, table, spec, name_w, RowStyle.Ledger, live, RealizeScope.Project) == {
+    if cli_realize_ref_outcome(verification, theme, roots, flags, table, spec, name_w, RowStyle.Ledger, ^live, RealizeScope.Project) == {
         .Realized(entry, state, _, _) -> Val({entry: entry, state: state})
         .NeedsNix(need) -> {
             cli_report_nix_bridge_required(theme, flags, [NixBridgeNeed]{need}, [String]{})
@@ -207,30 +207,30 @@ cli_realize_ref: fn(verification: StoreVerification, theme: Theme, roots: Hangar
 }
 
 // Erase a caller's live region before a diagnostic or row.
-cli_clear_live_region: fn(live: ^LiveRegion?) -[IO, Time.Wait]> Never! {
-    if live.in_place() == .Val(region) -> region.clear()
+cli_clear_live_region: fn(live: ^LiveRegion?) -[IO, Time.Wait, State]> {
+    if live.in_place() == .Val(region) { region.clear() }
 }
 
 // Stop the resolving spinner, if one is drawn, before any other output.
-cli_stop_spinner: fn(spinner: ^^Spinner?) -[IO]> Never! {
-    if spinner == .Val(active) -> close(active)
+cli_stop_spinner: fn(spinner: ^^Spinner?) -[IO, State]> {
+    if spinner == .Val(active) { close(active) }
 }
 
 // Report an offline refusal for a Nix ref that has no Hangar copy.
-cli_report_offline_nix: fn(theme: Theme, spec: RefSpec) -[IO, Time.Wait]> Never! {
+cli_report_offline_nix: fn(theme: Theme, spec: RefSpec) -[IO, Time.Wait, State]> {
     ProviderError.Offline("`{spec.raw}` is not in the hangar and --offline forbids fetching provider output").report(theme)
 }
 
-cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots: HangarRoots, flags: CLIFlags, table: SourceTable, spec: RefSpec, name_w: Int, style: RowStyle, live: ^LiveRegion?, scope: RealizeScope) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> RefOutcome Never! {
+cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots: HangarRoots, flags: CLIFlags, table: SourceTable, spec: RefSpec, name_w: Int, style: RowStyle, live: ^LiveRegion?, scope: RealizeScope) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> RefOutcome {
     // Tier 2 (erase live regions before diagnostics). A `Silent`
     // caller owns the aggregate line, which its progress sink redraws while
     // this call runs; clear only the spinner/ledger path up front.
-    if style != RowStyle.Silent -> cli_clear_live_region(live)
+    if style != RowStyle.Silent { cli_clear_live_region(^live) }
     // A TTY gets a live spinner that the final ledger row replaces; without
     // one (piped output, NO_COLOR) the plain status line stands instead.
     ^spinner: Spinner?{None}
     if style != RowStyle.Silent {
-        if theme.color -> spinner = Val(theme.spinner("Resolving {spec.raw} …")) else {
+        if theme.color { spinner = Val(theme.spinner("Resolving {spec.raw} …")) } else {
             theme.status("Resolving {theme.bold(spec.raw)} …")
         }
     }
@@ -250,7 +250,7 @@ cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots
             .None -> {}
             .Err(error) -> {
                 cli_stop_spinner(spinner)
-                cli_clear_live_region(live)
+                cli_clear_live_region(^live)
                 cli_report_realize_error(theme, RealizeError.Store(error))
                 return RefOutcome.Failed
             }
@@ -277,13 +277,10 @@ cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots
     indexed_nix: flags.offline && uses_nix && offline_fixtures == None && (allow_local || provider_needs_nix_bridge(spec, table, flags.offline, store_dir, project_dir) == None)
     // A reference the project lock already pins was realized here before.
     // Preserve that authority during verified reuse or authenticated repair.
-    ^locked_pin: false
-    if project_dir == .Val(project) {
-        locked_pin = pkg_lock_nix_realization(project, spec.raw) != None
-    }
+    locked_pin: if project_dir == .Val(project) { pkg_lock_nix_realization(project, spec.raw) != None } else { false }
     if flags.offline && uses_nix && offline_fixtures == None && !cache_candidate_ok && !indexed_nix && !locked_pin {
         cli_stop_spinner(spinner)
-        cli_clear_live_region(live)
+        cli_clear_live_region(^live)
         cli_report_offline_nix(theme, spec)
         return RefOutcome.Failed
     }
@@ -296,7 +293,7 @@ cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots
     // Fixtures never override real resolution: a stray `JETPACK_FIXTURES`
     // must not force fixture mode for an ordinary online run, while an
     // explicit `--fixtures <dir>` without `--offline` is still honored.
-    fixtures: if flags.offline && uses_nix -> offline_fixtures else -> flags.fixtures
+    fixtures: if flags.offline && uses_nix { offline_fixtures } else { flags.fixtures.copy() }
     // Build the index client when an unresolved Nix ref may need discovery.
     // A lock-pinned ref is already bound to its project CAS bundle.
     ^nix_index: NixIndexClient?{None}
@@ -310,7 +307,7 @@ cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots
                     }
                 } else {
                     cli_stop_spinner(spinner)
-                    cli_clear_live_region(live)
+                    cli_clear_live_region(^live)
                     ProviderError.NixIndex(error).report(theme)
                     return RefOutcome.Failed
                 }
@@ -326,7 +323,7 @@ cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots
             if found == .Val(identity) {
                 cli_stop_spinner(spinner)
                 spinner = None
-                cli_clear_live_region(live)
+                cli_clear_live_region(^live)
                 env_warn_sandbox_fallback(theme)
                 if trust_gate_build_identity(theme, trust_store_path(), project_dir ?? ".", identity, flags.trust) != None {
                     cli_stop_spinner(spinner)
@@ -336,23 +333,23 @@ cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots
         }
         .Err(reason) -> {
             cli_stop_spinner(spinner)
-            cli_clear_live_region(live)
+            cli_clear_live_region(^live)
             ProviderError.SandboxUnavailable("could not establish the exact Core Cargo build identity: {reason.message}").report(theme)
             return RefOutcome.Failed
         }
     }
     started: time.start()
-    if live == .Val(region) -> ctx.progress = Val(region.progress_handle())
+    if live == .Val(region) { ctx.progress = Val(region.progress_handle()) }
     if cli_reuse_or_realize(verification, roots, ctx, spec, table, recorded_reuse) == {
         .Ok(realized) -> {
             cli_stop_spinner(spinner)
             parts: realized.into_parts()
-            ^entry: parts.entry
+            entry: parts.entry
             // The entry keeps its durable paths; a child reaches them only
             // through the lease the env passes. Revalidate before use.
             if style == RowStyle.Ready && (entry.bin != "" || entry.rlib != "") {
-                parts.lease.validate() ?? {
-                    cli_clear_live_region(live)
+                parts.lease.validate() !! {
+                    cli_clear_live_region(^live)
                     store_report_integrity(theme, parts.lease.consumption_failure(err))
                     return RefOutcome.Failed
                 }
@@ -360,10 +357,10 @@ cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots
             // T4 one ledger row per package — how it was
             // satisfied, and how long a from-source build took.
             elapsed: time.elapsed(started)
-            state: if parts.source_state == SourceState.Built && elapsed.ns >= 1000000000 -> "Built {terminal_human_duration(elapsed)}" else -> parts.source_state.label()
+            state: if parts.source_state == SourceState.Built && elapsed.ns >= 1000000000 { "Built {terminal_human_duration(elapsed)}" } else { parts.source_state.label() }
             // Nix-provided packages often carry no version of their own; the
             // store path's `<hash>-<name>-<version>` basename usually does.
-            version: if entry.version == "" -> cli_version_from_out(entry.name, entry.out) ?? "" else -> entry.version
+            version: if entry.version == "" { cli_version_from_out(entry.name, entry.out) ?? "" } else { entry.version.copy() }
             catalog_status: cli_nix_catalog_status(entry)
             row: theme.render_row(entry.name, name_w, version, state)
             line: if catalog_status == {
@@ -374,19 +371,19 @@ cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots
                 .Ledger -> {
                     theme.row(entry.name, name_w, version, state)
                     theme.detail(theme.gray(entry.out))
-                    if catalog_status == .Val(status) -> theme.detail(status)
+                    if catalog_status == .Val(status) { theme.detail(status) }
                 }
                 .Ready -> {
                     theme.ready_row(entry.name, name_w, version)
-                    if catalog_status == .Val(status) -> theme.detail(status)
+                    if catalog_status == .Val(status) { theme.detail(status) }
                 }
                 .Silent -> {}
             }
-            RefOutcome.Realized{entry: entry, state: parts.source_state, line: line, lease: parts.lease.move()}
+            RefOutcome.Realized{entry: entry.copy(), state: parts.source_state, line: line, lease: parts.lease.move()}
         }
         .Err(error) -> {
             cli_stop_spinner(spinner)
-            cli_clear_live_region(live)
+            cli_clear_live_region(^live)
             // A package the user asked for cannot be provided here
             // and the coded diagnostic already told them what to do:
             // the same class as a missing Nix bridge, so exit 2.
@@ -397,7 +394,7 @@ cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots
                         .BuildFailed(_) | .BadOutput(_) | .Ingest(_) | .FixtureMissing(_) | .Unsupported(_) | .ForeignProjection(_) | .CoreBuild(_) | .Cran(_) | .LuaRocks(_) | .Registry(_, _) | .MonorepoFetch(_) | .MemberOutsideWorkspace(_) | .Adapter(_) | .BuildDebug(_) | .SandboxUnavailable(_) | .Channel(_) -> false
                     }
                     provider_error.report(theme)
-                    if unavailable -> RefOutcome.Unavailable else -> RefOutcome.Failed
+                    if unavailable { RefOutcome.Unavailable } else { RefOutcome.Failed }
                 }
                 .LockedNix(_) | .Store(_) | .Integrity(_) -> {
                     cli_report_realize_error(theme, error)
@@ -410,27 +407,27 @@ cli_realize_ref_outcome: fn(verification: StoreVerification, theme: Theme, roots
 
 // The verified recorded reuse, else one Store realization of the ref.
 cli_reuse_or_realize: fn(verification: StoreVerification, roots: HangarRoots, ctx: ProviderCtx, spec: RefSpec, table: SourceTable, recorded: ^^VerifiedRealization?) -> VerifiedRealization RealizeError! {
-    if recorded == .Val(reused) -> return Ok(reused.move())
-    store_realize_verified(verification, roots, ctx, RealizeRequest.Package{spec: spec, table: table})
+    if recorded == .Val(reused) { return Ok(reused.move()) }
+    store_realize_verified(verification, roots, ctx, RealizeRequest.Package{spec: spec.copy(), table: table.copy()})!
 }
 
 // Whether a recorded entry may be reused under this invocation's catalog
 // permission (`--local-nix-catalog` is never a stored grant).
-cli_catalog_permitted: fn(entry: StoreEntry, allow_local: Bool) -> Bool Never! {
+cli_catalog_permitted: fn(entry: StoreEntry, allow_local: Bool) -> Bool {
     if store_require_entry_catalog_permission(entry, allow_local) == {
         .Ok(_) -> true
         .Err(_) -> false
     }
 }
 
-cli_nix_catalog_cache_matches: fn(roots: HangarRoots, reference: String, allow_local: Bool) -[FS, Env]> Bool Never! {
+cli_nix_catalog_cache_matches: fn(roots: HangarRoots, reference: String, allow_local: Bool) -[FS, Env]> Bool {
     entry: store_find_by_reference_read_only(roots, reference) ?? return false
     cli_catalog_permitted(entry, allow_local)
 }
 
 // The `catalog: <tier> (…)` disclosure of a Nix-index-backed entry.
-cli_nix_catalog_status: fn(entry: StoreEntry) -> String? Never! {
-    producer: ProducerRecord.decode(entry.producer_record) ?? return None
+cli_nix_catalog_status: fn(entry: StoreEntry) -> String? {
+    producer: ProducerRecord.decode(entry.producer_record) !! return None
     tier: producer.facts.get("nix.index.tier") ?? return None
     trust: producer.facts.get("nix.index.trust") ?? "unknown"
     chain: producer.facts.get("nix.index.signature-chain") ?? "unknown"
@@ -443,24 +440,24 @@ cli_nix_catalog_status: fn(entry: StoreEntry) -> String? Never! {
     Val("catalog: {tier} ({trust}; signature chain {chain}; name-to-store-path mapping is unverified; Nix cache bytes remain signature-verified)")
 }
 
-cli_package_fixture_available: fn(flags: CLIFlags, spec: RefSpec) -[FS, Env]> Bool Never! {
+cli_package_fixture_available: fn(flags: CLIFlags, spec: RefSpec) -[FS, Env]> Bool {
     dir: cli_effective_fixtures(flags) ?? return false
     files.is_file(files.join(dir, provider_fixture_name(spec)))
 }
 
 // E1272: packages with no supported Nix compatibility output. Under `--json`
 // the hole list precedes the human diagnostic.
-cli_report_nix_bridge_required: fn(theme: Theme, flags: CLIFlags, holes: [NixBridgeNeed], realized_refs: [String]) -[IO, Time.Wait]> Never! {
+cli_report_nix_bridge_required: fn(theme: Theme, flags: CLIFlags, holes: [NixBridgeNeed], realized_refs: [String]) -[IO, Time.Wait, State]> {
     if flags.json {
         ^hole_texts: [String]{}
-        loop hole in holes -> hole_texts.push(hole.reference)
+        loop hole in holes { hole_texts.push(hole.reference.copy()) }
         print(cli_json_render(Dyn.Object(["code": Dyn.Text("E1272"), "realized": cli_json_texts(realized_refs), "holes": cli_json_texts(hole_texts)])))
     }
     count: holes.len()
-    subject: if count == 1 -> "package lacks" else -> "packages lack"
+    subject: if count == 1 { "package lacks" } else { "packages lack" }
     ^quoted: [String]{}
-    loop hole in holes -> quoted.push("`{hole.reference}`")
-    fix_ref: if count == 0 -> "<ref>" else -> holes[0].reference
+    loop hole in holes { quoted.push("`{hole.reference}`") }
+    fix_ref: if count == 0 { "<ref>" } else { holes[0].reference.copy() }
     theme.error_coded(
         "E1272",
         "{count} {subject} a supported Nix compatibility output",
@@ -471,10 +468,10 @@ cli_report_nix_bridge_required: fn(theme: Theme, flags: CLIFlags, holes: [NixBri
 
 // Realize one U20 adapter package. `consume` pins its executable through the
 // lease so the caller can run it.
-cli_realize_adapter: fn(verification: StoreVerification, theme: Theme, roots: HangarRoots, flags: CLIFlags, plan: AdapterPlan, table: SourceTable, consume: Bool) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> {entry: StoreEntry, state: SourceState, lease: CacheLease}? Never! {
+cli_realize_adapter: fn(verification: StoreVerification, theme: Theme, roots: HangarRoots, flags: CLIFlags, plan: AdapterPlan, table: SourceTable, consume: Bool) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> {entry: StoreEntry, state: SourceState, lease: CacheLease}? {
     theme.status("Adapting {theme.bold(plan.name)} …")
     ctx: cli_provider_ctx(roots, flags, cli_effective_fixtures(flags), cli_current_project_dir(), None, Val(roots))
-    expectation: provider_adapter_cache_expectation(plan, table, ctx) ?? {
+    expectation: provider_adapter_cache_expectation(plan, table, ctx) !! {
         err.report(theme)
         return None
     }
@@ -485,26 +482,26 @@ cli_realize_adapter: fn(verification: StoreVerification, theme: Theme, roots: Ha
             return None
         }
     }
-    request: RealizeRequest.Adapter{plan: plan, table: table, expectation: expectation}
+    request: RealizeRequest.Adapter{plan: plan.copy(), table: table.copy(), expectation: expectation}
     if store_realize_verified(verification, roots, ctx, request) == {
         .Ok(realized) -> {
             parts: realized.into_parts()
-            ^entry: parts.entry
+            entry: parts.entry
             if consume && entry.bin != "" {
-                parts.lease.validate() ?? {
+                parts.lease.validate() !! {
                     store_report_integrity(theme, parts.lease.consumption_failure(err))
                     return None
                 }
             }
             theme.ok("{theme.bold(entry.name)} {parts.source_state.label()}")
             theme.detail(theme.gray(entry.out))
-            Val({entry: entry, state: parts.source_state, lease: parts.lease.move()})
+            Val({entry: entry.copy(), state: parts.source_state, lease: parts.lease.move()})
         }
         .Err(error) -> {
             if error == {
                 .Provider(provider_error) -> {
                     provider_error.report(theme)
-                    if flags.shell_on_fail -> cli_shell_on_failed_build(theme, roots, plan.name)
+                    if flags.shell_on_fail { cli_shell_on_failed_build(theme, roots, plan.name) }
                 }
                 .LockedNix(_) | .Store(_) | .Integrity(_) -> cli_report_realize_error(theme, error)
             }
@@ -513,7 +510,7 @@ cli_realize_adapter: fn(verification: StoreVerification, theme: Theme, roots: Ha
     }
 }
 
-cli_report_realize_error: fn(theme: Theme, error: RealizeError) -[IO, Time.Wait]> Never! {
+cli_report_realize_error: fn(theme: Theme, error: RealizeError) -[IO, Time.Wait, State]> {
     if error == {
         .Integrity(failure) -> { store_report_integrity(theme, failure) }
         .LockedNix(inner) -> {
@@ -549,13 +546,13 @@ cli_report_realize_error: fn(theme: Theme, error: RealizeError) -[IO, Time.Wait]
 // Best-effort version out of a store-path basename like
 // `<hash>-ripgrep-14.1.0`: everything after `<name>-`, if it starts with a
 // digit (so `my-tool-src` never masquerades as a version).
-cli_version_from_out: fn(name: String, out: String) -> String? Never! {
-    base: out.cut_last("/")?.after ?? out
+cli_version_from_out: fn(name: String, out: String) -> String? {
+    base: out.cut_last("/")?.after ?? out.copy()
     parts: base.split_once("-{name}-") ?? return None
     version: parts.after
     raw: version.bytes()
-    if raw.len() == 0 -> return None
+    if raw.len() == 0 { return None }
     first: Int{raw[0]}
-    if first < 48 || first > 57 -> return None
-    Val(version)
+    if first < 48 || first > 57 { return None }
+    Val(version.copy())
 }

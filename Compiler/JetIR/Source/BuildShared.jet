@@ -1,0 +1,401 @@
+// The IR builder's Shared<T> (Transaction.jet): an owned runtime cell handle
+// over the value's native slot; a guard is an owned runtime permit whose
+// payload is the cell's slot itself. The local `Cell<T>` is the same native
+// cell, confined: its handle, accesses and guards call the runtime's
+// jet_rt_native_cell_* entries (JetRuntime Shared.jet), chosen here by its
+// type, which take no lock. Element descriptors and helpers are
+// BuildRuntimeMeta.jet's.
+use jet_foundation.[Span, TYPE_ID_BOOL, TYPE_ID_INT, TypeID, TypeView, type_is_none, TypeIDTupleField, TYPE_ID_I64]
+
+// `Shared.new(value)` (and a local `Cell.new(value)`, the same native cell,
+// which only the Cell entries reach): the cell
+// takes over an owned copy of the value from its native slot, with the
+// element descriptor and the destructor its last release runs: the
+// descriptor's drop role, or lazy.retire when the value closes (a Close of
+// the value or of a part), so the cell closes its value exactly once, when
+// it retires.
+ir_shared_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, inputs: [Int], shared_ty: TypeID, span: Span) -> Int {
+    cell_inner: ir_local_cell_inner(m, p, shared_ty)
+    inner: if ir_type_view(m, p, ir_untag(m, p, shared_ty)) == .Shared(value) { value } else if !type_is_none(cell_inner) { cell_inner } else {
+        return ir_fail_slot(^b, span, "Shared.new producing {ir_type_name(m, p, shared_ty)}")
+    }
+    if inputs.len() != 1 || inputs[0] < 0 {
+        return ir_fail_slot(^b, span, "Shared.new with {inputs.len()} arguments")
+    }
+    row: ir_value_type(^m, p, shared_ty) ?? return ir_type_fail(m, p, ^b, span, shared_ty)
+    value: inputs[0]
+    owned: ir_own(^m, p, ^b, value)
+    if ir_failed(b) { return -1 }
+    if owned == value { ir_close_disarm(^b, value) }
+    b.fresh[owned] = false
+    // The cell is the heap's: the value moves there (BuildMove.jet).
+    ir_move_heap(^m, p, ^b, owned)
+    slot: ir_lazy_value_slot(^m, ^b, owned)
+    meta: ir_lazy_meta(^m, p, ^b, inner, span)
+    if meta < 0 { return -1 }
+    pointer_row: ir_pointer_row(^m)
+    inner_row: ir_value_type(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, inner)
+    glue: ir_close_glue(^m, p, ^b, inner_row, false, span)
+    if ir_failed(b) { return -1 }
+    ^drop: -1
+    if glue >= 0 {
+        retire: ir_lazy_helper(^m, p, ^b, "retire", inner, span)
+        if retire < 0 { return -1 }
+        drop = ir_lazy_address(^m, ^b, retire)
+    } else {
+        drop = ir_temp(m, ^b, pointer_row)
+        ir_emit(^b.f, IROp.Load, drop, meta, 16, -1, b.line)
+    }
+    // Any task the cell reaches may take a Sender out of it, past the
+    // runtime's sender ledger (Channel.jet jet_rt_native_sender_escape).
+    if type_is_none(cell_inner) && ir_type_carries_sender(^m, p, inner, 0) {
+        _: ir_runtime(^m, ^b, "jet_rt_native_sender_escape", [Int]{}, -1)
+    }
+    ir_runtime(^m, ^b, "jet_rt_native_shared_new", [Int]{slot, meta, drop}, row)
+}
+
+// `shared.guard_read()` / `shared.guard_edit()`: the runtime takes the lock
+// and hands back the permit; the guard's checked read/edit provenance must
+// match the method. `confined`: a local Cell's, whose permit is the Cell
+// entry's (jet_rt_native_cell_guard_read).
+ir_shared_guard: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, editable: Bool, confined: Bool, span: Span) -> Int {
+    if ir_shared_guard_editable(m, p, ty) != Val((editable)) {
+        return ir_fail_slot(^b, span, "Shared guard acquisition without its checked read/edit provenance")
+    }
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    shared: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || shared < 0 { return -1 }
+    name: if {
+        confined && editable -> "jet_rt_native_cell_guard_edit"
+        confined -> "jet_rt_native_cell_guard_read"
+        editable -> "jet_rt_native_shared_guard_edit"
+        else -> "jet_rt_native_shared_guard_read"
+    }
+    guard: ir_runtime(^m, ^b, name, [Int]{shared}, row)
+    ir_release(m, ^b, shared)
+    guard
+}
+
+// `shared.try_guard_read()` / `try_guard_edit()` and `guard_read_within(limit)`
+// / `guard_edit_within(limit)`: the guard when the runtime takes the permit
+// within `limit` (no argument: only if it is free now), else None. The
+// guard's checked read/edit provenance must match the method. `confined`: a
+// local Cell's try_guard (jet_rt_native_cell_try_guard), which has no limit.
+ir_shared_guard_within: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, editable: Bool, confined: Bool, args: [Int], span: Span) -> Int {
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    guard_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Option(inner) { inner } else {
+        return ir_fail_slot(^b, span, "Shared guard attempt producing {ir_type_name(m, p, ty)}")
+    }
+    if ir_shared_guard_editable(m, p, guard_ty) != Val((editable)) {
+        return ir_fail_slot(^b, span, "Shared guard attempt without its checked read/edit provenance")
+    }
+    guard_row: ir_value_type(^m, p, guard_ty) ?? return ir_type_fail(m, p, ^b, span, guard_ty)
+    shared: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || shared < 0 { return -1 }
+    ^wait: -1
+    if args.len() == 1 {
+        limit: ir_expr(^m, p, ^b, args[0])
+        if ir_failed(b) || limit < 0 { return -1 }
+        int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
+        ns: ir_runtime(^m, ^b, "jet_rt_record_get_duration_ns", [Int]{limit}, int_row)
+        word_row: ir_word_row(^m)
+        wait = ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{ns}, word_row)
+        ir_release(m, ^b, ns)
+        ir_release(m, ^b, limit)
+    }
+    if args.len() != 1 && !confined { wait = ir_word_const(^m, ^b, 0) }
+    out: ir_out_slot(p, ^m, ^b, 1)
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    mode: ir_word_const(^m, ^b, if editable { 1 } else { 0 })
+    taken: if {
+        confined -> ir_runtime(^m, ^b, "jet_rt_native_cell_try_guard", [Int]{shared, mode, out}, bool_row)
+        else -> ir_runtime(^m, ^b, "jet_rt_native_shared_guard_within", [Int]{shared, mode, wait, out}, bool_row)
+    }
+    result: ir_temp(m, ^b, row)
+    ir_option_none(m, ^b, result)
+    ir_open_if(^b.f, taken, b.line)
+    guard: ir_load_at(m, ^b, out, 0, guard_row)
+    b.fresh[guard] = true
+    made: ir_option_make(^m, p, ^b, row, guard, m.types[guard_row].size)
+    ir_option_set(m, ^b, result, made)
+    ir_end(^b.f, b.line)
+    ir_release(m, ^b, shared)
+    b.fresh[result] = true
+    result
+}
+
+// What a `SharedSnapshot<T, U>` is laid out as: a weak handle of the cell it
+// was captured from (a `Shared.Weak<T>`: it keeps the cell's allocation, so
+// try_replace's identity check never meets a reused address, but it is no
+// strong owner and keeps no value alive), the committed revision it saw, and
+// the captured value.
+ir_shared_snapshot_carrier: fn(m: ^IRModule, p: IRProgram, inner: TypeID, captured: TypeID) -> TypeID {
+    owner_ty: ir_type_make(^m, p, TypeView.Apply{name: "Shared.Weak", args: [TypeID]{inner}})
+    ir_type_make(^m, p, TypeView.Tuple{
+        fields: [TypeIDTupleField]{
+            TypeIDTupleField{name: "owner", ty: owner_ty},
+            TypeIDTupleField{name: "revision", ty: TYPE_ID_I64},
+            TypeIDTupleField{name: "value", ty: captured},
+        },
+    })
+}
+
+// The `T` and captured `U` of a `SharedSnapshot<T, U>`.
+ir_shared_snapshot_args: fn(m: IRModule, p: IRProgram, ty: TypeID) -> [TypeID]? {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
+        if name == "SharedSnapshot" && args.len() == 2 { return Val(args.copy()) }
+    }
+    None
+}
+
+// `snapshot.value()`: an owned copy of the value a `SharedSnapshot<T, U>`
+// captured; the snapshot keeps its own.
+ir_shared_snapshot_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, span: Span) -> Int {
+    snapshot_ty: ir_ty(^m, p, b, receiver)
+    row: ir_value_type(^m, p, snapshot_ty) ?? return ir_type_fail(m, p, ^b, span, snapshot_ty)
+    member: ir_member_of_row(^m, p, row, "value") ?? return ir_type_fail(m, p, ^b, span, snapshot_ty)
+    snapshot: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || snapshot < 0 { return -1 }
+    view: ir_member_read(^m, ^b, snapshot, member)
+    value: ir_copy_value(^m, p, ^b, view, span)
+    ir_release(m, ^b, snapshot)
+    b.fresh[value] = true
+    value
+}
+
+// `shared.capture()` / `shared.capture(value -> projection)`: under one read
+// permit, an owned copy of the value (or the projection's result) paired
+// with the committed revision it was read at.
+ir_shared_capture: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, args: [Int], span: Span) -> Int {
+    snapshot_args: ir_shared_snapshot_args(m, p, ty) ?? return ir_fail_slot(^b, span, "Shared capture producing {ir_type_name(m, p, ty)}")
+    captured_ty: snapshot_args[1].copy()
+    receiver_ty: ir_ty(^m, p, b, receiver)
+    inner: if ir_type_view(m, p, ir_untag(m, p, receiver_ty)) == .Shared(value) { value } else {
+        return ir_fail_slot(^b, span, "Shared capture of {ir_type_name(m, p, receiver_ty)}")
+    }
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    inner_row: ir_value_type(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, inner)
+    captured_row: ir_value_type(^m, p, captured_ty) ?? return ir_type_fail(m, p, ^b, span, captured_ty)
+    owner: ir_member_of_row(^m, p, row, "owner") ?? return ir_type_fail(m, p, ^b, span, ty)
+    revision_member: ir_member_of_row(^m, p, row, "revision") ?? return ir_type_fail(m, p, ^b, span, ty)
+    value_member: ir_member_of_row(^m, p, row, "value") ?? return ir_type_fail(m, p, ^b, span, ty)
+    shared: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || shared < 0 { return -1 }
+    ^closure: -1
+    if args.len() == 1 {
+        closure = ir_expr(^m, p, ^b, args[0])
+        if ir_failed(b) || closure < 0 { return -1 }
+    }
+    pointer_row: ir_pointer_row(^m)
+    word_row: ir_word_row(^m)
+    permit: ir_runtime(^m, ^b, "jet_rt_native_shared_guard_read", [Int]{shared}, pointer_row)
+    payload: ir_runtime(^m, ^b, "jet_rt_native_shared_read_guard_deref", [Int]{permit}, pointer_row)
+    revision: ir_runtime(^m, ^b, "jet_rt_native_shared_guard_revision", [Int]{permit}, word_row)
+    view: ir_load_at(m, ^b, payload, 0, inner_row)
+    ^value: -1
+    if closure >= 0 {
+        closure_ty: ir_ty(^m, p, b, args[0])
+        value = ir_call_callback(^m, p, ^b, closure, closure_ty, [Int]{view}, captured_row, span)
+        if ir_failed(b) { return -1 }
+        value = ir_own(^m, p, ^b, value)
+    } else if view >= 0 { value = ir_copy_value(^m, p, ^b, view, span) }
+    _: ir_runtime(^m, ^b, "jet_rt_native_shared_read_guard_drop", [Int]{permit}, -1)
+    snapshot: ir_fresh_temp(m, ^b, row)
+    ir_emit(^b.f, IROp.StackAddress, snapshot, m.types[row].size, 8, -1, b.line)
+    handle: ir_runtime(^m, ^b, "jet_rt_native_shared_downgrade", [Int]{shared}, owner.ty)
+    ir_store_at(^m, p, ^b, snapshot, owner.offset, handle)
+    ir_emit(^b.f, IROp.Store, -1, snapshot, revision_member.offset, revision, b.line)
+    if value >= 0 {
+        b.fresh[value] = true
+        ir_store_at(^m, p, ^b, snapshot, value_member.offset, value)
+    }
+    if closure >= 0 { ir_release(m, ^b, closure) }
+    ir_release(m, ^b, shared)
+    snapshot
+}
+
+// `shared.try_replace(snapshot, value)`: the runtime publishes the value
+// only when the snapshot was captured from this cell at its current committed
+// revision (jet_rt_native_shared_try_replace); a rejected value is dropped
+// here. The snapshot is consumed either way. Exhausted revisions stop in the
+// runtime, so the result is always `Ok`.
+ir_shared_try_replace: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, args: [Int], span: Span) -> Int {
+    if args.len() != 2 {
+        return ir_fail_slot(^b, span, "Shared try_replace with {args.len()} arguments")
+    }
+    receiver_ty: ir_ty(^m, p, b, receiver)
+    inner: if ir_type_view(m, p, ir_untag(m, p, receiver_ty)) == .Shared(value) { value } else {
+        return ir_fail_slot(^b, span, "Shared try_replace on {ir_type_name(m, p, receiver_ty)}")
+    }
+    inner_row: ir_value_type(^m, p, inner) ?? return ir_type_fail(m, p, ^b, span, inner)
+    snapshot_ty: ir_ty(^m, p, b, args[0])
+    snapshot_row: ir_value_type(^m, p, snapshot_ty) ?? return ir_type_fail(m, p, ^b, span, snapshot_ty)
+    owner: ir_member_of_row(^m, p, snapshot_row, "owner") ?? return ir_type_fail(m, p, ^b, span, snapshot_ty)
+    revision_member: ir_member_of_row(^m, p, snapshot_row, "revision") ?? return ir_type_fail(m, p, ^b, span, snapshot_ty)
+    shared: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || shared < 0 { return -1 }
+    taken: ir_expr(^m, p, ^b, args[0])
+    if ir_failed(b) || taken < 0 { return -1 }
+    snapshot: ir_own(^m, p, ^b, taken)
+    value: ir_value_as(^m, p, ^b, args[1], inner_row, span)
+    if ir_failed(b) { return -1 }
+    owned: ir_own(^m, p, ^b, value)
+    slot: ir_lazy_value_slot(^m, ^b, owned)
+    pointer_row: ir_pointer_row(^m)
+    word_row: ir_word_row(^m)
+    cell: ir_load_at(m, ^b, snapshot, owner.offset, pointer_row)
+    revision: ir_load_at(m, ^b, snapshot, revision_member.offset, word_row)
+    published: ir_runtime(^m, ^b, "jet_rt_native_shared_try_replace", [Int]{shared, cell, revision, slot}, word_row)
+    zero: ir_word_const(^m, ^b, 0)
+    if owned >= 0 && ir_has_drop(m, b, owned) {
+        rejected: ir_bool_op(p, ^m, ^b, IROp.Eq, published, zero)
+        ir_open_if(^b.f, rejected, b.line)
+        ir_emit(^b.f, IROp.Drop, -1, owned, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+    }
+    if owned >= 0 { b.fresh[owned] = false }
+    accepted: ir_bool_op(p, ^m, ^b, IROp.Ne, published, zero)
+    ir_release(m, ^b, snapshot)
+    ir_release(m, ^b, shared)
+    ir_result_box(^m, p, ^b, ty, true, accepted)
+}
+
+// `shared.field` (the SharedAccess.jet desugar to `shared.read` with a
+// one-parameter callback; a write through the cell desugars to `shared.edit`): the runtime takes the read lock and runs the
+// closure through lazy.callback over the cell's slot; the callback writes its
+// owned result into `out`, an inline result straight into its own frame
+// storage. A local Cell's `cell.read`/`cell.edit` runs the same over its
+// confined cell.
+ir_shared_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: TypeID, receiver: Int, args: [Int], access: String, runtime: String, span: Span) -> Int {
+    if args.len() != 1 { return ir_fail_slot(^b, span, "{access} with {args.len()} arguments") }
+    closure_ty: ir_ty(^m, p, b, args[0])
+    arity: if ir_type_view(m, p, ir_untag(m, p, closure_ty)) == .Fn(params, _, _, _, _, _) { params.len() } else { -1 }
+    if arity != 1 { return ir_fail_slot(^b, span, "{access} callback {ir_type_name(m, p, closure_ty)}") }
+    unit: ir_unit_type(m, p, result_ty) || ir_never_type(m, p, result_ty)
+    // Sema checks the callback against the read's result but erases that
+    // result from a Shared callback's type (SharedAccess.jet
+    // sema_shared_access_host_callback_type); lazy.callback stores into `out`
+    // only for a callback type with a result, so the helper takes it back.
+    write_metadata: ir_host_write_metadata(^m, p, b, args[0])
+    ^callback_ty: closure_ty
+    if ir_type_view(m, p, ir_untag(m, p, closure_ty)) == .Fn(fn_params, fn_ret, effect_bound, param_contract, call_metadata, return_view_provenance) {
+        callback_ty = ir_type_make(^m, p, TypeView.Fn{params: fn_params, ret: if unit { fn_ret } else { result_ty.copy() }, effect_bound: effect_bound, param_contract: param_contract, call_metadata: if write_metadata != None { write_metadata } else { call_metadata }, return_view_provenance: return_view_provenance})
+    }
+    row: if unit { -1 } else { ir_value_type(^m, p, result_ty) ?? return ir_type_fail(m, p, ^b, span, result_ty) }
+    shared: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || shared < 0 { return -1 }
+    closure: ir_expr(^m, p, ^b, args[0])
+    if ir_failed(b) || closure < 0 { return -1 }
+    id: ir_lazy_helper(^m, p, ^b, if write_metadata != None { "callback_write" } else { "callback" }, callback_ty, span)
+    if id < 0 { return -1 }
+    invoke: ir_lazy_address(^m, ^b, id)
+    inline: row >= 0 && m.types[row].kind == .Aggregate
+    ^result: -1
+    ^out: -1
+    if inline {
+        result = ir_fresh_temp(m, ^b, row)
+        ir_emit(^b.f, IROp.StackAddress, result, ir_align8(m.types[row].size), 8, -1, b.line)
+        out = result
+    } else { out = ir_out_slot(p, ^m, ^b, 1) }
+    _: ir_runtime(^m, ^b, runtime, [Int]{shared, closure, invoke, out}, -1)
+    if row >= 0 && !inline {
+        result = ir_load_at(m, ^b, out, 0, row)
+        b.fresh[result] = true
+    }
+    ir_release(m, ^b, shared)
+    ir_release(m, ^b, closure)
+    result
+}
+
+// `a.same(b)` over two `Shared<T>` handles: one cell exactly when the handles
+// are equal.
+ir_shared_same: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, other: Int, span: Span) -> Int {
+    other_ty: ir_ty(^m, p, b, other)
+    other_shared: if ir_type_view(m, p, ir_untag(m, p, other_ty)) == .Shared(_) { true } else { false }
+    if !other_shared { return ir_fail_slot(^b, span, "Shared.same with {ir_type_name(m, p, other_ty)}") }
+    left: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || left < 0 { return -1 }
+    right: ir_expr(^m, p, ^b, other)
+    if ir_failed(b) || right < 0 { return -1 }
+    same: ir_bool_op(p, ^m, ^b, IROp.Eq, left, right)
+    ir_release(m, ^b, left)
+    ir_release(m, ^b, right)
+    same
+}
+
+// `shared.downgrade()` / `shared.strong_count()` over the borrowed cell:
+// jet_rt_native_shared_downgrade takes one weak count and hands back the
+// cell as the `Shared.Weak<T>`; jet_rt_shared_owner_strong_count answers
+// the live strong owners as a native word, made an exact Int.
+ir_shared_owner_word: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, method: String, span: Span) -> Int {
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    shared: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || shared < 0 { return -1 }
+    ^result: -1
+    if method == "downgrade" {
+        result = ir_runtime(^m, ^b, "jet_rt_native_shared_downgrade", [Int]{shared}, row)
+    } else {
+        word_row: ir_word_row(^m)
+        count: ir_runtime(^m, ^b, "jet_rt_shared_owner_strong_count", [Int]{shared}, word_row)
+        result = ir_runtime(^m, ^b, "jet_int_owned_from_i64", [Int]{count}, row)
+    }
+    ir_release(m, ^b, shared)
+    result
+}
+
+// `weak.upgrade()`: a new strong owner of the cell while a strong owner
+// lives (jet_rt_native_shared_weak_upgrade writes it to `out` and answers
+// true), else None.
+ir_shared_upgrade: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, span: Span) -> Int {
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    shared_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Option(inner) { inner } else {
+        return ir_fail_slot(^b, span, "Shared.Weak.upgrade producing {ir_type_name(m, p, ty)}")
+    }
+    shared_row: ir_value_type(^m, p, shared_ty) ?? return ir_type_fail(m, p, ^b, span, shared_ty)
+    weak: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || weak < 0 { return -1 }
+    out: ir_out_slot(p, ^m, ^b, 1)
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    live: ir_runtime(^m, ^b, "jet_rt_native_shared_weak_upgrade", [Int]{weak, out}, bool_row)
+    result: ir_temp(m, ^b, row)
+    ir_option_none(m, ^b, result)
+    ir_open_if(^b.f, live, b.line)
+    shared: ir_load_at(m, ^b, out, 0, shared_row)
+    b.fresh[shared] = true
+    size: m.types[shared_row].size
+    made: ir_option_make(^m, p, ^b, row, shared, size)
+    ir_option_set(m, ^b, result, made)
+    ir_end(^b.f, b.line)
+    ir_release(m, ^b, weak)
+    b.fresh[result] = true
+    result
+}
+
+// `guard.value`: the permit's payload is the cell's slot, read in place (an
+// aggregate is its address); the guard keeps owning it.
+ir_shared_guard_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, guard: Int, span: Span) -> Int {
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    payload: ir_shared_guard_payload(^m, p, ^b, guard, span)
+    if payload < 0 { return -1 }
+    ir_load_at(m, ^b, payload, 0, row)
+}
+
+// The address of the cell's slot a guard lends, whichever permit it holds:
+// a spelled `SharedGuard<T>` parameter, result or field reads and edits its
+// slot as the guard acquired from guard_read/guard_edit does. -1 with `b`
+// failed on an error.
+ir_shared_guard_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guard: Int, span: Span) -> Int {
+    if type_is_none(ir_shared_guard_inner(m, p, ir_ty(^m, p, b, guard))) {
+        return ir_fail_slot(^b, span, "Shared guard dereference of a value that is not a SharedGuard")
+    }
+    held: ir_expr(^m, p, ^b, guard)
+    if ir_failed(b) || held < 0 { return -1 }
+    pointer_row: ir_pointer_row(^m)
+    payload: ir_runtime(^m, ^b, "jet_rt_native_shared_guard_payload", [Int]{held}, pointer_row)
+    if b.fresh[held] {
+        b.fresh[held] = false
+        ir_hold_statement_guard(^b, held, -1, true)
+    }
+    b.fresh[payload] = false
+    payload
+}

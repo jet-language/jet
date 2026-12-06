@@ -1,0 +1,68 @@
+# A lambda that changes a captured name borrows it, so it runs only inside
+# that borrow. Over a write parameter it is refused (E0233) when two
+# `#Task(.Group)` children, or a child and the parent, run it, and when it is
+# stored in a struct field or a list. Bound to a local it may be handed by
+# its name to a call that runs it, and one written at a local named
+# function's call is lent as at a declared function's call; a callee that
+# keeps it (E0233), another argument that changes the same name (E0204), and
+# a local named function whose tasks run it (E0234) are refused. The same
+# state kept in a `Shared<T>` loses no update on O0, O1 and O2.
+fixture: WriterLambdasStayInsideTheirBorrow.fixture
+env: NO_COLOR=1
+
+step two_children: jet check two_children.jet
+exit: 1
+stderr: ~ "Jet.EscapingWriteCapture" # two group children run the writer of `^n`
+stderr: ~ "two_children.jet:4:13" # at the lambda's `^n` entry
+step child_and_parent: jet check child_and_parent.jet
+exit: 1
+stderr: ~ "Jet.EscapingWriteCapture" # a group child and the parent run the writer of `^n`
+stderr: ~ "child_and_parent.jet:4:13" # at the lambda's `^n` entry
+step field_two_children: jet check field_two_children.jet
+exit: 1
+stderr: ~ "Jet.EscapingWriteCapture" # a writer of a `^Counter` field run by two children
+stderr: ~ "field_two_children.jet:8:13" # at the lambda's `^c` entry
+step stored_in_field: jet check stored_in_field.jet
+exit: 1
+stderr: ~ "Jet.EscapingWriteCapture" # a writer of `^n` stored in a struct field
+stderr: ~ "stored_in_field.jet:13:22" # at the lambda's `^n` entry
+step stored_in_list: jet check stored_in_list.jet
+exit: 1
+stderr: ~ "Jet.EscapingWriteCapture" # a writer of `^n` stored in a list
+stderr: ~ "stored_in_list.jet:8:22" # at the lambda's `^n` entry
+
+step forwarded_check: jet check forwarded.jet
+exit: 0
+step forwarded_o0: jet run -O0 forwarded.jet
+exit: 0
+stdout: = "bound and handed by name: 2\nwritten at a local named function: 32\na write parameter's lambda handed by name: 34\n"
+step forwarded_o1: jet run -O1 forwarded.jet
+exit: 0
+stdout: = "bound and handed by name: 2\nwritten at a local named function: 32\na write parameter's lambda handed by name: 34\n"
+step forwarded_o2: jet run -O2 forwarded.jet
+exit: 0
+stdout: = "bound and handed by name: 2\nwritten at a local named function: 32\na write parameter's lambda handed by name: 34\n"
+
+step kept: jet check kept.jet
+exit: 1
+stderr: ~ "Jet.EscapingWriteCapture" # `keep` stores the lambda handed by name
+stderr: ~ "kept.jet:14:13" # at the name handed to `keep`
+step overlap: jet check overlap.jet
+exit: 1
+stderr: ~ "Jet.UseWhileWriteActive" # the call lends `hits` to the lambda and to `^hits`
+stderr: ~ "overlap.jet:11:" # at the call that hands both
+step local_tasks: jet check local_tasks.jet
+exit: 1
+stderr: ~ "Jet.WriterSharedWithTasks" # the local function's tasks run its parameter
+stderr: ~ "local_tasks.jet:13:14" # the lambda handed by name
+stderr: ~ "local_tasks.jet:14:14" # the lambda written at the call
+
+step shared_o0: jet run -O0 shared.jet
+exit: 0
+stdout: = "two children and the parent added 6000\n"
+step shared_o1: jet run -O1 shared.jet
+exit: 0
+stdout: = "two children and the parent added 6000\n"
+step shared_o2: jet run -O2 shared.jet
+exit: 0
+stdout: = "two children and the parent added 6000\n"

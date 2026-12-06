@@ -1,13 +1,14 @@
 // `jet config trust add|list|remove` (U19) and `jet config sandbox
 // require|allow|status` (U28), ported from
 // jetpack::CLI::services_secrets_config. Trust patterns pre-authorize
-// matching projects with no per-hash prompt.
+// matching projects with no per-hash prompt. Under `--json` each verb's
+// outcome is one `config` status line naming its group and verb.
 
 ConfigGroup: enum {
     Trust,
     Sandbox,
 
-    parse: fn(word: String) -> ConfigGroup? Never! {
+    parse: fn(word: String) -> ConfigGroup? {
         if word == {
             CONFIG_VERB_TRUST -> Val(ConfigGroup.Trust)
             CONFIG_VERB_SANDBOX -> Val(ConfigGroup.Sandbox)
@@ -16,7 +17,7 @@ ConfigGroup: enum {
     }
 }
 
-cli_cmd_config: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
+cli_cmd_config: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Int {
     group_word: parsed.positional.get(0) ?? ""
     group: ConfigGroup.parse(group_word) ?? {
         theme.error("`jet config {group_word}` isn't a command", "jet config manages the env/dev trust store and sandbox substitute-or-refuse policy.", "try `jet config trust list` or `jet config sandbox status`.")
@@ -25,28 +26,44 @@ cli_cmd_config: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Ti
     verb: parsed.positional.get(1)
     if group == {
         .Trust -> cli_config_trust(theme, parsed, verb)
-        .Sandbox -> cli_config_sandbox(theme, verb)
+        .Sandbox -> cli_config_sandbox(theme, parsed, verb)
     }
 }
 
-cli_config_trust: fn(theme: Theme, parsed: CLIParsed, verb: String?) -[IO, FS, Env, Time, Time.Wait]> Int Never! {
+// One `config` status line: the group and verb, then `fields`.
+cli_config_json: fn(group: String, verb: String, fields: StatusFields) -[IO]> Int {
+    ^all: StatusFields.new().with("group", Dyn.Text(group.copy())).with("verb", Dyn.Text(verb.copy()))
+    all.extend(fields) !! return cli_status_encoding_error(err)
+    print(report_render_status("config", true, all) !! return cli_status_encoding_error(err))
+    EXIT_OK
+}
+
+cli_config_trust: fn(theme: Theme, parsed: CLIParsed, verb: String?) -[IO, FS, Env, Time, Time.Wait, State]> Int {
     store: trust_store_path()
-    word: verb ?? ""
+    word: verb.copy() ?? ""
     if word == {
         CONFIG_TRUST_VERB_ADD -> {
             pattern: parsed.positional.get(2) ?? {
                 theme.error("`jet config trust add` needs a pattern", "a pattern pre-authorizes matching projects by path prefix/glob.", "try `jet config trust add ~/work/*`.")
                 return EXIT_USAGE
             }
-            added: trust_add_pattern(store, cli_current_dir(), pattern) ?? return trust_report_gate_failure(theme, err)
-            status: if added -> "trusted: {pattern}" else -> "already trusted: {pattern}"
+            added: trust_add_pattern(store, cli_current_dir(), pattern) !! return trust_report_gate_failure(theme, err)
+            if parsed.flags.json {
+                return cli_config_json(CONFIG_VERB_TRUST, word, StatusFields.new().with("pattern", Dyn.Text(pattern)).with("changed", Dyn.Bool(added)))
+            }
+            status: if added { "trusted: {pattern}" } else { "already trusted: {pattern}" }
             theme.status(status)
             EXIT_OK
         }
         CONFIG_TRUST_VERB_LIST -> {
             entries: trust_list_entries(store)
-            if entries.len() == 0 -> theme.status("no trust entries yet.") else {
-                loop entry in entries -> theme.detail(entry)
+            if parsed.flags.json {
+                ^listed: [Dyn]{}
+                loop entry in entries { listed.push(Dyn.Text(entry.copy())) }  // copy: the loop borrows the listed entries.
+                return cli_config_json(CONFIG_VERB_TRUST, word, StatusFields.new().with("entries", Dyn.Array(listed)))
+            }
+            if entries.len() == 0 { theme.status("no trust entries yet.") } else {
+                loop entry in entries { theme.detail(entry) }
             }
             EXIT_OK
         }
@@ -55,11 +72,14 @@ cli_config_trust: fn(theme: Theme, parsed: CLIParsed, verb: String?) -[IO, FS, E
                 theme.error("`jet config trust remove` needs a pattern", "removes a previously trusted path pattern.", "try `jet config trust remove ~/work/*`.")
                 return EXIT_USAGE
             }
-            removed: trust_remove_pattern(store, pattern) ?? {
-                theme.error("couldn't update the trust store", "{err}", "check write permissions on `{store}` and retry.")
+            removed: trust_remove_pattern(store, pattern) !! {
+                theme.error("couldn't update the trust store", "{err:Debug}", "check write permissions on `{store}` and retry.")
                 return EXIT_USER_ERROR
             }
-            status: if removed -> "removed: {pattern}" else -> "not found: {pattern}"
+            if parsed.flags.json {
+                return cli_config_json(CONFIG_VERB_TRUST, word, StatusFields.new().with("pattern", Dyn.Text(pattern)).with("changed", Dyn.Bool(removed)))
+            }
+            status: if removed { "removed: {pattern}" } else { "not found: {pattern}" }
             theme.status(status)
             EXIT_OK
         }
@@ -70,16 +90,22 @@ cli_config_trust: fn(theme: Theme, parsed: CLIParsed, verb: String?) -[IO, FS, E
     }
 }
 
-cli_config_sandbox: fn(theme: Theme, verb: String?) -[IO, FS, Env, Exec, Time.Wait]> Int Never! {
-    word: verb ?? ""
+cli_config_sandbox: fn(theme: Theme, parsed: CLIParsed, verb: String?) -[IO, FS, Env, Exec, Time.Wait, State]> Int {
+    word: verb.copy() ?? ""
     if word == {
         CONFIG_SANDBOX_VERB_REQUIRE -> {
-            path: env_write_sandbox_policy(SandboxPolicy.Require) ?? return cli_config_sandbox_write_failed(theme, err)
+            path: env_write_sandbox_policy(SandboxPolicy.Require) !! return cli_config_sandbox_write_failed(theme, err)
+            if parsed.flags.json {
+                return cli_config_json(CONFIG_VERB_SANDBOX, word, StatusFields.new().with("policy", Dyn.Text("require")).with("path", Dyn.Text(path)))
+            }
             theme.status("sandbox required: {path}")
             EXIT_OK
         }
         CONFIG_SANDBOX_VERB_ALLOW -> {
-            path: env_write_sandbox_policy(SandboxPolicy.AllowFallback) ?? return cli_config_sandbox_write_failed(theme, err)
+            path: env_write_sandbox_policy(SandboxPolicy.AllowFallback) !! return cli_config_sandbox_write_failed(theme, err)
+            if parsed.flags.json {
+                return cli_config_json(CONFIG_VERB_SANDBOX, word, StatusFields.new().with("policy", Dyn.Text("allow")).with("path", Dyn.Text(path)))
+            }
             theme.status("sandbox substitution allowed for non-executable actions; executable actions refuse without the native boundary: {path}")
             EXIT_OK
         }
@@ -93,6 +119,15 @@ cli_config_sandbox: fn(theme: Theme, verb: String?) -[IO, FS, Env, Exec, Time.Wa
                 .Strong -> "Strong"
                 .Fallback -> "Fallback"
             }
+            if parsed.flags.json {
+                fields: StatusFields.new()
+                    .with("level", Dyn.Text(level.to_lower()))
+                    .with("mechanism", Dyn.Text(status.mechanism))
+                    .with("policy", Dyn.Text(policy_label))
+                    .with("enforced", Dyn.Text(status.policy))
+                    .with("reason", Dyn.Text(status.reason))
+                return cli_config_json(CONFIG_VERB_SANDBOX, word, fields)
+            }
             theme.status("sandbox: {level} via {status.mechanism} (policy: {policy_label})")
             theme.detail("enforced policy: {status.policy}")
             theme.detail(status.reason)
@@ -105,7 +140,7 @@ cli_config_sandbox: fn(theme: Theme, verb: String?) -[IO, FS, Env, Exec, Time.Wa
     }
 }
 
-cli_config_sandbox_write_failed: fn(theme: Theme, error: IOError) -[IO, Time.Wait]> Int Never! {
+cli_config_sandbox_write_failed: fn(theme: Theme, error: IOError) -[IO, Time.Wait, State]> Int {
     theme.error("couldn't write sandbox policy", "{error}", "check permissions on your ~/.jet directory.")
     EXIT_USER_ERROR
 }

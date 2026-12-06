@@ -1,0 +1,83 @@
+// Atomic json.update<T>: missing, null, default, and unknown fields;
+// `Validate` impls and custom Decode precedence preserved.
+use json: core.encoding.json
+
+#Codable
+Profile: struct {
+    name: String,
+    bio: String?,
+    quota: Int{10},
+
+    impl Validate {
+        validate: fn(self) ValidationError! {
+            FieldChecks.over(self).check(self.quota >= 1, at: .quota, reason: "quota must be positive").finish()!
+        }
+    }
+}
+
+#Codable(unknown: .Deny)
+StrictProfile: struct {
+    name: String,
+    active: Bool,
+}
+
+CustomScore: struct {
+    value: Int,
+
+    impl Encode {
+        encode: fn(self) -> Dyn {
+            Dyn.Object([{key: String, value: Dyn}]{{key: "value", value: Dyn.Int(self.value)}})
+        }
+    }
+
+    impl Decode {
+        decode: fn(tree: Dyn) -> CustomScore [FieldError]! {
+            raw: json.at<Int>(tree, "value") !! return Err(err)
+            if raw < 0 || raw > 100 {
+                return Err([FieldError]{FieldError{path: "value", reason: "custom decode requires 0..100"}})
+            }
+            Ok(CustomScore{value: raw * 10})
+        }
+    }
+}
+
+run: fn() {
+    base: Profile{name: "Ada", bio: Val("engineer"), quota: 50}
+
+    // Missing fields stay unchanged; null clears Option and resets defaulted field; unknown ignored on default struct.
+    p1: json.parse("{{\"bio\":null,\"quota\":null,\"ignored\":true}}") !! panic("p1")
+    u1: json.update<Profile>(base, p1) !! panic("update 1")
+    print("update1: name={u1.name} bio_none={u1.bio == None} quota={u1.quota}")
+    print("base_intact: name={base.name} bio={base.bio ?? ""} quota={base.quota}")
+
+    // Null on required field fails atomically.
+    p_req: json.parse("{{\"name\":null,\"quota\":25}}") !! panic("p_req")
+    if json.update<Profile>(base, p_req) == {
+        .Ok(_) -> { panic("null required field accepted") }
+        .Err(errors) -> print("null_required: path={errors[0].path} reason={errors[0].reason}")
+    }
+
+    // A failed `Validate` check rejects atomically.
+    p_bad: json.parse("{{\"name\":\"Grace\",\"quota\":0}}") !! panic("p_bad")
+    if json.update<Profile>(base, p_bad) == {
+        .Ok(_) -> { panic("invalid quota accepted") }
+        .Err(errors) -> print("validate_fail: path={errors[0].path} reason={errors[0].reason}")
+    }
+
+    // Unknown field rejected on #Codable(unknown: .Deny).
+    strict: StrictProfile{name: "Ada", active: true}
+    p_unk: json.parse("{{\"extra\":1}}") !! panic("p_unk")
+    if json.update<StrictProfile>(strict, p_unk) == {
+        .Ok(_) -> { panic("unknown field accepted on strict struct") }
+        .Err(errors) -> print("strict_unknown: path={errors[0].path} reason={errors[0].reason}")
+    }
+
+    // Custom Decode precedence is preserved.
+    score: CustomScore{value: 5}
+    u_score: json.update<CustomScore>(score, json.parse("{{\"value\":7}}") !! panic("score ok")) !! panic("custom decode ok")
+    print("custom_ok: {u_score.value}")
+    if json.update<CustomScore>(score, json.parse("{{\"value\":200}}") !! panic("score bad")) == {
+        .Ok(_) -> { panic("custom decode out of range accepted") }
+        .Err(errors) -> print("custom_err: path={errors[0].path} reason={errors[0].reason}")
+    }
+}

@@ -13,7 +13,7 @@ contract, and the checks for changing a diagnostic. The canonical source is
 Each diagnostic in
 [`Diagnostics.jet`](../../Compiler/Prelude/Diagnostics.jet) is a struct that
 implements Core `Diagnostic`. Its fields are the named holes; its constants
-hold the stable code, stage, severity (`.Error` by default), timing, status, and
+hold the stable code, stage, severity (`.Error` by default), timing, and
 fix metadata; and `what`, `why`, and `fix` each return one string literal
 whose `{self.field}` holes the report fills. `structured_fix` is the one
 machine edit `jet fix` applies (`.Replace{from: "=", to: ":"}`,
@@ -24,11 +24,11 @@ says which commands a finding fails: `.Error` (the default) fails every
 command, `.Tidy` fails `jet check` and `jet build` but never `jet run`,
 `jet dev` or `jet test`, and
 `.Report` is listed by `jet lint` and fails nothing. Preserve the code and its
-meaning when changing an impl. `Tools/Agent/DiagnosticRows.jet` reads the impls
-as source and writes the Foundation rows in `Registry/DiagnosticRows.jet`
-(`--check` proves they agree). Retired and reserved codes stay types with their
-status. They run in no stage, so they state no `stage`, and `jet explain`
-prints none for them (`--json` gives `"stage": null`).
+meaning when changing an impl. The compiler reads the impls as source while it
+builds (`Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet`), so its
+rows have no second copy; a source line outside the form stops the build,
+naming the line. A code the compiler no longer reports has no row: its type is
+deleted.
 
 A diagnostic's name is its type path: `Jet.UnusedParameter` for Jet's own,
 `web.BadPath` for a library's. The name is the one identifier a report prints:
@@ -44,14 +44,12 @@ library diagnostic without a `code` constant uses its type path as its code.
 The `L` prefix marks a lint: every new row with `severity: .Lint` takes an `L`
 code, and no new row of any other severity does. A code registered before
 this law keeps its letter even where the two disagree, because codes are never
-renumbered: the lints `E2818`, `E2930`, `E2931`, `E2934` and `JT0101`, and the
-retired non-lint `L1101`. `W0410`
-(`Jet.RandomCryptoContext`, reserved) is a frozen
-historical exception with a third letter that no new code follows
-(D-REPORT-SEV1). `Tools/Agent/DiagnosticRows.jet --check` enforces the law: it
-refuses a row whose letter disagrees with its severity unless the code is in
-its frozen `LETTER_LAW_EXCEPTIONS` list, and it refuses an entry there that no
-longer names a disagreeing row, so the list only shrinks.
+renumbered: the lints `E2818`, `E2930`, `E2931`, `E2934` and `JT0101`
+(D-REPORT-SEV1). The guard `Tests/Guards/DiagnosticRegistry/code_laws.jet`
+enforces the law: it refuses a row whose letter disagrees with its severity
+unless the code is in its frozen `DIAGNOSTIC_LETTER_LAW_EXCEPTIONS` list, and
+it refuses an entry there that no longer names a disagreeing row, so the list
+only shrinks.
 Codes are stable identities: do not reuse or renumber one. Lexer, parser, and
 semantic checks raise the row that owns the violated rule; a library rule
 raises its own type with `reject(Value)` from a marker's `expand` body, which
@@ -71,12 +69,12 @@ loader-error conversion, just as successful parses do.
 
 ## Plain-words rubric
 
-Every active row, and every message builder that fills one, reads in plain
+Every row, and every message builder that fills one, reads in plain
 words for the learner who hit it:
 
 - **Meaning** says in the learner's words what situation the code names,
   apart from any one message: "a function that can end without returning its
-  value". Every active row writes its own; a meaning that repeats the row's
+  value". Every row writes its own; a meaning that repeats the row's
   What says nothing more.
 - **What** names the specific problem with the names from the learner's code:
   "when `n` is `0`, `sign` reaches the end without a value", not a restatement
@@ -84,17 +82,17 @@ words for the learner who hit it:
 - **Why** gives the reason in one or two plain sentences. A placeholder such as
   "The registered sema rule applies here" is not a reason.
 - **Fix** gives a concrete edit or command. A placeholder such as "Follow the
-  guidance for E0123" is not a step; only a retired or reserved row keeps one.
+  guidance for E0123" is not a step.
 - Human fields carry no internal vocabulary: no decision IDs (`D-…`, `S…`), no
   constant names, no "unit", "source bytes", byte offsets, `key=value` dumps,
   or stage names. That material belongs to `jet explain CODE --verbose` and
   `--json`.
 
-`Tools/Agent/DiagnosticRows.jet` enforces the mechanical half of this rubric
-on every row of `Compiler/Prelude/Diagnostics.jet`: it refuses a placeholder
-Why, a decision ID in a written meaning, What, Why or Fix, and an active row
-with no written meaning or one equal to its What, and names each offending
-code.
+The registry reader enforces the mechanical half of this rubric on every row
+of `Compiler/Prelude/Diagnostics.jet` while jet builds: it refuses an empty or
+placeholder Why, a placeholder Fix, a decision ID in a written meaning, What,
+Why, Fix or next fix, and a row with no written meaning or one equal to its
+What, and names each offending line.
 
 ## Human rendering
 
@@ -115,12 +113,44 @@ compilation by default. A tidy error never stops `jet run`, `jet dev` or
 `jet test`, which show it only under `--verbose`; `jet check` and `jet build`
 list every tidy error of the checked package and fail. Like a warning, a tidy
 error is reported only once the errors are fixed: a check or build with errors
-lists only its errors. A dependency's lints are not reported. A binding whose
+lists only its errors. `jet check --deny-warnings` and `jet build
+--deny-warnings` also fail, with the summary "N warnings denied by
+`--deny-warnings`", when the check has no errors but shows a warning, so CI
+gates refuse every warning by passing the flag while every other run,
+`jet build --release` included, keeps them advisory. Warnings and errors stay
+separate: no profile turns a warning into a failure on its own. An unused
+import (L0103) and an unused private function (L0104)
+are warnings, not tidy errors: `jet check` reports them and succeeds, `jet
+build` succeeds, `jet run`, `jet dev` and `jet test` show them only under
+`--verbose`, `--deny-warnings` refuses them, and `jet fix`
+prunes them: it deletes the unused import row (`use` included when the row
+stands alone; a member of a `.[…]` list naming several members is renamed
+`_name` when aliased and otherwise left to the author) and a removable unused
+private function (one it cannot remove whole is renamed `_name`). `jet fmt`
+only lays out source and prunes nothing. Every correctness and safety
+diagnostic stays an error on every verb and profile. The `.Tidy` tier holds
+only the lints that can hide a bug: an unused local (L0101), a name that
+silently wins over another (L0538, the prelude alias L0510, the fallback's
+`err` L0511), an arm an earlier arm already covers (L0301), recursion with no
+way out (L0305), a Float seeded with infinity that only ever holds Ints
+(L0306), a look-alike name (L0307), a thrown-away value (L0508), a
+divisor that is always zero (L0532), a changeable name only the `if` right
+after it sets (L0540) and a local changed after a lambda that outlives it
+copied it (L0541). Cleanup,
+style and cost lints are warnings like L0103 and L0104: a struct field no
+code reads (L0106), an enum case no code builds (L0107), an arm for a failure
+type that can no longer arrive (L0304), a query run once per row (L0308), a
+struct that only groups static functions (L0309), a `!` on a site that
+cannot fail (L0537) and a hidden copy a loop repeats (L2511). `jet check`
+reports them and succeeds, `jet build` succeeds, `--deny-warnings` refuses them, a
+`--release` build keeps them advisory, and `jet fix` applies the Safe edit of
+each one that has one (L0304 deletes the arm, L0537 removes the mark).
+A dependency's lints are not reported. A binding whose
 value acts when it goes (a resource, a guard, a child process, a temporary
 directory, a task handle, the handle a scope head names) is used by being
 held, so it is no unused local (L0101); nor is a binding read only in a call
 that fails to check or in a `.skip` reason. A struct field no code reads is
-the tidy error L0106 and an enum case no code builds is L0107
+the warning L0106 and an enum case no code builds is the warning L0107
 (D-MEMBER-LIVE1=A): writing a field never reads it and matching a case never
 builds it, while printing the value (`print`, an interpolation, `display`,
 `debug`, `to_string`) reads every field it shows, and encoding or decoding,
@@ -138,7 +168,11 @@ controls.
 While a module's check is incomplete no member is judged, since a body that
 failed to check records no uses. A library's
 public members are exempt; an application's members and a library's private
-ones are judged. `#Allow(Jet.Name, "why")` silences one lint, tidy error or
+ones are judged. The public-API lints L2401 (positional `Bool`, a `.Report`
+that only `jet lint` lists) and L2421
+(inferred `Never`) judge only a library's public API: an entry file (a
+written `run: fn` or top-level statements) and a dedicated test file (`#Test`
+items in a test-named file) are exempt. `#Allow(Jet.Name, "why")` silences one lint, tidy error or
 library warning inside its target (an `#Allow` that spells the package
 lowercase `jet` is E0107, whose fix writes `Jet`), and a package may deny a named lint through
 its lint policy, but a diagnostic code is never a policy value. JSON and LSP
@@ -158,9 +192,10 @@ diagnostic's detail. No other source file under `Compiler/`, `Core/` or
 run, so their texts are generated from the rows by
 `Tools/Agent/RuntimeGenerators.jet`. The stack-overflow report in the
 runtime's assembly stays hand-written, because its handler runs on an exhausted
-stack. `Tools/Agent/DiagnosticRows.jet --check` fails on a hand-built report,
-on a generated or assembly copy whose heading, Why or Fix differs from its
-row, and on a generated heading or link that names no diagnostic.
+stack. `Tests/Guards/DiagnosticRegistry` fails on a hand-built report, on a
+generated or assembly copy whose heading, Why or Fix differs from its row, on
+a generated heading or link that names no diagnostic, and on a code a spec page
+cites that names no row.
 `Tests/Guards/DiagnosticNames` fails on any line under `Compiler/`, `Core/`,
 `Docs/` or `Tests/` that keeps a bracketed heading or a lowercase `jet.` name.
 `Docs/Audits/`, `Docs/Research/` and captured evidence (research assets and
@@ -195,11 +230,11 @@ advisory until accepted.
 
 Borrowed-return repairs teach the provenance spelling `-> View<T> from source`
 and a view derived from that source, not shared ownership as a substitute.
-Build authority repairs use `--allow=Effect` (for example `--allow=Exec`);
+Build authority repairs use `--allow Effect` (for example `--allow Exec`);
 action stderr is decoded from the structured report before terminal rendering,
 so its line breaks remain actual lines rather than JSON escapes.
 
-Memory sentries (`R0801`–`R0803`) are program-side faults, not unhandled entry
+Memory sentries (`R0801`–`R0807`) are program-side faults, not unhandled entry
 errors. Their `exit:` metadata is rendered from the same exit-code fact that
 the returned runtime report carries: 70 under S36 / D-FAIL-EXIT1. Execution
 boundaries deliver that report and preserve its status; they do not classify
@@ -232,8 +267,8 @@ process's end, and a fault inside the report itself takes the signal's
 default action at once. After either report, a program with a task, a
 recording or an observer names the faulting task (`Task: 2 (label)`, or
 `Task: none (a runtime thread)`) and writes its recording's sync-order log,
-so `jet run --record=NAME` keeps a faulting run and `jet debug
---replay=NAME` reruns it to the fault. Under `--observe` it writes the typed
+so `jet run --record NAME` keeps a faulting run and `jet debug
+--replay NAME` reruns it to the fault. Under `--observe` it writes the typed
 dump (observability.md) at the faulting instruction, where `jet debug
 <dump>` opens it.
 
@@ -300,7 +335,9 @@ Registry-supplied machine next actions must apply to the actual diagnostic,
 not leak a registry example's names. E0104's `no_fix_reason.next` directs the
 learner to the called function or method's parameters and argument count;
 an arity error for `List.pop`, `String.split` or `Map.get` never points to an
-unrelated `show` definition.
+unrelated `show` definition. A row that writes no `fix_next` has no next step
+of its own: its `no_fix_reason.next` is the diagnostic's `fix`, as the report
+fills it, never the row's text with its holes.
 
 Bundle checks retain the owning source snapshot when a later phase reports
 against a module-local span. In particular, solved-effect boundary diagnostics
@@ -346,8 +383,8 @@ declared services can back, such as `core.time`'s clocks or `core.term`'s
 reads and writes, is checked against the selected machine instead: each
 service the operation needs that the machine's profile lacks is E3311 at the
 first use in each module (`sema_target_capability_check` in
-`Compiler/JetSema/Source/Sema/TargetDenials.jet`). `jet build --target=<machine>`
-and `jet check --target=<machine>` select the machine; `board.sensor_v1`
+`Compiler/JetSema/Source/Sema/TargetDenials.jet`). `jet build --target <machine>`
+and `jet check --target <machine>` select the machine; `board.sensor_v1`
 declares a monotonic clock, so `time.instant()` is accepted for it and
 `time.now()` is refused, as `Tests/UI/target_missing_capability_e3311.stderr`
 shows.
@@ -380,6 +417,23 @@ memory, and neither is an open dispatch (a trait-value or function-value call
 whose implementations this proof does not yet seal), so a call through one is
 not refused.
 
+## Effect-cap spelling E0785 contract
+
+An effect cap has one spelling: `#FX(…)` written above its module, struct,
+enum, trait or block, and `#FX()` for the pure, empty cap. E0785
+(`EffectCapSpelling`, a parse-stage rule) refuses the two other shapes where
+they are written, each with a behavior-preserving source edit:
+
+- a bare `#FX` with no list, whose fix writes `#FX()`, as
+  `Tests/UI/Effects/bare_fx_marker_is_refused.stderr` shows;
+- an `#FX:` line inside a declaration's body, whose fix moves the cap above
+  the declaration as `#FX(…)`, as
+  `Tests/UI/Effects/inbody_fx_line_is_refused.stderr` shows.
+
+The diagnostic is at the written marker, and it names the owning declaration
+for a body line. A cap that is spelled correctly but names an effect its
+members exceed is a different rule (E0749 and its siblings), never E0785.
+
 ## Explain and website output
 
 `jet explain Jet.Name` and `jet explain <CODE>` resolve the same registry rows offline through
@@ -406,15 +460,22 @@ constant and owning decision appear only with `--verbose`.
 3. Add or update the matching snapshot under `Tests/UI/` or `Tests/UILint/`.
    It must point at the actionable source span, preserve structured fields, and
    contain no raw backend error.
-4. Run `jet Tools/Agent/DiagnosticRows.jet --write`. It regenerates every copy
-   of the row: the Foundation registry rows, the repair-coverage baseline
-   `Tests/diagnostics_coverage_baseline.txt`, the explain page
+4. Run `jet test Tests/Guards --filter census` and
+   `jet test Tests/Guards/DiagnosticRegistry`. The census
+   (`Tests/Guards/diagnostic_census.jet`) fails on a row nothing emits, an
+   emitted row no rendered output shows, a compiler diagnostic with no ui
+   snapshot, and an emitted code with no row, unless
+   `Tests/diagnostics_census_baseline.tsv` admits the gap; that baseline only
+   shrinks. `jet Tools/Agent/LaneCheck.jet` runs the same gate
+   (`jet Tools/Agent/DiagnosticEmitters.jet --gate`), naming each code it
+   refuses. `Tests/diagnostics_uncovered.tsv` lists each code no ui snapshot
+   shows with every source line that emits it, or as `dead`; refresh it with
+   `jet Tools/Agent/DiagnosticEmitters.jet --write`, and `--check` it.
+   The row itself has no copy to regenerate: the build refuses a row
+   with neither a structured edit nor a `no_fix` reason. The explain page
    `Docs/Site/Dist/e/<Jet.Name>/index.html`, and under
-   `Docs/Site/Dist/e/<code>/index.html` a page that sends an older link to it.
-   Never edit those files by hand;
-   `--check` (run by the cheap gates) fails when any of them differs from the
-   rows, and the generator refuses a change that adds an active row with
-   neither a structured edit nor a `no_fix` reason.
+   `Docs/Site/Dist/e/<code>/index.html` a page that sends an older link to it,
+   are written by `jet generate.jet` in `Docs/Site`; never edit them by hand.
 5. Run the focused snapshot and coverage checks, then check
    `jet explain Jet.Name`. Test rendered behavior where applicable; do not add a
    persistent Markdown mirror.
@@ -423,7 +484,7 @@ constant and owning decision appear only with `--verbose`.
    that a machine fix edits the right source.
 
 Coverage checks both directions: each emitted code has one registered row and
-snapshot, and each row is emitted or explicitly marked retired or reserved in
+snapshot, and each row is emitted; a row nothing emits is deleted from
 the source. Keep one meaning across AOT, `jet run`, the interpreter, LSP,
 machine output, and web. Documentation and rendering changes must not mint a
 new diagnostic or change compiler semantics.
@@ -440,11 +501,9 @@ independently derived emitted and rendered code sets against the exceptions in
 Blessing that entry (the same command with `-u`)
 rewrites the allowlist without its stale rows; it never adds one. The emission
 scan reads the `.jet` sources under `Compiler/`, `Jetpack/` and `Core/`. The
-allowlist is generated: `jet Tools/Agent/DiagnosticRows.jet --write` derives
-it from the registry rows, the codes those sources name and the reports the
-snapshots render, drops each code that gained coverage and refuses to add a
-newly uncovered one. Its `--check`, a precommit ratchet, fails when the
-checked-in list differs, in either direction.
+allowlist is the suite's own ledger: the coverage entry fails on a listed code
+that gained coverage and on an uncovered code it does not list, and the census
+refuses a new compiler diagnostic with no ui snapshot.
 
 Plain fixtures run `jet check` and record rendered stderr on failure, or
 exactly `(no errors)` on success, even when advisory lints exist. Lint fixtures
@@ -466,7 +525,7 @@ jet test Compiler --profile ui Tests/UI/example.jet -u
 
 Blessing creates or updates that fixture's snapshot from actual tool output.
 A lower diagnostic count is refused unless the reviewed invocation names the
-fixture in `--allow-shrink=Tests/UI/example.jet`. A sharded profile refuses `-u`.
+fixture in `--allow-shrink Tests/UI/example.jet`. A sharded profile refuses `-u`.
 Expected files are read-only in ordinary runs.
 
 

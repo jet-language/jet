@@ -1,18 +1,26 @@
 use jet_foundation.[
+    ast_module_is_code,
+    ast_module_is_template,
+    ast_module_is_instance,
+    ASTTables,
     AST_NODE_GENERATED,
     BinOp,
-    CodeModule,
+    ModuleDef,
     Diagnostic,
     EnumLitArg,
-    Expr,
-    GenericModuleDef,
+    ExprNode,
+    Func,
     GenericModuleParam,
     ImportedItem,
+    Interner,
+    InternerDelta,
     Item,
-    ModuleAliasDef,
     ModuleArg,
+    ModuleID,
     ModuleInstanceApplication,
     ModuleInstanceIdentity,
+    ModuleTable,
+    Name,
     NameTable,
     Program,
     Span,
@@ -20,23 +28,58 @@ use jet_foundation.[
     SymbolKind,
     TestDef,
     Type,
-    type_identity_key,
-    type_name,
-    Func,
-    ModuleID,
-    ModuleTable,
+    ast_add_expr_bool,
+    ast_add_expr_char,
+    ast_add_expr_enum_lit,
+    ast_add_expr_ident,
+    ast_add_expr_int,
+    ast_add_expr_str,
+    ast_copy_module,
+    ast_copy_item,
+    ast_expr_binary,
+    ast_expr_bool,
+    ast_expr_char,
+    ast_expr_enum_lit,
+    ast_expr_field,
+    ast_expr_ident,
+    ast_expr_int,
+    ast_expr_kind,
+    ast_expr_paren,
+    ast_expr_str,
+    ast_expr_unary,
+    ast_name_text,
+    ast_over_expr_binary,
+    ast_over_expr_enum_lit,
+    ast_over_expr_field,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_expr_paren,
+    ast_over_expr_str,
+    ast_over_expr_unary,
+    ast_over_name_text,
+    ast_program,
+    ast_tables,
+    delta_name_intern,
+    delta_name_text,
+    interner,
     module_text,
     name_column,
     name_column_get,
     name_column_set,
     name_column_table,
+    name_empty,
     name_find,
     name_index,
     name_intern,
     name_table_sized,
+    type_identity_key,
+    type_name,
+    types_intern_syntax,
+    types_syntax,
+    ast_view_owned,
 ]
 
-// Generic module instantiation checks. `int_cache: cache<Int>(32)` names a
+// Generic module instantiation checks. `int_cache: cache<Int, 32>` names a
 // template, passes type and value arguments, and may chain through other
 // aliases. Each alias is resolved in source order of its chain depth, so the
 // same alias reports the same first problem: cycle (E0855), unsupported value
@@ -59,10 +102,12 @@ SemaGenericModuleArg: enum {
 
 SemaGenericModuleTemplate: struct {
     alias_name: String?{None},
-    definition: GenericModuleDef,
+    definition: ModuleDef,
     params: [SemaGenericModuleParam],
     // Closed constant values visible at the template's definition site.
     values: SemaInlineTypes,
+    // The `inputs` row whose program wrote the template (its AST tables).
+    input: Int,
 }
 
 SemaGenericModuleCheck: struct {
@@ -105,15 +150,15 @@ sema_generic_modules_collect: fn(graph: SemaRegistrationGraph, inputs: [SemaRegi
         ^check: SemaGenericModuleCheck{module_identity: graph.modules[module_row_index].module_identity, diagnostics: [Diagnostic]{}, seen: SemaKeyRows{}}
         ^templates: [SemaGenericModuleTemplate]{}
         if sema_genmod_written_input(inputs, graph.modules[module_row_index].module_identity) == .Val(index) {
-            templates = sema_genmod_collect_templates(inputs[index].program.items, check)
+            templates = sema_genmod_collect_templates(graph.interner.names, inputs[index].program.tables, inputs[index].program.items, index, ^check)
         }
         templates_by_module.push(templates)
         output.push(check.diagnostics)
     }
     loop (module_index, module_row) in graph.modules {
-        ^check: SemaGenericModuleCheck{module_identity: module_row.module_identity, diagnostics: output[module_index], seen: SemaKeyRows{}}
+        ^check: SemaGenericModuleCheck{module_identity: module_row.module_identity, diagnostics: output[module_index].copy(), seen: SemaKeyRows{}}
         if sema_genmod_written_input(inputs, module_row.module_identity) == .Val(index) {
-            sema_genmod_check_module(graph, module_row, inputs[index].program.items, templates_by_module, check)
+            sema_genmod_check_module(graph, inputs, index, module_row, inputs[index].program.items, templates_by_module, ^check)
         }
         output[module_index] = check.diagnostics
     }
@@ -123,7 +168,7 @@ sema_generic_modules_collect: fn(graph: SemaRegistrationGraph, inputs: [SemaRegi
 // Locate the written input without returning an owned copy of its items.
 sema_genmod_written_input: fn(inputs: [SemaRegistrationModuleInput], module_identity: ModuleID) -> Int? {
     loop index in 0..<inputs.len() {
-        if inputs[index].module_identity == module_identity -> return Val(index)
+        if inputs[index].module_identity == module_identity { return Val(index) }
     }
     None
 }
@@ -135,7 +180,7 @@ sema_generic_modules_written: fn(inputs: [SemaRegistrationModuleInput]) -> [Sema
     loop input in inputs {
         // copy: the alias check reads these programs as written after
         // registration moves every input's program into its row.
-        if sema_genmod_declares_modules(input.program.items) -> written.push(input.copy())
+        if sema_genmod_declares_modules(input.program.items) { written.push(input.copy()) }
     }
     written.move()
 }
@@ -143,46 +188,47 @@ sema_generic_modules_written: fn(inputs: [SemaRegistrationModuleInput]) -> [Sema
 sema_genmod_declares_modules: fn(items: [Item]) -> Bool {
     loop item in items {
         if item == {
-            .ModuleAlias(_) | .GenericModule(_) -> return true
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Module(declared) -> if ast_module_is_template(declared) || ast_module_is_instance(declared) { return true }
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     false
 }
 
-sema_genmod_collect_templates: fn(written: [Item], check: ^SemaGenericModuleCheck) -> [SemaGenericModuleTemplate] {
-    enums: sema_genmod_enums(written, [GenericModuleDef]{})
-    values: sema_genmod_const_values(written, SemaInlineTypes{}, enums)
+sema_genmod_collect_templates: fn(ast_names: NameTable, tables: ASTTables, written: [Item], input: Int, check: ^SemaGenericModuleCheck) -> [SemaGenericModuleTemplate] {
+    enums: sema_genmod_enums(ast_names, written, [ModuleDef]{})
+    values: sema_genmod_const_values(ast_names, tables, written, SemaInlineTypes{}, enums)
     ^templates: [SemaGenericModuleTemplate]{}
     loop item in written {
-        if item == .GenericModule(definition) {
-            templates.push(SemaGenericModuleTemplate{definition: definition.copy(), params: sema_genmod_resolve_params(definition, enums, check), values: values.copy()})
+        if item == .Module(definition) && ast_module_is_template(definition) {
+            // copy: the template owns its `definition` and `values`; `written` and the next template keep theirs.
+            templates.push(SemaGenericModuleTemplate{definition: definition.copy(), params: sema_genmod_resolve_params(ast_names, definition, enums, ^check), values: values.copy(), input: input})
         }
     }
     templates
 }
 
-sema_genmod_check_module: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, items: [Item], templates_by_module: [[SemaGenericModuleTemplate]], check: ^SemaGenericModuleCheck) {
-    if sema_genmod_report_cycles(items, check) {
+sema_genmod_check_module: fn(graph: SemaRegistrationGraph, inputs: [SemaRegistrationModuleInput], input: Int, module_row: SemaRegistrationModule, items: [Item], templates_by_module: [[SemaGenericModuleTemplate]], check: ^SemaGenericModuleCheck) {
+    if sema_genmod_report_cycles(graph.interner.names, items, ^check) {
         return
     }
-    enums: sema_genmod_enums(items, [GenericModuleDef]{})
-    values: sema_genmod_const_values(items, sema_genmod_setting_types(sema_build_facts_settings_at(graph.build_facts, module_row.settings_row), enums), enums)
+    enums: sema_genmod_enums(graph.interner.names, items, [ModuleDef]{})
+    values: sema_genmod_const_values(graph.interner.names, inputs[input].program.tables, items, sema_genmod_setting_types(graph.interner.names, sema_build_facts_settings_at(graph.build_facts, module_row.settings_row), enums), enums)
     ^templates: [SemaGenericModuleTemplate]{}
     module_index: sema_registration_module_index(graph, module_row.module_identity) ?? return
-    loop template in templates_by_module[module_index] -> templates.push(template.copy())
+    loop template in templates_by_module[module_index] { templates.push(template.copy()) }
     // `use defs.box` brings a template in under its local name. A private
     // template was refused by import registration (E0609); its aliases stay
     // silent rather than also reporting an unknown template.
     ^denied: name_table_sized(2)
     loop import_index in 0..<module_row.imports.len() {
         if module_row.imports[import_index].declaration.kind == .Unqualified(_, _, imported, _, _) {
-            target_index: sema_registration_module_index(graph, module_row.imports[import_index].target_module_identity) ?? next
+            target_index: sema_registration_module_index(graph, module_row.imports[import_index].target_module_identity) ?? skip
             loop entry in imported {
-                source: sema_genmod_find_template(templates_by_module[target_index], entry.original) ?? next
+                source: sema_genmod_find_template(graph.interner.names, templates_by_module[target_index], sema_graph_name_text(graph, entry.original)) ?? skip
                 ^bound_local: String?{None}
                 loop binding in module_row.imports[import_index].bindings {
-                    if binding.original == entry.original -> bound_local = Val(binding.local)
+                    if binding.original == sema_graph_name_text(graph, entry.original) { bound_local = Val(binding.local.copy()) }
                 }
                 if bound_local == {
                     .Val(local) -> {
@@ -190,39 +236,39 @@ sema_genmod_check_module: fn(graph: SemaRegistrationGraph, module_row: SemaRegis
                         renamed.alias_name = Val(local)
                         templates.push(renamed)
                     }
-                    .None -> ^_: name_intern(denied, sema_genmod_import_local(entry))
+                    .None -> ^_: name_intern(^denied, sema_genmod_import_local(graph.interner.names, entry))
                 }
             }
         }
     }
-    ^aliases: [ModuleAliasDef]{}
+    ^aliases: [ModuleDef]{}
     loop item in items {
-        if item == .ModuleAlias(alias) -> aliases.push(alias.copy())
+        if item == .Module(alias) && ast_module_is_instance(alias) { aliases.push(alias.copy()) }
     }
-    sema_genmod_check_aliases(graph, aliases, templates, values, enums, denied, true, check)
+    sema_genmod_check_aliases(graph, inputs, input, aliases, templates, values, enums, denied, true, ^check)
 }
 
-sema_genmod_import_local: fn(entry: ImportedItem) -> String {
-    if entry.alias == .Val(alias) -> return alias
-    parts: entry.original.split(".").to_list()
-    parts[parts.len() - 1]
+sema_genmod_import_local: fn(ast_names: NameTable, entry: ImportedItem) -> String {
+    if entry.alias != name_empty() { return ast_name_text(ast_names, entry.alias) }
+    parts: ast_name_text(ast_names, entry.original).split(".").to_list()
+    parts[parts.len() - 1].copy()
 }
 
 // The last template bound to a name wins: an import inserts over a same-named
 // local template.
-sema_genmod_find_template: fn(templates: [SemaGenericModuleTemplate], name: String) -> SemaGenericModuleTemplate? {
+sema_genmod_find_template: fn(ast_names: NameTable, templates: [SemaGenericModuleTemplate], name: String) -> SemaGenericModuleTemplate? {
     ^found: SemaGenericModuleTemplate?{None}
     loop template in templates {
-        template_name: template.alias_name ?? template.definition.name
-        if template_name == name -> found = Val(template)
+        template_name: template.alias_name.copy() ?? ast_name_text(ast_names, template.definition.name)
+        if template_name == name { found = Val(template.copy()) }
     }
     found
 }
 
-sema_genmod_find_alias: fn(aliases: [ModuleAliasDef], name: String) -> ModuleAliasDef? {
-    ^found: ModuleAliasDef?{None}
+sema_genmod_find_alias: fn(ast_names: NameTable, aliases: [ModuleDef], name: String) -> ModuleDef? {
+    ^found: ModuleDef?{None}
     loop alias in aliases {
-        if alias.name == name -> found = Val(alias)
+        if ast_name_text(ast_names, alias.name) == name { found = Val(alias.copy()) }
     }
     found
 }
@@ -231,7 +277,7 @@ sema_genmod_find_alias: fn(aliases: [ModuleAliasDef], name: String) -> ModuleAli
 // the empty span at 0.
 sema_genmod_push: fn(check: ^SemaGenericModuleCheck, diagnostic: ^^Diagnostic) {
     span: diagnostic.span ?? Span{start: 0, end: 0}
-    if !sema_key_report_first(check.seen, diagnostic.code, Val(span), diagnostic.what) {
+    if !sema_key_report_first(^check.seen, diagnostic.code, Val(span), diagnostic.what) {
         return
     }
     check.diagnostics.push(diagnostic)
@@ -254,14 +300,16 @@ sema_genmod_enum_fieldless: fn(enums: SemaGenericModuleEnums, name: String) -> B
     enums.fieldless[name_index(id)]
 }
 
-sema_genmod_enums: fn(items: [Item], nested: [GenericModuleDef]) -> SemaGenericModuleEnums {
+sema_genmod_enums: fn(ast_names: NameTable, items: [Item], nested: [ModuleDef]) -> SemaGenericModuleEnums {
     ^enums: SemaGenericModuleEnums{}
-    sema_genmod_collect_enums(items, enums)
-    loop definition in nested -> sema_genmod_collect_enums(definition.body, enums)
+    sema_genmod_collect_enums(ast_names, items, ^enums)
+    loop definition in nested {
+        if definition.body == .Val(body) { sema_genmod_collect_enums(ast_names, body, ^enums) }
+    }
     enums
 }
 
-sema_genmod_collect_enums: fn(items: [Item], enums: ^SemaGenericModuleEnums) {
+sema_genmod_collect_enums: fn(ast_names: NameTable, items: [Item], enums: ^SemaGenericModuleEnums) {
     loop item in items {
         if item == .Enum(definition) {
             ^fieldless: true
@@ -271,8 +319,8 @@ sema_genmod_collect_enums: fn(items: [Item], enums: ^SemaGenericModuleEnums) {
                     .Single(_, _) | .Named(_) -> fieldless = false
                 }
             }
-            row: name_index(name_intern(enums.names, definition.name))
-            if row == enums.fieldless.len() -> enums.fieldless.push(fieldless) else {
+            row: name_index(name_intern(^enums.names, ast_name_text(ast_names, definition.name)))
+            if row == enums.fieldless.len() { enums.fieldless.push(fieldless) } else {
                 enums.fieldless[row] = fieldless
             }
         }
@@ -281,33 +329,33 @@ sema_genmod_collect_enums: fn(items: [Item], enums: ^SemaGenericModuleEnums) {
 
 // Constants evaluate in declaration order; each closed one is visible to
 // later constants and to module arguments.
-sema_genmod_const_values: fn(items: [Item], inherited: SemaInlineTypes, enums: SemaGenericModuleEnums) -> SemaInlineTypes {
+sema_genmod_const_values: fn(ast_names: NameTable, tables: ASTTables, items: [Item], inherited: SemaInlineTypes, enums: SemaGenericModuleEnums) -> SemaInlineTypes {
     ^values: inherited
     loop item in items {
         if item == .Const(definition) {
-            value_type: sema_genmod_value_type(definition.value, values, enums) ?? next
-            sema_inline_type_put(values, definition.name, value_type)
+            value_type: sema_genmod_value_type(ast_names, tables, tables, definition.value, values, enums) ?? skip
+            sema_inline_type_put(^values, ast_name_text(ast_names, definition.name), value_type)
         }
     }
     values
 }
 
-sema_genmod_resolve_params: fn(definition: GenericModuleDef, enums: SemaGenericModuleEnums, check: ^SemaGenericModuleCheck) -> [SemaGenericModuleParam] {
+sema_genmod_resolve_params: fn(ast_names: NameTable, definition: ModuleDef, enums: SemaGenericModuleEnums, check: ^SemaGenericModuleCheck) -> [SemaGenericModuleParam] {
     ^params: [SemaGenericModuleParam]{}
     loop param in definition.params {
         if param == {
             .Type(name, _, bound) -> {
                 ^bound_name: String?{None}
                 if bound == .Val(bound_type) {
-                    if bound_type == .Named(trait_name) -> bound_name = Val(trait_name)
+                    if bound_type == .Named(trait_name) { bound_name = Val(trait_name.copy()) }
                 }
-                params.push(SemaGenericModuleParam.Type{name: name, bound: bound_name})
+                params.push(SemaGenericModuleParam.Type{name: ast_name_text(ast_names, name), bound: bound_name})
             }
             .Value(name, name_span, ty) -> {
                 if sema_genmod_tier0_type(ty, enums) {
-                    params.push(SemaGenericModuleParam.Value{name: name, ty: ty})
+                    params.push(SemaGenericModuleParam.Value{name: ast_name_text(ast_names, name), ty: ty.copy()})
                 } else {
-                    sema_genmod_push(check, sema_error("E0856", name_span, "generic module value parameter `{name}` uses unsupported type `{sema_genmod_type_text(ty)}`", "value parameters admit only Bool, Int, Char, String, or a fieldless enum", "use a Tier-0 value type, or make this an unannotated type parameter"))
+                    sema_genmod_push(^check, sema_error("E0856", name_span, "generic module value parameter `{ast_name_text(ast_names, name)}` uses unsupported type `{sema_genmod_type_text(ty)}`", "value parameters admit only Bool, Int, Char, String, or a fieldless enum", "use a Tier-0 value type, or make this a capitalized type parameter"))
                     params.push(SemaGenericModuleParam.Invalid)
                 }
             }
@@ -319,6 +367,7 @@ sema_genmod_resolve_params: fn(definition: GenericModuleDef, enums: SemaGenericM
 sema_genmod_tier0_type: fn(ty: Type, enums: SemaGenericModuleEnums) -> Bool {
     if ty == {
         .Bool | .Int | .Char | .String -> true
+        .Never -> sema_genmod_enum_fieldless(enums, "Never")
         .Named(name) -> sema_genmod_enum_fieldless(enums, name)
         .Float | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
@@ -332,6 +381,7 @@ sema_genmod_type_text: fn(ty: Type) -> String {
         .Bool -> "Bool"
         .Char -> "Char"
         .String -> "String"
+        .Never -> "Never"
         .Named(name) -> name
         .Apply(name, _) -> name
         .Float | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> sema_genmod_type_structure(ty)
@@ -345,6 +395,7 @@ sema_genmod_type_structure: fn(ty: Type) -> String {
         .Bool -> "Bool"
         .Char -> "Char"
         .String -> "String"
+        .Never -> "Never"
         .Named(name) -> "Named(\"{name}\")"
         .List(element) -> "List({sema_genmod_type_structure(element)})"
         .Option(inner) -> "Option({sema_genmod_type_structure(inner)})"
@@ -354,13 +405,15 @@ sema_genmod_type_structure: fn(ty: Type) -> String {
 
 // The type of a closed compile-time value, or None when the expression is
 // not closed (a runtime call, an unknown name, an interpolated string).
-sema_genmod_value_type: fn(expression: Expr, values: SemaInlineTypes, enums: SemaGenericModuleEnums) -> Type? {
-    if expression == {
-        .Int(_, _, _, _, _) -> Val(Type.Int)
-        .Float(_, _, _, _, _) -> Val(Type.Float)
-        .Bool(_, _, _) -> Val(Type.Bool)
-        .Char(_, _, _) -> Val(Type.Char)
-        .Str(parts, _, _) -> {
+sema_genmod_value_type: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, values: SemaInlineTypes, enums: SemaGenericModuleEnums) -> Type? {
+    if ast_over_expr_kind(tables, own, expression) == {
+        .Int -> Val(Type.Int)
+        .Float -> Val(Type.Float)
+        .Bool -> Val(Type.Bool)
+        .Char -> Val(Type.Char)
+        .Str -> {
+            str_view: ast_over_expr_str(tables, own, expression)
+            parts: str_view.parts
             loop part in parts {
                 if part == {
                     .Lit(_) -> {}
@@ -369,28 +422,43 @@ sema_genmod_value_type: fn(expression: Expr, values: SemaInlineTypes, enums: Sem
             }
             Val(Type.String)
         }
-        .Paren(value, _, _) -> sema_genmod_value_type(value, values, enums)
-        .Ident(name, _, _) -> sema_inline_type_of(values, name)
-        .Unary(op, operand, _, _) -> {
-            inner: sema_genmod_value_type(operand, values, enums) ?? return None
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expression)
+            value: paren_view.value
+            sema_genmod_value_type(ast_names, tables, own, value, values, enums)
+        }
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, expression)
+            name: ident_view.name
+            sema_inline_type_of(values, ast_over_name_text(ast_names, own, name))
+        }
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, expression)
+            op: unary_view.op
+            operand: unary_view.operand
+            inner: sema_genmod_value_type(ast_names, tables, own, operand, values, enums) ?? return None
             if op == {
                 .Neg -> if inner == {
                     .Int -> Val(Type.Int)
                     .Float -> Val(Type.Float)
-                    .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+                    .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
                 }
                 .Not -> if inner == {
                     .Bool -> Val(Type.Bool)
-                    .Int | .Float | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+                    .Int | .Float | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
                 }
-                .Complement -> if inner == .Int -> Val(Type.Int) else -> None
+                .Complement -> if inner == .Int { Val(Type.Int) } else { None }
             }
         }
-        .Binary(op, left, right, _, _) -> {
-            left_type: sema_genmod_value_type(left, values, enums) ?? return None
-            right_type: sema_genmod_value_type(right, values, enums) ?? return None
+        .Binary -> {
+            binary_view: ast_over_expr_binary(tables, own, expression)
+            op: binary_view.op
+            left: binary_view.left
+            right: binary_view.right
+            left_type: sema_genmod_value_type(ast_names, tables, own, left, values, enums) ?? return None
+            right_type: sema_genmod_value_type(ast_names, tables, own, right, values, enums) ?? return None
             left_key: sema_genmod_tier0_key(left_type) ?? return None
-            if left_key != (sema_genmod_tier0_key(right_type) ?? "") -> return None
+            if left_key != (sema_genmod_tier0_key(right_type) ?? "") { return None }
             if {
                 left_key == "Int" && (op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul) -> Val(Type.Int)
                 left_key == "Int" && (op == BinOp.Lt || op == BinOp.Le || op == BinOp.Gt || op == BinOp.Ge) -> Val(Type.Bool)
@@ -400,24 +468,32 @@ sema_genmod_value_type: fn(expression: Expr, values: SemaInlineTypes, enums: Sem
                 else -> None
             }
         }
-        .Field(base, member, _, _) -> {
-            if sema_fact_build_rooted(base) {
-                return sema_inline_type_of(values, sema_fact_path_text(base, member) ?? return None)
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, expression)
+            base: field_view.base
+            member: field_view.member
+            if sema_fact_build_rooted(ast_names, tables, own, base) {
+                return sema_inline_type_of(values, sema_fact_path_text(ast_names, tables, own, base, ast_over_name_text(ast_names, own, member)) ?? return None)
             }
-            if base == .Ident(enum_name, _, _) {
-                if sema_genmod_enum_declared(enums, enum_name) {
-                    return Val(Type.Named{name: enum_name})
+            if ast_over_expr_kind(tables, own, base) == .Ident {
+                ident_view_2: ast_over_expr_ident(tables, own, base)
+                enum_name: ident_view_2.name
+                if sema_genmod_enum_declared(enums, ast_over_name_text(ast_names, own, enum_name)) {
+                    return Val(Type.Named{name: ast_over_name_text(ast_names, own, enum_name)})
                 }
             }
             None
         }
-        .EnumLit(enum_name, _, _, args, _, _, _) -> {
-            if args.len() == 0 && sema_genmod_enum_declared(enums, enum_name) {
-                return Val(Type.Named{name: enum_name})
+        .EnumLit -> {
+            enum_lit_view: ast_over_expr_enum_lit(tables, own, expression)
+            enum_name: enum_lit_view.type_name
+            args: enum_lit_view.args
+            if args.len() == 0 && sema_genmod_enum_declared(enums, ast_over_name_text(ast_names, own, enum_name)) {
+                return Val(Type.Named{name: ast_over_name_text(ast_names, own, enum_name)})
             }
             None
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Unit(_, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .StrMatchLit | .BinMatchLit | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
 }
 
@@ -427,6 +503,7 @@ sema_genmod_tier0_key: fn(ty: Type) -> String? {
         .Int -> Val("Int")
         .Char -> Val("Char")
         .String -> Val("String")
+        .Never -> Val("enum Never")
         .Named(name) -> Val("enum {name}")
         .Float | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
@@ -444,15 +521,17 @@ sema_genmod_arg_span: fn(arg: ModuleArg) -> Span {
 // unknown name) implements no declared trait.
 sema_genmod_implements: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, ty: Type, bound: String) -> Bool {
     resolved_bound: sema_registration_lookup_name(graph, module_identity, bound) ?? return true
-    if sema_resolved_kind(graph, resolved_bound) != SymbolKind.Trait -> return true
-    if sema_type_resolve_nominal_row(graph, ty, module_identity) == None -> return false
-    sema_type_bound_satisfied(graph, ty, bound, module_identity) ?? true
+    if sema_resolved_kind(graph, resolved_bound) != SymbolKind.Trait { return true }
+    ^type_delta: [InternerDelta]{}
+    ty_id: types_intern_syntax(graph.interner, ^type_delta, ty)
+    if sema_type_resolve_nominal_row(^type_delta, graph, ty_id, module_identity) == None { return false }
+    sema_type_bound_satisfied(^type_delta, graph, ty_id, bound, module_identity) ?? true
 }
 
-sema_genmod_resolve_args: fn(graph: SemaRegistrationGraph, alias: ModuleAliasDef, template: SemaGenericModuleTemplate, values: SemaInlineTypes, enums: SemaGenericModuleEnums, check: ^SemaGenericModuleCheck) -> [SemaGenericModuleArg]? {
+sema_genmod_resolve_args: fn(graph: SemaRegistrationGraph, tables: ASTTables, alias: ModuleDef, template: SemaGenericModuleTemplate, values: SemaInlineTypes, enums: SemaGenericModuleEnums, check: ^SemaGenericModuleCheck) -> [SemaGenericModuleArg]? {
     ^resolved: [SemaGenericModuleArg]{}
     loop (index, param) in template.params {
-        if index >= alias.args.len() -> break
+        if index >= alias.args.len() { break }
         arg: alias.args[index]
         span: sema_genmod_arg_span(arg)
         if param == {
@@ -460,12 +539,14 @@ sema_genmod_resolve_args: fn(graph: SemaRegistrationGraph, alias: ModuleAliasDef
             .Type(name, bound) -> {
                 ^ty: Type.Int
                 if arg == {
-                    .Type(value, _) -> { ty = value }
+                    .Type(value, _) -> { ty = value.copy() }
                     .Value(expression, _) -> {
-                        if expression == .Ident(type_ident, _, _) {
-                            ty = Type.Named{name: type_ident}
+                        if ast_expr_kind(tables, expression) == .Ident {
+                            ident_view: ast_expr_ident(tables, expression)
+                            type_ident: ident_view.name
+                            ty = Type.Named{name: sema_graph_name_text(graph, type_ident)}
                         } else {
-                            sema_genmod_push(check, sema_error("E0852", span, "type argument for `{name}` does not satisfy its module bound", "this slot resolves to a type parameter, but the argument is a value expression", "pass a type that satisfies the declared bound"))
+                            sema_genmod_push(^check, sema_error("E0852", span, "type argument for `{name}` does not satisfy its module bound", "this slot resolves to a type parameter, but the argument is a value expression", "pass a type that satisfies the declared bound"))
                             return None
                         }
                     }
@@ -473,7 +554,7 @@ sema_genmod_resolve_args: fn(graph: SemaRegistrationGraph, alias: ModuleAliasDef
                 if bound == .Val(trait_name) {
                     if !sema_genmod_implements(graph, check.module_identity, ty, trait_name) {
                         identity: sema_genmod_type_text(ty)
-                        sema_genmod_push(check, sema_error("E0852", span, "type argument `{identity}` does not satisfy `{trait_name}`", "generic module parameter `{name}` requires the `{trait_name}` bound", "pass a type that implements `{trait_name}`"))
+                        sema_genmod_push(^check, sema_error("E0852", span, "type argument `{identity}` does not satisfy `{trait_name}`", "generic module parameter `{name}` requires the `{trait_name}` bound", "pass a type that implements `{trait_name}`"))
                         return None
                     }
                 }
@@ -481,27 +562,34 @@ sema_genmod_resolve_args: fn(graph: SemaRegistrationGraph, alias: ModuleAliasDef
             }
             .Value(name, ty) -> {
                 expected: sema_genmod_type_text(ty)
-                ^expression: Expr?{None}
+                // A bare name in a value slot reads as the constant it
+                // names, as an `.Ident` value does (sema_genmod_value_type).
+                ^written: false
+                ^typed: Type?{None}
                 if arg == {
-                    .Value(value, _) -> { expression = Val(value) }
-                    .Type(value, type_span) -> {
+                    .Value(value, _) -> {
+                        written = true
+                        typed = sema_genmod_value_type(graph.interner.names, tables, tables, value, values, enums)
+                    }
+                    .Type(value, _) -> {
                         if value == .Named(type_ident) {
-                            expression = Val(Expr.Ident{name: type_ident, span: type_span, id: AST_NODE_GENERATED})
+                            written = true
+                            typed = sema_inline_type_of(values, type_ident)
                         }
                     }
                 }
-                value_expression: expression ?? {
-                    sema_genmod_push(check, sema_error("E0853", span, "value argument for `{name}` has the wrong type", "this slot requires an exact `{expected}` Tier-0 value", "pass a compile-time `{expected}` value without conversion"))
+                if !written {
+                    sema_genmod_push(^check, sema_error("E0853", span, "value argument for `{name}` has the wrong type", "this slot requires an exact `{expected}` Tier-0 value", "pass a compile-time `{expected}` value without conversion"))
                     return None
                 }
-                actual: sema_genmod_value_type(value_expression, values, enums) ?? {
-                    sema_genmod_push(check, sema_error("E0857", span, "value argument for `{name}` is not known at compile time", "generic module instances need one closed, deterministic Tier-0 value", "pass a literal, a `build.*` fact, or a comptime `{expected}` value"))
+                actual: typed ?? {
+                    sema_genmod_push(^check, sema_error("E0857", span, "value argument for `{name}` is not known at compile time", "generic module instances need one closed, deterministic Tier-0 value", "pass a literal, a `build.*` fact, or a comptime `{expected}` value"))
                     return None
                 }
                 actual_key: sema_genmod_tier0_key(actual)
                 if !sema_genmod_tier0_type(ty, enums) || actual_key == None || actual_key != sema_genmod_tier0_key(ty) {
-                    found: if actual_key == None -> "non-Tier-0 value" else -> sema_genmod_type_text(actual)
-                    sema_genmod_push(check, sema_error("E0853", span, "value argument for `{name}` has the wrong type", "expected exact `{expected}`, found `{found}`", "pass a compile-time `{expected}` value without conversion"))
+                    found: if actual_key == None { "non-Tier-0 value" } else { sema_genmod_type_text(actual) }
+                    sema_genmod_push(^check, sema_error("E0853", span, "value argument for `{name}` has the wrong type", "expected exact `{expected}`, found `{found}`", "pass a compile-time `{expected}` value without conversion"))
                     return None
                 }
                 resolved.push(SemaGenericModuleArg.Value{ty: actual})
@@ -511,23 +599,23 @@ sema_genmod_resolve_args: fn(graph: SemaRegistrationGraph, alias: ModuleAliasDef
     Val(resolved)
 }
 
-sema_genmod_alias_depth: fn(alias: ModuleAliasDef, aliases: [ModuleAliasDef]) -> Int {
+sema_genmod_alias_depth: fn(ast_names: NameTable, alias: ModuleDef, aliases: [ModuleDef]) -> Int {
     ^depth: 0
     ^current: alias
     loop depth <= aliases.len() {
-        next_alias: sema_genmod_find_alias(aliases, current.target) ?? break
+        next_alias: sema_genmod_find_alias(ast_names, aliases, ast_name_text(ast_names, current.target)) ?? break
         depth += 1
         current = next_alias
     }
     depth
 }
 
-sema_genmod_chain_contains: fn(alias: ModuleAliasDef, aliases: [ModuleAliasDef], names: NameTable) -> Bool {
+sema_genmod_chain_contains: fn(ast_names: NameTable, alias: ModuleDef, aliases: [ModuleDef], names: NameTable) -> Bool {
     ^current: alias
     ^steps: 0
     loop steps <= aliases.len() {
-        next_alias: sema_genmod_find_alias(aliases, current.target) ?? return false
-        if name_find(names, next_alias.name) != None -> return true
+        next_alias: sema_genmod_find_alias(ast_names, aliases, ast_name_text(ast_names, current.target)) ?? return false
+        if name_find(names, ast_name_text(ast_names, next_alias.name)) != None { return true }
         current = next_alias
         steps += 1
     }
@@ -536,13 +624,13 @@ sema_genmod_chain_contains: fn(alias: ModuleAliasDef, aliases: [ModuleAliasDef],
 
 // Follow an alias-to-alias chain to the template application at its end. A
 // link that passes arguments to another alias is E0851.
-sema_genmod_resolve_local: fn(alias: ModuleAliasDef, aliases: [ModuleAliasDef], check: ^SemaGenericModuleCheck) -> ModuleAliasDef? {
+sema_genmod_resolve_local: fn(ast_names: NameTable, alias: ModuleDef, aliases: [ModuleDef], check: ^SemaGenericModuleCheck) -> ModuleDef? {
     ^current: alias
     ^steps: 0
     loop steps <= aliases.len() {
-        next_alias: sema_genmod_find_alias(aliases, current.target) ?? break
+        next_alias: sema_genmod_find_alias(ast_names, aliases, ast_name_text(ast_names, current.target)) ?? break
         if current.args.len() != 0 {
-            sema_genmod_push(check, sema_error("E0851", current.span, "module alias `{current.name}` passes {current.args.len()} argument(s) but alias `{current.target}` expects 0", "an alias-to-alias link reuses an already-bound module instance", "remove the arguments and write `{current.name}: {current.target}`"))
+            sema_genmod_push(^check, sema_error("E0851", current.span, "module alias `{ast_name_text(ast_names, current.name)}` passes {current.args.len()} argument(s) but alias `{ast_name_text(ast_names, current.target)}` expects 0", "an alias-to-alias link reuses an already-bound module instance", "remove the arguments and write `{ast_name_text(ast_names, current.name)}: {ast_name_text(ast_names, current.target)}`"))
             return None
         }
         current = next_alias
@@ -555,20 +643,20 @@ sema_genmod_resolve_local: fn(alias: ModuleAliasDef, aliases: [ModuleAliasDef], 
     Val(resolved)
 }
 
-sema_genmod_by_depth: fn(aliases: [ModuleAliasDef]) -> [ModuleAliasDef] {
+sema_genmod_by_depth: fn(ast_names: NameTable, aliases: [ModuleDef]) -> [ModuleDef] {
     ^ordered: aliases
     ^depths: [Int]{}
-    loop alias in ordered -> depths.push(sema_genmod_alias_depth(alias, aliases))
+    loop alias in ordered { depths.push(sema_genmod_alias_depth(ast_names, alias, aliases)) }
     loop i in 1..<ordered.len() {
-        ^alias: ordered[i]
-        ^depth: depths[i]
+        alias: ordered[i]
+        depth: depths[i]
         ^j: i
         loop j > 0 && depths[j - 1] > depth {
-            ordered[j] = ordered[j - 1]
+            ordered[j] = ordered[j - 1].copy()
             depths[j] = depths[j - 1]
             j -= 1
         }
-        ordered[j] = alias
+        ordered[j] = alias.copy()
         depths[j] = depth
     }
     ordered
@@ -577,41 +665,46 @@ sema_genmod_by_depth: fn(aliases: [ModuleAliasDef]) -> [ModuleAliasDef] {
 // The alias loop shared by file scope and nested module bodies. File scope
 // also skips denied templates and leaves forward aliases to the terminal
 // instance they project.
-sema_genmod_check_aliases: fn(graph: SemaRegistrationGraph, aliases: [ModuleAliasDef], templates: [SemaGenericModuleTemplate], values: SemaInlineTypes, enums: SemaGenericModuleEnums, denied: NameTable, file_scope: Bool, check: ^SemaGenericModuleCheck) {
+sema_genmod_check_aliases: fn(graph: SemaRegistrationGraph, inputs: [SemaRegistrationModuleInput], input: Int, aliases: [ModuleDef], templates: [SemaGenericModuleTemplate], values: SemaInlineTypes, enums: SemaGenericModuleEnums, denied: NameTable, file_scope: Bool, check: ^SemaGenericModuleCheck) {
     ^invalid: name_table_sized(2)
-    loop alias in sema_genmod_by_depth(aliases) {
-        if sema_genmod_chain_contains(alias, aliases, invalid) -> next
-        resolved: sema_genmod_resolve_local(alias, aliases, check) ?? {
-            ^_: name_intern(invalid, alias.name)
-            next
+    loop alias in sema_genmod_by_depth(graph.interner.names, aliases) {
+        if sema_genmod_chain_contains(graph.interner.names, alias, aliases, invalid) { skip }
+        resolved: sema_genmod_resolve_local(graph.interner.names, alias, aliases, ^check) ?? {
+            ^_: name_intern(^invalid, sema_graph_name_text(graph, alias.name))
+            skip
         }
-        if name_find(denied, resolved.target) != None {
-            ^_: name_intern(invalid, alias.name)
-            next
+        if name_find(denied, sema_graph_name_text(graph, resolved.target)) != None {
+            ^_: name_intern(^invalid, sema_graph_name_text(graph, alias.name))
+            skip
         }
-        if file_scope && sema_genmod_find_alias(aliases, alias.target) != None -> next
-        template: sema_genmod_find_template(templates, resolved.target) ?? {
-            sema_genmod_push(check, sema_error("E0850", resolved.target_span, "generic module `{resolved.target}` not found in this scope", "check the module template name and make sure it is defined in the same file", "example: `{alias.name}: MyTemplate<String>`"))
-            ^_: name_intern(invalid, alias.name)
-            next
+        if file_scope && sema_genmod_find_alias(graph.interner.names, aliases, sema_graph_name_text(graph, alias.target)) != None { skip }
+        template: sema_genmod_find_template(graph.interner.names, templates, sema_graph_name_text(graph, resolved.target)) ?? {
+            sema_genmod_push(^check, sema_error("E0850", resolved.target_span, "generic module `{sema_graph_name_text(graph, resolved.target)}` not found in this scope", "check the module template name and make sure it is defined in the same file", "example: `{sema_graph_name_text(graph, alias.name)}: MyTemplate<String>`"))
+            ^_: name_intern(^invalid, sema_graph_name_text(graph, alias.name))
+            skip
         }
-        args: sema_genmod_resolve_args(graph, resolved, template, values, enums, check) ?? {
-            ^_: name_intern(invalid, alias.name)
-            next
+        args: sema_genmod_resolve_args(graph, inputs[input].program.tables, resolved, template, values, enums, ^check) ?? {
+            ^_: name_intern(^invalid, sema_graph_name_text(graph, alias.name))
+            skip
         }
-        if !sema_genmod_instantiate(graph, resolved, template, args, enums, check) {
-            ^_: name_intern(invalid, alias.name)
+        if !sema_genmod_instantiate(graph, inputs, resolved, template, args, enums, ^check) {
+            ^_: name_intern(^invalid, sema_graph_name_text(graph, alias.name))
         }
     }
 }
 
-sema_genmod_substitute_alias: fn(alias: ModuleAliasDef, names: [String], actuals: [Type]) -> ModuleAliasDef {
+sema_genmod_substitute_alias: fn(alias: ModuleDef, names: [String], actuals: [Type]) -> ModuleDef {
     ^updated: alias
     ^args: [ModuleArg]{}
     loop arg in alias.args {
         if arg == {
             .Type(ty, span) -> {
-                args.push(ModuleArg.Type{ty: sema_inference_substitute_type(ty, names, actuals), span: span})
+                tt: interner()
+                ^td: [InternerDelta]{}
+                ty_id: types_intern_syntax(tt, ^td, ty)
+                actual_ids: [loop actual in actuals { types_intern_syntax(tt, ^td, actual) }]
+                sub_id: sema_inference_substitute_type(tt, ^td, ty_id, names, actual_ids)
+                args.push(ModuleArg.Type{ty: types_syntax(tt, td, sub_id), span: span})
             }
             .Value(expression, span) -> args.push(ModuleArg.Value{expr: expression, span: span})
         }
@@ -620,16 +713,21 @@ sema_genmod_substitute_alias: fn(alias: ModuleAliasDef, names: [String], actuals
     updated
 }
 
-sema_genmod_substitute_template: fn(definition: GenericModuleDef, names: [String], actuals: [Type]) -> GenericModuleDef {
+sema_genmod_substitute_template: fn(definition: ModuleDef, names: [String], actuals: [Type]) -> ModuleDef {
     ^updated: definition
     ^params: [GenericModuleParam]{}
     loop param in definition.params {
         if param == {
             .Type(name, name_span, bound) -> {
-                params.push(GenericModuleParam.Type{name: name, name_span: name_span, bound: bound})
+                params.push(GenericModuleParam.Type{name: name, name_span: name_span, bound: bound.copy()})
             }
             .Value(name, name_span, ty) -> {
-                params.push(GenericModuleParam.Value{name: name, name_span: name_span, ty: sema_inference_substitute_type(ty, names, actuals)})
+                tt: interner()
+                ^td: [InternerDelta]{}
+                ty_id: types_intern_syntax(tt, ^td, ty)
+                actual_ids: [loop actual in actuals { types_intern_syntax(tt, ^td, actual) }]
+                sub_id: sema_inference_substitute_type(tt, ^td, ty_id, names, actual_ids)
+                params.push(GenericModuleParam.Value{name: name, name_span: name_span, ty: types_syntax(tt, td, sub_id)})
             }
         }
     }
@@ -639,25 +737,25 @@ sema_genmod_substitute_template: fn(definition: GenericModuleDef, names: [String
 
 // The arity check, then the template body under this instance's arguments — its
 // nested modules and nested templates.
-sema_genmod_instantiate: fn(graph: SemaRegistrationGraph, alias: ModuleAliasDef, template: SemaGenericModuleTemplate, args: ^^[SemaGenericModuleArg], enums: SemaGenericModuleEnums, check: ^SemaGenericModuleCheck) -> Bool {
+sema_genmod_instantiate: fn(graph: SemaRegistrationGraph, inputs: [SemaRegistrationModuleInput], alias: ModuleDef, template: SemaGenericModuleTemplate, args: ^^[SemaGenericModuleArg], enums: SemaGenericModuleEnums, check: ^SemaGenericModuleCheck) -> Bool {
     definition: template.definition
     if alias.args.len() != definition.params.len() {
         ^names: [String]{}
         loop param in definition.params {
             if param == {
-                .Type(name, _, _) -> { names.push(name.copy()) }
-                .Value(name, _, _) -> names.push(name.copy())
+                .Type(name, _, _) -> { names.push(sema_graph_name_text(graph, name)) }
+                .Value(name, _, _) -> names.push(sema_graph_name_text(graph, name))
             }
         }
         expected: definition.params.len()
-        sema_genmod_push(check, sema_error("E0851", alias.span, "module alias `{alias.name}` passes {alias.args.len()} argument(s) but `{alias.target}` expects {expected}", "the number of type/value arguments must match the template parameter list", "example: `{alias.name}: {alias.target}<{names.join(", ")}>` with {expected} arg(s)"))
+        sema_genmod_push(^check, sema_error("E0851", alias.span, "module alias `{sema_graph_name_text(graph, alias.name)}` passes {alias.args.len()} argument(s) but `{sema_graph_name_text(graph, alias.target)}` expects {expected}", "the number of type/value arguments must match the template parameter list", "example: `{sema_graph_name_text(graph, alias.name)}: {sema_graph_name_text(graph, alias.target)}<{names.join(", ")}>` with {expected} arg(s)"))
         return false
     }
     ^type_names: [String]{}
     ^type_actuals: [Type]{}
-    ^values: template.values
+    ^values: template.values.copy()
     loop (index, arg) in args.move() {
-        if index >= template.params.len() -> break
+        if index >= template.params.len() { break }
         if template.params[index] == {
             .Type(name, _) -> {
                 if arg == .Type(ty) {
@@ -666,136 +764,141 @@ sema_genmod_instantiate: fn(graph: SemaRegistrationGraph, alias: ModuleAliasDef,
                 }
             }
             .Value(name, _) -> {
-                if arg == .Value(ty) -> sema_inline_type_put(values, name, ty)
+                if arg == .Value(ty) { sema_inline_type_put(^values, name, ty) }
             }
             .Invalid -> {}
         }
     }
-    values = sema_genmod_const_values(definition.body, values, enums)
-    loop item in definition.body {
-        if item == .CodeModule(nested_module) {
-            if nested_module.body == .Val(body) {
-                sema_genmod_check_code_module(graph, body, type_names, type_actuals, values, check)
+    if definition.body == .Val(body) {
+        return sema_genmod_instantiate_body(graph, inputs, template.input, body, type_names, type_actuals, values, enums, ^check)
+    }
+    true
+}
+
+// A template body with the instance's arguments bound: its plain modules
+// check against the bound names, and its nested templates instantiate
+// through its aliases.
+sema_genmod_instantiate_body: fn(graph: SemaRegistrationGraph, inputs: [SemaRegistrationModuleInput], input: Int, body: [Item], type_names: [String], type_actuals: [Type], bound: SemaInlineTypes, enums: SemaGenericModuleEnums, check: ^SemaGenericModuleCheck) -> Bool {
+    values: sema_genmod_const_values(graph.interner.names, inputs[input].program.tables, body, bound, enums)
+    ^nested_defs: [ModuleDef]{}
+    ^nested_aliases: [ModuleDef]{}
+    loop item in body {
+        if item == .Module(nested) {
+            if {
+                ast_module_is_code(nested) -> {
+                    if nested.body == .Val(nested_body) {
+                        sema_genmod_check_code_module(graph, inputs, input, nested_body, type_names, type_actuals, values, ^check)
+                    }
+                }
+                ast_module_is_template(nested) -> nested_defs.push(sema_genmod_substitute_template(nested, type_names, type_actuals))
+                ast_module_is_instance(nested) -> nested_aliases.push(sema_genmod_substitute_alias(nested, type_names, type_actuals))
+                else -> {}
             }
         }
     }
-    ^nested_defs: [GenericModuleDef]{}
-    loop item in definition.body {
-        if item == .GenericModule(nested) {
-            nested_defs.push(sema_genmod_substitute_template(nested, type_names, type_actuals))
-        }
-    }
-    if nested_defs.len() == 0 -> return true
+    if nested_defs.len() == 0 { return true }
     // Nested templates close over the outer instance; their aliases resolve
     // now, with the outer arguments bound. An unknown nested target is left
     // to the instance body.
-    nested_enums: sema_genmod_enums([Item]{}, nested_defs)
-    nested_templates: loop nested in nested_defs.move() -> {
-        params: sema_genmod_resolve_params(nested, nested_enums, check)
-        SemaGenericModuleTemplate{definition: nested, params: params, values: values}
-    }
-    ^nested_aliases: [ModuleAliasDef]{}
-    loop item in definition.body {
-        if item == .ModuleAlias(nested_alias) {
-            nested_aliases.push(sema_genmod_substitute_alias(nested_alias, type_names, type_actuals))
-        }
-    }
-    loop nested_alias in sema_genmod_by_depth(nested_aliases) {
-        resolved: sema_genmod_resolve_local(nested_alias, nested_aliases, check) ?? next
-        nested_template: sema_genmod_find_template(nested_templates, resolved.target) ?? next
-        nested_args: sema_genmod_resolve_args(graph, resolved, nested_template, values, nested_enums, check) ?? next
-        ^_: sema_genmod_instantiate(graph, resolved, nested_template, nested_args, nested_enums, check)
+    nested_enums: sema_genmod_enums(graph.interner.names, [Item]{}, nested_defs)
+    nested_templates: [loop nested in nested_defs.move() {
+        params: sema_genmod_resolve_params(graph.interner.names, nested, nested_enums, ^check)
+        SemaGenericModuleTemplate{definition: nested, params: params, values: values.copy(), input: input}
+    }]
+    loop nested_alias in sema_genmod_by_depth(graph.interner.names, nested_aliases) {
+        resolved: sema_genmod_resolve_local(graph.interner.names, nested_alias, nested_aliases, ^check) ?? skip
+        nested_template: sema_genmod_find_template(graph.interner.names, nested_templates, sema_graph_name_text(graph, resolved.target)) ?? skip
+        nested_args: sema_genmod_resolve_args(graph, inputs[input].program.tables, resolved, nested_template, values, nested_enums, ^check) ?? skip
+        ^_: sema_genmod_instantiate(graph, inputs, resolved, nested_template, nested_args, nested_enums, ^check)
     }
     true
 }
 
 // A plain module inside an instance resolves its own templates and aliases with
 // the instance's arguments and constants in scope, after its child modules.
-sema_genmod_check_code_module: fn(graph: SemaRegistrationGraph, body: [Item], type_names: [String], type_actuals: [Type], inherited: SemaInlineTypes, check: ^SemaGenericModuleCheck) {
+sema_genmod_check_code_module: fn(graph: SemaRegistrationGraph, inputs: [SemaRegistrationModuleInput], input: Int, body: [Item], type_names: [String], type_actuals: [Type], inherited: SemaInlineTypes, check: ^SemaGenericModuleCheck) {
+    ^nested_defs: [ModuleDef]{}
+    ^aliases: [ModuleDef]{}
     loop item in body {
-        if item == .CodeModule(child) {
-            if child.body == .Val(child_body) {
-                sema_genmod_check_code_module(graph, child_body, type_names, type_actuals, inherited, check)
+        if item == .Module(child) {
+            if {
+                ast_module_is_code(child) -> {
+                    if child.body == .Val(child_body) {
+                        sema_genmod_check_code_module(graph, inputs, input, child_body, type_names, type_actuals, inherited, ^check)
+                    }
+                }
+                ast_module_is_template(child) -> nested_defs.push(sema_genmod_substitute_template(child, type_names, type_actuals))
+                ast_module_is_instance(child) -> aliases.push(sema_genmod_substitute_alias(child, type_names, type_actuals))
+                else -> {}
             }
-        }
-    }
-    ^nested_defs: [GenericModuleDef]{}
-    ^aliases: [ModuleAliasDef]{}
-    loop item in body {
-        if item == {
-            .GenericModule(nested) -> {
-                nested_defs.push(sema_genmod_substitute_template(nested, type_names, type_actuals))
-            }
-            .ModuleAlias(alias) -> {
-                aliases.push(sema_genmod_substitute_alias(alias, type_names, type_actuals))
-            }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     if nested_defs.len() == 0 && aliases.len() == 0 {
         return
     }
-    enums: sema_genmod_enums(body, nested_defs)
-    values: sema_genmod_const_values(body, inherited, enums)
-    templates: loop nested in nested_defs.move() -> {
-        params: sema_genmod_resolve_params(nested, enums, check)
-        SemaGenericModuleTemplate{definition: nested, params: params, values: values}
-    }
-    sema_genmod_check_aliases(graph, aliases, templates, values, enums, name_table_sized(2), false, check)
+    enums: sema_genmod_enums(graph.interner.names, body, nested_defs)
+    values: sema_genmod_const_values(graph.interner.names, inputs[input].program.tables, body, inherited, enums)
+    templates: [loop nested in nested_defs.move() {
+        params: sema_genmod_resolve_params(graph.interner.names, nested, enums, ^check)
+        SemaGenericModuleTemplate{definition: nested, params: params, values: values.copy(), input: input}
+    }]
+    sema_genmod_check_aliases(graph, inputs, input, aliases, templates, values, enums, name_table_sized(2), false, ^check)
 }
 
 // Module aliases and templates form one dependency graph per file; a cycle
 // (E0855) stops every other generic-module check in that file.
-sema_genmod_report_cycles: fn(items: [Item], check: ^SemaGenericModuleCheck) -> Bool {
+sema_genmod_report_cycles: fn(ast_names: NameTable, items: [Item], check: ^SemaGenericModuleCheck) -> Bool {
     ^nodes: [SemaGenericModuleNode]{}
     loop item in items {
-        if item == {
-            .ModuleAlias(alias) -> {
-                edge: SemaGenericModuleEdge{target: alias.target, span: alias.target_span}
-                existing: sema_genmod_node_index(nodes, alias.name)
-                if existing == {
-                    .Val(index) -> { nodes[index].edges.push(edge) }
-                    .None -> {
-                        nodes.push(SemaGenericModuleNode{name: alias.name, edges: [SemaGenericModuleEdge]{edge}})
+        if item == .Module(declared) {
+            if {
+                ast_module_is_instance(declared) -> {
+                    edge: SemaGenericModuleEdge{target: ast_name_text(ast_names, declared.target), span: declared.target_span}
+                    existing: sema_genmod_node_index(nodes, ast_name_text(ast_names, declared.name))
+                    if existing == {
+                        .Val(index) -> { nodes[index].edges.push(edge) }
+                        .None -> {
+                            nodes.push(SemaGenericModuleNode{name: ast_name_text(ast_names, declared.name), edges: [SemaGenericModuleEdge]{edge}})
+                        }
                     }
                 }
-            }
-            .GenericModule(definition) -> {
-                ^edges: [SemaGenericModuleEdge]{}
-                sema_genmod_collect_alias_edges(definition.body, edges)
-                existing: sema_genmod_node_index(nodes, definition.name)
-                if existing == {
-                    .Val(index) -> { nodes[index].edges = edges }
-                    .None -> nodes.push(SemaGenericModuleNode{name: definition.name, edges: edges})
+                ast_module_is_template(declared) -> {
+                    ^edges: [SemaGenericModuleEdge]{}
+                    if declared.body == .Val(body) { sema_genmod_collect_alias_edges(ast_names, body, ^edges) }
+                    existing: sema_genmod_node_index(nodes, ast_name_text(ast_names, declared.name))
+                    if existing == {
+                        .Val(index) -> { nodes[index].edges = edges }
+                        .None -> nodes.push(SemaGenericModuleNode{name: ast_name_text(ast_names, declared.name), edges: edges})
+                    }
                 }
+                else -> {}
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
-    if nodes.len() == 0 -> return false
+    if nodes.len() == 0 { return false }
     loop node_index in 0..<nodes.len() {
-        ^edges: nodes[node_index].edges
+        ^edges: nodes[node_index].edges.copy()
         loop i in 1..<edges.len() {
-            ^edge: edges[i]
+            edge: edges[i]
             ^j: i
             loop j > 0 && edges[j - 1].target > edge.target {
-                edges[j] = edges[j - 1]
+                edges[j] = edges[j - 1].copy()
                 j -= 1
             }
-            edges[j] = edge
+            edges[j] = edge.copy()
         }
         nodes[node_index].edges = edges
     }
     ^names: [String]{}
-    loop node in nodes -> names.push(node.name)
+    loop node in nodes { names.push(node.name) }
     loop i in 1..<names.len() {
-        ^name: names[i]
+        name: names[i]
         ^j: i
         loop j > 0 && names[j - 1] > name {
-            names[j] = names[j - 1]
+            names[j] = names[j - 1].copy()
             j -= 1
         }
-        names[j] = name
+        names[j] = name.copy()
     }
     ^state_keys: name_column_table()
     ^state: name_column()
@@ -804,28 +907,28 @@ sema_genmod_report_cycles: fn(items: [Item], check: ^SemaGenericModuleCheck) -> 
     loop name in names {
         if name_column_get(state_keys, state, name) == None {
             if sema_genmod_node_index(nodes, name) == .Val(node_index) {
-                sema_genmod_visit(node_index, nodes, state_keys, state, stack, reported, check)
+                sema_genmod_visit(node_index, nodes, ^state_keys, ^state, ^stack, ^reported, ^check)
             }
         }
     }
     reported.len() > 0
 }
 
-sema_genmod_collect_alias_edges: fn(items: [Item], edges: ^[SemaGenericModuleEdge]) {
+sema_genmod_collect_alias_edges: fn(ast_names: NameTable, items: [Item], edges: ^[SemaGenericModuleEdge]) {
     loop item in items {
-        if item == {
-            .ModuleAlias(alias) -> {
-                edges.push(SemaGenericModuleEdge{target: alias.target, span: alias.target_span})
+        if item == .Module(declared) {
+            if {
+                ast_module_is_instance(declared) -> edges.push(SemaGenericModuleEdge{target: ast_name_text(ast_names, declared.target), span: declared.target_span})
+                ast_module_is_template(declared) -> { if declared.body == .Val(body) { sema_genmod_collect_alias_edges(ast_names, body, ^edges) } }
+                else -> {}
             }
-            .GenericModule(definition) -> sema_genmod_collect_alias_edges(definition.body, edges)
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
 
 sema_genmod_node_index: fn(nodes: [SemaGenericModuleNode], name: String) -> Int? {
     loop (index, node) in nodes {
-        if node.name == name -> return Val(index)
+        if node.name == name { return Val(index) }
     }
     None
 }
@@ -833,13 +936,13 @@ sema_genmod_node_index: fn(nodes: [SemaGenericModuleNode], name: String) -> Int?
 // `state` holds each visited node's mark at its id in `state_keys`: 1 while
 // its edges are walked, 2 once they are.
 sema_genmod_visit: fn(node_index: Int, nodes: [SemaGenericModuleNode], state_keys: ^NameTable, state: ^[Int], stack: ^[Int], reported: ^[String], check: ^SemaGenericModuleCheck) {
-    name_column_set(state_keys, state, nodes[node_index].name, 1)
+    name_column_set(^state_keys, ^state, nodes[node_index].name, 1)
     stack.push(node_index)
     loop edge in nodes[node_index].edges {
-        target_index: sema_genmod_node_index(nodes, edge.target) ?? next
+        target_index: sema_genmod_node_index(nodes, edge.target) ?? skip
         visited: name_column_get(state_keys, state, edge.target) ?? 0
         if visited == 0 {
-            sema_genmod_visit(target_index, nodes, state_keys, state, stack, reported, check)
+            sema_genmod_visit(target_index, nodes, ^state_keys, ^state, ^stack, ^reported, ^check)
         } else if visited == 1 {
             ^start: 0
             loop (index, stacked) in stack {
@@ -849,23 +952,23 @@ sema_genmod_visit: fn(node_index: Int, nodes: [SemaGenericModuleNode], state_key
                 }
             }
             ^chain: [String]{}
-            loop index in start..<stack.len() -> chain.push(nodes[stack[index]].name)
-            chain.push(edge.target)
+            loop index in start..<stack.len() { chain.push(nodes[stack[index]].name.copy()) }
+            chain.push(edge.target.copy())
             text: chain.join(" -> ")
             if !reported.contains(text) {
-                sema_genmod_push(check, sema_error("E0855", edge.span, "generic module instantiation forms a cycle: {text}", "module aliases must form an acyclic dependency graph so specialization reaches one stable result", "break the cycle: {text}"))
+                sema_genmod_push(^check, sema_error("E0855", edge.span, "generic module instantiation forms a cycle: {text}", "module aliases must form an acyclic dependency graph so specialization reaches one stable result", "break the cycle: {text}"))
                 reported.push(text)
             }
         }
     }
     ^_: stack.pop()
-    name_column_set(state_keys, state, nodes[node_index].name, 2)
+    name_column_set(^state_keys, ^state, nodes[node_index].name, 2)
 }
 
 // ---------------------------------------------------------------------------
 // Expansion.
 //
-// `int_cache: cache<Int>(32)` becomes an ordinary module instance
+// `int_cache: cache<Int, 32>` becomes an ordinary module instance
 // before registration: the template body with every type parameter, value
 // parameter and template constant substituted, its member types and
 // constants lifted beside it under the instance's member names. Inline-module
@@ -880,7 +983,7 @@ sema_genmod_visit: fn(node_index: Int, nodes: [SemaGenericModuleNode], state_key
 SemaGenericModuleSource: struct {
     local: String,
     key: String,
-    definition: GenericModuleDef,
+    definition: ModuleDef,
     // An imported template's defining-module declarations: each instance
     // carries them under its own member names.
     source_items: [Item],
@@ -888,19 +991,31 @@ SemaGenericModuleSource: struct {
     source_values: SemaInlineValues,
 }
 
+// A template another module wrote, as its importer takes it
+// (sema_generic_modules_imported): `program`'s items are the defining
+// module's declarations, and its tables hold every node of them and of
+// `definition`. An expansion copies it into the importer's tables before it
+// reads it (sema_genmod_source_row).
+SemaGenericModuleImport: struct {
+    local: String,
+    key: String,
+    definition: ModuleDef,
+    program: Program,
+}
+
 SemaGenericModuleBinding: struct {
     key: String,
     type_names: [String],
     type_actuals: [Type],
     value_names: [String],
-    value_actuals: [Expr],
+    value_actuals: [ExprNode],
     // Each argument's identity text, in parameter order: the type identity
     // key of a type argument, the closed literal of a value argument.
     argument_keys: [String],
 }
 
 SemaGenericModuleExpansion: struct {
-    instance: CodeModule,
+    instance: ModuleDef,
     declarations: [Item],
 }
 
@@ -915,7 +1030,7 @@ SemaGenericModuleIndex: struct {
     template_rows: [[Int]],
 }
 
-sema_generic_modules_bucket_add: fn(slots: ^[ModuleID:Int], rows: ^[[Int]], key: ModuleID, row: Int) Never! {
+sema_generic_modules_bucket_add: fn(slots: ^[ModuleID:Int], rows: ^[[Int]], key: ModuleID, row: Int) {
     if slots.get(key) == .Val(slot) {
         rows[slot].push(row)
         return
@@ -924,18 +1039,18 @@ sema_generic_modules_bucket_add: fn(slots: ^[ModuleID:Int], rows: ^[[Int]], key:
     rows.push([Int]{row})
 }
 
-sema_generic_modules_index: fn(inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge]) -> SemaGenericModuleIndex Never! {
+sema_generic_modules_index: fn(inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge]) -> SemaGenericModuleIndex {
     ^index: SemaGenericModuleIndex{edge_slots: [ModuleID:Int]{}, edge_rows: [[Int]]{}, template_slots: [ModuleID:Int]{}, template_rows: [[Int]]{}}
     loop (row, edge) in edges {
-        sema_generic_modules_bucket_add(index.edge_slots, index.edge_rows, edge.source_module_identity, row)
+        sema_generic_modules_bucket_add(^index.edge_slots, ^index.edge_rows, edge.source_module_identity, row)
     }
     loop (row, input) in inputs {
         ^has_template: false
         loop item in input.program.items {
-            if item == .GenericModule(_) -> has_template = true
+            if item == .Module(declared) && ast_module_is_template(declared) { has_template = true }
         }
         if has_template {
-            sema_generic_modules_bucket_add(index.template_slots, index.template_rows, input.module_identity, row)
+            sema_generic_modules_bucket_add(^index.template_slots, ^index.template_rows, input.module_identity, row)
         }
     }
     index
@@ -943,24 +1058,27 @@ sema_generic_modules_index: fn(inputs: [SemaRegistrationModuleInput], edges: [Se
 
 // Templates `module_identity` imports by name, from each loaded import edge;
 // `table` spells their keys. A private template binds nothing; import
-// registration reports it (E0609).
-sema_generic_modules_imported: fn(inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], index: SemaGenericModuleIndex, module_identity: ModuleID, table: ModuleTable) -> [SemaGenericModuleSource] {
-    ^sources: [SemaGenericModuleSource]{}
+// registration reports it (E0609). Each is copied out of its defining
+// module's tables into its own Program, so a prepare job reads it without
+// that module.
+sema_generic_modules_imported: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], index: SemaGenericModuleIndex, module_identity: ModuleID, table: ModuleTable) -> [SemaGenericModuleImport] {
+    ^sources: [SemaGenericModuleImport]{}
     edge_slot: index.edge_slots.get(module_identity) ?? return sources
     loop edge_row in index.edge_rows[edge_slot] {
         edge: edges[edge_row]
         if edge.declaration.kind == .Unqualified(_, _, imported, _, _) {
-            template_slot: index.template_slots.get(edge.target_module_identity) ?? next
+            template_slot: index.template_slots.get(edge.target_module_identity) ?? skip
             loop input_row in index.template_rows[template_slot] {
                 input: inputs[input_row]
                 items: input.program.items
-                enums: sema_genmod_enums(items, [GenericModuleDef]{})
-                values: sema_genmod_folded_consts(items, SemaInlineValues{}, enums)
                 loop entry in imported {
                     loop item in items {
-                        if item == .GenericModule(definition) {
+                        if item == .Module(definition) && ast_module_is_template(definition) {
                             if definition.name == entry.original && (definition.is_pub || definition.is_package_pub) {
-                                sources.push(SemaGenericModuleSource{local: sema_genmod_import_local(entry), key: "{module_text(table, input.module_identity)}:{definition.name}", definition: definition, source_items: sema_genmod_definition_items(items), source_values: values.copy()})
+                                ^template: ast_program()
+                                copied: ast_copy_module(input.program.tables, definition, ^template.tables)
+                                template.items = sema_genmod_definition_items(input.program.tables, items, ^template.tables)
+                                sources.push(SemaGenericModuleImport{local: sema_genmod_import_local(ast_names, entry), key: "{module_text(table, input.module_identity)}:{ast_name_text(ast_names, definition.name)}", definition: copied, program: template})
                             }
                         }
                     }
@@ -971,14 +1089,16 @@ sema_generic_modules_imported: fn(inputs: [SemaRegistrationModuleInput], edges: 
     sources
 }
 
-sema_genmod_definition_items: fn(items: [Item]) -> [Item] {
+// The declarations of `items` an instance carries, copied from `src` into
+// `dst`.
+sema_genmod_definition_items: fn(src: ASTTables, items: [Item], dst: ^ASTTables) -> [Item] {
     ^kept: [Item]{}
     loop item in items {
         if item == {
-            .Func(_) | .Struct(_) | .Enum(_) | .Trait(_) | .Tag(_) | .Impl(_) | .ErrorConv(_) | .Test(_) | .Const(_) -> {
-                kept.push(item.copy())
+            .Func(_) | .Struct(_) | .Enum(_) | .Trait(_) | .Tag(_) | .Impl(_) | .Test(_) | .Const(_) -> {
+                kept.push(ast_copy_item(src, src, item, ^dst))
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     kept
@@ -987,48 +1107,51 @@ sema_genmod_definition_items: fn(items: [Item]) -> [Item] {
 // Expands `program`'s module aliases in place; a program without one is left
 // untouched (not copied). `module_text` is `module_identity`'s identity text,
 // which the instances' keys and applications spell.
-sema_generic_modules_expand: fn(program: ^Program, module_identity: ModuleID, module_text: String, imported: [SemaGenericModuleSource], settings: [SemaBuildSetting]) {
+sema_generic_modules_expand: fn(ast_names: ^NameTable, program: ^Program, module_identity: ModuleID, module_text_value: String, imported: [SemaGenericModuleImport], settings: [SemaBuildSetting]) {
     if sema_genmod_has_aliases(program.items) {
-        enums: sema_genmod_enums(program.items, [GenericModuleDef]{})
-        values: sema_genmod_folded_consts(program.items, sema_genmod_setting_literals(settings, enums), enums)
-        nesting: SemaGenericModuleNesting{module_identity: module_identity, module_text: module_text, key_prefix: "{module_text}:", path: ""}
-        ^_: sema_genmod_expand_items(program.items, nesting, imported, values, enums)
+        enums: sema_genmod_enums(ast_names, program.items, [ModuleDef]{})
+        literals: sema_genmod_setting_literals(^ast_names, ^program.tables, settings, enums)
+        values: sema_genmod_folded_consts(^ast_names, ^program.tables, program.items, literals, enums)
+        nesting: SemaGenericModuleNesting{module_identity: module_identity, module_text: module_text_value.copy(), key_prefix: "{module_text_value}:", path: ""}
+        ^_: sema_genmod_expand_items(^ast_names, ^program.tables, ^program.items, nesting, imported, values, enums)
     }
     if !sema_genmod_has_expression_tests(program.items) {
         return
     }
-    enums: sema_genmod_enums(program.items, [GenericModuleDef]{})
-    sema_genmod_resolve_test_names(program.items, sema_genmod_setting_literals(settings, enums), enums)
+    enums: sema_genmod_enums(ast_names, program.items, [ModuleDef]{})
+    literals: sema_genmod_setting_literals(^ast_names, ^program.tables, settings, enums)
+    sema_genmod_resolve_test_names(^ast_names, ^program.tables, ^program.items, literals, enums)
 }
 
 // A test named by an expression (`#Test(NAME)`, `#Test(label)` in a generic
 // module) is named by the string that expression folds to at compile time,
 // behind its instance's prefix. Every later pass reads the resolved `name`:
 // the duplicate-name check, the test plan and the test report.
-priv sema_genmod_resolve_test_name_item: fn(item: ^Item, values: SemaInlineValues, enums: SemaGenericModuleEnums) {
+priv sema_genmod_resolve_test_name_item: fn(ast_names: ^NameTable, tables: ^ASTTables, item: ^Item, values: SemaInlineValues, enums: SemaGenericModuleEnums) {
     if item.in_place() == {
         .Test(definition) -> {
-            if definition.name != None -> return
+            if definition.name != name_empty() { return }
             expression: definition.name_expr ?? return
-            folded: sema_genmod_fold(expression, values, enums) ?? return
-            text: sema_genmod_text(folded) ?? return
-            definition.name = Val(if definition.name_prefix == .Val(prefix) -> sema_genmod_value_name(prefix, text) else -> text)
+            folded: sema_genmod_fold(^ast_names, ^tables, expression, values, enums) ?? return
+            text: sema_genmod_text(ast_names, tables, folded) ?? return
+            resolved_name: if definition.name_prefix != name_empty() { sema_genmod_value_name(ast_name_text(ast_names, definition.name_prefix), text) } else { text }
+            definition.name = name_intern(^ast_names, resolved_name)
         }
-        .CodeModule(definition) -> {
-            if definition.body.in_place() == .Val(body) {
+        .Module(definition) -> {
+            if ast_module_is_code(definition) && definition.body.in_place() == .Val(body) {
                 if sema_genmod_has_expression_tests(body) {
-                    sema_genmod_resolve_test_names(body, values, enums)
+                    sema_genmod_resolve_test_names(^ast_names, ^tables, ^body, values, enums)
                 }
             }
         }
-        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
 }
 
-sema_genmod_resolve_test_names: fn(items: ^[Item], inherited: SemaInlineValues, enums: SemaGenericModuleEnums) {
-    values: sema_genmod_folded_consts(items, inherited, enums)
+sema_genmod_resolve_test_names: fn(ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item], inherited: SemaInlineValues, enums: SemaGenericModuleEnums) {
+    values: sema_genmod_folded_consts(^ast_names, ^tables, items, inherited, enums)
     loop index in 0..<items.len() {
-        sema_genmod_resolve_test_name_item(items[index], values, enums)
+        sema_genmod_resolve_test_name_item(^ast_names, ^tables, ^items[index], values, enums)
     }
 }
 
@@ -1036,22 +1159,22 @@ sema_genmod_has_expression_tests: fn(items: [Item]) -> Bool {
     loop item in items {
         if item == {
             .Test(definition) -> {
-                if definition.name == None && definition.name_expr != None -> return true
+                if definition.name == name_empty() && definition.name_expr != None { return true }
             }
-            .CodeModule(definition) -> {
-                if definition.body == .Val(body) {
-                    if sema_genmod_has_expression_tests(body) -> return true
+            .Module(definition) -> {
+                if ast_module_is_code(definition) && definition.body == .Val(body) {
+                    if sema_genmod_has_expression_tests(body) { return true }
                 }
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     false
 }
 
-sema_genmod_has_aliases: fn(items: [Item]) -> Bool Never! {
+sema_genmod_has_aliases: fn(items: [Item]) -> Bool {
     loop item in items {
-        if item == .ModuleAlias(_) -> return true
+        if item == .Module(declared) && ast_module_is_instance(declared) { return true }
     }
     false
 }
@@ -1081,28 +1204,31 @@ SemaGenericModuleExpanded: struct {
 SemaGenericModuleInstances: struct {
     aliases: NameTable{name_column_table()},
     rows: [Int]{name_column()},
-    modules: [CodeModule]{[CodeModule]{}},
+    modules: [ModuleDef]{[ModuleDef]{}},
     nominals: [[String]]{[[String]]{}},
 }
 
 // Expands every valid module alias of `items` in place, returning None when
 // they hold no alias (or their aliases form a cycle). `values` are the closed
-// constants visible to the aliases' arguments.
-sema_genmod_expand_items: fn(items: ^[Item], nesting: SemaGenericModuleNesting, imported: [SemaGenericModuleSource], values: SemaInlineValues, enums: SemaGenericModuleEnums) -> SemaGenericModuleExpanded? {
-    ^aliases: [ModuleAliasDef]{}
+// constants visible to the aliases' arguments; an `imported` template is
+// copied into `tables` once, when an alias first names it.
+sema_genmod_expand_items: fn(ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item], nesting: SemaGenericModuleNesting, imported: [SemaGenericModuleImport], values: SemaInlineValues, enums: SemaGenericModuleEnums) -> SemaGenericModuleExpanded? {
+    ^aliases: [ModuleDef]{}
     loop item in items {
-        if item == .ModuleAlias(alias) -> aliases.push(alias.copy())
+        if item == .Module(alias) && ast_module_is_instance(alias) { aliases.push(alias.copy()) }
     }
-    if aliases.len() == 0 -> return None
+    if aliases.len() == 0 { return None }
     ^silent: SemaGenericModuleCheck{module_identity: nesting.module_identity, diagnostics: [Diagnostic]{}, seen: SemaKeyRows{}}
-    if sema_genmod_report_cycles(items, silent) -> return None
+    if sema_genmod_report_cycles(ast_names, items, ^silent) { return None }
     ^sources: [SemaGenericModuleSource]{}
     loop item in items {
-        if item == .GenericModule(definition) {
-            sources.push(SemaGenericModuleSource{local: definition.name, key: "{nesting.key_prefix}{definition.name}", definition: definition, source_items: [Item]{}, source_values: values})
+        if item == .Module(definition) && ast_module_is_template(definition) {
+            sources.push(SemaGenericModuleSource{local: ast_name_text(ast_names, definition.name), key: "{nesting.key_prefix}{ast_name_text(ast_names, definition.name)}", definition: definition.copy(), source_items: [Item]{}, source_values: values.copy()})
         }
     }
-    loop source in imported -> sources.push(source.copy())
+    locals: sources.len()
+    // Each copied import's row in `sources`, by its row in `imported`.
+    ^imported_rows: [Int:Int]{}
     ^invalid: name_table_sized(2)
     ^instance_keys: SemaInlineAliases{}
     ^projections: SemaInlineAliases{}
@@ -1110,44 +1236,45 @@ sema_genmod_expand_items: fn(items: ^[Item], nesting: SemaGenericModuleNesting, 
     ^instances: SemaGenericModuleInstances{}
     ^expanded_names: [String]{}
     ^declarations: [Item]{}
-    loop alias in sema_genmod_by_depth(aliases) {
-        if sema_genmod_chain_contains(alias, aliases, invalid) -> next
-        resolved: sema_genmod_resolve_local(alias, aliases, silent) ?? {
-            ^_: name_intern(invalid, alias.name)
-            next
+    loop alias in sema_genmod_by_depth(ast_names, aliases) {
+        if sema_genmod_chain_contains(ast_names, alias, aliases, invalid) { skip }
+        resolved: sema_genmod_resolve_local(ast_names, alias, aliases, ^silent) ?? {
+            ^_: name_intern(^invalid, ast_name_text(ast_names, alias.name))
+            skip
         }
         // A forward alias projects the instance its chain ends at.
-        if sema_genmod_find_alias(aliases, alias.target) != None {
-            sema_inline_alias_put(projections, alias.name, alias.target)
-            projected_names.push(alias.name)
-            next
+        if sema_genmod_find_alias(ast_names, aliases, ast_name_text(ast_names, alias.target)) != None {
+            sema_inline_alias_put(^projections, ast_name_text(ast_names, alias.name), ast_name_text(ast_names, alias.target))
+            projected_names.push(ast_name_text(ast_names, alias.name))
+            skip
         }
-        source: sema_genmod_find_source(sources, resolved.target) ?? {
-            ^_: name_intern(invalid, alias.name)
-            next
+        source_row: sema_genmod_source_row(^ast_names, ^tables, ^sources, locals, ^imported_rows, imported, ast_name_text(ast_names, resolved.target)) ?? {
+            ^_: name_intern(^invalid, ast_name_text(ast_names, alias.name))
+            skip
         }
-        binding: sema_genmod_bind(resolved, source, values, enums) ?? {
-            ^_: name_intern(invalid, alias.name)
-            next
+        source: sources[source_row]
+        binding: sema_genmod_bind(^ast_names, ^tables, resolved, source, values, enums) ?? {
+            ^_: name_intern(^invalid, ast_name_text(ast_names, alias.name))
+            skip
         }
         // An equal application reuses the first instance.
         if sema_inline_alias_of(instance_keys, binding.key) == .Val(canonical) {
-            sema_inline_alias_put(projections, alias.name, canonical)
-            projected_names.push(alias.name)
-            next
+            sema_inline_alias_put(^projections, ast_name_text(ast_names, alias.name), canonical)
+            projected_names.push(ast_name_text(ast_names, alias.name))
+            skip
         }
-        expansion: sema_genmod_expand_alias(resolved, source, binding, enums, nesting)
-        sema_inline_alias_put(instance_keys, binding.key, alias.name)
-        name_column_set(instances.aliases, instances.rows, alias.name, instances.modules.len())
+        expansion: sema_genmod_expand_alias(^ast_names, ^tables, resolved, source, binding, enums, nesting)
+        sema_inline_alias_put(^instance_keys, binding.key, ast_name_text(ast_names, alias.name))
+        name_column_set(^instances.aliases, ^instances.rows, ast_name_text(ast_names, alias.name), instances.modules.len())
         instances.modules.push(expansion.instance)
-        expanded_names.push(alias.name)
+        expanded_names.push(ast_name_text(ast_names, alias.name))
         ^names: [String]{}
         loop declaration in expansion.declarations {
             if declaration == {
-                .Struct(definition) -> { names.push(definition.name) }
-                .Enum(definition) -> { names.push(definition.name) }
-                .Trait(definition) -> names.push(definition.name)
-                .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .Struct(definition) -> { names.push(ast_name_text(ast_names, definition.name)) }
+                .Enum(definition) -> { names.push(ast_name_text(ast_names, definition.name)) }
+                .Trait(definition) -> names.push(ast_name_text(ast_names, definition.name))
+                .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
             }
             declarations.push(declaration)
         }
@@ -1155,94 +1282,111 @@ sema_genmod_expand_items: fn(items: ^[Item], nesting: SemaGenericModuleNesting, 
     }
     // Collapse projection chains onto their canonical instance.
     loop name in projected_names {
-        ^canonical: sema_inline_alias_of(projections, name) ?? next
+        ^canonical: sema_inline_alias_of(projections, name) ?? skip
         ^steps: 0
         loop steps <= aliases.len() {
             following: sema_inline_alias_of(projections, canonical) ?? break
             canonical = following
             steps += 1
         }
-        sema_inline_alias_put(projections, name, canonical)
+        sema_inline_alias_put(^projections, name, canonical)
     }
     ^canonical_names: SemaInlineAliases{}
     loop name in projected_names {
-        target: sema_inline_alias_of(projections, name) ?? next
+        target: sema_inline_alias_of(projections, name) ?? skip
         if name_column_get(instances.aliases, instances.rows, target) != None {
-            sema_inline_alias_put(canonical_names, name, target)
+            sema_inline_alias_put(^canonical_names, name, target)
         }
     }
     // `three_ints.Buffer`, `m8.Native` and a projected `alias.Type` name the
     // instance's generated nominal.
     ^projection: sema_inline_rewrite_empty()
-    loop name in expanded_names -> sema_genmod_project_types(projection, name, name, instances)
+    loop name in expanded_names { sema_genmod_project_types(^projection, name, name, instances) }
     loop name in projected_names {
-        canonical: sema_inline_alias_of(projections, name) ?? next
-        sema_genmod_project_types(projection, name, canonical, instances)
+        canonical: sema_inline_alias_of(projections, name) ?? skip
+        sema_genmod_project_types(^projection, name, canonical, instances)
     }
-    ^module_map: [Int:CodeModule]{}
+    ^module_map: [Int:ModuleDef]{}
     loop (row, expanded_module) in instances.modules.move() {
         ^with_apps: expanded_module
-        sema_genmod_with_applications(with_apps, aliases, canonical_names, nesting)
+        sema_genmod_with_applications(ast_names, ^with_apps, aliases, canonical_names, nesting)
         module_map[row] = with_apps
     }
     loop index in 0..<items.len() {
-        if items[index] == .ModuleAlias(alias) {
-            if name_column_get(instances.aliases, instances.rows, alias.name) == .Val(row) {
+        if items[index] == .Module(alias) && ast_module_is_instance(alias) {
+            if name_column_get(instances.aliases, instances.rows, ast_name_text(ast_names, alias.name)) == .Val(row) {
                 if module_map.remove(row) == .Val(expanded_module) {
-                    items[index] = Item.CodeModule{value: expanded_module}
-                    next
+                    items[index] = Item.Module{value: expanded_module}
+                    skip
                 }
             }
         }
-        if sema_genmod_project_item(items[index], projections, projected_names, projection) == .Val(projected) {
+        if sema_genmod_project_item(^ast_names, ^tables, items[index], projections, projected_names, projection) == .Val(projected) {
             items[index] = projected
         }
     }
-    items.extend(declarations.move())
+    items.extend(^^declarations)
     Val(SemaGenericModuleExpanded{instances: instances.aliases, canonical: canonical_names})
 }
 
 // The application name of alias `name` in the module body at `path`: the
 // alias itself at file level, else its flattened `outer_inner` name.
 sema_genmod_application_name: fn(path: String, name: String) -> String {
-    if path == "" -> return name.copy()
+    if path == "" { return name.copy() }
     sema_genmod_value_name(path, name)
 }
 
 // Records `instance`'s applications in place: its own alias first, then every
 // alias projected onto it, in source order. All of them are the one instance.
-sema_genmod_with_applications: fn(instance: ^CodeModule, aliases: [ModuleAliasDef], canonical: SemaInlineAliases, nesting: SemaGenericModuleNesting) {
+sema_genmod_with_applications: fn(ast_names: NameTable, instance: ^ModuleDef, aliases: [ModuleDef], canonical: SemaInlineAliases, nesting: SemaGenericModuleNesting) {
     if instance.instance_identity.in_place() == .Val(identity) {
         semantic: "instance:{identity.fingerprint}"
-        ^applications: [ModuleInstanceApplication]{ModuleInstanceApplication{name: sema_genmod_application_name(nesting.path, instance.name), source_module: nesting.module_text, semantic_identity: semantic, span: instance.name_span}}
+        ^applications: [ModuleInstanceApplication]{ModuleInstanceApplication{name: sema_genmod_application_name(nesting.path, ast_name_text(ast_names, instance.name)), source_module: nesting.module_text.copy(), semantic_identity: semantic.copy(), span: instance.name_span}}
         loop alias in aliases {
-            if alias.name == instance.name || sema_inline_alias_of(canonical, alias.name) != Val(instance.name) {
-                next
+            if alias.name == instance.name || sema_inline_alias_of(canonical, ast_name_text(ast_names, alias.name)) != Val(ast_name_text(ast_names, instance.name)) {
+                skip
             }
-            applications.push(ModuleInstanceApplication{name: sema_genmod_application_name(nesting.path, alias.name), source_module: nesting.module_text, semantic_identity: semantic.copy(), span: alias.name_span})
+            applications.push(ModuleInstanceApplication{name: sema_genmod_application_name(nesting.path, ast_name_text(ast_names, alias.name)), source_module: nesting.module_text.copy(), semantic_identity: semantic.copy(), span: alias.name_span})
         }
         identity.applications = applications
     }
 }
 
-// The last template bound to a name wins: an import inserts over a same-named
-// local template.
-sema_genmod_find_source: fn(sources: [SemaGenericModuleSource], name: String) -> SemaGenericModuleSource? {
-    ^found: SemaGenericModuleSource?{None}
-    loop source in sources {
-        if source.local == name -> found = Val(source)
+// The row in `sources` of the template named `name`, whose first `locals`
+// rows are the local templates. The last template bound to a name wins, and
+// an import inserts over a same-named local template. An import is copied
+// into `tables` the first time it is named, its constants folded there;
+// `imported_rows` holds each copy's row by its row in `imported`.
+sema_genmod_source_row: fn(ast_names: ^NameTable, tables: ^ASTTables, sources: ^[SemaGenericModuleSource], locals: Int, imported_rows: ^[Int:Int], imported: [SemaGenericModuleImport], name: String) -> Int? {
+    ^found: Int?{None}
+    loop (index, entry) in imported {
+        if entry.local == name { found = Val(index) }
     }
-    found
+    if found == .Val(index) {
+        if imported_rows.get(index) == .Val(row) { return Val(row) }
+        entry: imported[index]
+        definition: ast_copy_module(entry.program.tables, entry.definition, ^tables)
+        source_items: [loop item in entry.program.items { ast_copy_item(entry.program.tables, entry.program.tables, item, ^tables) }]
+        source_values: sema_genmod_folded_consts(^ast_names, ^tables, source_items, SemaInlineValues{}, sema_genmod_enums(ast_names, source_items, [ModuleDef]{}))
+        imported_rows[index] = sources.len()
+        sources.push(SemaGenericModuleSource{local: entry.local.copy(), key: entry.key.copy(), definition: definition, source_items: source_items, source_values: source_values})
+        return Val(sources.len() - 1)
+    }
+    ^local: Int?{None}
+    loop row in 0..<locals {
+        if sources[row].local == name { local = Val(row) }
+    }
+    local
 }
 
 sema_genmod_project_types: fn(rewrite: ^SemaInlineRewrite, alias: String, canonical: String, instances: SemaGenericModuleInstances) {
     prefix: sema_inline_type_prefix(canonical)
     row: name_column_get(instances.aliases, instances.rows, canonical) ?? return
     loop generated in instances.nominals[row] {
-        if !generated.starts_with(prefix) -> next
-        suffix: String.from_bytes(generated.bytes()[prefix.bytes().len()..<generated.bytes().len()]) ?? next
-        sema_inline_type_put(rewrite.types, "{alias}.{suffix}", Type.Named{name: generated})
-        sema_inline_type_put(rewrite.types, sema_inline_type_name(alias, suffix), Type.Named{name: generated})
+        if !generated.starts_with(prefix) { skip }
+        suffix: String.from_bytes(generated.bytes()[prefix.bytes().len()..<generated.bytes().len()]) !! skip
+        sema_inline_type_put(^rewrite.types, "{alias}.{suffix}", Type.Named{name: generated.copy()})
+        sema_inline_type_put(^rewrite.types, sema_inline_type_name(alias, suffix), Type.Named{name: generated.copy()})
     }
 }
 
@@ -1251,83 +1395,79 @@ sema_genmod_project_types: fn(rewrite: ^SemaInlineRewrite, alias: String, canoni
 // `impl Provider.m8.Native` head, a method or test body. A projected alias
 // first reads as its canonical instance, then projected member types resolve.
 // None: `item` names nothing.
-sema_genmod_project_item: fn(item: Item, projections: SemaInlineAliases, projected_names: [String], projection: SemaInlineRewrite) -> Item? {
+sema_genmod_project_item: fn(ast_names: ^NameTable, tables: ^ASTTables, item: Item, projections: SemaInlineAliases, projected_names: [String], projection: SemaInlineRewrite) -> Item? {
     if item == {
-        .Func(_) | .Struct(_) | .Enum(_) | .Trait(_) | .Impl(_) | .ErrorConv(_) | .Test(_) -> {}
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> return None
+        .Func(_) | .Struct(_) | .Enum(_) | .Trait(_) | .Impl(_) | .Test(_) -> {}
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> return None
     }
     ^updated: item
     loop name in projected_names {
-        canonical: sema_inline_alias_of(projections, name) ?? next
+        canonical: sema_inline_alias_of(projections, name) ?? skip
         ^calls: sema_inline_rewrite_empty()
-        sema_inline_alias_put(calls.aliases, name, canonical)
-        if sema_genmod_rewrite_item(calls, updated) == .Val(rewritten) -> updated = rewritten
+        sema_inline_alias_put(^calls.aliases, name, canonical)
+        if sema_genmod_rewrite_item(^ast_names, ^tables, ^calls, updated) == .Val(rewritten) { updated = rewritten }
     }
     ^types: projection
-    sema_genmod_rewrite_item(types, updated)
+    sema_genmod_rewrite_item(^ast_names, ^tables, ^types, updated)
 }
 
-sema_genmod_rewrite_item: fn(rewrite: ^SemaInlineRewrite, item: Item) -> Item? {
+sema_genmod_rewrite_item: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, item: Item) -> Item? {
     if item == {
-        .Func(function) -> Val(Item.Func{value: sema_inline_rewrite_func(rewrite, function)})
-        .Struct(definition) -> Val(Item.Struct{value: sema_inline_rewrite_struct(rewrite, definition, "")})
-        .Enum(definition) -> Val(Item.Enum{value: sema_inline_rewrite_enum(rewrite, definition, "")})
-        .Trait(definition) -> Val(Item.Trait{value: sema_inline_rewrite_trait(rewrite, definition)})
-        .Impl(definition) -> Val(Item.Impl{value: sema_inline_rewrite_impl(rewrite, definition)})
-        .ErrorConv(definition) -> Val(Item.ErrorConv{value: sema_inline_rewrite_error_conv(rewrite, definition)})
+        .Func(function) -> Val(Item.Func{value: sema_inline_rewrite_func(^ast_names, ^tables, ^rewrite, function)})
+        .Struct(definition) -> Val(Item.Struct{value: sema_inline_rewrite_struct(^ast_names, ^tables, ^rewrite, definition, "")})
+        .Enum(definition) -> Val(Item.Enum{value: sema_inline_rewrite_enum(^ast_names, ^tables, ^rewrite, definition, "")})
+        .Trait(definition) -> Val(Item.Trait{value: sema_inline_rewrite_trait(^ast_names, ^tables, ^rewrite, definition)})
+        .Impl(definition) -> Val(Item.Impl{value: sema_inline_rewrite_impl(^ast_names, ^tables, ^rewrite, definition)})
         .Test(definition) -> {
-            ^updated: definition
+            ^updated: definition.copy()
             saved: rewrite.locals.len()
-            sema_inline_rewrite_params(rewrite, updated.params)
-            updated.body = sema_inline_rewrite_stmts(rewrite, definition.body)
-            sema_inline_restore_locals(rewrite, saved)
+            sema_inline_rewrite_params(^ast_names, ^tables, ^rewrite, ^updated.params)
+            updated.body = sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, definition.body)
+            sema_inline_restore_locals(^rewrite, saved)
             Val(Item.Test{value: updated})
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
     }
 }
 
 // The arguments the checks accept: type arguments as written, value arguments
 // folded to their closed literal of the exact parameter type. The key is the
 // applicative instance identity.
-sema_genmod_bind: fn(alias: ModuleAliasDef, source: SemaGenericModuleSource, values: SemaInlineValues, enums: SemaGenericModuleEnums) -> SemaGenericModuleBinding? {
+sema_genmod_bind: fn(ast_names: ^NameTable, tables: ^ASTTables, alias: ModuleDef, source: SemaGenericModuleSource, values: SemaInlineValues, enums: SemaGenericModuleEnums) -> SemaGenericModuleBinding? {
     definition: source.definition
-    if alias.args.len() != definition.params.len() -> return None
-    ^binding: SemaGenericModuleBinding{key: source.key, type_names: [String]{}, type_actuals: [Type]{}, value_names: [String]{}, value_actuals: [Expr]{}, argument_keys: [String]{}}
+    if alias.args.len() != definition.params.len() { return None }
+    ^binding: SemaGenericModuleBinding{key: source.key.copy(), type_names: [String]{}, type_actuals: [Type]{}, value_names: [String]{}, value_actuals: [ExprNode]{}, argument_keys: [String]{}}
     loop (index, param) in definition.params {
         arg: alias.args[index]
         if param == {
             .Type(name, _, _) -> {
                 ^ty: Type.Int
                 if arg == {
-                    .Type(value, _) -> { ty = value }
+                    .Type(value, _) -> { ty = value.copy() }
                     .Value(expression, _) -> {
-                        if expression == .Ident(type_ident, _, _) {
-                            ty = Type.Named{name: type_ident}
+                        if ast_expr_kind(tables, expression) == .Ident {
+                            ident_view: ast_expr_ident(tables, expression)
+                            type_ident: ident_view.name
+                            ty = Type.Named{name: ast_name_text(ast_names, type_ident)}
                         } else { return None }
                     }
                 }
-                binding.type_names.push(name.copy())
+                binding.type_names.push(ast_name_text(ast_names, name))
                 binding.argument_keys.push(type_identity_key(ty))
                 binding.type_actuals.push(ty)
                 binding.key = "{binding.key}|{binding.argument_keys[index]}"
             }
             .Value(name, _, ty) -> {
-                ^expression: Expr?{None}
-                if arg == {
-                    .Value(value, _) -> { expression = Val(value) }
-                    .Type(value, type_span) -> {
-                        if value == .Named(type_ident) {
-                            expression = Val(Expr.Ident{name: type_ident, span: type_span, id: AST_NODE_GENERATED})
-                        }
-                    }
+                // A bare name in a value slot folds to the constant it names,
+                // as an `.Ident` value does (sema_genmod_fold).
+                folded: if arg == {
+                    .Value(value, _) -> sema_genmod_fold(^ast_names, ^tables, value, values, enums) ?? return None
+                    .Type(value, _) -> if value == .Named(type_ident) { sema_inline_value_of(values, type_ident) ?? return None } else { return None }
                 }
-                written: expression ?? return None
-                folded: sema_genmod_fold(written, values, enums) ?? return None
-                actual_key: sema_genmod_literal_key(folded) ?? return None
-                if sema_genmod_tier0_key(ty) != Val(actual_key) -> return None
-                binding.value_names.push(name.copy())
-                binding.argument_keys.push(sema_genmod_literal_text(folded))
+                actual_key: sema_genmod_literal_key(ast_names, tables, folded) ?? return None
+                if sema_genmod_tier0_key(ty) != Val(actual_key) { return None }
+                binding.value_names.push(ast_name_text(ast_names, name))
+                binding.argument_keys.push(sema_genmod_literal_text(ast_names, tables, folded))
                 binding.value_actuals.push(folded)
                 binding.key = "{binding.key}|{binding.argument_keys[index]}"
             }
@@ -1336,94 +1476,98 @@ sema_genmod_bind: fn(alias: ModuleAliasDef, source: SemaGenericModuleSource, val
     Val(binding)
 }
 
-sema_genmod_nominal_name: fn(item: Item) -> String {
+sema_genmod_nominal_name: fn(ast_names: NameTable, item: Item) -> String {
     if item == {
-        .Struct(definition) -> definition.name
-        .Enum(definition) -> definition.name
-        .Trait(definition) -> definition.name
-        .Tag(definition) -> definition.name
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> ""
+        .Struct(definition) -> ast_name_text(ast_names, definition.name)
+        .Enum(definition) -> ast_name_text(ast_names, definition.name)
+        .Trait(definition) -> ast_name_text(ast_names, definition.name)
+        .Tag(definition) -> ast_name_text(ast_names, definition.name)
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> ""
     }
 }
 
 sema_genmod_value_name: fn(alias: String, name: String) -> String {
     bytes: alias.bytes()
     ^end: bytes.len()
-    loop end > 0 && (Int{bytes[end - 1]}) == 95 -> end -= 1
-    trimmed: String.from_bytes(bytes[0..<end]) ?? alias
+    loop end > 0 && (Int{bytes[end - 1]}) == 95 { end -= 1 }
+    trimmed: String.from_bytes(bytes[0..<end]) !! alias.copy()
     "{trimmed}_{sema_inline_trim_leading_underscores(name)}"
 }
 
 // Whether a type argument's spelling names a module: a lowercase name, which
 // no type has.
-sema_genmod_names_module: fn(name: String) -> Bool Never! {
-    if name == "" || name.contains(".") || name.contains(".") -> return false
+sema_genmod_names_module: fn(name: String) -> Bool {
+    if name == "" || name.contains(".") || name.contains(".") { return false }
     first: name.bytes()[0]
     first >= U8{97} && first <= U8{122}
 }
 
-sema_genmod_expand_alias: fn(alias: ModuleAliasDef, source: SemaGenericModuleSource, binding: SemaGenericModuleBinding, enums: SemaGenericModuleEnums, nesting: SemaGenericModuleNesting) -> SemaGenericModuleExpansion {
+sema_genmod_expand_alias: fn(ast_names: ^NameTable, tables: ^ASTTables, alias: ModuleDef, source: SemaGenericModuleSource, binding: SemaGenericModuleBinding, enums: SemaGenericModuleEnums, nesting: SemaGenericModuleNesting) -> SemaGenericModuleExpansion {
     template: source.definition
+    template_body: template.body.copy() ?? [Item]{}
     ^rewrite: sema_inline_rewrite_empty()
     loop item in source.source_items {
-        name: sema_genmod_nominal_name(item)
+        name: sema_genmod_nominal_name(ast_names, item)
         if name != "" {
-            sema_inline_type_put(rewrite.types, name, Type.Named{name: sema_inline_type_name(alias.name, name)})
+            sema_inline_type_put(^rewrite.types, name, Type.Named{name: sema_inline_type_name(ast_name_text(ast_names, alias.name), name)})
         }
     }
-    loop item in template.body {
-        name: sema_genmod_nominal_name(item)
+    loop item in template_body {
+        name: sema_genmod_nominal_name(ast_names, item)
         if name != "" {
-            sema_inline_type_put(rewrite.types, name, Type.Named{name: sema_inline_type_name(alias.name, name)})
+            sema_inline_type_put(^rewrite.types, name, Type.Named{name: sema_inline_type_name(ast_name_text(ast_names, alias.name), name)})
         }
     }
     loop (index, name) in binding.type_names {
-        sema_inline_type_put(rewrite.types, name, binding.type_actuals[index])
+        sema_inline_type_put(^rewrite.types, name, binding.type_actuals[index].copy())
     }
-    loop item in template.body {
+    loop item in template_body {
         if item == {
-            .CodeModule(nested) -> {
-                sema_inline_type_put(rewrite.types, nested.name, Type.Named{name: sema_genmod_value_name(alias.name, nested.name)})
+            .Module(nested) -> {
+                if ast_module_is_code(nested) || ast_module_is_instance(nested) {
+                    sema_inline_type_put(^rewrite.types, ast_name_text(ast_names, nested.name), Type.Named{name: sema_genmod_value_name(ast_name_text(ast_names, alias.name), ast_name_text(ast_names, nested.name))})
+                }
             }
-            .ModuleAlias(nested) -> {
-                sema_inline_type_put(rewrite.types, nested.name, Type.Named{name: sema_genmod_value_name(alias.name, nested.name)})
-            }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
-    rewrite.values = source.source_values
+    rewrite.values = source.source_values.copy()
     loop (index, name) in binding.value_names {
-        sema_inline_value_put(rewrite.values, name, binding.value_actuals[index])
+        sema_inline_value_put(tables, ^rewrite.values, name, binding.value_actuals[index])
     }
     // A module argument (`billing<pricing>`) read as a value is that module,
     // so it passes as its Module record (ModuleMeta.jet).
     loop (index, name) in binding.type_names {
         if binding.type_actuals[index] == .Named(actual) {
             if sema_genmod_names_module(actual) {
-                sema_inline_value_put(rewrite.values, name, Expr.Ident{name: actual, span: Span{start: 0, end: 0}, id: AST_NODE_GENERATED})
+                // copy: `ast_add_expr_ident` stores its own `actual`; the caller keeps it.
+                interned_name_1515_0: name_intern(^ast_names, actual)
+                val_id_1533: ast_add_expr_ident(^tables, interned_name_1515_0, Span{start: 0, end: 0}, AST_NODE_GENERATED)
+                sema_inline_value_put(tables, ^rewrite.values, name, val_id_1533)
             }
         }
     }
     ^declarations: [Item]{}
     loop item in source.source_items {
-        sema_genmod_push_declaration(rewrite, item, alias.name, declarations)
+        sema_genmod_push_declaration(^ast_names, ^tables, ^rewrite, item, ast_name_text(ast_names, alias.name), ^declarations)
     }
     // Template constants specialize in declaration order; each folded value
     // is visible to later constants and to every member.
-    loop item in template.body {
+    loop item in template_body {
         if item == .Const(definition) {
-            value: sema_inline_rewrite_expr(rewrite, definition.value)
+            value: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, definition.value)
             ^mapped: definition.copy()
-            mapped.name = sema_genmod_value_name(alias.name, definition.name)
+            interned_name_1529_0: name_intern(^ast_names, sema_genmod_value_name(ast_name_text(ast_names, alias.name), ast_name_text(ast_names, definition.name)))
+            mapped.name = interned_name_1529_0
             mapped.ty = sema_inline_rewrite_optional_type(rewrite, definition.ty)
-            sema_inline_rewrite_markers(rewrite, mapped.markers)
-            mapped.meta = sema_inline_rewrite_meta(rewrite, definition.meta)
+            sema_inline_rewrite_markers(^ast_names, ^tables, ^rewrite, ^mapped.markers)
+            mapped.meta = sema_inline_rewrite_meta(^ast_names, ^tables, ^rewrite, definition.meta)
             mapped.ct = None
-            folded: sema_genmod_fold(value, rewrite.values, enums)
+            folded: sema_genmod_fold(^ast_names, ^tables, value, rewrite.values, enums)
             if folded == .Val(_) {
                 literal: folded ?? value
-                if mapped.ty == None -> mapped.ty = sema_genmod_literal_type(literal)
-                sema_inline_value_put(rewrite.values, definition.name, literal.copy())
+                if mapped.ty == None { mapped.ty = sema_genmod_literal_type(ast_names, tables, literal) }
+                sema_inline_value_put(tables, ^rewrite.values, ast_name_text(ast_names, definition.name), literal)
                 mapped.value = literal
             } else {
                 mapped.value = value
@@ -1433,84 +1577,92 @@ sema_genmod_expand_alias: fn(alias: ModuleAliasDef, source: SemaGenericModuleSou
     }
     // The templates and aliases of the template body expand per instance,
     // under its arguments, as file-level instances named like nested modules:
-    // `closed: inner<T>(count)` in `instance: outer<String>(3)` is
-    // `instance_closed`, an `inner<String>(3)`. A forward or equal alias
+    // `closed: inner<T, count>` in `instance: outer<String, 3>` is
+    // `instance_closed`, an `inner<String, 3>`. A forward or equal alias
     // among them reads as the instance it shares.
     ^inner: [Item]{}
-    loop item in template.body {
-        if item == .GenericModule(nested) {
-            inner.push(Item.GenericModule{value: sema_genmod_rewrite_template(rewrite, nested)})
-        } else if item == .ModuleAlias(nested) {
-            ^renamed: sema_genmod_rewrite_alias(rewrite, nested)
-            renamed.name = sema_genmod_value_name(alias.name, nested.name)
-            if sema_genmod_body_declares_alias(template.body, nested.target) {
-                renamed.target = sema_genmod_value_name(alias.name, nested.target)
+    loop item in template_body {
+        if item == .Module(nested) && ast_module_is_template(nested) {
+            inner.push(Item.Module{value: sema_genmod_rewrite_template(^ast_names, ^tables, rewrite, nested)})
+        } else if item == .Module(nested) && ast_module_is_instance(nested) {
+            ^renamed: sema_genmod_rewrite_alias(^ast_names, ^tables, ^rewrite, nested)
+            interned_name_1557_0: name_intern(^ast_names, sema_genmod_value_name(ast_name_text(ast_names, alias.name), ast_name_text(ast_names, nested.name)))
+            renamed.name = interned_name_1557_0
+            if sema_genmod_body_declares_alias(ast_names, template_body, ast_name_text(ast_names, nested.target)) {
+                interned_name_1559_0: name_intern(^ast_names, sema_genmod_value_name(ast_name_text(ast_names, alias.name), ast_name_text(ast_names, nested.target)))
+                renamed.target = interned_name_1559_0
             }
-            inner.push(Item.ModuleAlias{value: renamed})
+            inner.push(Item.Module{value: renamed})
         }
     }
-    inner_nesting: SemaGenericModuleNesting{module_identity: nesting.module_identity, module_text: nesting.module_text, key_prefix: "{binding.key}#", path: nesting.path}
-    if sema_genmod_expand_items(inner, inner_nesting, [SemaGenericModuleSource]{}, rewrite.values, enums) == .Val(nested_expanded) {
-        loop item in template.body {
-            if item == .ModuleAlias(nested) {
-                key: sema_genmod_value_name(alias.name, nested.name)
+    inner_nesting: SemaGenericModuleNesting{module_identity: nesting.module_identity, module_text: nesting.module_text.copy(), key_prefix: "{binding.key}#", path: nesting.path.copy()}
+    if sema_genmod_expand_items(^ast_names, ^tables, ^inner, inner_nesting, [SemaGenericModuleImport]{}, rewrite.values, enums) == .Val(nested_expanded) {
+        loop item in template_body {
+            if item == .Module(nested) && ast_module_is_instance(nested) {
+                key: sema_genmod_value_name(ast_name_text(ast_names, alias.name), ast_name_text(ast_names, nested.name))
                 if name_find(nested_expanded.instances, key) != None {
-                    sema_inline_type_put(rewrite.types, nested.name, Type.Named{name: key})
+                    sema_inline_type_put(^rewrite.types, ast_name_text(ast_names, nested.name), Type.Named{name: key})
                 } else if sema_inline_alias_of(nested_expanded.canonical, key) == .Val(target) {
-                    sema_inline_type_put(rewrite.types, nested.name, Type.Named{name: target})
+                    sema_inline_type_put(^rewrite.types, ast_name_text(ast_names, nested.name), Type.Named{name: target})
                 }
             }
         }
         loop item in inner.move() {
-            if item == .GenericModule(_) || item == .ModuleAlias(_) -> next
+            if item == .Module(declared) && (ast_module_is_template(declared) || ast_module_is_instance(declared)) { skip }
             declarations.push(item)
         }
     }
-    loop item in template.body {
+    loop item in template_body {
         if item == {
             .Test(definition) -> {
-                declarations.push(Item.Test{value: sema_genmod_specialize_test(rewrite, definition, alias.name)})
+                declarations.push(Item.Test{value: sema_genmod_specialize_test(^ast_names, ^tables, ^rewrite, definition, ast_name_text(ast_names, alias.name))})
             }
-            .CodeModule(nested) -> {
-                ^mapped: nested.copy()
-                mapped.name = sema_genmod_value_name(alias.name, nested.name)
-                nested_path: SemaGenericModuleNesting{module_identity: nesting.module_identity, module_text: nesting.module_text, key_prefix: "{binding.key}#{nested.name}.", path: sema_genmod_application_name(nesting.path, mapped.name)}
-                if nested.body == .Val(nested_body) {
-                    mapped.body = Val(sema_genmod_specialize_nested(rewrite, nested_body, nested.name, enums, nested_path))
+            .Module(nested) -> {
+                if {
+                    ast_module_is_code(nested) -> {
+                        ^mapped: nested.copy()
+                        interned_name_1588_0: name_intern(^ast_names, sema_genmod_value_name(ast_name_text(ast_names, alias.name), ast_name_text(ast_names, nested.name)))
+                        mapped.name = interned_name_1588_0
+                        nested_path: SemaGenericModuleNesting{module_identity: nesting.module_identity, module_text: nesting.module_text.copy(), key_prefix: "{binding.key}#{ast_name_text(ast_names, nested.name)}.", path: sema_genmod_application_name(nesting.path, ast_name_text(ast_names, mapped.name))}
+                        if nested.body == .Val(nested_body) {
+                            mapped.body = Val(sema_genmod_specialize_nested(^ast_names, ^tables, ^rewrite, nested_body, ast_name_text(ast_names, nested.name), enums, nested_path))
+                        }
+                        declarations.push(Item.Module{value: mapped})
+                    }
+                    else -> sema_genmod_push_declaration(^ast_names, ^tables, ^rewrite, item, ast_name_text(ast_names, alias.name), ^declarations)
                 }
-                declarations.push(Item.CodeModule{value: mapped})
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
-                sema_genmod_push_declaration(rewrite, item, alias.name, declarations)
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+                sema_genmod_push_declaration(^ast_names, ^tables, ^rewrite, item, ast_name_text(ast_names, alias.name), ^declarations)
             }
         }
     }
     ^body: [Item]{}
     loop item in source.source_items {
         if item == .Func(function) {
-            body.push(Item.Func{value: sema_inline_rewrite_func(rewrite, function)})
+            body.push(Item.Func{value: sema_inline_rewrite_func(^ast_names, ^tables, ^rewrite, function)})
         }
     }
-    loop item in template.body {
+    loop item in template_body {
         if item == .Func(function) {
-            body.push(Item.Func{value: sema_inline_rewrite_func(rewrite, function)})
+            body.push(Item.Func{value: sema_inline_rewrite_func(^ast_names, ^tables, ^rewrite, function)})
         }
     }
-    argument_keys: loop key in binding.argument_keys -> sema_genmod_key_bytes(key)
-    identity: ModuleInstanceIdentity{full_key: sema_genmod_key_bytes(binding.key), fingerprint: binding.key, definition_id: source.key, argument_keys: argument_keys, argument_values: binding.argument_keys, argument_provenance: [[String]]{}, template_span: template.span, applications: [ModuleInstanceApplication]{}}
-    instance: CodeModule{name: alias.name, name_span: alias.name_span, is_pub: alias.is_pub, is_package_pub: alias.is_package_pub, body: Val(body), imports: template.imports, web_target: None, instance_identity: Val(identity), span: alias.span}
+    argument_keys: [loop key in binding.argument_keys { sema_genmod_key_bytes(key) }]
+    identity: ModuleInstanceIdentity{full_key: sema_genmod_key_bytes(binding.key), fingerprint: binding.key.copy(), definition_id: source.key.copy(), argument_keys: argument_keys, argument_values: binding.argument_keys.copy(), argument_provenance: [[String]]{}, template_span: template.span, applications: [ModuleInstanceApplication]{}}
+    instance: ModuleDef{name: alias.name, name_span: alias.name_span, is_pub: alias.is_pub, is_package_pub: alias.is_package_pub, body: Val(body), imports: template.imports.copy(), web_target: None, instance_identity: Val(identity), span: alias.span}
     SemaGenericModuleExpansion{instance: instance, declarations: declarations}
 }
 
-sema_genmod_key_bytes: fn(text: String) -> [U8] Never! {
-    loop byte in text.bytes() -> byte
+sema_genmod_key_bytes: fn(text: String) -> [U8] {
+    [loop byte in text.bytes() { byte }]
 }
 
 // Whether `body` declares the module alias `name`.
-sema_genmod_body_declares_alias: fn(body: [Item], name: String) -> Bool Never! {
+sema_genmod_body_declares_alias: fn(ast_names: NameTable, body: [Item], name: String) -> Bool {
     loop item in body {
-        if item == .ModuleAlias(declared) {
-            if declared.name == name -> return true
+        if item == .Module(declared) && ast_module_is_instance(declared) {
+            if ast_name_text(ast_names, declared.name) == name { return true }
         }
     }
     false
@@ -1519,221 +1671,221 @@ sema_genmod_body_declares_alias: fn(body: [Item], name: String) -> Bool Never! {
 // A template declared inside an instance's body, with the instance's
 // arguments substituted into it. Its own parameters and nominals shadow the
 // outer bindings of the same names.
-sema_genmod_rewrite_template: fn(rewrite: SemaInlineRewrite, definition: GenericModuleDef) -> GenericModuleDef {
+sema_genmod_rewrite_template: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: SemaInlineRewrite, definition: ModuleDef) -> ModuleDef {
     ^inner: rewrite.copy()
     ^params: [GenericModuleParam]{}
     loop param in definition.params {
         if param == {
             .Type(name, name_span, bound) -> {
-                sema_inline_type_drop(inner.types, name)
-                sema_inline_value_drop(inner.values, name)
+                sema_inline_type_drop(^inner.types, ast_name_text(ast_names, name))
+                sema_inline_value_drop(^inner.values, ast_name_text(ast_names, name))
                 params.push(GenericModuleParam.Type{name: name, name_span: name_span, bound: sema_inline_rewrite_optional_type(rewrite, bound)})
             }
             .Value(name, name_span, ty) -> {
-                sema_inline_type_drop(inner.types, name)
-                sema_inline_value_drop(inner.values, name)
+                sema_inline_type_drop(^inner.types, ast_name_text(ast_names, name))
+                sema_inline_value_drop(^inner.values, ast_name_text(ast_names, name))
                 params.push(GenericModuleParam.Value{name: name, name_span: name_span, ty: sema_inline_rewrite_type(rewrite, ty)})
             }
         }
     }
-    loop item in definition.body {
-        name: sema_genmod_nominal_name(item)
-        if name != "" -> sema_inline_type_drop(inner.types, name)
+    if definition.body == .Val(template_body) {
+        loop item in template_body {
+            name: sema_genmod_nominal_name(ast_names, item)
+            if name != "" { sema_inline_type_drop(^inner.types, name) }
+        }
     }
     ^updated: definition
     updated.params = params
-    sema_genmod_rewrite_body(inner, updated.body)
+    if updated.body.in_place() == .Val(body) { sema_genmod_rewrite_body(^ast_names, ^tables, ^inner, ^body) }
     updated
 }
 
 // Rewrites the items of a template body in place under `rewrite`, each keeping
 // its name; the instance that expands the template later names them.
-priv sema_genmod_rewrite_body_item: fn(rewrite: ^SemaInlineRewrite, item: ^Item) {
+priv sema_genmod_rewrite_body_item: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, item: ^Item) {
     if item.in_place() == {
         .Const(definition) -> {
-            definition.value = sema_inline_rewrite_expr(rewrite, definition.value)
+            definition.value = sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, definition.value)
             definition.ty = sema_inline_rewrite_optional_type(rewrite, definition.ty)
-            sema_inline_rewrite_markers(rewrite, definition.markers)
-            definition.meta = sema_inline_rewrite_meta(rewrite, definition.meta)
+            sema_inline_rewrite_markers(^ast_names, ^tables, ^rewrite, ^definition.markers)
+            definition.meta = sema_inline_rewrite_meta(^ast_names, ^tables, ^rewrite, definition.meta)
             return
         }
-        .CodeModule(child) -> {
-            if child.body.in_place() == .Val(child_body) {
-                sema_genmod_rewrite_body(rewrite, child_body)
+        .Module(definition) -> {
+            if {
+                ast_module_is_template(definition) -> { definition = sema_genmod_rewrite_template(^ast_names, ^tables, rewrite, definition) }
+                ast_module_is_instance(definition) -> { definition = sema_genmod_rewrite_alias(^ast_names, ^tables, ^rewrite, definition) }
+                ast_module_is_code(definition) -> {
+                    if definition.body.in_place() == .Val(child_body) {
+                        sema_genmod_rewrite_body(^ast_names, ^tables, ^rewrite, ^child_body)
+                    }
+                }
+                else -> {}
             }
             return
         }
-        .GenericModule(definition) -> {
-            definition = sema_genmod_rewrite_template(rewrite, definition)
-            return
-        }
-        .ModuleAlias(definition) -> {
-            definition = sema_genmod_rewrite_alias(rewrite, definition)
-            return
-        }
-        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
-    if sema_genmod_rewrite_item(rewrite, item) == .Val(rewritten) {
+    if sema_genmod_rewrite_item(^ast_names, ^tables, ^rewrite, item) == .Val(rewritten) {
         item = rewritten
     }
 }
 
-sema_genmod_rewrite_body: fn(rewrite: ^SemaInlineRewrite, body: ^[Item]) {
+sema_genmod_rewrite_body: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, body: ^[Item]) {
     loop index in 0..<body.len() {
-        sema_genmod_rewrite_body_item(rewrite, body[index])
+        sema_genmod_rewrite_body_item(^ast_names, ^tables, ^rewrite, ^body[index])
     }
 }
 
 // A module alias inside an instance's body, its arguments under `rewrite`:
-// `inner<T>(count)` in `outer<Int>(3)` reads `inner<Int>(3)`.
-sema_genmod_rewrite_alias: fn(rewrite: ^SemaInlineRewrite, alias: ModuleAliasDef) -> ModuleAliasDef {
+// `inner<T, count>` in `outer<Int, 3>` reads `inner<Int, 3>`.
+sema_genmod_rewrite_alias: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, alias: ModuleDef) -> ModuleDef {
     ^updated: alias
-    updated.args = loop arg in alias.args -> sema_genmod_rewrite_arg(rewrite, arg)
+    updated.args = [loop arg in alias.args { sema_genmod_rewrite_arg(^ast_names, ^tables, ^rewrite, arg) }]
     updated
 }
 
-sema_genmod_rewrite_arg: fn(rewrite: ^SemaInlineRewrite, arg: ModuleArg) -> ModuleArg {
+sema_genmod_rewrite_arg: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, arg: ModuleArg) -> ModuleArg {
     if arg == {
         .Type(ty, span) -> ModuleArg.Type{ty: sema_inline_rewrite_type(rewrite, ty), span: span}
         .Value(expression, span) -> {
             // A bare type parameter parses as a value; it passes its type.
-            if expression == .Ident(name, _, _) {
-                if sema_inline_type_of(rewrite.types, name) == .Val(ty) {
+            if ast_expr_kind(tables, expression) == .Ident {
+                ident_view: ast_expr_ident(tables, expression)
+                name: ident_view.name
+                if sema_inline_type_of(rewrite.types, ast_name_text(ast_names, name)) == .Val(ty) {
                     return ModuleArg.Type{ty: ty, span: span}
                 }
             }
-            ModuleArg.Value{expr: sema_inline_rewrite_expr(rewrite, expression), span: span}
+            ModuleArg.Value{expr: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, expression), span: span}
         }
     }
 }
 
 // The instance copy of a struct or enum (renamed to the instance's member
 // name), trait, tag, impl or error conversion.
-sema_genmod_push_declaration: fn(rewrite: ^SemaInlineRewrite, item: Item, alias: String, declarations: ^[Item]) {
+sema_genmod_push_declaration: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, item: Item, alias: String, declarations: ^[Item]) {
     if item == {
         .Struct(definition) -> {
-            declarations.push(Item.Struct{value: sema_inline_rewrite_struct(rewrite, definition, alias)})
+            declarations.push(Item.Struct{value: sema_inline_rewrite_struct(^ast_names, ^tables, ^rewrite, definition, alias)})
         }
         .Enum(definition) -> {
-            declarations.push(Item.Enum{value: sema_inline_rewrite_enum(rewrite, definition, alias)})
+            declarations.push(Item.Enum{value: sema_inline_rewrite_enum(^ast_names, ^tables, ^rewrite, definition, alias)})
         }
         .Trait(definition) -> {
-            declarations.push(Item.Trait{value: sema_inline_rewrite_trait(rewrite, definition)})
+            declarations.push(Item.Trait{value: sema_inline_rewrite_trait(^ast_names, ^tables, ^rewrite, definition)})
         }
         .Tag(definition) -> {
-            ^mapped: definition
-            mapped.name = sema_inline_mapped_name(rewrite, definition.name)
+            ^mapped: definition.copy()
+            interned_name_1739_0: name_intern(^ast_names, sema_inline_mapped_name(rewrite, ast_name_text(ast_names, definition.name)))
+            mapped.name = interned_name_1739_0
             declarations.push(Item.Tag{value: mapped})
         }
         .Impl(definition) -> {
-            declarations.push(Item.Impl{value: sema_inline_rewrite_impl(rewrite, definition)})
+            declarations.push(Item.Impl{value: sema_inline_rewrite_impl(^ast_names, ^tables, ^rewrite, definition)})
         }
-        .ErrorConv(definition) -> {
-            declarations.push(Item.ErrorConv{value: sema_inline_rewrite_error_conv(rewrite, definition)})
-        }
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
 }
 
 // The members of a plain module inside a template, under the instance's
 // arguments, keeping their own names. Its own templates and aliases expand in
-// place: in `selected: outer<Int>(3)`, the `closed: inner<T>` of `plain` is the
+// place: in `selected: outer<Int, 3>`, the `closed: inner<T>` of `plain` is the
 // instance `selected_plain_closed`, still reached as `closed` inside `plain`.
 // `nesting.path` is the module's flattened name.
-sema_genmod_specialize_nested: fn(rewrite: ^SemaInlineRewrite, body: [Item], module_name: String, enums: SemaGenericModuleEnums, nesting: SemaGenericModuleNesting) -> [Item] {
+sema_genmod_specialize_nested: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, body: [Item], module_name: String, enums: SemaGenericModuleEnums, nesting: SemaGenericModuleNesting) -> [Item] {
     ^mapped: [Item]{}
     loop item in body {
         if item == {
             .Func(function) -> {
-                mapped.push(Item.Func{value: sema_inline_rewrite_func(rewrite, function)})
+                mapped.push(Item.Func{value: sema_inline_rewrite_func(^ast_names, ^tables, ^rewrite, function)})
             }
             .Struct(definition) -> {
-                mapped.push(Item.Struct{value: sema_inline_rewrite_struct(rewrite, definition, "")})
+                mapped.push(Item.Struct{value: sema_inline_rewrite_struct(^ast_names, ^tables, ^rewrite, definition, "")})
             }
             .Enum(definition) -> {
-                mapped.push(Item.Enum{value: sema_inline_rewrite_enum(rewrite, definition, "")})
+                mapped.push(Item.Enum{value: sema_inline_rewrite_enum(^ast_names, ^tables, ^rewrite, definition, "")})
             }
             .Const(definition) -> {
                 ^updated: definition.copy()
-                updated.value = sema_inline_rewrite_expr(rewrite, definition.value)
+                updated.value = sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, definition.value)
                 updated.ty = sema_inline_rewrite_optional_type(rewrite, definition.ty)
-                sema_inline_rewrite_markers(rewrite, updated.markers)
-                updated.meta = sema_inline_rewrite_meta(rewrite, definition.meta)
+                sema_inline_rewrite_markers(^ast_names, ^tables, ^rewrite, ^updated.markers)
+                updated.meta = sema_inline_rewrite_meta(^ast_names, ^tables, ^rewrite, definition.meta)
                 mapped.push(Item.Const{value: updated})
             }
-            .CodeModule(child) -> {
-                ^updated: child.copy()
-                child_nesting: SemaGenericModuleNesting{module_identity: nesting.module_identity, module_text: nesting.module_text, key_prefix: "{nesting.key_prefix}{child.name}.", path: sema_genmod_value_name(nesting.path, child.name)}
-                if child.body == .Val(child_body) {
-                    updated.body = Val(sema_genmod_specialize_nested(rewrite, child_body, child.name, enums, child_nesting))
+            .Module(child) -> {
+                if {
+                    ast_module_is_template(child) -> mapped.push(Item.Module{value: sema_genmod_rewrite_template(^ast_names, ^tables, rewrite, child)})
+                    ast_module_is_instance(child) -> mapped.push(Item.Module{value: sema_genmod_rewrite_alias(^ast_names, ^tables, ^rewrite, child)})
+                    ast_module_is_code(child) -> {
+                        ^updated: child.copy()
+                        child_nesting: SemaGenericModuleNesting{module_identity: nesting.module_identity, module_text: nesting.module_text.copy(), key_prefix: "{nesting.key_prefix}{ast_name_text(ast_names, child.name)}.", path: sema_genmod_value_name(nesting.path, ast_name_text(ast_names, child.name))}
+                        if child.body == .Val(child_body) {
+                            updated.body = Val(sema_genmod_specialize_nested(^ast_names, ^tables, ^rewrite, child_body, ast_name_text(ast_names, child.name), enums, child_nesting))
+                        }
+                        mapped.push(Item.Module{value: updated})
+                    }
+                    else -> {}
                 }
-                mapped.push(Item.CodeModule{value: updated})
-            }
-            .GenericModule(definition) -> {
-                mapped.push(Item.GenericModule{value: sema_genmod_rewrite_template(rewrite, definition)})
-            }
-            .ModuleAlias(definition) -> {
-                mapped.push(Item.ModuleAlias{value: sema_genmod_rewrite_alias(rewrite, definition)})
             }
             .Trait(definition) -> {
-                mapped.push(Item.Trait{value: sema_inline_rewrite_trait(rewrite, definition)})
+                mapped.push(Item.Trait{value: sema_inline_rewrite_trait(^ast_names, ^tables, ^rewrite, definition)})
             }
             .Tag(definition) -> {
                 ^updated: definition.copy()
-                updated.name = sema_inline_mapped_name(rewrite, definition.name)
+                interned_name_1797_0: name_intern(^ast_names, sema_inline_mapped_name(rewrite, ast_name_text(ast_names, definition.name)))
+                updated.name = interned_name_1797_0
                 mapped.push(Item.Tag{value: updated})
             }
             .Impl(definition) -> {
-                mapped.push(Item.Impl{value: sema_inline_rewrite_impl(rewrite, definition)})
-            }
-            .ErrorConv(definition) -> {
-                mapped.push(Item.ErrorConv{value: sema_inline_rewrite_error_conv(rewrite, definition)})
+                mapped.push(Item.Impl{value: sema_inline_rewrite_impl(^ast_names, ^tables, ^rewrite, definition)})
             }
             .Test(definition) -> {
-                mapped.push(Item.Test{value: sema_genmod_specialize_test(rewrite, definition, module_name)})
+                mapped.push(Item.Test{value: sema_genmod_specialize_test(^ast_names, ^tables, ^rewrite, definition, module_name)})
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
-    values: sema_genmod_folded_consts(mapped, rewrite.values, enums)
-    if sema_genmod_expand_items(mapped, nesting, [SemaGenericModuleSource]{}, values, enums) == None -> return mapped
+    values: sema_genmod_folded_consts(^ast_names, ^tables, mapped, rewrite.values, enums)
+    if sema_genmod_expand_items(^ast_names, ^tables, ^mapped, nesting, [SemaGenericModuleImport]{}, values, enums) == None { return mapped }
     // The templates and aliases have served; only instances remain.
-    kept: loop item in mapped.move() -> {
-        if item == .GenericModule(_) || item == .ModuleAlias(_) -> next
+    kept: [loop item in mapped.move() {
+        if item == .Module(declared) && (ast_module_is_template(declared) || ast_module_is_instance(declared)) { skip }
         item
-    }
+    }]
     kept
 }
 
-sema_genmod_specialize_test: fn(rewrite: ^SemaInlineRewrite, definition: TestDef, alias: String) -> TestDef {
+sema_genmod_specialize_test: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: ^SemaInlineRewrite, definition: TestDef, alias: String) -> TestDef {
     ^updated: definition
     if definition.name_expr == .Val(expression) {
-        updated.name_expr = Val(sema_inline_rewrite_expr(rewrite, expression))
-        updated.name = None
-        updated.name_prefix = Val(alias)
-    } else if definition.name == .Val(name) {
-        updated.name = Val(sema_genmod_value_name(alias, name))
+        updated.name_expr = Val(sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, expression))
+        updated.name = name_empty()
+        updated.name_prefix = name_intern(^ast_names, alias)
+    } else if definition.name != name_empty() {
+        updated.name = name_intern(^ast_names, sema_genmod_value_name(alias, ast_name_text(ast_names, definition.name)))
     }
-    updated.faults_expr = sema_inline_rewrite_optional_expr(rewrite, definition.faults_expr)
-    updated.expected_fail_expr = sema_inline_rewrite_optional_expr(rewrite, definition.expected_fail_expr)
+    updated.faults_expr = sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, definition.faults_expr)
+    updated.expected_fail_expr = sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, definition.expected_fail_expr)
     updated.expected_fail = false
     updated.faults = [String]{}
     saved: rewrite.locals.len()
-    sema_inline_rewrite_params(rewrite, updated.params)
-    sema_inline_rewrite_clauses(rewrite, updated.pre)
-    updated.body = sema_inline_rewrite_stmts(rewrite, definition.body)
-    sema_inline_restore_locals(rewrite, saved)
+    sema_inline_rewrite_params(^ast_names, ^tables, ^rewrite, ^updated.params)
+    sema_inline_rewrite_clauses(^ast_names, ^tables, ^rewrite, ^updated.pre)
+    updated.body = sema_inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, definition.body)
+    sema_inline_restore_locals(^rewrite, saved)
     updated
 }
 
 // Constants fold in declaration order; each closed one is visible to later
 // constants and to module arguments.
-sema_genmod_folded_consts: fn(items: [Item], inherited: SemaInlineValues, enums: SemaGenericModuleEnums) -> SemaInlineValues {
+sema_genmod_folded_consts: fn(ast_names: ^NameTable, tables: ^ASTTables, items: [Item], inherited: SemaInlineValues, enums: SemaGenericModuleEnums) -> SemaInlineValues {
     ^values: inherited
     loop item in items {
         if item == .Const(definition) {
-            folded: sema_genmod_fold(definition.value, values, enums) ?? next
-            sema_inline_value_put(values, definition.name, folded)
+            folded: sema_genmod_fold(^ast_names, ^tables, definition.value, values, enums) ?? skip
+            sema_inline_value_put(tables, ^values, ast_name_text(ast_names, definition.name), folded)
         }
     }
     values
@@ -1743,22 +1895,25 @@ sema_genmod_folded_consts: fn(items: [Item], inherited: SemaInlineValues, enums:
 // value of its declared type, so a module argument may name it. Each setting
 // joins the closed values under its full path; one whose value its type
 // cannot read stays out, and an argument naming it is not known (E0857).
-sema_genmod_setting_literals: fn(settings: [SemaBuildSetting], enums: SemaGenericModuleEnums) -> SemaInlineValues {
+sema_genmod_setting_literals: fn(ast_names: ^NameTable, tables: ^ASTTables, settings: [SemaBuildSetting], enums: SemaGenericModuleEnums) -> SemaInlineValues {
     ^values: SemaInlineValues{}
     loop setting in settings {
-        literal: sema_genmod_setting_literal(setting, enums) ?? next
-        sema_inline_value_put(values, "#build.settings.{setting.name}", literal)
+        literal: sema_genmod_setting_literal(^ast_names, ^tables, setting, enums) ?? skip
+        sema_inline_value_put(tables, ^values, "#build.settings.{setting.name}", literal)
     }
     values
 }
 
 // The Tier-0 type of each readable setting, under its full path.
-sema_genmod_setting_types: fn(settings: [SemaBuildSetting], enums: SemaGenericModuleEnums) -> SemaInlineTypes {
+sema_genmod_setting_types: fn(_ast_names: NameTable, settings: [SemaBuildSetting], enums: SemaGenericModuleEnums) -> SemaInlineTypes {
+    // The literals are built and read only here, so they live in tables of their own.
+    ^literal_tables: ast_tables()
+    ^local_names: name_table_sized(8)
     ^values: SemaInlineTypes{}
     loop setting in settings {
-        literal: sema_genmod_setting_literal(setting, enums) ?? next
-        value_type: sema_genmod_value_type(literal, SemaInlineTypes{}, enums) ?? next
-        sema_inline_type_put(values, "#build.settings.{setting.name}", value_type)
+        literal: sema_genmod_setting_literal(^local_names, ^literal_tables, setting, enums) ?? skip
+        value_type: sema_genmod_value_type(local_names, literal_tables, literal_tables, literal, SemaInlineTypes{}, enums) ?? skip
+        sema_inline_type_put(^values, "#build.settings.{setting.name}", value_type)
     }
     values
 }
@@ -1766,160 +1921,235 @@ sema_genmod_setting_types: fn(settings: [SemaBuildSetting], enums: SemaGenericMo
 // The literal a setting's value text reads as under its declared type, as
 // sema_fact_build_setting_value reads it: `Bool`, `Int`, `Char`, `String`, or
 // a fieldless enum of this module written `.Variant` or `Variant`.
-sema_genmod_setting_literal: fn(setting: SemaBuildSetting, enums: SemaGenericModuleEnums) -> Expr? {
+sema_genmod_setting_literal: fn(ast_names: ^NameTable, tables: ^ASTTables, setting: SemaBuildSetting, enums: SemaGenericModuleEnums) -> ExprNode? {
     raw: setting.value.trim()
     ty: setting.ty.trim()
     span: Span{start: 0, end: 0}
     if ty == "Int" {
-        number: Int.parse(raw) ?? return None
-        return Val(Expr.Int{value: number, span: span, width: None, raw: None, id: AST_NODE_GENERATED})
+        number: Int.parse(raw) !! return None
+        return Val(ast_add_expr_int(^tables, number, span, None, name_empty(), AST_NODE_GENERATED))
     }
     if ty == "Bool" {
-        if raw != "true" && raw != "false" -> return None
-        return Val(Expr.Bool{value: raw == "true", span: span, id: AST_NODE_GENERATED})
+        if raw != "true" && raw != "false" { return None }
+        return Val(ast_add_expr_bool(^tables, raw == "true", span, AST_NODE_GENERATED))
     }
     if ty == "String" {
-        return Val(Expr.Str{parts: [StrPart]{StrPart.Lit{text: sema_fact_build_setting_unquote(raw)}}, span: span, id: AST_NODE_GENERATED})
+        return Val(ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: name_intern(^ast_names, sema_fact_build_setting_unquote(raw))}}, span, AST_NODE_GENERATED))
     }
     if ty == "Char" {
-        ^text: raw
+        ^text: raw.copy()
         if raw.count_bytes() >= 2 && raw.starts_with("'") && raw.ends_with("'") {
             text = sema_fact_build_setting_unquote(raw.slice(1, raw.len() - 1))
         }
         ^count: 0
-        loop _ in text.chars() -> count += 1
-        if count != 1 -> return None
-        return Val(Expr.Char{value: text, span: span, id: AST_NODE_GENERATED})
+        loop _ in text.chars() { count += 1 }
+        if count != 1 { return None }
+        return Val(ast_add_expr_char(^tables, name_intern(^ast_names, text), span, AST_NODE_GENERATED))
     }
     fieldless: sema_genmod_enum_fieldless(enums, ty)
-    if !fieldless -> return None
-    variant: if raw.starts_with(".") -> raw.slice(1, raw.len()).trim() else -> raw
-    Val(Expr.EnumLit{type_name: ty, variant: variant, variant_span: None, args: [EnumLitArg]{}, leading_dot: false, span: span, id: AST_NODE_GENERATED})
+    if !fieldless { return None }
+    variant: if raw.starts_with(".") { raw.slice(1, raw.len()).trim() } else { raw }
+    ty_n: name_intern(^ast_names, ty)
+            v_n: name_intern(^ast_names, variant)
+            Val(ast_add_expr_enum_lit(^tables, ty_n, v_n, None, [EnumLitArg]{}, false, span, AST_NODE_GENERATED))
 }
 
-// A setting's literal spanned at the path that reads it.
-sema_genmod_setting_at: fn(literal: Expr, span: Span) -> Expr {
-    if literal == {
-        .Int(number, _, _, _, _) -> Expr.Int{value: number, span: span, width: None, raw: None, id: AST_NODE_GENERATED}
-        .Bool(flag, _, _) -> Expr.Bool{value: flag, span: span, id: AST_NODE_GENERATED}
-        .Char(text, _, _) -> Expr.Char{value: text, span: span, id: AST_NODE_GENERATED}
-        .Str(parts, _, _) -> Expr.Str{parts: parts, span: span, id: AST_NODE_GENERATED}
-        .EnumLit(type_name, variant, _, _, _, _, _) -> Expr.EnumLit{type_name: type_name, variant: variant, variant_span: None, args: [EnumLitArg]{}, leading_dot: false, span: span, id: AST_NODE_GENERATED}
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Unit(_, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> literal
+// A setting's literal spanned at the path that reads it, built in `tables`.
+sema_genmod_setting_at: fn(tables: ^ASTTables, literal: ExprNode, span: Span) -> ExprNode {
+    if ast_expr_kind(tables, literal) == {
+        .Int -> {
+            int_view: ast_expr_int(tables, literal)
+            number: int_view.value
+            ast_add_expr_int(^tables, number, span, None, name_empty(), AST_NODE_GENERATED)
+        }
+        .Bool -> {
+            bool_view: ast_expr_bool(tables, literal)
+            flag: bool_view.value
+            ast_add_expr_bool(^tables, flag, span, AST_NODE_GENERATED)
+        }
+        .Char -> {
+            char_view: ast_expr_char(tables, literal)
+            text: char_view.value
+            ast_add_expr_char(^tables, text, span, AST_NODE_GENERATED)
+        }
+        .Str -> {
+            parts: ast_view_owned(ast_expr_str(tables, literal).parts)
+            ast_add_expr_str(^tables, ^^parts, span, AST_NODE_GENERATED)
+        }
+        .EnumLit -> {
+            type_name: ast_expr_enum_lit(tables, literal).type_name
+            variant: ast_expr_enum_lit(tables, literal).variant
+            ast_add_expr_enum_lit(^tables, type_name, variant, None, [EnumLitArg]{}, false, span, AST_NODE_GENERATED)
+        }
+        .StrMatchLit | .BinMatchLit | .Float | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> literal
     }
 }
 
 // The literal an expression folds to over the closed domain the checks accept
 // (`sema_genmod_value_type`).
-sema_genmod_fold: fn(expression: Expr, values: SemaInlineValues, enums: SemaGenericModuleEnums) -> Expr? {
-    if expression == {
-        .Int(number, span, _, _, node) -> Val(Expr.Int{value: number, span: span, width: None, raw: None, id: node})
-        // copy: the folded literal is a new owned Expr. A Bool/Char literal equals `expression`,
-        // the generic template's node (a read parameter), which stays in the template for other
-        // instances.
-        .Bool(_, _, _) | .Char(_, _, _) -> Val(expression.copy())
-        .Str(_, span, node) -> {
-            text: sema_genmod_text(expression) ?? return None
-            Val(Expr.Str{parts: [StrPart]{StrPart.Lit{text: text}}, span: span, id: node})
+sema_genmod_fold: fn(ast_names: ^NameTable, tables: ^ASTTables, expression: ExprNode, values: SemaInlineValues, enums: SemaGenericModuleEnums) -> ExprNode? {
+    if ast_expr_kind(tables, expression) == {
+        .Int -> {
+            int_view: ast_expr_int(tables, expression)
+            number: int_view.value
+            span: int_view.span
+            node: int_view.id
+            Val(ast_add_expr_int(^tables, number, span, None, name_empty(), node))
         }
-        .Paren(value, _, _) -> sema_genmod_fold(value, values, enums)
-        .Ident(name, _, _) -> sema_inline_value_of(values, name)
-        .Unary(op, operand, span, _) -> {
-            inner: sema_genmod_fold(operand, values, enums) ?? return None
+        .Bool | .Char -> Val(expression)
+        .Str -> {
+            span: ast_expr_str(tables, expression).span
+            node: ast_expr_str(tables, expression).id
+            text: sema_genmod_text(ast_names, tables, expression) ?? return None
+            Val(ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: name_intern(^ast_names, text)}}, span, node))
+        }
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, expression)
+            value: paren_view.value
+            sema_genmod_fold(^ast_names, ^tables, value, values, enums)
+        }
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expression)
+            name: ident_view.name
+            sema_inline_value_of(values, ast_name_text(ast_names, name))
+        }
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expression)
+            op: unary_view.op
+            operand: unary_view.operand
+            span: unary_view.span
+            inner: sema_genmod_fold(^ast_names, ^tables, operand, values, enums) ?? return None
             if op == {
-                .Neg -> if inner == {
-                    .Int(number, _, _, _, node) -> Val(Expr.Int{value: 0 - number, span: span, width: None, raw: None, id: node})
-                    .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+                .Neg -> if ast_expr_kind(tables, inner) == {
+                    .Int -> {
+                        int_view: ast_expr_int(tables, inner)
+                        number: int_view.value
+                        node: int_view.id
+                        Val(ast_add_expr_int(^tables, 0 - number, span, None, name_empty(), node))
+                    }
+                    .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
                 }
-                .Not -> if inner == {
-                    .Bool(flag, _, node) -> Val(Expr.Bool{value: !flag, span: span, id: node})
-                    .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+                .Not -> if ast_expr_kind(tables, inner) == {
+                    .Bool -> {
+                        bool_view: ast_expr_bool(tables, inner)
+                        flag: bool_view.value
+                        node: bool_view.id
+                        Val(ast_add_expr_bool(^tables, !flag, span, node))
+                    }
+                    .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
                 }
-                .Complement -> if inner == .Int(number, _, _, _, node) -> Val(Expr.Int{value: 0 - number - 1, span: span, width: None, raw: None, id: node}) else -> None
+                .Complement -> if ast_expr_kind(tables, inner) == .Int { iv: ast_expr_int(tables, inner); Val(ast_add_expr_int(^tables, 0 - iv.value - 1, span, None, name_empty(), iv.id)) } else { None }
             }
         }
         // The Tier-0 operators a generic module's value argument folds: Int arithmetic and comparison,
         // Bool logic, literal equality, and String concatenation.
-        .Binary(op, left, right, span, _) -> {
-            lhs: sema_genmod_fold(left, values, enums) ?? return None
-            rhs: sema_genmod_fold(right, values, enums) ?? return None
-            if lhs == .Int(left_number, _, _, _, _) {
-                if rhs == .Int(right_number, _, _, _, _) {
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expression)
+            op: binary_view.op
+            left: binary_view.left
+            right: binary_view.right
+            span: binary_view.span
+            lhs: sema_genmod_fold(^ast_names, ^tables, left, values, enums) ?? return None
+            rhs: sema_genmod_fold(^ast_names, ^tables, right, values, enums) ?? return None
+            if ast_expr_kind(tables, lhs) == .Int {
+                int_view_2: ast_expr_int(tables, lhs)
+                left_number: int_view_2.value
+                if ast_expr_kind(tables, rhs) == .Int {
+                    int_view_3: ast_expr_int(tables, rhs)
+                    right_number: int_view_3.value
                     if op == BinOp.Add {
-                        return Val(Expr.Int{value: left_number + right_number, span: span, width: None, raw: None, id: AST_NODE_GENERATED})
+                        return Val(ast_add_expr_int(^tables, left_number + right_number, span, None, name_empty(), AST_NODE_GENERATED))
                     }
                     if op == BinOp.Sub {
-                        return Val(Expr.Int{value: left_number - right_number, span: span, width: None, raw: None, id: AST_NODE_GENERATED})
+                        return Val(ast_add_expr_int(^tables, left_number - right_number, span, None, name_empty(), AST_NODE_GENERATED))
                     }
                     if op == BinOp.Mul {
-                        return Val(Expr.Int{value: left_number * right_number, span: span, width: None, raw: None, id: AST_NODE_GENERATED})
+                        return Val(ast_add_expr_int(^tables, left_number * right_number, span, None, name_empty(), AST_NODE_GENERATED))
                     }
                     if op == BinOp.Lt {
-                        return Val(Expr.Bool{value: left_number < right_number, span: span, id: AST_NODE_GENERATED})
+                        return Val(ast_add_expr_bool(^tables, left_number < right_number, span, AST_NODE_GENERATED))
                     }
                     if op == BinOp.Le {
-                        return Val(Expr.Bool{value: left_number <= right_number, span: span, id: AST_NODE_GENERATED})
+                        return Val(ast_add_expr_bool(^tables, left_number <= right_number, span, AST_NODE_GENERATED))
                     }
                     if op == BinOp.Gt {
-                        return Val(Expr.Bool{value: left_number > right_number, span: span, id: AST_NODE_GENERATED})
+                        return Val(ast_add_expr_bool(^tables, left_number > right_number, span, AST_NODE_GENERATED))
                     }
                     if op == BinOp.Ge {
-                        return Val(Expr.Bool{value: left_number >= right_number, span: span, id: AST_NODE_GENERATED})
+                        return Val(ast_add_expr_bool(^tables, left_number >= right_number, span, AST_NODE_GENERATED))
                     }
                 }
             }
-            if lhs == .Bool(left_flag, _, _) {
-                if rhs == .Bool(right_flag, _, _) {
+            if ast_expr_kind(tables, lhs) == .Bool {
+                bool_view_2: ast_expr_bool(tables, lhs)
+                left_flag: bool_view_2.value
+                if ast_expr_kind(tables, rhs) == .Bool {
+                    bool_view_3: ast_expr_bool(tables, rhs)
+                    right_flag: bool_view_3.value
                     if op == BinOp.And {
-                        return Val(Expr.Bool{value: left_flag && right_flag, span: span, id: AST_NODE_GENERATED})
+                        return Val(ast_add_expr_bool(^tables, left_flag && right_flag, span, AST_NODE_GENERATED))
                     }
                     if op == BinOp.Or {
-                        return Val(Expr.Bool{value: left_flag || right_flag, span: span, id: AST_NODE_GENERATED})
+                        return Val(ast_add_expr_bool(^tables, left_flag || right_flag, span, AST_NODE_GENERATED))
                     }
                 }
             }
             if op == BinOp.Eq || op == BinOp.Ne {
-                left_key: sema_genmod_literal_key(lhs) ?? return None
-                right_key: sema_genmod_literal_key(rhs) ?? return None
-                if left_key != right_key -> return None
-                same: sema_genmod_literal_text(lhs) == sema_genmod_literal_text(rhs)
-                return Val(Expr.Bool{value: if op == BinOp.Eq -> same else -> !same, span: span, id: AST_NODE_GENERATED})
+                left_key: sema_genmod_literal_key(ast_names, tables, lhs) ?? return None
+                right_key: sema_genmod_literal_key(ast_names, tables, rhs) ?? return None
+                if left_key != right_key { return None }
+                same: sema_genmod_literal_text(ast_names, tables, lhs) == sema_genmod_literal_text(ast_names, tables, rhs)
+                return Val(ast_add_expr_bool(^tables, if op == BinOp.Eq { same } else { !same }, span, AST_NODE_GENERATED))
             }
-            if op != BinOp.Add -> return None
-            left_text: sema_genmod_text(lhs) ?? return None
-            right_text: sema_genmod_text(rhs) ?? return None
-            Val(Expr.Str{parts: [StrPart]{StrPart.Lit{text: "{left_text}{right_text}"}}, span: span, id: AST_NODE_GENERATED})
+            if op != BinOp.Add { return None }
+            left_text: sema_genmod_text(ast_names, tables, lhs) ?? return None
+            right_text: sema_genmod_text(ast_names, tables, rhs) ?? return None
+            Val(ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: name_intern(^ast_names, "{left_text}{right_text}")}}, span, AST_NODE_GENERATED))
         }
-        .Field(base, member, span, _) -> {
-            if sema_fact_build_rooted(base) {
-                return Val(sema_genmod_setting_at(sema_inline_value_of(values, sema_fact_path_text(base, member) ?? return None) ?? return None, span))
+        .Field -> {
+            field_view: ast_expr_field(tables, expression)
+            base: field_view.base
+            member: field_view.member
+            span: field_view.span
+            if sema_fact_build_rooted(ast_names, tables, tables, base) {
+                path: sema_fact_path_text(ast_names, tables, tables, base, ast_name_text(ast_names, member)) ?? return None
+                setting: sema_inline_value_of(values, path) ?? return None
+                return Val(sema_genmod_setting_at(^tables, setting, span))
             }
-            if base == .Ident(enum_name, _, _) {
-                fieldless: sema_genmod_enum_fieldless(enums, enum_name)
+            if ast_expr_kind(tables, base) == .Ident {
+                ident_view_2: ast_expr_ident(tables, base)
+                enum_name: ident_view_2.name
+                fieldless: sema_genmod_enum_fieldless(enums, ast_name_text(ast_names, enum_name))
                 if fieldless {
-                    return Val(Expr.EnumLit{type_name: enum_name, variant: member, variant_span: None, args: [EnumLitArg]{}, leading_dot: false, span: span, id: AST_NODE_GENERATED})
+                    return Val(ast_add_expr_enum_lit(^tables, enum_name, member, None, [EnumLitArg]{}, false, span, AST_NODE_GENERATED))
                 }
             }
             None
         }
-        .EnumLit(enum_name, variant, _, args, _, span, node) -> {
-            fieldless: sema_genmod_enum_fieldless(enums, enum_name)
+        .EnumLit -> {
+            enum_name: ast_expr_enum_lit(tables, expression).type_name
+            variant: ast_expr_enum_lit(tables, expression).variant
+            args: ast_view_owned(ast_expr_enum_lit(tables, expression).args)
+            span: ast_expr_enum_lit(tables, expression).span
+            node: ast_expr_enum_lit(tables, expression).id
+            fieldless: sema_genmod_enum_fieldless(enums, ast_name_text(ast_names, enum_name))
             if args.len() == 0 && fieldless {
-                return Val(Expr.EnumLit{type_name: enum_name, variant: variant, variant_span: None, args: [EnumLitArg]{}, leading_dot: false, span: span, id: node})
+                return Val(ast_add_expr_enum_lit(^tables, enum_name, variant, None, [EnumLitArg]{}, false, span, node))
             }
             None
         }
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Unit(_, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .StrMatchLit | .BinMatchLit | .Float | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
 }
 
 // The text of a literal string with no interpolation.
-sema_genmod_text: fn(value: Expr) -> String? {
-    if value == .Str(parts, _, _) {
+sema_genmod_text: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> String? {
+    if ast_expr_kind(tables, value) == .Str {
+        str_view: ast_expr_str(tables, value)
         ^text: ""
-        loop part in parts {
+        loop part in str_view.parts {
             if part == {
-                .Lit(literal) -> text = "{text}{literal}"
+                .Lit(literal) -> text = "{text}{ast_name_text(ast_names, literal)}"
                 .Interp(_, _) | .Byte(_) -> return None
             }
         }
@@ -1928,35 +2158,273 @@ sema_genmod_text: fn(value: Expr) -> String? {
     None
 }
 
-sema_genmod_literal_key: fn(value: Expr) -> String? {
-    if value == {
-        .Int(_, _, _, _, _) -> Val("Int")
-        .Bool(_, _, _) -> Val("Bool")
-        .Char(_, _, _) -> Val("Char")
-        .Str(_, _, _) -> Val("String")
-        .EnumLit(type_name, _, _, _, _, _, _) -> Val("enum {type_name}")
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Unit(_, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+sema_genmod_literal_key: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> String? {
+    if ast_expr_kind(tables, value) == {
+        .Int -> Val("Int")
+        .Bool -> Val("Bool")
+        .Char -> Val("Char")
+        .Str -> Val("String")
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, value)
+            type_name: enum_lit_view.type_name
+            Val("enum {ast_name_text(ast_names, type_name)}")
+        }
+        .StrMatchLit | .BinMatchLit | .Float | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
-sema_genmod_literal_text: fn(value: Expr) -> String {
-    if value == {
-        .Int(number, _, _, _, _) -> "Int:{number}"
-        .Bool(flag, _, _) -> if flag -> "Bool:true" else -> "Bool:false"
-        .Char(text, _, _) -> "Char:{text}"
-        .Str(_, _, _) -> "String:{sema_genmod_text(value) ?? ""}"
-        .EnumLit(type_name, variant, _, _, _, _, _) -> "{type_name}.{variant}"
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Unit(_, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> ""
+sema_genmod_literal_text: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> String {
+    if ast_expr_kind(tables, value) == {
+        .Int -> {
+            int_view: ast_expr_int(tables, value)
+            number: int_view.value
+            "Int:{number}"
+        }
+        .Bool -> {
+            bool_view: ast_expr_bool(tables, value)
+            flag: bool_view.value
+            if flag { "Bool:true" } else { "Bool:false" }
+        }
+        .Char -> {
+            char_view: ast_expr_char(tables, value)
+            text: char_view.value
+            "Char:{ast_name_text(ast_names, text)}"
+        }
+        .Str -> "String:{sema_genmod_text(ast_names, tables, value) ?? ""}"
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, value)
+            type_name: enum_lit_view.type_name
+            variant: enum_lit_view.variant
+            "{ast_name_text(ast_names, type_name)}.{ast_name_text(ast_names, variant)}"
+        }
+        .StrMatchLit | .BinMatchLit | .Float | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
     }
 }
 
-sema_genmod_literal_type: fn(value: Expr) -> Type? {
-    if value == {
-        .Int(_, _, _, _, _) -> Val(Type.Int)
-        .Bool(_, _, _) -> Val(Type.Bool)
-        .Char(_, _, _) -> Val(Type.Char)
-        .Str(_, _, _) -> Val(Type.String)
-        .EnumLit(type_name, _, _, _, _, _, _) -> Val(Type.Named{name: type_name})
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Unit(_, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+sema_genmod_literal_type: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> Type? {
+    if ast_expr_kind(tables, value) == {
+        .Int -> Val(Type.Int)
+        .Bool -> Val(Type.Bool)
+        .Char -> Val(Type.Char)
+        .Str -> Val(Type.String)
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, value)
+            type_name: enum_lit_view.type_name
+            Val(Type.Named{name: ast_name_text(ast_names, type_name)})
+        }
+        .StrMatchLit | .BinMatchLit | .Float | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
+    }
+}
+
+// Read-only fold over the shared Interner with any newly constructed string
+// literals interned into `delta` instead of copying the global NameTable.
+sema_genmod_fold_ro: fn(shared: Interner, delta: ^InternerDelta, tables: ^ASTTables, expression: ExprNode, values: SemaInlineValues, enums: SemaGenericModuleEnums) -> ExprNode? {
+    if ast_expr_kind(tables, expression) == {
+        .Int -> {
+            int_view: ast_expr_int(tables, expression)
+            number: int_view.value
+            span: int_view.span
+            node: int_view.id
+            Val(ast_add_expr_int(^tables, number, span, None, name_empty(), node))
+        }
+        .Bool | .Char -> Val(ExprNode{id: expression.id})
+        .Str -> {
+            span: ast_expr_str(tables, expression).span
+            node: ast_expr_str(tables, expression).id
+            text: sema_genmod_text_ro(shared, delta, tables, expression) ?? return None
+            Val(ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: delta_name_intern(shared, ^delta, text)}}, span, node))
+        }
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, expression)
+            value: paren_view.value
+            sema_genmod_fold_ro(shared, ^delta, ^tables, value, values, enums)
+        }
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expression)
+            name: ident_view.name
+            sema_inline_value_of(values, delta_name_text(shared, delta, name))
+        }
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expression)
+            op: unary_view.op
+            operand: unary_view.operand
+            span: unary_view.span
+            inner: sema_genmod_fold_ro(shared, ^delta, ^tables, operand, values, enums) ?? return None
+            if op == {
+                .Neg -> if ast_expr_kind(tables, inner) == {
+                    .Int -> {
+                        int_view: ast_expr_int(tables, inner)
+                        number: int_view.value
+                        node: int_view.id
+                        Val(ast_add_expr_int(^tables, 0 - number, span, None, name_empty(), node))
+                    }
+                    .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
+                }
+                .Not -> if ast_expr_kind(tables, inner) == {
+                    .Bool -> {
+                        bool_view: ast_expr_bool(tables, inner)
+                        flag: bool_view.value
+                        node: bool_view.id
+                        Val(ast_add_expr_bool(^tables, !flag, span, node))
+                    }
+                    .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
+                }
+                .Complement -> if ast_expr_kind(tables, inner) == .Int { iv: ast_expr_int(tables, inner); Val(ast_add_expr_int(^tables, 0 - iv.value - 1, span, None, name_empty(), iv.id)) } else { None }
+            }
+        }
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expression)
+            op: binary_view.op
+            left: binary_view.left
+            right: binary_view.right
+            span: binary_view.span
+            lhs: sema_genmod_fold_ro(shared, ^delta, ^tables, left, values, enums) ?? return None
+            rhs: sema_genmod_fold_ro(shared, ^delta, ^tables, right, values, enums) ?? return None
+            if ast_expr_kind(tables, lhs) == .Int {
+                int_view_2: ast_expr_int(tables, lhs)
+                left_number: int_view_2.value
+                if ast_expr_kind(tables, rhs) == .Int {
+                    int_view_3: ast_expr_int(tables, rhs)
+                    right_number: int_view_3.value
+                    if op == BinOp.Add {
+                        return Val(ast_add_expr_int(^tables, left_number + right_number, span, None, name_empty(), AST_NODE_GENERATED))
+                    }
+                    if op == BinOp.Sub {
+                        return Val(ast_add_expr_int(^tables, left_number - right_number, span, None, name_empty(), AST_NODE_GENERATED))
+                    }
+                    if op == BinOp.Mul {
+                        return Val(ast_add_expr_int(^tables, left_number * right_number, span, None, name_empty(), AST_NODE_GENERATED))
+                    }
+                    if op == BinOp.Lt {
+                        return Val(ast_add_expr_bool(^tables, left_number < right_number, span, AST_NODE_GENERATED))
+                    }
+                    if op == BinOp.Le {
+                        return Val(ast_add_expr_bool(^tables, left_number <= right_number, span, AST_NODE_GENERATED))
+                    }
+                    if op == BinOp.Gt {
+                        return Val(ast_add_expr_bool(^tables, left_number > right_number, span, AST_NODE_GENERATED))
+                    }
+                    if op == BinOp.Ge {
+                        return Val(ast_add_expr_bool(^tables, left_number >= right_number, span, AST_NODE_GENERATED))
+                    }
+                }
+            }
+            if ast_expr_kind(tables, lhs) == .Bool {
+                bool_view_2: ast_expr_bool(tables, lhs)
+                left_flag: bool_view_2.value
+                if ast_expr_kind(tables, rhs) == .Bool {
+                    bool_view_3: ast_expr_bool(tables, rhs)
+                    right_flag: bool_view_3.value
+                    if op == BinOp.And {
+                        return Val(ast_add_expr_bool(^tables, left_flag && right_flag, span, AST_NODE_GENERATED))
+                    }
+                    if op == BinOp.Or {
+                        return Val(ast_add_expr_bool(^tables, left_flag || right_flag, span, AST_NODE_GENERATED))
+                    }
+                }
+            }
+            if op == BinOp.Eq || op == BinOp.Ne {
+                left_key: sema_genmod_literal_key_ro(shared, delta, tables, lhs) ?? return None
+                right_key: sema_genmod_literal_key_ro(shared, delta, tables, rhs) ?? return None
+                if left_key != right_key { return None }
+                same: sema_genmod_literal_text_ro(shared, delta, tables, lhs) == sema_genmod_literal_text_ro(shared, delta, tables, rhs)
+                return Val(ast_add_expr_bool(^tables, if op == BinOp.Eq { same } else { !same }, span, AST_NODE_GENERATED))
+            }
+            if op != BinOp.Add { return None }
+            left_text: sema_genmod_text_ro(shared, delta, tables, lhs) ?? return None
+            right_text: sema_genmod_text_ro(shared, delta, tables, rhs) ?? return None
+            Val(ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: delta_name_intern(shared, ^delta, "{left_text}{right_text}")}}, span, AST_NODE_GENERATED))
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, expression)
+            base: field_view.base
+            member: field_view.member
+            span: field_view.span
+            if sema_fact_build_rooted(shared.names, tables, tables, base) {
+                path: sema_fact_path_text(shared.names, tables, tables, base, delta_name_text(shared, delta, member)) ?? return None
+                setting: sema_inline_value_of(values, path) ?? return None
+                return Val(sema_genmod_setting_at(^tables, setting, span))
+            }
+            if ast_expr_kind(tables, base) == .Ident {
+                ident_view_2: ast_expr_ident(tables, base)
+                enum_name: ident_view_2.name
+                fieldless: sema_genmod_enum_fieldless(enums, delta_name_text(shared, delta, enum_name))
+                if fieldless {
+                    return Val(ast_add_expr_enum_lit(^tables, Name{id: enum_name.id}, Name{id: member.id}, None, [EnumLitArg]{}, false, span, AST_NODE_GENERATED))
+                }
+            }
+            None
+        }
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, expression)
+            enum_name: enum_lit_view.type_name
+            variant: enum_lit_view.variant
+            span: enum_lit_view.span
+            node: enum_lit_view.id
+            fieldless: sema_genmod_enum_fieldless(enums, delta_name_text(shared, delta, enum_name))
+            if enum_lit_view.args.len() == 0 && fieldless {
+                return Val(ast_add_expr_enum_lit(^tables, Name{id: enum_name.id}, Name{id: variant.id}, None, [EnumLitArg]{}, false, span, node))
+            }
+            None
+        }
+        .StrMatchLit | .BinMatchLit | .Float | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
+    }
+}
+
+priv sema_genmod_text_ro: fn(shared: Interner, delta: InternerDelta, tables: ASTTables, value: ExprNode) -> String? {
+    if ast_expr_kind(tables, value) == .Str {
+        str_view: ast_expr_str(tables, value)
+        ^text: ""
+        loop part in str_view.parts {
+            if part == {
+                .Lit(literal) -> text = "{text}{delta_name_text(shared, delta, literal)}"
+                .Interp(_, _) | .Byte(_) -> return None
+            }
+        }
+        return Val(text)
+    }
+    None
+}
+
+priv sema_genmod_literal_key_ro: fn(shared: Interner, delta: InternerDelta, tables: ASTTables, value: ExprNode) -> String? {
+    if ast_expr_kind(tables, value) == {
+        .Int -> Val("Int")
+        .Bool -> Val("Bool")
+        .Char -> Val("Char")
+        .Str -> Val("String")
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, value)
+            type_name: enum_lit_view.type_name
+            Val("enum {delta_name_text(shared, delta, type_name)}")
+        }
+        .StrMatchLit | .BinMatchLit | .Float | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
+    }
+}
+
+priv sema_genmod_literal_text_ro: fn(shared: Interner, delta: InternerDelta, tables: ASTTables, value: ExprNode) -> String {
+    if ast_expr_kind(tables, value) == {
+        .Int -> {
+            int_view: ast_expr_int(tables, value)
+            number: int_view.value
+            "Int:{number}"
+        }
+        .Bool -> {
+            bool_view: ast_expr_bool(tables, value)
+            flag: bool_view.value
+            if flag { "Bool:true" } else { "Bool:false" }
+        }
+        .Char -> {
+            char_view: ast_expr_char(tables, value)
+            text: char_view.value
+            "Char:{delta_name_text(shared, delta, text)}"
+        }
+        .Str -> "String:{sema_genmod_text_ro(shared, delta, tables, value) ?? ""}"
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, value)
+            type_name: enum_lit_view.type_name
+            variant: enum_lit_view.variant
+            "{delta_name_text(shared, delta, type_name)}.{delta_name_text(shared, delta, variant)}"
+        }
+        .StrMatchLit | .BinMatchLit | .Float | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
     }
 }

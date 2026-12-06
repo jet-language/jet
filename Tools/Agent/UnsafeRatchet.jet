@@ -18,8 +18,10 @@
 // its package's `policy.memory` kernel files. The count of regions outside
 // kernel files that perform a raw memory action is ratcheted like the region
 // counts, against a one-line baseline beside the unsafe-ratchet data; the
-// memory kernel cutover takes it to zero. `--inventory` prints the classified
-// regions on demand, `--inventory --json` for tools.
+// memory kernel cutover takes it to zero. A region that performs no raw memory
+// action gets a REGION_CLASSES class instead (syscall, start-up state, host
+// leaf, ...). `--inventory` prints the classified regions on demand,
+// `--inventory --json` for tools.
 //
 // The scanner works on UTF-8 bytes. Positions and columns match the source
 // text: a column counts Unicode scalars, as the baseline rows always have.
@@ -60,19 +62,19 @@ SKIP_DIRECTORIES: [".agent-worktrees", ".cache", ".claude", ".git", ".jet", ".tm
 // E3101).
 RAW_OPERATIONS: ["pointer dereference", "pointer from address", "volatile access", "POSIX control"]
 
-POINTER_DEREFERENCE: Regex{"\.\*"}
+POINTER_DEREFERENCE: Regex{\.\*}
 
-POINTER_FROM_ADDRESS: Regex{"\bPtr\s*<[^>]*>\s*\.\s*from_addr\s*\("}
+POINTER_FROM_ADDRESS: Regex{\bPtr\s*<[^>]*>\s*\.\s*from_addr\s*\(}
 
-VOLATILE_ACCESS: Regex{"\bcore\s*\.\s*mem\s*\.\s*volatile_(?:read|write)\b"}
+VOLATILE_ACCESS: Regex{\bcore\s*\.\s*mem\s*\.\s*volatile_(?:read|write)\b}
 
-POSIX_CONTROL: Regex{"\bcore\s*\.\s*sys\s*\.\s*(?:fork|setuid|setgid|set_user_ids|set_group_ids|setpgid|setpgrp|setsid|initgroups|kill|reset_signal|wait|waitpid|pipe|close_fd|mkfifo|mknod|umask|getpriority|setpriority|set_scheduling|set_wall_clock|utime|atexit|stop)\s*\("}
+POSIX_CONTROL: Regex{\bcore\s*\.\s*sys\s*\.\s*(?:fork|setuid|setgid|set_user_ids|set_group_ids|setpgid|setpgrp|setsid|initgroups|kill|reset_signal|wait|waitpid|pipe|close_fd|mkfifo|mknod|umask|getpriority|setpriority|set_scheduling|set_wall_clock|utime|atexit|stop)\s*\(}
 
 MANIFEST_NAME: "^name\\s*:\\s*\"([^\"]+)\""
 
-LETTER: Regex{"\p{{L}}"}
+LETTER: Regex{\p{L}}
 
-LETTER_OR_NUMBER: Regex{"[\p{{L}}\p{{N}}]"}
+LETTER_OR_NUMBER: Regex{[\p{L}\p{N}]}
 
 // The vetted runtime boundary for signal handlers: an `#Unsafe` region outside
 // these paths may not install a signal handler, whatever the baseline says.
@@ -86,7 +88,7 @@ SIGNAL_BOUNDARY: ["Compiler/JetRuntime/", "Compiler/JetBackend/Source/Image/Load
 // or by its OS_SYS constant), the C signal family, and the Core calls that
 // register a handler. core.sys.reset_signal only restores the default action;
 // it is a POSIX control, gated like the others.
-SIGNAL_REGISTRATION: Regex{"\b(?:rt_sigaction|sigaction|bsd_signal|sysv_signal|sigset|signal|on_signal|on_interrupt)\s*\(|\b(?:OS_SYS_RT_SIGACTION|SYS_rt_sigaction)\b|\bos_syscall\w*\s*\(\s*(?:I64\s*\{{\s*)?13\s*[}},]"}
+SIGNAL_REGISTRATION: Regex{\b(?:rt_sigaction|sigaction|bsd_signal|sysv_signal|sigset|signal|on_signal|on_interrupt)\s*\(|\b(?:OS_SYS_RT_SIGACTION|SYS_rt_sigaction)\b|\bos_syscall\w*\s*\(\s*(?:I64\s*\{\s*)?13\s*[},]}
 
 // The baseline line for the outside-kernel count, closed by ` -->`.
 MEMORY_BASELINE: "<!-- memory-kernel:outside "
@@ -97,33 +99,38 @@ MEMORY_AREA_PREFIXES: ["Compiler/JetRuntime/", "Compiler/JetBackend/Source/OS/",
 
 MEMORY_AREA_NAMES: ["runtime", "OS layer", "compiler", "Core", "Jetpack"]
 
+// The MEMORY_AREA_NAMES index of the OS layer, whose functions are the
+// runtime's system-call and CPU leaves.
+OS_LAYER_AREA: 1
+
 // The raw memory actions, each spotted by its pattern over a region's code
-// with comments and quoted text blanked. A region none of them match is `other`.
+// with comments and quoted text blanked. A region none of them match takes a
+// REGION_CLASSES class.
 MEMORY_ACTIONS: ["allocate", "free", "resize", "raw read/write", "pointer offset", "byte copy/move", "atomic", "OS mapping", "foreign crossing"]
 
 MEMORY_PATTERNS: [Regex]{
-    Regex{"\balloc_raw\b|\b__context_take\b|\bjet_rt_alloc\w*\s*\(|\balloc_try\w*\s*\(|\brt_alloc\w*\s*\(|\bmalloc\s*\(|\bcalloc\s*\(|\bRegion\s*\.\s*adopt\b|\.\s*allocate\s*\(|\balloc_(?:take|slab|block|large|user_take)\w*\s*\(|\bjet_alloc\w*\s*\(|\badopt\s*:\s*fn\b"},
-    Regex{"\bfree_raw\b|\b__context_give\b|\bjet_rt_free\w*\s*\(|\balloc_free\w*\s*\(|\bfree\s*\(|\balloc_give\w*\s*\(|\brt_free\w*\s*\(|\bjet_rt_block_release\b|\balloc_(?:user_)?drop\w*\s*\("},
-    Regex{"\brealloc\b|\b__list_reserve_exact\b|\bmem\s*\.\s*list_append\b|\.\s*resize\s*\(|\balloc_grow\w*\s*\(|\bjet_rt_realloc\w*\s*\(|\brt_grow\w*\s*\("},
-    Regex{"[\w\)\]]\s*\.\*|\bos_(?:load|store)_\w+\s*\(|\bvolatile_(?:read|write)\b|\bstream_store\b|\bfrom_addr\b|\b__string_byte\b|\bstring_byte\b|\b(?:raw_)?(?:load|store)_[iu](?:8|16|32|64)\s*\(|\bmem\s*\.\s*window\b|\bpeek\w*\s*\(|\bpoke\w*\s*\(|\bsync_(?:load|store)\w*\s*\(|\brt_(?:load|store)\w*\s*\("},
-    Regex{"\.\s*(?:byte_)?offset\s*\(|\b__ptr_(?:byte_)?offset\b|\.\s*cast\s*<|\bcast_ptr\b|\baddress_of\b|(?:\n|[=(,:\[{{]|\breturn)\s*\*[A-Za-z_(]|\.\s*addr\b"},
-    Regex{"\bmem\s*\.\s*(?:copy|fill|move|list_append|list_copy)\b|\bcopy\s*<|\bfill\s*<|\bmem(?:cpy|move|set)\b|\b\w*(?:copy|move|fill|wipe)_bytes\w*\s*\(|\bos_(?:copy|fill|zero)\w*\s*\("},
-    Regex{"\bos_cas\w*\s*\(|\b[Aa]tomic\w*|\bfetch_(?:add|sub|or|and)|\bfutex|\bsync_(?:cas|swap|add|fence)\w*\s*\(|\bos_(?:xadd|xchg|swap|fetch_|fence)\w*\s*\(|\bcompare_exchange"},
-    Regex{"\bos_syscall\w*\s*\(\s*(?:I64\s*\{{\s*)?(?:9|10|11|25|28|319)\b|\bOS_SYS_(?:MMAP|MPROTECT|MUNMAP|MREMAP|MADVISE|MEMFD_CREATE|BRK)\b|\bm(?:un)?map\b|\bmprotect\b|\bmremap\b|\bmadvise\b|\bVirtual(?:Alloc|Free|Protect)\b|\b__region_(?:reserve|release)\b|\bmem\s*\.\s*(?:mapped|unmapping)\b|\balloc_(?:un)?map\w*\s*\(|\bmemfd|\bos_(?:mmap|munmap|mprotect|map|unmap|protect)\w*\s*\("},
-    Regex{"\bFFI\s*\(\s*(?:c|cpp|rust|zig)\s*\)|#\s*Import\b|\bextern\b|\bffi\s*\.|\bLibrary\s*\.\s*open\b|\.\s*symbol\s*<|\bos_call\w*\s*\(|\bdl(?:open|sym)\b|\bjet_rt_c_\w+\s*\(|\bc\s*\.\s*[a-z_]+\s*\.|\blibc\s*\."},
+    Regex{\balloc_raw\b|\b__context_take\b|\bjet_rt_alloc\w*\s*\(|\balloc_try\w*\s*\(|\brt_alloc\w*\s*\(|\bmalloc\s*\(|\bcalloc\s*\(|\bRegion\s*\.\s*adopt\b|\.\s*allocate\s*\(|\balloc_(?:take|slab|block|large|user_take)\w*\s*\(|\bjet_alloc\w*\s*\(|\badopt\s*:\s*fn\b},
+    Regex{\bfree_raw\b|\b__context_give\b|\bjet_rt_free\w*\s*\(|\balloc_free\w*\s*\(|\bfree\s*\(|\balloc_give\w*\s*\(|\brt_free\w*\s*\(|\bjet_rt_block_release\b|\balloc_(?:user_)?drop\w*\s*\(},
+    Regex{\brealloc\b|\b__list_reserve_exact\b|\bmem\s*\.\s*list_append\b|\.\s*resize\s*\(|\balloc_grow\w*\s*\(|\bjet_rt_realloc\w*\s*\(|\brt_grow\w*\s*\(},
+    Regex{[\w\)\]]\s*\.\*|\bos_(?:load|store)_\w+\s*\(|\bvolatile_(?:read|write)\b|\bstream_store\b|\bfrom_addr\b|\b__string_byte\b|\bstring_byte\b|\b__ptr_(?:write_uninit|read_move|drop_in_place)\b|\b(?:raw_)?(?:load|store)_[iu](?:8|16|32|64)\s*\(|\bmem\s*\.\s*window\b|\bpeek\w*\s*\(|\bpoke\w*\s*\(|\bsync_(?:load|store)\w*\s*\(|\brt_(?:load|store)\w*\s*\(},
+    Regex{\.\s*(?:byte_)?offset\s*\(|\b__ptr_(?:byte_)?offset\b|\.\s*cast\s*<|\bcast_ptr\b|\baddress_of\b|(?:\n|[=(,:\[{]|\breturn)\s*\*[A-Za-z_(]|\.\s*addr\b},
+    Regex{\bmem\s*\.\s*(?:copy|fill|move|list_append|list_copy)\b|\bcopy\s*<|\bfill\s*<|\bmem(?:cpy|move|set)\b|\b\w*(?:copy|move|fill|wipe)_bytes\w*\s*\(|\bos_(?:copy|fill|zero)\w*\s*\(},
+    Regex{\bos_cas\w*\s*\(|\b[Aa]tomic\w*|\bfetch_(?:add|sub|or|and)|\bfutex|\bsync_(?:cas|swap|add|fence)\w*\s*\(|\bos_(?:xadd|xchg|swap|fetch_|fence)\w*\s*\(|\bcompare_exchange},
+    Regex{\bos_syscall\w*\s*\(\s*(?:I64\s*\{\s*)?(?:9|10|11|25|28|319)\b|\bOS_SYS_(?:MMAP|MPROTECT|MUNMAP|MREMAP|MADVISE|MEMFD_CREATE|BRK)\b|\bm(?:un)?map\b|\bmprotect\b|\bmremap\b|\bmadvise\b|\bVirtual(?:Alloc|Free|Protect)\b|\b__region_(?:reserve|release)\b|\bmem\s*\.\s*(?:mapped|unmapping)\b|\balloc_(?:un)?map\w*\s*\(|\bmemfd|\bos_(?:mmap|munmap|mprotect|map|unmap|protect)\w*\s*\(},
+    Regex{\bFFI\s*\(\s*(?:c|cpp|rust|zig)\s*\)|#\s*Import\b|\bextern\b|\bffi\s*\.|\bLibrary\s*\.\s*open\b|\.\s*symbol\s*<|\bos_call\w*\s*\(|\bdl(?:open|sym)\b|\bjet_rt_c_\w+\s*\(|\bc\s*\.\s*[a-z_]+\s*\.|\blibc\s*\.},
 }
 
 // An `#FFI(asm)` template is read as written: a memory operand reads or
 // writes raw memory, a string instruction copies or fills bytes, a locked or
 // exchanging instruction is atomic, and a call through a register or operand
 // crosses into foreign code.
-ASM_ADDRESSING: Regex{"\bptr\s*\[|\[\s*(?:\{{\w+\}}|r[a-z0-9]+\b|e[a-z]{{2}}\b)"}
+ASM_ADDRESSING: Regex{\bptr\s*\[|\[\s*(?:\{\w+\}|r[a-z0-9]+\b|e[a-z]{2}\b)}
 
-ASM_BYTE_COPY: Regex{"\brep\w*\s+(?:movs|stos)"}
+ASM_BYTE_COPY: Regex{\brep\w*\s+(?:movs|stos)}
 
-ASM_ATOMIC: Regex{"\block\b|\bxchg|\bxadd|\bcmpxchg|\bmfence\b"}
+ASM_ATOMIC: Regex{\block\b|\bxchg|\bxadd|\bcmpxchg|\bmfence\b}
 
-ASM_CALL: Regex{"\bcall\s+(?:r[a-z0-9]+\b|\{{)"}
+ASM_CALL: Regex{\bcall\s+(?:r[a-z0-9]+\b|\{)}
 
 RAW_READ_WRITE: 3
 
@@ -133,13 +140,146 @@ ATOMIC: 6
 
 FOREIGN_CROSSING: 8
 
+// The classes of a region that performs no raw memory action, in the order a
+// region takes the first that fits:
+// - syscall: spells a Linux system call (`os_syscall*`, `host_syscall`, an
+//   `OS_SYS_*` number, a `syscall` instruction in an `#FFI(asm)` template);
+// - CPU instruction: an `#FFI(asm)` leaf that makes no system call (pause,
+//   cpuid, rdtsc, a TLS base read);
+// - start-up state: writes package-level mutable state on a path its reason
+//   places before any other thread or reader exists (STARTUP_REASON);
+// - shared state: writes package-level mutable state otherwise (under a lock,
+//   an idempotent install, a once latch);
+// - layout view: reads or writes a runtime block through an `rt_ptr<Layout>`
+//   view;
+// - process control: a POSIX process control (POSIX_CONTROL_NAMES) or the
+//   unmapped process exit;
+// - crypto expert: calls a `core.crypto.expert` primitive (by its full path
+//   or through a binding of the module or its `__core_crypto_ct` engine), or
+//   is one;
+// - secret owner: borrows, views or hands over a Secret owner's bytes, or
+//   crosses the vault provider;
+// - host leaf: calls a runtime host leaf through a `jet.runtime` binding;
+// - private carrier: builds or inspects a compiler-private Dyn or event
+//   carrier, or a private `core.mem` intrinsic;
+// - unchecked text: builds SQL or a shell command from unchecked text;
+// - DSL hook: calls a literal type's `build` hook;
+// - ownership transfer: consumes a linear owner (`consume`);
+// - kernel call: calls an `#Unsafe` function whose own region performs a raw
+//   memory action;
+// - contract call: calls only functions that carry no `#Unsafe` of their own,
+//   so the region states a precondition the callee's signature does not;
+// - no operation: a region whose code calls and writes nothing.
+// A region that calls an `#Unsafe` function, or an OS-layer function whose
+// body holds a region, takes that function's class when its own code fits
+// none. A region no class fits is `other`.
+REGION_CLASSES: ["syscall", "CPU instruction", "start-up state", "shared state", "layout view", "process control", "crypto expert", "secret owner", "host leaf", "private carrier", "unchecked text", "DSL hook", "ownership transfer", "kernel call", "contract call", "no operation"]
+
+SYSCALL_CLASS: 0
+
+CPU_CLASS: 1
+
+STARTUP_CLASS: 2
+
+SHARED_STATE_CLASS: 3
+
+LAYOUT_VIEW_CLASS: 4
+
+PROCESS_CONTROL_CLASS: 5
+
+CRYPTO_EXPERT_CLASS: 6
+
+SECRET_OWNER_CLASS: 7
+
+HOST_LEAF_CLASS: 8
+
+PRIVATE_CARRIER_CLASS: 9
+
+UNCHECKED_TEXT_CLASS: 10
+
+DSL_HOOK_CLASS: 11
+
+OWNERSHIP_CLASS: 12
+
+KERNEL_CALL_CLASS: 13
+
+CONTRACT_CALL_CLASS: 14
+
+NO_OPERATION_CLASS: 15
+
+SYSCALL_CALL: Regex{\bos_syscall\w*\s*\(|\bhost_syscall\s*\(|\bhost_call\d*\s*\(|\bobserve_syscall\s*\(|\bx64_trace_call\s*\(|\b[A-Z][A-Z0-9]*_SYS_[A-Z0-9_]+\b}
+
+// The `syscall` instruction of an `#FFI(asm)` template.
+ASM_SYSCALL: Regex{\bsyscall\b}
+
+LAYOUT_VIEW: Regex{\brt_ptr\s*<}
+
+// The POSIX controls (POSIX_CONTROL, and the getpgid and getsid inspections
+// Core/Sys also gates): a declared `#Unsafe` function of Core/Sys, or a call
+// through a `sys` binding.
+POSIX_CONTROL_NAMES: ["fork", "setuid", "setgid", "set_user_ids", "set_group_ids", "setpgid", "setpgrp", "setsid", "initgroups", "kill", "reset_signal", "wait", "waitpid", "pipe", "close_fd", "mkfifo", "mknod", "umask", "getpriority", "setpriority", "set_scheduling", "set_wall_clock", "utime", "atexit", "stop", "getpgid", "getsid"]
+
+POSIX_CONTROL_FILE: "Core/Sys/"
+
+UNMAPPED_EXIT: Regex{\bexit_unmapped\s*\(}
+
+UNMAPPED_EXIT_NAME: "exit_unmapped"
+
+CRYPTO_EXPERT: Regex{\bcore\s*\.\s*crypto\s*\.\s*expert\s*\.\s*\w+\s*\(}
+
+// A `use` block binding of `core.crypto.expert` or of its private fixed-limb
+// engine part `__core_crypto_ct`.
+EXPERT_BINDING: Regex{\b([A-Za-z_]\w*)[ \t]*:[ \t]*(?:core\s*\.\s*crypto\s*\.\s*expert|__core_crypto_ct)[ \t]*(?:\n|$)}
+
+EXPERT_ENGINE: "__core_crypto_ct"
+
+// The Core module whose `#Unsafe` functions are the crypto expert primitives.
+CRYPTO_EXPERT_FILE: "Core/Crypto/Expert.jet"
+
+SECRET_OWNER: Regex{\b__\w*(?:secret|key)\w*\s*[<(]|\bvault\s*\.\s*\w+\s*[<(]}
+
+PRIVATE_CARRIER: Regex{\.\s*(?:Number|Bytes)\s*\(|\bmem\s*\.\s*__\w+}
+
+UNCHECKED_TEXT: Regex{\b(?:SQL|Sh)\s*\.\s*raw\s*\(}
+
+DSL_HOOK: Regex{\b[A-Z]\w*\s*\.\s*build\s*\(|\b__query_\w+\s*[<(]}
+
+OWNERSHIP_TRANSFER: Regex{\bconsume\s*\(}
+
+// A `name: jet.runtime...` binding of a `use` block.
+RUNTIME_BINDING: Regex{\b([A-Za-z_]\w*)\s*:\s*jet\s*\.\s*runtime\b}
+
+// A call `name(` or `name<T>(`, not a `#Marker(`; group 1 is the name.
+CALLED_NAME: Regex{(?<!#)\b([A-Za-z_]\w*)\s*(?:<[^()<>]*>)?\s*\(}
+
+// A qualified call `binding.name(`; group 1 is the binding, group 2 the name.
+QUALIFIED_CALL: Regex{\b([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*(?:<[^()<>]*>)?\s*\(}
+
+// A plain assignment statement `name = …` or `name += …`; group 1 is the name.
+ASSIGNED_NAME: Regex{(?:^|[\n;\x7B])[ \t]*([A-Za-z_]\w*)[ \t]*(?:\+|-|\*|/|%|\||&|~|<<|>>)?=[^=]}
+
+// A package-level mutable declaration line, `^name:` or `#Persist ^name:`;
+// group 1 is the name.
+GLOBAL_DECLARATION: Regex{^(?:#Persist[ \t]+)?\^([A-Za-z_]\w*)[ \t]*:}
+
+// A reason that places a state write before any other thread or reader of
+// the state exists.
+STARTUP_REASON: Regex{runtime-init|before (?:any|every) other thread|before (?:it|the program|the image) starts any|single-threaded|precedes user code|image.s only thread|runs on one thread|on its one thread|startup|before any (?:task|test|fiber|lease|handler|call|turn|program thread)|before the (?:init arrays|entry|program|timer|first|writer|exit|table)|no (?:timer|sampler) is armed|start runs|runs once|runs alone|before it serves|sets it before|configures before|handler can run}
+
+// Words CALLED_NAME matches that call nothing.
+NOT_CALLS: ["fn", "if", "loop", "return", "match", "while", "else"]
+
 // A package's kernel files: `policy: { memory: .Kernel(["src/kernel", ...]) }`
 // in its package.jet, each path relative to the package, a file or a directory.
-MEMORY_KERNEL_FIELD: Regex{"\bmemory\s*:\s*\.\s*Kernel\s*\(\s*\[([^\]]*)\]"}
+MEMORY_KERNEL_FIELD: Regex{\bmemory\s*:\s*\.\s*Kernel\s*\(\s*\[([^\]]*)\]}
 
-QUOTED_PATH: Regex{"\"([^\"]*)\""}
+QUOTED_PATH: Regex{\"([^\"]*)\"}
+
+TAB: 9
 
 NEWLINE: 10
+
+SPACE: 32
 
 BANG: 33
 
@@ -171,6 +311,8 @@ BACKSLASH: 92
 
 CLOSE_BRACKET: 93
 
+CARET: 94
+
 UNDERSCORE: 95
 
 BACKTICK: 96
@@ -184,7 +326,7 @@ RatchetError: struct {
     message: String,
 }
 
-ratchet_fail: fn(message: String) -> RatchetError { RatchetError{message: message} }
+ratchet_fail: fn(message: String) -> RatchetError { RatchetError{message: message.copy()} }
 
 Options: struct {
     root: String,
@@ -313,6 +455,46 @@ MemoryRow: struct {
     // The file is one of its package's kernel files, or no package.jet holds
     // it (a loose file is its own kernel).
     kernel: Bool,
+    // The region's class when it performs no raw memory action, an index into
+    // REGION_CLASSES; -1 for a memory region and until classified, and for a
+    // region no class fits.
+    class: Int,
+    // What classify_regions reads. The marker's reason; the function the
+    // marker heads ("" for a block); for a block in the OS layer, the
+    // function whose body holds it ("" otherwise); one flag per
+    // REGION_CLASSES entry the region's own code decides; the bare names it
+    // assigns and the functions it calls.
+    reason: String,
+    declared: String,
+    wrapper: String,
+    traits: [Bool],
+    assigned: [String],
+    calls: [String],
+    // The directory of its package (mark_kernels), "" for the root or none.
+    package: String,
+}
+
+// The bindings of a file's `use` block that the classes read.
+FileBindings: struct {
+    // Names of `jet.runtime` modules.
+    runtime: [String],
+    // Names of `core.crypto.expert`.
+    expert: [String],
+}
+
+// A package-level mutable name and the file that declares it.
+FileGlobal: struct {
+    file: String,
+    name: String,
+    // The declaring package's directory, as MemoryRow.package.
+    package: String,
+}
+
+// The memory inventory's regions and the package-level mutable names their
+// files declare.
+MemoryScan: struct {
+    rows: [MemoryRow],
+    globals: [FileGlobal],
 }
 
 // The kernel declaration of a package that holds inventory regions.
@@ -337,7 +519,8 @@ usage: fn() -> String {
         "--check never writes: any difference from the baseline, a shrink included, fails.",
         "The count of Compiler, Core and Jetpack regions outside memory kernel files that perform a raw",
         "memory action is ratcheted the same way: a rise fails, a fall lowers the baseline.",
-        "--inventory prints every such region with its actions and kernel; --json prints it as JSON.",
+        "--inventory prints every such region with its actions, or the class of one that performs none,",
+        "and its kernel; --json prints it as JSON.",
     }.join("\n")
 }
 
@@ -345,7 +528,7 @@ usage: fn() -> String {
 // Bytes and text
 
 byte_at: fn(source: [U8], index: Int) -> Int {
-    if index < 0 || index >= source.len() -> return -1
+    if index < 0 || index >= source.len() { return -1 }
     Int{source[index]}
 }
 
@@ -365,9 +548,9 @@ span_text: fn(source: [U8], start: Int, end: Int) -> String {
 // `word` sits at `index`.
 bytes_at: fn(source: [U8], index: Int, word: String) -> Bool {
     expected: word.bytes()
-    if index < 0 || index + expected.len() > source.len() -> return false
+    if index < 0 || index + expected.len() > source.len() { return false }
     loop offset in 0..<expected.len() {
-        if source[index + offset] != expected[offset] -> return false
+        if source[index + offset] != expected[offset] { return false }
     }
     true
 }
@@ -382,9 +565,9 @@ triple_quote_at: fn(source: [U8], index: Int) -> Bool {
 
 // Byte width of the UTF-8 scalar whose first byte is `lead`.
 scalar_width: fn(lead: Int) -> Int {
-    if lead < 192 -> return 1
-    if lead < 224 -> return 2
-    if lead < 240 -> return 3
+    if lead < 192 { return 1 }
+    if lead < 224 { return 2 }
+    if lead < 240 { return 3 }
     4
 }
 
@@ -393,15 +576,15 @@ is_continuation: fn(byte: Int) -> Bool { byte >= 128 && byte < 192 }
 code_point: fn(source: [U8], index: Int) -> Int {
     lead: byte_at(source, index)
     width: scalar_width(lead)
-    if width == 1 -> return lead
-    ^value: if width == 2 -> lead - 192 else if width == 3 -> lead - 224 else -> lead - 240
-    loop offset in 1..<width -> value = value * 64 + byte_at(source, index + offset) - 128
+    if width == 1 { return lead }
+    ^value: if width == 2 { lead - 192 } else if width == 3 { lead - 224 } else { lead - 240 }
+    loop offset in 1..<width { value = value * 64 + byte_at(source, index + offset) - 128 }
     value
 }
 
 scalar_text: fn(source: [U8], index: Int) -> String {
     end: index + scalar_width(byte_at(source, index))
-    span_text(source, index, if end > source.len() -> source.len() else -> end)
+    span_text(source, index, if end > source.len() { source.len() } else { end })
 }
 
 ascii_letter: fn(byte: Int) -> Bool { (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) }
@@ -410,15 +593,15 @@ ascii_digit: fn(byte: Int) -> Bool { byte >= 48 && byte <= 57 }
 
 identifier_start_at: fn(source: [U8], index: Int) -> Bool {
     byte: byte_at(source, index)
-    if byte < 0 -> return false
-    if byte < 128 -> return byte == UNDERSCORE || ascii_letter(byte)
+    if byte < 0 { return false }
+    if byte < 128 { return byte == UNDERSCORE || ascii_letter(byte) }
     LETTER.full_match(scalar_text(source, index))
 }
 
 identifier_char_at: fn(source: [U8], index: Int) -> Bool {
     byte: byte_at(source, index)
-    if byte < 0 -> return false
-    if byte < 128 -> return byte == UNDERSCORE || ascii_letter(byte) || ascii_digit(byte)
+    if byte < 0 { return false }
+    if byte < 128 { return byte == UNDERSCORE || ascii_letter(byte) || ascii_digit(byte) }
     LETTER_OR_NUMBER.full_match(scalar_text(source, index))
 }
 
@@ -427,17 +610,17 @@ identifier_char_at: fn(source: [U8], index: Int) -> Bool {
 // unit back, a lone low surrogate.
 identifier_char_before: fn(source: [U8], index: Int) -> Bool {
     ^start: index - 1
-    if start < 0 -> return false
-    loop start > 0 && is_continuation(byte_at(source, start)) -> start -= 1
-    if scalar_width(byte_at(source, start)) == 4 -> return false
+    if start < 0 { return false }
+    loop start > 0 && is_continuation(byte_at(source, start)) { start -= 1 }
+    if scalar_width(byte_at(source, start)) == 4 { return false }
     identifier_char_at(source, start)
 }
 
 // Byte width of the ECMAScript `\s` scalar at `index`, 0 when there is none.
 space_width: fn(source: [U8], index: Int) -> Int {
     byte: byte_at(source, index)
-    if byte == 32 || (byte >= 9 && byte <= 13) -> return 1
-    if byte < 128 || scalar_width(byte) == 4 -> return 0
+    if byte == 32 || (byte >= 9 && byte <= 13) { return 1 }
+    if byte < 128 || scalar_width(byte) == 4 { return 0 }
     point: code_point(source, index)
     if point == 160 || point == 5760 || (point >= 8192 && point <= 8202) || point == 8232 || point == 8233 || point == 8239 || point == 8287 || point == 12288 || point == 65279 {
         return scalar_width(byte)
@@ -449,7 +632,7 @@ skip_space: fn(source: [U8], start: Int) -> Int {
     ^index: start
     loop {
         width: space_width(source, index)
-        if width == 0 -> return index
+        if width == 0 { return index }
         index += width
     }
     index
@@ -459,7 +642,7 @@ skip_comment: fn(source: [U8], start: Int) -> Int {
     if byte_at(source, start + 1) == SLASH {
         ^index: start + 2
         loop index < source.len() {
-            if (Int{source[index]}) == NEWLINE -> return index + 1
+            if (Int{source[index]}) == NEWLINE { return index + 1 }
             index += 1
         }
         return source.len()
@@ -472,7 +655,7 @@ skip_comment: fn(source: [U8], start: Int) -> Int {
             index += 2
         } else if byte_at(source, index) == STAR && byte_at(source, index + 1) == SLASH {
             depth -= 1
-            if depth == 0 -> return index + 2
+            if depth == 0 { return index + 2 }
             index += 2
         } else { index += 1 }
     }
@@ -483,7 +666,7 @@ skip_layout: fn(source: [U8], start: Int) -> Int {
     ^index: start
     loop {
         spaced: skip_space(source, index)
-        if spaced != index -> index = spaced else if comment_at(source, index) {
+        if spaced != index { index = spaced } else if comment_at(source, index) {
             index = skip_comment(source, index)
         } else { return index }
     }
@@ -494,28 +677,73 @@ skip_layout: fn(source: [U8], start: Int) -> Int {
 // A double-quoted interpolation `{…}` is skipped whole, so quotes nested in it
 // do not end the text; `{{` is a literal brace.
 skip_quoted: fn(source: [U8], start: Int, triple: Bool, quote: Int) -> Int {
-    width: if triple -> 3 else -> 1
+    width: if triple { 3 } else { 1 }
     ^index: start + width
     loop index < source.len() {
         byte: Int{source[index]}
-        if byte == BACKSLASH -> index += 2 else if byte == quote && (!triple || triple_quote_at(source, index)) {
+        if byte == BACKSLASH { index += 2 } else if byte == quote && (!triple || triple_quote_at(source, index)) {
             return index + width
         } else if quote == QUOTE && byte == OPEN_BRACE {
-            index = if byte_at(source, index + 1) == OPEN_BRACE -> index + 2 else -> skip_balanced(source, index, OPEN_BRACE, CLOSE_BRACE)
+            index = if byte_at(source, index + 1) == OPEN_BRACE { index + 2 } else { skip_balanced(source, index, OPEN_BRACE, CLOSE_BRACE) }
         } else { index += 1 }
     }
     source.len()
 }
 
-// The end of the comment or quoted text that starts at `index`, else -1.
+// The end of the comment, quoted text or foreign DSL body that starts at
+// `index`, else -1.
 skip_literal: fn(source: [U8], index: Int) -> Int {
     byte: byte_at(source, index)
-    if comment_at(source, index) -> return skip_comment(source, index)
-    if triple_quote_at(source, index) -> return skip_quoted(source, index, true, QUOTE)
+    if comment_at(source, index) { return skip_comment(source, index) }
+    if triple_quote_at(source, index) { return skip_quoted(source, index, true, QUOTE) }
     if byte == QUOTE || byte == BACKTICK || byte == APOSTROPHE {
         return skip_quoted(source, index, false, byte)
     }
+    dsl_end: skip_dsl_body(source, index)
+    if dsl_end >= 0 { return dsl_end }
     return -1
+}
+
+// A `Grammar{…}` or `Regex{…}` head's body is raw grammar or pattern text,
+// not Jet: its `.*`, quotes and braces inside a `[…]` class are none of
+// Jet's. The end of the body whose head starts at `index`, else -1.
+skip_dsl_body: fn(source: [U8], index: Int) -> Int {
+    if identifier_char_before(source, index) { return -1 }
+    grammar: bytes_at(source, index, "Grammar{{")
+    ^open: -1
+    if grammar { open = index + 7 }
+    if bytes_at(source, index, "Regex{{") { open = index + 5 }
+    if open < 0 { return -1 }
+    ^depth: 0
+    ^in_class: false
+    ^at: open
+    loop at < source.len() {
+        byte: Int{source[at]}
+        if byte == BACKSLASH {
+            at += 2
+            skip
+        }
+        if grammar && byte == APOSTROPHE {
+            at += 1
+            loop at < source.len() && (Int{source[at]}) != APOSTROPHE {
+                at += if (Int{source[at]}) == BACKSLASH { 2 } else { 1 }
+            }
+            at += 1
+            skip
+        }
+        if in_class {
+            if byte == CLOSE_BRACKET { in_class = false }
+        } else if byte == OPEN_BRACKET {
+            in_class = true
+        } else if byte == OPEN_BRACE {
+            depth += 1
+        } else if byte == CLOSE_BRACE {
+            depth -= 1
+            if depth == 0 { return at + 1 }
+        }
+        at += 1
+    }
+    source.len()
 }
 
 skip_balanced: fn(source: [U8], start: Int, open: Int, close: Int) -> Int {
@@ -525,12 +753,12 @@ skip_balanced: fn(source: [U8], start: Int, open: Int, close: Int) -> Int {
         literal_end: skip_literal(source, index)
         if literal_end >= 0 {
             index = literal_end
-            next
+            skip
         }
         byte: Int{source[index]}
-        if byte == open -> depth += 1 else if byte == close {
+        if byte == open { depth += 1 } else if byte == close {
             depth -= 1
-            if depth == 0 -> return index + 1
+            if depth == 0 { return index + 1 }
         }
         index += 1
     }
@@ -538,8 +766,8 @@ skip_balanced: fn(source: [U8], start: Int, open: Int, close: Int) -> Int {
 }
 
 closer: fn(open: Int) -> Int {
-    if open == OPEN_PAREN -> return CLOSE_PAREN
-    if open == OPEN_BRACKET -> return CLOSE_BRACKET
+    if open == OPEN_PAREN { return CLOSE_PAREN }
+    if open == OPEN_BRACKET { return CLOSE_BRACKET }
     CLOSE_BRACE
 }
 
@@ -550,9 +778,9 @@ decode_jet_string: fn(source: [U8], start: Int, end: Int) -> String? {
     ^index: start
     loop index < end {
         byte: Int{source[index]}
-        next_byte: if index + 1 < end -> (Int{source[index + 1]}) else -> -1
+        next_byte: if index + 1 < end { (Int{source[index + 1]}) } else { -1 }
         if byte == BACKSLASH {
-            if next_byte == 110 -> out.push(U8{10}) else if next_byte == 116 -> out.push(U8{9}) else if next_byte == QUOTE || next_byte == BACKSLASH {
+            if next_byte == 110 { out.push(U8{10}) } else if next_byte == 116 { out.push(U8{9}) } else if next_byte == QUOTE || next_byte == BACKSLASH {
                 out.push(source[index + 1])
             } else { return None }
             index += 2
@@ -568,9 +796,9 @@ decode_jet_string: fn(source: [U8], start: Int, end: Int) -> String? {
 }
 
 quoted_reason_at: fn(source: [U8], start: Int) -> String? {
-    if byte_at(source, start) != QUOTE || triple_quote_at(source, start) -> return None
+    if byte_at(source, start) != QUOTE || triple_quote_at(source, start) { return None }
     end: skip_quoted(source, start, false, QUOTE)
-    if end <= start || byte_at(source, end - 1) != QUOTE -> return None
+    if end <= start || byte_at(source, end - 1) != QUOTE { return None }
     decode_jet_string(source, start + 1, end - 1)
 }
 
@@ -580,14 +808,14 @@ skip_marker_argument: fn(source: [U8], start: Int) -> Int {
         literal_end: skip_literal(source, index)
         if literal_end >= 0 {
             index = literal_end
-            next
+            skip
         }
         byte: Int{source[index]}
         if byte == OPEN_PAREN || byte == OPEN_BRACKET || byte == OPEN_BRACE {
             index = skip_balanced(source, index, byte, closer(byte))
-            next
+            skip
         }
-        if byte == COMMA || byte == CLOSE_PAREN -> return index
+        if byte == COMMA || byte == CLOSE_PAREN { return index }
         index += 1
     }
     source.len()
@@ -596,7 +824,7 @@ skip_marker_argument: fn(source: [U8], start: Int) -> Int {
 // The end of `identifier` at `start`.
 identifier_end: fn(source: [U8], start: Int) -> Int {
     ^index: start + scalar_width(byte_at(source, start))
-    loop identifier_char_at(source, index) -> index += scalar_width(byte_at(source, index))
+    loop identifier_char_at(source, index) { index += scalar_width(byte_at(source, index)) }
     index
 }
 
@@ -604,7 +832,7 @@ identifier_end: fn(source: [U8], start: Int) -> Int {
 // positional or `reason:` argument when it is a plain string literal.
 unsafe_arguments_at: fn(source: [U8], start: Int) -> UnsafeArguments? {
     end: skip_balanced(source, start, OPEN_PAREN, CLOSE_PAREN)
-    if end <= start || byte_at(source, end - 1) != CLOSE_PAREN -> return None
+    if end <= start || byte_at(source, end - 1) != CLOSE_PAREN { return None }
     ^index: skip_layout(source, start + 1)
     ^positional: 0
     ^reason: String?{None}
@@ -624,8 +852,8 @@ unsafe_arguments_at: fn(source: [U8], start: Int) -> UnsafeArguments? {
             reason = quoted_reason_at(source, index)
         }
         index = skip_marker_argument(source, index)
-        if byte_at(source, index) != COMMA -> break
-        if !labeled -> positional += 1
+        if byte_at(source, index) != COMMA { break }
+        if !labeled { positional += 1 }
         index = skip_layout(source, index + 1)
     }
     Val(UnsafeArguments{end: end, reason: reason})
@@ -633,27 +861,27 @@ unsafe_arguments_at: fn(source: [U8], start: Int) -> UnsafeArguments? {
 
 // `#Unsafe("reason")` at `start` that opens a block or marks a function.
 unsafe_marker_at: fn(source: [U8], start: Int) -> UnsafeMarker? {
-    if byte_at(source, start) != HASH -> return None
+    if byte_at(source, start) != HASH { return None }
     name: skip_layout(source, start + 1)
-    if !bytes_at(source, name, "Unsafe") || identifier_char_at(source, name + 6) -> return None
+    if !bytes_at(source, name, "Unsafe") || identifier_char_at(source, name + 6) { return None }
     open: skip_layout(source, name + 6)
-    if byte_at(source, open) != OPEN_PAREN -> return None
+    if byte_at(source, open) != OPEN_PAREN { return None }
     arguments: unsafe_arguments_at(source, open) ?? return None
     reason: arguments.reason ?? return None
-    if !leads_to_block_or_function(source, arguments.end) -> return None
-    Val(UnsafeMarker{end: arguments.end, reason: reason})
+    if !leads_to_block_or_function(source, arguments.end) { return None }
+    Val(UnsafeMarker{end: arguments.end, reason: reason.copy()})
 }
 
 // The `[` of a `#[...]` marker group at `start`, else -1.
 marker_group_start: fn(source: [U8], start: Int) -> Int {
-    if byte_at(source, start) != HASH -> return -1
+    if byte_at(source, start) != HASH { return -1 }
     bracket: skip_layout(source, start + 1)
-    if byte_at(source, bracket) == OPEN_BRACKET -> bracket else -> -1
+    if byte_at(source, bracket) == OPEN_BRACKET { bracket } else { -1 }
 }
 
 marker_group_at: fn(source: [U8], start: Int) -> MarkerGroup? {
     bracket: marker_group_start(source, start)
-    if bracket < 0 -> return None
+    if bracket < 0 { return None }
     ^reasoned_unsafe: 0
     ^first_reason: ""
     ^index: bracket + 1
@@ -667,7 +895,7 @@ marker_group_at: fn(source: [U8], start: Int) -> MarkerGroup? {
             negated = true
             index = skip_layout(source, index + 1)
         }
-        if !identifier_start_at(source, index) -> return None
+        if !identifier_start_at(source, index) { return None }
         name_end: marker_name_end(source, index)
         is_unsafe: span_text(source, index, name_end) == "Unsafe"
         index = skip_layout(source, name_end)
@@ -680,13 +908,13 @@ marker_group_at: fn(source: [U8], start: Int) -> MarkerGroup? {
             } else { index = skip_balanced(source, index, OPEN_PAREN, CLOSE_PAREN) }
         }
         if is_unsafe && !negated && reason != None {
-            if reasoned_unsafe == 0 -> first_reason = reason ?? ""
+            if reasoned_unsafe == 0 { first_reason = reason ?? "" }
             reasoned_unsafe += 1
         }
         index = skip_layout(source, index)
         if byte_at(source, index) == COMMA {
             index += 1
-            next
+            skip
         }
         if byte_at(source, index) == CLOSE_BRACKET {
             return Val(MarkerGroup{end: index + 1, reasoned_unsafe: reasoned_unsafe, reason: first_reason})
@@ -698,14 +926,14 @@ marker_group_at: fn(source: [U8], start: Int) -> MarkerGroup? {
 
 // The end of a bare `#Name` or `#Name(...)` marker at `start`, else -1.
 skip_bare_marker: fn(source: [U8], start: Int) -> Int {
-    if byte_at(source, start) != HASH -> return -1
+    if byte_at(source, start) != HASH { return -1 }
     ^index: skip_layout(source, start + 1)
-    if byte_at(source, index) == BANG -> index = skip_layout(source, index + 1)
-    if !identifier_start_at(source, index) -> return -1
+    if byte_at(source, index) == BANG { index = skip_layout(source, index + 1) }
+    if !identifier_start_at(source, index) { return -1 }
     index = skip_layout(source, marker_name_end(source, index))
-    if byte_at(source, index) != OPEN_PAREN -> return index
+    if byte_at(source, index) != OPEN_PAREN { return index }
     end: skip_balanced(source, index, OPEN_PAREN, CLOSE_PAREN)
-    if end > index && byte_at(source, end - 1) == CLOSE_PAREN -> end else -> -1
+    if end > index && byte_at(source, end - 1) == CLOSE_PAREN { end } else { -1 }
 }
 
 // The end of the marker name at `index`: an identifier, or a dotted path of
@@ -734,29 +962,55 @@ past_visibility: fn(source: [U8], index: Int) -> Int {
 // declaration head at `index`: the offset of its `fn` keyword, or -1.
 colon_fn_at: fn(source: [U8], index: Int) -> Int {
     start: past_visibility(source, index)
-    if !identifier_start_at(source, start) -> return -1
+    if !identifier_start_at(source, start) { return -1 }
     ^end: identifier_end(source, start)
     loop byte_at(source, end) == DOT && identifier_start_at(source, end + 1) {
         end = identifier_end(source, end + 1)
     }
-    if byte_at(source, end) != COLON -> return -1
+    if byte_at(source, end) != COLON { return -1 }
     keyword: skip_layout(source, end + 1)
-    if fn_keyword_at(source, keyword) -> keyword else -> -1
+    if fn_keyword_at(source, keyword) { keyword } else { -1 }
 }
 
-leads_to_function: fn(source: [U8], start: Int) -> Bool {
+// The offset past the markers and layout at `start` where a function
+// declaration begins, or -1 when none follows.
+function_head: fn(source: [U8], start: Int) -> Int {
     ^index: skip_layout(source, start)
     loop {
-        if byte_at(source, index) == SEMICOLON -> index = skip_layout(source, index + 1) else if marker_group_start(source, index) >= 0 {
-            group: marker_group_at(source, index) ?? return false
+        if byte_at(source, index) == SEMICOLON { index = skip_layout(source, index + 1) } else if marker_group_start(source, index) >= 0 {
+            group: marker_group_at(source, index) ?? return -1
             index = skip_layout(source, group.end)
         } else if byte_at(source, index) == HASH {
             end: skip_bare_marker(source, index)
-            if end < 0 -> return false
+            if end < 0 { return -1 }
             index = skip_layout(source, end)
         } else { break }
     }
-    fn_keyword_at(source, index) || colon_fn_at(source, index) >= 0
+    if fn_keyword_at(source, index) || colon_fn_at(source, index) >= 0 { index } else { -1 }
+}
+
+leads_to_function: fn(source: [U8], start: Int) -> Bool {
+    function_head(source, start) >= 0
+}
+
+// The name of the `name: fn` declaration past the markers at `start` (the
+// last segment of `Owner.name`), or "" when none follows.
+declared_function: fn(source: [U8], start: Int) -> String {
+    head: function_head(source, start)
+    if head < 0 || colon_fn_at(source, head) < 0 { return "" }
+    function_name(source, head)
+}
+
+// The name a `name: fn` declaration head at `head` declares (the last segment
+// of `Owner.name`).
+function_name: fn(source: [U8], head: Int) -> String {
+    ^name: past_visibility(source, head)
+    ^end: identifier_end(source, name)
+    loop byte_at(source, end) == DOT && identifier_start_at(source, end + 1) {
+        name = end + 1
+        end = identifier_end(source, name)
+    }
+    span_text(source, name, end)
 }
 
 leads_to_block_or_function: fn(source: [U8], start: Int) -> Bool {
@@ -775,7 +1029,7 @@ locate: fn(source: [U8], cursor: ^LineCursor, index: Int) -> {line: Int, column:
     }
     ^column: 1
     loop offset in cursor.line_start..<index {
-        if !is_continuation(Int{source[offset]}) -> column += 1
+        if !is_continuation(Int{source[offset]}) { column += 1 }
     }
     {line: cursor.line, column: column}
 }
@@ -790,7 +1044,7 @@ unsafe_markers: fn(source: [U8]) -> [RegionMarker] {
             literal_end: skip_literal(source, index)
             if literal_end >= 0 {
                 index = literal_end
-                next
+                skip
             }
         }
         if byte == HASH {
@@ -801,7 +1055,7 @@ unsafe_markers: fn(source: [U8]) -> [RegionMarker] {
                             markers.push(RegionMarker{start: index, end: group.end, reason: group.reason.copy()})
                         }
                         index = group.end
-                        next
+                        skip
                     }
                     .None -> {}
                 }
@@ -810,7 +1064,7 @@ unsafe_markers: fn(source: [U8]) -> [RegionMarker] {
                 .Val(marker) -> {
                     markers.push(RegionMarker{start: index, end: marker.end, reason: marker.reason.copy()})
                     index = marker.end
-                    next
+                    skip
                 }
                 .None -> {}
             }
@@ -823,7 +1077,7 @@ unsafe_markers: fn(source: [U8]) -> [RegionMarker] {
 scan_source: fn(source: [U8], file: String, owner: String, regions: ^[Region]) {
     ^cursor: LineCursor{offset: 0, line: 1, line_start: 0}
     loop marker in unsafe_markers(source) {
-        at: locate(source, cursor, marker.start)
+        at: locate(source, ^cursor, marker.start)
         regions.push(Region{package: owner.copy(), file: file.copy(), line: at.line, column: at.column, reason: marker.reason.copy()})
     }
 }
@@ -833,7 +1087,7 @@ scan_source: fn(source: [U8], file: String, owner: String, regions: ^[Region]) {
 
 signal_boundary: fn(file: String) -> Bool {
     loop prefix in SIGNAL_BOUNDARY {
-        if file.starts_with(prefix) -> return true
+        if file.starts_with(prefix) { return true }
     }
     false
 }
@@ -849,7 +1103,7 @@ region_end: fn(code: [U8], start: Int) -> Int {
     ^index: start
     loop index < code.len() {
         byte: Int{code[index]}
-        if byte == OPEN_PAREN || byte == OPEN_BRACKET -> parens += 1 else if byte == CLOSE_PAREN || byte == CLOSE_BRACKET {
+        if byte == OPEN_PAREN || byte == OPEN_BRACKET { parens += 1 } else if byte == CLOSE_PAREN || byte == CLOSE_BRACKET {
             parens -= 1
         } else if byte == OPEN_BRACE && parens == 0 {
             return skip_balanced(code, index, OPEN_BRACE, CLOSE_BRACE)
@@ -876,7 +1130,7 @@ signal_registrations: fn(source: [U8], file: String, owner: String, out: ^[Regio
     loop marker in unsafe_markers(source) {
         body: String.from_bytes_lossy(code[marker.end..<region_end(code, marker.end)])
         if SIGNAL_REGISTRATION.is_match(body) {
-            at: locate(source, cursor, marker.start)
+            at: locate(source, ^cursor, marker.start)
             // copy: the row outlives this file's scan
             out.push(Region{package: owner.copy(), file: file.copy(), line: at.line, column: at.column, reason: marker.reason.copy()})
         }
@@ -885,7 +1139,7 @@ signal_registrations: fn(source: [U8], file: String, owner: String, out: ^[Regio
 
 format_signals: fn(regions: [Region]) -> String RatchetError! {
     ^lines: [String]{"unsafe ratchet: #Unsafe regions outside the vetted runtime boundary register a signal handler:"}
-    loop region in regions -> lines.push(region_line(region) ?? return Err(err))
+    loop region in regions { lines.push(region_line(region) !! return Err(err)) }
     lines.push("register handlers through core.process.signals, core.process.on_signal or core.sys.on_interrupt; only")
     lines.push("{SIGNAL_BOUNDARY.join(", ")} may install one (SIGNAL_BOUNDARY in Tools/Agent/UnsafeRatchet.jet)")
     Ok(lines.join("\n"))
@@ -897,7 +1151,7 @@ format_signals: fn(regions: [Region]) -> String RatchetError! {
 // The inventory area of `file`, or -1 when the inventory leaves it out.
 memory_area: fn(file: String) -> Int {
     loop index in 0..<MEMORY_AREA_PREFIXES.len() {
-        if file.starts_with(MEMORY_AREA_PREFIXES[index]) -> return index
+        if file.starts_with(MEMORY_AREA_PREFIXES[index]) { return index }
     }
     -1
 }
@@ -907,30 +1161,203 @@ memory_area: fn(file: String) -> Int {
 memory_actions: fn(source: [U8], code: [U8], start: Int, end: Int) -> [Bool] {
     body: span_text(code, start, end)
     ^actions: [Bool]{}
-    loop pattern in MEMORY_PATTERNS -> actions.push(pattern.is_match(body))
+    loop pattern in MEMORY_PATTERNS { actions.push(pattern.is_match(body)) }
     if body.contains("FFI(asm)") {
         template: span_text(source, start, end)
-        if ASM_ADDRESSING.is_match(template) -> actions[RAW_READ_WRITE] = true
-        if ASM_BYTE_COPY.is_match(template) -> actions[BYTE_COPY_MOVE] = true
-        if ASM_ATOMIC.is_match(template) -> actions[ATOMIC] = true
-        if ASM_CALL.is_match(template) -> actions[FOREIGN_CROSSING] = true
+        if ASM_ADDRESSING.is_match(template) { actions[RAW_READ_WRITE] = true }
+        if ASM_BYTE_COPY.is_match(template) { actions[BYTE_COPY_MOVE] = true }
+        if ASM_ATOMIC.is_match(template) { actions[ATOMIC] = true }
+        if ASM_CALL.is_match(template) { actions[FOREIGN_CROSSING] = true }
     }
     actions
 }
 
-// One inventory row per region of `source`, pushed onto `out`.
-memory_regions: fn(source: [U8], file: String, area: Int, out: ^[MemoryRow]) {
+// One inventory row per region of `source`, and one global per package-level
+// mutable name it declares, pushed onto `out`.
+memory_regions: fn(source: [U8], file: String, area: Int, out: ^MemoryScan) {
+    loop name in declared_globals(source) { out.globals.push(FileGlobal{file: file.copy(), name: name, package: ""}) }
     markers: unsafe_markers(source)
     if markers.len() == 0 {
         return
     }
     code: blank_literals(source)
+    bindings: file_bindings(span_text(code, 0, code.len()))
     ^cursor: LineCursor{offset: 0, line: 1, line_start: 0}
     loop marker in markers {
-        at: locate(source, cursor, marker.start)
-        actions: memory_actions(source, code, marker.start, region_end(code, marker.end))
-        out.push(MemoryRow{file: file.copy(), line: at.line, area: area, actions: actions, kernel: true})
+        at: locate(source, ^cursor, marker.start)
+        end: region_end(code, marker.end)
+        actions: memory_actions(source, code, marker.start, end)
+        declared: declared_function(code, marker.end)
+        wrapper: if area == OS_LAYER_AREA && declared == "" { enclosing_function(code, marker.start) } else { "" }
+        body: span_text(code, marker.end, end)
+        asm: span_text(code, marker.start, end).contains("FFI(asm)")
+        traits: class_traits(body, if asm { span_text(source, marker.end, end) } else { "" }, file, declared, bindings)
+        out.rows.push(MemoryRow{file: file.copy(), line: at.line, area: area, actions: actions, kernel: true, class: -1, reason: marker.reason.copy(), declared: declared, wrapper: wrapper, traits: traits, assigned: matched_names(ASSIGNED_NAME, body), calls: called_names(body), package: ""})
     }
+}
+
+// The package-level mutable names `source` declares: a line that starts with
+// `^name:`, or with `#Persist ^name:`.
+declared_globals: fn(source: [U8]) -> [String] {
+    ^names: [String]{}
+    ^start: 0
+    loop start < source.len() {
+        ^end: start
+        loop end < source.len() && (Int{source[end]}) != NEWLINE { end += 1 }
+        if byte_at(source, start) == CARET || bytes_at(source, start, "#Persist") {
+            if GLOBAL_DECLARATION.match(span_text(source, start, end)) == .Val(found) { names.push(found.groups[0].copy()) }
+        }
+        start = end + 1
+    }
+    names
+}
+
+// The bindings of `code`'s `use` block that the classes read.
+file_bindings: fn(code: String) -> FileBindings {
+    runtime: if code.contains("jet.runtime") { matched_names(RUNTIME_BINDING, code) } else { [String]{} }
+    expert: if code.contains("crypto.expert") || code.contains(EXPERT_ENGINE) { matched_names(EXPERT_BINDING, code) } else { [String]{} }
+    FileBindings{runtime: runtime, expert: expert}
+}
+
+// The name of the nearest `name: fn` declaration that starts a line at or
+// before `index` in `code`, or "" when none does.
+enclosing_function: fn(code: [U8], index: Int) -> String {
+    ^cursor: index
+    loop cursor > 0 {
+        ^start: cursor
+        loop start > 0 && (Int{code[start - 1]}) != NEWLINE { start -= 1 }
+        ^at: start
+        loop at < cursor && (byte_at(code, at) == SPACE || byte_at(code, at) == TAB) { at += 1 }
+        if colon_fn_at(code, at) >= 0 { return function_name(code, at) }
+        cursor = start - 1
+    }
+    ""
+}
+
+// The distinct first groups of `pattern`'s matches in `text`, in order.
+matched_names: fn(pattern: Regex, text: String) -> [String] {
+    ^names: [String]{}
+    loop found in pattern.matches(text) {
+        if !names.contains(found.groups[0]) { names.push(found.groups[0].copy()) }
+    }
+    names
+}
+
+// The distinct functions `body` calls, in order.
+called_names: fn(body: String) -> [String] {
+    ^names: [String]{}
+    loop name in matched_names(CALLED_NAME, body) {
+        if !NOT_CALLS.contains(name) { names.push(name) }
+    }
+    names
+}
+
+// One flag per REGION_CLASSES entry a region's own code decides: `body` is its
+// literal-blanked code after the marker, `template` its `#FFI(asm)` template
+// as written ("" for none), `declared` the function its marker heads and
+// `bindings` its file's bindings. The state classes need the
+// package's globals and the kernel call class the other regions, so
+// classify_regions decides those.
+class_traits: fn(body: String, template: String, file: String, declared: String, bindings: FileBindings) -> [Bool] {
+    ^traits: [Bool]{}
+    loop _ in 0..<REGION_CLASSES.len() { traits.push(false) }
+    traits[SYSCALL_CLASS] = SYSCALL_CALL.is_match(body) || ASM_SYSCALL.is_match(template)
+    traits[CPU_CLASS] = template != ""
+    traits[LAYOUT_VIEW_CLASS] = LAYOUT_VIEW.is_match(body)
+    traits[PROCESS_CONTROL_CLASS] = UNMAPPED_EXIT.is_match(body) || declared == UNMAPPED_EXIT_NAME || (file.starts_with(POSIX_CONTROL_FILE) && POSIX_CONTROL_NAMES.contains(declared))
+    traits[CRYPTO_EXPERT_CLASS] = CRYPTO_EXPERT.is_match(body) || (file == CRYPTO_EXPERT_FILE && declared != "")
+    traits[SECRET_OWNER_CLASS] = SECRET_OWNER.is_match(body)
+    traits[PRIVATE_CARRIER_CLASS] = PRIVATE_CARRIER.is_match(body)
+    traits[UNCHECKED_TEXT_CLASS] = UNCHECKED_TEXT.is_match(body)
+    traits[DSL_HOOK_CLASS] = DSL_HOOK.is_match(body)
+    traits[OWNERSHIP_CLASS] = OWNERSHIP_TRANSFER.is_match(body)
+    loop found in QUALIFIED_CALL.matches(body) {
+        if bindings.runtime.contains(found.groups[0]) { traits[HOST_LEAF_CLASS] = true }
+        if bindings.expert.contains(found.groups[0]) { traits[CRYPTO_EXPERT_CLASS] = true }
+        if found.groups[0] == "sys" && POSIX_CONTROL_NAMES.contains(found.groups[1]) { traits[PROCESS_CONTROL_CLASS] = true }
+    }
+    traits
+}
+
+// Give every region that performs no raw memory action its class: the first
+// REGION_CLASSES entry its own code fits, its state writes judged against the
+// `globals` of its package or of a package it sits inside (a fixture package
+// under Tests/ links its parent); then, until nothing changes, the class of an
+// `#Unsafe` function or OS-layer wrapper it calls (kernel call for one with a
+// memory action); then contract call when it calls only functions without an
+// `#Unsafe` of their own, and no operation when it calls and writes nothing.
+// The rest stay -1 (other).
+classify_regions: fn(rows: ^[MemoryRow], globals: [FileGlobal]) {
+    ^declared: [String:Bool]{}
+    loop global in globals { declared["{global.package}\t{global.name}"] = true }
+    loop index in 0..<rows.len() {
+        if rows[index].actions.contains(true) { skip }
+        ^traits: rows[index].traits.copy()
+        loop name in rows[index].assigned {
+            if package_global(declared, rows[index].package, name) {
+                if STARTUP_REASON.is_match(rows[index].reason) { traits[STARTUP_CLASS] = true } else { traits[SHARED_STATE_CLASS] = true }
+            }
+        }
+        loop class in 0..<traits.len() {
+            if traits[class] {
+                rows[index].class = class
+                break
+            }
+        }
+    }
+    ^unsafe_functions: [String:Bool]{}
+    loop row in rows {
+        if row.declared != "" { unsafe_functions[row.declared.copy()] = true }
+    }
+    ^changed: true
+    loop changed {
+        changed = false
+        ^classes: [String:Int]{}
+        loop row in rows {
+            class: if row.actions.contains(true) { KERNEL_CALL_CLASS } else { row.class }
+            if class < 0 { skip }
+            loop name in [String]{row.declared.copy(), row.wrapper.copy()} {
+                if name != "" && class < (classes.get(name) ?? REGION_CLASSES.len()) { classes[name.copy()] = class }
+            }
+        }
+        loop index in 0..<rows.len() {
+            if rows[index].actions.contains(true) || rows[index].class >= 0 { skip }
+            ^best: REGION_CLASSES.len()
+            loop name in rows[index].calls {
+                class: classes.get(name) ?? REGION_CLASSES.len()
+                if class < best { best = class }
+            }
+            if best < REGION_CLASSES.len() {
+                rows[index].class = best
+                changed = true
+            }
+        }
+    }
+    loop index in 0..<rows.len() {
+        if rows[index].actions.contains(true) || rows[index].class >= 0 { skip }
+        if rows[index].calls.len() == 0 {
+            if rows[index].assigned.len() == 0 { rows[index].class = NO_OPERATION_CLASS }
+            skip
+        }
+        ^plain: true
+        loop name in rows[index].calls {
+            if unsafe_functions.get(name) != None { plain = false }
+        }
+        if plain { rows[index].class = CONTRACT_CALL_CLASS }
+    }
+}
+
+// `name` is a package-level mutable name of `package` or of a package that
+// holds it, as keyed in `declared`.
+package_global: fn(declared: [String:Bool], package: String, name: String) -> Bool {
+    ^directory: package.copy()
+    loop {
+        if declared.get("{directory}\t{name}") != None { return true }
+        if directory == "" { return false }
+        parent: directory.rpartition("/").head
+        directory = parent
+    }
+    false
 }
 
 // The directory of the nearest package.jet above `file`, relative to `root`
@@ -938,22 +1365,22 @@ memory_regions: fn(source: [U8], file: String, area: Int, out: ^[MemoryRow]) {
 package_directory: fn(root: String, file: String) -[FS]> String? {
     ^directory: file.rpartition("/").head
     loop directory != "" {
-        if files.exists(files.join(root, "{directory}/package.jet")) -> return Val(directory)
+        if files.exists(files.join(root, "{directory}/package.jet")) { return Val(directory) }
         parent: directory.rpartition("/").head
         directory = parent
     }
-    if files.exists(files.join(root, "package.jet")) -> Val("") else -> None
+    if files.exists(files.join(root, "package.jet")) { Val("") } else { None }
 }
 
 // The paths `policy.memory` names in a package.jet's `text`, relative to the
 // package, without a leading `./` or a trailing `/`.
 kernel_paths: fn(text: String) -> [String] {
     ^paths: [String]{}
-    field: MEMORY_KERNEL_FIELD.match(text) ?? return paths
-    loop found in QUOTED_PATH.matches(field.groups[0]) {
+    kernel_field: MEMORY_KERNEL_FIELD.match(text) ?? return paths
+    loop found in QUOTED_PATH.matches(kernel_field.groups[0]) {
         path: found.groups[0]
-        trimmed: if path.starts_with("./") -> byte_tail(path, 2) else -> path.copy()
-        paths.push(if trimmed.ends_with("/") -> byte_slice(trimmed, 0, byte_len(trimmed) - 1) else -> trimmed)
+        trimmed: if path.starts_with("./") { byte_tail(path, 2) } else { path.copy() }
+        paths.push(if trimmed.ends_with("/") { byte_slice(trimmed, 0, byte_len(trimmed) - 1) } else { trimmed })
     }
     paths
 }
@@ -961,7 +1388,7 @@ kernel_paths: fn(text: String) -> [String] {
 // The package-relative `path` is a kernel path or sits inside one.
 in_kernel: fn(path: String, kernel: [String]) -> Bool {
     loop prefix in kernel {
-        if path == prefix || path.starts_with("{prefix}/") -> return true
+        if path == prefix || path.starts_with("{prefix}/") { return true }
     }
     false
 }
@@ -977,7 +1404,7 @@ tests_tree: fn(path: String) -> Bool {
 kernel_scope_problems: fn(packages: [KernelPackage]) -> [String] {
     ^problems: [String]{}
     loop package in packages {
-        name: if package.directory == "" -> "(root)" else -> package.directory.copy()
+        name: if package.directory == "" { "(root)" } else { package.directory.copy() }
         loop path in package.paths {
             if package.test_only && !path.ends_with("Tests.jet") {
                 problems.push("{name}: the test-only kernel entry `{path}` is not a *Tests.jet test file; a package under Tests/ holds only test witnesses in its kernel")
@@ -990,35 +1417,39 @@ kernel_scope_problems: fn(packages: [KernelPackage]) -> [String] {
     problems
 }
 
-// Set each row's kernel flag from its package's `policy.memory`; the
-// packages that hold rows, sorted by directory.
+// Set each row's kernel flag from its package's `policy.memory`, and its
+// package directory; the packages that hold rows, sorted by directory.
 mark_kernels: fn(root: String, rows: ^[MemoryRow]) -[FS]> [KernelPackage] RatchetError! {
     ^packages: [KernelPackage]{}
     ^file: ""
     ^kernel: true
+    ^package: ""
     loop index in 0..<rows.len() {
         if rows[index].file != file {
             file = rows[index].file.copy()
             kernel = true
+            package = ""
             if package_directory(root, file) == {
                 .Val(directory) -> {
+                    package = directory.copy()
                     ^known: -1
                     loop at in 0..<packages.len() {
-                        if packages[at].directory == directory -> known = at
+                        if packages[at].directory == directory { known = at }
                     }
                     if known < 0 {
-                        manifest: if directory == "" -> files.join(root, "package.jet") else -> files.join(root, "{directory}/package.jet")
-                        text: read_text(manifest) ?? return Err(err)
+                        manifest: if directory == "" { files.join(root, "package.jet") } else { files.join(root, "{directory}/package.jet") }
+                        text: read_text(manifest) !! return Err(err)
                         packages.push(KernelPackage{directory: directory.copy(), paths: kernel_paths(text), test_only: tests_tree(directory)})
                         known = packages.len() - 1
                     }
-                    relative: if directory == "" -> file.copy() else -> byte_tail(file, byte_len(directory) + 1)
+                    relative: if directory == "" { file.copy() } else { byte_tail(file, byte_len(directory) + 1) }
                     kernel = in_kernel(relative, packages[known].paths)
                 }
                 .None -> {}
             }
         }
         rows[index].kernel = kernel
+        rows[index].package = package.copy()
     }
     packages.sort_by(fn(left: KernelPackage, right: KernelPackage) { left.directory <=> right.directory })
     Ok(packages)
@@ -1029,15 +1460,16 @@ memory_outside: fn(row: MemoryRow) -> Bool { !row.kernel && row.actions.contains
 memory_outside_count: fn(rows: [MemoryRow]) -> Int {
     ^count: 0
     loop row in rows {
-        if memory_outside(row) -> count += 1
+        if memory_outside(row) { count += 1 }
     }
     count
 }
 
-// Add `row` to `counts`: regions, outside the kernel, one per action, other.
+// Add `row` to `counts`: regions, outside the kernel, one per action, no
+// memory action.
 memory_count: fn(row: MemoryRow, counts: ^[Int]) {
     counts[0] = counts[0] + 1
-    if memory_outside(row) -> counts[1] = counts[1] + 1
+    if memory_outside(row) { counts[1] = counts[1] + 1 }
     ^other: true
     loop index in 0..<row.actions.len() {
         if row.actions[index] {
@@ -1046,25 +1478,46 @@ memory_count: fn(row: MemoryRow, counts: ^[Int]) {
         }
     }
     last: counts.len() - 1
-    if other -> counts[last] = counts[last] + 1
+    if other { counts[last] = counts[last] + 1 }
 }
 
 memory_count_line: fn(label: String, counts: [Int]) -> String {
     ^line: "| {label}"
-    loop count in counts -> line = "{line} | {count}"
+    loop count in counts { line = "{line} | {count}" }
     "{line} |"
 }
 
+// The region's memory actions, or its class when it performs none.
 memory_action_names: fn(row: MemoryRow) -> String {
     ^names: [String]{}
     loop index in 0..<row.actions.len() {
-        if row.actions[index] -> names.push(MEMORY_ACTIONS[index].copy())
+        if row.actions[index] { names.push(MEMORY_ACTIONS[index].copy()) }
     }
-    if names.len() == 0 -> "other" else -> names.join(", ")
+    if names.len() == 0 { region_class_name(row) } else { names.join(", ") }
+}
+
+// The REGION_CLASSES name of a region that performs no raw memory action,
+// "other" when no class fits.
+region_class_name: fn(row: MemoryRow) -> String {
+    if row.class >= 0 { REGION_CLASSES[row.class].copy() } else { "other" }
+}
+
+// Per REGION_CLASSES entry then other, the regions of `rows` in `area` (every
+// area when -1) that perform no raw memory action.
+class_counts: fn(rows: [MemoryRow], area: Int) -> [Int] {
+    ^counts: [Int]{}
+    loop _ in 0..<(REGION_CLASSES.len() + 1) { counts.push(0) }
+    loop row in rows {
+        if (area >= 0 && row.area != area) || row.actions.contains(true) { skip }
+        at: if row.class >= 0 { row.class } else { REGION_CLASSES.len() }
+        counts[at] = counts[at] + 1
+    }
+    counts
 }
 
 // The memory inventory as Markdown tables: the outside-kernel count, the
-// counts by area and action, the kernel packages, and one row per region.
+// counts by area and action, the counts by area and class of the regions that
+// perform no memory action, the kernel packages, and one row per region.
 render_memory_inventory: fn(rows: [MemoryRow], packages: [KernelPackage]) -> String {
     ^lines: [String]{"Regions outside kernel files that perform a raw memory action: {memory_outside_count(rows)}", ""}
     ^header: "| area | regions | outside the kernel"
@@ -1073,38 +1526,49 @@ render_memory_inventory: fn(rows: [MemoryRow], packages: [KernelPackage]) -> Str
         header = "{header} | {name}"
         rule = "{rule} | ---:"
     }
-    lines.push("{header} | other |")
+    lines.push("{header} | no memory action |")
     lines.push("{rule} | ---: |")
     width: MEMORY_ACTIONS.len() + 3
     ^totals: [Int]{}
-    loop _ in 0..<width -> totals.push(0)
+    loop _ in 0..<width { totals.push(0) }
     loop area in 0..<MEMORY_AREA_NAMES.len() {
         ^counts: [Int]{}
-        loop _ in 0..<width -> counts.push(0)
+        loop _ in 0..<width { counts.push(0) }
         loop row in rows {
-            if row.area != area -> next
-            memory_count(row, counts)
-            memory_count(row, totals)
+            if row.area != area { skip }
+            memory_count(row, ^counts)
+            memory_count(row, ^totals)
         }
         lines.push(memory_count_line(MEMORY_AREA_NAMES[area], counts))
     }
     lines.push(memory_count_line("total", totals))
     lines.push("")
+    ^classes: "| area"
+    ^class_rule: "| ---"
+    loop name in REGION_CLASSES {
+        classes = "{classes} | {name}"
+        class_rule = "{class_rule} | ---:"
+    }
+    lines.push("{classes} | other |")
+    lines.push("{class_rule} | ---: |")
+    loop area in 0..<MEMORY_AREA_NAMES.len() { lines.push(memory_count_line(MEMORY_AREA_NAMES[area], class_counts(rows, area))) }
+    lines.push(memory_count_line("total", class_counts(rows, -1)))
+    lines.push("")
     lines.push("| package | policy.memory | test-only |")
     lines.push("| --- | --- | --- |")
-    if packages.len() == 0 -> lines.push("| (none) | (none) | - |")
+    if packages.len() == 0 { lines.push("| (none) | (none) | - |") }
     loop package in packages {
-        name: if package.directory == "" -> "(root)" else -> package.directory.copy()
-        declared: if package.paths.len() == 0 -> "(none)" else -> package.paths.join(", ")
-        test_only: if package.test_only -> "yes" else -> "no"
+        name: if package.directory == "" { "(root)" } else { package.directory.copy() }
+        declared: if package.paths.len() == 0 { "(none)" } else { package.paths.join(", ") }
+        test_only: if package.test_only { "yes" } else { "no" }
         lines.push("| {markdown_cell(name)} | {markdown_cell(declared)} | {test_only} |")
     }
     lines.push("")
-    lines.push("| file | line | actions | kernel |")
+    lines.push("| file | line | actions or class | kernel |")
     lines.push("| --- | ---: | --- | --- |")
-    if rows.len() == 0 -> lines.push("| (none) | - | (none) | - |")
+    if rows.len() == 0 { lines.push("| (none) | - | (none) | - |") }
     loop row in rows {
-        kernel: if row.kernel -> "yes" else -> "no"
+        kernel: if row.kernel { "yes" } else { "no" }
         lines.push("| {markdown_cell(row.file)} | {row.line} | {memory_action_names(row)} | {kernel} |")
     }
     lines.join("\n")
@@ -1115,29 +1579,32 @@ memory_inventory_json: fn(rows: [MemoryRow], packages: [KernelPackage]) -> Dyn {
     ^kernels: [Dyn]{}
     loop package in packages {
         ^paths: [Dyn]{}
-        loop path in package.paths -> paths.push(Dyn.Text(path.copy()))
+        loop path in package.paths { paths.push(Dyn.Text(path.copy())) }
         kernels.push(Dyn.Object([String:Dyn]{"package": Dyn.Text(package.directory.copy()), "kernel": Dyn.Array(paths), "test_only": Dyn.Bool(package.test_only)}))
     }
     ^regions: [Dyn]{}
     loop row in rows {
         ^actions: [Dyn]{}
         loop index in 0..<row.actions.len() {
-            if row.actions[index] -> actions.push(Dyn.Text(MEMORY_ACTIONS[index].copy()))
+            if row.actions[index] { actions.push(Dyn.Text(MEMORY_ACTIONS[index].copy())) }
         }
-        regions.push(Dyn.Object([String:Dyn]{"file": Dyn.Text(row.file.copy()), "line": Dyn.Int(row.line), "area": Dyn.Text(MEMORY_AREA_NAMES[row.area].copy()), "actions": Dyn.Array(actions), "kernel": Dyn.Bool(row.kernel)}))
+        class: if row.actions.contains(true) { Dyn.Null } else { Dyn.Text(region_class_name(row)) }
+        regions.push(Dyn.Object([String:Dyn]{"file": Dyn.Text(row.file.copy()), "line": Dyn.Int(row.line), "area": Dyn.Text(MEMORY_AREA_NAMES[row.area].copy()), "actions": Dyn.Array(actions), "class": class, "kernel": Dyn.Bool(row.kernel)}))
     }
-    Dyn.Object([String:Dyn]{"outside_kernel": Dyn.Int(memory_outside_count(rows)), "packages": Dyn.Array(kernels), "regions": Dyn.Array(regions)})
+    totals: class_counts(rows, -1)
+    ^classes: [String:Dyn]{}
+    loop index in 0..<REGION_CLASSES.len() { classes[REGION_CLASSES[index].copy()] = Dyn.Int(totals[index]) }
+    classes["other"] = Dyn.Int(totals[REGION_CLASSES.len()])
+    Dyn.Object([String:Dyn]{"outside_kernel": Dyn.Int(memory_outside_count(rows)), "classes": Dyn.Object(classes), "packages": Dyn.Array(kernels), "regions": Dyn.Array(regions)})
 }
 
 // The outside-kernel count recorded in the baseline `text`, or None when it
 // has no such line.
 memory_baseline: fn(text: String) -> Int? {
-    at: text.find(MEMORY_BASELINE)
-    if at < 0 -> return None
+    at: text.find(MEMORY_BASELINE) ?? return None
     rest: byte_tail(text, at + byte_len(MEMORY_BASELINE))
-    close: rest.find(" -->")
-    if close < 0 -> return None
-    count: Int.parse(byte_slice(rest, 0, close)) ?? return None
+    close: rest.find(" -->") ?? return None
+    count: Int.parse(byte_slice(rest, 0, close)) !! return None
     Val(count)
 }
 
@@ -1145,13 +1612,10 @@ memory_baseline: fn(text: String) -> Int? {
 // line goes just before the unsafe-ratchet section.
 with_memory_baseline: fn(text: String, count: Int) -> String {
     line: "{MEMORY_BASELINE}{count} -->"
-    at: text.find(MEMORY_BASELINE)
-    if at >= 0 {
-        close: byte_tail(text, at).find("-->")
-        if close >= 0 -> return "{byte_slice(text, 0, at)}{line}{byte_tail(text, at + close + 3)}"
+    if text.find(MEMORY_BASELINE) == .Val(at) {
+        if byte_tail(text, at).find("-->") == .Val(close) { return "{byte_slice(text, 0, at)}{line}{byte_tail(text, at + close + 3)}" }
     }
-    begin: text.find(BEGIN)
-    if begin < 0 -> return "{text.trim_end()}\n\n{line}\n"
+    begin: text.find(BEGIN) ?? return "{text.trim_end()}\n\n{line}\n"
     "{byte_slice(text, 0, begin)}{line}\n{byte_tail(text, begin)}"
 }
 
@@ -1160,14 +1624,14 @@ with_memory_baseline: fn(text: String, count: Int) -> String {
 // and lowers the baseline on any other run, and `--update` records any count.
 // False when the check failed.
 memory_ratchet: fn(options: Options, rows: ^[MemoryRow]) -[FS, IO]> Bool RatchetError! {
-    if rows.len() == 0 -> return Ok(true)
-    packages: mark_kernels(options.root, rows) ?? return Err(err)
+    if rows.len() == 0 { return Ok(true) }
+    packages: mark_kernels(options.root, ^rows) !! return Err(err)
     problems: kernel_scope_problems(packages)
-    loop problem in problems -> term.eprint("memory kernel: {problem}")
-    if problems.len() > 0 -> return Ok(false)
+    loop problem in problems { term.eprint("memory kernel: {problem}") }
+    if problems.len() > 0 { return Ok(false) }
     count: memory_outside_count(rows)
     summary: "memory kernel: {count} regions outside kernel files perform a raw memory action"
-    text: if files.exists(options.baseline) -> read_text(options.baseline) ?? return Err(err) else -> ""
+    text: if files.exists(options.baseline) { read_text(options.baseline) !! return Err(err) } else { "" }
     // -1 when the baseline has no outside-kernel line yet.
     before: memory_baseline(text) ?? -1
     if before == count {
@@ -1179,11 +1643,11 @@ memory_ratchet: fn(options: Options, rows: ^[MemoryRow]) -[FS, IO]> Bool Ratchet
         return Ok(false)
     }
     if options.check {
-        problem: if before < 0 -> "{options.baseline} has no outside-kernel count; record it with {COMMAND} --update" else -> "the count fell from {before} to {count}; lower the baseline with {COMMAND}"
+        problem: if before < 0 { "{options.baseline} has no outside-kernel count; record it with {COMMAND} --update" } else { "the count fell from {before} to {count}; lower the baseline with {COMMAND}" }
         term.eprint("memory kernel: {problem}")
         return Ok(false)
     }
-    write_text(options.baseline, with_memory_baseline(text, count)) ?? return Err(err)
+    write_text(options.baseline, with_memory_baseline(text, count)) !! return Err(err)
     print("{summary}; baseline recorded")
     Ok(true)
 }
@@ -1191,12 +1655,22 @@ memory_ratchet: fn(options: Options, rows: ^[MemoryRow]) -[FS, IO]> Bool Ratchet
 // Print the classified inventory, as JSON when `json`.
 print_memory_inventory: fn(options: Options) -[FS, IO]> RatchetError! {
     ^signals: [Region]{}
-    ^rows: [MemoryRow]{}
-    ^_: scan(options.root, signals, rows) ?? return Err(err)
-    packages: mark_kernels(options.root, rows) ?? return Err(err)
+    ^memory: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
+    ^_: scan(options.root, ^signals, ^memory) !! return Err(err)
+    packages: mark_kernels(options.root, ^memory.rows) !! return Err(err)
+    ^file: ""
+    ^package: ""
+    loop index in 0..<memory.globals.len() {
+        if memory.globals[index].file != file {
+            file = memory.globals[index].file.copy()
+            package = package_directory(options.root, file) ?? ""
+        }
+        memory.globals[index].package = package.copy()
+    }
+    classify_regions(^memory.rows, memory.globals)
     if options.json {
-        print(json.to_string_pretty(memory_inventory_json(rows, packages)) ?? return Err(ratchet_fail("cannot encode the inventory: {err}")))
-    } else { print(render_memory_inventory(rows, packages)) }
+        print(json.to_string_pretty(memory_inventory_json(memory.rows, packages)) !! return Err(ratchet_fail("cannot encode the inventory: {err:Debug}")))
+    } else { print(render_memory_inventory(memory.rows, packages)) }
     Ok()
 }
 
@@ -1205,18 +1679,18 @@ print_memory_inventory: fn(options: Options) -[FS, IO]> RatchetError! {
 
 // User-written `.jet` files under `base`, as sorted paths relative to it.
 jet_files: fn(base: String, relative: String, out: ^[String]) -[FS]> RatchetError! {
-    directory: if relative == "" -> base else -> files.join(base, relative)
-    entries: files.list_dir(directory) ?? return Err(ratchet_fail("cannot list {directory}: {err}"))
+    directory: if relative == "" { base.copy() } else { files.join(base, relative) }
+    entries: files.list_dir(directory) !! return Err(ratchet_fail("cannot list {directory}: {err:Debug}"))
     ^names: [String]{}
-    loop entry in entries -> names.push(entry.name.copy())
+    loop entry in entries { names.push(entry.name.copy()) }
     names.sort_by(fn(left: String, right: String) { left <=> right })
     loop name in names {
         path: files.join(directory, name)
-        if files.is_symlink(path) -> next
-        child: if relative == "" -> name.copy() else -> "{relative}/{name}"
+        if files.is_symlink(path) { skip }
+        child: if relative == "" { name.copy() } else { "{relative}/{name}" }
         if files.is_dir(path) {
-            if SKIP_DIRECTORIES.contains(name) -> next
-            jet_files(base, child, out) ?? return Err(err)
+            if SKIP_DIRECTORIES.contains(name) { skip }
+            jet_files(base, child, ^out) !! return Err(err)
         } else if files.is_file(path) && name.ends_with(".jet") { out.push(child) }
     }
     Ok()
@@ -1224,20 +1698,20 @@ jet_files: fn(base: String, relative: String, out: ^[String]) -[FS]> RatchetErro
 
 // Bytes of the UTF-8 text in `path`; invalid sequences read as U+FFFD.
 read_source: fn(path: String) -[FS]> [U8] RatchetError! {
-    raw: files.read_bytes(path) ?? return Err(ratchet_fail("cannot read {path}: {err}"))
+    raw: files.read_bytes(path) !! return Err(ratchet_fail("cannot read {path}: {err:Debug}"))
     Ok(String.from_bytes_lossy(raw).bytes())
 }
 
 read_text: fn(path: String) -[FS]> String RatchetError! {
-    raw: files.read_bytes(path) ?? return Err(ratchet_fail("cannot read {path}: {err}"))
+    raw: files.read_bytes(path) !! return Err(ratchet_fail("cannot read {path}: {err:Debug}"))
     Ok(String.from_bytes_lossy(raw))
 }
 
 // The manifest's `name:` value, or "" when there is no manifest or no name.
 manifest_name: fn(path: String) -[FS]> String RatchetError! {
-    if !files.exists(path) -> return Ok("")
-    text: read_text(path) ?? return Err(err)
-    pattern: regex.compile_with(MANIFEST_NAME, regex.flags(false, true, false)) ?? return Err(ratchet_fail("manifest name pattern: {err}"))
+    if !files.exists(path) { return Ok("") }
+    text: read_text(path) !! return Err(err)
+    pattern: regex.compile_with(MANIFEST_NAME, regex.flags(false, true, false)) !! return Err(ratchet_fail("manifest name pattern: {err:Debug}"))
     found: pattern.match(text) ?? return Ok("")
     Ok(found.groups[0].copy())
 }
@@ -1247,47 +1721,47 @@ manifest_name: fn(path: String) -[FS]> String RatchetError! {
 // the root package manifest, which is how a single-package checkout is keyed.
 package_name: fn(root: String, file: String) -[FS]> String RatchetError! {
     if !file.contains("/") {
-        package: manifest_name(files.join(root, "package.jet")) ?? return Err(err)
-        if package != "" -> return Ok(package)
-        pkg: manifest_name(files.join(root, "pkg.jet")) ?? return Err(err)
-        return Ok(if pkg != "" -> pkg else -> "root")
+        package: manifest_name(files.join(root, "package.jet")) !! return Err(err)
+        if package != "" { return Ok(package) }
+        pkg: manifest_name(files.join(root, "pkg.jet")) !! return Err(err)
+        return Ok(if pkg != "" { pkg } else { "root" })
     }
     Ok(file.partition("/").head)
 }
 
 compare_regions: fn(left: Region, right: Region) -> Ordering {
     by_package: left.package <=> right.package
-    if by_package != .Equal -> return by_package
+    if by_package != .Equal { return by_package }
     by_file: left.file <=> right.file
-    if by_file != .Equal -> return by_file
+    if by_file != .Equal { return by_file }
     by_line: left.line <=> right.line
-    if by_line != .Equal -> return by_line
+    if by_line != .Equal { return by_line }
     by_column: left.column <=> right.column
-    if by_column != .Equal -> return by_column
+    if by_column != .Equal { return by_column }
     left.reason <=> right.reason
 }
 
 // The census of `root`; the regions that register a signal handler outside
 // the vetted runtime boundary go to `signals`, and the memory inventory's
-// regions to `memory`.
-scan: fn(root: String, signals: ^[Region], memory: ^[MemoryRow]) -[FS]> Census RatchetError! {
+// regions and package-level mutable names to `memory`.
+scan: fn(root: String, signals: ^[Region], memory: ^MemoryScan) -[FS]> Census RatchetError! {
     ^paths: [String]{}
-    jet_files(root, "", paths) ?? return Err(err)
+    jet_files(root, "", ^paths) !! return Err(err)
     ^regions: [Region]{}
     loop file in paths {
-        source: read_source(files.join(root, file)) ?? return Err(err)
-        owner: package_name(root, file) ?? return Err(err)
-        scan_source(source, file, owner, regions)
-        if !signal_boundary(file) -> signal_registrations(source, file, owner, signals)
+        source: read_source(files.join(root, file)) !! return Err(err)
+        owner: package_name(root, file) !! return Err(err)
+        scan_source(source, file, owner, ^regions)
+        if !signal_boundary(file) { signal_registrations(source, file, owner, ^signals) }
         area: memory_area(file)
-        if area >= 0 -> memory_regions(source, file, area, memory)
+        if area >= 0 { memory_regions(source, file, area, ^memory) }
     }
     // #6319: sort_by with a named comparator crashes; the lambda forwards to it.
     regions.sort_by(fn(left: Region, right: Region) { compare_regions(left, right) })
     ^counts: [PackageCount]{}
     loop region in regions {
         last: counts.len() - 1
-        if last >= 0 && counts[last].name == region.package -> counts[last].count += 1 else {
+        if last >= 0 && counts[last].name == region.package { counts[last].count += 1 } else {
             counts.push(PackageCount{name: region.package.copy(), count: 1})
         }
     }
@@ -1311,10 +1785,10 @@ blank_literals: fn(source: [U8]) -> [U8] {
         literal_end: skip_literal(source, index)
         if literal_end < 0 {
             index += 1
-            next
+            skip
         }
         loop offset in index..<literal_end {
-            if (Int{code[offset]}) != NEWLINE -> code[offset] = (U8{32})
+            if (Int{code[offset]}) != NEWLINE { code[offset] = (U8{32}) }
         }
         index = literal_end
     }
@@ -1325,7 +1799,7 @@ blank_literals: fn(source: [U8]) -> [U8] {
 // past ASCII stands in as U+0001 so match offsets are byte offsets.
 raw_hits: fn(code: [U8]) -> [RawHit] {
     ^ascii: [U8]{}
-    loop byte in code -> ascii.push(if byte < 128 -> byte else -> U8{1})
+    loop byte in code { ascii.push(if byte < 128 { byte } else { U8{1} }) }
     text: String.from_bytes_lossy(ascii)
     ^hits: [RawHit]{}
     if text.contains(".*") {
@@ -1348,7 +1822,7 @@ raw_hits: fn(code: [U8]) -> [RawHit] {
             hits.push(RawHit{index: found.start, operation: 3})
         }
     }
-    hits.sort_by(fn(left: RawHit, right: RawHit) { if left.index != right.index -> left.index <=> right.index else -> left.operation <=> right.operation })
+    hits.sort_by(fn(left: RawHit, right: RawHit) { if left.index != right.index { left.index <=> right.index } else { left.operation <=> right.operation } })
     hits
 }
 
@@ -1373,40 +1847,40 @@ scan_corelib_source: fn(source: [U8], file: String, result: ^CoreLibScan) {
     loop index < code.len() {
         byte: Int{code[index]}
         if byte == HASH {
-            group: if marker_group_start(source, index) >= 0 -> marker_group_at(source, index) else -> None
+            group: if marker_group_start(source, index) >= 0 { marker_group_at(source, index) } else { None }
             if group == {
                 .Val(found) -> {
                     if found.reasoned_unsafe > 0 && leads_to_function(source, found.end) {
                         next_function_unsafe = true
                     }
                     index = found.end
-                    next
+                    skip
                 }
                 .None -> {}
             }
             if unsafe_marker_at(source, index) == {
                 .Val(marker) -> {
-                    if leads_to_function(source, marker.end) -> next_function_unsafe = true else {
+                    if leads_to_function(source, marker.end) { next_function_unsafe = true } else {
                         pending_gate = true
                     }
                     index = marker.end
-                    next
+                    skip
                 }
                 .None -> {}
             }
         }
         if !identifier_char_before(code, index) && byte_at(code, index - 1) != DOT && identifier_start_at(code, index) {
-            keyword: if fn_keyword_at(code, index) -> -1 else -> colon_fn_at(code, index)
+            keyword: if fn_keyword_at(code, index) { -1 } else { colon_fn_at(code, index) }
             if keyword >= 0 {
                 name_start: past_visibility(code, index)
                 has_pending = true
                 pending_name = span_text(code, name_start, identifier_end(code, name_start))
                 pending_unsafe = next_function_unsafe
-                pending_line = locate(source, cursor, index).line
+                pending_line = locate(source, ^cursor, index).line
                 pending_parens = parens
                 next_function_unsafe = false
                 index = keyword + 2
-                next
+                skip
             }
         }
         if fn_keyword_at(code, index) && !identifier_char_before(code, index) {
@@ -1416,14 +1890,14 @@ scan_corelib_source: fn(source: [U8], file: String, result: ^CoreLibScan) {
                 has_pending = true
                 pending_name = span_text(code, name_start, name_end)
                 pending_unsafe = next_function_unsafe
-                pending_line = locate(source, cursor, index).line
+                pending_line = locate(source, ^cursor, index).line
                 pending_parens = parens
                 next_function_unsafe = false
                 index = name_end
-                next
+                skip
             }
         }
-        if byte == OPEN_PAREN || byte == OPEN_BRACKET -> parens += 1 else if byte == CLOSE_PAREN || byte == CLOSE_BRACKET {
+        if byte == OPEN_PAREN || byte == OPEN_BRACKET { parens += 1 } else if byte == CLOSE_PAREN || byte == CLOSE_BRACKET {
             parens -= 1
         } else if byte == OPEN_BRACE {
             depth += 1
@@ -1431,30 +1905,30 @@ scan_corelib_source: fn(source: [U8], file: String, result: ^CoreLibScan) {
                 gates.push(depth)
                 pending_gate = false
                 if frames.len() > 0 {
-                    frames[frames.len() - 1].gates.push(locate(source, cursor, index).line)
+                    frames[frames.len() - 1].gates.push(locate(source, ^cursor, index).line)
                 }
             } else if has_pending && parens == pending_parens {
                 frames.push(Frame{name: pending_name.copy(), is_unsafe: pending_unsafe, line: pending_line, depth: depth, gates: [Int]{}})
-                if pending_unsafe -> unsafe_frames += 1
+                if pending_unsafe { unsafe_frames += 1 }
                 has_pending = false
             }
         } else if byte == CLOSE_BRACE {
             // A default parameter can close a value literal before the function body.
-            if parens == pending_parens -> has_pending = false
-            if gates.len() > 0 && gates[gates.len() - 1] == depth -> ^_: gates.pop()
+            if parens == pending_parens { has_pending = false }
+            if gates.len() > 0 && gates[gates.len() - 1] == depth { ^_: gates.pop() }
             if frames.len() > 0 && frames[frames.len() - 1].depth == depth {
                 frame: frames.pop() ?? panic("a checked frame vanished")
-                if frame.is_unsafe -> unsafe_frames -= 1
+                if frame.is_unsafe { unsafe_frames -= 1 }
                 if frame.gates.len() > 0 && !frame.is_unsafe {
                     result.abstractions.push(Abstraction{file: file.copy(), function: frame.name.copy(), line: frame.line, gates: frame.gates.copy()})
                 }
             }
             depth -= 1
         }
-        loop hit < hits.len() && hits[hit].index < index -> hit += 1
+        loop hit < hits.len() && hits[hit].index < index { hit += 1 }
         if gates.len() == 0 && unsafe_frames == 0 {
             loop hit < hits.len() && hits[hit].index == index {
-                at: locate(source, cursor, index)
+                at: locate(source, ^cursor, index)
                 result.violations.push(Violation{file: file.copy(), line: at.line, column: at.column, operation: RAW_OPERATIONS[hits[hit].operation].copy()})
                 hit += 1
             }
@@ -1466,12 +1940,12 @@ scan_corelib_source: fn(source: [U8], file: String, result: ^CoreLibScan) {
 scan_corelib: fn(root: String) -[FS]> CoreLibScan RatchetError! {
     ^result: CoreLibScan{abstractions: [Abstraction]{}, violations: [Violation]{}}
     directory: files.join(root, CORELIB_DIRECTORY)
-    if !files.exists(directory) -> return Ok(result)
+    if !files.exists(directory) { return Ok(result) }
     ^paths: [String]{}
-    jet_files(directory, "", paths) ?? return Err(err)
+    jet_files(directory, "", ^paths) !! return Err(err)
     loop file in paths {
-        source: read_source(files.join(directory, file)) ?? return Err(err)
-        scan_corelib_source(source, "{CORELIB_DIRECTORY}/{file}", result)
+        source: read_source(files.join(directory, file)) !! return Err(err)
+        scan_corelib_source(source, "{CORELIB_DIRECTORY}/{file}", ^result)
     }
     Ok(result)
 }
@@ -1487,7 +1961,7 @@ object_fields: fn(value: Dyn) -> [{key: String, value: Dyn}]? {
 field: fn(fields: [{key: String, value: Dyn}], key: String) -> Dyn? {
     ^index: fields.len() - 1
     loop index >= 0 {
-        if fields[index].key == key -> return Val(fields[index].value.copy())
+        if fields[index].key == key { return Val(fields[index].value.copy()) }
         index -= 1
     }
     None
@@ -1506,7 +1980,7 @@ integer: fn(value: Dyn) -> Int? {
     if value == {
         .Int(number) -> return Val(number)
         .Number(lexeme) -> {
-            number: Int.parse(lexeme) ?? return None
+            number: Int.parse(lexeme) !! return None
             return Val(number)
         }
         .Null | .Bool(_) | .Float(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return None
@@ -1519,14 +1993,14 @@ int_field: fn(fields: [{key: String, value: Dyn}], key: String) -> Int? {
 }
 
 json_text: fn(text: String) -> String RatchetError! {
-    encoded: json.to_string(Dyn.Text(text.copy())) ?? return Err(ratchet_fail("cannot encode JSON text: {err}"))
+    encoded: json.to_string(Dyn.Text(text.copy())) !! return Err(ratchet_fail("cannot encode JSON text: {err:Debug}"))
     Ok(encoded)
 }
 
 // UTF-16 code units of `text`, the length JavaScript strings report.
 utf16_length: fn(text: String) -> Int {
     ^total: 0
-    loop scalar in text.chars() -> total += if "{scalar}".bytes().len() == 4 -> 2 else -> 1
+    loop scalar in text.chars() { total += if "{scalar}".bytes().len() == 4 { 2 } else { 1 } }
     total
 }
 
@@ -1537,17 +2011,16 @@ utf16_length: fn(text: String) -> Int {
 read_abstractions: fn(text: String) -> [AbstractionRow] RatchetError! {
     begin: text.find(ABSTRACTIONS_BEGIN)
     end: text.find(ABSTRACTIONS_END)
-    if begin < 0 && end < 0 -> return Ok([AbstractionRow]{})
-    if begin < 0 || end < begin {
-        return Err(ratchet_fail("safe-abstraction registry markers are unbalanced"))
-    }
-    registry: byte_slice(text, begin + byte_len(ABSTRACTIONS_BEGIN), end)
-    fence: registry.find("```json\n")
-    if fence < 0 -> return Err(ratchet_fail("safe-abstraction registry has no ```json block"))
+    if begin == None && end == None { return Ok([AbstractionRow]{}) }
+    unbalanced: "safe-abstraction registry markers are unbalanced"
+    from: begin ?? return Err(ratchet_fail(unbalanced))
+    to: end ?? return Err(ratchet_fail(unbalanced))
+    if to < from { return Err(ratchet_fail(unbalanced)) }
+    registry: byte_slice(text, from + byte_len(ABSTRACTIONS_BEGIN), to)
+    fence: registry.find("```json\n") ?? return Err(ratchet_fail("safe-abstraction registry has no ```json block"))
     body: byte_tail(registry, fence + byte_len("```json\n"))
-    close: body.find("\n```")
-    if close < 0 -> return Err(ratchet_fail("safe-abstraction registry has no ```json block"))
-    parsed: json.parse(byte_slice(body, 0, close)) ?? return Err(ratchet_fail("safe-abstraction registry has invalid JSON: {err}"))
+    close: body.find("\n```") ?? return Err(ratchet_fail("safe-abstraction registry has no ```json block"))
+    parsed: json.parse(byte_slice(body, 0, close)) !! return Err(ratchet_fail("safe-abstraction registry has invalid JSON: {err:Debug}"))
     ^items: [Dyn]{}
     if parsed == {
         .Array(values) -> items = values.copy()
@@ -1560,7 +2033,7 @@ read_abstractions: fn(text: String) -> [AbstractionRow] RatchetError! {
         function: text_field(fields, "function")
         proof: text_field(fields, "proof")
         if file == None || function == None || proof == None || utf16_length((proof ?? "").trim()) < 20 {
-            row: json.to_string(item) ?? return Err(ratchet_fail("cannot encode JSON row: {err}"))
+            row: json.to_string(item) !! return Err(ratchet_fail("cannot encode JSON row: {err:Debug}"))
             return Err(ratchet_fail("safe-abstraction registry row needs file, function and a proof of at least 20 characters: {row}"))
         }
         rows.push(AbstractionRow{file: file ?? "", function: function ?? ""})
@@ -1569,10 +2042,10 @@ read_abstractions: fn(text: String) -> [AbstractionRow] RatchetError! {
 }
 
 check_corelib: fn(root: String, baseline_text: String) -[FS]> String RatchetError! {
-    current: scan_corelib(root) ?? return Err(err)
-    rows: read_abstractions(baseline_text) ?? return Err(err)
+    current: scan_corelib(root) !! return Err(err)
+    rows: read_abstractions(baseline_text) !! return Err(err)
     ^recorded: [String:Bool]{}
-    loop row in rows -> recorded["{row.file}\t{row.function}"] = true
+    loop row in rows { recorded["{row.file}\t{row.function}"] = true }
     ^problems: [String]{}
     loop violation in current.violations {
         problems.push("  - {violation.file}:{violation.line}:{violation.column} {violation.operation} outside an audited #Unsafe gate")
@@ -1582,7 +2055,7 @@ check_corelib: fn(root: String, baseline_text: String) -[FS]> String RatchetErro
         key: "{abstraction.file}\t{abstraction.function}"
         found[key.copy()] = true
         if recorded.get(key) == None {
-            lines: loop line in abstraction.gates -> "{line}"
+            lines: [loop line in abstraction.gates { "{line}" }]
             problems.push("  - {abstraction.file}:{abstraction.line} fn {abstraction.function} opens #Unsafe at line {lines.join(", ")} but is not an #Unsafe function and has no recorded safe-abstraction proof")
         }
     }
@@ -1591,9 +2064,9 @@ check_corelib: fn(root: String, baseline_text: String) -[FS]> String RatchetErro
             problems.push("  - stale safe-abstraction row: {row.file} fn {row.function} no longer opens an #Unsafe block")
         }
     }
-    if problems.len() == 0 -> return Ok("")
+    if problems.len() == 0 { return Ok("") }
     ^lines: [String]{"CoreLib unsafe audit failed:"}
-    loop problem in problems -> lines.push(problem)
+    loop problem in problems { lines.push(problem) }
     lines.push("make the function `#Unsafe(\"<caller contract>\") name: fn …` so every caller audits the call, or record why it is a safe")
     lines.push("abstraction in the safety.md unsafe-abstractions registry (file, function, proof).")
     Ok(lines.join("\n"))
@@ -1608,7 +2081,7 @@ truthy: fn(value: Dyn) -> Bool {
         .Null -> return false
         .Bool(flag) -> return flag
         .Int(number) -> return number != 0
-        .Number(lexeme) -> return (Float.parse(lexeme) ?? 0.0) != 0.0
+        .Number(lexeme) -> return (Float.parse(lexeme) !! panic("truthy: JSON number `{lexeme}` is not a Float")) != 0.0
         .Float(number) -> return number != 0.0
         .Text(text) -> return text != ""
         .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return true
@@ -1622,7 +2095,7 @@ census_from_json: fn(parsed: Dyn) -> Census RatchetError! {
     total: int_field(fields, "total") ?? return Err(ratchet_fail(invalid))
     counts_value: field(fields, "counts") ?? return Err(ratchet_fail(invalid))
     regions_value: field(fields, "regions") ?? return Err(ratchet_fail(invalid))
-    if schema != 1 || !truthy(counts_value) -> return Err(ratchet_fail(invalid))
+    if schema != 1 || !truthy(counts_value) { return Err(ratchet_fail(invalid)) }
     ^items: [Dyn]{}
     if regions_value == {
         .Array(values) -> items = values.copy()
@@ -1653,22 +2126,22 @@ census_from_json: fn(parsed: Dyn) -> Census RatchetError! {
                 known = true
             }
         }
-        if !known -> counts.push(PackageCount{name: region.package.copy(), count: 1})
+        if !known { counts.push(PackageCount{name: region.package.copy(), count: 1}) }
     }
     counts.sort_by(fn(left: PackageCount, right: PackageCount) { left.name <=> right.name })
     recorded: object_fields(counts_value) ?? return Err(ratchet_fail("unsafe baseline counts do not match its region rows"))
     ^matches: recorded.len() == counts.len()
     loop index in 0..<counts.len() {
-        if !matches -> break
+        if !matches { break }
         matches = recorded[index].key == counts[index].name && integer(recorded[index].value) == Val(counts[index].count)
     }
-    if !matches -> return Err(ratchet_fail("unsafe baseline counts do not match its region rows"))
+    if !matches { return Err(ratchet_fail("unsafe baseline counts do not match its region rows")) }
     Ok(Census{total: total, counts: counts, regions: regions})
 }
 
 census_json: fn(census: Census) -> Dyn {
     ^counts: [String:Dyn]{}
-    loop entry in census.counts -> counts[entry.name.copy()] = Dyn.Int(entry.count)
+    loop entry in census.counts { counts[entry.name.copy()] = Dyn.Int(entry.count) }
     ^regions: [Dyn]{}
     loop region in census.regions {
         regions.push(Dyn.Object([String:Dyn]{"package": Dyn.Text(region.package.copy()), "file": Dyn.Text(region.file.copy()), "line": Dyn.Int(region.line), "column": Dyn.Int(region.column), "reason": Dyn.Text(region.reason.copy())}))
@@ -1681,19 +2154,19 @@ markdown_cell: fn(value: String) -> String {
 }
 
 render_section: fn(census: Census) -> String RatchetError! {
-    data: json.to_string_pretty(census_json(census)) ?? return Err(ratchet_fail("cannot encode the baseline data: {err}"))
+    data: json.to_string_pretty(census_json(census)) !! return Err(ratchet_fail("cannot encode the baseline data: {err:Debug}"))
     ^lines: [String]{"{DATA_BEGIN}\n{data}\n{DATA_END}", "", "### Counts", "", "| crate/package | regions |", "| --- | ---: |"}
-    if census.counts.len() == 0 -> lines.push("| (none) | 0 |")
-    loop entry in census.counts -> lines.push("| {markdown_cell(entry.name)} | {entry.count} |")
+    if census.counts.len() == 0 { lines.push("| (none) | 0 |") }
+    loop entry in census.counts { lines.push("| {markdown_cell(entry.name)} | {entry.count} |") }
     lines.push("| **total** | **{census.total}** |")
     lines.push("")
     lines.push("### Regions")
     lines.push("")
     lines.push("| crate/package | file | line | reason |")
     lines.push("| --- | --- | ---: | --- |")
-    if census.regions.len() == 0 -> lines.push("| (none) | (none) | - | (none) |")
+    if census.regions.len() == 0 { lines.push("| (none) | (none) | - | (none) |") }
     loop region in census.regions {
-        reason: json_text(region.reason) ?? return Err(err)
+        reason: json_text(region.reason) !! return Err(err)
         lines.push("| {markdown_cell(region.package)} | {markdown_cell(region.file)} | {region.line}:{region.column} | {markdown_cell(reason)} |")
     }
     Ok(lines.join("\n"))
@@ -1701,14 +2174,14 @@ render_section: fn(census: Census) -> String RatchetError! {
 
 // Byte offsets of the generated section's markers, or None.
 section_bounds: fn(text: String) -> {begin: Int, end: Int}? {
-    begin: text.find(BEGIN)
-    end: text.find(END)
-    if begin < 0 || end < 0 || end < begin -> return None
+    begin: text.find(BEGIN) ?? return None
+    end: text.find(END) ?? return None
+    if end < begin { return None }
     Val({begin: begin, end: end})
 }
 
 baseline_document: fn(text: String, census: Census) -> String RatchetError! {
-    section: render_section(census) ?? return Err(err)
+    section: render_section(census) !! return Err(err)
     bounds: section_bounds(text) ?? return Ok("{text.trim_end()}\n\n{BEGIN}\n{section}\n{END}\n")
     Ok("{byte_slice(text, 0, bounds.begin)}{BEGIN}\n{section}\n{END}{byte_tail(text, bounds.end + byte_len(END))}")
 }
@@ -1716,18 +2189,17 @@ baseline_document: fn(text: String, census: Census) -> String RatchetError! {
 parse_baseline: fn(path: String, text: String) -> Baseline RatchetError! {
     bounds: section_bounds(text) ?? return Err(ratchet_fail("baseline {path} has no unsafe-ratchet section"))
     ^body: byte_slice(text, bounds.begin + byte_len(BEGIN), bounds.end)
-    if body.starts_with("\n") -> body = byte_tail(body, 1)
-    if body.ends_with("\n") -> body = byte_slice(body, 0, byte_len(body) - 1)
+    if body.starts_with("\n") { body = byte_tail(body, 1) }
+    if body.ends_with("\n") { body = byte_slice(body, 0, byte_len(body) - 1) }
     header: "{DATA_BEGIN}\n"
     if !body.starts_with(header) {
         return Err(ratchet_fail("baseline {path} has no unsafe-ratchet data"))
     }
     rest: byte_tail(body, byte_len(header))
-    close: rest.find("\n{DATA_END}")
-    if close < 0 -> return Err(ratchet_fail("baseline {path} has no unsafe-ratchet data"))
-    parsed: json.parse(byte_slice(rest, 0, close)) ?? return Err(ratchet_fail("baseline {path} has invalid JSON: {err}"))
-    census: census_from_json(parsed) ?? return Err(err)
-    rendered: render_section(census) ?? return Err(err)
+    close: rest.find("\n{DATA_END}") ?? return Err(ratchet_fail("baseline {path} has no unsafe-ratchet data"))
+    parsed: json.parse(byte_slice(rest, 0, close)) !! return Err(ratchet_fail("baseline {path} has invalid JSON: {err:Debug}"))
+    census: census_from_json(parsed) !! return Err(err)
+    rendered: render_section(census) !! return Err(err)
     if body != rendered {
         return Err(ratchet_fail("baseline {path} has stale generated rows; run the ratchet with --update"))
     }
@@ -1735,9 +2207,9 @@ parse_baseline: fn(path: String, text: String) -> Baseline RatchetError! {
 }
 
 read_baseline: fn(path: String) -[FS]> Baseline RatchetError! {
-    if !files.exists(path) -> return Err(ratchet_fail("missing baseline {path}"))
-    text: read_text(path) ?? return Err(err)
-    parse_baseline(path, text)
+    if !files.exists(path) { return Err(ratchet_fail("missing baseline {path}")) }
+    text: read_text(path) !! return Err(err)
+    parse_baseline(path, text)!
 }
 
 // ---------------------------------------------------------------------------
@@ -1754,7 +2226,7 @@ exact_key: fn(region: Region) -> String {
 tally: fn(regions: [Region], exact: Bool) -> [String:Int] {
     ^remaining: [String:Int]{}
     loop region in regions {
-        key: if exact -> exact_key(region) else -> semantic_key(region)
+        key: if exact { exact_key(region) } else { semantic_key(region) }
         remaining[key.copy()] = (remaining.get(key) ?? 0) + 1
     }
     remaining
@@ -1764,24 +2236,24 @@ tally: fn(regions: [Region], exact: Bool) -> [String:Int] {
 unmatched: fn(current: [Region], remaining: ^[String:Int], exact: Bool) -> [Region] {
     ^added: [Region]{}
     loop region in current {
-        key: if exact -> exact_key(region) else -> semantic_key(region)
+        key: if exact { exact_key(region) } else { semantic_key(region) }
         count: remaining.get(key) ?? 0
-        if count > 0 -> remaining[key.copy()] = count - 1 else -> added.push(region.copy())
+        if count > 0 { remaining[key.copy()] = count - 1 } else { added.push(region.copy()) }
     }
     added
 }
 
 same_regions: fn(current: Census, baseline: Census) -> Bool {
-    if current.regions.len() != baseline.regions.len() -> return false
+    if current.regions.len() != baseline.regions.len() { return false }
     loop index in 0..<current.regions.len() {
-        if exact_key(current.regions[index]) != exact_key(baseline.regions[index]) -> return false
+        if exact_key(current.regions[index]) != exact_key(baseline.regions[index]) { return false }
     }
     true
 }
 
 stale_rows: fn(current: Census, baseline: Census) -> RowChanges {
     ^remaining: tally(baseline.regions, true)
-    added: unmatched(current.regions, remaining, true)
+    added: unmatched(current.regions, ^remaining, true)
     ^removed: [Region]{}
     loop region in baseline.regions {
         key: exact_key(region)
@@ -1796,7 +2268,7 @@ stale_rows: fn(current: Census, baseline: Census) -> RowChanges {
 
 count_of: fn(counts: [PackageCount], name: String) -> Int {
     loop entry in counts {
-        if entry.name == name -> return entry.count
+        if entry.name == name { return entry.count }
     }
     0
 }
@@ -1804,10 +2276,10 @@ count_of: fn(counts: [PackageCount], name: String) -> Int {
 increases: fn(current: Census, baseline: Census) -> [CountChange] {
     ^names: [String]{}
     loop entry in current.counts {
-        if !names.contains(entry.name) -> names.push(entry.name.copy())
+        if !names.contains(entry.name) { names.push(entry.name.copy()) }
     }
     loop entry in baseline.counts {
-        if !names.contains(entry.name) -> names.push(entry.name.copy())
+        if !names.contains(entry.name) { names.push(entry.name.copy()) }
     }
     names.sort_by(fn(left: String, right: String) { left <=> right })
     ^changes: [CountChange]{}
@@ -1822,18 +2294,18 @@ increases: fn(current: Census, baseline: Census) -> [CountChange] {
 }
 
 region_line: fn(region: Region) -> String RatchetError! {
-    reason: json_text(region.reason) ?? return Err(err)
+    reason: json_text(region.reason) !! return Err(err)
     Ok("  - {region.package} {region.file}:{region.line}:{region.column} reason {reason}")
 }
 
 format_growth: fn(changes: [CountChange], added: [Region]) -> String RatchetError! {
     ^lines: [String]{"unsafe-region baseline grew:"}
-    loop change in changes -> lines.push("  {change.name}: {change.before} -> {change.after}")
+    loop change in changes { lines.push("  {change.name}: {change.before} -> {change.after}") }
     lines.push("new regions:")
     if added.len() == 0 {
         lines.push("  (baseline rows changed without enough named rows to identify the additions)")
     }
-    loop region in added -> lines.push(region_line(region) ?? return Err(err))
+    loop region in added { lines.push(region_line(region) !! return Err(err)) }
     lines.push("update the committed baseline in the same change:")
     lines.push("  {COMMAND} --update")
     Ok(lines.join("\n"))
@@ -1841,58 +2313,58 @@ format_growth: fn(changes: [CountChange], added: [Region]) -> String RatchetErro
 
 format_stale: fn(changes: RowChanges) -> String RatchetError! {
     ^lines: [String]{"unsafe-region baseline is stale; semantic site rows changed:", "current rows:"}
-    if changes.added.len() == 0 -> lines.push("  (none)")
-    loop region in changes.added -> lines.push(region_line(region) ?? return Err(err))
+    if changes.added.len() == 0 { lines.push("  (none)") }
+    loop region in changes.added { lines.push(region_line(region) !! return Err(err)) }
     lines.push("baseline rows no longer present:")
-    if changes.removed.len() == 0 -> lines.push("  (none)")
-    loop region in changes.removed -> lines.push(region_line(region) ?? return Err(err))
+    if changes.removed.len() == 0 { lines.push("  (none)") }
+    loop region in changes.removed { lines.push(region_line(region) !! return Err(err)) }
     lines.push("refresh the committed baseline in the same change:")
     lines.push("  {COMMAND} --update")
     Ok(lines.join("\n"))
 }
 
 write_text: fn(path: String, text: String) -[FS]> RatchetError! {
-    files.write(path, text) ?? return Err(ratchet_fail("cannot write {path}: {err}"))
+    files.write(path, text) !! return Err(ratchet_fail("cannot write {path}: {err:Debug}"))
     Ok()
 }
 
 // Compare the scan with the baseline; false when the check failed.
-ratchet: fn(options: Options, signals: ^[Region], memory: ^[MemoryRow]) -[FS, IO]> Bool RatchetError! {
-    current: scan(options.root, signals, memory) ?? return Err(err)
-    baseline: read_baseline(options.baseline) ?? {
-        if !options.update -> return Err(err)
-        text: if files.exists(options.baseline) -> read_text(options.baseline) ?? return Err(err) else -> "# Safety\n"
-        write_text(options.baseline, baseline_document(text, current) ?? return Err(err)) ?? return Err(err)
+ratchet: fn(options: Options, signals: ^[Region], memory: ^MemoryScan) -[FS, IO]> Bool RatchetError! {
+    current: scan(options.root, ^signals, ^memory) !! return Err(err)
+    baseline: read_baseline(options.baseline) !! {
+        if !options.update { return Err(err) }
+        text: if files.exists(options.baseline) { read_text(options.baseline) !! return Err(err) } else { "# Safety\n" }
+        write_text(options.baseline, baseline_document(text, current) !! return Err(err)) !! return Err(err)
         print("unsafe ratchet: initialized baseline with {current.total} regions")
         return Ok(true)
     }
     if options.update {
-        write_text(options.baseline, baseline_document(baseline.text, current) ?? return Err(err)) ?? return Err(err)
+        write_text(options.baseline, baseline_document(baseline.text, current) !! return Err(err)) !! return Err(err)
         print("unsafe ratchet: baseline updated to {current.total} regions")
         return Ok(true)
     }
     grown: increases(current, baseline.census)
     if grown.len() > 0 {
         ^remaining: tally(baseline.census.regions, false)
-        term.eprint(format_growth(grown, unmatched(current.regions, remaining, false)) ?? return Err(err))
+        term.eprint(format_growth(grown, unmatched(current.regions, ^remaining, false)) !! return Err(err))
         return Ok(false)
     }
     if current.total < baseline.census.total {
         changes: stale_rows(current, baseline.census)
         if changes.added.len() > 0 {
-            term.eprint(format_stale(changes) ?? return Err(err))
+            term.eprint(format_stale(changes) !! return Err(err))
             return Ok(false)
         }
         if options.check {
-            term.eprint("{format_stale(changes) ?? return Err(err)}\nunsafe ratchet: --check never writes; run {COMMAND} to record the shrink")
+            term.eprint("{format_stale(changes) !! return Err(err)}\nunsafe ratchet: --check never writes; run {COMMAND} to record the shrink")
             return Ok(false)
         }
-        write_text(options.baseline, baseline_document(baseline.text, current) ?? return Err(err)) ?? return Err(err)
+        write_text(options.baseline, baseline_document(baseline.text, current) !! return Err(err)) !! return Err(err)
         print("unsafe ratchet: baseline decreased to {current.total} regions")
         return Ok(true)
     }
     if !same_regions(current, baseline.census) {
-        term.eprint(format_stale(stale_rows(current, baseline.census)) ?? return Err(err))
+        term.eprint(format_stale(stale_rows(current, baseline.census)) !! return Err(err))
         return Ok(false)
     }
     print("unsafe ratchet: {current.total} regions; baseline unchanged")
@@ -1901,26 +2373,26 @@ ratchet: fn(options: Options, signals: ^[Region], memory: ^[MemoryRow]) -[FS, IO
 
 // `path` made absolute against the working directory, with `.` and `..` resolved.
 resolved: fn(path: String) -[FS, Env]> String RatchetError! {
-    absolute: files.absolute(path) ?? return Err(ratchet_fail("cannot resolve {path}: {err}"))
+    absolute: files.absolute(path) !! return Err(ratchet_fail("cannot resolve {path}: {err:Debug}"))
     Ok(files.collapse(absolute))
 }
 
 parse_args: fn(args: [String]) -[FS, Env]> Options RatchetError! {
-    root: resolved(".") ?? return Err(err)
+    root: resolved(".") !! return Err(err)
     ^options: Options{root: root.copy(), baseline: files.join(root, "Docs/Spec/safety.md"), update: false, check: false, help: false, inventory: false, json: false}
     ^index: 0
     loop index < args.len() {
         arg: args[index]
-        if arg == "--update" -> options.update = true else if arg == "--check" {
+        if arg == "--update" { options.update = true } else if arg == "--check" {
             options.check = true
         } else if arg == "--inventory" { options.inventory = true } else if arg == "--json" {
             options.json = true
         } else if arg == "--root" || arg == "--baseline" {
             index += 1
-            value: if index < args.len() -> args[index].copy() else -> ""
-            if value == "" -> return Err(ratchet_fail("{arg} needs a path"))
-            path: resolved(value) ?? return Err(err)
-            if arg == "--root" -> options.root = path else -> options.baseline = path
+            value: if index < args.len() { args[index].copy() } else { "" }
+            if value == "" { return Err(ratchet_fail("{arg} needs a path")) }
+            path: resolved(value) !! return Err(err)
+            if arg == "--root" { options.root = path } else { options.baseline = path }
         } else if arg == "--help" {
             options.help = true
             return Ok(options)
@@ -1942,25 +2414,25 @@ parse_args: fn(args: [String]) -[FS, Env]> Options RatchetError! {
 // Run the ratchet, the memory-kernel count and the CoreLib audit; false when
 // any failed. `--inventory` only prints the classified regions.
 unsafe_ratchet_main: fn(args: [String]) -[FS, Env, IO]> Bool RatchetError! {
-    options: parse_args(args) ?? return Err(err)
+    options: parse_args(args) !! return Err(err)
     if options.help {
         print(usage())
         return Ok(true)
     }
     if options.inventory {
-        print_memory_inventory(options) ?? return Err(err)
+        print_memory_inventory(options) !! return Err(err)
         return Ok(true)
     }
     ^signals: [Region]{}
-    ^memory: [MemoryRow]{}
-    ^passed: ratchet(options, signals, memory) ?? return Err(err)
+    ^memory: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
+    ^passed: ratchet(options, ^signals, ^memory) !! return Err(err)
     if signals.len() > 0 {
-        term.eprint(format_signals(signals) ?? return Err(err))
+        term.eprint(format_signals(signals) !! return Err(err))
         passed = false
     }
-    if !(memory_ratchet(options, memory) ?? return Err(err)) -> passed = false
-    baseline_text: if files.exists(options.baseline) -> read_text(options.baseline) ?? return Err(err) else -> ""
-    problems: check_corelib(options.root, baseline_text) ?? return Err(err)
+    if !(memory_ratchet(options, ^memory.rows) !! return Err(err)) { passed = false }
+    baseline_text: if files.exists(options.baseline) { read_text(options.baseline) !! return Err(err) } else { "" }
+    problems: check_corelib(options.root, baseline_text) !! return Err(err)
     if problems != "" {
         term.eprint(problems)
         passed = false
@@ -1971,8 +2443,8 @@ unsafe_ratchet_main: fn(args: [String]) -[FS, Env, IO]> Bool RatchetError! {
 }
 
 run: fn() {
-    passed: unsafe_ratchet_main(process.args()) ?? process.fail(1, "unsafe ratchet: {err.message}")
-    if !passed -> process.exit(1)
+    passed: unsafe_ratchet_main(process.args()) !! process.fail(1, "unsafe ratchet: {err.message}")
+    if !passed { process.exit(1) }
 }
 
 // ---------------------------------------------------------------------------
@@ -1980,13 +2452,13 @@ run: fn() {
 
 scanned: fn(text: String, file: String) -> [Region] {
     ^regions: [Region]{}
-    scan_source(text.bytes(), file, "pkg", regions)
+    scan_source(text.bytes(), file, "pkg", ^regions)
     regions
 }
 
 audited: fn(text: String) -> CoreLibScan {
     ^result: CoreLibScan{abstractions: [Abstraction]{}, violations: [Violation]{}}
-    scan_corelib_source(text.bytes(), "Core/Sys/Sys.jet", result)
+    scan_corelib_source(text.bytes(), "Core/Sys/Sys.jet", ^result)
     result
 }
 
@@ -2035,7 +2507,7 @@ audited: fn(text: String) -> CoreLibScan {
 
 signals_in: fn(text: String) -> [Region] {
     ^regions: [Region]{}
-    signal_registrations(text.bytes(), "app.jet", "pkg", regions)
+    signal_registrations(text.bytes(), "app.jet", "pkg", ^regions)
     regions
 }
 
@@ -2057,10 +2529,10 @@ signals_in: fn(text: String) -> [Region] {
 
 #Test("the generated section round-trips and stale rows are refused") {
     census: Census{total: 1, counts: [PackageCount]{PackageCount{name: "Core", count: 1}}, regions: [Region]{Region{package: "Core", file: "Core/A.jet", line: 3, column: 5, reason: "a|b <c>"}}}
-    document: baseline_document("# Safety\n\n", census) ?? panic("render: {err.message}")
+    document: baseline_document("# Safety\n\n", census) !! panic("render: {err.message}")
     assert(document.starts_with("# Safety\n\n{BEGIN}\n{DATA_BEGIN}\n{{\n  \"schema\": 1,\n  \"total\": 1,\n  \"counts\": {{\n    \"Core\": 1\n  }},"))
     assert(document.contains("| Core | Core/A.jet | 3:5 | \"a&#124;b &lt;c&gt;\" |\n{END}\n"))
-    baseline: parse_baseline("safety.md", document) ?? panic("parse: {err.message}")
+    baseline: parse_baseline("safety.md", document) !! panic("parse: {err.message}")
     assert_eq(baseline.census.regions[0].reason, "a|b <c>")
     if parse_baseline("safety.md", document.replace("| 3:5 |", "| 3:6 |")) == {
         .Ok(_) -> { panic("a stale table row was accepted") }
@@ -2068,7 +2540,7 @@ signals_in: fn(text: String) -> [Region] {
             assert_eq(error.message, "baseline safety.md has stale generated rows; run the ratchet with --update")
         }
     }
-    empty: render_section(Census{total: 0, counts: [PackageCount]{}, regions: [Region]{}}) ?? panic("empty: {err.message}")
+    empty: render_section(Census{total: 0, counts: [PackageCount]{}, regions: [Region]{}}) !! panic("empty: {err.message}")
     assert(empty.contains("| (none) | 0 |\n| **total** | **0** |"))
     assert(empty.ends_with("| (none) | (none) | - | (none) |"))
 }
@@ -2081,7 +2553,7 @@ signals_in: fn(text: String) -> [Region] {
     grown: increases(large, small)
     assert_eq(grown.len(), 1)
     ^remaining: tally(small.regions, false)
-    added: unmatched(large.regions, remaining, false)
+    added: unmatched(large.regions, ^remaining, false)
     assert_eq(added.len(), 1)
     assert_eq(added[0].file, "b.jet")
     shrink: stale_rows(small, large)
@@ -2091,7 +2563,7 @@ signals_in: fn(text: String) -> [Region] {
 
 #Test("registry rows need a proof of twenty characters") {
     good: "{ABSTRACTIONS_BEGIN}\n```json\n[{{\"file\": \"Core/A.jet\", \"function\": \"f\", \"proof\": \"the caller contract is discharged here\"}}]\n```\n{ABSTRACTIONS_END}"
-    rows: read_abstractions(good) ?? panic("rows: {err.message}")
+    rows: read_abstractions(good) !! panic("rows: {err.message}")
     assert_eq(rows.len(), 1)
     assert_eq(rows[0].function, "f")
     if read_abstractions(good.replace("the caller contract is discharged here", "short")) == {
@@ -2100,14 +2572,16 @@ signals_in: fn(text: String) -> [Region] {
             assert(error.message.starts_with("safe-abstraction registry row needs file, function and a proof of at least 20 characters: "))
         }
     }
-    missing: read_abstractions("no registry") ?? panic("none: {err.message}")
+    missing: read_abstractions("no registry") !! panic("none: {err.message}")
     assert_eq(missing.len(), 0)
 }
 
+// The classified inventory rows of `text`, as a file of one package.
 inventoried: fn(text: String, file: String) -> [MemoryRow] {
-    ^rows: [MemoryRow]{}
-    memory_regions(text.bytes(), file, memory_area(file), rows)
-    rows
+    ^memory: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
+    memory_regions(text.bytes(), file, memory_area(file), ^memory)
+    classify_regions(^memory.rows, memory.globals)
+    memory.rows
 }
 
 #Test("the memory inventory tags each region with the raw memory actions its code spells") {
@@ -2116,7 +2590,7 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
     assert_eq(rows.len(), 4)
     assert_eq(rows[0].line, 2)
     assert_eq(memory_action_names(rows[0]), "allocate, raw read/write")
-    assert_eq(memory_action_names(rows[1]), "other")
+    assert_eq(memory_action_names(rows[1]), "no operation")
     assert_eq(rows[2].line, 7)
     assert_eq(memory_action_names(rows[2]), "raw read/write")
     assert_eq(rows[3].line, 13)
@@ -2124,17 +2598,88 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
     assert_eq(memory_area("Compiler/JetRuntime/Source/A.jet"), 0)
     assert_eq(memory_area("Compiler/JetBackend/Source/OS/Linux.jet"), 1)
     assert_eq(memory_area("Tools/Agent/A.jet"), -1)
-    loop index in 0..<rows.len() -> rows[index].kernel = false
+    loop index in 0..<rows.len() { rows[index].kernel = false }
     packages: [KernelPackage]{KernelPackage{directory: "Core", paths: [String]{}, test_only: false}}
     text: render_memory_inventory(rows, packages)
     assert(text.starts_with("Regions outside kernel files that perform a raw memory action: 3\n"))
     assert(text.contains("\n| Core | 4 | 3 | 1 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 1 | 1 |\n"))
+    assert(text.contains("\n| Core | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |\n"))
+    assert(text.contains("\n| Core/A.jet | 5 | no operation | no |\n"))
     assert(text.contains("\n| Core | (none) | no |\n"))
     assert(text.contains("\n| Core/A.jet | 2 | allocate, raw read/write | no |\n"))
-    encoded: json.to_string(memory_inventory_json(rows, packages)) ?? panic("json: {err}")
+    encoded: json.to_string(memory_inventory_json(rows, packages)) !! panic("json: {err:Debug}")
     assert(encoded.starts_with("{{\"outside_kernel\":3,"))
-    assert(encoded.contains("{{\"file\":\"Core/A.jet\",\"line\":2,\"area\":\"Core\",\"actions\":[\"allocate\",\"raw read/write\"],\"kernel\":false}}"))
+    assert(encoded.contains("{{\"file\":\"Core/A.jet\",\"line\":2,\"area\":\"Core\",\"actions\":[\"allocate\",\"raw read/write\"],\"class\":null,\"kernel\":false}}"))
+    assert(encoded.contains("\"class\":\"no operation\""))
+    assert(encoded.contains("\"no operation\":1"))
+    assert(encoded.contains("\"other\":0"))
     assert(encoded.contains("\"test_only\":false"))
+}
+
+#Test("a region with no raw memory action takes the first class its code fits, or a called #Unsafe function's") {
+    source: [String]{
+        "use {{",
+        "    rt: jet.runtime.files",
+        "    sealing: core.crypto.expert",
+        "}}",
+        "^level: 0",
+        "f: fn(p: Ptr<U8>, next: ^^Block, key: Secret) {{",
+        "    #Unsafe(\"a\") {{ ^_: os_syscall_i64(I64{{39}}, 0, 0, 0, 0, 0, 0) }}",
+        "    #Unsafe(\"runtime-init runs before any other thread exists\") {{ level = 1 }}",
+        "    #Unsafe(\"the lock is held\") {{ level += 1 }}",
+        "    #Unsafe(\"b\") {{ ^_: rt_ptr<Block>(address).size }}",
+        "    #Unsafe(\"c\") {{ ^_: sys.kill(1, 15) }}",
+        "    #Unsafe(\"d\") {{ ^_: sealing.hkdf(key) }}",
+        "    #Unsafe(\"e\") {{ ^_: __secret_bytes(key) }}",
+        "    #Unsafe(\"f\") {{ ^_: rt.read_all(path) }}",
+        "    #Unsafe(\"g\") {{ ^_: Dyn.Number(text) }}",
+        "    #Unsafe(\"h\") {{ ^_: SQL.raw(text) }}",
+        "    #Unsafe(\"i\") {{ ^_: Html.build(parts) }}",
+        "    #Unsafe(\"j\") {{ consume(next) }}",
+        "    #Unsafe(\"k\") {{ stamp(p) }}",
+        "    #Unsafe(\"l\") {{ }}",
+        "    #Unsafe(\"m\") {{ spin() }}",
+        "    #Unsafe(\"n\") {{ helper(p) }}",
+        "    #Unsafe(\"o\") {{ ^x: 0\n x = 1 }}",
+        "}}",
+        "#[Unsafe(\"pause\"), FFI(asm)]",
+        "spin: fn() {{",
+        "    \"\"\"",
+        "    pause",
+        "    \"\"\"",
+        "}}",
+        "#Unsafe(\"store\")",
+        "stamp: fn(p: Ptr<U8>) {{ p.* = 1 }}",
+    }.join("\n")
+    rows: inventoried(source, "Core/A.jet")
+    ^names: [String]{}
+    loop row in rows { names.push(memory_action_names(row)) }
+    assert_eq(names.join("; "), "syscall; start-up state; shared state; layout view; process control; crypto expert; secret owner; host leaf; private carrier; unchecked text; DSL hook; ownership transfer; kernel call; no operation; CPU instruction; contract call; other; CPU instruction; raw read/write")
+    assert_eq(rows[14].line, 21)
+    assert_eq(rows[17].declared, "spin")
+    shell: inventoried("#[Unsafe(\"exec\"), FFI(asm)]\nraw_exec: fn(n: Int) -> Int {{\n    \"\"\"\n    syscall\n    \"\"\"\n}}\n", "Compiler/JetBackend/Source/OS/A.jet")
+    assert_eq(memory_action_names(shell[0]), "syscall")
+    posix: inventoried("#Unsafe(\"posix\")\npub kill: fn(pid: Int) -> Int {{ sys_rt.kill(pid) }}\n", "Core/Sys/Sys.jet")
+    assert_eq(memory_action_names(posix[0]), "process control")
+    expert: inventoried("#Unsafe(\"crypto expert: raw key\")\npub hkdf: fn(key: Bytes) -> Bytes {{ derive(key) }}\n", "Core/Crypto/Expert.jet")
+    assert_eq(memory_action_names(expert[0]), "crypto expert")
+    engine: inventoried("use {{\n    ct: __core_crypto_ct\n}}\nf: fn() {{ #Unsafe(\"e\") {{ ^_: ct.poly1305(k, d) }} }}\n", "Core/Crypto/A.jet")
+    assert_eq(memory_action_names(engine[0]), "crypto expert")
+    ^other_package: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
+    memory_regions("^level: 0\n".bytes(), "Core/B.jet", memory_area("Core/B.jet"), ^other_package)
+    memory_regions("f: fn() {{ #Unsafe(\"lock\") {{ level = 1 }} }}\n".bytes(), "Core/C.jet", memory_area("Core/C.jet"), ^other_package)
+    other_package.globals[0].package = "Core/B"
+    classify_regions(^other_package.rows, other_package.globals)
+    assert_eq(memory_action_names(other_package.rows[0]), "other")
+    other_package.rows[0].package = "Core/B/Tests/Witness.fixture"
+    classify_regions(^other_package.rows, other_package.globals)
+    assert_eq(memory_action_names(other_package.rows[0]), "shared state")
+    ^wrapped: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
+    memory_regions("os_kill_i64: fn(pid: I64) -> I64 {{\n    #Unsafe(\"kill\") {{\n        os_syscall_i64(I64{{62}}, pid, 15, 0, 0, 0, 0)\n    }}\n}}\n".bytes(), "Compiler/JetBackend/Source/OS/Linux.jet", OS_LAYER_AREA, ^wrapped)
+    memory_regions("stop: fn() {{ #Unsafe(\"signal\") {{ ^_: os_kill_i64(1) }} }}\n".bytes(), "Compiler/JetRuntime/Source/A.jet", memory_area("Compiler/JetRuntime/Source/A.jet"), ^wrapped)
+    classify_regions(^wrapped.rows, wrapped.globals)
+    assert_eq(wrapped.rows[0].wrapper, "os_kill_i64")
+    assert_eq(memory_action_names(wrapped.rows[1]), "syscall")
 }
 
 #Test("kernel files come from policy.memory, and the outside-kernel count has a one-line baseline") {
@@ -2159,7 +2704,7 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
     witnesses: KernelPackage{directory: "Lib/Tests/Witness.fixture", paths: [String]{"AllocTests.jet", "helpers"}, test_only: tests_tree("Lib/Tests/Witness.fixture")}
     shipped: KernelPackage{directory: "Lib", paths: [String]{"Source/Alloc.jet", "Tests/AllocTests.jet"}, test_only: tests_tree("Lib")}
     assert(witnesses.test_only && !shipped.test_only)
-    assert(!tests_tree("Lib/Testsuite") && !tests_tree("Tests/UI/case") && tests_tree("Tests"))
+    assert(!tests_tree("Lib/Testsuite") && tests_tree("Tests/UI/case") && tests_tree("Tests"))
     problems: kernel_scope_problems([KernelPackage]{witnesses.copy(), shipped.copy()})
     assert_eq(problems.len(), 2)
     assert(problems[0].starts_with("Lib/Tests/Witness.fixture: the test-only kernel entry `helpers` is not a *Tests.jet test file"))
@@ -2170,7 +2715,7 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
 }
 
 #Test("--check compares without writing and excludes --update") {
-    checked: parse_args([String]{"--check"}) ?? panic("--check: {err.message}")
+    checked: parse_args([String]{"--check"}) !! panic("--check: {err.message}")
     assert(checked.check && !checked.update)
     if parse_args([String]{"--check", "--update"}) == {
         .Ok(_) -> { panic("--check with --update was accepted") }

@@ -68,7 +68,7 @@ use {
             .Err(error) -> {
                 is_effects: if error == {
                     .BadEffectsBlock(_) -> true
-                    .MissingName | .MissingRecord(_) | .MalformedField(_) | .UnknownField(_) | .UnknownOutputKind(_) | .InvalidValue(_, _) | .RetiredRecordHead | .ConfigMembers | .Composition(_) | .NestedMembers(_, _) | .LintPolicyCode(_, _) | .BadTarget(_, _, _) | .BadTargetField(_, _) | .ReservedSection(_) | .RetiredAuthorityField(_, _) | .BadMemoryPolicy(_) | .RetiredPolicyField(_, _) | .BadGuaranteePolicy(_) | .BadPackagePolicy(_) | .BadAllocatorPolicy(_) -> false
+                    .MissingName | .MissingRecord(_) | .MalformedField(_) | .UnknownField(_) | .UnknownOutputKind(_) | .InvalidValue(_, _) | .RetiredRecordHead | .ConfigMembers | .Composition(_) | .NestedMembers(_, _) | .LintPolicyCode(_, _) | .BadTarget(_, _, _) | .BadTargetField(_, _) | .ReservedSection(_) | .RetiredAuthorityField(_, _) | .BadMemoryPolicy(_) | .BadGuaranteePolicy(_) | .BadPackagePolicy(_) | .BadAllocatorPolicy(_) -> false
                 }
                 assert(is_effects)
             }
@@ -81,9 +81,25 @@ use {
     }
 }
 
+#Test("the root core pin is an exact Core version") {
+    facts: PackageFacts.parse("name: \"app\"\nversion: \"0.1.0\"\ncore: \"0.0.1\"\n", "package.jet") !! panic("an exact core pin parses")
+    assert_eq(facts.core, Val("0.0.1"))
+    unpinned: PackageFacts.parse("name: \"app\"\nversion: \"0.1.0\"\n", "package.jet") !! panic("no pin parses")
+    assert(unpinned.core == None)
+    loop inexact in [String]{"1.2", "^0.0.1", "0.0.1-beta", "a0.0.1", "0..1"} {
+        if Manifest.parse("package.jet", "name: \"app\"\nversion: \"0.1.0\"\ncore: \"{inexact}\"\n") == {
+            .Err(error) -> {
+                assert_eq(error.diagnostic.code, "E1215")
+                assert_eq(error.diagnostic.why, "`core` must be an exact Core version such as `0.0.1`, not `{inexact}`")
+            }
+            .Ok(_) -> panic("an inexact core pin `{inexact}` must be rejected")
+        }
+    }
+}
+
 #Test("package policy surface parses and rejects duplicate license entries") {
     raw: "\nname: \"consumer\"\nversion: \"0.1.0\"\nlicense: \"MIT\"\npolicy: {{\n    licenses: .Allow([\"MIT\", \"Apache-2.0\"]),\n    sources: {{ \"Acme.*\": [\"internal\"] }},\n}}\n"
-    manifest: Manifest.parse("package.jet", raw) ?? panic("package policy parses")
+    manifest: Manifest.parse("package.jet", raw) !! panic("package policy parses")
     assert_eq(manifest.policy.licenses, Val([String]{"MIT", "Apache-2.0"}))
     assert_eq(manifest.policy.source_maps, [PolicySourceMap]{PolicySourceMap{pattern: "Acme.*", sources: [String]{"internal"}}})
 
@@ -101,11 +117,11 @@ use {
 
 #Test("strictness dial bundles policy keys and only tightens") {
     assert_eq(pkg_strictness_table().len(), 4)
-    script: PackageFacts.parse("name: \"demo\"\nstrictness: .Script\n", "package.jet") ?? panic("script parses")
+    script: PackageFacts.parse("name: \"demo\"\nstrictness: .Script\n", "package.jet") !! panic("script parses")
     assert_eq(script.strictness, Val(PackageStrictness.script()))
     assert(!script.policy.harden)
 
-    app: PackageFacts.parse("name: \"demo\"\nstrictness: .App\nauthority: {{ allow: [IO] }}\n", "package.jet") ?? panic("app parses")
+    app: PackageFacts.parse("name: \"demo\"\nstrictness: .App\nauthority: {{ allow: [IO] }}\n", "package.jet") !! panic("app parses")
     assert_eq(app.strictness, Val(PackageStrictness.app()))
 
     if PackageFacts.parse("name: \"demo\"\nstrictness: .App\n", "package.jet") == {
@@ -113,29 +129,19 @@ use {
         .Ok(_) -> panic(".App without authority.allow must fail")
     }
 
-    lib: PackageFacts.parse("name: \"demo\"\nstrictness: .Library\nauthority: {{ allow: [IO] }}\n", "package.jet") ?? panic("library parses")
+    lib: PackageFacts.parse("name: \"demo\"\nstrictness: .Library\nauthority: {{ allow: [IO] }}\n", "package.jet") !! panic("library parses")
     assert_eq(lib.strictness, Val(PackageStrictness.library()))
 
-    hardened: PackageFacts.parse("name: \"demo\"\nstrictness: .Hardened\nauthority: {{ allow: [IO] }}\n", "package.jet") ?? panic("hardened parses")
+    hardened: PackageFacts.parse("name: \"demo\"\nstrictness: .Hardened\nauthority: {{ allow: [IO] }}\n", "package.jet") !! panic("hardened parses")
     assert_eq(hardened.strictness, Val(PackageStrictness.hardened_level()))
     assert(hardened.policy.harden)
-    ^saw_sentries: false
     ^saw_unsafe: false
     loop declaration in hardened.policy.declarations {
-        if declaration.key == PolicyKey.Sentries && declaration.value == PolicyValue.On {
-            saw_sentries = true
-        }
         if declaration.key == PolicyKey.Unsafe && declaration.value == PolicyValue.Obligations {
             saw_unsafe = true
         }
     }
-    assert(saw_sentries)
     assert(saw_unsafe)
-
-    if PackageFacts.parse("name: \"demo\"\nstrictness: .Hardened\nauthority: {{ allow: [IO] }}\npolicy: {{ sentries: .Off }}\n", "package.jet") == {
-        .Err(error) -> { assert(error.message().contains("only tighten")) }
-        .Ok(_) -> panic("loosening sentries under .Hardened must fail")
-    }
 
     if PackageFacts.parse("name: \"demo\"\nstrictness: .Bogus\n", "package.jet") == {
         .Err(_) -> {}

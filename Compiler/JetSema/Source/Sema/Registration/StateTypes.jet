@@ -1,4 +1,4 @@
-// State types. A type with a `state { }` list names its states in type
+// State types. A type with a `States{ }` member names its states in type
 // position: `Order.Draft`, a set `Order.Draft | Order.Confirmed`, or a group
 // `Order.Open`. Before any module registers, each parameter and result typed
 // this way takes the owner's plain type (`Order`), and the function records
@@ -7,6 +7,7 @@
 // that is not a state of the owner stays in the record, so the declaration
 // pass reports it.
 use jet_foundation.[
+    ast_name_text,
     Func,
     Item,
     Name,
@@ -20,6 +21,14 @@ use jet_foundation.[
     name_intern,
     name_table_sized,
     name_text,
+    TypeID,
+    Interner,
+    InternerDelta,
+    TypeView,
+    types_make,
+    types_intern_syntax,
+    types_view,
+    types_syntax,
 ]
 
 // One owner's list: its states, and each group with its members.
@@ -41,208 +50,204 @@ SemaStateTypeOwners: struct {
     owners: [SemaStateTypeOwner?],
 }
 
-sema_state_types_owners: fn() -> SemaStateTypeOwners Never! {
+sema_state_types_owners: fn() -> SemaStateTypeOwners {
     SemaStateTypeOwners{names: name_table_sized(16), owners: [SemaStateTypeOwner?]{None}}
 }
 
 // The id of `name` in `owners`, its row grown to it.
-sema_state_types_owner_id: fn(owners: ^SemaStateTypeOwners, name: String) -> Int Never! {
-    id: name_index(name_intern(owners.names, name))
-    loop owners.owners.len() <= id -> owners.owners.push(None)
+sema_state_types_owner_id: fn(owners: ^SemaStateTypeOwners, name: String) -> Int {
+    id: name_index(name_intern(^owners.names, name))
+    loop owners.owners.len() <= id { owners.owners.push(None) }
     id
 }
 
 // The list of the type named `name`, if it has one in view.
-sema_state_types_owner_named: fn(owners: SemaStateTypeOwners, name: String) -> SemaStateTypeOwner? Never! {
+sema_state_types_owner_named: fn(owners: SemaStateTypeOwners, name: String) -> SemaStateTypeOwner? {
     found: name_find(owners.names, name) ?? return None
-    owners.owners[name_index(found)]
+    owners.owners[name_index(found)].copy()
 }
 
 // Rewrites state types in every module input in place. The owner a name
 // refers to is the type of that name in the same module, else the one type of
 // that name across all modules. Inputs whose items name no owner are left
 // untouched.
-sema_state_types_rewrite_inputs: fn(inputs: ^[SemaRegistrationModuleInput]) Never! {
-    local: loop index in 0..<inputs.len() -> {
+sema_state_types_rewrite_inputs: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, inputs: ^[SemaRegistrationModuleInput]) {
+    local: [loop index in 0..<inputs.len() {
         ^owners: sema_state_types_owners()
-        sema_state_types_collect(inputs[index].program.items, owners)
+        sema_state_types_collect(ast_names, inputs[index].program.items, ^owners)
         owners.move()
-    }
+    }]
     // The one owner of each name across all modules; a name more than one
     // module declares has none.
     ^global: sema_state_types_owners()
     ^repeated: [Bool]{}
     loop module_owners in local {
         loop id in 1..<module_owners.owners.len() {
-            owner: module_owners.owners[id] ?? next
-            global_id: sema_state_types_owner_id(global, name_text(module_owners.names, Name{id: U32{id}}))
-            loop repeated.len() <= global_id -> repeated.push(false)
+            owner: module_owners.owners[id] ?? skip
+            global_id: sema_state_types_owner_id(^global, name_text(module_owners.names, Name{id: U32{id}}))
+            loop repeated.len() <= global_id { repeated.push(false) }
             if global.owners[global_id] != None {
                 repeated[global_id] = true
-                next
+                skip
             }
-            global.owners[global_id] = Val(owner)
+            global.owners[global_id] = Val(owner.copy())
         }
     }
     if repeated.len() == 0 {
         return
     }
     loop id in 0..<repeated.len() {
-        if repeated[id] -> global.owners[id] = None
+        if repeated[id] { global.owners[id] = None }
     }
     loop index in 0..<inputs.len() {
-        if !sema_state_types_items_name_owner(inputs[index].program.items, local[index], global) -> next
-        sema_state_types_rewrite_items_in_place(inputs[index].program.items, local[index], global)
+        if !sema_state_types_items_name_owner(type_table, ^type_delta, inputs[index].program.items, local[index], global) { skip }
+        sema_state_types_rewrite_items_in_place(type_table, ^type_delta, ^ast_names, ^inputs[index].program.items, local[index], global)
     }
 }
 
-priv sema_state_types_visible_owner: fn(local: SemaStateTypeOwners, global: SemaStateTypeOwners, name: String) -> SemaStateTypeOwner? Never! {
-    if sema_state_types_owner_named(local, name) == .Val(owner) -> return Val(owner)
+priv sema_state_types_visible_owner: fn(local: SemaStateTypeOwners, global: SemaStateTypeOwners, name: String) -> SemaStateTypeOwner? {
+    if sema_state_types_owner_named(local, name) == .Val(owner) { return Val(owner) }
     sema_state_types_owner_named(global, name)
 }
 
-sema_state_types_collect: fn(items: [Item], owners: ^SemaStateTypeOwners) Never! {
+sema_state_types_collect: fn(ast_names: NameTable, items: [Item], owners: ^SemaStateTypeOwners) {
     loop item in items {
         if item == .Struct(definition) {
             if definition.state == .Val(state) {
-                owners.owners[sema_state_types_owner_id(owners, definition.name)] = Val(sema_state_types_owner(state))
+                owners.owners[sema_state_types_owner_id(^owners, ast_name_text(ast_names, definition.name))] = Val(sema_state_types_owner(ast_names, state))
             }
         }
         if item == .Enum(definition) {
             if definition.state == .Val(state) {
-                owners.owners[sema_state_types_owner_id(owners, definition.name)] = Val(sema_state_types_owner(state))
+                owners.owners[sema_state_types_owner_id(^owners, ast_name_text(ast_names, definition.name))] = Val(sema_state_types_owner(ast_names, state))
             }
         }
     }
 }
 
-sema_state_types_owner: fn(state: StateDecl) -> SemaStateTypeOwner Never! {
-    states: loop entry in state.states -> entry.name.copy()
+sema_state_types_owner: fn(ast_names: NameTable, state: StateDecl) -> SemaStateTypeOwner {
+    states: [loop entry in state.states { entry.name.copy() }]
     ^groups: [SemaStateTypeGroup]{}
     loop group in state.groups {
-        members: loop member in group.members -> member.name.copy()
-        sema_state_types_group_put(groups, group.name.name, members)
+        members: [loop member in group.members { member.name.copy() }]
+        sema_state_types_group_put(^groups, ast_name_text(ast_names, group.name.name), [loop _n in members { ast_name_text(ast_names, _n) }])
     }
-    SemaStateTypeOwner{states: states, groups: groups}
+    SemaStateTypeOwner{states: [loop _n in states { ast_name_text(ast_names, _n) }], groups: groups}
 }
 
 // A group named twice keeps its last members.
-sema_state_types_group_put: fn(groups: ^[SemaStateTypeGroup], name: String, members: [String]) Never! {
+sema_state_types_group_put: fn(groups: ^[SemaStateTypeGroup], name: String, members: [String]) {
     loop index in 0..<groups.len() {
-        if groups[index].name != name -> next
-        groups[index].members = members
+        if groups[index].name != name { skip }
+        groups[index].members = members.copy()
         return
     }
-    groups.push(SemaStateTypeGroup{name: name.copy(), members: members})
+    groups.push(SemaStateTypeGroup{name: name.copy(), members: members.copy()})
 }
 
 // Whether any function signature in `items` names a state type, so inputs
 // without one are not copied.
-sema_state_types_items_name_owner: fn(items: [Item], local: SemaStateTypeOwners, global: SemaStateTypeOwners) -> Bool Never! {
+sema_state_types_items_name_owner: fn(type_table: Interner, type_delta: ^[InternerDelta], items: [Item], local: SemaStateTypeOwners, global: SemaStateTypeOwners) -> Bool {
     loop item in items {
         if item == {
             .Func(function) -> {
-                if sema_state_types_fn_names_owner(function, local, global) -> return true
+                if sema_state_types_fn_names_owner(type_table, ^type_delta, function, local, global) { return true }
             }
             .Struct(definition) -> {
                 loop method in definition.methods {
-                    if sema_state_types_fn_names_owner(method, local, global) -> return true
+                    if sema_state_types_fn_names_owner(type_table, ^type_delta, method, local, global) { return true }
                 }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
-                    if sema_state_types_fn_names_owner(method, local, global) -> return true
+                    if sema_state_types_fn_names_owner(type_table, ^type_delta, method, local, global) { return true }
                 }
             }
             .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    if sema_state_types_fn_names_owner(method, local, global) -> return true
+                    if sema_state_types_fn_names_owner(type_table, ^type_delta, method, local, global) { return true }
                 }
             }
-            .Test(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Test(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     false
 }
 
-sema_state_types_fn_names_owner: fn(function: Func, local: SemaStateTypeOwners, global: SemaStateTypeOwners) -> Bool Never! {
+sema_state_types_fn_names_owner: fn(type_table: Interner, type_delta: ^[InternerDelta], function: Func, local: SemaStateTypeOwners, global: SemaStateTypeOwners) -> Bool {
     loop param in function.params {
-        if sema_state_types_split_visible(param.ty, local, global) != None -> return true
+        if sema_state_types_split_visible(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, param.ty), local, global) != None { return true }
     }
     if function.return_type == .Val(ty) {
-        return sema_state_types_split_return(ty, local, global) != None
+        return sema_state_types_split_return(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty), local, global) != None
     }
     false
 }
 
-sema_state_types_rewrite_items: fn(items: [Item], owners: SemaStateTypeOwners) -> [Item] Never! {
-    ^updated: items
-    sema_state_types_rewrite_items_in_place(updated, owners, sema_state_types_owners())
-    updated
-}
-
-priv sema_state_types_rewrite_items_in_place: fn(items: ^[Item], local: SemaStateTypeOwners, global: SemaStateTypeOwners) Never! {
+sema_state_types_rewrite_items_in_place: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, items: ^[Item], local: SemaStateTypeOwners, global: SemaStateTypeOwners) {
     loop index in 0..<items.len() {
         ^replacement: Item?{None}
         if items[index] == {
             .Func(function) -> {
-                if sema_state_types_fn_names_owner(function, local, global) {
-                    replacement = Val(Item.Func{value: sema_state_types_rewrite_fn(function, local, global)})
+                if sema_state_types_fn_names_owner(type_table, ^type_delta, function, local, global) {
+                    replacement = Val(Item.Func{value: sema_state_types_rewrite_fn(type_table, ^type_delta, ^ast_names, function, local, global)})
                 }
             }
             .Struct(definition) -> {
                 ^updated: definition.copy()
-                updated.methods = loop method in definition.methods -> sema_state_types_rewrite_fn(method, local, global)
+                updated.methods = [loop method in definition.methods { sema_state_types_rewrite_fn(type_table, ^type_delta, ^ast_names, method, local, global) }]
                 replacement = Val(Item.Struct{value: updated})
             }
             .Enum(definition) -> {
                 ^updated: definition.copy()
-                updated.methods = loop method in definition.methods -> sema_state_types_rewrite_fn(method, local, global)
+                updated.methods = [loop method in definition.methods { sema_state_types_rewrite_fn(type_table, ^type_delta, ^ast_names, method, local, global) }]
                 replacement = Val(Item.Enum{value: updated})
             }
             .Impl(implementation) -> {
                 ^updated: implementation.copy()
-                updated.methods = loop method in implementation.methods -> sema_state_types_rewrite_fn(method, local, global)
+                updated.methods = [loop method in implementation.methods { sema_state_types_rewrite_fn(type_table, ^type_delta, ^ast_names, method, local, global) }]
                 replacement = Val(Item.Impl{value: updated})
             }
-            .Test(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Test(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
-        sema_state_types_replace_item(items, index, replacement.move())
+        sema_state_types_replace_item(^items, index, ^^replacement)
     }
 }
 
-priv sema_state_types_replace_item: fn(items: ^[Item], index: Int, replacement: ^^Item?) Never! {
+priv sema_state_types_replace_item: fn(items: ^[Item], index: Int, replacement: ^^Item?) {
     updated: replacement ?? return
     items[index] = updated
 }
 
-sema_state_types_rewrite_fn: fn(function: Func, local: SemaStateTypeOwners, global: SemaStateTypeOwners) -> Func Never! {
+sema_state_types_rewrite_fn: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, function: Func, local: SemaStateTypeOwners, global: SemaStateTypeOwners) -> Func {
     ^updated: function
     ^params: [Param]{}
     loop position in 0..<function.params.len() {
-        ^param: function.params[position]
-        if sema_state_types_split_visible(param.ty, local, global) == .Val(found) {
-            updated.state_types.push(StateTypeUse{position: position, owner: found.owner, states: found.states, span: param.ty_span})
-            param.ty = Type.Named{name: found.owner}
+        ^param: function.params[position].copy()
+        if sema_state_types_split_visible(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, param.ty), local, global) == .Val(found) {
+            interned_name_226_0: name_intern(^ast_names, found.owner)
+            updated.state_types.push(StateTypeUse{position: position, owner: interned_name_226_0, states: found.states, span: param.ty_span})
+            param.ty = types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: found.owner}))
         }
         params.push(param)
     }
     updated.params = params.move()
     if function.return_type == .Val(ty) {
-        if sema_state_types_split_return(ty, local, global) == .Val(found) {
-            span: function.return_type_span ?? function.name_span
-            updated.state_types.push(StateTypeUse{position: -1, owner: found.owner, states: found.states, span: span})
-            plain: Type.Named{name: found.owner}
-            updated.return_type = Val(if ty == .Result(_, err) -> Type.Result{ok: plain, err: err} else -> plain)
+        if sema_state_types_split_return(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty), local, global) == .Val(found) {
+            span: function.return_type_span.copy() ?? function.name_span
+            interned_name_235_0: name_intern(^ast_names, found.owner)
+            updated.state_types.push(StateTypeUse{position: -1, owner: interned_name_235_0, states: found.states, span: span})
+            plain: types_make(type_table, ^type_delta, TypeView.Named{name: found.owner})
+            updated.return_type = Val(if ty == .Result(_, err) { Type.Result{ok: types_syntax(type_table, type_delta, plain), err: err.copy()} } else { types_syntax(type_table, type_delta, plain) })
         }
     }
     updated
 }
 
 // The success type of a result: `Order.Draft` in `Order.Draft E!`.
-priv sema_state_types_split_return: fn(ty: Type, local: SemaStateTypeOwners, global: SemaStateTypeOwners) -> SemaStateTypeFound? Never! {
-    if ty == .Result(ok, _) -> return sema_state_types_split_visible(ok, local, global)
-    sema_state_types_split_visible(ty, local, global)
+priv sema_state_types_split_return: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, local: SemaStateTypeOwners, global: SemaStateTypeOwners) -> SemaStateTypeFound? {
+    if types_view(type_table, type_delta, ty) == .Result(ok, _) { return sema_state_types_split_visible(type_table, type_delta, ok, local, global) }
+    sema_state_types_split_visible(type_table, type_delta, ty, local, global)
 }
 
 // The owner and states a state type names.
@@ -255,30 +260,30 @@ SemaStateTypeFound: struct {
 // itself be dotted (`Payment.Client.S0`). A union is one when every member is
 // one of the same owner. A group expands to its members; a name that is
 // neither a state nor a group is kept as written.
-sema_state_types_split: fn(ty: Type, owners: SemaStateTypeOwners) -> SemaStateTypeFound? Never! {
-    sema_state_types_split_visible(ty, owners, sema_state_types_owners())
+sema_state_types_split: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, owners: SemaStateTypeOwners) -> SemaStateTypeFound? {
+    sema_state_types_split_visible(type_table, type_delta, ty, owners, sema_state_types_owners())
 }
 
-priv sema_state_types_split_visible: fn(ty: Type, local: SemaStateTypeOwners, global: SemaStateTypeOwners) -> SemaStateTypeFound? Never! {
-    if ty == .Named(name) {
+priv sema_state_types_split_visible: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, local: SemaStateTypeOwners, global: SemaStateTypeOwners) -> SemaStateTypeFound? {
+    if types_view(type_table, type_delta, ty) == .Named(name) {
         parts: name.split(".").to_list()
-        if parts.len() < 2 -> return None
-        owner_name: (loop index in 0..<(parts.len() - 1) -> parts[index]).join(".")
+        if parts.len() < 2 { return None }
+        owner_name: ([loop index in 0..<(parts.len() - 1) { parts[index].copy() }]).join(".")
         owner: sema_state_types_visible_owner(local, global, owner_name) ?? return None
         ^states: [String]{}
-        sema_state_types_expand(owner, parts[parts.len() - 1], states)
+        sema_state_types_expand(owner, parts[parts.len() - 1], ^states)
         return Val(SemaStateTypeFound{owner: owner_name, states: states})
     }
-    if ty == .Union(members) {
-        if members.len() == 0 -> return None
+    if types_view(type_table, type_delta, ty) == .Union(members) {
+        if members.len() == 0 { return None }
         ^owner_name: ""
         ^states: [String]{}
         loop member in members {
-            found: sema_state_types_split_visible(member, local, global) ?? return None
-            if owner_name != "" && owner_name != found.owner -> return None
+            found: sema_state_types_split_visible(type_table, type_delta, member, local, global) ?? return None
+            if owner_name != "" && owner_name != found.owner { return None }
             owner_name = found.owner
             loop state in found.states {
-                if !states.contains(state) -> states.push(state)
+                if !states.contains(state) { states.push(state) }
             }
         }
         return Val(SemaStateTypeFound{owner: owner_name, states: states})
@@ -286,13 +291,13 @@ priv sema_state_types_split_visible: fn(ty: Type, local: SemaStateTypeOwners, gl
     None
 }
 
-sema_state_types_expand: fn(owner: SemaStateTypeOwner, name: String, states: ^[String]) Never! {
+sema_state_types_expand: fn(owner: SemaStateTypeOwner, name: String, states: ^[String]) {
     loop group in owner.groups {
-        if group.name != name -> next
+        if group.name != name { skip }
         loop member in group.members {
-            if !states.contains(member) -> states.push(member.copy())
+            if !states.contains(member) { states.push(member.copy()) }
         }
         return
     }
-    if !states.contains(name) -> states.push(name.copy())
+    if !states.contains(name) { states.push(name.copy()) }
 }

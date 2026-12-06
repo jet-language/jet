@@ -77,35 +77,35 @@ fake_put: fn(out: ^[U8], value: Int) {
 
 fake_words: fn(values: [Int]) -> [U8] {
     ^out: [U8]{}
-    loop value in values -> fake_put(out, value)
+    loop value in values { fake_put(^out, value) }
     out
 }
 
 fake_u32: fn(bytes: [U8], at: Int) -> Int {
-    if at + 4 > bytes.len() -> return 0
+    if at + 4 > bytes.len() { return 0 }
     Int{bytes[at]} + (Int{bytes[at + 1]} << 8) + (Int{bytes[at + 2]} << 16) + (Int{bytes[at + 3]} << 24)
 }
 
 fake_text: fn(text: String) -> [U8] {
     ^out: [U8]{}
     bytes: text.bytes()
-    fake_put(out, bytes.len() + 1)
-    loop b in bytes -> out.push(b)
+    fake_put(^out, bytes.len() + 1)
+    loop b in bytes { out.push(b) }
     out.push(U8{0})
-    loop out.len() %% 4 != 0 -> out.push(U8{0})
+    loop out.len() %% 4 != 0 { out.push(U8{0}) }
     out
 }
 
 fake_string: fn(bytes: [U8], at: Int) -> String {
     length: fake_u32(bytes, at)
-    if length <= 1 || at + 4 + length > bytes.len() -> return ""
-    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) ?? ""
+    if length <= 1 || at + 4 + length > bytes.len() { return "" }
+    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) !! ""
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
-    fake_put(f.out, object)
-    fake_put(f.out, ((args.len() + 8) << 16) + opcode)
-    loop b in args -> f.out.push(b)
+    fake_put(^f.out, object)
+    fake_put(^f.out, ((args.len() + 8) << 16) + opcode)
+    loop b in args { f.out.push(b) }
 }
 
 fake_flush: fn(f: ^Fake) -[Net, Time]> {
@@ -114,14 +114,14 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     }
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{}) ?? {
-        if !f.closed -> f.failures.push("send failed: {err}")
+    net.unix_send(^f.stream, out, [sys.Fd]{}) !! {
+        if !f.closed { f.failures.push("send failed: {err}") }
         return
     }
 }
 
 fake_fail: fn(f: ^Fake, message: String) {
-    if f.failures.len() < 8 -> f.failures.push("phase {f.phase}: {message}")
+    if f.failures.len() < 8 { f.failures.push("phase {f.phase}: {message}") }
 }
 
 // Writes all of `bytes` into `fd`; dropping `fd` closes the pipe and ends
@@ -129,8 +129,8 @@ fake_fail: fn(f: ^Fake, message: String) {
 fake_write_all: fn(f: ^Fake, fd: sys.Fd, bytes: [U8]) -[Env]> {
     ^at: 0
     loop at < bytes.len() {
-        wrote: fd.write(bytes[at..<bytes.len()].copy(), WAIT_NS) ?? {
-            fake_fail(f, "pipe write failed: {err}")
+        wrote: fd.write(bytes[at..<bytes.len()].copy(), WAIT_NS) !! {
+            fake_fail(^f, "pipe write failed: {err}")
             return
         }
         at += wrote
@@ -142,11 +142,11 @@ fake_write_all: fn(f: ^Fake, fd: sys.Fd, bytes: [U8]) -[Env]> {
 fake_enter: fn(f: ^Fake, offer: Int, types: [String], x: Int, y: Int) {
     device: f.device
     surface: f.surface
-    fake_event(f, device, 0, fake_words([Int]{offer}))
-    loop kind in types -> fake_event(f, offer, 0, fake_text(kind))
+    fake_event(^f, device, 0, fake_words([Int]{offer}))
+    loop kind in types { fake_event(^f, offer, 0, fake_text(kind)) }
     f.serial += 1
     f.enter_serials[offer - FIRST_OFFER] = f.serial
-    fake_event(f, device, 1, fake_words([Int]{f.serial, surface, x * 256, y * 256, offer}))
+    fake_event(^f, device, 1, fake_words([Int]{f.serial, surface, x * 256, y * 256, offer}))
 }
 
 fake_commit: fn(f: ^Fake) -[Env, Net, Time]> {
@@ -155,11 +155,11 @@ fake_commit: fn(f: ^Fake) -[Env, Net, Time]> {
         previous: f.current
         f.current = f.attached
         f.attached = 0
-        if previous != 0 && previous != f.current -> fake_event(f, previous, 0, [U8]{})
+        if previous != 0 && previous != f.current { fake_event(^f, previous, 0, [U8]{}) }
     }
     callbacks: f.callbacks.copy()
     f.callbacks = [Int]{}
-    loop id in callbacks -> fake_event(f, id, 0, fake_words([Int]{f.commits}))
+    loop id in callbacks { fake_event(^f, id, 0, fake_words([Int]{f.commits})) }
     if f.current == 0 || f.commits < f.due_commit {
         return
     }
@@ -167,19 +167,19 @@ fake_commit: fn(f: ^Fake) -[Env, Net, Time]> {
     if f.phase == 0 {
         // An image the window can't take passes over it and leaves; then
         // a list of URIs moves to (50, 40) and drops there.
-        fake_enter(f, FIRST_OFFER, [String]{"image/png"}, 10, 20)
-        fake_event(f, device, 2, [U8]{})
-        fake_enter(f, SECOND_OFFER, [String]{"text/uri-list", "text/plain;charset=utf-8"}, 10, 20)
-        fake_event(f, device, 3, fake_words([Int]{1000, 50 * 256, 40 * 256}))
-        fake_event(f, device, 4, [U8]{})
+        fake_enter(^f, FIRST_OFFER, [String]{"image/png"}, 10, 20)
+        fake_event(^f, device, 2, [U8]{})
+        fake_enter(^f, SECOND_OFFER, [String]{"text/uri-list", "text/plain;charset=utf-8"}, 10, 20)
+        fake_event(^f, device, 3, fake_words([Int]{1000, 50 * 256, 40 * 256}))
+        fake_event(^f, device, 4, [U8]{})
         f.phase = 1
         f.due_commit = f.commits + 2
         return
     }
     if f.phase == 1 {
         // Text drops where it entered.
-        fake_enter(f, THIRD_OFFER, [String]{"text/plain;charset=utf-8"}, 30, 5)
-        fake_event(f, device, 4, [U8]{})
+        fake_enter(^f, THIRD_OFFER, [String]{"text/plain;charset=utf-8"}, 30, 5)
+        fake_event(^f, device, 4, [U8]{})
         f.phase = 2
         f.due_commit = f.commits + 2
         return
@@ -187,7 +187,7 @@ fake_commit: fn(f: ^Fake) -[Env, Net, Time]> {
     if f.phase == 2 {
         toplevel: f.toplevel
         f.closed = true
-        fake_event(f, toplevel, 1, [U8]{})
+        fake_event(^f, toplevel, 1, [U8]{})
         f.phase = 3
     }
 }
@@ -196,26 +196,26 @@ fake_commit: fn(f: ^Fake) -[Env, Net, Time]> {
 // receive(mime_type, fd), destroy, finish and set_actions(dnd_actions,
 // preferred_action).
 fake_offer: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
-    which: if object == FIRST_OFFER -> "first" else if object == SECOND_OFFER -> "second" else -> "third"
+    which: if object == FIRST_OFFER { "first" } else if object == SECOND_OFFER { "second" } else { "third" }
     if opcode == 0 {
         entered: f.enter_serials[object - FIRST_OFFER]
         if fake_u32(body, 0) != entered {
-            fake_fail(f, "{which} offer accepted at serial {fake_u32(body, 0)}, not its enter's {entered}")
+            fake_fail(^f, "{which} offer accepted at serial {fake_u32(body, 0)}, not its enter's {entered}")
         }
         kind: fake_string(body, 4)
-        f.records.push("{which} offer accepted as {if kind == "" -> "nothing" else -> kind}")
+        f.records.push("{which} offer accepted as {if kind == "" { "nothing" } else { kind }}")
     }
     if opcode == 1 {
         kind: fake_string(body, 0)
         f.records.push("{which} offer received as {kind}")
         fd: f.fds.pop() ?? {
-            fake_fail(f, "receive without a descriptor")
+            fake_fail(^f, "receive without a descriptor")
             return
         }
-        fake_write_all(f, fd, if object == SECOND_OFFER -> URIS.bytes() else -> TEXT.bytes())
+        fake_write_all(^f, fd, if object == SECOND_OFFER { URIS.bytes() } else { TEXT.bytes() })
     }
-    if opcode == 2 -> f.records.push("{which} offer destroyed")
-    if opcode == 3 -> f.records.push("{which} offer finished")
+    if opcode == 2 { f.records.push("{which} offer destroyed") }
+    if opcode == 3 { f.records.push("{which} offer finished") }
     if opcode == 4 {
         f.records.push("{which} offer takes actions {fake_u32(body, 0)}, preferring {fake_u32(body, 4)}")
     }
@@ -227,15 +227,15 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         registry: f.registry
         loop (index, interface) in GLOBALS {
             ^args: fake_words([Int]{index + 1})
-            loop b in fake_text(interface) -> args.push(b)
-            version: if interface == "wl_compositor" -> 6 else if interface == "wl_seat" -> 5 else if interface == "xdg_wm_base" -> 2 else if interface == "wl_data_device_manager" -> 3 else -> 1
-            fake_put(args, version)
-            fake_event(f, registry, 0, args)
+            loop b in fake_text(interface) { args.push(b) }
+            version: if interface == "wl_compositor" { 6 } else if interface == "wl_seat" { 5 } else if interface == "xdg_wm_base" { 2 } else if interface == "wl_data_device_manager" { 3 } else { 1 }
+            fake_put(^args, version)
+            fake_event(^f, registry, 0, args)
         }
         return
     }
     if object == 1 && opcode == 0 {
-        fake_event(f, fake_u32(body, 0), 0, fake_words([Int]{0}))
+        fake_event(^f, fake_u32(body, 0), 0, fake_words([Int]{0}))
         return
     }
     if object == f.registry && opcode == 0 {
@@ -244,20 +244,20 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         length: fake_u32(body, 4)
         id: fake_u32(body, 8 + ((length + 3) /% 4) * 4 + 4)
         if name < 1 || name > GLOBALS.len() || GLOBALS[name - 1] != interface {
-            fake_fail(f, "bound global {name} as {interface}")
+            fake_fail(^f, "bound global {name} as {interface}")
         }
-        if interface == "wl_compositor" -> f.compositor = id
+        if interface == "wl_compositor" { f.compositor = id }
         if interface == "wl_shm" {
             f.shm = id
-            fake_event(f, id, 0, fake_words([Int]{1}))
+            fake_event(^f, id, 0, fake_words([Int]{1}))
         }
-        if interface == "xdg_wm_base" -> f.wm_base = id
+        if interface == "xdg_wm_base" { f.wm_base = id }
         if interface == "wl_seat" {
             f.seat = id
             // capabilities: a pointer.
-            fake_event(f, id, 0, fake_words([Int]{1}))
+            fake_event(^f, id, 0, fake_words([Int]{1}))
         }
-        if interface == "wl_data_device_manager" -> f.manager = id
+        if interface == "wl_data_device_manager" { f.manager = id }
         return
     }
     if object == f.compositor && opcode == 0 {
@@ -266,7 +266,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
     }
     if object == f.shm && opcode == 0 {
         fd: f.fds.pop() ?? {
-            fake_fail(f, "create_pool without a descriptor")
+            fake_fail(^f, "create_pool without a descriptor")
             return
         }
         f.pool_fds.push(fd)
@@ -284,17 +284,17 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         // get_data_device(id, seat).
         f.device = fake_u32(body, 0)
         if fake_u32(body, 4) != f.seat {
-            fake_fail(f, "a data device for object {fake_u32(body, 4)}, not the seat")
+            fake_fail(^f, "a data device for object {fake_u32(body, 4)}, not the seat")
         }
         return
     }
     if object == FIRST_OFFER || object == SECOND_OFFER || object == THIRD_OFFER {
-        fake_offer(f, object, opcode, body)
+        fake_offer(^f, object, opcode, body)
         return
     }
     if object == f.surface {
-        if opcode == 1 -> f.attached = fake_u32(body, 0)
-        if opcode == 3 -> f.callbacks.push(fake_u32(body, 0))
+        if opcode == 1 { f.attached = fake_u32(body, 0) }
+        if opcode == 3 { f.callbacks.push(fake_u32(body, 0)) }
         if opcode == 6 {
             if !f.configured {
                 // The initial commit: the first configure, activated.
@@ -302,11 +302,11 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
                 f.serial += 1
                 toplevel: f.toplevel
                 xdg_surface: f.xdg_surface
-                fake_event(f, toplevel, 0, fake_words([Int]{200, 100, 4, 4}))
-                fake_event(f, xdg_surface, 0, fake_words([Int]{f.serial}))
+                fake_event(^f, toplevel, 0, fake_words([Int]{200, 100, 4, 4}))
+                fake_event(^f, xdg_surface, 0, fake_words([Int]{f.serial}))
                 return
             }
-            fake_commit(f)
+            fake_commit(^f)
         }
     }
 }
@@ -318,21 +318,21 @@ fake_dispatch: fn(f: ^Fake) -[Env, Net, Time]> {
         word: fake_u32(f.inbox, at + 4)
         size: word >> 16
         if size < 8 {
-            fake_fail(f, "malformed request header")
+            fake_fail(^f, "malformed request header")
             f.inbox = [U8]{}
             return
         }
-        if f.inbox.len() - at < size -> break
+        if f.inbox.len() - at < size { break }
         body: f.inbox[(at + 8)..<(at + size)].copy()
-        fake_request(f, object, word & 65535, body)
+        fake_request(^f, object, word & 65535, body)
         at += size
     }
-    if at > 0 -> f.inbox = f.inbox[at..<f.inbox.len()].copy()
+    if at > 0 { f.inbox = f.inbox[at..<f.inbox.len()].copy() }
 }
 
 // Accepts one window and serves it until it disconnects.
 fake_serve: fn(listener: net.UnixListener) -[Env, Net, Time, IO]> Fake {
-    stream: net.unix_accept(listener) ?? panic("accept: {err}")
+    stream: net.unix_accept(listener) !! panic("accept: {err}")
     ^f: Fake{
         stream: stream,
         inbox: [U8]{},
@@ -364,39 +364,39 @@ fake_serve: fn(listener: net.UnixListener) -[Env, Net, Time, IO]> Fake {
     }
     ^idle: 0
     loop idle < 40 {
-        ready: net.unix_wait(f.stream, 50000000) ?? {
+        ready: net.unix_wait(^f.stream, 50000000) !! {
             f.failures.push("wait failed: {err}")
             return f
         }
         if !ready {
             idle += 1
-            next
+            skip
         }
         idle = 0
-        message: net.unix_receive(f.stream, 65536) ?? {
-            if !f.closed -> f.failures.push("receive failed: {err}")
+        message: net.unix_receive(^f.stream, 65536) !! {
+            if !f.closed { f.failures.push("receive failed: {err}") }
             return f
         }
-        if message.bytes.len() == 0 -> return f
+        if message.bytes.len() == 0 { return f }
         loop fd in message.fds.move() { f.fds.insert(0, fd) }
-        loop b in message.bytes -> f.inbox.push(b)
-        fake_dispatch(f)
-        fake_flush(f)
+        loop b in message.bytes { f.inbox.push(b) }
+        fake_dispatch(^f)
+        fake_flush(^f)
     }
     f.failures.push("the window went quiet")
     f
 }
 
 // Each drop shows where it fell and its items.
-client: fn() -[Env, IO, Net, Time]> {
-    window: ui.open(width: 200, height: 100, title: "drops") ?? {
+client: fn() -[Env, IO, Net, Time, State.Replace]> {
+    window: ui.open(width: 200, height: 100, title: "drops") !! {
         print("open failed: {err}")
         return
     }
     loop frame in window.frames() {
         ^closed: false
         loop event in frame.events() {
-            if event == .Close -> closed = true
+            if event == .Close { closed = true }
             if event == .Drop(x, y, items) {
                 ^shown: [String]{}
                 loop item in items {
@@ -409,19 +409,19 @@ client: fn() -[Env, IO, Net, Time]> {
                 print("drop at {x},{y}: {shown.join(" | ")}")
             }
         }
-        if closed -> break
+        if closed { break }
         ^pixels: [U8]{}
         ^count: frame.width * frame.height * 4
         loop count > 0 {
             pixels.push(U8{255})
             count -= 1
         }
-        frame.present(pixels) ?? {
+        frame.present(pixels) !! {
             print("present failed: {err}")
             return
         }
     }
-    if window.failure() == .Val(failure) -> print("failed: {failure}")
+    if window.failure() == .Val(failure) { print("failed: {failure}") }
     print("closed")
 }
 
@@ -431,14 +431,14 @@ run: fn() {
         print("WAYLAND_DISPLAY must be an absolute socket path")
         return
     }
-    listener: net.unix_listen(path) ?? {
+    listener: net.unix_listen(path) !! {
         print("listen failed: {err}")
         return
     }
     server: task { fake_serve(listener) }
     client()
-    f: server.join() ?? panic("compositor task failed")
-    if f.phase != 3 -> print("FAIL the compositor stopped in phase {f.phase}")
-    loop record in f.records -> print(record)
-    loop failure in f.failures -> print("FAIL {failure}")
+    f: server.join() !! panic("compositor task failed")
+    if f.phase != 3 { print("FAIL the compositor stopped in phase {f.phase}") }
+    loop record in f.records { print(record) }
+    loop failure in f.failures { print("FAIL {failure}") }
 }

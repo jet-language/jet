@@ -1,0 +1,33 @@
+// Four tasks race to make the first read of a `#Persist` module `Shared`
+// holder. The holder's cell is published once: every task sees the whole
+// payload the build stored, never a half-built one, and every `+= 1`
+// statement lands, atomically, in the same one cell.
+Board: struct {
+    label: String,
+    seeds: [String: Int],
+    hits: Int,
+}
+
+#Persist BOARD: Shared{Board{label: "board", seeds: [String: Int]{"start": 7}, hits: 0}}
+
+// The first read in any of these tasks may be the one that publishes.
+worker: fn() -> Int {
+    seen: BOARD.seeds.get("start") ?? -1
+    loop _ in 0..<1000 { BOARD.hits += 1 }
+    seen
+}
+
+run: fn() {
+    workers: #Task(.Group) {
+        a: #Task worker()
+        b: #Task worker()
+        c: #Task worker()
+        d: #Task worker()
+        first: a.join() !! panic("a failed")
+        second: b.join() !! panic("b failed")
+        third: c.join() !! panic("c failed")
+        fourth: d.join() !! panic("d failed")
+        print("seen {first} {second} {third} {fourth}")
+    }
+    print("label {BOARD.label} hits {BOARD.hits}")
+}

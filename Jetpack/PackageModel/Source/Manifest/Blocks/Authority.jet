@@ -1,6 +1,7 @@
 // `authority: { allow, deny, needs, grants, trust, providers }` ) and the
 // effect-list readers they share with `build.allow`.
 use {
+    textparse: core.text.parse
     jetpack_foundation.[
         AUTHORITY_FIELD_ALLOW,
         AUTHORITY_FIELD_DENY,
@@ -24,7 +25,7 @@ use {
         PROVIDER_FIELD_REGISTRY,
         syntax_is_ui_capability,
     ]
-    jet_foundation.[EFFECT_VOCABULARY_ROOTS, authority_package_effect, authority_root, effect_scope_argument_valid, effect_scope_split]
+    jet_foundation.[EFFECT_VOCABULARY_ROOTS, authority_expand_bundle, authority_is_deny_only, authority_package_effect, authority_provider_right, authority_root, effect_scope_argument_valid, effect_scope_split, effect_vocabulary_bundle_members]
 }
 
 TrustDecision: enum {
@@ -33,10 +34,15 @@ TrustDecision: enum {
     Deny,
 }
 
-// One audited per-dependency grant: `grants: { "dep": [DB, Net] }`.
+// One audited per-dependency grant line: `grants: { "dep": [DB, Net] }`, the
+// shorthand of `{ allow: [DB, Net] }`. A line may also write `deny: [...]`,
+// which refuses what it names for that dependency (deny wins), and a line
+// with no `allow` (`{ deny: [Meta.Wrap] }`, `allow` is None) keeps the root's
+// budget as the dependency's limit, less what it denies.
 PackageGrant: struct {
     package: String,
-    rights: [String],
+    allow: [String]?,
+    deny: [String]{[String]{}},
 }
 
 // One named service trust decision.
@@ -59,7 +65,7 @@ ProvenanceRequirement: enum {
     Logged,
     Attested,
 
-    label: fn(self) -> String Never! {
+    label: fn(self) -> String {
         if self == {
             .Unrequired -> AUTHORITY_TRUST_REQUIRE_NONE
             .Logged -> AUTHORITY_TRUST_REQUIRE_LOGGED
@@ -86,37 +92,37 @@ AuthorityBlock: struct {
     trust: TrustPolicy?,
     providers: [ProviderAuthority],
 
-    default: fn() -> AuthorityBlock Never! {
+    default: fn() -> AuthorityBlock {
         AuthorityBlock{allow: None, deny: None, needs: [String]{}, grants: [PackageGrant]{}, trust: None, providers: [ProviderAuthority]{}}
     }
 }
 
 // `Sema::Effect::parse(root).is_some()`: `root` is one root of
 // Prelude/Effects.jet, spelled canonically.
-pkg_effect_root_known: fn(root: String) -> Bool Never! { EFFECT_VOCABULARY_ROOTS.contains(root) }
+pkg_effect_root_known: fn(root: String) -> Bool { EFFECT_VOCABULARY_ROOTS.contains(root) }
 
 // `Sema::memory_allocation_bound(name).is_some()`: `Mem.Alloc` or
 // `Mem.Alloc(above: <positive bytes>)`.
-pkg_memory_allocation_bound_valid: fn(name: String) -> Bool Never! {
-    if name == "Mem.Alloc" -> return true
+pkg_memory_allocation_bound_valid: fn(name: String) -> Bool {
+    if name == "Mem.Alloc" { return true }
     parts: name.split_once("(") ?? return false
-    if parts.before != "Mem.Alloc" || !parts.after.ends_with(")") -> return false
+    if parts.before != "Mem.Alloc" || !parts.after.ends_with(")") { return false }
     args: parts.after.removesuffix(")").trim()
-    if !args.starts_with("above:") -> return false
+    if !args.starts_with("above:") { return false }
     bytes: pkg_parse_u64(args.removeprefix("above:").trim()) ?? return false
     bytes > 0
 }
 
-pkg_authority_bad: fn(detail: String) -> PackageParseError Never! {
+pkg_authority_bad: fn(detail: String) -> PackageParseError {
     PackageParseError.BadEffectsBlock("malformed `authority:` block: {detail}")
 }
 
 // `authority_error`: a composition failure inside `authority:` reads as a
 // malformed authority block.
-pkg_authority_error: fn(error: PackageParseError) -> PackageParseError Never! {
+pkg_authority_error: fn(error: PackageParseError) -> PackageParseError {
     if error == {
         .Composition(detail) -> pkg_authority_bad(detail)
-        .MissingName | .MissingRecord(_) | .MalformedField(_) | .UnknownField(_) | .UnknownOutputKind(_) | .InvalidValue(_, _) | .RetiredRecordHead | .ConfigMembers | .NestedMembers(_, _) | .LintPolicyCode(_, _) | .BadTarget(_, _, _) | .BadTargetField(_, _) | .ReservedSection(_) | .BadEffectsBlock(_) | .RetiredAuthorityField(_, _) | .BadMemoryPolicy(_) | .RetiredPolicyField(_, _) | .BadGuaranteePolicy(_) | .BadPackagePolicy(_) | .BadAllocatorPolicy(_) -> error
+        .MissingName | .MissingRecord(_) | .MalformedField(_) | .UnknownField(_) | .UnknownOutputKind(_) | .InvalidValue(_, _) | .RetiredRecordHead | .ConfigMembers | .NestedMembers(_, _) | .LintPolicyCode(_, _) | .BadTarget(_, _, _) | .BadTargetField(_, _) | .ReservedSection(_) | .BadEffectsBlock(_) | .RetiredAuthorityField(_, _) | .BadMemoryPolicy(_) | .BadGuaranteePolicy(_) | .BadPackagePolicy(_) | .BadAllocatorPolicy(_) -> error.copy()
     }
 }
 
@@ -129,12 +135,12 @@ pkg_authority_entries: fn(body: String) -> [ManifestEntry] PackageParseError! {
 
 pkg_authority_object_body: fn(input: String, field: String) -> String PackageParseError! {
     value: input.trim()
-    open: pkg_text_find_byte(value, 123) ?? return Err(pkg_authority_bad("`authority.{field}` must be a record"))
-    close: pkg_text_rfind_byte(value, 125) ?? return Err(pkg_authority_bad("`authority.{field}` is missing `}}`"))
-    if close <= open || pkg_binder_tail(value, close + 1).trim() != "" {
+    open: pkg_text_find_byte(value.copy(), 123) ?? return Err(pkg_authority_bad("`authority.{field}` must be a record"))
+    close: pkg_text_rfind_byte(value.copy(), 125) ?? return Err(pkg_authority_bad("`authority.{field}` is missing `}}`"))
+    if close <= open || pkg_binder_tail(value.copy(), close + 1).trim() != "" {
         return Err(pkg_authority_bad("`authority.{field}` must contain one complete record"))
     }
-    Ok(pkg_binder_slice(value, open + 1, close))
+    Ok(pkg_binder_slice(value.copy(), open + 1, close))
 }
 
 pkg_authority_effect_list: fn(field: String, value: String) -> [String] PackageParseError! {
@@ -148,14 +154,14 @@ pkg_authority_effect_list: fn(field: String, value: String) -> [String] PackageP
 pkg_parse_authority: fn(body: String) -> AuthorityBlock PackageParseError! {
     ^authority: AuthorityBlock.default()
     ^seen: [String]{}
-    loop entry in pkg_authority_entries(body) {
+    loop entry in pkg_authority_entries(body)! {
         if seen.contains(entry.key) {
             return Err(pkg_authority_bad("authority.{entry.key} is declared more than once"))
         }
         seen.push(entry.key)
         if entry.key == {
-            AUTHORITY_FIELD_ALLOW -> authority.allow = Val(pkg_authority_effect_list("authority.allow", entry.value.trim()))
-            AUTHORITY_FIELD_DENY -> authority.deny = Val(pkg_authority_effect_list("authority.deny", entry.value.trim()))
+            AUTHORITY_FIELD_ALLOW -> authority.allow = Val(pkg_authority_effect_list("authority.allow", entry.value.trim())!)
+            AUTHORITY_FIELD_DENY -> authority.deny = Val(pkg_authority_effect_list("authority.deny", entry.value.trim())!)
             AUTHORITY_FIELD_NEEDS -> {
                 if pkg_parse_authority_needs(entry.value) == {
                     .Ok(needs) -> authority.needs = needs
@@ -163,13 +169,13 @@ pkg_parse_authority: fn(body: String) -> AuthorityBlock PackageParseError! {
                 }
             }
             AUTHORITY_FIELD_GRANTS -> {
-                if pkg_parse_grants(pkg_authority_object_body(entry.value, "grants")) == {
+                if pkg_parse_grants(pkg_authority_object_body(entry.value, "grants")!) == {
                     .Ok(grants) -> authority.grants = grants
                     .Err(error) -> return Err(pkg_authority_error(error))
                 }
             }
-            AUTHORITY_FIELD_TRUST -> authority.trust = Val(pkg_parse_authority_trust_body(pkg_authority_object_body(entry.value, "trust")))
-            AUTHORITY_FIELD_PROVIDERS -> authority.providers = pkg_parse_provider_authority_body(pkg_authority_object_body(entry.value, "providers"))
+            AUTHORITY_FIELD_TRUST -> authority.trust = Val(pkg_parse_authority_trust_body(pkg_authority_object_body(entry.value, "trust")!)!)
+            AUTHORITY_FIELD_PROVIDERS -> authority.providers = pkg_parse_provider_authority_body(pkg_authority_object_body(entry.value, "providers")!)!
             else -> return Err(pkg_authority_bad("unknown `authority` field `{entry.key}` — allowed: `{AUTHORITY_FIELD_ALLOW}`, `{AUTHORITY_FIELD_DENY}`, `{AUTHORITY_FIELD_NEEDS}`, `{AUTHORITY_FIELD_GRANTS}`, `{AUTHORITY_FIELD_TRUST}`, `{AUTHORITY_FIELD_PROVIDERS}`"))
         }
     }
@@ -179,13 +185,13 @@ pkg_parse_authority: fn(body: String) -> AuthorityBlock PackageParseError! {
 // Parse the complete `authority:` value, so a missing or non-record outer
 // value uses the same malformed-authority error as nested fields.
 pkg_parse_authority_value: fn(value: String) -> AuthorityBlock PackageParseError! {
-    pkg_parse_authority(pkg_authority_object_body(value, "authority"))
+    pkg_parse_authority(pkg_authority_object_body(value, "authority")!)!
 }
 
 pkg_parse_authority_trust_body: fn(body: String) -> TrustPolicy PackageParseError! {
     ^policy: TrustPolicy{default: None, ci_prompt: None, services: [ServiceTrust]{}, require: None}
     ^seen: [String]{}
-    loop entry in pkg_authority_entries(body) {
+    loop entry in pkg_authority_entries(body)! {
         if seen.contains(entry.key) {
             return Err(pkg_authority_bad("authority.trust.{entry.key} is declared more than once"))
         }
@@ -224,18 +230,18 @@ pkg_parse_authority_trust_body: fn(body: String) -> TrustPolicy PackageParseErro
 pkg_parse_provider_authority_body: fn(providers: String) -> [ProviderAuthority] PackageParseError! {
     ^out: [ProviderAuthority]{}
     ^seen_providers: [String]{}
-    loop entry in pkg_authority_entries(providers) {
+    loop entry in pkg_authority_entries(providers)! {
         provider: pkg_unquote(entry.key)
         if seen_providers.contains(provider) {
             return Err(pkg_authority_bad("authority.providers.{provider} is declared more than once"))
         }
         seen_providers.push(provider.copy())
-        body: pkg_authority_object_body(entry.value, "providers.{provider}")
+        body: pkg_authority_object_body(entry.value, "providers.{provider}")!
         ^registry: String?{None}
         ^allow: [String]{}
         ^deny: [String]{}
         ^seen_fields: [String]{}
-        loop field in pkg_authority_entries(body) {
+        loop field in pkg_authority_entries(body)! {
             if seen_fields.contains(field.key) {
                 return Err(pkg_authority_bad("authority.providers.{provider}.{field.key} is declared more than once"))
             }
@@ -270,7 +276,7 @@ pkg_parse_provenance_requirement: fn(value: String) -> ProvenanceRequirement Pac
 }
 
 // The `{ … }` body of a record value.
-pkg_braced_record_body: fn(input: String) -> String? Never! {
+pkg_braced_record_body: fn(input: String) -> String? {
     pkg_strip_wrapped(input.trim(), "{{", "}}")
 }
 
@@ -278,7 +284,7 @@ pkg_parse_ci_trust_prompt: fn(value: String) -> TrustDecision PackageParseError!
     body: pkg_braced_record_body(value) ?? return Err(PackageParseError.Composition("`authority.trust.ci` must be `{{ prompt: allow|prompt|deny }}`"))
     ^prompt: TrustDecision?{None}
     ^seen: [String]{}
-    loop entry in pkg_key_value_entries(body) {
+    loop entry in pkg_key_value_entries(body)! {
         if seen.contains(entry.key) {
             return Err(PackageParseError.Composition("authority.trust.ci.{entry.key} is declared more than once"))
         }
@@ -286,7 +292,7 @@ pkg_parse_ci_trust_prompt: fn(value: String) -> TrustDecision PackageParseError!
         if entry.key != AUTHORITY_TRUST_FIELD_PROMPT {
             return Err(PackageParseError.Composition("unknown `authority.trust.ci` field `{entry.key}` — allowed: `prompt`"))
         }
-        prompt = Val(pkg_parse_trust_decision(entry.value))
+        prompt = Val(pkg_parse_trust_decision(entry.value)!)
     }
     decision: prompt ?? return Err(PackageParseError.Composition("`authority.trust.ci` needs `prompt:`"))
     Ok(decision)
@@ -296,13 +302,13 @@ pkg_parse_service_trust: fn(value: String) -> [ServiceTrust] PackageParseError! 
     body: pkg_braced_record_body(value) ?? return Err(PackageParseError.Composition("`authority.trust.services` must be `{{ name: allow|prompt|deny }}`"))
     ^services: [ServiceTrust]{}
     ^seen: [String]{}
-    loop entry in pkg_key_value_entries(body) {
+    loop entry in pkg_key_value_entries(body)! {
         name: pkg_unquote(entry.key)
         if seen.contains(name) {
             return Err(PackageParseError.Composition("authority.trust.services.{name} is declared more than once"))
         }
         seen.push(name.copy())
-        services.push(ServiceTrust{service: name, decision: pkg_parse_trust_decision(entry.value)})
+        services.push(ServiceTrust{service: name, decision: pkg_parse_trust_decision(entry.value)!})
     }
     Ok(services)
 }
@@ -317,31 +323,72 @@ pkg_parse_trust_decision: fn(value: String) -> TrustDecision PackageParseError! 
     }
 }
 
-// `grants: { "dep": [DB, Net] }`.
+// `grants: { "dep": [DB, Net] }`, or a line `"dep": { allow: [DB], deny:
+// [Meta.Wrap] }` with either field.
 pkg_parse_grants: fn(body: String) -> [PackageGrant] PackageParseError! {
     ^out: [PackageGrant]{}
     ^seen: [String]{}
-    loop entry in pkg_key_value_entries(body) {
+    loop entry in pkg_key_value_entries(body)! {
         dep: pkg_unquote(entry.key)
         if seen.contains(dep) {
             return Err(PackageParseError.Composition("grant `{dep}` is declared more than once"))
         }
         seen.push(dep.copy())
-        out.push(PackageGrant{package: dep.copy(), rights: pkg_parse_effect_list(dep, entry.value.trim())})
+        out.push(pkg_parse_grant_line(dep, entry.value.trim())!)
     }
     Ok(out)
+}
+
+// The one reader of a grant line's value, shared by jetpack and the
+// compiler's manifest loader: the list shorthand `[DB, Net]` or the record
+// `{ allow: [DB], deny: [Meta.Wrap] }` with either field.
+pkg_parse_grant_line: fn(package: String, value: String) -> PackageGrant PackageParseError! {
+    if !value.starts_with("{{") {
+        return Ok(PackageGrant{package: package.copy(), allow: Val(pkg_parse_effect_list(package, value)!)})
+    }
+    ^grant: PackageGrant{package: package.copy(), allow: None}
+    ^fields: [String]{}
+    loop field in pkg_authority_entries(pkg_authority_object_body(value, "grants.{grant.package}")!)! {
+        if fields.contains(field.key) {
+            return Err(pkg_authority_bad("authority.grants.{grant.package}.{field.key} is declared more than once"))
+        }
+        fields.push(field.key)
+        if field.key == {
+            AUTHORITY_FIELD_ALLOW -> grant.allow = Val(pkg_parse_effect_list(grant.package, field.value.trim())!)
+            AUTHORITY_FIELD_DENY -> grant.deny = pkg_parse_effect_list("{grant.package}.deny", field.value.trim())!
+            else -> return Err(pkg_authority_bad("unknown field `{field.key}` in grant `{grant.package}` — allowed: `{AUTHORITY_FIELD_ALLOW}`, `{AUTHORITY_FIELD_DENY}`"))
+        }
+    }
+    Ok(grant)
 }
 
 // An effect list of `authority.allow`, `authority.deny` or a grant. A right
 // may name a scope as a quoted argument, the same right `jet run --allow`
 // takes: `FS.Read("data/")` grants reads of that folder alone, and
-// `Net("api.example.com")` that one host. `FFI.C("c")` names one C library,
+// `Net("api.example.com")` that one host. `FFI("c")` names one C library,
 // and `Mem.Alloc(above: 65536)`, a memory bound, belongs in a deny list only.
 // `ledger.Ledger` names the effect root `Ledger` the dependency `ledger`
-// declares (authority_package_effect).
+// declares (authority_package_effect). A Core provider trait's name stands
+// for the root it provides (`FileSystem` is `FS`, authority_provider_right).
+// A bundle (`Ambient`) stands for its members: a deny list refuses each, and
+// a grant list holds the ones a grant can hold; a deny-only bundle there is
+// refused like any deny-only right.
 pkg_parse_effect_list: fn(field: String, value: String) -> [String] PackageParseError! {
-    names: pkg_parse_string_list(value) ?? return Err(PackageParseError.BadEffectsBlock("`{field}:` must be a list like `[DB, Net]`"))
+    written: pkg_parse_string_list(value) ?? return Err(PackageParseError.BadEffectsBlock("`{field}:` must be a list like `[DB, Net]`"))
+    names: pkg_provider_roots(written)
+    ^out: [String]{}
     loop name in names {
+        if effect_vocabulary_bundle_members(name) == .Val(members) {
+            if field.ends_with("deny") {
+                out.extend(members)
+                skip
+            }
+            if authority_is_deny_only(name) {
+                return Err(PackageParseError.BadEffectsBlock("`{name}` is deny-only: it can't be granted, only denied, so delete it from `{field}`"))
+            }
+            out.extend(authority_expand_bundle(name))
+            skip
+        }
         if !pkg_effect_root_known(authority_root(name)) && !authority_package_effect(name) {
             return Err(PackageParseError.BadEffectsBlock("`{name}` isn't a known effect (see the closed vocabulary in Prelude/Effects.jet)"))
         }
@@ -351,13 +398,15 @@ pkg_parse_effect_list: fn(field: String, value: String) -> [String] PackageParse
                 if pkg_authority_ffi_library(name) == .Val(reason) {
                     return Err(PackageParseError.BadEffectsBlock(reason))
                 }
-                next
+                out.push(name.copy())
+                skip
             }
             if effect_scope_split(name).scope == .Val(scope) {
                 if !effect_scope_argument_valid(scope) {
                     return Err(PackageParseError.BadEffectsBlock("`{name}` has an invalid scope argument — name a folder, host or device, like `FS.Read(\"data/\")` or `Net(\"api.example.com\")`"))
                 }
-                next
+                out.push(name.copy())
+                skip
             }
             if root != "Mem" {
                 return Err(PackageParseError.BadEffectsBlock("`{name}` names its scope without quotes — write the scope as a string, like `FS.Read(\"data/\")` or `Net(\"api.example.com\")`"))
@@ -369,32 +418,36 @@ pkg_parse_effect_list: fn(field: String, value: String) -> [String] PackageParse
                 return Err(PackageParseError.BadEffectsBlock("`{name}` has an invalid parameterized rights entry — use `Mem.Alloc(above: 65536)`"))
             }
         }
+        if !field.ends_with("deny") && authority_is_deny_only(name) {
+            return Err(PackageParseError.BadEffectsBlock("`{name}` is deny-only: it can't be granted, only denied, so delete it from `{field}`"))
+        }
+        out.push(name.copy())
     }
-    Ok(names)
+    Ok(out)
 }
 
 // Why an `FFI` right written with an argument is no library grant, or None
-// when it is one (#6281 c181): `FFI.C("c")` grants calls into the one C
-// library the package's key `c` names. The bare root names no language, so
-// it can't name a library of one, and the library is one quoted name.
-pkg_authority_ffi_library: fn(name: String) -> String? Never! {
+// when it is one (#6281 c181): `FFI("c")` grants calls into the one C
+// library the package's key `c` names. The library is one quoted name on the
+// `FFI` root itself.
+pkg_authority_ffi_library: fn(name: String) -> String? {
     split: effect_scope_split(name)
-    library: split.scope ?? return Val("`{name}` names its library without quotes; write the library key as a string, like `FFI.C(\"c\")`")
-    if split.base == "FFI" {
-        return Val("`{name}` names the library `{library}` without its language; a library belongs to one language, so write `FFI.C(\"{library}\")` for a C library")
+    library: split.scope ?? return Val("`{name}` names its library without quotes; write the library key as a string, like `FFI(\"c\")`")
+    if split.base != "FFI" {
+        return Val("`{name}` names the library `{library}` under `{split.base}`; a library grant sits on the `FFI` root, so write `FFI(\"{library}\")`")
     }
     if !effect_scope_argument_valid(library) {
-        return Val("`{name}` has an invalid library argument; name one library key, like `FFI.C(\"c\")`")
+        return Val("`{name}` has an invalid library argument; name one library key, like `FFI(\"c\")`")
     }
     None
 }
 
 // Why a right written with an argument can't be declared in
-// `authority.needs`: needs name a right alone (#6281 c144). `FFI.C("c")` is
+// `authority.needs`: needs name a right alone (#6281 c144). `FFI("c")` is
 // the foreign-call effect naming a library, `FS.Read("data/")` a right with a
 // scope, and only a `Mem` argument is a memory denial.
 pkg_authority_needs_argument: fn(name: String) -> String {
-    right: String.from_bytes_lossy(name.bytes()[0..<name.find("(")])
+    right: String.from_bytes_lossy(name.bytes()[0..<(textparse.find(name, "(") ?? name.count_bytes())])
     root: authority_root(name)
     if root == "FFI" {
         return "`{name}` is the foreign-call effect `{right}` with a library argument; `authority.needs` names a right without an argument, so write `{right}`"
@@ -406,9 +459,10 @@ pkg_authority_needs_argument: fn(name: String) -> String {
 }
 
 pkg_parse_authority_needs: fn(value: String) -> [String] PackageParseError! {
-    needs: pkg_parse_string_list(value) ?? return Err(PackageParseError.BadEffectsBlock("`authority.needs:` must be a list like `[DB, Net, UI.Clipboard]`"))
+    written: pkg_parse_string_list(value) ?? return Err(PackageParseError.BadEffectsBlock("`authority.needs:` must be a list like `[DB, Net, UI.Clipboard]`"))
+    needs: pkg_provider_roots(written)
     loop name in needs {
-        if syntax_is_ui_capability(name) -> next
+        if syntax_is_ui_capability(name) { skip }
         if !pkg_effect_root_known(authority_root(name)) {
             return Err(PackageParseError.BadEffectsBlock("`{name}` isn't a known effect or UI capability"))
         }
@@ -423,4 +477,10 @@ pkg_parse_authority_needs: fn(value: String) -> [String] PackageParseError! {
         }
     }
     Ok(needs)
+}
+
+// `names` with each Core provider trait's name written as the root it
+// provides (authority_provider_right).
+pkg_provider_roots: fn(names: [String]) -> [String] {
+    [loop name in names { authority_provider_right(name, false) ?? name.copy() }]
 }

@@ -1,0 +1,162 @@
+// Shared fixtures for the publish atomicity and name-policy claims. Each claim
+// drives the Jet CLI under test (JET_BIN) against a bare file registry and
+// inspects that registry directly: a refused publish leaves every registry
+// ref unchanged, removes its private checkout, and prints no secret.
+use {
+    base64: core.encoding.base64
+    files: core.files
+    hex: core.encoding.hex
+    json: core.encoding.json
+    process: core.process
+    sys: core.sys
+}
+
+PUBLISH_HARNESS_VERSION: "1.0.0"
+
+// The private checkout directory prefix of a publication (Checkout.jet).
+PUBLISH_HARNESS_CHECKOUT_PREFIX: "jet_registry_publish"
+
+publish_harness_root: fn(label: String) -[FS, Env]> String {
+    scratch: sys.get("JET_SCRATCH_ROOT") ?? (sys.get("JET_STATE_ROOT") ?? files.join(sys.get("XDG_CACHE_HOME") ?? files.join(sys.get("HOME") ?? panic("HOME"), ".cache"), "jet-dev"))
+    root: files.join(scratch, "publication-publish-{label}-{sys.pid()}")
+    files.remove_all(root).drop("a stale fixture may be absent")
+    files.create_dir_all(files.join(root, "tmp")) !! panic("create publish fixture")
+    root
+}
+
+publish_harness_git: fn(cwd: String, args: [String]) -[Exec, Time]> ProcessReceipt {
+    ^argv: [String]{"git"}
+    argv.extend(args.copy())
+    receipt: process.cmd(argv).cwd(cwd).stdout(.Capture).stderr(.Capture).run() !! panic("git fixture")
+    assert(receipt.success, "git fixture failed: {receipt.errors}")
+    receipt
+}
+
+// A committed package whose entry prints `body`, so two projects of one
+// name and version publish different bytes. It ignores `.jet/`, so the build
+// output of a refused publish leaves the tree clean for the next attempt.
+publish_harness_project: fn(root: String, name: String, body: String) -[FS, Exec, Time]> String {
+    files.create_dir_all(root) !! panic("create project")
+    files.write(files.join(root, "package.jet"), "name: \"{name}\"\nversion: \"{PUBLISH_HARNESS_VERSION}\"\njet: \">=a0.0.43\"\ndescription: \"\"\nlicense: \"MIT\"\nrepository: \"\"\n") !! panic("manifest")
+    files.write(files.join(root, ".gitignore"), ".jet/\n") !! panic("ignore build output")
+    publish_harness_write_entry(root, body)
+    loop args in ([[String]]{[String]{"init", "-b", "main"}, [String]{"config", "user.email", "test@jet.test"}, [String]{"config", "user.name", "Jet Test"}, [String]{"add", "."}, [String]{"commit", "-m", "init"}}) {
+        _: publish_harness_git(root, args)
+    }
+    root.copy()
+}
+
+publish_harness_write_entry: fn(root: String, body: String) -[FS]> {
+    files.write(files.join(root, "run.jet"), "#Test(\"smoke\") {{ assert(1 == 1) }}\nrun: fn() {{ print(\"{body}\") }}\n") !! panic("entry")
+}
+
+// Commits every change of a project, as a publisher does between releases.
+publish_harness_commit_project: fn(root: String, message: String) -[Exec, Time]> {
+    _: publish_harness_git(root, [String]{"add", "."})
+    _: publish_harness_git(root, [String]{"commit", "-m", message})
+}
+
+// A bare registry holding an approved core review for each of `names`.
+publish_harness_registry: fn(root: String, names: [String]) -[FS, Exec, Time]> String {
+    bare: files.join(root, "registry.git")
+    _: publish_harness_git(root, [String]{"init", "--bare", bare.copy()})
+    _: publish_harness_git(root, [String]{"--git-dir", bare.copy(), "symbolic-ref", "HEAD", "refs/heads/main"})
+    ^receipts: [{path: String, text: String}]{}
+    loop name in names {
+        receipts.push({path: "reviews/{name}/{PUBLISH_HARNESS_VERSION}.review", text: "jet-registry-core-review-v1\npackage={name}\nversion={PUBLISH_HARNESS_VERSION}\nreviewer=test-maintainer\ndecision=approved\n"})
+    }
+    publish_harness_push_files(root, bare, receipts, "approve core packages")
+    bare
+}
+
+// Pushes `entries` to the registry as a plain git commit, outside `jet`.
+publish_harness_push_files: fn(root: String, bare: String, entries: [{path: String, text: String}], message: String) -[FS, Exec, Time]> {
+    work: files.join(root, "registry-work")
+    files.remove_all(work).drop("no earlier registry work tree")
+    _: publish_harness_git(root, [String]{"clone", "file://{bare}", work.copy()})
+    loop entry in entries {
+        path: files.join(work, entry.path)
+        files.create_dir_all(files.dirname(path)) !! panic("registry fixture parent")
+        files.write(path, entry.text) !! panic("registry fixture file")
+    }
+    loop args in ([[String]]{[String]{"config", "user.email", "test@jet.test"}, [String]{"config", "user.name", "Jet Test"}, [String]{"add", "."}, [String]{"commit", "-m", message}, [String]{"push", "origin", "HEAD:main"}}) {
+        _: publish_harness_git(work, args)
+    }
+    files.remove_all(work) !! panic("cleanup registry work tree")
+}
+
+// The CLI under test with a private registry cache, key directory, store and
+// TMPDIR under `root`.
+publish_harness_command: fn(root: String, project: String, bare: String, args: [String]) -[Env, Exec]> ProcessSpec {
+    ^argv: [String]{sys.get("JET_BIN") ?? panic("JET_BIN must name the Jet CLI under test")}
+    argv.extend(args.copy())
+    process.cmd(argv).cwd(project).stdout(.Capture).stderr(.Capture)
+        .env("JET_REGISTRY_URL", "file://{bare}").env("JET_REGISTRY_CACHE_DIR", files.join(root, "cache"))
+        .env("JET_PACKAGE_STORE_DIR", files.join(root, "store")).env("JET_KEYS_DIR", files.join(root, "keys"))
+        .env("JETPACK_ROOT", files.join(root, "jetpack-root")).env("TMPDIR", files.join(root, "tmp"))
+        .env_remove("JET_REGISTRY_TIER").env_remove("JET_REGISTRY_ID_TOKEN")
+}
+
+publish_harness_publish: fn(root: String, project: String, bare: String) -[Env, Exec]> ProcessReceipt {
+    publish_harness_command(root, project, bare, [String]{"registry", "publish"}).run() !! panic("run jet registry publish")
+}
+
+// Creates the publisher's signing key and returns every spelling of its seed
+// a leak could take.
+publish_harness_keygen: fn(root: String, project: String, bare: String) -[FS, Env, Exec]> [String] {
+    keygen: publish_harness_command(root, project, bare, [String]{"registry", "keygen"}).run() !! panic("run jet registry keygen")
+    assert(keygen.success, "keygen failed: {keygen.errors}")
+    seed: files.read_bytes(files.join(files.join(root, "keys"), "jet.ed25519")) !! panic("signing seed")
+    assert_eq(seed.len(), 32)
+    [String]{hex.encode(seed), hex.encode_upper(seed), base64.encode(seed)}
+}
+
+// Every registry ref and the object it names: an atomic refusal leaves this
+// text unchanged.
+publish_harness_refs: fn(root: String, bare: String) -[Exec, Time]> String {
+    publish_harness_git(root, [String]{"--git-dir", bare, "for-each-ref", "--format=%(refname) %(objectname)"}).output
+}
+
+publish_harness_show: fn(root: String, bare: String, path: String) -[Exec, Time]> String {
+    publish_harness_git(root, [String]{"--git-dir", bare, "show", "HEAD:{path}"}).output
+}
+
+publish_harness_has: fn(root: String, bare: String, path: String) -[Exec, Time]> Bool {
+    receipt: process.cmd([String]{"git", "--git-dir", bare, "cat-file", "-e", "HEAD:{path}"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! panic("git cat-file")
+    receipt.success
+}
+
+publish_harness_version_lines: fn(root: String, bare: String, name: String) -[Exec, Time]> Int {
+    ^count: 0
+    loop line in publish_harness_show(root, bare, "index/{name}/{name}.jsonl").lines() {
+        if line.trim().is_empty() { skip }
+        entry: json.decode(line) !! panic("the registry index holds a line that is not JSON: {line}")
+        if (json.at<String>(entry, "version") !! "") == PUBLISH_HARNESS_VERSION { count += 1 }
+    }
+    count
+}
+
+publish_harness_assert_no_checkout: fn(root: String) -[FS]> {
+    entries: files.list_dir(files.join(root, "tmp")) !! panic("publish TMPDIR")
+    loop entry in entries {
+        assert(!entry.name.starts_with(PUBLISH_HARNESS_CHECKOUT_PREFIX), "a publish left its private checkout {entry.path}")
+    }
+}
+
+// No secret spelling appears in either stream; the message never echoes one.
+publish_harness_assert_redacted: fn(receipt: ProcessReceipt, secrets: [String]) {
+    loop secret in secrets {
+        assert(!receipt.output.contains(secret), "a publish printed secret material on stdout")
+        assert(!receipt.errors.contains(secret), "a publish printed secret material on stderr")
+    }
+}
+
+// A refused publish names `code`, leaves every registry ref where `before`
+// recorded it, removes its checkout and prints no secret.
+publish_harness_assert_refused: fn(root: String, bare: String, before: String, receipt: ProcessReceipt, code: String, secrets: [String]) -[FS, Exec, Time]> {
+    assert(!receipt.success, "the publish must fail: {receipt.output}")
+    assert(receipt.errors.contains(code), receipt.errors)
+    assert_eq(publish_harness_refs(root, bare), before)
+    publish_harness_assert_no_checkout(root)
+    publish_harness_assert_redacted(receipt, secrets)
+}

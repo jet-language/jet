@@ -7,30 +7,30 @@ use {
     jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR]
 }
 
-jet_cli_program_shell_quote: fn(value: String) -> String Never! {
+jet_cli_program_shell_quote: fn(value: String) -> String {
     "'{value.replace("'", "'\\''")}'"
 }
 
-jet_cli_program_ps_quote: fn(value: String) -> String Never! { "'{value.replace("'", "''")}'" }
+jet_cli_program_ps_quote: fn(value: String) -> String { "'{value.replace("'", "''")}'" }
 
-jet_cli_program_zsh_single: fn(value: String) -> String Never! { value.replace("'", "'\\''") }
+jet_cli_program_zsh_single: fn(value: String) -> String { value.replace("'", "'\\''") }
 
-jet_cli_program_zsh_bracket: fn(value: String) -> String Never! {
+jet_cli_program_zsh_bracket: fn(value: String) -> String {
     jet_cli_program_zsh_single(value).replace("[", "\\[").replace("]", "\\]")
 }
 
-jet_cli_program_zsh_standard: fn(standard: Bool, version: Bool) -> [String] Never! {
-    if !standard -> return [String]{}
+jet_cli_program_zsh_standard: fn(standard: Bool, version: Bool) -> [String] {
+    if !standard { return [String]{} }
     ^specs: [String]{"    '(-v --verbose){{-v,--verbose}}[print extra detail]'", "    '(-q --quiet){{-q,--quiet}}[suppress normal output]'", "    '--color[control terminal color]:MODE:(auto always never)'"}
-    if version -> specs.push("    '--version[show version]'")
+    if version { specs.push("    '--version[show version]'") }
     specs
 }
 
-jet_cli_program_zsh_inputs: fn(inputs: [CLIInputSchema]) -> [String] Never! {
+jet_cli_program_zsh_inputs: fn(inputs: [CLIInputSchema]) -> [String] {
     ^specs: [String]{}
     ^positions: [Int]{}
     loop index in 0..<inputs.len() {
-        if inputs[index].positional == None -> next
+        if inputs[index].positional == None { skip }
         positions.push(index)
         ^slot: positions.len() - 1
         loop slot > 0 && (inputs[positions[slot - 1]].positional ?? U16{0}) > (inputs[index].positional ?? U16{0}) {
@@ -45,15 +45,15 @@ jet_cli_program_zsh_inputs: fn(inputs: [CLIInputSchema]) -> [String] Never! {
         specs.push("    ':{jet_cli_program_zsh_single(meta)}:{jet_cli_program_zsh_bracket(input.help)}'")
     }
     loop input in inputs {
-        value: if input.metavar == .Val(name) -> ":{name.to_lower()}:" else -> ""
-        names: if input.short == .Val(short) -> "(-{short} --{input.flag}){{-{short},--{input.flag}}}" else -> "--{input.flag}"
+        value: if input.metavar == .Val(name) { ":{name.to_lower()}:" } else { "" }
+        names: if input.short == .Val(short) { "(-{short} --{input.flag}){{-{short},--{input.flag}}}" } else { "--{input.flag}" }
         specs.push("    '{jet_cli_program_zsh_single(names)}[{jet_cli_program_zsh_bracket(input.help)}]{value}'")
     }
     specs.push("    '--help[show help]'")
     specs
 }
 
-jet_cli_program_completions: fn(shell: String, name: String, schema: CLICommandSchema) -> String? Never! {
+jet_cli_program_completions: fn(shell: String, name: String, schema: CLICommandSchema) -> String? {
     root_words: schema.completion_words()
     root_inputs: schema.root_completion_words()
     if shell == {
@@ -72,12 +72,12 @@ jet_cli_program_completions: fn(shell: String, name: String, schema: CLICommandS
         }
         "zsh" -> {
             ^specs: jet_cli_program_zsh_standard(schema.standard, schema.version != None)
-            loop spec in jet_cli_program_zsh_inputs(schema.inputs) -> specs.push(spec)
+            loop spec in jet_cli_program_zsh_inputs(schema.inputs) { specs.push(spec) }
             command_name: jet_cli_program_shell_quote(name)
             if schema.commands.len() == 0 {
                 return Val("#compdef {command_name}\n# zsh completion from JetCommandSchema v{RECORD_VERSION}\n_arguments \\\n{specs.join(" \\\n")}\n")
             }
-            commands: (loop command in schema.commands -> command.name).join(" ")
+            commands: ([loop command in schema.commands { command.name.copy() }]).join(" ")
             specs.push("    '1:command:({commands})'")
             ^cases: [String]{}
             loop command in schema.commands {
@@ -89,7 +89,7 @@ jet_cli_program_completions: fn(shell: String, name: String, schema: CLICommandS
         "fish" -> {
             ^out: "# fish completion from JetCommandSchema v{RECORD_VERSION}\n"
             command_name: jet_cli_program_shell_quote(name)
-            condition: if schema.commands.len() == 0 -> "" else -> " -n '__fish_use_subcommand'"
+            condition: if schema.commands.len() == 0 { "" } else { " -n '__fish_use_subcommand'" }
             out = "{out}complete -c {command_name}{condition} -l help -d 'show help'\n"
             if schema.standard {
                 out = "{out}complete -c {command_name}{condition} -l verbose -s v -d 'print extra detail'\ncomplete -c {command_name}{condition} -l quiet -s q -d 'suppress normal output'\ncomplete -c {command_name}{condition} -l color -r -d 'control terminal color'\n"
@@ -98,30 +98,30 @@ jet_cli_program_completions: fn(shell: String, name: String, schema: CLICommandS
                 }
             }
             loop input in schema.inputs {
-                short: if input.short == .Val(value) -> " -s {value}" else -> ""
-                required: if input.metavar != None -> " -r" else -> ""
+                short: if input.short == .Val(value) { " -s {value}" } else { "" }
+                required: if input.metavar != None { " -r" } else { "" }
                 out = "{out}complete -c {command_name}{condition} -l {input.flag}{short} -d {jet_cli_program_shell_quote(input.help)}{required}\n"
             }
             loop command in schema.commands {
                 out = "{out}complete -c {command_name} -n '__fish_use_subcommand' -a {jet_cli_program_shell_quote(command.name)}\ncomplete -c {command_name} -n '__fish_seen_subcommand_from {command.name}' -l help -d 'show help'\n"
                 loop input in schema.command_inputs(command) {
-                    short: if input.short == .Val(value) -> " -s {value}" else -> ""
-                    required: if input.metavar != None -> " -r" else -> ""
+                    short: if input.short == .Val(value) { " -s {value}" } else { "" }
+                    required: if input.metavar != None { " -r" } else { "" }
                     out = "{out}complete -c {command_name} -n '__fish_seen_subcommand_from {command.name}' -l {input.flag}{short} -d {jet_cli_program_shell_quote(input.help)}{required}\n"
                 }
             }
             Val(out)
         }
         "powershell" -> {
-            root: (loop word in root_words -> jet_cli_program_ps_quote(word)).join(",")
+            root: ([loop word in root_words { jet_cli_program_ps_quote(word) }]).join(",")
             command_name: jet_cli_program_ps_quote(name)
             if schema.commands.len() == 0 {
                 return Val("# PowerShell completion from JetCommandSchema v{RECORD_VERSION}\nRegister-ArgumentCompleter -Native -CommandName {command_name} -ScriptBlock {{ param($wordToComplete,$commandAst,$cursorPosition) @({root}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_,$_,'ParameterName',$_) }} }}\n")
             }
-            flags: (loop word in root_inputs -> jet_cli_program_ps_quote(word)).join(",")
+            flags: ([loop word in root_inputs { jet_cli_program_ps_quote(word) }]).join(",")
             ^command_flags: [String]{}
             loop command in schema.commands {
-                words: (loop word in schema.command_completion_words(command) -> jet_cli_program_ps_quote(word)).join(",")
+                words: ([loop word in schema.command_completion_words(command) { jet_cli_program_ps_quote(word) }]).join(",")
                 command_flags.push("{jet_cli_program_ps_quote(command.name)} = @({words})")
             }
             Val("# PowerShell completion from JetCommandSchema v{RECORD_VERSION}\nRegister-ArgumentCompleter -Native -CommandName {command_name} -ScriptBlock {{ param($wordToComplete,$commandAst,$cursorPosition) $root = @({root}); $flags = @({flags}); $commandFlags = @{{ {command_flags.join("; ")} }}; $words = @($commandAst.CommandElements | ForEach-Object {{ $_.Extent.Text }}); $selected = if ($words.Count -ge 2) {{ $words[1] }} else {{ '' }}; $choices = if ($commandFlags.ContainsKey($selected)) {{ $commandFlags[$selected] }} elseif ($wordToComplete.StartsWith('-')) {{ $flags }} else {{ $root }}; $choices | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_,$_,'ParameterName',$_) }} }}\n")
@@ -132,22 +132,22 @@ jet_cli_program_completions: fn(shell: String, name: String, schema: CLICommandS
 
 // Unix Path.file_name components: trailing slash/dot disappear, while a
 // trailing parent component has no filename. Backslash is a filename byte.
-jet_cli_program_completion_name: fn(program: String) -> String? Never! {
+jet_cli_program_completion_name: fn(program: String) -> String? {
     ^name: ""
     loop component in program.split("/") {
-        if component == "" || component == "." -> next
+        if component == "" || component == "." { skip }
         name = component
     }
-    if name == "" || name == ".." -> return None
+    if name == "" || name == ".." { return None }
     Val(name)
 }
 
-jet_cli_program_completion_name_control: fn(name: String) -> Bool Never! {
+jet_cli_program_completion_name_control: fn(name: String) -> Bool {
     cli_completion_text.has_control(name)
 }
 
 // This diagnostic is direct stderr even under --json, like run_completions.
-jet_cli_program_completion_error: fn(program: String, why: String) -> JetCLIPlan Never! {
+jet_cli_program_completion_error: fn(program: String, why: String) -> JetCLIPlan {
     ^escaped: ""
     bytes: program.bytes()
     ^index: 0
@@ -165,7 +165,7 @@ jet_cli_program_completion_error: fn(program: String, why: String) -> JetCLIPlan
             width == 3 -> first - 224
             else -> first - 240
         }
-        loop offset in 1..<width -> code = code * 64 + (Int{bytes[index + offset]}) - 128
+        loop offset in 1..<width { code = code * 64 + (Int{bytes[index + offset]}) - 128 }
         if {
             code == 9 -> escaped = "{escaped}\\t"
             code == 10 -> escaped = "{escaped}\\n"
@@ -174,7 +174,7 @@ jet_cli_program_completion_error: fn(program: String, why: String) -> JetCLIPlan
             code == 39 -> escaped = "{escaped}\\'"
             code == 34 -> escaped = "{escaped}\\\""
             code >= 32 && code <= 126 -> {
-                escaped = "{escaped}{String.from_bytes(bytes[index..<(index + 1)]) ?? ""}"
+                escaped = "{escaped}{String.from_bytes(bytes[index..<(index + 1)]) !! panic("jet_cli_program_completion_error: a printable ASCII byte is UTF-8")}"
             }
             else -> escaped = "{escaped}\\u{{{cli_completion_fmt.hex(code, 0)}}}"
         }
@@ -187,8 +187,8 @@ jet_cli_program_completion_error: fn(program: String, why: String) -> JetCLIPlan
 
 // Called only after the host's single nonblocking open, opened-file metadata
 // check, and bounded read. No pathname re-stat or application execution here.
-jet_cli_program_completion_metadata: fn(shell: String, command_name: String, program: String, bytes: [U8], usize_max: U64) -> JetCLIPlan Never! {
-    schema: read_executable(bytes[0..<bytes.len()], usize_max) ?? return jet_cli_program_completion_error(program, err.display())
+jet_cli_program_completion_metadata: fn(shell: String, command_name: String, program: String, bytes: [U8], usize_max: U64) -> JetCLIPlan {
+    schema: read_executable(bytes[0..<bytes.len()], usize_max) !! return jet_cli_program_completion_error(program, err.display())
     script: jet_cli_program_completions(shell, command_name, schema) ?? panic("completion shell was validated before reading metadata")
     jet_cli_done(script, "", JET_DRIVER_EXIT_OK)
 }

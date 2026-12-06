@@ -1,0 +1,136 @@
+// A publish that fails for any reason fails atomically: the registry keeps
+// every ref it had, the private checkout is removed, and no signing seed,
+// credential or server-side secret reaches the output. One claim per failure.
+use {
+    files: core.files
+    sys: core.sys
+}
+
+#Test("Publication/publish_fails_atomically_concurrent_publish") {
+    root: publish_harness_root("concurrent")
+    left: publish_harness_project(files.join(root, "left"), "racekit", "left bytes")
+    right: publish_harness_project(files.join(root, "right"), "racekit", "right bytes")
+    bare: publish_harness_registry(root, [String]{"racekit"})
+    secrets: publish_harness_keygen(root, left, bare)
+    left_child: publish_harness_command(root, left, bare, [String]{"registry", "publish"}).spawn() !! panic("spawn left publish")
+    right_child: publish_harness_command(root, right, bare, [String]{"registry", "publish"}).spawn() !! panic("spawn right publish")
+    a: left_child.wait() !! panic("wait left publish")
+    b: right_child.wait() !! panic("wait right publish")
+    assert(a.success != b.success, "exactly one concurrent publish of an immutable version must win")
+    publish_harness_assert_redacted(a, secrets)
+    publish_harness_assert_redacted(b, secrets)
+    // The losing publisher's bytes never reach the registry.
+    left_won: a.success
+    winner: if left_won { "left bytes" } else { "right bytes" }
+    beaten: if left_won { "right bytes" } else { "left bytes" }
+    loser: if left_won { b } else { a }
+    assert(loser.errors.contains("Jet.VersionAlreadyPublished"), loser.errors)
+    publish_harness_assert_no_checkout(root)
+    assert_eq(publish_harness_version_lines(root, bare, "racekit"), 1)
+    artifact: publish_harness_show(root, bare, "artifacts/racekit/{PUBLISH_HARNESS_VERSION}/run.jet")
+    assert(artifact.contains(winner))
+    assert(!artifact.contains(beaten))
+    files.remove_all(root) !! panic("cleanup")
+}
+
+#Test("Publication/publish_fails_atomically_duplicate_version") {
+    root: publish_harness_root("duplicate")
+    project: publish_harness_project(files.join(root, "project"), "dupkit", "first release")
+    bare: publish_harness_registry(root, [String]{"dupkit"})
+    secrets: publish_harness_keygen(root, project, bare)
+    first: publish_harness_publish(root, project, bare)
+    assert(first.success, "first publish failed: {first.errors}")
+    publish_harness_write_entry(project, "changed bytes")
+    publish_harness_commit_project(project, "change the published version")
+    before: publish_harness_refs(root, bare)
+    duplicate: publish_harness_publish(root, project, bare)
+    publish_harness_assert_refused(root, bare, before, duplicate, "Jet.VersionAlreadyPublished", secrets)
+    assert_eq(publish_harness_version_lines(root, bare, "dupkit"), 1)
+    artifact: publish_harness_show(root, bare, "artifacts/dupkit/{PUBLISH_HARNESS_VERSION}/run.jet")
+    assert(artifact.contains("first release"))
+    assert(!artifact.contains("changed bytes"))
+    files.remove_all(root) !! panic("cleanup")
+}
+
+// The registry accepts the upload's objects and then aborts the ref update
+// (a pre-receive refusal), printing a server-side token on its error stream.
+#Test("Publication/publish_fails_atomically_interrupted_upload") {
+    if sys.is_windows() {
+        return
+    }
+    root: publish_harness_root("interrupted")
+    project: publish_harness_project(files.join(root, "project"), "uploadkit", "upload")
+    bare: publish_harness_registry(root, [String]{"uploadkit"})
+    ^secrets: publish_harness_keygen(root, project, bare)
+    token: "upload-token-7f3a9c"
+    secrets.push(token.copy())
+    hook: files.join(files.join(bare, "hooks"), "pre-receive")
+    files.write(hook, "#!/bin/sh\necho \"connection reset; session {token}\" >&2\nexit 1\n") !! panic("pre-receive hook")
+    files.set_mode(hook, 493) !! panic("hook mode")
+    before: publish_harness_refs(root, bare)
+    interrupted: publish_harness_publish(root, project, bare)
+    publish_harness_assert_refused(root, bare, before, interrupted, "Jet.RegistryUnreachable", secrets)
+    assert(!publish_harness_has(root, bare, "index/uploadkit/uploadkit.jsonl"))
+    assert(!publish_harness_has(root, bare, "artifacts/uploadkit"))
+    files.remove_all(root) !! panic("cleanup")
+}
+
+// A publisher whose registry cache predates another publisher's release of
+// the same version is refused, never merged over the newer index.
+#Test("Publication/publish_fails_atomically_stale_index") {
+    root: publish_harness_root("stale")
+    fresh: publish_harness_project(files.join(root, "fresh"), "stalekit", "fresh release")
+    stale: publish_harness_project(files.join(root, "stale"), "stalekit", "stale release")
+    bare: publish_harness_registry(root, [String]{"stalekit"})
+    secrets: publish_harness_keygen(root, stale, bare)
+    // The stale publisher's cache is cloned before the fresh release lands.
+    _: publish_harness_git(root, [String]{"clone", "file://{bare}", files.join(files.join(root, "cache"), "jet")})
+    landed: publish_harness_command(root, fresh, bare, [String]{"registry", "publish"}).env("JET_REGISTRY_CACHE_DIR", files.join(root, "fresh-cache")).run() !! panic("fresh publish")
+    assert(landed.success, "fresh publish failed: {landed.errors}")
+    before: publish_harness_refs(root, bare)
+    refused: publish_harness_publish(root, stale, bare)
+    publish_harness_assert_refused(root, bare, before, refused, "Jet.VersionAlreadyPublished", secrets)
+    assert_eq(publish_harness_version_lines(root, bare, "stalekit"), 1)
+    artifact: publish_harness_show(root, bare, "artifacts/stalekit/{PUBLISH_HARNESS_VERSION}/run.jet")
+    assert(artifact.contains("fresh release"))
+    assert(!artifact.contains("stale release"))
+    files.remove_all(root) !! panic("cleanup")
+}
+
+// A registry URL carrying a credential (userinfo or a query token) is refused
+// before any git operation, and the credential is never printed.
+#Test("Publication/publish_fails_atomically_bad_credential") {
+    root: publish_harness_root("credential")
+    project: publish_harness_project(files.join(root, "project"), "credkit", "credential")
+    bare: publish_harness_registry(root, [String]{"credkit"})
+    ^secrets: publish_harness_keygen(root, project, bare)
+    credential: "s3cr3t-credential-91c2"
+    secrets.push(credential.copy())
+    loop url in ([String]{"https://jet-user:{credential}@registry.invalid/index.git", "https://registry.invalid/index.git?access_token={credential}", "https://registry.invalid/index.git#{credential}"}) {
+        before: publish_harness_refs(root, bare)
+        refused: publish_harness_command(root, project, bare, [String]{"registry", "publish"}).env("JET_REGISTRY_URL", url).run() !! panic("publish with a credential URL")
+        publish_harness_assert_refused(root, bare, before, refused, "Jet.RegistryUnreachable", secrets)
+        assert(refused.errors.contains("registry.invalid/index.git"), refused.errors)
+    }
+    assert(!files.exists(files.join(files.join(root, "cache"), "jet")))
+    files.remove_all(root) !! panic("cleanup")
+}
+
+// The registry already holds conflicting bytes at the version's artifact
+// path without an index entry; publish refuses instead of adopting them.
+#Test("Publication/publish_fails_atomically_corrupt_artifact") {
+    root: publish_harness_root("corrupt")
+    project: publish_harness_project(files.join(root, "project"), "corruptkit", "honest bytes")
+    bare: publish_harness_registry(root, [String]{"corruptkit"})
+    secrets: publish_harness_keygen(root, project, bare)
+    stray: "artifacts/corruptkit/{PUBLISH_HARNESS_VERSION}/package.jet"
+    stray_text: "name: \"corruptkit\"\nversion: \"{PUBLISH_HARNESS_VERSION}\"\nlicense: \"MIT\"\n// conflicting bytes\n"
+    publish_harness_push_files(root, bare, [{path: String, text: String}]{{path: stray, text: stray_text}}, "stray artifact")
+    before: publish_harness_refs(root, bare)
+    refused: publish_harness_publish(root, project, bare)
+    publish_harness_assert_refused(root, bare, before, refused, "Jet.MalformedSource", secrets)
+    assert(refused.errors.contains("conflicting source bytes"), refused.errors)
+    assert_eq(publish_harness_show(root, bare, stray), stray_text)
+    assert(!publish_harness_has(root, bare, "index/corruptkit/corruptkit.jsonl"))
+    files.remove_all(root) !! panic("cleanup")
+}

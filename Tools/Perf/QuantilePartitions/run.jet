@@ -28,7 +28,7 @@ run: fn() {
     ^tsv: "quantile-partitions.tsv"
     args: process.args()
     loop index in 0..<args.len() {
-        if args[index] == "--tsv" && index + 1 < args.len() -> tsv = args[index + 1]
+        if args[index] == "--tsv" && index + 1 < args.len() { tsv = args[index + 1].copy() }
     }
     ^rows: ["kind\tn\tq\tselection_ns\tbaseline_ns\tratio\tverdict"]
     ^passed: 0
@@ -37,7 +37,7 @@ run: fn() {
         loop n in SIZES {
             values: inputs(kind, n)
             loop q in LEVELS {
-                selected: data.quantile(values, q) ?? panic("quantile {kind} n={n} q={q}: {err}")
+                selected: data.quantile(values, q) !! panic("quantile {kind} n={n} q={q}: {err:Debug}")
                 indexed: sorted_quantile(values, q)
                 if selected != indexed {
                     panic("{kind} n={n} q={q}: selection gives {selected}, the sorted baseline {indexed}")
@@ -56,16 +56,16 @@ run: fn() {
                 }
                 selection: lower_median(selection_times)
                 baseline: lower_median(baseline_times)
-                verdict: if selection <= baseline -> "PASS" else -> "FAIL"
-                if selection <= baseline -> passed += 1
+                verdict: if selection <= baseline { "PASS" } else { "FAIL" }
+                if selection <= baseline { passed += 1 }
                 cells += 1
-                divisor: if baseline > 0 -> baseline else -> 1
+                divisor: if baseline > 0 { baseline } else { 1 }
                 ratio: Float{selection} / Float{divisor}
                 rows.push("{kind}\t{n}\t{q}\t{selection}\t{baseline}\t{ratio}\t{verdict}")
             }
         }
     }
-    files.write(tsv, "{rows.join("\n")}\n") ?? panic("write {tsv}: {err}")
+    files.write(tsv, "{rows.join("\n")}\n") !! panic("write {tsv}: {err:Debug}")
     eprint("{passed} of {cells} cells pass (selection <= baseline); timings in {tsv}")
 }
 
@@ -96,16 +96,16 @@ sorted_quantile: fn(values: [Float], q: Float) -> Float {
     sorted.sort()
     position: q * Float{sorted.len() - 1}
     lo: checked(Int{math.trunc(position)}) ?? panic("quantile position {position}")
-    hi: if (Float{lo}) < position && lo + 1 < sorted.len() -> lo + 1 else -> lo
+    hi: if (Float{lo}) < position && lo + 1 < sorted.len() { lo + 1 } else { lo }
     fraction: position - Float{lo}
-    if fraction == (Float{0.0}) -> return sorted[lo]
+    if fraction == (Float{0.0}) { return sorted[lo] }
     sorted[lo] * (Float{1.0} - fraction) + sorted[hi] * fraction
 }
 
 // The wall time in nanoseconds of one core.data.quantile call.
 time_selection: fn(values: [Float], q: Float) -> Int {
     started: time.instant()
-    _: data.quantile(values, q) ?? panic("quantile: {err}")
+    _: data.quantile(values, q) !! panic("quantile: {err:Debug}")
     started.elapsed().ns
 }
 

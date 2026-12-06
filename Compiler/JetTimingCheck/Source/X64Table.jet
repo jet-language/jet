@@ -1,0 +1,162 @@
+// The x86-64 validator. For a data instruction with a fixed operand the
+// selector (JetIR X64Select.jet) writes the general-purpose instructions
+// timing_x64_row names, and re-extends a result narrower than a word with
+// MOVZX or MOVSX. Each is on Intel's list of data operand independent timing
+// instructions: Intel, "Data Operand Independent Timing Instruction Set
+// Architecture (ISA) Guidance" (2022), whose timing holds on a processor that
+// enumerates DOITM while IA32_UARCH_MISC_CTL.DOITM is set. DIV and IDIV are
+// not on the list. AMD publishes no such list: the same code on an AMD
+// processor is unconfirmed. The encoder's emission log (JetBackend
+// X64/Encoder.jet X64EmitRow) holds every branch, memory operand, division,
+// string operation, register call and template the selector wrote, by IR
+// instruction; timing_check_x64 refuses each one a fixed value decides.
+use jet_backend.[X64EmitKind, X64EmitRow, X64_RBP, X64_RSP, x64_emit_row_text]
+
+// The x86-64 table: the instructions the selector writes for an instruction
+// (`row`) when an operand of it is fixed, "" when its op has no row (a fixed
+// operand may not meet it). A word's wrapping arithmetic, bit operations,
+// shifts by a public count, comparisons, negation, conversion to a word, Bool
+// or Char, and the moves of a copy, a store of a fixed value, a call's
+// arguments and a return's result.
+timing_x64_row: fn(row: TimingRow) -> String {
+    if row.op == {
+        .Copy | .Move | .Store -> "MOV"
+        .Add -> "ADD, LEA"
+        .Sub -> "SUB"
+        .Mul -> "IMUL, MUL"
+        .BitAnd -> "AND"
+        .BitOr -> "OR"
+        .BitXor -> "XOR"
+        .Shl -> "SHL"
+        .Shr -> "SHR, SAR"
+        .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> "CMP, TEST, SETcc, CMOVcc"
+        .Neg -> "NEG"
+        .Not -> "NOT, XOR"
+        .Convert -> if row.dst == {
+            .Word | .Bool | .Char -> "MOV, MOVZX, MOVSX, AND"
+            .Other -> ""
+        }
+        .Call | .CallRuntime | .CallIndirect | .Return -> "MOV"
+        .Drop -> if row.plain_drop { "none" } else { "" }
+        .Nop | .Const | .ConstText | .ConstBigInt | .Close | .Div | .Rem | .FloorDiv | .Mod | .FunctionAddress | .DataAddress | .Load | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .Sqrt | .IntBig | .StreamStore -> ""
+    }
+}
+
+// The violations of the code selected for the function `facts` describe,
+// whose emission log is `log`: a fixed operand of an instruction the x86-64
+// table has no row for or of an inline-asm leaf's call, a branch or stop a
+// fixed value decides, a memory operand off the frame at a fixed address (or
+// in an instruction with a fixed operand that is no load, store or copy), a
+// division, string operation or template with a fixed operand, and a call
+// through a fixed register.
+timing_check_x64: fn(facts: TimingFacts, log: [X64EmitRow]) -> [TimingViolation] {
+    ^out: [TimingViolation]{}
+    loop (at, row) in facts.rows {
+        if !row.operand { skip }
+        if timing_x64_row(row) == "" {
+            out.push(TimingViolation{at: at, message: "a fixed operand meets an instruction the x86-64 table has no row for"})
+        }
+        if row.op == .Call && row.asm_callee {
+            out.push(TimingViolation{at: at, message: "a fixed operand reaches an inline-asm template, whose bytes are not checked"})
+        }
+    }
+    loop entry in log {
+        at: entry.at
+        if at < 0 || at >= facts.rows.len() { skip }
+        row: facts.rows[at]
+        operand: row.operand
+        what: if entry.kind == {
+            .Jcc -> {
+                decided: if entry.tests >= 0 {
+                    timing_at(facts.fixed, entry.tests)
+                } else {
+                    operand
+                }
+                if !decided {
+                    ""
+                } else if entry.stop {
+                    "a stop decided by a fixed value"
+                } else {
+                    "a branch decided by a fixed value"
+                }
+            }
+            .Memory -> timing_x64_memory(row, entry, operand)
+            .Div -> if operand { "a division of a fixed value" } else { "" }
+            // A copy's byte count is an immediate (JetIR IR.jet CopyBytes):
+            // its string instruction runs a fixed length.
+            .String -> if row.op != .CopyBytes && operand {
+                "a string operation with a fixed operand"
+            } else {
+                ""
+            }
+            .CallReg -> if row.op == .CallIndirect && row.a {
+                "a call through a fixed register"
+            } else {
+                ""
+            }
+            .Asm -> if operand {
+                "an inline-asm template given a fixed value, whose bytes are not checked"
+            } else {
+                ""
+            }
+            .Jmp | .Call -> ""
+        }
+        if what != "" {
+            out.push(TimingViolation{at: at, message: "{what} (`{x64_emit_row_text(entry)}`)"})
+        }
+    }
+    out
+}
+
+// The finding of memory operand `entry` of instruction `row`, "" for none:
+// one off the frame at a fixed address, or in an instruction with a fixed
+// operand (`operand`) that is no load, store or copy.
+timing_x64_memory: fn(row: TimingRow, entry: X64EmitRow, operand: Bool) -> String {
+    if timing_x64_frame(entry.base) && timing_x64_frame(entry.index) { return "" }
+    op: row.op
+    if op == .Load || op == .Store || op == .StreamStore {
+        if row.a { return "a memory access at a fixed address" }
+        return ""
+    }
+    if op == .CopyBytes {
+        if row.a || row.b { return "a memory copy at a fixed address" }
+        return ""
+    }
+    if operand { return "a memory operand of an instruction with a fixed operand" }
+    ""
+}
+
+// Whether register `reg` addresses the frame: rbp, rsp or none.
+timing_x64_frame: fn(reg: Int) -> Bool { reg < 0 || reg == X64_RBP || reg == X64_RSP }
+
+// A row of `op` reading a fixed operand.
+timing_x64_test_row: fn(op: ^^TimingOp, a: Bool) -> TimingRow {
+    TimingRow{op: op, a: a, b: false, operand: true, wraps: true, dst: .Word, plain_drop: false, asm_callee: false}
+}
+
+timing_x64_test_entry: fn(at: Int, kind: ^^X64EmitKind, base: Int, stop: Bool) -> X64EmitRow {
+    X64EmitRow{at: at, kind: kind, cond: 4, base: base, index: -1, offset: 0, stop: stop, tests: -1}
+}
+
+#Test("the x86-64 table passes a fixed xor and refuses a fixed division, stop and address") {
+    rows: [TimingRow]{
+        timing_x64_test_row(.BitXor, true),
+        timing_x64_test_row(.Div, true),
+        timing_x64_test_row(.Add, true),
+        timing_x64_test_row(.Load, true),
+    }
+    log: [X64EmitRow]{
+        timing_x64_test_entry(1, .Div, 1, false),
+        timing_x64_test_entry(2, .Jcc, -1, true),
+        timing_x64_test_entry(3, .Memory, 0, false),
+        timing_x64_test_entry(3, .Memory, X64_RBP, false),
+    }
+    found: timing_check_x64(TimingFacts{rows: rows, fixed: [Bool]{true}}, log)
+    assert_eq(found.len(), 5)
+    assert_eq(found[0].at, 1)
+    assert_eq(found[0].message, "a fixed operand meets an instruction the x86-64 table has no row for")
+    assert_eq(found[1].at, 3)
+    assert_eq(found[2].message, "a division of a fixed value (`emit 1 div rcx`)")
+    assert_eq(found[3].message, "a stop decided by a fixed value (`emit 2 jcc e stop`)")
+    assert_eq(found[4].message, "a memory access at a fixed address (`emit 3 memory rax -`)")
+}

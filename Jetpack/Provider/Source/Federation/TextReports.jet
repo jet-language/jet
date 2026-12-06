@@ -7,13 +7,13 @@ impl ProviderFactReport {
     // `Requires-Dist`, license, classifiers, extras, and advisory fields, with
     // every field retained as a native fact. Dynamic metadata and lines that
     // are not fields are losses.
-    pypi_metadata_document: fn(document: String) -> ProviderFactReport Never! {
+    pypi_metadata_document: fn(document: String) -> ProviderFactReport {
         fields: provider_metadata_fields(document)
         names: provider_metadata_values(fields, "name")
         versions: provider_metadata_values(fields, "version")
-        name: if names.len() > 0 -> names[0] else -> provider_toml_string(document, "name") ?? ""
+        name: if names.len() > 0 { names[0].copy() } else { provider_toml_string(document, "name") ?? "" }
         ^facts: MetadataFacts.empty(ProviderFamily.PyPI, name)
-        facts.version = if versions.len() > 0 -> versions[0] else -> provider_toml_string(document, "version") ?? ""
+        facts.version = if versions.len() > 0 { versions[0].copy() } else { provider_toml_string(document, "version") ?? "" }
         facts.dependencies = provider_metadata_values(fields, "requires-dist")
         facts.license = provider_metadata_values(fields, "license").get(0) ?? ""
         loop index in 0..<fields.len() {
@@ -72,7 +72,7 @@ impl ProviderFactReport {
     // A `conanfile.py`/`conanfile.txt` recipe read by assignment and quoted
     // values: identity, requires, tool/build requires, settings, and options.
     // Executable hooks and unparseable requires are losses.
-    conan_recipe_document: fn(document: String) -> ProviderFactReport Never! {
+    conan_recipe_document: fn(document: String) -> ProviderFactReport {
         names: provider_assignment_values(document, "name")
         versions: provider_assignment_values(document, "version")
         ^facts: MetadataFacts.empty(ProviderFamily.Conan, names.get(0) ?? "")
@@ -87,12 +87,12 @@ impl ProviderFactReport {
         typed_keys: [String]{"options", "generators", "settings", "revision", "rrev", "package_id", "prev"}
         loop key in typed_keys {
             values: provider_quoted_values_after_all(document, key)
-            if values.len() > 0 -> facts.typed["conan.{key}"] = values
+            if values.len() > 0 { facts.typed["conan.{key}"] = values }
         }
         lines: provider_lines(document)
         loop index in 0..<lines.len() {
             line: lines[index].trim()
-            if line != "" -> facts.add_typed_text("provider.conan.native.line.{index}", line)
+            if line != "" { facts.add_typed_text("provider.conan.native.line.{index}", line) }
         }
         facts.source_identity = "conan:{facts.name}@{facts.version}"
         ^report: ProviderFactReport.with_identity(facts)
@@ -107,7 +107,7 @@ impl ProviderFactReport {
         }
         requirement_fields: [{field: String, parsed: Bool}]{{field: "requires", parsed: report.facts.dependencies.len() > 0}, {field: "tool_requires", parsed: report.facts.build_dependencies.len() > 0}}
         loop requirement in requirement_fields {
-            if requirement.parsed -> next
+            if requirement.parsed { skip }
             loop raw_line in lines {
                 trimmed: raw_line.trim_start()
                 if (trimmed.starts_with(requirement.field) || trimmed.starts_with("self.{requirement.field}")) && !trimmed.contains("\"") && !trimmed.contains("'") {
@@ -121,7 +121,7 @@ impl ProviderFactReport {
             line: raw_line.trim()
             ^hook: line.contains("self.run(")
             loop prefix in hook_prefixes {
-                if line.starts_with(prefix) -> hook = true
+                if line.starts_with(prefix) { hook = true }
             }
             if hook {
                 report.losses.push("Conan recipe contains executable build or Python hook semantics; transport must be verified before realization")
@@ -134,74 +134,74 @@ impl ProviderFactReport {
 
 // An exact provider version: no interpolation, no range except NuGet's
 // single-version `[x]`, and an exact `#version=` selector.
-provider_exact_version: fn(raw: String) -> Bool Never! {
+provider_exact_version: fn(raw: String) -> Bool {
     value: raw.trim()
-    if value == "" || value.contains("$(") || value.contains("${{") -> return false
+    if value == "" || value.contains("$(") || value.contains("${{") { return false }
     if value.starts_with("[") && value.ends_with("]") {
         exact: value.removeprefix("[").removesuffix("]")
         return !provider_has_range_mark(exact) && provider_exact_version(exact)
     }
-    if provider_has_range_mark(value) -> return false
+    if provider_has_range_mark(value.copy()) { return false }
     ProviderSelector.parse("#version={value}").is_exact()
 }
 
-provider_has_range_mark: fn(value: String) -> Bool Never! {
+provider_has_range_mark: fn(value: String) -> Bool {
     value.contains("[") || value.contains("]") || value.contains("(") || value.contains(")") || value.contains(",")
 }
 
 // RFC 822-style `Key: value` fields; an indented line continues the
 // previous field's value after one space.
-provider_metadata_fields: fn(document: String) -> [{key: String, value: String}] Never! {
+provider_metadata_fields: fn(document: String) -> [{key: String, value: String}] {
     ^fields: [{key: String, value: String}]{}
     loop line in provider_lines(document) {
         if pkg_bytes_space_width(line.bytes(), 0) > 0 {
             if fields.len() > 0 {
                 last: fields.len() - 1
-                fields[last] = {key: fields[last].key, value: "{fields[last].value} {line.trim()}"}
+                fields[last] = {key: fields[last].key.copy(), value: "{fields[last].value} {line.trim()}"}
             }
-            next
+            skip
         }
-        pair: line.split_once(":") ?? next
+        pair: line.split_once(":") ?? skip
         key: pair.before.trim()
-        if key != "" -> fields.push({key: key, value: pair.after.trim()})
+        if key != "" { fields.push({key: key, value: pair.after.trim()}) }
     }
     fields
 }
 
 // Values of every field named `key`, ignoring ASCII case.
-provider_metadata_values: fn(fields: [{key: String, value: String}], key: String) -> [String] Never! {
+provider_metadata_values: fn(fields: [{key: String, value: String}], key: String) -> [String] {
     wanted: pkg_ascii_lower(key)
     ^values: [String]{}
     loop field in fields {
-        if pkg_ascii_lower(field.key) == wanted -> values.push(field.value)
+        if pkg_ascii_lower(field.key) == wanted { values.push(field.value.copy()) }
     }
     values
 }
 
 // The value of each `key = …` or `self.key = …` line: its first quoted
 // string, else the text before any `#` without trailing commas.
-provider_assignment_values: fn(document: String, key: String) -> [String] Never! {
+provider_assignment_values: fn(document: String, key: String) -> [String] {
     ^values: [String]{}
     loop line in provider_lines(document) {
-        pair: line.split_once("=") ?? next
+        pair: line.split_once("=") ?? skip
         left: pair.before.trim().removeprefix("self.")
-        if left != key -> next
+        if left != key { skip }
         quoted: provider_quoted_values_in(pair.after)
         if quoted.len() > 0 {
-            values.push(quoted[0])
-            next
+            values.push(quoted[0].copy())
+            skip
         }
-        before_comment: pair.after.split("#").to_list()[0]
+        before_comment: pair.after.split("#").to_list()[0].copy()
         ^value: before_comment.trim()
-        loop value.ends_with(",") -> value = value.removesuffix(",")
-        if value != "" -> values.push(value)
+        loop value.ends_with(",") { value = value.removesuffix(",") }
+        if value != "" { values.push(value) }
     }
     values
 }
 
 // Quoted values on every line starting with `key` or `self.key` followed by
 // the end, a space, tab, `=`, `(`, or `:`.
-provider_quoted_values_after_all: fn(document: String, key: String) -> [String] Never! {
+provider_quoted_values_after_all: fn(document: String, key: String) -> [String] {
     self_key: "self.{key}"
     ^values: [String]{}
     loop raw_line in provider_lines(document) {
@@ -210,11 +210,11 @@ provider_quoted_values_after_all: fn(document: String, key: String) -> [String] 
         if {
             line.starts_with(key) -> rest = line.removeprefix(key)
             line.starts_with(self_key) -> rest = line.removeprefix(self_key)
-            else -> next
+            else -> skip
         }
         boundary: pkg_bytes_code(rest.bytes(), 0)
         if boundary != -1 && boundary != 32 && boundary != 9 && boundary != 61 && boundary != 40 && boundary != 58 {
-            next
+            skip
         }
         // The trimmed start holds no quote, so the whole line has the same
         // quoted spans, and passing it copies no view inside the loop.
@@ -224,7 +224,7 @@ provider_quoted_values_after_all: fn(document: String, key: String) -> [String] 
 }
 
 // Every `'…'` or `"…"` span; a quote closes only its own kind.
-provider_quoted_values_in: fn(text: String) -> [String] Never! {
+provider_quoted_values_in: fn(text: String) -> [String] {
     bytes: text.bytes()
     ^values: [String]{}
     ^quote: 0

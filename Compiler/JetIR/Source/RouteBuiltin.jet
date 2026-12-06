@@ -10,6 +10,8 @@ use jet_foundation.[
     builtin_method_receiver_accepts,
     sema_collection_family,
     sema_collection_kind,
+    TYPE_ID_STRING,
+    TypeID,
 ]
 
 // A builtin's route: the runtime symbol it calls, its operand count and which
@@ -22,38 +24,38 @@ IRBuiltinRoute: struct {
     borrow_mask: [Bool],
 }
 
-ir_builtin_route_row: fn(symbol: String, arity: Int, borrow_mask: [Bool]) -> IRBuiltinRoute? Never! {
-    Val(IRBuiltinRoute{symbol: symbol, arity: arity, borrow_mask: borrow_mask})
+ir_builtin_route_row: fn(symbol: String, arity: Int, borrow_mask: [Bool]) -> IRBuiltinRoute? {
+    Val(IRBuiltinRoute{symbol: symbol.copy(), arity: arity, borrow_mask: borrow_mask.copy()})
 }
 
-ir_builtin_untag: fn(ty: Type) -> Type Never! {
-    if ty == {
-        .Tagged(_, inner) -> return ir_builtin_untag(inner)
+ir_builtin_untag: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
+    if ir_type_view(m, p, ty) == {
+        .Tagged(_, inner) -> return ir_builtin_untag(m, p, inner)
         // copy: the untagged type is a new owned Type. Otherwise it equals `ty`, the caller's
         // checked type (a read parameter), which stays on the checked node.
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return ty.copy()
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return ty.copy()
     }
 }
 
-ir_builtin_string_receiver: fn(ty: Type) -> Bool Never! { ir_builtin_untag(ty) == Type.String }
+ir_builtin_string_receiver: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool { ir_builtin_untag(m, p, ty) == TYPE_ID_STRING }
 
 // The collection family of a builtin's receiver, by the classifier sema
 // checked the call with (sema_collection_kind), so a route names no Core
 // type.
-ir_builtin_family: fn(receiver: Type) -> CollectionReceivers? Never! {
-    kind: sema_collection_kind(receiver) ?? return None
+ir_builtin_family: fn(m: IRModule, p: IRProgram, receiver: TypeID) -> CollectionReceivers? {
+    kind: sema_collection_kind(p.interner, m.type_delta, receiver) ?? return None
     Val(sema_collection_family(kind))
 }
 
-ir_builtin_iter_receiver: fn(ty: Type) -> Bool Never! {
-    ir_builtin_family(ty) == Val(CollectionReceivers.Iter)
+ir_builtin_iter_receiver: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
+    ir_builtin_family(m, p, ty) == Val(CollectionReceivers.Iter)
 }
 
 // A builtin whose route depends on its receiver: a String, an inline range
 // and a Range value (BUILTIN_METHOD_ROWS) keep their own runtime functions;
 // a collection takes its family's.
-ir_builtin_route_for_receiver: fn(operation: TBuiltinOp, receiver: Type, carrier: TFailureCarrier) -> IRBuiltinRoute? Never! {
-    if ir_builtin_string_receiver(receiver) {
+ir_builtin_route_for_receiver: fn(m: IRModule, p: IRProgram, operation: TBuiltinOp, receiver: TypeID, carrier: TFailureCarrier) -> IRBuiltinRoute? {
+    if ir_builtin_string_receiver(m, p, receiver) {
         if operation == TBuiltinOp.LenList {
             return ir_builtin_route_row("jet_char_len", 1, [Bool]{true})
         }
@@ -71,14 +73,14 @@ ir_builtin_route_for_receiver: fn(operation: TBuiltinOp, receiver: Type, carrier
         }
     }
     if operation == TBuiltinOp.Contains {
-        if ir_builtin_untag(receiver) == .InlineRange(_, _, _) {
+        if ir_type_view(m, p, ir_builtin_untag(m, p, receiver)) == .InlineRange(_, _, _) {
             return ir_builtin_route_row("jet_range_contains", 2, [Bool]{true, false})
         }
-        if builtin_method_receiver_accepts(BuiltinMethodReceiver.Range, receiver) {
+        if builtin_method_receiver_accepts(p.interner, m.type_delta, BuiltinMethodReceiver.Range, receiver) {
             return ir_builtin_route_row("jet_range_value_contains", 2, [Bool]{true, false})
         }
     }
-    family: ir_builtin_family(receiver)
+    family: ir_builtin_family(m, p, receiver)
     // A view reads like the List it windows.
     list: family == Val(CollectionReceivers.List) || family == Val(CollectionReceivers.View)
     if operation == {
@@ -107,7 +109,7 @@ ir_builtin_route_for_receiver: fn(operation: TBuiltinOp, receiver: Type, carrier
             return ir_builtin_route_row("jet_list_clear", 1, [Bool]{true})
         }
         .LenList -> {
-            if list -> return ir_builtin_route_row("jet_list_len", 1, [Bool]{true})
+            if list { return ir_builtin_route_row("jet_list_len", 1, [Bool]{true}) }
             if family == Val(CollectionReceivers.Map) {
                 return ir_builtin_route_row("jet_map_len", 1, [Bool]{true})
             }
@@ -137,7 +139,7 @@ ir_builtin_route_for_receiver: fn(operation: TBuiltinOp, receiver: Type, carrier
             }
         }
         .IsEmpty -> {
-            if list -> return ir_builtin_route_row("jet_list_is_empty", 1, [Bool]{true})
+            if list { return ir_builtin_route_row("jet_list_is_empty", 1, [Bool]{true}) }
             if family == Val(CollectionReceivers.Map) {
                 return ir_builtin_route_row("jet_map_is_empty", 1, [Bool]{true})
             }
@@ -167,7 +169,7 @@ ir_builtin_route_for_receiver: fn(operation: TBuiltinOp, receiver: Type, carrier
             }
         }
         .GetList -> {
-            if list -> return ir_builtin_route_row("jet_list_get_opt", 2, [Bool]{true, false})
+            if list { return ir_builtin_route_row("jet_list_get_opt", 2, [Bool]{true, false}) }
         }
         .GetMap -> {
             if family == Val(CollectionReceivers.Map) {
@@ -191,7 +193,7 @@ ir_builtin_route_for_receiver: fn(operation: TBuiltinOp, receiver: Type, carrier
             }
         }
         .First -> {
-            if list -> return ir_builtin_route_row("jet_list_first", 1, [Bool]{true})
+            if list { return ir_builtin_route_row("jet_list_first", 1, [Bool]{true}) }
             if family == Val(CollectionReceivers.Iter) {
                 return ir_builtin_route_row("jet_iter_first", 1, [Bool]{false})
             }
@@ -200,13 +202,13 @@ ir_builtin_route_for_receiver: fn(operation: TBuiltinOp, receiver: Type, carrier
             }
         }
         .Last -> {
-            if list -> return ir_builtin_route_row("jet_list_last", 1, [Bool]{true})
+            if list { return ir_builtin_route_row("jet_list_last", 1, [Bool]{true}) }
             if family == Val(CollectionReceivers.Rank) {
                 return ir_builtin_route_row("jet_sorted_set_last", 1, [Bool]{true})
             }
         }
         .Contains -> {
-            if list -> return ir_builtin_route_row("jet_list_contains", 2, [Bool]{true, true})
+            if list { return ir_builtin_route_row("jet_list_contains", 2, [Bool]{true, true}) }
             if family == Val(CollectionReceivers.Set) {
                 return ir_builtin_route_row("jet_set_has", 2, [Bool]{true, true})
             }
@@ -240,29 +242,29 @@ ir_builtin_route_for_receiver: fn(operation: TBuiltinOp, receiver: Type, carrier
             }
         }
         .MapFromKeys -> {
-            ^ty: ir_builtin_untag(receiver)
+            ty: ir_builtin_untag(m, p, receiver)
             ^key: ty
-            if ty == {
-                .List(inner) -> { key = ir_builtin_untag(inner) }
-                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+            if ir_type_view(m, p, ty) == {
+                .List(inner) -> { key = ir_builtin_untag(m, p, inner) }
+                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
             }
-            if ty == {
-                .FixedList(inner, _) -> { key = ir_builtin_untag(inner) }
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+            if ir_type_view(m, p, ty) == {
+                .FixedList(inner, _) -> { key = ir_builtin_untag(m, p, inner) }
+                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
             }
-            ^symbol: if key == {
+            symbol: if ir_type_view(m, p, key) == {
                 .String -> "jet_map_from_keys_kernel"
                 .Int | .IntN(_, _) -> "jet_map_from_keys_int"
-                .Float | .Bool | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> "jet_map_from_keys_composite"
+                .Float | .Bool | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> "jet_map_from_keys_composite"
             }
             return ir_builtin_route_row(symbol, 2, [Bool]{false, false})
         }
-        .AtomicMethod(_) | .LenString | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryInsertMap | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .InsertList | .RemoveMap | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Flatten | .Intersperse | .Unzip | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .Slice(_) | .After | .Before | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterShuffle | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListMinMax | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapContainsValue | .MapPopFirst | .ListReplace | .Indexed | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SetFrom | .SetInsert | .SetUpdate | .SetDifferenceUpdate | .SetIntersectionUpdate | .SetSymmetricDifferenceUpdate | .SetRemove | .SetToList | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetIsSubset | .SetIsSuperset | .SetIsDisjoint | .SetEqual | .SetCapacity | .SetFirst | .SetValues | .SetPop | .SetReplace | .SetSort | .SetShuffle | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat -> {}
+        .AtomicMethod(_) | .LenString | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryInsertMap | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .InsertList | .RemoveMap | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Flatten | .Intersperse | .Unzip | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .Slice(_) | .After | .Before | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterShuffle | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListMinMax | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapContainsValue | .MapPopFirst | .SwapMap | .ListReplace | .Indexed | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SetFrom | .SetInsert | .SetUpdate | .SetDifferenceUpdate | .SetIntersectionUpdate | .SetSymmetricDifferenceUpdate | .SetRemove | .SetToList | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetIsSubset | .SetIsSuperset | .SetIsDisjoint | .SetEqual | .SetCapacity | .SetFirst | .SetValues | .SetPop | .SetReplace | .SetSort | .SetShuffle | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev -> {}
     }
     None
 }
 
-ir_builtin_container_route: fn(operation: TBuiltinOp) -> IRBuiltinRoute? Never! {
+ir_builtin_container_route: fn(operation: TBuiltinOp) -> IRBuiltinRoute? {
     if operation == {
         .SetFrom -> return ir_builtin_route_row("jet_set_from", 1, [Bool]{false})
         .SetToList -> return ir_builtin_route_row("jet_set_to_list", 1, [Bool]{true})
@@ -333,18 +335,18 @@ ir_builtin_container_route: fn(operation: TBuiltinOp) -> IRBuiltinRoute? Never! 
         .DequeReverse -> return ir_builtin_route_row("jet_deque_reverse", 1, [Bool]{true})
         .DequeSplit -> return ir_builtin_route_row("jet_deque_split", 2, [Bool]{true, false})
         .DequeFrom -> return ir_builtin_route_row("jet_deque_from", 1, [Bool]{false})
-        .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryInsertMap | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .InsertList | .RemoveMap | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetMap | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .Slice(_) | .After | .Before | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ContainsKey | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterShuffle | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapFromKeys | .MapContainsValue | .MapPopFirst | .ListReplace | .Indexed | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SetCapacity | .SetShuffle | .KeyOrdered(_, _) | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .DequeCapacity | .DequeGet | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat -> {}
+        .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryInsertMap | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .InsertList | .RemoveMap | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetMap | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .Slice(_) | .After | .Before | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ContainsKey | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterShuffle | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapFromKeys | .MapContainsValue | .MapPopFirst | .SwapMap | .ListReplace | .Indexed | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SetCapacity | .SetShuffle | .KeyOrdered(_, _) | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .DequeCapacity | .DequeGet | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev -> {}
     }
     None
 }
 
-ir_builtin_route_plan: fn(operation: TBuiltinOp, receiver: Type, result: Type, carrier: TFailureCarrier) -> IRBuiltinRoute? Never! {
+ir_builtin_route_plan: fn(m: IRModule, p: IRProgram, operation: TBuiltinOp, receiver: TypeID, result: TypeID, carrier: TFailureCarrier) -> IRBuiltinRoute? {
     if operation == {
         // ir_builtin lowers an Atomic method (ir_atomic_method) before it
         // looks for a route.
         .AtomicMethod(_) -> return None
         .LenString -> return ir_builtin_route_row("jet_char_len", 1, [Bool]{true})
-        .LenList | .IsEmpty | .GetMap | .GetList | .First | .Last | .Contains | .ContainsKey | .MapFromKeys | .ListUnion | .ListIntersection | .ListDifference | .ListRandom -> return ir_builtin_route_for_receiver(operation, receiver, carrier)
+        .LenList | .IsEmpty | .GetMap | .GetList | .First | .Last | .Contains | .ContainsKey | .MapFromKeys | .ListUnion | .ListIntersection | .ListDifference | .ListRandom -> return ir_builtin_route_for_receiver(m, p, operation, receiver, carrier)
         // Sema checks each of these on the one collection family whose
         // COLLECTION_OPERATIONS row lowers to it.
         .DequeCapacity -> return ir_builtin_route_row("jet_deque_capacity", 1, [Bool]{true})
@@ -353,11 +355,11 @@ ir_builtin_route_plan: fn(operation: TBuiltinOp, receiver: Type, result: Type, c
         // Float extrema use the collection sort order, so a NaN
         // item is the greatest value and never the least.
         .Max(float) -> {
-            if float -> return ir_builtin_route_row("jet_list_max_float", 1, [Bool]{false})
-            return ir_builtin_route_for_receiver(operation, receiver, carrier)
+            if float { return ir_builtin_route_row("jet_list_max_float", 1, [Bool]{false}) }
+            return ir_builtin_route_for_receiver(m, p, operation, receiver, carrier)
         }
         .Push -> {
-            if ir_builtin_family(receiver) == Val(CollectionReceivers.PriorityQueue) {
+            if ir_builtin_family(m, p, receiver) == Val(CollectionReceivers.PriorityQueue) {
                 return ir_builtin_route_row("std.collections.BinaryHeap.push", 2, [Bool]{true, false})
             }
             return ir_builtin_route_row("jet_list_push", 2, [Bool]{true, false})
@@ -402,7 +404,7 @@ ir_builtin_route_plan: fn(operation: TBuiltinOp, receiver: Type, result: Type, c
         .OrderingThen -> return ir_builtin_route_row("jet_ordering_then", 2, [Bool]{true, true})
         .OrderingReverse -> return ir_builtin_route_row("jet_ordering_reverse", 1, [Bool]{true})
         .JoinSep -> {
-            if ir_builtin_iter_receiver(receiver) {
+            if ir_builtin_iter_receiver(m, p, receiver) {
                 return ir_builtin_route_row("jet_iter_join", 2, [Bool]{false, true})
             }
             return ir_builtin_route_row("jet_list_join", 2, [Bool]{true, true})
@@ -411,44 +413,44 @@ ir_builtin_route_plan: fn(operation: TBuiltinOp, receiver: Type, result: Type, c
             if fixed && float {
                 return ir_builtin_route_row("jet_list_sum_fixed_f32", 1, [Bool]{false})
             }
-            if fixed -> return ir_builtin_route_row("jet_list_sum_fixed_f64", 1, [Bool]{false})
+            if fixed { return ir_builtin_route_row("jet_list_sum_fixed_f64", 1, [Bool]{false}) }
             return ir_builtin_route_row("jet_list_sum", 1, [Bool]{false})
         }
         .Product(fixed) -> {
-            if !fixed -> return ir_builtin_route_row("jet_list_product", 1, [Bool]{false})
+            if !fixed { return ir_builtin_route_row("jet_list_product", 1, [Bool]{false}) }
         }
         .Min(float) -> {
-            if float -> return ir_builtin_route_row("jet_list_min_float", 1, [Bool]{false})
+            if float { return ir_builtin_route_row("jet_list_min_float", 1, [Bool]{false}) }
             return ir_builtin_route_row("jet_list_min", 1, [Bool]{false})
         }
         .Flatten -> {
-            if ir_builtin_iter_receiver(receiver) {
+            if ir_builtin_iter_receiver(m, p, receiver) {
                 return ir_builtin_route_row("jet_iter_flatten", 1, [Bool]{false})
             }
             return ir_builtin_route_row("jet_list_flatten", 1, [Bool]{false})
         }
         .Intersperse -> return ir_builtin_route_row("jet_iter_intersperse", 2, [Bool]{false, false})
-        .Clear -> return ir_builtin_route_for_receiver(operation, receiver, carrier)
+        .Clear -> return ir_builtin_route_for_receiver(m, p, operation, receiver, carrier)
         .Bytes(owned) -> {
-            if owned -> return ir_builtin_route_row("jet_string_bytes", 1, [Bool]{false})
+            if owned { return ir_builtin_route_row("jet_string_bytes", 1, [Bool]{false}) }
             return ir_builtin_route_row("jet_string_bytes", 1, [Bool]{true})
         }
         .StringFromBytes -> return ir_builtin_route_row("jet_string_from_bytes", 1, [Bool]{true})
-        .StringFromBytesLossy -> return ir_builtin_route_row("jet_string_from_bytes_lossy", 1, [Bool]{true})
-        .StringWithCapacity -> return ir_builtin_route_row("jet_rt_string_with_capacity", 1, [Bool]{false})
-        .Trim -> return ir_builtin_route_row("jet_unicode_trim", 1, [Bool]{true})
-        .TrimStart -> return ir_builtin_route_row("jet_text_trim_start", 1, [Bool]{true})
-        .TrimEnd -> return ir_builtin_route_row("jet_text_trim_end", 1, [Bool]{true})
+        .StringFromBytesLossy -> return ir_builtin_route_row("jet_string_from_bytes_lossy_into", 1, [Bool]{true})
+        .StringWithCapacity -> return ir_builtin_route_row("jet_rt_string_with_capacity_into", 1, [Bool]{false})
+        .Trim -> return ir_builtin_route_row("jet_unicode_trim_into", 1, [Bool]{true})
+        .TrimStart -> return ir_builtin_route_row("jet_text_trim_start_into", 1, [Bool]{true})
+        .TrimEnd -> return ir_builtin_route_row("jet_text_trim_end_into", 1, [Bool]{true})
         // `pad_start`/`pad_end` are `rjust`/`ljust`: one runtime pad route each.
-        .PadStart -> return ir_builtin_route_row("jet_text_pad_start_ref", 3, [Bool]{true, true, true})
-        .PadEnd -> return ir_builtin_route_row("jet_text_pad_end_ref", 3, [Bool]{true, true, true})
+        .PadStart -> return ir_builtin_route_row("jet_text_pad_start_ref_into", 3, [Bool]{true, true, true})
+        .PadEnd -> return ir_builtin_route_row("jet_text_pad_end_ref_into", 3, [Bool]{true, true, true})
         .StringIndexOf -> return ir_builtin_route_row("jet_unicode_index_of", 2, [Bool]{true, true})
         .StringCount -> return ir_builtin_route_row("jet_unicode_count", 2, [Bool]{true, true})
         .StringIsAlphabetic -> return ir_builtin_route_row("jet_text_is_alphabetic", 1, [Bool]{true})
         .StringIsNumeric -> return ir_builtin_route_row("jet_text_is_numeric", 1, [Bool]{true})
         .StringIsWhitespace -> return ir_builtin_route_row("jet_text_is_whitespace", 1, [Bool]{true})
         .StringIsASCII -> return ir_builtin_route_row("jet_text_unicode_is_ascii", 1, [Bool]{true})
-        .StringToTitle -> return ir_builtin_route_row("jet_text_title", 1, [Bool]{true})
+        .StringToTitle -> return ir_builtin_route_row("jet_text_title_into", 1, [Bool]{true})
         .Split -> return ir_builtin_route_row("jet_iter_string_split", 2, [Bool]{true, true})
         .Lines -> return ir_builtin_route_row("jet_string_lines", 1, [Bool]{true})
         .Chars -> return ir_builtin_route_row("jet_string_chars", 1, [Bool]{true})
@@ -456,13 +458,13 @@ ir_builtin_route_plan: fn(operation: TBuiltinOp, receiver: Type, result: Type, c
         .ParseFloat -> return ir_builtin_route_row("jet_std.jet_float_parse", 1, [Bool]{true})
         .IntToRadix -> return ir_builtin_route_row("jet_std.jet_int_to_radix", 2, [Bool]{false, false})
         .IntFromRadix -> return ir_builtin_route_row("jet_std.jet_int_from_radix", 2, [Bool]{true, false})
-        .ToUpper -> return ir_builtin_route_row("jet_unicode_upper", 1, [Bool]{true})
-        .ToLower -> return ir_builtin_route_row("jet_unicode_lower", 1, [Bool]{true})
-        .ToASCIILower -> return ir_builtin_route_row("jet_text_ascii_lower", 1, [Bool]{true})
-        .ToASCIIUpper -> return ir_builtin_route_row("jet_text_ascii_upper", 1, [Bool]{true})
-        .Slice(_) -> return ir_builtin_route_row("jet_string_slice_builtin", 3, [Bool]{true, false, false})
-        .After -> return ir_builtin_route_row("jet_string_after", 2, [Bool]{true, true})
-        .Before -> return ir_builtin_route_row("jet_string_before", 2, [Bool]{true, true})
+        .ToUpper -> return ir_builtin_route_row("jet_unicode_upper_into", 1, [Bool]{true})
+        .ToLower -> return ir_builtin_route_row("jet_unicode_lower_into", 1, [Bool]{true})
+        .ToASCIILower -> return ir_builtin_route_row("jet_text_ascii_lower_into", 1, [Bool]{true})
+        .ToASCIIUpper -> return ir_builtin_route_row("jet_text_ascii_upper_into", 1, [Bool]{true})
+        .Slice(_) -> return ir_builtin_route_row("jet_string_slice_builtin_into", 3, [Bool]{true, false, false})
+        .After -> return ir_builtin_route_row("jet_string_after_into", 2, [Bool]{true, true})
+        .Before -> return ir_builtin_route_row("jet_string_before_into", 2, [Bool]{true, true})
         .TrimView -> return ir_builtin_route_row("jet_unicode_trim_view", 1, [Bool]{true})
         .AfterView -> return ir_builtin_route_row("jet_string_after_view", 2, [Bool]{true, true})
         .BeforeView -> return ir_builtin_route_row("jet_string_before_view", 2, [Bool]{true, true})
@@ -473,6 +475,7 @@ ir_builtin_route_plan: fn(operation: TBuiltinOp, receiver: Type, result: Type, c
         .MapMin -> return ir_builtin_route_row("jet_map_min_value_kernel", 1, [Bool]{true})
         .MapMax -> return ir_builtin_route_row("jet_map_max_value_kernel", 1, [Bool]{true})
         .MapPopFirst -> return ir_builtin_route_row("jet_map_pop_first", 1, [Bool]{true})
+        .SwapMap -> return ir_builtin_route_row("jet_map_swap", 3, [Bool]{true, true, true})
         .MapEqual -> return ir_builtin_route_row("jet_map_equal", 2, [Bool]{true, true})
         .MapFirst -> return ir_builtin_route_row("jet_map_first_key", 1, [Bool]{true})
         .MapIntersection -> return ir_builtin_route_row("jet_map_intersection", 2, [Bool]{true, true})
@@ -490,29 +493,29 @@ ir_builtin_route_plan: fn(operation: TBuiltinOp, receiver: Type, result: Type, c
         .IterSplit -> return ir_builtin_route_row("jet_iter_split_at", 3, [Bool]{false, false, false})
         .SetFrom | .SetToList | .SetSort | .SetEqual | .SetFirst | .SetValues | .SetPop | .SetReplace | .SetInsert | .SetUpdate | .SetDifferenceUpdate | .SetIntersectionUpdate | .SetSymmetricDifferenceUpdate | .SetRemove | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetIsSubset | .SetIsSuperset | .SetIsDisjoint | .SortedSetFrom | .SortedSetToList | .SortedSetInsert | .SortedSetRemove | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequeFrom | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeContains | .DequeDelete | .DequeToList | .DequeJoin | .DequeSplit | .DequeReverse -> return ir_builtin_container_route(operation)
         // Each of these has its own lowering, not a route.
-        .OptionZip(_) | .Zip(_, _, _, _, _, _) | .Unzip -> return None
-        .TryCollect | .IterToList | .IterCollect | .ListLazy | .Take | .Skip | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterShuffle | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare -> return ir_builtin_iter_route(operation, receiver, carrier)
+        .OptionZip(_) | .Zip(_, _, _, _, _, _) | .Unzip | .RangeRev -> return None
+        .TryCollect | .IterToList | .IterCollect | .ListLazy | .Take | .Skip | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterShuffle | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare -> return ir_builtin_iter_route(m, p, operation, receiver, carrier)
         .StringMethod(symbol) -> return ir_builtin_string_method_route(symbol)
         .ByteBufferMethod(symbol) | .ByteBufferWrite(symbol) -> return ir_builtin_byte_buffer_route(symbol)
         .ByteBufferToBytes -> return ir_builtin_route_row("JetByteBuffer.to_bytes", 1, [Bool]{true})
         .ByteBufferFrom -> return ir_builtin_route_row("JetByteBuffer.from", 1, [Bool]{true})
         .ByteBufferWithCapacity -> return ir_builtin_route_row("JetByteBuffer.with_capacity", 1, [Bool]{true})
-        .Repeat -> return ir_builtin_route_row("jet_string_repeat", 2, [Bool]{true, false})
+        .Repeat -> return ir_builtin_route_row("jet_string_repeat_into", 2, [Bool]{true, false})
         .ListSlice -> return ir_builtin_route_row("jet_list_slice", 3, [Bool]{true, false, false})
         .ListBinarySearch -> return ir_builtin_route_row("jet_list_binary_search", 2, [Bool]{true, true})
         .ListEqual -> return ir_builtin_route_row("jet_list_equal", 2, [Bool]{true, true})
         .ListReplace -> return ir_builtin_route_row("jet_list_replace", 3, [Bool]{true, false, false})
         .StartsWith | .EndsWith | .Replace | .ToString | .KeyOrdered(_, _) -> {}
     }
-    ir_builtin_route_for_receiver(operation, receiver, carrier)
+    ir_builtin_route_for_receiver(m, p, operation, receiver, carrier)
 }
 
-ir_builtin_iter_route: fn(operation: TBuiltinOp, receiver: Type, carrier: TFailureCarrier) -> IRBuiltinRoute? Never! {
+ir_builtin_iter_route: fn(m: IRModule, p: IRProgram, operation: TBuiltinOp, receiver: TypeID, carrier: TFailureCarrier) -> IRBuiltinRoute? {
     if operation == {
         .ListLazy -> {
-            ^is_list_receiver: if ir_builtin_untag(receiver) == {
+            is_list_receiver: if ir_type_view(m, p, ir_builtin_untag(m, p, receiver)) == {
                 .List(_) | .FixedList(_, _) -> true
-                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
             }
             if is_list_receiver {
                 return ir_builtin_route_row("jet_iter_from_vec", 1, [Bool]{false})
@@ -521,9 +524,9 @@ ir_builtin_iter_route: fn(operation: TBuiltinOp, receiver: Type, carrier: TFailu
         }
         // One collector for lists and iterators: `[T E!]` becomes `[T] E!`.
         .TryCollect -> return ir_builtin_route_row("jet_list_try_collect", 1, [Bool]{false})
-        .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryInsertMap | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .InsertList | .RemoveMap | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetMap | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .Slice(_) | .After | .Before | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ContainsKey | .ToString | .Take | .Skip | .IterToList | .IterCollect | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterShuffle | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapFromKeys | .MapContainsValue | .MapPopFirst | .ListReplace | .Indexed | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SetFrom | .SetInsert | .SetUpdate | .SetDifferenceUpdate | .SetIntersectionUpdate | .SetSymmetricDifferenceUpdate | .SetRemove | .SetToList | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetIsSubset | .SetIsSuperset | .SetIsDisjoint | .SetEqual | .SetCapacity | .SetFirst | .SetValues | .SetPop | .SetReplace | .SetSort | .SetShuffle | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat -> {}
+        .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryInsertMap | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .InsertList | .RemoveMap | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetMap | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .Slice(_) | .After | .Before | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ContainsKey | .ToString | .Take | .Skip | .IterToList | .IterCollect | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterShuffle | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapFromKeys | .MapContainsValue | .MapPopFirst | .SwapMap | .ListReplace | .Indexed | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SetFrom | .SetInsert | .SetUpdate | .SetDifferenceUpdate | .SetIntersectionUpdate | .SetSymmetricDifferenceUpdate | .SetRemove | .SetToList | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetIsSubset | .SetIsSuperset | .SetIsDisjoint | .SetEqual | .SetCapacity | .SetFirst | .SetValues | .SetPop | .SetReplace | .SetSort | .SetShuffle | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev -> {}
     }
-    if !ir_builtin_iter_receiver(receiver) -> return None
+    if !ir_builtin_iter_receiver(m, p, receiver) { return None }
     if operation == {
         .IterToList -> return ir_builtin_route_row("jet_iter_to_list", 1, [Bool]{false})
         .IterCollect -> return ir_builtin_route_row("jet_iter_collect", 1, [Bool]{false})
@@ -542,11 +545,11 @@ ir_builtin_iter_route: fn(operation: TBuiltinOp, receiver: Type, carrier: TFailu
         .IterIsSorted -> return ir_builtin_route_row("jet_iter_is_sorted", 1, [Bool]{false})
         .IterLastIndexOf -> return ir_builtin_route_row("jet_iter_last_index_of", 2, [Bool]{false, false})
         .IterAverage(float) -> {
-            if float -> return ir_builtin_route_row("jet_iter_average_float", 1, [Bool]{false})
+            if float { return ir_builtin_route_row("jet_iter_average_float", 1, [Bool]{false}) }
             return ir_builtin_route_row("jet_iter_average_int", 1, [Bool]{false})
         }
         .IterCompare -> return ir_builtin_route_row("jet_iter_compare", 2, [Bool]{false, false})
-        .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryInsertMap | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .InsertList | .RemoveMap | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetMap | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .Slice(_) | .After | .Before | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ContainsKey | .ToString | .ListLazy | .IterNext | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapFromKeys | .MapContainsValue | .MapPopFirst | .ListReplace | .Indexed | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SetFrom | .SetInsert | .SetUpdate | .SetDifferenceUpdate | .SetIntersectionUpdate | .SetSymmetricDifferenceUpdate | .SetRemove | .SetToList | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetIsSubset | .SetIsSuperset | .SetIsDisjoint | .SetEqual | .SetCapacity | .SetFirst | .SetValues | .SetPop | .SetReplace | .SetSort | .SetShuffle | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat -> None
+        .AtomicMethod(_) | .LenString | .LenList | .IsEmpty | .Push | .ListTryNew | .ListTryWithCapacity | .TryPush | .TryReserve | .TryInsertMap | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .InsertList | .RemoveMap | .RemoveList(_, _) | .CountList | .Counts | .ExtendList | .ConcatList | .GetMap | .GetList | .First | .Last | .Contains | .IndexOf | .Reverse | .SwapList | .ListFill | .Sort | .SortDesc | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Unzip | .Clear | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .Slice(_) | .After | .Before | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ContainsKey | .ToString | .ListLazy | .IterNext | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapFromKeys | .MapContainsValue | .MapPopFirst | .SwapMap | .ListReplace | .Indexed | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SetFrom | .SetInsert | .SetUpdate | .SetDifferenceUpdate | .SetIntersectionUpdate | .SetSymmetricDifferenceUpdate | .SetRemove | .SetToList | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetIsSubset | .SetIsSuperset | .SetIsDisjoint | .SetEqual | .SetCapacity | .SetFirst | .SetValues | .SetPop | .SetReplace | .SetSort | .SetShuffle | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeDelete | .DequeToList | .DequeJoin | .DequeReverse | .DequeSplit | .DequeFrom | .TryCollect | .ViewNew(_) | .SplitWrite | .GetDisjointWrite | .ListFillRepeat | .RangeRev -> None
     }
 }
 
@@ -554,7 +557,7 @@ ir_builtin_iter_route: fn(operation: TBuiltinOp, receiver: Type, carrier: TFailu
 // names, taking the receiver and the row's parameters. Every operand is
 // borrowed but expandtabs's tab size, which that runtime function takes by
 // value.
-ir_builtin_string_method_route: fn(symbol: String) -> IRBuiltinRoute? Never! {
+ir_builtin_string_method_route: fn(symbol: String) -> IRBuiltinRoute? {
     ^arity: 0
     loop row in BUILTIN_METHOD_ROWS {
         if row.lowering == .Builtin(operation) && operation == .StringMethod(row_symbol) && row_symbol == symbol {
@@ -562,9 +565,9 @@ ir_builtin_string_method_route: fn(symbol: String) -> IRBuiltinRoute? Never! {
             break
         }
     }
-    if arity == 0 -> return None
+    if arity == 0 { return None }
     ^mask: [Bool]{}
-    loop index in 0..<arity -> mask.push(index == 0 || symbol != "jet_text_expandtabs")
+    loop index in 0..<arity { mask.push(index == 0 || symbol != "jet_text_expandtabs_into") }
     ir_builtin_route_row(symbol, arity, mask)
 }
 
@@ -572,11 +575,11 @@ ir_builtin_string_method_route: fn(symbol: String) -> IRBuiltinRoute? Never! {
 // names, taking the receiver and the row's parameters. Every operand is
 // borrowed (an index or count is read from its exact Int) but a written
 // scalar, which the runtime takes by value.
-ir_builtin_byte_buffer_route: fn(symbol: String) -> IRBuiltinRoute? Never! {
+ir_builtin_byte_buffer_route: fn(symbol: String) -> IRBuiltinRoute? {
     row: builtin_byte_buffer_row(symbol) ?? return None
     ^mask: [Bool]{true}
     ^writes: false
-    if row.lowering == .Builtin(operation) && operation == .ByteBufferWrite(_) -> writes = true
-    loop parameter in row.parameters -> mask.push(!writes || parameter == .List(_))
+    if row.lowering == .Builtin(operation) && operation == .ByteBufferWrite(_) { writes = true }
+    loop parameter in row.parameters { mask.push(!writes || parameter == .List(_)) }
     ir_builtin_route_row(symbol, mask.len(), mask)
 }

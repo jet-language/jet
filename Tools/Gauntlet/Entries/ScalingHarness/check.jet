@@ -24,37 +24,37 @@ SPELLINGS: [{from: String, to: String}]{
 }
 
 run: fn() {
-    here: files.collapse(files.absolute(".") ?? process.fail(1, "{err}"))
-    printed: files.read(process.args()[0]) ?? process.fail(1, "{err}")
+    here: files.collapse(files.absolute(".") !! process.fail(1, "{err:Debug}"))
+    printed: files.read(process.args()[0]) !! process.fail(1, "{err:Debug}")
     ^receipt: ""
     ^progress: [String]{}
     loop line in printed.lines() {
         ^text: line.replace(here, "<case>")
-        loop spelling in SPELLINGS -> text = text.replace(spelling.from, spelling.to)
+        loop spelling in SPELLINGS { text = text.replace(spelling.from, spelling.to) }
         if line.starts_with("Receipt: ") {
             receipt = line.removeprefix("Receipt: ")
             print(text)
-            next
+            skip
         }
         if text.contains(" wall ") {
             cut: text.partition(" wall ")
             rest: cut.tail.partition("] ")
             progress.push("{cut.head} {rest.tail}")
-            next
+            skip
         }
         print(text)
     }
     progress.sort()
-    loop line in progress -> print(line)
+    loop line in progress { print(line) }
     if receipt == "" {
         return
     }
-    parsed: json.parse(files.read(receipt) ?? process.fail(1, "{err}")) ?? process.fail(1, err.display_text())
+    parsed: json.parse(files.read(receipt) !! process.fail(1, "{err:Debug}")) !! process.fail(1, err.display_text())
     loop key in
         ["schema", "mode", "jobs", "memoryMax", "timeoutS", "stopAfterS", "passed", "target", "compilers", "workDir", "buildRoot"] {
         print("{key}: {show(field(parsed, key), here)}")
     }
-    loop failure in list(field(parsed, "failures")) -> print("FAIL {show(failure, here)}")
+    loop failure in list(field(parsed, "failures")) { print("FAIL {show(failure, here)}") }
     loop series in list(field(parsed, "series")) {
         print("== series")
         loop key in
@@ -62,19 +62,19 @@ run: fn() {
             print("{key}: {show(field(series, key), here)}")
         }
         print("baseline: {point(field(series, "baseline"), here)}")
-        loop measured in list(field(series, "points")) -> print("point: {point(measured, here)}")
+        loop measured in list(field(series, "points")) { print("point: {point(measured, here)}") }
         if field(series, "metrics") == .Object(entries) {
-            loop entry in entries -> print("metric {entry.key}: {show(entry.value, here)}")
+            loop entry in entries { print("metric {entry.key}: {show(entry.value, here)}") }
         }
-        loop failure in list(field(series, "failures")) -> print("failure: {show(failure, here)}")
+        loop failure in list(field(series, "failures")) { print("failure: {show(failure, here)}") }
     }
 }
 
 // A measured compile without its timings, sizes on disk or build directory;
 // its counter, trace and diagnostic metrics by name (the original writes them
 // in the order it measured them, the twin by name).
-point: fn(value: Dyn, here: String) -> String Never! {
-    if value == Dyn.Null -> return "null"
+point: fn(value: Dyn, here: String) -> String {
+    if value == Dyn.Null { return "null" }
     ^parts: [String]{}
     loop key in
         ["n", "x", "code_lines", "source_sha256", "ok", "exit", "problems", "open_phases", "timeout_phase", "dir"] {
@@ -93,33 +93,33 @@ point: fn(value: Dyn, here: String) -> String Never! {
     parts.join(" ")
 }
 
-field: fn(value: Dyn, key: String) -> Dyn Never! { value.get(key) ?? Dyn.Null }
+field: fn(value: Dyn, key: String) -> Dyn { value.get(key) ?? Dyn.Null }
 
-list: fn(value: Dyn) -> [Dyn] Never! {
-    if value == .Array(items) -> return items.copy()
+list: fn(value: Dyn) -> [Dyn] {
+    if value == .Array(items) { return items.copy() }
     [Dyn]{}
 }
 
-show: fn(value: Dyn, here: String) -> String Never! {
+show: fn(value: Dyn, here: String) -> String {
     if value == .Object(entries) {
         ^shown: [String]{}
         loop entry in entries {
-            if entry.value != Dyn.Null -> shown.push("{entry.key}: {show(entry.value, here)}")
+            if entry.value != Dyn.Null { shown.push("{entry.key}: {show(entry.value, here)}") }
         }
         shown.sort()
         return "{{{shown.join(", ")}}}"
     }
     if value == {
         .Null -> "null"
-        .Bool(flag) -> if flag -> "true" else -> "false"
-        .Text(text) -> json.to_string(text.replace(here, "<case>")) ?? text.copy()
-        .Int(_) | .Float(_) | .Number(_) -> number(value.float() ?? math.NAN)
+        .Bool(flag) -> if flag { "true" } else { "false" }
+        .Text(text) -> json.to_string(text.replace(here, "<case>")) !! text.copy()
+        .Int(_) | .Float(_) | .Number(_) -> number(value.float() !! math.NAN)
         .Bytes(_) | .DateTime(_) | .Object(_) -> value.to_text() ?? "?"
         .Array(items) -> "[{items.map(fn(item) { show(item, here) }).join(", ")}]"
     }
 }
 
-number: fn(value: Float) -> String Never! {
+number: fn(value: Float) -> String {
     if math.is_integer(value) {
         whole: Int{value}
         return "{whole}"

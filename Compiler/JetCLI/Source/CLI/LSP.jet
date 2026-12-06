@@ -6,22 +6,31 @@
 // read it). An unsaved loose buffer is checked by itself. A document that is
 // a module its package's last `jet build` generated carries what made it.
 // The check carries the automatic choices its modules record, which hovers
-// show on their lines. The failure marks are the `?` sites
-// `jet fmt --explicit-failures` finds, from the same compile of the entry
-// under `#Policy(failures: .Explicit)`. A call through a `use core.…` alias
-// shows the Core module's own declaration, read from the Core source.
+// show on their lines. A call through a `use core.…` alias shows the Core
+// module's own declaration, read from the Core source. A workspace that
+// selects another jet that is there to run is served by that jet; one that
+// selects another toolchain this jet cannot hand to is not checked: its one
+// diagnostic (E2239) names both toolchains.
 use {
     cli_files: core.files
-    jet_driver.[JetDriverCompileMode, JetDriverDocModule, JetDriverKeepGoing, JetDriverSourceDocument, JetDriverToolStageItem, JetDriverVerbOutput, jet_driver_compile_keep_going, jet_driver_present_diagnostics]
-    jet_foundation.[Diagnostic, Span, TextEdit, diagnostic_headline]
-    jet_lsp.[LSPChecked, LSPChecker, LSPChoice, LSPDeclaredFile, LSPProducer, lsp_serve, lsp_write_log]
+    cli_process: core.process
+    cli_sys: core.sys
+    jet_driver.[JetDriverCompileMode, JetDriverDocModule, JetDriverKeepGoing, JetDriverSourceDocument, JetDriverToolStageItem, JetDriverVerbOutput, JET_DRIVER_EXIT_USAGE, jet_driver_compile_keep_going, jet_driver_present_diagnostics]
+    jet_foundation.[CORE_BARE_MARKERS, CORE_BARE_SOURCE_MODULES, CORE_DECLARATIONS_BUILT_DIGESTS, interner, Diagnostic, Span, diagnostic_from_registry, diagnostic_headline, sha256_hex]
+    jet_lsp.[LSPChecked, LSPChecker, LSPChoice, LSPDeclaredFile, LSPProducer, LSPServeHook, lsp_serve, lsp_serve_with_hook, lsp_write_log]
+    jet_pkg_model.[JET_VERSION, WorkspaceDeclarationCache]
     jet_semindex.[SemDeclared, SemSymbol, semindex_build_symbols, semindex_declared, semindex_imports]
+    jetpack_foundation.[TOOLCHAIN_EXEC_MARKER_ENV]
+    jetpack_trust.[trust_pin_other]
 }
 
 JetCLILSPChecker: struct {
     impl LSPChecker {
-        check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> LSPChecked Never! {
+        check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Rand, State]> LSPChecked {
             producer: jet_cli_lsp_producer(entry)
+            if jet_cli_lsp_mismatch(entry) == .Val(mismatch) {
+                return LSPChecked{diagnostics: [Diagnostic]{mismatch}, modules: [JetDriverDocModule]{}, index: None, symbols: [SemSymbol]{}, producer: producer, toolchain_mismatch: true}
+            }
             alone: jet_cli_lsp_unsaved_loose(entry)
             entry_path: jet_cli_overlay_path(entry)
             ^given: [JetDriverSourceDocument]{}
@@ -31,7 +40,7 @@ JetCLILSPChecker: struct {
             loop overlay in overlays {
                 same: jet_cli_overlay_path(overlay.path) == entry_path
                 if !alone || same {
-                    if same -> entry_slot = given.len()
+                    if same { entry_slot = given.len() }
                     given.push(JetDriverSourceDocument{path: overlay.path.copy(), source: overlay.source.copy()})
                 }
             }
@@ -51,94 +60,51 @@ JetCLILSPChecker: struct {
                     // build reported follows the compile's reports. A compile
                     // that fails outright publishes nothing, as a refusal
                     // does; the client's log shows why.
-                    generated: jet_cli_generated_request(demanded) ?? {
+                    generated: jet_cli_generated_request(demanded) !! {
                         lsp_write_log("internal compiler error checking `{entry}`: {err.message}").drop("standard error is the log; a failed log write has nowhere to go")
                         return LSPChecked{diagnostics: [Diagnostic]{}, modules: [JetDriverDocModule]{}, index: None, symbols: [SemSymbol]{}, producer: producer}
                     }
-                    ^result: jet_driver_compile_keep_going(generated.request.move(), JetDriverKeepGoing{skip: [String]{}}) ?? {
-                        lsp_write_log("internal compiler error checking `{entry}`: {err}").drop("standard error is the log; a failed log write has nowhere to go")
+                    ^result: jet_driver_compile_keep_going(generated.request.move(), JetDriverKeepGoing{skip: [String]{}}) !! {
+                        lsp_write_log("internal compiler error checking `{entry}`: {err:Debug}").drop("standard error is the log; a failed log write has nowhere to go")
                         return LSPChecked{diagnostics: [Diagnostic]{}, modules: [JetDriverDocModule]{}, index: None, symbols: [SemSymbol]{}, producer: producer}
                     }
                     if result.internal_problem == .Val(problem) {
                         lsp_write_log("internal compiler error checking `{entry}`: {problem}").drop("standard error is the log; a failed log write has nowhere to go")
                     }
-                    loop report in generated.reports.move() -> result.diagnostics.push(report)
+                    loop report in generated.reports.move() { result.diagnostics.push(report) }
                     diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
                     reports: jet_cli_lsp_reports(entry, given, entry_slot, diagnostics)
                     if result.doc_modules.len() == 0 {
                         return LSPChecked{diagnostics: diagnostics, modules: [JetDriverDocModule]{}, index: None, symbols: [SemSymbol]{}, producer: producer, reports: reports}
                     }
                     index: jet_cli_checked_semindex(result)
-                    symbols: semindex_build_symbols(index, result.doc_modules)
+                    symbols: semindex_build_symbols(index, result.doc_modules, name_ledger: result.doc_name_ledger)
                     ^declared: [SemDeclared]{}
                     ^declared_files: [LSPDeclaredFile]{}
-                    jet_cli_lsp_declared(entry, result.doc_modules, declared, declared_files)
-                    return LSPChecked{diagnostics: diagnostics, modules: result.doc_modules.copy(), index: Val(index), symbols: symbols, producer: producer, choices: jet_cli_lsp_choices(result.doc_modules), reports: reports, declared: declared, declared_files: declared_files}
+                    jet_cli_lsp_declared(entry, result.doc_modules, ^declared, ^declared_files)
+                    return LSPChecked{diagnostics: diagnostics, modules: result.doc_modules.copy(), name_ledger: result.doc_name_ledger, index: Val(index), symbols: symbols, producer: producer, choices: jet_cli_lsp_choices(result.doc_modules), reports: reports, declared: declared, declared_files: declared_files, markers_file: jet_cli_lsp_markers_file(entry), marker_sources: jet_cli_lsp_marker_sources(entry), interner: result.doc_interner ?? interner()}
                 }
             }
         }
 
         // A stage whose program does not check answers nothing; the client's
         // log shows why.
-        stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> [[JetDriverToolStageItem]] Never! {
-            run: jet_cli_tool_stage_run(entry, overlays.move(), stage, bodies, program)
+        stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Rand, State]> [[JetDriverToolStageItem]] {
+            run: jet_cli_tool_stage_run(entry, ^^overlays, stage, bodies, program)
             if run.stop == .Val(stop) {
                 lsp_write_log("the `{stage}` hooks of `{entry}` did not run: {diagnostic_headline(stop.code, stop.what)}").drop("standard error is the log; a failed log write has nowhere to go")
             }
             run.answers
         }
 
-        // A document that already declares the policy writes its own marks;
-        // the second declaration refuses the prepended copy, so it gets none.
-        failure_marks: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> [Int] Never! {
-            alone: jet_cli_lsp_unsaved_loose(entry)
-            entry_path: jet_cli_overlay_path(entry)
-            shift: JET_CLI_FMT_EXPLICIT_FAILURES_POLICY.count_bytes()
-            ^given: [JetDriverSourceDocument]{}
-            ^length: -1
-            loop overlay in overlays.move() {
-                if jet_cli_overlay_path(overlay.path) == entry_path {
-                    length = overlay.source.count_bytes()
-                    given.push(JetDriverSourceDocument{path: overlay.path, source: "{JET_CLI_FMT_EXPLICIT_FAILURES_POLICY}{overlay.source}"})
-                    next
-                }
-                if !alone {
-                    given.push(JetDriverSourceDocument{path: overlay.path, source: overlay.source})
-                }
-            }
-            ^sites: [Int]{}
-            if length < 0 -> return sites
-            if jet_cli_prepare_overlays(entry, entry, given, false, None, JetDriverCompileMode.Doc, alone, ignore_outside_overlays: true) == {
-                .Refused(_) -> return sites
-                .Prepared(request, snapshot) -> {
-                    ^demanded: request.move()
-                    demanded.doc_core_on_demand = true
-                    result: jet_driver_compile_keep_going(demanded, JetDriverKeepGoing{skip: [String]{}}) ?? return sites
-                    loop diagnostic in jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files) {
-                        owner: diagnostic.origin ?? next
-                        if diagnostic.code != "E0434" || owner.path != snapshot.entry_path -> next
-                        // A call read as a receiver is written `(call()?)`: its
-                        // `?)` is the mark.
-                        loop edit in diagnostic.fix_edits {
-                            jet_cli_failure_mark(sites, edit, shift, length)
-                        }
-                        if diagnostic.edit == .Val(first) {
-                            jet_cli_failure_mark(sites, first, shift, length)
-                        }
-                    }
-                }
-            }
-            sites
-        }
-
         // The `.git`, `.jet`, `node_modules`, and `target` trees hold no
         // workspace source; an unreadable file is left out.
-        sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] Never! {
+        sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] {
             ^saved: [JetDriverSourceDocument]{}
             loop item in cli_files.walk_files(root, skip: [String]{".git", ".jet", "node_modules", "target"}) {
-                entry: item ?? return saved
-                if !entry.path.ends_with(".jet") -> next
-                source: cli_files.read(entry.path) ?? next
+                entry: item !! return saved
+                if !entry.path.ends_with(".jet") { skip }
+                source: cli_files.read(entry.path) !! skip
                 saved.push(JetDriverSourceDocument{path: entry.path, source: source})
             }
             saved
@@ -146,36 +112,81 @@ JetCLILSPChecker: struct {
     }
 }
 
-// The source offset of a failure mark the policy's `?`/`?)` insertion
-// `edit` writes, shifted back past the prepended policy; each site once.
-jet_cli_failure_mark: fn(sites: ^[Int], edit: TextEdit, shift: Int, length: Int) Never! {
-    if edit.span.start != edit.span.end || (edit.new_text != "?" && edit.new_text != "?)") {
-        return
-    }
-    site: edit.span.start - shift
-    if site >= 0 && site <= length && !sites.contains(site) -> sites.push(site)
-}
-
 // Each diagnostic's `jet check --json` report, its paths absolute as the
 // editor's URIs are. A report with no origin of its own names the entry's
 // open text, at `slot` in `given`.
-jet_cli_lsp_reports: fn(entry: String, given: [JetDriverSourceDocument], slot: Int, diagnostics: [Diagnostic]) -> [String] Never! {
-    if slot < 0 -> return jet_cli_reports_json(None, entry, "", diagnostics)
+jet_cli_lsp_reports: fn(entry: String, given: [JetDriverSourceDocument], slot: Int, diagnostics: [Diagnostic]) -> [String] {
+    if slot < 0 { return jet_cli_reports_json(None, entry, "", diagnostics) }
     jet_cli_reports_json(None, entry, given[slot].source, diagnostics)
 }
 
-// The functions of the Core modules the checked modules import by name, from
-// the Core sources a compile of `entry` reads: the module's own source,
+// The one diagnostic (E2239) of a workspace that selects another toolchain
+// than this jet, which checks nothing there: a Jet toolchain tree whose
+// Core.rows or syntax registry differs from the ones this jet was built with
+// (CORE_DECLARATIONS_BUILT_DIGESTS), or a project that pins another
+// toolchain (trust_pin_other). It lands at the start of the document.
+jet_cli_lsp_mismatch: fn(entry: String) -[FS, Env]> Diagnostic? {
+    server: jet_cli_compiler_identity() ?? "jet {JET_VERSION}"
+    if jet_cli_named_toolchain(entry) == .Val(tree) {
+        changed: jet_cli_lsp_tree_changed(tree) ?? return None
+        built: jet_cli_identity_file(jet_cli_authority_path(tree, JET_CLI_TREE_IDENTITY))
+        workspace: if built == {
+            .Val(identity) -> "the toolchain tree `{tree}`, whose own jet is `{identity}`"
+            .None -> "the toolchain tree `{tree}`, whose own jet is not built"
+        }
+        return Val(jet_cli_lsp_mismatch_diagnostic(server, workspace, "its `{changed}` differs from the one this server was built with", "Build the tree's jet with `jet build Compiler` in `{tree}`"))
+    }
+    if cli_sys.get(TOOLCHAIN_EXEC_MARKER_ENV) != None { return None }
+    start: jet_cli_parent(entry) ?? "."
+    ^cache: WorkspaceDeclarationCache.new()
+    root: if jet_cli_find_package_root_checked(^cache, start) == {
+        .Ok(found) -> found ?? return None
+        .Err(_) -> return None
+    }
+    other: trust_pin_other(root, JET_VERSION) ?? return None
+    selected: if other.version == {
+        .Val(version) -> "the toolchain `{other.channel}` its `package.jet` pins, locked at `{version}`"
+        .None -> "the toolchain `{other.channel}` its `package.jet` pins"
+    }
+    Val(jet_cli_lsp_mismatch_diagnostic(server, selected, "this server is jet {JET_VERSION}", "Run `jet self toolchain` in `{root}` to see the pinned toolchain, and install it with `jet update jet`"))
+}
+
+// The first of the files CORE_DECLARATIONS_BUILT_DIGESTS names whose copy
+// in `tree` is missing or differs; None when every one matches.
+jet_cli_lsp_tree_changed: fn(tree: String) -[FS]> String? {
+    loop built in CORE_DECLARATIONS_BUILT_DIGESTS {
+        text: cli_files.read(jet_cli_authority_path(tree, built.path)) !! return Val(built.path.copy())
+        if sha256_hex(text) != built.digest { return Val(built.path.copy()) }
+    }
+    None
+}
+
+// E2239 with the registry row's prose, filled for this workspace.
+jet_cli_lsp_mismatch_diagnostic: fn(server: String, workspace: String, difference: String, step: String) -> Diagnostic {
+    diagnostic_from_registry(
+        "E2239",
+        Val(Span{start: 0, end: 0}),
+        "The language server is `{server}`, but this workspace selects {workspace}: {difference}.",
+        "The server checks every file by the syntax registry and Core it was built with, so a workspace whose toolchain differs would be judged by another language; this one diagnostic stands in for the errors that would follow.",
+        "{step}, then restart the language server: `jet self lsp` hands a workspace to the jet `jet self toolchain` reports for it.",
+    )
+}
+
+// The functions and struct methods of the Core modules the checked modules
+// import by name or name bare (`FieldChecks`, CORE_BARE_SOURCE_MODULES),
+// from the Core sources a compile of `entry` reads: the module's own source,
 // without its private parts. Core read from a toolchain tree also gives each
 // such source's file, where a definition of one of its functions goes.
 jet_cli_lsp_declared: fn(entry: String, modules: [JetDriverDocModule], declared: ^[SemDeclared], files: ^[LSPDeclaredFile]) {
-    if !semindex_imports(modules, "core.") {
+    bare: jet_cli_lsp_bare_modules(modules)
+    if bare.is_empty() && !semindex_imports(modules, "core.") {
         return
     }
     toolchain: jet_cli_named_toolchain(entry)
     if jet_cli_core_sources(entry) == .Loaded(rows) {
         loop row in rows {
-            if row.owner != "" || row.runtime || !semindex_imports(modules, row.module_name) -> next
+            if row.owner != "" || row.runtime { skip }
+            if !bare.contains(row.module_name) && !semindex_imports(modules, row.module_name) { skip }
             source: row.source()
             declared.extend(semindex_declared(row.module_name, source))
             if toolchain == .Val(root) {
@@ -185,20 +196,92 @@ jet_cli_lsp_declared: fn(entry: String, modules: [JetDriverDocModule], declared:
     }
 }
 
+// The Core modules whose type a checked module names bare (an upper-case
+// CORE_BARE_SOURCE_MODULES name written as a whole word), which the check
+// loads by that name alone.
+jet_cli_lsp_bare_modules: fn(modules: [JetDriverDocModule]) -> [String] {
+    ^found: [String]{}
+    loop bare in CORE_BARE_SOURCE_MODULES {
+        if found.contains(bare.module_name) { skip }
+        head: bare.name.bytes()
+        if head.is_empty() || head[0] < U8{65} || head[0] > U8{90} { skip }
+        loop doc_module in modules {
+            if jet_cli_lsp_names_word(doc_module.source, bare.name) {
+                found.push(bare.module_name.copy())
+                break
+            }
+        }
+    }
+    found
+}
+
+// Whether `source` writes `word` with no identifier byte on either side.
+jet_cli_lsp_names_word: fn(source: String, word: String) -> Bool {
+    if !source.contains(word) { return false }
+    pieces: source.split(word).to_list()
+    loop index in 0..<pieces.len() - 1 {
+        before: pieces[index].bytes()
+        after: pieces[index + 1].bytes()
+        open: before.is_empty() || !jet_cli_lsp_ident_byte(before[before.len() - 1])
+        close: after.is_empty() || !jet_cli_lsp_ident_byte(after[0])
+        if open && close { return true }
+    }
+    false
+}
+
+jet_cli_lsp_ident_byte: fn(byte: U8) -> Bool {
+    (byte >= U8{48} && byte <= U8{57}) || (byte >= U8{65} && byte <= U8{90}) || (byte >= U8{97} && byte <= U8{122}) || byte == U8{95}
+}
+
+// The toolchain's Prelude/Markers.jet, where `entry` names a toolchain
+// tree: a marker's definition goes to its declaration there.
+jet_cli_lsp_markers_file: fn(entry: String) -> LSPDeclaredFile? {
+    root: jet_cli_named_toolchain(entry) ?? return None
+    path: jet_cli_authority_path(root, "Compiler/Prelude/Markers.jet")
+    source: cli_files.read(path) !! return None
+    Val(LSPDeclaredFile{module_name: "prelude.markers", path: path, source: source})
+}
+
+// The Core sources that declare the markers a program may write bare (the
+// Intrinsics `bare_markers` rows, CORE_BARE_MARKERS), from the Core a
+// compile of `entry` reads: a Core marker's hover and definition read them.
+// Core read from a toolchain tree gives each its file; the Core built into
+// jet has none, so its `path` is empty.
+jet_cli_lsp_marker_sources: fn(entry: String) -> [LSPDeclaredFile] {
+    ^sources: [LSPDeclaredFile]{}
+    toolchain: jet_cli_named_toolchain(entry)
+    if jet_cli_core_sources(entry) == .Loaded(rows) {
+        loop row in rows {
+            if row.runtime || !jet_cli_lsp_marker_module(row.module_name) { skip }
+            path: if toolchain == .Val(root) { jet_cli_authority_path(root, row.path) } else { "" }
+            sources.push(LSPDeclaredFile{module_name: row.module_name, path: path, source: row.source()})
+        }
+    }
+    sources
+}
+
+// Whether the Core module `module_name` declares a marker a program may write
+// bare (CORE_BARE_MARKERS).
+jet_cli_lsp_marker_module: fn(module_name: String) -> Bool {
+    loop row in CORE_BARE_MARKERS {
+        if row.module_name == module_name { return true }
+    }
+    false
+}
+
 // The automatic choices the checked modules record, by module and line, as
 // `jet inspect choices` finds them. Inlining is the optimizer's choice, which
 // a check does not make, and live reads name their filter by the run's
 // declaration table, which a checked module does not carry.
-jet_cli_lsp_choices: fn(modules: [JetDriverDocModule]) -> [LSPChoice] Never! {
+jet_cli_lsp_choices: fn(modules: [JetDriverDocModule]) -> [LSPChoice] {
     ^out: [LSPChoice]{}
     loop module_ref in modules {
         ^rows: jet_cli_storage_choices(module_ref.functions)
-        jet_cli_collection_choices(module_ref.functions, rows)
-        jet_cli_copy_choices(module_ref.functions, rows)
-        jet_cli_placement_choices(module_ref.functions, rows)
-        jet_cli_exposure_choices(module_ref.functions, rows)
-        jet_cli_rights_choices(module_ref.functions, rows)
-        jet_cli_context_choices(module_ref.functions, rows)
+        jet_cli_copy_choices(module_ref.functions, ^rows)
+        jet_cli_placement_choices(module_ref.functions, ^rows)
+        jet_cli_exposure_choices(module_ref.functions, ^rows)
+        jet_cli_rights_choices(module_ref.functions, ^rows)
+        jet_cli_context_choices(module_ref.functions, ^rows)
         loop row in rows {
             out.push(LSPChoice{module_path: module_ref.path.copy(), line: row.line, kind: row.kind.copy(), choice: row.choice.copy()})
         }
@@ -211,19 +294,19 @@ jet_cli_lsp_choices: fn(modules: [JetDriverDocModule]) -> [LSPChoice] Never! {
 // of that path (jet_driver_build_graph_json), whose fields are the plan's
 // (jet_driver_build_generated_json). None for any other file, and before a
 // build has recorded one.
-jet_cli_lsp_producer: fn(entry: String) -[FS]> LSPProducer? Never! {
+jet_cli_lsp_producer: fn(entry: String) -[FS]> LSPProducer? {
     place: entry.partition("/.jet/generated/")
-    if place.sep == "" -> return None
+    if place.sep == "" { return None }
     relative: ".jet/generated/{place.tail}"
-    text: cli_files.read(jet_cli_entry_join(place.head, ".jet/build/receipt.json")) ?? return None
-    receipt: jet_cli_status_value_parse(text) ?? return None
+    text: cli_files.read(jet_cli_entry_join(place.head, ".jet/build/receipt.json")) !! return None
+    receipt: jet_cli_status_value_parse(text) !! return None
     rows: jet_cli_status_list(jet_cli_status_get(receipt, "generated")) ?? return None
     loop row in rows {
-        if jet_cli_status_string(jet_cli_status_get(row, "path")) != .Val(relative) -> next
+        if jet_cli_status_string(jet_cli_status_get(row, "path")) != .Val(relative) { skip }
         ^handoffs: [String]{}
         steps: jet_cli_status_list(jet_cli_status_get(row, "handoffs")) ?? [JetCLIStatusValue]{}
         loop step in steps {
-            if jet_cli_status_string(Val(step)) == .Val(said) -> handoffs.push(said.copy())
+            if jet_cli_status_string(Val(step)) == .Val(said) { handoffs.push(said.copy()) }
         }
         return Val(LSPProducer{
             name: jet_cli_status_string(jet_cli_status_get(row, "name")) ?? "",
@@ -240,13 +323,75 @@ jet_cli_lsp_producer: fn(entry: String) -[FS]> LSPProducer? Never! {
 // An unsaved buffer (no file holds it yet) outside every package is checked
 // by itself: its folder, which may be any host directory such as /tmp, is not
 // yet its program.
-jet_cli_lsp_unsaved_loose: fn(entry: String) -[FS]> Bool Never! {
-    if cli_files.exists(entry) -> return false
+jet_cli_lsp_unsaved_loose: fn(entry: String) -[FS]> Bool {
+    if cli_files.exists(entry) { return false }
     !cli_files.is_file(jet_cli_authority_path(jet_cli_source_root(entry), "package.jet"))
+}
+
+JetCLILSPSessionHook: struct {
+    owner: JetSessionOwner,
+
+    impl LSPServeHook {
+        wait_for_input: fn(^self) -[FS, Env, Exec, IO, Time, Net, Rand, FFI, State]> Bool {
+            jet_cli_session_owner_wait_with_fd(^self.owner, 0)
+        }
+
+        poll_once: fn(^self) -[FS, Env, Exec, IO, Time, Net, Rand, FFI, State]> {
+            jet_cli_session_owner_drain(^self.owner)
+        }
+
+        close_owner: fn(^self) -[FS, Env, Exec, IO, Time, Net, Rand, FFI]> {
+            jet_cli_session_owner_close(^self.owner)
+        }
+    }
 }
 
 // Serves until the client's `exit` or the end of input; the exit status is the
 // server's (0 after a `shutdown` request, else 1). The server writes stdout.
-jet_cli_lsp: fn() -> JetDriverVerbOutput {
-    JetDriverVerbOutput{stdout: "", stderr: "", exit_code: lsp_serve(JetCLILSPChecker{})}
+// With `--serve`, acquires the workspace session lock and serves build/check/test
+// clients over the workspace Unix socket until shutdown, cleaning up the endpoint
+// on exit; if another owner already holds the lock, attaches as a client instead.
+// A workspace (the working directory the editor starts the server in) that
+// selects another jet than this one (jet_cli_selected_jet: a project's
+// realized pin, a toolchain tree's built jet) is served by that jet: this
+// one hands it the client's stdio, marked so it serves rather than hands
+// off again, and exits with its status.
+jet_cli_lsp: fn(serve: Bool{false}) -> JetDriverVerbOutput {
+    if cli_sys.get(TOOLCHAIN_EXEC_MARKER_ENV) == None {
+        if jet_cli_selected_jet(cli_files.cwd() !! ".") == .Val(selected) {
+            return jet_cli_lsp_handoff(selected, serve)
+        }
+    }
+    if !serve {
+        return JetDriverVerbOutput{stdout: "", stderr: "", exit_code: lsp_serve(JetCLILSPChecker{})}
+    }
+    workspace: jet_cli_session_workspace_root(cli_files.cwd() !! ".")
+    if jet_cli_session_owner_acquire(workspace, "lsp") == {
+        .Owned(owner) -> {
+            session_id: "{owner.session_id}"
+            lsp_write_log("serving workspace session {session_id} for {workspace}").drop("standard error is the log; a failed log write has nowhere to go")
+            code: lsp_serve_with_hook(JetCLILSPChecker{}, JetCLILSPSessionHook{owner: owner})
+            JetDriverVerbOutput{stdout: "", stderr: "", exit_code: code}
+        }
+        .AlreadyOwned(desc) -> {
+            lsp_write_log("workspace session {desc.session_id} is already owned by {desc.owner} (pid {desc.pid}); attached as a client").drop("standard error is the log; a failed log write has nowhere to go")
+            JetDriverVerbOutput{stdout: "", stderr: "", exit_code: lsp_serve(JetCLILSPChecker{})}
+        }
+        .Failed(reason) -> {
+            jet_cli_report_output("", "E2104", "could not start workspace session for `jet self lsp --serve`: {reason}", jet_cli_why("E2104"), "ensure `{workspace}/.jet` and your runtime directory are private and contain no symlinks", false, JET_DRIVER_EXIT_USAGE)
+        }
+    }
+}
+
+// The workspace's own jet serves the client on this server's stdio.
+jet_cli_lsp_handoff: fn(selected: String, serve: Bool) -> JetDriverVerbOutput {
+    lsp_write_log("this workspace selects the jet `{selected}`; it serves the workspace").drop("standard error is the log; a failed log write has nowhere to go")
+    ^command: [String]{selected, "self", "lsp"}
+    if serve { command.push("--serve") }
+    receipt: cli_process.cmd(command).env(TOOLCHAIN_EXEC_MARKER_ENV, JET_VERSION).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() !! {
+        lsp_write_log("couldn't start the workspace's jet `{selected}`: {jet_cli_io_error_text(err)}; serving with this jet").drop("standard error is the log; a failed log write has nowhere to go")
+        return JetDriverVerbOutput{stdout: "", stderr: "", exit_code: lsp_serve(JetCLILSPChecker{})}
+    }
+    exit_code: if receipt.signal != None { 1 } else { receipt.code }
+    JetDriverVerbOutput{stdout: "", stderr: "", exit_code: exit_code}
 }

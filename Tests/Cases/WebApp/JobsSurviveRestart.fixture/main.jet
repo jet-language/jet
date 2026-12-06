@@ -34,14 +34,16 @@ Count: struct {
 BoardError: enum {
     Failed(String),
     Unreachable(String),
-}
 
-impl app.CallError -> BoardError {
-    if self == {
-        .Unreachable(why) -> BoardError.Unreachable(why)
-        .Invalid(errors) -> BoardError.Unreachable("{errors.len()} invalid arguments")
-        .SignedOut -> BoardError.Unreachable("signed out")
-        .UpdateRequired -> BoardError.Unreachable("update required")
+    impl From(app.CallError) {
+        from: fn(error: app.CallError) -> BoardError {
+            if error == {
+                .Unreachable(why) -> BoardError.Unreachable(why.copy())
+                .Invalid(errors) -> BoardError.Unreachable("{errors.len()} invalid arguments")
+                .SignedOut -> BoardError.Unreachable("signed out")
+                .UpdateRequired -> BoardError.Unreachable("update required")
+            }
+        }
     }
 }
 
@@ -50,11 +52,11 @@ notes_in: fn(store: db.Store) -> db.Table<Int, Note> {
 }
 
 counts_in: fn(store: db.Store) -> db.Table<String, Count> {
-    store.table("counts", key: fn(count: Count) { count.name })
+    store.table("counts", key: fn(count: Count) { count.name.copy() })
 }
 
 // The schedule's runs counted so far.
-leap_runs: fn(store: db.Store) -[DB.Read]> Int BoardError! {
+leap_runs: fn(store: db.Store) -[DB.Read, State]> Int BoardError! {
     if counts_in(store).get("leap_day") == {
         .Val(count) -> Ok(count.runs)
         .None -> Ok(0)
@@ -88,7 +90,7 @@ Board: struct {
 
     // Queues `note` and `doomed`.
     #App.Public add: fn(self) -> Int BoardError! {
-        _: notes_in(self.store).put(Note{id: 1, text: "added"}) ?? return Err(BoardError.Failed(err.message()))
+        _: notes_in(self.store).put(Note{id: 1, text: "added"}) !! return Err(BoardError.Failed(err.message()))
         app.enqueue(fn() { self.note(7, "after the restart") })
         app.enqueue(fn() { self.doomed(8) })
         Ok(1)
@@ -97,8 +99,8 @@ Board: struct {
     // Writes note `id`; a run fails while the server is going down.
     #App.Job(retries: 2) note: fn(self, id: Int, text: String) -> Int BoardError! {
         cell_bump(self.note_runs)
-        if self.going_down -> return Err(BoardError.Failed("the server is going down"))
-        _: notes_in(self.store).put(Note{id: id, text: text}) ?? return Err(BoardError.Failed(err.message()))
+        if self.going_down { return Err(BoardError.Failed("the server is going down")) }
+        _: notes_in(self.store).put(Note{id: id, text: text.copy()}) !! return Err(BoardError.Failed(err.message()))
         Ok(id)
     }
 
@@ -110,8 +112,8 @@ Board: struct {
 
     // Counts a run, at midnight UTC on each leap day.
     #App.Every(cron: "0 0 29 2 *") leap_day: fn(self) -> Int BoardError! {
-        runs: (leap_runs(self.store) ?? return Err(err)) + 1
-        _: counts_in(self.store).put(Count{name: "leap_day", runs: runs}) ?? return Err(BoardError.Failed(err.message()))
+        runs: (leap_runs(self.store) !! return Err(err)) + 1
+        _: counts_in(self.store).put(Count{name: "leap_day", runs: runs}) !! return Err(BoardError.Failed(err.message()))
         Ok(runs)
     }
 }
@@ -119,27 +121,27 @@ Board: struct {
 // Serves `board` on a task of its own; serving starts its schedule and
 // takes the jobs' rows no server holds.
 serve_board: fn(board: ^^Board) {
-    server: web.app().mount(board).bind("127.0.0.1:0") ?? panic("bind the board")
+    server: web.app().mount(board).bind("127.0.0.1:0") !! panic("bind the board")
     serving: task { server.serve() }
     serving.detach()
 }
 
 // Queues the jobs through `board`: whether its call committed.
-add_jobs: fn(board: app.Remote<Board>) -> Bool Never! {
-    _: board.add() ?? return false
+add_jobs: fn(board: app.Remote<Board>) -> Bool {
+    _: board.add() !! return false
     true
 }
 
-queue: fn() {
+queue: fn() Err! {
     store: db.open("board.db")
     note_runs: Shared{0}
     doomed_runs: Shared{0}
-    serve_board(Board{store: store.copy(), going_down: true, note_runs: note_runs.copy(), doomed_runs: doomed_runs.copy()})
+    serve_board(Board{store: store.copy(), going_down: true, note_runs: note_runs.copy(), doomed_runs: doomed_runs.copy()})!
     if !add_jobs(app.remote(Board{store: store.copy(), going_down: true, note_runs: note_runs.copy(), doomed_runs: doomed_runs.copy()})) {
         panic("the add commits")
     }
     loop _ in 0..<1000 {
-        if cell_of(note_runs) > 0 && cell_of(doomed_runs) > 0 && (leap_runs(store) ?? 0) > 0 {
+        if cell_of(note_runs) > 0 && cell_of(doomed_runs) > 0 && (leap_runs(store) !! 0) > 0 {
             break
         }
         time.sleep(10ms)
@@ -147,25 +149,25 @@ queue: fn() {
     // Each failed run is recorded on its row as it ends; the next runs
     // wait half a second.
     time.sleep(200ms)
-    print("queued; note runs: {cell_of(note_runs)}, doomed runs: {cell_of(doomed_runs)}, leap day runs: {leap_runs(store) ?? 0}")
+    print("queued; note runs: {cell_of(note_runs)}, doomed runs: {cell_of(doomed_runs)}, leap day runs: {leap_runs(store) !! 0}")
     process.exit(0)
 }
 
-restart: fn() {
+restart: fn() Err! {
     store: db.open("board.db")
     note_runs: Shared{0}
     doomed_runs: Shared{0}
-    serve_board(Board{store: store.copy(), going_down: false, note_runs: note_runs.copy(), doomed_runs: doomed_runs.copy()})
+    serve_board(Board{store: store.copy(), going_down: false, note_runs: note_runs.copy(), doomed_runs: doomed_runs.copy()})!
     loop _ in 0..<3000 {
-        if note_text(store, 7) != "none" && cell_of(doomed_runs) > 0 -> break
+        if note_text(store, 7) != "none" && cell_of(doomed_runs) > 0 { break }
         time.sleep(10ms)
     }
     // A job with runs left would be taken again once its row's time passed.
     time.sleep(7000ms)
     print("note 7: {note_text(store, 7)}")
-    print("note runs: {cell_of(note_runs)}, doomed runs: {cell_of(doomed_runs)}, leap day runs: {leap_runs(store) ?? 0}")
+    print("note runs: {cell_of(note_runs)}, doomed runs: {cell_of(doomed_runs)}, leap day runs: {leap_runs(store) !! 0}")
 }
 
 run: fn() {
-    if process.args().contains("queue") -> queue() else -> restart()
+    if process.args().contains("queue") { queue()! } else { restart()! }
 }

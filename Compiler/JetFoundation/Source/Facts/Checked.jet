@@ -5,7 +5,7 @@ TraitID: struct {
     value: U64,
 }
 
-trait_ref_id: fn(identity: String) -> TraitID Never! {
+trait_ref_id: fn(identity: String) -> TraitID {
     TraitID{value: stable_id("trait", identity)}
 }
 
@@ -19,19 +19,19 @@ TraitRef: struct {
     name: String,
 }
 
-trait_ref_named: fn(name: String) -> TraitRef Never! {
-    TraitRef{id: trait_ref_id(name), name: name}
+trait_ref_named: fn(name: String) -> TraitRef {
+    TraitRef{id: trait_ref_id(name), name: name.copy()}
 }
 
 // The registered native Codec definitions, shared by checking and lowering.
-builtin_codec_trait_name: fn(codec: SerdeCodec) -> String Never! {
+builtin_codec_trait_name: fn(codec: SerdeCodec) -> String {
     if codec == {
         .Encode -> "Encode"
         .Decode -> "Decode"
     }
 }
 
-builtin_codec_trait_ref: fn(codec: SerdeCodec) -> TraitRef Never! {
+builtin_codec_trait_ref: fn(codec: SerdeCodec) -> TraitRef {
     trait_ref_named(builtin_codec_trait_name(codec))
 }
 
@@ -58,7 +58,7 @@ SharedLifetime: enum {
     Attempt,
 }
 
-shared_lifetime_core_member: fn(name: String) -> SharedLifetime? Never! {
+shared_lifetime_core_member: fn(name: String) -> SharedLifetime? {
     if name == {
         "__process_shared" -> Val(SharedLifetime.Process)
         "__world_shared" -> Val(SharedLifetime.World)
@@ -70,10 +70,10 @@ shared_lifetime_core_member: fn(name: String) -> SharedLifetime? Never! {
 
 // Both decimals are canonical BigInt keys, so sign, digit count, then lexical
 // order compare their exact numeric values without parsing or allocating limbs.
-big_integer_key_compare: fn(left: String, right: String) -> Int Never! {
+big_integer_key_compare: fn(left: String, right: String) -> Int {
     left_negative: left.starts_with("-")
     right_negative: right.starts_with("-")
-    if left_negative != right_negative -> return if left_negative -> -1 else -> 1
+    if left_negative != right_negative { return if left_negative { -1 } else { 1 } }
     order: if {
         left.len() < right.len() -> -1
         left.len() > right.len() -> 1
@@ -81,7 +81,7 @@ big_integer_key_compare: fn(left: String, right: String) -> Int Never! {
         left > right -> 1
         else -> 0
     }
-    if left_negative -> -order else -> order
+    if left_negative { -order } else { order }
 }
 
 // A view of Type, plus `Record`; ClosedListViews.jet checks it.
@@ -131,12 +131,26 @@ ComponentExportParam: struct {
 
 // The built-in boundary typed heads; boundary_head_owner_module names each
 // one's owner module.
-BOUNDARY_TYPED_HEADS: [String]{"Path", "URL", "DateTime", "HTML", "Sh", "SQL"}
+BOUNDARY_TYPED_HEADS: [String]{"Path", "URL", "DateTime", "HTML", "Sh", "SQL", "Regex", "Complex", "Complex32", "Quaternion"}
+
+// One remapped semantic token produced by a DSL literal's `parse`/`highlight`.
+DSLSemanticTokenFact: struct {
+    span: Span,
+    kind: Int,
+    modifiers: Int,
+}
+
+// One DSL literal region in a module: its raw body span and the absolute spans
+// of its embedded Jet expression holes.
+DSLRegionFact: struct {
+    body_span: Span,
+    hole_spans: [Span],
+}
 
 // The Core module whose runtime serves a boundary typed head (its usage and
 // linkage key), not necessarily a record of the same type.
 boundary_head_owner_module: fn(name: String) -> String? {
-    if name == "Path" -> return Val("core.files")
+    if name == "Path" { return Val("core.files") }
     boundary_head_carrier_module(name)
 }
 
@@ -144,21 +158,21 @@ boundary_head_owner_module: fn(name: String) -> String? {
 // that declares the head's bare spelling (CORE_BARE_SOURCE_MODULES). Path
 // stays the native boundary carrier, distinct from core.files.path's record.
 boundary_head_carrier_module: fn(name: String) -> String? {
-    if name == "Path" || !BOUNDARY_TYPED_HEADS.contains(name) -> return None
-    if name == "DateTime" -> return Val("core.time")
+    if name == "Path" || !BOUNDARY_TYPED_HEADS.contains(name) { return None }
+    if name == "DateTime" { return Val("core.time") }
+    if name == "Regex" { return Val("core.regex") }
+    if name == "Complex" || name == "Complex32" || name == "Quaternion" { return Val("core.math") }
     core_bare_source_module(name)
 }
 
 // #4318: why a checked clone duplicates its operand. Every copy carries the
 // sema decision that made it; lowering and backends never print a clone
-// without one. Share (a value still used later) and Materialize (an argument
-// copied into place) are copies sema made that allocate and walk data; a
-// copy the source never writes that is bitwise or a Shared handle's
-// reference-count bump is Scalar.
+// without one. Materialize (an argument copied into place) is a copy sema
+// made that allocates and walks data; a copy the source never writes that is
+// bitwise or a Shared handle's reference-count bump is Scalar.
 CopyFact: enum {
     Explicit,
     Materialize,
-    Share,
     Scalar,
     ViewMaterialize,
 }
@@ -181,7 +195,7 @@ TIntegerBounds: struct {
     hi: Int,
 }
 
-integer_bounds_exact: fn(value: Int) -> TIntegerBounds Never! {
+integer_bounds_exact: fn(value: Int) -> TIntegerBounds {
     TIntegerBounds{lo: value, hi: value}
 }
 
@@ -192,12 +206,12 @@ TLocal: struct {
     name: String,
     symbol_id: SymbolID?{None},
     span: Span,
-    ty: Type,
+    ty: TypeID,
     generated: Bool,
     deref: Bool,
     address_lifetime: TAddressLifetime?,
     persist_key: String?,
-    persist_ty: Type?,
+    persist_ty: TypeID,
     mutable: Bool,
     string_bytes_source: TLocal?,
     integer_bounds: TIntegerBounds?,
@@ -210,7 +224,9 @@ TLocal: struct {
     // A read-only binding of a place (`x: rows[i]`) that reads the place
     // itself instead of a copy: sema proved neither the binding nor the
     // variable the place reads is written, moved or captured while it lives
-    // (JetSema Ownership/PlaceBorrows.jet).
+    // (JetSema Ownership/PlaceBorrows.jet). On the loop variable of a text
+    // walk (`loop piece in s.split(sep)`), the walk reads its text and
+    // separator in place.
     place_borrow: Bool{false},
     // Why an immutable `name: value` binder that calls code is computed at
     // run time: compiling could not compute it (it stops, runs out of steps,
@@ -218,22 +234,22 @@ TLocal: struct {
     run_time_reason: String?{None},
 }
 
-checked_user_local: fn(name: String, span: Span, ty: Type) -> TLocal Never! {
-    TLocal{name: name, span: span, ty: ty, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: None, mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+checked_user_local: fn(name: String, span: Span, ty: TypeID) -> TLocal {
+    TLocal{name: name.copy(), span: span, ty: ty, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: type_none(), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
 }
 
-checked_symbol_local: fn(name: String, span: Span, symbol_id: SymbolID, ty: Type) -> TLocal Never! {
+checked_symbol_local: fn(name: String, span: Span, symbol_id: SymbolID, ty: TypeID) -> TLocal {
     ^local: checked_user_local(name, span, ty)
     local.symbol_id = Val(symbol_id)
     local
 }
 
-checked_generated_local: fn(name: String, span: Span, ty: Type) -> TLocal Never! {
-    TLocal{name: name, span: span, ty: ty, generated: true, deref: false, address_lifetime: None, persist_key: None, persist_ty: None, mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+checked_generated_local: fn(name: String, span: Span, ty: TypeID) -> TLocal {
+    TLocal{name: name.copy(), span: span, ty: ty, generated: true, deref: false, address_lifetime: None, persist_key: None, persist_ty: type_none(), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
 }
 
-checked_persistent_local: fn(name: String, module_name: String, ty: Type, span: Span) -> TLocal Never! {
-    TLocal{name: name, span: span, ty: ty.copy(), generated: false, deref: false, address_lifetime: Val(TAddressLifetime.Static), persist_key: Val("{module_name}.{name}"), persist_ty: Val(ty), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+checked_persistent_local: fn(name: String, module_name: String, ty: TypeID, span: Span) -> TLocal {
+    TLocal{name: name.copy(), span: span, ty: ty.copy(), generated: false, deref: false, address_lifetime: Val(TAddressLifetime.Static), persist_key: Val("{module_name}.{name}"), persist_ty: ty, mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
 }
 
 TUnaryOp: enum {
@@ -251,20 +267,23 @@ TIndexKind: enum {
     User(name: String),
     LayoutField(name: String),
     Pool,
+    // `c.get(k)?.field = v`: the element of a list, view, map or Slots the
+    // key finds; the write and its right side run only when it finds one.
+    Get,
     // `map[key, or: start]`: the index is a (key, start) Tuple node, and a
     // missing key gets `start` before the slot is read or written.
     MapOr,
 }
 
 TFnCoerce: struct {
-    ty: Type,
+    ty: TypeID,
     already_boxed: Bool,
 }
 
 TFieldRef: struct {
     owner: SymbolID?,
     name: String,
-    ty: Type,
+    ty: TypeID,
     boxed: Bool,
 }
 
@@ -281,7 +300,7 @@ TPatternPosition: enum {
 TPatternBindingFact: struct {
     name: String,
     span: Span,
-    ty: Type,
+    ty: TypeID,
     mutable: Bool,
     symbol_id: SymbolID?,
 }
@@ -293,39 +312,23 @@ TListPatternRest: struct {
 
 TTextPatternPart: enum {
     Literal(value: String),
-    Hole(name: String, ty: Type, span: Span),
+    Hole(name: String, ty: TypeID, span: Span),
 }
 
 TBinaryPatternPart: enum {
     Literal(value: [U8]),
-    Bits(name: String, width: Int, big_endian: Bool, ty: Type, span: Span),
-    Rest(name: String, ty: Type, span: Span),
+    Bits(name: String, width: Int, big_endian: Bool, ty: TypeID, span: Span),
+    Rest(name: String, ty: TypeID, span: Span),
 }
 
 TLetWrapper: enum {
     Plain,
-    AutomaticRoot,
 }
 
 TLetTy: enum {
     Inferred,
     StrView,
-    Annotated(ty: Type, wrapper: TLetWrapper),
-}
-
-TGCPromotion: struct {
-    span: Span,
-    scope: String,
-    policy_provenance: String,
-    reason: String,
-    edges: [TGCPromotionEdge],
-    collection_len: Int?,
-}
-
-TGCPromotionEdge: struct {
-    binding: String,
-    slot: String,
-    group: Int,
+    Annotated(ty: TypeID, wrapper: TLetWrapper),
 }
 
 TContractKind: enum {
@@ -353,8 +356,8 @@ TContractSite: struct {
 }
 
 TContractResult: struct {
-    carrier_ty: Type,
-    binding_ty: Type,
+    carrier_ty: TypeID,
+    binding_ty: TypeID,
     carrier_local: TLocal,
     binding_local: TLocal,
     mode: TContractResultMode,
@@ -367,9 +370,43 @@ TDestructureBinding: struct {
 
 TTransactionSnapshot: struct {
     local: TLocal,
-    rollback_type: Type?,
-    snapshot_method: TMethodRef?,
-    restore_method: TMethodRef?,
+}
+
+TDeferWhen: enum {
+    Always,
+    Ok,
+    Err,
+}
+
+TDeferScope: enum {
+    Block,
+    Fn,
+    Transact,
+}
+
+TDeferMultiplicity: enum {
+    Once,
+    Bounded,
+    Unbounded,
+}
+
+TDeferHandover: struct {
+    local: TLocal,
+    ty: TypeID,
+    slot_id: Int,
+    takes: Bool,
+    decl_scope_depth: Int,
+}
+
+TDeferSpec: struct {
+    when: TDeferWhen,
+    scope: TDeferScope,
+    label: String,
+    multiplicity: TDeferMultiplicity,
+    bound: Int,
+    exits_transaction: Bool,
+    handovers: [TDeferHandover],
+    site_id: Int,
 }
 
 TUnsafeGate: struct {
@@ -413,11 +450,11 @@ TForInMethod: enum {
     EncodingReader(reader_type: String),
     // `failure` routes a failure of `next` up from the loop header, as an
     // implicit fallible call routes it; `Never` when `next` can't fail.
-    Iterable(coll_type: String, iter_type: String, iter_symbol: String, next_symbol: String, item_type: Type, failure: TTryConvert),
+    Iterable(coll_type: String, iter_type: String, iter_symbol: String, next_symbol: String, item_type: TypeID, failure: TTryConvert),
 }
 
 TPreludeArg: enum {
-    Jet(ty: Type),
+    Jet(ty: TypeID),
     HostUsize,
 }
 
@@ -488,7 +525,7 @@ TClosureOp: enum {
 
 TCanonicalField: struct {
     name: String,
-    ty: Type,
+    ty: TypeID,
 }
 
 TListRemoveMode: enum {
@@ -548,6 +585,7 @@ TBuiltinOp: enum {
     IndexOf,
     Reverse,
     SwapList,
+    SwapMap,
     ListFill,
     ListFillRepeat,
     Sort,
@@ -648,8 +686,8 @@ TBuiltinOp: enum {
     ListReplace,
     Indexed,
     Indexes,
-    Zip(mode: TZipMode, fields: [String], flatten: Bool, input_count: Int, fill_mode: TZipFillMode, field_types: [Type]),
-    OptionZip(elem_ty: Type),
+    Zip(mode: TZipMode, fields: [String], flatten: Bool, input_count: Int, fill_mode: TZipFillMode, field_types: [TypeID]),
+    OptionZip(elem_ty: TypeID),
     SetFrom,
     SetInsert,
     SetUpdate,
@@ -729,6 +767,7 @@ TBuiltinOp: enum {
     ViewNew(line: Int),
     SplitWrite,
     GetDisjointWrite,
+    RangeRev,
 }
 
 // `s.insert(at, text)`, `s.remove(from, to)`, `s.truncate(n)` and
@@ -804,10 +843,39 @@ TTryConvert: enum {
     NoConversion,
     Never,
     DefaultErr,
-    Typed(fn_name: String, source: Type, target: Type),
+    Typed(fn_name: String, source: TypeID, target: TypeID),
     WidenUnion(enum_name: String, tag: String),
     RewidenUnion(enum_name: String),
-    TypedIntoUnion(fn_name: String, source: Type, target: Type, enum_name: String, tag: String),
+    TypedIntoUnion(fn_name: String, source: TypeID, target: TypeID, enum_name: String, tag: String),
+}
+
+// A failure value read as the default `Err` (an argument, a binding, a
+// returned or compared value) converts the way a `!` into an `Err` contract
+// does: through its conversion routine, keeping the failure's own value and
+// its `source -> Err` step on the Err. The checked tree holds it as the host
+// method `FAILURE_INTO_ERR_METHOD` followed by the routine's key, on the
+// failure value, with the failure's type as its one argument (a type path).
+FAILURE_INTO_ERR_METHOD: "__jet_into_err "
+
+FailureIntoErr: struct {
+    // The conversion routine's symbol key.
+    key: String,
+    // The failure type it converts.
+    source: TypeID,
+}
+
+// The conversion a checked node that reads a failure value as `Err` names,
+// or None for any other node.
+failure_into_err_node: fn(tree: BodyTree, kind: NodeKind) -> FailureIntoErr? {
+    if kind == .HostCall(call) {
+        if call == .Method(_, method, args) {
+            if !method.starts_with(FAILURE_INTO_ERR_METHOD) || args.len() != 1 { return None }
+            if body_node(tree, args[0]).kind == .TypePath(source) {
+                return Val(FailureIntoErr{key: method.slice(FAILURE_INTO_ERR_METHOD.len(), method.len()), source: source})
+            }
+        }
+    }
+    None
 }
 
 // A union error whose every member is a member of the enclosing union.
@@ -817,9 +885,9 @@ TTryConvert: enum {
 
 TFailureCarrier: enum {
     Infallible,
-    Result(success: Type, error: Type),
-    Optional(value: Type),
-    Diverges(value: Type),
+    Result(success: TypeID, error: TypeID),
+    Optional(value: TypeID),
+    Diverges(value: TypeID),
 }
 
 TCaptureFacts: struct {
@@ -830,29 +898,42 @@ TCaptureFacts: struct {
     frozen: [String],
     materialized: [String],
     moved: [String],
-    // The positions in the lambda's captures that a `task.group` child, or a
-    // branch of a scoped `task.all`, `task.race` or `task.any`, borrows from an
+    // The positions in the lambda's captures that a `#Task(.Group)` child, or a
+    // branch of a scoped `#Task`, `#Task(.Race)` or `#Task(.Any)`, borrows from an
     // owner that outlives the join, with a sendable type: IR holds each by
     // address instead of copying it into the task's box.
     lent: [Int],
+    // A lambda bound to a local or called where it is written that takes a
+    // capture (`moved`): sema lets it run once, so its body owns what it
+    // takes from its start, as a `#Once` body does (ir_lambda_box).
+    runs_once: Bool{false},
+    // The captures that must stay on the thread that made them: a `Cell`, a
+    // `#Local` value (a guard among them), a `#Local` reactive handle, or a
+    // local bound to a lambda that holds one. Whatever runs this lambda on a
+    // task would take them to another thread (E1102).
+    confined: [String]{[String]{}},
+    // The captures of a lambda that does not escape where it is written that
+    // hold a guard: it is lent to the call it is passed to, and a callee that
+    // keeps it past the call would keep the guard (E0236).
+    guards: [String]{[String]{}},
 }
 
 TCapture: struct {
     source: String,
     local: TLocal,
-    ty: Type,
+    ty: TypeID,
 }
 
 TWebParamReconstruction: struct {
     local: TLocal,
-    ty: Type,
+    ty: TypeID,
     fields: [TWebParamField],
 }
 
 TWebParamField: struct {
     field: String,
     parameter: String,
-    ty: Type,
+    ty: TypeID,
 }
 
 TOriginProjection: struct {
@@ -870,6 +951,16 @@ TTypedGoal: struct {
     span: Span,
     expected: String,
     candidates: [String],
+}
+
+// One `#CatchAll` arm accepted on a closed-set dispatch table: the arm and
+// marker spans, the subject type name, and the unlisted cases it covers, so
+// LSP hover can show which cases the catch-all absorbs.
+TCatchAllFact: struct {
+    arm_span: Span,
+    marker_span: Span,
+    subject: String,
+    cases: [String],
 }
 
 // A fixed-list index sema proved in range from its index's bounds: the index
@@ -895,8 +986,8 @@ TSerdeCodec: enum {
 
 TFuncKind: enum {
     TopLevel,
-    Method(self_convention: AccessConvention?, owner_type: Type),
-    TraitMethod(is_unsafe: Bool, self_convention: AccessConvention?, owner_type: Type, trait_name: SymbolID, serde_codec: TSerdeCodec?),
+    Method(self_convention: AccessConvention?, owner_type: TypeID),
+    TraitMethod(is_unsafe: Bool, self_convention: AccessConvention?, owner_type: TypeID, trait_name: SymbolID, serde_codec: TSerdeCodec?),
 }
 
 // A typed cost site's kind. StopPoll is a check the compiler emits where a
@@ -920,14 +1011,14 @@ TCostState: enum {
 // The interned TypeID that a body's sorted rows (BodyTree.expr_types) file
 // for node id `id`. The row as far from the end as `id` is from the last id
 // is tried first, as body_node does.
-checked_expr_type_id: fn(rows: [TExprType], id: Int) -> TypeID? Never! {
+checked_expr_type_id: fn(rows: [TExprType], id: Int) -> TypeID? {
     count: rows.len()
     if count > 0 {
         last_idx: count - 1
         guess: last_idx - (rows[last_idx].id - id)
         if guess >= 0 && guess < count {
             if rows[guess].id == id {
-                if guess == 0 || rows[guess - 1].id < id -> return Val(rows[guess].ty)
+                if guess == 0 || rows[guess - 1].id < id { return Val(rows[guess].ty) }
             }
         }
     }
@@ -935,9 +1026,9 @@ checked_expr_type_id: fn(rows: [TExprType], id: Int) -> TypeID? Never! {
     ^high: count
     loop low < high {
         middle: (low + high) >> 1
-        if rows[middle].id < id -> low = middle + 1 else -> high = middle
+        if rows[middle].id < id { low = middle + 1 } else { high = middle }
     }
-    if low < count && rows[low].id == id -> return Val(rows[low].ty)
+    if low < count && rows[low].id == id { return Val(rows[low].ty) }
     None
 }
 

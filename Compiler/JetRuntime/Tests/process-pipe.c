@@ -1,6 +1,6 @@
 // Allocation ledger-zero: pending RtL8a6 ProgramAllocator facts SHA.
 // Pipe40 ownership/position witnesses against real Jet allocation and OS fds.
-// No Rust layout, fake allocator, synthetic stop or fixed host line iterator.
+// No foreign layout, fake allocator, synthetic stop or fixed host line iterator.
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <errno.h>
@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "JetStringValue.h"
 
 typedef intptr_t Word;
 typedef struct { Word stride, clone, drop, show, equal, compare, kind, child0, child1; } Meta;
@@ -21,7 +22,7 @@ extern Word jet_fd_retain_raw(Word);
 extern void jet_fd_drop_raw(Word);
 extern Word jet_fd_write_raw(Word, const void *, Word, Word *, bool *);
 extern Word jet_fd_seek_raw(Word, Word, Word, Word *, bool *);
-extern Word jet_fd_adopt_raw(Word, Word, bool);
+extern Word jet_fd_adopt_raw(Word, JetString *, bool);
 extern Word jet_process_pipe_take_raw(Word);
 extern void jet_process_pipe_close_raw(Word);
 extern Word jet_process_stream_line_bytes_raw(Word, Word, Word, Word);

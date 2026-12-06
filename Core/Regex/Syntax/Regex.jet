@@ -2,6 +2,7 @@
 // AST-to-Node lowering for `core.regex.compile` / `Regex{...}`.
 use {
     core.grammar.[Grammar]
+    core.grammar.error.[GrammarError]
 }
 
 // Parse-tree node kinds (matching Core/Regex/Regex.jet constants).
@@ -39,58 +40,64 @@ priv K_NEGATED: 8
 priv MAX_REPEAT: 1000
 priv MAX_NEST: 250
 
+#Error
+RegexSyntaxError: struct {
+    offset: Int,
+    reason: String,
+}
+
 #Allow(Jet.RawMultilineHtml, "regex grammar includes group forms `(?<name>...)` and `(?<=...)`")
-priv Pattern: Grammar{"""
-    pattern   : body=alt EOF ;
-    alt       : first=seq rest+=alt_arm* ;
-    alt_arm   : '|' branch=seq ;
-    seq       : pieces+=piece* ;
-    piece     : body=atom quant=quantifier? ;
-    quantifier: op=quant_op lazy=LAZY? ;
-    quant_op  : '*' # Star
-              | '+' # Plus
-              | '?' # Opt
-              | raw=QUANT_RANGE # Range
-              ;
-    atom      : '.' # Any
-              | '^' # LineStart
-              | '$' # TextEnd
-              | '(' body=alt ')' # Capture
-              | GRP_NONCAP body=alt ')' # NonCapture
-              | head=GRP_NAMED body=alt ')' # Named
-              | GRP_LOOKAHEAD_POS body=alt ')' # LookaheadPos
-              | GRP_LOOKAHEAD_NEG body=alt ')' # LookaheadNeg
-              | GRP_LOOKBEHIND_POS body=alt ')' # LookbehindPos
-              | GRP_LOOKBEHIND_NEG body=alt ')' # LookbehindNeg
-              | raw=CHAR_CLASS # CharClass
-              | raw=ESC_ASSERT # EscAssert
-              | raw=ESC_CLASS # EscClass
-              | raw=ESC_UNICODE # EscUnicode
-              | raw=ESC_HEX # EscHex
-              | raw=ESC_UNI # EscUni
-              | raw=ESC_CTRL # EscCtrl
-              | raw=ESC_PUNCT # EscPunct
-              | raw=LIT # Lit
-              ;
-    LAZY               : '?' ;
-    GRP_NONCAP         : '(?:' ;
-    GRP_LOOKAHEAD_POS  : '(?=' ;
-    GRP_LOOKAHEAD_NEG  : '(?!' ;
-    GRP_LOOKBEHIND_POS : '(?<=' ;
-    GRP_LOOKBEHIND_NEG : '(?<!' ;
-    GRP_NAMED          : '(?' 'P'? '<' [A-Za-z_] [A-Za-z0-9_]* '>' ;
-    QUANT_RANGE        : '{{' [0-9]+ (',' [0-9]*)? '}}' ;
-    CHAR_CLASS         : '[' ('^' (']' | CLS_ESC | [^\\\[\]]) | (']' | CLS_ESC | [^\\\[\]\^])) (CLS_ESC | [^\\\[\]])* ']' ;
-    fragment CLS_ESC   : '\\' ([dDwWsSnrtfva] | [pP] ('{{' ('L' | 'Letter' | 'Alphabetic' | 'N' | 'Number' | 'White_Space' | 'Whitespace') '}}' | [LN]) | 'x' ([0-9A-Fa-f] [0-9A-Fa-f] | '{{' [0-9A-Fa-f]+ '}}') | 'u' ([0-9A-Fa-f] [0-9A-Fa-f] [0-9A-Fa-f] [0-9A-Fa-f] | '{{' [0-9A-Fa-f]+ '}}') | [ !"#$%&'()*+,\-./:;=?@\[\\\]^_`{{|}}~]) ;
-    ESC_ASSERT         : '\\' [bBAz] ;
-    ESC_CLASS          : '\\' [dDwWsS] ;
-    ESC_UNICODE        : '\\' [pP] ('{{' ('L' | 'Letter' | 'Alphabetic' | 'N' | 'Number' | 'White_Space' | 'Whitespace') '}}' | [LN]) ;
-    ESC_HEX            : '\\x' ([0-9A-Fa-f] [0-9A-Fa-f] | '{{' [0-9A-Fa-f]+ '}}') ;
-    ESC_UNI            : '\\u' ([0-9A-Fa-f] [0-9A-Fa-f] [0-9A-Fa-f] [0-9A-Fa-f] | '{{' [0-9A-Fa-f]+ '}}') ;
-    ESC_CTRL           : '\\' [nrtfva] ;
-    ESC_PUNCT          : '\\' [ !"#$%&'()*+,\-./:;=?@\[\\\]^_`{{|}}~] ;
-    LIT                : [^\\.\^$|()*+?{{\[] ;
-"""}
+priv Pattern: Grammar{
+        pattern   : body=alt EOF ;
+        alt       : first=seq rest+=alt_arm* ;
+        alt_arm   : '|' branch=seq ;
+        seq       : pieces+=piece* ;
+        piece     : body=atom quant=quantifier? ;
+        quantifier: op=quant_op lazy=LAZY? ;
+        quant_op  : '*' # Star
+                  | '+' # Plus
+                  | '?' # Opt
+                  | raw=QUANT_RANGE # Range
+                  ;
+        atom      : '.' # Any
+                  | '^' # LineStart
+                  | '$' # TextEnd
+                  | '(' body=alt ')' # Capture
+                  | GRP_NONCAP body=alt ')' # NonCapture
+                  | head=GRP_NAMED body=alt ')' # Named
+                  | GRP_LOOKAHEAD_POS body=alt ')' # LookaheadPos
+                  | GRP_LOOKAHEAD_NEG body=alt ')' # LookaheadNeg
+                  | GRP_LOOKBEHIND_POS body=alt ')' # LookbehindPos
+                  | GRP_LOOKBEHIND_NEG body=alt ')' # LookbehindNeg
+                  | raw=CHAR_CLASS # CharClass
+                  | raw=ESC_ASSERT # EscAssert
+                  | raw=ESC_CLASS # EscClass
+                  | raw=ESC_UNICODE # EscUnicode
+                  | raw=ESC_HEX # EscHex
+                  | raw=ESC_UNI # EscUni
+                  | raw=ESC_CTRL # EscCtrl
+                  | raw=ESC_PUNCT # EscPunct
+                  | raw=LIT # Lit
+                  ;
+        LAZY               : '?' ;
+        GRP_NONCAP         : '(?:' ;
+        GRP_LOOKAHEAD_POS  : '(?=' ;
+        GRP_LOOKAHEAD_NEG  : '(?!' ;
+        GRP_LOOKBEHIND_POS : '(?<=' ;
+        GRP_LOOKBEHIND_NEG : '(?<!' ;
+        GRP_NAMED          : '(?' 'P'? '<' [A-Za-z_] [A-Za-z0-9_]* '>' ;
+        QUANT_RANGE        : '{' [0-9]+ (',' [0-9]*)? '}' ;
+        CHAR_CLASS         : '[' ('^' (']' | CLS_ESC | [^\\\[\]]) | (']' | CLS_ESC | [^\\\[\]\^])) (CLS_ESC | [^\\\[\]])* ']' ;
+        fragment CLS_ESC   : '\\' ([dDwWsSnrtfva] | [pP] ('{' ('L' | 'Letter' | 'Alphabetic' | 'N' | 'Number' | 'White_Space' | 'Whitespace') '}' | [LN]) | 'x' ([0-9A-Fa-f] [0-9A-Fa-f] | '{' [0-9A-Fa-f]+ '}') | 'u' ([0-9A-Fa-f] [0-9A-Fa-f] [0-9A-Fa-f] [0-9A-Fa-f] | '{' [0-9A-Fa-f]+ '}') | [ !"#$%&'()*+,\-./:;=?@\[\\\]^_`{|}~]) ;
+        ESC_ASSERT         : '\\' [bBAz] ;
+        ESC_CLASS          : '\\' [dDwWsS] ;
+        ESC_UNICODE        : '\\' [pP] ('{' ('L' | 'Letter' | 'Alphabetic' | 'N' | 'Number' | 'White_Space' | 'Whitespace') '}' | [LN]) ;
+        ESC_HEX            : '\\x' ([0-9A-Fa-f] [0-9A-Fa-f] | '{' [0-9A-Fa-f]+ '}') ;
+        ESC_UNI            : '\\u' ([0-9A-Fa-f] [0-9A-Fa-f] [0-9A-Fa-f] [0-9A-Fa-f] | '{' [0-9A-Fa-f]+ '}') ;
+        ESC_CTRL           : '\\' [nrtfva] ;
+        ESC_PUNCT          : '\\' [ !"#$%&'()*+,\-./:;=?@\[\\\]^_`{|}~] ;
+        LIT                : [^\\.\^$|()*+?{\[] ;
+}
 
 /// Flat lowered regex AST produced from the `Pattern` grammar parse tree.
 RegexParsed: struct {
@@ -131,10 +138,22 @@ priv LowerState: struct {
     look_behind: [Bool],
     look_neg: [Bool],
     depth: Int,
+    pos: Int,
     failed: Bool,
+    err_offset: Int,
+    err_reason: String,
 }
 
-priv emit_node: fn(st: ^LowerState, kind: Int, a: Int, b: Int, left: Int, neg: Bool) -> Int Never! {
+priv fail_lower: fn(st: ^LowerState, at: Int, reason: String) -> Int {
+    if !st.failed {
+        st.failed = true
+        st.err_offset = at
+        st.err_reason = reason.copy()
+    }
+    0
+}
+
+priv emit_node: fn(st: ^LowerState, kind: Int, a: Int, b: Int, left: Int, neg: Bool) -> Int {
     id: st.node_kinds.len()
     st.node_kinds.push(kind)
     st.node_a.push(a)
@@ -146,9 +165,9 @@ priv emit_node: fn(st: ^LowerState, kind: Int, a: Int, b: Int, left: Int, neg: B
     id
 }
 
-priv emit_list: fn(st: ^LowerState, kind: Int, parts: [Int]) -> Int Never! {
+priv emit_list: fn(st: ^LowerState, kind: Int, parts: [Int]) -> Int {
     lo: st.kids.len()
-    loop part in parts -> st.kids.push(part)
+    loop part in parts { st.kids.push(part) }
     id: st.node_kinds.len()
     st.node_kinds.push(kind)
     st.node_a.push(0)
@@ -160,7 +179,7 @@ priv emit_list: fn(st: ^LowerState, kind: Int, parts: [Int]) -> Int Never! {
     id
 }
 
-priv emit_class: fn(st: ^LowerState, lo: Int, neg: Bool) -> Int Never! {
+priv emit_class: fn(st: ^LowerState, lo: Int, neg: Bool) -> Int {
     id: st.node_kinds.len()
     st.node_kinds.push(N_CLASS)
     st.node_a.push(0)
@@ -172,13 +191,13 @@ priv emit_class: fn(st: ^LowerState, lo: Int, neg: Bool) -> Int Never! {
     id
 }
 
-priv push_class_item: fn(st: ^LowerState, kind: Int, lo: Int, hi: Int) Never! {
+priv push_class_item: fn(st: ^LowerState, kind: Int, lo: Int, hi: Int) {
     st.cls_kinds.push(kind)
     st.cls_los.push(lo)
     st.cls_his.push(hi)
 }
 
-priv decode_scalars: fn(raw: [U8]) -> [Int] Never! {
+priv decode_scalars: fn(raw: [U8]) -> [Int] {
     ^out: [Int]{}
     ^i: 0
     n: raw.len()
@@ -207,57 +226,89 @@ priv decode_scalars: fn(raw: [U8]) -> [Int] Never! {
     out
 }
 
-priv hex_digit: fn(c: Int) -> Int Never! {
-    if c >= 48 && c <= 57 -> return c - 48
-    if c >= 97 && c <= 102 -> return c - 87
-    if c >= 65 && c <= 70 -> return c - 55
+priv scalar_text: fn(cp: Int) -> String {
+    ^out: [U8]{}
+    if cp < 128 {
+        out.push(U8{cp})
+    } else if cp < 2048 {
+        out.push(U8{192 | (cp >> 6)})
+        out.push(U8{128 | (cp & 63)})
+    } else if cp < 65536 {
+        out.push(U8{224 | (cp >> 12)})
+        out.push(U8{128 | ((cp >> 6) & 63)})
+        out.push(U8{128 | (cp & 63)})
+    } else {
+        out.push(U8{240 | (cp >> 18)})
+        out.push(U8{128 | ((cp >> 12) & 63)})
+        out.push(U8{128 | ((cp >> 6) & 63)})
+        out.push(U8{128 | (cp & 63)})
+    }
+    String.from_bytes(out) !! panic("core.regex.syntax.regex.scalar_text: Core-built text is not UTF-8: {err:Debug}")
+}
+
+priv hex_digit: fn(c: Int) -> Int {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    if c >= 65 && c <= 70 { return c - 55 }
     return -1
 }
 
-priv parse_hex_escape: fn(raw: String) -> Int? Never! {
+priv is_ascii_letter: fn(c: Int) -> Bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+priv is_escapable: fn(c: Int) -> Bool {
+    c >= 32 && c < 127 && c != 60 && c != 62 && !is_ascii_letter(c) && (c < 48 || c > 57)
+}
+
+priv is_group_name_char: fn(c: Int) -> Bool {
+    is_ascii_letter(c) || (c >= 48 && c <= 57) || c == 95
+}
+
+priv parse_hex_escape: fn(raw: String) -> Int? {
     bytes: raw.bytes()
-    if bytes.len() < 4 -> return None
+    if bytes.len() < 4 { return None }
     ^value: 0
     if (Int{bytes[2]}) == 123 {
         digits: bytes.len() - 4
-        if digits <= 0 || digits > 8 -> return None
+        if digits <= 0 || digits > 8 { return None }
         loop i in 3..<(bytes.len() - 1) {
             h: hex_digit(Int{bytes[i]})
-            if h < 0 -> return None
+            if h < 0 { return None }
             value = value * 16 + h
         }
     } else {
         loop i in 2..<bytes.len() {
             h: hex_digit(Int{bytes[i]})
-            if h < 0 -> return None
+            if h < 0 { return None }
             value = value * 16 + h
         }
     }
-    if value > 1114111 || (value >= 55296 && value <= 57343) -> return None
+    if value > 1114111 || (value >= 55296 && value <= 57343) { return None }
     Val(value)
 }
 
-priv decode_unicode_class_kind: fn(raw: String) -> Int Never! {
+priv decode_unicode_class_kind: fn(raw: String) -> Int {
     bytes: raw.bytes()
     neg: (Int{bytes[1]}) == 80
     ^name: ""
     if (Int{bytes[2]}) == 123 {
         ^buf: [U8]{}
-        loop i in 3..<(bytes.len() - 1) -> buf.push(bytes[i])
-        name = String.from_bytes(buf) ?? ""
+        loop i in 3..<(bytes.len() - 1) { buf.push(bytes[i]) }
+        name = String.from_bytes(buf) !! panic("core.regex.syntax.regex.decode_unicode_class_kind: Core-built text is not UTF-8: {err:Debug}")
     } else {
-        name = String.from_bytes([U8]{bytes[2]}) ?? ""
+        name = String.from_bytes([U8]{bytes[2]}) !! panic("core.regex.syntax.decode_unicode_class_kind: ESC_UNICODE's one-letter name (L or N) is not ASCII: {err:Debug}")
     }
-    base: if name == "L" || name == "Letter" || name == "Alphabetic" -> K_ALPHA else if name == "N" || name == "Number" -> K_NUMBER else -> K_SPACE
-    if neg -> base + K_NEGATED else -> base
+    base: if name == "L" || name == "Letter" || name == "Alphabetic" { K_ALPHA } else if name == "N" || name == "Number" { K_NUMBER } else { K_SPACE }
+    if neg { base + K_NEGATED } else { base }
 }
 
-priv decode_ctrl_scalar: fn(c: Int) -> Int Never! {
-    if c == 110 -> return 10
-    if c == 114 -> return 13
-    if c == 116 -> return 9
-    if c == 102 -> return 12
-    if c == 118 -> return 11
+priv decode_ctrl_scalar: fn(c: Int) -> Int {
+    if c == 110 { return 10 }
+    if c == 114 { return 13 }
+    if c == 116 { return 9 }
+    if c == 102 { return 12 }
+    if c == 118 { return 11 }
     7
 }
 
@@ -265,17 +316,16 @@ priv ClassCursor: struct {
     pos: Int,
 }
 
-priv decode_class_escape_at: fn(cps: [Int], cur: ^ClassCursor) -> Int? Never! {
-    // cur.pos points just past `\`.
-    if cur.pos >= cps.len() -> return None
+priv decode_class_escape_at: fn(cps: [Int], cur: ^ClassCursor) -> Int? {
+    if cur.pos >= cps.len() { return None }
     c: cps[cur.pos]
     cur.pos += 1
-    if c == 100 -> return Val(-(K_DIGIT + 1))
-    if c == 68 -> return Val(-(K_DIGIT + K_NEGATED + 1))
-    if c == 119 -> return Val(-(K_WORD + 1))
-    if c == 87 -> return Val(-(K_WORD + K_NEGATED + 1))
-    if c == 115 -> return Val(-(K_SPACE + 1))
-    if c == 83 -> return Val(-(K_SPACE + K_NEGATED + 1))
+    if c == 100 { return Val(-(K_DIGIT + 1)) }
+    if c == 68 { return Val(-(K_DIGIT + K_NEGATED + 1)) }
+    if c == 119 { return Val(-(K_WORD + 1)) }
+    if c == 87 { return Val(-(K_WORD + K_NEGATED + 1)) }
+    if c == 115 { return Val(-(K_SPACE + 1)) }
+    if c == 83 { return Val(-(K_SPACE + K_NEGATED + 1)) }
     if c == 112 || c == 80 {
         neg: c == 80
         ^buf: [U8]{}
@@ -285,14 +335,14 @@ priv decode_class_escape_at: fn(cps: [Int], cur: ^ClassCursor) -> Int? Never! {
                 buf.push(U8{cps[cur.pos]})
                 cur.pos += 1
             }
-            if cur.pos >= cps.len() -> return None
+            if cur.pos >= cps.len() { return None }
             cur.pos += 1
         } else {
-            if cur.pos >= cps.len() -> return None
+            if cur.pos >= cps.len() { return None }
             buf.push(U8{cps[cur.pos]})
             cur.pos += 1
         }
-        name: String.from_bytes(buf) ?? ""
+        name: String.from_bytes(buf) !! panic("core.regex.syntax.regex.decode_class_escape_at: Core-built text is not UTF-8: {err:Debug}")
         ^base: -1
         if name == "L" || name == "Letter" || name == "Alphabetic" {
             base = K_ALPHA
@@ -303,7 +353,7 @@ priv decode_class_escape_at: fn(cps: [Int], cur: ^ClassCursor) -> Int? Never! {
         } else {
             return None
         }
-        kind: if neg -> base + K_NEGATED else -> base
+        kind: if neg { base + K_NEGATED } else { base }
         return Val(-(kind + 1))
     }
     if c == 110 || c == 114 || c == 116 || c == 102 || c == 118 || c == 97 {
@@ -316,33 +366,34 @@ priv decode_class_escape_at: fn(cps: [Int], cur: ^ClassCursor) -> Int? Never! {
             ^digits: 0
             loop cur.pos < cps.len() && cps[cur.pos] != 125 {
                 h: hex_digit(cps[cur.pos])
-                if h < 0 -> return None
+                if h < 0 { return None }
                 cur.pos += 1
                 digits += 1
-                if digits > 8 -> return None
+                if digits > 8 { return None }
                 value = value * 16 + h
             }
-            if cur.pos >= cps.len() || digits == 0 -> return None
+            if cur.pos >= cps.len() || digits == 0 { return None }
             cur.pos += 1
         } else {
-            width: if c == 120 -> 2 else -> 4
+            width: if c == 120 { 2 } else { 4 }
             loop _ in 0..<width {
-                if cur.pos >= cps.len() -> return None
+                if cur.pos >= cps.len() { return None }
                 h: hex_digit(cps[cur.pos])
-                if h < 0 -> return None
+                if h < 0 { return None }
                 cur.pos += 1
                 value = value * 16 + h
             }
         }
-        if value > 1114111 || (value >= 55296 && value <= 57343) -> return None
+        if value > 1114111 || (value >= 55296 && value <= 57343) { return None }
         return Val(value)
     }
     Val(c)
 }
 
-priv lower_char_class: fn(st: ^LowerState, raw: String) -> Int Never! {
+priv lower_char_class: fn(st: ^LowerState, raw: String) -> Int {
+    class_start: st.pos
     cps: decode_scalars(raw.bytes())
-    // Skip leading `[` and trailing `]`.
+    st.pos += cps.len()
     end: cps.len() - 1
     ^cur: ClassCursor{pos: 1}
     ^neg: false
@@ -352,13 +403,11 @@ priv lower_char_class: fn(st: ^LowerState, raw: String) -> Int Never! {
     }
     lo: st.cls_kinds.len()
     loop cur.pos < end {
+        item_at: class_start + cur.pos
         ^first: 0
         if cps[cur.pos] == 92 {
             cur.pos += 1
-            first = decode_class_escape_at(cps, cur) ?? {
-                st.failed = true
-                return 0
-            }
+            first = decode_class_escape_at(cps, ^cur) ?? return fail_lower(^st, item_at, "invalid escape in character class")
         } else {
             first = cps[cur.pos]
             cur.pos += 1
@@ -367,30 +416,30 @@ priv lower_char_class: fn(st: ^LowerState, raw: String) -> Int Never! {
             cur.pos += 1
             ^last: 0
             if cps[cur.pos] == 92 {
+                esc_at: class_start + cur.pos
                 cur.pos += 1
-                last = decode_class_escape_at(cps, cur) ?? {
-                    st.failed = true
-                    return 0
-                }
+                last = decode_class_escape_at(cps, ^cur) ?? return fail_lower(^st, esc_at, "invalid escape in character class")
             } else {
                 last = cps[cur.pos]
                 cur.pos += 1
             }
-            if first < 0 || last < 0 || last < first {
-                st.failed = true
-                return 0
+            if first < 0 || last < 0 {
+                return fail_lower(^st, item_at, "a class range needs one character at each end")
             }
-            push_class_item(st, K_RANGE, first, last)
+            if last < first {
+                return fail_lower(^st, item_at, "the class range `{scalar_text(first)}-{scalar_text(last)}` runs backwards")
+            }
+            push_class_item(^st, K_RANGE, first, last)
         } else if first >= 0 {
-            push_class_item(st, K_CHAR, first, first)
+            push_class_item(^st, K_CHAR, first, first)
         } else {
-            push_class_item(st, -first - 1, 0, 0)
+            push_class_item(^st, -first - 1, 0, 0)
         }
     }
-    emit_class(st, lo, neg)
+    emit_class(^st, lo, neg)
 }
 
-priv parse_quant_range: fn(raw: String) -> [Int]? Never! {
+priv parse_quant_range: fn(st: ^LowerState, at: Int, raw: String) -> [Int]? {
     bytes: raw.bytes()
     ^i: 1
     end: bytes.len() - 1
@@ -398,11 +447,14 @@ priv parse_quant_range: fn(raw: String) -> [Int]? Never! {
     ^got_lo: false
     loop i < end && (Int{bytes[i]}) >= 48 && (Int{bytes[i]}) <= 57 {
         lo = lo * 10 + ((Int{bytes[i]}) - 48)
-        if lo > MAX_REPEAT -> return None
+        if lo > MAX_REPEAT { lo = MAX_REPEAT + 1 }
         got_lo = true
         i += 1
     }
-    if !got_lo -> return None
+    if !got_lo {
+        _: fail_lower(^st, at, "a counted repetition needs a number, as in `{{3}}`, `{{3,}}` or `{{3,5}}`")
+        return None
+    }
     ^hi: lo
     if i < end && (Int{bytes[i]}) == 44 {
         i += 1
@@ -412,81 +464,103 @@ priv parse_quant_range: fn(raw: String) -> [Int]? Never! {
             ^got_hi: false
             loop i < end && (Int{bytes[i]}) >= 48 && (Int{bytes[i]}) <= 57 {
                 v = v * 10 + ((Int{bytes[i]}) - 48)
-                if v > MAX_REPEAT -> return None
+                if v > MAX_REPEAT { v = MAX_REPEAT + 1 }
                 got_hi = true
                 i += 1
             }
-            if !got_hi -> return None
+            if !got_hi {
+                _: fail_lower(^st, at, "a counted repetition needs a number, as in `{{3}}`, `{{3,}}` or `{{3,5}}`")
+                return None
+            }
             hi = v
         }
     }
-    if i != end -> return None
-    if hi >= 0 && hi < lo -> return None
+    if i != end {
+        _: fail_lower(^st, at, "the counted repetition is never closed by a `}}`")
+        return None
+    }
+    if lo > MAX_REPEAT || hi > MAX_REPEAT {
+        _: fail_lower(^st, at, "a counted repetition may repeat at most {MAX_REPEAT} times")
+        return None
+    }
+    if hi >= 0 && hi < lo {
+        _: fail_lower(^st, at, "the repetition maximum {hi} is below its minimum {lo}")
+        return None
+    }
     Val([Int]{lo, hi})
 }
 
-priv extract_group_name: fn(head: String) -> String Never! {
+priv extract_group_name: fn(head: String) -> String {
     bytes: head.bytes()
-    start: if (Int{bytes[2]}) == 80 -> 4 else -> 3
+    start: if (Int{bytes[2]}) == 80 { 4 } else { 3 }
     ^out: [U8]{}
-    loop i in start..<(bytes.len() - 1) -> out.push(bytes[i])
-    String.from_bytes(out) ?? ""
+    loop i in start..<(bytes.len() - 1) { out.push(bytes[i]) }
+    String.from_bytes(out) !! panic("core.regex.syntax.regex.extract_group_name: Core-built text is not UTF-8: {err:Debug}")
 }
 
-priv lower_alt: fn(st: ^LowerState, node: Alt) -> Int Never! {
-    first: lower_seq(st, node.first)
-    if st.failed -> return 0
-    if node.rest.len() == 0 -> return first
+priv lower_alt: fn(st: ^LowerState, node: Alt) -> Int {
+    first: lower_seq(^st, node.first)
+    if st.failed { return 0 }
+    if node.rest.len() == 0 { return first }
     ^arms: [Int]{first}
     loop arm in node.rest {
-        id: lower_seq(st, arm.branch)
-        if st.failed -> return 0
+        st.pos += 1
+        id: lower_seq(^st, arm.branch)
+        if st.failed { return 0 }
         arms.push(id)
     }
-    emit_list(st, N_ALT, arms)
+    emit_list(^st, N_ALT, arms)
 }
 
-priv lower_seq: fn(st: ^LowerState, node: Seq) -> Int Never! {
-    if node.pieces.len() == 0 -> return emit_node(st, N_EMPTY, 0, 0, -1, false)
+priv lower_seq: fn(st: ^LowerState, node: Seq) -> Int {
+    if node.pieces.len() == 0 { return emit_node(^st, N_EMPTY, 0, 0, -1, false) }
     ^parts: [Int]{}
     loop piece in node.pieces {
-        id: lower_piece(st, piece)
-        if st.failed -> return 0
+        id: lower_piece(^st, piece)
+        if st.failed { return 0 }
         parts.push(id)
     }
-    if parts.len() == 1 -> return parts[0]
-    emit_list(st, N_SEQ, parts)
+    if parts.len() == 1 { return parts[0] }
+    emit_list(^st, N_SEQ, parts)
 }
 
-priv lower_piece: fn(st: ^LowerState, piece: Piece) -> Int Never! {
-    base: lower_atom(st, piece.body)
-    if st.failed -> return 0
+priv lower_piece: fn(st: ^LowerState, piece: Piece) -> Int {
+    base: lower_atom(^st, piece.body)
+    if st.failed { return 0 }
     quant: piece.quant ?? return base
+    at: st.pos
     lazy: quant.lazy != None
-    if quant.op == {
-        .Star -> emit_node(st, N_STAR, 0, -1, base, lazy)
-        .Plus -> emit_node(st, N_PLUS, 0, -1, base, lazy)
-        .Opt -> emit_node(st, N_OPT, 0, -1, base, lazy)
+    node_id: if quant.op == {
+        .Star -> {
+            st.pos += 1
+            emit_node(^st, N_STAR, 0, -1, base, lazy)
+        }
+        .Plus -> {
+            st.pos += 1
+            emit_node(^st, N_PLUS, 0, -1, base, lazy)
+        }
+        .Opt -> {
+            st.pos += 1
+            emit_node(^st, N_OPT, 0, -1, base, lazy)
+        }
         .Range(raw) -> {
-            bounds: parse_quant_range(raw) ?? {
-                st.failed = true
-                return 0
-            }
-            emit_node(st, N_RANGE, bounds[0], bounds[1], base, lazy)
+            st.pos += raw.bytes().len()
+            bounds: parse_quant_range(^st, at, raw) ?? return 0
+            emit_node(^st, N_RANGE, bounds[0], bounds[1], base, lazy)
         }
     }
+    if lazy { st.pos += 1 }
+    node_id
 }
 
-priv lower_group: fn(st: ^LowerState, capture: Bool, name: ^^String, body: Alt) -> Int Never! {
+priv lower_group: fn(st: ^LowerState, open: Int, name_at: Int, capture: Bool, name: ^^String, body: Alt) -> Int {
     if st.depth >= MAX_NEST {
-        st.failed = true
-        return 0
+        return fail_lower(^st, open, "groups may nest at most {MAX_NEST} deep")
     }
     if name != "" {
         loop other in st.names {
             if other == name {
-                st.failed = true
-                return 0
+                return fail_lower(^st, name_at, "the group name `{name}` is already taken")
             }
         }
     }
@@ -497,100 +571,381 @@ priv lower_group: fn(st: ^LowerState, capture: Bool, name: ^^String, body: Alt) 
         st.names.push(name)
     }
     st.depth += 1
-    inner: lower_alt(st, body)
+    inner: lower_alt(^st, body)
     st.depth -= 1
-    if st.failed -> return 0
-    if !capture -> return inner
-    emit_node(st, N_GROUP, index, 0, inner, false)
+    st.pos += 1
+    if st.failed { return 0 }
+    if !capture { return inner }
+    emit_node(^st, N_GROUP, index, 0, inner, false)
 }
 
-priv lower_look: fn(st: ^LowerState, behind: Bool, neg: Bool, body: Alt) -> Int Never! {
+priv lower_look: fn(st: ^LowerState, open: Int, behind: Bool, neg: Bool, body: Alt) -> Int {
     if st.depth >= MAX_NEST {
-        st.failed = true
-        return 0
+        return fail_lower(^st, open, "groups may nest at most {MAX_NEST} deep")
     }
     groups_before: st.groups
     st.depth += 1
-    inner: lower_alt(st, body)
+    inner: lower_alt(^st, body)
     st.depth -= 1
-    if st.failed || st.groups != groups_before {
-        st.failed = true
-        return 0
+    st.pos += 1
+    if st.failed { return 0 }
+    if st.groups != groups_before {
+        return fail_lower(^st, open, "a lookaround holds no capture group; write `(?:…)` inside it")
     }
     st.looks.push(inner)
     st.look_behind.push(behind)
     st.look_neg.push(neg)
     look_id: st.looks.len() - 1
-    emit_node(st, N_LOOK, look_id, 0, inner, false)
+    emit_node(^st, N_LOOK, look_id, 0, inner, false)
 }
 
-priv emit_single_class: fn(st: ^LowerState, member: Int) -> Int Never! {
+priv emit_single_class: fn(st: ^LowerState, member: Int) -> Int {
     lo: st.cls_kinds.len()
     if member >= K_NEGATED {
-        push_class_item(st, member - K_NEGATED, 0, 0)
-        return emit_class(st, lo, true)
+        push_class_item(^st, member - K_NEGATED, 0, 0)
+        return emit_class(^st, lo, true)
     }
-    push_class_item(st, member, 0, 0)
-    emit_class(st, lo, false)
+    push_class_item(^st, member, 0, 0)
+    emit_class(^st, lo, false)
 }
 
-priv lower_atom: fn(st: ^LowerState, atom: Atom) -> Int Never! {
+priv lower_atom: fn(st: ^LowerState, atom: Atom) -> Int {
+    at: st.pos
     if atom == {
-        .Any -> emit_node(st, N_ANY, 0, 0, -1, false)
-        .LineStart -> emit_node(st, N_ASSERT, A_LINE_START, 0, -1, false)
-        .TextEnd -> emit_node(st, N_ASSERT, A_TEXT_END, 0, -1, false)
-        .Capture(body) -> lower_group(st, true, "", body)
-        .NonCapture(body) -> lower_group(st, false, "", body)
-        .Named(head, body) -> lower_group(st, true, extract_group_name(head), body)
-        .LookaheadPos(body) -> lower_look(st, false, false, body)
-        .LookaheadNeg(body) -> lower_look(st, false, true, body)
-        .LookbehindPos(body) -> lower_look(st, true, false, body)
-        .LookbehindNeg(body) -> lower_look(st, true, true, body)
-        .CharClass(raw) -> lower_char_class(st, raw)
+        .Any -> {
+            st.pos += 1
+            emit_node(^st, N_ANY, 0, 0, -1, false)
+        }
+        .LineStart -> {
+            st.pos += 1
+            emit_node(^st, N_ASSERT, A_LINE_START, 0, -1, false)
+        }
+        .TextEnd -> {
+            st.pos += 1
+            emit_node(^st, N_ASSERT, A_TEXT_END, 0, -1, false)
+        }
+        .Capture(body) -> {
+            st.pos += 1
+            lower_group(^st, at, at + 1, true, "", body)
+        }
+        .NonCapture(body) -> {
+            st.pos += 3
+            lower_group(^st, at, at + 3, false, "", body)
+        }
+        .Named(head, body) -> {
+            name_start: at + (if (Int{head.bytes()[2]}) == 80 { 4 } else { 3 })
+            st.pos += head.bytes().len()
+            lower_group(^st, at, name_start, true, extract_group_name(head), body)
+        }
+        .LookaheadPos(body) -> {
+            st.pos += 3
+            lower_look(^st, at, false, false, body)
+        }
+        .LookaheadNeg(body) -> {
+            st.pos += 3
+            lower_look(^st, at, false, true, body)
+        }
+        .LookbehindPos(body) -> {
+            st.pos += 4
+            lower_look(^st, at, true, false, body)
+        }
+        .LookbehindNeg(body) -> {
+            st.pos += 4
+            lower_look(^st, at, true, true, body)
+        }
+        .CharClass(raw) -> lower_char_class(^st, raw)
         .EscAssert(raw) -> {
+            st.pos += 2
             c: Int{raw.bytes()[1]}
-            kind: if c == 98 -> A_WORD else if c == 66 -> A_NOT_WORD else if c == 65 -> A_TEXT_START else -> A_TEXT_END
-            emit_node(st, N_ASSERT, kind, 0, -1, false)
+            kind: if c == 98 { A_WORD } else if c == 66 { A_NOT_WORD } else if c == 65 { A_TEXT_START } else { A_TEXT_END }
+            emit_node(^st, N_ASSERT, kind, 0, -1, false)
         }
         .EscClass(raw) -> {
+            st.pos += 2
             c: Int{raw.bytes()[1]}
-            member: if c == 100 -> K_DIGIT else if c == 68 -> K_DIGIT + K_NEGATED else if c == 119 -> K_WORD else if c == 87 -> K_WORD + K_NEGATED else if c == 115 -> K_SPACE else -> K_SPACE + K_NEGATED
-            emit_single_class(st, member)
+            member: if c == 100 { K_DIGIT } else if c == 68 { K_DIGIT + K_NEGATED } else if c == 119 { K_WORD } else if c == 87 { K_WORD + K_NEGATED } else if c == 115 { K_SPACE } else { K_SPACE + K_NEGATED }
+            emit_single_class(^st, member)
         }
-        .EscUnicode(raw) -> emit_single_class(st, decode_unicode_class_kind(raw))
+        .EscUnicode(raw) -> {
+            st.pos += raw.bytes().len()
+            emit_single_class(^st, decode_unicode_class_kind(raw))
+        }
         .EscHex(raw) -> {
-            cp: parse_hex_escape(raw) ?? {
-                st.failed = true
-                return 0
-            }
-            emit_node(st, N_LIT, cp, 0, -1, false)
+            st.pos += raw.bytes().len()
+            cp: parse_hex_escape(raw) ?? return fail_lower(^st, at, "`\\x` names no Unicode scalar value")
+            emit_node(^st, N_LIT, cp, 0, -1, false)
         }
         .EscUni(raw) -> {
-            cp: parse_hex_escape(raw) ?? {
-                st.failed = true
-                return 0
-            }
-            emit_node(st, N_LIT, cp, 0, -1, false)
+            st.pos += raw.bytes().len()
+            cp: parse_hex_escape(raw) ?? return fail_lower(^st, at, "`\\u` names no Unicode scalar value")
+            emit_node(^st, N_LIT, cp, 0, -1, false)
         }
-        .EscCtrl(raw) -> emit_node(st, N_LIT, decode_ctrl_scalar(Int{raw.bytes()[1]}), 0, -1, false)
-        .EscPunct(raw) -> emit_node(st, N_LIT, Int{raw.bytes()[1]}, 0, -1, false)
+        .EscCtrl(raw) -> {
+            st.pos += 2
+            emit_node(^st, N_LIT, decode_ctrl_scalar(Int{raw.bytes()[1]}), 0, -1, false)
+        }
+        .EscPunct(raw) -> {
+            st.pos += 2
+            emit_node(^st, N_LIT, Int{raw.bytes()[1]}, 0, -1, false)
+        }
         .Lit(raw) -> {
             cps: decode_scalars(raw.bytes())
-            if cps.len() != 1 {
-                st.failed = true
-                return 0
-            }
-            emit_node(st, N_LIT, cps[0], 0, -1, false)
+            st.pos += cps.len()
+            if cps.len() != 1 { return fail_lower(^st, at, "unexpected literal token") }
+            emit_node(^st, N_LIT, cps[0], 0, -1, false)
         }
     }
+}
+
+priv byte_to_scalar_offset: fn(raw: [U8], byte_offset: Int) -> Int {
+    limit: if byte_offset < raw.len() { byte_offset } else { raw.len() }
+    ^scalars: 0
+    ^i: 0
+    loop i < limit {
+        b: Int{raw[i]}
+        if b < 128 {
+            i += 1
+        } else if b < 224 {
+            i += 2
+        } else if b < 240 {
+            i += 3
+        } else {
+            i += 4
+        }
+        scalars += 1
+    }
+    scalars
+}
+
+priv diagnose_escape_at: fn(cps: [Int], at: Int, in_class: Bool) -> RegexSyntaxError {
+    if at + 1 >= cps.len() {
+        return RegexSyntaxError{offset: at, reason: "a `\\` at the end of the pattern escapes nothing"}
+    }
+    c: cps[at + 1]
+    if c >= 48 && c <= 57 {
+        return RegexSyntaxError{offset: at, reason: "backreferences are not supported; the engine stays linear in the text"}
+    }
+    if in_class && (c == 98 || c == 66 || c == 65 || c == 122) {
+        return RegexSyntaxError{offset: at, reason: "`\\{scalar_text(c)}` is an assertion, so it cannot appear inside `[]`"}
+    }
+    if c == 120 || c == 117 {
+        esc: "\\{scalar_text(c)}"
+        if at + 2 < cps.len() && cps[at + 2] == 123 {
+            ^j: at + 3
+            ^digits: 0
+            ^val: 0
+            loop j < cps.len() && cps[j] != 125 {
+                h: hex_digit(cps[j])
+                if h < 0 { return RegexSyntaxError{offset: at, reason: "`{esc}{{…}}` needs hexadecimal digits closed by a `}}`"} }
+                digits += 1
+                if digits > 8 { return RegexSyntaxError{offset: at, reason: "`{esc}{{…}}` names no Unicode scalar value"} }
+                val = val * 16 + h
+                j += 1
+            }
+            if j >= cps.len() { return RegexSyntaxError{offset: at, reason: "`{esc}{{…}}` needs hexadecimal digits closed by a `}}`"} }
+            if digits == 0 { return RegexSyntaxError{offset: at, reason: "`{esc}{{}}` needs at least one hexadecimal digit"} }
+            if val > 1114111 || (val >= 55296 && val <= 57343) {
+                return RegexSyntaxError{offset: at, reason: "`{esc}` names no Unicode scalar value"}
+            }
+        } else {
+            width: if c == 120 { 2 } else { 4 }
+            return RegexSyntaxError{offset: at, reason: "`{esc}` needs exactly {width} hexadecimal digits, or braces as in `{esc}{{41}}`"}
+        }
+    }
+    if c == 112 || c == 80 {
+        if at + 2 < cps.len() && cps[at + 2] == 123 {
+            ^j: at + 3
+            ^raw: [U8]{}
+            loop j < cps.len() && cps[j] != 125 {
+                if cps[j] > 127 { return RegexSyntaxError{offset: at, reason: "a Unicode class name is ASCII, as in `\\p{{L}}`"} }
+                raw.push(U8{cps[j]})
+                j += 1
+            }
+            if j >= cps.len() { return RegexSyntaxError{offset: at, reason: "the Unicode class name is never closed by a `}}`"} }
+            name: String.from_bytes(raw) !! panic("core.regex.syntax.regex.diagnose_escape_at: Core-built text is not UTF-8: {err:Debug}")
+            return RegexSyntaxError{offset: at, reason: "the Unicode class `{name}` is not supported; use L, Letter, Alphabetic, N, Number or White_Space"}
+        }
+        if at + 2 >= cps.len() || !is_ascii_letter(cps[at + 2]) {
+            return RegexSyntaxError{offset: at, reason: "`\\p` needs a class name, as in `\\p{{L}}` or `\\pL`"}
+        }
+        name: scalar_text(cps[at + 2])
+        return RegexSyntaxError{offset: at, reason: "the Unicode class `{name}` is not supported; use L, Letter, Alphabetic, N, Number or White_Space"}
+    }
+    if !is_escapable(c) {
+        return RegexSyntaxError{offset: at, reason: "`\\{scalar_text(c)}` is not an escape the regex engine knows; write `\\\\` for a literal backslash"}
+    }
+    RegexSyntaxError{offset: at, reason: "invalid escape sequence"}
+}
+
+priv diagnose_class_at: fn(cps: [Int], open: Int) -> RegexSyntaxError {
+    ^j: open + 1
+    if j < cps.len() && cps[j] == 94 { j += 1 }
+    ^first_slot: true
+    loop j < cps.len() {
+        c: cps[j]
+        if c == 93 && !first_slot { break }
+        if c == 91 { return RegexSyntaxError{offset: j, reason: "write `\\[` for a literal `[` inside a class"} }
+        if c == 92 {
+            if j + 1 >= cps.len() { return diagnose_escape_at(cps, j, true) }
+            esc: cps[j + 1]
+            if esc == 98 || esc == 66 || esc == 65 || esc == 122 || (esc >= 48 && esc <= 57) {
+                return diagnose_escape_at(cps, j, true)
+            }
+            if esc == 120 || esc == 117 || esc == 112 || esc == 80 {
+                ^cur: ClassCursor{pos: j + 1}
+                if decode_class_escape_at(cps, ^cur) == None { return diagnose_escape_at(cps, j, true) }
+                j = cur.pos
+                first_slot = false
+                skip
+            }
+            if esc == 100 || esc == 68 || esc == 119 || esc == 87 || esc == 115 || esc == 83 || esc == 110 || esc == 114 || esc == 116 || esc == 102 || esc == 118 || esc == 97 || is_escapable(esc) {
+                j += 2
+                first_slot = false
+                skip
+            }
+            return diagnose_escape_at(cps, j, true)
+        }
+        j += 1
+        first_slot = false
+    }
+    RegexSyntaxError{offset: open, reason: "this `[` is never closed by a `]`"}
+}
+
+priv diagnose_group_at: fn(cps: [Int], open: Int) -> RegexSyntaxError? {
+    if open + 1 >= cps.len() || cps[open + 1] != 63 { return None }
+    if open + 2 >= cps.len() {
+        return Val(RegexSyntaxError{offset: open, reason: "`(?` needs a group kind, as in `(?:…)` or `(?<name>…)`"})
+    }
+    kind: cps[open + 2]
+    after: if open + 3 < cps.len() { cps[open + 3] } else { -1 }
+    if kind == 58 { return None }
+    if kind == 61 || kind == 33 { return None }
+    if kind == 60 && (after == 61 || after == 33) { return None }
+    if kind == 60 || (kind == 80 && after == 60) {
+        start: if kind == 80 { open + 4 } else { open + 3 }
+        ^j: start
+        loop j < cps.len() && cps[j] != 62 {
+            if !is_group_name_char(cps[j]) {
+                return Val(RegexSyntaxError{offset: j, reason: "a group name holds only ASCII letters, digits and `_`"})
+            }
+            j += 1
+        }
+        if j >= cps.len() { return Val(RegexSyntaxError{offset: open, reason: "the group name is never closed by a `>`"}) }
+        if j == start { return Val(RegexSyntaxError{offset: start, reason: "a named group needs a name"}) }
+        if cps[start] >= 48 && cps[start] <= 57 {
+            return Val(RegexSyntaxError{offset: start, reason: "a group name cannot start with a digit"})
+        }
+        return None
+    }
+    if kind == 105 || kind == 109 || kind == 115 || kind == 120 || kind == 85 || kind == 45 {
+        return Val(RegexSyntaxError{offset: open, reason: "inline flags are not supported; pass the flags to `compile_with`"})
+    }
+    Val(RegexSyntaxError{offset: open, reason: "`(?{scalar_text(kind)}` is not a group kind; use `(?:…)` or `(?<name>…)`"})
+}
+
+// Cold error-only helper invoked only when `Pattern.parse(pattern)` returns
+// `Err(gerr)`. Translates the grammar error's byte offset into the exact
+// scalar offset and clear `RegexError` diagnostic.
+priv diagnose_grammar_error: fn(pattern: String, gerr: GrammarError) -> RegexSyntaxError {
+    raw: pattern.bytes()
+    cps: decode_scalars(raw)
+    at: byte_to_scalar_offset(raw, gerr.offset)
+    // Track open `(` positions before `at` so unclosed-group reports point at
+    // the opening `(` rather than EOF.
+    ^parens: [Int]{}
+    ^i: 0
+    ^in_cls: false
+    ^cls_first: false
+    loop i < at && i < cps.len() {
+        c: cps[i]
+        if in_cls {
+            if c == 92 && i + 1 < cps.len() {
+                i += 2
+                cls_first = false
+                skip
+            }
+            if c == 93 && !cls_first {
+                in_cls = false
+            } else {
+                cls_first = false
+            }
+            i += 1
+            skip
+        }
+        if c == 92 && i + 1 < cps.len() {
+            i += 2
+            skip
+        }
+        if c == 91 {
+            in_cls = true
+            cls_first = true
+            if i + 1 < cps.len() && cps[i + 1] == 94 { i += 2 } else { i += 1 }
+            skip
+        }
+        if c == 40 {
+            parens.push(i)
+        } else if c == 41 && parens.len() > 0 {
+            _: parens.pop()
+        }
+        i += 1
+    }
+    if at >= cps.len() {
+        if parens.len() > 0 {
+            return RegexSyntaxError{offset: parens[parens.len() - 1], reason: "this `(` is never closed by a `)`"}
+        }
+        return RegexSyntaxError{offset: at, reason: "{gerr}"}
+    }
+    c: cps[at]
+    if c == 41 {
+        return RegexSyntaxError{offset: at, reason: "this `)` has no matching `(`"}
+    }
+    if c == 91 {
+        return diagnose_class_at(cps, at)
+    }
+    if c == 92 {
+        return diagnose_escape_at(cps, at, false)
+    }
+    if c == 40 {
+        if diagnose_group_at(cps, at) == .Val(found) { return found }
+    }
+    if c == 63 && at > 0 && cps[at - 1] == 40 {
+        if diagnose_group_at(cps, at - 1) == .Val(found) { return found }
+    }
+    if c == 42 || c == 43 || c == 63 || c == 123 {
+        prev: if at > 0 { cps[at - 1] } else { -1 }
+        if prev == 42 || prev == 43 || prev == 63 || prev == 125 {
+            return RegexSyntaxError{offset: at, reason: "a repetition cannot directly follow another; wrap the first in `(?:…)`"}
+        }
+        if c == 123 {
+            if at == 0 || prev == 40 || prev == 124 {
+                return RegexSyntaxError{offset: at, reason: "`{{` has nothing to repeat; write `\\{{` for a literal brace"}
+            }
+            ^j: at + 1
+            ^has_digit: false
+            loop j < cps.len() && cps[j] >= 48 && cps[j] <= 57 {
+                has_digit = true
+                j += 1
+            }
+            if !has_digit {
+                return RegexSyntaxError{offset: at, reason: "a counted repetition needs a number, as in `{{3}}`, `{{3,}}` or `{{3,5}}`"}
+            }
+            if j < cps.len() && cps[j] == 44 {
+                j += 1
+                loop j < cps.len() && cps[j] >= 48 && cps[j] <= 57 { j += 1 }
+            }
+            if j >= cps.len() || cps[j] != 125 {
+                return RegexSyntaxError{offset: at, reason: "the counted repetition is never closed by a `}}`"}
+            }
+        }
+        return RegexSyntaxError{offset: at, reason: "`{scalar_text(c)}` has nothing to repeat"}
+    }
+    RegexSyntaxError{offset: at, reason: "{gerr}"}
 }
 
 /// Parses `pattern` with the `Pattern` Core/Grammar and lowers it into the
-/// flat node arena consumed by `core.regex.compile_program`. Returns `None`
-/// when `pattern` has a syntax or semantic error so the caller can emit the
-/// exact scalar-offset diagnostic.
-regex_parse_ast: fn(pattern: String) -> RegexParsed? Never! {
-    parsed: Pattern.parse(pattern) ?? return None
+/// flat node arena consumed by `core.regex.compile_program`.
+regex_parse_ast: fn(pattern: String) -> RegexParsed RegexSyntaxError! {
+    parsed: Pattern.parse(pattern) !! return Err(diagnose_grammar_error(pattern, err))
     ^st: LowerState{
         node_kinds: [Int]{},
         node_a: [Int]{},
@@ -609,11 +964,14 @@ regex_parse_ast: fn(pattern: String) -> RegexParsed? Never! {
         look_behind: [Bool]{},
         look_neg: [Bool]{},
         depth: 0,
+        pos: 0,
         failed: false,
+        err_offset: 0,
+        err_reason: "",
     }
-    root: lower_alt(st, parsed.body)
-    if st.failed -> return None
-    Val(RegexParsed{
+    root: lower_alt(^st, parsed.body)
+    if st.failed { return Err(RegexSyntaxError{offset: st.err_offset, reason: st.err_reason}) }
+    Ok(RegexParsed{
         root: root,
         node_kinds: st.node_kinds.move(),
         node_a: st.node_a.move(),

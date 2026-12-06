@@ -1,0 +1,30 @@
+# A C witness counts the frees the runtime object makes inside itself, which
+# a link-time --wrap=jet_rt_free never sees: jet_rt_alloc_check_observe hands
+# the checked heap an observer it calls for every block it takes and gives
+# back. Compiler/JetRuntime/Tests/AllocObserverWitness.c links against the
+# runtime object beside the jet under test (`jet-runtime/` next to `jet`), as
+# the registry's alloc-observer runner does, and drops runtime-built strings,
+# whose header and buffer the runtime frees through its own calls. Its ledger
+# balances to the frozen golden; with `leak` it swaps a copy in for one byte
+# buffer, so exactly the original stays live, and the balance assert must
+# stop the run (SIGABRT, status 134 as the shell reports it) naming the one
+# live block.
+requires: os-name:linux
+requires: arch:x86_64
+requires: tool:cc
+requires: tool:as
+write: fault-report.S = "    .text\n    .globl jet_rt_fault_report\n    .type jet_rt_fault_report, @function\njet_rt_fault_report:\n    .include \"{root}/Compiler/JetRuntime/Assets/FaultReport/report.S\"\n    .size jet_rt_fault_report, . - jet_rt_fault_report\n    .section .note.GNU-stack,\"\",@progbits\n"
+step: as --64 -o fault-report.o fault-report.S
+exit: 0
+step: cc -std=c11 -Wall -Wextra -Werror {root}/Compiler/JetRuntime/Tests/AllocObserverWitness.c {jet}-runtime/jet_runtime_jet.o fault-report.o -lpthread -ldl -lm -o witness
+exit: 0
+step balanced: {work}/witness
+timeout: 60s
+exit: 0 # every block the run took, the runtime's own frees included, came back
+stdout: = {root}/Compiler/JetRuntime/Tests/AllocObserverWitness.stdout
+stderr: empty
+step leak: sh -c '{work}/witness leak; echo status $?'
+timeout: 60s
+exit: 0
+stdout: = "status 134\n" # the balance assert aborts: the observer saw every other free
+stderr: ~ "alloc observer: 1 of " # exactly one block, the original buffer, is still live

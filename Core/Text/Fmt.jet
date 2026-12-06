@@ -11,16 +11,46 @@ use {
 // (owner ruling #4588) and keep a negative value's sign when it rounds to
 // zero (#5072 c51, "-0.00");
 // non-finite Floats keep their ordinary display.
-number: fn(n: Int) -> String Never! { grouped_int(n) }
 
-bin: fn(n: Int) -> String Never! { __radix_signed_width(n, 2, 0) }
+/// `n` with its digits grouped by commas in threes.
+///
+/// ```jet
+/// number(1234567) // => 1,234,567
+/// number(-1000) // => -1,000
+/// ```
+number: fn(n: Int) -> String { grouped_int(n) }
 
-oct: fn(n: Int) -> String Never! { __radix_signed_width(n, 8, 0) }
+/// Binary digits of `n`; a negative `n` keeps its sign.
+///
+/// ```jet
+/// bin(5) // => 101
+/// bin(-5) // => -101
+/// ```
+bin: fn(n: Int) -> String { __radix_signed_width(n, 2, 0) }
+
+/// Octal digits of `n`; a negative `n` keeps its sign.
+///
+/// ```jet
+/// oct(64) // => 100
+/// ```
+oct: fn(n: Int) -> String { __radix_signed_width(n, 8, 0) }
 
 /// `width` is the minimum digit count, zero-padded. Negative `n` keeps sign.
-hex: fn(n: Int, width: Int) -> String Never! { __radix_signed_width(n, 16, width) }
+///
+/// ```jet
+/// hex(255, 4) // => 00ff
+/// hex(-255, 0) // => -ff
+/// ```
+hex: fn(n: Int, width: Int) -> String { __radix_signed_width(n, 16, width) }
 
-ordinal: fn(n: Int) -> String Never! {
+/// `n` grouped, then its English ordinal suffix (11th through 13th use `th`).
+///
+/// ```jet
+/// ordinal(1) // => 1st
+/// ordinal(12) // => 12th
+/// ordinal(1023) // => 1,023rd
+/// ```
+ordinal: fn(n: Int) -> String {
     abs: abs_int(n)
     suffix: if {
         abs % 100 >= 11 && abs % 100 <= 13 -> "th"
@@ -32,37 +62,81 @@ ordinal: fn(n: Int) -> String Never! {
     "{grouped_int(n)}{suffix}"
 }
 
-plural: fn(n: Int, singular: String, many: String) -> String Never! {
-    word: if abs_int(n) == 1 -> singular else -> many
+/// `n` grouped, then `singular` when `n` is 1 or -1, else `many`.
+///
+/// ```jet
+/// plural(1, "file", "files") // => 1 file
+/// plural(1000, "file", "files") // => 1,000 files
+/// ```
+plural: fn(n: Int, singular: String, many: String) -> String {
+    word: if abs_int(n) == 1 { singular.copy() } else { many.copy() }
     "{grouped_int(n)} {word}"
 }
 
 /// An empty `fill` pads with spaces; the fill pattern restarts on each side.
-pad_left: fn(text: String, width: Int, fill: String) -> String Never! {
+///
+/// ```jet
+/// pad_left("7", 3, "0") // => 007
+/// pad_left("x", 3, "") == "  x" // => true
+/// ```
+pad_left: fn(text: String, width: Int, fill: String) -> String {
     pad_mode(text, width, fill, 0)
 }
 
-pad_right: fn(text: String, width: Int, fill: String) -> String Never! {
+/// Pad on the right to `width` scalars, cycling through `fill`.
+///
+/// ```jet
+/// pad_right("ab", 5, "-.") // => ab-.-
+/// ```
+pad_right: fn(text: String, width: Int, fill: String) -> String {
     pad_mode(text, width, fill, 1)
 }
 
-pad_center: fn(text: String, width: Int, fill: String) -> String Never! {
+/// Pad both sides to `width` scalars; an odd remainder goes to the right.
+///
+/// ```jet
+/// pad_center("x", 6, "ab") // => abxaba
+/// ```
+pad_center: fn(text: String, width: Int, fill: String) -> String {
     pad_mode(text, width, fill, 2)
 }
 
-pad: fn(text: String, width: Int, fill: String) -> String Never! { pad_right(text, width, fill) }
+/// `pad_right`.
+///
+/// ```jet
+/// pad("x", 3, ".") // => x..
+/// ```
+pad: fn(text: String, width: Int, fill: String) -> String { pad_right(text, width, fill) }
 
-grouped: fn(n: Float, frac: Int) -> String Never! { group_decimal(float_fixed(n, frac)) }
+/// `decimal` text with its whole digits grouped by commas in threes.
+///
+/// ```jet
+/// grouped(1234567.891, 2) // => 1,234,567.89
+/// ```
+grouped: fn(n: Float, frac: Int) -> String { group_decimal(float_fixed(n, frac)) }
 
-decimal: fn(n: Float, frac: Int) -> String Never! { float_fixed(n, frac) }
+/// `n` with `frac` places, rounded half away from zero.
+///
+/// ```jet
+/// decimal(2.5, 0) // => 3
+/// decimal(0.125, 2) // => 0.13
+/// ```
+decimal: fn(n: Float, frac: Int) -> String { float_fixed(n, frac) }
 
-percent: fn(n: Float, frac: Int) -> String Never! { "{grouped(n * 100.0, frac)}%" }
+/// `n` times 100 as `grouped` text with `frac` places, then `%`.
+///
+/// ```jet
+/// percent(0.25, 0) // => 25%
+/// percent(12.5, 1) // => 1,250.0%
+/// ```
+percent: fn(n: Float, frac: Int) -> String { "{grouped(n * 100.0, frac)}%" }
 
 // The numeric interpolation styles. `{value:Hex(n)}` is `value.hex(n)`, and
 // each other style calls its own method the same way: the value first, then
 // the selector's number. A type implements only the styles it supports, and
 // Core's numbers implement theirs below. A method may fail, as building text
-// can; an implementation that can't narrows its contract to `Never!`.
+// can, so each slot writes `Err!`; an implementation that can't fail writes
+// a contract that permits no errors.
 
 /// `{value:Hex(n)}`: hexadecimal digits, zero-padded to at least `digits`.
 ///
@@ -74,7 +148,7 @@ percent: fn(n: Float, frac: Int) -> String Never! { "{grouped(n * 100.0, frac)}%
 /// U32{4096}.hex(0) == "1000" // => true
 /// ```
 HexFormat: trait {
-    hex: fn(self, digits: Int) -> String,
+    hex: fn(self, digits: Int) -> String Err!,
 }
 
 /// `{value:Bin}`: binary digits.
@@ -87,7 +161,7 @@ HexFormat: trait {
 /// U64{2}.bin() == "10" // => true
 /// ```
 BinFormat: trait {
-    bin: fn(self) -> String,
+    bin: fn(self) -> String Err!,
 }
 
 /// `{value:Oct}`: octal digits.
@@ -100,7 +174,7 @@ BinFormat: trait {
 /// U32{7}.oct() == "7" // => true
 /// ```
 OctFormat: trait {
-    oct: fn(self) -> String,
+    oct: fn(self) -> String Err!,
 }
 
 /// `{value:Fixed(n)}`: decimal text with `digits` places after the point.
@@ -115,7 +189,7 @@ OctFormat: trait {
 /// F32{1.5}.fixed(1) == "1.5" // => true
 /// ```
 FixedFormat: trait {
-    fixed: fn(self, digits: Int) -> String,
+    fixed: fn(self, digits: Int) -> String Err!,
 }
 
 /// `{value:Grouped(n)}`: `fixed` text with the whole digits grouped by commas
@@ -131,7 +205,7 @@ FixedFormat: trait {
 /// F32{1024.5}.grouped(1) == "1,024.5" // => true
 /// ```
 GroupedFormat: trait {
-    grouped: fn(self, digits: Int) -> String,
+    grouped: fn(self, digits: Int) -> String Err!,
 }
 
 /// `{value:Sci(n)}`: scientific text with `digits` mantissa places.
@@ -141,7 +215,7 @@ GroupedFormat: trait {
 /// F32{1.25}.sci(1) == "1.3e0" // => true
 /// ```
 SciFormat: trait {
-    sci: fn(self, digits: Int) -> String,
+    sci: fn(self, digits: Int) -> String Err!,
 }
 
 /// `{value:Percent(n)}`: the value times 100 as grouped text with `digits`
@@ -152,146 +226,160 @@ SciFormat: trait {
 /// F32{0.5}.percent(1) == "50.0%" // => true
 /// ```
 PercentFormat: trait {
-    percent: fn(self, digits: Int) -> String,
+    percent: fn(self, digits: Int) -> String Err!,
 }
 
 // Every integer formats as its exact Int and reads a negative count as zero.
 // Int is not a size of the Signed family, so it has its own implementations;
 // each size of the Signed and Unsigned families takes its family's.
 impl Int.HexFormat {
-    hex: fn(self, digits: Int) -> String Never! { __radix_signed_width(self, 16, digits) }
+    hex: fn(self, digits: Int) -> String { __radix_signed_width(self, 16, digits) }
 }
 
 impl Int.BinFormat {
-    bin: fn(self) -> String Never! { __radix_signed_width(self, 2, 0) }
+    bin: fn(self) -> String { __radix_signed_width(self, 2, 0) }
 }
 
 impl Int.OctFormat {
-    oct: fn(self) -> String Never! { __radix_signed_width(self, 8, 0) }
+    oct: fn(self) -> String { __radix_signed_width(self, 8, 0) }
 }
 
 impl Int.FixedFormat {
-    fixed: fn(self, digits: Int) -> String Never! { exact_int_decimal(self, digits, false) }
+    fixed: fn(self, digits: Int) -> String { exact_int_decimal(self, digits, false) }
 }
 
 impl Int.GroupedFormat {
-    grouped: fn(self, digits: Int) -> String Never! { exact_int_decimal(self, digits, true) }
+    grouped: fn(self, digits: Int) -> String { exact_int_decimal(self, digits, true) }
 }
 
 impl Signed.HexFormat {
-    hex: fn(self, digits: Int) -> String Never! { __radix_signed_width(Int{self}, 16, digits) }
+    hex: fn(self, digits: Int) -> String { __radix_signed_width(Int{self}, 16, digits) }
 }
 
 impl Signed.BinFormat {
-    bin: fn(self) -> String Never! { __radix_signed_width(Int{self}, 2, 0) }
+    bin: fn(self) -> String { __radix_signed_width(Int{self}, 2, 0) }
 }
 
 impl Signed.OctFormat {
-    oct: fn(self) -> String Never! { __radix_signed_width(Int{self}, 8, 0) }
+    oct: fn(self) -> String { __radix_signed_width(Int{self}, 8, 0) }
 }
 
 impl Signed.FixedFormat {
-    fixed: fn(self, digits: Int) -> String Never! { exact_int_decimal(Int{self}, digits, false) }
+    fixed: fn(self, digits: Int) -> String { exact_int_decimal(Int{self}, digits, false) }
 }
 
 impl Signed.GroupedFormat {
-    grouped: fn(self, digits: Int) -> String Never! { exact_int_decimal(Int{self}, digits, true) }
+    grouped: fn(self, digits: Int) -> String { exact_int_decimal(Int{self}, digits, true) }
 }
 
 impl Unsigned.HexFormat {
-    hex: fn(self, digits: Int) -> String Never! { __radix_signed_width(Int{self}, 16, digits) }
+    hex: fn(self, digits: Int) -> String { __radix_signed_width(Int{self}, 16, digits) }
 }
 
 impl Unsigned.BinFormat {
-    bin: fn(self) -> String Never! { __radix_signed_width(Int{self}, 2, 0) }
+    bin: fn(self) -> String { __radix_signed_width(Int{self}, 2, 0) }
 }
 
 impl Unsigned.OctFormat {
-    oct: fn(self) -> String Never! { __radix_signed_width(Int{self}, 8, 0) }
+    oct: fn(self) -> String { __radix_signed_width(Int{self}, 8, 0) }
 }
 
 impl Unsigned.FixedFormat {
-    fixed: fn(self, digits: Int) -> String Never! { exact_int_decimal(Int{self}, digits, false) }
+    fixed: fn(self, digits: Int) -> String { exact_int_decimal(Int{self}, digits, false) }
 }
 
 impl Unsigned.GroupedFormat {
-    grouped: fn(self, digits: Int) -> String Never! { exact_int_decimal(Int{self}, digits, true) }
+    grouped: fn(self, digits: Int) -> String { exact_int_decimal(Int{self}, digits, true) }
 }
 
 // Each size of the IEEE family (Float, F32) formats as its Float.
 impl IEEE.FixedFormat {
-    fixed: fn(self, digits: Int) -> String Never! { float_fixed(Float{self}, digits) }
+    fixed: fn(self, digits: Int) -> String { float_fixed(Float{self}, digits) }
 }
 
 impl IEEE.GroupedFormat {
-    grouped: fn(self, digits: Int) -> String Never! {
+    grouped: fn(self, digits: Int) -> String {
         group_decimal(float_fixed(Float{self}, digits))
     }
 }
 
 impl IEEE.SciFormat {
-    sci: fn(self, digits: Int) -> String Never! { sci(Float{self}, digits) }
+    sci: fn(self, digits: Int) -> String { sci(Float{self}, digits) }
 }
 
 impl IEEE.PercentFormat {
-    percent: fn(self, digits: Int) -> String Never! { percent(Float{self}, digits) }
+    percent: fn(self, digits: Int) -> String { percent(Float{self}, digits) }
 }
 
 // Compiler interpolation helpers reuse the source-owned formatting policy.
 // Ported from aa45bf8fc Core/Text/Runtime/kernel_fmt.jet; no C ABI adapter.
-quantity: fn(n: Float) -> String Never! {
+/// The display of `n`, without a trailing `.0`.
+///
+/// ```jet
+/// quantity(2.0) // => 2
+/// quantity(0.5) // => 0.5
+/// ```
+quantity: fn(n: Float) -> String {
     text: "{n}"
-    if text.ends_with(".0") -> slice(text, 0, unicode.scalar_count(text) - 2) else -> text
+    if text.ends_with(".0") { slice(text, 0, unicode.scalar_count(text) - 2) } else { text }
 }
 
-fixed_int: fn(n: Int, frac: Int) -> String Never! { exact_int_decimal(n, frac, false) }
+priv fixed_int: fn(n: Int, frac: Int) -> String { exact_int_decimal(n, frac, false) }
 
-grouped_int_fixed: fn(n: Int, frac: Int) -> String Never! { exact_int_decimal(n, frac, true) }
+priv grouped_int_fixed: fn(n: Int, frac: Int) -> String { exact_int_decimal(n, frac, true) }
 
-exact_int_decimal: fn(n: Int, frac: Int, grouped: Bool) -> String Never! {
-    whole: if grouped -> grouped_int(n) else -> "{n}"
-    if frac <= 0 -> return whole
+priv exact_int_decimal: fn(n: Int, frac: Int, use_grouping: Bool) -> String {
+    whole: if use_grouping { grouped_int(n) } else { "{n}" }
+    if frac <= 0 { return whole }
     "{whole}.{"0".repeat(frac)}"
 }
 
 // The exact decimal spelling rail rejects everything except an optional
 // sign and ASCII digits. Malformed spellings return trimmed and unchanged.
-hex_decimal: fn(value: String, width: Int) -> String Never! {
+priv hex_decimal: fn(value: String, width: Int) -> String {
     n: decimal_spelling(value) ?? return value.trim()
     hex(n, width)
 }
 
-bin_decimal: fn(value: String) -> String Never! {
+priv bin_decimal: fn(value: String) -> String {
     n: decimal_spelling(value) ?? return value.trim()
     bin(n)
 }
 
-oct_decimal: fn(value: String) -> String Never! {
+priv oct_decimal: fn(value: String) -> String {
     n: decimal_spelling(value) ?? return value.trim()
     oct(n)
 }
 
-decimal_spelling: fn(value: String) -> Int? Never! {
+priv decimal_spelling: fn(value: String) -> Int? {
     text: value.trim().copy()
     negative: text.starts_with("-")
-    digits: if negative || text.starts_with("+") -> slice(text, 1, unicode.scalar_count(text)) else -> text
-    if digits == "" -> return None
+    digits: if negative || text.starts_with("+") { slice(text, 1, unicode.scalar_count(text)) } else { text }
+    if digits == "" { return None }
     loop byte in digits.bytes() {
-        if byte < (U8{48}) || byte > (U8{57}) -> return None
+        if byte < (U8{48}) || byte > (U8{57}) { return None }
     }
-    magnitude: digits.parse<Int>() ?? return None
-    Val(if negative -> -magnitude else -> magnitude)
+    magnitude: digits.parse<Int>() !! return None
+    Val(if negative { -magnitude } else { magnitude })
 }
 
 // Owner ruling #4588: the mantissa rounds half away from zero, like
 // `decimal`, and a zero prints no sign. The mantissa is the exact decimal
 // expansion of the binary value, so a carry renormalizes (9.999 -> 1.00e1).
-sci: fn(n: Float, frac: Int) -> String Never! {
-    if !math.is_finite(n) -> return "{n}"
-    precision: if frac < 0 -> 0 else -> frac
+
+/// Scientific text: one leading digit, `frac` mantissa places, then `e` and
+/// the exponent.
+///
+/// ```jet
+/// sci(1234.5, 2) // => 1.23e3
+/// sci(0.125, 1) // => 1.3e-1
+/// ```
+sci: fn(n: Float, frac: Int) -> String {
+    if !math.is_finite(n) { return "{n}" }
+    precision: if frac < 0 { 0 } else { frac }
     bits: math.to_bits(n)
-    sign: if bits < 0 -> "-" else -> ""
-    if n == 0.0 -> return "{scaled_decimal(0, precision)}e0"
+    sign: if bits < 0 { "-" } else { "" }
+    if n == 0.0 { return "{scaled_decimal(0, precision)}e0" }
     binary_exponent: (bits >> 52) & 2047
     ^numerator: bits & 4503599627370495
     ^shift: -1074
@@ -300,7 +388,7 @@ sci: fn(n: Float, frac: Int) -> String Never! {
         shift = binary_exponent - 1075
     }
     ^denominator: 1
-    if shift >= 0 -> numerator = numerator << shift else -> denominator = denominator << -shift
+    if shift >= 0 { numerator = numerator << shift } else { denominator = denominator << -shift }
     ^exponent: 0
     loop numerator >= denominator * 10 {
         denominator *= 10
@@ -325,9 +413,9 @@ sci: fn(n: Float, frac: Int) -> String Never! {
     "{sign}{scaled_decimal(rounded, precision)}e{exponent}"
 }
 
-scaled_decimal: fn(n: Int, precision: Int) -> String Never! {
+priv scaled_decimal: fn(n: Int, precision: Int) -> String {
     digits: radix(n, 10)
-    if precision == 0 -> return digits
+    if precision == 0 { return digits }
     body: pad_left(digits, precision + 1, "0")
     split: body.bytes().len() - precision
     "{slice(body, 0, split)}.{slice(body, split, body.bytes().len())}"
@@ -335,36 +423,44 @@ scaled_decimal: fn(n: Int, precision: Int) -> String Never! {
 
 // Exact positive rational rounding, half away from zero, shared by the
 // scientific and fixed formats.
-round_ratio_half_away: fn(numerator: Int, denominator: Int) -> Int Never! {
+priv round_ratio_half_away: fn(numerator: Int, denominator: Int) -> Int {
     ^rounded: numerator /% denominator
     remainder: numerator % denominator
-    if remainder * 2 >= denominator -> rounded += 1
+    if remainder * 2 >= denominator { rounded += 1 }
     rounded
 }
 
 // Expand only one complete outer fragment, with quoted delimiters ignored and
 // commas split only at the current structural depth; each item but the last
 // keeps its comma.
-pretty: fn(value: String) -> String Never! { pretty_fragment(value, 0) }
 
-pretty_fragment: fn(value: String, indent: Int) -> String Never! {
+/// Debug-style text laid out one item per line: the outer `{…}`, `[…]` or
+/// `(…)` is expanded and each nested one is indented two more spaces.
+///
+/// ```jet
+/// pretty("[1, 2]") == "[\n  1,\n  2\n]" // => true
+/// pretty("plain") // => plain
+/// ```
+pretty: fn(value: String) -> String { pretty_fragment(value, 0) }
+
+priv pretty_fragment: fn(value: String, indent: Int) -> String {
     text: value.trim().copy()
     open_at: first_structure(text) ?? return text
     raw: text.bytes()
     open: raw[open_at]
     close: structure_close(open) ?? return text
     end: matching_close(text, open, close) ?? return text
-    if byte_slice(text, end + 1, raw.len()).trim() != "" -> return text
+    if byte_slice(text, end + 1, raw.len()).trim() != "" { return text }
     prefix: byte_slice(text, 0, open_at).trim_end().copy()
     body: byte_slice(text, open_at + 1, end)
     trimmed_body: body.trim().copy()
-    open_text: String.from_bytes([U8]{open}) ?? ""
-    close_text: String.from_bytes([U8]{close}) ?? ""
-    if trimmed_body == "" -> return "{prefix} {open_text}{close_text}".trim_start().copy()
+    open_text: String.from_bytes([U8]{open}) !! panic("core.text.fmt.pretty_fragment: Core-built text is not UTF-8: {err:Debug}")
+    close_text: String.from_bytes([U8]{close}) !! panic("core.text.fmt.pretty_fragment: Core-built text is not UTF-8: {err:Debug}")
+    if trimmed_body == "" { return "{prefix} {open_text}{close_text}".trim_start().copy() }
     if open == (U8{91}) && (trimmed_body == ":" || trimmed_body.lower() == "redacted") {
         return text
     }
-    ^out: if prefix == "" -> open_text else -> "{prefix} {open_text}"
+    ^out: if prefix == "" { open_text } else { "{prefix} {open_text}" }
     ^items: [String]{}
     ^stack: [U8]{}
     ^quoted: false
@@ -375,35 +471,35 @@ pretty_fragment: fn(value: String, indent: Int) -> String Never! {
     loop i < body_raw.len() {
         ch: body_raw[i]
         if quoted {
-            if escaped -> escaped = false else if ch == (U8{92}) -> escaped = true else if ch == (U8{34}) {
+            if escaped { escaped = false } else if ch == (U8{92}) { escaped = true } else if ch == (U8{34}) {
                 quoted = false
             }
         } else if ch == (U8{34}) { quoted = true } else if structure_close(ch) == .Val(expected) {
             stack.push(expected)
         } else if stack.len() > 0 && stack[stack.len() - 1] == ch { _: stack.pop() } else if ch == (U8{44}) && stack.len() == 0 {
             item: byte_slice(body, start, i).trim().copy()
-            if item != "" -> items.push(pretty_fragment(item, indent + 2))
+            if item != "" { items.push(pretty_fragment(item, indent + 2)) }
             start = i + 1
         }
         i += 1
     }
     item: byte_slice(body, start, body_raw.len()).trim().copy()
-    if item != "" -> items.push(pretty_fragment(item, indent + 2))
+    if item != "" { items.push(pretty_fragment(item, indent + 2)) }
     loop (index, expanded) in items {
-        separator: if index + 1 < items.len() -> "," else -> ""
+        separator: if index + 1 < items.len() { "," } else { "" }
         out = "{out}\n{spaces(indent + 2)}{expanded}{separator}"
     }
     "{out}\n{spaces(indent)}{close_text}"
 }
 
-structure_close: fn(open: U8) -> U8? Never! {
-    if open == (U8{123}) -> return Val(U8{125})
-    if open == (U8{91}) -> return Val(U8{93})
-    if open == (U8{40}) -> return Val(U8{41})
+priv structure_close: fn(open: U8) -> U8? {
+    if open == (U8{123}) { return Val(U8{125}) }
+    if open == (U8{91}) { return Val(U8{93}) }
+    if open == (U8{40}) { return Val(U8{41}) }
     None
 }
 
-first_structure: fn(value: String) -> Int? Never! {
+priv first_structure: fn(value: String) -> Int? {
     ^quoted: false
     ^escaped: false
     raw: value.bytes()
@@ -411,7 +507,7 @@ first_structure: fn(value: String) -> Int? Never! {
     loop i < raw.len() {
         ch: raw[i]
         if quoted {
-            if escaped -> escaped = false else if ch == (U8{92}) -> escaped = true else if ch == (U8{34}) {
+            if escaped { escaped = false } else if ch == (U8{92}) { escaped = true } else if ch == (U8{34}) {
                 quoted = false
             }
         } else if ch == (U8{34}) { quoted = true } else if structure_close(ch) != None {
@@ -422,7 +518,7 @@ first_structure: fn(value: String) -> Int? Never! {
     None
 }
 
-matching_close: fn(value: String, open: U8, close: U8) -> Int? Never! {
+priv matching_close: fn(value: String, open: U8, close: U8) -> Int? {
     ^stack: [U8]{close}
     ^quoted: false
     ^escaped: false
@@ -432,30 +528,36 @@ matching_close: fn(value: String, open: U8, close: U8) -> Int? Never! {
     loop i < raw.len() {
         ch: raw[i]
         if !seen_start {
-            if ch == open -> seen_start = true
+            if ch == open { seen_start = true }
         } else if quoted {
-            if escaped -> escaped = false else if ch == (U8{92}) -> escaped = true else if ch == (U8{34}) {
+            if escaped { escaped = false } else if ch == (U8{92}) { escaped = true } else if ch == (U8{34}) {
                 quoted = false
             }
         } else if ch == (U8{34}) { quoted = true } else if structure_close(ch) == .Val(expected) {
             stack.push(expected)
         } else if stack.len() > 0 && stack[stack.len() - 1] == ch {
             _: stack.pop()
-            if stack.len() == 0 -> return Val(i)
+            if stack.len() == 0 { return Val(i) }
         }
         i += 1
     }
     None
 }
 
-byte_slice: fn(value: String, start: Int, end: Int) -> String Never! {
-    String.from_bytes(slice_b(value.bytes(), start, end)) ?? ""
+priv byte_slice: fn(value: String, start: Int, end: Int) -> String {
+    String.from_bytes(slice_b(value.bytes(), start, end)) !! panic("core.text.fmt.byte_slice: Core-built text is not UTF-8: {err:Debug}")
 }
 
 /// SI units (1000), one decimal below 10 and rounded at or above 10, half
 /// away from zero, in exact Int arithmetic: no magnitude passes through Float.
-bytes: fn(n: Int) -> String Never! {
-    sign: if n < 0 -> "-" else -> ""
+///
+/// ```jet
+/// bytes(999) // => 999 B
+/// bytes(1500) // => 1.5 KB
+/// bytes(12345678) // => 12 MB
+/// ```
+bytes: fn(n: Int) -> String {
+    sign: if n < 0 { "-" } else { "" }
     units: ["B", "KB", "MB", "GB", "TB", "PB", "EB"]
     size: abs_int(n)
     ^scale: 1
@@ -468,24 +570,30 @@ bytes: fn(n: Int) -> String Never! {
     rest: size %% scale
     shown: if {
         unit == 0 -> "{whole}"
-        whole >= 10 -> "{whole + (if rest * 2 >= scale -> 1 else -> 0)}"
+        whole >= 10 -> "{whole + (if rest * 2 >= scale { 1 } else { 0 })}"
         else -> {
             tenths: (size * 20 + scale) /% (scale * 2)
-            if tenths %% 10 == 0 -> "{tenths /% 10}" else -> "{tenths /% 10}.{tenths %% 10}"
+            if tenths %% 10 == 0 { "{tenths /% 10}" } else { "{tenths /% 10}.{tenths %% 10}" }
         }
     }
     "{sign}{shown} {units[unit]}"
 }
 
 /// `n` is milliseconds. Composite output is bounded to three non-zero units.
-duration: fn(n: Int) -> String Never! {
+///
+/// ```jet
+/// duration(250) // => 250ms
+/// duration(90061000) // => 1d 1h 1m
+/// duration(-61000) // => -1m 1s
+/// ```
+duration: fn(n: Int) -> String {
     ^sign: ""
     ^rest: n
     if rest < 0 {
         sign = "-"
         rest = -rest
     }
-    if rest < 1000 -> return "{sign}{rest}ms"
+    if rest < 1000 { return "{sign}{rest}ms" }
     days: rest /% 86400000
     rest %%= 86400000
     hours: rest /% 3600000
@@ -494,41 +602,41 @@ duration: fn(n: Int) -> String Never! {
     rest %%= 60000
     seconds: rest /% 1000
     ^parts: [String]{}
-    if days > 0 -> parts.push("{days}d")
-    if hours > 0 -> parts.push("{hours}h")
-    if minutes > 0 -> parts.push("{minutes}m")
-    if seconds > 0 || parts.len() == 0 -> parts.push("{seconds}s")
+    if days > 0 { parts.push("{days}d") }
+    if hours > 0 { parts.push("{hours}h") }
+    if minutes > 0 { parts.push("{minutes}m") }
+    if seconds > 0 || parts.len() == 0 { parts.push("{seconds}s") }
     "{sign}{parts.take(3).join(" ")}"
 }
 
-abs_int: fn(n: Int) -> Int Never! { if n < 0 -> -n else -> n }
+priv abs_int: fn(n: Int) -> Int { if n < 0 { -n } else { n } }
 
-grouped_int: fn(n: Int) -> String Never! {
-    sign: if n < 0 -> "-" else -> ""
+priv grouped_int: fn(n: Int) -> String {
+    sign: if n < 0 { "-" } else { "" }
     "{sign}{grouped_digits(radix(abs_int(n), 10))}"
 }
 
 // `n` in `base`, its digits zero-padded to `width` after the sign.
-priv __radix_signed_width: fn(n: Int, base: Int, width: Int) -> String Never! {
-    sign: if n < 0 -> "-" else -> ""
+priv __radix_signed_width: fn(n: Int, base: Int, width: Int) -> String {
+    sign: if n < 0 { "-" } else { "" }
     "{sign}{pad_left(radix(abs_int(n), base), width, "0")}"
 }
 
-radix: fn(n: Int, base: Int) -> String Never! {
-    if n == 0 -> return "0"
+priv radix: fn(n: Int, base: Int) -> String {
+    if n == 0 { return "0" }
     ^digits: [U8]{}
     ^x: n
     loop x > 0 {
         d: x % base
-        if d < 10 -> digits.push(U8{48 + d}) else -> digits.push(U8{87 + d})
+        if d < 10 { digits.push(U8{48 + d}) } else { digits.push(U8{87 + d}) }
         x /%= base
     }
     digits.reverse()
-    String.from_bytes(digits) ?? "0"
+    String.from_bytes(digits) !! panic("core.text.fmt.radix: Core-built text is not UTF-8: {err:Debug}")
 }
 
 // Owner ruling 2026-10-05 (#4588), one rounding with the runtime kernel
-// (TextFmt.jet jet_fmt_decimal, the `:Fixed(n)` selector): round the exact
+// (TextFmt.jet jet_fmt_decimal_into, the `:Fixed(n)` selector): round the exact
 // binary value at `precision` decimals, half away from zero (2.675 -> "2.67",
 // 0.125 -> "0.13"). One correctly rounded `n * 10^precision` names that
 // rounding unless it lies within an ulp of a half; then, and past 2^52 or 22
@@ -536,23 +644,23 @@ radix: fn(n: Int, base: Int) -> String Never! {
 // when it rounds to zero (-0.001 -> "-0.00", #5072 c51), JavaScript's toFixed
 // and Python's `:.2f` print it; negative zero is not below zero and prints
 // "0.00", as toFixed prints it.
-float_fixed: fn(n: Float, frac: Int) -> String Never! {
-    if !math.is_finite(n) -> return "{n}"
-    precision: if frac < 0 -> 0 else -> frac
+priv float_fixed: fn(n: Float, frac: Int) -> String {
+    if !math.is_finite(n) { return "{n}" }
+    precision: if frac < 0 { 0 } else { frac }
     if precision <= 22 {
         // 10^precision is exact, so the product is off by at most half an
         // ulp, and `margin` (product * 2^-51) is at least an ulp.
         ^scale: Float{1.0}
-        loop _ in 0..<precision -> scale *= 10.0
-        product: if n < 0.0 -> -(n * scale) else -> n * scale
+        loop _ in 0..<precision { scale *= 10.0 }
+        product: if n < 0.0 { -(n * scale) } else { n * scale }
         if product < 4503599627370496.0 {
             floor: math.floor(product)
             fraction: product - floor
             margin: product * 0.0000000000000004440892098500626
             half: Float{0.5}
             if fraction - half > margin || half - fraction > margin {
-                whole: Int{floor} + if fraction > half -> 1 else -> 0
-                sign: if n < 0.0 -> "-" else -> ""
+                whole: Int{floor} + if fraction > half { 1 } else { 0 }
+                sign: if n < 0.0 { "-" } else { "" }
                 return "{sign}{scaled_decimal(whole, precision)}"
             }
         }
@@ -566,53 +674,53 @@ float_fixed: fn(n: Float, frac: Int) -> String Never! {
         shift = binary_exponent - 1075
     }
     ^denominator: 1
-    if shift >= 0 -> numerator = numerator << shift else -> denominator = denominator << -shift
+    if shift >= 0 { numerator = numerator << shift } else { denominator = denominator << -shift }
     ^i: 0
     loop i < precision {
         numerator *= 10
         i += 1
     }
     rounded: round_ratio_half_away(numerator, denominator)
-    sign: if n < 0.0 -> "-" else -> ""
+    sign: if n < 0.0 { "-" } else { "" }
     "{sign}{scaled_decimal(rounded, precision)}"
 }
 
-trim_point_zero: fn(text: String) -> String Never! {
-    if text.ends_with(".0") -> text.slice(0, unicode.scalar_count(text) - 2) else -> text.copy()
+priv trim_point_zero: fn(text: String) -> String {
+    if text.ends_with(".0") { text.slice(0, unicode.scalar_count(text) - 2) } else { text.copy() }
 }
 
 // Groups the whole part of a fixed decimal; sign and fraction are kept verbatim.
-group_decimal: fn(text: String) -> String Never! {
-    sign: if text.starts_with("-") || text.starts_with("+") -> text.slice(0, 1) else -> ""
+priv group_decimal: fn(text: String) -> String {
+    sign: if text.starts_with("-") || text.starts_with("+") { text.slice(0, 1) } else { "" }
     body: text.slice(unicode.scalar_count(sign), unicode.scalar_count(text))
     dot: body.index_of(".") ?? unicode.scalar_count(body)
     "{sign}{grouped_digits(body.slice(0, dot))}{body.slice(dot, unicode.scalar_count(body))}"
 }
 
-grouped_digits: fn(text: String) -> String Never! {
+priv grouped_digits: fn(text: String) -> String {
     raw: text.bytes()
     ^out: [U8]{}
     loop i in 0..<raw.len() {
-        if i > 0 && (raw.len() - i) % 3 == 0 -> out.push(U8{44})
+        if i > 0 && (raw.len() - i) % 3 == 0 { out.push(U8{44}) }
         out.push(raw[i])
     }
-    String.from_bytes(out) ?? text.copy()
+    String.from_bytes(out) !! text.copy()
 }
 
 // Empty fill means space, and each centered side begins its own fill cycle.
-pad_mode: fn(text: String, width: Int, fill: String, mode: Int) -> String Never! {
+priv pad_mode: fn(text: String, width: Int, fill: String, mode: Int) -> String {
     need: width - unicode.scalar_count(text)
-    if need <= 0 -> return text.copy()
-    units: unicode.scalars(if fill == "" -> " " else -> fill)
+    if need <= 0 { return text.copy() }
+    units: unicode.scalars(if fill == "" { " " } else { fill })
     if mode == 2 {
         left: need /% 2
         return "{pad_fill(units, left)}{text}{pad_fill(units, need - left)}"
     }
     added: pad_fill(units, need)
-    if mode == 0 -> "{added}{text}" else -> "{text}{added}"
+    if mode == 0 { "{added}{text}" } else { "{text}{added}" }
 }
 
-pad_fill: fn(units: [String], need: Int) -> String Never! {
+priv pad_fill: fn(units: [String], need: Int) -> String {
     ^out: ""
     ^i: 0
     loop i < need {
@@ -622,7 +730,7 @@ pad_fill: fn(units: [String], need: Int) -> String Never! {
     out
 }
 
-spaces: fn(n: Int) -> String {
+priv spaces: fn(n: Int) -> String {
     ^out: ""
     ^i: 0
     loop i < n {
@@ -632,22 +740,22 @@ spaces: fn(n: Int) -> String {
     out
 }
 
-slice: fn(text: String, start: Int, end: Int) -> String Never! {
+priv slice: fn(text: String, start: Int, end: Int) -> String {
     units: unicode.scalars(text)
     ^out: ""
     ^i: start
     loop i < end && i < units.len() {
-        if i >= 0 -> out = "{out}{units[i]}"
+        if i >= 0 { out = "{out}{units[i]}" }
         i += 1
     }
     out
 }
 
-slice_b: fn(raw: [U8], start: Int, end: Int) -> [U8] {
+priv slice_b: fn(raw: [U8], start: Int, end: Int) -> [U8] {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i >= end || i < 0 || i >= raw.len() -> return out
+        if i >= end || i < 0 || i >= raw.len() { return out }
         out.push(raw[i])
         i += 1
     }

@@ -1,10 +1,7 @@
 // A `#Policy(...)` line that ends at its closing parenthesis is a file-scoped
-// source policy. Its arguments become the module's policy declarations; a
-// callable policy (`#Policy(retry(3))`) stays a marker on the declaration that
-// follows it.
+// source policy. Its arguments become the module's policy declarations.
 use {
     jet_foundation.[
-        MARKER_OVERFLOW,
         MARKER_RUNTIME,
         Marker,
         PolicyDeclaration,
@@ -13,13 +10,22 @@ use {
         PolicyValue,
         Program,
         Span,
-        Stmt,
         marker_registered_site_bound,
-        overflow_marker_mode,
         policy_key_parse,
         runtime_marker_mode,
         type_name,
-    ]
+        StmtNode,
+        ast_expr_enum_lit,
+        ast_expr_kind,
+        ast_add_stmt_policy,
+        name_empty,
+        NAME_GATE_ONLY,
+        NAME_OBLIGATIONS,
+        NAME_PER_SITE,
+        NAME_SKIP,
+        NAME_TRACK,
+        ast_view_owned,
+]
     jet_lexer.[
         TOKEN_EOF,
         TOKEN_HASH,
@@ -30,24 +36,20 @@ use {
     ]
 }
 
-parser_policy_file_decl_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    if parser_current_kind(state) != TOKEN_HASH -> return false
-    name: parser_lookahead(state, 1)
-    if name.kind != TOKEN_IDENT || parser_value(state, name) != "Policy" -> return false
-    if parser_kind_at(state, 2) != TOKEN_LPAREN -> return false
-    // A callable policy starts with a policy call.
-    if parser_kind_at(state, 3) == TOKEN_IDENT && parser_kind_at(state, 4) == TOKEN_LPAREN {
-        return false
-    }
+parser_policy_file_decl_ahead: fn(state: ^JetParserState) -> Bool {
+    if parser_current_kind(^state) != TOKEN_HASH { return false }
+    name: parser_lookahead(^state, 1)
+    if name.kind != TOKEN_IDENT || parser_value(state, name) != "Policy" { return false }
+    if parser_kind_at(^state, 2) != TOKEN_LPAREN { return false }
     ^offset: 2
     ^depth: 0
-    loop parser_kind_at(state, offset) != TOKEN_EOF {
-        kind: parser_kind_at(state, offset)
-        if kind == TOKEN_LPAREN -> depth += 1
+    loop parser_kind_at(^state, offset) != TOKEN_EOF {
+        kind: parser_kind_at(^state, offset)
+        if kind == TOKEN_LPAREN { depth += 1 }
         if kind == TOKEN_RPAREN {
             depth -= 1
             if depth == 0 {
-                after: parser_kind_at(state, offset + 1)
+                after: parser_kind_at(^state, offset + 1)
                 return after == TOKEN_EOF || after == TOKEN_SEMI
             }
         }
@@ -57,56 +59,37 @@ parser_policy_file_decl_ahead: fn(state: ^JetParserState) -> Bool Never! {
 }
 
 parser_parse_policy_file_decl: fn(state: ^JetParserState, program: ^Program) {
-    marker: parser_parse_marker(state)
-    declarations: parser_policy_declarations_from_marker(state, marker, PolicyScope.Module) ?? {
-        parser_sync_top(state)
+    marker: parser_parse_marker(^state)
+    declarations: parser_policy_declarations_from_marker(^state, marker, PolicyScope.Module) ?? {
+        parser_sync_top(^state)
         return
     }
-    loop declaration in declarations -> program.policy_declarations.push(declaration)
+    loop declaration in declarations { program.policy_declarations.push(declaration) }
 }
 
 // `#Policy(...) { … }` scopes its declarations to the block. Each declaration
 // targets the whole statement.
-parser_policy_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [Stmt], span: Span) -> Stmt? {
-    ^declarations: parser_policy_declarations_from_marker(state, marker, PolicyScope.Block) ?? return None
-    loop index in 0..<declarations.len() -> declarations[index].target = Val(span)
-    loop declaration in declarations -> state.block_policy_declarations.push(declaration)
-    Val(Stmt.Policy{declarations: declarations, body: body, span: span})
-}
-
-// `#Overflow(.Wrapping)` opens one fixed-width overflow mode over a function,
-// method or block body: the arithmetic declaration, sourced to the marker so
-// the formatter writes it back as `#Overflow`. None for any other marker, and
-// for a shape the typed marker-argument check reports.
-parser_overflow_declaration: fn(marker: Marker, scope: PolicyScope, target: Span?) -> PolicyDeclaration? Never! {
-    if marker.name != MARKER_OVERFLOW -> return None
-    mode: overflow_marker_mode(marker) ?? return None
-    Val(PolicyDeclaration{key: PolicyKey.Arithmetic, value: PolicyValue.Arithmetic{mode: mode}, scope: scope, span: marker.span, target: target, source: MARKER_OVERFLOW})
-}
-
-// `#Overflow(.Wrapping) { … }` scopes its mode to the block. A malformed
-// argument still keeps the body, with no mode open.
-parser_overflow_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [Stmt], span: Span) -> Stmt {
-    ^declarations: [PolicyDeclaration]{}
-    if parser_overflow_declaration(marker, PolicyScope.Block, Val(span)) == .Val(declaration) {
-        state.block_policy_declarations.push(declaration.copy())
-        declarations.push(declaration)
-    }
-    Stmt.Policy{declarations: declarations, body: body, span: span}
+parser_policy_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [StmtNode], span: Span) -> StmtNode? {
+    ^declarations: parser_policy_declarations_from_marker(^state, marker, PolicyScope.Block) ?? return None
+    loop index in 0..<declarations.len() { declarations[index].target = Val(span) }
+    loop declaration in declarations { state.block_policy_declarations.push(declaration) }
+    // copy: `ast_add_stmt_policy` stores its own `body`; the caller keeps it.
+    Val(ast_add_stmt_policy(^state.ast[0], declarations, body.copy(), span))
 }
 
 // `#Runtime(.NoEager) { … }` or `#Runtime(.Only) { … }` scopes its run-time
 // policy to the block, sourced to the marker so the formatter writes it back
 // as `#Runtime`. A malformed argument still keeps the body, with no policy
 // open.
-parser_runtime_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [Stmt], span: Span) -> Stmt {
+parser_runtime_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [StmtNode], span: Span) -> StmtNode {
     ^declarations: [PolicyDeclaration]{}
-    if runtime_marker_mode(marker) == .Val(value) {
-        declaration: PolicyDeclaration{key: PolicyKey.Runtime, value: value, scope: PolicyScope.Block, span: marker.span, target: Val(span), source: MARKER_RUNTIME}
-        state.block_policy_declarations.push(declaration.copy())
-        declarations.push(declaration)
+    if runtime_marker_mode(state.ast[0], marker) == .Val(value) {
+        second: if value == .NoEager { PolicyValue.NoEager } else { PolicyValue.Only }
+        state.block_policy_declarations.push(PolicyDeclaration{key: PolicyKey.Runtime, value: value, scope: PolicyScope.Block, span: marker.span, target: Val(span), source: MARKER_RUNTIME})
+        declarations.push(PolicyDeclaration{key: PolicyKey.Runtime, value: second, scope: PolicyScope.Block, span: marker.span, target: Val(span), source: MARKER_RUNTIME})
     }
-    Stmt.Policy{declarations: declarations, body: body, span: span}
+    // copy: `ast_add_stmt_policy` stores its own `body`; the caller keeps it.
+    ast_add_stmt_policy(^state.ast[0], declarations, body.copy(), span)
 }
 
 // `#Unsafe(reason, obligations: .Track)` selects the gate's per-site obligation
@@ -114,15 +97,21 @@ parser_runtime_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [Stm
 // absent or `.None`. A package-level mode written at a gate is E3108; other
 // argument shapes are left to sema's typed marker-argument check.
 parser_unsafe_obligation_policy: fn(state: ^JetParserState, marker: Marker, scope: PolicyScope, target: Span) -> PolicyDeclaration? {
-    values: parser_marker_bindings(marker, [String]{"reason", "obligations"}) ?? return None
+    values: parser_marker_bindings(state, marker, [String]{"reason", "obligations"}) ?? return None
     written: values[1] ?? return None
-    if written == .EnumLit(type_name, variant, _, args, _, span, _) {
-        if type_name != "" || args.len() > 0 -> return None
-        value: if variant == {
-            "Track" -> PolicyValue.Track
-            "Skip" -> PolicyValue.Skip
-            "GateOnly" | "Obligations" | "PerSite" -> {
-                parser_add_error_code(state, "E3108", span, "`.{variant}` is not a per-site obligation mode", "a gate tracks typed obligations, skips them when policy permits, or keeps the default", "write `.Track`, `.Skip`, or `.None`")
+    if ast_expr_kind(state.ast[0], written) == .EnumLit {
+        enum_lit_view: ast_expr_enum_lit(state.ast[0], written)
+        type_name: enum_lit_view.type_name
+        variant: enum_lit_view.variant
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        args: ast_view_owned(enum_lit_view.args)
+        span: enum_lit_view.span
+        if type_name != name_empty() || args.len() > 0 { return None }
+        value: if {
+            variant == NAME_TRACK -> PolicyValue.Track
+            variant == NAME_SKIP -> PolicyValue.Skip
+            variant == NAME_GATE_ONLY || variant == NAME_OBLIGATIONS || variant == NAME_PER_SITE -> {
+                parser_add_error_code(^state, "E3108", span, "`.{parser_name_text(state, variant)}` is not a per-site obligation mode", "a gate tracks typed obligations, skips them when policy permits, or keeps the default", "write `.Track`, `.Skip`, or `.None`")
                 return None
             }
             else -> {
@@ -134,61 +123,46 @@ parser_unsafe_obligation_policy: fn(state: ^JetParserState, marker: Marker, scop
     None
 }
 
-// Every argument is a policy call (`retry(3)`) whose own arguments are plain
-// positional values.
-parser_callable_policy_marker: fn(marker: Marker) -> Bool Never! {
-    loop index in 0..<marker.args.len() {
-        expr: parser_marker_expression(marker, index) ?? return false
-        if {
-            expr == .Call(call, _) -> {
-                loop argument in call.args {
-                    if argument.label != None || argument.spread -> return false
-                }
-            }
-            else -> { return false }
-        }
-    }
-    true
-}
-
 // One declaration per argument, or None after reporting the first refusal.
 parser_policy_declarations_from_marker: fn(state: ^JetParserState, marker: Marker, scope: PolicyScope) -> [PolicyDeclaration]? {
     ^out: [PolicyDeclaration]{}
     loop index in 0..<marker.args.len() {
         expr: parser_marker_expression(marker, index) ?? {
-            parser_marker_shape_error(state, marker)
+            parser_marker_shape_error(^state, marker)
             return None
         }
-        label: parser_marker_label(marker, index)
-        ^name: label.copy()
+        ^name: parser_marker_label(state, marker, index)
         ^name_span: marker.span
         ^mode: PolicyValue?{None}
         if {
-            label == "copies" || label == "writes" || label == "failures" || label == "sentries" -> {
-                variant: if expr == {
-                    .EnumLit(type_name, written, _, args, _, _, _) -> if type_name == "" && args.len() == 0 -> written else -> ""
-                    .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> ""
+            name == "copies" -> {
+                variant: if ast_expr_kind(state.ast[0], expr) == {
+                    .EnumLit -> {
+                        enum_lit_view: ast_expr_enum_lit(state.ast[0], expr)
+                        type_name: enum_lit_view.type_name
+                        written: enum_lit_view.variant
+                        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                        args: ast_view_owned(enum_lit_view.args)
+                        if type_name == name_empty() && args.len() == 0 { parser_name_text(state, written) } else { "" }
+                    }
+                    .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
                 }
                 mode = if {
-                    variant == "Explicit" && label == "copies" -> Val(PolicyValue.Explicit)
-                    variant == "Explicit" && label == "writes" -> Val(PolicyValue.Explicit)
-                    variant == "Explicit" && label == "failures" -> Val(PolicyValue.Explicit)
-                    variant == "On" && label == "sentries" -> Val(PolicyValue.On)
-                    variant == "Off" && label == "sentries" -> Val(PolicyValue.Off)
+                    variant == "Explicit" -> Val(PolicyValue.Explicit)
                     else -> {
-                        parser_marker_shape_error(state, marker)
+                        parser_marker_shape_error(^state, marker)
                         return None
                     }
                 }
             }
             else -> {
                 if {
-                    expr == .Ident(written, span, _) -> {
-                        name = written
-                        name_span = span
+                    parser_ident_view(state.ast[0], state.ast[0], expr) == .Val(word) -> {
+                        name = parser_name_text(state, word.name)
+                        name_span = word.span
                     }
                     else -> {
-                        parser_marker_shape_error(state, marker)
+                        parser_marker_shape_error(^state, marker)
                         return None
                     }
                 }
@@ -199,37 +173,24 @@ parser_policy_declarations_from_marker: fn(state: ^JetParserState, marker: Marke
             // site, so the refusal points there instead of at the policy keys.
             if {
                 marker_registered_site_bound(name) -> {
-                    parser_add_error_code(state, "E0355", name_span, "`{name}` is not a scoped policy", "authority markers stay attached to the audited operation or declaration; policy scope cannot widen them", "use `#{name}` at its sound site")
+                    parser_add_error_code(^state, "E0355", name_span, "`{name}` is not a scoped policy", "authority markers stay attached to the audited operation or declaration; policy scope cannot widen them", "use `#{name}` at its sound site")
                 }
                 else -> {
-                    parser_add_error_code(state, "E0355", name_span, "`{name}` is not a scoped policy", "the compiler owns the closed policy registry and its scope rules", "use `gc`, `explicit_units`, `copies: .Explicit`, `writes: .Explicit`, `failures: .Explicit`, or `sentries: .Off`; write memory floors as `!Mem.*` effect denials")
+                    parser_add_error_code(^state, "E0355", name_span, "`{name}` is not a scoped policy", "the compiler owns the closed policy registry and its scope rules", "use `explicit_units`; write memory floors as `!Mem.*` effect denials")
                 }
             }
             return None
         }
         value: if key == {
             .Copies -> mode ?? {
-                parser_add_error_code(state, "E0355", name_span, "`copies` needs an explicit mode", "read-only views copy at owning destinations by default; the policy only restores explicit-copy syntax", "write `copies: .Explicit`")
+                parser_add_error_code(^state, "E0355", name_span, "`copies` needs an explicit mode", "the policy has one mode; a copy into an owning destination is written whatever the policy says", "write `copies: .Explicit`")
                 return None
             }
-            .Writes -> mode ?? {
-                parser_add_error_code(state, "E0355", name_span, "`writes` needs an explicit mode", "calls are written plain by default; the policy requires the `^` and `^^` marks a call's signature implies", "write `writes: .Explicit`")
-                return None
-            }
-            .Failures -> mode ?? {
-                parser_add_error_code(state, "E0355", name_span, "`failures` needs an explicit mode", "a call that can fail propagates by itself by default; the policy requires the `?` that marks each such call", "write `failures: .Explicit`")
-                return None
-            }
-            .Sentries -> mode ?? {
-                parser_add_error_code(state, "E0355", name_span, "`sentries` needs an explicit mode", "sentry instrumentation is either on or off; it is not a boolean memory fact", "write `sentries: .Off` or `sentries: .On`")
-                return None
-            }
-            .ScopedGC | .ExplicitUnits -> PolicyValue.Enabled
-            // `#Overflow` and `#Runtime` declare the arithmetic and run-time
-            // keys; policy_key_parse names neither, and a source policy could
-            // not set them anyway.
-            .Arithmetic | .Runtime | .Unsafe | .Impure | .Nondeterministic | .DependencyGrant | .BuildFlag | .SessionFlag | .TrustGrant | .ForcePin | .TaintScrub | .DutyDrop | .StateTransition | .PrecisionDemotion | .Structure | .LintAllow | .CheckRemoval | .LinkOverride | .HostFacts -> {
-                parser_add_error_code(state, "E0355", name_span, "`{name}` is not a source policy", "organization and package policy own the audited-escape floor; source code can only write the corresponding marker", "use the audited marker, or `policy: {{ {name}: .Forbid }}` in `package.jet`")
+            .ExplicitUnits -> PolicyValue.Enabled
+            // `#Runtime` declares the run-time key; policy_key_parse does not
+            // name it, and a source policy could not set it anyway.
+            .Runtime | .Unsafe | .Impure | .Nondeterministic | .DependencyGrant | .BuildFlag | .SessionFlag | .TrustGrant | .ForcePin | .TaintScrub | .DutyDrop | .StateTransition | .PrecisionDemotion | .Structure | .LintAllow | .CheckRemoval | .LinkOverride | .HostFacts -> {
+                parser_add_error_code(^state, "E0355", name_span, "`{name}` is not a source policy", "organization and package policy own the audited-escape floor; source code can only write the corresponding marker", "use the audited marker, or `policy: {{ {name}: .Forbid }}` in `package.jet`")
                 return None
             }
         }

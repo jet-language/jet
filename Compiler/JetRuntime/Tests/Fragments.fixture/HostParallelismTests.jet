@@ -1,8 +1,8 @@
 // Composed with the Jet-only runtime by the CompilerRegistries plain row
 // JetRuntime/Tests/HostParallelismTests: host_parallelism_tests builds fake
 // procfs/sysfs trees under TMPDIR, the row's own scratch, and checks the one
-// native probe against them. Expected values follow Rust std 1.96
-// library/std/src/sys/thread/unix.rs available_parallelism + cgroups.quota.
+// native probe against them. Expected values follow available parallelism:
+// the online CPU count, capped by the cgroup quota.
 // The hooks below are the cgroup quota (I64 max = unlimited) and the
 // online-list count under a fake root. Not Core API.
 #Export(c) jet_rt_host_cpu_quota_fixture: fn(root: I64, root_len: I64) -> I64 {
@@ -31,12 +31,14 @@ host_parallelism_require: fn(ok: Bool, what: I64) {
     jet_rt_unreachable(rt_text_data(what), rt_text_len(what))
 }
 
+// left + separator + right as a String value (a cell), the form the file
+// routes take.
 host_parallelism_join: fn(left: I64, separator: I64, right: I64) -> I64 {
     text: jet_rt_string_builder_new()
     jet_rt_string_builder_push(text, left)
     jet_rt_string_builder_push(text, separator)
     jet_rt_string_builder_push(text, right)
-    jet_rt_string_builder_finish(text)
+    rt_text_cell(text)
 }
 
 host_parallelism_dirs: fn(path: I64, error: I64) {
@@ -93,7 +95,7 @@ host_parallelism_allowed: fn(root: I64, error: I64) -> I64 {
         end: cpu_find(data, at, length, I64{10})
         if (end - at >= rt_text_len(key) && rt_text_equal_bytes(wrapping(data + at), rt_text_data(key), rt_text_len(key))) {
             ^value: at + rt_text_len(key)
-            loop value < end && cpu_space(rt_text_byte(wrapping(data + value))) -> value += I64{1}
+            loop value < end && cpu_space(rt_text_byte(wrapping(data + value))) { value += I64{1} }
             // Keep the newline so the list reads as the sysfs file does.
             host_parallelism_put_bytes(root, rt_static_text("sys/devices/system/cpu"), rt_static_text("online"), wrapping(data + value), end - value + I64{1}, error)
             count = jet_rt_host_cpu_online_fixture(rt_text_data(root), rt_text_len(root))

@@ -1,0 +1,316 @@
+// `States{…}` members. The parser keeps each struct or enum body's member as
+// written (StateDecl `raw`). The driver's States round evaluates
+// `States.parse(raw)` with Core's `States` at compile time, one helper
+// constant per member, and hands each result back by the helper's name.
+// Here each result lowers into its owner's state list before state types
+// are rewritten (StateTypes.jet), so the typestate checks read the lists
+// they always read. A body's errors report where the body sits; a body that
+// read nothing names no states and reports nothing further.
+use jet_foundation.[
+    CtValue,
+    Diagnostic,
+    ImportDecl,
+    Item,
+    NameTable,
+    NamedCtValue,
+    NamedSpan,
+    Span,
+    StateArrow,
+    StateDecl,
+    StateGroup,
+    diagnostic_from_registry,
+    diagnostic_registry_row,
+    import_walk_bindings,
+    name_intern,
+]
+use jet_lexer.[lex_generated]
+use jet_parser.[parse_lexed_with_source, parser_line_starts]
+
+SEMA_STATES_VALUE_PREFIX: "__jet_states__"
+
+// The name the States round gives the value of the member whose body starts
+// at `raw_start`: a written member's by its offset alone, one in the items
+// of the `ExpandItems` binding `binding` by both.
+sema_states_value_name: fn(binding: String, raw_start: Int) -> String {
+    if binding == "" { "{SEMA_STATES_VALUE_PREFIX}{raw_start}" } else { "{SEMA_STATES_VALUE_PREFIX}{binding}.{raw_start}" }
+}
+
+// One member the States round evaluates: the value's name and the body.
+SemaStatesRoundMember: struct {
+    name: String,
+    raw: String,
+}
+
+// The members of `items` the States round evaluates, each named for
+// `binding` ("" for written items).
+sema_states_round_members: fn(items: [Item], binding: String, out: ^[SemaStatesRoundMember]) {
+    loop item in items {
+        if item == .Struct(definition) && definition.state == .Val(state) {
+            out.push(SemaStatesRoundMember{name: sema_states_value_name(binding, state.raw_span.start), raw: state.raw.copy()})
+        }
+        if item == .Enum(definition) && definition.state == .Val(state) {
+            out.push(SemaStatesRoundMember{name: sema_states_value_name(binding, state.raw_span.start), raw: state.raw.copy()})
+        }
+    }
+}
+
+// The members of the items the `ExpandItems` binding `binding` generated,
+// from its packed value: its source parses as sema_expand_items_apply
+// parses it, so each member's value name matches the one apply lowers.
+sema_states_generated_round_members: fn(binding: String, value: CtValue, out: ^[SemaStatesRoundMember]) {
+    if value == .Struct(type_name, _) {
+        if type_name != SEMA_EXPAND_ITEMS_PACK_TYPE { return }
+    } else {
+        return
+    }
+    source: sema_states_text(sema_states_field(value, "source"))
+    if !source.contains("States") { return }
+    if sema_states_field(value, "errors") == .Val(errors) && errors == .List(rows) && rows.len() > 0 { return }
+    source_bytes: source.bytes()
+    lexed: lex_generated(source_bytes)
+    parsed: parse_lexed_with_source(^^lexed, source_bytes, parser_line_starts(source_bytes))
+    if parsed.diagnostics.len() > 0 { return }
+    sema_states_round_members(parsed.program.items, binding, ^out)
+}
+
+// Lowers the written members of every input from the values the States
+// round handed it. Each member the round evaluated is a binding name the
+// driver hands on; one whose evaluation stopped has no value and takes
+// `Unit`, so its member reports E3634. The written members' values leave
+// `expanded_items`; those of generated items stay for
+// `sema_states_lower_generated`.
+sema_states_lower_inputs: fn(ast_names: ^NameTable, inputs: ^[SemaRegistrationModuleInput], diagnostics: ^[Diagnostic]) {
+    loop index in 0..<inputs.len() {
+        ^names: [String]{}
+        ^evaluated: [String]{}
+        loop name in replace(^inputs[index].expand_binding_names, [String]{}) {
+            if name.starts_with(SEMA_STATES_VALUE_PREFIX) { evaluated.push(name) } else { names.push(name) }
+        }
+        inputs[index].expand_binding_names = names.move()
+        loop name in evaluated {
+            ^valued: false
+            loop entry in inputs[index].expanded_items {
+                if entry.name == name {
+                    valued = true
+                    break
+                }
+            }
+            if !valued { inputs[index].expanded_items.push(NamedCtValue{name: name.copy(), value: CtValue.Unit}) }
+        }
+        if !sema_states_items_have_members(inputs[index].program.items) { skip }
+        local_states: sema_states_module_declares_states(ast_names, inputs[index].program.items, inputs[index].program.imports)
+        ^values: [NamedCtValue]{}
+        ^kept: [NamedCtValue]{}
+        loop entry in replace(^inputs[index].expanded_items, [NamedCtValue]{}) {
+            if sema_states_written_value(entry.name) { values.push(entry) } else { kept.push(entry) }
+        }
+        inputs[index].expanded_items = kept.move()
+        loop item_index in 0..<inputs[index].program.items.len() {
+            if inputs[index].program.items[item_index].in_place() == .Struct(definition) {
+                if definition.state.in_place() == .Val(state) {
+                    sema_states_lower_member(^ast_names, ^state, values, "", local_states, None, ^diagnostics)
+                }
+            }
+            if inputs[index].program.items[item_index].in_place() == .Enum(definition) {
+                if definition.state.in_place() == .Val(state) {
+                    sema_states_lower_member(^ast_names, ^state, values, "", local_states, None, ^diagnostics)
+                }
+            }
+        }
+    }
+}
+
+// Lowers the members of the items the `ExpandItems` binding `binding`
+// generated, from `values` (sema_states_take_generated). A generated body's
+// reports sit at the binding (`at`), since its text is nowhere in the file.
+sema_states_lower_generated: fn(ast_names: ^NameTable, items: ^[Item], values: [NamedCtValue], binding: String, at: Span, diagnostics: ^[Diagnostic]) {
+    loop item_index in 0..<items.len() {
+        if items[item_index].in_place() == .Struct(definition) {
+            if definition.state.in_place() == .Val(state) {
+                sema_states_lower_member(^ast_names, ^state, values, binding, false, Val(at), ^diagnostics)
+            }
+        }
+        if items[item_index].in_place() == .Enum(definition) {
+            if definition.state.in_place() == .Val(state) {
+                sema_states_lower_member(^ast_names, ^state, values, binding, false, Val(at), ^diagnostics)
+            }
+        }
+    }
+}
+
+// Splits `entries` into the States round's values for generated members
+// and every other entry, kept in order, so the caller moves each list to
+// its own use.
+sema_states_take_generated: fn(entries: ^^[NamedCtValue]) -> {values: [NamedCtValue], kept: [NamedCtValue]} {
+    ^values: [NamedCtValue]{}
+    ^kept: [NamedCtValue]{}
+    loop entry in entries.move() {
+        if entry.name.starts_with(SEMA_STATES_VALUE_PREFIX) { values.push(entry) } else { kept.push(entry) }
+    }
+    {values: values, kept: kept}
+}
+
+// A written member's value name carries no binding.
+priv sema_states_written_value: fn(name: String) -> Bool {
+    name.starts_with(SEMA_STATES_VALUE_PREFIX) && !name.contains(".")
+}
+
+priv sema_states_items_have_members: fn(items: [Item]) -> Bool {
+    loop item in items {
+        if item == .Struct(definition) && definition.state != None { return true }
+        if item == .Enum(definition) && definition.state != None { return true }
+    }
+    false
+}
+
+// Whether `States` in this module names something other than Core's
+// `States`: a declaration of its own, or an import binding the name from
+// elsewhere.
+priv sema_states_module_declares_states: fn(ast_names: NameTable, items: [Item], imports: [ImportDecl]) -> Bool {
+    loop item in items {
+        if sema_registration_root_name(ast_names, item) == "States" { return true }
+    }
+    loop declaration in imports {
+        if declaration.comptime_span != None { skip }
+        loop binding in import_walk_bindings(ast_names, declaration) {
+            if binding.local != "States" { skip }
+            if binding.module_alias == "core.states" && binding.original == Val("States") { skip }
+            return true
+        }
+    }
+    false
+}
+
+// Lowers one member from its value. `local_states`: the module's `States`
+// is not Core's (E3633). `at`: where a generated body's reports sit. A
+// member with no value at all was never evaluated (a compile that runs no
+// States round) and stays unread without a report; `Unit` marks one whose
+// evaluation stopped (E3634).
+priv sema_states_lower_member: fn(
+    ast_names: ^NameTable,
+    state: ^StateDecl,
+    values: [NamedCtValue],
+    binding: String,
+    local_states: Bool,
+    at: Span?,
+    diagnostics: ^[Diagnostic],
+) {
+    head_span: at.copy() ?? state.head_span
+    if local_states {
+        diagnostics.push(sema_error("E3633", head_span, "`States` here is not Core's `States`", "a `States{{…}}` member of a struct or enum body is read by Core's `States`; this module gives the name `States` to something else, so the member would mean two things", "rename this module's own `States`, so the member reads with Core's"))
+        return
+    }
+    name: sema_states_value_name(binding, state.raw_span.start)
+    ^found: CtValue?{None}
+    loop entry in values {
+        if entry.name == name {
+            found = Val(entry.value.copy())
+            break
+        }
+    }
+    value: found ?? return
+    if value == .Unit {
+        diagnostics.push(sema_error("E3634", head_span, "this `States{{…}}` body could not be read", "the compiler reads every `States{{…}}` body with Core's `States` before it registers the owner, and reading this one stopped without a list", "fix the reports about this body, or write it as `A -> B` entries and `G: A | B` groups"))
+        return
+    }
+    base: state.raw_span.start
+    ^error_count: 0
+    if sema_states_field(value, "errors") == .Val(errors) && errors == .List(rows) {
+        loop row in rows {
+            sema_states_report_error(row, base, at, ^diagnostics)
+            error_count += 1
+        }
+    }
+    shape: sema_states_present(sema_states_field(value, "shape")) ?? return
+    ^states: [NamedSpan]{}
+    ^arrows: [StateArrow]{}
+    ^groups: [StateGroup]{}
+    if sema_states_field(shape, "states") == .Val(list) && list == .List(rows) {
+        loop row in rows {
+            states.push(sema_states_name(^ast_names, row, base, at))
+        }
+    }
+    if sema_states_field(shape, "arrows") == .Val(list) && list == .List(rows) {
+        loop row in rows {
+            from: sema_states_name(^ast_names, sema_states_field(row, "from") ?? CtValue.Unit, base, at)
+            ^to: [NamedSpan]{}
+            if sema_states_field(row, "to") == .Val(targets) && targets == .List(target_rows) {
+                loop target in target_rows { to.push(sema_states_name(^ast_names, target, base, at)) }
+            }
+            arrows.push(StateArrow{from: from, to: to, span: sema_states_span(sema_states_field(row, "span"), base, at)})
+        }
+    }
+    if sema_states_field(shape, "groups") == .Val(list) && list == .List(rows) {
+        loop row in rows {
+            group_name: sema_states_name(^ast_names, sema_states_field(row, "name") ?? CtValue.Unit, base, at)
+            ^members: [NamedSpan]{}
+            if sema_states_field(row, "members") == .Val(member_list) && member_list == .List(member_rows) {
+                loop member in member_rows { members.push(sema_states_name(^ast_names, member, base, at)) }
+            }
+            groups.push(StateGroup{name: group_name, members: members, span: sema_states_span(sema_states_field(row, "span"), base, at)})
+        }
+    }
+    // A body whose errors left no state reads as no list: its owner reports
+    // nothing more than those errors.
+    if error_count > 0 && states.len() == 0 { return }
+    state.states = states.move()
+    state.arrows = arrows.move()
+    state.groups = groups.move()
+    state.lowered = true
+}
+
+// One `DSLError` of a body, where it sits in the file.
+priv sema_states_report_error: fn(row: CtValue, base: Int, at: Span?, diagnostics: ^[Diagnostic]) {
+    span: sema_states_span(sema_states_field(row, "span"), base, at)
+    code: sema_states_text(sema_states_field(row, "code"))
+    message: sema_states_text(sema_states_field(row, "message"))
+    why: sema_states_text(sema_states_field(row, "why"))
+    fix: sema_states_text(sema_states_field(row, "fix"))
+    reported: if code != "" && diagnostic_registry_row(code) != None { code } else { "E3632" }
+    diagnostics.push(diagnostic_from_registry(reported, Val(span), message, why, fix))
+}
+
+// A `StatesName` as a state name of the owner.
+priv sema_states_name: fn(ast_names: ^NameTable, row: CtValue, base: Int, at: Span?) -> NamedSpan {
+    NamedSpan{name: name_intern(^ast_names, sema_states_text(sema_states_field(row, "name"))), span: sema_states_span(sema_states_field(row, "span"), base, at)}
+}
+
+// A `DSLSpan` (relative to the body) as a file span; a generated body's
+// spans all sit at `at`.
+priv sema_states_span: fn(value: CtValue?, base: Int, at: Span?) -> Span {
+    if at == .Val(fixed) { return fixed }
+    inner: value.copy() ?? return Span{start: base, end: base}
+    start: sema_states_int(sema_states_field(inner, "start"))
+    end: sema_states_int(sema_states_field(inner, "end"))
+    Span{start: base + start, end: base + end}
+}
+
+priv sema_states_field: fn(value: CtValue, name: String) -> CtValue? {
+    if value == .Struct(_, fields) {
+        loop field in fields {
+            if field.name == name { return Val(field.value.copy()) }
+        }
+    }
+    None
+}
+
+// The value inside an optional: `Val(x)` evaluates to a present value.
+priv sema_states_present: fn(value: CtValue?) -> CtValue? {
+    inner: value.copy() ?? return None
+    if inner == {
+        .Present(present) -> Val(present.copy())
+        .Enum(_, variant, args) -> if variant == "Val" && args.len() == 1 { Val(args[0].value.copy()) } else { None }
+        .Struct(_, _) -> Val(inner.copy())
+        .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Failed(_) | .Unit | .Closure(_) -> None
+    }
+}
+
+priv sema_states_text: fn(value: CtValue?) -> String {
+    if value == .Val(inner) && inner == .Str(text) { return text.copy() }
+    ""
+}
+
+priv sema_states_int: fn(value: CtValue?) -> Int {
+    if value == .Val(inner) && inner == .Int(number) { return number }
+    0
+}

@@ -40,34 +40,34 @@ BodyExpr: struct {
     tree: BodyTree,
 }
 
-body_tree_new: fn() -> BodyTree Never! {
+body_tree_new: fn() -> BodyTree {
     BodyTree{nodes: [BodyNode]{}, stmts: [StmtKind]{}, expr_types: [TExprType]{}}
 }
 
 // A checked body's tree, sealed (body_flat_function): its rows stop growing,
 // so each row list moves to a buffer of exactly its length and the symbol
 // keys drop their slots (symbol_local_keys_seal).
-body_tree_sealed: fn(tree: ^^BodyTree, nodes_fitted: Bool{false}, stmts_fitted: Bool{false}) -> BodyTree Never! {
+body_tree_sealed: fn(tree: ^^BodyTree, nodes_fitted: Bool{false}, stmts_fitted: Bool{false}) -> BodyTree {
     ^sealed: tree
     if !nodes_fitted {
         sealed.nodes = body_rows_fitted(sealed.nodes.move())
         sealed.expr_types = body_rows_fitted(sealed.expr_types.move())
     }
-    if !stmts_fitted -> sealed.stmts = body_rows_fitted(sealed.stmts.move())
+    if !stmts_fitted { sealed.stmts = body_rows_fitted(sealed.stmts.move()) }
     sealed.symbols.bytes = body_rows_fitted(sealed.symbols.bytes.move())
     sealed.symbols.ends = body_rows_fitted(sealed.symbols.ends.move())
     sealed.symbols.hashes = [Int]{}
-    symbol_local_keys_seal(sealed.symbols)
+    symbol_local_keys_seal(^sealed.symbols)
     sealed
 }
 
 // `rows` in a buffer of exactly their count: reserving from empty takes
 // exactly the room asked for. `rows` itself when the buffer can't be had.
-body_rows_fitted: fn<T>(rows: ^^[T]) -> [T] Never! {
-    if rows.len() == 0 -> return rows
+body_rows_fitted: fn<T>(rows: ^^[T]) -> [T] {
+    if rows.len() == 0 { return rows }
     ^fitted: [T]{}
-    fitted.try_reserve(rows.len()) ?? return rows
-    fitted.extend(rows.move())
+    fitted.try_reserve(rows.len()) !! return rows
+    fitted.extend(^^rows)
     fitted
 }
 
@@ -75,14 +75,14 @@ body_rows_fitted: fn<T>(rows: ^^[T]) -> [T] Never! {
 // unbroken to its last row, so the row as far from the end as `id` is from
 // the last id is tried first: it is the answer when it holds `id` and no
 // row before it does. Otherwise the rows are searched.
-body_node_index: fn(tree: BodyTree, id: Int) -> Int Never! {
+body_node_index: fn(tree: BodyTree, id: Int) -> Int {
     count: tree.nodes.len()
     if count > 0 {
         last_idx: count - 1
         guess: last_idx - (tree.nodes[last_idx].id - id)
         if guess >= 0 && guess < count {
             if tree.nodes[guess].id == id {
-                if guess == 0 || tree.nodes[guess - 1].id < id -> return guess
+                if guess == 0 || tree.nodes[guess - 1].id < id { return guess }
             }
         }
     }
@@ -90,14 +90,14 @@ body_node_index: fn(tree: BodyTree, id: Int) -> Int Never! {
     ^high: count
     loop low < high {
         middle: (low + high) >> 1
-        if tree.nodes[middle].id < id -> low = middle + 1 else -> high = middle
+        if tree.nodes[middle].id < id { low = middle + 1 } else { high = middle }
     }
-    if low < count && tree.nodes[low].id == id -> return low
+    if low < count && tree.nodes[low].id == id { return low }
     panic("body tree has no node {id}")
 }
 
 // The row of node `id`.
-body_node: fn(tree: BodyTree, id: Int) -> BodyNode Never! { tree.nodes[body_node_index(tree, id)] }
+body_node: fn(tree: BodyTree, id: Int) -> BodyNode { tree.nodes[body_node_index(tree, id)].copy() }
 
 #Test("a node and its type row are found by id across gaps in the ids") {
     ^tree: body_tree_new()
@@ -117,7 +117,7 @@ body_node: fn(tree: BodyTree, id: Int) -> BodyNode Never! { tree.nodes[body_node
 
 #Test("a sealed tree keeps its rows and finds its nodes and symbol keys") {
     ^tree: body_tree_new()
-    local: symbol_local_keys_intern(tree.symbols, "local:m:f:x")
+    local: symbol_local_keys_intern(^tree.symbols, "local:m:f:x")
     loop id in 0..<9 {
         tree.nodes.push(BodyNode{id: id, kind: NodeKind.IntLit{value: id, width: None}, span: Span{start: id, end: id + 1}})
         tree.expr_types.push(TExprType{id: id, ty: TYPE_ID_INT})
@@ -130,39 +130,34 @@ body_node: fn(tree: BodyTree, id: Int) -> BodyNode Never! { tree.nodes[body_node
 }
 
 // The written checked type of node `id` from `table`.
-body_type: fn(table: Interner, tree: BodyTree, id: Int) -> Type Never! {
-    type_syntax(table, body_type_id(tree, id))
+body_type: fn(table: Interner, tree: BodyTree, id: Int) -> TypeID {
+    body_type_id(tree, id)
 }
 
 // The interned `TypeID` of node `id`.
-body_type_id: fn(tree: BodyTree, id: Int) -> TypeID Never! {
+body_type_id: fn(tree: BodyTree, id: Int) -> TypeID {
     checked_expr_type_id(tree.expr_types, id) ?? panic("body tree has no expression-type row for node {id}")
 }
 
 // Renumbers every worker-local TypeID in `tree.expr_types` through `remap`,
-// and every TypeId handle a compile-time literal holds
+// and every Type handle a compile-time literal holds
 // (comptime_value_remap_types).
-body_tree_remap_types: fn(tree: ^BodyTree, remap: InternerRemap) Never! {
-    if remap.types.len() == 0 {
+body_tree_remap_types: fn(tree: ^BodyTree, remap: InternerRemap) {
+    if remap.types.len() == 0 && remap.names.len() == 0 {
         return
     }
-    mark: remap.marks.types
-    loop i in 0..<tree.expr_types.len() {
-        row_id: Int{tree.expr_types[i].ty.id}
-        if row_id >= mark -> tree.expr_types[i].ty = remap.types[row_id - mark]
-    }
-    loop i in 0..<tree.nodes.len() {
-        if tree.nodes[i].kind == .CtLit(value) && !comptime_value_holds_types_from(value, mark) {
-            next
-        }
-        if tree.nodes[i].kind.in_place() == .CtLit(value) {
-            comptime_value_remap_types(value, remap)
+    if remap.types.len() > 0 {
+        mark: remap.marks.types
+        loop i in 0..<tree.expr_types.len() {
+            row_id: Int{tree.expr_types[i].ty.id}
+            if row_id >= mark { tree.expr_types[i].ty = remap.types[row_id - mark] }
         }
     }
+    body_tree_remap_nodes_and_stmts(^tree, remap)
 }
 
 // Statement `index`.
-body_stmt: fn(tree: BodyTree, index: Int) -> StmtKind Never! { tree.stmts[index - tree.stmt_base] }
+body_stmt: fn(tree: BodyTree, index: Int) -> StmtKind { tree.stmts[index - tree.stmt_base].copy() }
 
 BodyStrPart: enum {
     Literal(text: String),
@@ -183,8 +178,8 @@ BodyCallArg: struct {
     mut_borrow: Bool,
     fn_coerce: TFnCoerce?,
     widen_to_vec: Bool,
-    widen_to_union: Type?,
-    box_as_trait: Type?,
+    widen_to_union: TypeID,
+    box_as_trait: TypeID,
     label: String?,
     spread: Bool,
 }
@@ -279,7 +274,7 @@ BodyContract: struct {
     site: TContractSite,
 }
 
-// `task.group g(limit: n, stack: bytes)`'s argument node ids.
+// `g: #Task(.Group, limit: n, stack: bytes)`'s argument node ids.
 BodyTaskGroupArgs: struct {
     limit: Int?,
     stack: Int?,
@@ -304,33 +299,38 @@ BodyContextGuard: struct {
     field: String,
     value: Int,
     key: String{""},
+    effect_trait: String{""},
+    effect_token: String{""},
+    borrowed: Bool{false},
+    concrete_type: TypeID{TypeID{id: U32{0}}},
+    handler_methods: [String]{[String]{}},
 }
 
 // The key text `context.on_stop` and `#Context(on_stop:)` carry the stop
 // handler under. It is no SymbolID key text (those read `kind:module.name`),
 // and IR maps it to the fixed key word the runtime's stop door finds
-// (BuildTransact.jet ir_context_key_word, Runtime Context.jet
+// (BuildScopes.jet ir_context_key_word, Runtime Context.jet
 // CONTEXT_ON_STOP_KEY).
 CONTEXT_ON_STOP_KEY: "context:on_stop"
 
 // The key text `context.print` and `#Context(print:)` carry the print style
 // under. It is no SymbolID key text either, so no `#ContextKey` constant a
 // program declares shares it; IR maps it to a key word as it maps a
-// constant's (BuildTransact.jet ir_context_key_word).
+// constant's (BuildScopes.jet ir_context_key_word).
 CONTEXT_PRINT_KEY: "context:print"
 
 // The key text `context.interaction` and `#Context(interaction:)` carry the
-// active `core.term.Interaction` provider under (BuildTransact.jet
+// active `core.term.Interaction` provider under (BuildScopes.jet
 // ir_context_key_word).
 CONTEXT_INTERACTION_KEY: "context:interaction"
 
 // The key text `context.dir` and `#Context(dir:)` carry the task working
-// directory under (IR BuildTransact.jet ir_context_key_word -> 2, Runtime
+// directory under (IR BuildScopes.jet ir_context_key_word -> 2, Runtime
 // Context.jet CONTEXT_DIR_KEY).
 CONTEXT_DIR_KEY: "context:dir"
 
 // The key text `context.env` and `#Context(env:)` carry a task environment
-// overlay under (IR BuildTransact.jet ir_context_key_word -> 3, Runtime
+// overlay under (IR BuildScopes.jet ir_context_key_word -> 3, Runtime
 // Context.jet CONTEXT_ENV_KEY).
 CONTEXT_ENV_KEY: "context:env"
 
@@ -343,20 +343,20 @@ TYPE_REFLECTION_TRAIT: "reflect"
 
 // The constant key of the TypeInfo record `concrete.reflect()` folds to,
 // which a `T.reflect()` read at an instance whose `T` is `concrete` reads.
-type_reflection_constant_key: fn(concrete: Type) -> String Never! {
-    "reflect:{type_carrier_identity(concrete)}"
+type_reflection_constant_key: fn(type_table: Interner, type_delta: [InternerDelta], concrete: TypeID) -> String {
+    "reflect:{type_carrier_identity(types_syntax(type_table, type_delta, concrete))}"
 }
 
-// The trait name of a TraitConst node that reads `TypeId{T}` over a type
-// parameter `T`: each instance reads the TypeId of the type that fills `T`,
+// The trait name of a TraitConst node that reads `Type{T}` over a type
+// parameter `T`: each instance reads the Type of the type that fills `T`,
 // which every type has, published as the constant row type_id_constant_key
 // names.
 TYPE_ID_TRAIT: "type_id"
 
-// The constant key of the TypeId of `concrete`, which a `TypeId{T}` read at
+// The constant key of the Type of `concrete`, which a `Type{T}` read at
 // an instance whose `T` is `concrete` reads.
-type_id_constant_key: fn(concrete: Type) -> String Never! {
-    "type_id:{type_carrier_identity(concrete)}"
+type_id_constant_key: fn(type_table: Interner, type_delta: [InternerDelta], concrete: TypeID) -> String {
+    "type_id:{type_carrier_identity(types_syntax(type_table, type_delta, concrete))}"
 }
 
 // The trait name of a TraitConst node that reads the value a compile-time
@@ -369,8 +369,8 @@ COMPTIME_SITE_TRAIT: "run"
 
 // The constant key of the value site `site` takes at the instance whose
 // type parameters the site reads are the arguments of `concrete`.
-comptime_site_constant_key: fn(site: String, concrete: Type) -> String Never! {
-    "run:{site}:{type_carrier_identity(concrete)}"
+comptime_site_constant_key: fn(type_table: Interner, type_delta: [InternerDelta], site: String, concrete: TypeID) -> String {
+    "run:{site}:{type_carrier_identity(types_syntax(type_table, type_delta, concrete))}"
 }
 
 NodeKind: enum {
@@ -385,16 +385,16 @@ NodeKind: enum {
     Uninit,
     CtLit(value: TComptimeValue),
     ConstRef(symbol: SymbolID),
-    TraitConst(owner: Type, trait_name: String, name: String),
-    NumberParam(param: Type),
+    TraitConst(owner: TypeID, trait_name: String, name: String),
+    NumberParam(param: TypeID),
     CopyPhase(owner: SymbolID, preparation: SymbolID, build: SymbolID, runtime: SymbolID),
     GlobalShared(initializer: DeclID, lifetime: SharedLifetime),
-    Call(callee: DeclID, type_args: [Type], args: [BodyCallArg]),
-    IndirectCall(callee: Int, type_args: [Type], args: [BodyCallArg], signature: Type),
-    MethodCall(receiver: Int, method: TMethodRef, type_args: [Type], args: [BodyCallArg]),
+    Call(callee: DeclID, type_args: [TypeID], args: [BodyCallArg]),
+    IndirectCall(callee: Int, type_args: [TypeID], args: [BodyCallArg], signature: TypeID),
+    MethodCall(receiver: Int, method: TMethodRef, type_args: [TypeID], args: [BodyCallArg]),
     DistinctCtor(argument: Int),
     DistinctConvert(owner: SymbolID, argument: Int, operation: TNumericOp, range: TIntegerBounds?, fallible: Bool),
-    TraitBox(value: Int, target: Type),
+    TraitBox(value: Int, target: TypeID),
     UnitConvert(argument: Int, scale: String, offset: String, rounding: BodyUnitRounding?, fallible: Bool, relative_uncertainty: Float?, file: String, line: Int),
     MathBuiltin(type_name: String, function: String, args: [Int]),
     PreciseBuiltin(type_name: String, function: String, args: [Int]),
@@ -412,7 +412,7 @@ NodeKind: enum {
     Slice(base: Int, start: Int, end: Int, range: Int?, location: TPanicLoc),
     Range(start: Int, end: Int, exclusive: Bool),
     Tuple(values: [Int]),
-    List(values: [Int], trait_coercion: Type?),
+    List(values: [Int], trait_coercion: TypeID),
     Map(entries: [BodyMapEntry]),
     EnumCtor(owner: SymbolID, variant: SymbolID, payload: BodyEnumPayload),
     Try(value: Int, conversion: TTryConvert, failure: TFailureCarrier),
@@ -421,7 +421,7 @@ NodeKind: enum {
     Borrow(place: Int, access: AccessConvention),
     RawAddressOf(place: BodyPlace),
     Deref(value: Int),
-    PtrFromAddr(address: Int, element: Type),
+    PtrFromAddr(address: Int, element: TypeID),
     LayoutLiteral(value: Int),
     LayoutCompare(op: BinOp, lhs: Int, rhs: Int),
     SharedGuardValue(guard: Int),
@@ -440,7 +440,7 @@ NodeKind: enum {
     Clone(value: Int, fact: CopyFact),
     ExplicitCopy(value: Int),
     MaterializeView(value: Int),
-    StaticCall(owner: TStaticOwner, owner_type: Type?, method: TMethodRef, type_args: [Type], args: [BodyCallArg]),
+    StaticCall(owner: TStaticOwner, owner_type: TypeID, method: TMethodRef, type_args: [TypeID], args: [BodyCallArg]),
     DecodeUnder(segment: Int, inner: Int),
     BuiltinMethod(receiver: Int, operation: TBuiltinOp, args: [Int]),
     IfExpr(cond: BodyIfCond, then_body: [Int], then_value: Int, else_body: [Int], else_value: Int),
@@ -471,8 +471,8 @@ NodeKind: enum {
     SelectWait(builder: Int, nonblocking: Bool),
     FnValue(kind: BodyFnValueKind),
     Never(reason: String, line: Int),
-    TypeTest(subject: Type, target: Type),
-    TypePath(ty: Type),
+    TypeTest(subject: TypeID, target: TypeID),
+    TypePath(ty: TypeID),
 }
 
 // `T.name` for a trait constant over a type parameter: the build reads
@@ -533,9 +533,6 @@ JET_COMPTIME_TOOLCHAIN_PREFIX: "toolchain:"
 
 BodyCoreClosureKind: enum {
     Spawn(group: Int?, site: Int, label: String?, executable: BodyLambda),
-    Guard(executable: BodyLambda),
-    OnCommit(handle_name: String, executable: BodyLambda),
-    OnRollback(handle_name: String, executable: BodyLambda),
     UIClickSlot(executable: BodyLambda),
     UIDropSlot(executable: BodyLambda),
     ReactiveDerived(executable: BodyLambda),
@@ -545,7 +542,6 @@ BodyCoreClosureKind: enum {
 
 BodyFnValueKind: enum {
     NamedFn(function: DeclID?, lambda: BodyLambda?),
-    Policy(fn_type: Type, policy_args: [BodyCallArg], policy_conventions: [AccessConvention], wrapper: DeclID?, captures: [TCapture], callee: Int),
     Call(callee: Int, args: [BodyCallArg]),
     Send(value: Int),
 }
@@ -609,7 +605,7 @@ BodyHandleOp: enum {
     DynFloat,
     DynToText,
     DynEqualUnordered,
-    DynDecode(ty: Type, stored: Bool),
+    DynDecode(ty: TypeID, stored: Bool),
     DynIndexKey(site: String, location: TPanicLoc),
     DynIndexAt(site: String, location: TPanicLoc),
     DynGetKey,
@@ -622,14 +618,6 @@ BodyHandleOp: enum {
     DynCompare(op: String, site: String, location: TPanicLoc),
     DynSetPath(keys: [Bool], site: String, location: TPanicLoc),
     SerdeEncode(stored: Bool),
-    JSONField,
-    JSONAt,
-    JSONInt,
-    JSONText,
-    JSONBool,
-    JSONFloat,
-    JSONToText,
-    JSONEqualUnordered,
     PluginInvoke(export_name: String, signature: ComponentSignatureDescriptor),
     ReaderOver(owned: Bool),
     ReaderReadU8,
@@ -662,6 +650,7 @@ BodyHandleOp: enum {
     CursorTakePattern(parts: [StrMatchPart], canonical: [TCanonicalField]),
     ReaderTakePattern(parts: [BinMatchPart], canonical: [TCanonicalField]),
     ProcessLines,
+    SenderTrySend,
 }
 
 // `into`: read_into, appending to the caller's [U8] (#5976).
@@ -691,8 +680,8 @@ BodyLambda: struct {
     host_param_conventions: [AccessConvention]?,
     source_params: [String],
     source_param_symbols: [SymbolID],
-    param_types: [Type],
-    ret: Type?,
+    param_types: [TypeID],
+    ret: TypeID,
     is_move: Bool,
     boxed: Bool,
     rc: Bool,
@@ -743,9 +732,7 @@ FnBody: struct {
     foreign: TForeignProvenance?,
     params: [BodyParameter],
     web_param_reconstructions: [TWebParamReconstruction],
-    ret: Type?,
-    gc_return: Bool,
-    gc_scope: Bool,
+    ret: TypeID,
     return_view_provenance: ViewProvenanceMap?,
     // Stated or inferred receiver field footprint (`self.[a, b]`) for a struct
     // or impl method; None for free functions, consuming receivers, or whole-self uses.
@@ -754,6 +741,10 @@ FnBody: struct {
     is_main: Bool,
     line: Int,
     synthetic: Bool,
+    // Cold function hint propagated from Func.is_cold for O2 size optimization.
+    is_cold: Bool{false},
+    // Entry thunk provenance propagated from Func.toolchain_entry.
+    toolchain_entry: Bool{false},
     is_unsafe: Bool,
     unsafe_gate: TUnsafeGate?,
     is_pure: Bool,
@@ -771,11 +762,6 @@ FnBody: struct {
     // checks (JetSema Effects/Checks.jet sema_effect_heap_bounds): "N B" of
     // arena storage, or "unbounded, <why> via <path>"; else "".
     heap: String{""},
-    // For a function nothing calls: the worst-case stack every call path
-    // from it may take, by the proof `!Mem.Stack(above: N)` checks (JetSema
-    // Effects/Checks.jet sema_effect_stack_bounds): "N B via <path>", each
-    // step with its frame bound, or "unbounded, <why> via <path>"; else "".
-    stack: String{""},
     // The bytes sema's frame model (Target/Frame.jet) bounds this function's
     // own frame by when a `!Mem.Stack(above: N)` denial reaches it; the
     // backend checks its real frame against that. -1 when no stack denial
@@ -789,10 +775,15 @@ FnBody: struct {
     kind: TFuncKind,
     origin_facts: [TOriginProjection]{[TOriginProjection]{}},
     typed_goals: [TTypedGoal]{[TTypedGoal]{}},
+    catch_alls: [TCatchAllFact]{[TCatchAllFact]{}},
     // The fixed-list indexes sema proved in range, and the function's checked
     // `#Pre` clauses; only the solver reads them.
     index_proofs: [TIndexProof]{[TIndexProof]{}},
     pre: [BodyContract]{[BodyContract]{}},
+    // The rules the function's `#Pre` and `#Post` clauses publish, in source
+    // order (JetSema Contracts.jet sema_contract_check_function): property
+    // testgen draws each integer parameter inside the range they leave it.
+    predicates: [TPredicateRule]{[TPredicateRule]{}},
     // The branches on a `timing: .Fixed` value that sema masked (JetSema
     // Taint.jet sema_taint_mask_branch), by span: the IR builds each with
     // no jump (JetIR BuildMask.jet).
@@ -823,6 +814,10 @@ FnBody: struct {
     // image's code, so the IR builder never builds it (JetIR
     // ir_function_row_id).
     stand_in: Bool{false},
+    // Bounded checked local-obligation snapshots captured during the single
+    // ownership/reachability check pass (Facts/LocalObligations.jet).
+    local_obligations: [LocalObligationPoint]{[LocalObligationPoint]{}},
+    local_obligations_truncated: Bool{false},
     // The function's nodes, statements and expression-type column.
     tree: BodyTree,
 }
@@ -837,9 +832,9 @@ BodyEffectScopeRegion: struct {
 // Whether a body of `functions` holds a `timing: .Fixed` value
 // (FnBody.fixed_tags): a package that sets `policy.harden` admits such a
 // program only on a host its vendor confirms (core.sys.timing_host).
-body_fixed_timing: fn(functions: [FnBody]) -> Bool Never! {
+body_fixed_timing: fn(functions: [FnBody]) -> Bool {
     loop function in functions {
-        if function.fixed_tags.len() > 0 -> return true
+        if function.fixed_tags.len() > 0 { return true }
     }
     false
 }
@@ -848,7 +843,7 @@ BodyParameter: struct {
     local: TLocal,
     name: String,
     span: Span,
-    ty: Type,
+    ty: TypeID,
     convention: AccessConvention,
     public_label: String,
     zone: ParamZone,
@@ -864,22 +859,22 @@ BodyPlace: enum {
 // Child walkers: each visits the node id of every expression reachable from
 // the value without passing through another expression (statement blocks are
 // entered), in field order, as sema's Tree.jet walkers visit child TExprs.
-body_each_str_part_child: fn(_tree: BodyTree, value: BodyStrPart, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_str_part_child: fn(_tree: BodyTree, value: BodyStrPart, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .Interpolation(f0, _) -> { visit(f0) }
         .Literal(_) -> {}
     }
 }
 
-body_each_call_arg_child: fn(_tree: BodyTree, value: BodyCallArg, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_call_arg_child: fn(_tree: BodyTree, value: BodyCallArg, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     visit(value.value)
 }
 
-body_each_enum_arg_child: fn(_tree: BodyTree, value: BodyEnumArg, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_enum_arg_child: fn(_tree: BodyTree, value: BodyEnumArg, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     visit(value.value)
 }
 
-body_each_enum_payload_child: fn(tree: BodyTree, value: BodyEnumPayload, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_enum_payload_child: fn(tree: BodyTree, value: BodyEnumPayload, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .Positional(f0) -> {
             loop item in f0 { body_each_enum_arg_child(tree, item, visit) }
@@ -891,23 +886,23 @@ body_each_enum_payload_child: fn(tree: BodyTree, value: BodyEnumPayload, visit: 
     }
 }
 
-body_each_named_enum_arg_child: fn(tree: BodyTree, value: BodyNamedEnumArg, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_named_enum_arg_child: fn(tree: BodyTree, value: BodyNamedEnumArg, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     body_each_enum_arg_child(tree, value.value, visit)
 }
 
-body_each_pattern_shape_child: fn(tree: BodyTree, value: BodyPatternShape, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_pattern_shape_child: fn(tree: BodyTree, value: BodyPatternShape, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .Variant(_, f1, _, _) -> {
             loop item in f1 { body_each_pattern_binding_child(tree, item, visit) }
         }
         .Present(_, _, f2, _) -> {
-            if f2 == .Val(inner) -> body_each_nested_pattern_child(tree, inner, visit)
+            if f2 == .Val(inner) { body_each_nested_pattern_child(tree, inner, visit) }
         }
         .Ok(_, _, f2, _) -> {
-            if f2 == .Val(inner) -> body_each_nested_pattern_child(tree, inner, visit)
+            if f2 == .Val(inner) { body_each_nested_pattern_child(tree, inner, visit) }
         }
         .Err(_, _, f2, _) -> {
-            if f2 == .Val(inner) -> body_each_nested_pattern_child(tree, inner, visit)
+            if f2 == .Val(inner) { body_each_nested_pattern_child(tree, inner, visit) }
         }
         .Or(f0, _) -> {
             loop item in f0 { body_each_pattern_shape_child(tree, item, visit) }
@@ -925,15 +920,15 @@ body_each_pattern_shape_child: fn(tree: BodyTree, value: BodyPatternShape, visit
     }
 }
 
-body_each_nested_pattern_child: fn(tree: BodyTree, value: BodyNestedPattern, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_nested_pattern_child: fn(tree: BodyTree, value: BodyNestedPattern, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     body_each_pattern_shape_child(tree, value.shape, visit)
 }
 
-body_each_pattern_child: fn(tree: BodyTree, value: BodyPattern, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_pattern_child: fn(tree: BodyTree, value: BodyPattern, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     body_each_pattern_shape_child(tree, value.shape, visit)
 }
 
-body_each_pattern_binding_child: fn(tree: BodyTree, value: BodyPatternBinding, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_pattern_binding_child: fn(tree: BodyTree, value: BodyPatternBinding, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .Nested(f0) -> { body_each_nested_pattern_child(tree, f0, visit) }
         .Value(f0) -> { visit(f0) }
@@ -941,7 +936,7 @@ body_each_pattern_binding_child: fn(tree: BodyTree, value: BodyPatternBinding, v
     }
 }
 
-body_each_pattern_field_child: fn(tree: BodyTree, value: BodyPatternField, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_pattern_field_child: fn(tree: BodyTree, value: BodyPatternField, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .Value(_, f1, _) -> { visit(f1) }
         .Nested(_, f1, _) -> { body_each_nested_pattern_child(tree, f1, visit) }
@@ -949,17 +944,17 @@ body_each_pattern_field_child: fn(tree: BodyTree, value: BodyPatternField, visit
     }
 }
 
-body_each_map_pattern_entry_child: fn(tree: BodyTree, value: BodyMapPatternEntry, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_map_pattern_entry_child: fn(tree: BodyTree, value: BodyMapPatternEntry, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     visit(value.key)
     body_each_pattern_binding_child(tree, value.slot, visit)
 }
 
-body_each_match_arm_child: fn(tree: BodyTree, value: BodyMatchArm, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_match_arm_child: fn(tree: BodyTree, value: BodyMatchArm, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     body_each_pattern_child(tree, value.pattern, visit)
     loop item in value.body { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
 }
 
-body_each_if_cond_child: fn(tree: BodyTree, value: BodyIfCond, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_if_cond_child: fn(tree: BodyTree, value: BodyIfCond, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .Plain(f0) -> { visit(f0) }
         .And(f0, f1) -> {
@@ -973,12 +968,12 @@ body_each_if_cond_child: fn(tree: BodyTree, value: BodyIfCond, visit: fn(Int) -[
     }
 }
 
-body_each_contract_child: fn(_tree: BodyTree, value: BodyContract, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_contract_child: fn(_tree: BodyTree, value: BodyContract, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     visit(value.condition)
     visit(value.message)
 }
 
-body_each_stmt_child: fn(tree: BodyTree, value: StmtKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_stmt_child: fn(tree: BodyTree, value: StmtKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .Contract(f0) -> { body_each_contract_child(tree, f0, visit) }
         .ContractScope(f0, f1, f2, _, _) -> {
@@ -986,7 +981,7 @@ body_each_stmt_child: fn(tree: BodyTree, value: StmtKind, visit: fn(Int) -[Mem.A
             loop item in f1 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
             loop item in f2 { body_each_contract_child(tree, item, visit) }
         }
-        .Let(_, _, f2, _, _, _) -> { visit(f2) }
+        .Let(_, _, f2, _) -> { visit(f2) }
         .RefutableBind(f0, f1, f2, _) -> {
             body_each_pattern_child(tree, f0, visit)
             visit(f1)
@@ -1010,23 +1005,23 @@ body_each_stmt_child: fn(tree: BodyTree, value: StmtKind, visit: fn(Int) -[Mem.A
         .ForRange(_, _, f2, f3, f4, _, f6, _, _) -> {
             visit(f2)
             visit(f3)
-            if f4 == .Val(inner) -> visit(inner)
+            if f4 == .Val(inner) { visit(inner) }
             loop item in f6 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
         }
         .Range(_, _, f2, f3, f4, f5, _, _, f8, _) -> {
-            if f2 == .Val(inner) -> visit(inner)
+            if f2 == .Val(inner) { visit(inner) }
             visit(f3)
             visit(f4)
-            if f5 == .Val(inner) -> visit(inner)
+            if f5 == .Val(inner) { visit(inner) }
             loop item in f8 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
         }
         .ExprStmt(f0, _) -> { visit(f0) }
         .Return(f0, _) -> {
-            if f0 == .Val(inner) -> visit(inner)
+            if f0 == .Val(inner) { visit(inner) }
         }
         .TaskGroup(_, f1, f2, _) -> {
-            if f1.limit == .Val(inner) -> visit(inner)
-            if f1.stack == .Val(inner) -> visit(inner)
+            if f1.limit == .Val(inner) { visit(inner) }
+            if f1.stack == .Val(inner) { visit(inner) }
             loop item in f2 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
         }
         .DeferClose(f0, _, _) -> { visit(f0) }
@@ -1068,7 +1063,7 @@ body_each_stmt_child: fn(tree: BodyTree, value: StmtKind, visit: fn(Int) -[Mem.A
         .ForIn(_, _, _, f3, f4, f5, _, _, _, _, f10, _) -> {
             visit(f3)
             visit(f4)
-            if f5 == .Val(inner) -> visit(inner)
+            if f5 == .Val(inner) { visit(inner) }
             loop item in f10 {
                 body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit)
             }
@@ -1094,9 +1089,6 @@ body_each_stmt_child: fn(tree: BodyTree, value: StmtKind, visit: fn(Int) -[Mem.A
         .UnsafeBlock(_, f1, _) -> {
             loop item in f1 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
         }
-        .SentryPolicy(_, f1, _) -> {
-            loop item in f1 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
         .Impure(f0, _) -> {
             loop item in f0 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
         }
@@ -1114,38 +1106,34 @@ body_each_stmt_child: fn(tree: BodyTree, value: StmtKind, visit: fn(Int) -[Mem.A
         .Live(f0, _) -> {
             loop item in f0 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
         }
-        .Shield(f0, _) | .Defer(f0, _) -> {
+        .Shield(f0, _) | .Defer(_, f0, _) -> {
             loop item in f0 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
         }
         .ScopeMember(f0, f1, _) -> {
             body_each_scope_member_kind_child(tree, f0, visit)
             loop item in f1 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
         }
-        .Transact(_, _, _, f3, _) -> {
+        .Transact(_, _, f3, _) -> {
             loop item in f3 { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
-        }
-        .GCEdit(_, _, _, _, f4, f5, _) -> {
-            if f4 == .Val(inner) -> visit(inner)
-            body_each_stmt_child(tree, tree.stmts[f5 - tree.stmt_base], visit)
         }
         .Break(_, _) | .Continue(_, _) -> {}
     }
 }
 
-body_each_range_arm_child: fn(tree: BodyTree, value: BodyRangeArm, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_range_arm_child: fn(tree: BodyTree, value: BodyRangeArm, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     loop item in value.body { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
 }
 
-body_each_mixed_arm_child: fn(tree: BodyTree, value: BodyMixedArm, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_mixed_arm_child: fn(tree: BodyTree, value: BodyMixedArm, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     visit(value.condition)
     loop item in value.body { body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], visit) }
 }
 
-body_each_context_guard_child: fn(_tree: BodyTree, value: BodyContextGuard, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_context_guard_child: fn(_tree: BodyTree, value: BodyContextGuard, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     visit(value.value)
 }
 
-body_each_node_kind_child: fn(tree: BodyTree, value: NodeKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_node_kind_child: fn(tree: BodyTree, value: NodeKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .StrLit(f0) -> {
             loop item in f0 { body_each_str_part_child(tree, item, visit) }
@@ -1169,7 +1157,7 @@ body_each_node_kind_child: fn(tree: BodyTree, value: NodeKind, visit: fn(Int) -[
         .TraitBox(f0, _) -> { visit(f0) }
         .UnitConvert(f0, _, _, f3, _, _, _, _) -> {
             visit(f0)
-            if f3 == .Val(rounding) -> visit(rounding.digits)
+            if f3 == .Val(rounding) { visit(rounding.digits) }
         }
         .MathBuiltin(_, _, f2) -> {
             loop item in f2 { visit(item) }
@@ -1202,7 +1190,7 @@ body_each_node_kind_child: fn(tree: BodyTree, value: NodeKind, visit: fn(Int) -[
             visit(f0)
             visit(f1)
             visit(f2)
-            if f3 == .Val(inner) -> visit(inner)
+            if f3 == .Val(inner) { visit(inner) }
         }
         .Range(f0, f1, _) -> {
             visit(f0)
@@ -1221,7 +1209,7 @@ body_each_node_kind_child: fn(tree: BodyTree, value: NodeKind, visit: fn(Int) -[
         .Try(f0, _, _) -> { visit(f0) }
         .TryWithContext(f0, f1, _, _, _, _) -> {
             visit(f0)
-            if f1 == .Val(inner) -> visit(inner)
+            if f1 == .Val(inner) { visit(inner) }
         }
         .Lambda(f0) -> { body_each_lambda_child(tree, f0, visit) }
         .Borrow(f0, _) -> { visit(f0) }
@@ -1248,7 +1236,7 @@ body_each_node_kind_child: fn(tree: BodyTree, value: NodeKind, visit: fn(Int) -[
         }
         .EnumLit(_, _, f2) -> { body_each_enum_payload_child(tree, f2, visit) }
         .JSONLit(_, f1, _) -> {
-            if f1 == .Val(inner) -> visit(inner)
+            if f1 == .Val(inner) { visit(inner) }
         }
         .ListLit(f0) -> {
             loop item in f0 { visit(item) }
@@ -1335,7 +1323,7 @@ body_each_node_kind_child: fn(tree: BodyTree, value: NodeKind, visit: fn(Int) -[
         .SelectAfter(f0, f1, f2) -> {
             visit(f0)
             visit(f1)
-            if f2 == .Val(inner) -> visit(inner)
+            if f2 == .Val(inner) { visit(inner) }
         }
         .SelectWait(f0, _) -> { visit(f0) }
         .FnValue(f0) -> { body_each_fn_value_kind_child(tree, f0, visit) }
@@ -1343,70 +1331,69 @@ body_each_node_kind_child: fn(tree: BodyTree, value: NodeKind, visit: fn(Int) -[
     }
 }
 
-body_each_expr_child: fn(tree: BodyTree, value: BodyNode, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_expr_child: fn(tree: BodyTree, value: BodyNode, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     body_each_node_kind_child(tree, value.kind, visit)
 }
 
-body_each_struct_field_value_child: fn(_tree: BodyTree, value: BodyStructFieldValue, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_struct_field_value_child: fn(_tree: BodyTree, value: BodyStructFieldValue, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     visit(value.value)
 }
 
-body_each_map_entry_child: fn(_tree: BodyTree, value: BodyMapEntry, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_map_entry_child: fn(_tree: BodyTree, value: BodyMapEntry, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     visit(value.key)
     visit(value.value)
 }
 
-body_each_list_spread_part_child: fn(_tree: BodyTree, value: BodyListSpreadPart, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_list_spread_part_child: fn(_tree: BodyTree, value: BodyListSpreadPart, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .Element(f0) -> { visit(f0) }
         .Spread(f0) -> { visit(f0) }
     }
 }
 
-body_each_scope_member_kind_child: fn(_tree: BodyTree, value: BodyScopeMemberKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_scope_member_kind_child: fn(_tree: BodyTree, value: BodyScopeMemberKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .Timeout(f0) -> { visit(f0) }
         .Setup | .ExpectFail(_, _) | .Measure | .Skip -> {}
     }
 }
 
-body_each_or_fallback_child: fn(_tree: BodyTree, value: BodyOrFallback, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_or_fallback_child: fn(_tree: BodyTree, value: BodyOrFallback, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .Value(f0) -> { visit(f0) }
         .Return(f0) -> {
-            if f0 == .Val(inner) -> visit(inner)
+            if f0 == .Val(inner) { visit(inner) }
         }
         .Panic(f0, _) -> { visit(f0) }
         .Break | .Continue | .BreakLabel(_) | .ContinueLabel(_) -> {}
     }
 }
 
-body_each_host_call_child: fn(_tree: BodyTree, value: BodyHostCall, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_host_call_child: fn(_tree: BodyTree, value: BodyHostCall, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .Method(f0, _, f2) -> {
             visit(f0)
             loop item in f2 { visit(item) }
         }
-        .CellGuardProject(f0, _, _, _, _) -> { visit(f0) }
         .OptionProbe(f0, _) -> { visit(f0) }
         .TupleIndex(f0, _) -> { visit(f0) }
         .YieldSend(f0) -> { visit(f0) }
         .ComptimeInput(_, f1, _) -> { visit(f1) }
         .DebugTrace(f0) -> { visit(f0) }
         .ContextGet(_, f1, _) -> { visit(f1) }
+        .EffectCall(_, _, _, _, _, _, f6) -> {
+            loop item in f6 { visit(item.value) }
+        }
         .SwitchSubjectValue | .NumericBounds(_, _) | .MemoStats(_, _) | .ContextRead(_) -> {}
     }
 }
 
-body_each_core_closure_kind_child: fn(tree: BodyTree, value: BodyCoreClosureKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_core_closure_kind_child: fn(tree: BodyTree, value: BodyCoreClosureKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .Spawn(f0, _, _, f3) -> {
-            if f0 == .Val(inner) -> visit(inner)
+            if f0 == .Val(inner) { visit(inner) }
             body_each_lambda_child(tree, f3, visit)
         }
-        .Guard(f0) -> { body_each_lambda_child(tree, f0, visit) }
-        .OnCommit(_, f1) -> { body_each_lambda_child(tree, f1, visit) }
-        .OnRollback(_, f1) -> { body_each_lambda_child(tree, f1, visit) }
         .UIClickSlot(f0) -> { body_each_lambda_child(tree, f0, visit) }
         .UIDropSlot(f0) -> { body_each_lambda_child(tree, f0, visit) }
         .ReactiveDerived(f0) -> { body_each_lambda_child(tree, f0, visit) }
@@ -1415,14 +1402,10 @@ body_each_core_closure_kind_child: fn(tree: BodyTree, value: BodyCoreClosureKind
     }
 }
 
-body_each_fn_value_kind_child: fn(tree: BodyTree, value: BodyFnValueKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_fn_value_kind_child: fn(tree: BodyTree, value: BodyFnValueKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .NamedFn(_, f1) -> {
-            if f1 == .Val(inner) -> body_each_lambda_child(tree, inner, visit)
-        }
-        .Policy(_, f1, _, _, _, f5) -> {
-            loop item in f1 { body_each_call_arg_child(tree, item, visit) }
-            visit(f5)
+            if f1 == .Val(inner) { body_each_lambda_child(tree, inner, visit) }
         }
         .Call(f0, f1) -> {
             visit(f0)
@@ -1432,11 +1415,11 @@ body_each_fn_value_kind_child: fn(tree: BodyTree, value: BodyFnValueKind, visit:
     }
 }
 
-body_each_require_kind_child: fn(_tree: BodyTree, value: BodyRequireKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_require_kind_child: fn(_tree: BodyTree, value: BodyRequireKind, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .Require(f0, f1) -> {
             visit(f0)
-            if f1 == .Val(inner) -> visit(inner)
+            if f1 == .Val(inner) { visit(inner) }
         }
         .RequireEq(f0, f1, _) -> {
             visit(f0)
@@ -1446,11 +1429,11 @@ body_each_require_kind_child: fn(_tree: BodyTree, value: BodyRequireKind, visit:
     }
 }
 
-body_each_lambda_child: fn(tree: BodyTree, value: BodyLambda, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_lambda_child: fn(tree: BodyTree, value: BodyLambda, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     body_each_lambda_body_child(tree, value.executable, visit)
 }
 
-body_each_lambda_body_child: fn(tree: BodyTree, value: BodyLambdaBody, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_lambda_body_child: fn(tree: BodyTree, value: BodyLambdaBody, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .Expr(f0) -> { visit(f0) }
         .Block(f0) -> {
@@ -1459,7 +1442,7 @@ body_each_lambda_body_child: fn(tree: BodyTree, value: BodyLambdaBody, visit: fn
     }
 }
 
-body_each_place_child: fn(_tree: BodyTree, value: BodyPlace, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never!) Never! {
+body_each_place_child: fn(_tree: BodyTree, value: BodyPlace, visit: fn(Int) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     if value == {
         .Expr(f0) -> { visit(f0) }
         .Local(_) -> {}

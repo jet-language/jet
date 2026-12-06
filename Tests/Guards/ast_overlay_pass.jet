@@ -1,0 +1,485 @@
+use aop_files: core.files
+
+// A body check builds nodes into `check.tables_own` (JetFoundation
+// AST/Overlay.jet), and the nodes it builds reach every function the check
+// hands the module's tables to. Such a node's id names no row of the module's
+// tables, so a check-time function reads the pair (`tables`, own) and never
+// the tables alone. This guard holds that, function by function:
+//
+// - A function or method holds an own when it takes `check: ^SemaBodyCheck`
+//   (or `check: SemaBodyCheck`), whose own is `check.tables_own`, or
+//   `own: ASTTables` (`own: ^ASTTables` for one that builds into it). Its
+//   base is its first read `ASTTables` parameter other than `own`.
+// - In a function that holds an own, a one-node reader never takes the base
+//   alone: `ast_<r>(tables, …)` is refused where Overlay.jet has the twin
+//   `ast_over_<r>(tables, own, …)`.
+// - Nor does the base go to a function or method that takes read
+//   `ASTTables` but holds no own: that function would read the check's nodes
+//   from the base alone. So every function a check's tables reach takes the
+//   own with them, and a caller with no own (a registration pass, the
+//   formatter's own callers) hands its tables twice: the pair with
+//   own = tables reads every node from the tables.
+// - A method call `x.m(…)` names the method `m` of the caller's file, else
+//   the method `m` that takes that many arguments.
+//
+// The reader pass threaded the own this way; this guard holds the
+// next check-time function to it. A read of another module's tables
+// (`graph.modules[i].program.tables`) is not the base and stays a one-table
+// read: those nodes are that module's rows. The guard reads text: a base
+// renamed through a local, or carried in a struct field, is not followed.
+AOP_ROOT: "Compiler"
+
+AOP_OVERLAY: "Compiler/JetFoundation/Source/AST/Overlay.jet"
+
+AOP_SKIPPED: [String]{"target", "build", "node_modules"}
+
+// Functions that take a base but read no node through it.
+// ast_tables_over makes empty own tables over the base; ast_call_close_end
+// reads the base's call-close rows, which a built call never has.
+AOP_NOT_READERS: [String]{"ast_tables_over", "ast_call_close_end"}
+
+// One function or method: whether it holds an own, its base ("" for none),
+// how many arguments a call passes it, and its body's byte range in the
+// blanked file.
+AopFunc: struct {
+    name: String,
+    method: Bool,
+    arity: Int,
+    holds: Bool,
+    base: String,
+    open: Int,
+    close: Int,
+}
+
+aop_byte: fn(bytes: [U8], index: Int) -[]> Int {
+    if index < 0 || index >= bytes.len() { return -1 }
+    Int{bytes[index]}
+}
+
+aop_ident_byte: fn(b: Int) -[]> Bool {
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95
+}
+
+aop_text: fn(bytes: [U8], start: Int, end: Int) -[]> String {
+    if end <= start { return "" }
+    String.from_bytes(bytes[start..(end - 1)]) !! ""
+}
+
+// `text` with every comment and the literal text of every string blanked to
+// spaces; a string interpolation's expression stays code, and so do newlines.
+aop_blank: fn(text: String) -[]> [U8] {
+    ^bytes: text.bytes()
+    n: bytes.len()
+    // One level per open string (-1) or interpolation (its open braces);
+    // none is code.
+    ^levels: [Int]{}
+    ^cursor: 0
+    loop cursor < n {
+        b: aop_byte(bytes, cursor)
+        next: aop_byte(bytes, cursor + 1)
+        top: levels.len() - 1
+        if top >= 0 && levels[top] < 0 {
+            if b == 92 {
+                bytes[cursor] = 32
+                if next >= 0 && next != 10 { bytes[cursor + 1] = 32 }
+                cursor += 2
+                skip
+            }
+            if b == 34 {
+                _: levels.pop()
+                cursor += 1
+                skip
+            }
+            if b == 123 && next == 123 {
+                bytes[cursor] = 32
+                bytes[cursor + 1] = 32
+                cursor += 2
+                skip
+            }
+            if b == 123 {
+                levels.push(0)
+                cursor += 1
+                skip
+            }
+            if b != 10 { bytes[cursor] = 32 }
+            cursor += 1
+            skip
+        }
+        if b == 47 && next == 47 {
+            loop cursor < n && aop_byte(bytes, cursor) != 10 {
+                bytes[cursor] = 32
+                cursor += 1
+            }
+            skip
+        }
+        if b == 47 && next == 42 {
+            ^nest: 0
+            loop cursor < n {
+                c: aop_byte(bytes, cursor)
+                d: aop_byte(bytes, cursor + 1)
+                if c == 47 && d == 42 {
+                    nest += 1
+                    bytes[cursor] = 32
+                    bytes[cursor + 1] = 32
+                    cursor += 2
+                    skip
+                }
+                if c == 42 && d == 47 {
+                    nest -= 1
+                    bytes[cursor] = 32
+                    bytes[cursor + 1] = 32
+                    cursor += 2
+                    if nest == 0 { break }
+                    skip
+                }
+                if c != 10 { bytes[cursor] = 32 }
+                cursor += 1
+            }
+            skip
+        }
+        if b == 96 || (b == 34 && next == 34 && aop_byte(bytes, cursor + 2) == 34) {
+            // raw text and triple-quoted text: blank to the matching fence
+            ^fence: 0
+            loop aop_byte(bytes, cursor + fence) == b { fence += 1 }
+            cursor += fence
+            loop cursor < n {
+                ^run: 0
+                loop aop_byte(bytes, cursor + run) == b { run += 1 }
+                if run >= fence {
+                    cursor += run
+                    break
+                }
+                if aop_byte(bytes, cursor) != 10 { bytes[cursor] = 32 }
+                cursor += 1
+            }
+            skip
+        }
+        if b == 39 && (aop_byte(bytes, cursor + 2) == 39 || (next == 92 && aop_byte(bytes, cursor + 3) == 39)) {
+            ^width: if next == 92 { 4 } else { 3 }
+            loop width > 0 {
+                bytes[cursor] = 32
+                cursor += 1
+                width -= 1
+            }
+            skip
+        }
+        if b == 34 {
+            levels.push(-1)
+            cursor += 1
+            skip
+        }
+        if top >= 0 {
+            if b == 123 { levels[top] = levels[top] + 1 }
+            if b == 125 {
+                if levels[top] == 0 {
+                    _: levels.pop()
+                    cursor += 1
+                    skip
+                }
+                levels[top] = levels[top] - 1
+            }
+        }
+        cursor += 1
+    }
+    bytes
+}
+
+// The index of the byte that closes the bracket opened at `open`, or -1.
+aop_match: fn(bytes: [U8], open: Int, opener: Int, closer: Int) -[]> Int {
+    ^depth: 0
+    ^k: open
+    loop k < bytes.len() {
+        b: aop_byte(bytes, k)
+        if b == opener { depth += 1 }
+        if b == closer {
+            depth -= 1
+            if depth == 0 { return k }
+        }
+        k += 1
+    }
+    -1
+}
+
+// Whether the `{` at `open` on a signature's line is a record type
+// (`-> {a: A, b: B}? {`): another `{` follows its `}` on the same line.
+aop_type_brace: fn(bytes: [U8], open: Int) -[]> Bool {
+    ^k: aop_match(bytes, open, 123, 125)
+    if k < 0 { return false }
+    loop k < bytes.len() && aop_byte(bytes, k) != 10 {
+        k += 1
+        if aop_byte(bytes, k) == 123 { return true }
+    }
+    false
+}
+
+// The parameters between `start` and `end` (the closing paren), split at
+// top-level commas.
+aop_params: fn(bytes: [U8], start: Int, end: Int) -[]> [String] {
+    ^out: [String]{}
+    ^depth: 0
+    ^from: start
+    ^k: start
+    loop k <= end {
+        b: aop_byte(bytes, k)
+        if b == 40 || b == 91 || b == 123 { depth += 1 }
+        if b == 41 || b == 93 || b == 125 { depth -= 1 }
+        if (b == 44 && depth == 0) || k == end {
+            piece: aop_text(bytes, from, k).trim()
+            if piece != "" { out.push("{piece}") }
+            from = k + 1
+        }
+        k += 1
+    }
+    out
+}
+
+// The functions with a body in the blanked file `bytes`: the top-level ones
+// and the methods of its structs and impls, not a function local to another's
+// body.
+aop_funcs: fn(bytes: [U8]) -[]> [AopFunc] {
+    ^out: [AopFunc]{}
+    n: bytes.len()
+    ^cursor: 0
+    ^last_close: -1
+    loop cursor < n {
+        ^start: cursor
+        ^end: cursor
+        loop end < n && aop_byte(bytes, end) != 10 { end += 1 }
+        cursor = end + 1
+        loop start < end && aop_byte(bytes, start) == 32 { start += 1 }
+        if start < last_close || !aop_ident_byte(aop_byte(bytes, start)) { skip }
+        line: aop_text(bytes, start, end)
+        head: line.removeprefix("priv ").removeprefix("pub ")
+        parts: head.split_once(": fn") ?? skip
+        if parts.before == "" || parts.before.contains(" ") || !(parts.after.starts_with("(") || parts.after.starts_with("<")) { skip }
+        ^paren: start + line.len() - parts.after.len()
+        loop paren < n && aop_byte(bytes, paren) != 40 { paren += 1 }
+        close: aop_match(bytes, paren, 40, 41)
+        if close < 0 { skip }
+        // the body opens on the signature's last line; a declaration without
+        // a body has none there, and an effect list `-[A, B]>` and a record
+        // type `-> {a: A, b: B}? {` are skipped whole
+        ^brace: close + 1
+        loop brace < n && aop_byte(bytes, brace) != 10 && aop_byte(bytes, brace) != 44 {
+            if aop_byte(bytes, brace) == 123 && !aop_type_brace(bytes, brace) { break }
+            if aop_byte(bytes, brace) == 91 || aop_byte(bytes, brace) == 123 {
+                brace = aop_match(bytes, brace, aop_byte(bytes, brace), aop_byte(bytes, brace) + 2)
+                if brace < 0 { break }
+            }
+            brace += 1
+        }
+        if brace < 0 || brace >= n || aop_byte(bytes, brace) != 123 { skip }
+        body_close: aop_match(bytes, brace, 123, 125)
+        if body_close < 0 { skip }
+        ^holds: false
+        ^base: ""
+        ^arity: 0
+        loop param in aop_params(bytes, paren + 1, close) {
+            // `^self` has no type and takes no argument
+            pair: param.split_once(":") ?? skip
+            arity += 1
+            name: pair.before.trim().removeprefix("^")
+            ty: pair.after.trim()
+            if name == "check" && (ty == "^SemaBodyCheck" || ty == "SemaBodyCheck") { holds = true }
+            if name == "own" && (ty == "ASTTables" || ty == "^ASTTables") { holds = true }
+            if ty == "ASTTables" && name != "own" && base == "" { base = "{name}" }
+        }
+        out.push(AopFunc{name: "{parts.before}", method: aop_byte(bytes, start - 1) == 32, arity: arity, holds: holds, base: base, open: brace, close: body_close})
+        last_close = body_close
+    }
+    out
+}
+
+// The `(` that opens the call holding the byte `at`, or -1 when the bracket
+// holding it is a list or block.
+aop_call_open: fn(bytes: [U8], at: Int) -[]> Int {
+    ^depth: 0
+    ^k: at
+    loop k >= 0 {
+        b: aop_byte(bytes, k)
+        if b == 41 || b == 93 || b == 125 { depth += 1 }
+        if b == 40 || b == 91 || b == 123 {
+            if depth == 0 && b == 40 { return k }
+            if depth == 0 { return -1 }
+            depth -= 1
+        }
+        k -= 1
+    }
+    -1
+}
+
+// The name of the function the call opened at `open` calls, with a leading
+// `.` for a method call.
+aop_callee: fn(bytes: [U8], open: Int) -[]> String {
+    ^name_start: open
+    loop name_start > 0 && aop_ident_byte(aop_byte(bytes, name_start - 1)) { name_start -= 1 }
+    if aop_byte(bytes, name_start - 1) == 46 { return ".{aop_text(bytes, name_start, open)}" }
+    aop_text(bytes, name_start, open)
+}
+
+// Whether `word` stands at `at` as a whole name, not a member or a prefix.
+aop_word_at: fn(bytes: [U8], at: Int, word: [U8]) -[]> Bool {
+    if aop_ident_byte(aop_byte(bytes, at - 1)) || aop_byte(bytes, at - 1) == 46 { return false }
+    if aop_ident_byte(aop_byte(bytes, at + word.len())) { return false }
+    ^k: 0
+    loop k < word.len() {
+        if aop_byte(bytes, at + k) != Int{word[k]} { return false }
+        k += 1
+    }
+    true
+}
+
+aop_line: fn(bytes: [U8], at: Int) -[]> Int {
+    ^line: 1
+    ^k: 0
+    loop k < at {
+        if aop_byte(bytes, k) == 10 { line += 1 }
+        k += 1
+    }
+    line
+}
+
+// The reader a twin's body line calls on `own` (`return expr_source_end(own,
+// …)`), or "" for none.
+aop_twin_reader: fn(line: String) -[]> String {
+    called: line.split_once("return ") ?? return ""
+    reader: called.after.split_once("(own") ?? return ""
+    name: reader.before.trim()
+    if name == "" || name.contains(" ") { return "" }
+    "{name}"
+}
+
+// The one-node readers with a twin, each with its twin: `ast_<r>` for each
+// `ast_over_<r>`, or the reader the twin's body calls on `own`
+// (`expr_source_end` for `ast_over_expr_source_end`).
+aop_twins: fn(overlay: String) -[]> [String:String] {
+    ^out: [String:String]{}
+    ^twin: ""
+    loop line in overlay.lines() {
+        if twin != "" {
+            reader: aop_twin_reader(line)
+            if reader != "" { out[reader] = "{twin}" }
+            twin = ""
+        }
+        if !line.starts_with("ast_over_") { skip }
+        parts: line.split_once(": fn") ?? skip
+        bare: parts.before.removeprefix("ast_over_")
+        out["ast_{bare}"] = "{parts.before}"
+        twin = "{parts.before}"
+    }
+    out
+}
+
+// The functions and methods in `text` (at `path`) with a base, each as
+// whether it holds an own, keyed as a call names it: a function by its
+// name, a method by `{path}|.{name}` (a call in its own file) and by
+// `.{name}/{arity}` (a call elsewhere). A name two definitions share holds
+// only if both hold. `defined` gets every method's `{path}|.{name}`.
+aop_index: fn(path: String, text: String, units: ^[String:Bool], defined: ^[String:Bool]) -[]> {
+    loop func in aop_funcs(aop_blank(text)) {
+        if func.method { defined["{path}|.{func.name}"] = true }
+        if func.base == "" || AOP_NOT_READERS.contains(func.name) { skip }
+        keys: if func.method { [String]{"{path}|.{func.name}", ".{func.name}/{func.arity}"} } else { [String]{"{func.name}"} }
+        loop key in keys { units[key] = (units.get(key) ?? true) && func.holds }
+    }
+}
+
+// The key aop_index files the callee of the call opened at `open` under.
+aop_unit_key: fn(path: String, bytes: [U8], open: Int, callee: String, defined: [String:Bool]) -[]> String {
+    if !callee.starts_with(".") { return "{callee}" }
+    if defined.get("{path}|{callee}") != None { return "{path}|{callee}" }
+    argc: aop_params(bytes, open + 1, aop_match(bytes, open, 40, 41)).len()
+    "{callee}/{argc}"
+}
+
+// The refused reads in `text`, as `path:line: reason`: in a function that
+// holds an own, its base alone to a one-node reader with a twin, or to a
+// function or method that takes tables and holds no own. Overlay.jet's twins
+// are the one place that reads a base alone.
+aop_scan: fn(path: String, text: String, twins: [String:String], units: [String:Bool], defined: [String:Bool], problems: ^[String]) -[]> {
+    if path == AOP_OVERLAY { return }
+    bytes: aop_blank(text)
+    loop func in aop_funcs(bytes) {
+        if !func.holds || func.base == "" { skip }
+        word: func.base.bytes()
+        ^at: func.open
+        loop at + word.len() <= func.close {
+            if !aop_word_at(bytes, at, word) {
+                at += 1
+                skip
+            }
+            ^before: at - 1
+            loop aop_byte(bytes, before) == 32 || aop_byte(bytes, before) == 10 { before -= 1 }
+            ^after: at + word.len()
+            loop aop_byte(bytes, after) == 32 || aop_byte(bytes, after) == 10 { after += 1 }
+            opener: aop_byte(bytes, before)
+            closer: aop_byte(bytes, after)
+            if (opener == 40 || opener == 44) && (closer == 44 || closer == 41) {
+                open: aop_call_open(bytes, before)
+                callee: if open < 0 { "" } else { aop_callee(bytes, open) }
+                line: aop_line(bytes, at)
+                // a reader that takes the own itself is a threaded function
+                twin: if opener == 40 && !(units.get(callee) ?? false) { twins.get(callee) ?? "" } else { "" }
+                twinned: twin != ""
+                if twinned { problems.push("{path}:{line}: {func.name} reads its base `{func.base}` alone with {callee}; read the pair with {twin}") }
+                if !twinned && callee != "" && !(units.get(aop_unit_key(path, bytes, open, callee, defined)) ?? true) {
+                    problems.push("{path}:{line}: {func.name} hands its base `{func.base}` to {callee}, which holds no own; thread the own through it")
+                }
+            }
+            at += word.len()
+        }
+    }
+}
+
+aop_collect: fn(path: String, out: ^[String]) {
+    kind: aop_files.stat(path) !! return
+    if kind.is_symlink { return }
+    if kind.is_dir {
+        loop child in (aop_files.list_dir(path) !! panic("list {path}: {err}")) {
+            if child.name.starts_with(".") || AOP_SKIPPED.contains(child.name) { skip }
+            aop_collect("{path}/{child.name}", ^out)
+        }
+        return
+    }
+    if path.ends_with(".jet") { out.push("{path}") }
+}
+
+#Test("ast_overlay_pass") {
+    guards_enter_root()
+    overlay: aop_files.read(AOP_OVERLAY) !! panic("read {AOP_OVERLAY}: {err}")
+    twins: aop_twins(overlay)
+    assert(twins.get("ast_expr_kind") != None, "Overlay.jet must hold ast_over_expr_kind")
+    ^paths: [String]{}
+    aop_collect(AOP_ROOT, ^paths)
+    ^units: [String:Bool]{}
+    ^defined: [String:Bool]{}
+    loop path in paths {
+        text: aop_files.read(path) !! panic("read {path}: {err}")
+        aop_index(path, text, ^units, ^defined)
+    }
+    ^problems: [String]{}
+    loop path in paths {
+        text: aop_files.read(path) !! panic("read {path}: {err}")
+        aop_scan(path, text, twins, units, defined, ^problems)
+    }
+    assert_eq(problems.join("\n"), "")
+}
+
+#Test("ast_overlay_pass refuses a base read alone and a base handed to a function or method without the own") {
+    sample: "f: fn(tables: ASTTables, check: ^SemaBodyCheck) {{\n    a: ast_expr_kind(tables, node)\n    b: helper(tables, node)\n    c: ast_over_expr_kind(tables, check.tables_own, node)\n    d: threaded(node, tables, check.tables_own)\n    // ast_expr_kind(tables, node)\n    e: \"ast_expr_kind(tables, {{node}}\"\n    g: helper(other.tables, node)\n    h: v.visit(tables, node)\n}}\nhelper: fn(tables: ASTTables, node: ExprNode) {{\n    ast_expr_kind(tables, node)\n}}\nthreaded: fn(node: ExprNode, tables: ASTTables, own: ASTTables) -[Mem.Alloc, Mem.Rc]> {{\n    ast_over_expr_kind(tables, own, node)\n    helper(\n        tables,\n        node,\n    )\n}}\nV: struct {{\n    n: Int,\n\n    visit: fn(^self, tables: ASTTables, node: ExprNode) {{\n        ast_expr_kind(tables, node)\n    }}\n}}\nr: fn(tables: ASTTables, own: ^ASTTables) -> {{a: Int, b: Int}}? {{\n    helper(tables, node)\n}}\n"
+    ^units: [String:Bool]{}
+    ^defined: [String:Bool]{}
+    aop_index("S.jet", sample, ^units, ^defined)
+    ^problems: [String]{}
+    aop_scan("S.jet", sample, [String:String]{"ast_expr_kind": "ast_over_expr_kind"}, units, defined, ^problems)
+    assert_eq(
+        problems,
+        [String]{
+            "S.jet:2: f reads its base `tables` alone with ast_expr_kind; read the pair with ast_over_expr_kind",
+            "S.jet:3: f hands its base `tables` to helper, which holds no own; thread the own through it",
+            "S.jet:9: f hands its base `tables` to .visit, which holds no own; thread the own through it",
+            "S.jet:17: threaded hands its base `tables` to helper, which holds no own; thread the own through it",
+            "S.jet:29: r hands its base `tables` to helper, which holds no own; thread the own through it",
+        },
+    )
+}

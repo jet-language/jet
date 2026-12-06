@@ -25,13 +25,13 @@ OVERLAY_OPEN_BRACE: 123
 OVERLAY_CLOSE_BRACE: 125
 
 // `(`, `[`, `{`
-pkg_overlay_is_open: fn(code: Int) -> Bool Never! { code == 40 || code == 91 || code == 123 }
+pkg_overlay_is_open: fn(code: Int) -> Bool { code == 40 || code == 91 || code == 123 }
 
 // `)`, `]`, `}`
-pkg_overlay_is_close: fn(code: Int) -> Bool Never! { code == 41 || code == 93 || code == 125 }
+pkg_overlay_is_close: fn(code: Int) -> Bool { code == 41 || code == 93 || code == 125 }
 
 // The offset just past the string literal whose opening quote precedes `at`.
-pkg_overlay_skip_quoted: fn(raw: [U8], at: Int) -> Int Never! {
+pkg_overlay_skip_quoted: fn(raw: [U8], at: Int) -> Int {
     ^cursor: at
     ^escaped: false
     loop cursor < raw.len() {
@@ -48,37 +48,37 @@ pkg_overlay_skip_quoted: fn(raw: [U8], at: Int) -> Int Never! {
 }
 
 // The offset just past a `//` line comment whose body starts at `at`.
-pkg_overlay_skip_line_comment: fn(raw: [U8], at: Int) -> Int Never! {
+pkg_overlay_skip_line_comment: fn(raw: [U8], at: Int) -> Int {
     ^cursor: at
     loop cursor < raw.len() {
         code: Int{raw[cursor]}
         cursor += 1
-        if code == OVERLAY_NEWLINE -> return cursor
+        if code == OVERLAY_NEWLINE { return cursor }
     }
     cursor
 }
 
 // The offset just past a `/* … */` comment whose body starts at `at`.
-pkg_overlay_skip_block_comment: fn(raw: [U8], at: Int) -> Int Never! {
+pkg_overlay_skip_block_comment: fn(raw: [U8], at: Int) -> Int {
     ^cursor: at
     ^previous: -1
     loop cursor < raw.len() {
         code: Int{raw[cursor]}
         cursor += 1
-        if previous == OVERLAY_STAR && code == OVERLAY_SLASH -> return cursor
+        if previous == OVERLAY_STAR && code == OVERLAY_SLASH { return cursor }
         previous = code
     }
     cursor
 }
 
 // Whether `at` starts a word: the preceding byte is not an identifier byte.
-pkg_overlay_word_boundary_before: fn(raw: [U8], at: Int) -> Bool Never! {
+pkg_overlay_word_boundary_before: fn(raw: [U8], at: Int) -> Bool {
     at == 0 || !pkg_bytes_is_word(pkg_bytes_code(raw, at - 1))
 }
 
 // The first offset at or after `start` where `word` occurs as a whole word
 // outside string literals and comments.
-pkg_overlay_find_word: fn(raw: [U8], word: String, start: Int) -> Int? Never! {
+pkg_overlay_find_word: fn(raw: [U8], word: String, start: Int) -> Int? {
     needle: word.bytes()
     ^cursor: start
     loop cursor < raw.len() {
@@ -99,7 +99,7 @@ pkg_overlay_find_word: fn(raw: [U8], word: String, start: Int) -> Int? Never! {
 
 // The first offset at or after `start` holding `wanted` outside string
 // literals and comments.
-pkg_overlay_find_char: fn(raw: [U8], start: Int, wanted: Int) -> Int? Never! {
+pkg_overlay_find_char: fn(raw: [U8], start: Int, wanted: Int) -> Int? {
     ^cursor: start
     loop cursor < raw.len() {
         at: cursor.copy()
@@ -121,7 +121,7 @@ pkg_overlay_find_char: fn(raw: [U8], start: Int, wanted: Int) -> Int? Never! {
 // bytes consumed through its closing brace. Comments and string literals are
 // kept in the body and never close the block. An unclosed block consumes
 // the rest of the input.
-pkg_overlay_balanced: fn(raw: [U8], start: Int) -> {body: String, consumed: Int} Never! {
+pkg_overlay_balanced: fn(raw: [U8], start: Int) -> {body: String, consumed: Int} {
     ^depth: 1
     ^out: [U8]{}
     ^quoted: false
@@ -136,8 +136,8 @@ pkg_overlay_balanced: fn(raw: [U8], start: Int) -> {body: String, consumed: Int}
         cursor += 1
         if line_comment {
             out.push(byte)
-            if code == OVERLAY_NEWLINE -> line_comment = false
-            next
+            if code == OVERLAY_NEWLINE { line_comment = false }
+            skip
         }
         if block_comment {
             out.push(byte)
@@ -146,7 +146,7 @@ pkg_overlay_balanced: fn(raw: [U8], start: Int) -> {body: String, consumed: Int}
                 cursor += 1
                 block_comment = false
             }
-            next
+            skip
         }
         if quoted {
             out.push(byte)
@@ -156,34 +156,34 @@ pkg_overlay_balanced: fn(raw: [U8], start: Int) -> {body: String, consumed: Int}
                 code == OVERLAY_QUOTE -> quoted = false
                 else -> {}
             }
-            next
+            skip
         }
         if code == OVERLAY_SLASH && (peek == OVERLAY_SLASH || peek == OVERLAY_STAR) {
             out.push(byte)
             out.push(raw[cursor])
             cursor += 1
-            if peek == OVERLAY_SLASH -> line_comment = true else -> block_comment = true
-            next
+            if peek == OVERLAY_SLASH { line_comment = true } else { block_comment = true }
+            skip
         }
-        if code == OVERLAY_QUOTE -> quoted = true
-        if code == OVERLAY_OPEN_BRACE -> depth += 1
+        if code == OVERLAY_QUOTE { quoted = true }
+        if code == OVERLAY_OPEN_BRACE { depth += 1 }
         if code == OVERLAY_CLOSE_BRACE {
             depth -= 1
-            if depth == 0 -> return {body: String.from_bytes(out) ?? "", consumed: cursor - start}
+            if depth == 0 { return {body: String.from_bytes(out) !! panic("pkg_overlay_balanced: a body cut at ASCII braces stays UTF-8"), consumed: cursor - start} }
         }
         out.push(byte)
     }
-    {body: String.from_bytes(out) ?? "", consumed: cursor - start}
+    {body: String.from_bytes(out) !! panic("pkg_overlay_balanced: a body cut at ASCII braces stays UTF-8"), consumed: cursor - start}
 }
 
 // `balanced_with_len` for callers holding the text after an opening `{`.
-pkg_overlay_balanced_with_len: fn(text: String) -> {body: String, consumed: Int} Never! {
+pkg_overlay_balanced_with_len: fn(text: String) -> {body: String, consumed: Int} {
     pkg_overlay_balanced(text.bytes(), 0)
 }
 
 // The brace depth at `stop`, or None when `stop` is inside a string literal
 // or a `//` comment.
-pkg_overlay_code_depth_at: fn(raw: [U8], stop: Int) -> Int? Never! {
+pkg_overlay_code_depth_at: fn(raw: [U8], stop: Int) -> Int? {
     ^depth: 0
     ^quoted: false
     ^escaped: false
@@ -194,8 +194,8 @@ pkg_overlay_code_depth_at: fn(raw: [U8], stop: Int) -> Int? Never! {
         peek: pkg_bytes_code(raw, cursor + 1)
         cursor += 1
         if comment {
-            if code == OVERLAY_NEWLINE -> comment = false
-            next
+            if code == OVERLAY_NEWLINE { comment = false }
+            skip
         }
         if quoted {
             if {
@@ -204,7 +204,7 @@ pkg_overlay_code_depth_at: fn(raw: [U8], stop: Int) -> Int? Never! {
                 code == OVERLAY_QUOTE -> quoted = false
                 else -> {}
             }
-            next
+            skip
         }
         if {
             code == OVERLAY_SLASH && peek == OVERLAY_SLASH -> comment = true
@@ -214,12 +214,12 @@ pkg_overlay_code_depth_at: fn(raw: [U8], stop: Int) -> Int? Never! {
             else -> {}
         }
     }
-    if quoted || comment -> return None
+    if quoted || comment { return None }
     Val(depth)
 }
 
 // Split on the first `:` outside string literals and brackets.
-pkg_overlay_split_colon: fn(value: String) -> {before: String, after: String}? Never! {
+pkg_overlay_split_colon: fn(value: String) -> {before: String, after: String}? {
     raw: value.bytes()
     ^depth: 0
     ^quoted: false
@@ -233,7 +233,7 @@ pkg_overlay_split_colon: fn(value: String) -> {before: String, after: String}? N
                 code == OVERLAY_QUOTE -> quoted = false
                 else -> {}
             }
-            next
+            skip
         }
         if {
             code == OVERLAY_QUOTE -> quoted = true
@@ -249,7 +249,7 @@ pkg_overlay_split_colon: fn(value: String) -> {before: String, after: String}? N
 // Split a record or list body on top-level commas. `//` markers become two
 // spaces (the comment text is kept); block comments, which nest, become
 // spaces with their line breaks kept. Blank pieces are dropped.
-pkg_overlay_top_level_commas: fn(body: String) -> [String] Never! {
+pkg_overlay_top_level_commas: fn(body: String) -> [String] {
     raw: body.bytes()
     ^out: [String]{}
     ^current: [U8]{}
@@ -266,8 +266,8 @@ pkg_overlay_top_level_commas: fn(body: String) -> [String] Never! {
         cursor += 1
         if line_comment {
             current.push(byte)
-            if code == OVERLAY_NEWLINE -> line_comment = false
-            next
+            if code == OVERLAY_NEWLINE { line_comment = false }
+            skip
         }
         if block_depth > 0 {
             if {
@@ -288,7 +288,7 @@ pkg_overlay_top_level_commas: fn(body: String) -> [String] Never! {
                 code >= 128 && code < 192 -> {}
                 else -> current.push(U8{32})
             }
-            next
+            skip
         }
         if quoted {
             current.push(byte)
@@ -298,14 +298,14 @@ pkg_overlay_top_level_commas: fn(body: String) -> [String] Never! {
                 code == OVERLAY_QUOTE -> quoted = false
                 else -> {}
             }
-            next
+            skip
         }
         if code == OVERLAY_SLASH && (peek == OVERLAY_SLASH || peek == OVERLAY_STAR) {
             cursor += 1
-            if peek == OVERLAY_SLASH -> line_comment = true else -> block_depth = 1
+            if peek == OVERLAY_SLASH { line_comment = true } else { block_depth = 1 }
             current.push(U8{32})
             current.push(U8{32})
-            next
+            skip
         }
         if {
             code == OVERLAY_QUOTE -> {
@@ -321,7 +321,7 @@ pkg_overlay_top_level_commas: fn(body: String) -> [String] Never! {
                 current.push(byte)
             }
             code == OVERLAY_COMMA && depth == 0 -> {
-                piece: String.from_bytes(current) ?? ""
+                piece: String.from_bytes(current) !! panic("pkg_overlay_top_level_commas: splitting at ASCII commas keeps UTF-8 valid")
                 if piece.trim() != "" {
                     out.push(piece)
                     current = [U8]{}
@@ -330,14 +330,14 @@ pkg_overlay_top_level_commas: fn(body: String) -> [String] Never! {
             else -> current.push(byte)
         }
     }
-    last: String.from_bytes(current) ?? ""
-    if last.trim() != "" -> out.push(last)
+    last: String.from_bytes(current) !! panic("pkg_overlay_top_level_commas: splitting at ASCII commas keeps UTF-8 valid")
+    if last.trim() != "" { out.push(last) }
     out
 }
 
 // Split an overlay body into top-level statements at newlines and commas.
 // Comments are dropped; a blank statement keeps accumulating.
-pkg_overlay_top_level_statements: fn(source: String) -> [String] Never! {
+pkg_overlay_top_level_statements: fn(source: String) -> [String] {
     raw: source.bytes()
     ^out: [String]{}
     ^current: [U8]{}
@@ -355,20 +355,20 @@ pkg_overlay_top_level_statements: fn(source: String) -> [String] Never! {
         if line_comment {
             if code == OVERLAY_NEWLINE {
                 line_comment = false
-                piece: String.from_bytes(current) ?? ""
+                piece: String.from_bytes(current) !! panic("pkg_overlay_top_level_statements: splitting at ASCII delimiters keeps UTF-8 valid")
                 if depth == 0 && piece.trim() != "" {
                     out.push(piece)
                     current = [U8]{}
                 }
             }
-            next
+            skip
         }
         if block_comment {
             if code == OVERLAY_STAR && peek == OVERLAY_SLASH {
                 cursor += 1
                 block_comment = false
             }
-            next
+            skip
         }
         if quoted {
             current.push(byte)
@@ -378,12 +378,12 @@ pkg_overlay_top_level_statements: fn(source: String) -> [String] Never! {
                 code == OVERLAY_QUOTE -> quoted = false
                 else -> {}
             }
-            next
+            skip
         }
         if code == OVERLAY_SLASH && (peek == OVERLAY_SLASH || peek == OVERLAY_STAR) {
             cursor += 1
-            if peek == OVERLAY_SLASH -> line_comment = true else -> block_comment = true
-            next
+            if peek == OVERLAY_SLASH { line_comment = true } else { block_comment = true }
+            skip
         }
         if {
             code == OVERLAY_QUOTE -> {
@@ -399,7 +399,7 @@ pkg_overlay_top_level_statements: fn(source: String) -> [String] Never! {
                 current.push(byte)
             }
             (code == OVERLAY_NEWLINE || code == OVERLAY_COMMA) && depth == 0 -> {
-                piece: String.from_bytes(current) ?? ""
+                piece: String.from_bytes(current) !! panic("pkg_overlay_top_level_statements: splitting at ASCII delimiters keeps UTF-8 valid")
                 if piece.trim() != "" {
                     out.push(piece)
                     current = [U8]{}
@@ -408,26 +408,26 @@ pkg_overlay_top_level_statements: fn(source: String) -> [String] Never! {
             else -> current.push(byte)
         }
     }
-    last: String.from_bytes(current) ?? ""
-    if last.trim() != "" -> out.push(last)
+    last: String.from_bytes(current) !! panic("pkg_overlay_top_level_statements: splitting at ASCII delimiters keeps UTF-8 valid")
+    if last.trim() != "" { out.push(last) }
     out
 }
 
 // An identifier at `at`: an ASCII letter or `_`, then letters, digits, `_`,
 // or `-`. Returns the identifier and the offset after it.
-pkg_overlay_read_ident: fn(raw: [U8], at: Int) -> {ident: String, end: Int}? Never! {
+pkg_overlay_read_ident: fn(raw: [U8], at: Int) -> {ident: String, end: Int}? {
     first: pkg_bytes_code(raw, at)
     starts: (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95
-    if !starts -> return None
+    if !starts { return None }
     ^end: at + 1
-    loop end < raw.len() && (pkg_bytes_is_word(Int{raw[end]}) || Int{raw[end]} == 45) -> end += 1
+    loop end < raw.len() && (pkg_bytes_is_word(Int{raw[end]}) || Int{raw[end]} == 45) { end += 1 }
     Val({end: end, ident: pkg_bytes_text(raw, at, end)})
 }
 
 // Trim, drop trailing commas, and strip one pair of surrounding quotes.
-pkg_overlay_unquote: fn(text: String) -> String Never! {
+pkg_overlay_unquote: fn(text: String) -> String {
     ^value: text.trim()
-    loop value.ends_with(",") -> value = value.removesuffix(",")
+    loop value.ends_with(",") { value = value.removesuffix(",") }
     if value.bytes().len() >= 2 && value.starts_with("\"") && value.ends_with("\"") {
         return value.removeprefix("\"").removesuffix("\"")
     }
@@ -435,23 +435,23 @@ pkg_overlay_unquote: fn(text: String) -> String Never! {
 }
 
 // Remove every trailing `suffix` repetition.
-pkg_overlay_trim_end_all: fn(text: String, suffix: String) -> String Never! {
+pkg_overlay_trim_end_all: fn(text: String, suffix: String) -> String {
     ^value: text
-    loop value.ends_with(suffix) -> value = value.removesuffix(suffix)
+    loop value.ends_with(suffix) { value = value.removesuffix(suffix) }
     value
 }
 
 // `text` without `prefix` and `suffix` when it carries both, as
 // `strip_prefix(prefix).and_then(strip_suffix(suffix))`.
-pkg_overlay_strip_wrapped: fn(text: String, prefix: String, suffix: String) -> String? Never! {
-    if !text.starts_with(prefix) -> return None
+pkg_overlay_strip_wrapped: fn(text: String, prefix: String, suffix: String) -> String? {
+    if !text.starts_with(prefix) { return None }
     rest: text.removeprefix(prefix)
-    if !rest.ends_with(suffix) -> return None
+    if !rest.ends_with(suffix) { return None }
     Val(rest.removesuffix(suffix))
 }
 
 // Locate the `{` that opens the `workspace: module { … }` body.
-pkg_overlay_find_workspace_body_start: fn(src: String) -> Int? Never! {
+pkg_overlay_find_workspace_body_start: fn(src: String) -> Int? {
     raw: src.bytes()
     namespace: NS_WORKSPACE.bytes()
     ^search: 0
@@ -467,7 +467,7 @@ pkg_overlay_find_workspace_body_start: fn(src: String) -> Int? Never! {
 }
 
 // The text inside `workspace: module { … }`, if the source declares one.
-pkg_overlay_workspace_body: fn(src: String) -> String? Never! {
+pkg_overlay_workspace_body: fn(src: String) -> String? {
     start: pkg_overlay_find_workspace_body_start(src) ?? return None
     Val(pkg_overlay_balanced(src.bytes(), start + 1).body)
 }

@@ -24,7 +24,8 @@ PEER_FLOOR_METRICS: ["runtime_wall_seconds", "runtime_peak_rss_kb"]
 // The web rails that build a Wasm binary; the others are script-only.
 WEB_WASM_LANGUAGES: ["jet", "rust", "go", "c", "zig"]
 
-// The AGENTS.md Performance gate paragraphs the gate encodes, word for word.
+// The performance gate's policy, word for word; AGENTS.md "Strict performance
+// gate" summarizes it.
 POLICY_PARAGRAPHS: [
     "Jet's performance target has two stages. The first stage is the peer floor, and it is a hard, structural requirement: a Jet program must be faster and use less peak memory than the same program in every other language. Jet/peer must be below `1.00` for every matched peer, for each required cell and for both wall time and peak memory. Rust is judged like every other peer, with no parity band. A loss to any peer on either metric is a codegen, runtime or Core failure. It is fixed generally and structurally, so that any Jet program beats the other languages, never only the measured one. The second and final stage is the machine ceiling: hand-written, maximally optimized machine code for the same workload, which Jet must match or beat in both cycles and bytes (Jet/ceiling at most `1.00`). Jet aims as close to the ceiling as it can. Closing the remaining ceiling gap is the hill-climbing stage: until the owner opens it, a cell passes the gate on the peer floor, and its ceiling ratio is measured and reported but does not fail the gate.",
     "Every required cell needs a ceiling reference: an asm-parity cell (Tools/Perf/AsmParity) that names its gauntlet cell and does the work with the best known technique for the workload (SIMD, algorithmic, or syscall-level), not a naive transliteration. A cell without a reference is uncovered and fails the gate once hill climbing opens the ceiling stage. A better technique replaces the reference and raises the target.",
@@ -112,7 +113,7 @@ strict_performance_policy: fn() -> Dyn {
 // A JSON value as an issue names it: a string as written, another value as
 // JSON.
 shown: fn(value: Dyn) -> String {
-    if value == .Text(text) -> return text
+    if value == .Text(text) { return text.copy() }
     json.stringify(value)
 }
 
@@ -166,7 +167,7 @@ tier_policy: fn(mode: String) -> [TierRule] {
 
 // The cells an area of the policy claims: every matrix cell for "all".
 territory_cells: fn(area: Dyn, matrix_ids: [Dyn]) -> [Dyn] {
-    if text_at(area, "cells") == Val("all") -> return matrix_ids.copy()
+    if text_at(area, "cells") == Val("all") { return matrix_ids.copy() }
     items_at(area, "cells")
 }
 
@@ -182,7 +183,7 @@ required_policy_cells: fn(policy: Dyn, matrix_ids: [Dyn]) -> [Dyn] {
 strict_performance_policy_issues: fn(matrix: Dyn) -> [String] {
     ratified: strict_performance_policy()
     policy: member(matrix, "strict_performance_policy") ?? Dyn.Null
-    if !(policy == .Object(_)) -> return ["matrix is missing the strict performance policy"]
+    if !(policy == .Object(_)) { return ["matrix is missing the strict performance policy"] }
     cells: items_at(matrix, "cells")
     matrix_ids: cells.map(fn(cell) { value_at(cell, "id") ?? Dyn.Null })
     same: fn(name: String) -> Bool { json.stringify(value_at(policy, name) ?? Dyn.Null) == json.stringify(value_at(ratified, name) ?? Dyn.Null) }
@@ -206,14 +207,14 @@ strict_performance_policy_issues: fn(matrix: Dyn) -> [String] {
         areas: member(policy, category) ?? Dyn.Null
         if !(areas == .Array(_)) {
             issues.push("matrix strict performance policy {category} are missing")
-            next
+            skip
         }
         ^ids: [String]{}
         loop area in items_at(areas, "") {
             id: text_at(area, "id") ?? ""
             if !(area == .Object(_)) || id == "" {
                 issues.push("matrix strict performance policy has an invalid {category} area")
-                next
+                skip
             }
             if ids.contains(id) {
                 issues.push("matrix strict performance policy duplicates {category} area {id}")
@@ -284,7 +285,7 @@ ceiling_reference_issues: fn(matrix: Dyn, references: Dyn, repo: String) -[FS]> 
         name: text_at(reference, "name") ?? ""
         if name == "" {
             issues.push("{CEILING_REFERENCES}: a machine-ceiling reference has no name")
-            next
+            skip
         }
         if names.contains(name) {
             issues.push("{CEILING_REFERENCES}: duplicate machine-ceiling reference {name}")
@@ -325,7 +326,7 @@ matrix_peer_languages: fn(matrix: Dyn, cell: Dyn?) -> [String] {
         None -> {
             if incumbents == .Object(entries) {
                 loop entry in entries {
-                    if entry.value == .Text(language) -> named.push(language.copy())
+                    if entry.value == .Text(language) { named.push(language.copy()) }
                 }
             }
         }
@@ -335,8 +336,8 @@ matrix_peer_languages: fn(matrix: Dyn, cell: Dyn?) -> [String] {
         .Val(one) -> tier_policy(matrix_cell_mode(one)).any(fn(rule) { rule.tier == "run" })
         None -> true
     }
-    run: if run_tier -> texts_at(rails, "run") else -> [String]{}
-    ^languages: combinatorics.unique<String>((if peers.len() > 0 -> peers else -> ["rust"]).concat(run))
+    run: if run_tier { texts_at(rails, "run") } else { [String]{} }
+    ^languages: combinatorics.unique<String>((if peers.len() > 0 { peers } else { ["rust"] }).concat(run))
     languages.sort()
     languages
 }
@@ -397,9 +398,9 @@ invalid_applicability: fn(reason: String) -> Dyn {
 // The verdict of a Jet/peer ratio: below 1 wins, else loses; None for a
 // ratio that is not a positive finite number.
 ratio_verdict: fn(ratio: Float?) -> String? {
-    value: ratio ?? return None
-    if !math.is_finite(value) || value <= 0.0 -> return None
-    Val(if value < 1.0 -> "win" else -> "loss")
+    value: ratio.copy() ?? return None
+    if !math.is_finite(value) || value <= 0.0 { return None }
+    Val(if value < 1.0 { "win" } else { "loss" })
 }
 
 #Test("the ratified policy passes, and each departure from it is an issue once") {
@@ -430,10 +431,10 @@ ratio_verdict: fn(ratio: Float?) -> String? {
 }
 
 #Test("a cell's peers are the rails and its incumbent, and the run rail joins a cell with a run tier") {
-    matrix: json.parse("{{\"rails\": {{\"always\": [\"rust\", \"python\"], \"perf\": [\"c\", \"jet\"], \"run\": [\"lua\", \"python\"], \"incumbents\": {{\"webfront\": \"js\", \"netserv\": \"go\"}}}}}}") ?? panic("matrix")
+    matrix: json.parse("{{\"rails\": {{\"always\": [\"rust\", \"python\"], \"perf\": [\"c\", \"jet\"], \"run\": [\"lua\", \"python\"], \"incumbents\": {{\"webfront\": \"js\", \"netserv\": \"go\"}}}}}}") !! panic("matrix")
     assert_eq(matrix_peer_languages(matrix, None), ["c", "go", "js", "lua", "python", "rust"])
-    web_app: json.parse("{{\"id\": \"webfront.app\", \"domain\": \"webfront\"}}") ?? panic("cell")
+    web_app: json.parse("{{\"id\": \"webfront.app\", \"domain\": \"webfront\"}}") !! panic("cell")
     assert_eq(matrix_peer_languages(matrix, Val(web_app)), ["c", "js", "python", "rust"])
-    bare: json.parse("{{\"rails\": {{}}}}") ?? panic("bare")
+    bare: json.parse("{{\"rails\": {{}}}}") !! panic("bare")
     assert_eq(matrix_peer_languages(bare, Val(web_app)), ["rust"])
 }

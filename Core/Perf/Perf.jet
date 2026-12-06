@@ -11,6 +11,7 @@ package: {
 
 use {
     core: core
+    core.prelude.[Transient]
     sys_rt: jet.runtime.sys
 }
 
@@ -26,47 +27,72 @@ Perf: struct {
 #Error
 PerfError: enum {
     OutOfRange(Float),
+
+    impl Display {
+        display: fn(self) -> String { "Invalid performance parameter." }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .OutOfRange(v) -> "perf error: value {v} out of range"
+            }
+        }
+    }
+
+    // The same number stays out of range.
+    impl Transient {
+        transient: fn(self) -[]> Bool {
+            if self == {
+                .OutOfRange(_) -> false
+            }
+        }
+    }
 }
 
-fidelity: fn() -[Env]> Float Never! {
+#Test("PerfError is never transient") {
+    assert(!PerfError.OutOfRange(2.0).transient())
+}
+
+fidelity: fn() -[Env]> Float {
     encoded: sys_rt.perf_bits()
-    if encoded == 0 -> return default_fidelity()
+    if encoded == 0 { return default_fidelity() }
     core.math.from_bits(encoded - 1)
 }
 
-default_fidelity: fn() -> Float Never! { 1.0 }
+default_fidelity: fn() -> Float { 1.0 }
 
 override_fidelity: fn(value: Float) -[Env]> PerfError! {
     if core.math.is_nan(value) || value < 0.0 || value > 1.0 {
         return Err(PerfError.OutOfRange(value))
     }
     // Preserve the existing f32 precision, including a negative zero.
-    rounded: Float.from_f32(F32.from_float(value) ?? panic("validated fidelity cannot overflow F32"))
+    rounded: Float.from_f32(F32.from_float(value) !! panic("validated fidelity cannot overflow F32"))
     sys_rt.set_perf_bits(core.math.to_bits(rounded) + 1)
 }
 
-reset_fidelity: fn() -[Env]> Never! { sys_rt.set_perf_bits(0) }
+reset_fidelity: fn() -[Env]> { sys_rt.set_perf_bits(0) }
 
-/// Under `jet perf run --lens=alloc`, keeps a heap snapshot named `name`:
+/// Under `jet perf run --lens alloc`, keeps a heap snapshot named `name`:
 /// the program's live blocks by the line that allocated them, which
 /// `jet perf view` lists. Any other run keeps nothing.
-heap_mark: fn(name: String) -[Env]> Never! { sys_rt.perf_heap_mark(name) }
+heap_mark: fn(name: String) -[Env]> { sys_rt.perf_heap_mark(name) }
 
-of: fn(fidelity: Float) -> Perf Never! {
-    ^v: fidelity
-    if core.math.is_nan(v) -> v = 1.0
-    if v < 0.0 -> v = 0.0
-    if v > 1.0 -> v = 1.0
+of: fn(level: Float) -> Perf {
+    ^v: level
+    if core.math.is_nan(v) { v = 1.0 }
+    if v < 0.0 { v = 0.0 }
+    if v > 1.0 { v = 1.0 }
     {fidelity: v}
 }
 
-is_full: fn(perf: Perf) -> Bool Never! { perf.fidelity >= 1.0 }
+is_full: fn(perf: Perf) -> Bool { perf.fidelity >= 1.0 }
 
-is_low: fn(perf: Perf) -> Bool Never! { perf.fidelity < 0.25 }
+is_low: fn(perf: Perf) -> Bool { perf.fidelity < 0.25 }
 
-scale: fn(perf: Perf, work: Int) -> Int Never! {
+scale: fn(perf: Perf, work: Int) -> Int {
     n: checked(Int{core.math.trunc((Float{work}) * perf.fidelity)}) ?? panic("scaled work must be finite")
-    if n < 0 -> return 0
+    if n < 0 { return 0 }
     n
 }
 
@@ -80,28 +106,28 @@ Zone: struct {
     start: Int,
 
     impl Close {
-        close: fn(^^self) Never! { sys_rt.perf_zone_close(self.name, self.start) }
+        close: fn(^^self) { sys_rt.perf_zone_close(self.name, self.start) }
     }
 }
 
 /// Opens a zone named `name` that closes when the block holding it ends:
 /// `_z: perf.zone("broadphase")`. Outside `jet perf run` it records
 /// nothing.
-zone: fn(name: String) -> Zone Never! { Zone{name: name, start: sys_rt.perf_zone_open_named(name)} }
+zone: fn(name: String) -> Zone { Zone{name: name.copy(), start: sys_rt.perf_zone_open_named(name)} }
 
 /// Marks the end of one frame on the `jet perf run` timeline; `jet perf
 /// view` reports the frames' mean and longest interval.
-frame: fn() Never! { sys_rt.perf_frame() }
+frame: fn() { sys_rt.perf_frame() }
 
 /// Records `value` on the plot named `name` at this moment of the `jet
 /// perf run` timeline.
-plot: fn(name: String, value: Float) Never! { sys_rt.perf_plot_float(name, value) }
+plot: fn(name: String, value: Float) { sys_rt.perf_plot_float(name, value) }
 
-/// One pass of the progress point `name`: `jet perf run --lens=causal`
+/// One pass of the progress point `name`: `jet perf run --lens causal`
 /// predicts how much sooner each such pass comes if a line were faster, as
 /// it does for each closed zone and each finished task. Outside that lens
 /// it records nothing.
-progress: fn(name: String) Never! { sys_rt.perf_progress(name) }
+progress: fn(name: String) { sys_rt.perf_progress(name) }
 
 /// A marker for the functions to profile: `#Perf.Profiled` on a function or
 /// method, or on a package header to reach every function of the package.
@@ -144,17 +170,17 @@ profile: fn(meta: Compiler) {
 #Test("perf fidelity round-trips through overrides") {
     reset_fidelity()
     assert(fidelity() == 1.0)
-    override_fidelity(0.1) ?? panic("valid fidelity")
-    expected: Float.from_f32(F32.from_float(0.1) ?? panic("valid F32"))
+    override_fidelity(0.1) !! panic("valid fidelity")
+    expected: Float.from_f32(F32.from_float(0.1) !! panic("valid F32"))
     assert(fidelity() == expected)
-    override_fidelity(-0.0) ?? panic("valid negative zero")
+    override_fidelity(-0.0) !! panic("valid negative zero")
     assert(core.math.to_bits(fidelity()) == core.math.to_bits(-0.0))
     reset_fidelity()
     assert(fidelity() == default_fidelity())
 }
 
 #Test("perf fidelity rejection keeps state") {
-    override_fidelity(0.5) ?? panic("valid fidelity")
+    override_fidelity(0.5) !! panic("valid fidelity")
     rejected: if override_fidelity(core.math.NAN) == {
         .Ok(_) -> false
         .Err(_) -> true

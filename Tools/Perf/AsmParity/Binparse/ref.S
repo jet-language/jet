@@ -18,7 +18,7 @@
 #   the shuffled ids cost no branch;
 # - FNV-1a is a serial xor/imul chain through every byte; the loop keeps
 #   only that chain on the critical path;
-# - `:Fixed(6)` is the runtime's jet_fmt_decimal: the value times 1e6,
+# - `:Fixed(6)` is the runtime's jet_fmt_decimal_into: the value times 1e6,
 #   rounded half away from zero; below 2^63 that integer's digits, at or
 #   past it the exact binary expansion of the value rounded half away at
 #   the sixth place (a multiword integer printed by divisions by 10^19);

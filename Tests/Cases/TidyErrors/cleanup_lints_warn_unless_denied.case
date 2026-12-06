@@ -1,0 +1,91 @@
+# Claim: the cleanup and style lints are warnings, not tidy errors:
+# an enum case no code builds (L0107), an arm for a failure
+# type that can no longer arrive (L0304), a struct that only groups static
+# functions (L0309) and a `!` on a call that cannot fail (L0537) each let
+# `jet check` succeed and `jet build` succeed, fail both under
+# `--deny-warnings`, and stay advisory in a `--release` build. `jet fix`
+# applies the Safe edit of L0304 (it deletes the arm) and L0537 (it removes
+# the mark), after which the file is clean even under `--deny-warnings`.
+env: NO_COLOR=1
+env: TERM=dumb
+write: unbuilt_case.jet = "Mode: enum {\n    On,\n    Off,\n}\n\nrun: fn() {\n    mode: Mode.On\n    if mode == {\n        .On -> print(\"on\")\n        .Off -> print(\"off\")\n    }\n}\n"
+write: gone_arm.jet = "#Error\nLookupError: enum {\n    _Missing,\n}\n\nload: fn(raw: String) -> Int Err! {\n    if raw == {\n        \"\" -> return Err(.Empty)\n        \"x\" -> return Err(\"odd input\")\n        else -> 42\n    }\n}\n\nrun: fn() {\n    if load(\"x\") == {\n        .Ok(n) -> print(\"loaded {n}\")\n        .Err(.LookupError(_)) -> print(\"no such record\")\n        .Err(.Empty) -> print(\"empty\")\n        .Err(_) -> print(\"failed\")\n    }\n}\n"
+write: static_only.jet = "Maths: struct {\n    twice: fn(n: Int) -> Int { n * 2 }\n}\n\nrun: fn() {\n    print(Maths.twice(2))\n}\n"
+write: stale_mark.jet = "double: fn(n: Int) -> Int { n * 2 }\n\nrun: fn() {\n    print(double(2)!)\n}\n"
+step: jet check unbuilt_case.jet
+exit: 0
+stderr: ~ "Warning: Jet.UnbuiltCase: Case `Mode.Off` is never built" # L0107 is a warning
+stderr: ~ "has no errors (1 warning)" # and the check passes
+step: jet build unbuilt_case.jet
+exit: 0
+stderr: !~ "Error: Jet.UnbuiltCase" # a warning never fails a build
+step: jet check --deny-warnings unbuilt_case.jet
+exit: 1
+stderr: ~ "1 warning denied by `--deny-warnings`" # the flag fails the check
+step: jet build --deny-warnings unbuilt_case.jet
+exit: 1
+stderr: ~ "1 warning denied by `--deny-warnings`" # and the build
+step: jet build --release unbuilt_case.jet
+exit: 0
+stderr: !~ "denied by" # a release keeps it advisory
+step: jet check gone_arm.jet
+exit: 0
+stderr: ~ "Warning: Jet.GoneFailureArm" # L0304 is a warning
+stderr: ~ "has no errors (1 warning)" # and the check passes
+step: jet build gone_arm.jet
+exit: 0
+stderr: !~ "Error: Jet.GoneFailureArm" # a warning never fails a build
+step: jet check --deny-warnings gone_arm.jet
+exit: 1
+stderr: ~ "1 warning denied by `--deny-warnings`" # the flag fails the check
+step: jet build --deny-warnings gone_arm.jet
+exit: 1
+stderr: ~ "1 warning denied by `--deny-warnings`" # and the build
+step: jet build --release gone_arm.jet
+exit: 0
+stderr: !~ "denied by" # a release keeps it advisory
+step: jet fix gone_arm.jet
+exit: 0
+file: gone_arm.jet !~ "LookupError(_)" # the Safe edit deletes the arm
+step: jet check --deny-warnings gone_arm.jet
+exit: 0
+stderr: !~ "Jet.GoneFailureArm" # the fixed file is clean
+step: jet check static_only.jet
+exit: 0
+stderr: ~ "Warning: Jet.StaticOnlyStruct" # L0309 is a warning
+stderr: ~ "has no errors (1 warning)" # and the check passes
+step: jet build static_only.jet
+exit: 0
+stderr: !~ "Error: Jet.StaticOnlyStruct" # a warning never fails a build
+step: jet check --deny-warnings static_only.jet
+exit: 1
+stderr: ~ "1 warning denied by `--deny-warnings`" # the flag fails the check
+step: jet build --deny-warnings static_only.jet
+exit: 1
+stderr: ~ "1 warning denied by `--deny-warnings`" # and the build
+step: jet build --release static_only.jet
+exit: 0
+stderr: !~ "denied by" # a release keeps it advisory
+step: jet check stale_mark.jet
+exit: 0
+stderr: ~ "Warning: Jet.FailureMarkUnused" # L0537 is a warning
+stderr: ~ "has no errors (1 warning)" # and the check passes
+step: jet build stale_mark.jet
+exit: 0
+stderr: !~ "Error: Jet.FailureMarkUnused" # a warning never fails a build
+step: jet check --deny-warnings stale_mark.jet
+exit: 1
+stderr: ~ "1 warning denied by `--deny-warnings`" # the flag fails the check
+step: jet build --deny-warnings stale_mark.jet
+exit: 1
+stderr: ~ "1 warning denied by `--deny-warnings`" # and the build
+step: jet build --release stale_mark.jet
+exit: 0
+stderr: !~ "denied by" # a release keeps it advisory
+step: jet fix stale_mark.jet
+exit: 0
+file: stale_mark.jet !~ "double(2)!" # the Safe edit removes the mark
+file: stale_mark.jet ~ "print(double(2))" # and keeps the call
+step: jet check --deny-warnings stale_mark.jet
+exit: 0
+stderr: !~ "Jet.FailureMarkUnused" # the fixed file is clean

@@ -1,11 +1,12 @@
 // `jet.runtime.sys` (#6615): the runtime's host facts, environment writes,
 // exit and interrupt handlers, descriptors, shared memory, POSIX process
-// calls and profiler marks, in Jet types with their declared effect rows.
-// Each member is a runtime binding (Guest.jet sema_guest_runtime_binding) of
-// the runtime export that is its one body (CompilerHost.jet, EnvRoutes.jet,
-// HostDescriptors.jet, HostProcess.jet, HostStdio.jet, HostTiming.jet,
-// PerfSamples.jet, ProcessSignal.jet, RouteSys.jet, Task.jet). Each but
-// image_part and image_part_size is `priv`: only
+// calls, profiler marks and the Trail renderer, in Jet types with their
+// declared effect rows. Each member is a runtime binding (Guest.jet
+// sema_guest_runtime_binding) of the runtime export that is its one body
+// (CompilerHost.jet, EnvRoutes.jet, HostDescriptors.jet, HostProcess.jet,
+// HostStdio.jet, HostTiming.jet, JourneyReport.jet, PerfSamples.jet,
+// ProcessSignal.jet, RouteSys.jet, Task.jet). Each but image_part,
+// image_part_size and trail_text is `priv`: only
 // core.sys, core.data, core.files, core.perf, core.http and core.web call them. A
 // tuple result's items cross in the checked tuple's written order, which is
 // the export's slot order. A
@@ -17,24 +18,24 @@ sys: module {
     // (whether it was set). IR lowers both onto the program's logical
     // environment (RuntimeRoutes.jet IR_ENVIRONMENT_ROUTES), as every
     // environment call.
-    #Import(c) priv env_set: fn(name: String, value: String) -[Env]> EnvError! = "jet_std_env_try_set"
+    #Import(c) priv env_set: fn(name: String, value: String) -[Env.Replace]> EnvError! = "jet_std_env_try_set"
 
-    #Import(c) priv env_remove: fn(name: String) -[Env]> Bool EnvError! = "jet_std_env_unset"
+    #Import(c) priv env_remove: fn(name: String) -[Env.Replace]> Bool EnvError! = "jet_std_env_unset"
 
     // A variable's value bytes (None when it is unset); the program's
     // environment and the one it started with as alternating name and value
     // byte Lists; and the host's order of two names' bytes (-1, 0 or 1). IR
     // lowers these onto the logical environment too.
-    #Import(c) priv env_value: fn(name: String) -[Env]> [U8]? = "jet_sys_env_value_raw"
+    #Import(c) priv env_value: fn(name: String) -[Env.Read]> [U8]? = "jet_sys_env_value_raw"
 
-    #Import(c) priv env_columns: fn() -[Env]> [[U8]] = "jet_sys_env_columns_raw"
+    #Import(c) priv env_columns: fn() -[Env.Read]> [[U8]] = "jet_sys_env_columns_raw"
 
-    #Import(c) priv startup_env_columns: fn() -[Env]> [[U8]] = "jet_sys_startup_env_columns_raw"
+    #Import(c) priv startup_env_columns: fn() -[Env.Read]> [[U8]] = "jet_sys_startup_env_columns_raw"
 
     #Import(c) priv env_key_compare: fn(left: [U8], right: [U8]) -> Int = "jet_sys_env_key_compare_raw"
 
     // The host's OS family.
-    #Import(c) priv family: fn() -[Env]> String = "jet_std_os_family"
+    #Import(c) priv family: fn() -[Env]> String = "jet_std_os_family_into"
 
     // This process's id.
     #Import(c) priv pid: fn() -[Env]> Int = "jet_std_os_pid"
@@ -132,9 +133,9 @@ sys: module {
     #Import(c) priv set_current_dir: fn(path: String) -[Env]> Err! = "jet_sys_set_current_dir_raw"
 
     // The host OS's name and its CPU architecture.
-    #Import(c) priv name: fn() -[Env]> String = "jet_std_os_name"
+    #Import(c) priv name: fn() -[Env]> String = "jet_std_os_name_into"
 
-    #Import(c) priv arch: fn() -[Env]> String = "jet_std_os_arch"
+    #Import(c) priv arch: fn() -[Env]> String = "jet_std_os_arch_into"
 
     // The host's processor count, None when it can't be read.
     #Import(c) priv cpu_count: fn() -[Env]> Int? = "jet_sys_cpu_count_raw"
@@ -223,7 +224,7 @@ sys: module {
     #Import(c) priv utime: fn(path: String, atime: Int, mtime: Int) -[Env]> {available: Bool, value: Int, errno: Int} = "jet_sys_utime_raw"
 
     // The text of the errno `errno`.
-    #Import(c) priv errno_text: fn(errno: Int) -[Env]> String = "jet_sys_errno_text_raw"
+    #Import(c) priv errno_text: fn(errno: Int) -[Env]> String = "jet_sys_errno_text_raw_into"
 
     // Forks this process (`value` is the child's id, 0 in the child), and
     // starts a new session.
@@ -306,4 +307,12 @@ sys: module {
     // does not read: `not_found` when there is no such file, and the read's
     // `cause` (empty when it reads).
     #Import(c) priv dotenv_read: fn(path: String) -[FS.Read]> {text: String?, not_found: Bool, cause: String} = "jet_sys_dotenv_read"
+
+    // The Trail a stop's report shows, rendered by the runtime's one Trail
+    // renderer: row 0 of the columns is where it failed and each later row
+    // the call that passed it up, origin first; consecutive rows at one site
+    // collapse to `×N`, an empty source shows no source line, `color` dims
+    // it, and a `width` above 0 is the column budget its header and lines
+    // fit. The compiler renders a compile-time stop's calls with it.
+    #Import(c) trail_text: fn(functions: [String], files: [String], lines: [Int], sources: [String], color: Bool, width: Int) -> String = "jet_journey_trail_text_into"
 }

@@ -4,7 +4,7 @@
 // answers with another boot id, and records both answers.
 package: {
     name: "s6_web_reload"
-    authority: { allow: [Env, FS.Write, Net, Time] }
+    authority: { allow: [Env, FS.Add, FS.Replace, Net, Time] }
 }
 
 use {
@@ -19,24 +19,24 @@ reload_env: fn(name: String) -> String { sys.get(name) ?? panic("missing {name}"
 // One GET of `/__jet/reload`: the response text, or None while nothing
 // listens on the port.
 reload_ask: fn(port: String) -> String? {
-    ^stream: net.tcp_connect("127.0.0.1:{port}") ?? return None
+    stream: net.tcp_connect("127.0.0.1:{port}") !! return None
     crlf: "\r\n"
     request: "GET /__jet/reload HTTP/1.1{crlf}Host: localhost{crlf}Connection: close{crlf}Content-Length: 0{crlf}{crlf}"
-    stream.write_bytes(request.bytes()) ?? return None
-    net.tcp_shutdown(stream, NetShutdown.Write) ?? return None
+    stream.write_bytes(request.bytes()) !! return None
+    net.tcp_shutdown(stream, NetShutdown.Write) !! return None
     ^bytes: [U8]{}
     loop {
-        part: stream.read_bytes(8192, deadline: 5s) ?? return None
-        if part.len() == 0 -> break
-        loop byte in part -> bytes.push(byte)
+        part: stream.read_bytes(8192, deadline: 5s) !! return None
+        if part.len() == 0 { break }
+        loop byte in part { bytes.push(byte) }
     }
-    Val(String.from_bytes(bytes) ?? return None)
+    Val(String.from_bytes(bytes) !! return None)
 }
 
 // The `data:` value of an event-stream response.
 reload_boot: fn(response: String) -> String {
     loop line in response.split("\n") {
-        if line.starts_with("data: ") -> return line.removeprefix("data: ").trim().copy()
+        if line.starts_with("data: ") { return line.removeprefix("data: ").trim().copy() }
     }
     ""
 }
@@ -48,19 +48,19 @@ run: fn() {
     deadline: time.instant() + 60s
     ^first: ""
     loop first == "" {
-        if reload_ask(port) == .Val(response) -> first = response.copy()
+        if reload_ask(port) == .Val(response) { first = response.copy() }
         if first == "" {
-            if time.instant() >= deadline -> panic("web app did not listen on {port}")
+            if time.instant() >= deadline { panic("web app did not listen on {port}") }
             time.sleep(50ms)
         }
     }
     boot: reload_boot(first)
-    files.append_all(app, "\n") ?? panic("append source newline")
+    files.append_all(app, "\n") !! panic("append source newline")
     ^later: ""
     loop later == "" {
         if reload_ask(port) == .Val(response) {
             next_boot: reload_boot(response)
-            if next_boot != "" && next_boot != boot -> later = response.copy()
+            if next_boot != "" && next_boot != boot { later = response.copy() }
         }
         if later == "" {
             if time.instant() >= deadline {
@@ -69,6 +69,6 @@ run: fn() {
             time.sleep(100ms)
         }
     }
-    files.write(output, "{first}\n--- after the edit ---\n{later}") ?? panic("record responses")
+    files.write(output, "{first}\n--- after the edit ---\n{later}") !! panic("record responses")
     print("reloaded")
 }

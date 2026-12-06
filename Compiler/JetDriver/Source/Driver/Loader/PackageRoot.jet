@@ -1,0 +1,872 @@
+// The package root: its manifest or inline carrier, outputs, package
+// markers, and package and profile settings.
+use {
+    jet_foundation.[
+        ASTTables,
+        Type,
+        Diagnostic,
+        AllocatorPolicy,
+        RuntimeLayer,
+        Marker,
+        PolicyDeclaration,
+        PolicyKey,
+        PolicyScope,
+        PolicyValue,
+        ModuleLayer,
+        Span,
+        diagnostic_with_source_path,
+        jet_ring_parse_manifest_layer,
+        NAME_WELL_KNOWN_COUNT,
+        name_intern,
+        name_table_slice_texts,
+        ast_remap_marker,
+        ast_tables_remap_names,
+        LOG_FILTER_FIX,
+        log_filter_bad_pair,
+    ]
+    jet_lexer.[
+        TOKEN_BLOCK_COMMENT,
+        TOKEN_COLON,
+        TOKEN_COMMA,
+        TOKEN_DOT,
+        TOKEN_EOF,
+        TOKEN_EQ,
+        TOKEN_IDENT,
+        TOKEN_KW_FN,
+        TOKEN_LBRACE,
+        TOKEN_LBRACKET,
+        TOKEN_LINE_COMMENT,
+        TOKEN_LPAREN,
+        TOKEN_RBRACE,
+        TOKEN_RBRACKET,
+        TOKEN_RPAREN,
+        TOKEN_SEMI,
+        Token,
+        TokenTables,
+        lex_config,
+        token_decoded,
+    ]
+    jet_parser.[parse_source]
+    jet_pkg_model.[
+        ImportBoundary,
+        PackageFacts,
+        PackageGrant,
+        PackageMarker,
+        PackageParseError,
+        PackageStrictness,
+        pkg_manifest_parse_diagnostic,
+        pkg_package_marker_source,
+        pkg_package_markers,
+        pkg_package_markers_masked,
+        pkg_parse_purposes,
+    ]
+    jetpack_foundation.[DEFAULT_ENTRY_FILE]
+}
+
+jet_driver_no_package_outputs: fn() -> JetDriverPackageOutputs {
+    JetDriverPackageOutputs{library: false, executable: false, entry_modules: [String]{}}
+}
+
+// The output kinds an `outputs:` block declares and, by owner
+// ruling B, the member file each Executable `entry: stem.run` names.
+jet_driver_manifest_outputs: fn(tokens: [Token], tables: TokenTables, open_index: Int, close_index: Int) -> JetDriverPackageOutputs {
+    ^outputs: jet_driver_no_package_outputs()
+    ^index: open_index + 1
+    loop index < close_index {
+        token: tokens[index]
+        kind_name: if token.kind == TOKEN_IDENT { token_decoded(tables, token) } else { "" }
+        if kind_name != "Library" && kind_name != "Executable" {
+            index += 1
+            skip
+        }
+        if kind_name == "Library" { outputs.library = true } else { outputs.executable = true }
+        if index + 1 >= close_index || tokens[index + 1].kind != TOKEN_LBRACE {
+            index += 1
+            skip
+        }
+        body_close: jet_driver_manifest_matching_brace(tokens, index + 1) ?? close_index
+        if kind_name == "Executable" {
+            loop field_index in index + 2..<body_close {
+                if tokens[field_index].kind != TOKEN_IDENT || token_decoded(tables, tokens[field_index]) != "entry" || field_index + 2 >= body_close || tokens[field_index + 1].kind != TOKEN_COLON {
+                    skip
+                }
+                value: tokens[field_index + 2]
+                if value.kind == TOKEN_IDENT && field_index + 4 < body_close && tokens[field_index + 3].kind == TOKEN_DOT && tokens[field_index + 4].kind == TOKEN_IDENT && token_decoded(tables, tokens[field_index + 4]) == "run" {
+                    outputs.entry_modules.push(token_decoded(tables, value))
+                }
+                ^text: token_decoded(tables, value)
+                if jet_driver_is_manifest_string(value.kind) && text.ends_with(".run") {
+                    text = text.slice(0, text.len() - 4)
+                    outputs.entry_modules.push(text)
+                }
+            }
+        }
+        index = body_close + 1
+    }
+    outputs
+}
+
+// The file of the entry root whose leading `package: { … }` block is the
+// root's Package.
+JetDriverInlineCarrier: struct {
+    file_index: Int,
+    block: JetDriverInlinePackage,
+}
+
+// The entry root's inline Package carrier: the entry's own block, else the stock entry `run.jet`
+// / `src/run.jet` (DEFAULT_ENTRY_FILE) that carries one (`find_inline_package_root_checked`). A
+// structure failure (E1360/E1361/E1362) or a carrier beside `package.jet` (E1363) is reported at
+// the carrier's path and selects no carrier.
+jet_driver_root_inline_carrier: fn(snapshot: JetDriverAuthorizedSourceSnapshot, root_index: Int, has_manifest: Bool, diagnostics: ^[Diagnostic]) -> JetDriverInlineCarrier? {
+    root: snapshot.roots[root_index]
+    if root.identity != snapshot.entry_root_identity { return None }
+    entry_root: jet_driver_entry_root_path(snapshot)
+    entry_display: jet_driver_display_path(entry_root, snapshot.entry_path)
+    ^entry_index: -1
+    loop (file_index, file) in root.files {
+        if jet_driver_display_path(entry_root, file.path) == entry_display {
+            entry_index = file_index
+        }
+    }
+    ^candidates: [Int]{}
+    if entry_index >= 0 { candidates.push(entry_index) }
+    stock_entries: [String]{DEFAULT_ENTRY_FILE, "src/{DEFAULT_ENTRY_FILE}"}
+    loop stock in stock_entries {
+        loop (file_index, file) in root.files {
+            if file.relative_path == stock && file_index != entry_index {
+                candidates.push(file_index)
+            }
+        }
+    }
+    loop file_index in candidates {
+        file: root.files[file_index]
+        block: jet_driver_inline_package(file.source)
+        carrier_path: jet_driver_display_path(entry_root, file.path)
+        if block.error == .Val(failure) {
+            // copy: the caller's diagnostics list owns the re-pathed failure. `failure` is a
+            // payload view inside `block.error`, and Jet has no consuming match to move it out.
+            diagnostics.push(diagnostic_with_source_path(failure.copy(), carrier_path, 0))
+            return None
+        }
+        if !block.found { skip }
+        if has_manifest {
+            // The entry's own block and a stock carrier both report the
+            // registry row.
+            conflict: jet_driver_row_diagnostic("E1363", Val(Span{start: block.start, end: block.end}))
+            diagnostics.push(diagnostic_with_source_path(conflict, carrier_path, 0))
+            return None
+        }
+        return Val(JetDriverInlineCarrier{file_index: file_index, block: block})
+    }
+    None
+}
+
+jet_driver_parse_package_root: fn(snapshot: JetDriverAuthorizedSourceSnapshot, root_index: Int, diagnostics: ^[Diagnostic]) -> JetDriverPackageInfo {
+    root: snapshot.roots[root_index]
+    entry_root: jet_driver_entry_root_path(snapshot)
+    ^manifest_file_index: Int?{None}
+    loop file_index in 0..<root.files.len() {
+        relative: root.files[file_index].relative_path
+        if relative == "package.jet" { manifest_file_index = Val(file_index) }
+    }
+    inline_carrier: jet_driver_root_inline_carrier(snapshot, root_index, manifest_file_index != None, ^diagnostics)
+    if manifest_file_index == None && inline_carrier == None {
+        root_display: jet_driver_display_path(entry_root, root.canonical_path)
+        identity: "source-root:{root_display.len()}:{root_display}"
+        return JetDriverPackageInfo{root_index: root_index, root_path: root.canonical_path.copy(), identity: identity, name: "", version: None, edition: JET_DRIVER_EDITION, runtime_ceiling: None, allocator_policy: AllocatorPolicy.HostedDefault, authority_allow: None, authority_deny: None, authority_needs: [String]{}, entry: None, manifest_path: None, inline_package: false, configs: [String]{}, dependencies: [JetDriverPackageDependency]{}, outputs: jet_driver_no_package_outputs()}
+    }
+    // An inline Package feeds its body, at its original offsets, to the same
+    // field parser as `package.jet`; its carrier file is the manifest path.
+    ^manifest: manifest_file_index ?? 0
+    ^source: root.files[manifest].source.copy()
+    if inline_carrier == .Val(carrier) {
+        manifest = carrier.file_index
+        source = jet_driver_inline_package_body(root.files[manifest].source, carrier.block)
+    }
+    manifest_path: jet_driver_display_path(entry_root, root.files[manifest].path)
+    manifest_diagnostic_start: diagnostics.len()
+    // `package.jet`'s header markers are the package site's rules; the
+    // fields are read with them blanked, at their own offsets.
+    ^header: [PackageMarker]{}
+    if inline_carrier == None {
+        if pkg_package_markers(source) == {
+            .Ok(found) -> { header = found }
+            .Err(error) -> diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, error))
+        }
+    }
+    header_markers: jet_driver_package_markers(source, header, ^diagnostics)
+    lexed: lex_config(pkg_package_markers_masked(source, header).bytes())
+    loop diagnostic in lexed.diagnostics { diagnostics.push(diagnostic) }
+    tokens: lexed.tokens
+    ^name: ""
+    ^version: String?{None}
+    ^edition: JET_DRIVER_EDITION.copy()
+    ^runtime_ceiling: RuntimeLayer?{None}
+    ^allocator_policy: AllocatorPolicy.HostedDefault
+    ^log_filter: ""
+    ^authority_allow: [String]?{None}
+    ^authority_deny: [String]?{None}
+    ^authority_grants: [PackageGrant]{}
+    ^authority_needs: [String]{}
+    ^policy_declarations: [PolicyDeclaration]{}
+    ^entry: JetDriverPackageEntry?{None}
+    ^dependencies: [JetDriverPackageDependency]{}
+    ^configs: [String]{}
+    ^outputs: jet_driver_no_package_outputs()
+    ^settings: [JetDriverPackageSetting]{}
+    ^profile_settings: [JetDriverProfileSetting]{}
+    ^policy_unsafe_paths: [String]?{None}
+    // A `package.jet` that names no kernel file gives the package none; an
+    // inline package that names none is a single program and its own kernel.
+    ^policy_memory_kernel: if inline_carrier == None { Val([String]{}) } else { [String]?{None} }
+    ^boundaries: [ImportBoundary]{}
+    ^layers: [ModuleLayer]{}
+    ^purposes: [String]{}
+    ^machine_profile: ""
+    ^policy_expert: Bool?{None}
+    ^policy_lints_deny: [String]{}
+    ^policy_harden: false
+    ^strictness: PackageStrictness?{None}
+    ^name_seen: false
+    ^version_seen: false
+    ^edition_seen: false
+    ^runtime_seen: false
+    ^allocator_seen: false
+    ^log_seen: false
+    ^authority_seen: false
+    ^deps_seen: false
+    ^configs_seen: false
+    ^outputs_seen: false
+    ^policy_seen: false
+    ^strictness_seen: false
+    ^boundaries_seen: false
+    ^layers_seen: false
+    ^purposes_seen: false
+    ^targets_seen: false
+    ^settings_seen: false
+    ^build_seen: false
+    ^brace_depth: 0
+    ^index: 0
+    loop index < tokens.len() {
+        token: tokens[index]
+        if token.kind == TOKEN_EOF { break }
+        if brace_depth == 0 && token.kind == TOKEN_IDENT && index + 1 < tokens.len() && tokens[index + 1].kind == TOKEN_COLON {
+            field: token_decoded(lexed.tables, token)
+            value_index: index + 2
+            if field == {
+                "name" | "version" | "edition" -> {
+                    valid_string: value_index < tokens.len() && jet_driver_is_manifest_string(tokens[value_index].kind)
+                    if field == {
+                        "name" -> {
+                            if name_seen {
+                                diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package name is declared more than once", "one manifest root has one package identity", "keep one `name:` field"))
+                            }
+                            name_seen = true
+                            if valid_string {
+                                name = token_decoded(lexed.tables, tokens[value_index])
+                            } else {
+                                diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package name must be a string", "package identity uses the manifest's declared name", "write `name: \"package_name\"`"))
+                            }
+                        }
+                        "version" -> {
+                            if version_seen {
+                                diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package version is declared more than once", "dependency selection uses one declared package version", "keep one `version:` field"))
+                            }
+                            version_seen = true
+                            if valid_string {
+                                version = Val(token_decoded(lexed.tables, tokens[value_index]))
+                            } else {
+                                diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package version must be a string", "dependency selection uses the manifest's declared version", "write `version: \"0.1.0\"`"))
+                            }
+                        }
+                        else -> {
+                            if edition_seen {
+                                diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package edition is declared more than once", "one manifest root selects one language edition", "keep one `edition:` field"))
+                            }
+                            edition_seen = true
+                            if {
+                                valid_string -> {
+                                    edition = token_decoded(lexed.tables, tokens[value_index])
+                                }
+                                else -> {
+                                    diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package edition must be a string", "language edition selection comes from the canonical package manifest", "write `edition: \"2026\"`"))
+                                }
+                            }
+                        }
+                    }
+                }
+                "runtime" -> {
+                    if runtime_seen {
+                        diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package runtime ceiling is declared more than once", "one package selects one maximum runtime layer", "keep one `runtime:` field"))
+                    }
+                    runtime_seen = true
+                    ^runtime_value_index: value_index
+                    if runtime_value_index < tokens.len() && tokens[runtime_value_index].kind == TOKEN_DOT {
+                        runtime_value_index += 1
+                    }
+                    ^runtime_value: ""
+                    if {
+                        runtime_value_index < tokens.len() && (jet_driver_is_manifest_string(tokens[runtime_value_index].kind) || tokens[runtime_value_index].kind == TOKEN_IDENT) -> {
+                            runtime_value = token_decoded(lexed.tables, tokens[runtime_value_index])
+                            runtime_layer: jet_ring_parse_manifest_layer(runtime_value)
+                            if {
+                                runtime_layer == None -> {
+                                    diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package runtime ceiling is unsupported", "runtime ceilings are the canonical core, alloc, or hosted layers", "select `runtime: core`, `runtime: alloc`, or `runtime: hosted`"))
+                                }
+                                else -> runtime_ceiling = runtime_layer
+                            }
+                        }
+                        else -> {
+                            diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package runtime ceiling must name one runtime layer", "runtime ceilings are the canonical core, alloc, or hosted layers", "select `runtime: core`, `runtime: alloc`, or `runtime: hosted`"))
+                        }
+                    }
+                }
+                "authority" -> {
+                    if authority_seen {
+                        diagnostics.push(jet_driver_authority_diagnostic(token.span, "`authority:` is declared more than once"))
+                    }
+                    authority_seen = true
+                    ^authority_open_index: value_index
+                    if authority_open_index < tokens.len() && tokens[authority_open_index].kind == TOKEN_DOT {
+                        authority_open_index += 1
+                    }
+                    if {
+                        authority_open_index >= tokens.len() || tokens[authority_open_index].kind != TOKEN_LBRACE -> {
+                            diagnostics.push(jet_driver_authority_diagnostic(token.span, "`authority:` must be a record value"))
+                        }
+                        else -> {
+                            authority_close_index: jet_driver_manifest_matching_brace(tokens, authority_open_index)
+                            if {
+                                authority_close_index == None -> {
+                                    diagnostics.push(jet_driver_authority_diagnostic(token.span, "`authority:` must be a closed record value"))
+                                }
+                                else -> {
+                                    authority_close: authority_close_index
+                                    jet_driver_validate_authority_fields(tokens, lexed.tables, authority_open_index, authority_close, token.span, ^diagnostics)
+                                    authority_needs = jet_driver_parse_authority_needs(source, tokens, lexed.tables, authority_open_index, authority_close, token.span, ^diagnostics)
+                                    authority_bound: jet_driver_parse_authority_bound(source, tokens, lexed.tables, authority_open_index, authority_close, token.span, ^diagnostics)
+                                    authority_allow = authority_bound.allow
+                                    authority_deny = authority_bound.deny
+                                    authority_grants = authority_bound.grants
+                                    index = authority_close
+                                }
+                            }
+                        }
+                    }
+                }
+                "policy" -> {
+                    if policy_seen {
+                        diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, PackageParseError.Composition("`policy` is declared more than once")))
+                    }
+                    policy_seen = true
+                    policy_value: jet_driver_manifest_field_value(source, tokens, value_index)
+                    if jet_driver_read_package_policy(policy_value.text) == {
+                        .Ok(policy) -> {
+                            policy_declarations = policy.declarations.move()
+                            policy_unsafe_paths = policy.unsafe_paths.move()
+                            if policy.memory_kernel != None {
+                                policy_memory_kernel = policy.memory_kernel.move()
+                            }
+                            policy_expert = policy.expert
+                            policy_lints_deny = policy.lints_deny ?? [String]{}
+                            policy_harden = policy.harden
+                            loop declaration_index in 0..<policy_declarations.len() {
+                                policy_declarations[declaration_index].source = root.files[manifest].path.copy()
+                            }
+                        }
+                        .Err(error) -> {
+                            diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, error))
+                        }
+                    }
+                    index = policy_value.next_index - 1
+                }
+                "boundaries" -> {
+                    if boundaries_seen {
+                        diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, PackageParseError.Composition("`boundaries` is declared more than once")))
+                    }
+                    boundaries_seen = true
+                    boundaries_value: jet_driver_manifest_field_value(source, tokens, value_index)
+                    if jet_driver_read_package_boundaries(boundaries_value.text) == {
+                        .Ok(read) -> { boundaries = read }
+                        .Err(error) -> {
+                            diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, error))
+                        }
+                    }
+                    index = boundaries_value.next_index - 1
+                }
+                "layers" -> {
+                    if layers_seen {
+                        diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, PackageParseError.Composition("`layers` is declared more than once")))
+                    }
+                    layers_seen = true
+                    layers_value: jet_driver_manifest_field_value(source, tokens, value_index)
+                    if jet_driver_read_package_layers(layers_value.text) == {
+                        .Ok(read) -> { layers = read }
+                        .Err(error) -> {
+                            diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, error))
+                        }
+                    }
+                    index = layers_value.next_index - 1
+                }
+                "purposes" -> {
+                    if purposes_seen {
+                        diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, PackageParseError.Composition("`purposes` is declared more than once")))
+                    }
+                    purposes_seen = true
+                    purposes_value: jet_driver_manifest_field_value(source, tokens, value_index)
+                    if pkg_parse_purposes(purposes_value.text) == {
+                        .Ok(read) -> {
+                            purposes.clear()
+                            loop purpose in read.move() { purposes.push(purpose.key.move()) }
+                        }
+                        .Err(error) -> {
+                            diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, error))
+                        }
+                    }
+                    index = purposes_value.next_index - 1
+                }
+                "targets" -> {
+                    if targets_seen {
+                        diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, PackageParseError.Composition("`targets` is declared more than once")))
+                    }
+                    targets_seen = true
+                    targets_value: jet_driver_manifest_field_value(source, tokens, value_index)
+                    if jet_driver_read_machine_profile(targets_value.text) == {
+                        .Ok(read) -> { machine_profile = read }
+                        .Err(error) -> {
+                            diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, error))
+                        }
+                    }
+                    index = targets_value.next_index - 1
+                }
+                "allocator" -> {
+                    if allocator_seen {
+                        diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package allocator is declared more than once", "one package selects exactly one program allocator policy", "keep one `allocator:` field"))
+                    }
+                    allocator_seen = true
+                    allocator_value: jet_driver_manifest_field_value(source, tokens, value_index)
+                    parsed_allocator: jet_driver_parse_program_allocator(allocator_value.text, token.span, ^diagnostics)
+                    if parsed_allocator != None {
+                        allocator_policy = parsed_allocator
+                    }
+                    index = allocator_value.next_index - 1
+                }
+                "log" -> {
+                    if log_seen {
+                        diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package log filter is declared more than once", "one package sets one core.log level filter", "keep one `log:` field"))
+                    }
+                    log_seen = true
+                    if {
+                        value_index < tokens.len() && jet_driver_is_manifest_string(tokens[value_index].kind) -> {
+                            ^text: token_decoded(lexed.tables, tokens[value_index])
+                            if log_filter_bad_pair(text) == {
+                                .Val(pair) -> {
+                                    diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package log filter pair `{pair}` is invalid", "a log filter is comma-separated `level` and `module=level` pairs", LOG_FILTER_FIX))
+                                }
+                                None -> {
+                                    text = text.trim()
+                                    log_filter = text
+                                }
+                            }
+                        }
+                        else -> {
+                            diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package log filter must be a string", "a log filter is comma-separated `level` and `module=level` pairs", "write `log: \"warn,shop.db=debug\"`"))
+                        }
+                    }
+                }
+                "deps" -> {
+                    if deps_seen {
+                        diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package dependencies are declared more than once", "one `deps:` block defines the package's direct dependency bindings", "keep one `deps:` block"))
+                    }
+                    deps_seen = true
+                    ^block_open_index: value_index
+                    if block_open_index < tokens.len() && tokens[block_open_index].kind == TOKEN_DOT {
+                        block_open_index += 1
+                    }
+                    if {
+                        block_open_index < tokens.len() && tokens[block_open_index].kind == TOKEN_LBRACE -> {
+                            close_index: jet_driver_manifest_matching_brace(tokens, block_open_index)
+                            if {
+                                close_index == None -> {
+                                    diagnostics.push(jet_driver_diagnostic("E0003", token.span, "the package dependency block is not closed", "dependency names and values are delimited by one balanced block", "close the `deps: .{{ ... }}` block"))
+                                }
+                                else -> {
+                                    dependencies = jet_driver_parse_dependency_entries(source, manifest_path, tokens, lexed.tables, block_open_index, close_index, ^diagnostics)
+                                    index = close_index
+                                }
+                            }
+                        }
+                        else -> {
+                            diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package dependencies must be a block", "direct package dependencies use the typed `deps: .{{ ... }}` shape", "write `deps: .{{ name: source }}`"))
+                        }
+                    }
+                }
+                "configs" -> {
+                    if configs_seen {
+                        diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package configurations are declared more than once", "one list selects the package fact contributors", "keep one `configs:` list"))
+                    }
+                    configs_seen = true
+                    ^list_open: value_index
+                    if list_open < tokens.len() && tokens[list_open].kind == TOKEN_DOT {
+                        list_open += 1
+                    }
+                    list_close: jet_driver_manifest_matching_bracket(tokens, list_open, tokens.len()) ?? {
+                        diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package configurations must be a closed list", "configuration declarations select manifest inputs rather than source modules", "write `configs: [\"config/build.jet\"]`"))
+                        index = list_open
+                        skip
+                    }
+                    loop config_index in (list_open + 1)..<list_close {
+                        config_token: tokens[config_index]
+                        if jet_driver_is_manifest_string(config_token.kind) {
+                            config_path: token_decoded(lexed.tables, config_token)
+                            path: jet_driver_file_import_path("package.jet", config_path)
+                            if path.valid { configs.push(path.path) } else {
+                                // A configuration that leaves the package root is refused, never dropped:
+                                // an inline body reports its carrier row, package.jet its field row.
+                                escape_code: if inline_carrier != None { "E1362" } else { "E0003" }
+                                diagnostics.push(jet_driver_diagnostic(escape_code, config_token.span, "package configuration `{config_path}` is outside the package root", "configuration files are package inputs, so they resolve only below the package root", "move the configuration under the package root and list its relative path"))
+                            }
+                        }
+                    }
+                    index = list_close
+                }
+                "outputs" -> {
+                    if outputs_seen {
+                        diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package outputs are declared more than once", "the private compile request carries no output selector", "keep one `outputs:` block"))
+                    }
+                    outputs_seen = true
+                    ^block_open_index: value_index
+                    if block_open_index < tokens.len() && tokens[block_open_index].kind == TOKEN_DOT {
+                        block_open_index += 1
+                    }
+                    if {
+                        block_open_index < tokens.len() && tokens[block_open_index].kind == TOKEN_LBRACE -> {
+                            close_index: jet_driver_manifest_matching_brace(tokens, block_open_index)
+                            if {
+                                close_index == None -> {
+                                    diagnostics.push(jet_driver_diagnostic("E0003", token.span, "the package outputs block is not closed", "output entry bindings are delimited by one balanced block", "close the `outputs: .{{ ... }}` block"))
+                                }
+                                else -> {
+                                    entry = jet_driver_manifest_entry_function(manifest_path, tokens, lexed.tables, block_open_index, close_index, ^diagnostics)
+                                    outputs = jet_driver_manifest_outputs(tokens, lexed.tables, block_open_index, close_index)
+                                    index = close_index
+                                }
+                            }
+                        }
+                        else -> {
+                            diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package outputs must be a block", "package entry resolution requires an explicit output entry", "write `outputs: .{{ app: Executable{{entry: function}} }}`"))
+                        }
+                    }
+                }
+                "settings" | "build" -> {
+                    // `build: fn(b: Build)` is the package's build entry, which may live in
+                    // package.jet; only a record value names build profiles.
+                    if field == "build" && value_index < tokens.len() && tokens[value_index].kind == TOKEN_KW_FN {
+                        index += 1
+                        skip
+                    }
+                    ^open_index: value_index
+                    if open_index < tokens.len() && tokens[open_index].kind == TOKEN_DOT {
+                        open_index += 1
+                    }
+                    close_index: jet_driver_manifest_matching_brace(tokens, open_index) ?? {
+                        diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package `{field}:` must be a closed record", "`settings:` declares typed settings and `build:` names build profiles, each in one balanced block", "write `{field}: {{ … }}`"))
+                        index = value_index
+                        skip
+                    }
+                    if field == "settings" {
+                        if settings_seen {
+                            diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package settings are declared more than once", "one `settings:` block declares the package's typed settings", "keep one `settings:` block"))
+                        }
+                        settings_seen = true
+                        jet_driver_parse_package_settings(source, tokens, lexed.tables, open_index, close_index, ^settings, ^diagnostics)
+                    } else {
+                        if build_seen {
+                            diagnostics.push(jet_driver_diagnostic("E0003", token.span, "package build profiles are declared more than once", "one `build:` block names the package's build profiles", "keep one `build:` block"))
+                        }
+                        build_seen = true
+                        jet_driver_parse_profile_settings(source, tokens, lexed.tables, open_index, close_index, ^profile_settings, ^diagnostics)
+                    }
+                    index = close_index
+                }
+                "strictness" -> {
+                    if strictness_seen {
+                        diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, PackageParseError.Composition("`strictness` is declared more than once")))
+                    }
+                    strictness_seen = true
+                    strictness_value: jet_driver_manifest_field_value(source, tokens, value_index)
+                    if PackageStrictness.parse(strictness_value.text) == {
+                        .Val(level) -> { strictness = Val(level) }
+                        .None -> {
+                            diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, PackageParseError.InvalidValue{field: "strictness", value: strictness_value.text.trim()}))
+                        }
+                    }
+                    index = strictness_value.next_index - 1
+                }
+                else -> {}
+            }
+        }
+        if token.kind == TOKEN_LBRACE { brace_depth += 1 }
+        if token.kind == TOKEN_RBRACE && brace_depth > 0 { brace_depth -= 1 }
+        index += 1
+    }
+    if strictness == .Val(level) {
+        if level.requires_authority_allow() && authority_allow == None {
+            diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, PackageParseError.BadGuaranteePolicy{detail: "`strictness: {level.render()}` requires an `authority: {{ allow: […] }}` allow list; run `jet explain effects` to see the inferred list"}))
+        }
+        if level.hardened() {
+            policy_harden = true
+            ^has_unsafe: false
+            loop declaration in policy_declarations {
+                if declaration.key == PolicyKey.Unsafe {
+                    has_unsafe = true
+                    if declaration.value == PolicyValue.Default || declaration.value == PolicyValue.Allow || declaration.value == PolicyValue.Relaxed {
+                        diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, PackageParseError.BadGuaranteePolicy{detail: "`strictness: .Hardened` sets `unsafe: .Obligations` and strictness levels only tighten; pick a lower level and add keys individually"}))
+                    }
+                }
+            }
+            if !has_unsafe {
+                policy_declarations.push(PolicyDeclaration{key: PolicyKey.Unsafe, value: PolicyValue.Obligations, scope: PolicyScope.Package, span: Span{start: 0, end: 0}, target: None, source: manifest_path.copy()})
+            }
+        }
+    }
+    jet_driver_check_profile_settings(settings, profile_settings, ^diagnostics)
+    if edition != JET_DRIVER_EDITION {
+        diagnostics.push(jet_driver_diagnostic_without_span("E2001", "package manifest requests an unsupported language edition", "this compiler supports edition 2026", "set `edition: \"2026\"` in package.jet"))
+    }
+    if name.len() == 0 {
+        // An inline body words it as the canonical Package field parser does.
+        missing_name: if inline_carrier != None { "Package needs a `name` field" } else { "package manifest has no name" }
+        name_fix: if inline_carrier != None { "add `name: \"package_name\"` to the `package: {{ }}` block" } else { "add `name: \"package_name\"` to package.jet" }
+        diagnostics.push(jet_driver_diagnostic_without_span("E0003", missing_name, "a package dependency identity requires a declared name", name_fix))
+    }
+    // The canonical Package field parser owns the inline vocabulary: a field
+    // this loader does not read, such as an unknown one, still fails the body.
+    if inline_carrier != None && diagnostics.len() == manifest_diagnostic_start {
+        if PackageFacts.parse(source, manifest_path) == .Err(error) {
+            diagnostics.push(pkg_manifest_parse_diagnostic(manifest_path, error))
+        }
+    }
+    // An inline `package: {}` body is the package.jet body: its field errors
+    // are the same diagnostics, reported at the carrier file.
+    ^diagnostic_index: manifest_diagnostic_start
+    loop diagnostic_index < diagnostics.len() {
+        diagnostics[diagnostic_index] = diagnostic_with_source_path(diagnostics[diagnostic_index].copy(), manifest_path, 0)
+        diagnostic_index += 1
+    }
+    identity: jet_driver_package_identity(name, version ?? "")
+    manifest_directory: jet_driver_dependency_path(root.canonical_path, "{root.files[manifest].relative_path}/..")
+    scope: jet_driver_package_scope(authority_allow, if manifest_directory.valid { manifest_directory.path } else { root.canonical_path })
+    JetDriverPackageInfo{root_index: root_index, root_path: root.canonical_path.copy(), identity: identity, name: name, version: version, edition: edition, runtime_ceiling: runtime_ceiling, allocator_policy: allocator_policy, log_filter: log_filter, authority_allow: authority_allow, authority_deny: authority_deny, authority_needs: authority_needs, authority_grants: authority_grants.move(), authority_scope: scope, entry: entry, manifest_path: Val(manifest_path), policy_declarations: policy_declarations.move(), policy_unsafe_paths: policy_unsafe_paths.move(), policy_memory_kernel: policy_memory_kernel.move(), policy_expert: policy_expert, policy_lints_deny: policy_lints_deny.move(), policy_harden: policy_harden, inline_package: inline_carrier != None, configs: configs.move(), dependencies: dependencies, outputs: outputs, settings: settings.move(), profile_settings: profile_settings.move(), boundaries: boundaries.move(), layers: layers.move(), purposes: purposes.move(), machine_profile: machine_profile, markers: header_markers.markers.move(), marker_tables: header_markers.tables.move(), marker_names: header_markers.names.move()}
+}
+
+// The header markers of `package.jet` and, by position, the AST tables of
+// each marker's own parse, which its argument nodes index. Each parse numbers
+// the names past the well-known ones in its own table, so `names` keeps
+// those spellings, by position, for the load to join into its compilation
+// names (jet_driver_join_package_marker_names).
+JetDriverPackageMarkers: struct {
+    markers: [Marker],
+    tables: [ASTTables],
+    names: [[String]],
+}
+
+// The header markers of `package.jet` as the Jet parser reads them, each
+// alone at its own offsets (pkg_package_marker_source), so every span is a
+// `package.jet` span and a parse error is the manifest's.
+jet_driver_package_markers: fn(source: String, header: [PackageMarker], diagnostics: ^[Diagnostic]) -> JetDriverPackageMarkers {
+    ^markers: [Marker]{}
+    ^tables: [ASTTables]{}
+    ^names: [[String]]{}
+    loop written in header {
+        parsed: parse_source(pkg_package_marker_source(source, written).bytes())
+        loop diagnostic in parsed.diagnostics { diagnostics.push(diagnostic) }
+        if parsed.program.rule_facts.len() == 1 {
+            // copy: the parse result is dropped here; the marker joins the package record.
+            markers.push(parsed.program.rule_facts[0].marker.copy())
+            tables.push(parsed.program.tables.move())
+            names.push(name_table_slice_texts(parsed.names, NAME_WELL_KNOWN_COUNT))
+        } else if parsed.diagnostics.len() == 0 {
+            diagnostics.push(jet_driver_diagnostic("E0003", Span{start: written.start, end: written.end}, "`#{written.name}` is not one marker", "a line of the package record's header is one `#Name` or `#Name(…)` marker", "write each marker on its own line above the first field"))
+        }
+    }
+    JetDriverPackageMarkers{markers: markers, tables: tables, names: names}
+}
+
+// The names each package's header markers were parsed with join the load's
+// `compilation_names`, and each marker and its tables are renumbered to
+// them, so the registration graph reads a header marker's names in the one
+// table it reads every module's.
+jet_driver_join_package_marker_names: fn(compilation_names: ^NameTable, packages: ^[JetDriverPackageInfo]) {
+    ^joined_packages: [JetDriverPackageInfo]{}
+    packages.reverse()
+    loop packages.len() > 0 {
+        ^package: packages.pop() ?? break
+        ^markers: package.markers.move()
+        markers.reverse()
+        ^joined: [Marker]{}
+        loop markers.len() > 0 {
+            marker: markers.pop() ?? break
+            at: joined.len()
+            if at >= package.marker_names.len() || package.marker_names[at].len() == 0 {
+                joined.push(^^marker)
+                skip
+            }
+            remap: [loop text in package.marker_names[at] { name_intern(^compilation_names, text) }]
+            ast_tables_remap_names(^package.marker_tables[at], NAME_WELL_KNOWN_COUNT, remap)
+            joined.push(ast_remap_marker(^^marker, NAME_WELL_KNOWN_COUNT, remap))
+        }
+        package.markers = joined.move()
+        joined_packages.push(^^package)
+    }
+    loop package in joined_packages.move() { packages.push(package) }
+}
+
+// The source text of tokens `start..<end` (comments dropped), and a lone
+// string token's decoded text.
+jet_driver_manifest_tokens_text: fn(source: String, tokens: [Token], tables: TokenTables, start: Int, end: Int) -> String {
+    if end == start + 1 && jet_driver_is_manifest_string(tokens[start].kind) {
+        return token_decoded(tables, tokens[start])
+    }
+    source_bytes: source.bytes()
+    ^text: ""
+    loop token_index in start..<end {
+        token: tokens[token_index]
+        if token.kind == TOKEN_LINE_COMMENT || token.kind == TOKEN_BLOCK_COMMENT { skip }
+        if token.span.start >= 0 && token.span.end >= token.span.start && token.span.end <= source_bytes.len() {
+            text = "{text}{String.from_bytes(source_bytes[token.span.start..<token.span.end]) !! panic("jet_driver_manifest_tokens_text: a token span of UTF-8 source is UTF-8")}"
+        }
+    }
+    text
+}
+
+// The index of the next token after `start` that isn't a comma or comment,
+// stopping at `close`.
+jet_driver_manifest_skip_separators: fn(tokens: [Token], start: Int, close: Int) -> Int {
+    ^index: start
+    loop index < close && (tokens[index].kind == TOKEN_COMMA || tokens[index].kind == TOKEN_SEMI || tokens[index].kind == TOKEN_LINE_COMMENT || tokens[index].kind == TOKEN_BLOCK_COMMENT) {
+        index += 1
+    }
+    index
+}
+
+// `settings: { tls: Bool = true, api_base: String = "…" }`: each entry is a
+// name, a type and a required default (the block between `open` and `close`).
+jet_driver_parse_package_settings: fn(source: String, tokens: [Token], tables: TokenTables, open: Int, close: Int, settings: ^[JetDriverPackageSetting], diagnostics: ^[Diagnostic]) {
+    ^index: jet_driver_manifest_skip_separators(tokens, open + 1, close)
+    loop index < close {
+        name_token: tokens[index]
+        if (name_token.kind != TOKEN_IDENT && !jet_driver_is_manifest_string(name_token.kind)) || index + 1 >= close || tokens[index + 1].kind != TOKEN_COLON {
+            diagnostics.push(jet_driver_diagnostic("E0003", name_token.span, "a `settings` entry must be `name: Type = default`", "a declared setting has a name, a type and a required default", "write `name: Type = default`"))
+            return
+        }
+        name: token_decoded(tables, name_token)
+        type_start: index + 2
+        ^equals: type_start
+        loop equals < close && tokens[equals].kind != TOKEN_EQ && tokens[equals].kind != TOKEN_COMMA {
+            equals += 1
+        }
+        if equals >= close || tokens[equals].kind != TOKEN_EQ || equals == type_start {
+            diagnostics.push(jet_driver_diagnostic("E0003", name_token.span, "setting `{name}` needs a type and a default", "a declared setting has a name, a type and a required default", "write `{name}: Type = default`"))
+            return
+        }
+        value: jet_driver_manifest_field_value(source, tokens, equals + 1)
+        value_end: if value.next_index < close { value.next_index } else { close }
+        if value_end == equals + 1 {
+            diagnostics.push(jet_driver_diagnostic("E0003", name_token.span, "setting `{name}` needs a default", "a declared setting has a name, a type and a required default", "write `{name}: Type = default`"))
+            return
+        }
+        seen: loop setting in settings {
+            if setting.name == name {
+                break true
+            }
+        } ?? false
+        if seen {
+            diagnostics.push(jet_driver_diagnostic("E0003", name_token.span, "`settings.{name}` is declared more than once", "one declaration gives a setting its type and default", "keep one `{name}` entry"))
+        } else {
+            span: Span{start: name_token.span.start, end: tokens[value_end - 1].span.end}
+            settings.push(JetDriverPackageSetting{name: name, ty: jet_driver_manifest_tokens_text(source, tokens, tables, type_start, equals), default: jet_driver_manifest_tokens_text(source, tokens, tables, equals + 1, value_end), span: span})
+        }
+        index = jet_driver_manifest_skip_separators(tokens, value_end, close)
+    }
+}
+
+// `build: { release: Build{ optimize: O2, settings: { tls: false } } }`:
+// the settings each profile gives (the block between `open` and `close`).
+jet_driver_parse_profile_settings: fn(source: String, tokens: [Token], tables: TokenTables, open: Int, close: Int, profile_settings: ^[JetDriverProfileSetting], diagnostics: ^[Diagnostic]) {
+    ^index: jet_driver_manifest_skip_separators(tokens, open + 1, close)
+    loop index < close {
+        profile_token: tokens[index]
+        if profile_token.kind != TOKEN_IDENT || index + 1 >= close || tokens[index + 1].kind != TOKEN_COLON {
+            diagnostics.push(jet_driver_diagnostic("E0003", profile_token.span, "a `build` entry must be `profile: Build{{ … }}`", "the `build:` block names one record per build profile", "write `profile: Build{{ … }}`"))
+            return
+        }
+        profile: token_decoded(tables, profile_token)
+        ^record_open: index + 2
+        loop record_open < close && (tokens[record_open].kind == TOKEN_IDENT || tokens[record_open].kind == TOKEN_DOT) {
+            record_open += 1
+        }
+        record_close: jet_driver_manifest_matching_brace(tokens, record_open) ?? {
+            diagnostics.push(jet_driver_diagnostic("E0003", profile_token.span, "build profile `{profile}` must be a record", "a build profile is one `Build{{ … }}` record", "write `{profile}: Build{{ … }}`"))
+            return
+        }
+        ^depth: 0
+        ^field: record_open + 1
+        loop field < record_close {
+            kind: tokens[field].kind
+            if kind == TOKEN_LBRACE || kind == TOKEN_LBRACKET || kind == TOKEN_LPAREN { depth += 1 }
+            if kind == TOKEN_RBRACE || kind == TOKEN_RBRACKET || kind == TOKEN_RPAREN { depth -= 1 }
+            if depth == 0 && kind == TOKEN_IDENT && field + 2 < record_close && tokens[field + 1].kind == TOKEN_COLON && token_decoded(tables, tokens[field]) == "settings" {
+                ^settings_open: field + 2
+                if tokens[settings_open].kind == TOKEN_DOT { settings_open += 1 }
+                settings_close: jet_driver_manifest_matching_brace(tokens, settings_open) ?? {
+                    diagnostics.push(jet_driver_diagnostic("E0003", tokens[field].span, "the settings of build profile `{profile}` must be a record", "a profile gives declared settings their values in one block", "write `settings: {{ name: value }}`"))
+                    return
+                }
+                jet_driver_parse_profile_values(source, tokens, tables, profile, settings_open, settings_close, ^profile_settings, ^diagnostics)
+                field = settings_close
+            }
+            field += 1
+        }
+        index = jet_driver_manifest_skip_separators(tokens, record_close + 1, close)
+    }
+}
+
+// The `name: value` entries of one profile's `settings: { … }` block. A name
+// is a setting of the package, `fast`, or one of dependency `tool`'s,
+// `tool.loud`.
+jet_driver_parse_profile_values: fn(source: String, tokens: [Token], tables: TokenTables, profile: String, open: Int, close: Int, profile_settings: ^[JetDriverProfileSetting], diagnostics: ^[Diagnostic]) {
+    ^index: jet_driver_manifest_skip_separators(tokens, open + 1, close)
+    loop index < close {
+        name_token: tokens[index]
+        qualified: name_token.kind == TOKEN_IDENT && index + 3 < close && tokens[index + 1].kind == TOKEN_DOT && tokens[index + 2].kind == TOKEN_IDENT
+        colon: if qualified { index + 3 } else { index + 1 }
+        if (name_token.kind != TOKEN_IDENT && !jet_driver_is_manifest_string(name_token.kind)) || colon >= close || tokens[colon].kind != TOKEN_COLON {
+            diagnostics.push(jet_driver_diagnostic("E0003", name_token.span, "a profile setting must be `name: value`", "a build profile gives a declared setting one value", "write `name: value`, or `tool.name: value` for dependency `tool`'s setting"))
+            return
+        }
+        name: if qualified { "{token_decoded(tables, name_token)}.{token_decoded(tables, tokens[index + 2])}" } else { token_decoded(tables, name_token) }
+        value: jet_driver_manifest_field_value(source, tokens, colon + 1)
+        value_end: if value.next_index < close { value.next_index } else { close }
+        span: Span{start: name_token.span.start, end: tokens[value_end - 1].span.end}
+        profile_settings.push(JetDriverProfileSetting{profile: profile.copy(), name: name, value: jet_driver_manifest_tokens_text(source, tokens, tables, colon + 1, value_end), span: span})
+        index = jet_driver_manifest_skip_separators(tokens, value_end, close)
+    }
+}
+
+// Every profile, active or not, may only give a declared setting a value. A
+// dependency's setting (`tool.loud`) is checked once its package loads
+// (jet_driver_setting_writer_diagnostics).
+jet_driver_check_profile_settings: fn(settings: [JetDriverPackageSetting], profile_settings: [JetDriverProfileSetting], diagnostics: ^[Diagnostic]) {
+    loop entry in profile_settings {
+        if entry.name.contains(".") { skip }
+        declared: loop setting in settings {
+            if setting.name == entry.name {
+                break true
+            }
+        } ?? false
+        if !declared {
+            diagnostics.push(jet_driver_diagnostic_without_span("E0302", "`#build.settings.{entry.name}` is undeclared", "build profile `{entry.profile}` gives it a value, but `package.jet` declares no such setting", "add `{entry.name}: Type = default` to the `settings: {{ … }}` block in `package.jet`"))
+        }
+    }
+}

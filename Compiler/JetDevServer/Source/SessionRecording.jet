@@ -17,9 +17,9 @@ SessionRecordingIdentity: struct {
     build_id: String,
 
     new: fn(source_id: String, build_id: String) -> SessionRecordingIdentity RecordingError! {
-        recording_validate_id(source_id, "source_id")
-        recording_validate_id(build_id, "build_id")
-        SessionRecordingIdentity{source_id: source_id, build_id: build_id}
+        recording_validate_id(source_id, "source_id")!
+        recording_validate_id(build_id, "build_id")!
+        SessionRecordingIdentity{source_id: source_id.copy(), build_id: build_id.copy()}
     }
 
     matches: fn(self, other: SessionRecordingIdentity) -> Bool {
@@ -51,20 +51,20 @@ SessionEvent: struct {
     payload_json: String?,
 
     new: fn(sequence: Int, timestamp_ms: Int, source: String, kind: String, entity: String, fields_json: String, payload_json: String?) -> SessionEvent RecordingError! {
-        recording_validate_text(source, "event source")
-        recording_validate_text(kind, "event kind")
-        recording_validate_text(entity, "event entity")
-        fields: recording_canonical_object(fields_json, "event fields")
+        recording_validate_text(source, "event source")!
+        recording_validate_text(kind, "event kind")!
+        recording_validate_text(entity, "event entity")!
+        fields: recording_canonical_object(fields_json, "event fields")!
         ^payload: String?{None}
         if payload_json == .Val(text) {
-            value: recording_parse_json(text, "event payload")
+            value: recording_parse_json(text, "event payload")!
             if value == {
                 .Null -> {}
                 .Object(_) -> payload = Val(recording_canonical_json(value))
                 .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> return Err(RecordingError.InvalidEvent{message: "event payload must be an object or null"})
             }
         }
-        event: SessionEvent{sequence: sequence, timestamp_ms: timestamp_ms, source: source, kind: kind, entity: entity, fields_json: fields, payload_json: payload}
+        event: SessionEvent{sequence: sequence, timestamp_ms: timestamp_ms, source: source.copy(), kind: kind.copy(), entity: entity.copy(), fields_json: fields, payload_json: payload}
         if event.wire_len() > MAX_RECORDING_BYTES {
             return Err(RecordingError.EventTooLarge{bytes: event.wire_len(), limit: MAX_RECORDING_BYTES})
         }
@@ -73,7 +73,7 @@ SessionEvent: struct {
 
     // Bytes of this event's canonical wire object.
     wire_len: fn(self) -> Int {
-        payload: self.payload_json ?? "null"
+        payload: self.payload_json.copy() ?? "null"
         "{{\"sequence\":{self.sequence},\"timestamp_ms\":{self.timestamp_ms},\"source\":{foundation_json_quote(self.source)},\"kind\":{foundation_json_quote(self.kind)},\"entity\":{foundation_json_quote(self.entity)},\"fields\":{self.fields_json},\"payload\":{payload}}}".bytes().len()
     }
 }
@@ -146,7 +146,7 @@ ReplayCursor: struct {
     sequence: Int?,
 
     seek: fn(^self, recording: SessionRecording, sequence: Int) -> ReplayProjection RecordingError! {
-        self.check(recording)
+        self.check(recording)!
         ^index: -1
         loop (position, event) in recording.events {
             if event.sequence == sequence {
@@ -154,14 +154,14 @@ ReplayCursor: struct {
                 break
             }
         }
-        if index < 0 -> return Err(RecordingError.CursorUnavailable{sequence: sequence})
+        if index < 0 { return Err(RecordingError.CursorUnavailable{sequence: sequence}) }
         self.position = index + 1
         self.sequence = Val(sequence)
-        recording.projection(self)
+        recording.projection(self)!
     }
 
     seek_time: fn(^self, recording: SessionRecording, timestamp_ms: Int) -> ReplayProjection RecordingError! {
-        self.check(recording)
+        self.check(recording)!
         if recording.events.len() > 0 {
             first: recording.events[0]
             if timestamp_ms < first.timestamp_ms && recording.dropped_events != 0 {
@@ -170,35 +170,35 @@ ReplayCursor: struct {
         }
         ^position: 0
         loop (index, event) in recording.events {
-            if event.timestamp_ms <= timestamp_ms -> position = index + 1
+            if event.timestamp_ms <= timestamp_ms { position = index + 1 }
         }
         self.position = position
         self.sequence = recording.sequence_before(position)
-        recording.projection(self)
+        recording.projection(self)!
     }
 
     step: fn(^self, recording: SessionRecording, direction: ReplayStep) -> ReplayProjection RecordingError! {
-        self.check(recording)
+        self.check(recording)!
         if direction == {
             .Forward -> {
-                if self.position >= recording.events.len() -> return Err(RecordingError.ReplayAtEnd)
+                if self.position >= recording.events.len() { return Err(RecordingError.ReplayAtEnd) }
                 self.sequence = Val(recording.events[self.position].sequence)
                 self.position += 1
             }
             .Backward -> {
-                if self.position == 0 -> return Err(RecordingError.ReplayAtBeginning)
+                if self.position == 0 { return Err(RecordingError.ReplayAtBeginning) }
                 self.position -= 1
                 self.sequence = recording.sequence_before(self.position)
             }
         }
-        recording.projection(self)
+        recording.projection(self)!
     }
 
     check: fn(self, recording: SessionRecording) RecordingError! {
         if !self.identity.matches(recording.identity) {
-            return Err(RecordingError.IdentityMismatch{expected: self.identity, found: recording.identity})
+            return Err(RecordingError.IdentityMismatch{expected: self.identity.copy(), found: recording.identity.copy()})
         }
-        if self.generation != recording.generation -> return Err(RecordingError.RecordingChanged)
+        if self.generation != recording.generation { return Err(RecordingError.RecordingChanged) }
         if self.position > recording.events.len() {
             return Err(RecordingError.CheckpointUnavailable)
         }
@@ -245,15 +245,15 @@ SessionRecording: struct {
     generation: Int,
 
     new: fn(identity: SessionRecordingIdentity) -> SessionRecording RecordingError! {
-        SessionRecording.with_limits(identity, SESSION_RECORDING_DEFAULT_LIMITS)
+        SessionRecording.with_limits(identity, SESSION_RECORDING_DEFAULT_LIMITS)!
     }
 
     with_limits: fn(identity: SessionRecordingIdentity, limits: SessionRecordingLimits) -> SessionRecording RecordingError! {
-        recording_validate_id(identity.source_id, "source_id")
-        recording_validate_id(identity.build_id, "build_id")
-        limits.validate()
+        recording_validate_id(identity.source_id, "source_id")!
+        recording_validate_id(identity.build_id, "build_id")!
+        limits.validate()!
         SessionRecording{
-            identity: identity,
+            identity: identity.copy(),
             limits: limits,
             events: [SessionEvent]{},
             retained_bytes: 0,
@@ -270,18 +270,18 @@ SessionRecording: struct {
     }
 
     first_retained_sequence: fn(self) -> Int? {
-        if self.events.len() == 0 -> return None
+        if self.events.len() == 0 { return None }
         Val(self.events[0].sequence)
     }
 
     last_retained_sequence: fn(self) -> Int? {
-        if self.events.len() == 0 -> return None
+        if self.events.len() == 0 { return None }
         Val(self.events[self.events.len() - 1].sequence)
     }
 
     // The sequence of the event a cursor at `position` last replayed.
     sequence_before: fn(self, position: Int) -> Int? {
-        if position < 1 || position > self.events.len() -> return None
+        if position < 1 || position > self.events.len() { return None }
         Val(self.events[position - 1].sequence)
     }
 
@@ -295,8 +295,8 @@ SessionRecording: struct {
             dropped_bytes: self.dropped_bytes,
             event_limit_reached: self.event_limit_reached,
             byte_limit_reached: self.byte_limit_reached,
-            first_dropped_sequence: self.first_dropped_sequence,
-            last_dropped_sequence: self.last_dropped_sequence,
+            first_dropped_sequence: self.first_dropped_sequence.copy(),
+            last_dropped_sequence: self.last_dropped_sequence.copy(),
             first_retained_sequence: self.first_retained_sequence(),
             last_retained_sequence: self.last_retained_sequence(),
         }
@@ -305,9 +305,9 @@ SessionRecording: struct {
     append_event: fn(^self, event: ^^SessionEvent) -> Int RecordingError! {
         sequence: event.sequence
         ^events: [SessionEvent]{}
-        events.push(event.move())
-        self.preflight(events)
-        loop recorded in events.move() -> self.append_event_unchecked(recorded)
+        events.push(^^event)
+        self.preflight(events)!
+        loop recorded in events.move() { self.append_event_unchecked(recorded) }
         sequence
     }
 
@@ -315,33 +315,33 @@ SessionRecording: struct {
         if bytes.len() > MAX_RECORDING_BYTES {
             return Err(RecordingError.EnvelopeTooLarge{bytes: bytes.len(), limit: MAX_RECORDING_BYTES})
         }
-        events: recording_parse_envelope(bytes, self.identity)
-        self.preflight(events)
+        events: recording_parse_envelope(bytes, self.identity)!
+        self.preflight(events)!
         count: events.len()
-        loop event in events.move() -> self.append_event_unchecked(event)
+        loop event in events.move() { self.append_event_unchecked(event) }
         count
     }
 
     replay: fn(self) -> ReplayCursor {
-        ReplayCursor{identity: self.identity, generation: self.generation, position: 0, sequence: None}
+        ReplayCursor{identity: self.identity.copy(), generation: self.generation, position: 0, sequence: None}
     }
 
     replay_for: fn(self, identity: SessionRecordingIdentity) -> ReplayCursor RecordingError! {
-        recording_validate_id(identity.source_id, "source_id")
-        recording_validate_id(identity.build_id, "build_id")
+        recording_validate_id(identity.source_id, "source_id")!
+        recording_validate_id(identity.build_id, "build_id")!
         if !self.identity.matches(identity) {
-            return Err(RecordingError.IdentityMismatch{expected: self.identity, found: identity})
+            return Err(RecordingError.IdentityMismatch{expected: self.identity.copy(), found: identity.copy()})
         }
         self.replay()
     }
 
     projection: fn(self, cursor: ReplayCursor) -> ReplayProjection RecordingError! {
-        cursor.check(self)
+        cursor.check(self)!
         ^event: SessionEvent?{None}
         ^timestamp_ms: Int?{None}
         if cursor.position > 0 {
             current: self.events[cursor.position - 1]
-            event = Val(current)
+            event = Val(current.copy())
             timestamp_ms = Val(current.timestamp_ms)
         }
         ^next_sequence: Int?{None}
@@ -349,9 +349,9 @@ SessionRecording: struct {
             next_sequence = Val(self.events[cursor.position].sequence)
         }
         ReplayProjection{
-            identity: self.identity,
+            identity: self.identity.copy(),
             position: cursor.position,
-            sequence: cursor.sequence,
+            sequence: cursor.sequence.copy(),
             timestamp_ms: timestamp_ms,
             event: event,
             previous_sequence: self.sequence_before(cursor.position - 1),
@@ -362,14 +362,14 @@ SessionRecording: struct {
     }
 
     checkpoint: fn(self, cursor: ReplayCursor) -> SessionCheckpoint RecordingError! {
-        cursor.check(self)
+        cursor.check(self)!
         ^timestamp_ms: Int?{None}
-        if cursor.position > 0 -> timestamp_ms = Val(self.events[cursor.position - 1].timestamp_ms)
+        if cursor.position > 0 { timestamp_ms = Val(self.events[cursor.position - 1].timestamp_ms) }
         SessionCheckpoint{
-            identity: self.identity,
+            identity: self.identity.copy(),
             generation: self.generation,
             position: cursor.position,
-            sequence: cursor.sequence,
+            sequence: cursor.sequence.copy(),
             timestamp_ms: timestamp_ms,
             first_retained_sequence: self.first_retained_sequence(),
             last_retained_sequence: self.last_retained_sequence(),
@@ -378,7 +378,7 @@ SessionRecording: struct {
 
     restore_checkpoint: fn(self, checkpoint: SessionCheckpoint) -> ReplayCursor RecordingError! {
         if !self.identity.matches(checkpoint.identity) {
-            return Err(RecordingError.IdentityMismatch{expected: self.identity, found: checkpoint.identity})
+            return Err(RecordingError.IdentityMismatch{expected: self.identity.copy(), found: checkpoint.identity.copy()})
         }
         if checkpoint.generation != self.generation || checkpoint.position > self.events.len() {
             return Err(RecordingError.CheckpointUnavailable)
@@ -389,13 +389,13 @@ SessionRecording: struct {
         if self.sequence_before(checkpoint.position) != checkpoint.sequence {
             return Err(RecordingError.CheckpointUnavailable)
         }
-        ReplayCursor{identity: self.identity, generation: self.generation, position: checkpoint.position, sequence: checkpoint.sequence}
+        ReplayCursor{identity: self.identity.copy(), generation: self.generation, position: checkpoint.position, sequence: checkpoint.sequence.copy()}
     }
 
     // Every event must fit the byte limit and advance sequence and time; nothing is appended on failure.
     preflight: fn(self, events: [SessionEvent]) RecordingError! {
-        ^previous_sequence: self.last_sequence
-        ^previous_time: self.last_timestamp_ms
+        ^previous_sequence: self.last_sequence.copy()
+        ^previous_time: self.last_timestamp_ms.copy()
         loop event in events {
             bytes: event.wire_len()
             if bytes > self.limits.max_bytes {
@@ -420,15 +420,15 @@ SessionRecording: struct {
         self.last_sequence = Val(event.sequence)
         self.last_timestamp_ms = Val(event.timestamp_ms)
         self.retained_bytes += event.wire_len()
-        self.events.push(event.move())
+        self.events.push(^^event)
         // Evict oldest events until both limits hold again.
         ^evicted: 0
         loop self.events.len() - evicted > self.limits.max_events || self.retained_bytes > self.limits.max_bytes {
             if self.events.len() - evicted > self.limits.max_events {
                 self.event_limit_reached = true
             }
-            if self.retained_bytes > self.limits.max_bytes -> self.byte_limit_reached = true
-            if evicted >= self.events.len() -> break
+            if self.retained_bytes > self.limits.max_bytes { self.byte_limit_reached = true }
+            if evicted >= self.events.len() { break }
             oldest: self.events[evicted]
             evicted_bytes: oldest.wire_len()
             self.retained_bytes -= evicted_bytes
@@ -441,27 +441,27 @@ SessionRecording: struct {
             evicted += 1
         }
         if evicted > 0 {
-            self.events = loop index in evicted..<self.events.len() -> self.events[index]
+            self.events = [loop index in evicted..<self.events.len() { self.events[index].copy() }]
         }
         self.generation += 1
     }
 }
 
 recording_parse_envelope: fn(bytes: [U8], expected_identity: SessionRecordingIdentity) -> [SessionEvent] RecordingError! {
-    text: String.from_bytes(bytes) ?? return Err(RecordingError.InvalidEnvelope{message: "envelope is not UTF-8"})
-    root: recording_parse_json(text, "devtools envelope")
+    text: String.from_bytes(bytes) !! return Err(RecordingError.InvalidEnvelope{message: "envelope is not UTF-8"})
+    root: recording_parse_json(text, "devtools envelope")!
     fields: recording_object_fields(root) ?? return Err(RecordingError.InvalidEnvelope{message: "envelope must be an object"})
     protocol_value: recording_lookup(fields, "protocol") ?? return Err(RecordingError.InvalidEnvelope{message: "missing string `protocol`"})
     protocol: recording_text(protocol_value) ?? return Err(RecordingError.InvalidEnvelope{message: "missing string `protocol`"})
     if protocol != RECORDING_DEVTOOLS_PROTOCOL {
         return Err(RecordingError.InvalidEnvelope{message: "protocol is `{protocol}`, expected `{RECORDING_DEVTOOLS_PROTOCOL}`"})
     }
-    recording_validate_envelope_identity(fields, expected_identity)
+    recording_validate_envelope_identity(fields, expected_identity)!
     values: recording_lookup(fields, "events") ?? return Err(RecordingError.InvalidEnvelope{message: "missing `events` array"})
     if values == {
         .Array(items) -> {
             ^events: [SessionEvent]{}
-            loop item in items -> events.push(recording_parse_event(item))
+            loop item in items { events.push(recording_parse_event(item)!) }
             events
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> Err(RecordingError.InvalidEnvelope{message: "envelope `events` must be an array"})
@@ -470,11 +470,11 @@ recording_parse_envelope: fn(bytes: [U8], expected_identity: SessionRecordingIde
 
 recording_parse_event: fn(value: Dyn) -> SessionEvent RecordingError! {
     fields: recording_object_fields(value) ?? return Err(RecordingError.InvalidEvent{message: "event must be an object"})
-    sequence: recording_required_int(fields, "sequence")
-    timestamp_ms: recording_required_int(fields, "timestamp_ms")
-    source: recording_required_string(fields, "source")
-    kind: recording_required_string(fields, "kind")
-    entity: recording_required_string(fields, "entity")
+    sequence: recording_required_int(fields, "sequence")!
+    timestamp_ms: recording_required_int(fields, "timestamp_ms")!
+    source: recording_required_string(fields, "source")!
+    kind: recording_required_string(fields, "kind")!
+    entity: recording_required_string(fields, "entity")!
     event_fields: recording_lookup(fields, "fields") ?? return Err(RecordingError.InvalidEvent{message: "missing event `fields`"})
     if recording_object_fields(event_fields) == None {
         return Err(RecordingError.InvalidEvent{message: "event fields must be an object"})
@@ -487,7 +487,7 @@ recording_parse_event: fn(value: Dyn) -> SessionEvent RecordingError! {
             .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> return Err(RecordingError.InvalidEvent{message: "event payload must be an object or null"})
         }
     }
-    SessionEvent.new(sequence, timestamp_ms, source, kind, entity, recording_canonical_json(event_fields), payload_json)
+    SessionEvent.new(sequence, timestamp_ms, source, kind, entity, recording_canonical_json(event_fields), payload_json)!
 }
 
 recording_parse_json: fn(text: String, label: String) -> Dyn RecordingError! {
@@ -495,7 +495,7 @@ recording_parse_json: fn(text: String, label: String) -> Dyn RecordingError! {
         return Err(RecordingError.InvalidEvent{message: "{label} exceeds the {MAX_RECORDING_BYTES}-byte limit"})
     }
     invalid: "{label} is not valid bounded JSON"
-    value: foundation_json_parse(text) ?? return Err(if label == "devtools envelope" -> RecordingError.InvalidEnvelope{message: invalid} else -> RecordingError.InvalidEvent{message: invalid})
+    value: foundation_json_parse(text) !! return Err(if label == "devtools envelope" { RecordingError.InvalidEnvelope{message: invalid} } else { RecordingError.InvalidEvent{message: invalid} })
     value
 }
 
@@ -503,7 +503,7 @@ recording_canonical_object: fn(text: String, label: String) -> String RecordingE
     if text.bytes().len() > MAX_RECORDING_TEXT_BYTES {
         return Err(RecordingError.InvalidEvent{message: "{label} exceeds the {MAX_RECORDING_TEXT_BYTES}-byte JSON object limit"})
     }
-    value: recording_parse_json(text, label)
+    value: recording_parse_json(text, label)!
     if recording_object_fields(value) == None {
         return Err(RecordingError.InvalidEvent{message: "{label} must be an object"})
     }
@@ -521,7 +521,7 @@ recording_object_fields: fn(value: Dyn) -> [{key: String, value: Dyn}]? {
 recording_lookup: fn(fields: [{key: String, value: Dyn}], key: String) -> Dyn? {
     ^found: Dyn?{None}
     loop field in fields {
-        if field.key == key -> found = Val(field.value)
+        if field.key == key { found = Val(field.value.copy()) }
     }
     found
 }
@@ -536,7 +536,7 @@ recording_text: fn(value: Dyn) -> String? {
 recording_required_string: fn(fields: [{key: String, value: Dyn}], key: String) -> String RecordingError! {
     value: recording_lookup(fields, key) ?? return Err(RecordingError.InvalidEvent{message: "missing string `{key}`"})
     text: recording_text(value) ?? return Err(RecordingError.InvalidEvent{message: "missing string `{key}`"})
-    recording_validate_text(text, "event {key}")
+    recording_validate_text(text, "event {key}")!
     text
 }
 
@@ -553,14 +553,14 @@ recording_required_int: fn(fields: [{key: String, value: Dyn}], key: String) -> 
 recording_validate_envelope_identity: fn(fields: [{key: String, value: Dyn}], expected: SessionRecordingIdentity) RecordingError! {
     source: recording_lookup(fields, "source_id")
     build: recording_lookup(fields, "build_id")
-    if source == None && build == None -> return Ok()
+    if source == None && build == None { return Ok() }
     source_value: source ?? return Err(RecordingError.InvalidEnvelope{message: "envelope `source_id` must be a string"})
     source_text: recording_text(source_value) ?? return Err(RecordingError.InvalidEnvelope{message: "envelope `source_id` must be a string"})
     build_value: build ?? return Err(RecordingError.InvalidEnvelope{message: "envelope `build_id` must be a string"})
     build_text: recording_text(build_value) ?? return Err(RecordingError.InvalidEnvelope{message: "envelope `build_id` must be a string"})
-    found: SessionRecordingIdentity.new(source_text, build_text) ?? return Err(RecordingError.InvalidEnvelope{message: "invalid envelope identity: {err.message()}"})
+    found: SessionRecordingIdentity.new(source_text, build_text) !! return Err(RecordingError.InvalidEnvelope{message: "invalid envelope identity: {err.message()}"})
     if !expected.matches(found) {
-        return Err(RecordingError.IdentityMismatch{expected: expected, found: found})
+        return Err(RecordingError.IdentityMismatch{expected: expected.copy(), found: found})
     }
 }
 
@@ -568,7 +568,7 @@ recording_validate_id: fn(value: String, label: String) RecordingError! {
     bytes: value.bytes()
     ^invalid: bytes.len() == 0 || bytes.len() > MAX_RECORDING_ID_BYTES
     loop byte in bytes {
-        if byte < 32 || byte == 127 -> invalid = true
+        if byte < 32 || byte == 127 { invalid = true }
     }
     if invalid {
         return Err(RecordingError.InvalidIdentity{message: "{label} must contain 1..={MAX_RECORDING_ID_BYTES} bytes and no control characters"})
@@ -585,22 +585,22 @@ recording_validate_text: fn(value: String, label: String) RecordingError! {
 recording_canonical_json: fn(value: Dyn) -> String {
     if value == {
         .Null -> "null"
-        .Bool(flag) -> if flag -> "true" else -> "false"
+        .Bool(flag) -> if flag { "true" } else { "false" }
         .Int(number) -> "{number}"
         .Float(number) -> "{number}"
         .Number(lexeme) -> lexeme
         .Text(text) -> foundation_json_quote(text)
         .Array(items) -> {
             ^parts: [String]{}
-            loop item in items -> parts.push(recording_canonical_json(item))
+            loop item in items { parts.push(recording_canonical_json(item)) }
             "[{parts.join(",")}]"
         }
         .Object(fields) -> {
             ^members: [String:Dyn]{}
-            loop field in fields -> members[field.key] = field.value
+            loop field in fields { members[field.key] = field.value.copy() }
             ^keys: members.keys().to_list()
             keys.sort()
-            parts: loop key in keys -> "{foundation_json_quote(key)}:{recording_canonical_json(members[key])}"
+            parts: [loop key in keys { "{foundation_json_quote(key)}:{recording_canonical_json(members[key])}" }]
             "{{{parts.join(",")}}}"
         }
         // The JSON parser produces no other variant.

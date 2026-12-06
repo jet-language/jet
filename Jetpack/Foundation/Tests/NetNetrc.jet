@@ -1,0 +1,91 @@
+use {
+    jetpack_foundation.[
+        FoundationNetrcError,
+        foundation_netrc_lookup,
+        foundation_netrc_parse,
+    ]
+}
+
+netrc_test_refusal: fn(text: String) -> FoundationNetrcError {
+    if foundation_netrc_parse(text) == {
+        .Ok(_) -> panic("malformed netrc text must be refused")
+        .Err(error) -> error
+    }
+}
+
+#Test("netrc default entry matches any machine after the named ones") {
+    netrc: foundation_netrc_parse("machine a.example login alice password pa\ndefault login anon password guest\n") !! panic("parse")
+    assert_eq(netrc.entries.len(), 2)
+    named: foundation_netrc_lookup(netrc, "A.Example") ?? panic("named entry")
+    assert_eq(named.machine, Val("a.example"))
+    assert_eq(named.login, "alice")
+    assert_eq(named.password, "pa")
+    fallback: foundation_netrc_lookup(netrc, "other.example") ?? panic("default entry")
+    assert_eq(fallback.machine, None)
+    assert_eq(fallback.login, "anon")
+    assert_eq(fallback.password, "guest")
+    only_named: foundation_netrc_parse("machine a.example login alice\n") !! panic("parse")
+    assert_eq(foundation_netrc_lookup(only_named, "other.example"), None)
+}
+
+#Test("netrc macdef body runs to the first empty line and ends the entry") {
+    netrc: foundation_netrc_parse("machine m login u password p\nmacdef init\ncd /pub\nmachine not-a-token\r\n\nmachine n login v\n") !! panic("parse")
+    assert_eq(netrc.macros.len(), 1)
+    assert_eq(netrc.macros[0].name, "init")
+    assert_eq(netrc.macros[0].lines, [String]{"cd /pub", "machine not-a-token"})
+    assert_eq(netrc.entries.len(), 2)
+    assert_eq(netrc.entries[0].machine, Val("m"))
+    assert_eq(netrc.entries[1].machine, Val("n"))
+    assert_eq(netrc.entries[1].login, "v")
+    empty: foundation_netrc_parse("macdef none\n\n") !! panic("parse")
+    assert_eq(empty.macros[0].lines, [String]{})
+}
+
+#Test("netrc quoting escapes separators quotes and keywords") {
+    netrc: foundation_netrc_parse("machine \"my host\" login \"a b\" password \"p\\\"q\\\\r\" account x\\ y\nmachine h login \"machine\" password \"#kept\"\n") !! panic("parse")
+    assert_eq(netrc.entries.len(), 2)
+    assert_eq(netrc.entries[0].machine, Val("my host"))
+    assert_eq(netrc.entries[0].login, "a b")
+    assert_eq(netrc.entries[0].password, "p\"q\\r")
+    assert_eq(netrc.entries[0].account, "x y")
+    assert_eq(netrc.entries[1].login, "machine")
+    assert_eq(netrc.entries[1].password, "#kept")
+}
+
+#Test("netrc comments run from a bare hash to the end of the line") {
+    netrc: foundation_netrc_parse("# top comment\nmachine h login u # trailing password nope\npassword p\n") !! panic("parse")
+    assert_eq(netrc.entries.len(), 1)
+    assert_eq(netrc.entries[0].login, "u")
+    assert_eq(netrc.entries[0].password, "p")
+}
+
+#Test("netrc malformed text is refused by line without its tokens") {
+    secret: "s3cr3t-netrc-value"
+    loop row in ([{text: String, line: Int, reason: String}]{
+        {text: "login u password {secret}", line: 1, reason: "a token outside any"},
+        {text: "machine h\nlogin u passwrd {secret}", line: 2, reason: "an unknown token in an entry"},
+        {text: "machine h login", line: 1, reason: "`login` has no value"},
+        {text: "machine h login a login {secret}", line: 1, reason: "`login` appears twice"},
+        {text: "machine h\nmachine H password {secret}", line: 2, reason: "a second entry for one `machine`"},
+        {text: "default\ndefault password {secret}", line: 2, reason: "a second `default` entry"},
+        {text: "default login a\nmachine h password {secret}", line: 2, reason: "a `machine` entry after the `default` entry"},
+        {text: "machine h password \"{secret}", line: 1, reason: "a quoted token has no closing"},
+        {text: "machine h password {secret}\\", line: 1, reason: "escapes nothing"},
+        {text: "macdef m\npassword {secret}\n", line: 1, reason: "no terminating empty line"},
+        {text: "macdef m {secret}\n\n", line: 1, reason: "text follows the `macdef` name"},
+        {text: "machine", line: 1, reason: "`machine` has no name"},
+        {text: "machine \"\" password {secret}", line: 1, reason: "`machine` has an empty name"},
+    }) {
+        error: netrc_test_refusal(row.text)
+        assert_eq(error.line, row.line)
+        assert(error.reason.contains(row.reason), error.reason)
+        assert(!error.reason.contains(secret), "a netrc refusal echoed a token")
+    }
+}
+
+#Test("netrc empty text has no entries") {
+    netrc: foundation_netrc_parse("") !! panic("parse")
+    assert_eq(netrc.entries.len(), 0)
+    assert_eq(netrc.macros.len(), 0)
+    assert_eq(foundation_netrc_lookup(netrc, "any.example"), None)
+}

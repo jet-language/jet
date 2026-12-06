@@ -49,26 +49,26 @@ NoteToken: struct {
     class: GrammarClass,
 }
 
-empty_class: fn() -> GrammarClass Never! {
+empty_class: fn() -> GrammarClass {
     GrammarClass{ranges: [Int]{}, properties: [Int]{}, negated: false}
 }
 
-is_name_start: fn(c: Int) -> Bool Never! {
+is_name_start: fn(c: Int) -> Bool {
     c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
 }
 
-is_name_char: fn(c: Int) -> Bool Never! { is_name_start(c) || (c >= 48 && c <= 57) }
+is_name_char: fn(c: Int) -> Bool { is_name_start(c) || (c >= 48 && c <= 57) }
 
-hex_digit: fn(c: Int) -> Int Never! {
-    if c >= 48 && c <= 57 -> return c - 48
-    if c >= 97 && c <= 102 -> return c - 87
-    if c >= 65 && c <= 70 -> return c - 55
+hex_digit: fn(c: Int) -> Int {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    if c >= 65 && c <= 70 { return c - 55 }
     return -1
 }
 
 /// Adds the inclusive range `lo..hi` to sorted, disjoint `ranges`, merging
 /// it with every range it touches.
-add_range: fn(ranges: ^[Int], lo: Int, hi: Int) Never! {
+add_range: fn(ranges: ^[Int], lo: Int, hi: Int) {
     ^out: [Int]{}
     ^start: lo
     ^end: hi
@@ -89,8 +89,8 @@ add_range: fn(ranges: ^[Int], lo: Int, hi: Int) Never! {
             out.push(a)
             out.push(b)
         } else {
-            if a < start -> start = a
-            if b > end -> end = b
+            if a < start { start = a }
+            if b > end { end = b }
         }
         k += 2
     }
@@ -102,10 +102,10 @@ add_range: fn(ranges: ^[Int], lo: Int, hi: Int) Never! {
 }
 
 /// The property `\p{name}` names, or -1.
-property_named: fn(name: String) -> Int Never! {
-    if name == "L" || name == "Letter" || name == "Alphabetic" -> return PROPERTY_ALPHABETIC
-    if name == "N" || name == "Number" || name == "Numeric" -> return PROPERTY_NUMERIC
-    if name == "White_Space" || name == "Whitespace" -> return PROPERTY_WHITE_SPACE
+property_named: fn(name: String) -> Int {
+    if name == "L" || name == "Letter" || name == "Alphabetic" { return PROPERTY_ALPHABETIC }
+    if name == "N" || name == "Number" || name == "Numeric" { return PROPERTY_NUMERIC }
+    if name == "White_Space" || name == "Whitespace" { return PROPERTY_WHITE_SPACE }
     return -1
 }
 
@@ -119,43 +119,43 @@ NoteLexer: struct {
     tokens: [NoteToken],
     faults: [GrammarFault],
 
-    peek: fn(self, ahead: Int) -> Int Never! {
+    peek: fn(self, ahead: Int) -> Int {
         at: self.i + ahead
-        if at >= self.bytes.len() -> return -1
+        if at >= self.bytes.len() { return -1 }
         Int{self.bytes[at]}
     }
 
-    fault: fn(^self, at: Int, message: String, fix: String) Never! {
+    fault: fn(^self, at: Int, message: String, fix: String) {
         self.faults.push(grammar_fault(.Notation, at, message, fix))
     }
 
-    push: fn(^self, kind: NoteKind, text: String, at: Int) Never! {
-        self.tokens.push(NoteToken{kind: kind, text: text, at: at, end: self.i, fold: false, class: empty_class()})
+    push: fn(^self, kind: NoteKind, text: String, at: Int) {
+        self.tokens.push(NoteToken{kind: kind, text: text.copy(), at: at, end: self.i, fold: false, class: empty_class()})
     }
 
-    text_between: fn(self, start: Int, end: Int) -> String Never! {
-        String.from_bytes(self.bytes[start..<end]) ?? ""
+    text_between: fn(self, start: Int, end: Int) -> String {
+        String.from_bytes(self.bytes[start..<end]) !! panic("core.grammar.notation.text_between: Core-built text is not UTF-8: {err:Debug}")
     }
 
     /// Whether the last token is `options`, `tokens` or `channels`: a block
     /// after one is refused by the parser, as one fault.
-    after_block_word: fn(self) -> Bool Never! {
-        if self.tokens.len() == 0 -> return false
+    after_block_word: fn(self) -> Bool {
+        if self.tokens.len() == 0 { return false }
         last: self.tokens[self.tokens.len() - 1]
         last.kind == .Name && (last.text == "options" || last.text == "tokens" || last.text == "channels")
     }
 
-    run: fn(^self) Never! {
+    run: fn(^self) {
         loop self.i < self.bytes.len() {
             at: self.i
             c: self.peek(0)
             if c == 32 || c == 9 || c == 10 || c == 13 {
                 self.i += 1
-                next
+                skip
             }
             if c == 47 && self.peek(1) == 47 {
-                loop self.i < self.bytes.len() && self.peek(0) != 10 -> self.i += 1
-                next
+                loop self.i < self.bytes.len() && self.peek(0) != 10 { self.i += 1 }
+                skip
             }
             if c == 47 && self.peek(1) == 42 {
                 self.i += 2
@@ -171,67 +171,67 @@ NoteLexer: struct {
                 if !closed {
                     self.fault(at, "this `/*` comment is never closed", "End the comment with `*/`")
                 }
-                next
+                skip
             }
             if is_name_start(c) {
-                loop is_name_char(self.peek(0)) -> self.i += 1
+                loop is_name_char(self.peek(0)) { self.i += 1 }
                 self.push(.Name, self.text_between(at, self.i), at)
-                next
+                skip
             }
             if c == 39 || c == 34 {
                 self.literal(at, c)
-                next
+                skip
             }
             if c == 91 {
                 self.i += 1
                 class: self.class_body(at)
                 self.tokens.push(NoteToken{kind: .Class, text: "", at: at, end: self.i, fold: false, class: class})
-                next
+                skip
             }
             if c == 92 {
                 self.escape_class(at)
-                next
+                skip
             }
             if c == 60 {
                 self.option(at)
-                next
+                skip
             }
             self.i += 1
             if c == 58 {
                 if self.peek(0) == 58 && self.peek(1) == 61 {
                     self.i += 2
                     self.fault(at, "`::=` does not define a rule here", "Write the rule as `name : alternatives ;`")
-                    next
+                    skip
                 }
                 self.push(.Colon, ":", at)
-                next
+                skip
             }
             if c == 59 {
                 self.push(.Semi, ";", at)
-                next
+                skip
             }
             if c == 124 {
                 self.push(.Bar, "|", at)
-                next
+                skip
             }
             if c == 40 {
                 self.push(.Open, "(", at)
-                next
+                skip
             }
             if c == 41 {
                 self.push(.Close, ")", at)
-                next
+                skip
             }
             if c == 63 {
                 self.push(.Question, "?", at)
-                next
+                skip
             }
             if c == 42 {
                 if self.peek(0) == 63 {
                     self.i += 1
                     self.push(.LazyStar, "*?", at)
                 } else { self.push(.Star, "*", at) }
-                next
+                skip
             }
             if c == 43 {
                 if self.peek(0) == 61 {
@@ -241,33 +241,33 @@ NoteLexer: struct {
                     self.i += 1
                     self.push(.LazyPlus, "+?", at)
                 } else { self.push(.Plus, "+", at) }
-                next
+                skip
             }
             if c == 61 {
                 self.push(.Equals, "=", at)
-                next
+                skip
             }
             if c == 35 {
                 self.push(.Hash, "#", at)
-                next
+                skip
             }
             if c == 44 {
                 self.push(.Comma, ",", at)
-                next
+                skip
             }
             if c == 45 && self.peek(0) == 62 {
                 self.i += 1
                 self.push(.Arrow, "->", at)
-                next
+                skip
             }
             if c == 46 {
                 if self.peek(0) == 46 {
                     self.i += 1
                     self.fault(at, "`..` ranges are not part of the notation", "Write the range as a class, as in `[a-z]`")
-                    next
+                    skip
                 }
                 self.push(.Dot, ".", at)
-                next
+                skip
             }
             if c == 123 {
                 // An action `{…}`, or the block of `options {…}`: skip to
@@ -275,8 +275,8 @@ NoteLexer: struct {
                 ^depth: 1
                 loop self.i < self.bytes.len() && depth > 0 {
                     d: self.peek(0)
-                    if d == 123 -> depth += 1
-                    if d == 125 -> depth -= 1
+                    if d == 123 { depth += 1 }
+                    if d == 125 { depth -= 1 }
                     self.i += 1
                 }
                 if self.peek(0) == 63 {
@@ -285,25 +285,25 @@ NoteLexer: struct {
                 } else if !self.after_block_word() {
                     self.fault(at, "actions `{{…}}` are not supported: `{{` opens a hole in a checked body", "Use code over the parsed tree, or a GrammarSink; write a literal brace as '{{{{'")
                 }
-                next
+                skip
             }
             if c == 126 {
                 self.fault(at, "`~` negation is not part of the notation", "Write a negated class, as in `[^\"\\\\]`")
-                next
+                skip
             }
             if c == 33 || c == 38 {
                 self.fault(at, "PEG predicates `!` and `&` are not supported", "Every choice is decided by lookahead; factor the rules instead")
-                next
+                skip
             }
             if c == 37 {
                 self.fault(at, "`%` separators are not supported", "Spell a separated list as `items+=x (',' items+=x)*`")
-                next
+                skip
             }
             if c >= 128 {
                 width: code_point_width(c)
                 self.i = at + width
                 self.fault(at, "`{self.text_between(at, self.i)}` is not part of the notation", "Quote it as a literal, as in '{self.text_between(at, self.i)}'")
-                next
+                skip
             }
             self.fault(at, "`{self.text_between(at, self.i)}` is not part of the notation", "Quote it as a literal, as in '{self.text_between(at, self.i)}'")
         }
@@ -311,7 +311,7 @@ NoteLexer: struct {
     }
 
     /// A literal whose opening quote `quote` is at `at`.
-    literal: fn(^self, at: Int, quote: Int) Never! {
+    literal: fn(^self, at: Int, quote: Int) {
         self.i += 1
         ^out: [U8]{}
         ^closed: false
@@ -323,11 +323,11 @@ NoteLexer: struct {
                 closed = true
                 break
             }
-            if c == 10 -> break
+            if c == 10 { break }
             if c == 92 {
                 escaped: self.literal_escape()
-                if escaped >= 0 -> push_code_point(out, escaped) else -> broken = true
-                next
+                if escaped >= 0 { push_code_point(^out, escaped) } else { broken = true }
+                skip
             }
             out.push(self.bytes[self.i])
             self.i += 1
@@ -348,12 +348,12 @@ NoteLexer: struct {
             self.fault(at, "an empty literal matches nothing", "Drop it, or make the element optional with `?`")
             return
         }
-        text: String.from_bytes(out) ?? ""
+        text: String.from_bytes(out) !! panic("core.grammar.notation.literal: Core-built text is not UTF-8: {err:Debug}")
         self.tokens.push(NoteToken{kind: .Literal, text: text, at: at, end: self.i, fold: fold, class: empty_class()})
     }
 
     /// The code point of the escape at the `\`, or -1 after a fault.
-    literal_escape: fn(^self) -> Int Never! {
+    literal_escape: fn(^self) -> Int {
         at: self.i
         self.i += 1
         c: self.peek(0)
@@ -362,18 +362,18 @@ NoteLexer: struct {
             return -1
         }
         self.i += 1
-        if c == 110 -> return 10
-        if c == 114 -> return 13
-        if c == 116 -> return 9
-        if c == 92 || c == 39 || c == 34 -> return c
-        if c == 117 -> return self.code_point_escape(at)
+        if c == 110 { return 10 }
+        if c == 114 { return 13 }
+        if c == 116 { return 9 }
+        if c == 92 || c == 39 || c == 34 { return c }
+        if c == 117 { return self.code_point_escape(at) }
         self.i = at + 1 + code_point_width(c)
         self.fault(at, "`\\{self.text_between(at + 1, self.i)}` is not an escape the notation knows", "Use \\n, \\r, \\t, \\\\, \\', \\\" or \\u{{…}}")
         return -1
     }
 
     /// The `{…}` of a `\u{…}` escape that starts at `at`; the `u` is read.
-    code_point_escape: fn(^self, at: Int) -> Int Never! {
+    code_point_escape: fn(^self, at: Int) -> Int {
         if self.peek(0) != 123 {
             self.fault(at, "`\\u` needs braces, as in `\\u{{41}}`", "Write the code point in hexadecimal inside braces")
             return -1
@@ -400,11 +400,11 @@ NoteLexer: struct {
     }
 
     /// `\p{…}` or `\P{…}` outside a class.
-    escape_class: fn(^self, at: Int) Never! {
+    escape_class: fn(^self, at: Int) {
         letter: self.peek(1)
         if letter != 112 && letter != 80 {
             self.i += 1
-            if self.i < self.bytes.len() -> self.i += code_point_width(self.peek(0))
+            if self.i < self.bytes.len() { self.i += code_point_width(self.peek(0)) }
             self.fault(at, "`{self.text_between(at, self.i)}` is not part of the notation", "Escapes belong inside a literal or a class; only `\\p{{…}}` stands alone")
             return
         }
@@ -420,14 +420,14 @@ NoteLexer: struct {
     }
 
     /// The property of the `{name}` after `\p`, or -1 after a fault.
-    property_name: fn(^self, at: Int) -> Int Never! {
+    property_name: fn(^self, at: Int) -> Int {
         if self.peek(0) != 123 {
             self.fault(at, "`\\p` needs a property name in braces", PROPERTY_FIX)
             return -1
         }
         self.i += 1
         start: self.i
-        loop is_name_char(self.peek(0)) -> self.i += 1
+        loop is_name_char(self.peek(0)) { self.i += 1 }
         name: self.text_between(start, self.i)
         if self.peek(0) != 125 {
             self.fault(at, "the property name is never closed by `}}`", PROPERTY_FIX)
@@ -442,7 +442,7 @@ NoteLexer: struct {
     }
 
     /// The body of a class after its `[`.
-    class_body: fn(^self, at: Int) -> GrammarClass Never! {
+    class_body: fn(^self, at: Int) -> GrammarClass {
         ^class: empty_class()
         if self.peek(0) == 94 {
             self.i += 1
@@ -461,26 +461,26 @@ NoteLexer: struct {
             }
             item_at: self.i
             lo: self.class_char(at)
-            if lo == -1 -> next
+            if lo == -1 { skip }
             members += 1
             if lo < -1 {
                 class.properties.push(-lo - 2)
-                next
+                skip
             }
             if self.peek(0) == 45 && self.peek(1) != 93 && self.peek(1) >= 0 {
                 self.i += 1
                 hi: self.class_char(at)
-                if hi == -1 -> next
+                if hi == -1 { skip }
                 if hi < -1 {
                     self.fault(item_at, "a range ends at a code point, not a property", "Write the property as its own member of the class")
-                    next
+                    skip
                 }
                 if hi < lo {
                     self.fault(item_at, "this range runs backward", "Write the smaller end first")
-                    next
+                    skip
                 }
-                add_range(class.ranges, lo, hi)
-            } else { add_range(class.ranges, lo, lo) }
+                add_range(^class.ranges, lo, hi)
+            } else { add_range(^class.ranges, lo, lo) }
         }
         if members == 0 && !class.negated {
             self.fault(at, "an empty class matches nothing", "List the members, as in `[a-z]`")
@@ -490,7 +490,7 @@ NoteLexer: struct {
 
     /// One class member: a code point (>= 0), a property `-(property + 2)`,
     /// or -1 after a fault.
-    class_char: fn(^self, class_at: Int) -> Int Never! {
+    class_char: fn(^self, class_at: Int) -> Int {
         at: self.i
         c: self.peek(0)
         if c != 92 {
@@ -504,13 +504,13 @@ NoteLexer: struct {
             return -1
         }
         self.i += 2
-        if e == 110 -> return 10
-        if e == 114 -> return 13
-        if e == 116 -> return 9
-        if e == 117 -> return self.code_point_escape(at)
+        if e == 110 { return 10 }
+        if e == 114 { return 13 }
+        if e == 116 { return 9 }
+        if e == 117 { return self.code_point_escape(at) }
         if e == 112 {
             property: self.property_name(at)
-            if property < 0 -> return -1
+            if property < 0 { return -1 }
             return -(property + 2)
         }
         if e == 80 {
@@ -518,17 +518,17 @@ NoteLexer: struct {
             self.fault(at, "a negated property cannot share a class", "Write `\\P{{…}}` on its own, outside the class")
             return -1
         }
-        if e < 128 && !is_name_char(e) -> return e
+        if e < 128 && !is_name_char(e) { return e }
         self.i = at + 1 + code_point_width(e)
         self.fault(at, "`{self.text_between(at, self.i)}` is not an escape a class knows", "Use \\n, \\r, \\t, \\\\, \\], \\-, \\^, \\u{{…}} or \\p{{…}}")
         return -1
     }
 
     /// An element option `<name=value>`.
-    option: fn(^self, at: Int) Never! {
+    option: fn(^self, at: Int) {
         self.i += 1
         start: self.i
-        loop self.i < self.bytes.len() && self.peek(0) != 62 && self.peek(0) != 10 -> self.i += 1
+        loop self.i < self.bytes.len() && self.peek(0) != 62 && self.peek(0) != 10 { self.i += 1 }
         if self.peek(0) != 62 {
             self.fault(at, "this `<` option is never closed by `>`", "Write the option as `<name=value>`, as in `<assoc=right>`")
             return
@@ -558,23 +558,23 @@ NoteParser: struct {
     failed: Bool,
     token_rule: Bool,
 
-    kind: fn(self) -> NoteKind Never! { self.tokens[self.p].kind }
+    kind: fn(self) -> NoteKind { self.tokens[self.p].kind }
 
-    ahead: fn(self, n: Int) -> NoteKind Never! {
+    ahead: fn(self, n: Int) -> NoteKind {
         at: self.p + n
-        if at >= self.tokens.len() -> return .End
+        if at >= self.tokens.len() { return .End }
         self.tokens[at].kind
     }
 
-    at: fn(self) -> Int Never! { self.tokens[self.p].at }
+    at: fn(self) -> Int { self.tokens[self.p].at }
 
-    text: fn(self) -> String Never! { self.tokens[self.p].text.copy() }
+    text: fn(self) -> String { self.tokens[self.p].text.copy() }
 
-    advance: fn(^self) Never! {
-        if self.p < self.tokens.len() - 1 -> self.p += 1
+    advance: fn(^self) {
+        if self.p < self.tokens.len() - 1 { self.p += 1 }
     }
 
-    fail: fn(^self, at: Int, message: String, fix: String) Never! {
+    fail: fn(^self, at: Int, message: String, fix: String) {
         if self.failed {
             return
         }
@@ -588,28 +588,28 @@ NoteParser: struct {
         self.faults.push(grammar_fault(.Notation, at, message, fix))
     }
 
-    shown: fn(self) -> String Never! {
+    shown: fn(self) -> String {
         token: self.tokens[self.p]
-        if token.kind == .End -> return "the end of the grammar"
-        if token.kind == .Literal -> return "the literal '{token.text}'"
-        if token.kind == .Class -> return "a class"
-        if token.kind == .Option -> return "`<{token.text}>`"
+        if token.kind == .End { return "the end of the grammar" }
+        if token.kind == .Literal { return "the literal '{token.text}'" }
+        if token.kind == .Class { return "a class" }
+        if token.kind == .Option { return "`<{token.text}>`" }
         "`{token.text}`"
     }
 
-    node: fn(^self, kind: GrammarNodeKind, at: Int, text: String) -> Int Never! {
-        self.tree.nodes.push(GrammarNode{kind: kind, at: at, text: text, children: [Int]{}, label: "", append: false, fold: false, lazy: false, right: false, class: -1, rule: -1, token: -1})
+    node: fn(^self, kind: GrammarNodeKind, at: Int, text: String) -> Int {
+        self.tree.nodes.push(GrammarNode{kind: kind, at: at, text: text.copy(), children: [Int]{}, label: "", append: false, fold: false, lazy: false, right: false, class: -1, rule: -1, token: -1})
         self.tree.nodes.len() - 1
     }
 
     /// Skips past the `;` that ends the rule a fault is in.
-    recover: fn(^self) Never! {
-        loop self.kind() != .End && self.kind() != .Semi -> self.advance()
-        if self.kind() == .Semi -> self.advance()
+    recover: fn(^self) {
+        loop self.kind() != .End && self.kind() != .Semi { self.advance() }
+        if self.kind() == .Semi { self.advance() }
         self.failed = false
     }
 
-    run: fn(^self) Never! {
+    run: fn(^self) {
         loop self.kind() != .End {
             self.start = self.at()
             if self.kind() != .Name {
@@ -628,18 +628,18 @@ NoteParser: struct {
                     else -> self.rule()
                 }
             }
-            if self.failed -> self.recover()
+            if self.failed { self.recover() }
         }
     }
 
     /// `options {…}` and its kin: the lexer drops the block itself, so the
     /// fault ends nothing else.
-    refuse_block: fn(^self, word: String) Never! {
+    refuse_block: fn(^self, word: String) {
         self.faults.push(grammar_fault(.Notation, self.at(), "`{word} {{…}}` is not supported", "Drop the block: a grammar literal takes no options, and its tokens are its token rules"))
         self.advance()
     }
 
-    import: fn(^self) Never! {
+    import: fn(^self) {
         self.advance()
         loop {
             if self.kind() != .Name {
@@ -648,7 +648,7 @@ NoteParser: struct {
             }
             self.tree.imports.push(GrammarImport{name: self.text(), at: self.at()})
             self.advance()
-            if self.kind() != .Comma -> break
+            if self.kind() != .Comma { break }
             self.advance()
         }
         if self.kind() != .Semi {
@@ -658,7 +658,7 @@ NoteParser: struct {
         self.advance()
     }
 
-    rule: fn(^self) Never! {
+    rule: fn(^self) {
         ^fragment: false
         if self.text() == "fragment" && self.ahead(1) == .Name {
             fragment = true
@@ -701,27 +701,27 @@ NoteParser: struct {
             return
         }
         self.advance()
-        kind: if fragment -> GrammarRuleKind.Fragment else if token -> GrammarRuleKind.Token else -> GrammarRuleKind.Parser
+        kind: if fragment { GrammarRuleKind.Fragment } else if token { GrammarRuleKind.Token } else { GrammarRuleKind.Parser }
         self.tree.rules.push(GrammarRule{name: name, kind: kind, skip: skip, body: body, at: at, source: ""})
     }
 
-    alternatives: fn(^self) -> Int Never! {
+    alternatives: fn(^self) -> Int {
         choice: self.node(.Choice, self.at(), "")
         loop {
             alt: self.alternative()
-            if self.failed -> return choice
+            if self.failed { return choice }
             self.tree.nodes[choice].children.push(alt)
-            if self.kind() != .Bar -> break
+            if self.kind() != .Bar { break }
             self.advance()
         }
         choice
     }
 
-    alternative: fn(^self) -> Int Never! {
+    alternative: fn(^self) -> Int {
         alt: self.node(.Alt, self.at(), "")
         if self.kind() == .Option {
             option: self.text()
-            if option == "assoc=right" -> self.tree.nodes[alt].right = true else if option != "assoc=left" {
+            if option == "assoc=right" { self.tree.nodes[alt].right = true } else if option != "assoc=left" {
                 self.fail(self.at(), "`<{option}>` is not an option an alternative takes", "Only `<assoc=right>` may start an alternative")
                 return alt
             }
@@ -733,7 +733,7 @@ NoteParser: struct {
         }
         loop self.starts_element() {
             element: self.element()
-            if self.failed -> return alt
+            if self.failed { return alt }
             self.tree.nodes[alt].children.push(element)
         }
         if self.kind() == .Hash {
@@ -758,12 +758,12 @@ NoteParser: struct {
         alt
     }
 
-    starts_element: fn(self) -> Bool Never! {
+    starts_element: fn(self) -> Bool {
         kind: self.kind()
         kind == .Name || kind == .Literal || kind == .Class || kind == .Dot || kind == .Open
     }
 
-    element: fn(^self) -> Int Never! {
+    element: fn(^self) -> Int {
         ^label: ""
         ^append: false
         ^label_at: 0
@@ -779,7 +779,7 @@ NoteParser: struct {
             self.advance()
         }
         atom: self.atom()
-        if self.failed -> return atom
+        if self.failed { return atom }
         if label != "" {
             self.tree.nodes[atom].label = label
             self.tree.nodes[atom].append = append
@@ -787,14 +787,14 @@ NoteParser: struct {
         self.suffixed(atom)
     }
 
-    atom: fn(^self) -> Int Never! {
+    atom: fn(^self) -> Int {
         at: self.at()
         kind: self.kind()
         if kind == .Name {
             name: self.text()
             self.advance()
-            if name == "EOF" -> return self.node(.End, at, "")
-            if name == "HOLE" -> return self.hole(at)
+            if name == "EOF" { return self.node(.End, at, "") }
+            if name == "HOLE" { return self.hole(at) }
             if self.token_rule && !first_letter_upper(name) {
                 self.fail(at, "the token rule refers to the parser rule `{name}`", "A token rule may use only literals, classes and other token rules")
                 return -1
@@ -812,7 +812,7 @@ NoteParser: struct {
             token: self.tokens[self.p]
             self.advance()
             id: self.node(.Class, at, "")
-            self.tree.classes.push(token.class)
+            self.tree.classes.push(token.class.copy())
             self.tree.nodes[id].class = self.tree.classes.len() - 1
             return id
         }
@@ -827,7 +827,7 @@ NoteParser: struct {
         if kind == .Open {
             self.advance()
             group: self.alternatives()
-            if self.failed -> return group
+            if self.failed { return group }
             if self.kind() != .Close {
                 self.fail(self.at(), "expected `)` to close the group, found {self.shown()}", "Close the group that starts here with `)`")
                 return group
@@ -839,7 +839,7 @@ NoteParser: struct {
         return -1
     }
 
-    hole: fn(^self, at: Int) -> Int Never! {
+    hole: fn(^self, at: Int) -> Int {
         if self.token_rule {
             self.fail(at, "a `HOLE` sits between tokens, so it belongs in parser rules", "Move the hole into the parser rule that uses this token")
             return -1
@@ -850,16 +850,16 @@ NoteParser: struct {
             return -1
         }
         bytes: option.bytes()
-        slot: String.from_bytes(bytes[5..<bytes.len()]) ?? ""
+        slot: String.from_bytes(bytes[5..<bytes.len()]) !! panic("core.grammar.notation.hole: Core-built text is not UTF-8: {err:Debug}")
         self.advance()
         self.node(.Hole, at, slot)
     }
 
-    suffixed: fn(^self, atom: Int) -> Int Never! {
+    suffixed: fn(^self, atom: Int) -> Int {
         at: self.at()
         token: self.kind()
-        if !is_suffix(token) -> return atom
-        kind: if token == .Question -> GrammarNodeKind.Optional else if token == .Star || token == .LazyStar -> GrammarNodeKind.Star else -> GrammarNodeKind.Plus
+        if !is_suffix(token) { return atom }
+        kind: if token == .Question { GrammarNodeKind.Optional } else if token == .Star || token == .LazyStar { GrammarNodeKind.Star } else { GrammarNodeKind.Plus }
         lazy: token == .LazyStar || token == .LazyPlus
         if lazy && !self.token_rule {
             self.fail(at, "non-greedy repeats belong in token rules", "Parser rules decide by lookahead; drop the `?` after the repeat")
@@ -876,16 +876,16 @@ NoteParser: struct {
     }
 }
 
-is_suffix: fn(kind: NoteKind) -> Bool Never! {
+is_suffix: fn(kind: NoteKind) -> Bool {
     kind == .Question || kind == .Star || kind == .LazyStar || kind == .Plus || kind == .LazyPlus
 }
 
 /// Whether the first letter of `name` (after any `_`) is uppercase: a token
 /// rule's name.
-first_letter_upper: fn(name: String) -> Bool Never! {
+first_letter_upper: fn(name: String) -> Bool {
     loop b in name.bytes() {
         c: Int{b}
-        if c == 95 -> next
+        if c == 95 { skip }
         return c >= 65 && c <= 90
     }
     false
@@ -897,7 +897,7 @@ NoteTokens: struct {
     faults: [GrammarFault],
 }
 
-notation_tokens: fn(text: String) -> NoteTokens Never! {
+notation_tokens: fn(text: String) -> NoteTokens {
     ^lexer: NoteLexer{bytes: text.bytes(), i: 0, tokens: [NoteToken]{}, faults: [GrammarFault]{}}
     lexer.run()
     NoteTokens{tokens: lexer.tokens, faults: lexer.faults}
@@ -909,6 +909,6 @@ read_notation: fn(text: String) -> RuleTree GrammarFaults! {
     tree: RuleTree{rules: [GrammarRule]{}, nodes: [GrammarNode]{}, classes: [GrammarClass]{}, imports: [GrammarImport]{}}
     ^parser: NoteParser{tokens: lexed.tokens, p: 0, tree: tree, faults: lexed.faults, lexed: lexed.faults.len(), start: 0, failed: false, token_rule: false}
     parser.run()
-    if parser.faults.len() > 0 -> return Err(grammar_faults(parser.faults))
+    if parser.faults.len() > 0 { return Err(grammar_faults(parser.faults)) }
     Ok(parser.tree)
 }

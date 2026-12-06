@@ -70,7 +70,7 @@ DebuggerSnapshot: struct {
     revision: String,
     tier: String,
 
-    idle: fn() -> DebuggerSnapshot Never! {
+    idle: fn() -> DebuggerSnapshot {
         DebuggerSnapshot{state: "idle", session_id: "", source_id: "", revision: "", tier: ""}
     }
 }
@@ -141,9 +141,9 @@ ResidentRecordingState: struct {
     checkpoints: [String:SessionCheckpoint],
     first_sequence: Int?,
 
-    new: fn(recording: SessionRecording, first_sequence: Int?) -> ResidentRecordingState Never! {
+    new: fn(recording: SessionRecording, first_sequence: Int?) -> ResidentRecordingState {
         cursor: recording.replay()
-        ResidentRecordingState{recording: recording, cursor: cursor, checkpoints: [String:SessionCheckpoint]{}, first_sequence: first_sequence}
+        ResidentRecordingState{recording: recording.copy(), cursor: cursor, checkpoints: [String:SessionCheckpoint]{}, first_sequence: first_sequence.copy()}
     }
 }
 
@@ -183,14 +183,14 @@ BrowserAssetWatcher: struct {
     snapshot: fn(^self) {
         ^files: [String:BrowserAssetStamp]{}
         ^skipped: 0
-        browser_asset_collect(self.root, files, skipped)
+        browser_asset_collect(self.root, ^files, ^skipped)
         self.known = files
     }
 
     poll: fn(^self) -> BrowserAssetPoll {
         ^current: [String:BrowserAssetStamp]{}
         ^skipped: 0
-        browser_asset_collect(self.root, current, skipped)
+        browser_asset_collect(self.root, ^current, ^skipped)
         ^changes: [BrowserAssetChange]{}
         ^paths: current.keys().to_list()
         paths.sort()
@@ -216,7 +216,7 @@ BrowserAssetWatcher: struct {
         loop change in changes {
             if kept.len() >= BROWSER_ASSET_WATCH_MAX_EVENTS {
                 skipped += 1
-                next
+                skip
             }
             kept.push(change)
         }
@@ -229,18 +229,18 @@ BrowserAssetWatcher: struct {
         prefix: "{self.root}/"
         ^events: [String]{}
         loop change in polled.changes {
-            if !change.path.starts_with(prefix) -> next
+            if !change.path.starts_with(prefix) { skip }
             logical: change.path.slice(prefix.len()..<change.path.len())
-            if logical == "" -> next
+            if logical == "" { skip }
             events.push("{{\"root\":{{\"id\":\"game\",\"path\":\".\"}},\"logical_path\":{foundation_json_quote("assets/{logical}")},\"kind\":{foundation_json_quote(change.kind)}}}")
         }
         "{{\"protocol\":{foundation_json_quote(JET_DEVTOOLS_PROTOCOL)},\"session_id\":{foundation_json_quote(session_id)},\"started_at_ms\":{session_unix_ms()},\"direction\":\"host_to_runtime\",\"events\":[{events.join(",")}],\"skipped\":{polled.skipped}}}"
     }
 }
 
-browser_asset_root: fn(entry: String) -> String Never! {
+browser_asset_root: fn(entry: String) -> String {
     parent: session_files.dirname(entry)
-    session_files.join(if parent == "" -> "." else -> parent, "assets")
+    session_files.join(if parent == "" { "." } else { parent }, "assets")
 }
 
 browser_asset_collect: fn(path: String, files: ^[String:BrowserAssetStamp], skipped: ^Int) {
@@ -248,7 +248,7 @@ browser_asset_collect: fn(path: String, files: ^[String:BrowserAssetStamp], skip
         skipped += 1
         return
     }
-    stat: session_files.stat(path) ?? {
+    stat: session_files.stat(path) !! {
         skipped += 1
         return
     }
@@ -261,23 +261,23 @@ browser_asset_collect: fn(path: String, files: ^[String:BrowserAssetStamp], skip
             skipped += 1
             return
         }
-        files[path] = BrowserAssetStamp{modified_ns: stat.modified.to_unix_ns() ?? 0, size: stat.size}
+        files[path] = BrowserAssetStamp{modified_ns: stat.modified.to_unix_ns() !! 0, size: stat.size}
         return
     }
     if !stat.is_dir {
         skipped += 1
         return
     }
-    entries: session_files.list_dir(path) ?? {
+    entries: session_files.list_dir(path) !! {
         skipped += 1
         return
     }
     ^children: [String]{}
-    loop entry in entries -> children.push(session_files.join(path, entry.name))
+    loop entry in entries { children.push(session_files.join(path, entry.name)) }
     children.sort()
     loop child in children {
-        browser_asset_collect(child, files, skipped)
-        if files.len() >= BROWSER_ASSET_WATCH_MAX_FILES -> break
+        browser_asset_collect(child, ^files, ^skipped)
+        if files.len() >= BROWSER_ASSET_WATCH_MAX_FILES { break }
     }
 }
 
@@ -326,16 +326,16 @@ ResidentDevSession: struct {
     // The id joins this process with a random token, so two sessions of one
     // process never share an id without a process-global counter.
     new_with_hosts: fn(entry: String, canvas_host: String, canvas_port: Int, application_host: String, application_port: Int) -> ResidentDevSession {
-        token: session_random.token_hex(8) ?? "0"
+        token: session_random.token_hex(8) !! "0"
         id: "jet-session-{session_process.current_pid()}-{token}"
         envelope_id: "{id}"
         queue_id: "{id}"
         ResidentDevSession{
             session_id: id,
-            entry: entry,
-            canvas_host: canvas_host,
+            entry: entry.copy(),
+            canvas_host: canvas_host.copy(),
             canvas_port_number: canvas_port,
-            application_host_name: application_host,
+            application_host_name: application_host.copy(),
             application_port_number: application_port,
             clock: session_time.start(),
             current_revision_text: "",
@@ -390,7 +390,7 @@ ResidentDevSession: struct {
         ^kept: [String:Int]{}
         loop client in self.clients.keys().to_list() {
             seen: self.clients[client]
-            if now - seen <= SESSION_CLIENT_TTL_MS -> kept[client] = seen
+            if now - seen <= SESSION_CLIENT_TTL_MS { kept[client] = seen }
         }
         self.clients = kept
     }
@@ -408,20 +408,20 @@ ResidentDevSession: struct {
         loop request_ids.len() < SESSION_MAX_GAME_CONTROL_FRAME && self.browser_game_controls.len() > 0 {
             request: self.browser_game_controls.remove(0, .Slot) ?? break
             request_ids.push("{request.request_id}")
-            frame.enqueue_command(JetDevtoolsCommand.GameControl{request: request.move()})
+            frame.enqueue_command(JetDevtoolsCommand.GameControl{request: request.move()})!
         }
-        body: frame.serialize() ?? {
+        body: frame.serialize() !! {
             taken: frame.commands()
             ^at: 0
             loop command in taken.move() {
                 if command.move() == .GameControl(request) {
-                    self.browser_game_controls.insert(at, request.move())
+                    self.browser_game_controls.insert(at, ^^request)
                     at += 1
                 }
             }
             return Err("{err}")
         }
-        loop request_id in request_ids -> self.update_command_receipt(request_id, "relayed", None)
+        loop request_id in request_ids { self.update_command_receipt(request_id, "relayed", None) }
         Ok(body)
     }
 
@@ -431,7 +431,7 @@ ResidentDevSession: struct {
     }
 
     reopen_game_asset_watcher: fn(^self, entry: String) Err! {
-        if entry.trim() == "" -> return Err("browser game asset watcher entry must not be empty")
+        if entry.trim() == "" { return Err("browser game asset watcher entry must not be empty") }
         self.browser_asset_watcher.reopen(entry)
         Ok()
     }
@@ -439,21 +439,21 @@ ResidentDevSession: struct {
     devtools_events_since: fn(self, cursor: Int?) -> DevtoolsProjection {
         envelope: self.devtools
         source_identity: envelope.source_identity
-        ^revision: self.current_revision_text
+        ^revision: self.current_revision_text.copy()
         ^source_id: String?{None}
         ^build_id: String?{None}
         ^world_id: String?{None}
         if source_identity == .Val(identity) {
-            if identity.revision == .Val(published) -> revision = published
-            source_id = identity.source_id
-            build_id = identity.build_id
-            world_id = identity.world_id
+            if identity.revision == .Val(published) { revision = published.copy() }
+            source_id = identity.source_id.copy()
+            build_id = identity.build_id.copy()
+            world_id = identity.world_id.copy()
         }
         oldest: envelope.oldest_sequence()
         ^truncation: envelope.truncated
         if cursor == .Val(after) {
             if oldest == .Val(first) {
-                if after + 1 < first -> truncation = true
+                if after + 1 < first { truncation = true }
             }
         }
         reset: envelope.reset || cursor == None || truncation
@@ -473,7 +473,7 @@ ResidentDevSession: struct {
         }
         DevtoolsProjection{
             protocol: JET_DEVTOOLS_PROTOCOL,
-            session_id: self.session_id,
+            session_id: self.session_id.copy(),
             source_id: source_id,
             build_id: build_id,
             revision: revision,
@@ -494,21 +494,21 @@ ResidentDevSession: struct {
         if revision == "" {
             return
         }
-        self.current_revision_text = revision
-        if self.accepted_revision == "" -> self.accepted_revision = revision
+        self.current_revision_text = revision.copy()
+        if self.accepted_revision == "" { self.accepted_revision = revision.copy() }
     }
 
     set_live_lineage: fn(^self, source_id: String, build_id: String, revision: String, world_id: String) Err! {
         if !session_lineage_part(source_id) || !session_lineage_part(build_id) || !session_lineage_part(revision) || !session_lineage_part(world_id) {
             return Err("live lineage is incomplete")
         }
-        self.live_lineage = Val(LiveLineage{protocol: "jet.live.v2", session_id: self.session_id, source_id: source_id, build_id: build_id, revision: revision, world_id: world_id})
+        self.live_lineage = Val(LiveLineage{protocol: "jet.live.v2", session_id: self.session_id.copy(), source_id: source_id.copy(), build_id: build_id.copy(), revision: revision.copy(), world_id: world_id.copy()})
         self.observe_source(revision)
-        self.set_devtools_source_identity(Val("{source_id}"), Val("{build_id}"), Val("{revision}"), Val("{world_id}"))
+        self.set_devtools_source_identity(Val("{source_id}"), Val("{build_id}"), Val("{revision}"), Val("{world_id}"))!
         Ok()
     }
 
-    capture_facts: fn(self) -> [CaptureSessionFact] Never! { self.capture_fact_list }
+    capture_facts: fn(self) -> [CaptureSessionFact] { self.capture_fact_list.copy() }
 
     trim_capture_facts: fn(^self) {
         loop self.capture_fact_list.len() > SESSION_MAX_RECEIPTS {
@@ -517,8 +517,8 @@ ResidentDevSession: struct {
     }
 
     validate_capture_identity: fn(self, identity: CaptureIdentity) CaptureSinkError! {
-        if !identity.is_exact() -> return Err(CaptureSinkError.IncompleteIdentity)
-        if identity.session_id != self.session_id -> return Err(CaptureSinkError.SessionMismatch)
+        if !identity.is_exact() { return Err(CaptureSinkError.IncompleteIdentity) }
+        if identity.session_id != self.session_id { return Err(CaptureSinkError.SessionMismatch) }
         lineage: self.live_lineage ?? return Err(CaptureSinkError.NoLiveLineage)
         if identity.source_id != lineage.source_id || identity.build_id != lineage.build_id || identity.revision != lineage.revision {
             return Err(CaptureSinkError.LineageMismatch)
@@ -541,9 +541,9 @@ ResidentDevSession: struct {
 
     mark_error: fn(^self, code: String, diagnostic: String) {
         self.state = "error"
-        self.diagnostic_code = code
-        self.diagnostic = diagnostic
-        self.diagnostic_revision = self.current_revision_text
+        self.diagnostic_code = code.copy()
+        self.diagnostic = diagnostic.copy()
+        self.diagnostic_revision = self.current_revision_text.copy()
         self.publish_session_state("error", code, diagnostic)
     }
 
@@ -552,29 +552,30 @@ ResidentDevSession: struct {
         self.publish_session_state("stopped", "", "")
     }
 
-    devtools_json: fn(self) -> String Err! { self.devtools.serialize() }
+    devtools_json: fn(self) -> String Err! { self.devtools.serialize()! }
 
     devtools_panel_catalog: fn(self) -> JetDevtoolsPanelCatalog JetDevtoolsPanelCatalogError! {
-        JetDevtoolsPanelCatalog.canonical()
+        JetDevtoolsPanelCatalog.canonical()!
     }
 
     devtools_panels: fn(self, host: JetDevtoolsHostKind, grants: [JetDevtoolsPanelCapability]) -> [JetDevtoolsPanelProjection] JetDevtoolsPanelCatalogError! {
-        catalog: JetDevtoolsPanelCatalog.canonical()
+        catalog: JetDevtoolsPanelCatalog.canonical()!
         Ok(catalog.project(self.devtools, host, grants))
     }
 
-    current_revision: fn(self) -> String Never! { self.current_revision_text }
+    current_revision: fn(self) -> String { self.current_revision_text.copy() }
 
-    devtools_command_receipts: fn(self) -> [JetDevtoolsCommandReceipt] Never! {
+    devtools_command_receipts: fn(self) -> [JetDevtoolsCommandReceipt] {
         self.commands.receipts()
     }
 
-    devtools_command_capabilities: fn(self) -> DevtoolsCommandCapabilities Never! {
+    devtools_command_capabilities: fn(self) -> DevtoolsCommandCapabilities {
         ^reason: String?{None}
-        if !self.project_rebuild_executor {
-            reason = Val("no rebuild executor is registered for this host")
-        } else if self.current_revision_text == "" {
-            reason = Val("source revision is unavailable")
+        if {
+            !self.project_rebuild_executor -> {
+                reason = Val("no rebuild executor is registered for this host")
+            }
+            self.current_revision_text == "" -> { reason = Val("source revision is unavailable") }
         }
         DevtoolsCommandCapabilities{project_rebuild: reason == None, project_rebuild_reason: reason}
     }
@@ -590,10 +591,10 @@ ResidentDevSession: struct {
 
     unregister_project_rebuild_executor: fn(^self) { self.project_rebuild_executor = false }
 
-    project_rebuild_executor_available: fn(self) -> Bool Never! { self.project_rebuild_executor }
+    project_rebuild_executor_available: fn(self) -> Bool { self.project_rebuild_executor }
 
     validate_devtools_command_admission: fn(self, command: JetDevtoolsCommand) Err! {
-        command.validate()
+        command.validate()!
         if command.session_id() != self.session_id {
             return Err("jet.devtools.v1 command session identity mismatch")
         }
@@ -609,13 +610,13 @@ ResidentDevSession: struct {
     }
 
     enqueue_devtools_command: fn(^self, command: ^^JetDevtoolsCommand) Err! {
-        self.validate_devtools_command_admission(command)
-        self.commands.enqueue(command)
+        self.validate_devtools_command_admission(command)!
+        self.commands.enqueue(command)!
         Ok()
     }
 
     // Why the queued rebuild `request` cannot run now, if it cannot.
-    rebuild_refusal: fn(self, request: JetDevtoolsProjectRebuildRequest) -> String? Never! {
+    rebuild_refusal: fn(self, request: JetDevtoolsProjectRebuildRequest) -> String? {
         if request.session_id != self.session_id {
             return Val("jet.devtools.v1 command session identity mismatch")
         }
@@ -632,7 +633,7 @@ ResidentDevSession: struct {
         command: self.commands.poll() ?? return Ok(None)
         is_rebuild: command == .ProjectRebuild(_)
         if !is_rebuild {
-            self.commands.requeue_front(command.move())
+            self.commands.requeue_front(^^command)!
             return Ok(None)
         }
         if command.move() == .ProjectRebuild(request) {
@@ -648,29 +649,29 @@ ResidentDevSession: struct {
     }
 
     finish_project_rebuild: fn(^self, request: JetDevtoolsProjectRebuildRequest, failure: ^^String?) Err! {
-        request.validate()
+        request.validate()!
         if request.session_id != self.session_id {
             return Err("jet.devtools.v1 command session identity mismatch")
         }
-        if failure == None -> self.commands.update_receipt(request.request_id, "completed", None) else {
-            self.commands.update_receipt(request.request_id, "failed", failure.move())
+        if failure == None { self.commands.update_receipt(request.request_id, "completed", None)! } else {
+            self.commands.update_receipt(request.request_id, "failed", ^^failure)!
         }
         Ok()
     }
 
     publish_devtools_event: fn(^self, event: ^^JetDevtoolsEvent) -> Int Err! {
-        self.push_devtools_event(event)
+        self.push_devtools_event(event)!
     }
 
     enqueue_game_control: fn(^self, request: ^^JetDevtoolsGameControlRequest) Err! {
-        self.enqueue_devtools_command(JetDevtoolsCommand.GameControl{request: request.move()})
+        self.enqueue_devtools_command(JetDevtoolsCommand.GameControl{request: request.move()})!
     }
 
-    poll_devtools_command: fn(^self) -> JetDevtoolsCommand? Never! { self.commands.poll() }
+    poll_devtools_command: fn(^self) -> JetDevtoolsCommand? { self.commands.poll() }
 
     // The runtime host pulls EXPLAIN work from the session's queue; nothing
     // is dispatched through a process-global callback.
-    poll_database_explain: fn(^self) -> JetDevtoolsDatabaseExplainRequest? Never! {
+    poll_database_explain: fn(^self) -> JetDevtoolsDatabaseExplainRequest? {
         request: self.commands.poll_database_explain() ?? return None
         self.update_command_receipt(request.request_id, "dispatched", None)
         Val(request)
@@ -684,25 +685,25 @@ ResidentDevSession: struct {
         if result.session_id != self.session_id {
             return Err("jet.devtools.v1 EXPLAIN result session identity mismatch")
         }
-        result.validate()
-        event: JetDevtoolsEvent.from_parts(timestamp_ms, source, "DatabaseExplainResult", "{result.statement_identity}", result.render_json())
-        self.push_devtools_event(event.move())
+        result.validate()!
+        event: JetDevtoolsEvent.from_parts(timestamp_ms, source, "DatabaseExplainResult", "{result.statement_identity}", result.render_json())!
+        self.push_devtools_event(^^event)!
     }
 
     ingest_devtools_envelope: fn(^self, decoded: JetDevtoolsDecodedEnvelope) -> Int Err! {
-        decoded.validate()
+        decoded.validate()!
         if decoded.session_id() != self.session_id {
             return Err("jet.devtools.v1 envelope session identity mismatch")
         }
         if decoded == {
             .Events(envelope) -> {
                 if envelope.source_identity == .Val(identity) {
-                    self.set_devtools_source_identity(identity.source_id, identity.build_id, identity.revision, identity.world_id)
+                    self.set_devtools_source_identity(identity.source_id, identity.build_id, identity.revision, identity.world_id)!
                 }
                 events: envelope.events()
                 ^count: 0
                 loop event in events.move() {
-                    _: self.push_devtools_event(event.move())
+                    _: self.push_devtools_event(^^event)!
                     count += 1
                 }
                 self.devtools.set_selection(envelope.selection())
@@ -721,8 +722,8 @@ ResidentDevSession: struct {
                 total: commands.len()
                 ^game_count: 0
                 loop command in commands {
-                    self.validate_devtools_command_admission(command)
-                    if command == .GameControl(_) -> game_count += 1
+                    self.validate_devtools_command_admission(command)!
+                    if command == .GameControl(_) { game_count += 1 }
                 }
                 if self.commands.command_count() + total - game_count > JET_DEVTOOLS_MAX_COMMANDS {
                     return Err("jet.devtools.v1 command queue is full")
@@ -732,12 +733,15 @@ ResidentDevSession: struct {
                 }
                 loop command in commands.move() {
                     is_game: command == .GameControl(_)
-                    if is_game {
-                        self.commands.record_receipt(command, "queued", None)
-                        if command.move() == .GameControl(request) {
-                            self.browser_game_controls.push(request.move())
+                    if {
+                        is_game -> {
+                            self.commands.record_receipt(command, "queued", None)!
+                            if command.move() == .GameControl(request) {
+                                self.browser_game_controls.push(^^request)
+                            }
                         }
-                    } else { self.commands.enqueue(command.move()) }
+                        else -> { self.commands.enqueue(^^command)! }
+                    }
                 }
                 Ok(total)
             }
@@ -747,7 +751,7 @@ ResidentDevSession: struct {
     publish_panel_events: fn(^self, events: ^^[JetDevtoolsEvent]) -> Int Err! {
         ^count: 0
         loop event in events.move() {
-            _: self.push_devtools_event(event.move())
+            _: self.push_devtools_event(^^event)!
             count += 1
         }
         Ok(count)

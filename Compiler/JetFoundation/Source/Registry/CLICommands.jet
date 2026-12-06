@@ -13,27 +13,29 @@ JET_CLI_RUN_INPUT_HELP: "\nA program reads its input through `input`; `jet help 
 // command takes is also that command's setting `<command>.<flag>`
 // (Compiler/JetCLI/Source/CLI/CommandSettings.jet) unless `typed` names the
 // JET_CLI_FLAG_TYPED_REASONS row that says why it is typed each time instead;
-// `value` is how it and its setting are written.
+// `value` is how it and its setting are written. `of` names the switch a
+// value flag belongs with (`--trace-file` is `--trace`'s): naming the value
+// flag turns that switch on, and the switch, its `--no-` form and its value
+// flags are one setting.
 JetCLIFlagSpec: struct {
     long: String,
     help: String,
     value: JetCLIFlagValue{JetCLIFlagValue.Switch},
     typed: String{""},
+    of: String{""},
 }
 
-// How a flag is written on the command line, and its setting's value.
-// Switch: the bare flag (`--check`); the setting true adds it, false leaves it
-// out. Bool: the bare flag or `=false` (`--small`, `--small=false`); the
-// setting true or false. Value: one value (`--color=always`, `-p server`);
-// the setting a string. Optional: bare or with one value (`--watch`,
-// `--watch=off`); the setting true, false or a string. Repeated: one value per
-// flag, as often as needed (`--deny=Net --deny=FS`); the setting a list of
-// strings.
+// How a flag is written on the command line, and its setting's value. Jet has
+// one flag syntax: a value is always the next word, never `--flag=value`.
+// Switch: the bare flag (`--small`); a `--` switch that is a setting (no
+// `typed` reason) also has its off form `--no-small`, and its setting is true
+// (writes `--small`) or false (writes `--no-small`). Value: one value, the
+// next word even when it starts with a dash (`--color always`, `-p server`);
+// the setting a string. Repeated: one value per flag, as often as needed
+// (`--deny Net --deny FS`); the setting a list of strings.
 JetCLIFlagValue: enum {
     Switch,
-    Bool,
     Value,
-    Optional,
     Repeated,
 }
 
@@ -56,9 +58,9 @@ JET_CLI_FLAG_TYPED_REASONS: #run { [JetCLIFlagTypedReason]{
 } }
 
 // The reason row `name` names, if one does.
-jet_cli_flag_typed_reason: fn(name: String) -> JetCLIFlagTypedReason? Never! {
+jet_cli_flag_typed_reason: fn(name: String) -> JetCLIFlagTypedReason? {
     loop row in JET_CLI_FLAG_TYPED_REASONS {
-        if row.name == name -> return Val(row.copy())  // copy: the registry keeps its row.
+        if row.name == name { return Val(row.copy()) }  // copy: the registry keeps its row.
     }
     None
 }
@@ -123,7 +125,6 @@ JET_CLI_HANDLERS: #run { [JetCLIHandlerSpec]{
     {key: "Logs", dispatch_word: "logs", keeps_group: false},
     {key: "Info", dispatch_word: "info", keeps_group: false},
     {key: "Outdated", dispatch_word: "outdated", keeps_group: false},
-    {key: "GcReport", dispatch_word: "gc", keeps_group: true},
     {key: "ProjectParts", dispatch_word: "parts", keeps_group: false},
     {key: "Toolchain", dispatch_word: "toolchain", keeps_group: false},
     {key: "SelfUpdate", dispatch_word: "self-update", keeps_group: false},
@@ -134,7 +135,6 @@ JET_CLI_HANDLERS: #run { [JetCLIHandlerSpec]{
     {key: "Lsp", dispatch_word: "lsp", keeps_group: false},
     {key: "Exec", dispatch_word: "exec", keeps_group: false},
     {key: "Env", dispatch_word: "env", keeps_group: true},
-    {key: "Cache", dispatch_word: "cache", keeps_group: true},
     {key: "Perf", dispatch_word: "perf", keeps_group: true},
     {key: "Reserved", dispatch_word: "reserved", keeps_group: false},
     {key: "Db", dispatch_word: "db", keeps_group: true},
@@ -158,11 +158,11 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "db",
         summary: "Run a bounded SQL console and manage database migrations",
-        frequency_rank: 55,
+        frequency_rank: 53,
         exhaustive: false,
         usage: Val("db [PATH] [--query SQL | --script PATH]"),
         actions: [JetCLIActionSpec]{
-            {name: "migrate", usage: "migrate new <Name> --up <SQL> [--down <SQL>] [--lock shared|exclusive] [--risk <note>]\nmigrate preview --target <name> [--to <version>|--step <count>]\nmigrate status --target <name>\nmigrate target --target <name> [--database <relative-path>] [--lock shared|exclusive]\nmigrate apply --target <name> [--to <version>|--step <count>] [--lock exclusive]\nmigrate step --target <name> <count> [--lock exclusive]\nmigrate rollback --target <name> [<version>|--step <count>] [--lock exclusive]\nmigrate resume --target <name>", summary: "Create, preview, inspect, apply, resume, and roll back versioned database migrations", handler: "Db", also_canonical_top_level: false},
+            {name: "migrate", usage: "migrate new <Name> --up <SQL> [--down <SQL>] [--lock-policy shared|exclusive] [--risk <note>]\nmigrate preview --target <name> [--to <version>|--step <count>]\nmigrate status --target <name>\nmigrate target --target <name> [--database <relative-path>] [--lock-policy shared|exclusive]\nmigrate apply --target <name> [--to <version>|--step <count>] [--lock-policy exclusive]\nmigrate step --target <name> <count> [--lock-policy exclusive]\nmigrate rollback --target <name> [<version>|--step <count>] [--lock-policy exclusive]\nmigrate resume --target <name>", summary: "Create, preview, inspect, apply, resume, and roll back versioned database migrations", handler: "Db", also_canonical_top_level: false},
         },
     },
     {
@@ -182,6 +182,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
             {name: "gates", usage: "gates [TARGET] [--live PID]", summary: "Show the complete compile-time gate ledger", handler: "InspectPlane", also_canonical_top_level: false},
             {name: "memory", usage: "memory [TARGET] [--live PID]", summary: "Show worst-case stack per entry point", handler: "InspectPlane", also_canonical_top_level: false},
             {name: "choices", usage: "choices [TARGET] [--live PID]", summary: "Show automatic compiler choices and their reasons", handler: "InspectPlane", also_canonical_top_level: false},
+            {name: "exports", usage: "exports [TARGET] [--json]", summary: "List a package's public exported names and their signatures", handler: "InspectPlane", also_canonical_top_level: false},
             {name: "live", usage: "live --attach PID [--once] [--json]", summary: "Watch the task tree, channels, deadlines and effects of a running program", handler: "InspectPlane", also_canonical_top_level: false},
             {name: "target", usage: "target [MACHINE] [--json]", summary: "List target machines or show the dossier of one", handler: "InspectPlane", also_canonical_top_level: false},
             {name: "events", usage: "events --schema", summary: "Print the JSON Schema of compiler events", handler: "InspectPlane", also_canonical_top_level: false},
@@ -189,7 +190,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
             {name: "query", usage: "query build <file.jet>", summary: "Search code and build information", handler: "Query", also_canonical_top_level: false},
             {name: "explain-build", usage: "explain-build <target|action|file> <file.jet>", summary: "Explain why a target, action, or file is rebuilt", handler: "ExplainBuild", also_canonical_top_level: false},
             {name: "compiler", usage: "compiler <lex|parse|check|source-map> <file>", summary: "Read compiler facts as versioned JSON", handler: "Compiler", also_canonical_top_level: false},
-            {name: "facts", usage: "facts --store=<schema|program|run> --kind=<kind> [SOURCE|RECEIPT] [--json]", summary: "Query typed compiler facts by store and kind", handler: "Facts", also_canonical_top_level: false},
+            {name: "facts", usage: "facts --store <schema|program|run> --kind <kind> [SOURCE|RECEIPT] [--json]", summary: "Query typed compiler facts by store and kind", handler: "Facts", also_canonical_top_level: false},
             {name: "impact", usage: "impact <file.jet> <symbol>", summary: "Show code affected by a symbol", handler: "Impact", also_canonical_top_level: false},
             {name: "footprint", usage: "footprint <file.jet:line[-line]> [--json]", summary: "Show what a block or line range reads, writes, and takes", handler: "Footprint", also_canonical_top_level: false},
             {name: "provenance", usage: "provenance [--json] [<dependency>]", summary: "Read dependency provenance", handler: "Provenance", also_canonical_top_level: false},
@@ -197,10 +198,10 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
             {name: "env", usage: "env [--json] [<env.jet|config.jet>]", summary: "List typed environment reads in a config surface", handler: "Env", also_canonical_top_level: false},
             {name: "semindex", usage: "semindex <file.jet>", summary: "Search the code index", handler: "Semindex", also_canonical_top_level: false},
             {name: "output", usage: "output <file.jet> [<address>]", summary: "Inspect one selected Output", handler: "Output", also_canonical_top_level: false},
-            {name: "expand", usage: "expand [--facts <inline|memory|web|effects|layout|derive|templates|callable-signature>] [--json] <file.jet>", summary: "Show expanded meaning of Jet code (use --json for canonical facts)", handler: "Expand", also_canonical_top_level: false},
+            {name: "expand", usage: "expand [--lens <source|inline|memory|web|effects|layout|origin|reflect|derive|templates|callable-signature|all>] [--marker <name>] [--json] <file.jet>", summary: "Show expanded meaning of Jet code (use --json for canonical facts)", handler: "Expand", also_canonical_top_level: true},
             {name: "schema", usage: "schema status\nschema squash --before <version>", summary: "Inspect saved data schema versions", handler: "Schema", also_canonical_top_level: false},
             {name: "codemod", usage: "codemod <plan.json> --dry-run\ncodemod apply <plan.json> [--yes]\ncodemod undo <log.json>", summary: "Preview or apply code changes", handler: "Codemod", also_canonical_top_level: false},
-            {name: "audit", usage: "audit copies [--json] [<entry.jet>]\naudit memory [--json]\naudit [--advisory-db <path>]", summary: "Inspect implicit copies, exercised memory witnesses, or dependencies", handler: "Audit", also_canonical_top_level: true},
+            {name: "audit", usage: "audit copies [--json] [<entry.jet>]\naudit retention [--json] [<entry.jet>]\naudit memory [--json]\naudit [--advisory-db <path>]", summary: "Inspect implicit copies, exercised memory witnesses, or dependencies", handler: "Audit", also_canonical_top_level: true},
             {name: "sbom", usage: "sbom [--cyclonedx]", summary: "Create a software bill of materials", handler: "Sbom", also_canonical_top_level: false},
             {name: "bind", usage: "bind <header.h> --pkg <lib>", summary: "Generate Jet bindings from a foreign header", handler: "Bind", also_canonical_top_level: true},
             {name: "logs", usage: "logs <pkg>", summary: "Show recent package build logs", handler: "Logs", also_canonical_top_level: false},
@@ -222,7 +223,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "project",
         summary: "Inspect project files and modules",
-        frequency_rank: 50,
+        frequency_rank: 48,
         exhaustive: true,
         usage: None,
         actions: [JetCLIActionSpec]{
@@ -249,7 +250,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "diff",
         summary: "Compare two Jet programs by meaning",
-        frequency_rank: 42,
+        frequency_rank: 41,
         exhaustive: false,
         usage: None,
         actions: [JetCLIActionSpec]{},
@@ -257,7 +258,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "merge",
         summary: "Merge Jet programs without losing code structure",
-        frequency_rank: 38,
+        frequency_rank: 37,
         exhaustive: false,
         usage: None,
         actions: [JetCLIActionSpec]{},
@@ -291,7 +292,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "generate",
         summary: "Run an explicit source generator with authority and a receipt",
-        frequency_rank: 60,
+        frequency_rank: 58,
         exhaustive: false,
         usage: Val("generate <GeneratorJob> [--apply|--dry-run] [--entry <file.jet>] [--json]"),
         actions: [JetCLIActionSpec]{},
@@ -307,7 +308,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "fill",
         summary: "Propose checked code for typed goals",
-        frequency_rank: 59,
+        frequency_rank: 57,
         exhaustive: false,
         usage: Val("fill <file.jet[:line]>"),
         actions: [JetCLIActionSpec]{},
@@ -317,15 +318,15 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
         summary: "Run tests",
         frequency_rank: 5,
         exhaustive: false,
-        usage: Val("test [<file.jet|dir>] [<filter>] [--profile=<name>] [--filter=<text>] [--shard=<i/n>] [--list] [--results=<file>] [-O0|-O1|-O2...] [--time-limit=<duration>] [--compiler=<jet>] [--capture=<failed|all|none>] [--docs] [-u]"),
+        usage: Val("test [<file.jet|dir>] [<filter>] [--profile <name>] [--filter <text>] [--shard <i/n>] [--list] [--results <file>] [-O0|-O1|-O2...] [--time-limit <duration>] [--compiler <jet>] [--capture <failed|all|none>] [--deny-warnings] [--docs] [-u]"),
         actions: [JetCLIActionSpec]{},
     },
     {
         name: "test-compare",
         summary: "Compare one recorded observation corpus against its relation",
-        frequency_rank: 58,
+        frequency_rank: 56,
         exhaustive: false,
-        usage: Val("test-compare <corpus.json> [--relation=<name>] [--json]"),
+        usage: Val("test-compare <corpus.json> [--relation <name>] [--json]"),
         actions: [JetCLIActionSpec]{},
     },
     {
@@ -357,15 +358,15 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "package",
         summary: "Create a desktop or game application bundle",
-        frequency_rank: 46,
+        frequency_rank: 45,
         exhaustive: false,
-        usage: Val("package --kind <desktop|game> --target <linux-appimage|macos-app|windows-msix> [--executable <path>|<source.jet>] [--output <path>] [--profile <dev|release|name>] [--phase <build,cook,stage,package,export,deploy,run>] [--backend <aot>] [--renderer <headless|ui>] [--cook-mode <fast|reproducible|scripts-only>] [--export-preset <default|store|headless>] [--deploy-to <path>] [--crash-reporter <off|on|opt-in>] [--crash-consent <not-requested|granted|denied>] [--dry-run] [--explain] [--resume|--cancel] [--clean|--scripts-only] [--run-now] [--package <id>] [--name <name>] [--version <version>] [--icon <path>] [--icon-format <png|icns|ico|svg>] [--icon-size <pixels>] [--publisher <name>] [--description <text>] [--update-channel <channel>] [--update-url <url>]"),
+        usage: Val("package --kind <desktop|game> --target <linux-appimage|macos-app|windows-msix> [--executable <path>|<source.jet>] [--output <path>] [--profile <dev|release|name>] [--phase <build,cook,stage,package,export,deploy,run>] [--backend <aot>] [--renderer <headless|ui>] [--cook-mode <fast|reproducible|scripts-only>] [--export-preset <default|store|headless>] [--deploy-to <path>] [--crash-reporter <off|on|opt-in>] [--crash-consent <not-requested|granted|denied>] [--dry-run] [--explain] [--resume|--cancel] [--clean|--scripts-only] [--run-now] [--package <id>] [--name <name>] [--bundle-version <version>] [--icon <path>] [--icon-format <png|icns|ico|svg>] [--icon-size <pixels>] [--publisher <name>] [--description <text>] [--update-channel <channel>] [--update-url <url>]"),
         actions: [JetCLIActionSpec]{},
     },
     {
         name: "flash",
         summary: "Flash firmware to a target board",
-        frequency_rank: 53,
+        frequency_rank: 51,
         exhaustive: false,
         usage: Val("flash --target <board.name> [--image <firmware.elf>] [--audit <target.json>] [--adapter <probe-rs|openocd|emulator>]"),
         actions: [JetCLIActionSpec]{},
@@ -381,7 +382,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "c++",
         summary: "Compile and link C++ with the pinned Jetpack toolchain",
-        frequency_rank: 40,
+        frequency_rank: 39,
         exhaustive: false,
         usage: Val("c++ [options] <sources>"),
         actions: [JetCLIActionSpec]{},
@@ -397,7 +398,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "try",
         summary: "Speculatively apply a plan and re-check its claims",
-        frequency_rank: 54,
+        frequency_rank: 52,
         exhaustive: false,
         usage: Val("try <plan.json>"),
         actions: [JetCLIActionSpec]{},
@@ -413,7 +414,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "crash",
         summary: "Name the functions and lines of a release crash report",
-        frequency_rank: 52,
+        frequency_rank: 50,
         exhaustive: false,
         usage: Val("crash < <report.txt>"),
         actions: [JetCLIActionSpec]{},
@@ -423,13 +424,13 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
         summary: "Try Jet code interactively",
         frequency_rank: 9,
         exhaustive: false,
-        usage: Val("repl [<file.jet>] [--project <dir>] [--allow=<RIGHTS>] [--deny=<RIGHTS>]"),
+        usage: Val("repl [<file.jet>] [--project <dir>] [--allow <RIGHTS>] [--deny <RIGHTS>]"),
         actions: [JetCLIActionSpec]{},
     },
     {
         name: "notebook",
         summary: "Open a Jet notebook (.jetnb) or Jupyter adapter",
-        frequency_rank: 39,
+        frequency_rank: 38,
         exhaustive: false,
         usage: None,
         actions: [JetCLIActionSpec]{},
@@ -514,25 +515,13 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
             {name: "sync", usage: "sync", summary: "Apply typed managed environment files", handler: "Env", also_canonical_top_level: false},
             {name: "info", usage: "info", summary: "Show the typed environment plan", handler: "Env", also_canonical_top_level: false},
             {name: "fetch-toolchain", usage: "fetch-toolchain", summary: "Download this jet's C toolchain pack for offline C builds", handler: "Env", also_canonical_top_level: false},
-            {name: "vars", usage: "vars [--command=COMMAND] [--json] [-- FLAGS]", summary: "List the compiler controls with each one's value and the source that set it", handler: "Env", also_canonical_top_level: false},
-        },
-    },
-    {
-        name: "cache",
-        summary: "Manage the machine-wide artifact store",
-        frequency_rank: 49,
-        exhaustive: true,
-        usage: None,
-        actions: [JetCLIActionSpec]{
-            {name: "status", usage: "status", summary: "Show machine-wide artifact store usage", handler: "Cache", also_canonical_top_level: true},
-            {name: "prune", usage: "prune --to <size>", summary: "Prune the artifact store to a target size", handler: "Cache", also_canonical_top_level: false},
-            {name: "limit", usage: "limit --host <size>", summary: "Set the host-wide artifact store limit", handler: "Cache", also_canonical_top_level: false},
+            {name: "vars", usage: "vars [--command COMMAND] [--json] [-- FLAGS]", summary: "List the compiler controls with each one's value and the source that set it", handler: "Env", also_canonical_top_level: false},
         },
     },
     {
         name: "remote",
         summary: "Manage host-owned remote builders",
-        frequency_rank: 56,
+        frequency_rank: 54,
         exhaustive: false,
         usage: None,
         actions: [JetCLIActionSpec]{},
@@ -540,7 +529,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "trust",
         summary: "Review or change trusted authority",
-        frequency_rank: 45,
+        frequency_rank: 44,
         exhaustive: false,
         usage: None,
         actions: [JetCLIActionSpec]{},
@@ -564,7 +553,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "bridge",
         summary: "Convert an existing Nix flake to Jet",
-        frequency_rank: 61,
+        frequency_rank: 59,
         exhaustive: false,
         usage: None,
         actions: [JetCLIActionSpec]{},
@@ -572,7 +561,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "config",
         summary: "Manage Jet settings and trust",
-        frequency_rank: 62,
+        frequency_rank: 60,
         exhaustive: false,
         usage: None,
         actions: [JetCLIActionSpec]{},
@@ -588,7 +577,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "remove",
         summary: "Remove a dependency",
-        frequency_rank: 57,
+        frequency_rank: 55,
         exhaustive: false,
         usage: None,
         actions: [JetCLIActionSpec]{},
@@ -604,7 +593,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "search",
         summary: "Search the local package catalog",
-        frequency_rank: 51,
+        frequency_rank: 49,
         exhaustive: false,
         usage: Val("search <query>"),
         actions: [JetCLIActionSpec]{},
@@ -612,7 +601,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "find",
         summary: "Find code by type, effect, or example",
-        frequency_rank: 44,
+        frequency_rank: 43,
         exhaustive: false,
         usage: Val("find [--effect <effect>] [--example <input -> output>] [<query>] [<file.jet|dir>]"),
         actions: [JetCLIActionSpec]{},
@@ -636,7 +625,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "split",
         summary: "Extract closed Package facts into Configs or members",
-        frequency_rank: 48,
+        frequency_rank: 47,
         exhaustive: false,
         usage: None,
         actions: [JetCLIActionSpec]{},
@@ -644,25 +633,15 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "fold",
         summary: "Reverse a recorded Package source transition",
-        frequency_rank: 43,
+        frequency_rank: 42,
         exhaustive: false,
         usage: None,
         actions: [JetCLIActionSpec]{},
     },
     {
-        name: "gc",
-        summary: "Show values moved into automatic memory management",
-        frequency_rank: 37,
-        exhaustive: false,
-        usage: None,
-        actions: [JetCLIActionSpec]{
-            {name: "report", usage: "report", summary: "Show values moved into automatic memory management", handler: "GcReport", also_canonical_top_level: false},
-        },
-    },
-    {
         name: "clean",
         summary: "Remove unused package-store data",
-        frequency_rank: 47,
+        frequency_rank: 46,
         exhaustive: false,
         usage: None,
         actions: [JetCLIActionSpec]{},
@@ -716,7 +695,7 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
     {
         name: "version",
         summary: "Show the Jet version",
-        frequency_rank: 41,
+        frequency_rank: 40,
         exhaustive: false,
         usage: None,
         actions: [JetCLIActionSpec]{},
@@ -727,6 +706,14 @@ JET_CLI_COMMANDS: #run { [JetCLICommandSpec]{
         frequency_rank: 19,
         exhaustive: false,
         usage: Val("help [<command>] [--sort frequency|az|za]"),
+        actions: [JetCLIActionSpec]{},
+    },
+    {
+        name: "primer",
+        summary: "Print the generated syntax, semantics, and Core primer for agents",
+        frequency_rank: 61,
+        exhaustive: false,
+        usage: Val("primer [--json] [--check] [--list-sections] [--section <name>]"),
         actions: [JetCLIActionSpec]{},
     },
 } }
@@ -783,13 +770,12 @@ JET_CLI_FORMS: #run { [JetCLIFormSpec]{
     // Needs a project root.
     {form: "inspect sbom", ported: false, card: 6418, argv: [String]{}},
     {form: "inspect --replay", ported: false, card: 6418, argv: [String]{}},
-    {form: "inspect expand <all lenses>", ported: false, card: 6418, argv: [String]{}},
     {form: "inspect <plane> --profile <name>", ported: false, card: 6418, argv: [String]{}},
     {form: "explain --reload", ported: false, card: 6418, argv: [String]{"explain", "--reload", "<file>"}},
     {form: "explain --cost", ported: true, card: 0, argv: [String]{"explain", "--cost", "<file>"}},
     {form: "lint --cost", ported: true, card: 0, argv: [String]{"lint", "--cost", "<file>"}},
-    {form: "prove --save", ported: false, card: 6418, argv: [String]{"prove", "--save=x", "<file>"}},
-    {form: "prove --unsave", ported: false, card: 6418, argv: [String]{"prove", "--unsave=x", "<file>"}},
+    {form: "prove --save", ported: true, card: 0, argv: [String]{"prove", "--save", "x", "<file>"}},
+    {form: "prove --unsave", ported: true, card: 0, argv: [String]{"prove", "--unsave", "x", "<file>"}},
     {form: "repl --console", ported: false, card: 6418, argv: [String]{"repl", "--console"}},
     {form: "repl --sandbox", ported: false, card: 6418, argv: [String]{"repl", "--sandbox", "data"}},
     {form: "repl --console-ttl", ported: false, card: 6418, argv: [String]{"repl", "--console-ttl", "5"}},
@@ -797,7 +783,7 @@ JET_CLI_FORMS: #run { [JetCLIFormSpec]{
     {form: "repl :rerun", ported: false, card: 6418, argv: [String]{}},
     {form: "debug --raw-frames", ported: false, card: 6730, argv: [String]{"debug", "--raw-frames", "<file>"}},
     {form: "debug --record", ported: true, card: 0, argv: [String]{}},
-    {form: "debug --replay", ported: true, card: 0, argv: [String]{"debug", "--replay=x", "<file>"}},
+    {form: "debug --replay", ported: true, card: 0, argv: [String]{"debug", "--replay", "x", "<file>"}},
     {form: "jobs --graph", ported: false, card: 6632, argv: [String]{"jobs", "--graph"}},
     {form: "jobs --status", ported: false, card: 6632, argv: [String]{"jobs", "--status"}},
     {form: "jobs --explain", ported: false, card: 6632, argv: [String]{"jobs", "--explain"}},
@@ -805,80 +791,76 @@ JET_CLI_FORMS: #run { [JetCLIFormSpec]{
     // Build flags, targets and profiles.
     {form: "build --lib", ported: true, card: 0, argv: [String]{"build", "--lib", "<file>"}},
     // `--output` selects no Library yet, so `build --lib` refuses it too.
-    {form: "build --lib --output", ported: false, card: 6418, argv: [String]{"build", "--lib", "--output=x", "<file>"}},
-    {form: "build --verify", ported: false, card: 6418, argv: [String]{"build", "--verify", "x"}},
+    {form: "build --lib --output", ported: false, card: 6418, argv: [String]{"build", "--lib", "--output", "x", "<file>"}},
+    {form: "build --verify", ported: true, card: 0, argv: [String]{"build", "--verify", "x"}},
     {form: "build --import", ported: false, card: 6418, argv: [String]{"build", "--import", "<file>"}},
-    {form: "build --builder", ported: false, card: 6418, argv: [String]{"build", "--builder=x", "<file>"}},
-    {form: "build --output", ported: false, card: 6418, argv: [String]{"build", "--output=x", "<file>"}},
+    {form: "build --builder", ported: false, card: 6418, argv: [String]{"build", "--builder", "x", "<file>"}},
+    {form: "build --output", ported: false, card: 6418, argv: [String]{"build", "--output", "x", "<file>"}},
     // Refused until the shared watch engine drives `jet build`, never a silent single build.
     {form: "build --watch", ported: false, card: 6418, argv: [String]{"build", "--watch", "<file>"}},
-    {form: "build --target <name>", ported: false, card: 6418, argv: [String]{"build", "--target=hosted", "<file>"}},
-    {form: "build --target web", ported: true, card: 0, argv: [String]{"build", "--target=web", "<file>"}},
-    {form: "build --target wasm.browser", ported: true, card: 0, argv: [String]{"build", "--target=wasm.browser", "<file>"}},
-    {form: "build --target wasm.no-os", ported: false, card: 5201, argv: [String]{"build", "--target=wasm.no-os", "<file>"}},
-    {form: "build --target wasm.wasi", ported: false, card: 5201, argv: [String]{"build", "--target=wasm.wasi", "<file>"}},
-    {form: "build --profile ci", ported: false, card: 6418, argv: [String]{"build", "--profile=ci", "<file>"}},
-    {form: "build --profile hardened", ported: true, card: 6418, argv: [String]{"build", "--profile=hardened", "<file>"}},
-    {form: "run --profile ci", ported: false, card: 6418, argv: [String]{"run", "--profile=ci", "<file>"}},
-    {form: "run --profile hardened", ported: true, card: 6418, argv: [String]{"run", "--profile=hardened", "<file>"}},
-    {form: "dev --profile ci", ported: false, card: 6418, argv: [String]{"dev", "--profile=ci", "<file>"}},
-    {form: "dev --profile hardened", ported: true, card: 6418, argv: [String]{"dev", "--profile=hardened", "<file>"}},
-    {form: "test --profile ci", ported: false, card: 6418, argv: [String]{"test", "--profile=ci", "<file>"}},
-    {form: "test --profile hardened", ported: true, card: 6418, argv: [String]{"test", "--profile=hardened", "<file>"}},
+    {form: "build --target <name>", ported: false, card: 6418, argv: [String]{"build", "--target", "hosted", "<file>"}},
+    {form: "build --target web", ported: true, card: 0, argv: [String]{"build", "--target", "web", "<file>"}},
+    {form: "build --target wasm.browser", ported: true, card: 0, argv: [String]{"build", "--target", "wasm.browser", "<file>"}},
+    {form: "build --target wasm.no-os", ported: false, card: 5201, argv: [String]{"build", "--target", "wasm.no-os", "<file>"}},
+    {form: "build --target wasm.wasi", ported: false, card: 5201, argv: [String]{"build", "--target", "wasm.wasi", "<file>"}},
+    {form: "build --profile ci", ported: false, card: 6418, argv: [String]{"build", "--profile", "ci", "<file>"}},
+    {form: "build --profile hardened", ported: true, card: 6418, argv: [String]{"build", "--profile", "hardened", "<file>"}},
+    {form: "run --profile ci", ported: false, card: 6418, argv: [String]{"run", "--profile", "ci", "<file>"}},
+    {form: "run --profile hardened", ported: true, card: 6418, argv: [String]{"run", "--profile", "hardened", "<file>"}},
+    {form: "dev --profile ci", ported: false, card: 6418, argv: [String]{"dev", "--profile", "ci", "<file>"}},
+    {form: "dev --profile hardened", ported: true, card: 6418, argv: [String]{"dev", "--profile", "hardened", "<file>"}},
+    {form: "test --profile ci", ported: false, card: 6418, argv: [String]{"test", "--profile", "ci", "<file>"}},
+    {form: "test --profile hardened", ported: true, card: 6418, argv: [String]{"test", "--profile", "hardened", "<file>"}},
     // `jet run` flags (JET_CLI_RUN_PORTED_FLAGS lists the ported ones).
-    {form: "run --env", ported: false, card: 6418, argv: [String]{"run", "--env=x", "<file>"}},
-    {form: "run --fixtures", ported: false, card: 6418, argv: [String]{"run", "--fixtures=x", "<file>"}},
-    {form: "run --gc-trace", ported: false, card: 6418, argv: [String]{"run", "--gc-trace", "<file>"}},
+    {form: "run --env", ported: false, card: 6418, argv: [String]{"run", "--env", "x", "<file>"}},
+    {form: "run --fixtures", ported: false, card: 6418, argv: [String]{"run", "--fixtures", "x", "<file>"}},
     {form: "run --locked", ported: false, card: 6418, argv: [String]{"run", "--locked", "<file>"}},
     {form: "run --observe", ported: true, card: 0, argv: [String]{"run", "--observe", "<file>"}},
-    {form: "run --log", ported: true, card: 0, argv: [String]{"run", "--log=warn", "<file>"}},
-    {form: "dev --log", ported: true, card: 0, argv: [String]{"dev", "--log=warn", "<file>"}},
+    {form: "run --log", ported: true, card: 0, argv: [String]{"run", "--log", "warn", "<file>"}},
+    {form: "dev --log", ported: true, card: 0, argv: [String]{"dev", "--log", "warn", "<file>"}},
     {form: "run --deep-checks", ported: true, card: 0, argv: [String]{"run", "--deep-checks", "<file>"}},
     {form: "dev --deep-checks", ported: true, card: 0, argv: [String]{"dev", "--deep-checks", "<file>"}},
     {form: "run --offline", ported: false, card: 6418, argv: [String]{"run", "--offline", "<file>"}},
-    {form: "run --output", ported: false, card: 6418, argv: [String]{"run", "--output=x", "<file>"}},
-    {form: "run --preset", ported: false, card: 6418, argv: [String]{"run", "--preset=x", "<file>"}},
-    {form: "run --record", ported: true, card: 0, argv: [String]{"run", "--record=x", "<file>"}},
-    {form: "run --target", ported: false, card: 6418, argv: [String]{"run", "--target=x", "<file>"}},
+    {form: "run --output", ported: false, card: 6418, argv: [String]{"run", "--output", "x", "<file>"}},
+    {form: "run --preset", ported: false, card: 6418, argv: [String]{"run", "--preset", "x", "<file>"}},
+    {form: "run --record", ported: true, card: 0, argv: [String]{"run", "--record", "x", "<file>"}},
+    {form: "run --target", ported: false, card: 6418, argv: [String]{"run", "--target", "x", "<file>"}},
     {form: "run --watch", ported: false, card: 6418, argv: [String]{"run", "--watch", "<file>"}},
     {form: "run <package>@nixpkgs", ported: false, card: 6632, argv: [String]{"run", "hello@nixpkgs"}},
     // `jet dev` hosts and flags.
     {form: "dev --canvas", ported: true, card: 0, argv: [String]{"dev", "--canvas", "<file>"}},
-    {form: "dev --app", ported: false, card: 5931, argv: [String]{"dev", "--app=f", "<file>"}},
-    {form: "dev --share", ported: false, card: 5931, argv: [String]{"dev", "--share=lan", "<file>"}},
+    {form: "dev --app", ported: false, card: 5931, argv: [String]{"dev", "--app", "f", "<file>"}},
+    {form: "dev --share", ported: false, card: 5931, argv: [String]{"dev", "--share", "lan", "<file>"}},
     {form: "dev --canvas-audit", ported: false, card: 5931, argv: [String]{"dev", "--canvas-audit", "<file>"}},
-    {form: "dev --canvas-authority", ported: false, card: 5931, argv: [String]{"dev", "--canvas-authority=x", "<file>"}},
-    {form: "dev --canvas-host", ported: true, card: 0, argv: [String]{"dev", "--canvas", "--canvas-host=x", "<file>"}},
-    {form: "dev --canvas-port", ported: true, card: 0, argv: [String]{"dev", "--canvas", "--canvas-port=1", "<file>"}},
-    {form: "dev --canvas-transport", ported: false, card: 5931, argv: [String]{"dev", "--canvas-transport=x", "<file>"}},
-    {form: "dev --env", ported: false, card: 5931, argv: [String]{"dev", "--env=x", "<file>"}},
-    {form: "dev --fixtures", ported: false, card: 5931, argv: [String]{"dev", "--fixtures=x", "<file>"}},
-    {form: "dev --gc-trace", ported: false, card: 5931, argv: [String]{"dev", "--gc-trace", "<file>"}},
-    {form: "dev --output", ported: false, card: 5931, argv: [String]{"dev", "--output=x", "<file>"}},
-    {form: "dev --no-capture", ported: false, card: 5931, argv: [String]{"dev", "--no-capture", "<file>"}},
+    {form: "dev --canvas-authority", ported: false, card: 5931, argv: [String]{"dev", "--canvas-authority", "x", "<file>"}},
+    {form: "dev --canvas-host", ported: true, card: 0, argv: [String]{"dev", "--canvas", "--canvas-host", "x", "<file>"}},
+    {form: "dev --canvas-port", ported: true, card: 0, argv: [String]{"dev", "--canvas", "--canvas-port", "1", "<file>"}},
+    {form: "dev --canvas-transport", ported: false, card: 5931, argv: [String]{"dev", "--canvas-transport", "x", "<file>"}},
+    {form: "dev --env", ported: false, card: 5931, argv: [String]{"dev", "--env", "x", "<file>"}},
+    {form: "dev --fixtures", ported: false, card: 5931, argv: [String]{"dev", "--fixtures", "x", "<file>"}},
+    {form: "dev --output", ported: false, card: 5931, argv: [String]{"dev", "--output", "x", "<file>"}},
+    {form: "dev --no-capture", ported: true, card: 0, argv: [String]{"dev", "--no-capture", "<file>"}},
     {form: "dev --offline", ported: false, card: 5931, argv: [String]{"dev", "--offline", "<file>"}},
-    {form: "dev --preset", ported: false, card: 5931, argv: [String]{"dev", "--preset=x", "<file>"}},
-    {form: "dev --record", ported: false, card: 5931, argv: [String]{"dev", "--record=x", "<file>"}},
+    {form: "dev --preset", ported: false, card: 5931, argv: [String]{"dev", "--preset", "x", "<file>"}},
+    {form: "dev --record", ported: false, card: 5931, argv: [String]{"dev", "--record", "x", "<file>"}},
     {form: "dev --restart", ported: false, card: 5931, argv: [String]{"dev", "--restart", "<file>"}},
     {form: "dev --swap", ported: false, card: 5931, argv: [String]{"dev", "--swap", "<file>"}},
-    {form: "dev --target", ported: false, card: 5931, argv: [String]{"dev", "--target=x", "<file>"}},
-    {form: "dev --token", ported: false, card: 5931, argv: [String]{"dev", "--token=x", "<file>"}},
+    {form: "dev --target", ported: false, card: 5931, argv: [String]{"dev", "--target", "x", "<file>"}},
+    {form: "dev --token", ported: false, card: 5931, argv: [String]{"dev", "--token", "x", "<file>"}},
     {form: "dev --try-anyway", ported: false, card: 5931, argv: [String]{"dev", "--try-anyway", "<file>"}},
     // `jet test` flags; an unported test setting (TestSettings.jet) has its flag's row here.
-    {form: "test --where", ported: false, card: 6418, argv: [String]{"test", "--where=x", "<file>"}},
+    {form: "test --where", ported: false, card: 6418, argv: [String]{"test", "--where", "x", "<file>"}},
     {form: "test --watch", ported: false, card: 6418, argv: [String]{"test", "--watch", "<file>"}},
-    {form: "test --time", ported: false, card: 6015, argv: [String]{"test", "--time=5", "<file>"}},
-    {form: "test --corpus", ported: false, card: 6015, argv: [String]{"test", "--corpus=d", "<file>"}},
-    {form: "test --browser", ported: true, card: 4954, argv: [String]{"test", "--browser=chromium,firefox", "<file>"}},
-    {form: "test --browser-retries", ported: true, card: 4954, argv: [String]{"test", "--browser-retries=2", "<file>"}},
-    {form: "test --browser-reporter", ported: true, card: 4954, argv: [String]{"test", "--browser-reporter=json", "<file>"}},
+    {form: "test --time", ported: false, card: 6015, argv: [String]{"test", "--time", "5", "<file>"}},
+    {form: "test --corpus", ported: false, card: 6015, argv: [String]{"test", "--corpus", "d", "<file>"}},
+    {form: "test --browser-engines", ported: true, card: 4954, argv: [String]{"test", "--browser-engines", "chromium", "--browser-engines", "firefox", "<file>"}},
+    {form: "test --browser-retries", ported: true, card: 4954, argv: [String]{"test", "--browser-retries", "2", "<file>"}},
+    {form: "test --browser-reporter", ported: true, card: 4954, argv: [String]{"test", "--browser-reporter", "json", "<file>"}},
     {form: "test --browser-ui", ported: true, card: 4954, argv: [String]{"test", "--browser-ui", "<file>"}},
     {form: "test --browser-visual", ported: false, card: 4954, argv: [String]{"test", "--browser-visual", "<file>"}},
     {form: "test --browser-trace", ported: true, card: 4954, argv: [String]{"test", "--browser-trace", "<file>"}},
-    {form: "test --browser-scaffold", ported: true, card: 6418, argv: [String]{"test", "--browser-scaffold=browser_tests"}},
+    {form: "test --browser-scaffold", ported: true, card: 6418, argv: [String]{"test", "--browser-scaffold", "browser_tests"}},
     // Shapes: what the command meets, after the words that name the command.
-    // A bare `--shuffle` seeds from the clock, which the Jet host does not read yet.
-    {form: "<--shuffle without a seed>", ported: false, card: 6418, argv: [String]{"test", "--shuffle", "<file>"}},
     // Only a native test run is instrumented; a corpus row never is.
     {form: "<corpus run with --coverage>", ported: false, card: 6418, argv: [String]{}},
     {form: "<package build with --sbom>", ported: false, card: 6418, argv: [String]{}},
@@ -920,10 +902,16 @@ JET_CLI_FORMS: #run { [JetCLIFormSpec]{
 // build option's shares that option's rows, which say both.
 JET_CLI_FLAGS: #run jet_cli_flag_rows()
 
-jet_cli_flag_rows: fn() -> [JetCLIFlagSpec] Never! {
+jet_cli_flag_rows: fn() -> [JetCLIFlagSpec] {
     ^rows: [JetCLIFlagSpec]{}
     loop spec in JET_CLI_FIXED_FLAGS {
-        rows.push(spec.copy())
+        // A fixed row that is also a `jet test` setting's flag (`--browser`)
+        // says what it does for test, unless its own help already names test.
+        ^entry: spec.copy()
+        if !entry.help.contains("test") && jet_cli_test_setting_of_flag(entry.long) == .Val(entry_setting) {
+            entry.help = "{entry.help}; with test: {jet_cli_test_setting_text(entry_setting)}"
+        }
+        rows.push(entry)
         if spec.long == "--profile" {
             loop option in JET_BUILD_OPTIONS {
                 ^help: "With build/run/dev/test/inspect: {option.help}"
@@ -936,7 +924,7 @@ jet_cli_flag_rows: fn() -> [JetCLIFlagSpec] Never! {
                         }
                         rows.push(JetCLIFlagSpec{long: build_option_level_flag(value), help: level_help})
                     }
-                    next
+                    skip
                 }
                 flag: build_option_flag(option.name)
                 if jet_cli_test_setting_of_flag(flag) == .Val(row) {
@@ -946,46 +934,48 @@ jet_cli_flag_rows: fn() -> [JetCLIFlagSpec] Never! {
             }
         }
         if spec.long == "--threads" {
-            loop control in JET_CLI_CONTROLS -> rows.push(jet_cli_control_flag_row(control))
+            loop control in JET_CLI_CONTROLS { rows.push(jet_cli_control_flag_row(control)) }
         }
-        if spec.long != "--explain-partition" -> next
+        if spec.long != "--explain-partition" { skip }
         loop setting in JET_TEST_SETTINGS {
             // A Levels setting's flags are its Level option's rows.
-            if setting.kind == .Levels -> next
+            if setting.kind == .Levels { skip }
             flag: test_setting_flag(setting.name)
             // The lambdas take their own names: a capture moves the name it reads.
             fixed_flag: flag.copy()  // copy: the fixed-row lambda's own name.
-            if JET_CLI_FIXED_FLAGS.any(fn(fixed) { fixed.long == fixed_flag }) -> next
+            if JET_CLI_FIXED_FLAGS.any(fn(fixed) { fixed.long == fixed_flag }) { skip }
             option_flag: flag.copy()  // copy: the build-option lambda's own name.
             if JET_BUILD_OPTIONS.any(fn(option) { build_option_flag(option.name) == option_flag }) {
-                next
+                skip
             }
-            rows.push(JetCLIFlagSpec{long: flag, help: jet_cli_test_setting_help(setting), value: jet_cli_test_setting_value(setting), typed: setting.typed})
+            rows.push(JetCLIFlagSpec{long: flag, help: jet_cli_test_setting_help(setting), value: jet_cli_test_setting_value(setting), typed: setting.typed, of: if setting.of == "" { "" } else { test_setting_flag(setting.of) }})
         }
     }
     rows
 }
 
-// How a build option's flag is written: a Bool row with no third value
-// (`--small`, `--small=false`) is Bool, a List or Hooks row one flag per
-// item, any other row one value (`--bounds=off`, `--debug-info=split`).
-jet_cli_build_option_value: fn(option: BuildOptionRow) -> JetCLIFlagValue Never! {
-    if build_option_listed(option) -> return JetCLIFlagValue.Repeated
-    if option.kind == .Bool && option.values.len() == 2 -> return JetCLIFlagValue.Bool
+// How a build option's flag is written: a Switch row (build_option_switch:
+// `--small`, `--no-small`) is a Switch, a List or Hooks row one flag per
+// item, any other row one value (`--bounds off`, `--debug-info split`).
+jet_cli_build_option_value: fn(option: BuildOptionRow) -> JetCLIFlagValue {
+    if build_option_listed(option) { return JetCLIFlagValue.Repeated }
+    if build_option_switch(option) { return JetCLIFlagValue.Switch }
     JetCLIFlagValue.Value
 }
 
-// How a `jet test` setting's flag is written: a Switch row is Bool
-// (`--serial`, `--serial=false`), any other row one value (`--shard=3/8`).
-jet_cli_test_setting_value: fn(setting: TestSettingRow) -> JetCLIFlagValue Never! {
-    if setting.kind == .Switch -> return JetCLIFlagValue.Bool
+// How a `jet test` setting's flag is written: a Switch row is a Switch
+// (`--serial`, `--no-serial`), a List row one flag per item
+// (`--browser-engines firefox`), any other row one value (`--shard 3/8`).
+jet_cli_test_setting_value: fn(setting: TestSettingRow) -> JetCLIFlagValue {
+    if setting.kind == .Switch { return JetCLIFlagValue.Switch }
+    if setting.kind == .List { return JetCLIFlagValue.Repeated }
     JetCLIFlagValue.Value
 }
 
 // The `jet test` setting whose flag is `flag`, if one is.
-jet_cli_test_setting_of_flag: fn(flag: String) -> TestSettingRow? Never! {
+jet_cli_test_setting_of_flag: fn(flag: String) -> TestSettingRow? {
     loop setting in JET_TEST_SETTINGS {
-        if test_setting_flag(setting.name) == flag -> return Val(setting.copy())  // copy: the registry keeps its row.
+        if test_setting_flag(setting.name) == flag { return Val(setting.copy()) }  // copy: the registry keeps its row.
     }
     None
 }
@@ -1000,13 +990,13 @@ jet_cli_test_setting_of_flag: fn(flag: String) -> TestSettingRow? Never! {
 }
 
 // A setting's help line: what it does and its three spellings.
-jet_cli_test_setting_help: fn(setting: TestSettingRow) -> String Never! {
+jet_cli_test_setting_help: fn(setting: TestSettingRow) -> String {
     "With test: {jet_cli_test_setting_text(setting)}"
 }
 
 // A setting's help after its `With test: ` scope. Help leaves out the flag of
 // an unported setting through the command model (JET_CLI_FORMS).
-jet_cli_test_setting_text: fn(setting: TestSettingRow) -> String Never! {
+jet_cli_test_setting_text: fn(setting: TestSettingRow) -> String {
     "{setting.help}; {test_setting_spellings(setting)}"
 }
 
@@ -1016,7 +1006,8 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--once", help: "With inspect live: Print one view and exit instead of watching"},
     {long: "--observe", help: "With run: Expose bounded live runtime facts for attachment"},
     {long: "--log", help: "With run/dev: Set the log level filter, such as warn,shop.db=debug; above JET_LOG", value: JetCLIFlagValue.Value},
-    {long: "--deep-checks", help: "With run/dev/test/build/debug/repl: Keep every deep check, or with =<scope> (repeatable) those of one package, module, type or function, such as =tree", value: JetCLIFlagValue.Optional, typed: "operand"},
+    {long: "--deep-checks", help: "With run/dev/test/build/debug/repl: Keep every deep check", typed: "operand"},
+    {long: "--deep-checks-in", help: "With run/dev/test/build/debug/repl: Keep the deep checks of one package, module, type or function, such as tree (repeatable)", value: JetCLIFlagValue.Repeated, typed: "operand", of: "--deep-checks"},
     {long: "--raw-frames", help: "With debug: Show generated Rust frames and scopes (expert)"},
     {long: "--dap", help: "With debug: Speak the Debug Adapter Protocol over stdio"},
     {long: "--build", help: "With debug: Debug the build `jet build` runs with the same words: breakpoints in prep blocks, prep fn recipes, marker bodies and build: fn"},
@@ -1031,7 +1022,7 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--repo", help: "With merge install-driver: Git worktree to configure", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--json", help: "Emit machine-readable facts or diagnostics"},
     {long: "--topic", help: "With inspect digest: Emit one digest topic", value: JetCLIFlagValue.Value},
-    {long: "--to", help: "With publish/cache/db migrate: Foreign registry, prune target size, or migration target version", value: JetCLIFlagValue.Value, typed: "operand"},
+    {long: "--to", help: "With publish/db migrate: Foreign registry or migration target version", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--list-topics", help: "With inspect digest: List digest topics"},
     {long: "--kind", help: "With inspect gates/package/facts: Filter one gate, bundle, or fact kind", value: JetCLIFlagValue.Value},
     {long: "--store", help: "With inspect facts: Read facts from one store (schema, or program SOURCE)", value: JetCLIFlagValue.Value},
@@ -1040,7 +1031,9 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     // confirmations); never suppresses errors or requested data.
     {long: "--quiet", help: "Suppress non-error status output"},
     {long: "--color", help: "Color: auto | always | never", value: JetCLIFlagValue.Value},
-    {long: "--version", help: "With package/new: Set bundle or migration version; global flag prints compiler version", value: JetCLIFlagValue.Optional, typed: "operand"},
+    {long: "--version", help: "Print the compiler version", typed: "operand"},
+    {long: "--bundle-version", help: "With package: Set the bundle version", value: JetCLIFlagValue.Value, typed: "operand"},
+    {long: "--migration-version", help: "With new: Set the migration version", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--endpoint", help: "With self-update: Signed toolchain channel endpoint", value: JetCLIFlagValue.Value},
     {long: "--channel", help: "With self-update: Toolchain channel name", value: JetCLIFlagValue.Value},
     {long: "--platform", help: "With self-update: Toolchain target triple", value: JetCLIFlagValue.Value},
@@ -1052,24 +1045,27 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--route", help: "With new: Alias for `--path`", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--model", help: "With new: Model name recorded beside the route source", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--allow-unofficial", help: "With self-update: Explicitly allow a local keyless channel", typed: "authority"},
-    {long: "--check", help: "With fmt/doc/split/fold: Check or preview without changing files (CI gate)"},
+    {long: "--check", help: "With fmt/doc/split/fold/primer: Check or preview without changing files (CI gate)"},
+    {long: "--section", help: "With primer: Emit one primer section", value: JetCLIFlagValue.Value},
+    {long: "--list-sections", help: "With primer: List primer sections"},
     {long: "--lang", help: "With fmt: Delegate non-Jet files to the environment formatter for this language", value: JetCLIFlagValue.Value},
+    {long: "--stdout", help: "With fmt: Print each formatted source to standard output and write no file"},
+    {long: "--check-lines", help: "With fmt: Check as --check does, naming each changed line range as path:first-last"},
     {long: "--diff", help: "With fmt --check: Also print unified diffs for each changed file"},
     {long: "--simplify", help: "With fmt: Rewrite to the simplest canonical spelling"},
     {long: "--changed", help: "With fmt: Format only VCS-changed .jet files (requires git)"},
     {long: "--explicit-copies", help: "With fmt: Materialize implicit read-view copies as `.copy()`"},
-    {long: "--explicit-failures", help: "With fmt: Write `?` at each call that can pass a failure up"},
     {long: "--skipped", help: "With project parts: Show modules omitted from automatic discovery"},
     {long: "--stdin-path", help: "With fmt -: Path label used in diagnostics when reading from stdin", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--lib", help: "With build: Emit the native Library and C header"},
     {long: "--output", help: "With build/run/dev/jobs/package: Select a named output, which Canvas uses as the initial selection; with build --lib: Select the native Library", value: JetCLIFlagValue.Value},
     {long: "--locked", help: "With build/fetch/jobs/run/inspect gates: Require locked dependency and provenance facts"},
-    {long: "--sha256", help: "With run: Pin the first fetch of a URL target to this sha256, as --sha256=HEX", value: JetCLIFlagValue.Value, typed: "operand"},
+    {long: "--sha256", help: "With run: Pin the first fetch of a URL target to this sha256, as --sha256 HEX", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--effect", help: "With find: Require an effect such as FS.Read", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--example", help: "With find: Search by input/output example", value: JetCLIFlagValue.Value, typed: "operand"},
     // Script locking folds into `fetch`, not a separate verb.
-    {long: "--lock", help: "With fetch/db migrate/new: Lock dependency fetching or choose a migration/scaffold lock policy", value: JetCLIFlagValue.Optional},
-    {long: "--host", help: "With cache limit: Host-wide store cap", value: JetCLIFlagValue.Value},
+    {long: "--lock", help: "With fetch: Lock dependency fetching"},
+    {long: "--lock-policy", help: "With db migrate/new: Choose the migration or scaffold lock policy", value: JetCLIFlagValue.Value},
     // Select workspace members: one for run/dev/debug/check/build/jobs, and each
     // one named (repeatable) for test/doc.
     {long: "-p", help: "With run/dev/debug/check/build/test/doc/jobs: Pick a workspace member by name", value: JetCLIFlagValue.Value},
@@ -1079,7 +1075,7 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     // usage-string prose (`NestedCommandSpec.usage`), invisible to
     // `is_known_flag`/`closest_flag` (E2102 "did you mean"), the man page,
     // and shell completions. Real rows here fix all three renderers at once.
-    {long: "--no-sign", help: "With publish: Skip the optional author signature (registry metadata is still signed)"},
+    {long: "--sign", help: "With publish: Add the optional author signature, on by default (registry metadata is always signed)"},
     {long: "--registry", help: "With keygen/key: Registry name to generate or manage a signing key for", value: JetCLIFlagValue.Value},
     {long: "--pkg", help: "With bind: Library name for the generated binding module", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--shape", help: "With bind: Binding facade shape: automatic or native", value: JetCLIFlagValue.Value},
@@ -1101,9 +1097,9 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--online", help: "With doctor/inspect gates: Allow network checks"},
     {long: "--fix", help: "With doctor: Apply auto-fixable problems", typed: "destructive"},
     {long: "--dry-run", help: "With fix/fmt/package/rewrite commands/generate: Preview changes without writing"},
-    {long: "--entry", help: "With generate: Source file containing the generator job", value: JetCLIFlagValue.Value, typed: "operand"},
+    {long: "--entry", help: "With build/run/check/test/dev/generate: Select a declared entry or generator job source file", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--keep", help: "With try: Keep a clean speculative edit", typed: "destructive"},
-    {long: "--edition", help: "With fix: Apply edition migration rewrites --edition=<year>", value: JetCLIFlagValue.Value, typed: "operand"},
+    {long: "--edition", help: "With fix: Apply edition migration rewrites --edition <year>", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--all", help: "With fix: Apply safety classes beyond formatting and behavior-preserving; with help: Also list every form this `jet` has not built yet, with the Tower card that owns its port"},
     {long: "--markers", help: "With fix: Move every marker set above its declaration or into its body --markers <inside|above>", value: JetCLIFlagValue.Value},
     {long: "--try-anyway", help: "With dev/inspect gates: Evaluate past unsupported features (no guarantees)", typed: "destructive"},
@@ -1111,14 +1107,14 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--swap", help: "With dev: Hot-swap compatible edits and restart after type changes"},
     {long: "--reload", help: "With explain: Explain the checked reload decision for a source or project path", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--caps", help: "With explain effects: List every effect cap written under a file or directory"},
-    {long: "--watch", help: "With run/dev/test/jobs/build: Re-run on dependency changes (--watch=off runs once); with test: off by default, keys r=failed, a=all, o=output; with jobs: --watch[=<on|off>]", value: JetCLIFlagValue.Optional},
+    {long: "--watch", help: "With run/dev/test/jobs/build: Re-run on dependency changes; with dev: on by default, --no-watch runs once; with test: off by default, keys r=failed, a=all, o=output"},
     {long: "--graph", help: "With jobs: Show the checked job dependency graph"},
     {long: "--status", help: "With jobs: Show fresh or stale status for declared jobs"},
     {long: "--explain", help: "With jobs/package: Explain dependencies, phases, cache identity, and admission facts"},
     {long: "--canvas", help: "With dev: Open the full Canvas IDE over this dev session"},
     {long: "--app", help: "With dev: Select a checked local-app function", value: JetCLIFlagValue.Value},
     {long: "--share", help: "With dev: Select local-app sharing authority: loopback or lan", value: JetCLIFlagValue.Value},
-    {long: "--port", help: "With dev: Serve the web build on this preview listener port, as --port=N (0 lets the listener choose)", value: JetCLIFlagValue.Value},
+    {long: "--port", help: "With dev: Serve the web build on this preview listener port, as --port N (0 lets the listener choose)", value: JetCLIFlagValue.Value},
     {long: "--canvas-host", help: "With dev: With --canvas, bind host (loopback by default)", value: JetCLIFlagValue.Value},
     {long: "--canvas-port", help: "With dev: With --canvas, bind an explicit port", value: JetCLIFlagValue.Value},
     {long: "--canvas-transport", help: "With dev: With --canvas, select the named transport", value: JetCLIFlagValue.Value},
@@ -1137,13 +1133,13 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     // E2-M16 flags.
     // `jet run` delegates project environment realization
     // to Jetpack unless the caller explicitly opts out.
-    {long: "--no-prepare", help: "With run: Refuse Jetpack project environment preparation"},
+    {long: "--prepare", help: "With run: Prepare the Jetpack project environment first, on by default"},
     {long: "-e", help: "With run: Run CODE as the body of the program's run function and show its last value, as jet -e CODE [<args>]; jet run - reads the program from standard input", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--pure", help: "With eval: Reject code with side effects"},
-    {long: "--allow", help: "With run/build/jobs/repl/db/inspect gates: Allow comma-separated effect roots or leaves as --allow=RIGHTS", value: JetCLIFlagValue.Repeated, typed: "authority"},
+    {long: "--allow", help: "With run/build/jobs/repl/db/inspect gates: Allow comma-separated effect roots or leaves as --allow RIGHTS", value: JetCLIFlagValue.Repeated, typed: "authority"},
     {long: "--allow-all", help: "With run/build/inspect gates: Allow every effect, as --allow with every right, so a run names none; --deny still wins", typed: "authority"},
     {long: "-A", help: "Short form of --allow-all"},
-    {long: "--deny", help: "With run/build/jobs/repl/db/inspect gates: Deny comma-separated effect roots or leaves as --deny=RIGHTS", value: JetCLIFlagValue.Repeated},
+    {long: "--deny", help: "With run/build/jobs/repl/db/inspect gates: Deny comma-separated effect roots or leaves as --deny RIGHTS", value: JetCLIFlagValue.Repeated},
     {long: "--offline", help: "With env/build/run/dev/test/cc/c++/inspect gates: Reuse only cached signed toolchain and package data"},
     {long: "--fixtures", help: "With env/run/dev/test/cc/c++: Use an explicit fixture bundle", value: JetCLIFlagValue.Value},
     {long: "--project-root", help: "With cc/c++: Scope source paths to a project directory", value: JetCLIFlagValue.Value, typed: "operand"},
@@ -1180,8 +1176,6 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--jsonl", help: "With db: Emit one JSON value per row"},
     {long: "--machine", help: "With db: Select machine-readable output"},
     {long: "--human", help: "With db: Select human-readable output"},
-    {long: "--no-color", help: "With db/run/test/help: Disable color in console output"},
-    {long: "--force-color", help: "With db: Force color in console output"},
     {long: "--query", help: "With db: Execute one SQL query", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--script", help: "With db: Execute SQL from a script path", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--table", help: "With db: Set an explicit table identity as NAME=PATH", value: JetCLIFlagValue.Repeated, typed: "operand"},
@@ -1208,8 +1202,8 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--renderer", help: "With package: Game renderer authority: headless or ui", value: JetCLIFlagValue.Value},
     {long: "--cook", help: "With package: Alias for --cook-mode", value: JetCLIFlagValue.Value},
     {long: "--cook-mode", help: "With package: Asset cooking mode: fast, reproducible, or scripts-only", value: JetCLIFlagValue.Value},
-    {long: "--export", help: "With package: Export phase or named export preset", value: JetCLIFlagValue.Optional},
-    {long: "--export-preset", help: "With package: Named export preset: default, store, or headless", value: JetCLIFlagValue.Value},
+    {long: "--export", help: "With package: Include the export phase"},
+    {long: "--export-preset", help: "With package: Named export preset: default, store, or headless", value: JetCLIFlagValue.Value, of: "--export"},
     {long: "--deploy", help: "With package: Include the deploy phase"},
     {long: "--deploy-to", help: "With package: Explicit deployment destination", value: JetCLIFlagValue.Value},
     {long: "--crash-reporter", help: "With package: Crash reporter policy: off, on, or opt-in", value: JetCLIFlagValue.Value},
@@ -1226,17 +1220,20 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--env", help: "With env/run/dev/test: Select one declared env.<name> module", value: JetCLIFlagValue.Value},
     // `--preset` selects a named environment composition.
     {long: "--preset", help: "With env/run/dev/test: Select one declared environment preset", value: JetCLIFlagValue.Value},
-    {long: "--explain-partition", help: "With build --target=web: Show which code becomes JavaScript or WebAssembly"},
+    {long: "--explain-partition", help: "With build --target web: Show which code becomes JavaScript or WebAssembly"},
     {long: "--no-capture", help: "With dev: Disable automatic replay capture for this session"},
     {long: "--update", help: "With import: Merge generated Jet into an existing target", typed: "destructive"},
     {long: "--coverage", help: "With test/inspect build: Show function or diagnostic coverage"},
     {long: "--times", help: "With inspect build: Show how long each step and target of the last build took"},
+    {long: "--options", help: "With inspect build: Show the resolved build options of the last build"},
     {long: "--estimate", help: "With inspect decisions: Show the stored and zstd-estimated size of each large raw value"},
     {long: "--verify", help: "With build: Rebuild and compare one indexed receipt artifact", value: JetCLIFlagValue.Value, typed: "operand"},
     // The emit tiers (owner-directed 2026-10-15).
     {long: "--ast", help: "With emit: Print the parsed syntax tree"},
     {long: "--ir", help: "With emit: Print the slot IR the native backend builds"},
+    {long: "--asm", help: "With emit: Print pre-link x86-64 assembly mapped to Jet source lines"},
     {long: "--fn", help: "With emit --ast/--ir: Print only the named function", value: JetCLIFlagValue.Value, typed: "operand"},
+    {long: "--symbol", help: "With emit --asm: Print only the named symbol", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "-u", help: "Short form of --update-snapshots"},
     // (ratified 2026-06-25): named optimization bundles.
     {long: "--release", help: "With build/run/dev/jobs/test/inspect: Optimize for release"},
@@ -1245,6 +1242,10 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--set", help: "With build/run/dev/jobs/test/check: Set one declared package setting as key=value", value: JetCLIFlagValue.Repeated},
     // The compiler's thread cap; never the program's own threads.
     {long: "--threads", help: "With build/run/check/test/dev/inspect: Use at most N compiler threads (1 = one thread); without it jet picks a safe number of compiler threads", value: JetCLIFlagValue.Value},
+    // Compiler session protocol flags: stdio listener, workspace session owner, and attach policy.
+    {long: "--listen", help: "With check/build/test/run/dev: Serve the compiler session protocol on standard input and output (--listen -)", value: JetCLIFlagValue.Value, typed: "operand"},
+    {long: "--serve", help: "With dev/lsp: Own or join the workspace compiler session endpoint"},
+    {long: "--session", help: "With check/build/test/run: Workspace session attachment policy (auto, off, or required)", value: JetCLIFlagValue.Value},
     // The compiler controls' rows (CLIControls.jet) follow this one.
     {long: "--builder", help: "With build/jobs: Select a previously bound remote builder", value: JetCLIFlagValue.Value},
     // (c134 Phase 6): accessibility is an opt-in lint category.
@@ -1256,15 +1257,19 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--core", help: "With inspect structure: Show the canonical core module export facts"},
     {long: "--schema", help: "With inspect events: Print the JSON Schema of the events jet build --json lists"},
     {long: "--show-default", help: "With run/build/dev/test: Use and report the stock default"},
+    {long: "--help-case", help: "With test: Print the .case authoring guide: steps, expectations, and exit codes", typed: "operand"},
     // Native cross-browser test controls.
-    {long: "--browser", help: "With test/db: Select browser engines for tests or serve a loopback database inspector", value: JetCLIFlagValue.Optional},
-    {long: "--browser-scaffold", help: "With test: Create an isolated browser-test project as --browser-scaffold=<name>", value: JetCLIFlagValue.Value, typed: "operand"},
-    {long: "--record", help: "With run/dev/test/debug: Record a named replay as --record=<name>", value: JetCLIFlagValue.Value, typed: "operand"},
+    {long: "--browser", help: "With db: Serve a loopback database inspector"},
+    {long: "--browser-scaffold", help: "With test: Create an isolated browser-test project as --browser-scaffold <name>", value: JetCLIFlagValue.Value, typed: "operand"},
+    {long: "--record", help: "With run/dev/test/debug: Record a named replay as --record <name>", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--replay", help: "With inspect/debug: Consume a named replay artifact", value: JetCLIFlagValue.Value, typed: "operand"},
-    {long: "--lens", help: "With prove: Project the human report by an exact evidence facet", value: JetCLIFlagValue.Value},
+    {long: "--lens", help: "With prove: Project the human report by an exact evidence facet; with expand: Show one lens (source, inline, memory, web, effects, layout, origin, reflect, derive, templates, or callable-signature) --lens <lens>", value: JetCLIFlagValue.Value},
     // #1659 criterion 1 (round 2): see the block above --message for the
     // other 7 formerly usage-string-only flags.
-    {long: "--facts", help: "With expand: Project inline, memory, web, effects, layout, derive, templates, or callable-signature facts --facts=<lens>", value: JetCLIFlagValue.Value},
+    {long: "--facts", help: "With expand: the same as --lens --facts <lens>", value: JetCLIFlagValue.Value},
+    {long: "--marker", help: "With expand: Show what one marker generated or wraps --marker <name>", value: JetCLIFlagValue.Value},
+    {long: "--depth", help: "With inspect: Walk at most N levels of callers for impact (default 3)", value: JetCLIFlagValue.Value},
+    {long: "--relation", help: "With test-compare: Compare under the named relation", value: JetCLIFlagValue.Value},
     {long: "--annotations", help: "With budget: CI annotations auto, none, or github", value: JetCLIFlagValue.Value},
     {long: "--baseline", help: "With budget update: Selected baseline name", value: JetCLIFlagValue.Value},
     {long: "--bootstrap", help: "With budget update: Create absent or stale baseline history", typed: "destructive"},
@@ -1276,6 +1281,10 @@ JET_CLI_FIXED_FLAGS: #run { [JetCLIFlagSpec]{
     {long: "--prelude", help: "With check: Check a Compiler/Prelude file as the compiler embeds it"},
     // The opt-in style checks (#6561) and, with fix, their moves; impl
     // placement (L0535) is the first.
+    {long: "--errors", help: "With check: Show only the errors"},
+    {long: "--warnings", help: "With check: Show only the warnings"},
+    {long: "--deny-warnings", help: "With check/build/test: Fail on any warning, as CI gates do (no profile, --release included, does this on its own)"},
+    {long: "--file", help: "With check: Check this file, as `jet check <file.jet>` does", value: JetCLIFlagValue.Value, typed: "operand"},
     {long: "--style", help: "With check/fix: Run the opt-in style checks, such as impl placement; fix applies their moves"},
     // `jet fix --pin-failures` (FixPinFailures.jet).
     {long: "--pin-failures", help: "With fix: Write the failure contract inferred for each function into its source"},

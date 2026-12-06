@@ -1,0 +1,131 @@
+// `task f()` of a fallible `f` is a `Task<T E!>`: the call's own failure stays
+// in the task's element and never leaves the spawning function, so the call
+// takes no `!`. The join is `(T E!) TaskFailure!`: a match reads the nested
+// result directly, `h.join() !! …` or `h.join()!` settles the task rail and
+// yields `T E!`, and `#Task`/`#Task(.Race)`/`#Task(.Any)` take such branches like
+// any other.
+package: {
+    name: "task_nested_join"
+    authority: { allow: [IO] }
+}
+
+#Error
+Bad: enum {
+    Neg(Int),
+}
+
+may: fn(n: Int) -> Int Bad! {
+    if n < 0 { return Err(Bad.Neg(n)) }
+    Ok(n * 2)
+}
+
+boom: fn(n: Int) -> Int Bad! {
+    if n > 0 { panic("worker crash") }
+    Ok(n)
+}
+
+show: fn(label: String, n: Int) -> String {
+    h: task may(n)
+    if h.join() == {
+        .Ok(.Ok(v)) -> "{label}: ok={v}"
+        .Ok(.Err(.Neg(e))) -> "{label}: bad={e}"
+        .Err(failure) -> "{label}: task={failure.debug()}"
+    }
+}
+
+crashed: fn() -> String {
+    h: task boom(1)
+    if h.join() == {
+        .Ok(.Ok(v)) -> "crash: ok={v}"
+        .Ok(.Err(.Neg(e))) -> "crash: bad={e}"
+        .Err(failure) -> "crash: task={failure.debug()}"
+    }
+}
+
+// The join's own failure is handled with `!!`; the inner `Int Bad!` is this
+// function's result as it stands.
+settled: fn(n: Int) -> Int Bad! {
+    h: task may(n)
+    inner: h.join() !! return Err(Bad.Neg(0))
+    inner
+}
+
+// `!` passes the task rail up and keeps the inner `Int Bad!` as a value.
+passed: fn(n: Int) -> (Int Bad!) TaskFailure! {
+    h: task may(n)
+    inner: h.join()!
+    Ok(inner)
+}
+
+text: fn(result: Int Bad!) -> String {
+    if result == {
+        .Ok(v) -> "ok={v}"
+        .Err(.Neg(e)) -> "bad={e}"
+    }
+}
+
+// The combinators' results match the same nested way, with no helper. A
+// combinator's braces in an `if` head are parenthesized, as any braced
+// subject's are.
+// `#Task(.Race)` takes the first branch that succeeds, so the crash loses.
+raced: fn(n: Int) -> String {
+    if (#Task(.Race) {boom(1), may(n)}) == {
+        .Ok(.Ok(v)) -> "race: ok={v}"
+        .Ok(.Err(.Neg(e))) -> "race: bad={e}"
+        .Err(failure) -> "race: task={failure.debug()}"
+    }
+}
+
+anyone: fn(n: Int) -> String {
+    if (#Task(.Any) {may(n), may(n)}) == {
+        .Ok(.Ok(v)) -> "any: ok={v}"
+        .Ok(.Err(.Neg(e))) -> "any: bad={e}"
+        .Err(failure) -> "any: task={failure.debug()}"
+    }
+}
+
+// Every branch crashes: the task rail's failure is the `.Err` arm.
+nobody: fn() -> String {
+    if (#Task(.Any) {boom(1), boom(2)}) == {
+        .Ok(.Ok(v)) -> "any: ok={v}"
+        .Ok(.Err(.Neg(e))) -> "any: bad={e}"
+        .Err(.Panicked(_)) -> "any: task panicked"
+        .Err(failure) -> "any: task={failure.debug()}"
+    }
+}
+
+every: fn(a: Int, b: Int) -> String {
+    ^parts: [String]{}
+    if (#Task {may(a), may(b)}) == {
+        .Ok(results) -> loop result in results {
+            if result == {
+                .Ok(v) -> parts.push("ok={v}")
+                .Err(.Neg(e)) -> parts.push("bad={e}")
+            }
+        }
+        .Err(failure) -> parts.push("task={failure.debug()}")
+    }
+    "all: {parts.join(", ")}"
+}
+
+run: fn() {
+    print(show("five", 5))
+    print(show("neg", -3))
+    print(crashed())
+    print("settled: {text(settled(4))}")
+    print("settled neg: {text(settled(-2))}")
+    if passed(-6) == {
+        .Ok(inner) -> print("passed: {text(inner)}")
+        .Err(failure) -> print("passed: task={failure.debug()}")
+    }
+    all: #Task {may(1), may(-2)} !! panic("#Task failed")
+    print("all: {text(all[0])}, {text(all[1])}")
+    print("race: {text(#Task(.Race) {may(3), may(3)} !! panic("race failed"))}")
+    print("any: {text(#Task(.Any) {may(-7), may(-7)} !! panic("any failed"))}")
+    print(raced(4))
+    print(raced(-4))
+    print(anyone(-5))
+    print(anyone(5))
+    print(nobody())
+    print(every(6, -6))
+}

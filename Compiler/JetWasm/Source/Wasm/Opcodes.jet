@@ -4,6 +4,7 @@
 // this one table. A signature is "params:results" over the letters
 // i (i32), l (i64), f (f32), d (f64); "" for instructions the validator types
 // individually. `width` is a memory access's byte width (its natural alignment).
+use jet_foundation.[NameTable, name_column, name_column_get, name_column_set_first, name_column_table]
 
 WASM_IMM_NONE: 0
 
@@ -143,15 +144,15 @@ WasmOpInfo: struct {
     width: Int,
 }
 
-wasm_op: fn(name: String, op: Int, imm: Int, sig: String) -> WasmOpInfo Never! {
-    WasmOpInfo{name: name, op: op, imm: imm, sig: sig, width: 0}
+wasm_op: fn(name: String, op: Int, imm: Int, sig: String) -> WasmOpInfo {
+    WasmOpInfo{name: name.copy(), op: op, imm: imm, sig: sig.copy(), width: 0}
 }
 
-wasm_mem_op: fn(name: String, op: Int, sig: String, width: Int) -> WasmOpInfo Never! {
-    WasmOpInfo{name: name, op: op, imm: WASM_IMM_MEMARG, sig: sig, width: width}
+wasm_mem_op: fn(name: String, op: Int, sig: String, width: Int) -> WasmOpInfo {
+    WasmOpInfo{name: name.copy(), op: op, imm: WASM_IMM_MEMARG, sig: sig.copy(), width: width}
 }
 
-wasm_op_rows: fn() -> [WasmOpInfo] Never! {
+wasm_op_rows: fn() -> [WasmOpInfo] {
     [WasmOpInfo]{
         wasm_op("unreachable", 0x00, WASM_IMM_NONE, ""),
         wasm_op("nop", 0x01, WASM_IMM_NONE, ":"),
@@ -357,39 +358,42 @@ wasm_op_rows: fn() -> [WasmOpInfo] Never! {
     }
 }
 
-// The instruction table indexed both ways: by opcode and by text name. The
-// untyped `select` (0x1b) owns the name; the typed form is chosen by the text
-// reader when a result type follows.
+// The instruction table indexed both ways: by opcode, and by text name, a
+// name's id in `names` binding its row in `by_name`. The untyped `select`
+// (0x1b) owns the name; the typed form is chosen by the text reader when a
+// result type follows.
 WasmOpTable: struct {
     rows: [WasmOpInfo],
     by_op: [Int:Int],
-    by_name: [String:Int],
+    names: NameTable,
+    by_name: [Int],
 
-    new: fn() -> WasmOpTable Never! {
+    new: fn() -> WasmOpTable {
         rows: wasm_op_rows()
         ^by_op: [Int:Int]{}
-        ^by_name: [String:Int]{}
+        ^names: name_column_table(rows.len())
+        ^by_name: name_column(rows.len())
         loop index in 0..<rows.len() {
             row: rows[index]
             by_op[row.op] = index
-            if by_name.get(row.name) == None -> by_name[row.name] = index
+            name_column_set_first(^names, ^by_name, row.name, index)
         }
-        WasmOpTable{rows: rows, by_op: by_op, by_name: by_name}
+        WasmOpTable{rows: rows, by_op: by_op, names: names, by_name: by_name}
     }
 
     info: fn(self, op: Int) -> WasmOpInfo? {
         index: self.by_op.get(op) ?? return None
-        Val(self.rows[index])
+        Val(self.rows[index].copy())
     }
 
     named: fn(self, name: String) -> WasmOpInfo? {
-        index: self.by_name.get(name) ?? return None
-        Val(self.rows[index])
+        index: name_column_get(self.names, self.by_name, name) ?? return None
+        Val(self.rows[index].copy())
     }
 }
 
 // A signature letter's value type.
-wasm_sig_type: fn(letter: Int) -> Int Never! {
+wasm_sig_type: fn(letter: Int) -> Int {
     if letter == {
         0x69 -> WASM_I32
         0x6c -> WASM_I64
@@ -399,16 +403,16 @@ wasm_sig_type: fn(letter: Int) -> Int Never! {
 }
 
 // The params (before ':') or results (after it) of a fixed signature.
-wasm_sig_side: fn(sig: String, results: Bool) -> [Int] Never! {
+wasm_sig_side: fn(sig: String, results: Bool) -> [Int] {
     ^out: [Int]{}
     ^after: false
     loop byte in sig.bytes() {
         code: Int{byte}
         if code == 0x3a {
             after = true
-            next
+            skip
         }
-        if after == results -> out.push(wasm_sig_type(code))
+        if after == results { out.push(wasm_sig_type(code)) }
     }
     out
 }

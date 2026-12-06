@@ -23,7 +23,7 @@ ImportError: enum {
 }
 
 // The notice an import that failed shows, in words for the person.
-import_notice: fn(error: ImportError) -> app.Notice Never! {
+import_notice: fn(error: ImportError) -> app.Notice {
     if error == {
         .Unreadable(name) -> app.Notice{text: "Couldn't read {name}."}
         .BadRows -> app.Notice{text: "That file needs title and notes columns."}
@@ -36,15 +36,15 @@ import_notice: fn(error: ImportError) -> app.Notice Never! {
 // Asks the person for a CSV file and adds its rows to `project` as tasks;
 // how many, 0 when they picked none. The dialog gives an app.PickedFile,
 // never a path.
-import_tasks: fn(crew: app.Remote<logic.Crew>, project: String) -[Env, FS.Read, Net, Time]> Int ImportError! {
+import_tasks: fn(crew: app.Remote<logic.Crew>, project: String) -[Env, FS.Read, Net, Time, Rand, State]> Int ImportError! {
     file: app.open_file(types: [app.FileType]{app.FileType.CSV}) ?? return Ok(0)
-    import_file(crew, project, file)
+    import_file(crew, project, file)!
 }
 
 // Adds the rows of the CSV file `file` to `project` as tasks.
-import_file: fn(crew: app.Remote<logic.Crew>, project: String, file: app.PickedFile) -[FS.Read, Net, Time]> Int ImportError! {
-    text: file.text() ?? return Err(ImportError.Unreadable(file.name.copy()))
-    import_text(crew, project, text)
+import_file: fn(crew: app.Remote<logic.Crew>, project: String, file: app.PickedFile) -[FS.Read, Net, Time, Rand, Env.Read, State]> Int ImportError! {
+    text: file.text() !! return Err(ImportError.Unreadable(file.name.copy()))
+    import_text(crew, project, text)!
 }
 
 // The board, taking the CSV files the person drops on it from the file
@@ -56,7 +56,7 @@ drop_csv: fn(crew: app.Remote<logic.Crew>, project: String, board: ui.UINode) ->
         types: [app.FileType]{app.FileType.CSV},
         on_drop: fn(dropped: [app.PickedFile]) {
             loop file in dropped {
-                import_file(crew.copy(), project, file) ?? return Err(import_notice(err))
+                import_file(crew.copy(), project, file) !! return Err(import_notice(err))
             }
         },
     )
@@ -64,8 +64,8 @@ drop_csv: fn(crew: app.Remote<logic.Crew>, project: String, board: ui.UINode) ->
 
 // Adds the rows of the CSV text `text`, with title and notes columns, to
 // `project` as tasks.
-import_text: fn(crew: app.Remote<logic.Crew>, project: String, text: String) -[Net, Time]> Int ImportError! {
-    rows: csv.decode<ImportRow>(text) ?? return Err(ImportError.BadRows)
+import_text: fn(crew: app.Remote<logic.Crew>, project: String, text: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> Int ImportError! {
+    rows: csv.decode<ImportRow>(text) !! return Err(ImportError.BadRows)
     ^drafts: [logic.TaskDraft]{}
     loop row in rows {
         drafts.push(logic.TaskDraft{title: unescape(row.title), notes: unescape(row.notes)})
@@ -81,9 +81,9 @@ import_text: fn(crew: app.Remote<logic.Crew>, project: String, text: String) -[N
 // it as text. The import takes that one apostrophe off, so an exported board
 // imports as it was. The cost: a title that really began with an apostrophe
 // before one of those characters loses it.
-unescape: fn(cell: String) -> String Never! {
+unescape: fn(cell: String) -> String {
     loop lead in ([String]{"'=", "'+", "'-", "'@", "'\t", "'\r"}) {
-        if cell.starts_with(lead) -> return cell.slice(1, cell.len())
+        if cell.starts_with(lead) { return cell.slice(1, cell.len()) }
     }
     cell.copy()
 }

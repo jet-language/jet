@@ -64,6 +64,13 @@ The extension never reads the worktree's files or guesses a repository build
 output. A trusted worktree whose `PATH` puts a
 different `jet` first gets that `jet`; pin `binary.path` to avoid it.
 
+Whichever `jet` starts, the server runs in the worktree, and a worktree that
+selects another jet — a project whose `jet:` pin is realized, or a Jet
+toolchain tree whose compiler build wrote its own jet — is served by that
+jet: `jet self toolchain` in the worktree names it on its `binary:` line. A
+worktree that selects a toolchain the server cannot hand to gets one E2239
+diagnostic instead of checks.
+
 `jet self lsp` does not invoke a host compiler, so a plain Jet executable is
 sufficient. Rebuild it and reload Zed after changing the server.
 

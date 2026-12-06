@@ -1,0 +1,138 @@
+Token: struct {
+    id: Int,
+    impl Close { close: fn(^^self) { print("closed:{self.id}") } }
+}
+
+Pack: struct {
+    tok: Token,
+    data: [Int],
+}
+
+Holder: struct<T> {
+    item: T,
+    n: Int,
+}
+
+take: fn(t: ^^[Token]) -> Int { t.len() }
+
+take_pack: fn(p: ^^Pack) -> Int { p.tok.id + p.data.len() }
+
+take_any: fn<T>(t: ^^[T]) -> Int { t.len() }
+
+eat: fn<T>(_t: ^^T) -> Int { 1 }
+
+// The closure takes a list of Close values on an early return and reads it
+// otherwise: the list closes once on either path.
+list_early: fn(c: Bool, id: Int) -> Int {
+    toks: [Token]{Token{id: id}}
+    f: fn() -> Int {
+        if c { return take(^^toks) }
+        toks.len() + 10
+    }
+    f()
+}
+
+// The closure takes the list in one branch and reads it in the other.
+list_branch: fn(c: Bool, id: Int) -> Int {
+    toks: [Token]{Token{id: id}}
+    f: fn() -> Int {
+        if c { take(^^toks) } else { toks.len() + 20 }
+    }
+    f()
+}
+
+// A struct with a Close field, taken on an early return.
+pack_early: fn(c: Bool, id: Int) -> Int {
+    pack: Pack{tok: Token{id: id}, data: [Int]{1, 2}}
+    f: fn() -> Int {
+        if c { return take_pack(^^pack) }
+        pack.data.len() + 10
+    }
+    f()
+}
+
+// The struct taken in one branch and read in the other.
+pack_branch: fn(c: Bool, id: Int) -> Int {
+    pack: Pack{tok: Token{id: id}, data: [Int]{1, 2}}
+    f: fn() -> Int {
+        if c { take_pack(^^pack) } else { pack.data.len() + 20 }
+    }
+    f()
+}
+
+// A generic capture: whether `[T]` closes is known only per instance.
+generic_early: fn<T>(c: Bool, items: ^^[T]) -> Int {
+    held: items.move()
+    f: fn() -> Int {
+        if c { return take_any(^^held) }
+        held.len() + 10
+    }
+    f()
+}
+
+generic_branch: fn<T>(c: Bool, items: ^^[T]) -> Int {
+    held: items.move()
+    f: fn() -> Int {
+        if c { take_any(^^held) } else { held.len() + 20 }
+    }
+    f()
+}
+
+// The closure only reads the list: the list's variable closes it at its
+// scope end, once, after the closure ran once or twice.
+list_read: fn(id: Int) -> Int {
+    toks: [Token]{Token{id: id}}
+    f: fn() -> Int { toks.len() + 30 }
+    f()
+}
+
+list_read_twice: fn(id: Int) -> Int {
+    toks: [Token]{Token{id: id}}
+    f: fn() -> Int { toks.len() + 40 }
+    f() + f()
+}
+
+// The closure takes a generic part of its capture on one path.
+part_generic: fn<T>(c: Bool, item: ^^T) -> Int {
+    held: Holder<T>{item: item.move(), n: 4}
+    f: fn() -> Int {
+        if c { return eat(held.item.move()) }
+        held.n + 50
+    }
+    f()
+}
+
+// The closure writes its capture and takes its Close field on one path: it
+// owns the whole struct, closing the rest at its end on the other path.
+part_written: fn(c: Bool, id: Int) -> Int {
+    ^pack: Pack{tok: Token{id: id}, data: [Int]{1}}
+    f: fn(^pack) -> Int {
+        pack.data.push(2)
+        if c { return eat(pack.tok.move()) }
+        pack.data.len() + 60
+    }
+    f()
+}
+
+run: fn() {
+    print(list_early(true, 1))
+    print(list_early(false, 2))
+    print(list_branch(true, 3))
+    print(list_branch(false, 4))
+    print(pack_early(true, 5))
+    print(pack_early(false, 6))
+    print(pack_branch(true, 7))
+    print(pack_branch(false, 8))
+    print(generic_early(true, [Token]{Token{id: 9}}))
+    print(generic_early(false, [Token]{Token{id: 10}}))
+    print(generic_branch(true, [Token]{Token{id: 11}}))
+    print(generic_branch(false, [Token]{Token{id: 12}}))
+    print(generic_early(true, [Int]{1, 2}))
+    print(generic_branch(false, [Int]{1, 2}))
+    print(list_read(13))
+    print(list_read_twice(14))
+    print(part_generic(true, Token{id: 15}))
+    print(part_generic(false, Token{id: 16}))
+    print(part_written(true, 17))
+    print(part_written(false, 18))
+}

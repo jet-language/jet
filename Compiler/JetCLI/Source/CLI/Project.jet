@@ -6,7 +6,7 @@
 // the module), then the declared module's name (`shapes.jet`'s `geo` is
 // `shapes.geo`).
 use {
-    jet_foundation.[Diagnostic, diagnostic_from_registry, diagnostic_render_all]
+    jet_foundation.[ast_module_is_code, Diagnostic, diagnostic_from_registry, diagnostic_render_all, ast_name_text]
     jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, JetDriverAuthorizedSourceFile, jet_driver_module_display]
     cli_files: core.files
 }
@@ -18,7 +18,7 @@ JetCLIProjectPart: struct {
     automatic: Bool,
 }
 
-jet_cli_project_part_value: fn(name: String, path: String, state: String) -> JetCLIStatusValue Never! {
+jet_cli_project_part_value: fn(name: String, path: String, state: String) -> JetCLIStatusValue {
     jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("name", jet_cli_status_text(name)),
@@ -28,17 +28,17 @@ jet_cli_project_part_value: fn(name: String, path: String, state: String) -> Jet
     )
 }
 
-jet_cli_project_parts: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan Never! {
+jet_cli_project_parts: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan {
     skipped_only: args.contains("--skipped")
-    root: cli_files.cwd() ?? "."
-    here: cli_files.realpath(root) ?? root
+    root: cli_files.cwd() !! "."
+    here: cli_files.realpath(root) !! root
     if jet_cli_workspace_source(here, color) == {
         .Index(index_path) -> return jet_cli_project_parts_members(here, index_path, skipped_only, color, json)
         .Failed(plan) -> return plan
         .Absent | .Authority(_) -> {}
     }
     ^files: [JetDriverAuthorizedSourceFile]{}
-    if jet_cli_discover_sources(root, files) == .Val(problem) {
+    if jet_cli_discover_sources(root, ^files) == .Val(problem) {
         return jet_cli_fail("E1334", "couldn't discover source files authority `{root}`", problem, "restore access to the authority metadata and try again", color, JET_DRIVER_EXIT_USER_ERROR)
     }
     ^explicit: [String]{}
@@ -48,26 +48,28 @@ jet_cli_project_parts: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> J
     loop file in files {
         filename: jet_cli_file_name(file.relative_path)
         if filename == "package.jet" || filename == "pkg.jet" || (jet_cli_relative_parent(file.relative_path) == "" && JET_CLI_COMMAND_ROLE_FILES.contains(filename)) {
-            next
+            skip
         }
-        program: jet_cli_parsed_program(file.source) ?? next
+        parsed: jet_cli_parsed_program(file.source) ?? skip
         sources.push(file.relative_path)
         // An exact `use project._name` opts a skipped part in (spec.md,
         // module discovery). Two segments parse as a member import of
         // `project`; a longer path parses as a module import.
-        loop imported in program.imports {
+        loop imported in parsed.program.imports {
             if imported.kind == {
                 .Module(name, _) -> {
-                    if name.starts_with("project.") {
-                        leaf: name.slice(8..<name.len())
-                        if !explicit.contains(leaf) -> explicit.push(leaf)
+                    name_text: ast_name_text(parsed.names, name)
+                    if name_text.starts_with("project.") {
+                        leaf: name_text.slice(8..<name_text.len())
+                        if !explicit.contains(leaf) { explicit.push(leaf) }
                     }
                 }
                 .Unqualified(module_alias, _, items, _, _) -> {
-                    if module_alias == "project" {
+                    if ast_name_text(parsed.names, module_alias) == "project" {
                         loop item in items {
-                            if !explicit.contains(item.original) {
-                                explicit.push(item.original.copy())
+                            orig_text: ast_name_text(parsed.names, item.original)
+                            if !explicit.contains(orig_text) {
+                                explicit.push(orig_text)
                             }
                         }
                     }
@@ -76,17 +78,24 @@ jet_cli_project_parts: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> J
             }
         }
         module_path: jet_driver_module_display(file.relative_path)
-        loop item in program.items {
+        loop item in parsed.program.items {
             if item == {
                 .Module(declared) -> {
-                    declarations.push(JetCLIProjectPart{name: declared.name, module_path: "{module_path}.{declared.name}", path: file.relative_path, automatic: declared.auto_discovered})
-                    if !names.contains(declared.name) -> names.push(declared.name)
+                    if {
+                        ast_module_is_code(declared) -> {
+                            decl_name: ast_name_text(parsed.names, declared.name)
+                            declarations.push(JetCLIProjectPart{name: ast_name_text(parsed.names, declared.name), module_path: "{module_path}.{decl_name}", path: file.relative_path, automatic: !decl_name.starts_with("_")})
+                            if !names.contains(decl_name) { names.push(decl_name) }
+                        }
+                        declared.config == .Val(config) -> {
+                            decl_name: ast_name_text(parsed.names, declared.name)
+                            declarations.push(JetCLIProjectPart{name: ast_name_text(parsed.names, declared.name), module_path: "{module_path}.{decl_name}", path: file.relative_path, automatic: config.auto_discovered})
+                            if !names.contains(decl_name) { names.push(decl_name) }
+                        }
+                        else -> {}
+                    }
                 }
-                .CodeModule(declared) -> {
-                    declarations.push(JetCLIProjectPart{name: declared.name, module_path: "{module_path}.{declared.name}", path: file.relative_path, automatic: !declared.name.starts_with("_")})
-                    if !names.contains(declared.name) -> names.push(declared.name)
-                }
-                .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
             }
         }
     }
@@ -97,13 +106,13 @@ jet_cli_project_parts: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> J
     ^diagnostics: [Diagnostic]{}
     ^declared_paths: [String]{}
     loop declaration in declarations {
-        if !declared_paths.contains(declaration.path) -> declared_paths.push(declaration.path)
+        if !declared_paths.contains(declaration.path) { declared_paths.push(declaration.path) }
     }
     loop name in names {
         ^paths: [String]{}
         ^module_paths: [String]{}
         loop declaration in declarations {
-            if declaration.name != name -> next
+            if declaration.name != name { skip }
             paths.push(declaration.path)
             module_paths.push(declaration.module_path)
             state: if {
@@ -111,7 +120,7 @@ jet_cli_project_parts: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> J
                 explicit.contains(name) -> "explicit"
                 else -> "skipped"
             }
-            if skipped_only && state != "skipped" -> next
+            if skipped_only && state != "skipped" { skip }
             part_values.push(jet_cli_project_part_value(declaration.module_path, declaration.path, state))
             output = "{output}{jet_cli_pad(state, 9)} {jet_cli_pad(declaration.module_path, 24)} {declaration.path}\n"
         }
@@ -132,13 +141,13 @@ jet_cli_project_parts: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> J
     }
     if !skipped_only {
         loop path in sources {
-            if declared_paths.contains(path) -> next
+            if declared_paths.contains(path) { skip }
             name: jet_driver_module_display(path)
             part_values.push(jet_cli_project_part_value(name, path, "automatic"))
             output = "{output}{jet_cli_pad("automatic", 9)} {jet_cli_pad(name, 24)} {path}\n"
         }
     }
-    status: if diagnostics.len() == 0 -> JET_DRIVER_EXIT_OK else -> JET_DRIVER_EXIT_USER_ERROR
+    status: if diagnostics.len() == 0 { JET_DRIVER_EXIT_OK } else { JET_DRIVER_EXIT_USER_ERROR }
     if json {
         fields: [JetCLIStatusField]{
             jet_cli_status_field("parts", jet_cli_status_array(part_values)),
@@ -152,7 +161,7 @@ jet_cli_project_parts: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> J
 // The parts of a workspace root (the index `index_path` of `root`) are its
 // members, in index order: each is a package whose own `jet project parts`
 // lists its modules. A member is never skipped.
-jet_cli_project_parts_members: fn(root: String, index_path: String, skipped_only: Bool, color: Bool, json: Bool) -[FS, Env]> JetCLIPlan Never! {
+jet_cli_project_parts_members: fn(root: String, index_path: String, skipped_only: Bool, color: Bool, json: Bool) -[FS, Env]> JetCLIPlan {
     ^members: [JetCLIWorkspaceMember]{}
     if jet_cli_workspace_members(root, index_path, "project parts", color) == {
         .Refused(plan) -> return plan

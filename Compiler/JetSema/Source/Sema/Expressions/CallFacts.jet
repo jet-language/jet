@@ -1,0 +1,398 @@
+// Facts a checked call records: its callee, its comptime target and
+// arguments, hole-header sites, and the foreign effects it reaches.
+use jet_foundation.[
+    ast_name_text,
+    NameTable,
+    access_sigil,
+    ModuleID,
+    effect_scope_argument_valid,
+    effect_scope_name,
+    Func,
+    InternerDelta,
+    Span,
+    SymbolID,
+    SymbolKind,
+    TComptimeValue,
+    Type,
+    symbol_is_local,
+    symbol_key_text,
+    symbol_table_key,
+    TextEdit,
+    TYPE_ID_FLOAT32,
+]
+
+sema_expr_call_callee: fn(program: SemaProgramTables, value: TExpr) -> SymbolID? {
+    if value.kind == {
+        .Call(callee, _, _) -> return sema_symbol_find(program, sema_program_decl_key(program, callee))
+        .MethodCall(_, method, _, _) -> return Val(method.symbol)
+        // A call behind its generated argument pins keeps its callee.
+        .InlineBlock(body) -> {
+            if body.len() == 0 { return None }
+            loop index in 0..<body.len() - 1 {
+                if body[index] == .Let(local, _, _, _) && local.generated { skip }
+                if body[index] == .Contract(_) { skip }
+                return None
+            }
+            if body[body.len() - 1] == .ExprStmt(tail, _) {
+                return sema_expr_call_callee(program, tail)
+            }
+            return None
+        }
+        .IntLit(_, _) | .StrLit(_) | .Local(_) | .CtLit(_) | .IndirectCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> None
+    }
+}
+
+SemaExprComptimeTarget: struct {
+    module_identity: ModuleID,
+    declaration: Func,
+    path: String,
+    kind: String,
+}
+
+sema_expr_comptime_method_target: fn(ast_names: NameTable, methods: [Func], owner_name: String, module_id: ModuleID, module_identity: String, symbol_key: String) -> SemaExprComptimeTarget? {
+    owner: symbol_key_text(SymbolKind.Type, module_identity, "", owner_name)
+    loop method in methods {
+        if symbol_key_text(SymbolKind.Function, module_identity, owner, ast_name_text(ast_names, method.name)) == symbol_key {
+            return Val(SemaExprComptimeTarget{module_identity: module_id, declaration: method.copy(), path: "{owner_name}.{ast_name_text(ast_names, method.name)}", kind: "method"})
+        }
+    }
+    None
+}
+
+// A body's own id names no declaration.
+sema_expr_comptime_local_method_target: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, symbol: SymbolID) -> SemaExprComptimeTarget? {
+    if symbol_is_local(symbol) { return None }
+    symbol_key: sema_program_symbol_key(program, symbol)
+    module_text_value: sema_scope_environment_module_text(environment, program)
+    loop row_index in 0..<environment.declarations.len() {
+        target: if environment.declarations[row_index].item == {
+            .Struct(value) -> sema_expr_comptime_method_target(program.registration_graph.interner.names, value.methods, sema_name_text(program, check.context, value.name), environment.module_identity, module_text_value, symbol_key)
+            .Enum(value) -> sema_expr_comptime_method_target(program.registration_graph.interner.names, value.methods, sema_name_text(program, check.context, value.name), environment.module_identity, module_text_value, symbol_key)
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+        }
+        if target != None { return target }
+    }
+    None
+}
+
+sema_expr_comptime_target: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, symbol: SymbolID) -> SemaExprComptimeTarget? {
+    graph: program.registration_graph
+    // Snapshot: a lone program's compile-time targets are its own
+    // declarations in scope.
+    if graph.mode == .Snapshot { return sema_expr_comptime_local_target(program, environment, check, symbol) }
+    // One keyed callable lookup: top-level functions and nominal methods
+    // are compile-time targets.
+    row: sema_registration_callable_row_of(graph, symbol) ?? return None
+    if row == {
+        .Function(module_index, index) -> Val(SemaExprComptimeTarget{module_identity: graph.modules[module_index].module_identity, declaration: graph.modules[module_index].functions[index].declaration.copy(), path: graph.modules[module_index].functions[index].symbol.name.copy(), kind: "function"})
+        .NominalMethod(module_index, owner, index) -> Val(SemaExprComptimeTarget{module_identity: graph.modules[module_index].module_identity, declaration: graph.modules[module_index].nominals[owner].methods[index].declaration.copy(), path: "{graph.modules[module_index].nominals[owner].symbol.name}.{graph.modules[module_index].nominals[owner].methods[index].symbol.name}", kind: "method"})
+        .Foreign(_, _) | .ImplMethod(_, _, _) -> None
+    }
+}
+
+// A lone program's compile-time target `symbol`: a function declaration in
+// scope is the checked module's own, since no import resolves.
+sema_expr_comptime_local_target: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, symbol: SymbolID) -> SemaExprComptimeTarget? {
+    declaration: sema_scope_resolve_declaration(environment, program, symbol) ?? {
+        target: sema_expr_comptime_local_method_target(program, environment, check, symbol) ?? return None
+        return Val(target)
+    }
+    if declaration == {
+        .Func(func) -> return Val(SemaExprComptimeTarget{module_identity: check.scopes.module_identity, declaration: func.copy(), path: sema_name_text(program, check.context, func.name), kind: "function"})
+        .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+    }
+    None
+}
+
+// Whether sema_expr_comptime_target's target for `symbol` is declared
+// `#run`, read in place from the graph rows.
+sema_expr_comptime_target_declared: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, symbol: SymbolID) -> Bool {
+    graph: program.registration_graph
+    // Snapshot: a lone program's compile-time targets are its own
+    // declarations in scope.
+    if graph.mode == .Snapshot {
+        target: sema_expr_comptime_local_target(program, environment, check, symbol) ?? return false
+        return target.declaration.is_comptime
+    }
+    row: sema_registration_callable_row_of(graph, symbol) ?? return false
+    if row == {
+        .Function(module_index, index) -> graph.modules[module_index].functions[index].declaration.is_comptime
+        .NominalMethod(module_index, owner, index) -> graph.modules[module_index].nominals[owner].methods[index].declaration.is_comptime
+        .Foreign(_, _) | .ImplMethod(_, _, _) -> false
+    }
+}
+
+sema_expr_comptime_value: fn(value: TExpr, context: SemaCheckContext) -> TComptimeValue? {
+    if value.kind == {
+        .IntLit(number, _) -> { return Val(TComptimeValue.Int{value: number}) }
+        // A scalar literal is a flat row (sema_node).
+        .Flat(index) -> {
+            if context.arena.tree.nodes[index - context.arena.tree.node_base].kind == {
+                .FloatLit(number) -> return Val(TComptimeValue.Float{value: number, bits: if value.ty == TYPE_ID_FLOAT32 { 32 } else { 64 }})
+                .BoolLit(boolean) -> return Val(TComptimeValue.Bool{value: boolean})
+                .CharLit(character) -> return Val(TComptimeValue.Char{value: character})
+                .Unit -> return Val(TComptimeValue.Unit)
+                .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> return None
+            }
+        }
+        // copy: `comptime_value` is a payload of read parameter `value`, which keeps the original; the Val carrier owns this one
+        .CtLit(comptime_value) -> return Val(comptime_value.copy())
+        .StrLit(parts) -> {
+            ^text: ""
+            loop part in parts {
+                if part == {
+                    .Literal(literal) -> text = "{text}{literal}"
+                    .Interpolation(_, _) -> return None
+                }
+            }
+            return Val(TComptimeValue.String{value: text})
+        }
+        .List(values, _) -> {
+            ^output: [TComptimeValue]{}
+            loop element in values {
+                output.push(sema_expr_comptime_value(element, context) ?? return None)
+            }
+            return Val(TComptimeValue.List{values: output})
+        }
+        .ListLit(values) -> {
+            ^output: [TComptimeValue]{}
+            loop element in values {
+                output.push(sema_expr_comptime_value(element, context) ?? return None)
+            }
+            return Val(TComptimeValue.List{values: output})
+        }
+        .Present(inner) | .Ok(inner) -> {
+            converted: sema_expr_comptime_value(inner, context) ?? return None
+            return Val(TComptimeValue.Present{value: converted})
+        }
+        .Local(_) | .InlineBlock(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) -> None
+    }
+}
+
+sema_expr_comptime_args: fn(args: [TCallArg], receiver: TExpr?, context: SemaCheckContext) -> [TComptimeValue]? {
+    ^output: [TComptimeValue]{}
+    if receiver != None {
+        receiver_value: receiver.copy()
+        output.push(sema_expr_comptime_value(receiver_value, context) ?? return None)
+    }
+    loop arg in args { output.push(sema_expr_comptime_value(arg.value, context) ?? return None) }
+    Val(output)
+}
+
+sema_expr_comptime_call_args: fn(value: TExpr, context: SemaCheckContext) -> [TComptimeValue]? {
+    if value.kind == {
+        .Call(_, _, args) -> return sema_expr_comptime_args(args, None, context)
+        .MethodCall(receiver, _, _, args) -> return sema_expr_comptime_args(args, Val(receiver), context)
+        .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .IndirectCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> None
+    }
+}
+
+sema_expr_record_call_fact: fn(type_delta: [InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span, checked: SemaCallChecked) -> Bool {
+    // The API spelling only names a wall violation, so a call outside every
+    // `#Transact` block never builds it (the wall passes at depth 0).
+    api: if check.scopes.transaction_wall_depth > 0 { sema_effect_call_api(program, checked.value) } else { "" }
+    wall: sema_effect_check_transaction_wall(environment, program, check.scopes, checked.facts.effect_bound, api, span, ^check.diagnostics)
+    allowed: wall ?? return false
+    if !allowed { return false }
+    callee: sema_expr_call_callee(program, checked.value)
+    foreign_effect_root: sema_expr_call_foreign_effect_root(program, callee)
+    // A foreign call is a boundary of an authored `#Transact` block unless its
+    // binding declares `#Undo`.
+    if check.scopes.transaction_wall_depth > 0 && sema_expr_call_foreign_without_undo(program, callee) {
+        check.diagnostics.push(sema_effect_transaction_wall_diagnostic(sema_effect_call_api(program, checked.value), "FFI", span))
+        return false
+    }
+    check.context.call_facts.push(
+        SemaCallSiteFact{
+            span: span,
+            caller_key: sema_scope_function_owner_key(check.scopes),
+            callee: callee.copy(),
+            facts: SemaCallSiteFacts{effect_bound: checked.facts.effect_bound.copy(), local_lambda: checked.facts.local_lambda.copy()},
+            discarded: false,
+            compile_time: check.scopes.comptime_execution_depth > 0,
+            detail: sema_call_site_detail_of(
+                SemaCallSiteDetail{
+                    foreign_effect_root: foreign_effect_root.copy(),
+                    foreign_opaque: sema_expr_call_foreign_opaque(program, callee),
+                    unsafe_foreign_name: sema_expr_call_unsafe_foreign_name(program, callee, foreign_effect_root),
+                    foreign_capability: sema_expr_call_foreign_capability(program, callee),
+                    replacement_hidden: sema_expr_call_replacement_hidden(program, environment, check, callee, span),
+                    hole_header: sema_expr_hole_header_site(check.scopes, span),
+                },
+            ),
+        },
+    )
+    // Demand: a codec call requires the generated codec it reaches, and a
+    // call of a demand-checked derived method requires its body.
+    sema_codec_demand_call(type_delta, program, callee, checked.value, checked.facts.return_type)
+    sema_derive_demand_call(program, callee)
+    symbol: callee ?? return true
+    // Every early return here is the same `true`, and the target lookup is
+    // pure, so the cheap tests go first and only a `#run` target builds
+    // its row (whose declaration copy is the callee's whole body).
+    if check.scopes.comptime_execution_depth > 0 {
+        graph: program.registration_graph
+        // Compile-time code never calls a foreign binding outside Core: the
+        // evaluator loads no foreign library. A Jet function the code calls
+        // is held to the same rule where its body calls one
+        // (sema_effect_comptime_foreign_paths).
+        if foreign_effect_root != None && !sema_expr_call_core_binding(graph, symbol) {
+            name: sema_effect_comptime_callee_name(symbol_table_key(graph.symbols, symbol))
+            check.diagnostics.push(sema_error("E0956", span, "compile-time code calls the foreign function `{name}`", "a `#run` block runs while compiling, and the compile-time evaluator loads no foreign library to call into", "call `{name}` in run-time code, outside the `#run` block, or compute the value in Jet"))
+            return false
+        }
+        // Compile-time code never runs a `#Runtime(.Only)` function: the
+        // mark keeps it to the running program.
+        row: sema_registration_callable_row_of(graph, symbol) ?? return true
+        if sema_callable_runtime_only(graph, row) {
+            check.diagnostics.push(sema_runtime_only_build_time_diagnostic("Compile-time code calls `{sema_effect_comptime_callee_name(symbol_table_key(graph.symbols, symbol))}`", span))
+            return false
+        }
+        return true
+    }
+    if !sema_expr_comptime_target_declared(program, environment, check, symbol) { return true }
+    target: sema_expr_comptime_target(program, environment, check, symbol) ?? return true
+    // A `#run fn` runs while building: run-time code never calls it, or it
+    // would run with the program.
+    if sema_expr_runtime_body_owner(program, environment, check) != None {
+        check.diagnostics.push(sema_comptime_method_runtime_call_diagnostic(target.path, span))
+        return false
+    }
+    args: sema_expr_comptime_call_args(checked.value, check.context) ?? {
+        check.diagnostics.push(sema_error("E0956", span, "compile-time call `{target.path}` needs compile-time value arguments", "the deferred IR evaluator receives only canonical TComptimeValue arguments", "pass supported compile-time values to this call"))
+        return false
+    }
+    callee_key: sema_symbol_key(program, check.context, symbol)
+    check.context.comptime_requests.push(SemaComptimeRequest{callee_key: callee_key, module_identity: target.module_identity, args: args, span: span, dsl: None})
+    true
+}
+
+// The call at `span` is written in the header of the hole table being
+// checked, which runs once per arm tried (E0442): its fix until the call's
+// check names the value (sema_expr_check_hole_header_call).
+sema_expr_hole_header_site: fn(scopes: SemaScopeTable, span: Span) -> SemaHoleHeaderFix? {
+    if !sema_expr_in_hole_header(scopes, span) { return None }
+    Val(SemaHoleHeaderFix{fix: "name the value on the line above the table, then read the name in the header", edits: [TextEdit]{}, reported: false})
+}
+
+sema_expr_in_hole_header: fn(scopes: SemaScopeTable, span: Span) -> Bool {
+    header: scopes.hole_header ?? return false
+    span.start >= header.start && span.end <= header.end
+}
+
+// An extern callee (`#FFI(<lang>)` body or foreign row) carries its one foreign
+// effect root; a written C binding with no descriptor-owned root carries
+// `FFI`; a Jet callee has none. A call into a C library (`#Import c.<lib>:
+// module`, or the bindings a C provider generates under the descriptor root
+// `FFI`) names that library, `FFI("<lib>")`, so a grant naming one library
+// never covers another while `FFI` still covers it; an inline `#FFI(C)` body
+// names no library and keeps `FFI`.
+sema_expr_call_foreign_effect_root: fn(program: SemaProgramTables, callee: SymbolID?) -> String? {
+    symbol: callee.copy() ?? return None
+    graph: program.registration_graph
+    abi: sema_registration_callable_abi(graph, symbol) ?? return None
+    if !abi.is_extern { return None }
+    core: sema_expr_call_core_binding(graph, symbol)
+    ^root: abi.foreign_effect_root ?? ""
+    if root == "" {
+        if !abi.is_c_abi || core { return None }
+        root = "FFI"
+    }
+    if root != "FFI" || core { return Val(root) }
+    if sema_registration_callable_row_of(graph, symbol) == .Val(.Foreign(module_index, index)) {
+        library: graph.modules[module_index].foreign_functions[index].foreign_library
+        if graph.modules[module_index].foreign_functions[index].owner == SemaRegistrationForeignOwner.CModule && effect_scope_argument_valid(library) {
+            return Val(effect_scope_name("FFI", library))
+        }
+    }
+    Val(root)
+}
+
+// Whether `callee` is a C binding whose row no descriptor owns (a written
+// `#Import c.<lib>: module` function): nothing bounds what the C code does, so
+// the call is open-world.
+sema_expr_call_foreign_opaque: fn(program: SemaProgramTables, callee: SymbolID?) -> Bool {
+    symbol: callee.copy() ?? return false
+    graph: program.registration_graph
+    abi: sema_registration_callable_abi(graph, symbol) ?? return false
+    abi.is_extern && abi.is_c_abi && abi.foreign_effect_root == None && !sema_expr_call_core_binding(graph, symbol)
+}
+
+// Whether `symbol` is declared in Core: Core's own bindings (the Jet SQLite engine, TLS) are
+// toolchain code whose public functions declare the rows they hold
+// (`core.db.open` is `-[DB]>`), so their calls are not open-world.
+sema_expr_call_core_binding: fn(graph: SemaRegistrationGraph, symbol: SymbolID) -> Bool {
+    if symbol_is_local(symbol) { return false }
+    // The module identity follows the key's kind (symbol_key_text).
+    path: symbol_table_key(graph.symbols, symbol).split_once(":") ?? return false
+    sema_module_is_core_source(path.after)
+}
+
+// Whether `callee` is an extern body (`#FFI(<lang>)` function or foreign
+// row) whose binding declares no `#Undo(inverse)`.
+sema_expr_call_foreign_without_undo: fn(program: SemaProgramTables, callee: SymbolID?) -> Bool {
+    symbol: callee.copy() ?? return false
+    graph: program.registration_graph
+    row: sema_registration_callable_row_of(graph, symbol) ?? return false
+    if row == {
+        .Function(module_index, index) -> graph.modules[module_index].functions[index].abi.is_extern && graph.modules[module_index].functions[index].declaration.undo == None
+        .Foreign(module_index, index) -> graph.modules[module_index].foreign_functions[index].declaration.undo == None
+        .NominalMethod(_, _, _) | .ImplMethod(_, _, _) -> false
+    }
+}
+
+// Whether renaming this call to its declared callee's `#Deprecated(use:)`
+// replacement would fail to call it: at the call, the replacement's name
+// resolves to a local or parameter, or to nothing (a function of that name,
+// or an import of it, is the rename).
+sema_expr_call_replacement_hidden: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, callee: SymbolID?, span: Span) -> Bool {
+    symbol: callee.copy() ?? return false
+    graph: program.registration_graph
+    row: sema_registration_callable_row_of(graph, symbol) ?? return false
+    if row == .Function(module_index, index) {
+        if graph.modules[module_index].functions[index].declaration.markers.len() == 0 {
+            return false
+        }
+        payload: sema_lifecycle_marker(program.registration_graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].functions[index].declaration.markers, "") ?? return false
+        parts: payload.replacement.split(".").to_list()
+        leaf: parts[parts.len() - 1].trim()
+        binding: sema_scope_resolve_index_at(check.scopes, leaf, span) ?? return true
+        kind: check.scopes.bindings[binding].symbol.kind
+        return kind == SymbolKind.Local || kind == SymbolKind.Parameter
+    }
+    false
+}
+
+// The name of an `#Unsafe` inline foreign callee (`#[Unsafe("…"), FFI(c)]`),
+// whose every call needs an audited region (E3103); None for any other
+// callee.
+sema_expr_call_unsafe_foreign_name: fn(program: SemaProgramTables, callee: SymbolID?, foreign_effect_root: String?) -> String? {
+    if foreign_effect_root == None { return None }
+    symbol: callee.copy() ?? return None
+    graph: program.registration_graph
+    declaration: sema_registration_callable_declaration(graph, symbol) ?? return None
+    if declaration.inline_foreign != None && declaration.is_unsafe { return Val(sema_program_name_text(program, declaration.name)) }
+    None
+}
+
+// The raw `extern rust` callee whose parameter takes a capability, with the
+// first such sigil: `^` lets the foreign side write Jet storage and `^^`
+// gives it away, so the call needs an audited region (E0702). A generated
+// binding is callable directly; None for any other callee.
+sema_expr_call_foreign_capability: fn(program: SemaProgramTables, callee: SymbolID?) -> SemaForeignCapability? {
+    symbol: callee.copy() ?? return None
+    graph: program.registration_graph
+    row: sema_registration_callable_row_of(graph, symbol) ?? return None
+    if row == .Foreign(module_index, index) {
+        if graph.modules[module_index].foreign_functions[index].owner != SemaRegistrationForeignOwner.ExternRust || graph.modules[module_index].foreign_functions[index].declaration.generated {
+            return None
+        }
+        loop parameter in graph.modules[module_index].foreign_functions[index].declaration.params {
+            sigil: access_sigil(parameter.convention)
+            if sigil != "" {
+                return Val(SemaForeignCapability{name: sema_program_name_text(program, graph.modules[module_index].foreign_functions[index].declaration.name.copy()), sigil: sigil})
+            }
+        }
+    }
+    None
+}

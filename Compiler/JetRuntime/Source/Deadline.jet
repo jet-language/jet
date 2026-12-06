@@ -2,7 +2,7 @@
 // (Context.jet). Save slots are {present, ms}; no ownership transfer.
 deadline_ms_to_ns: fn(ms: I64) -> I64 {
     if (ms <= I64{0}) { return I64{0} }
-    if (ms > I64{9223372036854}) -> I64{9223372036854775807} else -> ms * I64{1000000}
+    if (ms > I64{9223372036854}) { I64{9223372036854775807} } else { ms * I64{1000000} }
 }
 
 // `context.deadline` reads these two words (THostCall.ContextRead, Sema
@@ -60,9 +60,9 @@ deadline_save: fn(save: I64) {
 // The deadline now plus `nanos`' whole milliseconds, if earlier than the
 // installed one; a negative delay counts as none.
 deadline_after_ns: fn(nanos: I64) {
-    millis: if (nanos <= I64{0}) -> I64{0} else -> nanos /% I64{1000000}
+    millis: if (nanos <= I64{0}) { I64{0} } else { nanos /% I64{1000000} }
     now: jet_std_time_now()
-    jet_ctx_set_deadline_min(if (now > I64{9223372036854775807} - millis) -> I64{9223372036854775807} else -> now + millis)
+    jet_ctx_set_deadline_min(if (now > I64{9223372036854775807} - millis) { I64{9223372036854775807} } else { now + millis })
 }
 
 // `#Deadline(limit) { … }` with a `Duration`: the deadline in force for the
@@ -78,7 +78,7 @@ deadline_after_ns: fn(nanos: I64) {
 #Export(c) jet_ctx_push_deadline_at_ns: fn(instant_ns: I64, save: I64) {
     now: deadline_monotonic_ns(save)
     deadline_save(save)
-    remaining: if (now > I64{0} && instant_ns < I64{-9223372036854775808} + now) -> I64{-9223372036854775808} else if (now < I64{0} && instant_ns > I64{9223372036854775807} + now) -> I64{9223372036854775807} else -> instant_ns - now
+    remaining: if (now > I64{0} && instant_ns < I64{-9223372036854775808} + now) { I64{-9223372036854775808} } else if (now < I64{0} && instant_ns > I64{9223372036854775807} + now) { I64{9223372036854775807} } else { instant_ns - now }
     deadline_after_ns(remaining)
 }
 
@@ -86,7 +86,7 @@ deadline_after_ns: fn(nanos: I64) {
 // provider, then the world clock, then the host. scratch lends one writable
 // word.
 deadline_monotonic_ns: fn(scratch: I64) -> I64 {
-    if controlled_monotonic_ns(scratch) || world_monotonic_ns(scratch) -> return sync_load(scratch)
+    if controlled_monotonic_ns(scratch) || world_monotonic_ns(scratch) { return sync_load(scratch) }
     time_host_monotonic_i64()
 }
 
@@ -95,31 +95,31 @@ deadline_monotonic_ns: fn(scratch: I64) -> I64 {
 // admits i64.MIN without negation overflow.
 deadline_parse_i64: fn(text: I64, out: I64) -> Bool {
     if (text == I64{0}) { return false }
-    length: sync_load(wrapping(text + I64{8}))
+    length: rt_text_len(text)
     if (length == I64{0}) { return false }
-    data: sync_load(text)
+    data_value: rt_text_data(text)
     ^at: I64{0}
     ^negative: false
-    first: trap_byte(data)
+    first: trap_byte(data_value)
     if (first == I64{43} || first == I64{45}) {
         negative = first == I64{45}
         at = I64{1}
-        if at == length -> return false
+        if at == length { return false }
     }
     ^value: I64{0}
-    limit: if negative -> I64{-9223372036854775808} else -> I64{-9223372036854775807}
+    limit: if negative { I64{-9223372036854775808} } else { I64{-9223372036854775807} }
     loop at < length {
-        byte: trap_byte(wrapping(data + at))
+        byte: trap_byte(wrapping(data_value + at))
         if (byte < I64{48} || byte > I64{57}) { return false }
         digit: byte - I64{48}
         // /% floors negative values; the multiply guard needs truncation.
         if (value < I64{-922337203685477580}) { return false }
         multiplied: value * I64{10}
-        if multiplied < limit + digit -> return false
+        if multiplied < limit + digit { return false }
         value = multiplied - digit
         at += I64{1}
     }
-    sync_store(out, if negative -> value else -> -value)
+    sync_store(out, if negative { value } else { -value })
     true
 }
 
@@ -156,7 +156,7 @@ deadline_time_fixed: fn() -> Bool {
             accepted = deadline_parse_i64(epoch, value)
             jet_rt_string_drop(epoch)
         }
-        sync_store(wrapping(root + I64{40}), if accepted -> I64{1} else -> I64{0})
+        sync_store(wrapping(root + I64{40}), if accepted { I64{1} } else { I64{0} })
         sync_once_complete(once)
     }
     sync_load(wrapping(root + I64{40})) != I64{0}
@@ -165,7 +165,7 @@ deadline_time_fixed: fn() -> Bool {
 jet_std_time_now: fn() -> I64 {
     world: world_current()
     if (world != I64{0}) { return world_now(world) }
-    if deadline_time_fixed() -> return sync_load(wrapping(time_host_root + I64{48}))
+    if deadline_time_fixed() { return sync_load(wrapping(time_host_root + I64{48})) }
     deadline_wall_now_ms()
 }
 
@@ -181,7 +181,7 @@ deadline_until: fn(deadline: I64, now: I64) -> I64 {
 }
 
 jet_deadline_remaining_ms: fn() -> I64 {
-    if !jet_ctx_deadline_present() -> return I64{9223372036854775807}
+    if !jet_ctx_deadline_present() { return I64{9223372036854775807} }
     deadline_until(jet_ctx_deadline_ms(), jet_std_time_now())
 }
 
@@ -197,12 +197,12 @@ deadline_remaining_ns: fn(deadline_ms: I64) -> I64 {
     world: world_current()
     if (world != I64{0}) { return deadline_ms_to_ns(deadline_until(deadline_ms, world_now(world))) }
     if deadline_time_fixed() {
-        return if (deadline_until(deadline_ms, sync_load(wrapping(time_host_root + I64{48}))) <= I64{0}) -> I64{0} else -> I64{9223372036854775807}
+        return if (deadline_until(deadline_ms, sync_load(wrapping(time_host_root + I64{48}))) <= I64{0}) { I64{0} } else { I64{9223372036854775807} }
     }
     if (deadline_ms > I64{9223372036854}) { return I64{9223372036854775807} }
     if (deadline_ms <= I64{0}) { return I64{0} }
     remaining: deadline_ms * I64{1000000} - deadline_wall_now_ns()
-    if remaining <= (I64{0}) -> I64{0} else -> remaining
+    if remaining <= (I64{0}) { I64{0} } else { remaining }
 }
 
 scheduler_deadline_message: fn(wait_kind: I64) -> I64 {

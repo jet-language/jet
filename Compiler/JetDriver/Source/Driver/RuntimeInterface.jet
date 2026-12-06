@@ -12,7 +12,7 @@
 // the one body of each.
 use {
     jet_sema.[sema_inline_member_module, sema_inline_member_source_name]
-    jet_foundation.[Diagnostic, Func, RUNTIME_INTERFACE_ROWS, RuntimeInterfaceRow, Span, Type, access_sigil, compiler_take_rows, type_marked_name, type_name]
+    jet_foundation.[NameTable, ast_name_text, Diagnostic, Func, RUNTIME_INTERFACE_ROWS, RuntimeInterfaceRow, Span, Type, access_sigil, compiler_take_rows, type_marked_name, type_name]
 }
 
 JET_DRIVER_RUNTIME_INTERFACE_ROOT: "jet.runtime"
@@ -22,15 +22,15 @@ JET_DRIVER_RUNTIME_INTERFACE_ROOT: "jet.runtime"
 JET_DRIVER_RUNTIME_INTERFACE_PATH: "Compiler/JetFoundation/Source/Registry/RuntimeInterface.jet"
 
 // Whether `module_name` names a module of the jet.runtime interface.
-jet_driver_runtime_interface_module: fn(module_name: String) -> Bool Never! {
+jet_driver_runtime_interface_module: fn(module_name: String) -> Bool {
     module_name.starts_with("{JET_DRIVER_RUNTIME_INTERFACE_ROOT}.")
 }
 
 // E1001 for a `jet.runtime.<m>` path that names no interface module.
-jet_driver_unknown_runtime_interface_module: fn(module_name: String, span: Span) -> Diagnostic Never! {
+jet_driver_unknown_runtime_interface_module: fn(module_name: String, span: Span) -> Diagnostic {
     ^names: [String]{}
     loop row in RUNTIME_INTERFACE_ROWS {
-        if !names.contains(row.module_name) -> names.push(row.module_name.copy())
+        if !names.contains(row.module_name) { names.push(row.module_name.copy()) }
     }
     jet_driver_diagnostic("E1001", span, "there is no runtime module `{module_name}`", "`jet.runtime` holds only the modules of the runtime's public interface", "use one of: {names.join(", ")}")
 }
@@ -41,11 +41,12 @@ jet_driver_unknown_runtime_interface_module: fn(module_name: String, span: Span)
 // `declaration` is "" when the Jet signature uses a form the interface
 // doesn't render (type parameters, or a defaulted or variadic parameter),
 // or the member is `priv(package)`; the runtime pack build refuses that row.
-jet_driver_runtime_interface_row: fn(declaration: Func, symbol: String) -> RuntimeInterfaceRow? Never! {
-    module_path: sema_inline_member_module(declaration.name)
-    if module_path == "" -> return None
-    member: sema_inline_member_source_name(declaration.name)
-    Val(RuntimeInterfaceRow{module_name: "{JET_DRIVER_RUNTIME_INTERFACE_ROOT}.{module_path}", member: member, declaration: jet_driver_runtime_interface_declaration(declaration, member), symbol: symbol})
+jet_driver_runtime_interface_row: fn(ast_names: NameTable, declaration: Func, symbol: String) -> RuntimeInterfaceRow? {
+    decl_name: ast_name_text(ast_names, declaration.name)
+    module_path: sema_inline_member_module(decl_name)
+    if module_path == "" { return None }
+    member: sema_inline_member_source_name(decl_name)
+    Val(RuntimeInterfaceRow{module_name: "{JET_DRIVER_RUNTIME_INTERFACE_ROOT}.{module_path}", member: member.copy(), declaration: jet_driver_runtime_interface_declaration(ast_names, declaration, member), symbol: symbol.copy()})
 }
 
 // The member's Jet declaration, as the runtime declares it: its parameters,
@@ -54,27 +55,27 @@ jet_driver_runtime_interface_row: fn(declaration: Func, symbol: String) -> Runti
 // `priv`: the interface module is a top-level unit of its own package, so
 // only Core reaches it (Calls/Core.jet core_private_seam) and any other
 // caller gets E0605.
-jet_driver_runtime_interface_declaration: fn(declaration: Func, member: String) -> String Never! {
-    if declaration.type_params.len() > 0 || declaration.is_package_pub -> return ""
-    signature: jet_driver_runtime_interface_signature(declaration, member)
-    if signature == "" || declaration.is_pub -> return signature
+jet_driver_runtime_interface_declaration: fn(ast_names: NameTable, declaration: Func, member: String) -> String {
+    if declaration.type_params.len() > 0 || declaration.is_package_pub { return "" }
+    signature: jet_driver_runtime_interface_signature(ast_names, declaration, member)
+    if signature == "" || declaration.is_pub { return signature }
     "priv {signature}"
 }
 
 // A written (`^`) or taken (`^^`) parameter keeps its mark.
-jet_driver_runtime_interface_signature: fn(declaration: Func, member: String) -> String Never! {
+jet_driver_runtime_interface_signature: fn(ast_names: NameTable, declaration: Func, member: String) -> String {
     ^params: [String]{}
     loop param in declaration.params {
-        if param.default != None || param.variadic -> return ""
-        params.push("{param.name}: {access_sigil(param.convention)}{type_name(param.ty)}")
+        if param.default != None || param.variadic { return "" }
+        params.push("{ast_name_text(ast_names, param.name)}: {access_sigil(param.convention)}{type_name(param.ty)}")
     }
-    result: if declaration.return_type == .Val(ty) -> jet_driver_runtime_interface_result(ty) else -> ""
+    result: if declaration.return_type == .Val(ty) { jet_driver_runtime_interface_result(ty) } else { "" }
     if declaration.declared_effects == .Val(entries) {
-        names: loop entry in entries -> entry.name
+        names: [loop entry in entries { entry.name.copy() }]
         row: "{member}: fn({params.join(", ")}) -[{names.join(", ")}]>"
-        return if result == "" -> row else -> "{row} {result}"
+        return if result == "" { row } else { "{row} {result}" }
     }
-    if result == "" -> return "{member}: fn({params.join(", ")})"
+    if result == "" { return "{member}: fn({params.join(", ")})" }
     if declaration.return_type == .Val(.Result(ok, _)) && ok == (Type.Named{name: "Unit"}) {
         return "{member}: fn({params.join(", ")}) {result}"
     }
@@ -84,16 +85,16 @@ jet_driver_runtime_interface_signature: fn(declaration: Func, member: String) ->
 // A written result as its declaration spells it. A fallible one keeps its
 // error even when that is the default `Err`, which type_name leaves implicit:
 // a binding's `T Err!` fails, while its plain `T` never does.
-jet_driver_runtime_interface_result: fn(ty: Type) -> String Never! {
+jet_driver_runtime_interface_result: fn(ty: Type) -> String {
     if ty == .Result(ok, err) {
-        if ok == (Type.Named{name: "Unit"}) -> return "{type_marked_name(err)}!"
+        if ok == (Type.Named{name: "Unit"}) { return "{type_marked_name(err)}!" }
         return "{type_marked_name(ok)} {type_marked_name(err)}!"
     }
     type_name(ty)
 }
 
 // A Jet string literal of `value`.
-jet_driver_runtime_interface_literal: fn(value: String) -> String Never! {
+jet_driver_runtime_interface_literal: fn(value: String) -> String {
     ^escaped: value.replace("\\", "\\\\")
     escaped = escaped.replace("\"", "\\\"")
     escaped = escaped.replace("{{", "{{{{")
@@ -104,7 +105,7 @@ jet_driver_runtime_interface_literal: fn(value: String) -> String Never! {
 // RuntimeInterface.jet for `rows`, the runtime's interface rows in
 // declaration order: the file the runtime pack build writes beside the
 // runtime object and checks against the tree.
-jet_driver_runtime_interface_file: fn(rows: [RuntimeInterfaceRow]) -> String Never! {
+jet_driver_runtime_interface_file: fn(rows: [RuntimeInterfaceRow]) -> String {
     ^lines: [String]{
         "// Sources: the runtime bindings of the inline modules of Compiler/JetRuntime/Source",
         "// This file is generated by the runtime pack build (Compiler/Toolchain/RuntimePack.jet); do not edit.",
@@ -140,7 +141,7 @@ jet_driver_runtime_interface_file: fn(rows: [RuntimeInterfaceRow]) -> String Nev
 // Core call row names it, so each call binds to its `#Import(c)` declaration.
 // One pass over the rows: a module's rows usually run together, so only a
 // row naming another module than the row before looks its module up.
-jet_driver_runtime_interface_sources: fn() -> [JetDriverCoreSource] Never! {
+jet_driver_runtime_interface_sources: fn() -> [JetDriverCoreSource] {
     ^names: [String]{}
     ^lines: [[String]]{}
     ^members: [[String]]{}
@@ -169,7 +170,7 @@ jet_driver_runtime_interface_sources: fn() -> [JetDriverCoreSource] Never! {
         lines[at].push("")
         alias: "__{module_name.replace(".", "_")}"
         path: "{module_name.replace(".", "/")}.jet"
-        sources.push(JetDriverCoreSource{module_name: module_name, alias: alias, path: path, owner: "", owned_members: compiler_take_rows<String>(members[at]), runtime: false, text: jet_driver_core_text(lines[at].join("\n"))})
+        sources.push(JetDriverCoreSource{module_name: module_name, alias: alias, path: path, owner: "", owned_members: compiler_take_rows<String>(^members[at]), runtime: false, text: jet_driver_core_text(lines[at].join("\n"))})
     }
     sources
 }

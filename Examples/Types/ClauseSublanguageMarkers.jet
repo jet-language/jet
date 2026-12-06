@@ -1,0 +1,187 @@
+// Clause-sublanguage markers and wrappers: `#Defer`, `x.freeze()`,
+// `Name: distinct Base`, the `States{…}` member, and the library
+// `Protocol{…}` from core.tasks.protocol.
+package: {
+    name: "clause_sublanguage_markers"
+    authority: { allow: [IO] }
+}
+
+use core.tasks.protocol.[Protocol]
+
+// 1. `Name: distinct Base` nominal types, bundle derives, and range bounds.
+AccountID: distinct Int
+
+#Numeric
+Meters: distinct Float
+
+Percent: distinct Int(0..100)
+
+describe_account: fn(id: AccountID) -> String { "acct:{id.raw()}" }
+
+// 2. The `States{…}` member, read by Core's `States`: a struct's states,
+//    moves and a group; a struct's two-state loop; an enum's cases.
+Order: struct {
+    States{
+        Draft -> Confirmed, Canceled
+        Confirmed -> Shipped, Canceled
+        Shipped
+        Canceled
+        Open: Draft | Confirmed
+    }
+
+    id: Int,
+
+    start: fn(id: Int) -> Order.Draft { Order{id: id} }
+
+    confirm: fn(self: ^^Order.Draft) -> Order.Confirmed { self }
+
+    ship: fn(self: ^^Order.Confirmed) -> Order.Shipped { self }
+
+    cancel: fn(self: ^^Order.Open) -> Order.Canceled { self }
+}
+
+remind_open: fn(order: Order.Open) -> String { "open:{order.id}" }
+
+receipt_shipped: fn(order: Order.Shipped) -> String { "shipped:{order.id}" }
+
+Lamp: struct {
+    States{ Off -> On; On -> Off }
+
+    watts: Int,
+
+    make: fn(watts: Int) -> Lamp.Off { Lamp{watts: watts} }
+
+    turn_on: fn(self: ^^Lamp.Off) -> Lamp.On { self }
+}
+
+Door: enum {
+    Shut,
+    Open,
+    Locked(code: Int),
+
+    States{
+        Shut -> Open, Locked
+        Open -> Shut
+        Locked -> Shut
+    }
+
+    open: fn(self: Door.Shut) -> Door.Open { .Open }
+
+    lock: fn(self: Door.Shut, code: Int) -> Door.Locked { .Locked(code: code) }
+
+    unlock: fn(self: Door.Locked, key: Int) -> Door.Shut {
+        if self == {
+            .Locked(_) -> .Shut
+            .Shut | .Open -> .Shut
+        }
+    }
+
+    label: fn(self) -> String {
+        if self == {
+            .Shut -> "shut"
+            .Open -> "open"
+            .Locked(_) -> "locked"
+        }
+    }
+}
+
+// 3. `Payment: Protocol{…}` whose messages carry struct payloads, exchanged
+//    over the link the client and server handles share.
+HelloBody: struct {
+    version: Int,
+}
+
+AckBody: struct {
+    session: Int,
+}
+
+ChargeBody: struct {
+    cents: Int,
+}
+
+ReceiptBody: struct {
+    id: Int,
+}
+
+Payment: Protocol{
+    client: Hello(payload: HelloBody)
+    server: Ack(payload: AckBody)
+    client: Charge(payload: ChargeBody)
+    server: Receipt(payload: ReceiptBody)
+}
+
+drive_payment: fn() {
+    link: Payment.Link.open()
+    client: Payment.Client.client(link)
+    server: Payment.Server.server(link)
+    c1: client.Hello(HelloBody{version: 1}) !! panic("hello failed")
+    s1: server.recv_Hello(fn(hello: Payment.Hello) { print("protocol:hello:{hello.payload.version}") }) !! panic("recv hello failed")
+    s2: s1.Ack(AckBody{session: 41}) !! panic("ack failed")
+    c2: c1.recv_Ack(fn(ack: Payment.Ack) { print("protocol:ack:{ack.payload.session}") }) !! panic("recv ack failed")
+    c3: c2.Charge(ChargeBody{cents: 500}) !! panic("charge failed")
+    s3: s2.recv_Charge(fn(charge: Payment.Charge) { print("protocol:charge:{charge.payload.cents}") }) !! panic("recv charge failed")
+    s3.Receipt(ReceiptBody{id: 9001})
+    c3.recv_Receipt(fn(receipt: Payment.Receipt) { print("protocol:receipt:{receipt.payload.id}") }) !! panic("recv receipt failed")
+}
+
+// 4. `#Defer { }` LIFO blocks and unified `#Defer { close(resource) }` duty.
+#Linear GuardHandle: struct {
+    tag: String,
+
+    impl Close {
+        close: fn(^^self) { print("close:{self.tag}") }
+    }
+}
+
+run_defer_demo: fn(early: Bool) -> Int {
+    handle: GuardHandle{tag: "db"}
+    #Defer { close(handle) }
+    #Defer { print("defer:first") }
+    #Defer { print("defer:second") }
+    if early { return 10 }
+    20
+}
+
+// 5. `x.freeze()` method snapshot and chained idempotency across tasks.
+Snapshot: struct {
+    value: Int,
+}
+
+run: fn() {
+    // distinct Base
+    aid: AccountID.from_int(42)
+    print(describe_account(aid))
+    dist: Meters.from_float(3.0) + Meters.from_float(1.5)
+    print("meters:{dist.raw()}")
+    pct: Percent.from_int(75)
+    print("pct:{pct.raw()}")
+
+    // States{…} (struct with a group, struct, enum)
+    order: Order.start(7)
+    print(remind_open(order))
+    shipped: order.confirm().ship()
+    print(receipt_shipped(shipped))
+    lamp: Lamp.make(60).turn_on()
+    print("lamp:{lamp.watts}")
+    door: Door.Shut.lock(9).unlock(9)
+    print("door:{door.label()}")
+
+    // Protocol{…}
+    drive_payment()
+    print("protocol:ok")
+
+    // #Defer
+    res: run_defer_demo(true)!
+    print("defer_ret:{res}")
+
+    // x.freeze()
+    ^src: Snapshot{value: 41}
+    frozen: src.freeze()
+    twice: src.freeze().freeze()
+    src.value = 99
+    frozen_reads: #Task(.Group) {
+        t1: #Task { frozen.value }
+        t2: #Task { twice.value }
+        print("frozen:{t1.join() !! -1},{t2.join() !! -1},{src.value}")
+    }
+}

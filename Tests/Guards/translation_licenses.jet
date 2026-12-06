@@ -69,14 +69,14 @@ TL_TRANSLATED: [String]{
 TL_SKIPPED: [String]{".jet", "target", "node_modules"}
 
 // The findings for one file: `listed` says whether TL_TRANSLATED names it.
-tl_file_findings: fn(path: String, source: String, listed: Bool) -> [String] Never! {
+tl_file_findings: fn(path: String, source: String, listed: Bool) -> [String] {
     ^findings: [String]{}
     lines: source.lines()
-    first: if lines.len() > 0 -> lines[0] else -> ""
-    second: if lines.len() > 1 -> lines[1] else -> ""
+    first: if lines.len() > 0 { lines[0].copy() } else { "" }
+    second: if lines.len() > 1 { lines[1].copy() } else { "" }
     headed: first == TL_SPDX
     if listed {
-        if !headed -> findings.push("{path}: line 1 must be `{TL_SPDX}`")
+        if !headed { findings.push("{path}: line 1 must be `{TL_SPDX}`") }
         if !second.starts_with(TL_ORIGIN) || !second.ends_with(TL_COPYRIGHT) {
             findings.push("{path}: line 2 must be `{TL_ORIGIN}<the C files>{TL_COPYRIGHT}`")
         }
@@ -88,7 +88,7 @@ tl_file_findings: fn(path: String, source: String, listed: Bool) -> [String] Nev
     }
     // The opening comment: the lines before the first non-comment line.
     loop line in lines {
-        if !line.starts_with("//") -> break
+        if !line.starts_with("//") { break }
         if line.lower().contains("mbedtls") || line.lower().contains("mbed tls") {
             findings.push("{path}: its opening comment names Mbed TLS; a translation carries the Apache-2.0 header and a TL_TRANSLATED row")
             break
@@ -125,40 +125,40 @@ tl_folder_findings: fn(folder: String) -> [String] {
     findings
 }
 
-tl_folder: fn(path: String) -> String Never! {
+tl_folder: fn(path: String) -> String {
     ^cut: path.len() - 1
-    loop cut > 0 && path.slice(cut, cut + 1) != "/" -> cut -= 1
+    loop cut > 0 && path.slice(cut, cut + 1) != "/" { cut -= 1 }
     path.slice(0, cut)
 }
 
 tl_walk: fn(path: String, out: ^[String]) {
     if !tl_files.is_dir(path) {
-        if path.ends_with(".jet") -> out.push(path.copy())
+        if path.ends_with(".jet") { out.push(path.copy()) }
         return
     }
-    loop child in (tl_files.list_dir(path) ?? panic("list {path}: {err}")) {
+    loop child in (tl_files.list_dir(path) !! panic("list {path}: {err}")) {
         ^skipped: false
         loop name in TL_SKIPPED {
-            if child.name == name -> skipped = true
+            if child.name == name { skipped = true }
         }
-        if !skipped -> tl_walk(child.path, out)
+        if !skipped { tl_walk(child.path, ^out) }
     }
 }
 
 #Test("Mbed TLS translations keep their Apache-2.0 header and license files") {
     guards_enter_root()
     ^sources: [String]{}
-    tl_walk("Core", sources)
+    tl_walk("Core", ^sources)
     assert(sources.len() > 100, "the walk found only {sources.len()} Core sources")
     ^listed: [String:Bool]{}
-    loop path in TL_TRANSLATED -> listed[path] = true
+    loop path in TL_TRANSLATED { listed[path] = true }
     ^findings: [String]{}
     ^found: [String:Bool]{}
     loop path in sources {
-        source: tl_files.read(path) ?? panic("read {path}: {err}")
+        source: tl_files.read(path) !! panic("read {path}: {err}")
         is_listed: listed.get(path) != None
-        if is_listed -> found[path] = true
-        loop finding in tl_file_findings(path, source, is_listed) -> findings.push(finding)
+        if is_listed { found[path] = true }
+        loop finding in tl_file_findings(path, source, is_listed) { findings.push(finding) }
     }
     ^folders: [String:Bool]{}
     loop path in TL_TRANSLATED {
@@ -168,7 +168,7 @@ tl_walk: fn(path: String, out: ^[String]) {
         folders[tl_folder(path)] = true
     }
     loop folder in folders.keys() {
-        loop finding in tl_folder_findings(folder) -> findings.push(finding)
+        loop finding in tl_folder_findings(folder) { findings.push(finding) }
     }
     findings.sort()
     assert_eq(findings.join("\n"), "")

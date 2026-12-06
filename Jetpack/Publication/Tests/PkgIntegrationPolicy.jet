@@ -26,26 +26,27 @@ use {
         publication_select_highest_compatible,
         publication_semver_display,
         publication_verify_index_entry,
+        publication_ver,
         publication_emit_cyclonedx,
     ]
 }
 
-publication_pkg_integration_version: fn(raw: String) -> PublicationSemVer Never! {
+publication_pkg_integration_version: fn(raw: String) -> PublicationSemVer {
     publication_parse_semver(raw) ?? panic("invalid original version")
 }
 
-publication_pkg_integration_constraint: fn(package: String, requirement: String, from: String) -> PublicationVersionConstraint Never! {
-    PublicationVersionConstraint{package: package, req: publication_parse_version_req(requirement) ?? panic("invalid original requirement"), from: from}
+publication_pkg_integration_constraint: fn(package: String, requirement: String, from: String) -> PublicationVersionConstraint {
+    PublicationVersionConstraint{package: package.copy(), req: publication_parse_version_req(requirement) ?? panic("invalid original requirement"), from: from.copy()}
 }
 
-publication_pkg_integration_item: fn(name: String, signature: String) -> PublicAPIItem Never! {
-    PublicAPIItem{kind: "fn", name: name, signature: signature}
+publication_pkg_integration_item: fn(name: String, signature: String) -> PublicAPIItem {
+    PublicAPIItem{kind: "fn", name: name.copy(), signature: signature.copy()}
 }
 
 // All non-default fields retained.
-publication_pkg_integration_lock: fn(name: String, version: String, fingerprint: String) -> LockFile Never! {
+publication_pkg_integration_lock: fn(name: String, version: String, fingerprint: String) -> LockFile {
     ^lock: LockFile.empty()
-    lock.packages = [LockedPackage]{LockedPackage{name: name, version: version, source: .Path("/tmp/placeholder"), fingerprint: fingerprint}}
+    lock.packages = [LockedPackage]{LockedPackage{name: name.copy(), version: version.copy(), source: .Path("/tmp/placeholder"), fingerprint: fingerprint.copy()}}
     lock.root_dependencies = [String]{name}
     lock
 }
@@ -70,7 +71,7 @@ publication_pkg_integration_lock: fn(name: String, version: String, fingerprint:
     assert(changes[0].description.contains("parameter:1"))
     bump: publication_classify_bump(publication_pkg_integration_version("1.0.0"), publication_pkg_integration_version("1.1.0"))
     assert_eq(bump, PublicationBumpKind.Minor)
-    assert_eq(publication_e1218("1.0.0", "1.1.0", bump, changes[0], 2).code, "E1218")
+    assert_eq(publication_e1218("1.0.0", "1.1.0", bump, changes[0], publication_ver(2, 0, 0)).code, "E1218")
     assert_eq(publication_e2601("1.1.0", bump, changes[0], 2).code, "E2601")
 }
 
@@ -110,7 +111,7 @@ publication_pkg_integration_lock: fn(name: String, version: String, fingerprint:
 #Test("pkg integration audit_e2603_on_vulnerable_dep") {
     lock: publication_pkg_integration_lock("crypto-lib", "0.9.0", "sha256-aabb")
     advisory: PublicationAdvisory{id: "JET-2026-SEC-001", package: "crypto-lib", affected: publication_parse_version_req("^0") ?? panic("affected"), fixed: Val(publication_pkg_integration_version("0.9.5")), title: "Timing side-channel in AES-GCM", severity: .Critical}
-    matches: publication_audit_lockfile(lock, [PublicationAdvisory]{advisory}) ?? panic("audit")
+    matches: publication_audit_lockfile(lock, [PublicationAdvisory]{advisory}) !! panic("audit")
     assert_eq(matches.len(), 1)
     diagnostic: matches[0].diagnostic
     assert_eq(diagnostic.code, "E2603")
@@ -124,10 +125,10 @@ publication_pkg_integration_lock: fn(name: String, version: String, fingerprint:
 #Test("pkg integration audit_non_critical_is_advisory") {
     lock: publication_pkg_integration_lock("util-lib", "1.0.0", "sha256-ccdd")
     advisory: PublicationAdvisory{id: "JET-2026-INFO-1", package: "util-lib", affected: publication_parse_version_req("^1") ?? panic("affected"), fixed: Val(publication_pkg_integration_version("1.0.2")), title: "Minor info leak in debug logs", severity: .Low}
-    matches: publication_audit_lockfile(lock, [PublicationAdvisory]{advisory}) ?? panic("audit")
+    matches: publication_audit_lockfile(lock, [PublicationAdvisory]{advisory}) !! panic("audit")
     assert_eq(matches.len(), 1)
     assert_eq(matches[0].severity, PublicationSeverity.Low)
-    loop matched in matches -> assert(matched.severity != PublicationSeverity.Critical)
+    loop matched in matches { assert(matched.severity != PublicationSeverity.Critical) }
 }
 
 #Test("pkg integration e1218_breaking_change_under_minor_bump") {
@@ -135,7 +136,7 @@ publication_pkg_integration_lock: fn(name: String, version: String, fingerprint:
     assert(breaking.len() != 0)
     bump: publication_classify_bump(publication_pkg_integration_version("1.0.0"), publication_pkg_integration_version("1.1.0"))
     assert_eq(bump, PublicationBumpKind.Minor)
-    diagnostic: publication_e1218("1.0.0", "1.1.0", bump, breaking[0], 2)
+    diagnostic: publication_e1218("1.0.0", "1.1.0", bump, breaking[0], publication_ver(2, 0, 0))
     assert_eq(diagnostic.code, "E1218")
     assert(diagnostic.what.contains("1.1.0"))
     assert(diagnostic.fix.contains("2.0.0"))
@@ -165,10 +166,10 @@ publication_pkg_integration_lock: fn(name: String, version: String, fingerprint:
     candidates: [PublicationSemVer]{publication_pkg_integration_version("1.0.0"), publication_pkg_integration_version("1.2.0"), publication_pkg_integration_version("1.5.0"), publication_pkg_integration_version("2.0.0")}
     c1: publication_pkg_integration_constraint("log", "^1.0", "app")
     c2: publication_pkg_integration_constraint("log", "^1.2", "lib")
-    winner: publication_select_highest_compatible("log", [PublicationVersionConstraint]{c1, c2}, candidates) ?? panic("compatible constraints")
+    winner: publication_select_highest_compatible("log", [PublicationVersionConstraint]{c1.copy(), c2}, candidates) !! panic("compatible constraints")
     assert_eq(publication_semver_display(winner), "1.5.0")
     c3: publication_pkg_integration_constraint("log", "^2.0", "other")
-    winner2: publication_select_highest_compatible("log", [PublicationVersionConstraint]{c3}, candidates) ?? panic("second major")
+    winner2: publication_select_highest_compatible("log", [PublicationVersionConstraint]{c3.copy()}, candidates) !! panic("second major")
     assert_eq(publication_semver_display(winner2), "2.0.0")
     if publication_select_highest_compatible("log", [PublicationVersionConstraint]{c1, c3}, candidates) == {
         .Err(error) -> {
@@ -195,10 +196,10 @@ publication_pkg_integration_lock: fn(name: String, version: String, fingerprint:
 
 #Test("pkg integration require_signed_unsigned_entry_e1247") {
     unsigned: PublicationIndexEntry{name: "corpkit", version: "1.0.0", content_hash: "sha256-abc", fingerprint: "sha256-fp", yanked: false, tier: .Core, gate_status: publication_core_reviewed(), public_key: "", signature: ""}
-    all: [PublicationIndexEntry]{unsigned}
+    all: [PublicationIndexEntry]{unsigned.copy()}
     if publication_verify_index_entry(all, unsigned, true, "corp") == {
         .Err(error) -> { assert_eq(error.diagnostic.code, "E1247") }
         .Ok(_) -> panic("require_signed must refuse unsigned entry")
     }
-    _: publication_verify_index_entry(all, unsigned, false, "corp") ?? panic("optional unsigned")
+    _: publication_verify_index_entry(all, unsigned, false, "corp") !! panic("optional unsigned")
 }

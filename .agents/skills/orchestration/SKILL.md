@@ -35,13 +35,14 @@ matches the work:
 - Submissions and `DOCS ONLY` are receipts, not runtime or milestone proof.
   The exact focused criterion proof, linked-card token, composed sweep, and
   fresh-context review are defined only in `references/closeout.md`.
-- The orchestrator works open epochs in Tower `order` with at most **3
-  subagents** running at once (reviewers and helpers included): two epoch
-  workers on the first unfinished epoch and one Closer burning down open cards
-  across any epoch, ranked smallest-first by estimated remaining workload (never
-  criteria count). The orchestrator may also delegate the rolling landing cycle
-  of `references/intake.md` to one Lander within the same 3-subagent cap. Tower
-  writes, owner gates, and dispatch stay with the orchestrator.
+- The orchestrator works open epochs in Tower `order` within the `AGENTS.md`
+  subagent cap (reviewers and helpers included). At the default cap of 3: two
+  epoch workers on the first unfinished epoch and one Closer burning down open
+  cards across any epoch, ranked smallest-first by estimated remaining workload
+  (never criteria count). The orchestrator may also delegate the rolling landing
+  cycle of `references/intake.md` (`jet Tools/Agent/Land.jet cycle`, the only
+  landing loop) to one Lander within the same cap. Tower writes, owner gates,
+  and dispatch stay with the orchestrator.
 
 ## Standing work order: implement, then batch-verify
 
@@ -72,15 +73,30 @@ suspended near a deadline, after a crash, or for a release:
   workers editing strictly disjoint files share one worktree (avoiding worktree
   explosion) and deliver complete code, targeted single-file checks, and crisp
   wiring handoffs without running compiler builds or unfiltered suites.
-- **Priority-0 `dev` landing — close cards every wave.** Never launch multiple
-  branch integrators concurrently fighting over the single global compiler build
-  lock while `dev` starves and zero cards close on Tower. Integrate one small,
-  closeable batch (2–5 cards) onto `dev` at Priority 0, rebuild the compiler
-  **once**, immediately fan out parallel read-only fresh-context verifiers on
-  that built `dev` compiler, and **flip every passing criterion/card to
-  `verified`/`done` on Tower before starting the next batch's build**. Keep
-  zero-build coding workers running in parallel on the next wave so the queue
-  never goes idle while verification and closure complete.
+- **Priority-0 `dev` landing — small closer batches, isolated mega-waves (3-stage verification):**
+  Never launch multiple branch integrators concurrently fighting over the single
+  global compiler build lock while `dev` starves and zero cards close on Tower.
+  **Never bundle small ready-to-close surgical cards into a multi-thousand-file
+  or syntax-bootstrapping mega-wave:** flush small closer batches (2–5 ready
+  cards, single-stage build) first so cards close continuously, and run
+  mega-refactors in their own isolated batch. After rebuilding the compiler
+  **once**, verify in three stages:
+  1. **Zero-token mechanical pre-flight:** Check live Tower open ballots and run
+     every landed card's named cases, UI snapshots, goldens, `.case` syntax
+     checks (`# reason` and adjacent `unset:`), and ledger grep first. Bounce
+     any `FAIL`/`REFUSED`/`0 selected` card straight to a fixer and skip full
+     closeout review on ballot-blocked cards—never spawn an adversarial verifier
+     on broken proofs.
+  2. **One fresh-context adversarial pass** on each preflight-green, unblocked
+     card (use high-reasoning models for compiler/sema/IR/memory-safety/security
+     cards and lighter passes for straightforward docs/CLI/table cards), then
+     **flip every passing criterion/card to `verified`/`done` on Tower before
+     starting the next batch's build**.
+  3. **Delta-only re-verification** after surgical fixes (zero-token mechanical
+     check for test/ledger/snapshot/wording fixes; targeted blocker-only check
+     for localized code fixes; never repeat full-card audits).
+  Keep zero-build coding workers running in parallel on the next epochs/waves so
+  the queue never goes idle while builds and verification complete.
 - **Build-lock discipline.** Serialize only heavy builds (`jet build Compiler`,
   `runtime-pack`, release admit) with an FD-free atomic `mkdir` lock that
   recovers stale PIDs and stale empty lock dirs — never use `flock` in agent

@@ -13,6 +13,7 @@ use {
     core
     cipher: __core_crypto_cipher
     ctime: __core_crypto_ctime
+    crypto_rt: jet.runtime.crypto
 }
 
 /// Why a DES operation failed.
@@ -20,6 +21,19 @@ use {
 DESError: enum {
     InvalidInputLength,
     InvalidKeyLength,
+
+    impl Display {
+        display: fn(self) -> String { "Invalid DES cipher input." }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .InvalidInputLength -> "des error: InvalidInputLength"
+                .InvalidKeyLength -> "des error: InvalidKeyLength"
+            }
+        }
+    }
 }
 
 /// The data, or an IV, is not whole 8-byte blocks
@@ -48,7 +62,7 @@ DESKey: struct {
     impl Close {
         close: fn(^^self) {
             ^sk: self.sk.move()
-            loop i in 0..<sk.len() -> sk[i] = U32{0}
+            crypto_rt.wipe_u32(^sk)
         }
     }
 }
@@ -604,38 +618,38 @@ WEAK_KEYS: [U8]{
 
 /// Set every byte of an 8-byte key to odd parity, keeping its top seven
 /// bits (mbedtls_des_key_set_parity).
-des_key_set_parity: fn(key: ^[U8]) Never! {
-    loop i in 0..<key.len() -> key[i] = ODD_PARITY[Int{key[i]} >> 1]
+des_key_set_parity: fn(key: ^[U8]) {
+    loop i in 0..<key.len() { key[i] = ODD_PARITY[Int{key[i]} >> 1] }
 }
 
 /// Whether every byte of the key has odd parity
 /// (mbedtls_des_key_check_key_parity returns 0 for true).
-des_key_check_key_parity: fn(key: [U8]) -> Bool Never! {
+des_key_check_key_parity: fn(key: [U8]) -> Bool {
     loop b in key {
-        if b != ODD_PARITY[Int{b} >> 1] -> return false
+        if b != ODD_PARITY[Int{b} >> 1] { return false }
     }
     true
 }
 
 /// Whether the key is one of DES's four weak or twelve semi-weak keys
 /// (mbedtls_des_key_check_weak).
-des_key_check_weak: fn(key: [U8]) -> Bool Never! {
-    if key.len() != DES_KEY_SIZE -> return false
+des_key_check_weak: fn(key: [U8]) -> Bool {
+    if key.len() != DES_KEY_SIZE { return false }
     loop w in 0..<16 {
         ^same: true
         loop i in 0..<DES_KEY_SIZE {
-            if WEAK_KEYS[8 * w + i] != key[i] -> same = false
+            if WEAK_KEYS[8 * w + i] != key[i] { same = false }
         }
-        if same -> return true
+        if same { return true }
     }
     false
 }
 
-get_be32: fn(b: [U8], off: Int) -> U32 Never! {
+get_be32: fn(b: [U8], off: Int) -> U32 {
     (U32{b[off]} << 24) | U32{b[off + 1]} << 16 | U32{b[off + 2]} << 8 | U32{b[off + 3]}
 }
 
-put_be32: fn(out: ^[U8], at: Int, w: U32) Never! {
+put_be32: fn(out: ^[U8], at: Int, w: U32) {
     out[at] = wrapping(U8{w >> 24})
     out[at + 1] = wrapping(U8{w >> 16})
     out[at + 2] = wrapping(U8{w >> 8})
@@ -644,20 +658,20 @@ put_be32: fn(out: ^[U8], at: Int, w: U32) Never! {
 
 // PC1's left-half bit swap (des.c LHs): the nibble of x at `shift`, its
 // bits 0..3 moved to bits 0, 8, 16 and 24.
-lhs: fn(x: U32, shift: Int) -> U32 Never! {
+lhs: fn(x: U32, shift: Int) -> U32 {
     n: (x >> shift) & U32{0xF}
     n & U32{1} | ((n >> 1) & U32{1}) << 8 | ((n >> 2) & U32{1}) << 16 | (n >> 3) << 24
 }
 
 // PC1's right-half bit swap (des.c RHs): bits 0..3 to bits 24, 16, 8 and 0.
-rhs: fn(x: U32, shift: Int) -> U32 Never! {
+rhs: fn(x: U32, shift: Int) -> U32 {
     n: (x >> shift) & U32{0xF}
     ((n & U32{1}) << 24) | ((n >> 1) & U32{1}) << 16 | ((n >> 2) & U32{1}) << 8 | n >> 3
 }
 
 // The 32 subkey words of one 8-byte key at key[off..], into sk[at..]
 // (mbedtls_des_setkey).
-setkey: fn(sk: ^[U32], at: Int, key: [U8], off: Int) Never! {
+setkey: fn(sk: ^[U32], at: Int, key: [U8], off: Int) {
     ^x: get_be32(key, off)
     ^y: get_be32(key, off + 4)
     // Permuted Choice 1.
@@ -683,30 +697,30 @@ setkey: fn(sk: ^[U32], at: Int, key: [U8], off: Int) Never! {
     }
 }
 
-subkeys: fn(count: Int) -> [U32] Never! {
+subkeys: fn(count: Int) -> [U32] {
     ^sk: [U32]{}
-    loop _ in 0..<count -> sk.push(U32{0})
+    loop _ in 0..<count { sk.push(U32{0}) }
     sk
 }
 
 check_key: fn(key: [U8], size: Int) DESError! {
-    if key.len() != size -> return Err(.InvalidKeyLength)
+    if key.len() != size { return Err(.InvalidKeyLength) }
 }
 
 /// A DES key schedule for encryption (mbedtls_des_setkey_enc).
 des_setkey_enc: fn(key: [U8]) -> DESKey DESError! {
-    check_key(key, DES_KEY_SIZE)
+    check_key(key, DES_KEY_SIZE)!
     ^sk: subkeys(32)
-    setkey(sk, 0, key, 0)
+    setkey(^sk, 0, key, 0)
     Ok(DESKey{sk: sk})
 }
 
 /// A DES key schedule for decryption: the encryption subkeys in reverse
 /// round order (mbedtls_des_setkey_dec).
 des_setkey_dec: fn(key: [U8]) -> DESKey DESError! {
-    check_key(key, DES_KEY_SIZE)
+    check_key(key, DES_KEY_SIZE)!
     ^sk: subkeys(32)
-    setkey(sk, 0, key, 0)
+    setkey(^sk, 0, key, 0)
     loop i in 0..<8 {
         j: 2 * i
         a: sk[j]
@@ -721,9 +735,9 @@ des_setkey_dec: fn(key: [U8]) -> DESKey DESError! {
 
 // The encryption and decryption schedules of a two-key (K1 K2 K1) Triple-DES
 // key (des3_set2key).
-set2key: fn(esk: ^[U32], dsk: ^[U32], key: [U8]) Never! {
-    setkey(esk, 0, key, 0)
-    setkey(dsk, 32, key, 8)
+set2key: fn(esk: ^[U32], dsk: ^[U32], key: [U8]) {
+    setkey(^esk, 0, key, 0)
+    setkey(^dsk, 32, key, 8)
     loop i in 0..<16 {
         j: 2 * i
         dsk[j] = esk[30 - j]
@@ -739,10 +753,10 @@ set2key: fn(esk: ^[U32], dsk: ^[U32], key: [U8]) Never! {
 
 // The encryption and decryption schedules of a three-key Triple-DES key
 // (des3_set3key).
-set3key: fn(esk: ^[U32], dsk: ^[U32], key: [U8]) Never! {
-    setkey(esk, 0, key, 0)
-    setkey(dsk, 32, key, 8)
-    setkey(esk, 64, key, 16)
+set3key: fn(esk: ^[U32], dsk: ^[U32], key: [U8]) {
+    setkey(^esk, 0, key, 0)
+    setkey(^dsk, 32, key, 8)
+    setkey(^esk, 64, key, 16)
     loop i in 0..<16 {
         j: 2 * i
         dsk[j] = esk[94 - j]
@@ -757,47 +771,47 @@ set3key: fn(esk: ^[U32], dsk: ^[U32], key: [U8]) Never! {
 // One Triple-DES schedule: `size` key bytes, the half `mode` runs; the
 // other half is wiped.
 des3_key: fn(key: [U8], size: Int, mode: DESMode) -> DESKey DESError! {
-    check_key(key, size)
+    check_key(key, size)!
     ^esk: subkeys(96)
     ^dsk: subkeys(96)
-    if size == 16 -> set2key(esk, dsk, key) else -> set3key(esk, dsk, key)
+    if size == 16 { set2key(^esk, ^dsk, key) } else { set3key(^esk, ^dsk, key) }
     if mode == .Decrypt {
-        loop i in 0..<96 -> esk[i] = U32{0}
+        crypto_rt.wipe_u32(^esk)
         return Ok(DESKey{sk: dsk})
     }
-    loop i in 0..<96 -> dsk[i] = U32{0}
+    crypto_rt.wipe_u32(^dsk)
     Ok(DESKey{sk: esk})
 }
 
 /// A two-key (112-bit) Triple-DES schedule for encryption
 /// (mbedtls_des3_set2key_enc).
-des3_set2key_enc: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 16, .Encrypt) }
+des3_set2key_enc: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 16, .Encrypt)! }
 
 /// A two-key Triple-DES schedule for decryption (mbedtls_des3_set2key_dec).
-des3_set2key_dec: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 16, .Decrypt) }
+des3_set2key_dec: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 16, .Decrypt)! }
 
 /// A three-key (168-bit) Triple-DES schedule for encryption
 /// (mbedtls_des3_set3key_enc).
-des3_set3key_enc: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 24, .Encrypt) }
+des3_set3key_enc: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 24, .Encrypt)! }
 
 /// A three-key Triple-DES schedule for decryption (mbedtls_des3_set3key_dec).
-des3_set3key_dec: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 24, .Decrypt) }
+des3_set3key_dec: fn(key: [U8]) -> DESKey DESError! { des3_key(key, 24, .Decrypt)! }
 
-expanded_sbox: fn(table: [U64], t: U32, shift: Int) -> U32 Never! {
+expanded_sbox: fn(table: [U64], t: U32, shift: Int) -> U32 {
     wrapping(U32{ctime.table_entry(table, 1, U64{(t >> shift) & U32{0x3F}})})
 }
 
 // DES_ROUND(X, Y) with subkeys sk[at], sk[at + 1]: the new Y.
-des_round: fn(sk: [U32], at: Int, x: U32, y: U32) -> U32 Never! {
+des_round: fn(sk: [U32], at: Int, x: U32, y: U32) -> U32 {
     ^t: sk[at] ~ x
-    ^r: y ~ expanded_sbox(SB8, t, 0) ~ expanded_sbox(SB6, t, 8) ~ expanded_sbox(SB4, t, 16) ~ expanded_sbox(SB2, t, 24)
+    r: y ~ expanded_sbox(SB8, t, 0) ~ expanded_sbox(SB6, t, 8) ~ expanded_sbox(SB4, t, 16) ~ expanded_sbox(SB2, t, 24)
     t = sk[at + 1] ~ ((x << 28) | x >> 4)
     r ~ expanded_sbox(SB7, t, 0) ~ expanded_sbox(SB5, t, 8) ~ expanded_sbox(SB3, t, 16) ~ expanded_sbox(SB1, t, 24)
 }
 
 // The 8-byte block src[off..] through every pass of the key into out[at..]
 // (mbedtls_des_crypt_ecb, mbedtls_des3_crypt_ecb).
-crypt_block: fn(k: DESKey, src: [U8], off: Int, out: ^[U8], at: Int) Never! {
+crypt_block: fn(k: DESKey, src: [U8], off: Int, out: ^[U8], at: Int) {
     ^x: get_be32(src, off)
     ^y: get_be32(src, off + 4)
     // The initial permutation (DES_IP).
@@ -851,16 +865,16 @@ crypt_block: fn(k: DESKey, src: [U8], off: Int, out: ^[U8], at: Int) Never! {
     t = ((y >> 4) ~ x) & U32{0x0F0F0F0F}
     x ~= t
     y ~= t << 4
-    put_be32(out, at, y)
-    put_be32(out, at + 4, x)
+    put_be32(^out, at, y)
+    put_be32(^out, at + 4, x)
 }
 
 /// One 8-byte block through a DES or Triple-DES key in the key's direction
 /// (mbedtls_des_crypt_ecb, mbedtls_des3_crypt_ecb).
 des_crypt_ecb: fn(k: DESKey, block: [U8]) -> [U8] DESError! {
-    if block.len() != DES_BLOCK_SIZE -> return Err(.InvalidInputLength)
+    if block.len() != DES_BLOCK_SIZE { return Err(.InvalidInputLength) }
     ^out: cipher.zero_bytes(DES_BLOCK_SIZE)
-    crypt_block(k, block, 0, out, 0)
+    crypt_block(k, block, 0, ^out, 0)
     Ok(out)
 }
 
@@ -876,11 +890,11 @@ des_crypt_cbc: fn(k: DESKey, mode: DESMode, iv: ^[U8], input: [U8]) -> [U8] DESE
     loop b in 0..<(input.len() /% DES_BLOCK_SIZE) {
         at: DES_BLOCK_SIZE * b
         if mode == .Encrypt {
-            loop i in 0..<DES_BLOCK_SIZE -> block[i] = input[at + i] ~ iv[i]
-            crypt_block(k, block, 0, out, at)
-            loop i in 0..<DES_BLOCK_SIZE -> iv[i] = out[at + i]
+            loop i in 0..<DES_BLOCK_SIZE { block[i] = input[at + i] ~ iv[i] }
+            crypt_block(k, block, 0, ^out, at)
+            loop i in 0..<DES_BLOCK_SIZE { iv[i] = out[at + i] }
         } else {
-            crypt_block(k, input, at, out, at)
+            crypt_block(k, input, at, ^out, at)
             loop i in 0..<DES_BLOCK_SIZE {
                 out[at + i] = out[at + i] ~ iv[i]
                 iv[i] = input[at + i]
@@ -920,24 +934,24 @@ des_crypt_cbc: fn(k: DESKey, mode: DESMode, iv: ^[U8], input: [U8]) -> [U8] DESE
     single: [U8]{0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF}
     plain: [U8]{0x4E, 0x6F, 0x77, 0x20, 0x69, 0x73, 0x20, 0x74}
     // "Now is the time for all " under 0123456789ABCDEF (FIPS 81 appendix B).
-    enc: des_setkey_enc(single) ?? panic("key")
-    assert((des_crypt_ecb(enc, plain) ?? panic("ecb")) == [U8]{0x3F, 0xA4, 0x0E, 0x8A, 0x98, 0x4D, 0x48, 0x15})
-    dec: des_setkey_dec(single) ?? panic("key")
-    assert((des_crypt_ecb(dec, des_crypt_ecb(enc, plain) ?? panic("ecb")) ?? panic("ecb")) == plain)
-    e3: des3_set3key_enc(key) ?? panic("key")
-    d3: des3_set3key_dec(key) ?? panic("key")
+    enc: des_setkey_enc(single) !! panic("key")
+    assert((des_crypt_ecb(enc, plain) !! panic("ecb")) == [U8]{0x3F, 0xA4, 0x0E, 0x8A, 0x98, 0x4D, 0x48, 0x15})
+    dec: des_setkey_dec(single) !! panic("key")
+    assert((des_crypt_ecb(dec, des_crypt_ecb(enc, plain) !! panic("ecb")) !! panic("ecb")) == plain)
+    e3: des3_set3key_enc(key) !! panic("key")
+    d3: des3_set3key_dec(key) !! panic("key")
     ^iv: [U8]{0x12, 0x34, 0x56, 0x78, 0x90, 0xAB, 0xCD, 0xEF}
     ^two: plain.copy()
-    loop b in plain -> two.push(b)
-    sealed: des_crypt_cbc(e3, .Encrypt, iv, two) ?? panic("cbc")
+    loop b in plain { two.push(b) }
+    sealed: des_crypt_cbc(e3, .Encrypt, ^iv, two) !! panic("cbc")
     ^iv2: [U8]{0x12, 0x34, 0x56, 0x78, 0x90, 0xAB, 0xCD, 0xEF}
-    assert((des_crypt_cbc(d3, .Decrypt, iv2, sealed) ?? panic("cbc")) == two)
+    assert((des_crypt_cbc(d3, .Decrypt, ^iv2, sealed) !! panic("cbc")) == two)
     assert(iv == iv2)
-    assert(des_crypt_cbc(e3, .Encrypt, iv, [U8]{1, 2, 3}) == .Err(.InvalidInputLength))
+    assert(des_crypt_cbc(e3, .Encrypt, ^iv, [U8]{1, 2, 3}) == .Err(.InvalidInputLength))
     assert(des3_set2key_enc(single) == .Err(.InvalidKeyLength))
     assert(des_key_check_weak([U8]{0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01}))
     assert(!des_key_check_weak(single))
     ^odd: [U8]{0, 2, 4, 6, 8, 10, 12, 14}
-    des_key_set_parity(odd)
+    des_key_set_parity(^odd)
     assert(des_key_check_key_parity(odd))
 }

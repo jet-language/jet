@@ -89,11 +89,24 @@ largest: fn<T: Comparable>(xs: [T]) -> T {
 }
 
 // Argument labels bind by name and may skip defaults; `/` and `*` mark the
-// positional-only and label-only zones (S61, D-APILABEL1=A).
+// positional-only and label-only zones. Two or more unlabeled positional
+// arguments whose names permute across same-typed parameters are refused with
+// E0773 (`Jet.CrossedArgumentNames`) unless labeled explicitly.
 schedule: fn(task: String, delay: Int{0}, urgent: Bool{false}) -> Bool { urgent }
 call_with_labels: fn() {
     schedule("backup", delay: 30, urgent: true)   // labels are checked docs
     schedule("ping")                               // trailing defaults fill
+}
+
+// Crossed positional argument names (E0773 / Jet.CrossedArgumentNames): when
+// two or more unlabeled positional arguments of the same type form a swap or
+// rotation cycle against the callee's parameter names (e.g. `copy_pair(dst, src)`
+// for `fn(src: String, dst: String)`), the compiler rejects the call. Reorder
+// the arguments to match the declaration, label them explicitly to opt out, or
+// declare parameters positional-only before `/` when their names are private.
+copy_pair: fn(src: String, dst: String) -> String { "{src}->{dst}" }
+call_crossed_opt_out: fn(src: String, dst: String) -> String {
+    copy_pair(src: dst, dst: src)                  // explicit labels permit an intentional swap
 }
 
 // D-VARIADIC1 / D-ANY-JAI1 / D-VARARGBOUND1: a variadic tail is a final
@@ -106,21 +119,26 @@ spread_values: fn() {
 }
 
 // D-SPREAD1: member spread expands named members into a list; call fan-out is
-// retired, so `user.[name, email]` is not a call over several arguments.
+// not part of the call grammar, so `user.[name, email]` is not a call over several arguments.
 member_spread: fn(user: User) -> [String] { user.[name, email] }
 
-// D-CALLPOLICY1=E / D-STRUCT-POLICY1=A: typed callable policies preserve the
-// wrapped function's labels, defaults, zones, effects, errors, variadics, and
-// returned-view contract. `apply` selects or replaces the declared chain.
-policy audit(topic: String, prefix: String{"audit"}) {
-    wrap(call) {
-        return "{prefix}:{topic}:{call()}"
+// A wrap marker runs its `wrap` around each entry to what it marks; the
+// wrapped function keeps its labels, defaults, effects and errors. `apply`
+// wraps a function value, and `#Audit(…) value` wraps one value.
+Audit: struct {
+    topic: String,
+    prefix: String{"audit"},
+
+    impl Marker {
+        sites: [.Function, .Expression],
+        wrap: fn(self, call: fn() -> String) -> String { "{self.prefix}:{self.topic}:{call()}" }
     }
 }
-#Policy(audit("users.load")) audited_load: fn() String -> "ok"
-use_policy: fn() {
-    selected: apply(audit("users.load"), audited_load)
-    selected()
+#Audit("users.load") audited_load: fn() -> String { "ok" }
+use_wrap: fn() -> String {
+    audited: apply(Audit("users.load"), audited_load)
+    audited()
+    #Audit("inline") audited_load()
 }
 
 // S83 / D-CHOOSE-HEADS1=A: multi-head functions use one exhaustive enum table.
@@ -134,7 +152,7 @@ use_policy: fn() {
 // CONTROL FLOW
 // ============================================================================
 // One loop keyword; the header picks the mode (S19). `break` exits;
-// contextual `next` advances the current turn (S23/D-LOOP-CONTROLWORD1).
+// contextual `skip` advances the current turn (S23/D-LOOP-CONTROLWORD1).
 
 control: fn() {
     // infinite
@@ -176,7 +194,7 @@ control: fn() {
     // a compile-time loop name precedes `:`; exits take that name as an argument
     outer: loop row in [1, 2, 3] {
         loop col in [1, 2, 3] {
-            if col == 2 { next(outer) }
+            if col == 2 { skip(outer) }
             break(outer)
         }
     }
@@ -185,7 +203,7 @@ control: fn() {
 // `if` is the universal branching keyword (D-IF1).
 branch: fn(a: Int, b: Int) -> Int {
     // expression form — `else` required, both branches share a type (S68)
-    m: if a > b -> a else -> b
+    m: if a > b { a } else { b }
 
     // Arm tables are ordered. Each head is evaluated as written; only the
     // first matching or true arm runs.
@@ -274,8 +292,9 @@ nested: fn(r: Shape Err!) -> Bool {
 // ERRORS, RESULT & OPTION
 // ============================================================================
 // Failure-returning types use suffix marks: `Success?`, `NamedError!`, and
-// `(E1 | E2)!`. The ordinary fallible route omits the default `Err` contract;
-// present/absent optionals are written `T?` (S32).
+// `(E1 | E2)!`. A function that writes no contract can't fail; `-> T Err!`
+// leaves the errors unnamed, and on a body the compiler infers them.
+// Present/absent optionals are written `T?` (S32).
 
 ParseError: enum { Empty }
 
@@ -287,8 +306,8 @@ parse_age: fn(raw: String) -> Int ParseError! {
 }
 
 use_errors: fn(raw: String) -> Int ParseError! {
-    n: parse_age(raw)                       // ordinary fallible calls propagate (S7)
-    fallback: parse_age("0") ?? 0            // `??` fallback (S35/S71)
+    n: parse_age(raw)!                      // `!` passes a failure up (S7)
+    fallback: parse_age("0") !! 0            // `!!` recovers a failure; `??` is the optional fallback
     return Ok(n * 2)
 }
 
@@ -319,11 +338,12 @@ impl Err.From(String) {
 //     cfg: load()
 // }
 
-// Bare `?? next` is contextual loop control: skip this turn when the value is
-// failed/empty, otherwise bind the success value (S81/D-CTXWORD1).
+// Bare `!! skip` is contextual loop control: skip this turn when the value
+// failed, otherwise bind the success value (S81/D-CTXWORD1); `?? skip` does
+// the same for an absent optional.
 skip_bad: fn(lines: [String]) {
     loop raw in lines {
-        line: parse_line(raw) ?? next
+        line: parse_line(raw) !! skip
         print(line)
     }
 }
@@ -352,30 +372,30 @@ total_area: fn(shapes: [Shape2]) -> Float {    // boxed dynamic dispatch
 // Trait delegation: forward one trait to one field (S62).
 impl App.Logger using logger
 
-// Built-in derives (S55): auto Printable/Equatable; opt-in Comparable/Codable.
+// Built-in derives (S55): auto Display/Equatable; opt-in Comparable/Codable.
 // D-SHAPE2: built-in derives are applied rules in the one `#[…]` list.
 #[Comparable, Codable]
 Score: struct {
     value: Int
 }
 
-// A trait's derive (D-DECL-TYPES1=A): `#Describe` on a type expands the
-// template of `impl Describe.Derive`, which writes that type's impl.
-Describe: trait {
+// A trait's derive (D-DECL-TYPES1=A): `#Summary` on a type expands the
+// template of `impl Summary.Derive`, which writes that type's impl.
+Summary: trait {
     describe: fn(self) -> String
 }
 
-impl Describe.Derive {
+impl Summary.Derive {
     expand: fn(target: Target) {
         name: target.name
-        impl #{name}.Describe {
+        impl #{name}.Summary {
             describe: fn(self) -> String { target.reflect().name }
         }
     }
 }
 
-#Describe
-Described: struct { x: Int }
+#Summary
+Summaryd: struct { x: Int }
 
 // # RATIFIED, NOT YET IMPLEMENTED (S56)
 // User-defined derives against the serde data model (Epoch 3; S56/S26 Layer 3).
@@ -431,8 +451,8 @@ strings: fn() {
 // Typed-head bodies give backslashes to the head grammar (D-BOUND-RAW1=A).
 // `\n` stays literal here; ordinary strings keep the four-entry escape table.
 typed_head_bodies: fn() {
-    path: Path{"C:\logs\app.txt"}
-    regex: Regex{"\d+{{2}}"}               // Regex still rejects holes
+    path: Path{C:\logs\app.txt}
+    regex: Regex{\d+{2}}               // Regex still rejects holes
 }
 
 // A marker is a struct; its `impl Marker` block sets the rule's settings
@@ -440,7 +460,7 @@ typed_head_bodies: fn() {
 // argument the use site writes.
 Selector: struct {
     impl Marker {
-        sites: [.Text],
+        sites: [.Expression],
         repeatable: true
     }
 }
@@ -472,16 +492,16 @@ fixed_size_list: fn() {
 }
 
 // Generators (D-ONCE-WORD1 / D-CONC-STREAM1): the manifest records this
-// concept as `Stream<T>` plus `yield`; a future spelling ballot may rename the
-// type, but it must not create a second workflow row. One `yield` hands one
-// value to one ordinary consumer pull. The producer resumes after that value
-// is accepted. A consumer `break` drops the iterator; task cancellation and
-// deferred cleanup follow D-CANCELMODEL1=C at the next wait point or loop
-// iteration.
+// Streams use Prelude `#Effect Emit: trait<T>` with `emit(...)` inside a
+// `-> Stream<T>` generator, a `-[Emit<T>]>` helper, or a `#Context(Emit<T>: ...)`
+// handler. One `emit(value)` hands one value to one ordinary consumer pull.
+// The producer resumes after that value is accepted. A consumer `break` drops
+// the iterator; task cancellation and deferred cleanup run at the next wait
+// point or loop iteration.
 numbers: fn(n: Int) -> Stream<Int> {
     ^i: 0
     loop i < n {
-        yield i
+        emit(i)
         i += 1
     }
 }
@@ -528,10 +548,29 @@ announce: fn(label: String, n: Int) -[IO]> {    // upper bound: may use IO
     print("{label} {n}")
 }
 
-// Expert levers (D-EFF2): demand/bound a callback, or publish a pass-through.
+// Expert levers: demand/bound a callback, or let unrowed callbacks pass through.
 // The same arrow-row spelling applies to function types.
-run_all: fn(cb: fn(Int) -[]> Int) { }           // lever 1: param-type effect bound
-map_each: fn(f: fn(Int) -> Int) -[via f]> { }    // lever 2: callback pass-through
+run_all: fn(cb: fn(Int) -[]> Int) { }           // param-type effect bound
+map_each: fn(f: fn(Int) -> Int) -[]> { }        // automatic callback pass-through
+
+// The three spellings of one effect list: the arrow row on a function,
+// `#FX(...)` on every other rung (`#FX()` is the empty cap; a bare `#FX` is
+// refused), and the package's `authority: { allow, deny, grants }`.
+// Leaves: `Read`/`Add`/`Replace` under `FS`, `Net`, `DB`; `Env.Read`,
+// `Env.Replace`; module state is `State.Read`/`State.Replace` and a
+// `context.<field>` read is `Context.Read` (no grant needed for either).
+^visits: 0
+seen: fn() -[State.Read]> Int { visits }
+visit: fn() -[State]> { visits += 1 }
+on_main: fn() -[Context.Read]> Bool { context.thread == 0 }
+#FX()
+Clean: struct { n: Int }
+Bucket: struct {
+    name: String,
+
+    impl Effect {}
+}
+upload: fn() -[Bucket{name: "photos"}, !Net]> { }  // one value of a struct effect
 
 // Scoped Authority: bound in a lexical scope, revoked at scope end (D-ABILITY-NAME2).
 with_fs: fn() {
@@ -539,6 +578,35 @@ with_fs: fn() {
         // FS effect authorized only inside this block
     }
 }
+
+// Effect access classes (`EffectAccess.Reads | .Adds | .Replaces`) and
+// checked repeatability (`#Repeatable`, `#Repeatable("reason")`, `#Repeatable(key: expr)`).
+#FX(FS.Read, FS.Add, FS.Replace)
+Journal: enum {
+    Read,
+    Append,
+    Reset,
+
+    impl Effect {
+        access: fn(self) -> EffectAccess {
+            if {
+                self == .Read -> .Reads
+                self == .Append -> .Adds
+                else -> .Replaces
+            }
+        }
+        irreversible: fn(self) -> Bool { self != .Read }
+    }
+}
+
+#Repeatable("overwriting the same snapshot path is idempotent")
+write_snapshot: fn(path: String) -[FS.Replace]> { }
+
+#Repeatable
+sync_snapshot: fn(path: String) -[FS.Replace]> { write_snapshot(path) }
+
+#Repeatable(key: "order:{order_id}")
+charge_once: fn(order_id: Int) -[Net]> { }
 
 
 // ============================================================================
@@ -550,19 +618,31 @@ with_fs: fn() {
 use core.mem
 
 // Access sigils ride the type (D-MEM1, D-MOVE-SIGIL1): `^T` write, `^^T`
-// take/move, bare `T` read (the default; no sigil). Calls are plain: the
-// signature decides (D-CALLSITE-MARK2); an early move is `x.move()`.
-damage: fn(p: ^Player, amount: Int) {           // &  = exclusive write
+// take/move, bare `T` read (the default; no sigil). Named arguments passed to
+// `^T` write parameters carry `^` at the call site; receivers stay plain;
+// whole non-copy names passed to `^^T` may write `^^name` (D-CALLSITE-MARK3).
+damage: fn(p: ^Player, amount: Int) {           // ^  = exclusive write
     p.hp = p.hp - amount
 }
-consume: fn(item: ^^Item) { }                    // && = ownership moved/consumed
+consume: fn(item: ^^Item) { }                    // ^^ = ownership moved/consumed
 P: struct {
     edit: fn(^self) { }                         // receiver sigils
     destroy: fn(^^self) { }
 }
-call_sites: fn(player: Player, file: File) {
-    damage(player, 10)
-    consume(item)
+call_sites: fn(player: ^Player, item: Item) {
+    damage(^player, 10)
+    consume(^^item)
+}
+
+// Generational stores (`Slots<T>` / `ID<T>`) and shared handles (`Shared<T>` /
+// `Shared.Weak<T>`): explicit checked navigation with `get(id)?.` and `?.`.
+handles_and_shared: fn() {
+    ^players: Slots<Player>.new()
+    id: players.add(Player{hp: 100})
+    players.get(id)?.hp -= 10
+    shared: Shared{Player{hp: 50}}
+    weak_ref: shared.downgrade()
+    weak_ref?.hp += 5
 }
 
 // Raw pointers (D-CAP9): `*T` type, prefix `*x` raw-pointer-of, postfix `p.*` deref.
@@ -621,11 +701,11 @@ embedding: fn() {
 tasks_demo: fn() {
     a: task square(5)
     b: task square(6)
-    print("{(a.join() ?? 0) + (b.join() ?? 0)}")
+    print("{(a.join() !! 0) + (b.join() !! 0)}")
     (task square(7)).detach()
 }
 
-// `task.all`, `task.race`, `task.any`, and `task.group` are the nested
+// `#Task`, `#Task(.Race)`, `#Task(.Any)`, and `#Task(.Group)` are the nested
 // combinators; `all`/`race`/`any` remain ordinary identifiers elsewhere.
 
 
@@ -645,10 +725,10 @@ Reviewed: struct {                              // value tag, erases at runtime
 }
 Greeter: trait { greet: fn(self) -> String }
 
-// A type lists its states and moves once, and state types name them
-// (D-STATE-HOME1=A, D-MACHINE1=A).
+// A type lists its states and moves once in a `States{…}` member, read by
+// Core's `States` DSL, and state types name them.
 File: struct {
-    state {
+    States{
         Closed -> Open
         Open
     }
@@ -663,8 +743,8 @@ taint: fn(raw: String) {
 }
 #Scrub(Input) sanitize: fn(s: #Input String) -> String { return s }
 
-// Single-use / linear values (D-LIN1): must be consumed exactly once on every path.
-#SingleUse
+// Linear values: must be consumed exactly once on every path.
+#Linear
 Ticket: struct { id: Int }
 
 // Must-use results (D-MUSTUSE1): cannot be silently ignored as a bare
@@ -672,7 +752,8 @@ Ticket: struct { id: Int }
 #MustUse ack: fn() -> Int { return 1 }
 #MustUse Receipt: struct { id: Int }
 
-// Units of measure as a tag family (D-QUAL3, supersedes D-UNIT1 spelling).
+// Units of measure via `#UnitFamily` + `Quantity<Dimension, Kind>` bounds,
+// with no separate `Unit` trait (D-UNITFAMILY-FORM1=A, D-QUAL3).
 #UnitFamily(Currency) { usd, eur }
 price: fn() -> Usd { Usd.from_float(9.99) }                     // destination conversion; `.raw()` strips the unit
 #Layout(columnar)
@@ -731,14 +812,17 @@ invariants: fn(n: Int) {
     panic("unreachable")
 }
 
-// Published schema + migration block; `rename` ships (D-MIGRATE1).
+// Published schema + library `Migration` from core.encoding.migration.
 // D-MARKERMOVE1: `#Codable(published)` is a contract marker.
+use core.encoding.migration.[Migration]
+
 #Codable(published)
 UserRecord: struct {
     display_name: String,
     age: Int
 }
-migration UserRecord {
+UserRecordHistory: Migration{
+    record UserRecord
     rename name -> display_name
 }
 
@@ -746,7 +830,8 @@ migration UserRecord {
 // Additional migration verbs beyond `rename`: add a defaulted field, remove a
 // field, change a field's type with an inline converter. (Only `rename` is
 // evidenced shipping.)
-// migration UserRecord {
+// UserRecordHistory: Migration{
+//     record UserRecord
 //     add verified: Bool =  false
 //     remove legacy_id
 //     change price: Int -> Usd via { cents -> Usd.from_int(cents) }

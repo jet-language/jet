@@ -1,0 +1,50 @@
+// `#Check`: a rule written once, as a pure condition over the value, is the
+// type's validation. The compiler generates `impl Booking.Validate` from the
+// rules, so `validate()` and every decode run them and report each failing
+// rule at its field. A construction the compiler proves runs no check at
+// all; one it can't prove doesn't build until a condition that implies the
+// rules guards it, or it is decoded instead.
+use core.encoding.json
+
+// A type rule reads the whole value. A rule over one field (`.seats`) is
+// reported at that field; a rule over two is reported at the value itself.
+#Check(.end > .start, "ends after it starts")
+#Check(.seats >= 1 && .seats <= 8, "1 to 8 seats")
+Booking: struct {
+    // A field rule reads its field.
+    #Check(.len() > 0, "a guest is named") guest: String,
+    start: Int,
+    end: Int,
+    seats: Int,
+}
+
+// Inside the `if`, the condition implies every rule, so the construction is
+// proved and runs no check.
+book: fn(guest: ^^String, start: Int, nights: Int, seats: Int) -> Booking? {
+    if guest.len() > 0 && nights >= 1 && seats >= 1 && seats <= 8 {
+        return Val(Booking{guest: guest, start: start, end: start + nights, seats: seats})
+    }
+    None
+}
+
+show: fn(label: String, text: String) {
+    booking: json.decode<Booking>(text) !! {
+        print("{label}: {err.len()} problem(s)")
+        loop e in err {
+            at: if e.path == "" { "booking" } else { e.path.copy() }
+            print("  {at}: {e.reason}")
+        }
+        return
+    }
+    print("{label}: {booking.guest}, nights {booking.start}..{booking.end}, {booking.seats} seat(s)")
+}
+
+run: fn() {
+    // A literal is checked while the program builds.
+    fixed: Booking{guest: "Ada", start: 3, end: 5, seats: 2}
+    print("fixed: {fixed.guest}, {fixed.end - fixed.start} night(s)")
+    if book("Lin", 10, 3, 4) == .Val(made) { print("booked: {made.guest}, nights {made.start}..{made.end}") }
+    if book("", 10, 3, 4) == None { print("refused: no guest") }
+    show("decoded", "{{\"guest\":\"Kai\",\"start\":1,\"end\":4,\"seats\":3}}")
+    show("broken", "{{\"guest\":\"\",\"start\":5,\"end\":2,\"seats\":12}}")
+}

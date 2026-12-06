@@ -1,25 +1,25 @@
-// E0222/E0223: a `#Persist`, mutable, or `#Static` module binding owns one
-// shared storage cell. A mutable borrow (a `^` parameter or a
-// mutating receiver) would let access escape that cell (E0223), except for a
-// `#Persist` cell, which is mutable module state lent like a local; a move
-// may take the cell as a whole but never one part of it (E0222).
+// E0222: a `#Persist`, mutable, or `#Static` module binding owns one shared
+// storage cell; a move may take the cell as a whole but never one part of it.
+// A changeable module variable (`^name: …`, `#Persist` or not) is written in
+// place and lent like a local; a `#Static` constant can't be changed (E0111).
 use jet_foundation.[
     ConstAttr,
     ConstDef,
     Diagnostic,
-    Expr,
     ModuleID,
     Span,
     SymbolID,
-    expr_span,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_span,
 ]
 
 // Registration asks once per module constant and keeps the symbol ids on the
 // module row (`static_roots`).
-sema_ownership_is_static_root: fn(declaration: ConstDef) -> Bool Never! {
-    if declaration.is_persist || declaration.mutable -> return true
+sema_ownership_is_static_root: fn(declaration: ConstDef) -> Bool {
+    if declaration.is_persist || declaration.mutable { return true }
     loop attr in declaration.attrs {
-        if attr == ConstAttr.ForceStatic -> return true
+        if attr == ConstAttr.ForceStatic { return true }
     }
     false
 }
@@ -28,17 +28,17 @@ sema_ownership_is_static_root: fn(declaration: ConstDef) -> Bool Never! {
 // module's constants here copied every constant AST once per checked function.
 sema_ownership_static_roots: fn(graph: SemaRegistrationGraph, module_identity: ModuleID) -> [SymbolID] {
     module_index: sema_registration_module_index(graph, module_identity) ?? return [SymbolID]{}
-    graph.modules[module_index].static_roots
+    graph.modules[module_index].static_roots.copy()
 }
 
-sema_ownership_persist_roots: fn(graph: SemaRegistrationGraph, module_identity: ModuleID) -> [SymbolID] {
+sema_ownership_changeable_roots: fn(graph: SemaRegistrationGraph, module_identity: ModuleID) -> [SymbolID] {
     module_index: sema_registration_module_index(graph, module_identity) ?? return [SymbolID]{}
-    graph.modules[module_index].persist_roots
+    graph.modules[module_index].changeable_roots.copy()
 }
 
-// A static place that refuses write access: every static cell but `#Persist`.
-sema_ownership_place_refuses_write: fn(state: SemaOwnershipState, place: SemaOwnershipPlace, scopes: SemaScopeTable) -> Bool Never! {
-    sema_ownership_place_is_static(place, scopes) && !state.persist_roots.contains(place.root_id)
+// A static place that refuses write access: a `#Static` constant's cell.
+sema_ownership_place_refuses_write: fn(state: SemaOwnershipState, place: SemaOwnershipPlace, scopes: SemaScopeTable) -> Bool {
+    sema_ownership_place_is_static(place, scopes) && !state.changeable_roots.contains(place.root_id)
 }
 
 sema_ownership_push_once: fn(diagnostic: ^^Diagnostic, diagnostics: ^[Diagnostic]) {
@@ -47,25 +47,20 @@ sema_ownership_push_once: fn(diagnostic: ^^Diagnostic, diagnostics: ^[Diagnostic
             return
         }
     }
-    diagnostics.push(diagnostic.move())
+    diagnostics.push(^^diagnostic)
 }
 
-// A write to a static storage cell is refused as a mutable borrow; any other
-// constant can't be changed at all (E0111).
-sema_ownership_report_static_write: fn(state: SemaOwnershipState, place: SemaOwnershipPlace, span: Span, diagnostics: ^[Diagnostic]) {
-    if !state.static_roots.contains(place.root_id) {
-        diagnostics.push(sema_error("E0111", span, "`{place.root}` is a constant, so it can't be changed", "static storage is not mutable", "copy the value into a changeable local (`^`) and change that"))
-        return
-    }
-    name: sema_ownership_place_name(place)
-    sema_ownership_push_once(sema_error("E0223", span, "A mutable borrow of `{name}` cannot escape its persistent or static storage cell", "Persistent and static state must be changed by computing a replacement and assigning the whole binding. A mutable borrow or mutating receiver would let access escape the cell.", "Compute an owned replacement, then assign the persistent or static binding as a whole instead of passing `{name}` with `^` or using a mutating receiver."), diagnostics)
+// A write to a static cell that is not changeable: the constant can't be
+// changed at all (E0111).
+sema_ownership_report_static_write: fn(place: SemaOwnershipPlace, span: Span, diagnostics: ^[Diagnostic]) {
+    sema_ownership_push_once(sema_error("E0111", span, "`{place.root}` is a constant, so it can't be changed", "static storage is not mutable", "copy the value into a changeable local (`^`) and change that"), ^diagnostics)
 }
 
 // An exact move of one projection of a static storage cell. True when the move
 // was rejected.
-sema_ownership_reject_partial_static_move: fn(state: SemaOwnershipState, place: SemaOwnershipPlace, expr: Expr, diagnostics: ^[Diagnostic]) -> Bool {
-    if place.projections.len() == 0 || !state.static_roots.contains(place.root_id) -> return false
+sema_ownership_reject_partial_static_move: fn(tables: ASTTables, own: ASTTables, state: SemaOwnershipState, place: SemaOwnershipPlace, expr: ExprNode, diagnostics: ^[Diagnostic]) -> Bool {
+    if place.projections.len() == 0 || !state.static_roots.contains(place.root_id) { return false }
     name: sema_ownership_place_name(place)
-    sema_ownership_push_once(sema_error("E0222", expr_span(expr), "A part of `{name}` cannot be moved independently", "Persistent and static storage is shared state; safe lowering can only take or replace the complete root.", "Move or take `{name}` as a whole, or update it atomically."), diagnostics)
+    sema_ownership_push_once(sema_error("E0222", ast_over_expr_span(tables, own, expr), "A part of `{name}` cannot be moved independently", "Persistent and static storage is shared state; safe lowering can only take or replace the complete root.", "Move or take `{name}` as a whole, or update it atomically."), ^diagnostics)
     true
 }

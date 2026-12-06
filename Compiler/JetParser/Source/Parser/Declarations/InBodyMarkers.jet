@@ -5,12 +5,13 @@
 // (the mixing fix, `jet fix --markers`, and the editor's code actions).
 use {
     jet_foundation.[
+        ast_module_is_code,
         CallLabel,
-        Expr,
         Func,
         Item,
         Marker,
         MarkerCallArg,
+        NAME_MARKER_FX,
         Span,
         TextEdit,
         TraitImplBlock,
@@ -18,18 +19,33 @@ use {
         diagnostic_from_registry,
         diagnostic_with_alternative_edit,
         diagnostic_with_edit,
-        owned_trait_auto_derive_marker,
+        ASTTables,
+        ExprNode,
+        ast_over_expr_enum_lit,
+        ast_over_expr_field,
+        ast_over_expr_kind,
+        Name,
+        NameTable,
     ]
     jet_lexer.[
+        TOKEN_BANG,
         TOKEN_COLON,
         TOKEN_DOT,
         TOKEN_EOF,
         TOKEN_FALSE,
         TOKEN_HASH,
         TOKEN_IDENT,
+        TOKEN_KW_ENUM,
+        TOKEN_KW_FN,
+        TOKEN_KW_IMPL,
+        TOKEN_KW_MODULE,
+        TOKEN_KW_PRIV,
+        TOKEN_KW_STRUCT,
+        TOKEN_KW_TRAIT,
         TOKEN_LBRACE,
         TOKEN_LBRACKET,
         TOKEN_LPAREN,
+        TOKEN_PREP,
         TOKEN_RBRACE,
         TOKEN_RBRACKET,
         TOKEN_RPAREN,
@@ -46,111 +62,156 @@ ParserMarkerSplice: struct {
     text: String,
 }
 
-// `#Name:` or `#lib.Name:` starts a marker line. Nothing else puts `:`
-// right after a marker name, so field, variant and statement markers and the
-// `#Name` value expression never read as one.
-parser_inbody_marker_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    if parser_current_kind(state) != TOKEN_HASH || parser_kind_at(state, 1) != TOKEN_IDENT {
+// `#Name:`, `#lib.Name:`, or bare `#!Name` / `#!lib.Name` ending the line
+// starts a marker line. Nothing else puts `:` right after a marker name or a
+// bare `#!Name` alone on a body line.
+parser_inbody_marker_ahead: fn(state: ^JetParserState) -> Bool {
+    if parser_current_kind(^state) != TOKEN_HASH {
+        return false
+    }
+    if parser_kind_at(^state, 1) == TOKEN_BANG && parser_kind_at(^state, 2) == TOKEN_IDENT {
+        ^offset: 3
+        loop parser_kind_at(^state, offset) == TOKEN_DOT && parser_kind_at(^state, offset + 1) == TOKEN_IDENT {
+            offset += 2
+        }
+        end_kind: parser_kind_at(^state, offset)
+        return end_kind == TOKEN_SEMI || end_kind == TOKEN_RBRACE || end_kind == TOKEN_EOF
+    }
+    if parser_kind_at(^state, 1) != TOKEN_IDENT {
         return false
     }
     ^offset: 2
-    loop parser_kind_at(state, offset) == TOKEN_DOT && parser_kind_at(state, offset + 1) == TOKEN_IDENT {
+    loop parser_kind_at(^state, offset) == TOKEN_DOT && parser_kind_at(^state, offset + 1) == TOKEN_IDENT {
         offset += 2
     }
-    parser_kind_at(state, offset) == TOKEN_COLON
+    parser_kind_at(^state, offset) == TOKEN_COLON
 }
 
-parser_inbody_line_ends: fn(state: ^JetParserState) -> Bool Never! {
-    kind: parser_current_kind(state)
+// Inside a code module body, a `#!Name` line immediately above a nested item
+// declaration (`struct`, `enum`, `distinct`, `priv`, another `#…`, etc.)
+// attaches to that item, not the enclosing module.
+parser_inbody_code_module_marker_ahead: fn(state: ^JetParserState) -> Bool {
+    if !parser_inbody_marker_ahead(^state) {
+        return false
+    }
+    if parser_kind_at(^state, 1) != TOKEN_BANG {
+        return true
+    }
+    offset: parser_hash_item_offset(^state)
+    !(parser_hash_leads_to_item(^state) || (offset >= 0 && parser_kind_at(^state, offset) == TOKEN_PREP))
+}
+
+parser_inbody_line_ends: fn(state: ^JetParserState) -> Bool {
+    kind: parser_current_kind(^state)
     kind == TOKEN_SEMI || kind == TOKEN_RBRACE || kind == TOKEN_EOF
 }
 
-// The token offset past the `#X: value` lines (and the line ends after
-// them) that start `offset` tokens ahead, so the value line before a body's
-// trailing marker lines is still its last line.
-parser_skip_inbody_marker_lines: fn(state: ^JetParserState, offset: Int) -> Int Never! {
+// The token offset past the `#X: value` and `#!X` lines (and the line ends
+// after them) that start `offset` tokens ahead, so the value line before a
+// body's trailing marker lines is still its last line.
+parser_skip_inbody_marker_lines: fn(state: ^JetParserState, offset: Int) -> Int {
     ^at: offset
-    loop parser_kind_at(state, at) == TOKEN_HASH && parser_kind_at(state, at + 1) == TOKEN_IDENT {
+    loop parser_kind_at(^state, at) == TOKEN_HASH {
+        if parser_kind_at(^state, at + 1) == TOKEN_BANG && parser_kind_at(^state, at + 2) == TOKEN_IDENT {
+            ^name_end: at + 3
+            loop parser_kind_at(^state, name_end) == TOKEN_DOT && parser_kind_at(^state, name_end + 1) == TOKEN_IDENT {
+                name_end += 2
+            }
+            end_kind: parser_kind_at(^state, name_end)
+            if end_kind != TOKEN_SEMI && end_kind != TOKEN_RBRACE && end_kind != TOKEN_EOF { return at }
+            ^end: name_end
+            loop parser_kind_at(^state, end) == TOKEN_SEMI { end += 1 }
+            at = end
+            skip
+        }
+        if parser_kind_at(^state, at + 1) != TOKEN_IDENT { return at }
         ^name_end: at + 2
-        loop parser_kind_at(state, name_end) == TOKEN_DOT && parser_kind_at(state, name_end + 1) == TOKEN_IDENT {
+        loop parser_kind_at(^state, name_end) == TOKEN_DOT && parser_kind_at(^state, name_end + 1) == TOKEN_IDENT {
             name_end += 2
         }
-        if parser_kind_at(state, name_end) != TOKEN_COLON -> return at
+        if parser_kind_at(^state, name_end) != TOKEN_COLON { return at }
         ^end: name_end + 1
         ^depth: 0
         loop {
-            kind: parser_kind_at(state, end)
+            kind: parser_kind_at(^state, end)
             if kind == TOKEN_EOF || (depth == 0 && (kind == TOKEN_SEMI || kind == TOKEN_RBRACE)) {
                 break
             }
-            if kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET || kind == TOKEN_LBRACE -> depth += 1
+            if kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET || kind == TOKEN_LBRACE { depth += 1 }
             if (kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET || kind == TOKEN_RBRACE) && depth > 0 {
                 depth -= 1
             }
             end += 1
         }
-        loop parser_kind_at(state, end) == TOKEN_SEMI -> end += 1
+        loop parser_kind_at(^state, end) == TOKEN_SEMI { end += 1 }
         at = end
     }
     at
 }
 
-// One `#X: value` line. `true` applies the marker with its defaults,
-// `false` is the signed `#!X`, `(…)` holds the arguments exactly as `#X(…)`
+// One `#X: value` or bare `#!X` line. `true` applies the marker with its
+// defaults, bare `#!X` opts out, `(…)` holds the arguments exactly as `#X(…)`
 // does, and one name path, string or number is the one argument. None when
 // the value needs parentheses; that is reported with the edit adding them.
 parser_parse_inbody_marker: fn(state: ^JetParserState) -> Marker? {
-    hash: parser_bump(state)
-    name: parser_expect_marker_path(state, "after `#` in a marker line")
-    parser_expect(state, TOKEN_COLON, "`:` after the marker name")
+    hash: parser_bump(^state)
+    if parser_current_kind(^state) == TOKEN_BANG {
+        bang: parser_bump(^state)
+        name: parser_expect_marker_path(^state, "after `#!` in a marker line")
+        parser_check_signed_marker(^state, bang.span.start, name)
+        marker_name: parser_value(state, name)
+        return Val(Marker{name: parser_intern(^state, marker_name), negated: true, name_span: name.span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: parser_cover(hash.span, name.span), ct: None, inside: true, required: [Int]{}})
+    }
+    name: parser_expect_marker_path(^state, "after `#` in a marker line")
+    parser_check_unsigned_marker(^state, name)
+    parser_expect(^state, TOKEN_COLON, "`:` after the marker name")
     marker_name: parser_value(state, name)
-    value: parser_current(state)
+    value: parser_current(^state)
     ^negated: false
     ^args: [MarkerCallArg]{}
     ^labels: [CallLabel?]{}
     ^required: [Int]{}
     if {
-        value.kind == TOKEN_TRUE -> parser_bump(state)
+        value.kind == TOKEN_TRUE -> parser_bump(^state)
         value.kind == TOKEN_FALSE -> {
-            parser_bump(state)
+            parser_bump(^state)
             negated = true
-            if !owned_trait_auto_derive_marker(marker_name) {
-                parser_add_fatal_code(state, "E0931", parser_cover(hash.span, value.span), "`#{marker_name}: false` is not a signed auto-derive trait", "`false` rejects compiler generation only for structurally auto-derived traits", "write `#{marker_name}: true`, or use `false` with an auto-derived trait")
-            }
+            line_span: parser_cover(hash.span, value.span)
+            parser_add_error_code_edit(^state, "E0900", line_span, "`#{marker_name}: false` is not how an in-body opt-out is written", "opt-out marker lines use bare `#!{marker_name}` inside a body too, so there is one opt-out spelling everywhere", "write `#!{marker_name}`", TextEdit{span: line_span, new_text: "#!{marker_name}"})
         }
         value.kind == TOKEN_LPAREN -> {
-            parsed: parser_parse_marker_args(state, marker_name)
+            parsed: parser_parse_marker_args(^state, marker_name)
             args = parsed.args
             labels = parsed.labels
             required = parsed.required
         }
         else -> {
-            argument: parser_parse_inbody_marker_value(state, value) ?? return None
+            argument: parser_parse_inbody_marker_value(^state, value) ?? return None
             args.push(MarkerCallArg.Expr{value: argument})
             labels.push(None)
         }
     }
-    if !parser_inbody_line_ends(state) && !parser_aborting(state) {
-        parser_report_inbody_parentheses(state, value.span.start)
+    if !parser_inbody_line_ends(^state) && !parser_aborting(^state) {
+        parser_report_inbody_parentheses(^state, value.span.start)
         return None
     }
-    end: parser_lookahead(state, -1)
-    Val(Marker{name: marker_name, negated: negated, name_span: name.span, args: args, arg_labels: labels, span: parser_cover(hash.span, end.span), ct: None, inside: true, required: required})
+    end: parser_lookahead(^state, -1)
+    Val(Marker{name: parser_intern(^state, marker_name), negated: negated, name_span: name.span, args: args, arg_labels: labels, span: parser_cover(hash.span, end.span), ct: None, inside: true, required: required})
 }
 
 // The one bare argument of a marker line; a longer value is rewound and
 // reported.
-parser_parse_inbody_marker_value: fn(state: ^JetParserState, first: Token) -> Expr? {
+parser_parse_inbody_marker_value: fn(state: ^JetParserState, first: Token) -> ExprNode? {
     position: state.position
     diagnostics: state.diagnostics.len()
     blocks: state.block_spans.len()
     else_arms: state.else_arms.len()
-    parsed: parser_parse_expression(state, 1, 2)
-    if parser_marker_simple_value(parsed.expr) && parser_inbody_line_ends(state) && !parser_error_since(state, diagnostics) {
+    parsed: parser_parse_expression(^state, 1, 2)
+    if parser_marker_simple_value(state.ast[0], state.ast[0], parsed.expr) && parser_inbody_line_ends(^state) && !parser_error_since(state, diagnostics) {
         return Val(parsed.expr)
     }
-    parser_rewind(state, position, diagnostics, blocks, else_arms)
-    parser_report_inbody_parentheses(state, first.span.start)
+    parser_rewind(^state, position, diagnostics, blocks, else_arms)
+    parser_report_inbody_parentheses(^state, first.span.start)
     None
 }
 
@@ -159,58 +220,76 @@ parser_parse_inbody_marker_value: fn(state: ^JetParserState, first: Token) -> Ex
 parser_report_inbody_parentheses: fn(state: ^JetParserState, value_start: Int) {
     ^depth: 0
     ^end: parser_prev_token_end(state)
-    if end < value_start -> end = value_start
-    loop parser_current_kind(state) != TOKEN_EOF {
-        kind: parser_current_kind(state)
-        if depth == 0 && (kind == TOKEN_SEMI || kind == TOKEN_RBRACE) -> break
-        if kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET || kind == TOKEN_LBRACE -> depth += 1
+    if end < value_start { end = value_start }
+    loop parser_current_kind(^state) != TOKEN_EOF {
+        kind: parser_current_kind(^state)
+        if depth == 0 && (kind == TOKEN_SEMI || kind == TOKEN_RBRACE) { break }
+        if kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET || kind == TOKEN_LBRACE { depth += 1 }
         if (kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET || kind == TOKEN_RBRACE) && depth > 0 {
             depth -= 1
         }
-        end = parser_bump(state).span.end
+        end = parser_bump(^state).span.end
     }
     span: Span{start: value_start, end: end}
     written: parser_source_slice(state, value_start, end)
     what: "this marker line's value needs parentheses"
-    why: "a marker line's value is `true`, `false`, one name, string or number, or the arguments `#X(…)` would hold, in parentheses"
+    why: "a marker line's value is `true`, one name, string or number, or the arguments `#X(…)` would hold, in parentheses"
     if written == "" {
-        parser_add_error_code(state, "E0943", span, what, why, "write the value in parentheses")
+        parser_add_error_code(^state, "E0943", span, what, why, "write the value in parentheses")
         return
     }
-    parser_add_error_code_edit(state, "E0943", span, what, why, "write `({written})`", TextEdit{span: span, new_text: "({written})"})
+    parser_add_error_code_edit(^state, "E0943", span, what, why, "write `({written})`", TextEdit{span: span, new_text: "({written})"})
 }
 
 // A value a marker line writes without parentheses: a name path, a string or
 // a number. A Bool is not one, since `true` alone means "no arguments".
-parser_marker_simple_value: fn(value: Expr) -> Bool Never! {
-    if value == {
-        .Ident(_, _, _) -> true
-        .Field(base, _, _, _) -> parser_marker_name_path(base)
-        .EnumLit(_, _, _, enum_args, leading_dot, _, _) -> enum_args.len() == 0 && !leading_dot
-        .Str(_, _, _) -> true
-        .Int(_, _, _, _, _) -> true
-        .Float(_, _, _, _, _) -> true
-        .UnitLit(_, _, _, _, _, _, _) -> true
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+parser_marker_simple_value: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, value) == {
+        .Ident -> true
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, value)
+            base: field_view.base
+            parser_marker_name_path(tables, own, base)
+        }
+        .EnumLit -> {
+            enum_lit_view: ast_over_expr_enum_lit(tables, own, value)
+            enum_args: enum_lit_view.args
+            leading_dot: enum_lit_view.leading_dot
+            enum_args.len() == 0 && !leading_dot
+        }
+        .Str -> true
+        .Int -> true
+        .Float -> true
+        .UnitLit -> true
+        .StrMatchLit | .BinMatchLit | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
-parser_marker_name_path: fn(value: Expr) -> Bool Never! {
-    if value == {
-        .Ident(_, _, _) -> true
-        .Field(base, _, _, _) -> parser_marker_name_path(base)
-        .EnumLit(_, _, _, enum_args, leading_dot, _, _) -> enum_args.len() == 0 && !leading_dot
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+parser_marker_name_path: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, value) == {
+        .Ident -> true
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, value)
+            base: field_view.base
+            parser_marker_name_path(tables, own, base)
+        }
+        .EnumLit -> {
+            enum_lit_view: ast_over_expr_enum_lit(tables, own, value)
+            enum_args: enum_lit_view.args
+            leading_dot: enum_lit_view.leading_dot
+            enum_args.len() == 0 && !leading_dot
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
 // A marker whose one unlabeled argument is written bare on its line.
-parser_marker_has_simple_value: fn(marker: Marker) -> Bool Never! {
-    if marker.args.len() != 1 -> return false
+parser_marker_has_simple_value: fn(tables: ASTTables, own: ASTTables, marker: Marker) -> Bool {
+    if marker.args.len() != 1 { return false }
     if marker.arg_labels.len() > 0 {
-        if marker.arg_labels[0] != None -> return false
+        if marker.arg_labels[0] != None { return false }
     }
-    if marker.args[0] == .Expr(value) -> return parser_marker_simple_value(value)
+    if marker.args[0] == .Expr(value) { return parser_marker_simple_value(tables, own, value) }
     false
 }
 
@@ -220,7 +299,7 @@ parser_marker_has_simple_value: fn(marker: Marker) -> Bool Never! {
 // the offset of its body's `}`.
 parser_merge_inbody_markers: fn(state: ^JetParserState, above: [Marker], inside: ^^[Marker], head: Int, close: Int, noun: String) -> [Marker] {
     ^merged: above.copy()
-    if inside.len() == 0 -> return merged
+    if inside.len() == 0 { return merged }
     ^source: inside.move()
     ^reversed: [Marker]{}
     loop source.len() > 0 {
@@ -228,21 +307,56 @@ parser_merge_inbody_markers: fn(state: ^JetParserState, above: [Marker], inside:
         reversed.push(marker)
     }
     first_inside_span: reversed[reversed.len() - 1].span
+    ^inside_cap: Span?{None}
     loop reversed.len() > 0 {
         marker: reversed.pop() ?? break
+        if marker.name == NAME_MARKER_FX && inside_cap == None { inside_cap = Val(marker.span) }
         merged.push(marker)
     }
-    if above.len() == 0 || parser_aborting(state) -> return merged
+    if parser_aborting(^state) { return merged }
+    // An effect cap is written above its declaration only: an `#FX:` line
+    // is E0785, whose edit moves the whole marker set above. A function's
+    // cap is its arrow row and `#FX(…)` above a function is E0355, so its
+    // fix names the row and carries no edit that would only trade one
+    // error for the other.
+    if inside_cap == .Val(cap_span) {
+        if noun.starts_with("function ") {
+            state.diagnostics.push(diagnostic_from_registry("E0785", Val(cap_span), "{noun} writes its effect cap as an `#FX:` line in its body", "a function's effect cap is its arrow row, and the pure, empty cap is `-[]>`, so one cap has one spelling", "write the cap in {noun}'s effect row, such as `fn() -[!Net]> {{ … }}`, and delete the `#FX:` line"))
+            return merged
+        }
+        cap_diagnostic: diagnostic_from_registry("E0785", Val(cap_span), "{noun} writes its effect cap as an `#FX:` line in its body", "an effect cap is written `#FX(…)` above its declaration, and the pure, empty cap `#FX()`, so one cap has one spelling", "write `#FX(…)` above {noun}")
+        if state.source_offset != 0 || state.tables[0].global_mask != 0 {
+            state.diagnostics.push(cap_diagnostic)
+            return merged
+        }
+        upward_cap: parser_marker_move_edit(state.tables[0].names, state.ast[0], state.sources[0], merged, head, close, false, false) ?? {
+            state.diagnostics.push(cap_diagnostic)
+            return merged
+        }
+        state.diagnostics.push(diagnostic_with_edit(cap_diagnostic, upward_cap))
+        return merged
+    }
+    if above.len() == 0 { return merged }
     diagnostic: diagnostic_from_registry("E0942", Val(first_inside_span), "{noun} writes markers both above it and inside its body", "a declaration's markers are one set, written in one place, so a reader finds all of them together", "move every marker above {noun}, or every marker into its body as `#X: value` lines")
     if state.source_offset != 0 {
         state.diagnostics.push(diagnostic)
         return merged
     }
-    upward: parser_marker_move_edit(state.sources[0], merged, head, close, false, false) ?? {
+    upward_opt: if state.tables[0].global_mask == 0 {
+        parser_marker_move_edit(state.tables[0].names, state.ast[0], state.sources[0], merged, head, close, false, false)
+    } else {
+        parser_marker_placement_edit_at(state.sources[0], head, false)
+    }
+    upward: upward_opt ?? {
         state.diagnostics.push(diagnostic)
         return merged
     }
-    downward: parser_marker_move_edit(state.sources[0], merged, head, close, true, false) ?? {
+    downward_opt: if state.tables[0].global_mask == 0 {
+        parser_marker_move_edit(state.tables[0].names, state.ast[0], state.sources[0], merged, head, close, true, false)
+    } else {
+        parser_marker_placement_edit_at(state.sources[0], head, true)
+    }
+    downward: downward_opt ?? {
         state.diagnostics.push(diagnostic_with_edit(diagnostic, upward))
         return merged
     }
@@ -252,81 +366,81 @@ parser_merge_inbody_markers: fn(state: ^JetParserState, above: [Marker], inside:
 
 // The text of one marker after its `#`, as `jet fmt` prints it above a
 // declaration.
-parser_marker_above_text: fn(marker: Marker) -> String {
-    ^f: jfmt_new(ast_program(), "", [Token]{}, false)
-    jfmt_fmt_marker(f, marker)
+parser_marker_above_text: fn(names: NameTable, tables: ASTTables, marker: Marker) -> String {
+    ^f: jfmt_new(names, ast_program(), "", [Token]{}, false)
+    jfmt_fmt_marker(tables, tables, ^f, marker)
     jfmt_out_text(f)
 }
 
 // One marker as a body line, as `jet fmt` prints it.
-parser_marker_inside_text: fn(marker: Marker) -> String {
-    ^f: jfmt_new(ast_program(), "", [Token]{}, false)
-    jfmt_fmt_inbody_marker(f, marker)
+parser_marker_inside_text: fn(names: NameTable, tables: ASTTables, marker: Marker) -> String {
+    ^f: jfmt_new(names, ast_program(), "", [Token]{}, false)
+    jfmt_fmt_inbody_marker(tables, tables, ^f, marker)
     jfmt_out_text(f)
 }
 
 // The lines of a marker set above a declaration: one bare marker per line
 // while every marker names the same rule, else one `#[A, B]` list.
-parser_marker_above_lines: fn(markers: [Marker], order: [Int]) -> [String] {
-    ^distinct: [String]{}
+parser_marker_above_lines: fn(names: NameTable, tables: ASTTables, markers: [Marker], order: [Int]) -> [String] {
+    ^distinct: [Name]{}
     loop idx in order {
-        if !distinct.contains(markers[idx].name) -> distinct.push(markers[idx].name)
+        if !distinct.contains(markers[idx].name) { distinct.push(markers[idx].name) }
     }
-    texts: loop idx in order -> parser_marker_above_text(markers[idx])
+    texts: [loop idx in order { parser_marker_above_text(names, tables, markers[idx]) }]
     if distinct.len() > 1 {
         joined: texts.join(", ")
         return [String]{"#[{joined}]"}
     }
-    loop text in texts -> "#{text}"
+    [loop text in texts { "#{text}" }]
 }
 
-parser_marker_byte: fn(source: [U8], index: Int) -> Int Never! {
-    if index < 0 || index >= source.len() -> return -1
+parser_marker_byte: fn(source: [U8], index: Int) -> Int {
+    if index < 0 || index >= source.len() { return -1 }
     Int{source[index]}
 }
 
-parser_marker_line_start: fn(source: [U8], offset: Int) -> Int Never! {
+parser_marker_line_start: fn(source: [U8], offset: Int) -> Int {
     ^start: offset
-    loop start > 0 && parser_marker_byte(source, start - 1) != 10 -> start -= 1
+    loop start > 0 && parser_marker_byte(source, start - 1) != 10 { start -= 1 }
     start
 }
 
 // The spaces and tabs that start the line holding `offset`.
-parser_marker_line_indent: fn(source: [U8], offset: Int) -> String Never! {
+parser_marker_line_indent: fn(source: [U8], offset: Int) -> String {
     start: parser_marker_line_start(source, offset)
     ^end: start
     loop end < offset && (parser_marker_byte(source, end) == 32 || parser_marker_byte(source, end) == 9) {
         end += 1
     }
-    String.from_bytes(source.slice(start, end)) ?? ""
+    String.from_bytes(source.slice(start, end)) !! panic("parser_marker_line_indent: a span of UTF-8 source is UTF-8")
 }
 
 // The source of the markers written above a declaration, from the first `#`
 // through the last marker or closing `]`.
-parser_marker_above_region: fn(source: [U8], markers: [Marker], above: [Int]) -> Span Never! {
+parser_marker_above_region: fn(source: [U8], markers: [Marker], above: [Int]) -> Span {
     ^start: markers[above[0]].span.start
     if parser_marker_byte(source, start) != 35 {
         loop parser_marker_byte(source, start - 1) == 32 || parser_marker_byte(source, start - 1) == 9 {
             start -= 1
         }
-        if parser_marker_byte(source, start - 1) == 91 -> start -= 1
+        if parser_marker_byte(source, start - 1) == 91 { start -= 1 }
         loop parser_marker_byte(source, start - 1) == 32 || parser_marker_byte(source, start - 1) == 9 {
             start -= 1
         }
-        if parser_marker_byte(source, start - 1) == 35 -> start -= 1
+        if parser_marker_byte(source, start - 1) == 35 { start -= 1 }
     }
     ^end: markers[above[above.len() - 1]].span.end
     ^probe: end
     loop parser_marker_byte(source, probe) == 32 || parser_marker_byte(source, probe) == 9 {
         probe += 1
     }
-    if parser_marker_byte(source, probe) == 93 -> end = probe + 1
+    if parser_marker_byte(source, probe) == 93 { end = probe + 1 }
     Span{start: start, end: end}
 }
 
 // The cut that removes one marker line: the whole line when the marker is
 // alone on it, else the marker and the blanks after it.
-parser_marker_line_cut: fn(source: [U8], span: Span) -> ParserMarkerSplice Never! {
+parser_marker_line_cut: fn(source: [U8], span: Span) -> ParserMarkerSplice {
     line: parser_marker_line_start(source, span.start)
     ^before: line
     loop before < span.start && (parser_marker_byte(source, before) == 32 || parser_marker_byte(source, before) == 9) {
@@ -347,24 +461,26 @@ parser_marker_line_cut: fn(source: [U8], span: Span) -> ParserMarkerSplice Never
 // body's closing `}` at `close`. `head` is where the declaration's text
 // starts; markers moved there go on the same line when `same_line` (a
 // module's, since a lone `#Policy(…)` line is the file's policy). None when
-// the set already sits there or `close` is not a `}`.
-parser_marker_move_edit: fn(source: [U8], markers: [Marker], head: Int, close: Int, inside: Bool, same_line: Bool) -> TextEdit? {
-    if markers.len() == 0 || parser_marker_byte(source, close) != 125 -> return None
+// the set already sits there, `close` is not a `}`, or the set holds an
+// effect cap, which is written above its declaration only.
+parser_marker_move_edit: fn(names: NameTable, tables: ASTTables, source: [U8], markers: [Marker], head: Int, close: Int, inside: Bool, same_line: Bool) -> TextEdit? {
+    if markers.len() == 0 || parser_marker_byte(source, close) != 125 { return None }
     ^placed: true
     loop marker in markers {
-        if marker.inside != inside -> placed = false
+        if marker.inside != inside { placed = false }
+        if inside && marker.name == NAME_MARKER_FX { return None }
     }
-    if placed -> return None
+    if placed { return None }
     ^above: [Int]{}
     ^within: [Int]{}
     loop (idx, marker) in markers {
-        if marker.inside -> within.push(idx) else -> above.push(idx)
+        if marker.inside { within.push(idx) } else { above.push(idx) }
     }
     ^ordered: [Int]{}
-    loop idx in above -> ordered.push(idx)
-    loop idx in within -> ordered.push(idx)
+    loop idx in above { ordered.push(idx) }
+    loop idx in within { ordered.push(idx) }
     ^region: Span{start: head, end: head}
-    if above.len() > 0 -> region = parser_marker_above_region(source, markers, above)
+    if above.len() > 0 { region = parser_marker_above_region(source, markers, above) }
     indent: parser_marker_line_indent(source, region.start)
     ^splices: [ParserMarkerSplice]{}
     if {
@@ -378,7 +494,7 @@ parser_marker_move_edit: fn(source: [U8], markers: [Marker], head: Int, close: I
             }
         }
         else -> {
-            lines: parser_marker_above_lines(markers, ordered)
+            lines: parser_marker_above_lines(names, tables, markers, ordered)
             joined: lines.join("\n{indent}")
             if {
                 above.len() > 0 -> {
@@ -393,17 +509,17 @@ parser_marker_move_edit: fn(source: [U8], markers: [Marker], head: Int, close: I
             }
         }
     }
-    loop idx in within -> splices.push(parser_marker_line_cut(source, markers[idx].span))
+    loop idx in within { splices.push(parser_marker_line_cut(source, markers[idx].span)) }
     if inside {
         ^text: ""
-        loop idx in ordered -> text = "{text}{indent}    {parser_marker_inside_text(markers[idx])}\n"
+        loop idx in ordered { text = "{text}{indent}    {parser_marker_inside_text(names, tables, markers[idx])}\n" }
         brace_line: parser_marker_line_start(source, close)
         ^blank: true
         loop offset in brace_line..<close {
             byte: parser_marker_byte(source, offset)
-            if byte != 32 && byte != 9 -> blank = false
+            if byte != 32 && byte != 9 { blank = false }
         }
-        if blank -> splices.push(ParserMarkerSplice{start: brace_line, end: brace_line, text: text}) else {
+        if blank { splices.push(ParserMarkerSplice{start: brace_line, end: brace_line, text: text}) } else {
             splices.push(ParserMarkerSplice{start: close, end: close, text: "\n{text}{indent}"})
         }
     }
@@ -414,35 +530,35 @@ parser_marker_move_edit: fn(source: [U8], markers: [Marker], head: Int, close: I
 // over the span they cover. Splices are applied in start order; at one offset
 // a cut applies before an insertion.
 parser_marker_apply_splices: fn(source: [U8], splices: ^^[ParserMarkerSplice]) -> TextEdit? {
-    if splices.len() == 0 -> return None
+    if splices.len() == 0 { return None }
     ^ordered: splices.move()
     loop index in 1..<ordered.len() {
         ^at: index
         loop at > 0 && ordered[at - 1].start > ordered[at].start {
             moved: ordered[at - 1]
-            ordered[at - 1] = ordered[at]
-            ordered[at] = moved
+            ordered[at - 1] = ordered[at].copy()
+            ordered[at] = moved.copy()
             at -= 1
         }
     }
     low: ordered[0].start
     ^high: low
     loop splice in ordered {
-        if splice.end > high -> high = splice.end
+        if splice.end > high { high = splice.end }
     }
     ^text: ""
     ^position: low
     loop splice in ordered {
         if splice.start > position {
-            between: String.from_bytes(source.slice(position, splice.start)) ?? return None
+            between: String.from_bytes(source.slice(position, splice.start)) !! return None
             text = "{text}{between}"
             position = splice.start
         }
         text = "{text}{splice.text}"
-        if splice.end > position -> position = splice.end
+        if splice.end > position { position = splice.end }
     }
     if high > position {
-        rest: String.from_bytes(source.slice(position, high)) ?? return None
+        rest: String.from_bytes(source.slice(position, high)) !! return None
         text = "{text}{rest}"
     }
     Val(TextEdit{span: Span{start: low, end: high}, new_text: text})
@@ -463,7 +579,7 @@ parser_marker_placement_edit_at: fn(source: [U8], offset: Int, inside: Bool) -> 
     ^found: TextEdit?{None}
     loop edit in parser_marker_placements(source, inside, offset) {
         if found == .Val(best) {
-            if edit.span.end - edit.span.start >= best.span.end - best.span.start -> next
+            if edit.span.end - edit.span.start >= best.span.end - best.span.start { skip }
         }
         found = Val(edit)
     }
@@ -475,76 +591,77 @@ parser_marker_placements: fn(source: [U8], inside: Bool, at: Int) -> [TextEdit] 
     parsed: parse_source(source)
     ^edits: [TextEdit]{}
     loop item in parsed.program.items {
-        parser_marker_item_placement(source, item, inside, at, edits)
+        parser_marker_item_placement(parsed.names, parsed.program.tables, source, item, inside, at, ^edits)
     }
     edits
 }
 
-parser_marker_item_placement: fn(source: [U8], item: Item, inside: Bool, at: Int, edits: ^[TextEdit]) {
+parser_marker_item_placement: fn(names: NameTable, tables: ASTTables, source: [U8], item: Item, inside: Bool, at: Int, edits: ^[TextEdit]) {
     if item == {
-        .Func(function) -> { parser_marker_function_placement(source, function, inside, at, edits) }
+        .Func(function) -> { parser_marker_function_placement(names, tables, source, function, inside, at, ^edits) }
         .Struct(definition) -> {
-            parser_marker_place(source, definition.type_markers, definition.span, inside, false, at, edits)
+            parser_marker_place(names, tables, source, definition.type_markers, definition.span, inside, false, at, ^edits)
             loop method in definition.methods {
-                parser_marker_function_placement(source, method, inside, at, edits)
+                parser_marker_function_placement(names, tables, source, method, inside, at, ^edits)
             }
             loop block in definition.trait_impls {
-                parser_marker_block_placement(source, block, inside, at, edits)
+                parser_marker_block_placement(names, tables, source, block, inside, at, ^edits)
             }
         }
         .Enum(definition) -> {
-            parser_marker_place(source, definition.type_markers, definition.span, inside, false, at, edits)
+            parser_marker_place(names, tables, source, definition.type_markers, definition.span, inside, false, at, ^edits)
             loop method in definition.methods {
-                parser_marker_function_placement(source, method, inside, at, edits)
+                parser_marker_function_placement(names, tables, source, method, inside, at, ^edits)
             }
             loop block in definition.trait_impls {
-                parser_marker_block_placement(source, block, inside, at, edits)
+                parser_marker_block_placement(names, tables, source, block, inside, at, ^edits)
             }
         }
         .Trait(definition) -> {
-            parser_marker_place(source, definition.markers, definition.span, inside, false, at, edits)
+            parser_marker_place(names, tables, source, definition.markers, definition.span, inside, false, at, ^edits)
         }
         .Impl(implementation) -> {
-            parser_marker_place(source, implementation.markers, implementation.span, inside, false, at, edits)
+            parser_marker_place(names, tables, source, implementation.markers, implementation.span, inside, false, at, ^edits)
             loop method in implementation.methods {
-                parser_marker_function_placement(source, method, inside, at, edits)
+                parser_marker_function_placement(names, tables, source, method, inside, at, ^edits)
             }
         }
-        .CodeModule(code_module) -> {
-            parser_marker_place(source, code_module.markers, code_module.span, inside, true, at, edits)
+        .Module(code_module) -> {
+            if !ast_module_is_code(code_module) { return }
+            parser_marker_place(names, tables, source, code_module.markers, code_module.span, inside, true, at, ^edits)
             if code_module.body == .Val(body) {
                 loop nested in body {
-                    parser_marker_item_placement(source, nested, inside, at, edits)
+                    parser_marker_item_placement(names, tables, source, nested, inside, at, ^edits)
                 }
             }
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
 }
 
-parser_marker_function_placement: fn(source: [U8], function: Func, inside: Bool, at: Int, edits: ^[TextEdit]) {
+parser_marker_function_placement: fn(names: NameTable, tables: ASTTables, source: [U8], function: Func, inside: Bool, at: Int, edits: ^[TextEdit]) {
     if inside {
         loop marker in function.markers {
-            if parser_marker_spells_body_shape(marker) {
+            if parser_marker_spells_body_shape(names, tables, marker) {
                 return
             }
         }
     }
-    parser_marker_place(source, function.markers, function.span, inside, false, at, edits)
+    parser_marker_place(names, tables, source, function.markers, function.span, inside, false, at, ^edits)
 }
 
-parser_marker_block_placement: fn(source: [U8], block: TraitImplBlock, inside: Bool, at: Int, edits: ^[TextEdit]) {
+parser_marker_block_placement: fn(names: NameTable, tables: ASTTables, source: [U8], block: TraitImplBlock, inside: Bool, at: Int, edits: ^[TextEdit]) {
     span: block.span ?? return
-    parser_marker_place(source, block.markers, span, inside, false, at, edits)
+    parser_marker_place(names, tables, source, block.markers, span, inside, false, at, ^edits)
     loop method in block.methods {
-        parser_marker_function_placement(source, method, inside, at, edits)
+        parser_marker_function_placement(names, tables, source, method, inside, at, ^edits)
     }
 }
 
 // One declaration spanning `span`, whose body closes at its last byte. Its
 // text starts at the first non-blank byte of the line `span` starts on, so
 // a visibility word before the keyword stays after the markers.
-parser_marker_place: fn(source: [U8], markers: [Marker], span: Span, inside: Bool, same_line: Bool, at: Int, edits: ^[TextEdit]) {
+parser_marker_place: fn(names: NameTable, tables: ASTTables, source: [U8], markers: [Marker], span: Span, inside: Bool, same_line: Bool, at: Int, edits: ^[TextEdit]) {
     if markers.len() == 0 || span.end <= span.start {
         return
     }
@@ -552,8 +669,8 @@ parser_marker_place: fn(source: [U8], markers: [Marker], span: Span, inside: Boo
     loop head < span.start && (parser_marker_byte(source, head) == 32 || parser_marker_byte(source, head) == 9) {
         head += 1
     }
-    edit: parser_marker_move_edit(source, markers, head, span.end - 1, inside, same_line) ?? return
-    low: if edit.span.start < head -> edit.span.start else -> head
+    edit: parser_marker_move_edit(names, tables, source, markers, head, span.end - 1, inside, same_line) ?? return
+    low: if edit.span.start < head { edit.span.start } else { head }
     if at >= 0 && (at < low || at >= span.end) {
         return
     }

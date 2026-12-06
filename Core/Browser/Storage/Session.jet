@@ -6,66 +6,66 @@ use {
 
 // The shipped process-default store is separate from local storage. In a
 // page, session storage is the page's sessionStorage (storage.page_ask).
-SessionStorage: struct {
+priv SessionStorage: struct {
     entries: [String:String],
 }
 
-init_session_storage: fn() -> Shared<SessionStorage> Never! {
+priv init_session_storage: fn() -> Shared<SessionStorage> {
     Shared{SessionStorage{entries: [String:String]{}}}
 }
 
-get: fn(key: String) -[Browser]> String? Never! {
+get: fn(key: String) -[Browser]> String? {
     if storage.world_entries("core.browser.storage.session") == .Val(entries) {
         return entries.get(key)
     }
     read: storage.page_get("session", key)
-    if read.page -> return read.value
-    state: core.mem.__process_shared(init_session_storage)
+    if read.page { return read.value }
+    state: core.mem.__world_shared(init_session_storage)
     guard: state.guard_read()
     guard.value.entries.get(key)
 }
 
-set: fn(key: String, value: String) -[Browser]> Never! {
+set: fn(key: String, value: String) -[Browser, State.Replace]> {
     if storage.world_set("core.browser.storage.session", key, value) {
         return
     }
     if storage.page_ask("session", "set", key, value) != None {
         return
     }
-    state: core.mem.__process_shared(init_session_storage)
+    state: core.mem.__world_shared(init_session_storage)
     ^guard: state.guard_edit()
     _: guard.value.entries.add(key.copy(), value.copy())
 }
 
-remove: fn(key: String) -[Browser]> Never! {
+remove: fn(key: String) -[Browser, State.Replace]> {
     if storage.world_remove("core.browser.storage.session", key) {
         return
     }
     if storage.page_ask("session", "remove", key, "") != None {
         return
     }
-    state: core.mem.__process_shared(init_session_storage)
+    state: core.mem.__world_shared(init_session_storage)
     ^guard: state.guard_edit()
     _: guard.value.entries.remove(key)
 }
 
-clear: fn() -[Browser]> Never! {
+clear: fn() -[Browser, State.Replace]> {
     if storage.world_clear("core.browser.storage.session") {
         return
     }
     if storage.page_ask("session", "clear", "", "") != None {
         return
     }
-    state: core.mem.__process_shared(init_session_storage)
+    state: core.mem.__world_shared(init_session_storage)
     ^guard: state.guard_edit()
     guard.value.entries.clear()
 }
 
-get_or: fn(key: String, fallback: String) -> String Never! { get(key) ?? fallback }
+get_or: fn(key: String, fallback: String) -> String { get(key) ?? fallback.copy() }
 
-has: fn(key: String) -> Bool Never! { get(key) != None }
+has: fn(key: String) -> Bool { get(key) != None }
 
-test_helper_effects: fn() -[Browser]> Never! {
+priv test_helper_effects: fn() -[Browser, State.Replace]> {
     key: "Core.browser.storage.session.helper.effects"
     remove(key)
     assert_eq(get_or(key, "fallback"), "fallback")

@@ -11,7 +11,7 @@ TASKS: 8
 ADDS: 1000
 
 exact_adds: fn(cell: Atomic<Int>) -> Int {
-    loop _ in 0..<ADDS -> _: cell.add(1)
+    loop _ in 0..<ADDS { _: cell.add(1) }
     ADDS
 }
 
@@ -24,10 +24,10 @@ fixed_adds: fn(word: Atomic<I64>, small: Atomic<U32>, signed: Atomic<I32>) -> In
     ADDS
 }
 
-reserve: fn(count: Int) -> [Int] AllocError! { List.try_with_capacity(count) }
+reserve: fn(count: Int) -> [Int] AllocError! { List.try_with_capacity(count)! }
 
 // Room for every list fill takes, reserved up front.
-holder: fn() -> [[Int]] AllocError! { List.try_with_capacity(64) }
+holder: fn() -> [[Int]] AllocError! { List.try_with_capacity(64)! }
 
 // Takes the largest lists that still fit, halving down to 4 KB, so under
 // 4 KB of the cap is left. `ballast` holds every list it takes; its capacity
@@ -52,7 +52,7 @@ refused_under_ballast: fn(capped: Atomic<Int>, huge: Int) -> Bool {
         .Ok(chunks) -> {
             ^ballast: chunks
             if reserve(1024) == {
-                .Ok(_spare) -> fill(ballast)
+                .Ok(_spare) -> fill(^ballast)
                 .Err(_error) -> return false
             }
             if capped.try_add(huge) == {
@@ -76,15 +76,15 @@ run: fn() {
     small: Atomic<U32>.new(4294967000)
     signed: Atomic<I32>.new(-2147479000)
     ^done: 0
-    task.group adders {
-        exact_tasks: loop _ in 0..<TASKS -> task exact_adds(crossing)
-        fixed_tasks: loop _ in 0..<TASKS -> task fixed_adds(word, small, signed)
+    adders: #Task(.Group) {
+        exact_tasks: [loop _ in 0..<TASKS { #Task exact_adds(crossing) }]
+        fixed_tasks: [loop _ in 0..<TASKS { #Task fixed_adds(word, small, signed) }]
         loop handle in exact_tasks {
-            got: handle.join() ?? 0
+            got: handle.join() !! 0
             done += got
         }
         loop handle in fixed_tasks {
-            got: handle.join() ?? 0
+            got: handle.join() !! 0
             done += got
         }
     }

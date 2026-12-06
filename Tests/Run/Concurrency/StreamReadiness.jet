@@ -1,0 +1,65 @@
+// A stream that is not ready makes its consumer wait; only the producer's
+// end ends the loop. Each pull resumes the producer once and each `emit`
+// hands over exactly one item, so demand and wakeup lose no item, read
+// nothing ahead and repeat nothing, whether the producer computes its items
+// or relays them from a channel another task fills slowly or fast.
+counted: fn(limit: Int) -> Stream<Int> {
+    ^i: 1
+    loop i <= limit {
+        print("produce {i}")
+        emit(i)
+        i += 1
+    }
+    print("producer ends")
+}
+
+relay: fn(inbox: Receiver<Int>) -> Stream<Int> {
+    loop {
+        value: inbox.receive() !! break
+        emit(value)
+    }
+}
+
+run: fn() {
+    print("-- one item per pull")
+    loop v in counted(3) { print("consume {v}") }
+    print("loop ended")
+
+    print("-- not ready waits, close ends")
+    {sender: tx, receiver: rx}: channel<Int>(capacity: 1)
+    {sender: ack_tx, receiver: ack_rx}: channel<Int>()
+    producer: task {
+        loop n in 1..3 {
+            tx.send(n * 10)!
+            // The next item is sent only after the consumer took this one,
+            // so every later pull finds the stream not ready and waits.
+            _: ack_rx.receive() !! 0
+        }
+        tx.close()
+    }
+    ^seen: 0
+    loop v in relay(rx) {
+        seen += 1
+        print("received {v}")
+        ack_tx.send(v)!
+    }
+    print("stream ended after close with {seen} items")
+    producer.join() !! panic("producer failed")
+
+    print("-- a fast producer through capacity 1")
+    {sender: fast_tx, receiver: fast_rx}: channel<Int>(capacity: 1)
+    filler: task {
+        loop n in 1..200 { fast_tx.send(n)! }
+        fast_tx.close()
+    }
+    ^count: 0
+    ^sum: 0
+    ^ordered: true
+    loop v in relay(fast_rx) {
+        count += 1
+        sum += v
+        if v != count { ordered = false }
+    }
+    filler.join() !! panic("filler failed")
+    print("items {count}, sum {sum}, in order {ordered}")
+}

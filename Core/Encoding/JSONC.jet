@@ -1,0 +1,67 @@
+// core.encoding.jsonc — JSON with comments, for hand-edited configuration.
+//
+// The one change from strict `core.encoding.json` is that a `//` line
+// comment or a `/* */` block comment may stand wherever whitespace may.
+// Everything else is the JSON profile unchanged: a trailing comma, `NaN`,
+// single quotes and unquoted keys are syntax errors; numbers keep their exact
+// lexeme until a typed read range-checks them; a repeated object name is an
+// error (`parse_allow_duplicates` keeps the later value); the same
+// `EncodingLimits` bound depth, each string and the whole input, comments
+// included. A comment reads as whitespace in place, so every error keeps the
+// byte offset, line, column and path of the text as written. Block comments
+// do not nest, and one that never closes is Truncated at its `/*`.
+//
+// Output is ordinary JSON: `to_string` writes what `core.encoding.json`
+// writes, and no comment survives a parse. Strict `core.encoding.json` still
+// rejects every comment.
+use {
+    core.encoding.[Dyn, EncodingError, EncodingLimits]
+    json: core.encoding.json
+    json_syntax: __core_encoding_syntax_json
+}
+
+/// JSONC → `Dyn`. Caller `limits` default to `EncodingLimits.safe()`.
+parse: fn(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -[]> Dyn EncodingError! {
+    json_syntax.json_parse_text(text, false, limits, true)!
+}
+
+/// JSONC → `Dyn`, except that a repeated object name keeps the later value at
+/// the first name's position. Caller `limits` default to
+/// `EncodingLimits.safe()`.
+parse_allow_duplicates: fn(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -[]> Dyn EncodingError! {
+    json_syntax.json_parse_text(text, true, limits, true)!
+}
+
+// Typed `decode<T>(text)`: the parsed tree decodes into the target. A parse
+// failure is one root FieldError naming the line and column. The parameter is
+// not spelled `T`: explicit-argument inference binds by name, so a generic
+// caller's `decode<[T]>` would read as `^T: [T]`.
+decode: fn<Target: Decode>(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -> Target [FieldError]! {
+    tree: parse(text, limits) !! {
+        line: err.line ?? 0
+        column: err.column ?? 0
+        return Err([FieldError]{FieldError{path: "", reason: "invalid JSONC (line {line}, column {column}): {err.reason}"}})
+    }
+    value: tree.decode<Target>() !! return Err(err)
+    Ok(value)
+}
+
+/// Compact ordinary JSON, as `core.encoding.json.to_string` writes it.
+to_string: fn<T: Encode>(value: T) -> String EncodingError! { json.to_string(value)! }
+
+#Test("JSONC reads comments as whitespace and keeps the JSON profile") {
+    text: "{{\n  // the port\n  \"port\": 8080, /* inline */ \"name\": \"a//b\"\n}}"
+    tree: parse(text) !! panic("commented JSONC parses")
+    assert_eq(json.to_string(tree) !! panic("render"), "{{\"port\":8080,\"name\":\"a//b\"}}")
+    if json.parse(text) == {
+        .Ok(_) -> { panic("strict JSON accepted a comment") }
+        .Err(error) -> assert(error.reason.contains("comments are not allowed"))
+    }
+    if parse("[1, 2, // two\n]") == {
+        .Ok(_) -> { panic("trailing comma accepted") }
+        .Err(error) -> {
+            assert_eq(error.line, Val(2))
+            assert(error.reason.contains("trailing commas"))
+        }
+    }
+}

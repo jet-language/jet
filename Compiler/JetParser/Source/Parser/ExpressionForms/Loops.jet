@@ -2,34 +2,104 @@
 // both forms as immediately-called lambdas around ordinary loop statements.
 use {
     jet_foundation.[
+        ASTTables,
         AST_LOOP_ROW_PREFIX,
         AST_NODE_GENERATED,
         BindPattern,
         Binding,
         CallArg,
-        Expr,
+        ExprNode,
         ForKind,
+        INTERNAL_LOOP_ITEM,
         Lambda,
         LambdaBody,
         LambdaParam,
         NamedSpan,
         Span,
-        Stmt,
+        StmtNode,
         SwitchArm,
+        ast_add_expr_bool,
+        ast_add_expr_call_value,
+        ast_add_expr_ident,
+        ast_add_expr_lambda,
+        ast_add_expr_unit,
+        ast_add_stmt_assign,
+        ast_add_stmt_assume_det,
+        ast_add_stmt_authority_scope,
+        ast_add_stmt_break,
+        ast_add_stmt_break_label,
+        ast_add_stmt_break_label_value,
+        ast_add_stmt_break_value,
+        ast_add_stmt_comptime_block,
+        ast_add_stmt_comptime_if,
+        ast_add_stmt_comptime_switch,
+        ast_add_stmt_context_block,
+        ast_add_stmt_counted_loop,
+        ast_add_stmt_defer,
+        ast_add_stmt_expr,
+        ast_add_stmt_for,
+        ast_add_stmt_impure,
+        ast_add_stmt_layout,
+        ast_add_stmt_live,
+        ast_add_stmt_loop,
+        ast_add_stmt_policy,
+        ast_add_stmt_reactive,
+        ast_add_stmt_region,
+        ast_add_stmt_scope_member,
+        ast_add_stmt_shield,
+        ast_add_stmt_switch,
+        ast_add_stmt_switched,
+        ast_add_stmt_task_group,
+        ast_add_stmt_transact,
+        ast_add_stmt_unsafe,
+        ast_add_stmt_val,
+        ast_add_stmt_yield,
         ast_binding,
         ast_empty_lambda_meta,
-        expr_span,
-    ]
+        ast_expr_kind,
+        ast_expr_range,
+        ast_expr_span,
+        ast_list_owned,
+        ast_stmt_assume_det,
+        ast_stmt_authority_scope,
+        ast_stmt_break,
+        ast_stmt_break_value,
+        ast_stmt_comptime_block,
+        ast_stmt_comptime_if,
+        ast_stmt_comptime_switch,
+        ast_stmt_context_block,
+        ast_stmt_defer,
+        ast_stmt_expr,
+        ast_stmt_impure,
+        ast_stmt_kind,
+        ast_stmt_layout,
+        ast_stmt_live,
+        ast_stmt_policy,
+        ast_stmt_reactive,
+        ast_stmt_region,
+        ast_stmt_scope_member,
+        ast_stmt_shield,
+        ast_stmt_switch,
+        ast_stmt_switched,
+        ast_stmt_task_group,
+        ast_stmt_transact,
+        ast_stmt_unsafe,
+        name_empty,
+        Name,
+        ast_view_owned,
+]
     jet_lexer.[
+        TOKEN_CARET,
         TOKEN_COLON,
         TOKEN_COMMA,
         TOKEN_DOT_DOT,
         TOKEN_DOT_DOT_LT,
+        TOKEN_EOF,
         TOKEN_IDENT,
         TOKEN_KW_IF,
         TOKEN_KW_IN,
-        TOKEN_KW_IT,
         TOKEN_LBRACE,
+        TOKEN_RBRACE,
         TOKEN_LPAREN,
         TOKEN_RPAREN,
         TOKEN_SEMI,
@@ -40,443 +110,738 @@ use {
 // One `name in source` clause of a loop head. `pattern` is a destructuring
 // head (`{a, b}`, `Row{a, b}`) that takes each item apart.
 ParserExpressionFormLoopClause: struct {
-    var: String,
+    var: Name,
     var_span: Span,
     var2: NamedSpan?,
     kind: ForKind,
     pattern: BindPattern?{None},
+    item_mutable: Bool{false},
 }
 
 ParserExpressionFormCountedLoop: struct {
     init: Binding,
-    cond: Expr,
-    step: Stmt?,
+    cond: ExprNode,
+    step: StmtNode?,
     span: Span,
 }
 
-parser_expression_form_loop_body_start: fn(state: ^JetParserState) -> Bool Never! {
-    parser_current_kind(state) == TOKEN_LBRACE || parser_current_kind(state) == TOKEN_UNIFIED_ARROW
+parser_expression_form_loop_body_start: fn(state: ^JetParserState) -> Bool {
+    parser_current_kind(^state) == TOKEN_LBRACE || parser_current_kind(^state) == TOKEN_UNIFIED_ARROW
 }
 
-parser_expression_form_loop_clause_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    if parser_current_kind(state) != TOKEN_COMMA -> return false
-    if parser_kind_at(state, 1) == TOKEN_LPAREN -> return true
-    parser_kind_at(state, 1) == TOKEN_IDENT && (parser_kind_at(state, 2) == TOKEN_COMMA || parser_kind_at(state, 2) == TOKEN_KW_IN)
+parser_expression_form_loop_clause_ahead: fn(state: ^JetParserState) -> Bool {
+    if parser_current_kind(^state) != TOKEN_COMMA { return false }
+    if parser_kind_at(^state, 1) == TOKEN_LPAREN { return true }
+    if parser_kind_at(^state, 1) == TOKEN_CARET && parser_kind_at(^state, 2) == TOKEN_IDENT && parser_kind_at(^state, 3) == TOKEN_KW_IN { return true }
+    parser_kind_at(^state, 1) == TOKEN_IDENT && (parser_kind_at(^state, 2) == TOKEN_COMMA || parser_kind_at(^state, 2) == TOKEN_KW_IN)
 }
 
-parser_expression_form_loop_guard_comma: fn(state: ^JetParserState) -> Bool Never! {
-    parser_current_kind(state) == TOKEN_COMMA && parser_kind_at(state, 1) == TOKEN_KW_IF
+parser_expression_form_loop_guard_comma: fn(state: ^JetParserState) -> Bool {
+    parser_current_kind(^state) == TOKEN_COMMA && parser_kind_at(^state, 1) == TOKEN_KW_IF
 }
 
-parser_expression_form_loop_stride_here: fn(state: ^JetParserState) -> Bool Never! {
-    if parser_current_kind(state) == TOKEN_SEMI -> return true
-    parser_current_kind(state) == TOKEN_COMMA && !parser_expression_form_loop_clause_ahead(state) && !parser_expression_form_loop_guard_comma(state)
+parser_expression_form_loop_stride_here: fn(state: ^JetParserState) -> Bool {
+    if parser_current_kind(^state) == TOKEN_SEMI { return true }
+    parser_current_kind(^state) == TOKEN_COMMA && !parser_expression_form_loop_clause_ahead(^state) && !parser_expression_form_loop_guard_comma(^state)
 }
 
 parser_expression_form_loop_binding: fn(state: ^JetParserState) -> ParserExpressionFormLoopClause {
     if parser_loop_pattern_head_ahead(state) {
-        pattern: parser_parse_bind_pattern(state)
+        pattern: parser_parse_bind_pattern(^state)
         span: parser_bind_pattern_span(pattern)
-        return ParserExpressionFormLoopClause{var: "{AST_LOOP_ROW_PREFIX}{span.start}", var_span: span, var2: None, kind: ForKind.In{collection: Expr.Unit{span: span, id: parser_node_id(state)}, step: None}, pattern: Val(pattern)}
+        unit_id: parser_node_id(^state)
+        return ParserExpressionFormLoopClause{var: parser_intern(^state, "{AST_LOOP_ROW_PREFIX}{span.start}"), var_span: span, var2: None, kind: ForKind.In{collection: ast_add_expr_unit(^state.ast[0], span, unit_id), step: None, failure_mark: None}, pattern: Val(pattern)}
     }
-    if parser_current_kind(state) == TOKEN_LPAREN {
-        parser_bump(state)
-        first: parser_expect_name(state, "as the first loop variable")
-        parser_expect(state, TOKEN_COMMA, "between the two loop variables")
-        second: parser_expect_name(state, "as the second loop variable")
-        if parser_current_kind(state) == TOKEN_COMMA -> parser_bump(state)
-        parser_expect(state, TOKEN_RPAREN, "after the two loop variables")
-        return ParserExpressionFormLoopClause{var: parser_value(state, first), var_span: first.span, var2: Val(NamedSpan{name: parser_value(state, second), span: second.span}), kind: ForKind.In{collection: Expr.Unit{span: first.span, id: parser_node_id(state)}, step: None}}
+    if parser_current_kind(^state) == TOKEN_LPAREN {
+        parser_bump(^state)
+        first: parser_expect_name(^state, "as the first loop variable")
+        parser_expect(^state, TOKEN_COMMA, "between the two loop variables")
+        ^item_mutable: false
+        if parser_current_kind(^state) == TOKEN_CARET {
+            parser_bump(^state)
+            item_mutable = true
+        }
+        second: parser_expect_name(^state, "as the second loop variable")
+        if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) }
+        parser_expect(^state, TOKEN_RPAREN, "after the two loop variables")
+        first_name: parser_value(state, first)
+        second_name: parser_value(state, second)
+        unit_id: parser_node_id(^state)
+        collection: ast_add_expr_unit(^state.ast[0], first.span, unit_id)
+        return ParserExpressionFormLoopClause{var: first.decoded, var_span: first.span, var2: Val(NamedSpan{name: parser_intern(^state, second_name), span: second.span}), kind: ForKind.In{collection: collection.move(), step: None, failure_mark: None}, item_mutable: item_mutable}
     }
-    first: parser_expect_name(state, "as the loop variable")
-    ParserExpressionFormLoopClause{var: parser_value(state, first), var_span: first.span, var2: None, kind: ForKind.In{collection: Expr.Unit{span: first.span, id: parser_node_id(state)}, step: None}}
+    ^item_mutable: false
+    if parser_current_kind(^state) == TOKEN_CARET {
+        parser_bump(^state)
+        item_mutable = true
+    }
+    first: parser_expect_name(^state, "as the loop variable")
+    first_name: parser_token_name(state, first)
+    unit_id: parser_node_id(^state)
+    collection: ast_add_expr_unit(^state.ast[0], first.span, unit_id)
+    ParserExpressionFormLoopClause{var: first_name, var_span: first.span, var2: None, kind: ForKind.In{collection: collection, step: None, failure_mark: None}, item_mutable: item_mutable}
 }
 
-// The loop statement of `clause` over `kind` and `body`. A destructuring
-// head walks the hidden row `clause.var`, and its body opens with the
-// head's pattern binding of that row (AST_LOOP_ROW_PREFIX).
-parser_loop_clause_stmt: fn(clause: ParserExpressionFormLoopClause, kind: ForKind, body: ^^[Stmt], span: Span, arrow_body: Bool{false}, label: NamedSpan?{None}) -> Stmt {
-    if clause.pattern == .Val(pattern) {
-        ^binding: ast_binding("", clause.var_span, false, Expr.Ident{name: clause.var, span: clause.var_span, id: AST_NODE_GENERATED}, None)
-        binding.pattern = Val(pattern)
-        ^statements: [Stmt]{Stmt.Val{binding: binding}}
-        loop statement in body.move() -> statements.push(statement)
-        return Stmt.For{var: clause.var, var_span: clause.var_span, var2: None, kind: kind, body: statements, span: span, arrow_body: arrow_body, label: label, auto_vectorization: None}
+// The loop statement of `clause` and `body`. A destructuring head walks the
+// hidden row `clause.var`, and its body opens with the head's pattern binding
+// of that row (AST_LOOP_ROW_PREFIX).
+parser_loop_clause_stmt: fn(tables: ^ASTTables, clause: ^^ParserExpressionFormLoopClause, body: ^^[StmtNode], span: Span, label: ^^NamedSpan?) -> StmtNode {
+    if clause.pattern.move() == {
+        .Val(pattern) -> {
+            // copy: the row's pattern binding reads the hidden row the loop statement also names.
+            ^binding: ast_binding(name_empty(), clause.var_span, false, ast_add_expr_ident(^tables, clause.var, clause.var_span, AST_NODE_GENERATED), None)
+            binding.pattern = Val(pattern)
+            ^statements: [StmtNode]{ast_add_stmt_val(^tables, binding)}
+            loop statement in body.move() { statements.push(statement) }
+            ast_add_stmt_for(^tables, clause.var, clause.var_span, None, clause.kind.move(), statements, span, false, label, None)
+        }
+        .None -> ast_add_stmt_for(^tables, clause.var, clause.var_span, clause.var2.move(), clause.kind.move(), body, span, false, label, None)
     }
-    Stmt.For{var: clause.var, var_span: clause.var_span, var2: clause.var2, kind: kind, body: body, span: span, arrow_body: arrow_body, label: label, auto_vectorization: None}
 }
 
 parser_expression_form_loop_separator: fn(state: ^JetParserState) {
-    token: parser_current(state)
+    token: parser_current(^state)
     if token.kind == TOKEN_KW_IN {
-        parser_bump(state)
+        parser_bump(^state)
         return
     }
-    parser_expect(state, TOKEN_KW_IN, "between the loop binding and source").drop("parser_expect records the missing-token diagnostic")
+    parser_expect(^state, TOKEN_KW_IN, "between the loop binding and source").drop("parser_expect records the missing-token diagnostic")
 }
 
 parser_expression_form_loop_header_separator: fn(state: ^JetParserState, message: String) {
-    if parser_current_kind(state) == TOKEN_COMMA || parser_current_kind(state) == TOKEN_SEMI {
-        parser_bump(state)
+    if parser_current_kind(^state) == TOKEN_COMMA || parser_current_kind(^state) == TOKEN_SEMI {
+        parser_bump(^state)
         return
     }
-    parser_expect(state, TOKEN_COMMA, message).drop("parser_expect records the missing-token diagnostic")
+    parser_expect(^state, TOKEN_COMMA, message).drop("parser_expect records the missing-token diagnostic")
 }
 
-parser_expression_form_loop_step: fn(state: ^JetParserState, depth: Int) -> Stmt? {
-    if !parser_expression_form_loop_stride_here(state) -> return None
-    parser_bump(state)
-    if parser_expression_form_loop_body_start(state) || parser_expression_form_loop_guard_comma(state) {
+parser_expression_form_loop_step: fn(state: ^JetParserState, depth: Int) -> StmtNode? {
+    if !parser_expression_form_loop_stride_here(^state) { return None }
+    parser_bump(^state)
+    if parser_expression_form_loop_body_start(^state) || parser_expression_form_loop_guard_comma(^state) {
         return None
     }
     state.reading_loop_step = true
-    step_expr: parser_parse_expression_no_struct_lit(state, depth + 1)
+    step_expr: parser_parse_expression_no_struct_lit(^state, depth + 1)
     state.reading_loop_step = false
-    if parser_is_assignment_operator(parser_current_kind(state)) {
-        operator: parser_bump(state)
-        value: parser_parse_expression(state, 1, depth + 1)
-        target: parser_expression_lvalue(state, step_expr.expr, step_expr.span, operator)
-        return Val(Stmt.Assign{target: target.move(), op: parser_assignment_binop(operator.kind), op_span: operator.span, value: parser_assignment_value(state, operator, value)})
+    if parser_is_assignment_operator(parser_current_kind(^state)) {
+        operator: parser_bump(^state)
+        value: parser_parse_expression(^state, 1, depth + 1)
+        place: parser_assignment_place(^state, step_expr.expr, step_expr.span, operator)
+        assign_value: parser_assignment_value(^state, operator, value)
+        return Val(ast_add_stmt_assign(^state.ast[0], place, parser_assignment_binop(operator.kind), operator.span, assign_value))
     }
-    Val(Stmt.Expr{expr: step_expr.expr})
+    Val(ast_add_stmt_expr(^state.ast[0], step_expr.expr.move()))
 }
 
-parser_expression_form_loop_range_kind: fn(state: ^JetParserState, first: ParsedExpr, depth: Int) -> ForKind {
-    if first.expr == {
-        .Range(start, end, exclusive, _, _) -> {
-            step: parser_expression_form_loop_step(state, depth + 1)
-            ^step_expr: Expr?{None}
+parser_expression_form_loop_range_kind: fn(state: ^JetParserState, first: ParsedExpr, depth: Int, failure_mark: Span?) -> ForKind {
+    if ast_expr_kind(state.ast[0], first.expr) == {
+        .Range -> {
+            range_view: ast_expr_range(state.ast[0], first.expr)
+            start: range_view.start
+            end: range_view.end
+            exclusive: range_view.exclusive
+            step: parser_expression_form_loop_step(^state, depth + 1)
+            ^step_expr: ExprNode?{None}
             if step == .Val(statement) {
-                if statement == {
-                    .Expr(expr) -> step_expr = Val(expr)
-                    .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> {}
+                if ast_stmt_kind(state.ast[0], statement) == {
+                    .Expr -> {
+                        expr_view_2: ast_stmt_expr(state.ast[0], statement)
+                        expr: expr_view_2.expr
+                        step_expr = Val(expr)
+                    }
+                    .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
                 }
             }
             return ForKind.Range{start: start, end: end, step: step_expr, exclusive: exclusive}
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
-    if parser_current_kind(state) == TOKEN_DOT_DOT || parser_current_kind(state) == TOKEN_DOT_DOT_LT {
-        exclusive: parser_current_kind(state) == TOKEN_DOT_DOT_LT
-        parser_bump(state)
-        finish: parser_parse_expression_no_struct_lit(state, depth + 1)
-        step: parser_expression_form_loop_step(state, depth + 1)
-        ^step_expr: Expr?{None}
+    if parser_current_kind(^state) == TOKEN_DOT_DOT || parser_current_kind(^state) == TOKEN_DOT_DOT_LT {
+        exclusive: parser_current_kind(^state) == TOKEN_DOT_DOT_LT
+        dot_dot: parser_bump(^state)
+        if parser_inclusive_range_eq_ahead(^state, dot_dot) {
+            eq_token: parser_bump(^state)
+            parser_report_inclusive_range_eq_habit(^state, dot_dot, eq_token)
+        }
+        finish: parser_parse_expression_no_struct_lit(^state, depth + 1)
+        step: parser_expression_form_loop_step(^state, depth + 1)
+        ^step_expr: ExprNode?{None}
         if step == .Val(statement) {
-            if statement == {
-                .Expr(expr) -> step_expr = Val(expr)
-                .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> {}
+            if ast_stmt_kind(state.ast[0], statement) == {
+                .Expr -> {
+                    expr_view: ast_stmt_expr(state.ast[0], statement)
+                    expr: expr_view.expr
+                    step_expr = Val(expr)
+                }
+                .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
             }
         }
         return ForKind.Range{start: first.expr, end: finish.expr, step: step_expr, exclusive: exclusive}
     }
-    step: parser_expression_form_loop_step(state, depth + 1)
-    ^step_expr: Expr?{None}
+    step: parser_expression_form_loop_step(^state, depth + 1)
+    ^step_expr: ExprNode?{None}
     if step == .Val(statement) {
-        if statement == {
-            .Expr(expr) -> step_expr = Val(expr)
-            .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> {}
+        if ast_stmt_kind(state.ast[0], statement) == {
+            .Expr -> {
+                expr_view: ast_stmt_expr(state.ast[0], statement)
+                expr: expr_view.expr
+                step_expr = Val(expr)
+            }
+            .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
         }
     }
-    ForKind.In{collection: first.expr, step: step_expr.move()}
+    ForKind.In{collection: first.expr, step: step_expr.move(), failure_mark: failure_mark.copy()}
 }
 
-parser_expression_form_loop_guard: fn(state: ^JetParserState, depth: Int) -> Expr? {
-    if parser_expression_form_loop_guard_comma(state) {
-        comma: parser_bump(state)
-        parser_expression_form_error(state, "E0379", comma.span, "a guard follows its source with no comma", "the guard self-announces with `if`, so the loop head only uses commas between positional clauses", "remove the comma before `if`")
+parser_expression_form_loop_guard: fn(state: ^JetParserState, depth: Int) -> ExprNode? {
+    if parser_expression_form_loop_guard_comma(^state) {
+        comma: parser_bump(^state)
+        parser_expression_form_error(^state, "E0379", comma.span, "a guard follows its source with no comma", "the guard self-announces with `if`, so the loop head only uses commas between positional clauses", "remove the comma before `if`")
     }
-    if parser_current_kind(state) != TOKEN_KW_IF -> return None
-    parser_bump(state)
-    Val(parser_parse_expression_no_struct_lit(state, depth + 1).expr)
+    if parser_current_kind(^state) != TOKEN_KW_IF { return None }
+    parser_bump(^state)
+    Val(parser_parse_expression_no_struct_lit(^state, depth + 1).expr)
 }
 
 // Pattern bindings are immutable, so each nested body is rewritten through an
 // owned copy and written back into its statement slot.
-parser_expression_form_loop_rewritten: fn(body: ^^[Stmt], target: String, nested_loop_depth: Int) -> [Stmt] Never! {
+parser_expression_form_loop_rewritten: fn(tables: ^ASTTables, body: ^^[StmtNode], target: Name, nested_loop_depth: Int) -> [StmtNode] {
     ^updated: body
-    parser_expression_form_loop_rewrite_exits(updated, target, nested_loop_depth)
+    parser_expression_form_loop_rewrite_exits(^tables, ^updated, target, nested_loop_depth)
     updated
 }
 
-parser_expression_form_loop_rewritten_arms: fn(arms: ^^[SwitchArm], target: String, nested_loop_depth: Int) -> [SwitchArm] Never! {
+parser_expression_form_loop_rewritten_arms: fn(tables: ^ASTTables, arms: ^^[SwitchArm], target: Name, nested_loop_depth: Int) -> [SwitchArm] {
     ^updated: arms
     loop arm_index in 0..<updated.len() {
-        ^arm: updated[arm_index]
-        arm.body = parser_expression_form_loop_rewritten(arm.body.move(), target, nested_loop_depth)
+        ^arm: updated[arm_index].copy()
+        arm.body = parser_expression_form_loop_rewritten(^tables, arm.body.move(), target, nested_loop_depth)
         updated[arm_index] = arm
     }
     updated
 }
 
-parser_expression_form_loop_rewritten_else: fn(else_body: ^^[Stmt]?, target: String, nested_loop_depth: Int) -> [Stmt]? Never! {
+parser_expression_form_loop_rewritten_else: fn(tables: ^ASTTables, else_body: ^^[StmtNode]?, target: Name, nested_loop_depth: Int) -> [StmtNode]? {
     if else_body == {
-        .Val(body) -> Val(parser_expression_form_loop_rewritten(body, target, nested_loop_depth))
+        .Val(body) -> Val(parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth))
         .None -> None
     }
 }
 
-parser_expression_form_loop_rewrite_exits: fn(statements: ^[Stmt], target: String, nested_loop_depth: Int) Never! {
-    loop index in 0..<statements.len() {
-        ^statement: statements[index]
-        if statement == {
-            .Break(span) -> {
-                if nested_loop_depth == 0 {
-                    statements[index] = Stmt.BreakLabel{name: target, span: span}
-                }
+parser_expression_form_loop_rewrite_exits: fn(tables: ^ASTTables, statements: ^[StmtNode], target: Name, nested_loop_depth: Int) {
+    ^in_stmts: [StmtNode]{}
+    loop statements.len() > 0 {
+        in_stmts.push(statements.pop() ?? break)
+    }
+    loop in_stmts.len() > 0 {
+        statement: in_stmts.pop() ?? break
+        rewritten: if ast_stmt_kind(tables, statement) == {
+            .Break -> {
+                break_view: ast_stmt_break(tables, statement)
+                span: break_view.span
+                // copy: `ast_add_stmt_break_label` stores its own `target`; the caller keeps it.
+                if nested_loop_depth == 0 { ast_add_stmt_break_label(^tables, target, span) } else { ast_add_stmt_break(^tables, span) }
             }
-            .BreakValue(value, span) -> {
-                if nested_loop_depth == 0 {
-                    statements[index] = Stmt.BreakLabelValue{name: target, name_span: span, value: value, span: span}
-                }
+            .BreakValue -> {
+                break_value_view: ast_stmt_break_value(tables, statement)
+                value: break_value_view.value
+                span: break_value_view.span
+                // copy: `ast_add_stmt_break_label_value` stores its own `target`; the caller keeps it.
+                if nested_loop_depth == 0 { ast_add_stmt_break_label_value(^tables, target, span, value, span) } else { ast_add_stmt_break_value(^tables, value, span) }
             }
-            .Switch(subject, arms, else_body, span) -> {
-                statements[index] = Stmt.Switch{subject: subject, arms: parser_expression_form_loop_rewritten_arms(arms, target, nested_loop_depth), else_body: parser_expression_form_loop_rewritten_else(else_body, target, nested_loop_depth), span: span}
+            .Switch -> {
+                switch_view: ast_stmt_switch(tables, statement)
+                subject: switch_view.subject
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: ast_view_owned(switch_view.arms)
+                else_body: ast_list_owned(switch_view.else_body)
+                span: switch_view.span
+                switch_arms: parser_expression_form_loop_rewritten_arms(^tables, arms, target, nested_loop_depth)
+                switch_else_body: parser_expression_form_loop_rewritten_else(^tables, else_body, target, nested_loop_depth)
+                ast_add_stmt_switch(^tables, subject, switch_arms, switch_else_body, span)
             }
-            .ComptimeSwitch(subject, arms, else_body, span) -> {
-                statements[index] = Stmt.ComptimeSwitch{subject: subject, arms: parser_expression_form_loop_rewritten_arms(arms, target, nested_loop_depth), else_body: parser_expression_form_loop_rewritten_else(else_body, target, nested_loop_depth), span: span}
+            .ComptimeSwitch -> {
+                comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
+                subject: comptime_switch_view.subject
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: ast_view_owned(comptime_switch_view.arms)
+                else_body: ast_list_owned(comptime_switch_view.else_body)
+                span: comptime_switch_view.span
+                comptime_switch_arms: parser_expression_form_loop_rewritten_arms(^tables, arms, target, nested_loop_depth)
+                comptime_switch_else_body: parser_expression_form_loop_rewritten_else(^tables, else_body, target, nested_loop_depth)
+                ast_add_stmt_comptime_switch(^tables, subject, comptime_switch_arms, comptime_switch_else_body, span)
             }
-            .Loop(_, _, _, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) -> {}
-            .Unsafe(a, b, body, d) -> {
-                statements[index] = Stmt.Unsafe{audit: a, audit_expr: b, body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), span: d}
+            .Unsafe -> {
+                unsafe_view: ast_stmt_unsafe(tables, statement)
+                a: unsafe_view.audit
+                b: unsafe_view.audit_expr
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(unsafe_view.body)
+                d: unsafe_view.span
+                unsafe_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_unsafe(^tables, a, b, unsafe_body, d)
             }
-            .Impure(a, b, body, d) -> {
-                statements[index] = Stmt.Impure{reason: a, reason_expr: b, body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), span: d}
+            .Impure -> {
+                impure_view: ast_stmt_impure(tables, statement)
+                a: impure_view.reason
+                b: impure_view.reason_expr
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(impure_view.body)
+                d: impure_view.span
+                impure_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_impure(^tables, a, b, impure_body, d)
             }
-            .Reactive(body, b) -> {
-                statements[index] = Stmt.Reactive{body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), span: b}
+            .Reactive -> {
+                reactive_view: ast_stmt_reactive(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(reactive_view.body)
+                b: reactive_view.span
+                reactive_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_reactive(^tables, reactive_body, b)
             }
-            .Shield(body, b) -> {
-                statements[index] = Stmt.Shield{body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), span: b}
+            .Shield -> {
+                shield_view: ast_stmt_shield(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(shield_view.body)
+                b: shield_view.span
+                shield_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_shield(^tables, shield_body, b)
             }
-            .Defer(body, b) -> {
-                statements[index] = Stmt.Defer{body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), span: b}
+            .Defer -> {
+                defer_view: ast_stmt_defer(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(defer_view.body)
+                w: defer_view.when
+                ws: defer_view.when_span
+                sc: defer_view.scope
+                sic: defer_view.scope_is_case
+                scs: defer_view.scope_span
+                b: defer_view.span
+                defer_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_defer(^tables, w, ws, sc, sic, scs, defer_body, b)
             }
-            .Switched(a, body, c) -> {
-                statements[index] = Stmt.Switched{marker: a, body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), span: c}
+            .Switched -> {
+                switched_view: ast_stmt_switched(tables, statement)
+                a: ast_stmt_switched(tables, statement).marker
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(switched_view.body)
+                c: switched_view.span
+                switched_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_switched(^tables, a, switched_body, c)
             }
-            .Region(a, b, body, d) -> {
-                statements[index] = Stmt.Region{name: a, name_span: b, body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), span: d}
+            .Region -> {
+                region_view: ast_stmt_region(tables, statement)
+                a: region_view.name
+                b: region_view.name_span
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(region_view.body)
+                d: region_view.span
+                region_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_region(^tables, a, b, region_body, d)
             }
-            .Policy(a, body, c) -> {
-                statements[index] = Stmt.Policy{declarations: a, body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), span: c}
+            .Policy -> {
+                policy_view: ast_stmt_policy(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                a: ast_view_owned(policy_view.declarations)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(policy_view.body)
+                c: policy_view.span
+                policy_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_policy(^tables, a, policy_body, c)
             }
-            .TaskGroup(a, b, c, body, e) -> {
-                statements[index] = Stmt.TaskGroup{name: a, name_span: b, args: c, body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), span: e}
+            .TaskGroup -> {
+                task_group_view: ast_stmt_task_group(tables, statement)
+                a: task_group_view.name
+                b: task_group_view.name_span
+                c: task_group_view.args
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(task_group_view.body)
+                e: task_group_view.span
+                task_group_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_task_group(^tables, a, b, c, task_group_body, e)
             }
-            .Layout(a, b, body, d) -> {
-                statements[index] = Stmt.Layout{name: a, name_span: b, body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), span: d}
+            .Layout -> {
+                layout_view: ast_stmt_layout(tables, statement)
+                a: layout_view.name
+                b: layout_view.name_span
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(layout_view.body)
+                d: layout_view.span
+                layout_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_layout(^tables, a, b, layout_body, d)
             }
-            .AuthorityScope(a, b, c, body, e) -> {
-                statements[index] = Stmt.AuthorityScope{caps: a, caps_span: b, binding: c, body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), span: e}
+            .AuthorityScope -> {
+                authority_scope_view: ast_stmt_authority_scope(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                a: ast_view_owned(authority_scope_view.caps)
+                b: authority_scope_view.caps_span
+                c: authority_scope_view.binding
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(authority_scope_view.body)
+                e: authority_scope_view.span
+                authority_scope_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_authority_scope(^tables, a, b, c, authority_scope_body, e)
             }
-            .ComptimeBlock(body, b, c) -> {
-                statements[index] = Stmt.ComptimeBlock{body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), is_template_loop: b, span: c}
+            .ComptimeBlock -> {
+                comptime_block_view: ast_stmt_comptime_block(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(comptime_block_view.body)
+                b: comptime_block_view.is_template_loop
+                c: comptime_block_view.span
+                comptime_block_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_comptime_block(^tables, comptime_block_body, b, c)
             }
-            .ContextBlock(a, body, c) -> {
-                statements[index] = Stmt.ContextBlock{fields: a, body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), span: c}
+            .ContextBlock -> {
+                context_block_view: ast_stmt_context_block(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                a: ast_view_owned(context_block_view.fields)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(context_block_view.body)
+                c: context_block_view.span
+                context_block_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_context_block(^tables, a, context_block_body, c)
             }
-            .Live(body, b) -> {
-                statements[index] = Stmt.Live{body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), span: b}
+            .Live -> {
+                live_view: ast_stmt_live(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(live_view.body)
+                b: live_view.span
+                live_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_live(^tables, live_body, b)
             }
-            .AssumeDet(a, b, body, d) -> {
-                statements[index] = Stmt.AssumeDet{reason: a, reason_expr: b, body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), span: d}
+            .AssumeDet -> {
+                assume_det_view: ast_stmt_assume_det(tables, statement)
+                a: assume_det_view.reason
+                b: assume_det_view.reason_expr
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(assume_det_view.body)
+                d: assume_det_view.span
+                assume_det_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_assume_det(^tables, a, b, assume_det_body, d)
             }
-            .Transact(a, b, body, d, e) -> {
-                statements[index] = Stmt.Transact{name: a, name_span: b, body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), implicit: d, span: e}
+            .Transact -> {
+                transact_view: ast_stmt_transact(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(transact_view.body)
+                d: transact_view.implicit
+                e: transact_view.span
+                transact_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_transact(^tables, transact_body, d, e)
             }
-            .ScopeMember(a, b, c, d, body, f, g, h) -> {
-                statements[index] = Stmt.ScopeMember{name: a, name_span: b, args: c, args_span: d, body: parser_expression_form_loop_rewritten(body, target, nested_loop_depth), dsl: f, dot_span: g, span: h}
+            .ScopeMember -> {
+                scope_member_view: ast_stmt_scope_member(tables, statement)
+                a: scope_member_view.name
+                b: scope_member_view.name_span
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                c: ast_view_owned(scope_member_view.args)
+                d: scope_member_view.args_span
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(scope_member_view.body)
+                f: scope_member_view.dsl
+                g: scope_member_view.dot_span
+                h: scope_member_view.span
+                scope_member_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
+                ast_add_stmt_scope_member(^tables, a, b, c, d, scope_member_body, f, g, h)
             }
-            .ComptimeIf(a, b, then_body, else_body, e, f) -> {
-                statements[index] = Stmt.ComptimeIf{cond: a, cond_span: b, then_body: parser_expression_form_loop_rewritten(then_body, target, nested_loop_depth), else_body: parser_expression_form_loop_rewritten_else(else_body, target, nested_loop_depth), span: e, selected_then: f}
+            .ComptimeIf -> {
+                comptime_if_view: ast_stmt_comptime_if(tables, statement)
+                a: comptime_if_view.cond
+                b: comptime_if_view.cond_span
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                then_body: ast_view_owned(comptime_if_view.then_body)
+                else_body: ast_list_owned(comptime_if_view.else_body)
+                e: comptime_if_view.span
+                f: comptime_if_view.selected_then
+                comptime_if_then_body: parser_expression_form_loop_rewritten(^tables, then_body, target, nested_loop_depth)
+                comptime_if_else_body: parser_expression_form_loop_rewritten_else(^tables, else_body, target, nested_loop_depth)
+                ast_add_stmt_comptime_if(^tables, a, b, comptime_if_then_body, comptime_if_else_body, e, f)
             }
-            .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Yield(_, _) | .DeferClose(_, _) -> {}
+            .Loop | .While | .For | .CountedLoop | .Expr | .Val | .Assign | .Return | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> statement
         }
+        statements.push(rewritten)
     }
 }
 
-parser_expression_form_make_loop_lambda: fn(state: ^JetParserState, body: [Stmt], start: Span, end: Span, result_loop: Bool, collecting_loop: Bool, requires_exhaustion_route: Bool, exhaustion_span: Span?) -> ParsedExpr Never! {
+parser_expression_form_make_loop_lambda: fn(state: ^JetParserState, body: [StmtNode], start: Span, end: Span, result_loop: Bool, collecting_loop: Bool, requires_exhaustion_route: Bool, exhaustion_span: Span?) -> ParsedExpr {
     ^lambda_meta: ast_empty_lambda_meta()
     lambda_meta.result_loop = result_loop
     lambda_meta.collecting_loop = collecting_loop
     lambda_meta.requires_exhaustion_route = requires_exhaustion_route
-    lambda_meta.exhaustion_span = exhaustion_span
+    lambda_meta.exhaustion_span = exhaustion_span.copy()
     lambda: Lambda{
         take_names: [NamedSpan]{},
         params: [LambdaParam]{},
         effects: None,
-        body: LambdaBody.Block{body: body},
+        body: LambdaBody.Block{body: body.copy()},
         span: Span{start: start.start, end: end.end},
         meta: lambda_meta,
     }
     span: Span{start: start.start, end: end.end}
-    callee: Expr.Lambda{lambda: lambda, id: parser_node_id(state)}
-    ParsedExpr{expr: Expr.CallValue{callee: callee, args: [CallArg]{}, span: span, id: parser_node_id(state)}, span: span}
+    lambda_id: parser_node_id(^state)
+    callee: ast_add_expr_lambda(^state.ast[0], lambda, lambda_id)
+    call_value_id: parser_node_id(^state)
+    ParsedExpr{expr: ast_add_expr_call_value(^state.ast[0], callee, [CallArg]{}, span, call_value_id), span: span}
 }
 
 parser_expression_form_parse_counted_loop: fn(state: ^JetParserState, start: Span, depth: Int) -> ParserExpressionFormCountedLoop {
     // Called at `^name:` (parser_changeable_name_ahead).
-    parser_bump(state)
-    name: parser_expect_name(state, "as the counted-loop binding")
-    sigil: parser_expect(state, TOKEN_COLON, "after the counted-loop binding name")
-    initial: parser_parse_expression_no_struct_lit(state, depth + 1)
-    init: ast_binding(parser_value(state, name), name.span, true, initial.expr, Val(sigil.span))
-    parser_expression_form_loop_header_separator(state, "after the counted-loop initializer")
-    condition: parser_parse_expression_no_struct_lit(state, depth + 1)
-    ^step: Stmt?{None}
-    if parser_current_kind(state) == TOKEN_COMMA || parser_current_kind(state) == TOKEN_SEMI {
-        parser_bump(state)
-        if !parser_expression_form_loop_body_start(state) {
+    parser_bump(^state)
+    name: parser_expect_name(^state, "as the counted-loop binding")
+    sigil: parser_expect(^state, TOKEN_COLON, "after the counted-loop binding name")
+    initial: parser_parse_expression_no_struct_lit(^state, depth + 1)
+    init: ast_binding(name.decoded, name.span, true, initial.expr, Val(sigil.span))
+    parser_expression_form_loop_header_separator(^state, "after the counted-loop initializer")
+    condition: parser_parse_expression_no_struct_lit(^state, depth + 1)
+    ^step: StmtNode?{None}
+    if parser_current_kind(^state) == TOKEN_COMMA || parser_current_kind(^state) == TOKEN_SEMI {
+        parser_bump(^state)
+        if !parser_expression_form_loop_body_start(^state) {
             state.reading_loop_step = true
-            step_expr: parser_parse_expression_no_struct_lit(state, depth + 1)
+            step_expr: parser_parse_expression_no_struct_lit(^state, depth + 1)
             state.reading_loop_step = false
             step = if {
-                parser_is_assignment_operator(parser_current_kind(state)) -> {
-                    operator: parser_bump(state)
-                    value: parser_parse_expression(state, 1, depth + 1)
-                    target: parser_expression_lvalue(state, step_expr.expr, step_expr.span, operator)
-                    Val(Stmt.Assign{target: target.move(), op: parser_assignment_binop(operator.kind), op_span: operator.span, value: parser_assignment_value(state, operator, value)})
+                parser_is_assignment_operator(parser_current_kind(^state)) -> {
+                    operator: parser_bump(^state)
+                    value: parser_parse_expression(^state, 1, depth + 1)
+                    place: parser_assignment_place(^state, step_expr.expr, step_expr.span, operator)
+                    assign_value: parser_assignment_value(^state, operator, value)
+                    Val(ast_add_stmt_assign(^state.ast[0], place, parser_assignment_binop(operator.kind), operator.span, assign_value))
                 }
-                else -> Val(Stmt.Expr{expr: step_expr.expr})
+                else -> Val(ast_add_stmt_expr(^state.ast[0], step_expr.expr.move()))
             }
         }
     }
     ParserExpressionFormCountedLoop{init: init.move(), cond: condition.expr, step: step.move(), span: parser_cover(start, condition.span)}
 }
 
+// A value `loop`. With a braced body it returns the value its `break`
+// leaves with; filling a collection (`[loop … { item }]`, a typed head's
+// lone `Set<T>{ loop … { item } }`, a map head's `[K: V]{ loop … { k: v } }`,
+// state.collect_slot) it collects one item per iteration. A retired `->`
+// item body is refused (E0450) with the edits that brace it, and still
+// collects.
 parser_expression_form_parse_loop: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
-    start: parser_bump(state)
-    if parser_current_kind(state) == TOKEN_LBRACE && !parser_loop_pattern_head_ahead(state) {
-        block: parser_parse_block(state)
+    slot: state.collect_slot
+    state.collect_slot = 0
+    start: parser_bump(^state)
+    failure_mark: parser_loop_failure_mark(^state)
+    if slot == 0 && parser_current_kind(^state) == TOKEN_LBRACE && !parser_loop_pattern_head_ahead(state) {
+        parser_refuse_sourceless_loop_mark(^state, failure_mark)
+        block: parser_parse_block(^state)
         end: block.span
-        loop_stmt: Stmt.Loop{body: block.statements, span: parser_cover(start.span, end), arrow_body: false, label: None}
-        return parser_expression_form_make_loop_lambda(state: state, body: [Stmt]{loop_stmt}, start: start.span, end: end, result_loop: true, collecting_loop: false, requires_exhaustion_route: false, exhaustion_span: None)
+        loop_stmt: ast_add_stmt_loop(^state.ast[0], block.statements.move(), parser_cover(start.span, end), false, None)
+        return parser_expression_form_make_loop_lambda(state: ^state, body: [StmtNode]{loop_stmt}, start: start.span, end: end, result_loop: true, collecting_loop: false, requires_exhaustion_route: false, exhaustion_span: None)
     }
     // A yielding loop accepts only the header shapes with an exhaustion edge
     // before attempting the collecting expression.
-    head: parser_current_kind(state)
-    following: parser_kind_at(state, 1)
-    binding_head: head == TOKEN_IDENT || head == TOKEN_KW_IT
-    finite_header: head == TOKEN_LPAREN || (binding_head && (following == TOKEN_SEMI || following == TOKEN_COMMA || following == TOKEN_KW_IF || following == TOKEN_KW_IN || following == TOKEN_UNIFIED_ARROW)) || parser_changeable_name_ahead(state, 0) || parser_loop_pattern_head_ahead(state)
+    head: parser_current_kind(^state)
+    following: parser_kind_at(^state, 1)
+    binding_head: head == TOKEN_IDENT
+    bare_source_body: following == TOKEN_UNIFIED_ARROW || (slot != 0 && following == TOKEN_LBRACE)
+    finite_header: head == TOKEN_LPAREN || (binding_head && (following == TOKEN_SEMI || following == TOKEN_COMMA || following == TOKEN_KW_IF || following == TOKEN_KW_IN || bare_source_body)) || parser_changeable_name_ahead(^state, 0) || parser_loop_pattern_head_ahead(state)
     if !finite_header {
-        parser_add_fatal_code(state, "E0072", start.span, "this collecting loop cannot return a List because it has no finite exhaustion edge", "a collecting loop must finish after a statically finite source or C-style condition; bare infinite and condition-only loops do not provide that boundary", "remove `->`, or iterate a finite source; return one final value from an ordinary loop with `break value`")
-        return ParsedExpr{expr: Expr.Unit{span: start.span, id: parser_node_id(state)}, span: start.span}
+        parser_add_fatal_code(^state, "E0072", start.span, "this collecting loop cannot return a List because it has no finite exhaustion edge", "a collecting loop must finish after a statically finite source or C-style condition; bare infinite and condition-only loops do not provide that boundary", "take the loop out of its collection, or iterate a finite source; return one final value from an ordinary loop with `break value`")
+        unit_id: parser_node_id(^state)
+        return ParsedExpr{expr: ast_add_expr_unit(^state.ast[0], start.span, unit_id), span: start.span}
     }
-    bindingless: (parser_current_kind(state) == TOKEN_IDENT || parser_current_kind(state) == TOKEN_KW_IT) && (parser_kind_at(state, 1) == TOKEN_UNIFIED_ARROW || parser_kind_at(state, 1) == TOKEN_KW_IF)
+    bindingless: parser_current_kind(^state) == TOKEN_IDENT && (bare_source_body || parser_kind_at(^state, 1) == TOKEN_KW_IF)
     ^counted: ParserExpressionFormCountedLoop?{None}
     ^clauses: [ParserExpressionFormLoopClause]{}
     if {
-        parser_changeable_name_ahead(state, 0) -> {
-            counted = Val(parser_expression_form_parse_counted_loop(state, start.span, depth + 1))
+        parser_changeable_name_ahead(^state, 0) -> {
+            parser_refuse_sourceless_loop_mark(^state, failure_mark)
+            counted = Val(parser_expression_form_parse_counted_loop(^state, start.span, depth + 1))
         }
         bindingless -> {
-            collection: parser_parse_expression_no_struct_lit(state, depth + 1)
-            clauses.push(ParserExpressionFormLoopClause{var: "it", var_span: collection.span, var2: None, kind: ForKind.In{collection: collection.expr, step: None}})
+            collection: parser_parse_expression_no_struct_lit(^state, depth + 1)
+            clauses.push(ParserExpressionFormLoopClause{var: INTERNAL_LOOP_ITEM, var_span: collection.span, var2: None, kind: ForKind.In{collection: collection.expr, step: None, failure_mark: failure_mark}})
         }
         else -> {
+            ^clause_mark: failure_mark
             loop {
-                ^clause: parser_expression_form_loop_binding(state)
-                parser_expression_form_loop_separator(state)
-                first: parser_parse_expression_no_struct_lit(state, depth + 1)
-                clause.kind = parser_expression_form_loop_range_kind(state, first, depth + 1)
+                ^clause: parser_expression_form_loop_binding(^state)
+                parser_expression_form_loop_separator(^state)
+                first: parser_parse_expression_no_struct_lit(^state, depth + 1)
+                clause.kind = parser_expression_form_loop_range_kind(^state, first, depth + 1, clause_mark)
+                clause_mark = None
                 clauses.push(clause)
-                if parser_current_kind(state) == TOKEN_COMMA && (parser_kind_at(state, 1) == TOKEN_LBRACE || parser_kind_at(state, 1) == TOKEN_UNIFIED_ARROW) {
-                    parser_bump(state)
+                if parser_current_kind(^state) == TOKEN_COMMA && (parser_kind_at(^state, 1) == TOKEN_LBRACE || parser_kind_at(^state, 1) == TOKEN_UNIFIED_ARROW) {
+                    parser_bump(^state)
                     break
                 }
-                if parser_expression_form_loop_guard_comma(state) -> break
-                if !parser_expression_form_loop_clause_ahead(state) -> break
-                parser_bump(state)
+                if parser_expression_form_loop_guard_comma(^state) { break }
+                if !parser_expression_form_loop_clause_ahead(^state) { break }
+                parser_bump(^state)
             }
         }
     }
-    guard: parser_expression_form_loop_guard(state, depth + 1)
-    if parser_current_kind(state) != TOKEN_UNIFIED_ARROW && parser_current_kind(state) != TOKEN_LBRACE {
-        token: parser_current(state)
-        parser_expression_form_error(state, "E0003", token.span, "this loop expression needs a body", "a finite loop value needs a braced body or `->` item body", "add `-> value` or `{{ ... }}")
-        return parser_expression_form_make_loop_lambda(state: state, body: [Stmt]{}, start: start.span, end: token.span, result_loop: true, collecting_loop: false, requires_exhaustion_route: false, exhaustion_span: None)
+    guard: parser_expression_form_loop_guard(^state, depth + 1)
+    if parser_current_kind(^state) != TOKEN_UNIFIED_ARROW && parser_current_kind(^state) != TOKEN_LBRACE {
+        token: parser_current(^state)
+        parser_expression_form_error(^state, "E0003", token.span, "this loop expression needs a body", "a finite loop value needs a braced body", "add a body written as `{{ ... }}`")
+        return parser_expression_form_make_loop_lambda(state: ^state, body: [StmtNode]{}, start: start.span, end: token.span, result_loop: true, collecting_loop: false, requires_exhaustion_route: false, exhaustion_span: None)
     }
-    if {
-        parser_current_kind(state) == TOKEN_LBRACE -> {
-            block: parser_parse_block(state)
-            ^body: block.statements
-            exhaustion_span: block.span
-            if guard == .Val(guard_expr) {
-                body = [Stmt]{Stmt.Switch{subject: Expr.Bool{value: true, span: start.span, id: parser_node_id(state)}, arms: [SwitchArm]{SwitchArm{cond: guard_expr, body: body, span: expr_span(guard_expr)}}, else_body: None, span: start.span}}
-            }
-            result_label: "__jet_value_loop_{start.span.start}"
-            parser_expression_form_loop_rewrite_exits(body, result_label, 0)
-            ^loop_stmt: Stmt.Loop{body: body, span: parser_cover(start.span, exhaustion_span), arrow_body: false, label: Val(NamedSpan{name: result_label, span: start.span})}
-            if counted == {
-                .Val(counted_loop) -> {
-                    counted_stmt: Stmt.CountedLoop{init: counted_loop.init, cond: counted_loop.cond, step: counted_loop.step, body: body, span: parser_cover(start.span, exhaustion_span), arrow_body: false, label: None}
-                    loop_stmt = Stmt.Loop{body: [Stmt]{counted_stmt}, span: parser_cover(start.span, exhaustion_span), arrow_body: false, label: Val(NamedSpan{name: result_label, span: start.span})}
-                }
-                .None -> {
-                    ^nested: body
-                    ^index: clauses.len() - 1
-                    loop index >= 0 {
-                        clause: clauses[index]
-                        nested = [Stmt]{parser_loop_clause_stmt(clause, clause.kind, nested.move(), start.span)}
-                        index -= 1
-                    }
-                    loop_stmt = Stmt.Loop{body: nested, span: parser_cover(start.span, exhaustion_span), arrow_body: false, label: Val(NamedSpan{name: result_label, span: start.span})}
-                }
-            }
-            return parser_expression_form_make_loop_lambda(state: state, body: [loop_stmt], start: start.span, end: exhaustion_span, result_loop: true, collecting_loop: false, requires_exhaustion_route: true, exhaustion_span: Val(exhaustion_span))
+    if slot == 0 && parser_current_kind(^state) == TOKEN_LBRACE {
+        block: parser_parse_block(^state)
+        ^body: block.statements
+        exhaustion_span: block.span
+        if guard == .Val(guard_expr) {
+            bool_id: parser_node_id(^state)
+            bool_node: ast_add_expr_bool(^state.ast[0], true, start.span, bool_id)
+            switch_arms: [SwitchArm]{SwitchArm{cond: guard_expr, body: body, span: ast_expr_span(state.ast[0], guard_expr)}}
+            body = [StmtNode]{ast_add_stmt_switch(^state.ast[0], bool_node, switch_arms, None, start.span)}
         }
+        result_label: parser_intern(^state, "__jet_value_loop_{start.span.start}")
+        parser_expression_form_loop_rewrite_exits(^state.ast[0], ^body, result_label, 0)
+        loop_stmt: if counted == {
+            .Val(counted_loop) -> {
+                counted_stmt: ast_add_stmt_counted_loop(^state.ast[0], counted_loop.init, counted_loop.cond, counted_loop.step, body, parser_cover(start.span, exhaustion_span), false, None)
+                ast_add_stmt_loop(^state.ast[0], [StmtNode]{counted_stmt}, parser_cover(start.span, exhaustion_span), false, Val(NamedSpan{name: result_label, span: start.span}))
+            }
+            .None -> {
+                ^nested: body
+                loop clauses.len() > 0 {
+                    clause: clauses.pop() ?? break
+                    nested = [StmtNode]{parser_loop_clause_stmt(^state.ast[0], clause, ^^nested, start.span, label: None)}
+                }
+                ast_add_stmt_loop(^state.ast[0], nested, parser_cover(start.span, exhaustion_span), false, Val(NamedSpan{name: result_label, span: start.span}))
+            }
+        }
+        return parser_expression_form_make_loop_lambda(state: ^state, body: [loop_stmt], start: start.span, end: exhaustion_span, result_loop: true, collecting_loop: false, requires_exhaustion_route: true, exhaustion_span: Val(exhaustion_span))
     }
-    parser_bump(state)
-    ^body: [Stmt]{}
+    ^body: [StmtNode]{}
     ^end: start.span
     if {
-        parser_current_kind(state) == TOKEN_LBRACE -> {
-            block: parser_parse_callable_body(state, true, false)
+        parser_current_kind(^state) == TOKEN_LBRACE && slot == 3 -> {
+            entry: parser_expression_form_collect_entry_body(^state, depth + 1)
+            body = entry.statements
+            end = entry.span
+        }
+        parser_current_kind(^state) == TOKEN_LBRACE -> {
+            block: parser_parse_callable_body(^state, true, false)
             body = block.statements
             end = block.span
         }
         else -> {
-            item: parser_parse_expression(state, 1, depth + 1)
-            body.push(Stmt.Expr{expr: item.expr})
-            end = item.span
+            arrow: parser_bump(^state)
+            body_start: parser_current(^state).span.start
+            block_body: parser_current_kind(^state) == TOKEN_LBRACE
+            if block_body {
+                block: parser_parse_callable_body(^state, true, false)
+                body = block.statements
+                end = block.span
+            } else {
+                item: parser_parse_expression(^state, 1, depth + 1)
+                body.push(ast_add_stmt_expr(^state.ast[0], item.expr.move()))
+                end = item.span
+                // A map head's item is its `key: value` entry.
+                if slot == 3 && parser_current_kind(^state) == TOKEN_COLON {
+                    parser_bump(^state)
+                    entry_value: parser_parse_expression(^state, 1, depth + 1)
+                    end = entry_value.span
+                    state.collect_entry_values.push(entry_value.expr)
+                }
+            }
+            parser_report_arrow_body(^state, "loop", arrow.span, body_start, parser_code_end_before(state, state.position), block_body, if slot == 0 { start.span.start } else { -1 }, -1)
         }
     }
     if body.len() == 0 {
-        parser_expression_form_error(state, "E0073", start.span, "this collecting loop path produces no item", "every accepted iteration must contribute one non-unit value unless `next` explicitly omits it", "return a value on this path, or use `next` to omit the item; remove `->` if the loop only performs effects")
+        parser_expression_form_error(^state, "E0073", start.span, "this collecting loop path produces no item", "every accepted iteration must contribute one non-unit value unless `skip` explicitly omits it", "return a value on this path, or use `skip` to omit the item; take the loop out of its collection if it only performs effects")
     }
-    last: body.pop() ?? Stmt.Expr{expr: Expr.Unit{span: start.span, id: parser_node_id(state)}}
-    value: if last == {
-        .Expr(expr) -> expr
-        .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> {
-            parser_expression_form_error(state, "E0073", start.span, "this collecting loop path produces no item", "a multiline collecting body uses its final expression as the item", "return a value on this path or use `next`")
-            Expr.Unit{span: start.span, id: parser_node_id(state)}
+    // An empty body ends in unit; its node is built only then.
+    popped: body.pop()
+    last: if popped == {
+        .Val(statement) -> statement
+        .None -> {
+            unit_id_2: parser_node_id(^state)
+            unit_node: ast_add_expr_unit(^state.ast[0], start.span, unit_id_2)
+            ast_add_stmt_expr(^state.ast[0], unit_node)
         }
     }
-    body.push(Stmt.Yield{value: value, span: Span{start: start.span.start, end: start.span.start}})
-    if guard == .Val(guard_expr) {
-        body = [Stmt]{Stmt.Switch{subject: Expr.Bool{value: true, span: start.span, id: parser_node_id(state)}, arms: [SwitchArm]{SwitchArm{cond: guard_expr, body: body, span: expr_span(guard_expr)}}, else_body: None, span: start.span}}
+    value: if ast_stmt_kind(state.ast[0], last) == {
+        .Expr -> {
+            expr_view: ast_stmt_expr(state.ast[0], last)
+            expr: expr_view.expr
+            expr
+        }
+        .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {
+            parser_expression_form_error(^state, "E0073", start.span, "this collecting loop path produces no item", "a multiline collecting body uses its final expression as the item", "return a value on this path or use `skip`")
+            unit_id_2: parser_node_id(^state)
+            ast_add_expr_unit(^state.ast[0], start.span, unit_id_2)
+        }
     }
-    collect_label: "__jet_collect_loop_{start.span.start}"
-    parser_expression_form_loop_rewrite_exits(body, collect_label, 0)
-    ^loop_stmt: Stmt?{None}
+    body.push(ast_add_stmt_yield(^state.ast[0], value, Span{start: start.span.start, end: start.span.start}))
+    if guard == .Val(guard_expr) {
+        bool_id_2: parser_node_id(^state)
+        bool_node_2: ast_add_expr_bool(^state.ast[0], true, start.span, bool_id_2)
+        switch_arms_2: [SwitchArm]{SwitchArm{cond: guard_expr, body: body, span: ast_expr_span(state.ast[0], guard_expr)}}
+        body = [StmtNode]{ast_add_stmt_switch(^state.ast[0], bool_node_2, switch_arms_2, None, start.span)}
+    }
+    collect_label: parser_intern(^state, "__jet_collect_loop_{start.span.start}")
+    parser_expression_form_loop_rewrite_exits(^state.ast[0], ^body, collect_label, 0)
+    ^loop_stmt: StmtNode?{None}
     if counted == {
         .Val(counted_loop) -> {
-            loop_stmt = Val(Stmt.CountedLoop{init: counted_loop.init, cond: counted_loop.cond, step: counted_loop.step, body: body, span: parser_cover(start.span, end), arrow_body: false, label: Val(NamedSpan{name: collect_label, span: start.span})})
+            loop_stmt = Val(ast_add_stmt_counted_loop(^state.ast[0], counted_loop.init, counted_loop.cond, counted_loop.step, body, parser_cover(start.span, end), false, Val(NamedSpan{name: collect_label, span: start.span})))
         }
         .None -> {
             ^nested: body
-            ^index: clauses.len() - 1
-            loop index >= 0 {
-                clause: clauses[index]
+            loop clauses.len() > 0 {
+                clause: clauses.pop() ?? break
                 ^label: NamedSpan?{None}
-                if index == 0 -> label = Val(NamedSpan{name: collect_label, span: start.span})
-                nested = [Stmt]{parser_loop_clause_stmt(clause, clause.kind, nested.move(), start.span, label: label.move())}
-                index -= 1
+                if clauses.len() == 0 { label = Val(NamedSpan{name: collect_label, span: start.span}) }
+                nested = [StmtNode]{parser_loop_clause_stmt(^state.ast[0], clause, ^^nested, start.span, label: ^^label)}
             }
-            if nested.len() > 0 -> loop_stmt = Val(nested[0])
+            if nested.len() > 0 { loop_stmt = Val(nested[0]) }
         }
     }
-    final_stmt: loop_stmt ?? Stmt.Loop{body: body, span: start.span, arrow_body: false, label: Val(NamedSpan{name: collect_label, span: start.span})}
-    parser_expression_form_make_loop_lambda(state: state, body: [Stmt]{final_stmt}, start: start.span, end: end, result_loop: false, collecting_loop: true, requires_exhaustion_route: false, exhaustion_span: None)
+    // Only an empty loop with no clause reaches here: its body is empty.
+    final_stmt: loop_stmt ?? ast_add_stmt_loop(^state.ast[0], [StmtNode]{}, start.span, false, Val(NamedSpan{name: collect_label, span: start.span}))
+    parser_expression_form_make_loop_lambda(state: ^state, body: [StmtNode]{final_stmt}, start: start.span, end: end, result_loop: false, collecting_loop: true, requires_exhaustion_route: false, exhaustion_span: None)
+}
+
+// A map head's collecting body: its lines, ending in the `key: value` entry
+// whose key is the loop's item. The value is left for the typed literal
+// (state.collect_entry_values).
+parser_expression_form_collect_entry_body: fn(state: ^JetParserState, depth: Int) -> ParsedBlock {
+    open: parser_expect(^state, TOKEN_LBRACE, "`{{` to begin the loop body")
+    state.block_depth += 1
+    ^statements: [StmtNode]{}
+    ^found: false
+    parser_skip_semicolons(^state)
+    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
+        if parser_aborting(^state) { break }
+        before: state.position
+        if parser_value_tail_ahead(state) {
+            saved_diagnostics: state.diagnostics.len()
+            saved_blocks: state.block_spans.len()
+            saved_else_arms: state.else_arms.len()
+            key: parser_parse_expression(^state, 1, depth)
+            if parser_current_kind(^state) == TOKEN_COLON {
+                parser_bump(^state)
+                value: parser_parse_expression(^state, 1, depth)
+                parser_skip_semicolons(^state)
+                if parser_current_kind(^state) == TOKEN_RBRACE && !parser_error_since(state, saved_diagnostics) {
+                    statements.push(ast_add_stmt_expr(^state.ast[0], key.expr.move()))
+                    state.collect_entry_values.push(value.expr)
+                    found = true
+                    break
+                }
+            }
+            parser_rewind(^state, before, saved_diagnostics, saved_blocks, saved_else_arms)
+        }
+        statements.push(parser_parse_statement(^state))
+        parser_recover_aborted_statement(^state, before)
+        parser_skip_semicolons(^state)
+        if state.position == before { parser_bump(^state) }
+    }
+    state.block_depth -= 1
+    close: parser_expect(^state, TOKEN_RBRACE, "`}}` to close the loop body")
+    state.block_spans.push(Span{start: open.span.end, end: close.span.start})
+    if !found {
+        parser_expression_form_error(^state, "E0073", open.span, "this map loop's body ends with no `key: value` entry", "a map head's loop adds one entry per iteration, written as its body's last line", "end the body with `key: value`")
+    }
+    ParsedBlock{span: parser_cover(open.span, close.span), statements: statements, tail: None}
 }

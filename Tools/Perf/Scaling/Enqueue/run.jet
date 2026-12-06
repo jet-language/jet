@@ -50,11 +50,11 @@ Planned: struct {
 
 // enqueue.mjs's `queuePlan`: the shapes in three counter groups, then the
 // timing sample of the domains, huge-fns and fan-in among them.
-queue_plan: fn(config: Config) -> [Job] Never! {
+queue_plan: fn(config: Config) -> [Job] {
     size: (config.shapes.len() + 2) /% 3
     ^groups: [[String]]{}
     loop shape in config.shapes {
-        if groups.len() == 0 || groups[groups.len() - 1].len() == size -> groups.push([String]{})
+        if groups.len() == 0 || groups[groups.len() - 1].len() == size { groups.push([String]{}) }
         groups[groups.len() - 1].push(shape.copy())
     }
     ^plan: [Job]{}
@@ -63,7 +63,7 @@ queue_plan: fn(config: Config) -> [Job] Never! {
         group.shapes = members.copy()
         group.mode = "counters"
         group.jobs = 2
-        group.timeout_s = if config.timeout_s < 25 -> config.timeout_s else -> 25
+        group.timeout_s = if config.timeout_s < 25 { config.timeout_s } else { 25 }
         group.memory_max = "8G"
         group.profile_top = false
         group.work_dir = files.join(config.work_dir, "counter-{plan.len() + 1}")
@@ -74,7 +74,7 @@ queue_plan: fn(config: Config) -> [Job] Never! {
     timing.shapes = config.shapes.filter(fn(shape) { domains.contains(shape) || shape == "huge-fns" || shape == "fan-in" })
     timing.mode = "timing"
     timing.jobs = 1
-    timing.timeout_s = if config.timeout_s < 20 -> config.timeout_s else -> 20
+    timing.timeout_s = if config.timeout_s < 20 { config.timeout_s } else { 20 }
     timing.memory_max = "24G"
     timing.steps = 2
     timing.ladders = [String:[Int]]{}
@@ -87,17 +87,17 @@ queue_plan: fn(config: Config) -> [Job] Never! {
 }
 
 // run-gate's arguments for one job, as enqueue.mjs spells them.
-gate_args: fn(config: Config) -> [String] Never! {
+gate_args: fn(config: Config) -> [String] {
     ^args: [String]{}
     loop compiler in config.compilers {
         args.extend(["--compiler", "{compiler.label}={compiler.kind}:{compiler.path ?? compiler.template ?? ""}"])
     }
-    loop shape in config.shapes -> args.extend(["--shape", shape.copy()])
+    loop shape in config.shapes { args.extend(["--shape", shape.copy()]) }
     args.extend(["--steps", "{config.steps}", "--domain-ladder", config.domain_ladder.map(fn(n) { "{n}" }).join(","), "--memory-max", config.memory_max.copy(), "--timeout", "{config.timeout_s}", "--stop-after", js(config.stop_after_s ?? math.INFINITY)])
     args.extend(["--seed", "{config.seed}", "--jet-command", config.jet_command.copy(), "--work-dir", config.work_dir.copy(), "--build-root", config.build_root.copy(), "--mode", config.mode.copy(), "--jobs", "{config.jobs}"])
-    loop layout in config.layouts -> args.extend(["--layout", layout.copy()])
+    loop layout in config.layouts { args.extend(["--layout", layout.copy()]) }
     loop shape in config.shapes {
-        if config.bases.get(shape) == .Val(base) -> args.extend(["--base", "{shape}={base}"])
+        if config.bases.get(shape) == .Val(base) { args.extend(["--base", "{shape}={base}"]) }
         if config.ladders.get(shape) == .Val(ladder) {
             args.extend(["--ladder", "{shape}={ladder.map(fn(n) { "{n}" }).join(",")}"])
         }
@@ -105,23 +105,23 @@ gate_args: fn(config: Config) -> [String] Never! {
     args
 }
 
-quote: fn(value: String) -> String Never! { "'{value.replace("'", "'\\''")}'" }
+quote: fn(value: String) -> String { "'{value.replace("'", "'\\''")}'" }
 
 // The proofq job: the disk guard, then run-gate under the scaling-gate lock
 // (shared by counter groups); rc 1 is gate evidence, not an invalid run.
 // `state` is the dev tool roots' state root.
-script: fn(job: Job, repo: String, state: String) -> String Never! {
+script: fn(job: Job, repo: String, state: String) -> String {
     lock: quote(files.join(state, "scaling-gate.lock"))
     guard: quote(files.join(state, "disk-guard.sh"))
     args: gate_args(job.config).map(fn(arg) { quote(arg) }).join(" ")
     lines: [
         "#!/usr/bin/env bash",
-        "# proofq: mem={if job.shared -> 18 else -> 25}G time=50M kind={if job.shared -> "test" else -> "measure"}",
+        "# proofq: mem={if job.shared { 18 } else { 25 }}G time=50M kind={if job.shared { "test" } else { "measure" }}",
         "# #4601: {job.config.mode}; rc=1 is gate evidence, not an invalid run.",
         "set -u",
         "cd {quote(repo)} || exit 2",
         "Tools/Agent/JetEnv.jet bash {guard} --check 30 {quote(job.config.build_root)} || exit $?",
-        "flock {if job.shared -> "--shared " else -> ""}{lock} Tools/Agent/JetEnv.jet jet Tools/Perf/Scaling/RunGate {args}",
+        "flock {if job.shared { "--shared " } else { "" }}{lock} Tools/Agent/JetEnv.jet jet Tools/Perf/Scaling/RunGate {args}",
         "rc=$?",
         "echo \"gate rc=$rc (1 = failures recorded in receipt.json)\"",
         "[ \"$rc\" -le 1 ]",
@@ -131,32 +131,32 @@ script: fn(job: Job, repo: String, state: String) -> String Never! {
 
 run: fn() {
     repo: sys.executable().removesuffix(TOOL)
-    config: options(process.args(), repo) ?? process.fail(1, err.message)
+    config: options(process.args(), repo) !! process.fail(1, err.message)
     if config.help {
         print(USAGE)
         return
     }
     stamp_file: process.env_get("JET_SCALING_QUEUE_STAMP") ?? process.fail(1, "JET_SCALING_QUEUE_STAMP names no queued job")
-    stamp: files.getmtime(stamp_file) ?? process.fail(1, "{err}")
+    stamp: files.getmtime(stamp_file) !! process.fail(1, "{err:Debug}")
     plan: queue_plan(config)
-    state: dev_root(repo, "JET_STATE_ROOT") ?? process.fail(1, err.message)
+    state: dev_root(repo, "JET_STATE_ROOT") !! process.fail(1, err.message)
     queue: files.join(state, "proofq/queue")
-    files.create_dir_all(config.work_dir) ?? process.fail(1, "{err}")
-    files.create_dir_all(queue) ?? process.fail(1, "{err}")
-    planned: json.to_string_pretty(plan.map(fn(job) { Planned{name: job.name.copy(), shared: job.shared, config: config_tree(job.config)} })) ?? process.fail(1, "{err}")
-    files.write(files.join(config.work_dir, "queue-plan.json"), planned) ?? process.fail(1, "{err}")
+    files.create_dir_all(config.work_dir) !! process.fail(1, "{err:Debug}")
+    files.create_dir_all(queue) !! process.fail(1, "{err:Debug}")
+    planned: json.to_string_pretty(plan.map(fn(job) { Planned{name: job.name.copy(), shared: job.shared, config: config_tree(job.config)} })) !! process.fail(1, "{err:Debug}")
+    files.write(files.join(config.work_dir, "queue-plan.json"), planned) !! process.fail(1, "{err:Debug}")
     loop job in plan {
         file: files.join(queue, "{job.name}.sh")
         pending: "{file}.hold"
-        if files.exists(file) -> process.fail(1, "Job already exists: {file}")
-        ^writer: files.create(pending, if_exists: .Refuse, mode: Val(0o755)) ?? process.fail(1, "{err}")
-        writer.write_bytes(script(job, repo, state).bytes()) ?? process.fail(1, "{err}")
-        writer.flush() ?? process.fail(1, "{err}")
+        if files.exists(file) { process.fail(1, "Job already exists: {file}") }
+        ^writer: files.create_new(pending, mode: Val(0o755)) !! process.fail(1, "{err:Debug}")
+        writer.write_bytes(script(job, repo, state).bytes()) !! process.fail(1, "{err:Debug}")
+        writer.flush() !! process.fail(1, "{err:Debug}")
         // Core sets whole-second times only; touch keeps the stamp's millisecond.
-        when: stamp + (if job.shared -> 0 else -> 1000)
-        touched: process.cmd(["touch", "-d", "@{when /% 1000}.{"{when % 1000}".pad_start(3, "0")}", pending.copy()]).run() ?? process.fail(1, "touch cannot start: {err}")
-        if touched.code != 0 -> process.fail(1, "touch {pending}: {touched.errors.trim()}")
-        files.rename(pending, file) ?? process.fail(1, "{err}")
+        when: stamp + (if job.shared { 0 } else { 1000 })
+        touched: process.cmd(["touch", "-d", "@{when /% 1000}.{"{when % 1000}".pad_start(3, "0")}", pending.copy()]).run() !! process.fail(1, "touch cannot start: {err:Debug}")
+        if touched.code != 0 { process.fail(1, "touch {pending}: {touched.errors.trim()}") }
+        files.rename(pending, file) !! process.fail(1, "{err:Debug}")
         print(file)
     }
 }

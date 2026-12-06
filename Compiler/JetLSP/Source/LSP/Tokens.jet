@@ -2,8 +2,7 @@
 // checked index classifies each name by what it names, each name a written
 // type holds as a type, marks the declarations and marks a name a call
 // writes through as a modification; a marked block's `lsp.semantic_tokens`
-// hooks classify its body. A retired word no grammar rule accepts is no
-// keyword. A `#` form is one token over its `#` and word: a marker is a
+// hooks classify its body. A `#` form is one token over its `#` and word: a marker is a
 // decorator, and a compiler word, fact root or `#{…}` paste is a keyword
 // marked macro. Types and modifiers index `LSP_SEMANTIC_TOKEN_TYPES` and
 // `LSP_SEMANTIC_TOKEN_MODIFIERS`. A full answer is kept per document so a
@@ -11,8 +10,8 @@
 use {
     core.encoding.[Dyn]
     jet_driver.[JetDriverToolStageItem]
-    jet_foundation.[AccessConvention, CORE_DECLARATIONS_SYNTAX_FILES, CoreDeclarationFile, Span, TOOL_STAGE_LSP_SEMANTIC_TOKENS, core_decl_syntax_constants, foundation_byte_text, foundation_json_quote, marker_registered]
-    jet_lexer.[Token, TOKEN_IDENT, TOKEN_SELF, TOKEN_RAW_STRING, TOKEN_STRING, TOKEN_INT, TOKEN_FLOAT, TOKEN_UNIT_NUMBER, TOKEN_CHAR, TOKEN_LINE_COMMENT, TOKEN_BLOCK_COMMENT, TOKEN_TRUE, TOKEN_RETURN, TOKEN_KW_FN, TOKEN_KW_MODULE, TOKEN_KW_MUTATE, TOKEN_KW_MOVE, TOKEN_KW_COPY, TOKEN_KW_CONST, TOKEN_DOT, TOKEN_COLON, TOKEN_HASH, TOKEN_PREP, token_text]
+    jet_foundation.[AccessConvention, CORE_DECLARATIONS_SYNTAX_FILES, CoreDeclarationFile, DSLRegionFact, Span, TOOL_STAGE_LSP_SEMANTIC_TOKENS, core_decl_syntax_constants, foundation_byte_text, foundation_json_quote, marker_registered]
+    jet_lexer.[Token, TOKEN_IDENT, TOKEN_SELF, TOKEN_RAW_STRING, TOKEN_STRING, TOKEN_INT, TOKEN_FLOAT, TOKEN_UNIT_NUMBER, TOKEN_CHAR, TOKEN_LINE_COMMENT, TOKEN_BLOCK_COMMENT, TOKEN_TRUE, TOKEN_RETURN, TOKEN_KW_FN, TOKEN_KW_MODULE, TOKEN_DOT, TOKEN_COLON, TOKEN_HASH, TOKEN_LPAREN, TOKEN_PREP, token_text]
     jet_semindex.[SemKind]
 }
 
@@ -56,7 +55,7 @@ LSPNameClass: struct {
 }
 
 // A reference anchor's kind, as the index spells it.
-lsp_anchor_class: fn(kind: String) -> LSPNameClass? Never! {
+lsp_anchor_class: fn(kind: String) -> LSPNameClass? {
     if kind == {
         "module" -> Val(LSPNameClass{kind: LSP_TOKEN_NAMESPACE, modifiers: 0})
         "function" -> Val(LSPNameClass{kind: LSP_TOKEN_FUNCTION, modifiers: 0})
@@ -70,7 +69,7 @@ lsp_anchor_class: fn(kind: String) -> LSPNameClass? Never! {
     }
 }
 
-lsp_definition_class: fn(kind: SemKind) -> LSPNameClass Never! {
+lsp_definition_class: fn(kind: SemKind) -> LSPNameClass {
     if kind == {
         .Module -> LSPNameClass{kind: LSP_TOKEN_NAMESPACE, modifiers: LSP_MODIFIER_DECLARATION}
         .Function(_) -> LSPNameClass{kind: LSP_TOKEN_FUNCTION, modifiers: LSP_MODIFIER_DECLARATION}
@@ -78,7 +77,7 @@ lsp_definition_class: fn(kind: SemKind) -> LSPNameClass Never! {
         .Const -> LSPNameClass{kind: LSP_TOKEN_VARIABLE, modifiers: LSP_MODIFIER_DECLARATION | LSP_MODIFIER_READONLY}
         .EnumVariant(_) -> LSPNameClass{kind: LSP_TOKEN_ENUM_MEMBER, modifiers: LSP_MODIFIER_DECLARATION}
         .Field(_, _) -> LSPNameClass{kind: LSP_TOKEN_PROPERTY, modifiers: LSP_MODIFIER_DECLARATION}
-        .Local(mutable, _) -> LSPNameClass{kind: LSP_TOKEN_VARIABLE, modifiers: if mutable -> LSP_MODIFIER_DECLARATION else -> LSP_MODIFIER_DECLARATION | LSP_MODIFIER_READONLY}
+        .Local(mutable, _) -> LSPNameClass{kind: LSP_TOKEN_VARIABLE, modifiers: if mutable { LSP_MODIFIER_DECLARATION } else { LSP_MODIFIER_DECLARATION | LSP_MODIFIER_READONLY }}
         .Param(_) -> LSPNameClass{kind: LSP_TOKEN_PARAMETER, modifiers: LSP_MODIFIER_DECLARATION}
     }
 }
@@ -86,14 +85,14 @@ lsp_definition_class: fn(kind: SemKind) -> LSPNameClass Never! {
 // Each checked name in the document, keyed by the byte offset its name ends
 // at: a reference's span can cover a qualified path whose last segment is the
 // name token.
-lsp_name_classes: fn(view: LSPView) -> [Int:LSPNameClass] Never! {
+lsp_name_classes: fn(view: LSPView) -> [Int:LSPNameClass] {
     ^classes: [Int:LSPNameClass]{}
     index: view.checked.index ?? return classes
     module_path: view.module_path ?? return classes
     loop reference in index.references {
-        if reference.module_path != module_path -> next
-        anchor: reference.target ?? next
-        if lsp_anchor_class(anchor.kind) == .Val(class) -> classes[reference.span.end] = class
+        if reference.module_path != module_path { skip }
+        anchor: reference.target ?? skip
+        if lsp_anchor_class(anchor.kind) == .Val(class) { classes[reference.span.end] = class }
     }
     loop definition in index.definitions {
         if definition.def.module_path == module_path {
@@ -105,13 +104,13 @@ lsp_name_classes: fn(view: LSPView) -> [Int:LSPNameClass] Never! {
     // parameter.
     tokens: view.lexed.tokens
     loop node in index.nodes {
-        if node.class != "type" || node.module_path != module_path -> next
+        if node.class != "type" || node.module_path != module_path { skip }
         ^at: lsp_first_token_from(tokens, node.span.start)
         loop at < tokens.len() && tokens[at].span.start < node.span.end {
             token: tokens[at]
-            following: if at + 1 < tokens.len() -> tokens[at + 1].kind else -> -1
+            following: if at + 1 < tokens.len() { tokens[at + 1].kind } else { -1 }
             if token.kind == TOKEN_IDENT && following != TOKEN_COLON && !classes.has_key(token.span.end) {
-                kind: if following == TOKEN_DOT -> LSP_TOKEN_NAMESPACE else -> LSP_TOKEN_TYPE
+                kind: if following == TOKEN_DOT { LSP_TOKEN_NAMESPACE } else { LSP_TOKEN_TYPE }
                 classes[token.span.end] = LSPNameClass{kind: kind, modifiers: 0}
             }
             at += 1
@@ -120,8 +119,8 @@ lsp_name_classes: fn(view: LSPView) -> [Int:LSPNameClass] Never! {
     // An argument or receiver a call writes, so an editor can underline it. A
     // written name is a place, so one the index left unresolved is a variable.
     loop mark in lsp_call_marks(view, index) {
-        if mark.access != AccessConvention.Write -> next
-        place: mark.place ?? next
+        if mark.access != AccessConvention.Write { skip }
+        place: mark.place ?? skip
         class: classes.get(place.end) ?? LSPNameClass{kind: LSP_TOKEN_VARIABLE, modifiers: 0}
         classes[place.end] = LSPNameClass{kind: class.kind, modifiers: class.modifiers | LSP_MODIFIER_MODIFICATION}
     }
@@ -129,22 +128,21 @@ lsp_name_classes: fn(view: LSPView) -> [Int:LSPNameClass] Never! {
 }
 
 // The index of the first of `tokens` that starts at or after `offset`.
-lsp_first_token_from: fn(tokens: [Token], offset: Int) -> Int Never! {
+lsp_first_token_from: fn(tokens: [Token], offset: Int) -> Int {
     ^low: 0
     ^high: tokens.len()
     loop low < high {
         middle: (low + high) /% 2
-        if tokens[middle].span.start < offset -> low = middle + 1 else -> high = middle
+        if tokens[middle].span.start < offset { low = middle + 1 } else { high = middle }
     }
     low
 }
 
-lsp_token_class: fn(token: Token, classes: [Int:LSPNameClass]) -> LSPNameClass? Never! {
+lsp_token_class: fn(token: Token, classes: [Int:LSPNameClass]) -> LSPNameClass? {
     kind: token.kind
-    if kind == TOKEN_IDENT -> return classes.get(token.span.end)
+    if kind == TOKEN_IDENT { return classes.get(token.span.end) }
     // `self` a call writes through is classed as that write.
-    if kind == TOKEN_SELF && classes.has_key(token.span.end) -> return classes.get(token.span.end)
-    if lsp_retired_word_kind(kind) -> return None
+    if kind == TOKEN_SELF && classes.has_key(token.span.end) { return classes.get(token.span.end) }
     if lsp_keyword_token_kind(kind) {
         return Val(LSPNameClass{kind: LSP_TOKEN_KEYWORD, modifiers: 0})
     }
@@ -162,15 +160,8 @@ lsp_token_class: fn(token: Token, classes: [Int:LSPNameClass]) -> LSPNameClass? 
 
 // The lexer kinds of the language's keywords, `true` through `return` and
 // `fn` through `module`.
-lsp_keyword_token_kind: fn(kind: Int) -> Bool Never! {
+lsp_keyword_token_kind: fn(kind: Int) -> Bool {
     (kind >= TOKEN_TRUE && kind <= TOKEN_RETURN) || (kind >= TOKEN_KW_FN && kind <= TOKEN_KW_MODULE)
-}
-
-// The retired words the lexer keeps reserved though no grammar rule accepts
-// them (`mut`, `take`, `copy`, `const`); after a dot such a word names a
-// method.
-lsp_retired_word_kind: fn(kind: Int) -> Bool Never! {
-    kind == TOKEN_KW_MUTATE || kind == TOKEN_KW_MOVE || kind == TOKEN_KW_COPY || kind == TOKEN_KW_CONST
 }
 
 // A classified stretch of the document.
@@ -184,8 +175,8 @@ LSPClassedSpan: struct {
 // `CODE_VALUE` (`#code`) and each `FACT_ROOT_` root, each without its `#`.
 LSP_COMPILER_WORDS: #run lsp_compiler_words(CORE_DECLARATIONS_SYNTAX_FILES)
 
-lsp_compiler_words: fn(syntax: [CoreDeclarationFile]) -> [String] Never! {
-    constants: core_decl_syntax_constants(syntax) ?? panic("the Syntax registry does not read: {err.message}")
+lsp_compiler_words: fn(syntax: [CoreDeclarationFile]) -> [String] {
+    constants: core_decl_syntax_constants(syntax) !! panic("the Syntax registry does not read: {err.message}")
     ^words: [String]{}
     loop (row, text) in constants.values {
         name: constants.names.texts[row]
@@ -211,12 +202,12 @@ LSPHashForms: struct {
 // decorator over the whole dotted name, since only a fact root, which is
 // classed first, may also stand before a `.`. A `#` before any other word
 // stays unclassed.
-lsp_hash_forms: fn(view: LSPView, classes: [Int:LSPNameClass]) -> LSPHashForms Never! {
+lsp_hash_forms: fn(view: LSPView, classes: [Int:LSPNameClass]) -> LSPHashForms {
     tokens: view.lexed.tokens
     bytes: view.doc.text.bytes()
     compiler: LSPNameClass{kind: LSP_TOKEN_KEYWORD, modifiers: LSP_MODIFIER_MACRO}
     ^forms: LSPHashForms{spans: [LSPClassedSpan]{}, covered: [Bool]{}}
-    loop _ in tokens -> forms.covered.push(false)
+    loop _ in tokens { forms.covered.push(false) }
     loop (at, token) in tokens {
         // A paste is one identifier token that starts at its `#`; `#run` is
         // one request token.
@@ -224,52 +215,88 @@ lsp_hash_forms: fn(view: LSPView, classes: [Int:LSPNameClass]) -> LSPHashForms N
         if paste || (token.kind == TOKEN_PREP && token.span.end - token.span.start > 1) {
             forms.spans.push(LSPClassedSpan{span: token.span, class: compiler})
             forms.covered[at] = true
-            next
+            skip
         }
-        if (token.kind != TOKEN_HASH && token.kind != TOKEN_PREP) || at + 1 >= tokens.len() -> next
+        if (token.kind != TOKEN_HASH && token.kind != TOKEN_PREP) || at + 1 >= tokens.len() { skip }
         word: tokens[at + 1]
-        if word.span.start != token.span.end -> next
+        if word.span.start != token.span.end { skip }
         // `#if` and `#loop` are a request `#` and its keyword; a fact root
         // ends at its word, so `.target.os` after `#build` stays fields.
         compiled: token.kind == TOKEN_PREP || (word.kind == TOKEN_IDENT && LSP_COMPILER_WORDS.contains(token_text(view.lexed.tables, word)))
         ^last: at + 1
         if !compiled {
-            if word.kind != TOKEN_IDENT -> next
+            if word.kind != TOKEN_IDENT { skip }
             loop last + 2 < tokens.len() && tokens[last + 1].kind == TOKEN_DOT && tokens[last + 2].kind == TOKEN_IDENT && tokens[last + 1].span.start == tokens[last].span.end && tokens[last + 2].span.start == tokens[last + 1].span.end {
                 last += 2
             }
             // Past the fact roots, a dotted `#` name is a package's marker.
-            if last == at + 1 && !lsp_hash_marker(view, classes, word) -> next
+            if last == at + 1 && !lsp_hash_marker(view, classes, word) { skip }
         }
-        class: if compiled -> compiler else -> LSPNameClass{kind: LSP_TOKEN_DECORATOR, modifiers: 0}
+        class: if compiled { compiler } else { LSPNameClass{kind: LSP_TOKEN_DECORATOR, modifiers: 0} }
         forms.spans.push(LSPClassedSpan{span: Span{start: token.span.start, end: tokens[last].span.end}, class: class})
-        loop covered in at..<(last + 1) -> forms.covered[covered] = true
+        loop covered in at..<(last + 1) { forms.covered[covered] = true }
     }
     forms
 }
 
 // Whether a bare `#` name is a marker: one the registry holds, or one the
 // index resolves to a declared marker type.
-lsp_hash_marker: fn(view: LSPView, classes: [Int:LSPNameClass], name: Token) -> Bool Never! {
+lsp_hash_marker: fn(view: LSPView, classes: [Int:LSPNameClass], name: Token) -> Bool {
     named: classes.get(name.span.end) ?? LSPNameClass{kind: -1, modifiers: 0}
     named.kind == LSP_TOKEN_TYPE || marker_registered(token_text(view.lexed.tables, name))
 }
 
 // Whether a hook's token overlaps `span`.
-lsp_span_given: fn(given: [LSPClassedSpan], span: Span) -> Bool Never! {
+lsp_span_given: fn(given: [LSPClassedSpan], span: Span) -> Bool {
     loop other in given {
-        if other.span.start < span.end && span.start < other.span.end -> return true
+        if other.span.start < span.end && span.start < other.span.end { return true }
     }
     false
+}
+
+// Whether `span` sits inside a DSL literal body outside its embedded Jet holes.
+lsp_span_in_dsl_foreign: fn(regions: [DSLRegionFact], span: Span) -> Bool {
+    loop region in regions {
+        if span.start >= region.body_span.start && span.end <= region.body_span.end {
+            ^in_hole: false
+            loop hole in region.hole_spans {
+                if span.start < hole.end && hole.start < span.end {
+                    in_hole = true
+                    break
+                }
+            }
+            if !in_hole { return true }
+        }
+    }
+    false
+}
+
+// The class of a name an embedded Jet hole of a DSL literal holds that the
+// index left unresolved (a hole is checked inside the literal's lowering, not
+// at its written place): a name after `.` is a member, one before `(` is
+// called, and any other is a variable, as an unresolved written name is.
+lsp_dsl_hole_name_class: fn(tokens: [Token], at: Int, regions: [DSLRegionFact]) -> LSPNameClass? {
+    token: tokens[at]
+    if token.kind != TOKEN_IDENT { return None }
+    ^in_hole: false
+    loop region in regions {
+        loop hole in region.hole_spans {
+            if token.span.start >= hole.start && token.span.end <= hole.end { in_hole = true }
+        }
+    }
+    if !in_hole { return None }
+    if at > 0 && tokens[at - 1].kind == TOKEN_DOT { return Val(LSPNameClass{kind: LSP_TOKEN_PROPERTY, modifiers: 0}) }
+    if at + 1 < tokens.len() && tokens[at + 1].kind == TOKEN_LPAREN { return Val(LSPNameClass{kind: LSP_TOKEN_FUNCTION, modifiers: 0}) }
+    Val(LSPNameClass{kind: LSP_TOKEN_VARIABLE, modifiers: 0})
 }
 
 // The protocol's relative encoding of the classified tokens that overlap
 // `range`. A token spanning lines is one entry per line, as the protocol
 // forbids an entry that crosses a line. A token a marked block's
-// `lsp.semantic_tokens` hook gives (`hooked`) takes the place of the lexer
-// tokens and `#` forms it overlaps; one of a kind outside
-// `LSP_SEMANTIC_TOKEN_TYPES` is left out.
-lsp_semantic_token_data: fn(view: LSPView, range: Span, hooked: [JetDriverToolStageItem]) -> [Int] Never! {
+// `lsp.semantic_tokens` hook gives (`hooked`), or a DSL literal's `parse`
+// tokens, takes the place of the lexer tokens and `#` forms it overlaps; one
+// of a kind outside `LSP_SEMANTIC_TOKEN_TYPES` is left out.
+lsp_semantic_token_data: fn(view: LSPView, range: Span, hooked: [JetDriverToolStageItem]) -> [Int] {
     bytes: view.doc.text.bytes()
     table: lsp_line_table_bytes(bytes)
     classes: lsp_name_classes(view)
@@ -281,38 +308,53 @@ lsp_semantic_token_data: fn(view: LSPView, range: Span, hooked: [JetDriverToolSt
             }
         }
     }
+    ^dsl_regions: [DSLRegionFact]{}
+    if view.module_path == .Val(module_path) {
+        if lsp_module_index(view.checked, module_path) == .Val(doc_idx) {
+            doc_mod: view.checked.modules[doc_idx]
+            dsl_regions = doc_mod.dsl_regions.copy()
+            loop tok in doc_mod.dsl_tokens {
+                if tok.kind >= 0 && tok.kind < LSP_SEMANTIC_TOKEN_TYPES.len() && tok.span.end > tok.span.start {
+                    given.push(LSPClassedSpan{span: tok.span, class: LSPNameClass{kind: tok.kind, modifiers: tok.modifiers}})
+                }
+            }
+        }
+    }
     forms: lsp_hash_forms(view, classes)
     ^spans: [LSPClassedSpan]{}
     loop (at, token) in view.lexed.tokens {
-        if forms.covered[at] -> next
-        class: lsp_token_class(token, classes) ?? next
+        if forms.covered[at] { skip }
+        if lsp_span_in_dsl_foreign(dsl_regions, token.span) { skip }
+        named: lsp_token_class(token, classes)
+        class: if named == .Val(found) { found } else { lsp_dsl_hole_name_class(view.lexed.tokens, at, dsl_regions) ?? skip }
         if !lsp_span_given(given, token.span) {
             spans.push(LSPClassedSpan{span: token.span, class: class})
         }
     }
     loop form in forms.spans {
-        if !lsp_span_given(given, form.span) -> spans.push(form)
+        if lsp_span_in_dsl_foreign(dsl_regions, form.span) { skip }
+        if !lsp_span_given(given, form.span) { spans.push(form) }
     }
-    loop other in given -> spans.push(other)
+    loop other in given { spans.push(other) }
     spans.sort_by(fn(left: LSPClassedSpan, right: LSPClassedSpan) { left.span.start <=> right.span.start })
     ^data: [Int]{}
     ^previous_line: 0
     ^previous_start: 0
     loop entry in spans {
-        if entry.span.end <= range.start -> next
-        if entry.span.start >= range.end -> break
+        if entry.span.end <= range.start { skip }
+        if entry.span.start >= range.end { break }
         class: entry.class
         first: lsp_byte_offset_in_table(bytes, table, entry.span.start)
         last: lsp_byte_offset_in_table(bytes, table, entry.span.end)
         ^line: first.line
         loop line <= last.line {
             content: table.lines[line]
-            start: if line == first.line -> entry.span.start else -> content.start
-            end: if line == last.line -> entry.span.end else -> content.end
+            start: if line == first.line { entry.span.start } else { content.start }
+            end: if line == last.line { entry.span.end } else { content.end }
             if end > start {
-                character: if line == first.line -> first.character else -> 0
+                character: if line == first.line { first.character } else { 0 }
                 length: lsp_utf16_length(bytes, start, end)
-                delta_start: if line == previous_line -> character - previous_start else -> character
+                delta_start: if line == previous_line { character - previous_start } else { character }
                 data.push(line - previous_line)
                 data.push(delta_start)
                 data.push(length)
@@ -333,13 +375,13 @@ LSPSemanticResult: struct {
     data: [Int],
 }
 
-lsp_semantic_ints: fn(data: [Int]) -> String Never! {
+lsp_semantic_ints: fn(data: [Int]) -> String {
     ^rows: [String]{}
-    loop value in data -> rows.push("{value}")
+    loop value in data { rows.push("{value}") }
     "[{rows.join(",")}]"
 }
 
-lsp_semantic_tokens_json: fn(data: [Int]) -> String Never! {
+lsp_semantic_tokens_json: fn(data: [Int]) -> String {
     "{{\"data\":{lsp_semantic_ints(data)}}}"
 }
 
@@ -349,7 +391,7 @@ lsp_semantic_full_data: fn(server: LSPServer, view: LSPView) -> [Int] {
 }
 
 // Keeps `data` as the document's last full answer under a new result id.
-lsp_semantic_keep: fn(server: ^LSPServer, uri: String, data: ^^[Int]) -> String Never! {
+lsp_semantic_keep: fn(server: ^LSPServer, uri: String, data: ^^[Int]) -> String {
     server.semantic_serial += 1
     server.semantic_results[uri] = LSPSemanticResult{id: "{server.semantic_serial}", data: data.move()}
     "{server.semantic_serial}"
@@ -357,16 +399,16 @@ lsp_semantic_keep: fn(server: ^LSPServer, uri: String, data: ^^[Int]) -> String 
 
 // The one edit from `before` to `after`: the integers between their common
 // head and common tail; no edit when they are equal.
-lsp_semantic_tokens_edits: fn(before: [Int], after: [Int]) -> String Never! {
+lsp_semantic_tokens_edits: fn(before: [Int], after: [Int]) -> String {
     ^head: 0
-    loop head < before.len() && head < after.len() && before[head] == after[head] -> head += 1
-    if head == before.len() && head == after.len() -> return "[]"
+    loop head < before.len() && head < after.len() && before[head] == after[head] { head += 1 }
+    if head == before.len() && head == after.len() { return "[]" }
     ^tail: 0
     loop tail < before.len() - head && tail < after.len() - head && before[before.len() - 1 - tail] == after[after.len() - 1 - tail] {
         tail += 1
     }
     ^inserted: [Int]{}
-    loop index in head..<after.len() - tail -> inserted.push(after[index])
+    loop index in head..<after.len() - tail { inserted.push(after[index]) }
     "[{{\"start\":{head},\"deleteCount\":{before.len() - head - tail},\"data\":{lsp_semantic_ints(inserted)}}}]"
 }
 
@@ -376,7 +418,7 @@ lsp_semantic_tokens_response: fn(server: ^LSPServer, params: Dyn?, id: Dyn) -> S
     view: lsp_view(server, params) ?? return lsp_response(id, "null")
     data: lsp_semantic_full_data(server, view)
     tokens: lsp_semantic_ints(data)
-    result_id: lsp_semantic_keep(server, view.uri, data.move())
+    result_id: lsp_semantic_keep(^server, view.uri, ^^data)
     lsp_response(id, "{{\"resultId\":{foundation_json_quote(result_id)},\"data\":{tokens}}}")
 }
 
@@ -394,7 +436,7 @@ lsp_semantic_tokens_delta_response: fn(server: ^LSPServer, params: Dyn?, id: Dyn
         }
     }
     answer: body ?? "\"data\":{lsp_semantic_ints(data)}"
-    result_id: lsp_semantic_keep(server, view.uri, data.move())
+    result_id: lsp_semantic_keep(^server, view.uri, ^^data)
     lsp_response(id, "{{\"resultId\":{foundation_json_quote(result_id)},{answer}}}")
 }
 

@@ -43,16 +43,16 @@ use {
         kit_exec_write(files.join(directory, "expected.txt"), row[2])
         kit_exec_write(files.join(directory, "wrong.txt"), "wrong")
         source: "step: cat\nstdin: input.txt\nstdout.{row[0]}: = expected.txt # original predicate\n"
-        assert_eq(cases_test_advanced(root, "pass-{index}", source).verdict.status, "PASS")
+        assert_eq(cases_test_advanced(root, "pass-{index}", source)!.verdict.status, "PASS")
         wrong: "step: cat\nstdin: input.txt\nstdout.{row[0]}: = wrong.txt # original predicate\n"
-        assert_eq(cases_test_advanced(root, "fail-{index}", wrong).verdict.status, "FAIL")
+        assert_eq(cases_test_advanced(root, "fail-{index}", wrong)!.verdict.status, "FAIL")
     }
     loop selector in
         ["split(\"|\", 9)", "find_block(\"|\", ~ \"missing\")", "slice(0, 99)", "line(9)", "strip_prefix(\"missing\")", "after_first(\"missing\")", "final_frame"] {
-        assert_eq(cases_test_advanced(root, "absent", "step: printf a\nstdout.{selector}: empty # original predicate\n").verdict.status, "FAIL")
+        assert_eq(cases_test_advanced(root, "absent", "step: printf a\nstdout.{selector}: empty # original predicate\n")!.verdict.status, "FAIL")
     }
-    assert_eq(cases_test_advanced(root, "unknown", "step: printf a\nstdout.unknown: empty # original predicate\n").verdict.status, "REFUSED")
-    files.remove_all(root) ?? panic("remove transform scratch")
+    assert_eq(cases_test_advanced(root, "unknown", "step: printf a\nstdout.unknown: empty # original predicate\n")!.verdict.status, "REFUSED")
+    files.remove_all(root) !! panic("remove transform scratch")
 }
 
 #Test("line and numeric forms preserve Rust lines semantics and reject unequal values") {
@@ -81,16 +81,16 @@ use {
     ]
     loop (index, row) in rows {
         kit_exec_write(files.join(directory, "input.txt"), row[0])
-        assert_eq(cases_test_advanced(root, "pass-{index}", "step: cat\nstdin: input.txt\nstdout: {row[1]} # original predicate\n").verdict.status, "PASS")
-        assert_eq(cases_test_advanced(root, "fail-{index}", "step: cat\nstdin: input.txt\nstdout: {row[2]} # original predicate\n").verdict.status, "FAIL")
+        assert_eq(cases_test_advanced(root, "pass-{index}", "step: cat\nstdin: input.txt\nstdout: {row[1]} # original predicate\n")!.verdict.status, "PASS")
+        assert_eq(cases_test_advanced(root, "fail-{index}", "step: cat\nstdin: input.txt\nstdout: {row[2]} # original predicate\n")!.verdict.status, "FAIL")
     }
     loop value in ["", " 1", "1 ", "9223372036854775808", "-9223372036854775809", "+", "1a"] {
         kit_exec_write(files.join(directory, "input.txt"), value)
-        assert_eq(cases_test_advanced(root, "not-i64", "step: cat\nstdin: input.txt\nstdout: is-i64 # original predicate\n").verdict.status, "FAIL")
+        assert_eq(cases_test_advanced(root, "not-i64", "step: cat\nstdin: input.txt\nstdout: is-i64 # original predicate\n")!.verdict.status, "FAIL")
     }
     vacuous: "step: printf ''\nstdout: each-line hex # original predicate\nstdout: each-line ~ \"missing\" # original predicate\nstdout: unique-after \"missing\" # original predicate\nstdout: each <= 0 # original predicate\n"
-    assert_eq(cases_test_advanced(root, "vacuous", vacuous).verdict.status, "PASS")
-    files.remove_all(root) ?? panic("remove predicates scratch")
+    assert_eq(cases_test_advanced(root, "vacuous", vacuous)!.verdict.status, "PASS")
+    files.remove_all(root) !! panic("remove predicates scratch")
 }
 
 #Test("captured subjects numeric arithmetic stream inequality and sorted lines execute from case text") {
@@ -98,34 +98,34 @@ use {
     directory: files.join(root, "Tests/Cases/group")
     kit_exec_write(files.join(directory, "sorted.txt"), "a\nb\n")
     source: "step first: printf 'b\\\\na\\\\n'\ncapture: n = lines stdout\ncapture: text = text stdout\ncap:text: lines = {{cap:n}} # original predicate\ncap:text: sorted-lines = sorted.txt # original predicate\nstep second: printf 'b\\\\na\\\\nb\\\\na\\\\n'\nstdout: lines = 2*{{cap:n}} # original predicate\nstdout: lines = {{cap:n}}+2 # original predicate\nstdout: != first # original predicate\nstdout: in-order-of {{cap:text}} # original predicate\n"
-    assert_eq(cases_test_advanced(root, "capture", source).verdict.status, "PASS")
+    assert_eq(cases_test_advanced(root, "capture", source)!.verdict.status, "PASS")
     wrong: "step first: printf a\nstep second: printf a\nstdout: != first # original predicate\n"
-    assert_eq(cases_test_advanced(root, "equal", wrong).verdict.status, "FAIL")
+    assert_eq(cases_test_advanced(root, "equal", wrong)!.verdict.status, "FAIL")
     // A failed count names its operator, its bound and the actual count.
-    lines: cases_test_advanced(root, "lines", "step: printf 'a\\\\nb\\\\n'\nstdout: lines >= 3 # original predicate\n").verdict
+    lines: cases_test_advanced(root, "lines", "step: printf 'a\\\\nb\\\\n'\nstdout: lines >= 3 # original predicate\n")!.verdict
     assert(lines.detail.contains("stream predicate lines failed: >= 3: actual 2"))
-    count: cases_test_advanced(root, "count", "step: printf abab\nstdout: count ab = 1 # original predicate\n").verdict
+    count: cases_test_advanced(root, "count", "step: printf abab\nstdout: count ab = 1 # original predicate\n")!.verdict
     assert(count.detail.contains("stream predicate count failed: = 1: actual 2"))
     file_count: "write: hits = \"ab-ab-ab\"\nfile: hits count \"ab\" >= 2 # original count predicate\nfile: hits count \"ab\" > 2 # original count predicate\nfile: hits count \"ab\" <= 3 # original count predicate\nfile: hits count \"ab\" = 3 # original count predicate\n"
-    assert_eq(cases_test_advanced(root, "file-count-pass", file_count).verdict.status, "PASS")
-    assert_eq(cases_test_advanced(root, "file-count-fail", "write: hits = \"ab-ab\"\nfile: hits count \"ab\" >= 3 # original count predicate\n").verdict.status, "FAIL")
-    files.remove_all(root) ?? panic("remove forms capture scratch")
+    assert_eq(cases_test_advanced(root, "file-count-pass", file_count)!.verdict.status, "PASS")
+    assert_eq(cases_test_advanced(root, "file-count-fail", "write: hits = \"ab-ab\"\nfile: hits count \"ab\" >= 3 # original count predicate\n")!.verdict.status, "FAIL")
+    files.remove_all(root) !! panic("remove forms capture scratch")
 }
 
 #Test("integer capture arithmetic right-hand sides and captured transform offsets execute from case text") {
     root: cases_test_root("forms-arithmetic")
     prefix: "write: data = \"abcdef\"\nwrite: pad = \"XX\"\nwrite: tail = \"XXhello\"\ncapture: n = size file data\ncapture: start = size file pad\ncapture: end = size file tail\n"
     good: "{prefix}file: data size = {{cap:n}}+0\nfile: data size <= 2*{{cap:n}}\nfile: data size < {{cap:n}}+1\nfile.slice({{cap:start}},{{cap:end}}): tail ~ \"hello\" # captured byte span\nstep: printf '{{\"double\":12,\"more\":7}}'\njson: stdout doc $.double = 2*{{cap:n}}\njson: stdout doc $.more >= {{cap:n}}+1\njson: stdout doc $.more != {{cap:n}}+2\n"
-    assert_eq(cases_test_advanced(root, "good", good).verdict.status, "PASS")
+    assert_eq(cases_test_advanced(root, "good", good)!.verdict.status, "PASS")
     loop (index, wrong) in
         ["file: data size = 2*{{cap:n}}", "file.slice({{cap:end}},{{cap:end}}): tail ~ \"h\" # captured byte span", "step: printf '{{\"double\":12}}'\njson: stdout doc $.double = {{cap:n}}+1"] {
-        assert_eq(cases_test_advanced(root, "wrong-{index}", "{prefix}{wrong}\n").verdict.status, "FAIL")
+        assert_eq(cases_test_advanced(root, "wrong-{index}", "{prefix}{wrong}\n")!.verdict.status, "FAIL")
     }
     loop (index, invalid) in
         ["file: data size = {{cap:n}}-1", "step: printf '[]'\njson: stdout doc $ has 2*{{cap:n}}", "step: printf x\nstdout.slice({{cap:start}},x): ~ \"x\" # captured byte span"] {
-        assert_eq(cases_test_advanced(root, "invalid-{index}", "{prefix}{invalid}\n").verdict.status, "REFUSED")
+        assert_eq(cases_test_advanced(root, "invalid-{index}", "{prefix}{invalid}\n")!.verdict.status, "REFUSED")
     }
-    files.remove_all(root) ?? panic("remove arithmetic scratch")
+    files.remove_all(root) !! panic("remove arithmetic scratch")
 }
 
 #Test("comptime_diff parity hex frames preserve newline delimiter payloads and reject same-length inequality") {
@@ -138,24 +138,24 @@ use {
     second: hex.encode(runtime.bytes())
     kit_exec_write(files.join(directory, "frames.txt"), "{first}\n{second}\n")
     source: "step: cat\nstdin: frames.txt\nstdout: each-line hex # original predicate\nstdout: lines = [\"{first}\",\"{second}\"]\n"
-    assert_eq(cases_test_advanced(root, "preserve", source).verdict.status, "PASS")
+    assert_eq(cases_test_advanced(root, "preserve", source)!.verdict.status, "PASS")
     alpha: hex.encode("alpha\nbeta".bytes())
     zeta: hex.encode("alpha\nzeta".bytes())
     kit_exec_write(files.join(directory, "unequal.txt"), "{alpha}\n{zeta}\n")
     unequal: "step: cat\nstdin: unequal.txt\nstdout: each-line hex # original predicate\nstdout: lines = [\"{alpha}\",\"{alpha}\"]\n"
-    result: cases_test_advanced(root, "divergence", unequal)
+    result: cases_test_advanced(root, "divergence", unequal)!
     assert_eq(result.verdict.status, "FAIL")
     assert(result.verdict.detail.contains("lines-array"))
-    files.remove_all(root) ?? panic("remove parity scratch")
+    files.remove_all(root) !! panic("remove parity scratch")
 }
 
 #Test("normalize_journey_paths ports checked_text line paths CRLF and final LF through real cases") {
     root: cases_test_root("forms-journey-paths")
     source: "step: printf 'error (some/thing.jet:12)\\\\r\\\\nnote (other.txt:1)\\\\n'\nstdout.normalize_journey_paths: = \"error (<source>:12)\\nnote (other.txt:1)\\n\" # original checked_text.rs135-156\n"
-    assert_eq(cases_test_advanced(root, "normalize", source).verdict.status, "PASS")
+    assert_eq(cases_test_advanced(root, "normalize", source)!.verdict.status, "PASS")
     malformed: "step: printf 'prefix : suffix (file.jet\\\\n'\nstdout.normalize_journey_paths: = \"unused\" # original checked_text.rs135-156 invalid slice\n"
-    assert_eq(cases_test_advanced(root, "bad-range", malformed).verdict.status, "FAIL")
-    files.remove_all(root) ?? panic("remove journey path scratch")
+    assert_eq(cases_test_advanced(root, "bad-range", malformed)!.verdict.status, "FAIL")
+    files.remove_all(root) !! panic("remove journey path scratch")
 }
 
 #Test("Unicode stream assertions captures and transforms retain Rust-compatible byte offsets") {
@@ -164,8 +164,8 @@ use {
     cr: kit_steps_ascii_scalar(13)
     kit_exec_write(files.join(directory, "input"), "é·→—😀{cr}\nβ·tail\n")
     source: "step: cat\nstdin: input\nstdout: = \"é·→—😀\\r\\nβ·tail\\n\"\nstdout: count \"·\" = 2 # original predicate\nstdout: count-lines ^= \"é\" = 1 # original predicate\nstdout.line(0).after_first(\"·\").strip_prefix(\"→\").after_last(\"—\"): = \"😀\" # original predicate\nstdout.line(0).slice(2,4): = \"·\" # original byte slice\nstdout: each-line where ~ \"·\" && chars >= 2 # Unicode scalar count\ncapture: tail stdout after \"β·\" # original predicate\ncap:tail: = \"tail\"\nstdout.replace_first(\"·\",\"—\"): = \"é—→—😀\\r\\nβ·tail\\n\" # original predicate\n"
-    assert_eq(cases_test_advanced(root, "unicode", source).verdict.status, "PASS")
-    assert_eq(cases_test_advanced(root, "wrong", "{source}cap:tail: = \"wrong\"\n").verdict.status, "FAIL")
-    assert_eq(cases_test_advanced(root, "bad-boundary", "{source}stdout.line(0).slice(1,2): = \"é\" # not a UTF-8 boundary\n").verdict.status, "FAIL")
-    files.remove_all(root) ?? panic("remove Unicode span scratch")
+    assert_eq(cases_test_advanced(root, "unicode", source)!.verdict.status, "PASS")
+    assert_eq(cases_test_advanced(root, "wrong", "{source}cap:tail: = \"wrong\"\n")!.verdict.status, "FAIL")
+    assert_eq(cases_test_advanced(root, "bad-boundary", "{source}stdout.line(0).slice(1,2): = \"é\" # not a UTF-8 boundary\n")!.verdict.status, "FAIL")
+    files.remove_all(root) !! panic("remove Unicode span scratch")
 }

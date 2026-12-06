@@ -1,25 +1,48 @@
 # Port of tests/diagnostic_gate.rs::denied_lint_still_blocks_execution (163-186).
 # PENDING-GRAMMAR and PENDING-SAME-HEAD: original assertions; no runtime snapshot.
+# A lint the package lists in `policy.lints.deny` is reported as E1293
+# (`Jet.DeniedLint`), an error that exits 1 on check, build, run and dev. The
+# tail_blocked package denies `tail_call_blocked`: a tail call made while a
+# Close value is still open is refused the same way, and the program never
+# runs.
 fixture: Denied.fixture
 env: NO_COLOR=1
 step: jet build main.jet
-env: JET_STORE_DIR={work}/cache/build/build
-exit: nonzero
+exit: 1 # a denied lint is an error
 stderr: ~ "Error: Jet.DeniedLint" # original predicate
 stderr: ~ "Jet.UnusedImport" # original predicate
 stderr: !~ "Warning: Jet.UnusedImport" # original predicate
 stdout: !~ DENIED_SENTINEL # original predicate
 step: jet run main.jet
-env: JET_STORE_DIR={work}/cache/run/build
-exit: nonzero
+exit: 1 # a denied lint is an error
 stderr: ~ "Error: Jet.DeniedLint" # original predicate
 stderr: ~ "Jet.UnusedImport" # original predicate
 stderr: !~ "Warning: Jet.UnusedImport" # original predicate
 stdout: !~ DENIED_SENTINEL # original predicate
-step: jet dev main.jet --watch=off
-env: JET_STORE_DIR={work}/cache/dev/build
-exit: nonzero
+step: jet dev main.jet --no-watch
+exit: 1 # a denied lint is an error
 stderr: ~ "Error: Jet.DeniedLint" # original predicate
 stderr: ~ "Jet.UnusedImport" # original predicate
 stderr: !~ "Warning: Jet.UnusedImport" # original predicate
 stdout: !~ DENIED_SENTINEL # original predicate
+step: jet check --json main.jet
+exit: 1 # a denied lint is an error
+stdout: ~ '"code":"E1293","severity":"error","message":"Lint `unused_import` (`Jet.UnusedImport`) is denied by policy' # the report is E1293, an error
+step tail-check: jet check main.jet
+cwd: tail_blocked
+exit: 1 # the denied tail-blocked lint is an error
+stderr: ~ "Error: Jet.DeniedLint: Lint `tail_call_blocked` (`Jet.TailCallBlocked`) is denied by policy: This tail call can't reuse the frame because `r` closes after it returns" # names the open value
+stderr: !~ "Warning: Jet.TailCallBlocked" # never only a warning
+step tail-json: jet check --json main.jet
+cwd: tail_blocked
+exit: 1 # the denied tail-blocked lint is an error
+stdout: ~ '"code":"E1293","severity":"error","message":"Lint `tail_call_blocked` (`Jet.TailCallBlocked`) is denied by policy' # the report is E1293, an error
+step tail-build: jet build main.jet
+cwd: tail_blocked
+exit: 1 # the build stops at the denied lint
+stderr: ~ "Error: Jet.DeniedLint: Lint `tail_call_blocked`" # the build reports the denial
+step tail-run: jet run main.jet
+cwd: tail_blocked
+exit: 1 # the run stops at the denied lint
+stderr: ~ "Error: Jet.DeniedLint: Lint `tail_call_blocked`" # the run reports the denial
+stdout: !~ "close r" # the program never runs

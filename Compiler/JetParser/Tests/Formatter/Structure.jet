@@ -2,7 +2,6 @@
 // source and of its formatted text without positions (Structure.jet).
 use {
     jet_parser.[jet_format_source, jfmt_structure, jfmt_structure_change, parse_source]
-    jet_foundation.[Diagnostic]
 }
 
 STRUCTURE_WRITTEN: "pick: fn(n: Int) -> String {{\n  if {{ n == 1 -> \"one\" else -> \"many\" }}\n}}\n"
@@ -10,43 +9,43 @@ STRUCTURE_WRITTEN: "pick: fn(n: Int) -> String {{\n  if {{ n == 1 -> \"one\" els
 STRUCTURE_LAID_OUT: "pick: fn(n: Int) -> String {{\n    if {{\n        n == 1 -> \"one\"\n        else -> \"many\"\n    }}\n}}\n"
 
 #Test("positions and node ids are not structure") {
-    written: parse_source(STRUCTURE_WRITTEN.bytes()).program
-    laid_out: parse_source(STRUCTURE_LAID_OUT.bytes()).program
+    written: parse_source(STRUCTURE_WRITTEN.bytes())
+    laid_out: parse_source(STRUCTURE_LAID_OUT.bytes())
     assert_eq(jfmt_structure(written), jfmt_structure(laid_out))
-    assert_eq(jfmt_structure_change(written, laid_out, [Diagnostic]{}) ?? "same", "same")
+    assert_eq(jfmt_structure_change(written, laid_out) ?? "same", "same")
     formatted: jet_format_source(STRUCTURE_WRITTEN, false)
     assert(formatted.ok)
     assert_eq(formatted.structure_change ?? "none", "none")
 }
 
 #Test("a changed program names the innermost node that differs") {
-    written: parse_source(STRUCTURE_WRITTEN.bytes()).program
-    changed: parse_source(STRUCTURE_WRITTEN.replace("n == 1", "n == 2").bytes()).program
-    change: jfmt_structure_change(written, changed, [Diagnostic]{}) ?? ""
+    written: parse_source(STRUCTURE_WRITTEN.bytes())
+    changed: parse_source(STRUCTURE_WRITTEN.replace("n == 1", "n == 2").bytes())
+    change: jfmt_structure_change(written, changed) ?? ""
     assert(change.starts_with("the first difference is in `Int`: `"))
     assert(change.contains("1"))
     assert(change.contains("` became `2"))
 }
 
 #Test("a formatted text that does not parse is a structure change") {
-    written: parse_source(STRUCTURE_WRITTEN.bytes()).program
+    written: parse_source(STRUCTURE_WRITTEN.bytes())
     broken: parse_source("pick: fn(n: Int) -> String {{\n".bytes())
     assert(broken.diagnostics.len() > 0)
-    change: jfmt_structure_change(written, broken.program, broken.diagnostics) ?? ""
+    change: jfmt_structure_change(written, broken) ?? ""
     assert(change.starts_with("the formatted text does not parse ("))
 }
 
 #Test("a debug trace's offsets and an else arm's layout are not structure") {
-    written: parse_source("pick: fn(c: Color) -> Int {{\n  debug(c)\n  if c == {{ .Red -> 1 else -> 2 }}\n}}\n".bytes()).program
-    laid_out: parse_source("\npick: fn(c: Color) -> Int {{\n    debug(c)\n    if c == {{\n        .Red -> 1\n        else -> 2\n    }}\n}}\n".bytes()).program
-    assert(written.debug_sites.len() == 1)
+    written: parse_source("pick: fn(c: Color) -> Int {{\n  debug(c)\n  if c == {{ .Red -> 1 else -> 2 }}\n}}\n".bytes())
+    laid_out: parse_source("\npick: fn(c: Color) -> Int {{\n    debug(c)\n    if c == {{\n        .Red -> 1\n        else -> 2\n    }}\n}}\n".bytes())
+    assert(written.program.debug_sites.len() == 1)
     assert_eq(jfmt_structure(written), jfmt_structure(laid_out))
 }
 
-#Test("a loop's arrow body is not structure") {
-    arrow: parse_source("walk: fn(xs: [Shape]) {{\n    loop x in xs -> print(x)\n}}\n".bytes()).program
-    braced: parse_source("walk: fn(xs: [Shape]) {{\n    loop x in xs {{\n        print(x)\n    }}\n}}\n".bytes()).program
-    assert_eq(jfmt_structure(arrow), jfmt_structure(braced))
+#Test("a loop body's layout is not structure") {
+    one_line: parse_source("walk: fn(xs: [Shape]) {{\n    loop x in xs {{ print(x) }}\n}}\n".bytes())
+    braced: parse_source("walk: fn(xs: [Shape]) {{\n    loop x in xs {{\n        print(x)\n    }}\n}}\n".bytes())
+    assert_eq(jfmt_structure(one_line), jfmt_structure(braced))
 }
 
 #Test("the dot of None and Val stays as written") {
@@ -55,8 +54,8 @@ STRUCTURE_LAID_OUT: "pick: fn(n: Int) -> String {{\n    if {{\n        n == 1 ->
     assert(formatted.ok)
     assert(formatted.text.contains("        None -> 0\n"))
     assert(formatted.text.contains("        Val(n) -> n\n"))
-    dotted: parse_source(source.replace("None ->", ".None ->").bytes()).program
-    assert(jfmt_structure(dotted) != jfmt_structure(parse_source(source.bytes()).program))
+    dotted: parse_source(source.replace("None ->", ".None ->").bytes())
+    assert(jfmt_structure(dotted) != jfmt_structure(parse_source(source.bytes())))
 }
 
 // A dotless payload variant other than `Val` is E0367, whose fix no ratified
@@ -82,11 +81,11 @@ STRUCTURE_LAID_OUT: "pick: fn(n: Int) -> String {{\n    if {{\n        n == 1 ->
     assert_eq(dotted.diagnostics.len(), 0)
     // The qualified spelling keeps its dotless bit; past the name and that
     // bit the two trees are the same.
-    assert_eq(jfmt_structure(written.program).replace("\"Inst.", "\"").replace("\"Step.", "\"").replace("leading_dot: false", "leading_dot: true"), jfmt_structure(dotted.program))
+    assert_eq(jfmt_structure(written).replace("\"Inst.", "\"").replace("\"Step.", "\"").replace("leading_dot: false", "leading_dot: true"), jfmt_structure(dotted))
 }
 
-// In a lambda's last place, `loop … -> value` collects a list, so a braced
-// loop body there must keep its braces.
+// A loop in a lambda's last place is a statement loop: its braced body keeps
+// its braces and never takes an arrow.
 #Test("a braced method-call loop body keeps its braces") {
     source: "run: fn() {{\n    serving: task {{\n        loop _ in 0..<9 {{\n            server.serve(a, b)\n        }}\n    }}\n    serving.join()\n}}\n"
     formatted: jet_format_source(source, false)
@@ -95,10 +94,10 @@ STRUCTURE_LAID_OUT: "pick: fn(n: Int) -> String {{\n    if {{\n        n == 1 ->
     assert(!formatted.text.contains("->"))
 }
 
-#Test("a braced explicit drop loop body takes the arrow except on a callable's last line") {
+#Test("a braced explicit drop loop body stays braced, on a callable's last line too") {
     statement: jet_format_source("run: fn() {{\n    loop v in values {{ value().drop(\"checked\") }}\n    done()\n}}\n", false)
     assert(statement.ok)
-    assert(statement.text.contains("loop v in values -> value().drop(\"checked\")\n"))
+    assert(statement.text.contains("loop v in values {{ value().drop(\"checked\") }}\n"))
     tail: jet_format_source("run: fn() {{\n    each: fn() {{\n        loop v in values {{ value().drop(\"checked\") }}\n    }}\n    each()\n}}\n", false)
     assert(tail.ok)
     assert_eq(tail.structure_change ?? "none", "none")
@@ -125,11 +124,13 @@ STRUCTURE_LAID_OUT: "pick: fn(n: Int) -> String {{\n    if {{\n        n == 1 ->
 }
 
 #Test("an else-if arm after a braced arm keeps its braces") {
-    source: "walk: fn(xs: [Int]) {{\n    loop x in xs {{\n        if x > 2 {{\n            print(x)\n            next\n        }} else if x > 1 {{\n            next\n        }} else if x > 0 {{\n            print(0)\n        }}\n    }}\n}}\n"
+    source: "walk: fn(xs: [Int]) {{\n    loop x in xs {{\n        if x > 2 {{\n            print(x)\n            skip\n        }} else if x > 1 {{\n            skip\n        }} else if x > 0 {{\n            print(0)\n        }}\n    }}\n}}\n"
     formatted: jet_format_source(source, false)
     assert(formatted.ok)
     assert_eq(formatted.structure_change ?? "none", "none")
-    assert(formatted.text.contains("}} else if x > 1 {{ next }} else if x > 0 {{ print(0) }}\n"))
+    // The first branch holds two statements, so every branch of the chain
+    // stays expanded in its braces.
+    assert_eq(formatted.text, source)
 }
 
 #Test("a braced if that ends a callable body with a value stays a statement") {
@@ -137,10 +138,10 @@ STRUCTURE_LAID_OUT: "pick: fn(n: Int) -> String {{\n    if {{\n        n == 1 ->
     formatted: jet_format_source(source, false)
     assert(formatted.ok)
     assert_eq(formatted.structure_change ?? "none", "none")
-    assert(!formatted.text.contains("if c -> make(1)"))
-    assert(!formatted.text.contains("if c -> print(\"a\")"))
-    // The last line of a body without a value is no value: arrows as before.
-    assert(formatted.text.contains("    if c -> print(\"x\") else -> print(\"y\")\n"))
+    assert(!formatted.text.contains("if c {{ make(1) }}"))
+    assert(!formatted.text.contains("if c {{ print(\"a\") }}"))
+    // The last line of a body without a value is no value: braced on one line.
+    assert(formatted.text.contains("    if c {{ print(\"x\") }} else {{ print(\"y\") }}\n"))
 }
 
 #Test("a guarded value table arm keeps the table") {
@@ -158,17 +159,17 @@ STRUCTURE_LAID_OUT: "pick: fn(n: Int) -> String {{\n    if {{\n        n == 1 ->
 }
 
 #Test("a value table in an else arm stays a table") {
-    formatted: jet_format_source("pick: fn(c: Bool, r: Int?) -> Int {{\n    if c -> 0 else -> if r == {{\n        .Val(n) -> n\n        .None -> 1\n    }}\n}}\n", false)
+    formatted: jet_format_source("pick: fn(c: Bool, r: Int?) -> Int {{\n    if c {{ 0 }} else {{ if r == {{\n        .Val(n) -> n\n        .None -> 1\n    }} }}\n}}\n", false)
     assert(formatted.ok)
     assert_eq(formatted.structure_change ?? "none", "none")
-    assert(formatted.text.contains("else -> if r == {{"))
+    assert(formatted.text.contains("else {{ if r == {{"))
 }
 
 #Test("a named payload in an if condition keeps its parentheses") {
-    formatted: jet_format_source("check: fn(r: Reply) -> Bool {{\n    if r != .Value(value: .Unit) -> return false\n    true\n}}\n", false)
+    formatted: jet_format_source("check: fn(r: Reply) -> Bool {{\n    if r != .Value(value: .Unit) {{ return false }}\n    true\n}}\n", false)
     assert(formatted.ok)
     assert_eq(formatted.structure_change ?? "none", "none")
-    assert(formatted.text.contains("    if r != .Value(value: .Unit) -> return false\n"))
+    assert(formatted.text.contains("    if r != .Value(value: .Unit) {{ return false }}\n"))
 }
 
 #Test("a table arm block that ends in a statement has no empty value line") {
@@ -178,11 +179,21 @@ STRUCTURE_LAID_OUT: "pick: fn(n: Int) -> String {{\n    if {{\n        n == 1 ->
     assert(!formatted.text.contains("return false\n\n"))
 }
 
-#Test("an arrow if in an interpolation hole stays unbraced") {
-    formatted: jet_format_source("label: fn(a: Int?) -> String {{\n    \"{{key(if a == None -> \"n\" else -> \"v\", 1)}}\"\n}}\n", false)
+#Test("a value if in an interpolation hole stays on one line") {
+    formatted: jet_format_source("label: fn(a: Int?) -> String {{\n    \"{{key(if a == None {{ \"n\" }} else {{ \"v\" }}, 1)}}\"\n}}\n", false)
     assert(formatted.ok)
     assert_eq(formatted.structure_change ?? "none", "none")
-    assert(formatted.text.contains("{{key(if a == None -> \"n\" else -> \"v\", 1)}}\""))
+    assert(formatted.text.contains("{{key(if a == None {{ \"n\" }} else {{ \"v\" }}, 1)}}\""))
+}
+
+// Past the width a value if's branches would expand over lines, which in a
+// hole splits the string: the branches stay inline there.
+#Test("a value if in an interpolation hole past the width stays on one line") {
+    line: "    \"a long line of text that runs past the formatter's width of one hundred {{if a {{ \"yes\" }} else {{ \"no\" }}}}\""
+    formatted: jet_format_source("label: fn(a: Bool) -> String {{\n{line}\n}}\n", false)
+    assert(formatted.ok)
+    assert_eq(formatted.structure_change ?? "none", "none")
+    assert(formatted.text.contains("{line}\n"))
 }
 
 #Test("a bare regex body keeps its escaped backslash, a headed one its raw one") {
@@ -207,20 +218,13 @@ STRUCTURE_LAID_OUT: "pick: fn(n: Int) -> String {{\n    if {{\n        n == 1 ->
     assert(formatted.text.contains("    v: [V]{{.Text{{value: \"a\"}}, found}}\n"))
 }
 
-#Test("a long arrow loop body that opens with a parenthesis keeps the arrow") {
-    formatted: jet_format_source("run: fn(values: [Text], count: Int) {{\n    loop values.len() > count -> (values.pop()).drop(\"discard the canonical duplicate value from this list\")\n}}\n", false)
-    assert(formatted.ok)
-    assert_eq(formatted.structure_change ?? "none", "none")
-    assert(formatted.text.contains("loop values.len() > count -> (values.pop()).drop("))
-}
-
 #Test("grouping parentheses are not structure, quoted text is") {
-    written: parse_source("pick: fn(a: Int, b: Int) -> Int {{\n    (a) * (b + 1)\n}}\nlabel: fn() -> String {{ \"(a)\" }}\n".bytes()).program
-    bare: parse_source("pick: fn(a: Int, b: Int) -> Int {{\n    a * (b + 1)\n}}\nlabel: fn() -> String {{ \"(a)\" }}\n".bytes()).program
+    written: parse_source("pick: fn(a: Int, b: Int) -> Int {{\n    (a) * (b + 1)\n}}\nlabel: fn() -> String {{ \"(a)\" }}\n".bytes())
+    bare: parse_source("pick: fn(a: Int, b: Int) -> Int {{\n    a * (b + 1)\n}}\nlabel: fn() -> String {{ \"(a)\" }}\n".bytes())
     assert_eq(jfmt_structure(written), jfmt_structure(bare))
-    regrouped: parse_source("pick: fn(a: Int, b: Int) -> Int {{\n    a * b + 1\n}}\nlabel: fn() -> String {{ \"(a)\" }}\n".bytes()).program
+    regrouped: parse_source("pick: fn(a: Int, b: Int) -> Int {{\n    a * b + 1\n}}\nlabel: fn() -> String {{ \"(a)\" }}\n".bytes())
     assert(jfmt_structure(written) != jfmt_structure(regrouped))
-    quoted: parse_source("pick: fn(a: Int, b: Int) -> Int {{\n    a * (b + 1)\n}}\nlabel: fn() -> String {{ \"a\" }}\n".bytes()).program
+    quoted: parse_source("pick: fn(a: Int, b: Int) -> Int {{\n    a * (b + 1)\n}}\nlabel: fn() -> String {{ \"a\" }}\n".bytes())
     assert(jfmt_structure(bare) != jfmt_structure(quoted))
 }
 
@@ -233,7 +237,7 @@ STRUCTURE_LAID_OUT: "pick: fn(n: Int) -> String {{\n    if {{\n        n == 1 ->
 }
 
 #Test("a module binding keeps its markers") {
-    formatted: jet_format_source("ring: module<T>(capacity: Int, label: String) {{\n#Meta(category: label)\nSIZE: #run capacity\n}}\nrun: fn() {{}}\n", false)
+    formatted: jet_format_source("ring: module<T, capacity: Int, label: String> {{\n#Meta(category: label)\nSIZE: #run capacity\n}}\nrun: fn() {{}}\n", false)
     assert(formatted.ok)
     assert_eq(formatted.structure_change ?? "none", "none")
     assert(formatted.text.contains("    #Meta(category: label) SIZE: #run capacity\n"))
@@ -248,7 +252,7 @@ structure_kept: fn(source: String, kept: String) {
 }
 
 #Test("a named payload that opens a statement keeps its parentheses") {
-    structure_kept("ready: fn(x: Int) -> State {{\n    if x > 0 -> return .Missing(fact: \"a\")\n    .Ready(value: x)\n}}\n", "    .Ready(value: x)\n")
+    structure_kept("ready: fn(x: Int) -> State {{\n    if x > 0 {{ return .Missing(fact: \"a\")\n    .Ready(value: x) }}\n}}\n", "    .Ready(value: x)\n")
     structure_kept("ready: fn(x: Int) -> State {{ .Ready(value: x) }}\n", "{{ .Ready(value: x) }}")
     structure_kept("ready: fn(x: Int) -> State {{\n    s: .Ready(value: x)\n    s\n}}\n", "s: .Ready{{value: x}}\n")
 }

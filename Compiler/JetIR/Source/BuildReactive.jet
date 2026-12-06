@@ -6,16 +6,17 @@
 // ones, so the Core/Reactive/Reactive.jet value API keeps its meaning. A
 // derived/effect body is the moved closure box the runtime retains, invoked
 // through the typed lazy.callback helper and released once.
-use jet_foundation.[Span, BodyHandleOp, BodyLambda, BodyStructFieldValue, Type, type_carrier_identity]
+use jet_foundation.[Span, BodyHandleOp, BodyLambda, BodyStructFieldValue, Type, type_carrier_identity, TYPE_ID_UNIT, TypeID, interner, type_view]
 
 IR_REACTIVE_CORE_PREFIX: "<corelib>/core.reactive."
 
 // "Signal", "Derived", "Computed" or "Effect" for the Core reactive carrier
 // `ty`, None for any other type (a program's own `Signal` declaration too).
-ir_reactive_kind: fn(p: IRProgram, ty: Type) -> String? Never! {
+ir_reactive_kind: fn(m: IRModule, p: IRProgram, ty: TypeID) -> String? {
     ^name: ""
     ^arity: 0
-    if ir_untag(ty) == {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == {
+        .Never -> name = "Never"
         .Named(named) -> name = named
         .Apply(applied, args) -> {
             name = applied
@@ -23,206 +24,206 @@ ir_reactive_kind: fn(p: IRProgram, ty: Type) -> String? Never! {
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
     }
-    ^short: name
+    ^short: name.copy()
     if ir_type_def(p, name) == .Val(row) {
         key: p.types[row].key
         if !key.starts_with(IR_REACTIVE_CORE_PREFIX) {
             // Sema names the reactive Effect bare, the leaf the compiler-owned
             // core.Effect enum also keys as; the Core declaration decides.
-            if name != "Effect" || (!key.starts_with("<corelib>/") && key != name) -> return None
-            if ir_type_def(p, "{IR_REACTIVE_CORE_PREFIX}Effect") == None -> return None
+            if name != "Effect" || (!key.starts_with("<corelib>/") && key != name) { return None }
+            if ir_type_def(p, "{IR_REACTIVE_CORE_PREFIX}Effect") == None { return None }
         }
         short = ir_short_name(key)
-        if name == "Effect" -> short = name
+        if name == "Effect" { short = name }
     } else if name.starts_with(IR_REACTIVE_CORE_PREFIX) { short = ir_short_name(name) }
-    if short == "Effect" && arity == 0 -> return Val(short)
+    if short == "Effect" && arity == 0 { return Val(short) }
     if (short == "Signal" || short == "Derived" || short == "Computed") && arity == 1 {
         return Val(short)
     }
     None
 }
 
-ir_reactive_type: fn(p: IRProgram, ty: Type) -> Bool Never! { ir_reactive_kind(p, ty) != None }
+ir_reactive_type: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool { ir_reactive_kind(m, p, ty) != None }
 
 // The owned handle row: a copy shares the cell (or adds an Effect owner).
-ir_reactive_row: fn(m: ^IRModule, p: IRProgram, ty: Type) -> Int Never! {
-    tid: ir_intern_tid(m, p, ty)
-    if (ir_reactive_kind(p, ty) ?? "") == "Effect" {
-        return ir_intern_type(m, type_carrier_identity(ty), ir_owned_layout(IRTypeKind.Pointer, tid, "jet_rt_handle_drop_jet_reactive_effect", "jet_rt_handle_clone_jet_reactive_effect"))
+ir_reactive_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Int {
+    tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, ty))
+    if (ir_reactive_kind(m, p, ty) ?? "") == "Effect" {
+        return ir_owned_row(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), IRTypeKind.Pointer, tid, "jet_rt_handle_drop_jet_reactive_effect", "jet_rt_handle_clone_jet_reactive_effect")
     }
-    ir_intern_type(m, type_carrier_identity(ty), ir_owned_layout(IRTypeKind.Pointer, tid, "jet_rt_handle_drop_jet_reactive_cell", "jet_rt_handle_clone_jet_reactive_cell"))
+    ir_owned_row(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), IRTypeKind.Pointer, tid, "jet_rt_handle_drop_jet_reactive_cell", "jet_rt_handle_clone_jet_reactive_cell")
 }
 
-ir_reactive_element: fn(ty: Type) -> Type Never! {
-    args: ir_type_args(ir_untag(ty))
-    if args.len() == 1 -> return args[0].copy()
-    Type.Named{name: "Unit"}
+ir_reactive_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
+    args: ir_type_args(m, p, ir_untag(m, p, ty))
+    if args.len() == 1 { return args[0].copy() }
+    TYPE_ID_UNIT
 }
 
 // The address of an owned copy of `value` the runtime takes over.
-ir_reactive_moved_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, span: Span) -> Int Never! {
-    owned: if b.fresh[value] -> value else -> ir_copy_value(m, p, b, value, span)
-    if ir_failed(b) -> return -1
+ir_reactive_moved_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, span: Span) -> Int {
+    owned: if b.fresh[value] { value } else { ir_copy_value(^m, p, ^b, value, span) }
+    if ir_failed(b) { return -1 }
     b.fresh[owned] = false
-    ir_lazy_value_slot(m, b, owned)
+    ir_lazy_value_slot(^m, ^b, owned)
 }
 
 // A new cell over the value of node `value` at version `version` (an exact
 // Int slot the runtime borrows).
-ir_reactive_cell_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, value: Int, version: Int, span: Span) -> Int Never! {
-    row: ir_reactive_row(m, p, ty)
-    element: ir_reactive_element(ty)
-    ^slot: ir_word_const(m, b, 0)
-    if !ir_unit_type(element) {
-        payload: ir_expr(m, p, b, value)
-        if ir_failed(b) || payload < 0 -> return -1
-        slot = ir_reactive_moved_slot(m, p, b, payload, span)
-        if ir_failed(b) -> return -1
+ir_reactive_cell_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value: Int, version: Int, span: Span) -> Int {
+    row: ir_reactive_row(^m, p, ty)
+    element: ir_reactive_element(m, p, ty)
+    ^slot: ir_word_const(^m, ^b, 0)
+    if !ir_unit_type(m, p, element) {
+        payload: ir_expr(^m, p, ^b, value)
+        if ir_failed(b) || payload < 0 { return -1 }
+        slot = ir_reactive_moved_slot(^m, p, ^b, payload, span)
+        if ir_failed(b) { return -1 }
     }
-    meta: ir_lazy_meta(m, p, b, element, span)
-    if meta < 0 -> return -1
-    cell: ir_runtime(m, b, "jet_reactive_cell_new", [Int]{slot, meta, version}, row)
+    meta: ir_lazy_meta(^m, p, ^b, element, span)
+    if meta < 0 { return -1 }
+    cell: ir_runtime(^m, ^b, "jet_reactive_cell_new", [Int]{slot, meta, version}, row)
     b.fresh[cell] = true
     cell
 }
 
-ir_reactive_field_value: fn(fields: [BodyStructFieldValue], name: String) -> Int? Never! {
+ir_reactive_field_value: fn(fields: [BodyStructFieldValue], name: String) -> Int? {
     loop field in fields {
-        if field.field.name == name -> return Val(field.value)
+        if field.field.name == name { return Val(field.value) }
     }
     None
 }
 
 // `Signal<T>{value, version}` and its Derived/Computed kin build a new cell;
 // `Effect{last, active}` a bodiless observer.
-ir_reactive_literal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, fields: [BodyStructFieldValue], span: Span) -> Int Never! {
-    kind: ir_reactive_kind(p, ty) ?? return ir_fail_slot(b, span, "struct literal of {ir_type_name(ty)}")
+ir_reactive_literal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, fields: [BodyStructFieldValue], span: Span) -> Int {
+    kind: ir_reactive_kind(m, p, ty) ?? return ir_fail_slot(^b, span, "struct literal of {ir_type_name(m, p, ty)}")
     if kind == "Effect" {
-        last_node: ir_reactive_field_value(fields, "last") ?? return ir_fail_slot(b, span, "Effect literal without last")
-        active_node: ir_reactive_field_value(fields, "active") ?? return ir_fail_slot(b, span, "Effect literal without active")
-        last: ir_expr(m, p, b, last_node)
-        if ir_failed(b) || last < 0 -> return -1
-        active: ir_expr(m, p, b, active_node)
-        if ir_failed(b) || active < 0 -> return -1
-        row: ir_reactive_row(m, p, ty)
-        observer: ir_runtime(m, b, "jet_reactive_effect_value", [Int]{last, active}, row)
+        last_node: ir_reactive_field_value(fields, "last") ?? return ir_fail_slot(^b, span, "Effect literal without last")
+        active_node: ir_reactive_field_value(fields, "active") ?? return ir_fail_slot(^b, span, "Effect literal without active")
+        last: ir_expr(^m, p, ^b, last_node)
+        if ir_failed(b) || last < 0 { return -1 }
+        active: ir_expr(^m, p, ^b, active_node)
+        if ir_failed(b) || active < 0 { return -1 }
+        row: ir_reactive_row(^m, p, ty)
+        observer: ir_runtime(^m, ^b, "jet_reactive_effect_value", [Int]{last, active}, row)
         b.fresh[observer] = true
-        ir_release(m, b, last)
+        ir_release(m, ^b, last)
         return observer
     }
-    value_node: ir_reactive_field_value(fields, "value") ?? return ir_fail_slot(b, span, "{kind} literal without value")
-    version_node: ir_reactive_field_value(fields, "version") ?? return ir_fail_slot(b, span, "{kind} literal without version")
-    version: ir_expr(m, p, b, version_node)
-    if ir_failed(b) || version < 0 -> return -1
-    cell: ir_reactive_cell_new(m, p, b, ty, value_node, version, span)
-    ir_release(m, b, version)
+    value_node: ir_reactive_field_value(fields, "value") ?? return ir_fail_slot(^b, span, "{kind} literal without value")
+    version_node: ir_reactive_field_value(fields, "version") ?? return ir_fail_slot(^b, span, "{kind} literal without version")
+    version: ir_expr(^m, p, ^b, version_node)
+    if ir_failed(b) || version < 0 { return -1 }
+    cell: ir_reactive_cell_new(^m, p, ^b, ty, value_node, version, span)
+    ir_release(m, ^b, version)
     cell
 }
 
 // A value the runtime writes to frame storage through `export(handle, out)`.
-ir_reactive_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, handle: Int, export: String, span: Span) -> Int Never! {
-    if ir_unit_type(ty) {
-        zero: ir_word_const(m, b, 0)
-        _: ir_runtime(m, b, export, [Int]{handle, zero}, -1)
+ir_reactive_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, handle: Int, export: String, span: Span) -> Int {
+    if ir_unit_type(m, p, ty) {
+        zero: ir_word_const(^m, ^b, 0)
+        _: ir_runtime(^m, ^b, export, [Int]{handle, zero}, -1)
         return -1
     }
-    row: ir_value_type(m, p, ty) ?? return ir_type_fail(b, span, ty)
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     // The runtime writes one descriptor stride (at least a word).
     stride: ir_align8(ir_list_stride(m, row))
-    bytes: if stride < 8 -> 8 else -> stride
+    bytes: if stride < 8 { 8 } else { stride }
     if m.types[row].kind == .Aggregate {
-        storage: ir_fresh_temp(m, b, row)
-        ir_emit(b.f, IROp.StackAddress, storage, bytes, 8, -1, b.line)
-        _: ir_runtime(m, b, export, [Int]{handle, storage}, -1)
+        storage: ir_fresh_temp(m, ^b, row)
+        ir_emit(^b.f, IROp.StackAddress, storage, bytes, 8, -1, b.line)
+        _: ir_runtime(^m, ^b, export, [Int]{handle, storage}, -1)
         return storage
     }
-    out: ir_out_slot(m, b, bytes.div_euclid(8))
-    _: ir_runtime(m, b, export, [Int]{handle, out}, -1)
-    value: ir_load_at(m, b, out, 0, row)
+    out: ir_out_slot(p, ^m, ^b, bytes.div_nonneg(8))
+    _: ir_runtime(^m, ^b, export, [Int]{handle, out}, -1)
+    value: ir_load_at(m, ^b, out, 0, row)
     b.fresh[value] = true
     value
 }
 
 // `.value` / `.version` of a cell and `.last` / `.active` of an Effect:
 // untracked reads.
-ir_reactive_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, field: String, span: Span) -> Int Never! {
-    kind: ir_reactive_kind(p, ir_ty(m, p, b, receiver)) ?? return ir_fail_slot(b, span, "field: struct {field}")
-    handle: ir_expr(m, p, b, receiver)
-    if ir_failed(b) || handle < 0 -> return -1
+ir_reactive_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, field: String, span: Span) -> Int {
+    kind: ir_reactive_kind(m, p, ir_ty(^m, p, b, receiver)) ?? return ir_fail_slot(^b, span, "field: struct {field}")
+    handle: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || handle < 0 { return -1 }
     ^result: -1
     if kind == "Effect" {
         export: if field == {
             "last" -> "jet_reactive_effect_last"
             "active" -> "jet_reactive_effect_active"
             else -> {
-                return ir_fail_slot(b, span, "Effect field {field}")
+                return ir_fail_slot(^b, span, "Effect field {field}")
             }
         }
-        row: ir_value_type(m, p, ty) ?? return ir_type_fail(b, span, ty)
-        result = ir_runtime(m, b, export, [Int]{handle}, row)
+        row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+        result = ir_runtime(^m, ^b, export, [Int]{handle}, row)
         b.fresh[result] = true
     } else if field == "version" {
-        row: ir_value_type(m, p, ty) ?? return ir_type_fail(b, span, ty)
-        result = ir_runtime(m, b, "jet_reactive_cell_version", [Int]{handle}, row)
+        row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+        result = ir_runtime(^m, ^b, "jet_reactive_cell_version", [Int]{handle}, row)
         b.fresh[result] = true
     } else if field == "value" {
-        result = ir_reactive_read(m, p, b, ty, handle, "jet_reactive_cell_peek", span)
-    } else { return ir_fail_slot(b, span, "{kind} field {field}") }
-    ir_release(m, b, handle)
+        result = ir_reactive_read(^m, p, ^b, ty, handle, "jet_reactive_cell_peek", span)
+    } else { return ir_fail_slot(^b, span, "{kind} field {field}") }
+    ir_release(m, ^b, handle)
     result
 }
 
 // The body closure of `executable` handed to the runtime: (env, invoke,
 // release), where invoke is the lazy helper `role` builds for the closure
 // (lazy.callback for a body the runtime runs as it is).
-ir_reactive_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, executable: BodyLambda, role: String, span: Span) -> [Int] Never! {
-    closure_ty: ir_lambda_function_type(executable)
-    env: ir_lambda(m, p, b, closure_ty, executable, span)
-    if ir_failed(b) || env < 0 -> return [Int]{}
-    invoke_id: ir_lazy_helper(m, p, b, role, closure_ty, span)
-    if invoke_id < 0 -> return [Int]{}
-    invoke: ir_lazy_address(m, b, invoke_id)
-    handed: ir_closure_handover(m, p, b, env, span)
-    if handed.held < 0 -> return [Int]{}
+ir_reactive_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, executable: BodyLambda, role: String, span: Span) -> [Int] {
+    closure_ty: ir_lambda_function_type(^m, p, executable)
+    env: ir_lambda(^m, p, ^b, closure_ty, executable, span)
+    if ir_failed(b) || env < 0 { return [Int]{} }
+    invoke_id: ir_lazy_helper(^m, p, ^b, role, closure_ty, span)
+    if invoke_id < 0 { return [Int]{} }
+    invoke: ir_lazy_address(^m, ^b, invoke_id)
+    handed: ir_closure_handover(^m, p, ^b, env, span)
+    if handed.held < 0 { return [Int]{} }
     [Int]{handed.held, invoke, handed.release}
 }
 
 // `reactive.derived(body)` / `reactive.computed(body)`.
-ir_reactive_derived: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, executable: BodyLambda, span: Span) -> Int Never! {
-    kind: ir_reactive_kind(p, ty) ?? ""
+ir_reactive_derived: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, executable: BodyLambda, span: Span) -> Int {
+    kind: ir_reactive_kind(m, p, ty) ?? ""
     if kind != "Derived" && kind != "Computed" {
-        return ir_fail_slot(b, span, "reactive.derived producing {ir_type_name(ty)}")
+        return ir_fail_slot(^b, span, "reactive.derived producing {ir_type_name(m, p, ty)}")
     }
-    ^body: ir_reactive_body(m, p, b, executable, "callback", span)
-    if body.len() != 3 -> return -1
-    meta: ir_lazy_meta(m, p, b, ir_reactive_element(ty), span)
-    if meta < 0 -> return -1
+    ^body: ir_reactive_body(^m, p, ^b, executable, "callback", span)
+    if body.len() != 3 { return -1 }
+    meta: ir_lazy_meta(^m, p, ^b, ir_reactive_element(m, p, ty), span)
+    if meta < 0 { return -1 }
     body.push(meta)
-    row: ir_reactive_row(m, p, ty)
-    cell: ir_runtime(m, b, "jet_reactive_derived_new", body, row)
+    row: ir_reactive_row(^m, p, ty)
+    cell: ir_runtime(^m, ^b, "jet_reactive_derived_new", body, row)
     b.fresh[cell] = true
     cell
 }
 
 // `reactive.autorun(body)`: the Effect handle owning the observer.
-ir_reactive_effect: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, executable: BodyLambda, span: Span) -> Int Never! {
-    if (ir_reactive_kind(p, ty) ?? "") != "Effect" {
-        return ir_fail_slot(b, span, "reactive.autorun producing {ir_type_name(ty)}")
+ir_reactive_effect: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, executable: BodyLambda, span: Span) -> Int {
+    if (ir_reactive_kind(m, p, ty) ?? "") != "Effect" {
+        return ir_fail_slot(^b, span, "reactive.autorun producing {ir_type_name(m, p, ty)}")
     }
-    body: ir_reactive_body(m, p, b, executable, "callback", span)
-    if body.len() != 3 -> return -1
-    row: ir_reactive_row(m, p, ty)
-    observer: ir_runtime(m, b, "jet_reactive_effect", body, row)
+    body: ir_reactive_body(^m, p, ^b, executable, "callback", span)
+    if body.len() != 3 { return -1 }
+    row: ir_reactive_row(^m, p, ty)
+    observer: ir_runtime(^m, ^b, "jet_reactive_effect", body, row)
     b.fresh[observer] = true
     observer
 }
 
 // `#Reactive { body }` and `ui.reactive_render(body)`: an effect the thread
 // retains, re-run whenever a signal its last run read changes.
-ir_reactive_rooted: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, executable: BodyLambda, span: Span) -> Int Never! {
-    body: ir_reactive_body(m, p, b, executable, "callback", span)
-    if body.len() != 3 -> return -1
-    _: ir_runtime(m, b, "jet_reactive_effect_rooted", body, -1)
+ir_reactive_rooted: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, executable: BodyLambda, span: Span) -> Int {
+    body: ir_reactive_body(^m, p, ^b, executable, "callback", span)
+    if body.len() != 3 { return -1 }
+    _: ir_runtime(^m, ^b, "jet_reactive_effect_rooted", body, -1)
     return -1
 }
 
@@ -231,11 +232,11 @@ ir_reactive_rooted: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, executable: Bo
 // { … })`: the runtime registry `export` names keeps the handler with the
 // invoke helper `role` builds; its slot Int names the button's click, the
 // input's drop, or its change (a click slot whose handler takes the text).
-ir_ui_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, executable: BodyLambda, export: String, role: String, span: Span) -> Int Never! {
-    body: ir_reactive_body(m, p, b, executable, role, span)
-    if body.len() != 3 -> return -1
-    row: ir_value_type(m, p, ty) ?? return ir_type_fail(b, span, ty)
-    slot: ir_runtime(m, b, export, body, row)
+ir_ui_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, executable: BodyLambda, export: String, role: String, span: Span) -> Int {
+    body: ir_reactive_body(^m, p, ^b, executable, role, span)
+    if body.len() != 3 { return -1 }
+    row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+    slot: ir_runtime(^m, ^b, export, body, row)
     b.fresh[slot] = true
     slot
 }
@@ -244,78 +245,78 @@ ir_ui_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, executable: 
 // on the item a web host's drop carries (jet_ui_web_drop), a Text (kind 0)
 // or URI (kind 1) item over `text`, which it takes over. The item ends after
 // the call.
-ir_ui_drop_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: Type, span: Span) Never! {
-    pointer_row: ir_pointer_row(m)
-    word_row: ir_word_row(m)
+ir_ui_drop_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: TypeID, span: Span) {
+    pointer_row: ir_pointer_row(^m)
+    word_row: ir_word_row(^m)
     a.f.result = word_row
-    env: ir_new_slot(a, pointer_row, IRSlotKind.Param, ir_intern_name(m, "env"))
-    kind: ir_new_slot(a, word_row, IRSlotKind.Param, ir_intern_name(m, "kind"))
-    text: ir_new_slot(a, ir_string_row(m), IRSlotKind.Param, ir_intern_name(m, "text"))
-    params: if ir_untag(ty) == .Fn(fn_params, _, _, _, _, _) -> fn_params else -> [Type]{}
-    if params.len() != 1 -> return ir_fail(a, span, "drop handler of {ir_type_name(ty)}")
+    env: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "env"))
+    kind: ir_new_slot(^a, word_row, IRSlotKind.Param, ir_intern_name(^m, "kind"))
+    text: ir_new_slot(^a, ir_string_row(^m), IRSlotKind.Param, ir_intern_name(^m, "text"))
+    params: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Fn(fn_params, _, _, _, _, _) { fn_params } else { [TypeID]{} }
+    if params.len() != 1 { return ir_fail(^a, span, "drop handler of {ir_type_name(m, p, ty)}") }
     item_ty: params[0]
-    item_row: ir_value_type(m, p, item_ty) ?? return ir_fail(a, span, "type {ir_type_name(item_ty)}")
-    row: ir_lazy_definition(p, item_ty) ?? return ir_fail(a, span, "drop item {ir_type_name(item_ty)}")
-    text_index: ir_variant_index(p, row, "Text") ?? return ir_fail(a, span, "drop item {ir_type_name(item_ty)} without Text")
-    uri_index: ir_variant_index(p, row, "URI") ?? return ir_fail(a, span, "drop item {ir_type_name(item_ty)} without URI")
+    item_row: ir_value_type(^m, p, item_ty) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, item_ty)}")
+    row: ir_lazy_definition(m, p, item_ty) ?? return ir_fail(^a, span, "drop item {ir_type_name(m, p, item_ty)}")
+    text_index: ir_variant_index(p, row, "Text") ?? return ir_fail(^a, span, "drop item {ir_type_name(m, p, item_ty)} without Text")
+    uri_index: ir_variant_index(p, row, "URI") ?? return ir_fail(^a, span, "drop item {ir_type_name(m, p, item_ty)} without URI")
     args: ir_row_args(m, p, item_row)
-    text_members: ir_variant_members(m, p, row, args, text_index) ?? return ir_fail(a, span, "payload of Text")
-    uri_members: ir_variant_members(m, p, row, args, uri_index) ?? return ir_fail(a, span, "payload of URI")
+    text_members: ir_variant_members(^m, p, row, args, text_index) ?? return ir_fail(^a, span, "payload of Text")
+    uri_members: ir_variant_members(^m, p, row, args, uri_index) ?? return ir_fail(^a, span, "payload of URI")
     if m.types[item_row].kind != .Pointer || text_members.len() != 1 || uri_members.len() != 1 || text_members[0].offset != uri_members[0].offset {
-        return ir_fail(a, span, "drop item layout of {ir_type_name(item_ty)}")
+        return ir_fail(^a, span, "drop item layout of {ir_type_name(m, p, item_ty)}")
     }
-    text_size: ir_enum_variant_box_size(m, p, row, args, text_index) ?? return ir_fail(a, span, "layout of {ir_type_name(item_ty)}")
-    uri_size: ir_enum_variant_box_size(m, p, row, args, uri_index) ?? return ir_fail(a, span, "layout of {ir_type_name(item_ty)}")
-    item: ir_box_alloc(m, a, if text_size > uri_size -> text_size else -> uri_size, item_row)
-    first: ir_word_const(m, a, text_index)
-    step: ir_word_const(m, a, uri_index - text_index)
-    shift: ir_word_op(m, a, IROp.Mul, kind, step)
-    discriminant: ir_word_op(m, a, IROp.Add, first, shift)
-    ir_emit(a.f, IROp.Store, -1, item, 0, discriminant, a.line)
-    ir_member_store(m, p, a, item, text_members[0], text)
-    _: ir_call_closure(m, p, a, env, [Int]{item}, -1)
-    ir_emit(a.f, IROp.Drop, -1, item, -1, -1, a.line)
-    done: ir_word_const(m, a, 0)
-    ir_emit(a.f, IROp.Return, -1, done, -1, -1, a.line)
+    text_size: ir_enum_variant_box_size(^m, p, row, args, text_index) ?? return ir_fail(^a, span, "layout of {ir_type_name(m, p, item_ty)}")
+    uri_size: ir_enum_variant_box_size(^m, p, row, args, uri_index) ?? return ir_fail(^a, span, "layout of {ir_type_name(m, p, item_ty)}")
+    item: ir_box_alloc(p, ^m, ^a, if text_size > uri_size { text_size } else { uri_size }, item_row)
+    first: ir_word_const(^m, ^a, text_index)
+    step: ir_word_const(^m, ^a, uri_index - text_index)
+    shift: ir_word_op(p, ^m, ^a, IROp.Mul, kind, step)
+    discriminant: ir_word_op(p, ^m, ^a, IROp.Add, first, shift)
+    ir_emit(^a.f, IROp.Store, -1, item, 0, discriminant, a.line)
+    ir_member_store(^m, p, ^a, item, text_members[0], text)
+    _: ir_call_closure(^m, p, ^a, env, [Int]{item}, -1)
+    ir_emit(^a.f, IROp.Drop, -1, item, -1, -1, a.line)
+    done: ir_word_const(^m, ^a, 0)
+    _: ir_emit(^a.f, IROp.Return, -1, done, -1, -1, a.line)
 }
 
 // The Signal/Derived/Computed `get`/`set` and Effect `unsubscribe` /
 // `is_active` handle methods; None leaves any other to ir_handle_method.
-ir_reactive_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int? Never! {
+ir_reactive_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int? {
     if operation == {
         .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod -> {}
-        .DurationNew(_, _) | .LinesIter | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .JSONField | .JSONAt | .JSONInt | .JSONText | .JSONBool | .JSONFloat | .JSONToText | .JSONEqualUnordered | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> return None
+        .DurationNew(_, _) | .LinesIter | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> return None
     }
-    kind: ir_reactive_kind(p, ir_ty(m, p, b, receiver)) ?? return None
-    handle: ir_expr(m, p, b, receiver)
-    if ir_failed(b) || handle < 0 -> return Val(-1)
+    kind: ir_reactive_kind(m, p, ir_ty(^m, p, b, receiver)) ?? return None
+    handle: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || handle < 0 { return Val(-1) }
     ^result: -1
     if operation == .ReactiveEffectMethod {
-        if kind != "Effect" -> return Val(ir_fail_slot(b, span, "Effect method on {kind}"))
-        if ir_unit_type(ty) {
-            _: ir_runtime(m, b, "jet_reactive_effect_unsubscribe", [Int]{handle}, -1)
+        if kind != "Effect" { return Val(ir_fail_slot(^b, span, "Effect method on {kind}")) }
+        if ir_unit_type(m, p, ty) {
+            _: ir_runtime(^m, ^b, "jet_reactive_effect_unsubscribe", [Int]{handle}, -1)
         } else {
-            row: ir_value_type(m, p, ty) ?? return Val(ir_type_fail(b, span, ty))
-            result = ir_runtime(m, b, "jet_reactive_effect_active", [Int]{handle}, row)
+            row: ir_value_type(^m, p, ty) ?? return Val(ir_type_fail(m, p, ^b, span, ty))
+            result = ir_runtime(^m, ^b, "jet_reactive_effect_active", [Int]{handle}, row)
         }
     } else if operation == .ReactiveSet {
         if kind != "Signal" || args.len() != 1 {
-            return Val(ir_fail_slot(b, span, "{kind}.set with {args.len()} arguments"))
+            return Val(ir_fail_slot(^b, span, "{kind}.set with {args.len()} arguments"))
         }
-        ^slot: ir_word_const(m, b, 0)
-        if !ir_unit_type(ir_reactive_element(ir_ty(m, p, b, receiver))) {
-            value: ir_expr(m, p, b, args[0])
-            if ir_failed(b) || value < 0 -> return Val(-1)
-            slot = ir_reactive_moved_slot(m, p, b, value, span)
-            if ir_failed(b) -> return Val(-1)
+        ^slot: ir_word_const(^m, ^b, 0)
+        if !ir_unit_type(m, p, ir_reactive_element(m, p, ir_ty(^m, p, b, receiver))) {
+            value: ir_expr(^m, p, ^b, args[0])
+            if ir_failed(b) || value < 0 { return Val(-1) }
+            slot = ir_reactive_moved_slot(^m, p, ^b, value, span)
+            if ir_failed(b) { return Val(-1) }
         }
-        _: ir_runtime(m, b, "jet_reactive_cell_set", [Int]{handle, slot}, -1)
+        _: ir_runtime(^m, ^b, "jet_reactive_cell_set", [Int]{handle, slot}, -1)
     } else {
         if kind == "Effect" || args.len() != 0 {
-            return Val(ir_fail_slot(b, span, "{kind}.get with {args.len()} arguments"))
+            return Val(ir_fail_slot(^b, span, "{kind}.get with {args.len()} arguments"))
         }
-        result = ir_reactive_read(m, p, b, ty, handle, "jet_reactive_cell_get", span)
+        result = ir_reactive_read(^m, p, ^b, ty, handle, "jet_reactive_cell_get", span)
     }
-    ir_release(m, b, handle)
+    ir_release(m, ^b, handle)
     Val(result)
 }

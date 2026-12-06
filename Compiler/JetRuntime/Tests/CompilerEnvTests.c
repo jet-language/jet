@@ -52,9 +52,11 @@ int main(int argc, char **argv) {
             text("EMPTY"), bytes(NULL, 0), text("A"), text("last"),
             text("a"), text("lower"), text("EQ"), text("x=y"),
             text("=hidden"), text("drive")};
-        List changed_rows[] = {text("\xff"), text("v\xfe"), text("EMPTY"), bytes(NULL, 0),
-            text("a"), text("lower"), text("EQ"), text("x=y"),
-            text("=hidden"), text("drive"), text("Z"), text("changed")};
+        // A write lands in the task's context overlay (#7016): the
+        // replaced Z keeps its stored position and the removed A drops out.
+        List changed_rows[] = {text("Z"), text("changed"), text("\xff"), text("v\xfe"),
+            text("EMPTY"), bytes(NULL, 0), text("a"), text("lower"),
+            text("EQ"), text("x=y"), text("=hidden"), text("drive")};
         List startup = bytes(startup_rows, 16), logical = bytes(logical_rows, 14),
              changed = bytes(changed_rows, 12);
         W result = jet_rt_compiler_env_fixture(&startup, &logical, &changed);

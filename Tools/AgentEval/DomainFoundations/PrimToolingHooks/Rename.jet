@@ -20,27 +20,27 @@ Span: struct {
 
 // The spans of the `old_name` identifier tokens in a lex report.
 identifier_spans: fn(report: String) -> [Span] Err! {
-    facts: json.parse(report) ?? return Err("lex report is not JSON: {err}")
+    facts: json.parse(report) !! return Err("lex report is not JSON: {err:Debug}")
     compiler: facts.get("compiler") ?? return Err("lex report has no compiler facts")
     value: compiler.get("value") ?? return Err("lex report has no value")
     tokens: value.get("tokens") ?? return Err("lex report has no tokens")
     ^spans: [Span]{}
     ^index: 0
     loop {
-        token: tokens.at(index) ?? break
+        token: tokens.at(index) !! break
         index += 1
-        kind: token.get("kind") ?? next
-        text: token.get("text") ?? next
-        if (kind.text() ?? "") != "identifier" || (text.text() ?? "") != "old_name" -> next
+        kind: token.get("kind") ?? skip
+        text: token.get("text") ?? skip
+        if (kind.text() !! "") != "identifier" || (text.text() !! "") != "old_name" { skip }
         span: token.get("span") ?? return Err("token {index - 1} has no span")
         start: span.get("start") ?? return Err("token {index - 1} has no span start")
         end: span.get("end") ?? return Err("token {index - 1} has no span end")
-        spans.push(Span{start: start.int() ?? 0, end: end.int() ?? 0})
+        spans.push(Span{start: start.int() !! 0, end: end.int() !! 0})
     }
     Ok(spans)
 }
 
-occurrences: fn(bytes: [U8], needle: String) -> Int Never! {
+occurrences: fn(bytes: [U8], needle: String) -> Int {
     pattern: needle.bytes()
     ^count: 0
     ^at: 0
@@ -61,32 +61,32 @@ occurrences: fn(bytes: [U8], needle: String) -> Int Never! {
 }
 
 rename_probe: fn() -[Env, Exec, FS, Time.Wait]> String Err! {
-    root: files.cwd() ?? return Err("cannot read the working directory: {err}")
+    root: files.cwd() !! return Err("cannot read the working directory: {err:Debug}")
     jet: process.env_get_or("JET", "")
-    if jet == "" -> return Err("JET must name the jet binary whose lexer facts drive the rename")
+    if jet == "" { return Err("JET must name the jet binary whose lexer facts drive the rename") }
     source_path: "{root}/{PROBE}/Pkg/input.jet"
-    raw: files.read_bytes(source_path) ?? return Err("cannot read {source_path}: {err}")
-    lexed: process.cmd([String]{jet.copy(), "inspect", "compiler", "lex", source_path.copy()}).cwd(root).run() ?? return Err("cannot start {jet}: {err}")
-    if lexed.code != 0 -> return Err(lexed.errors)
-    spans: identifier_spans(lexed.output) ?? return Err(err)
+    raw: files.read_bytes(source_path) !! return Err("cannot read {source_path}: {err:Debug}")
+    lexed: process.cmd([String]{jet.copy(), "inspect", "compiler", "lex", source_path.copy()}).cwd(root).run() !! return Err("cannot start {jet}: {err:Debug}")
+    if lexed.code != 0 { return Err(lexed.errors) }
+    spans: identifier_spans(lexed.output) !! return Err(err)
     ^out: [U8]{}
     ^at: 0
     loop span in spans {
         if span.start < at || span.end > raw.len() || span.end < span.start {
             return Err("token span {span.start}..{span.end} is outside the source")
         }
-        loop byte in raw[at..<span.start] -> out.push(byte)
-        loop byte in "new_name".bytes() -> out.push(byte)
+        loop byte in raw[at..<span.start] { out.push(byte) }
+        loop byte in "new_name".bytes() { out.push(byte) }
         at = span.end
     }
-    loop byte in raw[at..<raw.len()] -> out.push(byte)
+    loop byte in raw[at..<raw.len()] { out.push(byte) }
     out_path: "{root}/{PROBE}/Pkg/renamed.jet"
-    files.write_bytes(out_path, out) ?? return Err("cannot write {out_path}: {err}")
-    if occurrences(out, "new_name") != 2 -> return Err("rename count")
+    files.write_bytes(out_path, out) !! return Err("cannot write {out_path}: {err:Debug}")
+    if occurrences(out, "new_name") != 2 { return Err("rename count") }
     if occurrences(out, "old_name text") == 0 || occurrences(out, "\"old_name literal\"") == 0 {
         return Err("trivia changed")
     }
     Ok("renamed identifiers={spans.len()}; preserved comment/literal=true; output={out_path}")
 }
 
-run: fn() { print(rename_probe() ?? process.fail(1, "rename: {err}")) }
+run: fn() { print(rename_probe() !! process.fail(1, "rename: {err:Debug}")) }

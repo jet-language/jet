@@ -1,0 +1,61 @@
+package: {
+    name: "crypto_envelope_contract"
+    authority: { allow: [IO, Rand] }
+}
+
+// The misuse-resistant core.crypto surface: seal, open, sign and verify take
+// no nonce and no algorithm, and every failure is a typed refusal.
+use crypto: core.crypto
+
+error_name: fn(error: crypto.CryptoError) -> String {
+    if error == {
+        .OpenFailed -> "OpenFailed"
+        .VerifyFailed -> "VerifyFailed"
+        .KeyRejected -> "KeyRejected"
+        .Length -> "Length"
+        .Unavailable -> "Unavailable"
+    }
+}
+
+opened: fn(identity: crypto.X25519SecretKey, bytes: [U8], aad: [U8]) -> String {
+    if crypto.open(identity, crypto.Sealed{bytes: bytes.copy()}, aad) == {
+        .Ok(plain) -> "opened {plain.len()} bytes"
+        .Err(error) -> "refused {error_name(error)}"
+    }
+}
+
+run: fn() {
+    alice: crypto.X25519SecretKey.new_random() !! panic("alice key")
+    mallory: crypto.X25519SecretKey.new_random() !! panic("mallory key")
+    plain: "attack at dawn".bytes()
+    aad: "tenant-7".bytes()
+
+    first: crypto.seal([alice.public_key()], plain, aad) !! panic("seal")
+    second: crypto.seal([alice.public_key()], plain, aad) !! panic("seal again")
+    first_bytes: crypto.sealed_bytes(first)
+    print("seal: fresh nonce per seal = {first_bytes != crypto.sealed_bytes(second)}")
+    back: crypto.open(alice, crypto.Sealed{bytes: first_bytes.copy()}, aad) !! panic("open")
+    print("open: round trip = {back == plain}")
+    print("open: wrong recipient -> {opened(mallory, first_bytes.copy(), aad)}")
+    print("open: wrong aad -> {opened(alice, first_bytes.copy(), "tenant-8".bytes())}")
+    ^tampered: first_bytes.copy()
+    last: tampered.len() - 1
+    tampered[last] = (U8{Int{tampered[last]} ~ 1})
+    print("open: flipped tag bit -> {opened(alice, tampered, aad)}")
+    if crypto.seal([crypto.X25519PublicKey]{}, plain, aad) == {
+        .Ok(_) -> print("seal: no recipients -> sealed")
+        .Err(error) -> print("seal: no recipients -> refused {error_name(error)}")
+    }
+
+    signer: crypto.SigningKey.new_random() !! panic("signer")
+    other: crypto.SigningKey.new_random() !! panic("other signer")
+    signature: crypto.sign(signer, plain) !! panic("sign")
+    print("sign: signature bytes = {signature.bytes.len()}")
+    print("verify: genuine = {crypto.verify(signer.public_key(), plain, signature) !! panic("verify")}")
+    print("verify: altered message = {crypto.verify(signer.public_key(), "attack at dusk".bytes(), signature) !! panic("verify altered")}")
+    print("verify: other key = {crypto.verify(other.public_key(), plain, signature) !! panic("verify other")}")
+    if crypto.Signature.from_bytes([U8]{1, 2, 3}) == {
+        .Ok(_) -> print("signature: short bytes -> accepted")
+        .Err(error) -> print("signature: short bytes -> refused {error_name(error)}")
+    }
+}

@@ -1,10 +1,13 @@
-// Regression tests for package `layers:` rules (E0646 Jet.ImportPointsUpALayer):
-// - upward imports are refused naming both modules and both layers
+// Regression tests for package `layers:` rules (E0646 Jet.ImportPointsUpALayer
+// and unified Core E1012 Jet.UpwardCoreLayerReference):
+// - P22 top-first ordered list (`layers: [ui, domain, storage]`) refuses upward imports
+// - grouped multi-module layers (`layers: [top: ["a"], low: ["b"]]`) enforce top-first order
 // - every layer violation across a package is reported in one pass
 // - downward, same-layer, nested-subtree, and trait-inversion imports pass
 // - dedicated test files are exempt from layer restrictions
-// - cross-package dependency layers enforce order across loaded packages
-// - invalid manifests (duplicate module across layers) are refused
+// - cross-package dependency layers and workspace `layers:` inheritance enforce order
+// - unified Core layer checking runs through PackageLayers using Core's loaded manifest
+// - invalid manifests (duplicate layer or duplicate module across layers) are refused
 use {
     jet_foundation.[
         Diagnostic,
@@ -19,36 +22,41 @@ use {
         JetDriverAuthorizedSourceRoot,
         JetDriverAuthorizedSourceSnapshot,
         JetDriverCompileRequest,
+        JetDriverCoreSource,
         JetDriverHostFacts,
+        JetDriverSourceDocument,
+        JetDriverSourceUnit,
+        jet_driver_check_package_core_layers,
+        jet_driver_core_text,
         jet_driver_load,
         jet_driver_report_problems,
     ]
     jet_eval.[jet_eval_default_config]
+    jet_sema.[SemaSourceOrigin]
 }
 
 priv layer_test_file: fn(root: String, rel: String, source: String) -> JetDriverAuthorizedSourceFile {
-    JetDriverAuthorizedSourceFile{path: "{root}/{rel}", relative_path: rel, identity: "{root}:{rel}", source: source}
+    JetDriverAuthorizedSourceFile{path: "{root}/{rel}", relative_path: rel.copy(), identity: "{root}:{rel}", source: source.copy()}
 }
 
-priv layer_test_load: fn(roots: [JetDriverAuthorizedSourceRoot], entry_root: String, entry_path: String) -> [Diagnostic] {
+priv layer_test_load: fn(roots: [JetDriverAuthorizedSourceRoot], entry_root: String, entry_path: String, workspace_manifest: JetDriverSourceDocument?{None}) -> [Diagnostic] Err! {
     request: JetDriverCompileRequest{
-        authorized_sources: JetDriverAuthorizedSourceSnapshot{roots: roots, entry_root_identity: entry_root, entry_path: entry_path},
+        authorized_sources: JetDriverAuthorizedSourceSnapshot{roots: roots.copy(), entry_root_identity: entry_root.copy(), entry_path: entry_path.copy(), workspace_manifest: workspace_manifest.copy()},
         canonical_effects: EffectModuleSource{source: "", line_starts: [], decls: []},
         core_sources: [],
         host_facts: JetDriverHostFacts{target_triple: None, active_os: None, compiler_identity: None},
         eval_config: jet_eval_default_config(),
-        record_store: None,
         trace_sink: None,
         compiler_threads: compiler_threads_single(),
     }
-    load: jet_driver_load(request)
+    load: jet_driver_load(request)!
     load.diagnostics
 }
 
 priv layer_test_e0646: fn(diagnostics: [Diagnostic]) -> [Int] {
     ^found: [Int]{}
     loop (index, item) in diagnostics {
-        if item.code == "E0646" -> found.push(index)
+        if item.code == "E0646" { found.push(index) }
     }
     found
 }
@@ -57,11 +65,7 @@ priv layer_test_e0646: fn(diagnostics: [Diagnostic]) -> [Int] {
     manifest: `name: "app"
 version: "0.1.0"
 edition: "2026"
-layers: {
-    storage: ["storage"]
-    domain: ["domain"]
-    ui: ["ui"]
-}
+layers: [ui, domain, storage]
 `
     storage_source: `use ui
 
@@ -86,13 +90,13 @@ run: fn() { _: storage.load() }
         ),
     }
     root: JetDriverAuthorizedSourceRoot{canonical_path: "/app", identity: "app-root", allow_hardlinks: false, files: files, foreign_cache_files: []}
-    diagnostics: layer_test_load([JetDriverAuthorizedSourceRoot]{root}, "app-root", "/app/run.jet")
+    diagnostics: layer_test_load([JetDriverAuthorizedSourceRoot]{root}, "app-root", "/app/run.jet")!
     errors: layer_test_e0646(diagnostics)
     assert_eq(errors.len(), 1)
     assert_eq(diagnostics[errors[0]].what, "`app.storage` in layer `storage` cannot import `app.ui` in higher layer `ui`")
     assert_eq(diagnostics[errors[0]].source_path, "storage.jet")
     rendered: jet_driver_report_problems("storage.jet", storage_source, diagnostics, false, false)
-    expected: "Error: Jet.ImportPointsUpALayer: `app.storage` in layer `storage` cannot import `app.ui` in higher layer `ui`\n  --> storage.jet:1:1\n    |\n  1 | use ui\n    | ^^^^^^\n Why: The package's `layers:` table orders layers lowest first, and imports may only point to the same layer or a lower one\n Fix: Move the code that imports `app.ui` up to layer `ui`, move what it needs down to `storage` or lower, or invert the dependency through a trait in `storage`\nMore: jet-lang.dev/e/Jet.ImportPointsUpALayer\n"
+    expected: "Error: Jet.ImportPointsUpALayer: `app.storage` in layer `storage` cannot import `app.ui` in higher layer `ui`\n  --> storage.jet:1:1\n    |\n  1 | use ui\n    | ^^^^^^\n Why: The package's `layers:` table orders layers top to bottom, and imports may only point to the same layer or a lower one\n Fix: Move the code that imports `app.ui` up to layer `ui`, move what it needs down to `storage` or lower, or invert the dependency through a trait in `storage`\nMore: jet-lang.dev/e/Jet.ImportPointsUpALayer\n"
     assert(rendered.starts_with(expected), "rendered E0646 did not match expected UI snapshot:\n{rendered}")
 }
 
@@ -100,11 +104,7 @@ run: fn() { _: storage.load() }
     manifest: `name: "app"
 version: "0.1.0"
 edition: "2026"
-layers: {
-    storage: ["storage"]
-    domain: ["domain"]
-    ui: ["ui"]
-}
+layers: [ui, domain, storage]
 `
     files: [JetDriverAuthorizedSourceFile]{
         layer_test_file("/app", "package.jet", manifest),
@@ -145,13 +145,13 @@ run: fn() {
         ),
     }
     root: JetDriverAuthorizedSourceRoot{canonical_path: "/app", identity: "app-root", allow_hardlinks: false, files: files, foreign_cache_files: []}
-    diagnostics: layer_test_load([JetDriverAuthorizedSourceRoot]{root}, "app-root", "/app/run.jet")
+    diagnostics: layer_test_load([JetDriverAuthorizedSourceRoot]{root}, "app-root", "/app/run.jet")!
     errors: layer_test_e0646(diagnostics)
     // All 3 upward imports (`storage -> domain`, `storage -> ui`, `domain -> ui`)
     // are reported in a single pass.
     assert_eq(errors.len(), 3)
     ^whats: [String]{}
-    loop idx in errors -> whats.push("{diagnostics[idx].what}")
+    loop idx in errors { whats.push("{diagnostics[idx].what}") }
     assert(whats.contains("`app.storage` in layer `storage` cannot import `app.domain` in higher layer `domain`"))
     assert(whats.contains("`app.storage` in layer `storage` cannot import `app.ui` in higher layer `ui`"))
     assert(whats.contains("`app.domain` in layer `domain` cannot import `app.ui` in higher layer `ui`"))
@@ -161,11 +161,7 @@ run: fn() {
     manifest: `name: "app"
 version: "0.1.0"
 edition: "2026"
-layers: {
-    storage: ["storage"]
-    domain: ["domain"]
-    ui: ["ui"]
-}
+layers: [ui, domain, storage]
 `
     files: [JetDriverAuthorizedSourceFile]{
         layer_test_file("/app", "package.jet", manifest),
@@ -217,7 +213,7 @@ run: fn() { _: ui.show() }
         ),
     }
     root: JetDriverAuthorizedSourceRoot{canonical_path: "/app", identity: "app-root", allow_hardlinks: false, files: files, foreign_cache_files: []}
-    diagnostics: layer_test_load([JetDriverAuthorizedSourceRoot]{root}, "app-root", "/app/run.jet")
+    diagnostics: layer_test_load([JetDriverAuthorizedSourceRoot]{root}, "app-root", "/app/run.jet")!
     errors: layer_test_e0646(diagnostics)
     assert_eq(errors.len(), 0)
 }
@@ -226,10 +222,7 @@ run: fn() { _: ui.show() }
     manifest: `name: "app"
 version: "0.1.0"
 edition: "2026"
-layers: {
-    storage: ["storage"]
-    ui: ["ui"]
-}
+layers: [ui, storage]
 `
     files: [JetDriverAuthorizedSourceFile]{
         layer_test_file("/app", "package.jet", manifest),
@@ -259,7 +252,7 @@ show: fn() -> String { storage.seed() }
         ),
     }
     root: JetDriverAuthorizedSourceRoot{canonical_path: "/app", identity: "app-root", allow_hardlinks: false, files: files, foreign_cache_files: []}
-    diagnostics: layer_test_load([JetDriverAuthorizedSourceRoot]{root}, "app-root", "/app/storage/repo_test.jet")
+    diagnostics: layer_test_load([JetDriverAuthorizedSourceRoot]{root}, "app-root", "/app/storage/repo_test.jet")!
     errors: layer_test_e0646(diagnostics)
     assert_eq(errors.len(), 0)
 }
@@ -272,10 +265,76 @@ deps: {
     low_pkg: ../low_pkg,
     high_pkg: ../high_pkg,
 }
-layers: {
-    low: ["low_pkg"]
-    high: ["high_pkg"]
-    top: ["app"]
+layers: [
+    top: ["app"],
+    high: ["high_pkg"],
+    low: ["low_pkg"],
+]
+`
+    low_manifest: `name: "low_pkg"
+version: "0.1.0"
+edition: "2026"
+deps: {
+    high_pkg: ../high_pkg,
+}
+`
+    high_manifest: `name: "high_pkg"
+version: "0.1.0"
+edition: "2026"
+`
+    app_root: JetDriverAuthorizedSourceRoot{
+        canonical_path: "/ws/app",
+        identity: "app-root",
+        allow_hardlinks: false,
+        files: [JetDriverAuthorizedSourceFile]{
+            layer_test_file("/ws/app", "package.jet", app_manifest),
+            layer_test_file("/ws/app", "run.jet", "use low_pkg\n\nrun: fn() {{ _: low_pkg.read() }}\n"),
+        },
+        foreign_cache_files: [],
+    }
+    low_root: JetDriverAuthorizedSourceRoot{
+        canonical_path: "/ws/low_pkg",
+        identity: "low-root",
+        allow_hardlinks: false,
+        files: [JetDriverAuthorizedSourceFile]{
+            layer_test_file("/ws/low_pkg", "package.jet", low_manifest),
+            layer_test_file("/ws/low_pkg", "Source/Low.jet", "use high_pkg\n\nread: fn() -> Int {{ high_pkg.top() }}\n"),
+        },
+        foreign_cache_files: [],
+    }
+    high_root: JetDriverAuthorizedSourceRoot{
+        canonical_path: "/ws/high_pkg",
+        identity: "high-root",
+        allow_hardlinks: false,
+        files: [JetDriverAuthorizedSourceFile]{
+            layer_test_file("/ws/high_pkg", "package.jet", high_manifest),
+            layer_test_file("/ws/high_pkg", "Source/High.jet", "top: fn() -> Int {{ 7 }}\n"),
+        },
+        foreign_cache_files: [],
+    }
+    diagnostics: layer_test_load([JetDriverAuthorizedSourceRoot]{app_root, low_root, high_root}, "app-root", "/ws/app/run.jet")!
+    errors: layer_test_e0646(diagnostics)
+    assert_eq(errors.len(), 1)
+    assert_eq(diagnostics[errors[0]].what, "`low_pkg.Source.Low` in layer `low` cannot import `high_pkg.Source.High` in higher layer `high`")
+}
+
+#Test("package_layers_inherits_workspace_manifest_layers") {
+    workspace_manifest: `name: "ws"
+version: "0.1.0"
+edition: "2026"
+members: ["app", "low_pkg", "high_pkg"]
+layers: [
+    top: ["app"],
+    high: ["high_pkg"],
+    low: ["low_pkg"],
+]
+`
+    app_manifest: `name: "app"
+version: "0.1.0"
+edition: "2026"
+deps: {
+    low_pkg: ../low_pkg,
+    high_pkg: ../high_pkg,
 }
 `
     low_manifest: `name: "low_pkg"
@@ -319,29 +378,114 @@ edition: "2026"
         },
         foreign_cache_files: [],
     }
-    diagnostics: layer_test_load([JetDriverAuthorizedSourceRoot]{app_root, low_root, high_root}, "app-root", "/ws/app/run.jet")
+    ws_doc: JetDriverSourceDocument{path: "/ws/package.jet", source: workspace_manifest}
+    diagnostics: layer_test_load([JetDriverAuthorizedSourceRoot]{app_root, low_root, high_root}, "app-root", "/ws/app/run.jet", Val(ws_doc))!
     errors: layer_test_e0646(diagnostics)
     assert_eq(errors.len(), 1)
     assert_eq(diagnostics[errors[0]].what, "`low_pkg.Source.Low` in layer `low` cannot import `high_pkg.Source.High` in higher layer `high`")
 }
 
-#Test("package_layers_rejects_duplicate_module_across_layers") {
-    manifest: `name: "app"
+#Test("package_layers_checks_core_upward_reference_through_unified_mechanism") {
+    core_manifest: `name: "core"
+version: "0.0.1"
+edition: "2026"
+layers: [
+    system: ["core.files"],
+    data: ["core.collections"],
+]
+`
+    set_source: `use upward_layer_probe_files: core.files
+
+probe: fn(path: String) -> String { upward_layer_probe_files.basename(path) }
+`
+    root: JetDriverAuthorizedSourceRoot{
+        canonical_path: "/core-check",
+        identity: "core-check-root",
+        allow_hardlinks: false,
+        files: [JetDriverAuthorizedSourceFile]{
+            layer_test_file("/core-check", "package.jet", core_manifest),
+            layer_test_file("/core-check", "core.jet", "run: fn() {{}}\n"),
+        },
+        foreign_cache_files: [],
+    }
+    request: JetDriverCompileRequest{
+        authorized_sources: JetDriverAuthorizedSourceSnapshot{roots: [JetDriverAuthorizedSourceRoot]{root}, entry_root_identity: "core-check-root", entry_path: "/core-check/core.jet"},
+        canonical_effects: EffectModuleSource{source: "", line_starts: [], decls: []},
+        core_sources: [],
+        host_facts: JetDriverHostFacts{target_triple: None, active_os: None, compiler_identity: None},
+        eval_config: jet_eval_default_config(),
+        trace_sink: None,
+        compiler_threads: compiler_threads_single(),
+    }
+    load: jet_driver_load(request)!
+    assert_eq(load.packages.len(), 1)
+    assert_eq(load.packages[0].name, "core")
+    assert_eq(load.packages[0].layers.len(), 2)
+    core_sources: [JetDriverCoreSource]{
+        JetDriverCoreSource{
+            module_name: "core.collections.set",
+            alias: "set",
+            path: "Core/Collections/Set.jet",
+            owner: "",
+            owned_members: [],
+            runtime: false,
+            text: jet_driver_core_text(set_source),
+        },
+    }
+    units: [JetDriverSourceUnit]{
+        JetDriverSourceUnit{
+            root_index: -1,
+            file_index: 0,
+            root_identity: "core",
+            package_identity: "core",
+            module_name: "core.collections.set",
+            path: "Core/Collections/Set.jet",
+            relative_path: "Core/Collections/Set.jet",
+            source_segments: [],
+            source_origin: SemaSourceOrigin.Snapshot,
+            in_namespace: false,
+            embedded: true,
+        },
+    }
+    ^core_diags: [Diagnostic]{}
+    jet_driver_check_package_core_layers(load.packages, core_sources, units, ^core_diags)
+    assert_eq(core_diags.len(), 1)
+    assert_eq(core_diags[0].code, "E1012")
+    assert_eq(core_diags[0].what, "`core.collections.set` in Core layer `data` names `core.files` of the higher layer `system`")
+    assert(core_diags[0].why.contains("orders Core's modules top to bottom"))
+}
+
+#Test("package_layers_rejects_duplicate_module_and_duplicate_layer") {
+    dup_module_manifest: `name: "app"
 version: "0.1.0"
 edition: "2026"
-layers: {
-    low: ["shared"]
-    high: ["shared"]
-}
+layers: [
+    high: ["shared"],
+    low: ["shared"],
+]
 `
-    files: [JetDriverAuthorizedSourceFile]{
-        layer_test_file("/app", "package.jet", manifest),
+    files_a: [JetDriverAuthorizedSourceFile]{
+        layer_test_file("/app", "package.jet", dup_module_manifest),
         layer_test_file("/app", "run.jet", "run: fn() {{}}\n"),
     }
-    root: JetDriverAuthorizedSourceRoot{canonical_path: "/app", identity: "app-root", allow_hardlinks: false, files: files, foreign_cache_files: []}
-    diagnostics: layer_test_load([JetDriverAuthorizedSourceRoot]{root}, "app-root", "/app/run.jet")
-    assert(diagnostics.len() >= 1)
-    assert(diagnostics[0].why.contains("listed in more than one layer") || diagnostics[0].what.contains("listed in more than one layer"))
+    root_a: JetDriverAuthorizedSourceRoot{canonical_path: "/app", identity: "app-root", allow_hardlinks: false, files: files_a, foreign_cache_files: []}
+    diagnostics_a: layer_test_load([JetDriverAuthorizedSourceRoot]{root_a}, "app-root", "/app/run.jet")!
+    assert(diagnostics_a.len() >= 1)
+    assert(diagnostics_a[0].why.contains("listed in more than one layer") || diagnostics_a[0].what.contains("listed in more than one layer"))
+
+    dup_layer_manifest: `name: "app"
+version: "0.1.0"
+edition: "2026"
+layers: [ui, ui]
+`
+    files_b: [JetDriverAuthorizedSourceFile]{
+        layer_test_file("/app", "package.jet", dup_layer_manifest),
+        layer_test_file("/app", "run.jet", "run: fn() {{}}\n"),
+    }
+    root_b: JetDriverAuthorizedSourceRoot{canonical_path: "/app", identity: "app-root", allow_hardlinks: false, files: files_b, foreign_cache_files: []}
+    diagnostics_b: layer_test_load([JetDriverAuthorizedSourceRoot]{root_b}, "app-root", "/app/run.jet")!
+    assert(diagnostics_b.len() >= 1)
+    assert(diagnostics_b[0].why.contains("declared more than once") || diagnostics_b[0].what.contains("declared more than once"))
 }
 
 #Test("report_problems_deduplicates_and_hides_follow_on_errors") {

@@ -6,29 +6,53 @@
 // the declaration access convention. A Type-derived default is represented by
 // its FunctionDefaultRef; this layer never invents an expression for it.
 use jet_foundation.[
+    ASTTables,
+    AST_EMPTY_CALL_ARG_FLAGS,
     AccessConvention,
     BinderRef,
     CallArg,
     CallContractRow,
     CallLabel,
     Diagnostic,
-    Expr,
+    ExprNode,
     FunctionCallMetadata,
     FunctionDefaultRef,
+    Interner,
+    InternerDelta,
+    NameTable,
     ParamZone,
     Span,
+    TextEdit,
     Type,
-    AST_EMPTY_CALL_ARG_FLAGS,
+    TypeID,
+    ast_over_expr_bool,
+    ast_over_expr_char,
+    ast_over_expr_enum_lit,
+    ast_over_expr_field,
+    ast_over_expr_float,
+    ast_over_expr_ident,
+    ast_over_expr_int,
+    ast_over_expr_kind,
+    ast_over_expr_paren,
+    ast_over_expr_str,
+    ast_over_expr_unary,
+    ast_over_name_text,
+    diagnostic_with_edit,
+    name_empty,
+    type_is_none,
+    type_none,
+    types_syntax,
+    types_view,
 ]
 
 SemaCallParam: struct {
     label: String,
     name: String,
     zone: ParamZone,
-    default: Expr?,
+    default: ExprNode?,
     default_ref: FunctionDefaultRef?,
     convention: AccessConvention,
-    ty: Type?,
+    ty: TypeID,
     variadic: Bool,
 }
 
@@ -63,63 +87,63 @@ SemaCallBinding: struct {
     rewrote: Bool,
 }
 
-sema_call_param_optional: fn(param: SemaCallParam) -> Bool Never! {
+sema_call_param_optional: fn(param: SemaCallParam) -> Bool {
     param.variadic || param.default != None || param.default_ref != None
 }
 
-sema_call_fn_param_label: fn(contract: [CallContractRow]?, metadata: FunctionCallMetadata?, index: Int, fallback_name: Bool) -> String Never! {
+sema_call_fn_param_label: fn(contract: [CallContractRow]?, metadata: FunctionCallMetadata?, index: Int, fallback_name: Bool) -> String {
     if contract == .Val(rows) {
-        if index >= 0 && index < rows.len() && rows[index].label != "" -> return rows[index].label
+        if index >= 0 && index < rows.len() && rows[index].label != "" { return rows[index].label.copy() }
         // An explicitly present contract with an empty label is the
         // unlabeled function-value ABI. Do not fall through to metadata's
         // local declaration name and accidentally make it public. A declared
         // function's either-zone parameter still answers to its own name.
         either: index >= 0 && index < rows.len() && rows[index].zone == ParamZone.Either
-        if !either || !fallback_name -> return ""
+        if !either || !fallback_name { return "" }
     }
     if fallback_name && metadata == .Val(row) {
-        if index >= 0 && index < row.names.len() -> return row.names[index]
+        if index >= 0 && index < row.names.len() { return row.names[index].copy() }
     }
     ""
 }
 
-sema_call_fn_param_name: fn(contract: [CallContractRow]?, metadata: FunctionCallMetadata?, index: Int) -> String Never! {
+sema_call_fn_param_name: fn(contract: [CallContractRow]?, metadata: FunctionCallMetadata?, index: Int) -> String {
     if metadata == .Val(row) {
-        if index >= 0 && index < row.names.len() -> return row.names[index]
+        if index >= 0 && index < row.names.len() { return row.names[index].copy() }
     }
     if contract == .Val(rows) {
-        if index >= 0 && index < rows.len() -> return rows[index].label
+        if index >= 0 && index < rows.len() { return rows[index].label.copy() }
     }
     ""
 }
 
-sema_call_fn_param_zone: fn(contract: [CallContractRow]?, index: Int) -> ParamZone Never! {
+sema_call_fn_param_zone: fn(contract: [CallContractRow]?, index: Int) -> ParamZone {
     if contract == .Val(rows) {
-        if index >= 0 && index < rows.len() -> return rows[index].zone
+        if index >= 0 && index < rows.len() { return rows[index].zone }
     }
     ParamZone.Either
 }
 
 sema_call_fn_param_default: fn(metadata: FunctionCallMetadata?, index: Int) -> FunctionDefaultRef? {
-    row: metadata ?? return None
-    if index < 0 || index >= row.defaults.len() -> None else -> row.defaults[index]
+    row: metadata.copy() ?? return None
+    if index < 0 || index >= row.defaults.len() { None } else { row.defaults[index].copy() }
 }
 
-sema_call_fn_param_variadic: fn(metadata: FunctionCallMetadata?, index: Int) -> Bool Never! {
-    row: metadata ?? return false
-    if index < 0 || index >= row.variadic.len() -> false else -> row.variadic[index]
+sema_call_fn_param_variadic: fn(metadata: FunctionCallMetadata?, index: Int) -> Bool {
+    row: metadata.copy() ?? return false
+    if index < 0 || index >= row.variadic.len() { false } else { row.variadic[index] }
 }
 
-sema_call_fn_param_convention: fn(metadata: FunctionCallMetadata?, index: Int) -> AccessConvention Never! {
-    row: metadata ?? return AccessConvention.Read
-    if index < 0 || index >= row.conventions.len() -> AccessConvention.Read else -> row.conventions[index]
+sema_call_fn_param_convention: fn(metadata: FunctionCallMetadata?, index: Int) -> AccessConvention {
+    row: metadata.copy() ?? return AccessConvention.Read
+    if index < 0 || index >= row.conventions.len() { AccessConvention.Read } else { row.conventions[index] }
 }
 
-sema_call_params_from_type_range: fn(ty: Type, offset: Int, fallback_name: Bool) -> [SemaCallParam]? {
-    if offset < 0 -> return None
-    if ty == {
+sema_call_params_from_type_range: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, offset: Int, fallback_name: Bool) -> [SemaCallParam]? {
+    if offset < 0 { return None }
+    if types_view(type_table, type_delta, ty) == {
         .Fn(params, _, _, contract, metadata, _) -> {
-            if offset > params.len() -> return None
+            if offset > params.len() { return None }
             ^result: [SemaCallParam]{}
             loop index in offset..<params.len() {
                 parameter_ty: params[index]
@@ -131,19 +155,19 @@ sema_call_params_from_type_range: fn(ty: Type, offset: Int, fallback_name: Bool)
                         default: None,
                         default_ref: sema_call_fn_param_default(metadata, index),
                         convention: sema_call_fn_param_convention(metadata, index),
-                        ty: Val(parameter_ty),
+                        ty: parameter_ty,
                         variadic: sema_call_fn_param_variadic(metadata, index),
                     },
                 )
             }
             Val(result)
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
-sema_call_params_from_type: fn(ty: Type) -> [SemaCallParam]? {
-    sema_call_params_from_type_range(ty, 0, true)
+sema_call_params_from_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> [SemaCallParam]? {
+    sema_call_params_from_type_range(type_table, type_delta, ty, 0, true)
 }
 
 // A function read as a value keeps its declaration's call surface: a
@@ -151,17 +175,17 @@ sema_call_params_from_type: fn(ty: Type) -> [SemaCallParam]? {
 // declaration, so its parameter names stay labels and its defaults stay
 // bound. A written function type or a lambda carries none and binds by
 // its contract alone.
-sema_call_params_from_value_type: fn(ty: Type) -> [SemaCallParam]? {
-    sema_call_params_from_type_range(ty, 0, sema_call_type_from_declaration(ty))
+sema_call_params_from_value_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> [SemaCallParam]? {
+    sema_call_params_from_type_range(type_table, type_delta, ty, 0, sema_call_type_from_declaration(type_table, type_delta, ty))
 }
 
-sema_call_type_from_declaration: fn(ty: Type) -> Bool Never! {
-    if ty == .Fn(_, _, _, _, metadata, _) -> return metadata != None
+sema_call_type_from_declaration: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == .Fn(_, _, _, _, metadata, _) { return metadata != None }
     false
 }
 
-sema_call_params_from_type_after: fn(ty: Type, offset: Int) -> [SemaCallParam]? {
-    sema_call_params_from_type_range(ty, offset, true)
+sema_call_params_from_type_after: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, offset: Int) -> [SemaCallParam]? {
+    sema_call_params_from_type_range(type_table, type_delta, ty, offset, true)
 }
 
 sema_call_diag_unknown_label: fn(callee: String, label: String, params: [SemaCallParam], span: Span) -> Diagnostic {
@@ -173,10 +197,10 @@ sema_call_diag_unknown_label: fn(callee: String, label: String, params: [SemaCal
                     break true
                 }
             } ?? false
-            if !already -> accepted.push(parameter.label)
+            if !already { accepted.push(parameter.label.copy()) }
         }
     }
-    fix: if accepted.len() > 0 -> "`{callee}` accepts `{accepted.join("`, `")}`" else -> "`{callee}` takes no labeled arguments"
+    fix: if accepted.len() > 0 { "`{callee}` accepts `{accepted.join("`, `")}`" } else { "`{callee}` takes no labeled arguments" }
     sema_error(
         "E0764",
         span,
@@ -202,40 +226,115 @@ sema_call_diag_ambiguous_positional: fn(callee: String, span: Span) -> Diagnosti
     sema_error("E0768", span, "this argument to `{callee}` follows a labeled one without a label", "labels bind by name, so a bare argument after one has no parameter to fill", "label this argument, or move it before the labeled ones")
 }
 
-sema_call_diag_required_label: fn(callee: String, label: String, span: Span) -> Diagnostic {
-    sema_error("E0769", span, "`{label}` is a label-only parameter of `{callee}`", "the `*` in the declaration requires the label, so the call says what the value means", "write `{label}: …` for this argument")
+sema_call_arg_preview: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, expr)
+            name: ident_view.name
+            ast_over_name_text(ast_names, own, name)
+        }
+        .Int -> {
+            int_view: ast_over_expr_int(tables, own, expr)
+            value: int_view.value
+            raw: int_view.raw
+            (if raw != name_empty() { ast_over_name_text(ast_names, own, raw) } else { "{value}" })
+        }
+        .Float -> {
+            float_view: ast_over_expr_float(tables, own, expr)
+            value: float_view.value
+            raw: float_view.raw
+            (if raw != name_empty() { ast_over_name_text(ast_names, own, raw) } else { "{value}" })
+        }
+        .Bool -> {
+            bool_view: ast_over_expr_bool(tables, own, expr)
+            value: bool_view.value
+            if value { "true" } else { "false" }
+        }
+        .Char -> {
+            char_view: ast_over_expr_char(tables, own, expr)
+            value: char_view.value
+            "'{ast_over_name_text(ast_names, own, value)}'"
+        }
+        .Str -> {
+            str_view: ast_over_expr_str(tables, own, expr)
+            parts: str_view.parts
+            if parts.len() == 1 {
+                if parts[0] == .Lit(text) { return "\"{ast_over_name_text(ast_names, own, text)}\"" }
+            }
+            "…"
+        }
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, expr)
+            base: field_view.base
+            member: field_view.member
+            head: sema_call_arg_preview(ast_names, tables, own, base)
+            if head != "…" { "{head}.{ast_over_name_text(ast_names, own, member)}" } else { "…" }
+        }
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, expr)
+            op: unary_view.op
+            operand: unary_view.operand
+            inner: sema_call_arg_preview(ast_names, tables, own, operand)
+            if inner == "…" { return "…" }
+            if op == {
+                .Neg -> "-{inner}"
+                .Not -> "!{inner}"
+                .Complement -> "~{inner}"
+            }
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expr)
+            inner: paren_view.value
+            sema_call_arg_preview(ast_names, tables, own, inner)
+        }
+        .EnumLit -> {
+            enum_lit_view: ast_over_expr_enum_lit(tables, own, expr)
+            enum_name: enum_lit_view.type_name
+            variant: enum_lit_view.variant_span
+            args: enum_lit_view.args
+            if args.len() == 0 { if enum_name == name_empty() { ".{variant}" } else { "{ast_over_name_text(ast_names, own, enum_name)}.{variant}" } } else { "…" }
+        }
+        .Absent -> "None"
+        .StrMatchLit | .BinMatchLit | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> "…"
+    }
+}
+
+sema_call_diag_required_label: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, callee: String, label: String, arg: CallArg) -> Diagnostic {
+    preview: sema_call_arg_preview(ast_names, tables, own, arg.expr)
+    diagnostic: sema_error("E0769", arg.span, "`{label}` is a label-only parameter of `{callee}`", "the `*` in the declaration requires the label, so the call says what the value means", "write `{label}: {preview}` for this argument")
+    diagnostic_with_edit(diagnostic, TextEdit{span: Span{start: arg.span.start, end: arg.span.start}, new_text: "{label}: "})
 }
 
 sema_call_arity_diagnostic: fn(callee: String, expected: Int, actual: Int, variadic: Bool, span: Span) -> Diagnostic {
     if {
-        variadic -> sema_error("E0104", span, "`{callee}` expects at least {expected} argument{if expected == 1 -> "" else -> "s"}, got {actual}", "every fixed parameter must receive a value before the variadic tail", "check how many values this function expects")
-        else -> sema_error("E0104", span, "`{callee}` expects {expected} argument{if expected == 1 -> "" else -> "s"}, got {actual}", "every argument must match a parameter", if callee == "this call" -> "check how many values this function expects" else -> "check the definition of `{callee}`")
+        variadic -> sema_error("E0104", span, "`{callee}` expects at least {expected} argument{if expected == 1 { "" } else { "s" }}, got {actual}", "every fixed parameter must receive a value before the variadic tail", "check how many values this function expects")
+        else -> sema_error("E0104", span, "`{callee}` expects {expected} argument{if expected == 1 { "" } else { "s" }}, got {actual}", "every argument must match a parameter", if callee == "this call" { "check how many values this function expects" } else { "check the definition of `{callee}`" })
     }
 }
 
 // A Core method's arity names the call, not a user definition.
 sema_call_core_arity_diagnostic: fn(callee: String, expected: Int, actual: Int, span: Span) -> Diagnostic {
-    sema_error("E0104", span, "`{callee}` expects {expected} argument{if expected == 1 -> "" else -> "s"}, got {actual}", "every argument must match a standard library function parameter", "check the call to `{callee}`")
+    sema_error("E0104", span, "`{callee}` expects {expected} argument{if expected == 1 { "" } else { "s" }}, got {actual}", "every argument must match a standard library function parameter", "check the call to `{callee}`")
 }
 
 sema_call_diag_spread: fn(callee: String, span: Span) -> Diagnostic {
     sema_error("E1312", span, "`{callee}` doesn't accept a spread argument", "call spread `f(...xs)` only works when the callee has a final variadic parameter", "pass arguments individually, or call a function whose last parameter is variadic")
 }
 
-sema_call_param_index: fn(params: [SemaCallParam], label: String) -> Int Never! {
+sema_call_param_index: fn(params: [SemaCallParam], label: String) -> Int {
     loop (index, param) in params {
-        if param.label == label -> return index
+        if param.label == label { return index }
     }
     -1
 }
 
-sema_call_source_ordered: fn(sources: [SemaCallArgSource]) -> Bool Never! {
+sema_call_source_ordered: fn(sources: [SemaCallArgSource]) -> Bool {
     ^last: -1
     ^saw_default: false
     loop source in sources {
         if source == {
             .Written(source_index) -> {
-                if saw_default || source_index < last -> return false
+                if saw_default || source_index < last { return false }
                 last = source_index
             }
             .Default(_) -> saw_default = true
@@ -244,7 +343,7 @@ sema_call_source_ordered: fn(sources: [SemaCallArgSource]) -> Bool Never! {
     true
 }
 
-sema_call_default_refs: fn(params: [SemaCallParam], sources: [SemaCallArgSource]) -> [FunctionDefaultRef] Never! {
+sema_call_default_refs: fn(params: [SemaCallParam], sources: [SemaCallArgSource]) -> [FunctionDefaultRef] {
     ^refs: [FunctionDefaultRef]{}
     loop source in sources {
         if source == {
@@ -260,35 +359,35 @@ sema_call_default_refs: fn(params: [SemaCallParam], sources: [SemaCallArgSource]
     refs
 }
 
-sema_call_append_rewritten_written: fn(taken: ^[CallArg?], rewritten: ^[CallArg], sources: ^[SemaCallArgSource], original_index: Int, parameter: Int, params: [SemaCallParam], call_span: Span) Never! {
+sema_call_append_rewritten_written: fn(taken: ^[CallArg?], rewritten: ^[CallArg], sources: ^[SemaCallArgSource], original_index: Int, parameter: Int, params: [SemaCallParam], call_span: Span) {
     written: taken[original_index] ?? return
     taken[original_index] = None
     rewritten.push(sema_call_mark_written(written, original_index, parameter, params[parameter], call_span))
     sources.push(SemaCallArgSource.Written{index: original_index})
 }
 
-sema_call_append_rewritten_default: fn(rewritten: ^[CallArg], sources: ^[SemaCallArgSource], default_arg: CallArg?, parameter: Int) Never! {
-    default_value: default_arg ?? return
+sema_call_append_rewritten_default: fn(rewritten: ^[CallArg], sources: ^[SemaCallArgSource], default_arg: CallArg?, parameter: Int) {
+    default_value: default_arg.copy() ?? return
     rewritten.push(default_value)
     sources.push(SemaCallArgSource.Default{parameter: parameter})
 }
 
-sema_call_append_rewritten_default_ref: fn(default_refs: ^[FunctionDefaultRef], sources: ^[SemaCallArgSource], default_ref: FunctionDefaultRef?, parameter: Int) Never! {
-    value: default_ref ?? return
+sema_call_append_rewritten_default_ref: fn(default_refs: ^[FunctionDefaultRef], sources: ^[SemaCallArgSource], default_ref: FunctionDefaultRef?, parameter: Int) {
+    value: default_ref.copy() ?? return
     default_refs.push(value)
     sources.push(SemaCallArgSource.Default{parameter: parameter})
 }
 
-sema_call_mark_written: fn(arg: CallArg, source_index: Int, parameter: Int, param: SemaCallParam, call_span: Span) -> CallArg Never! {
+sema_call_mark_written: fn(arg: CallArg, source_index: Int, parameter: Int, param: SemaCallParam, call_span: Span) -> CallArg {
     ^value: arg
     value.flags.source_index = Val(source_index)
     value.flags.binder_slot = Val(parameter)
     value.flags.binder_site = Val(call_span.start)
-    value.flags.binder_label = Val(param.label)
+    value.flags.binder_label = Val(param.label.copy())
     value
 }
 
-sema_call_make_default_arg: fn(param: SemaCallParam, parameter: Int, params: [SemaCallParam], call_span: Span) -> CallArg? {
+sema_call_make_default_arg: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, param: SemaCallParam, parameter: Int, params: [SemaCallParam], call_span: Span) -> CallArg? {
     default_expr: param.default ?? return None
     ^flags: AST_EMPTY_CALL_ARG_FLAGS
     flags.binder_slot = Val(parameter)
@@ -296,20 +395,21 @@ sema_call_make_default_arg: fn(param: SemaCallParam, parameter: Int, params: [Se
     ^refs: [BinderRef]{}
     loop earlier in 0..<parameter {
         // copy: `ty` is a payload of read parameter `params`, which keeps the original; field `ty` of the new BinderRef owns this one
-        if params[earlier].ty == .Val(ty) {
-            refs.push(BinderRef{name: params[earlier].name, slot: earlier, ty: ty.copy()})
+        if !type_is_none(params[earlier].ty) {
+            ty: params[earlier].ty
+            refs.push(BinderRef{name: sema_check_intern_name(ast_names, ^context, params[earlier].name), slot: earlier, ty: types_syntax(type_table, type_delta, ty.copy())})
         }
     }
     flags.binder_refs = refs
     Val(CallArg{convention: param.convention, expr: default_expr, span: call_span, flags: flags, label: None, spread: false})
 }
 
-sema_call_rewrite_args: fn(params: [SemaCallParam], args: ^[CallArg], slots: [[Int]], call_span: Span) -> SemaCallBinding Never! {
+sema_call_rewrite_args: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, params: [SemaCallParam], args: ^[CallArg], slots: [[Int]], call_span: Span) -> SemaCallBinding {
     // Copy the source list into optional cells so each written expression is
     // moved at most once. This preserves its original source index even when
     // labels reorder the declaration slots.
     ^taken: [CallArg?]{}
-    loop arg in args -> taken.push(Val(arg))
+    loop arg in args { taken.push(Val(arg.copy())) }
     ^rewritten: [CallArg]{}
     ^sources: [SemaCallArgSource]{}
     ^default_refs: [FunctionDefaultRef]{}
@@ -318,17 +418,17 @@ sema_call_rewrite_args: fn(params: [SemaCallParam], args: ^[CallArg], slots: [[I
         if {
             bound_indices.len() > 0 -> {
                 loop original_index in bound_indices {
-                    sema_call_append_rewritten_written(taken, rewritten, sources, original_index, position, params, call_span)
+                    sema_call_append_rewritten_written(^taken, ^rewritten, ^sources, original_index, position, params, call_span)
                 }
             }
             else -> {
-                ^default_arg: sema_call_make_default_arg(params[position], position, params, call_span)
+                default_arg: sema_call_make_default_arg(type_table, type_delta, ast_names, ^context, params[position], position, params, call_span)
                 if {
                     default_arg != None -> {
-                        sema_call_append_rewritten_default(rewritten, sources, default_arg, position)
+                        sema_call_append_rewritten_default(^rewritten, ^sources, default_arg, position)
                     }
                     params[position].default_ref != None -> {
-                        sema_call_append_rewritten_default_ref(default_refs, sources, params[position].default_ref, position)
+                        sema_call_append_rewritten_default_ref(^default_refs, ^sources, params[position].default_ref, position)
                     }
                     else -> {}
                 }
@@ -343,16 +443,16 @@ sema_call_rewrite_args: fn(params: [SemaCallParam], args: ^[CallArg], slots: [[I
             sources.push(SemaCallArgSource.Written{index: source_index})
         }
     }
-    loop args.len() > 0 -> ^_: args.pop()
-    loop arg in rewritten -> args.push(arg)
-    SemaCallBinding{slots: [Int]{}, sources: sources, default_refs: default_refs, source_ordered: sema_call_source_ordered(sources), rewrote: false}
+    loop args.len() > 0 { ^_: args.pop() }
+    loop arg in rewritten { args.push(arg) }
+    SemaCallBinding{slots: [Int]{}, sources: sources.copy(), default_refs: default_refs, source_ordered: sema_call_source_ordered(sources), rewrote: false}
 }
 
-sema_call_bind_args: fn(callee: String, params: [SemaCallParam], args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
+sema_call_bind_args: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, callee: String, params: [SemaCallParam], args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
     ^slots: [[Int]]{}
-    loop _ in params -> slots.push([Int]{})
+    loop _ in params { slots.push([Int]{}) }
     ^source_slots: [Int]{}
-    loop _ in args -> source_slots.push(-1)
+    loop _ in args { source_slots.push(-1) }
 
     ^next_positional: 0
     ^saw_label: false
@@ -388,7 +488,7 @@ sema_call_bind_args: fn(callee: String, params: [SemaCallParam], args: ^[CallArg
                     if target < params.len() {
                         parameter_index = target
                         next_positional = target
-                        if !params[target].variadic -> next_positional += 1
+                        if !params[target].variadic { next_positional += 1 }
                     }
                     if target >= params.len() {
                         // Wrap to an earlier skipped label-only parameter only
@@ -411,7 +511,7 @@ sema_call_bind_args: fn(callee: String, params: [SemaCallParam], args: ^[CallArg
                             probe += 1
                         }
                         if skipped >= 0 {
-                            diagnostics.push(sema_call_diag_required_label(callee, params[skipped].label, arg.span))
+                            diagnostics.push(sema_call_diag_required_label(ast_names, tables, own, callee, params[skipped].label, arg))
                             failed = true
                             if !params[skipped].variadic && next_positional < skipped + 1 {
                                 next_positional = skipped + 1
@@ -423,30 +523,30 @@ sema_call_bind_args: fn(callee: String, params: [SemaCallParam], args: ^[CallArg
             }
             else -> {
                 saw_label = true
-                label: (arg.label ?? CallLabel{name: "", span: arg.span}).name
-                parameter_index = sema_call_param_index(params, label)
+                label: (arg.label ?? CallLabel{name: name_empty(), span: arg.span}).name
+                parameter_index = sema_call_param_index(params, sema_check_name_text(ast_names, context, label))
                 if parameter_index < 0 {
                     label_span: (arg.label ?? CallLabel{name: label, span: arg.span}).span
                     // Positional-only parameters carry no public label, so a
                     // label naming one is found by the parameter's own name.
                     positional_only: loop parameter in params {
-                        if parameter.zone == ParamZone.PositionalOnly && parameter.name == label {
+                        if parameter.zone == ParamZone.PositionalOnly && parameter.name == sema_check_name_text(ast_names, context, label) {
                             break true
                         }
                     } ?? false
-                    diagnostics.push(if positional_only -> sema_call_diag_forbidden_label(callee, label, label_span) else -> sema_call_diag_unknown_label(callee, label, params, label_span))
+                    diagnostics.push(if positional_only { sema_call_diag_forbidden_label(callee, sema_check_name_text(ast_names, context, label), label_span) } else { sema_call_diag_unknown_label(callee, sema_check_name_text(ast_names, context, label), params, label_span) })
                     failed = true
                     skip_arg = true
                 }
                 if !skip_arg && params[parameter_index].zone == ParamZone.PositionalOnly {
                     label_span: (arg.label ?? CallLabel{name: label, span: arg.span}).span
-                    diagnostics.push(sema_call_diag_forbidden_label(callee, label, label_span))
+                    diagnostics.push(sema_call_diag_forbidden_label(callee, sema_check_name_text(ast_names, context, label), label_span))
                     failed = true
                     skip_arg = true
                 }
                 if !skip_arg && slots[parameter_index].len() > 0 {
                     label_span: (arg.label ?? CallLabel{name: label, span: arg.span}).span
-                    diagnostics.push(sema_call_diag_repeated_label(callee, label, label_span))
+                    diagnostics.push(sema_call_diag_repeated_label(callee, sema_check_name_text(ast_names, context, label), label_span))
                     failed = true
                     skip_arg = true
                 }
@@ -461,15 +561,15 @@ sema_call_bind_args: fn(callee: String, params: [SemaCallParam], args: ^[CallArg
             source_slots[source_index] = parameter_index
         }
     }
-    if failed -> return None
+    if failed { return None }
 
-    missing: loop (parameter_index, param) in params if slots[parameter_index].len() == 0 && !sema_call_param_optional(param) -> parameter_index
+    missing: [loop (parameter_index, param) in params if slots[parameter_index].len() == 0 && !sema_call_param_optional(param) { parameter_index }]
     if missing.len() > 0 {
         if !saw_label {
             ^positional_recovery: true
             ^index: 0
             loop index < missing.len() {
-                if params[missing[index]].zone == ParamZone.LabelOnly -> positional_recovery = false
+                if params[missing[index]].zone == ParamZone.LabelOnly { positional_recovery = false }
                 index += 1
             }
             if positional_recovery {
@@ -502,39 +602,39 @@ sema_call_bind_args: fn(callee: String, params: [SemaCallParam], args: ^[CallArg
             }
         }
         refs: sema_call_default_refs(params, sources)
-        return Val(SemaCallBinding{slots: source_slots, sources: sources, default_refs: refs, source_ordered: sema_call_source_ordered(sources), rewrote: false})
+        return Val(SemaCallBinding{slots: source_slots.copy(), sources: sources.copy(), default_refs: refs, source_ordered: sema_call_source_ordered(sources), rewrote: false})
     }
 
     // Rewrite only after all shape diagnostics have passed. This guarantees
     // that a failed bind leaves the caller's source AST untouched.
-    ^binding: sema_call_rewrite_args(params, args, slots, call_span)
-    binding.slots = source_slots
+    ^binding: sema_call_rewrite_args(type_table, type_delta, ast_names, ^context, params, ^args, slots, call_span)
+    binding.slots = source_slots.copy()
     binding.rewrote = false
-    if binding.sources.len() != args.len() -> binding.rewrote = true
-    if args.len() != source_slots.len() -> binding.rewrote = true
+    if binding.sources.len() != args.len() { binding.rewrote = true }
+    if args.len() != source_slots.len() { binding.rewrote = true }
     loop index in 0..<args.len() {
-        if index >= source_slots.len() || source_slots[index] != index -> binding.rewrote = true
+        if index >= source_slots.len() || source_slots[index] != index { binding.rewrote = true }
     }
-    if binding.sources.len() > source_slots.len() -> binding.rewrote = true
+    if binding.sources.len() > source_slots.len() { binding.rewrote = true }
     binding
 }
 
-sema_call_bind_signature: fn(callee: String, signature: Type, parameter_offset: Int, args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
-    params: sema_call_params_from_type_after(signature, parameter_offset) ?? return None
-    sema_call_bind_args(callee, params, args, call_span, diagnostics)
+sema_call_bind_signature: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, callee: String, signature: TypeID, parameter_offset: Int, args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
+    params: sema_call_params_from_type_after(type_table, type_delta, signature, parameter_offset) ?? return None
+    sema_call_bind_args(type_table, type_delta, ast_names, ^context, tables, own, callee, params, ^args, call_span, ^diagnostics)
 }
 
-sema_call_bind_direct: fn(callee: String, signature: Type, args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
-    sema_call_bind_signature(callee, signature, 0, args, call_span, diagnostics)
+sema_call_bind_direct: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, callee: String, signature: TypeID, args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
+    sema_call_bind_signature(type_table, type_delta, ast_names, ^context, tables, own, callee, signature, 0, ^args, call_span, ^diagnostics)
 }
 
-sema_call_bind_value: fn(signature: Type, args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
-    params: sema_call_params_from_value_type(signature) ?? return None
-    sema_call_bind_args("this function value", params, args, call_span, diagnostics)
+sema_call_bind_value: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, signature: TypeID, args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
+    params: sema_call_params_from_value_type(type_table, type_delta, signature) ?? return None
+    sema_call_bind_args(type_table, type_delta, ast_names, ^context, tables, own, "this function value", params, ^args, call_span, ^diagnostics)
 }
 
-sema_call_bind_method: fn(method: String, signature: Type, receiver_offset: Int, args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
-    sema_call_bind_signature(method, signature, receiver_offset, args, call_span, diagnostics)
+sema_call_bind_method: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, method: String, signature: TypeID, receiver_offset: Int, args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {
+    sema_call_bind_signature(type_table, type_delta, ast_names, ^context, tables, own, method, signature, receiver_offset, ^args, call_span, ^diagnostics)
 }
 
 // Memory marks live in signatures, so a call passes its
@@ -545,9 +645,9 @@ sema_call_bind_method: fn(method: String, signature: Type, receiver_offset: Int,
 // take `name.move()` was, so a later use reports the move into this call. Any other
 // unmarked argument (a call result, literal, field, or other temporary)
 // passes: an owning parameter takes it as a move.
-sema_call_argument_convention: fn(param: SemaCallParam, arg: CallArg) -> SemaCallConventionDecision Never! {
+sema_call_argument_convention: fn(tables: ASTTables, own: ASTTables, param: SemaCallParam, arg: CallArg) -> SemaCallConventionDecision {
     if {
-        arg.convention != AccessConvention.Read || !sema_call_argument_is_bare_name(arg) -> SemaCallConventionDecision.Accepted
+        arg.convention != AccessConvention.Read || !sema_call_argument_is_bare_name(tables, own, arg) -> SemaCallConventionDecision.Accepted
         param.convention == AccessConvention.Move -> SemaCallConventionDecision.NeedsImplicitClone
         else -> SemaCallConventionDecision.Accepted
     }
@@ -556,41 +656,42 @@ sema_call_argument_convention: fn(param: SemaCallParam, arg: CallArg) -> SemaCal
 // An unmarked named place (a name plus fields, indexes, or a range) passed to
 // a write parameter: the call writes it as `^place` did, and a range place is
 // a write window (`sort_part(values[0..2])`).
-sema_call_unmarked_write_place: fn(param: SemaCallParam, arg: CallArg) -> Bool Never! {
-    arg.convention == AccessConvention.Read && param.convention == AccessConvention.Write && sema_receiver_mark_place_root(arg.expr) != None
+sema_call_unmarked_write_place: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, param: SemaCallParam, arg: CallArg) -> Bool {
+    arg.convention == AccessConvention.Read && param.convention == AccessConvention.Write && sema_receiver_mark_place_root(ast_names, tables, own, arg.expr) != None
 }
 
-sema_call_argument_is_bare_name: fn(arg: CallArg) -> Bool Never! {
-    if arg.expr == {
-        .Ident(_, _, _) -> true
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
+sema_call_argument_is_bare_name: fn(tables: ASTTables, own: ASTTables, arg: CallArg) -> Bool {
+    if ast_over_expr_kind(tables, own, arg.expr) == {
+        .Ident -> true
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
 
-sema_call_parameter_type: fn(param: SemaCallParam) -> Type? {
-    ty: param.ty ?? return None
-    if !param.variadic -> return Val(ty)
-    if ty == {
-        .List(element) -> Val(element)
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+sema_call_parameter_type: fn(type_table: Interner, type_delta: [InternerDelta], param: SemaCallParam) -> TypeID {
+    ty: param.ty
+    if type_is_none(ty) { return type_none() }
+    if !param.variadic { return ty }
+    if types_view(type_table, type_delta, ty) == {
+        .List(element) -> element
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
     }
 }
 
 // The type one written argument must have: a call spread `...xs` into the
 // variadic tail is the whole `[T]` list, every other argument one element.
-sema_call_argument_parameter_type: fn(param: SemaCallParam, arg: CallArg) -> Type? {
-    if arg.spread && param.variadic -> return param.ty
-    sema_call_parameter_type(param)
+sema_call_argument_parameter_type: fn(type_table: Interner, type_delta: [InternerDelta], param: SemaCallParam, arg: CallArg) -> TypeID {
+    if arg.spread && param.variadic { return param.ty }
+    sema_call_parameter_type(type_table, type_delta, param)
 }
 
-sema_call_method_receiver_type: fn(signature: Type, receiver_offset: Int) -> Type? {
-    if receiver_offset <= 0 -> return None
-    if signature == {
+sema_call_method_receiver_type: fn(type_table: Interner, type_delta: [InternerDelta], signature: TypeID, receiver_offset: Int) -> TypeID {
+    if receiver_offset <= 0 { return type_none() }
+    if types_view(type_table, type_delta, signature) == {
         .Fn(params, _, _, _, _, _) -> {
             receiver_index: receiver_offset - 1
-            if receiver_index < 0 || receiver_index >= params.len() -> return None
-            Val(params[receiver_index])
+            if receiver_index < 0 || receiver_index >= params.len() { return type_none() }
+            params[receiver_index]
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
     }
 }

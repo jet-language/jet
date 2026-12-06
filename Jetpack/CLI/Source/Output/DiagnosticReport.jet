@@ -4,12 +4,12 @@
 // envelope. CLI diagnostics carry no source text, so no span becomes a line
 // and column here.
 
-cli_diagnostic_report: fn(code: String, what: String, why: String, fix: String) -[FS, Env]> ReportEnvelope Never! {
+cli_diagnostic_report: fn(code: String, what: String, why: String, fix: String) -[FS, Env]> ReportEnvelope {
     cli_diagnostic_to_report(diagnostic_from_registry(code, None, what, why, fix), ReportPath.from_process(""))
 }
 
 // The report of `diagnostic`, whose span indexes the text of `file`.
-cli_diagnostic_to_report: fn(diagnostic: Diagnostic, file: ReportPath) -> ReportEnvelope Never! {
+cli_diagnostic_to_report: fn(diagnostic: Diagnostic, file: ReportPath) -> ReportEnvelope {
     moment: if diagnostic.moment == {
         .Compile -> "compile"
         .Run -> "run"
@@ -21,9 +21,9 @@ cli_diagnostic_to_report: fn(diagnostic: Diagnostic, file: ReportPath) -> Report
     ^origin: DiagnosticRecordOrigin?{None}
     if diagnostic.origin == .Val(placed) {
         ^path: String?{None}
-        if named != "" -> path = Val(named)
+        if named != "" { path = Val(named) }
         snapshot = Val(cli_report_origin(named, placed.revision))
-        origin = Val(DiagnosticRecordOrigin{path: path, source_digest: placed.revision})
+        origin = Val(DiagnosticRecordOrigin{path: path, source_digest: placed.revision.copy()})
     }
     paths: diagnostic_repair_paths(diagnostic)
     record: diagnostic_record(diagnostic, named, origin, paths, paths)
@@ -35,22 +35,22 @@ cli_diagnostic_to_report: fn(diagnostic: Diagnostic, file: ReportPath) -> Report
             .Suggested -> FixApplicability.Suggested
         })
     }
-    report.denial_kind = diagnostic.denial_kind
-    report.call_chain = diagnostic.call_chain
-    report.scope_chain = diagnostic.scope_chain
-    report.nearest_granting_scope = diagnostic.nearest_granting_scope
-    report.detail = diagnostic.detail
+    report.denial_kind = diagnostic.denial_kind.copy()
+    report.call_chain = diagnostic.call_chain.copy()
+    report.scope_chain = diagnostic.scope_chain.copy()
+    report.nearest_granting_scope = diagnostic.nearest_granting_scope.copy()
+    report.detail = diagnostic.detail.copy()
     if record.span == .Val(span) {
         report.span = Val(ReportSpan.new(span.file, span.start, span.end))
     }
-    if record.origin != None -> report.origin = snapshot
+    if record.origin != None { report.origin = snapshot }
     if diagnostic.safety == .Val(safety) {
         loop edit in record.fix_edits {
-            report.push_fix_edit(ReportEdit.new(ReportSpan.new(edit.span.file, edit.span.start, edit.span.end), edit.new_text, safety)) ?? panic("a registry edit is valid for its report")
+            report.push_fix_edit(ReportEdit.new(ReportSpan.new(edit.span.file, edit.span.start, edit.span.end), edit.new_text, safety)) !! panic("a registry edit is valid for its report")
         }
     }
     if diagnostic.no_fix_reason == .Val(reason) {
-        report.set_no_fix_reason(NoFixReason.new(reason.kind, reason.next)) ?? panic("a registry no-fix reason is valid for its report")
+        report.set_no_fix_reason(NoFixReason.new(reason.kind, reason.next ?? record.fix)) !! panic("a registry no-fix reason is valid for its report")
     }
     loop cause in diagnostic.cause {
         ^projected: ReportCause.new(cause.code)
@@ -67,8 +67,8 @@ cli_diagnostic_to_report: fn(diagnostic: Diagnostic, file: ReportPath) -> Report
 
 // The origin a report names: the batch's file, if it has one, and the digest
 // of the bytes it checked.
-cli_report_origin: fn(named: String, digest: String) -> ReportOrigin Never! {
+cli_report_origin: fn(named: String, digest: String) -> ReportOrigin {
     ^path: String?{None}
-    if named != "" -> path = Val("{named}")
+    if named != "" { path = Val("{named}") }
     ReportOrigin{path: path, source_digest: "{digest}"}
 }

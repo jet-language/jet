@@ -77,7 +77,6 @@ use {
     math: core.math
     net: core.net
     process: core.process
-    scope: core.mem.scope
     stats: core.math.stats
     sys: core.sys
     term: core.term
@@ -334,52 +333,52 @@ impl Err.From(binary.BinaryError) {
 }
 
 // `text` as an Int, else the error `what`.
-integer: fn(text: String, what: String) -> Int Err! { Int.parse(text) ?? return Err(what) }
+integer: fn(text: String, what: String) -> Int Err! { Int.parse(text) !! return Err(what.copy()) }
 
 // `path` against `base`, as node's path.resolve(base, path) reads it.
-resolve_in: fn(base: String, path: String) -> String Never! {
+resolve_in: fn(base: String, path: String) -> String {
     files.normalize(files.join(base, path))
 }
 
 options: fn(argv: [String], here: String) -[Env, FS]> Options Err! {
-    ^given: [String:String]{"--out": files.resolve(".asm-parity"), "--runs": "{MIN_RUNS}", "--cpu": "8", "--modes": "default,release", "--perf": "perf", "--best": "5"}
-    ^gate: false
+    ^given: [String:String]{"--out": files.resolve(".asm-parity")!, "--runs": "{MIN_RUNS}", "--cpu": "8", "--modes": "default,release", "--perf": "perf", "--best": "5"}
+    ^gated: false
     ^index: 0
     loop index < argv.len() {
         arg: argv[index]
         index += 1
         if arg == "--gate" {
-            gate = true
-            next
+            gated = true
+            skip
         }
-        if !VALUED.contains(arg) -> return Err("unknown argument {arg}")
+        if !VALUED.contains(arg) { return Err("unknown argument {arg}") }
         value: argv.get(index) ?? return Err("{arg} needs a value")
-        given[arg] = if PATHS.contains(arg) -> files.resolve(value) else -> value.copy()  // copy: the options outlive the arguments
+        given[arg] = if PATHS.contains(arg) { files.resolve(value)! } else { value.copy() }  // copy: the options outlive the arguments
         index += 1
     }
     jet: given.get("--jet") ?? return Err("--jet PATH is required")
-    runs: integer(given["--runs"], "--runs must be an integer of at least {MIN_RUNS}")
-    if runs < MIN_RUNS -> return Err("--runs must be an integer of at least {MIN_RUNS}")
+    runs: integer(given["--runs"], "--runs must be an integer of at least {MIN_RUNS}")!
+    if runs < MIN_RUNS { return Err("--runs must be an integer of at least {MIN_RUNS}") }
     modes: given["--modes"].split(",").to_list()
     unknown: modes.filter(fn(mode) { !["default", "release"].contains(mode) })
-    if unknown.len() > 0 -> return Err("unknown mode {unknown[0]}")
+    if unknown.len() > 0 { return Err("unknown mode {unknown[0]}") }
     candidate: given.get("--candidate")
     if candidate == None && (given.has_key("--older") || given.has_key("--gains")) {
         return Err("--older and --gains need --candidate")
     }
-    best: integer(given["--best"], "--best must be a positive integer")
-    if best < 1 -> return Err("--best must be a positive integer")
+    best: integer(given["--best"], "--best must be a positive integer")!
+    if best < 1 { return Err("--best must be a positive integer") }
     Ok(
         Options{
-            here: here,
+            here: here.copy(),
             jet: jet,
-            out: given["--out"],
+            out: given["--out"].copy(),
             runs: runs,
-            cpu: given["--cpu"],
+            cpu: given["--cpu"].copy(),
             modes: modes,
             cells: given.get("--cells").map(fn(names) { names.split(",").to_list() }),
-            perf: given["--perf"],
-            gate: gate,
+            perf: given["--perf"].copy(),
+            gate: gated,
             candidate: candidate,
             older: given.get("--older"),
             best: best,
@@ -389,23 +388,23 @@ options: fn(argv: [String], here: String) -[Env, FS]> Options Err! {
 }
 
 // A `service` cell is measured by the gauntlet's service replay, never here.
-selected: fn(o: Options, cell: Bench) -> Bool Never! {
+selected: fn(o: Options, cell: Bench) -> Bool {
     !cell.service && (o.cells.map(fn(names) { names.contains(cell.name) }) ?? true)
 }
 
 // `argv` run in `cwd` to its end; a failure to start, or a nonzero status,
 // is an error.
-must: fn(argv: [String], cwd: String) -[Exec, Time.Wait]> ProcessReceipt Err! {
-    process.cmd(argv).cwd(cwd).output_limit(OUTPUT_LIMIT).run_checked()
+must: fn(argv: [String], cwd: String) -[Exec, Time.Wait]> ProcessReceipt IOError! {
+    process.cmd(argv).cwd(cwd).output_limit(OUTPUT_LIMIT).run_checked()!
 }
 
 // The blob behind an ELF header, one R+X PT_LOAD over the whole file and
 // PT_GNU_STACK (read+write, so the stack is never executable).
 elf: fn(blob: [U8]) -> [U8] Err! {
-    total: ELF_HEAD + blob.len()
-    header: binary.pack("<4B3B9xHHIQQQIHHHHHH", [127, 69, 76, 70, 2, 1, 1, 2, 0x3e, 1, ELF_BASE + ELF_HEAD, 64, 0, 0, 64, 56, 2, 64, 0, 0])
-    load: binary.pack("<IIQQQQQQ", [1, 5, 0, ELF_BASE, ELF_BASE, total, total, 0x1000])
-    stack: binary.pack("<IIQQQQQQ", [0x6474e551, 6, 0, 0, 0, 0, 0, 16])
+    total_len: ELF_HEAD + blob.len()
+    header: binary.pack("<4B3B9xHHIQQQIHHHHHH", [127, 69, 76, 70, 2, 1, 1, 2, 0x3e, 1, ELF_BASE + ELF_HEAD, 64, 0, 0, 64, 56, 2, 64, 0, 0])!
+    load: binary.pack("<IIQQQQQQ", [1, 5, 0, ELF_BASE, ELF_BASE, total_len, total_len, 0x1000])!
+    stack: binary.pack("<IIQQQQQQ", [0x6474e551, 6, 0, 0, 0, 0, 0, 16])!
     Ok(header.concat(load).concat(stack).concat(blob))
 }
 
@@ -414,21 +413,21 @@ assemble: fn(here: String, src: String, dir: String, name: String) -[Exec, FS, T
     obj: files.join(dir, "{name}.o")
     bin: files.join(dir, "{name}.bin")
     exe: files.join(dir, name)
-    must(["as", "-I", here, "-o", obj, src], ".")
-    must(["objcopy", "-O", "binary", "-j", ".text", obj, bin], ".")
-    files.write_bytes(exe, elf(files.read_bytes(bin)))
-    files.set_mode(exe, 0o755)
+    must(["as", "-I", here, "-o", obj.copy(), src], ".")!
+    must(["objcopy", "-O", "binary", "-j", ".text", obj, bin.copy()], ".")!
+    files.write_bytes(exe, elf(files.read_bytes(bin)!)!)!
+    files.set_mode(exe, 0o755)!
     Ok(exe)
 }
 
 // A copy of the cell's package, without its `.jet` state, built in `mode`
 // by `jet`; the binary's path.
 build_jet: fn(o: Options, jet: String, cell: Bench, mode: String, dir: String, label: String) -[Exec, FS, Time.Wait]> String Err! {
-    src: files.join(dir, if label == "jet" -> "src-{mode}" else -> "src-{label}-{mode}")
+    src: files.join(dir, if label == "jet" { "src-{mode}" } else { "src-{label}-{mode}" })
     files.remove_all(src).drop("a first build has no copy to remove")
-    copy_tree(resolve_in(o.here, cell.jet), src)
-    release: if mode == "release" -> (if cell.kernel != None -> ["--release", "--debug-info=split"] else -> ["--release"]) else -> [String]{}
-    must([jet, "build"].concat(release).concat(["."]), src)
+    copy_tree(resolve_in(o.here, cell.jet), src)!
+    release: if mode == "release" { (if cell.kernel != None { ["--release", "--debug-info", "split"] } else { ["--release"] }) } else { [String]{} }
+    must([jet, "build"].concat(release).concat(["."]), src)!
     Ok(files.join_all([src, ".jet", "build", "run"]))
 }
 
@@ -436,26 +435,25 @@ HEX: "0123456789abcdef"
 
 parse_hex: fn(text: String) -> Int Err! {
     clean: text.removeprefix("0x").removeprefix("0X").to_lower()
-    if clean == "" -> return Err("invalid hex integer: {text}")
+    if clean == "" { return Err("invalid hex integer: {text}") }
     ^value: 0
     loop i in 0..<clean.len() {
-        digit: HEX.find(clean.slice(i, i + 1))
-        if digit < 0 -> return Err("invalid hex integer: {text}")
+        digit: HEX.find(clean.slice(i, i + 1)) ?? return Err("invalid hex integer: {text}")
         value = value * 16 + digit
     }
     Ok(value)
 }
 
-split_ws: fn(text: String) -> [String] Never! {
+split_ws: fn(text: String) -> [String] {
     ^out: [String]{}
     loop piece in text.replace("\t", " ").split(" ") {
-        if piece != "" -> out.push(piece.copy())
+        if piece != "" { out.push(piece.copy()) }
     }
     out
 }
 
 side_text: fn(side: Dyn, key: String) -> String Err! {
-    if side.get(key) == .Val(.Text(text)) -> return Ok(text.copy())
+    if side.get(key) == .Val(.Text(text)) { return Ok(text.copy()) }
     Err("kernel.{key} is not a string")
 }
 
@@ -463,7 +461,7 @@ side_routines: fn(side: Dyn) -> [String] Err! {
     if side.get("routines") == .Val(.Array(items)) {
         ^out: [String]{}
         loop item in items {
-            if item == .Text(text) -> out.push(text.copy()) else {
+            if item == .Text(text) { out.push(text.copy()) } else {
                 return Err("kernel.routines entry is not a string")
             }
         }
@@ -472,8 +470,8 @@ side_routines: fn(side: Dyn) -> [String] Err! {
     Err("kernel.routines is not a list")
 }
 
-side_data: fn(side: Dyn) -> Int Never! {
-    if side.get("data") == .Val(.Int(n)) -> return n
+side_data: fn(side: Dyn) -> Int {
+    if side.get("data") == .Val(.Int(n)) { return n }
     0
 }
 
@@ -482,39 +480,39 @@ side_data: fn(side: Dyn) -> Int Never! {
 // of `source` containing `use`, plus `data`.
 code_bytes_of: fn(side: Dyn, object: String, root: String) -[Exec, FS, Time.Wait]> Int Err! {
     ^symbols: [String:Int]{}
-    loop line in must(["nm", "-S", object], ".").output.lines() {
+    loop line in must(["nm", "-S", object], ".")!.output.lines() {
         fields: split_ws(line.trim())
         if fields.len() == 4 {
-            if parse_hex(fields[1]) == .Ok(size) -> symbols[fields[3]] = size
+            if parse_hex(fields[1]) == .Ok(size) { symbols[fields[3]] = size }
         }
     }
     ^bytes: side_data(side)
-    loop name in side_routines(side) {
+    loop name in side_routines(side)! {
         size: symbols.get(name) ?? return Err("{object} has no symbol {name}")
         bytes += size
     }
-    source: side_text(side, "source")
-    marker: side_text(side, "use")
-    lines: files.read(files.join(root, source)).split("\n").to_list()
+    source: side_text(side, "source")!
+    marker: side_text(side, "use")!
+    lines: files.read(files.join(root, source))!.split("\n").to_list()
     ^uses: [Int:Bool]{}
     loop (i, text) in lines {
-        if text.contains(marker) -> uses[i + 1] = true
+        if text.contains(marker) { uses[i + 1] = true }
     }
-    if uses.len() == 0 -> return Err("{source} has no line with {marker}")
+    if uses.len() == 0 { return Err("{source} has no line with {marker}") }
     ^open: -1
     ^sites: 0
-    loop line in must(["objdump", "--dwarf=decodedline", object], ".").output.lines() {
-        if line == "" || line.starts_with(" ") || line.starts_with("\t") -> next
+    loop line in must(["objdump", "--dwarf=decodedline", object], ".")!.output.lines() {
+        if line == "" || line.starts_with(" ") || line.starts_with("\t") { skip }
         fields: split_ws(line)
-        if fields.len() < 3 -> next
+        if fields.len() < 3 { skip }
         file_col: fields[0]
         line_col: fields[1]
         addr_col: fields[2]
-        line_num: Int.parse(line_col) ?? -1
-        if line_col != "-" && line_num < 0 -> next
-        if addr_col != "0" && !addr_col.starts_with("0x") -> next
-        at: parse_hex(addr_col) ?? next
-        if open > 0 -> bytes += at - open
+        line_num: Int.parse(line_col) !! -1
+        if line_col != "-" && line_num < 0 { skip }
+        if addr_col != "0" && !addr_col.starts_with("0x") { skip }
+        at: parse_hex(addr_col) !! skip
+        if open > 0 { bytes += at - open }
         parts: file_col.split("/").to_list()
         base: parts[parts.len() - 1]
         if line_col != "-" && base == source && uses.has_key(line_num) {
@@ -522,34 +520,34 @@ code_bytes_of: fn(side: Dyn, object: String, root: String) -[Exec, FS, Time.Wait
             sites += 1
         } else { open = -1 }
     }
-    if sites == 0 -> return Err("{object}'s line table has no row of {source} at a {marker} line")
+    if sites == 0 { return Err("{object}'s line table has no row of {source} at a {marker} line") }
     Ok(bytes)
 }
 
 kernel_code: fn(o: Options, cell: Bench, kernel: Dyn, dir: String, exe: String) -[Exec, FS, Time.Wait]> KernelBytes Err! {
     ref_side: kernel.get("ref") ?? return Err("{cell.name}: kernel has no ref")
     jet_side: kernel.get("jet") ?? return Err("{cell.name}: kernel has no jet")
-    cell_dir: cell.dir ?? cell.name
+    cell_dir: cell.dir.copy() ?? cell.name.copy()
     object: files.join(dir, "ref-lines.o")
-    must(["as", "-g", "-I", o.here, "-o", object, files.join_all([o.here, cell_dir, "ref.S"])], ".")
+    must(["as", "-g", "-I", o.here.copy(), "-o", object.copy(), files.join_all([o.here.copy(), cell_dir.copy(), "ref.S"])], ".")!
     Ok(
         KernelBytes{
-            ref: code_bytes_of(ref_side, object, files.join(o.here, cell_dir)),
-            jet: code_bytes_of(jet_side, "{exe}.debug", resolve_in(o.here, cell.jet)),
+            ref: code_bytes_of(ref_side, object, files.join(o.here, cell_dir))!,
+            jet: code_bytes_of(jet_side, "{exe}.debug", resolve_in(o.here, cell.jet))!,
         },
     )
 }
 
 // `from` copied into `to`, every entry whose path holds `/.jet` left out.
 copy_tree: fn(from: String, to: String) -[FS]> Err! {
-    files.create_dir_all(to)
-    loop entry in files.list_dir(from) {
+    files.create_dir_all(to)!
+    loop entry in files.list_dir(from)! {
         source: files.join(from, entry.name)
-        if source.contains("/.jet") -> next
+        if source.contains("/.jet") { skip }
         target: files.join(to, entry.name)
         if {
-            entry.is_dir -> copy_tree(source, target)
-            else -> files.copy(source, target)
+            entry.is_dir -> copy_tree(source, target)!
+            else -> files.copy(source, target)!
         }
     }
     Ok()
@@ -560,23 +558,23 @@ copy_tree: fn(from: String, to: String) -[FS]> Err! {
 prepare: fn(o: Options, s: Setup) -[Exec, FS, Time.Wait]> Err! {
     if s.steps {
         files.remove_all(s.cwd).drop("the first run has no directory to empty")
-        files.create_dir_all(s.cwd)
+        files.create_dir_all(s.cwd)!
     }
     fixture: s.fixture ?? return Ok()
     input: files.join(s.dir, fixture.out)
-    if !fixture.fresh && files.exists(input) -> return Ok()
+    if !fixture.fresh && files.exists(input) { return Ok() }
     files.remove_all(input).drop("a first run has no input to remove")
-    must(["python3", resolve_in(o.here, fixture.script), input], ".")
+    must(["python3", resolve_in(o.here, fixture.script), input], ".")!
     Ok()
 }
 
 // One run: the input prepared, then each step in order; stdout is the
 // steps' concatenated, and the first failing step ends the run.
 output: fn(o: Options, exe: String, s: Setup) -[Exec, FS, Time.Wait]> Output Err! {
-    prepare(o, s)
+    prepare(o, s)!
     ^stdout: ""
     loop args in s.plan {
-        receipt: process.cmd([exe].concat(args)).cwd(s.cwd).output_limit(OUTPUT_LIMIT).run()
+        receipt: process.cmd([exe].concat(args)).cwd(s.cwd).output_limit(OUTPUT_LIMIT).run()!
         stdout = "{stdout}{receipt.output}"
         if !receipt.success {
             return Ok(Output{stdout: stdout, ok: false, status: receipt.code, signal: receipt.signal})
@@ -587,13 +585,13 @@ output: fn(o: Options, exe: String, s: Setup) -[Exec, FS, Time.Wait]> Output Err
 
 outputs: fn(o: Options, variants: [Variant], s: Setup) -[Exec, FS, Time.Wait]> [Output] Err! {
     ^outs: [Output]{}
-    loop variant in variants -> outs.push(output(o, variant.exe, s))
+    loop variant in variants { outs.push(output(o, variant.exe, s)!) }
     Ok(outs)
 }
 
 // "same" when the run printed `expect` and exited 0, else what it did.
-output_text: fn(out: Output, expect: String?) -> String Never! {
-    if out.ok && expect == Val(out.stdout) -> return "same"
+output_text: fn(out: Output, expect: String?) -> String {
+    if out.ok && expect == Val(out.stdout) { return "same" }
     if out.signal == .Val(number) {
         return "DIFF (status null {SIGNALS.get(number) ?? "SIG{number}"})"
     }
@@ -602,25 +600,25 @@ output_text: fn(out: Output, expect: String?) -> String Never! {
 
 // One run's user-mode cycles and instructions, summed over its steps.
 sample: fn(o: Options, exe: String, s: Setup) -[Exec, FS, Time.Wait]> Counts Err! {
-    prepare(o, s)
-    ^total: Counts{cycles: 0, instructions: 0}
+    prepare(o, s)!
+    ^totals: Counts{cycles: 0, instructions: 0}
     loop args in s.plan {
-        receipt: process.cmd(["taskset", "-c", o.cpu, o.perf, "stat", "-x,", "-e", "cycles:u,instructions:u", exe].concat(args)).cwd(s.cwd).output_limit(OUTPUT_LIMIT).run()
+        receipt: process.cmd(["taskset", "-c", o.cpu.copy(), o.perf.copy(), "stat", "-x,", "-e", "cycles:u,instructions:u", exe].concat(args)).cwd(s.cwd).output_limit(OUTPUT_LIMIT).run()!
         // perf stat -x, writes one `count,unit,event,...` line per event.
         ^counted: [String:String]{}
         loop line in receipt.errors.lines() {
             fields: line.split(",").to_list()
-            if fields.len() > 2 -> counted[fields[2]] = fields[0]
+            if fields.len() > 2 { counted[fields[2]] = fields[0].copy() }
         }
-        total.cycles += perf_count(counted, "cycles:u", receipt.errors)
-        total.instructions += perf_count(counted, "instructions:u", receipt.errors)
+        totals.cycles += perf_count(counted, "cycles:u", receipt.errors)!
+        totals.instructions += perf_count(counted, "instructions:u", receipt.errors)!
     }
-    Ok(total)
+    Ok(totals)
 }
 
 perf_count: fn(counted: [String:String], event: String, errors: String) -> Int Err! {
     text: counted.get(event) ?? return Err("perf stat gave no {event} count:\n{errors}")
-    integer(text, "perf stat counted {event} as {text}")
+    integer(text, "perf stat counted {event} as {text}")!
 }
 
 // `runs` rounds over the variants, each round one run of every variant in
@@ -628,12 +626,12 @@ perf_count: fn(counted: [String:String], event: String, errors: String) -> Int E
 measure: fn(o: Options, variants: [Variant], s: Setup) -[Exec, FS, Time.Wait]> [Pace] Err! {
     ^taken: variants.map(fn(_) { [Counts]{} })
     loop _ in 0..<o.runs {
-        loop (k, variant) in variants -> taken[k].push(sample(o, variant.exe, s))
+        loop (k, variant) in variants { taken[k].push(sample(o, variant.exe, s)!) }
     }
     Ok(taken.map(fn(counts) { pace(counts) }))
 }
 
-pace: fn(counts: [Counts]) -> Pace Never! {
+pace: fn(counts: [Counts]) -> Pace {
     ^cycles: counts.map(fn(count) { Float.from_int(count.cycles) })
     cycles.sort()
     Pace{
@@ -645,11 +643,11 @@ pace: fn(counts: [Counts]) -> Pace Never! {
 }
 
 // Whether 127.0.0.1:port accepts a connection within `ms` milliseconds.
-accepts: fn(port: Int, ms: Int) -[Net, Time, Time.Wait]> Bool Never! {
+accepts: fn(port: Int, wait_ms: Int) -[Net, Time, Time.Wait]> Bool {
     started: time.instant()
     loop {
-        if net.tcp_connect("127.0.0.1:{port}") == .Ok(_) -> return true
-        if started.elapsed_millis() >= ms -> return false
+        if net.tcp_connect("127.0.0.1:{port}") == .Ok(_) { return true }
+        if started.elapsed_millis() >= wait_ms { return false }
         time.sleep(10ms)
     }
 }
@@ -660,7 +658,7 @@ start_server: fn(o: Options, cell: Bench) -[Exec, Net, Time, Time.Wait]> Process
     if accepts(server.port, 0) {
         return Err("{cell.name}: port {server.port} is already served; stop that server first")
     }
-    child: process.cmd(["node", resolve_in(o.here, server.script), "{server.port}", "{server.delay_ms}"]).stdout(.Stream).stderr(.Stream).spawn()
+    child: process.cmd(["node", resolve_in(o.here, server.script), "{server.port}", "{server.delay_ms}"]).stdout(.Stream).stderr(.Stream).spawn()!
     if !accepts(server.port, 10000) {
         child.kill().drop("the server may have exited already")
         return Err("{cell.name}: {server.script} did not accept on port {server.port}")
@@ -678,14 +676,14 @@ stop_server: fn(server: ProcessChild?) -[Exec, Time.Wait]> {
 // Every cell's `scriptbench` ids are manifest workloads, and a cell's server
 // is the one those workloads use.
 scriptbench_issues: fn(all: [Bench], here: String) -[FS]> [String] Err! {
-    manifest: json.decode<Manifest>(files.read(files.join_all([here, "..", "Scriptbench", "manifest.json"])))
+    manifest: json.decode<Manifest>(files.read(files.join_all([here, "..", "Scriptbench", "manifest.json"]))!)!
     ^issues: [String]{}
     loop cell in all {
         loop id in cell.scriptbench {
             wanted: id.copy()  // copy: the lookup's lambda takes its own
             workload: manifest.workloads.find(fn(w) { w.id == wanted }) ?? {
                 issues.push("{cell.name}: scriptbench names unknown workload {id}")
-                next
+                skip
             }
             if workload.servers.len() == 0 && cell.server != None {
                 issues.push("{cell.name}: has a server but workload {id} uses none")
@@ -703,25 +701,25 @@ scriptbench_issues: fn(all: [Bench], here: String) -[FS]> [String] Err! {
 
 setup: fn(o: Options, cell: Bench) -[FS]> Setup Err! {
     dir: files.join(o.out, cell.name)
-    files.create_dir_all(dir)
+    files.create_dir_all(dir)!
     Ok(
         Setup{
-            dir: dir,
+            dir: dir.copy(),
             // A cell with `steps` runs them in `work`, empty at the start of each run.
-            cwd: if cell.steps == None -> dir else -> files.join(dir, "work"),
-            plan: cell.steps ?? [cell.args],
+            cwd: if cell.steps == None { dir } else { files.join(dir, "work") },
+            plan: cell.steps.copy() ?? [cell.args.copy()],
             steps: cell.steps != None,
-            fixture: cell.fixture,
-            expect: if cell.expect_file == .Val(file) -> Val(files.read(resolve_in(o.here, file))) else -> cell.expect,
+            fixture: cell.fixture.copy(),
+            expect: if cell.expect_file == .Val(file) { Val(files.read(resolve_in(o.here, file))!) } else { cell.expect.copy() },
         },
     )
 }
 
 // The run plan as a row shows it: each step's arguments, steps split by ` ; `.
-args_text: fn(s: Setup) -> String Never! { s.plan.map(fn(step) { step.join(" ") }).join(" ; ") }
+args_text: fn(s: Setup) -> String { s.plan.map(fn(step) { step.join(" ") }).join(" ; ") }
 
 // A number as JavaScript's String() writes an integer, else with two decimals.
-shown: fn(value: Float) -> String Never! {
+shown: fn(value: Float) -> String {
     if math.is_integer(value) {
         whole: Int{value}
         return "{whole}"
@@ -729,9 +727,9 @@ shown: fn(value: Float) -> String Never! {
     fmt.decimal(value, 2)
 }
 
-gate: fn(ratio: Float, limit: Float) -> String Never! { if ratio <= limit -> "ok" else -> "over" }
+gate: fn(measured: Float, limit: Float) -> String { if measured <= limit { "ok" } else { "over" } }
 
-shown_dyn: fn(value: Dyn) -> String Never! {
+shown_dyn: fn(value: Dyn) -> String {
     if value == {
         .Text(text) -> text.copy()
         .Int(n) -> "{n}"
@@ -740,37 +738,37 @@ shown_dyn: fn(value: Dyn) -> String Never! {
     }
 }
 
-row_cells: fn(row: Row) -> [String] Never! {
-    [row.cell, row.variant, row.args, "{row.bytes}", shown(row.size_x), row.size_gate, shown_dyn(row.code_bytes), shown_dyn(row.code_x), row.code_gate, shown(row.cycles), shown(row.instructions), shown(row.cycles_x), shown(row.instructions_x), row.cycles_gate, row.output]
+row_cells: fn(row: Row) -> [String] {
+    [row.cell.copy(), row.variant.copy(), row.args.copy(), "{row.bytes}", shown(row.size_x), row.size_gate.copy(), shown_dyn(row.code_bytes), shown_dyn(row.code_x), row.code_gate.copy(), shown(row.cycles), shown(row.instructions), shown(row.cycles_x), shown(row.instructions_x), row.cycles_gate.copy(), row.output.copy()]
 }
 
 // The gate: every selected cell's reference and Jet binaries compared.
 parity: fn(o: Options, all: [Bench]) -[Exec, FS, IO, Net, Time, Time.Wait]> Int Err! {
     ^rows: [Row]{}
     loop cell in all.filter(fn(cell) { selected(o, cell) }) {
-        s: setup(o, cell)
+        s: setup(o, cell)!
         cell_dir: cell.dir ?? cell.name
-        ^variants: [Variant]{Variant{label: "asm", exe: assemble(o.here, files.join_all([o.here, cell_dir, "ref.S"]), s.dir, "ref")}}
+        ^variants: [Variant]{Variant{label: "asm", exe: assemble(o.here, files.join_all([o.here.copy(), cell_dir, "ref.S"]), s.dir, "ref")!}}
         loop mode in o.modes {
-            variants.push(Variant{label: "jet-{mode}", exe: build_jet(o, o.jet, cell, mode, s.dir, "jet")})
+            variants.push(Variant{label: "jet-{mode}", exe: build_jet(o, o.jet, cell, mode, s.dir, "jet")!})
         }
-        server: start_server(o, cell)
-        _stop: scope.guard(fn() { stop_server(server) })
-        outs: outputs(o, variants, s)
-        speeds: measure(o, variants, s)
+        server: start_server(o, cell)!
+        #Defer { stop_server(server) }
+        outs: outputs(o, variants, s)!
+        speeds: measure(o, variants, s)!
         release: variants.find(fn(v) { v.label == "jet-release" })
-        kernel: if cell.kernel == .Val(k) && release == .Val(rel) -> Val(kernel_code(o, cell, k, s.dir, rel.exe)) else -> None
+        kernel: if cell.kernel == .Val(k) && release == .Val(rel) { Val(kernel_code(o, cell, k, s.dir, rel.exe)!) } else { None }
         // The reference is the first variant; every ratio is against it.
-        ref_bytes: Float.from_int(files.stat(variants[0].exe).size)
+        ref_bytes: Float.from_int(files.stat(variants[0].exe)!.size)
         loop (k, variant) in variants {
-            bytes: files.stat(variant.exe).size
+            bytes: files.stat(variant.exe)!.size
             size_x: Float.from_int(bytes) / ref_bytes
             cycles_x: speeds[k].cycles / speeds[0].cycles
             is_final: kernel != None && variant.label == "jet-release"
-            code_bytes: if kernel == .Val(kb) -> (if variant.label == "asm" -> Dyn.Int(kb.ref) else if is_final -> Dyn.Int(kb.jet) else -> Dyn.Text("-")) else -> Dyn.Text("-")
-            code_ratio: if kernel == .Val(kb) && is_final -> Val(Float.from_int(kb.jet) / Float.from_int(kb.ref)) else -> None
-            code_x: if code_ratio == .Val(r) -> Dyn.Float(r) else -> Dyn.Text("-")
-            code_gate: if code_ratio == .Val(r) -> gate(r, KERNEL_GATE) else -> "-"
+            code_bytes: if kernel == .Val(kb) { (if variant.label == "asm" { Dyn.Int(kb.ref) } else if is_final { Dyn.Int(kb.jet) } else { Dyn.Text("-") }) } else { Dyn.Text("-") }
+            code_ratio: if kernel == .Val(kb) && is_final { Val(Float.from_int(kb.jet) / Float.from_int(kb.ref)) } else { None }
+            code_x: if code_ratio == .Val(r) { Dyn.Float(r) } else { Dyn.Text("-") }
+            code_gate: if code_ratio == .Val(r) { gate(r, KERNEL_GATE) } else { "-" }
             rows.push(
                 Row{
                     cell: cell.name,
@@ -786,7 +784,7 @@ parity: fn(o: Options, all: [Bench]) -[Exec, FS, IO, Net, Time, Time.Wait]> Int 
                     cycles_x: cycles_x,
                     instructions_x: speeds[k].instructions / speeds[0].instructions,
                     size_gate: gate(size_x, SIZE_GATE),
-                    cycles_gate: gate(cycles_x, if is_final -> KERNEL_GATE else -> CYCLES_GATE),
+                    cycles_gate: gate(cycles_x, if is_final { KERNEL_GATE } else { CYCLES_GATE }),
                     code_bytes: code_bytes,
                     code_x: code_x,
                     code_gate: code_gate,
@@ -795,97 +793,97 @@ parity: fn(o: Options, all: [Bench]) -[Exec, FS, IO, Net, Time, Time.Wait]> Int 
         }
     }
     table: [COLUMNS.join("\t")].concat(rows.map(fn(row) { row_cells(row).join("\t") })).join("\n")
-    results: Results{runs: o.runs, interleaved: true, statistic: "median", cpu: o.cpu, gates: Gates{size: SIZE_GATE, cycles: CYCLES_GATE, kernel: KERNEL_GATE}, rows: rows}
-    files.write(files.join(o.out, "results.json"), "{json.stringify(results, 2)}\n")
-    files.write(files.join(o.out, "table.tsv"), "{table}\n")
+    results: Results{runs: o.runs, interleaved: true, statistic: "median", cpu: o.cpu.copy(), gates: Gates{size: SIZE_GATE, cycles: CYCLES_GATE, kernel: KERNEL_GATE}, rows: rows.copy()}
+    files.write(files.join(o.out, "results.json"), "{json.stringify(results, 2)}\n")!
+    files.write(files.join(o.out, "table.tsv"), "{table}\n")!
     print(table)
     wrong: rows.count_where(fn(row) { row.output != "same" })
-    gated: if o.gate -> rows.count_where(fn(row) { row.variant != "asm" && (row.size_gate != "ok" || row.cycles_gate != "ok" || row.code_gate == "over") }) else -> 0
-    if wrong > 0 -> term.eprint("{wrong} binaries printed the wrong output")
-    if gated > 0 -> term.eprint("{gated} Jet rows miss a gate")
-    Ok(if wrong + gated > 0 -> 1 else -> 0)
+    gated: if o.gate { rows.count_where(fn(row) { row.variant != "asm" && (row.size_gate != "ok" || row.cycles_gate != "ok" || row.code_gate == "over") }) } else { 0 }
+    if wrong > 0 { term.eprint("{wrong} binaries printed the wrong output") }
+    if gated > 0 { term.eprint("{gated} Jet rows miss a gate") }
+    Ok(if wrong + gated > 0 { 1 } else { 0 })
 }
 
 // One run of `exe` over the plan through the launcher, pinned to the CPUs:
 // wall time summed over the steps, the largest peak RSS and the first
 // nonzero exit code.
 timed: fn(o: Options, launcher: String, exe: String, s: Setup) -[Exec, FS, Time.Wait]> Timed Err! {
-    prepare(o, s)
-    ^total: Timed{ns: 0, rss: 0, code: 0}
+    prepare(o, s)!
+    ^totals: Timed{ns: 0, rss: 0, code: 0}
     loop args in s.plan {
-        fields: must(["taskset", "-c", o.cpu, "python3", "-c", TIMED, launcher, exe].concat(args), s.cwd).output.trim().split(" ").to_list()
-        total.ns += integer(fields[0], "the launcher gave no time")
-        total.rss = max(total.rss, integer(fields[1], "the launcher gave no peak RSS"))
-        code: integer(fields[2], "the launcher gave no exit code")
-        if code != 0 && total.code == 0 -> total.code = code
+        fields: must(["taskset", "-c", o.cpu.copy(), "python3", "-c", TIMED, launcher, exe].concat(args), s.cwd)!.output.trim().split(" ").to_list()
+        totals.ns += integer(fields[0], "the launcher gave no time")!
+        totals.rss = max(totals.rss, integer(fields[1], "the launcher gave no peak RSS")!)
+        code: integer(fields[2], "the launcher gave no exit code")!
+        if code != 0 && totals.code == 0 { totals.code = code }
     }
-    Ok(total)
+    Ok(totals)
 }
 
 // The stripped size: the file bytes up to the end of the last PT_LOAD
 // segment, all a stripped binary keeps.
 stripped: fn(exe: String) -[FS]> Int Err! {
     // e_phoff, e_phentsize and e_phnum.
-    head: binary.unpack("<32xQ14xHH", files.read_at(exe, 0, 58))
+    head: binary.unpack("<32xQ14xHH", files.read_at(exe, 0, 58)!)!
     ^end: head[0] + head[1] * head[2]
     // Each program header's p_type, p_offset and p_filesz.
-    loop header in binary.iter_unpack("<I4xQ16xQ{head[1] - 40}x", files.read_at(exe, head[0], head[1] * head[2])) {
-        if header[0] == 1 -> end = max(end, header[1] + header[2])
+    loop header in binary.iter_unpack("<I4xQ16xQ{head[1] - 40}x", files.read_at(exe, head[0], head[1] * head[2])!)! {
+        if header[0] == 1 { end = max(end, header[1] + header[2]) }
     }
     Ok(end)
 }
 
 // A ratio as a signed change in percent.
-change: fn(ratio: Float) -> String Never! {
-    sign: if ratio >= 1.0 -> "+" else -> ""
-    "{sign}{fmt.decimal((ratio - 1.0) * 100.0, 1)}%"
+change: fn(measured: Float) -> String {
+    sign: if measured >= 1.0 { "+" } else { "" }
+    "{sign}{fmt.decimal((measured - 1.0) * 100.0, 1)}%"
 }
 
 // `to` against `from` as a change, "-" against zero.
-pct: fn(to: Int, from: Int) -> String Never! {
-    if from == 0 -> return "-"
+pct: fn(to: Int, from: Int) -> String {
+    if from == 0 { return "-" }
     change(Float.from_int(to) / Float.from_int(from))
 }
 
-ms: fn(ns: Int) -> String Never! { fmt.decimal(Float.from_int(ns) / 1000000.0, 1) }
+ms: fn(ns: Int) -> String { fmt.decimal(Float.from_int(ns) / 1000000.0, 1) }
 
-has: fn(row: GainRow, label: String) -> Bool Never! {
+has: fn(row: GainRow, label: String) -> Bool {
     row.variants.any(fn(variant) { variant.label == label })
 }
 
 // The gains of the row's variant `label`, all zero for a variant it lacks.
-gains_of: fn(row: GainRow, label: String) -> Measured Never! {
+gains_of: fn(row: GainRow, label: String) -> Measured {
     found: row.variants.find(fn(variant) { variant.label == label }) ?? return Measured{ns: 0, rss: 0, bytes: 0, runs: []}
     found.gains
 }
 
 // One cell in one mode: its variants built, checked and timed.
 gain_row: fn(o: Options, mode: String, cell: Bench, compilers: [Compiler], launcher: String) -[Exec, FS, IO, Net, Time, Time.Wait]> GainRow Err! {
-    s: setup(o, cell)
+    s: setup(o, cell)!
     ^variants: [Variant]{}
-    cell_dir: cell.dir ?? cell.name
-    reference: files.join_all([o.here, cell_dir, "ref.S"])
+    cell_dir: cell.dir.copy() ?? cell.name.copy()
+    reference: files.join_all([o.here.copy(), cell_dir, "ref.S"])
     if files.exists(reference) {
-        variants.push(Variant{label: "ceiling", exe: assemble(o.here, reference, s.dir, "ref")})
+        variants.push(Variant{label: "ceiling", exe: assemble(o.here, reference, s.dir, "ref")!})
     }
     loop compiler in compilers {
-        variants.push(Variant{label: compiler.label, exe: build_jet(o, compiler.path, cell, mode, s.dir, compiler.label)})
+        variants.push(Variant{label: compiler.label.copy(), exe: build_jet(o, compiler.path, cell, mode, s.dir, compiler.label)!})
     }
     // The control is the base binary (the compilers end with base, then
     // candidate) measured again as its own variant: its change against base
     // is the run's noise floor.
-    variants.push(Variant{label: "control", exe: variants[variants.len() - 2].exe})
-    server: start_server(o, cell)
-    _stop: scope.guard(fn() { stop_server(server) })
-    outs: outputs(o, variants, s)
+    variants.push(Variant{label: "control", exe: variants[variants.len() - 2].exe.copy()})
+    server: start_server(o, cell)!
+    #Defer { stop_server(server) }
+    outs: outputs(o, variants, s)!
     // Each round runs every variant once, back to back; odd rounds reverse
     // the order, so no variant always runs first.
     ^runs: variants.map(fn(_) { [Timed]{} })
     n: variants.len()
     loop round in 0..<o.best {
         loop j in 0..<n {
-            k: if round %% 2 == 1 -> n - 1 - j else -> j
-            runs[k].push(timed(o, launcher, variants[k].exe, s))
+            k: if round %% 2 == 1 { n - 1 - j } else { j }
+            runs[k].push(timed(o, launcher, variants[k].exe, s)!)
         }
     }
     ^wrong: [String]{}
@@ -896,13 +894,13 @@ gain_row: fn(o: Options, mode: String, cell: Bench, compilers: [Compiler], launc
         }
         least: runs[k].fold(runs[k][0].ns, fn(best, run) { min(best, run.ns) })
         most: runs[k].fold(0, fn(peak, run) { max(peak, run.rss) })
-        measured.push({label: variant.label, gains: Measured{ns: least, rss: most, bytes: stripped(variant.exe), runs: runs[k]}})
+        measured.push({label: variant.label, gains: Measured{ns: least, rss: most, bytes: stripped(variant.exe)!, runs: runs[k].copy()}})
     }
-    Ok(GainRow{mode: mode, cell: cell.name, args: args_text(s), wrong: wrong, variants: measured})
+    Ok(GainRow{mode: mode.copy(), cell: cell.name.copy(), args: args_text(s), wrong: wrong, variants: measured})
 }
 
 // A gains row: its cell's fields, then each variant's gains under its label.
-gain_json: fn(row: GainRow) -> Dyn Never! {
+gain_json: fn(row: GainRow) -> Dyn {
     ^fields: [{key: String, value: Dyn}]{{key: "mode", value: row.mode.encode()}, {key: "cell", value: row.cell.encode()}, {key: "args", value: row.args.encode()}, {key: "wrong", value: row.wrong.encode()}}
     loop variant in row.variants {
         fields.push({key: variant.label.copy(), value: variant.gains.encode()})  // copy: the report owns its keys
@@ -910,39 +908,39 @@ gain_json: fn(row: GainRow) -> Dyn Never! {
     Dyn.Object(fields)
 }
 
-markdown_row: fn(cells: [String]) -> String Never! { "| {cells.join(" | ")} |" }
+markdown_row: fn(cells: [String]) -> String { "| {cells.join(" | ")} |" }
 
 // The sum of `metric` over the rows' variant `label`.
-total: fn(rows: [GainRow], label: String, metric: fn(Measured) -> Int Never!) -> Int Never! {
+total: fn(rows: [GainRow], label: String, metric: fn(Measured) -> Int) -> Int {
     rows.map(fn(row) { metric(gains_of(row, label)) }).sum()
 }
 
 // Each row's `to` / `from` of `metric`; a row without `from`, or with a zero
 // (an RSS under the kernel's counting batch), has no ratio.
-ratios: fn(rows: [GainRow], metric: fn(Measured) -> Int Never!, to: String, from: String) -> [Float] Never! {
+ratios: fn(rows: [GainRow], metric: fn(Measured) -> Int, to: String, from: String) -> [Float] {
     kept: rows.filter(fn(row) { has(row, from) && metric(gains_of(row, to)) > 0 && metric(gains_of(row, from)) > 0 })
     kept.map(fn(row) { Float.from_int(metric(gains_of(row, to))) / Float.from_int(metric(gains_of(row, from))) })
 }
 
 // The geometric mean of the ratios as a change, "-" with none.
-ratio: fn(rows: [GainRow], metric: fn(Measured) -> Int Never!, to: String, from: String) -> String Never! {
+ratio: fn(rows: [GainRow], metric: fn(Measured) -> Int, to: String, from: String) -> String {
     stats.geometric_mean(ratios(rows, metric, to, from)).map(fn(mean) { change(mean) }) ?? "-"
 }
 
 // `older`: the older compiler, whose columns come first when the run has one.
-gain_cells: fn(row: GainRow, older: String?) -> [String] Never! {
+gain_cells: fn(row: GainRow, older: String?) -> [String] {
     base: gains_of(row, "base")
     candidate: gains_of(row, "candidate")
     control: gains_of(row, "control")
     was: gains_of(row, "older")
     c: gains_of(row, "ceiling")
-    before: if older != None -> [ms(was.ns), pct(base.ns, was.ns)] else -> [String]{}
-    ceiling: if has(row, "ceiling") -> [ms(c.ns), fmt.decimal(Float.from_int(candidate.ns) / Float.from_int(c.ns), 2), "{c.rss}", "{c.bytes}"] else -> ["-", "-", "-", "-"]
-    shown_output: if row.wrong.len() > 0 -> "WRONG: {row.wrong.join(", ")}" else -> "same"
-    [row.cell].concat(before).concat([ms(base.ns), ms(candidate.ns), pct(candidate.ns, base.ns), ms(control.ns), pct(control.ns, base.ns), ceiling[0], ceiling[1], "{base.rss}", "{candidate.rss}", pct(candidate.rss, base.rss), ceiling[2], "{base.bytes}", "{candidate.bytes}", pct(candidate.bytes, base.bytes), ceiling[3], shown_output])
+    before: if older != None { [ms(was.ns), pct(base.ns, was.ns)] } else { [String]{} }
+    ceiling: if has(row, "ceiling") { [ms(c.ns), fmt.decimal(Float.from_int(candidate.ns) / Float.from_int(c.ns), 2), "{c.rss}", "{c.bytes}"] } else { ["-", "-", "-", "-"] }
+    shown_output: if row.wrong.len() > 0 { "WRONG: {row.wrong.join(", ")}" } else { "same" }
+    [row.cell.copy()].concat(before).concat([ms(base.ns), ms(candidate.ns), pct(candidate.ns, base.ns), ms(control.ns), pct(control.ns, base.ns), ceiling[0].copy(), ceiling[1].copy(), "{base.rss}", "{candidate.rss}", pct(candidate.rss, base.rss), ceiling[2].copy(), "{base.bytes}", "{candidate.bytes}", pct(candidate.bytes, base.bytes), ceiling[3].copy(), shown_output])
 }
 
-total_cells: fn(rows: [GainRow], older: String?) -> [String] Never! {
+total_cells: fn(rows: [GainRow], older: String?) -> [String] {
     ns: fn(measured: Measured) -> Int { measured.ns }
     rss: fn(measured: Measured) -> Int { measured.rss }
     bytes: fn(measured: Measured) -> Int { measured.bytes }
@@ -953,24 +951,24 @@ total_cells: fn(rows: [GainRow], older: String?) -> [String] Never! {
     candidate_rss: total(rows, "candidate", rss)
     base_bytes: total(rows, "base", bytes)
     candidate_bytes: total(rows, "candidate", bytes)
-    before: if older != None -> [ms(total(rows, "older", ns)), pct(base_ns, total(rows, "older", ns))] else -> [String]{}
+    before: if older != None { [ms(total(rows, "older", ns)), pct(base_ns, total(rows, "older", ns))] } else { [String]{} }
     before.concat([ms(base_ns), ms(candidate_ns), pct(candidate_ns, base_ns), ms(control_ns), pct(control_ns, base_ns), "", "", "{base_rss}", "{candidate_rss}", pct(candidate_rss, base_rss), "", "{base_bytes}", "{candidate_bytes}", pct(candidate_bytes, base_bytes), "", ""])
 }
 
-mean_cells: fn(rows: [GainRow], older: String?) -> [String] Never! {
+mean_cells: fn(rows: [GainRow], older: String?) -> [String] {
     ns: fn(measured: Measured) -> Int { measured.ns }
-    before: if older != None -> ["", ratio(rows, ns, "base", "older")] else -> [String]{}
+    before: if older != None { ["", ratio(rows, ns, "base", "older")] } else { [String]{} }
     to_ceiling: stats.geometric_mean(ratios(rows, ns, "candidate", "ceiling")).map(fn(mean) { fmt.decimal(mean, 2) }) ?? "-"
     before.concat(["", "", ratio(rows, ns, "candidate", "base"), "", ratio(rows, ns, "control", "base"), "", to_ceiling, "", "", ratio(rows, fn(measured: Measured) { measured.rss }, "candidate", "base"), "", "", "", ratio(rows, fn(measured: Measured) { measured.bytes }, "candidate", "base"), "", ""])
 }
 
 // One mode's gains as a Markdown table, with its total and geometric mean rows.
-gains_table: fn(rows: [GainRow], mode: String, older: String?) -> [String] Never! {
-    head: ["program"].concat(if older != None -> ["older ms", "base vs older"] else -> [String]{}).concat(["base ms", "candidate ms", "change", "control ms", "control vs base", "ceiling ms", "candidate / ceiling", "base RSS KiB", "candidate RSS KiB", "change", "ceiling RSS KiB", "base bytes", "candidate bytes", "change", "ceiling bytes", "output"])
+gains_table: fn(rows: [GainRow], mode: String, older: String?) -> [String] {
+    head: ["program"].concat(if older != None { ["older ms", "base vs older"] } else { [String]{} }).concat(["base ms", "candidate ms", "change", "control ms", "control vs base", "ceiling ms", "candidate / ceiling", "base RSS KiB", "candidate RSS KiB", "change", "ceiling RSS KiB", "base bytes", "candidate bytes", "change", "ceiling bytes", "output"])
     // The program and output columns align left, every number right.
     rule: [" --- "].concat(head.slice(1, head.len() - 1).map(fn(_) { " ---: " })).concat([" --- "])
     ^lines: [String]{"## {mode}", "", markdown_row(head), "|{rule.join("|")}|"}
-    loop row in rows -> lines.push(markdown_row(gain_cells(row, older)))
+    loop row in rows { lines.push(markdown_row(gain_cells(row, older))) }
     lines.push(markdown_row(["**total**"].concat(total_cells(rows, older))))
     lines.push(markdown_row(["**geometric mean**"].concat(mean_cells(rows, older))))
     lines.push("")
@@ -980,18 +978,18 @@ gains_table: fn(rows: [GainRow], mode: String, older: String?) -> [String] Never
 // Gains mode: every cell built by the base, candidate (and older) compiler,
 // against the hand-asm ceiling where the cell has one.
 gains: fn(o: Options, all: [Bench], candidate: String) -[Exec, FS, IO, Net, Time, Time.Wait]> Int Err! {
-    extra: json.decode<[Bench]>(files.read(files.join(o.here, "gains.json")))
+    extra: json.decode<[Bench]>(files.read(files.join(o.here, "gains.json"))!)!
     cells: all.concat(extra).filter(fn(cell) { selected(o, cell) })
-    older: o.older.map(fn(path) { [Compiler{label: "older", path: path}] }) ?? [Compiler]{}
-    compilers: older.concat([Compiler]{{label: "base", path: o.jet}, {label: "candidate", path: candidate}})
-    launcher: assemble(o.here, files.join(o.here, "launch.S"), o.out, "launch")
+    older: o.older.map(fn(path) { [Compiler{label: "older", path: path.copy()}] }) ?? [Compiler]{}
+    compilers: older.concat([Compiler]{{label: "base", path: o.jet.copy()}, {label: "candidate", path: candidate.copy()}})
+    launcher: assemble(o.here, files.join(o.here, "launch.S"), o.out, "launch")!
     ^results: [GainRow]{}
     loop mode in o.modes {
         loop cell in cells {
-            row: gain_row(o, mode, cell, compilers, launcher)
+            row: gain_row(o, mode, cell, compilers, launcher)!
             base: gains_of(row, "base")
             built: gains_of(row, "candidate")
-            flagged: if row.wrong.len() > 0 -> ", WRONG OUTPUT: {row.wrong.join(", ")}" else -> ""
+            flagged: if row.wrong.len() > 0 { ", WRONG OUTPUT: {row.wrong.join(", ")}" } else { "" }
             term.eprint("{mode} {cell.name}: base {ms(base.ns)} ms, candidate {ms(built.ns)} ms ({pct(built.ns, base.ns)}), control {pct(gains_of(row, "control").ns, base.ns)}{flagged}")
             results.push(row)
         }
@@ -1007,7 +1005,7 @@ gains: fn(o: Options, all: [Bench], candidate: String) -[Exec, FS, IO, Net, Time
         compilers: Dyn.Object(named),
         rows: results.map(fn(row) { gain_json(row) }),
     }
-    files.write(files.join(o.out, "gains.json"), "{json.stringify(report, 2)}\n")
+    files.write(files.join(o.out, "gains.json"), "{json.stringify(report, 2)}\n")!
     older_text: o.older.map(fn(path) { " Older: `{path}`." }) ?? ""
     ^lines: [String]{"# Codegen gains: base against candidate (#6414)", "", "Base: `{o.jet}`. Candidate: `{candidate}`.{older_text}", "Wall time is the best of {o.best} runs, taken in rounds of every variant back to back (odd rounds in reverse order) on CPU {o.cpu}. Control is the base binary measured again as its own variant: its change against base is the noise floor, and a candidate change inside it is not a gain. RSS is the largest peak (ru_maxrss) of those runs; Linux counts it in per-CPU batches, so a peak under a few hundred KiB can read 0. Bytes are the stripped size (file bytes the PT_LOAD segments map). Ceiling is the hand-written assembly reference (AsmParity cells only). Change is candidate against base; negative is better.", ""}
     loop mode in o.modes {
@@ -1015,21 +1013,21 @@ gains: fn(o: Options, all: [Bench], candidate: String) -[Exec, FS, IO, Net, Time
         lines.extend(gains_table(results.filter(fn(row) { row.mode == wanted }), mode, o.older))
     }
     doc: lines.join("\n")
-    files.write(o.gains ?? files.join(o.out, "gains.md"), doc)
+    files.write(o.gains ?? files.join(o.out, "gains.md"), doc)!
     print(doc.remove_suffix("\n"))
     wrong: results.map(fn(row) { row.wrong.len() }).sum()
-    if wrong > 0 -> term.eprint("{wrong} binaries printed the wrong output")
-    Ok(if wrong > 0 -> 1 else -> 0)
+    if wrong > 0 { term.eprint("{wrong} binaries printed the wrong output") }
+    Ok(if wrong > 0 { 1 } else { 0 })
 }
 
 run: fn() -> Never Err! {
-    here: files.dirname(files.dirname(files.resolve(sys.executable())))
-    o: options(process.args(), here)
-    all: json.decode<[Bench]>(files.read(files.join(here, "cells.json")))
-    issues: scriptbench_issues(all, here)
-    loop issue in issues -> term.eprint("cells.json: {issue}")
-    if issues.len() > 0 -> process.exit(1)
-    files.create_dir_all(o.out)
-    code: if o.candidate == .Val(candidate) -> gains(o, all, candidate) else -> parity(o, all)
+    here: files.dirname(files.dirname(files.resolve(sys.executable())!))
+    o: options(process.args(), here)!
+    all: json.decode<[Bench]>(files.read(files.join(here, "cells.json"))!)!
+    issues: scriptbench_issues(all, here)!
+    loop issue in issues { term.eprint("cells.json: {issue}") }
+    if issues.len() > 0 { process.exit(1) }
+    files.create_dir_all(o.out)!
+    code: if o.candidate == .Val(candidate) { gains(o, all, candidate) !! return Err("{err}") } else { parity(o, all) !! return Err("{err}") }
     process.exit(code)
 }

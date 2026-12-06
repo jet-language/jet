@@ -1,17 +1,16 @@
 // A `;` separates statements and items on one line where a line
 // break would end one, and there it means exactly that line break. Where a
-// line break would continue the statement the lexer refuses it (E0447); right
-// after a one-line arm with code after it on the same line the parser refuses
-// it (E0448); inside a member list, an argument list, a type, a loop header or
-// an interpolation hole it separates nothing (E0373). `jet fmt` writes one
+// line break would continue the statement the lexer refuses it (E0447);
+// inside a member list, an argument list, a type, a loop header or an
+// interpolation hole it separates nothing (E0373). `jet fmt` writes one
 // statement per line and drops every `;`.
 
 // The error codes of `source`, each with the offset of its span's start.
 semicolon_line_errors: fn(source: String) -> String {
     ^found: [String]{}
     loop diagnostic in parser_test_result(source).diagnostics {
-        if diagnostic.severity != 1 -> next
-        start: if diagnostic.span == .Val(span) -> span.start else -> -1
+        if diagnostic.severity != 1 { skip }
+        start: if diagnostic.span == .Val(span) { span.start } else { -1 }
         found.push("{diagnostic.code}@{start}")
     }
     found.join(" ")
@@ -19,7 +18,7 @@ semicolon_line_errors: fn(source: String) -> String {
 
 #Test("a semicolon between statements is the line break it stands for") {
     source: "run: fn() {{ a: 1; b: 2; print(a + b) }}\n"
-    run: parser_test_function(parser_test_program(source), "run")
+    run: parser_test_function(parser_test_parsed(source), "run")
     assert_eq(run.body.len(), 3)
     assert_eq(parser_test_stable(source), "run: fn() {{\n    a: 1\n    b: 2\n    print(a + b)\n}}\n")
 }
@@ -37,7 +36,7 @@ semicolon_line_errors: fn(source: String) -> String {
 }
 
 #Test("a value branch's last value may end with a semicolon") {
-    source: "run: fn(c: Bool) {{\n    x: if c -> {{ 5; }} else -> 6\n    print(x)\n}}\n"
+    source: "run: fn(c: Bool) {{\n    x: if c {{ 5; }} else {{ 6 }}\n    print(x)\n}}\n"
     assert_eq(semicolon_line_errors(source), "")
 }
 
@@ -53,31 +52,12 @@ semicolon_line_errors: fn(source: String) -> String {
     assert_eq(semicolon_line_errors(leading), "E0447@{leading_at}")
 }
 
-#Test("a semicolon after a one-line arm with code after it is refused") {
-    statement: "run: fn() {{\n    if true -> print(1); print(2)\n}}\n"
-    statement_at: parser_test_find(statement, "; print(2)")
-    assert_eq(semicolon_line_errors(statement), "E0448@{statement_at}")
-    chained: "run: fn() {{\n    if 1 > 0 -> print(1) else -> print(2); print(3)\n}}\n"
-    chained_at: parser_test_find(chained, "; print(3)")
-    assert_eq(semicolon_line_errors(chained), "E0448@{chained_at}")
-    looped: "run: fn() {{\n    loop i in 0..<3 -> print(i); print(9)\n}}\n"
-    looped_at: parser_test_find(looped, "; print(9)")
-    assert_eq(semicolon_line_errors(looped), "E0448@{looped_at}")
-    exits: "run: fn(c: Bool) -> Int {{\n    v: if c -> 1 else -> return 0; print(v)\n    v\n}}\n"
-    exits_at: parser_test_find(exits, "; print(v)")
-    assert_eq(semicolon_line_errors(exits), "E0448@{exits_at}")
-    valued: "run: fn() {{\n    if 1 > 0 -> \"a\" else -> \"b\"; print(1)\n}}\n"
-    valued_at: parser_test_find(valued, "; print(1)")
-    assert_eq(semicolon_line_errors(valued), "E0448@{valued_at}")
-    named: "run: fn(a: Int, b: Int) {{\n    if a > b -> a else -> b; print(1)\n}}\n"
-    named_at: parser_test_find(named, "; print(1)")
-    assert_eq(semicolon_line_errors(named), "E0448@{named_at}")
-}
-
-#Test("a semicolon ending a one-line arm before a line break or brace is accepted") {
-    assert_eq(semicolon_line_errors("run: fn() {{\n    if true -> print(1);\n    print(2)\n}}\n"), "")
+#Test("a semicolon after a braced arm, with or without code after it, is accepted") {
+    assert_eq(semicolon_line_errors("run: fn() {{\n    if true {{ print(1) }};\n    print(2)\n}}\n"), "")
     assert_eq(semicolon_line_errors("run: fn() {{\n    if true {{ print(1) }}; print(2)\n}}\n"), "")
-    assert_eq(semicolon_line_errors("run: fn(c: Bool) {{\n    x: if c -> 1 else -> 2; print(x)\n}}\n"), "")
+    assert_eq(semicolon_line_errors("run: fn(c: Bool) {{\n    x: if c {{ 1 }} else {{ 2 }}; print(x)\n}}\n"), "")
+    assert_eq(semicolon_line_errors("run: fn() {{\n    loop i in 0..<3 {{ print(i) }}; print(9)\n}}\n"), "")
+    assert_eq(semicolon_line_errors("run: fn(c: Bool) -> Int {{\n    v: if c {{ 1 }} else {{ return 0 }}; print(v)\n    v\n}}\n"), "")
 }
 
 #Test("inside a decision table a semicolon ends a row") {

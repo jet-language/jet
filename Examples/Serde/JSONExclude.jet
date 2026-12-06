@@ -1,0 +1,68 @@
+// Top-level JSON field exclusions without a JSON round trip: preserves field
+// order, newly added ordinary fields, exact numbers, custom/renamed field
+// meaning, and Encode-omitted fields stay absent.
+use json: core.encoding.json
+
+#Codable
+CustomPrice: struct {
+    lexeme: String,
+
+    impl Encode {
+        encode: fn(self) -> Dyn { json.parse(self.lexeme) !! Dyn.Text(self.lexeme.copy()) }
+    }
+}
+
+#Codable
+Invoice: struct {
+    #Rename("invoice_id") id: Int,
+    customer: String,
+    total: CustomPrice,
+    huge: CustomPrice,
+    #Codable(.Skip) cache_key: String,
+    signing_key: #Secret String,
+    note: String?,
+    currency: String,
+}
+
+run: fn() {
+    inv: Invoice{
+        id: 9007199254740993,
+        customer: "Ada",
+        total: CustomPrice{lexeme: "1.50"},
+        huge: CustomPrice{lexeme: "1e400"},
+        cache_key: "skip-me",
+        signing_key: "secret-me",
+        note: None,
+        currency: "USD",
+    }
+
+    // Empty exclusion list emits every encoded field in order (omitting #Codable(.Skip), #Secret, and None Option).
+    print("empty: {json.to_string_excluding(inv, [String]{}) !! panic("empty")}")
+
+    // Exclude renamed and ordinary fields; duplicates and unknown names are ignored.
+    print("some: {json.to_string_excluding(inv, [String]{"customer", "customer", "unknown_field"}) !! panic("some")}")
+
+    // Exclude renamed wire key ("invoice_id"): keeps exact numbers 1.50 and 1e400 and order.
+    print("drop_renamed: {json.to_string_excluding(inv, [String]{"invoice_id", "currency"}) !! panic("drop_renamed")}")
+
+    // Exclude every field -> empty object.
+    print("all: {json.to_string_excluding(inv, [String]{"invoice_id", "customer", "total", "huge", "currency"}) !! panic("all")}")
+
+    // Direct json.exclude returns Dyn keeping exact Int/Number and renamed keys without a JSON round trip.
+    excluded_tree: json.exclude(inv, [String]{"customer", "currency"}) !! Dyn.Null
+    excluded_rendered: json.to_string(excluded_tree) !! panic("render excluded tree")
+    direct_rendered: json.to_string_excluding(inv, [String]{"customer", "currency"}) !! panic("render excluding")
+    print("exclude_dyn_parity: match={excluded_rendered == direct_rendered} json={excluded_rendered}")
+
+    // Direct Dyn exclusion also keeps exact number lexemes without a JSON round trip.
+    parsed: json.parse("{{\"price\":1.50,\"exp\":1e400,\"drop\":true,\"keep\":\"ok\"}}") !! panic("parse dyn")
+    print("dyn_exact: {json.to_string_excluding(parsed, [String]{"drop"}) !! panic("dyn_exact")}")
+
+    // Non-object fails with Unsupported.
+    if json.to_string_excluding(Dyn.Array([Dyn]{Dyn.Int(1)}), [String]{"a"}) == {
+        .Ok(_) -> { panic("array exclusion accepted") }
+        .Err(error) -> {
+            print("non_object: unsupported={error.kind == .Unsupported} reason={error.reason}")
+        }
+    }
+}

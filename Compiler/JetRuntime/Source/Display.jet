@@ -20,22 +20,16 @@ display_put: fn(address: I64, value: I64) { rt_text_put(address, value) }
 // A fresh empty text a formatter writes into as its sink.
 display_text: fn() -> I64 { rt_text_builder_with_capacity(I64{0}) }
 
-display_literal: fn(word: I64, length: I64) -> I64 {
-    text: display_text()
-    display_sink_literal(text, word, length)
-    text
-}
-
 // The `length` low bytes of `word`, low first, into `sink`.
 display_sink_literal: fn(sink: I64, word: I64, length: I64) {
-    data: rt_sink_reserve(sink, length)
-    if (data == I64{0}) {
+    data_value: rt_sink_reserve(sink, length)
+    if (data_value == I64{0}) {
         return
     }
     ^value: word
     ^i: I64{0}
     loop i < length {
-        display_put(wrapping(data + i), value & I64{255})
+        display_put(wrapping(data_value + i), value & I64{255})
         value >>= I64{8}
         i += I64{1}
     }
@@ -48,8 +42,8 @@ display_sink_literal: fn(sink: I64, word: I64, length: I64) {
 // quotient times the divisor's magnitude is minus the remainder. An x86
 // division costs tens of cycles, so the length is found by comparisons and
 // the digits are written in pairs from a 00..99 table, one division a pair.
-display_integer_length: fn(value: I64) -> I64 Never! {
-    n: if (value > I64{0}) -> -value else -> value
+display_integer_length: fn(value: I64) -> I64 {
+    n: if (value > I64{0}) { -value } else { value }
     ^length: I64{1}
     ^bound: I64{-10}
     // i64 has at most 19 digits; the bound stops at -10^18.
@@ -61,27 +55,29 @@ display_integer_length: fn(value: I64) -> I64 Never! {
 }
 
 // The `width` low digits of |value| end at offset `end` of `data`; digits
-// past the value's own are zeros.
-display_integer_digits: fn(data: I64, end: I64, value: I64, width: I64) {
+// past the value's own are zeros. Every step stays in range (n is at most 0
+// and at least i64.MIN, a pair index below 200, an address inside the
+// reserved digits), so its arithmetic wraps and needs no overflow checks.
+display_integer_digits: fn(data_value: I64, end: I64, value: I64, width: I64) {
     pairs: display_word(rt_static_text("00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"))
-    ^n: if (value > I64{0}) -> -value else -> value
-    ^i: end
-    first: end - width
-    loop i - first >= (I64{2}) {
+    ^n: if (value > I64{0}) { -value } else { value }
+    first: wrapping(data_value + wrapping(end - width))
+    ^at: wrapping(data_value + end)
+    loop wrapping(at - first) >= (I64{2}) {
         quotient: n /% I64{-100}
-        pair: -(n + quotient * I64{100}) * I64{2}
-        i -= I64{2}
-        display_put(wrapping(data + i), display_byte(wrapping(pairs + pair)))
-        display_put(wrapping(data + i + I64{1}), display_byte(wrapping(pairs + pair + I64{1})))
+        pair: wrapping(-wrapping(n + wrapping(quotient * I64{100})) * I64{2})
+        at = wrapping(at - I64{2})
+        display_put(at, display_byte(wrapping(pairs + pair)))
+        display_put(wrapping(at + I64{1}), display_byte(wrapping(wrapping(pairs + pair) + I64{1})))
         n = -quotient
     }
-    if (i > first) {
+    if (at > first) {
         quotient: n /% I64{-10}
-        display_put(wrapping(data + first), I64{48} - (n + quotient * I64{10}))
+        display_put(first, wrapping(I64{48} - wrapping(n + wrapping(quotient * I64{10}))))
     }
 }
 
-#Export(c) jet_rt_i64_to_string: fn(value: I64) -> I64 {
+rt_i64_to_string: fn(value: I64) -> I64 {
     text: display_text()
     display_sink_i64(text, value)
     text
@@ -90,17 +86,17 @@ display_integer_digits: fn(data: I64, end: I64, value: I64, width: I64) {
 // The digits of `value` straight into `sink` (Text.jet rt_sink_reserve).
 display_sink_i64: fn(sink: I64, value: I64) {
     digits: display_integer_length(value)
-    length: digits + (if (value < I64{0}) -> I64{1} else -> I64{0})
-    data: rt_sink_reserve(sink, length)
-    if (data == I64{0}) {
+    length: digits + (if (value < I64{0}) { I64{1} } else { I64{0} })
+    data_value: rt_sink_reserve(sink, length)
+    if (data_value == I64{0}) {
         return
     }
-    display_integer_digits(data, length, value, digits)
-    if (value < I64{0}) { display_put(data, I64{45}) }
+    display_integer_digits(data_value, length, value, digits)
+    if (value < I64{0}) { display_put(data_value, I64{45}) }
     rt_sink_commit(sink, length)
 }
 
-#Export(c) jet_rt_u64_to_string: fn(value: I64) -> I64 {
+rt_u64_to_string: fn(value: I64) -> I64 {
     text: display_text()
     display_sink_u64(text, value)
     text
@@ -118,16 +114,16 @@ display_sink_u64: fn(sink: I64, value: I64) {
         return
     }
     length: display_integer_length(quotient) + I64{1}
-    data: rt_sink_reserve(sink, length)
-    if (data == I64{0}) {
+    data_value: rt_sink_reserve(sink, length)
+    if (data_value == I64{0}) {
         return
     }
-    display_integer_digits(data, length - I64{1}, quotient, length - I64{1})
-    display_put(wrapping(wrapping(data + length) - I64{1}), I64{48} + remainder)
+    display_integer_digits(data_value, length - I64{1}, quotient, length - I64{1})
+    display_put(wrapping(wrapping(data_value + length) - I64{1}), I64{48} + remainder)
     rt_sink_commit(sink, length)
 }
 
-#Export(c) jet_rt_bool_to_string: fn(value: U8) -> I64 {
+rt_bool_to_string: fn(value: U8) -> I64 {
     text: display_text()
     display_sink_bool(text, value)
     text
@@ -139,50 +135,21 @@ display_sink_bool: fn(sink: I64, value: U8) {
     }
 }
 
-#Export(c) jet_rt_char_to_string: fn(value: I64) -> I64 {
+rt_char_to_string: fn(value: I64) -> I64 {
     text: display_text()
-    display_sink_char(text, value)
+    rt_text_push_scalar(text, value)
     text
-}
-
-display_sink_char: fn(sink: I64, value: I64) {
-    ^scalar: value
-    if (scalar < I64{0} || scalar > I64{1114111} || (scalar >= I64{55296} && scalar <= I64{57343})) {
-        scalar = I64{65533}
-    }
-    length: if {
-        scalar < (I64{128}) -> I64{1}
-        scalar < (I64{2048}) -> I64{2}
-        scalar < (I64{65536}) -> I64{3}
-        else -> I64{4}
-    }
-    data: rt_sink_reserve(sink, length)
-    if (data == I64{0}) {
-        return
-    }
-    if (length == I64{1}) { display_put(data, scalar) } else {
-        ^rest: scalar
-        ^i: length
-        loop i > (I64{1}) {
-            i -= I64{1}
-            display_put(wrapping(data + i), I64{128} | (rest & I64{63}))
-            rest >>= I64{6}
-        }
-        prefix: if (length == I64{2}) -> I64{192} else if (length == I64{3}) -> I64{224} else -> I64{240}
-        display_put(data, prefix | rest)
-    }
-    rt_sink_commit(sink, length)
 }
 
 // The approved exact-Int carrier uses base-1e9 u32 limbs, least significant
 // first. A boxed word has tag bit62; its aligned 48-byte node stores sign@16,
 // limb pointer@24, len@32. Formatting only borrows that node and its limbs.
-display_int_limb: fn(data: I64, index: I64) -> I64 {
-    at: wrapping(data + index * I64{4})
+display_int_limb: fn(data_value: I64, index: I64) -> I64 {
+    at: wrapping(data_value + index * I64{4})
     display_byte(at) | (display_byte(wrapping(at + I64{1})) << I64{8}) | (display_byte(wrapping(at + I64{2})) << I64{16}) | (display_byte(wrapping(at + I64{3})) << I64{24})
 }
 
-#Export(c) jet_rt_int_to_string: fn(value: I64) -> I64 {
+rt_int_to_string: fn(value: I64) -> I64 {
     text: display_text()
     display_sink_int(text, value)
     text
@@ -202,13 +169,13 @@ display_sink_int: fn(sink: I64, value: I64) {
     // Canonical boxes are nonzero with an initialized most-significant limb.
     top: display_int_limb(limbs, count - I64{1})
     leading: display_integer_length(top)
-    first: leading + (if negative -> I64{1} else -> I64{0})
-    data: rt_sink_reserve(sink, first)
-    if (data == I64{0}) {
+    first: leading + (if negative { I64{1} } else { I64{0} })
+    data_value: rt_sink_reserve(sink, first)
+    if (data_value == I64{0}) {
         return
     }
-    if negative -> display_put(data, I64{45})
-    display_integer_digits(data, first, top, leading)
+    if negative { display_put(data_value, I64{45}) }
+    display_integer_digits(data_value, first, top, leading)
     rt_sink_commit(sink, first)
     ^i: count - I64{1}
     loop i > (I64{0}) {
@@ -222,31 +189,31 @@ display_sink_int: fn(sink: I64, value: I64) {
     }
 }
 
-display_float_decimal: fn(sink: I64, raw: I64, digits: I64, count: I64, exponent: I64, debug: Bool) {
+display_float_decimal: fn(sink: I64, raw: I64, digits: I64, count: I64, exponent: I64, debug_value: Bool) {
     negative: raw < I64{0}
-    ^fraction: if exponent < count -> count - exponent else -> I64{0}
-    if (debug && fraction < I64{1}) { fraction = I64{1} }
-    integer: if (exponent > I64{0}) -> exponent else -> I64{1}
-    length: integer + fraction + (if (fraction > I64{0}) -> I64{1} else -> I64{0}) + (if negative -> I64{1} else -> I64{0})
-    data: rt_sink_reserve(sink, length)
-    if (data == I64{0}) {
+    ^fraction: if exponent < count { count - exponent } else { I64{0} }
+    if (debug_value && fraction < I64{1}) { fraction = I64{1} }
+    integer: if (exponent > I64{0}) { exponent } else { I64{1} }
+    length: integer + fraction + (if (fraction > I64{0}) { I64{1} } else { I64{0} }) + (if negative { I64{1} } else { I64{0} })
+    data_value: rt_sink_reserve(sink, length)
+    if (data_value == I64{0}) {
         return
     }
     ^at: I64{0}
     if negative {
-        display_put(data, I64{45})
+        display_put(data_value, I64{45})
         at += I64{1}
     }
     ^i: I64{0}
     loop i < integer {
         ^digit: I64{48}
         if (exponent > I64{0} && i < count) { digit = display_byte(wrapping(digits + i)) }
-        display_put(wrapping(data + at), digit)
+        display_put(wrapping(data_value + at), digit)
         at += I64{1}
         i += I64{1}
     }
     if (fraction > I64{0}) {
-        display_put(wrapping(data + at), I64{46})
+        display_put(wrapping(data_value + at), I64{46})
         at += I64{1}
         i = I64{0}
         loop i < fraction {
@@ -255,7 +222,7 @@ display_float_decimal: fn(sink: I64, raw: I64, digits: I64, count: I64, exponent
             if (source >= I64{0} && source < count) {
                 digit = display_byte(wrapping(digits + source))
             }
-            display_put(wrapping(data + at), digit)
+            display_put(wrapping(data_value + at), digit)
             at += I64{1}
             i += I64{1}
         }
@@ -266,39 +233,39 @@ display_float_decimal: fn(sink: I64, raw: I64, digits: I64, count: I64, exponent
 display_float_exponential: fn(sink: I64, raw: I64, digits: I64, count: I64, exponent: I64) {
     power: exponent - I64{1}
     width: display_integer_length(power)
-    length: count + (if (count > I64{1}) -> I64{1} else -> I64{0}) + I64{1} + width + (if (power < I64{0}) -> I64{1} else -> I64{0}) + (if (raw < I64{0}) -> I64{1} else -> I64{0})
-    data: rt_sink_reserve(sink, length)
-    if (data == I64{0}) {
+    length: count + (if (count > I64{1}) { I64{1} } else { I64{0} }) + I64{1} + width + (if (power < I64{0}) { I64{1} } else { I64{0} }) + (if (raw < I64{0}) { I64{1} } else { I64{0} })
+    data_value: rt_sink_reserve(sink, length)
+    if (data_value == I64{0}) {
         return
     }
     ^at: I64{0}
     if (raw < I64{0}) {
-        display_put(data, I64{45})
+        display_put(data_value, I64{45})
         at += I64{1}
     }
-    display_put(wrapping(data + at), display_byte(digits))
+    display_put(wrapping(data_value + at), display_byte(digits))
     at += I64{1}
     if (count > I64{1}) {
-        display_put(wrapping(data + at), I64{46})
+        display_put(wrapping(data_value + at), I64{46})
         at += I64{1}
         ^i: I64{1}
         loop i < count {
-            display_put(wrapping(data + at), display_byte(wrapping(digits + i)))
+            display_put(wrapping(data_value + at), display_byte(wrapping(digits + i)))
             at += I64{1}
             i += I64{1}
         }
     }
-    display_put(wrapping(data + at), I64{101})
+    display_put(wrapping(data_value + at), I64{101})
     at += I64{1}
-    if (power < I64{0}) { display_put(wrapping(data + at), I64{45}) }
-    display_integer_digits(data, length, power, width)
+    if (power < I64{0}) { display_put(wrapping(data_value + at), I64{45}) }
+    display_integer_digits(data_value, length, power, width)
     rt_sink_commit(sink, length)
 }
 
 // NaN, an infinity or a zero of sign `raw` into `sink`: true when
 // `magnitude` (with `exponent_all` its all-ones exponent and `fraction_bits`
 // its fraction mask) is one of them.
-display_sink_float_special: fn(sink: I64, raw: I64, magnitude: I64, exponent_all: I64, fraction_bits: I64, debug: Bool) -> Bool {
+display_sink_float_special: fn(sink: I64, raw: I64, magnitude: I64, exponent_all: I64, fraction_bits: I64, debug_value: Bool) -> Bool {
     if ((magnitude & exponent_all) == exponent_all) {
         if {
             ((magnitude & fraction_bits) != I64{0}) -> {
@@ -311,8 +278,8 @@ display_sink_float_special: fn(sink: I64, raw: I64, magnitude: I64, exponent_all
     }
     if (magnitude != I64{0}) { return false }
     if {
-        (debug && raw < I64{0}) -> display_sink_literal(sink, I64{808333357}, I64{4})
-        debug -> display_sink_literal(sink, I64{3157552}, I64{3})
+        (debug_value && raw < I64{0}) -> display_sink_literal(sink, I64{808333357}, I64{4})
+        debug_value -> display_sink_literal(sink, I64{3157552}, I64{3})
         (raw < I64{0}) -> display_sink_literal(sink, I64{12333}, I64{2})
         else -> display_sink_literal(sink, I64{48}, I64{1})
     }
@@ -334,16 +301,16 @@ display_scratch_free: fn(sink: I64, scratch: I64) {
     if (sink != HOST_STDOUT_SINK) { jet_rt_free(scratch, DISPLAY_SCRATCH_BYTES, I64{8}) }
 }
 
-display_float: fn(value: Float, debug: Bool) -> I64 {
+display_float: fn(value: Float, debug_value: Bool) -> I64 {
     text: display_text()
-    display_sink_float(text, value, debug)
+    display_sink_float(text, value, debug_value)
     text
 }
 
-display_sink_float: fn(sink: I64, value: Float, debug: Bool) {
+display_sink_float: fn(sink: I64, value: Float, debug_value: Bool) {
     raw: rt_f64_bits(value)
     magnitude: raw & I64{9223372036854775807}
-    if display_sink_float_special(sink, raw, magnitude, I64{9218868437227405312}, I64{4503599627370495}, debug) {
+    if display_sink_float_special(sink, raw, magnitude, I64{9218868437227405312}, I64{4503599627370495}, debug_value) {
         return
     }
     scratch: display_scratch(sink)
@@ -352,40 +319,23 @@ display_sink_float: fn(sink: I64, value: Float, debug: Bool) {
     exponent: display_word(wrapping(scratch + I64{2664}))
     digits: wrapping(scratch + I64{2624})
     if {
-        debug && (magnitude < I64{4547007122018943789} || magnitude >= I64{4846369599423283200}) -> {
+        debug_value && (magnitude < I64{4547007122018943789} || magnitude >= I64{4846369599423283200}) -> {
             display_float_exponential(sink, raw, digits, count, exponent)
         }
-        else -> display_float_decimal(sink, raw, digits, count, exponent, debug)
+        else -> display_float_decimal(sink, raw, digits, count, exponent, debug_value)
     }
     display_scratch_free(sink, scratch)
 }
 
-#Export(c) jet_rt_float_to_string: fn(value: Float) -> I64 { display_float(value, true) }
+rt_float_debug: fn(value: Float) -> I64 { display_float(value, true) }
 
-#Export(c) jet_rt_float_debug: fn(value: Float) -> I64 { display_float(value, true) }
-
-// A unit value's magnitude: the Float's Debug text without an incidental
-// trailing `.0` (`6.0` shows `6`; `2.5` and `1e16` keep their spelling).
-#Export(c) jet_fmt_quantity: fn(value: Float) -> I64 {
-    text: display_float(value, true)
-    length: rt_text_len(text)
-    data: rt_text_data(text)
-    if (length < I64{2} || rt_text_byte(wrapping(wrapping(data + length) - I64{2})) != I64{46} || rt_text_byte(wrapping(wrapping(data + length) - I64{1})) != I64{48}) {
-        return text
-    }
-    trimmed: rt_text_builder_with_capacity(length - I64{2})
-    rt_text_append(trimmed, data, length - I64{2})
-    jet_rt_string_drop(text)
-    trimmed
-}
-
-// Raw binary32 ABI: upper bits are ignored; both exports return owned E4 text.
+// Raw binary32 ABI: upper bits are ignored; both exports write a String value.
 // f32 Display is fixed decimal without a mandatory .0; Debug preserves .0 and
 // uses scientific notation outside [f32(1e-4), f32(1e16)).
-display_sink_float32: fn(sink: I64, bits: I64, debug: Bool) {
+display_sink_float32: fn(sink: I64, bits: I64, debug_value: Bool) {
     magnitude: bits & I64{2147483647}
     raw: (bits & I64{4294967295}) << I64{32}
-    if display_sink_float_special(sink, raw, magnitude, I64{2139095040}, I64{8388607}, debug) {
+    if display_sink_float_special(sink, raw, magnitude, I64{2139095040}, I64{8388607}, debug_value) {
         return
     }
     scratch: display_scratch(sink)
@@ -394,24 +344,12 @@ display_sink_float32: fn(sink: I64, bits: I64, debug: Bool) {
     exponent: display_word(wrapping(scratch + I64{2664}))
     digits: wrapping(scratch + I64{2624})
     if {
-        debug && (magnitude < I64{953267991} || magnitude >= I64{1510874058}) -> {
+        debug_value && (magnitude < I64{953267991} || magnitude >= I64{1510874058}) -> {
             display_float_exponential(sink, raw, digits, count, exponent)
         }
-        else -> display_float_decimal(sink, raw, digits, count, exponent, debug)
+        else -> display_float_decimal(sink, raw, digits, count, exponent, debug_value)
     }
     display_scratch_free(sink, scratch)
-}
-
-#Export(c) jet_rt_float32_to_string: fn(bits: I64) -> I64 {
-    text: display_text()
-    display_sink_float32(text, bits, false)
-    text
-}
-
-#Export(c) jet_rt_float32_debug: fn(bits: I64) -> I64 {
-    text: display_text()
-    display_sink_float32(text, bits, true)
-    text
 }
 
 // The text of a scalar written straight into `target`, a text sink
@@ -435,7 +373,7 @@ display_sink_float32: fn(sink: I64, bits: I64, debug: Bool) {
 }
 
 #Export(c) jet_rt_string_builder_push_char: fn(target: I64, value: I64) {
-    display_sink_char(target, value)
+    rt_text_push_scalar(target, value)
 }
 
 #Export(c) jet_rt_string_builder_push_float: fn(target: I64, value: Float) {
@@ -444,4 +382,83 @@ display_sink_float32: fn(sink: I64, bits: I64, debug: Bool) {
 
 #Export(c) jet_rt_string_builder_push_float32: fn(target: I64, bits: I64) {
     display_sink_float32(target, bits, true)
+}
+
+// Layout A twins (Text.jet "Layout A entries"): the text is the value at
+// `out`, rendered straight into it as a value sink (rt_text_sink_open), so
+// a text that fits inline touches no heap. An I64's at most 20 digits and
+// sign are written inline there.
+#Export(c) jet_rt_i64_to_string_into: fn(out: I64, value: I64) {
+    digits: display_integer_length(value)
+    length: digits + (if (value < I64{0}) { I64{1} } else { I64{0} })
+    rt_text_put_inline(out, I64{0}, I64{0})
+    display_integer_digits(out, length, value, digits)
+    if (value < I64{0}) { display_put(out, I64{45}) }
+    tag: wrapping(out + I64{16})
+    rt_text_store(tag, rt_text_word(tag) | (length << I64{56}))
+}
+
+#Export(c) jet_rt_u64_to_string_into: fn(out: I64, value: I64) {
+    rt_text_sink_open(out)
+    display_sink_u64(out, value)
+    jet_rt_string_builder_finish_into(out, out)
+}
+
+#Export(c) jet_rt_bool_to_string_into: fn(out: I64, value: U8) {
+    rt_text_sink_open(out)
+    display_sink_bool(out, value)
+    jet_rt_string_builder_finish_into(out, out)
+}
+
+#Export(c) jet_rt_char_to_string_into: fn(out: I64, value: I64) {
+    rt_text_sink_open(out)
+    rt_text_push_scalar(out, value)
+    jet_rt_string_builder_finish_into(out, out)
+}
+
+#Export(c) jet_rt_int_to_string_into: fn(out: I64, value: I64) {
+    if ((value >> I64{62}) == I64{0} || (value >> I64{62}) == I64{-1}) {
+        jet_rt_i64_to_string_into(out, value)
+        return
+    }
+    rt_text_sink_open(out)
+    display_sink_int(out, value)
+    jet_rt_string_builder_finish_into(out, out)
+}
+
+// A Float's text (its Debug spelling, which Display shares) as the value
+// at `out`.
+display_float_into: fn(out: I64, value: Float) {
+    rt_text_sink_open(out)
+    display_sink_float(out, value, true)
+    jet_rt_string_builder_finish_into(out, out)
+}
+
+#Export(c) jet_rt_float_to_string_into: fn(out: I64, value: Float) { display_float_into(out, value) }
+
+#Export(c) jet_rt_float_debug_into: fn(out: I64, value: Float) { display_float_into(out, value) }
+
+// A unit value's magnitude: the Float's Debug text without an incidental
+// trailing `.0` (`6.0` shows `6`; `2.5` and `1e16` keep their spelling).
+// Debug spells a value from 1e16 up, or below 1e-4, in exponent form, so a
+// text ending in `.0` is a decimal of at most 16 digits and a sign: inline.
+#Export(c) jet_fmt_quantity_into: fn(out: I64, value: Float) {
+    display_float_into(out, value)
+    length: rt_text_len(out)
+    data_value: rt_text_data(out)
+    if (length >= I64{2} && length - I64{2} <= RT_TEXT_VALUE_INLINE_MAX && rt_text_byte(wrapping(wrapping(data_value + length) - I64{2})) == I64{46} && rt_text_byte(wrapping(wrapping(data_value + length) - I64{1})) == I64{48}) {
+        rt_text_put_inline(out, data_value, length - I64{2})
+    }
+}
+
+#Export(c) jet_rt_float32_to_string_into: fn(out: I64, bits: I64) {
+    rt_text_sink_open(out)
+    display_sink_float32(out, bits, false)
+    jet_rt_string_builder_finish_into(out, out)
+}
+
+#Export(c) jet_rt_float32_debug_into: fn(out: I64, bits: I64) {
+    rt_text_sink_open(out)
+    display_sink_float32(out, bits, true)
+    jet_rt_string_builder_finish_into(out, out)
 }

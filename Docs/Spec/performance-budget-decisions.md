@@ -4,7 +4,7 @@ Vocabulary: [Jet vocabulary](vocabulary.md).
 
 This record explains the durable performance-budget contracts: the declaration
 surface, typed metrics, evidence and baseline math, command behavior, provider
-boundary, integration points, prototype retirement, and cost transparency. It
+boundary, integration points, prototype removal, and cost transparency. It
 is for language, tooling, and benchmark authors. The executable vocabulary is
 in [`JetpackConfig.jet`](../../Compiler/JetFoundation/Data/Syntax/JetpackConfig.jet);
 report math is in [`Budget.jet`](../../Compiler/JetFoundation/Source/Performance/Budget.jet)
@@ -40,7 +40,7 @@ citation; the outcome is the selected option and its durable rule.
 `D-COSTLAW1=A` is the related cost-transparency decision. The shared typed
 budget requirement is `D-WD14=B`; the plan-first CLI mutation law is
 `D-FE-CLI1`. The diagnostic copy and fixture law is identified as `I4`, and
-prototype retirement is the `I8` migration gate. Rejected alternatives are
+prototype removal is the `I8` migration gate. Rejected alternatives are
 illustrative only; one evaluator, one report model, and one canonical fact
 remain the consequence of these choices.
 
@@ -222,7 +222,7 @@ rationals (`D-PERFBUDGET-GRAMMAR1`).
 `BudgetApplies{ targets, profiles }` selects `Current`, `All`, or
 `Only(nonempty list)` on each axis. `Current` records the one resolved target
 class/triple and profile for the invocation; `All` covers every supported
-context. Target selectors are `Class(Native|Web|Freestanding|Plugin|OSImage)`
+context. Target selectors are `Class(Native|Web|Freestanding|Sandbox|OSImage)`
 and `Triple("canonical-triple")`. Profile selectors are `.Dev`, `.Release`,
 `.Small`, `.Test`, `.Bench`, or `Named(text)`. Named text is nonempty lowercase
 `snake_case`, cannot equal a built-in case-insensitively, and resolves uniquely
@@ -810,15 +810,15 @@ jet budget check
 # budgets failed: 1 budget failed · report <12-char-id>
 ```
 
-## Prototype retirement
+## Prototype removal
 
 The `I8` gate keeps one typed evaluator. `D-PERFBUDGET-BENCHMIGRATE1=B`
-removes every first-party `bench_budget` use with a retirement ledger that
+removes every first-party `bench_budget` use with a removal ledger that
 maps its name, body, and `max_ns` intent to BudgetSpec. Fixed warmups/trials,
 floating mean and standard deviation, stderr/environment rendering, and Bool
-return behavior are retired rather than copied. The helper, parser, facts,
+return behavior are dropped rather than copied. The helper, parser, facts,
 output, and evaluator are deleted; external calls receive the ordinary
-unresolved-member diagnostic. No retired benchmark claim marker, migration
+unresolved-member diagnostic. No benchmark claim marker, migration
 command, compatibility alias, teaching parser, adapter, dormant parser, or
 second evaluator survives.
 
@@ -836,7 +836,7 @@ defines the sample stream and max/percentile estimators. The former
 `Game.Budgets` declaration, display, and evaluator path are deleted; no alias
 or second engine survives. Old uses receive ordinary unresolved diagnostics.
 
-| Former fact | Canonical replacement | Retired behavior |
+| Former fact | Canonical replacement | Dropped behavior |
 |---|---|---|
 | `bench_budget("parse", 5_000_000, body)` name and body | `#Test("parse") { .measure { body } }` plus a `.Test("parse")` / `.BenchMeasurement("parse")` Budget | Helper Bool return, fixed 3/10 sampling, floating mean/deviation, environment-controlled stderr |
 | `bench_budget` `max_ns` | `.BenchTime(percentile)` with `.AtMost(5ms)` and explicit baseline policy | Implicit unpinned wall-clock hard gate |
@@ -954,9 +954,13 @@ optimizer-proven removals, so a missing lint row is explainable rather than
 silent. A hidden copy that a loop repeats is the one exception: a view made
 owned or an allocating implicit copy (a `String`, `List`, `Map` or a value
 holding one) inside a loop, which the source does not write, is the L2511
-(`HiddenCopyInLoop`) tidy error that `jet check` and `jet build` list and
-fail on; `jet run` and `jet dev` never stop for it. A bitwise copy, a
-`Shared` share, a copy written as `.copy()`, or one outside any loop, is no
+(`HiddenCopyInLoop`) warning that `jet check` reports by default, like any
+other warning: it fails `jet check` and `jet build` only under
+`--deny-warnings`, a `--release` build keeps it advisory, and `jet run` and
+`jet dev` never stop for it. A bitwise copy, a
+`Shared` share, a copy written as `.copy()`, a `String` view made owned (a
+slice that copies only the bytes it holds, so its cost doesn't grow with the
+text it came from), or one outside any loop, is no
 L2511. A map copy-on-write is L2511 only where the loop that repeats the
 edit also shares the map each turn, so each edit clones it; an edit of a map
 the loop never shares clones it at most once and stays an L2510 row. An Int
@@ -974,7 +978,7 @@ its bit-length loop bounds). Only an Int that carries its value into the
 loop's next turn grows: a local the loop doesn't bind afresh each turn, or
 a field or element the same on every turn, its index a literal, a constant
 or a local bound before the loop and never assigned in it. An element whose index
-changes with the turn (`loop i in 0..<n -> xs[i] = xs[i] * k`) is scaled
+changes with the turn (`loop i in 0..<n { xs[i] = xs[i] * k }`) is scaled
 once and is no
 L2511. Additive growth never is: reaching the rail's end by a step takes
 about 2^63 / step turns, so a sum stays an L2510 row.
@@ -983,7 +987,7 @@ about 2^63 / step turns, so a sum stays an L2510 row.
 
 The grammar decision owns declarations, closed vocabulary, defaults, inference,
 constant normalization, exact arithmetic, applicability, collision detection,
-source spans, and prototype retirement. The report decision owns canonical
+source spans, and prototype removal. The report decision owns canonical
 report/baseline bytes, identifiers, evidence and context, statistical
 decisions, storage, retention, migration, path security, and CAS. The output
 decision owns command validation, confirmation, projection, ordering,

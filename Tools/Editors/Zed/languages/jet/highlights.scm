@@ -17,6 +17,8 @@
 (string_literal) @string
 (multiline_string) @string
 (raw_string) @string
+; A typed literal body that is the type's own text (`SQL{…}`, `URL{…}`).
+(literal_text) @string
 (escape_sequence) @string.escape
 (char_literal) @string.special
 (number_literal) @number
@@ -41,7 +43,7 @@
 (inline_package "package" @keyword)
 
 ; BEGIN GENERATED JET SYNTAX HIGHLIGHTS
-; keyword.control: after break defer else if in loop next return task task.all task.any task.group task.race yield
+; keyword.control: after break else if in loop return skip task
 [
   "break"
   "else"
@@ -51,7 +53,7 @@
   "return"
 ] @keyword.control
 
-; keyword.declaration: Context Impure Reactive Scrub State Test Todo Transact Unsafe add as change client distinct enum extern fn impl migration module policy priv protocol remove rename rust server state struct trait use validate via wrap
+; keyword.declaration: Context Impure Reactive Scrub Test Todo Transact Unsafe as distinct enum extern fn impl module priv rust struct trait use
 [
   "enum"
   "extern"
@@ -64,7 +66,7 @@
 ] @keyword
 
 ; keyword.ownership: uninit
-; keyword.other: #build #caller #code #here #if #loop #package #phase #program #run @SOURCE @TYPES it self
+; keyword.other: #build #caller #code #here #if #loop #package #phase #program #run @SOURCE @TYPES self
 [
   "self"
 ] @keyword
@@ -75,7 +77,7 @@
   "true"
 ] @constant.builtin
 
-; type.builtin: () BTreeMap Bits Bool Budget BudgetApplies Bytes CSV Cache Char Complex Complex32 Computed Condition DBValue Decimal Derived Duration Dyn Effect EncodingError Err Event EventPolicy EventScope EventTrace F32 F64 Float HashMap Hook I16 I32 I64 I8 IOError Instant Int Iter JSON Key Measurement MemoStats PriorityQueue Ptr Queue Rank Receiver Sender Set Shared Shared.Weak SharedGuard SharedRevisionError SharedSnapshot Signal Stream String Subscription TOML Task TaskFailure U16 U32 U64 U8 UTF8Error ViewIter WatchEvent WatchHandle WatchSet YAML
+; type.builtin: () BTreeMap Bits Bool Budget BudgetApplies Bytes Cache Char Complex Complex32 Computed Condition DBValue Decimal Derived Duration Dyn Effect EncodingError Err Event EventPolicy EventScope EventTrace F32 F64 Float HashMap Hook I16 I32 I64 I8 IOError Instant Int Iter Key Measurement MemoStats PriorityQueue Ptr Queue Rank Receiver Sender Set Shared Shared.Weak SharedGuard SharedRevisionError SharedSnapshot Signal Stream String Subscription Task TaskFailure U16 U32 U64 U8 UTF8Error ViewIter WatchEvent WatchHandle WatchSet
 [
   "Bool"
   "Char"
@@ -95,8 +97,8 @@
   "U8"
 ] @type.builtin
 
-; builtin: assert assert_eq channel check freeze input join print
-; marker.rule: ABI Allow Arg As Bindgen CLI Close Codable Commutative Comparable Context ContextKey Credential Deadline Debug Deprecated DevPanel Doc Equatable Error FFI FX Frame HTML Impure Inline Input Interrupt Job Kernel Layout Live Local MaxDepth Memo Meta MoveOnly MustUse NoPrelude Nondeterministic Numeric Off On Open Overflow PII Patchable Persist Policy Post Pre Printable Reactive Receipt Recorded Redact Region Rename Replayable Root Runtime SQL Scalar Scrub Secret Shared Shield SingleUse Specified State Static StepLimit Target Test Through Todo Track Transact Undo UnitFamily Unsafe Waive
+; builtin: assert assert_eq channel input join print
+; marker.rule: ABI Allow Arg As Bindgen CLI CatchAll Check Codable Commutative Comparable Context ContextKey Copy Credential Deadline Debug Defer Deprecated DevPanel Display Doc Effect Equatable Error EveryField FFI FX Frame HTML Impure Inline Input Interrupt Job Kernel Layout Linear Live Local MaxDepth Memo Meta MustUse NoPrelude Nondeterministic Numeric Off On Once Open PII Patchable Persist Policy Post Pre Reactive Receipt Recorded Redact Region Rename Repeatable Root Runtime SQL Scalar Scrub Secret Shared Shield Specified Static StepLimit Target Test Through Todo Track Transact Undo UnitFamily Unsafe Waive
 ; take: ^^
 ; sigil: # $ ... : :> <: ^
 ; operator: ! != % %% %%= %= & && &= &~ &~= * *= + += - -= -> .. ..< .[ / /% /%= /= < << <<= <= <=> <> == > >= >> >>= ? ?. ?? | |= |> || ~ ~=
@@ -123,10 +125,12 @@
   "#[" @attribute
   "]" @attribute)
 
-; The take mark `^^` in a parameter list or function type
-; (`file: ^^GzFile`, `fn(^^Map)`) and right after a control word
-; (`task ^^job`) is an ownership word, colored apart from the write mark `^`.
+; The take mark `^^` in a parameter list, function type, call argument
+; (`file: ^^GzFile`, `fn(^^Map)`, `archive(^^title)`), and right after a
+; control word (`task ^^job`) is an ownership word, colored apart from the
+; write mark `^`.
 (parameters "^^" @keyword)
+(arguments "^^" @keyword)
 ((control_keyword) . "^^" @keyword)
 
 ; `{expr}` inside a string is live Jet: the braces are delimiters and the
@@ -136,7 +140,7 @@
   "}" @punctuation.special) @embedded
 
 ; Contextual declaration words directly before a type name
-; (`state Pending`, `protocol Checkout`, `fact Holds`).
+; (`fact Holds`).
 (decl_head keyword: (identifier) @keyword)
 
 ; Definitions
@@ -154,7 +158,12 @@
 (method_call_expr method: (identifier) @function.method)
 (member_expr field: (identifier) @property)
 (constructor type: (type_identifier) @constructor)
+(constructor
+  type: (type_identifier) @constructor
+  body: (record_body (multiline_string) @embedded))
 (variant name: (type_identifier) @variant)
+; `States{…}`: the head of a state list.
+(states_member head: (states_head) @keyword)
 
 ; Fields, record keys, named arguments, parameters
 (label name: (identifier) @property)

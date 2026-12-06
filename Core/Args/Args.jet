@@ -11,41 +11,54 @@ package: {
 
 use {
     core: core
-    builtin: jet_builtins
     log: core.log
     rt: jet.runtime.process
+    term: core.term
 }
 
 // core.args — argv decoding against a declarative spec.
 //
 // `ArgsSpec` and typed `decode`/`merge` use the one checked native contract.
-// Source helpers below inspect untyped argv trees; the `__cli_*` helpers at
-// the end parse argv for the compiler-generated typed `#CLI` entry.
-slice_str: fn(text: String, start: Int, end: Int) -> String {
-    raw: text.bytes()
-    s: if start < 0 -> 0 else -> start
-    e: if end > raw.len() -> raw.len() else -> end
-    if e < s -> return ""
-    String.from_bytes(raw.slice(s, e)) ?? ""
+// Source helpers below inspect untyped argv trees; the shared `cli_*`
+// primitives support `core.cli`'s `#CLI` marker expansion and `ArgsSpec`.
+
+// Command-line argument decoding for `#CLI` structs.
+// `core.cli`'s `#CLI` marker generates `impl T.args.CLIDecode` for each marked
+// struct so `args.decode<T>()` dispatches through this trait.
+CLIDecode: trait {
+    __jet_cli_decode: fn() -> Self [FieldError]!,
 }
 
-drop_prefix: fn(text: String, count: Int) -> String { slice_str(text, count, text.bytes().len()) }
+// Decodes the process argument vector into `T` through its `#CLI` spec.
+decode: fn<T: CLIDecode>() -> T [FieldError]! {
+    Ok(T.__jet_cli_decode() !! return Err(err))
+}
 
-decode_argv: fn(argv: [String]) -> Dyn Never! {
+priv slice_str: fn(text: String, start: Int, end: Int) -> String {
+    raw: text.bytes()
+    s: if start < 0 { 0 } else { start }
+    e: if end > raw.len() { raw.len() } else { end }
+    if e < s { return "" }
+    String.from_bytes(raw.slice(s, e)) !! panic("core.args.args.slice_str: Core-built text is not UTF-8: {err:Debug}")
+}
+
+priv drop_prefix: fn(text: String, count: Int) -> String { slice_str(text, count, text.bytes().len()) }
+
+decode_argv: fn(argv: [String]) -> Dyn {
     // Options keep their argv order.
     ^entries: [{key: String, value: Dyn}]{}
-    ^positionals: [Dyn]{}
+    ^positional_values: [Dyn]{}
     ^i: 0
     // Skip argv[0] (program name) when present.
-    if argv.len() > 0 -> i = 1
+    if argv.len() > 0 { i = 1 }
     loop {
-        if i >= argv.len() -> break
+        if i >= argv.len() { break }
         a: argv[i]
         if a == "--" {
             i += 1
             loop {
-                if i >= argv.len() -> break
-                positionals.push(Dyn.Text(argv[i].copy()))
+                if i >= argv.len() { break }
+                positional_values.push(Dyn.Text(argv[i].copy()))
                 i += 1
             }
             break
@@ -56,51 +69,51 @@ decode_argv: fn(argv: [String]) -> Dyn Never! {
             if eq >= 0 {
                 key: slice_str(rest, 0, eq)
                 val: slice_str(rest, eq + 1, rest.bytes().len())
-                put_entry(entries, key, parse_atom(val))
+                put_entry(^entries, key, parse_atom(val))
                 i += 1
-                next
+                skip
             }
             if starts(rest, "no-") && rest.bytes().len() > 3 {
-                put_entry(entries, drop_prefix(rest, 3), Dyn.Bool(false))
+                put_entry(^entries, drop_prefix(rest, 3), Dyn.Bool(false))
                 i += 1
-                next
+                skip
             }
             // A following negative number is a value, not another option.
             if i + 1 < argv.len() && argv[i + 1] != "--" && (!starts(argv[i + 1], "-") || negative_number(argv[i + 1])) {
-                put_entry(entries, rest, parse_atom(argv[i + 1]))
+                put_entry(^entries, rest, parse_atom(argv[i + 1]))
                 i += 2
-                next
+                skip
             }
-            put_entry(entries, rest, Dyn.Bool(true))
+            put_entry(^entries, rest, Dyn.Bool(true))
             i += 1
-            next
+            skip
         }
         if a == "-h" {
-            put_entry(entries, "help", Dyn.Bool(true))
-            put_entry(entries, "h", Dyn.Bool(true))
+            put_entry(^entries, "help", Dyn.Bool(true))
+            put_entry(^entries, "h", Dyn.Bool(true))
             i += 1
-            next
+            skip
         }
         if starts(a, "-") && a.bytes().len() > 1 {
             // Clustered short flags: -abc. Repeated flags become counts.
-            raw: a.bytes()
-            loop k in 1..<raw.len() {
-                ch: String.from_bytes([U8]{raw[k]}) ?? ""
-                put_entry(entries, ch, Dyn.Bool(true))
-                if ch == "h" -> put_entry(entries, "help", Dyn.Bool(true))
+            chars: a.chars()
+            loop k in 1..<chars.len() {
+                ch: "{chars[k]}"
+                put_entry(^entries, ch, Dyn.Bool(true))
+                if ch == "h" { put_entry(^entries, "help", Dyn.Bool(true)) }
             }
             i += 1
-            next
+            skip
         }
-        positionals.push(Dyn.Text(a.copy()))
+        positional_values.push(Dyn.Text(a.copy()))
         i += 1
     }
-    if argv.len() > 0 -> put_entry(entries, "0", Dyn.Text(argv[0].copy()))
-    entries.push({key: "_", value: Dyn.Array(positionals)})
+    if argv.len() > 0 { put_entry(^entries, "0", Dyn.Text(argv[0].copy())) }
+    entries.push({key: "_", value: Dyn.Array(positional_values)})
     Dyn.Object(entries)
 }
 
-parse_atom: fn(text: String) -> Dyn {
+priv parse_atom: fn(text: String) -> Dyn {
     if text == {
         "true" -> return Dyn.Bool(true)
         "false" -> return Dyn.Bool(false)
@@ -115,37 +128,37 @@ parse_atom: fn(text: String) -> Dyn {
         sign = -1
         i = 1
     }
-    if i >= raw.len() -> Dyn.Text(text.copy())
+    if i >= raw.len() { Dyn.Text(text.copy()) }
     loop {
-        if i >= raw.len() -> return Dyn.Int(sign * n)
+        if i >= raw.len() { return Dyn.Int(sign * n) }
         d: raw[i]
-        if d < 48 || d > 57 -> return Dyn.Text(text.copy())
+        if d < 48 || d > 57 { return Dyn.Text(text.copy()) }
         n = n * 10 + (d - 48)
         i += 1
     }
 }
 
-negative_number: fn(text: String) -> Bool {
+priv negative_number: fn(text: String) -> Bool {
     raw: text.bytes()
-    if raw.len() < 2 || raw[0] != (U8{45}) -> return false
+    if raw.len() < 2 || raw[0] != (U8{45}) { return false }
     ^i: 1
     loop i < raw.len() {
-        if raw[i] < 48 || raw[i] > 57 -> return false
+        if raw[i] < 48 || raw[i] > 57 { return false }
         i += 1
     }
     true
 }
 
 // The first value named `key`, scanning the object's ordered pairs.
-object_get: fn(entries: [{key: String, value: Dyn}], key: String) -> Dyn? {
+priv object_get: fn(entries: [{key: String, value: Dyn}], key: String) -> Dyn? {
     loop pair in entries {
-        if pair.key == key -> return Val(pair.value)
+        if pair.key == key { return Val(pair.value.copy()) }
     }
     None
 }
 
 // Bind `key` to `value`: an existing key keeps its place, a new key goes last.
-object_set: fn(entries: ^[{key: String, value: Dyn}], key: String, value: Dyn) {
+priv object_set: fn(entries: ^[{key: String, value: Dyn}], key: String, value: Dyn) {
     loop i in 0..<entries.len() {
         if entries[i].key == key {
             entries[i] = {key: key, value: value}
@@ -155,25 +168,25 @@ object_set: fn(entries: ^[{key: String, value: Dyn}], key: String, value: Dyn) {
     entries.push({key: key, value: value})
 }
 
-add_flag_entry: fn(entries: ^[{key: String, value: Dyn}], key: String, old: Dyn, value: Dyn) {
+priv add_flag_entry: fn(entries: ^[{key: String, value: Dyn}], key: String, old: Dyn, value: Dyn) {
     if old == {
         .Bool(previous) -> {
-            if previous -> object_set(entries, key, Dyn.Int(2)) else {
-                object_set(entries, key, value)
+            if previous { object_set(^entries, key, Dyn.Int(2)) } else {
+                object_set(^entries, key, value)
             }
         }
         .Int(count) -> {
-            if count > 0 -> object_set(entries, key, Dyn.Int(count + 1)) else {
-                object_set(entries, key, value)
+            if count > 0 { object_set(^entries, key, Dyn.Int(count + 1)) } else {
+                object_set(^entries, key, value)
             }
         }
         .Null | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> {
-            object_set(entries, key, value)
+            object_set(^entries, key, value)
         }
     }
 }
 
-put_entry: fn(entries: ^[{key: String, value: Dyn}], key: String, value: Dyn) {
+priv put_entry: fn(entries: ^[{key: String, value: Dyn}], key: String, value: Dyn) {
     old: object_get(entries, key)
     if old == .None {
         entries.push({key: key, value: value})
@@ -182,12 +195,12 @@ put_entry: fn(entries: ^[{key: String, value: Dyn}], key: String, value: Dyn) {
     previous: old
     if value == {
         .Bool(flag_value) -> {
-            if flag_value -> add_flag_entry(entries, key, previous, value) else {
-                object_set(entries, key, value)
+            if flag_value { add_flag_entry(^entries, key, previous, value) } else {
+                object_set(^entries, key, value)
             }
         }
         .Null | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> {
-            object_set(entries, key, value)
+            object_set(^entries, key, value)
         }
     }
 }
@@ -197,39 +210,39 @@ put_entry: fn(entries: ^[{key: String, value: Dyn}], key: String, value: Dyn) {
         {key: "first", value: Dyn.Text("old")},
         {key: "second", value: Dyn.Int(2)},
     }
-    put_entry(entries, "first", Dyn.Text("new"))
+    put_entry(^entries, "first", Dyn.Text("new"))
     assert(entries.len() == 2)
     assert(entries[0].key == "first")
     assert(entries[1].key == "second")
     assert((object_get(entries, "first") ?? panic("first entry kept")) == Dyn.Text("new"))
 }
 
-starts: fn(text: String, prefix: String) -> Bool {
+priv starts: fn(text: String, prefix: String) -> Bool {
     a: text.bytes()
     b: prefix.bytes()
-    if b.len() > a.len() -> return false
+    if b.len() > a.len() { return false }
     loop i in 0..<b.len() {
-        if a[i] != b[i] -> return false
+        if a[i] != b[i] { return false }
     }
     true
 }
 
-index_of: fn(text: String, needle: String) -> Int {
+priv index_of: fn(text: String, needle: String) -> Int {
     hay: text.bytes()
     nd: needle.bytes()
-    if nd.len() == 0 -> return 0
-    if nd.len() > hay.len() -> return -1
+    if nd.len() == 0 { return 0 }
+    if nd.len() > hay.len() { return -1 }
     loop i in 0..<(hay.len() - nd.len() + 1) {
         ^ok: true
         loop j in 0..<nd.len() {
-            if hay[i + j] != nd[j] -> ok = false
+            if hay[i + j] != nd[j] { ok = false }
         }
-        if ok -> return i
+        if ok { return i }
     }
     -1
 }
 
-get_text: fn(tree: Dyn, key: String) -> String Never! {
+get_text: fn(tree: Dyn, key: String) -> String {
     if tree == {
         .Object(entries) -> {
             v: object_get(entries, key)
@@ -239,7 +252,7 @@ get_text: fn(tree: Dyn, key: String) -> String Never! {
                 .Int(n) -> return "{n}"
                 .Float(n) -> return "{n}"
                 .Bool(b) -> {
-                    if b -> return "true"
+                    if b { return "true" }
                     return "false"
                 }
                 .Null | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return ""
@@ -250,7 +263,7 @@ get_text: fn(tree: Dyn, key: String) -> String Never! {
     ""
 }
 
-get_bool: fn(tree: Dyn, key: String) -> Bool Never! {
+get_bool: fn(tree: Dyn, key: String) -> Bool {
     if tree == {
         .Object(entries) -> {
             v: object_get(entries, key)
@@ -259,7 +272,7 @@ get_bool: fn(tree: Dyn, key: String) -> Bool Never! {
                 .Bool(b) -> return b
                 .Int(n) -> return n != 0
                 .Text(s) -> {
-                    if s == "true" || s == "1" || s == "yes" -> return true
+                    if s == "true" || s == "1" || s == "yes" { return true }
                     return false
                 }
                 .Null | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return false
@@ -270,7 +283,7 @@ get_bool: fn(tree: Dyn, key: String) -> Bool Never! {
     false
 }
 
-get_int: fn(tree: Dyn, key: String) -> Int Never! {
+get_int: fn(tree: Dyn, key: String) -> Int {
     if tree == {
         .Object(entries) -> {
             v: object_get(entries, key)
@@ -285,7 +298,7 @@ get_int: fn(tree: Dyn, key: String) -> Int Never! {
     0
 }
 
-positionals: fn(tree: Dyn) -> [String] Never! {
+positionals: fn(tree: Dyn) -> [String] {
     ^out: [String]{}
     if tree == {
         .Object(entries) -> {
@@ -314,17 +327,17 @@ positionals: fn(tree: Dyn) -> [String] Never! {
     out
 }
 
-program: fn(tree: Dyn) -> String Never! { get_text(tree, "0") }
+program: fn(tree: Dyn) -> String { get_text(tree, "0") }
 
-help_text: fn(name: String, summary: String) -> String Never! {
+help_text: fn(name: String, summary: String) -> String {
     "{name} — {summary}\n\nOptions:\n  -h, --help    Show this help\n  --flag        Boolean flag\n  --key value   Key/value option\n"
 }
 
-has: fn(tree: Dyn, key: String) -> Bool Never! {
+has: fn(tree: Dyn, key: String) -> Bool {
     if tree == {
         .Object(entries) -> {
             v: object_get(entries, key)
-            if v == .None -> return false
+            if v == .None { return false }
             return true
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> return false
@@ -341,82 +354,82 @@ ArgDef: struct {
     default_text: String,
 }
 
-define: fn(name: String, help: String, flag: Bool) -> ArgDef Never! {
+define: fn(name: String, help: String, flag: Bool) -> ArgDef {
     ArgDef{
-        name: name,
-        dest: name,
-        help: help,
+        name: name.copy(),
+        dest: name.copy(),
+        help: help.copy(),
         flag: flag,
         required: false,
         default_text: "",
     }
 }
 
-dest: fn(def: ArgDef, dest: String) -> ArgDef Never! {
+dest: fn(def: ArgDef, dest_name: String) -> ArgDef {
     ArgDef{
-        name: def.name,
-        dest: dest,
-        help: def.help,
+        name: def.name.copy(),
+        dest: dest_name.copy(),
+        help: def.help.copy(),
         flag: def.flag,
         required: def.required,
-        default_text: def.default_text,
+        default_text: def.default_text.copy(),
     }
 }
 
-required: fn(def: ArgDef) -> ArgDef Never! {
+required: fn(def: ArgDef) -> ArgDef {
     ArgDef{
-        name: def.name,
-        dest: def.dest,
-        help: def.help,
+        name: def.name.copy(),
+        dest: def.dest.copy(),
+        help: def.help.copy(),
         flag: def.flag,
         required: true,
-        default_text: def.default_text,
+        default_text: def.default_text.copy(),
     }
 }
 
-default_value: fn(def: ArgDef, value: String) -> ArgDef Never! {
+default_value: fn(def: ArgDef, value: String) -> ArgDef {
     ArgDef{
-        name: def.name,
-        dest: def.dest,
-        help: def.help,
+        name: def.name.copy(),
+        dest: def.dest.copy(),
+        help: def.help.copy(),
         flag: def.flag,
         required: def.required,
-        default_text: value,
+        default_text: value.copy(),
     }
 }
 
-get_or: fn(tree: Dyn, key: String, fallback: String) -> String Never! {
-    if has(tree, key) -> return get_text(tree, key)
+get_or: fn(tree: Dyn, key: String, fallback: String) -> String {
+    if has(tree, key) { return get_text(tree, key) }
     fallback.copy()
 }
 
-get_choice: fn(tree: Dyn, key: String, choices: [String]) -> String? Never! {
+get_choice: fn(tree: Dyn, key: String, choices: [String]) -> String? {
     v: get_text(tree, key)
-    if v.bytes().len() == 0 -> return None
+    if v.bytes().len() == 0 { return None }
     result: v.copy()
     loop c in choices {
-        if c == v.copy() -> return Val(result.copy())
+        if c == v.copy() { return Val(result.copy()) }
     }
     None
 }
 
-missing_required: fn(tree: Dyn, defs: [ArgDef]) -> [String] Never! {
+missing_required: fn(tree: Dyn, defs: [ArgDef]) -> [String] {
     ^out: [String]{}
     loop d in defs {
-        if d.required && !has(tree, d.dest) && !has(tree, d.name) -> out.push(d.name.copy())
+        if d.required && !has(tree, d.dest) && !has(tree, d.name) { out.push(d.name.copy()) }
     }
     out
 }
 
-apply_defaults: fn(tree: Dyn, defs: [ArgDef]) -> Dyn Never! {
+apply_defaults: fn(tree: Dyn, defs: [ArgDef]) -> Dyn {
     ^out: tree
     loop d in defs {
-        if d.default_text.bytes().len() == 0 -> next
+        if d.default_text.bytes().len() == 0 { skip }
         if out.copy() == {
             .Object(entries) -> {
                 if object_get(entries, d.dest) == .None && object_get(entries, d.name) == .None {
                     ^next_entries: entries.copy()
-                    next_entries.push({key: d.dest, value: parse_atom(d.default_text)})
+                    next_entries.push({key: d.dest.copy(), value: parse_atom(d.default_text)})
                     out = Dyn.Object(next_entries)
                 }
             }
@@ -428,69 +441,63 @@ apply_defaults: fn(tree: Dyn, defs: [ArgDef]) -> Dyn Never! {
     out
 }
 
-usage: fn(name: String, defs: [ArgDef]) -> String Never! {
+usage: fn(name: String, defs: [ArgDef]) -> String {
     ^s: "usage: {name}"
     loop d in defs {
         ^token: "--{d.name}"
-        if !d.flag -> token = "{token} <{d.dest}>"
-        if d.required -> s = "{s} {token}" else -> s = "{s} [{token}]"
+        if !d.flag { token = "{token} <{d.dest}>" }
+        if d.required { s = "{s} {token}" } else { s = "{s} [{token}]" }
     }
     "{s} [args...]"
 }
 
-help_from: fn(name: String, summary: String, defs: [ArgDef]) -> String Never! {
+help_from: fn(name: String, summary: String, defs: [ArgDef]) -> String {
     ^s: "{usage(name, defs)}\n\n{summary}\n\nOptions:\n"
     loop d in defs {
         ^flag: "--{d.name}"
-        if !d.flag -> flag = "{flag} <{d.dest}>"
+        if !d.flag { flag = "{flag} <{d.dest}>" }
         ^req: ""
-        if d.required -> req = " (required)"
+        if d.required { req = " (required)" }
         ^def: ""
-        if d.default_text.bytes().len() > 0 -> def = " [default: {d.default_text}]"
+        if d.default_text.bytes().len() > 0 { def = " [default: {d.default_text}]" }
         s = "{s}  {flag}    {d.help}{req}{def}\n"
     }
     s = "{s}  -h, --help    Show this help\n"
     s
 }
 
-remainder: fn(tree: Dyn) -> [String] Never! { positionals(tree) }
+remainder: fn(tree: Dyn) -> [String] { positionals(tree) }
 
-count_flag: fn(tree: Dyn, key: String) -> Int Never! {
+count_flag: fn(tree: Dyn, key: String) -> Int {
     n: get_int(tree, key)
-    if n > 0 -> return n
-    if get_bool(tree, key) -> return 1
+    if n > 0 { return n }
+    if get_bool(tree, key) { return 1 }
     0
 }
 
-wants_help: fn(tree: Dyn) -> Bool Never! { get_bool(tree, "help") || has(tree, "h") }
+wants_help: fn(tree: Dyn) -> Bool { get_bool(tree, "help") || has(tree, "h") }
 
-// The typed
-// `run: fn(args: T)` entry. For a `#CLI` struct `T` the compiler generates
-// `__jet_cli_run` (JetSema Registration/CliEntry.jet). When `T` declares no
-// commands the compiler writes a parser for exactly the inputs of `T`: help
-// and error texts are literals, and it calls only the small `__cli_*`
-// helpers its inputs need (the Float check only for a Float input). A `T`
-// with commands writes its inputs and commands as one data table and the
-// help text of every level as text; the entry hands both to `__cli_spec`
-// and parses the process argument vector with `__cli_parse` (`__cli_parse_float` when an
-// input is a Float). Help, usage and error texts are the args builder's
-// (`ArgsSpec.help`, `args_parse_level`).
+// Shared low-level helpers used by `core.cli`'s `#CLI` marker expansion
+// (`EntryArgs` / `EntryDispatch` impls) and `core.args` parsing. Value kinds,
+// option parsing, help formatting, and command-table decoding live here so both
+// `#CLI` structs and direct `ArgsSpec` callers share one implementation.
 
 // Value kinds of a non-flag input.
-CLI_TEXT: 0
+priv CLI_TEXT: 0
 
-CLI_INT: 1
+priv CLI_INT: 1
 
-CLI_FLOAT: 2
+priv CLI_FLOAT: 2
 
-CLI_CHOICE: 3
+priv CLI_CHOICE: 3
 
-CLI_BOOL: 4
+priv CLI_BOOL: 4
 
 // One `--flag` (a presence flag) or `--name VALUE` option. A positional input
 // also fills from bare argv in declaration order. `env` is the
 // value of the input's environment variable when it names one that is set.
-CLIInput: struct {
+// `help`, `secret` and `multiline` present the input on a guided page.
+priv CLIInput: struct {
     name: String,
     short: String,
     flag: Bool,
@@ -500,11 +507,14 @@ CLIInput: struct {
     env: String?,
     required: Bool,
     positional: Bool,
+    help: String,
+    secret: Bool,
+    multiline: Bool,
 }
 
 // One command word: a method or bound function of the program struct. `help`
 // is its help text after the program name.
-CLICommand: struct {
+priv CLICommand: struct {
     name: String,
     help: String,
     inputs: [CLIInput],
@@ -520,7 +530,7 @@ CLISpec: struct {
 
 // One parse level: the root spec, or one command with the root inputs
 // inherited (they parse at the command level but stay out of its help).
-CLILevel: struct {
+priv CLILevel: struct {
     program: String,
     help: String,
     accepts_version: Bool,
@@ -531,33 +541,38 @@ CLILevel: struct {
 
 // Text values by input name. A spec has a handful of inputs, so a list
 // lookup replaces a hash map.
-CLIValues: struct {
+priv CLIValues: struct {
     names: [String],
     values: [String],
 }
 
 // `status` -1 runs the entry; 0 prints `message` to stdout and returns; any
 // other status prints `message` to stderr and exits with it. `explicit` names
-// the inputs argv gave.
+// the inputs argv gave by name, and `by_position` those it gave by position:
+// neither holds an input an environment variable or a default filled.
+// `incomplete` marks a parse that only lacks inputs: a required input argv
+// left out, or a command program run bare.
 CLIParsed: struct {
     flag_names: [String],
     flags: [Bool],
     options: CLIValues,
     explicit: [String],
+    by_position: [String],
     positionals: [String],
     command: String,
     status: Int,
     message: String,
+    incomplete: Bool,
 }
 
-CLITableCursor: struct {
+priv CLITableCursor: struct {
     table: String,
     raw: [U8],
     at: Int,
 }
 
 // The table field at the cursor: its decimal byte length, `:`, its bytes.
-cli_take: fn(cursor: ^CLITableCursor) -> String Never! {
+priv cli_take: fn(cursor: ^CLITableCursor) -> String {
     ^length: 0
     loop cursor.raw[cursor.at] != (U8{58}) {
         length = length * 10 + Int{cursor.raw[cursor.at]} - 48
@@ -568,61 +583,81 @@ cli_take: fn(cursor: ^CLITableCursor) -> String Never! {
     slice_str(cursor.table, start, start + length)
 }
 
-// The spec the generated entry of a `#CLI` struct with commands wrote as
-// `table` (CliEntry.jet sema_cli_entry_spec_line). Each record opens with one
-// tag byte. `c` starts a command; its name and help text follow. `i` is an
-// input of the root, or of the last command: the kind digit, then `f`, `r`,
-// `p`, `d` and `e` (or `-`) for flag, required, positional, has-default and
-// names-a-variable, then its name, its short name, its default when it has
-// one and, for a choice, the number of choices and each choice. Each text
-// field is its decimal byte length, `:` and the bytes. `envs` holds the
-// environment value of each input that names a variable, in table order.
-#Builtin.Role(.CLISpec) priv __cli_spec: fn(table: String, help: String, version: String, has_version: Bool, envs: [String?]) -> CLISpec Never! {
-    ^spec: CLISpec{help: help.copy(), version: if has_version -> Val(version.copy()) else -> None, inputs: [CLIInput]{}, commands: [CLICommand]{}}
+// The spec a `#CLI` struct with commands writes as `table` (`core.cli`). Each
+// record opens with one tag byte. `c` starts a command; its name and help text
+// follow. `i` is an input of the root, or of the last command: the kind digit,
+// then `f`, `r`, `p`, `d` and `e` (or `-`) for flag, required, positional,
+// has-default and names-a-variable, then its name, its short name, its default
+// when it has one and, for a choice, the number of choices and each choice.
+// `h` presents the input before it on a guided page: `s` and `m` (or `-`) for
+// secret and multiline, then its help text.
+// Each text field is its decimal byte length, `:` and the bytes. `envs` holds
+// the environment value of each input that names a variable, in table order.
+cli_spec: fn(table: String, help: String, version: String, has_version: Bool, envs: [String?]) -> CLISpec {
+    ^program_spec: CLISpec{help: help.copy(), version: if has_version { Val(version.copy()) } else { None }, inputs: [CLIInput]{}, commands: [CLICommand]{}}
     ^cursor: CLITableCursor{table: table.copy(), raw: table.bytes(), at: 0}
     ^env_index: 0
     loop cursor.at < cursor.raw.len() {
         if cursor.raw[cursor.at] == (U8{99}) {
             cursor.at += 1
-            name: cli_take(cursor)
-            command_help: cli_take(cursor)
-            spec.commands.push(CLICommand{name: name, help: command_help, inputs: [CLIInput]{}})
-            next
+            name: cli_take(^cursor)
+            command_help: cli_take(^cursor)
+            program_spec.commands.push(CLICommand{name: name, help: command_help, inputs: [CLIInput]{}})
+            skip
+        }
+        if cursor.raw[cursor.at] == (U8{104}) {
+            secret: cursor.raw[cursor.at + 1] == (U8{115})
+            multiline: cursor.raw[cursor.at + 2] == (U8{109})
+            cursor.at += 3
+            input_help: cli_take(^cursor)
+            last: program_spec.commands.len() - 1
+            if last < 0 {
+                at: program_spec.inputs.len() - 1
+                program_spec.inputs[at].help = input_help
+                program_spec.inputs[at].secret = secret
+                program_spec.inputs[at].multiline = multiline
+            } else {
+                at: program_spec.commands[last].inputs.len() - 1
+                program_spec.commands[last].inputs[at].help = input_help
+                program_spec.commands[last].inputs[at].secret = secret
+                program_spec.commands[last].inputs[at].multiline = multiline
+            }
+            skip
         }
         kind: Int{cursor.raw[cursor.at + 1]} - 48
         flag: cursor.raw[cursor.at + 2] == (U8{102})
-        required: cursor.raw[cursor.at + 3] == (U8{114})
+        is_required: cursor.raw[cursor.at + 3] == (U8{114})
         positional: cursor.raw[cursor.at + 4] == (U8{112})
         has_default: cursor.raw[cursor.at + 5] == (U8{100})
         has_env: cursor.raw[cursor.at + 6] == (U8{101})
         cursor.at += 7
-        name: cli_take(cursor)
-        short: cli_take(cursor)
+        name: cli_take(^cursor)
+        short: cli_take(^cursor)
         ^default: String?{None}
-        if has_default -> default = Val(cli_take(cursor))
+        if has_default { default = Val(cli_take(^cursor)) }
         ^choices: [String]{}
         if kind == CLI_CHOICE {
-            count: Int.parse(cli_take(cursor)) ?? 0
-            loop _ in 0..<count -> choices.push(cli_take(cursor))
+            count: Int.parse(cli_take(^cursor)) !! panic("core.args.cli_spec: the spec table's choice count is not an Int: {err:Debug}")
+            loop _ in 0..<count { choices.push(cli_take(^cursor)) }
         }
         ^env: String?{None}
         if has_env {
             env = envs[env_index].copy()
             env_index += 1
         }
-        input: CLIInput{name: name, short: short, flag: flag, kind: kind, choices: choices, default: default, env: env, required: required, positional: positional}
-        last: spec.commands.len() - 1
-        if last < 0 -> spec.inputs.push(input) else -> spec.commands[last].inputs.push(input)
+        input: CLIInput{name: name, short: short, flag: flag, kind: kind, choices: choices, default: default, env: env, required: is_required, positional: positional, help: "", secret: false, multiline: false}
+        last: program_spec.commands.len() - 1
+        if last < 0 { program_spec.inputs.push(input) } else { program_spec.commands[last].inputs.push(input) }
     }
-    spec
+    program_spec
 }
 
 // argv[0]'s file name without `.jet`.
-cli_program_name: fn(argv0: String) -> String Never! {
+program_name: fn(argv0: String) -> String {
     raw: argv0.bytes()
     ^start: 0
     loop i in 0..<raw.len() {
-        if raw[i] == (U8{47}) || raw[i] == (U8{92}) -> start = i + 1
+        if raw[i] == (U8{47}) || raw[i] == (U8{92}) { start = i + 1 }
     }
     name: slice_str(argv0, start, raw.len())
     length: name.bytes().len()
@@ -632,64 +667,63 @@ cli_program_name: fn(argv0: String) -> String Never! {
     name
 }
 
-// The help text; the text after the program name is the compiler's
-// (CliEntry.jet sema_cli_entry_help).
-cli_usage: fn(level: CLILevel) -> String Never! { "Usage: {level.program}{level.help}" }
+// The help text; the text after the program name comes from `core.cli`.
+priv cli_usage: fn(level: CLILevel) -> String { "Usage: {level.program}{level.help}" }
 
-cli_root_level: fn(spec: CLISpec, program: String) -> CLILevel Never! {
-    CLILevel{program: program.copy(), help: spec.help.copy(), accepts_version: spec.version != None, inherited: [CLIInput]{}, local: spec.inputs.copy(), commands: spec.commands.copy()}
+priv cli_root_level: fn(program_spec: CLISpec, invoked_as: String) -> CLILevel {
+    CLILevel{program: invoked_as.copy(), help: program_spec.help.copy(), accepts_version: program_spec.version != None, inherited: [CLIInput]{}, local: program_spec.inputs.copy(), commands: program_spec.commands.copy()}
 }
 
 // A command inherits every root input; its own
 // input of the same name gives way to the inherited one.
-cli_command_level: fn(spec: CLISpec, program: String, command: CLICommand) -> CLILevel Never! {
+priv cli_command_level: fn(program_spec: CLISpec, invoked_as: String, command: CLICommand) -> CLILevel {
     ^local: [CLIInput]{}
     loop input in command.inputs {
         ^shadowed: false
-        loop parent in spec.inputs {
-            if parent.name == input.name && parent.flag == input.flag -> shadowed = true
+        loop parent in program_spec.inputs {
+            if parent.name == input.name && parent.flag == input.flag { shadowed = true }
         }
-        if !shadowed -> local.push(input.copy())
+        if !shadowed { local.push(input.copy()) }
     }
-    CLILevel{program: program.copy(), help: command.help.copy(), accepts_version: spec.version != None, inherited: spec.inputs.copy(), local: local, commands: [CLICommand]{}}
+    CLILevel{program: invoked_as.copy(), help: command.help.copy(), accepts_version: program_spec.version != None, inherited: program_spec.inputs.copy(), local: local, commands: [CLICommand]{}}
 }
 
-cli_all: fn(level: CLILevel) -> [CLIInput] Never! {
+priv cli_all: fn(level: CLILevel) -> [CLIInput] {
     ^all: level.inherited.copy()
-    loop input in level.local -> all.push(input.copy())
+    loop input in level.local { all.push(input.copy()) }
     all
 }
 
 // The input named `name`: a presence flag when `flag`, else a value option.
-cli_find: fn(inputs: [CLIInput], name: String, flag: Bool) -> Int Never! {
+priv cli_find: fn(inputs: [CLIInput], name: String, flag: Bool) -> Int {
     loop (index, input) in inputs {
-        if input.name == name && input.flag == flag -> return index
+        if input.name == name && input.flag == flag { return index }
     }
     -1
 }
 
-cli_find_short: fn(inputs: [CLIInput], short: String) -> Int Never! {
+priv cli_find_short: fn(inputs: [CLIInput], short: String) -> Int {
     loop (index, input) in inputs {
-        if input.short.bytes().len() > 0 && input.short == short -> return index
+        if input.short.bytes().len() > 0 && input.short == short { return index }
     }
     -1
 }
 
 // The index of `name` in `names`, or -1.
-cli_slot: fn(names: [String], name: String) -> Int Never! {
+priv cli_slot: fn(names: [String], name: String) -> Int {
     loop (index, entry) in names {
-        if entry == name -> return index
+        if entry == name { return index }
     }
     -1
 }
 
-cli_lookup: fn(values: CLIValues, name: String) -> String? Never! {
+priv cli_lookup: fn(values: CLIValues, name: String) -> String? {
     slot: cli_slot(values.names, name)
-    if slot < 0 -> return None
+    if slot < 0 { return None }
     Val(values.values[slot].copy())
 }
 
-cli_store: fn(values: ^CLIValues, name: String, value: String) Never! {
+priv cli_store: fn(values: ^CLIValues, name: String, value: String) {
     slot: cli_slot(values.names, name)
     if slot >= 0 {
         values.values[slot] = value.copy()
@@ -699,13 +733,13 @@ cli_store: fn(values: ^CLIValues, name: String, value: String) Never! {
     values.values.push(value.copy())
 }
 
-cli_get_flag: fn(parsed: CLIParsed, name: String) -> Bool? Never! {
+priv cli_get_flag: fn(parsed: CLIParsed, name: String) -> Bool? {
     slot: cli_slot(parsed.flag_names, name)
-    if slot < 0 -> return None
+    if slot < 0 { return None }
     Val(parsed.flags[slot])
 }
 
-cli_set_flag: fn(parsed: ^CLIParsed, name: String, value: Bool) Never! {
+priv cli_set_flag: fn(parsed: ^CLIParsed, name: String, value: Bool) {
     slot: cli_slot(parsed.flag_names, name)
     if slot >= 0 {
         parsed.flags[slot] = value
@@ -715,18 +749,18 @@ cli_set_flag: fn(parsed: ^CLIParsed, name: String, value: Bool) Never! {
     parsed.flags.push(value)
 }
 
-cli_mark: fn(parsed: ^CLIParsed, name: String) Never! {
-    if !parsed.explicit.contains(name) -> parsed.explicit.push(name.copy())
+priv cli_mark: fn(parsed: ^CLIParsed, name: String) {
+    if !parsed.explicit.contains(name) { parsed.explicit.push(name.copy()) }
 }
 
-cli_parsed: fn(status: Int, message: String) -> CLIParsed Never! {
-    CLIParsed{flag_names: [String]{}, flags: [Bool]{}, options: CLIValues{names: [String]{}, values: [String]{}}, explicit: [String]{}, positionals: [String]{}, command: "", status: status, message: message.copy()}
+priv cli_parsed: fn(status: Int, message: String) -> CLIParsed {
+    CLIParsed{flag_names: [String]{}, flags: [Bool]{}, options: CLIValues{names: [String]{}, values: [String]{}}, explicit: [String]{}, by_position: [String]{}, positionals: [String]{}, command: "", status: status, message: message.copy(), incomplete: false}
 }
 
-cli_failed: fn(message: String) -> CLIParsed Never! { cli_parsed(2, message) }
+priv cli_failed: fn(message: String) -> CLIParsed { cli_parsed(2, message) }
 
 // `text` padded with spaces to `width` bytes (the ArgsSpec help columns).
-cli_pad: fn(text: String, width: Int) -> String Never! {
+pad_column: fn(text: String, width: Int) -> String {
     ^out: text.copy()
     ^count: text.bytes().len()
     loop count < width {
@@ -736,53 +770,53 @@ cli_pad: fn(text: String, width: Int) -> String Never! {
     out
 }
 
-cli_ascii_lower: fn(text: String) -> String Never! {
+priv cli_ascii_lower: fn(text: String) -> String {
     ^out: [U8]{}
     loop byte in text.bytes() {
-        if byte >= 65 && byte <= 90 -> out.push(byte + U8{32}) else -> out.push(byte)
+        if byte >= 65 && byte <= 90 { out.push(byte + U8{32}) } else { out.push(byte) }
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! panic("core.args.args.cli_ascii_lower: Core-built text is not UTF-8: {err:Debug}")
 }
 
-#Builtin.Role(.CLIIsInt) priv __cli_is_int: fn(text: String) -> Bool Never! {
-    ^_: Int.parse(text) ?? return false
+is_int: fn(text: String) -> Bool {
+    ^_: Int.parse(text) !! return false
     true
 }
 
-#Builtin.Role(.CLIIsFloat) priv __cli_is_float: fn(text: String) -> Bool Never! {
-    ^_: Float.parse(text) ?? return false
+is_float: fn(text: String) -> Bool {
+    ^_: Float.parse(text) !! return false
     true
 }
 
 // Whether `text` reads as a Bool value: `true` or `false` in any case.
-#Builtin.Role(.CLIIsBool) priv __cli_is_bool: fn(text: String) -> Bool Never! {
+is_bool: fn(text: String) -> Bool {
     lower: cli_ascii_lower(text)
     lower == "true" || lower == "false"
 }
 
 // "" when `value` fits the input, else the
 // refusal. `float_ok` checks a Float value.
-cli_store_error: fn(input: CLIInput, value: String, float_ok: fn(String) -> Bool Never!) -> String Never! {
-    if input.kind == CLI_INT && !__cli_is_int(value) -> return __cli_int_refusal(input.name, value)
-    if input.kind == CLI_FLOAT && !float_ok(value) -> return __cli_float_refusal(input.name, value)
+priv cli_store_error: fn(input: CLIInput, value: String, float_ok: fn(String) -> Bool) -> String {
+    if input.kind == CLI_INT && !is_int(value) { return format_int_refusal(input.name, value) }
+    if input.kind == CLI_FLOAT && !float_ok(value) { return format_float_refusal(input.name, value) }
     if input.kind == CLI_CHOICE && !input.choices.contains(value) {
-        return __cli_choice_refusal(input.name, value, input.choices.join(", "))
+        return format_choice_refusal(input.name, value, input.choices.join(", "))
     }
     ""
 }
 
-cli_edit_distance: fn(a: String, b: String) -> Int Never! {
+edit_distance: fn(a: String, b: String) -> Int {
     left: a.bytes()
     right: b.bytes()
     ^previous: [Int]{}
-    loop j in 0..<(right.len() + 1) -> previous.push(j)
+    loop j in 0..<(right.len() + 1) { previous.push(j) }
     loop (i, x) in left {
         ^current: [Int]{i + 1}
         loop (j, y) in right {
             ^best: previous[j]
             if x != y {
-                if previous[j + 1] < best -> best = previous[j + 1]
-                if current[j] < best -> best = current[j]
+                if previous[j + 1] < best { best = previous[j + 1] }
+                if current[j] < best { best = current[j] }
                 best += 1
             }
             current.push(best)
@@ -793,16 +827,16 @@ cli_edit_distance: fn(a: String, b: String) -> Int Never! {
 }
 
 // The unknown-input refusal, with the help text after it.
-cli_unknown: fn(name: String, inputs: [CLIInput], help: String) -> String Never! {
-    names: loop input in inputs -> input.name.copy()
-    "{__cli_unknown(name, names)}\n\n{help}"
+priv cli_unknown: fn(name: String, inputs: [CLIInput], help: String) -> String {
+    names: [loop input in inputs { input.name.copy() }]
+    "{format_unknown_option(name, names)}\n\n{help}"
 }
 
 // The refusal of the unknown option `--name`, with the first of `names`
 // within two edits as a suggestion.
-#Builtin.Role(.CLIUnknown) priv __cli_unknown: fn(name: String, names: [String]) -> String Never! {
+format_unknown_option: fn(name: String, names: [String]) -> String {
     loop known in names {
-        if cli_edit_distance(known, name) <= 2 {
+        if edit_distance(known, name) <= 2 {
             return "unknown option `--{name}`\ndid you mean `--{known}`?"
         }
     }
@@ -812,20 +846,20 @@ cli_unknown: fn(name: String, inputs: [CLIInput], help: String) -> String Never!
 // One level's parse over argv[start..]: options, flags, shorts, one
 // command word and the positional fill, with the explicit > env > default
 // precedence.
-cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, float_ok: fn(String) -> Bool Never!) -> CLIParsed Never! {
+priv cli_parse_level: fn(program_spec: CLISpec, level: CLILevel, argv: [String], start: Int, float_ok: fn(String) -> Bool) -> CLIParsed {
     all: cli_all(level)
     ^out: cli_parsed(-1, "")
     root_help: start >= argv.len() && level.commands.len() > 0
-    cli_set_flag(out, "help", false)
-    cli_set_flag(out, "version", false)
+    cli_set_flag(^out, "help", false)
+    cli_set_flag(^out, "version", false)
     ^fallbacks: CLIValues{names: [String]{}, values: [String]{}}
     loop input in all {
         if input.flag {
-            cli_set_flag(out, input.name, false)
-            next
+            cli_set_flag(^out, input.name, false)
+            skip
         }
-        if input.env == .Val(value) -> cli_store(fallbacks, input.name, value) else if input.default == .Val(value) {
-            cli_store(fallbacks, input.name, value)
+        if input.env == .Val(value) { cli_store(^fallbacks, input.name, value) } else if input.default == .Val(value) {
+            cli_store(^fallbacks, input.name, value)
         }
     }
     ^i: start
@@ -842,41 +876,41 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
         if starts(arg, "--") {
             rest: drop_prefix(arg, 2)
             if rest == "help" || (rest == "version" && level.accepts_version) {
-                cli_set_flag(out, rest, true)
-                cli_mark(out, rest)
+                cli_set_flag(^out, rest, true)
+                cli_mark(^out, rest)
                 i += 1
-                next
+                skip
             }
-            eq: if rest.bytes().len() > 0 -> index_of(rest, "=") else -> -1
+            eq: if rest.bytes().len() > 0 { index_of(rest, "=") } else { -1 }
             if eq >= 0 {
                 name: slice_str(rest, 0, eq)
                 value: slice_str(rest, eq + 1, rest.bytes().len())
                 option: cli_find(all, name, false)
                 if option >= 0 {
                     refusal: cli_store_error(all[option], value, float_ok)
-                    if refusal.bytes().len() > 0 -> return cli_failed(refusal)
-                    cli_store(out.options, name, value)
-                    cli_mark(out, name)
+                    if refusal.bytes().len() > 0 { return cli_failed(refusal) }
+                    cli_store(^out.options, name, value)
+                    cli_mark(^out, name)
                 } else if cli_find(all, name, true) >= 0 {
                     return cli_failed("--{name} is a flag; it takes no value (got `={value}`)\n\n{cli_usage(level)}")
                 } else { return cli_failed(cli_unknown(name, all, cli_usage(level))) }
             } else if cli_find(all, rest, true) >= 0 {
-                cli_set_flag(out, rest, true)
-                cli_mark(out, rest)
+                cli_set_flag(^out, rest, true)
+                cli_mark(^out, rest)
             } else {
                 option: cli_find(all, rest, false)
-                if option < 0 -> return cli_failed(cli_unknown(rest, all, cli_usage(level)))
+                if option < 0 { return cli_failed(cli_unknown(rest, all, cli_usage(level))) }
                 i += 1
                 if i >= argv.len() {
                     return cli_failed("`--{rest}` requires a value\n\n{cli_usage(level)}")
                 }
                 refusal: cli_store_error(all[option], argv[i], float_ok)
-                if refusal.bytes().len() > 0 -> return cli_failed(refusal)
-                cli_store(out.options, rest, argv[i])
-                cli_mark(out, rest)
+                if refusal.bytes().len() > 0 { return cli_failed(refusal) }
+                cli_store(^out.options, rest, argv[i])
+                cli_mark(^out, rest)
             }
             i += 1
-            next
+            skip
         }
         if starts(arg, "-") && arg.bytes().len() > 1 {
             rest: drop_prefix(arg, 1)
@@ -886,14 +920,14 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
                 short: slice_str(rest, k, k + 1)
                 found: cli_find_short(all, short)
                 if found < 0 {
-                    return cli_failed(if length > 1 -> "unknown option `-{short}`\n\n{cli_usage(level)}" else -> "unknown option `-{rest}`\n\n{cli_usage(level)}")
+                    return cli_failed(if length > 1 { "unknown option `-{short}`\n\n{cli_usage(level)}" } else { "unknown option `-{rest}`\n\n{cli_usage(level)}" })
                 }
                 input: all[found].copy()
                 if input.flag {
-                    cli_set_flag(out, input.name, true)
-                    cli_mark(out, input.name)
+                    cli_set_flag(^out, input.name, true)
+                    cli_mark(^out, input.name)
                     k += 1
-                    next
+                    skip
                 }
                 // A value option takes the rest of a cluster, else the next word.
                 ^value: slice_str(rest, k + 1, length)
@@ -905,13 +939,13 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
                     value = argv[i].copy()
                 }
                 refusal: cli_store_error(input, value, float_ok)
-                if refusal.bytes().len() > 0 -> return cli_failed(refusal)
-                cli_store(out.options, input.name, value)
-                cli_mark(out, input.name)
+                if refusal.bytes().len() > 0 { return cli_failed(refusal) }
+                cli_store(^out.options, input.name, value)
+                cli_mark(^out, input.name)
                 break
             }
             i += 1
-            next
+            skip
         }
         if out.command.bytes().len() == 0 {
             ^command_index: -1
@@ -923,20 +957,32 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
             }
             if command_index >= 0 {
                 command: level.commands[command_index].copy()
-                nested: cli_parse_level(spec, cli_command_level(spec, level.program, command), argv, i + 1, float_ok)
-                if nested.status >= 0 -> return nested
+                ^nested: cli_parse_level(program_spec, cli_command_level(program_spec, level.program, command), argv, i + 1, float_ok)
+                if nested.incomplete {
+                    // The inputs argv gave before the command word stay given.
+                    loop name in out.explicit { cli_mark(^nested, name) }
+                    loop name in out.by_position {
+                        if !nested.by_position.contains(name) { nested.by_position.push(name.copy()) }
+                    }
+                    nested.command = command.name.copy()
+                    return nested
+                }
+                if nested.status >= 0 { return nested }
                 loop (index, name) in nested.flag_names {
                     if nested.explicit.contains(name) || cli_slot(out.flag_names, name) < 0 {
-                        cli_set_flag(out, name, nested.flags[index])
+                        cli_set_flag(^out, name, nested.flags[index])
                     }
                 }
                 loop (index, name) in nested.options.names {
                     if nested.explicit.contains(name) || cli_slot(out.options.names, name) < 0 {
-                        cli_store(out.options, name, nested.options.values[index])
+                        cli_store(^out.options, name, nested.options.values[index])
                     }
                 }
-                loop value in nested.positionals -> out.positionals.push(value.copy())
-                loop name in nested.explicit -> cli_mark(out, name)
+                loop value in nested.positionals { out.positionals.push(value.copy()) }
+                loop name in nested.explicit { cli_mark(^out, name) }
+                loop name in nested.by_position {
+                    if !out.by_position.contains(name) { out.by_position.push(name.copy()) }
+                }
                 out.command = command.name.copy()
                 break
             }
@@ -953,86 +999,98 @@ cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: Int, 
     ^missing: [String]{}
     ^filled: [String]{}
     loop input in all {
-        if !input.positional -> next
+        if !input.positional { skip }
         if cli_slot(out.options.names, input.name) >= 0 {
-            if bare < out.positionals.len() -> bare += 1
-            next
+            if bare < out.positionals.len() { bare += 1 }
+            skip
         }
         if bare < out.positionals.len() {
             value: out.positionals[bare].copy()
             refusal: cli_store_error(input, value, float_ok)
-            if refusal.bytes().len() > 0 -> return cli_failed(refusal)
-            cli_store(out.options, input.name, value)
+            if refusal.bytes().len() > 0 { return cli_failed(refusal) }
+            cli_store(^out.options, input.name, value)
+            if !out.by_position.contains(input.name) { out.by_position.push(input.name.copy()) }
             bare += 1
         } else if cli_lookup(fallbacks, input.name) == .Val(value) {
-            cli_store(out.options, input.name, value)
+            cli_store(^out.options, input.name, value)
             filled.push(input.name.copy())
         } else { missing.push(input.name.copy()) }
     }
     if out.command.bytes().len() == 0 && bare < out.positionals.len() {
-        return cli_failed("{__cli_surplus(out.positionals, bare)}\n\n{cli_usage(level)}")
+        return cli_failed("{format_surplus_refusal(out.positionals, bare)}\n\n{cli_usage(level)}")
     }
     loop input in all {
         if input.flag || filled.contains(input.name) || cli_slot(out.options.names, input.name) >= 0 {
-            next
+            skip
         }
         if cli_lookup(fallbacks, input.name) == .Val(value) {
-            cli_store(out.options, input.name, value)
+            cli_store(^out.options, input.name, value)
         }
     }
     asked_help: cli_get_flag(out, "help") ?? false
     if missing.len() > 0 && !root_help && !asked_help {
-        return cli_failed("{__cli_missing(missing)}\n\n{cli_usage(level)}")
+        return cli_lacking(^^out, "{format_missing_refusal(missing)}\n\n{cli_usage(level)}")
     }
     loop input in all {
         if input.required && !input.flag && cli_slot(out.options.names, input.name) < 0 && !root_help && !asked_help {
-            return cli_failed("missing required option `--{input.name}`\n\n{cli_usage(level)}")
+            return cli_lacking(^^out, "missing required option `--{input.name}`\n\n{cli_usage(level)}")
         }
     }
+    out
+}
+
+// A parse that only lacks inputs: refused with `message` as status 2, and
+// still naming the inputs argv gave, so guided input asks for the rest.
+priv cli_lacking: fn(parsed: ^^CLIParsed, message: String) -> CLIParsed {
+    ^out: parsed
+    out.status = 2
+    out.message = message.copy()
+    out.incomplete = true
     out
 }
 
 // Parses argv (argv[0] names the program) against `spec`; the generated
 // entry prints `--help`, `--version`, the bare command list and every
 // refusal from the returned status.
-cli_parse: fn(spec: CLISpec, argv: [String], float_ok: fn(String) -> Bool Never!) -> CLIParsed Never! {
-    program: cli_program_name(if argv.len() > 0 -> argv[0].copy() else -> "")
-    root: cli_root_level(spec, program)
-    ^parsed: cli_parse_level(spec, root, argv, 1, float_ok)
-    if parsed.status >= 0 -> return parsed
+priv cli_parse: fn(program_spec: CLISpec, argv: [String], float_ok: fn(String) -> Bool) -> CLIParsed {
+    invoked_as: program_name(if argv.len() > 0 { argv[0].copy() } else { "" })
+    root: cli_root_level(program_spec, invoked_as)
+    ^parsed: cli_parse_level(program_spec, root, argv, 1, float_ok)
+    if parsed.status >= 0 { return parsed }
     if cli_get_flag(parsed, "help") ?? false {
         parsed.status = 0
         parsed.message = cli_usage(root)
-        loop command in spec.commands {
-            if command.name == parsed.command -> parsed.message = "Usage: {program}{command.help}"
+        loop command in program_spec.commands {
+            if command.name == parsed.command { parsed.message = "Usage: {invoked_as}{command.help}" }
         }
         return parsed
     }
-    if spec.version == .Val(version) && (cli_get_flag(parsed, "version") ?? false) {
+    if program_spec.version == .Val(version) && (cli_get_flag(parsed, "version") ?? false) {
         parsed.status = 0
         parsed.message = version.copy()
         return parsed
     }
     // A bare invocation of a command program asks what it can do.
-    if spec.commands.len() > 0 && parsed.command.bytes().len() == 0 {
+    if program_spec.commands.len() > 0 && parsed.command.bytes().len() == 0 {
         parsed.status = 0
         parsed.message = cli_usage(root)
+        parsed.incomplete = true
         return parsed
     }
     // Environment and default values decode like argv values.
-    ^inputs: spec.inputs.copy()
-    loop command in spec.commands {
+    ^inputs: program_spec.inputs.copy()
+    loop command in program_spec.commands {
         if command.name == parsed.command {
-            loop input in command.inputs -> inputs.push(input.copy())
+            loop input in command.inputs { inputs.push(input.copy()) }
         }
     }
     loop input in inputs {
-        if input.flag -> next
-        value: cli_lookup(parsed.options, input.name) ?? next
+        if input.flag { skip }
+        value: cli_lookup(parsed.options, input.name) ?? skip
         reason: if {
-            input.kind == CLI_INT && !__cli_is_int(value) -> "is not a whole number"
+            input.kind == CLI_INT && !is_int(value) -> "is not a whole number"
             input.kind == CLI_FLOAT && !float_ok(value) -> "is not a number"
-            input.kind == CLI_BOOL && !__cli_is_bool(value) -> "is not true or false"
+            input.kind == CLI_BOOL && !is_bool(value) -> "is not true or false"
             else -> ""
         }
         if reason.bytes().len() > 0 {
@@ -1042,133 +1100,551 @@ cli_parse: fn(spec: CLISpec, argv: [String], float_ok: fn(String) -> Bool Never!
     parsed
 }
 
-#Builtin.Role(.CLIParse) priv __cli_parse: fn(spec: CLISpec, argv: [String]) -> CLIParsed Never! {
-    cli_parse(spec, argv, fn(text: String) { false })
+cli_parse_spec: fn(program_spec: CLISpec, argv: [String]) -> CLIParsed {
+    cli_parse(program_spec, argv, fn(text: String) { false })
 }
 
-// The parse of a spec with a Float input.
-#Builtin.Role(.CLIParseFloat) priv __cli_parse_float: fn(spec: CLISpec, argv: [String]) -> CLIParsed Never! {
-    cli_parse(spec, argv, fn(text: String) { __cli_is_float(text) })
+cli_parse_spec_float: fn(program_spec: CLISpec, argv: [String]) -> CLIParsed {
+    cli_parse(program_spec, argv, fn(text: String) { is_float(text) })
 }
 
-#Builtin.Role(.CLIStatus) priv __cli_status: fn(parsed: CLIParsed) -> Int Never! { parsed.status }
-
-#Builtin.Role(.CLIMessage) priv __cli_message: fn(parsed: CLIParsed) -> String Never! {
-    parsed.message.copy()
+// One guided parse that ran: the spec and argv it completed, and the argv
+// its answers made (`cli_guided`).
+priv CLIGuidedRun: struct {
+    spec: CLISpec,
+    argv: [String],
+    words: [String],
 }
 
-#Builtin.Role(.CLICommandName) priv __cli_command_name: fn(parsed: CLIParsed) -> String Never! {
-    parsed.command.copy()
+priv CLIGuidedRuns: struct {
+    runs: [CLIGuidedRun],
 }
 
-#Builtin.Role(.CLIFlag) priv __cli_flag: fn(parsed: CLIParsed, name: String) -> Bool Never! {
-    cli_get_flag(parsed, name) ?? false
+// The guided parses this process ran, one per spec and argv.
+priv CLI_GUIDED_RUNS: Shared{CLIGuidedRuns{runs: [CLIGuidedRun]{}}}
+
+priv cli_guided_keep: fn(shape: CLISpec, argv: [String], words: [String]) {
+    ^held: CLI_GUIDED_RUNS.guard_edit()
+    ^at: -1
+    loop (k, run) in held.value.runs {
+        if run.spec == shape && run.argv == argv { at = k }
+    }
+    if at >= 0 {
+        held.value.runs[at].words = words.copy()
+    } else {
+        held.value.runs.push(CLIGuidedRun{spec: shape.copy(), argv: argv.copy(), words: words.copy()})
+    }
 }
 
-#Builtin.Role(.CLIExplicit) priv __cli_explicit: fn(parsed: CLIParsed, name: String) -> Bool Never! {
-    parsed.explicit.contains(name)
+// The argv a `#CLI` merge of `shape` reads: the argv a guided parse of
+// `argv` made from its answers, the one its `next time:` line prints, so an
+// input kept at its environment value or default stays out of the explicit
+// set; otherwise `argv` itself.
+cli_merge_argv: fn(shape: CLISpec, argv: [String]) -> [String] {
+    held: CLI_GUIDED_RUNS.guard_read()
+    loop run in held.value.runs {
+        if run.spec == shape && run.argv == argv { return run.words.copy() }
+    }
+    argv.copy()
 }
 
-#Builtin.Role(.CLIValue) priv __cli_value: fn(parsed: CLIParsed, name: String) -> String? Never! {
-    cli_lookup(parsed.options, name)
+// Parses argv like `cli_parse_spec` (`cli_parse_spec_float` when `float`).
+// When the parse only lacks inputs and a person can answer
+// (core.term.guided_mode), asks for them on guided pages derived from the
+// same spec: the command when a command program ran bare, then the root's
+// inputs and the command's own that argv did not type, each starting at its
+// environment value or default. The answers become argv words for the same
+// parse, so a guided run accepts exactly what argv would, and a parse that
+// runs keeps them for `cli_merge_argv`. Nothing runs before the caller
+// dispatches the returned parse: a canceled run returns status 130, input
+// that ends returns the first parse, and a read that fails returns status 1.
+cli_guided: fn(program_spec: CLISpec, argv: [String], float: Bool) -[IO, Time.Wait, Context.Read, State.Read, State.Replace]> CLIParsed {
+    float_ok: fn(text: String) -> Bool { float && is_float(text) }
+    parsed: cli_parse(program_spec, argv, float_ok)
+    if !parsed.incomplete || term.guided_mode() == .Closed { return parsed }
+    cli_guide(program_spec, argv, parsed, float)
 }
+
+priv cli_guide: fn(program_spec: CLISpec, argv: [String], parsed: CLIParsed, float: Bool) -[IO, Time.Wait, Context.Read, State.Read, State.Replace]> CLIParsed {
+    float_ok: fn(text: String) -> Bool { float && is_float(text) }
+    invoked_as: program_name(if argv.len() > 0 { argv[0].copy() } else { "" })
+    first: if parsed.command.is_empty() && program_spec.commands.len() > 0 { 0 } else { 1 }
+    ^command: parsed.command.copy()
+    ^answers: CLIValues{names: [String]{}, values: [String]{}}
+    ^page: first
+    ^forward: true
+    loop page < 3 {
+        if page < first { return cli_parsed(130, "canceled; nothing ran") }
+        ^fields: [term.GuidedField]{}
+        ^inputs: [CLIInput]{}
+        ^title: "{invoked_as}: choose a command"
+        if page == 0 {
+            names: [loop entry in program_spec.commands { entry.name.copy() }]
+            fields.push(term.GuidedField{label: "command", help: "", value: command.copy(), choices: names, toggle: false, secret: false, multiline: false})
+        } else {
+            inputs = cli_guide_inputs(program_spec, parsed, command, page)
+            if inputs.len() == 0 {
+                page = if forward { page + 1 } else { page - 1 }
+                skip
+            }
+            title = if page == 1 { invoked_as.copy() } else { "{invoked_as} {command}" }
+            loop input in inputs { fields.push(cli_guide_field(input, answers)) }
+        }
+        last: page == 2 || (page == 1 && cli_guide_inputs(program_spec, parsed, command, 2).len() == 0)
+        asked: inputs.copy()
+        known: answers.copy()
+        chosen: command.copy()
+        check: fn(at: Int, value: String) -> String {
+            if asked.len() == 0 { if value.is_empty() { "choose a command" } else { "" } } else { cli_guide_check(asked[at], value, float) }
+        }
+        submit: fn(values: [String]) -> term.GuidedIssue? {
+            if !last || asked.len() == 0 { term.GuidedIssue?{None} } else { cli_guide_submit(program_spec, argv, parsed, chosen, known, asked, values, float) }
+        }
+        end: term.guided_page(title, fields, check, submit) !! return cli_parsed(1, "cannot read guided input: {err:Debug}")
+        if end == {
+            .Submit(values) -> {
+                if page == 0 { command = values[0].copy() }
+                loop (k, input) in inputs { cli_store(^answers, input.name, values[k]) }
+                page += 1
+                forward = true
+            }
+            .Back -> {
+                page -= 1
+                forward = false
+            }
+            .Cancel -> return cli_parsed(130, "canceled; nothing ran")
+            .Ended -> return parsed.copy()
+        }
+    }
+    words: cli_guide_argv(program_spec, argv, parsed, command, answers, false)
+    result: cli_parse(program_spec, words, float_ok)
+    if result.status < 0 {
+        cli_guided_keep(program_spec, argv, words)
+        shown: cli_guide_argv(program_spec, argv, parsed, command, answers, true)
+        ^line: "next time: {invoked_as}"
+        loop (k, word) in shown {
+            if k > 0 { line = "{line} {cli_guide_quote(word)}" }
+        }
+        term.eprint(line)
+    }
+    result
+}
+
+// The inputs guided page `page` asks for: 1 the root's own after the
+// standard verbose, quiet and color inputs, 2 the command's own; never one
+// argv typed.
+priv cli_guide_inputs: fn(program_spec: CLISpec, parsed: CLIParsed, command: String, page: Int) -> [CLIInput] {
+    ^pool: [CLIInput]{}
+    if page == 1 {
+        first: if program_spec.version != None { 3 } else { 0 }
+        loop (k, input) in program_spec.inputs {
+            if k >= first { pool.push(input.copy()) }
+        }
+    } else {
+        loop entry in program_spec.commands {
+            if entry.name == command { pool = cli_command_level(program_spec, "", entry).local.copy() }
+        }
+    }
+    ^inputs: [CLIInput]{}
+    loop input in pool {
+        if !cli_typed(parsed, input.name) { inputs.push(input.copy()) }
+    }
+    inputs
+}
+
+// What the parse fills an input with when argv leaves it out.
+priv cli_guide_prefill: fn(input: CLIInput) -> String {
+    if input.flag { return "false" }
+    if input.env == .Val(value) { return value.copy() }
+    if input.default == .Val(value) { return value.copy() }
+    ""
+}
+
+priv cli_guide_field: fn(input: CLIInput, answers: CLIValues) -> term.GuidedField {
+    ^choices: [String]{}
+    if input.kind == CLI_CHOICE { choices = input.choices.copy() }
+    if input.kind == CLI_BOOL && !input.flag { choices = [String]{"true", "false"} }
+    value: cli_lookup(answers, input.name) ?? cli_guide_prefill(input)
+    term.GuidedField{label: input.name.copy(), help: input.help.copy(), value: value, choices: choices, toggle: input.flag, secret: input.secret, multiline: input.multiline}
+}
+
+// The refusal the parse gives `value` for `input`, without the help text;
+// "" when it accepts it. An empty value is the input left out.
+priv cli_guide_check: fn(input: CLIInput, value: String, float: Bool) -> String {
+    if input.flag { return "" }
+    if value.is_empty() {
+        if input.positional { return format_missing_refusal([String]{input.name.copy()}) }
+        if input.required { return "missing required option `--{input.name}`" }
+        return ""
+    }
+    refusal: cli_store_error(input, value, fn(text: String) { float && is_float(text) })
+    if !refusal.is_empty() { return refusal }
+    if input.kind == CLI_BOOL && !is_bool(value) { return "invalid value for --{input.name}: `{value}` is not true or false" }
+    ""
+}
+
+// The argv word of one answer: a set flag, or a value other than the one
+// the parse fills by itself; "" gives no word, as argv leaving it out.
+// `mask` shows a secret value as `<secret>`.
+priv cli_guide_word: fn(input: CLIInput, answer: String, mask: Bool) -> String {
+    if input.flag { return if answer == "true" { "--{input.name}" } else { "" } }
+    if answer.is_empty() || answer == cli_guide_prefill(input) { return "" }
+    if mask && input.secret { return "--{input.name}=<secret>" }
+    "--{input.name}={answer}"
+}
+
+// The argv of a guided run: argv up to any `--`, the chosen command when
+// argv named none, the answers' words, then `--` and the words after it.
+priv cli_guide_argv: fn(program_spec: CLISpec, argv: [String], parsed: CLIParsed, command: String, answers: CLIValues, mask: Bool) -> [String] {
+    ^words: [String]{}
+    if argv.len() == 0 { words.push("") }
+    ^at: 0
+    loop at < argv.len() && (at == 0 || argv[at] != "--") {
+        words.push(argv[at].copy())
+        at += 1
+    }
+    if parsed.command.is_empty() && !command.is_empty() { words.push(command.copy()) }
+    loop page in 1..<3 {
+        loop input in cli_guide_inputs(program_spec, parsed, command, page) {
+            answer: cli_lookup(answers, input.name) ?? skip
+            word: cli_guide_word(input, answer, mask)
+            if !word.is_empty() { words.push(word) }
+        }
+    }
+    loop at < argv.len() {
+        words.push(argv[at].copy())
+        at += 1
+    }
+    words
+}
+
+// The whole page's check: the same parse over the argv the answers make. A
+// refusal goes to the field it names, else to the page.
+priv cli_guide_submit: fn(program_spec: CLISpec, argv: [String], parsed: CLIParsed, command: String, known: CLIValues, inputs: [CLIInput], values: [String], float: Bool) -> term.GuidedIssue? {
+    float_ok: fn(text: String) -> Bool { float && is_float(text) }
+    ^answers: known.copy()
+    loop (k, input) in inputs { cli_store(^answers, input.name, values[k]) }
+    result: cli_parse(program_spec, cli_guide_argv(program_spec, argv, parsed, command, answers, false), float_ok)
+    if result.status <= 0 { return None }
+    Val(cli_guide_issue(result.message, inputs))
+}
+
+priv cli_guide_issue: fn(message: String, inputs: [CLIInput]) -> term.GuidedIssue {
+    cut: index_of(message, "\n\nUsage:")
+    text: if cut >= 0 { slice_str(message, 0, cut) } else { message.copy() }
+    ^names: [String]{}
+    if starts(text, "missing required argument") {
+        loop name in slice_str(text, index_of(text, ": ") + 2, text.bytes().len()).split(", ") { names.push(name.copy()) }
+    }
+    ^field: -1
+    loop (k, input) in inputs {
+        named: text.contains("`--{input.name}`") || text.contains("--{input.name}:") || text.contains("--{input.name} ") || names.contains(input.name)
+        if named && field < 0 { field = k }
+    }
+    term.GuidedIssue{field: field, message: text}
+}
+
+// `word` as a POSIX shell reads it back.
+priv cli_guide_quote: fn(word: String) -> String {
+    ^plain: !word.is_empty()
+    loop byte in word.bytes() {
+        b: Int{byte}
+        if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 43 || b == 44 || b == 45 || b == 46 || b == 47 || b == 58 || b == 61 || b == 64 || b == 95) {
+            plain = false
+        }
+    }
+    if plain { return word.copy() }
+    "'{word.replace("'", "'\\''")}'"
+}
+
+cli_status: fn(parsed: CLIParsed) -> Int { parsed.status }
+
+cli_message: fn(parsed: CLIParsed) -> String { parsed.message.copy() }
+
+cli_command_name: fn(parsed: CLIParsed) -> String { parsed.command.copy() }
+
+cli_flag: fn(parsed: CLIParsed, name: String) -> Bool { cli_get_flag(parsed, name) ?? false }
+
+cli_explicit: fn(parsed: CLIParsed, name: String) -> Bool { parsed.explicit.contains(name) }
+
+// Whether the user typed the input `name` on the command line, by name or by
+// position, rather than an environment variable or a default filling it.
+cli_typed: fn(parsed: CLIParsed, name: String) -> Bool {
+    parsed.explicit.contains(name) || parsed.by_position.contains(name)
+}
+
+#Test("cli_typed names the inputs argv gave by name or position, never a fallback") {
+    // `input` a required positional text, `out` an option an environment
+    // variable fills, `mode` an option with a default.
+    table: "i0-rp--5:input0:i0----e3:out0:i0---d-4:mode0:4:fast"
+    spec: cli_spec(table, "", "", false, [String?]{Val("from-env.txt")})
+    typed: cli_parse_spec(spec, [String]{"wc", "notes.txt"})
+    assert(cli_status(typed) == -1)
+    assert(cli_typed(typed, "input"))
+    assert(!cli_explicit(typed, "input"))
+    assert((cli_value(typed, "out") ?? "") == "from-env.txt")
+    assert(!cli_typed(typed, "out"))
+    assert((cli_value(typed, "mode") ?? "") == "fast")
+    assert(!cli_typed(typed, "mode"))
+    named: cli_parse_spec(spec, [String]{"wc", "--input", "a.txt", "--out", "b.txt"})
+    assert(cli_typed(named, "input"))
+    assert(cli_typed(named, "out"))
+    assert(!cli_typed(named, "mode"))
+}
+
+#Test("guided answers become argv words that parse exactly as the same values typed") {
+    // `target` a choice with a default and help, `count` an Int an
+    // environment variable fills, `force` a flag, `name` a required
+    // positional, `token` a required secret option.
+    table: "i3---d-6:target0:7:staging1:27:staging4:prodh--19:where it deploys toi1----e5:count0:i4f----5:force1:fi0-rp--4:name0:i0-r---5:token0:hs-0:"
+    spec: cli_spec(table, "", "", false, [String?]{Val("3")})
+    assert_eq(spec.inputs[0].help, "where it deploys to")
+    assert(spec.inputs[4].secret && !spec.inputs[4].multiline && !spec.inputs[0].secret)
+    bare: cli_parse_spec(spec, [String]{"deploy"})
+    assert(bare.incomplete)
+    assert_eq(cli_status(bare), 2)
+    assert(cli_message(bare).starts_with("missing required argument: name"))
+    assert_eq(cli_guide_inputs(spec, bare, "", 1).len(), 5)
+    ^answers: CLIValues{names: [String]{}, values: [String]{}}
+    loop (k, value) in [String]{"prod", "3", "true", "web", "s3cr3t"} { cli_store(^answers, spec.inputs[k].name, value) }
+    words: cli_guide_argv(spec, [String]{"deploy"}, bare, "", answers, false)
+    assert_eq(words, [String]{"deploy", "--target=prod", "--force", "--name=web", "--token=s3cr3t"})
+    guided: cli_parse_spec(spec, words)
+    typed: cli_parse_spec(spec, [String]{"deploy", "web", "--target", "prod", "-f", "--token", "s3cr3t"})
+    assert_eq(cli_status(guided), -1)
+    assert_eq(cli_status(typed), -1)
+    loop name in [String]{"target", "count", "name", "token"} { assert_eq(cli_value(guided, name), cli_value(typed, name)) }
+    assert(cli_flag(guided, "force") && cli_flag(typed, "force"))
+    shown: cli_guide_argv(spec, [String]{"deploy"}, bare, "", answers, true)
+    assert_eq(cli_guide_quote(shown[4]), "'--token=<secret>'")
+    assert_eq(cli_guide_quote("it's"), "'it'\\''s'")
+    assert_eq(cli_guide_quote("--name=web"), "--name=web")
+    // A typed input is never asked again, and its word stays as typed.
+    partial: cli_parse_spec(spec, [String]{"deploy", "--", "web"})
+    assert(partial.incomplete)
+    assert_eq(cli_guide_inputs(spec, partial, "", 1).len(), 4)
+    assert_eq(cli_guide_argv(spec, [String]{"deploy", "--", "web"}, partial, "", answers, false), [String]{"deploy", "--target=prod", "--force", "--token=s3cr3t", "--", "web"})
+}
+
+#Test("guided checks give the parser's own refusals and map a whole-page refusal to its field") {
+    table: "i3---d-6:target0:7:staging1:27:staging4:prodi1-----5:count0:i4-----4:fast0:i0-rp--4:name0:i0-r---5:token0:"
+    spec: cli_spec(table, "", "", false, [String?]{})
+    assert_eq(cli_guide_check(spec.inputs[0], "qa", false), format_choice_refusal("target", "qa", "staging, prod"))
+    assert_eq(cli_guide_check(spec.inputs[1], "x", false), format_int_refusal("count", "x"))
+    assert_eq(cli_guide_check(spec.inputs[1], "", false), "")
+    assert_eq(cli_guide_check(spec.inputs[2], "maybe", false), "invalid value for --fast: `maybe` is not true or false")
+    assert_eq(cli_guide_check(spec.inputs[3], "", false), "missing required argument: name")
+    assert_eq(cli_guide_check(spec.inputs[4], "", false), "missing required option `--token`")
+    assert_eq(cli_guide_field(spec.inputs[2], CLIValues{names: [String]{}, values: [String]{}}).choices, [String]{"true", "false"})
+    token: cli_guide_issue("missing required option `--token`\n\nUsage: deploy", spec.inputs)
+    assert_eq(token.field, 4)
+    assert_eq(token.message, "missing required option `--token`")
+    assert_eq(cli_guide_issue("missing required arguments: name, other", spec.inputs).field, 3)
+    assert_eq(cli_guide_issue("something else", spec.inputs).field, -1)
+}
+
+#Test("a bare command program and a command missing an input are incomplete, keeping what argv typed") {
+    table: "i4f----7:dry-run0:c6:deploy0:i0-r---6:region0:"
+    spec: cli_spec(table, "", "", false, [String?]{})
+    bare: cli_parse_spec(spec, [String]{"tool"})
+    assert_eq(cli_status(bare), 0)
+    assert(bare.incomplete)
+    nested: cli_parse_spec(spec, [String]{"tool", "--dry-run", "deploy"})
+    assert_eq(cli_status(nested), 2)
+    assert(nested.incomplete)
+    assert_eq(cli_command_name(nested), "deploy")
+    assert(cli_typed(nested, "dry-run"))
+    assert_eq(cli_guide_inputs(spec, nested, "deploy", 1).len(), 0)
+    assert_eq(cli_guide_inputs(spec, nested, "deploy", 2).len(), 1)
+    assert(!cli_parse_spec(spec, [String]{"tool", "deploy", "--region", "eu", "--nope"}).incomplete)
+    ^answers: CLIValues{names: [String]{}, values: [String]{}}
+    cli_store(^answers, "region", "eu")
+    words: cli_guide_argv(spec, [String]{"tool"}, bare, "deploy", answers, false)
+    assert_eq(words, [String]{"tool", "deploy", "--region=eu"})
+    guided: cli_parse_spec(spec, words)
+    typed: cli_parse_spec(spec, [String]{"tool", "deploy", "--region", "eu"})
+    assert_eq(cli_status(guided), -1)
+    assert_eq(cli_command_name(guided), cli_command_name(typed))
+    assert_eq(cli_value(guided, "region"), cli_value(typed, "region"))
+}
+
+#Test("a guided #CLI parse asks only what argv lacks, asks a refused answer again, and parses the answers as argv") {
+    table: "i4f----7:dry-run0:c6:deploy0:i0-r---6:region0:"
+    spec: cli_spec(table, "", "", false, [String?]{})
+    state: Shared{GuidedScriptState{answers: [String]{"deploy", "", "eu"}, at: 0, asked: [String]{}}}
+    #Context(interaction: GuidedScript{state: state.copy()}) {
+        guided: cli_guided(spec, [String]{"tool"}, false)
+        typed: cli_parse_spec(spec, [String]{"tool", "deploy", "--region", "eu"})
+        assert_eq(cli_status(guided), -1)
+        assert_eq(cli_command_name(guided), cli_command_name(typed))
+        assert_eq(cli_value(guided, "region"), cli_value(typed, "region"))
+        assert_eq(cli_flag(guided, "dry-run"), cli_flag(typed, "dry-run"))
+        // A complete parse asks nothing; a refused one that lacks no input
+        // keeps the parser's refusal.
+        done: cli_guided(spec, [String]{"tool", "deploy", "--region", "us"}, false)
+        assert_eq(cli_value(done, "region") ?? "", "us")
+        wrong: cli_guided(spec, [String]{"tool", "deploy", "--region", "eu", "--nope"}, false)
+        assert_eq(cli_status(wrong), 2)
+    }
+    assert_eq(state.guard_read().value.asked, [String]{"choose:command: [deploy]", "confirm:dry-run: ", "ask:region: ", "ask:region: "})
+}
+
+#Test("a guided parse's merge argv is the argv its `next time:` line prints") {
+    // `target` a required text, `jobs` an Int with a default, `force` a flag.
+    table: "i0-r---6:target0:i1---d-4:jobs0:1:2i4f----5:force0:"
+    spec: cli_spec(table, "", "", false, [String?]{})
+    state: Shared{GuidedScriptState{answers: [String]{"prod", ""}, at: 0, asked: [String]{}}}
+    #Context(interaction: GuidedScript{state: state.copy()}) {
+        guided: cli_guided(spec, [String]{"merge"}, false)
+        assert_eq(cli_status(guided), -1)
+        assert_eq(cli_value(guided, "jobs") ?? "", "2")
+    }
+    assert_eq(state.guard_read().value.at, 2)
+    // The kept default and the unset flag give no word, as argv leaves them.
+    words: cli_merge_argv(spec, [String]{"merge"})
+    assert_eq(words, [String]{"merge", "--target=prod"})
+    merged: cli_parse_spec(spec, words)
+    typed: cli_parse_spec(spec, [String]{"merge", "--target=prod"})
+    loop name in [String]{"target", "jobs", "force"} {
+        assert_eq(cli_explicit(merged, name), cli_explicit(typed, name))
+        assert_eq(cli_value(merged, name), cli_value(typed, name))
+    }
+    assert(cli_explicit(merged, "target") && !cli_explicit(merged, "jobs") && !cli_explicit(merged, "force"))
+    // Argv no guided parse completed is read as given.
+    assert_eq(cli_merge_argv(spec, [String]{"merge", "--target=qa"}), [String]{"merge", "--target=qa"})
+    other: cli_spec("i0-r---6:target0:", "", "", false, [String?]{})
+    assert_eq(cli_merge_argv(other, [String]{"merge"}), [String]{"merge"})
+}
+
+priv GuidedScriptState: struct {
+    answers: [String],
+    at: Int,
+    asked: [String],
+}
+
+// A scripted person for guided-parse tests: logs each question and gives
+// the next scripted answer.
+priv GuidedScript: struct {
+    state: Shared<GuidedScriptState>,
+
+    impl term.Interaction {
+        ask: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> String IOError! { Ok(guided_script_reply(self.state, "ask:{prompt}")) }
+
+        choose: fn(self, prompt: String, options: [String]) -[IO, Time.Wait, State.Replace]> String IOError! {
+            Ok(guided_script_reply(self.state, "choose:{prompt}[{options.join(",")}]"))
+        }
+
+        confirm: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> Bool {
+            _: guided_script_log(self.state, "confirm:{prompt}")
+            false
+        }
+
+        secret: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> String IOError! { Ok(guided_script_reply(self.state, "secret:{prompt}")) }
+
+        progress: fn(self, label: String) -[IO, Time.Wait, State.Replace]> IOError! {
+            _: guided_script_log(self.state, "progress:{label}")
+            Ok()
+        }
+    }
+}
+
+priv guided_script_log: fn(state: Shared<GuidedScriptState>, event: String) -> Int {
+    ^guard: state.guard_edit()
+    guard.value.asked.push(event.copy())
+    guard.value.at
+}
+
+priv guided_script_reply: fn(state: Shared<GuidedScriptState>, event: String) -> String {
+    at: guided_script_log(state, event)
+    ^guard: state.guard_edit()
+    guard.value.at += 1
+    guard.value.answers[at].copy()
+}
+
+cli_value: fn(parsed: CLIParsed, name: String) -> String? { cli_lookup(parsed.options, name) }
 
 // The decoded value of an input from its text, `value` (None when absent).
-#Builtin.Role(.CLITextOf) priv __cli_text_of: fn(value: String?) -> String Never! {
-    value.copy() ?? ""
+text_of: fn(value: String?) -> String { value.copy() ?? "" }
+
+// The #CLI decoder passes only values that passed cli_parse's `is_int` or
+// `is_float` check (the same parse), so text that does not parse is a broken
+// caller and stops loudly instead of reading as 0.
+int_of: fn(value: String?) -> Int { Int.parse(text_of(value)) !! panic("core.args.int_of: `{text_of(value)}` is not an Int: {err:Debug}") }
+
+float_of: fn(value: String?) -> Float { Float.parse(text_of(value)) !! panic("core.args.float_of: `{text_of(value)}` is not a Float: {err:Debug}") }
+
+bool_of: fn(value: String?) -> Bool { cli_ascii_lower(text_of(value)) == "true" }
+
+text_opt_of: fn(value: String?) -> String? { value.copy() }
+
+int_opt_of: fn(value: String?) -> Int? {
+    if value == None { return None }
+    Val(int_of(value))
 }
 
-#Builtin.Role(.CLIIntOf) priv __cli_int_of: fn(value: String?) -> Int Never! {
-    Int.parse(__cli_text_of(value)) ?? 0
+float_opt_of: fn(value: String?) -> Float? {
+    if value == None { return None }
+    Val(float_of(value))
 }
 
-#Builtin.Role(.CLIFloatOf) priv __cli_float_of: fn(value: String?) -> Float Never! {
-    Float.parse(__cli_text_of(value)) ?? 0.0
+bool_opt_of: fn(value: String?) -> Bool? {
+    if value == None { return None }
+    Val(bool_of(value))
 }
 
-#Builtin.Role(.CLIBoolOf) priv __cli_bool_of: fn(value: String?) -> Bool Never! {
-    cli_ascii_lower(__cli_text_of(value)) == "true"
-}
-
-#Builtin.Role(.CLITextOptOf) priv __cli_text_opt_of: fn(value: String?) -> String? Never! {
-    value.copy()
-}
-
-#Builtin.Role(.CLIIntOptOf) priv __cli_int_opt_of: fn(value: String?) -> Int? Never! {
-    if value == None -> return None
-    Val(__cli_int_of(value))
-}
-
-#Builtin.Role(.CLIFloatOptOf) priv __cli_float_opt_of: fn(value: String?) -> Float? Never! {
-    if value == None -> return None
-    Val(__cli_float_of(value))
-}
-
-#Builtin.Role(.CLIBoolOptOf) priv __cli_bool_opt_of: fn(value: String?) -> Bool? Never! {
-    if value == None -> return None
-    Val(__cli_bool_of(value))
-}
-
-// The start vector the compiler's generated entry parses: the program name,
+// The start vector the `#CLI` entry parses: the program name,
 // then the program's words. User code reads `process.args()` instead.
-#Builtin.Role(.CLIArgv) priv __cli_argv: fn() -[Exec.Args]> [String] Never! { rt.argv() }
+raw_argv: fn() -[Exec.Args]> [String] { rt.argv() }
 
-// The pieces of the parser the compiler writes for a `#CLI` struct without
-// commands. `help` is the root help text after the program name.
-#Builtin.Role(.CLIUsage) priv __cli_usage: fn(argv: [String], help: String) -> String Never! {
-    "Usage: {cli_program_name(if argv.len() > 0 -> argv[0].copy() else -> "")}{help}"
+// Shared formatting and scanning primitives for `#CLI` parsers and `ArgsSpec`.
+format_usage: fn(argv: [String], help: String) -> String {
+    "Usage: {program_name(if argv.len() > 0 { argv[0].copy() } else { "" })}{help}"
 }
 
-#Builtin.Role(.CLIWithUsage) priv __cli_with_usage: fn(message: String, argv: [String], help: String) -> String Never! {
-    "{message}\n\n{__cli_usage(argv, help)}"
+format_with_usage: fn(message: String, argv: [String], help: String) -> String {
+    "{message}\n\n{format_usage(argv, help)}"
 }
 
-#Builtin.Role(.CLILong) priv __cli_long: fn(arg: String) -> Bool Never! { starts(arg, "--") }
+is_long_flag: fn(arg: String) -> Bool { starts(arg, "--") }
 
-#Builtin.Role(.CLIShort) priv __cli_short: fn(arg: String) -> Bool Never! {
-    starts(arg, "-") && arg.bytes().len() > 1
-}
+is_short_flag: fn(arg: String) -> Bool { starts(arg, "-") && arg.bytes().len() > 1 }
 
-#Builtin.Role(.CLIRest) priv __cli_rest: fn(text: String, start: Int) -> String Never! {
-    slice_str(text, start, text.bytes().len())
-}
+rest_bytes: fn(text: String, start: Int) -> String { slice_str(text, start, text.bytes().len()) }
 
-#Builtin.Role(.CLISlice) priv __cli_slice: fn(text: String, start: Int, end: Int) -> String Never! {
-    slice_str(text, start, end)
-}
+slice_bytes: fn(text: String, start: Int, end: Int) -> String { slice_str(text, start, end) }
 
-#Builtin.Role(.CLIEq) priv __cli_eq: fn(text: String) -> Int Never! {
+eq_index: fn(text: String) -> Int {
     loop (at, byte) in text.bytes() {
-        if byte == (U8{61}) -> return at
+        if byte == (U8{61}) { return at }
     }
     -1
 }
 
-#Builtin.Role(.CLIIntRefusal) priv __cli_int_refusal: fn(name: String, value: String) -> String Never! {
+format_int_refusal: fn(name: String, value: String) -> String {
     "`--{name}` expects an Int, got `{value}`\n\nfix: pass a whole number to `--{name}`"
 }
 
-#Builtin.Role(.CLIFloatRefusal) priv __cli_float_refusal: fn(name: String, value: String) -> String Never! {
+format_float_refusal: fn(name: String, value: String) -> String {
     "`--{name}` expects a Float, got `{value}`\n\nfix: pass a number to `--{name}`"
 }
 
-#Builtin.Role(.CLIChoiceRefusal) priv __cli_choice_refusal: fn(name: String, value: String, choices: String) -> String Never! {
+format_choice_refusal: fn(name: String, value: String, choices: String) -> String {
     "`--{name}` expects one of: {choices}; got `{value}`"
 }
 
-#Builtin.Role(.CLIFlagValue) priv __cli_flag_value: fn(name: String, value: String) -> String Never! {
+format_flag_value_refusal: fn(name: String, value: String) -> String {
     "--{name} is a flag; it takes no value (got `={value}`)"
 }
 
-#Builtin.Role(.CLISurplus) priv __cli_surplus: fn(positionals: [String], start: Int) -> String Never! {
+format_surplus_refusal: fn(positional_values: [String], start: Int) -> String {
     ^surplus: [String]{}
-    loop index in start..<positionals.len() -> surplus.push("`{positionals[index]}`")
-    plural: if surplus.len() == 1 -> "" else -> "s"
+    loop index in start..<positional_values.len() { surplus.push("`{positional_values[index]}`") }
+    plural: if surplus.len() == 1 { "" } else { "s" }
     "unexpected argument{plural}: {surplus.join(", ")}"
 }
 
-#Builtin.Role(.CLIMissing) priv __cli_missing: fn(names: [String]) -> String Never! {
-    plural: if names.len() == 1 -> "" else -> "s"
+format_missing_refusal: fn(names: [String]) -> String {
+    plural: if names.len() == 1 { "" } else { "s" }
     "missing required argument{plural}: {names.join(", ")}"
 }
 
@@ -1178,18 +1654,18 @@ cli_parse: fn(spec: CLISpec, argv: [String], float_ok: fn(String) -> Bool Never!
 // is an ordinary Core call.
 
 // Entry kinds of one spec level.
-ARG_FLAG: 0
+priv ARG_FLAG: 0
 
-ARG_OPTION: 1
+priv ARG_OPTION: 1
 
-ARG_POSITIONAL: 2
+priv ARG_POSITIONAL: 2
 
-ARG_COMMAND: 3
+priv ARG_COMMAND: 3
 
 // A flag, value option, positional or command word. `value` is the option's
 // CLI_TEXT / CLI_INT / CLI_FLOAT / CLI_CHOICE kind; `nested` is a command's
 // level.
-ArgEntry: struct {
+priv ArgEntry: struct {
     kind: Int,
     name: String,
     short: String?,
@@ -1206,7 +1682,7 @@ ArgEntry: struct {
 
 // One spec. `inherited` holds the parent inputs a command parses but keeps
 // out of its help and completion.
-ArgsLevel: struct {
+priv ArgsLevel: struct {
     entries: [ArgEntry],
     inherited: [ArgEntry],
     description: String?,
@@ -1217,100 +1693,100 @@ ArgsLevel: struct {
 ArgsSpec: struct {
     levels: [ArgsLevel],
 
-    description: fn(^^self, description: String) -> ArgsSpec Never! {
+    description: fn(^^self, description: String) -> ArgsSpec {
         ^out: self.move()
         out.levels[0].description = Val(description.copy())
         out
     }
 
-    version: fn(^^self, version: String) -> ArgsSpec Never! {
+    version: fn(^^self, version: String) -> ArgsSpec {
         ^out: self.move()
         out.levels[0].version = Val(version.copy())
         out
     }
 
-    flag: fn(^^self, name: String, help: String) -> ArgsSpec Never! {
+    flag: fn(^^self, name: String, help: String) -> ArgsSpec {
         args_with(self, args_entry(ARG_FLAG, name, None, help, "", None, None, false, false, CLI_TEXT))
     }
 
-    flag_short: fn(^^self, name: String, short: String, help: String) -> ArgsSpec Never! {
+    flag_short: fn(^^self, name: String, short: String, help: String) -> ArgsSpec {
         args_with(self, args_entry(ARG_FLAG, name, Val(short.copy()), help, "", None, None, false, false, CLI_TEXT))
     }
 
-    option: fn(^^self, name: String, help: String, meta: String) -> ArgsSpec Never! {
+    option: fn(^^self, name: String, help: String, meta: String) -> ArgsSpec {
         args_with(self, args_option_entry(name, help, meta, CLI_TEXT))
     }
 
-    option_short: fn(^^self, name: String, short: String, help: String, meta: String) -> ArgsSpec Never! {
+    option_short: fn(^^self, name: String, short: String, help: String, meta: String) -> ArgsSpec {
         args_with(self, args_entry(ARG_OPTION, name, Val(short.copy()), help, meta, None, None, false, false, CLI_TEXT))
     }
 
-    option_default: fn(^^self, name: String, help: String, meta: String, default: String) -> ArgsSpec Never! {
+    option_default: fn(^^self, name: String, help: String, meta: String, default: String) -> ArgsSpec {
         args_with(self, args_entry(ARG_OPTION, name, None, help, meta, Val(default.copy()), None, false, false, CLI_TEXT))
     }
 
-    option_env: fn(^^self, name: String, help: String, meta: String, env: String) -> ArgsSpec Never! {
+    option_env: fn(^^self, name: String, help: String, meta: String, env: String) -> ArgsSpec {
         args_with(self, args_entry(ARG_OPTION, name, None, help, meta, None, Val(env.copy()), false, false, CLI_TEXT))
     }
 
-    option_int: fn(^^self, name: String, help: String, meta: String) -> ArgsSpec Never! {
+    option_int: fn(^^self, name: String, help: String, meta: String) -> ArgsSpec {
         args_with(self, args_option_entry(name, help, meta, CLI_INT))
     }
 
-    option_float: fn(^^self, name: String, help: String, meta: String) -> ArgsSpec Never! {
+    option_float: fn(^^self, name: String, help: String, meta: String) -> ArgsSpec {
         args_with(self, args_option_entry(name, help, meta, CLI_FLOAT))
     }
 
     // `choices` is a comma list; each choice is trimmed and an empty one dropped.
-    option_choice: fn(^^self, name: String, help: String, meta: String, choices: String) -> ArgsSpec Never! {
+    option_choice: fn(^^self, name: String, help: String, meta: String, choices: String) -> ArgsSpec {
         ^entry: args_option_entry(name, help, meta, CLI_CHOICE)
         loop part in choices.split(",") {
             choice: part.trim()
-            if choice.bytes().len() > 0 -> entry.choices.push(choice.copy())
+            if choice.bytes().len() > 0 { entry.choices.push(choice.copy()) }
         }
         args_with(self, entry)
     }
 
-    repeat: fn(^^self, name: String, help: String, meta: String) -> ArgsSpec Never! {
+    repeat: fn(^^self, name: String, help: String, meta: String) -> ArgsSpec {
         args_with(self, args_entry(ARG_OPTION, name, None, help, meta, None, None, false, true, CLI_TEXT))
     }
 
-    required_option: fn(^^self, name: String, help: String, meta: String) -> ArgsSpec Never! {
+    required_option: fn(^^self, name: String, help: String, meta: String) -> ArgsSpec {
         args_with(self, args_entry(ARG_OPTION, name, None, help, meta, None, None, true, false, CLI_TEXT))
     }
 
-    positional: fn(^^self, name: String, help: String) -> ArgsSpec Never! {
+    positional: fn(^^self, name: String, help: String) -> ArgsSpec {
         args_with(self, args_entry(ARG_POSITIONAL, name, None, help, "", None, None, false, false, CLI_TEXT))
     }
 
     // The command inherits every parent input; its
     // own input of the same name gives way to the inherited one. Its levels move
     // after the parent's, so each nested level index shifts by the parent count.
-    subcommand: fn(^^self, name: String, help: String, command: ^^ArgsSpec) -> ArgsSpec Never! {
+    subcommand: fn(^^self, name: String, help: String, command: ^^ArgsSpec) -> ArgsSpec {
         ^out: self.move()
         ^nested: command.move()
         ^inherited: out.levels[0].inherited.copy()
         loop entry in out.levels[0].entries {
-            if entry.kind != ARG_COMMAND -> inherited.push(entry.copy())
+            if entry.kind != ARG_COMMAND { inherited.push(entry.copy()) }
         }
         ^kept: [ArgEntry]{}
         loop entry in nested.levels[0].entries {
             ^shadowed: false
             loop parent in inherited {
-                if args_same_input(parent, entry) -> shadowed = true
+                if args_same_input(parent, entry) { shadowed = true }
             }
-            if !shadowed -> kept.push(entry.copy())
+            if !shadowed { kept.push(entry.copy()) }
         }
         nested.levels[0].entries = kept.move()
         loop entry in inherited {
             ^present: false
             loop parent in nested.levels[0].inherited {
-                if args_same_input(parent, entry) -> present = true
+                if args_same_input(parent, entry) { present = true }
             }
-            if !present -> nested.levels[0].inherited.push(entry.copy())
+            if !present { nested.levels[0].inherited.push(entry.copy()) }
         }
         nested.levels[0].inherited_version = nested.levels[0].inherited_version || out.levels[0].inherited_version || out.levels[0].version != None
-        if nested.levels[0].inherited_version -> nested.levels[0].version = None
+        if nested.levels[0].inherited_version { nested.levels[0].version = None }
         offset: out.levels.len()
         loop level in nested.levels {
             ^moved: level.copy()
@@ -1327,17 +1803,17 @@ ArgsSpec: struct {
         out
     }
 
-    help: fn(self) -[Exec.Args]> String Never! { args_help(self, 0) }
+    help: fn(self) -[Exec.Args]> String { args_help(self, 0) }
 
     // The words a shell completes, in declaration
     // order.
-    completion: fn(self, shell: String) -> String Never! {
+    completion: fn(self, shell: String) -> String {
         ^words: [String]{"--help"}
-        if self.levels[0].version != None -> words.push("--version")
+        if self.levels[0].version != None { words.push("--version") }
         loop entry in self.levels[0].entries {
             if entry.kind == ARG_FLAG || entry.kind == ARG_OPTION {
                 words.push("--{entry.name}")
-                if entry.short == .Val(short) -> words.push("-{short}")
+                if entry.short == .Val(short) { words.push("-{short}") }
             } else { words.push(entry.name.copy()) }
         }
         "{shell} completion: {words.join(" ")}"
@@ -1347,17 +1823,20 @@ ArgsSpec: struct {
     // is the Err's message.
     parse: fn(self, args: [String]) -[Env, Exec.Args]> ParsedArgs Err! {
         ^out: args_parsed()
-        refusal: args_parse_level(self, 0, args, 0, out)
-        if refusal.bytes().len() > 0 -> return Err(refusal)
+        refusal: args_parse_level(self, 0, args, 0, ^out)
+        if refusal.bytes().len() > 0 { return Err(refusal) }
         Ok(out)
     }
 
     // `--help` prints the help and exits 0; a
-    // refusal goes to stderr and exits 2.
-    parse_or_exit: fn(self, args: [String]) -[Env, Exec, Exec.Args, IO, Time.Wait]> ParsedArgs Never! {
+    // refusal goes through `Display` and `Debug` (`CLIErrorReport`) to stderr and exits 2.
+    parse_or_exit: fn(self, args: [String]) -[Env, Exec, Exec.Args, IO, Time.Wait]> ParsedArgs {
         ^out: args_parsed()
-        refusal: args_parse_level(self, 0, args, 0, out)
-        if refusal.bytes().len() > 0 -> core.process.fail(2, refusal)
+        refusal: args_parse_level(self, 0, args, 0, ^out)
+        if refusal.bytes().len() > 0 {
+            report: CLIErrorReport.from_error(ArgsParseError{message: refusal}, 2)
+            core.process.fail(report.exit_code, report.public_message)
+        }
         if out.flags.get("help") ?? false {
             print(args_help(self, 0))
             core.process.exit(0)
@@ -1365,16 +1844,16 @@ ArgsSpec: struct {
         out
     }
 
-    // Formats any `Describe` failure into a two-audience CLI report: callers
-    // receive `error.public()` (plus usage when exit_code == 2), while operators
-    // receive `error.detail()` with its full cause chain.
-    report_error: fn<E: Describe>(self, error: E, exit_code: Int{1}) -> CLIErrorReport Never! {
-        public_text: if exit_code == 2 -> "{error.public()}\n\n{args_help(self, 0)}" else -> error.public()
-        CLIErrorReport{exit_code: exit_code, public_message: public_text, detail: error.detail()}
+    // Formats any `Display` + `Debug` failure into a two-audience CLI report: callers
+    // receive `"{error}"` (`Display`) (plus usage when exit_code == 2), while operators
+    // receive `"{error:Debug}"` (`Debug`) with its full cause chain.
+    report_error: fn<E: [Display, Debug]>(self, error: E, exit_code: Int{1}) -> CLIErrorReport {
+        public_text: if exit_code == 2 { "{error}\n\n{args_help(self, 0)}" } else { "{error}" }
+        CLIErrorReport{exit_code: exit_code, public_message: public_text, detail: "{error:Debug}"}
     }
 
-    // Logs `error.detail()` for operators and exits with `error.public()` on stderr.
-    fail_described: fn<E: Describe>(self, error: E, exit_code: Int{1}) -[Exec, IO, Log, Time.Wait]> Never! {
+    // Logs `"{error:Debug}"` (`Debug`) for operators and exits with `"{error}"` (`Display`) on stderr.
+    fail_with_error: fn<E: [Display, Debug]>(self, error: E, exit_code: Int{1}) -[Exec, IO, Log, Time.Wait]> {
         self.report_error(error, exit_code).exit()
     }
 }
@@ -1389,37 +1868,49 @@ ParsedArgs: struct {
     explicit_flags: [String:Bool],
     explicit_options: [String:Bool],
 
-    flag: fn(self, name: String) -> Bool Never! { self.flags.get(name) ?? false }
+    flag: fn(self, name: String) -> Bool { self.flags.get(name) ?? false }
 
     // The last value given, so a repeated plain option reads its final word.
-    option: fn(self, name: String) -> String? Never! {
+    option: fn(self, name: String) -> String? {
         values: self.option_values.get(name) ?? return None
-        if values.len() == 0 -> return None
+        if values.len() == 0 { return None }
         Val(values[values.len() - 1].copy())
     }
 
-    option_int: fn(self, name: String) -> Int? Never! {
+    option_int: fn(self, name: String) -> Int? {
         text: self.option(name) ?? return None
-        value: Int.parse(text) ?? return None
+        value: Int.parse(text) !! return None
         Val(value)
     }
 
-    option_float: fn(self, name: String) -> Float? Never! {
+    option_float: fn(self, name: String) -> Float? {
         text: self.option(name) ?? return None
-        value: Float.parse(text) ?? return None
+        value: Float.parse(text) !! return None
         Val(value)
     }
 
-    options: fn(self, name: String) -> [String] Never! {
+    options: fn(self, name: String) -> [String] {
         (self.option_values.get(name) ?? [String]{}).copy()
     }
 
-    positional: fn(self, index: Int) -> String? Never! {
-        if index < 0 || index >= self.positionals.len() -> return None
+    positional: fn(self, index: Int) -> String? {
+        if index < 0 || index >= self.positionals.len() { return None }
         Val(self.positionals[index].copy())
     }
 
-    subcommand: fn(self) -> String? Never! { self.command.copy() }
+    subcommand: fn(self) -> String? { self.command.copy() }
+}
+
+priv ArgsParseError: struct {
+    message: String,
+
+    impl Display {
+        display: fn(self) -> String { self.message.copy() }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { self.message.copy() }
+    }
 }
 
 // Two-audience CLI failure report: `public_message` is safe to print to the
@@ -1430,11 +1921,11 @@ CLIErrorReport: struct {
     public_message: String,
     detail: String,
 
-    from_error: fn<E: Describe>(error: E, exit_code: Int{1}) -> CLIErrorReport Never! {
-        CLIErrorReport{exit_code: exit_code, public_message: error.public(), detail: error.detail()}
+    from_error: fn<E: [Display, Debug]>(error: E, exit_code: Int{1}) -> CLIErrorReport {
+        CLIErrorReport{exit_code: exit_code, public_message: "{error}", detail: "{error:Debug}"}
     }
 
-    log: fn(self) -[Log]> Never! {
+    log: fn(self) -[Log]> {
         log.error_fields(
             "cli command failed",
             [log.LogField]{
@@ -1445,107 +1936,107 @@ CLIErrorReport: struct {
         )
     }
 
-    emit: fn(self) -[IO, Log]> Never! {
+    emit: fn(self) -[IO, Log]> {
         self.log()
         core.term.eprint(self.public_message)
     }
 
-    exit: fn(self) -[Exec, IO, Log, Time.Wait]> Never! {
+    exit: fn(self) -[Exec, IO, Log, Time.Wait]> {
         self.log()
         core.process.fail(self.exit_code, self.public_message)
     }
 }
 
-spec: fn() -> ArgsSpec Never! {
+spec: fn() -> ArgsSpec {
     ArgsSpec{levels: [ArgsLevel]{ArgsLevel{entries: [ArgEntry]{}, inherited: [ArgEntry]{}, description: None, version: None, inherited_version: false}}}
 }
 
-args_entry: fn(kind: Int, name: String, short: String?, help: String, meta: String, default: String?, env: String?, required: Bool, repeat: Bool, value: Int) -> ArgEntry Never! {
-    ArgEntry{kind: kind, name: name.copy(), short: short.copy(), help: help.copy(), meta: meta.copy(), default: default.copy(), env: env.copy(), required: required, repeat: repeat, value: value, choices: [String]{}, nested: -1}
+priv args_entry: fn(kind: Int, name: String, short: String?, help: String, meta: String, default: String?, env: String?, is_required: Bool, repeat: Bool, value: Int) -> ArgEntry {
+    ArgEntry{kind: kind, name: name.copy(), short: short.copy(), help: help.copy(), meta: meta.copy(), default: default.copy(), env: env.copy(), required: is_required, repeat: repeat, value: value, choices: [String]{}, nested: -1}
 }
 
-args_option_entry: fn(name: String, help: String, meta: String, value: Int) -> ArgEntry Never! {
+priv args_option_entry: fn(name: String, help: String, meta: String, value: Int) -> ArgEntry {
     args_entry(ARG_OPTION, name, None, help, meta, None, None, false, false, value)
 }
 
-args_with: fn(spec: ^^ArgsSpec, entry: ^^ArgEntry) -> ArgsSpec Never! {
-    ^out: spec.move()
+priv args_with: fn(args_spec: ^^ArgsSpec, entry: ^^ArgEntry) -> ArgsSpec {
+    ^out: args_spec.move()
     out.levels[0].entries.push(entry)
     out
 }
 
-args_same_input: fn(left: ArgEntry, right: ArgEntry) -> Bool Never! {
+priv args_same_input: fn(left: ArgEntry, right: ArgEntry) -> Bool {
     left.kind == right.kind && left.kind != ARG_COMMAND && left.name == right.name
 }
 
-args_label: fn(entry: ArgEntry) -> String Never! {
+priv args_label: fn(entry: ArgEntry) -> String {
     ^out: "--{entry.name}"
-    if entry.short == .Val(short) -> out = "-{short}, {out}"
-    if entry.kind == ARG_OPTION -> out = "{out} {entry.meta}"
+    if entry.short == .Val(short) { out = "-{short}, {out}" }
+    if entry.kind == ARG_OPTION { out = "{out} {entry.meta}" }
     out
 }
 
 // The help text for one level. Every level names the program argv[0] runs as.
-args_help: fn(spec: ArgsSpec, at: Int) -[Exec.Args]> String Never! {
+priv args_help: fn(args_spec: ArgsSpec, at: Int) -[Exec.Args]> String {
     argv: rt.argv()
-    ^s: "Usage: {cli_program_name(if argv.len() > 0 -> argv[0].copy() else -> "")}"
+    ^s: "Usage: {program_name(if argv.len() > 0 { argv[0].copy() } else { "" })}"
     ^positional_count: 0
-    loop entry in spec.levels[at].entries {
+    loop entry in args_spec.levels[at].entries {
         if entry.kind == ARG_POSITIONAL {
             s = "{s} {entry.name}"
             positional_count += 1
         }
     }
     s = "{s} [options]\n"
-    if spec.levels[at].description == .Val(description) -> s = "{s}\n{description}\n"
+    if args_spec.levels[at].description == .Val(description) { s = "{s}\n{description}\n" }
     if positional_count > 0 {
         s = "{s}\nArguments:\n"
-        loop entry in spec.levels[at].entries {
-            if entry.kind == ARG_POSITIONAL -> s = "{s}  {cli_pad(entry.name, 22)} {entry.help}\n"
+        loop entry in args_spec.levels[at].entries {
+            if entry.kind == ARG_POSITIONAL { s = "{s}  {pad_column(entry.name, 22)} {entry.help}\n" }
         }
     }
-    if positional_count == spec.levels[at].entries.len() -> return s
+    if positional_count == args_spec.levels[at].entries.len() { return s }
     s = "{s}\nOptions:\n"
-    loop entry in spec.levels[at].entries {
-        if entry.kind == ARG_FLAG -> s = "{s}  {cli_pad(args_label(entry), 24)} {entry.help}\n" else if entry.kind == ARG_OPTION {
+    loop entry in args_spec.levels[at].entries {
+        if entry.kind == ARG_FLAG { s = "{s}  {pad_column(args_label(entry), 24)} {entry.help}\n" } else if entry.kind == ARG_OPTION {
             ^note: entry.help.copy()
-            if entry.required -> note = "{note} (required)"
-            if entry.repeat -> note = "{note} (repeatable)"
+            if entry.required { note = "{note} (required)" }
+            if entry.repeat { note = "{note} (repeatable)" }
             if entry.default == .Val(value) {
                 note = "{note} [default: {value}]"
-                if entry.env != None -> note = "{note} [precedence: flag > env > default]"
+                if entry.env != None { note = "{note} [precedence: flag > env > default]" }
             }
-            if entry.env == .Val(key) -> note = "{note} [env: {key}]"
-            if entry.value == CLI_CHOICE -> note = "{note} [choices: {entry.choices.join(", ")}]"
-            s = "{s}  {cli_pad(args_label(entry), 24)} {note}\n"
-        } else if entry.kind == ARG_COMMAND { s = "{s}  {cli_pad(entry.name, 24)} {entry.help}\n" }
+            if entry.env == .Val(key) { note = "{note} [env: {key}]" }
+            if entry.value == CLI_CHOICE { note = "{note} [choices: {entry.choices.join(", ")}]" }
+            s = "{s}  {pad_column(args_label(entry), 24)} {note}\n"
+        } else if entry.kind == ARG_COMMAND { s = "{s}  {pad_column(entry.name, 24)} {entry.help}\n" }
     }
-    s = "{s}  {cli_pad("--help", 24)} show this help\n"
-    if spec.levels[at].version != None -> s = "{s}  {cli_pad("--version", 24)} show version\n"
+    s = "{s}  {pad_column("--help", 24)} show this help\n"
+    if args_spec.levels[at].version != None { s = "{s}  {pad_column("--version", 24)} show version\n" }
     s
 }
 
 // The inherited inputs, then the level's own.
-args_all: fn(level: ArgsLevel) -> [ArgEntry] Never! {
+priv args_all: fn(level: ArgsLevel) -> [ArgEntry] {
     ^all: level.inherited.copy()
     loop entry in level.entries {
-        if entry.kind != ARG_COMMAND -> all.push(entry.copy())
+        if entry.kind != ARG_COMMAND { all.push(entry.copy()) }
     }
     all
 }
 
-args_find: fn(all: [ArgEntry], kind: Int, name: String) -> Int Never! {
+priv args_find: fn(all: [ArgEntry], kind: Int, name: String) -> Int {
     loop (index, entry) in all {
-        if entry.kind == kind && entry.name == name -> return index
+        if entry.kind == kind && entry.name == name { return index }
     }
     -1
 }
 
-args_find_short: fn(all: [ArgEntry], short: String) -> Int Never! {
+priv args_find_short: fn(all: [ArgEntry], short: String) -> Int {
     loop (index, entry) in all {
-        if entry.kind != ARG_FLAG && entry.kind != ARG_OPTION -> next
+        if entry.kind != ARG_FLAG && entry.kind != ARG_OPTION { skip }
         if entry.short == .Val(letter) {
-            if letter == short -> return index
+            if letter == short { return index }
         }
     }
     -1
@@ -1553,46 +2044,43 @@ args_find_short: fn(all: [ArgEntry], short: String) -> Int Never! {
 
 // "" after storing `value`, else the refusal.
 // A repeatable option keeps every value; another keeps the last.
-args_store: fn(options: ^[String:[String]], entry: ArgEntry, value: String) -> String Never! {
-    if entry.value == CLI_INT && !__cli_is_int(value) -> return __cli_int_refusal(entry.name, value)
-    if entry.value == CLI_FLOAT && !__cli_is_float(value) {
-        return __cli_float_refusal(entry.name, value)
+priv args_store: fn(options: ^[String:[String]], entry: ArgEntry, value: String) -> String {
+    if entry.value == CLI_INT && !is_int(value) { return format_int_refusal(entry.name, value) }
+    if entry.value == CLI_FLOAT && !is_float(value) {
+        return format_float_refusal(entry.name, value)
     }
     if entry.value == CLI_CHOICE && !entry.choices.contains(value) {
-        return __cli_choice_refusal(entry.name, value, entry.choices.join(", "))
+        return format_choice_refusal(entry.name, value, entry.choices.join(", "))
     }
-    ^values: if entry.repeat -> (options.get(entry.name) ?? [String]{}).copy() else -> [String]{}
+    ^values: if entry.repeat { (options.get(entry.name) ?? [String]{}).copy() } else { [String]{} }
     values.push(value.copy())
     options[entry.name.copy()] = values.move()
     ""
 }
 
 // The unknown-input refusal, with the help text after it.
-args_unknown: fn(name: String, all: [ArgEntry], help: String) -> String Never! {
-    ^suggestion: ""
+priv args_unknown: fn(name: String, all: [ArgEntry], help: String) -> String {
+    ^names: [String]{}
     loop entry in all {
-        if (entry.kind == ARG_FLAG || entry.kind == ARG_OPTION) && cli_edit_distance(entry.name, name) <= 2 {
-            suggestion = "\ndid you mean `--{entry.name}`?"
-            break
-        }
+        if entry.kind == ARG_FLAG || entry.kind == ARG_OPTION { names.push(entry.name.copy()) }
     }
-    "unknown option `--{name}`{suggestion}\n\n{help}"
+    "{format_unknown_option(name, names)}\n\n{help}"
 }
 
-args_parsed: fn() -> ParsedArgs Never! {
+priv args_parsed: fn() -> ParsedArgs {
     ParsedArgs{flags: [String:Bool]{}, option_values: [String:[String]]{}, positionals: [String]{}, command: None, explicit_flags: [String:Bool]{}, explicit_options: [String:Bool]{}}
 }
 
 // Level `at`'s parse over argv[start..] into `out`:
 // "" after a parse, else the refusal. Options, flags, short clusters, one
 // command word and the positional fill, with explicit > env > default.
-args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^ParsedArgs) -[Env, Exec.Args]> String Never! {
-    all: args_all(spec.levels[at])
+priv args_parse_level: fn(args_spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^ParsedArgs) -[Env, Exec.Args]> String {
+    all: args_all(args_spec.levels[at])
     ^has_commands: false
-    loop entry in spec.levels[at].entries {
-        if entry.kind == ARG_COMMAND -> has_commands = true
+    loop entry in args_spec.levels[at].entries {
+        if entry.kind == ARG_COMMAND { has_commands = true }
     }
-    accepts_version: spec.levels[at].version != None || spec.levels[at].inherited_version
+    accepts_version: args_spec.levels[at].version != None || args_spec.levels[at].inherited_version
     root_help: start >= argv.len() && has_commands
     out.flags["help"] = false
     out.flags["version"] = false
@@ -1600,11 +2088,11 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
     loop entry in all {
         if entry.kind == ARG_FLAG {
             out.flags[entry.name.copy()] = false
-            next
+            skip
         }
-        if entry.kind != ARG_OPTION -> next
-        environment: if entry.env == .Val(key) -> core.process.env_get(key) else -> String?{None}
-        if environment == .Val(value) -> fallbacks[entry.name.copy()] = value.copy() else if entry.default == .Val(value) {
+        if entry.kind != ARG_OPTION { skip }
+        environment: if entry.env == .Val(key) { core.process.env_get(key) } else { String?{None} }
+        if environment == .Val(value) { fallbacks[entry.name.copy()] = value.copy() } else if entry.default == .Val(value) {
             fallbacks[entry.name.copy()] = value.copy()
         }
     }
@@ -1625,34 +2113,34 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
                 out.flags[rest.copy()] = true
                 out.explicit_flags[rest.copy()] = true
                 i += 1
-                next
+                skip
             }
-            eq: if rest.bytes().len() > 0 -> index_of(rest, "=") else -> -1
+            eq: if rest.bytes().len() > 0 { index_of(rest, "=") } else { -1 }
             if eq >= 0 {
                 name: slice_str(rest, 0, eq)
                 value: slice_str(rest, eq + 1, rest.bytes().len())
                 option: args_find(all, ARG_OPTION, name)
                 if option >= 0 {
-                    refusal: args_store(out.option_values, all[option], value)
-                    if refusal.bytes().len() > 0 -> return refusal
+                    refusal: args_store(^out.option_values, all[option], value)
+                    if refusal.bytes().len() > 0 { return refusal }
                     out.explicit_options[name.copy()] = true
                 } else if args_find(all, ARG_FLAG, name) >= 0 {
-                    return "--{name} is a flag; it takes no value (got `={value}`)\n\n{args_help(spec, at)}"
-                } else { return args_unknown(name, all, args_help(spec, at)) }
+                    return "{format_flag_value_refusal(name, value)}\n\n{args_help(args_spec, at)}"
+                } else { return args_unknown(name, all, args_help(args_spec, at)) }
             } else if args_find(all, ARG_FLAG, rest) >= 0 {
                 out.flags[rest.copy()] = true
                 out.explicit_flags[rest.copy()] = true
             } else {
                 option: args_find(all, ARG_OPTION, rest)
-                if option < 0 -> return args_unknown(rest, all, args_help(spec, at))
+                if option < 0 { return args_unknown(rest, all, args_help(args_spec, at)) }
                 i += 1
-                if i >= argv.len() -> return "`--{rest}` requires a value\n\n{args_help(spec, at)}"
-                refusal: args_store(out.option_values, all[option], argv[i])
-                if refusal.bytes().len() > 0 -> return refusal
+                if i >= argv.len() { return "`--{rest}` requires a value\n\n{args_help(args_spec, at)}" }
+                refusal: args_store(^out.option_values, all[option], argv[i])
+                if refusal.bytes().len() > 0 { return refusal }
                 out.explicit_options[rest.copy()] = true
             }
             i += 1
-            next
+            skip
         }
         if starts(arg, "-") && arg.bytes().len() > 1 {
             rest: drop_prefix(arg, 1)
@@ -1661,33 +2149,33 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
             loop k < length {
                 short: slice_str(rest, k, k + 1)
                 found: args_find_short(all, short)
-                if found < 0 -> return "unknown option `-{short}`\n\n{args_help(spec, at)}"
+                if found < 0 { return "unknown option `-{short}`\n\n{args_help(args_spec, at)}" }
                 if all[found].kind == ARG_FLAG {
                     out.flags[all[found].name.copy()] = true
                     out.explicit_flags[all[found].name.copy()] = true
                     k += 1
-                    next
+                    skip
                 }
                 // A value option takes the rest of a cluster, else the next word.
                 ^value: slice_str(rest, k + 1, length)
                 if value.bytes().len() == 0 {
                     i += 1
                     if i >= argv.len() {
-                        return "`-{short}` requires a value\n\n{args_help(spec, at)}"
+                        return "`-{short}` requires a value\n\n{args_help(args_spec, at)}"
                     }
                     value = argv[i].copy()
                 }
-                refusal: args_store(out.option_values, all[found], value)
-                if refusal.bytes().len() > 0 -> return refusal
+                refusal: args_store(^out.option_values, all[found], value)
+                if refusal.bytes().len() > 0 { return refusal }
                 out.explicit_options[all[found].name.copy()] = true
                 break
             }
             i += 1
-            next
+            skip
         }
         if out.command == None {
             ^command: -1
-            loop entry in spec.levels[at].entries {
+            loop entry in args_spec.levels[at].entries {
                 if entry.kind == ARG_COMMAND && entry.name == arg {
                     command = entry.nested
                     break
@@ -1695,8 +2183,8 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
             }
             if command >= 0 {
                 ^nested: args_parsed()
-                refusal: args_parse_level(spec, command, argv, i + 1, nested)
-                if refusal.bytes().len() > 0 -> return refusal
+                refusal: args_parse_level(args_spec, command, argv, i + 1, ^nested)
+                if refusal.bytes().len() > 0 { return refusal }
                 loop (name, value) in nested.flags {
                     if nested.explicit_flags.get(name) != None || out.flags.get(name) == None {
                         out.flags[name.copy()] = value
@@ -1707,7 +2195,7 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
                         out.option_values[name.copy()] = values.copy()
                     }
                 }
-                loop value in nested.positionals -> out.positionals.push(value.copy())
+                loop value in nested.positionals { out.positionals.push(value.copy()) }
                 loop (name, value) in nested.explicit_flags {
                     out.explicit_flags[name.copy()] = value
                 }
@@ -1717,7 +2205,7 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
                 out.command = Val(arg.copy())
                 break
             }
-            if has_commands -> return "unknown command `{arg}`\n\n{args_help(spec, at)}"
+            if has_commands { return "unknown command `{arg}`\n\n{args_help(args_spec, at)}" }
         }
         out.positionals.push(arg.copy())
         i += 1
@@ -1727,17 +2215,17 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
     ^bare: 0
     ^missing: [String]{}
     loop entry in all {
-        if entry.kind != ARG_POSITIONAL -> next
+        if entry.kind != ARG_POSITIONAL { skip }
         if out.option_values.get(entry.name) != None {
-            if bare < out.positionals.len() -> bare += 1
-            next
+            if bare < out.positionals.len() { bare += 1 }
+            skip
         }
         if bare < out.positionals.len() {
             value: out.positionals[bare].copy()
             option: args_find(all, ARG_OPTION, entry.name)
             if option >= 0 {
-                refusal: args_store(out.option_values, all[option], value)
-                if refusal.bytes().len() > 0 -> return refusal
+                refusal: args_store(^out.option_values, all[option], value)
+                if refusal.bytes().len() > 0 { return refusal }
             } else { out.option_values[entry.name.copy()] = [String]{value.copy()} }
             bare += 1
         } else if fallbacks.get(entry.name) == .Val(value) {
@@ -1745,10 +2233,7 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
         } else { missing.push(entry.name.copy()) }
     }
     if out.command == None && bare < out.positionals.len() {
-        ^surplus: [String]{}
-        loop index in bare..<out.positionals.len() -> surplus.push("`{out.positionals[index]}`")
-        plural: if surplus.len() == 1 -> "" else -> "s"
-        return "unexpected argument{plural}: {surplus.join(", ")}\n\n{args_help(spec, at)}"
+        return "{format_surplus_refusal(out.positionals, bare)}\n\n{args_help(args_spec, at)}"
     }
     loop (name, value) in fallbacks {
         if out.option_values.get(name) == None {
@@ -1757,12 +2242,11 @@ args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, out: ^
     }
     asked_help: out.flags.get("help") ?? false
     if missing.len() > 0 && !root_help && !asked_help {
-        plural: if missing.len() == 1 -> "" else -> "s"
-        return "missing required argument{plural}: {missing.join(", ")}\n\n{args_help(spec, at)}"
+        return "{format_missing_refusal(missing)}\n\n{args_help(args_spec, at)}"
     }
     loop entry in all {
         if entry.kind == ARG_OPTION && entry.required && out.option_values.get(entry.name) == None && !root_help && !asked_help {
-            return "missing required option `--{entry.name}`\n\n{args_help(spec, at)}"
+            return "missing required option `--{entry.name}`\n\n{args_help(args_spec, at)}"
         }
     }
     ""

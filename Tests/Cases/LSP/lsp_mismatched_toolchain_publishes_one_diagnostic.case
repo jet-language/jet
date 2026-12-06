@@ -1,0 +1,26 @@
+# A document in a Jet toolchain tree whose Core.rows is not the one the
+# server was built with is not checked by that server: it would judge the
+# tree's code by another language. The server publishes one E2239 in place of
+# the errors that would follow, naming both toolchains and the file that
+# differs, and answers nothing else about the document.
+write: tree/Core/Probe.jet = "probe: fn() -> Int { 1 }\n"
+write: tree/Compiler/Prelude/Core.rows = "not the rows this server was built with\n"
+write: tree/Compiler/Probe/Probe.jet = "run: fn() { print(undefined_name) }\n"
+# The kit names its own tree as JET_TOOLCHAIN_ROOT, which the server would
+# take over the tree the document is in, so the session runs without it.
+session lsp content-length: jet self lsp
+stderr: null
+unset: JET_TOOLCHAIN_ROOT
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}"
+recv lsp until $.id = 1
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/tree/Compiler/Probe/Probe.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"run: fn() { print(undefined_name) }\\n\"}}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\",\"params\":{}}"
+recv lsp collect until ndjson $[?id=2] #>= 1
+json: stdout ndjson $[?method="textDocument/publishDiagnostics"][?params.uri="file://{work}/tree/Compiler/Probe/Probe.jet"][-1].params.diagnostics #= 1
+json: stdout ndjson $[?method="textDocument/publishDiagnostics"][?params.uri="file://{work}/tree/Compiler/Probe/Probe.jet"][-1].params.diagnostics[?code="E2239"] #= 1
+json: stdout ndjson $[?method="textDocument/publishDiagnostics"][?params.uri="file://{work}/tree/Compiler/Probe/Probe.jet"][-1].params.diagnostics[0].message ~ "but this workspace selects the toolchain tree" # names the workspace's toolchain
+json: stdout ndjson $[?method="textDocument/publishDiagnostics"][?params.uri="file://{work}/tree/Compiler/Probe/Probe.jet"][-1].params.diagnostics[0].message ~ "whose own jet is not built: its `Compiler/Prelude/Core.rows` differs from the one this server was built with" # and the file that differs
+json: stdout ndjson $[?method="textDocument/publishDiagnostics"][?params.uri="file://{work}/tree/Compiler/Probe/Probe.jet"][-1].params.diagnostics[0].range = {"start":{"line":0,"character":0},"end":{"line":0,"character":0}}
+close lsp
+exit: 0

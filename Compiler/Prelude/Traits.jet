@@ -21,9 +21,9 @@
 //                     its impl names (`impl Celsius.From(Float)`)
 //   derived           the compiler derives it from the type; an impl adds no
 //                     method the compiler reads
-//   checked_text      the contract of `CheckedText: trait` in Core/prelude.jet
+//   dsl               the contract of `DSL: trait` in Core/prelude.jet
 //   auto_derive       `#Name` on a struct or enum derives it structurally, and
-//                     `!Name` or `#Name: false` refuses it
+//                     `!Name` (or `#!Name` in a body) refuses it
 //   auto_derive_family a marker that derives it with the family's other traits
 //   bundle            `#Name` on a distinct type re-exposes it from the base
 //   through_elements  a list, map, option or union has it when its elements do
@@ -66,7 +66,7 @@ Add: trait {
     commutative: Bool{true},
     Rhs: type,
     Output: type,
-    add: fn(self, rhs: Rhs) -> Output Never!,
+    add: fn(self, rhs: Rhs) -> Output,
 }
 
 // `a - b`.
@@ -77,7 +77,7 @@ Sub: trait {
     raw_return: Bool{true},
     Rhs: type,
     Output: type,
-    sub: fn(self, rhs: Rhs) -> Output Never!,
+    sub: fn(self, rhs: Rhs) -> Output,
 }
 
 // `a * b`.
@@ -89,7 +89,7 @@ Mul: trait {
     commutative: Bool{true},
     Rhs: type,
     Output: type,
-    mul: fn(self, rhs: Rhs) -> Output Never!,
+    mul: fn(self, rhs: Rhs) -> Output,
 }
 
 // `a / b`.
@@ -100,7 +100,16 @@ Div: trait {
     raw_return: Bool{true},
     Rhs: type,
     Output: type,
-    div: fn(self, rhs: Rhs) -> Output Never!,
+    div: fn(self, rhs: Rhs) -> Output,
+}
+
+// `-a`.
+#Builtin.Role(.Neg)
+Neg: trait {
+    local: Bool{true},
+    bare_bound: Bool{true},
+    raw_return: Bool{true},
+    neg: fn(self) -> Self,
 }
 
 // `a == b` and `a != b`.
@@ -111,7 +120,7 @@ Equatable: trait {
     raw_return: Bool{true},
     auto_derive: Bool{true},
     Rhs: type,
-    equal: fn(self, rhs: Rhs) -> Bool Never!,
+    equal: fn(self, rhs: Rhs) -> Bool,
     #Test reflexive: fn(a: Self) {
         assert(a == a)
     }
@@ -129,7 +138,7 @@ Comparable: trait {
     auto_derive: Bool{true},
     bundle: Bool{true},
     Rhs: type,
-    compare: fn(self, rhs: Rhs) -> Ordering Never!,
+    compare: fn(self, rhs: Rhs) -> Ordering,
     #Test agrees_with_equal: fn(a: Self, b: Self) {
         assert((a.compare(b) == .Equal) == (a == b))
     }
@@ -145,7 +154,7 @@ KeyBy: trait {
     raw_return: Bool{true},
     requires: String{"Equatable Comparable"},
     Key: type,
-    key: fn(self) -> Key Never!,
+    key: fn(self) -> Key,
 }
 
 // The value as its dynamic encoding tree, declared in Core/Encoding/Encoding.jet.
@@ -171,6 +180,15 @@ Decode: trait {
     declared_in: String{"core.encoding"},
 }
 
+// A value's field checks, declared in Core/Encoding/Validate.jet. The
+// generated decode of a struct that fills the role runs its `validate`.
+#Builtin.Role(.Validate)
+Validate: trait {
+    local: Bool{true},
+    bare_bound: Bool{true},
+    declared_in: String{"core.encoding.validate"},
+}
+
 // `Target{value}` and `Target.from(value)`: a `Target` made from a `Source`.
 // The impl names its source after the trait, `impl Celsius.From(Float)`, and
 // a type takes one impl per source.
@@ -185,55 +203,40 @@ From: trait {
 Literal: module {
     // A nominal type written as an integer literal, built while compiling.
     Int: trait {
-        from_literal: fn(value: Int) -> Self Never!,
+        from_literal: fn(value: Int) -> Self,
     }
 
     // A nominal type written as a float literal, built from its digits.
     Float: trait {
-        from_literal: fn(value: String) -> Self Never!,
+        from_literal: fn(value: String) -> Self,
+    }
+
+    // A nominal type written as a plain string literal (no holes), checked
+    // and built while compiling.
+    Text: trait {
+        from_literal: fn(value: String) -> Self,
     }
 }
 
-// A `distinct String` type whose text is checked (Core/prelude.jet).
-CheckedText: trait {
+// A nominal type with compile-time unquoted `Type{...}` DSL syntax (Core/prelude.jet).
+DSL: trait {
     local: Bool{true},
     bare_bound: Bool{true},
-    checked_text: Bool{true},
+    dsl: Bool{true},
 }
 
-// The value inside `{}` interpolation, derived from the type.
-Printable: trait {
-    local: Bool{true},
-    bare_bound: Bool{true},
-    derived: Bool{true},
-    auto_derive: Bool{true},
-    bundle: Bool{true},
-}
-
-// The value in a wire format, derived from the type.
-Serialize: trait {
-    local: Bool{true},
-    bare_bound: Bool{true},
-    derived: Bool{true},
-    through_elements: Bool{true},
-}
-
-// The value as a view, derived from the type.
-Renderable: trait {
-    local: Bool{true},
-    bare_bound: Bool{true},
-    derived: Bool{true},
-}
-
-// User-facing text for `{}` interpolation. A type with it is also Printable
-// and Renderable: interpolation shows it through `display`.
+// User-facing text for `{}` interpolation and `print`. Auto-derives
+// structurally on structs and enums (`#!Display` opts out), forwards from the
+// base type on a `#Display` distinct type, and a handwritten `impl Display`
+// takes precedence over the derived form.
 Display: trait {
     local: Bool{true},
     bare_bound: Bool{true},
     raw_return: Bool{true},
+    auto_derive: Bool{true},
+    bundle: Bool{true},
     through_elements: Bool{true},
-    requires: String{"Printable Renderable"},
-    display: fn(self) -> String Never!,
+    display: fn(self) -> String,
 }
 
 // Developer-facing text for `{value:Debug}` interpolation.
@@ -244,14 +247,14 @@ Debug: trait {
     through_elements: Bool{true},
     any_receiver: Bool{true},
     auto_derive: Bool{true},
-    debug: fn(self) -> String Never!,
+    debug: fn(self) -> String,
 }
 
 // Consuming, infallible cleanup.
 Close: trait {
     local: Bool{true},
     bare_bound: Bool{true},
-    close: fn(^^self) Never!,
+    close: fn(^^self),
 }
 
 // Arithmetic with a zero and a one; a `#Numeric` distinct type has it.
@@ -260,8 +263,8 @@ Numeric: trait {
     requires: String{"Add Sub Mul Comparable"},
     bare_bound: Bool{true},
     bundle: Bool{true},
-    zero: fn() -> Self Never!,
-    one: fn() -> Self Never!,
+    zero: fn() -> Self,
+    one: fn() -> Self,
 }
 
 // The typed-SQL driver contract of `core.db`. A driver is a handle to shared
@@ -295,18 +298,11 @@ Writer: trait {
     write_bytes: fn(^self, bytes: [U8]) IOError!,
     flush: fn(^self) IOError!,
     write: fn(^self, text: String) IOError! {
-        self.write_bytes(text.bytes())
+        self.write_bytes(text.bytes())!
     }
     write_line: fn(^self, text: String) IOError! {
-        self.write_bytes("{text}\n".bytes())
+        self.write_bytes("{text}\n".bytes())!
     }
-}
-
-// A value a transaction restores on rollback.
-Rollback: trait {
-    Snapshot: type,
-    snapshot: fn(self) -> Snapshot Never!,
-    restore: fn(^self, snap: Snapshot) Never!,
 }
 
 // A cursor: `loop x in cursor`. `next` answers the next item, `None` once
@@ -323,7 +319,7 @@ Iterator: trait {
 Iterable: trait {
     raw_return: Bool{true},
     Iter: type,
-    iter: fn(^^self) -> Iter Never!,
+    iter: fn(^^self) -> Iter,
 }
 
 // `value[key]`.
@@ -331,12 +327,12 @@ Iterable: trait {
 Index: trait {
     Key: type,
     Value: type,
-    get: fn(self, k: Key) -> Value? Never!,
+    get: fn(self, k: Key) -> Value?,
 }
 
 // `value[key] = v`, with the key and value types of the type's `Index`.
 #Builtin.Role(.IndexMut)
 IndexMut: trait {
     shares: String{"Index"},
-    set: fn(^self, k: Key, v: Value) Never!,
+    set: fn(^self, k: Key, v: Value),
 }

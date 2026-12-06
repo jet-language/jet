@@ -13,7 +13,7 @@ ManifestEntry: struct {
 
 // `Blocks::top_level_commas`: split on commas not nested in `()`/`[]`/`{}`
 // or a quoted string. Interior empty pieces are kept; a blank tail is not.
-pkg_top_level_commas: fn(body: String) -> [String] Never! {
+pkg_top_level_commas: fn(body: String) -> [String] {
     raw: body.bytes()
     ^out: [String]{}
     ^depth: 0
@@ -29,7 +29,7 @@ pkg_top_level_commas: fn(body: String) -> [String] Never! {
                 code == 34 -> quoted = false
                 else -> {}
             }
-            next
+            skip
         }
         if code == {
             34 -> quoted = true
@@ -45,7 +45,7 @@ pkg_top_level_commas: fn(body: String) -> [String] Never! {
         }
     }
     tail: pkg_bytes_text(raw, start, raw.len())
-    if tail.trim() != "" -> out.push(tail)
+    if tail.trim() != "" { out.push(tail) }
     out
 }
 
@@ -56,7 +56,7 @@ pkg_key_value_entries: fn(body: String) -> [ManifestEntry] PackageParseError! {
     ^entries: [ManifestEntry]{}
     loop piece in pkg_top_level_entries(body) {
         entry: piece.trim()
-        if entry == "" -> next
+        if entry.copy() == "" { skip }
         parts: entry.copy().split_once(":") ?? return Err(PackageParseError.Composition("malformed metadata field `{entry}`"))
         entries.push(ManifestEntry{key: parts.before.trim(), value: parts.after.trim()})
     }
@@ -64,51 +64,51 @@ pkg_key_value_entries: fn(body: String) -> [ManifestEntry] PackageParseError! {
 }
 
 // `Blocks::unquote`: strip one pair of surrounding double quotes.
-pkg_unquote: fn(value: String) -> String Never! {
+pkg_unquote: fn(value: String) -> String {
     text: value.trim()
     if text.bytes().len() >= 2 && text.starts_with("\"") && text.ends_with("\"") {
-        return pkg_binder_slice(text, 1, text.bytes().len() - 1)
+        return pkg_binder_slice(text.copy(), 1, text.bytes().len() - 1)
     }
-    text
+    text.copy()
 }
 
 // `value.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(suffix))`.
-pkg_strip_wrapped: fn(value: String, prefix: String, suffix: String) -> String? Never! {
-    if !value.starts_with(prefix) -> return None
+pkg_strip_wrapped: fn(value: String, prefix: String, suffix: String) -> String? {
+    if !value.starts_with(prefix) { return None }
     rest: value.removeprefix(prefix)
-    if !rest.ends_with(suffix) -> return None
+    if !rest.ends_with(suffix) { return None }
     Val(rest.removesuffix(suffix))
 }
 
 // `str::trim_start_matches(pattern)` for a non-empty pattern.
-pkg_trim_start_matches: fn(text: String, pattern: String) -> String Never! {
+pkg_trim_start_matches: fn(text: String, pattern: String) -> String {
     ^out: text
-    loop pattern != "" && out.starts_with(pattern) -> out = out.removeprefix(pattern)
+    loop pattern != "" && out.starts_with(pattern) { out = out.removeprefix(pattern) }
     out
 }
 
 // The byte offset of the first `code` byte, if any.
-pkg_text_find_byte: fn(text: String, code: Int) -> Int? Never! {
+pkg_text_find_byte: fn(text: String, code: Int) -> Int? {
     raw: text.bytes()
     loop index in 0..<raw.len() {
-        if (Int{raw[index]}) == code -> return Val(index)
+        if (Int{raw[index]}) == code { return Val(index) }
     }
     None
 }
 
 // The byte offset of the last `code` byte, if any.
-pkg_text_rfind_byte: fn(text: String, code: Int) -> Int? Never! {
+pkg_text_rfind_byte: fn(text: String, code: Int) -> Int? {
     raw: text.bytes()
     ^index: raw.len() - 1
     loop index >= 0 {
-        if (Int{raw[index]}) == code -> return Val(index)
+        if (Int{raw[index]}) == code { return Val(index) }
         index -= 1
     }
     None
 }
 
 // How many times `needle` occurs (`str::matches(..).count()`).
-pkg_text_count: fn(text: String, needle: String) -> Int Never! {
+pkg_text_count: fn(text: String, needle: String) -> Int {
     ^count: 0
     ^at: pkg_binder_find(text, needle, 0)
     loop at >= 0 {
@@ -119,17 +119,17 @@ pkg_text_count: fn(text: String, needle: String) -> Int Never! {
 }
 
 // Whether `text` holds any Unicode whitespace scalar.
-pkg_text_has_space: fn(text: String) -> Bool Never! {
+pkg_text_has_space: fn(text: String) -> Bool {
     raw: text.bytes()
     loop index in 0..<raw.len() {
-        if pkg_bytes_space_width(raw, index) > 0 -> return true
+        if pkg_bytes_space_width(raw, index) > 0 { return true }
     }
     false
 }
 
 // `mod::strip_comments`'s lexer: the span of every `//` line comment outside
 // a string, up to (not including) the newline that ends it.
-pkg_comment_spans: fn(value: String) -> [EditSpan] Never! {
+pkg_comment_spans: fn(value: String) -> [EditSpan] {
     raw: value.bytes()
     ^spans: [EditSpan]{}
     ^quoted: false
@@ -145,18 +145,18 @@ pkg_comment_spans: fn(value: String) -> [EditSpan] Never! {
                 else -> {}
             }
             index += 1
-            next
+            skip
         }
         if code == 34 {
             quoted = true
             index += 1
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(raw, index + 1) == 47 {
             start: index
-            loop index < raw.len() && (Int{raw[index]}) != 10 -> index += 1
+            loop index < raw.len() && (Int{raw[index]}) != 10 { index += 1 }
             spans.push(EditSpan{start: start, end: index})
-            next
+            skip
         }
         index += 1
     }
@@ -165,21 +165,21 @@ pkg_comment_spans: fn(value: String) -> [EditSpan] Never! {
 
 // `mod::strip_comments`: drop `//` line comments outside strings, keeping
 // the newline that ends each comment.
-pkg_strip_comments: fn(value: String) -> String Never! {
+pkg_strip_comments: fn(value: String) -> String {
     raw: value.bytes()
     ^out: [U8]{}
     ^cursor: 0
     loop span in pkg_comment_spans(value) {
-        loop index in cursor..<span.start -> out.push(raw[index])
+        loop index in cursor..<span.start { out.push(raw[index]) }
         cursor = span.end
     }
-    loop index in cursor..<raw.len() -> out.push(raw[index])
+    loop index in cursor..<raw.len() { out.push(raw[index]) }
     pkg_bytes_text(out, 0, out.len())
 }
 
 // `mod::scalar`: a trimmed value with one trailing comma removed and one
 // surrounding quote pair decoded (`\"` and `\\` only).
-pkg_scalar: fn(value: String) -> String Never! {
+pkg_scalar: fn(value: String) -> String {
     text: pkg_binder_trim_end_matches(value.trim(), ",").trim()
     if text.bytes().len() >= 2 && text.starts_with("\"") && text.ends_with("\"") {
         inner: pkg_binder_slice(text, 1, text.bytes().len() - 1)
@@ -190,9 +190,9 @@ pkg_scalar: fn(value: String) -> String Never! {
 
 // `mod::parse_list`: the non-empty scalars of `[a, "b"]` (or of a bare
 // comma list).
-pkg_parse_list: fn(value: String) -> [String] Never! {
+pkg_parse_list: fn(value: String) -> [String] {
     text: value.trim()
-    ^body: text
+    ^body: text.copy()
     if text.starts_with("[") {
         rest: text.removeprefix("[")
         if pkg_text_rfind_byte(rest, 93) == {
@@ -203,13 +203,13 @@ pkg_parse_list: fn(value: String) -> [String] Never! {
     ^out: [String]{}
     loop entry in pkg_top_level_entries(body) {
         item: pkg_scalar(entry)
-        if item != "" -> out.push(item)
+        if item != "" { out.push(item) }
     }
     out
 }
 
 // `mod::split_field`: split at the first top-level `:` into trimmed halves.
-pkg_split_field: fn(value: String) -> ManifestEntry? Never! {
+pkg_split_field: fn(value: String) -> ManifestEntry? {
     raw: value.bytes()
     ^depth: 0
     ^quoted: false
@@ -223,7 +223,7 @@ pkg_split_field: fn(value: String) -> ManifestEntry? Never! {
                 code == 34 -> quoted = false
                 else -> {}
             }
-            next
+            skip
         }
         if code == {
             34 -> quoted = true
@@ -247,7 +247,7 @@ ManifestBinding: struct {
 }
 
 // `mod::split_package_binding`: the first top-level `:`.
-pkg_split_package_binding: fn(entry: String) -> ManifestBinding? Never! {
+pkg_split_package_binding: fn(entry: String) -> ManifestBinding? {
     raw: entry.bytes()
     ^depth: 0
     ^quoted: false
@@ -263,7 +263,7 @@ pkg_split_package_binding: fn(entry: String) -> ManifestBinding? Never! {
                 else -> {}
             }
             index += 1
-            next
+            skip
         }
         if code == {
             34 -> quoted = true
@@ -284,13 +284,13 @@ pkg_split_package_binding: fn(entry: String) -> ManifestBinding? Never! {
 // `mod::top_level_entries`: record entries split at top-level commas,
 // newlines, and the implicit boundary between a complete `field: value`
 // and the next `ident:` separated only by whitespace.
-pkg_top_level_entries: fn(value: String) -> [String] Never! {
+pkg_top_level_entries: fn(value: String) -> [String] {
     raw: value.bytes()
-    loop span in pkg_top_level_entry_spans(value) -> pkg_bytes_text(raw, span.start, span.end)
+    [loop span in pkg_top_level_entry_spans(value) { pkg_bytes_text(raw, span.start, span.end) }]
 }
 
 // The byte span of each pkg_top_level_entries piece, untrimmed.
-pkg_top_level_entry_spans: fn(value: String) -> [EditSpan] Never! {
+pkg_top_level_entry_spans: fn(value: String) -> [EditSpan] {
     raw: value.bytes()
     ^entries: [EditSpan]{}
     ^start: 0
@@ -308,22 +308,22 @@ pkg_top_level_entry_spans: fn(value: String) -> [EditSpan] Never! {
                 else -> {}
             }
             index += 1
-            next
+            skip
         }
         if code == 34 {
             quoted = true
             index += 1
-            next
+            skip
         }
         if code == 40 || code == 91 || code == 123 {
             depth += 1
             index += 1
-            next
+            skip
         }
         if code == 41 || code == 93 || code == 125 {
             depth -= 1
             index += 1
-            next
+            skip
         }
         if depth == 0 && (code == 44 || code == 10) {
             if pkg_bytes_text(raw, start, index).trim() != "" {
@@ -331,7 +331,7 @@ pkg_top_level_entry_spans: fn(value: String) -> [EditSpan] Never! {
             }
             start = index + 1
             index += 1
-            next
+            skip
         }
         width: pkg_bytes_space_width(raw, index)
         if depth == 0 && width > 0 && pkg_implicit_field_start(raw, index, pkg_bytes_text(raw, start, index)) {
@@ -340,9 +340,9 @@ pkg_top_level_entry_spans: fn(value: String) -> [EditSpan] Never! {
             }
             index = pkg_bytes_skip_space(raw, index)
             start = index
-            next
+            skip
         }
-        index += if width > 0 -> width else -> 1
+        index += if width > 0 { width } else { 1 }
     }
     if pkg_bytes_text(raw, start, raw.len()).trim() != "" {
         entries.push(EditSpan{start: start, end: raw.len()})
@@ -353,10 +353,10 @@ pkg_top_level_entry_spans: fn(value: String) -> [EditSpan] Never! {
 // `mod::implicit_field_start`: `current` is a complete `field: value` ending
 // in an identifier character or closer, and the next non-space text is
 // `ident` followed by `:`.
-pkg_implicit_field_start: fn(raw: [U8], index: Int, current: String) -> Bool Never! {
-    if pkg_split_field(current) == None -> return false
+pkg_implicit_field_start: fn(raw: [U8], index: Int, current: String) -> Bool {
+    if pkg_split_field(current) == None { return false }
     trimmed: current.trim_end().bytes()
-    if trimmed.len() == 0 -> return false
+    if trimmed.len() == 0 { return false }
     last: Int{trimmed[trimmed.len() - 1]}
     if !((pkg_bytes_is_word(last) && last != 95) || last == 125 || last == 93 || last == 41 || last == 34) {
         return false
@@ -367,13 +367,13 @@ pkg_implicit_field_start: fn(raw: [U8], index: Int, current: String) -> Bool Nev
         return false
     }
     cursor += 1
-    loop pkg_bytes_is_word(pkg_bytes_code(raw, cursor)) -> cursor += 1
+    loop pkg_bytes_is_word(pkg_bytes_code(raw, cursor)) { cursor += 1 }
     cursor = pkg_bytes_skip_space(raw, cursor)
     pkg_bytes_code(raw, cursor) == 58
 }
 
 // `Blocks::top_level_lines_or_commas`: split at top-level commas and newlines.
-pkg_top_level_lines_or_commas: fn(body: String) -> [String] Never! {
+pkg_top_level_lines_or_commas: fn(body: String) -> [String] {
     raw: body.bytes()
     ^out: [String]{}
     ^depth: 0
@@ -389,7 +389,7 @@ pkg_top_level_lines_or_commas: fn(body: String) -> [String] Never! {
                 code == 34 -> quoted = false
                 else -> {}
             }
-            next
+            skip
         }
         if code == {
             34 -> quoted = true
@@ -398,7 +398,7 @@ pkg_top_level_lines_or_commas: fn(body: String) -> [String] Never! {
             44 | 10 -> {
                 if depth == 0 {
                     current: pkg_bytes_text(raw, start, index)
-                    if current.trim() != "" -> out.push(current)
+                    if current.trim() != "" { out.push(current) }
                     start = index + 1
                 }
             }
@@ -406,14 +406,14 @@ pkg_top_level_lines_or_commas: fn(body: String) -> [String] Never! {
         }
     }
     tail: pkg_bytes_text(raw, start, raw.len())
-    if tail.trim() != "" -> out.push(tail)
+    if tail.trim() != "" { out.push(tail) }
     out
 }
 
 // `mod::record_body`: the text between the first `{` and the last `}`.
 pkg_record_body: fn(value: String, field: String) -> String PackageParseError! {
-    open: pkg_text_find_byte(value, 123) ?? return Err(PackageParseError.MissingRecord(field))
-    close: pkg_text_rfind_byte(value, 125) ?? return Err(PackageParseError.MissingRecord(field))
+    open: pkg_text_find_byte(value, 123) ?? return Err(PackageParseError.MissingRecord(field.copy()))
+    close: pkg_text_rfind_byte(value, 125) ?? return Err(PackageParseError.MissingRecord(field.copy()))
     Ok(pkg_binder_slice(value, open + 1, close))
 }
 
@@ -434,47 +434,47 @@ pkg_named_entries_checked: fn(body: String, scope: String) -> [ManifestEntry] Pa
 
 // `mod::record_entries`.
 pkg_record_entries: fn(value: String, field: String) -> [ManifestEntry] PackageParseError! {
-    pkg_named_entries_checked(pkg_record_body(value, field), field)
+    pkg_named_entries_checked(pkg_record_body(value, field)!, field)!
 }
 
 // `Blocks::parse_string_list`: the unquoted items of a `[…]` list, or None
 // when the value is not bracketed.
-pkg_parse_string_list: fn(value: String) -> [String]? Never! {
+pkg_parse_string_list: fn(value: String) -> [String]? {
     inner: pkg_strip_wrapped(value.trim(), "[", "]") ?? return None
     ^out: [String]{}
     loop piece in pkg_top_level_commas(inner) {
         entry: piece.trim()
-        if entry == "" -> next
+        if entry.copy() == "" { skip }
         out.push(pkg_unquote(entry.copy()))
     }
     Val(out)
 }
 
 // `[A-Za-z_][A-Za-z0-9_]*`.
-pkg_is_ascii_identifier: fn(value: String) -> Bool Never! {
+pkg_is_ascii_identifier: fn(value: String) -> Bool {
     raw: value.bytes()
-    if raw.len() == 0 -> return false
+    if raw.len() == 0 { return false }
     first: Int{raw[0]}
     if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95) {
         return false
     }
     loop index in 1..<raw.len() {
-        if !pkg_bytes_is_word(Int{raw[index]}) -> return false
+        if !pkg_bytes_is_word(Int{raw[index]}) { return false }
     }
     true
 }
 
 // `mod::is_identifier`: a non-empty dotted path of ASCII identifiers.
-pkg_is_identifier: fn(value: String) -> Bool Never! {
-    if value == "" -> return false
+pkg_is_identifier: fn(value: String) -> Bool {
+    if value == "" { return false }
     loop part in value.split(".") {
-        if !pkg_is_ascii_identifier(part) -> return false
+        if !pkg_is_ascii_identifier(part) { return false }
     }
     true
 }
 
 // Map keys in ascending byte order, the iteration order of a sorted map.
-pkg_manifest_sorted: fn(keys: [String]) -> [String] Never! {
+pkg_manifest_sorted: fn(keys: [String]) -> [String] {
     ^out: keys
     out.sort()
     out

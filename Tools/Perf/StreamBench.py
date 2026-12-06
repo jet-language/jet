@@ -53,7 +53,7 @@ def jet_source(case: str, size: int) -> str:
         producer = """one: fn() -> Stream<Int> {
     yield 1
 }"""
-        body = """loop value in one() -> total += value"""
+        body = """loop value in one() { total += value }"""
         expected = expected_stdout(case, size)
     elif case == "early_close":
         producer = """many: fn() -> Stream<Int> {

@@ -16,14 +16,16 @@ use {
 #Error
 BoardError: enum {
     Unreachable(String),
-}
 
-impl app.CallError -> BoardError {
-    if self == {
-        .Unreachable(why) -> BoardError.Unreachable(why)
-        .Invalid(errors) -> BoardError.Unreachable("{errors.len()} invalid arguments")
-        .SignedOut -> BoardError.Unreachable("signed out")
-        .UpdateRequired -> BoardError.Unreachable("update required")
+    impl From(app.CallError) {
+        from: fn(error: app.CallError) -> BoardError {
+            if error == {
+                .Unreachable(why) -> BoardError.Unreachable(why.copy())
+                .Invalid(errors) -> BoardError.Unreachable("{errors.len()} invalid arguments")
+                .SignedOut -> BoardError.Unreachable("signed out")
+                .UpdateRequired -> BoardError.Unreachable("update required")
+            }
+        }
     }
 }
 
@@ -38,7 +40,7 @@ Board: struct {
 ADDRESS: "/api"
 
 // The board as a live read of the server's task count shows it.
-board: fn() -> String Never! {
+board: fn() -> String {
     desk: app.remote_at<Board>(ADDRESS, client: "desk")
     if app.state(app.live(fn() { desk.count() })) == {
         .Loaded(count) -> "{count} tasks"
@@ -59,14 +61,14 @@ run: fn() {
     graph: app.new("Crewboard").offline(.Queue)
     phone: app.remote_at<Board>(ADDRESS, client: "phone")
     if phone.add("ship it") == .Err(failure) {
-        panic("the add failed instead of queueing: {failure}")
+        panic("the add failed instead of queueing: {failure:Debug}")
     }
     print("queued {app.pending()}, board: {board()}")
     listening: event.scope()
     app.LIFECYCLE.on(listening, fn(heard: app.LifecycleEvent) {
-        if heard.reason == .Closing -> print("queued {app.pending()}, board: {board()}")
+        if heard.reason == .Closing { print("queued {app.pending()}, board: {board()}") }
     })
     ^held: LISTENING.guard_edit()
     held.value._scope = Val(listening)
-    print(if graph.launch() -> "launched" else -> "not launched")
+    print(if graph.launch() { "launched" } else { "not launched" })
 }

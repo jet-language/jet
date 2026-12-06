@@ -17,7 +17,7 @@ ExplainLens: enum {
     WhyLive,
     Rebuild,
 
-    parse: fn(raw: String) -> ExplainLens? Never! {
+    parse: fn(raw: String) -> ExplainLens? {
         if raw == {
             "why-depends" | "dependency" -> Val(ExplainLens.WhyDepends)
             "what-depends" -> Val(ExplainLens.WhatDepends)
@@ -28,7 +28,7 @@ ExplainLens: enum {
         }
     }
 
-    label: fn(self) -> String Never! {
+    label: fn(self) -> String {
         if self == {
             .All -> "all"
             .WhyDepends -> "why-depends"
@@ -46,7 +46,7 @@ ExplainReportKind: enum {
     Loss,
     Conflict,
 
-    label: fn(self) -> String Never! {
+    label: fn(self) -> String {
         if self == {
             .Loss -> "loss"
             .Conflict -> "conflict"
@@ -58,33 +58,33 @@ ExplainReport: struct {
     kind: ExplainReportKind,
     message: String,
 
-    loss: fn(message: String) -> ExplainReport Never! {
-        ExplainReport{kind: ExplainReportKind.Loss, message: message}
+    loss: fn(message: String) -> ExplainReport {
+        ExplainReport{kind: ExplainReportKind.Loss, message: message.copy()}
     }
 
-    conflict: fn(message: String) -> ExplainReport Never! {
-        ExplainReport{kind: ExplainReportKind.Conflict, message: message}
+    conflict: fn(message: String) -> ExplainReport {
+        ExplainReport{kind: ExplainReportKind.Conflict, message: message.copy()}
     }
 
     // A `jet.report/v4` finding (code E1340) plus its `kind`: a conflict is an
     // error, a loss a warning-tier lint.
-    to_tree: fn(self) -> Dyn Never! {
+    to_tree: fn(self) -> Dyn {
         conflict: self.kind == ExplainReportKind.Conflict
         ^report: ReportEnvelope.new(
             "tool",
-            if conflict -> "error" else -> "lint",
+            if conflict { "error" } else { "lint" },
             "E1340",
             self.message,
-            if conflict -> "two persisted Hangar facts disagree, so the explanation cannot claim one identity" else -> "a persisted Hangar fact needed by this explanation is unavailable or lossy",
-            if conflict -> "repair the conflicting Hangar or provider record, then run `jet explain` again" else -> "run `jetpack hangar verify` and repair or rebuild the affected package before relying on this fact",
+            if conflict { "two persisted Hangar facts disagree, so the explanation cannot claim one identity" } else { "a persisted Hangar fact needed by this explanation is unavailable or lossy" },
+            if conflict { "repair the conflicting Hangar or provider record, then run `jet explain` again" } else { "run `jetpack hangar verify` and repair or rebuild the affected package before relying on this fact" },
         )
-        if !conflict -> report.tier = Val("warning")
+        if !conflict { report.tier = Val("warning") }
         tree: report.to_tree()
         if tree == {
             .Object(fields) -> {
                 ^extended: [{key: String, value: Dyn}]{}
                 loop pair in fields {
-                    if pair.key != "kind" -> extended.push(pair)
+                    if pair.key != "kind" { extended.push(pair) }
                 }
                 extended.push({key: "kind", value: Dyn.Text(self.kind.label())})
                 Dyn.Object(extended)
@@ -107,7 +107,7 @@ ExplainEntry: struct {
     realized_at: Int,
     last_used_at: Int,
 
-    to_tree: fn(self) -> Dyn Never! {
+    to_tree: fn(self) -> Dyn {
         ^object: [String:Dyn]{}
         object["id"] = Dyn.Text(self.id.copy())
         object["name"] = Dyn.Text(self.name.copy())
@@ -131,7 +131,7 @@ ExplainObject: struct {
     known: Bool,
     owners: [String],
 
-    to_tree: fn(self) -> Dyn Never! {
+    to_tree: fn(self) -> Dyn {
         ^object: [String:Dyn]{}
         object["digest"] = Dyn.Text(self.digest.copy())
         object["path"] = Dyn.Text(self.path.copy())
@@ -149,11 +149,11 @@ ExplainGraph: struct {
     referrers: [ExplainObject],
     closure: [ExplainObject],
 
-    empty: fn() -> ExplainGraph Never! {
+    empty: fn() -> ExplainGraph {
         ExplainGraph{direct_dependencies: [ExplainObject]{}, dependencies: [ExplainObject]{}, direct_referrers: [ExplainObject]{}, referrers: [ExplainObject]{}, closure: [ExplainObject]{}}
     }
 
-    to_tree: fn(self) -> Dyn Never! {
+    to_tree: fn(self) -> Dyn {
         ^object: [String:Dyn]{}
         object["direct_dependencies"] = store_explain_objects_tree(self.direct_dependencies)
         object["dependencies"] = store_explain_objects_tree(self.dependencies)
@@ -164,9 +164,9 @@ ExplainGraph: struct {
     }
 }
 
-store_explain_objects_tree: fn(objects: [ExplainObject]) -> Dyn Never! {
+store_explain_objects_tree: fn(objects: [ExplainObject]) -> Dyn {
     ^items: [Dyn]{}
-    loop object in objects -> items.push(object.to_tree())
+    loop object in objects { items.push(object.to_tree()) }
     Dyn.Array(items)
 }
 
@@ -176,7 +176,7 @@ ExplainProfile: struct {
     output_hash: String,
     provider_facts: ProviderFacts,
 
-    to_tree: fn(self) -> Dyn Never! {
+    to_tree: fn(self) -> Dyn {
         ^object: [String:Dyn]{}
         object["profile"] = Dyn.Text(self.profile.copy())
         object["generation"] = Dyn.Int(self.generation)
@@ -198,12 +198,12 @@ ExplainProvider: struct {
     profile_facts: [ExplainProfile],
     native_document: String,
 
-    to_tree: fn(self) -> Dyn Never! {
+    to_tree: fn(self) -> Dyn {
         ^facts: [String:Dyn]{}
         fact_keys: store_sorted_keys(self.producer_facts)
-        loop key in fact_keys -> facts[key] = Dyn.Text(self.producer_facts[key].copy())
+        loop key in fact_keys { facts[key] = Dyn.Text(self.producer_facts[key].copy()) }
         ^profiles: [Dyn]{}
-        loop profile in self.profile_facts -> profiles.push(profile.to_tree())
+        loop profile in self.profile_facts { profiles.push(profile.to_tree()) }
         ^object: [String:Dyn]{}
         object["provider"] = Dyn.Text(self.provider.copy())
         object["immutable_source"] = Dyn.Text(self.immutable_source.copy())
@@ -219,7 +219,7 @@ ExplainProvider: struct {
     }
 }
 
-store_explain_facts_tree: fn(facts: ProviderFacts?) -> Dyn Never! {
+store_explain_facts_tree: fn(facts: ProviderFacts?) -> Dyn {
     if facts == {
         .Val(found) -> found.to_json_tree()
         .None -> Dyn.Null
@@ -236,7 +236,7 @@ ExplainRoot: struct {
     targets: [String],
     reason: String,
 
-    to_tree: fn(self) -> Dyn Never! {
+    to_tree: fn(self) -> Dyn {
         ^object: [String:Dyn]{}
         object["kind"] = Dyn.Text(self.kind.copy())
         object["id"] = Dyn.Text(self.id.copy())
@@ -255,13 +255,13 @@ ExplainLiveness: struct {
     roots: [ExplainRoot],
     reason: String,
 
-    empty: fn() -> ExplainLiveness Never! {
+    empty: fn() -> ExplainLiveness {
         ExplainLiveness{live: false, roots: [ExplainRoot]{}, reason: ""}
     }
 
-    to_tree: fn(self) -> Dyn Never! {
+    to_tree: fn(self) -> Dyn {
         ^roots: [Dyn]{}
-        loop root in self.roots -> roots.push(root.to_tree())
+        loop root in self.roots { roots.push(root.to_tree()) }
         ^object: [String:Dyn]{}
         object["live"] = Dyn.Bool(self.live)
         object["reason"] = Dyn.Text(self.reason.copy())
@@ -280,11 +280,11 @@ ExplainAttempt: struct {
     scratch_dir: String,
     log_dir: String,
 
-    from_attempt: fn(attempt: BuildAttempt) -> ExplainAttempt Never! {
-        ExplainAttempt{id: attempt.id, package: attempt.package, reference: attempt.reference, provider: attempt.provider, status: attempt.status, failed_step: attempt.failed_step, scratch_dir: attempt.scratch_dir, log_dir: attempt.log_dir}
+    from_attempt: fn(attempt: BuildAttempt) -> ExplainAttempt {
+        ExplainAttempt{id: attempt.id.copy(), package: attempt.package.copy(), reference: attempt.reference.copy(), provider: attempt.provider.copy(), status: attempt.status.copy(), failed_step: attempt.failed_step, scratch_dir: attempt.scratch_dir.copy(), log_dir: attempt.log_dir.copy()}
     }
 
-    to_tree: fn(self) -> Dyn Never! {
+    to_tree: fn(self) -> Dyn {
         ^object: [String:Dyn]{}
         object["id"] = Dyn.Text(self.id.copy())
         object["package"] = Dyn.Text(self.package.copy())
@@ -307,7 +307,7 @@ ExplainCacheAdmission: struct {
     receipt_expires_unix: Int?,
     reason: String,
 
-    to_tree: fn(self) -> Dyn Never! {
+    to_tree: fn(self) -> Dyn {
         ^object: [String:Dyn]{}
         object["role"] = Dyn.Text(self.role.copy())
         object["decision"] = Dyn.Text(self.decision.copy())
@@ -320,14 +320,14 @@ ExplainCacheAdmission: struct {
     }
 }
 
-store_explain_optional_int: fn(value: Int?) -> Dyn Never! {
+store_explain_optional_int: fn(value: Int?) -> Dyn {
     if value == {
         .Val(number) -> Dyn.Int(number)
         .None -> Dyn.Null
     }
 }
 
-store_explain_optional_int_text: fn(value: Int?) -> String Never! {
+store_explain_optional_int_text: fn(value: Int?) -> String {
     if value == {
         .Val(number) -> "{number}"
         .None -> "-"
@@ -343,13 +343,13 @@ ExplainRebuild: struct {
     checks: [String:String],
     attempt: ExplainAttempt?,
 
-    empty: fn() -> ExplainRebuild Never! {
+    empty: fn() -> ExplainRebuild {
         ExplainRebuild{decision: "", reason: "", action_key: "", cache_identity: [String:String]{}, cache_admissions: [ExplainCacheAdmission]{}, checks: [String:String]{}, attempt: None}
     }
 
-    to_tree: fn(self) -> Dyn Never! {
+    to_tree: fn(self) -> Dyn {
         ^admissions: [Dyn]{}
-        loop admission in self.cache_admissions -> admissions.push(admission.to_tree())
+        loop admission in self.cache_admissions { admissions.push(admission.to_tree()) }
         ^object: [String:Dyn]{}
         object["decision"] = Dyn.Text(self.decision.copy())
         object["reason"] = Dyn.Text(self.reason.copy())
@@ -366,10 +366,10 @@ ExplainRebuild: struct {
 }
 
 // A text map as an object in key order.
-store_explain_sorted_text_map: fn(map: [String:String]) -> Dyn Never! {
+store_explain_sorted_text_map: fn(map: [String:String]) -> Dyn {
     ^object: [String:Dyn]{}
     keys: store_sorted_keys(map)
-    loop key in keys -> object[key] = Dyn.Text(map[key].copy())
+    loop key in keys { object[key] = Dyn.Text(map[key].copy()) }
     Dyn.Object(object)
 }
 
@@ -389,7 +389,7 @@ PackageExplain: struct {
         ^conflicted: false
         ^reports: [Dyn]{}
         loop report in self.reports {
-            if report.kind == ExplainReportKind.Conflict -> conflicted = true
+            if report.kind == ExplainReportKind.Conflict { conflicted = true }
             reports.push(report.to_tree())
         }
         ^payload: [String:Dyn]{}
@@ -407,10 +407,10 @@ PackageExplain: struct {
         payload["liveness"] = self.liveness.to_tree()
         payload["rebuild"] = self.rebuild.to_tree()
         payload["reports"] = Dyn.Array(reports)
-        StatusEnvelope.new("explain", !conflicted).with_field("explain", Dyn.Object(payload)).json()
+        StatusEnvelope.new("explain", !conflicted).with_field("explain", Dyn.Object(payload)).json()!
     }
 
-    text: fn(self) -> String Never! {
+    text: fn(self) -> String {
         ^out: "package explain {self.query}\nview     {self.lens}\n"
         if self.entry == {
             .Val(entry) -> {
@@ -448,66 +448,66 @@ PackageExplain: struct {
         }
         if self.reports.len() > 0 {
             out = "{out}reports\n"
-            loop report in self.reports -> out = "{out}{report.kind.label()}: {report.message}\n"
+            loop report in self.reports { out = "{out}{report.kind.label()}: {report.message}\n" }
         }
         out
     }
 }
 
-store_explain_provider_text: fn(provider: ExplainProvider) -> String Never! {
+store_explain_provider_text: fn(provider: ExplainProvider) -> String {
     ^out: "provider {provider.provider}\nsource   {provider.immutable_source}\nsource-digest {provider.source_digest}\n"
     if provider.provider_facts == {
         .Val(facts) -> {
-            loop line in facts.explain_lines() -> out = "{out}fact     {line}\n"
+            loop line in facts.explain_lines() { out = "{out}fact     {line}\n" }
         }
         .None -> {}
     }
     if provider.locked_provider_facts == {
         .Val(facts) -> {
             out = "{out}lock-facts {facts.digest()}\n"
-            loop line in facts.explain_lines() -> out = "{out}lock-fact {line}\n"
+            loop line in facts.explain_lines() { out = "{out}lock-fact {line}\n" }
         }
         .None -> {}
     }
     loop profile in provider.profile_facts {
         out = "{out}profile-facts {profile.profile} generation {profile.generation} output {profile.output_hash}\n"
-        loop line in profile.provider_facts.explain_lines() -> out = "{out}profile-fact {line}\n"
+        loop line in profile.provider_facts.explain_lines() { out = "{out}profile-fact {line}\n" }
     }
     out
 }
 
-store_explain_graph_text: fn(graph: ExplainGraph) -> String Never! {
+store_explain_graph_text: fn(graph: ExplainGraph) -> String {
     "{store_explain_objects_text("direct dependencies", graph.direct_dependencies)}{store_explain_objects_text("transitive dependencies", graph.dependencies)}{store_explain_objects_text("direct referrers", graph.direct_referrers)}{store_explain_objects_text("transitive referrers", graph.referrers)}{store_explain_objects_text("closure", graph.closure)}"
 }
 
-store_explain_objects_text: fn(title: String, objects: [ExplainObject]) -> String Never! {
-    if objects.len() == 0 -> return "{title}\n  -\n"
+store_explain_objects_text: fn(title: String, objects: [ExplainObject]) -> String {
+    if objects.len() == 0 { return "{title}\n  -\n" }
     ^out: "{title}\n"
     loop object in objects {
-        owners: if object.owners.len() == 0 -> "-" else -> object.owners.join(", ")
-        path: if object.known -> store_explain_empty_dash(object.path) else -> "<unknown>"
-        external: if object.external -> "  external" else -> ""
+        owners: if object.owners.len() == 0 { "-" } else { object.owners.join(", ") }
+        path: if object.known { store_explain_empty_dash(object.path) } else { "<unknown>" }
+        external: if object.external { "  external" } else { "" }
         out = "{out}  {object.digest}  {path}  owners: {owners}{external}\n"
     }
     out
 }
 
-store_explain_liveness_text: fn(liveness: ExplainLiveness) -> String Never! {
-    state: if liveness.live -> "live" else -> "unrooted"
+store_explain_liveness_text: fn(liveness: ExplainLiveness) -> String {
+    state: if liveness.live { "live" } else { "unrooted" }
     ^out: "liveness {state}  {liveness.reason}\n"
-    loop root in liveness.roots -> out = "{out}  root {root.kind} {root.id} {root.reason}\n"
+    loop root in liveness.roots { out = "{out}  root {root.kind} {root.id} {root.reason}\n" }
     out
 }
 
-store_explain_rebuild_text: fn(rebuild: ExplainRebuild) -> String Never! {
+store_explain_rebuild_text: fn(rebuild: ExplainRebuild) -> String {
     ^out: "rebuild {rebuild.decision}  {rebuild.reason}\naction   {rebuild.action_key}\n"
     identity_keys: store_sorted_keys(rebuild.cache_identity)
-    loop key in identity_keys -> out = "{out}cache {key} {rebuild.cache_identity[key]}\n"
+    loop key in identity_keys { out = "{out}cache {key} {rebuild.cache_identity[key]}\n" }
     loop admission in rebuild.cache_admissions {
         out = "{out}cache-trust {admission.role} {admission.decision} builder={store_explain_empty_dash(admission.builder)} provenance={store_explain_empty_dash(admission.provenance)} receipt-version={store_explain_optional_int_text(admission.receipt_version)} receipt-expires={store_explain_optional_int_text(admission.receipt_expires_unix)} {admission.reason}\n"
     }
     check_keys: store_sorted_keys(rebuild.checks)
-    loop key in check_keys -> out = "{out}check {key} {rebuild.checks[key]}\n"
+    loop key in check_keys { out = "{out}check {key} {rebuild.checks[key]}\n" }
     if rebuild.attempt == {
         .Val(attempt) -> {
             out = "{out}attempt {attempt.id} {attempt.status} {attempt.reference}\n"
@@ -517,8 +517,8 @@ store_explain_rebuild_text: fn(rebuild: ExplainRebuild) -> String Never! {
     out
 }
 
-store_explain_empty_dash: fn(value: String) -> String Never! {
-    if value == "" -> return "-"
+store_explain_empty_dash: fn(value: String) -> String {
+    if value == "" { return "-" }
     value.copy()
 }
 
@@ -529,22 +529,22 @@ store_explain_empty_dash: fn(value: String) -> String Never! {
 // Lifecycle and output proof use the caller's operation-scoped verifier.
 store_explain_package: fn(verification: StoreVerification, roots: HangarRoots, query: String, lens: ExplainLens) -> PackageExplain? StoreError! {
     entries: store_list_read_only(roots)
-    found: store_explain_find_entry(entries, query)
-    entry: found ?? return store_explain_without_entry(roots, query, lens)
+    found: store_explain_find_entry(entries, query)!
+    entry: found ?? return store_explain_without_entry(roots, query, lens)!
     ^reports: [ExplainReport]{}
-    graph: store_explain_load_graph(verification, roots, reports)
-    receipt_ok: store_explain_receipt_projection(roots, entry, graph, reports)
-    ^provider: store_explain_provider_projection(entry, reports)
+    graph: store_explain_load_graph(verification, roots, ^reports)
+    receipt_ok: store_explain_receipt_projection(roots, entry, graph, ^reports)
+    ^provider: store_explain_provider_projection(entry, ^reports)
     if provider == {
         .Val(projected) -> {
             ^completed: projected
-            completed.locked_provider_facts = store_explain_locked_provider_facts(entry, reports)
-            completed.profile_facts = store_explain_profile_provider_facts(entry, reports)
+            completed.locked_provider_facts = store_explain_locked_provider_facts(entry, ^reports)
+            completed.profile_facts = store_explain_profile_provider_facts(entry, ^reports)
             if completed.provider_facts == {
                 .Val(source) -> {
                     if completed.locked_provider_facts == {
                         .Val(locked) -> {
-                            store_explain_compare_provider_identity(source, locked, reports)
+                            store_explain_compare_provider_identity(source, locked, ^reports)
                         }
                         .None -> {}
                     }
@@ -555,10 +555,10 @@ store_explain_package: fn(verification: StoreVerification, roots: HangarRoots, q
         }
         .None -> {}
     }
-    graph_view: store_explain_graph_projection(entries, entry, graph, reports)
-    liveness: store_explain_liveness_projection(verification, roots, entry, graph, reports)
-    rebuild: store_explain_rebuild_projection(verification, roots, entry, graph, provider, receipt_ok, reports)
-    Ok(Val(PackageExplain{schema: REPORT_SCHEMA, query: query, lens: lens.label(), entry: Val(store_explain_entry_projection(entry)), provider: provider, graph: graph_view, liveness: liveness, rebuild: rebuild, reports: reports}))
+    graph_view: store_explain_graph_projection(entries, entry, graph, ^reports)
+    liveness: store_explain_liveness_projection(verification, roots, entry, graph, ^reports)
+    rebuild: store_explain_rebuild_projection(verification, roots, entry, graph, provider, receipt_ok, ^reports)
+    Ok(Val(PackageExplain{schema: REPORT_SCHEMA, query: query.copy(), lens: lens.label(), entry: Val(store_explain_entry_projection(entry)), provider: provider, graph: graph_view, liveness: liveness, rebuild: rebuild, reports: reports}))
 }
 
 // The explanation of a package with only a recorded build attempt.
@@ -567,7 +567,7 @@ store_explain_without_entry: fn(roots: HangarRoots, query: String, lens: Explain
     attempt: if recipe_debug_latest(roots.hangar_dir(), package) == {
         .Ok(latest) -> latest ?? return Ok(None)
         .Err(error) -> {
-            return Err(StoreError.Other("could not read build attempt for `{query}`: {error}"))
+            return Err(StoreError.Other("could not read build attempt for `{query}`: {error:Debug}"))
         }
     }
     rebuild: store_explain_rebuild_without_entry(attempt)
@@ -577,7 +577,7 @@ store_explain_without_entry: fn(roots: HangarRoots, query: String, lens: Explain
     }
     ^liveness: ExplainLiveness.empty()
     liveness.reason = "no realized StoreEntry can be matched to a root"
-    Ok(Val(PackageExplain{schema: REPORT_SCHEMA, query: query, lens: lens.label(), entry: None, provider: None, graph: ExplainGraph.empty(), liveness: liveness, rebuild: rebuild, reports: reports}))
+    Ok(Val(PackageExplain{schema: REPORT_SCHEMA, query: query.copy(), lens: lens.label(), entry: None, provider: None, graph: ExplainGraph.empty(), liveness: liveness, rebuild: rebuild, reports: reports}))
 }
 
 // An exact id or reference match; otherwise the one entry whose package name
@@ -585,10 +585,10 @@ store_explain_without_entry: fn(roots: HangarRoots, query: String, lens: Explain
 store_explain_find_entry: fn(entries: [StoreEntry], query: String) -> StoreEntry? StoreError! {
     ^exact: [StoreEntry]{}
     loop entry in entries {
-        if entry.id == query || entry.reference == query -> exact.push(entry.copy())
+        if entry.id == query || entry.reference == query { exact.push(entry.copy()) }
     }
-    if exact.len() > 1 -> return Err(store_explain_ambiguous_query(query, exact))
-    if exact.len() == 1 -> return Ok(Val(exact[0]))
+    if exact.len() > 1 { return Err(store_explain_ambiguous_query(query, exact)) }
+    if exact.len() == 1 { return Ok(Val(exact[0].copy())) }
     package: store_explain_package_name(query)
     ^matches: [StoreEntry]{}
     loop entry in entries {
@@ -597,22 +597,22 @@ store_explain_find_entry: fn(entries: [StoreEntry], query: String) -> StoreEntry
         }
     }
     sorted: store_reuse_entries_by_id(matches)
-    if sorted.len() > 1 -> return Err(store_explain_ambiguous_query(query, sorted))
-    if sorted.len() == 0 -> return Ok(None)
-    Ok(Val(sorted[0]))
+    if sorted.len() > 1 { return Err(store_explain_ambiguous_query(query, sorted)) }
+    if sorted.len() == 0 { return Ok(None) }
+    Ok(Val(sorted[0].copy()))
 }
 
-store_explain_ambiguous_query: fn(query: String, entries: [StoreEntry]) -> StoreError Never! {
+store_explain_ambiguous_query: fn(query: String, entries: [StoreEntry]) -> StoreError {
     ^references: [String]{}
-    loop entry in entries -> references.push(entry.reference)
+    loop entry in entries { references.push(entry.reference.copy()) }
     StoreError.Other("package explain query `{query}` is ambiguous; matching references: {references.join(", ")}")
 }
 
 // The package name a query names: the provider-facts target, else the part
 // after `:`, else after `.`, else the query itself.
-store_explain_package_name: fn(query: String) -> String Never! {
+store_explain_package_name: fn(query: String) -> String {
     target: ProviderFacts.for_reference("", query).target
-    if target != query -> return target
+    if target != query { return target }
     if query.split_once(":") == {
         .Val(parts) -> return parts.after
         .None -> {}
@@ -624,13 +624,13 @@ store_explain_package_name: fn(query: String) -> String Never! {
     query.copy()
 }
 
-store_explain_entry_projection: fn(entry: StoreEntry) -> ExplainEntry Never! {
-    ExplainEntry{id: entry.id, name: entry.name, version: entry.version, reference: entry.reference, output_hash: entry.envelope.output_hash, output_path: entry.out, bin_path: entry.bin, rlib_path: entry.rlib, receipt: entry.receipt, realized_at: entry.realized_at, last_used_at: entry.last_used_at}
+store_explain_entry_projection: fn(entry: StoreEntry) -> ExplainEntry {
+    ExplainEntry{id: entry.id.copy(), name: entry.name.copy(), version: entry.version.copy(), reference: entry.reference.copy(), output_hash: entry.envelope.output_hash.copy(), output_path: entry.out.copy(), bin_path: entry.bin.copy(), rlib_path: entry.rlib.copy(), receipt: entry.receipt.copy(), realized_at: entry.realized_at, last_used_at: entry.last_used_at}
 }
 
 // The closure proof, or at least its structure; each unavailable view is a
 // loss.
-store_explain_load_graph: fn(verification: StoreVerification, roots: HangarRoots, reports: ^[ExplainReport]) -> ClosureGraph? Never! {
+store_explain_load_graph: fn(verification: StoreVerification, roots: HangarRoots, reports: ^[ExplainReport]) -> ClosureGraph? {
     if store_closure_graph_read_only(verification, roots) == {
         .Ok(graph) -> return Val(graph)
         .Err(error) -> {
@@ -648,7 +648,7 @@ store_explain_load_graph: fn(verification: StoreVerification, roots: HangarRoots
 
 // Check the immutable receipt projection without repairing it; recovery
 // stays with `hangar recover` or an explicit repair.
-store_explain_receipt_projection: fn(roots: HangarRoots, entry: StoreEntry, graph: ClosureGraph?, reports: ^[ExplainReport]) -> Bool Never! {
+store_explain_receipt_projection: fn(roots: HangarRoots, entry: StoreEntry, graph: ClosureGraph?, reports: ^[ExplainReport]) -> Bool {
     before: reports.len()
     if entry.receipt == "" {
         reports.push(ExplainReport.loss("StoreEntry `{entry.id}` has no connected Hangar receipt"))
@@ -672,7 +672,7 @@ store_explain_receipt_projection: fn(roots: HangarRoots, entry: StoreEntry, grap
                         }
                     }
                     .Err(error) -> {
-                        reports.push(ExplainReport.loss("Hangar receipt `{entry.receipt}` could not be read: {error}"))
+                        reports.push(ExplainReport.loss("Hangar receipt `{entry.receipt}` could not be read: {error:Debug}"))
                     }
                 }
             }
@@ -683,7 +683,7 @@ store_explain_receipt_projection: fn(roots: HangarRoots, entry: StoreEntry, grap
                     reports.push(ExplainReport.loss("Hangar receipt `{entry.receipt}` is missing"))
                 }
                 .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> {
-                    reports.push(ExplainReport.loss("Hangar receipt `{entry.receipt}` could not be inspected: {error}"))
+                    reports.push(ExplainReport.loss("Hangar receipt `{entry.receipt}` could not be inspected: {error:Debug}"))
                 }
             }
         }
@@ -712,7 +712,7 @@ store_explain_receipt_projection: fn(roots: HangarRoots, entry: StoreEntry, grap
 
 // The producer provenance with its embedded provider facts, every mismatch
 // between the facts, the producer, and the entry reported.
-store_explain_provider_projection: fn(entry: StoreEntry, reports: ^[ExplainReport]) -> ExplainProvider? Never! {
+store_explain_provider_projection: fn(entry: StoreEntry, reports: ^[ExplainReport]) -> ExplainProvider? {
     producer: if ProducerRecord.decode(entry.producer_record) == {
         .Ok(decoded) -> decoded
         .Err(error) -> {
@@ -743,13 +743,13 @@ store_explain_provider_projection: fn(entry: StoreEntry, reports: ^[ExplainRepor
         }
     }
     if facts == {
-        .Val(decoded) -> { store_explain_check_embedded_facts(entry, producer, decoded, reports) }
+        .Val(decoded) -> { store_explain_check_embedded_facts(entry, producer, decoded, ^reports) }
         .None -> {}
     }
-    Val(ExplainProvider{provider: producer.provider, immutable_source: producer.immutable_source, source_digest: producer.source_digest, toolchain_facts: producer.toolchain_facts, policy_facts: producer.policy_facts, producer_facts: producer.facts, provider_facts: facts, locked_provider_facts: None, profile_facts: [ExplainProfile]{}, native_document: entry.producer_record})
+    Val(ExplainProvider{provider: producer.provider, immutable_source: producer.immutable_source, source_digest: producer.source_digest, toolchain_facts: producer.toolchain_facts, policy_facts: producer.policy_facts, producer_facts: producer.facts, provider_facts: facts, locked_provider_facts: None, profile_facts: [ExplainProfile]{}, native_document: entry.producer_record.copy()})
 }
 
-store_explain_check_embedded_facts: fn(entry: StoreEntry, producer: ProducerRecord, facts: ProviderFacts, reports: ^[ExplainReport]) Never! {
+store_explain_check_embedded_facts: fn(entry: StoreEntry, producer: ProducerRecord, facts: ProviderFacts, reports: ^[ExplainReport]) {
     entry_facts: ProviderFacts.for_reference("", entry.reference)
     canonical_entry: entry_facts.qualified_reference()
     authority_matches: if facts.facts.get("provider.authority") == {
@@ -780,11 +780,11 @@ store_explain_check_embedded_facts: fn(entry: StoreEntry, producer: ProducerReco
             reports.push(ExplainReport.loss("producer record has provider facts but no provider-facts digest"))
         }
     }
-    store_explain_report_provider_facts(facts, reports)
-    store_explain_report_provider_validation(facts, "producer", reports)
+    store_explain_report_provider_facts(facts, ^reports)
+    store_explain_report_provider_validation(facts, "producer", ^reports)
 }
 
-store_explain_report_provider_facts: fn(facts: ProviderFacts, reports: ^[ExplainReport]) Never! {
+store_explain_report_provider_facts: fn(facts: ProviderFacts, reports: ^[ExplainReport]) {
     loop loss in facts.losses {
         reports.push(ExplainReport.loss("provider fact `{loss.key}` is lossy: {loss.reason} ({loss.source})"))
     }
@@ -793,7 +793,7 @@ store_explain_report_provider_facts: fn(facts: ProviderFacts, reports: ^[Explain
     }
 }
 
-store_explain_report_provider_validation: fn(facts: ProviderFacts, context: String, reports: ^[ExplainReport]) Never! {
+store_explain_report_provider_validation: fn(facts: ProviderFacts, context: String, reports: ^[ExplainReport]) {
     if facts.validate() == {
         .Err(error) -> {
             if facts.losses.len() == 0 && facts.conflicts.len() == 0 {
@@ -806,8 +806,8 @@ store_explain_report_provider_validation: fn(facts: ProviderFacts, context: Stri
 
 // The provider facts the nearest project lock records for this entry, or
 // None; every missing or disagreeing lock fact is reported.
-store_explain_locked_provider_facts: fn(entry: StoreEntry, reports: ^[ExplainReport]) -> ProviderFacts? Never! {
-    cwd: sys.current_dir() ?? return None
+store_explain_locked_provider_facts: fn(entry: StoreEntry, reports: ^[ExplainReport]) -> ProviderFacts? {
+    cwd: sys.current_dir() !! return None
     lock_path: if store_nearest_lock_path(cwd) == {
         .Ok(found) -> found ?? return None
         .Err(error) -> {
@@ -828,7 +828,7 @@ store_explain_locked_provider_facts: fn(entry: StoreEntry, reports: ^[ExplainRep
             if record_matches {
                 reports.push(ExplainReport.loss("locked provider record `{record.identity.exact}` lacks its full provider-facts carrier"))
             }
-            next
+            skip
         }
         facts: if ProviderFacts.from_json(raw) == {
             .Ok(decoded) -> decoded
@@ -836,14 +836,14 @@ store_explain_locked_provider_facts: fn(entry: StoreEntry, reports: ^[ExplainRep
                 if record_matches {
                     reports.push(ExplainReport.loss("locked provider facts for {record.identity.exact} could not be decoded: {error.message}"))
                 }
-                next
+                skip
             }
         }
         facts_match: facts.reference == entry.reference || facts.qualified_reference() == canonical_entry || record.identity.exact == entry.reference || record.identity.exact == facts.qualified_reference()
         matches_entry: record_matches || facts_match
         if matches_entry {
-            store_explain_report_provider_facts(facts, reports)
-            store_explain_report_provider_validation(facts, "locked", reports)
+            store_explain_report_provider_facts(facts, ^reports)
+            store_explain_report_provider_validation(facts, "locked", ^reports)
         }
         ^identity_ok: true
         if record.future_fields.get("provider-facts-digest") == {
@@ -874,45 +874,45 @@ store_explain_locked_provider_facts: fn(entry: StoreEntry, reports: ^[ExplainRep
             .Ok(_) -> true
             .Err(_) -> false
         }
-        if !valid -> next
-        if matches_entry && identity_ok -> matches.push(facts)
+        if !valid { skip }
+        if matches_entry && identity_ok { matches.push(facts) }
     }
     unique: store_explain_unique_facts(matches)
     if unique.len() > 1 {
         ^digests: [String]{}
-        loop facts in unique -> digests.push(facts.digest())
+        loop facts in unique { digests.push(facts.digest()) }
         reports.push(ExplainReport.conflict("multiple locked provider-fact records match `{entry.reference}`: {digests.join(", ")}"))
     }
-    if unique.len() == 0 -> return None
-    Val(unique[0])
+    if unique.len() == 0 { return None }
+    Val(unique[0].copy())
 }
 
 // Facts sorted by digest with equal digests collapsed.
-store_explain_unique_facts: fn(facts: [ProviderFacts]) -> [ProviderFacts] Never! {
+store_explain_unique_facts: fn(facts: [ProviderFacts]) -> [ProviderFacts] {
     ^sorted: [ProviderFacts]{}
     loop item in facts {
         ^at: sorted.len()
-        loop at > 0 && item.digest() < sorted[at - 1].digest() -> at -= 1
+        loop at > 0 && item.digest() < sorted[at - 1].digest() { at -= 1 }
         sorted.insert(at, item.copy())
     }
     ^unique: [ProviderFacts]{}
     loop item in sorted {
-        if unique.len() > 0 && unique[unique.len() - 1].digest() == item.digest() -> next
+        if unique.len() > 0 && unique[unique.len() - 1].digest() == item.digest() { skip }
         unique.push(item)
     }
     unique
 }
 
-store_explain_lock_record_matches_entry: fn(record: SemanticRecord, entry: StoreEntry, canonical_entry: String) -> Bool Never! {
+store_explain_lock_record_matches_entry: fn(record: SemanticRecord, entry: StoreEntry, canonical_entry: String) -> Bool {
     record.identity.kind == LockRecordKind.Package && (record.identity.exact == entry.reference || record.identity.exact == canonical_entry || record.identity.key == ("provider:{canonical_entry}") || record.identity.key == "provider:{entry.reference}")
 }
 
-store_explain_compare_provider_identity: fn(source: ProviderFacts, locked: ProviderFacts, reports: ^[ExplainReport]) Never! {
+store_explain_compare_provider_identity: fn(source: ProviderFacts, locked: ProviderFacts, reports: ^[ExplainReport]) {
     fields: [{field: String, left: String, right: String}]{
-        {field: "provider", left: source.provider, right: locked.provider},
-        {field: "reference", left: source.reference, right: locked.reference},
-        {field: "target", left: source.target, right: locked.target},
-        {field: "resolved_source", left: source.resolved_source, right: locked.resolved_source},
+        {field: "provider", left: source.provider.copy(), right: locked.provider.copy()},
+        {field: "reference", left: source.reference.copy(), right: locked.reference.copy()},
+        {field: "target", left: source.target.copy(), right: locked.target.copy()},
+        {field: "resolved_source", left: source.resolved_source.copy(), right: locked.resolved_source.copy()},
     }
     loop item in fields {
         if item.left != "" && item.right != "" && item.left != item.right {
@@ -932,14 +932,14 @@ store_explain_compare_provider_identity: fn(source: ProviderFacts, locked: Provi
 }
 
 // Dependency, referrer, and closure views of the entry's output digest.
-store_explain_graph_projection: fn(entries: [StoreEntry], entry: StoreEntry, graph: ClosureGraph?, reports: ^[ExplainReport]) -> ExplainGraph Never! {
-    found: graph ?? return ExplainGraph.empty()
+store_explain_graph_projection: fn(entries: [StoreEntry], entry: StoreEntry, graph: ClosureGraph?, reports: ^[ExplainReport]) -> ExplainGraph {
+    found: graph.copy() ?? return ExplainGraph.empty()
     digest: entry.envelope.output_hash
     ^record_exists: false
     loop pair in found.records {
-        if pair.value.id == entry.id -> record_exists = true
+        if pair.value.id == entry.id { record_exists = true }
         loop output in pair.value.outputs {
-            if output.value == digest -> record_exists = true
+            if output.value == digest { record_exists = true }
         }
     }
     if !record_exists {
@@ -950,7 +950,7 @@ store_explain_graph_projection: fn(entries: [StoreEntry], entry: StoreEntry, gra
     direct_referrers: found.referrers(digest)
     referrers: found.transitive_referrers(digest)
     closure: found.closure(digest)
-    views: [[String]]{direct, transitive, direct_referrers, referrers, closure}
+    views: [[String]]{direct.copy(), transitive.copy(), direct_referrers.copy(), referrers.copy(), closure.copy()}
     loop view in views {
         loop value in view {
             if !found.objects.has_key(value) && value != digest {
@@ -967,28 +967,28 @@ store_explain_graph_projection: fn(entries: [StoreEntry], entry: StoreEntry, gra
     }
 }
 
-store_explain_object_views: fn(entries: [StoreEntry], graph: ClosureGraph, digests: [String]) -> [ExplainObject] Never! {
+store_explain_object_views: fn(entries: [StoreEntry], graph: ClosureGraph, digests: [String]) -> [ExplainObject] {
     ^views: [ExplainObject]{}
-    loop digest in digests -> views.push(store_explain_object_projection(entries, graph, digest))
+    loop digest in digests { views.push(store_explain_object_projection(entries, graph, digest)) }
     views
 }
 
 // One object and the sorted, unique owners of its digest.
-store_explain_object_projection: fn(entries: [StoreEntry], graph: ClosureGraph, digest: String) -> ExplainObject Never! {
+store_explain_object_projection: fn(entries: [StoreEntry], graph: ClosureGraph, digest: String) -> ExplainObject {
     ^owners: [String]{}
     record_ids: store_sorted_keys_of_records(graph.records)
     loop record_id in record_ids {
         record: graph.records[record_id]
         ^owns: false
         loop output in record.outputs {
-            if output.value == digest -> owns = true
+            if output.value == digest { owns = true }
         }
-        if !owns -> next
+        if !owns { skip }
         owners.push(store_explain_owner_label(entries, record))
     }
     object: graph.objects.get(digest)
     ExplainObject{
-        digest: digest,
+        digest: digest.copy(),
         path: if object == {
             .Val(found) -> found.path
             .None -> ""
@@ -1002,9 +1002,9 @@ store_explain_object_projection: fn(entries: [StoreEntry], graph: ClosureGraph, 
     }
 }
 
-store_explain_owner_label: fn(entries: [StoreEntry], record: ClosureRecord) -> String Never! {
+store_explain_owner_label: fn(entries: [StoreEntry], record: ClosureRecord) -> String {
     loop entry in entries {
-        if entry.id == record.id -> return "{entry.name}@{entry.version} ({entry.reference})"
+        if entry.id == record.id { return "{entry.name}@{entry.version} ({entry.reference})" }
     }
     if pkg_parse_meta(record.package_meta) == {
         .Val(meta) -> "{meta.name}@{meta.version} ({meta.reference})"
@@ -1014,12 +1014,12 @@ store_explain_owner_label: fn(entries: [StoreEntry], record: ClosureRecord) -> S
 
 // Why the entry is live: the nearest project lock naming it, and every
 // active lifecycle root protecting it or its closure.
-store_explain_liveness_projection: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, graph: ClosureGraph?, reports: ^[ExplainReport]) -> ExplainLiveness Never! {
+store_explain_liveness_projection: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, graph: ClosureGraph?, reports: ^[ExplainReport]) -> ExplainLiveness {
     ^reasons: [ExplainRoot]{}
-    if store_explain_project_lock_matches(entry, reports) {
+    if store_explain_project_lock_matches(entry, ^reports) {
         lock: store_explain_nearest_lock()
         id: lock ?? "nearest-project-lock"
-        reasons.push(ExplainRoot{kind: "project-lock", id: id, producer: "jetpack.lock", phase: "committed", label: "current project lock", reference: entry.reference, targets: [String]{entry.envelope.output_hash}, reason: "`{id}` names or hashes this package"})
+        reasons.push(ExplainRoot{kind: "project-lock", id: id.copy(), producer: "jetpack.lock", phase: "committed", label: "current project lock", reference: entry.reference.copy(), targets: [String]{entry.envelope.output_hash.copy()}, reason: "`{id}` names or hashes this package"})
     }
     if store_lifecycle_snapshot(verification, roots) == {
         .Ok(snapshot) -> {
@@ -1027,10 +1027,10 @@ store_explain_liveness_projection: fn(verification: StoreVerification, roots: Ha
             root_ids: snapshot.roots.keys().to_list()
             loop root_id in root_ids {
                 root: snapshot.roots[root_id]
-                if root.phase == RootPhase.Tombstoned || root.metadata.is_expired(now) -> next
+                if root.phase == RootPhase.Tombstoned || root.metadata.is_expired(now) { skip }
                 ^protects: false
                 loop target in root.protected_targets {
-                    if target == entry.id || target == entry.envelope.output_hash -> protects = true
+                    if target == entry.id || target == entry.envelope.output_hash { protects = true }
                     if graph == {
                         .Val(found) -> {
                             if found.closure(target).contains(entry.envelope.output_hash) {
@@ -1040,16 +1040,16 @@ store_explain_liveness_projection: fn(verification: StoreVerification, roots: Ha
                         .None -> {}
                     }
                 }
-                if !protects -> next
+                if !protects { skip }
                 reasons.push(
                     ExplainRoot{
                         kind: root.identity.kind.wire(),
                         id: root.identity.id.as_str(),
                         producer: root.identity.producer.as_str(),
                         phase: store_explain_root_phase(root.phase),
-                        label: root.metadata.label ?? "",
-                        reference: root.metadata.reference ?? "",
-                        targets: root.protected_targets,
+                        label: root.metadata.label.copy() ?? "",
+                        reference: root.metadata.reference.copy() ?? "",
+                        targets: root.protected_targets.copy(),
                         reason: "active lifecycle root protects this object or its closure",
                     },
                 )
@@ -1061,11 +1061,11 @@ store_explain_liveness_projection: fn(verification: StoreVerification, roots: Ha
     }
     sorted: store_explain_sorted_roots(reasons)
     live: sorted.len() > 0
-    ExplainLiveness{live: live, roots: sorted, reason: if live -> "one or more active roots protect this package" else -> "no active project-lock or lifecycle root protects this package"}
+    ExplainLiveness{live: live, roots: sorted, reason: if live { "one or more active roots protect this package" } else { "no active project-lock or lifecycle root protects this package" }}
 }
 
 // Stable sort by (kind, id).
-store_explain_sorted_roots: fn(roots: [ExplainRoot]) -> [ExplainRoot] Never! {
+store_explain_sorted_roots: fn(roots: [ExplainRoot]) -> [ExplainRoot] {
     ^sorted: [ExplainRoot]{}
     loop root in roots {
         ^at: sorted.len()
@@ -1077,7 +1077,7 @@ store_explain_sorted_roots: fn(roots: [ExplainRoot]) -> [ExplainRoot] Never! {
     sorted
 }
 
-store_explain_root_phase: fn(phase: RootPhase) -> String Never! {
+store_explain_root_phase: fn(phase: RootPhase) -> String {
     if phase == {
         .Prepared -> "prepared"
         .Committed -> "committed"
@@ -1085,16 +1085,16 @@ store_explain_root_phase: fn(phase: RootPhase) -> String Never! {
     }
 }
 
-store_explain_nearest_lock: fn() -> String? Never! {
-    cwd: sys.current_dir() ?? return None
-    path: store_nearest_lock_path(cwd) ?? return None
+store_explain_nearest_lock: fn() -> String? {
+    cwd: sys.current_dir() !! return None
+    path: (store_nearest_lock_path(cwd) !! None) ?? return None
     Val(path)
 }
 
 // Whether the nearest project lock names this package by output hash (or
 // version when the entry has none) or holds it as a toolchain.
-store_explain_project_lock_matches: fn(entry: StoreEntry, reports: ^[ExplainReport]) -> Bool Never! {
-    cwd: sys.current_dir() ?? {
+store_explain_project_lock_matches: fn(entry: StoreEntry, reports: ^[ExplainReport]) -> Bool {
+    cwd: sys.current_dir() !! {
         reports.push(ExplainReport.loss("current project directory is unavailable; project-lock liveness cannot be checked"))
         return false
     }
@@ -1105,26 +1105,26 @@ store_explain_project_lock_matches: fn(entry: StoreEntry, reports: ^[ExplainRepo
             return false
         }
     }
-    raw: files.read(lock_path) ?? {
+    raw: files.read(lock_path) !! {
         reports.push(ExplainReport.loss("project lock `{lock_path}` is present but could not be read"))
         return false
     }
-    lock: pkg_lock_parse(raw) ?? {
+    lock: pkg_lock_parse(raw) !! {
         reports.push(ExplainReport.loss("project lock `{lock_path}` could not be parsed: {err.message()}"))
         return false
     }
     output_hash: entry.envelope.output_hash
     loop package in lock.packages {
-        if package.name != entry.name -> next
+        if package.name != entry.name { skip }
         if output_hash != "" {
             if package.envelope == {
                 .Val(envelope) -> {
-                    if envelope.output_hash == output_hash -> return true
+                    if envelope.output_hash == output_hash { return true }
                 }
                 .None -> {}
             }
         } else {
-            if package.version == entry.version -> return true
+            if package.version == entry.version { return true }
         }
     }
     loop toolchain in lock.toolchains {
@@ -1135,7 +1135,7 @@ store_explain_project_lock_matches: fn(entry: StoreEntry, reports: ^[ExplainRepo
     false
 }
 
-store_explain_provider_is_usable: fn(provider: ExplainProvider) -> Bool Never! {
+store_explain_provider_is_usable: fn(provider: ExplainProvider) -> Bool {
     facts: provider.provider_facts ?? return false
     valid: if facts.validate() == {
         .Ok(_) -> true
@@ -1147,7 +1147,7 @@ store_explain_provider_is_usable: fn(provider: ExplainProvider) -> Bool Never! {
 
 // Whether the stored output, its digest, the closure action record, the
 // producer provenance, and the receipt still support the realized result.
-store_explain_rebuild_projection: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, graph: ClosureGraph?, provider: ExplainProvider?, receipt_ok: Bool, reports: ^[ExplainReport]) -> ExplainRebuild Never! {
+store_explain_rebuild_projection: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, graph: ClosureGraph?, provider: ExplainProvider?, receipt_ok: Bool, reports: ^[ExplainReport]) -> ExplainRebuild {
     ^checks: [String:String]{}
     provider_usable: if provider == {
         .Val(found) -> store_explain_provider_is_usable(found)
@@ -1168,7 +1168,7 @@ store_explain_rebuild_projection: fn(verification: StoreVerification, roots: Han
         .Ok(info) -> !info.is_symlink && (info.is_file || info.is_dir)
         .Err(_) -> false
     }
-    checks["output"] = if output_exists -> "present" else -> "missing"
+    checks["output"] = if output_exists { "present" } else { "missing" }
     // Some(true) matches, Some(false) mismatches, None unverifiable.
     ^output_digest: Bool?{None}
     if output_exists {
@@ -1194,17 +1194,17 @@ store_explain_rebuild_projection: fn(verification: StoreVerification, roots: Han
     if graph == {
         .Val(found) -> {
             loop pair in found.records {
-                if pair.value.action_key != action_key -> next
+                if pair.value.action_key != action_key { skip }
                 loop output in pair.value.outputs {
-                    if output.value == entry.envelope.output_hash -> action_recorded = true
+                    if output.value == entry.envelope.output_hash { action_recorded = true }
                 }
             }
         }
         .None -> {}
     }
-    checks["closure"] = if action_recorded -> "recorded" else -> "missing"
-    checks["producer"] = if provider_usable -> "decoded" else -> "missing"
-    checks["receipt"] = if receipt_ok -> "verified" else -> "unavailable"
+    checks["closure"] = if action_recorded { "recorded" } else { "missing" }
+    checks["producer"] = if provider_usable { "decoded" } else { "missing" }
+    checks["receipt"] = if receipt_ok { "verified" } else { "unavailable" }
     if !output_exists {
         reports.push(ExplainReport.loss("stored output path `{entry.out}` is missing or invalid"))
     }
@@ -1220,15 +1220,15 @@ store_explain_rebuild_projection: fn(verification: StoreVerification, roots: Han
             }
         }
         .Err(error) -> {
-            reports.push(ExplainReport.loss("latest build attempt is unavailable: {error}"))
+            reports.push(ExplainReport.loss("latest build attempt is unavailable: {error:Debug}"))
         }
     }
     decision: store_explain_rebuild_decision(attempt, output_exists, output_digest, action_recorded, provider_usable, receipt_ok)
     ^cache_identity: [String:String]{}
-    cache_identity["source"] = entry.cache_identity.source_fingerprint
-    cache_identity["recipe"] = entry.cache_identity.recipe_fingerprint
-    cache_identity["policy"] = entry.cache_identity.policy_fingerprint
-    cache_identity["platform"] = entry.cache_identity.platform
+    cache_identity["source"] = entry.cache_identity.source_fingerprint.copy()
+    cache_identity["recipe"] = entry.cache_identity.recipe_fingerprint.copy()
+    cache_identity["policy"] = entry.cache_identity.policy_fingerprint.copy()
+    cache_identity["platform"] = entry.cache_identity.platform.copy()
     ExplainRebuild{decision: decision.decision, reason: decision.reason, action_key: action_key, cache_identity: cache_identity, cache_admissions: admissions, checks: checks, attempt: attempt}
 }
 
@@ -1237,12 +1237,12 @@ RebuildDecision: struct {
     decision: String,
     reason: String,
 
-    required: fn(reason: String) -> RebuildDecision Never! {
-        RebuildDecision{decision: "rebuild-required", reason: reason}
+    required: fn(reason: String) -> RebuildDecision {
+        RebuildDecision{decision: "rebuild-required", reason: reason.copy()}
     }
 }
 
-store_explain_rebuild_decision: fn(attempt: ExplainAttempt?, output_exists: Bool, output_digest: Bool?, action_recorded: Bool, provider_usable: Bool, receipt_ok: Bool) -> RebuildDecision Never! {
+store_explain_rebuild_decision: fn(attempt: ExplainAttempt?, output_exists: Bool, output_digest: Bool?, action_recorded: Bool, provider_usable: Bool, receipt_ok: Bool) -> RebuildDecision {
     if attempt == {
         .Val(latest) -> {
             if latest.status == "failed" {
@@ -1264,10 +1264,10 @@ store_explain_rebuild_decision: fn(attempt: ExplainAttempt?, output_exists: Bool
     }
 }
 
-store_explain_rebuild_without_entry: fn(attempt: BuildAttempt) -> ExplainRebuild Never! {
+store_explain_rebuild_without_entry: fn(attempt: BuildAttempt) -> ExplainRebuild {
     ^rebuild: ExplainRebuild.empty()
     rebuild.decision = "rebuild-required"
-    rebuild.reason = if attempt.status == "failed" -> "latest recorded build attempt failed at step {attempt.failed_step} and produced no StoreEntry" else -> "build attempt produced no StoreEntry yet"
+    rebuild.reason = if attempt.status == "failed" { "latest recorded build attempt failed at step {attempt.failed_step} and produced no StoreEntry" } else { "build attempt produced no StoreEntry yet" }
     rebuild.attempt = Val(ExplainAttempt.from_attempt(attempt))
     rebuild
 }

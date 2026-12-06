@@ -4,15 +4,15 @@ use files: core.files
 // groups and fixture directories alike; only .case files are entries.
 kit_cases_collect: fn(root: String, directory: String) -> [KitEntry] {
     ^entries: [KitEntry]{}
-    if !files.exists(files.join(root, directory)) -> return entries
-    children: files.list_dir(files.join(root, directory)) ?? panic("discover cases {directory}: {err}")
+    if !files.exists(files.join(root, directory)) { return entries }
+    children: files.list_dir(files.join(root, directory)) !! panic("discover cases {directory}: {err:Debug}")
     loop child in children {
-        if child.name.starts_with(".") -> next
+        if child.name.starts_with(".") { skip }
         shown: files.join(directory, child.name)
         if child.is_dir {
-            loop entry in kit_cases_collect(root, shown) -> entries.push(entry)
+            loop entry in kit_cases_collect(root, shown) { entries.push(entry) }
         } else if child.name.ends_with(".case") {
-            entries.push(KitEntry{path: shown.copy(), expected: shown, project: directory, suite: "cases", mode: ""})
+            entries.push(KitEntry{path: shown.copy(), expected: shown, project: directory.copy(), suite: "cases", mode: ""})
         }
     }
     entries
@@ -21,14 +21,14 @@ kit_cases_collect: fn(root: String, directory: String) -> [KitEntry] {
 kit_cases_discover: fn(context: KitCtx) -> [KitEntry] {
     ^entries: [KitEntry]{}
     loop corpus in context.options.cases_corpora {
-        loop entry in kit_cases_collect(context.root, corpus) -> entries.push(entry)
+        loop entry in kit_cases_collect(context.root, corpus) { entries.push(entry) }
     }
     entries.sort_by(fn(entry) { entry.path })
     entries
 }
 
-kit_cases_run: fn(entry: KitEntry, context: KitCtx) -> [KitOutcome] {
-    source: files.read(files.join(context.root, entry.path)) ?? return [KitOutcome{verdict: kit_expect_verdict("ERROR", "read case: {err}"), run: kit_exec_failed("{err}")}]
+kit_cases_run: fn(entry: KitEntry, context: KitCtx) -> [KitOutcome] Err! {
+    source: files.read(files.join(context.root, entry.path)) !! return [KitOutcome{verdict: kit_expect_verdict("ERROR", "read case: {err:Debug}"), run: kit_exec_failed("{err:Debug}")}]
     plan: kit_steps_parse_case(source)
     exact_id: context.options.cases != "" || context.options.filter == entry.path || kit_expect_named(context.options.bless.ids, entry.path)
     if plan.error == "" && plan.opt_in != "" && !context.options.opt_in && !exact_id {
@@ -38,13 +38,13 @@ kit_cases_run: fn(entry: KitEntry, context: KitCtx) -> [KitOutcome] {
         return [KitOutcome{verdict: kit_expect_verdict("REFUSED", "repo-cwd is golden-only; a case runs in its own work directory"), run: kit_exec_failed("repo-cwd is golden-only")}]
     }
     work: files.join(context.scratch, "work")
-    files.create_dir_all(work) ?? return [KitOutcome{verdict: kit_expect_verdict("ERROR", "case work: {err}"), run: kit_exec_failed("{err}")}]
+    files.create_dir_all(work) !! return [KitOutcome{verdict: kit_expect_verdict("ERROR", "case work: {err:Debug}"), run: kit_exec_failed("{err:Debug}")}]
     // Steps owns the single grammar, host requirements, fixture state staging,
     // token expansion, process policy, assertions and snapshot blessing.
     // CLI scenarios run once, independent of the golden tier selection.
     annotation: kit_cases_known_failure(entry, context.known, source)
-    ^env: context.env
-    if annotation != "" -> env.answer_limit = KIT_KNOWN_ANSWER_LIMIT
+    ^env: context.env.copy()
+    if annotation != "" { env.answer_limit = KIT_KNOWN_ANSWER_LIMIT }
     env.jet_alone = kit_cases_jet_alone(entry.path)
     steps: kit_steps_context(
         plan,
@@ -55,7 +55,7 @@ kit_cases_run: fn(entry: KitEntry, context: KitCtx) -> [KitOutcome] {
         files.join(context.root, entry.project),
         context.bless,
     )
-    [kit_cases_known_verdict(kit_steps_execute(steps, kit_steps_hooks()), annotation)]
+    [kit_cases_known_verdict(kit_steps_execute(steps, kit_steps_hooks())!, annotation)]
 }
 
 // The host debuggers and profilers a Debug or Perf case runs without.
@@ -67,7 +67,7 @@ KIT_OUTSIDE_TOOLS: [String]{"lldb", "gdb", "perf", "go", "otelcol"}
 // in Tests/Cases/ToolInterop.
 kit_cases_jet_alone: fn(path: String) -> Bool {
     prefix: "Tests/Cases/"
-    if !path.starts_with(prefix) -> return false
+    if !path.starts_with(prefix) { return false }
     suite: path.after(prefix).before("/")
     suite.ends_with("Debug") || suite.contains("Perf")
 }
@@ -100,13 +100,13 @@ kit_cases_known_failure: fn(entry: KitEntry, known: [String:String], source: Str
 // row for an ID wins.
 kit_known_load: fn(path: String) -> [String:String] {
     ^known: [String:String]{}
-    if path == "" -> return known
+    if path == "" { return known }
     ledger: kit_exec_optional(path) ?? return known
     loop raw in ledger.split("\n") {
         line: raw.trim()
-        if line == "" || line.starts_with("#") -> next
+        if line.copy() == "" || line.starts_with("#") { skip }
         fields: line.copy().split("\t").to_list()
-        if fields.len() != 3 || (known.get(fields[0]) ?? "") != "" -> next
+        if fields.len() != 3 || (known.get(fields[0]) ?? "") != "" { skip }
         known[fields[0]] = "{fields[1]} {fields[2]}"
     }
     known
@@ -116,15 +116,15 @@ kit_known_load: fn(path: String) -> [String:String] {
 // a file entry without `.jet`, or a project entry's directory.
 kit_known_ledger: fn(known: [String:String], path: String) -> String {
     exact: known.get(path) ?? ""
-    if exact != "" || !path.ends_with(".jet") -> return exact
-    project: if path.ends_with("/run.jet") -> known.get(kit_steps_byte_slice(path, 0, path.count_bytes() - 8)) ?? "" else -> ""
-    if project != "" -> return project
+    if exact != "" || !path.ends_with(".jet") { return exact }
+    project: if path.ends_with("/run.jet") { known.get(kit_steps_byte_slice(path, 0, path.count_bytes() - 8)) ?? "" } else { "" }
+    if project != "" { return project }
     known.get(kit_steps_byte_slice(path, 0, path.count_bytes() - 4)) ?? ""
 }
 
 kit_cases_known_verdict: fn(outcome: KitOutcome, annotation: String) -> KitOutcome {
     ^result: outcome
-    if annotation == "" -> return result
+    if annotation == "" { return result }
     if kit_cases_owned_failure(result.verdict) || kit_cases_owned_refusal(result.verdict, annotation) {
         result.verdict.status = "KNOWN-FAILING"
         result.verdict.detail = "{annotation}: {result.verdict.detail}"
@@ -140,7 +140,7 @@ kit_cases_known_verdict: fn(outcome: KitOutcome, annotation: String) -> KitOutco
 // not built yet, where the same row run at O0 fails), an ICE or a signal
 // death, never a kit fault such as a spawn or wait error.
 kit_cases_owned_failure: fn(verdict: KitVerdict) -> Bool {
-    if verdict.status == "FAIL" || verdict.status == "UNSUPPORTED" -> return true
+    if verdict.status == "FAIL" || verdict.status == "UNSUPPORTED" { return true }
     ice: kit_exec_ice_detail()
     verdict.status == "ERROR" && (verdict.detail.contains(ice) || verdict.detail.contains("child terminated by signal"))
 }

@@ -1,0 +1,563 @@
+// A `#Linear` value carries a job that has to be done exactly once, so the
+// binding that owns it carries the duty to consume it on every path.
+//
+// The duty is one flag on the owning SemaOwnershipBindingFact; consumption is
+// the ordinary move fact of the whole binding, or of each field that holds
+// the duty, so no second flow store exists.
+//   E0140  the duty reached the end of its scope undone (or `_: value`)
+//   E0141  one path through a branch consumed it and another left it
+//   E0142  a non-owning parameter would borrow or copy it
+//   E0143  `consume(x)` discarded it outside an audited `#Unsafe` region
+// Parameters never own the duty. A value that holds a task handle owes its job
+// the same way. Each diagnostic names the job: the methods the type declares
+// to consume it (a task's `join` or `detach`, sema_linear_duty_methods),
+// or `consume` for a type that declares none.
+use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
+    Name,
+    ASTTables,
+    AccessConvention,
+    BinOp,
+    Call,
+    Diagnostic,
+    ExprNode,
+    MarkerHook,
+    Span,
+    Symbol,
+    SymbolID,
+    Type,
+    UnOp,
+    ast_visit_statement,
+    builtin_carrier_consumes,
+    builtin_carrier_declares,
+    type_written_head,
+    StmtNode,
+    ast_over_expr_binary,
+    ast_over_expr_ident,
+    ast_over_expr_int,
+    ast_over_expr_kind,
+    ast_over_expr_method_call,
+    ast_over_expr_place,
+    ast_over_expr_span,
+    ast_over_expr_unary,
+    TYPE_ID_UNIT,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_none,
+    type_syntax,
+    type_view,
+    types_intern_syntax,
+    types_view,
+    types_syntax,
+]
+
+// A value holding a task handle, a `#Linear` struct or enum, or the Core
+// `Delivery` handle. A value that holds one of those owes its duty too: a List,
+// Option, Result, Map, tuple, generic type argument, struct field or enum
+// payload that holds a duty is dropped only once every duty inside it is done.
+sema_linear_type: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    if sema_stmt_for_in_type_requires_owned_iteration(program.registration_graph.interner, type_delta, ty) { return true }
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
+        .Never -> return sema_linear_declared(^type_delta, "Never", environment, program) || sema_linear_holder(^type_delta, ty, environment, program)
+        .Named(name) -> return sema_linear_declared(^type_delta, name, environment, program) || sema_linear_holder(^type_delta, ty, environment, program)
+        .Apply(name, args) -> {
+            if name == "View" || name == "ViewMut" { return false }
+            if sema_linear_declared(^type_delta, name, environment, program) { return true }
+            loop arg in args {
+                if sema_linear_type(^type_delta, arg, environment, program) { return true }
+            }
+            return sema_linear_holder(^type_delta, ty, environment, program)
+        }
+        .List(inner) | .FixedList(inner, _) | .Option(inner) -> return sema_linear_type(^type_delta, inner, environment, program)
+        .Result(ok, err) -> return sema_linear_type(^type_delta, ok, environment, program) || sema_linear_type(^type_delta, err, environment, program)
+        .Map(key, _, value) -> return sema_linear_type(^type_delta, key, environment, program) || sema_linear_type(^type_delta, value, environment, program)
+        .Tuple(fields) -> {
+            loop field in fields {
+                if sema_linear_type(^type_delta, field.ty, environment, program) { return true }
+            }
+            return false
+        }
+        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
+    }
+}
+
+// A `#Linear` struct or enum, or a carrier Core declares `#Linear`
+// (`Task`), by name, or the Core `Delivery` handle.
+sema_linear_declared: fn(type_delta: ^[InternerDelta], name: String, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    if name == "Delivery" || builtin_carrier_declares(name, MarkerHook.Linear) { return true }
+    row: sema_checked_type_row(^type_delta, environment, program, name) ?? return false
+    program.checked_types[row].linear
+}
+
+// A struct or enum whose fields or payloads hold a `#Linear` value at any
+// depth (sema_copy_holds_declared). A non-generic nominal whose table copy
+// facts hold no duty at all, neither a resource nor a `#Linear` part, is
+// answered without a walk.
+sema_linear_holder: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    graph: program.registration_graph
+    caller: sema_type_module_row(graph, environment.module_identity)
+    row: sema_copy_fork_row_at(^type_delta, ty, graph, caller) ?? return false
+    if sema_copy_table_facts(program.copy_facts, row) == .Val(facts) && !facts.holds_resource {
+        return false
+    }
+    ^seen: [String]{}
+    sema_copy_holds_declared(^type_delta, ty, graph, caller, ^seen, MarkerHook.Linear)
+}
+
+// The methods a value of `ty` is consumed by, as its type declares them
+// (a task's `join` and `detach`); empty when only a move does it.
+sema_linear_duty_methods: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> [String] {
+    if types_view(type_table, type_delta, ty) == .Apply(name, _) { return builtin_carrier_consumes(name) }
+    [String]{}
+}
+
+// The job a duty names: "`join` or `detach`", or "`consume`".
+sema_linear_job: fn(methods: [String]) -> String {
+    if methods.len() == 0 { return "`consume`" }
+    names: [loop method in methods { "`{method}`" }]
+    names.join(" or ")
+}
+
+// How a fix does the job: "call `.join()` or `.detach()` on it, ", or
+// nothing when only a move does it.
+sema_linear_job_calls: fn(methods: [String]) -> String {
+    if methods.len() == 0 { return "" }
+    calls: [loop method in methods { "`.{method}()`" }]
+    "call {calls.join(" or ")} on it, "
+}
+
+// A binding that owns a `#Linear` value carries the consume duty.
+// The duty transfers on `y: x`: the move marks `x` consumed and `y` owns it.
+// The binding is keyed by its symbol's id. A record or tuple that holds the
+// duty in its fields is also consumed once each of those fields is moved out.
+sema_linear_note_binding: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, symbol: Symbol) {
+    ty: symbol.ty ?? return
+    ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+    if !sema_linear_type(^type_delta, ty_id, environment, program) {
+        return
+    }
+    row: sema_ownership_last_row(check.state, symbol.id)
+    if row < 0 {
+        return
+    }
+    sema_ownership_set_linear(^check.state, row)
+    check.state.declarations[row].duty_methods = sema_linear_duty_methods(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, ty))
+    ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+    check.state.declarations[row].duty_fields = sema_linear_duty_fields(^type_delta, ty_id2, program, environment, check)
+    ty_id3: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+    check.state.declarations[row].lendable = sema_linear_lendable(^type_delta, ty_id3, program, environment, check)
+}
+
+// Whether a plain write of `value` to the binding `id` leaves it owing
+// nothing: its value was already consumed and the write is the written `None`
+// (sema_derive_none_literal), so it holds no value with a job. `None` over a
+// value that still owes its job leaves that job owed.
+sema_linear_write_owes_nothing: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: SemaOwnershipState, id: SymbolID, value: ExprNode) -> Bool {
+    row: sema_ownership_last_row(state, id)
+    if row < 0 || !state.declarations[row].linear { return false }
+    sema_linear_moved(state, state.declarations[row]) && sema_derive_none_literal(tables, own, value)
+}
+
+// After the plain write of `None` that leaves `symbol`'s local binding owing
+// nothing (sema_linear_write_owes_nothing): no job is owed on this path.
+sema_linear_note_cleared: fn(check: ^SemaBodyCheck, symbol: Symbol) {
+    row: sema_ownership_last_row(check.state, symbol.id)
+    if row < 0 || check.state.declarations[row].parameter { return }
+    sema_ownership_note_undo(^check.state, row)
+    check.state.declarations[row].linear = false
+}
+
+// After any other plain write to `symbol`'s local binding: given a value
+// again, it owes its job once more. A parameter never owes it.
+sema_linear_note_write: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, symbol: Symbol) {
+    row: sema_ownership_last_row(check.state, symbol.id)
+    if row < 0 || check.state.declarations[row].parameter { return }
+    ty: symbol.ty ?? return
+    ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+    if sema_linear_type(^type_delta, ty_id, environment, program) { sema_ownership_set_linear(^check.state, row) }
+}
+
+// The fields of a tuple or of a struct (not itself `#Linear`) that hold
+// its duty; empty when only a move of the whole value discharges it.
+sema_linear_duty_fields: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [String] {
+    ^fields: [String]{}
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
+        .Tuple(members) -> {
+            loop member in members {
+                if sema_linear_type(^type_delta, member.ty, environment, program) {
+                    fields.push(member.name)
+                }
+            }
+        }
+        .Named(_) | .Apply(_, _) | .Never -> {
+            name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, ty))
+            if sema_linear_declared(^type_delta, name, environment, program) { return fields }
+            graph: program.registration_graph
+            caller: sema_type_module_row(graph, environment.module_identity)
+            row: sema_copy_fork_row_at(^type_delta, ty, graph, caller) ?? return fields
+            nominal: graph.modules[row.module_index].nominals[row.row]
+            if nominal.kind != SemaRegistrationNominalKind.Struct { return fields }
+            bindings: sema_copy_generic_bindings(program.registration_graph.interner, type_delta, nominal, ty).bindings
+            loop field in nominal.fields {
+                if field.computed { skip }
+                ^seen: [String]{}
+                member_type: sema_type_resolve_member_type(^type_delta, graph, nominal, field.ty)
+                type_bindings: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, member_type, bindings)
+                if sema_copy_holds_declared(^type_delta, type_bindings, graph, caller, ^seen, MarkerHook.Linear) {
+                    fields.push(field.symbol.name.copy())
+                }
+            }
+        }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .FixedList(_, _) | .Option(_) | .Result(_, _) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+    }
+    fields
+}
+
+// E0140 `_: value` skips the job of a `#Linear` value.
+sema_linear_check_discard: fn(type_delta: ^[InternerDelta], ty: TypeID, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) {
+    if sema_linear_type(^type_delta, ty, environment, program) {
+        diagnostics.push(sema_linear_diag_discarded(sema_linear_duty_methods(program.registration_graph.interner, type_delta, ty), "discarding it into `_`", span))
+    }
+}
+
+sema_linear_key: fn(state: SemaOwnershipState, id: SymbolID) -> Bool {
+    row: sema_ownership_first_row(state, id)
+    row >= 0 && state.declarations[row].linear
+}
+
+// The name of a bare identifier argument whose binding owns a consume duty.
+sema_linear_argument: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: SemaOwnershipState, expr: ExprNode, scopes: SemaScopeTable) -> String? {
+    if ast_over_expr_kind(tables, own, expr) == .Ident {
+        ident_view: ast_over_expr_ident(tables, own, expr)
+        name: ident_view.name
+        span: ident_view.span
+        index: sema_scope_resolve_index_at(scopes, ast_over_name_text(ast_names, own, name), span) ?? return None
+        if sema_linear_key(state, scopes.bindings[index].symbol.id) { return Val(ast_over_name_text(ast_names, own, name)) }
+    }
+    None
+}
+
+// A struct or enum that owes the duty only because a field or payload holds
+// a `#Linear` value. A loan of it cannot take that value out without
+// owning what it takes, so the binding that owns the holder keeps the duty
+// and the holder may be lent. A declared `#Linear` value, a task, and a
+// List, Option, Result, Map, tuple or type argument holding one are moved
+// only (E0142).
+sema_linear_lendable: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    if sema_stmt_for_in_type_requires_owned_iteration(program.registration_graph.interner, type_delta, ty) { return false }
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
+        .Never -> return !sema_linear_declared(^type_delta, "Never", environment, program)
+        .Named(name) -> return !sema_linear_declared(^type_delta, name, environment, program)
+        .Apply(name, args) -> {
+            if sema_linear_declared(^type_delta, name, environment, program) { return false }
+            loop arg in args {
+                if sema_linear_type(^type_delta, arg, environment, program) { return false }
+            }
+            return true
+        }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .FixedList(_, _) | .Option(_) | .Result(_, _) | .Map(_, _, _) | .Tuple(_) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
+    }
+}
+
+// E0142: only an owning (`^^`) parameter may receive a `#Linear` value.
+// A lendable holder (sema_linear_lendable) may be lent.
+sema_linear_check_argument: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: SemaOwnershipState, callee: String, param_convention: AccessConvention, expr: ExprNode, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
+    if param_convention == AccessConvention.Move { return true }
+    name: sema_linear_argument(ast_names, tables, own, state, expr, scopes) ?? return true
+    index: sema_scope_resolve_index_at(scopes, name, ast_over_expr_span(tables, own, expr)) ?? return true
+    row: sema_ownership_first_row(state, scopes.bindings[index].symbol.id)
+    if state.declarations[row].lendable { return true }
+    diagnostics.push(sema_linear_diag_aliased(name, state.declarations[row].duty_methods, callee, ast_over_expr_span(tables, own, expr)))
+    false
+}
+
+// Consumption is a move of the whole binding, or a move of each of its
+// `duty_fields` on its own.
+sema_linear_moved: fn(state: SemaOwnershipState, fact: SemaOwnershipBindingFact) -> Bool {
+    sema_linear_moved_in(state.moved, fact)
+}
+
+sema_linear_moved_in: fn(moved: [SemaOwnershipMovedPlace], fact: SemaOwnershipBindingFact) -> Bool {
+    loop entry in moved {
+        if entry.place.root_id == fact.id && entry.place.projections.len() == 0 { return true }
+    }
+    if fact.duty_fields.len() == 0 { return false }
+    loop field in fact.duty_fields {
+        if !sema_linear_field_moved(moved, fact.id, field) { return false }
+    }
+    true
+}
+
+// Whether `field` of the binding `id` was moved out whole.
+sema_linear_field_moved: fn(moved: [SemaOwnershipMovedPlace], id: SymbolID, field: String) -> Bool {
+    loop entry in moved {
+        if entry.place.root_id != id || entry.place.typed_projections.len() != 1 { skip }
+        if entry.place.typed_projections[0] == .Field(name, _) && name == field { return true }
+    }
+    false
+}
+
+// E0140 for each `#Linear` binding of the closing scope that is not
+// consumed.
+sema_linear_check_scope_end: fn(state: SemaOwnershipState, diagnostics: ^[Diagnostic]) {
+    loop row in sema_ownership_linear_rows(state) {
+        fact: state.declarations[row]
+        if fact.active && fact.scope_depth >= state.scope_depth && !sema_linear_moved(state, fact) {
+            diagnostics.push(sema_linear_diag_unconsumed(fact.name, fact.duty_methods, fact.span))
+        }
+    }
+}
+
+// E0140 at an exit edge: a `return` (a statement or a `?? return` route)
+// hands control back from the function (or lambda) whose own frame is at
+// scope depth `frame_depth`, and a `break` or `skip` leaves every scope of its
+// loop's body (sema_linear_check_loop_exit). Each binding at that depth or
+// deeper that still owes its job leaves with it undone; an enclosing
+// function's bindings, seen from a lambda, are not this exit's. A reported
+// duty is cleared on this path, so the scope end doesn't report it again.
+sema_linear_check_exit: fn(state: ^SemaOwnershipState, frame_depth: Int, exit: String, span: Span, diagnostics: ^[Diagnostic]) {
+    // A `return` also carries this path's moves of enclosing bindings out
+    // (sema_ownership_note_exit_moves); a `break` or `skip` path rejoins its
+    // loop's exit, which keeps its moves.
+    if exit == "return" { sema_ownership_note_exit_moves(^state, frame_depth) }
+    loop row in sema_ownership_linear_rows(state) {
+        if !state.declarations[row].active || state.declarations[row].scope_depth < frame_depth {
+            skip
+        }
+        if sema_linear_moved(state, state.declarations[row]) { skip }
+        diagnostics.push(sema_linear_diag_exit(state.declarations[row].name, state.declarations[row].duty_methods, exit, span))
+        sema_ownership_note_undo(^state, row)
+        state.declarations[row].linear = false
+    }
+}
+
+// E0140 at a `break` or `skip` (`exit`, at `span`) to the loop frame
+// `frame_index`: it leaves the bindings of that loop's body, the scopes
+// deeper than the loop's entry.
+sema_linear_check_loop_exit: fn(check: ^SemaBodyCheck, frame_index: Int, exit: String, span: Span) {
+    if frame_index < 0 || frame_index >= check.context.loop_value_frames.len() { return }
+    body_depth: check.context.loop_value_frames[frame_index].scope_depth + 1
+    exit_span: Span{start: span.start, end: span.start + exit.len()}
+    sema_linear_check_exit(^check.state, body_depth, exit, exit_span, ^check.diagnostics)
+    sema_ownership_check_borrowed_gaps_loop_exit(check.state, body_depth, "`{exit}`", exit_span, check.scopes, ^check.diagnostics)
+}
+
+// The scope-end duty check, then the lexical scope exit.
+sema_linear_leave_scope: fn(check: ^SemaBodyCheck) {
+    sema_linear_check_scope_end(check.state, ^check.diagnostics)
+    sema_ownership_check_borrowed_gaps_scope_end(check.state, check.context.duty_scope_depth, check.scopes, ^check.diagnostics)
+    sema_scope_leave(^check.scopes, ^check.state)
+}
+
+// A drain loop discharges a list's consume duty: `loop xs.len() > 0 { … }`
+// (or `xs.len() != 0`, `0 < xs.len()`, `!xs.is_empty()`) whose body names
+// `xs` only to pop it or ask its length, and never breaks out, ends only once
+// `xs` is empty. Each popped element's duty passed to the binding that popped
+// it, so `xs` owes nothing. A body that refills `xs`, hands it elsewhere or
+// may break keeps the duty (E0140 at scope end).
+sema_linear_note_drain: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, condition: ExprNode, body: [StmtNode], scopes: SemaScopeTable) {
+    receiver: sema_linear_drained_receiver(ast_names, tables, own, condition) ?? return
+    if ast_over_expr_kind(tables, own, receiver) == .Ident {
+        ident_view: ast_over_expr_ident(tables, own, receiver)
+        name: ident_view.name
+        span: ident_view.span
+        if sema_stmt_refutable_loop_body_can_break(type_table, ^type_delta, ast_names, tables, own, body) {
+            return
+        }
+        ^drain: SemaLinearDrain{name: ast_over_name_text(ast_names, own, name), mentions: 0, reads: 0, pops: 0}
+        loop statement in body {
+            ast_visit_statement(tables, own, statement, fn(^drain, expression: ExprNode) { drain.visit(ast_names, tables, own, expression) }, true)
+        }
+        if drain.pops == 0 || drain.mentions != drain.reads {
+            return
+        }
+        index: sema_scope_resolve_index_at(scopes, ast_over_name_text(ast_names, own, name), span) ?? return
+        row: sema_ownership_last_row(state, scopes.bindings[index].symbol.id)
+        if row < 0 || !state.declarations[row].linear {
+            return
+        }
+        sema_ownership_note_undo(^state, row)
+        state.declarations[row].linear = false
+    }
+}
+
+// The list a loop condition waits to empty: `xs` in `xs.len() > 0`,
+// `xs.len() != 0`, `0 < xs.len()` or `!xs.is_empty()`.
+sema_linear_drained_receiver: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, condition: ExprNode) -> ExprNode? {
+    if ast_over_expr_kind(tables, own, condition) == {
+        .Binary -> {
+            binary_view: ast_over_expr_binary(tables, own, condition)
+            op: binary_view.op
+            left: binary_view.left
+            right: binary_view.right
+            if (op == BinOp.Gt || op == BinOp.Ne) && ast_over_expr_kind(tables, own, right) == .Int && ast_over_expr_int(tables, own, right).value == 0 {
+                return sema_linear_query_receiver(ast_names, tables, own, left, "len")
+            }
+            if op == BinOp.Lt && ast_over_expr_kind(tables, own, left) == .Int && ast_over_expr_int(tables, own, left).value == 0 {
+                return sema_linear_query_receiver(ast_names, tables, own, right, "len")
+            }
+            None
+        }
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, condition)
+            op: unary_view.op
+            operand: unary_view.operand
+            if op == UnOp.Not { sema_linear_query_receiver(ast_names, tables, own, operand, "is_empty") } else { None }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
+    }
+}
+
+sema_linear_query_receiver: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, query: String) -> ExprNode? {
+    if ast_over_expr_kind(tables, own, expression) == .MethodCall && ast_over_name_text(ast_names, own, ast_over_expr_method_call(tables, own, expression).method) == query && ast_over_expr_method_call(tables, own, expression).args.len() == 0 {
+        return Val(ast_over_expr_method_call(tables, own, expression).receiver)
+    }
+    None
+}
+
+// The local a method receiver names, through any `^` place marker.
+sema_linear_receiver_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, expression) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, own, expression)
+            name: ident_view.name
+            Val(ast_over_name_text(ast_names, own, name))
+        }
+        .Place -> {
+            place_view: ast_over_expr_place(tables, own, expression)
+            value: place_view.value
+            sema_linear_receiver_name(ast_names, tables, own, value)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
+    }
+}
+
+// Counts a drain body's mentions of the drained list `name`: every mention
+// must be a read (the receiver of `pop`, `len` or `is_empty`), and at least
+// one a `pop`.
+SemaLinearDrain: struct {
+    name: String,
+    mentions: Int,
+    reads: Int,
+    pops: Int,
+
+    visit: fn(^self, ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) {
+        if ast_over_expr_kind(tables, own, expression) == {
+            .Ident -> {
+                ident_view: ast_over_expr_ident(tables, own, expression)
+                mentioned: ident_view.name
+                if ast_over_name_text(ast_names, own, mentioned) == self.name { self.mentions += 1 }
+            }
+            .MethodCall -> {
+                method_call_view: ast_over_expr_method_call(tables, own, expression)
+                receiver: method_call_view.receiver
+                method: method_call_view.method
+                args: method_call_view.args
+                if sema_linear_receiver_name(ast_names, tables, own, receiver) == .Val(owner) && owner == self.name && args.len() == 0 {
+                    if ast_over_name_text(ast_names, own, method) == "pop" {
+                        self.reads += 1
+                        self.pops += 1
+                    } else if method == Name{id: U32{359}} || ast_over_name_text(ast_names, own, method) == "is_empty" { self.reads += 1 }
+                }
+            }
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
+        }
+    }
+}
+
+// Which single-use rows of `before` (sema_ownership_linear_rows, in
+// order) `path` moves. A branch's path is read in place, so the check below
+// never copies a path to list it.
+sema_linear_path_moves: fn(before: SemaOwnershipState, path: SemaOwnershipPath) -> [Bool] {
+    moves: [loop row in sema_ownership_linear_rows(before) { sema_linear_moved_in(path.moved, before.declarations[row]) }]
+    moves
+}
+
+// E0141. The merged move store is a union, so a value
+// consumed on only one path would look consumed after the branch. Compare
+// the paths that reach the merge directly, over the bindings of the current
+// scope that were unconsumed before the branch. `check.state` is the state of the
+// branch's fork (rolled back); `paths` holds sema_linear_path_moves of
+// each path that reaches the merge, taken over that same state.
+sema_linear_check_paths: fn(check: ^SemaBodyCheck, paths: [[Bool]]) {
+    loop (index, row) in sema_ownership_linear_rows(check.state) {
+        fact: check.state.declarations[row]
+        if !fact.active || fact.scope_depth != check.state.scope_depth { skip }
+        if sema_linear_moved(check.state, fact) { skip }
+        ^consumed: false
+        ^kept: false
+        loop moves in paths {
+            if {
+                moves[index] -> consumed = true
+                else -> kept = true
+            }
+        }
+        if consumed && kept {
+            check.diagnostics.push(sema_linear_diag_branch(fact.name, fact.duty_methods, fact.span))
+        }
+    }
+}
+
+// `consume(x)` moves one value to nowhere, running its cleanup.
+// Discarding a `#Linear` value this way is legal only in an audited
+// `#Unsafe("reason")` region or function (E0143). The value is consumed even
+// on the E0143 path, so no E0140 cascades at scope end.
+sema_linear_check_consume: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+    if call.args.len() != 1 {
+        check.diagnostics.push(sema_error("E0103", call.name_span, "`consume` discards exactly one value", "`drop` throws a single value away, running its cleanup", "e.g. consume(x)"))
+        loop argument_index in 0..<call.args.len() {
+            ^_: sema_check_expression(^type_delta, tables, call.args[argument_index].expr, type_none(), program, environment, ^check)
+        }
+        return SemaDirectSpecialCheck{handled: true, value: None}
+    }
+    argument: call.args[0]
+    value: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    if ast_over_expr_kind(tables, check.tables_own, argument.expr) == .Ident {
+        ident_view: ast_over_expr_ident(tables, check.tables_own, argument.expr)
+        name: ident_view.name
+        span: ident_view.span
+        if check.context.unsafe_depth == 0 && sema_linear_argument(program.registration_graph.interner.names, tables, check.tables_own, check.state, argument.expr, check.scopes) != None {
+            check.diagnostics.push(sema_linear_diag_unaudited(sema_name_text(program, check.context, name), span))
+        }
+        if !sema_ownership_mark_move(^type_delta, tables, check.tables_own, program, environment, ^check.state, argument.expr, check.scopes, "`consume`", ^check.diagnostics) {
+            return SemaDirectSpecialCheck{handled: true, value: None}
+        }
+    }
+    SemaDirectSpecialCheck{handled: true, value: Val(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_UNIT, TExprKind.Drop{value: value}, call.name_span))}
+}
+
+// Every diagnostic about a value's debt has one shape: "`name` still owes
+// `consume`" (or the methods its type declares to consume it: "`join` or
+// `detach`"), then how this site falls short.
+sema_linear_diag_unconsumed: fn(name: String, methods: [String], span: Span) -> Diagnostic {
+    sema_error("E0140", span, "`{name}` still owes {sema_linear_job(methods)}", "this value's type is `#Linear`, so it carries a job that has to be done — dropping it without doing that job leaves the work undone (an unjoined task, an unreleased lock)", "consume it exactly once: {sema_linear_job_calls(methods)}pass it to a `^^` parameter, or `return` it — or write `#Unsafe(\"reason\") {{ consume({name}) }}` to discard it deliberately")
+}
+
+// `how` says what skipped the job: "discarding it into `_`".
+sema_linear_diag_discarded: fn(methods: [String], how: String, span: Span) -> Diagnostic {
+    sema_error("E0140", span, "this value still owes {sema_linear_job(methods)}", "this value's type is `#Linear`, so it carries a job that has to be done — {how} skips that job before it's done", "bind it to a name, then consume it exactly once — or write `#Unsafe(\"reason\") {{ consume(...) }}` to discard it deliberately")
+}
+
+// A `return` hands control back from the function; a `break` or `skip`
+// leaves the loop body the value was bound in.
+sema_linear_diag_exit: fn(name: String, methods: [String], exit: String, span: Span) -> Diagnostic {
+    if exit == "return" {
+        return sema_error("E0140", span, "`{name}` still owes {sema_linear_job(methods)}, but this `return` leaves with it undone", "this value's type is `#Linear`, so its job has to be done before the function hands control back — returning here leaves the work undone (an open transaction, an unreleased lock)", "consume `{name}` before this `return` (commit or roll back the transaction, release the lock), or return it")
+    }
+    sema_error("E0140", span, "`{name}` still owes {sema_linear_job(methods)}, but this `{exit}` leaves with it undone", "this value's type is `#Linear`, so its job has to be done before control leaves the loop body it was bound in — `{exit}` here leaves the work undone (an unjoined task, an unreleased lock)", "consume `{name}` before this `{exit}` — {sema_linear_job_calls(methods)}or pass it to a `^^` parameter")
+}
+
+sema_linear_diag_branch: fn(name: String, methods: [String], span: Span) -> Diagnostic {
+    sema_error("E0141", span, "`{name}` still owes {sema_linear_job(methods)} on one path through this `if`", "a `#Linear` value has to be used on every path — here it is consumed on one branch but not the other, so the program could reach the end of its scope without doing its job", "use `{name}` exactly once on every branch: consume it in the missing arm, or move it out before the `if`")
+}
+
+sema_linear_diag_aliased: fn(name: String, methods: [String], callee: String, span: Span) -> Diagnostic {
+    sema_error("E0142", span, "`{name}` still owes {sema_linear_job(methods)}, so it can't be shared", "this value's type is `#Linear`, so it can only be moved (handed over for good); `{callee}` would borrow or copy it, and a `#Linear` value has no second use to give", "give it away with `{name}.move()`, or rework `{callee}` so it takes ownership with a `^^` parameter")
+}
+
+sema_linear_diag_unaudited: fn(name: String, span: Span) -> Diagnostic {
+    sema_error("E0143", span, "`{name}` still owes `consume`, and discarding it needs an audited reason", "this value's type is `#Linear`, so it carries a job that has to be done; deliberately throwing it away skips that job, which is exactly the kind of decision that has to be written down", "wrap it in an audited region: `#Unsafe(\"why discarding this is fine\") {{ consume({name}) }}`")
+}

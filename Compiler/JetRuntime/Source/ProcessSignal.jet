@@ -40,7 +40,7 @@ process_signal_install: fn(signal: I64, handler: I64) -> I64 {
     #Unsafe("rt_sigaction borrows the four-word action on the stack; handler is this runtime's one-word C-ABI export and the restorer its rt_sigreturn rail") {
         status = os_syscall_stack4_i64(I64{13}, signal, handler, I64{469762048}, rt_process_signal_restore_address(), I64{0}, I64{8})
     }
-    if (status < I64{0}) -> I64{-1} else -> I64{0}
+    if (status < I64{0}) { I64{-1} } else { I64{0} }
 }
 
 // State48: pendingInterrupts0 installed8 (1 once the SIGINT mark is in)
@@ -74,8 +74,9 @@ process_signal_state_ensure: fn() -> I64 {
     I64{0}
 }
 
+// Writes a copy of `text` as the String value at `error`.
 process_signal_error: fn(error: I64, text: I64) -> I64 {
-    rt_text_store(error, text)
+    jet_rt_string_clone_into(error, text)
     I64{0}
 }
 
@@ -85,7 +86,7 @@ process_signal_arm_interrupt: fn(state: I64, error: I64) -> I64 {
     if (sync_load(wrapping(state + I64{8})) == I64{0}) {
         if (process_signal_install(I64{2}, rt_process_signal_mark_address()) == I64{-1}) {
             sync_mutex_unlock(wrapping(state + I64{16}))
-            return process_signal_error(error, jet_rt_string_clone(rt_static_text("could not install the SIGINT handler")))
+            return process_signal_error(error, rt_static_text("could not install the SIGINT handler"))
         }
         sync_store(wrapping(state + I64{8}), I64{1})
     }
@@ -115,7 +116,9 @@ process_signal_dispatcher_start: fn(state: I64, error: I64) -> I64 {
     }
     sync_mutex_unlock(wrapping(state + I64{16}))
     if (status == I64{1}) { return I64{1} }
-    process_signal_error(error, jet_rt_string_clone(status))
+    // The cached start failure is a message handle the state keeps.
+    rt_text_settle(error, rt_text_owner_copy(status))
+    I64{0}
 }
 
 // A delivered signal cancels the process: the root task control
@@ -136,12 +139,12 @@ process_signal_cancel_process: fn() {
 // so a handler root never replaces the process root task control.
 #Export(c) jet_rt_process_signal_dispatcher: fn(state: I64) -> I64 {
     sync_store(wrapping(thread_base() + I64{16}), scheduler_control_new())
-    interval: jet_rt_alloc(I64{16}, I64{8})
+    interval_value: jet_rt_alloc(I64{16}, I64{8})
     loop {
-        trap_store(interval, I64{0})
-        trap_store(wrapping(interval + I64{8}), I64{10000000})
+        trap_store(interval_value, I64{0})
+        trap_store(wrapping(interval_value + I64{8}), I64{10000000})
         loop {
-            slept: host_call(I64{35}, interval, interval, I64{0})
+            slept: host_call(I64{35}, interval_value, interval_value, I64{0})
             if (slept != I64{-4}) { break }
         }
         interrupts: process_signal_interrupt_code
@@ -188,7 +191,7 @@ process_signal_interrupt_run: fn(closure: I64) -> I64 {
         loop {
             sync_mutex_lock(wrapping(state + I64{24}))
             handlers: sync_load(wrapping(state + I64{40}))
-            closure: if (at < sync_load(handlers)) -> sync_load(wrapping(sync_load(wrapping(handlers + I64{16})) + at * I64{8})) else -> I64{0}
+            closure: if (at < sync_load(handlers)) { sync_load(wrapping(sync_load(wrapping(handlers + I64{16})) + at * I64{8})) } else { I64{0} }
             sync_mutex_unlock(wrapping(state + I64{24}))
             if (closure == I64{0}) { break }
             code: process_signal_interrupt_run(closure)
@@ -224,15 +227,14 @@ process_signal_interrupt_run: fn(closure: I64) -> I64 {
     #Unsafe("an idempotent install: every writer stores the same code address") {
         process_signal_interrupt_code = rt_process_signal_interrupts_address()
     }
-    error: jet_rt_alloc(I64{8}, I64{8})
+    error: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
     if (process_signal_arm_interrupt(state, error) == I64{0} || process_signal_dispatcher_start(state, error) == I64{0}) {
-        text: rt_text_word(error)
-        jet_rt_free(error, I64{8}, I64{8})
-        jet_rt_panic_message(rt_text_data(text), rt_text_len(text))
-        jet_rt_string_drop(text)
+        jet_rt_panic_message(rt_text_data(error), rt_text_len(error))
+        jet_rt_string_drop(error)
+        jet_rt_free(error, RT_TEXT_VALUE_BYTES, I64{8})
         return
     }
-    jet_rt_free(error, I64{8}, I64{8})
+    jet_rt_free(error, RT_TEXT_VALUE_BYTES, I64{8})
 }
 
 // jet.runtime.sys on_interrupt: the handler crosses as its handed-over
@@ -371,36 +373,36 @@ signal_hub_dispatcher_start: fn(hub: I64) -> I64 {
         sync_store(wrapping(hub + I64{16}), status)
     }
     sync_mutex_unlock(wrapping(hub + I64{8}))
-    if (status == I64{1}) -> I64{0} else -> status
+    if (status == I64{1}) { I64{0} } else { status }
 }
 
 // Queue `word` on the subscription's channel unless it is already waiting
 // there. The channel is unbounded and the subscription holds a receiver, so
 // the send never blocks or is refused.
-signal_hub_send: fn(channel: I64, word: I64, meta: I64) {
-    sync_mutex_lock(channel)
-    if (sync_load(wrapping(channel + I64{56})) == I64{0}) {
-        sync_store(wrapping(channel + I64{56}), coll_meta_copy(meta))
+signal_hub_send: fn(channel_value: I64, word: I64, meta: I64) {
+    sync_mutex_lock(channel_value)
+    if (sync_load(wrapping(channel_value + I64{56})) == I64{0}) {
+        sync_store(wrapping(channel_value + I64{56}), coll_meta_copy(meta))
     }
-    length: sync_load(wrapping(channel + I64{16}))
-    capacity: sync_load(wrapping(channel + I64{24}))
-    head: sync_load(wrapping(channel + I64{40}))
-    data: sync_load(wrapping(channel + I64{32}))
+    length: sync_load(wrapping(channel_value + I64{16}))
+    capacity: sync_load(wrapping(channel_value + I64{24}))
+    head: sync_load(wrapping(channel_value + I64{40}))
+    data_value: sync_load(wrapping(channel_value + I64{32}))
     ^at: I64{0}
     loop at < length {
-        if (sync_load(wrapping(data + ((head + at) % capacity) * I64{8})) == word) {
-            sync_mutex_unlock(channel)
+        if (sync_load(wrapping(data_value + ((head + at) % capacity) * I64{8})) == word) {
+            sync_mutex_unlock(channel_value)
             return
         }
         at += I64{1}
     }
-    channel_grow(channel, length + sync_load(wrapping(channel + I64{80})) + I64{1})
-    target: wrapping(sync_load(wrapping(channel + I64{32})) + ((sync_load(wrapping(channel + I64{40})) + length) % sync_load(wrapping(channel + I64{24}))) * I64{8})
+    channel_grow(channel_value, length + sync_load(wrapping(channel_value + I64{80})) + I64{1})
+    target: wrapping(sync_load(wrapping(channel_value + I64{32})) + ((sync_load(wrapping(channel_value + I64{40})) + length) % sync_load(wrapping(channel_value + I64{24}))) * I64{8})
     sync_store(target, word)
-    sync_store(wrapping(channel + I64{16}), length + I64{1})
-    channel_wake_one(channel, false)
-    channel_update(channel)
-    sync_mutex_unlock(channel)
+    sync_store(wrapping(channel_value + I64{16}), length + I64{1})
+    channel_wake_one(channel_value, false)
+    channel_update(channel_value)
+    sync_mutex_unlock(channel_value)
 }
 
 signal_hub_dispatch: fn(hub: I64) {
@@ -437,12 +439,12 @@ signal_hub_dispatch: fn(hub: I64) {
 // The "jet-signal" thread: sleep 10 ms, dispatch, forever.
 #Export(c) jet_rt_signal_dispatcher: fn(hub: I64) -> I64 {
     sync_store(wrapping(thread_base() + I64{16}), scheduler_control_new())
-    interval: jet_rt_alloc(I64{16}, I64{8})
+    interval_value: jet_rt_alloc(I64{16}, I64{8})
     loop {
-        trap_store(interval, I64{0})
-        trap_store(wrapping(interval + I64{8}), I64{10000000})
+        trap_store(interval_value, I64{0})
+        trap_store(wrapping(interval_value + I64{8}), I64{10000000})
         loop {
-            slept: host_call(I64{35}, interval, interval, I64{0})
+            slept: host_call(I64{35}, interval_value, interval_value, I64{0})
             if (slept != I64{-4}) { break }
         }
         signal_hub_dispatch(hub)
@@ -454,17 +456,17 @@ signal_hub_dispatch: fn(hub: I64) {
 // (cancels_root) looks up the root task control here, on the subscriber.
 #Export(c) jet_process_signal_open_raw: fn(cancels_root: I64) -> I64 {
     cancels: cancels_root & I64{255} != I64{0}
-    if cancels -> scheduler_control_drop(scheduler_root_task_control())
+    if cancels { scheduler_control_drop(scheduler_root_task_control()) }
     hub: signal_hub_ensure()
-    channel: channel_new(I64{-1}, I64{0}, I64{0})
-    sync_store(wrapping(channel + I64{120}), I64{1})
-    channel_retain(channel)
+    channel_value: channel_new(I64{-1}, I64{0}, I64{0})
+    sync_store(wrapping(channel_value + I64{120}), I64{1})
+    channel_retain(channel_value)
     tags: jet_rt_alloc(I64{512}, I64{8})
     thread_zero(tags, I64{512})
     sub: jet_rt_alloc(I64{40}, I64{8})
     thread_zero(sub, I64{40})
-    sync_store(wrapping(sub + I64{16}), channel)
-    sync_store(wrapping(sub + I64{24}), if cancels -> I64{1} else -> I64{0})
+    sync_store(wrapping(sub + I64{16}), channel_value)
+    sync_store(wrapping(sub + I64{24}), if cancels { I64{1} } else { I64{0} })
     sync_store(wrapping(sub + I64{32}), tags)
     sync_mutex_lock(wrapping(hub + I64{8}))
     id: sync_load(wrapping(hub + I64{32})) + I64{1}
@@ -494,7 +496,7 @@ signal_hub_dispatch: fn(hub: I64) {
     hub: signal_hub_ensure()
     sync_mutex_lock(wrapping(hub + I64{8}))
     sub: signal_hub_find(hub, native_id)
-    ^status: if (sub == I64{0}) -> I64{-22} else -> I64{0}
+    ^status: if (sub == I64{0}) { I64{-22} } else { I64{0} }
     bit: I64{1} << (native - I64{1})
     if (sub != I64{0} && sync_load(wrapping(sub + I64{8})) & bit == I64{0}) {
         holders: wrapping(sync_load(wrapping(hub + I64{40})) + (native - I64{1}) * I64{8})
@@ -518,16 +520,16 @@ signal_hub_dispatch: fn(hub: I64) {
     hub: signal_hub_ensure()
     sync_mutex_lock(wrapping(hub + I64{8}))
     sub: signal_hub_find(hub, native_id)
-    ^channel: I64{0}
+    ^channel_value: I64{0}
     if (sub != I64{0}) {
-        channel = jet_rt_native_receiver_clone(sync_load(wrapping(sub + I64{16})))
+        channel_value = jet_rt_native_receiver_clone(sync_load(wrapping(sub + I64{16})))
     }
     sync_mutex_unlock(wrapping(hub + I64{8}))
-    if (channel == I64{0}) {
-        channel = channel_new(I64{-1}, I64{0}, I64{0})
-        sync_store(wrapping(channel + I64{88}), I64{1})
+    if (channel_value == I64{0}) {
+        channel_value = channel_new(I64{-1}, I64{0}, I64{0})
+        sync_store(wrapping(channel_value + I64{88}), I64{1})
     }
-    channel
+    channel_value
 }
 
 // jet.runtime.process.signal_close(id): the subscription holds nothing; each signal
@@ -544,15 +546,15 @@ signal_hub_dispatch: fn(hub: I64) {
     }
     sync_mutex_lock(wrapping(hub + I64{8}))
     subscriptions: sync_load(wrapping(hub + I64{24}))
-    data: sync_load(wrapping(subscriptions + I64{16}))
+    data_value: sync_load(wrapping(subscriptions + I64{16}))
     length: sync_load(subscriptions)
     ^sub: I64{0}
     ^at: I64{0}
     loop at < length {
-        candidate: sync_load(wrapping(data + at * I64{8}))
+        candidate: sync_load(wrapping(data_value + at * I64{8}))
         if (sync_load(candidate) == native_id) {
             sub = candidate
-            sync_store(wrapping(data + at * I64{8}), sync_load(wrapping(data + (length - I64{1}) * I64{8})))
+            sync_store(wrapping(data_value + at * I64{8}), sync_load(wrapping(data_value + (length - I64{1}) * I64{8})))
             sync_store(subscriptions, length - I64{1})
             break
         }
@@ -575,9 +577,9 @@ signal_hub_dispatch: fn(hub: I64) {
     if (sub == I64{0}) {
         return
     }
-    channel: sync_load(wrapping(sub + I64{16}))
-    jet_rt_native_sender_drop(channel)
-    jet_rt_native_receiver_drop(channel)
+    channel_value: sync_load(wrapping(sub + I64{16}))
+    jet_rt_native_sender_drop(channel_value)
+    jet_rt_native_receiver_drop(channel_value)
     jet_rt_free(sync_load(wrapping(sub + I64{32})), I64{512}, I64{8})
     jet_rt_free(sub, I64{40}, I64{8})
 }
@@ -594,7 +596,7 @@ signal_hub_dispatch: fn(hub: I64) {
         host_sample_out(I64{-22}, available, value, errno)
         return
     }
-    handler: if (ignore & I64{255} != I64{0}) -> I64{1} else -> I64{0}
+    handler: if (ignore & I64{255} != I64{0}) { I64{1} } else { I64{0} }
     hub: signal_hub_ensure()
     sync_mutex_lock(wrapping(hub + I64{8}))
     ^status: I64{-16}

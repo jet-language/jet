@@ -2,22 +2,28 @@ use {
     jetpack_foundation.[
         FoundationFetchError,
         foundation_addresses_are_public,
+        foundation_comptime_http_fetch,
+        foundation_connect_pinned,
+        foundation_fetch_build_request,
+        foundation_fetch_host_header,
+        foundation_fetch_resolve_redirect,
+        foundation_parse_http_response,
         foundation_resolve_public_addresses,
     ]
     net: core.net
     ip: core.net.ip
 }
 
-foundation_test_public_v4: fn(a: Int, b: Int, c: Int, d: Int) -> Bool Never! {
+foundation_test_public_v4: fn(a: Int, b: Int, c: Int, d: Int) -> Bool {
     ip.is_public_destination(IPv4{a: a, b: b, c: c, d: d})
 }
 
-foundation_test_public_v6: fn(words: [Int]) -> Bool Never! {
-    ip.ipv6_is_public_destination(IPv6{words: words})
+foundation_test_public_v6: fn(words: [Int]) -> Bool {
+    ip.ipv6_is_public_destination(IPv6{words: words.copy()})
 }
 
 #Test("foundation public_destination_policy_rejects_reserved_ipv4_space") {
-    loop last in ([Int]{1, 9, 255}) -> assert(!foundation_test_public_v4(192, 0, 0, last))
+    loop last in ([Int]{1, 9, 255}) { assert(!foundation_test_public_v4(192, 0, 0, last)) }
     assert(foundation_test_public_v4(8, 8, 8, 8))
 }
 
@@ -109,26 +115,26 @@ foundation_test_public_v6: fn(words: [Int]) -> Bool Never! {
 }
 
 #Test("foundation all DNS answers must be public including mapped IPv6") {
-    public: net.socket_addr("8.8.8.8", 443) ?? panic("public socket")
-    private: net.socket_addr("127.0.0.1", 443) ?? panic("private socket")
-    mapped: net.socket_addr("::ffff:127.0.0.1", 443) ?? panic("mapped socket")
-    mapped_public: net.socket_addr("::ffff:8.8.8.8", 443) ?? panic("mapped public socket")
-    public_v6: net.socket_addr("2001:4860:4860::8888", 443) ?? panic("public IPv6 socket")
+    public: net.socket_addr("8.8.8.8", 443) !! panic("public socket")
+    private: net.socket_addr("127.0.0.1", 443) !! panic("private socket")
+    mapped: net.socket_addr("::ffff:127.0.0.1", 443) !! panic("mapped socket")
+    mapped_public: net.socket_addr("::ffff:8.8.8.8", 443) !! panic("mapped public socket")
+    public_v6: net.socket_addr("2001:4860:4860::8888", 443) !! panic("public IPv6 socket")
     assert(!foundation_addresses_are_public([SocketAddr]{}))
-    assert(foundation_addresses_are_public([SocketAddr]{public}))
-    assert(foundation_addresses_are_public([SocketAddr]{public, mapped_public, public_v6}))
-    assert(!foundation_addresses_are_public([SocketAddr]{public, private}))
-    assert(!foundation_addresses_are_public([SocketAddr]{private, public}))
+    assert(foundation_addresses_are_public([SocketAddr]{public.copy()}))
+    assert(foundation_addresses_are_public([SocketAddr]{public.copy(), mapped_public, public_v6}))
+    assert(!foundation_addresses_are_public([SocketAddr]{public.copy(), private.copy()}))
+    assert(!foundation_addresses_are_public([SocketAddr]{private, public.copy()}))
     assert(!foundation_addresses_are_public([SocketAddr]{public, mapped}))
 }
 
 #Test("foundation resolve public addresses returns the checked numeric endpoint") {
-    addresses: foundation_resolve_public_addresses("[2001:4860:4860::8888]", 443) ?? panic("numeric IPv6 endpoint")
+    addresses: foundation_resolve_public_addresses("[2001:4860:4860::8888]", 443) !! panic("numeric IPv6 endpoint")
     assert_eq(addresses.len(), 1)
     assert(foundation_addresses_are_public(addresses))
     assert_eq(net.socket_host(addresses[0]), "2001:4860:4860::8888")
     assert_eq(net.socket_port(addresses[0]), 443)
-    v4: foundation_resolve_public_addresses("8.8.8.8", 53) ?? panic("numeric IPv4 endpoint")
+    v4: foundation_resolve_public_addresses("8.8.8.8", 53) !! panic("numeric IPv4 endpoint")
     assert_eq(net.socket_to_string(v4[0]), "8.8.8.8:53")
 }
 
@@ -145,7 +151,171 @@ foundation_test_public_v6: fn(words: [Int]) -> Bool Never! {
         .Err(.IO(detail)) -> {
             assert(detail.starts_with("could not resolve provider destination: ") && detail.contains("port must be in 0..=65535"))
         }
-        .Err(error) -> { panic("out-of-range port refused as {error}") }
+        .Err(error) -> { panic("out-of-range port refused as {error:Debug}") }
         .Ok(_) -> panic("out-of-range port accepted")
+    }
+}
+
+#Test("PublicDestination: every DNS answer must be public") {
+    public_v4: net.socket_addr("8.8.8.8", 443) !! {
+        assert(false)
+        return
+    }
+    private_v4: net.socket_addr("127.0.0.1", 443) !! {
+        assert(false)
+        return
+    }
+    mapped_loopback: net.socket_addr("::ffff:127.0.0.1", 443) !! {
+        assert(false)
+        return
+    }
+    mapped_public: net.socket_addr("::ffff:8.8.8.8", 443) !! {
+        assert(false)
+        return
+    }
+    public_v6: net.socket_addr("2001:4860:4860::8888", 443) !! {
+        assert(false)
+        return
+    }
+    assert(!foundation_addresses_are_public([SocketAddr]{}))
+    assert(foundation_addresses_are_public([SocketAddr]{public_v4.copy(), mapped_public, public_v6}))
+    assert(!foundation_addresses_are_public([SocketAddr]{public_v4.copy(), private_v4.copy()}))
+    assert(!foundation_addresses_are_public([SocketAddr]{private_v4, public_v4.copy()}))
+    assert(!foundation_addresses_are_public([SocketAddr]{public_v4, mapped_loopback}))
+    resolved: foundation_resolve_public_addresses("8.8.8.8", 443) !! [SocketAddr]{}
+    assert_eq(resolved.len(), 1)
+    assert(foundation_addresses_are_public(resolved))
+}
+
+#Test("PublicDestination: comptime_http_fetch rejects loopback") {
+    listener: net.tcp_listen("127.0.0.1:0") !! {
+        assert(false)
+        return
+    }
+    bound: net.listener_local_socket_addr(listener) !! {
+        assert(false)
+        return
+    }
+    port: net.socket_port(bound)
+    loop url_text in [String]{"http://127.0.0.1:{port}/data", "https://127.0.0.1:{port}/data", "http://[::1]:9/data"} {
+        if foundation_comptime_http_fetch(url_text) == {
+            .Err(error) -> {
+                assert_eq(error, FoundationFetchError.IO("provider destination resolves to a non-public address"))
+            }
+            .Ok(_) -> assert(false)
+        }
+    }
+}
+
+#Test("PublicDestination: pinned stream rejects an empty set") {
+    if foundation_connect_pinned([SocketAddr]{}) == {
+        .Err(error) -> {
+            assert_eq(error, FoundationFetchError.IO("pinned stream requires at least one public destination address"))
+        }
+        .Ok(_) -> assert(false)
+    }
+    public_v4: net.socket_addr("8.8.8.8", 443) !! {
+        assert(false)
+        return
+    }
+    loopback: net.socket_addr("127.0.0.1", 443) !! {
+        assert(false)
+        return
+    }
+    if foundation_connect_pinned([SocketAddr]{public_v4, loopback}) == {
+        .Err(error) -> {
+            assert_eq(error, FoundationFetchError.IO("provider destination resolves to a non-public address"))
+        }
+        .Ok(_) -> assert(false)
+    }
+}
+
+#Test("PublicDestination: fetch request rejects CRLF and brackets IPv6 Host") {
+    // CRLF and control characters in path/query/URL must be rejected before dialing.
+    loop bad_url in [String]{
+        "http://8.8.8.8/ok\r\nX-Injected: yes",
+        "http://8.8.8.8/ok\nX-Injected: yes",
+        "http://8.8.8.8/path?q=1\r\nHost: evil",
+        "http://8.8.8.8/\tbad",
+    } {
+        if foundation_fetch_build_request(bad_url) == {
+            .Err(error) -> {
+                assert_eq(error, FoundationFetchError.IO("fetch URL contains control characters"))
+            }
+            .Ok(_) -> assert(false)
+        }
+        if foundation_comptime_http_fetch(bad_url) == {
+            .Err(error) -> {
+                assert_eq(error, FoundationFetchError.IO("fetch URL contains control characters"))
+            }
+            .Ok(_) -> assert(false)
+        }
+    }
+    // IPv6 literals must be bracketed in Host headers with and without explicit port.
+    assert_eq(foundation_fetch_host_header("2001:4860:4860::8888", 443, false), "[2001:4860:4860::8888]")
+    assert_eq(foundation_fetch_host_header("2001:4860:4860::8888", 8443, true), "[2001:4860:4860::8888]:8443")
+    assert_eq(foundation_fetch_host_header("[2001:4860:4860::8888]", 8443, true), "[2001:4860:4860::8888]:8443")
+    assert_eq(foundation_fetch_host_header("example.com", 443, false), "example.com")
+    assert_eq(foundation_fetch_host_header("example.com", 8080, true), "example.com:8080")
+    req_v6: foundation_fetch_build_request("https://[2001:4860:4860::8888]:8443/pkg?v=1") !! {
+        assert(false)
+        return
+    }
+    assert_eq(req_v6.host_header, "[2001:4860:4860::8888]:8443")
+    assert(req_v6.request.contains("GET /pkg?v=1 HTTP/1.1\r\nHost: [2001:4860:4860::8888]:8443\r\n"))
+}
+
+#Test("PublicDestination: HTTP response parsing handles framing, limits, and redirect validation") {
+    url_ok: "https://8.8.8.8/file"
+    // Content-Length response returns only the body bytes (no status/header wire prefix).
+    raw_cl: "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: application/octet-stream\r\n\r\nhello".bytes()
+    parsed_cl: foundation_parse_http_response(url_ok, raw_cl, 16) !! {
+        assert(false)
+        return
+    }
+    assert_eq(parsed_cl.status, 200)
+    assert_eq(parsed_cl.body, "hello".bytes())
+
+    // Transfer-Encoding: chunked decodes chunk sizes and strips framing.
+    raw_ch: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n".bytes()
+    parsed_ch: foundation_parse_http_response(url_ok, raw_ch, 16) !! {
+        assert(false)
+        return
+    }
+    assert_eq(parsed_ch.status, 200)
+    assert_eq(parsed_ch.body, "hello world".bytes())
+
+    // Oversized body fails with typed IO limit error (both Content-Length and chunked).
+    if foundation_parse_http_response(url_ok, raw_cl, 4) == {
+        .Err(error) -> assert_eq(error, FoundationFetchError.IO("fetch response body exceeded maximum byte limit"))
+        .Ok(_) -> assert(false)
+    }
+    if foundation_parse_http_response(url_ok, raw_ch, 8) == {
+        .Err(error) -> assert_eq(error, FoundationFetchError.IO("fetch response body exceeded maximum byte limit"))
+        .Ok(_) -> assert(false)
+    }
+
+    // Ambiguous Transfer-Encoding + Content-Length is rejected.
+    raw_ambig: "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n".bytes()
+    if foundation_parse_http_response(url_ok, raw_ambig, 64) == {
+        .Err(_) -> {}
+        .Ok(_) -> assert(false)
+    }
+
+    // 302 redirect Location extracts cleanly and loopback redirect target is refused.
+    raw_redir: "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:8080/secret\r\nContent-Length: 0\r\n\r\n".bytes()
+    parsed_redir: foundation_parse_http_response(url_ok, raw_redir, 64) !! {
+        assert(false)
+        return
+    }
+    assert_eq(parsed_redir.status, 302)
+    assert_eq(parsed_redir.location, Val("http://127.0.0.1:8080/secret"))
+    hop_url: foundation_fetch_resolve_redirect(url_ok, parsed_redir.location ?? "") !! {
+        assert(false)
+        return
+    }
+    if foundation_comptime_http_fetch(hop_url) == {
+        .Err(error) -> assert_eq(error, FoundationFetchError.IO("provider destination resolves to a non-public address"))
+        .Ok(_) -> assert(false)
     }
 }

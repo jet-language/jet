@@ -1,0 +1,59 @@
+// A WebSocket route on a TLS server: the server upgrades the TLS connection
+// itself, so the handshake reply and every frame after it go through the
+// TLS session, and a wss:// client verifies the server and talks to the
+// route's handler. A connection still open when the server stops gets the
+// close with 1001 over the same session.
+use {
+    web: core.web
+    files: core.files
+    server: core.http.server
+    tls: core.net.tls
+    ws: core.net.ws
+}
+
+echo: fn(_request: HTTPRequest, socket: WsConn) WsError! {
+    loop {
+        message: socket.recv()!
+        if message.is_close() { break }
+        if message.is_binary() {
+            socket.send_bytes(message.bytes()!)!
+        } else {
+            socket.send_text("echo:{message.text()!}")!
+        }
+    }
+}
+
+run: fn() {
+    ca: files.read("ca.pem") !! panic("CA fixture")
+    cert: files.read("server.cert.pem") !! panic("server certificate fixture")
+    key: files.read("server.key.pem") !! panic("server key fixture")
+    mux: web.app()
+    mux.websocket("/echo", echo)
+    listener: mux.bind("127.0.0.1:0", tls: server.tls(cert, key)) !! panic("bind TLS server")
+    addr: listener.local_addr() !! panic("server address")
+    port: addr.removeprefix("127.0.0.1:")
+    serving: task { listener.serve() !! panic("serve TLS") }
+    roots: tls.RootCertificates.from_pem(ca.bytes()) !! panic("validate CA")
+    config: tls.ClientConfig.default().with_trust(.CustomOnly(roots)) !! panic("trust policy")
+
+    client: ws.connect_secure("wss://localhost:{port}/echo", config: config.copy()) !! panic("connect wss: {err}")
+    client.send_text("hello") !! panic("send text")
+    text: client.recv() !! panic("recv text")
+    print(text.text() !! panic("text reply"))
+    client.send_bytes([U8]{U8{0}, U8{1}, U8{254}, U8{255}}) !! panic("send bytes")
+    bytes: client.recv() !! panic("recv bytes")
+    print("bytes {bytes.bytes() !! panic("bytes reply")}")
+    client.finish(1000, "done") !! panic("finish")
+    print("finished")
+
+    staying: ws.connect_secure("wss://localhost:{port}/echo", config: config) !! panic("connect wss again: {err}")
+    staying.set_timeout(5s) !! panic("set timeout")
+    staying.send_text("still here") !! panic("send before stop")
+    print((staying.recv() !! panic("recv before stop")).text() !! panic("text before stop"))
+    // The drain ends once the handler does, after the 1001; the grace is
+    // only its ceiling, so a loaded machine still sees the handler return.
+    _: listener.shutdown(5s) !! panic("shutdown TLS server")
+    going: staying.recv() !! panic("recv the server's close")
+    print("server close {going.is_close()} {going.close_code() ?? 0} '{going.close_reason() ?? "-"}'")
+    _: serving.join() !! panic("join TLS server")
+}

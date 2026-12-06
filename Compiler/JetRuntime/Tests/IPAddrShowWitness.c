@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { int64_t family; unsigned char octets[16]; } IP;
 typedef struct { unsigned char *data; int64_t length, capacity; } Text;
 _Static_assert(sizeof(IP) == 24 && offsetof(IP, octets) == 8, "canonical IP24");
@@ -15,7 +16,7 @@ extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
 extern IP *jet_rt_handle_clone_jet_ip_addr(IP *);
 extern void jet_rt_handle_drop_jet_ip_addr(IP *);
 extern bool jet_rt_handle_eq_jet_ip_addr(IP *, IP *);
-extern Text *jet_rt_handle_show_jet_ip_addr(IP *);
+JET_STRING_INTO(jet_rt_handle_show_jet_ip_addr, IP *)
 extern void jet_rt_string_drop(Text *);
 static struct { void *pointer; int64_t size, align; unsigned frees; } watched[4];
 static size_t count;
@@ -42,16 +43,16 @@ static void done(unsigned before) {
     for (size_t i = 0; i < count; ++i) assert(watched[i].frees == 1);
     count = 0;
 }
+// The render is a String value; dropping it frees exactly the blocks it holds.
 static void expect(IP *ip, const char *expected) {
     IP saved = *ip;
-    Text *text = jet_rt_handle_show_jet_ip_addr(ip);
-    assert(text->length == (int64_t)strlen(expected));
-    assert(memcmp(text->data, expected, (size_t)text->length) == 0);
+    JetString text = jet_rt_handle_show_jet_ip_addr(ip);
+    assert(jet_string_len(&text) == (int64_t)strlen(expected));
+    assert(memcmp(jet_string_data(&text), expected, strlen(expected)) == 0);
     assert(memcmp(ip, &saved, sizeof saved) == 0);
-    watch((char *)(text)-8, 104, 8);
-    if((const char *)text->data!=(const char *)text+32) watch(text->data, text->capacity, 1);
+    jet_string_watch_blocks(&text, watch);
     unsigned before = intercepted;
-    jet_rt_string_drop(text);
+    jet_rt_string_drop((Text *)(void *)&text);
     done(before);
 }
 static void address_case(int64_t family, const unsigned char octets[16], const char *expected) {

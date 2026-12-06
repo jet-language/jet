@@ -22,8 +22,7 @@ use {
         jet_driver_display_path,
         jet_driver_doc_callee_key,
     ]
-    jet_foundation.[ASTTables, EffectRowEntry, ExprNode, Func, Item, ModuleCap, Span, StmtNode, ast_expr, ast_stmt, ast_visit_body, diagnostic_line_at]
-    jet_sema.[sema_inline_decode_generated_suffix]
+    jet_foundation.[ast_module_is_template, ast_module_is_code, NameLedger, ASTTables, EffectRowEntry, ExprNode, Func, Item, ModuleCap, Span, StmtNode, ast_visit_body, diagnostic_line_at, ast_expr_if, ast_expr_kind, ast_expr_lambda, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_while, NameTable, ast_name_text, name_empty, ast_list_owned, ast_view_owned, ast_comptime_generated_path_source]
     jet_semindex.[SemSummary, SemWitnesses, semindex_module_alias, semindex_summaries, semindex_summary, semindex_witness, semindex_witnesses]
 }
 
@@ -62,10 +61,16 @@ JetCLIEffectsScope: struct {
 // The innermost function holding the site, its effect-graph key, and the
 // inline module, type and trait caps around the site, outermost first; each
 // cap's `scope` names its rung.
+JetCLIEffectsCap: struct {
+    scope: String,
+    entries: [EffectRowEntry],
+    span: Span,
+}
+
 JetCLIEffectsSite: struct {
     key: String,
     function: Func?,
-    caps: [ModuleCap],
+    caps: [JetCLIEffectsCap],
 }
 
 // One written cap for `--caps`: `kind` is `file`, `module`, `type` or
@@ -81,14 +86,14 @@ JetCLIEffectsCapRow: struct {
 
 // The site the command line names, resolved before anything is compiled. A
 // `:<line>` suffix names a line; no site is the entry `jet run` would pick.
-jet_cli_explain_effects: fn(jet_argv: [String], args: [String], color: Bool, json: Bool, threads: Int?) -[FS, Env]> JetCLIPlan Never! {
+jet_cli_explain_effects: fn(jet_argv: [String], args: [String], color: Bool, json: Bool, threads: Int?) -[FS, Env]> JetCLIPlan {
     fix: "run `{JET_CLI_EXPLAIN_EFFECTS_USAGE}`"
     if args.len() > 3 {
         return jet_cli_fail("E2104", "`jet explain effects` explains one site", jet_cli_why("E2104"), fix, color, JET_DRIVER_EXIT_USAGE)
     }
     caps: jet_cli_has(jet_argv, "--caps")
     ^target: ""
-    if args.len() == 3 -> target = args[2]
+    if args.len() == 3 { target = args[2].copy() }
     ^line: 0
     colon: jet_cli_effects_line_colon(target)
     if colon >= 0 {
@@ -96,17 +101,17 @@ jet_cli_explain_effects: fn(jet_argv: [String], args: [String], color: Bool, jso
         if caps {
             return jet_cli_fail("E2104", "`--caps` lists the effect caps under a file or directory, not at one line", jet_cli_why("E2104"), "drop `:{written_line}`, or drop `--caps`", color, JET_DRIVER_EXIT_USAGE)
         }
-        site: jet_cli_explain_marker_site(target) ?? return jet_cli_fail("E2104", err.message, jet_cli_why("E2104"), "correct the named argument or input, then run the command again", color, JET_DRIVER_EXIT_USAGE)
-        line = Int.parse(written_line) ?? 0
+        site: jet_cli_explain_marker_site(target) !! return jet_cli_fail("E2104", err.message, jet_cli_why("E2104"), "correct the named argument or input, then run the command again", color, JET_DRIVER_EXIT_USAGE)
+        line = Int.parse(written_line) !! return jet_cli_fail("E2104", "`:{written_line}` is not a line number", jet_cli_why("E2104"), "write the line as a whole number", color, JET_DRIVER_EXIT_USAGE)
         target = site.file
     }
     ^file: ""
     ^notice: ""
     if {
         target == "" -> {
-            directory: cli_files.cwd() ?? "."
+            directory: cli_files.cwd() !! "."
             ^notices: [String]{}
-            if jet_cli_resolve_bare_entry("run", directory, jet_cli_option_value(jet_argv, "-p"), false, color, notices) == {
+            if jet_cli_resolve_bare_entry("run", directory, jet_cli_option_value(jet_argv, "-p"), false, color, ^notices) == {
                 .Entry(entry) -> {
                     file = entry.path
                     notice = notices.join("")
@@ -125,13 +130,13 @@ jet_cli_explain_effects: fn(jet_argv: [String], args: [String], color: Bool, jso
             }
         }
         else -> {
-            file = target
+            file = target.copy()
             if !cli_files.is_file(target) && cli_files.is_file("{target}.jet") {
                 file = "{target}.jet"
             }
         }
     }
-    source: cli_files.read(file) ?? return jet_cli_report_done(notice, "E2105", "can't find the file `{file}`", jet_cli_why("E2105"), "check the spelling, or run jet from the folder that contains it", color, JET_DRIVER_EXIT_USER_ERROR)
+    source: cli_files.read(file) !! return jet_cli_report_done(notice, "E2105", "can't find the file `{file}`", jet_cli_why("E2105"), "check the spelling, or run jet from the folder that contains it", color, JET_DRIVER_EXIT_USER_ERROR)
     if line > 0 {
         lines: jet_cli_effects_line_count(source)
         if line > lines {
@@ -142,11 +147,11 @@ jet_cli_explain_effects: fn(jet_argv: [String], args: [String], color: Bool, jso
     // it, so the caps written where its module is declared are in force. A
     // `#!` script is its own program wherever it lives.
     ^site: ""
-    ^entry_file: file
+    ^entry_file: file.copy()
     if target != "" && !cli_files.is_dir(target) && !source.starts_with("#!") {
         if jet_cli_manifest_root(jet_cli_parent(jet_cli_inspect_absolute(file)) ?? ".") == .Val(root) {
             ^notices: [String]{}
-            if jet_cli_resolve_bare_entry("run", root, None, false, color, notices) == .Entry(entry) {
+            if jet_cli_resolve_bare_entry("run", root, None, false, color, ^notices) == .Entry(entry) {
                 site = jet_cli_inspect_absolute(file)
                 entry_file = entry.path
                 notice = notices.join("")
@@ -159,155 +164,299 @@ jet_cli_explain_effects: fn(jet_argv: [String], args: [String], color: Bool, jso
     if caps {
         ^scope: file
         if target == "" {
-            here: cli_files.cwd() ?? "."
+            here: cli_files.cwd() !! "."
             scope = jet_cli_manifest_root(here) ?? here
         }
-        if cli_files.is_dir(target) -> scope = target
-        subject = Val(cli_files.realpath(scope) ?? scope)
+        if cli_files.is_dir(target) { scope = target }
+        subject = Val(cli_files.realpath(scope) !! scope)
     }
-    JetCLIPlan.Inspect{job: JetCLIInspectJob{action: "explain-effects", file: jet_cli_inspect_absolute(entry_file), subject: subject, json: json, color: color, threads: threads, notice: notice, project: false, site: site, line: line}}
+    JetCLIPlan.Inspect{job: JetCLIInspectJob{action: "explain-effects", file: jet_cli_inspect_absolute(entry_file), subject: subject, json: json, color: color, threads: threads.copy(), notice: notice, project: false, site: site, line: line}}
 }
 
 // The index of the `:` before a trailing run of digits, else -1.
-jet_cli_effects_line_colon: fn(target: String) -> Int Never! {
+jet_cli_effects_line_colon: fn(target: String) -> Int {
     bytes: target.bytes()
     ^index: bytes.len()
     loop index > 0 {
         byte: bytes[index - 1]
         if byte == (U8{58}) {
-            if index == bytes.len() -> return -1
+            if index == bytes.len() { return -1 }
             return index - 1
         }
-        if byte < (U8{48}) || byte > (U8{57}) -> return -1
+        if byte < (U8{48}) || byte > (U8{57}) { return -1 }
         index -= 1
     }
     -1
 }
 
 // Lines in `source`; a final newline ends the last line rather than starting one.
-jet_cli_effects_line_count: fn(source: String) -> Int Never! {
+jet_cli_effects_line_count: fn(source: String) -> Int {
     bytes: source.bytes()
     ^count: 0
     loop byte in bytes {
-        if byte == (U8{10}) -> count += 1
+        if byte == (U8{10}) { count += 1 }
     }
-    if bytes.len() > 0 && bytes[bytes.len() - 1] != (U8{10}) -> count += 1
+    if bytes.len() > 0 && bytes[bytes.len() - 1] != (U8{10}) { count += 1 }
     count
 }
 
 // The offset of the first non-blank byte on 1-based `line`, or -1 past the end.
-jet_cli_effects_line_offset: fn(source: String, line: Int) -> Int Never! {
+jet_cli_effects_line_offset: fn(source: String, line: Int) -> Int {
     bytes: source.bytes()
     ^current: 1
     ^index: 0
     loop current < line && index < bytes.len() {
-        if bytes[index] == (U8{10}) -> current += 1
+        if bytes[index] == (U8{10}) { current += 1 }
         index += 1
     }
-    if current < line -> return -1
-    loop index < bytes.len() && (bytes[index] == (U8{32}) || bytes[index] == (U8{9})) -> index += 1
+    if current < line { return -1 }
+    loop index < bytes.len() && (bytes[index] == (U8{32}) || bytes[index] == (U8{9})) { index += 1 }
     index
 }
 
 // `file:line` of `offset` in `doc_module`.
-jet_cli_effects_site: fn(doc_module: JetDriverDocModule, offset: Int) -> String Never! {
+jet_cli_effects_site: fn(doc_module: JetDriverDocModule, offset: Int) -> String {
     "{doc_module.path}:{diagnostic_line_at(doc_module.source, offset)}"
 }
 
-jet_cli_effects_entry_names: fn(entries: [EffectRowEntry]) -> String Never! {
-    names: loop entry in entries -> entry.name
+jet_cli_effects_entry_names: fn(entries: [EffectRowEntry]) -> String {
+    names: [loop entry in entries { entry.name.copy() }]
     names.join(", ")
 }
 
-jet_cli_effects_cap_text: fn(entries: [EffectRowEntry]) -> String Never! {
+jet_cli_effects_cap_text: fn(entries: [EffectRowEntry]) -> String {
     "#FX({jet_cli_effects_entry_names(entries)})"
 }
 
 // A function or lambda row as written: `-[…]>`, `-[]>` for a pure
 // function, or "" when none is written.
-jet_cli_effects_row_text: fn(effects: [EffectRowEntry]?, is_pure: Bool) -> String Never! {
-    if effects == .Val(entries) -> return "-[{jet_cli_effects_entry_names(entries)}]>"
-    if is_pure -> return "-[]>"
+jet_cli_effects_row_text: fn(effects: [EffectRowEntry]?, is_pure: Bool) -> String {
+    if effects == .Val(entries) { return "-[{jet_cli_effects_entry_names(entries)}]>" }
+    if is_pure { return "-[]>" }
     ""
 }
 
-jet_cli_effects_scope_rung: fn(rung: String, text: String, span: Span) -> JetCLIEffectsScope Never! {
-    JetCLIEffectsScope{rung: rung, text: text, span: span, lambda: false, direct: [String]{}, edges: [String]{}}
+jet_cli_effects_scope_rung: fn(rung: String, text: String, span: Span) -> JetCLIEffectsScope {
+    JetCLIEffectsScope{rung: rung.copy(), text: text.copy(), span: span, lambda: false, direct: [String]{}, edges: [String]{}}
 }
 
-jet_cli_effects_holds: fn(span: Span, offset: Int) -> Bool Never! {
+jet_cli_effects_holds: fn(span: Span, offset: Int) -> Bool {
     span.start <= offset && offset < span.end
 }
 
 // Every `#FX` block and comptime scope of `statements` that holds `offset`.
 // Bodies inside expressions (`if` arms, lambdas) are reached through
 // jet_cli_effects_note_expr.
-jet_cli_effects_body_scopes: fn(tables: ASTTables, statements: [StmtNode], offset: Int, scopes: ^[JetCLIEffectsScope]) Never! {
+jet_cli_effects_body_scopes: fn(ast_names: NameTable, tables: ASTTables, statements: [StmtNode], offset: Int, scopes: ^[JetCLIEffectsScope]) {
     loop statement in statements {
-        if ast_stmt(tables, statement) == {
-            .AuthorityScope(caps, _, _, body, span) -> {
+        if ast_stmt_kind(tables, statement) == {
+            .AuthorityScope -> {
+                authority_scope_view: ast_stmt_authority_scope(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                caps: ast_view_owned(authority_scope_view.caps)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(authority_scope_view.body)
+                span: authority_scope_view.span
                 if jet_cli_effects_holds(span, offset) {
-                    names: loop cap in caps -> cap.name
+                    names: [loop cap in caps { ast_name_text(ast_names, cap.name) }]
                     scopes.push(jet_cli_effects_scope_rung("block", "#FX({names.join(", ")})", span))
                 }
-                jet_cli_effects_body_scopes(tables, body, offset, scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
-            .ComptimeBlock(body, _, span) -> {
+            .ComptimeBlock -> {
+                comptime_block_view: ast_stmt_comptime_block(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(comptime_block_view.body)
+                span: comptime_block_view.span
                 if jet_cli_effects_holds(span, offset) {
                     scopes.push(jet_cli_effects_scope_rung("comptime", "Mem only; other effects need `#Impure(\"reason\")`", span))
                 }
-                jet_cli_effects_body_scopes(tables, body, offset, scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
-            .Impure(reason, _, body, span) -> {
+            .Impure -> {
+                impure_view: ast_stmt_impure(tables, statement)
+                reason: impure_view.reason.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(impure_view.body)
+                span: impure_view.span
                 if jet_cli_effects_holds(span, offset) {
-                    scopes.push(jet_cli_effects_scope_rung("comptime", "`#Impure(\"{reason ?? "…"}\")` lifts the Mem-only rule", span))
+                    reason_text: if reason != name_empty() { ast_name_text(ast_names, reason) } else { "…" }
+                    scopes.push(jet_cli_effects_scope_rung("comptime", "`#Impure(\"{reason_text}\")` lifts the Mem-only rule", span))
                 }
-                jet_cli_effects_body_scopes(tables, body, offset, scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
-            .While(_, body, _, _, _) | .For(_, _, _, _, body, _, _, _, _) | .Loop(body, _, _, _) | .CountedLoop(_, _, _, body, _, _, _) | .Unsafe(_, _, body, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .AssumeDet(_, _, body, _) | .Transact(_, _, body, _, _) | .ScopeMember(_, _, _, _, body, _, _, _) -> {
-                jet_cli_effects_body_scopes(tables, body, offset, scopes)
+            .While -> {
+                while_view: ast_stmt_while(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(while_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
-            .Switch(_, arms, else_body, _) | .ComptimeSwitch(_, arms, else_body, _) -> {
-                loop arm in arms -> jet_cli_effects_body_scopes(tables, arm.body, offset, scopes)
+            .For -> {
+                for_view: ast_stmt_for(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(for_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .Loop -> {
+                loop_view: ast_stmt_loop(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(loop_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .CountedLoop -> {
+                counted_loop_view: ast_stmt_counted_loop(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(counted_loop_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .Unsafe -> {
+                unsafe_view: ast_stmt_unsafe(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(unsafe_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .Reactive -> {
+                reactive_view: ast_stmt_reactive(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(reactive_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .Shield -> {
+                shield_view: ast_stmt_shield(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(shield_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .Defer -> {
+                defer_view: ast_stmt_defer(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(defer_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .Switched -> {
+                switched_view: ast_stmt_switched(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(switched_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .Region -> {
+                region_view: ast_stmt_region(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(region_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .Policy -> {
+                policy_view: ast_stmt_policy(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(policy_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .TaskGroup -> {
+                task_group_view: ast_stmt_task_group(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(task_group_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .Layout -> {
+                layout_view: ast_stmt_layout(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(layout_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .ContextBlock -> {
+                context_block_view: ast_stmt_context_block(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(context_block_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .Live -> {
+                live_view: ast_stmt_live(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(live_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .AssumeDet -> {
+                assume_det_view: ast_stmt_assume_det(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(assume_det_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .Transact -> {
+                transact_view: ast_stmt_transact(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(transact_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .ScopeMember -> {
+                scope_member_view: ast_stmt_scope_member(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: ast_view_owned(scope_member_view.body)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+            }
+            .Switch -> {
+                switch_view: ast_stmt_switch(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: ast_view_owned(switch_view.arms)
+                else_body: ast_list_owned(switch_view.else_body)
+                loop arm in arms { jet_cli_effects_body_scopes(ast_names, tables, arm.body, offset, ^scopes) }
                 if else_body == .Val(body) {
-                    jet_cli_effects_body_scopes(tables, body, offset, scopes)
+                    jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
                 }
             }
-            .ComptimeIf(_, _, then_body, else_body, _, _) -> {
-                jet_cli_effects_body_scopes(tables, then_body, offset, scopes)
+            .ComptimeSwitch -> {
+                comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: ast_view_owned(comptime_switch_view.arms)
+                else_body: ast_list_owned(comptime_switch_view.else_body)
+                loop arm in arms { jet_cli_effects_body_scopes(ast_names, tables, arm.body, offset, ^scopes) }
                 if else_body == .Val(body) {
-                    jet_cli_effects_body_scopes(tables, body, offset, scopes)
+                    jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
                 }
             }
-            .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Yield(_, _) | .DeferClose(_, _) -> {}
+            .ComptimeIf -> {
+                comptime_if_view: ast_stmt_comptime_if(tables, statement)
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                then_body: ast_view_owned(comptime_if_view.then_body)
+                else_body: ast_list_owned(comptime_if_view.else_body)
+                jet_cli_effects_body_scopes(ast_names, tables, then_body, offset, ^scopes)
+                if else_body == .Val(body) {
+                    jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
+                }
+            }
+            .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {}
         }
     }
 }
 
 // The expression bodies that hold statements: a lambda holding `offset` is
 // its own function rung, with the effect facts sema settled for it.
-jet_cli_effects_note_expr: fn(tables: ASTTables, scopes: ^[JetCLIEffectsScope], expression: ExprNode, offset: Int) Never! {
-    if ast_expr(tables, expression) == {
-        .Lambda(lambda, _) -> {
+jet_cli_effects_note_expr: fn(ast_names: NameTable, tables: ASTTables, scopes: ^[JetCLIEffectsScope], expression: ExprNode, offset: Int) {
+    if ast_expr_kind(tables, expression) == {
+        .Lambda -> {
+            lambda_view: ast_expr_lambda(tables, expression)
+            lambda: lambda_view.lambda
             if jet_cli_effects_holds(lambda.span, offset) {
                 row: jet_cli_effects_row_text(lambda.effects, false)
-                text: if row == "" -> "lambda (none written)" else -> "lambda {row}"
+                text: if row == "" { "lambda (none written)" } else { "lambda {row}" }
                 scopes.push(JetCLIEffectsScope{rung: "function", text: text, span: lambda.span, lambda: true, direct: lambda.meta.effect_direct.copy(), edges: lambda.meta.effect_call_edges.copy()})
             }
             if lambda.body == .Block(body) {
-                jet_cli_effects_body_scopes(tables, body, offset, scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
         }
-        .If(_, then_body, _, else_body, _, _, _) -> {
-            jet_cli_effects_body_scopes(tables, then_body, offset, scopes)
-            jet_cli_effects_body_scopes(tables, else_body, offset, scopes)
+        .If -> {
+            if_view: ast_expr_if(tables, expression)
+            then_body: if_view.then_body
+            else_body: if_view.else_body
+            jet_cli_effects_body_scopes(ast_names, tables, then_body.copy(), offset, ^scopes)
+            jet_cli_effects_body_scopes(ast_names, tables, else_body.copy(), offset, ^scopes)
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
 }
 
 // Innermost first: a later start, then a shorter span.
-jet_cli_effects_scopes_sorted: fn(scopes: [JetCLIEffectsScope]) -> [JetCLIEffectsScope] Never! {
+jet_cli_effects_scopes_sorted: fn(scopes: [JetCLIEffectsScope]) -> [JetCLIEffectsScope] {
     ^sorted: scopes
     loop index in 1..<sorted.len() {
         value: sorted[index]
@@ -315,11 +464,11 @@ jet_cli_effects_scopes_sorted: fn(scopes: [JetCLIEffectsScope]) -> [JetCLIEffect
         loop position > 0 {
             previous: sorted[position - 1]
             outer: previous.span.start < value.span.start || (previous.span.start == value.span.start && previous.span.end > value.span.end)
-            if !outer -> break
-            sorted[position] = previous
+            if !outer { break }
+            sorted[position] = previous.copy()
             position -= 1
         }
-        sorted[position] = value
+        sorted[position] = value.copy()
     }
     sorted
 }
@@ -329,7 +478,7 @@ jet_cli_effects_scopes_sorted: fn(scopes: [JetCLIEffectsScope]) -> [JetCLIEffect
 // where the module is written, outermost first), so a function an inline
 // module or a generic module instance lowered to a file-level copy keeps
 // them; `caps` adds the type and trait caps around it.
-jet_cli_effects_take: fn(found: ^JetCLIEffectsSite, key: String, function: Func, caps: [ModuleCap], offset: Int) Never! {
+jet_cli_effects_take: fn(ast_names: NameTable, found: ^JetCLIEffectsSite, key: String, function: Func, caps: [JetCLIEffectsCap], offset: Int) {
     if function.compiler_generated || !jet_cli_effects_holds(function.span, offset) {
         return
     }
@@ -338,113 +487,107 @@ jet_cli_effects_take: fn(found: ^JetCLIEffectsSite, key: String, function: Func,
             return
         }
     }
-    found.key = key
+    found.key = key.copy()
     found.function = Val(function.copy())
-    // copy: the site keeps its own caps; `function` stays the caller's.
-    found.caps = function.module_caps.copy()
+    found.caps = [loop cap in function.module_caps { JetCLIEffectsCap{scope: ast_name_text(ast_names, cap.scope), entries: cap.entries.copy(), span: cap.span} }]
     loop cap in caps {
-        // copy: each type or trait cap is the site's own.
-        if cap.scope != "module" -> found.caps.push(cap.copy())
+        if cap.scope != "module" { found.caps.push(cap.copy()) }
     }
 }
 
 // The innermost function holding `offset`, keyed as `jet inspect rights`
 // keys it (jet_cli_rights_collect), and the inline module, type and trait
 // caps around it.
-jet_cli_effects_locate: fn(items: [Item], alias: String, namespace: String, offset: Int, caps: [ModuleCap], found: ^JetCLIEffectsSite) Never! {
+jet_cli_effects_locate: fn(ast_names: NameTable, items: [Item], alias: String, namespace: String, offset: Int, caps: [JetCLIEffectsCap], found: ^JetCLIEffectsSite) {
     loop item in items {
         if item == {
             .Func(function) -> {
-                jet_cli_effects_take(found, "{alias}.{namespace}{function.name}", function, caps, offset)
+                jet_cli_effects_take(ast_names, ^found, "{alias}.{namespace}{ast_name_text(ast_names, function.name)}", function, caps, offset)
             }
             .Impl(definition) -> {
-                ^typed: jet_cli_effects_with_cap(caps, jet_cli_effects_type_cap(items, definition.type_name), "type")
-                if definition.trait_name == .Val(trait_name) {
-                    typed = jet_cli_effects_with_cap(typed, jet_cli_effects_trait_cap(items, trait_name), "trait")
+                type_name: ast_name_text(ast_names, definition.type_name)
+                ^typed: jet_cli_effects_with_cap(caps, jet_cli_effects_type_cap(ast_names, items, type_name), "type")
+                if definition.trait_name != name_empty() {
+                    typed = jet_cli_effects_with_cap(typed, jet_cli_effects_trait_cap(ast_names, items, ast_name_text(ast_names, definition.trait_name)), "trait")
                 }
                 loop method in definition.methods {
-                    jet_cli_effects_take(found, "{alias}.{namespace}{definition.type_name}.{method.name}", method, typed, offset)
+                    jet_cli_effects_take(ast_names, ^found, "{alias}.{namespace}{type_name}.{ast_name_text(ast_names, method.name)}", method, typed, offset)
                 }
             }
             .Struct(definition) -> {
+                def_name: ast_name_text(ast_names, definition.name)
                 typed: jet_cli_effects_with_cap(caps, definition.cap, "type")
                 loop method in definition.methods {
-                    jet_cli_effects_take(found, "{alias}.{namespace}{definition.name}.{method.name}", method, typed, offset)
+                    jet_cli_effects_take(ast_names, ^found, "{alias}.{namespace}{def_name}.{ast_name_text(ast_names, method.name)}", method, typed, offset)
                 }
                 loop block in definition.trait_impls {
-                    traited: jet_cli_effects_with_cap(typed, jet_cli_effects_trait_cap(items, block.trait_name), "trait")
+                    traited: jet_cli_effects_with_cap(typed, jet_cli_effects_trait_cap(ast_names, items, ast_name_text(ast_names, block.trait_name)), "trait")
                     loop method in block.methods {
-                        jet_cli_effects_take(found, "{alias}.{namespace}{definition.name}.{method.name}", method, traited, offset)
+                        jet_cli_effects_take(ast_names, ^found, "{alias}.{namespace}{def_name}.{ast_name_text(ast_names, method.name)}", method, traited, offset)
                     }
                 }
             }
             .Enum(definition) -> {
+                def_name: ast_name_text(ast_names, definition.name)
                 typed: jet_cli_effects_with_cap(caps, definition.cap, "type")
                 loop method in definition.methods {
-                    jet_cli_effects_take(found, "{alias}.{namespace}{definition.name}.{method.name}", method, typed, offset)
+                    jet_cli_effects_take(ast_names, ^found, "{alias}.{namespace}{def_name}.{ast_name_text(ast_names, method.name)}", method, typed, offset)
                 }
                 loop block in definition.trait_impls {
-                    traited: jet_cli_effects_with_cap(typed, jet_cli_effects_trait_cap(items, block.trait_name), "trait")
+                    traited: jet_cli_effects_with_cap(typed, jet_cli_effects_trait_cap(ast_names, items, ast_name_text(ast_names, block.trait_name)), "trait")
                     loop method in block.methods {
-                        jet_cli_effects_take(found, "{alias}.{namespace}{definition.name}.{method.name}", method, traited, offset)
+                        jet_cli_effects_take(ast_names, ^found, "{alias}.{namespace}{def_name}.{ast_name_text(ast_names, method.name)}", method, traited, offset)
                     }
                 }
             }
-            .CodeModule(nested) -> {
+            .Module(nested) -> {
+                // A code module or a template in the checked items (a template's
+                // instances are lowered to file-level functions, found above)
+                // holds its own cap.
                 if nested.body == .Val(body) && jet_cli_effects_holds(nested.span, offset) {
-                    ^inner: caps.copy()
-                    if nested.cap == .Val(cap) -> inner.push(cap.copy())
-                    if found.function == None -> found.caps = inner.copy()
-                    jet_cli_effects_locate(body, alias, "{namespace}{nested.name}__", offset, inner, found)
-                }
-            }
-            .GenericModule(nested) -> {
-                // A template in the checked items (its instances are lowered
-                // to file-level functions, found above) holds its own cap.
-                if jet_cli_effects_holds(nested.span, offset) {
                     // copy: the nested caps extend the caller's, which stay its own.
                     ^inner: caps.copy()
-                    // copy: the template keeps its cap.
-                    if nested.cap == .Val(cap) -> inner.push(cap.copy())
+                    // copy: the module keeps its cap.
+                    if nested.cap == .Val(cap) { inner.push(JetCLIEffectsCap{scope: ast_name_text(ast_names, cap.scope), entries: cap.entries.copy(), span: cap.span}) }
                     // copy: the site keeps the caps; the walk goes on with `inner`.
-                    if found.function == None -> found.caps = inner.copy()
-                    jet_cli_effects_locate(nested.body, alias, "{namespace}{nested.name}__", offset, inner, found)
+                    if found.function == None { found.caps = inner.copy() }
+                    jet_cli_effects_locate(ast_names, body, alias, "{namespace}{ast_name_text(ast_names, nested.name)}__", offset, inner, ^found)
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
 
 // `caps` with a type or trait cap innermost, on the `scope` rung, when one
 // is written.
-jet_cli_effects_with_cap: fn(caps: [ModuleCap], cap: ModuleCap?, scope: String) -> [ModuleCap] Never! {
+jet_cli_effects_with_cap: fn(caps: [JetCLIEffectsCap], cap: ModuleCap?, scope: String) -> [JetCLIEffectsCap] {
     ^typed: caps.copy()
     if cap == .Val(value) {
-        typed.push(ModuleCap{owner: value.owner, scope: scope, entries: value.entries.copy(), span: value.span})
+        typed.push(JetCLIEffectsCap{scope: scope.copy(), entries: value.entries.copy(), span: value.span})
     }
     typed
 }
 
 // The cap of the trait `name` declared beside an impl of it.
-jet_cli_effects_trait_cap: fn(items: [Item], name: String) -> ModuleCap? Never! {
+jet_cli_effects_trait_cap: fn(ast_names: NameTable, items: [Item], name: String) -> ModuleCap? {
     loop item in items {
-        if item == .Trait(definition) && definition.name == name -> return definition.cap
+        if item == .Trait(definition) && ast_name_text(ast_names, definition.name) == name { return definition.cap.copy() }
     }
     None
 }
 
 // The cap of the struct or enum `name` declared beside an impl of it.
-jet_cli_effects_type_cap: fn(items: [Item], name: String) -> ModuleCap? Never! {
+jet_cli_effects_type_cap: fn(ast_names: NameTable, items: [Item], name: String) -> ModuleCap? {
     loop item in items {
         if item == {
             .Struct(definition) -> {
-                if definition.name == name -> return definition.cap
+                if ast_name_text(ast_names, definition.name) == name { return definition.cap.copy() }
             }
             .Enum(definition) -> {
-                if definition.name == name -> return definition.cap
+                if ast_name_text(ast_names, definition.name) == name { return definition.cap.copy() }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     None
@@ -452,54 +595,54 @@ jet_cli_effects_type_cap: fn(items: [Item], name: String) -> ModuleCap? Never! {
 
 // Does `name: module` declared beside `directory` name the file `target`?
 // The loader reads `name.jet`, else `name/module.jet`.
-jet_cli_effects_declares: fn(directory: String, name: String, target: String) -> Bool Never! {
+jet_cli_effects_declares: fn(directory: String, name: String, target: String) -> Bool {
     target == ("{directory}/{name}.jet") || target == ("{directory}/{name}/module.jet")
 }
 
 // The `#FX(…) name: module` caps over the file module `index`, nearest
 // first: the cap where the file is declared, then the caps over the file
 // that declares it.
-jet_cli_effects_file_caps: fn(modules: [JetDriverDocModule], index: Int, depth: Int, rungs: ^[JetCLIEffectsRung]) Never! {
+jet_cli_effects_file_caps: fn(modules: [JetDriverDocModule], index: Int, depth: Int, rungs: ^[JetCLIEffectsRung]) {
     if depth > modules.len() {
         return
     }
     target: modules[index].physical_path
     loop (parent_index, parent) in modules {
-        if parent_index == index -> next
-        directory: jet_cli_parent(parent.physical_path) ?? next
+        if parent_index == index { skip }
+        directory: jet_cli_parent(parent.physical_path) ?? skip
         loop item in parent.items {
-            if item == .CodeModule(definition) && definition.body == None {
-                if !jet_cli_effects_declares(directory, definition.name, target) -> next
+            if item == .Module(definition) && ast_module_is_code(definition) && definition.body == None {
+                if !jet_cli_effects_declares(directory, ast_name_text(parent.ast_names, definition.name), target) { skip }
                 if definition.cap == .Val(cap) {
                     rungs.push(JetCLIEffectsRung{rung: "module", text: jet_cli_effects_cap_text(cap.entries), written: true, site: jet_cli_effects_site(parent, cap.span.start)})
                 }
-                jet_cli_effects_file_caps(modules, parent_index, depth + 1, rungs)
+                jet_cli_effects_file_caps(modules, parent_index, depth + 1, ^rungs)
             }
         }
     }
 }
 
 // The line of the first `authority` row in the manifest, 0 when none.
-jet_cli_effects_authority_line: fn(source: String) -> Int Never! {
+jet_cli_effects_authority_line: fn(source: String) -> Int {
     loop (index, text) in source.split("\n").to_list() {
-        if text.trim().starts_with("authority") -> return index + 1
+        if text.trim().starts_with("authority") { return index + 1 }
     }
     0
 }
 
 // The package rung: the entry package's written `authority` rows, named at
 // the manifest line that writes them.
-jet_cli_effects_package_rung: fn(policy: JetDriverAuthorityPolicy?) -[FS]> JetCLIEffectsRung Never! {
+jet_cli_effects_package_rung: fn(policy: JetDriverAuthorityPolicy?) -[FS]> JetCLIEffectsRung {
     none: JetCLIEffectsRung{rung: "package", text: "(none written)", written: false, site: ""}
-    written: policy ?? return none
+    written: policy.copy() ?? return none
     manifest: written.manifest_path ?? return none
     ^rows: [String]{}
-    if written.allow == .Val(allow) -> rows.push("allow: [{allow.join(", ")}]")
-    if written.deny == .Val(deny) -> rows.push("deny: [{deny.join(", ")}]")
-    if rows.len() == 0 -> return none
+    if written.allow == .Val(allow) { rows.push("allow: [{allow.join(", ")}]") }
+    if written.deny == .Val(deny) { rows.push("deny: [{deny.join(", ")}]") }
+    if rows.len() == 0 { return none }
     shown: jet_driver_display_path(jet_cli_parent(manifest) ?? "", manifest)
-    line: jet_cli_effects_authority_line(cli_files.read(manifest) ?? "")
-    site: if line > 0 -> "{shown}:{line}" else -> shown
+    line: jet_cli_effects_authority_line(cli_files.read(manifest) !! "")
+    site: if line > 0 { "{shown}:{line}" } else { shown }
     JetCLIEffectsRung{rung: "package", text: rows.join(", "), written: true, site: site}
 }
 
@@ -507,41 +650,41 @@ jet_cli_effects_package_rung: fn(policy: JetDriverAuthorityPolicy?) -[FS]> JetCL
 // `Time.Wait`) too: no rung grants those, but a `deny` row or `--deny`
 // refuses them, so the explanation names them. Each chain step reads as its
 // source spells it.
-jet_cli_effects_reach_add: fn(reaches: ^[JetCLIEffectsReach], name: String, chain: [String], site: String) Never! {
+jet_cli_effects_reach_add: fn(reaches: ^[JetCLIEffectsReach], name: String, chain: [String], site: String) {
     loop reach in reaches {
         if reach.name == name {
             return
         }
     }
-    shown: loop step in chain -> jet_cli_effects_source_key(step)
-    reaches.push(JetCLIEffectsReach{name: name, chain: shown, site: site})
+    shown: [loop step in chain { jet_cli_effects_source_key(step) }]
+    reaches.push(JetCLIEffectsReach{name: name.copy(), chain: shown, site: site.copy()})
 }
 
 // A function name as its source spells it: a function of an inline module
 // or a generic module instance, lowered to a generated file-level name
 // (`__jet_counter_dbump`), reads as its source path (`counter.bump`).
-jet_cli_effects_source_name: fn(name: String) -> String Never! {
-    if !name.starts_with("__jet_") -> return name.copy()
-    sema_inline_decode_generated_suffix(name.removeprefix("__jet_")) ?? name
+jet_cli_effects_source_name: fn(name: String) -> String {
+    if !name.starts_with("__jet_") { return name.copy() }
+    ast_comptime_generated_path_source(name.removeprefix("__jet_")) ?? name.copy()
 }
 
 // An effect-graph key (`pricing.rates`, `generic.__jet_counter_dbump`)
 // with each part as its source spells it.
-jet_cli_effects_source_key: fn(key: String) -> String Never! {
-    parts: loop part in key.split(".") -> jet_cli_effects_source_name(part)
+jet_cli_effects_source_key: fn(key: String) -> String {
+    parts: [loop part in key.split(".") { jet_cli_effects_source_name(part) }]
     parts.join(".")
 }
 
-jet_cli_effects_reaches_sorted: fn(reaches: [JetCLIEffectsReach]) -> [JetCLIEffectsReach] Never! {
+jet_cli_effects_reaches_sorted: fn(reaches: [JetCLIEffectsReach]) -> [JetCLIEffectsReach] {
     ^sorted: reaches
     loop index in 1..<sorted.len() {
         value: sorted[index]
         ^position: index
         loop position > 0 && sorted[position - 1].name > value.name {
-            sorted[position] = sorted[position - 1]
+            sorted[position] = sorted[position - 1].copy()
             position -= 1
         }
-        sorted[position] = value
+        sorted[position] = value.copy()
     }
     sorted
 }
@@ -550,23 +693,23 @@ jet_cli_effects_reaches_sorted: fn(reaches: [JetCLIEffectsReach]) -> [JetCLIEffe
 // call chain (the semantic index witness E0749 and `jet inspect rights` name).
 jet_cli_effects_function_reaches: fn(doc_module: JetDriverDocModule, key: String, summaries: [SemSummary], witnesses: SemWitnesses, reaches: ^[JetCLIEffectsReach]) {
     summary: semindex_summary(summaries, key) ?? return
-    effects: if summary.solved.len() > 0 -> summary.solved else -> summary.direct
+    effects: if summary.solved.len() > 0 { summary.solved } else { summary.direct }
     loop name in effects {
         ^chain: [String]{key}
         ^site: ""
         if semindex_witness(witnesses, summaries, key, name) == .Val(witness) {
-            if witness.path.len() > 0 -> chain = witness.path
+            if witness.path.len() > 0 { chain = witness.path }
             if witness.spans.len() > 0 && witness.spans[0].end > 0 {
                 site = jet_cli_effects_site(doc_module, witness.spans[0].start)
             }
         }
-        jet_cli_effects_reach_add(reaches, name, chain, site)
+        jet_cli_effects_reach_add(^reaches, name, chain, site)
     }
 }
 
-jet_cli_effects_raw_summary: fn(summaries: [SemSummary], raw_key: String) -> SemSummary? Never! {
+jet_cli_effects_raw_summary: fn(summaries: [SemSummary], raw_key: String) -> SemSummary? {
     loop summary in summaries {
-        if summary.raw_key == raw_key -> return Val(summary)
+        if summary.raw_key == raw_key { return Val(summary.copy()) }
     }
     None
 }
@@ -576,57 +719,55 @@ jet_cli_effects_raw_summary: fn(summaries: [SemSummary], raw_key: String) -> Sem
 // callee reaches.
 jet_cli_effects_part_reaches: fn(doc_module: JetDriverDocModule, owner: String, direct: [EffectRowEntry], edges: [EffectRowEntry], summaries: [SemSummary], witnesses: SemWitnesses, reaches: ^[JetCLIEffectsReach]) {
     loop entry in direct {
-        jet_cli_effects_reach_add(reaches, entry.name, [String]{owner}, jet_cli_effects_site(doc_module, entry.span.start))
+        jet_cli_effects_reach_add(^reaches, entry.name, [String]{owner}, jet_cli_effects_site(doc_module, entry.span.start))
     }
     loop edge in edges {
-        callee: jet_cli_effects_raw_summary(summaries, edge.name) ?? next
+        callee: jet_cli_effects_raw_summary(summaries, edge.name) ?? skip
         loop name in callee.solved {
             ^chain: [String]{owner}
             if {
                 semindex_witness(witnesses, summaries, callee.key, name) == .Val(witness) && witness.path.len() > 0 -> {
-                    loop part in witness.path -> chain.push(part)
+                    loop part in witness.path { chain.push(part) }
                 }
                 else -> { chain.push(callee.key) }
             }
-            jet_cli_effects_reach_add(reaches, name, chain, jet_cli_effects_site(doc_module, edge.span.start))
+            jet_cli_effects_reach_add(^reaches, name, chain, jet_cli_effects_site(doc_module, edge.span.start))
         }
     }
 }
 
 // A `#FX` block or comptime scope of the function `key`: the direct effects
 // and calls the checker recorded inside `span`.
-jet_cli_effects_span_reaches: fn(doc_module: JetDriverDocModule, key: String, span: Span, summaries: [SemSummary], witnesses: SemWitnesses, reaches: ^[JetCLIEffectsReach]) {
+jet_cli_effects_span_reaches: fn(doc_module: JetDriverDocModule, key: String, span: Span, summaries: [SemSummary], witnesses: SemWitnesses, reaches: ^[JetCLIEffectsReach], name_ledger: NameLedger?{None}) {
     summary: semindex_summary(summaries, key) ?? return
     ^direct: [EffectRowEntry]{}
     loop function in doc_module.functions {
-        if function.key != summary.raw_key -> next
+        if function.key != summary.raw_key { skip }
         loop entry in function.effects.direct_spans {
             if entry.span.start >= span.start && entry.span.end <= span.end {
-                direct.push(EffectRowEntry{name: entry.name, span: entry.span})
+                direct.push(EffectRowEntry{name: entry.name.copy(), span: entry.span})
             }
         }
     }
     ^edges: [EffectRowEntry]{}
     loop fact in doc_module.call_facts {
-        if fact.caller_key != summary.raw_key -> next
-        if fact.span.start < span.start || fact.span.end > span.end -> next
+        if fact.caller_key != summary.raw_key { skip }
+        if fact.span.start < span.start || fact.span.end > span.end { skip }
         if fact.detail == .Val(detail) && detail.foreign_effect_root == .Val(root) {
-            direct.push(EffectRowEntry{name: root, span: fact.span})
+            direct.push(EffectRowEntry{name: root.copy(), span: fact.span})
         }
-        storage: doc_module.name_ledger ?? next
-        permit: storage.guard_read()
-        target: jet_driver_doc_callee_key(permit.value.symbols, fact) ?? next
+        ledger: name_ledger.copy() ?? skip
+        target: jet_driver_doc_callee_key(ledger.symbols, fact) ?? skip
         edges.push(EffectRowEntry{name: target, span: fact.span})
     }
-    jet_cli_effects_part_reaches(doc_module, key, direct, edges, summaries, witnesses, reaches)
+    jet_cli_effects_part_reaches(doc_module, key, direct, edges, summaries, witnesses, ^reaches)
 }
 
 // The span of the first call to `callee` inside `within`, else `within`.
-jet_cli_effects_call_span: fn(doc_module: JetDriverDocModule, callee: String, within: Span) -> Span Never! {
-    storage: doc_module.name_ledger ?? return Span{start: within.start, end: within.end}
-    permit: storage.guard_read()
+jet_cli_effects_call_span: fn(doc_module: JetDriverDocModule, callee: String, within: Span, name_ledger: NameLedger?{None}) -> Span {
+    ledger: name_ledger.copy() ?? return Span{start: within.start, end: within.end}
     loop fact in doc_module.call_facts {
-        target: jet_driver_doc_callee_key(permit.value.symbols, fact) ?? next
+        target: jet_driver_doc_callee_key(ledger.symbols, fact) ?? skip
         if target == callee && fact.span.start >= within.start && fact.span.end <= within.end {
             return Span{start: fact.span.start, end: fact.span.end}
         }
@@ -636,20 +777,20 @@ jet_cli_effects_call_span: fn(doc_module: JetDriverDocModule, callee: String, wi
 
 // `  block     #FX(Net.HTTP)   Source/sync.jet:12`: the text column is
 // `width` wide so every site lines up.
-jet_cli_effects_rung_line: fn(rung: JetCLIEffectsRung, width: Int) -> String Never! {
-    if rung.site == "" -> return "  {jet_cli_pad(rung.rung, 10)}{rung.text}"
+jet_cli_effects_rung_line: fn(rung: JetCLIEffectsRung, width: Int) -> String {
+    if rung.site == "" { return "  {jet_cli_pad(rung.rung, 10)}{rung.text}" }
     "  {jet_cli_pad(rung.rung, 10)}{jet_cli_pad(rung.text, width)}{rung.site}"
 }
 
 // `FS.Read via pricing.rates (main.jet:6)`: the first call after the site's
 // own function, and where the site makes it.
-jet_cli_effects_reach_text: fn(reach: JetCLIEffectsReach) -> String Never! {
-    via: if reach.chain.len() > 1 -> " via {reach.chain[1]}" else -> ""
-    at: if reach.site != "" -> " ({reach.site})" else -> ""
+jet_cli_effects_reach_text: fn(reach: JetCLIEffectsReach) -> String {
+    via: if reach.chain.len() > 1 { " via {reach.chain[1]}" } else { "" }
+    at: if reach.site != "" { " ({reach.site})" } else { "" }
     "{reach.name}{via}{at}"
 }
 
-jet_cli_effects_rung_value: fn(rung: JetCLIEffectsRung) -> JetCLIStatusValue Never! {
+jet_cli_effects_rung_value: fn(rung: JetCLIEffectsRung) -> JetCLIStatusValue {
     jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("rung", jet_cli_status_text(rung.rung)),
@@ -660,7 +801,7 @@ jet_cli_effects_rung_value: fn(rung: JetCLIEffectsRung) -> JetCLIStatusValue Nev
     )
 }
 
-jet_cli_effects_reach_value: fn(reach: JetCLIEffectsReach) -> JetCLIStatusValue Never! {
+jet_cli_effects_reach_value: fn(reach: JetCLIEffectsReach) -> JetCLIStatusValue {
     jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("effect", jet_cli_status_text(reach.name)),
@@ -673,30 +814,29 @@ jet_cli_effects_reach_value: fn(reach: JetCLIEffectsReach) -> JetCLIStatusValue 
 // The ladder at the job's site over one checked program.
 jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIInspectJob) -[FS]> JetDriverVerbOutput {
     modules: result.doc_modules
-    if job.subject == .Val(scope) -> return jet_cli_effects_caps_report(modules, scope, job.json)
-    target: if job.site != "" -> job.site else -> job.file
+    if job.subject == .Val(scope) { return jet_cli_effects_caps_report(modules, scope, job.json) }
+    target: if job.site != "" { job.site.copy() } else { job.file.copy() }
     ^selected: -1
     loop (index, doc_module) in modules {
-        if selected < 0 && jet_cli_rights_selected(doc_module, target) -> selected = index
+        if selected < 0 && jet_cli_rights_selected(doc_module, target) { selected = index }
     }
     if selected < 0 {
         return jet_cli_replay_fail(job, "E2104", "`{target}` is not a module the program `{job.file}` loads", jet_cli_why("E2104"), "name a file the entry loads, or the entry itself", JET_DRIVER_EXIT_USAGE)
     }
     doc_module: modules[selected]
     alias: semindex_module_alias(doc_module)
-    summaries: semindex_summaries(modules)
-    witnesses: semindex_witnesses(summaries, modules)
-    ^offset: -1
-    if job.line > 0 -> offset = jet_cli_effects_line_offset(doc_module.source, job.line)
-    ^found: JetCLIEffectsSite{key: "", function: None, caps: [ModuleCap]{}}
+    summaries: semindex_summaries(modules, result.doc_name_ledger)
+    witnesses: semindex_witnesses(summaries, modules, result.doc_name_ledger)
+    offset: if job.line > 0 { jet_cli_effects_line_offset(doc_module.source, job.line) } else { -1 }
+    ^found: JetCLIEffectsSite{key: "", function: None, caps: [JetCLIEffectsCap]{}}
     if {
         offset >= 0 -> {
-            jet_cli_effects_locate(doc_module.items, alias, "", offset, [ModuleCap]{}, found)
+            jet_cli_effects_locate(doc_module.ast_names, doc_module.items, alias, "", offset, [JetCLIEffectsCap]{}, ^found)
         }
         else -> {
             // A whole file is its module, plus its `run` when it has one.
             loop item in doc_module.items {
-                if item == .Func(function) && function.name == "run" && !function.compiler_generated {
+                if item == .Func(function) && ast_name_text(doc_module.ast_names, function.name) == "run" && !function.compiler_generated {
                     found.key = "{alias}.run"
                     found.function = Val(function.copy())
                 }
@@ -705,49 +845,49 @@ jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIIn
     }
     ^rungs: [JetCLIEffectsRung]{}
     ^reaches: [JetCLIEffectsReach]{}
-    site: if job.line > 0 -> "{doc_module.path}:{job.line}" else -> doc_module.path
+    site: if job.line > 0 { "{doc_module.path}:{job.line}" } else { doc_module.path.copy() }
     ^header: "Effects at {site}, nearest first"
     if {
         found.function == .Val(function) -> {
-            header = "Effects at {site}, in `{jet_cli_effects_source_name(function.name)}`, nearest first"
+            header = "Effects at {site}, in `{jet_cli_effects_source_name(ast_name_text(doc_module.ast_names, function.name))}`, nearest first"
             ^scopes: [JetCLIEffectsScope]{}
             if offset >= 0 {
-                jet_cli_effects_body_scopes(doc_module.tables, function.body, offset, scopes)
-                ast_visit_body(doc_module.tables, function.body, fn(inner: ExprNode) { jet_cli_effects_note_expr(doc_module.tables, scopes, inner, offset) }, true)
+                jet_cli_effects_body_scopes(doc_module.ast_names, doc_module.tables, function.body, offset, ^scopes)
+                ast_visit_body(doc_module.tables, doc_module.tables, function.body, fn(^scopes, inner: ExprNode) { jet_cli_effects_note_expr(doc_module.ast_names, doc_module.tables, ^scopes, inner, offset) }, true)
             }
             ordered: jet_cli_effects_scopes_sorted(scopes)
             loop scope in ordered {
                 rungs.push(JetCLIEffectsRung{rung: scope.rung, text: scope.text, written: true, site: jet_cli_effects_site(doc_module, scope.span.start)})
             }
             row: jet_cli_effects_row_text(function.declared_effects, function.is_pure)
-            rungs.push(JetCLIEffectsRung{rung: "function", text: if row == "" -> "(none written)" else -> row, written: row != "", site: jet_cli_effects_site(doc_module, function.name_span.start)})
+            rungs.push(JetCLIEffectsRung{rung: "function", text: if row == "" { "(none written)" } else { row }, written: row != "", site: jet_cli_effects_site(doc_module, function.name_span.start)})
             if function.is_comptime {
                 rungs.push(JetCLIEffectsRung{rung: "comptime", text: "Mem only; other effects need `#Impure(\"reason\")`", written: true, site: jet_cli_effects_site(doc_module, function.span.start)})
             }
             if {
                 ordered.len() == 0 -> {
-                    jet_cli_effects_function_reaches(doc_module, found.key, summaries, witnesses, reaches)
+                    jet_cli_effects_function_reaches(doc_module, found.key, summaries, witnesses, ^reaches)
                 }
                 ordered[0].lambda -> {
                     lambda_span: ordered[0].span
-                    direct: loop name in ordered[0].direct -> EffectRowEntry{name: name, span: lambda_span}
-                    edges: loop edge in ordered[0].edges -> {
-                        span: jet_cli_effects_call_span(doc_module, edge, lambda_span)
+                    direct: [loop name in ordered[0].direct { EffectRowEntry{name: name, span: lambda_span} }]
+                    edges: [loop edge in ordered[0].edges {
+                        span: jet_cli_effects_call_span(doc_module, edge, lambda_span, result.doc_name_ledger)
                         EffectRowEntry{name: edge, span: span}
-                    }
-                    jet_cli_effects_part_reaches(doc_module, found.key, direct, edges, summaries, witnesses, reaches)
+                    }]
+                    jet_cli_effects_part_reaches(doc_module, found.key, direct, edges, summaries, witnesses, ^reaches)
                 }
                 else -> {
-                    jet_cli_effects_span_reaches(doc_module, found.key, ordered[0].span, summaries, witnesses, reaches)
+                    jet_cli_effects_span_reaches(doc_module, found.key, ordered[0].span, summaries, witnesses, ^reaches, result.doc_name_ledger)
                 }
             }
         }
         else -> {
             // A line outside every function: what the module's functions reach.
             ^views: [JetCLICallableView]{}
-            jet_cli_rights_collect(doc_module.items, alias, "", doc_module.path, views)
+            jet_cli_rights_collect(doc_module.ast_names, doc_module.items, alias, "", doc_module.path, ^views)
             loop view in jet_cli_rights_sorted(views) {
-                jet_cli_effects_function_reaches(doc_module, view.key, summaries, witnesses, reaches)
+                jet_cli_effects_function_reaches(doc_module, view.key, summaries, witnesses, ^reaches)
             }
         }
     }
@@ -757,16 +897,16 @@ jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIIn
     ^cap_rungs: [JetCLIEffectsRung]{}
     loop index in 0..<found.caps.len() {
         cap: found.caps[found.caps.len() - 1 - index]
-        rung: JetCLIEffectsRung{rung: cap.scope, text: jet_cli_effects_cap_text(cap.entries), written: true, site: jet_cli_effects_site(doc_module, cap.span.start)}
-        if cap.scope == "module" -> cap_rungs.push(rung) else -> type_rungs.push(rung)
+        rung: JetCLIEffectsRung{rung: cap.scope.copy(), text: jet_cli_effects_cap_text(cap.entries), written: true, site: jet_cli_effects_site(doc_module, cap.span.start)}
+        if cap.scope == "module" { cap_rungs.push(rung) } else { type_rungs.push(rung) }
     }
     if doc_module.file_cap == .Val(head) {
         cap_rungs.push(JetCLIEffectsRung{rung: "module", text: jet_cli_effects_cap_text(head.entries), written: true, site: jet_cli_effects_site(doc_module, head.span.start)})
     }
-    jet_cli_effects_file_caps(modules, selected, 0, cap_rungs)
+    jet_cli_effects_file_caps(modules, selected, 0, ^cap_rungs)
     ^type_written: false
     loop rung in type_rungs {
-        if rung.rung == "type" -> type_written = true
+        if rung.rung == "type" { type_written = true }
     }
     if !type_written {
         type_rungs.push(JetCLIEffectsRung{rung: "type", text: "(none written)", written: false, site: ""})
@@ -774,109 +914,105 @@ jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIIn
     if cap_rungs.len() == 0 {
         cap_rungs.push(JetCLIEffectsRung{rung: "module", text: "(none written)", written: false, site: ""})
     }
-    loop rung in type_rungs -> rungs.push(rung)
-    loop rung in cap_rungs -> rungs.push(rung)
+    loop rung in type_rungs { rungs.push(rung) }
+    loop rung in cap_rungs { rungs.push(rung) }
     rungs.push(jet_cli_effects_package_rung(result.authority_policy))
     rungs.push(JetCLIEffectsRung{rung: "run", text: JET_CLI_EXPLAIN_EFFECTS_RUN, written: false, site: ""})
     reached: jet_cli_effects_reaches_sorted(reaches)
     if job.json {
         fields: [JetCLIStatusField]{
             jet_cli_status_field("site", jet_cli_status_text(site)),
-            jet_cli_status_field("rungs", jet_cli_status_array(loop rung in rungs -> jet_cli_effects_rung_value(rung))),
-            jet_cli_status_field("reaches", jet_cli_status_array(loop reach in reached -> jet_cli_effects_reach_value(reach))),
+            jet_cli_status_field("rungs", jet_cli_status_array([loop rung in rungs { jet_cli_effects_rung_value(rung) }])),
+            jet_cli_status_field("reaches", jet_cli_status_array([loop reach in reached { jet_cli_effects_reach_value(reach) }])),
         }
         return JetDriverVerbOutput{stdout: "{jet_cli_status_render("explain.effects", true, fields)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
     ^width: 0
     loop rung in rungs {
-        if rung.site != "" && rung.text.len() + 2 > width -> width = rung.text.len() + 2
+        if rung.site != "" && rung.text.len() + 2 > width { width = rung.text.len() + 2 }
     }
-    lines: loop rung in rungs -> jet_cli_effects_rung_line(rung, width)
-    parts: loop reach in reached -> jet_cli_effects_reach_text(reach)
-    reach_line: if parts.len() == 0 -> "nothing" else -> parts.join(", ")
+    lines: [loop rung in rungs { jet_cli_effects_rung_line(rung, width) }]
+    parts: [loop reach in reached { jet_cli_effects_reach_text(reach) }]
+    reach_line: if parts.len() == 0 { "nothing" } else { parts.join(", ") }
     JetDriverVerbOutput{stdout: "{header}\n{lines.join("\n")}\nReaches: {reach_line}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 
-jet_cli_effects_cap_row: fn(doc_module: JetDriverDocModule, cap: ModuleCap, kind: String, name: String) -> JetCLIEffectsCapRow Never! {
-    JetCLIEffectsCapRow{file: doc_module.path, line: diagnostic_line_at(doc_module.source, cap.span.start), cap: jet_cli_effects_cap_text(cap.entries), kind: kind, name: name}
+jet_cli_effects_cap_row: fn(doc_module: JetDriverDocModule, cap: ModuleCap, kind: String, name: String) -> JetCLIEffectsCapRow {
+    JetCLIEffectsCapRow{file: doc_module.path.copy(), line: diagnostic_line_at(doc_module.source, cap.span.start), cap: jet_cli_effects_cap_text(cap.entries), kind: kind.copy(), name: name.copy()}
 }
 
 // `row` unless the same cap is listed already: a module's cap is read both
 // where the module is written and from each function it binds.
-jet_cli_effects_cap_add: fn(rows: ^[JetCLIEffectsCapRow], row: ^^JetCLIEffectsCapRow) Never! {
+jet_cli_effects_cap_add: fn(rows: ^[JetCLIEffectsCapRow], row: ^^JetCLIEffectsCapRow) {
     loop listed in rows {
         if listed.file == row.file && listed.line == row.line && listed.cap == row.cap && listed.kind == row.kind && listed.name == row.name {
             return
         }
     }
-    rows.push(row.move())
+    rows.push(^^row)
 }
 
 // The module caps that bind `function` (Func.module_caps). A generic
 // module's template is gone from the checked items once its instances are
 // lowered, so its cap is read from the functions it binds, under the
 // template's name.
-jet_cli_effects_function_caps: fn(doc_module: JetDriverDocModule, function: Func, rows: ^[JetCLIEffectsCapRow]) Never! {
+jet_cli_effects_function_caps: fn(doc_module: JetDriverDocModule, function: Func, rows: ^[JetCLIEffectsCapRow]) {
     loop cap in function.module_caps {
-        jet_cli_effects_cap_add(rows, jet_cli_effects_cap_row(doc_module, cap, "module", cap.owner))
+        jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "module", ast_name_text(doc_module.ast_names, cap.owner)))
     }
 }
 
-jet_cli_effects_collect_caps: fn(doc_module: JetDriverDocModule, items: [Item], rows: ^[JetCLIEffectsCapRow]) Never! {
+jet_cli_effects_collect_caps: fn(doc_module: JetDriverDocModule, items: [Item], rows: ^[JetCLIEffectsCapRow]) {
     loop item in items {
         if item == {
-            .CodeModule(definition) -> {
-                if definition.cap == .Val(cap) {
-                    jet_cli_effects_cap_add(rows, jet_cli_effects_cap_row(doc_module, cap, "module", definition.name))
-                }
-                if definition.body == .Val(body) {
-                    jet_cli_effects_collect_caps(doc_module, body, rows)
+            .Module(definition) -> {
+                if ast_module_is_code(definition) || ast_module_is_template(definition) {
+                    if definition.cap == .Val(cap) {
+                        jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "module", ast_name_text(doc_module.ast_names, definition.name)))
+                    }
+                    if definition.body == .Val(body) {
+                        jet_cli_effects_collect_caps(doc_module, body, ^rows)
+                    }
                 }
             }
-            .GenericModule(nested) -> {
-                if nested.cap == .Val(cap) {
-                    jet_cli_effects_cap_add(rows, jet_cli_effects_cap_row(doc_module, cap, "module", nested.name))
-                }
-                jet_cli_effects_collect_caps(doc_module, nested.body, rows)
-            }
-            .Func(function) -> { jet_cli_effects_function_caps(doc_module, function, rows) }
+            .Func(function) -> { jet_cli_effects_function_caps(doc_module, function, ^rows) }
             .Impl(definition) -> {
                 loop method in definition.methods {
-                    jet_cli_effects_function_caps(doc_module, method, rows)
+                    jet_cli_effects_function_caps(doc_module, method, ^rows)
                 }
             }
             .Struct(definition) -> {
                 if definition.cap == .Val(cap) {
-                    jet_cli_effects_cap_add(rows, jet_cli_effects_cap_row(doc_module, cap, "type", definition.name))
+                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "type", ast_name_text(doc_module.ast_names, definition.name)))
                 }
                 loop method in definition.methods {
-                    jet_cli_effects_function_caps(doc_module, method, rows)
+                    jet_cli_effects_function_caps(doc_module, method, ^rows)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        jet_cli_effects_function_caps(doc_module, method, rows)
+                        jet_cli_effects_function_caps(doc_module, method, ^rows)
                     }
                 }
             }
             .Enum(definition) -> {
                 if definition.cap == .Val(cap) {
-                    jet_cli_effects_cap_add(rows, jet_cli_effects_cap_row(doc_module, cap, "type", definition.name))
+                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "type", ast_name_text(doc_module.ast_names, definition.name)))
                 }
                 loop method in definition.methods {
-                    jet_cli_effects_function_caps(doc_module, method, rows)
+                    jet_cli_effects_function_caps(doc_module, method, ^rows)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        jet_cli_effects_function_caps(doc_module, method, rows)
+                        jet_cli_effects_function_caps(doc_module, method, ^rows)
                     }
                 }
             }
             .Trait(definition) -> {
                 if definition.cap == .Val(cap) {
-                    jet_cli_effects_cap_add(rows, jet_cli_effects_cap_row(doc_module, cap, "trait", definition.name))
+                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "trait", ast_name_text(doc_module.ast_names, definition.name)))
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -884,15 +1020,15 @@ jet_cli_effects_collect_caps: fn(doc_module: JetDriverDocModule, items: [Item], 
 // `--caps`: every file-head, module, type and trait cap written in a checked
 // module under `scope` (a canonical file or directory path), sorted by path,
 // then line.
-jet_cli_effects_caps_report: fn(modules: [JetDriverDocModule], scope: String, json: Bool) -[FS]> JetDriverVerbOutput Never! {
+jet_cli_effects_caps_report: fn(modules: [JetDriverDocModule], scope: String, json: Bool) -[FS]> JetDriverVerbOutput {
     ^rows: [JetCLIEffectsCapRow]{}
     loop doc_module in modules {
-        path: cli_files.realpath(doc_module.physical_path) ?? doc_module.physical_path
-        if path != scope && !path.starts_with("{scope}/") -> next
+        path: cli_files.realpath(doc_module.physical_path) !! doc_module.physical_path.copy()
+        if path != scope && !path.starts_with("{scope}/") { skip }
         if doc_module.file_cap == .Val(head) {
             rows.push(jet_cli_effects_cap_row(doc_module, head, "file", ""))
         }
-        jet_cli_effects_collect_caps(doc_module, doc_module.items, rows)
+        jet_cli_effects_collect_caps(doc_module, doc_module.items, ^rows)
     }
     loop index in 1..<rows.len() {
         value: rows[index]
@@ -900,14 +1036,14 @@ jet_cli_effects_caps_report: fn(modules: [JetDriverDocModule], scope: String, js
         loop position > 0 {
             previous: rows[position - 1]
             after: previous.file > value.file || (previous.file == value.file && previous.line > value.line)
-            if !after -> break
-            rows[position] = previous
+            if !after { break }
+            rows[position] = previous.copy()
             position -= 1
         }
-        rows[position] = value
+        rows[position] = value.copy()
     }
     if json {
-        values: loop row in rows -> jet_cli_status_object(
+        values: [loop row in rows { jet_cli_status_object(
             [JetCLIStatusField]{
                 jet_cli_status_field("file", jet_cli_status_text(row.file)),
                 jet_cli_status_field("line", jet_cli_status_int(row.line)),
@@ -915,7 +1051,7 @@ jet_cli_effects_caps_report: fn(modules: [JetDriverDocModule], scope: String, js
                 jet_cli_status_field("kind", jet_cli_status_text(row.kind)),
                 jet_cli_status_field("name", jet_cli_status_text(row.name)),
             },
-        )
+        ) }]
         fields: [JetCLIStatusField]{
             jet_cli_status_field("scope", jet_cli_status_text(scope)),
             jet_cli_status_field("caps", jet_cli_status_array(values)),
@@ -925,6 +1061,6 @@ jet_cli_effects_caps_report: fn(modules: [JetDriverDocModule], scope: String, js
     if rows.len() == 0 {
         return JetDriverVerbOutput{stdout: "(none written)\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
-    lines: loop row in rows -> if row.name == "" -> "{row.file}:{row.line}  {row.cap}  {row.kind}" else -> "{row.file}:{row.line}  {row.cap}  {row.kind} {row.name}"
+    lines: [loop row in rows { if row.name == "" { "{row.file}:{row.line}  {row.cap}  {row.kind}" } else { "{row.file}:{row.line}  {row.cap}  {row.kind} {row.name}" } }]
     JetDriverVerbOutput{stdout: "{lines.join("\n")}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }

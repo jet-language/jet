@@ -1,0 +1,24 @@
+# Port of tests/cffi.rs:3145-3248; separate worker roots building one bridge key at once.
+# ORACLE-LITERAL stdout tests/cffi.rs:3193. Each run builds the helper under the key's build
+# lock and publishes it in the shared Cargo target: one helper artifact and one provenance
+# sidecar per key.
+requires: tool:cargo
+fixture: ConcurrentBridge.fixture
+env: NO_COLOR=1
+env: JET_FFI_CACHE_DIR={work}/ffi-cache
+mkdir: ffi-cache
+spawn worker0: jet run --profile debug main.jet
+cwd: w0
+spawn worker1: jet run --profile debug main.jet
+cwd: w1
+wait: worker0
+exit: 0
+stdout: = base64.out
+wait: worker1
+exit: 0
+stdout: = base64.out
+entries: ffi-cache kind dir name != "deps" = 1 # original predicate
+capture: key = sole-entry ffi-cache kind dir name != "deps"
+file: {cap:key}/.build-lock absent
+entries: ffi-cache/deps recursive name ^= "libjet_ffi_" name $= ".a" parent = "release" = 1 # native staticlib counterpart of original one-rlib predicate
+entries: ffi-cache/deps recursive name ^= "jet_ffi_" name $= ".provenance" = 1 # one provenance sidecar for the key

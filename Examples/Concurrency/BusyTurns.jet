@@ -5,14 +5,14 @@
 // its turn although none of them ever waits.
 package: {
     name: "busy_turns"
-    authority: { allow: [Env, IO, Mem.Alloc] }
+    authority: { allow: [Env, IO] }
 }
 
 use os: core.sys
 
 spin: fn(done: Atomic<Bool>) -> Int {
     ^turns: 0
-    loop !done.load() -> turns += 1
+    loop !done.load() { turns += 1 }
     turns
 }
 
@@ -24,16 +24,16 @@ finish: fn(done: Atomic<Bool>) -> Int {
 // The tasks share `done`, the owner's one flag, so they run in a group the
 // flag outlives.
 run: fn() {
-    done: Atomic<Bool>.try_new(false) ?? panic("no flag")
+    done: Atomic<Bool>.try_new(false) !! panic("no flag")
     busy: os.cpu_count() * 2 + 2
-    task.group turns {
+    turns: #Task(.Group) {
         ^handles: [Task<Int>]{}
-        loop _ in 0..<busy -> handles.push(task spin(done))
-        last: task finish(done)
-        print(last.join() ?? panic("the last task failed"))
+        loop _ in 0..<busy { handles.push(#Task spin(done)) }
+        last: #Task finish(done)
+        print(last.join() !! panic("the last task failed"))
         ^stopped: 0
         loop handle in handles {
-            if (handle.join() ?? -1) >= 0 -> stopped += 1
+            if (handle.join() !! -1) >= 0 { stopped += 1 }
         }
         print(stopped == busy)
     }

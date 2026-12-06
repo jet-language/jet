@@ -1,0 +1,38 @@
+# Claim: a path the user types for a `Path` input of a script's `#CLI` entry
+# grants reading it. `./wc.jet notes.txt` on a terminal reads notes.txt with
+# no prompt and no flag, and its one notice line names the path as granted by
+# argument. In a run whose reads are confined to ./data, the designated
+# notes.txt is still read while other.txt, named through the plain-text
+# `--also`, is refused by the host sandbox; the same holds on --release.
+# Typing other.txt for the `Path` input designates it in turn.
+fixture: CLIPathDesignatesRead.fixture
+requires: os:unix
+env: NO_COLOR=1
+env: XDG_STATE_HOME={work}/state
+env: XDG_CACHE_HOME={work}/cache
+chmod: wc.jet 755
+mkdir: bin
+symlink: {jet} bin/jet
+step script: ./wc.jet notes.txt
+env: PATH={work}/bin:{env:PATH}
+pty: true
+exit: 0
+stdout: ~ "input: three apples" # the designated file is read with no prompt and no flag
+stdout: ~ "reading `notes.txt` is granted by argument (-A hides this)" # the one notice line names the designated path
+stdout: !~ "Run it?" # nothing asks
+step confined: jet run --allow 'FS.Read("./data")' wc.jet -- notes.txt --also other.txt
+exit: 0
+stdout: ~ "input: three apples\n" # the designated path joins the confined run's read scope
+stdout: ~ "also: Permission denied." # the host sandbox refuses a file the command line names only as text
+stdout: !~ "other pears" # the refused file's text never reaches the program
+stderr: = ""
+step confined_release: jet run --release --allow 'FS.Read("./data")' wc.jet -- notes.txt --also other.txt
+exit: 0
+stdout: ~ "input: three apples\n" # release: the designated path is read
+stdout: ~ "also: Permission denied." # release: the other file stays refused
+stdout: !~ "other pears" # release: the refused file's text never reaches the program
+stderr: = ""
+step confined_named: jet run --allow 'FS.Read("./data")' wc.jet -- --input other.txt
+exit: 0
+stdout: = "input: other pears\n" # the named `--input` form designates as the positional form does
+stderr: = ""

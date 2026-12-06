@@ -8,9 +8,10 @@ Run a lesson from the repository root, for example `jet run Examples/Types/<Less
 
 - [AnonymousUnions](AnonymousUnions.jet) — Anonymous unions are structural enum sugar.
 - [AsField](AsField.jet) — `#As` on one stored field lets the struct pass where that field's type is expected, read as that field.
-- [Authority](Authority/) — Authority is the one rights value that crosses process, plugin, and session boundaries.
+- [Authority](Authority/) — Authority is the one rights value that crosses process, sandbox, and session boundaries.
 - [CapabilityBundles](CapabilityBundles.jet) — Operation bundles on nominal `distinct` types.
 - [ConstructionOrder](ConstructionOrder.jet) — struct literals and named enum payloads evaluate their field values in the order they are written, not the order the type declares its fields.
+- [DeclaredFacts](DeclaredFacts.jet) — A package type states `#!Copy` (moves, never copies) or `#Local` (stays on its thread) as Core's types do, and a record holding one gets the fact too.
 - [DistinctForwarding](DistinctForwarding.jet) — A distinct type forwards the traits it names from its base type, and each forwarded member behaves exactly as the base type's: `#Comparable` orders a…
 - [DistinctTypes](DistinctTypes.jet) — Distinct types.
 - [DotConstruction](DotConstruction.jet)
@@ -22,7 +23,7 @@ Run a lesson from the repository root, for example `jet run Examples/Types/<Less
 - [Enums](Enums.jet) — Enums and exhaustive when.
 - [FloatToF32](FloatToF32.jet) — `F32{x}` narrows a Float to the nearest F32 and stops when `x` is out of F32's range; `F32.from_float(x)` reports that case as an Err instead.
 - [InBodyMarkers](InBodyMarkers.jet) — A declaration's markers may be written as lines inside its body: `#X: value` is the same marker as `#X(value)` above the declaration.
-- [InferredNew](InferredNew.jet) — Fresh hidden-state construction may omit its receiver when the surrounding expected type selects exactly one type.
+- [InferredStaticCall](InferredStaticCall.jet) — A leading-dot call `.name(...)` calls a static method of the type its slot expects, whatever the method's name. A `T?` slot looks on `T`.
 - [ListElementInference](ListElementInference.jet) — List elements infer one type from a named head or annotation.
 - [MultiHeadFunctions](MultiHeadFunctions.jet) — Ordered enum-shaped heads fold into one table.
 - [NestedEnumGroups](NestedEnumGroups.jet)
@@ -33,15 +34,19 @@ Run a lesson from the repository root, for example `jet run Examples/Types/<Less
 - [RecursiveNamedVariant](RecursiveNamedVariant.jet) — Recursive named-payload variants: `IntExpr.Add{…}` boxes each recursive field invisibly, and derived equality and ordering recurse through them.
 - [RecursiveRecord](RecursiveRecord.jet) — Value copies form finite snapshots.
 - [Refinements](Refinements.jet) — One interval fact feeds the fixed-list index prover, so `faces[roll.raw() - 1]` needs no runtime bounds check.
-- [RenderableVarargs](RenderableVarargs.jet) — `parts: ...Renderable` — a trait-bounded heterogeneous variadic.
+- [RenderableVarargs](RenderableVarargs.jet) — `parts: ...Display` — a trait-bounded heterogeneous variadic.
 - [SelfReturn](SelfReturn.jet) — `Self` in a method signature names the impl's type: a static `-> Self` method returns that type, so methods chain on its result.
-- [StateLists](StateLists.jet) — State lists: a type lists its states and the moves between them once, in a `state { }` block, and each method's types name the move it makes.
-- [StateMachine](StateMachine.jet) — State machines: struct and enum `state { }` transition graphs with state groups, state-typed parameters and results, and exhaustive dispatch.
+- [StateLists](StateLists.jet) — State lists: a type lists its states and the moves between them once, in a `States{ }` member, and each method's types name the move it makes.
+- [StateMachine](StateMachine.jet) — State machines: struct and enum `States{ }` transition graphs with state groups, state-typed parameters and results, and exhaustive dispatch.
+- [StatesDSL](StatesDSL.jet) — `States{…}` is a Core DSL: a struct or enum body's state list, a generic type's included, and a `States` value whose `shape` lists the states, moves and groups it read.
+- [StaticNew](StaticNew.jet) — A static method named `new` is an ordinary static method. Most `new`s make their own type, but like any static method one may return another type.
 - [Structs](Structs.jet)
 - [TypeAlias](TypeAlias.jet) — Transparent generic type aliases shorten fallible signatures.
 - [TypedLiteralForms](TypedLiteralForms.jet) — Universal typed-literal Type{ body } form.
+- [TypeBehaviorMarkers](TypeBehaviorMarkers.jet) — Type-behavior markers state how a type's values behave, each on the type or function itself.
 - [TypeMarksSuffix](TypeMarksSuffix.jet) — `?` and `!` follow the type they mark.
 - [TypeState](TypeState.jet) — Typestate: order-of-events safety, checked at compile time.
+- [UpdateLiterals](UpdateLiterals.jet) — An update literal builds a new value from a base: the fields it writes replace the base's, and one `...base`, written last, supplies the rest.
 
 ## Generics
 
@@ -81,7 +86,7 @@ Run a lesson from the repository root, for example `jet run Examples/Types/<Less
 - [TraitConstants](Traits/TraitConstants.jet) — Trait constants: a trait declares `name: Type` (with a default as `name: Type{value}`), each implementation gives `name: value`, and code reads `Type.name`…
 - [Traits](Traits/Traits.jet)
 - [TraitValueSlots](Traits/TraitValueSlots.jet)
-- [UserCheckedTextShape](Traits/UserCheckedTextShape.jet) — A user trait with the shape of the Prelude's `CheckedText`: one associated error type, a pure checker that fails with it, and a pure generic encoder.
+- [UserDSLShape](Traits/UserDSLShape.jet) — A user trait with the shape of the Prelude's `DSL`: an associated shape type, a pure parser that returns a `DSLParseResult`, and a pure generic encoder.
 - [UserDefined](Traits/UserDefined.jet) — Existing symbols dispatch through ordinary trait hooks.
 - [UserDisplayDebug](Traits/UserDisplayDebug.jet)
 

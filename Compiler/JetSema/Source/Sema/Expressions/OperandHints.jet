@@ -1,0 +1,373 @@
+// Operand hints: the expected form of a binary operand (decimal, machine
+// float, unit), and the fixes a mismatched operator names.
+use jet_foundation.[
+    ast_over_name_text,
+    NAME_ERR,
+    NAME_KW_NONE,
+    NAME_OK,
+    NAME_VAL,
+    NameTable,
+    name_empty,
+    BinOp,
+    NodeKind,
+    Diagnostic,
+    Span,
+    Type,
+    UnOp,
+    type_identity_equal,
+    type_name,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_binary,
+    ast_over_expr_call,
+    ast_over_expr_enum_lit,
+    ast_over_expr_float,
+    ast_over_expr_kind,
+    ast_over_expr_paren,
+    ast_over_expr_struct_lit,
+    ast_over_expr_typed_lit,
+    ast_over_expr_unary,
+    TYPE_ID_FLOAT,
+    TYPE_ID_STRING,
+    TypeID,
+    Interner,
+    InternerDelta,
+    TYPE_ID_FLOAT32,
+    interner,
+    type_is_none,
+    type_none,
+    type_view,
+    TypeView,
+    types_make,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
+]
+
+// The spelling of a decimal literal under any number of parentheses.
+sema_expr_paren_decimal_spelling: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Float -> {
+            float_view: ast_over_expr_float(tables, own, expr)
+            raw: float_view.raw
+            if raw != name_empty() { Val(ast_over_name_text(ast_names, own, raw)) } else { None }
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expr)
+            inner: paren_view.value
+            sema_expr_paren_decimal_spelling(ast_names, tables, own, inner)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
+    }
+}
+
+// Whether an expected type calls for exact `Decimal` (including a union that
+// holds `Decimal` and no machine float).
+sema_expr_expects_decimal: fn(type_table: Interner, type_delta: [InternerDelta], expected: TypeID) -> Bool {
+    if !type_is_none(expected) {
+        ty: TypeID{id: expected.id}
+        unwrapped: sema_expr_unwrap_tag(type_table, type_delta, ty)
+        if sema_expr_precise_name(type_table, type_delta, unwrapped) == (Val("Decimal")) { return true }
+        if types_view(type_table, type_delta, unwrapped) == .Union(members) { return sema_expr_union_decimal(type_table, type_delta, members) }
+    }
+    false
+}
+
+sema_expr_union_decimal: fn(type_table: Interner, type_delta: [InternerDelta], members: [TypeID]) -> Bool {
+    ^has_decimal: false
+    loop member in members {
+        if member == TYPE_ID_FLOAT || member == TYPE_ID_FLOAT32 { return false }
+        if sema_expr_precise_name(type_table, type_delta, member) == (Val("Decimal")) { has_decimal = true }
+    }
+    has_decimal
+}
+
+// An untyped decimal literal defaults to machine Float (F64) and parses as
+// exact Decimal whenever a Decimal carrier is expected.
+sema_expr_expects_machine_float: fn(type_table: Interner, type_delta: ^[InternerDelta], expected: TypeID) -> Bool {
+    if (!type_is_none(expected) && types_view(type_table, type_delta, expected) == .Union(members)) { return !type_is_none(sema_expr_union_machine_float(type_table, ^type_delta, members)) }
+    expected == (Val(TYPE_ID_FLOAT)) || expected == (Val(TYPE_ID_FLOAT32)) || expected == (Val(sema_dyn_type(type_table, ^type_delta)))
+}
+
+// The machine float a union slot takes for a decimal literal: Float when it
+// is a member, else F32; None when the union has neither.
+sema_expr_union_machine_float: fn(type_table: Interner, type_delta: ^[InternerDelta], members: [TypeID]) -> TypeID {
+    ^float: false
+    ^narrow: false
+    loop member in members {
+        if member == TYPE_ID_FLOAT { float = true }
+        if member == TYPE_ID_FLOAT32 { narrow = true }
+    }
+    if float { return TYPE_ID_FLOAT }
+    if narrow { return if Val(Type.Float32) == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() } }
+    type_none()
+}
+
+sema_expr_decimal_literal: fn(type_table: Interner, type_delta: ^[InternerDelta], text: String, span: Span) -> TExpr {
+    spelling: sema_tree_node(type_table, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: text.copy()}}}, span)
+    sema_tree_node(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_DECIMAL}), TExprKind.PreciseBuiltin{type_name: "Decimal", function: "from_str", args: [TExpr]{spelling}}, span)
+}
+
+sema_expr_float_literal: fn(type_delta: ^[InternerDelta], value: Float, is_f32: Bool, raw: String?, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    if raw == .Val(text) {
+        if sema_expr_expects_decimal(program.registration_graph.interner, type_delta, expected) {
+            decimal_literal: sema_expr_decimal_literal(program.registration_graph.interner, ^type_delta, text, span)
+            return sema_expr_expected_owned(^type_delta, decimal_literal, expected, environment, program, ^check.diagnostics)
+        }
+    }
+    ^ty: TYPE_ID_FLOAT
+    if expected == (Val(TYPE_ID_FLOAT32)) || (is_f32 && expected != (Val(TYPE_ID_FLOAT))) {
+        ty = TYPE_ID_FLOAT32
+    }
+    if (!type_is_none(expected) && types_view(program.registration_graph.interner, type_delta, expected) == .Union(members)) {
+        machine: sema_expr_union_machine_float(program.registration_graph.interner, ^type_delta, members)
+        if !type_is_none(machine) { ty = machine }
+    }
+    sema_expr_expected_owned(^type_delta, sema_node(program.registration_graph.interner, ^check.context, ty, NodeKind.FloatLit{value: value}, span), expected, environment, program, ^check.diagnostics)
+}
+
+// The opposite Dyn operand contextualizes a fractional literal without
+// rechecking either expression (Decimal variables still do not auto-wrap).
+sema_dyn_float_literal_value: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Float? {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Float -> {
+            float_view: ast_over_expr_float(tables, own, expr)
+            value: float_view.value
+            is_f32: float_view.is_f32
+            if is_f32 { None } else { Val(value) }
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expr)
+            inner: paren_view.value
+            sema_dyn_float_literal_value(tables, own, inner)
+        }
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, expr)
+            op: unary_view.op
+            inner: unary_view.operand
+            if op == UnOp.Neg { Val(-(sema_dyn_float_literal_value(tables, own, inner) ?? return None)) } else { None }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
+    }
+}
+
+// Whether a decimal literal operand wants the expected type. A binary's left
+// operand also inherits the surrounding expectation, so `through_binary`
+// follows it for an operand that is itself checked under that expectation.
+// A loop, not recursion: a left operand chain is as long as its source.
+sema_expr_decimal_literal_operand: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, through_binary: Bool) -> Bool {
+    ^current: expr
+    loop {
+        if ast_over_expr_kind(tables, own, current) == {
+            .Paren -> {
+                paren_view: ast_over_expr_paren(tables, own, current)
+                inner: paren_view.value
+                current = inner
+            }
+            .Unary -> {
+                unary_view: ast_over_expr_unary(tables, own, current)
+                op: unary_view.op
+                inner: unary_view.operand
+                if op != UnOp.Neg { return false }
+                current = inner
+            }
+            .Binary -> {
+                binary_view: ast_over_expr_binary(tables, own, current)
+                left: binary_view.left
+                if !through_binary { return false }
+                current = left
+            }
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> break
+        }
+    }
+    ast_over_expr_kind(tables, own, current) == .Float
+}
+
+sema_expr_measurement_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == .Apply(name, _) { return name == "Measurement" }
+    false
+}
+
+sema_expr_scalable_unit_type: fn(type_delta: [InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    sema_expr_unit_fact(type_delta, ty, environment, program) != None || sema_expr_unit_dimension(type_delta, ty, environment, program) != None
+}
+
+// A name's or field's known type, a unit literal, a unit-receiver call, or
+// `measurement(...)` is a known unit or measurement; only those right operands
+// are probed.
+sema_expr_unit_probe_shape: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Ident | .Field | .UnitLit | .Index | .TypedLit -> true
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expr)
+            inner: paren_view.value
+            sema_expr_unit_probe_shape(tables, own, inner)
+        }
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, expr)
+            op: unary_view.op
+            inner: unary_view.operand
+            op == UnOp.Neg && sema_expr_unit_probe_shape(tables, own, inner)
+        }
+        .MethodCall | .Call -> true
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Binary | .CompareChain | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
+    }
+}
+
+// The left operand keeps the surrounding expectation, and a literal before a
+// Decimal, F32, measurement, or scalable unit adopts that carrier symmetrically.
+sema_expr_decimal_lhs_expected: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, decimal: Bool, right: ExprNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TypeID {
+    if !decimal { return type_none() }
+    // copy: the left-hand expectation is a new owned Type equal to `expected`, the caller's
+    // expectation (a read parameter), which the caller keeps for the right side.
+    if sema_expr_expects_machine_float(program.registration_graph.interner, ^type_delta, expected) || sema_expr_expects_decimal(program.registration_graph.interner, type_delta, expected) { return expected.copy() }
+    if !sema_expr_unit_probe_shape(tables, check.tables_own, right) { return type_none() }
+    ^probe_diagnostics: [Diagnostic]{}
+    probed: sema_probe_expression(^type_delta, tables, right, type_none(), program, environment, ^check, ^probe_diagnostics) ?? return type_none()
+    if sema_expr_same_type_operator(op) {
+        if sema_expr_precise_name(program.registration_graph.interner, type_delta, probed.ty) == (Val("Decimal")) { return probed.ty }
+        if probed.ty == TYPE_ID_FLOAT32 { return if Val(Type.Float32) == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() } }
+    }
+    if sema_expr_measurement_type(program.registration_graph.interner, type_delta, probed.ty) || ((op == BinOp.Mul || op == BinOp.Div) && sema_expr_scalable_unit_type(type_delta, probed.ty, environment, program)) {
+        return TYPE_ID_FLOAT
+    }
+    // A scalar scales a math value by its lane scalar (`2.0 * v`).
+    if op == BinOp.Mul || op == BinOp.Div {
+        if sema_expr_math_leaf_name(program.registration_graph.interner, type_delta, probed.ty) == .Val(math) {
+            return sema_call_math_scalar_type(math)
+        }
+    }
+    type_none()
+}
+
+// For arithmetic and comparison a decimal literal on the right takes the left
+// operand's type, and Float beside a measurement or a scalable unit under `*`
+// or `/`.
+sema_expr_decimal_rhs_expected: fn(type_delta: ^[InternerDelta], op: BinOp, lhs: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TypeID {
+    if !sema_expr_same_type_operator(op) { return type_none() }
+    if sema_expr_measurement_type(program.registration_graph.interner, type_delta, lhs) { return TYPE_ID_FLOAT }
+    if sema_dyn_is_type(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, lhs, environment, program)) {
+        return TYPE_ID_FLOAT
+    }
+    if (op == BinOp.Mul || op == BinOp.Div) && sema_expr_scalable_unit_type(type_delta, lhs, environment, program) {
+        return TYPE_ID_FLOAT
+    }
+    // A math value scales by its lane scalar (`v * 2.0`).
+    if op == BinOp.Mul || op == BinOp.Div {
+        if sema_expr_math_leaf_name(program.registration_graph.interner, type_delta, lhs) == .Val(math) {
+            return sema_call_math_scalar_type(math)
+        }
+    }
+    // A decimal literal beside Decimal adopts exact Decimal; beside Complex or
+    // Quaternion it adopts Float.
+    precise_lhs: sema_expr_precise_name(program.registration_graph.interner, type_delta, lhs)
+    if precise_lhs == (Val("Decimal")) { return TypeID{id: lhs.id} }
+    if precise_lhs == (Val("Complex")) || precise_lhs == (Val("Quaternion")) { return TYPE_ID_FLOAT }
+    if lhs == TYPE_ID_FLOAT || lhs == TYPE_ID_FLOAT32 { return TypeID{id: lhs.id} }
+    type_none()
+}
+
+sema_expr_same_type_operator: fn(op: BinOp) -> Bool {
+    op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div || op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Compare || op == BinOp.Lt || op == BinOp.Le || op == BinOp.Gt || op == BinOp.Ge
+}
+
+// Beyond the decimal literal, an inferred struct literal, an untyped typed
+// literal, a contextual enum case (`.Red`, `Val(x)`), or a bare `None` needs
+// the surrounding type, which a same-type operator takes from its left operand.
+sema_expr_wants_expected_form: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expr)
+            inner: paren_view.value
+            sema_expr_wants_expected_form(type_table, ^type_delta, ast_names, tables, own, inner)
+        }
+        .Unary -> {
+            unary_view: ast_over_expr_unary(tables, own, expr)
+            op: unary_view.op
+            inner: unary_view.operand
+            op == UnOp.Neg && sema_expr_wants_expected_form(type_table, ^type_delta, ast_names, tables, own, inner)
+        }
+        .StructLit -> {
+            struct_lit_view: ast_over_expr_struct_lit(tables, own, expr)
+            inferred: struct_lit_view.inferred
+            inferred
+        }
+        .TypedLit -> {
+            typed_lit_view: ast_over_expr_typed_lit(tables, own, expr)
+            head: typed_lit_view.head
+            type_is_none(if head == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() })
+        }
+        .EnumLit -> {
+            enum_lit_view: ast_over_expr_enum_lit(tables, own, expr)
+            type_name: enum_lit_view.type_name
+            type_name == name_empty()
+        }
+        .Absent | .Present | .Ok | .Err -> true
+        .Call -> {
+            call_view: ast_over_expr_call(tables, own, expr)
+            call: call_view.call
+            (call.name == NAME_OK || call.name == NAME_ERR) && call.args.len() <= 1
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .Tainted | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
+    }
+}
+
+// The left operand's type reaches such a right operand only as an inference
+// hint, then the plain side of `==`/`!=` is lifted. An optional builder
+// (`Val(x)`, `None`) compared with a plain left operand (a flow-refined `x`
+// after `if x == None { … }`) is built at the lifted `T?`.
+sema_expr_rhs_hint: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, op: BinOp, left: TypeID, right: ExprNode) -> TypeID {
+    // copy: the right-hand hint is a new owned Type; `left` stays on the left operand's node.
+    if (op == BinOp.Eq || op == BinOp.Ne) && !(types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, left)) == .Option(_)) && sema_expr_optional_builder(ast_names, tables, own, right) {
+        return types_make(type_table, ^type_delta, TypeView.Option{inner: left.copy()})
+    }
+    left.copy()
+}
+
+sema_expr_optional_builder: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expr)
+            inner: paren_view.value
+            sema_expr_optional_builder(ast_names, tables, own, inner)
+        }
+        .Absent | .Present -> true
+        .EnumLit -> {
+            enum_lit_view: ast_over_expr_enum_lit(tables, own, expr)
+            type_name: enum_lit_view.type_name
+            variant: enum_lit_view.variant
+            args: enum_lit_view.args
+            type_name == name_empty() && ((variant == NAME_VAL && args.len() == 1) || (variant == NAME_KW_NONE && args.len() == 0))
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
+    }
+}
+
+sema_expr_missing_operator_hook: fn(type_table: Interner, type_delta: [InternerDelta], op: BinOp, owner: TypeID, span: Span) -> Diagnostic {
+    name: type_name(types_syntax(type_table, type_delta, owner))
+    trait_name: sema_expr_operator_trait(op) ?? ""
+    sema_error("E0360", span, "no `{sema_expr_binary_name(op)}` operator is defined for `{name}`", "user arithmetic dispatches only through one `impl {name}.{trait_name}` hook", "implement `{name}.{trait_name}`, or call a named method")
+}
+
+// A generic parameter with the bare operator bound (`T: Add`, whose `Rhs`
+// and `Output` are `T`) gives that operator on two `T` values; each
+// instantiation lowers it through its own hook (IR ir_operator_impl).
+sema_expr_generic_bound_operator: fn(type_delta: ^[InternerDelta], op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TExpr? {
+    if op != BinOp.Add && op != BinOp.Sub && op != BinOp.Mul && op != BinOp.Div { return None }
+    is_generic: if types_view(program.registration_graph.interner, type_delta, lhs.ty) == .Named(name) { sema_type_name_is_generic(environment.generic_params, name) } else { false }
+    if !is_generic || !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, lhs.ty), types_syntax(program.registration_graph.interner, type_delta, rhs.ty)) { return None }
+    trait_name: sema_expr_operator_trait(op) ?? return None
+    graph: program.registration_graph
+    bound: sema_type_bound_satisfied_at(^type_delta, graph, lhs.ty, trait_name, sema_scope_caller_row(environment, graph), environment.generic_params) ?? return None
+    if !bound { return None }
+    // A fixed-width instantiation checks overflow as its concrete operator
+    // does (sema_expr_check_binary_operands), at this operator's line.
+    Val(sema_tree_node(program.registration_graph.interner, type_delta, lhs.ty, TExprKind.Binary{op: op, overflow: true, line: line, lhs: lhs.copy(), rhs: rhs.copy()}, span))
+}
+
+// E2511: a lane or linalg operator outside its fixed operand shapes.
+sema_expr_math_shape_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], op: BinOp, left: TypeID, right: TypeID, span: Span) -> Diagnostic {
+    left_name: sema_expr_math_leaf_name(type_table, type_delta, left) ?? type_name(types_syntax(type_table, type_delta, left))
+    right_name: sema_expr_math_leaf_name(type_table, type_delta, right) ?? type_name(types_syntax(type_table, type_delta, right))
+    sema_error("E2511", span, "`{sema_expr_binary_name(op)}` isn't defined between `{left_name}` and `{right_name}`", "built-in lane and linalg operators keep fixed shapes: one lane/vector type on both sides, or a matrix and its matching vector; any other pair needs an operator hook", "match the operand types (`T.splat(x)` lifts a scalar into every lane), call a named method like `.dot()`/`.matmul()`, or implement the operator's hook trait on your own type for this pair")
+}

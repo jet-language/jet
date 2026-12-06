@@ -1,0 +1,55 @@
+# `jet build --verify <ID>` produces explicit `mismatch` outcomes when the
+# rebuilt binary or on-disk output diverges, and explicit `error` outcomes for
+# unknown ids, corrupt receipts, and failing rebuilds.
+write: package.jet = "name: \"build_verify_err\"\nversion: \"0.1.0\"\n"
+write: main.jet = "run: fn() {\n    print(\"version one\")\n}\n"
+
+step build: jet build main.jet
+exit: 0
+file: .jet/receipts absent
+capture: receipt_id = text file.after_first("\"engine\":\"jet-build-v1\",\"id\":\"").split("\"", 0) .jet/records/index.jsonl
+
+# Mismatch 1: tampering with the on-disk built binary.
+append: .jet/build/main "tampered"
+step mismatch_disk: jet build --verify {cap:receipt_id} --json
+exit: 1
+json: stdout doc $.ok = false
+json: stdout doc $.outcome = "mismatch"
+json: stdout doc $.native_byte_identity = false
+
+# Mismatch 2: modifying source produces a different native binary.
+remove: .jet/build/main
+write: main.jet = "run: fn() {\n    print(\"version two\")\n}\n"
+step mismatch_source: jet build --verify {cap:receipt_id} --json
+exit: 1
+json: stdout doc $.ok = false
+json: stdout doc $.outcome = "mismatch"
+json: stdout doc $.native_byte_identity = false
+
+step mismatch_human: jet build --verify {cap:receipt_id}
+exit: 1
+stdout: ~ "BUILD VERIFY  mismatch {cap:receipt_id}" # verify human mismatch banner
+
+# Error 1: rebuild compilation failure.
+write: main.jet = "run: fn() {\n    broken syntax !!!\n}\n"
+step error_compile: jet build --verify {cap:receipt_id} --json
+exit: 1
+json: stdout doc $.ok = false
+json: stdout doc $.outcome = "error"
+
+# Error 2: unknown/unindexed receipt id.
+step error_unknown: jet build --verify 0000000000000000000000000000000000000000000000000000000000000000 --json
+exit: 1
+json: stdout doc $.ok = false
+json: stdout doc $.outcome = "error"
+
+step error_unknown_human: jet build --verify 0000000000000000000000000000000000000000000000000000000000000000
+exit: 1
+stdout: ~ "BUILD VERIFY  error " # verify human error banner
+
+# Error 3: corrupt receipt file whose bytes no longer match its indexed digest.
+append: .jet/build/receipts/{cap:receipt_id}.json "corrupt"
+step error_corrupt: jet build --verify {cap:receipt_id} --json
+exit: 1
+json: stdout doc $.ok = false
+json: stdout doc $.outcome = "error"

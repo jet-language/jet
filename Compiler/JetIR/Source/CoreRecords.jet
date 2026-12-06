@@ -1,6 +1,6 @@
 // Complete checked top-level functions into backend-neutral IR.
 use {
-    jet_foundation.[AccessConvention, Interner, CallablePolicy, CallablePolicyChain, FunctionCallMetadata, FunctionDefaultRef, ModuleID, NameVisibility, Span, TEffectFacts, TEffectSpan, TFailureCarrier, FnBody, TFuncKind, TGenericParam, BodyLambda, BodyParameter, TWebParamReconstruction, Type, body_tree_new, type_identity_key, body_type]
+    jet_foundation.[AccessConvention, Interner, FunctionCallMetadata, FunctionDefaultRef, ModuleID, NameVisibility, Span, TEffectFacts, TEffectSpan, TFailureCarrier, FnBody, TFuncKind, TGenericParam, BodyLambda, BodyParameter, TWebParamReconstruction, Type, body_tree_new, type_identity_key, body_type, TypeID, TypeView, type_is_none, type_syntax]
     jet_sema.[
         SemaComptimeItemRequest,
     ]
@@ -8,7 +8,7 @@ use {
 
 // The method leaf of an impl method key, without an operator `<Rhs>` suffix:
 // what follows the key's last `.` or `:` (symbol_key_text).
-ir_impl_method_leaf: fn(key: String) -> String Never! {
+ir_impl_method_leaf: fn(key: String) -> String {
     bytes: key.bytes()
     ^end: bytes.len()
     if end > 0 && (Int{bytes[end - 1]}) == 62 {
@@ -16,7 +16,7 @@ ir_impl_method_leaf: fn(key: String) -> String Never! {
         ^position: end - 1
         loop position >= 0 {
             byte: Int{bytes[position]}
-            if byte == 62 -> depth += 1
+            if byte == 62 { depth += 1 }
             if byte == 60 {
                 depth -= 1
                 if depth == 0 {
@@ -30,37 +30,36 @@ ir_impl_method_leaf: fn(key: String) -> String Never! {
     ^start: end
     loop start > 0 {
         byte: Int{bytes[start - 1]}
-        if byte == 46 || byte == 58 -> break
+        if byte == 46 || byte == 58 { break }
         start -= 1
     }
-    String.from_bytes(bytes[start..<end].copy()) ?? ""
+    String.from_bytes(bytes[start..<end].copy()) !! panic("ir_impl_method_leaf: a cut at ASCII delimiters of UTF-8 text is UTF-8")
 }
 
 
-ir_lambda_function_type: fn(lambda: BodyLambda) -> Type Never! {
+ir_lambda_function_type: fn(m: ^IRModule, p: IRProgram, lambda: BodyLambda) -> TypeID {
     ^metadata: FunctionCallMetadata?{None}
     if lambda.host_param_conventions != None {
-        conventions: lambda.host_param_conventions ?? [AccessConvention]{}
+        conventions: lambda.host_param_conventions.copy() ?? [AccessConvention]{}
         metadata = Val(FunctionCallMetadata{
             names: [String]{},
             defaults: [FunctionDefaultRef?]{},
             variadic: [Bool]{},
             conventions: conventions,
-            policies: CallablePolicyChain{policies: [CallablePolicy]{}},
         })
     }
-    Type.Fn{params: lambda.param_types, ret: lambda.ret, effect_bound: None, param_contract: None, call_metadata: metadata, return_view_provenance: None}
+    ir_type_make(^m, p, TypeView.Fn{params: lambda.param_types.copy(), ret: lambda.ret, effect_bound: None, param_contract: None, call_metadata: metadata, return_view_provenance: None})
 }
 
 // The synthetic function a comptime item lowers as, with an empty body the
 // caller fills with the item's expression.
-ir_comptime_item_shell: fn(module_identity: ModuleID, module_name: String, key: String, source_file: String, span: Span, result_type: Type) -> FnBody Never! {
+ir_comptime_item_shell: fn(module_identity: ModuleID, module_name: String, key: String, source_file: String, span: Span, result_type: TypeID) -> FnBody {
     FnBody{
         name: "__comptime_item",
-        module_name: module_name,
+        module_name: module_name.copy(),
         module_identity: module_identity,
-        key: key,
-        source_file: source_file,
+        key: key.copy(),
+        source_file: source_file.copy(),
         source_span: span,
         failure_carrier: TFailureCarrier.Infallible,
         effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}},
@@ -70,9 +69,7 @@ ir_comptime_item_shell: fn(module_identity: ModuleID, module_name: String, key: 
         foreign: None,
         params: [BodyParameter]{},
         web_param_reconstructions: [TWebParamReconstruction]{},
-        ret: Val(result_type),
-        gc_return: false,
-        gc_scope: false,
+        ret: result_type,
         return_view_provenance: None,
         generic_params: [TGenericParam]{},
         is_main: false,
@@ -100,8 +97,9 @@ ir_comptime_item_shell: fn(module_identity: ModuleID, module_name: String, key: 
 // name and its key's prefix.
 ir_comptime_item_function: fn(interner: Interner, request: SemaComptimeItemRequest, module_name: String) -> FnBody {
     ^result_type: body_type(interner, request.expression.tree, request.expression.root)
-    if request.expected_type == .Val(expected) {
-        if type_identity_key(expected) != type_identity_key(result_type) {
+    if !type_is_none(request.expected_type) {
+        expected: request.expected_type
+        if type_identity_key(type_syntax(interner, expected)) != type_identity_key(type_syntax(interner, result_type)) {
             panic("checked comptime item result disagrees with its expected type")
         }
         result_type = expected
@@ -111,7 +109,7 @@ ir_comptime_item_function: fn(interner: Interner, request: SemaComptimeItemReque
 
 // The key of the item function of comptime item `key` in module
 // `module_name` (ir_comptime_item_function).
-ir_comptime_item_key: fn(module_name: String, key: String) -> String Never! {
+ir_comptime_item_key: fn(module_name: String, key: String) -> String {
     "{module_name}.__comptime_item.{key}"
 }
 

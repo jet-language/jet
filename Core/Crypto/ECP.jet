@@ -66,6 +66,36 @@ EcpError: enum {
     InvalidKey,
     SigLenMismatch,
     Mpi(bn.MpiError),
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .VerifyFailed | .SigLenMismatch -> "Signature verification failed."
+                .InvalidKey -> "Invalid elliptic curve key."
+                .BadInput | .BufferTooSmall | .FeatureUnavailable | .AllocFailed | .RandomFailed | .Mpi(_) -> "Elliptic curve operation failed."
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .Mpi(e) -> "ecp mpi error: {e.debug()}"
+                .BadInput -> "ecp error: BadInput"
+                .BufferTooSmall -> "ecp error: BufferTooSmall"
+                .FeatureUnavailable -> "ecp error: FeatureUnavailable"
+                .VerifyFailed -> "ecp error: VerifyFailed"
+                .AllocFailed -> "ecp error: AllocFailed"
+                .RandomFailed -> "ecp error: RandomFailed"
+                .InvalidKey -> "ecp error: InvalidKey"
+                .SigLenMismatch -> "ecp error: SigLenMismatch"
+            }
+        }
+    }
+
+    impl From(bn.MpiError) {
+        from: fn(error: bn.MpiError) -> EcpError { EcpError.Mpi(error) }
+    }
 }
 
 /// An argument outside the function's domain (BAD_INPUT_DATA).
@@ -78,11 +108,9 @@ EcpError: enum {
 /// The signature verified but the input holds more than it.
 /// A big-number operation failed.
 
-impl bn.MpiError -> EcpError { EcpError.Mpi(self) }
-
 /// A random draw's error: no acceptable value is RANDOM_FAILED.
-random_error: fn(e: bn.MpiError) -> EcpError Never! {
-    if e == .NotAcceptable -> return EcpError.RandomFailed
+random_error: fn(e: bn.MpiError) -> EcpError {
+    if e == .NotAcceptable { return EcpError.RandomFailed }
     EcpError.Mpi(e)
 }
 
@@ -129,7 +157,7 @@ CurveInfo: struct {
 
 /// The supported curves, strongest first, as mbedtls_ecp_curve_list orders
 /// them (the TLS preference order).
-curve_ids: fn() -> [GroupID] Never! {
+curve_ids: fn() -> [GroupID] {
     [GroupID]{
         GroupID.Secp521r1,
         GroupID.Bp512r1,
@@ -148,7 +176,7 @@ curve_ids: fn() -> [GroupID] Never! {
 }
 
 /// The names and sizes of curve `id`; None for GroupID.Unknown.
-curve_info: fn(id: GroupID) -> CurveInfo? Never! {
+curve_info: fn(id: GroupID) -> CurveInfo? {
     if id == {
         .Secp521r1 -> Val(CurveInfo{grp_id: id, tls_id: 25, bit_size: 521, name: "secp521r1"})
         .Bp512r1 -> Val(CurveInfo{grp_id: id, tls_id: 28, bit_size: 512, name: "brainpoolP512r1"})
@@ -168,7 +196,7 @@ curve_info: fn(id: GroupID) -> CurveInfo? Never! {
 }
 
 /// Every supported curve's info, in preference order (mbedtls_ecp_curve_list).
-curve_list: fn() -> [CurveInfo] Never! {
+curve_list: fn() -> [CurveInfo] {
     ^out: [CurveInfo]{}
     loop id in curve_ids() {
         info: curve_info(id) ?? panic("Every listed curve has info")
@@ -178,28 +206,28 @@ curve_list: fn() -> [CurveInfo] Never! {
 }
 
 /// Every supported curve's id, in preference order (mbedtls_ecp_grp_id_list).
-grp_id_list: fn() -> [GroupID] Never! { curve_ids() }
+grp_id_list: fn() -> [GroupID] { curve_ids() }
 
 /// The curve with TLS code point `tls_id`.
-curve_info_from_tls_id: fn(tls_id: Int) -> CurveInfo? Never! {
+curve_info_from_tls_id: fn(tls_id: Int) -> CurveInfo? {
     loop id in curve_ids() {
         info: curve_info(id) ?? return None
-        if info.tls_id == tls_id -> return Val(info)
+        if info.tls_id == tls_id { return Val(info) }
     }
     None
 }
 
 /// The curve named `name`, as curve_info spells it.
-curve_info_from_name: fn(name: String) -> CurveInfo? Never! {
+curve_info_from_name: fn(name: String) -> CurveInfo? {
     loop id in curve_ids() {
         info: curve_info(id) ?? return None
-        if info.name == name -> return Val(info)
+        if info.name == name { return Val(info) }
     }
     None
 }
 
 /// The shape of curve `id`.
-curve_type: fn(id: GroupID) -> CurveType Never! {
+curve_type: fn(id: GroupID) -> CurveType {
     if id == {
         .Unknown -> CurveType.Unknown
         .Curve25519 -> CurveType.Montgomery
@@ -221,39 +249,39 @@ Point: struct {
 }
 
 /// The point with every coordinate empty (mbedtls_ecp_point_init).
-point_new: fn() -> Point Never! { Point{x: bn.mpi(), y: bn.mpi(), z: bn.mpi()} }
+point_new: fn() -> Point { Point{x: bn.mpi(), y: bn.mpi(), z: bn.mpi()} }
 
 /// A copy of pt (mbedtls_ecp_copy).
-point_copy: fn(pt: Point) -> Point Never! {
+point_copy: fn(pt: Point) -> Point {
     Point{x: bn.copy_mpi(pt.x), y: bn.copy_mpi(pt.y), z: bn.copy_mpi(pt.z)}
 }
 
 /// The affine point (x, y) from text in `radix` (mbedtls_ecp_point_read_string).
 point_read_string: fn(radix: Int, x: String, y: String) -> Point EcpError! {
-    px: bn.read_string(radix, x)
-    py: bn.read_string(radix, y)
+    px: bn.read_string(radix, x)!
+    py: bn.read_string(radix, y)!
     Ok(Point{x: px, y: py, z: bn.from_int(1)})
 }
 
 /// Make pt the point at infinity (mbedtls_ecp_set_zero).
 set_zero: fn(pt: ^Point) EcpError! {
-    bn.lset(pt.x, 1)
-    bn.lset(pt.y, 1)
-    bn.lset(pt.z, 0)
+    bn.lset(^pt.x, 1)!
+    bn.lset(^pt.y, 1)!
+    bn.lset(^pt.z, 0)!
 }
 
 /// Whether pt is the point at infinity, Z read in constant time. Every
 /// caller fails on infinity, so the verdict is public.
-is_zero: fn(pt: Point) -> Bool Never! { bn.core_check_zero_ct(pt.z.p, pt.z.p.len()) == U64{0} }
+is_zero: fn(pt: Point) -> Bool { bn.core_check_zero_ct(pt.z.p, pt.z.p.len()) == U64{0} }
 
 /// Whether p and q have equal coordinates.
-point_eq: fn(p: Point, q: Point) -> Bool Never! {
+point_eq: fn(p: Point, q: Point) -> Bool {
     bn.cmp_mpi(p.x, q.x) == 0 && bn.cmp_mpi(p.y, q.y) == 0 && bn.cmp_mpi(p.z, q.z) == 0
 }
 
 /// Ok when p and q have equal coordinates, else BadInput (mbedtls_ecp_point_cmp).
 point_cmp: fn(p: Point, q: Point) EcpError! {
-    if !point_eq(p, q) -> return Err(.BadInput)
+    if !point_eq(p, q) { return Err(.BadInput) }
 }
 
 /// Which reduction a field uses after a schoolbook product.
@@ -317,7 +345,7 @@ Keypair: struct {
 }
 
 /// The group with no curve (mbedtls_ecp_group_init).
-empty_group: fn() -> EcpGroup Never! {
+empty_group: fn() -> EcpGroup {
     EcpGroup{
         id: GroupID.Unknown,
         p: bn.mpi(),
@@ -335,16 +363,16 @@ empty_group: fn() -> EcpGroup Never! {
 }
 
 /// The key pair with no curve (mbedtls_ecp_keypair_init).
-keypair_new: fn() -> Keypair Never! { Keypair{grp: empty_group(), d: bn.mpi(), q: point_new()} }
+keypair_new: fn() -> Keypair { Keypair{grp: empty_group(), d: bn.mpi(), q: point_new()} }
 
-empty_field: fn() -> Field Never! {
+empty_field: fn() -> Field {
     Field{kind: FieldKind.Mont, n: 0, p: [U64]{}, mm: U64{0}, rr: [U64]{}, r3: [U64]{}, one: [U64]{}, a: [U64]{}, a_kind: A_MINUS_3}
 }
 
 /// A random generator that always fails, for operations that need none.
 NoRNG: struct {
     impl RNG {
-        fill: fn(^self, out: ^[U8]) -> Bool Never! { false }
+        fill: fn(^self, out: ^[U8]) -> Bool { false }
     }
 }
 
@@ -353,17 +381,17 @@ NoRNG: struct {
 // ---------------------------------------------------------------------------
 
 /// The limbs of a static constant up to its top non-zero limb.
-used_words: fn(a: [U64]) -> Int Never! {
+used_words: fn(a: [U64]) -> Int {
     ^n: a.len()
-    loop n > 0 && a[n - 1] == (U64{0}) -> n -= 1
+    loop n > 0 && a[n - 1] == (U64{0}) { n -= 1 }
     n
 }
 
 /// a in exactly `n` limbs.
-padded: fn(a: [U64], n: Int) -> [U64] Never! {
+padded: fn(a: [U64], n: Int) -> [U64] {
     ^out: cipher.words(n)
-    m: if a.len() < n -> a.len() else -> n
-    bn.copy_limbs(out, a, m)
+    m: if a.len() < n { a.len() } else { n }
+    bn.copy_limbs(^out, a, m)
     out
 }
 
@@ -373,17 +401,17 @@ field_new: fn(kind: FieldKind, prime: [U64], a: [U64], a_kind: Int) -> Field Ecp
     p: padded(prime, n)
     if kind == .Mont {
         mm: bn.core_montmul_init(p)
-        r2: bn.core_get_mont_r2_unsafe(bn.Mpi{s: 1, p: p.copy()})
+        r2: bn.core_get_mont_r2_unsafe(bn.Mpi{s: 1, p: p.copy()})!
         rr: padded(r2.p, n)
         ^t: cipher.words(2 * n + 1)
         ^r3: cipher.words(n)
-        bn.core_montmul(r3, rr, rr, n, p, n, mm, t)
+        bn.core_montmul(^r3, rr, rr, n, p, n, mm, ^t)
         ^unit: cipher.words(n)
         unit[0] = U64{1}
         ^one: cipher.words(n)
-        bn.core_montmul(one, unit, rr, n, p, n, mm, t)
+        bn.core_montmul(^one, unit, rr, n, p, n, mm, ^t)
         ^am: cipher.words(n)
-        bn.core_montmul(am, padded(a, n), rr, n, p, n, mm, t)
+        bn.core_montmul(^am, padded(a, n), rr, n, p, n, mm, ^t)
         return Ok(Field{kind: kind, n: n, p: p, mm: mm, rr: rr, r3: r3, one: one, a: am, a_kind: a_kind})
     }
     ^one: cipher.words(n)
@@ -400,16 +428,16 @@ sw_group: fn(id: GroupID, kind: FieldKind, p: [U64], a: [U64], b: [U64], gx: [U6
         used_words(a) == 0 -> A_ZERO
         else -> A_GENERAL
     }
-    f: field_new(kind, p, a, a_kind)
+    f: field_new(kind, p, a, a_kind)!
     ^t: cipher.words(table.len())
-    bn.copy_limbs(t, table, table.len())
+    bn.copy_limbs(^t, table, table.len())
     if kind == .Mont {
         ^w: fe_work(f.n)
         ^e: cipher.words(f.n)
         loop k in 0..<(table.len() /% f.n) {
-            fe_load(e, t, k, f.n)
-            fe_to_mont_in(f, w, e)
-            fe_store(t, k, e, f.n)
+            fe_load(^e, t, k, f.n)
+            fe_to_mont_in(f, ^w, ^e)
+            fe_store(^t, k, e, f.n)
         }
     }
     pm: bn.Mpi{s: 1, p: p.copy()}
@@ -421,7 +449,7 @@ sw_group: fn(id: GroupID, kind: FieldKind, p: [U64], a: [U64], b: [U64], gx: [U6
         EcpGroup{
             id: id,
             p: pm,
-            a: if a.len() == 0 -> bn.mpi() else -> bn.Mpi{s: 1, p: a.copy()},
+            a: if a.len() == 0 { bn.mpi() } else { bn.Mpi{s: 1, p: a.copy()} },
             b: bn.Mpi{s: 1, p: b.copy()},
             g: Point{x: bn.Mpi{s: 1, p: gx.copy()}, y: bn.Mpi{s: 1, p: gy.copy()}, z: bn.from_int(1)},
             n: nm,
@@ -439,7 +467,7 @@ sw_group: fn(id: GroupID, kind: FieldKind, p: [U64], a: [U64], b: [U64], gx: [U6
 mx_group: fn(id: GroupID, kind: FieldKind, p: [U64], n: [U64], a24: Int, gx: Int, nbits: Int) -> EcpGroup EcpError! {
     ^a24w: cipher.words(1)
     a24w[0] = U64{a24}
-    f: field_new(kind, p, a24w, A_GENERAL)
+    f: field_new(kind, p, a24w, A_GENERAL)!
     pm: bn.Mpi{s: 1, p: p.copy()}
     pbits: bn.bitlen(pm)
     Ok(
@@ -481,7 +509,7 @@ group_load: fn(id: GroupID) -> EcpGroup EcpError! {
 }
 
 /// The group's shape (mbedtls_ecp_get_type).
-group_type: fn(grp: EcpGroup) -> CurveType Never! { curve_type(grp.id) }
+group_type: fn(grp: EcpGroup) -> CurveType { curve_type(grp.id) }
 
 // ---------------------------------------------------------------------------
 // Fast reductions (ecp_curves.c). Each takes a value of x_limbs = 2 * limbs
@@ -489,24 +517,24 @@ group_type: fn(grp: EcpGroup) -> CurveType Never! { curve_type(grp.id) }
 // ---------------------------------------------------------------------------
 
 /// x[i] += x[j] + nothing, accumulating the carry into c (add64 of p192).
-#Overflow(.Wrapping) add_limb: fn(x: ^[U64], i: Int, v: U64, c: U64) -> U64 Never! {
-    t: x[i] + v
+add_limb: fn(x: ^[U64], i: Int, v: U64, c: U64) -> U64 {
+    t: wrapping(x[i] + v)
     x[i] = t
-    c + bn.ct_lt(t, v)
+    wrapping(c + bn.ct_lt(t, v))
 }
 
 /// x[i] += c; the carry out (carry64 of p192).
-#Overflow(.Wrapping) carry_limb: fn(x: ^[U64], i: Int, c: U64) -> U64 Never! {
-    t: x[i] + c
+carry_limb: fn(x: ^[U64], i: Int, c: U64) -> U64 {
+    t: wrapping(x[i] + c)
     x[i] = t
     bn.ct_lt(t, c)
 }
 
 /// x += v over `limbs` limbs; the carry out.
-#Overflow(.Wrapping) add_word_in: fn(x: ^[U64], limbs: Int, v: U64) -> U64 Never! {
+add_word_in: fn(x: ^[U64], limbs: Int, v: U64) -> U64 {
     ^c: v
     loop i in 0..<limbs {
-        t: x[i] + c
+        t: wrapping(x[i] + c)
         c = bn.ct_lt(t, c)
         x[i] = t
     }
@@ -514,76 +542,76 @@ group_type: fn(grp: EcpGroup) -> CurveType Never! { curve_type(grp.id) }
 }
 
 /// x += b over `limbs` limbs; the carry out.
-#Overflow(.Wrapping) add_in: fn(x: ^[U64], b: [U64], limbs: Int) -> U64 Never! {
+add_in: fn(x: ^[U64], b: [U64], limbs: Int) -> U64 {
     ^c: U64{0}
     loop i in 0..<limbs {
-        t: x[i] + c
+        t: wrapping(x[i] + c)
         c = bn.ct_lt(t, c)
-        s: t + b[i]
-        c += bn.ct_lt(s, b[i])
+        s: wrapping(t + b[i])
+        c = wrapping(c + bn.ct_lt(s, b[i]))
         x[i] = s
     }
     c
 }
 
 /// x -= b over `limbs` limbs; the borrow out.
-#Overflow(.Wrapping) sub_in: fn(x: ^[U64], b: [U64], limbs: Int) -> U64 Never! {
+sub_in: fn(x: ^[U64], b: [U64], limbs: Int) -> U64 {
     ^c: U64{0}
     loop i in 0..<limbs {
         z: bn.ct_lt(x[i], c)
-        t: x[i] - c
-        c = bn.ct_lt(t, b[i]) + z
-        x[i] = t - b[i]
+        t: wrapping(x[i] - c)
+        c = wrapping(bn.ct_lt(t, b[i]) + z)
+        x[i] = wrapping(t - b[i])
     }
     c
 }
 
 /// mbedtls_ecp_mod_p192_raw: 2^192 = 2^64 + 1 mod p.
-#Overflow(.Wrapping) raw_p192: fn(x: ^[U64]) Never! {
+raw_p192: fn(x: ^[U64]) {
     ^c: U64{0}
     ^v: x[3]
-    c = add_limb(x, 0, v, c)
+    c = add_limb(^x, 0, v, c)
     v = x[5]
-    c = add_limb(x, 0, v, c)
-    c = carry_limb(x, 1, c)
+    c = add_limb(^x, 0, v, c)
+    c = carry_limb(^x, 1, c)
     v = x[3]
-    c = add_limb(x, 1, v, c)
+    c = add_limb(^x, 1, v, c)
     v = x[4]
-    c = add_limb(x, 1, v, c)
+    c = add_limb(^x, 1, v, c)
     v = x[5]
-    c = add_limb(x, 1, v, c)
-    c = carry_limb(x, 2, c)
+    c = add_limb(^x, 1, v, c)
+    c = carry_limb(^x, 2, c)
     v = x[4]
-    c = add_limb(x, 2, v, c)
+    c = add_limb(^x, 2, v, c)
     v = x[5]
-    c = add_limb(x, 2, v, c)
+    c = add_limb(^x, 2, v, c)
     loop _ in 0..<2 {
         last: c
         c = U64{0}
-        c = add_limb(x, 0, last, c)
-        c = carry_limb(x, 1, c)
-        c = add_limb(x, 1, last, c)
-        c = carry_limb(x, 2, c)
+        c = add_limb(^x, 0, last, c)
+        c = carry_limb(^x, 1, c)
+        c = add_limb(^x, 1, last, c)
+        c = carry_limb(^x, 2, c)
     }
-    loop i in 3..<6 -> x[i] = U64{0}
+    loop i in 3..<6 { x[i] = U64{0} }
 }
 
 /// 32-bit chunk j of x, as a signed accumulator word.
-ld32: fn(x: [U64], j: Int) -> I64 Never! {
+ld32: fn(x: [U64], j: Int) -> I64 {
     w: x[j /% 2]
-    wrapping(I64{if j %% 2 == 1 -> w >> 32 else -> w & U64{0xffffffff}})
+    wrapping(I64{if j %% 2 == 1 { w >> 32 } else { w & U64{0xffffffff} }})
 }
 
 /// Store the low 32 bits of cur as chunk i of x.
-st32: fn(x: ^[U64], i: Int, cur: I64) Never! {
+st32: fn(x: ^[U64], i: Int, cur: I64) {
     v: wrapping(U64{cur}) & U64{0xffffffff}
     w: x[i /% 2]
-    x[i /% 2] = if i %% 2 == 1 -> w & U64{0xffffffff} | v << 32 else -> w & U64{0xffffffff00000000} | v
+    x[i /% 2] = if i %% 2 == 1 { w & U64{0xffffffff} | v << 32 } else { w & U64{0xffffffff00000000} | v }
 }
 
 /// The signed carry out of a chunk accumulator (extract_carry): its
 /// arithmetic shift right by 32.
-carry32: fn(cur: I64) -> I64 Never! { cur >> 32 }
+carry32: fn(cur: I64) -> I64 { cur >> 32 }
 
 /// The 32-bit NIST reductions (p224, p256, p384). `ops` lists, per output
 /// chunk from 0 up to `top`, the chunks to add (positive index) or subtract
@@ -591,7 +619,7 @@ carry32: fn(cur: I64) -> I64 Never! { cur >> 32 }
 /// the top chunk folds back in with the signs in `fix`. False when a carry
 /// is left over, which no input below p^2 produces. The accumulator is a
 /// fixed word (it stays within 2^40 of zero), so no step tests the value.
-#Overflow(.Wrapping) chunk_reduce: fn(x: ^[U64], x_limbs: Int, ops: [Int], fix: [Int], top: Int, rounds: Int) -> Bool Never! {
+chunk_reduce: fn(x: ^[U64], x_limbs: Int, ops: [Int], fix: [Int], top: Int, rounds: Int) -> Bool {
     ^i: 0
     ^cur: ld32(x, 0)
     loop k in 0..<ops.len() {
@@ -599,34 +627,34 @@ carry32: fn(cur: I64) -> I64 Never! { cur >> 32 }
         if {
             o == 0 -> {
                 c: carry32(cur)
-                st32(x, i, cur)
+                st32(^x, i, cur)
                 i += 1
-                cur = ld32(x, i) + c
+                cur = wrapping(ld32(x, i) + c)
             }
-            o > 0 -> cur += ld32(x, o)
-            else -> cur -= ld32(x, -o)
+            o > 0 -> cur = wrapping(cur + ld32(x, o))
+            else -> cur = wrapping(cur - ld32(x, -o))
         }
     }
     loop _ in 0..<rounds {
         last: carry32(cur)
-        st32(x, i, cur)
+        st32(^x, i, cur)
         i = 0
         cur = ld32(x, 0)
         loop j in 0..<(top + 1) {
-            cur += I64{fix[j]} * last
+            cur = wrapping(cur + wrapping(wrapping(I64{fix[j]}) * last))
             if j < top {
                 c: carry32(cur)
-                st32(x, i, cur)
+                st32(^x, i, cur)
                 i += 1
-                cur = ld32(x, i) + c
+                cur = wrapping(ld32(x, i) + c)
             }
         }
     }
     c: carry32(cur)
-    st32(x, i, cur)
+    st32(^x, i, cur)
     i += 1
     loop i < 2 * x_limbs {
-        st32(x, i, I64{0})
+        st32(^x, i, I64{0})
         i += 1
     }
     c == I64{0}
@@ -789,76 +817,76 @@ P384_OPS: [Int]{
 P384_FIX: [Int]{1, -1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0}
 
 /// mbedtls_ecp_mod_p521_raw: 2^521 = 1 mod p. s is 9 limbs of scratch.
-#Overflow(.Wrapping) raw_p521: fn(x: ^[U64], s: ^[U64]) Never! {
-    loop i in 0..<9 -> s[i] = x[9 + i]
-    carry: bn.core_mla(x, 0, 9, s, 9, U64{1} << 55)
-    loop i in 9..<18 -> x[i] = U64{0}
-    addend: (carry << 55) + (x[8] >> 9)
+raw_p521: fn(x: ^[U64], s: ^[U64]) {
+    loop i in 0..<9 { s[i] = x[9 + i] }
+    carry: bn.core_mla(^x, 0, 9, s, 9, U64{1} << 55)
+    loop i in 9..<18 { x[i] = U64{0} }
+    addend: wrapping((carry << 55) + (x[8] >> 9))
     x[8] = x[8] & U64{0x1ff}
-    _: add_word_in(x, 9, addend)
-    bn.zero_limbs(s, 9)
+    _: add_word_in(^x, 9, addend)
+    bn.zero_limbs(^s, 9)
 }
 
 /// mbedtls_ecp_mod_p255_raw: 2^256 = 38 mod p. s is 4 limbs of scratch.
-#Overflow(.Wrapping) raw_p255: fn(x: ^[U64], s: ^[U64]) Never! {
-    loop i in 0..<4 -> s[i] = x[4 + i]
-    ^carry: bn.core_mla(x, 0, 4, s, 4, U64{38})
-    loop i in 4..<8 -> x[i] = U64{0}
-    carry = (carry << 1) + (x[3] >> 63)
-    carry *= U64{19}
+raw_p255: fn(x: ^[U64], s: ^[U64]) {
+    loop i in 0..<4 { s[i] = x[4 + i] }
+    ^carry: bn.core_mla(^x, 0, 4, s, 4, U64{38})
+    loop i in 4..<8 { x[i] = U64{0} }
+    carry = wrapping((carry << 1) + (x[3] >> 63))
+    carry = wrapping(carry * U64{19})
     x[3] = x[3] & U64{0x7fffffffffffffff}
-    _: add_word_in(x, 4, carry)
-    bn.zero_limbs(s, 4)
+    _: add_word_in(^x, 4, carry)
+    bn.zero_limbs(^s, 4)
 }
 
 /// mbedtls_ecp_mod_p448_raw: 2^448 = 2^224 + 1 mod p. m and q are 8 limbs
 /// of scratch.
-#Overflow(.Wrapping) raw_p448: fn(x: ^[U64], m: ^[U64], q: ^[U64]) Never! {
-    loop i in 0..<7 -> m[i] = x[7 + i]
+raw_p448: fn(x: ^[U64], m: ^[U64], q: ^[U64]) {
+    loop i in 0..<7 { m[i] = x[7 + i] }
     m[7] = U64{0}
-    loop i in 7..<14 -> x[i] = U64{0}
-    _: add_in(x, m, 8)
-    bn.copy_limbs(q, m, 8)
-    bn.core_shift_r(q, 8, 224)
-    _: add_in(x, q, 8)
+    loop i in 7..<14 { x[i] = U64{0} }
+    _: add_in(^x, m, 8)
+    bn.copy_limbs(^q, m, 8)
+    bn.core_shift_r(^q, 8, 224)
+    _: add_in(^x, q, 8)
     m[3] = m[3] & U64{0xffffffff}
-    loop i in 4..<8 -> m[i] = U64{0}
-    _: add_in(m, q, 8)
-    bn.core_shift_l(m, 8, 224)
-    _: add_in(x, m, 8)
-    bn.zero_limbs(m, 8)
+    loop i in 4..<8 { m[i] = U64{0} }
+    _: add_in(^m, q, 8)
+    bn.core_shift_l(^m, 8, 224)
+    _: add_in(^x, m, 8)
+    bn.zero_limbs(^m, 8)
     loop _ in 0..<2 {
         m[0] = x[7]
         m[3] = x[7] << 32
         x[7] = U64{0}
-        _: add_in(x, m, 8)
+        _: add_in(^x, m, 8)
     }
-    bn.zero_limbs(m, 8)
-    bn.zero_limbs(q, 8)
+    bn.zero_limbs(^m, 8)
+    bn.zero_limbs(^q, 8)
 }
 
 /// ecp_mod_koblitz: 2^bits = r mod p for p = 2^bits - r. a1 holds
 /// bits / 64 + 1 limbs and m one more, both scratch.
-#Overflow(.Wrapping) raw_koblitz: fn(x: ^[U64], r: U64, bits: Int, a1: ^[U64], m: ^[U64]) Never! {
+raw_koblitz: fn(x: ^[U64], r: U64, bits: Int, a1: ^[U64], m: ^[U64]) {
     shift: bits %% 64
-    adjust: if shift != 0 -> 1 else -> 0
+    adjust: if shift != 0 { 1 } else { 0 }
     pl: bits /% 64 + adjust
-    mask: if adjust != 0 -> (U64{1} << shift) - U64{1} else -> U64{0}
+    mask: if adjust != 0 { wrapping((U64{1} << shift) - U64{1}) } else { U64{0} }
     loop _ in 0..<3 {
-        loop i in 0..<pl -> a1[i] = x[pl - adjust + i]
-        if shift != 0 -> bn.core_shift_r(a1, pl, shift)
-        if mask != (U64{0}) -> x[pl - 1] = x[pl - 1] & mask
-        loop i in pl..<(2 * pl) -> x[i] = U64{0}
-        bn.zero_limbs(m, pl + 1)
-        _: bn.core_mla(m, 0, pl + 1, a1, pl, r)
-        _: add_in(x, m, pl + 1)
+        loop i in 0..<pl { a1[i] = x[pl - adjust + i] }
+        if shift != 0 { bn.core_shift_r(^a1, pl, shift) }
+        if mask != (U64{0}) { x[pl - 1] = x[pl - 1] & mask }
+        loop i in pl..<(2 * pl) { x[i] = U64{0} }
+        bn.zero_limbs(^m, pl + 1)
+        _: bn.core_mla(^m, 0, pl + 1, a1, pl, r)
+        _: add_in(^x, m, pl + 1)
     }
-    bn.zero_limbs(a1, pl)
-    bn.zero_limbs(m, pl + 1)
+    bn.zero_limbs(^a1, pl)
+    bn.zero_limbs(^m, pl + 1)
 }
 
 /// The bit size of the prime a fast reduction serves.
-kind_bits: fn(kind: FieldKind) -> Int Never! {
+kind_bits: fn(kind: FieldKind) -> Int {
     if kind == {
         .P192 -> 192
         .P224 -> 224
@@ -876,18 +904,18 @@ kind_bits: fn(kind: FieldKind) -> Int Never! {
 
 /// Reduce the 2 * limbs(p) limbs of x with the fast reduction of `kind`.
 /// m and q are scratch of at least 9 limbs. False on a leftover carry.
-raw_reduce: fn(kind: FieldKind, x: ^[U64], m: ^[U64], q: ^[U64]) -> Bool Never! {
+raw_reduce: fn(kind: FieldKind, x: ^[U64], m: ^[U64], q: ^[U64]) -> Bool {
     if kind == {
-        .P192 -> raw_p192(x)
-        .P224 -> return chunk_reduce(x, 8, P224_OPS, P224_FIX, 6, 1)
-        .P256 -> return chunk_reduce(x, 8, P256_OPS, P256_FIX, 7, 2)
-        .P384 -> return chunk_reduce(x, 12, P384_OPS, P384_FIX, 11, 2)
-        .P521 -> raw_p521(x, m)
-        .P255 -> raw_p255(x, m)
-        .P448 -> raw_p448(x, m, q)
-        .K192 -> raw_koblitz(x, U64{0x1000011C9}, 192, m, q)
-        .K224 -> raw_koblitz(x, U64{0x100001A93}, 224, m, q)
-        .K256 -> raw_koblitz(x, U64{0x1000003D1}, 256, m, q)
+        .P192 -> raw_p192(^x)
+        .P224 -> return chunk_reduce(^x, 8, P224_OPS, P224_FIX, 6, 1)
+        .P256 -> return chunk_reduce(^x, 8, P256_OPS, P256_FIX, 7, 2)
+        .P384 -> return chunk_reduce(^x, 12, P384_OPS, P384_FIX, 11, 2)
+        .P521 -> raw_p521(^x, ^m)
+        .P255 -> raw_p255(^x, ^m)
+        .P448 -> raw_p448(^x, ^m, ^q)
+        .K192 -> raw_koblitz(^x, U64{0x1000011C9}, 192, ^m, ^q)
+        .K224 -> raw_koblitz(^x, U64{0x100001A93}, 224, ^m, ^q)
+        .K256 -> raw_koblitz(^x, U64{0x1000003D1}, 256, ^m, ^q)
         .Mont -> return false
     }
     true
@@ -899,15 +927,15 @@ raw_reduce: fn(kind: FieldKind, x: ^[U64], m: ^[U64], q: ^[U64]) -> Bool Never! 
 mod_p_raw: fn(id: GroupID, x: ^[U64], x_limbs: Int) EcpError! {
     kind: field_kind(id)
     bits: kind_bits(kind)
-    if bits == 0 -> return Err(.FeatureUnavailable)
-    if x_limbs != 2 * ((bits + 63) /% 64) || x.len() < x_limbs -> return Err(.BadInput)
+    if bits == 0 { return Err(.FeatureUnavailable) }
+    if x_limbs != 2 * ((bits + 63) /% 64) || x.len() < x_limbs { return Err(.BadInput) }
     ^m: cipher.words(10)
     ^q: cipher.words(10)
-    if !raw_reduce(kind, x, m, q) -> return Err(.BadInput)
+    if !raw_reduce(kind, ^x, ^m, ^q) { return Err(.BadInput) }
 }
 
 /// The reduction a curve's field uses.
-field_kind: fn(id: GroupID) -> FieldKind Never! {
+field_kind: fn(id: GroupID) -> FieldKind {
     if id == {
         .Secp192r1 -> FieldKind.P192
         .Secp224r1 -> FieldKind.P224
@@ -933,60 +961,60 @@ field_kind: fn(id: GroupID) -> FieldKind Never! {
 modp: fn(grp: EcpGroup, x: bn.Mpi) -> bn.Mpi EcpError! {
     kind: grp.f.kind
     if kind == .Mont {
-        r: bn.mod_mpi(x, grp.p)
+        r: bn.mod_mpi(x, grp.p)!
         return Ok(r)
     }
-    if (x.s < 0 && bn.cmp_int(x, 0) != 0) || bn.bitlen(x) > 2 * grp.pbits -> return Err(.BadInput)
+    if (x.s < 0 && bn.cmp_int(x, 0) != 0) || bn.bitlen(x) > 2 * grp.pbits { return Err(.BadInput) }
     width: 2 * ((grp.pbits + 63) /% 64)
-    len: if x.p.len() > width -> x.p.len() else -> width
+    len: if x.p.len() > width { x.p.len() } else { width }
     ^y: cipher.words(len)
-    bn.copy_limbs(y, x.p, x.p.len())
+    bn.copy_limbs(^y, x.p, x.p.len())
     ^m: cipher.words(10)
     ^q: cipher.words(10)
-    if !raw_reduce(kind, y, m, q) -> return Err(.BadInput)
-    c: sub_in(y, grp.p.p, grp.p.p.len())
-    _: bn.core_add_if(y, grp.p.p, grp.p.p.len(), c)
+    if !raw_reduce(kind, ^y, ^m, ^q) { return Err(.BadInput) }
+    c: sub_in(^y, grp.p.p, grp.p.p.len())
+    _: bn.core_add_if(^y, grp.p.p, grp.p.p.len(), c)
     Ok(bn.Mpi{s: 1, p: y})
 }
 
 /// x = x mod p for x in (-p, 2 p) after an addition or subtraction.
 mod_fix: fn(grp: EcpGroup, x: ^bn.Mpi) EcpError! {
     loop x.s < 0 && bn.cmp_int(x, 0) != 0 {
-        t: bn.add_mpi(x, grp.p)
-        bn.set_mpi(x, t)
+        t: bn.add_mpi(x, grp.p)!
+        bn.set_mpi(^x, t)!
     }
     loop bn.cmp_mpi(x, grp.p) >= 0 {
-        t: bn.sub_abs(x, grp.p)
-        bn.set_mpi(x, t)
+        t: bn.sub_abs(x, grp.p)!
+        bn.set_mpi(^x, t)!
     }
 }
 
 /// a * b mod p.
 mul_mod: fn(grp: EcpGroup, a: bn.Mpi, b: bn.Mpi) -> bn.Mpi EcpError! {
-    t: bn.mul_mpi(a, b)
-    r: modp(grp, t)
+    t: bn.mul_mpi(a, b)!
+    r: modp(grp, t)!
     Ok(r)
 }
 
 /// x^3 + a x + b mod p, as x (x^2 + a) + b (ecp_sw_rhs).
 sw_rhs: fn(grp: EcpGroup, x: bn.Mpi) -> bn.Mpi EcpError! {
-    ^rhs: mul_mod(grp, x, x)
+    ^rhs: mul_mod(grp, x, x)!
     if {
         grp.f.a_kind == A_MINUS_3 -> {
-            t: bn.sub_int(rhs, 3)
-            bn.set_mpi(rhs, t)
+            t: bn.sub_int(rhs, 3)!
+            bn.set_mpi(^rhs, t)!
         }
         else -> {
-            t: bn.add_mpi(rhs, grp.a)
-            bn.set_mpi(rhs, t)
+            t: bn.add_mpi(rhs, grp.a)!
+            bn.set_mpi(^rhs, t)!
         }
     }
-    mod_fix(grp, rhs)
-    t: mul_mod(grp, rhs, x)
-    bn.set_mpi(rhs, t)
-    u: bn.add_mpi(rhs, grp.b)
-    bn.set_mpi(rhs, u)
-    mod_fix(grp, rhs)
+    mod_fix(grp, ^rhs)!
+    t: mul_mod(grp, rhs, x)!
+    bn.set_mpi(^rhs, t)!
+    u: bn.add_mpi(rhs, grp.b)!
+    bn.set_mpi(^rhs, u)!
+    mod_fix(grp, ^rhs)!
     Ok(rhs)
 }
 
@@ -994,15 +1022,15 @@ sw_rhs: fn(grp: EcpGroup, x: bn.Mpi) -> bn.Mpi EcpError! {
 /// square root w^((p + 1) / 4) of w = x^3 + a x + b (mbedtls_ecp_sw_derive_y).
 /// x must be on the curve; the root is not checked.
 derive_y: fn(grp: EcpGroup, x: bn.Mpi, parity: Int) -> bn.Mpi EcpError! {
-    if bn.get_bit(grp.p, 0) != 1 || bn.get_bit(grp.p, 1) != 1 -> return Err(.FeatureUnavailable)
-    w: sw_rhs(grp, x)
-    ^e: bn.add_int(grp.p, 1)
-    bn.shift_r(e, 2)
+    if bn.get_bit(grp.p, 0) != 1 || bn.get_bit(grp.p, 1) != 1 { return Err(.FeatureUnavailable) }
+    w: sw_rhs(grp, x)!
+    ^e: bn.add_int(grp.p, 1)!
+    bn.shift_r(^e, 2)
     ^rr: bn.mpi()
-    ^y: bn.exp_mod(w, e, grp.p, rr)
+    ^y: bn.exp_mod(w, e, grp.p, ^rr)!
     if bn.get_bit(y, 0) != parity {
-        t: bn.sub_mpi(grp.p, y)
-        bn.set_mpi(y, t)
+        t: bn.sub_mpi(grp.p, y)!
+        bn.set_mpi(^y, t)!
     }
     Ok(y)
 }
@@ -1021,16 +1049,16 @@ FeWork: struct {
     i: [U64],
 }
 
-fe_work: fn(n: Int) -> FeWork Never! {
+fe_work: fn(n: Int) -> FeWork {
     FeWork{wide: cipher.words(2 * n + 2), m: cipher.words(n + 2), q: cipher.words(n + 2), g: cipher.words(n), i: cipher.words(n)}
 }
 
-fe_work_wipe: fn(w: ^FeWork) Never! {
-    cipher.wipe_words(w.wide)
-    cipher.wipe_words(w.m)
-    cipher.wipe_words(w.q)
-    cipher.wipe_words(w.g)
-    cipher.wipe_words(w.i)
+fe_work_wipe: fn(w: ^FeWork) {
+    cipher.wipe_words(^w.wide)
+    cipher.wipe_words(^w.m)
+    cipher.wipe_words(^w.q)
+    cipher.wipe_words(^w.g)
+    cipher.wipe_words(^w.i)
 }
 
 /// The temporaries of the point formulas (mbedtls's tmp[4]).
@@ -1041,166 +1069,166 @@ FeTmp: struct {
     t3: [U64],
 }
 
-fe_tmp: fn(n: Int) -> FeTmp Never! {
+fe_tmp: fn(n: Int) -> FeTmp {
     FeTmp{t0: cipher.words(n), t1: cipher.words(n), t2: cipher.words(n), t3: cipher.words(n)}
 }
 
-fe_tmp_wipe: fn(t: ^FeTmp) Never! {
-    cipher.wipe_words(t.t0)
-    cipher.wipe_words(t.t1)
-    cipher.wipe_words(t.t2)
-    cipher.wipe_words(t.t3)
+fe_tmp_wipe: fn(t: ^FeTmp) {
+    cipher.wipe_words(^t.t0)
+    cipher.wipe_words(^t.t1)
+    cipher.wipe_words(^t.t2)
+    cipher.wipe_words(^t.t3)
 }
 
 /// Element k of a flat array of n-limb elements into d.
-fe_load: fn(d: ^[U64], src: [U64], k: Int, n: Int) Never! {
-    loop i in 0..<n -> d[i] = src[k * n + i]
+fe_load: fn(d: ^[U64], src: [U64], k: Int, n: Int) {
+    loop i in 0..<n { d[i] = src[k * n + i] }
 }
 
 /// s into element k of a flat array of n-limb elements.
-fe_store: fn(dst: ^[U64], k: Int, s: [U64], n: Int) Never! {
-    loop i in 0..<n -> dst[k * n + i] = s[i]
+fe_store: fn(dst: ^[U64], k: Int, s: [U64], n: Int) {
+    loop i in 0..<n { dst[k * n + i] = s[i] }
 }
 
 /// d = s - p when that does not borrow, else s; s below 2 p.
-fe_final: fn(f: Field, d: ^[U64], s: [U64]) Never! {
-    c: bn.core_sub(d, s, f.p, f.n)
-    _: bn.core_add_if(d, f.p, f.n, c)
+fe_final: fn(f: Field, d: ^[U64], s: [U64]) {
+    c: bn.core_sub(^d, s, f.p, f.n)
+    _: bn.core_add_if(^d, f.p, f.n, c)
 }
 
 /// d = a * b.
-fe_mul: fn(f: Field, w: ^FeWork, d: ^[U64], a: [U64], b: [U64]) Never! {
+fe_mul: fn(f: Field, w: ^FeWork, d: ^[U64], a: [U64], b: [U64]) {
     if f.kind == .Mont {
-        bn.core_montmul(d, a, b, f.n, f.p, f.n, f.mm, w.wide)
+        bn.core_montmul(^d, a, b, f.n, f.p, f.n, f.mm, ^w.wide)
         return
     }
-    bn.core_mul(w.wide, a, f.n, b, f.n)
-    _: raw_reduce(f.kind, w.wide, w.m, w.q)
-    fe_final(f, d, w.wide)
+    bn.core_mul(^w.wide, a, f.n, b, f.n)
+    _: raw_reduce(f.kind, ^w.wide, ^w.m, ^w.q)
+    fe_final(f, ^d, w.wide)
 }
 
 /// x = x * b.
-fe_mul_in: fn(f: Field, w: ^FeWork, x: ^[U64], b: [U64]) Never! {
+fe_mul_in: fn(f: Field, w: ^FeWork, x: ^[U64], b: [U64]) {
     if f.kind == .Mont {
-        bn.core_montmul(w.m, x, b, f.n, f.p, f.n, f.mm, w.wide)
-        bn.copy_limbs(x, w.m, f.n)
+        bn.core_montmul(^w.m, x, b, f.n, f.p, f.n, f.mm, ^w.wide)
+        bn.copy_limbs(^x, w.m, f.n)
         return
     }
-    bn.core_mul(w.wide, x, f.n, b, f.n)
-    _: raw_reduce(f.kind, w.wide, w.m, w.q)
-    fe_final(f, x, w.wide)
+    bn.core_mul(^w.wide, x, f.n, b, f.n)
+    _: raw_reduce(f.kind, ^w.wide, ^w.m, ^w.q)
+    fe_final(f, ^x, w.wide)
 }
 
 /// d = a^2.
-fe_sqr: fn(f: Field, w: ^FeWork, d: ^[U64], a: [U64]) Never! { fe_mul(f, w, d, a, a) }
+fe_sqr: fn(f: Field, w: ^FeWork, d: ^[U64], a: [U64]) { fe_mul(f, ^w, ^d, a, a) }
 
 /// x = x^2.
-fe_sqr_in: fn(f: Field, w: ^FeWork, x: ^[U64]) Never! {
+fe_sqr_in: fn(f: Field, w: ^FeWork, x: ^[U64]) {
     if f.kind == .Mont {
-        bn.core_montmul(w.m, x, x, f.n, f.p, f.n, f.mm, w.wide)
-        bn.copy_limbs(x, w.m, f.n)
+        bn.core_montmul(^w.m, x, x, f.n, f.p, f.n, f.mm, ^w.wide)
+        bn.copy_limbs(^x, w.m, f.n)
         return
     }
-    bn.core_mul(w.wide, x, f.n, x, f.n)
-    _: raw_reduce(f.kind, w.wide, w.m, w.q)
-    fe_final(f, x, w.wide)
+    bn.core_mul(^w.wide, x, f.n, x, f.n)
+    _: raw_reduce(f.kind, ^w.wide, ^w.m, ^w.q)
+    fe_final(f, ^x, w.wide)
 }
 
 /// d = a + b.
-#Overflow(.Wrapping) fe_add: fn(f: Field, d: ^[U64], a: [U64], b: [U64]) Never! {
-    c: bn.core_add(d, a, b, f.n)
-    borrow: sub_in(d, f.p, f.n)
-    _: bn.core_add_if(d, f.p, f.n, borrow & (c ~ U64{1}))
+fe_add: fn(f: Field, d: ^[U64], a: [U64], b: [U64]) {
+    c: bn.core_add(^d, a, b, f.n)
+    borrow: sub_in(^d, f.p, f.n)
+    _: bn.core_add_if(^d, f.p, f.n, borrow & (c ~ U64{1}))
 }
 
 /// x = x + b.
-#Overflow(.Wrapping) fe_add_in: fn(f: Field, x: ^[U64], b: [U64]) Never! {
-    c: add_in(x, b, f.n)
-    borrow: sub_in(x, f.p, f.n)
-    _: bn.core_add_if(x, f.p, f.n, borrow & (c ~ U64{1}))
+fe_add_in: fn(f: Field, x: ^[U64], b: [U64]) {
+    c: add_in(^x, b, f.n)
+    borrow: sub_in(^x, f.p, f.n)
+    _: bn.core_add_if(^x, f.p, f.n, borrow & (c ~ U64{1}))
 }
 
 /// x = 2 x.
-#Overflow(.Wrapping) fe_dbl_in: fn(f: Field, x: ^[U64]) Never! {
+fe_dbl_in: fn(f: Field, x: ^[U64]) {
     c: x[f.n - 1] >> 63
-    bn.core_shift_l(x, f.n, 1)
-    borrow: sub_in(x, f.p, f.n)
-    _: bn.core_add_if(x, f.p, f.n, borrow & (c ~ U64{1}))
+    bn.core_shift_l(^x, f.n, 1)
+    borrow: sub_in(^x, f.p, f.n)
+    _: bn.core_add_if(^x, f.p, f.n, borrow & (c ~ U64{1}))
 }
 
 /// d = 3 a.
-fe_mul3: fn(f: Field, d: ^[U64], a: [U64]) Never! {
-    fe_add(f, d, a, a)
-    fe_add_in(f, d, a)
+fe_mul3: fn(f: Field, d: ^[U64], a: [U64]) {
+    fe_add(f, ^d, a, a)
+    fe_add_in(f, ^d, a)
 }
 
 /// d = a - b.
-fe_sub: fn(f: Field, d: ^[U64], a: [U64], b: [U64]) Never! {
-    c: bn.core_sub(d, a, b, f.n)
-    _: bn.core_add_if(d, f.p, f.n, c)
+fe_sub: fn(f: Field, d: ^[U64], a: [U64], b: [U64]) {
+    c: bn.core_sub(^d, a, b, f.n)
+    _: bn.core_add_if(^d, f.p, f.n, c)
 }
 
 /// x = x - b.
-fe_sub_in: fn(f: Field, x: ^[U64], b: [U64]) Never! {
-    c: sub_in(x, b, f.n)
-    _: bn.core_add_if(x, f.p, f.n, c)
+fe_sub_in: fn(f: Field, x: ^[U64], b: [U64]) {
+    c: sub_in(^x, b, f.n)
+    _: bn.core_add_if(^x, f.p, f.n, c)
 }
 
 /// x = -x when cond is 1, in constant time (MPI_ECP_COND_NEG).
-fe_cond_neg: fn(f: Field, w: ^FeWork, x: ^[U64], cond: #Secret U64) Never! {
+fe_cond_neg: fn(f: Field, w: ^FeWork, x: ^[U64], cond: #Secret U64) {
     nz: bn.core_check_zero_ct(x, f.n)
-    _: bn.core_sub(w.m, f.p, x, f.n)
-    bn.core_cond_assign(x, w.m, f.n, nz & cond)
+    _: bn.core_sub(^w.m, f.p, x, f.n)
+    bn.core_cond_assign(^x, w.m, f.n, nz & cond)
 }
 
 /// Whether x is zero. The test itself is constant time; its callers
 /// branch on it only for public values, or, on the comb, through
 /// comb_meets_t.
-fe_is_zero: fn(f: Field, x: [U64]) -> Bool Never! { bn.core_check_zero_ct(x, f.n) == (U64{0}) }
+fe_is_zero: fn(f: Field, x: [U64]) -> Bool { bn.core_check_zero_ct(x, f.n) == (U64{0}) }
 
 /// Whether a = b.
-fe_eq: fn(f: Field, a: [U64], b: [U64]) -> Bool Never! {
+fe_eq: fn(f: Field, a: [U64], b: [U64]) -> Bool {
     ^diff: U64{0}
-    loop i in 0..<f.n -> diff |= a[i] ~ b[i]
+    loop i in 0..<f.n { diff |= a[i] ~ b[i] }
     diff == (U64{0})
 }
 
 /// d = a^-1, constant time; for a zero a, d is unspecified (jac_normalize
 /// masks it out).
-fe_inv: fn(f: Field, w: ^FeWork, d: ^[U64], a: [U64]) Never! {
-    bn.core_gcd_modinv_odd(w.g, w.i, true, a, f.n, f.p, f.n)
+fe_inv: fn(f: Field, w: ^FeWork, d: ^[U64], a: [U64]) {
+    bn.core_gcd_modinv_odd(^w.g, ^w.i, true, a, f.n, f.p, f.n)
     if f.kind == .Mont {
-        bn.core_montmul(d, w.i, f.r3, f.n, f.p, f.n, f.mm, w.wide)
+        bn.core_montmul(^d, w.i, f.r3, f.n, f.p, f.n, f.mm, ^w.wide)
         return
     }
-    bn.copy_limbs(d, w.i, f.n)
+    bn.copy_limbs(^d, w.i, f.n)
 }
 
 /// x = x R mod p for a Mont field; x is below p.
-fe_to_mont_in: fn(f: Field, w: ^FeWork, x: ^[U64]) Never! {
+fe_to_mont_in: fn(f: Field, w: ^FeWork, x: ^[U64]) {
     if f.kind != .Mont {
         return
     }
-    bn.core_montmul(w.m, x, f.rr, f.n, f.p, f.n, f.mm, w.wide)
-    bn.copy_limbs(x, w.m, f.n)
+    bn.core_montmul(^w.m, x, f.rr, f.n, f.p, f.n, f.mm, ^w.wide)
+    bn.copy_limbs(^x, w.m, f.n)
 }
 
 /// The field form of x, which must be in [0, p).
-fe_from_mpi: fn(f: Field, w: ^FeWork, d: ^[U64], x: bn.Mpi) Never! {
-    bn.zero_limbs(d, f.n)
-    m: if x.p.len() < f.n -> x.p.len() else -> f.n
-    bn.copy_limbs(d, x.p, m)
-    fe_to_mont_in(f, w, d)
+fe_from_mpi: fn(f: Field, w: ^FeWork, d: ^[U64], x: bn.Mpi) {
+    bn.zero_limbs(^d, f.n)
+    m: if x.p.len() < f.n { x.p.len() } else { f.n }
+    bn.copy_limbs(^d, x.p, m)
+    fe_to_mont_in(f, ^w, ^d)
 }
 
 /// The number a field element stands for.
-fe_to_mpi: fn(f: Field, w: ^FeWork, a: [U64]) -> bn.Mpi Never! {
+fe_to_mpi: fn(f: Field, w: ^FeWork, a: [U64]) -> bn.Mpi {
     ^out: cipher.words(f.n)
-    bn.copy_limbs(out, a, f.n)
+    bn.copy_limbs(^out, a, f.n)
     if f.kind == .Mont {
         ^unit: cipher.words(f.n)
         unit[0] = U64{1}
-        bn.core_montmul(out, a, unit, f.n, f.p, f.n, f.mm, w.wide)
+        bn.core_montmul(^out, a, unit, f.n, f.p, f.n, f.mm, ^w.wide)
     }
     bn.Mpi{s: 1, p: out}
 }
@@ -1216,148 +1244,148 @@ JacPoint: struct {
     z: [U64],
 }
 
-jac_new: fn(n: Int) -> JacPoint Never! {
+jac_new: fn(n: Int) -> JacPoint {
     JacPoint{x: cipher.words(n), y: cipher.words(n), z: cipher.words(n)}
 }
 
-jac_wipe: fn(r: ^JacPoint) Never! {
-    cipher.wipe_words(r.x)
-    cipher.wipe_words(r.y)
-    cipher.wipe_words(r.z)
+jac_wipe: fn(r: ^JacPoint) {
+    cipher.wipe_words(^r.x)
+    cipher.wipe_words(^r.y)
+    cipher.wipe_words(^r.z)
 }
 
 /// r = q.
-jac_assign: fn(f: Field, r: ^JacPoint, q: JacPoint) Never! {
-    bn.copy_limbs(r.x, q.x, f.n)
-    bn.copy_limbs(r.y, q.y, f.n)
-    bn.copy_limbs(r.z, q.z, f.n)
+jac_assign: fn(f: Field, r: ^JacPoint, q: JacPoint) {
+    bn.copy_limbs(^r.x, q.x, f.n)
+    bn.copy_limbs(^r.y, q.y, f.n)
+    bn.copy_limbs(^r.z, q.z, f.n)
 }
 
 /// r = infinity, as (1, 1, 0).
-jac_set_zero: fn(f: Field, r: ^JacPoint) Never! {
-    bn.copy_limbs(r.x, f.one, f.n)
-    bn.copy_limbs(r.y, f.one, f.n)
-    bn.zero_limbs(r.z, f.n)
+jac_set_zero: fn(f: Field, r: ^JacPoint) {
+    bn.copy_limbs(^r.x, f.one, f.n)
+    bn.copy_limbs(^r.y, f.one, f.n)
+    bn.zero_limbs(^r.z, f.n)
 }
 
 /// The field form of pt; its Z must be 0 or 1 and X, Y below p.
-jac_from_point: fn(f: Field, w: ^FeWork, r: ^JacPoint, pt: Point) Never! {
+jac_from_point: fn(f: Field, w: ^FeWork, r: ^JacPoint, pt: Point) {
     if bn.cmp_int(pt.z, 0) == 0 {
-        jac_set_zero(f, r)
+        jac_set_zero(f, ^r)
         return
     }
-    fe_from_mpi(f, w, r.x, pt.x)
-    fe_from_mpi(f, w, r.y, pt.y)
-    bn.copy_limbs(r.z, f.one, f.n)
+    fe_from_mpi(f, ^w, ^r.x, pt.x)
+    fe_from_mpi(f, ^w, ^r.y, pt.y)
+    bn.copy_limbs(^r.z, f.one, f.n)
 }
 
 /// The point r stands for; r must be normalized (Z = 1) or infinity. Z is
 /// read with no test of it: 1 when it is not zero.
-jac_to_point: fn(f: Field, w: ^FeWork, r: JacPoint) -> Point Never! {
+jac_to_point: fn(f: Field, w: ^FeWork, r: JacPoint) -> Point {
     ^z: cipher.words(1)
     z[0] = bn.core_check_zero_ct(r.z, f.n)
-    Point{x: fe_to_mpi(f, w, r.x), y: fe_to_mpi(f, w, r.y), z: bn.Mpi{s: 1, p: z}}
+    Point{x: fe_to_mpi(f, ^w, r.x), y: fe_to_mpi(f, ^w, r.y), z: bn.Mpi{s: 1, p: z}}
 }
 
 /// r = 2 r (ecp_double_jac): dbl-1998-cmo-2 for a = -3, with the a = 0
 /// shortcut, and the general formula otherwise.
-jac_double: fn(f: Field, w: ^FeWork, t: ^FeTmp, r: ^JacPoint) Never! {
+jac_double: fn(f: Field, w: ^FeWork, t: ^FeTmp, r: ^JacPoint) {
     if {
         f.a_kind == A_MINUS_3 -> {
             // M = 3 (X + Z^2) (X - Z^2)
-            fe_sqr(f, w, t.t1, r.z)
-            fe_add(f, t.t2, r.x, t.t1)
-            fe_sub(f, t.t3, r.x, t.t1)
-            fe_mul(f, w, t.t1, t.t2, t.t3)
-            fe_mul3(f, t.t0, t.t1)
+            fe_sqr(f, ^w, ^t.t1, r.z)
+            fe_add(f, ^t.t2, r.x, t.t1)
+            fe_sub(f, ^t.t3, r.x, t.t1)
+            fe_mul(f, ^w, ^t.t1, t.t2, t.t3)
+            fe_mul3(f, ^t.t0, t.t1)
         }
         else -> {
             // M = 3 X^2 + a Z^4
-            fe_sqr(f, w, t.t1, r.x)
-            fe_mul3(f, t.t0, t.t1)
+            fe_sqr(f, ^w, ^t.t1, r.x)
+            fe_mul3(f, ^t.t0, t.t1)
             if f.a_kind == A_GENERAL {
-                fe_sqr(f, w, t.t1, r.z)
-                fe_sqr(f, w, t.t2, t.t1)
-                fe_mul(f, w, t.t1, t.t2, f.a)
-                fe_add_in(f, t.t0, t.t1)
+                fe_sqr(f, ^w, ^t.t1, r.z)
+                fe_sqr(f, ^w, ^t.t2, t.t1)
+                fe_mul(f, ^w, ^t.t1, t.t2, f.a)
+                fe_add_in(f, ^t.t0, t.t1)
             }
         }
     }
     // S = 4 X Y^2
-    fe_sqr(f, w, t.t2, r.y)
-    fe_dbl_in(f, t.t2)
-    fe_mul(f, w, t.t1, r.x, t.t2)
-    fe_dbl_in(f, t.t1)
+    fe_sqr(f, ^w, ^t.t2, r.y)
+    fe_dbl_in(f, ^t.t2)
+    fe_mul(f, ^w, ^t.t1, r.x, t.t2)
+    fe_dbl_in(f, ^t.t1)
     // U = 8 Y^4
-    fe_sqr(f, w, t.t3, t.t2)
-    fe_dbl_in(f, t.t3)
+    fe_sqr(f, ^w, ^t.t3, t.t2)
+    fe_dbl_in(f, ^t.t3)
     // T = M^2 - 2 S
-    fe_sqr(f, w, t.t2, t.t0)
-    fe_sub_in(f, t.t2, t.t1)
-    fe_sub_in(f, t.t2, t.t1)
+    fe_sqr(f, ^w, ^t.t2, t.t0)
+    fe_sub_in(f, ^t.t2, t.t1)
+    fe_sub_in(f, ^t.t2, t.t1)
     // S = M (S - T) - U
-    fe_sub_in(f, t.t1, t.t2)
-    fe_mul_in(f, w, t.t1, t.t0)
-    fe_sub_in(f, t.t1, t.t3)
+    fe_sub_in(f, ^t.t1, t.t2)
+    fe_mul_in(f, ^w, ^t.t1, t.t0)
+    fe_sub_in(f, ^t.t1, t.t3)
     // U = 2 Y Z
-    fe_mul(f, w, t.t3, r.y, r.z)
-    fe_dbl_in(f, t.t3)
-    bn.copy_limbs(r.x, t.t2, f.n)
-    bn.copy_limbs(r.y, t.t1, f.n)
-    bn.copy_limbs(r.z, t.t3, f.n)
+    fe_mul(f, ^w, ^t.t3, r.y, r.z)
+    fe_dbl_in(f, ^t.t3)
+    bn.copy_limbs(^r.x, t.t2, f.n)
+    bn.copy_limbs(^r.y, t.t1, f.n)
+    bn.copy_limbs(^r.z, t.t3, f.n)
 }
 
 /// r = r + q for q affine (Z = 1) or infinity (ecp_add_mixed, Cohen et al.,
 /// 2-7 and 2-12). False when q's Z is neither.
-jac_add_mixed: fn(f: Field, w: ^FeWork, t: ^FeTmp, r: ^JacPoint, q: JacPoint) -> Bool Never! {
+jac_add_mixed: fn(f: Field, w: ^FeWork, t: ^FeTmp, r: ^JacPoint, q: JacPoint) -> Bool {
     if fe_is_zero(f, r.z) {
-        jac_assign(f, r, q)
+        jac_assign(f, ^r, q)
         return true
     }
-    if fe_is_zero(f, q.z) -> return true
-    if !fe_eq(f, q.z, f.one) -> return false
-    fe_sqr(f, w, t.t0, r.z)
-    fe_mul(f, w, t.t1, t.t0, r.z)
-    fe_mul_in(f, w, t.t0, q.x)
-    fe_mul_in(f, w, t.t1, q.y)
-    fe_sub_in(f, t.t0, r.x)
-    fe_sub_in(f, t.t1, r.y)
+    if fe_is_zero(f, q.z) { return true }
+    if !fe_eq(f, q.z, f.one) { return false }
+    fe_sqr(f, ^w, ^t.t0, r.z)
+    fe_mul(f, ^w, ^t.t1, t.t0, r.z)
+    fe_mul_in(f, ^w, ^t.t0, q.x)
+    fe_mul_in(f, ^w, ^t.t1, q.y)
+    fe_sub_in(f, ^t.t0, r.x)
+    fe_sub_in(f, ^t.t1, r.y)
     if fe_is_zero(f, t.t0) {
         if {
-            fe_is_zero(f, t.t1) -> jac_double(f, w, t, r)
-            else -> jac_set_zero(f, r)
+            fe_is_zero(f, t.t1) -> jac_double(f, ^w, ^t, ^r)
+            else -> jac_set_zero(f, ^r)
         }
         return true
     }
-    fe_mul_in(f, w, r.z, t.t0)
-    fe_sqr(f, w, t.t2, t.t0)
-    fe_mul(f, w, t.t3, t.t2, t.t0)
-    fe_mul_in(f, w, t.t2, r.x)
-    bn.copy_limbs(t.t0, t.t2, f.n)
-    fe_dbl_in(f, t.t0)
-    fe_sqr(f, w, r.x, t.t1)
-    fe_sub_in(f, r.x, t.t0)
-    fe_sub_in(f, r.x, t.t3)
-    fe_sub_in(f, t.t2, r.x)
-    fe_mul_in(f, w, t.t2, t.t1)
-    fe_mul_in(f, w, t.t3, r.y)
-    fe_sub(f, r.y, t.t2, t.t3)
+    fe_mul_in(f, ^w, ^r.z, t.t0)
+    fe_sqr(f, ^w, ^t.t2, t.t0)
+    fe_mul(f, ^w, ^t.t3, t.t2, t.t0)
+    fe_mul_in(f, ^w, ^t.t2, r.x)
+    bn.copy_limbs(^t.t0, t.t2, f.n)
+    fe_dbl_in(f, ^t.t0)
+    fe_sqr(f, ^w, ^r.x, t.t1)
+    fe_sub_in(f, ^r.x, t.t0)
+    fe_sub_in(f, ^r.x, t.t3)
+    fe_sub_in(f, ^t.t2, r.x)
+    fe_mul_in(f, ^w, ^t.t2, t.t1)
+    fe_mul_in(f, ^w, ^t.t3, r.y)
+    fe_sub(f, ^r.y, t.t2, t.t3)
     true
 }
 
 /// r = q when cond is 1, in constant time.
-jac_cond_assign: fn(f: Field, r: ^JacPoint, q: JacPoint, cond: #Secret U64) Never! {
-    bn.core_cond_assign(r.x, q.x, f.n, cond)
-    bn.core_cond_assign(r.y, q.y, f.n, cond)
-    bn.core_cond_assign(r.z, q.z, f.n, cond)
+jac_cond_assign: fn(f: Field, r: ^JacPoint, q: JacPoint, cond: #Secret U64) {
+    bn.core_cond_assign(^r.x, q.x, f.n, cond)
+    bn.core_cond_assign(^r.y, q.y, f.n, cond)
+    bn.core_cond_assign(^r.z, q.z, f.n, cond)
 }
 
 /// r = infinity, as (1, 1, 0), when cond is 1, in constant time.
-jac_cond_set_zero: fn(f: Field, r: ^JacPoint, cond: #Secret U64) Never! {
-    bn.core_cond_assign(r.x, f.one, f.n, cond)
-    bn.core_cond_assign(r.y, f.one, f.n, cond)
+jac_cond_set_zero: fn(f: Field, r: ^JacPoint, cond: #Secret U64) {
+    bn.core_cond_assign(^r.x, f.one, f.n, cond)
+    bn.core_cond_assign(^r.y, f.one, f.n, cond)
     keep: bn.ct_mask(cond ~ U64{1})
-    loop i in 0..<f.n -> r.z[i] = r.z[i] & keep
+    loop i in 0..<f.n { r.z[i] = r.z[i] & keep }
 }
 
 /// r = r + q for an affine q given by its coordinates (Z = 1): the comb's
@@ -1367,18 +1395,18 @@ jac_cond_set_zero: fn(f: Field, r: ^JacPoint, cond: #Secret U64) Never! {
 /// computed into `spare` first. Without it r = ±q is the one branch,
 /// `comb_meets_t`, which comb_core's invariant rules out; the result is 1
 /// when that branch ran, else 0.
-jac_add_affine: fn(f: Field, w: ^FeWork, t: ^FeTmp, r: ^JacPoint, qx: [U64], qy: [U64], spare: ^JacPoint, complete: Bool) -> Int Never! {
+jac_add_affine: fn(f: Field, w: ^FeWork, t: ^FeTmp, r: ^JacPoint, qx: [U64], qy: [U64], spare: ^JacPoint, complete: Bool) -> Int {
     r_inf: bn.core_check_zero_ct(r.z, f.n) ~ U64{1}
     if complete {
-        jac_assign(f, spare, r)
-        jac_double(f, w, t, spare)
+        jac_assign(f, ^spare, r)
+        jac_double(f, ^w, ^t, ^spare)
     }
-    fe_sqr(f, w, t.t0, r.z)
-    fe_mul(f, w, t.t1, t.t0, r.z)
-    fe_mul_in(f, w, t.t0, qx)
-    fe_mul_in(f, w, t.t1, qy)
-    fe_sub_in(f, t.t0, r.x)
-    fe_sub_in(f, t.t1, r.y)
+    fe_sqr(f, ^w, ^t.t0, r.z)
+    fe_mul(f, ^w, ^t.t1, t.t0, r.z)
+    fe_mul_in(f, ^w, ^t.t0, qx)
+    fe_mul_in(f, ^w, ^t.t1, qy)
+    fe_sub_in(f, ^t.t0, r.x)
+    fe_sub_in(f, ^t.t1, r.y)
     ^same_x: U64{0}
     ^same_y: U64{0}
     if complete {
@@ -1387,30 +1415,30 @@ jac_add_affine: fn(f: Field, w: ^FeWork, t: ^FeTmp, r: ^JacPoint, qx: [U64], qy:
     } else if comb_meets_t(f, t.t0) {
         // r = ±q: 2r when Y agrees too, else infinity, chosen by mask.
         y_differs: bn.core_check_zero_ct(t.t1, f.n)
-        jac_double(f, w, t, r)
-        jac_cond_set_zero(f, r, y_differs)
+        jac_double(f, ^w, ^t, ^r)
+        jac_cond_set_zero(f, ^r, y_differs)
         return 1
     }
-    fe_mul_in(f, w, r.z, t.t0)
-    fe_sqr(f, w, t.t2, t.t0)
-    fe_mul(f, w, t.t3, t.t2, t.t0)
-    fe_mul_in(f, w, t.t2, r.x)
-    bn.copy_limbs(t.t0, t.t2, f.n)
-    fe_dbl_in(f, t.t0)
-    fe_sqr(f, w, r.x, t.t1)
-    fe_sub_in(f, r.x, t.t0)
-    fe_sub_in(f, r.x, t.t3)
-    fe_sub_in(f, t.t2, r.x)
-    fe_mul_in(f, w, t.t2, t.t1)
-    fe_mul_in(f, w, t.t3, r.y)
-    fe_sub(f, r.y, t.t2, t.t3)
+    fe_mul_in(f, ^w, ^r.z, t.t0)
+    fe_sqr(f, ^w, ^t.t2, t.t0)
+    fe_mul(f, ^w, ^t.t3, t.t2, t.t0)
+    fe_mul_in(f, ^w, ^t.t2, r.x)
+    bn.copy_limbs(^t.t0, t.t2, f.n)
+    fe_dbl_in(f, ^t.t0)
+    fe_sqr(f, ^w, ^r.x, t.t1)
+    fe_sub_in(f, ^r.x, t.t0)
+    fe_sub_in(f, ^r.x, t.t3)
+    fe_sub_in(f, ^t.t2, r.x)
+    fe_mul_in(f, ^w, ^t.t2, t.t1)
+    fe_mul_in(f, ^w, ^t.t3, r.y)
+    fe_sub(f, ^r.y, t.t2, t.t3)
     if complete {
-        jac_cond_assign(f, r, spare, same_x & same_y)
-        jac_cond_set_zero(f, r, same_x & (same_y ~ U64{1}))
+        jac_cond_assign(f, ^r, spare, same_x & same_y)
+        jac_cond_set_zero(f, ^r, same_x & (same_y ~ U64{1}))
     }
-    bn.core_cond_assign(r.x, qx, f.n, r_inf)
-    bn.core_cond_assign(r.y, qy, f.n, r_inf)
-    bn.core_cond_assign(r.z, f.one, f.n, r_inf)
+    bn.core_cond_assign(^r.x, qx, f.n, r_inf)
+    bn.core_cond_assign(^r.y, qy, f.n, r_inf)
+    bn.core_cond_assign(^r.z, f.one, f.n, r_inf)
     0
 }
 
@@ -1427,39 +1455,39 @@ jac_add_affine: fn(f: Field, w: ^FeWork, t: ^FeTmp, r: ^JacPoint, qx: [U64], qy:
 /// (w-1)^2 + 5w), and 2c ± T_i is not 0 mod N: R is never ±T, nor
 /// infinity. The last step (i = 0) is not covered (R = T when m' = N - 2
 /// T_0 with a negative last digit), so comb_core runs it complete.
-#Scrub(Secret) comb_meets_t: fn(f: Field, t0: [#Secret U64]) -> Bool Never! { fe_is_zero(f, t0) }
+#Scrub(Secret) comb_meets_t: fn(f: Field, t0: [#Secret U64]) -> Bool { fe_is_zero(f, t0) }
 
 /// r = (X/Z^2, Y/Z^3, 1) unless r is infinity (ecp_normalize_jac), with no
 /// test of Z: the inverse runs on Z whatever it is, and an infinite r is
 /// set back to (1, 1, 0) by mask.
-jac_normalize: fn(f: Field, w: ^FeWork, t: ^FeTmp, r: ^JacPoint) Never! {
+jac_normalize: fn(f: Field, w: ^FeWork, t: ^FeTmp, r: ^JacPoint) {
     finite: bn.core_check_zero_ct(r.z, f.n)
-    fe_inv(f, w, t.t0, r.z)
-    fe_mul_in(f, w, r.y, t.t0)
-    fe_sqr_in(f, w, t.t0)
-    fe_mul_in(f, w, r.x, t.t0)
-    fe_mul_in(f, w, r.y, t.t0)
-    bn.core_cond_assign(r.z, f.one, f.n, finite)
-    jac_cond_set_zero(f, r, finite ~ U64{1})
+    fe_inv(f, ^w, ^t.t0, r.z)
+    fe_mul_in(f, ^w, ^r.y, t.t0)
+    fe_sqr_in(f, ^w, ^t.t0)
+    fe_mul_in(f, ^w, ^r.x, t.t0)
+    fe_mul_in(f, ^w, ^r.y, t.t0)
+    bn.core_cond_assign(^r.z, f.one, f.n, finite)
+    jac_cond_set_zero(f, ^r, finite ~ U64{1})
 }
 
 /// Randomize r's Jacobian coordinates with a random l in [2, p): (l^2 X,
 /// l^3 Y, l Z) (ecp_randomize_jac).
 jac_randomize: fn<R: RNG>(f: Field, w: ^FeWork, r: ^JacPoint, rng: ^R) EcpError! {
     ^l: cipher.words(f.n)
-    bn.core_random(l, U64{2}, f.p, f.n, rng) ?? return Err(random_error(err))
-    fe_to_mont_in(f, w, l)
-    fe_mul_in(f, w, r.z, l)
-    fe_mul_in(f, w, r.y, l)
-    fe_sqr_in(f, w, l)
-    fe_mul_in(f, w, r.x, l)
-    fe_mul_in(f, w, r.y, l)
-    cipher.wipe_words(l)
+    bn.core_random(^l, U64{2}, f.p, f.n, ^rng) !! return Err(random_error(err))
+    fe_to_mont_in(f, ^w, ^l)
+    fe_mul_in(f, ^w, ^r.z, l)
+    fe_mul_in(f, ^w, ^r.y, l)
+    fe_sqr_in(f, ^w, ^l)
+    fe_mul_in(f, ^w, ^r.x, l)
+    fe_mul_in(f, ^w, ^r.y, l)
+    cipher.wipe_words(^l)
 }
 
 /// Normalize the points idx of the flat Jacobian arrays jx, jy, jz with one
 /// inversion (ecp_normalize_jac_many, HAC 14.61 Montgomery's trick).
-jac_normalize_many: fn(f: Field, w: ^FeWork, t: ^FeTmp, jx: ^[U64], jy: ^[U64], jz: ^[U64], idx: [Int]) Never! {
+jac_normalize_many: fn(f: Field, w: ^FeWork, t: ^FeTmp, jx: ^[U64], jy: ^[U64], jz: ^[U64], idx: [Int]) {
     n: f.n
     m: idx.len()
     if m == 0 {
@@ -1470,59 +1498,59 @@ jac_normalize_many: fn(f: Field, w: ^FeWork, t: ^FeTmp, jx: ^[U64], jy: ^[U64], 
     ^z: cipher.words(n)
     ^cc: cipher.words(n)
     // c[i] = Z_0 ... Z_i
-    fe_load(z, jz, idx[0], n)
-    fe_store(c, 0, z, n)
+    fe_load(^z, jz, idx[0], n)
+    fe_store(^c, 0, z, n)
     loop i in 1..<m {
-        fe_load(cc, c, i - 1, n)
-        fe_load(z, jz, idx[i], n)
-        fe_mul(f, w, u, cc, z)
-        fe_store(c, i, u, n)
+        fe_load(^cc, c, i - 1, n)
+        fe_load(^z, jz, idx[i], n)
+        fe_mul(f, ^w, ^u, cc, z)
+        fe_store(^c, i, u, n)
     }
     // u = (Z_0 ... Z_m-1)^-1
-    fe_load(cc, c, m - 1, n)
-    fe_inv(f, w, u, cc)
+    fe_load(^cc, c, m - 1, n)
+    fe_inv(f, ^w, ^u, cc)
     ^i: m - 1
     loop i >= 0 {
         // zi = Z_i^-1, and u becomes (Z_0 ... Z_i-1)^-1.
         if {
-            i == 0 -> bn.copy_limbs(t.t0, u, n)
+            i == 0 -> bn.copy_limbs(^t.t0, u, n)
             else -> {
-                fe_load(cc, c, i - 1, n)
-                fe_mul(f, w, t.t0, u, cc)
-                fe_load(z, jz, idx[i], n)
-                fe_mul_in(f, w, u, z)
+                fe_load(^cc, c, i - 1, n)
+                fe_mul(f, ^w, ^t.t0, u, cc)
+                fe_load(^z, jz, idx[i], n)
+                fe_mul_in(f, ^w, ^u, z)
             }
         }
         k: idx[i]
-        fe_load(t.t1, jx, k, n)
-        fe_load(t.t2, jy, k, n)
-        fe_mul_in(f, w, t.t2, t.t0)
-        fe_sqr_in(f, w, t.t0)
-        fe_mul_in(f, w, t.t1, t.t0)
-        fe_mul_in(f, w, t.t2, t.t0)
-        fe_store(jx, k, t.t1, n)
-        fe_store(jy, k, t.t2, n)
-        fe_store(jz, k, f.one, n)
+        fe_load(^t.t1, jx, k, n)
+        fe_load(^t.t2, jy, k, n)
+        fe_mul_in(f, ^w, ^t.t2, t.t0)
+        fe_sqr_in(f, ^w, ^t.t0)
+        fe_mul_in(f, ^w, ^t.t1, t.t0)
+        fe_mul_in(f, ^w, ^t.t2, t.t0)
+        fe_store(^jx, k, t.t1, n)
+        fe_store(^jy, k, t.t2, n)
+        fe_store(^jz, k, f.one, n)
         i -= 1
     }
-    cipher.wipe_words(c)
-    cipher.wipe_words(u)
-    cipher.wipe_words(z)
-    cipher.wipe_words(cc)
+    cipher.wipe_words(^c)
+    cipher.wipe_words(^u)
+    cipher.wipe_words(^z)
+    cipher.wipe_words(^cc)
 }
 
 /// Load point k of the flat arrays into r.
-jac_load: fn(r: ^JacPoint, jx: [U64], jy: [U64], jz: [U64], k: Int, n: Int) Never! {
-    fe_load(r.x, jx, k, n)
-    fe_load(r.y, jy, k, n)
-    fe_load(r.z, jz, k, n)
+jac_load: fn(r: ^JacPoint, jx: [U64], jy: [U64], jz: [U64], k: Int, n: Int) {
+    fe_load(^r.x, jx, k, n)
+    fe_load(^r.y, jy, k, n)
+    fe_load(^r.z, jz, k, n)
 }
 
 /// Store r as point k of the flat arrays.
-jac_store: fn(jx: ^[U64], jy: ^[U64], jz: ^[U64], k: Int, r: JacPoint, n: Int) Never! {
-    fe_store(jx, k, r.x, n)
-    fe_store(jy, k, r.y, n)
-    fe_store(jz, k, r.z, n)
+jac_store: fn(jx: ^[U64], jy: ^[U64], jz: ^[U64], k: Int, r: JacPoint, n: Int) {
+    fe_store(^jx, k, r.x, n)
+    fe_store(^jy, k, r.y, n)
+    fe_store(^jz, k, r.z, n)
 }
 
 // ---------------------------------------------------------------------------
@@ -1532,22 +1560,22 @@ jac_store: fn(jx: ^[U64], jy: ^[U64], jz: ^[U64], k: Int, r: JacPoint, n: Int) N
 /// The comb table of the affine point (px, py) for window `wnd` and `d`
 /// digits (ecp_precompute_comb): T[i] = sum of 2^(d j) P over the bits j of
 /// i, as X then Y of each point in field form.
-comb_precompute: fn(f: Field, w: ^FeWork, t: ^FeTmp, px: [U64], py: [U64], wnd: Int, d: Int) -> [U64] Never! {
+comb_precompute: fn(f: Field, w: ^FeWork, t: ^FeTmp, px: [U64], py: [U64], wnd: Int, d: Int) -> [U64] {
     n: f.n
     ts: 1 << (wnd - 1)
     ^jx: cipher.words(ts * n)
     ^jy: cipher.words(ts * n)
     ^jz: cipher.words(ts * n)
-    fe_store(jx, 0, px, n)
-    fe_store(jy, 0, py, n)
-    fe_store(jz, 0, f.one, n)
+    fe_store(^jx, 0, px, n)
+    fe_store(^jy, 0, py, n)
+    fe_store(^jz, 0, f.one, n)
     ^cur: jac_new(n)
     // T[2^l] = 2^(d l) P
     loop j in 0..<(d * (wnd - 1)) {
         i: 1 << (j /% d)
-        if j %% d == 0 -> jac_load(cur, jx, jy, jz, i >> 1, n)
-        jac_double(f, w, t, cur)
-        jac_store(jx, jy, jz, i, cur, n)
+        if j %% d == 0 { jac_load(^cur, jx, jy, jz, i >> 1, n) }
+        jac_double(f, ^w, ^t, ^cur)
+        jac_store(^jx, ^jy, ^jz, i, cur, n)
     }
     ^pow2: [Int]{}
     ^k: 1
@@ -1555,7 +1583,7 @@ comb_precompute: fn(f: Field, w: ^FeWork, t: ^FeTmp, px: [U64], py: [U64], wnd: 
         pow2.push(k)
         k <<= 1
     }
-    jac_normalize_many(f, w, t, jx, jy, jz, pow2)
+    jac_normalize_many(f, ^w, ^t, ^jx, ^jy, ^jz, pow2)
     // T[i + j] = T[i] + T[j] for i a power of two and j < i
     ^q: jac_new(n)
     ^i: 1
@@ -1563,36 +1591,36 @@ comb_precompute: fn(f: Field, w: ^FeWork, t: ^FeTmp, px: [U64], py: [U64], wnd: 
         ^j: i
         loop j > 0 {
             j -= 1
-            jac_load(cur, jx, jy, jz, j, n)
-            jac_load(q, jx, jy, jz, i, n)
-            _: jac_add_mixed(f, w, t, cur, q)
-            jac_store(jx, jy, jz, i + j, cur, n)
+            jac_load(^cur, jx, jy, jz, j, n)
+            jac_load(^q, jx, jy, jz, i, n)
+            _: jac_add_mixed(f, ^w, ^t, ^cur, q)
+            jac_store(^jx, ^jy, ^jz, i + j, cur, n)
         }
         i <<= 1
     }
     ^rest: [Int]{}
-    loop k2 in 1..<ts -> rest.push(k2)
-    jac_normalize_many(f, w, t, jx, jy, jz, rest)
+    loop k2 in 1..<ts { rest.push(k2) }
+    jac_normalize_many(f, ^w, ^t, ^jx, ^jy, ^jz, rest)
     ^table: cipher.words(ts * 2 * n)
     ^e: cipher.words(n)
     loop k3 in 0..<ts {
-        fe_load(e, jx, k3, n)
-        fe_store(table, 2 * k3, e, n)
-        fe_load(e, jy, k3, n)
-        fe_store(table, 2 * k3 + 1, e, n)
+        fe_load(^e, jx, k3, n)
+        fe_store(^table, 2 * k3, e, n)
+        fe_load(^e, jy, k3, n)
+        fe_store(^table, 2 * k3 + 1, e, n)
     }
-    cipher.wipe_words(jx)
-    cipher.wipe_words(jy)
-    cipher.wipe_words(jz)
-    cipher.wipe_words(e)
-    jac_wipe(cur)
-    jac_wipe(q)
+    cipher.wipe_words(^jx)
+    cipher.wipe_words(^jy)
+    cipher.wipe_words(^jz)
+    cipher.wipe_words(^e)
+    jac_wipe(^cur)
+    jac_wipe(^q)
     table
 }
 
 /// (rx, ry) = the table entry digit i names, negated for its sign bit, read
 /// in constant time from every entry (ecp_select_comb).
-comb_select: fn(f: Field, w: ^FeWork, table: [U64], ts: Int, i: #Secret U64, rx: ^[U64], ry: ^[U64]) Never! {
+comb_select: fn(f: Field, w: ^FeWork, table: [U64], ts: Int, i: #Secret U64, rx: ^[U64], ry: ^[U64]) {
     n: f.n
     ii: (i & U64{0x7f}) >> 1
     loop j in 0..<ts {
@@ -1603,15 +1631,15 @@ comb_select: fn(f: Field, w: ^FeWork, table: [U64], ts: Int, i: #Secret U64, rx:
             ry[l] = bn.ct_select(mask, table[base + n + l], ry[l])
         }
     }
-    fe_cond_neg(f, w, ry, i >> 7)
+    fe_cond_neg(f, ^w, ^ry, i >> 7)
 }
 
 /// The comb digits of an odd m: d + 1 signed digits of `wnd` bits each,
 /// the sign in bit 7 (ecp_comb_recode_core).
-#Overflow(.Wrapping) comb_recode_core: fn(d: Int, wnd: Int, m: bn.Mpi) -> [U64] Never! {
+comb_recode_core: fn(d: Int, wnd: Int, m: bn.Mpi) -> [U64] {
     ^x: cipher.words(d + 1)
     loop i in 0..<d {
-        loop j in 0..<wnd -> x[i] = x[i] | bn.limb_bit(m, i + d * j) << j
+        loop j in 0..<wnd { x[i] = x[i] | bn.limb_bit(m, i + d * j) << j }
     }
     ^c: U64{0}
     loop i in 1..<(d + 1) {
@@ -1620,9 +1648,9 @@ comb_select: fn(f: Field, w: ^FeWork, table: [U64], ts: Int, i: #Secret U64, rx:
         x[i] = x[i] ~ c
         c = cc
         // Adjust when the digit is even.
-        adjust: U64{1} - (x[i] & U64{1})
-        c |= x[i] & x[i - 1] * adjust
-        x[i] = x[i] ~ x[i - 1] * adjust
+        adjust: wrapping(U64{1} - (x[i] & U64{1}))
+        c |= x[i] & wrapping(x[i - 1] * adjust)
+        x[i] = x[i] ~ wrapping(x[i - 1] * adjust)
         x[i - 1] = x[i - 1] | adjust << 7
     }
     x
@@ -1633,21 +1661,21 @@ comb_select: fn(f: Field, w: ^FeWork, table: [U64], ts: Int, i: #Secret U64, rx:
 /// candidates are positive, so only their limbs are chosen, and N - m is a
 /// fixed-width subtraction over N's limbs.
 comb_recode_scalar: fn(grp: EcpGroup, m: bn.Mpi, d: Int, wnd: Int) -> {k: [U64], parity: U64} EcpError! {
-    if bn.get_bit(grp.n, 0) != 1 -> return Err(.BadInput)
+    if bn.get_bit(grp.n, 0) != 1 { return Err(.BadInput) }
     parity: bn.limb_bit(m, 0) ~ U64{1}
     limbs: grp.n.p.len()
     ^mm: cipher.words(limbs)
     loop i in 0..<limbs {
-        if i < m.p.len() -> mm[i] = m.p[i]
+        if i < m.p.len() { mm[i] = m.p[i] }
     }
     ^nm: cipher.words(limbs)
-    _: bn.core_sub(nm, grp.n.p, mm, limbs)
-    bn.core_cond_assign(mm, nm, limbs, parity)
-    cipher.wipe_words(nm)
+    _: bn.core_sub(^nm, grp.n.p, mm, limbs)
+    bn.core_cond_assign(^mm, nm, limbs, parity)
+    cipher.wipe_words(^nm)
     ^chosen: bn.Mpi{s: 1, p: mm.copy()}
-    cipher.wipe_words(mm)
+    cipher.wipe_words(^mm)
     k: comb_recode_core(d, wnd, chosen)
-    cipher.wipe_words(chosen.p)
+    cipher.wipe_words(^chosen.p)
     Ok({k: k, parity: parity})
 }
 
@@ -1659,19 +1687,19 @@ comb_recode_scalar: fn(grp: EcpGroup, m: bn.Mpi, d: Int, wnd: Int) -> {k: [U64],
 comb_core: fn<R: RNG>(f: Field, w: ^FeWork, t: ^FeTmp, r: ^JacPoint, table: [U64], ts: Int, k: [#Secret U64], d: Int, rng: ^R, blind: Bool{true}) -> Int EcpError! {
     ^txi: jac_new(f.n)
     ^spare: jac_new(f.n)
-    comb_select(f, w, table, ts, k[d], r.x, r.y)
-    bn.copy_limbs(r.z, f.one, f.n)
-    if blind -> jac_randomize(f, w, r, rng)
+    comb_select(f, ^w, table, ts, k[d], ^r.x, ^r.y)
+    bn.copy_limbs(^r.z, f.one, f.n)
+    if blind { jac_randomize(f, ^w, ^r, ^rng)! }
     ^meets: 0
     ^i: d
     loop i > 0 {
         i -= 1
-        jac_double(f, w, t, r)
-        comb_select(f, w, table, ts, k[i], txi.x, txi.y)
-        meets += jac_add_affine(f, w, t, r, txi.x, txi.y, spare, i == 0)
+        jac_double(f, ^w, ^t, ^r)
+        comb_select(f, ^w, table, ts, k[i], ^txi.x, ^txi.y)
+        meets += jac_add_affine(f, ^w, ^t, ^r, txi.x, txi.y, ^spare, i == 0)
     }
-    jac_wipe(txi)
-    jac_wipe(spare)
+    jac_wipe(^txi)
+    jac_wipe(^spare)
     Ok(meets)
 }
 
@@ -1680,7 +1708,7 @@ comb_core: fn<R: RNG>(f: Field, w: ^FeWork, t: ^FeTmp, r: ^JacPoint, table: [U64
 /// `blind` the start point is randomized from rng.
 mul_comb: fn<R: RNG>(grp: EcpGroup, m: bn.Mpi, pt: Point, rng: ^R, blind: Bool{true}) -> Point EcpError! {
     ^meets: 0
-    mul_comb_counted(grp, m, pt, rng, meets, blind: blind)
+    mul_comb_counted(grp, m, pt, ^rng, ^meets, blind: blind)!
 }
 
 /// mul_comb adding to `meets` the count of comb_core's declassified branch,
@@ -1689,20 +1717,20 @@ mul_comb_counted: fn<R: RNG>(grp: EcpGroup, m: bn.Mpi, pt: Point, rng: ^R, meets
     f: grp.f
     n: f.n
     p_eq_g: bn.cmp_mpi(pt.y, grp.g.y) == 0 && bn.cmp_mpi(pt.x, grp.g.x) == 0
-    ^wnd: if grp.nbits >= 384 -> 5 else -> 4
-    if p_eq_g -> wnd += 1
-    if !p_eq_g && wnd > ECP_WINDOW_SIZE -> wnd = ECP_WINDOW_SIZE
-    if wnd >= grp.nbits -> wnd = 2
+    ^wnd: if grp.nbits >= 384 { 5 } else { 4 }
+    if p_eq_g { wnd += 1 }
+    if !p_eq_g && wnd > ECP_WINDOW_SIZE { wnd = ECP_WINDOW_SIZE }
+    if wnd >= grp.nbits { wnd = 2 }
     ts: 1 << (wnd - 1)
     d: (grp.nbits + wnd - 1) /% wnd
     ^w: fe_work(n)
     ^t: fe_tmp(n)
-    ^rec: comb_recode_scalar(grp, m, d, wnd)
+    ^rec: comb_recode_scalar(grp, m, d, wnd)!
     ^r: jac_new(n)
     ^ran: 0
     if {
         p_eq_g && grp.t_size == ts -> {
-            ran = comb_core(f, w, t, r, grp.t, ts, rec.k, d, rng, blind: blind) ?? return Err(comb_failed(r, t, w, rec.k, err))
+            ran = comb_core(f, ^w, ^t, ^r, grp.t, ts, rec.k, d, ^rng, blind: blind) !! return Err(comb_failed(^r, ^t, ^w, ^rec.k, err))
         }
         else -> {
             // The table of the public point P, built with its own scratch.
@@ -1710,35 +1738,35 @@ mul_comb_counted: fn<R: RNG>(grp: EcpGroup, m: bn.Mpi, pt: Point, rng: ^R, meets
             ^ptmp: fe_tmp(n)
             ^px: cipher.words(n)
             ^py: cipher.words(n)
-            fe_from_mpi(f, pw, px, pt.x)
-            fe_from_mpi(f, pw, py, pt.y)
-            ^table: comb_precompute(f, pw, ptmp, px, py, wnd, d)
-            ran = comb_core(f, w, t, r, table, ts, rec.k, d, rng, blind: blind) ?? {
-                cipher.wipe_words(table)
-                return Err(comb_failed(r, t, w, rec.k, err))
+            fe_from_mpi(f, ^pw, ^px, pt.x)
+            fe_from_mpi(f, ^pw, ^py, pt.y)
+            ^table: comb_precompute(f, ^pw, ^ptmp, px, py, wnd, d)
+            ran = comb_core(f, ^w, ^t, ^r, table, ts, rec.k, d, ^rng, blind: blind) !! {
+                cipher.wipe_words(^table)
+                return Err(comb_failed(^r, ^t, ^w, ^rec.k, err))
             }
-            cipher.wipe_words(table)
+            cipher.wipe_words(^table)
         }
     }
     meets += ran
-    fe_cond_neg(f, w, r.y, rec.parity)
-    jac_normalize(f, w, t, r)
-    out: jac_to_point(f, w, r)
-    jac_wipe(r)
-    fe_tmp_wipe(t)
-    fe_work_wipe(w)
-    cipher.wipe_words(rec.k)
+    fe_cond_neg(f, ^w, ^r.y, rec.parity)
+    jac_normalize(f, ^w, ^t, ^r)
+    out: jac_to_point(f, ^w, r)
+    jac_wipe(^r)
+    fe_tmp_wipe(^t)
+    fe_work_wipe(^w)
+    cipher.wipe_words(^rec.k)
     Ok(out)
 }
 
 /// `err`, once a failed comb's running point, scratch and recoded scalar
 /// digits are wiped.
-comb_failed: fn(r: ^JacPoint, t: ^FeTmp, w: ^FeWork, k: ^[U64], err: ^^EcpError) -> EcpError Never! {
-    jac_wipe(r)
-    fe_tmp_wipe(t)
-    fe_work_wipe(w)
-    cipher.wipe_words(k)
-    err
+comb_failed: fn(r: ^JacPoint, t: ^FeTmp, w: ^FeWork, k: ^[U64], failure: ^^EcpError) -> EcpError {
+    jac_wipe(^r)
+    fe_tmp_wipe(^t)
+    fe_work_wipe(^w)
+    cipher.wipe_words(^k)
+    failure
 }
 
 // ---------------------------------------------------------------------------
@@ -1747,25 +1775,25 @@ comb_failed: fn(r: ^JacPoint, t: ^FeTmp, w: ^FeWork, k: ^[U64], err: ^^EcpError)
 
 /// One ladder step (ecp_double_add_mxz, RFC 7748 section 5): (rx : rz) =
 /// 2 (rx : rz) and (sx : sz) = (rx : rz) + (sx : sz), given d = x(S - R).
-mxz_double_add: fn(f: Field, w: ^FeWork, t: ^FeTmp, rx: ^[U64], rz: ^[U64], sx: ^[U64], sz: ^[U64], d: [U64]) Never! {
-    fe_add(f, t.t0, rx, rz)
-    fe_sub(f, t.t1, rx, rz)
-    fe_add(f, t.t2, sx, sz)
-    fe_sub(f, t.t3, sx, sz)
-    fe_mul_in(f, w, t.t3, t.t0)
-    fe_mul_in(f, w, t.t2, t.t1)
-    fe_sqr_in(f, w, t.t0)
-    fe_sqr_in(f, w, t.t1)
-    fe_mul(f, w, rx, t.t0, t.t1)
-    fe_sub_in(f, t.t0, t.t1)
-    fe_mul(f, w, rz, f.a, t.t0)
-    fe_add_in(f, rz, t.t1)
-    fe_add(f, sx, t.t3, t.t2)
-    fe_sqr_in(f, w, sx)
-    fe_sub(f, sz, t.t3, t.t2)
-    fe_sqr_in(f, w, sz)
-    fe_mul_in(f, w, sz, d)
-    fe_mul_in(f, w, rz, t.t0)
+mxz_double_add: fn(f: Field, w: ^FeWork, t: ^FeTmp, rx: ^[U64], rz: ^[U64], sx: ^[U64], sz: ^[U64], d: [U64]) {
+    fe_add(f, ^t.t0, rx, rz)
+    fe_sub(f, ^t.t1, rx, rz)
+    fe_add(f, ^t.t2, sx, sz)
+    fe_sub(f, ^t.t3, sx, sz)
+    fe_mul_in(f, ^w, ^t.t3, t.t0)
+    fe_mul_in(f, ^w, ^t.t2, t.t1)
+    fe_sqr_in(f, ^w, ^t.t0)
+    fe_sqr_in(f, ^w, ^t.t1)
+    fe_mul(f, ^w, ^rx, t.t0, t.t1)
+    fe_sub_in(f, ^t.t0, t.t1)
+    fe_mul(f, ^w, ^rz, f.a, t.t0)
+    fe_add_in(f, ^rz, t.t1)
+    fe_add(f, ^sx, t.t3, t.t2)
+    fe_sqr_in(f, ^w, ^sx)
+    fe_sub(f, ^sz, t.t3, t.t2)
+    fe_sqr_in(f, ^w, ^sz)
+    fe_mul_in(f, ^w, ^sz, d)
+    fe_mul_in(f, ^w, ^rz, t.t0)
 }
 
 /// R = m P on a Montgomery curve with the x/z ladder (ecp_mul_mxz); the
@@ -1776,9 +1804,9 @@ mul_mxz: fn<R: RNG>(grp: EcpGroup, m: bn.Mpi, pt: Point, rng: ^R) -> Point EcpEr
     ^w: fe_work(n)
     ^t: fe_tmp(n)
     ^xr: bn.copy_mpi(pt.x)
-    mod_fix(grp, xr)
+    mod_fix(grp, ^xr)!
     ^px: cipher.words(n)
-    fe_from_mpi(f, w, px, xr)
+    fe_from_mpi(f, ^w, ^px, xr)
     ^rx: cipher.words(n)
     ^rz: cipher.words(n)
     rx[0] = U64{1}
@@ -1787,30 +1815,30 @@ mul_mxz: fn<R: RNG>(grp: EcpGroup, m: bn.Mpi, pt: Point, rng: ^R) -> Point EcpEr
     sz[0] = U64{1}
     // Randomize RP's coordinates (ecp_randomize_mxz).
     ^l: cipher.words(n)
-    bn.core_random(l, U64{2}, f.p, n, rng) ?? return Err(random_error(err))
-    fe_mul_in(f, w, sx, l)
-    fe_mul_in(f, w, sz, l)
-    cipher.wipe_words(l)
+    bn.core_random(^l, U64{2}, f.p, n, ^rng) !! return Err(random_error(err))
+    fe_mul_in(f, ^w, ^sx, l)
+    fe_mul_in(f, ^w, ^sz, l)
+    cipher.wipe_words(^l)
     ^i: grp.nbits + 1
     loop i > 0 {
         i -= 1
         b: bn.limb_bit(m, i)
-        bn.core_cond_swap(rx, sx, n, b)
-        bn.core_cond_swap(rz, sz, n, b)
-        mxz_double_add(f, w, t, rx, rz, sx, sz, px)
-        bn.core_cond_swap(rx, sx, n, b)
-        bn.core_cond_swap(rz, sz, n, b)
+        bn.core_cond_swap(^rx, ^sx, n, b)
+        bn.core_cond_swap(^rz, ^sz, n, b)
+        mxz_double_add(f, ^w, ^t, ^rx, ^rz, ^sx, ^sz, px)
+        bn.core_cond_swap(^rx, ^sx, n, b)
+        bn.core_cond_swap(^rz, ^sz, n, b)
     }
     // Normalize (ecp_normalize_mxz): X / Z, Z = 1.
-    fe_inv(f, w, t.t0, rz)
-    fe_mul_in(f, w, rx, t.t0)
+    fe_inv(f, ^w, ^t.t0, rz)
+    fe_mul_in(f, ^w, ^rx, t.t0)
     x: bn.Mpi{s: 1, p: rx.copy()}
-    cipher.wipe_words(rx)
-    cipher.wipe_words(rz)
-    cipher.wipe_words(sx)
-    cipher.wipe_words(sz)
-    fe_tmp_wipe(t)
-    fe_work_wipe(w)
+    cipher.wipe_words(^rx)
+    cipher.wipe_words(^rz)
+    cipher.wipe_words(^sx)
+    cipher.wipe_words(^sz)
+    fe_tmp_wipe(^t)
+    fe_work_wipe(^w)
     Ok(Point{x: x, y: bn.mpi(), z: bn.from_int(1)})
 }
 
@@ -1821,11 +1849,11 @@ mul_mxz: fn<R: RNG>(grp: EcpGroup, m: bn.Mpi, pt: Point, rng: ^R) -> Point EcpEr
 /// m P after checking m and P (ecp_mul_restartable_internal). Without
 /// `blind` the comb skips randomization, as mbedtls with no RNG.
 mul_internal: fn<R: RNG>(grp: EcpGroup, m: bn.Mpi, pt: Point, rng: ^R, blind: Bool{true}) -> Point EcpError! {
-    check_privkey(grp, m)
-    check_pubkey(grp, pt)
+    check_privkey(grp, m)!
+    check_pubkey(grp, pt)!
     if group_type(grp) == {
-        .Montgomery -> mul_mxz(grp, m, pt, rng)
-        .ShortWeierstrass -> mul_comb(grp, m, pt, rng, blind: blind)
+        .Montgomery -> mul_mxz(grp, m, pt, ^rng)
+        .ShortWeierstrass -> mul_comb(grp, m, pt, ^rng, blind: blind)
         .Unknown -> Err(.BadInput)
     }
 }
@@ -1834,51 +1862,51 @@ mul_internal: fn<R: RNG>(grp: EcpGroup, m: bn.Mpi, pt: Point, rng: ^R, blind: Bo
 /// point randomized from rng. m must be a valid private key and P a valid
 /// public point.
 ecp_mul: fn<R: RNG>(grp: EcpGroup, m: bn.Mpi, pt: Point, rng: ^R) -> Point EcpError! {
-    mul_internal(grp, m, pt, rng)
+    mul_internal(grp, m, pt, ^rng)!
 }
 
 /// m P with shortcuts for m = 0, 1 and -1 (mbedtls_ecp_mul_shortcuts); not
 /// constant time.
 mul_shortcuts: fn(grp: EcpGroup, m: bn.Mpi, pt: Point) -> Point EcpError! {
     if bn.cmp_int(m, 0) == 0 {
-        check_pubkey(grp, pt)
+        check_pubkey(grp, pt)!
         ^out: point_new()
-        set_zero(out)
+        set_zero(^out)!
         return Ok(out)
     }
     if bn.cmp_int(m, 1) == 0 {
-        check_pubkey(grp, pt)
+        check_pubkey(grp, pt)!
         return Ok(point_copy(pt))
     }
     if bn.cmp_int(m, -1) == 0 {
-        check_pubkey(grp, pt)
+        check_pubkey(grp, pt)!
         ^out: point_copy(pt)
         if bn.cmp_int(out.y, 0) != 0 {
-            t: bn.sub_mpi(grp.p, out.y)
-            bn.set_mpi(out.y, t)
+            t: bn.sub_mpi(grp.p, out.y)!
+            bn.set_mpi(^out.y, t)!
         }
         return Ok(out)
     }
     ^rng: NoRNG{}
-    mul_internal(grp, m, pt, rng, blind: false)
+    mul_internal(grp, m, pt, ^rng, blind: false)!
 }
 
 /// R = m P + n Q on a short Weierstrass curve (mbedtls_ecp_muladd). Not
 /// constant time: for public scalars, as in signature verification.
 ecp_muladd: fn(grp: EcpGroup, m: bn.Mpi, pt: Point, n: bn.Mpi, q: Point) -> Point EcpError! {
-    if group_type(grp) != .ShortWeierstrass -> return Err(.FeatureUnavailable)
-    mp: mul_shortcuts(grp, m, pt)
-    nq: mul_shortcuts(grp, n, q)
+    if group_type(grp) != .ShortWeierstrass { return Err(.FeatureUnavailable) }
+    mp: mul_shortcuts(grp, m, pt)!
+    nq: mul_shortcuts(grp, n, q)!
     f: grp.f
     ^w: fe_work(f.n)
     ^t: fe_tmp(f.n)
     ^r: jac_new(f.n)
     ^s: jac_new(f.n)
-    jac_from_point(f, w, r, mp)
-    jac_from_point(f, w, s, nq)
-    if !jac_add_mixed(f, w, t, r, s) -> return Err(.BadInput)
-    jac_normalize(f, w, t, r)
-    Ok(jac_to_point(f, w, r))
+    jac_from_point(f, ^w, ^r, mp)
+    jac_from_point(f, ^w, ^s, nq)
+    if !jac_add_mixed(f, ^w, ^t, ^r, s) { return Err(.BadInput) }
+    jac_normalize(f, ^w, ^t, ^r)
+    Ok(jac_to_point(f, ^w, r))
 }
 
 // ---------------------------------------------------------------------------
@@ -1890,36 +1918,36 @@ ecp_muladd: fn(grp: EcpGroup, m: bn.Mpi, pt: Point, n: bn.Mpi, q: Point) -> Poin
 bad_point_mx: fn(grp: EcpGroup, x: bn.Mpi) -> Bool EcpError! {
     ^xm: bn.copy_mpi(x)
     loop bn.cmp_mpi(xm, grp.p) >= 0 {
-        t: bn.sub_mpi(xm, grp.p)
-        bn.set_mpi(xm, t)
+        t: bn.sub_mpi(xm, grp.p)!
+        bn.set_mpi(^xm, t)!
     }
-    if bn.cmp_int(xm, 1) <= 0 -> return Ok(true)
+    if bn.cmp_int(xm, 1) <= 0 { return Ok(true) }
     if grp.id == .Curve25519 {
-        b1: bn.read_string(16, "00b8495f16056286fdb1329ceb8d09da6ac49ff1fae35616aeb8413b7c7aebe0")
-        b2: bn.read_string(16, "57119fd0dd4e22d8868e1c58c45c44045bef839c55b1d0b1248c50a3bc959c5f")
-        if bn.cmp_mpi(xm, b1) == 0 || bn.cmp_mpi(xm, b2) == 0 -> return Ok(true)
+        b1: bn.read_string(16, "00b8495f16056286fdb1329ceb8d09da6ac49ff1fae35616aeb8413b7c7aebe0")!
+        b2: bn.read_string(16, "57119fd0dd4e22d8868e1c58c45c44045bef839c55b1d0b1248c50a3bc959c5f")!
+        if bn.cmp_mpi(xm, b1) == 0 || bn.cmp_mpi(xm, b2) == 0 { return Ok(true) }
     }
-    t: bn.add_int(xm, 1)
+    t: bn.add_int(xm, 1)!
     Ok(bn.cmp_mpi(t, grp.p) == 0)
 }
 
 /// Check that pt is a valid public point (mbedtls_ecp_check_pubkey): Z = 1,
 /// and on the curve (Weierstrass) or a non-degenerate x (Montgomery).
 check_pubkey: fn(grp: EcpGroup, pt: Point) EcpError! {
-    if bn.cmp_int(pt.z, 1) != 0 -> return Err(.InvalidKey)
+    if bn.cmp_int(pt.z, 1) != 0 { return Err(.InvalidKey) }
     if group_type(grp) == {
         .Montgomery -> {
-            if bn.size(pt.x) > (grp.nbits + 7) /% 8 -> return Err(.InvalidKey)
-            if bn.cmp_int(pt.x, 0) < 0 -> return Err(.InvalidKey)
-            if bad_point_mx(grp, pt.x) -> return Err(.InvalidKey)
+            if bn.size(pt.x) > (grp.nbits + 7) /% 8 { return Err(.InvalidKey) }
+            if bn.cmp_int(pt.x, 0) < 0 { return Err(.InvalidKey) }
+            if bad_point_mx(grp, pt.x)! { return Err(.InvalidKey) }
         }
         .ShortWeierstrass -> {
             if bn.cmp_int(pt.x, 0) < 0 || bn.cmp_int(pt.y, 0) < 0 || bn.cmp_mpi(pt.x, grp.p) >= 0 || bn.cmp_mpi(pt.y, grp.p) >= 0 {
                 return Err(.InvalidKey)
             }
-            yy: mul_mod(grp, pt.y, pt.y)
-            rhs: sw_rhs(grp, pt.x)
-            if bn.cmp_mpi(yy, rhs) != 0 -> return Err(.InvalidKey)
+            yy: mul_mod(grp, pt.y, pt.y)!
+            rhs: sw_rhs(grp, pt.x)!
+            if bn.cmp_mpi(yy, rhs) != 0 { return Err(.InvalidKey) }
         }
         .Unknown -> return Err(.BadInput)
     }
@@ -1929,31 +1957,31 @@ check_pubkey: fn(grp: EcpGroup, pt: Point) EcpError! {
 /// < N (Weierstrass), or clamped as RFC 7748 (Montgomery).
 check_privkey: fn(grp: EcpGroup, d: bn.Mpi) EcpError! {
     kind: group_type(grp)
-    if kind != .Montgomery && kind != .ShortWeierstrass -> return Err(.BadInput)
-    if !privkey_valid(grp, d) -> return Err(.InvalidKey)
+    if kind != .Montgomery && kind != .ShortWeierstrass { return Err(.BadInput) }
+    if !privkey_valid(grp, d) { return Err(.InvalidKey) }
 }
 
 /// Whether d is a valid private key of grp (check_privkey), read with no
 /// test of its bits: only the verdict leaves, and an invalid key is
 /// rejected where it loads.
-privkey_valid: fn(grp: EcpGroup, d: bn.Mpi) -> Bool Never! {
+privkey_valid: fn(grp: EcpGroup, d: bn.Mpi) -> Bool {
     if group_type(grp) == .Montgomery {
         // Bits 0 and 1 (and 2 for Curve25519) clear, bit nbits the top one.
         top: grp.nbits
         ^bad: bn.limb_bit(d, 0) | bn.limb_bit(d, 1) | bn.limb_bit(d, top) ~ U64{1} | bn.core_bits_above(d.p, top)
-        if top == 254 -> bad |= bn.limb_bit(d, 2)
+        if top == 254 { bad |= bn.limb_bit(d, 2) }
         return bad == U64{0}
     }
     // 1 <= d < N: d's low limbs against N's, and d's limbs above N's zero.
-    if d.s < 0 -> return false
+    if d.s < 0 { return false }
     limbs: grp.n.p.len()
     ^low: cipher.words(limbs)
     ^high: U64{0}
     loop i in 0..<d.p.len() {
-        if i < limbs -> low[i] = d.p[i] else -> high |= d.p[i]
+        if i < limbs { low[i] = d.p[i] } else { high |= d.p[i] }
     }
     ok: bn.core_uint_le_mpi(U64{1}, low, limbs) & bn.core_lt_ct(low, grp.n.p, limbs) & (bn.ct_bool(high) ~ U64{1})
-    cipher.wipe_words(low)
+    cipher.wipe_words(^low)
     ok == U64{1}
 }
 
@@ -1961,46 +1989,46 @@ privkey_valid: fn(grp: EcpGroup, d: bn.Mpi) -> Bool Never! {
 /// (mbedtls_ecp_gen_privkey_mx).
 gen_privkey_mx: fn<R: RNG>(high_bit: Int, rng: ^R) -> bn.Mpi EcpError! {
     n_bytes: high_bit /% 8 + 1
-    ^d: bn.fill_random(n_bytes, rng)
-    bn.shift_r(d, 8 * n_bytes - high_bit - 1)
-    bn.set_bit(d, high_bit, 1)
-    bn.set_bit(d, 0, 0)
-    bn.set_bit(d, 1, 0)
-    if high_bit == 254 -> bn.set_bit(d, 2, 0)
+    ^d: bn.fill_random(n_bytes, ^rng)!
+    bn.shift_r(^d, 8 * n_bytes - high_bit - 1)
+    bn.set_bit(^d, high_bit, 1)!
+    bn.set_bit(^d, 0, 0)!
+    bn.set_bit(^d, 1, 0)!
+    if high_bit == 254 { bn.set_bit(^d, 2, 0)! }
     Ok(d)
 }
 
 /// A uniform private key in [1, N) (mbedtls_ecp_gen_privkey_sw).
 gen_privkey_sw: fn<R: RNG>(n: bn.Mpi, rng: ^R) -> bn.Mpi EcpError! {
-    d: bn.random(1, n, rng) ?? return Err(random_error(err))
+    d: bn.random(1, n, ^rng) !! return Err(random_error(err))
     Ok(d)
 }
 
 /// A private key for grp (mbedtls_ecp_gen_privkey).
 gen_privkey: fn<R: RNG>(grp: EcpGroup, rng: ^R) -> bn.Mpi EcpError! {
     if group_type(grp) == {
-        .Montgomery -> gen_privkey_mx(grp.nbits, rng)
-        .ShortWeierstrass -> gen_privkey_sw(grp.n, rng)
+        .Montgomery -> gen_privkey_mx(grp.nbits, ^rng)
+        .ShortWeierstrass -> gen_privkey_sw(grp.n, ^rng)
         .Unknown -> Err(.BadInput)
     }
 }
 
 /// A key pair (d, d G') for base point g (mbedtls_ecp_gen_keypair_base).
 gen_keypair_base: fn<R: RNG>(grp: EcpGroup, g: Point, rng: ^R) -> {d: bn.Mpi, q: Point} EcpError! {
-    d: gen_privkey(grp, rng)
-    q: ecp_mul(grp, d, g, rng)
+    d: gen_privkey(grp, ^rng)!
+    q: ecp_mul(grp, d, g, ^rng)!
     Ok({d: d, q: q})
 }
 
 /// A key pair (d, d G) (mbedtls_ecp_gen_keypair).
 gen_keypair: fn<R: RNG>(grp: EcpGroup, rng: ^R) -> {d: bn.Mpi, q: Point} EcpError! {
-    gen_keypair_base(grp, grp.g, rng)
+    gen_keypair_base(grp, grp.g, ^rng)!
 }
 
 /// A fresh key pair on curve `id` (mbedtls_ecp_gen_key).
 gen_key: fn<R: RNG>(id: GroupID, rng: ^R) -> Keypair EcpError! {
-    grp: group_load(id)
-    pair: gen_keypair(grp, rng)
+    grp: group_load(id)!
+    pair: gen_keypair(grp, ^rng)!
     Ok(Keypair{grp: grp, d: pair.d.move(), q: pair.q.move()})
 }
 
@@ -2008,7 +2036,7 @@ gen_key: fn<R: RNG>(id: GroupID, rng: ^R) -> Keypair EcpError! {
 /// (mbedtls_ecp_set_public_key). BadInput when key has another curve.
 set_public_key: fn(id: GroupID, key: ^Keypair, q: Point) EcpError! {
     if {
-        key.grp.id == .Unknown -> key.grp = group_load(id)
+        key.grp.id == .Unknown -> key.grp = group_load(id)!
         key.grp.id != id -> return Err(.BadInput)
     }
     key.q = point_copy(q)
@@ -2018,8 +2046,8 @@ set_public_key: fn(id: GroupID, key: ^Keypair, q: Point) EcpError! {
 /// (mbedtls_ecp_read_key): big-endian for Weierstrass curves, RFC 7748
 /// little-endian and clamped for X25519 and X448. On failure key.d is empty.
 read_key: fn(id: GroupID, key: ^Keypair, buf: [U8]) EcpError! {
-    key.grp = group_load(id)
-    if read_key_into(key, buf) == {
+    key.grp = group_load(id)!
+    if read_key_into(^key, buf) == {
         .Ok(_) -> {}
         .Err(e) -> {
             key.d = bn.mpi()
@@ -2033,27 +2061,27 @@ read_key_into: fn(key: ^Keypair, buf: [U8]) EcpError! {
         .Montgomery -> {
             if {
                 key.grp.id == .Curve25519 -> {
-                    if buf.len() != CURVE25519_KEY_SIZE -> return Err(.InvalidKey)
-                    key.d = bn.read_binary_le(buf)
-                    bn.set_bit(key.d, 0, 0)
-                    bn.set_bit(key.d, 1, 0)
-                    bn.set_bit(key.d, 2, 0)
-                    bn.set_bit(key.d, CURVE25519_KEY_SIZE * 8 - 1, 0)
-                    bn.set_bit(key.d, CURVE25519_KEY_SIZE * 8 - 2, 1)
+                    if buf.len() != CURVE25519_KEY_SIZE { return Err(.InvalidKey) }
+                    key.d = bn.read_binary_le(buf)!
+                    bn.set_bit(^key.d, 0, 0)!
+                    bn.set_bit(^key.d, 1, 0)!
+                    bn.set_bit(^key.d, 2, 0)!
+                    bn.set_bit(^key.d, CURVE25519_KEY_SIZE * 8 - 1, 0)!
+                    bn.set_bit(^key.d, CURVE25519_KEY_SIZE * 8 - 2, 1)!
                 }
                 else -> {
-                    if buf.len() != CURVE448_KEY_SIZE -> return Err(.InvalidKey)
-                    key.d = bn.read_binary_le(buf)
-                    bn.set_bit(key.d, 0, 0)
-                    bn.set_bit(key.d, 1, 0)
-                    bn.set_bit(key.d, CURVE448_KEY_SIZE * 8 - 1, 1)
+                    if buf.len() != CURVE448_KEY_SIZE { return Err(.InvalidKey) }
+                    key.d = bn.read_binary_le(buf)!
+                    bn.set_bit(^key.d, 0, 0)!
+                    bn.set_bit(^key.d, 1, 0)!
+                    bn.set_bit(^key.d, CURVE448_KEY_SIZE * 8 - 1, 1)!
                 }
             }
         }
-        .ShortWeierstrass -> { key.d = bn.read_binary(buf) }
+        .ShortWeierstrass -> { key.d = bn.read_binary(buf)! }
         .Unknown -> return Err(.FeatureUnavailable)
     }
-    check_privkey(key.grp, key.d)
+    check_privkey(key.grp, key.d)!
 }
 
 /// The private key as `buflen` bytes (mbedtls_ecp_write_key, deprecated in
@@ -2065,10 +2093,10 @@ write_key: fn(key: Keypair, buflen: Int) -> [U8] EcpError! {
             if key.grp.id == .Curve25519 && buflen < CURVE25519_KEY_SIZE {
                 return Err(.BufferTooSmall)
             }
-            if key.grp.id == .Curve448 && buflen < CURVE448_KEY_SIZE -> return Err(.BufferTooSmall)
-            Ok(bn.write_binary_le(key.d, buflen) ?? return Err(EcpError.Mpi(err)))
+            if key.grp.id == .Curve448 && buflen < CURVE448_KEY_SIZE { return Err(.BufferTooSmall) }
+            Ok(bn.write_binary_le(key.d, buflen) !! return Err(EcpError.Mpi(err)))
         }
-        .ShortWeierstrass -> Ok(bn.write_binary(key.d, buflen) ?? return Err(EcpError.Mpi(err)))
+        .ShortWeierstrass -> Ok(bn.write_binary(key.d, buflen) !! return Err(EcpError.Mpi(err)))
         .Unknown -> Err(.BadInput)
     }
 }
@@ -2077,18 +2105,18 @@ write_key: fn(key: Keypair, buflen: Int) -> [U8] EcpError! {
 /// BufferTooSmall when buflen is shorter; BadInput for a key with no d.
 write_key_ext: fn(key: Keypair, buflen: Int) -> [U8] EcpError! {
     len: (key.grp.nbits + 7) /% 8
-    if len > buflen -> return Err(.BufferTooSmall)
-    if key.d.p.len() == 0 -> return Err(.BadInput)
+    if len > buflen { return Err(.BufferTooSmall) }
+    if key.d.p.len() == 0 { return Err(.BadInput) }
     if group_type(key.grp) == {
-        .Montgomery -> Ok(bn.write_binary_le(key.d, len) ?? return Err(EcpError.Mpi(err)))
-        .ShortWeierstrass -> Ok(bn.write_binary(key.d, len) ?? return Err(EcpError.Mpi(err)))
+        .Montgomery -> Ok(bn.write_binary_le(key.d, len) !! return Err(EcpError.Mpi(err)))
+        .ShortWeierstrass -> Ok(bn.write_binary(key.d, len) !! return Err(EcpError.Mpi(err)))
         .Unknown -> Err(.BadInput)
     }
 }
 
 /// The public point in `format` (mbedtls_ecp_write_public_key).
 write_public_key: fn(key: Keypair, format: PointFormat, buflen: Int) -> [U8] EcpError! {
-    point_write_binary(key.grp, key.q, format, buflen)
+    point_write_binary(key.grp, key.q, format, buflen)!
 }
 
 /// Check that public_key and private_key hold the same public point and
@@ -2097,18 +2125,18 @@ check_pub_priv: fn<R: RNG>(public_key: Keypair, private_key: Keypair, rng: ^R) E
     if public_key.grp.id == .Unknown || public_key.grp.id != private_key.grp.id || !point_eq(public_key.q, private_key.q) {
         return Err(.BadInput)
     }
-    q: ecp_mul(private_key.grp, private_key.d, private_key.grp.g, rng)
-    if !point_eq(q, private_key.q) -> return Err(.BadInput)
+    q: ecp_mul(private_key.grp, private_key.d, private_key.grp.g, ^rng)!
+    if !point_eq(q, private_key.q) { return Err(.BadInput) }
 }
 
 /// key.q = key.d G (mbedtls_ecp_keypair_calc_public).
 calc_public: fn<R: RNG>(key: ^Keypair, rng: ^R) EcpError! {
-    key.q = ecp_mul(key.grp, key.d, key.grp.g, rng)
+    key.q = ecp_mul(key.grp, key.d, key.grp.g, ^rng)!
 }
 
 /// The group, private key and public point of key (mbedtls_ecp_export).
 export: fn(key: Keypair) -> {grp: EcpGroup, d: bn.Mpi, q: Point} EcpError! {
-    grp: group_load(key.grp.id)
+    grp: group_load(key.grp.id)!
     Ok({grp: grp, d: bn.copy_mpi_ct(key.d), q: point_copy(key.q)})
 }
 
@@ -2123,26 +2151,26 @@ point_write_binary: fn(grp: EcpGroup, pt: Point, format: PointFormat, buflen: In
     plen: bn.size(grp.p)
     if group_type(grp) == {
         .Montgomery -> {
-            if buflen < plen -> return Err(.BufferTooSmall)
-            Ok(bn.write_binary_le(pt.x, plen) ?? return Err(EcpError.Mpi(err)))
+            if buflen < plen { return Err(.BufferTooSmall) }
+            Ok(bn.write_binary_le(pt.x, plen) !! return Err(EcpError.Mpi(err)))
         }
         .ShortWeierstrass -> {
             if bn.cmp_int(pt.z, 0) == 0 {
-                if buflen < 1 -> return Err(.BufferTooSmall)
+                if buflen < 1 { return Err(.BufferTooSmall) }
                 return Ok([U8]{U8{0}})
             }
             if format == .Uncompressed {
-                if buflen < 2 * plen + 1 -> return Err(.BufferTooSmall)
+                if buflen < 2 * plen + 1 { return Err(.BufferTooSmall) }
                 ^out: [U8]{U8{4}}
-                xs: bn.write_binary(pt.x, plen)
-                ys: bn.write_binary(pt.y, plen)
+                xs: bn.write_binary(pt.x, plen)!
+                ys: bn.write_binary(pt.y, plen)!
                 out.extend(xs)
                 out.extend(ys)
                 return Ok(out)
             }
-            if buflen < plen + 1 -> return Err(.BufferTooSmall)
+            if buflen < plen + 1 { return Err(.BufferTooSmall) }
             ^out: [U8]{U8{2 + bn.get_bit(pt.y, 0)}}
-            xs: bn.write_binary(pt.x, plen)
+            xs: bn.write_binary(pt.x, plen)!
             out.extend(xs)
             Ok(out)
         }
@@ -2156,32 +2184,32 @@ point_write_binary: fn(grp: EcpGroup, pt: Point, format: PointFormat, buflen: In
 /// checked to be on the curve.
 point_read_binary: fn(grp: EcpGroup, buf: [U8]) -> Point EcpError! {
     ilen: buf.len()
-    if ilen < 1 -> return Err(.BadInput)
+    if ilen < 1 { return Err(.BadInput) }
     plen: bn.size(grp.p)
     if group_type(grp) == {
         .Montgomery -> {
-            if plen != ilen -> return Err(.BadInput)
-            ^x: bn.read_binary_le(buf)
-            if grp.id == .Curve25519 -> bn.set_bit(x, plen * 8 - 1, 0)
+            if plen != ilen { return Err(.BadInput) }
+            ^x: bn.read_binary_le(buf)!
+            if grp.id == .Curve25519 { bn.set_bit(^x, plen * 8 - 1, 0)! }
             Ok(Point{x: x, y: bn.mpi(), z: bn.from_int(1)})
         }
         .ShortWeierstrass -> {
             if buf[0] == (U8{0}) {
-                if ilen != 1 -> return Err(.BadInput)
+                if ilen != 1 { return Err(.BadInput) }
                 ^out: point_new()
-                set_zero(out)
+                set_zero(^out)!
                 return Ok(out)
             }
-            if ilen < 1 + plen -> return Err(.BadInput)
-            x: bn.read_binary(cipher.bytes_of(buf, 1, plen))
+            if ilen < 1 + plen { return Err(.BadInput) }
+            x: bn.read_binary(cipher.bytes_of(buf, 1, plen))!
             if buf[0] == (U8{4}) {
-                if ilen != 1 + 2 * plen -> return Err(.BadInput)
-                y: bn.read_binary(cipher.bytes_of(buf, 1 + plen, plen))
+                if ilen != 1 + 2 * plen { return Err(.BadInput) }
+                y: bn.read_binary(cipher.bytes_of(buf, 1 + plen, plen))!
                 return Ok(Point{x: x, y: y, z: bn.from_int(1)})
             }
             if buf[0] == (U8{2}) || buf[0] == (U8{3}) {
-                if ilen != 1 + plen -> return Err(.BadInput)
-                y: derive_y(grp, x, Int{buf[0] & U8{1}})
+                if ilen != 1 + plen { return Err(.BadInput) }
+                y: derive_y(grp, x, Int{buf[0] & U8{1}})!
                 return Ok(Point{x: x, y: y, z: bn.from_int(1)})
             }
             Err(.BadInput)
@@ -2193,17 +2221,17 @@ point_read_binary: fn(grp: EcpGroup, buf: [U8]) -> Point EcpError! {
 /// The point of a TLS ECPoint (RFC 8422 section 5.4): a length byte and that
 /// many bytes, and the count of bytes used (mbedtls_ecp_tls_read_point).
 tls_read_point: fn(grp: EcpGroup, buf: [U8]) -> {pt: Point, used: Int} EcpError! {
-    if buf.len() < 2 -> return Err(.BadInput)
+    if buf.len() < 2 { return Err(.BadInput) }
     data_len: Int{buf[0]}
-    if data_len < 1 || data_len > buf.len() - 1 -> return Err(.BadInput)
-    pt: point_read_binary(grp, cipher.bytes_of(buf, 1, data_len))
+    if data_len < 1 || data_len > buf.len() - 1 { return Err(.BadInput) }
+    pt: point_read_binary(grp, cipher.bytes_of(buf, 1, data_len))!
     Ok({pt: pt, used: 1 + data_len})
 }
 
 /// pt as a TLS ECPoint (mbedtls_ecp_tls_write_point).
 tls_write_point: fn(grp: EcpGroup, pt: Point, format: PointFormat, blen: Int) -> [U8] EcpError! {
-    if blen < 1 -> return Err(.BadInput)
-    body: point_write_binary(grp, pt, format, blen - 1)
+    if blen < 1 { return Err(.BadInput) }
+    body: point_write_binary(grp, pt, format, blen - 1)!
     ^out: [U8]{U8{body.len()}}
     out.extend(body)
     Ok(out)
@@ -2212,8 +2240,8 @@ tls_write_point: fn(grp: EcpGroup, pt: Point, format: PointFormat, blen: Int) ->
 /// The curve of a TLS ECParameters of type named_curve, and the bytes used
 /// (mbedtls_ecp_tls_read_group_id).
 tls_read_group_id: fn(buf: [U8]) -> {id: GroupID, used: Int} EcpError! {
-    if buf.len() < 3 -> return Err(.BadInput)
-    if (Int{buf[0]}) != TLS_NAMED_CURVE -> return Err(.BadInput)
+    if buf.len() < 3 { return Err(.BadInput) }
+    if (Int{buf[0]}) != TLS_NAMED_CURVE { return Err(.BadInput) }
     tls_id: Int{buf[1]} * 256 + Int{buf[2]}
     info: curve_info_from_tls_id(tls_id) ?? return Err(.FeatureUnavailable)
     Ok({id: info.grp_id, used: 3})
@@ -2222,18 +2250,18 @@ tls_read_group_id: fn(buf: [U8]) -> {id: GroupID, used: Int} EcpError! {
 /// The group a TLS ECParameters names, and the bytes used
 /// (mbedtls_ecp_tls_read_group).
 tls_read_group: fn(buf: [U8]) -> {grp: EcpGroup, used: Int} EcpError! {
-    r: tls_read_group_id(buf)
-    grp: group_load(r.id)
+    r: tls_read_group_id(buf)!
+    grp: group_load(r.id)!
     Ok({grp: grp, used: r.used})
 }
 
 /// grp as a TLS ECParameters of type named_curve (mbedtls_ecp_tls_write_group).
 tls_write_group: fn(grp: EcpGroup, blen: Int) -> [U8] EcpError! {
     info: curve_info(grp.id) ?? return Err(.BadInput)
-    if blen < 3 -> return Err(.BufferTooSmall)
+    if blen < 3 { return Err(.BufferTooSmall) }
     Ok([U8]{U8{TLS_NAMED_CURVE}, U8{info.tls_id >> 8}, U8{info.tls_id & 0xff}})
 }
 
 /// x mod p by the group's own reduction: the fast one, or a division for
 /// Brainpool (the grp->modp of ecp_fast_mod).
-group_modp: fn(grp: EcpGroup, x: bn.Mpi) -> bn.Mpi EcpError! { modp(grp, x) }
+group_modp: fn(grp: EcpGroup, x: bn.Mpi) -> bn.Mpi EcpError! { modp(grp, x)! }

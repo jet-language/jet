@@ -1,0 +1,590 @@
+// No public Core function can never succeed: every public fallible function
+// declared in a Core source module must have at least one non-Err exit path,
+// and runtime capability checks gating `Unsupported` must not unconditionally
+// return false on every target.
+use {
+    core_never_files: core.files
+}
+
+CoreNeverFinding: struct {
+    file: String,
+    name: String,
+    line: Int,
+    reason: String,
+}
+
+// Whether byte `b` can appear inside an identifier.
+core_never_ident_byte: fn(b: U8) -> Bool {
+    c: Int{b}
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+}
+
+core_never_is_space: fn(b: U8) -> Bool {
+    b == U8{32} || b == U8{9} || b == U8{10} || b == U8{13}
+}
+
+core_never_slice: fn(raw: [U8], start: Int, end: Int) -> String {
+    if start >= end { return "" }
+    String.from_bytes_lossy(raw[start..<end])
+}
+
+// Advance past a string literal starting at `pos` (`"`).
+core_never_skip_string: fn(raw: [U8], pos: Int) -> Int {
+    ^i: pos + 1
+    loop i < raw.len() {
+        if raw[i] == U8{92} {
+            i += 2
+            skip
+        }
+        if raw[i] == U8{34} { return i + 1 }
+        i += 1
+    }
+    raw.len()
+}
+
+// Advance past a char literal starting at `pos` (`'`).
+core_never_skip_char: fn(raw: [U8], pos: Int) -> Int {
+    ^i: pos + 1
+    loop i < raw.len() {
+        if raw[i] == U8{92} {
+            i += 2
+            skip
+        }
+        if raw[i] == U8{39} { return i + 1 }
+        i += 1
+    }
+    raw.len()
+}
+
+// Advance past a `//` line comment starting at `pos`.
+core_never_skip_line_comment: fn(raw: [U8], pos: Int) -> Int {
+    ^i: pos + 2
+    loop i < raw.len() && raw[i] != U8{10} { i += 1 }
+    i
+}
+
+// Find the matching closing delimiter (`}` / `)` / `]`) for the opener at `pos`.
+core_never_match_delim: fn(raw: [U8], pos: Int, open: U8, close: U8) -> Int {
+    ^depth: 0
+    ^i: pos
+    loop i < raw.len() {
+        b: raw[i]
+        if b == U8{34} {
+            i = core_never_skip_string(raw, i)
+            skip
+        }
+        if b == U8{39} {
+            i = core_never_skip_char(raw, i)
+            skip
+        }
+        if b == U8{47} && i + 1 < raw.len() && raw[i + 1] == U8{47} {
+            i = core_never_skip_line_comment(raw, i)
+            skip
+        }
+        if b == open { depth += 1 }
+        if b == close {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+        i += 1
+    }
+    -1
+}
+
+// Strip comments and trim outer whitespace from a source slice, preserving strings.
+core_never_clean: fn(text: String) -> String {
+    raw: text.bytes()
+    ^out: [U8]{}
+    ^i: 0
+    loop i < raw.len() {
+        b: raw[i]
+        if b == U8{34} {
+            end: core_never_skip_string(raw, i)
+            loop k in i..<end { out.push(raw[k]) }
+            i = end
+            skip
+        }
+        if b == U8{39} {
+            end: core_never_skip_char(raw, i)
+            loop k in i..<end { out.push(raw[k]) }
+            i = end
+            skip
+        }
+        if b == U8{47} && i + 1 < raw.len() && raw[i + 1] == U8{47} {
+            i = core_never_skip_line_comment(raw, i)
+            skip
+        }
+        out.push(b)
+        i += 1
+    }
+    String.from_bytes_lossy(out).trim()
+}
+
+// Whether `text` contains standalone keyword/identifier `word` outside strings/comments.
+core_never_contains_word: fn(text: String, word: String) -> Bool {
+    raw: text.bytes()
+    w: word.bytes()
+    ^i: 0
+    loop i < raw.len() {
+        b: raw[i]
+        if b == U8{34} {
+            i = core_never_skip_string(raw, i)
+            skip
+        }
+        if b == U8{39} {
+            i = core_never_skip_char(raw, i)
+            skip
+        }
+        if b == U8{47} && i + 1 < raw.len() && raw[i + 1] == U8{47} {
+            i = core_never_skip_line_comment(raw, i)
+            skip
+        }
+        if i + w.len() <= raw.len() {
+            ^matched: true
+            loop k in 0..<w.len() {
+                if raw[i + k] != w[k] {
+                    matched = false
+                    break
+                }
+            }
+            if matched {
+                before_ok: i == 0 || !core_never_ident_byte(raw[i - 1])
+                after_ok: i + w.len() == raw.len() || !core_never_ident_byte(raw[i + w.len()])
+                if before_ok && after_ok { return true }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+// Whether `expr` (already comment-stripped and trimmed) is directly an Err return/value.
+core_never_is_err_expr: fn(expr: String) -> Bool {
+    ^s: expr.trim()
+    if s.starts_with("return ") {
+        s = s.removeprefix("return ").trim()
+    }
+    if s.starts_with("Err(") || s.starts_with(".Err(") || s.starts_with("Result.Err(") {
+        return true
+    }
+    false
+}
+
+// Split top-level statements inside a `{ ... }` block body (newlines at brace/paren/bracket depth 0).
+core_never_split_statements: fn(inner: String) -> [String] {
+    raw: inner.bytes()
+    ^stmts: [String]{}
+    ^start: 0
+    ^braces: 0
+    ^parens: 0
+    ^brackets: 0
+    ^i: 0
+    loop i < raw.len() {
+        b: raw[i]
+        if b == U8{34} {
+            i = core_never_skip_string(raw, i)
+            skip
+        }
+        if b == U8{39} {
+            i = core_never_skip_char(raw, i)
+            skip
+        }
+        if b == U8{47} && i + 1 < raw.len() && raw[i + 1] == U8{47} {
+            i = core_never_skip_line_comment(raw, i)
+            skip
+        }
+        if b == U8{123} { braces += 1 }
+        if b == U8{125} { braces -= 1 }
+        if b == U8{40} { parens += 1 }
+        if b == U8{41} { parens -= 1 }
+        if b == U8{91} { brackets += 1 }
+        if b == U8{93} { brackets -= 1 }
+        if (b == U8{10} || b == U8{59}) && braces == 0 && parens == 0 && brackets == 0 {
+            piece: core_never_clean(core_never_slice(raw, start, i))
+            if piece != "" { stmts.push(piece) }
+            start = i + 1
+        }
+        i += 1
+    }
+    tail: core_never_clean(core_never_slice(raw, start, raw.len()))
+    if tail != "" { stmts.push(tail) }
+    stmts
+}
+
+// Check if an `if ... { A } else { B }` statement exits with Err on every branch.
+core_never_if_always_err: fn(stmt: String) -> Bool {
+    raw: stmt.bytes()
+    if !stmt.starts_with("if ") { return false }
+    // Find first `{` at paren/bracket depth 0.
+    ^i: 3
+    ^parens: 0
+    ^brackets: 0
+    ^first_open: -1
+    loop i < raw.len() {
+        b: raw[i]
+        if b == U8{34} {
+            i = core_never_skip_string(raw, i)
+            skip
+        }
+        if b == U8{39} {
+            i = core_never_skip_char(raw, i)
+            skip
+        }
+        if b == U8{40} { parens += 1 }
+        if b == U8{41} { parens -= 1 }
+        if b == U8{91} { brackets += 1 }
+        if b == U8{93} { brackets -= 1 }
+        if b == U8{123} && parens == 0 && brackets == 0 {
+            first_open = i
+            break
+        }
+        i += 1
+    }
+    if first_open < 0 { return false }
+    first_close: core_never_match_delim(raw, first_open, U8{123}, U8{125})
+    if first_close < 0 { return false }
+    cond: core_never_slice(raw, 3, first_open).trim()
+    // `if expr == { arm -> body ... }` match expression.
+    if cond.ends_with("==") || cond == "" {
+        arms_text: core_never_slice(raw, first_open + 1, first_close)
+        arms: core_never_split_statements(arms_text)
+        if arms.len() == 0 { return false }
+        loop arm in arms {
+            arrow_pos: core_never_find_arrow(arm)
+            if arrow_pos < 0 { return false }
+            rhs: core_never_clean(arm.slice(arrow_pos + 2, arm.len()))
+            rb: rhs.bytes()
+            if rb.len() >= 2 && rb[0] == U8{123} && rb[rb.len() - 1] == U8{125} {
+                if !core_never_block_always_err(core_never_slice(rb, 1, rb.len() - 1)) { return false }
+            } else if !core_never_is_err_expr(rhs) {
+                return false
+            }
+        }
+        return true
+    }
+    then_body: core_never_slice(raw, first_open + 1, first_close)
+    if !core_never_block_always_err(then_body) { return false }
+    rest: core_never_slice(raw, first_close + 1, raw.len()).trim()
+    if !rest.starts_with("else") { return false }
+    after_else: rest.removeprefix("else").trim()
+    if after_else.starts_with("if ") {
+        return core_never_if_always_err(after_else)
+    }
+    ab: after_else.bytes()
+    if ab.len() >= 2 && ab[0] == U8{123} && ab[ab.len() - 1] == U8{125} {
+        return core_never_block_always_err(core_never_slice(ab, 1, ab.len() - 1))
+    }
+    false
+}
+
+core_never_find_arrow: fn(text: String) -> Int {
+    raw: text.bytes()
+    ^braces: 0
+    ^parens: 0
+    ^brackets: 0
+    ^i: 0
+    loop i + 1 < raw.len() {
+        b: raw[i]
+        if b == U8{34} {
+            i = core_never_skip_string(raw, i)
+            skip
+        }
+        if b == U8{39} {
+            i = core_never_skip_char(raw, i)
+            skip
+        }
+        if b == U8{123} { braces += 1 }
+        if b == U8{125} { braces -= 1 }
+        if b == U8{40} { parens += 1 }
+        if b == U8{41} { parens -= 1 }
+        if b == U8{91} { brackets += 1 }
+        if b == U8{93} { brackets -= 1 }
+        if b == U8{45} && raw[i + 1] == U8{62} && braces == 0 && parens == 0 && brackets == 0 {
+            return i
+        }
+        i += 1
+    }
+    -1
+}
+
+// Whether a statement contains a non-Err `return` anywhere at top level or nested.
+core_never_has_non_err_return: fn(text: String) -> Bool {
+    raw: text.bytes()
+    ^i: 0
+    loop i < raw.len() {
+        b: raw[i]
+        if b == U8{34} {
+            i = core_never_skip_string(raw, i)
+            skip
+        }
+        if b == U8{39} {
+            i = core_never_skip_char(raw, i)
+            skip
+        }
+        if b == U8{47} && i + 1 < raw.len() && raw[i + 1] == U8{47} {
+            i = core_never_skip_line_comment(raw, i)
+            skip
+        }
+        if i + 6 <= raw.len() && core_never_slice(raw, i, i + 6) == "return" {
+            before_ok: i == 0 || !core_never_ident_byte(raw[i - 1])
+            after_ok: i + 6 == raw.len() || !core_never_ident_byte(raw[i + 6])
+            if before_ok && after_ok {
+                ^j: i + 6
+                loop j < raw.len() && (raw[j] == U8{32} || raw[j] == U8{9}) { j += 1 }
+                tail: core_never_slice(raw, j, raw.len())
+                if !tail.starts_with("Err(") && !tail.starts_with(".Err(") && !tail.starts_with("Result.Err(") {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+// Whether every exit path out of block body `inner` unconditionally returns `Err(...)`.
+core_never_block_always_err: fn(inner: String) -> Bool {
+    cleaned: core_never_clean(inner)
+    if cleaned == "" { return false }
+    if core_never_contains_word(cleaned, "Ok") { return false }
+    if core_never_has_non_err_return(cleaned) { return false }
+    stmts: core_never_split_statements(cleaned)
+    if stmts.len() == 0 { return false }
+    loop stmt in stmts {
+        if core_never_is_err_expr(stmt) { return true }
+        if core_never_if_always_err(stmt) { return true }
+    }
+    false
+}
+
+// Scan one Jet source file for public fallible functions that can never succeed.
+core_never_scan_source: fn(file: String, source: String) -> [CoreNeverFinding] {
+    raw: source.bytes()
+    ^findings: [CoreNeverFinding]{}
+    ^line: 1
+    ^i: 0
+    // Track block scopes: true = private/test/trait (skip declarations inside), false = public container.
+    ^scope_skip: [Bool]{}
+    ^pending_skip: false
+    ^line_start: true
+    ^line_priv: false
+    ^line_test: false
+    loop i < raw.len() {
+        b: raw[i]
+        if b == U8{10} {
+            line += 1
+            line_start = true
+            line_priv = false
+            line_test = false
+            i += 1
+            skip
+        }
+        if b == U8{34} {
+            i = core_never_skip_string(raw, i)
+            line_start = false
+            skip
+        }
+        if b == U8{39} {
+            i = core_never_skip_char(raw, i)
+            line_start = false
+            skip
+        }
+        if b == U8{47} && i + 1 < raw.len() && raw[i + 1] == U8{47} {
+            i = core_never_skip_line_comment(raw, i)
+            skip
+        }
+        if b == U8{123} {
+            scope_skip.push(pending_skip)
+            pending_skip = false
+            line_start = false
+            i += 1
+            skip
+        }
+        if b == U8{125} {
+            if scope_skip.len() > 0 { ^_: scope_skip.pop() }
+            line_start = false
+            i += 1
+            skip
+        }
+        if core_never_is_space(b) {
+            i += 1
+            skip
+        }
+        // Check if currently inside any skipped scope (priv module/struct/enum, trait, or #Test).
+        ^in_skip: false
+        loop flag in scope_skip {
+            if flag { in_skip = true }
+        }
+        if b == U8{35} {
+            // Marker: `#Test(...)` starts a test block; skip to end of marker call.
+            ^m_end: i + 1
+            loop m_end < raw.len() && (core_never_ident_byte(raw[m_end]) || raw[m_end] == U8{46}) { m_end += 1 }
+            marker_name: core_never_slice(raw, i + 1, m_end)
+            if marker_name == "Test" || marker_name == "Test.Skip" {
+                line_test = true
+                pending_skip = true
+            }
+            if m_end < raw.len() && raw[m_end] == U8{40} {
+                closed: core_never_match_delim(raw, m_end, U8{40}, U8{41})
+                if closed >= 0 {
+                    i = closed + 1
+                    skip
+                }
+            }
+            i = m_end
+            skip
+        }
+        if core_never_ident_byte(b) {
+            ^w_end: i
+            loop w_end < raw.len() && core_never_ident_byte(raw[w_end]) { w_end += 1 }
+            word: core_never_slice(raw, i, w_end)
+            if line_start && word == "priv" {
+                line_priv = true
+                pending_skip = true
+                i = w_end
+                skip
+            }
+            if word == "trait" && !in_skip {
+                pending_skip = true
+                i = w_end
+                skip
+            }
+            if (word == "module" || word == "struct" || word == "enum" || word == "impl") && line_priv {
+                pending_skip = true
+                i = w_end
+                skip
+            }
+            // Declaration pattern: `<name>: fn` at line start (after optional markers/priv).
+            ^k: w_end
+            loop k < raw.len() && (raw[k] == U8{32} || raw[k] == U8{9}) { k += 1 }
+            if !in_skip && !line_priv && !line_test && line_start && k < raw.len() && raw[k] == U8{58} {
+                ^m: k + 1
+                loop m < raw.len() && (raw[m] == U8{32} || raw[m] == U8{9}) { m += 1 }
+                if m + 2 <= raw.len() && core_never_slice(raw, m, m + 2) == "fn" && (m + 2 == raw.len() || !core_never_ident_byte(raw[m + 2])) {
+                    // Find header end (`{` at depth 0, or `,` / newline if bodyless).
+                    ^h: m + 2
+                    ^pdepth: 0
+                    ^adepth: 0
+                    ^bdepth: 0
+                    ^body_open: -1
+                    loop h < raw.len() {
+                        ch: raw[h]
+                        if ch == U8{34} {
+                            h = core_never_skip_string(raw, h)
+                            skip
+                        }
+                        if ch == U8{39} {
+                            h = core_never_skip_char(raw, h)
+                            skip
+                        }
+                        if ch == U8{47} && h + 1 < raw.len() && raw[h + 1] == U8{47} {
+                            h = core_never_skip_line_comment(raw, h)
+                            skip
+                        }
+                        if ch == U8{40} { pdepth += 1 }
+                        if ch == U8{41} { pdepth -= 1 }
+                        if ch == U8{91} { bdepth += 1 }
+                        if ch == U8{93} { bdepth -= 1 }
+                        if ch == U8{60} { adepth += 1 }
+                        if ch == U8{62} && adepth > 0 { adepth -= 1 }
+                        if ch == U8{123} && pdepth == 0 && bdepth == 0 {
+                            body_open = h
+                            break
+                        }
+                        if ch == U8{44} && pdepth == 0 && bdepth == 0 {
+                            break
+                        }
+                        h += 1
+                    }
+                    if body_open >= 0 {
+                        body_close: core_never_match_delim(raw, body_open, U8{123}, U8{125})
+                        if body_close > body_open {
+                            header: core_never_slice(raw, m, body_open)
+                            if header.contains("!") && !word.starts_with("__") {
+                                body_inner: core_never_slice(raw, body_open + 1, body_close)
+                                if core_never_block_always_err(body_inner) {
+                                    findings.push(CoreNeverFinding{
+                                        file: file.copy(),
+                                        name: word,
+                                        line: line,
+                                        reason: "every exit path returns Err",
+                                    })
+                                }
+                            }
+                            // Count newlines across skipped body so line numbers stay accurate.
+                            loop p in i..<(body_close + 1) {
+                                if raw[p] == U8{10} { line += 1 }
+                            }
+                            i = body_close + 1
+                            line_start = false
+                            line_priv = false
+                            line_test = false
+                            pending_skip = false
+                            skip
+                        }
+                    }
+                }
+            }
+            line_start = false
+            i = w_end
+            skip
+        }
+        line_start = false
+        i += 1
+    }
+    findings
+}
+
+// Parse every `source_module <mod> path <file> ...` row from `Compiler/Prelude/Core.rows`.
+core_never_public_core_files: fn() -> [String] {
+    rows_text: core_never_files.read("Compiler/Prelude/Core.rows") !! panic("read Compiler/Prelude/Core.rows: {err}")
+    ^files: [String]{}
+    loop raw_line in rows_text.lines() {
+        trimmed: raw_line.trim()
+        if !trimmed.starts_with("source_module ") { skip }
+        parts: trimmed.copy().split(" ").to_list()
+        if parts.len() >= 4 && parts[2] == "path" {
+            path: parts[3]
+            if !files.contains(path) { files.push(path.copy()) }
+        }
+    }
+    files
+}
+
+#Test("core_never_succeeds catches synthetic always-Err functions and ignores conditional Unsupported") {
+    always_unsupported: "unload: fn(x: Int) -[FS]> Int ModError! {{\n    Err(ModError.Unsupported(\"unavailable\"))\n}}\n"
+    f1: core_never_scan_source("synthetic.jet", always_unsupported)
+    assert_eq(f1.len(), 1)
+    assert_eq(f1[0].name, "unload")
+
+    branching_always_err: "do_it: fn(flag: Bool) -> Int MyError! {{\n    if flag {{\n        return Err(MyError.Unsupported(\"a\"))\n    }} else {{\n        return Err(MyError.Unsupported(\"b\"))\n    }}\n}}\n"
+    f2: core_never_scan_source("synthetic.jet", branching_always_err)
+    assert_eq(f2.len(), 1)
+    assert_eq(f2[0].name, "do_it")
+
+    conditional_ok: "load: fn(flag: Bool) -> Int ModError! {{\n    if !flag {{\n        return Err(ModError.Unsupported(\"target\"))\n    }}\n    Ok(42)\n}}\n"
+    f3: core_never_scan_source("synthetic.jet", conditional_ok)
+    assert_eq(f3.len(), 0)
+
+    priv_stub: "priv helper: fn() -> Int ModError! {{\n    Err(ModError.Unsupported(\"internal\"))\n}}\npriv module {{\n    hidden: fn() -> Int ModError! {{\n        Err(ModError.Unsupported(\"hidden\"))\n    }}\n}}\n"
+    f4: core_never_scan_source("synthetic.jet", priv_stub)
+    assert_eq(f4.len(), 0)
+}
+
+#Test("core_never_succeeds reports zero always-failing public Core functions") {
+    guards_enter_root()
+    core_files: core_never_public_core_files()
+    assert(core_files.len() > 100, "expected over 100 Core source modules from Core.rows, got {core_files.len()}")
+    ^violations: [String]{}
+    loop path in core_files {
+        text: core_never_files.read(path) !! panic("read {path}: {err}")
+        loop finding in core_never_scan_source(path, text) {
+            violations.push("{finding.file}:{finding.line} `{finding.name}`: {finding.reason}")
+        }
+    }
+    // Verify the runtime capability hook behind `core.mod.load`'s `rt.supported()`
+    // does not unconditionally return `false` on every target.
+    route_mod: core_never_files.read("Compiler/JetRuntime/Source/RouteMod.jet") !! panic("read RouteMod.jet: {err}")
+    assert(route_mod.contains("jet_mod_supported_raw: fn() -> Bool {{ true }}"), "jet_mod_supported_raw must not unconditionally refuse every target")
+    assert_eq(violations.join("\n"), "")
+}

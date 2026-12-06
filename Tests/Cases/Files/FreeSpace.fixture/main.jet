@@ -1,0 +1,42 @@
+package: {
+    name: "free_space"
+    authority: { allow: [FS, FS.Add, FS.Read, FS.Replace, IO] }
+}
+
+use files: core.files
+
+run: fn() {
+    scratch: files.temp_dir("free-space-case") !! panic("temp dir")
+    by_str: files.space(scratch.path) !! panic("space str")
+    by_path: files.space(Path.from(scratch.path)) !! panic("space path")
+    file_path: files.join(scratch.path, "probe.txt")
+    files.write(file_path, "probe") !! panic("write probe")
+    by_file: files.space(file_path) !! panic("space file")
+
+    ordered: by_str.total > 0 && by_str.total >= by_str.free && by_str.free >= by_str.available && by_str.available >= 0
+    used_ok: by_str.used() == by_str.total - by_str.free
+    pct: by_str.used_percent()
+    pct_range: pct >= 0.0 && pct <= 100.0
+    same_fs: by_path.total == by_str.total && by_file.total == by_str.total
+    print("live: ordered={ordered} used_ok={used_ok} pct_range={pct_range} same_fs={same_fs}")
+
+    // Exact df formula: used / (used + available) * 100.
+    sample: files.DiskSpace{total: 1000, free: 500, available: 300}
+    print("sample: used={sample.used()} pct={sample.used_percent()}")
+
+    // Only superuser reserve left -> 100% used for unprivileged callers.
+    reserved_only: files.DiskSpace{total: 1000, free: 200, available: 0}
+    print("reserved: used={reserved_only.used()} pct={reserved_only.used_percent()}")
+
+    // Empty and zero-capacity filesystems -> 0% used.
+    empty: files.DiskSpace{total: 1000, free: 1000, available: 1000}
+    zero: files.DiskSpace{total: 0, free: 0, available: 0}
+    print("edges: empty_pct={empty.used_percent()} zero_pct={zero.used_percent()}")
+
+    missing: if files.space(files.join(scratch.path, "no-such-entry/deep")) == {
+        .Ok(_) -> false
+        .Err(.NotFound(_)) -> true
+        .Err(_) -> false
+    }
+    print("missing: not_found={missing}")
+}

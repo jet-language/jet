@@ -20,6 +20,7 @@ use {
     byte_words.[load_le32, push_le32]
     chacha20_core.[chacha20_rounds, chacha20_state, chacha20_words]
     crypto_rt: jet.runtime.crypto
+    core.prelude.[Transient]
 }
 
 // core.crypto - safe envelopes and expert primitives.
@@ -57,10 +58,12 @@ CryptoError: enum {
     Length,
     Unavailable,
 
-    impl Describe {
-        public: fn(self) -> String Never! { "Cryptographic operation failed." }
+    impl Display {
+        display: fn(self) -> String { "Cryptographic operation failed." }
+    }
 
-        detail: fn(self) -> String Never! {
+    impl Debug {
+        debug: fn(self) -> String {
             if self == {
                 .OpenFailed -> "crypto open/decrypt failed"
                 .VerifyFailed -> "crypto signature or MAC verification failed"
@@ -70,6 +73,24 @@ CryptoError: enum {
             }
         }
     }
+
+    // A bad key, tag or length stays bad, and a primitive the host lacks
+    // stays missing: crypto fails closed, never on a second try.
+    impl Transient {
+        transient: fn(self) -[]> Bool {
+            if self == {
+                .OpenFailed | .VerifyFailed | .KeyRejected | .Length | .Unavailable -> false
+            }
+        }
+    }
+}
+
+#Test("CryptoError is never transient") {
+    assert(!CryptoError.OpenFailed.transient())
+    assert(!CryptoError.VerifyFailed.transient())
+    assert(!CryptoError.KeyRejected.transient())
+    assert(!CryptoError.Length.transient())
+    assert(!CryptoError.Unavailable.transient())
 }
 
 #Error
@@ -80,10 +101,12 @@ FileCryptoError: enum {
     DestinationExists,
     DestinationIO,
 
-    impl Describe {
-        public: fn(self) -> String Never! { "Encrypted file operation failed." }
+    impl Display {
+        display: fn(self) -> String { "Encrypted file operation failed." }
+    }
 
-        detail: fn(self) -> String Never! {
+    impl Debug {
+        debug: fn(self) -> String {
             if self == {
                 .OpenFailed -> "file crypto open/decrypt failed"
                 .SealFailed -> "file crypto seal/encrypt failed"
@@ -93,14 +116,32 @@ FileCryptoError: enum {
             }
         }
     }
+
+    // A sealed file that does not open stays sealed, an existing destination
+    // stays, and the I/O cases group every file failure.
+    impl Transient {
+        transient: fn(self) -[]> Bool {
+            if self == {
+                .OpenFailed | .SealFailed | .SourceIO | .DestinationExists | .DestinationIO -> false
+            }
+        }
+    }
+}
+
+#Test("FileCryptoError is never transient") {
+    assert(!FileCryptoError.OpenFailed.transient())
+    assert(!FileCryptoError.SealFailed.transient())
+    assert(!FileCryptoError.SourceIO.transient())
+    assert(!FileCryptoError.DestinationExists.transient())
+    assert(!FileCryptoError.DestinationIO.transient())
 }
 
 Digest256: struct {
     bytes: [U8],
 
-    as_bytes: fn(self) -> [U8] Never! { self.bytes }
+    as_bytes: fn(self) -> [U8] { self.bytes.copy() }
 
-    hex: fn(self) -> String Never! { hex_encode(self.bytes) }
+    hex: fn(self) -> String { hex_encode(self.bytes) }
 
     impl Display {
         display: fn(self) -> String { self.hex() }
@@ -110,9 +151,9 @@ Digest256: struct {
 Digest512: struct {
     bytes: [U8],
 
-    as_bytes: fn(self) -> [U8] Never! { self.bytes }
+    as_bytes: fn(self) -> [U8] { self.bytes.copy() }
 
-    hex: fn(self) -> String Never! { hex_encode(self.bytes) }
+    hex: fn(self) -> String { hex_encode(self.bytes) }
 
     impl Display {
         display: fn(self) -> String { self.hex() }
@@ -125,85 +166,108 @@ Digest512: struct {
 Hasher: struct {
     priv ctx: hashes.HashCtx,
 
-    new: fn() -> Hasher Never! { {ctx: hashes.hash_start_with(hashes.SHA256Hash{}, .SHA256)} }
+    new: fn() -> Hasher { {ctx: hashes.hash_start_with(hashes.SHA256Hash{}, .SHA256)} }
 
-    update: fn(^self, bytes: [U8]) Never! {
-        hashes.hash_update_with(hashes.SHA256Hash{}, self.ctx, bytes)
+    update: fn(^self, bytes: [U8]) {
+        hashes.hash_update_with(hashes.SHA256Hash{}, ^self.ctx, bytes)
     }
 
     /// The lowercase hex SHA-256 of everything absorbed so far; the hasher
     /// can keep absorbing afterwards.
-    digest: fn(self) -> String Never! {
+    digest: fn(self) -> String {
         ^done: hashes.hash_clone(self.ctx)
-        hex_encode(hashes.hash_finish_with(hashes.SHA256Hash{}, done))
+        hex_encode(hashes.hash_finish_with(hashes.SHA256Hash{}, ^done))
     }
 }
 
 /// Hashlib-style module constructors for the default SHA-256 hasher.
-new: fn() -> Hasher Never! { Hasher.new() }
+new: fn() -> Hasher { Hasher.new() }
 
-update: fn(hasher: ^Hasher, bytes: [U8]) Never! { hasher.update(bytes) }
+update: fn(hasher: ^Hasher, bytes: [U8]) { hasher.update(bytes) }
 
-digest: fn(hasher: ^^Hasher) -> String Never! { hasher.digest() }
+digest: fn(hasher: ^^Hasher) -> String { hasher.digest() }
 
-#!Codable
+priv secret_adopt: fn(bytes: ^[U8]) -> Secret {
+    handle: crypto_rt.secret_from_bytes(^bytes)
+    view_bytes: crypto_rt.secret_borrow(handle) ?? [U8]{}
+    Secret{handle: handle, view_bytes: view_bytes}
+}
+
+priv secret_read: fn(secret: Secret) -> [U8] { secret.view_bytes.copy() }
+
+priv __secret_borrow: fn(secret: Secret) -> [U8] { secret.view_bytes.copy() }
+
+priv __signing_key_borrow: fn(key: SigningKey) -> [U8] { key.secret.view_bytes.copy() }
+
+priv __x25519_secret_borrow: fn(key: X25519SecretKey) -> [U8] { key.secret.view_bytes.copy() }
+
+priv __shared_secret_borrow: fn(secret: SharedSecret) -> [U8] { secret.secret.view_bytes.copy() }
+
+priv __secret_view: fn(secret: Secret) -> View<U8> from secret {
+    secret.view_bytes[0..<secret.view_bytes.len()]
+}
+
+priv __x25519_secret_view: fn(key: X25519SecretKey) -> View<U8> from key {
+    key.secret.view_bytes[0..<key.secret.view_bytes.len()]
+}
+
+#[!Codable, !Equatable]
 Secret: struct {
-    bytes: [U8],
+    priv handle: I64,
+    priv view_bytes: [U8],
 
     /// The UTF-8 bytes of `text` as secret material.
-    from_text: fn(text: String) -> Secret Never! { Secret.from_bytes(text.bytes()) }
+    from_text: fn(text: String) -> Secret {
+        ^raw: text.bytes()
+        secret_adopt(^raw)
+    }
 
-    /// `bytes` as secret material. While the Secret lives, a crash dump
-    /// zeroes every run of its bytes and a process end wipes them.
-    from_bytes: fn(bytes: [U8]) -> Secret Never! {
-        ^secret: Secret{bytes: bytes}
-        crypto_rt.secret_keep(secret.bytes)
-        secret
+    /// `bytes` as secret material. While the Secret lives, its pages are
+    /// guarded, a crash dump zeroes every run of its bytes, and process end or
+    /// Close wipes the buffer including spare capacity.
+    from_bytes: fn(bytes: [U8]) -> Secret {
+        ^owned: bytes
+        secret_adopt(^owned)
     }
 
     // Configuration codecs construct the nominal secret from text.
     // There is deliberately no Encode implementation that could reveal its bytes.
     impl Decode {
         decode: fn(tree: Dyn) -> Secret [FieldError]! {
-            if tree == .Text(text) -> return Ok(Secret.from_text(text))
+            if tree == .Text(text) { return Ok(Secret.from_text(text)) }
             return Err([FieldError{path: "", reason: "expected a string"}])
         }
     }
 
-    // Secret-bearing values wipe their bytes when they close.
-    // Close takes the resident buffer out of the consumed receiver and zeroes that
-    // same allocation before it is released. Rebinding `self.move()` instead would make a
-    // second owner whose scope-end Close re-enters this one.
     impl Close {
         close: fn(^^self) {
-            ^bytes: self.bytes.move()
-            core.crypto.wipe(bytes)
+            crypto_rt.secret_drop(self.handle)
         }
     }
 }
 
+#[!Codable, !Equatable]
 SigningKey: struct {
-    bytes: [U8],
+    priv secret: Secret,
 
     /// A fresh Ed25519 seed from the OS CSPRNG. There is no fallback generator.
     new_random: fn() -[Rand]> SigningKey CryptoError! {
-        seed: random.bytes(32) ?? return Err(CryptoError.Unavailable)
-        Ok(SigningKey{bytes: seed})
+        ^seed: random.bytes(32) !! return Err(CryptoError.Unavailable)
+        Ok(SigningKey{secret: secret_adopt(^seed)})
     }
 
     /// An Ed25519 seed. It must be exactly 32 bytes.
     from_bytes: fn(bytes: [U8]) -> SigningKey CryptoError! {
-        if bytes.len() != 32 -> return Err(CryptoError.Length)
-        Ok(SigningKey{bytes: bytes})
+        if bytes.len() != 32 { return Err(CryptoError.Length) }
+        Ok(SigningKey{secret: Secret.from_bytes(bytes)})
     }
 
     /// The RFC 8032 public key for this seed.
-    public_key: fn(self) -> VerifyKey Never! { VerifyKey{bytes: ed25519_public_raw(self.bytes)} }
+    public_key: fn(self) -> VerifyKey { VerifyKey{bytes: ed25519_public_raw(secret_read(self.secret))} }
 
     impl Close {
         close: fn(^^self) {
-            ^bytes: self.bytes.move()
-            core.crypto.wipe(bytes)
+            close(self.secret.move())
         }
     }
 }
@@ -213,36 +277,36 @@ VerifyKey: struct {
 
     /// An encoded Ed25519 public key. It must be exactly 32 bytes.
     from_bytes: fn(bytes: [U8]) -> VerifyKey CryptoError! {
-        if bytes.len() != 32 -> return Err(CryptoError.Length)
-        Ok(VerifyKey{bytes: bytes})
+        if bytes.len() != 32 { return Err(CryptoError.Length) }
+        Ok(VerifyKey{bytes: bytes.copy()})
     }
 }
 
+#[!Codable, !Equatable]
 X25519SecretKey: struct {
-    bytes: [U8],
+    priv secret: Secret,
 
     /// A fresh X25519 private key from the OS CSPRNG.
     new_random: fn() -[Rand]> X25519SecretKey CryptoError! {
-        key: random.bytes(32) ?? return Err(CryptoError.Unavailable)
-        Ok(X25519SecretKey{bytes: key})
+        ^key: random.bytes(32) !! return Err(CryptoError.Unavailable)
+        Ok(X25519SecretKey{secret: secret_adopt(^key)})
     }
 
     /// A raw X25519 private key. It must be exactly 32 bytes.
     from_bytes: fn(bytes: [U8]) -> X25519SecretKey CryptoError! {
-        if bytes.len() != 32 -> return Err(CryptoError.Length)
-        Ok(X25519SecretKey{bytes: bytes})
+        if bytes.len() != 32 { return Err(CryptoError.Length) }
+        Ok(X25519SecretKey{secret: Secret.from_bytes(bytes)})
     }
 
     /// The RFC 7748 public key. A key that isn't 32 bytes stops with a panic;
     /// `x25519_public` is the checked form.
-    public_key: fn(self) -> X25519PublicKey Never! {
-        X25519PublicKey{bytes: x25519_scalarmult(self.bytes, x25519_base_point())}
+    public_key: fn(self) -> X25519PublicKey {
+        X25519PublicKey{bytes: x25519_scalarmult(secret_read(self.secret), x25519_base_point())}
     }
 
     impl Close {
         close: fn(^^self) {
-            ^bytes: self.bytes.move()
-            core.crypto.wipe(bytes)
+            close(self.secret.move())
         }
     }
 }
@@ -252,8 +316,8 @@ X25519PublicKey: struct {
 
     /// A raw X25519 public key. It must be exactly 32 bytes.
     from_bytes: fn(bytes: [U8]) -> X25519PublicKey CryptoError! {
-        if bytes.len() != 32 -> return Err(CryptoError.Length)
-        Ok(X25519PublicKey{bytes: bytes})
+        if bytes.len() != 32 { return Err(CryptoError.Length) }
+        Ok(X25519PublicKey{bytes: bytes.copy()})
     }
 
     /// Parse the Bech32m recipient text written by `text`. Anything else,
@@ -264,16 +328,16 @@ X25519PublicKey: struct {
     }
 
     /// Bech32m recipient text: `jetx25519` + `1` + 52 data symbols + checksum.
-    text: fn(self) -> String Never! { x25519_recipient_encode(self.bytes) }
+    text: fn(self) -> String { x25519_recipient_encode(self.bytes) }
 }
 
+#[!Codable, !Equatable]
 SharedSecret: struct {
-    bytes: [U8],
+    priv secret: Secret,
 
     impl Close {
         close: fn(^^self) {
-            ^bytes: self.bytes.move()
-            core.crypto.wipe(bytes)
+            close(self.secret.move())
         }
     }
 }
@@ -283,8 +347,8 @@ Signature: struct {
 
     /// An Ed25519 signature. It must be exactly 64 bytes.
     from_bytes: fn(bytes: [U8]) -> Signature CryptoError! {
-        if bytes.len() != 64 -> return Err(CryptoError.Length)
-        Ok(Signature{bytes: bytes})
+        if bytes.len() != 64 { return Err(CryptoError.Length) }
+        Ok(Signature{bytes: bytes.copy()})
     }
 }
 
@@ -292,7 +356,7 @@ Sealed: struct {
     bytes: [U8],
 }
 
-sealed_bytes: fn(value: Sealed) -> [U8] Never! { value.bytes }
+sealed_bytes: fn(value: Sealed) -> [U8] { value.bytes.copy() }
 
 WrappedKey: struct {
     bytes: [U8],
@@ -301,13 +365,13 @@ WrappedKey: struct {
 // `KeyUnlock.Recipient(identity)` and `KeyUnlock.Passphrase(passphrase)` call
 // these by role; the carriers have one canonical source owner in
 // core.crypto.vault.
-#Builtin.Role(.VaultUnlockRecipient) priv __vault_unlock_recipient: fn(identity: X25519SecretKey) -> KeyUnlock Never! {
+#Builtin.Role(.VaultUnlockRecipient) priv __vault_unlock_recipient: fn(identity: X25519SecretKey) -> KeyUnlock {
     #Unsafe("vault key import: construct the typed recipient unlock request") {
         return core.crypto.vault.__key_unlock_recipient(identity)
     }
 }
 
-#Builtin.Role(.VaultUnlockPassphrase) priv __vault_unlock_passphrase: fn(passphrase: Secret) -> KeyUnlock Never! {
+#Builtin.Role(.VaultUnlockPassphrase) priv __vault_unlock_passphrase: fn(passphrase: Secret) -> KeyUnlock {
     #Unsafe("vault key import: construct the typed passphrase unlock request") {
         return core.crypto.vault.__key_unlock_passphrase(passphrase)
     }
@@ -320,101 +384,111 @@ PasswordHash: struct {
 #Error
 KeyWrapError: struct {
     reason: String,
+
+    impl Display {
+        display: fn(self) -> String { "Key wrapping failed." }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "key wrap error: {self.reason}" }
+    }
 }
 
 /// SHA-256 (FIPS 180-4). Allocates a 32-byte digest. Text hashes its UTF-8
-/// bytes, so `sha256("hello")` equals `sha256("hello".bytes())`.
-sha256: fn(input: String | [U8]) -> Digest256 Never! {
+/// bytes, so `sha256("hello")` equals `sha256("hello".bytes())`. A `View<U8>`
+/// hashes the bytes it borrows where they lie, with no copy of the window.
+sha256: fn(input: String | [U8] | View<U8>) -> Digest256 {
     if input == {
         .M__U8_(bytes) -> Digest256{bytes: hashes.hash_with(hashes.SHA256Hash{}, .SHA256, bytes)}
+        .M_View_U8_(window) -> Digest256{bytes: hashes.sha256_window(.SHA256, window)}
         .String(text) -> Digest256{bytes: hashes.hash_with(hashes.SHA256Hash{}, .SHA256, text.bytes())}
     }
 }
 
 /// SHA-224 (FIPS 180-4).
-sha224: fn(bytes: [U8]) -> String Never! {
+sha224: fn(bytes: [U8]) -> String {
     hex_encode(hashes.hash_with(hashes.SHA256Hash{}, .SHA224, bytes))
 }
 
 /// SHA-1 (FIPS 180-4). Prefer SHA-256; this exists for UUID v5 and legacy checks.
-sha1: fn(bytes: [U8]) -> String Never! {
+sha1: fn(bytes: [U8]) -> String {
     hex_encode(hashes.hash_with(hashes.SHA1Hash{}, .SHA1, bytes))
 }
 
 /// SHA-384 (FIPS 180-4).
-sha384: fn(bytes: [U8]) -> String Never! {
+sha384: fn(bytes: [U8]) -> String {
     hex_encode(hashes.hash_with(hashes.SHA512Hash{}, .SHA384, bytes))
 }
 
 /// SHA-512 (FIPS 180-4).
-sha512: fn(bytes: [U8]) -> Digest512 Never! {
+sha512: fn(bytes: [U8]) -> Digest512 {
     {bytes: hashes.hash_with(hashes.SHA512Hash{}, .SHA512, bytes)}
 }
 
 /// SHA-3 (FIPS 202).
-sha3_224: fn(bytes: [U8]) -> String Never! {
+sha3_224: fn(bytes: [U8]) -> String {
     hex_encode(hashes.hash_with(hashes.KeccakHash{}, .SHA3x224, bytes))
 }
 
-sha3_256: fn(bytes: [U8]) -> String Never! {
+sha3_256: fn(bytes: [U8]) -> String {
     hex_encode(hashes.hash_with(hashes.KeccakHash{}, .SHA3x256, bytes))
 }
 
-sha3_384: fn(bytes: [U8]) -> String Never! {
+sha3_384: fn(bytes: [U8]) -> String {
     hex_encode(hashes.hash_with(hashes.KeccakHash{}, .SHA3x384, bytes))
 }
 
-sha3_512: fn(bytes: [U8]) -> String Never! {
+sha3_512: fn(bytes: [U8]) -> String {
     hex_encode(hashes.hash_with(hashes.KeccakHash{}, .SHA3x512, bytes))
 }
 
 /// BLAKE3-256. Tree hasher, 32-byte output.
-blake3: fn(bytes: [U8]) -> Digest256 Never! { {bytes: blake3_raw(bytes)} }
+blake3: fn(bytes: [U8]) -> Digest256 { {bytes: blake3_raw(bytes)} }
 
 /// HMAC-SHA256 (RFC 2104; test vectors RFC 4231).
-hmac_sha256: fn(key: [U8], data: [U8]) -> [U8] Never! {
+hmac_sha256: fn(key: [U8], data: [U8]) -> [U8] {
     hashes.hmac_with(hashes.SHA256Hash{}, .SHA256, key, data)
 }
 
 /// HKDF-SHA256 (RFC 5869), extract then expand. `len` is 0..=8160. The output
 /// is a `Secret` so callers cannot print it by accident.
 hkdf_sha256: fn(ikm: [U8], salt: [U8], info: [U8], len: Int) -> Secret CryptoError! {
-    if len < 0 || len > 8160 -> return Err(CryptoError.Length)
-    out: hashes.hkdf_with(hashes.SHA256Hash{}, .SHA256, salt, ikm, info, len) ?? return Err(CryptoError.Length)
-    Ok(Secret.from_bytes(out))
+    if len < 0 || len > 8160 { return Err(CryptoError.Length) }
+    ^out: hashes.hkdf_with(hashes.SHA256Hash{}, .SHA256, salt, ikm, info, len) ?? return Err(CryptoError.Length)
+    Ok(secret_adopt(^out))
 }
 
 /// PBKDF2-HMAC-SHA256 (RFC 8018 section 5.2).
 pbkdf2_hmac: fn(password: [U8], salt: [U8], iterations: Int, key_len: Int) -> [U8] CryptoError! {
-    if iterations < 1 || key_len < 1 || key_len > 67108864 -> return Err(CryptoError.Length)
+    if iterations < 1 || key_len < 1 || key_len > 67108864 { return Err(CryptoError.Length) }
     Ok(hashes.pbkdf2_with(hashes.SHA256Hash{}, .SHA256, password, salt, iterations, key_len))
 }
 
 // Zeroes the buffer in place through the runtime's wipe; this public entry
 // owns the user-facing signature.
-wipe: fn(bytes: ^[U8]) Never! { crypto_rt.wipe(bytes) }
+wipe: fn(bytes: ^[U8]) { crypto_rt.wipe(^bytes) }
 
 /// Whether a and b hold the same bytes, in time that depends only on their
 /// lengths: the bytes fold into one U8 difference, with no branch on them.
-constant_time_equal_bytes: fn(a: [U8], b: [U8]) -> Bool Never! {
+constant_time_equal_bytes: fn(a: [U8], b: [U8]) -> Bool {
     ^diff: U8{0}
-    if a.len() != b.len() -> diff = U8{1}
+    if a.len() != b.len() { diff = U8{1} }
     n: a.len()
     m: b.len()
     ^limit: n
-    if m > limit -> limit = m
+    if m > limit { limit = m }
     loop i in 0..<limit {
         ^left: U8{0}
         ^right: U8{0}
-        if i < n -> left = a[i]
-        if i < m -> right = b[i]
+        if i < n { left = a[i] }
+        if i < m { right = b[i] }
         diff |= left ~ right
     }
     diff == U8{0}
 }
 
-constant_time_equal: fn(a: Secret, b: Secret) -> Bool Never! {
-    constant_time_equal_bytes(a.bytes, b.bytes)
+constant_time_equal: fn(a: Secret, b: Secret) -> Bool {
+    constant_time_equal_bytes(secret_read(a), secret_read(b))
 }
 
 // X25519 recipients + XChaCha20-Poly1305.
@@ -424,10 +498,10 @@ constant_time_equal: fn(a: Secret, b: Secret) -> Bool Never! {
 // ephemeral_public || salt || payload_nonce ||
 // sorted recipient stanzas || plaintext_length || ciphertext||tag.
 seal: fn(recipients: [X25519PublicKey], bytes: [U8], aad: [U8]) -[Rand]> Sealed CryptoError! {
-    if recipients.len() == 0 || recipients.len() > 256 -> return Err(CryptoError.KeyRejected)
-    if bytes.len() > 16777216 || aad.len() > 16777216 -> return Err(CryptoError.Length)
+    if recipients.len() == 0 || recipients.len() > 256 { return Err(CryptoError.KeyRejected) }
+    if bytes.len() > 16777216 || aad.len() > 16777216 { return Err(CryptoError.Length) }
     loop recipient in recipients {
-        if recipient.bytes.len() != 32 -> return Err(CryptoError.KeyRejected)
+        if recipient.bytes.len() != 32 { return Err(CryptoError.KeyRejected) }
     }
     sorted: canonical_recipients(recipients)
     loop i in 1..<sorted.len() {
@@ -435,151 +509,153 @@ seal: fn(recipients: [X25519PublicKey], bytes: [U8], aad: [U8]) -[Rand]> Sealed 
             return Err(CryptoError.KeyRejected)
         }
     }
-    eph_sk: random.bytes(32) ?? return Err(CryptoError.Unavailable)
-    eph_pk: x25519_public(X25519SecretKey{bytes: copy_bytes(eph_sk)}) ?? return Err(CryptoError.KeyRejected)
-    salt: random.bytes(16) ?? return Err(CryptoError.Unavailable)
-    nonce: random.bytes(24) ?? return Err(CryptoError.Unavailable)
-    file_key: random.bytes(32) ?? return Err(CryptoError.Unavailable)
+    eph_key: X25519SecretKey.new_random()!
+    eph_pk: x25519_public(eph_key) !! return Err(CryptoError.KeyRejected)
+    salt: random.bytes(16) !! return Err(CryptoError.Unavailable)
+    nonce: random.bytes(24) !! return Err(CryptoError.Unavailable)
+    ^file_key_raw: random.bytes(32) !! return Err(CryptoError.Unavailable)
+    file_key: secret_adopt(^file_key_raw)
     ^header: [U8]{}
-    loop b in "JETV".bytes() -> header.push(b)
+    loop b in "JETV".bytes() { header.push(b) }
     header.push(U8{1})
     header.push(U8{1})
     header.push(U8{0})
     header.push(U8{0})
     header.push(wrapping(U8{sorted.len() /% 256}))
     header.push(wrapping(U8{sorted.len() %% 256}))
-    loop b in eph_pk.bytes -> header.push(b)
-    loop b in salt -> header.push(b)
-    loop b in nonce -> header.push(b)
+    loop b in eph_pk.bytes { header.push(b) }
+    loop b in salt { header.push(b) }
+    loop b in nonce { header.push(b) }
     ^stanzas: [U8]{}
     loop rec in sorted {
-        shared: x25519(X25519SecretKey{bytes: copy_bytes(eph_sk)}, rec) ?? return Err(CryptoError.KeyRejected)
+        shared: x25519(eph_key, rec) !! return Err(CryptoError.KeyRejected)
         ^key_info: [U8]{}
-        loop b in "JETV1 wrap".bytes() -> key_info.push(b)
-        loop b in eph_pk.bytes -> key_info.push(b)
-        loop b in rec.bytes -> key_info.push(b)
-        kek: hkdf_sha256(shared.bytes, salt, key_info, 32) ?? return Err(CryptoError.Length)
+        loop b in "JETV1 wrap".bytes() { key_info.push(b) }
+        loop b in eph_pk.bytes { key_info.push(b) }
+        loop b in rec.bytes { key_info.push(b) }
+        kek: hkdf_sha256(secret_read(shared.secret), salt, key_info, 32) !! return Err(CryptoError.Length)
         ^nonce_info: [U8]{}
-        loop b in "JETV1 nonce".bytes() -> nonce_info.push(b)
-        loop b in eph_pk.bytes -> nonce_info.push(b)
-        loop b in rec.bytes -> nonce_info.push(b)
-        wrap_nonce: hkdf_sha256(shared.bytes, salt, nonce_info, 24) ?? return Err(CryptoError.Length)
+        loop b in "JETV1 nonce".bytes() { nonce_info.push(b) }
+        loop b in eph_pk.bytes { nonce_info.push(b) }
+        loop b in rec.bytes { nonce_info.push(b) }
+        wrap_nonce: hkdf_sha256(secret_read(shared.secret), salt, nonce_info, 24) !! return Err(CryptoError.Length)
         ^stanza_aad: [U8]{}
-        loop b in "JETV1 stanza".bytes() -> stanza_aad.push(b)
-        loop b in header -> stanza_aad.push(b)
-        loop b in rec.bytes -> stanza_aad.push(b)
-        wrapped: xchacha_seal(kek.bytes, wrap_nonce.bytes, stanza_aad, file_key)
-        if wrapped.len() != 48 -> return Err(CryptoError.Length)
-        loop b in rec.bytes -> stanzas.push(b)
-        loop b in wrapped -> stanzas.push(b)
+        loop b in "JETV1 stanza".bytes() { stanza_aad.push(b) }
+        loop b in header { stanza_aad.push(b) }
+        loop b in rec.bytes { stanza_aad.push(b) }
+        wrapped: xchacha_seal(secret_read(kek), secret_read(wrap_nonce), stanza_aad, secret_read(file_key))
+        if wrapped.len() != 48 { return Err(CryptoError.Length) }
+        loop b in rec.bytes { stanzas.push(b) }
+        loop b in wrapped { stanzas.push(b) }
     }
     ^payload_aad: [U8]{}
-    loop b in "JETV1 payload".bytes() -> payload_aad.push(b)
-    loop b in header -> payload_aad.push(b)
-    loop b in stanzas -> payload_aad.push(b)
-    loop b in aad -> payload_aad.push(b)
-    body: xchacha_seal(file_key, nonce, payload_aad, bytes)
+    loop b in "JETV1 payload".bytes() { payload_aad.push(b) }
+    loop b in header { payload_aad.push(b) }
+    loop b in stanzas { payload_aad.push(b) }
+    loop b in aad { payload_aad.push(b) }
+    body: xchacha_seal(secret_read(file_key), nonce, payload_aad, bytes)
     ^out: [U8]{}
-    loop b in header -> out.push(b)
-    loop b in stanzas -> out.push(b)
-    _: append_be32(out, bytes.len()) ?? return Err(CryptoError.Length)
-    loop b in body -> out.push(b)
+    loop b in header { out.push(b) }
+    loop b in stanzas { out.push(b) }
+    _: append_be32(^out, bytes.len()) !! return Err(CryptoError.Length)
+    loop b in body { out.push(b) }
     Ok(Sealed{bytes: out})
 }
 
-open_sealed: fn(identity: X25519SecretKey, box: Sealed, aad: [U8]) -> [U8] CryptoError! {
+priv open_sealed: fn(identity: X25519SecretKey, box: Sealed, aad: [U8]) -> [U8] CryptoError! {
     raw: box.bytes
-    if aad.len() > 16777216 -> return Err(CryptoError.OpenFailed)
-    if raw.len() < 182 || raw.len() > 16797798 -> return Err(CryptoError.OpenFailed)
-    if slice_u8(raw, 0, 4) != "JETV".bytes() -> return Err(CryptoError.OpenFailed)
+    if aad.len() > 16777216 { return Err(CryptoError.OpenFailed) }
+    if raw.len() < 182 || raw.len() > 16797798 { return Err(CryptoError.OpenFailed) }
+    if slice_u8(raw, 0, 4) != "JETV".bytes() { return Err(CryptoError.OpenFailed) }
     if raw[4] != (U8{1}) || raw[5] != (U8{1}) || raw[6] != (U8{0}) || raw[7] != (U8{0}) {
         return Err(CryptoError.OpenFailed)
     }
     count: ((Int{raw[8]} << 8)) | Int{raw[9]}
-    if count < 1 || count > 256 -> return Err(CryptoError.OpenFailed)
+    if count < 1 || count > 256 { return Err(CryptoError.OpenFailed) }
     len_offset: 82 + count * 80
-    if raw.len() < len_offset + 20 -> return Err(CryptoError.OpenFailed)
+    if raw.len() < len_offset + 20 { return Err(CryptoError.OpenFailed) }
     payload_len: read_be32(raw, len_offset)
     payload_end: len_offset + 4 + payload_len + 16
-    if payload_len > 16777216 || raw.len() != payload_end -> return Err(CryptoError.OpenFailed)
+    if payload_len > 16777216 || raw.len() != payload_end { return Err(CryptoError.OpenFailed) }
     ^previous: [U8]{}
     loop index in 0..<count {
         current: slice_u8(raw, 82 + index * 80, 82 + index * 80 + 32)
-        if index > 0 && key_order(previous, current) >= 0 -> return Err(CryptoError.OpenFailed)
+        if index > 0 && key_order(previous, current) >= 0 { return Err(CryptoError.OpenFailed) }
         previous = current
     }
-    own_public: x25519_public(identity) ?? return Err(CryptoError.KeyRejected)
+    own_public: x25519_public(identity) !! return Err(CryptoError.KeyRejected)
     ^stanza_index: -1
     loop index in 0..<count {
         current: slice_u8(raw, 82 + index * 80, 82 + index * 80 + 32)
-        if constant_time_equal_bytes(current, own_public.bytes) -> stanza_index = index
+        if constant_time_equal_bytes(current, own_public.bytes) { stanza_index = index }
     }
-    if stanza_index < 0 -> return Err(CryptoError.OpenFailed)
+    if stanza_index < 0 { return Err(CryptoError.OpenFailed) }
     eph: slice_u8(raw, 10, 42)
-    shared: x25519(identity, X25519PublicKey{bytes: copy_bytes(eph)}) ?? return Err(CryptoError.KeyRejected)
+    shared: x25519(identity, X25519PublicKey{bytes: copy_bytes(eph)}) !! return Err(CryptoError.KeyRejected)
     salt: slice_u8(raw, 42, 58)
     ^key_info: [U8]{}
-    loop b in "JETV1 wrap".bytes() -> key_info.push(b)
-    loop b in eph -> key_info.push(b)
-    loop b in own_public.bytes -> key_info.push(b)
-    kek: hkdf_sha256(shared.bytes, salt, key_info, 32) ?? return Err(CryptoError.Length)
+    loop b in "JETV1 wrap".bytes() { key_info.push(b) }
+    loop b in eph { key_info.push(b) }
+    loop b in own_public.bytes { key_info.push(b) }
+    kek: hkdf_sha256(secret_read(shared.secret), salt, key_info, 32) !! return Err(CryptoError.Length)
     ^nonce_info: [U8]{}
-    loop b in "JETV1 nonce".bytes() -> nonce_info.push(b)
-    loop b in eph -> nonce_info.push(b)
-    loop b in own_public.bytes -> nonce_info.push(b)
-    wrap_nonce: hkdf_sha256(shared.bytes, salt, nonce_info, 24) ?? return Err(CryptoError.Length)
+    loop b in "JETV1 nonce".bytes() { nonce_info.push(b) }
+    loop b in eph { nonce_info.push(b) }
+    loop b in own_public.bytes { nonce_info.push(b) }
+    wrap_nonce: hkdf_sha256(secret_read(shared.secret), salt, nonce_info, 24) !! return Err(CryptoError.Length)
     ^stanza_aad: [U8]{}
-    loop b in "JETV1 stanza".bytes() -> stanza_aad.push(b)
-    loop b in slice_u8(raw, 0, 82) -> stanza_aad.push(b)
-    loop b in own_public.bytes -> stanza_aad.push(b)
+    loop b in "JETV1 stanza".bytes() { stanza_aad.push(b) }
+    loop b in slice_u8(raw, 0, 82) { stanza_aad.push(b) }
+    loop b in own_public.bytes { stanza_aad.push(b) }
     stanza_start: 82 + stanza_index * 80
     wrapped: slice_u8(raw, stanza_start + 32, stanza_start + 80)
-    file_key_opt: xchacha_open(kek.bytes, wrap_nonce.bytes, stanza_aad, wrapped)
-    file_key: file_key_opt ?? return Err(CryptoError.OpenFailed)
-    if file_key.len() != 32 -> return Err(CryptoError.OpenFailed)
+    file_key_opt: xchacha_open(secret_read(kek), secret_read(wrap_nonce), stanza_aad, wrapped)
+    ^file_key_raw: file_key_opt ?? return Err(CryptoError.OpenFailed)
+    file_key: secret_adopt(^file_key_raw)
+    if secret_read(file_key).len() != 32 { return Err(CryptoError.OpenFailed) }
     ^payload_aad: [U8]{}
-    loop b in "JETV1 payload".bytes() -> payload_aad.push(b)
-    loop b in slice_u8(raw, 0, 82) -> payload_aad.push(b)
-    loop b in slice_u8(raw, 82, len_offset) -> payload_aad.push(b)
-    loop b in aad -> payload_aad.push(b)
+    loop b in "JETV1 payload".bytes() { payload_aad.push(b) }
+    loop b in slice_u8(raw, 0, 82) { payload_aad.push(b) }
+    loop b in slice_u8(raw, 82, len_offset) { payload_aad.push(b) }
+    loop b in aad { payload_aad.push(b) }
     nonce: slice_u8(raw, 58, 82)
     body: slice_u8(raw, len_offset + 4, raw.len())
-    opened: xchacha_open(file_key, nonce, payload_aad, body) ?? return Err(CryptoError.OpenFailed)
+    opened: xchacha_open(secret_read(file_key), nonce, payload_aad, body) ?? return Err(CryptoError.OpenFailed)
     Ok(opened)
 }
 
-canonical_recipients: fn(items: [X25519PublicKey]) -> [X25519PublicKey] Never! {
+priv canonical_recipients: fn(items: [X25519PublicKey]) -> [X25519PublicKey] {
     ^out: [X25519PublicKey]{}
-    loop item in items -> out.push(X25519PublicKey{bytes: copy_bytes(item.bytes)})
+    loop item in items { out.push(X25519PublicKey{bytes: copy_bytes(item.bytes)}) }
     ^i: 1
     loop i < out.len() {
-        ^current: out[i]
+        current: out[i]
         ^j: i
         loop j > 0 && key_order(out[j - 1].bytes, current.bytes) > 0 {
-            out[j] = out[j - 1]
+            out[j] = out[j - 1].copy()
             j -= 1
         }
-        out[j] = current
+        out[j] = current.copy()
         i += 1
     }
     out
 }
 
-key_order: fn(a: [U8], b: [U8]) -> Int Never! {
+priv key_order: fn(a: [U8], b: [U8]) -> Int {
     if a.len() != b.len() {
-        if a.len() < b.len() -> return -1
+        if a.len() < b.len() { return -1 }
         return 1
     }
     loop i in 0..<a.len() {
         x: Int{a[i]}
         y: Int{b[i]}
-        if x < y -> return -1
-        if x > y -> return 1
+        if x < y { return -1 }
+        if x > y { return 1 }
     }
     0
 }
 
-append_be32: fn(out: ^[U8], n: Int) -> Bool CryptoError! {
+priv append_be32: fn(out: ^[U8], n: Int) -> Bool CryptoError! {
     out.push(wrapping(U8{n >> 24}))
     out.push(wrapping(U8{n >> 16}))
     out.push(wrapping(U8{n >> 8}))
@@ -588,12 +664,13 @@ append_be32: fn(out: ^[U8], n: Int) -> Bool CryptoError! {
 }
 
 open: fn(identity: X25519SecretKey, box: Sealed, aad: [U8]) -> [U8] CryptoError! {
-    open_sealed(identity, box, aad)
+    open_sealed(identity, box, aad)!
 }
 
 sign: fn(signing_key: SigningKey, bytes: [U8]) -> Signature CryptoError! {
-    if signing_key.bytes.len() != 32 -> return Err(CryptoError.KeyRejected)
-    Ok(Signature{bytes: ed25519_sign_raw(signing_key.bytes, bytes)})
+    raw: secret_read(signing_key.secret)
+    if raw.len() != 32 { return Err(CryptoError.KeyRejected) }
+    Ok(Signature{bytes: ed25519_sign_raw(raw, bytes)})
 }
 
 verify: fn(verify_key: VerifyKey, bytes: [U8], signature: Signature) -> Bool CryptoError! {
@@ -604,64 +681,66 @@ verify: fn(verify_key: VerifyKey, bytes: [U8], signature: Signature) -> Bool Cry
 }
 
 x25519: fn(secret_key: X25519SecretKey, public_key: X25519PublicKey) -> SharedSecret CryptoError! {
-    if secret_key.bytes.len() != 32 || public_key.bytes.len() != 32 {
+    raw: secret_read(secret_key.secret)
+    if raw.len() != 32 || public_key.bytes.len() != 32 {
         return Err(CryptoError.KeyRejected)
     }
-    shared: x25519_scalarmult(secret_key.bytes, public_key.bytes)
-    if all_zero(shared) -> return Err(CryptoError.KeyRejected)
-    Ok(SharedSecret{bytes: shared})
+    ^shared: x25519_scalarmult(raw, public_key.bytes)
+    if all_zero(shared) { return Err(CryptoError.KeyRejected) }
+    Ok(SharedSecret{secret: secret_adopt(^shared)})
 }
 
 x25519_public: fn(secret_key: X25519SecretKey) -> X25519PublicKey CryptoError! {
-    if secret_key.bytes.len() != 32 -> return Err(CryptoError.KeyRejected)
-    Ok(X25519PublicKey{bytes: x25519_scalarmult(secret_key.bytes, x25519_base_point())})
+    raw: secret_read(secret_key.secret)
+    if raw.len() != 32 { return Err(CryptoError.KeyRejected) }
+    Ok(X25519PublicKey{bytes: x25519_scalarmult(raw, x25519_base_point())})
 }
 
 /// The RFC 7748 X25519 base point, u = 9.
-x25519_base_point: fn() -> [U8] Never! {
+priv x25519_base_point: fn() -> [U8] {
     ^base: [U8]{}
-    loop _ in 0..<32 -> base.push(U8{0})
+    loop _ in 0..<32 { base.push(U8{0}) }
     base[0] = (U8{9})
     base
 }
 
 /// Bech32m generator polymod (BIP 350).
-bech32_polymod: fn(values: [Int]) -> Int Never! {
+priv bech32_polymod: fn(values: [Int]) -> Int {
     generators: [Int]{0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3}
     ^chk: 1
     loop v in values {
         top: chk >> 25
         chk = ((((chk) & 0x1ffffff) << 5)) ~ v
         loop i in 0..<5 {
-            if (((top >> i)) & 1) == 1 -> chk = (chk) ~ generators[i]
+            if (((top >> i)) & 1) == 1 { chk = (chk) ~ generators[i] }
         }
     }
     chk
 }
 
-bech32_hrp_expand: fn(hrp: String) -> [Int] Never! {
+priv bech32_hrp_expand: fn(hrp: String) -> [Int] {
     raw: hrp.bytes()
     ^out: [Int]{}
-    loop b in raw -> out.push(Int{b} >> 5)
+    loop b in raw { out.push(Int{b} >> 5) }
     out.push(0)
-    loop b in raw -> out.push((Int{b}) & 31)
+    loop b in raw { out.push((Int{b}) & 31) }
     out
 }
 
-bech32_charset: fn() -> [U8] Never! { "qpzry9x8gf2tvdw0s3jn54khce6mua7l".bytes() }
+priv bech32_charset: fn() -> [U8] { "qpzry9x8gf2tvdw0s3jn54khce6mua7l".bytes() }
 
-bech32_value: fn(b: U8) -> Int? {
+priv bech32_value: fn(b: U8) -> Int? {
     ^i: 0
     loop c in bech32_charset() {
-        if c == b -> return Val(i)
+        if c == b { return Val(i) }
         i += 1
     }
     None
 }
 
-C_BECH32M_CONST: 0x2bc830a3
+priv C_BECH32M_CONST: 0x2bc830a3
 
-x25519_recipient_encode: fn(key: [U8]) -> String Never! {
+priv x25519_recipient_encode: fn(key: [U8]) -> String {
     ^data: [Int]{}
     ^acc: 0
     ^bits: 0
@@ -673,27 +752,27 @@ x25519_recipient_encode: fn(key: [U8]) -> String Never! {
             data.push(((acc >> bits)) & 31)
         }
     }
-    if bits > 0 -> data.push(((acc << (5 - bits))) & 31)
+    if bits > 0 { data.push(((acc << (5 - bits))) & 31) }
     ^input: bech32_hrp_expand("jetx25519")
-    loop v in data -> input.push(v)
-    loop _ in 0..<6 -> input.push(0)
+    loop v in data { input.push(v) }
+    loop _ in 0..<6 { input.push(0) }
     polymod: (bech32_polymod(input)) ~ C_BECH32M_CONST
     charset: bech32_charset()
     ^out: [U8]{}
-    loop b in "jetx255191".bytes() -> out.push(b)
-    loop v in data -> out.push(charset[v])
-    loop i in 0..<6 -> out.push(charset[((polymod >> (5 * (5 - i)))) & 31])
-    String.from_bytes(out) ?? panic("invalid UTF-8 in Bech32m recipient")
+    loop b in "jetx255191".bytes() { out.push(b) }
+    loop v in data { out.push(charset[v]) }
+    loop i in 0..<6 { out.push(charset[((polymod >> (5 * (5 - i)))) & 31]) }
+    String.from_bytes(out) !! panic("invalid UTF-8 in Bech32m recipient")
 }
 
 /// Exact-size decode: HRP (9) + separator + 52 data symbols + 6 checksum
 /// symbols. Nonzero padding bits are rejected so each key has one spelling.
-x25519_recipient_decode: fn(text: String) -> [U8]? {
+priv x25519_recipient_decode: fn(text: String) -> [U8]? {
     raw: text.bytes()
-    if raw.len() != 68 -> return None
+    if raw.len() != 68 { return None }
     prefix: "jetx255191".bytes()
     loop i in 0..<10 {
-        if raw[i] != prefix[i] -> return None
+        if raw[i] != prefix[i] { return None }
     }
     ^values: [Int]{}
     loop i in 10..<68 {
@@ -701,8 +780,8 @@ x25519_recipient_decode: fn(text: String) -> [U8]? {
         values.push(v)
     }
     ^check: bech32_hrp_expand("jetx25519")
-    loop v in values -> check.push(v)
-    if bech32_polymod(check) != C_BECH32M_CONST -> return None
+    loop v in values { check.push(v) }
+    if bech32_polymod(check) != C_BECH32M_CONST { return None }
     ^out: [U8]{}
     ^acc: 0
     ^bits: 0
@@ -714,141 +793,134 @@ x25519_recipient_decode: fn(text: String) -> [U8]? {
             out.push(wrapping(U8{acc >> bits}))
         }
     }
-    if ((acc) & ((1 << bits) - 1)) != 0 -> return None
-    if out.len() != 32 -> return None
+    if ((acc) & ((1 << bits) - 1)) != 0 { return None }
+    if out.len() != 32 { return None }
     Val(out)
 }
 
-all_zero: fn(bytes: [U8]) -> Bool Never! {
+priv all_zero: fn(bytes: [U8]) -> Bool {
     ^diff: U8{0}
-    loop b in bytes -> diff |= b
+    loop b in bytes { diff |= b }
     diff == U8{0}
 }
 
 x25519_shared: fn(secret_key: X25519SecretKey, public_key: X25519PublicKey) -> SharedSecret CryptoError! {
-    x25519(secret_key, public_key)
+    x25519(secret_key, public_key)!
 }
 
 /// Generate a fresh X25519 private key for the beginner envelope helpers.
 generatekey: fn() -[Rand]> X25519SecretKey CryptoError! {
-    bytes: random.bytes(32) ?? return Err(CryptoError.Unavailable)
-    Ok(X25519SecretKey{bytes: bytes})
+    X25519SecretKey.new_random()!
 }
 
 privateencrypt: fn(key: X25519SecretKey, bytes: [U8]) -[Rand]> Sealed CryptoError! {
-    public: x25519_public(key) ?? return Err(CryptoError.KeyRejected)
-    seal([X25519PublicKey]{public}, bytes, [U8]{})
+    public: x25519_public(key) !! return Err(CryptoError.KeyRejected)
+    seal([X25519PublicKey]{public}, bytes, [U8]{})!
 }
 
 privatedecrypt: fn(key: X25519SecretKey, box: Sealed) -> [U8] CryptoError! {
-    open_sealed(key, box, [U8]{})
+    open_sealed(key, box, [U8]{})!
 }
 
 publicencrypt: fn(key: X25519PublicKey, bytes: [U8]) -[Rand]> Sealed CryptoError! {
-    seal([X25519PublicKey]{key}, bytes, [U8]{})
+    seal([X25519PublicKey]{key}, bytes, [U8]{})!
 }
 
 wrap: fn(key: Secret, recipient: X25519PublicKey) -[Rand]> WrappedKey CryptoError! {
-    if recipient.bytes.len() != 32 || key.bytes.len() > 1048576 {
+    key_bytes: secret_read(key)
+    if recipient.bytes.len() != 32 || key_bytes.len() > 1048576 {
         return Err(CryptoError.KeyRejected)
     }
-    eph_sk: random.bytes(32) ?? return Err(CryptoError.Unavailable)
-    eph_pk: x25519_public(X25519SecretKey{bytes: copy_bytes(eph_sk)}) ?? return Err(CryptoError.KeyRejected)
-    salt: random.bytes(16) ?? return Err(CryptoError.Unavailable)
-    shared: x25519(X25519SecretKey{bytes: copy_bytes(eph_sk)}, recipient) ?? return Err(CryptoError.KeyRejected)
+    eph_key: X25519SecretKey.new_random()!
+    eph_pk: x25519_public(eph_key) !! return Err(CryptoError.KeyRejected)
+    salt: random.bytes(16) !! return Err(CryptoError.Unavailable)
+    shared: x25519(eph_key, recipient) !! return Err(CryptoError.KeyRejected)
     ^key_info: [U8]{}
-    loop b in "JETW1 key".bytes() -> key_info.push(b)
-    loop b in eph_pk.bytes -> key_info.push(b)
-    loop b in recipient.bytes -> key_info.push(b)
-    kek: hkdf_sha256(shared.bytes, salt, key_info, 32) ?? return Err(CryptoError.Length)
+    loop b in "JETW1 key".bytes() { key_info.push(b) }
+    loop b in eph_pk.bytes { key_info.push(b) }
+    loop b in recipient.bytes { key_info.push(b) }
+    kek: hkdf_sha256(secret_read(shared.secret), salt, key_info, 32) !! return Err(CryptoError.Length)
     ^nonce_info: [U8]{}
-    loop b in "JETW1 nonce".bytes() -> nonce_info.push(b)
-    loop b in eph_pk.bytes -> nonce_info.push(b)
-    loop b in recipient.bytes -> nonce_info.push(b)
-    nonce: hkdf_sha256(shared.bytes, salt, nonce_info, 24) ?? return Err(CryptoError.Length)
+    loop b in "JETW1 nonce".bytes() { nonce_info.push(b) }
+    loop b in eph_pk.bytes { nonce_info.push(b) }
+    loop b in recipient.bytes { nonce_info.push(b) }
+    nonce: hkdf_sha256(secret_read(shared.secret), salt, nonce_info, 24) !! return Err(CryptoError.Length)
     ^header: [U8]{}
-    loop b in "JETW".bytes() -> header.push(b)
+    loop b in "JETW".bytes() { header.push(b) }
     header.push(U8{1})
     header.push(U8{1})
     header.push(U8{0})
     header.push(U8{0})
-    loop b in recipient.bytes -> header.push(b)
-    loop b in eph_pk.bytes -> header.push(b)
-    loop b in salt -> header.push(b)
-    _: append_be32(header, key.bytes.len()) ?? return Err(CryptoError.Length)
+    loop b in recipient.bytes { header.push(b) }
+    loop b in eph_pk.bytes { header.push(b) }
+    loop b in salt { header.push(b) }
+    _: append_be32(^header, key_bytes.len()) !! return Err(CryptoError.Length)
     // JETW1 AAD is the domain label followed by the 92-byte header; `unwrap`
     // authenticates the same bytes.
     ^wrap_aad: [U8]{}
-    loop b in "JETW1 wrap".bytes() -> wrap_aad.push(b)
-    loop b in header -> wrap_aad.push(b)
-    body: xchacha_seal(kek.bytes, nonce.bytes, wrap_aad, key.bytes)
+    loop b in "JETW1 wrap".bytes() { wrap_aad.push(b) }
+    loop b in header { wrap_aad.push(b) }
+    body: xchacha_seal(secret_read(kek), secret_read(nonce), wrap_aad, key_bytes)
     ^out: [U8]{}
-    loop b in header -> out.push(b)
-    loop b in body -> out.push(b)
+    loop b in header { out.push(b) }
+    loop b in body { out.push(b) }
     Ok(WrappedKey{bytes: out})
 }
 
 unwrap: fn(recipient: X25519SecretKey, wrapped: WrappedKey) -> Secret CryptoError! {
     raw: wrapped.bytes
-    if raw.len() < 108 || raw.len() > 1048684 -> return Err(CryptoError.KeyRejected)
+    if raw.len() < 108 || raw.len() > 1048684 { return Err(CryptoError.KeyRejected) }
     if slice_u8(raw, 0, 4) != "JETW".bytes() || raw[4] != (U8{1}) || raw[5] != (U8{1}) || raw[6] != (U8{0}) || raw[7] != (U8{0}) {
         return Err(CryptoError.OpenFailed)
     }
     key_len: read_be32(raw, 88)
-    if key_len > 1048576 || raw.len() != 92 + key_len + 16 -> return Err(CryptoError.OpenFailed)
-    own_public: x25519_public(recipient) ?? return Err(CryptoError.KeyRejected)
+    if key_len > 1048576 || raw.len() != 92 + key_len + 16 { return Err(CryptoError.OpenFailed) }
+    own_public: x25519_public(recipient) !! return Err(CryptoError.KeyRejected)
     expected_recipient: slice_u8(raw, 8, 40)
     if !constant_time_equal_bytes(own_public.bytes, expected_recipient) {
         return Err(CryptoError.OpenFailed)
     }
     eph: slice_u8(raw, 40, 72)
     salt: slice_u8(raw, 72, 88)
-    shared: x25519(recipient, X25519PublicKey{bytes: copy_bytes(eph)}) ?? return Err(CryptoError.KeyRejected)
+    shared: x25519(recipient, X25519PublicKey{bytes: copy_bytes(eph)}) !! return Err(CryptoError.KeyRejected)
     ^key_info: [U8]{}
-    loop b in "JETW1 key".bytes() -> key_info.push(b)
-    loop b in eph -> key_info.push(b)
-    loop b in expected_recipient -> key_info.push(b)
-    kek: hkdf_sha256(shared.bytes, salt, key_info, 32) ?? return Err(CryptoError.Length)
+    loop b in "JETW1 key".bytes() { key_info.push(b) }
+    loop b in eph { key_info.push(b) }
+    loop b in expected_recipient { key_info.push(b) }
+    kek: hkdf_sha256(secret_read(shared.secret), salt, key_info, 32) !! return Err(CryptoError.Length)
     ^nonce_info: [U8]{}
-    loop b in "JETW1 nonce".bytes() -> nonce_info.push(b)
-    loop b in eph -> nonce_info.push(b)
-    loop b in expected_recipient -> nonce_info.push(b)
-    nonce: hkdf_sha256(shared.bytes, salt, nonce_info, 24) ?? return Err(CryptoError.Length)
+    loop b in "JETW1 nonce".bytes() { nonce_info.push(b) }
+    loop b in eph { nonce_info.push(b) }
+    loop b in expected_recipient { nonce_info.push(b) }
+    nonce: hkdf_sha256(secret_read(shared.secret), salt, nonce_info, 24) !! return Err(CryptoError.Length)
     ^wrap_aad: [U8]{}
-    loop b in "JETW1 wrap".bytes() -> wrap_aad.push(b)
-    loop b in slice_u8(raw, 0, 92) -> wrap_aad.push(b)
+    loop b in "JETW1 wrap".bytes() { wrap_aad.push(b) }
+    loop b in slice_u8(raw, 0, 92) { wrap_aad.push(b) }
     body: slice_u8(raw, 92, raw.len())
-    plain: xchacha_open(kek.bytes, nonce.bytes, wrap_aad, body) ?? return Err(CryptoError.OpenFailed)
-    if plain.len() != key_len -> return Err(CryptoError.OpenFailed)
-    Ok(Secret.from_bytes(plain))
+    ^plain: xchacha_open(secret_read(kek), secret_read(nonce), wrap_aad, body) ?? return Err(CryptoError.OpenFailed)
+    if plain.len() != key_len { return Err(CryptoError.OpenFailed) }
+    Ok(secret_adopt(^plain))
 }
 
 password_hash: fn(password: Secret) -[Rand]> PasswordHash CryptoError! {
-    if password.bytes.len() > 1048576 -> return Err(CryptoError.Length)
-    salt: random.bytes(16) ?? return Err(CryptoError.Unavailable)
-    password_hash_with_salt(password, salt)
-}
-
-password_hash_with_salt: fn(password: Secret, salt: [U8]) -> PasswordHash CryptoError! {
-    if password.bytes.len() > 1048576 || salt.len() < 8 || salt.len() > 64 {
-        return Err(CryptoError.Length)
-    }
-    ^dk: Secret{bytes: [U8]{}}
+    if secret_read(password).len() > 1048576 { return Err(CryptoError.Length) }
+    salt: random.bytes(16) !! return Err(CryptoError.Unavailable)
+    ^dk: Secret.from_bytes([U8]{})
     #Unsafe("crypto expert: Argon2id password hashing") {
-        dk = rawcrypto.argon2id(password, salt.copy(), 65536, 3, 1, 32) ?? return Err(CryptoError.Unavailable)
+        dk = rawcrypto.argon2id(password, salt.copy(), 65536, 3, 1, 32) !! return Err(CryptoError.Unavailable)
     }
-    text: "$argon2id$v=19$m=65536,t=3,p=1${phc_b64_encode(salt)}${phc_b64_encode(dk.bytes)}"
+    text: "$argon2id$v=19$m=65536,t=3,p=1${phc_b64_encode(salt)}${phc_b64_encode(secret_read(dk))}"
     Ok(PasswordHash{text: text})
 }
 
 password_verify: fn(password: Secret, stored: PasswordHash) -> Bool CryptoError! {
-    if password.bytes.len() > 1048576 -> return Err(CryptoError.Length)
+    if secret_read(password).len() > 1048576 { return Err(CryptoError.Length) }
     parts: split_dollar(stored.text)
     if parts.len() != 6 || parts[1] != "argon2id" || parts[2] != "v=19" {
         return Err(CryptoError.KeyRejected)
     }
     params: split_comma(parts[3])
-    if params.len() != 3 -> return Err(CryptoError.KeyRejected)
+    if params.len() != 3 { return Err(CryptoError.KeyRejected) }
     memory: parse_prefixed_int(params[0], "m=") ?? return Err(CryptoError.KeyRejected)
     iterations: parse_prefixed_int(params[1], "t=") ?? return Err(CryptoError.KeyRejected)
     lanes: parse_prefixed_int(params[2], "p=") ?? return Err(CryptoError.KeyRejected)
@@ -860,43 +932,43 @@ password_verify: fn(password: Secret, stored: PasswordHash) -> Bool CryptoError!
     if salt.len() < 8 || salt.len() > 64 || want.len() < 16 || want.len() > 64 {
         return Err(CryptoError.Length)
     }
-    ^got: Secret{bytes: [U8]{}}
+    ^got: Secret.from_bytes([U8]{})
     #Unsafe("crypto expert: Argon2id password verification") {
-        got = rawcrypto.argon2id(password, salt, memory, iterations, lanes, want.len()) ?? return Err(CryptoError.Unavailable)
+        got = rawcrypto.argon2id(password, salt, memory, iterations, lanes, want.len()) !! return Err(CryptoError.Unavailable)
     }
-    Ok(constant_time_equal_bytes(got.bytes, want))
+    Ok(constant_time_equal_bytes(secret_read(got), want))
 }
 
-parse_prefixed_int: fn(text: String, prefix: String) -> Int? {
+priv parse_prefixed_int: fn(text: String, prefix: String) -> Int? {
     raw: text.bytes()
     wanted: prefix.bytes()
-    if raw.len() <= wanted.len() -> return None
+    if raw.len() <= wanted.len() { return None }
     ^i: 0
     loop b in wanted {
-        if raw[i] != b -> return None
+        if raw[i] != b { return None }
         i += 1
     }
-    value: String.from_bytes(slice_u8(raw, wanted.len(), raw.len())) ?? return None
+    value: String.from_bytes(slice_u8(raw, wanted.len(), raw.len())) !! return None
     parse_int(value)
 }
 
-split_comma: fn(text: String) -> [String] Never! {
+priv split_comma: fn(text: String) -> [String] {
     ^out: [String]{}
     ^current: [U8]{}
     loop b in text.bytes() {
         if b == (U8{44}) {
-            out.push(String.from_bytes(current) ?? panic("invalid UTF-8 in PHC parameter"))
+            out.push(String.from_bytes(current) !! panic("invalid UTF-8 in PHC parameter"))
             current = [U8]{}
         } else { current.push(b) }
     }
-    out.push(String.from_bytes(current) ?? panic("invalid UTF-8 in PHC parameter"))
+    out.push(String.from_bytes(current) !! panic("invalid UTF-8 in PHC parameter"))
     out
 }
 
 /// PHC string format B64: RFC 4648 standard alphabet, no `=` padding. Each
 /// digit is computed from its six bits (`b64_digit`), with no table lookup or
 /// branch on them: the bytes are a password hash's.
-phc_b64_encode: fn(bytes: [U8]) -> String Never! {
+priv phc_b64_encode: fn(bytes: [U8]) -> String {
     ^out: [U8]{}
     ^i: 0
     loop i + 3 <= bytes.len() {
@@ -925,19 +997,19 @@ phc_b64_encode: fn(bytes: [U8]) -> String Never! {
 /// The base64 digit of `n`'s low six bits `v`: `A`-`Z`, `a`-`z`, `0`-`9`,
 /// `+`, `/`, computed as `A` plus the offsets of the ranges `v` is past, each
 /// a mask from the borrow of a wrapping subtraction.
-#Overflow(.Wrapping) priv b64_digit: fn(n: U32) -> U8 Never! {
+priv b64_digit: fn(n: U32) -> U8 {
     v: n & U32{63}
-    ^c: v + U32{65}
-    c += ((U32{25} - v) >> 8) & U32{6}
-    c -= ((U32{51} - v) >> 8) & U32{75}
-    c -= ((U32{61} - v) >> 8) & U32{15}
-    c += ((U32{62} - v) >> 8) & U32{3}
+    ^c: wrapping(v + U32{65})
+    c = wrapping(c + ((wrapping(U32{25} - v) >> 8) & U32{6}))
+    c = wrapping(c - ((wrapping(U32{51} - v) >> 8) & U32{75}))
+    c = wrapping(c - ((wrapping(U32{61} - v) >> 8) & U32{15}))
+    c = wrapping(c + ((wrapping(U32{62} - v) >> 8) & U32{3}))
     wrapping(U8{c})
 }
 
 /// Strict inverse of `phc_b64_encode`: rejects padding, a one-character
 /// tail, and non-zero trailing bits.
-phc_b64_decode: fn(text: String) -> [U8]? {
+priv phc_b64_decode: fn(text: String) -> [U8]? {
     raw: text.bytes()
     ^out: [U8]{}
     ^n: 0
@@ -952,46 +1024,46 @@ phc_b64_decode: fn(text: String) -> [U8]? {
             n = (n) & ((1 << bits) - 1)
         }
     }
-    if bits >= 6 || n != 0 -> return None
+    if bits >= 6 || n != 0 { return None }
     Val(out)
 }
 
-phc_b64_value: fn(b: U8) -> Int? {
+priv phc_b64_value: fn(b: U8) -> Int? {
     alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     ^i: 0
     loop c in alphabet.bytes() {
-        if c == b -> return Val(i)
+        if c == b { return Val(i) }
         i += 1
     }
     None
 }
 
-read_be32: fn(data: [U8], offset: Int) -> Int Never! {
-    if offset < 0 || offset + 4 > data.len() -> return 0
+priv read_be32: fn(data: [U8], offset: Int) -> Int {
+    if offset < 0 || offset + 4 > data.len() { return 0 }
     ((((Int{data[offset]} << 24)) | (Int{data[offset + 1]} << 16)) | (Int{data[offset + 2]} << 8)) | Int{data[offset + 3]}
 }
 
 // Byte-order loads behind ChaCha20, not part of the crypto surface.
 priv byte_words: module {
-    load_le32: fn(bytes: [U8], off: Int) -> U32 Never! {
-        if off + 3 >= bytes.len() -> return U32{0}
+    load_le32: fn(bytes: [U8], off: Int) -> U32 {
+        if off + 3 >= bytes.len() { return U32{0} }
         U32{bytes[off]} | U32{bytes[off + 1]} << 8 | U32{bytes[off + 2]} << 16 | U32{bytes[off + 3]} << 24
     }
 
-    push_le32: fn(out: ^[U8], value: U32) Never! {
-        loop k in 0..<4 -> out.push(wrapping(U8{value >> (8 * k)}))
+    push_le32: fn(out: ^[U8], value: U32) {
+        loop k in 0..<4 { out.push(wrapping(U8{value >> (8 * k)})) }
     }
 }
 
-copy_bytes: fn(bytes: [U8]) -> [U8] Never! {
+priv copy_bytes: fn(bytes: [U8]) -> [U8] {
     ^out: [U8]{}
-    loop b in bytes -> out.push(b)
+    loop b in bytes { out.push(b) }
     out
 }
 
 /// The lowercase hex of `bytes`, each digit computed with no branch or table
 /// lookup on it (`hex_digit`): the bytes may be a key's.
-hex_encode: fn(bytes: [U8]) -> String Never! {
+hex_encode: fn(bytes: [U8]) -> String {
     ^out: [U8]{}
     loop b in bytes {
         n: U32{b}
@@ -1003,53 +1075,53 @@ hex_encode: fn(bytes: [U8]) -> String Never! {
 
 /// The lowercase hex digit of `n` (0 to 15): `0` plus `n`, and the 39 from
 /// `9` to `a` when `n` is past 9, a mask from the borrow of `9 - n`.
-#Overflow(.Wrapping) priv hex_digit: fn(n: U32) -> U8 Never! {
-    wrapping(U8{n + U32{48} + (((U32{9} - n) >> 8) & U32{39})})
+priv hex_digit: fn(n: U32) -> U8 {
+    wrapping(U8{wrapping(wrapping(n + U32{48}) + ((wrapping(U32{9} - n) >> 8) & U32{39}))})
 }
 
-slice_u8: fn(bytes: [U8], start: Int, end: Int) -> [U8] Never! {
+priv slice_u8: fn(bytes: [U8], start: Int, end: Int) -> [U8] {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i >= end || i >= bytes.len() -> return out
+        if i >= end || i >= bytes.len() { return out }
         out.push(bytes[i])
         i += 1
     }
 }
 
-split_dollar: fn(text: String) -> [String] Never! {
+priv split_dollar: fn(text: String) -> [String] {
     ^out: [String]{}
     ^cur: [U8]{}
     loop b in text.bytes() {
         if b == (U8{36}) {
-            out.push(String.from_bytes(cur) ?? panic("invalid UTF-8 in PHC field"))
+            out.push(String.from_bytes(cur) !! panic("invalid UTF-8 in PHC field"))
             cur = [U8]{}
         } else { cur.push(b) }
     }
-    out.push(String.from_bytes(cur) ?? panic("invalid UTF-8 in PHC field"))
+    out.push(String.from_bytes(cur) !! panic("invalid UTF-8 in PHC field"))
     out
 }
 
-parse_int: fn(text: String) -> Int? {
+priv parse_int: fn(text: String) -> Int? {
     ^n: 0
     ^any: false
     loop b in text.bytes() {
         d: Int{b}
-        if d < 48 || d > 57 -> return None
+        if d < 48 || d > 57 { return None }
         n = n * 10 + (d - 48)
         any = true
     }
-    if !any -> return None
+    if !any { return None }
     Val(n)
 }
 
-hex_decode: fn(text: String) -> [U8]? {
+priv hex_decode: fn(text: String) -> [U8]? {
     raw: text.bytes()
-    if raw.len() % 2 != 0 -> return None
+    if raw.len() % 2 != 0 { return None }
     ^out: [U8]{}
     ^i: 0
     loop {
-        if i >= raw.len() -> return Val(out.copy())
+        if i >= raw.len() { return Val(out.copy()) }
         hi: hex_val(raw[i]) ?? return None
         lo: hex_val(raw[i + 1]) ?? return None
         out.push(wrapping(U8{hi * 16 + lo}))
@@ -1057,11 +1129,11 @@ hex_decode: fn(text: String) -> [U8]? {
     }
 }
 
-hex_val: fn(b: U8) -> Int? {
+priv hex_val: fn(b: U8) -> Int? {
     n: Int{b}
-    if n >= 48 && n <= 57 -> return Val(n - 48)
-    if n >= 97 && n <= 102 -> return Val(n - 87)
-    if n >= 65 && n <= 70 -> return Val(n - 55)
+    if n >= 48 && n <= 57 { return Val(n - 48) }
+    if n >= 97 && n <= 102 { return Val(n - 87) }
+    if n >= 65 && n <= 70 { return Val(n - 55) }
     None
 }
 
@@ -1069,7 +1141,7 @@ hex_val: fn(b: U8) -> Int? {
 // exported core.crypto items, so they are private.
 priv chacha20_core: module {
     /// RFC 8439 ChaCha20 state: constants, key, 32-bit block counter, nonce.
-    chacha20_state: fn(key: [U8], nonce: [U8], counter: Int) -> [U32] Never! {
+    chacha20_state: fn(key: [U8], nonce: [U8], counter: Int) -> [U32] {
         [U32]{
             U32{0x61707865},
             U32{0x3320646e},
@@ -1091,49 +1163,49 @@ priv chacha20_core: module {
     }
 
     /// The sixteen-word working buffer every block of one call reuses.
-    chacha20_words: fn() -> [U32] Never! {
+    chacha20_words: fn() -> [U32] {
         ^w: [U32]{}
-        loop _ in 0..<16 -> w.push(U32{0})
+        loop _ in 0..<16 { w.push(U32{0}) }
         w
     }
 
     /// The twenty ChaCha rounds of `state` into `w`, before the final addition.
-    chacha20_rounds: fn(state: [U32], w: ^[U32]) Never! {
-        loop i in 0..<16 -> w[i] = state[i]
+    chacha20_rounds: fn(state: [U32], w: ^[U32]) {
+        loop i in 0..<16 { w[i] = state[i] }
         loop _ in 0..<10 {
-            qr(w, 0, 4, 8, 12)
-            qr(w, 1, 5, 9, 13)
-            qr(w, 2, 6, 10, 14)
-            qr(w, 3, 7, 11, 15)
-            qr(w, 0, 5, 10, 15)
-            qr(w, 1, 6, 11, 12)
-            qr(w, 2, 7, 8, 13)
-            qr(w, 3, 4, 9, 14)
+            qr(^w, 0, 4, 8, 12)
+            qr(^w, 1, 5, 9, 13)
+            qr(^w, 2, 6, 10, 14)
+            qr(^w, 3, 7, 11, 15)
+            qr(^w, 0, 5, 10, 15)
+            qr(^w, 1, 6, 11, 12)
+            qr(^w, 2, 7, 8, 13)
+            qr(^w, 3, 4, 9, 14)
         }
     }
 }
 
-#Overflow(.Wrapping) chacha20_block: fn(key: [U8], nonce: [U8], counter: Int) -> [U8] Never! {
+priv chacha20_block: fn(key: [U8], nonce: [U8], counter: Int) -> [U8] {
     state: chacha20_state(key, nonce, counter)
     ^w: chacha20_words()
-    chacha20_rounds(state, w)
+    chacha20_rounds(state, ^w)
     ^out: [U8]{}
-    loop i in 0..<16 -> push_le32(out, w[i] + state[i])
+    loop i in 0..<16 { push_le32(^out, wrapping(w[i] + state[i])) }
     out
 }
 
-#Overflow(.Wrapping) qr: fn(s: ^[U32], ia: Int, ib: Int, ic: Int, id: Int) Never! {
+priv qr: fn(s: ^[U32], ia: Int, ib: Int, ic: Int, id: Int) {
     ^a: s[ia]
     ^b: s[ib]
     ^c: s[ic]
     ^d: s[id]
-    a += b
+    a = wrapping(a + b)
     d = (d ~ a).rotate_left(16)
-    c += d
+    c = wrapping(c + d)
     b = (b ~ c).rotate_left(12)
-    a += b
+    a = wrapping(a + b)
     d = (d ~ a).rotate_left(8)
-    c += d
+    c = wrapping(c + d)
     b = (b ~ c).rotate_left(7)
     s[ia] = a
     s[ib] = b
@@ -1141,33 +1213,33 @@ priv chacha20_core: module {
     s[id] = d
 }
 
-#Overflow(.Wrapping) chacha20_xor: fn(key: [U8], nonce: [U8], counter: Int, plain: [U8]) -> [U8] Never! {
+priv chacha20_xor: fn(key: [U8], nonce: [U8], counter: Int, plain: [U8]) -> [U8] {
     ^state: chacha20_state(key, nonce, counter)
     ^w: chacha20_words()
     ^out: [U8]{}
     ^i: 0
     loop i < plain.len() {
-        chacha20_rounds(state, w)
+        chacha20_rounds(state, ^w)
         loop k in 0..<16 {
-            word: w[k] + state[k]
+            word: wrapping(w[k] + state[k])
             loop shift in 0..<4 {
-                if i >= plain.len() -> return out
+                if i >= plain.len() { return out }
                 out.push(plain[i] ~ wrapping(U8{word >> (8 * shift)}))
                 i += 1
             }
         }
-        state[12] = state[12] + U32{1}
+        state[12] = wrapping(state[12] + U32{1})
     }
     out
 }
 
-poly1305: fn(key: [U8], data: [U8]) -> [U8] Never! {
+priv poly1305: fn(key: [U8], data: [U8]) -> [U8] {
     #Unsafe("crypto expert: the authenticated envelope owns the one-time Poly1305 key and MAC framing") {
         return fixedcrypto.poly1305(key, data)
     }
 }
 
-le_bytes: fn(n: Int, width: Int) -> [U8] Never! {
+priv le_bytes: fn(n: Int, width: Int) -> [U8] {
     ^out: [U8]{}
     ^v: n
     loop _i in 0..<width {
@@ -1177,48 +1249,48 @@ le_bytes: fn(n: Int, width: Int) -> [U8] Never! {
     out
 }
 
-pad16: fn(n: Int) -> [U8] Never! {
+priv pad16: fn(n: Int) -> [U8] {
     ^out: [U8]{}
     rem: (16 - (n % 16)) % 16
-    loop _i in 0..<rem -> out.push(U8{0})
+    loop _i in 0..<rem { out.push(U8{0}) }
     out
 }
 
-chacha_poly_seal: fn(key: [U8], nonce: [U8], aad: [U8], plain: [U8]) -> [U8] Never! {
+priv chacha_poly_seal: fn(key: [U8], nonce: [U8], aad: [U8], plain: [U8]) -> [U8] {
     otk: chacha20_block(key, nonce, 0)
     ct: chacha20_xor(key, nonce, 1, plain)
     ^mac_data: [U8]{}
-    loop b in aad -> mac_data.push(b)
-    loop b in pad16(aad.len()) -> mac_data.push(b)
-    loop b in ct -> mac_data.push(b)
-    loop b in pad16(ct.len()) -> mac_data.push(b)
-    loop b in le_bytes(aad.len(), 8) -> mac_data.push(b)
-    loop b in le_bytes(ct.len(), 8) -> mac_data.push(b)
+    loop b in aad { mac_data.push(b) }
+    loop b in pad16(aad.len()) { mac_data.push(b) }
+    loop b in ct { mac_data.push(b) }
+    loop b in pad16(ct.len()) { mac_data.push(b) }
+    loop b in le_bytes(aad.len(), 8) { mac_data.push(b) }
+    loop b in le_bytes(ct.len(), 8) { mac_data.push(b) }
     auth_tag: poly1305(otk, mac_data)
     ^out: [U8]{}
-    loop b in ct -> out.push(b)
-    loop b in auth_tag -> out.push(b)
+    loop b in ct { out.push(b) }
+    loop b in auth_tag { out.push(b) }
     out
 }
 
-chacha_poly_open: fn(key: [U8], nonce: [U8], aad: [U8], cipher: [U8]) -> [U8]? {
-    if cipher.len() < 16 -> return None
+priv chacha_poly_open: fn(key: [U8], nonce: [U8], aad: [U8], cipher: [U8]) -> [U8]? {
+    if cipher.len() < 16 { return None }
     ct: slice_u8(cipher, 0, cipher.len() - 16)
     auth_tag: slice_u8(cipher, cipher.len() - 16, cipher.len())
     otk: chacha20_block(key, nonce, 0)
     ^mac_data: [U8]{}
-    loop b in aad -> mac_data.push(b)
-    loop b in pad16(aad.len()) -> mac_data.push(b)
-    loop b in ct -> mac_data.push(b)
-    loop b in pad16(ct.len()) -> mac_data.push(b)
-    loop b in le_bytes(aad.len(), 8) -> mac_data.push(b)
-    loop b in le_bytes(ct.len(), 8) -> mac_data.push(b)
+    loop b in aad { mac_data.push(b) }
+    loop b in pad16(aad.len()) { mac_data.push(b) }
+    loop b in ct { mac_data.push(b) }
+    loop b in pad16(ct.len()) { mac_data.push(b) }
+    loop b in le_bytes(aad.len(), 8) { mac_data.push(b) }
+    loop b in le_bytes(ct.len(), 8) { mac_data.push(b) }
     expect: poly1305(otk, mac_data)
-    if !constant_time_equal_bytes(auth_tag, expect) -> return None
+    if !constant_time_equal_bytes(auth_tag, expect) { return None }
     Val(chacha20_xor(key, nonce, 1, ct))
 }
 
-hchacha20: fn(key: [U8], nonce16: [U8]) -> [U8] Never! {
+priv hchacha20: fn(key: [U8], nonce16: [U8]) -> [U8] {
     state: [U32]{
         U32{0x61707865},
         U32{0x3320646e},
@@ -1238,43 +1310,43 @@ hchacha20: fn(key: [U8], nonce16: [U8]) -> [U8] Never! {
         load_le32(nonce16, 12),
     }
     ^w: chacha20_words()
-    chacha20_rounds(state, w)
+    chacha20_rounds(state, ^w)
     ^out: [U8]{}
-    loop k in 0..<4 -> push_le32(out, w[k])
-    loop k in 12..<16 -> push_le32(out, w[k])
+    loop k in 0..<4 { push_le32(^out, w[k]) }
+    loop k in 12..<16 { push_le32(^out, w[k]) }
     out
 }
 
-xchacha_seal: fn(key: [U8], nonce24: [U8], aad: [U8], plain: [U8]) -> [U8] Never! {
+priv xchacha_seal: fn(key: [U8], nonce24: [U8], aad: [U8], plain: [U8]) -> [U8] {
     sub: hchacha20(key, slice_u8(nonce24, 0, 16))
     ^n: [U8]{0, 0, 0, 0}
-    loop b in slice_u8(nonce24, 16, 24) -> n.push(b)
+    loop b in slice_u8(nonce24, 16, 24) { n.push(b) }
     chacha_poly_seal(sub, n, aad, plain)
 }
 
-xchacha_open: fn(key: [U8], nonce24: [U8], aad: [U8], cipher: [U8]) -> [U8]? {
+priv xchacha_open: fn(key: [U8], nonce24: [U8], aad: [U8], cipher: [U8]) -> [U8]? {
     sub: hchacha20(key, slice_u8(nonce24, 0, 16))
     ^n: [U8]{0, 0, 0, 0}
-    loop b in slice_u8(nonce24, 16, 24) -> n.push(b)
+    loop b in slice_u8(nonce24, 16, 24) { n.push(b) }
     chacha_poly_open(sub, n, aad, cipher)
 }
 
-x25519_scalarmult: fn(sk: [U8], u: [U8]) -> [U8] Never! {
+priv x25519_scalarmult: fn(sk: [U8], u: [U8]) -> [U8] {
     #Unsafe("crypto expert: typed key agreement validates key widths and rejects all-zero shared secrets") {
         return fixedcrypto.x25519(sk, u)
     }
 }
 
 /// RFC 8032 5.1.5: the encoded public key A = [s]B for a 32-byte seed.
-ed25519_public_raw: fn(seed: [U8]) -> [U8] Never! { fixedcrypto.ed_public(seed) }
+priv ed25519_public_raw: fn(seed: [U8]) -> [U8] { fixedcrypto.ed_public(seed) }
 
-ed25519_sign_raw: fn(seed: [U8], msg: [U8]) -> [U8] Never! {
+priv ed25519_sign_raw: fn(seed: [U8], msg: [U8]) -> [U8] {
     #Unsafe("crypto expert: typed signing keys validate the Ed25519 seed width") {
         return fixedcrypto.ed_sign(seed, msg)
     }
 }
 
-ed25519_verify_raw: fn(pk: [U8], msg: [U8], sig: [U8]) -> Bool Never! {
+priv ed25519_verify_raw: fn(pk: [U8], msg: [U8], sig: [U8]) -> Bool {
     #Unsafe("crypto expert: typed verification validates public key and signature widths before strict verification") {
         return fixedcrypto.ed_verify(pk, msg, sig)
     }
@@ -1286,9 +1358,9 @@ EdPoint: struct {
     y: Int,
 }
 
-C_BLAKE3_IV: [U32]{U32{0x6A09E667}, U32{0xBB67AE85}, U32{0x3C6EF372}, U32{0xA54FF53A}, U32{0x510E527F}, U32{0x9B05688C}, U32{0x1F83D9AB}, U32{0x5BE0CD19}}
+priv C_BLAKE3_IV: [U32]{U32{0x6A09E667}, U32{0xBB67AE85}, U32{0x3C6EF372}, U32{0xA54FF53A}, U32{0x510E527F}, U32{0x9B05688C}, U32{0x1F83D9AB}, U32{0x5BE0CD19}}
 
-C_BLAKE3_MSG: [Int]{
+priv C_BLAKE3_MSG: [Int]{
     0,
     1,
     2,
@@ -1406,18 +1478,18 @@ C_BLAKE3_MSG: [Int]{
 // BLAKE3 works on 32-bit words (U32, wrapping where the specification's sums
 // are modulo 2^32), so a word of the input is never an Int's: no overflow
 // check or wider form branches on it.
-blake3_raw: fn(input: [U8]) -> [U8] {
-    if input.len() <= 1024 -> return blake3_root_chunk(input)
+priv blake3_raw: fn(input: [U8]) -> [U8] {
+    if input.len() <= 1024 { return blake3_root_chunk(input) }
     // tree: 1024-byte chunks
     ^chunks: [U32]{}  // flattened chaining values 8 words each
     ^i: 0
     ^idx: 0
     loop {
-        if i >= input.len() -> break
+        if i >= input.len() { break }
         ^end: i + 1024
-        if end > input.len() -> end = input.len()
+        if end > input.len() { end = input.len() }
         cv: blake3_chunk(slice_u8(input, i, end), idx, i + 1024 >= input.len() && (idx == 0 || end - i < 1024) && idx == 0)
-        loop w in cv -> chunks.push(w)
+        loop w in cv { chunks.push(w) }
         i = end
         idx += 1
     }
@@ -1428,7 +1500,7 @@ blake3_raw: fn(input: [U8]) -> [U8] {
     loop {
         if count == 1 {
             ^out: [U8]{}
-            loop k in 0..<8 -> push_le32(out, cvs[k])
+            loop k in 0..<8 { push_le32(^out, cvs[k]) }
             return out
         }
         ^next: [U32]{}
@@ -1437,14 +1509,14 @@ blake3_raw: fn(input: [U8]) -> [U8] {
             if p + 16 <= cvs.len() {
                 ^left: [U32]{}
                 ^right: [U32]{}
-                loop k in 0..<8 -> left.push(cvs[p + k])
-                loop k in 0..<8 -> right.push(cvs[p + 8 + k])
-                ^is_root: p + 16 >= cvs.len() && next.len() == 0 && (cvs.len() - p) == 16
+                loop k in 0..<8 { left.push(cvs[p + k]) }
+                loop k in 0..<8 { right.push(cvs[p + 8 + k]) }
+                is_root: p + 16 >= cvs.len() && next.len() == 0 && (cvs.len() - p) == 16
                 cv: blake3_parent(left, right, is_root)
-                loop w in cv -> next.push(w)
+                loop w in cv { next.push(w) }
                 p += 16
             } else {
-                loop k in p..<cvs.len() -> next.push(cvs[k])
+                loop k in p..<cvs.len() { next.push(cvs[k]) }
                 break
             }
         }
@@ -1456,45 +1528,45 @@ blake3_raw: fn(input: [U8]) -> [U8] {
 priv blake3_chunk: fn(data: [U8], chunk_index: Int, is_root: Bool) -> [U32] {
     ^cv: C_BLAKE3_IV
     ^blocks: (data.len() + 63) /% 64
-    if blocks == 0 -> blocks = 1
+    if blocks == 0 { blocks = 1 }
     loop i in 0..<blocks {
         start: i * 64
         ^end: start + 64
-        if end > data.len() -> end = data.len()
+        if end > data.len() { end = data.len() }
         ^block: [U8]{}
-        loop b in slice_u8(data, start, end) -> block.push(b)
+        loop b in slice_u8(data, start, end) { block.push(b) }
         loop {
-            if block.len() >= 64 -> break
+            if block.len() >= 64 { break }
             block.push(U8{0})
         }
         ^flags: 0
-        if i == 0 -> flags = (flags) | 1
-        if i == blocks - 1 -> flags = (flags) | 2
-        if is_root && i == blocks - 1 -> flags = (flags) | 8
+        if i == 0 { flags = (flags) | 1 }
+        if i == blocks - 1 { flags = (flags) | 2 }
+        if is_root && i == blocks - 1 { flags = (flags) | 8 }
         cv = blake3_compress(cv, block, chunk_index, end - start, flags)
     }
     cv
 }
 
-blake3_root_chunk: fn(data: [U8]) -> [U8] {
+priv blake3_root_chunk: fn(data: [U8]) -> [U8] {
     cv: blake3_chunk(data, 0, true)
     ^out: [U8]{}
-    loop k in 0..<8 -> push_le32(out, cv[k])
+    loop k in 0..<8 { push_le32(^out, cv[k]) }
     out
 }
 
 priv blake3_parent: fn(left: [U32], right: [U32], is_root: Bool) -> [U32] {
     ^block: [U8]{}
-    loop w in left -> push_le32(block, w)
-    loop w in right -> push_le32(block, w)
+    loop w in left { push_le32(^block, w) }
+    loop w in right { push_le32(^block, w) }
     ^flags: 4
-    if is_root -> flags = (flags) | 8
+    if is_root { flags = (flags) | 8 }
     blake3_compress(C_BLAKE3_IV, block, 0, 64, flags)
 }
 
-#Overflow(.Wrapping) priv blake3_compress: fn(cv: [U32], block: [U8], counter: Int, block_len: Int, flags: Int) -> [U32] {
+priv blake3_compress: fn(cv: [U32], block: [U8], counter: Int, block_len: Int, flags: Int) -> [U32] {
     ^m: [U32]{}
-    loop i in 0..<16 -> m.push(load_le32(block, i * 4))
+    loop i in 0..<16 { m.push(load_le32(block, i * 4)) }
     ^s: [U32]{
         cv[0],
         cv[1],
@@ -1515,29 +1587,29 @@ priv blake3_parent: fn(left: [U32], right: [U32], is_root: Bool) -> [U32] {
     }
     loop r in 0..<7 {
         base: r * 16
-        blake3_g(s, 0, 4, 8, 12, m[C_BLAKE3_MSG[base + 0]], m[C_BLAKE3_MSG[base + 1]])
-        blake3_g(s, 1, 5, 9, 13, m[C_BLAKE3_MSG[base + 2]], m[C_BLAKE3_MSG[base + 3]])
-        blake3_g(s, 2, 6, 10, 14, m[C_BLAKE3_MSG[base + 4]], m[C_BLAKE3_MSG[base + 5]])
-        blake3_g(s, 3, 7, 11, 15, m[C_BLAKE3_MSG[base + 6]], m[C_BLAKE3_MSG[base + 7]])
-        blake3_g(s, 0, 5, 10, 15, m[C_BLAKE3_MSG[base + 8]], m[C_BLAKE3_MSG[base + 9]])
-        blake3_g(s, 1, 6, 11, 12, m[C_BLAKE3_MSG[base + 10]], m[C_BLAKE3_MSG[base + 11]])
-        blake3_g(s, 2, 7, 8, 13, m[C_BLAKE3_MSG[base + 12]], m[C_BLAKE3_MSG[base + 13]])
-        blake3_g(s, 3, 4, 9, 14, m[C_BLAKE3_MSG[base + 14]], m[C_BLAKE3_MSG[base + 15]])
+        blake3_g(^s, 0, 4, 8, 12, m[C_BLAKE3_MSG[base + 0]], m[C_BLAKE3_MSG[base + 1]])
+        blake3_g(^s, 1, 5, 9, 13, m[C_BLAKE3_MSG[base + 2]], m[C_BLAKE3_MSG[base + 3]])
+        blake3_g(^s, 2, 6, 10, 14, m[C_BLAKE3_MSG[base + 4]], m[C_BLAKE3_MSG[base + 5]])
+        blake3_g(^s, 3, 7, 11, 15, m[C_BLAKE3_MSG[base + 6]], m[C_BLAKE3_MSG[base + 7]])
+        blake3_g(^s, 0, 5, 10, 15, m[C_BLAKE3_MSG[base + 8]], m[C_BLAKE3_MSG[base + 9]])
+        blake3_g(^s, 1, 6, 11, 12, m[C_BLAKE3_MSG[base + 10]], m[C_BLAKE3_MSG[base + 11]])
+        blake3_g(^s, 2, 7, 8, 13, m[C_BLAKE3_MSG[base + 12]], m[C_BLAKE3_MSG[base + 13]])
+        blake3_g(^s, 3, 4, 9, 14, m[C_BLAKE3_MSG[base + 14]], m[C_BLAKE3_MSG[base + 15]])
     }
     ^out: [U32]{}
-    loop i in 0..<8 -> out.push(s[i] ~ s[i + 8])
+    loop i in 0..<8 { out.push(s[i] ~ s[i + 8]) }
     out
 }
 
 /// BLAKE3 quarter-round G: right rotations by 16, 12, 8 and 7.
-#Overflow(.Wrapping) priv blake3_g: fn(s: ^[U32], a: Int, b: Int, c: Int, d: Int, mx: U32, my: U32) {
-    s[a] = s[a] + s[b] + mx
+priv blake3_g: fn(s: ^[U32], a: Int, b: Int, c: Int, d: Int, mx: U32, my: U32) {
+    s[a] = wrapping(wrapping(s[a] + s[b]) + mx)
     s[d] = (s[d] ~ s[a]).rotate_right(16)
-    s[c] = s[c] + s[d]
+    s[c] = wrapping(s[c] + s[d])
     s[b] = (s[b] ~ s[c]).rotate_right(12)
-    s[a] = s[a] + s[b] + my
+    s[a] = wrapping(wrapping(s[a] + s[b]) + my)
     s[d] = (s[d] ~ s[a]).rotate_right(8)
-    s[c] = s[c] + s[d]
+    s[c] = wrapping(s[c] + s[d])
     s[b] = (s[b] ~ s[c]).rotate_right(7)
 }
 
@@ -1556,14 +1628,14 @@ priv blake3_parent: fn(left: [U32], right: [U32], is_root: Bool) -> [U32] {
     }
     loop k in 0..<lengths.len() {
         ^data: [U8]{}
-        loop i in 0..<lengths[k] -> data.push(U8{i %% 251})
+        loop i in 0..<lengths[k] { data.push(U8{i %% 251}) }
         assert_eq(blake3(data).hex(), want[k])
     }
 }
 
 #Test("Hex and PHC base64 digits match their alphabets at every value") {
     ^bytes: [U8]{}
-    loop i in 0..<256 -> bytes.push(U8{i})
+    loop i in 0..<256 { bytes.push(U8{i}) }
     hex: hex_encode(bytes).bytes()
     digits: "0123456789abcdef".bytes()
     loop i in 0..<256 {
@@ -1571,22 +1643,22 @@ priv blake3_parent: fn(left: [U32], right: [U32], is_root: Bool) -> [U32] {
         assert_eq(hex[2 * i + 1], digits[i %% 16])
     }
     alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".bytes()
-    loop v in 0..<64 -> assert_eq(b64_digit(wrapping(U32{v})), alphabet[v])
+    loop v in 0..<64 { assert_eq(b64_digit(wrapping(U32{v})), alphabet[v]) }
     assert_eq(phc_b64_encode("abcd".bytes()), "YWJjZA")
     assert_eq(phc_b64_decode(phc_b64_encode(bytes)) ?? panic("decode"), bytes)
 }
 
 #Test("JETC2 streaming hash matches the one-shot digest across partial blocks") {
     ^data: [U8]{}
-    loop i in 0..<257 -> data.push(U8{i %% 251})
+    loop i in 0..<257 { data.push(U8{i %% 251}) }
     ^hash: hashes.hash_start(.SHA256)
     ^offset: 0
     loop offset < data.len() {
-        end: if offset + 17 < data.len() -> offset + 17 else -> data.len()
-        hashes.hash_update_range(hash, data, offset, end - offset)
+        end: if offset + 17 < data.len() { offset + 17 } else { data.len() }
+        hashes.hash_update_range(^hash, data, offset, end - offset)
         offset = end
     }
-    assert(hashes.hash_finish(hash) == sha256(data).bytes)
+    assert(hashes.hash_finish(^hash) == sha256(data).bytes)
     assert(hash.used == 0)
 }
 
@@ -1594,51 +1666,79 @@ priv blake3_parent: fn(left: [U32], right: [U32], is_root: Bool) -> [U32] {
     lengths: [Int]{0, 55, 56, 63, 64, 65, 127}
     loop length in lengths {
         ^data: [U8]{}
-        loop index in 0..<length -> data.push(U8{index %% 251})
+        loop index in 0..<length { data.push(U8{index %% 251}) }
         ^hash: hashes.hash_start(.SHA256)
-        hashes.hash_update(hash, data)
-        assert(hashes.hash_finish(hash) == sha256(data).bytes)
+        hashes.hash_update(^hash, data)
+        assert(hashes.hash_finish(^hash) == sha256(data).bytes)
         assert(hash.used == 0)
     }
 }
 
-#Test("SHA-256 host block compression agrees with the Jet rounds at every length and offset") {
+#Test("SHA-256 block compression reads each block where its offset or window puts it and refuses a range outside the message") {
     ^lengths: [Int]{}
-    loop length in 0..<200 -> lengths.push(length)
+    loop length in 0..<200 { lengths.push(length) }
     lengths.push(4109)
     offsets: [Int]{0, 1, 3, 8}
+    iv: [U32]{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19}
     loop length in lengths {
         ^data: [U8]{}
-        loop index in 0..<length -> data.push(U8{(index * 167 + length * 31) %% 256})
+        loop index in 0..<length { data.push(U8{(index * 167 + length * 31) %% 256}) }
         loop off in offsets {
             if off <= length {
                 count: (length - off) /% 64
-                iv: [U32]{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19}
-                ^fast: iv.copy()
-                ^scalar: iv.copy()
-                if !crypto_rt.sha256_blocks(fast, data, off, count) {
-                    hashes.sha256_blocks(fast, data, off, count)
-                }
-                hashes.sha256_blocks(scalar, data, off, count)
-                assert(fast == scalar)
+                ^moved: [U8]{}
+                loop index in off..<length { moved.push(data[index]) }
+                ^at_offset: iv.copy()
+                ^at_start: iv.copy()
+                ^at_window: iv.copy()
+                assert(crypto_rt.sha256_blocks(^at_offset, data[0..<length], off, count))
+                assert(crypto_rt.sha256_blocks(^at_start, moved[0..<moved.len()], 0, count))
+                assert(crypto_rt.sha256_blocks(^at_window, data[off..<length], 0, count))
+                assert(at_offset == at_start)
+                assert(at_window == at_start)
+                ^refused: iv.copy()
+                assert(!crypto_rt.sha256_blocks(^refused, data[0..<length], off, count + 1))
+                assert(refused == iv)
             }
         }
     }
+}
+
+#Test("SHA-256 gives FIPS 180-2's digests of the empty, one-block and two-block messages") {
+    assert_eq(sha256("").hex(), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    assert_eq(sha256("abc").hex(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    assert_eq(sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq").hex(), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
+}
+
+#Test("SHA-256 of a window equals SHA-256 of a list holding the same bytes, at every block boundary") {
+    loop length in 0..<200 {
+        ^data: [U8]{}
+        loop index in 0..<length + 5 { data.push(U8{(index * 211 + length * 7) %% 256}) }
+        loop off in 0..<5 {
+            window: data[off..<off + length]
+            ^same: [U8]{}
+            loop index in off..<off + length { same.push(data[index]) }
+            assert_eq(sha256(window).hex(), sha256(same).hex())
+        }
+    }
+    abc: "xabcx".bytes()
+    inner: abc[1..<4]
+    assert_eq(sha256(inner).hex(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
 }
 
 #Test("Hasher fed in chunks of every size matches the one-shot SHA-256, and digest leaves it absorbing") {
     chunk_sizes: [Int]{1, 3, 55, 63, 64, 65, 127, 200}
     loop length in 0..<200 {
         ^data: [U8]{}
-        loop index in 0..<length -> data.push(U8{(index * 89 + length) %% 256})
+        loop index in 0..<length { data.push(U8{(index * 89 + length) %% 256}) }
         want: sha256(data).hex()
         loop chunk in chunk_sizes {
             ^hasher: Hasher.new()
             ^offset: 0
             loop offset < length {
-                end: if offset + chunk < length -> offset + chunk else -> length
+                end: if offset + chunk < length { offset + chunk } else { length }
                 ^part: [U8]{}
-                loop index in offset..<end -> part.push(data[index])
+                loop index in offset..<end { part.push(data[index]) }
                 hasher.update(part)
                 offset = end
             }
@@ -1649,8 +1749,8 @@ priv blake3_parent: fn(left: [U32], right: [U32], is_root: Bool) -> [U32] {
         half: length /% 2
         ^head: [U8]{}
         ^tail: [U8]{}
-        loop index in 0..<half -> head.push(data[index])
-        loop index in half..<length -> tail.push(data[index])
+        loop index in 0..<half { head.push(data[index]) }
+        loop index in half..<length { tail.push(data[index]) }
         split.update(head)
         assert_eq(split.digest(), sha256(head).hex())
         split.update(tail)
@@ -1660,8 +1760,8 @@ priv blake3_parent: fn(left: [U32], right: [U32], is_root: Bool) -> [U32] {
 
 #Test("Hasher streams FIPS 180-2's one million 'a' bytes in 4000-byte updates") {
     ^block: [U8]{}
-    loop _ in 0..<4000 -> block.push(U8{0x61})
+    loop _ in 0..<4000 { block.push(U8{0x61}) }
     ^hasher: new()
-    loop _ in 0..<250 -> update(hasher, block)
+    loop _ in 0..<250 { update(^hasher, block) }
     assert_eq(digest(hasher), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")
 }

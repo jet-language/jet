@@ -12,12 +12,12 @@ CoveragePackage: struct {
     version: String,
     reference: String,
 
-    new: fn(name: String, version: String, reference: String) -> CoveragePackage Never! {
-        CoveragePackage{name: name, version: version, reference: reference}
+    new: fn(name: String, version: String, reference: String) -> CoveragePackage {
+        CoveragePackage{name: name.copy(), version: version.copy(), reference: reference.copy()}
     }
 
     // Fields in a fixed order; a pair-list object keeps it.
-    to_json_tree: fn(self) -> Dyn Never! {
+    to_json_tree: fn(self) -> Dyn {
         fields: [{key: String, value: Dyn}]{
             {key: "name", value: Dyn.Text(self.name.copy())},
             {key: "version", value: Dyn.Text(self.version.copy())},
@@ -29,10 +29,10 @@ CoveragePackage: struct {
     // Name and reference must not be blank.
     validate: fn(self) CoverageError! {
         if self.name.trim() == "" {
-            return Err(CoverageError.EmptyField{field: "name", package: self.name})
+            return Err(CoverageError.EmptyField{field: "name", package: self.name.copy()})
         }
         if self.reference.trim() == "" {
-            return Err(CoverageError.EmptyField{field: "reference", package: self.name})
+            return Err(CoverageError.EmptyField{field: "reference", package: self.name.copy()})
         }
     }
 }
@@ -45,7 +45,7 @@ CoverageBucket: enum {
     LocalImport,
     NotYetImported,
 
-    label: fn(self) -> String Never! {
+    label: fn(self) -> String {
         if self == {
             .NativeRecipe -> "native recipe"
             .CentrallyImportedRecipe -> "centrally imported recipe"
@@ -63,7 +63,7 @@ CoverageInput: struct {
     centrally_imported_recipes: [CoveragePackage],
     local_imports: [CoveragePackage],
 
-    empty: fn() -> CoverageInput Never! {
+    empty: fn() -> CoverageInput {
         CoverageInput{inventory: [CoveragePackage]{}, native_recipes: [CoveragePackage]{}, centrally_imported_recipes: [CoveragePackage]{}, local_imports: [CoveragePackage]{}}
     }
 }
@@ -88,18 +88,18 @@ CoverageReport: struct {
     // Assign every listed package to exactly one inventory bucket; whatever
     // no bucket claims is not yet imported. Each bucket is in identity order.
     from_input: fn(input: CoverageInput) -> CoverageReport CoverageError! {
-        inventory: cli_coverage_unique(input.inventory, None)
+        inventory: cli_coverage_unique(input.inventory, None)!
         ^assigned: [{package: CoveragePackage, bucket: CoverageBucket}]{}
-        native_recipes: cli_coverage_assign(input.native_recipes, CoverageBucket.NativeRecipe, inventory, assigned)
-        centrally_imported_recipes: cli_coverage_assign(input.centrally_imported_recipes, CoverageBucket.CentrallyImportedRecipe, inventory, assigned)
-        local_imports: cli_coverage_assign(input.local_imports, CoverageBucket.LocalImport, inventory, assigned)
+        native_recipes: cli_coverage_assign(input.native_recipes, CoverageBucket.NativeRecipe, inventory, ^assigned)!
+        centrally_imported_recipes: cli_coverage_assign(input.centrally_imported_recipes, CoverageBucket.CentrallyImportedRecipe, inventory, ^assigned)!
+        local_imports: cli_coverage_assign(input.local_imports, CoverageBucket.LocalImport, inventory, ^assigned)!
         ^not_yet_imported: [CoveragePackage]{}
         loop package in inventory {
-            if cli_coverage_bucket_of(assigned, package) == None -> not_yet_imported.push(package)
+            if cli_coverage_bucket_of(assigned, package) == None { not_yet_imported.push(package) }
         }
         total: native_recipes.len() + centrally_imported_recipes.len() + local_imports.len() + not_yet_imported.len()
         nativeized: native_recipes.len()
-        percent: if total == 0 -> 0 else -> nativeized * 100 /% total
+        percent: if total == 0 { 0 } else { nativeized * 100 /% total }
         Ok(
             CoverageReport{
                 native_recipes: native_recipes,
@@ -112,7 +112,7 @@ CoverageReport: struct {
     }
 
     // Compact human-readable projection of the report.
-    to_human: fn(self) -> String Never! {
+    to_human: fn(self) -> String {
         lines: [String]{
             "native recipes: {self.native_recipes.len()}",
             "centrally imported recipes: {self.centrally_imported_recipes.len()}",
@@ -126,7 +126,7 @@ CoverageReport: struct {
     // Stable machine-readable report for CI and migration dashboards:
     // compact JSON, fields in schema order. The objects are pair lists,
     // which keep their order; a `[String: Dyn]` map would sort its keys.
-    to_json: fn(self) -> String Never! {
+    to_json: fn(self) -> String {
         progress_fields: [{key: String, value: Dyn}]{
             {key: "total", value: Dyn.Int(self.nativeization.total)},
             {key: "nativeized", value: Dyn.Int(self.nativeization.nativeized)},
@@ -153,7 +153,7 @@ CoverageError: enum {
     PackageOutsideInventory(bucket: CoverageBucket, package: String),
     PackageInMultipleBuckets(package: String, first: CoverageBucket, second: CoverageBucket),
 
-    message: fn(self) -> String Never! {
+    message: fn(self) -> String {
         if self == {
             .EmptyField(field, package) -> "coverage package `{package}` has empty `{field}`"
             .DuplicateInventory(package) -> "coverage inventory repeats `{package}`"
@@ -169,11 +169,11 @@ CoverageError: enum {
 cli_coverage_unique: fn(packages: [CoveragePackage], bucket: CoverageBucket?) -> [CoveragePackage] CoverageError! {
     ^unique: [CoveragePackage]{}
     loop package in packages {
-        package.validate()
+        package.validate()!
         if unique.contains(package) {
             if bucket == {
-                .Val(owner) -> return Err(CoverageError.DuplicateBucket{bucket: owner, package: package.name})
-                .None -> return Err(CoverageError.DuplicateInventory(package.name))
+                .Val(owner) -> return Err(CoverageError.DuplicateBucket{bucket: owner, package: package.name.copy()})
+                .None -> return Err(CoverageError.DuplicateInventory(package.name.copy()))
             }
         }
         unique.push(package.copy())
@@ -186,7 +186,7 @@ cli_coverage_unique: fn(packages: [CoveragePackage], bucket: CoverageBucket?) ->
 // The bucket's packages in identity order, each recorded in `assigned`. A
 // package outside the inventory or already in another bucket is an error.
 cli_coverage_assign: fn(packages: [CoveragePackage], bucket: CoverageBucket, inventory: [CoveragePackage], assigned: ^[{package: CoveragePackage, bucket: CoverageBucket}]) -> [CoveragePackage] CoverageError! {
-    unique: cli_coverage_unique(packages, Val(bucket))
+    unique: cli_coverage_unique(packages, Val(bucket))!
     loop package in unique {
         if !inventory.contains(package) {
             return Err(CoverageError.PackageOutsideInventory{bucket: bucket, package: package.name})
@@ -200,15 +200,15 @@ cli_coverage_assign: fn(packages: [CoveragePackage], bucket: CoverageBucket, inv
     Ok(unique)
 }
 
-cli_coverage_bucket_of: fn(assigned: [{package: CoveragePackage, bucket: CoverageBucket}], package: CoveragePackage) -> CoverageBucket? Never! {
+cli_coverage_bucket_of: fn(assigned: [{package: CoveragePackage, bucket: CoverageBucket}], package: CoveragePackage) -> CoverageBucket? {
     loop entry in assigned {
-        if entry.package == package -> return Val(entry.bucket)
+        if entry.package == package { return Val(entry.bucket) }
     }
     None
 }
 
-cli_coverage_packages_json: fn(packages: [CoveragePackage]) -> Dyn Never! {
+cli_coverage_packages_json: fn(packages: [CoveragePackage]) -> Dyn {
     ^items: [Dyn]{}
-    loop package in packages -> items.push(package.to_json_tree())
+    loop package in packages { items.push(package.to_json_tree()) }
     Dyn.Array(items)
 }

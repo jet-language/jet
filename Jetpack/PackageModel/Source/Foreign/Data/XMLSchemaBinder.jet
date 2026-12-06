@@ -12,10 +12,10 @@ XMLNS_NAMESPACE_URI: "http://www.w3.org/2000/xmlns/"
 
 pkg_data_bind_xml: fn(input: String, root_name: String?) -> SchemaBuilder DataBindError! {
     ^parser: XMLParser{chars: pkg_data_scalars(input), pos: 0}
-    root: parser.parse_document()
-    preferred: root_name ?? pkg_data_type_name(root.name)
+    root: parser.parse_document()!
+    preferred: root_name.copy() ?? pkg_data_type_name(root.name)
     ^builder: SchemaBuilder.new()
-    _: pkg_data_add_xml_record(builder, preferred, [XMLNode]{root})
+    _: pkg_data_add_xml_record(^builder, preferred, [XMLNode]{root})
     Ok(builder)
 }
 
@@ -31,7 +31,7 @@ XMLContent: enum {
 // XMLContent picks from Core's ScanEvent, the events the XML engine reads:
 // its `CData` is the engine's `Cdata`, and an `Element` is the run of events
 // from an element's start to its end.
-XML_CONTENT_COUNT: #run effect_vocabulary_view_count("Foreign/Data/XMLSchemaBinder.jet", embed_file("XMLSchemaBinder.jet"), "XMLContent", "Core/Encoding/XMLEngine.jet", embed_file("toolchain:Core/Encoding/XMLEngine.jet"), "ScanEvent", [String]{"CData", "Element"})
+XML_CONTENT_COUNT: #run effect_vocabulary_view_count("Foreign/Data/XMLSchemaBinder.jet", embed_file("XMLSchemaBinder.jet"), "XMLContent", "Core/Encoding/XMLEngine.jet", embed_file("toolchain:Core/Encoding/XMLEngine.jet"), "ScanEvent", [String]{"CData", "Element"})!
 
 // An element with its expanded name, expanded attributes, content kinds, and
 // the namespace bindings in scope.
@@ -46,39 +46,39 @@ XMLParser: struct {
     chars: [String],
     pos: Int,
 
-    peek: fn(self) -> String Never! { pkg_data_at(self.chars, self.pos) }
+    peek: fn(self) -> String { pkg_data_at(self.chars, self.pos) }
 
-    at_end: fn(self) -> Bool Never! { self.pos >= self.chars.len() }
+    at_end: fn(self) -> Bool { self.pos >= self.chars.len() }
 
-    starts_with: fn(self, text: String) -> Bool Never! {
+    starts_with: fn(self, text: String) -> Bool {
         wanted: pkg_data_scalars(text)
         loop offset in 0..<wanted.len() {
-            if pkg_data_at(self.chars, self.pos + offset) != wanted[offset] -> return false
+            if pkg_data_at(self.chars, self.pos + offset) != wanted[offset] { return false }
         }
         true
     }
 
-    starts_with_xml_declaration: fn(self) -> Bool Never! {
-        if !self.starts_with("<?xml") -> return false
+    starts_with_xml_declaration: fn(self) -> Bool {
+        if !self.starts_with("<?xml") { return false }
         following: pkg_data_at(self.chars, self.pos + 5)
         pkg_data_is_ascii_whitespace(following) || following == "?"
     }
 
-    at_space: fn(self) -> Bool Never! { pkg_data_xml_is_space(self.peek()) }
+    at_space: fn(self) -> Bool { pkg_data_xml_is_space(self.peek()) }
 
-    skip_space: fn(^self) Never! {
-        loop self.at_space() -> self.pos += 1
+    skip_space: fn(^self) {
+        loop self.at_space() { self.pos += 1 }
     }
 
     read_name: fn(^self) -> String DataBindError! {
-        if self.at_end() -> return Err(DataBindError{message: "XML name is missing"})
+        if self.at_end() { return Err(DataBindError{message: "XML name is missing"}) }
         first: self.peek()
         if !pkg_data_xml_name_start(first) {
             return Err(DataBindError{message: "XML has invalid name start {first}"})
         }
         start: self.pos
         self.pos += 1
-        loop !self.at_end() && pkg_data_xml_name_rest(self.peek()) -> self.pos += 1
+        loop !self.at_end() && pkg_data_xml_name_rest(self.peek()) { self.pos += 1 }
         name: pkg_data_slice(self.chars, start, self.pos)
         if name.starts_with(":") || name.ends_with(":") || name.split(":").to_list().len() > 2 || name.contains("::") {
             return Err(DataBindError{message: "XML name {name} has an invalid namespace separator"})
@@ -93,16 +93,16 @@ XMLParser: struct {
         }
         self.pos += 1
         start: self.pos
-        loop !self.at_end() && self.peek() != quote -> self.pos += 1
-        if self.at_end() -> return Err(DataBindError{message: "XML {what} is not closed"})
+        loop !self.at_end() && self.peek() != quote { self.pos += 1 }
+        if self.at_end() { return Err(DataBindError{message: "XML {what} is not closed"}) }
         value: pkg_data_slice(self.chars, start, self.pos)
-        pkg_data_validate_xml_characters(value)
+        pkg_data_validate_xml_characters(value)!
         self.pos += 1
         Ok(value)
     }
 
     read_declaration_field: fn(^self, expected: String) -> String DataBindError! {
-        name: self.read_name()
+        name: self.read_name()!
         if name != expected {
             return Err(DataBindError{message: "XML declaration expected {expected}"})
         }
@@ -112,12 +112,12 @@ XMLParser: struct {
         }
         self.pos += 1
         self.skip_space()
-        self.read_quoted_value("declaration value")
+        self.read_quoted_value("declaration value")!
     }
 
     consume_processing_instruction: fn(^self) DataBindError! {
         self.pos += 2
-        target: self.read_name()
+        target: self.read_name()!
         if pkg_data_eq_ignore_case(target, "xml") {
             return Err(DataBindError{message: "XML processing-instruction target cannot be xml"})
         }
@@ -129,11 +129,11 @@ XMLParser: struct {
             return Err(DataBindError{message: "XML processing instruction needs whitespace after its target"})
         }
         start: self.pos
-        loop !self.at_end() && !self.starts_with("?>") -> self.pos += 1
+        loop !self.at_end() && !self.starts_with("?>") { self.pos += 1 }
         if self.at_end() {
             return Err(DataBindError{message: "XML processing instruction is not closed"})
         }
-        pkg_data_validate_xml_characters(pkg_data_slice(self.chars, start, self.pos))
+        pkg_data_validate_xml_characters(pkg_data_slice(self.chars, start, self.pos))!
         self.pos += 2
     }
 
@@ -144,7 +144,7 @@ XMLParser: struct {
             return Err(DataBindError{message: "XML declaration needs a version field"})
         }
         self.skip_space()
-        version: self.read_declaration_field("version")
+        version: self.read_declaration_field("version")!
         if version != "1.0" {
             return Err(DataBindError{message: "XML declaration version must be 1.0"})
         }
@@ -154,7 +154,7 @@ XMLParser: struct {
             }
             self.skip_space()
             if self.starts_with("encoding") {
-                encoding: self.read_declaration_field("encoding")
+                encoding: self.read_declaration_field("encoding")!
                 if !pkg_data_eq_ignore_case(encoding, "UTF-8") {
                     return Err(DataBindError{message: "XML declaration encoding must be UTF-8"})
                 }
@@ -166,7 +166,7 @@ XMLParser: struct {
                 }
             }
             if !self.starts_with("?>") {
-                standalone: self.read_declaration_field("standalone")
+                standalone: self.read_declaration_field("standalone")!
                 if standalone != "yes" && standalone != "no" {
                     return Err(DataBindError{message: "XML declaration standalone must be yes or no"})
                 }
@@ -180,7 +180,7 @@ XMLParser: struct {
     }
 
     parse_document: fn(^self) -> XMLNode DataBindError! {
-        if self.peek() == pkg_data_scalar_of(0xFEFF) -> self.pos += 1
+        if self.peek() == pkg_data_scalar_of(0xFEFF) { self.pos += 1 }
         ^declaration_allowed: true
         ^stack: [XMLNode]{}
         ^root: XMLNode?{None}
@@ -189,85 +189,85 @@ XMLParser: struct {
                 if !declaration_allowed {
                     return Err(DataBindError{message: "XML declaration is out of order"})
                 }
-                self.consume_xml_declaration()
+                self.consume_xml_declaration()!
                 declaration_allowed = false
-                next
+                skip
             }
             declaration_allowed = false
             if self.peek() != "<" {
                 start: self.pos
-                loop !self.at_end() && self.peek() != "<" -> self.pos += 1
+                loop !self.at_end() && self.peek() != "<" { self.pos += 1 }
                 text: pkg_data_slice(self.chars, start, self.pos)
                 if text.contains("]]>") {
                     return Err(DataBindError{message: "XML text contains a close CDATA marker"})
                 }
-                pkg_data_validate_xml_entities(text)
-                if stack.len() > 0 -> stack[stack.len() - 1].content.push(XMLContent.Text) else {
+                pkg_data_validate_xml_entities(text)!
+                if stack.len() > 0 { stack[stack.len() - 1].content.push(XMLContent.Text) } else {
                     loop scalar in pkg_data_scalars(text) {
                         if !pkg_data_xml_is_space(scalar) {
                             return Err(DataBindError{message: "XML has text outside its root element"})
                         }
                     }
                 }
-                next
+                skip
             }
             if self.starts_with("<!--") {
                 self.pos += 4
                 start: self.pos
-                loop !self.at_end() && !self.starts_with("-->") -> self.pos += 1
-                if self.at_end() -> return Err(DataBindError{message: "XML comment is not closed"})
+                loop !self.at_end() && !self.starts_with("-->") { self.pos += 1 }
+                if self.at_end() { return Err(DataBindError{message: "XML comment is not closed"}) }
                 body: pkg_data_slice(self.chars, start, self.pos)
                 if body.contains("--") || body.ends_with("-") {
                     return Err(DataBindError{message: "XML comment contains an invalid double hyphen"})
                 }
-                pkg_data_validate_xml_characters(body)
-                if stack.len() > 0 -> stack[stack.len() - 1].content.push(XMLContent.Comment)
+                pkg_data_validate_xml_characters(body)!
+                if stack.len() > 0 { stack[stack.len() - 1].content.push(XMLContent.Comment) }
                 self.pos += 3
-                next
+                skip
             }
             if self.starts_with("<![CDATA[") {
                 self.pos += 9
                 start: self.pos
-                loop !self.at_end() && !self.starts_with("]]>") -> self.pos += 1
+                loop !self.at_end() && !self.starts_with("]]>") { self.pos += 1 }
                 if self.at_end() {
                     return Err(DataBindError{message: "XML CDATA section is not closed"})
                 }
-                pkg_data_validate_xml_characters(pkg_data_slice(self.chars, start, self.pos))
+                pkg_data_validate_xml_characters(pkg_data_slice(self.chars, start, self.pos))!
                 if stack.len() == 0 {
                     return Err(DataBindError{message: "XML CDATA appears outside its root element"})
                 }
                 stack[stack.len() - 1].content.push(XMLContent.CData)
                 self.pos += 3
-                next
+                skip
             }
             if self.starts_with("<?") {
-                self.consume_processing_instruction()
+                self.consume_processing_instruction()!
                 if stack.len() > 0 {
                     stack[stack.len() - 1].content.push(XMLContent.ProcessingInstruction)
                 }
-                next
+                skip
             }
             if self.starts_with("</") {
                 self.pos += 2
-                raw_name: self.read_name()
+                raw_name: self.read_name()!
                 self.skip_space()
                 if self.peek() != ">" {
                     return Err(DataBindError{message: "XML close tag has trailing content"})
                 }
                 self.pos += 1
                 node: stack.pop() ?? return Err(DataBindError{message: "XML has an unmatched close tag"})
-                name: pkg_data_xml_resolve_name(raw_name, node.namespaces, true)
+                name: pkg_data_xml_resolve_name(raw_name, node.namespaces, true)!
                 if node.name != name {
                     return Err(DataBindError{message: "XML close tag {raw_name} does not match {node.name}"})
                 }
-                root = pkg_data_xml_attach(stack, root, node)
-                next
+                root = pkg_data_xml_attach(^stack, root, node)!
+                skip
             }
             if self.starts_with("<!") {
                 return Err(DataBindError{message: "XML declaration is unsupported here"})
             }
             self.pos += 1
-            raw_name: self.read_name()
+            raw_name: self.read_name()!
             ^raw_attrs: [{name: String, value: String}]{}
             ^attr_names: [String]{}
             ^self_closing: false
@@ -282,7 +282,7 @@ XMLParser: struct {
                     self.pos += 1
                     break
                 }
-                attr_name: self.read_name()
+                attr_name: self.read_name()!
                 if attr_names.contains(attr_name) {
                     return Err(DataBindError{message: "XML has duplicate attribute {attr_name}"})
                 }
@@ -293,21 +293,21 @@ XMLParser: struct {
                 }
                 self.pos += 1
                 self.skip_space()
-                value: self.read_quoted_value("attribute {attr_name}")
+                value: self.read_quoted_value("attribute {attr_name}")!
                 if value.contains("<") {
                     return Err(DataBindError{message: "XML attribute {attr_name} contains <"})
                 }
-                pkg_data_validate_xml_entities(value)
+                pkg_data_validate_xml_entities(value)!
                 raw_attrs.push({name: attr_name, value: value})
             }
-            inherited: if stack.len() > 0 -> stack[stack.len() - 1].namespaces else -> pkg_data_xml_initial_namespaces()
-            namespaces: pkg_data_xml_resolve_namespaces(inherited, raw_attrs)
-            name: pkg_data_xml_resolve_name(raw_name, namespaces, true)
+            inherited: if stack.len() > 0 { stack[stack.len() - 1].namespaces.copy() } else { pkg_data_xml_initial_namespaces() }
+            namespaces: pkg_data_xml_resolve_namespaces(inherited, raw_attrs)!
+            name: pkg_data_xml_resolve_name(raw_name, namespaces, true)!
             ^attrs: [{name: String, value: String}]{}
             ^expanded_names: [String]{}
             loop attr in raw_attrs {
-                if attr.name == "xmlns" || attr.name.starts_with("xmlns:") -> next
-                expanded: pkg_data_xml_resolve_name(attr.name, namespaces, false)
+                if attr.name == "xmlns" || attr.name.starts_with("xmlns:") { skip }
+                expanded: pkg_data_xml_resolve_name(attr.name, namespaces, false)!
                 if expanded_names.contains(expanded) {
                     return Err(DataBindError{message: "XML has duplicate attribute {expanded}"})
                 }
@@ -315,7 +315,7 @@ XMLParser: struct {
                 attrs.push({name: expanded, value: attr.value})
             }
             node: XMLNode{name: name, attrs: attrs, content: [XMLContent]{}, namespaces: namespaces}
-            if self_closing -> root = pkg_data_xml_attach(stack, root, node) else {
+            if self_closing { root = pkg_data_xml_attach(^stack, root, node)! } else {
                 stack.push(node)
             }
         }
@@ -331,14 +331,14 @@ XMLParser: struct {
 // root after the attachment.
 pkg_data_xml_attach: fn(stack: ^[XMLNode], root: XMLNode?, node: XMLNode) -> XMLNode? DataBindError! {
     if stack.len() > 0 {
-        stack[stack.len() - 1].content.push(XMLContent.Element(node))
+        stack[stack.len() - 1].content.push(XMLContent.Element(node.copy()))
         return Ok(root)
     }
-    if root != None -> return Err(DataBindError{message: "XML has more than one root element"})
+    if root != None { return Err(DataBindError{message: "XML has more than one root element"}) }
     Ok(Val(node))
 }
 
-pkg_data_xml_initial_namespaces: fn() -> [String:String] Never! {
+pkg_data_xml_initial_namespaces: fn() -> [String:String] {
     [String:String]{"xml": XML_NAMESPACE_URI}
 }
 
@@ -347,8 +347,8 @@ pkg_data_xml_resolve_namespaces: fn(inherited: [String:String], attrs: [{name: S
     ^namespaces: inherited
     loop attr in attrs {
         if !attr.name.starts_with("xmlns:") {
-            if attr.name == "xmlns" -> namespaces[""] = attr.value
-            next
+            if attr.name == "xmlns" { namespaces[""] = attr.value.copy() }
+            skip
         }
         prefix: attr.name.removeprefix("xmlns:")
         if prefix == "" || prefix == "xmlns" {
@@ -363,7 +363,7 @@ pkg_data_xml_resolve_namespaces: fn(inherited: [String:String], attrs: [{name: S
         if attr.value == XMLNS_NAMESPACE_URI {
             return Err(DataBindError{message: "XML namespace URI for xmlns is reserved"})
         }
-        namespaces[prefix] = attr.value
+        namespaces[prefix] = attr.value.copy()
     }
     if namespaces.get("xml") == {
         .Val(xml_uri) -> {
@@ -391,25 +391,25 @@ pkg_data_xml_resolve_name: fn(name: String, namespaces: [String:String], element
     }
     if element {
         default_namespace: namespaces.get("") ?? ""
-        if default_namespace != "" -> return Ok("{{{default_namespace}}}{name}")
+        if default_namespace != "" { return Ok("{{{default_namespace}}}{name}") }
     }
     Ok(name)
 }
 
-pkg_data_xml_is_space: fn(scalar: String) -> Bool Never! {
+pkg_data_xml_is_space: fn(scalar: String) -> Bool {
     scalar == " " || scalar == "\t" || scalar == "\n" || pkg_data_code(scalar) == 13
 }
 
-pkg_data_xml_name_start: fn(scalar: String) -> Bool Never! {
+pkg_data_xml_name_start: fn(scalar: String) -> Bool {
     scalar == "_" || scalar == ":" || pkg_data_is_ascii_alphabetic(scalar) || (scalar != "" && scalar.is_alphabetic())
 }
 
-pkg_data_xml_name_rest: fn(scalar: String) -> Bool Never! {
+pkg_data_xml_name_rest: fn(scalar: String) -> Bool {
     pkg_data_xml_name_start(scalar) || scalar == "-" || scalar == "." || pkg_data_is_ascii_digit(scalar)
 }
 
 // The one-scalar string for a code point.
-pkg_data_scalar_of: fn(code: Int) -> String Never! {
+pkg_data_scalar_of: fn(code: Int) -> String {
     bytes: if {
         code < 0x80 -> [U8]{U8{code}}
         code < 0x800 -> [U8]{U8{0xC0 + (code >> 6)}, U8{0x80 + ((code) & 0x3F)}}
@@ -428,7 +428,7 @@ pkg_data_validate_xml_characters: fn(text: String) DataBindError! {
 }
 
 // XML 1.0 `Char`, without the C1 controls.
-pkg_data_xml_character_allowed: fn(code: Int) -> Bool Never! {
+pkg_data_xml_character_allowed: fn(code: Int) -> Bool {
     code == 9 || code == 10 || code == 13 || (code >= 0x20 && code <= 0xD7FF && !(code >= 0x7F && code <= 0x9F)) || (code >= 0xE000 && code <= 0xFFFD) || (code >= 0x10000 && code <= 0x10FFFF)
 }
 
@@ -440,11 +440,11 @@ pkg_data_validate_xml_entities: fn(text: String) DataBindError! {
     loop index < chars.len() {
         if chars[index] != "&" {
             index += 1
-            next
+            skip
         }
         start: index
         index += 1
-        loop index < chars.len() && chars[index] != ";" -> index += 1
+        loop index < chars.len() && chars[index] != ";" { index += 1 }
         if index >= chars.len() {
             return Err(DataBindError{message: "XML entity is not terminated"})
         }
@@ -456,13 +456,13 @@ pkg_data_validate_xml_entities: fn(text: String) DataBindError! {
     }
 }
 
-pkg_data_xml_entity_valid: fn(entity: String) -> Bool Never! {
+pkg_data_xml_entity_valid: fn(entity: String) -> Bool {
     if entity == {
         "amp" | "lt" | "gt" | "quot" | "apos" -> return true
         else -> {}
     }
     if entity.starts_with("#x") || entity.starts_with("#X") {
-        digits: if entity.starts_with("#x") -> entity.removeprefix("#x") else -> entity.removeprefix("#X")
+        digits: if entity.starts_with("#x") { entity.removeprefix("#x") } else { entity.removeprefix("#X") }
         code: pkg_data_parse_radix(digits, 16) ?? return false
         return pkg_data_xml_character_allowed(code) && !(code >= 0xD800 && code <= 0xDFFF)
     }
@@ -474,9 +474,9 @@ pkg_data_xml_entity_valid: fn(entity: String) -> Bool Never! {
 }
 
 // Non-empty digits in `radix` (10 or 16) within the u32 range.
-pkg_data_parse_radix: fn(digits: String, radix: Int) -> Int? Never! {
+pkg_data_parse_radix: fn(digits: String, radix: Int) -> Int? {
     raw: digits.bytes()
-    if raw.len() == 0 -> return None
+    if raw.len() == 0 { return None }
     ^total: 0
     loop byte in raw {
         code: Int{byte}
@@ -486,14 +486,14 @@ pkg_data_parse_radix: fn(digits: String, radix: Int) -> Int? Never! {
             radix == 16 && code >= 97 && code <= 102 -> code - 87
             else -> -1
         }
-        if digit < 0 -> return None
+        if digit < 0 { return None }
         total = total * radix + digit
-        if total > 4294967295 -> return None
+        if total > 4294967295 { return None }
     }
     Val(total)
 }
 
-pkg_data_xml_child_elements: fn(node: XMLNode) -> [XMLNode] Never! {
+pkg_data_xml_child_elements: fn(node: XMLNode) -> [XMLNode] {
     ^out: [XMLNode]{}
     loop content in node.content {
         if content == {
@@ -505,7 +505,7 @@ pkg_data_xml_child_elements: fn(node: XMLNode) -> [XMLNode] Never! {
 }
 
 // An element whose content is only text and CDATA.
-pkg_data_xml_is_simple: fn(node: XMLNode) -> Bool Never! {
+pkg_data_xml_is_simple: fn(node: XMLNode) -> Bool {
     loop content in node.content {
         if content == {
             .Text | .CData -> {}
@@ -517,16 +517,16 @@ pkg_data_xml_is_simple: fn(node: XMLNode) -> Bool Never! {
 
 // One record over every element: sorted attributes, `$text` / `$content`,
 // then sorted child element names.
-pkg_data_add_xml_record: fn(builder: ^SchemaBuilder, preferred: String, nodes: [XMLNode]) -> String Never! {
+pkg_data_add_xml_record: fn(builder: ^SchemaBuilder, preferred: String, nodes: [XMLNode]) -> String {
     record: builder.begin_record(preferred)
     ^attr_names: [String]{}
     ^child_names: [String]{}
     loop node in nodes {
         loop attr in node.attrs {
-            if !attr_names.contains(attr.name) -> attr_names.push(attr.name)
+            if !attr_names.contains(attr.name) { attr_names.push(attr.name.copy()) }
         }
         loop child in pkg_data_xml_child_elements(node) {
-            if !child_names.contains(child.name) -> child_names.push(child.name)
+            if !child_names.contains(child.name) { child_names.push(child.name) }
         }
     }
     attr_names.sort()
@@ -546,7 +546,7 @@ pkg_data_add_xml_record: fn(builder: ^SchemaBuilder, preferred: String, nodes: [
     }
     ^simple_count: 0
     loop node in nodes {
-        if pkg_data_xml_is_simple(node) -> simple_count += 1
+        if pkg_data_xml_is_simple(node) { simple_count += 1 }
     }
     mixed_count: nodes.len() - simple_count
     if simple_count > 0 {
@@ -562,18 +562,18 @@ pkg_data_add_xml_record: fn(builder: ^SchemaBuilder, preferred: String, nodes: [
         loop node in nodes {
             ^matching: [XMLNode]{}
             loop child in pkg_data_xml_child_elements(node) {
-                if child.name == child_name -> matching.push(child)
+                if child.name == child_name { matching.push(child) }
             }
-            if matching.len() > 0 -> present_count += 1
-            if matching.len() > 1 -> repeated = true
-            loop child in matching -> children.push(child)
+            if matching.len() > 0 { present_count += 1 }
+            if matching.len() > 1 { repeated = true }
+            loop child in matching { children.push(child) }
         }
         ^all_simple: true
         loop child in children {
-            if child.attrs.len() > 0 || !pkg_data_xml_is_simple(child) -> all_simple = false
+            if child.attrs.len() > 0 || !pkg_data_xml_is_simple(child) { all_simple = false }
         }
-        element: if all_simple -> BoundType.Scalar("String") else -> BoundType.Named(pkg_data_add_xml_record(builder, "{record.name}{pkg_data_type_name(child_name)}", children))
-        ty: if repeated -> BoundType.Array(element) else -> element
+        element: if all_simple { BoundType.Scalar("String") } else { BoundType.Named(pkg_data_add_xml_record(^builder, "{record.name}{pkg_data_type_name(child_name)}", children)) }
+        ty: if repeated { BoundType.Array(element.copy()) } else { element }
         fields.push(FieldSeed{wire_name: child_name, ty: ty, optional: present_count != nodes.len(), note: None})
     }
     builder.set_fields(record.index, fields)

@@ -22,7 +22,7 @@ use {
         jet_driver_tool_stage_plan,
         jet_driver_tool_stage_snapshot_markers,
     ]
-    jet_foundation.[CompilerEventRecord, DIAGNOSTIC_ERROR, Diagnostic, Span, TOOL_STAGE_FMT_BLOCK, diagnostic_from_registry, foundation_byte_text]
+    jet_foundation.[CompilerEventRecord, DIAGNOSTIC_ERROR, Diagnostic, Span, TOOL_STAGE_FMT_BLOCK, diagnostic_from_registry, foundation_byte_text, ast_name_text]
     jet_parser.[jet_format_source, parse_source]
 }
 
@@ -35,11 +35,11 @@ JetCLIToolStageRun: struct {
     stop: Diagnostic?,
 }
 
-jet_cli_tool_stage_run: fn(document: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -> JetCLIToolStageRun Never! {
+jet_cli_tool_stage_run: fn(document: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -> JetCLIToolStageRun {
     if bodies.len() == 0 {
         return JetCLIToolStageRun{answers: [[JetDriverToolStageItem]]{}, stop: None}
     }
-    ran: jet_cli_tool_stage_values(document, overlays.move(), program.move())
+    ran: jet_cli_tool_stage_values(document, ^^overlays, ^^program)
     if ran.stop.move() == .Val(stop) {
         return JetCLIToolStageRun{answers: [[JetDriverToolStageItem]]{}, stop: Val(stop)}
     }
@@ -56,13 +56,13 @@ JetCLIToolStageValues: struct {
     stop: Diagnostic?,
 }
 
-jet_cli_tool_stage_values: fn(document: String, overlays: ^^[JetDriverSourceDocument], program: ^^String) -> JetCLIToolStageValues Never! {
+jet_cli_tool_stage_values: fn(document: String, overlays: ^^[JetDriverSourceDocument], program: ^^String) -> JetCLIToolStageValues {
     ^given: overlays.move()
     given.push(JetDriverSourceDocument{path: jet_cli_tool_stage_file(document), source: program.move()})
     if jet_cli_prepare_overlays(document, jet_cli_tool_stage_file(document), given, false, None, JetDriverCompileMode.Comptime) == {
         .Refused(output) -> jet_cli_tool_stage_stopped(output.stderr.trim())
         .Prepared(request, _) -> {
-            result: jet_driver_compile(request) ?? return jet_cli_tool_stage_stopped("internal compiler error: {err}")
+            result: jet_driver_compile(request) !! return jet_cli_tool_stage_stopped("internal compiler error: {err:Debug}")
             loop diagnostic in result.diagnostics.move() {
                 if diagnostic.severity == DIAGNOSTIC_ERROR {
                     return JetCLIToolStageValues{values: [SemaComptimeItemValue]{}, stop: Val(diagnostic)}
@@ -77,11 +77,11 @@ jet_cli_tool_stage_values: fn(document: String, overlays: ^^[JetDriverSourceDocu
 }
 
 // The E2105 stop of a hooks' program that `what` kept from running.
-jet_cli_tool_stage_stopped: fn(what: String) -> JetCLIToolStageValues Never! {
+jet_cli_tool_stage_stopped: fn(what: String) -> JetCLIToolStageValues {
     JetCLIToolStageValues{values: [SemaComptimeItemValue]{}, stop: Val(diagnostic_from_registry("E2105", None, what, jet_cli_why("E2105"), "fix the hook's package, then run the tool again"))}
 }
 
-jet_cli_tool_stage_file: fn(document: String) -> String Never! {
+jet_cli_tool_stage_file: fn(document: String) -> String {
     jet_cli_entry_join(jet_cli_parent(jet_cli_overlay_path(document)) ?? ".", JET_CLI_TOOL_STAGE_FILE)
 }
 
@@ -92,20 +92,23 @@ jet_cli_tool_stage_file: fn(document: String) -> String Never! {
 // may do (E3410 for a file read) or fails (E3010 for a panic) stops the build
 // with that report's own code, naming the moment and the hook. None when
 // every call ran, or no hook hooks a moment of `records`.
-jet_cli_moment_hooks_run: fn(file: String, hooks: [JetDriverMomentHook], records: [CompilerEventRecord], color: Bool) -> JetDriverVerbOutput? Never! {
+jet_cli_moment_hooks_run: fn(file: String, hooks: [JetDriverMomentHook], records: [CompilerEventRecord], color: Bool) -> JetDriverVerbOutput? {
     plan: jet_driver_moment_plan(hooks, records)
-    if plan.calls.len() == 0 -> return None
+    if plan.calls.len() == 0 { return None }
     ran: jet_cli_tool_stage_values(file, [JetDriverSourceDocument]{}, plan.program.move())
     if ran.stop == .Val(stop) {
         ^named: "a moment hook of `{file}`"
+        // A stop inside a hook's own code (a panic) has its span in the hook's
+        // file, so the call it stopped is the only call or the one whose line
+        // holds the span.
+        ^at: if plan.calls.len() == 1 { 0 } else { -1 }
         if stop.span == .Val(span) && (stop.source_path ?? JET_CLI_TOOL_STAGE_FILE).ends_with(JET_CLI_TOOL_STAGE_FILE) {
-            ^at: -1
             loop (index, start) in plan.starts {
-                if start <= span.start -> at = index
+                if start <= span.start { at = index }
             }
-            if at >= 0 {
-                named = "the `{hooks[plan.calls[at]].moment}` hook `{hooks[plan.calls[at]].hook}`"
-            }
+        }
+        if at >= 0 {
+            named = "the `{hooks[plan.calls[at]].moment}` hook `{hooks[plan.calls[at]].hook}`"
         }
         return Val(jet_cli_build_refusal(stop.code, "{named} did not run: {stop.what}", stop.why, None, stop.fix, color))
     }
@@ -119,34 +122,34 @@ JetCLIToolStageMemo: struct {
     markers: [String:[String]],
 }
 
-jet_cli_tool_stage_memo: fn() -> JetCLIToolStageMemo Never! {
+jet_cli_tool_stage_memo: fn() -> JetCLIToolStageMemo {
     JetCLIToolStageMemo{markers: [String:[String]]{}}
 }
 
 // The markers of the `stage` hooks in the snapshot a compile of `document`
 // with `overlays` sees; the members of one package share it, so `memo`
 // keeps it for the rest of the run. A script or a loose file takes its own.
-jet_cli_tool_stage_markers: fn(document: String, overlays: [JetDriverSourceDocument], stage: String, memo: ^JetCLIToolStageMemo) -[FS, Env]> [String] Never! {
+jet_cli_tool_stage_markers: fn(document: String, overlays: [JetDriverSourceDocument], stage: String, memo: ^JetCLIToolStageMemo) -[FS, Env]> [String] {
     root: jet_cli_tool_stage_package_root(document, overlays)
     key: "{stage}\n{root}"
-    if root != "" && memo.markers.get(key) == .Val(known) -> return known
+    if root != "" && memo.markers.get(key) == .Val(known) { return known }
     markers: if jet_cli_prepare_snapshot(document, document, overlays, false) == {
         .Held(snapshot) -> jet_driver_tool_stage_snapshot_markers(snapshot, stage)
         // A compile of the document would stop at the same refusal, so no
         // hook would run.
         .Refused(_) -> [String]{}
     }
-    if root != "" -> memo.markers[key] = markers
+    if root != "" { memo.markers[key] = markers.copy() }
     markers
 }
 
 // The package root whose sources form the snapshot of every member file
 // (jet_cli_prepare_snapshot), or "" for a script or a file with no package.
-jet_cli_tool_stage_package_root: fn(document: String, overlays: [JetDriverSourceDocument]) -[FS, Env]> String Never! {
-    path: cli_files.realpath(document) ?? return ""
-    if jet_cli_entry_is_script(jet_cli_overlay_path(document), overlays) -> return ""
+jet_cli_tool_stage_package_root: fn(document: String, overlays: [JetDriverSourceDocument]) -[FS, Env]> String {
+    path: cli_files.realpath(document) !! return ""
+    if jet_cli_entry_is_script(jet_cli_overlay_path(document), overlays) { return "" }
     root: jet_cli_source_root(path)
-    if !cli_files.is_file(jet_cli_authority_path(root, "package.jet")) -> return ""
+    if !cli_files.is_file(jet_cli_authority_path(root, "package.jet")) { return "" }
     root
 }
 
@@ -158,13 +161,13 @@ jet_cli_tool_stage_package_root: fn(document: String, overlays: [JetDriverSource
 // markers (`memo` keeps those per package) runs hooks: a Doc check of `text`
 // finds them among the modules it imports. Hooks that do not run, or an
 // answer that leaves the file unreadable, stop the file as written.
-jet_cli_fmt_block_hooks: fn(text: ^^String, origin: String, color: Bool, memo: ^JetCLIToolStageMemo) -> JetCLIFmtSource {
+jet_cli_fmt_block_hooks: fn(text: ^^String, origin: String, color: Bool, memo: ^JetCLIToolStageMemo) -> JetCLIFmtSource Err! {
     blocks: jet_driver_tool_stage_blocks(text)
     if blocks.len() == 0 || !jet_cli_tool_stage_imports_package(text) || !cli_files.is_file(origin) {
         return jet_cli_fmt_formatted(text.move())
     }
     ^overlays: [JetDriverSourceDocument]{JetDriverSourceDocument{path: jet_cli_overlay_path(origin), source: text.move()}}
-    if !jet_driver_tool_stage_hooked(blocks, jet_cli_tool_stage_markers(origin, overlays, TOOL_STAGE_FMT_BLOCK, memo)) {
+    if !jet_driver_tool_stage_hooked(blocks, jet_cli_tool_stage_markers(origin, overlays, TOOL_STAGE_FMT_BLOCK, ^memo)) {
         unhooked: overlays.pop() ?? return jet_cli_fmt_formatted("")
         return jet_cli_fmt_formatted(unhooked.source)
     }
@@ -173,9 +176,9 @@ jet_cli_fmt_block_hooks: fn(text: ^^String, origin: String, color: Bool, memo: ^
     if jet_cli_prepare_overlays(origin, origin, overlays, false, None, JetDriverCompileMode.Doc) == {
         .Refused(_) -> {}
         .Prepared(request, _) -> {
-            modules: jet_driver_compile(request).doc_modules
+            modules: jet_driver_compile(request)!.doc_modules
             loop (index, module_ref) in modules {
-                if module_ref.physical_path != overlays[0].path -> next
+                if module_ref.physical_path != overlays[0].path { skip }
                 plan: jet_driver_tool_stage_plan(modules, index, TOOL_STAGE_FMT_BLOCK)
                 bodies = plan.bodies.move()
                 program = plan.program.move()
@@ -183,7 +186,7 @@ jet_cli_fmt_block_hooks: fn(text: ^^String, origin: String, color: Bool, memo: ^
         }
     }
     formatted: overlays.pop() ?? return jet_cli_fmt_formatted("")
-    if bodies.len() == 0 -> return jet_cli_fmt_formatted(formatted.source)
+    if bodies.len() == 0 { return jet_cli_fmt_formatted(formatted.source) }
     // The hooks' program needs no overlay: the file on disk parses as its
     // formatted text does.
     run: jet_cli_tool_stage_run(origin, [JetDriverSourceDocument]{}, TOOL_STAGE_FMT_BLOCK, bodies, program)
@@ -197,9 +200,9 @@ jet_cli_fmt_block_hooks: fn(text: ^^String, origin: String, color: Bool, memo: ^
         loop row in rows.move() {
             ^taken: false
             loop body in answered {
-                if body.at == row.at -> taken = true
+                if body.at == row.at { taken = true }
             }
-            if !taken -> answered.push(row)
+            if !taken { answered.push(row) }
         }
     }
     answered.sort_by(fn(left: JetDriverToolStageItem, right: JetDriverToolStageItem) { right.at <=> left.at })
@@ -207,27 +210,27 @@ jet_cli_fmt_block_hooks: fn(text: ^^String, origin: String, color: Bool, memo: ^
     ^spliced: ""
     ^cursor: bytes.len()
     loop body in answered {
-        if body.at + body.length > cursor -> next
+        if body.at + body.length > cursor { skip }
         spliced = "{body.label}{foundation_byte_text(bytes, body.at + body.length, cursor)}{spliced}"
         cursor = body.at
     }
     spliced = "{foundation_byte_text(bytes, 0, cursor)}{spliced}"
     checked: jet_format_source(spliced, false)
-    if !checked.ok -> return jet_cli_fmt_rejected(checked.diagnostics)
+    if !checked.ok { return jet_cli_fmt_rejected(checked.diagnostics) }
     jet_cli_fmt_formatted(spliced)
 }
 
 // Whether `text` imports a module outside Core: only such a module holds a
 // hook, so a file without one compiles nothing for hooks.
-jet_cli_tool_stage_imports_package: fn(text: String) -> Bool Never! {
+jet_cli_tool_stage_imports_package: fn(text: String) -> Bool {
     parsed: parse_source(text.bytes())
     loop declaration in parsed.program.imports {
         imported: if declaration.kind == {
-            .Module(name, _) -> name
-            .Unqualified(module_alias, _, _, _, _) -> module_alias
+            .Module(name, _) -> ast_name_text(parsed.names, name)
+            .Unqualified(module_alias, _, _, _, _) -> ast_name_text(parsed.names, module_alias)
             .File(_, _) -> "core"
         }
-        if imported.partition(".").head != "core" -> return true
+        if imported.partition(".").head != "core" { return true }
     }
     false
 }

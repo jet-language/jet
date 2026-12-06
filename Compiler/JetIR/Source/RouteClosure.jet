@@ -3,6 +3,7 @@ use jet_foundation.[
     Effect,
     TClosureOp,
     Type,
+    TypeID,
 ]
 
 IRClosureRoute: struct {
@@ -16,32 +17,32 @@ IRClosureRoute: struct {
 
 // A route, as the route tables below return it (a receiver with no route
 // returns None).
-ir_closure_route_row: fn(module_name: String, member: String, symbol: String, arity: Int, borrow_mask: [Bool], route_effect: Effect?) -> IRClosureRoute? Never! {
-    Val(IRClosureRoute{module_name: module_name, member: member, symbol: symbol, arity: arity, borrow_mask: borrow_mask, effect_kind: route_effect})
+ir_closure_route_row: fn(module_name: String, member: String, symbol: String, arity: Int, borrow_mask: [Bool], route_effect: Effect?) -> IRClosureRoute? {
+    Val(IRClosureRoute{module_name: module_name.copy(), member: member.copy(), symbol: symbol.copy(), arity: arity, borrow_mask: borrow_mask.copy(), effect_kind: route_effect.copy()})
 }
 
-ir_closure_receiver_kind: fn(receiver: Type) -> String? {
-    if receiver == {
-        .Tagged(_, inner) -> return ir_closure_receiver_kind(inner)
+ir_closure_receiver_kind: fn(m: IRModule, p: IRProgram, receiver: TypeID) -> String? {
+    if ir_type_view(m, p, receiver) == {
+        .Tagged(_, inner) -> return ir_closure_receiver_kind(m, p, inner)
         .List(_) | .FixedList(_, _) -> return Val("list")
         .Option(_) -> return Val("option")
         .Map(_, _, _) -> return Val("map")
         .Apply(name, args) -> {
-            if args.len() == 1 && (name == "Iter" || name == "ViewIter") -> return Val("iter")
+            if args.len() == 1 && (name == "Iter" || name == "ViewIter") { return Val("iter") }
             if args.len() == 1 && (name == "View" || name == "ViewMut" || name == "ComputeViewMut") {
                 return Val("view")
             }
-            if name == "Tally" -> return Val("bag")
+            if name == "Tally" { return Val("bag") }
             return None
         }
-        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
+        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
     }
 }
 
 // The canonical Prelude route of a collection closure operation on
 // `receiver`; None when its receiver has none.
-ir_collection_closure_route: fn(operation: TClosureOp, receiver: Type) -> IRClosureRoute? Never! {
-    kind: ir_closure_receiver_kind(receiver) ?? return None
+ir_collection_closure_route: fn(m: IRModule, p: IRProgram, operation: TClosureOp, receiver: TypeID) -> IRClosureRoute? {
+    kind: ir_closure_receiver_kind(m, p, receiver) ?? return None
     if operation == {
         .Map -> {
             // #4566 slice 5: the eager list map kernels borrow their source.
@@ -203,7 +204,7 @@ ir_collection_closure_route: fn(operation: TClosureOp, receiver: Type) -> IRClos
     None
 }
 
-ir_closure_route: fn(operation: TClosureOp, receiver: Type) -> IRClosureRoute? Never! {
+ir_closure_route: fn(m: IRModule, p: IRProgram, operation: TClosureOp, receiver: TypeID) -> IRClosureRoute? {
     if operation == {
         .EditDisjoint -> return ir_closure_route_row("core.collections", "edit_disjoint", "jet_edit_disjoint", 3, [Bool]{true, true, false}, None)
         .EachMap -> return ir_closure_route_row("core.map", "each", "jet_map_each", 2, [Bool]{false, false}, None)
@@ -233,6 +234,6 @@ ir_closure_route: fn(operation: TClosureOp, receiver: Type) -> IRClosureRoute? N
         .ViewMap -> return ir_closure_route_row("core.view", "map", "jet_view_map", 2, [Bool]{true, false}, None)
         .UpdateFirst -> return ir_closure_route_row("core.list", "update_first", "jet_list_update_first", 3, [Bool]{true, false, false}, Val(Effect.Mem))
         .Partition -> return ir_closure_route_row("core.list", "partition", "jet_list_partition", 2, [Bool]{false, false}, None)
-        .Map | .MapMut | .TryMap | .Filter | .TryFilter | .Each | .EachMut | .TryEach | .Find | .Any | .BagAny | .All | .Reduce | .TakeWhile | .SkipWhile | .FlatMap | .Position | .MinBy | .MaxBy | .GroupBy | .CountBy | .FilterMap | .Scan | .OptionMap -> return ir_collection_closure_route(operation, receiver)
+        .Map | .MapMut | .TryMap | .Filter | .TryFilter | .Each | .EachMut | .TryEach | .Find | .Any | .BagAny | .All | .Reduce | .TakeWhile | .SkipWhile | .FlatMap | .Position | .MinBy | .MaxBy | .GroupBy | .CountBy | .FilterMap | .Scan | .OptionMap -> return ir_collection_closure_route(m, p, operation, receiver)
     }
 }

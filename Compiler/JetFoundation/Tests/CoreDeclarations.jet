@@ -37,18 +37,18 @@ use {
 }
 
 // Compiler/Prelude/Core.rows as the checkout has it.
-core_declarations_core: fn() -[FS]> String Never! {
-    core_declarations_files.read(CORE_DECLARATIONS_CORE_PATH) ?? panic("{CORE_DECLARATIONS_CORE_PATH} did not read")
+core_declarations_core: fn() -[FS]> String {
+    core_declarations_files.read(CORE_DECLARATIONS_CORE_PATH) !! panic("{CORE_DECLARATIONS_CORE_PATH} did not read")
 }
 
 // Core.rows `source`'s declarations, read with the build's other inputs.
 core_declarations_fixture: fn(source: String) -[FS]> CoreDeclarations CoreDeclarationError! {
-    parts: core_declarations_files.read(CORE_DECLARATIONS_PARTS_PATH) ?? panic("{CORE_DECLARATIONS_PARTS_PATH} did not read")
-    core_declarations_read(source, parts, CORE_DECLARATIONS_SYNTAX_FILES, CORE_DECLARATIONS_RUNTIME_FILES, EFFECT_VOCABULARY_ROWS)
+    parts: core_declarations_files.read(CORE_DECLARATIONS_PARTS_PATH) !! panic("{CORE_DECLARATIONS_PARTS_PATH} did not read")
+    core_declarations_read(source, parts, CORE_DECLARATIONS_SYNTAX_FILES, CORE_DECLARATIONS_RUNTIME_FILES, EFFECT_VOCABULARY_ROWS)!
 }
 
 // The error text reading Core.rows `source` reports, or "".
-core_declarations_error: fn(source: String) -[FS]> String Never! {
+core_declarations_error: fn(source: String) -[FS]> String {
     if core_declarations_fixture(source) == {
         .Ok(_) -> ""
         .Err(error) -> error.message
@@ -57,30 +57,30 @@ core_declarations_error: fn(source: String) -[FS]> String Never! {
 
 // The text of every source `declared` names (its source rows and parts), as
 // the checkout has it.
-core_declarations_sources: fn(declared: CoreDeclarations) -[FS]> [CoreDeclarationFile] Never! {
+core_declarations_sources: fn(declared: CoreDeclarations) -[FS]> [CoreDeclarationFile] {
     ^paths: [String]{}
     loop row in declared.source_rows {
-        if !paths.contains(row.path) -> paths.push(row.path.copy())
+        if !paths.contains(row.path) { paths.push(row.path.copy()) }
     }
     loop part in declared.parts {
-        if !paths.contains(part.path) -> paths.push(part.path.copy())
+        if !paths.contains(part.path) { paths.push(part.path.copy()) }
     }
     if !paths.contains(CORE_DECLARATIONS_ENCODING_PATH) {
         paths.push(CORE_DECLARATIONS_ENCODING_PATH)
     }
-    loop path in paths -> CoreDeclarationFile{path: path.copy(), text: core_declarations_files.read(path) ?? panic("{path} did not read")}
+    [loop path in paths { CoreDeclarationFile{path: path.copy(), text: core_declarations_files.read(path) !! panic("{path} did not read")} }]
 }
 
-core_declarations_type_in: fn(declared: CoreDeclarations, module_name: String, name: String) -> CoreDeclarationType Never! {
+core_declarations_type_in: fn(declared: CoreDeclarations, module_name: String, name: String) -> CoreDeclarationType {
     owner: core_declarations_module(declared.modules, module_name) ?? panic("Core.rows declares no {module_name}")
     loop leaf in owner.types {
-        if leaf.name == name -> return leaf.copy()
+        if leaf.name == name { return leaf.copy() }
     }
     panic("{module_name} exports no type {name}")
 }
 
 // The runtime unit the `core.text` wrapper `member` of `text` calls, or "".
-core_declarations_wrapper: fn(text: String, member: String) -> String Never! {
+core_declarations_wrapper: fn(text: String, member: String) -> String {
     lines: core_decl_source_lines(text)
     core_decl_wrapper_unit(lines, core_decl_source_locals(lines, [String]{"core.text.runtime.copy"}), "core.text", member)
 }
@@ -115,21 +115,21 @@ core_declarations_wrapper: fn(text: String, member: String) -> String Never! {
     defining: "JetDataPlotAggregate:plain(Sum|Mean|Count|Min|Max)"
     changed: source.replace(defining, "JetDataPlotAggregate:plain(None|Count|Sum|Mean|Min|Max)")
     assert(changed != source)
-    reordered: core_declarations_fixture(changed) ?? panic("the reordered variants were refused: {err.message}")
+    reordered: core_declarations_fixture(changed) !! panic("the reordered variants were refused: {err.message}")
     assert_eq(core_declarations_type_in(reordered, "core.data.plot", "JetDataPlotAggregate").variants, [String]{"None", "Count", "Sum", "Mean", "Min", "Max"})
     assert(core_declarations_error(source.replace("JetDataPlotAggregate:from(core.data)", "JetDataPlotAggregate:from(core.missing)")).contains("unknown Core type reference `core.missing.JetDataPlotAggregate`"))
     assert(core_declarations_error(source.replace(defining, "JetDataPlotAggregate:from(core.data.plot)")).contains("cyclic Core type reference"))
     // A private nominal is owned by its source module without joining the
     // module's public types, and still needs its exact source declaration.
     loop row in CORE_DECLARATIONS.source_rows {
-        if row.module_name == "core.time" -> assert(row.owned_types.contains("ExpiringValue"))
+        if row.module_name == "core.actor" { assert(row.owned_types.contains("Envelope")) }
     }
-    assert(!(core_declarations_module(CORE_DECLARATIONS.modules, "core.time") ?? panic("no core.time")).types.any(fn(leaf) { leaf.name == "ExpiringValue" }))
-    hidden_source: source.replace("TimeError, ExpiringValue", "TimeError, MissingPrivateType")
+    assert(!(core_declarations_module(CORE_DECLARATIONS.modules, "core.actor") ?? panic("no core.actor")).types.any(fn(leaf) { leaf.name == "Envelope" }))
+    hidden_source: source.replace("Strategy, Envelope", "Strategy, MissingPrivateType")
     assert(hidden_source != source)
-    hidden: core_declarations_fixture(hidden_source) ?? panic("the hidden type was refused early: {err.message}")
-    assert(core_declarations_source_problems(hidden, core_declarations_sources(hidden)).any(fn(problem) { problem.contains("does not declare owned type `core.time.MissingPrivateType`") }))
-    dropped: core_declarations_fixture(source.replace("format_row ETF core.encoding.eetf ETF\n", "")) ?? panic("the dropped format row was refused early: {err.message}")
+    hidden: core_declarations_fixture(hidden_source) !! panic("the hidden type was refused early: {err.message}")
+    assert(core_declarations_source_problems(hidden, core_declarations_sources(hidden)).any(fn(problem) { problem.contains("does not declare owned type `core.actor.MissingPrivateType`") }))
+    dropped: core_declarations_fixture(source.replace("format_row ETF core.encoding.eetf ETF\n", "")) !! panic("the dropped format row was refused early: {err.message}")
     assert(core_declarations_source_problems(dropped, core_declarations_sources(dropped)).any(fn(problem) { problem.contains("differ from the format_row lines") }))
 }
 
@@ -139,8 +139,21 @@ core_declarations_wrapper: fn(text: String, member: String) -> String Never! {
     // declares and Core/Data/Plot.jet does not.
     copied_source: source.replace("JetDataPlotAggregate:from(core.data)", "JetDataPlotAggregate:plain(Sum|Mean|Count|Min|Max)")
     assert(copied_source != source)
-    copied: core_declarations_fixture(copied_source) ?? panic("the copied leaf was refused early: {err.message}")
+    copied: core_declarations_fixture(copied_source) !! panic("the copied leaf was refused early: {err.message}")
     assert(core_declarations_source_problems(copied, core_declarations_sources(copied)).any(fn(problem) { problem.contains("Core type leaf JetDataPlotAggregate of core.data.plot is declared by none of its sources") }))
+}
+
+#Test("a Core area that holds runtime units declares its runtime namespace priv(package)") {
+    sources: core_declarations_sources(CORE_DECLARATIONS)
+    assert(!core_declarations_source_problems(CORE_DECLARATIONS, sources).any(fn(problem) { problem.contains("holds runtime units") }))
+    opened: [loop file in sources {
+        if file.path == "Core/Text/Text.jet" {
+            CoreDeclarationFile{path: file.path.copy(), text: file.text.replace("priv(package) runtime: module", "runtime: module")}
+        } else {
+            CoreDeclarationFile{path: file.path.copy(), text: file.text.copy()}
+        }
+    }]
+    assert(core_declarations_source_problems(CORE_DECLARATIONS, opened).any(fn(problem) { problem.contains("Core area `core.text` holds runtime units") }))
 }
 
 #Test("error_types lists every exported type its source marks #Error and nothing else") {
@@ -148,11 +161,11 @@ core_declarations_wrapper: fn(text: String, member: String) -> String Never! {
     assert(CORE_DECLARATIONS.error_types.contains("NetError") && CORE_DECLARATIONS.error_types.contains("TaskFailure"))
     dropped_source: source.replace("ModError, NetError, MIMEError", "ModError, MIMEError")
     assert(dropped_source != source)
-    dropped: core_declarations_fixture(dropped_source) ?? panic("the dropped error type was refused early: {err.message}")
+    dropped: core_declarations_fixture(dropped_source) !! panic("the dropped error type was refused early: {err.message}")
     assert(core_declarations_source_problems(dropped, core_declarations_sources(dropped)).any(fn(problem) { problem.contains("Core type leaf NetError of core.net is declared #Error by its sources") }))
     stray_source: source.replace("error_types {{ AppError, ", "error_types {{ AppError, NetErrorDetail, ")
     assert(stray_source != source)
-    stray: core_declarations_fixture(stray_source) ?? panic("the stray error type was refused early: {err.message}")
+    stray: core_declarations_fixture(stray_source) !! panic("the stray error type was refused early: {err.message}")
     assert(core_declarations_source_problems(stray, core_declarations_sources(stray)).any(fn(problem) { problem.contains("error_types lists NetErrorDetail") }))
     assert(core_declarations_error(source.replace("error_types {{ AppError, ", "error_types {{ AppError, AppError, ")).contains("Core error_types declarations contain a duplicate: AppError"))
 }
@@ -161,23 +174,23 @@ core_declarations_wrapper: fn(text: String, member: String) -> String Never! {
     ^roots: [EffectVocabularyRow]{}
     names: [String]{"Mem", "Panic", "Unsafe", "Net", "FS", "IO", "DB", "Time", "Rand", "Env", "Exec", "Log", "GPU", "FFI"}
     loop name in names {
-        roots.push(EffectVocabularyRow{name: name, irreversible: name == "Net" || name == "FS" || name == "Exec" || name == "FFI", kernel: [String]{}})
+        roots.push(EffectVocabularyRow{name: name.copy(), irreversible: name == "Net" || name == "FS" || name == "Exec" || name == "FFI", kernel: [String]{}})
     }
     assert_eq(core_decl_effect_roots_problem(roots), "")
     assert_eq(core_decl_effect_roots_problem(EFFECT_VOCABULARY_ROWS), "")
     roots.push(EffectVocabularyRow{name: "Secret", irreversible: true, kernel: [String]{}})
     assert(core_decl_effect_roots_problem(roots).contains("must be Net, FS, Exec, and FFI"))
-    without_mem: loop row in roots if row.name != "Mem" -> row.copy()
+    without_mem: [loop row in roots if row.name != "Mem" { row.copy() }]
     assert(core_decl_effect_roots_problem(without_mem).contains("deny-only root Mem is not declared"))
-    without_unsafe: loop row in roots if row.name != "Unsafe" -> row.copy()
+    without_unsafe: [loop row in roots if row.name != "Unsafe" { row.copy() }]
     assert(core_decl_effect_roots_problem(without_unsafe).contains("deny-only root Unsafe is not declared"))
 }
 
 #Test("list bodies, owned wrappers and source names read as the build reads them") {
     ^constants: CoreDeclTexts{}
-    core_decl_text_put(constants, "TYPE_PTR", "Ptr")
-    core_decl_text_put(constants, "MEM_COPY", "copy")
-    body: core_decl_list_body("X: 1\nTIERS: [{{name: String, note: String}}]{{\n    {{name: TYPE_PTR, note: \"a {{ brace\"}},\n    {{name: Syntax.MEM_COPY}},\n    {{name: \"zero\"}},\n}}\n", "TIERS: ", "fixture") ?? panic("the list body was refused: {err.message}")
+    core_decl_text_put(^constants, "TYPE_PTR", "Ptr")
+    core_decl_text_put(^constants, "MEM_COPY", "copy")
+    body: core_decl_list_body("X: 1\nTIERS: [{{name: String, note: String}}]{{\n    {{name: TYPE_PTR, note: \"a {{ brace\"}},\n    {{name: Syntax.MEM_COPY}},\n    {{name: \"zero\"}},\n}}\n", "TIERS: ", "fixture") !! panic("the list body was refused: {err.message}")
     assert_eq(core_decl_resolve_items(body, constants), [String]{"Ptr", "a {{ brace", "copy", "zero"})
     assert(core_decl_list_body("TIERS: [Row]{{\n", "TIERS: ", "fixture") == .Err(_))
     import_unit: "use kernel: core.text.runtime.copy\n"
@@ -186,12 +199,12 @@ core_declarations_wrapper: fn(text: String, member: String) -> String Never! {
     assert_eq(core_declarations_wrapper("{import_unit}#Unsafe(\"validated carrier\") copy: fn() -> Int {{ kernel.copy() }}\n", "copy"), "core.text.runtime.copy")
     // Nor does a dotted attribute with a case argument, as a role marks a declaration.
     assert_eq(core_declarations_wrapper("use raw_copy: core.text.runtime.copy.copy\n#Builtin.Role(.HookPoint) copy: fn() -> Int {{ raw_copy() }}\n", "copy"), "core.text.runtime.copy")
-    assert_eq(core_decl_member_fn_name("#Builtin.Role(.DecisionPoint) decision_point: fn<T, E>(policy: HookPolicy) -> DecisionHook<T, E> Never! {{"), "decision_point")
+    assert_eq(core_decl_member_fn_name("#Builtin.Role(.DecisionPoint) decision_point: fn<T, E>(policy: HookPolicy) -> DecisionHook<T, E> {{"), "decision_point")
     // Quoted text and nested parentheses stay inside their argument list.
-    assert_eq(core_decl_member_fn_name("#Doc(\"a ) paren\") #Builtin.Role(.EventPoint) point: fn<T>() -> Event<T> Never! {{"), "point")
+    assert_eq(core_decl_member_fn_name("#Doc(\"a ) paren\") #Builtin.Role(.EventPoint) point: fn<T>() -> Event<T> {{"), "point")
     assert_eq(core_decl_member_fn_name("#Builtin.Role(.HookPoint hook_point: fn() -> Int {{"), "")
     // A private member is a member its module owns, with or without attributes.
-    assert_eq(core_decl_member_fn_name("priv __cli_bool_of: fn(value: String?) -> Bool Never! {{"), "__cli_bool_of")
+    assert_eq(core_decl_member_fn_name("priv __cli_bool_of: fn(value: String?) -> Bool {{"), "__cli_bool_of")
     assert_eq(core_decl_member_fn_name("#Builtin.Role(.UnixConnect) priv __unix_connect_entry: fn(path: String) -> Int {{"), "__unix_connect_entry")
     // A unit member alias names the same unit, in a `use` line or block.
     assert_eq(core_declarations_wrapper("use raw_copy: core.text.runtime.copy.copy\ncopy: fn() -> Int {{ raw_copy() }}\n", "copy"), "core.text.runtime.copy")

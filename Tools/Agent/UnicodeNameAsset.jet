@@ -25,7 +25,7 @@ RECORD_STRIDE: 11
 
 // The little-endian unsigned word of `width` 3 or 4 bytes at `at`; the caller
 // has checked the extent.
-word: fn(bytes: [U8], at: Int, width: Int) -> Int Never! {
+word: fn(bytes: [U8], at: Int, width: Int) -> Int {
     if width == 3 {
         return (binary.unpack_u16le(bytes, at) ?? 0) + (binary.unpack_u8(bytes, at + 2) ?? 0) * 65536
     }
@@ -33,13 +33,13 @@ word: fn(bytes: [U8], at: Int, width: Int) -> Int Never! {
 }
 
 // Every way the asset departs from the retired decision tree; empty when it matches.
-asset_failures: fn(bytes: [U8]) -> [String] Never! {
+asset_failures: fn(bytes: [U8]) -> [String] {
     ^failures: [String]{}
     if bytes.len() < 40 {
         return [String]{"UNICODE_NAME_INDEX header is truncated ({bytes.len()} bytes)"}
     }
     magic: String.from_bytes_lossy(bytes[0..<4])
-    if magic != "JUCD" -> failures.push("magic is {magic}, expected JUCD")
+    if magic != "JUCD" { failures.push("magic is {magic}, expected JUCD") }
     if word(bytes, 12, 4) != 8 {
         failures.push("kind {word(bytes, 12, 4)}, expected 8 (UTF-8 names)")
     }
@@ -49,11 +49,11 @@ asset_failures: fn(bytes: [U8]) -> [String] Never! {
     if word(bytes, 36, 4) != bytes.len() {
         failures.push("extent {word(bytes, 36, 4)}, expected {bytes.len()}")
     }
-    if failures.len() > 0 -> return failures
+    if failures.len() > 0 { return failures }
     count: word(bytes, 16, 4)
     records: word(bytes, 24, 4)
     pool: word(bytes, 28, 4)
-    if count != TREE_ROWS -> failures.push("{count} rows, expected {TREE_ROWS}")
+    if count != TREE_ROWS { failures.push("{count} rows, expected {TREE_ROWS}") }
     ^rows: [String]{}
     ^previous: -1
     loop row in 0..<count {
@@ -69,7 +69,7 @@ asset_failures: fn(bytes: [U8]) -> [String] Never! {
             failures.push("row {row} name extent")
             return failures
         }
-        if scalar <= previous -> failures.push("not sorted at row {row}")
+        if scalar <= previous { failures.push("not sorted at row {row}") }
         previous = scalar
         rows.push("{scalar}\t{String.from_bytes_lossy(bytes[start..<end])}\n")
     }
@@ -82,12 +82,12 @@ asset_failures: fn(bytes: [U8]) -> [String] Never! {
         failures.push("last row is {rows[rows.len() - 1].trim_end()}, expected {expected_last.trim_end()}")
     }
     digest: crypto.sha256(rows.join("").bytes()).hex()
-    if digest != TREE_SHA256 -> failures.push("row digest {digest}, expected {TREE_SHA256}")
+    if digest != TREE_SHA256 { failures.push("row digest {digest}, expected {TREE_SHA256}") }
     failures
 }
 
 run: fn() {
-    bytes: files.read_bytes(ASSET_PATH) ?? process.fail(1, "unicode-name-asset: cannot read {ASSET_PATH}: {err}")
+    bytes: files.read_bytes(ASSET_PATH) !! process.fail(1, "unicode-name-asset: cannot read {ASSET_PATH}: {err:Debug}")
     failures: asset_failures(bytes)
     if failures.len() > 0 {
         process.fail(1, failures.map(fn(failure) { "unicode-name-asset: {failure}" }).join("\n"))
@@ -96,6 +96,6 @@ run: fn() {
 }
 
 #Test("UNICODE_NAME_INDEX carries the retired decision tree's exact names") {
-    bytes: files.read_bytes(ASSET_PATH) ?? panic("cannot read {ASSET_PATH}: {err}")
+    bytes: files.read_bytes(ASSET_PATH) !! panic("cannot read {ASSET_PATH}: {err:Debug}")
     assert_eq(asset_failures(bytes).join("\n"), "")
 }

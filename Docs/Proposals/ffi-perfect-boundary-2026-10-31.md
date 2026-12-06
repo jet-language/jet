@@ -164,7 +164,7 @@ fn run() {
     loop note in load(db)? {
         print("{note.id}: {note.body}")
     }
-    if db.exec("insert into nope values (1)") == .Err(e) -> print("error: {e}")
+    if db.exec("insert into nope values (1)") == .Err(e) { print("error: {e}") }
 }   // stmt closed at the end of load, db closed here
 ```
 
@@ -181,9 +181,7 @@ few PROPOSED markers. It is not compiler code.
 ```jet
 // jetpack:c/sqlite3@3.46 pack, file sqlite3.jet (PROPOSED shape)
 #Import module c.sqlite3 {
-    #Close(sqlite3_close_v2)
     struct Database = "sqlite3"
-    #Close(sqlite3_finalize)
     struct Statement = "sqlite3_stmt"
 
     #Check(status_open)
@@ -198,6 +196,20 @@ few PROPOSED markers. It is not compiler code.
     fn Statement.column_text(self, col: I32) -> View<str> from self = "sqlite3_column_text"
 }
 
+impl Database.Close {
+    close: fn(^^self) Never! {
+        sqlite3_close_v2(self)
+        Ok(())
+    }
+}
+
+impl Statement.Close {
+    close: fn(^^self) Never! {
+        sqlite3_finalize(self)
+        Ok(())
+    }
+}
+
 #Error
 enum SqliteError {
     Sql(code: I32, message: String)
@@ -205,8 +217,8 @@ enum SqliteError {
 }
 
 fn status(code: I32, db: Database) SqliteError! {
-    if code == SQLITE_OK -> return Ok()
-    if code == SQLITE_BUSY -> return Err(SqliteError.Busy)
+    if code == SQLITE_OK { return Ok() }
+    if code == SQLITE_BUSY { return Err(SqliteError.Busy) }
     Err(SqliteError.Sql(code: code, message: errmsg(db)))
 }
 ```
@@ -217,7 +229,7 @@ What the pack's rows mean, all checked against `sqlite3.h` when the pack is merg
   (D-FFI-AUTO1). The `int` result goes through `status_open`, and the handle closes with
   `sqlite3_close_v2`. A failed open still closes the half-made handle.
 - `struct Database = "sqlite3"` names a C opaque type with a Jet name. It is PROPOSED; today the
-  binder names it from the C typedef, and `#Close(fn)` sits on the row that returns the handle.
+  binder names it from the C typedef, and the handle type's `impl Close` names its close function.
 - `fn Database.exec(...)` is an external inherent method, the spelling the spec already allows
   for methods. Here it is PROPOSED for import rows.
 - `prepare` returns a `Statement` that is a view of the database (`-> Statement from self`,
@@ -281,7 +293,7 @@ Where Jet is ahead:
 
 Status: **PROPOSED**. Pieces that exist today:
 
-- `#Close(fn)` on generated handles (`opaque_handles/.jet/bindings/c/z.jet`);
+- `impl Close` on generated handles (`opaque_handles/.jet/bindings/c/z.jet`);
 - `c@nixpkgs:` deps;
 - scope-end `Close` (`Examples/features/memory/scope_close_safety_net.jet`);
 - view returns with `from` for Jet functions.
@@ -422,9 +434,9 @@ fn run() {
     compares := 0
     libc.qsort(&rows, (a, b) -> {
         compares += 1
-        if descending -> b.score <=> a.score else -> a.score <=> b.score
+        if descending { b.score <=> a.score } else { a.score <=> b.score }
     })
-    loop r in rows -> print("{r.name} {r.score}")
+    loop r in rows { print("{r.name} {r.score}") }
     print("compares {compares}")
 }
 ```
@@ -477,7 +489,7 @@ fn run() {
     clock :: tk.start(interval_ms: 10)
     sub :: clock.on_tick((event) -> {
         seen += 1
-        if seen == 3 -> event.stop()
+        if seen == 3 { event.stop() }
     })
     clock.wait_stopped()
     print("ticks {seen}")
@@ -581,7 +593,7 @@ hello
 
 ```text
 $ jet inspect bind "string.h" --row strdup
-  #Close(free) fn strdup(s: String) -> String = "strdup"   result owned by caller [header: __attribute__((malloc(free)))] -> copy, free once
+  fn strdup(s: String) -> String = "strdup"   result owned by caller, freed with free [header: __attribute__((malloc(free)))] -> copy, free once
 ```
 
 If you return the borrowed view from the function that owns the image, Jet rejects it:
@@ -607,7 +619,7 @@ and warn.
 ```text
 Warning: W3230: `legacy_name` returns `char*` and nothing says who frees it; Jet copies it and frees nothing.
  Why: freeing memory the library still owns would crash; never freeing memory you own leaks.
- Fix: If the caller frees it, add `#Close(free)` to the row (or to the pack); if it is borrowed, add `#Borrowed`.
+ Fix: If the caller frees it, record its free function as the row's close fact in the pack; if it is borrowed, add `#Borrowed`.
 More: jet-lang.dev/e/W3230
 ```
 
@@ -625,7 +637,7 @@ unsafe { libc::free(p as *mut c_void) };                 // forget this: leak; d
 Where Jet is ahead: the facts come from the header (`malloc(free)`) and the pack, and Jet's
 existing `Close` and view rules enforce them. No user code is `unsafe`.
 
-Status: **PROPOSED**. `#Close(fn)` on handles exists. `#Close(free)` on text, `#Borrowed`, view
+Status: **PROPOSED**. `impl Close` on handles exists. Close facts on text, `#Borrowed`, view
 returns from foreign rows and W3230 are new. Today a `String` return "is copied and never freed"
 with no warning (spec).
 
@@ -666,7 +678,7 @@ fn run() {
     &shelf.add(item: "nut", count: 5)?
     print("{shelf.owner()}: {shelf.names()}")
 
-    if &shelf.add(item: "gear", count: -1) == .Err(e) -> print("refused: {e}")
+    if &shelf.add(item: "gear", count: -1) == .Err(e) { print("refused: {e}") }
 
     print(inv.clamp_to<I32>(15, 0, 10))
     print(inv.clamp_to<F64>(-0.5, 0.0, 1.0))
@@ -749,11 +761,11 @@ fn run() {
     pattern :: re.Regex.new("(\\w+)@(\\w+)\\.com")?
     text :: "write to ada@example.com or bo@test.com"
     loop m in pattern.captures_iter(text) {
-        user :: m.get(1) ?? next                     // a missing group skips this match
-        host :: m.get(2) ?? next
+        user :: m.get(1) ?? skip                     // a missing group skips this match
+        host :: m.get(2) ?? skip
         print("{user.as_str()} at {host.as_str()}")
     }
-    if re.Regex.new("(unclosed") == .Err(e) -> print("bad pattern: {e}")
+    if re.Regex.new("(unclosed") == .Err(e) { print("bad pattern: {e}") }
 }
 ```
 
@@ -796,7 +808,7 @@ works.
 
 Status: **PARTIAL**. A Rust bridge exists: `Compiler/JetDriver/Source/Driver/RustForeign.jet` and
 `Jetpack/Integrations/Source/Foreign/RustBridge/`. It takes by-value types, plus `&`, `^` and
-`#Close`. D-FFI-RUST1=A limits user Rust to static musl x86_64 Linux and keeps Cargo external.
+`impl Close` handles. D-FFI-RUST1=A limits user Rust to static musl x86_64 Linux and keeps Cargo external.
 Ballot D-FFI-RUST2 proposes the pinned toolchain on every target, rustdoc-based reading,
 iterators and `dyn` traits.
 
@@ -822,7 +834,7 @@ fn run() {
     scaled :: (arr * 10.0).to_list<F64>()         // result comes back as a Jet list
     print(scaled[0..3])
 
-    if np.linalg.inv(np.zeros((2, 2))) == .Err(e) -> print("python said: {e}")
+    if np.linalg.inv(np.zeros((2, 2))) == .Err(e) { print("python said: {e}") }
 }
 ```
 
@@ -956,11 +968,11 @@ enum TallyError {
 }
 
 #Export(c) fn summarize(items: [Item]) -> Report TallyError! {
-    if items.len() == 0 -> return Err(TallyError.Empty)
+    if items.len() == 0 { return Err(TallyError.Empty) }
     total := I64{0}
     loop i := 0, i < items.len(), i + 1 {
         qty :: items[i].qty
-        if qty < 0 -> return Err(TallyError.Negative(index: i))
+        if qty < 0 { return Err(TallyError.Negative(index: i)) }
         total += qty                                  // I32 widens to I64 implicitly
     }
     Ok(Report{total: total, names: items.map((it) -> it.name)})
@@ -1337,7 +1349,7 @@ fn native_version(path: String) -> I32 ffi.FFIError! {
 
 fn run() {
     print(native_version("./plugins/libdemo.so") ?? -1)
-    if native_version("./plugins/libold.so") == .Err(e) -> print(e)
+    if native_version("./plugins/libold.so") == .Err(e) { print(e) }
 
     policy :: Authority.from_rights(["FS.Read:assets"])
     math :: plugin.load("plugins/mathkit.wasm", policy)     // typed by the plugin's frozen exports
@@ -1542,7 +1554,7 @@ to one `[U8]`, so the Jet row has only fixed-width types:
 use xx :: c.xxhash // xxhash's C source comes from Jetpack
 
 KEYWORD_HASHES :: comptime {
-    loop k in ["fn", "loop", "use", "struct"] -> xx.XXH64(k.bytes(), seed: 0)
+    loop k in ["fn", "loop", "use", "struct"] { xx.XXH64(k.bytes(), seed: 0) }
 }
 
 fn run() { print(KEYWORD_HASHES[0]) }
@@ -1602,13 +1614,13 @@ fn run() {
 
     loop !rl.WindowShouldClose() {
         dt :: rl.GetFrameTime()
-        if rl.IsKeyDown(.KEY_LEFT) -> player.x -= 300.0 * dt
-        if rl.IsKeyDown(.KEY_RIGHT) -> player.x += 300.0 * dt
+        if rl.IsKeyDown(.KEY_LEFT) { player.x -= 300.0 * dt }
+        if rl.IsKeyDown(.KEY_RIGHT) { player.x += 300.0 * dt }
         if rl.GetRandomValue(0, 20) == 0 {
             x :: F32.from_i32(rl.GetRandomValue(0, 800))          // destination-owned conversion
             &rocks.push(Rock{pos: rl.Vector2{x: x, y: -20.0}, speed: 200.0})
         }
-        loop r in &rocks -> r.pos.y += r.speed * dt
+        loop r in &rocks { r.pos.y += r.speed * dt }
         if rocks.any((r) -> rl.CheckCollisionCircles(r.pos, 12.0, player, 16.0)) {
             rl.PlaySound(boom)
             rocks = [Rock]{}
@@ -1619,7 +1631,7 @@ fn run() {
         frame :: rl.BeginDrawing()                    // Close: EndDrawing at scope end [pack]
         rl.ClearBackground(rl.RAYWHITE)
         rl.DrawTextureV(ship, player, rl.WHITE)
-        loop r in rocks -> rl.DrawCircleV(r.pos, 12.0, rl.DARKGRAY)
+        loop r in rocks { rl.DrawCircleV(r.pos, 12.0, rl.DARKGRAY) }
         rl.DrawText("score {score}", 10, 10, 20, rl.MAROON)
     }
 }
@@ -1685,7 +1697,7 @@ pack, so that any raylib function works, is PROPOSED. The raylib pack's `.Main` 
 ```text
            your Jet code:  use c.sqlite3 as sql   ·   #Export(c) fn …   ·   isolate: { lib: .Wasm }
                                    │                         │                         │
- L3 wrappers   generated Jet functions + packs (facts, #Check, #Close, view returns, names)
+ L3 wrappers   generated Jet functions + packs (facts, #Check, close facts, view returns, names)
                                    │                         │
  L2 readers / writers   ordinary packages: c, cpp, rust, py, js, …  (D-FFI-BINDER1)
                          readers turn an interface into rows; writers turn exports into host APIs
@@ -1734,7 +1746,7 @@ fn by_hand() -> I32 ffi.FFIError! {
 
 fn errno_example(path: String) -> Int ffi.FFIError! {
     fd :: libc.open(path, libc.O_RDONLY, capture: .Errno)          // (I32, errno) read on the same thread
-    if fd.value < 0 -> return Err(ffi.FFIError.Os(fd.errno))
+    if fd.value < 0 { return Err(ffi.FFIError.Os(fd.errno)) }
     Ok(fd.value)                                                    // I32 widens to Int
 }
 
@@ -1760,8 +1772,8 @@ fn wait_for_c(job: libjob.Job) -> [U8] {
 |---|---|---|
 | nullability | non-null, nullable | nullable, so `T?` (D-FFI-CMAP1) |
 | extent | `counted_by(n)`, `sized_by(n)`, NUL-terminated, fixed `[T; N]` | refuse the list shape, keep the native pointer under `--shape native` |
-| result ownership | owned by caller (`#Close(fn)`), borrowed (`#Borrowed`), view of owner (`from x`) | text copied, nothing freed, W3230 |
-| handle release | `#Close(fn)` | no auto-close; the handle is still opaque and safe to pass |
+| result ownership | owned by caller (a close fact naming its free function), borrowed (`#Borrowed`), view of owner (`from x`) | text copied, nothing freed, W3230 |
+| handle release | `impl Close` on the handle type | no auto-close; the handle is still opaque and safe to pass |
 | invalidation | which calls end a view (they take `&owner`) | generation check on access |
 | failure | `#Check(fn)`, errno, `GetLastError`, exceptions | the raw status is returned as `I32` and must be used |
 | callback retention | call-scoped, retained until `fn`, forever | retained: managed registration (D-FFI-CALLBACK2) |
@@ -2048,7 +2060,7 @@ Code facts come from the dev worktree at df84747616.
 | native C call lowering | direct scalar calls, `String` copied, `&` scalar and `&` struct out-slots (`BuildForeign.jet`); callbacks, close adapters and variadics refused | all shapes in G3–G5 |
 | `use "src/x.c"` | link closure compiles `.c` inputs (`ForeignLink.jet`) | Clang reads the source (D-FFI-CINPUT1, ratified) |
 | `#FFI(c)`, `#FFI(asm)` | built (`inline_c.jet`, `inline_asm.jet`) | unchanged; E3222 names both sides |
-| `#Close(fn)` on handles | built in bindgen output; scope-end `Close` built | also on text and list results |
+| `impl Close` on handles | built in bindgen output; scope-end `Close` built | also on text and list results |
 | facts in header comments | fixture format in `Examples/ffi/adaptations/*.h` | one of five fact sources |
 | packs, `#Check`, foreign view returns, method rows | none | PROPOSED (D-FFI-PACK1) |
 | capturing callbacks | E3203 (`Tests/UI/cffi_callback_capture`) | call-scoped closures (D-FFI-CALLBACK3) |
@@ -2070,7 +2082,7 @@ Code facts come from the dev worktree at df84747616.
 |---|---|---|
 | D-FFI-UNIFY1, D-FFI-ONE1, D-FFI-BINDER1, D-FFI-RUSTIMPORT1, D-FFI-CINPUT1, D-CIMPORT1 | ratified | kept as written |
 | D-FFI-CMAP1 (`T?`, counted lists) | ratified | kept; G3 |
-| D-FFI-CAP1 (`&`, `^`, `#Close`) | ratified | kept; `#Close` extended to text and lists (D-FFI-PACK1) |
+| D-FFI-CAP1 (`&`, `^`, handle close) | ratified | kept; handles close through `impl Close`; close facts extended to text and lists (D-FFI-PACK1) |
 | D-FFI-CONTRACT1, D-FFI-AUTO1, D-FFI-GUEST1, D-FFI-CALLBACK2 | ratified | kept; packs are a fact source under CONTRACT1; G15 uses AUTO1's freeze |
 | D-FFI-PRIMS1 (`core.ffi`) | ratified | kept; G14, G17 |
 | D-FFI-CPP1, D-FFI-JS1, D-EMBED2 | ratified | kept; G6, G9, G10 |
@@ -2088,7 +2100,7 @@ Code facts come from the dev worktree at df84747616.
 Implementation order once ratified, each step usable on its own:
 
 1. Clang reader, flags, and DWARF check.
-2. `#Check`, `#Close` on text, view returns, and packs (with sqlite, libpng, raylib, libc and
+2. `#Check`, close facts on text, view returns, and packs (with sqlite, libpng, raylib, libc and
    libm packs).
 3. Call-scoped closures.
 4. VOUCH2.

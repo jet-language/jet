@@ -1,10 +1,14 @@
 // `jet build Compiler/`: the toolchain. The `jet` executable is JetCLI's run
 // entry, compiled with every package it depends on (JetCLI/package.jet lists
-// them). The `prelude-sources`, `lexer-keywords` and `compiler-value-methods`
-// steps first regenerate the sources that copy or project other sources
-// (Toolchain/PreludeSources.jet, Toolchain/LexerKeywordRows.jet,
-// Toolchain/CompilerValueMethods.jet); git keeps them, so a stale one is
-// rewritten and a hand edit is refused. That compile is `jet-bare`. The
+// them). The `lexer-keywords`, `compiler-value-methods` and
+// `environment-names` steps first regenerate the sources that project other
+// sources (Toolchain/LexerKeywordRows.jet, Toolchain/CompilerValueMethods.jet,
+// Toolchain/EnvironmentRows.jet); git keeps them, so a stale one is
+// rewritten and a hand edit is refused. That compile is `jet-bare`. (No
+// step may make a file inside a folder another step reads whole, and the
+// `runtime` step reads RUNTIME_TREES whole, so a generated source there, such
+// as JetRuntime/Source/EnvironmentNames.jet, is its tool's --write and
+// --check, not a step's output.) The
 // `runtime` step lowers jet's runtime pack with it into jet-runtime/, run by
 // `runtime-pack`, Toolchain/RuntimePack.jet built for this machine: a script
 // target reads only itself, so it compiles while the generators run, and the
@@ -38,6 +42,14 @@
 // spans (JetDriver CoreInterface.jet), and core.bodies, the Prelude's
 // function checks as the Core library's check left them (JetSema
 // CoreBodies.jet), which jet carries as parts too.
+//
+// The Core library is built once per source tree. core.identity names the
+// tree it was built from (b.source_key()), and jet carries it as a part. A
+// build carries the Core library of the jet running it: the runtime step
+// writes that jet's Core parts as its own and builds only the runtime, and
+// stops with E2127 when that jet's Core was built from other sources.
+// `jet build Compiler -- --rebuild-core` builds Core from the tree instead,
+// as the first build from a seed or after a Core or compiler change must.
 RUNTIME_DIR: "JetCLI/.jet/build/jet-runtime"
 
 RUNTIME_FILES: [String]{
@@ -60,90 +72,87 @@ RUNTIME_FILES: [String]{
     "jet_runtime.wasm.tsv",
     "provenance.json",
     "native.key",
+    "core.identity",
 }
 
 // The runtime's folder, then the IR builder, optimizer and selector, the
-// x86-64 encoder, object writer and linker, and the WebAssembly selector and
-// encoder that make it.
-RUNTIME_TREES: [String]{"JetRuntime", "JetIR/Source", "JetBackend/Source", "JetWeb/Source", "JetWasm/Source"}
-
-// The Prelude sources and the files that carry their text into the compiler.
-PRELUDE_SOURCES: [String]{"Prelude/Markers.jet", "Prelude/Derives.jet", "Prelude/Errors.jet", "Prelude/Units.jet", "Prelude/Rules.jet", "Prelude/Facts.jet"}
-
-PRELUDE_COPIES: [String]{
-    "JetFoundation/Source/Policy/PreludeMarkers.jet",
-    "JetSema/Source/Sema/Registration/PreludeDerives.jet",
-    "JetSema/Source/Sema/Registration/PreludeUnits.jet",
-    "JetSema/Source/Sema/Registration/PreludeRules.jet",
-    "JetFoundation/Source/Registry/PreludeFacts.jet",
-}
+// fixed-timing validators, the x86-64 encoder, object writer and linker, and
+// the WebAssembly selector and encoder that make it.
+RUNTIME_TREES: [String]{"JetRuntime", "JetIR/Source", "JetTimingCheck/Source", "JetBackend/Source", "JetWeb/Source", "JetWasm/Source"}
 
 // The keyword table and canonical token kinds the keyword spans project.
 KEYWORD_SOURCES: [String]{"JetLexer/Data/Lexer/Keywords.jet", "JetLexer/Source/Lexer/Tokens.jet"}
 
-build: fn(b: Build) -[Exec, FS]> {
+build: fn(b: Build) -[Exec, FS]> Err! {
+    rebuild_core: b.args().contains("--rebuild-core")
     #Impure("run the source generators, the runtime pack step and the Core embed step") {
-        prelude: b.run("prelude-sources", b.jet(), ["Exec", "FS"])
-        prelude.arg("run")
-        prelude.arg("--allow=FS")
-        prelude.input("Toolchain/PreludeSources.jet")
-        prelude.arg("--")
-        prelude.arg("--write")
-        loop source in PRELUDE_SOURCES -> prelude.reads(source)
-        loop target in PRELUDE_COPIES -> prelude.writes(target, kept: true)
-        keywords: b.run("lexer-keywords", b.jet(), ["Exec", "FS"])
+        keywords: b.run("lexer-keywords", b.jet(), ["Exec", "FS"])!
         keywords.arg("run")
-        keywords.arg("--allow=FS")
+        keywords.arg("--allow")
+        keywords.arg("FS")
         keywords.input("Toolchain/LexerKeywordRows.jet")
         keywords.arg("--")
         keywords.arg("--write")
         keywords.file(b.folder("JetFoundation/Data/Syntax"), flag: "--syntax=")
-        loop source in KEYWORD_SOURCES -> keywords.reads(source)
+        loop source in KEYWORD_SOURCES { keywords.reads(source) }
         keywords.writes("JetLexer/Source/Lexer/KeywordSpans.jet", kept: true)
-        compiler_values: b.run("compiler-value-methods", b.jet(), ["Exec", "FS"])
+        compiler_values: b.run("compiler-value-methods", b.jet(), ["Exec", "FS"])!
         compiler_values.arg("run")
-        compiler_values.arg("--allow=FS")
+        compiler_values.arg("--allow")
+        compiler_values.arg("FS")
         compiler_values.input("Toolchain/CompilerValueMethods.jet")
         compiler_values.arg("--")
         compiler_values.arg("--write")
         compiler_values.reads("JetFoundation/Source/Registry/CoreRecordRows.jet")
         compiler_values.writes("JetEval/Source/CompilerValueMethods.jet", kept: true)
-        stencils_bin: b.add_executable("x64-stencils-gen", ["Toolchain/X64Stencils/Main.jet"], [prelude])
-        stencils: b.run("x64-stencils", b.host(stencils_bin), ["FS"])
+        environment: b.run("environment-names", b.jet(), ["Exec", "FS"])!
+        environment.arg("run")
+        environment.arg("--allow")
+        environment.arg("FS")
+        environment.input("Toolchain/EnvironmentRows.jet")
+        environment.arg("--")
+        environment.arg("--write-package")
+        environment.reads("JetFoundation/Source/Registry/EnvironmentVariables.jet")
+        environment.reads("JetFoundation/Source/Registry/CLIControls.jet")
+        environment.writes("JetEnvironmentNames/Source/EnvironmentNames.jet", kept: true)
+        stencils_bin: b.add_executable("x64-stencils-gen", ["Toolchain/X64Stencils/Main.jet"], [environment])!
+        stencils: b.run("x64-stencils", b.host(stencils_bin), ["FS"])!
         stencils.arg("--check")
         stencils.reads("JetIR/Source/X64StencilData.jet")
-        stencils.output("JetCLI/.jet/build/x64-stencils.stamp", flag: "--stamp=")
-        bare: b.add_executable("jet-bare", ["JetCLI/run.jet"], [prelude, keywords, stencils, compiler_values])
-        pack: b.add_executable("runtime-pack", ["Toolchain/RuntimePack.jet"], [])
-        runtime: b.run("runtime", b.host(pack), ["Exec", "FS"])
+        stencils.output("JetCLI/.jet/build/x64-stencils.stamp", flag: "--stamp=").drop("the build reads the declared file, not this handle")
+        bare: b.add_executable("jet-bare", ["JetCLI/run.jet"], [keywords, stencils, compiler_values, environment])!
+        pack: b.add_executable("runtime-pack", ["Toolchain/RuntimePack.jet"], [])!
+        runtime: b.run("runtime", b.host(pack), ["Exec", "FS"])!
         runtime.arg("pack")
         runtime.file(b.host(bare), flag: "--jet=")
-        loop tree in RUNTIME_TREES -> runtime.file(b.folder(tree), flag: "--tree=")
+        loop tree in RUNTIME_TREES { runtime.file(b.folder(tree), flag: "--tree=") }
         runtime.reads("JetFoundation/Source/Registry/RuntimeInterface.jet")
         // The backend's package.jet beside its JetBackend/Source tree: its
         // `policy.memory` is the kernel of the backend sources the unit holds.
         runtime.reads("JetBackend/package.jet")
         runtime.arg("--out={RUNTIME_DIR}")
-        loop file in RUNTIME_FILES -> runtime.writes("{RUNTIME_DIR}/{file}")
-        runtime.output("{RUNTIME_DIR}/IDENTITY", flag: "--identity=")
-        // Lowering the runtime, checking every Core body and building the
-        // Core library.
+        runtime.arg("--source-key={b.source_key()}")
+        if !rebuild_core { runtime.file(b.jet(), flag: "--core-from=") }
+        loop file in RUNTIME_FILES { runtime.writes("{RUNTIME_DIR}/{file}") }
+        runtime.output("{RUNTIME_DIR}/IDENTITY", flag: "--identity=").drop("the build reads the declared file, not this handle")
+        // Lowering the runtime, and with --rebuild-core checking every Core
+        // body and building the Core library.
         runtime.timeout(30min)
-        embed: b.run("core-embed", b.host(bare), ["Exec", "FS"])
+        embed: b.run("core-embed", b.host(bare), ["Exec", "FS"])!
         embed.arg("self")
         embed.arg("devtools")
         embed.arg("embed")
         embed.file(b.host(bare))
         // The runtime step's folder: the step reads each file it embeds.
         embed.arg(RUNTIME_DIR)
-        loop file in RUNTIME_FILES -> embed.reads("{RUNTIME_DIR}/{file}")
+        loop file in RUNTIME_FILES { embed.reads("{RUNTIME_DIR}/{file}") }
         embed.reads("{RUNTIME_DIR}/IDENTITY")
-        embed.output("JetCLI/.jet/build/jet")
-        embed.output("JetCLI/.jet/build/IDENTITY")
+        embed.output("JetCLI/.jet/build/jet").drop("the build reads the declared file, not this handle")
+        embed.output("JetCLI/.jet/build/IDENTITY").drop("the build reads the declared file, not this handle")
         // jet's DWARF, beside it: the step names it after the jet it writes.
         embed.writes("JetCLI/.jet/build/jet.debug")
         embed.timeout(10min)
-        toolchain: b.add_install("toolchain", [], [runtime, embed], [bare])
+        toolchain: b.add_install("toolchain", [], [runtime, embed], [bare])!
         b.default(toolchain)
     }
 }

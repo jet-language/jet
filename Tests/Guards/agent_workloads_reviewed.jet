@@ -88,12 +88,12 @@ S4_REVIEW_EXPECTED_DOMAIN_CONTRACT: #run { [[String]]{
 } }
 
 s4_review_slice: fn(text: String, start: Int, end: Int) -> String {
-    if start == end -> return ""
+    if start == end { return "" }
     raw: text.bytes()
-    String.from_bytes(raw[start..(end - 1)]) ?? panic("ASCII boundary")
+    String.from_bytes(raw[start..(end - 1)]) !! panic("ASCII boundary")
 }
 
-s4_review_read: fn(path: String) -> String { s4_review_files.read(path) ?? panic("read {path}") }
+s4_review_read: fn(path: String) -> String { s4_review_files.read(path) !! panic("read {path}") }
 
 s4_review_rows: fn(root: String, file: String, header: String, width: Int) -> [[String]] {
     lines: s4_review_read("{root}/{file}").lines()
@@ -101,7 +101,7 @@ s4_review_rows: fn(root: String, file: String, header: String, width: Int) -> [[
     assert_eq(lines[0], header)
     ^result: [[String]]{}
     loop index in 1..<lines.len() {
-        if lines[index] == "" -> next
+        if lines[index] == "" { skip }
         fields: lines[index].split("\t").to_list()
         assert_eq(fields.len(), width)
         result.push(fields)
@@ -111,7 +111,7 @@ s4_review_rows: fn(root: String, file: String, header: String, width: Int) -> [[
 
 s4_review_column: fn(rows: [[String]], column: Int) -> [String] {
     ^result: [String]{}
-    loop row in rows -> result.push(row[column])
+    loop row in rows { result.push(row[column].copy()) }
     result
 }
 
@@ -120,14 +120,14 @@ s4_review_set: fn(values: [String]) -> [String] {
     sorted.sort()
     ^result: [String]{}
     loop value in sorted {
-        if result.len() == 0 || result[result.len() - 1] != value -> result.push(value)
+        if result.len() == 0 || result[result.len() - 1] != value { result.push(value) }
     }
     result
 }
 
 s4_review_row: fn(rows: [[String]], id: String) -> [String] {
     loop row in rows {
-        if row[1] == id -> return row
+        if row[1] == id { return row.copy() }
     }
     panic("missing row {id}")
 }
@@ -142,9 +142,9 @@ s4_review_field: fn(name: String) -> String {
 }
 
 s4_review_digest: fn() -> String {
-    loop field in S4_REVIEW_POLICY_FIELDS -> s4_review_field(field)
+    loop field in S4_REVIEW_POLICY_FIELDS { s4_review_field(field) }
     ^raw: s4_review_read("Tests/AgentWorkloads/policy.tsv")
-    loop raw.ends_with("\n") -> raw = s4_review_slice(raw, 0, raw.len() - 1)
+    loop raw.ends_with("\n") { raw = s4_review_slice(raw, 0, raw.len() - 1) }
     s4_review_crypto.sha256(raw.bytes()).hex()
 }
 
@@ -153,9 +153,9 @@ s4_review_receipt: fn(digest: String) -> String {
 }
 
 s4_review_path: fn(relative: String) -> Bool {
-    if relative == "" || relative.starts_with("/") || relative.contains(":") -> return false
+    if relative == "" || relative.starts_with("/") || relative.contains(":") { return false }
     loop part in relative.replace("\\", "/").split("/") {
-        if part == "" || part == "." || part == ".." -> return false
+        if part == "" || part == "." || part == ".." { return false }
     }
     true
 }
@@ -163,17 +163,17 @@ s4_review_path: fn(relative: String) -> Bool {
 s4_review_authority: fn(authority: String) -> Bool { authority == s4_review_field("authority") }
 
 s4_review_sha: fn(path: String) -> String {
-    bytes: s4_review_files.read_bytes(path) ?? panic("read bytes {path}")
+    bytes: s4_review_files.read_bytes(path) !! panic("read bytes {path}")
     s4_review_crypto.sha256(bytes).hex()
 }
 
 s4_review_walk: fn(directory: String, relative: String) -> [String] {
     ^result: [String]{}
-    entries: s4_review_files.list_dir(directory) ?? panic("walk {directory}")
+    entries: s4_review_files.list_dir(directory) !! panic("walk {directory}")
     loop entry in entries {
-        child: if relative == "" -> entry.name else -> "{relative}/{entry.name}"
+        child: if relative == "" { entry.name } else { "{relative}/{entry.name}" }
         if s4_review_files.is_dir(entry.path) {
-            loop nested in s4_review_walk(entry.path, child) -> result.push(nested)
+            loop nested in s4_review_walk(entry.path, child) { result.push(nested) }
         } else { result.push(child) }
     }
     result.sort()
@@ -186,12 +186,12 @@ S4ReviewChecksumError: struct {
 }
 
 s4_review_checksum_error: fn(message: String) -> S4ReviewChecksumError {
-    S4ReviewChecksumError{message: message}
+    S4ReviewChecksumError{message: message.copy()}
 }
 
 s4_review_quoted: fn(paths: [String]) -> String {
     ^quoted: [String]{}
-    loop path in paths -> quoted.push("\"{path}\"")
+    loop path in paths { quoted.push("\"{path}\"") }
     "[{quoted.join(", ")}]"
 }
 
@@ -202,9 +202,9 @@ s4_review_checksum_closure: fn(root: String, sums: String) -> Int S4ReviewChecks
     ^declared: [String]{}
     ^hashes: [String]{}
     loop line in sums.lines() {
-        if line == "" -> next
+        if line == "" { skip }
         parts: s4_review_parse.split_once(line.to_string(), "  ")
-        if !parts.found -> return Err(s4_review_checksum_error("bad SHA256SUMS row: {line}"))
+        if !parts.found { return Err(s4_review_checksum_error("bad SHA256SUMS row: {line}")) }
         if !s4_review_path(parts.tail) {
             return Err(s4_review_checksum_error("invalid checksum path: {parts.tail}"))
         }
@@ -218,7 +218,7 @@ s4_review_checksum_closure: fn(root: String, sums: String) -> Int S4ReviewChecks
     fixture_roots: [String]{"inputs", "expected"}
     loop name in fixture_roots {
         if s4_review_files.is_dir("{root}/{name}") {
-            loop relative in s4_review_walk("{root}/{name}", name) -> actual.push(relative)
+            loop relative in s4_review_walk("{root}/{name}", name) { actual.push(relative) }
         }
     }
     actual_set: s4_review_set(actual)
@@ -226,18 +226,18 @@ s4_review_checksum_closure: fn(root: String, sums: String) -> Int S4ReviewChecks
     if actual_set != listed {
         ^unhashed: [String]{}
         loop path in actual_set {
-            if !listed.contains(path) -> unhashed.push(path)
+            if !listed.contains(path) { unhashed.push(path) }
         }
         ^missing: [String]{}
         loop path in listed {
-            if !actual_set.contains(path) -> missing.push(path)
+            if !actual_set.contains(path) { missing.push(path) }
         }
         return Err(s4_review_checksum_error("checksum closure mismatch; unhashed={s4_review_quoted(unhashed)}; missing={s4_review_quoted(missing)}"))
     }
     loop relative in listed {
-        bytes: s4_review_files.read_bytes("{root}/{relative}") ?? return Err(s4_review_checksum_error("{err}"))
+        bytes: s4_review_files.read_bytes("{root}/{relative}") !! return Err(s4_review_checksum_error("{err}"))
         ^index: 0
-        loop declared[index] != relative -> index += 1
+        loop declared[index] != relative { index += 1 }
         if s4_review_crypto.sha256(bytes).hex() != hashes[index] {
             return Err(s4_review_checksum_error("fixture drift: {relative}"))
         }
@@ -260,13 +260,13 @@ s4_review_input: fn(path: String) -> String {
 
 s4_review_unsigned: fn(value: String, maximum: String, canonical: Bool) -> Bool {
     ^raw: value
-    if !canonical && raw.starts_with("+") -> raw = s4_review_slice(raw, 1, raw.len())
-    if raw == "" -> return false
+    if !canonical && raw.starts_with("+") { raw = s4_review_slice(raw, 1, raw.len()) }
+    if raw == "" { return false }
     loop byte in raw.bytes() {
-        if byte < (U8{48}) || byte > (U8{57}) -> return false
+        if byte < (U8{48}) || byte > (U8{57}) { return false }
     }
-    if canonical && raw.len() > 1 && raw.starts_with("0") -> return false
-    loop raw.len() > 1 && raw.starts_with("0") -> raw = s4_review_slice(raw, 1, raw.len())
+    if canonical && raw.len() > 1 && raw.starts_with("0") { return false }
+    loop raw.len() > 1 && raw.starts_with("0") { raw = s4_review_slice(raw, 1, raw.len()) }
     raw.len() < maximum.len() || (raw.len() == maximum.len() && raw <= maximum)
 }
 
@@ -274,18 +274,18 @@ s4_review_adapter: fn(id: String) -> String {
     if id == "repository-marker-scan" || id == "repository-marker-scan-empty" {
         return "repository_marker_scan"
     }
-    if id == "repository-semantic-inspection" -> return "repository_semantic_inspection"
-    if id == "repository-semantic-edit" -> return "repository_semantic_edit"
-    if id == "git-diff-review" || id == "git-diff-empty" -> return "git_diff_review"
-    if id == "build-test-failure-recovery" -> return "build_test_recovery"
+    if id == "repository-semantic-inspection" { return "repository_semantic_inspection" }
+    if id == "repository-semantic-edit" { return "repository_semantic_edit" }
+    if id == "git-diff-review" || id == "git-diff-empty" { return "git_diff_review" }
+    if id == "build-test-failure-recovery" { return "build_test_recovery" }
     prefixes: [String]{"incident-report-", "structured-data-", "database-", "http-", "process-batch-", "mcp-environment-", "interactive-terminal-", "service-lifecycle-"}
     stems: [String]{"incident_report", "structured_data", "database_access", "http_api", "process_batch", "mcp_resource", "interactive_terminal", "service_lifecycle"}
     loop index in 0..<prefixes.len() {
-        if id.starts_with(prefixes[index]) -> return stems[index]
+        if id.starts_with(prefixes[index]) { return stems[index].copy() }
     }
     singles: [String]{"browser-automation-preflight", "desktop-interaction-focus", "document-markdown-inspection", "media-asset-inventory"}
     loop single in singles {
-        if id == single -> return single.replace("-", "_")
+        if id == single { return single.replace("-", "_") }
     }
     panic("task has no adapter {id}")
 }
@@ -300,7 +300,7 @@ s4_review_policy_digest_covers_authority_and_receipt_contract: fn() {
     }
     assert(receipt.contains("digest={digest}"))
     receipt_names: [String]{"plan", "launch_transaction", "descendants", "limits", "outputs", "receipt", "authority"}
-    loop name in receipt_names -> assert(receipt.contains("{name}={s4_review_field(name)}"))
+    loop name in receipt_names { assert(receipt.contains("{name}={s4_review_field(name)}")) }
     assert(s4_review_authority(s4_review_field("authority")))
     assert(!s4_review_authority("argv=input-root;cwd=scratch;host=ambient;network=denied;external-write=unmeasured"))
     assert(!s4_review_authority("argv=input-root;cwd=scratch;host=ambient;network=unmeasured;external-write=denied"))
@@ -324,16 +324,16 @@ s4_review_recorded_baselines_cover_frozen_tasks: fn() {
         key: "{row[3]}\t{row[4]}"
         assert(!seen.contains(key))
         seen.push(key)
-        if run_id == "" -> run_id = row[1] else -> assert_eq(run_id, row[1])
-        if machine == "" -> machine = row[2] else -> assert_eq(machine, row[2])
+        if run_id == "" { run_id = row[1].copy() } else { assert_eq(run_id, row[1]) }
+        if machine == "" { machine = row[2].copy() } else { assert_eq(machine, row[2]) }
         assert(row[1] != "" && row[2] != "")
         assert(row[21] != "" && row[21] != "unknown")
         assert_eq(row[22], s4_review_digest())
         assert_eq(row[7], s4_review_input("{root}/{subject[5]}"))
-        expected: s4_review_files.read_bytes("{root}/{subject[6]}") ?? panic("expected bytes")
+        expected: s4_review_files.read_bytes("{root}/{subject[6]}") !! panic("expected bytes")
         assert_eq(row[8], s4_review_crypto.sha256(expected).hex())
         arch: s4_review_sys.arch()
-        maxusize: if arch == "x86" || arch == "arm" || arch == "wasm32" -> "4294967295" else -> "18446744073709551615"
+        maxusize: if arch == "x86" || arch == "arm" || arch == "wasm32" { "4294967295" } else { "18446744073709551615" }
         assert(s4_review_unsigned(row[10], maxusize, true))
         assert(s4_review_unsigned(row[15], "340282366920938463463374607431768211455", false))
         assert(s4_review_unsigned(row[16], "340282366920938463463374607431768211455", false))
@@ -344,8 +344,8 @@ s4_review_recorded_baselines_cover_frozen_tasks: fn() {
                 assert_eq(row[9], "0")
                 assert_eq(row[19], "true")
                 assert(s4_review_path(row[11]) && s4_review_path(row[13]))
-                stdout: s4_review_files.read_bytes("{root}/baselines/{row[11]}") ?? panic("stdout artifact")
-                stderr: s4_review_files.read_bytes("{root}/baselines/{row[13]}") ?? panic("stderr artifact")
+                stdout: s4_review_files.read_bytes("{root}/baselines/{row[11]}") !! panic("stdout artifact")
+                stderr: s4_review_files.read_bytes("{root}/baselines/{row[13]}") !! panic("stderr artifact")
                 assert_eq(stdout, expected)
                 assert_eq(row[12], s4_review_crypto.sha256(stdout).hex())
                 assert_eq(row[14], s4_review_crypto.sha256(stderr).hex())
@@ -366,7 +366,7 @@ s4_review_manifest_is_complete_frozen_and_non_vacuous: fn() {
     root: "Tests/AgentWorkloads"
     ^hostile: [[String]]{}
     loop line in s4_review_read("Tests/Fixtures/BuildSandbox/hostile-corpus.tsv").lines() {
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") { skip }
         row: line.split("\t").to_list()
         assert_eq(row.len(), 4)
         assert_eq(row[3], "blocked-or-unsupported")
@@ -379,9 +379,9 @@ s4_review_manifest_is_complete_frozen_and_non_vacuous: fn() {
     loop subject in tasks {
         assert_eq(subject[0], "1")
         assert(s4_review_path(subject[5]) && s4_review_path(subject[6]))
-        actual.push([String]{subject[1], subject[2], subject[3], subject[4]})
+        actual.push([String]{subject[1].copy(), subject[2].copy(), subject[3].copy(), subject[4].copy()})
         assert(!ids.contains(subject[1]))
-        ids.push(subject[1])
+        ids.push(subject[1].copy())
         assert_eq(subject[7], s4_review_field("authority"))
         assert(s4_review_authority(subject[7]))
         assert_eq(subject[8], "jet,bash,python,node")
@@ -409,22 +409,22 @@ s4_review_manifest_is_complete_frozen_and_non_vacuous: fn() {
             loop line in s4_review_read("{root}/{subject[6]}").lines() {
                 if id == {
                     "desktop-interaction-focus" -> {
-                        if line == "event|Empty|observed" -> found = true
+                        if line == "event|Empty|observed" { found = true }
                     }
                     "browser-automation-preflight" -> {
-                        if line.ends_with("|rejected") -> found = true
+                        if line.ends_with("|rejected") { found = true }
                     }
                     "mcp-environment-denied" -> {
-                        if line == "error=-32002" -> found = true
+                        if line == "error=-32002" { found = true }
                     }
                     "interactive-terminal-closed" -> {
-                        if line == "closed=ok" -> found = true
+                        if line == "closed=ok" { found = true }
                     }
                     "service-lifecycle-readiness-timeout" -> {
-                        if line == "error=E1261" -> found = true
+                        if line == "error=E1261" { found = true }
                     }
                     else -> {
-                        if line.starts_with("reject|") -> found = true
+                        if line.starts_with("reject|") { found = true }
                     }
                 }
             }
@@ -442,10 +442,10 @@ s4_review_manifest_is_complete_frozen_and_non_vacuous: fn() {
         assert_eq(row[0], "1")
         assert(ids.contains(row[1]))
         assert_eq(row[5], S4_REVIEW_DOMAIN_SCORING)
-        actual_domains.push([String]{row[1], row[2], row[3], row[4]})
+        actual_domains.push([String]{row[1].copy(), row[2].copy(), row[3].copy(), row[4].copy()})
     }
     assert_eq(actual_domains, S4_REVIEW_EXPECTED_DOMAIN_CONTRACT)
-    assert_eq(s4_review_checksum_closure(root, s4_review_read("{root}/SHA256SUMS")) ?? panic(err.message), 82)
+    assert_eq(s4_review_checksum_closure(root, s4_review_read("{root}/SHA256SUMS")) !! panic(err.message), 82)
 }
 
 s4_review_compiled_workload_contract_reuses_agent_schema_and_keeps_hosted_rows: fn() {
@@ -459,7 +459,7 @@ s4_review_compiled_workload_contract_reuses_agent_schema_and_keeps_hosted_rows: 
         assert_eq(row[11], "#1414")
         assert_eq(row[12], "#2414")
         assert(s4_review_path(row[5]) && s4_review_path(row[6]))
-        if row[1] == "systems-file-index" -> assert(s4_review_files.is_dir("{root}/{row[5]}")) else {
+        if row[1] == "systems-file-index" { assert(s4_review_files.is_dir("{root}/{row[5]}")) } else {
             assert(s4_review_files.is_file("{root}/{row[5]}"))
         }
         assert(s4_review_files.is_file("{root}/{row[6]}"))
@@ -488,15 +488,15 @@ s4_review_compiled_workload_contract_reuses_agent_schema_and_keeps_hosted_rows: 
     ^selected: [[String]]{}
     ^candidate_cxx: false
     loop row in peers {
-        if row[2] == "best-applicable" -> selected.push(row.copy())
-        if row[2] == "candidate" && row[3] == "cxx" -> candidate_cxx = true
+        if row[2] == "best-applicable" { selected.push(row.copy()) }
+        if row[2] == "candidate" && row[3] == "cxx" { candidate_cxx = true }
         assert_eq(row[12], "#1414")
     }
     assert(candidate_cxx)
     assert_eq(selected.len(), manifest.len())
     assert_eq(s4_review_set(s4_review_column(selected, 3)), s4_review_set([String]{"cxx", "domain", "go", "rust", "zig"}))
     assert_eq(s4_review_set(s4_review_column(selected, 1)), task_ids)
-    loop adapter in adapters -> assert_eq(adapter[6], s4_review_row(selected, adapter[1])[6])
+    loop adapter in adapters { assert_eq(adapter[6], s4_review_row(selected, adapter[1])[6]) }
     exact_peers: [[String]]{
         [String]{"systems-file-index", "rust", "local systems file-index equivalent", "Adapters/Peer/systems-file-index.rs", "https://github.com/jet-language/jet", "8b9933668f7f7d3c1a62182ff865f68989b41209", "repository source only;no network"},
         [String]{"service-json-http", "go", "local JSON HTTP service equivalent", "Adapters/Peer/service-json-http.go", "https://github.com/jet-language/jet", "8b9933668f7f7d3c1a62182ff865f68989b41209", "repository source only;loopback only"},
@@ -522,7 +522,7 @@ s4_review_compiled_workload_contract_reuses_agent_schema_and_keeps_hosted_rows: 
         assert(task_ids.contains(row[1]))
         assert(row[5].starts_with("https://"))
         assert(row[6].starts_with("tag:") || row[6].len() == 40)
-        loop index in 7..<12 -> assert(row[index] != "")
+        loop index in 7..<12 { assert(row[index] != "") }
         assert(row[12].starts_with("#"))
     }
     metrics: s4_review_rows(root, "metric_contract.tsv", "version\tmetric\tunit\tcomparison\tmissing_policy", 5)
@@ -544,11 +544,11 @@ s4_review_compiled_workload_contract_reuses_agent_schema_and_keeps_hosted_rows: 
     toolchains: s4_review_rows(root, "toolchain_contract.tsv", "version\tlanguage\tcommand\tversion_prefix", 4)
     assert_eq(toolchains.len(), 6)
     ^toolchain_keys: [String]{}
-    loop row in toolchains -> toolchain_keys.push("{row[1]}|{row[2]}|{row[3]}")
+    loop row in toolchains { toolchain_keys.push("{row[1]}|{row[2]}|{row[3]}") }
     assert_eq(s4_review_set(toolchain_keys), s4_review_set([String]{"jet|jet|jet a0.0.", "rust|rustc|rustc 1.97.1", "go|go|go version go1.26.5", "cxx|clang++|clang version 21.1.8", "zig|zig|zig 0.16.0", "domain|node|node v22.23.2"}))
     receipt_fields: S4_REVIEW_COMPILED_RECEIPT_HEADER.split("\t").to_list()
     assert_eq(receipt_fields.len(), 20)
-    assert_eq([String]{receipt_fields[16], receipt_fields[17], receipt_fields[18], receipt_fields[19]}, [String]{"peer_launcher_path", "peer_launcher_version", "peer_launcher_sha256", "authority"})
+    assert_eq([String]{receipt_fields[16].copy(), receipt_fields[17].copy(), receipt_fields[18].copy(), receipt_fields[19].copy()}, [String]{"peer_launcher_path", "peer_launcher_version", "peer_launcher_sha256", "authority"})
     assert_eq(S4_REVIEW_PEER_LAUNCH_CONTRACT, "compiled-workload-peer-isolation-v1")
     tiers: s4_review_rows(root, "tier_matrix.tsv", "version\ttask_id\tplatform\ttarget\ttier\trequirement\tavailability\tavailability_reason\trationale", 9)
     assert_eq(tiers.len(), 39)
@@ -565,7 +565,7 @@ s4_review_compiled_workload_contract_reuses_agent_schema_and_keeps_hosted_rows: 
         // The Rust find() predicate asserts only the first cross-target web row.
         if !web_found && row[2] == "cross-target" && row[3] == "web" {
             web_found = true
-            assert_eq([String]{row[5], row[6], row[7]}, [String]{"required", "local", "browser-runtime"})
+            assert_eq([String]{row[5].copy(), row[6].copy(), row[7].copy()}, [String]{"required", "local", "browser-runtime"})
         }
         if !cross_web_found && row[1] == "cross-platform-notes" && row[2] == "cross-target" && row[3] == "web" && row[4] == "aot" {
             cross_web_found = true
@@ -577,7 +577,7 @@ s4_review_compiled_workload_contract_reuses_agent_schema_and_keeps_hosted_rows: 
     assert(web_found && cross_web_found)
     hosted_ids: [String]{"systems-file-index", "service-json-http", "cli-archive-filter", "library-json-roundtrip", "compute-mandelbrot", "cross-platform-notes"}
     loop id in hosted_ids {
-        cross_target: if id == "cross-platform-notes" -> "web" else -> "aarch64-unknown-linux-gnu"
+        cross_target: if id == "cross-platform-notes" { "web" } else { "aarch64-unknown-linux-gnu" }
         ^required: [String]{}
         loop row in tiers {
             if row[1] == id && row[5] == "required" {
@@ -590,13 +590,13 @@ s4_review_compiled_workload_contract_reuses_agent_schema_and_keeps_hosted_rows: 
     ^excluded: 0
     ^embedded_required: [String]{}
     loop row in tiers {
-        if row[1] != "embedded-sensor-ring" -> next
+        if row[1] != "embedded-sensor-ring" { skip }
         embedded += 1
         if row[5] == "excluded" {
             excluded += 1
             assert(row[6] == "excluded" && row[7] == "freestanding-profile" && row[8].contains("#2046") && row[8].contains("#2300"))
         }
-        if row[5] == "required" -> embedded_required.push("{row[2]}|{row[3]}|{row[4]}")
+        if row[5] == "required" { embedded_required.push("{row[2]}|{row[3]}|{row[4]}") }
     }
     assert_eq(embedded, 9)
     assert_eq(excluded, 5)
@@ -604,7 +604,7 @@ s4_review_compiled_workload_contract_reuses_agent_schema_and_keeps_hosted_rows: 
     canaries: s4_review_rows(root, "canaries.tsv", "version\tcanary\tmutation\trequired_failure", 4)
     assert_eq(canaries.len(), 20)
     assert_eq(s4_review_set(s4_review_column(canaries, 1)), s4_review_set([String]{"comparison-dependency-drift", "comparison-toolchain-drift", "statistics-drift", "receipt-input-drift", "missing-samples", "missing-statistics", "missing-receipt", "missing-tier-receipt", "missing-outcome", "unrelated-live-owner", "missing-metric", "missing-tier", "changed-input", "embedded-review-claim", "stale-candidate", "unowned-metric-loss", "required-tier-loss", "toolchain-drift", "missing-peer-coverage", "candidate-peer-loss"}))
-    loop row in canaries -> assert(row[0] == "1" && row[1] != "" && row[2] != "" && row[3] != "")
+    loop row in canaries { assert(row[0] == "1" && row[1] != "" && row[2] != "" && row[3] != "") }
 }
 
 #Test("policy_digest_covers_authority_and_receipt_contract") {
@@ -659,30 +659,30 @@ s4_review_closure_error: fn(root: String, sums: String) -> String {
     scratch: s4_review_sys.get("JET_SCRATCH_ROOT") ?? (s4_review_sys.get("JET_STATE_ROOT") ?? "{cache}/jet-dev")
     root: "{scratch}/agent-workloads-{s4_review_process.current_pid()}-checksum-closure"
     s4_review_files.remove_all(root).drop("a previous run may have left no scratch")
-    s4_review_files.create_dir_all("{root}/inputs") ?? panic("create inputs: {err}")
-    s4_review_files.create_dir_all("{root}/expected") ?? panic("create expected: {err}")
-    s4_review_files.write("{root}/inputs/task.txt", "input") ?? panic("write input: {err}")
-    s4_review_files.write("{root}/expected/task.out", "output") ?? panic("write output: {err}")
+    s4_review_files.create_dir_all("{root}/inputs") !! panic("create inputs: {err}")
+    s4_review_files.create_dir_all("{root}/expected") !! panic("create expected: {err}")
+    s4_review_files.write("{root}/inputs/task.txt", "input") !! panic("write input: {err}")
+    s4_review_files.write("{root}/expected/task.out", "output") !! panic("write output: {err}")
     input_hash: s4_review_crypto.sha256("input".bytes()).hex()
     output_hash: s4_review_crypto.sha256("output".bytes()).hex()
     sums: "{input_hash}  inputs/task.txt\n{output_hash}  expected/task.out\n"
-    assert_eq(s4_review_checksum_closure(root, sums) ?? panic(err.message), 2)
-    s4_review_files.write("{root}/inputs/unhashed.txt", "extra") ?? panic("write extra: {err}")
+    assert_eq(s4_review_checksum_closure(root, sums) !! panic(err.message), 2)
+    s4_review_files.write("{root}/inputs/unhashed.txt", "extra") !! panic("write extra: {err}")
     unhashed: s4_review_closure_error(root, sums)
     assert(unhashed.contains("unhashed") && unhashed.contains("inputs/unhashed.txt"), unhashed)
-    s4_review_files.remove("{root}/inputs/unhashed.txt") ?? panic("remove extra: {err}")
+    s4_review_files.remove("{root}/inputs/unhashed.txt") !! panic("remove extra: {err}")
 
     // A drifted byte in a declared fixture names the fixture.
-    s4_review_files.write("{root}/inputs/task.txt", "drifted") ?? panic("write drift: {err}")
+    s4_review_files.write("{root}/inputs/task.txt", "drifted") !! panic("write drift: {err}")
     assert_eq(s4_review_closure_error(root, sums), "fixture drift: inputs/task.txt")
-    s4_review_files.write("{root}/inputs/task.txt", "input") ?? panic("restore input: {err}")
+    s4_review_files.write("{root}/inputs/task.txt", "input") !! panic("restore input: {err}")
 
     // A removed declared fixture is reported as missing, never as a pass.
-    s4_review_files.remove("{root}/expected/task.out") ?? panic("remove output: {err}")
+    s4_review_files.remove("{root}/expected/task.out") !! panic("remove output: {err}")
     missing: s4_review_closure_error(root, sums)
     assert(missing.contains("missing") && missing.contains("expected/task.out"), missing)
-    s4_review_files.write("{root}/expected/task.out", "output") ?? panic("restore output: {err}")
-    assert_eq(s4_review_checksum_closure(root, sums) ?? panic(err.message), 2)
+    s4_review_files.write("{root}/expected/task.out", "output") !! panic("restore output: {err}")
+    assert_eq(s4_review_checksum_closure(root, sums) !! panic(err.message), 2)
 
     // A hostile SHA256SUMS cannot smuggle a path out of the corpus root, hide a
     // fixture behind a duplicate row, or pass a row the reader cannot split.
@@ -695,6 +695,6 @@ s4_review_closure_error: fn(root: String, sums: String) -> String {
         [String]{"{input_hash}  inputs/task.txt\n{output_hash}  inputs/task.txt\n{output_hash}  expected/task.out\n", "duplicate checksum path: inputs/task.txt"},
         [String]{"{input_hash} inputs/task.txt\n{output_hash}  expected/task.out\n", "bad SHA256SUMS row: {input_hash} inputs/task.txt"},
     }
-    loop row in hostile -> assert_eq(s4_review_closure_error(root, row[0]), row[1])
-    s4_review_files.remove_all(root) ?? panic("cleanup: {err}")
+    loop row in hostile { assert_eq(s4_review_closure_error(root, row[0]), row[1]) }
+    s4_review_files.remove_all(root) !! panic("cleanup: {err}")
 }

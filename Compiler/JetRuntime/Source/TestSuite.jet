@@ -1,7 +1,7 @@
 // A 24B snapshot [iteration0,result8,runner16]. The harness TLS state keeps the
 // runner's raw I64 pair; a snapshot holds both as owned exact-Int words, so
-// `t.iteration` / `t.result` read in place and `run` returns its exact Int,
-// jet_int_from_i64 did. The runner is a named-fn box using
+// `t.iteration` / `t.result` are lent by their field exports and `run` returns
+// its exact Int, as jet_int_from_i64 did. The runner is a named-fn box using
 // Lower/Closures.jet:3-16,291-315: [refs0,code8,release16], called with box
 // first and inline pair output second. TLS uses the one dynamic-key mechanism,
 // with detach owning its state free.
@@ -80,6 +80,11 @@ test_suite_state_ensure: fn() -> I64 {
     jet_rt_free(suite, I64{24}, I64{8})
 }
 
+// The snapshot's exact-Int words, lent; the reader clones them.
+#Export(c) jet_rt_handle_field_jet_test_suite_iteration: fn(suite: I64) -> I64 { trap_word(suite) }
+
+#Export(c) jet_rt_handle_field_jet_test_suite_result: fn(suite: I64) -> I64 { trap_word(wrapping(suite + I64{8})) }
+
 #Export(c) jet_test_suite_run: fn(suite: I64) -> I64 {
     #Unsafe("`test: fn` calls `t.run()` on the harness's main thread, before any test task exists") {
         test_suite_ran = I64{1}
@@ -98,7 +103,7 @@ test_suite_state_ensure: fn() -> I64 {
 
 #Export(c) jet_test_suite_status: fn() -> I64 {
     state: test_suite_state()
-    if (state == I64{0}) -> I64{0} else -> trap_word(wrapping(state + I64{8}))
+    if (state == I64{0}) { I64{0} } else { trap_word(wrapping(state + I64{8})) }
 }
 
 // `t.<setting>(…)` (Registry/TestSettings.jet): in `jet test`'s plan step the
@@ -108,10 +113,11 @@ test_suite_state_ensure: fn() -> I64 {
 // the parent cannot read whole is a protocol failure (exit 103), as for the
 // harness's own records (TestContracts.jet).
 #Export(c) jet_test_setting: fn(_suite: I64, key: I64, line: I64) {
-    path: rt_env_get(key)
-    if (path == I64{0}) {
+    found: rt_env_get(key)
+    if (found == I64{0}) {
         return
     }
+    path: rt_text_cell(found)
     error: jet_rt_alloc(I64{8}, I64{8})
     trap_store(error, I64{0})
     ^appended: I64{1}
@@ -125,12 +131,12 @@ test_suite_state_ensure: fn() -> I64 {
         appended = jet_files_append_bytes_os(path, rt_text_data(line), rt_text_len(line), error)
     }
     if (appended == I64{0}) {
-        message: jet_rt_handle_show_io_error(trap_word(error))
+        message: rt_io_error_show(trap_word(error))
         jet_rt_test_eprint(message)
         jet_std_process_exit_owned(I64{103})
     }
     jet_rt_free(error, I64{8}, I64{8})
-    jet_rt_string_drop(path)
+    rt_text_cell_free(path)
 }
 
 #Export(c) jet_rt_test_suite_state_drop: fn(_closure: I64, state: I64) -> I64 {
@@ -140,7 +146,7 @@ test_suite_state_ensure: fn() -> I64 {
     I64{0}
 }
 
-#Export(c) jet_rt_handle_show_jet_test_suite: fn(suite: I64) -> I64 {
+#Export(c) jet_rt_handle_show_jet_test_suite_into: fn(out: I64, suite: I64) {
     text: jet_rt_string_builder_new()
     rt_text_push_word(text, I64{0x69207b2074736554}, I64{8})
     rt_text_push_word(text, I64{0x6e6f697461726574}, I64{8})
@@ -150,5 +156,5 @@ test_suite_state_ensure: fn() -> I64 {
     rt_text_push_word(text, I64{0x203a}, I64{2})
     rt_text_push_number(text, jet_int_owned_to_i64(trap_word(wrapping(suite + I64{8}))))
     rt_text_push_word(text, I64{0x7d20}, I64{2})
-    text
+    jet_rt_string_builder_finish_into(out, text)
 }

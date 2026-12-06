@@ -10,15 +10,18 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#include "JetStringValue.h"
 
 typedef struct { unsigned char *data; int64_t len, capacity; } Text;
 typedef struct { int64_t cols, rows; } Size;
 typedef struct { void *child; } Session;
+// An optional text field: a presence word, then the String value it owns.
+typedef struct { int64_t present; JetString text; } OptText;
 typedef struct {
-    int64_t kind, operation; Text *resource; int64_t has_code, code;
-    Text *cause; int64_t limit;
+    int64_t kind, operation; OptText resource; int64_t has_code, code;
+    OptText cause; int64_t limit;
 } IOError;
-_Static_assert(sizeof(Size)==16 && sizeof(Session)==8 && sizeof(IOError)==56, "native carriers");
+_Static_assert(sizeof(Size)==16 && sizeof(Session)==8 && sizeof(IOError)==104, "native carriers");
 extern void jet_rt_alloc_init(void);
 extern void jet_rt_host_arguments(int64_t, char **, char **);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
@@ -82,16 +85,16 @@ static unsigned frees[3];
 // included (jet_rt_alloc_check_observe), before it reclaims the block.
 static void observe_free(void *p, int64_t bytes, int64_t align) {
     for (unsigned i=0; i<3; ++i) if (watched[i] && p==watched[i]) {
-        assert(bytes==(i?8:96) && align==8 && ++frees[i]==1);
+        assert(bytes==(i?8:104) && align==8 && ++frees[i]==1);
         watched[i]=NULL; // Later genuine allocator reuse is a different owner.
     }
 }
-static void text_eq(const Text *t, const char *s) {
-    assert(t && t->len==(int64_t)strlen(s) && !memcmp(t->data,s,strlen(s)));
+static void text_eq(const OptText *t, const char *s) {
+    assert(t->present && jet_string_len(&t->text)==(int64_t)strlen(s) && !memcmp(jet_string_data(&t->text),s,strlen(s)));
 }
 static void error_eq(IOError *e, const char *cause) {
     assert(e && e->kind==7 && e->operation==6 && !e->has_code && !e->code && !e->limit);
-    text_eq(e->resource,"process terminal"); text_eq(e->cause,cause);
+    text_eq(&e->resource,"process terminal"); text_eq(&e->cause,cause);
     jet_rt_handle_drop_io_error(e);
 }
 // Padding canaries prove that the error out is exactly one machine word.

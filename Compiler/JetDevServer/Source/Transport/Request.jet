@@ -39,20 +39,20 @@ DevserverRequest: struct {
     // and keeps that one slice as the wire bytes (#4428). Keep Core's canonical
     // error; never repair a framing gap with a Tools parser fork.
     read: fn(raw: [U8]) -> DevserverRequest? DevserverTransportError! {
-        if raw.len() == 0 -> return Ok(None)
-        parsed: devserver_http.parse_request(raw) ?? return Err(.CoreHTTP{error: err})
-        request: DevserverRequest.from_http(parsed)
+        if raw.len() == 0 { return Ok(None) }
+        parsed: devserver_http.parse_request(raw) !! return Err(.CoreHTTP{error: err})
+        request: DevserverRequest.from_http(parsed)!
         Ok(Val(request))
     }
 
     // #4436 native integration gate: HTTPRequest.headers currently lacks its
     // checked IR owner type. Keep the real carrier API, not a local mirror.
     from_http: fn(parsed: HTTPRequest) -> DevserverRequest DevserverTransportError! {
-        headers: devserver_request_headers(parsed.headers)
+        headers: devserver_request_headers(parsed.headers)!
         // #4428: Core keeps the wire body as bytes, so a binary upload arrives
         // byte for byte. The adapter never coerces bytes into text.
         body: devserver_http.body_as_bytes(parsed.body)
-        Ok(DevserverRequest{method: parsed.method, target: parsed.path, headers: headers, body: body})
+        Ok(DevserverRequest{method: parsed.method.copy(), target: parsed.path.copy(), headers: headers, body: body})
     }
 }
 
@@ -73,19 +73,22 @@ devserver_request_headers: fn(parsed: Headers) -> [String:String] DevserverTrans
         if name == "transfer-encoding" {
             return Err(.InvalidData{message: "devserver does not accept transfer-encoded requests"})
         }
-        headers[name] = field.value
+        headers[name] = field.value.copy()
     }
     Ok(headers)
 }
 
 // The raw-name, exact-first-match query policy: query names are never
 // decoded. The raw value is the encoded text the target carries.
-devserver_query_param_raw_value: fn(target: String, key: String) -> String? Never! {
-    if !target.contains("?") -> return None
+devserver_query_param_raw_value: fn(target: String, key: String) -> String? {
+    if !target.contains("?") { return None }
     loop part in target.after("?").split("&") {
-        if part.contains("=") {
-            if part.before("=") == key -> return Val(part.after("="))
-        } else if part == key { return Val("") }
+        if {
+            part.contains("=") -> {
+                if part.before("=") == key { return Val(part.after("=")) }
+            }
+            part == key -> { return Val("") }
+        }
     }
     None
 }
@@ -93,7 +96,7 @@ devserver_query_param_raw_value: fn(target: String, key: String) -> String? Neve
 // The raw-name first match, its value decoded by Core's one tolerant form
 // decoder (+ is a space, a broken escape stays as written, bytes that are not
 // UTF-8 become U+FFFD).
-devserver_query_param: fn(target: String, key: String) -> String? Never! {
+devserver_query_param: fn(target: String, key: String) -> String? {
     raw: devserver_query_param_raw_value(target, key) ?? return None
     Val(devserver_http.form_component_decode(raw))
 }

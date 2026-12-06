@@ -14,8 +14,8 @@ use {
 LSP_FOREIGN_URI: "file:///w/words.jet"
 
 // Line 1 is `    value.<word>`: the word starts at character 10.
-lsp_foreign_source: fn(receiver: String, word: String) -> String Never! {
-    written: if receiver == "List" -> "[Int]" else -> receiver
+lsp_foreign_source: fn(receiver: String, word: String) -> String {
+    written: if receiver == "List" { "[Int]" } else { receiver.copy() }
     "grow: fn(value: {written}) {{\n    value.{word}\n}}\n"
 }
 
@@ -24,53 +24,49 @@ lsp_foreign_source: fn(receiver: String, word: String) -> String Never! {
 // no name resolution of its own.
 LSPForeignChecker: struct {
     impl LSPChecker {
-        check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> LSPChecked Never! {
+        check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI]> LSPChecked {
             ^checked: LSPFixtureChecker{}.check(entry, overlays)
             ^index: checked.index ?? return checked
             ^source: ""
             loop overlay in overlays {
-                if overlay.path == entry -> source = overlay.source
+                if overlay.path == entry { source = overlay.source.copy() }
             }
-            receiver: source.find("\n") + 5
+            receiver: (source.find("\n") ?? panic("fixture has a second line")) + 5
             loop definition in index.definitions {
                 def: definition.def
                 if def.name == "value" && def.kind == .Param(_) {
-                    index.references.push(SemRef{name: "value", span: Span{start: receiver, end: receiver + 5}, module_path: def.module_path, scope_identity: None, target: Val(SemAnchor{module_path: def.module_path, kind: "param", def_span: def.def_span, semantic_identity: None}), fact: None})
+                    index.references.push(SemRef{name: "value", span: Span{start: receiver, end: receiver + 5}, module_path: def.module_path.copy(), scope_identity: None, target: Val(SemAnchor{module_path: def.module_path.copy(), kind: "param", def_span: def.def_span, semantic_identity: None}), fact: None})
                 }
             }
             checked.index = Val(index)
             checked
         }
 
-        stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> [[JetDriverToolStageItem]] Never! {
+        stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI]> [[JetDriverToolStageItem]] {
             LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
         }
 
-        failure_marks: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> [Int] Never! {
-            LSPFixtureChecker{}.failure_marks(entry, overlays)
-        }
-
-        sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] Never! {
+        sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] {
             LSPFixtureChecker{}.sources(root)
         }
 
-        canonical: fn(self, _path: String) -[FS]> String? Never! { None }
+        canonical: fn(self, _path: String) -[FS]> String? { None }
     }
 }
 
 // The completion items after `value.<word>` on a value of `receiver`.
 lsp_foreign_items: fn(receiver: String, word: String) -> [Dyn] {
     ^server: lsp_server(LSPForeignChecker{})
-    lsp_test_open(server, LSP_FOREIGN_URI, lsp_foreign_source(receiver, word))
-    result: lsp_test_result(server, "textDocument/completion", lsp_test_at(LSP_FOREIGN_URI, 1, 10 + word.len()))
+    lsp_test_open(^server, LSP_FOREIGN_URI, lsp_foreign_source(receiver, word))
+    result: lsp_test_result(^server, "textDocument/completion", lsp_test_at(LSP_FOREIGN_URI, 1, 10 + word.len()))
     lsp_test_rows(lsp_test_field(result, "items"))
 }
 
 // Each item a foreign word completes to, as `label/filterText/newText/range`.
-lsp_foreign_completions: fn(items: [Dyn]) -> [String] Never! {
+lsp_foreign_completions: fn(items: [Dyn]) -> [String] {
     ^found: [String]{}
     loop item in items {
-        if lsp_member(item, "filterText") == None -> next
+        if lsp_member(item, "filterText") == None { skip }
         edit: lsp_test_field(item, "textEdit")
         found.push("{lsp_test_text(item, "label")}/{lsp_test_text(item, "filterText")}/{lsp_test_text(edit, "newText")}/{lsp_test_range(lsp_test_field(edit, "range"))}")
     }
@@ -78,9 +74,9 @@ lsp_foreign_completions: fn(items: [Dyn]) -> [String] Never! {
 }
 
 // The labels of `items`.
-lsp_foreign_labels: fn(items: [Dyn]) -> [String] Never! {
+lsp_foreign_labels: fn(items: [Dyn]) -> [String] {
     ^labels: [String]{}
-    loop item in items -> labels.push(lsp_test_text(item, "label"))
+    loop item in items { labels.push(lsp_test_text(item, "label")) }
     labels
 }
 
@@ -90,11 +86,11 @@ lsp_foreign_labels: fn(items: [Dyn]) -> [String] Never! {
     // the word; a row whose receiver or method the editor cannot offer fails.
     ^rows: 0
     loop idiom in SEMA_METHOD_IDIOMS {
-        if idiom.receiver == "" || idiom.rename == "" -> next
+        if idiom.receiver == "" || idiom.rename == "" { skip }
         rows += 1
         found: lsp_foreign_completions(lsp_foreign_items(idiom.receiver, idiom.foreign))
         want: "{idiom.rename}/{idiom.foreign}/{idiom.rename}/1:10-1:{10 + idiom.foreign.len()}"
-        assert(found == [String]{want}, "`{idiom.foreign}` on {idiom.receiver} completes to {found}, not {want}")
+        assert(found == [String]{want.copy()}, "`{idiom.foreign}` on {idiom.receiver} completes to {found}, not {want}")
     }
     assert(rows >= 4, "the method rows are read")
 }

@@ -1,0 +1,72 @@
+// `#Retry.Retry(...)` calls the marked value again while its failure says it may
+// clear. A failure type says so by implementing `Transient`: here a busy
+// store may clear and a missing record never does. Core's I/O, network, HTTP,
+// database and service errors implement it the same way, so a timeout is
+// retried and a refused request is not.
+//
+// `attempts` counts calls, the first included; the wait before each later
+// call doubles from `backoff`. A failure that is not transient, or the last
+// attempt's failure, is the marked value's failure as it was.
+package: {
+    name: "transient_retry"
+    authority: { allow: [IO] }
+}
+
+use retry: core.retry
+
+#Error
+StoreError: enum {
+    Busy,
+    Missing,
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .Busy -> "store busy"
+                .Missing -> "record missing"
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { self.display() }
+    }
+
+    impl Transient {
+        transient: fn(self) -[]> Bool { self == .Busy }
+    }
+}
+
+// Fails busy until its `ready`th call, then answers the call count.
+read_record: fn(calls: Shared<Int>, ready: Int, missing: Bool) -> Int StoreError! {
+    ^guard: calls.guard_edit()
+    guard.value += 1
+    print("call {guard.value}")
+    if missing { return Err(StoreError.Missing) }
+    if guard.value < ready { return Err(StoreError.Busy) }
+    Ok(guard.value)
+}
+
+run: fn() {
+    print("busy is transient: {StoreError.Busy.transient()}")
+    print("missing is transient: {StoreError.Missing.transient()}")
+
+    busy_then_ok: Shared{0}
+    value: #Retry.Retry(attempts: 3, backoff: 1ms) read_record(busy_then_ok, 3, false) !! {
+        print("gave up: {err}")
+        0
+    }
+    print("value after retries: {value}")
+
+    always_busy: Shared{0}
+    _: #Retry.Retry(attempts: 2, backoff: 1ms) read_record(always_busy, 9, false) !! {
+        print("gave up: {err}")
+        0
+    }
+
+    missing: Shared{0}
+    _: #Retry.Retry(attempts: 3, backoff: 1ms) read_record(missing, 1, true) !! {
+        print("gave up: {err}")
+        0
+    }
+}

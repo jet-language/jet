@@ -1,0 +1,112 @@
+// Fixed-width mixed-sign shifts (`U8 << I8`, `U8 >> I8`, `I8 << U64`,
+// `U8 >> U8`) keep the count operand's own fixed-width type in the checked
+// tree instead of narrowing it into the left operand's type; an exact `Int`
+// count on a fixed-width shift converts to `I64` so negative/oversize values
+// still reach the shift range trap rather than narrowing into `U8`.
+use {
+    jet_foundation.[
+        InternerDelta,
+        BinOp,
+        NodeKind,
+        Span,
+        TYPE_ID_I64,
+        TYPE_ID_I8,
+        TYPE_ID_U64,
+        TYPE_ID_U8,
+        TypeID,
+        body_type_id,
+        compiler_threads_single,
+        effect_vocabulary_module,
+        jet_target_machine_hosted,
+        module_intern,
+        module_table,
+        name_table_compilation,
+    ]
+    jet_parser.[parse_generated_source]
+    jet_driver.[jet_driver_canonical_effect_module, jet_driver_remap_parsed_program]
+    jet_sema.[
+        SemaBuildFacts,
+        SemaComptimeFunctionResult,
+        SemaComptimeItemValue,
+        SemaForeignProviderInput,
+        SemaGraphResult,
+        SemaRegistrationForeignHandleFacts,
+        SemaRegistrationHostHooks,
+        SemaRegistrationImportEdge,
+        SemaRegistrationModuleInput,
+        SemaRegistrationPackagePolicy,
+        SemaSourceOrigin,
+        SemaSourceSegment,
+        SemaUnitConversion,
+        sema_collect_comptime_declarations,
+        sema_finalize_registration_graph,
+        sema_registration_prepare_graph,
+    ]
+}
+
+priv mss_check_program: fn(source: String) -> SemaGraphResult {
+    parsed: parse_generated_source(source.bytes())
+    if parsed.diagnostics.len() != 0 { panic("shift fixture did not parse: {source}") }
+    // The fixture's words join the compilation's names, as the loader merges
+    // each source's.
+    ^names: name_table_compilation()
+    program: jet_driver_remap_parsed_program(^names, parsed.names, parsed.program.move())
+    ^table: module_table()
+    module_id: module_intern(^table, "user/shift_fixture")
+    effects: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module declares no effects")
+    effects_id: effects.module_identity
+    file: "user/shift_fixture/fixture.jet"
+    facts: SemaBuildFacts{package_name: "user", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
+    segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: file.copy(), source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
+    input: SemaRegistrationModuleInput{package_identity: "user", module_identity: module_id, module_name: "fixture", core_source_alias: "", module_path: "fixture.jet", source_file: file.move(), source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.copy()}
+    graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, effects}, [SemaRegistrationImportEdge]{}, "user", module_id, effects_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: Val(names.move())) !! panic("registration failed {err:Debug}: {source}")
+    hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
+    ^type_delta: [InternerDelta]{}
+    ^stage: sema_collect_comptime_declarations(^type_delta, graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("declaration checking failed {err:Debug}: {source}")
+    declared: stage.graph.move()
+    stage.graph = None
+    registration: declared.move() ?? panic("declaration pass lost registration graph: {source}")
+    sema_finalize_registration_graph(^type_delta, registration, None, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, compiler_threads_single(), None) !! panic("finalization failed {err:Debug}: {source}")
+}
+
+priv mss_assert_shift_types: fn(source: String, want_op: BinOp, want_lhs: TypeID, want_rhs: TypeID, want_rhs_local: Bool, label: String) {
+    checked: mss_check_program(source)
+    ^errors: [String]{}
+    loop diagnostic in checked.diagnostics {
+        if diagnostic.code.starts_with("E") { errors.push("{diagnostic.code}: {diagnostic.what}") }
+    }
+    assert_eq(errors.join("; "), "")
+    ^found: false
+    loop module_row in checked.modules {
+        loop fn_body in module_row.functions {
+            if fn_body.name != "shift" { skip }
+            loop node in fn_body.tree.nodes {
+                if node.kind == .Binary(op, _, _, lhs_id, rhs_id) && op == want_op {
+                    found = true
+                    lhs_tid: body_type_id(fn_body.tree, lhs_id)
+                    rhs_tid: body_type_id(fn_body.tree, rhs_id)
+                    assert(lhs_tid == want_lhs, "{label}: lhs type mismatch")
+                    assert(rhs_tid == want_rhs, "{label}: rhs type mismatch")
+                    if want_rhs_local {
+                        ^rhs_is_local: false
+                        loop candidate in fn_body.tree.nodes {
+                            if candidate.id == rhs_id && candidate.kind == .Local(_) {
+                                rhs_is_local = true
+                            }
+                        }
+                        assert(rhs_is_local, "{label}: expected shift count to stay a plain Local without narrowing")
+                    }
+                }
+            }
+        }
+    }
+    assert(found, "{label}: did not find shift Binary node")
+}
+
+#Test("mixed_sign_fixed_width_shifts_keep_count_type_in_sema") {
+    mss_assert_shift_types("shift: fn(value: U8, count: I8) -> U8 {{ return value << count }}\nrun: fn() {{}}", BinOp.Shl, TYPE_ID_U8, TYPE_ID_I8, true, "U8<<I8")
+    mss_assert_shift_types("shift: fn(value: U8, count: I8) -> U8 {{ return value >> count }}\nrun: fn() {{}}", BinOp.Shr, TYPE_ID_U8, TYPE_ID_I8, true, "U8>>I8")
+    mss_assert_shift_types("shift: fn(value: I8, count: U64) -> I8 {{ return value << count }}\nrun: fn() {{}}", BinOp.Shl, TYPE_ID_I8, TYPE_ID_U64, true, "I8<<U64")
+    mss_assert_shift_types("shift: fn(value: U8, count: U8) -> U8 {{ return value >> count }}\nrun: fn() {{}}", BinOp.Shr, TYPE_ID_U8, TYPE_ID_U8, true, "U8>>U8")
+    mss_assert_shift_types("shift: fn(value: U8, count: Int) -> U8 {{ return value << count }}\nrun: fn() {{}}", BinOp.Shl, TYPE_ID_U8, TYPE_ID_I64, false, "U8<<Int")
+}

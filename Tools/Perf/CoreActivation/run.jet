@@ -23,7 +23,7 @@ use {
     roots: "Roots"
 }
 
-PACKAGE: "name: \"core_activation\"\nversion: \"0.1.0\"\nauthority: {{\n    \n        allow: [IO, Mem.Alloc, Time, Net, FS, Env],\n\n}}\n"
+PACKAGE: "name: \"core_activation\"\nversion: \"0.1.0\"\nauthority: {{\n    \n        allow: [IO, Time, Net, FS, Env],\n\n}}\n"
 
 ARMS: ["control", "import", "use"]
 
@@ -146,7 +146,7 @@ Report: struct {
 }
 
 // Every battery by name, in the order the report runs them by default.
-batteries: fn() -> [String:Battery] Never! {
+batteries: fn() -> [String:Battery] {
     [String:Battery]{
         "json": {use_line: "use m: core.encoding.json", call: "m.to_string(Dyn.Int(42)) ?? panic(err.reason)"},
         "regex": {use_line: "use m: core.regex", call: "m.escape(\"4.2\")"},
@@ -179,23 +179,23 @@ run: fn() -> Never Err! {
         args[key] = argv[i + 1].copy()  // copy: the argv keeps its items
         i += 2
     }
-    samples: Int.parse(args["samples"].trim()) ?? 0
-    if samples < 1 -> return Err("--samples must be a positive integer")
+    samples: Int.parse(args["samples"].trim()) !! return Err("--samples must be a positive integer")
+    if samples < 1 { return Err("--samples must be a positive integer") }
     table: batteries()
     names: args["batteries"].split(",").to_list()
     unknown: names.find(fn(name) { !batteries().has_key(name) })
-    if unknown == .Val(name) -> return Err("unknown battery {name}")
+    if unknown == .Val(name) { return Err("unknown battery {name}") }
     jet: args["jet"]
     work: args["work"]
-    files.create_dir_all(work)
+    files.create_dir_all(work)!
     lib: build_alloc_counter(work, root)
-    version: timed(process.cmd([jet, "--version"]))
+    version: timed(process.cmd([jet.copy(), "--version"]))
     ^rows: [Row]{}
     ^deltas: [Delta]{}
     loop name in names {
         ^arms: [Dyn]{}
         loop arm in ARMS {
-            row: measure_arm(jet, work, samples, name, table[name], arm, lib)
+            row: measure_arm(jet, work, samples, name, table[name], arm, lib)!
             term.eprint("{name}/{arm}: {row.status}")
             arms.push(row.encode())
             rows.push(row)
@@ -226,17 +226,17 @@ run: fn() -> Never Err! {
     report: Report{
         card: 3245,
         finding: "CORE-F018",
-        commit: git(root, [String]{"rev-parse", "HEAD"}).trim(),
-        dirty_tree: git(root, [String]{"status", "--porcelain"}).trim() != "",
+        commit: git(root, [String]{"rev-parse", "HEAD"})!.trim(),
+        dirty_tree: git(root, [String]{"status", "--porcelain"})!.trim() != "",
         jet: jet.copy(),  // copy: the report owns its text
-        jet_version: if named != "" -> named else -> version.stderr.trim(),
+        jet_version: if named != "" { named } else { version.stderr.trim() },
         host: host(),
         samples: samples,
         targets: {host_aot: "measured", jet_run: "one wall sample incl. compile", other_targets: "unavailable: no cross toolchain run"},
         rows: rows,
         deltas: deltas,
     }
-    files.write(args["out"], json.stringify(report, 2))
+    files.write(args["out"], json.stringify(report, 2))!
     print(args["out"])
     process.exit(0)
 }
@@ -244,35 +244,35 @@ run: fn() -> Never Err! {
 // Runs `spec` with its output captured (up to 256 MiB), timing it.
 timed: fn(spec: ProcessSpec) -> Ran {
     started: time.instant()
-    receipt: spec.output_limit(268435456).run() ?? return Ran{status: None, stdout: "", stderr: "", wall_ns: started.elapsed().ns}
+    receipt: spec.copy().output_limit(268435456).run() !! return Ran{status: None, stdout: "", stderr: "", wall_ns: started.elapsed().ns}
     wall_ns: started.elapsed().ns
-    Ran{status: if receipt.signal == None -> Val(receipt.code) else -> None, stdout: receipt.output, stderr: receipt.errors, wall_ns: wall_ns}
+    Ran{status: if receipt.signal == None { Val(receipt.code) } else { None }, stdout: receipt.output, stderr: receipt.errors, wall_ns: wall_ns}
 }
 
 // An exit status as JavaScript prints it.
-shown: fn(status: Int?) -> String Never! {
-    if status == .Val(code) -> return "{code}"
+shown: fn(status: Int?) -> String {
+    if status == .Val(code) { return "{code}" }
     "null"
 }
 
 // The last `n` characters of `text`.
-last_chars: fn(text: String, n: Int) -> String Never! {
+last_chars: fn(text: String, n: Int) -> String {
     scalars: text.chars()
     collections.slice_clamped(scalars, scalars.len() - n, scalars.len()).join("")
 }
 
 // The middle sample, or the rounded mean of the middle two.
-median: fn(values: [Int]) -> Int Never! {
+median: fn(values: [Int]) -> Int {
     ^sorted: values.copy()  // copy: the samples keep their run order
     sorted.sort()
     m: sorted.len() /% 2
-    if sorted.len() % 2 == 1 -> return sorted[m]
+    if sorted.len() % 2 == 1 { return sorted[m] }
     (sorted[m - 1] + sorted[m] + 1) /% 2
 }
 
-program: fn(battery: Battery, arm: String) -> String Never! {
-    if arm == "control" -> return "run: fn() {{\n    print(\"42\")\n}}\n"
-    if arm == "import" -> return "{battery.use_line}\n\nrun: fn() {{\n    print(\"42\")\n}}\n"
+program: fn(battery: Battery, arm: String) -> String {
+    if arm == "control" { return "run: fn() {{\n    print(\"42\")\n}}\n" }
+    if arm == "import" { return "{battery.use_line}\n\nrun: fn() {{\n    print(\"42\")\n}}\n" }
     "{battery.use_line}\n\nrun: fn() {{\n    print({battery.call})\n}}\n"
 }
 
@@ -281,11 +281,11 @@ program: fn(battery: Battery, arm: String) -> String Never! {
 // there), or "unavailable" when it refuses the image.
 sections: fn(jet: String, dir: String, stem: String) -> Dyn {
     ran: timed(process.cmd([jet, "debug", ".jet/build/{stem}", "--do", "sections"]).cwd(dir))
-    if ran.status != Val(0) -> return "unavailable".encode()
+    if ran.status != Val(0) { return "unavailable".encode() }
     ^out: [{key: String, value: Dyn}]{}
     loop line in ran.stdout.split("\n") {
-        found: regex.match(Regex{"^(\S+)\s+\S+\s+offset \S+\s+address \S+\s+size (\d+)"}, line) ?? next
-        out.push({key: found.groups[0].copy(), value: (Int.parse(found.groups[1]) ?? 0).encode()})  // copy: the match keeps its groups
+        found: regex.match(Regex{^(\S+)\s+\S+\s+offset \S+\s+address \S+\s+size (\d+)}, line) ?? skip
+        out.push({key: found.groups[0].copy(), value: (Int.parse(found.groups[1]) !! panic("sections: size matched `\\d+`")).encode()})  // copy: the match keeps its groups
     }
     Dyn.Object(out)
 }
@@ -296,32 +296,32 @@ sections: fn(jet: String, dir: String, stem: String) -> Dyn {
 // no symbol table has none.
 symbol_count: fn(jet: String, dir: String, stem: String) -> Dyn {
     ran: timed(process.cmd([jet, "debug", ".jet/build/{stem}", "--do", "symbols"]).cwd(dir))
-    if ran.status != Val(0) -> return "unavailable".encode()
-    if ran.stdout.ends_with(" keeps no symbol table\n") -> return 0.encode()
+    if ran.status != Val(0) { return "unavailable".encode() }
+    if ran.stdout.ends_with(" keeps no symbol table\n") { return 0.encode() }
     ran.stdout.split("\n").filter(fn(line) { line != "" }).len().encode()
 }
 
 reachable_core_modules: fn(rust_path: String) -> Dyn Err! {
-    if !files.exists(rust_path) -> return Ok("unavailable".encode())
-    ^modules: regex.matches(Regex{"corelib_x3e_sCore_s([a-z0-9_]+?)_s"}, files.read(rust_path)).map(fn(hit) { hit.groups[0].copy() }).to_set().to_list()  // copy: the match keeps its groups
+    if !files.exists(rust_path) { return Ok("unavailable".encode()) }
+    ^modules: regex.matches(Regex{corelib_x3e_sCore_s([a-z0-9_]+?)_s}, files.read(rust_path)!).map(fn(hit) { hit.groups[0].copy() }).to_set().to_list()  // copy: the match keeps its groups
     modules.sort()
-    Ok(Reach{generated_rust_bytes: files.stat(rust_path).size, modules: modules}.encode())
+    Ok(Reach{generated_rust_bytes: files.stat(rust_path)!.size, modules: modules}.encode())
 }
 
 build_alloc_counter: fn(work: String, root: String) -> String {
     lib: files.join(work, "liballoccount.so")
-    ran: timed(process.cmd([String]{"cc", "-O2", "-shared", "-fPIC", "-o", lib, files.join(root, "Tools/Perf/alloccount.c")}))
-    if ran.status == Val(0) -> lib else -> ""
+    ran: timed(process.cmd([String]{"cc", "-O2", "-shared", "-fPIC", "-o", lib.copy(), files.join(root, "Tools/Perf/alloccount.c")}))
+    if ran.status == Val(0) { lib } else { "" }
 }
 
-unavailable: fn(reason: String) -> Dyn Never! {
-    Unavailable{status: "unavailable", reason: reason}.encode()
+unavailable: fn(reason: String) -> Dyn {
+    Unavailable{status: "unavailable", reason: reason.copy()}.encode()
 }
 
 // Number(text) as JSON.stringify writes it: null for no number.
-number: fn(text: String?) -> Dyn Never! {
-    value: text ?? return Dyn.Null
-    whole: Int.parse(value) ?? return (Float.parse(value) ?? return Dyn.Null).encode()
+number: fn(text: String?) -> Dyn {
+    value: text.copy() ?? return Dyn.Null
+    whole: Int.parse(value) !! return (Float.parse(value) !! return Dyn.Null).encode()
     whole.encode()
 }
 
@@ -336,7 +336,7 @@ allocations: fn(binary: String, lib: String, dir: String) -> Dyn Err! {
         return Ok(unavailable("exit {shown(ran.status)}"))
     }
     ^fields: [{key: String, value: Dyn}]{{key: "status", value: "measured".encode()}}
-    loop pair in files.read(out_file).trim().split(" ") {
+    loop pair in files.read(out_file)!.trim().split(" ") {
         parts: pair.split("=").to_list()
         fields.push({key: parts[0].copy(), value: number(parts.get(1))})  // copy: the split keeps its parts
     }
@@ -348,12 +348,12 @@ allocations: fn(binary: String, lib: String, dir: String) -> Dyn Err! {
 
 measure_arm: fn(jet: String, work: String, samples: Int, name: String, battery: Battery, arm: String, lib: String) -> Row Err! {
     dir: files.join_all([work, name, arm])
-    files.create_dir_all(dir)
-    files.write(files.join(dir, "package.jet"), PACKAGE)
+    files.create_dir_all(dir)!
+    files.write(files.join(dir, "package.jet"), PACKAGE)!
     stem: "{name}_{arm}"
-    files.write(files.join(dir, "{stem}.jet"), program(battery, arm))
+    files.write(files.join(dir, "{stem}.jet"), program(battery, arm))!
     check: timed(process.cmd([jet, "check", "{stem}.jet"]).cwd(dir))
-    binary: files.join_all([dir, ".jet/build", stem])
+    binary: files.join_all([dir.copy(), ".jet/build", stem.copy()])
     files.remove(binary).drop("rm -f: a first build has no binary")
     build: timed(process.cmd([jet, "build", "--release", "{stem}.jet"]).cwd(dir))
     ^row: Row{
@@ -376,9 +376,9 @@ measure_arm: fn(jet: String, work: String, samples: Int, name: String, battery: 
         row.reason = Val("AOT build failed")
         return Ok(row)
     }
-    bytes: files.read_bytes(binary)
+    bytes: files.read_bytes(binary)!
     row.binary = Val(Binary{bytes: bytes.len(), sha256: crypto.sha256(bytes).hex(), sections: sections(jet, dir, stem), defined_symbols: symbol_count(jet, dir, stem)})
-    row.reach = Val(reachable_core_modules("{binary}.rs"))
+    row.reach = Val(reachable_core_modules("{binary}.rs")!)
     ^walls: [Int]{}
     ^stdout: ""
     loop _ in 0..<samples {
@@ -387,13 +387,13 @@ measure_arm: fn(jet: String, work: String, samples: Int, name: String, battery: 
             row.startup = Val(Startup{status: "unavailable", reason: Val("exit {shown(ran.status)}"), stderr: Val(last_chars(ran.stderr, 400)), samples: None, median_ns: None, stdout: None})
             break
         }
-        if walls.len() == 0 -> stdout = ran.stdout
+        if walls.len() == 0 { stdout = ran.stdout }
         walls.push(ran.wall_ns)
     }
     if walls.len() == samples {
         row.startup = Val(Startup{status: "measured", reason: None, stderr: None, samples: Val(walls.copy()), median_ns: Val(median(walls)), stdout: Val(stdout)})  // copy: the median sorts its own
     }
-    row.alloc = Val(allocations(binary, lib, dir))
+    row.alloc = Val(allocations(binary, lib, dir)!)
     jit: timed(process.cmd([jet, "run", "{stem}.jet"]).cwd(dir))
     scalars: jit.stdout.chars()
     row.jit = Val(JITRun{exit: jit.status.encode(), wall_ns: jit.wall_ns, stdout: collections.slice_clamped(scalars, 0, 200).join("")})
@@ -402,20 +402,20 @@ measure_arm: fn(jet: String, work: String, samples: Int, name: String, battery: 
 
 // a's number at the JSON pointer `path` less b's, or "unavailable" when
 // either is not a whole number.
-delta: fn(a: Dyn, b: Dyn, path: String) -> Dyn Never! {
-    x: (json.pointer(a, path) ?? Dyn.Null).int() ?? return "unavailable".encode()
-    y: (json.pointer(b, path) ?? Dyn.Null).int() ?? return "unavailable".encode()
+delta: fn(a: Dyn, b: Dyn, path: String) -> Dyn {
+    x: (json.pointer(a, path) !! Dyn.Null).int() !! return "unavailable".encode()
+    y: (json.pointer(b, path) !! Dyn.Null).int() !! return "unavailable".encode()
     (x - y).encode()
 }
 
 // `git` in the checkout: its output, or the run fails, as it does past a
 // MiB of output.
 git: fn(root: String, args: [String]) -> String Err! {
-    Ok(process.cmd(["git"].concat(args)).cwd(root).stderr(.Inherit).output_limit(1048576).run_checked().output)
+    Ok(process.cmd(["git"].concat(args)).cwd(root).stderr(.Inherit).output_limit(1048576).run_checked()!.output)
 }
 
 // The platform and architecture as Node names them.
-host: fn() -> String Never! {
+host: fn() -> String {
     arch: sys.arch()
     node: if {
         arch == "x86_64" -> "x64"

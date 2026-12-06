@@ -6,12 +6,13 @@
 use {
     envmodel_module_sys: core.sys
     jet_foundation.[
+        NameTable, ParseResult, ast_name_text,
+        ASTTables,
         CtValue,
         DIAGNOSTIC_ERROR,
         Diagnostic,
-        Expr,
         Item,
-        ModuleDecl,
+        ModuleConfig,
         Program,
         Span,
         jet_config_eval_diagnostic,
@@ -39,23 +40,23 @@ use {
 // compiler is asked through the compiler service, which makes dynamic host
 // calls, so the evaluation chain declares no effect row.
 envmodel_evaluate_source: fn(src: String, base_dir: String) -> [EvaluatedModule] EnvModelEvalError! {
-    program: envmodel_parse_program(src)
-    Ok(envmodel_evaluate_modules(program.items, src, base_dir))
+    parsed: envmodel_parse_program(src)!
+    Ok(envmodel_evaluate_modules(parsed.names, parsed.program.tables, parsed.program.items, src, base_dir)!)
 }
 
 // The first error-severity diagnostic in `diagnostics`, if any.
-envmodel_first_error: fn(diagnostics: [Diagnostic]) -> Diagnostic? Never! {
+envmodel_first_error: fn(diagnostics: [Diagnostic]) -> Diagnostic? {
     loop diagnostic in diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR -> return Val(diagnostic)
+        if diagnostic.severity == DIAGNOSTIC_ERROR { return Val(diagnostic.copy()) }
     }
     None
 }
 
 // The last error-severity diagnostic in `diagnostics`, if any.
-envmodel_last_error: fn(diagnostics: [Diagnostic]) -> Diagnostic? Never! {
+envmodel_last_error: fn(diagnostics: [Diagnostic]) -> Diagnostic? {
     ^found: Diagnostic?{None}
     loop diagnostic in diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR -> found = Val(diagnostic)
+        if diagnostic.severity == DIAGNOSTIC_ERROR { found = Val(diagnostic.copy()) }
     }
     found
 }
@@ -63,7 +64,7 @@ envmodel_last_error: fn(diagnostics: [Diagnostic]) -> Diagnostic? Never! {
 // Lex + parse `src` to a `Program`, collapsing any lex/parse failure to a
 // single diagnostic. The module surface is evaluated, not type-checked, here,
 // so the first lexer error (or the parser's final error) is enough to stop.
-envmodel_parse_program: fn(src: String) -> Program EnvModelEvalError! {
+envmodel_parse_program: fn(src: String) -> ParseResult EnvModelEvalError! {
     source: src.bytes()
     lexed: lex_config(source)
     if envmodel_first_error(lexed.diagnostics) == {
@@ -75,7 +76,7 @@ envmodel_parse_program: fn(src: String) -> Program EnvModelEvalError! {
         .Val(diagnostic) -> { return Err(EnvModelEvalError{diagnostic: diagnostic}) }
         .None -> {}
     }
-    Ok(parsed.program)
+    Ok(parsed)
 }
 
 // Read the one config-surface spelling of environment access. The lexer has
@@ -86,14 +87,14 @@ envmodel_parse_program: fn(src: String) -> Program EnvModelEvalError! {
 envmodel_environment_reads: fn(src: String) -> [EnvironmentRead] EnvModelEvalError! {
     lexed: lex(src.bytes())
     if lexed.diagnostics.len() > 0 {
-        return Err(EnvModelEvalError{diagnostic: lexed.diagnostics[0]})
+        return Err(EnvModelEvalError{diagnostic: lexed.diagnostics[0].copy()})
     }
     ^reads: [EnvironmentRead]{}
-    envmodel_collect_environment_reads(lexed.tokens, lexed.tables, reads)
+    envmodel_collect_environment_reads(lexed.tokens, lexed.tables, ^reads)
     Ok(reads)
 }
 
-envmodel_collect_environment_reads: fn(all_tokens: [Token], tables: TokenTables, reads: ^[EnvironmentRead]) Never! {
+envmodel_collect_environment_reads: fn(all_tokens: [Token], tables: TokenTables, reads: ^[EnvironmentRead]) {
     tokens: lexer_without_comments(all_tokens)
     loop token in tokens {
         // The lexer reads `$NAME` as one identifier word.
@@ -101,14 +102,14 @@ envmodel_collect_environment_reads: fn(all_tokens: [Token], tables: TokenTables,
             name: token_decoded(tables, token)
             ^seen: false
             loop read in reads {
-                if read.name == name -> seen = true
+                if read.name == name { seen = true }
             }
-            if !seen -> reads.push(EnvironmentRead{name: name, ty: TYPE_STRING})
+            if !seen { reads.push(EnvironmentRead{name: name, ty: TYPE_STRING}) }
         }
         if token.kind == TOKEN_STRING {
             loop part in token_string_parts(tables, token) {
                 if part.kind == STRING_PART_INTERPOLATION {
-                    envmodel_collect_environment_reads(part.tokens, tables, reads)
+                    envmodel_collect_environment_reads(part.tokens, tables, ^reads)
                 }
             }
         }
@@ -116,7 +117,7 @@ envmodel_collect_environment_reads: fn(all_tokens: [Token], tables: TokenTables,
 }
 
 // Each read's current process value (empty when unset), keyed by its `$NAME`.
-envmodel_environment_globals: fn(reads: [EnvironmentRead]) -[Env]> [String:CtValue] Never! {
+envmodel_environment_globals: fn(reads: [EnvironmentRead]) -[Env]> [String:CtValue] {
     ^globals: [String:CtValue]{}
     loop read in reads {
         name: read.name.removeprefix("$")
@@ -125,22 +126,23 @@ envmodel_environment_globals: fn(reads: [EnvironmentRead]) -[Env]> [String:CtVal
     globals
 }
 
-// Evaluate every enabled `Item.Module` in `items` (already parsed).
-envmodel_evaluate_modules: fn(items: [Item], src: String, base_dir: String) -> [EvaluatedModule] EnvModelEvalError! {
-    ^scope: ModuleEvalScope{base_dir: base_dir, source: src, values: [Int:CtValue]{}}
-    reads: envmodel_environment_reads(src)
-    computed: envmodel_collect_comptime_globals(items, scope, envmodel_environment_globals(reads))
+// Evaluate every enabled `Item.Module` in `items` (already parsed; their AST
+// nodes are in `tables`).
+envmodel_evaluate_modules: fn(ast_names: NameTable, tables: ASTTables, items: [Item], src: String, base_dir: String) -> [EvaluatedModule] EnvModelEvalError! {
+    ^scope: ModuleEvalScope{base_dir: base_dir.copy(), source: src.copy(), values: [Int:CtValue]{}, names: ast_names.copy()}
+    reads: envmodel_environment_reads(src)!
+    computed: envmodel_collect_comptime_globals(tables, items, scope, envmodel_environment_globals(reads))!
     globals: computed.globals
     scope.values = computed.values
     ^out: [EvaluatedModule]{}
     loop item in items {
         if item == {
             .Module(decl) -> {
-                if decl.auto_discovered {
-                    out.push(envmodel_evaluate_module(decl, src, scope, globals))
+                if decl.config == .Val(config) && config.auto_discovered {
+                    out.push(envmodel_evaluate_module(tables, decl.name, config, src, scope, globals)!)
                 }
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     Ok(out)
@@ -162,14 +164,14 @@ ModuleConstants: struct {
     all_plain: Bool,
 }
 
-envmodel_module_constants: fn(items: [Item], environment_globals: [String:CtValue]) -> ModuleConstants Never! {
-    ^constants: ModuleConstants{names: [String]{}, spans: [Span]{}, globals: environment_globals, all_plain: true}
+envmodel_module_constants: fn(ast_names: NameTable, tables: ASTTables, items: [Item], environment_globals: [String:CtValue]) -> ModuleConstants {
+    ^constants: ModuleConstants{names: [String]{}, spans: [Span]{}, globals: environment_globals.copy(), all_plain: true}
     loop item in items {
         if item == .Const(definition) {
             if !definition.mutable {
-                name: definition.name.removeprefix(COMPTIME_MARK)
+                name: ast_name_text(ast_names, definition.name).removeprefix(COMPTIME_MARK)
                 constants.spans.push(definition.name_span)
-                if jet_config_plain_literal(definition.value) == {
+                if jet_config_plain_literal(ast_names, tables, definition.value) == {
                     .Val(value) -> { constants.globals[name] = value }
                     .None -> { constants.all_plain = false }
                 }
@@ -182,17 +184,15 @@ envmodel_module_constants: fn(items: [Item], environment_globals: [String:CtValu
 
 // Resolve the module values and every value written in an environment field
 // before any namespace field runs, as envmodel_compute_values does.
-envmodel_collect_comptime_globals: fn(items: [Item], scope: ModuleEvalScope, environment_globals: [String:CtValue]) -> ComputedValues EnvModelEvalError! {
-    constants: envmodel_module_constants(items, environment_globals)
-    ^plan: envmodel_value_program(scope.source, environment_globals)
+envmodel_collect_comptime_globals: fn(tables: ASTTables, items: [Item], scope: ModuleEvalScope, environment_globals: [String:CtValue]) -> ComputedValues EnvModelEvalError! {
+    constants: envmodel_module_constants(scope.names, tables, items, environment_globals)
+    ^plan: envmodel_value_program(scope.names, scope.source, environment_globals)
     loop item in items {
-        if item == .Module(decl) {
-            if decl.auto_discovered {
-                envmodel_plan_module_values(plan, decl, constants.globals, constants.names)
-            }
+        if item == .Module(decl) && decl.config == .Val(config) && config.auto_discovered {
+            envmodel_plan_module_values(tables, ^plan, config, constants.globals, constants.names)!
         }
     }
-    Ok(envmodel_compute_values(items, scope, environment_globals, plan, constants))
+    Ok(envmodel_compute_values(items, scope, environment_globals, plan, constants)!)
 }
 
 // Compute the module values of `items` and every value `plan` generated:
@@ -209,13 +209,13 @@ envmodel_collect_comptime_globals: fn(items: [Item], scope: ModuleEvalScope, env
 envmodel_compute_values: fn(items: [Item], scope: ModuleEvalScope, environment_globals: [String:CtValue], plan: EnvValueProgram, constants: ModuleConstants) -> ComputedValues EnvModelEvalError! {
     names: constants.names
     name_spans: constants.spans
-    ^globals: constants.globals
+    ^globals: constants.globals.copy()
     if constants.all_plain && !plan.needed {
-        return Ok(ComputedValues{globals: globals, values: plan.known})
+        return Ok(ComputedValues{globals: globals, values: plan.known.copy()})
     }
-    first: if name_spans.len() > 0 -> name_spans[0] else -> plan.first ?? Span{start: 0, end: 0}
-    program: module_values_program(items, scope.source, environment_globals, plan.parts.join("")) ?? return Err(EnvModelEvalError{diagnostic: err.diagnostic})
-    outcome: module_values_evaluate(program.text, scope.base_dir) ?? return Err(EnvModelEvalError{diagnostic: jet_config_eval_diagnostic(Val(first), "the module values could not be evaluated: {err.detail}")})
+    first: if name_spans.len() > 0 { name_spans[0] } else { plan.first.copy() ?? Span{start: 0, end: 0} }
+    program: module_values_program(items, scope.source, environment_globals, plan.parts.join("")) !! return Err(EnvModelEvalError{diagnostic: err.diagnostic})
+    outcome: module_values_evaluate(program.text, scope.base_dir) !! return Err(EnvModelEvalError{diagnostic: jet_config_eval_diagnostic(Val(first), "the module values could not be evaluated: {err.detail}")})
     if outcome.refused == .Val(diagnostic) {
         // A span in the generated values stands for the source text it was
         // spelled from; one past them lies in the schema or the program's
@@ -232,15 +232,15 @@ envmodel_compute_values: fn(items: [Item], scope: ModuleEvalScope, environment_g
         return Err(EnvModelEvalError{diagnostic: envmodel_value_diagnostic(plan, diagnostic, span)})
     }
     ^computed: [String:CtValue]{}
-    loop named in outcome.values -> computed[named.name] = named.value
+    loop named in outcome.values { computed[named.name] = named.value }
     // Every name is read back from the compiler, literals included.
     loop (index, name) in names {
         value: computed.get(name) ?? return Err(EnvModelEvalError{diagnostic: jet_config_eval_diagnostic(Val(name_spans[index]), "the module value `{name}` holds a value an environment can't read as data, such as a function")})
         globals[name] = value
     }
-    ^fields: plan.known
+    ^fields: plan.known.copy()
     loop (start, generated) in plan.leaves {
-        if fields.get(start) != None -> next
+        if fields.get(start) != None { skip }
         value: computed.get(generated) ?? return Err(EnvModelEvalError{diagnostic: jet_config_eval_diagnostic(Val(Span{start: start, end: start}), "this value holds a value an environment can't read as data, such as a function")})
         fields[start] = value
     }
@@ -250,47 +250,49 @@ envmodel_compute_values: fn(items: [Item], scope: ModuleEvalScope, environment_g
 // Plan the values written in the integration imports and the environment,
 // dev service, package profile and image fields of `decl`. `names` are the
 // source's module values.
-envmodel_plan_module_values: fn(plan: ^EnvValueProgram, decl: ModuleDecl, globals: [String:CtValue], names: [String]) EnvModelEvalError! {
-    envmodel_plan_integration_imports(plan, decl.imports, globals)
+envmodel_plan_module_values: fn(tables: ASTTables, plan: ^EnvValueProgram, decl: ModuleConfig, globals: [String:CtValue], names: [String]) EnvModelEvalError! {
+    envmodel_plan_integration_imports(tables, ^plan, decl.imports, globals)!
     loop contribution in decl.contributions {
         if contribution.value == {
             .Expr(value) -> {
                 if contribution.namespace == {
-                    .Env -> { envmodel_plan_env_contribution(plan, value, globals) }
-                    .Profile -> envmodel_plan_package_profile_expr(plan, value, globals)
+                    .Env -> { envmodel_plan_env_contribution(tables, ^plan, value, globals)! }
+                    .Profile -> envmodel_plan_package_profile_expr(tables, ^plan, value, globals)!
                     .Image | .Perf -> {}
                 }
             }
             .Env(lit) -> {
-                envmodel_plan_env_fields(plan, lit.fields, globals)
-                loop service in lit.services -> envmodel_plan_dev_service(plan, service, globals)
+                envmodel_plan_env_fields(tables, ^plan, lit.fields, globals)!
+                loop service in lit.services { envmodel_plan_dev_service(tables, ^plan, service, globals)! }
             }
-            .Image(lit) -> { envmodel_plan_image(plan, lit, globals) }
-            .Profile(lit) -> { envmodel_plan_package_profile_fields(plan, lit.fields, globals) }
+            .Image(lit) -> { envmodel_plan_image(tables, ^plan, lit, globals)! }
+            .Profile(lit) -> { envmodel_plan_package_profile_fields(tables, ^plan, lit.fields, globals)! }
             .Perf(_) -> {}
         }
     }
 }
 
-envmodel_evaluate_module: fn(decl: ModuleDecl, src: String, scope: ModuleEvalScope, globals: [String:CtValue]) -> EvaluatedModule EnvModelEvalError! {
+envmodel_evaluate_module: fn(tables: ASTTables, decl_name: Name, decl: ModuleConfig, src: String, scope: ModuleEvalScope, globals: [String:CtValue]) -> EvaluatedModule EnvModelEvalError! {
     ^entries: [ModuleEntry]{}
     ^images: [ImagePlan]{}
     ^environment_contributions: [EnvironmentContribution]{}
     ^package_profiles: [PackageProfileSpec]{}
-    integrations: envmodel_evaluate_integration_imports(decl.imports, scope)
+    integrations: envmodel_evaluate_integration_imports(tables, decl.imports, scope)!
     source_bytes: src.bytes()
     loop contribution in decl.contributions {
-        source: "{decl.name}.{contribution.path}"
+        decl_name_text: ast_name_text(scope.names, decl_name)
+        contrib_path_text: ast_name_text(scope.names, contribution.path)
+        source: "{decl_name_text}.{contrib_path_text}"
         if contribution.value == {
             .Expr(value) -> {
                 if contribution.namespace == {
                     .Env -> {
-                        capture: envmodel_evaluate_env_contribution(value, src, scope, globals, source)
-                        reads: envmodel_environment_reads(pkg_bytes_text(source_bytes, contribution.span.start, contribution.span.end))
-                        envmodel_file_env_capture(capture, contribution.path, reads, [DevServicePlan]{}, environment_contributions, entries)
+                        capture: envmodel_evaluate_env_contribution(tables, value, src, scope, globals, source)!
+                        reads: envmodel_environment_reads(pkg_bytes_text(source_bytes, contribution.span.start, contribution.span.end))!
+                        envmodel_file_env_capture(capture, contrib_path_text, reads, [DevServicePlan]{}, ^environment_contributions, ^entries)
                     }
                     .Profile -> {
-                        package_profiles.push(envmodel_evaluate_package_profile_expr(contribution.path, value, src, scope, decl.name))
+                        package_profiles.push(envmodel_evaluate_package_profile_expr(tables, contrib_path_text, value, src, scope, decl_name_text)!)
                     }
                     .Image | .Perf -> {
                         panic("contribution namespace/value shape mismatch")
@@ -298,17 +300,17 @@ envmodel_evaluate_module: fn(decl: ModuleDecl, src: String, scope: ModuleEvalSco
                 }
             }
             .Env(lit) -> {
-                capture: envmodel_evaluate_env_fields(lit.fields, src, scope, globals, source)
+                capture: envmodel_evaluate_env_fields(tables, lit.fields, src, scope, globals, source)!
                 ^services: [DevServicePlan]{}
                 loop service in lit.services {
-                    services.push(envmodel_evaluate_dev_service(service, scope))
+                    services.push(envmodel_evaluate_dev_service(tables, service, scope)!)
                 }
-                reads: envmodel_environment_reads(pkg_bytes_text(source_bytes, contribution.span.start, contribution.span.end))
-                envmodel_file_env_capture(capture, contribution.path, reads, services, environment_contributions, entries)
+                reads: envmodel_environment_reads(pkg_bytes_text(source_bytes, contribution.span.start, contribution.span.end))!
+                envmodel_file_env_capture(capture, contrib_path_text, reads, services, ^environment_contributions, ^entries)
             }
-            .Image(lit) -> { images.push(envmodel_evaluate_image(contribution.path, lit, scope)) }
+            .Image(lit) -> { images.push(envmodel_evaluate_image(tables, contrib_path_text, lit, scope)!) }
             .Profile(lit) -> {
-                package_profiles.push(envmodel_evaluate_package_profile_fields(contribution.path, lit.fields, src, scope, decl.name))
+                package_profiles.push(envmodel_evaluate_package_profile_fields(tables, contrib_path_text, lit.fields, src, scope, decl_name_text)!)
             }
             // Performance budgets belong to the performance gate.
             .Perf(_) -> {}
@@ -316,7 +318,7 @@ envmodel_evaluate_module: fn(decl: ModuleDecl, src: String, scope: ModuleEvalSco
     }
     Ok(
         EvaluatedModule{
-            name: decl.name,
+            name: ast_name_text(scope.names, decl_name),
             entries: entries,
             images: images,
             environment_contributions: environment_contributions,
@@ -341,18 +343,18 @@ envmodel_merge_all: fn(modules: [EvaluatedModule]) -> [MergedModuleEntry] MergeE
                 }
             }
             if index < 0 {
-                keys.push(keyed.key)
-                grouped.push([EntryContribution]{keyed.entry})
+                keys.push(keyed.key.copy())
+                grouped.push([EntryContribution]{keyed.entry.copy()})
             } else {
-                ^group: grouped[index]
-                group.push(keyed.entry)
+                ^group: grouped[index].copy()
+                group.push(keyed.entry.copy())
                 grouped[index] = group
             }
         }
     }
     ^out: [MergedModuleEntry]{}
     loop position in 0..<keys.len() {
-        out.push(MergedModuleEntry{key: keys[position], entry: pkg_merge_entry(grouped[position])})
+        out.push(MergedModuleEntry{key: keys[position].copy(), entry: pkg_merge_entry(grouped[position])!})
     }
     Ok(out)
 }
@@ -364,17 +366,17 @@ MergedModuleEntry: struct {
 }
 
 // The merged entry for `key`, if any module contributed to it.
-envmodel_merged_entry: fn(merged: [MergedModuleEntry], key: ModuleEntryKey) -> MergedEntry? Never! {
+envmodel_merged_entry: fn(merged: [MergedModuleEntry], key: ModuleEntryKey) -> MergedEntry? {
     loop item in merged {
-        if item.key == key -> return Val(item.entry)
+        if item.key == key { return Val(item.entry.copy()) }
     }
     None
 }
 
 // Render one merged `Pkg` as a `<package>@<source>` ref. A bare package (the
 // sugar's empty source) resolves against the conventional `default` source.
-envmodel_pkg_ref: fn(pkg: Pkg) -> String Never! {
-    if pkg.source == "" && pkg.name.contains(REF_PROVIDER_AT) -> return pkg.name
-    source: if pkg.source == "" -> DEFAULT_SOURCE else -> pkg.source
+envmodel_pkg_ref: fn(pkg: Pkg) -> String {
+    if pkg.source == "" && pkg.name.contains(REF_PROVIDER_AT) { return pkg.name.copy() }
+    source: if pkg.source == "" { DEFAULT_SOURCE } else { pkg.source.copy() }
     "{pkg.name}{REF_PROVIDER_AT}{source}"
 }

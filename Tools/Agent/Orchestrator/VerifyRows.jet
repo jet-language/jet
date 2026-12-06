@@ -19,15 +19,15 @@ CPUS: [Int]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
 // `log`: the PASS and FAIL counts of the testkit summary (the last line that
 // starts `{"PASS"`, a JSON object), and the exit code, 124 on the timeout and
 // 127 when the run did not start.
-row_line: fn(row: [String], ran: ProcessReceipt IOError!, log: String) -> String {
+row_line: fn(row: [String], ran: ProcessReceipt IOError!, log: String) -> String Err! {
     head: "{row[0]}\t{row[1]}\t{row[2]}"
-    receipt: ran ?? {
-        files.write(log, "{err}\n")
+    receipt: ran.copy() !! {
+        files.write(log, "{err:Debug}\n")!
         return "{head}\tPASS=0\tFAIL=0\trc=127"
     }
-    files.write(log, receipt.output)
-    summary: json.parse(receipt.output.lines().filter(fn(line) { line.starts_with("{{\"PASS\"") }).last() ?? "") ?? Dyn.Null
-    "{head}\tPASS={json.at<Int>(summary, "PASS") ?? 0}\tFAIL={json.at<Int>(summary, "FAIL") ?? 0}\trc={if receipt.timed_out -> 124 else -> receipt.code}"
+    files.write(log, receipt.output)!
+    summary: json.parse(receipt.output.lines().filter(fn(line) { line.starts_with("{{\"PASS\"") }).last() ?? "") !! Dyn.Null
+    "{head}\tPASS={json.at<Int>(summary, "PASS") !! 0}\tFAIL={json.at<Int>(summary, "FAIL") !! 0}\trc={if receipt.timed_out { 124 } else { receipt.code }}"
 }
 
 run: fn() {
@@ -38,13 +38,13 @@ run: fn() {
     out: args[1]
     given: args.get(2) ?? "jet"
     // A JET given as a relative path still names it from the worktree.
-    jet: Path.from(if given.contains("/") && !given.starts_with("/") -> "{files.cwd()}/{given}" else -> given)
-    rows: files.read(args[0]).tsv_records().filter(fn(cells) { cells.len() >= 3 })
-    files.create_dir_all(out)
-    worktree: roots.all()["JET_DEV_WORKTREE"]
-    specs: rows.map(fn(row) { Sh{"{jet} test Compiler --profile {row[1]} --filter {row[2]}"}.spec().cwd(worktree).stderr(.Stdout).output_limit(268435456).timeout(600s).cpu_affinity(CPUS) })
-    results: process.run_all(specs, 6)
-    ^lines: loop at in 0..<rows.len() -> row_line(rows[at], results[at], "{out}/{rows[at][0]}.{rows[at][1]}.{rows[at][2]}.out")
+    jet: Path.from(if given.contains("/") && !given.starts_with("/") { "{files.cwd()!}/{given}" } else { given })
+    rows: files.read(args[0])!.tsv_records().filter(fn(cells) { cells.len() >= 3 })
+    files.create_dir_all(out)!
+    worktree: roots.all()!["JET_DEV_WORKTREE"].copy()
+    specs: [loop row in rows { Sh{{jet} test Compiler --profile {row[1]} --filter {row[2]}}.spec().cwd(worktree).stderr(.Stdout).output_limit(268435456).timeout(600s).cpu_affinity(CPUS) }]
+    results: process.run_all(specs, 6)!
+    ^lines: [loop at in 0..<rows.len() { row_line(rows[at], results[at], "{out}/{rows[at][0]}.{rows[at][1]}.{rows[at][2]}.out")! }]
     lines.sort_by(fn(a, b) { a.compare_version(b) })
-    loop line in lines -> print(line)
+    loop line in lines { print(line) }
 }

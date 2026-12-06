@@ -1,6 +1,6 @@
 // The property engine of `jet test`. A parameterized `#Test fn`
 // runs as up to PROPERTY_CASES generated cases, or the generated grade's
-// JET_FUZZ_ITERATIONS (`jet test --grade=generated --iterations=N`, which
+// JET_FUZZ_ITERATIONS (`jet test --grade generated --iterations N`, which
 // sets it on the harness). Every generated value is
 // read from one choice sequence: each draw is a word below the generator's
 // bound. The first failing case's sequence is shrunk under a run budget by
@@ -10,7 +10,7 @@
 // for its report. JET_PROP_SEED replays a run's printed seed; without it the
 // seed is fresh entropy.
 //
-// Generated test.invoke(ctx) draws each parameter (jet_rt_test_property_*),
+// Generated test.invoke(ctx, message) draws each parameter (jet_rt_test_property_*),
 // rejects the case when one of the property's `#Pre` clauses fails on them
 // (jet_rt_test_property_reject, without running the body), else hands the
 // rendered inputs over (jet_rt_test_property_inputs) and calls the body. A
@@ -112,7 +112,7 @@ property_simpler: fn(left: I64, right: I64) -> Bool {
         }
         trap_store(wrapping(ctx + I64{40}), at + I64{1})
     } else if (bound > I64{1}) { value = (property_next(ctx) & I64{9223372036854775807}) % bound }
-    if (value >= bound) { value = if (bound > I64{0}) -> bound - I64{1} else -> I64{0} }
+    if (value >= bound) { value = if (bound > I64{0}) { bound - I64{1} } else { I64{0} } }
     property_words_push(ctx, value)
     value
 }
@@ -121,14 +121,14 @@ property_simpler: fn(left: I64, right: I64) -> Bool {
 // (the value nearest 0), a magnitude scale, then the magnitude, so shrinking
 // moves toward the origin.
 #Export(c) jet_rt_test_property_word: fn(ctx: I64, lo: I64, hi: I64) -> I64 {
-    origin: if (lo > I64{0}) -> lo else if (hi < I64{0}) -> hi else -> I64{0}
+    origin: if (lo > I64{0}) { lo } else if (hi < I64{0}) { hi } else { I64{0} }
     negative: jet_rt_test_property_draw(ctx, I64{2}) != I64{0}
-    room: if negative -> origin - lo else -> hi - origin
+    room: if negative { origin - lo } else { hi - origin }
     scale: jet_rt_test_property_draw(ctx, I64{4})
-    ^limit: if (scale == I64{0}) -> I64{10} else if (scale == I64{1}) -> I64{100} else if (scale == I64{2}) -> I64{10000} else -> I64{4611686018427387904}
+    ^limit: if (scale == I64{0}) { I64{10} } else if (scale == I64{1}) { I64{100} } else if (scale == I64{2}) { I64{10000} } else { I64{4611686018427387904} }
     if (limit > room + I64{1}) { limit = room + I64{1} }
     magnitude: jet_rt_test_property_draw(ctx, limit)
-    if negative -> origin - magnitude else -> origin + magnitude
+    if negative { origin - magnitude } else { origin + magnitude }
 }
 
 // A Unicode scalar: a lowercase ASCII letter, or any scalar.
@@ -137,11 +137,12 @@ property_simpler: fn(left: I64, right: I64) -> Bool {
         return I64{97} + jet_rt_test_property_draw(ctx, I64{26})
     }
     scalar: jet_rt_test_property_draw(ctx, I64{1112064})
-    if (scalar >= I64{55296}) -> scalar + I64{2048} else -> scalar
+    if (scalar >= I64{55296}) { scalar + I64{2048} } else { scalar }
 }
 
-// An owned String of at most 16 generated scalars.
-#Export(c) jet_rt_test_property_string: fn(ctx: I64) -> I64 {
+// An owned String of at most 16 generated scalars, as the String value at
+// `out`.
+#Export(c) jet_rt_test_property_string_into: fn(out: I64, ctx: I64) {
     length: jet_rt_test_property_draw(ctx, I64{17})
     target: jet_rt_string_builder_new()
     ^at: I64{0}
@@ -149,14 +150,14 @@ property_simpler: fn(left: I64, right: I64) -> Bool {
         rt_text_push_scalar(target, jet_rt_test_property_char(ctx))
         at += I64{1}
     }
-    jet_rt_string_builder_finish(target)
+    jet_rt_string_builder_finish_into(out, target)
 }
 
 // A finite Float: a whole part within ±2^52 and thousandths.
 #Export(c) jet_rt_test_property_float: fn(ctx: I64) -> Float {
     whole: jet_rt_test_property_word(ctx, I64{-4503599627370496}, I64{4503599627370496})
     part: Float{jet_rt_test_property_draw(ctx, I64{1000})} / Float{1000.0}
-    if (whole < I64{0}) -> Float{whole} - part else -> Float{whole} + part
+    if (whole < I64{0}) { Float{whole} - part } else { Float{whole} + part }
 }
 
 // Takes `text`, the rendered inputs of the running case.
@@ -181,11 +182,12 @@ property_case: fn(ctx: I64, invoke: I64, run: I64) {
     jet_rt_test_capture_begin()
     jet_rt_testing_clear_failure()
     save: jet_rt_alloc(I64{40}, I64{8})
+    message: jet_rt_alloc(I64{24}, I64{8})
     root: jet_rt_root_begin(save)
-    returned: coll_call1(invoke, ctx)
+    failed: coll_call2(invoke, ctx, message)
     record: jet_rt_root_take_stop(root, wrapping(save + I64{32}))
     jet_rt_root_leave(root, save)
-    ^error: returned
+    ^error: test_invoke_error(record, failed, message)
     if (record != I64{0}) {
         error = scheduler_stop_take_message(record)
         scheduler_stop_drop(record)
@@ -197,7 +199,7 @@ property_case: fn(ctx: I64, invoke: I64, run: I64) {
     jet_rt_free(save, I64{40}, I64{8})
     trap_store(run, error)
     trap_store(wrapping(run + I64{8}), jet_rt_test_capture_take())
-    trap_store(wrapping(run + I64{16}), if jet_rt_test_take_whole_skip() -> I64{1} else -> I64{0})
+    trap_store(wrapping(run + I64{16}), if jet_rt_test_take_whole_skip() { I64{1} } else { I64{0} })
 }
 
 property_run_drop: fn(run: I64) {
@@ -234,7 +236,7 @@ property_shrink: fn(ctx: I64, invoke: I64, run: I64, best: I64) {
             loop at + size <= trap_word(best) && runs < PROPERTY_SHRINK_RUNS {
                 property_words_copy_without(candidate, best, at, size)
                 runs += I64{1}
-                if property_try(ctx, invoke, run, candidate, best) -> improved = true else {
+                if property_try(ctx, invoke, run, candidate, best) { improved = true } else {
                     at += I64{1}
                 }
             }
@@ -255,7 +257,7 @@ property_shrink: fn(ctx: I64, invoke: I64, run: I64, best: I64) {
                         property_words_copy_without(candidate, best, I64{0}, I64{0})
                         trap_store(wrapping(trap_word(wrapping(candidate + I64{16})) + index * I64{8}), middle)
                         runs += I64{1}
-                        if property_try(ctx, invoke, run, candidate, best) -> high = middle else {
+                        if property_try(ctx, invoke, run, candidate, best) { high = middle } else {
                             low = middle
                         }
                     }
@@ -273,13 +275,13 @@ property_shrink: fn(ctx: I64, invoke: I64, run: I64, best: I64) {
 // The seed JET_PROP_SEED names (an integer in 0..<2^63) into `seed`; false
 // when it is not one.
 property_seed_parse: fn(text: I64, seed: I64) -> Bool {
-    data: trap_word(text)
-    length: trap_word(wrapping(text + I64{8}))
+    data_value: rt_text_data(text)
+    length: rt_text_len(text)
     if (length == I64{0}) { return false }
     ^value: I64{0}
     ^at: I64{0}
     loop at < length {
-        digit: trap_byte(wrapping(data + at)) - I64{48}
+        digit: trap_byte(wrapping(data_value + at)) - I64{48}
         if (digit < I64{0} || digit > I64{9} || value > (PROPERTY_SEED_LIMIT - digit) /% I64{10}) {
             return false
         }
@@ -293,15 +295,15 @@ property_seed_parse: fn(text: I64, seed: I64) -> Bool {
 // The run's seed into ctx+48: JET_PROP_SEED, else fresh entropy below 2^63.
 // Null on success, else the owned failure text.
 property_seed: fn(ctx: I64) -> I64 {
-    value: test_environment(jet_rt_string_clone(env_name_jet_prop_seed()))
+    value: test_environment(env_name_jet_prop_seed())
     if (value != I64{0}) {
         parsed: property_seed_parse(value, wrapping(ctx + I64{48}))
         test_text_drop(value)
-        if parsed -> return I64{0}
-        return jet_rt_string_clone(rt_static_text("JET_PROP_SEED must be an integer from 0 to 9223372036854775807"))
+        if parsed { return I64{0} }
+        return rt_static_text("JET_PROP_SEED must be an integer from 0 to 9223372036854775807")
     }
     if (rt_crypto_entropy_fill(wrapping(ctx + I64{48}), I64{8}) != I64{0}) {
-        return jet_rt_string_clone(rt_static_text("the property test could not read entropy for its seed; set JET_PROP_SEED"))
+        return rt_static_text("the property test could not read entropy for its seed; set JET_PROP_SEED")
     }
     trap_store(wrapping(ctx + I64{48}), trap_word(wrapping(ctx + I64{48})) & PROPERTY_SEED_LIMIT)
     I64{0}
@@ -312,12 +314,12 @@ property_seed: fn(ctx: I64) -> I64 {
 // text.
 property_budget: fn(ctx: I64) -> I64 {
     trap_store(wrapping(ctx + I64{72}), PROPERTY_CASES)
-    value: test_environment(jet_rt_string_clone(env_name_jet_fuzz_iterations()))
+    value: test_environment(env_name_jet_fuzz_iterations())
     if (value == I64{0}) { return I64{0} }
     parsed: property_seed_parse(value, wrapping(ctx + I64{72}))
     test_text_drop(value)
     if (parsed && trap_word(wrapping(ctx + I64{72})) >= I64{1}) { return I64{0} }
-    jet_rt_string_clone(rt_static_text("JET_FUZZ_ITERATIONS must be a whole number from 1 to 9223372036854775807"))
+    rt_static_text("JET_FUZZ_ITERATIONS must be a whole number from 1 to 9223372036854775807")
 }
 
 // The failure report of the minimized case: where it failed, how to replay
@@ -339,7 +341,7 @@ property_report: fn(ctx: I64, failed_case: I64, seed: I64, error: I64) -> I64 {
     jet_rt_string_builder_push(target, rt_static_text("\n"))
     jet_rt_string_builder_push(target, error)
     test_text_drop(error)
-    jet_rt_string_builder_finish(target)
+    target
 }
 
 // "; R rejected by `#Pre`" when the run rejected any generated case.
@@ -369,8 +371,8 @@ property_rejected_verdict: fn(ctx: I64, ran: I64, seed: I64) -> I64 {
     rt_text_push_number(target, seed)
     jet_rt_string_builder_push(target, rt_static_text(")\nwhy: a rejected case doesn't count toward the case budget, and after "))
     rt_text_push_number(target, PROPERTY_REJECT_FACTOR)
-    jet_rt_string_builder_push(target, rt_static_text(" times the budget in rejections the generators can't reach the precondition often enough to test the property\nfix: weaken the `#Pre`, or narrow the parameter types (an inline range such as `Int[0..100]`) so most generated cases meet it"))
-    jet_rt_string_builder_finish(target)
+    jet_rt_string_builder_push(target, rt_static_text(" times the budget in rejections the generators can't reach the precondition often enough to test the property\nfix: weaken the `#Pre`, or narrow the parameter types (an inline range such as `Int(0..100)`) so most generated cases meet it"))
+    target
 }
 
 // The property test `name` (borrowed) over `invoke`: its owned outcome, as
@@ -403,7 +405,7 @@ property_rejected_verdict: fn(ctx: I64, ran: I64, seed: I64) -> I64 {
                     error = property_rejected_verdict(ctx, ran, seed)
                     break
                 }
-                next
+                skip
             }
             ran += I64{1}
             test_text_drop(stdout)
@@ -429,7 +431,7 @@ property_rejected_verdict: fn(ctx: I64, ran: I64, seed: I64) -> I64 {
                 stdout = trap_word(wrapping(run + I64{8}))
                 ^minimized: trap_word(run)
                 if (minimized == I64{0}) {
-                    minimized = jet_rt_string_clone(rt_static_text("the minimized case passed when it ran again: the property is not deterministic"))
+                    minimized = rt_static_text("the minimized case passed when it ran again: the property is not deterministic")
                 }
                 error = property_report(ctx, ran, seed, minimized)
                 break

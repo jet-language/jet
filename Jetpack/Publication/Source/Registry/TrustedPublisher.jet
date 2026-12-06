@@ -1,0 +1,282 @@
+// Trusted publishing. A CI publish proves who it is with the short-lived OIDC
+// identity token its issuer mints for the job, never a stored publish token:
+// the registry names, per package, the issuer, repository and workflow allowed
+// to publish it (`trusted-publishers/<package>`) and pins each issuer's EdDSA
+// keys as the issuer's JWKS (`oidc-issuers/<host>.jwks`). The verified
+// identity (issuer, repository, workflow, commit) rides in the index entry, so
+// the transparency log record of the release names it.
+use {
+    jet_foundation.[diagnostic_from_registry, foundation_json_integer, foundation_parse_protocol_json]
+    jet_pkg_model.[pkg_json_array, pkg_json_object, pkg_json_text]
+    base64: core.encoding.base64
+    files: core.files
+    hex: core.encoding.hex
+}
+
+// The longest identity a token may carry, issue to expiry: an hour, the
+// lifetime GitHub's and GitLab's CI identity tokens stay well inside.
+PUBLICATION_ID_TOKEN_MAX_SECONDS: 3600
+
+// How far an issuer's clock may run ahead of the publisher's.
+PUBLICATION_ID_TOKEN_SKEW_SECONDS: 60
+
+PUBLICATION_TRUSTED_PUBLISHER_MAGIC: "jet-registry-trusted-publisher-v1"
+
+// The binding a registry keeps for one package.
+PublicationTrustedPublisher: struct {
+    issuer: String,
+    repository: String,
+    workflow: String,
+}
+
+// One verified publish: who minted the token, and the repository, workflow
+// file and commit of the CI job it names.
+PublicationPublisherIdentity: struct {
+    issuer: String,
+    repository: String,
+    workflow: String,
+    commit: String,
+}
+
+// One pinned EdDSA (Ed25519) key of an issuer, by its `kid`.
+PublicationIssuerKey: struct {
+    kid: String,
+    public_key_hex: String,
+}
+
+// A token split into its signing input, signature and decoded JSON parts.
+PublicationIDToken: struct {
+    signing_input: String,
+    signature: [U8],
+    header: [String:Dyn],
+    claims: [String:Dyn],
+}
+
+// The canonical `issuer=..;repository=..;workflow=..;commit=..` text the
+// index entry records.
+publication_publisher_label: fn(identity: PublicationPublisherIdentity) -> String {
+    "issuer={identity.issuer};repository={identity.repository};workflow={identity.workflow};commit={identity.commit}"
+}
+
+publication_parse_id_token: fn(token: String) -> PublicationIDToken? {
+    parts: token.trim().split(".").to_list()
+    if parts.len() != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" { return None }
+    header_bytes: base64.decode_url(parts[0]) !! return None
+    claims_bytes: base64.decode_url(parts[1]) !! return None
+    signature: base64.decode_url(parts[2]) !! return None
+    header: pkg_json_object(foundation_parse_protocol_json(String.from_bytes(header_bytes) !! return None) ?? return None) ?? return None
+    claims: pkg_json_object(foundation_parse_protocol_json(String.from_bytes(claims_bytes) !! return None) ?? return None) ?? return None
+    Val(PublicationIDToken{signing_input: "{parts[0]}.{parts[1]}", signature: signature, header: header, claims: claims})
+}
+
+publication_id_token_text: fn(fields: [String:Dyn], key: String) -> String? {
+    text: pkg_json_text(fields.get(key) ?? return None) ?? return None
+    if text == "" { return None }
+    Val(text)
+}
+
+// A NumericDate claim: an integer JSON number of seconds.
+publication_id_token_seconds: fn(fields: [String:Dyn], key: String) -> Int? {
+    foundation_json_integer(fields.get(key) ?? return None)
+}
+
+// A credential that is not a short-lived identity token is E2613, read from
+// the token alone before any registry access: an opaque or unparsable token
+// (a stored publish token), one that never expires or names no issue time, or
+// one that lives longer than PUBLICATION_ID_TOKEN_MAX_SECONDS.
+publication_require_short_lived: fn(package: String, token: String) PublicationDiagnosticError! {
+    parsed: publication_parse_id_token(token) ?? return Err(publication_e2613(package, "it is not a signed OIDC identity token, so nothing bounds its lifetime"))
+    expires: publication_id_token_seconds(parsed.claims, "exp") ?? return Err(publication_e2613(package, "it has no `exp` claim, so it never expires"))
+    issued: publication_id_token_seconds(parsed.claims, "iat") ?? return Err(publication_e2613(package, "it has no `iat` claim, so its lifetime is unknown"))
+    if expires - issued > PUBLICATION_ID_TOKEN_MAX_SECONDS || expires < issued {
+        return Err(publication_e2613(package, "it lives {expires - issued} seconds"))
+    }
+}
+
+// Verifies `token` for publishing `package` against the registry's binding
+// `publisher` and the issuer's pinned `keys`, at Unix time `now`: an EdDSA
+// signature by a pinned key, the binding's issuer, the registry's
+// `audience`, a live lifetime of at most an hour, and the binding's
+// repository and workflow. Any failure is E2615; a long-lived token is E2613.
+publication_verify_id_token: fn(package: String, token: String, publisher: PublicationTrustedPublisher, keys: [PublicationIssuerKey], audience: String, now: Int) -> PublicationPublisherIdentity PublicationDiagnosticError! {
+    publication_require_short_lived(package, token)!
+    parsed: publication_parse_id_token(token) ?? return Err(publication_e2615(package, "the identity token is malformed"))
+    algorithm: publication_id_token_text(parsed.header, "alg") ?? ""
+    if algorithm != "EdDSA" {
+        return Err(publication_e2615(package, "the identity token is signed with `{algorithm}`, and a registry pins EdDSA (Ed25519) issuer keys only"))
+    }
+    kid: publication_id_token_text(parsed.header, "kid") ?? ""
+    ^verified: false
+    loop key in keys {
+        if kid != "" && key.kid != kid { skip }
+        if publication_verify(key.public_key_hex, parsed.signing_input, base64.encode(parsed.signature)) !! false {
+            verified = true
+            break
+        }
+    }
+    if !verified {
+        return Err(publication_e2615(package, "the identity token's signature does not verify with a key the registry pins for `{publisher.issuer}`"))
+    }
+    issuer: publication_id_token_text(parsed.claims, "iss") ?? ""
+    if issuer != publisher.issuer {
+        return Err(publication_e2615(package, "the identity token was issued by `{issuer}`, not the trusted issuer `{publisher.issuer}`"))
+    }
+    if !publication_id_token_audience(parsed.claims, audience) {
+        return Err(publication_e2615(package, "the identity token is not for the audience `{audience}`"))
+    }
+    expires: publication_id_token_seconds(parsed.claims, "exp") ?? 0
+    issued: publication_id_token_seconds(parsed.claims, "iat") ?? 0
+    if now >= expires {
+        return Err(publication_e2615(package, "the identity token expired"))
+    }
+    not_before: publication_id_token_seconds(parsed.claims, "nbf") ?? issued
+    if issued > now + PUBLICATION_ID_TOKEN_SKEW_SECONDS || not_before > now + PUBLICATION_ID_TOKEN_SKEW_SECONDS {
+        return Err(publication_e2615(package, "the identity token is not valid yet"))
+    }
+    identity: publication_id_token_identity(parsed.claims, issuer) ?? return Err(publication_e2615(package, "the identity token names no repository, workflow and commit"))
+    if identity.repository != publisher.repository || identity.workflow != publisher.workflow {
+        return Err(publication_e2615(package, "the identity token is for workflow `{identity.workflow}` of `{identity.repository}`, not the trusted workflow `{publisher.workflow}` of `{publisher.repository}`"))
+    }
+    Ok(identity)
+}
+
+publication_id_token_audience: fn(claims: [String:Dyn], audience: String) -> Bool {
+    value: claims.get("aud") ?? return false
+    if pkg_json_text(value) == .Val(single) { return single == audience }
+    items: pkg_json_array(value) ?? return false
+    loop item in items {
+        if pkg_json_text(item) == .Val(text) && text == audience { return true }
+    }
+    false
+}
+
+// The job a CI token names. GitHub: `repository`, `workflow_ref`
+// (`owner/repo/.github/workflows/release.yml@ref`) and `sha`. GitLab:
+// `project_path`, `ci_config_ref_uri` (`host/group/repo//.gitlab-ci.yml@ref`)
+// and `sha`. The workflow is the file name of the job's workflow.
+publication_id_token_identity: fn(claims: [String:Dyn], issuer: String) -> PublicationPublisherIdentity? {
+    repository: publication_id_token_text(claims, "repository") ?? (publication_id_token_text(claims, "project_path") ?? return None)
+    reference: publication_id_token_text(claims, "workflow_ref") ?? (publication_id_token_text(claims, "ci_config_ref_uri") ?? return None)
+    path: (reference.split_once("@") ?? return None).before
+    workflow: files.basename(path)
+    commit: publication_id_token_text(claims, "sha") ?? return None
+    loop text in [repository.copy(), workflow.copy(), commit.copy()] {
+        if text == "" || text.contains(";") || text.contains("=") || text.contains("\n") { return None }
+    }
+    Val(PublicationPublisherIdentity{issuer: issuer.copy(), repository: repository, workflow: workflow, commit: commit})
+}
+
+// The registry's binding for `package`, None when it keeps none.
+publication_read_trusted_publisher: fn(repo: String, package: String) -[FS]> PublicationTrustedPublisher? PublicationDiagnosticError! {
+    path: files.join(files.join(repo, "trusted-publishers"), package)
+    if !files.exists(path) { return Ok(None) }
+    text: files.read(path) !! return Err(publication_e2615(package, "the registry's trusted publisher `trusted-publishers/{package}` is unreadable"))
+    malformed: publication_e2615(package, "the registry's trusted publisher `trusted-publishers/{package}` is malformed")
+    lines: text.lines()
+    if lines.len() == 0 || lines[0] != PUBLICATION_TRUSTED_PUBLISHER_MAGIC { return Err(malformed) }
+    ^fields: [String:String]{}
+    loop index in 1..<lines.len() {
+        if lines[index] == "" { skip }
+        pair: lines[index].split_once("=") ?? return Err(malformed)
+        if fields.get(pair.before) != None { return Err(malformed) }
+        if pair.before != "issuer" && pair.before != "repository" && pair.before != "workflow" { return Err(malformed) }
+        fields[pair.before] = pair.after
+    }
+    issuer: fields.get("issuer") ?? return Err(malformed)
+    repository: fields.get("repository") ?? return Err(malformed)
+    workflow: fields.get("workflow") ?? return Err(malformed)
+    if publication_issuer_host(issuer) == None || repository == "" || workflow == "" { return Err(malformed) }
+    Ok(Val(PublicationTrustedPublisher{issuer: issuer, repository: repository, workflow: workflow}))
+}
+
+// The host of an `https://host[/path]` issuer, the name its pinned JWKS takes.
+publication_issuer_host: fn(issuer: String) -> String? {
+    if !issuer.starts_with("https://") { return None }
+    rest: issuer.removeprefix("https://")
+    host: if rest.split_once("/") == .Val(pair) { pair.before } else { rest }
+    if host == "" || host.starts_with(".") { return None }
+    loop byte in host.bytes() {
+        code: Int{byte}
+        if !((code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code == 45 || code == 46) { return None }
+    }
+    Val(host)
+}
+
+// The Ed25519 keys (`kty` OKP, `crv` Ed25519) of the issuer's pinned JWKS;
+// any other key kind is skipped, so an RSA-only issuer pins none.
+publication_read_issuer_keys: fn(repo: String, package: String, issuer: String) -[FS]> [PublicationIssuerKey] PublicationDiagnosticError! {
+    host: publication_issuer_host(issuer) ?? return Err(publication_e2615(package, "the trusted issuer `{issuer}` is not an https URL"))
+    shown: "oidc-issuers/{host}.jwks"
+    text: files.read(files.join(files.join(repo, "oidc-issuers"), "{host}.jwks")) !! return Err(publication_e2615(package, "the registry pins no keys for `{issuer}` (`{shown}`)"))
+    keys: publication_parse_jwks(text) ?? return Err(publication_e2615(package, "the registry's pinned keys `{shown}` are malformed"))
+    if keys.len() == 0 {
+        return Err(publication_e2615(package, "the registry's pinned keys `{shown}` hold no Ed25519 key"))
+    }
+    Ok(keys)
+}
+
+publication_parse_jwks: fn(text: String) -> [PublicationIssuerKey]? {
+    document: pkg_json_object(foundation_parse_protocol_json(text) ?? return None) ?? return None
+    entries: pkg_json_array(document.get("keys") ?? return None) ?? return None
+    ^keys: [PublicationIssuerKey]{}
+    loop entry in entries {
+        fields: pkg_json_object(entry) ?? return None
+        if publication_id_token_text(fields, "kty") != Val("OKP") || publication_id_token_text(fields, "crv") != Val("Ed25519") { skip }
+        x: publication_id_token_text(fields, "x") ?? return None
+        bytes: base64.decode_url(x) !! return None
+        if bytes.len() != 32 { return None }
+        keys.push(PublicationIssuerKey{kid: publication_id_token_text(fields, "kid") ?? "", public_key_hex: hex.encode(bytes)})
+    }
+    Val(keys)
+}
+
+// The audience a token for the registry `registry` names.
+publication_id_token_audience_for: fn(registry: String) -> String {
+    "jet-registry:{registry}"
+}
+
+// The publisher of `package` in the registry checkout `repo`: the canonical
+// identity a verified `token` names, or empty when the registry binds no
+// trusted publisher and no token is presented. A binding without a token, or
+// a token without a binding, is E2615.
+publication_trusted_publish: fn(repo: String, registry: String, package: String, token: String?, now: Int) -[FS]> String PublicationDiagnosticError! {
+    binding: publication_read_trusted_publisher(repo, package)!
+    if binding == {
+        .None -> {
+            if token != None {
+                return Err(publication_e2615(package, "the registry names no trusted publisher for `{package}` (`trusted-publishers/{package}`), so it cannot bind the identity token"))
+            }
+            Ok("")
+        }
+        .Val(publisher) -> {
+            presented: token.copy() ?? return Err(publication_e2615(package, "`{package}` publishes only from workflow `{publisher.workflow}` of `{publisher.repository}`, and no identity token was presented"))
+            keys: publication_read_issuer_keys(repo, package, publisher.issuer)!
+            identity: publication_verify_id_token(package, presented, publisher, keys, publication_id_token_audience_for(registry), now)!
+            Ok(publication_publisher_label(identity))
+        }
+    }
+}
+
+publication_e2613: fn(package: String, reason: String) -> PublicationDiagnosticError {
+    PublicationDiagnosticError{
+        diagnostic: diagnostic_from_registry(
+            "E2613",
+            None,
+            "the publish credential for `{package}` is not short-lived: {reason}",
+            "a stored or long-lived publish token stays valid after it leaks, so the registry accepts only the identity token a CI issuer mints for one job, valid for at most an hour",
+            "publish from CI with the job's OIDC identity token in `JET_REGISTRY_ID_TOKEN`, and delete the stored token",
+        ),
+    }
+}
+
+publication_e2615: fn(package: String, reason: String) -> PublicationDiagnosticError {
+    PublicationDiagnosticError{
+        diagnostic: diagnostic_from_registry(
+            "E2615",
+            None,
+            "the publisher identity for `{package}` was rejected: {reason}",
+            "a registry that names a trusted publisher accepts a release only from that issuer, repository and workflow, proven by the issuer's signature",
+            "publish from the trusted workflow with its identity token in `JET_REGISTRY_ID_TOKEN`, or have the registry update `trusted-publishers/{package}` and the issuer's pinned keys",
+        ),
+    }
+}

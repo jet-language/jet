@@ -8,7 +8,7 @@
 // end: neither `xs = [T]{}` nor `xs.clear()` keeps them alive.
 package: {
     name: "lists_and_fields_refill_in_place"
-    authority: { allow: [FS.Read, FS.Write] }
+    authority: { allow: [FS.Add, FS.Read, FS.Replace] }
 }
 
 use files: core.files
@@ -27,11 +27,11 @@ Buffers: struct {
 }
 
 status_kb: fn(field: String) -> Int {
-    status: files.read("/proc/self/status") ?? panic("read /proc/self/status")
+    status: files.read("/proc/self/status") !! panic("read /proc/self/status")
     loop line in status.split("\n") {
-        if !line.starts_with(field) -> next
+        if !line.starts_with(field) { skip }
         loop part in line.slice(field.len(), line.len()).trim().split(" ") {
-            if part.len() > 0 -> return Int.parse(part.copy()) ?? panic("{field} field")
+            if part.len() > 0 { return Int.parse(part.copy()) !! panic("{field} field") }
         }
     }
     panic("no {field} line")
@@ -39,53 +39,53 @@ status_kb: fn(field: String) -> Int {
 
 fill: fn(out: ^[Int]) {
     out = [Int]{}
-    loop i in 0..<COUNT -> out.push(i)
+    loop i in 0..<COUNT { out.push(i) }
 }
 
 append_text: fn(out: ^String, chunk: String) {
-    loop _ in 0..<CHUNKS -> out += chunk
+    loop _ in 0..<CHUNKS { out += chunk }
 }
 
 fill_fields: fn(into: ^Buffers, chunk: String) {
     into.text = ""
     into.items = [Int]{}
-    loop i in 0..<COUNT -> into.items.push(i)
-    append_text(into.text, chunk)
+    loop i in 0..<COUNT { into.items.push(i) }
+    append_text(^into.text, chunk)
 }
 
 words: fn(out: ^[String], seed: Int) {
     out = [String]{}
-    loop i in 0..<(2 + seed % 3) -> out.push("w{seed}-{i}")
+    loop i in 0..<(2 + seed % 3) { out.push("w{seed}-{i}") }
 }
 
 // The peak resident set's growth in kB while `rounds` rounds each fill and
 // empty a List of fresh heap Strings.
 churn: fn(rounds: Int, by_assign: Bool) -> Int {
-    files.write("/proc/self/clear_refs", "5") ?? panic("reset the peak resident set")
+    files.write("/proc/self/clear_refs", "5") !! panic("reset the peak resident set")
     start: status_kb("VmRSS:")
     ^xs: [String]{}
     ^total: 0
     loop round in 0..<rounds {
-        loop k in 0..<8 -> xs.push("item {round} of a churned list, number {k}")
+        loop k in 0..<8 { xs.push("item {round} of a churned list, number {k}") }
         total += xs.len()
-        if by_assign -> xs = [String]{} else { xs.clear() }
+        if by_assign { xs = [String]{} } else { xs.clear() }
     }
-    if total != rounds * 8 -> panic("churn: {total} elements")
+    if total != rounds * 8 { panic("churn: {total} elements") }
     status_kb("VmHWM:") - start
 }
 
 run: fn() {
     ^names: [String]{}
     loop i in 0..<3 {
-        words(names, i)
+        words(^names, i)
         print(names.join(","))
     }
     // Other owners keep their elements when the place is emptied.
-    keep: names.copy()
-    words(names, 4)
-    print("{keep.join(",")} | {names.join(",")}")
-    shared: names
-    words(names, 5)
+    snapshot: names.copy()
+    words(^names, 4)
+    print("{snapshot.join(",")} | {names.join(",")}")
+    shared: names.copy()
+    words(^names, 5)
     print("{shared.join(",")} | {names.join(",")}")
     // An owned local, emptied and refilled.
     ^local: [Int]{1, 2, 3}
@@ -109,11 +109,11 @@ run: fn() {
     print("{b.text} {b.items} {old}")
     // The second fill reuses the first fill's buffer.
     ^out: [Int]{}
-    fill(out)
+    fill(^out)
     print(out.len())
-    files.write("/proc/self/clear_refs", "5") ?? panic("reset the peak resident set")
+    files.write("/proc/self/clear_refs", "5") !! panic("reset the peak resident set")
     start: status_kb("VmRSS:")
-    fill(out)
+    fill(^out)
     grown: status_kb("VmHWM:") - start
     print(out.len())
     if grown * 8192 > SIZE {
@@ -122,11 +122,11 @@ run: fn() {
     print("list refill: the buffer was reused")
     ^into: Buffers{text: "", items: [Int]{}}
     chunk: "t".repeat(CHUNK)
-    fill_fields(into, chunk)
+    fill_fields(^into, chunk)
     print("{into.text.len()} {into.items.len()}")
-    files.write("/proc/self/clear_refs", "5") ?? panic("reset the peak resident set")
+    files.write("/proc/self/clear_refs", "5") !! panic("reset the peak resident set")
     field_start: status_kb("VmRSS:")
-    fill_fields(into, chunk)
+    fill_fields(^into, chunk)
     field_grown: status_kb("VmHWM:") - field_start
     print("{into.text.len()} {into.items.len()}")
     if field_grown * 8192 > SIZE + COUNT {
@@ -136,9 +136,9 @@ run: fn() {
     // 200000 rounds of 8 fresh Strings: kept elements would grow the
     // resident set by well over 50 MB.
     assigned: churn(200000, true)
-    if assigned > 20000 -> panic("emptied by assignment: peak grew {assigned} kB")
+    if assigned > 20000 { panic("emptied by assignment: peak grew {assigned} kB") }
     print("assign: the elements ended")
     cleared: churn(200000, false)
-    if cleared > 20000 -> panic("emptied by clear: peak grew {cleared} kB")
+    if cleared > 20000 { panic("emptied by clear: peak grew {cleared} kB") }
     print("clear: the elements ended")
 }

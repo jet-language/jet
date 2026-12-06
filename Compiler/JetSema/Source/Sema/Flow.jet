@@ -16,7 +16,7 @@
 // checker is a prover, not a plane: its fork joins take
 // which paths meet from sema_flow_reaching. The effect checks keep no
 // per-binding facts along a body, so they are no plane.
-use jet_foundation.[Span, SwitchArm]
+use jet_foundation.[ASTTables, Span, SwitchArm, ast_expr_kind]
 
 // The planes' keys in the store.
 SEMA_FLOW_PLANE_STATE: 0
@@ -58,7 +58,7 @@ SemaFlowFacts: struct {
 // holds where a path holding `one` meets a path holding `other` (either may
 // be unheld), reporting each split the plane reports.
 SemaFlowPlane: trait {
-    flow_join: fn(self, binding: Int, one: ^^SemaFlowFact, other: ^^SemaFlowFact, splits: ^[SemaFlowSplit]) -> SemaFlowFact Never!,
+    flow_join: fn(self, binding: Int, one: ^^SemaFlowFact, other: ^^SemaFlowFact, splits: ^[SemaFlowSplit]) -> SemaFlowFact,
 }
 
 // One body's walk of plane `P`: the store at the current point, whether the
@@ -78,48 +78,48 @@ SemaFlowLoop: struct {
 }
 
 // A store of plane `plane` that tracks no binding.
-sema_flow_facts: fn(plane: Int) -> SemaFlowFacts Never! {
+sema_flow_facts: fn(plane: Int) -> SemaFlowFacts {
     SemaFlowFacts{plane: plane, facts: [SemaFlowFact]{SemaFlowFact{}}}
 }
 
 // Binding `binding`'s fact in `facts`; unheld when it has none.
-sema_flow_fact: fn(facts: SemaFlowFacts, binding: Int) -> SemaFlowFact Never! {
-    if binding >= facts.facts.len() -> return SemaFlowFact{}
-    facts.facts[binding]
+sema_flow_fact: fn(facts: SemaFlowFacts, binding: Int) -> SemaFlowFact {
+    if binding >= facts.facts.len() { return SemaFlowFact{} }
+    facts.facts[binding].copy()
 }
 
 // Binding `binding` holds `fact` in `facts`.
-sema_flow_put: fn(facts: ^SemaFlowFacts, binding: Int, fact: SemaFlowFact) Never! {
-    loop facts.facts.len() <= binding -> facts.facts.push(SemaFlowFact{})
-    if fact.many.len() > 0 -> facts.any_many = true
-    facts.facts[binding] = fact
+sema_flow_put: fn(facts: ^SemaFlowFacts, binding: Int, fact: SemaFlowFact) {
+    loop facts.facts.len() <= binding { facts.facts.push(SemaFlowFact{}) }
+    if fact.many.len() > 0 { facts.any_many = true }
+    facts.facts[binding] = fact.copy()
 }
 
 // Binding `binding` holds no fact in `facts`.
-sema_flow_drop: fn(facts: ^SemaFlowFacts, binding: Int) Never! {
-    if binding < facts.facts.len() -> facts.facts[binding] = SemaFlowFact{}
+sema_flow_drop: fn(facts: ^SemaFlowFacts, binding: Int) {
+    if binding < facts.facts.len() { facts.facts[binding] = SemaFlowFact{} }
 }
 
 // A body's walk of `plane` from `start`, on a path that has not left it.
-sema_flow_start: fn<P: SemaFlowPlane>(plane: P, start: SemaFlowFacts) -> SemaFlowWalk<P> Never! {
-    SemaFlowWalk<P>{plane: plane, current: start, ended: false, exits: [[SemaFlowFacts]]{}}
+sema_flow_start: fn<P: SemaFlowPlane>(plane: P, start: SemaFlowFacts) -> SemaFlowWalk<P> {
+    SemaFlowWalk<P>{plane: plane.copy(), current: start.copy(), ended: false, exits: [[SemaFlowFacts]]{}}
 }
 
 // Continue from `facts` on a path that has not left its block: a fork
 // starts each of its paths from the store before it.
-sema_flow_restore: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>, facts: SemaFlowFacts) Never! {
+sema_flow_restore: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>, facts: SemaFlowFacts) {
     walk.current = facts.copy()
     walk.ended = false
 }
 
 // A `return` or `panic`: nothing after it runs on this path, and it meets
 // no join.
-sema_flow_end: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>) Never! { walk.ended = true }
+sema_flow_end: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>) { walk.ended = true }
 
 // A `break` or `continue` leaves the body: its store meets the paths that
 // leave the innermost loop, and nothing after it in the block runs on this
 // path.
-sema_flow_leave_loop: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>) Never! {
+sema_flow_leave_loop: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>) {
     if !walk.ended && walk.exits.len() > 0 {
         walk.exits[walk.exits.len() - 1].push(walk.current.copy())
     }
@@ -127,29 +127,29 @@ sema_flow_leave_loop: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>) Never! {
 }
 
 // The current path reaches its join when it falls through.
-sema_flow_reach: fn<P: SemaFlowPlane>(walk: SemaFlowWalk<P>, paths: ^[SemaFlowFacts]) Never! {
-    if !walk.ended -> paths.push(walk.current.copy())
+sema_flow_reach: fn<P: SemaFlowPlane>(walk: SemaFlowWalk<P>, paths: ^[SemaFlowFacts]) {
+    if !walk.ended { paths.push(walk.current.copy()) }
 }
 
 // The store where a path holding `left` meets one holding `right`: each
 // binding either holds is joined by the plane.
-sema_flow_join: fn<P: SemaFlowPlane>(plane: P, left: SemaFlowFacts, right: SemaFlowFacts, splits: ^[SemaFlowSplit]) -> SemaFlowFacts Never! {
+sema_flow_join: fn<P: SemaFlowPlane>(plane: P, left: SemaFlowFacts, right: SemaFlowFacts, splits: ^[SemaFlowSplit]) -> SemaFlowFacts {
     ^out: sema_flow_facts(left.plane)
     ^count: left.facts.len()
-    if right.facts.len() > count -> count = right.facts.len()
+    if right.facts.len() > count { count = right.facts.len() }
     loop binding in 1..<count {
         one: sema_flow_fact(left, binding)
         other: sema_flow_fact(right, binding)
-        if !one.held && !other.held -> next
-        joined: plane.flow_join(binding, one, other, splits)
-        if joined.held -> sema_flow_put(out, binding, joined)
+        if !one.held && !other.held { skip }
+        joined: plane.flow_join(binding, one, other, ^splits)
+        if joined.held { sema_flow_put(^out, binding, joined) }
     }
     out
 }
 
 // The one branch-merge rule: the paths that fall through meet, in order.
 // When none falls through, the walk after them has left its block.
-sema_flow_meet: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>, paths: ^^[SemaFlowFacts], splits: ^[SemaFlowSplit]) Never! {
+sema_flow_meet: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>, paths: ^^[SemaFlowFacts], splits: ^[SemaFlowSplit]) {
     ^pending: paths.move()
     pending.reverse()
     ^merged: pending.pop() ?? {
@@ -158,7 +158,7 @@ sema_flow_meet: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>, paths: ^^[SemaFlowF
     }
     loop pending.len() > 0 {
         next_path: pending.pop() ?? break
-        merged = sema_flow_join(walk.plane, merged, next_path, splits)
+        merged = sema_flow_join(walk.plane, merged, next_path, ^splits)
     }
     walk.current = merged
     walk.ended = false
@@ -166,37 +166,37 @@ sema_flow_meet: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>, paths: ^^[SemaFlowF
 
 // Enter a loop body: its exits start empty. The body starts from the store
 // before the loop, which the zero-turn path keeps.
-sema_flow_loop_enter: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>) -> SemaFlowLoop Never! {
+sema_flow_loop_enter: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>) -> SemaFlowLoop {
     walk.exits.push([SemaFlowFacts]{})
     SemaFlowLoop{before: walk.current.copy()}
 }
 
 // The one loop rule: the zero-turn path meets the one-turn path and every
 // path that left the body with `break` or `continue`.
-sema_flow_loop_leave: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>, entered: ^^SemaFlowLoop, splits: ^[SemaFlowSplit]) Never! {
+sema_flow_loop_leave: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>, entered: ^^SemaFlowLoop, splits: ^[SemaFlowSplit]) {
     ^paths: [SemaFlowFacts]{entered.before.move()}
-    sema_flow_reach(walk, paths)
+    sema_flow_reach(walk, ^paths)
     left: walk.exits.pop() ?? [SemaFlowFacts]{}
-    loop exit in left.move() -> paths.push(exit)
-    sema_flow_meet(walk, paths, splits)
+    loop exit in left.move() { paths.push(exit) }
+    sema_flow_meet(^walk, paths, ^splits)
 }
 
 // The one arm-table rule: the arm paths in `paths` (each pushed by
 // sema_flow_reach) meet; a table without `else` (`has_else` false) also has
 // the path that skips every arm, from `before`, unless it is `exhaustive`.
-sema_flow_arms_meet: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>, before: ^^SemaFlowFacts, paths: ^^[SemaFlowFacts], has_else: Bool, exhaustive: Bool, splits: ^[SemaFlowSplit]) Never! {
+sema_flow_arms_meet: fn<P: SemaFlowPlane>(walk: ^SemaFlowWalk<P>, before: ^^SemaFlowFacts, paths: ^^[SemaFlowFacts], has_else: Bool, exhaustive: Bool, splits: ^[SemaFlowSplit]) {
     ^met: paths.move()
-    if !has_else && !exhaustive -> met.push(before.move())
-    sema_flow_meet(walk, met, splits)
+    if !has_else && !exhaustive { met.push(^^before) }
+    sema_flow_meet(^walk, met, ^splits)
 }
 
 // Whether the arm table at `span` with `arms` covers every value, so no
 // path skips every arm: each arm tests a pattern and sema proved the table
 // exhaustive (`open` holds the spans of its E0307 reports).
-sema_flow_arms_exhaustive: fn(arms: [SwitchArm], open: [Span], span: Span) -> Bool Never! {
-    if arms.len() == 0 -> return false
+sema_flow_arms_exhaustive: fn(tables: ASTTables, arms: [SwitchArm], open: [Span], span: Span) -> Bool {
+    if arms.len() == 0 { return false }
     loop arm in arms {
-        if arm.cond == .PatternTest(_, _, _, _) -> next
+        if ast_expr_kind(tables, arm.cond) == .PatternTest { skip }
         return false
     }
     !open.contains(span)
@@ -206,6 +206,6 @@ sema_flow_arms_exhaustive: fn(arms: [SwitchArm], open: [Span], span: Span) -> Bo
 // one that falls through, in order. Empty when none does, and the walk
 // after them has left its block. A prover's fork join (the borrow
 // checker's) takes its paths from here.
-sema_flow_reaching: fn(reaches: [Bool]) -> [Int] Never! {
-    loop at in 0..<reaches.len() if reaches[at] -> at
+sema_flow_reaching: fn(reaches: [Bool]) -> [Int] {
+    [loop at in 0..<reaches.len() if reaches[at] { at }]
 }

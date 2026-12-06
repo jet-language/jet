@@ -56,7 +56,7 @@ use {
     jet_driver.[JET_DRIVER_TARGET_MACHINE_NAMES, jet_driver_target_machine_by_name]
 }
 
-target_test_valid_machine: fn() -> TargetMachine Never! {
+target_test_valid_machine: fn() -> TargetMachine {
     ^machine: jet_target_machine_bare_metal("board.sensor_v1", "thumbv7em-none-eabihf", "0.0.1")
     machine.memory = [MemoryRegion]{
         jet_target_memory_region_new("flash", 0x08000000, ByteSize{bytes: 524288}, .Flash, .Rx),
@@ -77,10 +77,10 @@ target_test_valid_machine: fn() -> TargetMachine Never! {
     machine
 }
 
-target_test_provider: fn(name: String, hash: String) -> ProviderContract Never! {
+target_test_provider: fn(name: String, hash: String) -> ProviderContract {
     ProviderContract{
-        provider: name,
-        sha256: hash,
+        provider: name.copy(),
+        sha256: hash.copy(),
         provenance: "provider:{name}",
         abi: jet_target_abi_c(),
         limits: ProviderLimits{max_request_bytes: None, max_response_bytes: None, max_calls: None},
@@ -182,24 +182,24 @@ target_test_provider: fn(name: String, hash: String) -> ProviderContract Never! 
         jet_target_memory_region_new("overflow", 18446744073709551615, ByteSize{bytes: 1}, .Reserved, .R),
     }
     ^errors: [TargetMachineError]{}
-    jet_target_validate_memory_regions(machine.memory, errors)
+    jet_target_validate_memory_regions(machine.memory, ^errors)
     assert_eq(errors, [TargetMachineError]{.EmptyMemoryRegion{name: "same"}, .DuplicateMemoryRegion{name: "same"}, .MemoryAddressOverflow{name: "overflow"}, .OverlappingMemoryRegions{first: "same", second: "same"}})
     errors = [TargetMachineError]{}
-    jet_target_validate_linker(.File{path: " \n", sha256: "sha256:"}, true, errors)
+    jet_target_validate_linker(.File{path: " \n", sha256: "sha256:"}, true, ^errors)
     assert_eq(errors, [TargetMachineError]{.LinkerFileMissingPath, .LinkerFileMissingHash{path: " \n"}})
-    jet_target_validate_linker(.Unspecified, true, errors)
+    jet_target_validate_linker(.Unspecified, true, ^errors)
     assert(errors.contains(.MissingLinkerInput))
     machine.allocator = .Fixed{region: "absent", size: ByteSize{bytes: 1}}
     errors = [TargetMachineError]{}
-    jet_target_validate_allocator(machine, errors)
+    jet_target_validate_allocator(machine, ^errors)
     assert_eq(errors, [TargetMachineError]{.AllocatorRegionUnknown{region: "absent"}})
     machine.allocator = .Fixed{region: "same", size: ByteSize{bytes: 9}}
     errors = [TargetMachineError]{}
-    jet_target_validate_allocator(machine, errors)
+    jet_target_validate_allocator(machine, ^errors)
     assert_eq(errors, [TargetMachineError]{.AllocatorRegionTooSmall{region: "same", requested_bytes: 9, available_bytes: 8}})
     machine.allocator = .Fixed{region: "overflow", size: ByteSize{bytes: 0}}
     errors = [TargetMachineError]{}
-    jet_target_validate_allocator(machine, errors)
+    jet_target_validate_allocator(machine, ^errors)
     assert_eq(errors, [TargetMachineError]{.AllocatorRegionNotRam{region: "overflow"}})
 }
 
@@ -225,14 +225,14 @@ target_test_provider: fn(name: String, hash: String) -> ProviderContract Never! 
 }
 
 #Test("ram_saturates_mmio_half_open_range_and_gate_order") {
-    ^machine: target_test_valid_machine()
+    machine: target_test_valid_machine()
     ^usage: jet_target_machine_use_default()
     usage.stack_bytes = 18446744073709551615
     usage.static_ram_bytes = 1
     usage.mmio = [MMIOAccess]{MMIOAccess{address: 0x40020400, size: ByteSize{bytes: 0}, unsafe_gate: Val(TargetUnsafeGate{reason: " "})}, MMIOAccess{address: 18446744073709551615, size: ByteSize{bytes: 1}, unsafe_gate: None}}
     ^errors: [TargetMachineError]{}
-    jet_target_validate_ram_budget(machine, usage, errors)
-    jet_target_validate_mmio(machine, usage, errors)
+    jet_target_validate_ram_budget(machine, usage, ^errors)
+    jet_target_validate_mmio(machine, usage, ^errors)
     assert_eq(errors, [TargetMachineError]{.RamOverflow{used_bytes: 18446744073709551615, ram_bytes: 131072}, .MMIOEmptyUnsafeReason{address: 0x40020400}, .MMIOOutsideRegion{address: 18446744073709551615, size_bytes: 1}, .MMIOMissingUnsafeGate{address: 18446744073709551615}})
 }
 
@@ -266,17 +266,14 @@ target_test_provider: fn(name: String, hash: String) -> ProviderContract Never! 
 // build's host starts no processes and makes no C foreign calls; a native
 // host and a WASI runtime lack nothing.
 #Test("hosted_machines_deny_the_effects_core_target_rows_name") {
-    assert_eq(jet_target_machine_denied_effects(jet_target_machine_wasm_browser("0.0.1")), [String]{"Exec", "FFI.C"})
+    assert_eq(jet_target_machine_denied_effects(jet_target_machine_wasm_browser("0.0.1")), [String]{"Exec", "FFI"})
     assert(jet_target_machine_denied_effects(jet_target_machine_wasm_wasi("0.0.1")).is_empty())
     assert(jet_target_machine_denied_effects(jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.0.1")).is_empty())
 }
 
-// Rust-computed oracle: CLI-37/identity_oracle.py extracts unmodified Rust
-// TargetMachine.provider_identity, board constructors, facts; rustc
-// CARGO_PKG_VERSION=0.0.1. No Jet values fed to the oracle. The layout
-// identities are still the oracle's; the provider identities were re-pinned
-// when the provider dossier gained the Target.Memory and Target.Panic facts,
-// which the Rust dossier never wrote.
+// The pinned provider and layout identities of every canonical profile at
+// version 0.0.1, fixed outside these Jet values. The provider identities cover
+// the dossier's Target.Memory and Target.Panic facts.
 #Test("every_canonical_profile_has_its_pinned_provider_identity_and_layout") {
     names: JET_DRIVER_TARGET_MACHINE_NAMES
     identities: [String]{"c94eeeb976bd7f2aa6397a9c91d541b25f7cef20cffe4e2e236c4c3e3d1edd55", "91fc8913343bc89281090c627489c6652ae4f59d9d82f37cbb67c021176633b3", "8d9efa77f1dec207dbe66f3c30a013c451d073a67760aa12b5a8708ca7f59c7a", "a87a55733ee77be932d10a98b3033e5209deef8fe377ab848f69cac8ab085bdb", "dda8d67fcb7f23e568d5a7450f748b0d8f620339d0de70ede60fc7e963e61d9c", "2b2d619d122cdc33b386b8a15c43bcac46fb10cf795241288cbd88938292dd81"}
@@ -291,7 +288,7 @@ target_test_provider: fn(name: String, hash: String) -> ProviderContract Never! 
     aliases: [String]{"firmware", "sensor", "virt"}
     loop alias in aliases {
         machine: jet_driver_target_machine_by_name(alias, "0.0.1") ?? panic("alias missing")
-        canonical: if alias == "virt" -> "board.virt_aarch64" else -> "board.sensor_v1"
+        canonical: if alias == "virt" { "board.virt_aarch64" } else { "board.sensor_v1" }
         assert_eq(machine.name, canonical)
     }
     assert_eq(jet_driver_target_machine_by_name("unknown", "0.0.1"), None)
@@ -444,8 +441,8 @@ target_test_provider: fn(name: String, hash: String) -> ProviderContract Never! 
     )
     machine = jet_target_machine_wasm_no_os("0.0.1")
     invalid: target_test_provider("", "invalid")
-    machine.panic = .Report{provider: invalid}
-    machine.byte_sink = .Provider{read: Val(invalid), write: Val(invalid), report: None}
+    machine.panic = .Report{provider: invalid.copy()}
+    machine.byte_sink = .Provider{read: Val(invalid.copy()), write: Val(invalid), report: None}
     ^usage: jet_target_machine_use_default()
     usage.required_capabilities = [TargetCapability]{.PanicReport, .PanicReport}
     assert_eq(
@@ -461,15 +458,15 @@ target_test_provider: fn(name: String, hash: String) -> ProviderContract Never! 
 
 #Test("whitespace_and_split_once_match_rust_unicode_boundaries") {
     spaces: [String]{"\t", "\n", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", " ", "　"}
-    loop space in spaces -> assert(!jet_target_no_whitespace("a{space}b"))
+    loop space in spaces { assert(!jet_target_no_whitespace("a{space}b")) }
     ascii: [Int]{9, 10, 11, 12, 13, 32}
     loop code in ascii {
-        space: String.from_bytes([U8]{U8{code}}) ?? panic("ASCII whitespace")
+        space: String.from_bytes([U8]{U8{code}}) !! panic("ASCII whitespace")
         assert(!jet_target_no_whitespace(space))
     }
-    assert(!jet_target_no_whitespace(String.from_bytes([U8]{194, 133}) ?? panic("NEL")))
-    assert(!jet_target_no_whitespace(String.from_bytes([U8]{226, 128, 168}) ?? panic("LS")))
-    assert(!jet_target_no_whitespace(String.from_bytes([U8]{226, 128, 169}) ?? panic("PS")))
+    assert(!jet_target_no_whitespace(String.from_bytes([U8]{194, 133}) !! panic("NEL")))
+    assert(!jet_target_no_whitespace(String.from_bytes([U8]{226, 128, 168}) !! panic("LS")))
+    assert(!jet_target_no_whitespace(String.from_bytes([U8]{226, 128, 169}) !! panic("PS")))
     assert(jet_target_no_whitespace("ä字😀"))
     assert(jet_target_no_whitespace("​"))
     assert_eq(jet_target_capabilities_for_core_usage("core.time.sleep.extra"), [TargetCapability]{.TimeWall})
@@ -509,13 +506,13 @@ target_test_provider: fn(name: String, hash: String) -> ProviderContract Never! 
     usage.stack_bytes = 18446744073709551615
     usage.static_ram_bytes = 1
     ^errors: [TargetMachineError]{}
-    jet_target_validate_ram_budget(machine, usage, errors)
+    jet_target_validate_ram_budget(machine, usage, ^errors)
     assert(errors.is_empty())
 }
 
 // The `board.sensor_v1` machine with the MMIO range the compile-path volatile
 // tests use and an explicit linker and allocator.
-target_test_sensor_machine: fn() -> TargetMachine Never! {
+target_test_sensor_machine: fn() -> TargetMachine {
     ^machine: jet_target_machine_board_sensor_v1("0.0.1")
     machine.memory = [MemoryRegion]{
         jet_target_memory_region_new("flash", 0x08000000, ByteSize{bytes: 524288}, .Flash, .Rx),
@@ -528,35 +525,35 @@ target_test_sensor_machine: fn() -> TargetMachine Never! {
     machine
 }
 
-target_test_named_provider: fn(name: String) -> ProviderContract Never! {
+target_test_named_provider: fn(name: String) -> ProviderContract {
     target_test_provider("tests.target.{name}", "sha256:tests-target-{name}")
 }
 
 // The sensor machine with `provider` behind `capability`.
-target_test_set_provider: fn(capability: TargetCapability, provider: ProviderContract) -> TargetMachine Never! {
+target_test_set_provider: fn(capability: TargetCapability, provider: ProviderContract) -> TargetMachine {
     ^machine: target_test_sensor_machine()
     read: target_test_named_provider("io-read")
     write: target_test_named_provider("io-write")
     report: target_test_named_provider("panic-report")
     if capability == {
-        .MMIO -> { machine.mmio = .Provider{provider: provider} }
-        .TimeWall -> { machine.wall_clock = .Provider{provider: provider} }
-        .TimeMonotonic -> { machine.monotonic_clock = .Provider{provider: provider} }
-        .TimeZoneData -> { machine.zone_data = .Provider{provider: provider} }
-        .TimeSleep -> { machine.sleep = .Provider{provider: provider} }
-        .Entropy -> { machine.entropy = .Provider{provider: provider} }
-        .Scheduler -> { machine.scheduler = .Cooperative{provider: provider} }
+        .MMIO -> { machine.mmio = .Provider{provider: provider.copy()} }
+        .TimeWall -> { machine.wall_clock = .Provider{provider: provider.copy()} }
+        .TimeMonotonic -> { machine.monotonic_clock = .Provider{provider: provider.copy()} }
+        .TimeZoneData -> { machine.zone_data = .Provider{provider: provider.copy()} }
+        .TimeSleep -> { machine.sleep = .Provider{provider: provider.copy()} }
+        .Entropy -> { machine.entropy = .Provider{provider: provider.copy()} }
+        .Scheduler -> { machine.scheduler = .Cooperative{provider: provider.copy()} }
         .IORead -> {
-            machine.byte_sink = .Provider{read: Val(provider), write: Val(write), report: Val(report)}
+            machine.byte_sink = .Provider{read: Val(provider.copy()), write: Val(write), report: Val(report)}
         }
         .IOWrite -> {
-            machine.byte_sink = .Provider{read: Val(read), write: Val(provider), report: Val(report)}
+            machine.byte_sink = .Provider{read: Val(read), write: Val(provider.copy()), report: Val(report)}
         }
         .PanicReport -> {
-            machine.byte_sink = .Provider{read: Val(read), write: Val(write), report: Val(provider)}
+            machine.byte_sink = .Provider{read: Val(read), write: Val(write), report: Val(provider.copy())}
         }
-        .Allocator -> { machine.allocator = .Provider{provider: provider} }
-        .Startup -> machine.startup = .Generated{provider: provider}
+        .Allocator -> { machine.allocator = .Provider{provider: provider.copy()} }
+        .Startup -> machine.startup = .Generated{provider: provider.copy()}
         .Atomic64 | .Hardware | .Memory | .Panic -> {
             panic("no provider fact case for {jet_target_capability_name(capability)}")
         }
@@ -565,7 +562,7 @@ target_test_set_provider: fn(capability: TargetCapability, provider: ProviderCon
 }
 
 // The sensor machine with no provider behind `capability`.
-target_test_clear_provider: fn(capability: TargetCapability) -> TargetMachine Never! {
+target_test_clear_provider: fn(capability: TargetCapability) -> TargetMachine {
     ^machine: target_test_sensor_machine()
     read: Val(target_test_named_provider("io-read"))
     write: Val(target_test_named_provider("io-write"))
@@ -590,14 +587,14 @@ target_test_clear_provider: fn(capability: TargetCapability) -> TargetMachine Ne
     machine
 }
 
-target_test_has_code: fn(diagnostics: [Diagnostic], code: String) -> Bool Never! {
+target_test_has_code: fn(diagnostics: [Diagnostic], code: String) -> Bool {
     loop diagnostic in diagnostics {
-        if diagnostic.code == code -> return true
+        if diagnostic.code == code { return true }
     }
     false
 }
 
-target_test_has_invalid_provider: fn(errors: [TargetMachineError], capability: TargetCapability) -> Bool Never! {
+target_test_has_invalid_provider: fn(errors: [TargetMachineError], capability: TargetCapability) -> Bool {
     loop error in errors {
         if error == .InvalidProviderContract(found, _, _) && found == jet_target_capability_name(capability) {
             return true
@@ -606,7 +603,7 @@ target_test_has_invalid_provider: fn(errors: [TargetMachineError], capability: T
     false
 }
 
-target_test_assert_row: fn(diagnostics: [Diagnostic], code: String, what: String, why: String, fix: String) Never! {
+target_test_assert_row: fn(diagnostics: [Diagnostic], code: String, what: String, why: String, fix: String) {
     loop diagnostic in diagnostics {
         if diagnostic.code == code {
             assert_eq(diagnostic.what, what)
@@ -619,7 +616,7 @@ target_test_assert_row: fn(diagnostics: [Diagnostic], code: String, what: String
 }
 
 #Test("target_machine_rows_are_registered_and_stable") {
-    ^machine: jet_target_machine_wasm_no_os("0.0.1")
+    machine: jet_target_machine_wasm_no_os("0.0.1")
     target_test_assert_row(
         jet_target_machine_diagnostics(machine, jet_target_machine_use_from_core_apis([String]{"core.files"})),
         "E3310",
@@ -672,7 +669,7 @@ target_test_assert_row: fn(diagnostics: [Diagnostic], code: String, what: String
     loop (at, capability) in capabilities {
         ^usage: jet_target_machine_use_default()
         usage.required_capabilities = [TargetCapability]{capability}
-        if capability == .Allocator -> usage.heap_required = true
+        if capability == .Allocator { usage.heap_required = true }
         present: target_test_set_provider(capability, target_test_named_provider(names[at]))
         assert_eq(jet_target_machine_errors_debug(jet_target_machine_validate(present, usage)), "[]")
         assert(jet_target_machine_diagnostics(present, usage).is_empty())
@@ -738,7 +735,7 @@ target_test_assert_row: fn(diagnostics: [Diagnostic], code: String, what: String
 #Test("memory_and_panic_are_checked_target_capabilities") {
     assert(jet_target_machine_provides_capability(jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.0.1"), .Memory))
     assert(jet_target_machine_provides_capability(jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.0.1"), .Panic))
-    ^machine: target_test_valid_machine()
+    machine: target_test_valid_machine()
     assert(jet_target_machine_provides_capability(machine, .Memory))
     assert(jet_target_machine_provides_capability(machine, .Panic))
     ^usage: jet_target_machine_use_default()

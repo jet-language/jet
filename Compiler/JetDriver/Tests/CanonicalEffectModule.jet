@@ -3,23 +3,26 @@
 // effect declarations the parser reads from its text, spans included, and
 // the byte where each line of that text starts.
 use {
-    jet_foundation.[EFFECT_CANONICAL_MODULE, EffectDecl, EffectModuleSource, effect_vocabulary_module]
+    jet_foundation.[DIAGNOSTIC_LINT, EFFECT_CANONICAL_MODULE, EffectDecl, EffectModuleSource, effect_vocabulary_module]
     jet_parser.[parse_source]
 }
 
-canonical_effect_parsed: fn(label: String, source: String) -> [EffectDecl] Never! {
+// A style lint (an L-code finding) is no parse failure: the text parses.
+canonical_effect_parsed: fn(label: String, source: String) -> [EffectDecl] {
     parsed: parse_source(source.bytes())
-    if parsed.diagnostics.len() != 0 {
+    ^refused: false
+    loop diagnostic in parsed.diagnostics { refused = refused || diagnostic.severity != DIAGNOSTIC_LINT }
+    if refused {
         panic("{label}: the effect text does not parse: {parsed.diagnostics:Debug}")
     }
     ^decls: [EffectDecl]{}
     loop item in parsed.program.items {
-        if item == .EffectDecl(declaration) -> decls.push(declaration)
+        if item == .EffectDecl(declaration) { decls.push(declaration) }
     }
     decls
 }
 
-canonical_effect_require: fn(label: String, effects: EffectModuleSource) Never! {
+canonical_effect_require: fn(label: String, effects: EffectModuleSource) {
     parsed: canonical_effect_parsed(label, effects.source)
     if parsed.len() != effects.decls.len() {
         panic("{label}: the parser reads {parsed.len()} effect declarations, the module holds {effects.decls.len()}")
@@ -33,7 +36,7 @@ canonical_effect_require: fn(label: String, effects: EffectModuleSource) Never! 
     }
     ^starts: [Int]{0}
     loop (index, byte) in effects.source.bytes() {
-        if byte == (U8{10}) -> starts.push(index + 1)
+        if byte == (U8{10}) { starts.push(index + 1) }
     }
     if starts != effects.line_starts {
         panic("{label}: the module's line starts are not its text's")

@@ -26,11 +26,11 @@ fail: fn(message: String) -> Never { process.fail(1, message) }
 
 // path.resolve against the working directory.
 resolve: fn(cwd: String, path: String) -> String {
-    full: if path.starts_with("/") -> path.copy() else -> "{cwd}/{path}"
+    full: if path.starts_with("/") { path.copy() } else { "{cwd}/{path}" }
     ^parts: [String]{}
     loop part in full.split("/").to_list() {
         if part == ".." {
-            if parts.len() > 0 -> _: parts.pop()
+            if parts.len() > 0 { _: parts.pop() }
         } else if part != "" && part != "." { parts.push(part) }
     }
     "/{parts.join("/")}"
@@ -38,14 +38,14 @@ resolve: fn(cwd: String, path: String) -> String {
 
 signal_name: fn(number: Int) -> String {
     names: [String]{"", "SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGBUS", "SIGFPE", "SIGKILL", "SIGUSR1", "SIGSEGV", "SIGUSR2", "SIGPIPE", "SIGALRM", "SIGTERM", "SIGSTKFLT", "SIGCHLD", "SIGCONT", "SIGSTOP", "SIGTSTP", "SIGTTIN", "SIGTTOU", "SIGURG", "SIGXCPU", "SIGXFSZ", "SIGVTALRM", "SIGPROF", "SIGWINCH", "SIGIO", "SIGPWR", "SIGSYS"}
-    if number > 0 && number < names.len() -> return names[number].copy()
+    if number > 0 && number < names.len() { return names[number].copy() }
     "SIG{number}"
 }
 
 error_code: fn(error: String) -> String {
-    if error.contains("(os error 2)") -> return "ENOENT"
-    if error.contains("(os error 13)") -> return "EACCES"
-    if error.contains("(os error 20)") -> return "ENOTDIR"
+    if error.contains("(os error 2)") { return "ENOENT" }
+    if error.contains("(os error 13)") { return "EACCES" }
+    if error.contains("(os error 20)") { return "ENOTDIR" }
     error.copy()
 }
 
@@ -58,7 +58,7 @@ spawn: fn(argv: [String]) -> Ran {
             }
             Ran{stdout: receipt.output, stderr: receipt.errors, status: Val(receipt.code), signal: "", error: ""}
         }
-        .Err(error) -> Ran{stdout: "", stderr: "", status: None, signal: "", error: "spawnSync {file} {error_code("{error}")}"}
+        .Err(error) -> Ran{stdout: "", stderr: "", status: None, signal: "", error: "spawnSync {file} {error_code("{error:Debug}")}"}
     }
 }
 
@@ -74,9 +74,9 @@ Policy: struct {
 
 // readFileSync's failure as node reports it.
 read_failure: fn(path: String, error: IOError) -> String {
-    if files.is_dir(path) -> return "EISDIR: illegal operation on a directory, read"
-    if error == .PermissionDenied(_) -> return "EACCES: permission denied, open '{path}'"
-    if error == .NotFound(_) -> return "ENOENT: no such file or directory, open '{path}'"
+    if files.is_dir(path) { return "EISDIR: illegal operation on a directory, read" }
+    if error == .PermissionDenied(_) { return "EACCES: permission denied, open '{path}'" }
+    if error == .NotFound(_) { return "ENOENT: no such file or directory, open '{path}'" }
     "{error_code("{error}")}: {error}, open '{path}'"
 }
 
@@ -84,22 +84,22 @@ read_failure: fn(path: String, error: IOError) -> String {
 // did: a bad policy stops the runner before it touches anything.
 load_policy: fn(root: String) -> Policy {
     path: "{root}/{POLICY}"
-    if files.is_dir(path) -> fail("EISDIR: illegal operation on a directory, read")
-    text: files.read(path) ?? fail(read_failure(path, err))
+    if files.is_dir(path) { fail("EISDIR: illegal operation on a directory, read") }
+    text: files.read(path) !! fail(read_failure(path, err))
     ^flags: [String]{}
     ^removed: [String]{}
     lines: text.split("\n").to_list()
     loop index in 0..<lines.len() {
         line: lines[index]
-        if line == "" || line.starts_with("#") -> next
-        fields: line.split("\t").to_list()
-        if fields.len() != 2 || fields[1] == "" {
+        if line == "" || line.starts_with("#") { skip }
+        pair: line.split_once("\t") ?? fail("native-c-policy.tsv:{index + 1}: expected \"kind<TAB>value\"")
+        if pair.after == "" || pair.after.contains("\t") {
             fail("native-c-policy.tsv:{index + 1}: expected \"kind<TAB>value\"")
         }
-        if fields[0] == "flag" -> flags.push(fields[1]) else if fields[0] == "hardening-remove" {
-            removed.push(fields[1])
+        if pair.before == "flag" { flags.push(pair.after) } else if pair.before == "hardening-remove" {
+            removed.push(pair.after)
         } else {
-            fail("native-c-policy.tsv:{index + 1}: unknown policy kind {json_string(fields[0])}")
+            fail("native-c-policy.tsv:{index + 1}: unknown policy kind {json_string(pair.before)}")
         }
     }
     Policy{flags: flags, removed: removed}
@@ -111,8 +111,8 @@ native_cc: fn(policy: Policy, args: [String]) -> Ran {
     compiler: process.env_get_or("CC", "cc")
     ^spec: process.cmd([compiler.copy()]).args_extend(args).args_extend(flags)
     if process.env_get("NIX_HARDENING_ENABLE") == .Val(enabled) {
-        words: re.split(Regex{"\s+"}, enabled)
-        kept: loop word in words if word != "" && !removed.contains(word) -> word
+        words: re.split(Regex{\s+}, enabled)
+        kept: [loop word in words if word != "" && !removed.contains(word) { word }]
         spec = spec.env("NIX_HARDENING_ENABLE", kept.join(" "))
     }
     if spec.run() == {
@@ -122,7 +122,7 @@ native_cc: fn(policy: Policy, args: [String]) -> Ran {
             }
             Ran{stdout: receipt.output, stderr: receipt.errors, status: Val(receipt.code), signal: "", error: ""}
         }
-        .Err(error) -> Ran{stdout: "", stderr: "spawnSync {compiler} {error_code("{error}")}\n", status: Val(1), signal: "", error: ""}
+        .Err(error) -> Ran{stdout: "", stderr: "spawnSync {compiler} {error_code("{error:Debug}")}\n", status: Val(1), signal: "", error: ""}
     }
 }
 
@@ -138,7 +138,7 @@ json_string: fn(text: String) -> String {
             out.push(U8{92})
             out.push("btn fr".bytes()[code - 8])
         } else if code < 32 {
-            loop escape in "\\u00".bytes() -> out.push(escape)
+            loop escape in "\\u00".bytes() { out.push(escape) }
             out.push(hex[code /% 16])
             out.push(hex[code % 16])
         } else { out.push(byte) }
@@ -149,43 +149,43 @@ json_string: fn(text: String) -> String {
 
 // JSON.stringify({ status, signal, error }) + "\n".
 status_json: fn(ran: Ran) -> String {
-    status: if ran.status == .Val(code) -> "{code}" else -> "null"
-    signal: if ran.signal == "" -> "null" else -> json_string(ran.signal)
-    error: if ran.error == "" -> "null" else -> json_string(ran.error)
+    status: if ran.status == .Val(code) { "{code}" } else { "null" }
+    signal: if ran.signal == "" { "null" } else { json_string(ran.signal) }
+    error: if ran.error == "" { "null" } else { json_string(ran.error) }
     "{{\"status\":{status},\"signal\":{signal},\"error\":{error}}}\n"
 }
 
 // `${error ?? signal ?? stderr}` of a failed run.
 why: fn(ran: Ran) -> String {
-    if ran.error != "" -> return "Error: {ran.error}"
-    if ran.signal != "" -> return ran.signal.copy()
+    if ran.error != "" { return "Error: {ran.error}" }
+    if ran.signal != "" { return ran.signal.copy() }
     ran.stderr.copy()
 }
 
 // writeFileSync's failure as node reports it.
 write_failure: fn(path: String, error: IOError) -> String {
-    if files.is_dir(path) -> return "EISDIR: illegal operation on a directory, open '{path}'"
-    if error == .PermissionDenied(_) -> return "EACCES: permission denied, open '{path}'"
-    if error == .NotFound(_) -> return "ENOENT: no such file or directory, open '{path}'"
+    if files.is_dir(path) { return "EISDIR: illegal operation on a directory, open '{path}'" }
+    if error == .PermissionDenied(_) { return "EACCES: permission denied, open '{path}'" }
+    if error == .NotFound(_) { return "ENOENT: no such file or directory, open '{path}'" }
     "{error_code("{error}")}: {error}, open '{path}'"
 }
 
-write: fn(path: String, text: String) { files.write(path, text) ?? fail(write_failure(path, err)) }
+write: fn(path: String, text: String) { files.write(path, text) !! fail(write_failure(path, err)) }
 
 run: fn() {
-    root: files.cwd() ?? fail("cannot read the working directory: {err}")
+    root: files.cwd() !! fail("cannot read the working directory: {err:Debug}")
     policy: load_policy(root)
     args: process.args()
     if args.len() < 2 || args[0] == "" {
         fail("usage: RunDuration.jet OUT JET_ONLY_OBJECT_OR_ARCHIVE... [LINK_ARG...]")
     }
     out: resolve(root, args[0])
-    if files.exists(out) && !files.is_dir(out) -> fail("EEXIST: file already exists, mkdir '{out}'")
-    files.create_dir_all(out) ?? fail("{error_code("{err}")}: {err}, mkdir '{out}'")
+    if files.exists(out) && !files.is_dir(out) { fail("EEXIST: file already exists, mkdir '{out}'") }
+    files.create_dir_all(out) !! fail("{error_code("{err:Debug}")}: {err:Debug}, mkdir '{out}'")
     binary: "{out}/duration-fixture"
-    inputs: loop input in args[1..<args.len()] -> if input.starts_with("-") -> input.copy() else -> resolve(root, input)
+    inputs: [loop input in args[1..<args.len()] { if input.starts_with("-") { input.copy() } else { resolve(root, input) } }]
     ^cc_args: [String]{"-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic", "{root}/Compiler/JetRuntime/Tests/duration-fixture.c"}
-    loop input in inputs -> cc_args.push(input)
+    loop input in inputs { cc_args.push(input) }
     cc_args.push("-o")
     cc_args.push(binary.copy())
     built: native_cc(policy, cc_args)

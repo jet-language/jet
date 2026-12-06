@@ -149,7 +149,7 @@ rt_aes_xts_double: fn(t: I64) {
     used: rt_text_word(out_header)
     if (blocks > (rt_text_word(wrapping(out_header + I64{8})) - used) / I64{16}) { return false }
     iv: rt_text_word(wrapping(iv_header + I64{16}))
-    data: wrapping(src + start)
+    data_value: wrapping(src + start)
     out: wrapping(rt_text_word(wrapping(out_header + I64{16})) + used)
     zero: wrapping(table + I64{16})
     // 0..192 rt_aes_group's scratch, 192..256 the masks (counters, tweaks or
@@ -159,8 +159,8 @@ rt_aes_xts_double: fn(t: I64) {
     tweaked: wrapping(scratch + I64{256})
     ^done: I64{0}
     loop done < blocks {
-        n: if (blocks - done < I64{4}) -> blocks - done else -> I64{4}
-        at: wrapping(data + done * I64{16})
+        n: if (blocks - done < I64{4}) { blocks - done } else { I64{4} }
+        at: wrapping(data_value + done * I64{16})
         to: wrapping(out + done * I64{16})
         bytes: n * I64{16}
         if (kind == RT_AES_ECB_ENC || kind == RT_AES_ECB_DEC) {
@@ -175,7 +175,7 @@ rt_aes_xts_double: fn(t: I64) {
                 rt_aes_group(keys, r, false, masks, at, to, n, scratch)
             }
         } else if (kind == RT_AES_CTR || kind == RT_AES_CTR32) {
-            width: if (kind == RT_AES_CTR) -> I64{16} else -> I64{4}
+            width: if (kind == RT_AES_CTR) { I64{16} } else { I64{4} }
             ^b: I64{0}
             loop b < n {
                 rt_text_bytes_copy(wrapping(masks + b * I64{16}), iv, I64{16})
@@ -211,11 +211,7 @@ rt_aes_xts_double: fn(t: I64) {
         }
         done += n
     }
-    ^at: I64{0}
-    loop at < (I64{320}) {
-        rt_text_store(wrapping(scratch + at), I64{0})
-        at += I64{8}
-    }
+    rt_wipe_bytes(scratch, I64{320})
     jet_rt_free(scratch, I64{320}, I64{8})
     rt_text_store(out_header, used + blocks * I64{16})
     true
@@ -228,7 +224,7 @@ rt_aes_xts_double: fn(t: I64) {
 // Y' = (Y ^ X_1) H^4 ^ X_2 H^3 ^ X_3 H^2 ^ X_4 H with one reduction. False,
 // touching nothing, on a host without PCLMULQDQ or for arguments outside
 // those bounds.
-#Export(c) jet_crypto_ghash_blocks: fn(h: I64, h_len: I64, y_header: I64, data: I64, length: I64, offset: I64, count: I64) -> Bool {
+#Export(c) jet_crypto_ghash_blocks: fn(h: I64, h_len: I64, y_header: I64, data_value: I64, length: I64, offset: I64, count: I64) -> Bool {
     table: aes_ni_table
     if (table == I64{0} || RT_HOST_U8_STRIDE != I64{1}) { return false }
     start: jet_int_owned_to_i64(offset)
@@ -238,10 +234,10 @@ rt_aes_xts_double: fn(t: I64) {
     }
     y: rt_text_word(wrapping(y_header + I64{16}))
     zero: wrapping(table + I64{16})
-    ^at: wrapping(data + start)
+    ^at: wrapping(data_value + start)
     ^left: blocks
     // H, H^2, H^3, H^4 for the four-block steps: each power is (H^k ^ 0) * H.
-    powers: if (left >= I64{4}) -> jet_rt_alloc(I64{64}, I64{8}) else -> I64{0}
+    powers: if (left >= I64{4}) { jet_rt_alloc(I64{64}, I64{8}) } else { I64{0} }
     if (powers != I64{0}) { rt_text_bytes_copy(powers, h, I64{16}) }
     #Unsafe("y and h hold one block, the range check keeps every block inside the length borrowed bytes, and the powers table holds four") {
         if (powers != I64{0}) {
@@ -265,11 +261,7 @@ rt_aes_xts_double: fn(t: I64) {
         }
     }
     if (powers != I64{0}) {
-        ^k: I64{0}
-        loop k < (I64{64}) {
-            rt_text_store(wrapping(powers + k), I64{0})
-            k += I64{8}
-        }
+        rt_wipe_bytes(powers, I64{64})
         jet_rt_free(powers, I64{64}, I64{8})
     }
     true

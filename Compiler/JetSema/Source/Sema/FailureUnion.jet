@@ -1,10 +1,10 @@
-// The failure union of functions that write no failure contract, and the
+// The failure union of functions whose bodies write `Err!`, and the
 // plain-return projection.
 //
-// Every body check records what reaches the function's default `Err` route
+// Every body check records what reaches the function's inferred `Err!` route
 // (`SemaCheckContext.failure_union_*`). After the one check of the bundle,
-// the rows of the unannotated top-level functions are joined over their call
-// edges (least fixed point). Function-owned cases (`Err(.NotFound(n))`) are
+// the rows of the top-level functions that write `Err!` are joined over their
+// call edges (least fixed point). Function-owned cases (`Err(.NotFound(n))`) are
 // minted into a closed `#Error enum` named after the function (`find` gives
 // `FindError`), and every function whose set holds a typed member is projected
 // onto `T (A | B)!` with no written span. Functions the solve proved infallible
@@ -15,19 +15,19 @@
 // (`sema_failure_reconcile_infallible`; lowering reads a callee's plain return
 // against the `Result` carrier its call site names).
 use jet_foundation.[
+    name_empty,
     symbol_table_key,
     Call,
     CallLabel,
     Diagnostic,
     EnumDef,
     EnumGroup,
-    Expr,
     Func,
     Item,
     Marker,
     MarkerCallArg,
-    expr_span,
     NamedSpan,
+    NameTable,
     Span,
     Symbol,
     TraitImplBlock,
@@ -41,7 +41,36 @@ use jet_foundation.[
     sema_casing_acronym_name,
     sema_casing_pascal_words,
     module_text,
+    name_column,
+    name_column_get,
+    name_column_set,
+    name_column_table,
     compiler_threads_joined,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_enum_lit,
+    ast_over_expr_kind,
+    ast_over_expr_paren,
+    ast_over_expr_span,
+    TYPE_ID_NEVER,
+    TYPE_ID_UNIT,
+    TypeID,
+    TypeView,
+    interner,
+    type_make,
+    Interner,
+    InternerDelta, interner_merge_delta, delta_has_rows,
+    type_none,
+    type_syntax,
+    types_make,
+    type_is_none,
+    type_view,
+    types_intern_syntax, type_intern_syntax,
+    types_syntax,
+    types_view,
+    type_or,
+    name_intern,
+    ast_view_owned,
 ]
 
 // Rounds of the call-graph join before a still-growing row widens to the
@@ -50,7 +79,7 @@ JET_FAILURE_UNION_JOIN_ROUND_CAP: 64
 
 SemaFailureCaseField: struct {
     label: String?,
-    ty: Type,
+    ty: TypeID,
     // The argument's span, where a check against another payload reports.
     span: Span,
 }
@@ -67,7 +96,7 @@ SemaFailureUnionRow: struct {
     result_index: Int,
     fact_index: Int,
     module_index: Int,
-    members: [Type],
+    members: [TypeID],
     general: Bool,
     // Position of the function's registry row in its module's `functions`.
     function_row: Int,
@@ -87,16 +116,17 @@ SemaFailureSettledCase: struct {
 
 // A typed failure a caller could match: not the general `Err`, a message,
 // `Never`, or a Core error family that converts into `Err`.
-sema_failure_union_typed: fn(ty: Type) -> Bool Never! {
-    if ty == {
+sema_failure_union_typed: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Union(members) -> {
             loop member in members {
-                if sema_failure_union_typed(member) -> return true
+                if sema_failure_union_typed(type_table, type_delta, member) { return true }
             }
             false
         }
-        .Named(name) -> name != "Err" && name != "Never" && !sema_core_error_family_member(name)
-        .Apply(name, _) -> name != "Err" && name != "Never" && !sema_core_error_family_member(name)
+        .Never -> false
+        .Named(name) -> name != "Err" && !sema_core_error_family_member(name)
+        .Apply(name, _) -> name != "Err" && !sema_core_error_family_member(name)
         .String -> false
         .Int | .Float | .Bool | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> true
     }
@@ -104,48 +134,50 @@ sema_failure_union_typed: fn(ty: Type) -> Bool Never! {
 
 // One failure reaching the default route: a message or the general `Err`
 // marks the row general, `Never` adds nothing, a union adds each member.
-sema_failure_union_add_member: fn(context: ^SemaCheckContext, ty: Type) Never! {
-    if ty == {
+sema_failure_union_add_member: fn(type_delta: [InternerDelta], type_table: Interner, context: ^SemaCheckContext, ty: TypeID) {
+    if types_view(type_table, type_delta, ty) == {
         .Union(members) -> {
-            loop member in members -> sema_failure_union_add_member(context, member)
+            loop member in members { sema_failure_union_add_member(type_delta, type_table, ^context, member) }
             return
         }
         .String -> {
             context.failure_union_general = true
             return
         }
+        .Never -> return
         .Named(name) -> {
             if name == "Err" {
                 context.failure_union_general = true
-                return
-            }
-            if name == "Never" {
                 return
             }
         }
         .Int | .Float | .Bool | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     loop existing in context.failure_union_members {
-        if type_identity_equal(existing, ty) {
+        if type_identity_equal(types_syntax(type_table, type_delta, existing), types_syntax(type_table, type_delta, ty)) {
             return
         }
     }
     context.failure_union_members.push(ty.copy())
 }
 
-sema_failure_union_unparen: fn(value: Expr) -> Expr Never! {
-    if value == {
-        .Paren(inner, _, _) -> sema_failure_union_unparen(inner)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> value
+sema_failure_union_unparen: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> ExprNode {
+    if ast_over_expr_kind(tables, own, value) == {
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, value)
+            inner: paren_view.value
+            sema_failure_union_unparen(tables, own, inner)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> value
     }
 }
 
 // The type a value has on its own, probed on the live tables and rolled back
 // so the ordinary check that follows sees the body unchanged.
-sema_failure_union_probe_type: fn(value: Expr, check: ^SemaBodyCheck) -> Type? {
+sema_failure_union_probe_type: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TypeID {
     ^probe_diagnostics: [Diagnostic]{}
-    checked: sema_probe_expression(value, None, check, probe_diagnostics) ?? return None
-    Val(checked.ty)
+    checked: sema_probe_expression(^type_delta, tables, value, type_none(), program, environment, ^check, ^probe_diagnostics) ?? return type_none()
+    checked.ty
 }
 
 // Record the value an `Err(...)`
@@ -153,59 +185,70 @@ sema_failure_union_probe_type: fn(value: Expr, check: ^SemaBodyCheck) -> Type? {
 // (`Err(.NotFound(n))`) becomes a case of the function's own error type with
 // the payload types of its arguments; any other value is a member, and a
 // message is the general `Err`.
-sema_failure_union_record_err: fn(call: Call, check: ^SemaBodyCheck) {
+sema_failure_union_record_err: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     if call.args.len() != 1 || call.args[0].label != None {
         check.context.failure_union_general = true
         return
     }
-    value: sema_failure_union_unparen(call.args[0].expr)
-    if value == .EnumLit(owner, variant, _, args, _, span, _) {
-        if owner == "" {
+    value: sema_failure_union_unparen(tables, check.tables_own, call.args[0].expr)
+    if ast_over_expr_kind(tables, check.tables_own, value) == .EnumLit {
+        enum_lit_view: ast_over_expr_enum_lit(tables, check.tables_own, value)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        owner: enum_lit_view.type_name
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        variant: enum_lit_view.variant
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        args: ast_view_owned(enum_lit_view.args)
+        span: enum_lit_view.span
+        if owner == name_empty() {
             ^payload: [SemaFailureCaseField]{}
             loop argument in args {
                 if argument == {
                     .Positional(inner) -> {
-                        payload.push(SemaFailureCaseField{label: None, ty: sema_failure_union_probe_type(inner, check) ?? Type.Named{name: "_"}, span: expr_span(inner)})
+                        payload.push(SemaFailureCaseField{label: None, ty: type_or(sema_failure_union_probe_type(^type_delta, tables, inner, program, environment, ^check), types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "_"})), span: ast_over_expr_span(tables, check.tables_own, inner)})
                     }
                     .Named(label, inner) -> {
-                        payload.push(SemaFailureCaseField{label: Val(label), ty: sema_failure_union_probe_type(inner, check) ?? Type.Named{name: "_"}, span: expr_span(inner)})
+                        payload.push(SemaFailureCaseField{label: Val(sema_name_text(program, check.context, label)), ty: type_or(sema_failure_union_probe_type(^type_delta, tables, inner, program, environment, ^check), types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "_"})), span: ast_over_expr_span(tables, check.tables_own, inner)})
                     }
                 }
             }
-            check.context.failure_union_cases.push(SemaFailureCase{name: variant, payload: payload, span: span})
+            check.context.failure_union_cases.push(SemaFailureCase{name: sema_name_text(program, check.context, variant), payload: payload, span: span})
             return
         }
     }
-    if value == .Str(_, _, _) {
+    if ast_over_expr_kind(tables, check.tables_own, value) == .Str {
         check.context.failure_union_general = true
         return
     }
-    ty: sema_failure_union_probe_type(value, check) ?? {
+    ty: sema_failure_union_probe_type(^type_delta, tables, value, program, environment, ^check)
+    if type_is_none(ty) {
         check.context.failure_union_general = true
         return
     }
-    sema_failure_union_add_member(check.context, ty)
+    sema_failure_union_add_member(type_delta, program.registration_graph.interner, ^check.context, ty)
 }
 
 // `find` gives `FindError`; `parse_age` gives `ParseAgeError`; known
 // acronyms keep their capitals (`read_http` gives `ReadHTTPError`).
-sema_failure_union_type_name: fn(function: String) -> String Never! {
+sema_failure_union_type_name: fn(function: String) -> String {
     "{sema_casing_acronym_name(sema_casing_pascal_words(function))}Error"
 }
 
-sema_failure_union_case_payload: fn(case_row: SemaFailureCase) -> VariantPayload Never! {
-    if case_row.payload.len() == 0 -> return VariantPayload.Unit
+sema_failure_union_case_payload: fn(type_table: ^Interner, type_delta: [InternerDelta], case_row: SemaFailureCase) -> VariantPayload {
+    if case_row.payload.len() == 0 { return VariantPayload.Unit }
     if case_row.payload.len() == 1 && case_row.payload[0].label == None {
-        return VariantPayload.Single{ty: case_row.payload[0].ty, span: case_row.span}
+        return VariantPayload.Single{ty: types_syntax(type_table, type_delta, case_row.payload[0].ty), span: case_row.span}
     }
     ^fields: [VariantField]{}
     loop (index, field) in case_row.payload {
-        fields.push(VariantField{name: field.label ?? "value{index + 1}", name_span: case_row.span, ty: field.ty, ty_span: case_row.span})
+        field_ty: types_syntax(type_table, type_delta, field.ty)
+        field_name: name_intern(^type_table.names, field.label ?? "value{index + 1}")
+        fields.push(VariantField{name: field_name, name_span: case_row.span, ty: field_ty, ty_span: case_row.span})
     }
     VariantPayload.Named{fields: fields}
 }
 
-sema_failure_union_same_payload: fn(left: VariantPayload, right: VariantPayload) -> Bool Never! {
+sema_failure_union_same_payload: fn(left: VariantPayload, right: VariantPayload) -> Bool {
     if left == {
         .Unit -> right == .Unit
         .Single(left_ty, _) -> if right == {
@@ -214,7 +257,7 @@ sema_failure_union_same_payload: fn(left: VariantPayload, right: VariantPayload)
         }
         .Named(left_fields) -> if right == {
             .Named(right_fields) -> {
-                if left_fields.len() != right_fields.len() -> return false
+                if left_fields.len() != right_fields.len() { return false }
                 loop index in 0..<left_fields.len() {
                     if left_fields[index].name != right_fields[index].name || !type_identity_equal(left_fields[index].ty, right_fields[index].ty) {
                         return false
@@ -227,41 +270,46 @@ sema_failure_union_same_payload: fn(left: VariantPayload, right: VariantPayload)
     }
 }
 
-// The minted type is the `#Error #Printable #Debug enum` the function's cases
+// The minted type is the `#Error #Display #Debug enum` the function's cases
 // spell, so its report shows with `{e}` and `{e:Debug}` when every payload
 // can be shown. It takes no structural equality: those providers attach at
 // registration, before any type is minted.
-sema_failure_union_enum: fn(type_name_text: String, function: Func, variants: [Variant]) -> EnumDef Never! {
+sema_failure_union_enum: fn(type_table: ^Interner, type_delta: ^[InternerDelta], type_name_text: String, function: Func, variants: ^^[Variant]) -> EnumDef {
     span: function.name_span
-    markers: [Marker]{sema_failure_union_marker("Error", span), sema_failure_union_marker("Printable", span), sema_failure_union_marker("Debug", span)}
+    m_err: sema_failure_union_marker(^type_table.names, "Error", span)
+    m_dp: sema_failure_union_marker(^type_table.names, "Display", span)
+    m_db: sema_failure_union_marker(^type_table.names, "Debug", span)
+    markers: [Marker]{m_err, m_dp, m_db}
     ^definition: EnumDef{
         span: function.span,
         is_pub: function.is_pub,
         is_package_pub: function.is_package_pub,
-        name: type_name_text,
+        name: name_intern(^type_table.names, type_name_text),
         name_span: function.name_span,
         type_params: [TypeParam]{},
-        variants: variants,
+        variants: variants.move(),
         methods: [Func]{},
         trait_impls: [TraitImplBlock]{},
         derives: [NamedSpan]{},
         auto_derive_default: false,
-        is_single_use: false,
-        single_use_span: None,
+        is_linear: false,
+        linear_span: None,
         is_must_use: false,
         must_use_span: None,
         serde_markers: [Marker]{},
         type_markers: markers,
         groups: [EnumGroup]{},
     }
-    if sema_type_metadata_enum_auto_ok(definition) {
-        definition.derives = [NamedSpan]{NamedSpan{name: "Printable", span: span}, NamedSpan{name: "Debug", span: span}}
+    if sema_type_metadata_enum_auto_ok(type_table, ^type_delta, definition) {
+        n_dp: name_intern(^type_table.names, "Display")
+        n_db: name_intern(^type_table.names, "Debug")
+        definition.derives = [NamedSpan]{NamedSpan{name: n_dp, span: span}, NamedSpan{name: n_db, span: span}}
     }
     definition
 }
 
-sema_failure_union_marker: fn(name: String, span: Span) -> Marker Never! {
-    Marker{name: name, negated: false, name_span: span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: span, ct: None}
+sema_failure_union_marker: fn(ast_names: ^NameTable, name: String, span: Span) -> Marker {
+    Marker{name: name_intern(^ast_names, name), negated: false, name_span: span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: span, ct: None}
 }
 
 // Mint the function's own closed `#Error enum` from the cases
@@ -270,37 +318,37 @@ sema_failure_union_marker: fn(name: String, span: Span) -> Marker Never! {
 // replaced module row and (before the first mint) the nominal indexes are
 // recorded on `trail`. Each case creation a report here covers is listed on
 // `settled`.
-sema_failure_union_mint: fn(graph: ^SemaRegistrationGraph, row: SemaFailureUnionRow, cases: [SemaFailureCase], diagnostics: ^[Diagnostic], trail: ^SemaGraphTrail, settled: ^[SemaFailureSettledCase]) -> Type? {
-    if cases.len() == 0 -> return None
+sema_failure_union_mint: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, row: SemaFailureUnionRow, cases: [SemaFailureCase], diagnostics: ^[Diagnostic], trail: ^SemaGraphTrail, settled: ^[SemaFailureSettledCase]) -> TypeID {
+    if cases.len() == 0 { return type_none() }
     name: graph.modules[row.module_index].functions[row.function_row].declaration.name
-    owned: sema_failure_union_type_name(name)
-    ^segments: graph.modules[row.module_index].source_segments
-    ^clash: sema_registration_module_has_name(graph.modules[row.module_index], owned) || sema_registration_module_has_import_name(graph.modules[row.module_index], owned) || sema_registration_namespace_owner(graph, row.module_index, owned) != None
+    owned: sema_failure_union_type_name(sema_graph_name_text(graph, name))
+    segments: graph.modules[row.module_index].source_segments
+    clash: sema_registration_module_has_name(graph.modules[row.module_index], owned) || sema_registration_module_has_import_name(graph.modules[row.module_index], owned) || sema_registration_namespace_owner(graph, row.module_index, owned) != None
     start: diagnostics.len()
     if clash {
-        diagnostics.push(sema_error("E0105", cases[0].span, "`{name}` creates error cases, but the type `{owned}` already exists", "cases written as `Err(.Case(…))` in `{name}` form its own error type, named `{owned}` after the function", "write the failure contract of `{name}` (for example `-> T {owned}!`), or rename the declared `{owned}`"))
-        sema_attach_diagnostic_source_locations(diagnostics, start, segments)
-        sema_failure_union_settle_untyped(row.module_index, cases, settled)
-        return None
+        diagnostics.push(sema_error("E0105", cases[0].span, "`{sema_graph_name_text(graph, name)}` creates error cases, but the type `{owned}` already exists", "cases written as `Err(.Case(…))` in `{sema_graph_name_text(graph, name)}` form its own error type, named `{owned}` after the function", "write the failure contract of `{sema_graph_name_text(graph, name)}` (for example `-> T {owned}!`), or rename the declared `{owned}`"))
+        sema_attach_diagnostic_source_locations(^diagnostics, start, segments)
+        sema_failure_union_settle_untyped(row.module_index, cases, ^settled)
+        return type_none()
     }
     ^variants: [Variant]{}
     loop case_row in cases {
-        payload: sema_failure_union_case_payload(case_row)
+        payload: sema_failure_union_case_payload(^graph.interner, type_delta, case_row)
         ^existing_index: -1
         loop (index, variant) in variants {
-            if variant.name == case_row.name -> existing_index = index
+            if sema_graph_name_text(graph, variant.name) == case_row.name { existing_index = index }
         }
         if existing_index >= 0 {
             if !sema_failure_union_same_payload(variants[existing_index].payload, payload) {
-                diagnostics.push(sema_error("E0105", case_row.span, "case `.{case_row.name}` of `{owned}` is created with two different payloads", "every `Err(.{case_row.name}(…))` in `{name}` adds to the one type `{owned}`, so each case has one payload", "give the two failures different case names, or pass the same payload types to `.{case_row.name}`"))
-                arguments: loop field in case_row.payload -> field.span
+                diagnostics.push(sema_error("E0105", case_row.span, "case `.{case_row.name}` of `{owned}` is created with two different payloads", "every `Err(.{case_row.name}(…))` in `{sema_graph_name_text(graph, name)}` adds to the one type `{owned}`, so each case has one payload", "give the two failures different case names, or pass the same payload types to `.{case_row.name}`"))
+                arguments: [loop field in case_row.payload { field.span }]
                 settled.push(SemaFailureSettledCase{module_index: row.module_index, site: case_row.span, arguments: arguments})
             }
-            next
+            skip
         }
-        variants.push(Variant{name: case_row.name, name_span: case_row.span, payload: payload, discriminant: None, discriminant_expr: None, serde_markers: [Marker]{}})
+        variants.push(Variant{name: sema_graph_intern_name(^graph, case_row.name), name_span: case_row.span, payload: payload, discriminant: None, discriminant_expr: None, serde_markers: [Marker]{}})
     }
-    definition: sema_failure_union_enum(owned, graph.modules[row.module_index].functions[row.function_row].declaration, variants)
+    definition: sema_failure_union_enum(^graph.interner, ^type_delta, owned, graph.modules[row.module_index].functions[row.function_row].declaration, ^^variants)
     item: Item.Enum{value: definition}
     // The type registers in the module in place; the trail records the
     // appended rows (copying the module, every row of its program, twice per
@@ -312,34 +360,37 @@ sema_failure_union_mint: fn(graph: ^SemaRegistrationGraph, row: SemaFailureUnion
     source_origin: graph.modules[module_index].source_origin.copy()
     ^register_diagnostics: [Diagnostic]{}
     registered_module: module_text(graph.module_table, graph.modules[module_index].module_identity)
-    if !sema_registration_add_root(graph.modules[module_index], registered_module, graph.symbols, item, source_file, source_origin, segments, register_diagnostics) || register_diagnostics.len() > 0 {
-        sema_graph_module_rollback(graph.modules[module_index], mark, owned)
-        loop diagnostic in register_diagnostics -> diagnostics.push(diagnostic)
-        sema_attach_diagnostic_source_locations(diagnostics, start, segments)
-        sema_failure_union_settle_untyped(module_index, cases, settled)
-        return None
+    if !sema_registration_add_root(graph.interner, ^type_delta, graph.interner.names, ^graph.modules[module_index], registered_module, ^graph.symbols, item, source_file, source_origin, segments, ^register_diagnostics) || register_diagnostics.len() > 0 {
+        sema_graph_module_rollback(^graph.modules[module_index], mark, owned)
+        loop diagnostic in register_diagnostics { diagnostics.push(diagnostic) }
+        sema_attach_diagnostic_source_locations(^diagnostics, start, segments)
+        sema_failure_union_settle_untyped(module_index, cases, ^settled)
+        return type_none()
     }
-    graph.modules[module_index].program.items.push(item.move())
+    graph.modules[module_index].program.items.push(^^item)
     // copy: the export row stores its own symbol, while the registered symbol row stays in the
     // module, and `graph` is written (exports.push) while it is live.
     if graph.modules[module_index].symbols[graph.modules[module_index].symbols.len() - 1].visibility > 0 {
         symbol: graph.modules[module_index].symbols[graph.modules[module_index].symbols.len() - 1].copy()
         module_identity: graph.modules[module_index].module_identity.copy()
-        graph.modules[module_index].exports.push(SemaRegistrationExport{name: symbol.name, symbol: symbol, declaration_position: sema_registration_declaration_position(graph.modules[module_index], symbol), source_module_identity: module_identity, visibility: symbol.visibility})
+        graph.modules[module_index].exports.push(SemaRegistrationExport{name: "{symbol.name}", symbol: symbol.copy(), declaration_position: sema_registration_declaration_position(graph.interner.names, graph.modules[module_index], symbol), source_module_identity: module_identity, visibility: symbol.visibility})
     }
-    trail.entries.push(SemaGraphUndo.ModuleAppend{module_index: module_index, mark: mark, name: owned})
+    trail.old_module_appends.push(SemaGraphModuleAppendSnapshot{mark: mark, name: "{owned}"})
+    trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ModuleAppend, a: module_index})
     if !trail.nominal_indexes_saved {
-        trail.entries.push(SemaGraphUndo.NominalIndexes{symbol_rows: graph.nominal_symbol_rows, slots: graph.nominal_row_names, buckets: graph.nominal_row_buckets})
+        trail.old_nominal_indexes.push(SemaGraphNominalIndexSnapshot{symbol_rows: graph.nominal_symbol_rows.copy(), slots: graph.nominal_row_names.copy(), buckets: graph.nominal_row_buckets.copy()})
+        trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.NominalIndexes})
         trail.nominal_indexes_saved = true
     }
-    sema_registration_index_nominal_rows(graph, module_index, first_nominal)
-    sema_attach_diagnostic_source_locations(diagnostics, start, segments)
-    Val(Type.Named{name: owned})
+    sema_registration_flush_delta(^graph, ^type_delta)
+    sema_registration_index_nominal_rows(^graph, module_index, first_nominal)
+    sema_attach_diagnostic_source_locations(^diagnostics, start, segments)
+    type_make(^graph.interner, TypeView.Named{name: owned})
 }
 
 // A refused mint leaves every case `row` creates without a type; its report
 // covers them all.
-sema_failure_union_settle_untyped: fn(module_index: Int, cases: [SemaFailureCase], settled: ^[SemaFailureSettledCase]) Never! {
+sema_failure_union_settle_untyped: fn(module_index: Int, cases: [SemaFailureCase], settled: ^[SemaFailureSettledCase]) {
     loop case_row in cases {
         settled.push(SemaFailureSettledCase{module_index: module_index, site: case_row.span, arguments: [Span]{}})
     }
@@ -347,13 +398,13 @@ sema_failure_union_settle_untyped: fn(module_index: Int, cases: [SemaFailureCase
 
 // Whether `diagnostic` restates the mint's report on `case_row`: an error at
 // the case itself, or a payload type mismatch at one of its arguments.
-sema_failure_union_restates: fn(diagnostic: Diagnostic, case_row: SemaFailureSettledCase) -> Bool Never! {
-    if !diagnostic.code.starts_with("E") -> return false
+sema_failure_union_restates: fn(diagnostic: Diagnostic, case_row: SemaFailureSettledCase) -> Bool {
+    if !diagnostic.code.starts_with("E") { return false }
     span: diagnostic.span ?? return false
-    if span.start == case_row.site.start && span.end == case_row.site.end -> return true
-    if diagnostic.code != "E0108" -> return false
+    if span.start == case_row.site.start && span.end == case_row.site.end { return true }
+    if diagnostic.code != "E0108" { return false }
     loop argument in case_row.arguments {
-        if span.start == argument.start && span.end == argument.end -> return true
+        if span.start == argument.start && span.end == argument.end { return true }
     }
     false
 }
@@ -361,9 +412,9 @@ sema_failure_union_restates: fn(diagnostic: Diagnostic, case_row: SemaFailureSet
 // Drops from each module's reports the errors that restate a settled case
 // (SemaFailureSettledCase), from the back, so the kept reports are never
 // copied.
-sema_failure_union_drop_settled: fn(modules: ^[SemaGraphModuleResult], settled: [SemaFailureSettledCase]) Never! {
+sema_failure_union_drop_settled: fn(modules: ^[SemaGraphModuleResult], settled: [SemaFailureSettledCase]) {
     loop case_row in settled {
-        if case_row.module_index < 0 || case_row.module_index >= modules.len() -> next
+        if case_row.module_index < 0 || case_row.module_index >= modules.len() { skip }
         ^index: modules[case_row.module_index].diagnostics.len()
         loop index > 0 {
             index -= 1
@@ -374,13 +425,13 @@ sema_failure_union_drop_settled: fn(modules: ^[SemaGraphModuleResult], settled: 
     }
 }
 
-sema_failure_union_flatten: fn(ty: Type, flat: ^[Type]) Never! {
-    if ty == .Union(members) {
-        loop member in members -> sema_failure_union_flatten(member, flat)
+sema_failure_union_flatten: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, flat: ^[TypeID]) {
+    if types_view(type_table, type_delta, ty) == .Union(members) {
+        loop member in members { sema_failure_union_flatten(type_table, type_delta, member, ^flat) }
         return
     }
     loop existing in flat {
-        if type_identity_equal(existing, ty) {
+        if type_identity_equal(types_syntax(type_table, type_delta, existing), types_syntax(type_table, type_delta, ty)) {
             return
         }
     }
@@ -389,20 +440,24 @@ sema_failure_union_flatten: fn(ty: Type, flat: ^[Type]) Never! {
 
 // Flatten nested unions, drop exact duplicates and put the rest in the
 // canonical order (type_union_sort); one surviving member is that member.
-sema_failure_union_canonical: fn(members: [Type]) -> Type Never! {
-    ^flat: [Type]{}
-    loop member in members -> sema_failure_union_flatten(member, flat)
-    type_union_sort(flat)
-    if flat.len() == 0 -> return Type.Named{name: "Unit"}
-    if flat.len() == 1 -> return flat[0]
-    Type.Union{members: flat}
+sema_failure_union_canonical: fn(type_table: Interner, type_delta: ^[InternerDelta], members: [TypeID]) -> TypeID {
+    ^flat: [TypeID]{}
+    loop member in members { sema_failure_union_flatten(type_table, type_delta, member, ^flat) }
+    if flat.len() == 0 { return TYPE_ID_UNIT }
+    if flat.len() == 1 { return flat[0] }
+    ^flat_syntax: [loop member in flat { types_syntax(type_table, type_delta, member) }]
+    type_union_sort(^flat_syntax)
+    sorted: [loop member in flat_syntax { types_intern_syntax(type_table, ^type_delta, member) }]
+    types_make(type_table, ^type_delta, TypeView.Union{members: sorted})
 }
 
-// The success side of an unwritten contract.
-sema_failure_union_success: fn(function: Func) -> Type Never! {
-    // copy: `written` is a payload of read parameter `function`, which keeps the original; the returned value owns this one
-    if function.return_type == .Val(written) -> return written.copy()
-    Type.Named{name: "Unit"}
+// The success side of a body's written `Err!` contract (`-> T Err!`).
+sema_failure_union_success: fn(type_table: Interner, type_delta: ^[InternerDelta], function: Func) -> TypeID {
+    if function.return_type == .Val(.Result(ok, _)) {
+        // copy: `ok` is a payload of read parameter `function`, which keeps the original; the returned value owns this one
+        return types_intern_syntax(type_table, ^type_delta, ok.copy())
+    }
+    TYPE_ID_UNIT
 }
 
 // One contract to project: the function key, its registered top-level row,
@@ -411,15 +466,15 @@ SemaFailureProjection: struct {
     key: String,
     module_index: Int,
     row: Int,
-    return_type: Type,
+    return_type: TypeID,
 }
 
 // The top-level function row `function_key` registers in `module_index`,
 // through its SymbolId; -1 when that module declares none.
-sema_failure_function_row: fn(graph: SemaRegistrationGraph, module_index: Int, function_key: String) -> Int Never! {
+sema_failure_function_row: fn(graph: SemaRegistrationGraph, module_index: Int, function_key: String) -> Int {
     row: sema_registration_callable_row(graph, function_key) ?? return -1
     if row == .Function(declaring, index) {
-        if declaring == module_index -> return index
+        if declaring == module_index { return index }
     }
     -1
 }
@@ -429,77 +484,96 @@ sema_failure_function_row: fn(graph: SemaRegistrationGraph, module_index: Int, f
 // type every later check and lowering read. Rows are replaced in place, and the
 // declaring modules and every import binding are walked once for the whole
 // batch, not once per function. Every replaced row is recorded on `trail`.
-sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [SemaFailureProjection], trail: ^SemaGraphTrail) {
+sema_failure_project_returns: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, projections: [SemaFailureProjection], trail: ^SemaGraphTrail) {
     if projections.len() == 0 {
         return
     }
     // Projected symbol id -> its new symbol and item; per declaring module
-    // (slot `declaring_slot[module]`), its projected ids and name -> id, for
-    // the rows of that module.
+    // (slot `declaring_slot[module]`), its projected ids and each name's
+    // row in `projected_ids`, for the rows of that module.
     ^symbols: [U32:Symbol]{}
     ^items: [U32:Item]{}
     ^slot_keys: [[U32:Bool]]{}
-    ^slot_names: [[String:U32]]{}
+    ^slot_names: [NameTable]{}
+    ^slot_rows: [[Int]]{}
+    ^projected_ids: [U32]{}
     ^declaring: [Int]{}
     ^declaring_slot: [Int]{}
-    loop _ in 0..<graph.modules.len() -> declaring_slot.push(-1)
+    loop _ in 0..<graph.modules.len() { declaring_slot.push(-1) }
     ^unused_diagnostics: [Diagnostic]{}
     loop projection in projections {
         module_index: projection.module_index
         // copy: the projected declaration is a new row; the old row stays on the trail.
         ^updated: sema_registration_function_with_body(graph.modules[module_index], graph.modules[module_index].functions[projection.row])
-        updated.return_type = Val(projection.return_type)
+        updated.return_type = Val(type_syntax(graph.interner, projection.return_type))
         updated.return_type_span = None
-        ^row: sema_registration_function(updated, graph.modules[module_index].functions[projection.row].raw_protocol_return, graph.modules[module_index].module_identity, module_text(graph.module_table, graph.modules[module_index].module_identity), None, graph.symbols, graph.modules[module_index].source_file, graph.modules[module_index].source_origin, graph.modules[module_index].source_segments, unused_diagnostics, false, graph.modules[module_index].functions[projection.row].item_index)
+        ^row_delta: [InternerDelta]{}
+        ^row: sema_registration_function(graph.interner, ^row_delta, graph.interner.names, graph.modules[module_index].program.tables, updated, graph.modules[module_index].functions[projection.row].raw_protocol_return, graph.modules[module_index].module_identity, module_text(graph.module_table, graph.modules[module_index].module_identity), None, ^graph.symbols, graph.modules[module_index].source_file, graph.modules[module_index].source_origin, graph.modules[module_index].source_segments, ^unused_diagnostics, false, graph.modules[module_index].functions[projection.row].item_index)
+        if row_delta.len() > 0 {
+            if row_delta.pop() == .Val(d) {
+                ^mut_d: d
+                if delta_has_rows(mut_d) {
+                    remap: interner_merge_delta(^graph.interner, ^mut_d)
+                    sema_registration_function_remap_types(^row, remap)
+                }
+            }
+        }
         if declaring_slot[module_index] < 0 {
             declaring_slot[module_index] = declaring.len()
             declaring.push(module_index)
             slot_keys.push([U32:Bool]{})
-            slot_names.push([String:U32]{})
+            slot_names.push(name_column_table())
+            slot_rows.push(name_column())
         }
         slot: declaring_slot[module_index]
         id: row.symbol.id.id
-        symbols[id] = Symbol{id: row.symbol.id, kind: row.symbol.kind, name: row.symbol.name, module_identity: row.symbol.module_identity, owner: row.symbol.owner, span: row.symbol.span, ty: Val(row.signature), visibility: row.symbol.visibility}
+        symbols[id] = Symbol{id: row.symbol.id, kind: row.symbol.kind, name: row.symbol.name, module_identity: row.symbol.module_identity, owner: row.symbol.owner, span: row.symbol.span, ty: Val(type_syntax(graph.interner, row.signature)), visibility: row.symbol.visibility}
         slot_keys[slot][id] = true
-        slot_names[slot][updated.name] = id
+        name_column_set(^slot_names[slot], ^slot_rows[slot], sema_graph_name_text(graph, updated.name), projected_ids.len())
+        projected_ids.push(id)
         items[id] = Item.Func{value: updated.move()}
-        trail.entries.push(SemaGraphUndo.FunctionRow{module_index: module_index, row: projection.row, old: graph.modules[module_index].functions[projection.row]})
+        trail.old_functions.push(graph.modules[module_index].functions[projection.row].copy())
+        trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.FunctionRow, a: module_index, b: projection.row})
         graph.modules[module_index].functions[projection.row] = row.move()
     }
     loop (slot, module_index) in declaring {
         loop index in 0..<graph.modules[module_index].symbols.len() {
-            if slot_keys[slot].get(graph.modules[module_index].symbols[index].id.id) == None -> next
-            symbol: symbols.get(graph.modules[module_index].symbols[index].id.id) ?? next
-            trail.entries.push(SemaGraphUndo.SymbolRow{module_index: module_index, position: index, old: graph.modules[module_index].symbols[index]})
+            if slot_keys[slot].get(graph.modules[module_index].symbols[index].id.id) == None { skip }
+            symbol: symbols.get(graph.modules[module_index].symbols[index].id.id) ?? skip
+            trail.old_symbols.push(graph.modules[module_index].symbols[index].copy())
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.SymbolRow, a: module_index, b: index})
             graph.modules[module_index].symbols[index] = symbol
         }
         loop index in 0..<graph.modules[module_index].declarations.len() {
             ^found: U32?{None}
             if graph.modules[module_index].declarations[index] == .Func(declared) {
-                found = slot_names[slot].get(declared.name)
+                if name_column_get(slot_names[slot], slot_rows[slot], sema_graph_name_text(graph, declared.name)) == .Val(at) { found = Val(projected_ids[at]) }
             }
-            key: found ?? next
-            item: items.get(key) ?? next
-            trail.entries.push(SemaGraphUndo.DeclarationRow{module_index: module_index, position: index, old: graph.modules[module_index].declarations[index]})
+            key: found ?? skip
+            item: items.get(key) ?? skip
+            trail.old_items.push(graph.modules[module_index].declarations[index].copy())
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.DeclarationRow, a: module_index, b: index})
             graph.modules[module_index].declarations[index] = sema_registration_declared_item(item)
         }
         loop index in 0..<graph.modules[module_index].program.items.len() {
             ^found: U32?{None}
             if graph.modules[module_index].program.items[index] == .Func(declared) {
-                found = slot_names[slot].get(declared.name)
+                if name_column_get(slot_names[slot], slot_rows[slot], sema_graph_name_text(graph, declared.name)) == .Val(at) { found = Val(projected_ids[at]) }
             }
-            key: found ?? next
-            item: items.get(key) ?? next
-            trail.entries.push(SemaGraphUndo.ProgramItemRow{module_index: module_index, position: index, old: graph.modules[module_index].program.items[index]})
+            key: found ?? skip
+            item: items.get(key) ?? skip
+            trail.old_items.push(graph.modules[module_index].program.items[index].copy())
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ProgramItemRow, a: module_index, b: index})
             graph.modules[module_index].program.items[index] = item
         }
         loop index in 0..<graph.modules[module_index].exports.len() {
-            if graph.modules[module_index].exports[index].target_symbol_row >= 0 -> next
+            if graph.modules[module_index].exports[index].target_symbol_row >= 0 { skip }
             if slot_keys[slot].get(graph.modules[module_index].exports[index].symbol.id.id) == None {
-                next
+                skip
             }
-            symbol: symbols.get(graph.modules[module_index].exports[index].symbol.id.id) ?? next
-            trail.entries.push(SemaGraphUndo.ExportRow{module_index: module_index, position: index, old: graph.modules[module_index].exports[index]})
+            symbol: symbols.get(graph.modules[module_index].exports[index].symbol.id.id) ?? skip
+            trail.old_exports.push(graph.modules[module_index].exports[index].copy())
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ExportRow, a: module_index, b: index})
             graph.modules[module_index].exports[index].symbol = symbol
         }
     }
@@ -507,10 +581,11 @@ sema_failure_project_returns: fn(graph: ^SemaRegistrationGraph, projections: [Se
         loop import_index in 0..<graph.modules[importer_index].imports.len() {
             loop binding_index in 0..<graph.modules[importer_index].imports[import_index].bindings.len() {
                 if graph.modules[importer_index].imports[import_index].bindings[binding_index].target_symbol_row >= 0 {
-                    next
+                    skip
                 }
-                symbol: symbols.get(graph.modules[importer_index].imports[import_index].bindings[binding_index].symbol.id.id) ?? next
-                trail.entries.push(SemaGraphUndo.ImportBindingRow{module_index: importer_index, import_index: import_index, binding: binding_index, old: graph.modules[importer_index].imports[import_index].bindings[binding_index]})
+                symbol: symbols.get(graph.modules[importer_index].imports[import_index].bindings[binding_index].symbol.id.id) ?? skip
+                trail.old_import_bindings.push(graph.modules[importer_index].imports[import_index].bindings[binding_index].copy())
+                trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ImportBindingRow, a: importer_index, b: import_index, c: binding_index})
                 graph.modules[importer_index].imports[import_index].bindings[binding_index].symbol = symbol
             }
         }
@@ -528,30 +603,31 @@ SemaFailureUnionProjected: struct {
     settled: [SemaFailureSettledCase],
 }
 
-// Join the default-route rows of the unannotated
-// top-level functions, mint their own cases and project every set that holds
+// Join the inferred-route rows of the top-level functions that write
+// `Err!`, mint their own cases and project every set that holds
 // a typed member. The rows of each part of the modules `bounds` splits
 // (sema_failure_module_bounds) are read on its own thread and join in module
 // order.
-sema_failure_union_infer: fn(graph: ^SemaRegistrationGraph, modules: [SemaGraphModuleResult], bounds: [Int], diagnostics: ^[Diagnostic], trail: ^SemaGraphTrail) -> SemaFailureUnionProjected {
+sema_failure_union_infer: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, modules: [SemaGraphModuleResult], bounds: [Int], diagnostics: ^[Diagnostic], trail: ^SemaGraphTrail) -> SemaFailureUnionProjected {
     ^projected: SemaFailureUnionProjected{keys: [String]{}, modules: [Int]{}, minted: false, settled: [SemaFailureSettledCase]{}}
     ^rows: [SemaFailureUnionRow]{}
-    entry_index: sema_registration_module_index(graph, graph.entry_module_identity) ?? -1
-    loop part in sema_failure_union_row_parts(graph, modules, entry_index, bounds, 0) {
+    loop part in sema_failure_union_row_parts(^type_delta, graph, modules, bounds, 0) {
         rows.extend(part)
     }
-    if rows.len() == 0 -> return projected
+    if rows.len() == 0 { return projected }
     loop row_index in 0..<rows.len() {
         cases: modules[rows[row_index].result_index].failure_facts[rows[row_index].fact_index].union_cases
-        minted: sema_failure_union_mint(graph, rows[row_index], cases, diagnostics, trail, projected.settled) ?? next
+        minted: sema_failure_union_mint(^type_delta, ^graph, rows[row_index], cases, ^diagnostics, ^trail, ^projected.settled)
+        if type_is_none(minted) { skip }
         rows[row_index].members.push(minted)
         projected.modules.push(rows[row_index].module_index)
         projected.minted = true
     }
     // Edge targets resolve through one key -> row map (the last row of a key,
     // as the per-edge scan found), not a scan of every row per edge.
-    ^row_slots: [String:Int]{}
-    loop (row_index, row) in rows -> row_slots[modules[row.result_index].failure_facts[row.fact_index].function_key] = row_index
+    ^row_names: name_column_table()
+    ^row_slots: name_column()
+    loop (row_index, row) in rows { name_column_set(^row_names, ^row_slots, modules[row.result_index].failure_facts[row.fact_index].function_key, row_index) }
     ^settled: false
     ^round: 0
     loop round < JET_FAILURE_UNION_JOIN_ROUND_CAP {
@@ -559,13 +635,13 @@ sema_failure_union_infer: fn(graph: ^SemaRegistrationGraph, modules: [SemaGraphM
         loop row_index in 0..<rows.len() {
             facts: modules[rows[row_index].result_index].failure_facts[rows[row_index].fact_index]
             loop edge in facts.union_edges {
-                if edge == facts.function_key -> next
-                if row_slots.get(edge) == .Val(other) {
+                if edge == facts.function_key { skip }
+                if name_column_get(row_names, row_slots, edge) == .Val(other) {
                     if other != row_index {
                         loop member_index in 0..<rows[other].members.len() {
                             ^known: false
                             loop existing in rows[row_index].members {
-                                if type_identity_equal(existing, rows[other].members[member_index]) {
+                                if type_identity_equal(types_syntax(graph.interner, type_delta, existing), types_syntax(graph.interner, type_delta, rows[other].members[member_index])) {
                                     known = true
                                     break
                                 }
@@ -595,60 +671,62 @@ sema_failure_union_infer: fn(graph: ^SemaRegistrationGraph, modules: [SemaGraphM
     ^projections: [SemaFailureProjection]{}
     loop row_index in 0..<rows.len() {
         typed: loop member in rows[row_index].members {
-            if sema_failure_union_typed(member) {
+            if sema_failure_union_typed(graph.interner, type_delta, member) {
                 break true
             }
         } ?? false
-        if !typed -> next
+        if !typed { skip }
         key: modules[rows[row_index].result_index].failure_facts[rows[row_index].fact_index].function_key
         module_index: rows[row_index].module_index
         function_row: sema_failure_function_row(graph, module_index, key)
-        if function_row < 0 -> next
-        if rows[row_index].general || !settled -> rows[row_index].members.push(Type.Named{name: "Err"})
-        contract: Type.Result{ok: sema_failure_union_success(graph.modules[module_index].functions[rows[row_index].function_row].declaration), err: sema_failure_union_canonical(rows[row_index].members)}
-        projections.push(SemaFailureProjection{key: key, module_index: module_index, row: function_row, return_type: contract})
+        if function_row < 0 { skip }
+        if rows[row_index].general || !settled { rows[row_index].members.push(type_make(^graph.interner, TypeView.Named{name: "Err"})) }
+        ^local_td: [InternerDelta]{}
+        ok_syn: types_syntax(graph.interner, local_td, sema_failure_union_success(graph.interner, ^local_td, graph.modules[module_index].functions[rows[row_index].function_row].declaration))
+        err_syn: types_syntax(graph.interner, local_td, sema_failure_union_canonical(graph.interner, ^local_td, rows[row_index].members))
+        ok_id: type_intern_syntax(^graph.interner, ok_syn)
+        err_id: type_intern_syntax(^graph.interner, err_syn)
+        contract: type_make(^graph.interner, TypeView.Result{ok: ok_id, err: err_id})
+        projections.push(SemaFailureProjection{key: key.copy(), module_index: module_index, row: function_row, return_type: contract})
         projected.modules.push(module_index)
     }
-    sema_failure_project_returns(graph, projections, trail)
-    projected.keys = loop projection in projections -> projection.key
+    if type_delta.len() > 0 { ^_: type_delta.pop() }
+    sema_failure_project_returns(^type_delta, ^graph, projections, ^trail)
+    if type_delta.len() > 0 { ^_: type_delta.pop() }
+    projected.keys = [loop projection in projections { projection.key }]
     projected
 }
 
 // The union rows of parts `at..<bounds.len() - 1`, in part order: the first
 // part on its own thread, the ones after it the same way, and the last on
 // this one.
-sema_failure_union_row_parts: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], entry_index: Int, bounds: [Int], at: Int) -> [[SemaFailureUnionRow]] Never! {
+sema_failure_union_row_parts: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], bounds: [Int], at: Int) -> [[SemaFailureUnionRow]] {
     ^done: [[SemaFailureUnionRow]]{}
-    if at + 1 >= bounds.len() -> return done
+    if at + 1 >= bounds.len() { return done }
     if at + 2 == bounds.len() {
-        done.push(sema_failure_union_row_part(graph, modules, entry_index, bounds[at], bounds[at + 1]))
+        done.push(sema_failure_union_row_part(graph, modules, bounds[at], bounds[at + 1]))
         return done
     }
-    task.group sema_failure_union_row_threads {
-        head: task sema_failure_union_row_part(graph, modules, entry_index, bounds[at], bounds[at + 1])
-        rest: sema_failure_union_row_parts(graph, modules, entry_index, bounds, at + 1)
+    sema_failure_union_row_threads: #Task(.Group) {
+        head: #Task sema_failure_union_row_part(graph, modules, bounds[at], bounds[at + 1])
+        rest: sema_failure_union_row_parts(^type_delta, graph, modules, bounds, at + 1)
         done.push(compiler_threads_joined(head))
-        loop part in rest.move() -> done.push(part)
+        loop part in rest.move() { done.push(part) }
     }
     done
 }
 
-// The union row of each unannotated top-level function among the failure
+// The union row of each function whose body writes `Err!` among the failure
 // facts of modules `from..<to`.
-sema_failure_union_row_part: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], entry_index: Int, from: Int, to: Int) -> [SemaFailureUnionRow] Never! {
+sema_failure_union_row_part: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], from: Int, to: Int) -> [SemaFailureUnionRow] {
+    ^type_delta: [InternerDelta]{}
     ^rows: [SemaFailureUnionRow]{}
     loop at in from..<to {
-        module_index: sema_registration_module_index(graph, modules[at].module_identity) ?? next
+        module_index: sema_registration_module_index(graph, modules[at].module_identity) ?? skip
         loop (fact_index, facts) in modules[at].failure_facts {
             function_row: sema_failure_function_row(graph, module_index, facts.function_key)
-            if function_row < 0 || !sema_failure_inference_candidate(graph.modules[module_index].functions[function_row].declaration) {
-                next
-            }
-            // The entry `run: fn` carries the default `Unit Err!` exit
-            // contract, so its failures meet `Err` instead of joining an
-            // inferred union.
-            if module_index == entry_index && graph.modules[module_index].functions[function_row].declaration.name == "run" {
-                next
+            if function_row < 0 || !sema_failure_inference_candidate(graph.interner, ^type_delta, graph.modules[module_index].functions[function_row].declaration) {
+                skip
             }
             rows.push(SemaFailureUnionRow{result_index: at, fact_index: fact_index, module_index: module_index, members: facts.union_members.copy(), general: facts.union_general, function_row: function_row})
         }
@@ -666,42 +744,69 @@ sema_failure_union_row_part: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
 // inherent method is projected onto its registered row, and its checked body
 // is reconciled like a function's. Returns the projected keys. Every replaced
 // row is recorded on `trail`.
-sema_failure_project_infallible: fn(graph: ^SemaRegistrationGraph, solved: [String], trail: ^SemaGraphTrail) -> [String] {
+sema_failure_project_infallible: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, solved: [String], trail: ^SemaGraphTrail) -> [String] {
     ^projections: [SemaFailureProjection]{}
     ^methods: [String]{}
     loop key in solved {
-        row: sema_registration_callable_row(graph, key) ?? next
+        row: sema_registration_callable_row(graph, key) ?? skip
         if row == {
             .Function(module_index, index) -> {
-                contract: Type.Result{ok: sema_failure_union_success(graph.modules[module_index].functions[index].declaration), err: Type.Named{name: "Never"}}
-                projections.push(SemaFailureProjection{key: key, module_index: module_index, row: index, return_type: contract})
+                ^local_td: [InternerDelta]{}
+                ok_syn: types_syntax(graph.interner, local_td, sema_failure_union_success(graph.interner, ^local_td, graph.modules[module_index].functions[index].declaration))
+                ok_id: type_intern_syntax(^graph.interner, ok_syn)
+                contract: type_make(^graph.interner, TypeView.Result{ok: ok_id, err: TYPE_ID_NEVER})
+                projections.push(SemaFailureProjection{key: key.copy(), module_index: module_index, row: index, return_type: contract})
             }
             .Foreign(_, _) -> {}
             .NominalMethod(_, _, _) | .ImplMethod(_, _, _) -> {
                 loop site in sema_failure_method_rows(graph, row) {
-                    sema_failure_project_method_site(graph, site, trail)
+                    sema_failure_project_method_site(^type_delta, ^graph, site, ^trail)
                 }
                 methods.push(key.copy())
             }
         }
     }
-    sema_failure_project_returns(graph, projections, trail)
-    ^projected: loop projection in projections -> projection.key
-    loop key in methods -> projected.push(key)
+    if type_delta.len() > 0 { ^_: type_delta.pop() }
+    sema_failure_project_returns(^type_delta, ^graph, projections, ^trail)
+    if type_delta.len() > 0 { ^_: type_delta.pop() }
+    ^projected: [loop projection in projections { projection.key }]
+    loop key in methods { projected.push(key) }
     projected
 }
 
 // Projects one registered row of an infallible method (sema_failure_method_rows).
-sema_failure_project_method_site: fn(graph: ^SemaRegistrationGraph, site: SemaRegistrationCallableRow, trail: ^SemaGraphTrail) {
+sema_failure_project_method_site: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, site: SemaRegistrationCallableRow, trail: ^SemaGraphTrail) {
     if site == {
         .NominalMethod(module_index, owner, index) -> {
-            projected: sema_failure_infallible_method_row(graph.modules[module_index].nominals[owner].methods[index], graph.modules[module_index], graph.symbols)
-            trail.entries.push(SemaGraphUndo.NominalMethodRow{module_index: module_index, owner: owner, row: index, old: graph.modules[module_index].nominals[owner].methods[index]})
+            ^row_delta: [InternerDelta]{}
+            ^projected: sema_failure_infallible_method_row(graph.interner, ^row_delta, graph.interner.names, graph.modules[module_index].nominals[owner].methods[index], graph.modules[module_index], graph.symbols)
+            if row_delta.len() > 0 {
+                if row_delta.pop() == .Val(d) {
+                    ^mut_d: d
+                    if delta_has_rows(mut_d) {
+                        remap: interner_merge_delta(^graph.interner, ^mut_d)
+                        sema_registration_function_remap_types(^projected, remap)
+                    }
+                }
+            }
+            trail.old_functions.push(graph.modules[module_index].nominals[owner].methods[index].copy())
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.NominalMethodRow, a: module_index, b: owner, c: index})
             graph.modules[module_index].nominals[owner].methods[index] = projected.move()
         }
         .ImplMethod(module_index, owner, index) -> {
-            projected: sema_failure_infallible_method_row(graph.modules[module_index].impls[owner].methods[index], graph.modules[module_index], graph.symbols)
-            trail.entries.push(SemaGraphUndo.ImplMethodRow{module_index: module_index, owner: owner, row: index, old: graph.modules[module_index].impls[owner].methods[index]})
+            ^row_delta: [InternerDelta]{}
+            ^projected: sema_failure_infallible_method_row(graph.interner, ^row_delta, graph.interner.names, graph.modules[module_index].impls[owner].methods[index], graph.modules[module_index], graph.symbols)
+            if row_delta.len() > 0 {
+                if row_delta.pop() == .Val(d) {
+                    ^mut_d: d
+                    if delta_has_rows(mut_d) {
+                        remap: interner_merge_delta(^graph.interner, ^mut_d)
+                        sema_registration_function_remap_types(^projected, remap)
+                    }
+                }
+            }
+            trail.old_functions.push(graph.modules[module_index].impls[owner].methods[index].copy())
+            trail.entries.push(SemaGraphUndo{kind: SemaGraphUndoKind.ImplMethodRow, a: module_index, b: owner, c: index})
             graph.modules[module_index].impls[owner].methods[index] = projected.move()
         }
         .Function(_, _) | .Foreign(_, _) -> {}
@@ -710,13 +815,14 @@ sema_failure_project_method_site: fn(graph: ^SemaRegistrationGraph, site: SemaRe
 
 // `method`'s registered row with the span-less `T Never!` return: its
 // declaration, signature and symbol type.
-sema_failure_infallible_method_row: fn(method: SemaRegistrationFunction, module_row: SemaRegistrationModule, symbols: SymbolTable) -> SemaRegistrationFunction {
+sema_failure_infallible_method_row: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, method: SemaRegistrationFunction, module_row: SemaRegistrationModule, symbols: SymbolTable) -> SemaRegistrationFunction {
     // copy: the projected row is new; the old row stays on the trail.
     ^updated: method.copy()
-    updated.declaration.return_type = Val(Type.Result{ok: sema_failure_union_success(method.declaration), err: Type.Named{name: "Never"}})
+    union_success: sema_failure_union_success(type_table, ^type_delta, method.declaration)
+    updated.declaration.return_type = Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Result{ok: union_success, err: TYPE_ID_NEVER})))
     updated.declaration.return_type_span = None
-    signature: sema_registration_function_signature(updated.declaration, method.raw_protocol_return, symbol_table_key(symbols, method.symbol.id), module_row.source_file, module_row.source_origin, module_row.source_segments)
-    updated.symbol.ty = Val(signature)
+    signature: sema_registration_function_signature(type_table, ^type_delta, ast_names, module_row.program.tables, updated.declaration, method.raw_protocol_return, symbol_table_key(symbols, method.symbol.id), module_row.source_file, module_row.source_origin, module_row.source_segments)
+    updated.symbol.ty = Val(types_syntax(type_table, type_delta, signature))
     updated.signature = signature
     updated
 }

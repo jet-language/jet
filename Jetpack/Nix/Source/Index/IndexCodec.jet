@@ -22,26 +22,26 @@ NIX_XXH64_P4: 9650029242287828579
 NIX_XXH64_P5: 2870177450012600261
 
 // Append `value` as `size` little-endian bytes.
-nix_push_le: fn(out: ^[U8], value: Int, size: Int) Never! {
-    loop index in 0..<size -> out.push(U8{((value >> (8 * index))) & 255})
+nix_push_le: fn(out: ^[U8], value: Int, size: Int) {
+    loop index in 0..<size { out.push(U8{((value >> (8 * index))) & 255}) }
 }
 
 // The `size`-byte little-endian integer at `offset`, or None past the end.
-nix_read_le: fn(bytes: [U8], offset: Int, size: Int) -> Int? Never! {
-    if size > 8 || offset < 0 || offset + size > bytes.len() -> return None
+nix_read_le: fn(bytes: [U8], offset: Int, size: Int) -> Int? {
+    if size > 8 || offset < 0 || offset + size > bytes.len() { return None }
     ^value: 0
-    loop index in 0..<size -> value = (value) | Int{bytes[offset + index]} << (8 * index)
+    loop index in 0..<size { value = (value) | Int{bytes[offset + index]} << (8 * index) }
     Val(value)
 }
 
-nix_has_zstd_magic: fn(bytes: [U8]) -> Bool Never! {
+nix_has_zstd_magic: fn(bytes: [U8]) -> Bool {
     (nix_read_le(bytes, 0, 4) ?? -1) == NIX_INDEX_ZSTD_MAGIC
 }
 
 // A deterministic frame of raw blocks with the content size and checksum.
-nix_index_zstd_encode: fn(bytes: [U8]) -> [U8] Never! {
+nix_index_zstd_encode: fn(bytes: [U8]) -> [U8] {
     ^out: [U8]{}
-    nix_push_le(out, NIX_INDEX_ZSTD_MAGIC, 4)
+    nix_push_le(^out, NIX_INDEX_ZSTD_MAGIC, 4)
     length: bytes.len()
     if {
         length <= 255 -> {
@@ -50,24 +50,24 @@ nix_index_zstd_encode: fn(bytes: [U8]) -> [U8] Never! {
         }
         length <= 65791 -> {
             out.push(U8{100})
-            nix_push_le(out, length - 256, 2)
+            nix_push_le(^out, length - 256, 2)
         }
         else -> {
             out.push(U8{164})
-            nix_push_le(out, length, 4)
+            nix_push_le(^out, length, 4)
         }
     }
-    if length == 0 -> nix_push_le(out, 1, 3) else {
+    if length == 0 { nix_push_le(^out, 1, 3) } else {
         ^start: 0
         loop start < length {
-            end: if start + NIX_INDEX_ZSTD_BLOCK_BYTES < length -> start + NIX_INDEX_ZSTD_BLOCK_BYTES else -> length
-            last: if end == length -> 1 else -> 0
-            nix_push_le(out, (((end - start) << 3)) | last, 3)
-            loop index in start..<end -> out.push(bytes[index])
+            end: if start + NIX_INDEX_ZSTD_BLOCK_BYTES < length { start + NIX_INDEX_ZSTD_BLOCK_BYTES } else { length }
+            last: if end == length { 1 } else { 0 }
+            nix_push_le(^out, (((end - start) << 3)) | last, 3)
+            loop index in start..<end { out.push(bytes[index]) }
             start = end
         }
     }
-    nix_push_le(out, (nix_xxh64(bytes)) & NIX_U32_MASK, 4)
+    nix_push_le(^out, (nix_xxh64(bytes)) & NIX_U32_MASK, 4)
     out
 }
 
@@ -96,7 +96,7 @@ nix_index_zstd_decode_bounded: fn(bytes: [U8], limit: Int) -> [U8] NixIndexError
         }
         declared: nix_read_le(bytes, input, fcs_size) ?? return Err(NixIndexError.Invalid("truncated nix index Zstandard content size"))
         input += fcs_size
-        expected: if fcs_size == 2 -> declared + 256 else -> declared
+        expected: if fcs_size == 2 { declared + 256 } else { declared }
         if expected > limit {
             return Err(NixIndexError.Invalid("nix index decoded bytes exceed bound"))
         }
@@ -113,21 +113,24 @@ nix_index_zstd_decode_bounded: fn(bytes: [U8], limit: Int) -> [U8] NixIndexError
             if output.len() + size > limit {
                 return Err(NixIndexError.Invalid("nix index decoded bytes exceed bound"))
             }
-            if kind == 0 {
-                if input + size > bytes.len() {
-                    return Err(NixIndexError.Invalid("truncated nix index Zstandard block"))
+            if {
+                kind == 0 -> {
+                    if input + size > bytes.len() {
+                        return Err(NixIndexError.Invalid("truncated nix index Zstandard block"))
+                    }
+                    loop index in input..<(input + size) { output.push(bytes[index]) }
+                    input += size
                 }
-                loop index in input..<(input + size) -> output.push(bytes[index])
-                input += size
-            } else {
-                if input >= bytes.len() {
-                    return Err(NixIndexError.Invalid("truncated nix index RLE block"))
+                else -> {
+                    if input >= bytes.len() {
+                        return Err(NixIndexError.Invalid("truncated nix index RLE block"))
+                    }
+                    value: bytes[input]
+                    input += 1
+                    loop _ in 0..<size { output.push(value) }
                 }
-                value: bytes[input]
-                input += 1
-                loop _ in 0..<size -> output.push(value)
             }
-            if last -> break
+            if last { break }
         }
         if output.len() - frame_start != expected {
             return Err(NixIndexError.Invalid("nix index Zstandard content size disagrees"))
@@ -138,33 +141,33 @@ nix_index_zstd_decode_bounded: fn(bytes: [U8], limit: Int) -> [U8] NixIndexError
             return Err(NixIndexError.Invalid("nix index Zstandard checksum failed"))
         }
     }
-    if output.len() == 0 -> return Err(NixIndexError.Invalid("nix index Zstandard stream is empty"))
+    if output.len() == 0 { return Err(NixIndexError.Invalid("nix index Zstandard stream is empty")) }
     Ok(output)
 }
 
 // The decoded bytes of a compressed target, or `bytes` unchanged when they
 // do not start a Zstandard frame.
 nix_index_maybe_decode: fn(bytes: [U8]) -> [U8] NixIndexError! {
-    if !nix_has_zstd_magic(bytes) -> return Ok(bytes.copy())
-    nix_index_zstd_decode_bounded(bytes, NIX_INDEX_MAX_DECODED_BYTES)
+    if !nix_has_zstd_magic(bytes) { return Ok(bytes.copy()) }
+    nix_index_zstd_decode_bounded(bytes, NIX_INDEX_MAX_DECODED_BYTES)!
 }
 
-nix_u64_rotl: fn(value: Int, count: Int) -> Int Never! {
+nix_u64_rotl: fn(value: Int, count: Int) -> Int {
     ((((value << count)) | (value >> (64 - count)))) & NIX_U64_MASK
 }
 
-nix_xxh64_round: fn(acc: Int, lane: Int) -> Int Never! {
+nix_xxh64_round: fn(acc: Int, lane: Int) -> Int {
     mixed: ((acc + lane * NIX_XXH64_P2)) & NIX_U64_MASK
     ((nix_u64_rotl(mixed, 31) * NIX_XXH64_P1)) & NIX_U64_MASK
 }
 
-nix_xxh64_merge: fn(hash: Int, lane: Int) -> Int Never! {
+nix_xxh64_merge: fn(hash: Int, lane: Int) -> Int {
     mixed: (hash) ~ nix_xxh64_round(0, lane)
     ((mixed * NIX_XXH64_P1 + NIX_XXH64_P4)) & NIX_U64_MASK
 }
 
 // XXH64 with seed 0 (the Zstandard content checksum source).
-nix_xxh64: fn(data: [U8]) -> Int Never! {
+nix_xxh64: fn(data: [U8]) -> Int {
     ^offset: 0
     ^hash: NIX_XXH64_P5
     if data.len() >= 32 {
@@ -176,7 +179,7 @@ nix_xxh64: fn(data: [U8]) -> Int Never! {
             }
         }
         hash = ((nix_u64_rotl(lanes[0], 1) + nix_u64_rotl(lanes[1], 7) + nix_u64_rotl(lanes[2], 12) + nix_u64_rotl(lanes[3], 18))) & NIX_U64_MASK
-        loop lane in lanes -> hash = nix_xxh64_merge(hash, lane)
+        loop lane in lanes { hash = nix_xxh64_merge(hash, lane) }
     }
     hash = ((hash + data.len())) & NIX_U64_MASK
     loop offset + 8 <= data.len() {

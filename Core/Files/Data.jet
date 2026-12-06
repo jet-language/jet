@@ -26,8 +26,21 @@ use {
 
 /// Read a local file loader's file as its payload; `core.data.snapshot` then
 /// parses and commits it. A failed read is recorded in the loader status.
+///
+/// ```jet
+/// root: core.testing.temp_dir("data-read")
+/// files.write("{root}/rows.json", "[1, 2]") !! panic("{err}")
+/// ^loader: core.data.file<[Int]>("{root}/rows.json", "json", DataLimits.safe()) !! panic("{err}")
+/// read(^loader) !! panic("{err}")
+/// ^missing: core.data.file<[Int]>("{root}/none.json", "json", DataLimits.safe()) !! panic("{err}")
+/// failed: read(^missing) == .Err(_)
+/// loader.payload == Val("[1, 2]".bytes()) // => true
+/// loader.status.buffered_bytes // => 6
+/// failed // => true
+/// missing.status.error != "" // => true
+/// ```
 read: fn<T>(loader: ^DataLoader<T>) -[FS.Read]> DataError! {
-    core.data.__read_file<T>(loader, fn(path) { Ok(files.read_bytes(path) ?? return Err("{err}")) })
+    core.data.__read_file<T>(^loader, fn(path) { Ok(files.read_bytes(path) !! return Err("{err:Debug}")) })!
 }
 
 // The CSV record cursor behind `csv_reader<T>`; the first record is the
@@ -51,16 +64,27 @@ priv JSONRowSource: struct {
 // Typed CSV rows over a consumed file. The stream pulls one record at a time:
 // the first record names the fields, and every later record must carry exactly
 // that many. A row failure carries its 1-based data row and stays latched.
-csv_reader: fn<T: Decode>(reader: ^^FileReader, limits: DataLimits) -[FS, IO]> DataStream<T> DataError! {
-    core.data.data_limits_check(limits) ?? return Err(err)
-    records: csv_codec.reader<FileReader>(reader, limits.encoding) ?? return Err(data_from_encoding("csv_reader", None, err))
+///
+/// ```jet
+/// root: core.testing.temp_dir("data-csv-reader")
+/// files.write("{root}/t.csv", "team,minutes\nCore,4\nTools,5\n") !! panic("{err}")
+/// source: files.open("{root}/t.csv") !! panic("{err}")
+/// ^rows: csv_reader<[String: String]>(source, DataLimits.safe()) !! panic("{err}")
+/// got: core.data.stream.collect(^rows) !! panic("{err}")
+/// got.len() // => 2
+/// got[1]["team"] // => Tools
+/// got[1]["minutes"] // => 5
+/// ```
+csv_reader: fn<T: Decode>(reader: ^^FileReader, limits: DataLimits) -[FS, IO, State.Replace]> DataStream<T> DataError! {
+    core.data.data_limits_check(limits) !! return Err(err)
+    records: csv_codec.reader<FileReader>(reader, limits.encoding) !! return Err(data_from_encoding("csv_reader", None, err))
     state: Shared{CSVRowSource{records: records.move(), header: [String]{}, started: false, row: 0}}
-    Ok(core.data.__stream_from<T>(fn() { csv_reader_next<T>(state) }, limits))
+    Ok(core.data.__stream_from<T>(fn() { csv_reader_next<T>(state)! }, limits))
 }
 
 // One pull of `csv_reader<T>`: the header on the first pull, then one data
 // record decoded to `T`; `None` at end of input.
-csv_reader_next: fn<T: Decode>(state: Shared<CSVRowSource>) -> T? DataError! {
+priv csv_reader_next: fn<T: Decode>(state: Shared<CSVRowSource>) -> T? DataError! {
     ^cell: state.guard_edit()
     if !cell.value.started {
         cell.value.started = true
@@ -87,7 +111,7 @@ csv_reader_next: fn<T: Decode>(state: Shared<CSVRowSource>) -> T? DataError! {
 
 // One data record as header-named Text cells. The cells decode as text, so a
 // `Float` field reads "10.0".
-csv_reader_row: fn<T: Decode>(header: [String], fields: [String], row: Int) -> T DataError! {
+priv csv_reader_row: fn<T: Decode>(header: [String], fields: [String], row: Int) -> T DataError! {
     if fields.len() != header.len() {
         ^error: core.data.data_error(DataErrorKind.Decode, "CSV row has {fields.len()} fields; expected {header.len()}", "csv_reader")
         error.row = Val(row)
@@ -114,32 +138,42 @@ csv_reader_row: fn<T: Decode>(header: [String], fields: [String], row: Int) -> T
 }
 
 // An encoding failure keeps its kind family, column and cause.
-data_from_encoding: fn(operation: String, row: Int?, cause: EncodingError) -> DataError Never! {
+priv data_from_encoding: fn(operation: String, row: Int?, cause: EncodingError) -> DataError {
     kind: if cause.kind == {
         .Limit -> DataErrorKind.Limit
         .IO -> DataErrorKind.IO
         .State -> DataErrorKind.State
         .Syntax | .Truncated | .Unsupported -> DataErrorKind.Decode
     }
-    DataError{kind: kind, operation: operation, row: row, column: cause.column, index: None, reason: cause.reason.copy(), cause: Val(cause)}
+    DataError{kind: kind, operation: operation.copy(), row: row.copy(), column: cause.column.copy(), index: None, reason: cause.reason.copy(), cause: Val(cause.copy())}
 }
 
 // Typed rows of one top-level JSON array over a consumed file. Numbers keep
 // their typed lexemes, each array element folds to one tree under the reader's
 // allocation budget, and a failure stays latched.
-json_reader: fn<T: Decode>(reader: ^^FileReader, limits: DataLimits) -[FS, IO]> DataStream<T> DataError! {
-    core.data.data_limits_check(limits) ?? return Err(err)
-    ^parser: encoding_stream.json_reader<FileReader>(reader, limits.encoding, false) ?? return Err(data_from_encoding("json_reader", None, err))
+///
+/// ```jet
+/// root: core.testing.temp_dir("data-json-reader")
+/// files.write("{root}/t.json", `[{"team": "Core"}, {"team": "Tools"}]`) !! panic("{err}")
+/// source: files.open("{root}/t.json") !! panic("{err}")
+/// ^rows: json_reader<[String: String]>(source, DataLimits.safe()) !! panic("{err}")
+/// got: core.data.stream.collect(^rows) !! panic("{err}")
+/// got.len() // => 2
+/// got[0]["team"] // => Core
+/// ```
+json_reader: fn<T: Decode>(reader: ^^FileReader, limits: DataLimits) -[FS, IO, State.Replace]> DataStream<T> DataError! {
+    core.data.data_limits_check(limits) !! return Err(err)
+    ^parser: encoding_stream.json_reader<FileReader>(reader, limits.encoding, false) !! return Err(data_from_encoding("json_reader", None, err))
     parser.typed_numbers = true
     state: Shared{JSONRowSource{parser: parser.move(), array_started: false, array_done: false, row: 0}}
-    Ok(core.data.__stream_from<T>(fn() { json_reader_next<T>(state) }, limits))
+    Ok(core.data.__stream_from<T>(fn() { json_reader_next<T>(state)! }, limits))
 }
 
 // One pull of `json_reader<T>`: the opening `[` on the first pull, then one
 // array element decoded to `T`; `None` at the closing `]` or end of input.
-json_reader_next: fn<T: Decode>(state: Shared<JSONRowSource>) -> T? DataError! {
+priv json_reader_next: fn<T: Decode>(state: Shared<JSONRowSource>) -> T? DataError! {
     ^cell: state.guard_edit()
-    if cell.value.array_done -> return Ok(None)
+    if cell.value.array_done { return Ok(None) }
     if !cell.value.array_started {
         if cell.value.parser.next() == {
             .Ok(next) -> {
@@ -167,7 +201,7 @@ json_reader_next: fn<T: Decode>(state: Shared<JSONRowSource>) -> T? DataError! {
         return Ok(None)
     }
     ^heap: encoding_stream.FoldBudget{decoded: 0, tracked: 0}
-    tree: if cell.value.parser.fold(event, heap) == {
+    tree: if cell.value.parser.fold(event, ^heap) == {
         .Ok(folded) -> folded
         .Err(failure) -> {
             cell.value.parser.allocation.release(heap.tracked)
@@ -187,62 +221,86 @@ json_reader_next: fn<T: Decode>(state: Shared<JSONRowSource>) -> T? DataError! {
 }
 
 /// Native facts and live, explicitly opted-in bridge availability.
-status: fn() -[FS, Env]> [DataStatus] Never! {
+///
+/// ```jet
+/// rows: status()
+/// rows.len() // => 9
+/// rows[0].step // => core.data.csv
+/// rows[0].path // => native
+/// rows[6].step // => py.*
+/// rows[6].path // => unavailable
+/// ```
+status: fn() -[FS, Env]> [DataStatus] {
     ^rows: [DataStatus]{}
     native_steps: [String]{"core.data.csv", "core.data.stats", "core.data.query", "core.data.stream", "core.data.schema", "core.data.json"}
     loop step in native_steps {
         rows.push(DataStatus{step: step, path: "native", clone_value: "none", ownership: "jet", trust: "native", fallback: "none", replacement: "native"})
     }
     bridge_steps: [String]{"py.*", "r.*", "gpu.*"}
-    loop step in bridge_steps -> rows.push(bridge_status(step))
+    loop step in bridge_steps { rows.push(bridge_status(step)) }
     rows
 }
 
+/// Fail unless the named bridge (`py`, `r` or `gpu`, with aliases) is
+/// available; an unknown name is an InvalidArgument error.
+///
+/// ```jet
+/// unknown: if require_bridge("cobol") == {
+///     .Err(failure) -> failure.kind == DataErrorKind.InvalidArgument
+///     .Ok(_) -> false
+/// }
+/// closed: if require_bridge("python") == {
+///     .Err(failure) -> failure.kind == DataErrorKind.Bridge
+///     .Ok(_) -> false
+/// }
+/// unknown // => true
+/// closed // => true
+/// ```
 require_bridge: fn(provider: String) -[FS, Env]> DataError! {
     step: bridge_provider(provider) ?? return Err(core.data.data_error(DataErrorKind.InvalidArgument, "unknown data bridge provider `{provider}`; expected py, r, or gpu", "require_bridge"))
     facts: bridge_status(step)
-    if facts.path == "available" -> return Ok()
+    if facts.path == "available" { return Ok() }
     return Err(core.data.data_error(DataErrorKind.Bridge, "{step} unavailable (clone_value={facts.clone_value}, ownership={facts.ownership}, trust={facts.trust}, fallback={facts.fallback}, replacement={facts.replacement})", "require_bridge"))
 }
 
-bridge_provider: fn(provider: String) -> String? Never! {
+priv bridge_provider: fn(provider: String) -> String? {
     ^name: core.data.trim(provider)
     loop name.ends_with(".") {
-        name = String.from_bytes(name.bytes()[0..<name.bytes().len() - 1]) ?? ""
+        name = String.from_bytes(name.bytes()[0..<name.bytes().len() - 1]) !! panic("core.files.data.bridge_provider: Core-built text is not UTF-8: {err:Debug}")
     }
     if name.ends_with(".*") {
-        name = String.from_bytes(name.bytes()[0..<name.bytes().len() - 2]) ?? ""
+        name = String.from_bytes(name.bytes()[0..<name.bytes().len() - 2]) !! panic("core.files.data.bridge_provider: Core-built text is not UTF-8: {err:Debug}")
     }
     name = core.data.upper(name)
-    if name == "PY" || name == "PYTHON" -> return Val("py.*")
-    if name == "R" -> return Val("r.*")
+    if name == "PY" || name == "PYTHON" { return Val("py.*") }
+    if name == "R" { return Val("r.*") }
     if name == "GPU" || name == "CUDA" || name == "METAL" || name == "VULKAN" || name == "WEBGPU" {
         return Val("gpu.*")
     }
     None
 }
 
-bridge_status: fn(step: String) -[FS, Env]> DataStatus Never! {
+priv bridge_status: fn(step: String) -[FS, Env]> DataStatus {
     ^path: "unavailable"
     if step == "r.*" && bridge_tool_on_path("Rscript") {
         if sys.get("JET_DATA_R_BRIDGE") == .Val(enabled) {
-            if enabled == "1" -> path = "available"
+            if enabled == "1" { path = "available" }
         }
     }
     if step == "py.*" {
-        return DataStatus{step: step, path: path, clone_value: "owned-copy", ownership: "python-sidecar", trust: "untrusted-foreign", fallback: "none", replacement: "core.data native lists/query/stats"}
+        return DataStatus{step: step.copy(), path: path, clone_value: "owned-copy", ownership: "python-sidecar", trust: "untrusted-foreign", fallback: "none", replacement: "core.data native lists/query/stats"}
     }
     if step == "r.*" {
-        return DataStatus{step: step, path: path, clone_value: "owned-copy", ownership: "r-sidecar", trust: "untrusted-foreign", fallback: "none", replacement: "core.data Query<T> typed round-trip"}
+        return DataStatus{step: step.copy(), path: path, clone_value: "owned-copy", ownership: "r-sidecar", trust: "untrusted-foreign", fallback: "none", replacement: "core.data Query<T> typed round-trip"}
     }
-    DataStatus{step: step, path: path, clone_value: "device-transfer", ownership: "device-buffer", trust: "untrusted-accelerator", fallback: "none", replacement: "core.data / Tensor native CPU path"}
+    DataStatus{step: step.copy(), path: path, clone_value: "device-transfer", ownership: "device-buffer", trust: "untrusted-accelerator", fallback: "none", replacement: "core.data / Tensor native CPU path"}
 }
 
-bridge_tool_on_path: fn(tool: String) -[FS, Env]> Bool Never! {
+priv bridge_tool_on_path: fn(tool: String) -[FS, Env]> Bool {
     // Keep opaque native path bytes: PATH need not be UTF-8.
     path: sys_rt.host_env("PATH") ?? return false
     windows: sys.is_windows()
-    delimiter: if windows -> U8{59} else -> U8{58}
+    delimiter: if windows { U8{59} } else { U8{58} }
     ^directory: [U8]{}
     ^quoted: false
     ^index: 0
@@ -253,27 +311,27 @@ bridge_tool_on_path: fn(tool: String) -[FS, Env]> Bool Never! {
             index += 1
             if windows && b == (U8{34}) {
                 quoted = !quoted
-                next
+                skip
             }
             if b != delimiter || quoted {
                 directory.push(b)
-                next
+                skip
             }
         }
         if directory.len() > 0 {
             last: directory[directory.len() - 1]
             drive_relative: windows && directory.len() == 2 && directory[1] == (U8{58})
             if last != (U8{47}) && (!windows || last != (U8{92})) && !drive_relative {
-                directory.push(if windows -> U8{92} else -> U8{47})
+                directory.push(if windows { U8{92} } else { U8{47} })
             }
         }
-        loop b in tool.bytes() -> directory.push(b)
+        loop b in tool.bytes() { directory.push(b) }
         ^is_file: false
         #Unsafe("native path bytes originate from the host environment and are split at ASCII boundaries") {
-            is_file = data_rt.host_path_is_file(directory) ?? false
+            is_file = data_rt.host_path_is_file(directory) !! false
         }
-        if is_file -> return true
-        if at_end -> break
+        if is_file { return true }
+        if at_end { break }
         directory = [U8]{}
     }
     false

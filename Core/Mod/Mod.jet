@@ -13,6 +13,7 @@ use {
     core: core
     parse: core.text.parse
     rt: jet.runtime.mod
+    core.prelude.[Transient]
 }
 
 // core.mod — a compiled Jet unit loaded under an explicit read grant.
@@ -33,8 +34,8 @@ ModError: enum {
     Invalid(String),
     Unsupported(String),
 
-    impl Describe {
-        public: fn(self) -> String Never! {
+    impl Display {
+        display: fn(self) -> String {
             if self == {
                 .Denied(_) -> "Module access denied."
                 .NotFound(_) -> "Module not found."
@@ -42,8 +43,10 @@ ModError: enum {
                 .Unsupported(_) -> "Unsupported module operation."
             }
         }
+    }
 
-        detail: fn(self) -> String Never! {
+    impl Debug {
+        debug: fn(self) -> String {
             if self == {
                 .Denied(reason) -> "module denied: {reason}"
                 .NotFound(reason) -> "module not found: {reason}"
@@ -52,6 +55,23 @@ ModError: enum {
             }
         }
     }
+
+    // A denied grant, a missing or damaged file and an unsupported build
+    // stay as they are until the caller changes the request.
+    impl Transient {
+        transient: fn(self) -[]> Bool {
+            if self == {
+                .Denied(_) | .NotFound(_) | .Invalid(_) | .Unsupported(_) -> false
+            }
+        }
+    }
+}
+
+#Test("ModError is never transient") {
+    assert(!ModError.Denied("read").transient())
+    assert(!ModError.NotFound("lib.jetmod").transient())
+    assert(!ModError.Invalid("digest").transient())
+    assert(!ModError.Unsupported("abi").transient())
 }
 
 priv LoadContext: struct {
@@ -62,28 +82,28 @@ priv LoadContext: struct {
     }
 }
 
-load: fn(path: String, grant: ModGrant) -[FS, Exec]> Mod ModError! {
+load: fn(lib_path: String, grant: ModGrant) -[FS, Exec]> Mod ModError! {
     if !rt.supported() {
         return Err(ModError.Unsupported("Mod.load is not supported on target `{rt.os()}`"))
     }
-    handle: rt.read_context(path, grant.read) ?? return Err(mod_error(err.message))
+    handle: rt.read_context(lib_path, grant.read) !! return Err(mod_error(err.message))
     context: LoadContext{handle: handle}
-    rt.parse_context(handle) ?? return Err(ModError.Invalid(err.message))
-    rt.check_context(handle) ?? return Err(mod_error(err.message))
+    rt.parse_context(handle) !! return Err(ModError.Invalid(err.message))
+    rt.check_context(handle) !! return Err(mod_error(err.message))
     if !rt.context_digest(handle) {
         return Err(ModError.Invalid("cannot map library payload: `{rt.context_name(handle)}` has a content digest that does not match its metadata"))
     }
-    rt.stage_context(handle) ?? return Err(ModError.Invalid(err.message))
+    rt.stage_context(handle) !! return Err(ModError.Invalid(err.message))
     // A target without a native loader refuses as Unsupported.
-    rt.open_context(handle) ?? return Err(if err.message.starts_with("Unsupported: ") -> mod_error(err.message) else -> ModError.Invalid("cannot map library payload: {err.message}"))
+    rt.open_context(handle) !! return Err(if err.message.starts_with("Unsupported: ") { mod_error(err.message) } else { ModError.Invalid("cannot map library payload: {err.message}") })
     ^text_exports: false
     loop index in 0..<rt.exports_count(handle) {
         info: rt.export_info(handle, index)
         text_exports = text_exports || info.text
-        rt.resolve_export(handle, index) ?? return Err(ModError.Invalid("Jet.InvalidLibraryOutput: library `{rt.context_name(handle)}` metadata names `{info.name}`, but the payload has no `{info.symbol}` export: {err.message}"))
+        rt.resolve_export(handle, index) !! return Err(ModError.Invalid("Jet.InvalidLibraryOutput: library `{rt.context_name(handle)}` metadata names `{info.name}`, but the payload has no `{info.symbol}` export: {err.message}"))
     }
     if text_exports {
-        rt.resolve_symbol(handle, "jet_text_free") ?? return Err(ModError.Invalid("Jet.InvalidLibraryOutput: library `{rt.context_name(handle)}` has Text exports but no `jet_text_free` allocator release export: {err.message}"))
+        rt.resolve_symbol(handle, "jet_text_free") !! return Err(ModError.Invalid("Jet.InvalidLibraryOutput: library `{rt.context_name(handle)}` has Text exports but no `jet_text_free` allocator release export: {err.message}"))
     }
     // Finish consumes the raw owner; the lexical Close sees an empty slot.
     Ok(rt.finish_context(handle))
@@ -94,16 +114,9 @@ CompiledModule: struct {
     handle: Int,
 }
 
-// The provider exposes no `jet_mod_unload` operation.  `Mod` owns its native
-// handle and unloads on drop; a legacy value cannot truthfully be turned into
-// a detached carrier, so preserve the export as a typed refusal.
-unload: fn(compiled: CompiledModule) -[FS]> CompiledModule ModError! {
-    Err(ModError.Unsupported("core.mod.unload is unavailable: loaded Mod handles are provider-owned and unload on drop"))
-}
-
 // The provider reports a refusal as `<Case>: <reason>`; an untagged reason is a
 // malformed request, so `Invalid`.
-mod_error: fn(reason: String) -> ModError Never! {
+priv mod_error: fn(reason: String) -> ModError {
     if reason.starts_with("Denied: ") {
         return ModError.Denied(parse.strip_prefix(reason, "Denied: "))
     }
@@ -116,12 +129,12 @@ mod_error: fn(reason: String) -> ModError Never! {
     if reason.starts_with("Unsupported: ") {
         return ModError.Unsupported(parse.strip_prefix(reason, "Unsupported: "))
     }
-    ModError.Invalid(reason)
+    ModError.Invalid(reason.copy())
 }
 
-is_loaded: fn(compiled: CompiledModule) -> Bool Never! { compiled.handle > 0 }
+is_loaded: fn(compiled: CompiledModule) -> Bool { compiled.handle > 0 }
 
-path: fn(compiled: CompiledModule) -> String Never! { compiled.path }
+path: fn(compiled: CompiledModule) -> String { compiled.path.copy() }
 
 #Test("module loader preserves tagged refusal categories and reasons") {
     assert_eq(mod_error("Denied: outside roots"), ModError.Denied("outside roots"))

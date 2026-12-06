@@ -38,6 +38,7 @@ PATH_CASE_CARGO_NAMES: [String]{"src", "benches", "examples", "tests"}
 PATH_CASE_DATA: [PathCaseKept]{
     PathCaseKept{pattern: "Core/Time/Tzdb", why: "IANA zone data: the folder and file names are the zone IDs a lookup matches"},
     PathCaseKept{pattern: "Docs/Site/Dist", why: "the published site: names below it are URL paths, and every diagnostic's explain link names one"},
+    PathCaseKept{pattern: "Docs/Site/Static", why: "static publication roots: `dl` is served as dl.jet-lang.dev and `keys` is copied to the trust host's `keys/`, so the names below are the URL paths the toolchain channel and trust-root clients fetch"},
     PathCaseKept{pattern: "Tools/Gauntlet/Entries/*/Fixtures", why: "a gauntlet fixture tree is the input a tool pair walks; both programs must report its names byte for byte"},
     PathCaseKept{pattern: "Tests/AgentWorkloads", why: "agent workload tasks, inputs, expected outputs and baselines are frozen by hash, and the manifest and checksum files name them relative to the corpus root"},
     PathCaseKept{pattern: "Jetpack/Environment/Catalogs/*", why: "local Nix index catalog: `IndexClient` looks up `index-v1/<rev>/<system>/<digest>.json.zst` by exact wire path"},
@@ -113,7 +114,7 @@ PathCaseLexicon: struct {
 }
 
 // The lexicon, read from its home when the compiler is built.
-PATH_CASE_LEXICON: #run path_case_lexicon(embed_file("toolchain:{PATH_CASE_LEXICON_PATH}"))
+PATH_CASE_LEXICON: #run path_case_lexicon(embed_file("toolchain:{PATH_CASE_LEXICON_PATH}"))!
 
 // What the tree holds, as the classes read it: its files (`tracked`), the
 // folders holding a `.jet` file at any depth, and the folders holding a
@@ -131,7 +132,7 @@ PathCaseFacts: struct {
 }
 
 // Whether `column` of a NameTable `paths` marks `path`.
-path_case_holds: fn(paths: NameTable, column: [Int], path: String) -> Bool Never! {
+path_case_holds: fn(paths: NameTable, column: [Int], path: String) -> Bool {
     name_column_get(paths, column, path) != None
 }
 
@@ -152,39 +153,39 @@ PathCasePlaced: struct {
     finding: PathCaseFinding,
 }
 
-path_case_upper: fn(byte: U8) -> Bool Never! { Int{byte} >= 65 && Int{byte} <= 90 }
+path_case_upper: fn(byte: U8) -> Bool { Int{byte} >= 65 && Int{byte} <= 90 }
 
-path_case_lower: fn(byte: U8) -> Bool Never! { Int{byte} >= 97 && Int{byte} <= 122 }
+path_case_lower: fn(byte: U8) -> Bool { Int{byte} >= 97 && Int{byte} <= 122 }
 
-path_case_digit: fn(byte: U8) -> Bool Never! { Int{byte} >= 48 && Int{byte} <= 57 }
+path_case_digit: fn(byte: U8) -> Bool { Int{byte} >= 48 && Int{byte} <= 57 }
 
 // `_`, `-`, `.` or white space: a separator between the words of a name.
-path_case_separator: fn(byte: U8) -> Bool Never! {
+path_case_separator: fn(byte: U8) -> Bool {
     code: Int{byte}
     code == 95 || code == 45 || code == 46 || code == 32 || (code >= 9 && code <= 13)
 }
 
 // The bytes `start..<end` of `text`, which start and end on characters.
 path_case_slice: fn(text: String, start: Int, end: Int) -> String {
-    if start >= end -> return ""
-    String.from_bytes(text.bytes()[start..(end - 1)]) ?? ""
+    if start >= end { return "" }
+    String.from_bytes(text.bytes()[start..(end - 1)]) !! panic("path_case_slice: a cut at ASCII delimiters of UTF-8 text is UTF-8")
 }
 
 path_case_uppers_end: fn(bytes: [U8], at: Int) -> Int {
     ^end: at
-    loop end < bytes.len() && path_case_upper(bytes[end]) -> end += 1
+    loop end < bytes.len() && path_case_upper(bytes[end]) { end += 1 }
     end
 }
 
 path_case_lowers_end: fn(bytes: [U8], at: Int) -> Int {
     ^end: at
-    loop end < bytes.len() && path_case_lower(bytes[end]) -> end += 1
+    loop end < bytes.len() && path_case_lower(bytes[end]) { end += 1 }
     end
 }
 
 path_case_digits_end: fn(bytes: [U8], at: Int) -> Int {
     ^end: at
-    loop end < bytes.len() && path_case_digit(bytes[end]) -> end += 1
+    loop end < bytes.len() && path_case_digit(bytes[end]) { end += 1 }
     end
 }
 
@@ -198,18 +199,18 @@ path_case_parts: fn(stem: String) -> [String] {
     loop index < bytes.len() {
         if !path_case_separator(bytes[index]) {
             index += 1
-            next
+            skip
         }
         ^end: index
-        loop end < bytes.len() && path_case_separator(bytes[end]) -> end += 1
+        loop end < bytes.len() && path_case_separator(bytes[end]) { end += 1 }
         joined: end - index == 1 && index > 0 && end < bytes.len() && path_case_digit(bytes[index - 1]) && path_case_digit(bytes[end])
         if !joined {
-            if index > start -> parts.push(path_case_slice(stem, start, index))
+            if index > start { parts.push(path_case_slice(stem, start, index)) }
             start = end
         }
         index = end
     }
-    if bytes.len() > start -> parts.push(path_case_slice(stem, start, bytes.len()))
+    if bytes.len() > start { parts.push(path_case_slice(stem, start, bytes.len())) }
     parts
 }
 
@@ -231,7 +232,7 @@ path_case_hump_end: fn(bytes: [U8], at: Int) -> Int {
         if uppers >= count || !path_case_lower(bytes[uppers]) {
             return path_case_digits_end(bytes, uppers)
         }
-        if run >= 2 -> return uppers - 1
+        if run >= 2 { return uppers - 1 }
         return path_case_digits_end(bytes, path_case_lowers_end(bytes, at + 1))
     }
     if path_case_lower(bytes[at]) {
@@ -240,7 +241,7 @@ path_case_hump_end: fn(bytes: [U8], at: Int) -> Int {
     if path_case_digit(bytes[at]) {
         return path_case_lowers_end(bytes, path_case_digits_end(bytes, at))
     }
-    if (Int{bytes[at]}) == 95 && at + 1 < count && path_case_digit(bytes[at + 1]) -> return at + 1
+    if (Int{bytes[at]}) == 95 && at + 1 < count && path_case_digit(bytes[at + 1]) { return at + 1 }
     at
 }
 
@@ -259,7 +260,7 @@ path_case_words: fn(stem: String) -> [String] {
             end: path_case_hump_end(bytes, at)
             if end == at {
                 at += 1
-                next
+                skip
             }
             hump: path_case_slice(part, at, end)
             if {
@@ -272,7 +273,7 @@ path_case_words: fn(stem: String) -> [String] {
             found = true
             at = end
         }
-        if !found -> words.push(part)
+        if !found { words.push(part) }
     }
     words
 }
@@ -284,10 +285,10 @@ path_case_capitals: fn(word: String) -> Bool {
     ^upper: false
     ^lower: false
     loop byte in bytes {
-        if path_case_upper(byte) -> upper = true
-        if path_case_lower(byte) -> lower = true
+        if path_case_upper(byte) { upper = true }
+        if path_case_lower(byte) { lower = true }
     }
-    if upper && !lower -> return true
+    if upper && !lower { return true }
     uppers: path_case_uppers_end(bytes, 0)
     uppers >= 2 && path_case_digits_end(bytes, uppers) == bytes.len() - 1 && (Int{bytes[bytes.len() - 1]}) == 115
 }
@@ -295,7 +296,7 @@ path_case_capitals: fn(word: String) -> Bool {
 // The spelling `rows` give a word in lowercase, if any.
 path_case_spelling: fn(rows: [PathCaseWord], lower: String) -> String? {
     loop row in rows {
-        if row.word == lower -> return Val(row.spelling)
+        if row.word == lower { return Val(row.spelling.copy()) }
     }
     None
 }
@@ -304,13 +305,13 @@ path_case_spelling: fn(rows: [PathCaseWord], lower: String) -> String? {
 // or word exception takes its spelling, and an acronym (with trailing digits or
 // a plural `s`) takes its capitals; any other word is capitalized.
 path_case_title_word: fn(word: String) -> String {
-    if word.bytes().len() > 1 && path_case_capitals(word) -> return word.copy()
+    if word.bytes().len() > 1 && path_case_capitals(word) { return word.copy() }
     lower: word.to_lower()
-    if path_case_spelling(PATH_CASE_LEXICON.compounds, lower) == .Val(spelled) -> return spelled
-    if path_case_spelling(PATH_CASE_LEXICON.exceptions, lower) == .Val(spelled) -> return spelled
+    if path_case_spelling(PATH_CASE_LEXICON.compounds, lower) == .Val(spelled) { return spelled }
+    if path_case_spelling(PATH_CASE_LEXICON.exceptions, lower) == .Val(spelled) { return spelled }
     bytes: lower.bytes()
     ^letters: bytes.len()
-    loop letters > 0 && path_case_digit(bytes[letters - 1]) -> letters -= 1
+    loop letters > 0 && path_case_digit(bytes[letters - 1]) { letters -= 1 }
     head: path_case_slice(lower, 0, letters)
     digits: path_case_slice(lower, letters, bytes.len())
     if path_case_spelling(PATH_CASE_LEXICON.acronyms, head) == .Val(acronym) {
@@ -339,7 +340,7 @@ path_case_quoted: fn(line: String) -> [String] {
     pieces: line.split("\"").to_list()
     ^out: [String]{}
     loop index in 0..<pieces.len() {
-        if index % 2 == 1 && index + 1 < pieces.len() -> out.push(pieces[index])
+        if index % 2 == 1 && index + 1 < pieces.len() { out.push(pieces[index].copy()) }
     }
     out
 }
@@ -355,19 +356,19 @@ path_case_lexicon: fn(source: String) -> PathCaseLexicon {
         if in_acronyms {
             if line.starts_with("}}") {
                 in_acronyms = false
-                next
+                skip
             }
             loop word in path_case_quoted(line) {
                 acronyms.push(PathCaseWord{word: word.to_lower(), spelling: word})
             }
-            next
+            skip
         }
-        if line.starts_with("ACRONYMS: [String]{{") -> in_acronyms = true
+        if line.starts_with("ACRONYMS: [String]{{") { in_acronyms = true }
         if line.starts_with("ACRONYM_COMPOUNDS:") {
             words: path_case_quoted(line)
             loop index in 0..<words.len() {
                 if index % 2 == 1 {
-                    compounds.push(PathCaseWord{word: words[index - 1], spelling: words[index]})
+                    compounds.push(PathCaseWord{word: words[index - 1].copy(), spelling: words[index].copy()})
                 }
             }
         }
@@ -381,27 +382,27 @@ path_case_lexicon: fn(source: String) -> PathCaseLexicon {
 }
 
 // `[a-z][a-z0-9_]*`: a module name.
-path_case_snake: fn(word: String) -> Bool Never! {
+path_case_snake: fn(word: String) -> Bool {
     bytes: word.bytes()
-    if bytes.len() == 0 || !path_case_lower(bytes[0]) -> return false
+    if bytes.len() == 0 || !path_case_lower(bytes[0]) { return false }
     loop byte in bytes {
-        if !path_case_lower(byte) && !path_case_digit(byte) && byte != (U8{95}) -> return false
+        if !path_case_lower(byte) && !path_case_digit(byte) && byte != (U8{95}) { return false }
     }
     true
 }
 
 // A PascalCase file stem, `[A-Z][A-Za-z0-9]*` with a lowercase letter: the
 // only file names whose words are checked.
-path_case_pascal: fn(stem: String) -> Bool Never! {
+path_case_pascal: fn(stem: String) -> Bool {
     bytes: stem.bytes()
-    if bytes.len() == 0 || !path_case_upper(bytes[0]) -> return false
+    if bytes.len() == 0 || !path_case_upper(bytes[0]) { return false }
     ^lower: false
     loop byte in bytes {
         if path_case_lower(byte) {
             lower = true
-            next
+            skip
         }
-        if !path_case_upper(byte) && !path_case_digit(byte) -> return false
+        if !path_case_upper(byte) && !path_case_digit(byte) { return false }
     }
     lower
 }
@@ -410,9 +411,9 @@ path_case_pascal: fn(stem: String) -> Bool Never! {
 path_case_under: fn(path: String, pattern: String) -> Bool {
     segments: path.split("/").to_list()
     wanted: pattern.split("/").to_list()
-    if segments.len() < wanted.len() -> return false
+    if segments.len() < wanted.len() { return false }
     loop index in 0..<wanted.len() {
-        if wanted[index] != "*" && wanted[index] != segments[index] -> return false
+        if wanted[index] != "*" && wanted[index] != segments[index] { return false }
     }
     true
 }
@@ -439,10 +440,10 @@ path_case_named: fn(path: String) -> Bool {
 
 path_case_kept_tree: fn(path: String) -> Bool {
     loop row in PATH_CASE_KEPT_TREES {
-        if path == row.pattern || path.starts_with("{row.pattern}/") -> return true
+        if path == row.pattern || path.starts_with("{row.pattern}/") { return true }
     }
     loop row in PATH_CASE_TOOL_LAYOUTS {
-        if path == row.pattern || path.starts_with("{row.pattern}/") -> return true
+        if path == row.pattern || path.starts_with("{row.pattern}/") { return true }
     }
     false
 }
@@ -451,9 +452,9 @@ path_case_kept_tree: fn(path: String) -> Bool {
 // looks up by name keep their spelling, and so does everything below them.
 path_case_tool_owned: fn(segments: [String]) -> Bool {
     loop segment in segments {
-        if segment.starts_with(".") -> return true
+        if segment.starts_with(".") { return true }
         loop row in PATH_CASE_TOOL_NAMES {
-            if row.pattern == segment -> return true
+            if row.pattern == segment { return true }
         }
     }
     false
@@ -464,15 +465,15 @@ path_case_tool_owned: fn(segments: [String]) -> Bool {
 path_case_below: fn(segments: [String], paths: NameTable, roots: [Int], shortest: Int) -> Bool {
     ^prefix: ""
     loop index in 0..<segments.len() - 1 {
-        prefix = if index == 0 -> segments[0] else -> "{prefix}/{segments[index]}"
-        if index + 1 >= shortest && path_case_holds(paths, roots, prefix) -> return true
+        prefix = if index == 0 { segments[0].copy() } else { "{prefix}/{segments[index]}" }
+        if index + 1 >= shortest && path_case_holds(paths, roots, prefix) { return true }
     }
     false
 }
 
 path_case_fixture_folder: fn(segments: [String]) -> Bool {
     loop index in 0..<segments.len() - 1 {
-        if segments[index].ends_with(".fixture") -> return true
+        if segments[index].ends_with(".fixture") { return true }
     }
     false
 }
@@ -488,7 +489,7 @@ path_case_fixtures_tree: fn(segments: [String]) -> Bool {
 
 path_case_leaf: fn(path: String) -> String {
     segments: path.split("/").to_list()
-    segments[segments.len() - 1]
+    segments[segments.len() - 1].copy()
 }
 
 path_case_parent: fn(folder: String) -> String {
@@ -518,7 +519,7 @@ path_case_kept: fn(folder: String, facts: PathCaseFacts) -> Bool {
         return true
     }
     loop row in PATH_CASE_CLASSES {
-        if path_case_class_keeps(row.kind, folder, segments, facts) -> return true
+        if path_case_class_keeps(row.kind, folder, segments, facts) { return true }
     }
     false
 }
@@ -527,10 +528,10 @@ path_case_kept: fn(folder: String, facts: PathCaseFacts) -> Bool {
 path_case_normal: fn(path: String) -> String {
     ^out: [String]{}
     loop segment in path.split("/") {
-        if segment == "" || segment == "." -> next
+        if segment == "" || segment == "." { skip }
         if segment == ".." && out.len() > 0 && out[out.len() - 1] != ".." {
             ^_: out.pop()
-            next
+            skip
         }
         out.push(segment)
     }
@@ -542,9 +543,9 @@ path_case_normal: fn(path: String) -> String {
 // reads it (Compiler/JetTestKit/Source/Steps.jet).
 path_case_fixture_root: fn(line: String) -> String? {
     halves: line.split(":fixture:").to_list()
-    if halves.len() != 2 -> return None
+    if halves.len() != 2 { return None }
     ^value: halves[1].trim()
-    if value == "" || value.contains(" ") || value.contains("\t") -> return None
+    if value == "" || value.contains(" ") || value.contains("\t") { return None }
     if value.starts_with("\"") && value.ends_with("\"") && value.bytes().len() >= 2 {
         value = path_case_slice(value, 1, value.bytes().len() - 1)
     }
@@ -554,27 +555,27 @@ path_case_fixture_root: fn(line: String) -> String? {
 path_case_facts: fn(tracked: [String], fixture_roots: [String]) -> PathCaseFacts {
     ^facts: PathCaseFacts{}
     loop path in tracked {
-        name_column_set(facts.paths, facts.tracked, path, 1)
+        name_column_set(^facts.paths, ^facts.tracked, path, 1)
         segments: path.split("/").to_list()
-        if segments.len() < 2 -> next
+        if segments.len() < 2 { skip }
         leaf: segments[segments.len() - 1]
         parent: path_case_parent(path)
         if leaf == {
             "run.jet" | "package.jet" | "workspace.jet" -> {
-                name_column_set(facts.paths, facts.projects, parent, 1)
+                name_column_set(^facts.paths, ^facts.projects, parent, 1)
             }
-            "module.jet" -> { name_column_set(facts.paths, facts.modules, parent, 1) }
-            "Cargo.toml" -> { name_column_set(facts.paths, facts.crates, parent, 1) }
+            "module.jet" -> { name_column_set(^facts.paths, ^facts.modules, parent, 1) }
+            "Cargo.toml" -> { name_column_set(^facts.paths, ^facts.crates, parent, 1) }
             else -> {}
         }
-        if !path.ends_with(".jet") -> next
+        if !path.ends_with(".jet") { skip }
         ^prefix: ""
         loop index in 0..<segments.len() - 1 {
-            prefix = if index == 0 -> segments[0] else -> "{prefix}/{segments[index]}"
-            name_column_set(facts.paths, facts.jet_folders, prefix, 1)
+            prefix = if index == 0 { segments[0].copy() } else { "{prefix}/{segments[index]}" }
+            name_column_set(^facts.paths, ^facts.jet_folders, prefix, 1)
         }
     }
-    loop root in fixture_roots -> name_column_set(facts.paths, facts.fixture_roots, root, 1)
+    loop root in fixture_roots { name_column_set(^facts.paths, ^facts.fixture_roots, root, 1) }
     facts
 }
 
@@ -585,26 +586,26 @@ path_case_facts: fn(tracked: [String], fixture_roots: [String]) -> PathCaseFacts
 path_case_folder_check: fn(folder: String, facts: PathCaseFacts) -> PathCaseFinding? {
     name: path_case_leaf(folder)
     if path_case_holds(facts.paths, facts.modules, folder) {
-        if path_case_snake(name) -> return None
-        return Val(PathCaseFinding{path: folder, name: name, spelled: sema_casing_canonical(name, .Snake), problem: "directory module `{name}` is named like its `name: module` declaration, in snake_case"})
+        if path_case_snake(name) { return None }
+        return Val(PathCaseFinding{path: folder.copy(), name: name.copy(), spelled: sema_casing_canonical(name, .Snake), problem: "directory module `{name}` is named like its `name: module` declaration, in snake_case"})
     }
-    stem: name.split(".").to_list()[0]
+    stem: name.split(".").to_list()[0].copy()
     titled: path_case_title(stem)
-    if titled == stem -> return None
+    if titled == stem { return None }
     spelled: "{titled}{path_case_slice(name, stem.bytes().len(), name.bytes().len())}"
-    Val(PathCaseFinding{path: folder, name: name, spelled: spelled, problem: "folder `{name}` is not TitleCase with acronyms in capitals; write `{spelled}`"})
+    Val(PathCaseFinding{path: folder.copy(), name: name.copy(), spelled: spelled.copy(), problem: "folder `{name}` is not TitleCase with acronyms in capitals; write `{spelled}`"})
 }
 
 // What is wrong with a file name in a folder the rule checks, if anything:
 // a PascalCase stem writes each lexicon acronym in its capitals.
 path_case_file_check: fn(path: String) -> PathCaseFinding? {
     name: path_case_leaf(path)
-    stem: name.split(".").to_list()[0]
-    if !path_case_pascal(stem) -> return None
+    stem: name.split(".").to_list()[0].copy()
+    if !path_case_pascal(stem) { return None }
     respelled: path_case_title(stem)
-    if respelled == stem -> return None
+    if respelled == stem { return None }
     spelled: "{respelled}{path_case_slice(name, stem.bytes().len(), name.bytes().len())}"
-    Val(PathCaseFinding{path: path, name: name, spelled: spelled, problem: "`{stem}` writes an acronym in lowercase; write `{respelled}`"})
+    Val(PathCaseFinding{path: path.copy(), name: name, spelled: spelled, problem: "`{stem}` writes an acronym in lowercase; write `{respelled}`"})
 }
 
 // Every folder above the files `tracked` names, once each, sorted.
@@ -616,9 +617,9 @@ path_case_folders: fn(tracked: [String]) -> [String] {
         segments: path.split("/").to_list()
         ^prefix: ""
         loop index in 0..<segments.len() - 1 {
-            prefix = if index == 0 -> segments[0] else -> "{prefix}/{segments[index]}"
-            if path_case_holds(seen, marks, prefix) -> next
-            name_column_set(seen, marks, prefix, 1)
+            prefix = if index == 0 { segments[0].copy() } else { "{prefix}/{segments[index]}" }
+            if path_case_holds(seen, marks, prefix) { skip }
+            name_column_set(^seen, ^marks, prefix, 1)
             folders.push(prefix.copy())
         }
     }
@@ -636,29 +637,29 @@ path_case_findings: fn(tracked: [String], fixture_roots: [String]) -> [PathCaseF
     ^kept: name_column()
     loop folder in path_case_folders(tracked) {
         if path_case_kept(folder, facts) {
-            name_column_set(folders, kept, folder, 1)
-            next
+            name_column_set(^folders, ^kept, folder, 1)
+            skip
         }
-        if path_case_folder_check(folder, facts) == .Val(finding) -> findings.push(finding)
+        if path_case_folder_check(folder, facts) == .Val(finding) { findings.push(finding) }
     }
     ^files: [String]{}
     loop path in tracked {
-        if path.contains("/") && path_case_holds(folders, kept, path_case_parent(path)) -> next
+        if path.contains("/") && path_case_holds(folders, kept, path_case_parent(path)) { skip }
         files.push(path.copy())
     }
     files.sort()
     loop path in files {
-        if path_case_file_check(path) == .Val(finding) -> findings.push(finding)
+        if path_case_file_check(path) == .Val(finding) { findings.push(finding) }
     }
     findings
 }
 
 // The repository root above the file at `path`: the nearest folder holding
 // the lexicon at PATH_CASE_LEXICON_PATH. None outside every repository.
-path_case_repository: fn(path: String) -[FS]> String? Never! {
+path_case_repository: fn(path: String) -[FS]> String? {
     ^folder: path_case_parent(path)
     loop folder != "" {
-        if pc_files.is_file("{folder}/{PATH_CASE_LEXICON_PATH}") -> return Val(folder)
+        if pc_files.is_file("{folder}/{PATH_CASE_LEXICON_PATH}") { return Val(folder) }
         folder = path_case_parent(folder)
     }
     None
@@ -672,17 +673,17 @@ PathCaseListing: struct {
 }
 
 // The listing of `folder` (a path from `root`, "" for the root itself).
-path_case_listing: fn(root: String, folder: String) -[FS]> PathCaseListing Never! {
+path_case_listing: fn(root: String, folder: String) -[FS]> PathCaseListing {
     ^files: [String]{}
     ^fixture_roots: [String]{}
-    listed: pc_files.list_dir(if folder == "" -> root else -> "{root}/{folder}") ?? [pc_files.DirEntry]{}
+    listed: pc_files.list_dir(if folder == "" { root } else { "{root}/{folder}" }) !! [pc_files.DirEntry]{}
     loop entry in listed {
-        if entry.is_dir -> next
-        file: if folder == "" -> entry.name else -> "{folder}/{entry.name}"
+        if entry.is_dir { skip }
+        file: if folder == "" { entry.name } else { "{folder}/{entry.name}" }
         if entry.name.ends_with(".case") {
-            text: pc_files.read(entry.path) ?? ""
+            text: pc_files.read(entry.path) !! ""
             loop line in text.lines() {
-                if !line.starts_with("fixture:") -> next
+                if !line.starts_with("fixture:") { skip }
                 if path_case_fixture_root("{file}:{line}") == .Val(fixture) {
                     fixture_roots.push(fixture)
                 }
@@ -699,7 +700,7 @@ path_case_listing: fn(root: String, folder: String) -[FS]> PathCaseListing Never
 // it covers. The facts the classes read come from the folders above each
 // file: their files, and the `fixture:` lines of the cases among them. A
 // file outside every repository has none.
-path_case_disk_findings: fn(paths: [String]) -[FS]> [PathCasePlaced] Never! {
+path_case_disk_findings: fn(paths: [String]) -[FS]> [PathCasePlaced] {
     ^placed: [PathCasePlaced]{}
     // Each folder and file already reported on, and each folder's listing,
     // a row of `listings`, by absolute path at its id in `named`.
@@ -708,7 +709,7 @@ path_case_disk_findings: fn(paths: [String]) -[FS]> [PathCasePlaced] Never! {
     ^listed: name_column()
     ^listings: [PathCaseListing]{}
     loop path in paths {
-        root: path_case_repository(path) ?? next
+        root: path_case_repository(path) ?? skip
         relative: path_case_slice(path, root.bytes().len() + 1, path.bytes().len())
         segments: relative.split("/").to_list()
         ^tracked: [String]{}
@@ -720,28 +721,28 @@ path_case_disk_findings: fn(paths: [String]) -[FS]> [PathCasePlaced] Never! {
             if row < 0 {
                 row = listings.len()
                 listings.push(path_case_listing(root, folder))
-                name_column_set(named, listed, key, row)
+                name_column_set(^named, ^listed, key, row)
             }
-            loop file in listings[row].files -> tracked.push(file.copy())
-            loop fixture in listings[row].fixture_roots -> fixture_roots.push(fixture.copy())
+            loop file in listings[row].files { tracked.push(file.copy()) }
+            loop fixture in listings[row].fixture_roots { fixture_roots.push(fixture.copy()) }
             if index + 1 < segments.len() {
-                folder = if folder == "" -> segments[index] else -> "{folder}/{segments[index]}"
+                folder = if folder == "" { segments[index].copy() } else { "{folder}/{segments[index]}" }
             }
         }
         facts: path_case_facts(tracked, fixture_roots)
         ^prefix: ""
         ^kept: false
         loop index in 0..<segments.len() - 1 {
-            prefix = if index == 0 -> segments[0] else -> "{prefix}/{segments[index]}"
+            prefix = if index == 0 { segments[0].copy() } else { "{prefix}/{segments[index]}" }
             kept = path_case_kept(prefix, facts)
-            if kept || path_case_holds(named, seen, "{root}/{prefix}") -> next
-            name_column_set(named, seen, "{root}/{prefix}", 1)
+            if kept || path_case_holds(named, seen, "{root}/{prefix}") { skip }
+            name_column_set(^named, ^seen, "{root}/{prefix}", 1)
             if path_case_folder_check(prefix, facts) == .Val(finding) {
                 placed.push(PathCasePlaced{named: "{root}/{prefix}", file: path.copy(), finding: finding})
             }
         }
-        if kept || path_case_holds(named, seen, path) -> next
-        name_column_set(named, seen, path, 1)
+        if kept || path_case_holds(named, seen, path) { skip }
+        name_column_set(^named, ^seen, path, 1)
         if path_case_file_check(relative) == .Val(finding) {
             placed.push(PathCasePlaced{named: path.copy(), file: path.copy(), finding: finding})
         }
@@ -751,6 +752,6 @@ path_case_disk_findings: fn(paths: [String]) -[FS]> [PathCasePlaced] Never! {
 
 // Jet.AcronymPathCase for one finding, at the start of the file it is
 // reported on.
-path_case_diagnostic: fn(finding: PathCaseFinding) -> Diagnostic Never! {
+path_case_diagnostic: fn(finding: PathCaseFinding) -> Diagnostic {
     diagnostic_from_registry("L0536", Val(Span{start: 0, end: 0}), "`{finding.path}`: {finding.problem}", "Every folder and code file in the Jet repository is TitleCase, and a lexicon acronym keeps its capitals, so one name has one spelling", "Rename it to `{finding.spelled}`")
 }

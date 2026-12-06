@@ -1,0 +1,37 @@
+// `jet inspect exports [TARGET] [--json]`: the package's public API, the same
+// sema rows `jet registry publish` snapshots and gates (jet_cli_public_api_rows):
+// each exported name a dependent can spell, its kind, and its one-line
+// signature. The entry module's names are bare; another module's carry its name.
+use {
+    exports_files: core.files
+    jet_driver.[JetDriverCompileResult, JetDriverVerbOutput, JET_DRIVER_EXIT_OK]
+    jet_foundation.[PublicAPIItem, interner]
+    jet_pkg_model.[pkg_manifest_load]
+}
+
+jet_cli_inspect_exports: fn(result: JetDriverCompileResult, file: String, json: Bool) -> JetDriverVerbOutput {
+    entry: exports_files.realpath(file) !! file.copy()
+    directory: jet_cli_parent(entry) ?? "."
+    root: jet_cli_inspect_package_root(directory) ?? directory
+    ^package: jet_cli_file_name(root)
+    if pkg_manifest_load(root) == .Ok(found) {
+        if found == .Val(manifest) { package = manifest.package.name.copy() }
+    }
+    rows: jet_cli_public_api_rows(result.doc_interner ?? interner(), result.doc_modules, root, entry, package)
+    if json {
+        values: [loop row in rows { jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("kind", jet_cli_status_text(row.kind)), jet_cli_status_field("name", jet_cli_status_text(row.name)), jet_cli_status_field("signature", jet_cli_status_text(row.signature))}) }]
+        fields: [JetCLIStatusField]{jet_cli_status_field("package", jet_cli_status_text(package)), jet_cli_status_field("exports", jet_cli_status_array(values))}
+        return JetDriverVerbOutput{stdout: "{jet_cli_status_render("inspect.exports", true, fields)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    }
+    JetDriverVerbOutput{stdout: jet_cli_inspect_exports_text(package, rows), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+}
+
+// One heading naming the package and its export count, then one row per
+// export: its kind, padded, and its signature.
+jet_cli_inspect_exports_text: fn(package: String, rows: [PublicAPIItem]) -> String {
+    if rows.len() == 0 { return "Package `{package}` exports nothing: it declares no public name.\n" }
+    noun: if rows.len() == 1 { "export" } else { "exports" }
+    ^lines: [String]{"Package `{package}`: {rows.len()} public {noun}"}
+    loop row in rows { lines.push("  {jet_cli_pad(row.kind, 8)} {row.signature}") }
+    "{lines.join("\n")}\n"
+}

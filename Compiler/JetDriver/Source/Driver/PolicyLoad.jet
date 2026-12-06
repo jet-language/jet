@@ -18,14 +18,14 @@ jet_driver_read_package_policy: fn(value: String) -> PackagePolicy PackageParseE
     if pkg_retired_record_head_spans(value).len() > 0 {
         return Err(PackageParseError.RetiredRecordHead)
     }
-    policy: pkg_parse_package_policy(pkg_record_body(value, "policy"))
+    policy: pkg_parse_package_policy(pkg_record_body(value, "policy")!)!
     Ok(policy)
 }
 
 // E0355 for a refused ladder, naming the outer rung it collides with: a
 // label on that declaration when it is in this file, else an `Outer:` line
 // naming its file (the package manifest, the organization policy).
-jet_driver_policy_ladder_diagnostic: fn(key: PolicyKey, error: PolicyError, path: String) -> Diagnostic Never! {
+jet_driver_policy_ladder_diagnostic: fn(key: PolicyKey, error: PolicyError, path: String) -> Diagnostic {
     diagnostic: diagnostic_with_source_path(jet_driver_diagnostic("E0355", jet_driver_policy_error_span(error), "invalid effective `{policy_key_name(key)}` policy", "package, module, function, and block declarations share one ladder; inner declarations may not conflict with or widen an outer safety constraint", "remove the conflict or tighten the inner declaration"), path, 0)
     outer: if error == {
         .ProhibitedScope(_, _, _) -> {
@@ -40,33 +40,33 @@ jet_driver_policy_ladder_diagnostic: fn(key: PolicyKey, error: PolicyError, path
     diagnostic_with_detail(diagnostic, " Outer: {rung} in {outer.source}")
 }
 
-jet_driver_policy_error_span: fn(error: PolicyError) -> Span Never! {
+jet_driver_policy_error_span: fn(error: PolicyError) -> Span {
     if error == {
         .ProhibitedScope(_, _, span) | .Widening(_, _, _, span, _) -> span
         .Conflict(_, _, _, second, _) -> second
     }
 }
 
-jet_driver_policy_outer: fn(scope: PolicyScope) -> Bool Never! {
+jet_driver_policy_outer: fn(scope: PolicyScope) -> Bool {
     scope == PolicyScope.Organization || scope == PolicyScope.Package || scope == PolicyScope.Module
 }
 
-jet_driver_load_policy: fn(program: ^Program, package_policy: [PolicyDeclaration], path: String, diagnostics: ^[Diagnostic]) -> Bool Never! {
-    if program.policy_declarations.len() == 0 && package_policy.len() == 0 -> return true
+jet_driver_load_policy: fn(program: ^Program, package_policy: [PolicyDeclaration], path: String, diagnostics: ^[Diagnostic]) -> Bool {
+    if program.policy_declarations.len() == 0 && package_policy.len() == 0 { return true }
     // Rewrite only source-authored declarations, then prepend the package
     // chain. Package declarations retain their absolute manifest/carrier path.
     loop index in 0..<program.policy_declarations.len() {
-        program.policy_declarations[index].source = path
+        program.policy_declarations[index].source = path.copy()
     }
     // copy: the entry package's policy chain (a read parameter) is prepended to every loaded file's
     // declarations, so each program gets its own copy and the caller reuses the chain for the next
     // file.
     ^effective: package_policy
-    effective.extend(program.policy_declarations)
+    effective.extend(program.policy_declarations.copy())
     program.policy_declarations = effective.move()
     ^outer: [PolicyDeclaration]{}
     loop declaration in program.policy_declarations {
-        if jet_driver_policy_outer(declaration.scope) -> outer.push(declaration.copy())
+        if jet_driver_policy_outer(declaration.scope) { outer.push(declaration.copy()) }
     }
     loop rule in POLICY_RULES {
         if policy_resolve(rule.key, outer) == .Err(error) {
@@ -76,8 +76,8 @@ jet_driver_load_policy: fn(program: ^Program, package_policy: [PolicyDeclaration
         // Target-specific chains: include every declaration at that exact
         // function/block target, not a CLI reconstruction by line.
         loop declaration in program.policy_declarations {
-            if jet_driver_policy_outer(declaration.scope) || declaration.key != rule.key -> next
-            target: declaration.target ?? next
+            if jet_driver_policy_outer(declaration.scope) || declaration.key != rule.key { skip }
+            target: declaration.target ?? skip
             // copy: each target's chain extends its own copy of the shared outer prefix, and
             // `outer` is reused for the next declaration and rule.
             ^chain: outer.copy()

@@ -85,7 +85,7 @@ SourceState: enum {
     // Reused an already-realized, content-addressed object.
     // Realized through the Nix compatibility provider.
 
-    label: fn(self) -> String Never! {
+    label: fn(self) -> String {
         if self == {
             .Built -> "Built"
             .Downloaded -> "Downloaded"
@@ -140,7 +140,7 @@ ProviderError: enum {
     // E1350: standard Nix binary-cache closure admission failed.
 
     // The registered diagnostic code, for the errors that carry one.
-    code: fn(self) -> String? Never! {
+    code: fn(self) -> String? {
         if self == {
             .MonorepoFetch(_) -> Val("E1232")
             .MemberOutsideWorkspace(_) -> Val("E1233")
@@ -158,7 +158,7 @@ ProviderError: enum {
     }
 
     // The carried reason.
-    message: fn(self) -> String Never! {
+    message: fn(self) -> String {
         if self == {
             .BuildFailed(reason) | .BadOutput(reason) | .Ingest(reason) | .FixtureMissing(reason) | .Unsupported(reason) -> reason
             .ForeignProjection(reason) | .CoreBuild(reason) | .Cran(reason) | .LuaRocks(reason) -> reason
@@ -170,7 +170,7 @@ ProviderError: enum {
     }
 
     // Render the one friendly diagnostic for this failure.
-    report: fn(self, theme: Theme) -[IO, Time.Wait]> Never! {
+    report: fn(self, theme: Theme) -[IO, Time.Wait, State]> {
         if self == {
             .BuildFailed(reason) -> {
                 theme.error("the provider failed to build that package", reason, "check the package name, e.g. `fastfetch@jetpack`.")
@@ -234,7 +234,7 @@ ProviderError: enum {
 }
 
 // The registered code of a signed-index failure.
-provider_nix_index_code: fn(error: NixIndexError) -> String Never! {
+provider_nix_index_code: fn(error: NixIndexError) -> String {
     if error.code() == {
         1349 -> "E1349"
         1276 -> "E1276"
@@ -273,11 +273,11 @@ DownloadPlan: struct {
     estimated_seconds: Int?,
     items: [PlanItem],
 
-    empty: fn() -> DownloadPlan Never! {
+    empty: fn() -> DownloadPlan {
         DownloadPlan{new: 0, cached: 0, repaired: 0, download_bytes: Val(0), disk_bytes: Val(0), estimated_seconds: None, items: [PlanItem]{}}
     }
 
-    add_item: fn(^self, item: PlanItem) Never! {
+    add_item: fn(^self, item: PlanItem) {
         if item.state == {
             .New -> { self.new = math.saturating_add(self.new, 1) }
             .Cached -> { self.cached = math.saturating_add(self.cached, 1) }
@@ -288,20 +288,20 @@ DownloadPlan: struct {
         self.items.push(item.copy())
     }
 
-    extend: fn(^self, other: DownloadPlan) Never! {
-        if other.estimated_seconds != None -> self.estimated_seconds = other.estimated_seconds
-        loop item in other.items -> self.add_item(item)
+    extend: fn(^self, other: DownloadPlan) {
+        if other.estimated_seconds != None { self.estimated_seconds = other.estimated_seconds.copy() }
+        loop item in other.items { self.add_item(item) }
     }
 
-    add_nix: fn(^self, nix: NixDownloadPlan) Never! {
-        self.estimated_seconds = nix.estimated_seconds
+    add_nix: fn(^self, nix: NixDownloadPlan) {
+        self.estimated_seconds = nix.estimated_seconds.copy()
         loop item in nix.items {
-            self.add_item(PlanItem{package: item.package, state: item.state, download_bytes: Val(item.download_bytes), disk_bytes: Val(item.disk_bytes)})
+            self.add_item(PlanItem{package: item.package.copy(), state: item.state, download_bytes: Val(item.download_bytes), disk_bytes: Val(item.disk_bytes)})
         }
     }
 }
 
-provider_plan_sum: fn(left: Int?, right: Int?) -> Int? Never! {
+provider_plan_sum: fn(left: Int?, right: Int?) -> Int? {
     total: left ?? return None
     extra: right ?? return None
     math.checked_add(total, extra)

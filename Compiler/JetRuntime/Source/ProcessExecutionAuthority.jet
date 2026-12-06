@@ -5,8 +5,6 @@
 // before spawn. The receipt repeats the plan's digest (ProcessExecutionReceipt).
 process_authority_backend_name: fn() -> I64 { rt_static_text("linux-bwrap") }
 
-process_authority_at: fn(list: I64, at: I64) -> I64 { fd_word(fd_word(list, I64{16}), at * I64{8}) }
-
 process_authority_bound: fn(spec: I64) -> Bool { fd_word(spec, PROCESS_SPEC_POLICY_WIRE) != I64{0} }
 
 process_authority_detached: fn(spec: I64) -> Bool {
@@ -15,7 +13,7 @@ process_authority_detached: fn(spec: I64) -> Bool {
 
 // The policy's rights, sorted and deduplicated; the caller drops the list.
 process_authority_rights: fn(spec: I64) -> I64 {
-    list: data_sequence_new(I64{0}, I64{8})
+    list: process_text_list_new(I64{0})
     wire: fd_word(spec, PROCESS_SPEC_POLICY_WIRE)
     if (wire == I64{0}) { return list }
     ^start: I64{0}
@@ -23,9 +21,7 @@ process_authority_rights: fn(spec: I64) -> I64 {
     loop at <= rt_text_len(wire) {
         if (at == rt_text_len(wire) || rt_text_byte(wrapping(rt_text_data(wire) + at)) == I64{10}) {
             if (at > start) {
-                right: rt_text_copy(wrapping(rt_text_data(wire) + start), at - start)
-                process_text_list_push(list, right)
-                jet_rt_string_drop(right)
+                process_text_list_push_bytes(list, wrapping(rt_text_data(wire) + start), at - start)
             }
             start = at + I64{1}
         }
@@ -38,7 +34,7 @@ process_authority_rights: fn(spec: I64) -> I64 {
 process_authority_has: fn(rights: I64, right: I64) -> Bool {
     ^at: I64{0}
     loop at < fd_word(rights, I64{0}) {
-        if jet_rt_string_eq(process_authority_at(rights, at), right) -> return true
+        if jet_rt_string_eq(process_text_at(rights, at), right) { return true }
         at += I64{1}
     }
     false
@@ -46,19 +42,23 @@ process_authority_has: fn(rights: I64, right: I64) -> Bool {
 
 // `Secret=value` (any case) carries a value that is never policy identity.
 process_authority_is_secret: fn(right: I64) -> Bool {
-    lower: jet_text_ascii_lower(right)
+    lower: rt_text_ascii_lower(right)
     secret: jet_string_starts_with(lower, rt_static_text("secret="))
     jet_rt_string_drop(lower)
     secret
 }
 
-// The digest spelling of one right: a secret keeps its name, never its value.
-process_authority_digest_right: fn(right: I64) -> I64 {
-    if !process_authority_is_secret(right) -> return jet_rt_string_clone(right)
+// The digest spelling of one right, as a String value at `out`: a secret
+// keeps its name, never its value.
+process_authority_digest_right_into: fn(out: I64, right: I64) {
+    if !process_authority_is_secret(right) {
+        jet_rt_string_clone_into(out, right)
+        return
+    }
     text: jet_rt_string_builder_new()
     rt_text_append(text, rt_text_data(right), I64{6})
     jet_rt_string_builder_push(text, rt_static_text("=<redacted>"))
-    jet_rt_string_builder_finish(text)
+    jet_rt_string_builder_finish_into(out, text)
 }
 
 // The nonempty values of the policy's secret rights, in rights order.
@@ -66,11 +66,9 @@ process_authority_secret_values: fn(spec: I64, values: I64) {
     rights: process_authority_rights(spec)
     ^at: I64{0}
     loop at < fd_word(rights, I64{0}) {
-        right: process_authority_at(rights, at)
+        right: process_text_at(rights, at)
         if (process_authority_is_secret(right) && rt_text_len(right) > I64{7}) {
-            value: rt_text_copy(wrapping(rt_text_data(right) + I64{7}), rt_text_len(right) - I64{7})
-            process_text_list_push(values, value)
-            jet_rt_string_drop(value)
+            process_text_list_push_bytes(values, wrapping(rt_text_data(right) + I64{7}), rt_text_len(right) - I64{7})
         }
         at += I64{1}
     }
@@ -80,12 +78,10 @@ process_authority_secret_values: fn(spec: I64, values: I64) {
 // The rights in digest spelling, joined by LF (the policy material field).
 process_authority_digest_rights: fn(spec: I64) -> I64 {
     rights: process_authority_rights(spec)
-    spelled: data_sequence_new(I64{0}, I64{8})
+    spelled: process_text_list_new(I64{0})
     ^at: I64{0}
     loop at < fd_word(rights, I64{0}) {
-        right: process_authority_digest_right(process_authority_at(rights, at))
-        process_text_list_push(spelled, right)
-        jet_rt_string_drop(right)
+        process_authority_digest_right_into(process_text_list_next(spelled), process_text_at(rights, at))
         at += I64{1}
     }
     joined: process_execution_join(spelled)
@@ -98,14 +94,12 @@ process_authority_digest_rights: fn(spec: I64) -> I64 {
 // secret value redacted.
 process_authority_receipt_rights: fn(spec: I64, secrets: I64) -> I64 {
     rights: process_authority_rights(spec)
-    result: data_sequence_new(I64{0}, I64{8})
+    result: process_text_list_new(I64{0})
     ^at: I64{0}
     loop at < fd_word(rights, I64{0}) {
-        spelled: process_authority_digest_right(process_authority_at(rights, at))
-        redacted: process_execution_redact(spelled, secrets)
-        process_text_list_push(result, redacted)
-        jet_rt_string_drop(redacted)
-        jet_rt_string_drop(spelled)
+        slot: process_text_list_next(result)
+        process_authority_digest_right_into(slot, process_text_at(rights, at))
+        process_execution_redact_in_place(slot, secrets)
         at += I64{1}
     }
     process_text_list_drop(rights, false)
@@ -119,18 +113,19 @@ process_authority_network: fn(spec: I64) -> Bool {
     shared
 }
 
-process_authority_refuse: fn(spec: I64, cause: I64, err: I64) -> I64 {
-    process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_clone(cause), err)
+// `cause` is a static text, which the error takes as it is.
+process_authority_refuse: fn(spec: I64, cause: I64, failure: I64) -> I64 {
+    process_execution_error(spec, HOST_IO_OP_RESOLVE, cause, failure)
 }
 
 // A grant the boundary would only record, never enforce (one outside
 // AUTHORITY_PROCESS_GRANTS), is refused, and so is any live or inherited
 // output that would bypass receipt redaction.
-process_authority_check: fn(spec: I64, err: I64) -> Bool {
+process_authority_check: fn(spec: I64, failure: I64) -> Bool {
     rights: process_authority_rights(spec)
     ^at: I64{0}
     loop at < fd_word(rights, I64{0}) {
-        right: process_authority_at(rights, at)
+        right: process_text_at(rights, at)
         supported: process_grant_enforceable(right)
         if !supported {
             ^name: I64{0}
@@ -142,7 +137,7 @@ process_authority_check: fn(spec: I64, err: I64) -> Bool {
             rt_text_append(cause, rt_text_data(right), name)
             jet_rt_string_builder_push(cause, rt_static_text("` cannot be enforced by the native process boundary; refusing before spawn"))
             process_text_list_drop(rights, false)
-            ^_: process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_builder_finish(cause), err)
+            ^_: process_execution_error(spec, HOST_IO_OP_RESOLVE, cause, failure)
             return false
         }
         at += I64{1}
@@ -151,7 +146,7 @@ process_authority_check: fn(spec: I64, err: I64) -> Bool {
     stderr: fd_word(spec, PROCESS_SPEC_STDERR)
     live: fd_word(spec, PROCESS_SPEC_STDOUT) != PROCESS_STREAM_CAPTURE || (stderr != PROCESS_STREAM_CAPTURE && stderr != PROCESS_STREAM_STDOUT)
     if (fd_word(spec, PROCESS_SPEC_TERMINAL) != I64{0} || (!process_authority_detached(spec) && live)) {
-        ^_: process_authority_refuse(spec, rt_static_text("authority-bound process receipts require captured stdout and stderr without a terminal; live terminal, streaming, or inherited output would bypass redaction, refusing before spawn"), err)
+        ^_: process_authority_refuse(spec, rt_static_text("authority-bound process receipts require captured stdout and stderr without a terminal; live terminal, streaming, or inherited output would bypass redaction, refusing before spawn"), failure)
         return false
     }
     true
@@ -160,23 +155,23 @@ process_authority_check: fn(spec: I64, err: I64) -> Bool {
 // The working directory the sandbox exposes: an explicit absolute cwd, or `/`
 // (a private sandbox root) for an effect-only authority. Path grants need the
 // explicit cwd. Returns a borrowed text, or 0 with `err` set.
-process_authority_cwd: fn(spec: I64, err: I64) -> I64 {
+process_authority_cwd: fn(spec: I64, failure: I64) -> I64 {
     cwd: fd_word(spec, PROCESS_SPEC_CWD)
     rights: process_authority_rights(spec)
     ^paths: false
     ^at: I64{0}
     loop at < fd_word(rights, I64{0}) {
-        if jet_string_starts_with(process_authority_at(rights, at), rt_static_text("FS.")) {
+        if jet_string_starts_with(process_text_at(rights, at), rt_static_text("FS.")) {
             paths = true
         }
         at += I64{1}
     }
     process_text_list_drop(rights, false)
     if ((cwd == I64{0} && paths) || (cwd != I64{0} && (rt_text_len(cwd) == I64{0} || rt_text_byte(rt_text_data(cwd)) != I64{47}))) {
-        ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_RESOLVE, rt_static_text("cwd"), I64{0}, jet_rt_string_clone(rt_static_text("authority-bound process execution requires an explicit absolute cwd/PathAuthority")), err)
+        ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_RESOLVE, rt_static_text("cwd"), I64{0}, rt_static_text("authority-bound process execution requires an explicit absolute cwd/PathAuthority"), failure)
         return I64{0}
     }
-    if (cwd == I64{0}) -> rt_static_text("/") else -> cwd
+    if (cwd == I64{0}) { rt_static_text("/") } else { cwd }
 }
 
 // The canonical path of `command` on this process's PATH, or 0.
@@ -189,10 +184,10 @@ process_authority_on_path: fn(command: I64, path: I64) -> I64 {
 
 // The executable the plan names: a pathed command canonicalized, else the
 // first regular file on this process's PATH. Owned, or 0 with `err` set.
-process_authority_executable: fn(spec: I64, err: I64) -> I64 {
+process_authority_executable: fn(spec: I64, failure: I64) -> I64 {
     command: process_execution_first(spec)
     if (command == I64{0}) {
-        ^_: process_execution_invalid(spec, rt_static_text("process command needs at least one word"), err)
+        ^_: process_execution_invalid(spec, rt_static_text("process command needs at least one word"), failure)
         return I64{0}
     }
     if (process_execution_has(command, I64{47}) || process_execution_has(command, I64{92})) {
@@ -202,7 +197,7 @@ process_authority_executable: fn(spec: I64, err: I64) -> I64 {
         fd_c_fs_path_drop(name)
         ^found: I64{0}
         if (bytes == I64{0}) {
-            ^_: process_execution_error(spec, HOST_IO_OP_RESOLVE, host_errno_cause(fd_word(scratch, I64{24})), err)
+            ^_: process_execution_error(spec, HOST_IO_OP_RESOLVE, host_errno_cause(fd_word(scratch, I64{24})), failure)
         } else {
             found = rt_text_lossy(bytes, fd_word(scratch, I64{0}))
             jet_rt_free(bytes, fd_word(scratch, I64{8}), I64{1})
@@ -210,26 +205,26 @@ process_authority_executable: fn(spec: I64, err: I64) -> I64 {
         jet_rt_free(scratch, I64{48}, I64{8})
         return found
     }
-    path: jet_rt_logical_env_get(rt_static_text("PATH"))
+    path: rt_logical_env_get(rt_static_text("PATH"))
     if (path == I64{0}) {
-        return process_authority_refuse(spec, rt_static_text("cannot resolve executable without a PATH snapshot"), err)
+        return process_authority_refuse(spec, rt_static_text("cannot resolve executable without a PATH snapshot"), failure)
     }
     found: process_authority_on_path(command, path)
     jet_rt_string_drop(path)
     if (found == I64{0}) {
-        return process_authority_refuse(spec, rt_static_text("executable was not found in the captured PATH"), err)
+        return process_authority_refuse(spec, rt_static_text("executable was not found in the captured PATH"), failure)
     }
     found
 }
 
 // `Exec("<path>")` grants, when present, must name the resolved executable.
-process_authority_check_executable: fn(spec: I64, identity: I64, err: I64) -> Bool {
+process_authority_check_executable: fn(spec: I64, identity: I64, failure: I64) -> Bool {
     rights: process_authority_rights(spec)
     ^named: false
     ^granted: false
     ^at: I64{0}
     loop at < fd_word(rights, I64{0}) {
-        right: process_authority_at(rights, at)
+        right: process_text_at(rights, at)
         if process_grant_names_program(right) {
             named = true
             if (rt_text_len(right) == rt_text_len(identity) + PROCESS_GRANT_PROGRAM_FRAME && rt_text_equal_bytes(wrapping(rt_text_data(right) + PROCESS_GRANT_PROGRAM_START), rt_text_data(identity), rt_text_len(identity))) {
@@ -240,18 +235,19 @@ process_authority_check_executable: fn(spec: I64, identity: I64, err: I64) -> Bo
     }
     process_text_list_drop(rights, false)
     if (named && !granted) {
-        ^_: process_authority_refuse(spec, rt_static_text("authority policy does not grant the resolved executable"), err)
+        ^_: process_authority_refuse(spec, rt_static_text("authority policy does not grant the resolved executable"), failure)
         return false
     }
     true
 }
 
 // The bubblewrap argv up to and including `--`; the caller appends the
-// executable and its arguments. `source`, `output`, `env` (sorted name/value
-// rows) and `argv0` may be 0.
+// executable and its arguments. `bwrap`, `source` and `output` are borrowed
+// owner handles; `source`, `output`, `env` (sorted name/value rows) and
+// `argv0` may be 0.
 process_authority_bwrap_argv: fn(bwrap: I64, source: I64, output: I64, env: I64, share_network: Bool, source_readable: Bool, argv0: I64) -> I64 {
-    argv: data_sequence_new(I64{0}, I64{8})
-    process_text_list_push(argv, bwrap)
+    argv: process_text_list_new(I64{0})
+    process_text_list_take(argv, rt_text_owner_copy(bwrap))
     process_text_list_push(argv, rt_static_text("--die-with-parent"))
     process_text_list_push(argv, rt_static_text("--new-session"))
     process_text_list_push(argv, rt_static_text("--unshare-all"))
@@ -285,11 +281,11 @@ process_authority_bwrap_argv: fn(bwrap: I64, source: I64, output: I64, env: I64,
         process_text_list_push(argv, rt_static_text("/work"))
         if (source != I64{0} && source_readable) {
             process_text_list_push(argv, rt_static_text("--ro-bind"))
-            process_text_list_push(argv, source)
+            process_text_list_take(argv, rt_text_owner_copy(source))
         } else { process_text_list_push(argv, rt_static_text("--dir")) }
         process_text_list_push(argv, rt_static_text("/work/source"))
         process_text_list_push(argv, rt_static_text("--bind"))
-        process_text_list_push(argv, output)
+        process_text_list_take(argv, rt_text_owner_copy(output))
         process_text_list_push(argv, rt_static_text("/work/output"))
         process_text_list_push(argv, rt_static_text("--chdir"))
         process_text_list_push(argv, rt_static_text("/work/source"))
@@ -299,20 +295,20 @@ process_authority_bwrap_argv: fn(bwrap: I64, source: I64, output: I64, env: I64,
     } else {
         if (source != I64{0} && source_readable) {
             process_text_list_push(argv, rt_static_text("--ro-bind"))
-            process_text_list_push(argv, source)
+            process_text_list_take(argv, rt_text_owner_copy(source))
         } else { process_text_list_push(argv, rt_static_text("--dir")) }
         process_text_list_push(argv, rt_static_text("/work"))
         process_text_list_push(argv, rt_static_text("--chdir"))
         process_text_list_push(argv, rt_static_text("/work"))
     }
-    if share_network -> process_text_list_push(argv, rt_static_text("--share-net"))
+    if share_network { process_text_list_push(argv, rt_static_text("--share-net")) }
     if (env != I64{0}) {
         ^at: I64{0}
         loop at < fd_word(env, I64{0}) {
-            row: wrapping(fd_word(env, I64{16}) + at * I64{16})
+            row: wrapping(fd_word(env, I64{16}) + at * PROCESS_ENV_ROW_BYTES)
             process_text_list_push(argv, rt_static_text("--setenv"))
-            process_text_list_push(argv, fd_word(row, I64{0}))
-            process_text_list_push(argv, fd_word(row, I64{8}))
+            process_text_list_push(argv, row)
+            process_text_list_push(argv, wrapping(row + PROCESS_ENV_ROW_TEXT))
             at += I64{1}
         }
     }
@@ -328,12 +324,12 @@ process_authority_bwrap_argv: fn(bwrap: I64, source: I64, output: I64, env: I64,
 // `sh -c "exit 0"` probe. JETPACK_FAKE_SANDBOX forces it unavailable. Returns
 // the owned bubblewrap path, or 0.
 process_authority_backend: fn() -> I64 {
-    fake: jet_rt_logical_env_get(env_name_jetpack_fake_sandbox())
+    fake: rt_logical_env_get(env_name_jetpack_fake_sandbox())
     if (fake != I64{0}) {
         jet_rt_string_drop(fake)
         return I64{0}
     }
-    path: jet_rt_logical_env_get(rt_static_text("PATH"))
+    path: rt_logical_env_get(rt_static_text("PATH"))
     if (path == I64{0}) { return I64{0} }
     bwrap: process_authority_on_path(rt_static_text("bwrap"), path)
     shell: process_authority_on_path(rt_static_text("sh"), path)
@@ -344,10 +340,9 @@ process_authority_backend: fn() -> I64 {
         return I64{0}
     }
     argv: process_authority_bwrap_argv(bwrap, I64{0}, I64{0}, I64{0}, false, false, I64{0})
-    process_text_list_push(argv, shell)
+    process_text_list_take(argv, shell)
     process_text_list_push(argv, rt_static_text("-c"))
     process_text_list_push(argv, rt_static_text("exit 0"))
-    jet_rt_string_drop(shell)
     probe: jet_std_process_cmd_owned(argv)
     scratch: jet_rt_alloc(I64{16}, I64{8})
     coll_zero(scratch, I64{16})
@@ -356,7 +351,7 @@ process_authority_backend: fn() -> I64 {
     if (child != I64{0}) {
         if (process_execution_wait(child, scratch, wrapping(scratch + I64{8})) != I64{0}) {
             receipt: fd_word(scratch, I64{0})
-            passed = fd_word(receipt, I64{24}) != I64{0}
+            passed = fd_word(receipt, PROCESS_RECEIPT_SUCCESS) != I64{0}
             jet_rt_handle_drop_process_receipt(receipt)
         }
         jet_rt_handle_drop_process_child(child)
@@ -364,68 +359,65 @@ process_authority_backend: fn() -> I64 {
     jet_rt_handle_drop_io_error(fd_word(scratch, I64{8}))
     jet_rt_free(scratch, I64{16}, I64{8})
     jet_rt_handle_drop_process_spec(probe)
-    if passed -> return bwrap
+    if passed { return bwrap }
     jet_rt_string_drop(bwrap)
     I64{0}
 }
 
 process_authority_outputs: fn(spec: I64) -> I64 {
-    outputs: data_sequence_new(I64{2}, I64{8})
+    outputs: process_text_list_new(I64{2})
     detached: process_authority_detached(spec)
-    a: scheduler_text_concat(rt_static_text("stdout="), if detached -> rt_static_text("discarded") else -> process_execution_mode(fd_word(spec, PROCESS_SPEC_STDOUT)))
-    b: scheduler_text_concat(rt_static_text("stderr="), if detached -> rt_static_text("discarded") else -> process_execution_mode(fd_word(spec, PROCESS_SPEC_STDERR)))
-    process_text_list_push(outputs, a)
-    process_text_list_push(outputs, b)
-    jet_rt_string_drop(a)
-    jet_rt_string_drop(b)
+    a: scheduler_text_concat(rt_static_text("stdout="), if detached { rt_static_text("discarded") } else { process_execution_mode(fd_word(spec, PROCESS_SPEC_STDOUT)) })
+    b: scheduler_text_concat(rt_static_text("stderr="), if detached { rt_static_text("discarded") } else { process_execution_mode(fd_word(spec, PROCESS_SPEC_STDERR)) })
+    process_text_list_take(outputs, a)
+    process_text_list_take(outputs, b)
     outputs
 }
 
-// ProcessPlan88 for a bound spec, after every check that refuses before
+// ProcessPlan168 for a bound spec, after every check that refuses before
 // spawn. `bwrap_out` (8 bytes, may be 0) receives the owned bubblewrap path.
 // The plan holds its digests' materials and hashes nothing, so a program
 // that never reads a digest links no SHA-256 through its launch.
-process_authority_plan: fn(spec: I64, bwrap_out: I64, err: I64) -> I64 {
-    if (process_authority_cwd(spec, err) == I64{0}) { return I64{0} }
-    identity: process_authority_executable(spec, err)
+process_authority_plan: fn(spec: I64, bwrap_out: I64, failure: I64) -> I64 {
+    if (process_authority_cwd(spec, failure) == I64{0}) { return I64{0} }
+    identity: process_authority_executable(spec, failure)
     if (identity == I64{0}) { return I64{0} }
-    if (!process_authority_check(spec, err) || !process_authority_check_executable(spec, identity, err)) {
+    if (!process_authority_check(spec, failure) || !process_authority_check_executable(spec, identity, failure)) {
         jet_rt_string_drop(identity)
         return I64{0}
     }
     bwrap: process_authority_backend()
     if (bwrap == I64{0}) {
         jet_rt_string_drop(identity)
-        return process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_clone(rt_static_text("authority-bound process plan refused before spawn: isolation backend unavailable")), err)
+        return process_execution_error(spec, HOST_IO_OP_RESOLVE, rt_static_text("authority-bound process plan refused before spawn: isolation backend unavailable"), failure)
     }
     if (bwrap_out != I64{0}) { fd_put(bwrap_out, I64{0}, bwrap) } else { jet_rt_string_drop(bwrap) }
     secrets: process_execution_secrets(spec)
-    argv: data_sequence_new(I64{0}, I64{8})
+    argv: process_text_list_new(I64{0})
     cmd: fd_word(spec, PROCESS_SPEC_CMD)
     ^at: I64{0}
     loop at < fd_word(cmd, I64{0}) {
-        word: process_execution_redact(process_authority_at(cmd, at), secrets)
-        process_text_list_push(argv, word)
-        jet_rt_string_drop(word)
+        process_execution_redact_into(process_text_list_next(argv), process_text_at(cmd, at), secrets)
         at += I64{1}
     }
     plan: jet_rt_alloc(PROCESS_PLAN_BYTES, I64{8})
-    coll_zero(plan, PROCESS_PLAN_BYTES)
-    fd_put(plan, I64{0}, identity)
-    fd_put(plan, I64{8}, argv)
-    fd_put(plan, I64{16}, process_execution_input_material(spec))
-    fd_put(plan, I64{24}, process_execution_policy_material(spec))
-    fd_put(plan, I64{32}, jet_rt_string_clone(process_authority_backend_name()))
-    fd_put(plan, I64{40}, process_authority_receipt_rights(spec, secrets))
-    fd_put(plan, I64{48}, jet_rt_string_clone(if process_authority_detached(spec) -> rt_static_text("detached") else -> rt_static_text("contained")))
-    fd_put(plan, I64{56}, process_execution_limits(spec))
-    fd_put(plan, I64{64}, process_authority_outputs(spec))
+    fd_put(plan, PROCESS_PLAN_ARGV, argv)
+    fd_put(plan, PROCESS_PLAN_AUTHORITY, process_authority_receipt_rights(spec, secrets))
+    fd_put(plan, PROCESS_PLAN_LIMITS, process_execution_limits(spec))
+    fd_put(plan, PROCESS_PLAN_OUTPUTS, process_authority_outputs(spec))
+    fd_put(plan, PROCESS_PLAN_INPUT_DIGEST, I64{0})
+    fd_put(plan, PROCESS_PLAN_POLICY_DIGEST, I64{0})
+    rt_text_settle(wrapping(plan + PROCESS_PLAN_IDENTITY), identity)
+    rt_text_settle(wrapping(plan + PROCESS_PLAN_INPUT), process_execution_input_material(spec))
+    rt_text_settle(wrapping(plan + PROCESS_PLAN_POLICY), process_execution_policy_material(spec))
+    jet_rt_string_clone_into(wrapping(plan + PROCESS_PLAN_BACKEND), process_authority_backend_name())
+    jet_rt_string_clone_into(wrapping(plan + PROCESS_PLAN_DESCENDANTS), if process_authority_detached(spec) { rt_static_text("detached") } else { rt_static_text("contained") })
     process_text_list_drop(secrets, false)
     plan
 }
 
 // A real directory's canonical path (owned), or 0 with a Resolve error.
-process_authority_real_directory: fn(spec: I64, path: I64, err: I64) -> I64 {
+process_authority_real_directory: fn(spec: I64, path: I64, failure: I64) -> I64 {
     scratch: jet_rt_alloc(I64{176}, I64{8})
     name: fd_c_fs_path(path)
     bytes: jet_process_path_canonicalize_raw(name, wrapping(scratch + I64{160}), wrapping(scratch + I64{168}), wrapping(scratch + I64{128}))
@@ -437,37 +429,36 @@ process_authority_real_directory: fn(spec: I64, path: I64, err: I64) -> I64 {
         jet_rt_string_builder_push(cause, rt_static_text("`: "))
         host_errno_cause_append(cause, fd_word(scratch, I64{136}))
         jet_rt_free(scratch, I64{176}, I64{8})
-        return process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_builder_finish(cause), err)
+        return process_execution_error(spec, HOST_IO_OP_RESOLVE, cause, failure)
     }
     real: rt_text_lossy(bytes, fd_word(scratch, I64{160}))
     jet_rt_free(bytes, fd_word(scratch, I64{168}), I64{1})
     jet_fs_stat_raw(real, true, scratch, wrapping(scratch + I64{128}))
     directory: fd_word(scratch, I64{128}) == I64{0} && fd_word(scratch, I64{16}) & I64{61440} == I64{16384}
     jet_rt_free(scratch, I64{176}, I64{8})
-    if directory -> return real
+    if directory { return real }
     jet_rt_string_drop(real)
     cause: jet_rt_string_builder_new()
     jet_rt_string_builder_push(cause, rt_static_text("sandbox path `"))
     jet_rt_string_builder_push(cause, path)
     jet_rt_string_builder_push(cause, rt_static_text("` is not a directory"))
-    process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_builder_finish(cause), err)
+    process_execution_error(spec, HOST_IO_OP_RESOLVE, cause, failure)
 }
 
 // `parent/name` as a real directory, created when missing; a symlink or a
 // non-directory there is refused. Owned canonical path, or 0 with `err` set.
-process_authority_child_directory: fn(spec: I64, parent: I64, name: I64, err: I64) -> I64 {
-    joined: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(joined, parent)
+process_authority_child_directory: fn(spec: I64, parent: I64, name: I64, failure: I64) -> I64 {
+    path: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(path, parent)
     if (rt_text_len(parent) == I64{0} || rt_text_byte(wrapping(wrapping(rt_text_data(parent) + rt_text_len(parent)) - I64{1})) != I64{47}) {
-        jet_rt_string_builder_push(joined, rt_static_text("/"))
+        jet_rt_string_builder_push(path, rt_static_text("/"))
     }
-    jet_rt_string_builder_push(joined, name)
-    path: jet_rt_string_builder_finish(joined)
+    jet_rt_string_builder_push(path, name)
     scratch: jet_rt_alloc(I64{160}, I64{8})
     jet_fs_stat_raw(path, false, scratch, wrapping(scratch + I64{128}))
-    ^errno: if (fd_word(scratch, I64{128}) == I64{0}) -> {
+    ^errno: if (fd_word(scratch, I64{128}) == I64{0}) {
         I64{0}
-    } else -> {
+    } else {
         fd_word(scratch, I64{136})
     }
     mode: fd_word(scratch, I64{16}) & I64{61440}
@@ -479,7 +470,7 @@ process_authority_child_directory: fn(spec: I64, parent: I64, name: I64, err: I6
         name_c: fd_c_fs_path(path)
         made: host_call(I64{83}, name_c, I64{511}, I64{0})
         fd_c_fs_path_drop(name_c)
-        errno = if (made < I64{0}) -> { -made } else -> { I64{0} }
+        errno = if (made < I64{0}) { -made } else { I64{0} }
     }
     if (refusal != I64{0}) {
         cause: jet_rt_string_builder_new()
@@ -487,48 +478,49 @@ process_authority_child_directory: fn(spec: I64, parent: I64, name: I64, err: I6
         jet_rt_string_builder_push(cause, path)
         jet_rt_string_builder_push(cause, refusal)
         jet_rt_string_drop(path)
-        return process_execution_error(spec, HOST_IO_OP_RESOLVE, jet_rt_string_builder_finish(cause), err)
+        return process_execution_error(spec, HOST_IO_OP_RESOLVE, cause, failure)
     }
     if (errno != I64{0}) {
         jet_rt_string_drop(path)
-        return process_execution_error(spec, HOST_IO_OP_RESOLVE, host_errno_cause(errno), err)
+        return process_execution_error(spec, HOST_IO_OP_RESOLVE, host_errno_cause(errno), failure)
     }
-    real: process_authority_real_directory(spec, path, err)
+    real: process_authority_real_directory(spec, path, failure)
     jet_rt_string_drop(path)
     real
 }
 
-// `FS.Write(".jet/build")` exposes `<cwd>/.jet/build` as the writable output.
-process_authority_output_directory: fn(spec: I64, source: I64, err: I64) -> I64 {
-    jet: process_authority_child_directory(spec, source, rt_static_text(".jet"), err)
+// `FS(".jet/build")` exposes `<cwd>/.jet/build` as the writable output.
+process_authority_output_directory: fn(spec: I64, source: I64, failure: I64) -> I64 {
+    jet: process_authority_child_directory(spec, source, rt_static_text(".jet"), failure)
     if (jet == I64{0}) { return I64{0} }
-    output: process_authority_child_directory(spec, jet, rt_static_text("build"), err)
+    output: process_authority_child_directory(spec, jet, rt_static_text("build"), failure)
     jet_rt_string_drop(jet)
     if (output == I64{0}) { return I64{0} }
-    if jet_string_starts_with(output, source) -> return output
+    if jet_string_starts_with(output, source) { return output }
     jet_rt_string_drop(output)
-    process_authority_refuse(spec, rt_static_text("authority-bound process output escaped its workspace"), err)
+    process_authority_refuse(spec, rt_static_text("authority-bound process output escaped its workspace"), failure)
 }
 
 // The explicit child environment (env set minus env remove), sorted by name.
-process_authority_environment: fn(spec: I64, err: I64) -> I64 {
-    env: process_execution_environment(spec, err)
+process_authority_environment: fn(spec: I64, failure: I64) -> I64 {
+    env: process_execution_environment(spec, failure)
     if (env == I64{0}) { return I64{0} }
-    data: fd_word(env, I64{16})
+    data_value: fd_word(env, I64{16})
+    held: jet_rt_alloc(PROCESS_ENV_ROW_BYTES, I64{8})
     ^i: I64{1}
     loop i < fd_word(env, I64{0}) {
         ^j: i
-        loop j > (I64{0}) && jet_rt_string_compare(fd_word(data, (j - I64{1}) * I64{16}), fd_word(data, j * I64{16})) > (I64{0}) {
-            key: fd_word(data, j * I64{16})
-            value: fd_word(data, j * I64{16} + I64{8})
-            fd_put(data, j * I64{16}, fd_word(data, (j - I64{1}) * I64{16}))
-            fd_put(data, j * I64{16} + I64{8}, fd_word(data, (j - I64{1}) * I64{16} + I64{8}))
-            fd_put(data, (j - I64{1}) * I64{16}, key)
-            fd_put(data, (j - I64{1}) * I64{16} + I64{8}, value)
+        loop j > (I64{0}) && jet_rt_string_compare(wrapping(data_value + (j - I64{1}) * PROCESS_ENV_ROW_BYTES), wrapping(data_value + j * PROCESS_ENV_ROW_BYTES)) > (I64{0}) {
+            before: wrapping(data_value + (j - I64{1}) * PROCESS_ENV_ROW_BYTES)
+            row: wrapping(data_value + j * PROCESS_ENV_ROW_BYTES)
+            coll_copy(row, held, PROCESS_ENV_ROW_BYTES)
+            coll_copy(before, row, PROCESS_ENV_ROW_BYTES)
+            coll_copy(held, before, PROCESS_ENV_ROW_BYTES)
             j -= I64{1}
         }
         i += I64{1}
     }
+    jet_rt_free(held, PROCESS_ENV_ROW_BYTES, I64{8})
     env
 }
 
@@ -536,10 +528,10 @@ process_authority_environment: fn(spec: I64, err: I64) -> I64 {
 // limits and inherited descriptors; the command becomes the bubblewrap argv
 // around the planned executable, and the bound cwd, environment and policy
 // move inside the sandbox. Owned, or 0 with `err` set.
-process_authority_sandbox: fn(spec: I64, err: I64) -> I64 {
+process_authority_sandbox: fn(spec: I64, failure: I64) -> I64 {
     slot: jet_rt_alloc(I64{8}, I64{8})
     fd_put(slot, I64{0}, I64{0})
-    plan: process_authority_plan(spec, slot, err)
+    plan: process_authority_plan(spec, slot, failure)
     bwrap: fd_word(slot, I64{0})
     jet_rt_free(slot, I64{8}, I64{8})
     if (plan == I64{0}) { return I64{0} }
@@ -548,14 +540,14 @@ process_authority_sandbox: fn(spec: I64, err: I64) -> I64 {
     writable: process_authority_has(rights, process_grant_workspace_write())
     shared: process_authority_has(rights, process_grant_net())
     process_text_list_drop(rights, false)
-    source: process_authority_real_directory(spec, process_authority_cwd(spec, err), err)
+    source: process_authority_real_directory(spec, process_authority_cwd(spec, failure), failure)
     ^output: I64{0}
     if (source != I64{0} && writable) {
-        output = process_authority_output_directory(spec, source, err)
+        output = process_authority_output_directory(spec, source, failure)
     }
     ^env: I64{0}
     if (source != I64{0} && (!writable || output != I64{0})) {
-        env = process_authority_environment(spec, err)
+        env = process_authority_environment(spec, failure)
     }
     if (env == I64{0}) {
         jet_rt_string_drop(source)
@@ -565,11 +557,11 @@ process_authority_sandbox: fn(spec: I64, err: I64) -> I64 {
         return I64{0}
     }
     argv: process_authority_bwrap_argv(bwrap, source, output, env, shared, readable, process_execution_first(spec))
-    process_text_list_push(argv, fd_word(plan, I64{0}))
+    process_text_list_push(argv, wrapping(plan + PROCESS_PLAN_IDENTITY))
     cmd: fd_word(spec, PROCESS_SPEC_CMD)
     ^at: I64{1}
     loop at < fd_word(cmd, I64{0}) {
-        process_text_list_push(argv, process_authority_at(cmd, at))
+        process_text_list_push(argv, process_text_at(cmd, at))
         at += I64{1}
     }
     process_text_list_drop(env, true)
@@ -583,9 +575,9 @@ process_authority_sandbox: fn(spec: I64, err: I64) -> I64 {
     jet_rt_string_drop(fd_word(sandboxed, PROCESS_SPEC_CWD))
     fd_put(sandboxed, PROCESS_SPEC_CWD, I64{0})
     process_text_list_drop(fd_word(sandboxed, PROCESS_SPEC_ENV_SET), true)
-    fd_put(sandboxed, PROCESS_SPEC_ENV_SET, data_sequence_new(I64{0}, I64{16}))
+    fd_put(sandboxed, PROCESS_SPEC_ENV_SET, data_sequence_new(I64{0}, PROCESS_ENV_ROW_BYTES))
     process_text_list_drop(fd_word(sandboxed, PROCESS_SPEC_ENV_REMOVE), false)
-    fd_put(sandboxed, PROCESS_SPEC_ENV_REMOVE, data_sequence_new(I64{0}, I64{8}))
+    fd_put(sandboxed, PROCESS_SPEC_ENV_REMOVE, process_text_list_new(I64{0}))
     fd_put(sandboxed, PROCESS_SPEC_ENV_CLEAR, I64{0})
     jet_rt_string_drop(fd_word(sandboxed, PROCESS_SPEC_POLICY_WIRE))
     fd_put(sandboxed, PROCESS_SPEC_POLICY_WIRE, I64{0})

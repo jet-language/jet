@@ -1,10 +1,10 @@
 // `jet.runtime.net` (#6615): the runtime's public DNS text lookups, and the
-// sockets, addresses and lookups behind core.net, core.net.ws and
-// core.net.tls, in Jet types with their declared effect rows. Each member is
+// sockets, addresses and lookups behind core.net and core.net.tls, in Jet
+// types with their declared effect rows. Each member is
 // a runtime binding (Guest.jet sema_guest_runtime_binding) of the runtime
 // export that is its one body (RouteDns.jet, NetRoutes.jet,
 // NetHandleRoutes.jet, NetDatagramRoutes.jet, RouteNet.jet, NetUnix.jet,
-// NetUnixConnect.jet, HostNetAddress.jet, HostNetResolver.jet, WsRoutes.jet,
+// NetUnixConnect.jet, HostNetAddress.jet, HostNetResolver.jet,
 // and for core.net.tls CryptoEntropy.jet, CompilerFS.jet,
 // HostHeldDirectory.jet, ProveJournal.jet).
 // A lookup answers `[T] Err!`: the records, or an Err whose message is the
@@ -32,6 +32,8 @@ net: module {
 
     #Import(c) priv tcp_listen_addr: fn(address: SocketAddr) -[Net]> TCPListener NetError! = "jet_net_tcp_listen_addr"
 
+    #Import(c) priv tcp_listener_adopt: fn(fd: Int) -[Net]> TCPListener NetError! = "jet_net_tcp_listener_adopt"
+
     #Import(c) priv tcp_accept: fn(listener: TCPListener) -[Net, Time.Wait]> TCPStream NetError! = "jet_net_tcp_accept"
 
     #Import(c) priv tcp_connect: fn(address: String) -[Net, Time.Wait]> TCPStream NetError! = "jet_net_tcp_connect"
@@ -42,9 +44,7 @@ net: module {
 
     #Import(c) priv tcp_connect_happy: fn(host: String, port: Int, ms: Int) -[Net, Time.Wait]> TCPStream NetError! = "jet_net_tcp_connect_happy"
 
-    // A TCP stream's descriptor, and its and a listener's addresses.
-    #Import(c) priv tcp_fd: fn(stream: TCPStream) -[Net]> Int = "jet_net_tcp_fd"
-
+    // A TCP stream's and a listener's addresses.
     #Import(c) priv tcp_local_socket_addr: fn(stream: TCPStream) -[Net]> SocketAddr NetError! = "jet_net_tcp_local_socket_addr"
 
     #Import(c) priv tcp_peer_socket_addr: fn(stream: TCPStream) -[Net]> SocketAddr NetError! = "jet_net_tcp_peer_socket_addr"
@@ -183,6 +183,14 @@ net: module {
 
     #Import(c) priv unix_set_timeout: fn(stream: UnixStream, timeout_ns: Int) -[Net]> NetError! = "jet_net_unix_set_timeout"
 
+    #Import(c) priv unix_listener_adopt: fn(fd: Int) -[Net]> UnixListener NetError! = "jet_net_unix_listener_adopt"
+
+    #Import(c) priv unix_peer_process: fn(stream: UnixStream) -[Net]> Int NetError! = "jet_net_unix_peer_process"
+
+    #Import(c) priv unix_peer_user: fn(stream: UnixStream) -[Net]> Int NetError! = "jet_net_unix_peer_user"
+
+    #Import(c) priv unix_peer_group: fn(stream: UnixStream) -[Net]> Int NetError! = "jet_net_unix_peer_group"
+
     // A and AAAA addresses and SRV records of `name`, over the host's
     // resolvers or from the DNS server at `server`.
     #Import(c) priv dns_a_lookup: fn(name: String, ms: Int) -[Net, Time.Wait]> [IPAddr] Err! = "jet_net_dns_a_lookup"
@@ -198,13 +206,15 @@ net: module {
     #Import(c) priv dns_srv_at_lookup: fn(server: String, name: String, ms: Int) -[Net, Time.Wait]> [DNSSRV] Err! = "jet_net_dns_srv_at_lookup"
 
     // An SRV record's fields.
-    #Import(c) priv dns_srv_target: fn(record: DNSSRV) -> String = "jet_net_dns_srv_target"
+    #Import(c) priv dns_srv_target: fn(record: DNSSRV) -> String = "jet_net_dns_srv_target_into"
 
     #Import(c) priv dns_srv_port: fn(record: DNSSRV) -> Int = "jet_net_dns_srv_port"
 
     #Import(c) priv dns_srv_priority: fn(record: DNSSRV) -> Int = "jet_net_dns_srv_priority"
 
     #Import(c) priv dns_srv_weight: fn(record: DNSSRV) -> Int = "jet_net_dns_srv_weight"
+
+    #Import(c) priv dns_parse_resolv_conf: fn(text: String) -> [String] = "jet_net_dns_parse_resolv_conf"
 
     // Address facts: an IP's bytes and family, a socket address's IP, port
     // and scope (None when it has none), and a UDP packet's sender.
@@ -220,56 +230,8 @@ net: module {
 
     #Import(c) priv udp_packet_addr: fn(packet: UDPPacket) -> SocketAddr = "jet_net_raw_udp_packet_addr"
 
-    // A WebSocket client connection to `url`, a server upgrade of the
-    // descriptor `fd` with the client's `key`, and a connection's read and
-    // write timeout in milliseconds.
-    #Import(c) priv ws_connect: fn(url: String) -[Net, Time.Wait]> WsConn WsError! = "jet_ws_connect"
-
-    #Import(c) priv ws_upgrade: fn(fd: Int, key: String) -[Net, Time.Wait]> WsConn WsError! = "jet_ws_upgrade"
-
-    #Import(c) priv ws_set_timeout: fn(conn: WsConn, milliseconds: Int) -[Net]> WsError! = "jet_ws_conn_set_timeout"
-
-    // The WsConn and WsMessage methods' leaves (Core/Net/Ws.jet): a text or
-    // binary send, the next message, the close with `code` and `reason`, and
-    // a message's kind and payload.
-    #Import(c) priv ws_send_text: fn(conn: WsConn, text: String) -[Net]> WsError! = "jet_ws_send_text"
-
-    #Import(c) priv ws_send_binary: fn(conn: WsConn, data: [U8]) -[Net]> WsError! = "jet_ws_send_binary"
-
-    #Import(c) priv ws_recv: fn(conn: WsConn) -[Net]> WsMessage WsError! = "jet_ws_recv"
-
-    #Import(c) priv ws_close: fn(conn: WsConn, code: Int, reason: String) -[Net]> WsError! = "jet_ws_close"
-
-    #Import(c) priv ws_message_is_text: fn(message: WsMessage) -> Bool = "jet_ws_message_is_text"
-
-    #Import(c) priv ws_message_is_binary: fn(message: WsMessage) -> Bool = "jet_ws_message_is_binary"
-
-    #Import(c) priv ws_message_is_close: fn(message: WsMessage) -> Bool = "jet_ws_message_is_close"
-
-    #Import(c) priv ws_message_text: fn(message: WsMessage) -> String WsError! = "jet_ws_message_text"
-
-    #Import(c) priv ws_message_bytes: fn(message: WsMessage) -> [U8] WsError! = "jet_ws_message_bytes"
-
-    // core.net.tls's host reads, under its Net root (Core/Net/SSL/Defs.jet
-    // ssl_time): `count` bytes of OS entropy (None when the source fails), a
-    // file's bytes, a held directory's key and its close, the wall clock, an
-    // environment variable's bytes from the program's environment, the one
-    // `env.set` changes (None when unset), and the prove journal's mode,
-    // record and replay.
-    #Import(c) priv tls_entropy: fn(count: Int) -[Net]> [U8]? = "jet_random_os_entropy"
-
-    #Import(c) priv tls_read_bytes: fn(path: String) -[Net]> [U8] IOError! = "jet_files_read_bytes_os"
-
-    #Import(c) priv tls_open_directory: fn(handle: Int, name: String) -[Net]> Int IOError! = "jet_fs_directory_open"
-
-    #Import(c) priv tls_close_directory: fn(handle: Int) -[Net]> = "jet_fs_directory_close"
-
-    #Import(c) priv tls_list_directory: fn(handle: Int) -[Net]> [[U8]] IOError! = "jet_fs_directory_list"
-
-    #Import(c) priv tls_wall_sample: fn() -[Net]> {epoch_seconds: Int, fraction_ns: Int, pre_epoch: Bool} = "jet_time_raw_wall_sample"
-
-    #Import(c) priv tls_env_value: fn(name: String) -[Net]> [U8]? = "jet_rt_logical_env_get_os"
-
+    // core.net.tls's `jet prove` journal: its mode, a captured hop's record
+    // and a replayed hop's take.
     #Import(c) priv tls_prove_mode: fn() -[Net]> Int = "jet_prove_net_mode"
 
     #Import(c) priv tls_prove_record: fn(tape: [U8]) -[Net]> = "jet_prove_net_record"

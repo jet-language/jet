@@ -27,28 +27,28 @@ jet_cli_receipt_section_record_validate: fn(record: JetCLIReceiptSectionRecord) 
     if record.parent_digest != "" && !jet_driver_run_receipt_is_digest(record.parent_digest) {
         return Err(jet_cli_read_error("receipt section parent digest is malformed"))
     }
-    jet_driver_run_receipt_section_validate(record.section)
+    jet_driver_run_receipt_section_validate(record.section)!
 }
 
-jet_cli_receipt_section_record_body: fn(record: JetCLIReceiptSectionRecord, marker: String) -> [U8] Never! {
+jet_cli_receipt_section_record_body: fn(record: JetCLIReceiptSectionRecord, marker: String) -> [U8] {
     ^bytes: jet_driver_run_receipt_section_marker(marker)
-    jet_driver_run_receipt_frame(bytes, record.claim_key.bytes())
-    jet_driver_run_receipt_frame(bytes, record.parent_digest.bytes())
-    jet_driver_run_receipt_frame(bytes, record.section.name.bytes())
-    jet_driver_run_receipt_frame(bytes, record.section.type_name.bytes())
-    jet_driver_run_receipt_frame(bytes, record.section.schema_digest.bytes())
-    jet_driver_run_receipt_frame(bytes, record.section.payload_digest.bytes())
+    jet_driver_run_receipt_frame(^bytes, record.claim_key.bytes())
+    jet_driver_run_receipt_frame(^bytes, record.parent_digest.bytes())
+    jet_driver_run_receipt_frame(^bytes, record.section.name.bytes())
+    jet_driver_run_receipt_frame(^bytes, record.section.type_name.bytes())
+    jet_driver_run_receipt_frame(^bytes, record.section.schema_digest.bytes())
+    jet_driver_run_receipt_frame(^bytes, record.section.payload_digest.bytes())
     bytes
 }
 
-jet_cli_receipt_section_record_identity: fn(record: JetCLIReceiptSectionRecord) -> String Never! {
+jet_cli_receipt_section_record_identity: fn(record: JetCLIReceiptSectionRecord) -> String {
     receipt_crypto.sha256(jet_cli_receipt_section_record_body(record, "jet-receipt-section-id-v1")).hex()
 }
 
 jet_cli_receipt_section_record_encode: fn(record: JetCLIReceiptSectionRecord) -> [U8] JetCLIReadError! {
-    jet_cli_receipt_section_record_validate(record)
+    jet_cli_receipt_section_record_validate(record)!
     ^bytes: jet_cli_receipt_section_record_body(record, "jet-receipt-section-record-v1")
-    jet_driver_run_receipt_frame(bytes, record.section.bytes)
+    jet_driver_run_receipt_frame(^bytes, record.section.bytes)
     if bytes.len() > JET_CLI_RECEIPT_SECTION_RECORD_MAX {
         return Err(jet_cli_read_error("receipt section record is too large (maximum 67112960 bytes)"))
     }
@@ -56,8 +56,8 @@ jet_cli_receipt_section_record_encode: fn(record: JetCLIReceiptSectionRecord) ->
 }
 
 jet_cli_receipt_section_record_text: fn(cursor: ^JetDriverRunReceiptCursor, label: String) -> String JetCLIReadError! {
-    bytes: jet_driver_run_receipt_take(cursor)
-    Ok(String.from_bytes(bytes) ?? return Err(jet_cli_read_error("receipt section {label} is not UTF-8")))
+    bytes: jet_driver_run_receipt_take(^cursor)!
+    Ok(String.from_bytes(bytes) !! return Err(jet_cli_read_error("receipt section {label} is not UTF-8")))
 }
 
 jet_cli_receipt_section_record_decode: fn(bytes: [U8]) -> JetCLIReceiptSectionRecord JetCLIReadError! {
@@ -68,53 +68,53 @@ jet_cli_receipt_section_record_decode: fn(bytes: [U8]) -> JetCLIReceiptSectionRe
     if bytes.len() < magic.len() || bytes.slice(0, magic.len()) != magic {
         return Err(jet_cli_read_error("receipt section record magic is invalid"))
     }
-    ^cursor: JetDriverRunReceiptCursor{bytes: bytes, at: magic.len(), prefix: "receipt section record", maximum: JET_CLI_RECEIPT_SECTION_RECORD_MAX}
-    claim_key: jet_cli_receipt_section_record_text(cursor, "claim key")
-    parent_digest: jet_cli_receipt_section_record_text(cursor, "parent digest")
-    name: jet_cli_receipt_section_record_text(cursor, "name")
-    type_name: jet_cli_receipt_section_record_text(cursor, "type name")
-    schema_digest: jet_cli_receipt_section_record_text(cursor, "schema digest")
-    payload_digest: jet_cli_receipt_section_record_text(cursor, "payload digest")
-    value: jet_driver_run_receipt_take(cursor)
+    ^cursor: JetDriverRunReceiptCursor{bytes: bytes.copy(), at: magic.len(), prefix: "receipt section record", maximum: JET_CLI_RECEIPT_SECTION_RECORD_MAX}
+    claim_key: jet_cli_receipt_section_record_text(^cursor, "claim key")!
+    parent_digest: jet_cli_receipt_section_record_text(^cursor, "parent digest")!
+    name: jet_cli_receipt_section_record_text(^cursor, "name")!
+    type_name: jet_cli_receipt_section_record_text(^cursor, "type name")!
+    schema_digest: jet_cli_receipt_section_record_text(^cursor, "schema digest")!
+    payload_digest: jet_cli_receipt_section_record_text(^cursor, "payload digest")!
+    value: jet_driver_run_receipt_take(^cursor)!
     if cursor.at != bytes.len() {
         return Err(jet_cli_read_error("receipt section record has trailing bytes"))
     }
     section: JetDriverRunReceiptSection{name: name, type_name: type_name, schema_digest: schema_digest, payload_digest: payload_digest, bytes: value}
-    jet_driver_run_receipt_section_validate(section)
+    jet_driver_run_receipt_section_validate(section)!
     record: JetCLIReceiptSectionRecord{claim_key: claim_key, parent_digest: parent_digest, section: section}
-    jet_cli_receipt_section_record_validate(record)
+    jet_cli_receipt_section_record_validate(record)!
     Ok(record)
 }
 
-jet_cli_receipt_field_path: fn(diff: JetCLIReceiptFieldDiff) -> String Never! {
-    if diff.field == "$" -> return diff.section
+jet_cli_receipt_field_path: fn(diff: JetCLIReceiptFieldDiff) -> String {
+    if diff.field == "$" { return diff.section.copy() }
     "{diff.section}.{diff.field}"
 }
 
-jet_cli_receipt_diff_value: fn(value: CanonicalJSON?) -> String Never! {
+jet_cli_receipt_diff_value: fn(value: CanonicalJSON?) -> String {
     if value == .Val(tree) {
         bytes: canonical_json_bytes(tree)
-        return String.from_bytes(bytes.slice(0, bytes.len() - 1)) ?? "<invalid>"
+        return String.from_bytes(bytes.slice(0, bytes.len() - 1)) !! "<invalid>"
     }
     "<missing>"
 }
 
-jet_cli_receipt_field_diff_render: fn(diff: JetCLIReceiptFieldDiff) -> String Never! {
+jet_cli_receipt_field_diff_render: fn(diff: JetCLIReceiptFieldDiff) -> String {
     "{jet_cli_receipt_field_path(diff)}: {jet_cli_receipt_diff_value(diff.before)} -> {jet_cli_receipt_diff_value(diff.after)}"
 }
 
-jet_cli_receipt_missing_fields: fn(section: String, prefix: String, value: CanonicalJSON, removed: Bool, diffs: ^[JetCLIReceiptFieldDiff]) Never! {
+jet_cli_receipt_missing_fields: fn(section: String, prefix: String, value: CanonicalJSON, removed: Bool, diffs: ^[JetCLIReceiptFieldDiff]) {
     if value == .Object(fields) && fields.len() > 0 {
         loop field in fields {
-            path: if prefix == "" -> field.key else -> "{prefix}.{field.key}"
-            jet_cli_receipt_missing_fields(section, path, field.value, removed, diffs)
+            path: if prefix == "" { field.key.copy() } else { "{prefix}.{field.key}" }
+            jet_cli_receipt_missing_fields(section, path, field.value, removed, ^diffs)
         }
         return
     }
-    diffs.push(JetCLIReceiptFieldDiff{section: section, field: if prefix == "" -> "$" else -> prefix, before: if removed -> Val(value) else -> None, after: if removed -> None else -> Val(value)})
+    diffs.push(JetCLIReceiptFieldDiff{section: section.copy(), field: if prefix == "" { "$" } else { prefix.copy() }, before: if removed { Val(value.copy()) } else { None }, after: if removed { None } else { Val(value.copy()) }})
 }
 
-jet_cli_receipt_diff_fields: fn(section: String, prefix: String, before: CanonicalJSON, after: CanonicalJSON, diffs: ^[JetCLIReceiptFieldDiff]) Never! {
+jet_cli_receipt_diff_fields: fn(section: String, prefix: String, before: CanonicalJSON, after: CanonicalJSON, diffs: ^[JetCLIReceiptFieldDiff]) {
     if before == .Object(before_fields) && after == .Object(after_fields) {
         ^left: 0
         ^right: 0
@@ -122,21 +122,21 @@ jet_cli_receipt_diff_fields: fn(section: String, prefix: String, before: Canonic
             if {
                 right == after_fields.len() || (left < before_fields.len() && before_fields[left].key < after_fields[right].key) -> {
                     child: before_fields[left]
-                    path: if prefix == "" -> child.key else -> "{prefix}.{child.key}"
-                    diffs.push(JetCLIReceiptFieldDiff{section: section, field: path, before: Val(child.value), after: None})
+                    path: if prefix == "" { child.key.copy() } else { "{prefix}.{child.key}" }
+                    diffs.push(JetCLIReceiptFieldDiff{section: section.copy(), field: path, before: Val(child.value.copy()), after: None})
                     left += 1
                 }
                 left == before_fields.len() || after_fields[right].key < before_fields[left].key -> {
                     child: after_fields[right]
-                    path: if prefix == "" -> child.key else -> "{prefix}.{child.key}"
-                    diffs.push(JetCLIReceiptFieldDiff{section: section, field: path, before: None, after: Val(child.value)})
+                    path: if prefix == "" { child.key.copy() } else { "{prefix}.{child.key}" }
+                    diffs.push(JetCLIReceiptFieldDiff{section: section.copy(), field: path, before: None, after: Val(child.value.copy())})
                     right += 1
                 }
                 else -> {
                     child_before: before_fields[left]
                     child_after: after_fields[right]
-                    path: if prefix == "" -> child_before.key else -> "{prefix}.{child_before.key}"
-                    jet_cli_receipt_diff_fields(section, path, child_before.value, child_after.value, diffs)
+                    path: if prefix == "" { child_before.key.copy() } else { "{prefix}.{child_before.key}" }
+                    jet_cli_receipt_diff_fields(section, path, child_before.value, child_after.value, ^diffs)
                     left += 1
                     right += 1
                 }
@@ -145,13 +145,13 @@ jet_cli_receipt_diff_fields: fn(section: String, prefix: String, before: Canonic
         return
     }
     if !canonical_json_equal(before, after) {
-        diffs.push(JetCLIReceiptFieldDiff{section: section, field: if prefix == "" -> "$" else -> prefix, before: Val(before), after: Val(after)})
+        diffs.push(JetCLIReceiptFieldDiff{section: section.copy(), field: if prefix == "" { "$" } else { prefix.copy() }, before: Val(before.copy()), after: Val(after.copy())})
     }
 }
 
 jet_cli_receipt_diff_sections: fn(before: [JetDriverRunReceiptSection], after: [JetDriverRunReceiptSection]) -> [JetCLIReceiptFieldDiff] JetCLIReadError! {
-    before_sections: jet_driver_run_receipt_normalized_sections(before)
-    after_sections: jet_driver_run_receipt_normalized_sections(after)
+    before_sections: jet_driver_run_receipt_normalized_sections(before)!
+    after_sections: jet_driver_run_receipt_normalized_sections(after)!
     ^diffs: [JetCLIReceiptFieldDiff]{}
     ^left: 0
     ^right: 0
@@ -159,25 +159,25 @@ jet_cli_receipt_diff_sections: fn(before: [JetDriverRunReceiptSection], after: [
         if {
             right == after_sections.len() || (left < before_sections.len() && before_sections[left].name < after_sections[right].name) -> {
                 section: before_sections[left]
-                value: canonical_json_parse(section.bytes) ?? return Err(jet_cli_read_error("canonical JSON is invalid: {err.message}"))
-                jet_cli_receipt_missing_fields(section.name, "", value, true, diffs)
+                value: canonical_json_parse(section.bytes) !! return Err(jet_cli_read_error("canonical JSON is invalid: {err.message}"))
+                jet_cli_receipt_missing_fields(section.name, "", value, true, ^diffs)
                 left += 1
             }
             left == before_sections.len() || after_sections[right].name < before_sections[left].name -> {
                 section: after_sections[right]
-                value: canonical_json_parse(section.bytes) ?? return Err(jet_cli_read_error("canonical JSON is invalid: {err.message}"))
-                jet_cli_receipt_missing_fields(section.name, "", value, false, diffs)
+                value: canonical_json_parse(section.bytes) !! return Err(jet_cli_read_error("canonical JSON is invalid: {err.message}"))
+                jet_cli_receipt_missing_fields(section.name, "", value, false, ^diffs)
                 right += 1
             }
             else -> {
                 section_before: before_sections[left]
                 section_after: after_sections[right]
                 if section_before.type_name != section_after.type_name {
-                    diffs.push(JetCLIReceiptFieldDiff{section: section_before.name, field: "@type", before: Val(CanonicalJSON.String(section_before.type_name)), after: Val(CanonicalJSON.String(section_after.type_name))})
+                    diffs.push(JetCLIReceiptFieldDiff{section: section_before.name.copy(), field: "@type", before: Val(CanonicalJSON.String(section_before.type_name.copy())), after: Val(CanonicalJSON.String(section_after.type_name.copy()))})
                 }
-                before_value: canonical_json_parse(section_before.bytes) ?? return Err(jet_cli_read_error("canonical JSON is invalid: {err.message}"))
-                after_value: canonical_json_parse(section_after.bytes) ?? return Err(jet_cli_read_error("canonical JSON is invalid: {err.message}"))
-                jet_cli_receipt_diff_fields(section_before.name, "", before_value, after_value, diffs)
+                before_value: canonical_json_parse(section_before.bytes) !! return Err(jet_cli_read_error("canonical JSON is invalid: {err.message}"))
+                after_value: canonical_json_parse(section_after.bytes) !! return Err(jet_cli_read_error("canonical JSON is invalid: {err.message}"))
+                jet_cli_receipt_diff_fields(section_before.name, "", before_value, after_value, ^diffs)
                 left += 1
                 right += 1
             }

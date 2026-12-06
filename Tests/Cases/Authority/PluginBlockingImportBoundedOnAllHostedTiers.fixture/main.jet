@@ -1,0 +1,54 @@
+use {
+    files: core.files
+    plugin: core.plugin
+}
+
+// The reader's FS.Read import is bounded by the call: a named pipe is refused
+// without waiting for a writer, a file over the 1048576-byte wire budget is
+// refused once the budget is passed instead of being read whole, and a call
+// already past its deadline reads nothing. The connect component's Net import
+// has no host adapter, so its load is refused before its start function can
+// call it: no name is ever resolved. The same reader handle serves its next
+// call after each refusal.
+report: fn(label: String, result: Int plugin.PluginError!) {
+    if result == {
+        .Ok(value) -> { print("{label}: {value} bytes") }
+        .Err(error) -> {
+            if error == {
+                .Budget(limit, fault) -> {
+                    print("{label}: Budget({limit}) at {fault.export}")
+                    print(fault.message)
+                }
+                .Guest(fault) -> {
+                    print("{label}: Guest at {fault.export}")
+                    print(fault.message)
+                }
+                .Denied(fault) -> {
+                    print("{label}: Denied at {fault.export}")
+                    print(fault.message)
+                }
+                .Defect(fault) -> {
+                    print("{label}: Defect at {fault.export}")
+                    print(fault.message)
+                }
+            }
+        }
+    }
+}
+
+run: fn() {
+    ^large: "x"
+    loop large.len() <= 2_000_000 { large = "{large}{large}" }
+    files.write("granted/big.txt", large) !! panic("couldn't write granted/big.txt: {err:Debug}")
+    policy: Authority.from_rights(["FS.Read(\"granted\")", "Net"])
+    reader: plugin.load("granted/reader.wat", policy)
+    report("note", reader.note())
+    report("pipe", reader.pipe())
+    report("big", reader.big())
+    report("note again", reader.note())
+    hurried: plugin.load("granted/reader.wat", policy, limits: plugin.Limits{timeout: Duration{1ns}})
+    report("past the deadline", hurried.note())
+    dialer: plugin.load("granted/connect.wat", policy)
+    report("connect", dialer.seven())
+    print("host still running")
+}

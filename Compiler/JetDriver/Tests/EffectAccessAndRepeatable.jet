@@ -3,7 +3,11 @@
 // - Retried `#App.Job` unkeyed irreversible refusal (E0780) + `at_least_once: true` / `retries: 0` / keyed pass
 // - Unified `EffectAccess` reader, library-effect access resolution, and reflection (`EffectInfo.access`, `EffectInfo.open_world`, `FunctionInfo.repeatable`)
 use {
-    jet_cli.[jet_cli_driver_request]
+    test_files: core.files
+    jet_cli.[
+        jet_cli_compile_check,
+        jet_cli_driver_request,
+    ]
     jet_driver.[
         JetDriverAuthorizedSourceFile,
         JetDriverAuthorizedSourceRoot,
@@ -16,9 +20,13 @@ use {
         jet_driver_core_text,
     ]
     jet_foundation.[
+        BuildSettingOverride,
         Diagnostic,
         EffectAccess,
+        InternerDelta,
         TComptimeValue,
+        TEffectLibraryFact,
+        interner,
     ]
     jet_parser.[parse_source]
     jet_sema.[
@@ -26,11 +34,12 @@ use {
         sema_comptime_reflection_effect_info,
         sema_comptime_reflection_func_repeatable,
         sema_effect_access,
+        sema_effect_irreversible_named,
         sema_effect_row_access,
     ]
 }
 
-effect_access_test_compile: fn(source: String, extra_core: [JetDriverCoreSource]{[JetDriverCoreSource]{}}) -> JetDriverCompileResult {
+effect_access_test_compile: fn(source: String, extra_core: ^^[JetDriverCoreSource]{[JetDriverCoreSource]{}}) -> JetDriverCompileResult Err! {
     snapshot: JetDriverAuthorizedSourceSnapshot{
         roots: [JetDriverAuthorizedSourceRoot]{
             JetDriverAuthorizedSourceRoot{
@@ -42,7 +51,7 @@ effect_access_test_compile: fn(source: String, extra_core: [JetDriverCoreSource]
                         path: "/effect-access-fixture/main.jet",
                         relative_path: "main.jet",
                         identity: "effect-access-file",
-                        source: source,
+                        source: source.copy(),
                     },
                 },
                 foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
@@ -51,68 +60,68 @@ effect_access_test_compile: fn(source: String, extra_core: [JetDriverCoreSource]
         entry_root_identity: "effect-access-root",
         entry_path: "/effect-access-fixture/main.jet",
     }
-    request: jet_cli_driver_request(snapshot, extra_core, Val(1), JetDriverCompileMode.Check)
-    jet_driver_compile(request)
+    request: jet_cli_driver_request(snapshot, ^^extra_core, Val(1), JetDriverCompileMode.Check)
+    jet_driver_compile(request)!
 }
 
-effect_access_test_has_code: fn(diagnostics: [Diagnostic], code: String) -> Bool Never! {
+effect_access_test_has_code: fn(diagnostics: [Diagnostic], code: String) -> Bool {
     loop diagnostic in diagnostics {
-        if diagnostic.code == code -> return true
+        if diagnostic.code == code { return true }
     }
     false
 }
 
-effect_access_test_error_codes: fn(diagnostics: [Diagnostic]) -> [String] Never! {
+effect_access_test_error_codes: fn(diagnostics: [Diagnostic]) -> [String] {
     ^codes: [String]{}
     loop diagnostic in diagnostics {
-        if diagnostic.severity == 1 -> codes.push(diagnostic.code)
+        if diagnostic.severity == 1 { codes.push(diagnostic.code.copy()) }
     }
     codes
 }
 
 #Test("effect_access_repeatable_refuses_non_repeatable_callee_and_accepts_leaves") {
     good: effect_access_test_compile(
-        `read_only: fn() -[FS.Read]> Int Never! { 1 }
+        `read_only: fn() -[FS.Read]> Int { 1 }
 
 #Repeatable("same path overwrite is idempotent")
-write_leaf: fn(path: String) -[FS.Write]> Int Never! { path.len() }
+write_leaf: fn(path: String) -[FS.Replace]> Int { path.len() }
 
 #Repeatable
-sync_state: fn(path: String) -[FS.Read, FS.Write]> Int Never! {
+sync_state: fn(path: String) -[FS.Read, FS.Replace]> Int {
     a: read_only()
     b: write_leaf(path)
     a + b
 }
 
-main: fn() -[FS.Read, FS.Write]> {
+main: fn() -[FS.Read, FS.Replace]> {
     _: sync_state("a.txt")
 }
 `,
-    )
+    )!
     assert_eq(effect_access_test_error_codes(good.diagnostics), [String]{})
 
     bad: effect_access_test_compile(
-        `append_line: fn(path: String) -[FS.Write]> Int Never! { path.len() }
+        `append_line: fn(path: String) -[FS.Add]> Int { path.len() }
 
 #Repeatable
-bad_sync: fn(path: String) -[FS.Write]> Int Never! {
+bad_sync: fn(path: String) -[FS.Add]> Int {
     append_line(path)
 }
 
-main: fn() -[FS.Write]> {
+main: fn() -[FS.Add]> {
     _: bad_sync("a.txt")
 }
 `,
-    )
+    )!
     assert(effect_access_test_has_code(bad.diagnostics, "E0778"), "expected E0778 for #Repeatable calling non-repeatable append_line, got: {effect_access_test_error_codes(bad.diagnostics)}")
 }
 
 #Test("effect_access_repeatable_key_checks_stability_against_rand_and_time") {
     stable: effect_access_test_compile(
-        `charge_card: fn(order_id: Int) -[Net]> Int Never! { order_id }
+        `charge_card: fn(order_id: Int) -[Net]> Int { order_id }
 
 #Repeatable(key: "order:{order_id}")
-charge_once: fn(order_id: Int) -[Net]> Int Never! {
+charge_once: fn(order_id: Int) -[Net]> Int {
     charge_card(order_id)
 }
 
@@ -120,15 +129,15 @@ main: fn() -[Net]> {
     _: charge_once(42)
 }
 `,
-    )
+    )!
     assert_eq(effect_access_test_error_codes(stable.diagnostics), [String]{})
 
     bad_rand: effect_access_test_compile(
-        `make_nonce: fn() -[Rand]> Int Never! { 7 }
-charge_card: fn(order_id: Int) -[Net]> Int Never! { order_id }
+        `make_nonce: fn() -[Rand]> Int { 7 }
+charge_card: fn(order_id: Int) -[Net]> Int { order_id }
 
 #Repeatable(key: "order:{order_id}:{make_nonce()}")
-charge_unstable_rand: fn(order_id: Int) -[Net]> Int Never! {
+charge_unstable_rand: fn(order_id: Int) -[Net]> Int {
     charge_card(order_id)
 }
 
@@ -136,15 +145,15 @@ main: fn() -[Net]> {
     _: charge_unstable_rand(42)
 }
 `,
-    )
+    )!
     assert(effect_access_test_has_code(bad_rand.diagnostics, "E0779"), "expected E0779 for #Repeatable(key:) reaching Rand, got: {effect_access_test_error_codes(bad_rand.diagnostics)}")
 
     bad_time: effect_access_test_compile(
-        `stamp_now: fn() -[Time]> Int Never! { 9 }
-charge_card: fn(order_id: Int) -[Net]> Int Never! { order_id }
+        `stamp_now: fn() -[Time]> Int { 9 }
+charge_card: fn(order_id: Int) -[Net]> Int { order_id }
 
 #Repeatable(key: "order:{order_id}:{stamp_now()}")
-charge_unstable_time: fn(order_id: Int) -[Net]> Int Never! {
+charge_unstable_time: fn(order_id: Int) -[Net]> Int {
     charge_card(order_id)
 }
 
@@ -152,7 +161,7 @@ main: fn() -[Net]> {
     _: charge_unstable_time(42)
 }
 `,
-    )
+    )!
     assert(effect_access_test_has_code(bad_time.diagnostics, "E0779"), "expected E0779 for #Repeatable(key:) reaching Time, got: {effect_access_test_error_codes(bad_time.diagnostics)}")
 }
 
@@ -184,11 +193,11 @@ Job: struct {
     bad_job: effect_access_test_compile(
         `use { app }
 
-send_push: fn(id: Int) -[Net]> Int Never! { id }
+send_push: fn(id: Int) -[Net]> Int { id }
 
 Mailer: struct {
     #App.Job(retries: 3)
-    notify: fn(self, id: Int) -[Net]> Int Never! {
+    notify: fn(self, id: Int) -[Net]> Int {
         send_push(id)
     }
 }
@@ -199,44 +208,44 @@ main: fn() -[Net]> {
 }
 `,
         [JetDriverCoreSource]{effect_access_test_app_stub()},
-    )
+    )!
     assert(effect_access_test_has_code(bad_job.diagnostics, "E0780"), "expected E0780 for retried #App.Job reaching unkeyed irreversible Net, got: {effect_access_test_error_codes(bad_job.diagnostics)}")
 
     safe_jobs: effect_access_test_compile(
         `use { app }
 
-send_push: fn(id: Int) -[Net]> Int Never! { id }
+send_push: fn(id: Int) -[Net]> Int { id }
 
 #Repeatable(key: "push:{id}")
-send_push_once: fn(id: Int) -[Net]> Int Never! {
+send_push_once: fn(id: Int) -[Net]> Int {
     send_push(id)
 }
 
-save_db: fn(id: Int) -[DB.Write]> Int Never! { id }
+save_db: fn(id: Int) -[DB.Replace]> Int { id }
 
 Mailer: struct {
     #App.Job(retries: 3, at_least_once: true)
-    notify_at_least_once: fn(self, id: Int) -[Net]> Int Never! {
+    notify_at_least_once: fn(self, id: Int) -[Net]> Int {
         send_push(id)
     }
 
     #App.Job(retries: 0)
-    notify_no_retry: fn(self, id: Int) -[Net]> Int Never! {
+    notify_no_retry: fn(self, id: Int) -[Net]> Int {
         send_push(id)
     }
 
     #App.Job(retries: 3)
-    notify_keyed: fn(self, id: Int) -[Net]> Int Never! {
+    notify_keyed: fn(self, id: Int) -[Net]> Int {
         send_push_once(id)
     }
 
     #App.Job(retries: 3)
-    save_only_reversible_db: fn(self, id: Int) -[DB.Write]> Int Never! {
+    save_only_reversible_db: fn(self, id: Int) -[DB.Replace]> Int {
         save_db(id)
     }
 }
 
-main: fn() -[Net, DB.Write]> {
+main: fn() -[Net, DB.Replace]> {
     m: Mailer{}
     _: m.notify_at_least_once(1)
     _: m.notify_no_retry(2)
@@ -245,47 +254,244 @@ main: fn() -[Net, DB.Write]> {
 }
 `,
         [JetDriverCoreSource]{effect_access_test_app_stub()},
-    )
+    )!
     assert_eq(effect_access_test_error_codes(safe_jobs.diagnostics), [String]{})
 }
 
 #Test("effect_access_reader_and_reflection_project_access_open_world_and_repeatable") {
     library: [SemaLibraryEffectName]{
-        SemaLibraryEffectName{written: "Journal.Append", kernel: [String]{"FS.Write"}, token: "pkg/Journal.Append", ancestors: [String]{}, access: EffectAccess.Adds},
+        SemaLibraryEffectName{written: "Journal.Append", kernel: [String]{"FS.Add"}, token: "pkg/Journal.Append", ancestors: [String]{}, access: EffectAccess.Adds},
     }
     assert_eq(sema_effect_access("FS.Read(\"data/\")", library), EffectAccess.Reads)
     assert_eq(sema_effect_access("pkg/Journal.Append", library), EffectAccess.Adds)
     assert_eq(sema_effect_row_access([String]{"FS.Read", "pkg/Journal.Append"}, library), EffectAccess.Adds)
     assert_eq(sema_effect_row_access([String]{"FS.Read", "Net"}, library), EffectAccess.Replaces)
+    kinds: [SemaLibraryEffectName]{
+        SemaLibraryEffectName{written: "Ledger.Post", kernel: [String]{"Net.Add"}, token: "pkg/Ledger.Post", ancestors: [String]{}, access: EffectAccess.Adds, irreversible: true},
+        SemaLibraryEffectName{written: "python.FFI", kernel: [String]{"FFI"}, token: "python/FFI", ancestors: [String]{"FFI"}, access: EffectAccess.Replaces},
+        SemaLibraryEffectName{written: "Cache.Put", kernel: [String]{"State.Replace"}, token: "pkg/Cache.Put", ancestors: [String]{}, access: EffectAccess.Replaces},
+    }
+    assert(sema_effect_irreversible_named("Ledger.Post", kinds), "a package effect declared irreversible stays irreversible")
+    assert(sema_effect_irreversible_named("python.FFI", kinds), "a kind of FFI follows its Prelude ancestor")
+    assert(!sema_effect_irreversible_named("Cache.Put", kinds), "a package effect that declares nothing is reversible")
+    assert(!sema_effect_irreversible_named("FS.Read", kinds))
+    assert(sema_effect_irreversible_named("FS.Add(\"out/\")", kinds), "a scoped name follows its base leaf")
 
-    info: sema_comptime_reflection_effect_info(Val([String]{"FS.Read", "Net"}), None)
+    reflection_types: interner()
+    ^reflection_delta: [InternerDelta]{}
+    info: sema_comptime_reflection_effect_info(reflection_types, ^reflection_delta, Val([String]{"FS.Read", "Net"}), None, [TEffectLibraryFact]{})
     ^saw_access: ""
     ^saw_open_world: false
     if info == .Struct(_, fields) {
         loop field in fields {
             if field.name == "access" {
-                if field.value == .Enum(_, variant, _) -> saw_access = variant
+                if field.value == .Enum(_, variant, _) { saw_access = variant }
             }
             if field.name == "open_world" {
-                if field.value == .Bool(flag) -> saw_open_world = flag
+                if field.value == .Bool(flag) { saw_open_world = flag }
             }
         }
     }
     assert_eq(saw_access, "Replaces")
     assert(saw_open_world, "Net must mark EffectInfo.open_world = true")
+    // A library effect the callable reaches through a call is in no row it
+    // writes or the solver shows, yet it sets the reflected access.
+    reached: [TEffectLibraryFact]{TEffectLibraryFact{written: "Journal.Append", token: "pkg/Journal.Append", access: EffectAccess.Adds, irreversible: true}}
+    library_info: sema_comptime_reflection_effect_info(reflection_types, ^reflection_delta, None, Val([String]{"FS.Read"}), reached)
+    ^library_access: ""
+    if library_info == .Struct(_, fields) {
+        loop field in fields {
+            if field.name == "access" {
+                if field.value == .Enum(_, variant, _) { library_access = variant }
+            }
+        }
+    }
+    assert_eq(library_access, "Adds")
 
     parsed: parse_source(
-        `read_fn: fn() -[FS.Read]> Int Never! { 1 }
-write_fn: fn() -[FS.Write]> Int Never! { 1 }
+        `read_fn: fn() -[FS.Read]> Int { 1 }
+write_fn: fn() -[FS.Replace]> Int { 1 }
 #Repeatable("idempotent")
-marked_fn: fn() -[FS.Write]> Int Never! { 1 }
+marked_fn: fn() -[FS.Replace]> Int { 1 }
 `.bytes(),
     )
     assert_eq(parsed.diagnostics.len(), 0)
     parsed.program.items[0] == .Func(read_fn) ?? panic("expected read_fn")
     parsed.program.items[1] == .Func(write_fn) ?? panic("expected write_fn")
     parsed.program.items[2] == .Func(marked_fn) ?? panic("expected marked_fn")
-    assert(sema_comptime_reflection_func_repeatable(read_fn, Val([String]{"FS.Read"})))
-    assert(!sema_comptime_reflection_func_repeatable(write_fn, Val([String]{"FS.Write"})))
-    assert(sema_comptime_reflection_func_repeatable(marked_fn, Val([String]{"FS.Write"})))
+    assert(sema_comptime_reflection_func_repeatable(parsed.names, read_fn, Val([String]{"FS.Read"}), [TEffectLibraryFact]{}))
+    assert(!sema_comptime_reflection_func_repeatable(parsed.names, write_fn, Val([String]{"FS.Replace"}), [TEffectLibraryFact]{}))
+    assert(sema_comptime_reflection_func_repeatable(parsed.names, marked_fn, Val([String]{"FS.Replace"}), [TEffectLibraryFact]{}))
+    assert(!sema_comptime_reflection_func_repeatable(parsed.names, read_fn, Val([String]{"FS.Read"}), reached), "a reached library Adds effect makes a read-only row not repeatable")
+}
+
+effect_access_check_real_file: fn(file: String) -> String Err! {
+    source: test_files.read(file) !! panic("read {file}: {err:Debug}")
+    out: jet_cli_compile_check(file, source, false, false, Val(1), false, false, false, [BuildSettingOverride]{}, "", false, None, false)!
+    out.stderr
+}
+
+effect_access_check_real_source: fn(source: String) -> String Err! {
+    dir: test_files.temp_dir("effect-access-real") !! panic("temp_dir: {err:Debug}")
+    file: "{dir.path}/main.jet"
+    test_files.write(file, source) !! panic("write: {err:Debug}")
+    effect_access_check_real_file(file)!
+}
+
+#Test("effect_access_get_route_enforces_handler_bound_and_refuses_mutations") {
+    bad_mux_get: effect_access_check_real_source(
+        `package: {
+    name: "bad_mux_get"
+    authority: { allow: [FS.Add, FS.Read, FS.Replace, IO, Net] }
+}
+
+use {
+    files: core.files
+    http_server: core.http.server
+    web: core.web
+}
+
+run: fn() {
+    mux: web.app()
+    _: mux.get("/x", fn(_req: HTTPRequest) {
+        files.remove("x") !! ()
+        Ok(http_server.response(200, "gone"))
+    })
+}
+`,
+    )!
+    assert(bad_mux_get.contains("Jet.GetRouteReachesMutation"), "expected E0781 on mux.get reaching FS.Replace, got:\n{bad_mux_get}")
+
+    bad_mux_get_bound: effect_access_check_real_source(
+        `package: {
+    name: "bad_mux_get_bound"
+    authority: { allow: [FS.Read, Net, Rand] }
+}
+
+use {
+    http_server: core.http.server
+    random: core.math.random
+    web: core.web
+}
+
+run: fn() {
+    mux: web.app()
+    _: mux.get("/rand", fn(_req: HTTPRequest) {
+        _: random.int(1, 10)
+        Ok(http_server.response(200, "ok"))
+    })
+}
+`,
+    )!
+    assert(bad_mux_get_bound.contains("Jet.CallbackEffectBoundExceeded"), "expected E0747 on mux.get reaching Rand outside handler bound, got:\n{bad_mux_get_bound}")
+    assert(!bad_mux_get_bound.contains("Jet.GetRouteReachesMutation"), "Rand is Reads and must not trigger E0781, got:\n{bad_mux_get_bound}")
+
+    bad_custom_adds: effect_access_check_real_source(
+        `package: {
+    name: "bad_custom_adds"
+    authority: { allow: [FS.Add, FS.Read, FS.Replace, Net] }
+}
+
+use {
+    http_server: core.http.server
+    web: core.web
+}
+
+#FX(FS.Add)
+Journal: enum {
+    Append,
+
+    impl Effect {
+        access: fn(self) -> EffectAccess { .Adds }
+    }
+}
+
+append_entry: fn() -[Journal.Append]> Int { 1 }
+
+run: fn() {
+    mux: web.app()
+    _: mux.head("/journal", fn(_req: HTTPRequest) {
+        _: append_entry()
+        Ok(http_server.response(200, "ok"))
+    })
+}
+`,
+    )!
+    assert(bad_custom_adds.contains("Jet.GetRouteReachesMutation"), "expected E0781 on HEAD route reaching Adds effect, got:\n{bad_custom_adds}")
+
+    bad_router_get: effect_access_check_real_source(
+        `package: {
+    name: "bad_router_get"
+    authority: { allow: [FS.Add, FS.Read, FS.Replace, Net] }
+}
+
+use {
+    files: core.files
+    http: core.http
+    http_server: core.http.server
+}
+
+run: fn() {
+    router: http.router()
+    router.get("/r", fn(_req: HTTPRequest) {
+        _: files.read("a.txt") !! ""
+        Ok(http_server.response(200, "ok"))
+    })
+}
+`,
+    )!
+    assert(bad_router_get.contains("Jet.CallbackEffectBoundExceeded"), "expected E0747 on http.router().get reaching FS.Read outside -[Net]>, got:\n{bad_router_get}")
+    assert(!bad_router_get.contains("Jet.GetRouteReachesMutation"), "FS.Read must not trigger E0781, got:\n{bad_router_get}")
+
+    good_routes: effect_access_check_real_source(
+        `package: {
+    name: "good_routes"
+    authority: { allow: [FS.Add, FS.Read, FS.Replace, Net] }
+}
+
+use {
+    files: core.files
+    http_server: core.http.server
+    web: core.web
+}
+
+run: fn() {
+    mux: web.app()
+    _: mux.get("/file", fn(req: HTTPRequest) {
+        Ok(http_server.static_file_range(req, "a.txt", "text/plain") !! http_server.response(500, "err"))
+    })
+    _: mux.post("/delete", fn(_req: HTTPRequest) {
+        files.remove("x") !! ()
+        Ok(http_server.response(200, "gone"))
+    })
+}
+`,
+    )!
+    assert(!good_routes.contains("Error:"), "expected good_routes to pass cleanly, got:\n{good_routes}")
+}
+
+#Test("effect_access_transact_refuses_irreversible_effects_and_accepts_reads") {
+    bad_tx: effect_access_check_real_source(
+        `use { files: core.files }
+
+run: fn() {
+    #Transact {
+        files.write("x", "done") !! ()
+    }
+}
+`,
+    )!
+    assert(bad_tx.contains("Jet.IrreversibleEffectInTransaction"), "expected E0746 on #Transact reaching FS.Replace, got:\n{bad_tx}")
+
+    good_tx: effect_access_check_real_source(
+        `use { files: core.files }
+
+run: fn() {
+    #Transact {
+        _: files.read("x")
+    }
+}
+`,
+    )!
+    assert(!good_tx.contains("Error:"), "expected good_tx to pass cleanly, got:\n{good_tx}")
 }

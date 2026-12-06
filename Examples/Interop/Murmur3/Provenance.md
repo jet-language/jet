@@ -28,10 +28,9 @@ cross-file compiler seam.
 - Input is an owned `[U8]` byte list.
 - Seed and result are `U32`.
 - Block loads are little-endian.
-- One visible `#Overflow(.Wrapping)` region marks every fixed-width add,
-  subtract, multiply, and power operation that can overflow, and every
-  narrowing conversion in it wraps too. Division, remainder, shifts, and
-  indexing keep their checked rules.
+- Each fixed-width multiply and add that can overflow is written
+  `wrapping(...)`. Every other operation, including division, remainder,
+  shifts, narrowing conversions, and indexing, keeps its checked rule.
 - `Reader.read_u32_le` supplies the block load, and fixed-width
   `rotate_left` supplies the standard rotation operation.
 - The pilot excludes the upstream 128-bit APIs, platform-specific unaligned

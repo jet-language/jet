@@ -1,5 +1,3 @@
-// Original names preserved except six retired legacy reader witnesses (Main
-// current-schema-only greenfield ruling).
 use jet_foundation.[
     CanonicalJSON,
     JetSymbolRef,
@@ -39,7 +37,7 @@ use jet_foundation.[
     verify_jettrace,
 ]
 
-jettrace_sample_skeleton: fn() -> TraceSkeleton Never! {
+jettrace_sample_skeleton: fn() -> TraceSkeleton {
     TraceSkeleton{
         command: "run",
         argv: [String]{"run", "app.jet"},
@@ -63,35 +61,35 @@ jettrace_sample_skeleton: fn() -> TraceSkeleton Never! {
     }
 }
 
-jettrace_test_symbol: fn() -> JetSymbolRef Never! { JetSymbolRef{path: "app.jet", name: "run"} }
+jettrace_test_symbol: fn() -> JetSymbolRef { JetSymbolRef{path: "app.jet", name: "run"} }
 
-jettrace_test_bytes: fn(value: TraceSkeleton) -> [U8] Never! {
-    build_skeleton_bytes(value) ?? panic(err.message)
+jettrace_test_bytes: fn(value: TraceSkeleton) -> [U8] {
+    build_skeleton_bytes(value) !! panic(err.message)
 }
 
-jettrace_test_valid: fn(value: TraceSkeleton) -> CanonicalJSON Never! {
-    verify_jettrace(jettrace_test_bytes(value)) ?? panic(err.message)
+jettrace_test_valid: fn(value: TraceSkeleton) -> CanonicalJSON {
+    verify_jettrace(jettrace_test_bytes(value)) !! panic(err.message)
 }
 
-jettrace_test_error_bytes: fn(bytes: [U8]) -> String Never! {
+jettrace_test_error_bytes: fn(bytes: [U8]) -> String {
     return if verify_jettrace(bytes) == {
         .Err(error) -> error.message
         .Ok(_) -> panic("expected jettrace rejection")
     }
 }
 
-jettrace_test_error: fn(value: TraceSkeleton) -> String Never! {
+jettrace_test_error: fn(value: TraceSkeleton) -> String {
     jettrace_test_error_bytes(jettrace_test_bytes(value))
 }
 
-jettrace_test_text: fn(value: TraceSkeleton) -> String Never! {
-    String.from_bytes(jettrace_test_bytes(value)) ?? panic("UTF8")
+jettrace_test_text: fn(value: TraceSkeleton) -> String {
+    String.from_bytes(jettrace_test_bytes(value)) !! panic("UTF8")
 }
 
-jettrace_test_set: fn(value: ^CanonicalJSON, key: String, replacement: ^^CanonicalJSON) Never! {
+jettrace_test_set: fn(value: ^CanonicalJSON, key: String, replacement: ^^CanonicalJSON) {
     if value == {
         .Object(original) -> {
-            ^fields: original
+            ^fields: original.copy()
             loop index in 0..<fields.len() {
                 if fields[index].key == key {
                     fields[index].value = replacement.move()
@@ -105,29 +103,29 @@ jettrace_test_set: fn(value: ^CanonicalJSON, key: String, replacement: ^^Canonic
     }
 }
 
-jettrace_test_wrap: fn(content: ^^CanonicalJSON) -> [U8] Never! {
-    canonical_json_bytes(jettrace_artifact(content) ?? panic(err.message))
+jettrace_test_wrap: fn(content: ^^CanonicalJSON) -> [U8] {
+    canonical_json_bytes(jettrace_artifact(content) !! panic(err.message))
 }
 
-jettrace_test_task: fn(id: U64, parent: U64, state: ^^String, wait: ^^String) -> TraceTask Never! {
+jettrace_test_task: fn(id: U64, parent: U64, state: ^^String, wait: ^^String) -> TraceTask {
     TraceTask{id: id, parent: parent, state: state.move(), wait: wait.move(), canceled: false, symbol: jettrace_test_symbol()}
 }
 
 // The view readers return views of their argument; these copy the one node a
 // test compares, so no view outlives the call.
 jettrace_test_wrapper_lookup: fn(value: CanonicalJSON, key: String) -> CanonicalJSON JetTraceError! {
-    fields: jettrace_wrapper_fields(value)
-    Ok(fields[jettrace_get(fields, key)].value)
+    fields: jettrace_wrapper_fields(value)!
+    Ok(fields[jettrace_get(fields, key)!].value.copy())
 }
 
 jettrace_test_object_lookup: fn(value: CanonicalJSON, key: String) -> CanonicalJSON JetTraceError! {
-    fields: jettrace_object_view(value, "fixture object")
-    Ok(fields[jettrace_get(fields, key)].value)
+    fields: jettrace_object_view(value, "fixture object")!
+    Ok(fields[jettrace_get(fields, key)!].value.copy())
 }
 
 jettrace_test_array_item: fn(value: CanonicalJSON, index: Int) -> CanonicalJSON JetTraceError! {
-    items: jettrace_array(value, "fixture array")
-    Ok(items[index])
+    items: jettrace_array(value, "fixture array")!
+    Ok(items[index].copy())
 }
 
 #Test("trace_version_has_one_typed_home") {
@@ -135,14 +133,14 @@ jettrace_test_array_item: fn(value: CanonicalJSON, index: Int) -> CanonicalJSON 
     assert_eq(version, U32{3})
     assert_eq(TRACE_SCHEMA, "jet.trace")
     wrapper: jettrace_test_valid(jettrace_sample_skeleton())
-    assert_eq(jettrace_test_wrapper_lookup(wrapper, "version") ?? panic(err.message), CanonicalJSON.Integer("{version}"))
+    assert_eq(jettrace_test_wrapper_lookup(wrapper, "version") !! panic(err.message), CanonicalJSON.Integer("{version}"))
 }
 
-jettrace_test_window: fn(status: ^^String, wall: U64?, cpu: U64?) -> Bool Never! {
+jettrace_test_window: fn(status: ^^String, wall: U64?, cpu: U64?) -> Bool {
     ^skeleton: jettrace_sample_skeleton()
     skeleton.profile.window_status = status.move()
-    skeleton.profile.window_wall_ns = wall
-    skeleton.profile.window_cpu_ns = cpu
+    skeleton.profile.window_wall_ns = wall.copy()
+    skeleton.profile.window_cpu_ns = cpu.copy()
     return if verify_jettrace(jettrace_test_bytes(skeleton)) == {
         .Ok(_) -> true
         .Err(_) -> false
@@ -170,7 +168,7 @@ jettrace_test_window: fn(status: ^^String, wall: U64?, cpu: U64?) -> Bool Never!
     assert(text.contains("\"duration_ns\":42"))
     assert(text.contains("\"count\":3"))
     assert(text.contains("\"name\":\"run\""))
-    assert_eq((trace_id(verified) ?? panic(err.message)).len(), 64)
+    assert_eq((trace_id(verified) !! panic(err.message)).len(), 64)
 }
 
 #Test("captured_tasks_round_trip_with_parent_causality") {
@@ -203,8 +201,8 @@ jettrace_test_window: fn(status: ^^String, wall: U64?, cpu: U64?) -> Bool Never!
 }
 
 // A file read of 12 bytes from `notes.txt` at app.jet:6 by `task`.
-jettrace_test_io: fn(task: U64?) -> TraceIO Never! {
-    TraceIO{bytes: U64{12}, end_ns: U64{29}, error: None, kind: "file", operation: "read", stack: [TraceStackFrame]{TraceStackFrame{line: U64{6}, name: "run"}}, start_ns: U64{11}, symbol: JetSymbolRef{path: "app.jet", name: "read notes.txt"}, target: "notes.txt", task_id: task}
+jettrace_test_io: fn(task: U64?) -> TraceIO {
+    TraceIO{bytes: U64{12}, end_ns: U64{29}, error: None, kind: "file", operation: "read", stack: [TraceStackFrame]{TraceStackFrame{line: U64{6}, name: "run"}}, start_ns: U64{11}, symbol: JetSymbolRef{path: "app.jet", name: "read notes.txt"}, target: "notes.txt", task_id: task.copy()}
 }
 
 #Test("captured_io_transfers_round_trip_with_bytes_target_and_stack") {
@@ -264,7 +262,7 @@ jettrace_test_io: fn(task: U64?) -> TraceIO Never! {
     pairs: [{id: U64, parent: U64}]{{id: U64{1}, parent: U64{0}}, {id: U64{2}, parent: U64{1}}}
     loop pair in pairs {
         skeleton.tasks.push(jettrace_test_task(pair.id, pair.parent, "done", ""))
-        skeleton.spans.push(TraceSpan{awaited_task_id: None, channel_id: None, clock: "monotonic", end_ns: Val(U64{90} + pair.id), kind: "task_observed", local_address: None, parent_task_id: if pair.parent == (U64{0}) -> None else -> Val(pair.parent), peer_address: None, reason: "", spawn_line: None, start_ns: Val(U64{10} + pair.id), status: "captured", symbol: jettrace_test_symbol(), task_id: Val(pair.id), wait_stack: [TraceStackFrame]{}, waker: "", waker_line: None, waker_task_id: None})
+        skeleton.spans.push(TraceSpan{awaited_task_id: None, channel_id: None, clock: "monotonic", end_ns: Val(U64{90} + pair.id), kind: "task_observed", local_address: None, parent_task_id: if pair.parent == (U64{0}) { None } else { Val(pair.parent) }, peer_address: None, reason: "", spawn_line: None, start_ns: Val(U64{10} + pair.id), status: "captured", symbol: jettrace_test_symbol(), task_id: Val(pair.id), wait_stack: [TraceStackFrame]{}, waker: "", waker_line: None, waker_task_id: None})
     }
     text: jettrace_test_text(skeleton)
     assert(text.contains("\"spans\":[{{"))
@@ -392,18 +390,18 @@ jettrace_test_io: fn(task: U64?) -> TraceIO Never! {
         assert(text.contains("\"{domain}_rows_truncated\":true"))
     }
     _: jettrace_test_valid(skeleton)
-    ^content: trace_skeleton_content_json(skeleton) ?? panic(err.message)
-    ^policy: capture_policy_to_json(skeleton.capture_policy) ?? panic(err.message)
-    jettrace_test_set(policy, "task_row_limit", .Integer("0"))
-    jettrace_test_set(content, "capture_policy", policy)
+    ^content: trace_skeleton_content_json(skeleton) !! panic(err.message)
+    ^policy: capture_policy_to_json(skeleton.capture_policy) !! panic(err.message)
+    jettrace_test_set(^policy, "task_row_limit", .Integer("0"))
+    jettrace_test_set(^content, "capture_policy", policy)
     assert(jettrace_test_error_bytes(jettrace_test_wrap(content)).contains("row limits do not match"))
     domain_keys: [String]{"tasks", "spans", "io", "native", "browser"}
     limit_keys: [String]{"task", "span", "io", "native", "browser"}
     loop index in 0..<domain_keys.len() {
         ^large: [CanonicalJSON]{}
-        loop _ in 0..<4097 -> large.push(.Null)
-        ^oversized: trace_skeleton_content_json(skeleton) ?? panic(err.message)
-        jettrace_test_set(oversized, domain_keys[index], .Array(large.move()))
+        loop _ in 0..<4097 { large.push(.Null) }
+        ^oversized: trace_skeleton_content_json(skeleton) !! panic(err.message)
+        jettrace_test_set(^oversized, domain_keys[index], .Array(large.move()))
         assert(jettrace_test_error_bytes(jettrace_test_wrap(oversized)).contains("exceeds capture_policy.{limit_keys[index]}_row_limit"))
     }
 }
@@ -421,36 +419,38 @@ jettrace_test_io: fn(task: U64?) -> TraceIO Never! {
 
 #Test("skeleton_round_trips_with_schema_identity") {
     verified: jettrace_test_valid(jettrace_sample_skeleton())
-    assert_eq(jettrace_test_wrapper_lookup(verified, "schema") ?? panic(err.message), CanonicalJSON.String(TRACE_SCHEMA))
-    assert_eq((trace_id(verified) ?? panic(err.message)).len(), 64)
+    assert_eq(jettrace_test_wrapper_lookup(verified, "schema") !! panic(err.message), CanonicalJSON.String(TRACE_SCHEMA))
+    assert_eq((trace_id(verified) !! panic(err.message)).len(), 64)
     assert(artifact_extension().ends_with("jettrace"))
 }
 
 #Test("forged_trace_id_is_rejected") {
-    content: trace_skeleton_content_json(jettrace_sample_skeleton()) ?? panic(err.message)
-    ^wrapper: jettrace_artifact(content) ?? panic(err.message)
-    jettrace_test_set(wrapper, "trace_id", .String("0".repeat(64)))
+    content: trace_skeleton_content_json(jettrace_sample_skeleton()) !! panic(err.message)
+    ^wrapper: jettrace_artifact(content) !! panic(err.message)
+    jettrace_test_set(^wrapper, "trace_id", .String("0".repeat(64)))
     assert(jettrace_test_error_bytes(canonical_json_bytes(wrapper)).contains("content hash mismatch"))
 }
 
 #Test("newer_major_version_names_required_toolchain") {
-    content: trace_skeleton_content_json(jettrace_sample_skeleton()) ?? panic(err.message)
-    ^wrapper: jettrace_artifact(content) ?? panic(err.message)
-    jettrace_test_set(wrapper, "version", .Integer("4"))
+    content: trace_skeleton_content_json(jettrace_sample_skeleton()) !! panic(err.message)
+    ^wrapper: jettrace_artifact(content) !! panic(err.message)
+    jettrace_test_set(^wrapper, "version", .Integer("4"))
     assert(jettrace_test_error_bytes(canonical_json_bytes(wrapper)).contains("newer jet toolchain"))
 }
 
-#Test("an older version is refused and named as one the migration converts") {
-    content: trace_skeleton_content_json(jettrace_sample_skeleton()) ?? panic(err.message)
-    ^wrapper: jettrace_artifact(content) ?? panic(err.message)
-    jettrace_test_set(wrapper, "version", .Integer("1"))
-    assert(jettrace_test_error_bytes(canonical_json_bytes(wrapper)).contains("older format this reader no longer reads"))
+#Test("every older version is refused and recorded again") {
+    content: trace_skeleton_content_json(jettrace_sample_skeleton()) !! panic(err.message)
+    ^wrapper: jettrace_artifact(content) !! panic(err.message)
+    jettrace_test_set(^wrapper, "version", .Integer("1"))
+    refused: jettrace_test_error_bytes(canonical_json_bytes(wrapper))
+    assert(refused.contains("older format this reader no longer reads"))
+    assert(refused.contains("record it again with `jet perf run`"))
 }
 
 #Test("a version 2 trace is refused and recorded again") {
-    content: trace_skeleton_content_json(jettrace_sample_skeleton()) ?? panic(err.message)
-    ^wrapper: jettrace_artifact(content) ?? panic(err.message)
-    jettrace_test_set(wrapper, "version", .Integer("2"))
+    content: trace_skeleton_content_json(jettrace_sample_skeleton()) !! panic(err.message)
+    ^wrapper: jettrace_artifact(content) !! panic(err.message)
+    jettrace_test_set(^wrapper, "version", .Integer("2"))
     refused: jettrace_test_error_bytes(canonical_json_bytes(wrapper))
     assert(refused.contains("older format this reader no longer reads"))
     assert(refused.contains("record it again with `jet perf run`"))
@@ -458,38 +458,31 @@ jettrace_test_io: fn(task: U64?) -> TraceIO Never! {
 
 #Test("embedded_source_maps_hash_and_sort_for_offline_truth") {
     ^skeleton: jettrace_sample_skeleton()
-    skeleton.source_maps.push(trace_source_map_jet_with_source("b.jet", "run: fn() {{}}\n") ?? panic(err.message))
-    skeleton.source_maps.push(trace_source_map_jet_with_source("a.jet", "run: fn() {{}}\n") ?? panic(err.message))
+    skeleton.source_maps.push(trace_source_map_jet_with_source("b.jet", "run: fn() {{}}\n") !! panic(err.message))
+    skeleton.source_maps.push(trace_source_map_jet_with_source("a.jet", "run: fn() {{}}\n") !! panic(err.message))
     text: jettrace_test_text(skeleton)
     assert(text.contains("\"source_maps\":[{{"))
     assert(text.contains("\"kind\":\"jet\""))
     assert(text.contains("sourcesContent"))
     verified: jettrace_test_valid(skeleton)
-    content: jettrace_test_wrapper_lookup(verified, "content") ?? panic(err.message)
-    maps: jettrace_test_object_lookup(content, "source_maps") ?? panic(err.message)
-    first: jettrace_test_array_item(maps, 0) ?? panic(err.message)
-    second: jettrace_test_array_item(maps, 1) ?? panic(err.message)
-    assert_eq(jettrace_test_object_lookup(first, "path") ?? panic(err.message), CanonicalJSON.String("a.jet"))
-    assert_eq(jettrace_test_object_lookup(second, "path") ?? panic(err.message), CanonicalJSON.String("b.jet"))
+    content: jettrace_test_wrapper_lookup(verified, "content") !! panic(err.message)
+    maps: jettrace_test_object_lookup(content, "source_maps") !! panic(err.message)
+    first: jettrace_test_array_item(maps, 0) !! panic(err.message)
+    second: jettrace_test_array_item(maps, 1) !! panic(err.message)
+    assert_eq(jettrace_test_object_lookup(first, "path") !! panic(err.message), CanonicalJSON.String("a.jet"))
+    assert_eq(jettrace_test_object_lookup(second, "path") !! panic(err.message), CanonicalJSON.String("b.jet"))
     skeleton.source_maps[1].sha256 = "0".repeat(64)
     assert(jettrace_test_error(skeleton).contains("does not match map bytes"))
 }
 
-// Retired, not counted as ported: legacy_capture_policy_v1_keeps_unknown_limit_semantics
-// (3047-3097), capture_policy_v2_remains_readable_with_unknown_native_limit (3100-3116),
-// capture_policy_v3_remains_readable_with_unknown_span_limit (3119-3133),
-// capture_policy_v4_remains_readable_with_empty_browser_domain (3136-3148),
-// legacy_capture_policy_v3_still_rejects_malformed_spans (3179-3218),
-// legacy_capture_policies_still_reject_malformed_native_rows (3221-3284).
-// The malformed-domain observations remain current-schema witnesses below.
-#Test("current capture policy refuses all retired schemas") {
+#Test("current capture policy refuses every other schema") {
     schemas: [String]{"1", "2", "3", "4", "6"}
     loop schema in schemas {
         skeleton: jettrace_sample_skeleton()
-        ^content: trace_skeleton_content_json(skeleton) ?? panic(err.message)
-        ^policy: capture_policy_to_json(skeleton.capture_policy) ?? panic(err.message)
-        jettrace_test_set(policy, "schema", .Integer(schema.copy()))
-        jettrace_test_set(content, "capture_policy", policy)
+        ^content: trace_skeleton_content_json(skeleton) !! panic(err.message)
+        ^policy: capture_policy_to_json(skeleton.capture_policy) !! panic(err.message)
+        jettrace_test_set(^policy, "schema", .Integer(schema.copy()))
+        jettrace_test_set(^content, "capture_policy", policy)
         assert_eq(jettrace_test_error_bytes(jettrace_test_wrap(content)), "unsupported capture_policy schema")
     }
 }

@@ -62,7 +62,7 @@
 // kernel primitive, and its release row must also reach the final bound:
 // cycles <= 1.00x and code bytes <= 1.00x, where code bytes are the
 // primitive's own code, not the file's. Its release build splits its debug
-// info out (`--debug-info=split`, the same image bytes) for the symbols and
+// info out (`--debug-info split`, the same image bytes) for the symbols and
 // the line table.
 //
 // Writes DIR/results.json and DIR/table.tsv (default DIR: .asm-parity under
@@ -150,7 +150,7 @@ function buildJet(jet, cell, mode, dir, label = 'jet') {
   const src = join(dir, label === 'jet' ? `src-${mode}` : `src-${label}-${mode}`);
   rmSync(src, { recursive: true, force: true });
   cpSync(resolve(HERE, cell.jet), src, { recursive: true, filter: (p) => !p.includes('/.jet') });
-  const args = mode === 'release' ? ['build', '--release', ...(cell.kernel ? ['--debug-info=split'] : []), '.'] : ['build', '.'];
+  const args = mode === 'release' ? ['build', '--release', ...(cell.kernel ? ['--debug-info', 'split'] : []), '.'] : ['build', '.'];
   must(jet, args, { cwd: src });
   return join(src, '.jet', 'build', 'run');
 }

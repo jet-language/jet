@@ -48,7 +48,7 @@ merge_sequence: fn(sequence: [String], key: String) -> [String] {
 train_bpe: fn(corpus: String) -> BPEModel {
     words: text.words(corpus)
     ^sequences: [[String]]{}
-    loop word in words -> sequences.push(text.graphemes(word))
+    loop word in words { sequences.push(text.graphemes(word)) }
     ^merges: [String]{}
     loop _round in 0..<12 {
         ^counts: [String:Int]{}
@@ -70,14 +70,14 @@ train_bpe: fn(corpus: String) -> BPEModel {
                 best_count = count
             }
         }
-        if best_count == 0 -> break
+        if best_count == 0 { break }
         merges.push(best.copy())
         ^next_sequences: [[String]]{}
-        loop sequence in sequences -> next_sequences.push(merge_sequence(sequence, best))
+        loop sequence in sequences { next_sequences.push(merge_sequence(sequence, best)) }
         sequences = next_sequences
     }
     ^token_count: 0
-    loop sequence in sequences -> token_count += sequence.len()
+    loop sequence in sequences { token_count += sequence.len() }
     return BPEModel{merges: merges, words: words.len(), tokens: token_count}
 }
 
@@ -85,8 +85,8 @@ encode_text: fn(source: String, model: BPEModel) -> [String] {
     ^encoded: [String]{}
     loop word in text.words(source) {
         ^sequence: text.graphemes(word)
-        loop merge in model.merges -> sequence = merge_sequence(sequence, merge)
-        loop token in sequence -> encoded.push(token)
+        loop merge in model.merges { sequence = merge_sequence(sequence, merge) }
+        loop token in sequence { encoded.push(token) }
     }
     return encoded
 }
@@ -109,23 +109,23 @@ write_log_fixture: fn(path: Path) -> Int {
     block_size: 1000
     padding: "{"X".repeat(block_size - base_bytes - 1)}\n"
     block: "{base}{padding}"
-    if text.byte_count(block) != block_size -> panic("log fixture block size")
+    if text.byte_count(block) != block_size { panic("log fixture block size") }
     blocks: 25_000
-    files.write(path, block.repeat(blocks)) ?? panic("write 25 MB log fixture")
-    files.fsync(path) ?? panic("fsync 25 MB log fixture")
+    files.write(path, block.repeat(blocks)) !! panic("write 25 MB log fixture")
+    files.fsync(path) !! panic("fsync 25 MB log fixture")
     return blocks
 }
 
 scan_logs: fn(path: Path) -> ScanResult {
-    mapped: files.map(path) ?? panic("map log fixture")
-    pattern: re.compile("ERROR .* user_id=\\d+") ?? panic("compile log pattern")
+    mapped: files.map(path) !! panic("map log fixture")
+    pattern: re.compile("ERROR .* user_id=\\d+") !! panic("compile log pattern")
     started: time.instant()
     ^line_count: 0
     ^match_count: 0
     loop line in mapped.lines() {
         line_count += 1
-        value: String.from_bytes(line.copy()) ?? panic("decode mapped log line")
-        if re.is_match(pattern, value) -> match_count += 1
+        value: String.from_bytes(line.copy()) !! panic("decode mapped log line")
+        if re.is_match(pattern, value) { match_count += 1 }
     }
     return ScanResult{
         bytes: mapped.len(),
@@ -141,10 +141,10 @@ discover_font: fn(language: String) -[Exec, Time.Wait]> String? {
     spec: process.cmd(["fc-match", "-f", "%{{file}}", "sans:lang={language}"])
         .stdout(.Capture)
         .stderr(.Capture)
-    result: process.run_spec(spec) ?? return None
-    if !result.success -> return None
+    result: process.run_spec(spec) !! return None
+    if !result.success { return None }
     font: result.output.trim()
-    if font.len() == 0 -> return None
+    if font.len() == 0 { return None }
     return Val(font)
 }
 
@@ -152,8 +152,8 @@ shape_with_harfbuzz: fn(font: String, sample: String) -[Exec, Time.Wait]> String
     spec: process.cmd(["hb-shape", "--output-format=json", font, sample])
         .stdout(.Capture)
         .stderr(.Capture)
-    result: process.run_spec(spec) ?? return "unavailable:hb-shape"
-    if !result.success -> return "unavailable:hb-shape"
+    result: process.run_spec(spec) !! return "unavailable:hb-shape"
+    if !result.success { return "unavailable:hb-shape" }
     return result.output.trim()
 }
 
@@ -164,12 +164,12 @@ run: fn() {
     model: train_bpe(corpus)
     bpe_millis: bpe_started.elapsed_millis()
     sample_tokens: encode_text("Hello café नमस्ते سلام", model)
-    if corpus_bytes != 262_144 -> panic("corpus fixture size")
-    if model.merges.len() != 12 -> panic("BPE did not run twelve rounds")
-    if sample_tokens.len() == 0 -> panic("BPE encoder returned no tokens")
+    if corpus_bytes != 262_144 { panic("corpus fixture size") }
+    if model.merges.len() != 12 { panic("BPE did not run twelve rounds") }
+    if sample_tokens.len() == 0 { panic("BPE encoder returned no tokens") }
     // Elapsed times vary per host; the example measures them but prints only
     // the deterministic facts.
-    if bpe_millis < 0 -> panic("BPE clock ran backwards")
+    if bpe_millis < 0 { panic("BPE clock ran backwards") }
     print("bpe bytes={corpus_bytes} words={model.words} merges={model.merges.len()} tokens={model.tokens} sample_tokens={sample_tokens.len()}")
 
     segmented: "Café 👨‍👩‍👦. Привет κόσμε नमस्ते سلام! One. Two?"
@@ -181,27 +181,27 @@ run: fn() {
     if graphemes == 0 || words == 0 || sentences == 0 {
         panic("text segmentation returned no units")
     }
-    if normalized != "Café" -> panic("NFC normalization")
-    if !caseless -> panic("Unicode caseless comparison")
+    if normalized != "Café" { panic("NFC normalization") }
+    if !caseless { panic("Unicode caseless comparison") }
     print("segments bytes={text.byte_count(segmented)} scalars={text.scalar_count(segmented)} graphemes={graphemes} words={words} sentences={sentences}")
     print("normalized={normalized}")
     print("casefold_equal={caseless}")
 
-    scratch: files.temp_dir("jet-foundation-text") ?? panic("text temp dir")
+    scratch: files.temp_dir("jet-foundation-text") !! panic("text temp dir")
     log_path: Path.from(scratch.path).join("logs_25m.txt")
     expected_matches: write_log_fixture(log_path)
     scan: scan_logs(log_path)
-    if scan.bytes != 25_000_000 -> panic("25 MB scan size")
-    if scan.matches != expected_matches -> panic("streaming scan match count")
-    if scan.millis < 0 -> panic("scan clock ran backwards")
+    if scan.bytes != 25_000_000 { panic("25 MB scan size") }
+    if scan.matches != expected_matches { panic("streaming scan match count") }
+    if scan.millis < 0 { panic("scan clock ran backwards") }
     print("scan bytes={scan.bytes} lines={scan.lines} matches={scan.matches}")
 
     // Shaping uses the host's fonts and HarfBuzz build, so glyph ids differ
     // per host: the example checks that a present shaper returns glyph JSON.
     arabic_font: discover_font("ar") ?? ""
     devanagari_font: discover_font("hi") ?? ""
-    arabic_shape: if arabic_font == "" -> "unavailable:font" else -> shape_with_harfbuzz(arabic_font, "سلام")
-    devanagari_shape: if devanagari_font == "" -> "unavailable:font" else -> shape_with_harfbuzz(devanagari_font, "नमस्ते")
+    arabic_shape: if arabic_font == "" { "unavailable:font" } else { shape_with_harfbuzz(arabic_font, "سلام") }
+    devanagari_shape: if devanagari_font == "" { "unavailable:font" } else { shape_with_harfbuzz(devanagari_font, "नमस्ते") }
     if !arabic_shape.starts_with("unavailable:") && !arabic_shape.starts_with("[") {
         panic("Arabic shaping returned no glyph JSON")
     }

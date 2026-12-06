@@ -6,17 +6,17 @@ use {
     time: core.time
 }
 
-bump: fn(cell: Shared<Int>, delta: Int) -> Int Never! {
+bump: fn(cell: Shared<Int>, delta: Int) -> Int {
     ^guard: cell.guard_edit()
     guard.value += delta
     guard.value
 }
 
 threads: fn() -[FS]> Int {
-    text: files.read("/proc/self/status") ?? panic("read status")
+    text: files.read("/proc/self/status") !! panic("read status")
     loop line in text.lines() {
         if line.starts_with("Threads:") {
-            return Int.parse(line.remove_prefix("Threads:").trim()) ?? -1
+            return Int.parse(line.remove_prefix("Threads:").trim()) !! -1
         }
     }
     -1
@@ -24,7 +24,7 @@ threads: fn() -[FS]> Int {
 
 wait_quiesce: fn() -[Exec, Time.Wait]> Bool {
     loop _ in 0..<100 {
-        if tasks.quiesce() -> return true
+        if tasks.quiesce() { return true }
         time.sleep(5ms)
     }
     false
@@ -43,7 +43,7 @@ run: fn() {
     group.spawn("flaky", fn() Err! {
         _: bump(restarts_w, 1)
         _: bump(active_w1, 1)
-        defer { _: bump(active_w1, -1) }
+        #Defer { _: bump(active_w1, -1) }
         if ready_tx1.send(1) == {
             .Ok(_) -> {}
             .Err(_) -> {}
@@ -52,7 +52,7 @@ run: fn() {
     })
     group.spawn("sleeper", fn() Err! {
         _: bump(active_w2, 1)
-        defer { _: bump(active_w2, -1) }
+        #Defer { _: bump(active_w2, -1) }
         if ready_tx2.send(1) == {
             .Ok(_) -> {}
             .Err(_) -> {}
@@ -60,8 +60,8 @@ run: fn() {
         time.sleep(10s)
         Ok()
     })
-    _: ready_rx1.receive() ?? panic("flaky never started")
-    _: ready_rx2.receive() ?? panic("sleeper never started")
+    _: ready_rx1.receive() !! panic("flaky never started")
+    _: ready_rx2.receive() !! panic("sleeper never started")
     group.cancel()
     if group.wait() == {
         .Err(.Canceled) -> print("canceled: true")

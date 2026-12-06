@@ -12,26 +12,26 @@ use {
 }
 
 // The private trace log of one cached run.
-cli_task_access_trace_path: fn(cache_key: String) -[Env]> String Never! {
+cli_task_access_trace_path: fn(cache_key: String) -[Env]> String {
     raw: cache_key.bytes()
-    prefix: String.from_bytes(raw[0..<(if raw.len() < 24 -> raw.len() else -> 24)]) ?? cache_key
+    prefix: String.from_bytes(raw[0..<(if raw.len() < 24 { raw.len() } else { 24 })]) !! cache_key.copy()
     files.join(sys.temp_dir(), "jet-job-access-{sys.pid()}-{prefix}.log")
 }
 
 // Run `argv` in `env` under the file-access tracer, writing `trace_path`.
-cli_run_job_with_access_trace: fn(env: ^ShellEnv, argv: [String], project_dir: String, clean: Bool, silent: Bool, trace_path: String) -[IO, FS, Env, Exec, Time, Time.Wait, Rand]> Int CLIError! {
+cli_run_job_with_access_trace: fn(env: ^ShellEnv, argv: [String], project_dir: String, clean: Bool, silent: Bool, trace_path: String) -[IO, FS, Env, Exec, Time, Time.Wait, Rand, State]> Int CLIError! {
     if !sys.is_linux() {
         return Err(CLIError.Other("strict cached job access tracing is currently supported only on Linux"))
     }
     // A leased `strace` stays a bare name the run resolves through its
     // lease; a host one is found along our bin dirs and the base PATH.
-    tracer: if env.leases_executable("strace") -> "strace" else -> {
-        base_path: if clean -> env_shell_clean_path() else -> sys.get("PATH") ?? ""
-        cli_resolve_executable_path_in("strace", env.host_path(base_path))
+    tracer: if env.leases_executable("strace") { "strace" } else {
+        base_path: if clean { env_shell_clean_path() } else { sys.get("PATH") ?? "" }
+        cli_resolve_executable_path_in("strace", env.host_path(base_path))!
     }
     files.remove(trace_path).drop("a stale trace from an earlier run is replaced")
     ^traced: [String]{tracer, "-f", "-qq", "-e", "trace=%file", "-o", trace_path}
-    loop arg in argv -> traced.push(arg.copy())
+    loop arg in argv { traced.push(arg.copy()) }
     code: if {
         clean && silent -> env.run_clean_command_in_silent(traced, Val(project_dir))
         clean -> env.run_clean_command_in(traced, Val(project_dir))
@@ -45,50 +45,50 @@ cli_run_job_with_access_trace: fn(env: ^ShellEnv, argv: [String], project_dir: S
 }
 
 // Whole-component prefix.
-cli_path_starts_with: fn(path: String, prefix: String) -> Bool Never! {
+cli_path_starts_with: fn(path: String, prefix: String) -> Bool {
     cli_paths.is_relative_to(cli_paths.of(path), cli_paths.of(prefix))
 }
 
 // Every undeclared project path in a finished trace, sorted and unique.
 cli_task_undeclared_accesses: fn(project_dir: String, job_cwd: String, entry: String, metadata: JobMetadata, trace_path: String) -[FS, Env]> [String] CLIError! {
-    trace: files.read(trace_path) ?? return Err(CLIError.Other("couldn't read file-access trace: {err}"))
-    project_root: files.canonicalize(project_dir) ?? return Err(CLIError.Other("couldn't resolve project root for access proof: {err}"))
-    entry_path: files.canonicalize(entry) ?? return Err(CLIError.Other("couldn't resolve job entry for access proof: {err}"))
+    trace: files.read(trace_path) !! return Err(CLIError.Other("couldn't read file-access trace: {err:Debug}"))
+    project_root: files.canonicalize(project_dir) !! return Err(CLIError.Other("couldn't resolve project root for access proof: {err:Debug}"))
+    entry_path: files.canonicalize(entry) !! return Err(CLIError.Other("couldn't resolve job entry for access proof: {err:Debug}"))
     ^declared: [String]{}
     loop input in metadata.inputs {
-        declared.push(cli_job_path(project_dir, Val(input), "input", true))
+        declared.push(cli_job_path(project_dir, Val(input), "input", true)!)
     }
     ^outputs: [String]{}
     loop output in metadata.outputs {
-        outputs.push(cli_job_path(project_dir, Val(output), "output", true))
+        outputs.push(cli_job_path(project_dir, Val(output), "output", true)!)
     }
     git_dir: files.join(project_root, ".git")
     target_dir: files.join(project_root, "target")
     ^unexpected: [String]{}
     loop line in trace.lines() {
         loop raw in cli_strace_paths(line) {
-            joined: if files.is_abs(raw) -> raw else -> files.join(job_cwd, raw)
+            joined: if files.is_abs(raw) { raw } else { files.join(job_cwd, raw) }
             normalized: cli_normalize_trace_path(joined) ?? {
                 shown: joined.replace("\\", "/")
-                if !unexpected.contains(shown) -> unexpected.push(shown)
-                next
+                if !unexpected.contains(shown) { unexpected.push(shown) }
+                skip
             }
-            path: if files.exists(normalized) -> files.canonicalize(normalized) ?? normalized else -> normalized
+            path: if files.exists(normalized) { files.canonicalize(normalized) !! normalized } else { normalized }
             if !cli_path_starts_with(path, project_root) || cli_path_starts_with(path, git_dir) || cli_path_starts_with(path, target_dir) || path == entry_path {
-                next
+                skip
             }
-            if cli_path_covered(path, declared) || cli_path_covered(path, outputs) -> next
+            if cli_path_covered(path, declared) || cli_path_covered(path, outputs) { skip }
             shown: path.replace("\\", "/")
-            if !unexpected.contains(shown) -> unexpected.push(shown)
+            if !unexpected.contains(shown) { unexpected.push(shown) }
         }
     }
     unexpected.sort()
     Ok(unexpected)
 }
 
-cli_path_covered: fn(path: String, allowed: [String]) -> Bool Never! {
+cli_path_covered: fn(path: String, allowed: [String]) -> Bool {
     loop root in allowed {
-        if cli_path_starts_with(path, root) -> return true
+        if cli_path_starts_with(path, root) { return true }
     }
     false
 }
@@ -96,25 +96,25 @@ cli_path_covered: fn(path: String, allowed: [String]) -> Bool Never! {
 // Path component normalization without touching the filesystem:
 // `.` and repeated separators vanish, `..` pops, and a `..` with nothing left
 // to pop is None.
-cli_normalize_trace_path: fn(path: String) -> String? Never! {
+cli_normalize_trace_path: fn(path: String) -> String? {
     absolute: path.starts_with("/")
     ^parts: [String]{}
     loop part in path.split("/") {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." { skip }
         if part == ".." {
-            if parts.len() == 0 -> return None
+            if parts.len() == 0 { return None }
             _: parts.pop()
-            next
+            skip
         }
         parts.push(part)
     }
-    if absolute -> return Val("/{parts.join("/")}")
+    if absolute { return Val("/{parts.join("/")}") }
     Val(parts.join("/"))
 }
 
 // Which argument positions of a traced syscall name file paths. Unknown
 // syscalls expose every quoted top-level argument.
-cli_strace_path_indices: fn(name: String, count: Int) -> [Int] Never! {
+cli_strace_path_indices: fn(name: String, count: Int) -> [Int] {
     if name == {
         "execve" | "open" | "creat" | "stat" | "lstat" | "access" | "readlink" | "unlink" | "rmdir" | "truncate" | "chmod" | "chown" | "lchown" | "mknod" | "mkdir" | "chdir" | "getxattr" | "lgetxattr" | "setxattr" | "lsetxattr" | "listxattr" | "llistxattr" | "removexattr" -> [Int]{0}
         "execveat" | "openat" | "openat2" | "statx" | "newfstatat" | "fstatat64" | "faccessat" | "faccessat2" | "readlinkat" | "unlinkat" | "mkdirat" | "fchmodat" | "fchownat" | "utimensat" -> [Int]{1}
@@ -124,33 +124,33 @@ cli_strace_path_indices: fn(name: String, count: Int) -> [Int] Never! {
         "symlinkat" -> [Int]{0, 2}
         else -> {
             ^all: [Int]{}
-            loop index in 0..<count -> all.push(index)
+            loop index in 0..<count { all.push(index) }
             all
         }
     }
 }
 
 // The file paths one strace line names.
-cli_strace_paths: fn(line: String) -> [String] Never! {
+cli_strace_paths: fn(line: String) -> [String] {
     open: line.split_once("(") ?? return [String]{}
     words: trust_text_words(open.before)
-    if words.len() == 0 -> return [String]{}
+    if words.len() == 0 { return [String]{} }
     name: words[words.len() - 1]
     args: cli_strace_argument_tokens(open.after)
     ^paths: [String]{}
     loop index in cli_strace_path_indices(name, args.len()) {
-        if index >= args.len() -> next
-        quoted: cli_strace_quoted_argument(args[index]) ?? next
-        decoded: cli_decode_strace_string(quoted) ?? next
-        if decoded.len() == 0 || decoded == "?".bytes() -> next
-        paths.push(String.from_bytes(decoded) ?? next)
+        if index >= args.len() { skip }
+        quoted: cli_strace_quoted_argument(args[index]) ?? skip
+        decoded: cli_decode_strace_string(quoted) ?? skip
+        if decoded.len() == 0 || decoded == "?".bytes() { skip }
+        paths.push(String.from_bytes(decoded) !! skip)
     }
     paths
 }
 
 // Top-level syscall arguments. Nested strings, such as `execve`'s argv
 // array, stay inside one argument so they cannot be mistaken for paths.
-cli_strace_argument_tokens: fn(text: String) -> [String] Never! {
+cli_strace_argument_tokens: fn(text: String) -> [String] {
     raw: text.bytes()
     ^tokens: [String]{}
     ^start: 0
@@ -166,20 +166,20 @@ cli_strace_argument_tokens: fn(text: String) -> [String] Never! {
                 code == 34 -> quoted = false
                 else -> {}
             }
-            next
+            skip
         }
         if {
             code == 34 -> quoted = true
             code == 91 || code == 123 -> depth += 1
             code == 93 || code == 125 -> {
-                if depth > 0 -> depth -= 1
+                if depth > 0 { depth -= 1 }
             }
             code == 44 && depth == 0 -> {
-                tokens.push(String.from_bytes(raw[start..<index]) ?? "")
+                tokens.push(String.from_bytes(raw[start..<index]) !! panic("cli_strace_argument_tokens: splitting at an ASCII comma keeps UTF-8 valid"))
                 start = index + 1
             }
             code == 41 && depth == 0 -> {
-                tokens.push(String.from_bytes(raw[start..<index]) ?? "")
+                tokens.push(String.from_bytes(raw[start..<index]) !! panic("cli_strace_argument_tokens: splitting at an ASCII paren keeps UTF-8 valid"))
                 break
             }
             else -> {}
@@ -189,9 +189,9 @@ cli_strace_argument_tokens: fn(text: String) -> [String] Never! {
 }
 
 // The contents of a leading quoted argument, still escaped.
-cli_strace_quoted_argument: fn(argument: String) -> String? Never! {
+cli_strace_quoted_argument: fn(argument: String) -> String? {
     raw: argument.trim().bytes()
-    if raw.len() == 0 || (Int{raw[0]}) != 34 -> return None
+    if raw.len() == 0 || (Int{raw[0]}) != 34 { return None }
     ^escaped: false
     loop index in 1..<raw.len() {
         code: Int{raw[index]}
@@ -199,7 +199,7 @@ cli_strace_quoted_argument: fn(argument: String) -> String? Never! {
             escaped -> escaped = false
             code == 92 -> escaped = true
             code == 34 -> {
-                text: String.from_bytes(raw[1..<index]) ?? return None
+                text: String.from_bytes(raw[1..<index]) !! return None
                 return Val(text)
             }
             else -> {}
@@ -210,7 +210,7 @@ cli_strace_quoted_argument: fn(argument: String) -> String? Never! {
 
 // Decode strace's C-style escapes (`\n`, `\x20`, octal `\303\251`, …) back
 // to the original path bytes.
-cli_decode_strace_string: fn(text: String) -> [U8]? Never! {
+cli_decode_strace_string: fn(text: String) -> [U8]? {
     raw: text.bytes()
     ^decoded: [U8]{}
     ^index: 0
@@ -218,10 +218,10 @@ cli_decode_strace_string: fn(text: String) -> [U8]? Never! {
         if (Int{raw[index]}) != 92 {
             decoded.push(raw[index])
             index += 1
-            next
+            skip
         }
         index += 1
-        if index >= raw.len() -> return None
+        if index >= raw.len() { return None }
         escaped: Int{raw[index]}
         if {
             escaped == 97 -> decoded.push(U8{7})
@@ -232,7 +232,7 @@ cli_decode_strace_string: fn(text: String) -> [U8]? Never! {
             escaped == 116 -> decoded.push(U8{9})
             escaped == 118 -> decoded.push(U8{11})
             escaped == 120 -> {
-                if index + 2 >= raw.len() -> return None
+                if index + 2 >= raw.len() { return None }
                 high: cli_hex_digit(Int{raw[index + 1]}) ?? return None
                 low: cli_hex_digit(Int{raw[index + 2]}) ?? return None
                 decoded.push(U8{high * 16 + low})
@@ -243,7 +243,7 @@ cli_decode_strace_string: fn(text: String) -> [U8]? Never! {
                 ^consumed: 1
                 loop consumed < 3 && index + consumed < raw.len() {
                     next_code: Int{raw[index + consumed]}
-                    if next_code < 48 || next_code > 55 -> break
+                    if next_code < 48 || next_code > 55 { break }
                     value = (value * 8 + next_code - 48) %% 256
                     consumed += 1
                 }
@@ -259,9 +259,9 @@ cli_decode_strace_string: fn(text: String) -> [U8]? Never! {
     Val(decoded)
 }
 
-cli_hex_digit: fn(code: Int) -> Int? Never! {
-    if code >= 48 && code <= 57 -> return Val(code - 48)
-    if code >= 97 && code <= 102 -> return Val(code - 87)
-    if code >= 65 && code <= 70 -> return Val(code - 55)
+cli_hex_digit: fn(code: Int) -> Int? {
+    if code >= 48 && code <= 57 { return Val(code - 48) }
+    if code >= 97 && code <= 102 { return Val(code - 87) }
+    if code >= 65 && code <= 70 { return Val(code - 55) }
     None
 }

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { int64_t tag; } Enum;
 typedef struct { const char *data; int64_t len, capacity; } Text;
 _Static_assert(sizeof(Enum) == 8, "canonical native enum8");
@@ -13,13 +14,13 @@ extern void jet_rt_string_drop(Text *);
 extern Enum *jet_rt_handle_clone_jet_service_restart(const Enum *);
 extern void jet_rt_handle_drop_jet_service_restart(Enum *);
 extern bool jet_rt_handle_eq_jet_service_restart(const Enum *, const Enum *);
-extern Text *jet_rt_handle_show_jet_service_restart(const Enum *);
-extern Text *jet_rt_handle_display_jet_service_restart(const Enum *);
+JET_STRING_INTO(jet_rt_handle_show_jet_service_restart, const Enum *)
+JET_STRING_INTO(jet_rt_handle_display_jet_service_restart, const Enum *)
 extern Enum *jet_rt_handle_clone_jet_service_delivery(const Enum *);
 extern void jet_rt_handle_drop_jet_service_delivery(Enum *);
 extern bool jet_rt_handle_eq_jet_service_delivery(const Enum *, const Enum *);
-extern Text *jet_rt_handle_show_jet_service_delivery(const Enum *);
-extern Text *jet_rt_handle_display_jet_service_delivery(const Enum *);
+JET_STRING_INTO(jet_rt_handle_show_jet_service_delivery, const Enum *)
+JET_STRING_INTO(jet_rt_handle_display_jet_service_delivery, const Enum *)
 static void *watched;
 static unsigned frees, intercepted;
 // The checked heap reports every free it accepts here, the runtime's own
@@ -28,15 +29,18 @@ static void observe_free(void *pointer, int64_t bytes, int64_t align) {
     ++intercepted;
     if (pointer == watched) { assert(bytes == 8 && align == 8); assert(++frees == 1); }
 }
-static void text(Text *value, const char *expected) {
-    assert(value->len == (int64_t)strlen(expected));
-    assert(memcmp(value->data, expected, (size_t)value->len) == 0);
-    jet_rt_string_drop(value);
+// A rendering is a String value the caller owns; a variant's fixed name holds
+// no heap block (inline or static).
+static void text(JetString value, const char *expected) {
+    assert(jet_string_len(&value) == (int64_t)strlen(expected));
+    assert(memcmp(jet_string_data(&value), expected, strlen(expected)) == 0);
+    assert(jet_string_owner(&value) == 0);
+    jet_rt_string_drop((Text *)(void *)&value);
 }
 static void family(int64_t count, const char *const *labels,
                    Enum *(*clone)(const Enum *), void (*drop)(Enum *),
                    bool (*eq)(const Enum *, const Enum *),
-                   Text *(*show)(const Enum *), Text *(*display)(const Enum *)) {
+                   JetString (*show)(const Enum *), JetString (*display)(const Enum *)) {
     for (int64_t tag = 0; tag < count; ++tag) {
         Enum value = {tag};
         Enum *owned = clone(&value);
@@ -47,9 +51,7 @@ static void family(int64_t count, const char *const *labels,
         }
         value.tag = (tag + 1) % count;
         assert(owned->tag == tag && !eq(&value, owned));
-        Text *a = show(owned), *b = display(owned);
-        assert(a != b);
-        text(a, labels[tag]); text(b, labels[tag]);
+        text(show(owned), labels[tag]); text(display(owned), labels[tag]);
         watched = owned; frees = 0;
         drop(owned);
         assert(frees == 1); watched = NULL;

@@ -4,26 +4,55 @@
 // Decoding is strict RFC 4648: uppercase symbols, complete padding, zero
 // unused bits, no whitespace; errors read `invalid base32 at byte <N>: <reason>`.
 
+use core.prelude.[Transient]
+
 #Error
 Base32Error: struct {
     reason: String,
 
     impl Display {
-        display: fn(self) -> String { self.reason }
+        display: fn(self) -> String { "Invalid base32 data." }
     }
 
     impl Debug {
-        debug: fn(^^self) -> String { self.reason }
+        debug: fn(self) -> String { "base32 error: {self.reason}" }
     }
 
-    new: fn(reason: String) -> Base32Error Never! { Base32Error{reason: reason} }
+    /// An error carrying `reason`; its display is fixed, its debug names it.
+    ///
+    /// ```jet
+    /// err: Base32Error.new("bad padding")
+    /// err.display() // => Invalid base32 data.
+    /// err.debug() // => base32 error: bad padding
+    /// err.transient() // => false
+    /// ```
+    new: fn(reason: String) -> Base32Error { Base32Error{reason: reason.copy()} }
+
+    // The same text never decodes on a second try.
+    impl Transient {
+        transient: fn(self) -[]> Bool { false }
+    }
 }
 
-encode: fn(data: [U8]) -> String Never! {
+#Test("Base32Error is never transient") {
+    assert(!Base32Error.new("bad padding").transient())
+}
+
+/// `data` in the RFC 4648 Base32 alphabet, padded with `=` to a multiple of 8.
+///
+/// ```jet
+/// encode("foo".bytes()) // => MZXW6===
+/// ```
+encode: fn(data: [U8]) -> String {
     encode_alphabet(data, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
 }
 
 /// Decode the canonical padded RFC 4648 alphabet.
+///
+/// ```jet
+/// (decode("MZXW6===") !! [U8]{}) == "foo".bytes() // => true
+/// decode("mzxw6===") == .Err(_) // => true
+/// ```
 decode: fn(text: String) -> [U8] Base32Error! {
     raw: text.bytes()
     ^count: 0
@@ -39,16 +68,16 @@ decode: fn(text: String) -> [U8] Base32Error! {
             return Err(decode_error(i, "ASCII whitespace is not allowed"))
         }
         if n == 61 {
-            if pad_start < 0 -> pad_start = i
+            if pad_start < 0 { pad_start = i }
             padding += 1
-            next
+            skip
         }
-        if pad_start >= 0 -> return Err(decode_error(i, "padding may appear only at the end"))
+        if pad_start >= 0 { return Err(decode_error(i, "padding may appear only at the end")) }
         ^value: -1
-        if n >= 65 && n <= 90 -> value = n - 65 else if n >= 50 && n <= 55 -> value = n - 50 + 26
+        if n >= 65 && n <= 90 { value = n - 65 } else if n >= 50 && n <= 55 { value = n - 50 + 26 }
         if value < 0 {
             digits: "0123456789ABCDEF".bytes()
-            pair: String.from_bytes([U8]{digits[n >> 4], digits[n & 15]}) ?? ""
+            pair: String.from_bytes([U8]{digits[n >> 4], digits[n & 15]}) !! panic("core.encoding.base32.decode: Core-built text is not UTF-8: {err:Debug}")
             return Err(decode_error(i, "byte 0x{pair} is not in the base32 alphabet"))
         }
         last = i
@@ -61,8 +90,8 @@ decode: fn(text: String) -> [U8] Base32Error! {
         }
         buffer &= ((1 << bits) - 1)
     }
-    if count == 0 && padding == 0 -> return Ok(out)
-    eof: if pad_start >= 0 -> pad_start else -> last + 1
+    if count == 0 && padding == 0 { return Ok(out) }
+    eof: if pad_start >= 0 { pad_start } else { last + 1 }
     remainder: (count + padding) %% 8
     if remainder == 1 {
         return Err(decode_error(eof, "encoded length cannot represent whole bytes"))
@@ -71,7 +100,7 @@ decode: fn(text: String) -> [U8] Base32Error! {
         return Err(decode_error(eof, "expected {8 - remainder} padding characters"))
     }
     tail: count %% 8
-    expected: if tail == 2 -> 6 else if tail == 4 -> 4 else if tail == 5 -> 3 else if tail == 7 -> 1 else -> 0
+    expected: if tail == 2 { 6 } else if tail == 4 { 4 } else if tail == 5 { 3 } else if tail == 7 { 1 } else { 0 }
     if padding > 0 {
         if tail == 0 || (padding > expected && expected > 0) {
             return Err(decode_error(pad_start, "unexpected padding"))
@@ -85,35 +114,62 @@ decode: fn(text: String) -> [U8] Base32Error! {
         }
         return Err(decode_error(eof, "expected {expected} padding characters"))
     }
-    if bits > 0 && buffer != 0 -> return Err(decode_error(last, "non-zero unused bits"))
+    if bits > 0 && buffer != 0 { return Err(decode_error(last, "non-zero unused bits")) }
     Ok(out)
 }
 
-is_base32: fn(text: String) -> Bool Never! { decode(text) == .Ok(_) }
+/// Whether `text` decodes as strict padded Base32.
+///
+/// ```jet
+/// is_base32("MZXW6===") // => true
+/// is_base32("MZXW6") // => false
+/// ```
+is_base32: fn(text: String) -> Bool { decode(text) == .Ok(_) }
 
-b32encode: fn(data: [U8]) -> String Never! { encode(data) }
+/// Python `base64.b32encode`: `encode`.
+///
+/// ```jet
+/// b32encode("fo".bytes()) // => MZXQ====
+/// ```
+b32encode: fn(data: [U8]) -> String { encode(data) }
 
-b32decode: fn(text: String) -> [U8] Base32Error! { decode(text) }
+/// Python `base64.b32decode`: `decode`.
+///
+/// ```jet
+/// (b32decode("MZXQ====") !! [U8]{}) == "fo".bytes() // => true
+/// ```
+b32decode: fn(text: String) -> [U8] Base32Error! { decode(text)! }
 
-b32hexencode: fn(data: [U8]) -> String Never! {
+/// `data` in the RFC 4648 extended-hex alphabet `0-9A-V`, padded.
+///
+/// ```jet
+/// b32hexencode("foobar".bytes()) // => CPNMUOJ1E8======
+/// ```
+b32hexencode: fn(data: [U8]) -> String {
     encode_alphabet(data, "0123456789ABCDEFGHIJKLMNOPQRSTUV")
 }
 
+/// Decode padded extended-hex Base32 text.
+///
+/// ```jet
+/// (b32hexdecode("CPNMUOJ1E8======") !! [U8]{}) == "foobar".bytes() // => true
+/// b32hexdecode("cpnm") == .Err(_) // => true
+/// ```
 b32hexdecode: fn(text: String) -> [U8] Base32Error! {
     standard: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".bytes()
     ^canonical: [U8]{}
     loop b in text.bytes() {
         n: Int{b}
-        if n >= 48 && n <= 57 -> canonical.push(standard[n - 48]) else if n >= 65 && n <= 86 {
+        if n >= 48 && n <= 57 { canonical.push(standard[n - 48]) } else if n >= 65 && n <= 86 {
             canonical.push(standard[n - 65 + 10])
         } else if n == 61 { canonical.push(b) } else {
             return Err(Base32Error{reason: "invalid Base32hex character"})
         }
     }
-    decode(String.from_bytes(canonical) ?? "")
+    decode(String.from_bytes(canonical) !! panic("core.encoding.base32.b32hexdecode: Core-built text is not UTF-8: {err:Debug}"))!
 }
 
-encode_alphabet: fn(data: [U8], alphabet: String) -> String Never! {
+priv encode_alphabet: fn(data: [U8], alphabet: String) -> String {
     chars: alphabet.bytes()
     ^out: [U8]{}
     ^buffer: 0
@@ -127,9 +183,9 @@ encode_alphabet: fn(data: [U8], alphabet: String) -> String Never! {
         }
         buffer &= ((1 << bits) - 1)
     }
-    if bits > 0 -> out.push(chars[(buffer << (5 - bits)) & 31])
-    loop out.len() %% 8 != 0 -> out.push(U8{61})
-    String.from_bytes(out) ?? ""
+    if bits > 0 { out.push(chars[(buffer << (5 - bits)) & 31]) }
+    loop out.len() %% 8 != 0 { out.push(U8{61}) }
+    String.from_bytes(out) !! panic("core.encoding.base32.encode_alphabet: Core-built text is not UTF-8: {err:Debug}")
 }
 
 #Test("base32 encoder vectors") {
@@ -143,12 +199,12 @@ encode_alphabet: fn(data: [U8], alphabet: String) -> String Never! {
     assert(b32hexencode("foobar".bytes()) == "CPNMUOJ1E8======")
 }
 
-decode_error: fn(offset: Int, reason: String) -> Base32Error Never! {
+priv decode_error: fn(offset: Int, reason: String) -> Base32Error {
     Base32Error{reason: "invalid base32 at byte {offset}: {reason}"}
 }
 
 #Test("base32 strict decode") {
-    assert_eq(decode("MZXW6===") ?? panic("padded base32 decodes"), "foo".bytes())
+    assert_eq(decode("MZXW6===") !! panic("padded base32 decodes"), "foo".bytes())
     assert(decode("mzxw6") == .Err(_))
     assert(decode("MY") == .Err(_))
     assert(decode("MZ======") == .Err(_))

@@ -56,20 +56,20 @@ host_stdio_text_failure: fn(text: I64, newline: Bool, stderr: Bool, flush: Bool)
     // `text` lends an E4 header and its bytes for this synchronous write.
     bytes: rt_text_data(text)
     length: rt_text_len(text)
-    if !stderr -> return host_stdout_write(bytes, length, newline, flush)
-    if newline -> return host_stderr_line(bytes, length)
+    if !stderr { return host_stdout_write(bytes, length, newline, flush) }
+    if newline { return host_stderr_line(bytes, length) }
     host_stderr_write(bytes, length)
 }
 
 // `bytes` lends `length` packed (RT_HOST_U8_STRIDE) U8 elements.
 host_stdio_bytes_failure: fn(bytes: I64, length: I64, stderr: Bool, flush: Bool) -> I64 {
-    if stderr -> return host_stderr_write(bytes, length)
+    if stderr { return host_stderr_write(bytes, length) }
     host_stdout_write(bytes, length, false, flush)
 }
 
 // stderr has no pending buffer; its flush drains stdout ahead of it.
 host_stdio_flush_failure: fn(stderr: Bool) -> I64 {
-    if stderr -> return host_stderr_write(I64{0}, I64{0})
+    if stderr { return host_stderr_write(I64{0}, I64{0}) }
     host_lock()
     failure: host_stdout_flush_locked()
     host_unlock()
@@ -79,16 +79,16 @@ host_stdio_flush_failure: fn(stderr: Bool) -> I64 {
 // Kernel errno and a separate WriteZero fact, for runtime-internal callers.
 host_stdio_facts: fn(failure: I64, errno: I64, write_zero: I64) {
     // The caller lends the tuple's exact-Int word and Bool byte outputs.
-    rt_text_store(errno, if (failure < I64{0} && failure != HOST_WRITE_ZERO) -> wrapping(I64{0} - failure) else -> I64{0})
-    rt_text_put(write_zero, if (failure == HOST_WRITE_ZERO) -> I64{1} else -> I64{0})
+    rt_text_store(errno, if (failure < I64{0} && failure != HOST_WRITE_ZERO) { wrapping(I64{0} - failure) } else { I64{0} })
+    rt_text_put(write_zero, if (failure == HOST_WRITE_ZERO) { I64{1} } else { I64{0} })
 }
 
 // Core term's Option<String> route carrier: 1 and an owned cause in `some`
 // on failure, 0 and `some` untouched on success.
 host_stdio_option_cause: fn(failure: I64, some: I64) -> I64 {
     if (failure == I64{0}) { return I64{0} }
-    // `some` lends the route's zeroed Text out slot.
-    rt_text_store(some, host_stdio_cause(failure))
+    // `some` lends the route's zeroed Text out cell.
+    jet_rt_string_builder_finish_into(some, host_stdio_cause(failure))
     I64{1}
 }
 
@@ -143,7 +143,10 @@ host_stdio_option_cause: fn(failure: I64, some: I64) -> I64 {
 
 #Export(c) jet_term_stderr_is_terminal: fn() -> Bool { host_is_tty(I64{2}) }
 
-#Export(c) jet_sys_errno_text_raw: fn(errno: I64) -> I64 {
+#Export(c) jet_sys_errno_text_raw_into: fn(out: I64, errno: I64) { jet_rt_string_builder_finish_into(out, rt_sys_errno_text(errno)) }
+
+// jet_sys_errno_text_raw_into's text as a fresh handle, 0 after a stop.
+rt_sys_errno_text: fn(errno: I64) -> I64 {
     native: host_i32(errno)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     host_errno_cause(native)

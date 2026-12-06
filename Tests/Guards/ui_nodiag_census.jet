@@ -1,0 +1,202 @@
+use nodiag_files: core.files
+
+// Guard: the no-diagnostic census (Tests/ui_nodiag_census.tsv) holds every UI
+// row the port once ledgered because Jet reported nothing for its expected
+// diagnostic, and each row stays in the state the census records:
+//
+//   REPORTED    the fixture's snapshot opens a report for every expected
+//               code and no known-failing row owns it, so the ui suite
+//               proves Jet reports it
+//   MISSING     a known-failing ledger row owns it; the guard prints the
+//               owning card, and a fixed row is recorded REPORTED
+//   RERECORDED  the expectation contradicts the spec: the snapshot holds the
+//               recorded reports instead (`clean`: none), and the reason
+//               cites the rule
+//   REMOVED     the fixture is gone, and the reason names the deleting commit
+//
+// A row whose snapshot drifts, whose ledger row appears or goes, or whose
+// fixture is deleted fails here until the census records its new state, so
+// no row leaves the census silently.
+NODIAG_CENSUS: "Tests/ui_nodiag_census.tsv"
+
+NODIAG_LEDGER: "Tests/known-failing.tsv"
+
+NodiagRow: struct {
+    row: String,
+    codes: [String],
+    state: String,
+    now: [String],
+    reason: String,
+}
+
+// One census line: row, codes, state, now, reason, tab-separated; `-` is an
+// empty codes or now list.
+nodiag_parse: fn(text: String) -> [NodiagRow] {
+    ^rows: [NodiagRow]{}
+    loop raw in text.split("\n") {
+        if raw == "" || raw.starts_with("#") { skip }
+        fields: raw.split("\t").to_list()
+        assert(fields.len() == 5, "census line `{raw}` needs five tab-separated fields")
+        ^codes: [String]{}
+        if fields[1] != "-" {
+            loop code in fields[1].split(",") { codes.push(code.copy()) }
+        }
+        ^now: [String]{}
+        if fields[3] != "-" {
+            loop name in fields[3].split(" ") { now.push(name.copy()) }
+        }
+        rows.push(NodiagRow{row: fields[0].copy(), codes: codes, state: fields[2].copy(), now: now, reason: fields[4].copy()})
+    }
+    rows
+}
+
+// The known-failing ledger's rows by id: each maps to its owning card.
+nodiag_ledger: fn(text: String) -> [String:String] {
+    ^ledger: [String:String]{}
+    loop raw in text.split("\n") {
+        line: raw.trim()
+        if line.copy() == "" || line.starts_with("#") { skip }
+        fields: line.copy().split("\t").to_list()
+        if fields.len() != 3 || ledger.get(fields[0]) != None { skip }
+        ledger[fields[0].copy()] = fields[1].copy()
+    }
+    ledger
+}
+
+// The card of the ledger row that owns a census row, or "": the ui kit
+// matches a row id to the entry path itself, the path without `.jet`, or a
+// project's directory.
+nodiag_ledger_card: fn(ledger: [String:String], row: String) -> String {
+    loop id in [String]{"{row}", "{row}.jet", "{row}/run.jet", "{row}/run", "{row}/main.jet", "{row}/main"} {
+        if ledger.get(id) == .Val(card) { return card.copy() }
+    }
+    ""
+}
+
+// Whether the census row's fixture exists: a loose `.jet` file or a project
+// directory with its entry.
+nodiag_fixture_exists: fn(row: String) -> Bool {
+    nodiag_files.exists("{row}.jet") || nodiag_files.exists("{row}/run.jet") || nodiag_files.exists("{row}/main.jet")
+}
+
+// The snapshot the ui kit compares the row against (kit_ui_collect): a
+// project's `stderr`, a workspace's `<dir>.stderr`, a lint row's `.warn`, a
+// loose row's `.stderr`.
+nodiag_snapshot_path: fn(row: String) -> String {
+    if nodiag_files.exists("{row}/run.jet") || nodiag_files.exists("{row}/main.jet") { return "{row}/stderr" }
+    if row.ends_with("/workspace") { return "{dc_slice(row, 0, row.count_bytes() - 10)}.stderr" }
+    if row.starts_with("Tests/UILint/") { return "{row}.warn" }
+    "{row}.stderr"
+}
+
+// Whether a report opener in `reported` is a registered row for `code`.
+nodiag_carries: fn(registry: [DcRow], reported: [String], code: String) -> Bool {
+    loop entry in registry {
+        if entry.code == code && dc_has(reported, entry.name) { return true }
+    }
+    false
+}
+
+// What is wrong with one census row, given whether its fixture exists, the
+// card of the ledger row owning it ("" for none) and its snapshot text.
+nodiag_row_problems: fn(entry: NodiagRow, exists: Bool, card: String, snapshot: String?, registry: [DcRow]) -> [String] {
+    ^problems: [String]{}
+    row: entry.row
+    if entry.state == "REMOVED" {
+        if exists { problems.push("{row} is recorded REMOVED, but its fixture exists") }
+        if entry.reason == "-" { problems.push("{row} is REMOVED without the commit that deleted it") }
+        return problems
+    }
+    if !exists {
+        problems.push("{row} has no fixture: record it REMOVED with the commit that deleted it")
+        return problems
+    }
+    if entry.state == "MISSING" {
+        if card == "" { problems.push("{row} is MISSING, but no known-failing row owns it: fix the check, or ledger the row to the card that owns the fix") }
+        return problems
+    }
+    if card != "" {
+        problems.push("{row} is known-failing ({card}): record it MISSING")
+        return problems
+    }
+    text: snapshot.copy() ?? {
+        problems.push("{row} has no snapshot at {nodiag_snapshot_path(row)}")
+        return problems
+    }
+    reported: dc_report_codes(text)
+    ^carried: entry.codes.len() > 0
+    loop code in entry.codes {
+        if !nodiag_carries(registry, reported, code) { carried = false }
+    }
+    if entry.state == "REPORTED" {
+        loop code in entry.codes {
+            if !nodiag_carries(registry, reported, code) {
+                problems.push("{row} no longer reports {code}: fix the check, or record the row MISSING (ledgered) or RERECORDED (with its spec citation)")
+            }
+        }
+        if entry.codes.len() == 0 { problems.push("{row} is REPORTED with no expected code") }
+    } else if entry.state == "RERECORDED" {
+        if carried { problems.push("{row} reports every expected code ({entry.codes.join(",")}) again: record it REPORTED") }
+        if entry.reason == "-" { problems.push("{row} is RERECORDED without its reason and spec citation") }
+        if entry.now == [String]{"clean"} {
+            if reported.len() > 0 { problems.push("{row} is recorded clean, but its snapshot reports {reported.join(", ")}") }
+        } else {
+            if entry.now.len() == 0 { problems.push("{row} is RERECORDED without the reports its snapshot holds") }
+            loop name in entry.now {
+                if !dc_has(reported, name) { problems.push("{row} is recorded as reporting {name}, but its snapshot does not") }
+            }
+        }
+    } else {
+        problems.push("{row} has unknown state `{entry.state}`")
+    }
+    problems
+}
+
+#Test("ui_nodiag_census") {
+    guards_enter_root()
+    rows: nodiag_parse(dc_read(NODIAG_CENSUS))
+    assert(rows.len() > 100, "the census must be readable")
+    ledger: nodiag_ledger(dc_read(NODIAG_LEDGER))
+    registry: dc_registered_rows()
+    ^problems: [String]{}
+    ^seen: [String]{}
+    ^missing: [String]{}
+    ^reported: 0
+    ^rerecorded: 0
+    ^removed: 0
+    loop entry in rows {
+        if dc_has(seen, entry.row) { problems.push("{entry.row} appears twice in the census") }
+        seen.push(entry.row.copy())
+        exists: nodiag_fixture_exists(entry.row)
+        card: nodiag_ledger_card(ledger, entry.row)
+        path: nodiag_snapshot_path(entry.row)
+        ^snapshot: String?{None}
+        if exists && nodiag_files.exists(path) { snapshot = Val(dc_read(path)) }
+        loop problem in nodiag_row_problems(entry, exists, card, snapshot, registry) { problems.push(problem) }
+        if entry.state == "REPORTED" { reported += 1 }
+        if entry.state == "RERECORDED" { rerecorded += 1 }
+        if entry.state == "REMOVED" { removed += 1 }
+        if entry.state == "MISSING" { missing.push("  {entry.row} ({entry.codes.join(",")}): {card}") }
+    }
+    print("ui_nodiag_census: {rows.len()} rows: {reported} REPORTED, {missing.len()} MISSING, {rerecorded} RERECORDED, {removed} REMOVED")
+    if missing.len() > 0 { print("MISSING rows, each owned by its known-failing card:\n{missing.join("\n")}") }
+    assert_eq(problems.join("\n"), "")
+}
+
+#Test("ui_nodiag_census classifies planted rows") {
+    registry: [DcRow]{DcRow{name: "Jet.UnknownName", code: "E0100"}, DcRow{name: "Jet.UseAfterMove", code: "E0121"}}
+    reports: "Error: Jet.UnknownName: There is no `x`\n"
+    reported: NodiagRow{row: "R", codes: [String]{"E0100"}, state: "REPORTED", now: [String]{}, reason: "-"}
+    assert_eq(nodiag_row_problems(reported, true, "", Val(reports), registry), [String]{})
+    drifted: NodiagRow{row: "R", codes: [String]{"E0121"}, state: "REPORTED", now: [String]{}, reason: "-"}
+    assert_eq(nodiag_row_problems(drifted, true, "", Val(reports), registry).len(), 1)
+    assert_eq(nodiag_row_problems(drifted, true, "the card", Val(reports), registry), [String]{"R is known-failing (the card): record it MISSING"})
+    unowned: NodiagRow{row: "R", codes: [String]{"E0121"}, state: "MISSING", now: [String]{}, reason: "cause"}
+    assert_eq(nodiag_row_problems(unowned, true, "", Val(reports), registry).len(), 1)
+    clean: NodiagRow{row: "R", codes: [String]{"E0121"}, state: "RERECORDED", now: [String]{"clean"}, reason: "spec.md:1"}
+    assert_eq(nodiag_row_problems(clean, true, "", Val("(no errors)\n"), registry), [String]{})
+    assert_eq(nodiag_row_problems(clean, true, "", Val(reports), registry).len(), 1)
+    gone: NodiagRow{row: "R", codes: [String]{"E0121"}, state: "REPORTED", now: [String]{}, reason: "-"}
+    assert_eq(nodiag_row_problems(gone, false, "", None, registry).len(), 1)
+    assert_eq(nodiag_parse("# header\nTests/UI/a\tE0100,E0121\tRERECORDED\tJet.A Jet.B\twhy\n")[0].now, [String]{"Jet.A", "Jet.B"})
+}

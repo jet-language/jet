@@ -1,77 +1,38 @@
 // Statements and their parser/semantic support records.
 
-Stmt: enum {
-    Expr(expr: Expr),
-    Val(binding: Binding),
-    Assign(target: LValue, op: BinOp?, op_span: Span, value: Expr),
-    Return(value: Expr?, span: Span),
-    While(cond: Expr, body: [Stmt], span: Span, arrow_body: Bool, label: NamedSpan?),
-    For(var: String, var_span: Span, var2: NamedSpan?, kind: ForKind, body: [Stmt], span: Span, arrow_body: Bool, label: NamedSpan?, auto_vectorization: AutoVectorizationFacts?),
-    Switch(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?, span: Span),
-    Break(span: Span),
-    BreakValue(value: Expr, span: Span),
-    Continue(span: Span),
-    BreakLabel(name: String, span: Span),
-    BreakLabelValue(name: String, name_span: Span, value: Expr, span: Span),
-    ContinueLabel(name: String, span: Span),
-    Loop(body: [Stmt], span: Span, arrow_body: Bool, label: NamedSpan?),
-    CountedLoop(init: Binding, cond: Expr, step: Stmt?, body: [Stmt], span: Span, arrow_body: Bool, label: NamedSpan?),
-    Unsafe(audit: String?, audit_expr: Expr?, body: [Stmt], span: Span),
-    Impure(reason: String?, reason_expr: Expr?, body: [Stmt], span: Span),
-    Reactive(body: [Stmt], span: Span),
-    Shield(body: [Stmt], span: Span),
-    Switched(marker: Marker, body: [Stmt], span: Span),
-    Region(name: String, name_span: Span, body: [Stmt], span: Span),
-    Policy(declarations: [PolicyDeclaration], body: [Stmt], span: Span),
-    TaskGroup(name: String, name_span: Span, args: TaskGroupArgs, body: [Stmt], span: Span),
-    Layout(name: String, name_span: Span, body: [Stmt], span: Span),
-    AuthorityScope(caps: [NamedSpan], caps_span: Span, binding: NamedSpan?, body: [Stmt], span: Span),
-    ComptimeIf(cond: Expr, cond_span: Span, then_body: [Stmt], else_body: [Stmt]?, span: Span, selected_then: Bool?),
-    ComptimeSwitch(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?, span: Span),
-    ComptimeBlock(body: [Stmt], is_template_loop: Bool, span: Span),
-    ContextBlock(fields: [ContextField], body: [Stmt], span: Span),
-    Live(body: [Stmt], span: Span),
-    AssumeDet(reason: String, reason_expr: Expr, body: [Stmt], span: Span),
-    Transact(name: String?, name_span: Span?, body: [Stmt], implicit: Bool, span: Span),
-    Yield(value: Expr, span: Span),
-    ScopeMember(name: String, name_span: Span, args: [Expr], args_span: Span?, body: [Stmt], dsl: Bool, dot_span: Span, span: Span),
-    DeferClose(close: Expr, span: Span),
-    Defer(body: [Stmt], span: Span),
-}
-
-// `defer statement` or `defer { … }`: the body runs when its block ends,
-// on every exit, latest defer first.
 
 IfStmt: struct {
-    cond: Expr,
-    then_body: [Stmt],
+    cond: ExprNode,
+    then_body: [StmtNode],
     else_branch: ElseBranch?,
     span: Span,
 }
 
 ElseBranch: enum {
     ElseIf(branch: IfStmt),
-    Else(body: [Stmt]),
+    Else(body: [StmtNode]),
 }
 
-// `task.group g(limit: n, stack: bytes) { … }`: either argument may be left out.
+// `g: #Task(.Group, limit: n, stack: bytes) { … }`: either argument may be left out.
 TaskGroupArgs: struct {
-    limit: Expr?{None},
-    stack: Expr?{None},
+    limit: ExprNode?{None},
+    stack: ExprNode?{None},
 }
 
 SwitchArm: struct {
-    cond: Expr,
-    body: [Stmt],
+    cond: ExprNode,
+    body: [StmtNode],
     span: Span,
-    // `#Through` after the body: the next arm's body runs after this one.
+    // `#Through` before the arm: the next arm's body runs after this one.
     through: Span?{None},
 }
 
 ContextField: struct {
-    name: String,
-    value: Expr,
+    name: Name,
+    value: ExprNode,
     span: Span,
+    borrowed: Bool{false},
+    mark_span: Span?{None},
 }
 
 PolicyDeclaration: struct {
@@ -102,19 +63,11 @@ PolicyKey: enum {
     LinkOverride,
     // A read of the machine running the build (`#build.host.*`).
     HostFacts,
-    ScopedGC,
     ExplicitUnits,
     Copies,
-    Sentries,
-    Arithmetic,
-    Writes,
-    Failures,
     Runtime,
 }
 
-// `#Overflow(.Mode)`, at function, method or
-// block scope only; the innermost declaration wins and never crosses a call.
-// `failures: .Explicit`: each call that can fail is written with `?`.
 // `#Runtime(.NoEager)` and `#Runtime(.Only)`, at function, method or block
 // scope only, are the `Runtime` key's `NoEager` and `Only` values: the body
 // computes no local value while compiling, and `Only` also keeps every
@@ -132,15 +85,10 @@ PolicyValue: enum {
     Track,
     Skip,
     Allow,
-    On,
-    Off,
     Explicit,
-    Arithmetic(mode: ArithmeticMode),
     NoEager,
     Only,
 }
-
-// The fixed-width arithmetic mode of `#Overflow(.Mode)`.
 
 PolicyScope: enum {
     Organization,
@@ -151,8 +99,9 @@ PolicyScope: enum {
 }
 
 ForKind: enum {
-    Range(start: Expr, end: Expr, step: Expr?, exclusive: Bool),
-    In(collection: Expr, step: Expr?),
+    Range(start: ExprNode, end: ExprNode, step: ExprNode?, exclusive: Bool),
+    In(collection: ExprNode, step: ExprNode?, failure_mark: Span?),
+    InMut(collection: ExprNode, step: ExprNode?, failure_mark: Span?),
 }
 
 // A destructuring loop head (`loop {a, b} in rows`, `loop Row{a, b} in
@@ -165,28 +114,32 @@ AST_LOOP_ROW_PREFIX: "__jet_loop_row_"
 // `var` is a hidden row and `body` opens with the generated binding that
 // takes it apart. A refutable binding (`row == Pattern ?? fallback`) has no
 // head form, so a loop that opens with one has none.
-ast_loop_destructures: fn(var: String, body: [Stmt]) -> Bool Never! {
-    if !var.starts_with(AST_LOOP_ROW_PREFIX) || body.len() == 0 -> return false
-    if body[0] == .Val(binding) {
-        if binding.pattern == .Val(.Refutable(_, _, _, _)) -> return false
-        if binding.pattern != None && binding.init == .Ident(name, _, id) {
-            return name == var && id == AST_NODE_GENERATED
+ast_loop_destructures: fn(names: NameTable, tables: ASTTables, own: ASTTables, var: Name, body: [StmtNode]) -> Bool {
+    if !ast_name_text(names, var).starts_with(AST_LOOP_ROW_PREFIX) || body.len() == 0 { return false }
+    if ast_over_stmt_kind(tables, own, body[0]) == .Val {
+        binding: ast_over_stmt_val(tables, own, body[0]).binding
+        if binding.pattern == .Val(.Refutable(_, _, _, _)) { return false }
+        if binding.pattern != None && ast_over_expr_kind(tables, own, binding.init) == .Ident {
+            ident: ast_over_expr_ident(tables, own, binding.init)
+            return ident.name == var && ident.id == AST_NODE_GENERATED
         }
     }
     false
 }
 
+// The place an assignment writes, read from `Stmt.Assign.place` by
+// `ast_lvalue` (Nodes.jet). The AST stores the place node, never an LValue.
 LValue: enum {
-    Local(name: String, name_span: Span),
-    Index(base: Expr, index: Expr, span: Span, kind: IndexKind),
-    Field(base: Expr, field: String, span: Span),
+    Local(name: Name, name_span: Span),
+    Index(base: ExprNode, index: ExprNode, span: Span, kind: IndexKind),
+    Field(base: ExprNode, field: Name, span: Span),
 }
 
 MetaField: enum {
-    Category(value: Expr, span: Span),
+    Category(value: ExprNode, span: Span),
     Tunable(span: Span),
-    Maturity(value: Expr, span: Span),
-    Unknown(name: String, value: Expr?, span: Span),
+    Maturity(value: ExprNode, span: Span),
+    Unknown(name: Name, value: ExprNode?, span: Span),
 }
 
 MetaAttr: struct {
@@ -195,7 +148,7 @@ MetaAttr: struct {
 }
 
 MetaFacts: struct {
-    category: String?,
+    category: Name,
     tunable: Bool,
 }
 
@@ -204,39 +157,22 @@ Binding: struct {
     markers: [Marker],
     reactive_upgrade: Bool,
     meta: MetaAttr?,
-    name: String,
+    name: Name,
     name_span: Span,
     sigil_span: Span?,
     pattern: BindPattern?,
     ty: Type?,
     ty_span: Span?,
-    init: Expr,
+    init: ExprNode,
     is_comptime: Bool,
     ct: CtValue?,
     uninit: Bool,
     arena_view: Bool,
     string_view: Bool,
-    gc_promotion: GCPromotion?,
-    gc_transferred: Bool,
-}
-
-GCPromotion: struct {
-    span: Span,
-    scope: String,
-    policy_provenance: String,
-    reason: String,
-    edges: [GCPromotionEdge],
-    collection_len: Int?,
-}
-
-GCPromotionEdge: struct {
-    binding: String,
-    slot: String,
-    group: Int,
 }
 
 Marker: struct {
-    name: String,
+    name: Name,
     declaration_module: ModuleID?{None},
     declaration_span: Span?{None},
     negated: Bool,
@@ -271,7 +207,7 @@ AutoVectorizationFacts: struct {
     proven_indexes: [Int],
 }
 
-ast_binding: fn(name: String, name_span: Span, mutable: Bool, init: Expr, sigil_span: Span?) -> Binding Never! {
+ast_binding: fn(name: Name, name_span: Span, mutable: Bool, init: ExprNode, sigil_span: Span?) -> Binding {
     Binding{
         mutable: mutable,
         markers: [Marker]{},
@@ -279,7 +215,7 @@ ast_binding: fn(name: String, name_span: Span, mutable: Bool, init: Expr, sigil_
         meta: None,
         name: name,
         name_span: name_span,
-        sigil_span: sigil_span,
+        sigil_span: sigil_span.copy(),
         pattern: None,
         ty: None,
         ty_span: None,
@@ -289,7 +225,5 @@ ast_binding: fn(name: String, name_span: Span, mutable: Bool, init: Expr, sigil_
         uninit: false,
         arena_view: false,
         string_view: false,
-        gc_promotion: None,
-        gc_transferred: false,
     }
 }

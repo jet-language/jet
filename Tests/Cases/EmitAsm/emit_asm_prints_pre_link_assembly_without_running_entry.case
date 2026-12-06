@@ -1,0 +1,48 @@
+# `jet emit --asm` compiles current source and prints deterministic pre-link
+# x86-64 assembly mapped to Jet source lines without running the entry.
+write: main.jet = "add: fn(a: Int, b: Int) -> Int {\n    a + b\n}\n\nrun: fn() {\n    print(\"ENTRY_MARKER_NEVER_RUN\")\n    print(add(20, 22))\n}\n"
+
+step first: jet emit --asm main.jet
+env: NO_COLOR=1
+exit: 0
+stdout: ~ "; stage: pre-link asm"
+stdout: ~ "fn run ["
+stdout: ~ "+0x0000"
+stdout: ~ "ret"
+stdout: !~ "ENTRY_MARKER_NEVER_RUN"
+
+step second: jet emit --asm main.jet
+env: NO_COLOR=1
+exit: 0
+stdout: == first
+
+step sym: jet emit --asm -O0 main.jet --symbol add
+env: NO_COLOR=1
+exit: 0
+stdout: ~ "; stage: pre-link asm"
+stdout: ~ "fn add ["
+stdout: ~ "main.jet:2"
+stdout: ~ "ret"
+stdout: !~ "fn run ["
+stdout: !~ "ENTRY_MARKER_NEVER_RUN"
+
+step sym_json: jet emit --asm -O0 --json main.jet --symbol add
+env: NO_COLOR=1
+exit: 0
+json: stdout doc $ valid
+stdout: ~ "\"tier\":\"asm\""
+stdout: ~ "\"stage\":\"pre-link\""
+stdout: ~ "\"name\":\"add\""
+stdout: ~ "\"status\":\"emitted\""
+stdout: !~ "ENTRY_MARKER_NEVER_RUN"
+
+step view_refused: jet emit --asm main.jet --view asm
+env: NO_COLOR=1
+exit: 2
+stderr: ~ "Jet.InvalidCommandInput"
+stdout: !~ "ENTRY_MARKER_NEVER_RUN"
+
+step denied_authority: jet emit --asm main.jet --deny IO
+env: NO_COLOR=1
+exit: 1
+stdout: !~ "ENTRY_MARKER_NEVER_RUN"

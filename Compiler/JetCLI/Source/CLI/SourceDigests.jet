@@ -1,0 +1,33 @@
+// The source record a built image carries (`.debug_jetsource`): each source
+// of the authorized snapshot by its path from the entry root and the sha256
+// of its text.
+use {
+    digest_crypto: core.crypto
+    jet_backend.[X64DebugSource]
+    jet_driver.[JetDriverAuthorizedSourceSnapshot, jet_driver_display_path, jet_driver_entry_root_path]
+    jet_foundation.[BuildOptions, build_options_value]
+}
+
+// Each source of `snapshot`'s roots (their `.jet` files and package
+// manifests; not their foreign caches), hashed once: its path from the
+// entry root (jet_driver_display_path), as the compile names it, and the
+// sha256 of its text. An image's source record (jet_cli_native_object)
+// takes them, and `jet debug` proves a source unchanged since the build with
+// them (DebugCompile.jet). 33 bytes of the record a source, besides its path.
+jet_cli_source_digests: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [X64DebugSource] {
+    entry_root: jet_driver_entry_root_path(snapshot)
+    ^digests: [X64DebugSource]{}
+    loop root in snapshot.roots {
+        loop source in root.files {
+            digests.push(X64DebugSource{path: jet_driver_display_path(entry_root, source.path), digest: digest_crypto.sha256(source.source).as_bytes()})
+        }
+    }
+    digests
+}
+
+// The source record an image built under `options` carries: none without
+// `debug_info`, whose image has no debug sections.
+jet_cli_build_digests: fn(snapshot: JetDriverAuthorizedSourceSnapshot, options: BuildOptions) -> [X64DebugSource] {
+    if build_options_value(options, "debug_info") == "false" { return [X64DebugSource]{} }
+    jet_cli_source_digests(snapshot)
+}

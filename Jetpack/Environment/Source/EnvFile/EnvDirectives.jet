@@ -3,7 +3,7 @@
 //     // env.jet: a Jetpack project environment (dev-shell descriptor)
 //     use pkg: jetpack
 //
-//     shell: fn() -> [JSON] {
+//     shell: fn() -> [Dyn] {
 //         return [
 //             pkg.source("nixpkgs"),
 //             pkg.packages(["ripgrep", "fd", "claude-code"]),
@@ -54,21 +54,21 @@ EnvFile: struct {
     packages: [String],
     prompt: String?,
 
-    empty: fn() -> EnvFile Never! {
+    empty: fn() -> EnvFile {
         EnvFile{default_source: None, named: [EnvNamedSource]{}, packages: [String]{}, prompt: None}
     }
 
     // The prompt label, defaulting to `jetpack`.
-    prompt_label: fn(self) -> String Never! { self.prompt ?? JETPACK_PROMPT_LABEL }
+    prompt_label: fn(self) -> String { self.prompt.copy() ?? JETPACK_PROMPT_LABEL }
 
     // The default source label, defaulting to canonical `jetpack`.
-    source_label: fn(self) -> String Never! {
+    source_label: fn(self) -> String {
         source: self.default_source ?? return REF_SOURCE_JETPACK
         env_file_published_source(source)
     }
 
     // The named-source resolution table for this env.
-    source_table: fn(self) -> SourceTable Never! {
+    source_table: fn(self) -> SourceTable {
         ^decls: [NamedSourceDecl]{}
         loop source in self.named {
             via: if source.via == {
@@ -77,9 +77,9 @@ EnvFile: struct {
             }
             upstream: if ProviderRef.classify(source.upstream) == {
                 .Ok(provider_ref) -> provider_ref.upstream()
-                .Err(_) -> source.upstream
+                .Err(_) -> source.upstream.copy()
             }
-            decls.push(NamedSourceDecl{name: source.name, upstream: upstream, via: via})
+            decls.push(NamedSourceDecl{name: source.name.copy(), upstream: upstream, via: via})
         }
         ^table: SourceTable.from_decls(decls)
         loop source in self.named {
@@ -92,21 +92,21 @@ EnvFile: struct {
 
     // One package entry as a full `package@source` ref: entries that carry a
     // source pass through; bare entries take the default.
-    entry_ref: fn(self, raw: String) -> String Never! {
+    entry_ref: fn(self, raw: String) -> String {
         entry: raw.trim()
-        if entry.contains(REF_PROVIDER_AT) || pkg_is_bare_path(entry) -> return entry
+        if entry.contains(REF_PROVIDER_AT) || pkg_is_bare_path(entry.copy()) { return entry.copy() }
         "{entry}{REF_PROVIDER_AT}{self.source_label()}"
     }
 
     // The canonical refs this env declares.
-    refs: fn(self) -> [String] Never! {
+    refs: fn(self) -> [String] {
         ^out: [String]{}
-        loop package in self.packages -> out.push(self.entry_ref(package))
+        loop package in self.packages { out.push(self.entry_ref(package)) }
         out
     }
 
     // The canonical `env.jet` text for this environment.
-    render: fn(self) -> String Never! {
+    render: fn(self) -> String {
         prompt: env_file_quote_jet_string(self.prompt_label())
         ^lines: [String]{}
         loop source in self.named {
@@ -120,34 +120,34 @@ EnvFile: struct {
             lines.push("        pkg.source({env_file_quote_jet_string(env_file_published_source(default))})")
         }
         ^quoted: [String]{}
-        loop package in self.packages -> quoted.push(env_file_quote_jet_string(package))
+        loop package in self.packages { quoted.push(env_file_quote_jet_string(package)) }
         lines.push("        pkg.packages([{quoted.join(", ")}])")
         lines.push("        pkg.prompt({prompt})")
-        "// {ENV_FILE} — a Jetpack project environment\nuse pkg: jetpack\n\nshell: fn() -> [JSON] {{\n    return [\n{lines.join(",\n")}\n    ]\n}}\n"
+        "// {ENV_FILE} — a Jetpack project environment\nuse pkg: jetpack\n\nshell: fn() -> [Dyn] {{\n    return [\n{lines.join(",\n")}\n    ]\n}}\n"
     }
 
     // Path to the env file in a project dir.
-    path_in: fn(dir: String) -> String Never! { files.join(dir, ENV_FILE) }
+    path_in: fn(dir: String) -> String { files.join(dir, ENV_FILE) }
 
     // Load and parse the env file in `dir`, if present.
-    load: fn(dir: String) -[FS]> EnvFile? Never! {
-        text: files.read(EnvFile.path_in(dir)) ?? return None
+    load: fn(dir: String) -[FS]> EnvFile? {
+        text: files.read(EnvFile.path_in(dir)) !! return None
         Val(EnvFile.parse(text))
     }
 
     // Parse the directive calls out of env-file text. Tolerant: anything
     // unrecognized is ignored. Every `pkg.source` is read: one argument sets
     // the default source, two or three declare a named source.
-    parse: fn(text: String) -> EnvFile Never! {
+    parse: fn(text: String) -> EnvFile {
         ^file: EnvFile.empty()
         loop call in env_file_all_call_args(text, PACK_DIRECTIVE_SOURCE) {
             args: env_file_quoted_strings(call)
             if args.len() == {
                 0 -> {}
                 1 -> file.default_source = Val(env_file_published_source(args[0]))
-                2 -> file.named.push(EnvNamedSource{name: args[0], upstream: args[1], via: None})
+                2 -> file.named.push(EnvNamedSource{name: args[0].copy(), upstream: args[1].copy(), via: None})
                 else -> {
-                    file.named.push(EnvNamedSource{name: args[0], upstream: args[1], via: Val(args[2])})
+                    file.named.push(EnvNamedSource{name: args[0].copy(), upstream: args[1].copy(), via: Val(args[2].copy())})
                 }
             }
         }
@@ -171,7 +171,7 @@ EnvFile: struct {
             file.packages.push(entry)
             file.packages.sort()
         }
-        files.write(EnvFile.path_in(dir), file.render())
+        files.write(EnvFile.path_in(dir), file.render())!
         Ok(file)
     }
 
@@ -181,38 +181,38 @@ EnvFile: struct {
         ^file: EnvFile.load(dir) ?? EnvFile.empty()
         target: "{spec.package}{REF_PROVIDER_AT}{spec.source.label()}"
         before: file.packages.len()
-        ^keep: [String]{}
+        ^keep_value: [String]{}
         loop entry in file.packages {
-            if file.entry_ref(entry) != target -> keep.push(entry)
+            if file.entry_ref(entry) != target { keep_value.push(entry) }
         }
-        file.packages = keep
+        file.packages = keep_value
         removed: file.packages.len() != before
-        if removed -> files.write(EnvFile.path_in(dir), file.render())
+        if removed { files.write(EnvFile.path_in(dir), file.render())! }
         Ok({file: file, removed: removed})
     }
 
     // How a ref is stored as a package entry: bare when it matches the
     // default source, otherwise `package@source` so the source survives.
-    entry_for: fn(self, spec: RefSpec) -> String Never! {
+    entry_for: fn(self, spec: RefSpec) -> String {
         source: env_file_published_source(spec.source.label())
         is_default: if spec.source == {
             .Named(_) -> false
             .Jetpack | .Nixpkgs | .Github | .Path | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Releases | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary -> source == self.source_label()
         }
-        if is_default -> return spec.package
+        if is_default { return spec.package.copy() }
         "{spec.package}{REF_PROVIDER_AT}{source}"
     }
 }
 
 // The legacy `nixpkgs` token is published as canonical `jetpack`.
-env_file_published_source: fn(source: String) -> String Never! {
-    if source == REF_SOURCE_NIXPKGS -> return REF_SOURCE_JETPACK
+env_file_published_source: fn(source: String) -> String {
+    if source == REF_SOURCE_NIXPKGS { return REF_SOURCE_JETPACK }
     source.copy()
 }
 
 // Quote a value as a plain Jet string literal. Jet strings double braces
 // because single braces start interpolation.
-env_file_quote_jet_string: fn(value: String) -> String Never! {
+env_file_quote_jet_string: fn(value: String) -> String {
     ^out: [String]{"\""}
     loop scalar in value.chars() {
         text: "{scalar}"

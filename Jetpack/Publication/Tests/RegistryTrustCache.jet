@@ -86,7 +86,7 @@ use {
     assert_eq(publication_registry_clone_arguments(configured, pinned, "/cache/.x.partial-1"), [String]{"-c", "url.git://8.8.8.8/index.git.insteadOf=git://registry.example.org/index.git", "clone", "--", configured, "/cache/.x.partial-1"})
     loop scheme in ([String]{"git", "ssh"}) {
         url: "{scheme}://registry.example.org/index.git"
-        target: if scheme == "git" -> pinned else -> url
+        target: if scheme == "git" { pinned.copy() } else { url.copy() }
         first: publication_registry_clone_arguments(url, target, "/cache/.x.partial-1")
         second: publication_registry_clone_arguments(url, target, "/cache/.x.partial-2")
         assert_eq(first[first.len() - 2], url)
@@ -98,12 +98,12 @@ use {
 publication_trust_cache_test_restore_env: fn(name: String, previous: String?) -[Env]> {
     if previous == {
         .Val(value) -> { sys.set(name, value) }
-        .None -> { _: sys.unset(name) ?? panic("restore environment") }
+        .None -> { _: sys.unset(name) !! panic("restore environment") }
     }
 }
 
 publication_trust_cache_test_git: fn(args: [String], cwd: String) -[Env, Exec, Time.Wait]> {
-    output: foundation_hardened_git_command().args_extend(args).cwd(cwd).run() ?? panic("real git process")
+    output: foundation_hardened_git_command().args_extend(args).cwd(cwd).run() !! panic("real git process")
     assert(output.success)
 }
 
@@ -113,36 +113,36 @@ publication_trust_cache_test_git: fn(args: [String], cwd: String) -[Env, Exec, T
     bare: files.join(root, "registry.git")
     seed: files.join(root, "seed")
     cache: files.join(root, "cache")
-    files.create_dir_all(seed) ?? panic("seed")
-    publication_trust_cache_test_git([String]{"init", "--bare", bare}, root)
+    files.create_dir_all(seed) !! panic("seed")
+    publication_trust_cache_test_git([String]{"init", "--bare", bare.copy()}, root)
     publication_trust_cache_test_git([String]{"init"}, seed)
     publication_trust_cache_test_git([String]{"config", "user.email", "test@localhost"}, seed)
     publication_trust_cache_test_git([String]{"config", "user.name", "cache test"}, seed)
     review: "reviews/stale-kit/1.0.0.review"
-    files.create_dir_all(files.dirname(files.join(seed, review))) ?? panic("review directory")
-    files.write(files.join(seed, review), "previously verified review\n") ?? panic("review")
-    publication_trust_cache_test_git([String]{"add", "--", review}, seed)
+    files.create_dir_all(files.dirname(files.join(seed, review))) !! panic("review directory")
+    files.write(files.join(seed, review), "previously verified review\n") !! panic("review")
+    publication_trust_cache_test_git([String]{"add", "--", review.copy()}, seed)
     publication_trust_cache_test_git([String]{"commit", "-m", "seed review"}, seed)
-    publication_trust_cache_test_git([String]{"push", bare, "HEAD:refs/heads/main"}, seed)
+    publication_trust_cache_test_git([String]{"push", bare.copy(), "HEAD:refs/heads/main"}, seed)
     publication_trust_cache_test_git([String]{"symbolic-ref", "HEAD", "refs/heads/main"}, bare)
     previous: sys.get("JET_REGISTRY_CACHE_DIR")
     sys.set("JET_REGISTRY_CACHE_DIR", cache)
     registry: PublicationRegistryConfig.private("scratch", "file://{bare}", false)
-    repo: publication_ensure_index_clone(registry) ?? panic("initial registry clone")
-    before: files.read(files.join(repo, review)) ?? panic("previous verified review")
-    files.remove_all(bare) ?? panic("remove remote")
+    repo: publication_ensure_index_clone(registry) !! panic("initial registry clone")
+    before: files.read(files.join(repo, review)) !! panic("previous verified review")
+    files.remove_all(bare) !! panic("remove remote")
     if publication_ensure_index_clone(registry) == {
         .Err(error) -> { assert_eq(error.diagnostic.code, "E1235") }
         .Ok(_) -> panic("failed refresh replaced existing cache")
     }
-    assert_eq(files.read(files.join(repo, review)) ?? panic("retained review"), before)
-    loop name in files.listdir(cache) ?? panic("cache inventory") {
+    assert_eq(files.read(files.join(repo, review)) !! panic("retained review"), before)
+    loop name in files.listdir(cache) !! panic("cache inventory") {
         assert(!name.contains(".partial-") && !name.contains(".backup-"))
     }
     // Offline validates local origin but never contacts the now missing remote.
-    assert_eq(publication_ensure_local_index_clone(registry) ?? panic("offline retained cache"), repo)
+    assert_eq(publication_ensure_local_index_clone(registry) !! panic("offline retained cache"), repo)
     publication_trust_cache_test_restore_env("JET_REGISTRY_CACHE_DIR", previous)
-    files.remove_all(root) ?? panic("cleanup")
+    files.remove_all(root) !! panic("cleanup")
 }
 
 #Test("registry offline unavailable cache refuses without downloading") {
@@ -160,18 +160,18 @@ publication_trust_cache_test_git: fn(args: [String], cwd: String) -[Env, Exec, T
     previous_keys: sys.get("JET_KEYS_DIR")
     previous_pin: sys.get("JET_REGISTRY_ROOT_KEY")
     sys.set("JET_KEYS_DIR", files.join(root, "keys"))
-    _: sys.unset("JET_REGISTRY_ROOT_KEY") ?? panic("clear configured pin")
+    _: sys.unset("JET_REGISTRY_ROOT_KEY") !! panic("clear configured pin")
     key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    pin: publication_ensure_registry_root_key("scratch", key) ?? panic("establish pin")
-    assert_eq(publication_ensure_registry_root_key("scratch", key) ?? panic("same pin"), pin)
-    assert_eq(publication_read_registry_root_key("scratch") ?? panic("host pin"), key)
+    pin: publication_ensure_registry_root_key("scratch", key) !! panic("establish pin")
+    assert_eq(publication_ensure_registry_root_key("scratch", key) !! panic("same pin"), pin)
+    assert_eq(publication_read_registry_root_key("scratch") !! panic("host pin"), key)
     assert(publication_ensure_registry_root_key("scratch", "1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") == .Err(.PermissionDenied(_)))
     sys.set("JET_REGISTRY_ROOT_KEY", files.join(root, "missing.pub"))
     assert(publication_ensure_registry_root_key("scratch", key) == .Err(.NotFound(_)))
     assert(!files.is_file(files.join(root, "missing.pub")))
     publication_trust_cache_test_restore_env("JET_KEYS_DIR", previous_keys)
     publication_trust_cache_test_restore_env("JET_REGISTRY_ROOT_KEY", previous_pin)
-    files.remove_all(root) ?? panic("cleanup")
+    files.remove_all(root) !! panic("cleanup")
 }
 
 // The canned public registry behind the client's network seam: the host
@@ -183,22 +183,22 @@ PublicationTrustCacheTestNet: struct {
     bare: String,
 
     impl PublicationRegistryNet {
-        resolve: fn(self, host: String, port: Int) -[Net, Time.Wait]> [[U8]] PublicationRegistryAuthorityError! {
+        resolve: fn(self, host: String, port: Int) -[Net, Time.Wait, State]> [[U8]] PublicationRegistryAuthorityError! {
             assert_eq(host, self.host)
             assert(port == 9418 || port == 22)
             Ok([[U8]]{[U8]{93, 184, 216, 34}})
         }
 
-        fetch_remote: fn(self, url: String, transport: PublicationRegistryTransport) -> String Never! {
-            if transport == .Local -> panic("{url} is a network registry")
+        fetch_remote: fn(self, url: String, transport: PublicationRegistryTransport) -> String {
+            if transport == .Local { panic("{url} is a network registry") }
             "file://{self.bare}"
         }
     }
 }
 
 publication_trust_cache_test_publish: fn(seed: String, bare: String, review: String, text: String) -[FS, Env, Exec, Time.Wait]> {
-    files.create_dir_all(files.dirname(files.join(seed, review))) ?? panic("review directory")
-    files.write(files.join(seed, review), text) ?? panic("review")
+    files.create_dir_all(files.dirname(files.join(seed, review))) !! panic("review directory")
+    files.write(files.join(seed, review), text) !! panic("review")
     publication_trust_cache_test_git([String]{"add", "--", review}, seed)
     publication_trust_cache_test_git([String]{"commit", "-m", "publish review"}, seed)
     publication_trust_cache_test_git([String]{"push", bare, "HEAD:refs/heads/main"}, seed)
@@ -212,46 +212,46 @@ publication_trust_cache_test_publish: fn(seed: String, bare: String, review: Str
     loop scheme in ([String]{"git", "ssh"}) {
         bare: files.join(root, "{scheme}.git")
         seed: files.join(root, "{scheme}-seed")
-        files.create_dir_all(seed) ?? panic("seed")
-        publication_trust_cache_test_git([String]{"init", "--bare", bare}, root)
+        files.create_dir_all(seed) !! panic("seed")
+        publication_trust_cache_test_git([String]{"init", "--bare", bare.copy()}, root)
         publication_trust_cache_test_git([String]{"init"}, seed)
         publication_trust_cache_test_git([String]{"config", "user.email", "test@localhost"}, seed)
         publication_trust_cache_test_git([String]{"config", "user.name", "cache test"}, seed)
         publication_trust_cache_test_publish(seed, bare, review, "first\n")
         publication_trust_cache_test_git([String]{"symbolic-ref", "HEAD", "refs/heads/main"}, bare)
         url: "{scheme}://registry.jet-lang.dev/index.git"
-        network: PublicationTrustCacheTestNet{host: "registry.jet-lang.dev", bare: bare}
+        network: PublicationTrustCacheTestNet{host: "registry.jet-lang.dev", bare: bare.copy()}
         registry: PublicationRegistryConfig.private("network-{scheme}", url, false)
-        first: publication_ensure_index_clone_with_network(registry, network) ?? panic("initial pinned clone")
-        assert_eq(files.read(files.join(first, review)) ?? panic("first review"), "first\n")
+        first: publication_ensure_index_clone_with_network(registry, network) !! panic("initial pinned clone")
+        assert_eq(files.read(files.join(first, review)) !! panic("first review"), "first\n")
         publication_trust_cache_test_publish(seed, bare, review, "second\n")
-        second: publication_ensure_index_clone_with_network(registry, network) ?? panic("second pinned refresh")
+        second: publication_ensure_index_clone_with_network(registry, network) !! panic("second pinned refresh")
         assert_eq(first, second)
-        assert_eq(files.read(files.join(second, review)) ?? panic("refreshed review"), "second\n")
-        origin: foundation_hardened_git_command().args_extend([String]{"remote", "get-url", "origin"}).cwd(second).run() ?? panic("origin")
+        assert_eq(files.read(files.join(second, review)) !! panic("refreshed review"), "second\n")
+        origin: foundation_hardened_git_command().args_extend([String]{"remote", "get-url", "origin"}).cwd(second).run() !! panic("origin")
         assert(publication_registry_origin_matches(url, origin.success, origin.output))
         // Offline validates the configured origin and never fetches the now missing remote.
-        files.remove_all(bare) ?? panic("remove remote")
-        assert_eq(publication_ensure_local_index_clone_with_network(registry, network) ?? panic("offline origin validation"), first)
+        files.remove_all(bare) !! panic("remove remote")
+        assert_eq(publication_ensure_local_index_clone_with_network(registry, network) !! panic("offline origin validation"), first)
     }
     publication_trust_cache_test_restore_env("JET_REGISTRY_CACHE_DIR", previous)
-    files.remove_all(root) ?? panic("cleanup")
+    files.remove_all(root) !! panic("cleanup")
 }
 
 #Test("registry held cache mutation preserves owned tree and refuses overwrite") {
     root: files.join(sys.temp_dir(), "jet-registry-held-cache-test-{publication_registry_unique_suffix()}")
-    files.create_dir_all(files.join(root, "old")) ?? panic("old clone")
-    files.create_dir_all(files.join(root, "partial")) ?? panic("partial clone")
-    files.write(files.join(root, "old/verified"), "old verified bytes") ?? panic("old bytes")
-    files.write(files.join(root, "partial/verified"), "fresh bytes") ?? panic("fresh bytes")
-    parent: foundation_open_directory_authority(root) ?? panic("held cache parent")
+    files.create_dir_all(files.join(root, "old")) !! panic("old clone")
+    files.create_dir_all(files.join(root, "partial")) !! panic("partial clone")
+    files.write(files.join(root, "old/verified"), "old verified bytes") !! panic("old bytes")
+    files.write(files.join(root, "partial/verified"), "fresh bytes") !! panic("fresh bytes")
+    parent: foundation_open_directory_authority(root) !! panic("held cache parent")
     assert(parent.rename("partial", "old") == .Err(.AlreadyExists(_)))
-    assert_eq(files.read(files.join(root, "old/verified")) ?? panic("retained bytes"), "old verified bytes")
-    parent.rename("old", "backup") ?? panic("stage previous clone")
-    parent.rename("partial", "old") ?? panic("install fresh clone")
-    assert_eq(files.read(files.join(root, "old/verified")) ?? panic("fresh clone"), "fresh bytes")
-    parent.remove_tree("backup") ?? panic("owned backup cleanup")
+    assert_eq(files.read(files.join(root, "old/verified")) !! panic("retained bytes"), "old verified bytes")
+    parent.rename("old", "backup") !! panic("stage previous clone")
+    parent.rename("partial", "old") !! panic("install fresh clone")
+    assert_eq(files.read(files.join(root, "old/verified")) !! panic("fresh clone"), "fresh bytes")
+    parent.remove_tree("backup") !! panic("owned backup cleanup")
     assert(parent.entry_stat("backup") == .Err(.NotFound(_)))
     assert(parent.rename("../old", "escape") == .Err(.InvalidInput(_)))
-    files.remove_all(root) ?? panic("cleanup")
+    files.remove_all(root) !! panic("cleanup")
 }

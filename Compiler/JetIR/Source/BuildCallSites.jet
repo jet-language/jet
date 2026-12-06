@@ -3,7 +3,7 @@
 // the first node of its line. A node's operands are lowered as nodes of their
 // own, so what is left to the node is what its lowering adds: the calls of
 // `f` an inlined `xs.map(f)` makes take the `map` call's row, and a `loop`
-// statement's per-pass `next` takes the loop's. Selection writes a call row
+// statement's per-pass `skip` takes the loop's. Selection writes a call row
 // per call with its row's line and column into the line rows (X64LineRow,
 // X64Select.jet ir_x64_call_row), so `jet debug`, `jet perf` and the fault
 // report name a caller's frame by the call it returns to: the row at its
@@ -14,16 +14,16 @@ use jet_foundation.[Span, StmtKind]
 // of the source node at `span` (ir_call_site_row). Nodes nest, so the
 // innermost node's mark comes first and an outer one marks only what its
 // own lowering added.
-ir_call_sites_mark: fn(p: IRProgram, b: ^IRBuilder, first: Int, span: Span) Never! {
+ir_call_sites_mark: fn(m: IRModule, p: IRProgram, b: ^IRBuilder, first: Int, span: Span) {
     if span.end <= span.start {
         return
     }
     ^row: 0
     loop at in first..<b.f.code_line.len() {
         line: b.f.code_line[at]
-        if line <= 0 || line >= IR_CODE_LINE_CALL -> next
+        if line <= 0 || line >= IR_CODE_LINE_CALL { skip }
         if row == 0 {
-            row = ir_call_site_row(p, b.f, span)
+            row = ir_call_site_row(m, p, ^b.f, span)
             if row == 0 {
                 return
             }
@@ -35,15 +35,16 @@ ir_call_sites_mark: fn(p: IRProgram, b: ^IRBuilder, first: Int, span: Span) Neve
 // The row (from 1) of `f.call_sites` for the node at `span`: the last row
 // when it names the same place, else a new one; 0 when the node has no
 // source line or the code line has no room for another row.
-ir_call_site_row: fn(p: IRProgram, f: ^IRFunction, span: Span) -> Int Never! {
-    line: ir_source_line_of(p, f.source_file, span.start) ?? return 0
-    column: ir_source_column(p, f.source_file, span.start) ?? return 0
-    if line <= 0 || line >= IR_CODE_LINE_CALL -> return 0
+ir_call_site_row: fn(m: IRModule, p: IRProgram, f: ^IRFunction, span: Span) -> Int {
+    source_file: ir_name(m, f.source_file)
+    line: ir_source_line_of(p, source_file, span.start) ?? return 0
+    column: ir_source_column(p, source_file, span.start) ?? return 0
+    if line <= 0 || line >= IR_CODE_LINE_CALL { return 0 }
     rows: f.call_sites.len() /% IR_CALL_SITE_WORDS
     if rows > 0 && f.call_sites[f.call_sites.len() - 2] == line && f.call_sites[f.call_sites.len() - 1] == column {
         return rows
     }
-    if rows + 1 >= IR_CODE_LINE_SITE /% IR_CODE_LINE_CALL -> return 0
+    if rows + 1 >= IR_CODE_LINE_SITE /% IR_CODE_LINE_CALL { return 0 }
     f.call_sites.push(line)
     f.call_sites.push(column)
     rows + 1
@@ -51,11 +52,11 @@ ir_call_site_row: fn(p: IRProgram, f: ^IRFunction, span: Span) -> Int Never! {
 
 // The source span of statement `kind`; empty for an `#Unsafe` body, whose
 // statements carry their own.
-ir_stmt_kind_span: fn(kind: StmtKind) -> Span Never! {
+ir_stmt_kind_span: fn(kind: StmtKind) -> Span {
     if kind == {
         .Contract(contract) -> contract.span
         .ContractScope(_, _, _, _, span) -> span
-        .Let(_, _, _, _, _, span) -> span
+        .Let(_, _, _, span) -> span
         .RefutableBind(_, _, _, span) -> span
         .TupleDestructure(_, _, _, _, span) -> span
         .StructDestructure(_, _, _, _, span) -> span
@@ -84,7 +85,6 @@ ir_stmt_kind_span: fn(kind: StmtKind) -> Span Never! {
         .MixedSwitch(_, _, _, _, span) -> span
         .Unsafe(_, _) -> Span{start: 0, end: 0}
         .UnsafeBlock(_, _, span) -> span
-        .SentryPolicy(_, _, span) -> span
         .Impure(_, span) -> span
         .Reactive(_, span) -> span
         .Region(_, span) -> span
@@ -92,9 +92,8 @@ ir_stmt_kind_span: fn(kind: StmtKind) -> Span Never! {
         .ContextBlock(_, _, span) -> span
         .Live(_, span) -> span
         .Shield(_, span) -> span
-        .Defer(_, span) -> span
+        .Defer(_, _, span) -> span
         .ScopeMember(_, _, span) -> span
-        .Transact(_, _, _, _, span) -> span
-        .GCEdit(_, _, _, _, _, _, span) -> span
+        .Transact(_, _, _, span) -> span
     }
 }

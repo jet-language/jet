@@ -1,6 +1,6 @@
 // Compound arithmetic on an exact number checks as its binary form (JetSema
 // Statements/Assignments.jet `sema_stmt_compound_hooked_place`). A Decimal or Fraction
-// local made by `Decimal("0")` takes a value read from a `[Decimal]` or
+// local made by `Decimal{0}` takes a value read from a `[Decimal]` or
 // `[Fraction]` parameter (the `core.math` identity of the same type) and lifts
 // an Int operand, as `place = place op value` does. A refused update reports
 // what its expanded form reports, and the compound text `jet fmt` writes for
@@ -21,7 +21,7 @@ use {
 
 // `place op= value` when `compound`, else `place = place op value`.
 compound_exact_update: fn(compound: Bool, place: String, op: String, value: String) -> String {
-    if compound -> "{place} {op}= {value}" else -> "{place} = {place} {op} {value}"
+    if compound { "{place} {op}= {value}" } else { "{place} = {place} {op} {value}" }
 }
 
 // Decimal and Fraction updates of locals and of a parameter's field, every
@@ -29,7 +29,7 @@ compound_exact_update: fn(compound: Bool, place: String, op: String, value: Stri
 compound_exact_source: fn(compound: Bool) -> String {
     add_value: compound_exact_update(compound, "total", "+", "value")
     add_two: compound_exact_update(compound, "total", "+", "2")
-    take_quarter: compound_exact_update(compound, "total", "-", "Decimal(\"0.25\")")
+    take_quarter: compound_exact_update(compound, "total", "-", "Decimal{{0.25}}")
     triple: compound_exact_update(compound, "total", "*", "3")
     credit_value: compound_exact_update(compound, "wallet.total", "+", "value")
     credit_count: compound_exact_update(compound, "wallet.total", "+", "count")
@@ -40,8 +40,8 @@ compound_exact_source: fn(compound: Bool) -> String {
         "}}",
         "",
         "sum: fn(values: [Decimal]) -> Decimal {{",
-        "    ^total: Decimal(\"0\")",
-        "    loop value in values -> {add_value}",
+        "    ^total: Decimal{{0}}",
+        "    loop value in values {{ {add_value} }}",
         "    {add_two}",
         "    {take_quarter}",
         "    {triple}",
@@ -54,18 +54,18 @@ compound_exact_source: fn(compound: Bool) -> String {
         "}}",
         "",
         "share: fn(values: [Fraction]) -> Fraction {{",
-        "    ^total: Decimal(\"0\") / Decimal(\"1\")",
-        "    loop value in values -> {add_value}",
+        "    ^total: Decimal{{0}} / Decimal{{1}}",
+        "    loop value in values {{ {add_value} }}",
         "    {add_one}",
         "    total",
         "}}",
         "",
         "run: fn() {{",
-        "    print(sum([Decimal]{{Decimal(\"1.5\"), Decimal(\"2.25\")}}))",
-        "    ^wallet: Wallet{{total: Decimal(\"10\")}}",
-        "    credit(wallet, Decimal(\"0.75\"), 2)",
+        "    print(sum([Decimal]{{Decimal{{1.5}}, Decimal{{2.25}}}}))",
+        "    ^wallet: Wallet{{total: Decimal{{10}}}}",
+        "    credit(^wallet, Decimal{{0.75}}, 2)",
         "    print(wallet.total)",
-        "    print(share([Fraction]{{Decimal(\"1\") / Decimal(\"3\"), Decimal(\"1\") / Decimal(\"6\")}}))",
+        "    print(share([Fraction]{{Decimal{{1}} / Decimal{{3}}, Decimal{{1}} / Decimal{{6}}}}))",
         "}}",
         "",
     }.join("\n")
@@ -77,8 +77,8 @@ compound_exact_refused_source: fn(compound: Bool) -> String {
     divide: compound_exact_update(compound, "total", "/", "value")
     [String]{
         "halve: fn(values: [Decimal]) -> Decimal {{",
-        "    ^total: Decimal(\"1\")",
-        "    loop value in values -> {divide}",
+        "    ^total: Decimal{{1}}",
+        "    loop value in values {{ {divide} }}",
         "    total",
         "}}",
         "",
@@ -86,14 +86,14 @@ compound_exact_refused_source: fn(compound: Bool) -> String {
 }
 
 // Each diagnostic of a check of `source` as `code what`.
-compound_exact_problems: fn(source: String) -> [String] {
+compound_exact_problems: fn(source: String) -> [String] Err! {
     snapshot: JetDriverAuthorizedSourceSnapshot{
         roots: [JetDriverAuthorizedSourceRoot]{
             JetDriverAuthorizedSourceRoot{
                 canonical_path: "/compound-exact",
                 identity: "compound-exact-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/compound-exact/main.jet", relative_path: "main.jet", identity: "compound-exact-file", source: source}},
+                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/compound-exact/main.jet", relative_path: "main.jet", identity: "compound-exact-file", source: source.copy()}},
                 foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
             },
         },
@@ -102,25 +102,25 @@ compound_exact_problems: fn(source: String) -> [String] {
     }
     ^core_rows: jet_cli_builtin_core_rows()
     core_rows.extend(jet_driver_runtime_interface_sources())
-    compiled: jet_driver_compile(jet_cli_driver_request(snapshot, core_rows, Val(1), JetDriverCompileMode.Check))
+    compiled: jet_driver_compile(jet_cli_driver_request(snapshot, core_rows, Val(1), JetDriverCompileMode.Check))!
     assert(compiled.internal_problem == None, "the check met an internal problem: {compiled.internal_problem:Debug}")
     ^problems: [String]{}
     loop diagnostic in compiled.diagnostics { problems.push("{diagnostic.code} {diagnostic.what}") }
-    if !jet_driver_has_errors(compiled.diagnostics) -> problems.push("no errors")
+    if !jet_driver_has_errors(compiled.diagnostics) { problems.push("no errors") }
     problems
 }
 
 #Test("exact-number compound updates check as their expanded forms") {
-    expanded: compound_exact_problems(compound_exact_source(false))
+    expanded: compound_exact_problems(compound_exact_source(false))!
     assert(expanded.contains("no errors"), "the expanded updates check: {expanded:Debug}")
-    compound: compound_exact_problems(compound_exact_source(true))
+    compound: compound_exact_problems(compound_exact_source(true))!
     assert(compound == expanded, "the compound updates report what the expanded ones do:\ncompound {compound:Debug}\nexpanded {expanded:Debug}")
 }
 
 #Test("a refused exact-number compound update reports what its expanded form reports") {
-    expanded: compound_exact_problems(compound_exact_refused_source(false))
+    expanded: compound_exact_problems(compound_exact_refused_source(false))!
     assert(!expanded.contains("no errors"), "a Fraction quotient into a Decimal local is refused")
-    compound: compound_exact_problems(compound_exact_refused_source(true))
+    compound: compound_exact_problems(compound_exact_refused_source(true))!
     assert(compound == expanded, "the compound division reports what the expanded one does:\ncompound {compound:Debug}\nexpanded {expanded:Debug}")
 }
 
@@ -128,6 +128,6 @@ compound_exact_problems: fn(source: String) -> [String] {
     formatted: jet_format_source(compound_exact_source(false), false)
     assert(formatted.ok, "the expanded program formats: {formatted.diagnostics.map(fn(row) { row.what })}")
     assert(formatted.text == compound_exact_source(true), "jet fmt writes each expanded update compound:\n{formatted.text}")
-    problems: compound_exact_problems(formatted.text)
+    problems: compound_exact_problems(formatted.text)!
     assert(problems.contains("no errors"), "the formatted program checks: {problems:Debug}")
 }

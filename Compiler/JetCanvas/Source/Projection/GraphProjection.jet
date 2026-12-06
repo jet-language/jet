@@ -3,7 +3,7 @@
 // facts Canvas reads beside the graphs.
 use {
     jet_driver.[JetDriverDocModule]
-    jet_foundation.[ASTTables, Func, Item, Span, Type, access_sigil, type_name]
+    jet_foundation.[ast_module_is_code, NameLedger, NameTable, ast_name_text, name_empty, name_table_compilation, ASTTables, Func, Item, Span, Type, access_sigil, type_name]
     jet_parser.[jet_format_source]
     jet_semindex.[SEMINDEX_SCHEMA_VERSION, SemEffectProjection, SemIndex]
 }
@@ -38,6 +38,7 @@ Projection: struct {
 }
 
 GraphBuilder: struct {
+    ast_names: NameTable{name_table_compilation()},
     graph_id: String,
     // The AST tables of the function's module.
     tables: ASTTables,
@@ -103,14 +104,14 @@ InlineRec: struct {
 // The graph document of `src`, the checked entry `source_id` names. Graphs
 // cover the modules of the program's own package; Core and dependency
 // modules stay out of the document.
-canvas_graph_projection: fn(source_id: String, src: String, modules: [JetDriverDocModule], entry_identity: String, index: SemIndex) -> Projection {
+canvas_graph_projection: fn(source_id: String, src: String, modules: [JetDriverDocModule], entry_identity: String, index: SemIndex, name_ledger: NameLedger?{None}) -> Projection {
     ^sink: GraphSink{graphs: [String]{}, inline_exprs: [InlineExpr]{}, anchors: [GraphEditAnchor]{}, node_refs: [NodeQueryRef]{}}
     loop doc in modules {
-        if doc.alias != "" -> next
-        collect_item_graphs(index, doc, doc.module_identity == entry_identity, doc.items, None, sink)
+        if doc.alias != "" { skip }
+        collect_item_graphs(index, doc, doc.module_identity == entry_identity, doc.items, None, ^sink, name_ledger)
     }
     formatted: jet_format_source(src, false)
-    fmt: if formatted.ok -> formatted.text else -> src
+    fmt: if formatted.ok { formatted.text } else { src.copy() }
     enum_catalog: enum_catalog_json(modules)
     pattern_catalog: pattern_catalog_json(modules)
     json: "{{\"protocol\":\"jet.canvas.graph\",\"schema_version\":{GRAPH_SCHEMA_VERSION},\"source_id\":{json_str(source_id)},\"revision\":{json_str(source_revision(src))},\"fmt_fingerprint\":{json_str(source_revision(fmt))},\"source_text\":{json_str(src)},\"node_descriptors\":{catalog_json()},\"graphs\":[{sink.graphs.join(",")}],\"diagnostics\":[],\"facts\":{{\"semindex_schema_version\":{SEMINDEX_SCHEMA_VERSION},\"handles\":[\"definitions\",\"references\",\"calls\",\"effects\",\"members\",\"outputs\",\"state_graphs\",\"assets\",\"components\"],\"effect_projection\":{effect_projection_json(index.effect_projection)},\"enum_variants\":{enum_catalog},\"pattern_variants\":{pattern_catalog}}}}}"
@@ -125,118 +126,123 @@ GraphSink: struct {
     node_refs: [NodeQueryRef],
 }
 
-effect_projection_json: fn(projection: SemEffectProjection) -> String Never! {
+effect_projection_json: fn(projection: SemEffectProjection) -> String {
     "{{\"required_effects\":[{json_strs(projection.required)}],\"granted_effects\":[{json_strs(projection.granted)}],\"denied_effects\":[{json_strs(projection.denied)}],\"authority\":{json_str(projection.authority)}}}"
 }
 
-collect_item_graphs: fn(index: SemIndex, doc: JetDriverDocModule, entry: Bool, items: [Item], owner: String?, sink: ^GraphSink) {
+collect_item_graphs: fn(index: SemIndex, doc: JetDriverDocModule, entry: Bool, items: [Item], owner: String?, sink: ^GraphSink, name_ledger: NameLedger?{None}) {
     loop item in items {
         if item == {
             .Func(f) -> {
-                name: if owner == .Val(value) -> "{value}.{f.name}" else -> f.name
-                add_function_graph(index, doc, entry, f, name, sink)
+                fname: ast_name_text(doc.ast_names, f.name)
+                name: if owner == .Val(value) { "{value}.{fname}" } else { fname }
+                add_function_graph(index, doc, entry, f, name, ^sink, name_ledger)
             }
             .Struct(s) -> {
+                sname: ast_name_text(doc.ast_names, s.name)
                 loop method in s.methods {
-                    add_function_graph(index, doc, entry, method, "{s.name}.{method.name}", sink)
+                    add_function_graph(index, doc, entry, method, "{sname}.{ast_name_text(doc.ast_names, method.name)}", ^sink, name_ledger)
                 }
             }
             .Enum(e) -> {
+                ename: ast_name_text(doc.ast_names, e.name)
                 loop method in e.methods {
-                    add_function_graph(index, doc, entry, method, "{e.name}.{method.name}", sink)
+                    add_function_graph(index, doc, entry, method, "{ename}.{ast_name_text(doc.ast_names, method.name)}", ^sink, name_ledger)
                 }
             }
             .Impl(i) -> {
+                itype: ast_name_text(doc.ast_names, i.type_name)
                 loop method in i.methods {
-                    add_function_graph(index, doc, entry, method, "{i.type_name}.{method.name}", sink)
+                    add_function_graph(index, doc, entry, method, "{itype}.{ast_name_text(doc.ast_names, method.name)}", ^sink, name_ledger)
                 }
             }
-            .CodeModule(m) -> {
-                if m.body == .Val(body) {
-                    collect_item_graphs(index, doc, entry, body, Val(m.name), sink)
+            .Module(m) -> {
+                if ast_module_is_code(m) && m.body == .Val(body) {
+                    collect_item_graphs(index, doc, entry, body, Val(ast_name_text(doc.ast_names, m.name)), ^sink, name_ledger)
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
 
-add_function_graph: fn(index: SemIndex, doc: JetDriverDocModule, entry: Bool, f: Func, ledger_name: String, sink: ^GraphSink) {
-    graph: project_func(index, doc.tables, doc.path, doc.source, f)
+add_function_graph: fn(index: SemIndex, doc: JetDriverDocModule, entry: Bool, f: Func, ledger_name: String, sink: ^GraphSink, name_ledger: NameLedger?{None}) {
+    graph: project_func(index, doc.ast_names, doc.tables, doc.path, doc.source, f)
     loop inline in graph.inline_exprs {
         sink.inline_exprs.push(InlineExpr{id: inline.id, span: inline.span})
     }
     if entry {
-        sink.anchors.push(GraphEditAnchor{graph_id: graph.graph_id, insert_offset: insert_offset(doc.source, f), fallible: function_is_fallible(f)})
+        sink.anchors.push(GraphEditAnchor{graph_id: graph.graph_id, insert_offset: insert_offset(doc.tables, doc.source, f), fallible: function_is_fallible(f)})
     }
-    collect_node_refs(graph, sink.node_refs)
-    sink.graphs.push(graph_to_json(graph, f, doc.source, module_function_visibility(doc, ledger_name)))
+    collect_node_refs(graph, ^sink.node_refs)
+    sink.graphs.push(graph_to_json(graph, f, doc.source, module_function_visibility(doc, ledger_name, name_ledger)))
 }
 
-module_function_visibility: fn(doc: JetDriverDocModule, name: String) -> String Never! {
-    storage: doc.name_ledger ?? return "private"
-    permit: storage.guard_read()
-    ledger_function_visibility(permit.value, doc.name_module_index, name)
+module_function_visibility: fn(doc: JetDriverDocModule, name: String, name_ledger: NameLedger?{None}) -> String {
+    ledger: name_ledger.copy() ?? return "private"
+    ledger_function_visibility(ledger, doc.name_module_index, name)
 }
 
-function_is_fallible: fn(f: Func) -> Bool Never! {
-    if f.return_type == .Val(.Result(_, _)) -> return true
+function_is_fallible: fn(f: Func) -> Bool {
+    if f.return_type == .Val(.Result(_, _)) { return true }
     false
 }
 
 // Every unit variant of each enum the modules declare, by enum name: the
 // choices of an enum-valued inline editor.
-enum_catalog_json: fn(modules: [JetDriverDocModule]) -> String Never! {
+enum_catalog_json: fn(modules: [JetDriverDocModule]) -> String {
     ^catalog: [String:[String]]{}
     loop doc in modules {
-        if doc.alias == "" -> collect_enum_variants(doc.items, catalog)
+        if doc.alias == "" { collect_enum_variants(doc.ast_names, doc.items, ^catalog) }
     }
     ^names: catalog.keys().to_list()
     names.sort()
-    entries: loop name in names -> {
-        variants: loop variant in catalog[name] -> "{{\"name\":{json_str(variant)},\"source\":{json_str("{name}.{variant}")}}}"
+    entries: [loop name in names {
+        variants: [loop variant in catalog[name] { "{{\"name\":{json_str(variant)},\"source\":{json_str("{name}.{variant}")}}}" }]
         "{json_str(name)}:[{variants.join(",")}]"
-    }
+    }]
     "{{{entries.join(",")}}}"
 }
 
-collect_enum_variants: fn(items: [Item], catalog: ^[String:[String]]) {
+collect_enum_variants: fn(ast_names: NameTable, items: [Item], catalog: ^[String:[String]]) {
     loop item in items {
         if item == {
             .Enum(def) -> {
-                if catalog.has_key(def.name) -> next
+                dname: ast_name_text(ast_names, def.name)
+                if catalog.has_key(dname) { skip }
                 ^variants: [String]{}
                 loop variant in def.variants {
-                    if variant.payload == .Unit -> variants.push(variant.name)
+                    if variant.payload == .Unit { variants.push(ast_name_text(ast_names, variant.name)) }
                 }
-                catalog[def.name] = variants
+                catalog[dname] = variants
             }
-            .CodeModule(m) -> {
-                if m.body == .Val(body) -> collect_enum_variants(body, catalog)
+            .Module(m) -> {
+                if ast_module_is_code(m) && m.body == .Val(body) { collect_enum_variants(ast_names, body, ^catalog) }
             }
-            .Func(_) | .Struct(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
 
 // Every variant of each enum with its payload arity, by enum name: the arms a
 // pattern editor offers.
-pattern_catalog_json: fn(modules: [JetDriverDocModule]) -> String Never! {
+pattern_catalog_json: fn(modules: [JetDriverDocModule]) -> String {
     ^catalog: [String:[String]]{}
     loop doc in modules {
-        if doc.alias == "" -> collect_pattern_variants(doc.items, catalog)
+        if doc.alias == "" { collect_pattern_variants(doc.ast_names, doc.items, ^catalog) }
     }
     ^names: catalog.keys().to_list()
     names.sort()
-    entries: loop name in names -> "{json_str(name)}:[{catalog[name].join(",")}]"
+    entries: [loop name in names { "{json_str(name)}:[{catalog[name].join(",")}]" }]
     "{{{entries.join(",")}}}"
 }
 
-collect_pattern_variants: fn(items: [Item], catalog: ^[String:[String]]) {
+collect_pattern_variants: fn(ast_names: NameTable, items: [Item], catalog: ^[String:[String]]) {
     loop item in items {
         if item == {
             .Enum(def) -> {
-                if catalog.has_key(def.name) -> next
+                dname: ast_name_text(ast_names, def.name)
+                if catalog.has_key(dname) { skip }
                 ^variants: [String]{}
                 loop variant in def.variants {
                     arity: if variant.payload == {
@@ -244,51 +250,53 @@ collect_pattern_variants: fn(items: [Item], catalog: ^[String:[String]]) {
                         .Single(_, _) -> 1
                         .Named(fields) -> fields.len()
                     }
-                    variants.push("{{\"name\":{json_str(variant.name)},\"arity\":{arity}}}")
+                    variants.push("{{\"name\":{json_str(ast_name_text(ast_names, variant.name))},\"arity\":{arity}}}")
                 }
-                catalog[def.name] = variants
+                catalog[dname] = variants
             }
-            .CodeModule(m) -> {
-                if m.body == .Val(body) -> collect_pattern_variants(body, catalog)
+            .Module(m) -> {
+                if ast_module_is_code(m) && m.body == .Val(body) { collect_pattern_variants(ast_names, body, ^catalog) }
             }
-            .Func(_) | .Struct(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
 
-project_func: fn(index: SemIndex, tables: ASTTables, module_display: String, module_src: String, f: Func) -> GraphBuilder {
-    id: graph_id(module_display, f)
-    ^g: GraphBuilder{graph_id: id, tables: tables}
+project_func: fn(index: SemIndex, ast_names: NameTable, tables: ASTTables, module_display: String, module_src: String, f: Func) -> GraphBuilder {
+    id: graph_id(ast_names, module_display, f)
+    ^g: GraphBuilder{ast_names: ast_names.copy(), graph_id: id.copy(), tables: tables.copy()}
     entry_id: "{id}:entry"
     entry_descriptor: descriptor_for_id("entry")
-    g.nodes.push(NodeRec{id: entry_id, kind: entry_descriptor.kind, archetype: entry_descriptor.archetype, title: f.name, span: f.name_span, x: 40, y: 40, badges: effect_badges(index, f.name), affordances: [String]{"source_jump", "insert_call", "rename_function", "edit_function_signature", "create_function"}, meta_json: meta_attr_json(tables, f.meta)})
+    fname: ast_name_text(g.ast_names, f.name)
+    g.nodes.push(NodeRec{id: entry_id.copy(), kind: entry_descriptor.kind, archetype: entry_descriptor.archetype, title: ast_name_text(g.ast_names, f.name), span: f.name_span, x: 40, y: 40, badges: effect_badges(index, fname), affordances: [String]{"source_jump", "insert_call", "rename_function", "edit_function_signature", "create_function"}, meta_json: meta_attr_json(ast_names, tables, f.meta)})
     loop p in f.params {
-        pin_id: "{entry_id}:out:{p.name}"
+        pname: ast_name_text(g.ast_names, p.name)
+        pin_id: "{entry_id}:out:{pname}"
         ty: type_name(p.ty)
-        g.local_pins[p.name] = pin_id.copy()
-        g.local_types[p.name] = ty.copy()
-        g.pins.push(PinRec{id: pin_id, node_id: entry_id.copy(), name: p.name, direction: "output", ty: ty, role: None, pattern_source: None, ability: access_sigil(p.convention), fallible: false, effect_grant_need: None, span: p.name_span, pattern_source_span: None, append_op: None, element_index: None})
+        g.local_pins[pname] = pin_id.copy()
+        g.local_types[pname] = ty.copy()
+        g.pins.push(PinRec{id: pin_id, node_id: entry_id.copy(), name: pname, direction: "output", ty: ty, role: None, pattern_source: None, ability: access_sigil(p.convention), fallible: false, effect_grant_need: None, span: p.name_span, pattern_source_span: None, append_op: None, element_index: None})
     }
     loop definition in index.definitions {
         if definition.def.kind == {
             .Local(_, ty) -> {
-                if ty == .Val(t) -> g.local_types[definition.def.name] = type_name(t)
+                if ty == .Val(t) { g.local_types[definition.def.name] = type_name(t) }
             }
             .Param(ty) -> g.local_types[definition.def.name] = type_name(ty)
             .Module | .Function(_) | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) | .Const | .EnumVariant(_) | .Field(_, _) -> {}
         }
     }
-    project_stmt_block(g, index, module_src, f.body, 0, 220, 170)
-    add_source_comment_regions(g, module_src, f)
-    add_execution_overlay(g, module_src, f.body)
+    project_stmt_block(^g, index, module_src, f.body, 0, 220, 170)
+    add_source_comment_regions(^g, module_src, f)
+    add_execution_overlay(^g, module_src, f.body)
     g
 }
 
 collect_node_refs: fn(graph: GraphBuilder, out: ^[NodeQueryRef]) {
     loop node in graph.nodes {
-        out.push(NodeQueryRef{graph_id: graph.graph_id, node_id: node.id, kind: node.kind, title: node.title, span: node.span})
+        out.push(NodeQueryRef{graph_id: graph.graph_id.copy(), node_id: node.id.copy(), kind: node.kind.copy(), title: node.title.copy(), span: node.span})
     }
     loop inline in graph.inline_exprs {
-        out.push(NodeQueryRef{graph_id: graph.graph_id, node_id: inline.node_id, kind: "inline:{inline.role}", title: inline.source, span: inline.span})
+        out.push(NodeQueryRef{graph_id: graph.graph_id.copy(), node_id: inline.node_id.copy(), kind: "inline:{inline.role}", title: inline.source.copy(), span: inline.span})
     }
 }

@@ -1,4 +1,4 @@
-// `jet inspect facts --store=<store> --kind=<kind> [SOURCE|RECEIPT] [--json]`:
+// `jet inspect facts --store <store> --kind <kind> [SOURCE|RECEIPT] [--json]`:
 // the command-line view of `core.compiler.query`. The command checks one
 // generated Jet program that makes that very query, through the one comptime
 // path (ConfigEval.jet's), and renders what the query returned: the rows a
@@ -26,17 +26,20 @@ use {
         JET_DRIVER_EXIT_OK,
         JET_DRIVER_EXIT_USER_ERROR,
         jet_driver_compile,
+        jet_driver_core_sources_clone,
         jet_driver_invocation_run,
         jet_driver_lowering_inputs_selection,
         jet_driver_present_diagnostics,
     ]
     jet_eval.[jet_eval_runtime_config]
+    jet_environment_names.[ENV_JET_FACTS_ANSWER]
     jet_foundation.[
         DIAGNOSTIC_ERROR,
-        ENV_JET_FACTS_ANSWER,
         Span,
         TComptimeValue,
         diagnostic_headline,
+        effect_vocabulary_enum_names,
+        effect_vocabulary_lowered,
         symbol_key_names,
     ]
     jet_sema.[SemaComptimeItemKind]
@@ -44,14 +47,13 @@ use {
 
 // The stores `--store` names: the running toolchain's executable schema, one
 // checked program, and one recorded run. They are core.compiler `Fact`'s
-// variants, lowercased; this is that enum's mirror copy.
-JET_CLI_FACT_STORES: [String]{"schema", "program", "run"}
+// variants, lowercased, read while building.
+JET_CLI_FACT_STORES: #run effect_vocabulary_lowered(effect_vocabulary_enum_names("Core/Compiler/Compiler.jet", embed_file("toolchain:Core/Compiler/Compiler.jet"), "Fact"))
 
-// The fact kinds: the variants of core.compiler `FactKind`. The compiler
-// can't import Core's enum, so this is its mirror copy (the closed-list mirror
-// ledger keeps the two in step), and `--kind` spells each one lowercased, words
-// joined by `-` (jet_cli_facts_kinds).
-JET_CLI_FACT_KINDS: [String]{"Marker", "MarkerArg", "Read", "Claim", "Section", "Consumed", "Produced"}
+// The fact kinds: the variants of core.compiler `FactKind`, read while
+// building. `--kind` spells each one lowercased, words joined by `-`
+// (jet_cli_facts_kinds).
+JET_CLI_FACT_KINDS: #run effect_vocabulary_enum_names("Core/Compiler/Compiler.jet", embed_file("toolchain:Core/Compiler/Compiler.jet"), "FactKind")
 
 // The generated program's one file, the function the program store runs, and
 // the build-time constant that holds the run store's answer.
@@ -91,7 +93,7 @@ JetCLIFactsStore: struct {
     identity: String,
 }
 
-jet_cli_inspect_facts: fn(jet_argv: [String], color: Bool{false}, json: Bool{false}) -> JetCLIPlan Never! {
+jet_cli_inspect_facts: fn(jet_argv: [String], color: Bool{false}, json: Bool{false}) -> JetCLIPlan {
     ^store: ""
     ^kind: ""
     ^sources: [String]{}
@@ -99,10 +101,8 @@ jet_cli_inspect_facts: fn(jet_argv: [String], color: Bool{false}, json: Bool{fal
     ^index: 0
     loop index < words.len() {
         argument: words[index]
-        value: if index + 1 < words.len() -> words[index + 1].copy() else -> ""
+        value: if index + 1 < words.len() { words[index + 1].copy() } else { "" }
         if {
-            argument.starts_with("--store=") -> store = argument.slice(8..<argument.len())
-            argument.starts_with("--kind=") -> kind = argument.slice(7..<argument.len())
             argument == "--store" -> {
                 store = value
                 index += 1
@@ -117,15 +117,15 @@ jet_cli_inspect_facts: fn(jet_argv: [String], color: Bool{false}, json: Bool{fal
         index += 1
     }
     fix: if store == {
-        "program" -> "run `jet inspect facts --store=program --kind=marker main.jet`"
-        "run" -> "run `jet inspect facts --store=run --kind=claim RECEIPT`"
-        else -> "run `jet inspect facts --store=schema --kind=marker`"
+        "program" -> "run `jet inspect facts --store program --kind marker main.jet`"
+        "run" -> "run `jet inspect facts --store run --kind claim RECEIPT`"
+        else -> "run `jet inspect facts --store schema --kind marker`"
     }
     if store == "" {
-        return jet_cli_inspect_b_fail("E2104", "`jet inspect facts` needs a store: `--store=schema`, `--store=program SOURCE`, or `--store=run RECEIPT`", fix, color, json, JET_DRIVER_EXIT_USER_ERROR)
+        return jet_cli_inspect_b_fail("E2104", "`jet inspect facts` needs a store: `--store schema`, `--store program SOURCE`, or `--store run RECEIPT`", fix, color, json, JET_DRIVER_EXIT_USER_ERROR)
     }
     if !JET_CLI_FACT_STORES.contains(store) {
-        return jet_cli_inspect_b_fail("E2104", "`--store={store}` names no fact store; the stores are {JET_CLI_FACT_STORES.join(", ")}", fix, color, json, JET_DRIVER_EXIT_USER_ERROR)
+        return jet_cli_inspect_b_fail("E2104", "`--store {store}` names no fact store; the stores are {JET_CLI_FACT_STORES.join(", ")}", fix, color, json, JET_DRIVER_EXIT_USER_ERROR)
     }
     if store == "schema" && sources.len() > 0 {
         return jet_cli_inspect_b_fail("E2104", "the schema store is the running toolchain's and takes no SOURCE: `{sources[0]}`", fix, color, json, JET_DRIVER_EXIT_USER_ERROR)
@@ -137,33 +137,33 @@ jet_cli_inspect_facts: fn(jet_argv: [String], color: Bool{false}, json: Bool{fal
         return jet_cli_inspect_b_fail("E2104", "the run store reads one recorded run: name its RECEIPT file", fix, color, json, JET_DRIVER_EXIT_USER_ERROR)
     }
     if sources.len() > 1 {
-        operand: if store == "run" -> "RECEIPT" else -> "SOURCE"
+        operand: if store == "run" { "RECEIPT" } else { "SOURCE" }
         return jet_cli_inspect_b_fail("E2104", "the {store} store reads one {operand}, not both `{sources[0]}` and `{sources[1]}`", fix, color, json, JET_DRIVER_EXIT_USER_ERROR)
     }
     kinds: jet_cli_facts_kinds()
     if kind == "" {
-        return jet_cli_inspect_b_fail("E2104", "`jet inspect facts` needs a fact kind: `--kind=` one of {kinds.join(", ")}", fix, color, json, JET_DRIVER_EXIT_USER_ERROR)
+        return jet_cli_inspect_b_fail("E2104", "`jet inspect facts` needs a fact kind: `--kind` one of {kinds.join(", ")}", fix, color, json, JET_DRIVER_EXIT_USER_ERROR)
     }
     if !kinds.contains(kind) {
-        return jet_cli_inspect_b_fail("E2104", "`--kind={kind}` names no fact kind; the kinds are {kinds.join(", ")}", fix, color, json, JET_DRIVER_EXIT_USER_ERROR)
+        return jet_cli_inspect_b_fail("E2104", "`--kind {kind}` names no fact kind; the kinds are {kinds.join(", ")}", fix, color, json, JET_DRIVER_EXIT_USER_ERROR)
     }
     // The program store checks SOURCE first, so the host runs it, as every
     // inspect projection of a checked program.
     if store == "program" {
         return JetCLIPlan.Inspect{job: JetCLIInspectJob{action: "facts", file: sources[0].copy(), subject: Val(kind), json: json, color: color, threads: None, notice: "", project: false}}
     }
-    ^origin: JetCLIFactsStore{store: store, field: "snapshot", snapshot: "", identity_field: "", identity: ""}
+    ^origin: JetCLIFactsStore{store: store.copy(), field: "snapshot", snapshot: "", identity_field: "", identity: ""}
     ^outcome: JetCLIFactsOutcome.Failed{reason: ""}
     if {
         store == "run" -> {
-            origin = JetCLIFactsStore{store: store, field: "receipt", snapshot: sources[0].copy(), identity_field: "digest", identity: ""}
+            origin = JetCLIFactsStore{store: store.copy(), field: "receipt", snapshot: sources[0].copy(), identity_field: "digest", identity: ""}
             outcome = jet_cli_facts_run_answer(sources[0], kind)
         }
         else -> { outcome = jet_cli_facts_answer(kind) }
     }
     if outcome == {
         .Answered(answer, snapshot) -> {
-            if store == "run" -> origin.identity = snapshot.copy() else {
+            if store == "run" { origin.identity = snapshot.copy() } else {
                 origin.snapshot = snapshot.copy()
             }
             output: jet_cli_facts_render(origin, kind, answer, color: color, json: json)
@@ -173,14 +173,14 @@ jet_cli_inspect_facts: fn(jet_argv: [String], color: Bool{false}, json: Bool{fal
     }
 }
 
-// The host half of `--store=program`: check SOURCE through the normal
+// The host half of `--store program`: check SOURCE through the normal
 // pipeline, keeping the ProgramInfo a build would read as `b.program`, and
 // run the query program's `jet_facts_answer` on it. A SOURCE that does not
 // check reports its diagnostics, as every inspect projection does. Like every
 // job that holds a compile result, it ends inside the scope that owns it.
-jet_cli_inspect_facts_host: fn(job: JetCLIInspectJob, source: String) -> JetDriverVerbOutput {
+jet_cli_inspect_facts_host: fn(job: JetCLIInspectJob, source: String) -> JetDriverVerbOutput Err! {
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    kind: job.subject ?? "marker"
+    kind: job.subject.copy() ?? "marker"
     prepared: jet_cli_prepare_overlays(job.file, job.file, [JetDriverSourceDocument]{}, job.color, job.threads, JetDriverCompileMode.Check)
     if prepared.move() == {
         .Refused(refused) -> { output = refused }
@@ -188,7 +188,7 @@ jet_cli_inspect_facts_host: fn(job: JetCLIInspectJob, source: String) -> JetDriv
             ^checking: request
             checking.capture_build_program = true
             checking.read_build_program = true
-            result: jet_driver_compile(checking)
+            result: jet_driver_compile(checking)!
             errors: jet_cli_errors(jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files))
             if errors.len() > 0 {
                 jet_cli_inspect_finish(job, jet_cli_inspect_check_failed(job, source, errors))
@@ -197,12 +197,12 @@ jet_cli_inspect_facts_host: fn(job: JetCLIInspectJob, source: String) -> JetDriv
                 jet_cli_inspect_finish(job, jet_cli_ice(problem))
             }
             program: result.build_program.move() ?? jet_cli_inspect_finish(job, jet_cli_ice("the checked program `{job.file}` lost its ProgramInfo"))
-            base: cli_files.cwd() ?? "."
+            base: cli_files.cwd() !! "."
             core_sources: if jet_cli_core_sources(base) == {
                 .Loaded(sources) -> sources
                 .Missing(what, _) -> jet_cli_inspect_finish(job, jet_cli_facts_error_output("E2105", "the fact query did not run: {what}", color: job.color, json: job.json))
             }
-            if jet_cli_facts_invoke(jet_cli_facts_program_query(kind), [TComptimeValue]{program}, core_sources, base) == {
+            if jet_cli_facts_invoke(jet_cli_facts_program_query(kind), [TComptimeValue]{program}, core_sources, base)! == {
                 .Answered(answer, revision) -> {
                     jet_cli_inspect_finish(job, jet_cli_facts_render(JetCLIFactsStore{store: "program", field: "source", snapshot: job.file.copy(), identity_field: "revision", identity: revision.copy()}, kind, answer, color: job.color, json: job.json))
                 }
@@ -217,7 +217,7 @@ jet_cli_inspect_facts_host: fn(job: JetCLIInspectJob, source: String) -> JetDriv
 
 // One report of `code` with `what`, as plain text or the failed `cli` status
 // line under `--json` (jet_cli_inspect_b_error's output).
-jet_cli_facts_error_output: fn(code: String, what: String, color: Bool{false}, json: Bool{false}) -> JetDriverVerbOutput Never! {
+jet_cli_facts_error_output: fn(code: String, what: String, color: Bool{false}, json: Bool{false}) -> JetDriverVerbOutput {
     shared: jet_cli_diagnostic_copy(code)
     if json {
         return JetDriverVerbOutput{stdout: jet_cli_fail_json(code, what, shared.why, shared.fix), stderr: "", exit_code: JET_DRIVER_EXIT_USER_ERROR}
@@ -228,7 +228,7 @@ jet_cli_facts_error_output: fn(code: String, what: String, color: Bool{false}, j
 // The report of `answer`: a header naming the store, snapshot, kind and count,
 // then one line per row; or the `inspect.facts` status document under
 // `--json`. An answer the query refused is E2105, never an empty list.
-jet_cli_facts_render: fn(origin: JetCLIFactsStore, kind: String, answer: JetCLIFactsAnswer, color: Bool{false}, json: Bool{false}) -> JetDriverVerbOutput Never! {
+jet_cli_facts_render: fn(origin: JetCLIFactsStore, kind: String, answer: JetCLIFactsAnswer, color: Bool{false}, json: Bool{false}) -> JetDriverVerbOutput {
     complete: answer.failure_text == ""
     if json {
         ^fields: [JetCLIStatusField]{
@@ -252,10 +252,10 @@ jet_cli_facts_render: fn(origin: JetCLIFactsStore, kind: String, answer: JetCLIF
             fields.push(jet_cli_status_field("error", jet_cli_compiler_checked_value(answer.failure)))
             fields.push(jet_cli_status_field("message", jet_cli_status_text(answer.failure_text)))
         }
-        exit_code: if complete -> JET_DRIVER_EXIT_OK else -> JET_DRIVER_EXIT_USER_ERROR
+        exit_code: if complete { JET_DRIVER_EXIT_OK } else { JET_DRIVER_EXIT_USER_ERROR }
         return JetDriverVerbOutput{stdout: "{jet_cli_status_render("inspect.facts", complete, [JetCLIStatusField]{jet_cli_status_field("facts", jet_cli_status_object(fields))})}\n", stderr: "", exit_code: exit_code}
     }
-    label: if origin.identity == "" -> "{origin.store} {origin.field} {origin.snapshot}" else -> "{origin.store} {origin.field} {origin.snapshot} {origin.identity_field} {origin.identity}"
+    label: if origin.identity == "" { "{origin.store} {origin.field} {origin.snapshot}" } else { "{origin.store} {origin.field} {origin.snapshot} {origin.identity_field} {origin.identity}" }
     if !complete {
         return jet_cli_facts_error_output("E2105", "the {label} has no complete answer: {answer.failure_text}", color: color)
     }
@@ -263,7 +263,7 @@ jet_cli_facts_render: fn(origin: JetCLIFactsStore, kind: String, answer: JetCLIF
 }
 
 // The number of rows a query returned.
-jet_cli_facts_count: fn(rows: TComptimeValue) -> Int Never! {
+jet_cli_facts_count: fn(rows: TComptimeValue) -> Int {
     if rows == {
         .List(values) -> values.len()
         .Present(inner) -> jet_cli_facts_count(inner)
@@ -272,14 +272,14 @@ jet_cli_facts_count: fn(rows: TComptimeValue) -> Int Never! {
 }
 
 // The `--kind` spellings, in FactKind's order: `MarkerArg` is `marker-arg`.
-jet_cli_facts_kinds: fn() -> [String] Never! {
+jet_cli_facts_kinds: fn() -> [String] {
     ^kinds: [String]{}
     loop variant in JET_CLI_FACT_KINDS {
         ^spelling: ""
         loop index in 0..<variant.len() {
             letter: variant.slice(index..<index + 1)
             lower: letter.to_lower()
-            if index > 0 && letter != lower -> spelling = "{spelling}-"
+            if index > 0 && letter != lower { spelling = "{spelling}-" }
             spelling = "{spelling}{lower}"
         }
         kinds.push(spelling)
@@ -288,7 +288,7 @@ jet_cli_facts_kinds: fn() -> [String] Never! {
 }
 
 // `FactKind`'s variant for a `--kind` spelling: `marker-arg` is `MarkerArg`.
-jet_cli_facts_variant: fn(kind: String) -> String Never! {
+jet_cli_facts_variant: fn(kind: String) -> String {
     ^variant: ""
     loop word in kind.split("-") {
         variant = "{variant}{word.slice(0..<1).to_upper()}{word.slice(1..<word.len())}"
@@ -298,7 +298,7 @@ jet_cli_facts_variant: fn(kind: String) -> String Never! {
 
 // The schema store's program, whose constants are the query: `kind` is a
 // `--kind` spelling.
-jet_cli_facts_program: fn(kind: String) -> String Never! {
+jet_cli_facts_program: fn(kind: String) -> String {
     variant: jet_cli_facts_variant(kind)
     lines: [String]{
         "use compiler: core.compiler",
@@ -307,27 +307,27 @@ jet_cli_facts_program: fn(kind: String) -> String Never! {
         "JET_FACTS_IDENTITY: #run JET_FACTS_SNAPSHOT.identity().text()",
         "",
         "jet_facts: fn() -> [compiler.Fact] compiler.MetadataError! {{",
-        "    compiler.query(compiler.FactSource.Schema{{snapshot: JET_FACTS_SNAPSHOT.copy()}}, compiler.FactKind.{variant})",
+        "    compiler.query(compiler.FactSource.Schema{{snapshot: JET_FACTS_SNAPSHOT.copy()}}, compiler.FactKind.{variant})!",
         "}}",
         "",
         "jet_facts_failure: fn() -> compiler.MetadataError? {{",
-        "    if jet_facts() == .Err(error) -> return Val(error)",
+        "    if jet_facts() == .Err(error) {{ return Val(error) }}",
         "    None",
         "}}",
         "",
         "jet_facts_lines: fn() -> String {{",
-        "    rows: jet_facts() ?? return \"\"",
+        "    rows: jet_facts() !! return \"\"",
         "    ^text: \"\"",
         "    loop row in rows {{",
-        "        if row == .Schema(fact) -> text = \"{{text}}{{fact.name}}  {{fact.scope.join(\", \")}}\\n\"",
+        "        if row == .Schema(fact) {{ text = \"{{text}}{{fact.name}}  {{fact.scope.join(\", \")}}\\n\" }}",
         "    }}",
         "    text",
         "}}",
         "",
-        "JET_FACTS_ROWS: #run {{ jet_facts() ?? [compiler.Fact]{{}} }}",
+        "JET_FACTS_ROWS: #run {{ jet_facts() !! [compiler.Fact]{{}} }}",
         "JET_FACTS_LINES: #run jet_facts_lines()",
         "JET_FACTS_FAILURE: #run jet_facts_failure()",
-        "JET_FACTS_FAILURE_TEXT: #run {{ if jet_facts_failure() == .Val(failure) -> \"{{failure}}\" else -> \"\" }}",
+        "JET_FACTS_FAILURE_TEXT: #run {{ if jet_facts_failure() == .Val(failure) {{ \"{{failure:Debug}}\" }} else {{ \"\" }} }}",
         "",
     }
     lines.join("\n")
@@ -336,7 +336,7 @@ jet_cli_facts_program: fn(kind: String) -> String Never! {
 // The program store's program: `jet_facts_answer` makes the query over the
 // ProgramInfo it is handed and returns the rows, their lines, the failure and
 // the program's revision as the answer's identity.
-jet_cli_facts_program_query: fn(kind: String) -> String Never! {
+jet_cli_facts_program_query: fn(kind: String) -> String {
     variant: jet_cli_facts_variant(kind)
     lines: [String]{
         "use compiler: core.compiler",
@@ -345,13 +345,13 @@ jet_cli_facts_program_query: fn(kind: String) -> String Never! {
         "",
         "{JET_CLI_FACTS_ENTRY}: fn(program: ProgramInfo) -> JetFactsAnswer {{",
         "    revision: program.revision()",
-        "    rows: compiler.query(compiler.FactSource.Program{{program: program}}, compiler.FactKind.{variant}) ?? {{",
+        "    rows: compiler.query(compiler.FactSource.Program{{program: program.copy()}}, compiler.FactKind.{variant}) !! {{",
         "        failure_text: \"{{err}}\"",
         "        return JetFactsAnswer{{rows: [compiler.Fact]{{}}, lines: \"\", failure: Val(err), failure_text: failure_text, identity: revision}}",
         "    }}",
         "    ^text: \"\"",
         "    loop row in rows {{",
-        "        if row == .Program(fact) -> text = \"{{text}}{{fact.name}}  {{fact.subject}}  {{fact.identity}}\\n\"",
+        "        if row == .Program(fact) {{ text = \"{{text}}{{fact.name}}  {{fact.subject}}  {{fact.identity}}\\n\" }}",
         "    }}",
         "    JetFactsAnswer{{rows: rows, lines: text, failure: None, failure_text: \"\", identity: revision}}",
         "}}",
@@ -369,7 +369,7 @@ JET_CLI_FACTS_ANSWER_TYPE: "JetFactsAnswer: struct {{\n    rows: [compiler.Fact]
 // `path` with `compiler.receipt` and makes the query over it; a receipt the
 // reader refuses is the answer's failure, as a query's refusal is. An
 // `Invalid` failure's text carries its diagnostics' messages.
-jet_cli_facts_run_program: fn(path: String, kind: String) -> String Never! {
+jet_cli_facts_run_program: fn(path: String, kind: String) -> String {
     variant: jet_cli_facts_variant(kind)
     literal: path.replace("\\", "\\\\").replace("\"", "\\\"").replace("{{", "{{{{").replace("}}", "}}}}")
     lines: [String]{
@@ -378,19 +378,19 @@ jet_cli_facts_run_program: fn(path: String, kind: String) -> String Never! {
         JET_CLI_FACTS_ANSWER_TYPE,
         "",
         "jet_facts_refused: fn(error: compiler.MetadataError, identity: String) -> JetFactsAnswer {{",
-        "    ^text: \"{{error}}\"",
+        "    ^text: \"{{error:Debug}}\"",
         "    if error.kind == .Invalid(diagnostics) {{",
-        "        loop diagnostic in diagnostics -> text = \"{{text}}: {{diagnostic.message}}\"",
+        "        loop diagnostic in diagnostics {{ text = \"{{text}}: {{diagnostic.message}}\" }}",
         "    }}",
-        "    JetFactsAnswer{{rows: [compiler.Fact]{{}}, lines: \"\", failure: Val(error), failure_text: text, identity: identity}}",
+        "    JetFactsAnswer{{rows: [compiler.Fact]{{}}, lines: \"\", failure: Val(error.copy()), failure_text: text, identity: identity.copy()}}",
         "}}",
         "",
         "jet_facts_read: fn(receipt: compiler.RunReceipt) -> JetFactsAnswer {{",
         "    identity: receipt.digest.copy()",
-        "    rows: compiler.query(compiler.FactSource.Run{{receipt: receipt}}, compiler.FactKind.{variant}) ?? return jet_facts_refused(err, identity)",
+        "    rows: compiler.query(compiler.FactSource.Run{{receipt: receipt.copy()}}, compiler.FactKind.{variant}) !! return jet_facts_refused(err, identity)",
         "    ^text: \"\"",
         "    loop row in rows {{",
-        "        if row == .Run(fact) -> text = \"{{text}}{{fact.name}}  {{fact.detail}}  {{fact.identity}}\\n\"",
+        "        if row == .Run(fact) {{ text = \"{{text}}{{fact.name}}  {{fact.detail}}  {{fact.identity}}\\n\" }}",
         "    }}",
         "    JetFactsAnswer{{rows: rows, lines: text, failure: None, failure_text: \"\", identity: identity}}",
         "}}",
@@ -407,16 +407,16 @@ jet_cli_facts_run_program: fn(path: String, kind: String) -> String Never! {
 }
 
 // Check the schema store's program and read its constants back.
-jet_cli_facts_answer: fn(kind: String) -> JetCLIFactsOutcome Never! {
-    base: cli_files.cwd() ?? "."
+jet_cli_facts_answer: fn(kind: String) -> JetCLIFactsOutcome {
+    base: cli_files.cwd() !! "."
     core_sources: if jet_cli_core_sources(base) == {
         .Loaded(sources) -> sources
         .Missing(what, _) -> {
             return JetCLIFactsOutcome.Failed{reason: what}
         }
     }
-    result: jet_cli_facts_compile(jet_cli_facts_program(kind), core_sources, base) ?? return JetCLIFactsOutcome.Failed{reason: "{err:Debug}"}
-    if result.internal_problem == .Val(problem) -> return JetCLIFactsOutcome.Failed{reason: problem}
+    result: jet_cli_facts_compile(jet_cli_facts_program(kind), core_sources, base) !! return JetCLIFactsOutcome.Failed{reason: "{err:Debug}"}
+    if result.internal_problem == .Val(problem) { return JetCLIFactsOutcome.Failed{reason: problem} }
     loop diagnostic in result.diagnostics {
         if diagnostic.severity == DIAGNOSTIC_ERROR {
             return JetCLIFactsOutcome.Failed{reason: diagnostic_headline(diagnostic.code, diagnostic.what)}
@@ -426,7 +426,7 @@ jet_cli_facts_answer: fn(kind: String) -> JetCLIFactsOutcome Never! {
     ^answer: JetCLIFactsAnswer{rows: TComptimeValue.Unit, lines: "", failure: TComptimeValue.Unit, failure_text: ""}
     ^found: 0
     loop value in result.comptime_values {
-        if value.kind != SemaComptimeItemKind.Constant -> next
+        if value.kind != SemaComptimeItemKind.Constant { skip }
         key: value.key
         if {
             key.ends_with(".JET_FACTS_IDENTITY") -> snapshot = jet_cli_facts_text(value.value)
@@ -436,7 +436,7 @@ jet_cli_facts_answer: fn(kind: String) -> JetCLIFactsOutcome Never! {
             key.ends_with(".JET_FACTS_FAILURE_TEXT") -> {
                 answer.failure_text = jet_cli_facts_text(value.value)
             }
-            else -> next
+            else -> skip
         }
         found += 1
     }
@@ -448,16 +448,16 @@ jet_cli_facts_answer: fn(kind: String) -> JetCLIFactsOutcome Never! {
 
 // Check the run store's program over the receipt at `path` and read its
 // answer constant back.
-jet_cli_facts_run_answer: fn(path: String, kind: String) -> JetCLIFactsOutcome Never! {
-    base: cli_files.cwd() ?? "."
+jet_cli_facts_run_answer: fn(path: String, kind: String) -> JetCLIFactsOutcome {
+    base: cli_files.cwd() !! "."
     core_sources: if jet_cli_core_sources(base) == {
         .Loaded(sources) -> sources
         .Missing(what, _) -> {
             return JetCLIFactsOutcome.Failed{reason: what}
         }
     }
-    result: jet_cli_facts_compile(jet_cli_facts_run_program(path, kind), core_sources, base) ?? return JetCLIFactsOutcome.Failed{reason: "{err:Debug}"}
-    if result.internal_problem == .Val(problem) -> return JetCLIFactsOutcome.Failed{reason: problem}
+    result: jet_cli_facts_compile(jet_cli_facts_run_program(path, kind), core_sources, base) !! return JetCLIFactsOutcome.Failed{reason: "{err:Debug}"}
+    if result.internal_problem == .Val(problem) { return JetCLIFactsOutcome.Failed{reason: problem} }
     loop diagnostic in result.diagnostics {
         if diagnostic.severity == DIAGNOSTIC_ERROR {
             return JetCLIFactsOutcome.Failed{reason: diagnostic_headline(diagnostic.code, diagnostic.what)}
@@ -475,9 +475,9 @@ jet_cli_facts_run_answer: fn(path: String, kind: String) -> JetCLIFactsOutcome N
 // that function at compile time on `args` (the checked SOURCE's ProgramInfo),
 // and read the answer it returns. The run is a build's: the same checked
 // invocation and evaluator.
-jet_cli_facts_invoke: fn(program: String, args: [TComptimeValue], core_sources: [JetDriverCoreSource], base: String) -> JetCLIFactsOutcome {
-    ^request: jet_cli_driver_request(jet_cli_facts_snapshot(program, base), core_sources, None, JetDriverCompileMode.RootRun)
-    selection: jet_driver_lowering_inputs_selection(request, JetDriverCompileMode.RootRun, None, Val(JET_CLI_FACTS_ENTRY), false, false, None)
+jet_cli_facts_invoke: fn(program: String, args: [TComptimeValue], core_sources: [JetDriverCoreSource], base: String) -> JetCLIFactsOutcome Err! {
+    ^request: jet_cli_driver_request(jet_cli_facts_snapshot(program, base), jet_driver_core_sources_clone(core_sources), None, JetDriverCompileMode.RootRun)
+    selection: jet_driver_lowering_inputs_selection(^request, JetDriverCompileMode.RootRun, None, Val(JET_CLI_FACTS_ENTRY), false, false, None)!
     compiled: selection.compile.move()
     if compiled.internal_problem == .Val(problem) {
         return JetCLIFactsOutcome.Failed{reason: problem.copy()}
@@ -488,7 +488,8 @@ jet_cli_facts_invoke: fn(program: String, args: [TComptimeValue], core_sources: 
         }
     }
     inputs: selection.inputs.move() ?? return JetCLIFactsOutcome.Failed{reason: "the query program lost its checked functions"}
-    run: jet_driver_invocation_run(inputs, args, jet_eval_runtime_config(request.eval_config), Span{start: 0, end: 0})
+    ^eval_config: jet_eval_runtime_config(request.eval_config)
+    run: jet_driver_invocation_run(inputs, args, ^eval_config, Span{start: 0, end: 0})
     evaluated: run.result.move() ?? return JetCLIFactsOutcome.Failed{reason: run.problem.move() ?? "the query program did not run"}
     if evaluated.error == .Val(failure) {
         return JetCLIFactsOutcome.Failed{reason: diagnostic_headline(failure.diagnostic.code, failure.diagnostic.what)}
@@ -502,8 +503,8 @@ jet_cli_facts_invoke: fn(program: String, args: [TComptimeValue], core_sources: 
 
 // A `JetFactsAnswer` record the query program returned, with the identity of
 // the snapshot it read.
-jet_cli_facts_record: fn(value: TComptimeValue) -> JetCLIFactsOutcome Never! {
-    if value == .Present(inner) -> return jet_cli_facts_record(inner)
+jet_cli_facts_record: fn(value: TComptimeValue) -> JetCLIFactsOutcome {
+    if value == .Present(inner) { return jet_cli_facts_record(inner) }
     ^answer: JetCLIFactsAnswer{rows: TComptimeValue.Unit, lines: "", failure: TComptimeValue.Unit, failure_text: ""}
     ^identity: ""
     ^found: 0
@@ -517,7 +518,7 @@ jet_cli_facts_record: fn(value: TComptimeValue) -> JetCLIFactsOutcome Never! {
                     answer.failure_text = jet_cli_facts_text(field.value)
                 }
                 field.name == "identity" -> identity = jet_cli_facts_text(field.value)
-                else -> next
+                else -> skip
             }
             found += 1
         }
@@ -528,7 +529,7 @@ jet_cli_facts_record: fn(value: TComptimeValue) -> JetCLIFactsOutcome Never! {
     JetCLIFactsOutcome.Answered{answer: answer, snapshot: identity}
 }
 
-jet_cli_facts_text: fn(value: TComptimeValue) -> String Never! {
+jet_cli_facts_text: fn(value: TComptimeValue) -> String {
     if value == {
         .String(text) -> text.copy()
         .Present(inner) -> jet_cli_facts_text(inner)
@@ -539,16 +540,16 @@ jet_cli_facts_text: fn(value: TComptimeValue) -> String Never! {
 // The source snapshot whose one file is `program`, at the real path of
 // `base`.
 jet_cli_facts_snapshot: fn(program: String, base: String) -> JetDriverAuthorizedSourceSnapshot {
-    root: cli_files.realpath(base) ?? base
-    path: if root == "/" -> "/{JET_CLI_FACTS_FILE}" else -> "{root}/{JET_CLI_FACTS_FILE}"
+    root: cli_files.realpath(base) !! base.copy()
+    path: if root == "/" { "/{JET_CLI_FACTS_FILE}" } else { "{root}/{JET_CLI_FACTS_FILE}" }
     identity: "inspect-facts-root:{root}"
     JetDriverAuthorizedSourceSnapshot{
         roots: [JetDriverAuthorizedSourceRoot]{
             JetDriverAuthorizedSourceRoot{
                 canonical_path: root,
-                identity: identity,
+                identity: identity.copy(),
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: path, relative_path: JET_CLI_FACTS_FILE, identity: "inspect-facts-file:{path}", source: program}},
+                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: path.copy(), relative_path: JET_CLI_FACTS_FILE, identity: "inspect-facts-file:{path}", source: program.copy()}},
                 foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
             },
         },
@@ -560,7 +561,7 @@ jet_cli_facts_snapshot: fn(program: String, base: String) -> JetDriverAuthorized
 // Check `program` as the one file of a source root at `base` and run its
 // comptime stage (jet_config_compile's shape). Unannotated like
 // `jet_cli_compile_file`: the driver makes dynamic host calls.
-jet_cli_facts_compile: fn(program: String, core_sources: [JetDriverCoreSource], base: String) -> JetDriverCompileResult {
-    request: jet_cli_driver_request(jet_cli_facts_snapshot(program, base), core_sources, None, JetDriverCompileMode.Comptime)
-    jet_driver_compile(request)
+jet_cli_facts_compile: fn(program: String, core_sources: [JetDriverCoreSource], base: String) -> JetDriverCompileResult Err! {
+    request: jet_cli_driver_request(jet_cli_facts_snapshot(program, base), jet_driver_core_sources_clone(core_sources), None, JetDriverCompileMode.Comptime)
+    jet_driver_compile(request)!
 }

@@ -79,23 +79,25 @@ token restores the control's scope flags for nesting) plus Shield. The first
 owned Stop stays in the control slot, while Check/Propagate delivery of it is
 masked even inside deferred thunks and resource closes. Cancellation and
 deadlines do not interrupt those
-closes. A new panic during cleanup with a pending Stop is process-fatal, as is
-a panic during unwinding: its own Stop report goes to stderr, no further
-cleanup runs, and the process exits 70. No additional TLS state
+closes. A new failure during cleanup with a pending Stop follows the
+failing-cleanup law (spec.md, Scope cleanup): it stops only that cleanup, the
+remaining cleanup still runs, its report follows the first Stop's report after
+`while cleaning up, this also failed:`, and the process exits 70. No additional TLS state
 or specialized plain cleanup call graph is introduced.
 Gated rows prove these rules on every tier:
 - the goldens `Tests/Run/Ownership/ReleaseDeferPanic.jet` and `ReleaseDeferLifo.jet` and
   the case `resource_close/cleanup_runs_once_in_lifo_order_on_all_scope_exits`
   prove that the registered closes run once, in LIFO order, on every exit;
 - the golden `Tests/Run/Ownership/ReleaseDeferClosePanic.jet` proves that a panic
-  inside a close is process-fatal;
+  inside a close under a pending Stop is reported under the first one while the
+  remaining closes still run;
 - the case `task_control_tiers/a_cancel_at_cleanup_entry_waits_out_the_close_on_every_tier`
   proves that a cancel arriving at cleanup entry waits until the close
   finishes, then stops the task at its next wait.
 The cancel row is known-failing under #5989.
 
 Native expectation probes consume only a pending panic with a recorded raw
-`E3001`, `E3010`, `E3011` or `R0801`–`R0803` stop in the innermost matching
+`E3001`, `E3010`, `E3011` or `R0801`–`R0807` stop in the innermost matching
 scope. The panic rail records that code and raw message on every active
 expectation frame before publishing,
 so a frame's first recorded stop is the code its expectation is matched against.
@@ -131,14 +133,53 @@ still needs a contract, an error meaning, and evidence appropriate to its role.
 
 ## Source authority and generated projections
 
-`Core.rows` is the authority for Core's bootstrap dependencies, module rows,
-exports, root types, namespace-only declarations, format rows, and explicit
-native-dispatch metadata. A `source_module` row names the canonical Jet source
+`Core.rows` is the compiler's registry of Core's bootstrap dependencies, module
+rows, exports, root types, namespace-only declarations, format rows, and explicit
+native-dispatch metadata. It is generated: `Tools/Agent/CoreRows.jet --write`
+derives every module's exports, types, owned functions, `depends_on` and
+`error_types` from the declarations of `Core/**/*.jet` (a `priv` declaration is
+not exported), and its `--check` fails any hand edit. Only the facts no Core
+declaration carries are authored: `Compiler/Prelude/CoreUnits.rows` (module
+order, source paths and aliases, bootstrap order, root types, format rows and
+the compiler-tier types of a `source_module`) and
+`Compiler/Prelude/Intrinsics.rows` (the compiler's own carriers, the names
+the compiler provides, the Core declarations the checker types itself, the
+Core types it keys atomic, precise-number and bare-word facts by, and the
+Core names a program spells bare, each with the module that owns it; the
+generator fails when one of those types is no longer a declared Core type, a
+bare name's module does not exist, or a bare name is given two modules). The
+same `--write` derives `Compiler/Prelude/CoreTraits.rows` from the Core impl
+blocks: the Core types that implement Display, and each precise type's
+traits, the type its `Div` yields, and whether it is exact. The checker keys
+precise ordering, equality, division and Display facts by those rows, never
+by a type's name, and needs no Core module loaded to read them. A
+`source_module` row names the canonical Jet source
 path and the members that it owns. The corresponding `Core/**/*.jet` file owns
 public algorithms, validation, defaults, policy, effects, authority, typed
 errors, and composition.
 Native method-table inventories track only tables the compiler still ships;
 source-owned types must not keep obsolete native inventory entries after cutover.
+
+A Core type has one nominal identity: its declaration. `<corelib>/M.Name` and
+a re-export of it (`Name:from(core.x)`) are that declaration's type, and the
+bare `Name` is too when it names exactly one Core declaration: the only one
+declaring the leaf, or among several the one its bare spelling's module
+owns (`Clock` is `core.time.Clock`). Declarations that share a leaf with no
+bare owner stay distinct types (`core.encoding.json.Codec` is not
+`core.encoding.csv.Codec`), and the leaf alone names none of them. A
+program's bare spelling of such a leaf, one it neither declares nor imports,
+is resolved once where it is written: it names the one declaration of the
+leaf exported by a Core module the program imports (`App` under
+`use { web: core.web }` is `core.web.App`, though core.web loads `app`'s
+`App` too), else the one declaration any loaded Core module exports (`App`
+under `use { db: core.db }`, which loads `app` alone, is `app.App`). When
+none or several answer, whatever the order of the imports, the bare spelling
+names none of them and is refused where it is written (E0179
+`Jet.AmbiguousCoreTypeName`), once: the fix lists every qualified spelling,
+and when the program imports some of the declarations, an edit to review
+writes its first import's. Type equality and the type interner both answer
+by that rule, and a compiler constant naming a Core type is checked against
+it while the compiler builds.
 
 Parsed Core declarations retain their original module and owner identity, ordered
 generic binders (including authoritative empty binders), logical fields,
@@ -173,7 +214,7 @@ Shared bootstrap kernels embedded by comptime bind representation helpers
 locally, without copying their policy. Borrowed list indexing lives with the
 shared collection kernel so both embeddings use the same bounds check and
 E3010 stop. Recursive mkdir dispatch names the single no-fault-probe raw leaf;
-the source caller, not a second evaluator arm, owns the FS.Write preflight.
+the source caller, not a second evaluator arm, owns the FS.Add preflight.
 
 The registry tables are projections, not a second API catalog. The main one,
 [`CoreModules.jet`](../../Compiler/JetFoundation/Source/Registry/CoreModules.jet),
@@ -242,7 +283,7 @@ Core runtime source contracts use the ratified ownership and failure spellings:
   outside the stream owner.
 - `FileCryptoError.SealFailed` is a unit variant, like the other file-error
   cases, under D-CRYPTO-ERRFAM1. Core maps primitive seal failures to that case
-  rather than attaching a retired crypto-error payload.
+  and attaches no payload.
 - `Clock.equal` is pure: manual clocks compare stored millisecond values;
   system clocks compare stored start and offset values. Comparing clocks never
   samples the host clock or invokes a time wait.
@@ -254,7 +295,7 @@ Bootstrap Dyn operations use the helpers embedded in `jet_std`; generated
 calls retain that namespace and the helpers' checked text-borrow contracts.
 A callback's declared parameter ABI must agree with both its generated closure
 and the callable body, including borrowed String parameters.
-Concrete read String formals lend `^str`, so literal text and views need no
+Concrete read String formals lend borrowed text, so literal text and views need no
 owner allocation. Abstract `^T` formals retain their String owner; both compiler
 emitters distinguish these boundaries before selecting a literal borrow.
 Default `Err` construction retains every source-declared field and its checked
@@ -289,7 +330,7 @@ the complete U128 product for Lemire bounded rejection; modulo-only selection
 is not equivalent. A zero word-width bound denotes the full signed-64 domain.
 Equal endpoints and rejected backwards intervals do not advance the state.
 
-`core.net.url.URL` is a source-owned record. Typed `URL{"…"}` heads validate
+`core.net.url.URL` is a source-owned record. Typed `URL{…}` heads validate
 their literal skeleton in sema, then call `core.net.url.literal` as an ordinary
 Jet function. That function applies the validator's Unicode-whitespace boundary
 through `core.text.trim`, parses the skeleton once, and substitutes holes inside
@@ -359,10 +400,10 @@ Nested callable results apply that rule independently of their outer callable's
 capture lifetime; argument elision must not turn an owned callback into a view
 of its reader argument. Reference storage initialized by an iteration's `None`
 reset has that iteration's scope, with the same indentation as its instructions.
-Before a checked write changes an owner, hosted emission retires its dead
+Before a checked write changes an owner, hosted emission ends its dead
 in-place payload, cursor, and nested-field reference storage, deepest loan
 first. This includes mutable parameter places, preserving their projections
-so a disjoint-field write does not retire a still-live view.
+so a disjoint-field write does not end a still-live view.
 
 Native lowering must fail closed when a construct cannot preserve the shared
 runtime's ABI, error behavior, or observable output. Report an unsupported
@@ -419,9 +460,9 @@ owners in its low 32 bits and physical pins in its high 32 bits; each half is
 bounded by `2^31 - 1`, a deliberately tighter native limit than Rust Arc's
 `isize::MAX` refcount-abort bound. Exhausting either packed half stops through
 the existing overflow door rather than spilling into the other half. Payload
-retirement requires zero logical owners and zero lifetime physical borrows at
+reclamation requires zero logical owners and zero lifetime physical borrows at
 byte 72, including suspended physical guards.
-Retirement clears the payload and descriptor under the cell mutex, then invokes
+Reclamation clears the payload and descriptor under the cell mutex, then invokes
 the thunk exactly once outside all Shared locks. The glue performs complete
 typed destruction, including `T.Close` and owned fields. The provider must not
 also invoke the descriptor's drop callback. A null function is reserved for
@@ -433,7 +474,7 @@ owners and physical pins collectively hold one implicit weak reservation.
 Downgrade reserves a weak without retaining the payload; upgrade atomically
 reserves a logical owner only while the low reference half is nonzero, writing
 its out slot only on success. Physical pins alone cannot resurrect an expired
-logical owner. The implicit weak retires when the entire packed reference word
+logical owner. The implicit weak is reclaimed when the entire packed reference word
 reaches zero; final weak release alone frees the cell. Payload destruction may
 precede that transition when only passive pins remain. Temporary weak ownership
 keeps the cell live across out-of-lock drop-glue reentry and concurrent final
@@ -459,7 +500,10 @@ The Shared publication registry row also links `shared-weak-fixture.c`
 against the same fixture object and runs it.
 Its C client checks failed upgrade leaves the out slot unchanged, exactly-once
 payload destruction, the counting allocator's remaining 96-byte cell until the
-last weak drops, and a two-thread upgrade/final-strong-drop race.
+last weak drops, the end of single-thread lock elision while two host threads
+attach at once and the main thread upgrades and drops the cell (each trial in a
+fork child, so it starts elided), and a two-thread upgrade/final-strong-drop
+race.
 The same client distinguishes logical owners from physical pins, verifies
 clean/dirty/abort revision behavior and alias-slot exact-once release, and
 checks failed upgrade while a physical guard still retains the live payload.
@@ -513,7 +557,7 @@ a task parked in a shallow wait holds about one page beside its task record.
 The thread stack size, which runtime threads and default fibers take, is the
 soft `RLIMIT_STACK` (the main thread's), at least 8 MiB and at most 8 GiB;
 nothing writes the rlimit, so child processes inherit the user's. A
-`task.group g(stack: bytes)` request larger than that gives the group's tasks,
+`g: #Task(.Group, stack: bytes)` request larger than that gives the group's tasks,
 and the groups, tasks and parallel walks they open, fibers of that size
 (capped at 8 GiB), and the runtime pools idle fibers per stack size. The
 compiler asks for 192 MiB on the group its compile runs in, so its stages
@@ -697,9 +741,12 @@ edges restore that state exactly once, including nested policy scopes; file
 and reason strings remain borrowed module literals at the ABI boundary.
 
 The `IOContext`, `IOError`, and `TaskFailure` records use reviewed C headers:
-`IOContext` is 40 bytes and `TaskFailure` is 16 bytes (`tag`, owned nullable
-reason). Their generator retains the paired allocation, borrow, and release
-helpers.
+`IOContext` is 88 bytes (operation; the optional resource; the optional OS
+code; the optional cause, each optional text a presence word followed by the
+24-byte String value it owns), `IOError` is 104 bytes (kind, its `IOContext`
+inline, the resource limit), and `TaskFailure` is 16 bytes (`tag`, owned
+nullable reason). Their generator retains the paired allocation, borrow, and
+release helpers.
 
 A `T? Never!` call has no outer failure alternative. Outcome matching consumes
 the checked empty-error carrier once and matches the optional success value;
@@ -858,7 +905,7 @@ low-byte normalization, independent clones and exact-sized shell deallocation.
 `core.db` has no native handles. `Core/DB/DB.jet` is plain Core source: the
 connection, scope, pool and lease carriers are Jet structs over the Jet
 SQLite engine (`Core/DB/Engine`), `RowPolicy` and `SQL` are source values, and
-a typed `SQL{…}` literal is `SQL`'s own `CheckedText` impl: each hole becomes
+a typed `SQL{…}` literal is `SQL`'s own `DSL` impl: each hole becomes
 one bound `DBValue` and `build` assembles the `?` template.
 
 `core.service` trees, endpoints, workflows, upgrade receipts, deliveries and

@@ -1,10 +1,12 @@
 // Real initialized runtime plus DynNative.jet. A synthetic checked descriptor
 // deliberately permutes native tags, moves payloads, boxes recursive members,
 // packs bytes and pads object entries. List payloads are inline 24-byte
-// [len, cap, data] headers, as the native backend lays them out. The boxed
-// 80-byte ZonedDateTime is permuted too: [name 0, transitions 8, infos 32,
-// secs 56, nanos 64, leap 72], transitions [info 0, at 8] and infos
-// [offset 0, is_dst 8] at stride 16.
+// [len, cap, data] headers, as the native backend lays them out, and every
+// String (Number and Text payloads, object keys, the zone name) is a 24-byte
+// value in place. Object entries are [pad 0, key 8, value 32] at stride 40.
+// The boxed 96-byte ZonedDateTime is permuted too: [name 0, transitions 24,
+// infos 48, secs 72, nanos 80, leap 88], transitions [info 0, at 8] and
+// infos [offset 0, is_dst 8] at stride 16.
 compiler_dyn_fixture_schema: fn() -> I64 {
     schema: jet_rt_alloc(I64{752}, I64{8})
     coll_zero(schema, I64{752})
@@ -15,24 +17,24 @@ compiler_dyn_fixture_schema: fn() -> I64 {
         row: compiler_dyn_row(schema, kind)
         dyn_store(row, I64{100} + (I64{9} - kind) * I64{3})
         dyn_store(row + I64{8}, I64{16})
-        dyn_store(row + I64{16}, if (kind == DYN_NUMBER || kind == DYN_DATETIME || kind == DYN_ARRAY) -> I64{1} else -> I64{0})
-        dyn_store(row + I64{24}, if (kind == DYN_BYTE_LIST || kind >= DYN_ARRAY) -> DATA_SEQUENCE_BYTES else if (kind == DYN_DATETIME) -> I64{80} else -> I64{8})
-        dyn_store(row + I64{32}, if (kind == DYN_BYTE_LIST) -> I64{1} else if (kind == DYN_OBJECT) -> I64{32} else -> I64{8})
+        dyn_store(row + I64{16}, if (kind == DYN_NUMBER || kind == DYN_DATETIME || kind == DYN_ARRAY) { I64{1} } else { I64{0} })
+        dyn_store(row + I64{24}, if (kind == DYN_BYTE_LIST || kind >= DYN_ARRAY) { DATA_SEQUENCE_BYTES } else if (kind == DYN_DATETIME) { I64{96} } else if (kind == DYN_NUMBER || kind == DYN_TEXT) { RT_TEXT_VALUE_BYTES } else { I64{8} })
+        dyn_store(row + I64{32}, if (kind == DYN_BYTE_LIST) { I64{1} } else if (kind == DYN_OBJECT) { I64{40} } else { I64{8} })
         dyn_store(row + I64{40}, I64{8})
-        dyn_store(row + I64{48}, I64{24})
-        dyn_store(row + I64{56}, if (kind == DYN_OBJECT) -> I64{32} else -> I64{8})
+        dyn_store(row + I64{48}, I64{32})
+        dyn_store(row + I64{56}, if (kind == DYN_OBJECT) { I64{40} } else { I64{8} })
         kind += I64{1}
     }
     facts: compiler_dyn_row(schema, I64{10})
-    dyn_store(facts, I64{56})
-    dyn_store(facts + I64{8}, I64{64})
-    dyn_store(facts + I64{16}, I64{72})
+    dyn_store(facts, I64{72})
+    dyn_store(facts + I64{8}, I64{80})
+    dyn_store(facts + I64{16}, I64{88})
     dyn_store(facts + I64{24}, I64{0})
-    dyn_store(facts + I64{32}, I64{8})
+    dyn_store(facts + I64{32}, I64{24})
     dyn_store(facts + I64{40}, I64{16})
     dyn_store(facts + I64{48}, I64{8})
     dyn_store(facts + I64{56}, I64{0})
-    dyn_store(facts + I64{64}, I64{32})
+    dyn_store(facts + I64{64}, I64{48})
     dyn_store(facts + I64{72}, I64{16})
     dyn_store(facts + I64{80}, I64{0})
     dyn_store(facts + I64{88}, I64{8})
@@ -53,9 +55,9 @@ compiler_dyn_fixture_datetime: fn(secs: I64, nanos: I64, leap: I64, offset: I64)
 compiler_dyn_fixture_zone: fn(schema: I64, tree: I64, expected: I64, offset: I64) -> Bool {
     native: jet_rt_dyn_to_native(schema, tree)
     zoned: dyn_word(native + I64{16})
-    named: jet_rt_string_eq(dyn_word(zoned), expected)
-    infos: zoned + I64{32}
-    tables: dyn_word(zoned + I64{8} + DATA_SEQUENCE_LENGTH) == I64{0} && dyn_word(infos + DATA_SEQUENCE_LENGTH) == I64{1}
+    named: jet_rt_string_eq(zoned, expected)
+    infos: zoned + I64{48}
+    tables: dyn_word(zoned + I64{24} + DATA_SEQUENCE_LENGTH) == I64{0} && dyn_word(infos + DATA_SEQUENCE_LENGTH) == I64{1}
     info: tables && jet_int_owned_to_i64(dyn_word(dyn_word(infos + DATA_SEQUENCE_DATA))) == offset && rt_text_byte(dyn_word(infos + DATA_SEQUENCE_DATA) + I64{8}) == I64{0}
     compiler_dyn_native_drop(schema, native)
     jet_rt_handle_drop_dyn(tree)
@@ -68,10 +70,10 @@ compiler_dyn_fixture_transitions: fn(schema: I64) -> Bool {
     native: jet_rt_alloc(I64{40}, I64{8})
     coll_zero(native, I64{40})
     dyn_store(native, dyn_word(compiler_dyn_row(schema, DYN_DATETIME)))
-    zoned: jet_rt_alloc(I64{80}, I64{8})
-    coll_zero(zoned, I64{80})
+    zoned: jet_rt_alloc(I64{96}, I64{8})
+    coll_zero(zoned, I64{96})
     dyn_store(native + I64{16}, zoned)
-    dyn_store(zoned, jet_rt_string_builder_finish(jet_rt_string_builder_new()))
+    rt_text_settle(zoned, jet_rt_string_builder_new())
     transitions: data_sequence_new(I64{2}, I64{16})
     moves: dyn_word(transitions + DATA_SEQUENCE_DATA)
     dyn_store(moves, jet_int_owned_from_i64(I64{1}))
@@ -79,7 +81,7 @@ compiler_dyn_fixture_transitions: fn(schema: I64) -> Bool {
     dyn_store(moves + I64{16}, jet_int_owned_from_i64(I64{0}))
     dyn_store(moves + I64{24}, jet_int_owned_from_i64(I64{100}))
     dyn_store(transitions + DATA_SEQUENCE_LENGTH, I64{2})
-    coll_copy(transitions, zoned + I64{8}, DATA_SEQUENCE_BYTES)
+    coll_copy(transitions, zoned + I64{24}, DATA_SEQUENCE_BYTES)
     jet_rt_free(transitions, DATA_SEQUENCE_BYTES, I64{8})
     infos: data_sequence_new(I64{2}, I64{16})
     rows: dyn_word(infos + DATA_SEQUENCE_DATA)
@@ -87,10 +89,10 @@ compiler_dyn_fixture_transitions: fn(schema: I64) -> Bool {
     dyn_store(rows, jet_int_owned_from_i64(I64{3600}))
     dyn_store(rows + I64{16}, jet_int_owned_from_i64(I64{7200}))
     dyn_store(infos + DATA_SEQUENCE_LENGTH, I64{2})
-    coll_copy(infos, zoned + I64{32}, DATA_SEQUENCE_BYTES)
+    coll_copy(infos, zoned + I64{48}, DATA_SEQUENCE_BYTES)
     jet_rt_free(infos, DATA_SEQUENCE_BYTES, I64{8})
-    dyn_store(zoned + I64{56}, jet_int_owned_from_i64(I64{50}))
-    dyn_store(zoned + I64{64}, jet_int_owned_from_i64(I64{0}))
+    dyn_store(zoned + I64{72}, jet_int_owned_from_i64(I64{50}))
+    dyn_store(zoned + I64{80}, jet_int_owned_from_i64(I64{0}))
     tree: jet_rt_dyn_from_native(schema, native)
     glue: dyn_word(tree + DYN_PAYLOAD)
     resolved: dyn_word(glue + DYN_DATETIME_SECS) == I64{50} && dyn_word(glue + DYN_DATETIME_OFFSET) == I64{7200}
@@ -118,11 +120,11 @@ compiler_dyn_fixture_roundtrip: fn(schema: I64, tree: I64) -> Bool {
     }
     tree: dyn_word(slots)
     jet_rt_free(slots, I64{16}, I64{8})
-    if !compiler_dyn_fixture_roundtrip(schema, tree) -> return I64{2}
+    if !compiler_dyn_fixture_roundtrip(schema, tree) { return I64{2} }
     exact: jet_int_owned_from_i64(I64{-9223372036854775808})
     int_tree: jet_rt_record_new_dyn_int(exact)
     jet_rt_int_drop(exact)
-    if !compiler_dyn_fixture_roundtrip(schema, int_tree) -> return I64{3}
+    if !compiler_dyn_fixture_roundtrip(schema, int_tree) { return I64{3} }
     if !compiler_dyn_fixture_roundtrip(schema, jet_rt_record_new_dyn_float(Float{-0.0})) {
         return I64{4}
     }
@@ -132,7 +134,7 @@ compiler_dyn_fixture_roundtrip: fn(schema: I64, tree: I64) -> Bool {
     host_u8_put(data, I64{1}, I64{128})
     host_u8_put(data, I64{2}, I64{255})
     dyn_store(bytes + DATA_SEQUENCE_LENGTH, I64{3})
-    if !compiler_dyn_fixture_roundtrip(schema, jet_rt_record_new_dyn_bytes(bytes)) -> return I64{5}
+    if !compiler_dyn_fixture_roundtrip(schema, jet_rt_record_new_dyn_bytes(bytes)) { return I64{5} }
     if !compiler_dyn_fixture_roundtrip(schema, compiler_dyn_fixture_datetime(I64{-1}, I64{5}, I64{1}, I64{-18000})) {
         return I64{6}
     }
@@ -145,7 +147,7 @@ compiler_dyn_fixture_roundtrip: fn(schema: I64, tree: I64) -> Bool {
     if !compiler_dyn_fixture_zone(schema, compiler_dyn_fixture_datetime(I64{0}, I64{0}, I64{0}, I64{0}), rt_static_text("UTC"), I64{0}) {
         return I64{9}
     }
-    if !compiler_dyn_fixture_transitions(schema) -> return I64{10}
+    if !compiler_dyn_fixture_transitions(schema) { return I64{10} }
     jet_rt_free(schema, I64{752}, I64{8})
     I64{0}
 }

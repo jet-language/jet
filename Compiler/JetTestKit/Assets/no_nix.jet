@@ -37,8 +37,8 @@ NO_NIX_FAILED: "JET_TESTKIT_NO_NIX_SETUP_FAILED"
 
 run: fn() {
     args: process.args()
-    if args.len() > 1 && args[0] == "--outer" -> no_nix_outer(args[1], args.slice(2, args.len()))
-    if args.len() > 1 && args[0] == "--netns" -> no_nix_netns(args[1], args.slice(2, args.len()))
+    if args.len() > 1 && args[0] == "--outer" { no_nix_outer(args[1], args.slice(2, args.len())) }
+    if args.len() > 1 && args[0] == "--netns" { no_nix_netns(args[1], args.slice(2, args.len())) }
     if args.len() < 14 {
         no_nix_fail("the launcher takes BOOTSTRAP, 6 tools, 3 images, COUNT, HOST_PATH, the subjects and the step")
     }
@@ -54,7 +54,7 @@ no_nix_say: fn(text: String) {
 // 101 (a Jet defect) passes through unchanged.
 no_nix_exit: fn(code: Int) -> Never {
     if code == 101 {
-        #Unsafe("the no-nix launcher passes its subject's status 101 through unchanged; process.exit would report it as 1 (S36)") {
+        #Unsafe("the no-nix launcher passes its subject's status 101 through unchanged; process.exit would report it as 1") {
             process.exit_unmapped(code)
         }
     }
@@ -70,19 +70,19 @@ no_nix_fail: fn(reason: String) -> Never {
 // Run `spec` to completion as a child that dies with this process; a signal
 // death reads as 128+n.
 no_nix_wait: fn(spec: ProcessSpec, what: String) -> Int {
-    results: process.run_all([ProcessSpec]{spec}, 1) ?? no_nix_fail("{what} could not start: {err}")
+    results: process.run_all([ProcessSpec]{spec}, 1) !! no_nix_fail("{what} could not start: {err:Debug}")
     if results[0] == {
-        .Ok(receipt) -> if receipt.signal == .Val(number) -> 128 + number else -> receipt.code
-        .Err(error) -> no_nix_fail("{what} could not start: {error}")
+        .Ok(receipt) -> if receipt.signal == .Val(number) { 128 + number } else { receipt.code }
+        .Err(error) -> no_nix_fail("{what} could not start: {error:Debug}")
     }
 }
 
 // The namespace runner: unshare runs the inner launcher; a run that never
 // wrote BOOTSTRAP/entered failed before the subject started.
 no_nix_outer: fn(bootstrap: String, argv: [String]) -> Never {
-    if argv.len() == 0 -> no_nix_fail("--outer takes BOOTSTRAP and the unshare command")
+    if argv.len() == 0 { no_nix_fail("--outer takes BOOTSTRAP and the unshare command") }
     status: no_nix_wait(process.cmd(argv).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit), argv[0])
-    if !files.exists(files.join(bootstrap, "entered")) -> no_nix_say("{NO_NIX_FAILED}\n")
+    if !files.exists(files.join(bootstrap, "entered")) { no_nix_say("{NO_NIX_FAILED}\n") }
     no_nix_exit(status)
 }
 
@@ -91,18 +91,18 @@ no_nix_outer: fn(bootstrap: String, argv: [String]) -> Never {
 no_nix_netns: fn(ip: String, argv: [String]) -> Never {
     raise: process.cmd([ip, "link", "set", "lo", "up"]).stdout(.Inherit).stderr(.Inherit)
     raised: no_nix_netns_run(raise, ip, 125)
-    if raised != 0 -> process.exit(125)
-    if argv.len() == 0 -> process.exit(0)
+    if raised != 0 { process.exit(125) }
+    if argv.len() == 0 { process.exit(0) }
     no_nix_exit(no_nix_netns_run(process.cmd(argv).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit), argv[0], 127))
 }
 
 // `spec`'s status as a child that dies with this process (a signal death as
 // 128+n); one that can't start stops the launcher with `refused`.
 no_nix_netns_run: fn(spec: ProcessSpec, what: String, refused: Int) -> Int {
-    results: process.run_all([ProcessSpec]{spec}, 1) ?? no_nix_netns_refuse("{what} could not start: {err}", refused)
+    results: process.run_all([ProcessSpec]{spec}, 1) !! no_nix_netns_refuse("{what} could not start: {err:Debug}", refused)
     if results[0] == {
-        .Ok(receipt) -> if receipt.signal == .Val(number) -> 128 + number else -> receipt.code
-        .Err(error) -> no_nix_netns_refuse("{what} could not start: {error}", refused)
+        .Ok(receipt) -> if receipt.signal == .Val(number) { 128 + number } else { receipt.code }
+        .Err(error) -> no_nix_netns_refuse("{what} could not start: {error:Debug}", refused)
     }
 }
 
@@ -115,7 +115,7 @@ no_nix_netns_refuse: fn(reason: String, code: Int) -> Never {
 // step's, as the shell launcher's was.
 no_nix_tool: fn(argv: [String], host_path: String) {
     status: no_nix_wait(process.cmd(argv).env("PATH", host_path).stdout(.Inherit).stderr(.Inherit), argv[0])
-    if status != 0 -> no_nix_fail("{argv.join(" ")} exited {status}")
+    if status != 0 { no_nix_fail("{argv.join(" ")} exited {status}") }
 }
 
 // `to` becomes a recursive bind of `from` that receives the host's later
@@ -132,7 +132,7 @@ no_nix_bind: fn(mount_real: String, from: String, to: String, host_path: String)
 }
 
 // `readlink -f`, or "" for a path that does not resolve.
-no_nix_real: fn(path: String) -> String { files.canonicalize(path) ?? "" }
+no_nix_real: fn(path: String) -> String { files.canonicalize(path) !! "" }
 
 // The words `ldd` prints for `path`. Root discovery is best effort: `ldd`
 // reports "not a dynamic executable" for scripts (ldd itself is one) and
@@ -140,11 +140,11 @@ no_nix_real: fn(path: String) -> String { files.canonicalize(path) ?? "" }
 no_nix_ldd: fn(ldd: String, path: String, host_path: String) -> [String] {
     ^words: [String]{}
     spec: process.cmd([ldd, path]).env("PATH", host_path).stdout(.Capture).stderr(.Capture)
-    results: process.run_all([ProcessSpec]{spec}, 1) ?? return words
+    results: process.run_all([ProcessSpec]{spec}, 1) !! return words
     if results[0] == {
         .Ok(receipt) -> {
             loop word in receipt.output.replace("\t", " ").replace("\n", " ").split(" ") {
-                if word != "" -> words.push(word.copy())
+                if word != "" { words.push(word.copy()) }
             }
         }
         .Err(_) -> {}
@@ -154,44 +154,44 @@ no_nix_ldd: fn(ldd: String, path: String, host_path: String) -> [String] {
 
 // The /nix/store/NAME root of `candidate`, if it lies in the Nix store.
 no_nix_store_root_one: fn(candidate: String, roots: ^[String]) {
-    if !candidate.starts_with("/nix/store/") -> return
+    if !candidate.starts_with("/nix/store/") { return }
     rest: candidate.slice(11, candidate.len())
-    name: if rest.index("/") == .Val(slash) -> rest.slice(0, slash) else -> rest
+    name: if rest.index("/") == .Val(slash) { rest.slice(0, slash) } else { rest }
     root: "/nix/store/{name}"
-    if !roots.contains(root) -> roots.push(root)
+    if !roots.contains(root) { roots.push(root) }
 }
 
 // The /nix/store/NAME root of `path` and of what it resolves to.
 no_nix_store_root: fn(path: String, roots: ^[String]) {
-    no_nix_store_root_one(path, roots)
-    no_nix_store_root_one(no_nix_real(path), roots)
+    no_nix_store_root_one(path, ^roots)
+    no_nix_store_root_one(no_nix_real(path), ^roots)
 }
 
 no_nix_roots_of: fn(ldd: String, path: String, host_path: String, roots: ^[String]) {
     if files.is_file(path) {
-        loop word in no_nix_ldd(ldd, path, host_path) -> no_nix_store_root(word, roots)
+        loop word in no_nix_ldd(ldd, path, host_path) { no_nix_store_root(word, ^roots) }
     }
-    no_nix_store_root(path, roots)
+    no_nix_store_root(path, ^roots)
 }
 
 // The Nix loader that runs `path`, or "" if `ldd` finds none.
 no_nix_loader_one: fn(ldd: String, path: String, host_path: String) -> String {
     loop word in no_nix_ldd(ldd, path, host_path) {
-        if word.contains("/ld-linux") && word.contains(".so") -> return word
+        if word.contains("/ld-linux") && word.contains(".so") { return word }
     }
     ""
 }
 
 no_nix_stage_path: fn(stage: String, path: String) -> String {
-    if path.starts_with("/nix/store/") -> "{stage}/store/{path.slice(11, path.len())}" else -> path.copy()
+    if path.starts_with("/nix/store/") { "{stage}/store/{path.slice(11, path.len())}" } else { path.copy() }
 }
 
 // `ln -sf TARGET LINK`.
 no_nix_link: fn(target: String, link: String) {
     if files.is_symlink(link) || files.exists(link) {
-        files.remove(link) ?? no_nix_fail("replace {link}: {err}")
+        files.remove(link) !! no_nix_fail("replace {link}: {err:Debug}")
     }
-    files.symlink(target, link) ?? no_nix_fail("link {link}: {err}")
+    files.symlink(target, link) !! no_nix_fail("link {link}: {err:Debug}")
 }
 
 no_nix_inner: fn(args: [String]) -> Never {
@@ -203,7 +203,7 @@ no_nix_inner: fn(args: [String]) -> Never {
     ldd: args[5]
     true_binary: args[6]
     images: args.slice(7, 10)
-    count: Int.parse(args[10]) ?? no_nix_fail("COUNT is not an Int: {args[10]}")
+    count: Int.parse(args[10]) !! no_nix_fail("COUNT is not an Int: {args[10]}")
     host_path: args[11]
     if count < 1 || args.len() < 14 + 2 * count {
         no_nix_fail("COUNT {count} does not match the subjects")
@@ -218,12 +218,12 @@ no_nix_inner: fn(args: [String]) -> Never {
     umount_real: no_nix_real(umount)
 
     ^roots: [String]{}
-    loop i in 0..<count -> no_nix_roots_of(ldd, pairs[2 * i], host_path, roots)
+    loop i in 0..<count { no_nix_roots_of(ldd, pairs[2 * i], host_path, ^roots) }
     loop path in ["/bin", "/bin/sh", "/run/current-system/sw"] {
-        no_nix_roots_of(ldd, path, host_path, roots)
+        no_nix_roots_of(ldd, path, host_path, ^roots)
     }
-    loop tool in [unshare, mount, umount, shell, ldd, true_binary] {
-        no_nix_roots_of(ldd, tool, host_path, roots)
+    loop tool in [unshare.copy(), mount.copy(), umount.copy(), shell.copy(), ldd.copy(), true_binary.copy()] {
+        no_nix_roots_of(ldd, tool, host_path, ^roots)
     }
     roots.sort()
 
@@ -232,37 +232,37 @@ no_nix_inner: fn(args: [String]) -> Never {
     // so the tools are searched after the subjects.
     ^loader: ""
     loop i in 0..<count {
-        if loader == "" -> loader = no_nix_loader_one(ldd, pairs[2 * i], host_path)
+        if loader == "" { loader = no_nix_loader_one(ldd, pairs[2 * i], host_path) }
     }
-    loop tool in [mount_real, umount_real, shell] {
-        if loader == "" -> loader = no_nix_loader_one(ldd, tool, host_path)
+    loop tool in [mount_real.copy(), umount_real.copy(), shell.copy()] {
+        if loader == "" { loader = no_nix_loader_one(ldd, tool, host_path) }
     }
     // The loader's directory is held before /nix is hidden and passed to the
     // subject at fd 9: the kit rewrote each staged Nix image's interpreter to
     // /proc/self/fd/9/LOADER, so the subject's own children still start.
-    loader_real: if loader == "" -> "" else -> no_nix_real(loader)
-    if loader != "" && loader_real == "" -> no_nix_fail("the loader {loader} does not resolve")
+    loader_real: if loader == "" { "" } else { no_nix_real(loader) }
+    if loader != "" && loader_real == "" { no_nix_fail("the loader {loader} does not resolve") }
     ^held: [Directory]{}
     if loader_real != "" {
-        held.push(files.open_directory(files.dirname(loader_real)) ?? no_nix_fail("hold the loader directory: {err}"))
+        held.push(files.open_directory(files.dirname(loader_real)) !! no_nix_fail("hold the loader directory: {err:Debug}"))
     }
     subject_dynamic: no_nix_dynamic(ldd, subject_real, host_path)
 
-    loop path in ["/nix", host_nix, files.join(stage, "store"), files.join(stage, "usr/bin")] {
-        files.create_dir_all(path) ?? no_nix_fail("mkdir {path}: {err}")
+    loop path in ["/nix", host_nix.copy(), files.join(stage, "store"), files.join(stage, "usr/bin")] {
+        files.create_dir_all(path) !! no_nix_fail("mkdir {path}: {err:Debug}")
     }
     no_nix_rbind(mount_real, "/nix", host_nix, host_path)
     loop root in roots {
         name: files.basename(root)
         staged: files.join(files.join(stage, "store"), name)
-        files.create_dir_all(staged) ?? no_nix_fail("mkdir {staged}: {err}")
+        files.create_dir_all(staged) !! no_nix_fail("mkdir {staged}: {err:Debug}")
         no_nix_rbind(mount_real, files.join(files.join(host_nix, "store"), name), staged, host_path)
     }
     ^library_dirs: [String]{}
     loop root in roots {
         loop libdir in ["lib", "lib64"] {
             path: files.join(files.join(files.join(stage, "store"), files.basename(root)), libdir)
-            if files.is_dir(path) -> library_dirs.push(path)
+            if files.is_dir(path) { library_dirs.push(path) }
         }
     }
     library_path: library_dirs.join(":")
@@ -275,11 +275,11 @@ no_nix_inner: fn(args: [String]) -> Never {
     usr_bin: files.join(stage, "usr/bin")
     no_nix_link(no_nix_stage_path(stage, no_nix_real(true_binary)), files.join(usr_bin, "true"))
     loop (i, name) in ["unshare", "mount", "sh"] {
-        if images[i] != "" -> no_nix_link(images[i], files.join(usr_bin, name))
+        if images[i] != "" { no_nix_link(images[i], files.join(usr_bin, name)) }
     }
     if images[0] != "" || images[1] != "" || images[2] != "" {
-        no_nix_tool([mount_real, "--bind", usr_bin, "/usr/bin"], host_path)
-        no_nix_tool([mount_real, "--bind", usr_bin, "/bin"], host_path)
+        no_nix_tool([mount_real.copy(), "--bind", usr_bin.copy(), "/usr/bin"], host_path)
+        no_nix_tool([mount_real.copy(), "--bind", usr_bin, "/bin"], host_path)
     }
     staged_loader: no_nix_stage_path(stage, loader_real)
     no_nix_tool(no_nix_via(staged_loader, library_path, [no_nix_stage_path(stage, mount_real), "-t", "tmpfs", "-o", "mode=0755", "jet-no-nix", "/nix"]), host_path)
@@ -289,7 +289,7 @@ no_nix_inner: fn(args: [String]) -> Never {
         process.exit(125)
     }
     previous: process.env_get("LD_LIBRARY_PATH") ?? ""
-    files.write(files.join(bootstrap, "entered"), "") ?? no_nix_fail("write the entered marker: {err}")
+    files.write(files.join(bootstrap, "entered"), "") !! no_nix_fail("write the entered marker: {err:Debug}")
     // The step's own environment (PATH included) is the subject's; only the
     // staged library path is added, and it stays visible to nested children.
     subject: no_nix_stage_path(stage, subject_real)
@@ -297,17 +297,17 @@ no_nix_inner: fn(args: [String]) -> Never {
     if subject_format == "elf" && subject_dynamic && loader_real != "" {
         argv = no_nix_via(staged_loader, library_path, [subject.copy()])
     } else { argv.push(subject.copy()) }
-    loop argument in rest.slice(2, rest.len()) -> argv.push(argument.copy())
-    ^spec: process.cmd(argv).env("LD_LIBRARY_PATH", if previous == "" -> library_path else -> "{library_path}:{previous}")
+    loop argument in rest.slice(2, rest.len()) { argv.push(argument.copy()) }
+    ^spec: process.cmd(argv).env("LD_LIBRARY_PATH", if previous == "" { library_path } else { "{library_path}:{previous}" })
         .stdin(.Inherit).stdout(.Inherit).stderr(.Inherit)
-    if held.pop() == .Val(directory) -> spec = spec.keep_open(directory, at: 9)
+    if held.pop() == .Val(directory) { spec = spec.keep_open(directory, at: 9) }
     no_nix_exit(no_nix_wait(spec, subject))
 }
 
 // Whether `ldd` accepts `path` as a dynamic executable.
 no_nix_dynamic: fn(ldd: String, path: String, host_path: String) -> Bool {
     spec: process.cmd([ldd, path]).env("PATH", host_path).stdout(.Capture).stderr(.Capture)
-    results: process.run_all([ProcessSpec]{spec}, 1) ?? return false
+    results: process.run_all([ProcessSpec]{spec}, 1) !! return false
     if results[0] == {
         .Ok(receipt) -> receipt.code == 0 && receipt.signal == None
         .Err(_) -> false
@@ -316,13 +316,13 @@ no_nix_dynamic: fn(ldd: String, path: String, host_path: String) -> Bool {
 
 // `argv` through the staged loader, or as it is on a host without one.
 no_nix_via: fn(loader: String, library_path: String, argv: ^^[String]) -> [String] {
-    if loader == "" -> return argv.move()
+    if loader == "" { return argv.move() }
     ^result: [String]{loader.copy()}
     if library_path != "" {
         result.push("--library-path")
         result.push(library_path.copy())
     }
-    loop argument in argv.move() -> result.push(argument)
+    loop argument in argv.move() { result.push(argument) }
     result
 }
 
@@ -334,7 +334,7 @@ no_nix_trust_store: fn(bootstrap: String, mount_real: String, host_path: String)
     if !files.is_dir(trust_store) {
         return
     }
-    entries: files.list_dir(trust_store) ?? return
+    entries: files.list_dir(trust_store) !! return
     ^from_nix: false
     loop entry in entries {
         if !entry.name.starts_with(".") && no_nix_real(entry.path).starts_with("/nix/store/") {
@@ -345,14 +345,14 @@ no_nix_trust_store: fn(bootstrap: String, mount_real: String, host_path: String)
         return
     }
     trust_stage: files.join(bootstrap, "ssl-certs")
-    files.create_dir_all(trust_stage) ?? no_nix_fail("mkdir {trust_stage}: {err}")
+    files.create_dir_all(trust_stage) !! no_nix_fail("mkdir {trust_stage}: {err:Debug}")
     loop entry in entries {
-        if entry.name.starts_with(".") -> next
+        if entry.name.starts_with(".") { skip }
         resolved: no_nix_real(entry.path)
-        if resolved == "" || !files.is_file(resolved) -> next
-        ^bytes: files.read_bytes(resolved) ?? no_nix_fail("read {resolved}: {err}")
-        if bytes.len() > 0 && bytes[bytes.len() - 1] != (U8{10}) -> bytes.push(U8{10})
-        files.write_bytes(files.join(trust_stage, entry.name), bytes) ?? no_nix_fail("copy {resolved}: {err}")
+        if resolved == "" || !files.is_file(resolved) { skip }
+        ^bytes: files.read_bytes(resolved) !! no_nix_fail("read {resolved}: {err:Debug}")
+        if bytes.len() > 0 && bytes[bytes.len() - 1] != (U8{10}) { bytes.push(U8{10}) }
+        files.write_bytes(files.join(trust_stage, entry.name), bytes) !! no_nix_fail("copy {resolved}: {err:Debug}")
     }
     no_nix_tool([mount_real, "--bind", trust_stage, trust_store], host_path)
 }

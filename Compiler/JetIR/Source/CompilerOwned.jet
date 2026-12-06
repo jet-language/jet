@@ -13,6 +13,7 @@ use jet_foundation.[
     name_find,
     name_index,
     name_intern,
+    type_id_well_known_syntax,
 ]
 
 // The compiler-owned `Range` record a range value constructs. It has no
@@ -20,7 +21,7 @@ use jet_foundation.[
 // key.
 IR_RANGE_RECORD: "Range"
 
-ir_range_record_fields: fn() -> [TypeTupleField] Never! {
+ir_range_record_fields: fn() -> [TypeTupleField] {
     [TypeTupleField]{
         {name: "start", ty: Type.Int},
         {name: "end", ty: Type.Int},
@@ -128,11 +129,12 @@ IR_COMPILER_OWNED_CORE_RECORDS: #run { [IRCompilerOwnedRecord]{
     {name: "UIShortcutBinding", fields: [String]{"shortcut", "action", "node"}},
     {name: "UIAccessibility", fields: [String]{"name", "description", "states"}},
     {name: "RealtimeReceipt", fields: [String]{"requested_rate_hz", "requested_frames", "completed_callbacks", "completed_frames", "missed", "max_lateness_ns", "start_identity", "end_identity"}},
-    {name: "TypeInfo", fields: [String]{"name", "path", "module", "identity", "layout", "fields", "methods", "type_params", "markers", "expanded_markers", "traits", "constants", "states", "transitions", "facts", "dimensions", "span", "location", "documentation", "cases"}},
+    {name: "TypeInfo", fields: [String]{"name", "path", "module", "identity", "layout", "fields", "methods", "type_params", "markers", "expanded_markers", "traits", "constants", "states", "transitions", "facts", "dimensions", "span", "location", "documentation", "cases", "bindings"}},
+    {name: "BindingInfo", fields: [String]{"name", "span", "target_span", "target", "markers"}},
     {name: "LayoutInfo", fields: [String]{"kind", "target", "guarantee", "source", "size", "alignment", "stride", "requested_alignment", "effective_alignment", "fields"}},
     {name: "LayoutField", fields: [String]{"name", "type", "target", "guarantee", "source", "offset", "size"}},
-    {name: "MarkerInfo", fields: [String]{"name", "args"}},
-    {name: "MarkerArgInfo", fields: [String]{"name", "type"}},
+    {name: "MarkerInfo", fields: [String]{"name", "identity", "args", "span"}},
+    {name: "MarkerArgInfo", fields: [String]{"name", "type", "span"}},
     {name: "ItemInfo", fields: [String]{"name", "path", "module", "kind"}},
     {name: "StateInfo", fields: [String]{"name", "path", "terminal", "reachable"}},
     {name: "StateRef", fields: [String]{"owner", "name", "path"}},
@@ -155,37 +157,36 @@ IR_COMPILER_OWNED_CORE_RECORDS: #run { [IRCompilerOwnedRecord]{
     {name: "MaturityInfo", fields: [String]{"level"}},
     {name: "DimensionInfo", fields: [String]{"axes", "identity", "display"}},
     {name: "DimensionAxis", fields: [String]{"name", "exponent"}},
-    {name: "FunctionInfo", fields: [String]{"name", "module", "identity", "package", "signature", "span", "reaches_panic", "arithmetic", "facts", "markers", "location", "documentation", "recorded", "returns", "repeatable"}},
+    {name: "FunctionInfo", fields: [String]{"name", "module", "identity", "package", "signature", "span", "reaches_panic", "facts", "markers", "location", "documentation", "recorded", "returns", "repeatable", "callees", "type_params"}},
     {name: "CallableSignature", fields: [String]{"params", "return_type", "effects", "calling_convention", "generic_bindings"}},
     {name: "ClosureInfo", fields: [String]{"name", "signature", "span", "location", "captures"}},
     {name: "CaptureInfo", fields: [String]{"name", "type", "mode", "span"}},
-    {name: "ArithmeticOperationInfo", fields: [String]{"operation", "policy", "operation_span", "scope_span"}},
     {name: "PackageInfo", fields: [String]{"name", "identity", "version", "modules", "types", "functions", "settings"}},
     {name: "ModuleInfo", fields: [String]{"name", "identity", "types", "functions", "markers", "comments"}},
     {name: "SettingInfo", fields: [String]{"name", "type", "default", "selected", "contributions", "identity", "scope"}},
     {name: "ContributionInfo", fields: [String]{"value", "source", "kind", "selected"}},
     {name: "CommentInfo", fields: [String]{"text", "span", "kind"}},
     {name: "EffectInfo", fields: [String]{"values", "declared", "inferred", "access", "open_world"}},
-    {name: "MethodInfo", fields: [String]{"name", "module", "identity", "signature", "markers", "dimensions", "facts", "arithmetic", "is_pub", "span", "location", "documentation", "repeatable"}},
+    {name: "MethodInfo", fields: [String]{"name", "module", "identity", "signature", "markers", "dimensions", "facts", "is_pub", "span", "location", "documentation", "repeatable"}},
     {name: "FieldInfo", fields: [String]{"name", "type", "index", "markers", "dimensions", "facts", "is_pub", "span", "default", "offset", "location", "documentation"}},
     {name: "CaseInfo", fields: [String]{"name", "path", "index", "wire_name", "payload", "discriminant", "markers", "span", "location", "documentation"}},
     // `meta.add_struct`'s field, which a build writes as a record literal.
     {name: "CompilerField", fields: [String]{"name", "type"}},
-    {name: "DefaultInfo", fields: [String]{"source"}},
-    {name: "ParamInfo", fields: [String]{"name", "label", "zone", "type", "access", "default", "variadic"}},
+    {name: "DefaultInfo", fields: [String]{"source", "literal"}},
+    {name: "ParamInfo", fields: [String]{"name", "label", "zone", "type", "access", "default", "variadic", "span", "type_span"}},
     {name: "TypeParamInfo", fields: [String]{"name", "bounds", "span"}},
     {name: "TraitInfo", fields: [String]{"name", "associated_types", "methods", "identity", "scope"}},
     {name: "AssociatedTypeInfo", fields: [String]{"name", "type"}},
     {name: "ConstantInfo", fields: [String]{"name", "trait_name", "type", "value", "identity", "scope"}},
     {name: "GenericBindingInfo", fields: [String]{"name", "type", "size"}},
     {name: "SourceSpan", fields: [String]{"file", "start", "end"}},
-    {name: "TypeId", fields: [String]{"identity", "name", "signature", "generic_bindings", "kind"}},
+    {name: "Type", fields: [String]{"identity", "name", "signature", "generic_bindings", "kind", "field_names"}},
     // A call a build watches or a marker's `check` rule hears, its name and
     // arguments, and the finding a rule's `reject` returns: laid out like
     // SourceSpan, so a rule reads their fields as plain loads.
-    {name: "CompilerCall", fields: [String]{"caller", "callee", "module", "span", "name", "args", "receiver", "source", "type_args"}},
+    {name: "CompilerCall", fields: [String]{"caller", "callee", "module", "span", "name", "args", "receiver", "source", "type_args", "loops"}},
     {name: "CompilerName", fields: [String]{"text", "span"}},
-    {name: "CompilerArg", fields: [String]{"label", "type", "value", "function", "span", "written"}},
+    {name: "CompilerArg", fields: [String]{"label", "type", "value", "function", "span", "written", "expr"}},
     {name: "CompilerRejection", fields: [String]{"code", "tier", "what", "why", "fix", "span", "also", "label"}},
     {name: "PreparedCase", fields: [String]{"type", "variant", "args"}},
     {name: "PreparedStruct", fields: [String]{"type", "fields"}},
@@ -204,7 +205,7 @@ IRCompilerOwnedCore: struct {
 // The compiler-owned Core records: `FieldError`, the geometry points,
 // `DataPivotCell`, `AllocError`, `DataSummary` and the Core records, all
 // read in one pass over the rows.
-ir_compiler_owned_core_fields: fn() -> IRCompilerOwnedCore Never! {
+ir_compiler_owned_core_fields: fn() -> IRCompilerOwnedCore {
     ^records: [IRCompilerOwnedRecord]{
         {name: "FieldError", fields: [String]{"path", "reason"}},
         {name: "DataPivotCell", fields: [String]{"row_key", "column_key", "count", "sum", "mean"}},
@@ -214,14 +215,14 @@ ir_compiler_owned_core_fields: fn() -> IRCompilerOwnedCore Never! {
     loop name in IR_COMPILER_OWNED_GEOMETRY_POINTS {
         records.push(IRCompilerOwnedRecord{name: name.copy(), fields: [String]{"x", "y"}})
     }
-    loop record in IR_COMPILER_OWNED_CORE_RECORDS -> records.push(record.copy())
+    loop record in IR_COMPILER_OWNED_CORE_RECORDS { records.push(record.copy()) }
     // Each owner once, at id 1, 2, ... in `keys`.
     ^keys: name_column_table(records.len())
     ^owners: [String]{}
     ^fields: [[String]]{}
     loop record in records {
-        if name_find(keys, record.name) != None -> next
-        ^_: name_intern(keys, record.name)
+        if name_find(keys, record.name) != None { skip }
+        ^_: name_intern(^keys, record.name)
         owners.push(record.name.copy())
         fields.push(record.fields.copy())
     }
@@ -230,7 +231,7 @@ ir_compiler_owned_core_fields: fn() -> IRCompilerOwnedCore Never! {
     loop (k, owner) in owners {
         ^row: [TypeTupleField]{}
         loop (f, field) in fields[k] {
-            ty: types[k][f] ?? build_time_refused("missing canonical Core field {owner}.{field}")
+            ty: types[k][f].copy() ?? build_time_refused("missing canonical Core field {owner}.{field}")
             row.push(TypeTupleField{name: field.copy(), ty: ty.copy()})
         }
         // A written marker argument's value: the compiler answers
@@ -239,11 +240,11 @@ ir_compiler_owned_core_fields: fn() -> IRCompilerOwnedCore Never! {
         if owner == "MarkerArgInfo" {
             row.push(TypeTupleField{name: "value", ty: Type.Named{name: IR_MARKER_ARG_VALUE}})
         }
-        // A TypeId's handle, its type's row, and the table that issued it
+        // A Type's handle, its type's row, and the table that issued it
         // (JetFoundation comptime_type_id): no program reads them, but the
-        // compiler reads a TypeId back by its row, so every TypeId carries
+        // compiler reads a Type back by its row, so every Type carries
         // both as words.
-        if owner == "TypeId" {
+        if owner == "Type" {
             row.push(TypeTupleField{name: "handle", ty: Type.Int})
             row.push(TypeTupleField{name: "table", ty: Type.Int})
         }
@@ -259,8 +260,8 @@ ir_compiler_owned_core_fields: fn() -> IRCompilerOwnedCore Never! {
 // records, the keyed-vault records, the data summaries, `AllocError`,
 // `VJPRun`, the Core records and the math records. Callers resolve declared
 // nominals first: rows dedupe by key in favor of declarations.
-ir_compiler_owned_record_fields: fn(name: String, core: IRCompilerOwnedCore) -> [TypeTupleField]? Never! {
-    if name == IR_RANGE_RECORD -> return Val(ir_range_record_fields())
+ir_compiler_owned_record_fields: fn(name: String, core: IRCompilerOwnedCore) -> [TypeTupleField]? {
+    if name == IR_RANGE_RECORD { return Val(ir_range_record_fields()) }
     t: Type.Named{name: "T"}
     bytes: Type.List{element: Type.IntN{signed: false, bits: 8}}
     if name == "DataJoin" {
@@ -271,43 +272,43 @@ ir_compiler_owned_record_fields: fn(name: String, core: IRCompilerOwnedCore) -> 
     }
     if name == "DataSnapshot" {
         return Val([TypeTupleField]{
-            {name: "value", ty: t},
-            {name: "identity", ty: Type.Named{name: "DataSnapshotIdentity"}},
-            {name: "provenance", ty: Type.Named{name: "DataProvenance"}},
-            {name: "schema", ty: Type.Named{name: "DataSchema"}},
-            {name: "status", ty: Type.Named{name: "DataLoaderStatus"}},
+            {name: "value", ty: t.copy()},
+            {name: "identity", ty: Type.Named{name: IR_CORE_DATA_SNAPSHOT_IDENTITY}},
+            {name: "provenance", ty: Type.Named{name: IR_CORE_DATA_PROVENANCE}},
+            {name: "schema", ty: Type.Named{name: IR_CORE_DATA_SCHEMA}},
+            {name: "status", ty: Type.Named{name: IR_CORE_DATA_LOADER_STATUS}},
             {name: "content", ty: bytes},
         })
     }
     if name == "Point2" || name == "Delta2" {
-        return Val([TypeTupleField]{TypeTupleField{name: "x", ty: t}, TypeTupleField{name: "y", ty: t}})
+        return Val([TypeTupleField]{TypeTupleField{name: "x", ty: t.copy()}, TypeTupleField{name: "y", ty: t}})
     }
     if name == "Ray2" {
         space: Type.Named{name: "To"}
         return Val([TypeTupleField]{
-            {name: "origin", ty: Type.Apply{name: "Point2", args: [Type]{t, space}}},
-            {name: "direction", ty: Type.Apply{name: "Delta2", args: [Type]{t, space}}},
+            {name: "origin", ty: Type.Apply{name: IR_CORE_POINT2, args: [Type]{t.copy(), space.copy()}}},
+            {name: "direction", ty: Type.Apply{name: IR_CORE_DELTA2, args: [Type]{t.copy(), space}}},
         })
     }
     if name == "Transform" || name == "Transform2" {
-        scalar: if name == "Transform" -> Type.Float else -> t
+        scalar: if name == "Transform" { Type.Float } else { t }
         names: [String]{"m00", "m01", "m10", "m11", "tx", "ty"}
         ^fields: [TypeTupleField]{}
-        loop field in names -> fields.push(TypeTupleField{name: field, ty: scalar})
+        loop field in names { fields.push(TypeTupleField{name: field, ty: scalar.copy()}) }
         return Val(fields)
     }
     if name == "KeyRef" || name == "MutationPlan" || name == "VaultWrite" {
         return Val([TypeTupleField]{})
     }
     if name == "Rotation" {
-        key: Type.Apply{name: "KeyRef", args: [Type]{t}}
-        return Val([TypeTupleField]{TypeTupleField{name: "previous", ty: key}, TypeTupleField{name: "current", ty: key}})
+        key: Type.Apply{name: IR_CORE_KEY_REF, args: [Type]{t.copy()}}
+        return Val([TypeTupleField]{TypeTupleField{name: "previous", ty: key.copy()}, TypeTupleField{name: "current", ty: key}})
     }
     if name == "VJPRun" {
-        tensor: Type.Named{name: "Tensor"}
+        tensor: Type.Named{name: IR_CORE_TENSOR}
         return Val([TypeTupleField]{
-            {name: "value", ty: tensor},
-            {name: "pull", ty: Type.Fn{params: [Type]{tensor}, ret: Val(t), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}},
+            {name: "value", ty: tensor.copy()},
+            {name: "pull", ty: Type.Fn{params: [Type]{tensor}, ret: Val(t.copy()), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}},
             {name: "grads", ty: t},
         })
     }
@@ -317,12 +318,12 @@ ir_compiler_owned_record_fields: fn(name: String, core: IRCompilerOwnedCore) -> 
             {name: "value", ty: t},
         })
     }
-    if name_find(core.keys, name) == .Val(found) -> return Val(core.fields[name_index(found)])
+    if name_find(core.keys, name) == .Val(found) { return Val(core.fields[name_index(found)].copy()) }
     loop record in IR_COMPILER_OWNED_MATH_RECORDS {
-        if record.name != name -> next
-        scalar: ir_math_scalar_type(name)
+        if record.name != name { skip }
+        scalar: type_id_well_known_syntax(ir_math_scalar_type(name)) ?? Type.Float
         ^fields: [TypeTupleField]{}
-        loop field in record.fields -> fields.push(TypeTupleField{name: field, ty: scalar.copy()})
+        loop field in record.fields { fields.push(TypeTupleField{name: field, ty: scalar.copy()}) }
         return Val(fields)
     }
     None
@@ -385,17 +386,17 @@ IR_COMPILER_OWNED_CARRIER_RECORDS: #run { [String]{
 } }
 
 // The type parameters of a compiler-owned row; empty for every other row.
-ir_compiler_owned_generic_params: fn(name: String) -> [String] Never! {
-    if name == "HookDecision" || name == "HookOutcome" -> return [String]{"T", "E"}
-    if name == "DataJoin" -> return [String]{"L", "R"}
-    if name == "Group" -> return [String]{"K", "V"}
-    if name == "Point2" || name == "Delta2" -> return [String]{"T", "Space"}
-    if name == "Ray2" || name == "Transform2" -> return [String]{"T", "From", "To"}
-    if name == "Transform" -> return [String]{"From", "To"}
+ir_compiler_owned_generic_params: fn(name: String) -> [String] {
+    if name == "HookDecision" || name == "HookOutcome" { return [String]{"T", "E"} }
+    if name == "DataJoin" { return [String]{"L", "R"} }
+    if name == "Group" { return [String]{"K", "V"} }
+    if name == "Point2" || name == "Delta2" { return [String]{"T", "Space"} }
+    if name == "Ray2" || name == "Transform2" { return [String]{"T", "From", "To"} }
+    if name == "Transform" { return [String]{"From", "To"} }
     if name == "DataSnapshot" || name == "KeyRef" || name == "MutationPlan" || name == "VaultWrite" || name == "Rotation" || name == "VJPRun" || name == "FfiCallbackEvent" {
         return [String]{"T"}
     }
-    if name == "DispatchFailure" -> return [String]{"E"}
+    if name == "DispatchFailure" { return [String]{"E"} }
     [String]{}
 }
 
@@ -441,64 +442,76 @@ IR_COMPILER_OWNED_ENUMS: #run { [IRCompilerOwnedEnum]{
     {name: "PreparedValue", variants: [String]{"Int", "Float", "Bool", "Char", "String", "Enum", "List", "Struct", "Unit"}},
 } }
 
-// The payload of one compiler-owned enum variant. A copy of `CasePayload` in
-// Core/Prelude/Prelude.jet, in its order (the closed-list mirror ledger):
-// edit `CasePayload`, then copy it here.
-IRCompilerOwnedPayload: enum {
+// The payload kinds of one compiler-owned enum variant. A copy of
+// `CasePayload` in Core/Prelude/Prelude.jet, in its order (the closed-list
+// mirror ledger): edit `CasePayload`, then copy it here.
+IRCompilerOwnedPayloadKind: enum {
     Unit,
-    Single(ty: Type),
-    Named(fields: [TypeTupleField]),
+    Single,
+    Named,
 }
 
-ir_compiler_owned_single: fn(ty: Type) -> IRCompilerOwnedPayload Never! {
-    IRCompilerOwnedPayload.Single{ty: ty}
+// The payload of one compiler-owned enum variant: its kind, a Single
+// payload's type and a Named payload's fields.
+IRCompilerOwnedPayload: struct {
+    kind: IRCompilerOwnedPayloadKind,
+    ty: Type{Type.Named{name: "Unit"}},
+    fields: [TypeTupleField]{[TypeTupleField]{}},
+}
+
+ir_compiler_owned_unit: fn() -> IRCompilerOwnedPayload {
+    IRCompilerOwnedPayload{kind: IRCompilerOwnedPayloadKind.Unit}
+}
+
+ir_compiler_owned_single: fn(ty: Type) -> IRCompilerOwnedPayload {
+    IRCompilerOwnedPayload{kind: IRCompilerOwnedPayloadKind.Single, ty: ty.copy()}
 }
 
 // The payload of `name.variant` on a COMPILER_OWNED_ENUMS row, written over
 // the row's type parameters.
-ir_compiler_owned_enum_payload: fn(name: String, variant: String) -> IRCompilerOwnedPayload Never! {
+ir_compiler_owned_enum_payload: fn(name: String, variant: String) -> IRCompilerOwnedPayload {
     bytes: Type.List{element: Type.IntN{signed: false, bits: 8}}
     if name == "HookDecision" || name == "HookOutcome" {
-        carries_value: if name == "HookDecision" -> "Transform" else -> "Continue"
-        if variant == carries_value -> return ir_compiler_owned_single(Type.Named{name: "T"})
-        if variant == "Fail" -> return ir_compiler_owned_single(Type.Named{name: "E"})
-        return IRCompilerOwnedPayload.Unit
+        carries_value: if name == "HookDecision" { "Transform" } else { "Continue" }
+        if variant == carries_value { return ir_compiler_owned_single(Type.Named{name: "T"}) }
+        if variant == "Fail" { return ir_compiler_owned_single(Type.Named{name: "E"}) }
+        return ir_compiler_owned_unit()
     }
     if name == "DispatchFailure" {
-        if variant == "Handler" -> return ir_compiler_owned_single(Type.Named{name: "E"})
+        if variant == "Handler" { return ir_compiler_owned_single(Type.Named{name: "E"}) }
         return ir_compiler_owned_single(Type.String)
     }
     if name == "IOError" {
         if variant == "ResourceLimit" {
-            return ir_compiler_owned_single(Type.Named{name: "ProcessResourceLimit"})
+            return ir_compiler_owned_single(Type.Named{name: IR_CORE_PROCESS_RESOURCE_LIMIT})
         }
         return ir_compiler_owned_single(Type.Named{name: "IOContext"})
     }
     // A reflected PreparedValue's cases are the Core payload rows.
-    if name == "PreparedValue" -> return ir_core_enum_payload(name, variant)
+    if name == "PreparedValue" { return ir_core_enum_payload(name, variant) }
     if name == "Dyn" {
-        if variant == "Bool" -> return ir_compiler_owned_single(Type.Bool)
-        if variant == "Int" -> return ir_compiler_owned_single(Type.Int)
-        if variant == "Float" -> return ir_compiler_owned_single(Type.Float)
-        if variant == "Bytes" -> return ir_compiler_owned_single(bytes)
+        if variant == "Bool" { return ir_compiler_owned_single(Type.Bool) }
+        if variant == "Int" { return ir_compiler_owned_single(Type.Int) }
+        if variant == "Float" { return ir_compiler_owned_single(Type.Float) }
+        if variant == "Bytes" { return ir_compiler_owned_single(bytes) }
         if variant == "DateTime" {
-            return ir_compiler_owned_single(Type.Named{name: "ZonedDateTime"})
+            return ir_compiler_owned_single(Type.Named{name: IR_CORE_ZONED_DATE_TIME})
         }
-        tree: Type.Named{name: "Dyn"}
-        if variant == "Number" || variant == "Text" -> return ir_compiler_owned_single(Type.String)
-        if variant == "Array" -> return ir_compiler_owned_single(Type.List{element: tree})
+        tree: Type.Named{name: IR_CORE_DYN}
+        if variant == "Number" || variant == "Text" { return ir_compiler_owned_single(Type.String) }
+        if variant == "Array" { return ir_compiler_owned_single(Type.List{element: tree}) }
         if variant == "Object" {
             return ir_compiler_owned_single(Type.List{element: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "key", ty: Type.String}, TypeTupleField{name: "value", ty: tree}}}})
         }
-        return IRCompilerOwnedPayload.Unit
+        return ir_compiler_owned_unit()
     }
-    IRCompilerOwnedPayload.Unit
+    ir_compiler_owned_unit()
 }
 
 // The payload of `name.variant` from the family's Core payload row: its one
 // slot, or unit for a unit variant and a family with no rows.
-ir_core_enum_payload: fn(name: String, variant: String) -> IRCompilerOwnedPayload Never! {
-    payload: core_enum_variant_payload(name, variant) ?? return IRCompilerOwnedPayload.Unit
-    if payload.len() == 1 -> return ir_compiler_owned_single(payload[0])
-    IRCompilerOwnedPayload.Unit
+ir_core_enum_payload: fn(name: String, variant: String) -> IRCompilerOwnedPayload {
+    payload: core_enum_variant_payload(name, variant) ?? return ir_compiler_owned_unit()
+    if payload.len() == 1 { return ir_compiler_owned_single(payload[0]) }
+    ir_compiler_owned_unit()
 }

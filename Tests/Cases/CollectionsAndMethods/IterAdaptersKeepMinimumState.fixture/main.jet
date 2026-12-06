@@ -1,0 +1,65 @@
+// Each holding adapter reads the indexes of a 100_000-item list, and a heap
+// mark is taken at an item partway through. The adapter is built and pulled
+// on its `loop` line, so the blocks that line holds at the mark are the
+// adapter's state: never a copy of its source.
+use core.perf
+
+// drop_last holds back its count, two items.
+drop_last_state: fn(items: [Int]) -> Int {
+    ^kept: 0
+    loop n in items.indexes().drop_last(2) {
+        if n == 50_000 { perf.heap_mark("drop_last") }
+        kept += 1
+    }
+    kept
+}
+
+// dedup_by holds the last kept item's key.
+dedup_by_state: fn(items: [Int]) -> Int {
+    ^kept: 0
+    loop n in items.indexes().dedup_by(fn(n: Int) { n - n % 2 }) {
+        if n == 50_000 { perf.heap_mark("dedup_by") }
+        kept += 1
+    }
+    kept
+}
+
+// chunk_while holds the open chunk, here at most four items.
+chunk_while_state: fn(items: [Int]) -> Int {
+    ^chunks: 0
+    loop chunk in items.indexes().chunk_while(fn(a: Int, b: Int) { b - b % 4 == a - a % 4 }) {
+        if (chunk.first() ?? 0) == 50_000 { perf.heap_mark("chunk_while") }
+        chunks += 1
+    }
+    chunks
+}
+
+// cycle(3) reads three items and keeps none for a replay it never needs.
+cycle_state: fn(items: [Int]) -> Int {
+    ^kept: 0
+    loop n in items.indexes().cycle(3) {
+        if n == 2 { perf.heap_mark("cycle") }
+        kept += 1
+    }
+    kept
+}
+
+// repeat(2) keeps copies of the items its first pass has read so far.
+repeat_state: fn(items: [Int]) -> Int {
+    ^kept: 0
+    loop n in items.indexes().repeat(2).take(5) {
+        if n == 4 { perf.heap_mark("repeat") }
+        kept += 1
+    }
+    kept
+}
+
+run: fn() {
+    ^items: [Int]{}
+    loop n in 0..<100_000 { items.push(n) }
+    print("drop_last {drop_last_state(items)}")
+    print("dedup_by {dedup_by_state(items)}")
+    print("chunk_while {chunk_while_state(items)}")
+    print("cycle {cycle_state(items)}")
+    print("repeat {repeat_state(items)}")
+}

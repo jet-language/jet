@@ -180,7 +180,7 @@ jet test run.jet
 To request the passing-test lines in the terminal, use the capture option:
 
 ```sh
-jet test run.jet --capture=all
+jet test run.jet --capture all
 ```
 
 The canonical source prints:
@@ -261,7 +261,6 @@ controls.
 | Invalid edit | The diagnostic pane shows the stable code and fix. | `jet check run.jet` | Read the diagnostic, repair the file, and rerun the check. |
 | Missing entry | Open the project directory and create or restore `run.jet`. | `jet run` | The diagnostic names `run.jet`; create it, or pass `jet run path/to/file.jet`. |
 | Ambiguous project | Open the intended workspace member. | `jet run -p <member>` or `jet run path/to/run.jet` | Jet refuses an ambiguous bare run and tells you how to select one member or file. |
-| Legacy layout | Open the migrated canonical file. | `jet run` | One retired `main.jet` layout is renamed to `run.jet` with a notice; a canonical-plus-retired pair must be reduced to one entry. |
 | Offline or unsupported host | No editor path is usable until Jet is installed on a supported host. | Reconnect and finish install/fetch; on an unsupported release host, use the platform-specific track. | Do not continue with a partial install or replace the local workflow with a manual remote rebuild. |
 | Learn next | Open the executable first-hour example. | `jet run Examples/Basics/FirstHour.jet` | Continue with the golden-tested example and then choose the next example from its index. |
 
@@ -269,7 +268,7 @@ Bare `jet`, with no command, prints the command palette: every command under
 its category, as static text, when no terminal is attached. On a terminal it
 opens the command picker instead: type to search, Tab for a command's usage
 and flags, F1 for the reference, Enter to pick, Escape to leave. `jet help`
-adds each command's usage and the flags. `--color=never` or `NO_COLOR` keeps
+adds each command's usage and the flags. `--color never` or `NO_COLOR` keeps
 captured output plain. Only `jet repl` starts the REPL.
 
 
@@ -285,8 +284,6 @@ captured output plain. Only `jet repl` starts the REPL.
 | Bare `jet run` has no entry file | Read the diagnostic, create `run.jet` in the project, or use `jet run path/to/run.jet` for an explicit target. |
 | A workspace has more than one possible project | Read the listed candidates, select one with `jet run -p <member>`, or pass the intended `run.jet` path. |
 | The source is invalid | Run `jet check run.jet`, read the stable diagnostic code and fix, then use `jet explain <code>` to learn the rule. |
-| An old project uses `pkg.jet`, `pack.jet`, `payload.jet`, or `jet.toml` | Rename the manifest to `package.jet`; Jet reports E1226 with that fix. |
-| An old project uses `main.jet` | Run bare `jet run` in the project. Jet renames one retired entry to `run.jet` and prints a notice. If a canonical entry already exists, keep one and run again. |
 
 ## 10. Capstone: the first-hour shipping path
 

@@ -1,7 +1,9 @@
 // A marker's `check` rule (MarkerDecl.check) heard at
 // each call of what the marker marks: a function or method carrying it, or
 // a method called on a type carrying it. The rule runs before the call's
-// arguments bind. Its answer, a `CompilerRejection?`, is a body comptime
+// arguments bind, or, when one is a lambda, once they have bound, so the
+// lambda is heard as its parameter types it. Its answer, a
+// `CompilerRejection?`, is a body comptime
 // value like any `#run` site's: the first check of a body stages the call
 // (SemaComptimeBodySource.rule) as its row, and the driver runs every
 // staged call of one rule in one batch (sema_call_rule_batches), so the
@@ -11,6 +13,9 @@
 // call to them.
 use {
     jet_foundation.[
+        ast_over_name_text,
+        ast_name_text,
+        name_empty,
         AST_NODE_GENERATED,
         BodyEnumPayload,
         Binding,
@@ -20,7 +25,6 @@ use {
         DeclID,
         Diagnostic,
         EnumDef,
-        Expr,
         InternerDelta,
         Lambda,
         Marker,
@@ -39,22 +43,73 @@ use {
         TComptimeValue,
         TUnaryOp,
         Type,
+        TypedLitBody,
         ast_func,
-        codable_tag_field,
-        codable_untagged,
+        marker_find,
+        marker_option_word,
+        marker_option_variant_string,
+        NAME_MARKER_CODABLE,
+        NAME_CODABLE_TAG,
+        NAME_FIELD,
+        NAME_KW_NONE,
         core_decl_utf8,
         decl_table_key,
         diagnostic_from_registry,
         diagnostic_registry_row,
         diagnostic_sentence_case_line,
         diagnostic_with_label,
-        expr_source_span,
-        expr_span,
+        foundation_byte_text,
         module_text,
         name_column_table,
         name_index,
         name_intern,
-    ]
+        symbol_find,
+        typed_lit_body_as_dsl,
+        ASTTables,
+        ExprNode,
+        ast_expr_field,
+        ast_expr_kind,
+        ast_expr_enum_lit,
+        ast_stmt_expr,
+        ast_stmt_kind,
+        ast_stmt_return,
+        ast_add_expr_unit,
+        ast_over_expr_bool,
+        ast_over_expr_char,
+        ast_over_expr_comptime_name,
+        ast_over_expr_field,
+        ast_over_expr_float,
+        ast_over_expr_ident,
+        ast_over_expr_int,
+        ast_over_expr_kind,
+        ast_over_expr_lambda,
+        ast_over_expr_method_call,
+        ast_over_expr_paren,
+        ast_over_expr_source_span,
+        ast_over_expr_span,
+        ast_over_expr_str,
+        ast_over_expr_typed_lit,
+        TYPE_ID_BOOL,
+        TYPE_ID_CHAR,
+        TYPE_ID_FLOAT,
+        TYPE_ID_INT,
+        TYPE_ID_STRING,
+        TypeID,
+        Interner,
+        interner,
+        type_is_none,
+        type_view,
+        TYPE_ID_U8,
+        TypeView,
+        types_make,
+        TYPE_ID_FLOAT32,
+        types_intern_syntax,
+        types_syntax,
+        type_none,
+        types_view,
+        ast_tables,
+        ast_view_owned,
+]
     jet_parser.[parse_generated_source]
 }
 
@@ -73,6 +128,8 @@ SEMA_CALL_RULE_FUNCTIONS_LOCAL: "__jet_call_functions"
 
 SEMA_CALL_RULE_WRITTEN_LOCAL: "__jet_call_written"
 
+SEMA_CALL_RULE_EXPRS_LOCAL: "__jet_call_exprs"
+
 // The compiler records a batch's check builds from its columns; only a
 // batch's own check writes their literals (SemaCheckContext.compiler_records).
 SEMA_CALL_RULE_RECORDS: [String]{"CompilerCall", "CompilerName", "CompilerArg", "SourceSpan"}
@@ -81,63 +138,82 @@ SEMA_CALL_RULE_RECORDS: [String]{"CompilerCall", "CompilerName", "CompilerArg", 
 // `module_identity` at `span` (its `check` name), with the marker's value
 // where it is written. `paired`: the marker declares a `row`, so the rule
 // hears each call with the first earlier call of its table that has the
-// same row (sema_call_rule_batch_expression).
+// same row (sema_call_rule_batch_expression). `lowers`: the rule is the
+// marker's `lower` (its name at `span`), whose answer is the call the
+// heard call is checked as (sema_rule_lowered_call).
 SemaCallRule: struct {
     module_identity: ModuleID,
     marker: String,
     span: Span,
     value: TComptimeValue,
     paired: Bool{false},
+    lowers: Bool{false},
 }
 
 // What hearing a call's rules decided. `rejected`: a landed `.Error`
 // rejection, whose diagnostic is pushed, replaces the call's checks.
 // `staged`: a rule has no answer yet; its site was staged from row `from` of
 // the context's body sources, and the call's errors wait for the answer
-// (sema_call_rules_hold).
+// (sema_call_rules_hold). `lowering`: a landed `lower` answer, the
+// CompilerLowering the call is checked as, from the rule at `lowered_by`.
 SemaCallRuleHearing: struct {
     rejected: Bool{false},
     staged: Bool{false},
     from: Int{0},
+    lowering: TComptimeValue?{None},
+    lowered_by: Int{-1},
 }
 
 // The rules the markers written in module `written_in` bring: each marker a
-// declared marker with a `check` resolves to. A builtin rule is bound to no
-// declaring module (sema_marker_module_bind_marker) and brings none.
-sema_call_rules: fn(graph: SemaRegistrationGraph, markers: [Marker], written_in: ModuleID) -> [SemaCallRule] {
-    rules: loop marker in markers -> {
-        if marker.negated || marker.declaration_module == None -> next
+// declared marker with a `check` or a `lower` resolves to, its `check`
+// first. `lowers`: the markers mark a function, whose direct calls a
+// `lower` replaces; a method's calls hear only `check`. A builtin rule is
+// bound to no declaring module (sema_marker_module_bind_marker) and brings
+// none.
+sema_call_rules: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, markers: [Marker], written_in: ModuleID, lowers: Bool{false}) -> [SemaCallRule] {
+    written_index: sema_registration_module_index(graph, written_in) ?? return [SemaCallRule]{}
+    ^rules: [SemaCallRule]{}
+    loop marker in markers {
+        if marker.negated || marker.declaration_module == None { skip }
         resolved: sema_marker_module_resolve_application(graph, written_in, marker)
-        declaration: resolved.declaration ?? next
-        span: declaration.check ?? next
-        value: sema_checked_comptime(sema_user_rule_receiver(declaration, marker)) ?? next
-        SemaCallRule{module_identity: resolved.declaring_module_identity, marker: declaration.name, span: span, value: value, paired: declaration.pairs != None}
+        declaration: resolved.declaration ?? skip
+        if declaration.check == None && (declaration.lower == None || !lowers) { skip }
+        declaring_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? skip
+        rule_receiver: sema_user_rule_receiver(graph.interner, ^type_delta, graph.interner.names, graph.modules[written_index].program.tables, graph.modules[declaring_index].program.tables, declaration, marker)
+        if declaration.check == .Val(span) {
+            value: sema_checked_comptime(graph.interner, ^type_delta, rule_receiver) ?? skip
+            rules.push(SemaCallRule{module_identity: resolved.declaring_module_identity, marker: sema_graph_name_text(graph, declaration.name), span: span, value: value.move(), paired: declaration.pairs != None})
+        }
+        if lowers && declaration.lower == .Val(span) {
+            value: sema_checked_comptime(graph.interner, ^type_delta, rule_receiver) ?? skip
+            rules.push(SemaCallRule{module_identity: resolved.declaring_module_identity, marker: sema_graph_name_text(graph, declaration.name), span: span, value: value, lowers: true})
+        }
     }
     rules
 }
 
 // The rules of the markers the callable registered as `callee` carries.
-sema_call_rules_of_callee: fn(graph: SemaRegistrationGraph, callee: SymbolID) -> [SemaCallRule] {
+sema_call_rules_of_callee: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, callee: SymbolID) -> [SemaCallRule] {
     row: sema_registration_callable_row_of(graph, callee) ?? return [SemaCallRule]{}
     if row == {
-        .Function(module_index, index) -> sema_call_rules(graph, graph.modules[module_index].functions[index].declaration.markers, graph.modules[module_index].module_identity)
+        .Function(module_index, index) -> sema_call_rules(^type_delta, graph, graph.modules[module_index].functions[index].declaration.markers, graph.modules[module_index].module_identity, lowers: true)
         .Foreign(_, _) -> [SemaCallRule]{}
-        .NominalMethod(module_index, owner, index) -> sema_call_rules(graph, graph.modules[module_index].nominals[owner].methods[index].declaration.markers, graph.modules[module_index].module_identity)
-        .ImplMethod(module_index, owner, index) -> sema_call_rules(graph, graph.modules[module_index].impls[owner].methods[index].declaration.markers, graph.modules[module_index].module_identity)
+        .NominalMethod(module_index, owner, index) -> sema_call_rules(^type_delta, graph, graph.modules[module_index].nominals[owner].methods[index].declaration.markers, graph.modules[module_index].module_identity)
+        .ImplMethod(module_index, owner, index) -> sema_call_rules(^type_delta, graph, graph.modules[module_index].impls[owner].methods[index].declaration.markers, graph.modules[module_index].module_identity)
     }
 }
 
 // The rules of the markers written on the struct or enum `ty` names from the
 // module row `caller`.
-sema_call_rules_of_type: fn(graph: SemaRegistrationGraph, ty: Type, caller: Int) -> [SemaCallRule] {
-    row: sema_type_resolve_nominal_row_at(graph, ty, caller) ?? return [SemaCallRule]{}
+sema_call_rules_of_type: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller: Int) -> [SemaCallRule] {
+    row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, caller) ?? return [SemaCallRule]{}
     written_in: graph.modules[row.module_index].module_identity
     if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
         if item == .Struct(definition) {
-            return sema_call_rules(graph, definition.type_markers, written_in)
+            return sema_call_rules(^type_delta, graph, definition.type_markers, written_in)
         }
         if item == .Enum(definition) {
-            return sema_call_rules(graph, definition.type_markers, written_in)
+            return sema_call_rules(^type_delta, graph, definition.type_markers, written_in)
         }
     }
     [SemaCallRule]{}
@@ -145,7 +221,7 @@ sema_call_rules_of_type: fn(graph: SemaRegistrationGraph, ty: Type, caller: Int)
 
 // Whether calls checked here hear rules: a body a compile-time run checks
 // stages no sites of its own, so its calls are left to their checks.
-sema_call_rules_heard_here: fn(scopes: SemaScopeTable) -> Bool Never! {
+sema_call_rules_heard_here: fn(scopes: SemaScopeTable) -> Bool {
     scopes.comptime_execution_depth == 0
 }
 
@@ -154,61 +230,75 @@ sema_call_rules_heard_here: fn(scopes: SemaScopeTable) -> Bool Never! {
 // `frame`, and, for a method call, the receiver
 // `receiver` of type `receiver_type` written at `receiver_span`, whose
 // value the build knows as `receiver_known` (None when only the run knows
-// it). A stand-in call, which a registering call makes in place of a call
+// it). `bound` holds, by written argument, the type of the parameter the
+// argument bound to, once the call has bound its arguments
+// (sema_call_rules_wait_for_binding), and is empty before that. A stand-in
+// call, which a registering call makes in place of a call
 // the program does not write (sema_call_rules_hear_stand_in), is told from
 // the others at one name by its `site`, and names the file it stands for as
 // its `source`.
-sema_call_rules_hear: fn(
+sema_call_rules_hear: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     rules: [SemaCallRule],
     callee: SymbolID?,
     name: String,
     name_span: Span,
     args: [CallArg],
-    type_args: [Type],
-    receiver: Expr?,
-    receiver_type: Type?,
+    bound: [TypeID],
+    type_args: [TypeID],
+    receiver: ExprNode?,
+    receiver_type: TypeID,
     receiver_known: TComptimeValue?,
     receiver_span: Span,
     source: String?,
     site: String,
     frame: Int,
+    program: SemaProgramTables,
+    environment: SemaScopeEnvironment,
     check: ^SemaBodyCheck,
 ) -> SemaCallRuleHearing {
     ^hearing: SemaCallRuleHearing{from: check.context.comptime_body_sources.len()}
+    sema_sync_own_names(^check)
     owner: sema_scope_function_owner_key(check.scopes)
-    site_owner: if site == "" -> "{owner}" else -> "{owner}.{site}"
-    table: if receiver == .Val(written) -> sema_rule_table(written, owner, check) else -> "{owner}"
+    site_owner: if site == "" { "{owner}" } else { "{owner}.{site}" }
+    table: if receiver == .Val(written) { sema_rule_table(program.registration_graph.interner.names, tables, written, owner, ^check) } else { "{owner}" }
     if receiver != None && site == "" {
         check.context.rule_tables.calls_at.push(name_span.start)
         check.context.rule_tables.call_tables.push("{table}")
     }
     ^end: name_span.end
-    loop argument in args -> end = argument.span.end
+    loop argument in args { end = argument.span.end }
     span: Span{start: name_span.start, end: end}
-    waiting: loop index in 0..<rules.len() -> {
-        if sema_comptime_body_value_find(check.context, check.environment.module_identity, site_owner, rules[index].span, name_span) == .Val(landed) {
-            if sema_call_rule_rejects(landed.value, span, check.diagnostics) {
+    waiting: [loop index in 0..<rules.len() {
+        if sema_comptime_body_value_find_in(check.context, environment, environment.module_identity, site_owner, rules[index].span, name_span) == .Val(landed) {
+            if rules[index].lowers {
+                if landed.value == .Present(lowered) && hearing.lowering == None {
+                    hearing.lowering = Val(lowered)
+                    hearing.lowered_by = index
+                }
+                skip
+            }
+            if sema_call_rule_rejects(landed.value, span, ^check.diagnostics) {
                 hearing.rejected = true
                 return hearing
             }
-            next
+            skip
         }
         index
-    }
-    if waiting.len() == 0 -> return hearing
+    }]
+    if waiting.len() == 0 { return hearing }
     // A check without the registration graph (a compile-time run's own
     // program) hears no rule; the compile's own check of the same call does.
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     keys: sema_rule_table_keys(table, frame, check.scopes)
     // Each waiting rule takes its own row, made for it, so none is copied:
     // a call most often has one rule.
     loop index in waiting {
-        if sema_comptime_body_source_row(check.context, check.environment.module_identity, site_owner, rules[index].span, name_span) != None {
-            next
+        if sema_comptime_body_source_row(check.context, environment.module_identity, site_owner, rules[index].span, name_span) != None {
+            skip
         }
-        ^call: sema_rule_call_value(graph, callee, name, name_span, span, args, type_args, receiver_type, receiver_known, receiver_span, source, keys, owner, check)
-        call.words[SEMA_CALL_RULE_PAIRED_WORD] = if rules[index].paired -> 1 else -> 0
-        sema_call_rule_stage(check, owner, site_owner, rules[index], call, name_span)
+        ^call: sema_rule_call_value(^type_delta, tables, graph, callee, name, name_span, span, args, bound, type_args, receiver_type, receiver_known, receiver_span, source, keys, owner, program, environment, ^check)
+        call.words[SEMA_CALL_RULE_PAIRED_WORD] = if rules[index].paired { 1 } else { 0 }
+        sema_call_rule_stage(^type_delta, program, environment, ^check, owner, site_owner, rules[index], call, name_span)
     }
     hearing.staged = true
     hearing
@@ -221,8 +311,8 @@ sema_call_rules_hear: fn(
 // the call `name` at `name_span` with `args` in the registering call's
 // block `frame`, told from its other stand-ins by `site`, and `source`
 // names the file it stands for. True when a rule rejects it.
-sema_call_rules_hear_stand_in: fn(
-    receiver: Expr,
+sema_call_rules_hear_stand_in: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
+    receiver: ExprNode,
     receiver_value: TExpr,
     name: String,
     name_span: Span,
@@ -230,13 +320,55 @@ sema_call_rules_hear_stand_in: fn(
     source: String?,
     site: String,
     frame: Int,
+    program: SemaProgramTables,
+    environment: SemaScopeEnvironment,
     check: ^SemaBodyCheck,
 ) -> Bool {
-    if !sema_call_rules_heard_here(check.scopes) -> return false
-    graph: check.program.registration_graph
-    rules: sema_call_rules_of_type(graph, receiver_value.ty, check.environment.module_row)
-    if rules.len() == 0 -> return false
-    sema_call_rules_hear(rules, None, name, name_span, args, [Type]{}, Val(receiver), Val(receiver_value.ty), None, receiver_value.span, source, site, frame, check).rejected
+    if !sema_call_rules_heard_here(check.scopes) { return false }
+    graph: program.registration_graph
+    rules: sema_call_rules_of_type(^type_delta, graph, receiver_value.ty, environment.module_row)
+    if rules.len() == 0 { return false }
+    sema_call_rules_hear(^type_delta, tables, rules, None, name, name_span, args, [TypeID]{}, [TypeID]{}, Val(receiver), receiver_value.ty, None, receiver_value.span, source, site, frame, program, environment, ^check).rejected
+}
+
+// Whether the rules of a call with `args` wait for its arguments to bind:
+// a lambda takes its parameter types, its result and its effects from the
+// parameter it fills, so a rule hears it as that parameter's check gives it.
+// So does an argument over a leading-dot subject, which its parameter makes
+// a lambda (subject shorthand) or a `Predicate` rule (PredicateLift.jet).
+sema_call_rules_wait_for_binding: fn(tables: ASTTables, own: ASTTables, args: [CallArg]) -> Bool {
+    loop argument in args {
+        if ast_over_expr_kind(tables, own, argument.expr) == .Lambda { return true }
+        if sema_predicate_reads_subject(tables, own, argument.expr) && !sema_expr_is_inferred_static_call(tables, own, argument.expr) { return true }
+    }
+    false
+}
+
+// The type of the parameter each written argument of `args` bound to in
+// `binding`, for a rule that waited for the binding to hear the call by.
+sema_call_rules_bound_types: fn(type_table: Interner, type_delta: [InternerDelta], params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg]) -> [TypeID] {
+    bound: [loop index in 0..<args.len() {
+        slot: if index < binding.slots.len() { binding.slots[index] } else { -1 }
+        if slot < 0 || slot >= params.len() { type_none() } else { sema_call_parameter_type(type_table, type_delta, params[slot]) }
+    }]
+    bound
+}
+
+// After a call that waited for its binding (sema_call_rules_wait_for_binding)
+// checked with its errors held in `held`, from row `from` of the context's
+// body sources on: the call's value `checked` when its rules let it stand
+// (the held diagnostics are pushed), or None when one rejects it or the
+// call waits on their answer (sema_call_rules_hold).
+sema_call_rules_after_binding: fn(hearing_in: SemaCallRuleHearing, from: Int, held: ^^[Diagnostic], checked: ^^SemaCallChecked?, check: ^SemaBodyCheck) -> SemaCallChecked? {
+    if hearing_in.rejected { return None }
+    if !hearing_in.staged {
+        check.diagnostics.extend(^^held)
+        return checked.move()
+    }
+    ^hearing: hearing_in
+    hearing.from = from
+    if sema_call_rules_hold(hearing, held, ^check) { return None }
+    checked.move()
 }
 
 // The tables heard calls add rows to (SemaCheckContext.rule_tables). A
@@ -264,7 +396,7 @@ SemaRuleBinding: struct {
     binding: String,
 }
 
-sema_rule_binding_is: fn(written: SemaRuleBinding, owner: String, binding: String) -> Bool Never! {
+sema_rule_binding_is: fn(written: SemaRuleBinding, owner: String, binding: String) -> Bool {
     written.binding == binding && written.owner == owner
 }
 
@@ -273,30 +405,34 @@ sema_rule_binding_is: fn(written: SemaRuleBinding, owner: String, binding: Strin
 // assigned again; a field adds its name to its base's; a call on a heard
 // call adds to that call's receiver's table; any other value is a table of
 // its own.
-sema_rule_table: fn(receiver: Expr, owner: String, check: ^SemaBodyCheck) -> String {
-    if receiver == .Paren(inner, _, _) -> return sema_rule_table(inner, owner, check)
-    if receiver == .Field(base, member, _, _) {
-        return "{sema_rule_table(base, owner, check)}.{member}"
+sema_rule_table: fn(ast_names: NameTable, tables: ASTTables, receiver: ExprNode, owner: String, check: ^SemaBodyCheck) -> String {
+    kind: ast_over_expr_kind(tables, check.tables_own, receiver)
+    if kind == .Paren { return sema_rule_table(ast_names, tables, ast_over_expr_paren(tables, check.tables_own, receiver).value, owner, ^check) }
+    if kind == .Field {
+        field_view: ast_over_expr_field(tables, check.tables_own, receiver)
+        return "{sema_rule_table(ast_names, tables, field_view.base, owner, ^check)}.{sema_check_name_text(ast_names, check.context, field_view.member)}"
     }
-    if receiver == .MethodCall(_, _, method_span, _, _, _, _) {
+    if kind == .MethodCall {
+        method_span: ast_over_expr_method_call(tables, check.tables_own, receiver).method_span
         loop (index, at) in check.context.rule_tables.calls_at {
-            if at == method_span.start -> return "{check.context.rule_tables.call_tables[index]}"
+            if at == method_span.start { return "{check.context.rule_tables.call_tables[index]}" }
         }
     }
-    if receiver == .Ident(name, span, _) && sema_scope_resolve_index(check.scopes, name) == .Val(binding) {
+    if kind == .Ident && sema_scope_resolve_index(check.scopes, sema_check_name_text(ast_names, check.context, ast_over_expr_ident(tables, check.tables_own, receiver).name)) == .Val(binding) {
+        span: ast_over_expr_ident(tables, check.tables_own, receiver).span
         key: check.scopes.bindings[binding].key
         ^heard: false
         loop written in check.context.rule_tables.heard {
-            if sema_rule_binding_is(written, owner, key) -> heard = true
+            if sema_rule_binding_is(written, owner, key) { heard = true }
         }
         if !heard {
-            check.context.rule_tables.heard.push(SemaRuleBinding{owner: owner, binding: key})
+            check.context.rule_tables.heard.push(SemaRuleBinding{owner: owner.copy(), binding: key.copy()})
         }
         ^joined: -1
         loop (index, written) in check.context.rule_tables.joined {
-            if sema_rule_binding_is(written, owner, key) -> joined = index
+            if sema_rule_binding_is(written, owner, key) { joined = index }
         }
-        base: if joined >= 0 -> "{check.context.rule_tables.joined_tables[joined]}" else -> "{owner}:{key}"
+        base: if joined >= 0 { "{check.context.rule_tables.joined_tables[joined]}" } else { "{owner}:{key}" }
         ^generation: 0
         loop (index, assigned) in check.context.rule_tables.assigned {
             if sema_rule_binding_is(assigned, owner, key) && check.context.rule_tables.assigned_at[index] < span.start {
@@ -305,19 +441,20 @@ sema_rule_table: fn(receiver: Expr, owner: String, check: ^SemaBodyCheck) -> Str
         }
         return "{base}#{generation}"
     }
-    "{owner}@{expr_span(receiver).start}"
+    "{owner}@{ast_over_expr_span(tables, check.tables_own, receiver).start}"
 }
 
 // After the binding `binding` checks: a binding made from a heard call
 // (`app: web.app().get(…)`) joins that call's table.
-sema_rule_table_join: fn(binding: Binding, check: ^SemaBodyCheck) Never! {
+sema_rule_table_join: fn(ast_names: NameTable, tables: ASTTables, binding: Binding, check: ^SemaBodyCheck) {
     if check.context.rule_tables.calls_at.len() == 0 || binding.pattern != None {
         return
     }
-    if binding.init == .MethodCall(_, _, method_span, _, _, _, _) && sema_scope_resolve_index(check.scopes, binding.name) == .Val(index) {
+    if ast_over_expr_kind(tables, check.tables_own, binding.init) == .MethodCall && sema_scope_resolve_index(check.scopes, sema_check_name_text(ast_names, check.context, binding.name)) == .Val(index) {
+        method_span: ast_over_expr_method_call(tables, check.tables_own, binding.init).method_span
         loop (call, at) in check.context.rule_tables.calls_at {
             if at == method_span.start {
-                check.context.rule_tables.joined.push(SemaRuleBinding{owner: sema_scope_function_owner_key(check.scopes), binding: check.scopes.bindings[index].key})
+                check.context.rule_tables.joined.push(SemaRuleBinding{owner: sema_scope_function_owner_key(check.scopes), binding: check.scopes.bindings[index].key.copy()})
                 check.context.rule_tables.joined_tables.push("{check.context.rule_tables.call_tables[call]}")
                 return
             }
@@ -327,7 +464,7 @@ sema_rule_table_join: fn(binding: Binding, check: ^SemaBodyCheck) Never! {
 
 // After an assignment to the place rooted at `root`, written at `at`: when
 // a heard call named that binding, the assignment starts a new table.
-sema_rule_table_assigned: fn(root: String, at: Span, check: ^SemaBodyCheck) Never! {
+sema_rule_table_assigned: fn(root: String, at: Span, check: ^SemaBodyCheck) {
     if check.context.rule_tables.heard.len() == 0 {
         return
     }
@@ -341,7 +478,7 @@ sema_rule_table_assigned: fn(root: String, at: Span, check: ^SemaBodyCheck) Neve
                     return
                 }
             }
-            check.context.rule_tables.assigned.push(SemaRuleBinding{owner: owner, binding: key})
+            check.context.rule_tables.assigned.push(SemaRuleBinding{owner: owner, binding: key.copy()})
             check.context.rule_tables.assigned_at.push(at.start)
             return
         }
@@ -366,7 +503,7 @@ sema_rule_table_keys: fn(table: String, written_in: Int, scopes: SemaScopeTable)
         path = "{path}.{frame}"
         keys.push("{path}")
     }
-    if keys.len() == 0 -> keys.push(path)
+    if keys.len() == 0 { keys.push(path) }
     keys
 }
 
@@ -374,7 +511,7 @@ sema_rule_table_keys: fn(table: String, written_in: Int, scopes: SemaScopeTable)
 // so the call waits on its rules with the errors held back (a rejection
 // replaces them, and the recheck after the run reports them otherwise);
 // false after the held diagnostics are pushed.
-sema_call_rules_hold: fn(hearing: SemaCallRuleHearing, held: ^^[Diagnostic], check: ^SemaBodyCheck) -> Bool Never! {
+sema_call_rules_hold: fn(hearing: SemaCallRuleHearing, held: ^^[Diagnostic], check: ^SemaBodyCheck) -> Bool {
     if sema_has_error_since(held, 0) {
         loop row in hearing.from..<check.context.comptime_body_sources.len() {
             if check.context.comptime_body_sources[row].rule != None {
@@ -383,7 +520,7 @@ sema_call_rules_hold: fn(hearing: SemaCallRuleHearing, held: ^^[Diagnostic], che
         }
         return true
     }
-    check.diagnostics.extend(held.move())
+    check.diagnostics.extend(^^held)
     false
 }
 
@@ -391,24 +528,27 @@ sema_call_rules_hold: fn(hearing: SemaCallRuleHearing, held: ^^[Diagnostic], che
 // marker value and the call's row, which the driver's batch of the rule
 // hears (sema_call_rule_batches). The site is keyed by `site_owner`, the
 // body's key or a stand-in's.
-sema_call_rule_stage: fn(check: ^SemaBodyCheck, owner: String, site_owner: String, rule: SemaCallRule, call: ^^SemaCallRuleHeard, site_span: Span) Never! {
+sema_call_rule_stage: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, owner: String, site_owner: String, rule: SemaCallRule, call: ^^SemaCallRuleHeard, site_span: Span) {
     destination_key: sema_comptime_body_destination_key(site_owner, rule.span, site_span)
+    ^unit_tables: ast_tables()
+    unit_node: ast_add_expr_unit(^unit_tables, site_span, AST_NODE_GENERATED)
     sema_comptime_body_source_push(
-        check.context,
+        ^check.context,
         SemaComptimeBodySource{
-            module_identity: check.environment.module_identity,
-            function_key: owner,
-            site_owner: if site_owner == owner -> None else -> Val(site_owner),
-            source_file: sema_source_file_at(check.environment.source_segments, check.environment.source_file, check.environment.source_origin, site_span),
-            key: "{check.environment.module_identity.id}.{destination_key}",
+            module_identity: environment.module_identity,
+            function_key: owner.copy(),
+            site_owner: if site_owner == owner { None } else { Val(site_owner.copy()) },
+            source_file: sema_source_file_at(environment.source_segments, environment.source_file, environment.source_origin, site_span),
+            key: "{environment.module_identity.id}.{destination_key}",
             destination_key: destination_key,
-            name: "{rule.marker}.check",
-            expression: Expr.Unit{span: site_span, id: AST_NODE_GENERATED},
-            expected_type: Type.Option{inner: Type.Named{name: "CompilerRejection"}},
+            name: if rule.lowers { "{rule.marker}.lower" } else { "{rule.marker}.check" },
+            expression: unit_node,
+            tables: unit_tables,
+            expected_type: sema_call_rule_answer_type(program.registration_graph.interner, ^type_delta, rule.lowers),
             span: rule.span,
             site_span: site_span,
             prepared: [SemaComptimePreparedLocal]{},
-            rule: Val(SemaComptimeRuleSite{module_identity: rule.module_identity, marker: rule.marker, value: rule.value, call: call.move()}),
+            rule: Val(SemaComptimeRuleSite{module_identity: rule.module_identity, marker: rule.marker.copy(), value: rule.value.copy(), call: call.move(), lowers: rule.lowers}),
         },
     )
 }
@@ -417,10 +557,11 @@ sema_call_rule_stage: fn(check: ^SemaBodyCheck, owner: String, site_owner: Strin
 // and callee identities, module and span (from the name to the last
 // argument), the `name` it was written with, the file a stand-in call
 // stands for (`source`), its `receiver` and its `args` in written order,
-// then the keys of its table (sema_rule_table_keys), then the TypeId of
+// then the keys of its table (sema_rule_table_keys), then the Type of
 // each checked explicit type argument (`type_args`). An argument's span runs
 // over all it writes (sema_rule_arg_span), its `type` is the type its own
-// check gives it (`_` when that check fails), and its
+// check gives it (`_` when that check fails), a lambda's the type its check
+// against the parameter it bound to gives it (`bound`), and its
 // `value` the Dyn its value encodes to when the build knows that value
 // (sema_rule_value_dyn). A literal is heard as that check would hear it,
 // without the check (sema_rule_literal). A type name, which checks only
@@ -428,55 +569,63 @@ sema_call_rule_stage: fn(check: ^SemaBodyCheck, owner: String, site_owner: Strin
 // (sema_rule_probe). The `function` an argument names or writes is its
 // FunctionInfo (sema_rule_function_of), and the parts an interpolated String
 // literal spells are its `written` (sema_rule_written).
-sema_rule_call_value: fn(
+sema_rule_call_value: fn(type_delta: ^[InternerDelta], environment_tables: ASTTables, 
     graph: SemaRegistrationGraph,
     callee: SymbolID?,
     name: String,
     name_span: Span,
     span: Span,
     args: [CallArg],
-    type_args: [Type],
-    receiver_type: Type?,
+    bound: [TypeID],
+    type_args: [TypeID],
+    receiver_type: TypeID,
     receiver_known: TComptimeValue?,
     receiver_span: Span,
     source: String?,
     tables: [String],
     owner: String,
+    program: SemaProgramTables,
+    environment: SemaScopeEnvironment,
     check: ^SemaBodyCheck,
 ) -> SemaCallRuleHeard {
-    file: sema_source_file_at(check.environment.source_segments, check.environment.source_file, check.environment.source_origin, span)
-    caller: sema_rule_identity(graph, owner, check.context.rule_identities)
+    file: sema_source_file_at(environment.source_segments, environment.source_file, environment.source_origin, span)
+    caller: sema_rule_identity(graph, owner, ^check.context.rule_identities)
     ^callee_identity: "{name}"
     if callee == .Val(id) {
-        callee_key: sema_symbol_key(check.program.*, check.context, id)
-        callee_identity = sema_rule_identity(graph, callee_key, check.context.rule_identities)
+        callee_key: sema_symbol_key(program, check.context, id)
+        callee_identity = sema_rule_identity(graph, callee_key, ^check.context.rule_identities)
     }
     ^heard: SemaCallRuleHeard{
-        words: [Int]{0, 0, 1, 2, 3, span.start, span.end, 4, name_span.start, name_span.end, args.len(), 0, 0, 0},
-        texts: [String]{caller, callee_identity, "{check.environment.module_name}", file, "{name}"},
+        words: [Int]{0, 0, 1, 2, 3, span.start, span.end, 4, name_span.start, name_span.end, args.len(), 0, 0, 0, check.scopes.loop_depth},
+        texts: [String]{caller, callee_identity, "{environment.module_name}", file.copy(), "{name}"},
         types: [TComptimeValue]{},
         values: [TComptimeValue]{},
         functions: [TComptimeValue]{},
         function_sources: [SemaRuleFunctionSource]{},
         written: [TComptimeValue]{},
+        exprs: [TComptimeValue]{},
     }
     if source == .Val(text) {
         heard.texts.push("{text}")
         heard.words[SEMA_CALL_RULE_SOURCE_WORD] = heard.texts.len()
     }
     if {
-        receiver_type == .Val(ty) -> {
+        !type_is_none(receiver_type) -> {
+            ty: TypeID{id: receiver_type.id}
             heard.words[SEMA_CALL_RULE_HAS_RECEIVER_WORD] = 1
-            sema_rule_call_arg(heard, None, ty, receiver_known, None, None, receiver_span, graph, check.context.type_delta, check.environment.*)
+            sema_rule_call_arg(^heard, None, ty, receiver_known, None, None, None, receiver_span, graph, ^type_delta, environment)
         }
-        else -> heard.words.extend([Int]{0, 0, 0, 0, 0, 0, 0})
+        else -> heard.words.extend([Int]{0, 0, 0, 0, 0, 0, 0, 0})
     }
-    loop argument in args {
-        heard_arg: sema_rule_literal(argument.expr) ?? sema_rule_heard_arg(argument.expr, check)
+    loop (index, argument) in args {
+        parameter: if ast_over_expr_kind(environment_tables, check.tables_own, argument.expr) == .Lambda && index < bound.len() { bound[index] } else { type_none() }
+        lifted_rule: if index < bound.len() { sema_predicate_rule_heard(type_delta, environment_tables, check.tables_own, argument.expr, bound[index], program) } else { SemaRuleHeardArg?{None} }
+        heard_arg: lifted_rule ?? sema_rule_literal(graph.interner.names, environment_tables, check.tables_own, argument.expr) ?? sema_rule_heard_arg(^type_delta, environment_tables, argument.expr, parameter, program, environment, ^check)
         ^label: String?{None}
-        if argument.label == .Val(written) -> label = Val("{written.name}")
-        function: sema_rule_function_of(argument.expr, heard_arg.ty, argument.span, check)
-        sema_rule_call_arg(heard, label, heard_arg.ty, heard_arg.known, function, sema_rule_written(argument.expr, file), sema_rule_arg_span(argument), graph, check.context.type_delta, check.environment.*)
+        if argument.label == .Val(written) { label = Val("{sema_name_text(program, check.context, written.name)}") }
+        function: sema_rule_function_of(^type_delta, environment_tables, argument.expr, heard_arg.ty, argument.span, program, environment, ^check)
+        expr: sema_rule_expr_info(^type_delta, environment_tables, argument.expr, heard_arg.ty, file, program, environment, check)
+        sema_rule_call_arg(^heard, label, heard_arg.ty, heard_arg.known, function, sema_rule_written(graph.interner.names, environment_tables, check.tables_own, argument.expr, file), Val(expr), sema_rule_arg_span(environment_tables, check.tables_own, argument), graph, ^type_delta, environment)
     }
     heard.words.push(tables.len())
     loop table in tables {
@@ -485,7 +634,7 @@ sema_rule_call_value: fn(
     }
     heard.words.push(type_args.len())
     loop ty in type_args {
-        heard.types.push(sema_comptime_reflection_type_id(graph, check.context.type_delta, check.environment.module_row, ty))
+        heard.types.push(sema_comptime_reflection_type_id(graph, ^type_delta, environment.module_row, ty))
         heard.words.push(heard.types.len() - 1)
     }
     heard
@@ -493,9 +642,9 @@ sema_rule_call_value: fn(
 
 // The span argument `argument` is written over, a rule's site for it: from
 // its label or first token to the end of its value.
-sema_rule_arg_span: fn(argument: CallArg) -> Span Never! {
-    value: expr_source_span(argument.expr)
-    Span{start: argument.span.start, end: if value.end > argument.span.end -> value.end else -> argument.span.end}
+sema_rule_arg_span: fn(tables: ASTTables, own: ASTTables, argument: CallArg) -> Span {
+    value: ast_over_expr_source_span(tables, own, argument.expr)
+    Span{start: argument.span.start, end: if value.end > argument.span.end { value.end } else { argument.span.end }}
 }
 
 // The identities a body's heard calls name, by declaration key
@@ -511,7 +660,7 @@ SemaRuleIdentities: struct {
 // so a key is found by a scan.
 sema_rule_identity: fn(graph: SemaRegistrationGraph, key: String, known: ^SemaRuleIdentities) -> String {
     loop (index, written) in known.keys {
-        if written == key -> return "{known.identities[index]}"
+        if written == key { return "{known.identities[index]}" }
     }
     identity: sema_compiler_identity(graph, key)
     known.keys.push("{key}")
@@ -520,19 +669,19 @@ sema_rule_identity: fn(graph: SemaRegistrationGraph, key: String, known: ^SemaRu
 }
 
 // The checked argument `expression` as a rule hears it: its own check with
-// no type expected, or, when that fails on a type name (`Checkout`,
-// `Box<Int>`), its check where the prelude `Type` is expected, which makes
-// it that type's `Type` value.
-sema_rule_probe: fn(expression: Expr, check: ^SemaBodyCheck) -> TExpr? {
+// `expected`, or, when that fails on a type name (`Checkout`,
+// `Box<Int>`), its check where the compiler's `Type` is expected, which
+// makes it that type's `Type` value.
+sema_rule_probe: fn(type_delta: ^[InternerDelta], tables: ASTTables, expression: ExprNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     ^probe_diagnostics: [Diagnostic]{}
-    probed: sema_probe_expression(expression, None, check, probe_diagnostics)
-    if probed != None || sema_module_no_prelude(check.environment.*, check.program.*) {
+    probed: sema_probe_expression(^type_delta, tables, expression, expected, program, environment, ^check, ^probe_diagnostics)
+    if probed != None || sema_module_no_prelude(environment, program) {
         return probed
     }
-    if expression == .Ident(_, _, _) || expression == .TypeValue(_, _, _) {
-        value_type: sema_expr_expected_type(Type.Named{name: sema_core_source_type_name(check.program.*, "core.prelude", "Type")}, check.environment.*, check.program.*)
+    if ast_over_expr_kind(tables, check.tables_own, expression) == .Ident || ast_over_expr_kind(tables, check.tables_own, expression) == .TypeValue {
+        value_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Type"})
         ^type_diagnostics: [Diagnostic]{}
-        return sema_probe_expression(expression, Val(value_type), check, type_diagnostics)
+        return sema_probe_expression(^type_delta, tables, expression, value_type, program, environment, ^check, ^type_diagnostics)
     }
     None
 }
@@ -540,7 +689,7 @@ sema_rule_probe: fn(expression: Expr, check: ^SemaBodyCheck) -> TExpr? {
 // The type a rule hears for an argument and what the build knows of its
 // value (sema_rule_call_value).
 SemaRuleHeardArg: struct {
-    ty: Type,
+    ty: TypeID,
     known: TComptimeValue?,
 }
 
@@ -549,36 +698,40 @@ SemaRuleHeardArg: struct {
 // Int of its exact value, `true` and `false` a Bool, and a String literal
 // with no hole a String of its text. None for any other argument, which
 // sema_rule_heard_arg probes.
-sema_rule_literal: fn(expression: Expr) -> SemaRuleHeardArg? Never! {
-    if expression == .Int(value, _, width, raw, _) && width == None {
-        return Val(SemaRuleHeardArg{ty: Type.Int, known: Val(TComptimeValue.Int{value: sema_expr_exact_integer_literal(value, raw)})})
+sema_rule_literal: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> SemaRuleHeardArg? {
+    kind: ast_over_expr_kind(tables, own, expression)
+    if kind == .Int && ast_over_expr_int(tables, own, expression).width == None {
+        int_view: ast_over_expr_int(tables, own, expression)
+        return Val(SemaRuleHeardArg{ty: TYPE_ID_INT, known: Val(TComptimeValue.Int{value: sema_expr_exact_integer_literal(int_view.value, (if int_view.raw != name_empty() { Val(ast_over_name_text(ast_names, own, int_view.raw)) } else { None }))})})
     }
-    if expression == .Bool(flag, _, _) {
-        return Val(SemaRuleHeardArg{ty: Type.Bool, known: Val(TComptimeValue.Bool{value: flag})})
+    if kind == .Bool {
+        return Val(SemaRuleHeardArg{ty: TYPE_ID_BOOL, known: Val(TComptimeValue.Bool{value: ast_over_expr_bool(tables, own, expression).value})})
     }
-    if expression == .Str(parts, _, _) {
+    if kind == .Str {
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        parts: ast_view_owned(ast_over_expr_str(tables, own, expression).parts)
         ^text: ""
         loop part in parts {
             if part == {
-                .Lit(piece) -> { text = "{text}{piece}" }
+                .Lit(piece) -> { text = "{text}{ast_over_name_text(ast_names, own, piece)}" }
                 .Byte(value) -> { text = "{text}{sema_expr_byte_text(value)}" }
                 .Interp(_, _) -> return None
             }
         }
-        return Val(SemaRuleHeardArg{ty: Type.String, known: Val(TComptimeValue.String{value: text})})
+        return Val(SemaRuleHeardArg{ty: TYPE_ID_STRING, known: Val(TComptimeValue.String{value: text})})
     }
     None
 }
 
-// An argument as its probe (sema_rule_probe) hears it: the probed type, `_`
-// when the probe fails, and what the build knows of its value, a Path's
-// text included.
-sema_rule_heard_arg: fn(expression: Expr, check: ^SemaBodyCheck) -> SemaRuleHeardArg {
-    probed: sema_rule_probe(expression, check)
-    ty: if probed == .Val(checked) -> checked.ty else -> Type.Named{name: "_"}
-    ^known: if probed == .Val(checked) -> sema_rule_known(checked, check) else -> TComptimeValue?{None}
-    if known == None && probed == .Val(checked) && (sema_builtin_handle_owner(checked.ty) ?? "") == "Path" {
-        known = sema_rule_known_path(expression, check)
+// An argument as its probe (sema_rule_probe) with `expected` hears it: the
+// probed type, `_` when the probe fails, and what the build knows of its
+// value, a Path's text included.
+sema_rule_heard_arg: fn(type_delta: ^[InternerDelta], tables: ASTTables, expression: ExprNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaRuleHeardArg {
+    probed: sema_rule_probe(^type_delta, tables, expression, expected, program, environment, ^check)
+    ty: if probed == .Val(checked) { checked.ty } else { types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "_"}) }
+    ^known: if probed == .Val(checked) { sema_rule_known(^type_delta, tables, checked, program, environment, check) } else { TComptimeValue?{None} }
+    if known == None && probed == .Val(checked) && (sema_builtin_handle_owner(program.registration_graph.interner, type_delta, checked.ty) ?? "") == "Path" {
+        known = sema_rule_known_path(^type_delta, tables, expression, program, environment, ^check)
     }
     SemaRuleHeardArg{ty: ty, known: known}
 }
@@ -596,28 +749,36 @@ SemaRuleFunction: struct {
 // a module alias (`handlers.list`), or a lambda it writes
 // (sema_rule_lambda_function). None for any other argument, a local that
 // shadows the function or the alias included.
-sema_rule_function_of: fn(expression: Expr, ty: Type, span: Span, check: ^SemaBodyCheck) -> SemaRuleFunction? {
-    if expression == .Lambda(lambda, _) -> return sema_rule_lambda_function(lambda, ty, check)
-    graph: check.program.registration_graph
-    ^resolved: Symbol?{None}
-    if expression == .Ident(name, _, _) {
-        local: sema_scope_resolve_index(check.scopes, name)
-        resolved = Val(if local == .Val(index) -> sema_scope_binding_symbol(check.environment.*, check.scopes, index) else -> sema_resolved_symbol(graph, sema_type_graph_lookup_symbol(graph, check.environment.module_identity, name) ?? return None))
+sema_rule_function_of: fn(type_delta: ^[InternerDelta], tables: ASTTables, expression: ExprNode, ty: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaRuleFunction? {
+    if ast_over_expr_kind(tables, check.tables_own, expression) == .Paren {
+        return sema_rule_function_of(^type_delta, tables, ast_over_expr_paren(tables, check.tables_own, expression).value, ty, span, program, environment, ^check)
     }
-    if expression == .Field(base, member, _, _) && base == .Ident(alias, _, _) && sema_rule_module_alias(alias, check) {
-        resolved = Val(sema_resolved_symbol(graph, sema_registration_lookup_qualified(graph, check.environment.module_identity, alias, member) ?? return None))
+    if ast_over_expr_kind(tables, check.tables_own, expression) == .Lambda { return sema_rule_lambda_function(^type_delta, tables, ast_over_expr_lambda(tables, check.tables_own, expression).lambda, ty, program, environment, ^check) }
+    graph: program.registration_graph
+    ^resolved: Symbol?{None}
+    if ast_over_expr_kind(tables, check.tables_own, expression) == .Ident {
+        ident_view: ast_over_expr_ident(tables, check.tables_own, expression)
+        name: ident_view.name
+        local: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name))
+        resolved = Val(if local == .Val(index) { sema_scope_binding_symbol(environment, check.scopes, index) } else { sema_resolved_symbol(graph, sema_type_graph_lookup_symbol(^type_delta, graph, environment.module_identity, sema_name_text(program, check.context, name)) ?? return None) })
+    }
+    if ast_over_expr_kind(tables, check.tables_own, expression) == .Field && ast_over_expr_kind(tables, check.tables_own, ast_over_expr_field(tables, check.tables_own, expression).base) == .Ident && sema_rule_module_alias(sema_name_text(program, check.context, ast_over_expr_ident(tables, check.tables_own, ast_over_expr_field(tables, check.tables_own, expression).base).name), check) {
+        field_view: ast_over_expr_field(tables, check.tables_own, expression)
+        alias: ast_over_expr_ident(tables, check.tables_own, field_view.base).name
+        member: field_view.member
+        resolved = Val(sema_resolved_symbol(graph, sema_registration_lookup_qualified(^type_delta, graph, environment.module_identity, sema_name_text(program, check.context, alias), sema_name_text(program, check.context, member)) ?? return None))
     }
     symbol: resolved ?? return None
-    if symbol.kind != SymbolKind.Function -> return None
+    if symbol.kind != SymbolKind.Function { return None }
     ^probe_diagnostics: [Diagnostic]{}
-    info: sema_fact_function_info(symbol, graph, check.context.type_delta, None, span, probe_diagnostics) ?? return None
-    Val(SemaRuleFunction{info: sema_fact_declared_value(info), source: SemaRuleFunctionSource{key: sema_symbol_key(check.program.*, check.context, symbol.id), within: None, returned: [Int]{}}})
+    info: sema_fact_function_info(symbol, graph, ^type_delta, None, span, ^probe_diagnostics) ?? return None
+    Val(SemaRuleFunction{info: sema_fact_declared_value(info), source: SemaRuleFunctionSource{key: sema_symbol_key(program, check.context, symbol.id), within: None, returned: [Int]{}}})
 }
 
 // Whether `alias` names an imported module where the body is checked: the
 // import is a binding of the module's root frame, and a local of that name
 // shadows it.
-sema_rule_module_alias: fn(alias: String, check: SemaBodyCheck) -> Bool Never! {
+sema_rule_module_alias: fn(alias: String, check: SemaBodyCheck) -> Bool {
     index: sema_scope_resolve_index(check.scopes, alias) ?? return true
     check.scopes.bindings[index].symbol.kind == SymbolKind.Import
 }
@@ -629,55 +790,84 @@ sema_rule_module_alias: fn(alias: String, check: SemaBodyCheck) -> Bool Never! {
 // result is the written or the probed one. Its recorded calls are the ones
 // its enclosing function's check recorded inside it, and its returns the
 // ones a return path of its own body returns.
-sema_rule_lambda_function: fn(lambda: Lambda, ty: Type, check: ^SemaBodyCheck) -> SemaRuleFunction? {
-    graph: check.program.registration_graph
-    module_index: sema_registration_module_index(graph, check.environment.module_identity) ?? return None
+sema_rule_lambda_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, lambda: Lambda, ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaRuleFunction? {
+    graph: program.registration_graph
+    if lambda.meta.http_route_source == .Val(source_key) {
+        if symbol_find(graph.symbols, source_key) == .Val(source_id) {
+            if sema_registration_callable_row_of(graph, source_id) == .Val(.NominalMethod(method_mod_idx, nom_idx, meth_idx)) {
+                method_mod: graph.modules[method_mod_idx]
+                registered_method: method_mod.nominals[nom_idx].methods[meth_idx]
+                mounted_identity: "{method_mod.module_name}.{method_mod.nominals[nom_idx].symbol.name}.{registered_method.symbol.name}"
+                ^mounted_info: sema_comptime_reflection_function_info(graph, ^type_delta, method_mod_idx, registered_method.declaration, "{method_mod.module_name}", mounted_identity, "{method_mod.package_identity}", method_mod, [TComptimeValue]{}, [SemaInferenceBinding]{})
+                if mounted_info.in_place() == .Struct(_, fields) {
+                    loop idx in 0..<fields.len() {
+                        if fields[idx].name == "signature" {
+                            if fields[idx].value.in_place() == .Struct(_, sfields) {
+                                loop sidx in 0..<sfields.len() {
+                                    if sfields[sidx].name == "params" {
+                                        if sfields[sidx].value.in_place() == .List(params) && params.len() > 0 {
+                                            params.reverse()
+                                            ^_: params.pop()
+                                            params.reverse()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return Val(SemaRuleFunction{info: sema_fact_declared_value(mounted_info.move()), source: SemaRuleFunctionSource{key: "{source_key}", within: None, returned: [Int]{}}})
+            }
+        }
+    }
+    module_index: sema_registration_module_index(graph, environment.module_identity) ?? return None
     registered_module: graph.modules[module_index]
     ^probed: [Type]{}
-    ^result: lambda.result
-    if ty == .Fn(params, ret, _, _, _, _) {
-        probed = params
-        if result == None -> result = ret
+    ^result: lambda.result.copy()
+    if !type_is_none(ty) && types_view(program.registration_graph.interner, type_delta, ty) == .Fn(params, ret, _, _, _, _) {
+        probed = [loop each_type in params { types_syntax(program.registration_graph.interner, type_delta, each_type) }]
+        if result == None { result = if type_is_none(ret) { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, ret)) } }
     }
-    ^function: ast_func("", lambda.span, lambda.span)
-    function.params = loop (position, parameter) in lambda.params -> Param{
+    ^function: ast_func(name_empty(), lambda.span, lambda.span)
+    function.params = [loop (position, parameter) in lambda.params { Param{
         convention: parameter.convention,
         root: false,
         name: parameter.name,
         name_span: parameter.name_span,
         public_label: None,
         zone: ParamZone.Either,
-        ty: parameter.ty ?? probed.get(position) ?? Type.Named{name: "_"},
-        ty_span: parameter.ty_span ?? parameter.name_span,
+        ty: parameter.ty.copy() ?? probed.get(position) ?? Type.Named{name: "_"},
+        ty_span: parameter.ty_span.copy() ?? parameter.name_span,
         default: None,
         variadic: false,
         variadic_bound_list: None,
         declared_view_from_names: None,
         declared_footprint: None,
-    }
+    } }]
     function.return_type = result
     identity: "{registered_module.module_name}.fn@{lambda.span.start}"
-    info: sema_comptime_reflection_function_info(graph, check.context.type_delta, module_index, function, registered_module.module_name, identity, registered_module.package_identity, registered_module, [TComptimeValue]{}, [SemaInferenceBinding]{})
+    info: sema_comptime_reflection_function_info(graph, ^type_delta, module_index, function, registered_module.module_name, identity, registered_module.package_identity, registered_module, [TComptimeValue]{}, [SemaInferenceBinding]{})
     ^returned: [Int]{}
     if lambda.body == {
         .Expr(value) -> {
-            values: sema_recorded_returned_expr(value, [SemaRecordedAlias]{}, returned)
+            values: sema_recorded_returned_expr(program.registration_graph.interner.names, tables, check.tables_own, value, [SemaRecordedAlias]{}, ^returned)
             returned.extend(values)
         }
-        .Block(body) -> sema_recorded_returned_statements(body, [SemaRecordedAlias]{}, returned, tail: true)
+        .Block(body) -> sema_recorded_returned_statements(program.registration_graph.interner.names, tables, check.tables_own, body, [SemaRecordedAlias]{}, ^returned, tail: true)
     }
     Val(SemaRuleFunction{info: sema_fact_declared_value(info), source: SemaRuleFunctionSource{key: sema_scope_function_owner_key(check.scopes), within: Val(lambda.span), returned: returned}})
 }
 
 // Appends the words of one CompilerArg of a heard call, whose value the
 // build knows as `known`, which names or writes the function `function`
-// (sema_rule_function_of) and which spells the parts `parts`
-// (sema_rule_written), to `heard`; its type is the TypeId the one maker
+// (sema_rule_function_of), which spells the parts `parts`
+// (sema_rule_written) and whose expression is `expr`
+// (sema_rule_expr_info), to `heard`; its type is the Type the one maker
 // makes in `graph`.
-sema_rule_call_arg: fn(heard: ^SemaCallRuleHeard, label: ^^String?, ty: Type, known: TComptimeValue?, function: ^^SemaRuleFunction?, parts: ^^TComptimeValue?, span: Span, graph: SemaRegistrationGraph, types: ^[InternerDelta], environment: SemaScopeEnvironment) Never! {
+sema_rule_call_arg: fn(heard: ^SemaCallRuleHeard, label: ^^String?, ty: TypeID, known: TComptimeValue?, function: ^^SemaRuleFunction?, parts: ^^TComptimeValue?, expr: ^^TComptimeValue?, span: Span, graph: SemaRegistrationGraph, types: ^[InternerDelta], environment: SemaScopeEnvironment) {
     ^labeled: 0
     if label.move() == .Val(text) {
-        heard.texts.push(text.move())
+        heard.texts.push(^^text)
         labeled = heard.texts.len()
     }
     ^named: 0
@@ -688,19 +878,24 @@ sema_rule_call_arg: fn(heard: ^SemaCallRuleHeard, label: ^^String?, ty: Type, kn
     }
     ^value: 0
     if known == .Val(computed) {
-        dyn: sema_rule_value_dyn(graph, environment.module_row, ty, computed, 0)
+        dyn: sema_rule_value_dyn(^types, graph, environment.module_row, ty, computed, 0)
         if dyn.move() == .Val(tree) {
-            heard.values.push(tree.move())
+            heard.values.push(^^tree)
             value = heard.values.len()
         }
     }
     ^spelled: 0
     if parts.move() == .Val(list) {
-        heard.written.push(list.move())
+        heard.written.push(^^list)
         spelled = heard.written.len()
     }
-    heard.types.push(sema_comptime_reflection_type_id(graph, types, environment.module_row, ty))
-    heard.words.extend([Int]{labeled, heard.types.len() - 1, value, named, span.start, span.end, spelled})
+    ^tree: 0
+    if expr.move() == .Val(node) {
+        heard.exprs.push(^^node)
+        tree = heard.exprs.len()
+    }
+    heard.types.push(sema_comptime_reflection_type_id(graph, ^types, environment.module_row, ty))
+    heard.words.extend([Int]{labeled, heard.types.len() - 1, value, named, span.start, span.end, spelled, tree})
 }
 
 // The parts the argument `expression` spells when it is a String literal
@@ -710,42 +905,100 @@ sema_rule_call_arg: fn(heard: ^SemaCallRuleHeard, label: ^^String?, ty: Type, kn
 // the span of its whole expression in `file` (`record.id`, not `id`). None
 // for any other argument: a plain literal, a constant, a parenthesized
 // literal and a run-time value spell none.
-sema_rule_written: fn(expression: Expr, file: String) -> TComptimeValue? {
-    if expression == .Str(parts, _, _) {
-        ^written: [TComptimeValue]{}
-        ^text: ""
-        loop part in parts {
-            if part == {
-                .Lit(piece) -> { text = "{text}{piece}" }
-                .Byte(value) -> { text = "{text}{sema_expr_byte_text(value)}" }
-                .Interp(inner, _) -> {
-                    if text != "" {
-                        written.push(sema_rule_written_text(text))
-                        text = ""
-                    }
-                    name: if inner == .Ident(hole, _, _) -> sema_comptime_reflection_some(TComptimeValue.String{value: "{hole}"}) else -> sema_comptime_reflection_none(Type.String)
-                    written.push(
-                        TComptimeValue.Enum{
-                            type_name: "CompilerWrittenPart",
-                            variant: "Hole",
-                            args: [TComptimeEnumArg]{
-                                TComptimeEnumArg{name: Val("name"), value: name},
-                                TComptimeEnumArg{name: Val("span"), value: sema_compiler_index_span(expr_source_span(inner), file)},
-                            },
-                        },
-                    )
-                }
-            }
+sema_rule_written: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, file: String) -> TComptimeValue? {
+    kind: ast_over_expr_kind(tables, own, expression)
+    if kind == .Str {
+        return sema_rule_written_str(ast_names, tables, own, expression, file, require_hole: true)
+    }
+    if kind == .TypedLit {
+        body: ast_over_expr_typed_lit(tables, own, expression).body
+        if body == .Value(value) && ast_over_expr_kind(tables, own, value) == .Str {
+            return sema_rule_written_str(ast_names, tables, own, value, file, require_hole: false)
         }
-        if written.len() == 0 -> return None
-        if text != "" -> written.push(sema_rule_written_text(text))
-        return Val(TComptimeValue.List{values: written})
+        if typed_lit_body_as_dsl(body) == .Val(dsl) {
+            return Val(sema_rule_written_dsl(ast_over_name_text(ast_names, own, dsl.raw), dsl.raw_span, file))
+        }
     }
     None
 }
 
+sema_rule_written_str: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, file: String, *, require_hole: Bool) -> TComptimeValue? {
+    // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+    parts: ast_view_owned(ast_over_expr_str(tables, own, expression).parts)
+    ^written: [TComptimeValue]{}
+    ^text: ""
+    ^has_hole: false
+    loop part in parts {
+        if part == {
+            .Lit(piece) -> { text = "{text}{ast_over_name_text(ast_names, own, piece)}" }
+            .Byte(value) -> { text = "{text}{sema_expr_byte_text(value)}" }
+            .Interp(inner, _) -> {
+                has_hole = true
+                if text != "" {
+                    written.push(sema_rule_written_text(text))
+                    text = ""
+                }
+                name: if ast_over_expr_kind(tables, own, inner) == .Ident { sema_comptime_reflection_some(TComptimeValue.String{value: "{ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, inner).name)}"}) } else { sema_comptime_reflection_none(TYPE_ID_STRING) }
+                written.push(sema_rule_written_hole(^^name, ast_over_expr_source_span(tables, own, inner), file))
+            }
+        }
+    }
+    if require_hole && !has_hole { return None }
+    if text != "" { written.push(sema_rule_written_text(text)) }
+    Val(TComptimeValue.List{values: written})
+}
+
+sema_rule_written_dsl: fn(raw: String, raw_span: Span, file: String) -> TComptimeValue {
+    bytes: raw.bytes()
+    ^written: [TComptimeValue]{}
+    ^depth: 0
+    ^from: 0
+    ^hole_start: 0
+    loop (at, byte) in bytes {
+        if byte == (U8{123}) {
+            if depth == 0 {
+                if at > from { written.push(sema_rule_written_text(foundation_byte_text(bytes, from, at))) }
+                hole_start = at + 1
+            }
+            depth += 1
+        } else if byte == (U8{125}) && depth > 0 {
+            depth -= 1
+            if depth == 0 {
+                inner: foundation_byte_text(bytes, hole_start, at).trim()
+                name: if sema_rule_written_ident(inner) { sema_comptime_reflection_some(TComptimeValue.String{value: "{inner}"}) } else { sema_comptime_reflection_none(TYPE_ID_STRING) }
+                written.push(sema_rule_written_hole(^^name, Span{start: raw_span.start + hole_start, end: raw_span.start + at}, file))
+                from = at + 1
+            }
+        }
+    }
+    if depth == 0 && from < bytes.len() { written.push(sema_rule_written_text(foundation_byte_text(bytes, from, bytes.len()))) }
+    TComptimeValue.List{values: written}
+}
+
+sema_rule_written_ident: fn(text: String) -> Bool {
+    bytes: text.bytes()
+    if bytes.len() == 0 { return false }
+    loop (index, byte) in bytes {
+        alpha: (byte >= U8{65} && byte <= U8{90}) || (byte >= U8{97} && byte <= U8{122}) || byte == U8{95}
+        digit: byte >= U8{48} && byte <= U8{57}
+        if !alpha && (index == 0 || !digit) { return false }
+    }
+    true
+}
+
+sema_rule_written_hole: fn(name: ^^TComptimeValue, span: Span, file: String) -> TComptimeValue {
+    TComptimeValue.Enum{
+        type_name: "CompilerWrittenPart",
+        variant: "Hole",
+        args: [TComptimeEnumArg]{
+            TComptimeEnumArg{name: Val("name"), value: name},
+            TComptimeEnumArg{name: Val("span"), value: sema_compiler_index_span(span, file)},
+        },
+    }
+}
+
 // The CompilerWrittenPart.Text of a run of a literal's text.
-sema_rule_written_text: fn(text: String) -> TComptimeValue Never! {
+sema_rule_written_text: fn(text: String) -> TComptimeValue {
     TComptimeValue.Enum{type_name: "CompilerWrittenPart", variant: "Text", args: [TComptimeEnumArg]{TComptimeEnumArg{name: Val("text"), value: TComptimeValue.String{value: "{text}"}}}}
 }
 
@@ -757,85 +1010,96 @@ sema_rule_written_text: fn(text: String) -> TComptimeValue Never! {
 // negation. A known struct or case leaves its type's name empty:
 // sema_rule_value_dyn reads its type from the argument's. A `Path{…}`
 // argument is known as its text (sema_rule_known_path).
-sema_rule_known: fn(value: TExpr, check: SemaBodyCheck) -> TComptimeValue? {
-    if value.kind == .Flat(index) -> return sema_rule_known_row(index, check)
+sema_rule_known: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TComptimeValue? {
+    if value.kind == .Flat(index) { return sema_rule_known_row(^type_delta, tables, index, program, environment, check) }
     if value.kind == .StructLit(fields) {
         ^known: [TComptimeField]{}
         loop field in fields {
-            known.push(TComptimeField{name: "{field.field.name}", value: sema_rule_known(field.value, check) ?? return None})
+            known.push(TComptimeField{name: "{field.field.name}", value: sema_rule_known(^type_delta, tables, field.value, program, environment, check) ?? return None})
         }
         return Val(TComptimeValue.Struct{type_name: "", fields: known})
     }
     if value.kind == .EnumLit(_, variant, payload) {
         ^args: [TComptimeEnumArg]{}
-        if payload == .Named(_) -> return None
+        if payload == .Named(_) { return None }
         if payload == .Positional(positional) {
             loop argument in positional {
-                args.push(TComptimeEnumArg{name: None, value: sema_rule_known(argument.value, check) ?? return None})
+                args.push(TComptimeEnumArg{name: None, value: sema_rule_known(^type_delta, tables, argument.value, program, environment, check) ?? return None})
             }
         }
         return Val(TComptimeValue.Enum{type_name: "", variant: "{variant}", args: args})
     }
-    if value.kind == .ListLit(items) -> return sema_rule_known_list(items, check)
+    if value.kind == .ListLit(items) { return sema_rule_known_list(^type_delta, tables, items, program, environment, check) }
     if value.kind == .List(items, coercion) {
-        if coercion == None -> return sema_rule_known_list(items, check)
+        if type_is_none(coercion) { return sema_rule_known_list(^type_delta, tables, items, program, environment, check) }
         return None
     }
     if value.kind == .Unary(op, operand) {
-        if op != TUnaryOp.Neg -> return None
-        return sema_rule_known_negation(sema_rule_known(operand, check) ?? return None)
+        if op != TUnaryOp.Neg { return None }
+        return sema_rule_known_negation(sema_rule_known(^type_delta, tables, operand, program, environment, check) ?? return None)
     }
     // `I32{5}` and `F32{1.5}`: the narrowing of a known number is that number,
     // which sema_rule_value_dyn fits to the argument's type.
     if value.kind == .NumericMethod(receiver, operation) {
         if operation == .CheckedIntToFixed(_, _) || operation == .FloatNarrow {
-            return sema_rule_known(receiver, check)
+            return sema_rule_known(^type_delta, tables, receiver, program, environment, check)
         }
         return None
     }
+    if value.kind == .Try(inner, _, _) { return sema_rule_known(^type_delta, tables, inner, program, environment, check) }
+    // A call the check lets fail is wrapped for its failure's context; what
+    // the build knows of it is what it knows of the call.
+    if value.kind == .TryWithContext(inner, _, _, _, _, _) { return sema_rule_known(^type_delta, tables, inner, program, environment, check) }
     if value.kind == .Call(callee, _, args) && args.len() == 0 {
-        return sema_rule_known_zero_arg_call(callee, check)
+        return sema_rule_known_zero_arg_call(callee, program, environment, check)
     }
-    if value.kind == .Clone(inner, _) -> return sema_rule_known(inner, check)
-    if value.kind == .ExplicitCopy(inner) -> return sema_rule_known(inner, check)
+    if value.kind == .Clone(inner, _) { return sema_rule_known(^type_delta, tables, inner, program, environment, check) }
+    if value.kind == .ExplicitCopy(inner) { return sema_rule_known(^type_delta, tables, inner, program, environment, check) }
     sema_expr_comptime_value(value, check.context)
 }
 
 // A zero-parameter function whose body is a single literal or unit enum case
 // (`aria_role_button: fn() -> UIAriaRole { UIAriaRole.Button }`) is heard as
 // that constant value by any marker check rule.
-sema_rule_known_zero_arg_call: fn(callee: DeclID, check: SemaBodyCheck) -> TComptimeValue? {
-    graph: check.program.registration_graph
+sema_rule_known_zero_arg_call: fn(callee: DeclID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TComptimeValue? {
+    graph: program.registration_graph
     key: decl_table_key(graph.decls, graph.symbols, callee)
     row: sema_registration_callable_row(graph, key) ?? return None
     if row == .Function(module_index, func_index) {
-        func: graph.modules[module_index].functions[func_index].declaration
-        if func.params.len() != 0 || func.body.len() != 1 -> return None
-        ^body_expr: Expr?{None}
-        if func.body[0] == .Expr(expr) -> body_expr = Val(expr)
-        if func.body[0] == .Return(value, _) -> body_expr = value
+        registered: graph.modules[module_index].functions[func_index]
+        func: registered.declaration
+        body: sema_registration_function_body(graph.modules[module_index], registered)
+        // The body is the declaring module's: its nodes index that file's tables.
+        tables: graph.modules[module_index].program.tables
+        if func.params.len() != 0 || body.len() != 1 { return None }
+        ^body_expr: ExprNode?{None}
+        if ast_stmt_kind(tables, body[0]) == .Expr { body_expr = Val(ast_stmt_expr(tables, body[0]).expr) }
+        if ast_stmt_kind(tables, body[0]) == .Return { body_expr = ast_stmt_return(tables, body[0]).value }
         expr: body_expr ?? return None
-        if sema_rule_literal(expr) == .Val(lit) -> return lit.known
-        if expr == .Field(_, variant, _, _) {
-            return Val(TComptimeValue.Enum{type_name: "", variant: "{variant}", args: [TComptimeEnumArg]{}})
+        if sema_rule_literal(program.registration_graph.interner.names, tables, tables, expr) == .Val(lit) { return lit.known }
+        if ast_expr_kind(tables, expr) == .Field {
+            field_view: ast_expr_field(tables, expr)
+            variant: field_view.member
+            return Val(TComptimeValue.Enum{type_name: "", variant: "{sema_name_text(program, check.context, variant)}", args: [TComptimeEnumArg]{}})
         }
-        if expr == .EnumLit(_, variant, _, args, _, _, _) && args.len() == 0 {
-            return Val(TComptimeValue.Enum{type_name: "", variant: "{variant}", args: [TComptimeEnumArg]{}})
+        if ast_expr_kind(tables, expr) == .EnumLit && ast_expr_enum_lit(tables, expr).args.len() == 0 {
+            variant: ast_expr_enum_lit(tables, expr).variant
+            return Val(TComptimeValue.Enum{type_name: "", variant: "{sema_name_text(program, check.context, variant)}", args: [TComptimeEnumArg]{}})
         }
     }
     None
 }
 
 // sema_rule_known over the items of a list literal.
-sema_rule_known_list: fn(items: [TExpr], check: SemaBodyCheck) -> TComptimeValue? {
+sema_rule_known_list: fn(type_delta: ^[InternerDelta], tables: ASTTables, items: [TExpr], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TComptimeValue? {
     ^known: [TComptimeValue]{}
-    loop item in items { known.push(sema_rule_known(item, check) ?? return None) }
+    loop item in items { known.push(sema_rule_known(^type_delta, tables, item, program, environment, check) ?? return None) }
     Val(TComptimeValue.List{values: known})
 }
 
 // The negation of known number `value`; None for anything else.
-sema_rule_known_negation: fn(value: TComptimeValue) -> TComptimeValue? Never! {
-    if value == .Int(number) -> return Val(TComptimeValue.Int{value: 0 - number})
+sema_rule_known_negation: fn(value: TComptimeValue) -> TComptimeValue? {
+    if value == .Int(number) { return Val(TComptimeValue.Int{value: 0 - number}) }
     if value == .Float(number, bits) {
         return Val(TComptimeValue.Float{value: number * -1.0, bits: bits})
     }
@@ -844,9 +1108,9 @@ sema_rule_known_negation: fn(value: TComptimeValue) -> TComptimeValue? Never! {
 
 // sema_rule_known over arena row `index` (a Flat node, sema_node), whose
 // children are arena rows too.
-sema_rule_known_row: fn(index: Int, check: SemaBodyCheck) -> TComptimeValue? {
+sema_rule_known_row: fn(type_delta: ^[InternerDelta], tables: ASTTables, index: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TComptimeValue? {
     row: index - check.context.arena.tree.node_base
-    if row < 0 || row >= check.context.arena.tree.nodes.len() -> return None
+    if row < 0 || row >= check.context.arena.tree.nodes.len() { return None }
     if check.context.arena.tree.nodes[row].kind == .IntLit(number, _) {
         return Val(TComptimeValue.Int{value: number})
     }
@@ -862,53 +1126,59 @@ sema_rule_known_row: fn(index: Int, check: SemaBodyCheck) -> TComptimeValue? {
     if check.context.arena.tree.nodes[row].kind == .StrLit(parts) {
         ^text: ""
         loop part in parts {
-            if part == .Literal(literal) -> text = "{text}{literal}" else -> return None
+            if part == .Literal(literal) { text = "{text}{literal}" } else { return None }
         }
         return Val(TComptimeValue.String{value: text})
     }
     if check.context.arena.tree.nodes[row].kind == .StructLit(fields) {
         ^known: [TComptimeField]{}
         loop field in fields {
-            known.push(TComptimeField{name: "{field.field.name}", value: sema_rule_known_row(field.value, check) ?? return None})
+            known.push(TComptimeField{name: "{field.field.name}", value: sema_rule_known_row(^type_delta, tables, field.value, program, environment, check) ?? return None})
         }
         return Val(TComptimeValue.Struct{type_name: "", fields: known})
     }
     if check.context.arena.tree.nodes[row].kind == .EnumCtor(owner, variant, payload) {
-        owner_key: sema_symbol_key(check.program.*, check.context, owner)
-        variant_key: sema_symbol_key(check.program.*, check.context, variant)
-        return sema_rule_known_case(sema_comptime_fold_variant_name(owner_key, variant_key), payload, check)
+        owner_key: sema_symbol_key(program, check.context, owner)
+        variant_key: sema_symbol_key(program, check.context, variant)
+        return sema_rule_known_case(^type_delta, tables, sema_comptime_fold_variant_name(owner_key, variant_key), payload, program, environment, check)
     }
     if check.context.arena.tree.nodes[row].kind == .EnumLit(_, variant, payload) {
-        return sema_rule_known_case("{variant}", payload, check)
+        return sema_rule_known_case(^type_delta, tables, "{variant}", payload, program, environment, check)
     }
     if check.context.arena.tree.nodes[row].kind == .ListLit(items) {
-        return sema_rule_known_rows(items, check)
+        return sema_rule_known_rows(^type_delta, tables, items, program, environment, check)
     }
     if check.context.arena.tree.nodes[row].kind == .List(items, coercion) {
-        if coercion == None -> return sema_rule_known_rows(items, check)
+        if type_is_none(coercion) { return sema_rule_known_rows(^type_delta, tables, items, program, environment, check) }
         return None
     }
     if check.context.arena.tree.nodes[row].kind == .Unary(op, operand) {
-        if op != TUnaryOp.Neg -> return None
-        return sema_rule_known_negation(sema_rule_known_row(operand, check) ?? return None)
+        if op != TUnaryOp.Neg { return None }
+        return sema_rule_known_negation(sema_rule_known_row(^type_delta, tables, operand, program, environment, check) ?? return None)
     }
     if check.context.arena.tree.nodes[row].kind == .NumericMethod(receiver, operation) {
         if operation == .CheckedIntToFixed(_, _) || operation == .FloatNarrow {
-            return sema_rule_known_row(receiver, check)
+            return sema_rule_known_row(^type_delta, tables, receiver, program, environment, check)
         }
         return None
     }
+    if check.context.arena.tree.nodes[row].kind == .Try(inner, _, _) {
+        return sema_rule_known_row(^type_delta, tables, inner, program, environment, check)
+    }
+    if check.context.arena.tree.nodes[row].kind == .TryWithContext(inner, _, _, _, _, _) {
+        return sema_rule_known_row(^type_delta, tables, inner, program, environment, check)
+    }
     if check.context.arena.tree.nodes[row].kind == .Call(callee, _, args) && args.len() == 0 {
-        return sema_rule_known_zero_arg_call(callee, check)
+        return sema_rule_known_zero_arg_call(callee, program, environment, check)
     }
     if check.context.arena.tree.nodes[row].kind == .Clone(inner, _) {
-        return sema_rule_known_row(inner, check)
+        return sema_rule_known_row(^type_delta, tables, inner, program, environment, check)
     }
     if check.context.arena.tree.nodes[row].kind == .ExplicitCopy(inner) {
-        return sema_rule_known_row(inner, check)
+        return sema_rule_known_row(^type_delta, tables, inner, program, environment, check)
     }
     if check.context.arena.tree.nodes[row].kind == .ConstRef(symbol) {
-        return sema_rule_known_constant(symbol, check.program.*)
+        return sema_rule_known_constant(^type_delta, symbol, program)
     }
     None
 }
@@ -917,12 +1187,12 @@ sema_rule_known_row: fn(index: Int, check: SemaBodyCheck) -> TComptimeValue? {
 // when it is staged or written as a literal, a `Path{…}` literal or another
 // such constant of its module (sema_rule_known_written); None for a mutable
 // binding and for a function read as a value.
-sema_rule_known_constant: fn(symbol: SymbolID, program: SemaProgramTables) -> TComptimeValue? {
+sema_rule_known_constant: fn(type_delta: ^[InternerDelta], symbol: SymbolID, program: SemaProgramTables) -> TComptimeValue? {
     graph: program.registration_graph
     loop module_index in 0..<graph.modules.len() {
         loop constant_index in 0..<graph.modules[module_index].constants.len() {
             if graph.modules[module_index].constants[constant_index].symbol.id == symbol {
-                return sema_rule_known_constant_at(graph, module_index, constant_index, 0)
+                return sema_rule_known_constant_at(^type_delta, graph, module_index, constant_index, 0)
             }
         }
     }
@@ -931,55 +1201,72 @@ sema_rule_known_constant: fn(symbol: SymbolID, program: SemaProgramTables) -> TC
 
 // sema_rule_known_constant for the constant at `constant_index` of module
 // row `module_index`, reached through `depth` links.
-sema_rule_known_constant_at: fn(graph: SemaRegistrationGraph, module_index: Int, constant_index: Int, depth: Int) -> TComptimeValue? {
+sema_rule_known_constant_at: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, constant_index: Int, depth: Int) -> TComptimeValue? {
     if depth > SEMA_CALL_RULE_VALUE_DEPTH || graph.modules[module_index].constants[constant_index].declaration.mutable {
         return None
     }
     if graph.modules[module_index].constants[constant_index].declaration.ct == .Val(staged) {
-        return sema_checked_comptime(staged)
+        return sema_checked_comptime(graph.interner, ^type_delta, staged)
     }
-    sema_rule_known_written(graph, module_index, graph.modules[module_index].constants[constant_index].declaration.value, depth + 1)
+    const_tables: graph.modules[module_index].program.tables
+    sema_rule_known_written(^type_delta, const_tables, const_tables, graph, module_index, graph.modules[module_index].constants[constant_index].declaration.value, depth + 1)
 }
 
 // A constant's written value in module row `module_index`: a scalar or
 // String literal without holes, a `Path{…}` literal as its path text, or the
 // name of another constant of the module, followed through at most
 // SEMA_CALL_RULE_VALUE_DEPTH links.
-sema_rule_known_written: fn(graph: SemaRegistrationGraph, module_index: Int, expression: Expr, depth: Int) -> TComptimeValue? {
-    if depth > SEMA_CALL_RULE_VALUE_DEPTH -> return None
-    if expression == .Paren(inner, _, _) {
-        return sema_rule_known_written(graph, module_index, inner, depth + 1)
+sema_rule_known_written: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, graph: SemaRegistrationGraph, module_index: Int, expression: ExprNode, depth: Int) -> TComptimeValue? {
+    if depth > SEMA_CALL_RULE_VALUE_DEPTH { return None }
+    if ast_over_expr_kind(tables, own, expression) == .Paren {
+        paren_view: ast_over_expr_paren(tables, own, expression)
+        inner: paren_view.value
+        return sema_rule_known_written(^type_delta, tables, own, graph, module_index, inner, depth + 1)
     }
-    if expression == .Str(parts, _, _) {
+    if ast_over_expr_kind(tables, own, expression) == .Str {
+        str_view: ast_over_expr_str(tables, own, expression)
+        parts: str_view.parts
         ^text: ""
         loop part in parts {
-            if part == .Lit(literal) -> text = "{text}{literal}" else -> return None
+            if part == .Lit(literal) { text = "{text}{sema_graph_name_text(graph, literal)}" } else { return None }
         }
         return Val(TComptimeValue.String{value: text})
     }
-    if expression == .Int(number, _, _, _, _) -> return Val(TComptimeValue.Int{value: number})
-    if expression == .Float(number, _, narrow, _, _) {
-        return Val(TComptimeValue.Float{value: number, bits: if narrow -> 32 else -> 64})
+    if ast_over_expr_kind(tables, own, expression) == .Int { return Val(TComptimeValue.Int{value: ast_over_expr_int(tables, own, expression).value}) }
+    if ast_over_expr_kind(tables, own, expression) == .Float {
+        float_view: ast_over_expr_float(tables, own, expression)
+        number: float_view.value
+        narrow: float_view.is_f32
+        return Val(TComptimeValue.Float{value: number, bits: if narrow { 32 } else { 64 }})
     }
-    if expression == .Bool(flag, _, _) -> return Val(TComptimeValue.Bool{value: flag})
-    if expression == .Char(text, _, _) {
-        return Val(TComptimeValue.Char{value: sema_checked_const_char(text) ?? return None})
+    if ast_over_expr_kind(tables, own, expression) == .Bool { return Val(TComptimeValue.Bool{value: ast_over_expr_bool(tables, own, expression).value}) }
+    if ast_over_expr_kind(tables, own, expression) == .Char {
+        char_view: ast_over_expr_char(tables, own, expression)
+        text: char_view.value
+        return Val(TComptimeValue.Char{value: sema_checked_const_char(sema_graph_name_text(graph, text)) ?? return None})
     }
-    if expression == .ComptimeName(_, _, staged, _) {
-        return sema_checked_comptime(staged ?? return None)
+    if ast_over_expr_kind(tables, own, expression) == .ComptimeName {
+        comptime_name_view: ast_over_expr_comptime_name(tables, own, expression)
+        staged: comptime_name_view.value
+        return sema_checked_comptime(graph.interner, ^type_delta, staged ?? return None)
     }
-    if expression == .TypedLit(head, body, _, _) {
-        if head != (Val(Type.Named{name: "Path"})) -> return None
+    if ast_over_expr_kind(tables, own, expression) == .TypedLit {
+        typed_lit_view: ast_over_expr_typed_lit(tables, own, expression)
+        head: typed_lit_view.head
+        body: typed_lit_view.body
+        if head != (Val(types_syntax(graph.interner, type_delta, types_make(graph.interner, ^type_delta, TypeView.Named{name: "Path"})))) { return None }
         if body == .Value(value) {
-            known: sema_rule_known_written(graph, module_index, value, depth + 1) ?? return None
+            known: sema_rule_known_written(^type_delta, tables, own, graph, module_index, value, depth + 1) ?? return None
             return sema_rule_known_path_text(known)
         }
-        return None
+        return sema_rule_known_path_body(graph.interner.names, body)
     }
-    if expression == .Ident(name, _, _) {
+    if ast_over_expr_kind(tables, own, expression) == .Ident {
+        ident_view: ast_over_expr_ident(tables, own, expression)
+        name: ident_view.name
         loop constant_index in 0..<graph.modules[module_index].constants.len() {
-            if graph.modules[module_index].constants[constant_index].symbol.name == name {
-                return sema_rule_known_constant_at(graph, module_index, constant_index, depth)
+            if graph.modules[module_index].constants[constant_index].symbol.name == sema_graph_name_text(graph, name) {
+                return sema_rule_known_constant_at(^type_delta, graph, module_index, constant_index, depth)
             }
         }
     }
@@ -988,19 +1275,30 @@ sema_rule_known_written: fn(graph: SemaRegistrationGraph, module_index: Int, exp
 
 // A heard `Path{…}` argument, known when its text is: the built-in Path
 // keeps that text, only turning `\` into `/` (Path.from).
-sema_rule_known_path: fn(expression: Expr, check: ^SemaBodyCheck) -> TComptimeValue? {
-    if expression == .TypedLit(_, body, _, _) {
+sema_rule_known_path: fn(type_delta: ^[InternerDelta], tables: ASTTables, expression: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TComptimeValue? {
+    if ast_over_expr_kind(tables, check.tables_own, expression) == .TypedLit {
+        typed_lit_view: ast_over_expr_typed_lit(tables, check.tables_own, expression)
+        body: typed_lit_view.body
         if body == .Value(value) {
             ^probe_diagnostics: [Diagnostic]{}
-            text: sema_probe_expression(value, Val(Type.String), check, probe_diagnostics) ?? return None
-            return sema_rule_known_path_text(sema_rule_known(text, check) ?? return None)
+            text: sema_probe_expression(^type_delta, tables, value, TYPE_ID_STRING, program, environment, ^check, ^probe_diagnostics) ?? return None
+            return sema_rule_known_path_text(sema_rule_known(^type_delta, tables, text, program, environment, check) ?? return None)
         }
+        return sema_rule_known_path_body(program.registration_graph.interner.names, body)
     }
     None
 }
 
+// The text of a `Path{…}` literal's raw body without holes, which Path.build
+// keeps as Path.from does. A body with a hole is computed by the run.
+sema_rule_known_path_body: fn(ast_names: NameTable, body: TypedLitBody) -> TComptimeValue? {
+    dsl: typed_lit_body_as_dsl(body) ?? return None
+    if ast_name_text(ast_names, dsl.raw).contains("{{") || ast_name_text(ast_names, dsl.raw).contains("}}") { return None }
+    sema_rule_known_path_text(TComptimeValue.String{value: ast_name_text(ast_names, dsl.raw)})
+}
+
 // The path a known String `text` names, as Path.from keeps it.
-sema_rule_known_path_text: fn(text: TComptimeValue) -> TComptimeValue? Never! {
+sema_rule_known_path_text: fn(text: TComptimeValue) -> TComptimeValue? {
     if text == .String(written) {
         return Val(TComptimeValue.String{value: written.replace("\\", "/")})
     }
@@ -1008,23 +1306,23 @@ sema_rule_known_path_text: fn(text: TComptimeValue) -> TComptimeValue? Never! {
 }
 
 // sema_rule_known_row over the items of a list literal's rows.
-sema_rule_known_rows: fn(items: [Int], check: SemaBodyCheck) -> TComptimeValue? {
+sema_rule_known_rows: fn(type_delta: ^[InternerDelta], tables: ASTTables, items: [Int], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TComptimeValue? {
     ^known: [TComptimeValue]{}
-    loop item in items { known.push(sema_rule_known_row(item, check) ?? return None) }
+    loop item in items { known.push(sema_rule_known_row(^type_delta, tables, item, program, environment, check) ?? return None) }
     Val(TComptimeValue.List{values: known})
 }
 
 // The enum case `variant` whose arena-row payload is `payload`, known when
 // its values are; None for a case with named fields.
-sema_rule_known_case: fn(variant: String, payload: BodyEnumPayload, check: SemaBodyCheck) -> TComptimeValue? {
+sema_rule_known_case: fn(type_delta: ^[InternerDelta], tables: ASTTables, variant: String, payload: BodyEnumPayload, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TComptimeValue? {
     ^args: [TComptimeEnumArg]{}
-    if payload == .Named(_) -> return None
+    if payload == .Named(_) { return None }
     if payload == .Positional(positional) {
         loop argument in positional {
-            args.push(TComptimeEnumArg{name: None, value: sema_rule_known_row(argument.value, check) ?? return None})
+            args.push(TComptimeEnumArg{name: None, value: sema_rule_known_row(^type_delta, tables, argument.value, program, environment, check) ?? return None})
         }
     }
-    Val(TComptimeValue.Enum{type_name: "", variant: variant, args: args})
+    Val(TComptimeValue.Enum{type_name: "", variant: variant.copy(), args: args})
 }
 
 // How deep an argument value nests before its Dyn is left None.
@@ -1037,35 +1335,35 @@ SEMA_CALL_RULE_F32_MAX: Float{340282346638528859811704183484516925440.0}
 // `caller` names it, as the Dyn its `encode()` returns, so a rule reads what
 // the run would encode (`CompilerArg.value`). A Bool, an Int or
 // fixed-width integer, a Float or F32, a Char, a String, a built-in Path and
-// a prelude `Type` are that case, a Char, a Path and a Type (its path) as
-// their Text; a list is the Array of its
+// the compiler's `Type` are that case, a Char, a Path and a Type (its
+// identity) as their Text; a list is the Array of its
 // items, but a byte list is None (Encode writes Bytes). A struct or enum
 // counts only when its Encode is the derived one with no codec option
 // (sema_rule_value_derives_encode): a struct is the Object of its encoded
-// fields in declaration order under sema_serde_items_field_key, leaving out
-// the fields Encode leaves out (sema_serde_items_drops); a case without a
-// payload is the Text of sema_serde_items_variant_key, and a case with one
+// fields in declaration order under sema_field_wire_key, leaving out
+// the fields Encode leaves out (sema_field_wire_drops); a case without a
+// payload is the Text of its wire variant key, and a case with one
 // value the one-entry Object under that key. Anything else is None: an
 // optional field, a case with named fields, a generic type, a written codec,
 // a Map.
-sema_rule_value_dyn: fn(graph: SemaRegistrationGraph, caller: Int, ty: Type, value: TComptimeValue, depth: Int) -> TComptimeValue? {
-    if depth > SEMA_CALL_RULE_VALUE_DEPTH -> return None
+sema_rule_value_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, ty: TypeID, value: TComptimeValue, depth: Int) -> TComptimeValue? {
+    if depth > SEMA_CALL_RULE_VALUE_DEPTH { return None }
     // An Int the build holds in a word is its own Dyn payload: no fold.
-    if ty == Type.Int && value == .Int(small) && sema_comptime_fold_small_int(small) {
+    if ty == TYPE_ID_INT && value == .Int(small) && sema_comptime_fold_small_int(small) {
         return Val(sema_rule_dyn("Int", TComptimeValue.Int{value: small}))
     }
-    if ty == Type.Int || ty == .IntN(_, _) {
+    if ty == TYPE_ID_INT || types_view(graph.interner, type_delta, ty) == .IntN(_, _) {
         ^number: Int?{None}
-        if value == .Int(small) -> number = Val(small)
-        if value == .BigInt(decimal) -> number = Val(Int.parse(decimal) ?? return None)
+        if value == .Int(small) { number = Val(small) }
+        if value == .BigInt(decimal) { number = Val(Int.parse(decimal) !! return None) }
         exact: number ?? return None
         // A fixed width holds only its range; past it the run stops.
-        _: sema_comptime_fold_int(exact, ty) ?? return None
-        return Val(sema_rule_dyn("Int", sema_comptime_fold_int(exact, Type.Int) ?? return None))
+        _: sema_comptime_fold_int(graph.interner, type_delta, exact, ty) ?? return None
+        return Val(sema_rule_dyn("Int", sema_comptime_fold_int(graph.interner, type_delta, exact, TYPE_ID_INT) ?? return None))
     }
-    if ty == Type.Float || ty == Type.Float32 {
+    if ty == TYPE_ID_FLOAT || ty == TYPE_ID_FLOAT32 {
         if value == .Float(number, _) {
-            if ty == Type.Float {
+            if ty == TYPE_ID_FLOAT {
                 return Val(sema_rule_dyn("Float", TComptimeValue.Float{value: number, bits: 64}))
             }
             // An F32 holds the nearest binary32 value, which Encode widens;
@@ -1078,61 +1376,64 @@ sema_rule_value_dyn: fn(graph: SemaRegistrationGraph, caller: Int, ty: Type, val
         }
         return None
     }
-    if ty == Type.Bool {
+    if ty == TYPE_ID_BOOL {
         if value == .Bool(flag) {
             return Val(sema_rule_dyn("Bool", TComptimeValue.Bool{value: flag}))
         }
         return None
     }
     // The built-in Path handle has no Encode; it is heard as its text.
-    if ty == Type.String || (sema_builtin_handle_owner(ty) ?? "") == "Path" {
+    if ty == TYPE_ID_STRING || (sema_builtin_handle_owner(graph.interner, type_delta, ty) ?? "") == "Path" {
         if value == .String(text) {
-            return Val(sema_rule_dyn("Text", TComptimeValue.String{value: text}))
+            return Val(sema_rule_dyn("Text", TComptimeValue.String{value: text.copy()}))
         }
         return None
     }
-    if ty == Type.Char {
+    if ty == TYPE_ID_CHAR {
         if value == .Char(code) {
-            text: String.from_bytes(core_decl_utf8(code)) ?? return None
+            text: String.from_bytes(core_decl_utf8(code)) !! return None
             return Val(sema_rule_dyn("Text", TComptimeValue.String{value: text}))
         }
         return None
     }
     ^element: Type?{None}
-    if ty == .List(inner) -> element = Val(inner)
-    if ty == .FixedList(inner, _) -> element = Val(inner)
+    if types_view(graph.interner, type_delta, ty) == .List(inner) { element = Val(types_syntax(graph.interner, type_delta, inner)) }
+    if types_view(graph.interner, type_delta, ty) == .FixedList(inner, _) { element = Val(types_syntax(graph.interner, type_delta, inner)) }
     if element == .Val(item_type) {
-        if item_type == (Type.IntN{signed: false, bits: 8}) -> return None
+        if item_type == (Type.IntN{signed: false, bits: 8}) { return None }
         if value == .List(items) {
             ^trees: [TComptimeValue]{}
             loop item in items {
-                trees.push(sema_rule_value_dyn(graph, caller, item_type, item, depth + 1) ?? return None)
+                item_type_id: types_intern_syntax(graph.interner, ^type_delta, item_type)
+                trees.push(sema_rule_value_dyn(^type_delta, graph, caller, item_type_id, item, depth + 1) ?? return None)
             }
             return Val(sema_rule_dyn("Array", TComptimeValue.List{values: trees}))
         }
         return None
     }
-    if ty == .Named(_) {
-        row: sema_type_resolve_nominal_row_at(graph, ty, caller) ?? return None
-        if graph.modules[row.module_index].nominals[row.row].generic_params.len() > 0 -> return None
-        // The prelude's `Type` has no Encode; it is heard as its path's text.
-        if graph.modules[row.module_index].module_name == "core.prelude" && graph.modules[row.module_index].nominals[row.row].symbol.name == "Type" {
-            if value == .Struct(_, fields) && fields.len() == 1 {
-                if fields[0].value == .String(path) {
-                    return Val(sema_rule_dyn("Text", TComptimeValue.String{value: path}))
+    // The compiler's `Type` has no Encode; it is heard as its identity's text.
+    if sema_type_value_named(graph.interner, type_delta, ty) {
+        if value == .Struct(_, fields) {
+            loop field in fields {
+                if field.name == "identity" && field.value == .String(identity) {
+                    return Val(sema_rule_dyn("Text", TComptimeValue.String{value: identity.copy()}))
                 }
             }
-            return None
         }
+        return None
+    }
+    if types_view(graph.interner, type_delta, ty) == .Named(_) {
+        row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, caller) ?? return None
+        if graph.modules[row.module_index].nominals[row.row].generic_params.len() > 0 { return None }
         if !sema_rule_value_derives_encode(graph, row.module_index, graph.modules[row.module_index].nominals[row.row].symbol.name) {
             return None
         }
         if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
             if item == .Struct(definition) {
-                return sema_rule_value_struct_dyn(graph, row.module_index, definition, value, depth)
+                return sema_rule_value_struct_dyn(^type_delta, graph, row.module_index, definition, value, depth)
             }
             if item == .Enum(definition) {
-                return sema_rule_value_enum_dyn(graph, row.module_index, definition, value, depth)
+                return sema_rule_value_enum_dyn(^type_delta, graph, row.module_index, definition, value, depth)
             }
         }
     }
@@ -1143,7 +1444,7 @@ sema_rule_value_dyn: fn(graph: SemaRegistrationGraph, caller: Int, ty: Type, val
 // the compiler derives (SerdeItems), not a written impl.
 sema_rule_value_derives_encode: fn(graph: SemaRegistrationGraph, module_index: Int, name: String) -> Bool {
     loop index in 0..<graph.modules[module_index].impls.len() {
-        if graph.modules[module_index].impls[index].target_type_name != name -> next
+        if graph.modules[module_index].impls[index].target_type_name != name { skip }
         if graph.modules[module_index].impls[index].trait_name == .Val(trait_name) && trait_name == "Encode" {
             return graph.modules[module_index].impls[index].declaration.is_generated_serde
         }
@@ -1153,20 +1454,21 @@ sema_rule_value_derives_encode: fn(graph: SemaRegistrationGraph, module_index: I
 
 // A struct value as its derived `encode()` writes it (sema_rule_value_dyn);
 // None for a struct or field with a codec option or an optional field.
-sema_rule_value_struct_dyn: fn(graph: SemaRegistrationGraph, module_index: Int, definition: StructDef, value: TComptimeValue, depth: Int) -> TComptimeValue? {
-    if definition.serde_markers.len() > 0 -> return None
+sema_rule_value_struct_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, definition: StructDef, value: TComptimeValue, depth: Int) -> TComptimeValue? {
+    if definition.serde_markers.len() > 0 { return None }
     if value == .Struct(_, written) {
-        entries: loop field in definition.fields -> {
-            if field.computed != None || sema_serde_items_drops(field, false) -> next
-            if field.serde_markers.len() > 0 -> return None
+        entries: [loop field in definition.fields {
+            if field.computed != None || sema_field_wire_drops(graph.interner.names, graph.modules[module_index].program.tables, field, false) { skip }
+            if field.serde_markers.len() > 0 { return None }
             ^found: -1
             loop (index, candidate) in written {
-                if candidate.name == field.name -> found = index
+                if candidate.name == sema_graph_name_text(graph, field.name) { found = index }
             }
-            if found < 0 -> return None
-            tree: sema_rule_value_dyn(graph, module_index, field.ty, written[found].value, depth + 1) ?? return None
-            sema_rule_dyn_entry(sema_serde_items_field_key(definition, field), tree)
-        }
+            if found < 0 { return None }
+            ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
+            tree: sema_rule_value_dyn(^type_delta, graph, module_index, ty_id, written[found].value, depth + 1) ?? return None
+            sema_rule_dyn_entry(sema_field_wire_key(graph.interner.names, graph.modules[module_index].program.tables, definition, field), tree)
+        }]
         return Val(sema_rule_dyn("Object", TComptimeValue.List{values: entries}))
     }
     None
@@ -1174,21 +1476,26 @@ sema_rule_value_struct_dyn: fn(graph: SemaRegistrationGraph, module_index: Int, 
 
 // An enum value as its derived `encode()` writes it (sema_rule_value_dyn);
 // None for an enum or case with a codec option or a case with named fields.
-sema_rule_value_enum_dyn: fn(graph: SemaRegistrationGraph, module_index: Int, definition: EnumDef, value: TComptimeValue, depth: Int) -> TComptimeValue? {
-    if definition.serde_markers.len() > 0 || codable_tag_field(definition.type_markers) != None || codable_untagged(definition.type_markers) {
+sema_rule_value_enum_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, definition: EnumDef, value: TComptimeValue, depth: Int) -> TComptimeValue? {
+    mod_tables: graph.modules[module_index].program.tables
+    has_tag_opt: if marker_find(definition.type_markers, NAME_MARKER_CODABLE) == .Val(cm) {
+        marker_option_variant_string(graph.interner.names, mod_tables, mod_tables, definition.type_markers[cm], NAME_CODABLE_TAG, NAME_FIELD) != None || marker_option_word(mod_tables, mod_tables, definition.type_markers[cm], NAME_CODABLE_TAG) == Val(NAME_KW_NONE)
+    } else { false }
+    if definition.serde_markers.len() > 0 || has_tag_opt {
         return None
     }
     if value == .Enum(_, written, args) {
         loop variant in definition.variants {
-            if variant.name != written -> next
-            if variant.serde_markers.len() > 0 -> return None
-            key: sema_serde_items_variant_key(variant, sema_checked_rename_case(definition.serde_markers))
+            if sema_graph_name_text(graph, variant.name) != written { skip }
+            if variant.serde_markers.len() > 0 { return None }
+            key: sema_checked_wire_case(sema_checked_rename_case(graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.tables, definition.serde_markers), sema_graph_name_text(graph, variant.name))
             if variant.payload == .Unit {
                 return Val(sema_rule_dyn("Text", TComptimeValue.String{value: key}))
             }
             if variant.payload == .Single(payload, _) {
-                if args.len() != 1 -> return None
-                tree: sema_rule_value_dyn(graph, module_index, payload, args[0].value, depth + 1) ?? return None
+                if args.len() != 1 { return None }
+                payload_id: types_intern_syntax(graph.interner, ^type_delta, payload)
+                tree: sema_rule_value_dyn(^type_delta, graph, module_index, payload_id, args[0].value, depth + 1) ?? return None
                 return Val(sema_rule_dyn("Object", TComptimeValue.List{values: [TComptimeValue]{sema_rule_dyn_entry(key, tree)}}))
             }
             return None
@@ -1198,13 +1505,13 @@ sema_rule_value_enum_dyn: fn(graph: SemaRegistrationGraph, module_index: Int, de
 }
 
 // The Dyn case `variant` holding `payload`.
-sema_rule_dyn: fn(variant: String, payload: TComptimeValue) -> TComptimeValue Never! {
-    TComptimeValue.Enum{type_name: "Dyn", variant: variant, args: [TComptimeEnumArg]{TComptimeEnumArg{name: None, value: payload}}}
+sema_rule_dyn: fn(variant: String, payload: TComptimeValue) -> TComptimeValue {
+    TComptimeValue.Enum{type_name: "Dyn", variant: variant.copy(), args: [TComptimeEnumArg]{TComptimeEnumArg{name: None, value: payload.copy()}}}
 }
 
 // One `{key, value}` entry of a Dyn Object.
-sema_rule_dyn_entry: fn(key: String, tree: TComptimeValue) -> TComptimeValue Never! {
-    TComptimeValue.Struct{type_name: "", fields: [TComptimeField]{TComptimeField{name: "key", value: TComptimeValue.String{value: key}}, TComptimeField{name: "value", value: tree}}}
+sema_rule_dyn_entry: fn(key: String, tree: TComptimeValue) -> TComptimeValue {
+    TComptimeValue.Struct{type_name: "", fields: [TComptimeField]{TComptimeField{name: "key", value: TComptimeValue.String{value: key.copy()}}, TComptimeField{name: "value", value: tree.copy()}}}
 }
 
 // A rule's landed answer, a `CompilerRejection?`. A rejection's finding is
@@ -1216,10 +1523,10 @@ sema_rule_dyn_entry: fn(key: String, tree: TComptimeValue) -> TComptimeValue Nev
 // and is reported beside the call's own checks: each of the two calls is
 // fine alone. A finding whose code is the compiler's own takes its registry
 // row, a package's code is reported as written (jet_driver_build_findings).
-sema_call_rule_rejects: fn(answer: TComptimeValue, fallback: Span, diagnostics: ^[Diagnostic]) -> Bool Never! {
-    if answer == .Present(inner) -> return sema_call_rule_rejects(inner, fallback, diagnostics)
+sema_call_rule_rejects: fn(answer: TComptimeValue, fallback: Span, diagnostics: ^[Diagnostic]) -> Bool {
+    if answer == .Present(inner) { return sema_call_rule_rejects(inner, fallback, ^diagnostics) }
     if answer == .Struct(type_name, fields) {
-        if type_name != "CompilerRejection" -> return false
+        if type_name != "CompilerRejection" { return false }
         ^code: ""
         ^tier: ""
         ^what: ""
@@ -1230,12 +1537,12 @@ sema_call_rule_rejects: fn(answer: TComptimeValue, fallback: Span, diagnostics: 
         ^also: Span?{None}
         loop field in fields {
             if field.name == "span" {
-                if sema_comptime_reflection_span_of(field.value) == .Val(at) -> span = at
-                next
+                if sema_comptime_reflection_span_of(field.value) == .Val(at) { span = at }
+                skip
             }
             if field.name == "also" {
-                if field.value == .Present(other) -> also = sema_comptime_reflection_span_of(other)
-                next
+                if field.value == .Present(other) { also = sema_comptime_reflection_span_of(other) }
+                skip
             }
             if field.value == .String(text) {
                 if {
@@ -1249,23 +1556,24 @@ sema_call_rule_rejects: fn(answer: TComptimeValue, fallback: Span, diagnostics: 
                 }
             }
         }
-        if tier == "Report" -> return false
-        ^report: if diagnostic_registry_row(code) != None -> diagnostic_from_registry(code, Val(span), what, why, fix) else -> Diagnostic{severity: DIAGNOSTIC_ERROR, code: code, span: Val(span), what: diagnostic_sentence_case_line(what), why: diagnostic_sentence_case_line(why), fix: diagnostic_sentence_case_line(fix)}
+        if tier == "Report" { return false }
+        ^report: if diagnostic_registry_row(code) != None { diagnostic_from_registry(code, Val(span), what, why, fix) } else { Diagnostic{severity: DIAGNOSTIC_ERROR, code: code, span: Val(span), what: diagnostic_sentence_case_line(what), why: diagnostic_sentence_case_line(why), fix: diagnostic_sentence_case_line(fix)} }
         rejected: tier == "Error" && also == None
-        report.severity = if tier == "Error" -> DIAGNOSTIC_ERROR else -> DIAGNOSTIC_LINT
-        if also == .Val(other) -> report = diagnostic_with_label(report.move(), other, label)
-        diagnostics.push(report.move())
+        report.severity = if tier == "Error" { DIAGNOSTIC_ERROR } else { DIAGNOSTIC_LINT }
+        if also == .Val(other) { report = diagnostic_with_label(^^report, other, label) }
+        diagnostics.push(^^report)
         return rejected
     }
     false
 }
 
-// One run's calls of one rule, the `check` of `marker` declared in
-// `module_identity`, heard at once by the batch item keyed `key`
-// (sema_call_rule_batch_source), whose value answers each call in order;
-// `sites` are those calls' own sources, in that order, at their `rows` of
-// the pending sources. `paired`: the rule hears each call with the first
-// earlier call of its table that has its row (SemaCallRule.paired).
+// One run's calls of one rule, the `check` (or, when `lowers`, the
+// `lower`) of `marker` declared in `module_identity`, heard at once by the
+// batch item keyed `key` (sema_call_rule_batch_source), whose value answers
+// each call in order; `sites` are those calls' own sources, in that order,
+// at their `rows` of the pending sources. `paired`: the rule hears each
+// call with the first earlier call of its table that has its row
+// (SemaCallRule.paired).
 SemaCallRuleBatch: struct {
     module_identity: ModuleID,
     marker: String,
@@ -1274,6 +1582,7 @@ SemaCallRuleBatch: struct {
     paired: Bool,
     sites: [SemaCallRuleBatchSite],
     rows: [Int],
+    lowers: Bool{false},
 }
 
 SemaCallRuleBatchSite: struct {
@@ -1289,38 +1598,39 @@ SemaCallRuleBatchSite: struct {
 // move into its batch's columns; the other sources stay as they are.
 // `modules` are the pass's checked modules, whose recorded calls fill the
 // FunctionInfos the calls name.
-sema_call_rule_batches: fn(graph: SemaRegistrationGraph, pending: ^[SemaComptimeBodySource], pass: Int, sources: ^[SemaComptimeItemSource], modules: [SemaGraphModuleResult]) -> [SemaCallRuleBatch] {
+sema_call_rule_batches: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, pending: ^[SemaComptimeBodySource], pass: Int, sources: ^[SemaComptimeItemSource], modules: [SemaGraphModuleResult]) -> [SemaCallRuleBatch] {
     ^batches: [SemaCallRuleBatch]{}
     loop index in 0..<pending.len() {
-        site: pending[index].rule ?? next
+        site: pending[index].rule ?? skip
         // A run holds few rules, so a batch is found by a scan.
         ^row: 0
-        loop row < batches.len() && (batches[row].module_identity != site.module_identity || batches[row].marker != site.marker) {
+        loop row < batches.len() && (batches[row].module_identity != site.module_identity || batches[row].marker != site.marker || batches[row].lowers != site.lowers) {
             row += 1
         }
         if row == batches.len() {
-            batches.push(SemaCallRuleBatch{module_identity: site.module_identity, marker: "{site.marker}", span: pending[index].span, key: "{site.module_identity.id}.rules.{site.marker}.{pass}", paired: site.call.words[SEMA_CALL_RULE_PAIRED_WORD] == 1, sites: [SemaCallRuleBatchSite]{}, rows: [Int]{}})
+            member: if site.lowers { "lower" } else { "check" }
+            batches.push(SemaCallRuleBatch{module_identity: site.module_identity, marker: "{site.marker}", span: pending[index].span, key: "{site.module_identity.id}.rules.{site.marker}.{member}.{pass}", paired: !site.lowers && site.call.words[SEMA_CALL_RULE_PAIRED_WORD] == 1, sites: [SemaCallRuleBatchSite]{}, rows: [Int]{}, lowers: site.lowers})
         }
         batches[row].rows.push(index)
-        batches[row].sites.push(SemaCallRuleBatchSite{module_identity: pending[index].module_identity, key: pending[index].key, destination_key: pending[index].destination_key, place: sema_comptime_body_source_place(pending[index])})
+        batches[row].sites.push(SemaCallRuleBatchSite{module_identity: pending[index].module_identity, key: pending[index].key.copy(), destination_key: pending[index].destination_key.copy(), place: sema_comptime_body_source_place(pending[index])})
     }
     loop batch in batches {
-        ^columns: SemaCallRuleColumns{rules: [TComptimeValue]{}, words: [U8]{}, names: name_column_table(batch.rows.len()), types: [TComptimeValue]{}, values: [TComptimeValue]{}, functions: [TComptimeValue]{}, written: [TComptimeValue]{}}
-        loop row in batch.rows { sema_call_rule_columns_add(columns, pending[row].rule.move(), modules) }
-        sources.push(sema_call_rule_batch_source(graph, batch, pass, columns))
+        ^columns: SemaCallRuleColumns{rules: [TComptimeValue]{}, words: [U8]{}, names: name_column_table(batch.rows.len()), types: [TComptimeValue]{}, values: [TComptimeValue]{}, functions: [TComptimeValue]{}, written: [TComptimeValue]{}, exprs: [TComptimeValue]{}}
+        loop row in batch.rows { sema_call_rule_columns_add(^columns, replace(^pending[row].rule, None), modules) }
+        sources.push(sema_call_rule_batch_source(^type_delta, graph, batch, pass, columns))
     }
     batches
 }
 
 // One batch's heard calls as columns, so a batch carries no CompilerCall
 // value per call: each call is one row of `words`, and names its rule,
-// texts, argument types, known argument values, named functions and
-// written parts by index into `rules`, `names`' texts, `types`, `values`,
-// `functions` and `written`. The words are packed seven bits to a byte, low
-// bits first, the high bit set on every byte but a word's last
-// (sema_call_rule_word_put), so the column is one byte list, not a value
-// per word. The batch's check unpacks them, finds each row from its counts
-// and builds each CompilerCall from its row
+// texts, argument types, known argument values, named functions, written
+// parts and expressions by index into `rules`, `names`' texts, `types`,
+// `values`, `functions`, `written` and `exprs`. The words are packed seven
+// bits to a byte, low bits first, the high bit set on every byte but a
+// word's last (sema_call_rule_word_put), so the column is one byte list,
+// not a value per word. The batch's check unpacks them, finds each row from
+// its counts and builds each CompilerCall from its row
 // (sema_call_rule_batch_expression).
 SemaCallRuleColumns: struct {
     rules: [TComptimeValue],
@@ -1330,11 +1640,12 @@ SemaCallRuleColumns: struct {
     values: [TComptimeValue],
     functions: [TComptimeValue],
     written: [TComptimeValue],
+    exprs: [TComptimeValue],
 }
 
 // Packs word `word`, which is never negative (an index, a count, a flag or
 // a source offset), as its seven-bit groups, low first.
-sema_call_rule_word_put: fn(out: ^[U8], word: Int) Never! {
+sema_call_rule_word_put: fn(out: ^[U8], word: Int) {
     ^rest: word
     loop rest >= 128 {
         out.push(U8{(rest & 127) | 128})
@@ -1346,16 +1657,18 @@ sema_call_rule_word_put: fn(out: ^[U8], word: Int) Never! {
 // A row's words: its rule, caller, callee, module, file, span start and
 // end, name text, name start and end, argument count, whether it has a
 // receiver, its source (0 when it has none, else its text's index plus
-// one) and whether its rule is paired, then its receiver's argument words
-// (zeros when it has none) and each argument's, then the count of its
-// table's keys and each key's text, then the count of its explicit type
-// arguments and each one's type, which end the row: the next row starts
-// after its last type argument. An argument's words are its label (0
-// when it has none, else its text's index plus one), type, known value (0
-// when the build does not know it, else its index plus one), named
-// function (0 when it names none, else its FunctionInfo's index plus one),
-// span start and end, and written parts (0 when it spells none, else their
-// index plus one); its span's file is the call's.
+// one), whether its rule is paired and how many loops the call is written
+// in, then its receiver's argument words (zeros when it has none) and each
+// argument's, then the count of its table's keys and each key's text, then
+// the count of its explicit type arguments and each one's type, which end
+// the row: the next row starts after its last type argument. An argument's
+// words are its label (0 when it has none, else its text's index plus
+// one), type, known value (0 when the build does not know it, else its
+// index plus one), named function (0 when it names none, else its
+// FunctionInfo's index plus one), span start and end, written parts (0
+// when it spells none, else their index plus one) and expression (0 when
+// the build has none, else its ExprInfo's index plus one); its span's file
+// is the call's.
 SEMA_CALL_RULE_COUNT_WORD: 10
 
 SEMA_CALL_RULE_HAS_RECEIVER_WORD: 11
@@ -1364,138 +1677,156 @@ SEMA_CALL_RULE_SOURCE_WORD: 12
 
 SEMA_CALL_RULE_PAIRED_WORD: 13
 
-SEMA_CALL_RULE_RECEIVER_WORD: 14
+SEMA_CALL_RULE_LOOPS_WORD: 14
 
-SEMA_CALL_RULE_ARGS_WORD: 21
+SEMA_CALL_RULE_RECEIVER_WORD: 15
 
-SEMA_CALL_RULE_ARG_WORDS: 7
+SEMA_CALL_RULE_ARGS_WORD: 23
+
+SEMA_CALL_RULE_ARG_WORDS: 8
 
 // The words that name a text: caller, callee, module, file and name.
 SEMA_CALL_RULE_TEXT_WORDS: [Int]{1, 2, 3, 4, 7}
 
 // Moves one staged site's marker value and call row into `columns`,
-// renumbering the row's own text, type, value, function and written-part
-// indices into the batch's. Each FunctionInfo the call names gets the
-// recorded calls of its function's check in `modules`
+// renumbering the row's own text, type, value, function, written-part and
+// expression indices into the batch's. Each FunctionInfo the call names
+// gets the recorded calls of its function's check in `modules`
 // (sema_recorded_info_filled).
-sema_call_rule_columns_add: fn(columns: ^SemaCallRuleColumns, staged: ^^SemaComptimeRuleSite?, modules: [SemaGraphModuleResult]) Never! {
+sema_call_rule_columns_add: fn(columns: ^SemaCallRuleColumns, staged: ^^SemaComptimeRuleSite?, modules: [SemaGraphModuleResult]) {
     site: staged.move() ?? return
     ^rule: 0
-    loop rule < columns.rules.len() && columns.rules[rule] != site.value -> rule += 1
-    if rule == columns.rules.len() -> columns.rules.push(site.value.move())
+    loop rule < columns.rules.len() && columns.rules[rule] != site.value { rule += 1 }
+    if rule == columns.rules.len() { columns.rules.push(site.value.move()) }
     ^call: site.call.move()
-    texts: loop text in call.texts -> name_index(name_intern(columns.names, text))
+    texts: [loop text in call.texts { name_index(name_intern(^columns.names, text)) }]
     // The call's types, popped (an owned move) from its last.
     ^types: [Int]{}
     loop call.types.len() > 0 {
         ty: call.types.pop() ?? break
-        types.push(sema_call_rule_columns_type(columns, ty.move()))
+        types.push(sema_call_rule_columns_type(^columns, ^^ty))
     }
     types.reverse()
-    offsets: SemaCallRuleArgOffsets{values: columns.values.len(), functions: columns.functions.len(), written: columns.written.len()}
+    offsets: SemaCallRuleArgOffsets{values: columns.values.len(), functions: columns.functions.len(), written: columns.written.len(), exprs: columns.exprs.len()}
     columns.values.extend(call.values.move())
     // The call's FunctionInfos, popped (an owned move) from its first.
     ^functions: call.functions.move()
     functions.reverse()
     loop source in call.function_sources {
         info: functions.pop() ?? break
-        columns.functions.push(sema_recorded_info_filled(info.move(), source, modules))
+        columns.functions.push(sema_recorded_info_filled(^^info, source, modules))
     }
     columns.written.extend(call.written.move())
+    columns.exprs.extend(call.exprs.move())
     ^words: call.words.move()
     words[0] = rule
-    loop at in SEMA_CALL_RULE_TEXT_WORDS -> words[at] = texts[words[at]]
+    loop at in SEMA_CALL_RULE_TEXT_WORDS { words[at] = texts[words[at]] }
     if words[SEMA_CALL_RULE_SOURCE_WORD] > 0 {
         words[SEMA_CALL_RULE_SOURCE_WORD] = texts[words[SEMA_CALL_RULE_SOURCE_WORD] - 1] + 1
     }
     if words[SEMA_CALL_RULE_HAS_RECEIVER_WORD] == 1 {
-        sema_call_rule_columns_arg(words, SEMA_CALL_RULE_RECEIVER_WORD, texts, types, offsets)
+        sema_call_rule_columns_arg(^words, SEMA_CALL_RULE_RECEIVER_WORD, texts, types, offsets)
     }
     loop arg in 0..<words[SEMA_CALL_RULE_COUNT_WORD] {
-        sema_call_rule_columns_arg(words, SEMA_CALL_RULE_ARGS_WORD + SEMA_CALL_RULE_ARG_WORDS * arg, texts, types, offsets)
+        sema_call_rule_columns_arg(^words, SEMA_CALL_RULE_ARGS_WORD + SEMA_CALL_RULE_ARG_WORDS * arg, texts, types, offsets)
     }
     keys: SEMA_CALL_RULE_ARGS_WORD + SEMA_CALL_RULE_ARG_WORDS * words[SEMA_CALL_RULE_COUNT_WORD]
-    loop key in keys + 1..<keys + 1 + words[keys] -> words[key] = texts[words[key]]
+    loop key in keys + 1..<keys + 1 + words[keys] { words[key] = texts[words[key]] }
     type_args: keys + 1 + words[keys]
-    loop at in type_args + 1..<type_args + 1 + words[type_args] -> words[at] = types[words[at]]
-    loop word in words -> sema_call_rule_word_put(columns.words, word)
+    loop at in type_args + 1..<type_args + 1 + words[type_args] { words[at] = types[words[at]] }
+    loop word in words { sema_call_rule_word_put(^columns.words, word) }
 }
 
-// Where one call's known values, named functions and written parts start
-// among the batch's.
+// Where one call's known values, named functions, written parts and
+// expressions start among the batch's.
 SemaCallRuleArgOffsets: struct {
     values: Int,
     functions: Int,
     written: Int,
+    exprs: Int,
 }
 
 // Renumbers the argument words at `at` of a call row by its texts' and
-// types' batch indices and its values, functions and written parts by the
-// batch's `offsets`.
-sema_call_rule_columns_arg: fn(words: ^[Int], at: Int, texts: [Int], types: [Int], offsets: SemaCallRuleArgOffsets) Never! {
-    if words[at] > 0 -> words[at] = texts[words[at] - 1] + 1
+// types' batch indices and its values, functions, written parts and
+// expressions by the batch's `offsets`.
+sema_call_rule_columns_arg: fn(words: ^[Int], at: Int, texts: [Int], types: [Int], offsets: SemaCallRuleArgOffsets) {
+    if words[at] > 0 { words[at] = texts[words[at] - 1] + 1 }
     words[at + 1] = types[words[at + 1]]
-    if words[at + 2] > 0 -> words[at + 2] = words[at + 2] + offsets.values
-    if words[at + 3] > 0 -> words[at + 3] = words[at + 3] + offsets.functions
-    if words[at + 6] > 0 -> words[at + 6] = words[at + 6] + offsets.written
+    if words[at + 2] > 0 { words[at + 2] = words[at + 2] + offsets.values }
+    if words[at + 3] > 0 { words[at + 3] = words[at + 3] + offsets.functions }
+    if words[at + 6] > 0 { words[at + 6] = words[at + 6] + offsets.written }
+    if words[at + 7] > 0 { words[at + 7] = words[at + 7] + offsets.exprs }
 }
 
-// The index of a TypeId among the batch's types: a batch's arguments have
+// The index of a Type among the batch's types: a batch's arguments have
 // few types, so one is found by a scan.
-sema_call_rule_columns_type: fn(columns: ^SemaCallRuleColumns, ty: ^^TComptimeValue) -> Int Never! {
+sema_call_rule_columns_type: fn(columns: ^SemaCallRuleColumns, ty: ^^TComptimeValue) -> Int {
     loop (index, known) in columns.types {
-        if known == ty -> return index
+        if known == ty { return index }
     }
-    columns.types.push(ty.move())
+    columns.types.push(^^ty)
     columns.types.len() - 1
 }
 
 // A rule's batch item, in the rule's own module, holding the batch's
 // columns as prepared locals.
-sema_call_rule_batch_source: fn(graph: SemaRegistrationGraph, batch: SemaCallRuleBatch, pass: Int, columns: ^^SemaCallRuleColumns) -> SemaComptimeItemSource {
-    ^file: ""
-    if sema_registration_module_index(graph, batch.module_identity) == .Val(row) {
-        file = "{graph.modules[row].source_file}"
-    }
-    marker: Type.Named{name: sema_checked_module_key(module_text(graph.module_table, batch.module_identity), batch.marker)}
-    texts: TComptimeValue.List{values: loop text in columns.names.texts -> TComptimeValue.String{value: "{text}"}}
+sema_call_rule_batch_source: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, batch: SemaCallRuleBatch, pass: Int, columns: ^^SemaCallRuleColumns) -> SemaComptimeItemSource {
+    file: if sema_registration_module_index(graph, batch.module_identity) == .Val(row) { "{graph.modules[row].source_file}" } else { "" }
+    marker: types_make(graph.interner, ^type_delta, TypeView.Named{name: sema_checked_module_key(module_text(graph.module_table, batch.module_identity), batch.marker)})
+    texts: TComptimeValue.List{values: [loop text in columns.names.texts { TComptimeValue.String{value: "{text}"} }]}
+    _tid_1631: sema_call_rule_answer_type(graph.interner, ^type_delta, batch.lowers)
+    written_part_list_ty: sema_fact_list_of(graph.interner, ^type_delta, SEMA_CORE_COMPILER_WRITTEN_PART)
     SemaComptimeItemSource{
         module_identity: batch.module_identity,
-        key: batch.key,
-        destination_key: "rules.{batch.marker}.{pass}",
-        name: "{batch.marker}.check",
+        key: batch.key.copy(),
+        destination_key: if batch.lowers { "rules.{batch.marker}.lower.{pass}" } else { "rules.{batch.marker}.{pass}" },
+        name: if batch.lowers { "{batch.marker}.lower" } else { "{batch.marker}.check" },
         source_file: file,
         kind: SemaComptimeItemKind.BodyExpression,
         expression: sema_call_rule_batch_expression(batch),
-        expected_type: Val(Type.List{element: sema_call_rule_answer_type()}),
+        tables: [ASTTables]{sema_call_rule_batch_tables(batch)},
+        expected_type: types_make(graph.interner, ^type_delta, TypeView.List{element: _tid_1631}),
         span: batch.span,
         dependencies: [String]{},
-        checked_text: None,
+        dsl: [SemaDSLEvaluation]{},
         prepared: [SemaComptimePreparedLocal]{
-            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_RULES_LOCAL, ty: Type.List{element: marker}, value: TComptimeValue.List{values: columns.rules.move()}, span: batch.span},
-            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_WORDS_LOCAL, ty: Type.List{element: Type.IntN{signed: false, bits: 8}}, value: TComptimeValue.Bytes{value: columns.words.move()}, span: batch.span},
-            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_TEXTS_LOCAL, ty: Type.List{element: Type.String}, value: texts, span: batch.span},
-            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_TYPES_LOCAL, ty: Type.List{element: Type.Named{name: "TypeId"}}, value: TComptimeValue.List{values: columns.types.move()}, span: batch.span},
-            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_VALUES_LOCAL, ty: Type.List{element: Type.Named{name: "Dyn"}}, value: TComptimeValue.List{values: columns.values.move()}, span: batch.span},
-            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_FUNCTIONS_LOCAL, ty: Type.List{element: Type.Named{name: "FunctionInfo"}}, value: TComptimeValue.List{values: columns.functions.move()}, span: batch.span},
-            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_WRITTEN_LOCAL, ty: Type.List{element: Type.List{element: Type.Named{name: "CompilerWrittenPart"}}}, value: TComptimeValue.List{values: columns.written.move()}, span: batch.span},
+            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_RULES_LOCAL, ty: types_make(graph.interner, ^type_delta, TypeView.List{element: marker}), value: TComptimeValue.List{values: columns.rules.move()}, span: batch.span},
+            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_WORDS_LOCAL, ty: types_make(graph.interner, ^type_delta, TypeView.List{element: TYPE_ID_U8}), value: TComptimeValue.Bytes{value: columns.words.move()}, span: batch.span},
+            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_TEXTS_LOCAL, ty: types_make(graph.interner, ^type_delta, TypeView.List{element: TYPE_ID_STRING}), value: texts, span: batch.span},
+            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_TYPES_LOCAL, ty: sema_fact_list_of(graph.interner, ^type_delta, "Type"), value: TComptimeValue.List{values: columns.types.move()}, span: batch.span},
+            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_VALUES_LOCAL, ty: sema_fact_list_of(graph.interner, ^type_delta, SEMA_CORE_DYN), value: TComptimeValue.List{values: columns.values.move()}, span: batch.span},
+            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_FUNCTIONS_LOCAL, ty: sema_fact_list_of(graph.interner, ^type_delta, "FunctionInfo"), value: TComptimeValue.List{values: columns.functions.move()}, span: batch.span},
+            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_WRITTEN_LOCAL, ty: types_make(graph.interner, ^type_delta, TypeView.List{element: written_part_list_ty}), value: TComptimeValue.List{values: columns.written.move()}, span: batch.span},
+            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_EXPRS_LOCAL, ty: sema_fact_list_of(graph.interner, ^type_delta, SEMA_CORE_EXPR_INFO), value: TComptimeValue.List{values: columns.exprs.move()}, span: batch.span},
         },
     }
 }
 
 // Whether `source` is a rule batch's item, whose check alone writes the
 // literals of SEMA_CALL_RULE_RECORDS.
-sema_call_rule_batch_item: fn(source: SemaComptimeItemSource) -> Bool Never! {
+sema_call_rule_batch_item: fn(source: SemaComptimeItemSource) -> Bool {
     source.prepared.len() > 0 && source.prepared[0].name == SEMA_CALL_RULE_RULES_LOCAL
 }
 
 // The collecting loop a batch runs, parsed from sema_call_rule_batch_text.
-// SEMA_CALL_RULE_BATCH_LOOP and SEMA_CALL_RULE_BATCH_PAIRED_LOOP
-// (PreludeRows.jet) are what sema_call_rule_batch_read returns for each,
-// written by Compiler/Toolchain/PreludeRows, so a compile never parses the
-// text.
-sema_call_rule_batch_expression: fn(batch: SemaCallRuleBatch) -> Expr Never! {
-    if batch.paired -> SEMA_CALL_RULE_BATCH_PAIRED_LOOP else -> SEMA_CALL_RULE_BATCH_LOOP
+// SEMA_CALL_RULE_BATCH_LOOP, SEMA_CALL_RULE_BATCH_PAIRED_LOOP and
+// SEMA_CALL_RULE_BATCH_LOWER_LOOP (PreludeRows.jet) are what
+// sema_call_rule_batch_read returns for each, written by
+// Compiler/Toolchain/PreludeRows, so a compile never parses the text.
+sema_call_rule_batch_expression: fn(batch: SemaCallRuleBatch) -> ExprNode {
+    if {
+        batch.lowers -> SEMA_CALL_RULE_BATCH_LOWER_LOOP
+        batch.paired -> SEMA_CALL_RULE_BATCH_PAIRED_LOOP
+        else -> SEMA_CALL_RULE_BATCH_LOOP
+    }
+}
+
+sema_call_rule_batch_tables: fn(batch: SemaCallRuleBatch) -> ASTTables {
+    if {
+        batch.lowers -> SEMA_CALL_RULE_BATCH_LOWER_LOOP_TABLES
+        batch.paired -> SEMA_CALL_RULE_BATCH_PAIRED_LOOP_TABLES
+        else -> SEMA_CALL_RULE_BATCH_LOOP_TABLES
+    }
 }
 
 // The text of the collecting loop, as the language writes it, as one
@@ -1506,32 +1837,47 @@ sema_call_rule_batch_expression: fn(batch: SemaCallRuleBatch) -> Expr Never! {
 // argument and key counts. Each call's CompilerCall is built from its row
 // of words. The batch of a `paired` rule first finds each call's row (its
 // marker's `row`) and the first earlier call with that row under one of its
-// table's keys, then checks each call with that call, or None.
-sema_call_rule_batch_text: fn(paired: Bool{false}) -> String Never! {
+// table's keys, then checks each call with that call, or None. The batch of
+// a `lower` rule lowers each call (SemaCallRule.lowers).
+sema_call_rule_batch_text: fn(paired: Bool{false}, lowers: Bool{false}) -> String {
     w: "__jet_w"
     t: "__jet_t"
+    answer: if lowers { "CompilerLowering?" } else { "CompilerRejection?" }
     call: sema_call_rule_call_text("row")
     unpack: "        ^{w}: [Int]{{}}\n        ^__jet_word: 0\n        ^__jet_shift: 0\n        loop __jet_byte in __jet_b {{\n            __jet_part: Int{{__jet_byte}}\n            __jet_word += (__jet_part & 127) << __jet_shift\n            __jet_shift += 7\n            if __jet_part < 128 {{\n                {w}.push(__jet_word)\n                __jet_word = 0\n                __jet_shift = 0\n            }}\n        }}\n        ^__jet_rows: [Int]{{}}\n        ^__jet_at: 0\n        loop __jet_at < {w}.len() {{\n            __jet_rows.push(__jet_at)\n            __jet_keys: __jet_at + {SEMA_CALL_RULE_ARGS_WORD} + {SEMA_CALL_RULE_ARG_WORDS} * {w}[__jet_at + {SEMA_CALL_RULE_COUNT_WORD}]\n            __jet_types: __jet_keys + 1 + {w}[__jet_keys]\n            __jet_at = __jet_types + 1 + {w}[__jet_types]\n        }}\n"
-    checks: if paired -> "        ^__jet_first: [Int]{{}}\n        ^__jet_seen: [String: Int]{{}}\n        loop row in __jet_rows {{\n            ^first: -1\n            if __jet_r[{w}[row]].row({call}) == .Val(key) {{\n                at: row + {SEMA_CALL_RULE_ARGS_WORD} + {SEMA_CALL_RULE_ARG_WORDS} * {w}[row + {SEMA_CALL_RULE_COUNT_WORD}]\n                loop k in 1..<{w}[at] + 1 {{\n                    if __jet_seen.get(\"{{{t}[{w}[at + k]]}}|{{key}}\") == .Val(earlier) && (first < 0 || earlier < first) -> first = earlier\n                }}\n                own: \"{{{t}[{w}[at + {w}[at]]]}}|{{key}}\"\n                if __jet_seen.get(own) == None -> __jet_seen[own] = row\n            }}\n            __jet_first.push(first)\n        }}\n        loop (at, row) in __jet_rows -> __jet_r[{w}[row]].check({call}, if __jet_first[at] < 0 -> None else -> Val({sema_call_rule_call_text("__jet_first[at]")}))\n" else -> "        loop row in __jet_rows -> __jet_r[{w}[row]].check({call})\n"
-    "RULE_BATCH: if {{\n    true -> {{\n        __jet_r: {SEMA_CALL_RULE_RULES_LOCAL}\n        __jet_b: {SEMA_CALL_RULE_WORDS_LOCAL}\n        {t}: {SEMA_CALL_RULE_TEXTS_LOCAL}\n        __jet_y: {SEMA_CALL_RULE_TYPES_LOCAL}\n        __jet_v: {SEMA_CALL_RULE_VALUES_LOCAL}\n        __jet_f: {SEMA_CALL_RULE_FUNCTIONS_LOCAL}\n        __jet_p: {SEMA_CALL_RULE_WRITTEN_LOCAL}\n{unpack}{checks}    }}\n    else -> [CompilerRejection?]{{}}\n}}\n"
+    checks: if lowers { "        [loop row in __jet_rows {{ __jet_r[{w}[row]].lower({call}) }}]\n" } else if paired { "        ^__jet_first: [Int]{{}}\n        ^__jet_seen: [String: Int]{{}}\n        loop row in __jet_rows {{\n            ^first: -1\n            if __jet_r[{w}[row]].row({call}) == .Val(key) {{\n                at: row + {SEMA_CALL_RULE_ARGS_WORD} + {SEMA_CALL_RULE_ARG_WORDS} * {w}[row + {SEMA_CALL_RULE_COUNT_WORD}]\n                loop k in 1..<{w}[at] + 1 {{\n                    if __jet_seen.get(\"{{{t}[{w}[at + k]]}}|{{key}}\") == .Val(earlier) && (first < 0 || earlier < first) {{ first = earlier }}\n                }}\n                own: \"{{{t}[{w}[at + {w}[at]]]}}|{{key}}\"\n                if __jet_seen.get(own) == None {{ __jet_seen[own] = row }}\n            }}\n            __jet_first.push(first)\n        }}\n        [loop (at, row) in __jet_rows {{ __jet_r[{w}[row]].check({call}, if __jet_first[at] < 0 {{ None }} else {{ Val({sema_call_rule_call_text("__jet_first[at]")}) }})! }}]\n" } else { "        [loop row in __jet_rows {{ __jet_r[{w}[row]].check({call})! }}]\n" }
+    "RULE_BATCH: if {{\n    true -> {{\n        __jet_r: {SEMA_CALL_RULE_RULES_LOCAL}\n        __jet_b: {SEMA_CALL_RULE_WORDS_LOCAL}\n        {t}: {SEMA_CALL_RULE_TEXTS_LOCAL}\n        __jet_y: {SEMA_CALL_RULE_TYPES_LOCAL}\n        __jet_v: {SEMA_CALL_RULE_VALUES_LOCAL}\n        __jet_f: {SEMA_CALL_RULE_FUNCTIONS_LOCAL}\n        __jet_p: {SEMA_CALL_RULE_WRITTEN_LOCAL}\n        __jet_x: {SEMA_CALL_RULE_EXPRS_LOCAL}\n{unpack}{checks}    }}\n    else -> [{answer}]{{}}\n}}\n"
 }
 
-// The collecting loop of a `paired` or unpaired rule batch, parsed from its
-// text. Only an error makes it the tool's error; a lint never does.
-sema_call_rule_batch_read: fn(paired: Bool{false}) -> Expr SemaPreludeTextError! {
+// The collecting loop of a `paired`, unpaired or `lower` rule batch, parsed
+// from its text. Only an error makes it the tool's error; a lint never
+// does.
+sema_call_rule_batch_read: fn(paired: Bool{false}, lowers: Bool{false}) -> ExprNode SemaPreludeTextError! {
     file: "the rule batch loop"
-    text: sema_call_rule_batch_text(paired: paired)
+    text: sema_call_rule_batch_text(paired: paired, lowers: lowers)
     parsed: parse_generated_source(text.bytes())
-    errors: loop diagnostic in parsed.diagnostics if diagnostic.severity == DIAGNOSTIC_ERROR -> diagnostic
-    if errors.len() > 0 -> return Err(sema_prelude_text_error(file, text, errors))
+    errors: [loop diagnostic in parsed.diagnostics if diagnostic.severity == DIAGNOSTIC_ERROR { diagnostic }]
+    if errors.len() > 0 { return Err(sema_prelude_text_error(file, text, errors)) }
     if parsed.program.items.len() == 1 {
-        if parsed.program.items[0] == .Const(definition) -> return Ok(definition.value)
+        if parsed.program.items[0] == .Const(definition) { return Ok(definition.value) }
+    }
+    Err(SemaPreludeTextError{file: file, line: None, message: "is not one constant"})
+}
+
+sema_call_rule_batch_read_tables: fn(paired: Bool{false}, lowers: Bool{false}) -> ASTTables SemaPreludeTextError! {
+    file: "the rule batch loop"
+    text: sema_call_rule_batch_text(paired: paired, lowers: lowers)
+    parsed: parse_generated_source(text.bytes())
+    errors: [loop diagnostic in parsed.diagnostics if diagnostic.severity == DIAGNOSTIC_ERROR { diagnostic }]
+    if errors.len() > 0 { return Err(sema_prelude_text_error(file, text, errors)) }
+    if parsed.program.items.len() == 1 {
+        if parsed.program.items[0] == .Const(_) { return Ok(parsed.program.tables) }
     }
     Err(SemaPreludeTextError{file: file, line: None, message: "is not one constant"})
 }
 
 // The CompilerCall whose row starts at the word `row`.
-sema_call_rule_call_text: fn(row: String) -> String Never! {
+sema_call_rule_call_text: fn(row: String) -> String {
     w: "__jet_w"
     t: "__jet_t"
     span: sema_call_rule_span_text(row, "{row} + 5")
@@ -1541,50 +1887,51 @@ sema_call_rule_call_text: fn(row: String) -> String Never! {
     source: "{w}[{row} + {SEMA_CALL_RULE_SOURCE_WORD}]"
     keys: "{row} + {SEMA_CALL_RULE_ARGS_WORD} + {SEMA_CALL_RULE_ARG_WORDS} * {w}[{row} + {SEMA_CALL_RULE_COUNT_WORD}]"
     types: "{keys} + 1 + {w}[{keys}]"
-    "CompilerCall{{caller: {t}[{w}[{row} + 1]], callee: {t}[{w}[{row} + 2]], module: {t}[{w}[{row} + 3]], span: {span}, name: CompilerName{{text: {t}[{w}[{row} + 7]], span: {name_span}}}, args: loop arg in 0..<{w}[{row} + {SEMA_CALL_RULE_COUNT_WORD}] -> {argument}, receiver: if {w}[{row} + {SEMA_CALL_RULE_HAS_RECEIVER_WORD}] == 0 -> None else -> Val({receiver}), source: if {source} == 0 -> None else -> Val({t}[{source} - 1]), type_args: loop k in 0..<{w}[{types}] -> __jet_y[{w}[{types} + 1 + k]]}}"
+    "CompilerCall{{caller: {t}[{w}[{row} + 1]].copy(), callee: {t}[{w}[{row} + 2]].copy(), module: {t}[{w}[{row} + 3]].copy(), span: {span}, name: CompilerName{{text: {t}[{w}[{row} + 7]].copy(), span: {name_span}}}, args: [loop arg in 0..<{w}[{row} + {SEMA_CALL_RULE_COUNT_WORD}] {{ {argument} }}], receiver: if {w}[{row} + {SEMA_CALL_RULE_HAS_RECEIVER_WORD}] == 0 {{ None }} else {{ Val({receiver}) }}, source: if {source} == 0 {{ None }} else {{ Val({t}[{source} - 1].copy()) }}, type_args: [loop k in 0..<{w}[{types}] {{ __jet_y[{w}[{types} + 1 + k]].copy() }}], loops: {w}[{row} + {SEMA_CALL_RULE_LOOPS_WORD}]}}"
 }
 
 // The SourceSpan in the file of the call whose row starts at the word
 // `row`, whose start and end are the words at `at` and after it.
-sema_call_rule_span_text: fn(row: String, at: String) -> String Never! {
-    "SourceSpan{{file: __jet_t[__jet_w[{row} + 4]], start: __jet_w[{at}], end: __jet_w[{at} + 1]}}"
+sema_call_rule_span_text: fn(row: String, at: String) -> String {
+    "SourceSpan{{file: __jet_t[__jet_w[{row} + 4]].copy(), start: __jet_w[{at}], end: __jet_w[{at} + 1]}}"
 }
 
 // The CompilerArg of the call whose row starts at the word `row`, whose
 // words start at `at`.
-sema_call_rule_arg_text: fn(row: String, at: String) -> String Never! {
-    "CompilerArg{{label: if __jet_w[{at}] == 0 -> None else -> Val(__jet_t[__jet_w[{at}] - 1]), type: __jet_y[__jet_w[{at} + 1]], value: if __jet_w[{at} + 2] == 0 -> None else -> Val(__jet_v[__jet_w[{at} + 2] - 1]), function: if __jet_w[{at} + 3] == 0 -> None else -> Val(__jet_f[__jet_w[{at} + 3] - 1]), span: {sema_call_rule_span_text(row, "{at} + 4")}, written: if __jet_w[{at} + 6] == 0 -> None else -> Val(__jet_p[__jet_w[{at} + 6] - 1])}}"
+sema_call_rule_arg_text: fn(row: String, at: String) -> String {
+    "CompilerArg{{label: if __jet_w[{at}] == 0 {{ None }} else {{ Val(__jet_t[__jet_w[{at}] - 1].copy()) }}, type: __jet_y[__jet_w[{at} + 1]].copy(), value: if __jet_w[{at} + 2] == 0 {{ None }} else {{ Val(__jet_v[__jet_w[{at} + 2] - 1].copy()) }}, function: if __jet_w[{at} + 3] == 0 {{ None }} else {{ Val(__jet_f[__jet_w[{at} + 3] - 1].copy()) }}, span: {sema_call_rule_span_text(row, "{at} + 4")}, written: if __jet_w[{at} + 6] == 0 {{ None }} else {{ Val(__jet_p[__jet_w[{at} + 6] - 1].copy()) }}, expr: if __jet_w[{at} + 7] == 0 {{ None }} else {{ Val(__jet_x[__jet_w[{at} + 7] - 1].copy()) }}}}"
 }
 
 // Lands each batched call's answer under its own site's key, in place of the
 // batches' own values: the batch's answer at the call's place, or, when the
 // batch has no answer for every call, a failure, which rejects nothing.
-// True when an answer is a rejection, which the recheck reports.
-sema_call_rule_batches_land: fn(batches: [SemaCallRuleBatch], values: ^[SemaComptimeItemValue]) -> Bool Never! {
-    if batches.len() == 0 -> return false
+// True when an answer is a rejection or a lowering, which the recheck
+// applies.
+sema_call_rule_batches_land: fn(type_table: Interner, type_delta: ^[InternerDelta], batches: [SemaCallRuleBatch], values: ^[SemaComptimeItemValue]) -> Bool {
+    if batches.len() == 0 { return false }
     ^rejected: false
     ^landed: [Bool]{}
-    loop _ in batches -> landed.push(false)
+    loop _ in batches { landed.push(false) }
     // Each row is popped (an owned move), so a batch's answers move into
     // its sites' rows; the kept rows are reversed back into their order.
     ^kept: [SemaComptimeItemValue]{}
     loop {
         row: values.pop() ?? break
         ^batch: 0
-        loop batch < batches.len() && batches[batch].key != row.key -> batch += 1
+        loop batch < batches.len() && batches[batch].key != row.key { batch += 1 }
         if batch == batches.len() {
             kept.push(row)
-            next
+            skip
         }
         ^answers: [TComptimeValue]{}
-        if row.value.move() == .List(list) -> answers = list.move()
+        if row.value.move() == .List(list) { answers = list.move() }
         landed[batch] = true
-        if sema_call_rule_batch_land(batches[batch], answers, kept) -> rejected = true
+        if sema_call_rule_batch_land(type_table, ^type_delta, batches[batch], ^answers, ^kept) { rejected = true }
     }
     loop batch in 0..<batches.len() {
-        if landed[batch] -> next
+        if landed[batch] { skip }
         ^unanswered: [TComptimeValue]{}
-        ^_: sema_call_rule_batch_land(batches[batch], unanswered, kept)
+        ^_: sema_call_rule_batch_land(type_table, ^type_delta, batches[batch], ^unanswered, ^kept)
     }
     kept.reverse()
     values = kept.move()
@@ -1592,29 +1939,32 @@ sema_call_rule_batches_land: fn(batches: [SemaCallRuleBatch], values: ^[SemaComp
 }
 
 // One batch's answers landed as its sites' values (in reverse, as the rows
-// around them are); true when one is a rejection of any tier (a `None`
-// answer or a failure is none).
-sema_call_rule_batch_land: fn(batch: SemaCallRuleBatch, answers: ^[TComptimeValue], values: ^[SemaComptimeItemValue]) -> Bool Never! {
+// around them are); true when one is a rejection of any tier or a lowering
+// (a `None` answer or a failure is none).
+sema_call_rule_batch_land: fn(type_table: Interner, type_delta: ^[InternerDelta], batch: SemaCallRuleBatch, answers: ^[TComptimeValue], values: ^[SemaComptimeItemValue]) -> Bool {
     whole: answers.len() == batch.sites.len()
     ^rejected: false
     ^index: batch.sites.len()
     loop index > 0 {
         index -= 1
-        answer: if whole -> answers.pop() ?? TComptimeValue.Unit else -> TComptimeValue.Failed{report: TComptimeReport.Clean{ty: sema_call_rule_answer_type()}}
-        if answer == .Present(_) || answer == .Struct(_, _) -> rejected = true
-        values.push(SemaComptimeItemValue{module_identity: batch.sites[index].module_identity, key: batch.sites[index].key, destination_key: batch.sites[index].destination_key, kind: SemaComptimeItemKind.BodyExpression, value: answer, ty: sema_call_rule_answer_type(), place: Val(batch.sites[index].place)})
+        answer: if whole { answers.pop() ?? TComptimeValue.Unit } else { TComptimeValue.Failed{report: TComptimeReport.Clean{ty: sema_call_rule_answer_type(type_table, ^type_delta, batch.lowers)}} }
+        if answer == .Present(_) || answer == .Struct(_, _) { rejected = true }
+        values.push(SemaComptimeItemValue{module_identity: batch.sites[index].module_identity, key: batch.sites[index].key.copy(), destination_key: batch.sites[index].destination_key.copy(), kind: SemaComptimeItemKind.BodyExpression, value: answer, ty: sema_call_rule_answer_type(type_table, ^type_delta, batch.lowers), place: Val(batch.sites[index].place.copy())})
     }
     rejected
 }
 
-sema_call_rule_answer_type: fn() -> Type {
-    Type.Option{inner: Type.Named{name: "CompilerRejection"}}
+// What a rule answers: a `check` a `CompilerRejection?`, a `lower` a
+// `CompilerLowering?`.
+sema_call_rule_answer_type: fn(type_table: Interner, type_delta: ^[InternerDelta], lowers: Bool{false}) -> TypeID {
+    inner: types_make(type_table, ^type_delta, TypeView.Named{name: if lowers { "CompilerLowering" } else { "CompilerRejection" }})
+    types_make(type_table, ^type_delta, TypeView.Option{inner: inner})
 }
 
 // Whether a staged call among `pending` held its errors back.
-sema_call_rules_held: fn(pending: [SemaComptimeBodySource]) -> Bool Never! {
+sema_call_rules_held: fn(pending: [SemaComptimeBodySource]) -> Bool {
     loop source in pending {
-        if source.rule_held -> return true
+        if source.rule_held { return true }
     }
     false
 }

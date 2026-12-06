@@ -50,11 +50,11 @@ s2_closeout_specs: fn() -> [S2CloseoutFinding] {
 
 s2_closeout_receipts: fn(directory: String) -> [String] {
     ^result: [String]{}
-    entries: closeout_files.list_dir(directory) ?? panic("cannot read {directory}")
+    entries: closeout_files.list_dir(directory) !! panic("cannot read {directory}")
     loop entry in entries {
-        metadata: closeout_files.stat(entry.path) ?? next
+        metadata: closeout_files.stat(entry.path) !! skip
         if metadata.is_dir {
-            loop path in s2_closeout_receipts(entry.path) -> result.push(path)
+            loop path in s2_closeout_receipts(entry.path) { result.push(path) }
         } else if entry.name == "jet.json" { result.push(entry.path) }
     }
     result
@@ -65,19 +65,19 @@ s2_closeout_observed: fn() -> [String:Int] {
     ^paths: s2_closeout_receipts("Docs/Audits/Raw/2393R1")
     paths.sort()
     loop path in paths {
-        text: closeout_files.read(path) ?? panic("cannot read {path}")
+        text: closeout_files.read(path) !! panic("cannot read {path}")
         ^in_codes: false
         loop line in text.lines() {
             trimmed: line.trim().copy()
             if !in_codes {
-                if trimmed.starts_with("\"codes\": [") -> in_codes = true
-                next
+                if trimmed.starts_with("\"codes\": [") { in_codes = true }
+                skip
             }
             if trimmed == "]" || trimmed == "]," {
                 in_codes = false
-                next
+                skip
             }
-            if !trimmed.starts_with("\"") -> next
+            if !trimmed.starts_with("\"") { skip }
             parts: trimmed.split("\"").to_list()
             code: parts[1]
             counts[code] = (counts.get(code) ?? 0) + 1
@@ -90,7 +90,7 @@ s2_closeout_rows: fn(ledger: String, finding: String) -> [String] {
     ^rows: [String]{}
     loop line in ledger.lines() {
         columns: line.split("|").to_list()
-        if columns.len() > 1 && columns[1].trim().starts_with(finding) -> rows.push(line.copy())
+        if columns.len() > 1 && columns[1].trim().starts_with(finding) { rows.push(line.copy()) }
     }
     rows
 }
@@ -98,12 +98,12 @@ s2_closeout_rows: fn(ledger: String, finding: String) -> [String] {
 // Empty string is Ok(); a nonempty string is the original Err identity.
 s2_closeout_validate: fn(ledger: String, observed: [String:Int]) -> String {
     loop spec in s2_closeout_specs() {
-        observed_name: if spec.code == "" -> spec.finding else -> spec.code
+        observed_name: if spec.code == "" { spec.finding } else { spec.code }
         if spec.code != "" && (observed.get(spec.code) ?? 0) == 0 {
             return "closeout diagnostic {spec.code} was not observed in the fresh-agent receipts"
         }
         loop evidence in spec.evidence {
-            text: closeout_files.read(evidence.path) ?? return "cannot read {evidence.path}"
+            text: closeout_files.read(evidence.path) !! return "cannot read {evidence.path}"
             loop marker in evidence.markers {
                 if !text.contains(marker) {
                     return "evidence {evidence.path} for {spec.finding} lacks {marker}"
@@ -119,7 +119,7 @@ s2_closeout_validate: fn(ledger: String, observed: [String:Int]) -> String {
         }
         row: rows[0]
         ^required: [String]{spec.owner, spec.raw_witness, spec.fixture}
-        loop value in spec.row_requirements -> required.push(value)
+        loop value in spec.row_requirements { required.push(value) }
         loop value in required {
             if !row.contains(value) {
                 return "ledger row {spec.finding} for observed {observed_name} lacks {value}"
@@ -134,28 +134,28 @@ s2_closeout_validate: fn(ledger: String, observed: [String:Int]) -> String {
 }
 
 s2_closeout_test_owner_row: fn() {
-    ledger: closeout_files.read("Docs/Audits/dogfood-jet-experience-5-of-5.md") ?? panic("read closeout ledger")
+    ledger: closeout_files.read("Docs/Audits/dogfood-jet-experience-5-of-5.md") !! panic("read closeout ledger")
     error: s2_closeout_validate(ledger, s2_closeout_observed())
     assert(error == "", "hostile closeout ledger is incomplete: {error}")
 }
 
 s2_closeout_test_missing_row: fn() {
-    ledger: closeout_files.read("Docs/Audits/dogfood-jet-experience-5-of-5.md") ?? panic("read closeout ledger")
+    ledger: closeout_files.read("Docs/Audits/dogfood-jet-experience-5-of-5.md") !! panic("read closeout ledger")
     observed: s2_closeout_observed()
     loop spec in s2_closeout_specs() {
         ^kept: [String]{}
         loop line in ledger.lines() {
-            if !line.contains("| {spec.finding} ") -> kept.push(line.copy())
+            if !line.contains("| {spec.finding} ") { kept.push(line.copy()) }
         }
         error: s2_closeout_validate(kept.join("\n"), observed)
         assert(error != "", "an observed finding without its owner row must fail closed")
-        observed_name: if spec.code == "" -> spec.finding else -> spec.code
+        observed_name: if spec.code == "" { spec.finding } else { spec.code }
         assert(error.contains(observed_name) && error.contains(spec.finding), "missing-row error lost identity for {spec.finding}: {error}")
     }
 }
 
 s2_closeout_test_mismatched_row: fn() {
-    ledger: closeout_files.read("Docs/Audits/dogfood-jet-experience-5-of-5.md") ?? panic("read closeout ledger")
+    ledger: closeout_files.read("Docs/Audits/dogfood-jet-experience-5-of-5.md") !! panic("read closeout ledger")
     observed: s2_closeout_observed()
     loop spec in s2_closeout_specs() {
         rows: s2_closeout_rows(ledger, spec.finding)
@@ -166,7 +166,7 @@ s2_closeout_test_mismatched_row: fn() {
             mismatched: row.replace(required, "__mismatched__")
             ^lines: [String]{}
             loop line in ledger.lines() {
-                lines.push(if line == row -> mismatched else -> line.copy())
+                lines.push(if line == row { mismatched } else { line.copy() })
             }
             error: s2_closeout_validate(lines.join("\n"), observed)
             assert(error != "", "a mismatched owner or witness must fail closed")

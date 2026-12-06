@@ -15,13 +15,13 @@ Lease: struct {
 }
 
 // The opened regular files, in the order given.
-open_snapshots: fn(paths: [String]) -> [Snapshot] {
+open_snapshots: fn(paths: [String]) -> [Snapshot] Err! {
     ^out: [Snapshot]{}
     loop path in paths {
-        file: files.open(path) ?? panic("open {path}")
-        info: file.stat()
-        if !info.is_file -> next
-        out.push(Snapshot{relative: path, file: Val(file), size: info.size})
+        file: files.open(path) !! panic("open {path}")
+        info: file.stat()!
+        if !info.is_file { skip }
+        out.push(Snapshot{relative: path.copy(), file: Val(file), size: info.size})
     }
     out
 }
@@ -30,7 +30,7 @@ open_snapshots: fn(paths: [String]) -> [Snapshot] {
 count_present: fn(snapshots: [Snapshot]) -> Int {
     ^count: 0
     loop snapshot in snapshots {
-        if snapshot.file != None -> count += 1
+        if snapshot.file != None { count += 1 }
     }
     count
 }
@@ -43,14 +43,14 @@ contents: fn(snapshots: ^[Snapshot]) -> [String] IOError! {
     ^out: [String]{}
     loop index in 0..<snapshots.len() {
         relative: snapshots[index].relative
-        if snapshots[index].file == None -> panic("`{relative}` lost its handle")
+        if snapshots[index].file == None { panic("`{relative}` lost its handle") }
         if snapshots[index].file.in_place() == .Val(input) {
-            input.seek(0)
+            input.seek(0)!
             ^bytes: [U8]{}
             loop {
-                chunk: input.read_bytes(7)
-                if chunk.len() == 0 -> break
-                loop byte in chunk -> bytes.push(byte)
+                chunk: input.read_bytes(7)!
+                if chunk.len() == 0 { break }
+                loop byte in chunk { bytes.push(byte) }
             }
             out.push("{relative} {bytes.len() == snapshots[index].size} {bytes[0]}")
         }
@@ -59,11 +59,11 @@ contents: fn(snapshots: ^[Snapshot]) -> [String] IOError! {
 }
 
 run: fn() {
-    ^snapshots: open_snapshots([String]{"main.jet", "package.jet", "data.txt"})
+    ^snapshots: open_snapshots([String]{"main.jet", "package.jet", "data.txt"})!
     present: count_present(snapshots)
     loop round in 0..<2 {
-        lines: contents(snapshots) ?? panic("contents: {err}")
-        loop line in lines -> print("{round} {line}")
+        lines: contents(^snapshots) !! panic("contents: {err}")
+        loop line in lines { print("{round} {line}") }
     }
     lease: Lease{snapshots: snapshots, count: present}
     print("lease holds {lease.snapshots.len()} of {lease.count}")

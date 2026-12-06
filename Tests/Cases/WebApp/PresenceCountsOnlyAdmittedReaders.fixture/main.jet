@@ -40,10 +40,10 @@ ViewError: enum {
     Unreadable,
 }
 
-task_screen: fn(view: TaskView) -> Int Never! { view.id }
+task_screen: fn(view: TaskView) -> Int { view.id }
 
 members_in: fn(store: db.Store) -> db.Table<MemberKey, Member> {
-    store.table("members", key: fn(row: Member) { MemberKey{project: row.project, account: row.account} })
+    store.table("members", key: fn(row: Member) { MemberKey{project: row.project, account: row.account.copy()} })
 }
 
 tasks_in: fn(store: db.Store) -> db.Table<Int, Task> {
@@ -59,7 +59,7 @@ account_of: fn(who: db.Who) -> auth.AccountID? {
 }
 
 // Members of a task's project read it; no one else does.
-task_policy: fn(row: Task, op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
+task_policy: fn(row: Task, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read, State]> Bool db.DBError! {
     account: account_of(who) ?? return Ok(false)
     if members_in(store).get(MemberKey{project: row.project, account: account}) == {
         .Val(_) -> Ok(true)
@@ -82,7 +82,7 @@ remember: fn(store: db.Store) {
 }
 
 opened: fn() -> db.Store {
-    ^stores: STORE.guard_edit()
+    stores: STORE.guard_edit()
     store: stores.value.store ?? panic("the store is open")
     store.copy()
 }
@@ -94,14 +94,14 @@ members: fn() -> db.Table<MemberKey, Member> { members_in(opened()) }
 // The accounts that have task `id` open, for a caller whose read of the task
 // passed its policy: the method reads the row first, so a refused caller
 // returns before it asks.
-viewers: fn(id: Int) -[DB.Read]> String ViewError! {
+viewers: fn(id: Int) -[DB.Read, State]> String ViewError! {
     if tasks().get(id) == {
         .Val(_) -> {}
         .None -> return Err(ViewError.NotFound)
         .Err(_) -> return Err(ViewError.Unreadable)
     }
     ^names: [String]{}
-    loop account in app.presence(TaskView{id: id}) -> names.push("{account}")
+    loop account in app.presence(TaskView{id: id}) { names.push("{account}") }
     Ok("[{names.join(", ")}]")
 }
 
@@ -128,7 +128,7 @@ wrote: fn(result: Member db.DBError!) -> String {
     }
 }
 
-left: fn(key: MemberKey) -[DB.Read, DB.Write]> String {
+left: fn(key: MemberKey) -[DB.Read, DB.Replace, State]> String {
     if members().delete(key) == {
         .Ok(_) -> "ok"
         .Err(failure) -> failure.message()
@@ -140,14 +140,14 @@ run: fn() {
     remember(db.open_memory())
     print("ann joins: {wrote(members().add(Member{project: 1, account: auth.AccountID.from_string("ann")}))}")
     print("ben joins: {wrote(members().add(Member{project: 1, account: auth.AccountID.from_string("ben")}))}")
-    _: tasks_in(opened()).add(Task{id: 1, project: 1, title: "ship the beta"}) ?? panic("the task is added")
+    _: tasks_in(opened()).add(Task{id: 1, project: 1, title: "ship the beta"}) !! panic("the task is added")
 
-    ann: bind("ann")
+    ann: bind("ann")!
     print("ann opens task 1 and sees {shown(app.state(ann))}")
-    eve: bind("eve")
+    eve: bind("eve")!
     print("eve, no member, opens task 1: {shown(app.state(eve))}")
     print("ann sees {shown(app.state(ann))}")
-    ben: bind("ben")
+    ben: bind("ben")!
     print("ben opens task 1 and sees {shown(app.state(ben))}")
     print("ann sees {shown(app.state(ann))}")
 

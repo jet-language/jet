@@ -11,16 +11,25 @@
 // compiler-internal names are skipped.
 use jet_foundation.[
     Type,
+    TypeID,
+    InternerDelta,
+    interner,
+    name_intern,
+    name_table_sized,
+    type_is_none,
+    types_view,
 ]
 
 SEMA_TODO_CANDIDATE_LIMIT: 8
 
-sema_todo_candidates: fn(expected: Type?, check: SemaBodyCheck) -> [String] Never! {
-    goal: expected ?? return [String]{}
+sema_todo_candidates: fn(type_delta: ^[InternerDelta], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [String] {
+    goal: TypeID{id: expected.id}
+    if type_is_none(goal) { return [String]{} }
     owner: sema_scope_function_owner_key(check.scopes)
-    // The bindings met so far, nearest first; a later binding of a name met
-    // already is shadowed.
-    ^met: [Int]{}
+    // The names of the bindings met so far, nearest first; a later binding of
+    // a name met already is shadowed. Interned to ids, so each binding costs
+    // one probe rather than a scan of every binding met before it.
+    ^met: name_table_sized(16)
     ^locals: [Int]{}
     ^params: [Int]{}
     ^own: [String]{}
@@ -34,31 +43,35 @@ sema_todo_candidates: fn(expected: Type?, check: SemaBodyCheck) -> [String] Neve
         frames.push(frame)
         frame = check.scopes.frames[frame].parent
     }
-    if check.scopes.frames.len() > 0 && !frames.contains(0) -> frames.push(0)
+    if check.scopes.frames.len() > 0 && !frames.contains(0) { frames.push(0) }
     loop visible in frames {
         loop back in 0..<check.scopes.bindings.len() {
             index: check.scopes.bindings.len() - 1 - back
             binding: check.scopes.bindings[index]
-            if binding.frame != visible || binding.compiler_builtin -> next
+            if binding.frame != visible || binding.compiler_builtin { skip }
             name: binding.symbol.name
-            if name == "" || name == "_" || name.starts_with("__") || name.starts_with("@") || sema_todo_candidates_met(check.scopes, met, name) {
-                next
+            if name == "" || name == "_" || name.starts_with("__") || name.starts_with("@") || name.starts_with("\u{0}") {
+                skip
             }
-            met.push(index)
-            ty: sema_scope_binding_type(check.environment.*, check.scopes, index) ?? next
+            // Interning a name met already adds no id.
+            met_before: met.texts.len()
+            _: name_intern(^met, name)
+            if met.texts.len() == met_before { skip }
+            ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
+            if type_is_none(ty) { skip }
             if binding.symbol.kind == {
                 .Local -> {
-                    if sema_type_assignable(goal, ty) -> locals.push(index)
+                    if sema_type_assignable(program.registration_graph.interner, type_delta, goal, ty) { locals.push(index) }
                 }
                 .Parameter -> {
-                    if sema_type_assignable(goal, ty) -> params.insert(0, index)
+                    if sema_type_assignable(program.registration_graph.interner, type_delta, goal, ty) { params.insert(0, index) }
                 }
                 .Function | .Import | .Foreign -> {
-                    if binding.key == owner || name == check.environment.function_name -> next
+                    if binding.key == owner || name == (check.scopes.location_function ?? environment.function_name) { skip }
                     // A call's value is the function's result, or its success
                     // type when its failure travels the caller's failure path.
-                    if ty == .Fn(arguments, ret, _, _, _, _) && ret == .Val(result) && (sema_type_assignable(goal, result) || sema_type_assignable(goal, sema_fn_return_success(result))) {
-                        call: if arguments.len() == 0 -> "{name}()" else -> "{name}(…)"
+                    if types_view(program.registration_graph.interner, type_delta, ty) == .Fn(arguments, ret, _, _, _, _) && !type_is_none(ret) && (sema_type_assignable(program.registration_graph.interner, type_delta, goal, ret) || sema_type_assignable(program.registration_graph.interner, type_delta, goal, sema_fn_return_success(program.registration_graph.interner, type_delta, ret))) {
+                        call: if arguments.len() == 0 { "{name}()" } else { "{name}(…)" }
                         if binding.symbol.module_identity == check.scopes.module_identity {
                             own.push(call)
                         } else { imported.push(call) }
@@ -70,23 +83,15 @@ sema_todo_candidates: fn(expected: Type?, check: SemaBodyCheck) -> [String] Neve
     }
     ^ranked: [String]{}
     loop index in locals.concat(params) {
-        if ranked.len() == SEMA_TODO_CANDIDATE_LIMIT -> return ranked
+        if ranked.len() == SEMA_TODO_CANDIDATE_LIMIT { return ranked }
         // copy: the goal row keeps the name past the scope table it is read
         // from.
         ranked.push(check.scopes.bindings[index].symbol.name.copy())
     }
     own.sort()
     imported.sort()
-    ranked.extend(own.move())
-    ranked.extend(imported.move())
-    loop ranked.len() > SEMA_TODO_CANDIDATE_LIMIT -> _: ranked.pop()
+    ranked.extend(^^own)
+    ranked.extend(^^imported)
+    loop ranked.len() > SEMA_TODO_CANDIDATE_LIMIT { _: ranked.pop() }
     ranked
-}
-
-// Whether a binding met already, so nearer in scope, has this name.
-sema_todo_candidates_met: fn(scopes: SemaScopeTable, met: [Int], name: String) -> Bool Never! {
-    loop index in met {
-        if scopes.bindings[index].symbol.name == name -> return true
-    }
-    false
 }

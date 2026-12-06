@@ -1,0 +1,320 @@
+// The grammar arm of the sync grammar pair
+// (Tools/Perf/GrammarPair.jet): the pair's corpus read N times, one document
+// per corpus line, through the MapBody, ListBody and CounterBody `Grammar`
+// literals of Core/App/Syntax/SyncDocument.jet, then judged as core.app's
+// `sync_document_parse` does: names, sizes, duplicates and count ranges
+// checked and the document required in canonical form. Hand/main.jet runs
+// the hand-written body reader those grammars replaced, and both print the
+// same digest.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+    unicode: core.text
+}
+
+// copy: Core/App/Syntax/SyncDocument.jet `MapBody`, `ListBody`,
+// `CounterBody`, `SyncBodyPair`, `SyncBodyCount`, `unescape`, `map_body`,
+// `list_body` and `counter_body`.
+MapBody: Grammar{
+        map_body  : (entries+=map_entry (',' entries+=map_entry)*)? EOF ;
+        map_entry : key=TEXT '=' item=TEXT? ;
+
+        TEXT      : ([^\\,=|:\/] | '\\' [\\,=|:\/])+ ;
+}
+
+ListBody: Grammar{
+        list_body  : (items+=list_entry ('|' items+=list_entry)*)? EOF ;
+        list_entry : replica=TEXT ':' item=TEXT? ;
+
+        TEXT       : ([^\\,=|:\/] | '\\' [\\,=|:\/])+ ;
+}
+
+CounterBody: Grammar{
+        counter_body  : (counts+=counter_entry (',' counts+=counter_entry)*)? EOF ;
+        counter_entry : replica=TEXT '=' '+' positive=DIGITS '/' '-' negative=DIGITS ;
+
+        TEXT          : ([^\\,=|:\/] | '\\' [\\,=|:\/])+ ;
+        DIGITS        : [0-9]+ ;
+}
+
+/// One body entry as read, its escapes removed: a map's key and value, or a
+/// list's replica and item.
+SyncBodyPair: struct {
+    first: String,
+    second: String,
+}
+
+/// One counter entry as read: its replica, escapes removed, and the decimal
+/// digits of its positive and negative counts.
+SyncBodyCount: struct {
+    replica: String,
+    positive: String,
+    negative: String,
+}
+
+// `text` without the `\` of each escape. The grammar has checked that every
+// `\` escapes the scalar after it.
+unescape: fn(text: String) -> String {
+    if !text.contains("\\") { return text.copy() }
+    raw: text.bytes()
+    ^out: [U8]{}
+    ^at: 0
+    loop at < raw.len() {
+        if raw[at] == (U8{92}) { at += 1 }
+        out.push(raw[at])
+        at += 1
+    }
+    String.from_bytes(out) !! panic("unescape: Core-built text is not UTF-8: {err:Debug}")
+}
+
+/// The entries of a `SyncMap(…)` body, or None when the body does not read.
+map_body: fn(body: String) -> [SyncBodyPair]? {
+    parsed: MapBody.parse(body) !! return None
+    ^out: [SyncBodyPair]{}
+    loop entry in parsed.entries {
+        out.push(SyncBodyPair{first: unescape(entry.key), second: unescape(entry.item ?? "")})
+    }
+    Val(out)
+}
+
+/// The items of a `SyncList(…)` body, or None when the body does not read.
+list_body: fn(body: String) -> [SyncBodyPair]? {
+    parsed: ListBody.parse(body) !! return None
+    ^out: [SyncBodyPair]{}
+    loop entry in parsed.items {
+        out.push(SyncBodyPair{first: unescape(entry.replica), second: unescape(entry.item ?? "")})
+    }
+    Val(out)
+}
+
+/// The counts of a `PNCounter(…)` body, or None when the body does not read.
+counter_body: fn(body: String) -> [SyncBodyCount]? {
+    parsed: CounterBody.parse(body) !! return None
+    ^out: [SyncBodyCount]{}
+    loop entry in parsed.counts {
+        out.push(SyncBodyCount{replica: unescape(entry.replica), positive: entry.positive, negative: entry.negative})
+    }
+    Val(out)
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: core.app's SyncDocument limits.
+SYNC_MAX_DOCUMENT: 4194304
+SYNC_MAX_TEXT: 1048576
+SYNC_MAX_ENTRIES: 100000
+SYNC_MAX_REPLICAS: 4096
+SYNC_MAX_INT: 9223372036854775807
+
+// copy: core.app `sync_document_parse`, `SyncPair`, `SyncCount`, the
+// `sync_map_*`, `sync_list_*` and `sync_counter_*` readers and printers,
+// `sync_pair_insert`, `sync_document_body`, `sync_token_valid`,
+// `sync_is_separator` and `sync_escape`.
+sync_document_parse: fn(value: String) -> String? {
+    if value == "" || value.trim() != value || value.len() > SYNC_MAX_DOCUMENT || unicode.has_control(value) {
+        return None
+    }
+    if !value.ends_with(")") { return None }
+    if value.starts_with("SyncText(") { return Val(value.copy()) }
+    ^canonical: ""
+    if value.starts_with("SyncMap(") {
+        canonical = sync_map_show(sync_map_entries(value) ?? return None)
+    } else if value.starts_with("SyncList(") {
+        canonical = sync_list_show(sync_list_items(value) ?? return None)
+    } else if value.starts_with("PNCounter(") {
+        canonical = sync_counter_show(sync_counter_entries(value) ?? return None)
+    } else { return None }
+    if canonical != value { return None }
+    Val(canonical)
+}
+
+SyncPair: struct {
+    first: String,
+    second: String,
+}
+
+SyncCount: struct {
+    positive: Int,
+    negative: Int,
+}
+
+sync_map_show: fn(entries: [String:String]) -> String {
+    ^keys: [String]{}
+    loop key in entries.keys() { keys.push(key) }
+    keys.sort()
+    ^shown: [String]{}
+    loop key in keys {
+        value: entries.get(key) ?? skip
+        shown.push("{sync_escape(key)}={sync_escape(value)}")
+    }
+    "SyncMap({shown.join(",")})"
+}
+
+// `items` with `item` in (first, second) order; None when already present.
+sync_pair_insert: fn(items: [SyncPair], item: SyncPair) -> [SyncPair]? {
+    ^out: [SyncPair]{}
+    ^placed: false
+    loop existing in items {
+        if existing.first == item.first && existing.second == item.second { return None }
+        later: if existing.first == item.first { existing.second > item.second } else { existing.first > item.first }
+        if !placed && later {
+            out.push(item.copy())
+            placed = true
+        }
+        out.push(existing.copy())
+    }
+    if !placed { out.push(item.copy()) }
+    Val(out)
+}
+
+sync_list_show: fn(items: [SyncPair]) -> String {
+    ^shown: [String]{}
+    loop item in items { shown.push("{sync_escape(item.first)}:{sync_escape(item.second)}") }
+    "SyncList({shown.join("|")})"
+}
+
+sync_counter_show: fn(counts: [String:SyncCount]) -> String {
+    ^replicas: [String]{}
+    loop replica in counts.keys() { replicas.push(replica) }
+    replicas.sort()
+    ^shown: [String]{}
+    loop replica in replicas {
+        count: counts.get(replica) ?? skip
+        shown.push("{sync_escape(replica)}=+{count.positive}/-{count.negative}")
+    }
+    "PNCounter({shown.join(",")})"
+}
+
+sync_document_body: fn(value: String, prefix: String) -> String? {
+    if !value.starts_with(prefix) || !value.ends_with(")") || value.len() < prefix.len() + 1 {
+        return None
+    }
+    Val(value.slice(prefix.len(), value.len() - 1))
+}
+
+sync_token_valid: fn(value: String) -> Bool {
+    value.trim() != "" && value.len() <= SYNC_MAX_TEXT && !unicode.has_control(value)
+}
+
+sync_is_separator: fn(scalar: String) -> Bool {
+    scalar == "," || scalar == "=" || scalar == "|" || scalar == ":" || scalar == "/"
+}
+
+sync_escape: fn(value: String) -> String {
+    ^out: ""
+    loop scalar in unicode.scalars(value) {
+        if scalar == "\\" || sync_is_separator(scalar) { out = "{out}\\" }
+        out = "{out}{scalar}"
+    }
+    out
+}
+
+sync_map_entries: fn(value: String) -> [String:String]? {
+    body: sync_document_body(value, "SyncMap(") ?? return None
+    ^entries: [String:String]{}
+    loop pair in map_body(body) ?? return None {
+        if !sync_token_valid(pair.first) || pair.second.len() > SYNC_MAX_TEXT || entries.get(pair.first) != .None {
+            return None
+        }
+        _: entries.add(pair.first, pair.second)
+    }
+    Val(entries)
+}
+
+sync_list_items: fn(value: String) -> [SyncPair]? {
+    body: sync_document_body(value, "SyncList(") ?? return None
+    ^items: [SyncPair]{}
+    loop pair in list_body(body) ?? return None {
+        if !sync_token_valid(pair.first) || pair.second.len() > SYNC_MAX_TEXT { return None }
+        items = sync_pair_insert(items, SyncPair{first: pair.first, second: pair.second}) ?? return None
+    }
+    if items.len() > SYNC_MAX_ENTRIES { return None }
+    Val(items)
+}
+
+sync_counter_entries: fn(value: String) -> [String:SyncCount]? {
+    body: sync_document_body(value, "PNCounter(") ?? return None
+    ^counts: [String:SyncCount]{}
+    loop entry in counter_body(body) ?? return None {
+        positive: Int.parse(entry.positive) !! return None
+        negative: Int.parse(entry.negative) !! return None
+        if !sync_token_valid(entry.replica) || counts.get(entry.replica) != .None { return None }
+        _: counts.add(entry.replica, SyncCount{positive: positive, negative: negative})
+    }
+    if counts.len() > SYNC_MAX_REPLICAS { return None }
+    // The checked total of positive minus negative counts must stay an Int.
+    ^total: 0
+    loop replica in counts.keys() {
+        count: counts.get(replica) ?? skip
+        if total > 0 && count.positive > SYNC_MAX_INT - total { return None }
+        total += count.positive
+        if total < 0 && count.negative > SYNC_MAX_INT + total + 1 { return None }
+        total -= count.negative
+    }
+    Val(counts)
+}
+
+// copy: Hand/main.jet `corpus_lines`, `read_all`, `scalars_in`, `mix`,
+// `digest` and `run`.
+corpus_lines: fn(text: String) -> [String] {
+    ^lines: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [String?] {
+    ^out: [String?]{}
+    loop line in lines { out.push(sync_document_parse(line)) }
+    out
+}
+
+// The scalars of the canonical documents read: each pass counts them, so none
+// is dead work.
+scalars_in: fn(rows: [String?]) -> Int {
+    ^count: 0
+    loop row in rows { count += (row ?? "").len() }
+    count
+}
+
+// A polynomial hash of one text's bytes, folded into `hash`, with a
+// separator so that adjacent texts cannot trade bytes.
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [String?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        if row == {
+            .Val(doc) -> { hash = mix(hash, doc) }
+            .None -> {
+                refused += 1
+                hash = mix(hash, "refused")
+            }
+        }
+    }
+    "documents {rows.len()} refused {refused} scalars {scalars_in(rows)} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(text)
+    first: read_all(lines)
+    per_pass: scalars_in(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += scalars_in(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

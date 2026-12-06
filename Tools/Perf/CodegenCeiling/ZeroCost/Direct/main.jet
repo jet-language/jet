@@ -27,13 +27,13 @@ churn: fn(n: Int) -> Int {
             words: bytes.cast<I64>()
             first: 0
             last: count - 1
-            if first < 0 || first >= count -> panic("word {first} is outside {count}")
+            if first < 0 || first >= count { panic("word {first} is outside {count}") }
             mem.volatile_write(words.offset(first), I64{i})
-            if last < 0 || last >= count -> panic("word {last} is outside {count}")
+            if last < 0 || last >= count { panic("word {last} is outside {count}") }
             mem.volatile_write(words.offset(last), I64{count})
-            if first < 0 || first >= count -> panic("word {first} is outside {count}")
+            if first < 0 || first >= count { panic("word {first} is outside {count}") }
             read_first: words.offset(first).*
-            if last < 0 || last >= count -> panic("word {last} is outside {count}")
+            if last < 0 || last >= count { panic("word {last} is outside {count}") }
             total = wrapping(total + read_first + words.offset(last).*)
             mem.free_raw(bytes)
         }
@@ -56,13 +56,13 @@ grow: fn(n: Int) -> Int {
                 bytes = fresh
                 count *= 2
             }
-            if used < 0 || used >= count -> panic("word {used} is outside {count}")
+            if used < 0 || used >= count { panic("word {used} is outside {count}") }
             mem.volatile_write(bytes.cast<I64>().offset(used), I64{i})
             used += 1
         }
         words: bytes.cast<I64>()
         loop at in 0..<used {
-            if at < 0 || at >= count -> panic("word {at} is outside {count}")
+            if at < 0 || at >= count { panic("word {at} is outside {count}") }
             total = wrapping(total + words.offset(at).*)
         }
         mem.free_raw(bytes)
@@ -82,7 +82,7 @@ scan: fn(n: Int) -> Int {
         loop pass in 0..<n {
             mem.fill<I64>(a, I64{pass}, WORDS)
             at: pass & WORDS - 1
-            if at < 0 || at >= WORDS -> panic("word {at} is outside {WORDS}")
+            if at < 0 || at >= WORDS { panic("word {at} is outside {WORDS}") }
             mem.volatile_write(a.offset(at), I64{-1})
             ^same: true
             loop word in 0..<WORDS {
@@ -91,7 +91,7 @@ scan: fn(n: Int) -> Int {
                     break
                 }
             }
-            if same -> total = wrapping(total + 1)
+            if same { total = wrapping(total + 1) }
             mem.copy<I64>(b, a, WORDS)
             same = true
             loop word in 0..<WORDS {
@@ -100,8 +100,8 @@ scan: fn(n: Int) -> Int {
                     break
                 }
             }
-            if same -> total = wrapping(total + 1)
-            loop word in 0..<WORDS -> total = wrapping(total + b.offset(word).*)
+            if same { total = wrapping(total + 1) }
+            loop word in 0..<WORDS { total = wrapping(total + b.offset(word).*) }
         }
         mem.free_raw(a_bytes)
         mem.free_raw(b_bytes)
@@ -117,7 +117,7 @@ tally: fn(n: Int) -> Int {
         loop round in 0..<ROUNDS {
             total = wrapping(total + word.add(I64{round & 31}))
             seen: word.load()
-            if word.compare_exchange(seen, wrapping(seen + 1)) -> total = wrapping(total + 1)
+            if word.compare_exchange(seen, wrapping(seen + 1)) { total = wrapping(total + 1) }
         }
         word.store(0)
     }
@@ -128,19 +128,19 @@ tally: fn(n: Int) -> Int {
 pages: fn(n: Int) -> Int {
     ^total: I64{0}
     loop i in 0..<n {
-        region: mem.Region.reserve(PAGE_BYTES) ?? panic("no mapping")
+        region: mem.Region.reserve(PAGE_BYTES) !! panic("no mapping")
         count: PAGE_BYTES /% 8
         #Unsafe("each index is checked against the mapping's `count` words, and the region stays mapped until its close") {
             words: mem.Ptr<I64>.from_addr(region.address())
             last: count - 1
             at: i & last
-            if at < 0 || at >= count -> panic("word {at} is outside {count}")
+            if at < 0 || at >= count { panic("word {at} is outside {count}") }
             mem.volatile_write(words.offset(at), I64{i})
-            if last < 0 || last >= count -> panic("word {last} is outside {count}")
+            if last < 0 || last >= count { panic("word {last} is outside {count}") }
             mem.volatile_write(words.offset(last), I64{last})
-            if at < 0 || at >= count -> panic("word {at} is outside {count}")
+            if at < 0 || at >= count { panic("word {at} is outside {count}") }
             read_at: words.offset(at).*
-            if last < 0 || last >= count -> panic("word {last} is outside {count}")
+            if last < 0 || last >= count { panic("word {last} is outside {count}") }
             total = wrapping(total + read_at + words.offset(last).*)
         }
         close(region)
@@ -152,14 +152,14 @@ NAMES: [String]{"churn", "grow", "scan", "tally", "pages"}
 
 run: fn(args: Args) {
     work: [fn(Int) -> Int]{churn, grow, scan, tally, pages}
-    loop index in 0..<work.len() -> print("{NAMES[index]} {work[index](args.n)}")
-    count: if args.n > 0 -> args.n else -> 1
+    loop index in 0..<work.len() { print("{NAMES[index]} {work[index](args.n)}") }
+    count: if args.n > 0 { args.n } else { 1 }
     ^total: I64{0}
     #Unsafe("the block holds `count` words, each index is below `count`, and the block is released once, at the end") {
         bytes: mem.alloc_raw(count * 8, 8) ?? panic("no memory")
         words: bytes.cast<I64>()
         mem.fill<I64>(words, I64{3}, count)
-        loop at in 0..<count -> total = wrapping(total + words.offset(at).*)
+        loop at in 0..<count { total = wrapping(total + words.offset(at).*) }
         print("run {total}")
         mem.free_raw(bytes)
     }

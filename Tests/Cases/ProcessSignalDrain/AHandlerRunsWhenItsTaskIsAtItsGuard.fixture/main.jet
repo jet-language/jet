@@ -27,7 +27,7 @@ DEEPEST: 16777216
 dive: fn(n: Int, pid: Int, signal: Int) -> Int {
     if n == 0 {
         #Unsafe("the program signals itself: 0 only checks that it may, SIGINT is the subscribed signal") {
-            sys.kill(pid, signal) ?? panic("kill {signal}: {err}")
+            sys.kill(pid, signal) !! panic("kill {signal}: {err}")
         }
         return 1
     }
@@ -37,14 +37,14 @@ dive: fn(n: Int, pid: Int, signal: Int) -> Int {
 // The recursion in a task its next statement joins, so it runs on this
 // thread, the one the process signal reaches, on its own fiber stack.
 descend: fn(depth: Int, signal: Int) {
-    subscription: process.signals([ProcessSignal]{.Int}) ?? panic("process.signals refused Int: {err}")
+    subscription: process.signals([ProcessSignal]{.Int}) !! panic("process.signals refused Int: {err}")
     pid: process.current_pid()
-    task.group deep {
-        diver: task dive(depth, pid, signal)
-        ^_: diver.join() ?? panic("the recursion did not finish")
+    deep: #Task(.Group) {
+        diver: #Task dive(depth, pid, signal)
+        ^_: diver.join() !! panic("the recursion did not finish")
     }
     if signal != 0 {
-        received: subscription.receiver.receive() ?? panic("the subscription closed before the signal")
+        received: subscription.receiver.receive() !! panic("the subscription closed before the signal")
         print("the handler ran: {received == .Int}")
     }
     subscription.close()
@@ -52,18 +52,18 @@ descend: fn(depth: Int, signal: Int) {
 
 // Whether a copy of this program survives `dive depth`.
 survives: fn(program: String, depth: Int) -> Bool {
-    receipt: process.cmd([String]{program, "dive", "{depth}"}).run() ?? panic("the copy did not start: {err}")
+    receipt: process.cmd([String]{program, "dive", "{depth}"}).run() !! panic("the copy did not start: {err}")
     receipt.success
 }
 
 run: fn() {
     arguments: process.args()
     if arguments.len() == 2 {
-        depth: Int.parse(arguments[1]) ?? panic("depth {arguments[1]}: {err}")
-        if arguments[0] == "dive" -> descend(depth, 0) else -> descend(depth, 2)
+        depth: Int.parse(arguments[1]) !! panic("depth {arguments[1]}: {err}")
+        if arguments[0] == "dive" { descend(depth, 0)! } else { descend(depth, 2)! }
         return
     }
-    sys.set_memory_limit(Val(SPACE), None) ?? panic("set_memory_limit: {err}")
+    sys.set_memory_limit(Val(SPACE), None) !! panic("set_memory_limit: {err}")
     program: sys.executable()
     // The deepest surviving depth lies in [low, high).
     ^low: 0
@@ -72,12 +72,12 @@ run: fn() {
         low = high
         high *= 2
     }
-    if high > DEEPEST -> panic("{low} levels never reached the stack's guard")
+    if high > DEEPEST { panic("{low} levels never reached the stack's guard") }
     loop high - low > 1 {
         middle: low + (high - low) /% 2
-        if survives(program, middle) -> low = middle else -> high = middle
+        if survives(program, middle) { low = middle } else { high = middle }
     }
-    receipt: process.cmd([String]{program, "raise", "{low}"}).run() ?? panic("the copy did not start: {err}")
+    receipt: process.cmd([String]{program, "raise", "{low}"}).run() !! panic("the copy did not start: {err}")
     print(receipt.output.trim_end())
     print("raised at the guard, exit {process.exit_status(receipt)}")
 }

@@ -443,11 +443,11 @@ Connection: struct {
     // Pixels per logical unit of the display the window is on.
     scale: fn(self) -> Float { Float{self.scale120} / 120.0 }
 
-    failure: fn(self) -> UIError? { self.failure }
+    failure: fn(self) -> UIError? { self.failure.copy() }
 
     // A descriptor whose write wakes the frame loop: a duplicate of the
     // write end of the window's wake pipe, None when it can't be made.
-    waker: fn(self) -[Env]> sys.Fd? { Val(self.wake_write.duplicate() ?? return None) }
+    waker: fn(self) -[Env]> sys.Fd? { Val(self.wake_write.duplicate() !! return None) }
 
     // The current frame's predicted presentation time since the first
     // frame's, and the step from the frame before, in nanoseconds.
@@ -475,17 +475,17 @@ Connection: struct {
 
 spans: fn(intervals: [Int], refresh: Int) -> [Int] {
     ^counts: [Int]{0, 0, 0, 0}
-    if refresh <= 0 -> return counts
+    if refresh <= 0 { return counts }
     loop interval in intervals {
         spanned: (interval + refresh /% 2) /% refresh
-        slot: if spanned <= 1 -> 0 else -> min_int(spanned - 1, 3)
+        slot: if spanned <= 1 { 0 } else { min_int(spanned - 1, 3) }
         counts[slot] = counts[slot] + 1
     }
     counts
 }
 
 percentile: fn(samples: [Int], percent: Int) -> Int {
-    if samples.len() == 0 -> return 0
+    if samples.len() == 0 { return 0 }
     ^sorted: samples.copy()
     sorted.sort()
     count: sorted.len()
@@ -503,19 +503,19 @@ sys_get: fn(name: String) -[Env]> String { sys.get(name) ?? "" }
 // scale of the display it is on.
 connect: fn(width: Int, height: Int, title: String) -[Env, Net, Time]> Connection UIError! {
     display: sys_get("WAYLAND_DISPLAY")
-    if display == "" -> return Err(UIError.NoDisplay)
+    if display == "" { return Err(UIError.NoDisplay) }
     runtime: sys_get("XDG_RUNTIME_DIR")
     if !display.starts_with("/") && runtime == "" {
         return Err(UIError.Connect("XDG_RUNTIME_DIR is not set"))
     }
-    path: if display.starts_with("/") -> display else -> "{runtime}/{display}"
-    stream: net.unix_connect(path) ?? return Err(UIError.Connect("{path}: {err}"))
-    ^wake: sys.open_pipe() ?? return Err(UIError.Protocol("opening the window's wake pipe failed: {err}"))
+    path: if display.starts_with("/") { display } else { "{runtime}/{display}" }
+    stream: net.unix_connect(path) !! return Err(UIError.Connect("{path}: {err:Debug}"))
+    ^wake: sys.open_pipe() !! return Err(UIError.Protocol("opening the window's wake pipe failed: {err:Debug}"))
     wake_write: wake.pop() ?? return Err(UIError.Protocol("opening the window's wake pipe gave no write end"))
     wake_read: wake.pop() ?? return Err(UIError.Protocol("opening the window's wake pipe gave no read end"))
     // Replaced by the first `allocate`; a page until then.
-    memory: sys.shared_memory(4096) ?? return Err(UIError.Protocol("allocating window buffers failed: {err}"))
-    chrome_memory: sys.shared_memory(4096) ?? return Err(UIError.Protocol("allocating window buffers failed: {err}"))
+    memory: sys.shared_memory(4096) !! return Err(UIError.Protocol("allocating window buffers failed: {err:Debug}"))
+    chrome_memory: sys.shared_memory(4096) !! return Err(UIError.Protocol("allocating window buffers failed: {err:Debug}"))
     look: frame.FrameLook{
         title: title.copy(),
         active: true,
@@ -689,74 +689,74 @@ connect: fn(width: Int, height: Int, title: String) -[Env, Net, Time]> Connectio
         wake_write: wake_write,
         woken: false,
     }
-    c.registry = new_id(c)
-    request(c, DISPLAY, 1, words([Int]{c.registry}))
-    roundtrip(c)
+    c.registry = new_id(^c)
+    request(^c, DISPLAY, 1, words([Int]{c.registry}))
+    roundtrip(^c)
     // The binds made while the globals arrived reach the compositor here,
     // and so do the wl_shm formats.
-    roundtrip(c)
-    if c.failure == .Val(failure) -> return Err(failure)
+    roundtrip(^c)
+    if c.failure == .Val(failure) { return Err(failure) }
     if c.compositor == 0 {
         return Err(UIError.Unsupported("the compositor offers no wl_compositor"))
     }
-    if c.shm == 0 -> return Err(UIError.Unsupported("the compositor offers no wl_shm"))
-    if c.wm_base == 0 -> return Err(UIError.Unsupported("the compositor offers no xdg_wm_base"))
-    c.surface = new_id(c)
-    request(c, c.compositor, 0, words([Int]{c.surface}))
-    c.xdg_surface = new_id(c)
-    request(c, c.wm_base, 2, words([Int]{c.xdg_surface, c.surface}))
-    c.toplevel = new_id(c)
-    request(c, c.xdg_surface, 1, words([Int]{c.toplevel}))
-    request(c, c.toplevel, 2, text_argument(title))
-    request(c, c.toplevel, 3, text_argument(DEFAULT_APP_ID))
+    if c.shm == 0 { return Err(UIError.Unsupported("the compositor offers no wl_shm")) }
+    if c.wm_base == 0 { return Err(UIError.Unsupported("the compositor offers no xdg_wm_base")) }
+    c.surface = new_id(^c)
+    request(^c, c.compositor, 0, words([Int]{c.surface}))
+    c.xdg_surface = new_id(^c)
+    request(^c, c.wm_base, 2, words([Int]{c.xdg_surface, c.surface}))
+    c.toplevel = new_id(^c)
+    request(^c, c.xdg_surface, 1, words([Int]{c.toplevel}))
+    request(^c, c.toplevel, 2, text_argument(title))
+    request(^c, c.toplevel, 3, text_argument(DEFAULT_APP_ID))
     // The taskbar shows Jet's mark until the program names its own icon.
-    set_icon(c, jet_icon()) ?? ()
+    set_icon(^c, jet_icon()) !! ()
     // Fractional scaling: the compositor names the scale in 120ths and
     // the viewport maps the pixel-sized buffer onto the logical size.
     if c.fractional_manager != 0 && c.viewporter != 0 {
-        c.fractional = new_id(c)
-        request(c, c.fractional_manager, 1, words([Int]{c.fractional, c.surface}))
-        c.viewport = new_id(c)
-        request(c, c.viewporter, 1, words([Int]{c.viewport, c.surface}))
+        c.fractional = new_id(^c)
+        request(^c, c.fractional_manager, 1, words([Int]{c.fractional, c.surface}))
+        c.viewport = new_id(^c)
+        request(^c, c.viewporter, 1, words([Int]{c.viewport, c.surface}))
     }
     if c.subcompositor != 0 {
         // Jet's frame: the chrome surface, a subsurface below the content.
-        c.chrome = new_id(c)
-        request(c, c.compositor, 0, words([Int]{c.chrome}))
-        c.chrome_subsurface = new_id(c)
-        request(c, c.subcompositor, 1, words([Int]{c.chrome_subsurface, c.chrome, c.surface}))
-        request(c, c.chrome_subsurface, 3, words([Int]{c.surface}))
+        c.chrome = new_id(^c)
+        request(^c, c.compositor, 0, words([Int]{c.chrome}))
+        c.chrome_subsurface = new_id(^c)
+        request(^c, c.subcompositor, 1, words([Int]{c.chrome_subsurface, c.chrome, c.surface}))
+        request(^c, c.chrome_subsurface, 3, words([Int]{c.surface}))
         if c.viewport != 0 {
-            c.chrome_viewport = new_id(c)
-            request(c, c.viewporter, 1, words([Int]{c.chrome_viewport, c.chrome}))
+            c.chrome_viewport = new_id(^c)
+            request(^c, c.viewporter, 1, words([Int]{c.chrome_viewport, c.chrome}))
         }
         c.framed = true
         // The smallest window the frame fits, title bar included.
-        request(c, c.toplevel, 8, words([Int]{frame.MIN_WIDTH, frame.MIN_HEIGHT}))
+        request(^c, c.toplevel, 8, words([Int]{frame.MIN_WIDTH, frame.MIN_HEIGHT}))
         // Its theme is the desktop's.
-        watch_portal(c)
+        watch_portal(^c)
     }
     if c.decoration_manager != 0 {
-        c.decoration = new_id(c)
-        request(c, c.decoration_manager, 1, words([Int]{c.decoration, c.toplevel}))
+        c.decoration = new_id(^c)
+        request(^c, c.decoration_manager, 1, words([Int]{c.decoration, c.toplevel}))
         // Jet's frame when it can draw one (client_side, 1), else the
         // compositor's (server_side, 2); its answer is the mode used.
-        mode: if c.framed -> 1 else -> 2
-        request(c, c.decoration, 1, words([Int]{mode}))
+        mode: if c.framed { 1 } else { 2 }
+        request(^c, c.decoration, 1, words([Int]{mode}))
     }
-    request(c, c.surface, 6, [U8]{})
-    flush(c)
+    request(^c, c.surface, 6, [U8]{})
+    flush(^c)
     ^waited: 0
     loop !c.configured && c.failure == None && waited < 50 {
-        receive(c, 100000000)
+        receive(^c, 100000000)
         waited += 1
     }
-    if c.failure == .Val(failure) -> return Err(failure)
-    if !c.configured -> return Err(UIError.Protocol("the compositor never configured the window"))
-    chosen_width: if c.pending_width > 0 -> c.pending_width else -> width
-    chosen_height: if c.pending_height > 0 -> max_int(c.pending_height - header_height(c), 1) else -> height
-    allocate(c, chosen_width, chosen_height)
-    if c.failure == .Val(failure) -> return Err(failure)
+    if c.failure == .Val(failure) { return Err(failure) }
+    if !c.configured { return Err(UIError.Protocol("the compositor never configured the window")) }
+    chosen_width: if c.pending_width > 0 { c.pending_width } else { width }
+    chosen_height: if c.pending_height > 0 { max_int(c.pending_height - header_height(c), 1) } else { height }
+    allocate(^c, chosen_width, chosen_height)
+    if c.failure == .Val(failure) { return Err(failure) }
     c.events = [UIEvent]{}
     Ok(c)
 }
@@ -780,15 +780,15 @@ connect: fn(width: Int, height: Int, title: String) -[Env, Net, Time]> Connectio
 // `failure()` says why.
 next_frame: fn(c: ^Connection) -[Env, Net, Time]> [UIEvent] {
     // Uncapped, nothing waits for the callback: read what has arrived.
-    if c.uncapped && c.mapped -> receive(c, 0)
+    if c.uncapped && c.mapped { receive(^c, 0) }
     loop c.failure == None && !c.frame_due && !has_close(c.events) && !urgent(c) {
         // Idle (the last frame presented nothing): ask for a frame once
         // something happens.
         if c.mapped && c.frame_callback == 0 && (c.events.len() > 0 || wants_reshape(c)) {
-            request_frame(c)
+            request_frame(^c)
         }
-        flush(c)
-        receive(c, -1)
+        flush(^c)
+        receive(^c, -1)
     }
     if c.uncapped {
         // Uncapped, a frame is for now: `time` and `delta` follow the
@@ -804,13 +804,13 @@ next_frame: fn(c: ^Connection) -[Env, Net, Time]> [UIEvent] {
         predicted: predict(c)
         refresh: refresh_interval(c)
         c.follows = refresh > 0 && c.first_target >= 0 && predicted <= c.target_ns + 2 * refresh
-        c.target_ns = if c.follows -> c.target_ns + refresh else -> predicted
+        c.target_ns = if c.follows { c.target_ns + refresh } else { predicted }
         // Draw late: wait for the frame's start, reading input meanwhile.
         start: c.target_ns - draw_budget(c) - safety(c)
         loop c.failure == None && !has_close(c.events) && !urgent(c) {
             now: rt.clock_mono_ns()
-            if now >= start -> break
-            receive(c, start - now)
+            if now >= start { break }
+            receive(^c, start - now)
         }
     } else {
         // Idle, or urgent input between callbacks: the frame is for now,
@@ -818,13 +818,13 @@ next_frame: fn(c: ^Connection) -[Env, Net, Time]> [UIEvent] {
         c.target_ns = max_int(rt.clock_mono_ns(), c.target_ns)
         c.follows = false
     }
-    if c.first_target < 0 -> c.first_target = c.target_ns
+    if c.first_target < 0 { c.first_target = c.target_ns }
     previous: c.time_ns
     // The compositor shows a frame `lag` refreshes after the vblank it
     // was committed for; motion follows when it is actually seen.
     c.time_ns = c.target_ns + c.lag * refresh_interval(c) - c.first_target
     c.delta_ns = c.time_ns - previous
-    if c.failure != None && !has_close(c.events) -> c.events.push(UIEvent.Close)
+    if c.failure != None && !has_close(c.events) { c.events.push(UIEvent.Close) }
     // The size and scale the latest configure and scale events asked
     // for apply to this frame.
     if c.failure == None && !has_close(c.events) && wants_reshape(c) {
@@ -832,13 +832,13 @@ next_frame: fn(c: ^Connection) -[Env, Net, Time]> [UIEvent] {
         height: c.height
         logical_width: wanted_width(c)
         logical_height: wanted_height(c)
-        allocate(c, logical_width, logical_height)
+        allocate(^c, logical_width, logical_height)
         if c.width != width || c.height != height {
             c.events.push(UIEvent.Resize{width: c.width, height: c.height})
         }
-        if c.failure != None -> c.events.push(UIEvent.Close)
+        if c.failure != None { c.events.push(UIEvent.Close) }
     }
-    if c.failure == None && !has_close(c.events) && c.drops.len() > 0 -> take_drops(c)
+    if c.failure == None && !has_close(c.events) && c.drops.len() > 0 { take_drops(^c) }
     c.frame_start = rt.clock_mono_ns()
     c.woken = false
     events: c.events.copy()
@@ -851,10 +851,10 @@ next_frame: fn(c: ^Connection) -[Env, Net, Time]> [UIEvent] {
 // wake (`waker`), and a buffer is free to show it in; uncapped, a free
 // buffer alone is enough.
 urgent: fn(c: Connection) -> Bool {
-    if !c.mapped || free_buffer(c) < 0 -> return false
-    if c.uncapped || c.woken || c.drops.len() > 0 -> return true
-    loop event in c.events {
-        if event == {
+    if !c.mapped || free_buffer(c) < 0 { return false }
+    if c.uncapped || c.woken || c.drops.len() > 0 { return true }
+    loop queued_event in c.events {
+        if queued_event == {
             .KeyDown(_) -> return true
             .Text(_) -> return true
             .Compose(_) -> return true
@@ -872,7 +872,7 @@ urgent: fn(c: Connection) -> Bool {
 
 // The refresh interval in nanoseconds, or 0 while unknown.
 refresh_interval: fn(c: Connection) -> Int {
-    if c.refresh_ns > 0 -> c.refresh_ns else -> c.output_refresh_ns
+    if c.refresh_ns > 0 { c.refresh_ns } else { c.output_refresh_ns }
 }
 
 // The vblank a frame starting now can still make: the first one at
@@ -881,10 +881,10 @@ refresh_interval: fn(c: Connection) -> Int {
 predict: fn(c: Connection) -[Time]> Int {
     now: rt.clock_mono_ns()
     refresh: refresh_interval(c)
-    if refresh <= 0 -> return now
-    base: if c.vblank_known -> c.vblank_ns else -> c.callback_at
+    if refresh <= 0 { return now }
+    base: if c.vblank_known { c.vblank_ns } else { c.callback_at }
     earliest: now + draw_budget(c) + safety(c)
-    steps: if earliest <= base -> 1 else -> (earliest - base + refresh - 1) /% refresh
+    steps: if earliest <= base { 1 } else { (earliest - base + refresh - 1) /% refresh }
     base + steps * refresh
 }
 
@@ -892,7 +892,7 @@ predict: fn(c: Connection) -[Time]> Int {
 // latch it: half a refresh at first, widened by each missed frame.
 safety: fn(c: Connection) -> Int {
     half: refresh_interval(c) /% 2
-    if c.safety_ns > half -> c.safety_ns else -> half
+    if c.safety_ns > half { c.safety_ns } else { half }
 }
 
 // The slowest of the recent frames' draw times: frame start to the
@@ -900,7 +900,7 @@ safety: fn(c: Connection) -> Int {
 draw_budget: fn(c: Connection) -> Int {
     ^most: 0
     loop cost in c.costs {
-        if cost > most -> most = cost
+        if cost > most { most = cost }
     }
     most
 }
@@ -908,16 +908,16 @@ draw_budget: fn(c: Connection) -> Int {
 // Asks for a frame callback with a one-pixel damage of the buffer on
 // screen, so a compositor that repaints only damaged surfaces sends it.
 request_frame: fn(c: ^Connection) {
-    c.frame_callback = new_id(c)
-    header(c, c.surface, 3, 4)
-    put32(c.out, c.frame_callback)
-    header(c, c.surface, 9, 16)
-    put32(c.out, 0)
-    put32(c.out, 0)
-    put32(c.out, 1)
-    put32(c.out, 1)
-    ack_configure(c)
-    header(c, c.surface, 6, 0)
+    c.frame_callback = new_id(^c)
+    header(^c, c.surface, 3, 4)
+    put32(^c.out, c.frame_callback)
+    header(^c, c.surface, 9, 16)
+    put32(^c.out, 0)
+    put32(^c.out, 0)
+    put32(^c.out, 1)
+    put32(^c.out, 1)
+    ack_configure(^c)
+    header(^c, c.surface, 6, 0)
 }
 
 // Acks the newest configure the buffer about to be committed answers,
@@ -929,13 +929,13 @@ request_frame: fn(c: ^Connection) {
 ack_configure: fn(c: ^Connection) {
     ^found: -1
     loop index in 0..<c.configures.len() {
-        if answers(c, c.configures[index]) -> found = index
+        if answers(c, c.configures[index]) { found = index }
     }
     if found < 0 {
         return
     }
     serial: c.configures[found].serial
-    request(c, c.xdg_surface, 4, words([Int]{serial}))
+    request(^c, c.xdg_surface, 4, words([Int]{serial}))
     c.configures = c.configures[(found + 1)..<c.configures.len()].copy()
 }
 
@@ -955,15 +955,15 @@ apply_scale: fn(c: ^Connection) {
     }
     c.rescaled = false
     if c.viewport != 0 {
-        request(c, c.viewport, 2, words([Int]{c.logical_width, c.logical_height}))
+        request(^c, c.viewport, 2, words([Int]{c.logical_width, c.logical_height}))
         return
     }
-    if c.compositor_version >= 3 -> request(c, c.surface, 8, words([Int]{c.scale120 /% 120}))
+    if c.compositor_version >= 3 { request(^c, c.surface, 8, words([Int]{c.scale120 /% 120})) }
 }
 
 has_close: fn(events: [UIEvent]) -> Bool {
-    loop event in events {
-        if event == .Close -> return true
+    loop queued_event in events {
+        if queued_event == .Close { return true }
     }
     false
 }
@@ -976,7 +976,7 @@ has_close: fn(events: [UIEvent]) -> Bool {
 // flight leave one free; if none is, this waits for a release rather
 // than drop the frame.
 present: fn(c: ^Connection, pixels: [U8], damage: [UIRect]) -[Env, Net, Time]> UIError! {
-    if c.failure == .Val(failure) -> return Err(failure)
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     frame_bytes: c.width * c.height * 4
     if pixels.len() != frame_bytes {
         return Err(UIError.Size("present needs {frame_bytes} bytes for {c.width}x{c.height} RGBA, got {pixels.len()}"))
@@ -985,10 +985,10 @@ present: fn(c: ^Connection, pixels: [U8], damage: [UIRect]) -[Env, Net, Time]> U
     if free < 0 {
         started: rt.clock_mono_ns()
         loop free < 0 && c.failure == None && rt.clock_mono_ns() - started < 1000000000 {
-            receive(c, 1000000000 - (rt.clock_mono_ns() - started))
+            receive(^c, 1000000000 - (rt.clock_mono_ns() - started))
             free = free_buffer(c)
         }
-        if c.failure == .Val(failure) -> return Err(failure)
+        if c.failure == .Val(failure) { return Err(failure.copy()) }
         if free < 0 {
             return Err(UIError.Protocol("the compositor released no buffer for a second"))
         }
@@ -1006,65 +1006,65 @@ present: fn(c: ^Connection, pixels: [U8], damage: [UIRect]) -[Env, Net, Time]> U
         }
     }
     ^copies: c.buffers[free].stale.copy()
-    loop rect in shown -> grow_damage(copies, rect)
+    loop rect in shown { grow_damage(^copies, rect) }
     offset: c.buffers[free].offset
     loop rect in copies {
-        shm_pixels(c.memory, offset, pixels, c.width * 4, rect.x, rect.y, rect.width, rect.height, c.format) ?? return Err(err)
+        shm_pixels(^c.memory, offset, pixels, c.width * 4, rect.x, rect.y, rect.width, rect.height, c.format) !! return Err(err)
         if rounded(c) {
-            cover_corners(c, offset, rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)
+            cover_corners(^c, offset, rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)
         }
     }
     // The chrome commits first; the content's commit shows both.
-    if c.chrome_stale -> draw_chrome(c)
-    if c.failure == .Val(failure) -> return Err(failure)
+    if c.chrome_stale { draw_chrome(^c) }
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     loop index in 0..<c.buffers.len() {
-        if index == free -> c.buffers[index].stale = [UIRect]{} else {
-            loop rect in shown -> grow_damage(c.buffers[index].stale, rect)
+        if index == free { c.buffers[index].stale = [UIRect]{} } else {
+            loop rect in shown { grow_damage(^c.buffers[index].stale, rect) }
         }
     }
     c.buffers[free].busy = true
-    header(c, c.surface, 1, 12)
-    put32(c.out, c.buffers[free].id)
-    put32(c.out, 0)
-    put32(c.out, 0)
+    header(^c, c.surface, 1, 12)
+    put32(^c.out, c.buffers[free].id)
+    put32(^c.out, 0)
+    put32(^c.out, 0)
     loop rect in shown {
-        header(c, c.surface, 9, 16)
-        put32(c.out, rect.x)
-        put32(c.out, rect.y)
-        put32(c.out, rect.width)
-        put32(c.out, rect.height)
+        header(^c, c.surface, 9, 16)
+        put32(^c.out, rect.x)
+        put32(^c.out, rect.y)
+        put32(^c.out, rect.width)
+        put32(^c.out, rect.height)
     }
     if c.frame_callback == 0 {
-        c.frame_callback = new_id(c)
-        header(c, c.surface, 3, 4)
-        put32(c.out, c.frame_callback)
+        c.frame_callback = new_id(^c)
+        header(^c, c.surface, 3, 4)
+        put32(^c.out, c.frame_callback)
     }
     if c.presentation != 0 {
-        feedback: new_id(c)
-        header(c, c.presentation, 1, 8)
-        put32(c.out, c.surface)
-        put32(c.out, feedback)
+        feedback: new_id(^c)
+        header(^c, c.presentation, 1, 8)
+        put32(^c.out, c.surface)
+        put32(^c.out, feedback)
         c.pending.push(Pending{id: feedback, target_ns: c.target_ns, input_ms: c.input_ms, follows: c.follows})
     }
     c.input_ms = -1
-    apply_scale(c)
+    apply_scale(^c)
     c.shown_width = c.logical_width
     c.shown_height = c.logical_height + header_height(c)
-    ack_configure(c)
-    header(c, c.surface, 6, 0)
+    ack_configure(^c)
+    header(^c, c.surface, 6, 0)
     c.mapped = true
-    tell_visibility(c)
-    flush(c)
-    if c.failure == .Val(failure) -> return Err(failure)
+    tell_visibility(^c)
+    flush(^c)
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     cost: rt.clock_mono_ns() - c.frame_start
-    if c.costs.len() < COSTS_KEPT -> c.costs.push(cost) else -> c.costs[c.cost_at] = cost
+    if c.costs.len() < COSTS_KEPT { c.costs.push(cost) } else { c.costs[c.cost_at] = cost }
     c.cost_at = (c.cost_at + 1) %% COSTS_KEPT
     Ok()
 }
 
 free_buffer: fn(c: Connection) -> Int {
     loop index in 0..<c.buffers.len() {
-        if !c.buffers[index].busy -> return index
+        if !c.buffers[index].busy { return index }
     }
     -1
 }
@@ -1089,7 +1089,7 @@ grow_damage: fn(damage: ^[UIRect], rect: UIRect) {
         ^hit: -1
         ^k: rects.len() - 1
         loop k >= 0 && hit < 0 {
-            if near(rects[k], merged) -> hit = k
+            if near(rects[k], merged) { hit = k }
             k -= 1
         }
         if hit < 0 && rects.len() >= DAMAGE_RECTS {
@@ -1102,7 +1102,7 @@ grow_damage: fn(damage: ^[UIRect], rect: UIRect) {
                 }
             }
         }
-        if hit < 0 -> break
+        if hit < 0 { break }
         // Inside what it met, it changes nothing.
         if contains(rects[hit], merged) {
             inside = true
@@ -1111,7 +1111,7 @@ grow_damage: fn(damage: ^[UIRect], rect: UIRect) {
         merged = bounds(rects[hit], merged)
         _: rects.remove(hit, .Slot)
     }
-    if !inside -> rects.push(merged)
+    if !inside { rects.push(merged) }
     damage = rects
 }
 
@@ -1132,7 +1132,7 @@ bounds: fn(a: UIRect, b: UIRect) -> UIRect {
 }
 
 fail: fn(c: ^Connection, failure: UIError) {
-    if c.failure == None -> c.failure = Val(failure)
+    if c.failure == None { c.failure = Val(failure) }
 }
 
 // ---- the wire ---------------------------------------------------------
@@ -1153,7 +1153,7 @@ put32: fn(out: ^[U8], value: Int) {
 
 words: fn(values: [Int]) -> [U8] {
     ^out: [U8]{}
-    loop value in values -> put32(out, value)
+    loop value in values { put32(^out, value) }
     out
 }
 
@@ -1161,22 +1161,22 @@ words: fn(values: [Int]) -> [U8] {
 text_argument: fn(text: String) -> [U8] {
     ^out: [U8]{}
     bytes: text.bytes()
-    put32(out, bytes.len() + 1)
-    loop b in bytes -> out.push(b)
+    put32(^out, bytes.len() + 1)
+    loop b in bytes { out.push(b) }
     out.push(U8{0})
-    loop out.len() %% 4 != 0 -> out.push(U8{0})
+    loop out.len() %% 4 != 0 { out.push(U8{0}) }
     out
 }
 
 request: fn(c: ^Connection, object: Int, opcode: Int, arguments: [U8]) {
-    header(c, object, opcode, arguments.len())
-    loop b in arguments -> c.out.push(b)
+    header(^c, object, opcode, arguments.len())
+    loop b in arguments { c.out.push(b) }
 }
 
 // A request header; `argument_bytes` of arguments must follow.
 header: fn(c: ^Connection, object: Int, opcode: Int, argument_bytes: Int) {
-    put32(c.out, object)
-    put32(c.out, ((argument_bytes + 8) << 16) + opcode)
+    put32(^c.out, object)
+    put32(^c.out, ((argument_bytes + 8) << 16) + opcode)
 }
 
 // Sends the queued requests; queued descriptors ride with them and are
@@ -1185,12 +1185,12 @@ flush: fn(c: ^Connection) -[Net, Time]> {
     if c.out.len() == 0 || c.failure != None {
         return
     }
-    net.unix_send(c.stream, c.out, c.out_fds) ?? {
-        fail(c, UIError.Protocol("sending to the compositor failed: {err}"))
+    net.unix_send(^c.stream, c.out, c.out_fds) !! {
+        fail(^c, UIError.Protocol("sending to the compositor failed: {err:Debug}"))
         return
     }
     c.out.clear()
-    if c.out_fds.len() > 0 -> c.out_fds = [sys.Fd]{}
+    if c.out_fds.len() > 0 { c.out_fds = [sys.Fd]{} }
 }
 
 // Waits up to `timeout_ns` (negative: until something arrives) for the
@@ -1203,48 +1203,48 @@ receive: fn(c: ^Connection, timeout_ns: Int) -[Env, Net, Time]> {
         return
     }
     wait_ns: portal_wait(c, repeat_wait(c, timeout_ns))
-    ready: net.unix_wait_wake(c.stream, c.wake_read, wait_ns) ?? {
-        fail(c, UIError.Protocol("waiting for the compositor failed: {err}"))
+    ready: net.unix_wait_wake(^c.stream, c.wake_read, wait_ns) !! {
+        fail(^c, UIError.Protocol("waiting for the compositor failed: {err:Debug}"))
         return
     }
     if (ready & 2) != 0 {
         // Every wake so far is one: the pipe is emptied.
-        _: c.wake_read.read(4096, 0) ?? [U8]{}
+        _: c.wake_read.read(4096, 0) !! [U8]{}
         c.woken = true
     }
     if (ready & 1) != 0 {
-        message: net.unix_receive(c.stream, RECEIVE_MAX) ?? {
-            fail(c, UIError.Protocol("reading from the compositor failed: {err}"))
+        message: net.unix_receive(^c.stream, RECEIVE_MAX) !! {
+            fail(^c, UIError.Protocol("reading from the compositor failed: {err:Debug}"))
             return
         }
         if message.bytes.len() == 0 && message.fds.len() == 0 {
-            fail(c, UIError.Protocol("the compositor closed the connection"))
+            fail(^c, UIError.Protocol("the compositor closed the connection"))
             return
         }
-        loop b in message.bytes -> c.inbox.push(b)
+        loop b in message.bytes { c.inbox.push(b) }
         // Newest first, so `pop` yields the oldest queued descriptor.
         loop fd in message.fds.move() { c.inbox_fds.insert(0, fd) }
-        dispatch(c)
+        dispatch(^c)
     }
-    repeat_key(c)
-    follow_portal(c)
+    repeat_key(^c)
+    follow_portal(^c)
     // What only the frame shows (a hover, focus, a pressed button, the
     // theme) goes out now; a new size waits for the frame drawn at it.
-    if c.chrome_stale && c.mapped && !wants_reshape(c) -> refresh_chrome(c)
-    flush(c)
+    if c.chrome_stale && c.mapped && !wants_reshape(c) { refresh_chrome(^c) }
+    flush(^c)
 }
 
 roundtrip: fn(c: ^Connection) -[Env, Net, Time]> {
     c.synced = false
-    c.sync_callback = new_id(c)
-    request(c, DISPLAY, 0, words([Int]{c.sync_callback}))
-    flush(c)
+    c.sync_callback = new_id(^c)
+    request(^c, DISPLAY, 0, words([Int]{c.sync_callback}))
+    flush(^c)
     ^waited: 0
     loop !c.synced && c.failure == None && waited < 50 {
-        receive(c, 100000000)
+        receive(^c, 100000000)
         waited += 1
     }
-    if !c.synced -> fail(c, UIError.Protocol("the compositor did not answer wl_display.sync"))
+    if !c.synced { fail(^c, UIError.Protocol("the compositor did not answer wl_display.sync")) }
 }
 
 u32_at: fn(bytes: [U8], at: Int) -> Int {
@@ -1253,14 +1253,16 @@ u32_at: fn(bytes: [U8], at: Int) -> Int {
 
 i32_at: fn(bytes: [U8], at: Int) -> Int {
     v: u32_at(bytes, at)
-    if v >= 2147483648 -> return v - 4294967296
+    if v >= 2147483648 { return v - 4294967296 }
     v
 }
 
 string_at: fn(bytes: [U8], at: Int) -> String {
     length: u32_at(bytes, at)
-    if length <= 1 || at + 4 + length > bytes.len() -> return ""
-    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) ?? ""
+    if length <= 1 || at + 4 + length > bytes.len() { return "" }
+    // Wayland strings are UTF-8 by protocol; a compositor byte that is not
+    // shows as U+FFFD instead of losing the whole string.
+    String.from_bytes_lossy(bytes[(at + 4)..<(at + 3 + length)])
 }
 
 // Handles every complete event in the inbox.
@@ -1271,45 +1273,45 @@ dispatch: fn(c: ^Connection) -[Env, Time]> {
         word: u32_at(c.inbox, at + 4)
         size: word >> 16
         if size < 8 || size %% 4 != 0 {
-            fail(c, UIError.Protocol("malformed event header"))
+            fail(^c, UIError.Protocol("malformed event header"))
             return
         }
-        if c.inbox.len() - at < size -> break
-        event(c, object, word & 65535, c.inbox[(at + 8)..<(at + size)].copy())
+        if c.inbox.len() - at < size { break }
+        event(^c, object, word & 65535, c.inbox[(at + 8)..<(at + size)].copy())
         at += size
     }
-    if at > 0 -> c.inbox = c.inbox[at..<c.inbox.len()].copy()
+    if at > 0 { c.inbox = c.inbox[at..<c.inbox.len()].copy() }
 }
 
 bind: fn(c: ^Connection, name: Int, interface: String, version: Int) -> Int {
-    id: new_id(c)
-    ^arguments: text_argument(interface)
+    id: new_id(^c)
+    arguments: text_argument(interface)
     ^args: words([Int]{name})
-    loop b in arguments -> args.push(b)
-    put32(args, version)
-    put32(args, id)
-    request(c, c.registry, 0, args)
+    loop b in arguments { args.push(b) }
+    put32(^args, version)
+    put32(^args, id)
+    request(^c, c.registry, 0, args)
     id
 }
 
-min_int: fn(a: Int, b: Int) -> Int { if a < b -> a else -> b }
+min_int: fn(a: Int, b: Int) -> Int { if a < b { a } else { b } }
 
-max_int: fn(a: Int, b: Int) -> Int { if a > b -> a else -> b }
+max_int: fn(a: Int, b: Int) -> Int { if a > b { a } else { b } }
 
 event: fn(c: ^Connection, object: Int, opcode: Int, body: [U8]) -[Env, Time]> {
     if body.len() < required_bytes(c, object, opcode) {
-        fail(c, UIError.Protocol("event {opcode} on object {object} is too short"))
+        fail(^c, UIError.Protocol("event {opcode} on object {object} is too short"))
         return
     }
     if object == DISPLAY {
         if opcode == 0 {
-            fail(c, UIError.Protocol("protocol error on object {u32_at(body, 0)}, code {u32_at(body, 4)}: {string_at(body, 8)}"))
+            fail(^c, UIError.Protocol("protocol error on object {u32_at(body, 0)}, code {u32_at(body, 4)}: {string_at(body, 8)}"))
         }
         return
     }
     if object == c.registry {
         if opcode == 0 {
-            global(c, u32_at(body, 0), string_at(body, 4), u32_at(body, 8 + ((u32_at(body, 4) + 3) /% 4) * 4))
+            global(^c, u32_at(body, 0), string_at(body, 4), u32_at(body, 8 + ((u32_at(body, 4) + 3) /% 4) * 4))
         }
         return
     }
@@ -1318,8 +1320,8 @@ event: fn(c: ^Connection, object: Int, opcode: Int, body: [U8]) -[Env, Time]> {
         return
     }
     if object == c.shm {
-        if opcode == 0 && u32_at(body, 0) == FORMAT_XBGR8888 -> c.xbgr = true
-        if opcode == 0 && u32_at(body, 0) == FORMAT_ABGR8888 -> c.abgr = true
+        if opcode == 0 && u32_at(body, 0) == FORMAT_XBGR8888 { c.xbgr = true }
+        if opcode == 0 && u32_at(body, 0) == FORMAT_ABGR8888 { c.abgr = true }
         return
     }
     if output_index(c, object) >= 0 {
@@ -1327,25 +1329,25 @@ event: fn(c: ^Connection, object: Int, opcode: Int, body: [U8]) -[Env, Time]> {
         if object == c.output && opcode == 1 && u32_at(body, 0) & 1 != 0 && i32_at(body, 12) > 0 {
             c.output_refresh_ns = 1000000000000 /% i32_at(body, 12)
         }
-        if opcode == 3 -> c.outputs[output_index(c, object)].scale = max_int(i32_at(body, 0), 1)
+        if opcode == 3 { c.outputs[output_index(c, object)].scale = max_int(i32_at(body, 0), 1) }
         return
     }
     if object == c.surface {
         // enter and leave an output, and the integer scale it prefers.
         output: u32_at(body, 0)
-        if opcode == 0 && !c.entered.contains(output) -> c.entered.push(output)
+        if opcode == 0 && !c.entered.contains(output) { c.entered.push(output) }
         if opcode == 1 {
             ^kept: [Int]{}
             loop id in c.entered {
-                if id != output -> kept.push(id)
+                if id != output { kept.push(id) }
             }
             c.entered = kept
         }
-        if opcode == 2 -> c.buffer_scale = max_int(i32_at(body, 0), 1)
+        if opcode == 2 { c.buffer_scale = max_int(i32_at(body, 0), 1) }
         return
     }
     if object == c.fractional {
-        if opcode == 0 -> c.fractional_scale = u32_at(body, 0)
+        if opcode == 0 { c.fractional_scale = u32_at(body, 0) }
         return
     }
     if object == c.presentation {
@@ -1353,8 +1355,8 @@ event: fn(c: ^Connection, object: Int, opcode: Int, body: [U8]) -[Env, Time]> {
     }
     if pending_index(c, object) >= 0 {
         // presented and discarded end a feedback object; sync_output does not.
-        if opcode == 1 -> presented(c, object, body)
-        if opcode == 2 -> c.discarded += 1
+        if opcode == 1 { presented(^c, object, body) }
+        if opcode == 2 { c.discarded += 1 }
         if opcode != 0 {
             slot: pending_index(c, object)
             _: c.pending.remove(slot, .Slot)
@@ -1363,20 +1365,20 @@ event: fn(c: ^Connection, object: Int, opcode: Int, body: [U8]) -[Env, Time]> {
     }
     if object == c.wm_base {
         // ping → pong
-        if opcode == 0 -> request(c, c.wm_base, 3, words([Int]{u32_at(body, 0)}))
+        if opcode == 0 { request(^c, c.wm_base, 3, words([Int]{u32_at(body, 0)})) }
         return
     }
     if object == c.seat {
-        if opcode == 0 -> capabilities(c, u32_at(body, 0))
+        if opcode == 0 { capabilities(^c, u32_at(body, 0)) }
         return
     }
     if object == c.toplevel {
         if opcode == 0 {
             c.pending_width = min_int(i32_at(body, 0), SIDE_MAX)
             c.pending_height = min_int(i32_at(body, 4), SIDE_MAX)
-            toplevel_states(c, body)
+            toplevel_states(^c, body)
         }
-        if opcode == 1 -> c.events.push(UIEvent.Close)
+        if opcode == 1 { c.events.push(UIEvent.Close) }
         return
     }
     if object == c.decoration {
@@ -1385,7 +1387,7 @@ event: fn(c: ^Connection, object: Int, opcode: Int, body: [U8]) -[Env, Time]> {
             framed: u32_at(body, 0) == 1 && c.chrome != 0
             if framed != c.framed {
                 c.framed = framed
-                restale(c)
+                restale(^c)
             }
         }
         return
@@ -1407,19 +1409,19 @@ event: fn(c: ^Connection, object: Int, opcode: Int, body: [U8]) -[Env, Time]> {
         return
     }
     if object == c.keyboard {
-        keyboard(c, opcode, body)
+        keyboard(^c, opcode, body)
         return
     }
     if object == c.pointer {
-        pointer(c, opcode, body)
+        pointer(^c, opcode, body)
         return
     }
     if object == c.touch {
-        touch(c, opcode, body)
+        touch(^c, opcode, body)
         return
     }
     if object == c.data_device {
-        data_device_event(c, opcode, body)
+        data_device_event(^c, opcode, body)
         return
     }
     if offer_index(c, object) >= 0 {
@@ -1433,18 +1435,18 @@ event: fn(c: ^Connection, object: Int, opcode: Int, body: [U8]) -[Env, Time]> {
         return
     }
     if object == c.source || c.old_sources.contains(object) {
-        source_event(c, object, opcode)
+        source_event(^c, object, opcode)
         return
     }
     if object == c.text_input {
-        text_input_event(c, opcode, body)
+        text_input_event(^c, opcode, body)
         return
     }
     if object == c.chrome {
         return
     }
     loop index in 0..<c.buffers.len() {
-        if c.buffers[index].id == object && opcode == 0 -> c.buffers[index].busy = false
+        if c.buffers[index].id == object && opcode == 0 { c.buffers[index].busy = false }
     }
     loop index in 0..<c.chrome_buffers.len() {
         if c.chrome_buffers[index].id == object && opcode == 0 {
@@ -1456,47 +1458,47 @@ event: fn(c: ^Connection, object: Int, opcode: Int, body: [U8]) -[Env, Time]> {
 // The fixed argument bytes each handled event carries, so a short event
 // fails instead of reading past its end.
 required_bytes: fn(c: Connection, object: Int, opcode: Int) -> Int {
-    if object == DISPLAY && opcode == 0 -> return 12
-    if object == c.registry && opcode == 0 -> return 12
+    if object == DISPLAY && opcode == 0 { return 12 }
+    if object == c.registry && opcode == 0 { return 12 }
     if object == c.shm || object == c.wm_base || object == c.seat || object == c.xdg_surface || object == c.frame_callback {
         return 4
     }
-    if object == c.toplevel && opcode == 0 -> return 12
+    if object == c.toplevel && opcode == 0 { return 12 }
     if output_index(c, object) >= 0 {
-        if opcode == 1 -> return 16
-        if opcode == 3 -> return 4
+        if opcode == 1 { return 16 }
+        if opcode == 3 { return 4 }
     }
-    if (object == c.surface && opcode <= 2) || object == c.fractional -> return 4
-    if opcode == 1 && pending_index(c, object) >= 0 -> return 28
+    if (object == c.surface && opcode <= 2) || object == c.fractional { return 4 }
+    if opcode == 1 && pending_index(c, object) >= 0 { return 28 }
     if object == c.keyboard {
-        if opcode == 0 -> return 8
-        if opcode == 3 -> return 16
-        if opcode == 4 -> return 20
-        if opcode == 5 -> return 8
+        if opcode == 0 { return 8 }
+        if opcode == 3 { return 16 }
+        if opcode == 4 { return 20 }
+        if opcode == 5 { return 8 }
     }
     if object == c.pointer {
-        if opcode == 0 -> return 16
-        if opcode == 2 -> return 12
-        if opcode == 3 -> return 16
-        if opcode == 4 -> return 12
+        if opcode == 0 { return 16 }
+        if opcode == 2 { return 12 }
+        if opcode == 3 { return 16 }
+        if opcode == 4 { return 12 }
     }
-    if object == c.decoration && opcode == 0 -> return 4
+    if object == c.decoration && opcode == 0 { return 4 }
     if object == c.touch {
-        if opcode == 0 -> return 24
-        if opcode == 1 -> return 12
-        if opcode == 2 -> return 16
+        if opcode == 0 { return 24 }
+        if opcode == 1 { return 12 }
+        if opcode == 2 { return 16 }
     }
     if object == c.data_device {
-        if opcode == 0 || opcode == 5 -> return 4
-        if opcode == 1 -> return 20
-        if opcode == 3 -> return 12
+        if opcode == 0 || opcode == 5 { return 4 }
+        if opcode == 1 { return 20 }
+        if opcode == 3 { return 12 }
     }
-    if opcode == 0 && offer_index(c, object) >= 0 -> return 4
-    if opcode == 1 && (object == c.source || c.old_sources.contains(object)) -> return 4
+    if opcode == 0 && offer_index(c, object) >= 0 { return 4 }
+    if opcode == 1 && (object == c.source || c.old_sources.contains(object)) { return 4 }
     if object == c.text_input {
-        if opcode <= 1 || opcode == 3 || opcode == 5 -> return 4
-        if opcode == 2 -> return 12
-        if opcode == 4 -> return 8
+        if opcode <= 1 || opcode == 3 || opcode == 5 { return 4 }
+        if opcode == 2 { return 12 }
+        if opcode == 4 { return 8 }
     }
     0
 }
@@ -1504,63 +1506,63 @@ required_bytes: fn(c: Connection, object: Int, opcode: Int) -> Int {
 global: fn(c: ^Connection, name: Int, interface: String, version: Int) {
     if interface == "wl_compositor" && c.compositor == 0 {
         c.compositor_version = min_int(version, 6)
-        c.compositor = bind(c, name, interface, c.compositor_version)
+        c.compositor = bind(^c, name, interface, c.compositor_version)
     }
-    if interface == "wl_shm" && c.shm == 0 -> c.shm = bind(c, name, interface, 1)
+    if interface == "wl_shm" && c.shm == 0 { c.shm = bind(^c, name, interface, 1) }
     // v2 tells the tiled states, v6 the suspended one.
     if interface == "xdg_wm_base" && c.wm_base == 0 {
         c.wm_base_version = min_int(version, 6)
-        c.wm_base = bind(c, name, interface, c.wm_base_version)
+        c.wm_base = bind(^c, name, interface, c.wm_base_version)
     }
     if interface == "wl_subcompositor" && c.subcompositor == 0 {
-        c.subcompositor = bind(c, name, interface, 1)
+        c.subcompositor = bind(^c, name, interface, 1)
     }
     if interface == "wl_seat" && c.seat == 0 {
-        c.seat = bind(c, name, interface, min_int(version, 5))
-        data_device(c)
-        text_input_device(c)
+        c.seat = bind(^c, name, interface, min_int(version, 5))
+        data_device(^c)
+        text_input_device(^c)
     }
     if interface == "wl_data_device_manager" && c.data_manager == 0 {
         c.data_version = min_int(version, 3)
-        c.data_manager = bind(c, name, interface, c.data_version)
-        data_device(c)
+        c.data_manager = bind(^c, name, interface, c.data_version)
+        data_device(^c)
     }
     if interface == "zwp_text_input_manager_v3" && c.text_manager == 0 {
-        c.text_manager = bind(c, name, interface, 1)
-        text_input_device(c)
+        c.text_manager = bind(^c, name, interface, 1)
+        text_input_device(^c)
     }
     if interface == "zxdg_decoration_manager_v1" && c.decoration_manager == 0 {
-        c.decoration_manager = bind(c, name, interface, 1)
+        c.decoration_manager = bind(^c, name, interface, 1)
     }
     if interface == "wp_fractional_scale_manager_v1" && c.fractional_manager == 0 {
-        c.fractional_manager = bind(c, name, interface, 1)
+        c.fractional_manager = bind(^c, name, interface, 1)
     }
     if interface == "wp_viewporter" && c.viewporter == 0 {
-        c.viewporter = bind(c, name, interface, 1)
+        c.viewporter = bind(^c, name, interface, 1)
     }
     if interface == "wp_cursor_shape_manager_v1" && c.cursor_manager == 0 {
-        c.cursor_manager = bind(c, name, interface, 1)
-        cursor_device(c)
+        c.cursor_manager = bind(^c, name, interface, 1)
+        cursor_device(^c)
     }
     if interface == "wl_output" {
-        output: bind(c, name, interface, min_int(version, 2))
+        output: bind(^c, name, interface, min_int(version, 2))
         c.outputs.push(OutputScale{id: output, scale: 1})
-        if c.output == 0 -> c.output = output
+        if c.output == 0 { c.output = output }
     }
     if interface == "wp_presentation" && c.presentation == 0 {
-        c.presentation = bind(c, name, interface, 1)
+        c.presentation = bind(^c, name, interface, 1)
     }
     if interface == "xdg_toplevel_icon_manager_v1" && c.icon_manager == 0 {
-        c.icon_manager = bind(c, name, interface, 1)
+        c.icon_manager = bind(^c, name, interface, 1)
     }
     if interface == "org_kde_kwin_appmenu_manager" && c.appmenu_manager == 0 {
-        c.appmenu_manager = bind(c, name, interface, 1)
+        c.appmenu_manager = bind(^c, name, interface, 1)
     }
 }
 
 output_index: fn(c: Connection, object: Int) -> Int {
     loop index in 0..<c.outputs.len() {
-        if c.outputs[index].id == object -> return index
+        if c.outputs[index].id == object { return index }
     }
     -1
 }
@@ -1569,19 +1571,19 @@ output_index: fn(c: Connection, object: Int) -> Int {
 // the compositor offers it, else the integer one it prefers, else the
 // largest of the outputs the window is on; 1 until known.
 wanted_scale: fn(c: Connection) -> Int {
-    if c.fractional != 0 -> return if c.fractional_scale > 0 -> c.fractional_scale else -> 120
-    if c.compositor_version < 3 -> return 120
-    if c.buffer_scale > 0 -> return c.buffer_scale * 120
+    if c.fractional != 0 { return if c.fractional_scale > 0 { c.fractional_scale } else { 120 } }
+    if c.compositor_version < 3 { return 120 }
+    if c.buffer_scale > 0 { return c.buffer_scale * 120 }
     ^largest: 1
     loop output in c.outputs {
-        if c.entered.contains(output.id) && output.scale > largest -> largest = output.scale
+        if c.entered.contains(output.id) && output.scale > largest { largest = output.scale }
     }
     largest * 120
 }
 
 pending_index: fn(c: Connection, object: Int) -> Int {
     loop index in 0..<c.pending.len() {
-        if c.pending[index].id == object -> return index
+        if c.pending[index].id == object { return index }
     }
     -1
 }
@@ -1594,7 +1596,7 @@ pending_index: fn(c: Connection, object: Int) -> Int {
 presented: fn(c: ^Connection, object: Int, body: [U8]) -[Time]> {
     stamp: ((u32_at(body, 0) << 32) + u32_at(body, 4)) * 1000000000 + u32_at(body, 8)
     refresh: u32_at(body, 12)
-    if refresh > 0 -> c.refresh_ns = refresh
+    if refresh > 0 { c.refresh_ns = refresh }
     gap: rt.clock_mono_ns() - stamp
     if !c.offset_known || gap < c.clock_offset {
         c.clock_offset = gap
@@ -1612,13 +1614,13 @@ presented: fn(c: ^Connection, object: Int, body: [U8]) -[Time]> {
         // vblank it was committed for.
         late: (local - sent.target_ns + interval * 64 + interval /% 2) /% interval - 64
         if !c.lag_known || late < c.lag {
-            c.lag = if late < 0 -> 0 else -> late
+            c.lag = if late < 0 { 0 } else { late }
             c.lag_known = true
             c.late_run = 0
         } else if late > c.lag {
             // A compositor whose pipeline grew: adopt its new depth after
             // a second of frames all later than the old one.
-            c.late_least = if c.late_run == 0 || late < c.late_least -> late else -> c.late_least
+            c.late_least = if c.late_run == 0 || late < c.late_least { late } else { c.late_least }
             c.late_run += 1
             if c.late_run * interval >= 1000000000 {
                 c.lag = c.late_least
@@ -1628,7 +1630,7 @@ presented: fn(c: ^Connection, object: Int, body: [U8]) -[Time]> {
     }
     if c.presented_abs > 0 {
         between: stamp - c.presented_abs
-        keep(c.intervals, c.interval_at, between)
+        keep(^c.intervals, c.interval_at, between)
         c.interval_at = (c.interval_at + 1) %% SAMPLES_KEPT
         // A vblank passed with no new frame: missed, so commit earlier.
         if sent.follows && interval > 0 && between > interval + interval /% 2 {
@@ -1639,7 +1641,7 @@ presented: fn(c: ^Connection, object: Int, body: [U8]) -[Time]> {
     if sent.input_ms >= 0 {
         // Input times are ms on the same clock, wrapped to 32 bits.
         since: ((stamp /% 1000000) - sent.input_ms) & 4294967295
-        keep(c.latencies, c.latency_at, since * 1000000 + stamp %% 1000000)
+        keep(^c.latencies, c.latency_at, since * 1000000 + stamp %% 1000000)
         c.latency_at = (c.latency_at + 1) %% SAMPLES_KEPT
     }
     c.presented_abs = stamp
@@ -1647,23 +1649,23 @@ presented: fn(c: ^Connection, object: Int, body: [U8]) -[Time]> {
 }
 
 keep: fn(samples: ^[Int], at: Int, value: Int) {
-    if samples.len() < SAMPLES_KEPT -> samples.push(value) else -> samples[at] = value
+    if samples.len() < SAMPLES_KEPT { samples.push(value) } else { samples[at] = value }
 }
 
 capabilities: fn(c: ^Connection, mask: Int) {
     if mask & 1 != 0 && c.pointer == 0 {
-        c.pointer = new_id(c)
-        request(c, c.seat, 0, words([Int]{c.pointer}))
-        cursor_device(c)
+        c.pointer = new_id(^c)
+        request(^c, c.seat, 0, words([Int]{c.pointer}))
+        cursor_device(^c)
     }
     if mask & 2 != 0 && c.keyboard == 0 {
-        c.keyboard = new_id(c)
-        request(c, c.seat, 1, words([Int]{c.keyboard}))
+        c.keyboard = new_id(^c)
+        request(^c, c.seat, 1, words([Int]{c.keyboard}))
     }
     // A finger works the frame.
     if mask & 4 != 0 && c.touch == 0 && c.subcompositor != 0 {
-        c.touch = new_id(c)
-        request(c, c.seat, 2, words([Int]{c.touch}))
+        c.touch = new_id(^c)
+        request(^c, c.seat, 2, words([Int]{c.touch}))
     }
 }
 
@@ -1671,10 +1673,10 @@ keyboard: fn(c: ^Connection, opcode: Int, body: [U8]) -[Env, Time]> {
     if opcode == 0 {
         // keymap: its descriptor is the oldest one queued.
         fd: c.inbox_fds.pop() ?? {
-            fail(c, UIError.Protocol("wl_keyboard.keymap arrived without its descriptor"))
+            fail(^c, UIError.Protocol("wl_keyboard.keymap arrived without its descriptor"))
             return
         }
-        load_keymap(c, fd, u32_at(body, 0), u32_at(body, 4))
+        load_keymap(^c, fd, u32_at(body, 0), u32_at(body, 4))
         return
     }
     if opcode == 1 {
@@ -1685,13 +1687,13 @@ keyboard: fn(c: ^Connection, opcode: Int, body: [U8]) -[Env, Time]> {
         c.modifiers = 0
         c.held = -1
         c.frame_keys = [Int]{}
-        set_focus(c, frame.FrameButton.Nothing)
+        set_focus(^c, frame.FrameButton.Nothing)
         c.events.push(UIEvent.Focus(false))
     }
     if opcode == 3 {
         c.input_serial = u32_at(body, 0)
-        note_input(c, u32_at(body, 4))
-        key_event(c, u32_at(body, 0), u32_at(body, 8), u32_at(body, 12))
+        note_input(^c, u32_at(body, 4))
+        key_event(^c, u32_at(body, 0), u32_at(body, 8), u32_at(body, 12))
     }
     if opcode == 4 {
         // modifiers: serial, depressed, latched, locked, group.
@@ -1721,13 +1723,13 @@ load_keymap: fn(c: ^Connection, fd: sys.Fd, format: Int, size: Int) -[Env]> {
     if format != KEYMAP_XKB_V1 || size > KEYMAP_MAX {
         return
     }
-    max: Int(1..16777216).from_int(size) ?? return
-    ^bytes: fd.read_at(0, max) ?? {
-        fail(c, UIError.Protocol("reading the keymap failed: {err}"))
+    max: Int(1..16777216).from_int(size) !! return
+    ^bytes: fd.read_at(0, max) !! {
+        fail(^c, UIError.Protocol("reading the keymap failed: {err:Debug}"))
         return
     }
-    loop bytes.len() > 0 && (Int{bytes[bytes.len() - 1]}) == 0 -> _: bytes.pop()
-    map: xkb.keymap(bytes) ?? return
+    loop bytes.len() > 0 && (Int{bytes[bytes.len() - 1]}) == 0 { _: bytes.pop() }
+    map: xkb.keymap(bytes) !! return
     c.keymap.push(map)
 }
 
@@ -1735,23 +1737,23 @@ load_keymap: fn(c: ^Connection, fd: sys.Fd, format: Int, size: Int) -[Env]> {
 // with its serial. A press the frame takes, and that key's release, reach
 // no program.
 key_event: fn(c: ^Connection, serial: Int, code: Int, state: Int) -[Time]> {
-    pressed: press(c, code, state)
+    pressed: press(^c, code, state)
     if state != KEY_PRESSED {
-        if release_frame_key(c, code) {
+        if release_frame_key(^c, code) {
             return
         }
         c.events.push(UIEvent.KeyUp(pressed.key))
-        if code == c.held -> c.held = -1
+        if code == c.held { c.held = -1 }
         return
     }
-    if frame_key(c, serial, pressed.key) {
+    if frame_key(^c, serial, pressed.key) {
         c.held = -1
         c.frame_keys.push(code)
         return
     }
     c.events.push(UIEvent.KeyDown(pressed.key))
-    if pressed.text != "" -> c.events.push(UIEvent.Text(pressed.text))
-    hold(c, code, pressed.key, pressed.text)
+    if pressed.text != "" { c.events.push(UIEvent.Text(pressed.text)) }
+    hold(^c, code, pressed.key, pressed.text)
 }
 
 // A key press or release (wl_keyboard.key's `state`) through the keymap,
@@ -1759,7 +1761,7 @@ key_event: fn(c: ^Connection, serial: Int, code: Int, state: Int) -[Time]> {
 press: fn(c: ^Connection, code: Int, state: Int) -> {key: Key, text: String} {
     down: state == KEY_PRESSED
     ^map: c.keymap.pop() ?? {
-        text: if down -> evdev_text(code, c.modifiers) else -> ""
+        text: if down { evdev_text(code, c.modifiers) } else { "" }
         return {key: evdev_key(code), text: text}
     }
     pressed: map.press(code, down)
@@ -1771,12 +1773,12 @@ press: fn(c: ^Connection, code: Int, state: Int) -> {key: Key, text: String} {
 // US table: anything but a modifier), and ends another key's repeat.
 hold: fn(c: ^Connection, code: Int, key: Key, text: String) -[Time]> {
     c.held = -1
-    repeats: if c.keymap.len() > 0 -> c.keymap[0].repeats(code) else -> !modifier(key)
+    repeats: if c.keymap.len() > 0 { c.keymap[0].repeats(code) } else { !modifier(key) }
     if !repeats || c.repeat.rate <= 0 {
         return
     }
     c.held = code
-    c.held_key = key
+    c.held_key = key.copy()
     c.held_text = text.copy()
     c.held_at = rt.clock_mono_ns()
     c.held_repeats = 0
@@ -1789,20 +1791,20 @@ modifier: fn(key: Key) -> Bool {
 // How long a wait of `timeout_ns` (negative: no limit) may last before the
 // held key's next repeat falls due.
 repeat_wait: fn(c: Connection, timeout_ns: Int) -[Time]> Int {
-    if c.held < 0 || c.repeat.rate <= 0 -> return timeout_ns
+    if c.held < 0 || c.repeat.rate <= 0 { return timeout_ns }
     // The first repeat is due at the delay, the nth 1000 * n / rate ms later.
     n: c.held_repeats
     due_ms: c.repeat.delay + (n * 1000 + c.repeat.rate - 1) /% c.repeat.rate
     // Whole milliseconds, rounded up, so a wait never wakes just before.
     left: (max_int(c.held_at + due_ms * 1000000 - rt.clock_mono_ns(), 0) + 999999) /% 1000000 * 1000000
-    if timeout_ns >= 0 && timeout_ns < left -> return timeout_ns
+    if timeout_ns >= 0 && timeout_ns < left { return timeout_ns }
     left
 }
 
 // How long a wait of `timeout_ns` (negative: no limit) may last before the
 // next look at the settings portal, while its changes are followed.
 portal_wait: fn(c: Connection, timeout_ns: Int) -> Int {
-    if c.portal.len() == 0 || (timeout_ns >= 0 && timeout_ns < PORTAL_POLL_NS) -> return timeout_ns
+    if c.portal.len() == 0 || (timeout_ns >= 0 && timeout_ns < PORTAL_POLL_NS) { return timeout_ns }
     PORTAL_POLL_NS
 }
 
@@ -1811,11 +1813,11 @@ portal_wait: fn(c: Connection, timeout_ns: Int) -> Int {
 // prefers light. No bus leaves the frame dark. A portal that does not
 // answer yet is read when it starts.
 watch_portal: fn(c: ^Connection) -[Env, Net, Time]> {
-    ^bus: dbus.session(PORTAL_WAIT_NS) ?? return
-    dbus.watch_appearance(bus, PORTAL_WAIT_NS) ?? return
-    look: dbus.appearance(bus, PORTAL_WAIT_NS) ?? dbus.default_appearance()
+    ^bus: dbus.session(PORTAL_WAIT_NS) !! return
+    dbus.watch_appearance(^bus, PORTAL_WAIT_NS) !! return
+    look: dbus.appearance(^bus, PORTAL_WAIT_NS) !! dbus.default_appearance()
     c.portal.push(bus)
-    take_appearance(c, look)
+    take_appearance(^c, look)
 }
 
 // Applies the portal's signals since the last look: a changed setting,
@@ -1826,15 +1828,15 @@ follow_portal: fn(c: ^Connection) -[Net, Time]> {
         return
     }
     ^bus: c.portal.pop() ?? return
-    got: dbus.signals(bus, 0) ?? return
+    got: dbus.signals(^bus, 0) !! return
     ^look: c.appearance.copy()
     loop m in got {
         if dbus.portal_restarted(m) {
-            look = dbus.appearance(bus, PORTAL_WAIT_NS) ?? dbus.default_appearance()
-        } else { _: dbus.apply_signal(look, m) }
+            look = dbus.appearance(^bus, PORTAL_WAIT_NS) !! dbus.default_appearance()
+        } else { _: dbus.apply_signal(^look, m) }
     }
     c.portal.push(bus)
-    take_appearance(c, look)
+    take_appearance(^c, look)
 }
 
 // The frame takes the desktop's appearance, and is drawn anew when its
@@ -1845,7 +1847,7 @@ take_appearance: fn(c: ^Connection, look: dbus.PortalAppearance) {
         c.look.dark = dark
         c.chrome_stale = true
     }
-    c.appearance = look
+    c.appearance = look.copy()
 }
 
 // The held key repeats once, as a KeyDown and its text, when a repeat has
@@ -1861,8 +1863,8 @@ repeat_key: fn(c: ^Connection) -[Time]> {
         return
     }
     c.held_repeats = due
-    c.events.push(UIEvent.KeyDown(c.held_key))
-    if c.held_text != "" -> c.events.push(UIEvent.Text(c.held_text))
+    c.events.push(UIEvent.KeyDown(c.held_key.copy()))
+    if c.held_text != "" { c.events.push(UIEvent.Text(c.held_text.copy())) }
 }
 
 // Positions arrive in 1/256ths of a logical unit; programs see pixels.
@@ -1876,44 +1878,44 @@ pointer: fn(c: ^Connection, opcode: Int, body: [U8]) {
         c.on_chrome = c.chrome != 0 && u32_at(body, 4) == c.chrome
         if c.on_chrome {
             c.chrome_shape = 0
-            chrome_pointer(c, i32_at(body, 8), i32_at(body, 12))
+            chrome_pointer(^c, i32_at(body, 8), i32_at(body, 12))
             return
         }
-        show_cursor(c)
+        show_cursor(^c)
         c.events.push(UIEvent.PointerMove{x: to_pixels(c, i32_at(body, 8)), y: to_pixels(c, i32_at(body, 12))})
     }
     if opcode == 1 {
         c.pointer_serial = -1
         if c.on_chrome {
             c.on_chrome = false
-            if c.touch_id < 0 -> c.look.pressed = frame.FrameButton.Nothing
-            set_hover(c, frame.FrameButton.Nothing)
+            if c.touch_id < 0 { c.look.pressed = frame.FrameButton.Nothing }
+            set_hover(^c, frame.FrameButton.Nothing)
         }
         return
     }
-    if opcode == 3 -> c.input_serial = u32_at(body, 0)
+    if opcode == 3 { c.input_serial = u32_at(body, 0) }
     if c.on_chrome {
-        if opcode == 2 -> chrome_pointer(c, i32_at(body, 4), i32_at(body, 8))
+        if opcode == 2 { chrome_pointer(^c, i32_at(body, 4), i32_at(body, 8)) }
         if opcode == 3 {
-            chrome_button(c, u32_at(body, 0), u32_at(body, 4), u32_at(body, 8), u32_at(body, 12))
+            chrome_button(^c, u32_at(body, 0), u32_at(body, 4), u32_at(body, 8), u32_at(body, 12))
         }
         return
     }
     if opcode == 2 {
-        note_input(c, u32_at(body, 0))
+        note_input(^c, u32_at(body, 0))
         c.events.push(UIEvent.PointerMove{x: to_pixels(c, i32_at(body, 4)), y: to_pixels(c, i32_at(body, 8))})
     }
     if opcode == 3 {
-        note_input(c, u32_at(body, 4))
+        note_input(^c, u32_at(body, 4))
         button: pointer_button(u32_at(body, 8))
-        if u32_at(body, 12) == 1 -> c.events.push(UIEvent.PointerDown(button)) else {
+        if u32_at(body, 12) == 1 { c.events.push(UIEvent.PointerDown(button)) } else {
             c.events.push(UIEvent.PointerUp(button))
         }
     }
     if opcode == 4 {
-        note_input(c, u32_at(body, 0))
+        note_input(^c, u32_at(body, 0))
         amount: Float{i32_at(body, 8)} * Float{c.scale120} / 30720.0
-        if u32_at(body, 4) == 0 -> c.events.push(UIEvent.Scroll{dx: 0.0, dy: amount}) else {
+        if u32_at(body, 4) == 0 { c.events.push(UIEvent.Scroll{dx: 0.0, dy: amount}) } else {
             c.events.push(UIEvent.Scroll{dx: amount, dy: 0.0})
         }
     }
@@ -1922,14 +1924,14 @@ pointer: fn(c: ^Connection, opcode: Int, body: [U8]) {
 // Notes an input event's time (ms on the compositor's clock) for the
 // input-to-photon latency of the frame that shows it.
 note_input: fn(c: ^Connection, ms: Int) {
-    if c.input_ms < 0 -> c.input_ms = ms
+    if c.input_ms < 0 { c.input_ms = ms }
 }
 
 // Linux BTN_LEFT, BTN_RIGHT and BTN_MIDDLE; other buttons keep their code.
 pointer_button: fn(code: Int) -> UIPointerButton {
-    if code == 272 -> return UIPointerButton.Left
-    if code == 273 -> return UIPointerButton.Right
-    if code == 274 -> return UIPointerButton.Middle
+    if code == 272 { return UIPointerButton.Left }
+    if code == 273 { return UIPointerButton.Right }
+    if code == 274 { return UIPointerButton.Middle }
     UIPointerButton.Other(code)
 }
 
@@ -1941,13 +1943,13 @@ data_device: fn(c: ^Connection) {
     if c.data_manager == 0 || c.seat == 0 || c.data_device != 0 {
         return
     }
-    c.data_device = new_id(c)
-    request(c, c.data_manager, 1, words([Int]{c.data_device, c.seat}))
+    c.data_device = new_id(^c)
+    request(^c, c.data_manager, 1, words([Int]{c.data_device, c.seat}))
 }
 
 offer_index: fn(c: Connection, object: Int) -> Int {
     loop index in 0..<c.offers.len() {
-        if c.offers[index].id == object -> return index
+        if c.offers[index].id == object { return index }
     }
     -1
 }
@@ -1959,8 +1961,8 @@ offer_index: fn(c: Connection, object: Int) -> Int {
 // read (`take_drops`). Every other offer but the clipboard's is destroyed
 // once the compositor moves on (leave, drop, a new selection).
 data_device_event: fn(c: ^Connection, opcode: Int, body: [U8]) {
-    if opcode == 0 -> c.offers.push(Offer{id: u32_at(body, 0), types: [String]{}})
-    if opcode == 1 -> drag_enter(c, body)
+    if opcode == 0 { c.offers.push(Offer{id: u32_at(body, 0), types: [String]{}}) }
+    if opcode == 1 { drag_enter(^c, body) }
     if opcode == 3 && c.drag != 0 {
         c.drag_x = to_pixels(c, i32_at(body, 4))
         c.drag_y = to_pixels(c, i32_at(body, 8))
@@ -1970,11 +1972,11 @@ data_device_event: fn(c: ^Connection, opcode: Int, body: [U8]) {
     }
     if opcode == 2 || opcode == 4 {
         c.drag = 0
-        drop_offers(c)
+        drop_offers(^c)
     }
     if opcode == 5 {
         c.selection = u32_at(body, 0)
-        drop_offers(c)
+        drop_offers(^c)
     }
 }
 
@@ -1989,17 +1991,17 @@ drag_enter: fn(c: ^Connection, body: [U8]) {
     if at < 0 {
         return
     }
-    kind: if u32_at(body, 4) == c.surface -> drop_type(c.offers[at].types) else -> ""
+    kind: if u32_at(body, 4) == c.surface { drop_type(c.offers[at].types) } else { "" }
     ^accepted: words([Int]{u32_at(body, 0)})
-    named: if kind == "" -> words([Int]{0}) else -> text_argument(kind)
-    loop b in named -> accepted.push(b)
-    request(c, offer, 0, accepted)
+    named: if kind == "" { words([Int]{0}) } else { text_argument(kind) }
+    loop b in named { accepted.push(b) }
+    request(^c, offer, 0, accepted)
     if kind == "" {
         return
     }
     // set_actions(dnd_actions, preferred_action): from version 3 a drag
     // drops only with an action both sides take.
-    if c.data_version >= 3 -> request(c, offer, 4, words([Int]{DND_COPY, DND_COPY}))
+    if c.data_version >= 3 { request(^c, offer, 4, words([Int]{DND_COPY, DND_COPY})) }
     c.drag = offer
     c.drag_type = kind
     c.drag_x = to_pixels(c, i32_at(body, 8))
@@ -2009,7 +2011,7 @@ drag_enter: fn(c: ^Connection, body: [U8]) {
 // The type a drop is taken as among `types`: a list of URIs, else the
 // first text type; "" for neither.
 drop_type: fn(types: [String]) -> String {
-    if types.contains(URI_LIST) -> return URI_LIST
+    if types.contains(URI_LIST) { return URI_LIST }
     text_type(types)
 }
 
@@ -2021,14 +2023,14 @@ drop_offers: fn(c: ^Connection) {
     loop offer in offers {
         if offer.id == c.selection || offer.id == c.drag || dropped(c, offer.id) {
             kept.push(offer.copy())
-        } else { request(c, offer.id, 2, [U8]{}) }
+        } else { request(^c, offer.id, 2, [U8]{}) }
     }
     c.offers = kept
 }
 
 dropped: fn(c: Connection, offer: Int) -> Bool {
     loop drop in c.drops {
-        if drop.offer == offer -> return true
+        if drop.offer == offer { return true }
     }
     false
 }
@@ -2042,18 +2044,18 @@ take_drops: fn(c: ^Connection) -[Env, Net, Time]> {
     c.drops.clear()
     loop drop in drops {
         // A source that fails to send is a drop with nothing in it.
-        text: offer_text(c, drop.offer, drop.kind) ?? ""
-        if c.data_version >= 3 -> request(c, drop.offer, 3, [U8]{})
-        request(c, drop.offer, 2, [U8]{})
+        text: offer_text(^c, drop.offer, drop.kind) !! ""
+        if c.data_version >= 3 { request(^c, drop.offer, 3, [U8]{}) }
+        request(^c, drop.offer, 2, [U8]{})
         ^kept: [Offer]{}
         loop offer in c.offers.copy() {
-            if offer.id != drop.offer -> kept.push(offer.copy())
+            if offer.id != drop.offer { kept.push(offer.copy()) }
         }
         c.offers = kept
         items: drop_items(drop.kind, text)
-        if items.len() > 0 -> c.events.push(UIEvent.Drop{x: drop.x, y: drop.y, items: items})
+        if items.len() > 0 { c.events.push(UIEvent.Drop{x: drop.x, y: drop.y, items: items}) }
     }
-    flush(c)
+    flush(^c)
 }
 
 // A drop's items, as core.ui.host.drag_drop reads a page's: each line of a
@@ -2062,12 +2064,12 @@ take_drops: fn(c: ^Connection) -[Env, Net, Time]> {
 drop_items: fn(kind: String, text: String) -> [UIDropItem] {
     ^items: [UIDropItem]{}
     if kind != URI_LIST {
-        if text.len() > 0 -> items.push(UIDropItem.Text{value: text.copy()})
+        if text.len() > 0 { items.push(UIDropItem.Text{value: text.copy()}) }
         return items
     }
     loop line in text.split("\n") {
         uri: line.trim()
-        if uri.len() > 0 && !uri.starts_with("#") -> items.push(UIDropItem.URI{value: uri.copy()})
+        if uri.len() > 0 && !uri.starts_with("#") { items.push(UIDropItem.URI{value: uri.copy()}) }
     }
     items
 }
@@ -2075,7 +2077,7 @@ drop_items: fn(kind: String, text: String) -> [UIDropItem] {
 // The first of the clipboard's text types among `types`, "" for none.
 text_type: fn(types: [String]) -> String {
     loop kind in TEXT_TYPES {
-        if types.contains(kind) -> return kind
+        if types.contains(kind) { return kind }
     }
     ""
 }
@@ -2087,16 +2089,16 @@ text_type: fn(types: [String]) -> String {
 source_event: fn(c: ^Connection, object: Int, opcode: Int) -[Env, Time]> {
     if opcode == 1 {
         fd: c.inbox_fds.pop() ?? {
-            fail(c, UIError.Protocol("wl_data_source.send arrived without its descriptor"))
+            fail(^c, UIError.Protocol("wl_data_source.send arrived without its descriptor"))
             return
         }
-        if object == c.source -> send_text(fd, c.source_text.bytes())
+        if object == c.source { send_text(fd, c.source_text.bytes()) }
         return
     }
     if opcode != 2 {
         return
     }
-    request(c, object, 1, [U8]{})
+    request(^c, object, 1, [U8]{})
     if object == c.source {
         c.source = 0
         c.source_text = ""
@@ -2104,7 +2106,7 @@ source_event: fn(c: ^Connection, object: Int, opcode: Int) -[Env, Time]> {
     }
     ^kept: [Int]{}
     loop id in c.old_sources {
-        if id != object -> kept.push(id)
+        if id != object { kept.push(id) }
     }
     c.old_sources = kept
 }
@@ -2121,7 +2123,7 @@ send_text: fn(fd: sys.Fd, bytes: [U8]) -[Env, Time]> {
             return
         }
         end: min_int(at + 4096, bytes.len())
-        wrote: fd.write(bytes[at..<end].copy(), left) ?? return
+        wrote: fd.write(bytes[at..<end].copy(), left) !! return
         at += wrote
     }
 }
@@ -2130,31 +2132,31 @@ send_text: fn(fd: sys.Fd, bytes: [U8]) -[Env, Time]> {
 // clipboard, else the holder's, in the first text type it offers
 // (`offer_text`); "" when the clipboard is empty or holds no text.
 clipboard_text: fn(c: ^Connection) -[Env, Net, Time]> String UIError! {
-    if c.failure == .Val(failure) -> return Err(failure)
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     if c.data_device == 0 {
         return Err(UIError.Unsupported("the compositor offers no wl_data_device_manager"))
     }
-    if c.source != 0 -> return Ok(c.source_text.copy())
+    if c.source != 0 { return Ok(c.source_text.copy()) }
     at: offer_index(c, c.selection)
-    if at < 0 -> return Ok("")
+    if at < 0 { return Ok("") }
     kind: text_type(c.offers[at].types)
-    if kind == "" -> return Ok("")
-    offer_text(c, c.selection, kind)
+    if kind == "" { return Ok("") }
+    offer_text(^c, c.selection, kind)!
 }
 
 // The data of `offer` as `kind`, read through a pipe whose write end goes
 // to its source (wl_data_offer.receive).
 offer_text: fn(c: ^Connection, offer: Int, kind: String) -[Env, Net, Time]> String UIError! {
-    ^ends: sys.open_pipe() ?? return Err(UIError.Protocol("opening a pipe for the clipboard failed: {err}"))
+    ^ends: sys.open_pipe() !! return Err(UIError.Protocol("opening a pipe for the clipboard failed: {err:Debug}"))
     writer: ends.pop() ?? return Err(UIError.Protocol("opening a pipe for the clipboard failed"))
     reader: ends.pop() ?? return Err(UIError.Protocol("opening a pipe for the clipboard failed"))
     // receive(mime_type, fd): the write end rides along, and flush closes
     // this copy of it, so the source's close ends the text.
-    request(c, offer, 1, text_argument(kind))
+    request(^c, offer, 1, text_argument(kind))
     c.out_fds.push(writer)
-    flush(c)
-    if c.failure == .Val(failure) -> return Err(failure)
-    read_text(reader)
+    flush(^c)
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
+    read_text(reader)!
 }
 
 // Reads a pipe to its end within the clipboard's wait, as UTF-8 text.
@@ -2166,14 +2168,14 @@ read_text: fn(reader: sys.Fd) -[Env, Time]> String UIError! {
         if left <= 0 {
             return Err(UIError.Protocol("the clipboard's holder did not send its text within {CLIPBOARD_WAIT_NS /% 1000000} ms"))
         }
-        chunk: reader.read(65536, left) ?? return Err(UIError.Protocol("reading the clipboard failed: {err}"))
-        if chunk.len() == 0 -> break
+        chunk: reader.read(65536, left) !! return Err(UIError.Protocol("reading the clipboard failed: {err:Debug}"))
+        if chunk.len() == 0 { break }
         if bytes.len() + chunk.len() > CLIPBOARD_MAX {
             return Err(UIError.Size("the clipboard holds more than {CLIPBOARD_MAX} bytes of text"))
         }
-        loop b in chunk -> bytes.push(b)
+        loop b in chunk { bytes.push(b) }
     }
-    text: String.from_bytes(bytes) ?? return Err(UIError.Protocol("the clipboard's text is not UTF-8"))
+    text: String.from_bytes(bytes) !! return Err(UIError.Protocol("the clipboard's text is not UTF-8"))
     Ok(text)
 }
 
@@ -2182,18 +2184,18 @@ read_text: fn(reader: sys.Fd) -[Env, Time]> String UIError! {
 // compositor takes a copy only from the client with the keyboard focus).
 // The source answers pastes until another client copies.
 set_clipboard_text: fn(c: ^Connection, text: String) -[Net, Time]> UIError! {
-    if c.failure == .Val(failure) -> return Err(failure)
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     if c.data_device == 0 {
         return Err(UIError.Unsupported("the compositor offers no wl_data_device_manager"))
     }
-    if c.source != 0 -> c.old_sources.push(c.source)
-    c.source = new_id(c)
-    request(c, c.data_manager, 0, words([Int]{c.source}))
-    loop kind in TEXT_TYPES -> request(c, c.source, 0, text_argument(kind))
-    request(c, c.data_device, 1, words([Int]{c.source, c.input_serial}))
+    if c.source != 0 { c.old_sources.push(c.source) }
+    c.source = new_id(^c)
+    request(^c, c.data_manager, 0, words([Int]{c.source}))
+    loop kind in TEXT_TYPES { request(^c, c.source, 0, text_argument(kind)) }
+    request(^c, c.data_device, 1, words([Int]{c.source, c.input_serial}))
     c.source_text = text.copy()
-    flush(c)
-    if c.failure == .Val(failure) -> return Err(failure)
+    flush(^c)
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     Ok()
 }
 
@@ -2210,8 +2212,8 @@ text_input_device: fn(c: ^Connection) {
     if c.text_manager == 0 || c.seat == 0 || c.text_input != 0 {
         return
     }
-    c.text_input = new_id(c)
-    request(c, c.text_manager, 1, words([Int]{c.text_input, c.seat}))
+    c.text_input = new_id(^c)
+    request(^c, c.text_manager, 1, words([Int]{c.text_input, c.seat}))
 }
 
 // zwp_text_input_v3 events: enter and leave the input method's focus;
@@ -2224,7 +2226,7 @@ text_input_event: fn(c: ^Connection, opcode: Int, body: [U8]) {
             return
         }
         c.text_entered = true
-        if c.text_area.len() == 4 -> enable_text_input(c)
+        if c.text_area.len() == 4 { enable_text_input(^c) }
         return
     }
     if opcode == 1 {
@@ -2233,7 +2235,7 @@ text_input_event: fn(c: ^Connection, opcode: Int, body: [U8]) {
         c.text_entered = false
         c.preedit_next = ""
         c.commit_next = ""
-        compose(c, no_composition())
+        compose(^c, no_composition())
         return
     }
     if opcode == 2 {
@@ -2241,7 +2243,7 @@ text_input_event: fn(c: ^Connection, opcode: Int, body: [U8]) {
         // into the text, both -1 to hide the caret.
         at: 4 + ((u32_at(body, 0) + 3) /% 4) * 4
         if body.len() < at + 8 {
-            fail(c, UIError.Protocol("zwp_text_input_v3.preedit_string is too short"))
+            fail(^c, UIError.Protocol("zwp_text_input_v3.preedit_string is too short"))
             return
         }
         c.preedit_next = string_at(body, 0)
@@ -2265,28 +2267,28 @@ text_input_event: fn(c: ^Connection, opcode: Int, body: [U8]) {
     c.preedit_begin = -1
     c.preedit_end = -1
     if commit != "" {
-        compose(c, no_composition())
+        compose(^c, no_composition())
         c.events.push(UIEvent.Text(commit))
     }
-    compose(c, next)
+    compose(^c, next)
 }
 
 // A preedit as a composition: its caret's byte range in characters
 // (after the text when hidden or out of range), all of it marked.
 preedit_composition: fn(text: String, begin: Int, end: Int) -> UIIMEComposition {
-    if text == "" -> return no_composition()
+    if text == "" { return no_composition() }
     bytes: text.bytes()
     length: characters(bytes, bytes.len())
     hidden: begin < 0 || end < begin || end > bytes.len()
-    selection: if hidden -> UITextRange{start: length, end: length} else -> UITextRange{start: characters(bytes, begin), end: characters(bytes, end)}
-    UIIMEComposition{text: text, selection: selection, marked: Val(UITextRange{start: 0, end: length})}
+    selection: if hidden { UITextRange{start: length, end: length} } else { UITextRange{start: characters(bytes, begin), end: characters(bytes, end)} }
+    UIIMEComposition{text: text.copy(), selection: selection, marked: Val(UITextRange{start: 0, end: length})}
 }
 
 // The characters (Unicode scalars) in the first `count` bytes of UTF-8.
 characters: fn(bytes: [U8], count: Int) -> Int {
     ^total: 0
     loop index in 0..<count {
-        if (Int{bytes[index]}) & 192 != 128 -> total += 1
+        if (Int{bytes[index]}) & 192 != 128 { total += 1 }
     }
     total
 }
@@ -2297,49 +2299,49 @@ compose: fn(c: ^Connection, composition: UIIMEComposition) {
         return
     }
     c.composing = composition.copy()
-    c.events.push(UIEvent.Compose(composition))
+    c.events.push(UIEvent.Compose(composition.copy()))
 }
 
 // enable, then the content type (no hints, normal) and the caret's area,
 // applied by commit.
 enable_text_input: fn(c: ^Connection) {
-    request(c, c.text_input, 1, [U8]{})
-    request(c, c.text_input, 5, words([Int]{0, 0}))
-    area: words(c.text_area)
-    request(c, c.text_input, 6, area)
-    request(c, c.text_input, 7, [U8]{})
+    request(^c, c.text_input, 1, [U8]{})
+    request(^c, c.text_input, 5, words([Int]{0, 0}))
+    area_words: words(c.text_area)
+    request(^c, c.text_input, 6, area_words)
+    request(^c, c.text_input, 7, [U8]{})
 }
 
-// The program's text field: `area` is its caret's rectangle in window
+// The program's text field: `text_area` is its caret's rectangle in window
 // pixels, and none means it has no text field, which turns the input
 // method off and ends the composition. A compositor without
 // zwp_text_input_v3 leaves typing to the keyboard alone.
-set_text_input: fn(c: ^Connection, area: UIRect?) -[Net, Time]> UIError! {
-    if c.failure == .Val(failure) -> return Err(failure)
+set_text_input: fn(c: ^Connection, text_area: UIRect?) -[Net, Time]> UIError! {
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     ^logical: [Int]{}
-    if area == .Val(rect) {
+    if text_area == .Val(rect) {
         x: (rect.x * 120) /% c.scale120
         y: (rect.y * 120) /% c.scale120
         right: (max_int(rect.x + rect.width, rect.x) * 120 + c.scale120 - 1) /% c.scale120
         bottom: (max_int(rect.y + rect.height, rect.y) * 120 + c.scale120 - 1) /% c.scale120
         logical = [Int]{x, y, right - x, bottom - y}
     }
-    if logical == c.text_area -> return Ok()
+    if logical == c.text_area { return Ok() }
     was_on: c.text_area.len() == 4
     c.text_area = logical.copy()
-    if c.text_input == 0 || !c.text_entered -> return Ok()
+    if c.text_input == 0 || !c.text_entered { return Ok() }
     if logical.len() == 4 && was_on {
-        request(c, c.text_input, 6, words(logical))
-        request(c, c.text_input, 7, [U8]{})
-    } else if logical.len() == 4 { enable_text_input(c) } else {
-        request(c, c.text_input, 2, [U8]{})
-        request(c, c.text_input, 7, [U8]{})
+        request(^c, c.text_input, 6, words(logical))
+        request(^c, c.text_input, 7, [U8]{})
+    } else if logical.len() == 4 { enable_text_input(^c) } else {
+        request(^c, c.text_input, 2, [U8]{})
+        request(^c, c.text_input, 7, [U8]{})
         c.preedit_next = ""
         c.commit_next = ""
-        compose(c, no_composition())
+        compose(^c, no_composition())
     }
-    flush(c)
-    if c.failure == .Val(failure) -> return Err(failure)
+    flush(^c)
+    if c.failure == .Val(failure) { return Err(failure.copy()) }
     Ok()
 }
 
@@ -2348,27 +2350,27 @@ set_text_input: fn(c: ^Connection, area: UIRect?) -[Net, Time]> UIError! {
 // xdg_toplevel.set_maximized (9) or unset_maximized (10). The
 // compositor answers with a configure, which the next frames follow.
 set_maximized: fn(c: ^Connection, maximized: Bool) {
-    opcode: if maximized -> 9 else -> 10
-    request(c, c.toplevel, opcode, [U8]{})
+    opcode: if maximized { 9 } else { 10 }
+    request(^c, c.toplevel, opcode, [U8]{})
 }
 
 // xdg_toplevel.set_fullscreen (11) on the output the compositor picks
 // (a null output), or unset_fullscreen (12).
 set_fullscreen: fn(c: ^Connection, fullscreen: Bool) {
     if fullscreen {
-        request(c, c.toplevel, 11, words([Int]{0}))
+        request(^c, c.toplevel, 11, words([Int]{0}))
         return
     }
-    request(c, c.toplevel, 12, [U8]{})
+    request(^c, c.toplevel, 12, [U8]{})
 }
 
 // xdg_toplevel.set_minimized (13). The window is hidden from now on; only
 // xdg_wm_base v6 says, by its suspended state, when the user brings it
 // back, so on an older compositor its visibility is unknown from now on.
 minimize: fn(c: ^Connection) {
-    request(c, c.toplevel, 13, [U8]{})
+    request(^c, c.toplevel, 13, [U8]{})
     c.minimized = true
-    tell_visibility(c)
+    tell_visibility(^c)
 }
 
 // Whether the latest configure maximized the window, or made it
@@ -2381,7 +2383,7 @@ is_fullscreen: fn(c: Connection) -> Bool { c.fullscreen }
 
 // xdg_toplevel.set_app_id: the desktop matches it to the application's
 // desktop entry, for its name, icon and grouping.
-set_app_id: fn(c: ^Connection, app_id: String) { request(c, c.toplevel, 3, text_argument(app_id)) }
+set_app_id: fn(c: ^Connection, app_id: String) { request(^c, c.toplevel, 3, text_argument(app_id)) }
 
 // Names the window's menu: the dbusmenu at `path` of the session bus
 // connection `service` (its unique name), through org_kde_kwin_appmenu
@@ -2389,15 +2391,15 @@ set_app_id: fn(c: ^Connection, app_id: String) { request(c, c.toplevel, 3, text_
 // (KDE Plasma's) shows it as the window's menu bar. Whether the compositor
 // offers the protocol; without it, nothing is sent.
 set_menu_address: fn(c: ^Connection, service: String, path: String) -[Net, Time]> Bool {
-    if c.appmenu_manager == 0 -> return false
+    if c.appmenu_manager == 0 { return false }
     if c.appmenu == 0 {
-        c.appmenu = new_id(c)
-        request(c, c.appmenu_manager, 0, words([Int]{c.appmenu, c.surface}))
+        c.appmenu = new_id(^c)
+        request(^c, c.appmenu_manager, 0, words([Int]{c.appmenu, c.surface}))
     }
     ^arguments: text_argument(service)
-    loop b in text_argument(path) -> arguments.push(b)
-    request(c, c.appmenu, 0, arguments)
-    flush(c)
+    loop b in text_argument(path) { arguments.push(b) }
+    request(^c, c.appmenu, 0, arguments)
+    flush(^c)
     true
 }
 
@@ -2407,47 +2409,47 @@ set_menu_address: fn(c: ^Connection, service: String, path: String) -[Net, Time]
 // unsets the window's. A compositor without the protocol keeps the icon
 // of the app_id's desktop entry.
 set_icon: fn(c: ^Connection, icon: UIIcon) -[Env]> UIError! {
-    if c.icon_manager == 0 -> return Ok()
+    if c.icon_manager == 0 { return Ok() }
     toplevel: c.toplevel
     manager: c.icon_manager
     if icon.name == "" && icon.images.len() == 0 {
-        request(c, manager, 2, words([Int]{toplevel, 0}))
-        release_icon(c)
+        request(^c, manager, 2, words([Int]{toplevel, 0}))
+        release_icon(^c)
         return Ok()
     }
     ^pool: 0
     ^buffers: [Int]{}
     if icon.images.len() > 0 {
         ^total: 0
-        loop image in icon.images -> total += image.pixels.len()
-        room: Int(1..1073741824).from_int(total) ?? return Err(UIError.Size("the icon's {total} bytes do not fit one pool of 1 GiB"))
-        ^memory: sys.shared_memory(room) ?? return Err(UIError.Protocol("allocating the icon failed: {err}"))
+        loop image in icon.images { total += image.pixels.len() }
+        room: Int(1..1073741824).from_int(total) !! return Err(UIError.Size("the icon's {total} bytes do not fit one pool of 1 GiB"))
+        ^memory: sys.shared_memory(room) !! return Err(UIError.Protocol("allocating the icon failed: {err:Debug}"))
         ^offset: 0
         loop image in icon.images {
-            shm_write(memory, offset, premultiplied_argb(image.pixels), "writing the icon") ?? return Err(err)
+            shm_write(^memory, offset, premultiplied_argb(image.pixels), "writing the icon") !! return Err(err)
             offset += image.pixels.len()
         }
-        descriptor: memory.descriptor() ?? return Err(UIError.Protocol("sharing the icon failed: {err}"))
-        pool = new_id(c)
+        descriptor: memory.descriptor() !! return Err(UIError.Protocol("sharing the icon failed: {err:Debug}"))
+        pool = new_id(^c)
         // wl_shm.create_pool(new_id, fd, size): the descriptor rides along.
-        request(c, c.shm, 0, words([Int]{pool, total}))
+        request(^c, c.shm, 0, words([Int]{pool, total}))
         c.out_fds.push(descriptor)
         offset = 0
         loop image in icon.images {
-            id: new_id(c)
-            request(c, pool, 0, words([Int]{id, offset, image.side, image.side, image.side * 4, FORMAT_ARGB8888}))
+            id: new_id(^c)
+            request(^c, pool, 0, words([Int]{id, offset, image.side, image.side, image.side * 4, FORMAT_ARGB8888}))
             buffers.push(id)
             offset += image.pixels.len()
         }
     }
-    handle: new_id(c)
-    request(c, manager, 1, words([Int]{handle}))
-    if icon.name != "" -> request(c, handle, 1, text_argument(icon.name))
-    loop id in buffers -> request(c, handle, 2, words([Int]{id, 1}))
-    request(c, manager, 2, words([Int]{toplevel, handle}))
+    handle: new_id(^c)
+    request(^c, manager, 1, words([Int]{handle}))
+    if icon.name != "" { request(^c, handle, 1, text_argument(icon.name)) }
+    loop id in buffers { request(^c, handle, 2, words([Int]{id, 1})) }
+    request(^c, manager, 2, words([Int]{toplevel, handle}))
     // The toplevel keeps the icon; the object is no longer needed.
-    request(c, handle, 0, [U8]{})
-    release_icon(c)
+    request(^c, handle, 0, [U8]{})
+    release_icon(^c)
     c.icon_pool = pool
     c.icon_buffers = buffers
     Ok()
@@ -2457,7 +2459,7 @@ set_icon: fn(c: ^Connection, icon: UIIcon) -[Env]> UIError! {
 jet_icon: fn() -> UIIcon {
     ^images: [UIIconImage]{}
     sides: [Int]{32, 64, 128}
-    loop side in sides -> images.push(UIIconImage{side: side, pixels: frame.app_icon(side)})
+    loop side in sides { images.push(UIIconImage{side: side, pixels: frame.app_icon(side)}) }
     UIIcon{name: "", images: images}
 }
 
@@ -2479,10 +2481,10 @@ premultiplied_argb: fn(rgba: [U8]) -> [U8] {
 
 // Destroys the previous icon's buffers and pool.
 release_icon: fn(c: ^Connection) {
-    loop id in c.icon_buffers.copy() -> request(c, id, 0, [U8]{})
+    loop id in c.icon_buffers.copy() { request(^c, id, 0, [U8]{}) }
     if c.icon_pool != 0 {
         pool: c.icon_pool
-        request(c, pool, 1, [U8]{})
+        request(^c, pool, 1, [U8]{})
     }
     c.icon_pool = 0
     c.icon_buffers = [Int]{}
@@ -2496,8 +2498,8 @@ cursor_device: fn(c: ^Connection) {
     if c.cursor_manager == 0 || c.pointer == 0 || c.cursor_device != 0 {
         return
     }
-    c.cursor_device = new_id(c)
-    request(c, c.cursor_manager, 1, words([Int]{c.cursor_device, c.pointer}))
+    c.cursor_device = new_id(^c)
+    request(^c, c.cursor_manager, 1, words([Int]{c.cursor_device, c.pointer}))
 }
 
 // The program's cursor; it is shown at once while the pointer is over
@@ -2508,7 +2510,7 @@ set_cursor: fn(c: ^Connection, cursor: UICursor) {
     }
     c.cursor = cursor
     // Over the frame the frame's shapes show; the program's from the next enter.
-    if !c.on_chrome -> show_cursor(c)
+    if !c.on_chrome { show_cursor(^c) }
 }
 
 // Shows the program's cursor at the latest enter's serial: `.Hidden` is
@@ -2519,13 +2521,13 @@ show_cursor: fn(c: ^Connection) {
         return
     }
     if c.cursor == .Hidden {
-        request(c, c.pointer, 0, words([Int]{c.pointer_serial, 0, 0, 0}))
+        request(^c, c.pointer, 0, words([Int]{c.pointer_serial, 0, 0, 0}))
         return
     }
     device: c.cursor_device
     shape: cursor_shape(c.cursor)
     serial: c.pointer_serial
-    if device != 0 -> request(c, device, 1, words([Int]{serial, shape}))
+    if device != 0 { request(^c, device, 1, words([Int]{serial, shape})) }
 }
 
 // wp_cursor_shape_device_v1.shape: the enum's order, from 1.
@@ -2575,11 +2577,11 @@ cursor_shape: fn(cursor: UICursor) -> Int {
 // one while the compositor leaves it to the window. A configure sizes the
 // window, title bar included.
 wanted_width: fn(c: Connection) -> Int {
-    if c.pending_width > 0 -> c.pending_width else -> c.logical_width
+    if c.pending_width > 0 { c.pending_width } else { c.logical_width }
 }
 
 wanted_height: fn(c: Connection) -> Int {
-    if c.pending_height > 0 -> max_int(c.pending_height - header_height(c), 1) else -> c.logical_height
+    if c.pending_height > 0 { max_int(c.pending_height - header_height(c), 1) } else { c.logical_height }
 }
 
 // The configured size or the display's scale moved since the buffers
@@ -2595,26 +2597,26 @@ wants_reshape: fn(c: Connection) -> Bool {
 // wp_fractional_scale_v1 asks.
 allocate: fn(c: ^Connection, width: Int, height: Int) -[Env, Net, Time]> {
     scale: wanted_scale(c)
-    logical_w: if width < 1 -> 1 else -> min_int(width, SIDE_MAX)
-    logical_h: if height < 1 -> 1 else -> min_int(height, SIDE_MAX)
+    logical_w: if width < 1 { 1 } else { min_int(width, SIDE_MAX) }
+    logical_h: if height < 1 { 1 } else { min_int(height, SIDE_MAX) }
     w: min_int(max_int((logical_w * scale + 60) /% 120, 1), SIDE_MAX)
     h: min_int(max_int((logical_h * scale + 60) /% 120, 1), SIDE_MAX)
-    loop buffer in c.buffers -> request(c, buffer.id, 0, [U8]{})
+    loop buffer in c.buffers { request(^c, buffer.id, 0, [U8]{}) }
     c.buffers = [Buffer]{}
-    if c.pool != 0 -> request(c, c.pool, 1, [U8]{})
+    if c.pool != 0 { request(^c, c.pool, 1, [U8]{}) }
     c.pool = 0
     frame_bytes: w * h * 4
     pool_bytes: frame_bytes * BUFFER_COUNT
-    room: Int(1..1073741824).from_int(pool_bytes) ?? {
-        fail(c, UIError.Size("a {w}x{h} window needs more than 1 GiB of buffers"))
+    room: Int(1..1073741824).from_int(pool_bytes) !! {
+        fail(^c, UIError.Size("a {w}x{h} window needs more than 1 GiB of buffers"))
         return
     }
-    memory: sys.shared_memory(room) ?? {
-        fail(c, UIError.Protocol("allocating window buffers failed: {err}"))
+    memory: sys.shared_memory(room) !! {
+        fail(^c, UIError.Protocol("allocating window buffers failed: {err:Debug}"))
         return
     }
-    descriptor: memory.descriptor() ?? {
-        fail(c, UIError.Protocol("sharing window buffers failed: {err}"))
+    descriptor: memory.descriptor() !! {
+        fail(^c, UIError.Protocol("sharing window buffers failed: {err:Debug}"))
         return
     }
     c.logical_width = logical_w
@@ -2624,9 +2626,9 @@ allocate: fn(c: ^Connection, width: Int, height: Int) -[Env, Net, Time]> {
     c.chrome_stale = true
     c.width = w
     c.height = h
-    c.pool = new_id(c)
+    c.pool = new_id(^c)
     // wl_shm.create_pool(new_id, fd, size): the descriptor rides along.
-    request(c, c.shm, 0, words([Int]{c.pool, pool_bytes}))
+    request(^c, c.shm, 0, words([Int]{c.pool, pool_bytes}))
     c.out_fds.push(descriptor)
     // With Jet's frame the content's bottom corners are see-through, so
     // its buffers carry alpha: written opaque, then covered.
@@ -2640,22 +2642,22 @@ allocate: fn(c: ^Connection, width: Int, height: Int) -[Env, Net, Time]> {
         c.format = sys.PixelFormat.XBGR8888
     }
     loop k in 0..<BUFFER_COUNT {
-        id: new_id(c)
-        request(c, c.pool, 0, words([Int]{id, k * frame_bytes, w, h, w * 4, format}))
+        id: new_id(^c)
+        request(^c, c.pool, 0, words([Int]{id, k * frame_bytes, w, h, w * 4, format}))
         c.buffers.push(Buffer{id: id, offset: k * frame_bytes, busy: false, stale: [UIRect]{UIRect{x: 0, y: 0, width: w, height: h}}})
     }
     c.memory = memory
-    flush(c)
+    flush(^c)
 }
 
 // ---- the frame --------------------------------------------------------
 
 // The title bar's height above the content, in logical units: none while
 // the compositor draws the frame or the window is fullscreen.
-header_height: fn(c: Connection) -> Int { if c.framed && !c.fullscreen -> frame.HEADER else -> 0 }
+header_height: fn(c: Connection) -> Int { if c.framed && !c.fullscreen { frame.HEADER } else { 0 } }
 
 // The shadow's room around the window: none when it is maximized or tiled.
-margin: fn(c: Connection) -> Int { if c.look.square -> 0 else -> frame.MARGIN }
+margin: fn(c: Connection) -> Int { if c.look.square { 0 } else { frame.MARGIN } }
 
 // The content's bottom corners are rounded off over the frame's.
 rounded: fn(c: Connection) -> Bool { c.chrome != 0 && header_height(c) > 0 && !c.look.square }
@@ -2675,23 +2677,23 @@ toplevel_states: fn(c: ^Connection, body: [U8]) {
     ^at: 12
     loop at + 4 <= end {
         state: u32_at(body, at)
-        if state == 1 -> maximized = true
-        if state == 2 -> fullscreen = true
-        if state == 4 -> activated = true
-        if state >= 5 && state <= 8 -> tiled = true
-        if state == 9 -> suspended = true
+        if state == 1 { maximized = true }
+        if state == 2 { fullscreen = true }
+        if state == 4 { activated = true }
+        if state >= 5 && state <= 8 { tiled = true }
+        if state == 9 { suspended = true }
         at += 4
     }
     square: maximized || tiled
-    if square != c.look.square || fullscreen != c.fullscreen -> restale(c)
-    if activated != c.look.active || maximized != c.look.maximized -> c.chrome_stale = true
+    if square != c.look.square || fullscreen != c.fullscreen { restale(^c) }
+    if activated != c.look.active || maximized != c.look.maximized { c.chrome_stale = true }
     c.look.square = square
     c.look.maximized = maximized
     c.look.active = activated
     c.fullscreen = fullscreen
     c.suspended = suspended
-    if c.wm_base_version >= 6 -> c.minimized = false
-    tell_visibility(c)
+    if c.wm_base_version >= 6 { c.minimized = false }
+    tell_visibility(^c)
 }
 
 // Tells the program whether the compositor shows the window
@@ -2712,7 +2714,7 @@ tell_visibility: fn(c: ^Connection) {
         return
     }
     c.told = told
-    shown: if told == 3 -> Bool?{None} else -> Val(told == 1)
+    shown: if told == 3 { Bool?{None} } else { Val(told == 1) }
     c.events.push(UIEvent.Visible(shown))
 }
 
@@ -2738,11 +2740,11 @@ draw_chrome: fn(c: ^Connection) -[Env]> {
     if hh == 0 {
         // No frame of Jet's: the chrome is empty and the window is the content.
         if c.chrome_shown {
-            request(c, c.chrome, 1, words([Int]{0, 0, 0}))
-            request(c, c.chrome, 6, [U8]{})
+            request(^c, c.chrome, 1, words([Int]{0, 0, 0}))
+            request(^c, c.chrome, 6, [U8]{})
             c.chrome_shown = false
         }
-        if c.geometry.len() > 0 -> set_geometry(c, [Int]{0, 0, c.logical_width, c.logical_height})
+        if c.geometry.len() > 0 { set_geometry(^c, [Int]{0, 0, c.logical_width, c.logical_height}) }
         return
     }
     m: margin(c)
@@ -2752,14 +2754,14 @@ draw_chrome: fn(c: ^Connection) -[Env]> {
     pw: frame.px(width, scale)
     ph: frame.px(height, scale)
     if pw != c.chrome_width || ph != c.chrome_height || c.chrome_buffers.len() == 0 {
-        allocate_chrome(c, pw, ph)
+        allocate_chrome(^c, pw, ph)
         if c.failure != None {
             return
         }
     }
     ^free: -1
     loop index in 0..<c.chrome_buffers.len() {
-        if free < 0 && !c.chrome_buffers[index].busy -> free = index
+        if free < 0 && !c.chrome_buffers[index].busy { free = index }
     }
     if free < 0 {
         c.chrome_stale = true
@@ -2770,61 +2772,61 @@ draw_chrome: fn(c: ^Connection) -[Env]> {
     wh: ph - 2 * mp
     hp: frame.px(hh, scale)
     base: c.chrome_buffers[free].offset
-    active: if c.look.active -> 1 else -> 0
+    active: if c.look.active { 1 } else { 0 }
     ring: scale * 2 + active
     if mp > 0 && c.chrome_buffers[free].ring != ring {
-        slot: frame.kit(c.painter, c.look, scale)
+        slot: frame.kit(^c.painter, c.look, scale)
         // Under the content's rounded bottom corners the ring shows too.
         side: min_int(frame.corner_side(scale), wh - hp)
         loop row in 0..<ph {
             y: row - mp
-            if y < 0 || y >= wh -> ring_row(c, slot, base, y, 0 - mp, ww + mp) else {
-                corner: if y >= wh - side -> side else -> 0
-                ring_row(c, slot, base, y, 0 - mp, corner)
-                ring_row(c, slot, base, y, ww - corner, ww + mp)
+            if y < 0 || y >= wh { ring_row(^c, slot, base, y, 0 - mp, ww + mp) } else {
+                corner: if y >= wh - side { side } else { 0 }
+                ring_row(^c, slot, base, y, 0 - mp, corner)
+                ring_row(^c, slot, base, y, ww - corner, ww + mp)
             }
         }
         c.chrome_buffers[free].ring = ring
     }
-    bar: frame.header(c.painter, c.look, ww, scale)
+    bar: frame.header(^c.painter, c.look, ww, scale)
     if mp == 0 {
-        shm_write(c.chrome_memory, base, bar, "drawing the frame") ?? {
-            fail(c, err)
+        shm_write(^c.chrome_memory, base, bar, "drawing the frame") !! {
+            fail(^c, err)
             return
         }
     } else {
         row_bytes: ww * 4
         loop row in 0..<hp {
-            shm_write(c.chrome_memory, base + ((row + mp) * pw + mp) * 4, bar[(row * row_bytes)..<((row + 1) * row_bytes)], "drawing the frame") ?? {
-                fail(c, err)
+            shm_write(^c.chrome_memory, base + ((row + mp) * pw + mp) * 4, bar[(row * row_bytes)..<((row + 1) * row_bytes)], "drawing the frame") !! {
+                fail(^c, err)
                 return
             }
         }
     }
     c.chrome_buffers[free].busy = true
-    request(c, c.chrome, 1, words([Int]{c.chrome_buffers[free].id, 0, 0}))
-    request(c, c.chrome, 2, words([Int]{0, 0, width, height}))
-    if c.chrome_viewport != 0 -> request(c, c.chrome_viewport, 2, words([Int]{width, height})) else if c.compositor_version >= 3 {
-        request(c, c.chrome, 8, words([Int]{scale /% 120}))
+    request(^c, c.chrome, 1, words([Int]{c.chrome_buffers[free].id, 0, 0}))
+    request(^c, c.chrome, 2, words([Int]{0, 0, width, height}))
+    if c.chrome_viewport != 0 { request(^c, c.chrome_viewport, 2, words([Int]{width, height})) } else if c.compositor_version >= 3 {
+        request(^c, c.chrome, 8, words([Int]{scale /% 120}))
     }
     // Input: the window and its resize grips, not the shadow beyond.
-    grip: if c.look.square -> 0 else -> frame.GRIP
-    region: new_id(c)
-    request(c, c.compositor, 1, words([Int]{region}))
-    request(c, region, 1, words([Int]{m - grip, m - grip, c.logical_width + 2 * grip, c.logical_height + hh + 2 * grip}))
-    request(c, c.chrome, 5, words([Int]{region}))
-    request(c, region, 0, [U8]{})
-    request(c, c.chrome_subsurface, 1, words([Int]{0 - m, 0 - hh - m}))
-    request(c, c.chrome, 6, [U8]{})
+    grip: if c.look.square { 0 } else { frame.GRIP }
+    region: new_id(^c)
+    request(^c, c.compositor, 1, words([Int]{region}))
+    request(^c, region, 1, words([Int]{m - grip, m - grip, c.logical_width + 2 * grip, c.logical_height + hh + 2 * grip}))
+    request(^c, c.chrome, 5, words([Int]{region}))
+    request(^c, region, 0, [U8]{})
+    request(^c, c.chrome_subsurface, 1, words([Int]{0 - m, 0 - hh - m}))
+    request(^c, c.chrome, 6, [U8]{})
     c.chrome_shown = true
-    set_geometry(c, [Int]{0, 0 - hh, c.logical_width, c.logical_height + hh})
+    set_geometry(^c, [Int]{0, 0 - hh, c.logical_width, c.logical_height + hh})
 }
 
 // Shows a chrome-only change: the chrome is synchronized with the
 // content, so a commit of the content with nothing new of its own shows it.
 refresh_chrome: fn(c: ^Connection) -[Env]> {
-    draw_chrome(c)
-    if !c.chrome_stale -> header(c, c.surface, 6, 0)
+    draw_chrome(^c)
+    if !c.chrome_stale { header(^c, c.surface, 6, 0) }
 }
 
 // Row `y` of the shadow ring, from window pixel `x0` to before `x1`, into
@@ -2839,20 +2841,20 @@ ring_row: fn(c: ^Connection, slot: Int, base: Int, y: Int, x0: Int, x1: Int) -[E
     fill_at: at + row.left.len()
     right_at: fill_at + row.fill_count * 4
     if row.left.len() > 0 {
-        shm_write(c.chrome_memory, at, row.left, "drawing the frame") ?? {
-            fail(c, err)
+        shm_write(^c.chrome_memory, at, row.left, "drawing the frame") !! {
+            fail(^c, err)
             return
         }
     }
     if row.fill_count > 0 {
-        shm_fill(c.chrome_memory, fill_at, row.fill_count, row.fill, "drawing the frame") ?? {
-            fail(c, err)
+        shm_fill(^c.chrome_memory, fill_at, row.fill_count, row.fill, "drawing the frame") !! {
+            fail(^c, err)
             return
         }
     }
     if row.right.len() > 0 {
-        shm_write(c.chrome_memory, right_at, row.right, "drawing the frame") ?? {
-            fail(c, err)
+        shm_write(^c.chrome_memory, right_at, row.right, "drawing the frame") !! {
+            fail(^c, err)
             return
         }
     }
@@ -2861,32 +2863,32 @@ ring_row: fn(c: ^Connection, slot: Int, base: Int, y: Int, x0: Int, x1: Int) -[E
 // CHROME_BUFFERS `width` x `height` pixel ARGB8888 buffers in one new
 // sealed pool, replacing the old ones.
 allocate_chrome: fn(c: ^Connection, width: Int, height: Int) -[Env]> {
-    loop buffer in c.chrome_buffers -> request(c, buffer.id, 0, [U8]{})
+    loop buffer in c.chrome_buffers { request(^c, buffer.id, 0, [U8]{}) }
     c.chrome_buffers = [ChromeBuffer]{}
-    if c.chrome_pool != 0 -> request(c, c.chrome_pool, 1, [U8]{})
+    if c.chrome_pool != 0 { request(^c, c.chrome_pool, 1, [U8]{}) }
     c.chrome_pool = 0
     c.chrome_width = 0
     c.chrome_height = 0
     frame_bytes: width * height * 4
     pool_bytes: frame_bytes * CHROME_BUFFERS
-    room: Int(1..1073741824).from_int(pool_bytes) ?? {
-        fail(c, UIError.Size("a {width}x{height} window frame needs more than 1 GiB of buffers"))
+    room: Int(1..1073741824).from_int(pool_bytes) !! {
+        fail(^c, UIError.Size("a {width}x{height} window frame needs more than 1 GiB of buffers"))
         return
     }
-    memory: sys.shared_memory(room) ?? {
-        fail(c, UIError.Protocol("allocating the window frame failed: {err}"))
+    memory: sys.shared_memory(room) !! {
+        fail(^c, UIError.Protocol("allocating the window frame failed: {err:Debug}"))
         return
     }
-    descriptor: memory.descriptor() ?? {
-        fail(c, UIError.Protocol("sharing the window frame failed: {err}"))
+    descriptor: memory.descriptor() !! {
+        fail(^c, UIError.Protocol("sharing the window frame failed: {err:Debug}"))
         return
     }
-    c.chrome_pool = new_id(c)
-    request(c, c.shm, 0, words([Int]{c.chrome_pool, pool_bytes}))
+    c.chrome_pool = new_id(^c)
+    request(^c, c.shm, 0, words([Int]{c.chrome_pool, pool_bytes}))
     c.out_fds.push(descriptor)
     loop k in 0..<CHROME_BUFFERS {
-        id: new_id(c)
-        request(c, c.chrome_pool, 0, words([Int]{id, k * frame_bytes, width, height, width * 4, FORMAT_ARGB8888}))
+        id: new_id(^c)
+        request(^c, c.chrome_pool, 0, words([Int]{id, k * frame_bytes, width, height, width * 4, FORMAT_ARGB8888}))
         c.chrome_buffers.push(ChromeBuffer{id: id, offset: k * frame_bytes, busy: false, ring: -1})
     }
     c.chrome_memory = memory
@@ -2901,8 +2903,8 @@ set_geometry: fn(c: ^Connection, geometry: [Int]) {
     if geometry == c.geometry {
         return
     }
-    request(c, c.xdg_surface, 3, words(geometry))
-    c.geometry = geometry
+    request(^c, c.xdg_surface, 3, words(geometry))
+    c.geometry = geometry.copy()
 }
 
 // Fades the content's bottom corners outside the frame's rounded ones,
@@ -2921,9 +2923,9 @@ cover_corners: fn(c: ^Connection, offset: Int, x0: Int, y0: Int, x1: Int, y1: In
     width: c.width
     top: c.height - side
     loop y in max_int(y0, top)..<y1 {
-        cover_run(c, offset, y, max_int(x0, 0), min_int(x1, side), (y - top) * side, 1)
+        cover_run(^c, offset, y, max_int(x0, 0), min_int(x1, side), (y - top) * side, 1)
         // The bottom-right corner mirrors the bottom-left.
-        cover_run(c, offset, y, max_int(x0, width - side), min_int(x1, width), (y - top) * side + width - 1, -1)
+        cover_run(^c, offset, y, max_int(x0, width - side), min_int(x1, width), (y - top) * side + width - 1, -1)
     }
 }
 
@@ -2934,16 +2936,16 @@ cover_run: fn(c: ^Connection, offset: Int, y: Int, from: Int, to: Int, start: In
         return
     }
     at: offset + (y * c.width + from) * 4
-    ^pixels: shm_read(c.memory, at, (to - from) * 4, "rounding the frame's corners") ?? {
-        fail(c, err)
+    ^pixels: shm_read(c.memory, at, (to - from) * 4, "rounding the frame's corners") !! {
+        fail(^c, err)
         return
     }
     loop x in from..<to {
         cover: Int{c.corner_cover[start + step * x]}
         k: (x - from) * 4
-        loop b in k..<(k + 4) -> pixels[b] = (U8{(Int{pixels[b]} * cover + 127) /% 255})
+        loop b in k..<(k + 4) { pixels[b] = (U8{(Int{pixels[b]} * cover + 127) /% 255}) }
     }
-    shm_write(c.memory, at, pixels, "rounding the frame's corners") ?? fail(c, err)
+    shm_write(^c.memory, at, pixels, "rounding the frame's corners") !! fail(^c, err)
 }
 
 // Shared-memory access at byte positions the buffers' layout computes:
@@ -2951,22 +2953,22 @@ cover_run: fn(c: ^Connection, offset: Int, y: Int, from: Int, to: Int, start: In
 // checked into its range here, and one outside it fails the access, said
 // as `what` failing.
 shm_span: fn(n: Int, what: String) -> Int(0..1073741824) UIError! {
-    Ok(Int(0..1073741824).from_int(n) ?? return Err(UIError.Protocol("{what} failed: byte {n} lies outside shared memory")))
+    Ok(Int(0..1073741824).from_int(n) !! return Err(UIError.Protocol("{what} failed: byte {n} lies outside shared memory")))
 }
 
 shm_write: fn(memory: ^sys.SharedMemory, at: Int, bytes: [U8], what: String) -[Env]> UIError! {
-    memory.write(shm_span(at, what), bytes) ?? return Err(UIError.Protocol("{what} failed: {err}"))
+    memory.write(shm_span(at, what)!, bytes) !! return Err(UIError.Protocol("{what} failed: {err:Debug}"))
     Ok()
 }
 
 shm_read: fn(memory: sys.SharedMemory, at: Int, count: Int, what: String) -[Env]> [U8] UIError! {
-    Ok(memory.read(shm_span(at, what), shm_span(count, what)) ?? return Err(UIError.Protocol("{what} failed: {err}")))
+    Ok(memory.read(shm_span(at, what)!, shm_span(count, what)!) !! return Err(UIError.Protocol("{what} failed: {err:Debug}")))
 }
 
 shm_fill: fn(memory: ^sys.SharedMemory, at: Int, count: Int, value: Int, what: String) -[Env]> UIError! {
-    pixels: Int(0..268435456).from_int(count) ?? return Err(UIError.Protocol("{what} failed: {count} pixels do not fit shared memory"))
-    word: Int(0..4294967295).from_int(value) ?? return Err(UIError.Protocol("{what} failed: {value} is not a 32-bit pixel"))
-    memory.fill_u32(shm_span(at, what), pixels, word) ?? return Err(UIError.Protocol("{what} failed: {err}"))
+    pixels: Int(0..268435456).from_int(count) !! return Err(UIError.Protocol("{what} failed: {count} pixels do not fit shared memory"))
+    word: Int(0..4294967295).from_int(value) !! return Err(UIError.Protocol("{what} failed: {value} is not a 32-bit pixel"))
+    memory.fill_u32(shm_span(at, what)!, pixels, word) !! return Err(UIError.Protocol("{what} failed: {err:Debug}"))
     Ok()
 }
 
@@ -2975,12 +2977,12 @@ shm_fill: fn(memory: ^sys.SharedMemory, at: Int, count: Int, value: Int, what: S
 shm_pixels: fn(memory: ^sys.SharedMemory, offset: Int, pixels: [U8], stride: Int, x: Int, y: Int, width: Int, height: Int, format: sys.PixelFormat) -[Env]> UIError! {
     what: "writing the frame"
     outside: UIError.Protocol("{what} failed: the {width}x{height} rectangle at {x},{y} of a {stride}-byte row lies outside a window")
-    row: Int(4..65536).from_int(stride) ?? return Err(outside)
-    left: Int(0..16384).from_int(x) ?? return Err(outside)
-    top: Int(0..16384).from_int(y) ?? return Err(outside)
-    across: Int(0..16384).from_int(width) ?? return Err(outside)
-    down: Int(0..16384).from_int(height) ?? return Err(outside)
-    memory.write_pixels(shm_span(offset, what), pixels, row, left, top, across, down, format) ?? return Err(UIError.Protocol("{what} failed: {err}"))
+    row: Int(4..65536).from_int(stride) !! return Err(outside)
+    left: Int(0..16384).from_int(x) !! return Err(outside)
+    top: Int(0..16384).from_int(y) !! return Err(outside)
+    across: Int(0..16384).from_int(width) !! return Err(outside)
+    down: Int(0..16384).from_int(height) !! return Err(outside)
+    memory.write_pixels(shm_span(offset, what)!, pixels, row, left, top, across, down, format) !! return Err(UIError.Protocol("{what} failed: {err:Debug}"))
     Ok()
 }
 
@@ -3002,12 +3004,12 @@ chrome_pointer: fn(c: ^Connection, fx: Int, fy: Int) {
         c.look.coarse = false
         c.chrome_stale = true
     }
-    hover_spot(c)
+    hover_spot(^c)
     shape: spot_shape(chrome_spot(c))
     if shape != c.chrome_shape {
         c.chrome_shape = shape
         if c.pointer_serial >= 0 && c.cursor_device != 0 {
-            request(c, c.cursor_device, 1, words([Int]{c.pointer_serial, shape}))
+            request(^c, c.cursor_device, 1, words([Int]{c.pointer_serial, shape}))
         }
     }
 }
@@ -3016,12 +3018,12 @@ chrome_pointer: fn(c: ^Connection, fx: Int, fy: Int) {
 // secondary on the title opens the compositor's window menu at the
 // pointer, in the content surface's coordinates.
 chrome_button: fn(c: ^Connection, serial: Int, time: Int, button: Int, state: Int) {
-    note_input(c, time)
-    if button == 272 && state == 1 -> frame_press(c, serial, time)
-    if button == 272 && state == 0 -> frame_release(c)
+    note_input(^c, time)
+    if button == 272 && state == 1 { frame_press(^c, serial, time) }
+    if button == 272 && state == 0 { frame_release(^c) }
     if button == 273 && state == 1 && chrome_spot(c) == .Title {
         m: margin(c)
-        request(c, c.toplevel, 4, words([Int]{c.seat, serial, (c.chrome_fx >> 8) - m, (c.chrome_fy >> 8) - m - frame.HEADER}))
+        request(^c, c.toplevel, 4, words([Int]{c.seat, serial, (c.chrome_fx >> 8) - m, (c.chrome_fy >> 8) - m - frame.HEADER}))
     }
 }
 
@@ -3042,8 +3044,8 @@ touch: fn(c: ^Connection, opcode: Int, body: [U8]) {
             c.look.coarse = true
             c.chrome_stale = true
         }
-        note_input(c, u32_at(body, 4))
-        frame_press(c, u32_at(body, 0), u32_at(body, 4))
+        note_input(^c, u32_at(body, 4))
+        frame_press(^c, u32_at(body, 0), u32_at(body, 4))
         return
     }
     if c.touch_id < 0 {
@@ -3052,20 +3054,20 @@ touch: fn(c: ^Connection, opcode: Int, body: [U8]) {
     // up: serial, time, id.
     if opcode == 1 && i32_at(body, 8) == c.touch_id {
         c.touch_id = -1
-        frame_release(c)
-        set_hover(c, frame.FrameButton.Nothing)
+        frame_release(^c)
+        set_hover(^c, frame.FrameButton.Nothing)
     }
     // motion: time, id, x, y.
     if opcode == 2 && i32_at(body, 4) == c.touch_id {
         c.chrome_fx = i32_at(body, 8)
         c.chrome_fy = i32_at(body, 12)
-        hover_spot(c)
+        hover_spot(^c)
     }
     // cancel: the compositor took the touch.
     if opcode == 4 {
         c.touch_id = -1
         c.look.pressed = frame.FrameButton.Nothing
-        set_hover(c, frame.FrameButton.Nothing)
+        set_hover(^c, frame.FrameButton.Nothing)
     }
 }
 
@@ -3076,21 +3078,21 @@ frame_press: fn(c: ^Connection, serial: Int, time: Int) {
     place: chrome_spot(c)
     if place == .Button(button) {
         c.look.pressed = button
-        set_hover(c, button)
+        set_hover(^c, button)
         c.chrome_stale = true
         return
     }
     if place == .Title {
         if c.title_press_ms >= 0 && (time - c.title_press_ms) & 4294967295 < frame.DOUBLE_CLICK_MS {
             c.title_press_ms = -1
-            set_maximized(c, !c.look.maximized)
+            set_maximized(^c, !c.look.maximized)
             return
         }
         c.title_press_ms = time
-        request(c, c.toplevel, 5, words([Int]{c.seat, serial}))
+        request(^c, c.toplevel, 5, words([Int]{c.seat, serial}))
         return
     }
-    if place == .Edge(edges) -> request(c, c.toplevel, 6, words([Int]{c.seat, serial, edges}))
+    if place == .Edge(edges) { request(^c, c.toplevel, 6, words([Int]{c.seat, serial, edges})) }
 }
 
 // The press ends: a button released over itself acts.
@@ -3103,22 +3105,22 @@ frame_release: fn(c: ^Connection) {
     c.chrome_stale = true
     place: chrome_spot(c)
     if place == .Button(button) {
-        if button == pressed -> act(c, button)
+        if button == pressed { act(^c, button) }
     }
 }
 
 act: fn(c: ^Connection, button: frame.FrameButton) {
-    if button == .Close -> c.events.push(UIEvent.Close)
-    if button == .Maximize -> set_maximized(c, !c.look.maximized)
-    if button == .Minimize -> minimize(c)
+    if button == .Close { c.events.push(UIEvent.Close) }
+    if button == .Maximize { set_maximized(^c, !c.look.maximized) }
+    if button == .Minimize { minimize(^c) }
 }
 
 // The button under the pointer or finger lights.
 hover_spot: fn(c: ^Connection) {
     ^lit: frame.FrameButton.Nothing
     place: chrome_spot(c)
-    if place == .Button(button) -> lit = button
-    set_hover(c, lit)
+    if place == .Button(button) { lit = button }
+    set_hover(^c, lit)
 }
 
 set_hover: fn(c: ^Connection, button: frame.FrameButton) {
@@ -3140,30 +3142,30 @@ set_hover: fn(c: ^Connection, button: frame.FrameButton) {
 // not showing, no key is the frame's.
 frame_key: fn(c: ^Connection, serial: Int, key: Key) -> Bool {
     if c.chrome == 0 || header_height(c) == 0 {
-        set_focus(c, frame.FrameButton.Nothing)
+        set_focus(^c, frame.FrameButton.Nothing)
         return false
     }
     focus: c.look.focus
     function: function_key(key)
     if function == 6 {
-        next: if focus == .Nothing -> frame.next_control(focus, 1) else -> frame.FrameButton.Nothing
-        set_focus(c, next)
+        next: if focus == .Nothing { frame.next_control(focus, 1) } else { frame.FrameButton.Nothing }
+        set_focus(^c, next)
         return true
     }
     // Alt is mask 8 in the US table's reading.
     if space(key) && held_modifier(c, "Alt", 8) {
-        window_menu(c, serial)
+        window_menu(^c, serial)
         return true
     }
-    if focus == .Nothing -> return false
+    if focus == .Nothing { return false }
     // Shift is mask 1.
     shifted: held_modifier(c, "Shift", 1)
-    step: if shifted -> -1 else -> 1
+    step: if shifted { -1 } else { 1 }
     if {
-        key == .Tab -> set_focus(c, frame.next_control(focus, step))
-        key == .Enter || space(key) -> act(c, focus)
-        function == 10 && shifted -> window_menu(c, serial)
-        key == .Escape -> set_focus(c, frame.FrameButton.Nothing)
+        key == .Tab -> set_focus(^c, frame.next_control(focus, step))
+        key == .Enter || space(key) -> act(^c, focus)
+        function == 10 && shifted -> window_menu(^c, serial)
+        key == .Escape -> set_focus(^c, frame.FrameButton.Nothing)
         else -> {}
     }
     true
@@ -3194,43 +3196,43 @@ set_focus: fn(c: ^Connection, button: frame.FrameButton) {
 // The compositor's window menu, under the focused button or else the
 // title's start, at the header's foot (content surface coordinates).
 window_menu: fn(c: ^Connection, serial: Int) {
-    x: if c.look.focus == .Nothing -> frame.TITLE_INSET else -> frame.button_center(c.look.focus, c.logical_width, c.look)
-    request(c, c.toplevel, 4, words([Int]{c.seat, serial, x, 0}))
+    x: if c.look.focus == .Nothing { frame.TITLE_INSET } else { frame.button_center(c.look.focus, c.logical_width, c.look) }
+    request(^c, c.toplevel, 4, words([Int]{c.seat, serial, x, 0}))
 }
 
 // Whether modifier `name` is held: by the keymap, else by `mask` of the
 // compositor's modifier state.
 held_modifier: fn(c: Connection, name: String, mask: Int) -> Bool {
-    if c.keymap.len() > 0 -> return c.keymap[0].active(name)
+    if c.keymap.len() > 0 { return c.keymap[0].active(name) }
     c.modifiers & mask != 0
 }
 
 // The n of F`n`, else 0.
 function_key: fn(key: Key) -> Int {
-    if key == .F(n) -> return n
+    if key == .F(n) { return n }
     0
 }
 
 space: fn(key: Key) -> Bool {
-    if key == .Char(ch) -> return ch == ' '
+    if key == .Char(ch) { return ch == ' ' }
     false
 }
 
 // The cursor shape over a spot of the frame: an edge's resize arrow, else
 // the default.
 spot_shape: fn(place: frame.FrameSpot) -> Int {
-    if place == .Edge(edges) -> return cursor_shape(edge_cursor(edges))
+    if place == .Edge(edges) { return cursor_shape(edge_cursor(edges)) }
     cursor_shape(UICursor.Default)
 }
 
 edge_cursor: fn(edges: Int) -> UICursor {
-    if edges == frame.EDGE_TOP -> return UICursor.ResizeN
-    if edges == frame.EDGE_BOTTOM -> return UICursor.ResizeS
-    if edges == frame.EDGE_LEFT -> return UICursor.ResizeW
-    if edges == frame.EDGE_RIGHT -> return UICursor.ResizeE
-    if edges == frame.EDGE_TOP + frame.EDGE_LEFT -> return UICursor.ResizeNW
-    if edges == frame.EDGE_TOP + frame.EDGE_RIGHT -> return UICursor.ResizeNE
-    if edges == frame.EDGE_BOTTOM + frame.EDGE_LEFT -> return UICursor.ResizeSW
+    if edges == frame.EDGE_TOP { return UICursor.ResizeN }
+    if edges == frame.EDGE_BOTTOM { return UICursor.ResizeS }
+    if edges == frame.EDGE_LEFT { return UICursor.ResizeW }
+    if edges == frame.EDGE_RIGHT { return UICursor.ResizeE }
+    if edges == frame.EDGE_TOP + frame.EDGE_LEFT { return UICursor.ResizeNW }
+    if edges == frame.EDGE_TOP + frame.EDGE_RIGHT { return UICursor.ResizeNE }
+    if edges == frame.EDGE_BOTTOM + frame.EDGE_LEFT { return UICursor.ResizeSW }
     UICursor.ResizeSE
 }
 
@@ -3239,43 +3241,43 @@ edge_cursor: fn(edges: Int) -> UICursor {
 // Linux evdev key codes on a US layout. The XKB keymap the compositor
 // sends replaces this table.
 evdev_key: fn(code: Int) -> Key {
-    if code == 1 -> return .Escape
-    if code == 14 -> return .Backspace
-    if code == 15 -> return .Tab
-    if code == 28 || code == 96 -> return .Enter
-    if code == 29 || code == 97 -> return .Control
-    if code == 42 || code == 54 -> return .Shift
-    if code == 56 || code == 100 -> return .Alt
-    if code == 57 -> return .Char(' ')
-    if code == 58 -> return .CapsLock
-    if code >= 59 && code <= 68 -> return .F(code - 58)
-    if code == 87 -> return .F(11)
-    if code == 88 -> return .F(12)
-    if code == 102 -> return .Home
-    if code == 103 -> return .Up
-    if code == 104 -> return .PageUp
-    if code == 105 -> return .Left
-    if code == 106 -> return .Right
-    if code == 107 -> return .End
-    if code == 108 -> return .Down
-    if code == 109 -> return .PageDown
-    if code == 110 -> return .Insert
-    if code == 111 -> return .Delete
-    if code == 125 || code == 126 -> return .Super
+    if code == 1 { return .Escape }
+    if code == 14 { return .Backspace }
+    if code == 15 { return .Tab }
+    if code == 28 || code == 96 { return .Enter }
+    if code == 29 || code == 97 { return .Control }
+    if code == 42 || code == 54 { return .Shift }
+    if code == 56 || code == 100 { return .Alt }
+    if code == 57 { return .Char(' ') }
+    if code == 58 { return .CapsLock }
+    if code >= 59 && code <= 68 { return .F(code - 58) }
+    if code == 87 { return .F(11) }
+    if code == 88 { return .F(12) }
+    if code == 102 { return .Home }
+    if code == 103 { return .Up }
+    if code == 104 { return .PageUp }
+    if code == 105 { return .Left }
+    if code == 106 { return .Right }
+    if code == 107 { return .End }
+    if code == 108 { return .Down }
+    if code == 109 { return .PageDown }
+    if code == 110 { return .Insert }
+    if code == 111 { return .Delete }
+    if code == 125 || code == 126 { return .Super }
     symbol: evdev_symbol(code, false).chars()
-    if symbol.len() == 1 -> return Key.Char(symbol[0])
+    if symbol.len() == 1 { return Key.Char(symbol[0]) }
     Key.Unknown
 }
 
 // The text a key types: shifted when Shift (mask 1) is held, and letters
 // shifted by the Lock modifier (mask 2); nothing while Control (4) or Alt (8) is held.
 evdev_text: fn(code: Int, modifiers: Int) -> String {
-    if code == 57 -> return " "
-    if modifiers & 12 != 0 -> return ""
+    if code == 57 { return " " }
+    if modifiers & 12 != 0 { return "" }
     plain: evdev_symbol(code, false)
     shift: modifiers & 1 != 0
     letter: plain.len() == 1 && plain >= "a" && plain <= "z"
-    upper: if letter -> shift != (modifiers & 2 != 0) else -> shift
+    upper: if letter { shift != (modifiers & 2 != 0) } else { shift }
     evdev_symbol(code, upper)
 }
 
@@ -3288,10 +3290,10 @@ US_ROW_STARTS: [Int]{2, 16, 30, 43}
 evdev_symbol: fn(code: Int, shifted: Bool) -> String {
     loop row in 0..<4 {
         start: US_ROW_STARTS[row]
-        text: if shifted -> US_SHIFTED_ROWS[row] else -> US_ROWS[row]
+        text: if shifted { US_SHIFTED_ROWS[row].copy() } else { US_ROWS[row].copy() }
         bytes: text.bytes()
         if code >= start && code < start + bytes.len() {
-            return String.from_bytes(bytes[(code - start)..<(code - start + 1)]) ?? ""
+            return String.from_bytes(bytes[(code - start)..<(code - start + 1)]) !! panic("core.ui.wayland.evdev_symbol: Core-built text is not UTF-8: {err:Debug}")
         }
     }
     ""

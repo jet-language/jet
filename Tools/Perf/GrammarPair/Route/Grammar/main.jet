@@ -1,0 +1,194 @@
+// The grammar arm of the route grammar pair (Tools/Perf/GrammarPair.jet): the
+// pair's corpus read N times, one pattern per corpus line, through the
+// RoutePattern `Grammar` literal of Core/HTTP/Syntax/Route.jet, then judged
+// as core.http.server's `route_parse` does: a refused pattern is named by
+// the segment its grammar stopped in, a parameter name must not repeat and a
+// static segment must percent-decode. Hand/main.jet runs the hand-written
+// reader that grammar replaced, and both print the same digest.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+}
+
+// copy: Core/HTTP/Syntax/Route.jet `RoutePattern`.
+RoutePattern: Grammar{
+        route_pattern : '/' (segs+=non_wild ('/' segs+=non_wild)* ('/' wild=catch_all)? | wild=catch_all)? ;
+        non_wild      : ':' name=PARAM_NAME # Param
+                      | text=STATIC_SEG     # Static
+                      ;
+        catch_all     : '*' name=PARAM_NAME ;
+
+        PARAM_NAME    : [A-Za-z_] [A-Za-z0-9_]* ;
+        STATIC_SEG    : [^/:*{}\r\n] [^/{}\r\n]* ;
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: Hand/main.jet `RouteRead`, `refused`, `index_byte`, `from_hex`,
+// `list_contains` and `segment_decode`.
+RouteRead: struct {
+    kinds: [String],
+    texts: [String],
+    problem: String,
+}
+
+refused: fn(problem: String) -> RouteRead {
+    RouteRead{kinds: [String]{}, texts: [String]{}, problem: problem.copy()}
+}
+
+index_byte: fn(text: [U8], code: Int) -> Int {
+    loop i in 0..<text.len() {
+        if Int{text[i]} == code { return i }
+    }
+    -1
+}
+
+from_hex: fn(b: U8) -> Int {
+    n: Int{b}
+    if n >= 48 && n <= 57 { return n - 48 }
+    if n >= 65 && n <= 70 { return n - 55 }
+    if n >= 97 && n <= 102 { return n - 87 }
+    -1
+}
+
+list_contains: fn(values: [String], wanted: String) -> Bool {
+    loop value in values {
+        if value == wanted { return true }
+    }
+    false
+}
+
+segment_decode: fn(raw: [U8]) -> String? {
+    ^out: [U8]{}
+    ^i: 0
+    loop i < raw.len() {
+        if raw[i] == (U8{37}) {
+            if i + 2 >= raw.len() { return None }
+            hi: from_hex(raw[i + 1])
+            lo: from_hex(raw[i + 2])
+            if hi < 0 || lo < 0 { return None }
+            value: hi * 16 + lo
+            if value == 47 { return None }
+            out.push(U8{value})
+            i += 3
+        } else {
+            out.push(raw[i])
+            i += 1
+        }
+    }
+    text: String.from_bytes(out) !! return None
+    if text == "." || text == ".." { return None }
+    Val(text)
+}
+
+// copy: core.http.server `route_fault` and `route_fault_problem`, folded
+// into one.
+route_fault: fn(raw: [U8], at: Int) -> String {
+    if raw.len() == 0 || raw[0] != (U8{47}) { return "a route starts with `/`" }
+    ^start: at
+    loop start > 0 && raw[start - 1] != (U8{47}) { start -= 1 }
+    ^end: at
+    loop end < raw.len() && raw[end] != (U8{47}) { end += 1 }
+    piece: raw.slice(start, end)
+    if piece.len() == 0 { return "empty path segment" }
+    if index_byte(piece, 123) >= 0 || index_byte(piece, 125) >= 0 {
+        return "braces are not route syntax; write `:name`"
+    }
+    first: Int{piece[0]}
+    if first == 42 && piece.len() > 1 && at == end && end < raw.len() {
+        return "a catch-all must be the last segment"
+    }
+    if first == 58 || first == 42 { return "a parameter needs a name of letters, digits and `_`" }
+    "invalid static segment"
+}
+
+// Core/HTTP/Syntax/Route.jet `parse_route` and core.http.server
+// `route_parse` together.
+route_parse: fn(pattern: String) -> RouteRead {
+    parsed: if RoutePattern.parse(pattern) == {
+        .Ok(route) -> route
+        .Err(error) -> return refused(route_fault(pattern.bytes(), error.offset))
+    }
+    ^kinds: [String]{}
+    ^texts: [String]{}
+    ^names: [String]{}
+    loop seg in parsed.segs {
+        if seg == {
+            .Param(name) -> {
+                if list_contains(names, name) { return refused("parameter `{name}` appears twice") }
+                names.push(name.copy())
+                kinds.push("p")
+                texts.push(name)
+            }
+            .Static(text) -> {
+                decoded: segment_decode(text.bytes()) ?? return refused("invalid static segment")
+                kinds.push("s")
+                texts.push(decoded)
+            }
+        }
+    }
+    if parsed.wild == .Val(w) {
+        if list_contains(names, w.name) { return refused("parameter `{w.name}` appears twice") }
+        kinds.push("w")
+        texts.push(w.name)
+    }
+    RouteRead{kinds: kinds, texts: texts, problem: ""}
+}
+
+// copy: Hand/main.jet `corpus_lines`, `read_all`, `segments_in`, `mix`,
+// `digest` and `run`.
+corpus_lines: fn(text: String) -> [String] {
+    ^lines: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [RouteRead] {
+    ^out: [RouteRead]{}
+    loop line in lines { out.push(route_parse(line)) }
+    out
+}
+
+segments_in: fn(rows: [RouteRead]) -> Int {
+    ^count: 0
+    loop row in rows { count += row.kinds.len() }
+    count
+}
+
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [RouteRead]) -> String {
+    ^problems: 0
+    ^hash: 7
+    loop row in rows {
+        if row.problem != "" { problems += 1 }
+        hash = mix(hash, row.problem)
+        loop i in 0..<row.kinds.len() {
+            hash = mix(mix(hash, row.kinds[i]), row.texts[i])
+        }
+    }
+    "patterns {rows.len()} refused {problems} segments {segments_in(rows)} hash {hash}"
+}
+
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(text)
+    first: read_all(lines)
+    per_pass: segments_in(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += segments_in(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

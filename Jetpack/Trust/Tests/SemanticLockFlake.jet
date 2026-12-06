@@ -19,7 +19,7 @@ use jetpack_trust.[
 ]
 
 trust_test_flake: fn(text: String) -> FlakeGraph {
-    FlakeGraph.parse("flake.nix", text) ?? panic("flake should parse")
+    FlakeGraph.parse("flake.nix", text) !! panic("flake should parse")
 }
 
 trust_test_flake_error: fn(text: String) -> TrustError {
@@ -30,7 +30,7 @@ trust_test_flake_error: fn(text: String) -> TrustError {
 }
 
 trust_test_locked_flake: fn(text: String, lock: String) -> FlakeGraph {
-    FlakeGraph.parse_with_lock("flake.nix", text, Val(lock), true) ?? panic("locked flake should parse")
+    FlakeGraph.parse_with_lock("flake.nix", text, Val(lock), true) !! panic("locked flake should parse")
 }
 
 trust_test_locked_flake_error: fn(text: String, lock: String) -> TrustError {
@@ -41,7 +41,7 @@ trust_test_locked_flake_error: fn(text: String, lock: String) -> TrustError {
 }
 
 trust_test_restored: fn(graph: FlakeGraph) -> FlakeGraph {
-    FlakeGraph.from_semantic_lock(".jet/lock", graph.semantic_lock()) ?? panic("the semantic lock should restore the graph")
+    FlakeGraph.from_semantic_lock(".jet/lock", graph.semantic_lock()) !! panic("the semantic lock should restore the graph")
 }
 
 // The `Io` reason, or "" for any other failure.
@@ -171,13 +171,13 @@ TRUST_TEST_STAGE_A_LOCK: #run { `{
     )
     ^package_outputs: [String]{}
     loop output in graph.outputs {
-        if output.kind == FlakeOutputKind.Package -> package_outputs.push(output.attribute)
+        if output.kind == FlakeOutputKind.Package { package_outputs.push(output.attribute) }
     }
     assert_eq(package_outputs, [String]{"fetched"})
 }
 
 #Test("pinned flake lock fixture preserves nodes edges and registry resolution") {
-    graph: FlakeGraph.parse_with_lock("Tests/Fixtures/NixCompat/stage-a-flake.nix", TRUST_TEST_STAGE_A_FLAKE, Val(TRUST_TEST_STAGE_A_LOCK), true) ?? panic("the pinned fixture should parse")
+    graph: FlakeGraph.parse_with_lock("Tests/Fixtures/NixCompat/stage-a-flake.nix", TRUST_TEST_STAGE_A_FLAKE, Val(TRUST_TEST_STAGE_A_LOCK), true) !! panic("the pinned fixture should parse")
     ^expected_revisions: [String:String]{}
     expected_revisions["flake-utils"] = "11707dc2f618dd54ca8739b309ec4fc024de578b"
     expected_revisions["nixpkgs"] = "148bab9c1c3c53136ecb44a6ea356a0ed5b39b06"
@@ -185,7 +185,7 @@ TRUST_TEST_STAGE_A_LOCK: #run { `{
         assert_eq(input.revision, expected_revisions.get(input.name) ?? panic("unexpected input {input.name}"))
     }
     ^node_names: [String]{}
-    loop node in graph.lock_nodes -> node_names.push(node.name)
+    loop node in graph.lock_nodes { node_names.push(node.name) }
     assert_eq(node_names, [String]{"flake-utils", "nixpkgs", "root", "systems"})
     flake_utils: trust_flake_find_node(graph.lock_nodes, "flake-utils") ?? panic("flake-utils node")
     assert_eq(flake_utils.inputs[0].name, "systems")
@@ -233,7 +233,7 @@ TRUST_TEST_STAGE_A_LOCK: #run { `{
     )
     ^found: false
     loop registry in graph.registries {
-        if registry.alias != "nixpkgs" -> next
+        if registry.alias != "nixpkgs" { skip }
         found = true
         assert_eq(registry.node, "nixpkgs")
         assert(registry.locked.contains("\"rev\":\"89abcdef"))
@@ -462,14 +462,14 @@ TRUST_TEST_STAGE_A_LOCK: #run { `{
     source: `{ inputs.nixpkgs.url = "github:NixOS/nixpkgs?rev=0123456789abcdef0123456789abcdef01234567"; }`
     graph: trust_test_flake(source)
     lock_body: trust_write_semantic_lock(graph.semantic_lock())
-    locked: FlakeGraph.from_semantic_lock("flake.nix", trust_parse_semantic_lock(lock_body)) ?? panic("the written lock should restore")
-    current: FlakeGraph.parse_with_lock("flake.nix", source, None, false) ?? panic("unchanged flake should project")
+    locked: FlakeGraph.from_semantic_lock("flake.nix", trust_parse_semantic_lock(lock_body)) !! panic("the written lock should restore")
+    current: FlakeGraph.parse_with_lock("flake.nix", source, None, false) !! panic("unchanged flake should project")
     unchanged_ok: if locked.ensure_current(current) == {
         .Ok(_) -> true
         .Err(_) -> false
     }
     assert(unchanged_ok, "an unchanged flake keeps its lock")
-    changed: FlakeGraph.parse_with_lock("flake.nix", "{source}\n# changed\n", None, false) ?? panic("changed flake should project")
+    changed: FlakeGraph.parse_with_lock("flake.nix", "{source}\n# changed\n", None, false) !! panic("changed flake should project")
     stale: if locked.ensure_current(changed) == {
         .Ok(_) -> false
         .Err(error) -> if error == {

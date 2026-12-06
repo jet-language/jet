@@ -159,9 +159,9 @@ thread_register_tcb: fn(tid: I64, tcb: I64) {
     live: wrapping(thread_tls_registry + I64{64})
     count: sync_load(live)
     thread_words_grow(live, count + I64{2})
-    data: sync_load(wrapping(live + I64{16}))
-    sync_store(wrapping(data + count * I64{8}), tid)
-    sync_store(wrapping(data + (count + I64{1}) * I64{8}), tcb)
+    data_value: sync_load(wrapping(live + I64{16}))
+    sync_store(wrapping(data_value + count * I64{8}), tid)
+    sync_store(wrapping(data_value + (count + I64{1}) * I64{8}), tcb)
     sync_store(wrapping(tcb + THREAD_TCB_ROW), count)
     sync_store(live, count + I64{2})
 }
@@ -181,9 +181,10 @@ thread_register_tcb: fn(tid: I64, tcb: I64) {
 }
 
 // A thread other than the process's main one is about to run Jet code: lock
-// elision ends (Sync.jet sync_sole_end).
+// elision ends (Sync.jet sync_sole_end), and this thread waits until it has,
+// even when another thread cleared the flag first.
 thread_sole_check: fn(tid: I64) {
-    if (sync_sole == I64{0}) {
+    if (sync_sole_drained != I64{0}) {
         return
     }
     ^pid: I64{0}
@@ -205,11 +206,11 @@ thread_sole_check: fn(tid: I64) {
     sync_mutex_lock(thread_tls_registry)
     live: wrapping(thread_tls_registry + I64{64})
     count: sync_load(live)
-    data: sync_load(wrapping(live + I64{16}))
+    data_value: sync_load(wrapping(live + I64{16}))
     ^at: I64{0}
     loop at < count {
-        if (sync_load(wrapping(data + at * I64{8})) == tid) {
-            tcb: sync_load(wrapping(data + (at + I64{1}) * I64{8}))
+        if (sync_load(wrapping(data_value + at * I64{8})) == tid) {
+            tcb: sync_load(wrapping(data_value + (at + I64{1}) * I64{8}))
             sync_mutex_unlock(thread_tls_registry)
             thread_set_base(tcb)
             return
@@ -226,13 +227,13 @@ thread_sole_check: fn(tid: I64) {
 thread_unregister_tcb: fn(tcb: I64) {
     sync_mutex_lock(thread_tls_registry)
     live: wrapping(thread_tls_registry + I64{64})
-    data: sync_load(wrapping(live + I64{16}))
+    data_value: sync_load(wrapping(live + I64{16}))
     at: sync_load(wrapping(tcb + THREAD_TCB_ROW))
     last: sync_load(live) - I64{2}
     if at < last {
-        moved: sync_load(wrapping(data + (last + I64{1}) * I64{8}))
-        sync_store(wrapping(data + at * I64{8}), sync_load(wrapping(data + last * I64{8})))
-        sync_store(wrapping(data + (at + I64{1}) * I64{8}), moved)
+        moved: sync_load(wrapping(data_value + (last + I64{1}) * I64{8}))
+        sync_store(wrapping(data_value + at * I64{8}), sync_load(wrapping(data_value + last * I64{8})))
+        sync_store(wrapping(data_value + (at + I64{1}) * I64{8}), moved)
         sync_store(wrapping(moved + THREAD_TCB_ROW), at)
     }
     sync_store(live, last)
@@ -262,7 +263,7 @@ thread_unregister_tcb: fn(tcb: I64) {
         stack_budget_init()
     }
     jet_rt_thread_attach()
-    if first -> stack_arm_probe(thread_base(), stack_main_bytes())
+    if first { stack_arm_probe(thread_base(), stack_main_bytes()) }
 }
 
 // Word-only native List growth: no Core List indexing or exact-Int carrier.
@@ -271,18 +272,18 @@ thread_words_grow: fn(header: I64, needed: I64) {
     if needed <= capacity {
         return
     }
-    ^next: if (capacity == I64{0}) -> I64{8} else -> capacity
-    loop next < needed -> next *= I64{2}
-    data: jet_rt_alloc(next * I64{8}, I64{8})
-    thread_zero(data, next * I64{8})
+    ^next: if (capacity == I64{0}) { I64{8} } else { capacity }
+    loop next < needed { next *= I64{2} }
+    data_value: jet_rt_alloc(next * I64{8}, I64{8})
+    thread_zero(data_value, next * I64{8})
     old: sync_load(wrapping(header + I64{16}))
     count: sync_load(header)
     ^at: I64{0}
     loop at < count {
-        sync_store(wrapping(data + at * I64{8}), sync_load(wrapping(old + at * I64{8})))
+        sync_store(wrapping(data_value + at * I64{8}), sync_load(wrapping(old + at * I64{8})))
         at += I64{1}
     }
-    sync_store(wrapping(header + I64{16}), data)
+    sync_store(wrapping(header + I64{16}), data_value)
     sync_store(wrapping(header + I64{8}), next)
     if (capacity != I64{0}) { jet_rt_free(old, capacity * I64{8}, I64{8}) }
 }
@@ -374,7 +375,7 @@ priv thread_tls_destroy: fn(table: I64, key: I64, attempt_only: Bool) -> Bool {
 #Export(c) jet_rt_tls_get: fn(key: I64) -> I64 {
     table: sync_load(wrapping(thread_base() + I64{208}))
     if (table == I64{0} || key <= I64{0}) { return I64{0} }
-    if key > sync_load(table) -> return I64{0}
+    if key > sync_load(table) { return I64{0} }
     sync_load(wrapping(sync_load(wrapping(table + I64{16})) + (key - I64{1}) * I64{8}))
 }
 
@@ -390,7 +391,7 @@ priv thread_tls_destroy: fn(table: I64, key: I64, attempt_only: Bool) -> Bool {
         sync_store(wrapping(tcb + I64{208}), table)
     }
     thread_words_grow(table, key)
-    if key > sync_load(table) -> sync_store(table, key)
+    if key > sync_load(table) { sync_store(table, key) }
     sync_store(wrapping(sync_load(wrapping(table + I64{16})) + (key - I64{1}) * I64{8}), value)
 }
 
@@ -428,10 +429,10 @@ thread_tls_teardown: fn(tcb: I64) {
         ^invoked: false
         ^key: sync_load(table)
         loop key > (I64{0}) {
-            if thread_tls_destroy(table, key, false) -> invoked = true
+            if thread_tls_destroy(table, key, false) { invoked = true }
             key -= I64{1}
         }
-        if !invoked -> break
+        if !invoked { break }
         pass += I64{1}
     }
     jet_rt_free(sync_load(wrapping(table + I64{16})), sync_load(wrapping(table + I64{8})) * I64{8}, I64{8})
@@ -497,7 +498,7 @@ thread_rlimit_soft: fn(resource: I64) -> I64 {
     thread_zero(scratch, I64{16})
     ^status: I64{-1}
     #Unsafe("getrlimit writes its two-word record into the owned 16-byte scratch and retains no pointer") {
-        status = if comptime_serving() -> I64{-1} else -> host_syscall(I64{97}, resource, scratch, I64{0}, I64{0}, I64{0}, I64{0})
+        status = if comptime_serving() { I64{-1} } else { host_syscall(I64{97}, resource, scratch, I64{0}, I64{0}, I64{0}, I64{0}) }
     }
     soft: sync_load(scratch)
     jet_rt_free(scratch, I64{16}, I64{8})
@@ -511,12 +512,12 @@ thread_rlimit_soft: fn(resource: I64) -> I64 {
 // THREAD_STACK_DEFAULT (8 MiB, which RLIM_INFINITY, failures and a comptime
 // child, with no host probe, also take) and at most THREAD_STACK_MAXIMUM.
 // Nothing writes the rlimit, so a child process inherits the user's. A task
-// group that needs more asks for it (`task.group g(stack: bytes)`, Fiber.jet
+// group that needs more asks for it (`g: #Task(.Group, stack: bytes)`, Fiber.jet
 // fiber_stack_class); the compiler asks for 192 MiB on its compile group
 // (JetCLI Host.jet JET_CLI_COMPILE_STACK_BYTES).
 thread_stack_bytes: fn() -> I64 {
     soft: thread_rlimit_soft(I64{3})
-    thread_stack_capped(if (soft < THREAD_STACK_DEFAULT) -> THREAD_STACK_DEFAULT else if (soft > THREAD_STACK_MAXIMUM) -> THREAD_STACK_MAXIMUM else -> soft)
+    thread_stack_capped(if (soft < THREAD_STACK_DEFAULT) { THREAD_STACK_DEFAULT } else if (soft > THREAD_STACK_MAXIMUM) { THREAD_STACK_MAXIMUM } else { soft })
 }
 
 // Under a finite RLIMIT_AS (a memory_limit, a capped check) no stack takes
@@ -529,7 +530,7 @@ thread_stack_capped: fn(bytes: I64) -> I64 {
     if (space > I64{0}) {
         share: (space / THREAD_STACK_SPACE_SHARE) & I64{-4096}
         if share < capped {
-            capped = if share > THREAD_STACK_FLOOR -> share else -> THREAD_STACK_FLOOR
+            capped = if share > THREAD_STACK_FLOOR { share } else { THREAD_STACK_FLOOR }
         }
     }
     capped
@@ -771,7 +772,7 @@ priv thread_join_then: fn(handle: I64, result: I64, gone: Bool) -> I64 {
         if (result != I64{0}) { sync_store(result, sync_load(wrapping(handle + I64{32}))) }
         id: sync_load(wrapping(handle + THREAD_HANDLE_ID))
         jet_rt_free(handle, THREAD_HANDLE_BYTES, I64{8})
-        if gone -> thread_gone(id)
+        if gone { thread_gone(id) }
         return I64{0}
     }
     word: wrapping(handle + I64{16})
@@ -785,7 +786,7 @@ priv thread_join_then: fn(handle: I64, result: I64, gone: Bool) -> I64 {
     if (result != I64{0}) { sync_store(result, sync_load(wrapping(handle + I64{32}))) }
     id: sync_load(wrapping(handle + THREAD_HANDLE_ID))
     thread_release(handle)
-    if gone -> thread_gone(id)
+    if gone { thread_gone(id) }
     I64{0}
 }
 
@@ -797,8 +798,8 @@ thread_gone: fn(tid: I64) {
     if (tid <= I64{0}) {
         return
     }
-    process: host_call(I64{39}, I64{0}, I64{0}, I64{0})
-    loop host_call(I64{234}, process, tid, I64{0}) != (I64{-3}) { fiber_spin_yield() }
+    process_value: host_call(I64{39}, I64{0}, I64{0}, I64{0})
+    loop host_call(I64{234}, process_value, tid, I64{0}) != (I64{-3}) { fiber_spin_yield() }
 }
 
 // Gives up the handle: a finished thread's stack is released by the next
@@ -813,7 +814,7 @@ thread_detach: fn(handle: I64) -> I64 {
         if (status != I64{0}) { return status }
     }
     if (sync_cas(wrapping(handle + I64{24}), THREAD_RUNNING, THREAD_DETACHED) == THREAD_FINISHED) {
-        if libc -> jet_rt_free(handle, THREAD_HANDLE_BYTES, I64{8}) else -> thread_reap_push(handle)
+        if libc { jet_rt_free(handle, THREAD_HANDLE_BYTES, I64{8}) } else { thread_reap_push(handle) }
     }
     I64{0}
 }
@@ -825,7 +826,7 @@ thread_finish: fn(handle: I64, result: I64) {
     sync_store(wrapping(handle + I64{32}), result)
     libc: sync_load(handle) == I64{0}
     if (sync_cas(wrapping(handle + I64{24}), THREAD_RUNNING, THREAD_FINISHED) == THREAD_DETACHED) {
-        if libc -> jet_rt_free(handle, THREAD_HANDLE_BYTES, I64{8}) else -> thread_reap_push(handle)
+        if libc { jet_rt_free(handle, THREAD_HANDLE_BYTES, I64{8}) } else { thread_reap_push(handle) }
     }
 }
 
@@ -886,7 +887,7 @@ thread_fork_gate_share: fn(root: I64) {
         state: sync_load(gate)
         if (state >= THREAD_FORK_GATE_HELD) {
             ^_: sync_futex_wait(gate, state, I64{-1})
-            next
+            skip
         }
         if (sync_cas(gate, state, state + I64{1}) == state) {
             return
@@ -909,7 +910,7 @@ thread_fork_gate_hold: fn(root: I64) {
         state: sync_load(gate)
         if (state >= THREAD_FORK_GATE_HELD) {
             ^_: sync_futex_wait(gate, state, I64{-1})
-            next
+            skip
         }
         if (sync_cas(gate, state, state + THREAD_FORK_GATE_HELD) == state) { break }
     }
@@ -997,7 +998,7 @@ thread_synccall_until: fn(word: I64, value: I64) {
     if (sync_cas(target, tid, I64{0}) != tid) { return I64{0} }
     sync_futex_wake(target, I64{1})
     phase: wrapping(record + I64{40})
-    loop sync_load(phase) == (I64{0}) -> ^_: sync_futex_wait(phase, I64{0}, I64{-1})
+    loop sync_load(phase) == (I64{0}) { ^_: sync_futex_wait(phase, I64{0}, I64{-1}) }
     if (sync_load(phase) == I64{1} && thread_synccall_run(record) != I64{0}) {
         // Not counted (HostProcess.jet host_syscall): only this handler kills.
         process: os_getpid_i64()
@@ -1015,21 +1016,21 @@ thread_synccall_until: fn(word: I64, value: I64) {
 thread_synccall_capture: fn(record: I64, captured: I64) -> I64 {
     sync_store(captured, I64{0})
     caller: thread_tid()
-    ^process: I64{0}
+    ^process_value: I64{0}
     #Unsafe("getpid retains no memory") {
-        process = host_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+        process_value = host_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
     }
     ^installed: false
     target: wrapping(record + I64{32})
     live: wrapping(thread_tls_registry + I64{64})
-    data: sync_load(wrapping(live + I64{16}))
+    data_value: sync_load(wrapping(live + I64{16}))
     count: sync_load(live)
     ^at: I64{0}
     loop at < count {
-        tid: sync_load(wrapping(data + at * I64{8}))
-        tcb: sync_load(wrapping(data + (at + I64{1}) * I64{8}))
+        tid: sync_load(wrapping(data_value + at * I64{8}))
+        tcb: sync_load(wrapping(data_value + (at + I64{1}) * I64{8}))
         at += I64{2}
-        if (tid == tcb || tid == caller) { next }
+        if (tid == tcb || tid == caller) { skip }
         // Installed again by every synccall, so a C library's handler for
         // the same signal cannot take the capture.
         if !installed {
@@ -1042,13 +1043,13 @@ thread_synccall_capture: fn(record: I64, captured: I64) -> I64 {
         ^sent: I64{-11}
         loop sent == (I64{-11}) {
             #Unsafe("tgkill names a live registered thread of this process") {
-                sent = host_syscall(I64{234}, process, tid, THREAD_SYNCCALL_SIGNAL, I64{0}, I64{0}, I64{0})
+                sent = host_syscall(I64{234}, process_value, tid, THREAD_SYNCCALL_SIGNAL, I64{0}, I64{0}, I64{0})
             }
         }
         // ESRCH: a thread that ended without detaching has nothing to change.
         if (sent < I64{0}) {
             sync_store(target, I64{0})
-            if (sent == I64{-3}) { next }
+            if (sent == I64{-3}) { skip }
             return I64{-11}
         }
         thread_synccall_until(target, I64{0})
@@ -1106,10 +1107,10 @@ thread_setxid: fn(number: I64, a: I64, b: I64, c: I64) -> I64 {
         if (status >= I64{0} && sync_load(wrapping(root + THREAD_SPAWNING)) != I64{0}) {
             thread_synccall_release(record, sync_load(captured), I64{2})
             sync_mutex_unlock(root)
-            next
+            skip
         }
         if (status >= I64{0}) { status = thread_synccall_run(record) }
-        thread_synccall_release(record, sync_load(captured), if (status == I64{0}) -> I64{1} else -> I64{2})
+        thread_synccall_release(record, sync_load(captured), if (status == I64{0}) { I64{1} } else { I64{2} })
         sync_mutex_unlock(root)
         break
     }

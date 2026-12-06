@@ -13,6 +13,7 @@ Run a lesson from the repository root, for example `jet run Examples/Math/<Lesso
 - [ComplexConjugate](ComplexConjugate.jet) — Complex.conj() and Complex32.conj() return the conjugate at the value's own precision.
 - [Constants](Constants/) — core.math constants: PI, E, TAU, INFINITY and NAN are comptime values, read as `math.PI`, never called.
 - [CoreMathReferenceValues](CoreMathReferenceValues.jet) — sqrt, floor, ceil, trunc, fabs, fmod, fma, cmp, the class tests and the bit casts at signed zeros, infinities, NaNs, subnormals and huge arguments, each within one ulp of MPFR's correctly rounded result.
+- [CoreNominalIdentity](CoreNominalIdentity.jet) — A Core type has one nominal identity: bare `Complex`, `math.Complex` and a second module alias name one declaration, so values pass between them.
 - [Decimal](Decimal.jet) — Decimal literals use exact base-10 arithmetic.
 - [ExpMinusOne](ExpMinusOne.jet) — 2^x - 1 and 10^x - 1, correctly rounded: the same bits on every tier, and full precision for small x, where exp2(x) - 1 cancels.
 - [F32CorrectlyRounded](F32CorrectlyRounded.jet) — An all-F32 call of a correctly rounded function returns the correctly rounded F32, never the Float result rounded a second time.
@@ -28,6 +29,7 @@ Run a lesson from the repository root, for example `jet run Examples/Math/<Lesso
 - [IntPowNegativeStop](IntPowNegativeStop.jet) — A negative runtime exponent stops; it never returns a sentinel.
 - [InverseHalfTurnTrig](InverseHalfTurnTrig.jet) — asin, acos, atan and atan2 divided by pi, correctly rounded: angles in half-turns, with the same bits on every tier and exact angles exact.
 - [LogOnePlus](LogOnePlus.jet) — log2(1 + x) and log10(1 + x), correctly rounded: the same bits on every tier, and full precision for small x, where 1 + x rounds x away.
+- [LowFloats](LowFloats.jet) — F16 and BF16 numbers round every operation once to nearest-even; F8E4M3 and F8E5M2 are 8-bit storage formats whose arithmetic widens to F32 and rounds back once.
 - [MathAudit](MathAudit.jet) — core.math owns libm breadth, integer safety, and the remaining high-witness float/decompose gaps.
 - [MixedTypes](MixedTypes.jet)
 - [Modulo](Modulo.jet) — Two remainders.

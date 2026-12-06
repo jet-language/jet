@@ -14,8 +14,10 @@
 // meaning; a cycle, or a path that resolves to nothing, stays a constant and
 // is reported as one.
 use jet_foundation.[
+    ast_module_is_code,
+    name_empty,
+    ast_name_text,
     ConstDef,
-    Expr,
     ImportDecl,
     Item,
     NameTable,
@@ -24,13 +26,19 @@ use jet_foundation.[
     TypeAliasDef,
     TypeParam,
     core_root_type,
-    expr_span,
+    ASTTables,
     foundation_named_type,
     import_walk_bindings,
     name_find,
     name_index,
     name_intern,
     name_table_sized,
+    ExprNode,
+    ast_expr_field,
+    ast_expr_kind,
+    ast_expr_span,
+    ast_expr_enum_lit,
+    ast_expr_ident,
 ]
 
 SemaAliasMeaning: enum {
@@ -73,41 +81,41 @@ SemaAliasGlobals: struct {
 // name every module sees reads the inputs' top-level types, counted once and
 // kept as each module's bindings are rewritten, not walked over every input
 // for each name.
-sema_alias_classify_inputs: fn(inputs: ^[SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge]) Never! {
+sema_alias_classify_inputs: fn(ast_names: ^NameTable, inputs: ^[SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge]) {
     ^rows: [U32:Int]{}
     ^pending: [Int]{}
     ^globals: SemaAliasGlobals{names: name_table_sized(64), types: [Int]{0}, seen: [Int]{0}, stamp: 0}
     loop index in 0..<inputs.len() {
         rows[inputs[index].module_identity.id] = index
-        if sema_alias_items_bind_paths(inputs[index].program.items) -> pending.push(index)
-        sema_alias_globals_add(globals, inputs[index].program.items, 1)
+        if sema_alias_items_bind_paths(ast_names, inputs[index].program.tables, inputs[index].program.items) { pending.push(index) }
+        sema_alias_globals_add(ast_names, ^globals, inputs[index].program.tables, inputs[index].program.items, 1)
     }
     loop index in pending {
         ^keys: [SemaAliasKey]{}
-        sema_alias_collect_types(inputs, edges, rows, globals, index, inputs[index].program.items, [String]{}, keys)
+        sema_alias_collect_types(ast_names, inputs, edges, rows, globals, index, inputs[index].program.items, [String]{}, ^keys)
         if keys.len() > 0 {
-            sema_alias_globals_add(globals, inputs[index].program.items, -1)
-            sema_alias_rewrite_items(inputs[index].program.items, keys)
-            sema_alias_globals_add(globals, inputs[index].program.items, 1)
+            sema_alias_globals_add(ast_names, ^globals, inputs[index].program.tables, inputs[index].program.items, -1)
+            sema_alias_rewrite_items(^ast_names, inputs[index].program.tables, ^inputs[index].program.items, keys)
+            sema_alias_globals_add(ast_names, ^globals, inputs[index].program.tables, inputs[index].program.items, 1)
         }
     }
 }
 
 // Adds `delta` to the count of each name whose first declaration among
 // `items`, one input's top level, is a type.
-sema_alias_globals_add: fn(globals: ^SemaAliasGlobals, items: [Item], delta: Int) Never! {
+sema_alias_globals_add: fn(ast_names: NameTable, globals: ^SemaAliasGlobals, tables: ASTTables, items: [Item], delta: Int) {
     globals.stamp += 1
     loop item in items {
-        name: sema_alias_item_name(item)
-        if name == "" -> next
-        id: name_index(name_intern(globals.names, name))
+        name: sema_alias_item_name(ast_names, item)
+        if name == "" { skip }
+        id: name_index(name_intern(^globals.names, name))
         loop globals.types.len() <= id {
             globals.types.push(0)
             globals.seen.push(0)
         }
-        if globals.seen[id] == globals.stamp -> next
+        if globals.seen[id] == globals.stamp { skip }
         globals.seen[id] = globals.stamp
-        if sema_alias_item_declares(item, name).meaning == .Type {
+        if sema_alias_item_declares(ast_names, tables, item, name).meaning == .Type {
             globals.types[id] = globals.types[id] + delta
         }
     }
@@ -115,30 +123,35 @@ sema_alias_globals_add: fn(globals: ^SemaAliasGlobals, items: [Item], delta: Int
 
 // The name `item` declares in its scope (sema_alias_item_declares), "" for
 // none.
-sema_alias_item_name: fn(item: Item) -> String Never! {
+sema_alias_item_name: fn(ast_names: NameTable, item: Item) -> String {
     if item == {
-        .Struct(value) -> value.name
-        .Enum(value) -> value.name
-        .Distinct(value) -> value.name
-        .TypeAlias(value) -> value.name
-        .Trait(value) -> value.name
-        .Tag(value) -> value.name
-        .UnitFamily(value) -> value.family
-        .Func(value) -> value.name
-        .Const(value) -> value.name
-        .CodeModule(value) -> value.name
-        .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> ""
+        .Struct(value) -> ast_name_text(ast_names, value.name)
+        .Enum(value) -> ast_name_text(ast_names, value.name)
+        .Distinct(value) -> ast_name_text(ast_names, value.name)
+        .TypeAlias(value) -> ast_name_text(ast_names, value.name)
+        .Trait(value) -> ast_name_text(ast_names, value.name)
+        .Tag(value) -> ast_name_text(ast_names, value.name)
+        .UnitFamily(value) -> ast_name_text(ast_names, value.family)
+        .Func(value) -> ast_name_text(ast_names, value.name)
+        .Const(value) -> ast_name_text(ast_names, value.name)
+        .Module(value) -> {
+            if {
+                ast_module_is_code(value) -> ast_name_text(ast_names, value.name)
+                else -> ""
+            }
+        }
+        .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> ""
     }
 }
 
-sema_alias_items_bind_paths: fn(items: [Item]) -> Bool Never! {
+sema_alias_items_bind_paths: fn(ast_names: NameTable, tables: ASTTables, items: [Item]) -> Bool {
     loop index in 0..<items.len() {
         if items[index] == .Const(definition) {
-            if sema_alias_binding_path(definition) != None -> return true
+            if sema_alias_binding_path(ast_names, tables, definition) != None { return true }
         }
-        if items[index] == .CodeModule(code_module) {
+        if items[index] == .Module(code_module) && ast_module_is_code(code_module) {
             if code_module.body == .Val(body) {
-                if sema_alias_items_bind_paths(body) -> return true
+                if sema_alias_items_bind_paths(ast_names, tables, body) { return true }
             }
         }
     }
@@ -147,39 +160,52 @@ sema_alias_items_bind_paths: fn(items: [Item]) -> Bool Never! {
 
 // The path of a plain `Name: path` binding: immutable, untyped, unmarked, and
 // a right-hand side that is only a dotted name.
-sema_alias_binding_path: fn(definition: ConstDef) -> [String]? Never! {
+sema_alias_binding_path: fn(ast_names: NameTable, tables: ASTTables, definition: ConstDef) -> [String]? {
     if definition.mutable || definition.is_comptime || definition.is_persist || definition.ty != None || definition.meta != None || definition.ct != None || definition.attrs.len() > 0 {
         return None
     }
-    sema_alias_expr_path(definition.value)
+    sema_alias_expr_path(ast_names, tables, definition.value)
 }
 
-sema_alias_expr_path: fn(value: Expr) -> [String]? Never! {
-    if value == {
-        .Ident(name, _, _) -> Val([String]{name})
-        .Field(base, member, _, _) -> {
-            ^parts: sema_alias_expr_path(base) ?? return None
-            parts.push(member.copy())
+sema_alias_expr_path: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> [String]? {
+    if ast_expr_kind(tables, value) == {
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, value)
+            name: ident_view.name
+            Val([String]{ast_name_text(ast_names, name)})
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, value)
+            base: field_view.base
+            member: field_view.member
+            ^parts: sema_alias_expr_path(ast_names, tables, base) ?? return None
+            parts.push(ast_name_text(ast_names, member.copy()))
             Val(parts)
         }
-        .EnumLit(type_name, variant, _, args, leading_dot, _, _) -> {
-            if leading_dot || args.len() > 0 || type_name == "" -> return None
-            ^parts: type_name.split(".").to_list()
-            parts.push(variant.copy())
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, value)
+            type_name: enum_lit_view.type_name
+            variant: enum_lit_view.variant
+            args: enum_lit_view.args
+            leading_dot: enum_lit_view.leading_dot
+            if leading_dot || args.len() > 0 || type_name == name_empty() { return None }
+            ^parts: ast_name_text(ast_names, type_name).split(".").to_list()
+            parts.push(ast_name_text(ast_names, variant))
             Val(parts)
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
 // The span of a binding's dotted path, from its first name to its last, as a
 // written type's span covers the whole path: a Field's own span is only its
 // member's.
-sema_alias_expr_path_span: fn(value: Expr) -> Span Never! {
-    if value == .Field(base, _, span, _) {
-        return Span{start: sema_alias_expr_path_span(base).start, end: span.end}
+sema_alias_expr_path_span: fn(tables: ASTTables, value: ExprNode) -> Span {
+    if ast_expr_kind(tables, value) == .Field {
+        field_view: ast_expr_field(tables, value)
+        return Span{start: sema_alias_expr_path_span(tables, field_view.base).start, end: field_view.span.end}
     }
-    expr_span(value)
+    ast_expr_span(tables, value)
 }
 
 // A binding the rewrite turns into a type alias: its name where it is
@@ -190,64 +216,65 @@ SemaAliasKey: struct {
     name: String,
 }
 
-sema_alias_key: fn(definition: ConstDef) -> SemaAliasKey Never! {
-    SemaAliasKey{start: definition.name_span.start, end: definition.name_span.end, name: definition.name}
+sema_alias_key: fn(ast_names: NameTable, definition: ConstDef) -> SemaAliasKey {
+    SemaAliasKey{start: definition.name_span.start, end: definition.name_span.end, name: ast_name_text(ast_names, definition.name)}
 }
 
 // Whether `keys` holds `definition`'s key.
-sema_alias_keyed: fn(keys: [SemaAliasKey], definition: ConstDef) -> Bool Never! {
+sema_alias_keyed: fn(ast_names: ^NameTable, keys: [SemaAliasKey], definition: ConstDef) -> Bool {
     loop key in keys {
-        if key.start == definition.name_span.start && key.end == definition.name_span.end && key.name == definition.name {
+        interned_name_219_0: name_intern(^ast_names, key.name)
+        if key.start == definition.name_span.start && key.end == definition.name_span.end && ast_name_text(ast_names, interned_name_219_0) == ast_name_text(ast_names, definition.name) {
             return true
         }
     }
     false
 }
 
-sema_alias_collect_types: fn(inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], rows: [U32:Int], globals: SemaAliasGlobals, index: Int, items: [Item], scope: [String], keys: ^[SemaAliasKey]) Never! {
+sema_alias_collect_types: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], rows: [U32:Int], globals: SemaAliasGlobals, index: Int, items: [Item], scope: [String], keys: ^[SemaAliasKey]) {
     loop item_index in 0..<items.len() {
         if items[item_index] == .Const(definition) {
-            path: sema_alias_binding_path(definition) ?? next
-            if sema_alias_path_meaning(inputs, edges, rows, globals, SemaAliasSite{input: index, scope: scope, depth: 0}, path) == .Type {
-                keys.push(sema_alias_key(definition))
+            path: sema_alias_binding_path(ast_names, inputs[index].program.tables, definition) ?? skip
+            if sema_alias_path_meaning(ast_names, inputs, edges, rows, globals, SemaAliasSite{input: index, scope: scope.copy(), depth: 0}, path) == .Type {
+                keys.push(sema_alias_key(ast_names, definition))
             }
         }
-        if items[item_index] == .CodeModule(code_module) {
+        if items[item_index] == .Module(code_module) && ast_module_is_code(code_module) {
             if code_module.body == .Val(body) {
                 ^inner: scope
-                inner.push(code_module.name)
-                sema_alias_collect_types(inputs, edges, rows, globals, index, body, inner, keys)
+                inner.push(ast_name_text(ast_names, code_module.name))
+                sema_alias_collect_types(ast_names, inputs, edges, rows, globals, index, body, inner, ^keys)
             }
         }
     }
 }
 
-sema_alias_rewrite_items: fn(items: ^[Item], keys: [SemaAliasKey]) Never! {
+sema_alias_rewrite_items: fn(ast_names: ^NameTable, tables: ASTTables, items: ^[Item], keys: [SemaAliasKey]) {
     ^reversed: [Item]{}
     loop items.len() > 0 {
-        if items.pop() == .Val(item) -> reversed.push(item)
+        if items.pop() == .Val(item) { reversed.push(item) }
     }
     loop reversed.len() > 0 {
         item: reversed.pop() ?? break
-        is_alias: if item == .Const(definition) -> sema_alias_keyed(keys, definition) else -> false
+        is_alias: if item == .Const(definition) { sema_alias_keyed(^ast_names, keys, definition) } else { false }
         if is_alias {
             if item.move() == .Const(source_definition) {
                 definition: source_definition.move()
-                path: sema_alias_binding_path(definition) ?? [String]{}
-                items.push(Item.TypeAlias{value: TypeAliasDef{is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, name: definition.name, name_span: definition.name_span, type_params: [TypeParam]{}, target: foundation_named_type(path.join(".")), target_span: sema_alias_expr_path_span(definition.value), span: definition.span}})
+                path: sema_alias_binding_path(ast_names, tables, definition) ?? [String]{}
+                items.push(Item.TypeAlias{value: TypeAliasDef{is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, name: definition.name, name_span: definition.name_span, type_params: [TypeParam]{}, target: foundation_named_type(path.join(".")), target_span: sema_alias_expr_path_span(tables, definition.value), span: definition.span}})
             }
-            next
+            skip
         }
-        is_code_module: item == .CodeModule(_)
+        is_code_module: if item == .Module(declared) { ast_module_is_code(declared) } else { false }
         if is_code_module {
-            if item.move() == .CodeModule(source_module) {
+            if item.move() == .Module(source_module) && ast_module_is_code(source_module) {
                 ^row: source_module.move()
                 if row.body.in_place() == .Val(body) {
-                    sema_alias_rewrite_items(body, keys)
+                    sema_alias_rewrite_items(^ast_names, tables, ^body, keys)
                 }
-                items.push(Item.CodeModule{value: row})
+                items.push(Item.Module{value: row})
             }
-            next
+            skip
         }
         items.push(item)
     }
@@ -255,135 +282,140 @@ sema_alias_rewrite_items: fn(items: ^[Item], keys: [SemaAliasKey]) Never! {
 
 // The meaning of `path` written in `site`: each scope from the innermost
 // outward, with its imports, then the global types.
-sema_alias_path_meaning: fn(inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], rows: [U32:Int], globals: SemaAliasGlobals, site: SemaAliasSite, path: [String]) -> SemaAliasMeaning Never! {
-    if site.depth > SEMA_ALIAS_MAX_DEPTH || path.len() == 0 -> return .Unknown
+sema_alias_path_meaning: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], rows: [U32:Int], globals: SemaAliasGlobals, site: SemaAliasSite, path: [String]) -> SemaAliasMeaning {
+    if site.depth > SEMA_ALIAS_MAX_DEPTH || path.len() == 0 { return .Unknown }
     ^level: site.scope.len()
     loop level >= 0 {
         scope: site.scope.slice(0, level)
-        declared: sema_alias_declared_in(inputs[site.input].program.items, scope, 0, path[0])
+        declared: sema_alias_declared_in(ast_names, inputs[site.input].program.tables, inputs[site.input].program.items, scope, 0, path[0])
         if declared.meaning != .Unknown {
-            return sema_alias_follow(inputs, edges, rows, globals, SemaAliasSite{input: site.input, scope: scope, depth: site.depth}, declared, path)
+            return sema_alias_follow(ast_names, inputs, edges, rows, globals, SemaAliasSite{input: site.input, scope: scope, depth: site.depth}, declared, path)
         }
-        imported: sema_alias_imported(inputs, edges, rows, globals, SemaAliasSite{input: site.input, scope: scope, depth: site.depth}, path, false)
-        if imported != .Unknown -> return imported
+        imported: sema_alias_imported(ast_names, inputs, edges, rows, globals, SemaAliasSite{input: site.input, scope: scope, depth: site.depth}, path, false)
+        if imported != .Unknown { return imported }
         level -= 1
     }
-    if path.len() == 1 && sema_alias_global_type(globals, path[0]) -> return SemaAliasMeaning.Type
+    if path.len() == 1 && sema_alias_global_type(globals, path[0]) { return SemaAliasMeaning.Type }
     SemaAliasMeaning.Unknown
 }
 
 // The meaning of `path` as a member of the scope `site` names in another
 // module: its declarations, then what it re-exports.
-sema_alias_member_meaning: fn(inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], rows: [U32:Int], globals: SemaAliasGlobals, site: SemaAliasSite, path: [String]) -> SemaAliasMeaning Never! {
-    if site.depth > SEMA_ALIAS_MAX_DEPTH || path.len() == 0 -> return .Unknown
-    declared: sema_alias_declared_in(inputs[site.input].program.items, site.scope, 0, path[0])
+sema_alias_member_meaning: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], rows: [U32:Int], globals: SemaAliasGlobals, site: SemaAliasSite, path: [String]) -> SemaAliasMeaning {
+    if site.depth > SEMA_ALIAS_MAX_DEPTH || path.len() == 0 { return .Unknown }
+    declared: sema_alias_declared_in(ast_names, inputs[site.input].program.tables, inputs[site.input].program.items, site.scope, 0, path[0])
     if declared.meaning != .Unknown {
-        return sema_alias_follow(inputs, edges, rows, globals, site, declared, path)
+        return sema_alias_follow(ast_names, inputs, edges, rows, globals, site, declared, path)
     }
-    sema_alias_imported(inputs, edges, rows, globals, site, path, true)
+    sema_alias_imported(ast_names, inputs, edges, rows, globals, site, path, true)
 }
 
 // The meaning of `path` whose head names `declared` in `site`.
-sema_alias_follow: fn(inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], rows: [U32:Int], globals: SemaAliasGlobals, site: SemaAliasSite, declared: SemaAliasDeclared, path: [String]) -> SemaAliasMeaning Never! {
+sema_alias_follow: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], rows: [U32:Int], globals: SemaAliasGlobals, site: SemaAliasSite, declared: SemaAliasDeclared, path: [String]) -> SemaAliasMeaning {
     rest: path.slice(1, path.len())
     if declared.meaning == {
-        .Type -> if rest.len() == 0 -> .Type else -> .Value
+        .Type -> if rest.len() == 0 { .Type } else { .Value }
         .Value -> {
-            if rest.len() > 0 -> return .Value
+            if rest.len() > 0 { return .Value }
             binding: declared.binding ?? return .Value
-            sema_alias_path_meaning(inputs, edges, rows, globals, SemaAliasSite{input: site.input, scope: site.scope, depth: site.depth + 1}, binding)
+            sema_alias_path_meaning(ast_names, inputs, edges, rows, globals, SemaAliasSite{input: site.input, scope: site.scope.copy(), depth: site.depth + 1}, binding)
         }
         .Module -> {
-            if rest.len() == 0 -> return .Unknown
-            ^inner: site.scope
-            inner.push(path[0])
-            sema_alias_member_meaning(inputs, edges, rows, globals, SemaAliasSite{input: site.input, scope: inner, depth: site.depth + 1}, rest)
+            if rest.len() == 0 { return .Unknown }
+            ^inner: site.scope.copy()
+            inner.push(path[0].copy())
+            sema_alias_member_meaning(ast_names, inputs, edges, rows, globals, SemaAliasSite{input: site.input, scope: inner, depth: site.depth + 1}, rest)
         }
         .Unknown -> .Unknown
     }
 }
 
 // The declaration named `name` directly in the scope `scope` of `items`.
-sema_alias_declared_in: fn(items: [Item], scope: [String], from: Int, name: String) -> SemaAliasDeclared Never! {
+sema_alias_declared_in: fn(ast_names: NameTable, tables: ASTTables, items: [Item], scope: [String], from: Int, name: String) -> SemaAliasDeclared {
     if from < scope.len() {
         loop index in 0..<items.len() {
-            if items[index] == .CodeModule(code_module) {
-                if code_module.name == scope[from] && code_module.body == .Val(body) {
-                    return sema_alias_declared_in(body, scope, from + 1, name)
+            if items[index] == .Module(code_module) && ast_module_is_code(code_module) {
+                if ast_name_text(ast_names, code_module.name) == scope[from] && code_module.body == .Val(body) {
+                    return sema_alias_declared_in(ast_names, tables, body, scope, from + 1, name)
                 }
             }
         }
         return SemaAliasDeclared{meaning: .Unknown, binding: None}
     }
     loop index in 0..<items.len() {
-        declared: sema_alias_item_declares(items[index], name)
-        if declared.meaning != .Unknown -> return declared
+        declared: sema_alias_item_declares(ast_names, tables, items[index], name)
+        if declared.meaning != .Unknown { return declared }
     }
     SemaAliasDeclared{meaning: .Unknown, binding: None}
 }
 
 // What `item` means when it declares `name`; `.Unknown` otherwise.
-sema_alias_item_declares: fn(item: Item, name: String) -> SemaAliasDeclared Never! {
+sema_alias_item_declares: fn(ast_names: NameTable, tables: ASTTables, item: Item, name: String) -> SemaAliasDeclared {
     meaning: if item == {
-        .Struct(value) -> sema_alias_meaning_if(value.name == name, .Type)
-        .Enum(value) -> sema_alias_meaning_if(value.name == name, .Type)
-        .Distinct(value) -> sema_alias_meaning_if(value.name == name, .Type)
-        .TypeAlias(value) -> sema_alias_meaning_if(value.name == name, .Type)
-        .Trait(value) -> sema_alias_meaning_if(value.name == name, .Type)
-        .Tag(value) -> sema_alias_meaning_if(value.name == name, .Type)
-        .UnitFamily(value) -> sema_alias_meaning_if(value.family == name, .Type)
-        .Func(value) -> sema_alias_meaning_if(value.name == name, .Value)
-        .Const(value) -> sema_alias_meaning_if(value.name == name, .Value)
-        .CodeModule(value) -> sema_alias_meaning_if(value.name == name, .Module)
-        .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> SemaAliasMeaning.Unknown
+        .Struct(value) -> sema_alias_meaning_if(ast_name_text(ast_names, value.name) == name, .Type)
+        .Enum(value) -> sema_alias_meaning_if(ast_name_text(ast_names, value.name) == name, .Type)
+        .Distinct(value) -> sema_alias_meaning_if(ast_name_text(ast_names, value.name) == name, .Type)
+        .TypeAlias(value) -> sema_alias_meaning_if(ast_name_text(ast_names, value.name) == name, .Type)
+        .Trait(value) -> sema_alias_meaning_if(ast_name_text(ast_names, value.name) == name, .Type)
+        .Tag(value) -> sema_alias_meaning_if(ast_name_text(ast_names, value.name) == name, .Type)
+        .UnitFamily(value) -> sema_alias_meaning_if(ast_name_text(ast_names, value.family) == name, .Type)
+        .Func(value) -> sema_alias_meaning_if(ast_name_text(ast_names, value.name) == name, .Value)
+        .Const(value) -> sema_alias_meaning_if(ast_name_text(ast_names, value.name) == name, .Value)
+        .Module(value) -> {
+            if {
+                ast_module_is_code(value) -> sema_alias_meaning_if(ast_name_text(ast_names, value.name) == name, .Module)
+                else -> SemaAliasMeaning.Unknown
+            }
+        }
+        .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> SemaAliasMeaning.Unknown
     }
     if meaning == .Value && item == .Const(value) {
-        return SemaAliasDeclared{meaning: meaning, binding: sema_alias_binding_path(value)}
+        return SemaAliasDeclared{meaning: meaning, binding: sema_alias_binding_path(ast_names, tables, value)}
     }
     SemaAliasDeclared{meaning: meaning, binding: None}
 }
 
-sema_alias_meaning_if: fn(matches: Bool, meaning: SemaAliasMeaning) -> SemaAliasMeaning Never! {
-    if matches -> meaning else -> .Unknown
+sema_alias_meaning_if: fn(matches: Bool, meaning: SemaAliasMeaning) -> SemaAliasMeaning {
+    if matches { meaning } else { .Unknown }
 }
 
 // The meaning of `path` through an import of the scope `site`. A module's
 // member (`exported`) is reached only through its re-exports.
-sema_alias_imported: fn(inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], rows: [U32:Int], globals: SemaAliasGlobals, site: SemaAliasSite, path: [String], exported: Bool) -> SemaAliasMeaning Never! {
+sema_alias_imported: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], rows: [U32:Int], globals: SemaAliasGlobals, site: SemaAliasSite, path: [String], exported: Bool) -> SemaAliasMeaning {
     identity: inputs[site.input].module_identity
     source_scope: site.scope.join(".")
     loop edge in edges {
-        if edge.source_module_identity != identity || edge.source_scope != source_scope -> next
-        if exported && !edge.declaration.is_pub -> next
-        target: rows.get(edge.target_module_identity.id) ?? next
-        meaning: sema_alias_import_meaning(inputs, edges, rows, globals, SemaAliasSite{input: target, scope: [String]{}, depth: site.depth + 1}, edge.declaration, path)
-        if meaning != .Unknown -> return meaning
+        if edge.source_module_identity != identity || edge.source_scope != source_scope { skip }
+        if exported && !edge.declaration.is_pub { skip }
+        target: rows.get(edge.target_module_identity.id) ?? skip
+        meaning: sema_alias_import_meaning(ast_names, inputs, edges, rows, globals, SemaAliasSite{input: target, scope: [String]{}, depth: site.depth + 1}, edge.declaration, path)
+        if meaning != .Unknown { return meaning }
     }
     SemaAliasMeaning.Unknown
 }
 
-sema_alias_import_meaning: fn(inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], rows: [U32:Int], globals: SemaAliasGlobals, target: SemaAliasSite, declaration: ImportDecl, path: [String]) -> SemaAliasMeaning Never! {
+sema_alias_import_meaning: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], rows: [U32:Int], globals: SemaAliasGlobals, target: SemaAliasSite, declaration: ImportDecl, path: [String]) -> SemaAliasMeaning {
     rest: path.slice(1, path.len())
-    loop binding in import_walk_bindings(declaration) {
+    loop binding in import_walk_bindings(ast_names, declaration) {
         if binding.original == .Val(original) {
-            if binding.local != path[0] -> next
+            if binding.local != path[0] { skip }
             ^member: original.split(".").to_list()
-            loop part in rest -> member.push(part)
-            return sema_alias_member_meaning(inputs, edges, rows, globals, target, member)
+            loop part in rest { member.push(part) }
+            return sema_alias_member_meaning(ast_names, inputs, edges, rows, globals, target, member)
         }
         parts: binding.local.split(".").to_list()
-        if binding.local != path[0] && parts[parts.len() - 1] != path[0] -> next
-        if rest.len() == 0 -> return .Unknown
-        return sema_alias_member_meaning(inputs, edges, rows, globals, target, rest)
+        if binding.local != path[0] && parts[parts.len() - 1] != path[0] { skip }
+        if rest.len() == 0 { return .Unknown }
+        return sema_alias_member_meaning(ast_names, inputs, edges, rows, globals, target, rest)
     }
     SemaAliasMeaning.Unknown
 }
 
 // A bare name every module sees as a type: a built-in type, or a type some
 // input declares first at its top level.
-sema_alias_global_type: fn(globals: SemaAliasGlobals, name: String) -> Bool Never! {
-    if foundation_named_type(name) != (Type.Named{name: name}) -> return true
-    if name == "Unit" || name == "Never" || name == "Err" || sema_registration_core_builtin_is_name(name) || core_root_type(name) {
+sema_alias_global_type: fn(globals: SemaAliasGlobals, name: String) -> Bool {
+    if foundation_named_type(name) != (Type.Named{name: name.copy()}) { return true }
+    if name == "Unit" || name == "Err" || sema_registration_core_builtin_is_name(name) || core_root_type(name) {
         return true
     }
     id: name_index(name_find(globals.names, name) ?? return false)

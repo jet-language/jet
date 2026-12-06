@@ -1,106 +1,367 @@
 // core.collections.set — ordered unique string sets.
 //
-// The set stores first-seen values in a deterministic order. All public
-// operations return owned values and leave their inputs unchanged.
+// The set stores first-seen values in a deterministic insertion order (`items`)
+// backed by a hash-indexed `Set<String>` (`index`) for O(1) membership and O(n)
+// set-algebra operations. All public operations return owned values and leave
+// their inputs unchanged.
 StringSet: struct {
     items: [String],
+    priv index: Set<String>,
 }
 
-copy_strings: fn(xs: [String]) -> [String] {
+priv copy_strings: fn(xs: [String]) -> [String] {
     ^out: [String]{}
-    loop x in xs -> out.push(x.copy())
+    loop x in xs { out.push(x.copy()) }
     out
 }
 
-has_string: fn(xs: [String], item: String) -> Bool Never! {
-    loop x in xs {
-        if x == item -> return true
-    }
-    false
-}
+/// An empty set.
+///
+/// ```jet
+/// len(new()) // => 0
+/// ```
+new: fn() -> StringSet { StringSet{items: [String]{}, index: Set<String>.new()} }
 
-new: fn() -> StringSet Never! { StringSet{items: [String]{}} }
-
-from_list: fn(items: [String]) -> StringSet Never! {
+/// The distinct `items`, in first-seen order.
+///
+/// ```jet
+/// to_list(from_list([String]{"b", "a", "b"})) == [String]{"b", "a"} // => true
+/// ```
+from_list: fn(items: [String]) -> StringSet {
     ^out: [String]{}
+    ^seen: Set<String>.new()
     loop item in items {
-        if !has_string(out, item) -> out.push(item.copy())
+        if seen.add(item.copy()) { out.push(item.copy()) }
     }
-    StringSet{items: out}
+    StringSet{items: out, index: seen}
 }
 
-add: fn(s: StringSet, item: String) -> StringSet Never! {
-    if has_string(s.items, item) -> return StringSet{items: copy_strings(s.items)}
+/// `s` with `item` appended when it is not already present.
+///
+/// ```jet
+/// to_list(add(from_list([String]{"a"}), "b")) == [String]{"a", "b"} // => true
+/// len(add(from_list([String]{"a"}), "a")) // => 1
+/// ```
+add: fn(s: StringSet, item: String) -> StringSet {
+    if s.index.has(item) { return clone_set(s) }
     ^items: copy_strings(s.items)
+    ^index: s.index.copy()
+    _: index.add(item.copy())
     items.push(item.copy())
-    StringSet{items: items}
+    StringSet{items: items, index: index}
 }
 
-discard: fn(s: StringSet, item: String) -> StringSet Never! {
+/// `s` without `item`; a missing `item` leaves it unchanged.
+///
+/// ```jet
+/// to_list(discard(from_list([String]{"a", "b"}), "a")) == [String]{"b"} // => true
+/// len(discard(from_list([String]{"a"}), "x")) // => 1
+/// ```
+discard: fn(s: StringSet, item: String) -> StringSet {
+    if !s.index.has(item) { return clone_set(s) }
     ^items: [String]{}
     loop x in s.items {
-        if x != item -> items.push(x.copy())
+        if x != item { items.push(x.copy()) }
     }
-    StringSet{items: items}
+    ^index: s.index.copy()
+    index.remove(item)
+    StringSet{items: items, index: index}
 }
 
-remove: fn(s: StringSet, item: String) -> StringSet? Never! {
-    if !contains(s, item) -> return None
+/// `s` without `item`, or None when `item` is missing.
+///
+/// ```jet
+/// remove(from_list([String]{"a"}), "x") == None // => true
+/// len(remove(from_list([String]{"a", "b"}), "a") ?? new()) // => 1
+/// ```
+remove: fn(s: StringSet, item: String) -> StringSet? {
+    if !s.index.has(item) { return None }
     Val(discard(s, item))
 }
 
-contains: fn(s: StringSet, item: String) -> Bool Never! { has_string(s.items, item) }
+/// Whether `item` is in `s`.
+///
+/// ```jet
+/// contains(from_list([String]{"a"}), "a") // => true
+/// contains(from_list([String]{"a"}), "b") // => false
+/// ```
+contains: fn(s: StringSet, item: String) -> Bool { s.index.has(item) }
 
-len: fn(s: StringSet) -> Int Never! { s.items.len() }
+/// How many items `s` holds.
+///
+/// ```jet
+/// len(from_list([String]{"a", "b", "a"})) // => 2
+/// ```
+len: fn(s: StringSet) -> Int { s.items.len() }
 
-is_empty: fn(s: StringSet) -> Bool Never! { s.items.len() == 0 }
+/// Whether `s` holds no items.
+///
+/// ```jet
+/// is_empty(new()) // => true
+/// is_empty(from_list([String]{"a"})) // => false
+/// ```
+is_empty: fn(s: StringSet) -> Bool { s.items.len() == 0 }
 
-to_list: fn(s: StringSet) -> [String] Never! { copy_strings(s.items) }
+/// The items of `s` in insertion order.
+///
+/// ```jet
+/// to_list(from_list([String]{"z", "a"})) == [String]{"z", "a"} // => true
+/// ```
+to_list: fn(s: StringSet) -> [String] { copy_strings(s.items) }
 
-clear: fn(_s: StringSet) -> StringSet Never! { new() }
+/// An empty set.
+///
+/// ```jet
+/// is_empty(clear(from_list([String]{"a"}))) // => true
+/// ```
+clear: fn(_s: StringSet) -> StringSet { new() }
 
-union: fn(a: StringSet, b: StringSet) -> StringSet Never! {
+/// The items of `a`, then the items of `b` not in `a`.
+///
+/// ```jet
+/// to_list(union(from_list([String]{"a", "b"}), from_list([String]{"c", "a"}))) == [String]{"a", "b", "c"} // => true
+/// ```
+union: fn(a: StringSet, b: StringSet) -> StringSet {
     ^items: copy_strings(a.items)
+    ^index: a.index.copy()
     loop x in b.items {
-        if !has_string(items, x) -> items.push(x.copy())
+        if index.add(x.copy()) { items.push(x.copy()) }
     }
-    StringSet{items: items}
+    StringSet{items: items, index: index}
 }
 
-intersection: fn(a: StringSet, b: StringSet) -> StringSet Never! {
+/// The items of `a` that are also in `b`, in `a`'s order.
+///
+/// ```jet
+/// to_list(intersection(from_list([String]{"a", "b", "c"}), from_list([String]{"c", "a"}))) == [String]{"a", "c"} // => true
+/// ```
+intersection: fn(a: StringSet, b: StringSet) -> StringSet {
     ^items: [String]{}
+    ^index: Set<String>.new()
     loop x in a.items {
-        if has_string(b.items, x) -> items.push(x.copy())
+        if b.index.has(x) {
+            _: index.add(x.copy())
+            items.push(x.copy())
+        }
     }
-    StringSet{items: items}
+    StringSet{items: items, index: index}
 }
 
-difference: fn(a: StringSet, b: StringSet) -> StringSet Never! {
+/// The items of `a` that are not in `b`.
+///
+/// ```jet
+/// to_list(difference(from_list([String]{"a", "b", "c"}), from_list([String]{"b"}))) == [String]{"a", "c"} // => true
+/// ```
+difference: fn(a: StringSet, b: StringSet) -> StringSet {
     ^items: [String]{}
+    ^index: Set<String>.new()
     loop x in a.items {
-        if !has_string(b.items, x) -> items.push(x.copy())
+        if !b.index.has(x) {
+            _: index.add(x.copy())
+            items.push(x.copy())
+        }
     }
-    StringSet{items: items}
+    StringSet{items: items, index: index}
 }
 
-symmetric_difference: fn(a: StringSet, b: StringSet) -> StringSet Never! {
+/// The items in exactly one of `a` and `b`: `a`'s first, then `b`'s.
+///
+/// ```jet
+/// to_list(symmetric_difference(from_list([String]{"a", "b"}), from_list([String]{"b", "c"}))) == [String]{"a", "c"} // => true
+/// ```
+symmetric_difference: fn(a: StringSet, b: StringSet) -> StringSet {
     union(difference(a, b), difference(a: b, b: a))
 }
 
-issubset: fn(a: StringSet, b: StringSet) -> Bool Never! {
+/// Whether every item of `a` is in `b`.
+///
+/// ```jet
+/// issubset(from_list([String]{"a"}), from_list([String]{"a", "b"})) // => true
+/// issubset(from_list([String]{"a", "c"}), from_list([String]{"a", "b"})) // => false
+/// ```
+issubset: fn(a: StringSet, b: StringSet) -> Bool {
+    if a.items.len() > b.items.len() { return false }
     loop x in a.items {
-        if !contains(b, x) -> return false
+        if !b.index.has(x) { return false }
     }
     true
 }
 
-issuperset: fn(a: StringSet, b: StringSet) -> Bool Never! { issubset(a: b, b: a) }
+/// Whether every item of `b` is in `a`.
+///
+/// ```jet
+/// issuperset(from_list([String]{"a", "b"}), from_list([String]{"b"})) // => true
+/// ```
+issuperset: fn(a: StringSet, b: StringSet) -> Bool { issubset(a: b, b: a) }
 
-isdisjoint: fn(a: StringSet, b: StringSet) -> Bool Never! {
-    loop x in a.items {
-        if has_string(b.items, x) -> return false
+/// Whether `a` and `b` share no item.
+///
+/// ```jet
+/// isdisjoint(from_list([String]{"a"}), from_list([String]{"b"})) // => true
+/// isdisjoint(from_list([String]{"a", "b"}), from_list([String]{"b"})) // => false
+/// ```
+isdisjoint: fn(a: StringSet, b: StringSet) -> Bool {
+    if a.items.len() <= b.items.len() {
+        loop x in a.items {
+            if b.index.has(x) { return false }
+        }
+        return true
+    }
+    loop x in b.items {
+        if a.index.has(x) { return false }
     }
     true
 }
 
-clone_set: fn(s: StringSet) -> StringSet Never! { StringSet{items: copy_strings(s.items)} }
+/// An independent copy of `s`.
+///
+/// ```jet
+/// to_list(clone_set(from_list([String]{"x", "y"}))) == [String]{"x", "y"} // => true
+/// ```
+clone_set: fn(s: StringSet) -> StringSet {
+    StringSet{items: copy_strings(s.items), index: s.index.copy()}
+}
+
+#Test("new is an empty set") {
+    assert(is_empty(new()))
+    assert_eq(to_list(new()), [String]{})
+}
+
+#Test("from_list keeps the distinct items in first-seen order") {
+    a: from_list([String]{"z", "a", "z", "m", "a"})
+    assert_eq(to_list(a), [String]{"z", "a", "m"})
+    assert(is_empty(from_list([String]{})))
+}
+
+#Test("add appends a missing item and leaves a present one and its input unchanged") {
+    a: from_list([String]{"z", "a", "m"})
+    a2: add(a, "b")
+    assert_eq(to_list(a2), [String]{"z", "a", "m", "b"})
+    assert_eq(to_list(add(a2, "a")), [String]{"z", "a", "m", "b"})
+    assert_eq(len(a), 3)
+    assert(contains(a2, "b"))
+}
+
+#Test("discard drops a present item and keeps the set when the item is missing") {
+    a2: from_list([String]{"z", "a", "m", "b"})
+    d: discard(a2, "a")
+    assert_eq(to_list(d), [String]{"z", "m", "b"})
+    assert(!contains(d, "a"))
+    assert_eq(to_list(discard(d, "missing")), [String]{"z", "m", "b"})
+    assert_eq(len(a2), 4)
+}
+
+#Test("remove drops a present item and is None for a missing one") {
+    d: from_list([String]{"z", "m", "b"})
+    assert(remove(d, "missing") == None)
+    r: remove(d, "m") ?? panic("remove m")
+    assert_eq(to_list(r), [String]{"z", "b"})
+    assert(!contains(r, "m"))
+}
+
+#Test("contains answers membership") {
+    a: from_list([String]{"z", "a", "m"})
+    assert(contains(a, "a") && !contains(a, "x"))
+    assert(!contains(new(), "a"))
+}
+
+#Test("len counts distinct items") {
+    assert_eq(len(from_list([String]{"z", "a", "z", "m", "a"})), 3)
+    assert_eq(len(new()), 0)
+}
+
+#Test("is_empty holds only for a set with no items") {
+    assert(is_empty(new()))
+    assert(!is_empty(from_list([String]{"a"})))
+}
+
+#Test("to_list returns the items in insertion order") {
+    assert_eq(to_list(from_list([String]{"z", "a"})), [String]{"z", "a"})
+    assert_eq(to_list(add(from_list([String]{"b"}), "a")), [String]{"b", "a"})
+}
+
+#Test("clear is an empty set and leaves its input unchanged") {
+    a: from_list([String]{"z", "a", "m"})
+    assert(is_empty(clear(a)))
+    assert_eq(len(a), 3)
+}
+
+#Test("union keeps a's items, then b's items not in a") {
+    a: from_list([String]{"z", "a", "m"})
+    b: from_list([String]{"m", "q", "z"})
+    assert_eq(to_list(union(a, b)), [String]{"z", "a", "m", "q"})
+    assert_eq(to_list(union(new(), b)), [String]{"m", "q", "z"})
+}
+
+#Test("intersection keeps a's items that are in b, in a's order") {
+    a: from_list([String]{"z", "a", "m"})
+    b: from_list([String]{"m", "q", "z"})
+    assert_eq(to_list(intersection(a, b)), [String]{"z", "m"})
+    assert(is_empty(intersection(a, new())))
+}
+
+#Test("difference keeps a's items that are not in b") {
+    a: from_list([String]{"z", "a", "m"})
+    b: from_list([String]{"m", "q", "z"})
+    assert_eq(to_list(difference(a, b)), [String]{"a"})
+    assert_eq(to_list(difference(a, new())), [String]{"z", "a", "m"})
+}
+
+#Test("symmetric_difference keeps the items in exactly one set, a's first") {
+    a: from_list([String]{"z", "a", "m"})
+    b: from_list([String]{"m", "q", "z"})
+    assert_eq(to_list(symmetric_difference(a, b)), [String]{"a", "q"})
+    assert(is_empty(symmetric_difference(a, a)))
+}
+
+#Test("issubset holds when every item of a is in b") {
+    a: from_list([String]{"z", "a", "m"})
+    b: from_list([String]{"m", "q", "z"})
+    assert(issubset(from_list([String]{"z", "m"}), a))
+    assert(!issubset(a: b, b: a))
+    assert(issubset(new(), a))
+}
+
+#Test("issuperset holds when every item of b is in a") {
+    a: from_list([String]{"z", "a", "m"})
+    assert(issuperset(a, from_list([String]{"z", "m"})))
+    assert(!issuperset(from_list([String]{"z", "m"}), a))
+}
+
+#Test("isdisjoint holds when the sets share no item") {
+    a: from_list([String]{"z", "a", "m"})
+    b: from_list([String]{"m", "q", "z"})
+    assert(isdisjoint(from_list([String]{"x", "y"}), a))
+    assert(!isdisjoint(a: b, b: a))
+    assert(isdisjoint(new(), a))
+}
+
+#Test("clone_set is an equal set that changes independently") {
+    a: from_list([String]{"z", "a", "m"})
+    c: clone_set(a)
+    assert_eq(to_list(c), [String]{"z", "a", "m"})
+    assert_eq(len(add(c, "q")), 4)
+    assert_eq(len(a), 3)
+}
+
+#Test("StringSet scales linearly for 50,000 distinct keys") {
+    ^raw_a: [String]{}
+    ^raw_b: [String]{}
+    loop i in 0..<50000 {
+        raw_a.push("k{i}")
+        raw_b.push("k{i + 25000}")
+    }
+    a: from_list(raw_a)
+    b: from_list(raw_b)
+    assert_eq(len(a), 50000)
+    assert(contains(a, "k0") && contains(a, "k49999") && !contains(a, "k50000"))
+    u: union(a, b)
+    assert_eq(len(u), 75000)
+    inter: intersection(a, b)
+    assert_eq(len(inter), 25000)
+    diff: difference(a, b)
+    assert_eq(len(diff), 25000)
+    assert(issubset(inter, a))
+    assert(issubset(inter, b))
+    assert(isdisjoint(diff, b))
+}

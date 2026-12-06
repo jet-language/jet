@@ -1,0 +1,95 @@
+package: {
+    name: "loader_preview_status_cleanup"
+    authority: { allow: [FS.Read, IO] }
+}
+
+use {
+    data: core.data
+    core.data.[DataErrorKind, DataFreshness, snapshot]
+    api: core.data.loader
+    files_data: core.files.data
+}
+
+#[Codable, Equatable]
+Row: struct {
+    service: String,
+    count: Int,
+}
+
+run: fn() {
+    limits: data.DataLimits.safe()
+
+    // Invocation A and Invocation B are independent loaders over the same source.
+    ^inv_a: data.file<Row>("rows.csv", "csv", limits) !! panic("inv_a")
+    ^inv_b: data.file<Row>("rows.csv", "csv", limits) !! panic("inv_b")
+    files_data.read(^inv_a) !! panic("read inv_a")
+    files_data.read(^inv_b) !! panic("read inv_b")
+
+    // Default limit (5) and explicit limit (2) on invocation A; limit (3) on invocation B.
+    p_a_default: api.preview<Row>(inv_a) !! panic("preview a default")
+    assert(p_a_default.len() == 5)
+    assert(p_a_default[0] == Row{service: "a", count: 1})
+    assert(p_a_default[4] == Row{service: "e", count: 5})
+
+    p_a_two: api.preview<Row>(inv_a, 2) !! panic("preview a 2")
+    assert(p_a_two.len() == 2)
+    assert(p_a_two[1] == Row{service: "b", count: 2})
+
+    p_b_three: api.preview<Row>(inv_b, 3) !! panic("preview b 3")
+    assert(p_b_three.len() == 3)
+    assert(p_b_three[2] == Row{service: "c", count: 3})
+
+    // Snapshot loaders A and B for full status/cleanup isolation.
+    ^snap_loader_a: data.file<[Row]>("rows.csv", "csv", limits) !! panic("snap_loader_a")
+    ^snap_loader_b: data.file<[Row]>("rows.csv", "csv", limits) !! panic("snap_loader_b")
+    files_data.read(^snap_loader_a) !! panic("read snap_a")
+    files_data.read(^snap_loader_b) !! panic("read snap_b")
+    snap_a: snapshot<[Row]>(^snap_loader_a) !! panic("snap_a")
+    snap_b: snapshot<[Row]>(^snap_loader_b) !! panic("snap_b")
+    assert(api.snapshot_reusable(snap_a.identity, snap_b.identity))
+
+    // Cleanup invocation A only.
+    cleaned_inv_a: api.cleanup(^inv_a)
+    assert(cleaned_inv_a.cleanup == "cleaned")
+    assert(cleaned_inv_a.buffered_bytes == 0)
+    assert(!cleaned_inv_a.backpressure)
+    assert(!cleaned_inv_a.last_good)
+    assert(cleaned_inv_a.freshness == DataFreshness.Pending)
+
+    cleaned_snap_a: api.cleanup(^snap_loader_a)
+    assert(cleaned_snap_a.cleanup == "cleaned")
+    assert(cleaned_snap_a.buffered_bytes == 0)
+    assert(!cleaned_snap_a.backpressure)
+    assert(!cleaned_snap_a.last_good)
+    assert(cleaned_snap_a.freshness == DataFreshness.Pending)
+    assert(api.needs_refresh(snap_loader_a))
+
+    // Invocation A no longer holds payload/last_good, so preview fails with State.
+    if api.preview<Row>(inv_a, 2) == {
+        .Ok(_) -> panic("cleaned invocation A still previewed")
+        .Err(err) -> assert(err.kind == DataErrorKind.State)
+    }
+
+    // Sibling invocation B is completely unaffected by cleanup of A.
+    p_b_after: api.preview<Row>(inv_b, 3) !! panic("preview b after cleanup a")
+    assert(p_b_after == p_b_three)
+    st_b: api.status(snap_loader_b)
+    assert(st_b.freshness == DataFreshness.Fresh)
+    assert(st_b.last_good)
+    assert(st_b.cleanup == "retained")
+    assert(st_b.identity == snap_b.identity.id)
+    assert(!api.needs_refresh(snap_loader_b))
+
+    // Value loader retains its value across cleanup while clearing transient counters.
+    ^val_loader: data.value<[Row]>(snap_b.value, limits) !! panic("val_loader")
+    val_snap1: snapshot<[Row]>(^val_loader) !! panic("val_snap1")
+    val_cleaned: api.cleanup(^val_loader)
+    assert(val_cleaned.cleanup == "cleaned")
+    assert(val_cleaned.buffered_bytes == 0)
+    assert(!val_cleaned.backpressure)
+    val_snap2: snapshot<[Row]>(^val_loader) !! panic("val_snap2")
+    assert(api.snapshot_reusable(val_snap1.identity, val_snap2.identity))
+
+    print("isolation: ok")
+    print("identity: id={snap_b.identity.id} source={snap_b.identity.source} content={snap_b.identity.content} schema={snap_b.identity.schema}")
+}

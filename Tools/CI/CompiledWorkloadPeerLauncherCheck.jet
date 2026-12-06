@@ -39,7 +39,7 @@ Problem: struct {
     }
 }
 
-problem: fn(message: String) -> Problem Never! { Problem{message: message} }
+problem: fn(message: String) -> Problem { Problem{message: message.copy()} }
 
 // One launcher run: a child that cannot start has no code and no output.
 Ran: struct {
@@ -59,14 +59,14 @@ Layout: struct {
 }
 
 run: fn() {
-    root: repo_root() ?? process.fail(1, "peer launcher self-test: {err.message}")
+    root: repo_root() !! process.fail(1, "peer launcher self-test: {err.message}")
     process.exit(main(root))
 }
 
 main: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     base: scratch_root()
     stamp: time.unix_ns()
-    layout: Layout{root: root, run_root: "{base}/compiled-workload-peer-launcher-{stamp}", outside: "{base}/compiled-workload-peer-launcher-{stamp}-outside", scratch: base.copy()}
+    layout: Layout{root: root.copy(), run_root: "{base}/compiled-workload-peer-launcher-{stamp}", outside: "{base}/compiled-workload-peer-launcher-{stamp}-outside", scratch: base.copy()}
     code: if check(layout) == {
         .Ok(message) -> {
             term.print("peer launcher self-test: {message}")
@@ -77,31 +77,31 @@ main: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
             1
         }
     }
-    files.remove_all(layout.run_root) ?? ()
-    files.remove_all(layout.outside) ?? ()
+    files.remove_all(layout.run_root) !! ()
+    files.remove_all(layout.outside) !! ()
     code
 }
 
 check: fn(layout: Layout) -[Env, Exec, FS, IO, Time, Time.Wait]> String Problem! {
-    files.create_dir_all(layout.run_root) ?? return Err(problem("`{layout.run_root}` cannot be created: {err}"))
-    files.create_dir_all(layout.outside) ?? return Err(problem("`{layout.outside}` cannot be created: {err}"))
+    files.create_dir_all(layout.run_root) !! return Err(problem("`{layout.run_root}` cannot be created: {err:Debug}"))
+    files.create_dir_all(layout.outside) !! return Err(problem("`{layout.outside}` cannot be created: {err:Debug}"))
     jet: jet_binary() ?? return Err(problem("JET is not set and no jet is on PATH to build the launcher"))
-    launcher: build(layout, jet, LAUNCHER, "compiled-workload-peer-launcher") ?? return Err(err)
+    launcher: build(layout, jet, LAUNCHER, "compiled-workload-peer-launcher") !! return Err(err)
     contract: launch(launcher_cmd(layout, [String]{launcher.copy(), "--contract"}).cwd(layout.root))
     if contract.code != 0 || contract.signal != None || contract.stdout.trim() != CONTRACT {
         // An unavailable host must still prove the fail-closed contract. Linux
         // hides its discovered primitive behind PATH; this catches a missing
         // bwrap without ever launching an unisolated child. Other hosts always
         // refuse.
-        missing_primitive(layout, launcher) ?? return Err(err)
+        missing_primitive(layout, launcher) !! return Err(err)
         escape: launch(launcher_cmd(layout, launch_args(layout, launcher, layout.outside, "disabled", [String]{launcher.copy()})).cwd(layout.run_root).env("PATH", ""))
-        rejected(escape, "cwd") ?? return Err(err)
+        rejected(escape, "cwd") !! return Err(err)
         return Ok("fail-closed unavailable host ({contract.stderr.trim()})")
     }
     if contract.stderr != "" {
         return Err(problem("contract output is not exact: stdout={contract.stdout} stderr={contract.stderr}"))
     }
-    probe: build(layout, jet, PROBE, "compiled-workload-peer-probe") ?? return Err(err)
+    probe: build(layout, jet, PROBE, "compiled-workload-peer-probe") !! return Err(err)
 
     outside_file: "{layout.outside}/marker"
     write: launch(probe_spec(layout, launcher, "disabled", probe, "write").env("PEER_OUTSIDE", outside_file))
@@ -122,9 +122,9 @@ check: fn(layout: Layout) -[Env, Exec, FS, IO, Time, Time.Wait]> String Problem!
     }
 
     escape: launch(launcher_cmd(layout, launch_args(layout, launcher, layout.outside, "disabled", [String]{probe.copy(), "result"})).cwd(layout.run_root))
-    rejected(escape, "cwd") ?? return Err(err)
+    rejected(escape, "cwd") !! return Err(err)
     authority: launch(probe_spec(layout, launcher, "internet", probe, "result"))
-    rejected(authority, "unsupported network authority") ?? return Err(err)
+    rejected(authority, "unsupported network authority") !! return Err(err)
 
     result: launch(probe_spec(layout, launcher, "disabled", probe, "result"))
     if result.code != 23 || result.signal != None || result.stdout != "stdout-exact\n" || result.stderr != "stderr-exact\n" {
@@ -138,7 +138,7 @@ check: fn(layout: Layout) -[Env, Exec, FS, IO, Time, Time.Wait]> String Problem!
     }
     // The descendant would write its marker 600 ms after it started.
     time.sleep(800ms)
-    if files.exists(marker) -> return Err(problem("descendant survived launcher exit"))
+    if files.exists(marker) { return Err(problem("descendant survived launcher exit")) }
 
     if !sys.is_windows() {
         signal: launch(probe_spec(layout, launcher, "disabled", probe, "signal"))
@@ -146,35 +146,35 @@ check: fn(layout: Layout) -[Env, Exec, FS, IO, Time, Time.Wait]> String Problem!
             return Err(problem("signal propagation mismatch: {shown(signal)}"))
         }
     }
-    missing_primitive(layout, launcher) ?? return Err(err)
+    missing_primitive(layout, launcher) !! return Err(err)
     Ok("filesystem, network, path, authority, result, signal, and descendant checks passed")
 }
 
 // `--contract` with an empty PATH names the primitive it could not find.
 missing_primitive: fn(layout: Layout, launcher: String) -[Env, Exec, Time.Wait]> Problem! {
     missing: launch(launcher_cmd(layout, [String]{launcher.copy(), "--contract"}).cwd(layout.root).env("PATH", ""))
-    rejected(missing, if sys.is_linux() -> "bubblewrap" else -> "unavailable")
+    rejected(missing, if sys.is_linux() { "bubblewrap" } else { "unavailable" })!
 }
 
-launch_args: fn(layout: Layout, launcher: String, cwd: String, network: String, command: [String]) -> [String] Never! {
+launch_args: fn(layout: Layout, launcher: String, cwd: String, network: String, command: [String]) -> [String] {
     ^argv: [String]{launcher.copy(), "--contract={CONTRACT}", "--task-id", "peer-launcher-self-test", "--root", layout.run_root.copy(), "--cwd", cwd.copy(), "--network", network.copy(), "--external-write", "disabled", "--host", "ambient", "--"}
-    loop part in command -> argv.push(part.copy())
+    loop part in command { argv.push(part.copy()) }
     argv
 }
 
-probe_spec: fn(layout: Layout, launcher: String, network: String, probe: String, mode: String) -> ProcessSpec Never! {
+probe_spec: fn(layout: Layout, launcher: String, network: String, probe: String, mode: String) -> ProcessSpec {
     launcher_cmd(layout, launch_args(layout, launcher, layout.run_root, network, [String]{probe.copy(), mode.copy()})).cwd(layout.run_root)
 }
 
 // A launcher command. The launcher runs from a copy in the scratch tree,
 // outside the checkout, so it cannot read the roots table beside itself; it
 // gets the scratch root this checkout's table names as its probe root.
-launcher_cmd: fn(layout: Layout, argv: [String]) -> ProcessSpec Never! {
+launcher_cmd: fn(layout: Layout, argv: [String]) -> ProcessSpec {
     process.cmd(argv).env("JET_COMPILED_WORKLOAD_PEER_PROBE_ROOT", layout.scratch.copy())
 }
 
-launch: fn(spec: ProcessSpec) -[Exec, Time.Wait]> Ran Never! {
-    receipt: spec.output_limit(1048576).run() ?? return Ran{code: -1, signal: None, stdout: "", stderr: "could not start: {err}"}
+launch: fn(spec: ProcessSpec) -[Exec, Time.Wait]> Ran {
+    receipt: spec.copy().output_limit(1048576).run() !! return Ran{code: -1, signal: None, stdout: "", stderr: "could not start: {err}"}
     Ran{code: receipt.code, signal: receipt.signal, stdout: receipt.output.copy(), stderr: receipt.errors.copy()}
 }
 
@@ -183,12 +183,12 @@ rejected: fn(ran: Ran, text: String) Problem! {
         return Err(problem("expected rejection containing {text}"))
     }
     output: "{ran.stderr}{ran.stdout}"
-    if !output.contains(text) -> return Err(problem("rejection did not name {text}: {output}"))
+    if !output.contains(text) { return Err(problem("rejection did not name {text}: {output}")) }
     Ok()
 }
 
-shown: fn(ran: Ran) -> String Never! {
-    signal: if ran.signal == .Val(number) -> "{number}" else -> "none"
+shown: fn(ran: Ran) -> String {
+    signal: if ran.signal == .Val(number) { "{number}" } else { "none" }
     "status={ran.code} signal={signal} stdout={ran.stdout} stderr={ran.stderr}"
 }
 
@@ -196,37 +196,37 @@ shown: fn(ran: Ran) -> String Never! {
 // the confined tree so the sandbox can execute it.
 build: fn(layout: Layout, jet: String, stem: String, name: String) -[Env, Exec, FS, Time.Wait]> String Problem! {
     source: "{layout.root}/Tools/CI/{stem}.jet"
-    receipt: process.cmd([String]{jet.copy(), "build", "--quiet", source}).cwd(layout.root).stdout(.Inherit).stderr(.Inherit).run() ?? return Err(problem("{stem} build could not start: {err}"))
+    receipt: process.cmd([String]{jet.copy(), "build", "--quiet", source}).cwd(layout.root).stdout(.Inherit).stderr(.Inherit).run() !! return Err(problem("{stem} build could not start: {err:Debug}"))
     if receipt.code != 0 || receipt.signal != None {
         return Err(problem("{stem} build failed with {receipt.code}"))
     }
-    suffix: if sys.is_windows() -> ".exe" else -> ""
+    suffix: if sys.is_windows() { ".exe" } else { "" }
     built: "{layout.root}/Tools/CI/.jet/build/{stem}{suffix}"
     target: "{layout.run_root}/{name}{suffix}"
-    files.copy(built, target) ?? return Err(problem("`{built}` cannot be copied: {err}"))
-    files.set_mode(target, 493) ?? return Err(problem("`{target}` cannot be made executable: {err}"))
+    files.copy(built, target) !! return Err(problem("`{built}` cannot be copied: {err:Debug}"))
+    files.set_mode(target, 493) !! return Err(problem("`{target}` cannot be made executable: {err:Debug}"))
     Ok(target)
 }
 
-jet_binary: fn() -[Env, FS]> String? Never! {
+jet_binary: fn() -[Env, FS]> String? {
     explicit: process.env_nonempty("JET") ?? (process.env_nonempty("JET_COMPILED_WORKLOAD_JET_BIN") ?? "")
-    if explicit != "" -> return Val(explicit)
+    if explicit != "" { return Val(explicit) }
     process.which("jet")
 }
 
 // The confined tree sits in the scratch root of the dev tool roots
 // (Tools/Agent/roots.env), outside any tmpfs the sandbox mounts, so a write
 // that escapes it would land on the host.
-scratch_root: fn() -[Env, FS]> String Never! { roots.value("JET_SCRATCH_ROOT") }
+scratch_root: fn() -[Env, FS]> String { roots.value("JET_SCRATCH_ROOT") }
 
 // The checkout holding this script, or else the one around the working directory.
 repo_root: fn() -[Env, FS]> String Problem! {
     script: sys.executable()
-    if script.ends_with(TOOL) -> return script.removesuffix(TOOL)
-    ^dir: files.cwd() ?? return Err(problem("the working directory cannot be read: {err}"))
+    if script.ends_with(TOOL) { return script.removesuffix(TOOL) }
+    ^dir: files.cwd() !! return Err(problem("the working directory cannot be read: {err:Debug}"))
     loop {
-        if files.exists("{dir}{TOOL}") -> return dir
-        if dir == "/" || dir == "" -> return Err(problem("run from inside the Jet checkout"))
+        if files.exists("{dir}{TOOL}") { return dir }
+        if dir == "/" || dir == "" { return Err(problem("run from inside the Jet checkout")) }
         dir = files.dirname(dir)
     }
 }

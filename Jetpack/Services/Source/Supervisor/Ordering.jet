@@ -19,7 +19,7 @@ services_dependency_order: fn(plans: [DevServicePlan]) -> [Int] ServicesError! {
     ^indexes: [String:Int]{}
     loop index in 0..<plans.len() {
         plan: plans[index]
-        services_validate_service_name(plan.name)
+        services_validate_service_name(plan.name)!
         if indexes.has_key(plan.name) {
             return Err(ServicesError.new("service `{plan.name}` is declared more than once"))
         }
@@ -27,11 +27,11 @@ services_dependency_order: fn(plans: [DevServicePlan]) -> [Int] ServicesError! {
     }
     // 0 = unvisited, 1 = on the current path, 2 = finished.
     ^states: [Int]{}
-    loop _ in 0..<plans.len() -> states.push(0)
+    loop _ in 0..<plans.len() { states.push(0) }
     ^stack: [String]{}
     ^order: [Int]{}
     loop index in 0..<plans.len() {
-        services_visit_dependency(index, plans, indexes, states, stack, order)
+        services_visit_dependency(index, plans, indexes, ^states, ^stack, ^order)!
     }
     Ok(order)
 }
@@ -54,19 +54,19 @@ services_visit_dependency: fn(index: Int, plans: [DevServicePlan], indexes: [Str
             }
         }
         ^cycle: [String]{}
-        loop position in start..<stack.len() -> cycle.push(stack[position])
-        cycle.push(plan.name)
+        loop position in start..<stack.len() { cycle.push(stack[position].copy()) }
+        cycle.push(plan.name.copy())
         return Err(ServicesError.new("service dependency cycle: {cycle.join(" -> ")}"))
     }
     states[index] = 1
-    stack.push(plan.name)
+    stack.push(plan.name.copy())
     dependencies: services_dependency_names(plan)
     loop dependency in dependencies {
         dependency_index: indexes.get(dependency) ?? return Err(ServicesError.new("service `{plan.name}` depends on unknown service `{dependency}`"))
         if !plans[dependency_index].enable {
             return Err(ServicesError.new("service `{plan.name}` depends on disabled service `{dependency}`"))
         }
-        services_visit_dependency(dependency_index, plans, indexes, states, stack, order)
+        services_visit_dependency(dependency_index, plans, indexes, ^states, ^stack, ^order)!
     }
     stack.pop().drop("the visited name leaves the path")
     states[index] = 2
@@ -74,10 +74,10 @@ services_visit_dependency: fn(index: Int, plans: [DevServicePlan], indexes: [Str
 }
 
 // The canonical dependency list: `after` without repeats, in order.
-services_dependency_names: fn(plan: DevServicePlan) -> [String] Never! {
+services_dependency_names: fn(plan: DevServicePlan) -> [String] {
     ^names: [String]{}
     loop name in plan.after {
-        if !names.contains(name) -> names.push(name.copy())
+        if !names.contains(name) { names.push(name.copy()) }
     }
     names
 }
@@ -85,10 +85,10 @@ services_dependency_names: fn(plan: DevServicePlan) -> [String] Never! {
 // Start and wait for every enabled service in dependency order.
 services_up_ordered: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plans: [DevServicePlan], timeout: Duration) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> [String] ServicesError! {
     ^selected: [Int]{}
-    loop index in 0..<plans.len() -> selected.push(index)
-    started: services_up_ordered_with(host, project_dir, env, plans, selected, timeout, services_no_before_start)
+    loop index in 0..<plans.len() { selected.push(index) }
+    started: services_up_ordered_with(host, project_dir, ^env, plans, selected, timeout, services_no_before_start)!
     ^names: [String]{}
-    loop index in started -> names.push(plans[index].name)
+    loop index in started { names.push(plans[index].name.copy()) }
     Ok(names)
 }
 
@@ -96,46 +96,72 @@ services_up_ordered: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, 
 // hook is the only caller-owned step; startup, readiness, and rollback stay
 // here for every entry point.
 services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plans: [DevServicePlan], selected: [Int], timeout: Duration, before_start: fn(DevServicePlan) ServicesError!) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> [Int] ServicesError! {
-    order: services_dependency_order(plans)
-    chosen: services_selected_dependency_order(plans, order, selected)
+    order: services_dependency_order(plans)!
+    chosen: services_selected_dependency_order(plans, order, selected)!
     ^started: [Int]{}
-    loop index in order {
-        if !chosen.contains(index) -> next
-        plan: plans[index]
-        was_running: services_health_one(project_dir, env, plan).is_running()
-        if before_start(plan) == .Err(error) {
-            return Err(services_with_cleanup(error, services_down_ordered(host, project_dir, plans, started)))
+    ^in_flight: Int?{None}
+    ^committed: false
+    #Defer {
+        if !committed {
+            #Shield {
+                ^rollback: started.copy()
+                if in_flight == .Val(pending) { rollback.push(pending) }
+                ^pos: rollback.len() - 1
+                loop pos >= 0 {
+                    idx: rollback[pos]
+                    pos -= 1
+                    if idx >= 0 && idx < plans.len() {
+                        services_down_one(host, project_dir, plans[idx]).drop("cancel rollback is best-effort")
+                    }
+                }
+            }
         }
-        if services_up_one(host, project_dir, env, plan) == .Err(error) {
-            return Err(services_with_cleanup(error, services_down_ordered(host, project_dir, plans, started)))
+    }
+    loop index in order {
+        if !chosen.contains(index) { skip }
+        plan: plans[index]
+        was_running: services_health_one(project_dir, ^env, plan).is_running()
+        if before_start(plan) == .Err(error) {
+            cleanup: services_down_shielded(host, project_dir, plans, started)
+            committed = true
+            return Err(services_with_cleanup(error, cleanup))
+        }
+        if !was_running { in_flight = Val(index) }
+        if services_up_one(host, project_dir, ^env, plan) == .Err(error) {
+            in_flight = None
+            cleanup: services_down_shielded(host, project_dir, plans, started)
+            committed = true
+            return Err(services_with_cleanup(error, cleanup))
         }
         // A detached supervisor's `services_up_one` returns only after its
         // service ended and `services_finish_supervisor` recorded the outcome;
         // readiness, rollback and the ready phase belong to the parent `up`.
-        if sys.get(SERVICES_SUPERVISOR_ENV) != None -> next
+        if sys.get(SERVICES_SUPERVISOR_ENV) != None {
+            in_flight = None
+            skip
+        }
         // A restart policy does not weaken readiness: the supervisor owns
         // retries, but dependents still wait for the same healthy state.
-        if !services_wait_healthy(project_dir, env, plan, timeout) {
+        if !services_wait_healthy(project_dir, ^env, plan, timeout) {
             supervisor_error: services_supervisor_failure(project_dir, plan)
-            current_error: if supervisor_error == .Val(text) -> "service `{plan.name}` {text}" else -> "service `{plan.name}` did not become healthy"
-            ^cleanup_indexes: started
+            current_error: if supervisor_error == .Val(text) { "service `{plan.name}` {text}" } else { "service `{plan.name}` did not become healthy" }
+            ^cleanup_indexes: started.copy()
             // An exhausted supervisor already removed its PID and wrote
             // durable evidence; only a still-running failed service is cleaned.
-            still_running: services_health_one(project_dir, env, plan).is_running()
+            still_running: services_health_one(project_dir, ^env, plan).is_running()
             if !was_running && supervisor_error == None && still_running {
                 cleanup_indexes.push(index)
             }
-            cleanup: if services_down_ordered(host, project_dir, plans, cleanup_indexes) == {
-                .Ok(_) -> ServicesError?{None}
-                .Err(failure) -> Val(failure)
-            }
+            in_flight = None
+            cleanup: services_down_shielded(host, project_dir, plans, cleanup_indexes)
+            committed = true
             cleanup_failed: cleanup != None
             if !was_running && !cleanup_failed {
                 dir: services_service_dir(project_dir, plan.name)
                 if services_read_lifecycle(dir) == .Ok(found) {
                     if found == .Val(facts) {
                         ^lifecycle: facts
-                        services_record_start_failure(dir, lifecycle, current_error)
+                        services_record_start_failure(dir, ^lifecycle, current_error)
                     }
                 }
             }
@@ -144,18 +170,30 @@ services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^Shell
             }
             return Err(ServicesError.new(current_error))
         }
-        services_mark_lifecycle_ready(project_dir, plan)
-        if !was_running -> started.push(index)
+        services_mark_lifecycle_ready(project_dir, plan)!
+        in_flight = None
+        if !was_running { started.push(index) }
     }
+    committed = true
     Ok(started)
 }
 
 // `error`, with the cleanup failure appended when the rollback also failed.
-services_with_cleanup: fn(error: ServicesError, cleanup: ServicesError!) -> ServicesError Never! {
-    if cleanup == .Err(failure) {
+services_with_cleanup: fn(error: ServicesError, cleanup: ServicesError?) -> ServicesError {
+    if cleanup == .Val(failure) {
         return ServicesError.new("{error.message}; cleanup failed: {failure.message}")
     }
     error.copy()
+}
+
+// `services_down_ordered` with cancellation deferred until the rollback ends;
+// its failure, if any.
+services_down_shielded: fn(host: ServiceHost, project_dir: String, plans: [DevServicePlan], dependency_first: [Int]) -[FS, Env, Exec, Rand, Time, Time.Wait]> ServicesError? {
+    ^failure: ServicesError?{None}
+    #Shield {
+        if services_down_ordered(host, project_dir, plans, dependency_first) == .Err(error) { failure = Val(error) }
+    }
+    failure
 }
 
 // Stop a dependency-first selection in reverse. A dependent that cannot be
@@ -168,7 +206,7 @@ services_down_ordered: fn(host: ServiceHost, project_dir: String, plans: [DevSer
         position -= 1
         if index < 0 || index >= plans.len() {
             errors.push("service dependency order contains unknown index {index}")
-            next
+            skip
         }
         plan: plans[index]
         if services_down_one(host, project_dir, plan) == .Err(error) {
@@ -184,16 +222,16 @@ services_down_ordered: fn(host: ServiceHost, project_dir: String, plans: [DevSer
 
 // Restart one service under its declared bounded restart budget.
 services_restart_one: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plan: DevServicePlan) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> ServicesError! {
-    _: services_restart_ordered_with(host, project_dir, env, [DevServicePlan]{plan}, [Int]{0}, time.duration_seconds(30), services_no_before_start)
+    _: services_restart_ordered_with(host, project_dir, ^env, [DevServicePlan]{plan}, [Int]{0}, time.duration_seconds(30), services_no_before_start)!
 }
 
 // Restart a dependency-first selection through the `services up` lifecycle:
 // dependents stop before dependencies, then everything starts in order.
 services_restart_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plans: [DevServicePlan], selected: [Int], timeout: Duration, before_start: fn(DevServicePlan) ServicesError!) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> [Int] ServicesError! {
-    order: services_dependency_order(plans)
-    chosen: services_selected_dependency_order(plans, order, selected)
-    services_down_ordered(host, project_dir, plans, chosen)
-    services_up_ordered_with(host, project_dir, env, plans, chosen, timeout, before_start)
+    order: services_dependency_order(plans)!
+    chosen: services_selected_dependency_order(plans, order, selected)!
+    services_down_ordered(host, project_dir, plans, chosen)!
+    services_up_ordered_with(host, project_dir, ^env, plans, chosen, timeout, before_start)!
 }
 
 // The selection in dependency order; every selected service must be enabled
@@ -206,7 +244,7 @@ services_selected_dependency_order: fn(plans: [DevServicePlan], order: [Int], se
             return Err(ServicesError.new("service dependency order contains unknown index {index}"))
         }
         plan: plans[index]
-        if !plan.enable -> return Err(ServicesError.new("service `{plan.name}` is disabled"))
+        if !plan.enable { return Err(ServicesError.new("service `{plan.name}` is disabled")) }
         dependencies: services_dependency_names(plan)
         loop dependency in dependencies {
             dependency_index: services_plan_index(plans, dependency) ?? return Err(ServicesError.new("service `{plan.name}` depends on unknown service `{dependency}`"))
@@ -217,14 +255,14 @@ services_selected_dependency_order: fn(plans: [DevServicePlan], order: [Int], se
     }
     ^chosen: [Int]{}
     loop index in order {
-        if unique.contains(index) -> chosen.push(index)
+        if unique.contains(index) { chosen.push(index) }
     }
     Ok(chosen)
 }
 
-services_plan_index: fn(plans: [DevServicePlan], name: String) -> Int? Never! {
+services_plan_index: fn(plans: [DevServicePlan], name: String) -> Int? {
     loop index in 0..<plans.len() {
-        if plans[index].name == name -> return Val(index)
+        if plans[index].name == name { return Val(index) }
     }
     None
 }
@@ -232,7 +270,7 @@ services_plan_index: fn(plans: [DevServicePlan], name: String) -> Int? Never! {
 // Check watched files once; restart only after the recorded fingerprint
 // changes. The first call records a baseline and does not restart.
 services_watch_once: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plan: DevServicePlan) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> Bool ServicesError! {
-    changed: services_watch_once_ordered_with(host, project_dir, env, [DevServicePlan]{plan}, [Int]{0}, time.duration_seconds(30), services_no_before_start)
+    changed: services_watch_once_ordered_with(host, project_dir, ^env, [DevServicePlan]{plan}, [Int]{0}, time.duration_seconds(30), services_no_before_start)!
     Ok(changed.len() > 0)
 }
 
@@ -240,11 +278,11 @@ services_watch_once: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, 
 // changed baseline is committed only after the ordered restart succeeds, so
 // a failed restart stays retryable.
 services_watch_once_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plans: [DevServicePlan], selected: [Int], timeout: Duration, before_start: fn(DevServicePlan) ServicesError!) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> [Int] ServicesError! {
-    order: services_dependency_order(plans)
-    chosen: services_selected_dependency_order(plans, order, selected)
+    order: services_dependency_order(plans)!
+    chosen: services_selected_dependency_order(plans, order, selected)!
     ^watched: [Int]{}
     loop index in chosen {
-        if plans[index].watch.len() > 0 -> watched.push(index)
+        if plans[index].watch.len() > 0 { watched.push(index) }
     }
     if watched.len() == 0 {
         return Err(ServicesError.new("selected services have no watched files"))
@@ -254,32 +292,32 @@ services_watch_once_ordered_with: fn(host: ServiceHost, project_dir: String, env
     ^currents: [Int:String]{}
     loop index in watched {
         plan: plans[index]
-        services_validate_service_name(plan.name)
-        loop path in plan.watch -> services_validate_watch_path(path)
+        services_validate_service_name(plan.name)!
+        loop path in plan.watch { services_validate_watch_path(path)! }
         ^paths: [String]{}
         loop path in plan.watch {
             joined: files.join(project_dir, path)
-            services_ensure_project_path(project_dir, joined, "watch")
+            services_ensure_project_path(project_dir, joined, "watch")!
             paths.push(joined)
         }
         state_path: files.join(services_service_dir(project_dir, plan.name), "watch.state")
-        services_ensure_project_path(project_dir, state_path, "watch state")
-        files.create_dir_all(files.dirname(state_path)) ?? return Err(ServicesError.new("{err}"))
-        current: services_watch_stamps(project_dir, paths).join("\n")
-        previous: services_read_text_bounded(state_path, 4194304) ?? ""
-        if previous != "" && previous != current -> changed.push(index)
+        services_ensure_project_path(project_dir, state_path, "watch state")!
+        files.create_dir_all(files.dirname(state_path)) !! return Err(ServicesError.new("{err:Debug}"))
+        current: services_watch_stamps(project_dir, paths)!.join("\n")
+        previous: services_read_text_bounded(state_path, 4194304) !! ""
+        if previous != "" && previous != current { changed.push(index) }
         state_paths[index] = state_path
         currents[index] = current
     }
     if changed.len() == 0 {
         loop index in watched {
-            services_write_atomic(state_paths[index], currents[index].bytes()) ?? return Err(ServicesError.new("{err}"))
+            services_write_atomic(state_paths[index], currents[index].bytes()) !! return Err(ServicesError.new("{err:Debug}"))
         }
         return Ok(changed)
     }
-    services_restart_ordered_with(host, project_dir, env, plans, chosen, timeout, before_start)
+    services_restart_ordered_with(host, project_dir, ^env, plans, chosen, timeout, before_start)!
     loop index in changed {
-        services_write_atomic(state_paths[index], currents[index].bytes()) ?? return Err(ServicesError.new("{err}"))
+        services_write_atomic(state_paths[index], currents[index].bytes()) !! return Err(ServicesError.new("{err:Debug}"))
     }
     Ok(changed)
 }
@@ -290,44 +328,44 @@ services_watch_once_ordered_with: fn(host: ServiceHost, project_dir: String, env
 // port liveness are not readiness evidence. Exactly `trials` samples, in
 // nanoseconds.
 services_measure_readiness: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plan: DevServicePlan, trials: Int) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> [Int] ServicesError! {
-    services_measure_readiness_with_timeout(host, project_dir, env, plan, trials, time.duration_seconds(10))
+    services_measure_readiness_with_timeout(host, project_dir, ^env, plan, trials, time.duration_seconds(10))!
 }
 
 services_measure_readiness_with_timeout: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plan: DevServicePlan, trials: Int, timeout: Duration) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> [Int] ServicesError! {
-    resolved: services_resolve(project_dir, plan)
+    resolved: services_resolve(project_dir, plan)!
     if resolved.ready == None && resolved.ready_probe == None {
         return Err(ServicesError.new("ServiceProbe `{plan.name}` has no declared `ready:` event; process and port liveness are not readiness evidence"))
     }
     // Bring any leftover instance down before the first trial.
-    services_down_one(host, project_dir, plan)
+    services_down_one(host, project_dir, plan)!
     ^samples: [Int]{}
     loop trial in 0..<trials {
         started: time.instant()
-        if services_up_one(host, project_dir, env, plan) == .Err(error) {
+        if services_up_one(host, project_dir, ^env, plan) == .Err(error) {
             return Err(ServicesError.new("ServiceProbe trial {trial}: failed to start: {error.message}"))
         }
-        if !services_wait_healthy(project_dir, env, plan, timeout) {
-            services_down_one(host, project_dir, plan)
+        if !services_wait_healthy(project_dir, ^env, plan, timeout) {
+            services_down_one(host, project_dir, plan)!
             return Err(ServicesError.new("ServiceProbe trial {trial}: service did not become ready within {time.duration_as_seconds(timeout)}s"))
         }
         samples.push(started.elapsed().ns)
-        services_down_one(host, project_dir, plan)
+        services_down_one(host, project_dir, plan)!
     }
     Ok(samples)
 }
 
 // The captured stdout, stderr, and supervisor error of `name`, labeled.
-services_logs: fn(project_dir: String, name: String) -[FS]> String Never! {
-    if services_validate_service_name(name) == .Err(_) -> return ""
+services_logs: fn(project_dir: String, name: String) -[FS]> String {
+    if services_validate_service_name(name) == .Err(_) { return "" }
     dir: services_service_dir(project_dir, name)
     labels: [String]{"stdout", "stderr", "supervisor"}
     paths: [String]{services_stdout_path(dir), services_stderr_path(dir), services_supervisor_error_path(dir)}
     ^out: ""
     loop index in 0..<labels.len() {
-        text: services_read_text_bounded(paths[index], 1048576) ?? ""
-        if text == "" -> next
+        text: services_read_text_bounded(paths[index], 1048576) !! ""
+        if text == "" { skip }
         out = "{out}── {labels[index]} ──\n{text}"
-        if !text.ends_with("\n") -> out = "{out}\n"
+        if !text.ends_with("\n") { out = "{out}\n" }
     }
     out
 }
@@ -335,20 +373,20 @@ services_logs: fn(project_dir: String, name: String) -[FS]> String Never! {
 // Structured lifecycle facts for `services health --json`; the state file
 // stays the source of truth.
 services_lifecycle_tree: fn(project_dir: String, name: String) -[FS]> Dyn? ServicesError! {
-    found: services_read_lifecycle(services_service_dir(project_dir, name))
+    found: services_read_lifecycle(services_service_dir(project_dir, name))!
     facts: found ?? return Ok(None)
-    authority: services_authority_from_lifecycle(facts) ?? return Ok(None)
+    authority: services_authority_from_lifecycle(facts) !! return Ok(None)
     ^after: [Dyn]{}
-    loop dependency in facts.dependencies -> after.push(Dyn.Text(dependency))
+    loop dependency in facts.dependencies { after.push(Dyn.Text(dependency)) }
     ^document: [String:Dyn]{}
     document["backend"] = Dyn.Text(authority.backend())
     document["generation"] = Dyn.Int(facts.generation)
     document["phase"] = Dyn.Text(facts.phase.as_str())
     document["containment"] = Dyn.Text(authority.containment())
     document["recovery"] = Dyn.Text(facts.recovery)
-    document["pid"] = if facts.pid == .Val(pid) -> Dyn.Int(pid) else -> Dyn.Null
-    document["unit"] = if authority.unit() == .Val(unit) -> Dyn.Text(unit) else -> Dyn.Null
-    document["guardian"] = if authority.guardian() == .Val(guardian) -> Dyn.Text(guardian) else -> Dyn.Null
+    document["pid"] = if facts.pid == .Val(pid) { Dyn.Int(pid) } else { Dyn.Null }
+    document["unit"] = if authority.unit() == .Val(unit) { Dyn.Text(unit) } else { Dyn.Null }
+    document["guardian"] = if authority.guardian() == .Val(guardian) { Dyn.Text(guardian) } else { Dyn.Null }
     document["after"] = Dyn.Array(after)
     Ok(Val(Dyn.Object(document)))
 }

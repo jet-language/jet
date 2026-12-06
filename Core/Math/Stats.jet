@@ -27,7 +27,7 @@ NormalDist: struct {
     sigma: Float,
 }
 
-CovarianceTerms: struct {
+priv CovarianceTerms: struct {
     x_scale: Float,
     y_scale: Float,
     sx: Float,
@@ -37,74 +37,74 @@ CovarianceTerms: struct {
     xy: Float,
 }
 
-CentralTerms: struct {
+priv CentralTerms: struct {
     n: Int,
     s2: Float,
     s3: Float,
     s4: Float,
 }
 
-nonfinite: fn(value: Float) -> Bool Never! {
-    if math.is_finite(value) -> return false
+priv nonfinite: fn(value: Float) -> Bool {
+    if math.is_finite(value) { return false }
     true
 }
 
-abs_value: fn(value: Float) -> Float Never! {
-    if value < (Float{0.0}) -> return Float{0.0} - value
+priv abs_value: fn(value: Float) -> Float {
+    if value < (Float{0.0}) { return Float{0.0} - value }
     value
 }
 
-sqrt_value: fn(value: Float) -> Float Never! { math.sqrt(value) }
+priv sqrt_value: fn(value: Float) -> Float { math.sqrt(value) }
 
-ln_value: fn(value: Float) -> Float Never! { math.ln(value) }
+priv ln_value: fn(value: Float) -> Float { math.ln(value) }
 
-exp_value: fn(value: Float) -> Float Never! { math.exp(value) }
+priv exp_value: fn(value: Float) -> Float { math.exp(value) }
 
-valid_sample: fn(xs: [Float]) -> Bool Never! {
+priv valid_sample: fn(xs: [Float]) -> Bool {
     loop x in xs {
-        if nonfinite(x) -> return false
+        if nonfinite(x) { return false }
     }
     true
 }
 
-invalid_sample: fn(xs: [Float]) -> Bool Never! {
-    if valid_sample(xs) -> return false
+priv invalid_sample: fn(xs: [Float]) -> Bool {
+    if valid_sample(xs) { return false }
     true
 }
 
-priv holds_nan: fn(xs: [Float]) -> Bool Never! {
+priv holds_nan: fn(xs: [Float]) -> Bool {
     loop x in xs {
-        if math.is_nan(x) -> return true
+        if math.is_nan(x) { return true }
     }
     false
 }
 
-copy_floats: fn(xs: [Float]) -> [Float] Never! {
+priv copy_floats: fn(xs: [Float]) -> [Float] {
     ^out: [Float]{}
-    loop x in xs -> out.push(x)
+    loop x in xs { out.push(x) }
     out
 }
 
-stable_mean: fn(xs: [Float]) -> Float? {
-    if xs.len() == 0 || invalid_sample(xs) -> return None
+priv stable_mean: fn(xs: [Float]) -> Float? {
+    if xs.len() == 0 || invalid_sample(xs) { return None }
     ^scale: Float{0.0}
     loop x in xs {
         magnitude: abs_value(x)
-        if magnitude > scale -> scale = magnitude
+        if magnitude > scale { scale = magnitude }
     }
-    if scale <= (Float{0.0}) -> return Val(Float{0.0})
+    if scale <= (Float{0.0}) { return Val(Float{0.0}) }
     ^acc: Float{0.0}
-    loop x in xs -> acc += x / scale
+    loop x in xs { acc += x / scale }
     Val((acc / (Float{xs.len()})) * scale)
 }
 
 // A Neumaier compensated running total: `total + correction` is the sum.
-CompensatedTotal: struct {
+priv CompensatedTotal: struct {
     total: Float,
     correction: Float,
 }
 
-priv compensated_add: fn(acc: CompensatedTotal, x: Float) -> CompensatedTotal Never! {
+priv compensated_add: fn(acc: CompensatedTotal, x: Float) -> CompensatedTotal {
     t: acc.total + x
     if abs_value(acc.total) >= abs_value(x) {
         return CompensatedTotal{total: t, correction: acc.correction + ((acc.total - t) + x)}
@@ -116,46 +116,46 @@ priv compensated_add: fn(acc: CompensatedTotal, x: Float) -> CompensatedTotal Ne
 // magnitude at least 2^-894 are scaled by 2^-128, which is exact, and summed
 // apart from the smaller ones, so the scaled total stays below n * 2^896 and
 // only the final rescale can overflow: when the true sum is too large.
-priv compensated_sum_rescaled: fn(xs: [Float]) -> Float Never! {
+priv compensated_sum_rescaled: fn(xs: [Float]) -> Float {
     threshold: math.ldexp(Float{1.0}, -894)
     down: math.ldexp(Float{1.0}, -128)
     ^big: CompensatedTotal{total: Float{0.0}, correction: Float{0.0}}
     ^small: CompensatedTotal{total: Float{0.0}, correction: Float{0.0}}
     loop x in xs {
-        if abs_value(x) >= threshold -> big = compensated_add(big, x * down) else {
+        if abs_value(x) >= threshold { big = compensated_add(big, x * down) } else {
             small = compensated_add(small, x)
         }
     }
     (big.total + big.correction) * math.ldexp(Float{1.0}, 128) + (small.total + small.correction)
 }
 
-compensated_sum: fn(xs: [Float]) -> Float Never! {
+priv compensated_sum: fn(xs: [Float]) -> Float {
     ^acc: CompensatedTotal{total: Float{0.0}, correction: Float{0.0}}
     ^overflowed: false
     ^positive_inf: false
     ^negative_inf: false
     loop x in xs {
-        if math.is_nan(x) -> return x
+        if math.is_nan(x) { return x }
         if math.is_inf(x) {
-            if x > (Float{0.0}) -> positive_inf = true else -> negative_inf = true
-            next
+            if x > (Float{0.0}) { positive_inf = true } else { negative_inf = true }
+            skip
         }
-        if overflowed -> next
+        if overflowed { skip }
         next_acc: compensated_add(acc, x)
         if math.is_inf(next_acc.total) {
             overflowed = true
-            next
+            skip
         }
         acc = next_acc
     }
-    if positive_inf && negative_inf -> return math.NAN
-    if positive_inf -> return math.INFINITY
-    if negative_inf -> return -math.INFINITY
-    if overflowed -> return compensated_sum_rescaled(xs)
+    if positive_inf && negative_inf { return math.NAN }
+    if positive_inf { return math.INFINITY }
+    if negative_inf { return -math.INFINITY }
+    if overflowed { return compensated_sum_rescaled(xs) }
     acc.total + acc.correction
 }
 
-sift_down: fn(xs: ^[Float], start: Int, end: Int) Never! {
+priv sift_down: fn(xs: ^[Float], start: Int, end: Int) {
     ^root: start
     loop {
         child: root * 2 + 1
@@ -163,9 +163,9 @@ sift_down: fn(xs: ^[Float], start: Int, end: Int) Never! {
             return
         }
         ^candidate: root
-        if xs[candidate] < xs[child] -> candidate = child
+        if xs[candidate] < xs[child] { candidate = child }
         right: child + 1
-        if right <= end && xs[candidate] < xs[right] -> candidate = right
+        if right <= end && xs[candidate] < xs[right] { candidate = right }
         if candidate == root {
             return
         }
@@ -176,14 +176,14 @@ sift_down: fn(xs: ^[Float], start: Int, end: Int) Never! {
     }
 }
 
-sorted: fn(xs: [Float]) -> [Float] Never! {
+priv sorted: fn(xs: [Float]) -> [Float] {
     ^out: copy_floats(xs)
     n: out.len()
-    if n < 2 -> return out
+    if n < 2 { return out }
     ^start: (n - 2) /% 2
     loop {
-        sift_down(out, start, n - 1)
-        if start == 0 -> break
+        sift_down(^out, start, n - 1)
+        if start == 0 { break }
         start -= 1
     }
     ^end: n - 1
@@ -192,20 +192,20 @@ sorted: fn(xs: [Float]) -> [Float] Never! {
         out[0] = out[end]
         out[end] = tmp
         end -= 1
-        sift_down(out, 0, end)
+        sift_down(^out, 0, end)
     }
     out
 }
 
 // Does position `a` sort before position `b`? By value, then by position, so
 // the order is the one a stable sort gives.
-priv position_before: fn(xs: [Float], a: Int, b: Int) -> Bool Never! {
-    if xs[a] < xs[b] -> return true
-    if xs[b] < xs[a] -> return false
+priv position_before: fn(xs: [Float], a: Int, b: Int) -> Bool {
+    if xs[a] < xs[b] { return true }
+    if xs[b] < xs[a] { return false }
     a < b
 }
 
-priv sift_positions: fn(xs: [Float], order: ^[Int], start: Int, end: Int) Never! {
+priv sift_positions: fn(xs: [Float], order: ^[Int], start: Int, end: Int) {
     ^root: start
     loop {
         child: root * 2 + 1
@@ -213,9 +213,9 @@ priv sift_positions: fn(xs: [Float], order: ^[Int], start: Int, end: Int) Never!
             return
         }
         ^candidate: root
-        if position_before(xs, order[candidate], order[child]) -> candidate = child
+        if position_before(xs, order[candidate], order[child]) { candidate = child }
         right: child + 1
-        if right <= end && position_before(xs, order[candidate], order[right]) -> candidate = right
+        if right <= end && position_before(xs, order[candidate], order[right]) { candidate = right }
         if candidate == root {
             return
         }
@@ -228,15 +228,15 @@ priv sift_positions: fn(xs: [Float], order: ^[Int], start: Int, end: Int) Never!
 
 // The positions of NaN-free `xs`, ordered as a stable sort by value orders
 // them, in n log n time.
-priv sorted_positions: fn(xs: [Float]) -> [Int] Never! {
+priv sorted_positions: fn(xs: [Float]) -> [Int] {
     ^order: [Int]{}
-    loop i in 0..<xs.len() -> order.push(i)
+    loop i in 0..<xs.len() { order.push(i) }
     n: order.len()
-    if n < 2 -> return order
+    if n < 2 { return order }
     ^start: (n - 2) /% 2
     loop {
-        sift_positions(xs, order, start, n - 1)
-        if start == 0 -> break
+        sift_positions(xs, ^order, start, n - 1)
+        if start == 0 { break }
         start -= 1
     }
     ^end: n - 1
@@ -245,37 +245,37 @@ priv sorted_positions: fn(xs: [Float]) -> [Int] Never! {
         order[0] = order[end]
         order[end] = tmp
         end -= 1
-        sift_positions(xs, order, 0, end)
+        sift_positions(xs, ^order, 0, end)
     }
     order
 }
 
-interpolate: fn(a: Float, b: Float, fraction: Float) -> Float Never! {
+priv interpolate: fn(a: Float, b: Float, fraction: Float) -> Float {
     if (a >= (Float{0.0}) && b >= (Float{0.0})) || (a <= (Float{0.0}) && b <= (Float{0.0})) {
         return a + (b - a) * fraction
     }
     a * ((Float{1.0}) - fraction) + b * fraction
 }
 
-quantile_sorted: fn(s: [Float], p: Float) -> Float? {
-    if s.len() == 0 || p != p || p < (Float{0.0}) || p > (Float{1.0}) -> return None
-    if p <= (Float{0.0}) -> return Val(s[0])
-    if p >= (Float{1.0}) -> return Val(s[s.len() - 1])
+priv quantile_sorted: fn(s: [Float], p: Float) -> Float? {
+    if s.len() == 0 || p != p || p < (Float{0.0}) || p > (Float{1.0}) { return None }
+    if p <= (Float{0.0}) { return Val(s[0]) }
+    if p >= (Float{1.0}) { return Val(s[s.len() - 1]) }
     position: p * (Float{s.len() - 1})
     lower: checked(Int{math.trunc(position)}) ?? panic("quantile position must be finite")
     upper: lower + 1
-    if upper >= s.len() -> return Val(s[s.len() - 1])
+    if upper >= s.len() { return Val(s[s.len() - 1]) }
     fraction: position - (Float{lower})
     Val(interpolate(s[lower], s[upper], fraction))
 }
 
-compensated_sum_scaled: fn(xs: [Float], scale: Float) -> Float Never! {
+priv compensated_sum_scaled: fn(xs: [Float], scale: Float) -> Float {
     ^acc: Float{0.0}
     ^correction: Float{0.0}
     loop x in xs {
         value: x / scale
         t: acc + value
-        if abs_value(acc) >= abs_value(value) -> correction += ((acc - t) + value) else {
+        if abs_value(acc) >= abs_value(value) { correction += ((acc - t) + value) } else {
             correction += ((value - t) + acc)
         }
         acc = t
@@ -283,18 +283,18 @@ compensated_sum_scaled: fn(xs: [Float], scale: Float) -> Float Never! {
     acc + correction
 }
 
-covariance_terms: fn(xs: [Float], ys: [Float]) -> CovarianceTerms? {
+priv covariance_terms: fn(xs: [Float], ys: [Float]) -> CovarianceTerms? {
     n: xs.len()
-    if n == 0 || ys.len() != n || invalid_sample(xs) || invalid_sample(ys) -> return None
+    if n == 0 || ys.len() != n || invalid_sample(xs) || invalid_sample(ys) { return None }
     ^x_scale: Float{0.0}
     ^y_scale: Float{0.0}
     loop x in xs {
         magnitude: abs_value(x)
-        if magnitude > x_scale -> x_scale = magnitude
+        if magnitude > x_scale { x_scale = magnitude }
     }
     loop y in ys {
         magnitude: abs_value(y)
-        if magnitude > y_scale -> y_scale = magnitude
+        if magnitude > y_scale { y_scale = magnitude }
     }
     if x_scale <= (Float{0.0}) || y_scale <= (Float{0.0}) {
         return Val(CovarianceTerms{x_scale: x_scale, y_scale: y_scale, sx: Float{0.0}, sy: Float{0.0}, xx: Float{0.0}, yy: Float{0.0}, xy: Float{0.0}})
@@ -306,8 +306,8 @@ covariance_terms: fn(xs: [Float], ys: [Float]) -> CovarianceTerms? {
     loop i in 0..<n {
         dx: abs_value(xs[i] / x_scale - mx)
         dy: abs_value(ys[i] / y_scale - my)
-        if dx > sx -> sx = dx
-        if dy > sy -> sy = dy
+        if dx > sx { sx = dx }
+        if dy > sy { sy = dy }
     }
     ^xx: Float{0.0}
     ^yy: Float{0.0}
@@ -315,8 +315,8 @@ covariance_terms: fn(xs: [Float], ys: [Float]) -> CovarianceTerms? {
     loop i in 0..<n {
         ^dx: Float{0.0}
         ^dy: Float{0.0}
-        if sx > (Float{0.0}) -> dx = (xs[i] / x_scale - mx) / sx
-        if sy > (Float{0.0}) -> dy = (ys[i] / y_scale - my) / sy
+        if sx > (Float{0.0}) { dx = (xs[i] / x_scale - mx) / sx }
+        if sy > (Float{0.0}) { dy = (ys[i] / y_scale - my) / sy }
         xx += dx * dx
         yy += dy * dy
         xy += dx * dy
@@ -324,15 +324,15 @@ covariance_terms: fn(xs: [Float], ys: [Float]) -> CovarianceTerms? {
     Val(CovarianceTerms{x_scale: x_scale, y_scale: y_scale, sx: sx, sy: sy, xx: xx, yy: yy, xy: xy})
 }
 
-central_terms: fn(xs: [Float]) -> CentralTerms? {
+priv central_terms: fn(xs: [Float]) -> CentralTerms? {
     n: xs.len()
-    if n == 0 || invalid_sample(xs) -> return None
+    if n == 0 || invalid_sample(xs) { return None }
     ^scale: Float{0.0}
     loop x in xs {
         magnitude: abs_value(x)
-        if magnitude > scale -> scale = magnitude
+        if magnitude > scale { scale = magnitude }
     }
-    if scale <= (Float{0.0}) -> return None
+    if scale <= (Float{0.0}) { return None }
     m: compensated_sum_scaled(xs, scale) / (Float{n})
     ^s2: Float{0.0}
     ^s3: Float{0.0}
@@ -347,59 +347,102 @@ central_terms: fn(xs: [Float]) -> CentralTerms? {
     Val(CentralTerms{n: n, s2: s2, s3: s3, s4: s4})
 }
 
-variance_den: fn(xs: [Float], den: Int) -> Float? {
-    if den <= 0 || xs.len() == 0 || invalid_sample(xs) -> return None
+priv variance_den: fn(xs: [Float], den: Int) -> Float? {
+    if den <= 0 || xs.len() == 0 || invalid_sample(xs) { return None }
     ^scale: Float{0.0}
     loop x in xs {
         magnitude: abs_value(x)
-        if magnitude > scale -> scale = magnitude
+        if magnitude > scale { scale = magnitude }
     }
-    if scale <= (Float{0.0}) -> return Val(Float{0.0})
+    if scale <= (Float{0.0}) { return Val(Float{0.0}) }
     m: compensated_sum_scaled(xs, scale) / (Float{xs.len()})
     ^acc: Float{0.0}
     loop x in xs {
         z: x / scale - m
         acc += z * z
     }
-    ^normalized: acc / (Float{den})
-    if normalized < (Float{0.0}) -> return Val(Float{0.0})
-    ^deviation: sqrt_value(normalized) * scale
-    if nonfinite(deviation) -> return None
-    ^value: deviation * deviation
-    if nonfinite(value) -> return None
+    normalized: acc / (Float{den})
+    if normalized < (Float{0.0}) { return Val(Float{0.0}) }
+    deviation: sqrt_value(normalized) * scale
+    if nonfinite(deviation) { return None }
+    value: deviation * deviation
+    if nonfinite(value) { return None }
     Val(value)
 }
 
-sum: fn(xs: [Float]) -> Float Never! { compensated_sum(xs) }
+/// The total of `xs`, compensated so rounding errors cancel. A NaN, or both
+/// infinities, give NaN; the total overflows only when the true sum does.
+///
+/// ```jet
+/// sum([Float]{0.1, 0.2, 0.3}) // => 0.6
+/// sum([Float]{}) // => 0.0
+/// sum([Float]{1e308, 1e308, -1e308}) // => 1e308
+/// sum([Float]{1.0, math.INFINITY}) // => inf
+/// math.is_nan(sum([Float]{math.INFINITY, -math.INFINITY})) // => true
+/// ```
+sum: fn(xs: [Float]) -> Float { compensated_sum(xs) }
 
-prod: fn(xs: [Float]) -> Float Never! {
+/// The product of `xs` in order: 1.0 for an empty list, and it overflows to
+/// infinity like plain multiplication.
+///
+/// ```jet
+/// prod([Float]{2.0, 3.0, 4.0}) // => 24.0
+/// prod([Float]{}) // => 1.0
+/// prod([Float]{1e200, 1e200}) // => inf
+/// ```
+prod: fn(xs: [Float]) -> Float {
     ^acc: Float{1.0}
-    loop x in xs -> acc *= x
+    loop x in xs { acc *= x }
     acc
 }
 
-mean: fn(xs: [Float]) -> Float? Never! {
-    if xs.len() == 0 || holds_nan(xs) -> return None
+/// The arithmetic mean; None for an empty list or any NaN. An infinity is the
+/// mean, both infinities have none, and a mean that fits never overflows.
+///
+/// ```jet
+/// mean([Float]{2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0}) // => 5.0
+/// mean([Float]{}) // => null
+/// mean([Float]{1e308, 1e308}) // => 1e308
+/// mean([Float]{1.0, math.INFINITY}) // => inf
+/// mean([Float]{math.INFINITY, -math.INFINITY}) // => null
+/// mean([Float]{1.0, math.NAN}) // => null
+/// ```
+mean: fn(xs: [Float]) -> Float? {
+    if xs.len() == 0 || holds_nan(xs) { return None }
     ^positive_inf: false
     ^negative_inf: false
     loop x in xs {
-        if x == math.INFINITY -> positive_inf = true
-        if x == -math.INFINITY -> negative_inf = true
+        if x == math.INFINITY { positive_inf = true }
+        if x == -math.INFINITY { negative_inf = true }
     }
-    if positive_inf && negative_inf -> return None
-    if positive_inf -> return Val(math.INFINITY)
-    if negative_inf -> return Val(-math.INFINITY)
+    if positive_inf && negative_inf { return None }
+    if positive_inf { return Val(math.INFINITY) }
+    if negative_inf { return Val(-math.INFINITY) }
     stable_mean(xs)
 }
 
-fmean: fn(xs: [Float]) -> Float? Never! { mean(xs) }
+/// Another name for `mean`.
+///
+/// ```jet
+/// fmean([Float]{1.0, 2.0}) // => 1.5
+/// fmean([Float]{}) // => null
+/// ```
+fmean: fn(xs: [Float]) -> Float? { mean(xs) }
 
-geometric_mean: fn(xs: [Float]) -> Float? Never! {
-    if xs.len() == 0 || invalid_sample(xs) -> return None
+/// The geometric mean of positive finite values; None for an empty list, a
+/// value at or below zero, or a non-finite value.
+///
+/// ```jet
+/// geometric_mean([Float]{1.0, 4.0, 16.0}) // => 4.0
+/// geometric_mean([Float]{1.0, 0.0}) // => null
+/// geometric_mean([Float]{}) // => null
+/// ```
+geometric_mean: fn(xs: [Float]) -> Float? {
+    if xs.len() == 0 || invalid_sample(xs) { return None }
     ^acc: Float{0.0}
     ^i: 0
     loop x in xs {
-        if x <= (Float{0.0}) -> return None
+        if x <= (Float{0.0}) { return None }
         log_x: ln_value(x)
         acc += (log_x - acc) / (Float{i + 1})
         i += 1
@@ -407,29 +450,53 @@ geometric_mean: fn(xs: [Float]) -> Float? Never! {
     Val(exp_value(acc))
 }
 
-harmonic_mean: fn(xs: [Float]) -> Float? Never! {
-    if xs.len() == 0 || invalid_sample(xs) -> return None
+/// The harmonic mean of positive finite values; None for an empty list, a
+/// value at or below zero, or a non-finite value.
+///
+/// ```jet
+/// harmonic_mean([Float]{1.0, 4.0, 4.0}) // => 2.0
+/// harmonic_mean([Float]{1.0, -2.0}) // => null
+/// ```
+harmonic_mean: fn(xs: [Float]) -> Float? {
+    if xs.len() == 0 || invalid_sample(xs) { return None }
     ^minimum: xs[0].copy()
     loop x in xs {
-        if x <= (Float{0.0}) -> return None
-        if x < minimum -> minimum = x.copy()
+        if x <= (Float{0.0}) { return None }
+        if x < minimum { minimum = x.copy() }
     }
     ^acc: Float{0.0}
-    loop x in xs -> acc += minimum / x
-    if acc <= (Float{0.0}) -> return None
+    loop x in xs { acc += minimum / x }
+    if acc <= (Float{0.0}) { return None }
     Val((Float{xs.len()}) * minimum / acc)
 }
 
-median: fn(xs: [Float]) -> Float? Never! {
-    if xs.len() == 0 || invalid_sample(xs) -> return None
+/// The middle value, or the midpoint of the two middle values; None for an
+/// empty list or any non-finite value.
+///
+/// ```jet
+/// median([Float]{3.0, 1.0, 2.0}) // => 2.0
+/// median([Float]{4.0, 1.0, 3.0, 2.0}) // => 2.5
+/// median([Float]{}) // => null
+/// median([Float]{1.0, math.INFINITY}) // => null
+/// ```
+median: fn(xs: [Float]) -> Float? {
+    if xs.len() == 0 || invalid_sample(xs) { return None }
     s: sorted(xs)
     n: s.len()
     mid: n /% 2
-    if n % 2 == 1 -> return Val(s[mid])
+    if n % 2 == 1 { return Val(s[mid]) }
     Val(interpolate(s[mid - 1], s[mid], (Float{0.5})))
 }
 
-median_grouped: fn(xs: [Float], interval: Float) -> Float? Never! {
+/// The median of data grouped in classes `interval` wide, interpolated within
+/// the class that holds the middle value; None for an empty list, a
+/// non-finite value, or an interval that is not positive and finite.
+///
+/// ```jet
+/// median_grouped([Float]{1.0, 2.0, 2.0, 3.0, 4.0}, 1.0) // => 2.25
+/// median_grouped([Float]{1.0, 2.0}, 0.0) // => null
+/// ```
+median_grouped: fn(xs: [Float], interval: Float) -> Float? {
     if xs.len() == 0 || invalid_sample(xs) || nonfinite(interval) || interval <= (Float{0.0}) {
         return None
     }
@@ -442,61 +509,114 @@ median_grouped: fn(xs: [Float], interval: Float) -> Float? Never! {
     ^below: 0
     ^frequency: 0
     loop value in s {
-        if value < lower -> below += 1
-        if value >= lower && value < upper -> frequency += 1
+        if value < lower { below += 1 }
+        if value >= lower && value < upper { frequency += 1 }
     }
-    if frequency == 0 -> return Val(x)
+    if frequency == 0 { return Val(x) }
     Val(lower + interval * ((Float{n}) / (Float{2.0}) - (Float{below})) / (Float{frequency}))
 }
 
-median_low: fn(xs: [Float]) -> Float? Never! {
-    if xs.len() == 0 || invalid_sample(xs) -> return None
+/// The middle value, or the lower of the two middle values; None for an
+/// empty list or any non-finite value.
+///
+/// ```jet
+/// median_low([Float]{4.0, 1.0, 3.0, 2.0}) // => 2.0
+/// median_low([Float]{5.0, 1.0, 3.0}) // => 3.0
+/// median_low([Float]{}) // => null
+/// ```
+median_low: fn(xs: [Float]) -> Float? {
+    if xs.len() == 0 || invalid_sample(xs) { return None }
     s: sorted(xs)
     n: s.len()
-    if n % 2 == 1 -> return Val(s[n /% 2])
+    if n % 2 == 1 { return Val(s[n /% 2]) }
     Val(s[n /% 2 - 1])
 }
 
-median_high: fn(xs: [Float]) -> Float? Never! {
-    if xs.len() == 0 || invalid_sample(xs) -> return None
+/// The middle value, or the upper of the two middle values; None for an
+/// empty list or any non-finite value.
+///
+/// ```jet
+/// median_high([Float]{4.0, 1.0, 3.0, 2.0}) // => 3.0
+/// median_high([Float]{}) // => null
+/// ```
+median_high: fn(xs: [Float]) -> Float? {
+    if xs.len() == 0 || invalid_sample(xs) { return None }
     s: sorted(xs)
     Val(s[s.len() /% 2])
 }
 
-// The lower and upper middle values of an Int sample, exact: no Float round
-// trip, so every Int sample keeps its own value.
-median_low_int: fn(xs: [Int]) -> Int? Never! {
-    if xs.len() == 0 -> return None
+/// The lower and upper middle values of an Int sample, exact: no Float round
+/// trip, so every Int sample keeps its own value. None for an empty list.
+///
+/// ```jet
+/// median_low_int([Int]{4, 1, 3, 2}) // => 2
+/// median_low_int([Int]{}) // => null
+/// ```
+median_low_int: fn(xs: [Int]) -> Int? {
+    if xs.len() == 0 { return None }
     ^s: xs.copy()
     s.sort()
     Val(s[(s.len() - 1) /% 2])
 }
 
-median_high_int: fn(xs: [Int]) -> Int? Never! {
-    if xs.len() == 0 -> return None
+/// The middle value of an Int sample, or the upper of the two middle values,
+/// exact; None for an empty list.
+///
+/// ```jet
+/// median_high_int([Int]{4, 1, 3, 2}) // => 3
+/// median_high_int([Int]{9007199254740993, 1}) // => 9007199254740993
+/// median_high_int([Int]{}) // => null
+/// ```
+median_high_int: fn(xs: [Int]) -> Int? {
+    if xs.len() == 0 { return None }
     ^s: xs.copy()
     s.sort()
     Val(s[s.len() /% 2])
 }
 
-quantile: fn(xs: [Float], p: Float) -> Float? Never! {
-    if xs.len() == 0 || invalid_sample(xs) -> return None
+/// The value at fraction `p` of the sorted sample, interpolated linearly
+/// between neighbors; None for an empty list, a non-finite value, or `p`
+/// outside 0 to 1.
+///
+/// ```jet
+/// quantile([Float]{5.0, 1.0, 4.0, 2.0, 3.0}, 0.25) // => 2.0
+/// quantile([Float]{1.0, 2.0, 3.0, 4.0, 5.0}, 0.125) // => 1.5
+/// quantile([Float]{1.0, 2.0, 3.0, 4.0, 5.0}, 1.0) // => 5.0
+/// quantile([Float]{1.0, 2.0}, 1.5) // => null
+/// ```
+quantile: fn(xs: [Float], p: Float) -> Float? {
+    if xs.len() == 0 || invalid_sample(xs) { return None }
     quantile_sorted(sorted(xs), p)
 }
 
-percentile: fn(xs: [Float], pct: Float) -> Float? Never! {
-    if pct != pct -> return None
+/// `quantile` with `pct` given in percent; None for a NaN `pct` or one
+/// outside 0 to 100.
+///
+/// ```jet
+/// percentile([Float]{1.0, 2.0, 3.0, 4.0, 5.0}, 50.0) // => 3.0
+/// percentile([Float]{1.0, 2.0}, 150.0) // => null
+/// percentile([Float]{1.0, 2.0}, math.NAN) // => null
+/// ```
+percentile: fn(xs: [Float], pct: Float) -> Float? {
+    if pct != pct { return None }
     quantile(xs, pct / (Float{100.0}))
 }
 
-mode: fn(xs: [Float]) -> Float? Never! {
-    if xs.len() == 0 || invalid_sample(xs) -> return None
+/// The most common value, the first seen on a tie; None for an empty list or
+/// any non-finite value.
+///
+/// ```jet
+/// mode([Float]{1.0, 2.0, 2.0, 3.0, 3.0}) // => 2.0
+/// mode([Float]{}) // => null
+/// ```
+mode: fn(xs: [Float]) -> Float? {
+    if xs.len() == 0 || invalid_sample(xs) { return None }
     ^best: xs[0].copy()
     ^best_n: 0
     loop x in xs {
         ^n: 0
         loop y in xs {
-            if y == x -> n += 1
+            if y == x { n += 1 }
         }
         if n > best_n {
             best = x.copy()
@@ -506,96 +626,171 @@ mode: fn(xs: [Float]) -> Float? Never! {
     Val(best)
 }
 
-multimode: fn(xs: [Float]) -> [Float] Never! {
+/// Every most common value, in first-seen order; empty for an empty list or
+/// any non-finite value.
+///
+/// ```jet
+/// multimode([Float]{1.0, 2.0, 2.0, 3.0, 3.0}) == [Float]{2.0, 3.0} // => true
+/// multimode([Float]{1.0, math.NAN}).len() // => 0
+/// ```
+multimode: fn(xs: [Float]) -> [Float] {
     ^out: [Float]{}
-    if xs.len() == 0 || invalid_sample(xs) -> return out
+    if xs.len() == 0 || invalid_sample(xs) { return out }
     ^best: 0
     loop x in xs {
         ^n: 0
         loop y in xs {
-            if y == x -> n += 1
+            if y == x { n += 1 }
         }
-        if n > best -> best = n
+        if n > best { best = n }
     }
     loop x in xs {
         ^n: 0
         loop y in xs {
-            if y == x -> n += 1
+            if y == x { n += 1 }
         }
         if n == best {
             ^seen: false
             loop z in out {
-                if z == x -> seen = true
+                if z == x { seen = true }
             }
-            if seen == false -> out.push(x)
+            if seen == false { out.push(x) }
         }
     }
     out
 }
 
-pvariance: fn(xs: [Float]) -> Float? Never! { variance_den(xs, xs.len()) }
+/// The population variance (dividing by n); None for an empty list or any
+/// non-finite value.
+///
+/// ```jet
+/// pvariance([Float]{2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0}) // => 4.0
+/// pvariance([Float]{5.0}) // => 0.0
+/// pvariance([Float]{}) // => null
+/// ```
+pvariance: fn(xs: [Float]) -> Float? { variance_den(xs, xs.len()) }
 
-pstdev: fn(xs: [Float]) -> Float? Never! {
+/// The population standard deviation, the square root of `pvariance`.
+///
+/// ```jet
+/// pstdev([Float]{2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0}) // => 2.0
+/// pstdev([Float]{}) // => null
+/// ```
+pstdev: fn(xs: [Float]) -> Float? {
     v: pvariance(xs) ?? return None
     Val(sqrt_value(v))
 }
 
-variance: fn(xs: [Float]) -> Float? Never! {
-    if xs.len() < 2 -> return None
+/// The sample variance (dividing by n - 1); None for fewer than two values
+/// or any non-finite value.
+///
+/// ```jet
+/// variance([Float]{2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0}) // => 4.571428571428572
+/// variance([Float]{5.0}) // => null
+/// ```
+variance: fn(xs: [Float]) -> Float? {
+    if xs.len() < 2 { return None }
     variance_den(xs, xs.len() - 1)
 }
 
-stdev: fn(xs: [Float]) -> Float? Never! {
+/// The sample standard deviation, the square root of `variance`.
+///
+/// ```jet
+/// stdev([Float]{2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0}) // => 2.138089935299395
+/// stdev([Float]{5.0}) // => null
+/// ```
+stdev: fn(xs: [Float]) -> Float? {
     v: variance(xs) ?? return None
     Val(sqrt_value(v))
 }
 
-covariance: fn(xs: [Float], ys: [Float]) -> Float? Never! {
+/// The sample covariance (dividing by n - 1); 0.0 when either list is
+/// constant, None for lists of different lengths, fewer than two pairs, or
+/// any non-finite value.
+///
+/// ```jet
+/// covariance([Float]{1.0, 2.0, 3.0, 4.0}, [Float]{2.0, 4.0, 6.0, 8.0}) // => 3.3333333333333335
+/// covariance([Float]{1.0, 1.0}, [Float]{2.0, 5.0}) // => 0.0
+/// covariance([Float]{1.0, 2.0}, [Float]{1.0}) // => null
+/// ```
+covariance: fn(xs: [Float], ys: [Float]) -> Float? {
     n: xs.len()
-    if n < 2 || ys.len() != n -> return None
+    if n < 2 || ys.len() != n { return None }
     t: covariance_terms(xs, ys) ?? return None
-    if t.sx <= (Float{0.0}) || t.sy <= (Float{0.0}) -> return Val(Float{0.0})
-    ^x_deviation: t.sx * t.x_scale
-    ^y_deviation: t.sy * t.y_scale
-    if nonfinite(x_deviation) || nonfinite(y_deviation) -> return None
-    ^value: (t.xy / (Float{n - 1})) * x_deviation * y_deviation
-    if nonfinite(value) -> return None
+    if t.sx <= (Float{0.0}) || t.sy <= (Float{0.0}) { return Val(Float{0.0}) }
+    x_deviation: t.sx * t.x_scale
+    y_deviation: t.sy * t.y_scale
+    if nonfinite(x_deviation) || nonfinite(y_deviation) { return None }
+    value: (t.xy / (Float{n - 1})) * x_deviation * y_deviation
+    if nonfinite(value) { return None }
     Val(value)
 }
 
-correlation: fn(xs: [Float], ys: [Float]) -> Float? Never! {
+/// The Pearson correlation, clamped to -1 to 1; None when either list is
+/// constant, for lists of different lengths, fewer than two pairs, or any
+/// non-finite value.
+///
+/// ```jet
+/// correlation([Float]{1.0, 2.0, 3.0, 4.0}, [Float]{2.0, 4.0, 6.0, 8.0}) // => 1.0
+/// correlation([Float]{1.0, 2.0, 3.0}, [Float]{3.0, 2.0, 1.0}) // => -1.0
+/// correlation([Float]{1.0, 1.0}, [Float]{2.0, 5.0}) // => null
+/// ```
+correlation: fn(xs: [Float], ys: [Float]) -> Float? {
     n: xs.len()
-    if n < 2 || ys.len() != n -> return None
+    if n < 2 || ys.len() != n { return None }
     t: covariance_terms(xs, ys) ?? return None
-    if t.xx <= (Float{0.0}) || t.yy <= (Float{0.0}) -> return None
-    ^value: t.xy / sqrt_value(t.xx * t.yy)
-    if nonfinite(value) -> return None
-    if value < (Float{-1.0}) -> return Val(Float{-1.0})
-    if value > (Float{1.0}) -> return Val(Float{1.0})
+    if t.xx <= (Float{0.0}) || t.yy <= (Float{0.0}) { return None }
+    value: t.xy / sqrt_value(t.xx * t.yy)
+    if nonfinite(value) { return None }
+    if value < (Float{-1.0}) { return Val(Float{-1.0}) }
+    if value > (Float{1.0}) { return Val(Float{1.0}) }
     Val(value)
 }
 
-linear_regression: fn(xs: [Float], ys: [Float]) -> SlopeIntercept? Never! {
+/// The least-squares line through the pairs; None when `xs` is constant, for
+/// lists of different lengths, fewer than two pairs, or any non-finite value.
+///
+/// ```jet
+/// fit: linear_regression([Float]{1.0, 2.0, 3.0, 4.0}, [Float]{3.0, 5.0, 7.0, 9.0}) ?? panic("xs vary")
+/// math.abs(fit.slope - 2.0) < 1e-12 // => true
+/// math.abs(fit.intercept - 1.0) < 1e-12 // => true
+/// linear_regression([Float]{2.0, 2.0}, [Float]{1.0, 3.0}) // => null
+/// ```
+linear_regression: fn(xs: [Float], ys: [Float]) -> SlopeIntercept? {
     n: xs.len()
-    if n < 2 || ys.len() != n -> return None
+    if n < 2 || ys.len() != n { return None }
     t: covariance_terms(xs, ys) ?? return None
-    if t.sx <= (Float{0.0}) || t.xx <= (Float{0.0}) -> return None
-    ^x_deviation: t.sx * t.x_scale
-    ^y_deviation: t.sy * t.y_scale
+    if t.sx <= (Float{0.0}) || t.xx <= (Float{0.0}) { return None }
+    x_deviation: t.sx * t.x_scale
+    y_deviation: t.sy * t.y_scale
     if nonfinite(x_deviation) || nonfinite(y_deviation) || x_deviation <= (Float{0.0}) {
         return None
     }
-    ^slope: (t.xy / t.xx) * (y_deviation / x_deviation)
+    slope: (t.xy / t.xx) * (y_deviation / x_deviation)
     mx: stable_mean(xs) ?? return None
     my: stable_mean(ys) ?? return None
-    ^intercept: my - slope * mx
-    if nonfinite(slope) || nonfinite(intercept) -> return None
+    intercept: my - slope * mx
+    if nonfinite(slope) || nonfinite(intercept) { return None }
     Val(SlopeIntercept{slope: slope, intercept: intercept})
 }
 
-normal_dist: fn(mu: Float, sigma: Float) -> NormalDist Never! { NormalDist{mu: mu, sigma: sigma} }
+/// A normal distribution with mean `mu` and standard deviation `sigma`, as
+/// given.
+///
+/// ```jet
+/// normal_dist(10.0, 2.0).sigma // => 2.0
+/// ```
+normal_dist: fn(mu: Float, sigma: Float) -> NormalDist { NormalDist{mu: mu, sigma: sigma} }
 
-kde: fn(xs: [Float], bandwidth: Float) -> [Float] Never! {
+/// The Gaussian kernel density estimate at each sample point, with the given
+/// bandwidth; empty for an empty list, a non-finite value, or a bandwidth that
+/// is not positive and finite.
+///
+/// ```jet
+/// kde([Float]{0.0}, 1.0)[0] // => 0.3989422804014327
+/// kde([Float]{0.0, 1.0}, 0.0).len() // => 0
+/// ```
+kde: fn(xs: [Float], bandwidth: Float) -> [Float] {
     ^out: [Float]{}
     if xs.len() == 0 || invalid_sample(xs) || nonfinite(bandwidth) || bandwidth <= (Float{0.0}) {
         return out
@@ -612,29 +807,47 @@ kde: fn(xs: [Float], bandwidth: Float) -> [Float] Never! {
     out
 }
 
-kde_random: fn(xs: [Float], bandwidth: Float, n: Int) -[Rand]> [Float] Never! {
+/// `n` random draws from the kernel density estimate: a random sample value
+/// plus normal noise of the bandwidth's spread. Empty for an empty list, a
+/// non-finite value, a bandwidth that is not positive and finite, or `n` at
+/// or below zero.
+///
+/// ```jet
+/// kde_random([Float]{5.0, 6.0}, 0.5, 3).len() // => 3
+/// kde_random([Float]{5.0}, 0.0, 3).len() // => 0
+/// ```
+kde_random: fn(xs: [Float], bandwidth: Float, n: Int) -[Rand]> [Float] {
     ^out: [Float]{}
     if xs.len() == 0 || invalid_sample(xs) || nonfinite(bandwidth) || bandwidth <= (Float{0.0}) || n <= 0 {
         return out
     }
     loop _ in 0..<n {
         index: random.int(0, xs.len() - 1)
-        ^value: xs[index] + random.normal((Float{0.0}), bandwidth)
-        if nonfinite(value) -> return [Float]{}
+        value: xs[index] + random.normal((Float{0.0}), bandwidth)
+        if nonfinite(value) { return [Float]{} }
         out.push(value)
     }
     out
 }
 
-zscore: fn(xs: [Float]) -> [Float] Never! {
+/// Each value's distance from the mean in population standard deviations;
+/// empty for an empty list, a constant list, or any non-finite value.
+///
+/// ```jet
+/// scores: zscore([Float]{1.0, 3.0})
+/// math.abs(scores[0] + 1.0) < 1e-12 // => true
+/// scores[1] // => 1.0
+/// zscore([Float]{2.0, 2.0}).len() // => 0
+/// ```
+zscore: fn(xs: [Float]) -> [Float] {
     ^out: [Float]{}
-    if xs.len() == 0 || invalid_sample(xs) -> return out
+    if xs.len() == 0 || invalid_sample(xs) { return out }
     ^scale: Float{0.0}
     loop x in xs {
         magnitude: abs_value(x)
-        if magnitude > scale -> scale = magnitude
+        if magnitude > scale { scale = magnitude }
     }
-    if scale <= (Float{0.0}) -> return out
+    if scale <= (Float{0.0}) { return out }
     m: compensated_sum_scaled(xs, scale) / (Float{xs.len()})
     ^acc: Float{0.0}
     loop x in xs {
@@ -642,87 +855,140 @@ zscore: fn(xs: [Float]) -> [Float] Never! {
         acc += z * z
     }
     spread: sqrt_value(acc / (Float{xs.len()}))
-    if spread <= (Float{0.0}) -> return out
-    loop x in xs -> out.push((x / scale - m) / spread)
+    if spread <= (Float{0.0}) { return out }
+    loop x in xs { out.push((x / scale - m) / spread) }
     out
 }
 
-min: fn(xs: [Float]) -> Float? Never! {
-    if xs.len() == 0 || holds_nan(xs) -> return None
+/// The smallest value; None for an empty list or any NaN. Infinities are
+/// ordinary values.
+///
+/// ```jet
+/// min([Float]{3.0, -math.INFINITY, 1.0}) // => -inf
+/// min([Float]{}) // => null
+/// min([Float]{1.0, math.NAN}) // => null
+/// ```
+min: fn(xs: [Float]) -> Float? {
+    if xs.len() == 0 || holds_nan(xs) { return None }
     ^m: xs[0].copy()
     loop x in xs {
-        if x < m -> m = x.copy()
+        if x < m { m = x.copy() }
     }
     Val(m)
 }
 
-max: fn(xs: [Float]) -> Float? Never! {
-    if xs.len() == 0 || holds_nan(xs) -> return None
+/// The largest value; None for an empty list or any NaN. Infinities are
+/// ordinary values.
+///
+/// ```jet
+/// max([Float]{3.0, math.INFINITY, 1.0}) // => inf
+/// max([Float]{2.0, 7.0, 1.0}) // => 7.0
+/// max([Float]{}) // => null
+/// ```
+max: fn(xs: [Float]) -> Float? {
+    if xs.len() == 0 || holds_nan(xs) { return None }
     ^m: xs[0].copy()
     loop x in xs {
-        if x > m -> m = x.copy()
+        if x > m { m = x.copy() }
     }
     Val(m)
 }
 
-range: fn(xs: [Float]) -> Float? Never! {
+/// The largest value minus the smallest; None for an empty list, any NaN, or
+/// a span that is not finite.
+///
+/// ```jet
+/// range([Float]{1.0, 5.0, 3.0}) // => 4.0
+/// range([Float]{1.0, math.INFINITY}) // => null
+/// ```
+range: fn(xs: [Float]) -> Float? {
     lo: min(xs) ?? return None
     hi: max(xs) ?? return None
-    ^value: hi - lo
-    if nonfinite(value) -> return None
+    value: hi - lo
+    if nonfinite(value) { return None }
     Val(value)
 }
 
-cumsum: fn(xs: [Float]) -> [Float] Never! {
+/// The compensated running totals; empty for any non-finite value or a total
+/// that overflows.
+///
+/// ```jet
+/// cumsum([Float]{1.0, 2.0, 3.0}) == [Float]{1.0, 3.0, 6.0} // => true
+/// cumsum([Float]{1e308, 1e308}).len() // => 0
+/// ```
+cumsum: fn(xs: [Float]) -> [Float] {
     ^out: [Float]{}
-    if invalid_sample(xs) -> return out
+    if invalid_sample(xs) { return out }
     ^acc: Float{0.0}
     ^correction: Float{0.0}
     loop x in xs {
         t: acc + x
-        if abs_value(acc) >= abs_value(x) -> correction += ((acc - t) + x) else {
+        if abs_value(acc) >= abs_value(x) { correction += ((acc - t) + x) } else {
             correction += ((x - t) + acc)
         }
         acc = t
         value: acc + correction
-        if nonfinite(value) -> return [Float]{}
+        if nonfinite(value) { return [Float]{} }
         out.push(value)
     }
     out
 }
 
-count: fn(xs: [Float]) -> Int Never! { xs.len() }
+/// The number of values, NaNs included.
+///
+/// ```jet
+/// count([Float]{1.0, math.NAN}) // => 2
+/// ```
+count: fn(xs: [Float]) -> Int { xs.len() }
 
-sumprod: fn(xs: [Float], ys: [Float]) -> Float? Never! {
-    if xs.len() != ys.len() || invalid_sample(xs) || invalid_sample(ys) -> return None
+/// The compensated sum of pairwise products; None for lists of different
+/// lengths, any non-finite value, or a total that overflows.
+///
+/// ```jet
+/// sumprod([Float]{1.0, 2.0, 3.0}, [Float]{4.0, 5.0, 6.0}) // => 32.0
+/// sumprod([Float]{}, [Float]{}) // => 0.0
+/// sumprod([Float]{1.0}, [Float]{1.0, 2.0}) // => null
+/// ```
+sumprod: fn(xs: [Float], ys: [Float]) -> Float? {
+    if xs.len() != ys.len() || invalid_sample(xs) || invalid_sample(ys) { return None }
     ^acc: Float{0.0}
     ^correction: Float{0.0}
     loop i in 0..<xs.len() {
         x: xs[i] * ys[i]
         t: acc + x
-        if abs_value(acc) >= abs_value(x) -> correction += ((acc - t) + x) else {
+        if abs_value(acc) >= abs_value(x) { correction += ((acc - t) + x) } else {
             correction += ((x - t) + acc)
         }
         acc = t
     }
-    ^value: acc + correction
-    if nonfinite(value) -> return None
+    value: acc + correction
+    if nonfinite(value) { return None }
     Val(value)
 }
 
-weighted_mean: fn(xs: [Float], weights: [Float]) -> Float? Never! {
-    if xs.len() == 0 || xs.len() != weights.len() || invalid_sample(xs) -> return None
+/// The mean of `xs` weighted by `weights`; None for an empty list, lists of
+/// different lengths, a non-finite value, a negative or non-finite weight, or
+/// weights that are all zero.
+///
+/// ```jet
+/// weighted_mean([Float]{2.0, 4.0}, [Float]{1.0, 1.0}) // => 3.0
+/// weighted_mean([Float]{2.0, 4.0}, [Float]{0.0, 1.0}) // => 4.0
+/// weighted_mean([Float]{2.0, 4.0}, [Float]{0.0, 0.0}) // => null
+/// weighted_mean([Float]{2.0, 4.0}, [Float]{-1.0, 1.0}) // => null
+/// ```
+weighted_mean: fn(xs: [Float], weights: [Float]) -> Float? {
+    if xs.len() == 0 || xs.len() != weights.len() || invalid_sample(xs) { return None }
     ^maximum_weight: Float{0.0}
     ^value_scale: Float{0.0}
     loop i in 0..<xs.len() {
         w: weights[i]
-        if nonfinite(w) || w < (Float{0.0}) -> return None
-        if w > maximum_weight -> maximum_weight = w
+        if nonfinite(w) || w < (Float{0.0}) { return None }
+        if w > maximum_weight { maximum_weight = w }
         magnitude: abs_value(xs[i])
-        if magnitude > value_scale -> value_scale = magnitude
+        if magnitude > value_scale { value_scale = magnitude }
     }
-    if maximum_weight <= (Float{0.0}) -> return None
-    if value_scale <= (Float{0.0}) -> return Val(Float{0.0})
+    if maximum_weight <= (Float{0.0}) { return None }
+    if value_scale <= (Float{0.0}) { return Val(Float{0.0}) }
     ^numerator: Float{0.0}
     ^denominator: Float{0.0}
     loop i in 0..<xs.len() {
@@ -730,15 +996,23 @@ weighted_mean: fn(xs: [Float], weights: [Float]) -> Float? Never! {
         numerator += (xs[i] / value_scale) * scaled_weight
         denominator += scaled_weight
     }
-    if denominator <= (Float{0.0}) -> return None
-    ^value: (numerator / denominator) * value_scale
-    if nonfinite(value) -> return None
+    if denominator <= (Float{0.0}) { return None }
+    value: (numerator / denominator) * value_scale
+    if nonfinite(value) { return None }
     Val(value)
 }
 
-quantiles: fn(xs: [Float], n: Int) -> [Float] Never! {
+/// The `n - 1` cut points that split the sample into `n` equal groups, by
+/// `quantile`; empty for `n` at or below 1, an empty list, or any non-finite
+/// value.
+///
+/// ```jet
+/// quantiles([Float]{1.0, 2.0, 3.0, 4.0, 5.0}, 4) == [Float]{2.0, 3.0, 4.0} // => true
+/// quantiles([Float]{1.0, 2.0}, 1).len() // => 0
+/// ```
+quantiles: fn(xs: [Float], n: Int) -> [Float] {
     ^out: [Float]{}
-    if n <= 1 || xs.len() == 0 || invalid_sample(xs) -> return out
+    if n <= 1 || xs.len() == 0 || invalid_sample(xs) { return out }
     s: sorted(xs)
     ^i: 1
     loop i < n {
@@ -749,185 +1023,292 @@ quantiles: fn(xs: [Float], n: Int) -> [Float] Never! {
     out
 }
 
-iqr: fn(xs: [Float]) -> Float? Never! {
+/// The interquartile range, the 0.75 quantile minus the 0.25 quantile; None
+/// for an empty list or any non-finite value.
+///
+/// ```jet
+/// iqr([Float]{1.0, 2.0, 3.0, 4.0, 5.0}) // => 2.0
+/// iqr([Float]{}) // => null
+/// ```
+iqr: fn(xs: [Float]) -> Float? {
     q1: quantile(xs, (Float{0.25})) ?? return None
     q3: quantile(xs, (Float{0.75})) ?? return None
-    ^value: q3 - q1
-    if nonfinite(value) -> return None
+    value: q3 - q1
+    if nonfinite(value) { return None }
     Val(value)
 }
 
-mad: fn(xs: [Float]) -> Float? Never! {
-    if xs.len() == 0 || invalid_sample(xs) -> return None
+/// The median absolute deviation from the median; None for an empty list or
+/// any non-finite value.
+///
+/// ```jet
+/// mad([Float]{1.0, 1.0, 2.0, 2.0, 4.0, 6.0, 9.0}) // => 1.0
+/// mad([Float]{0.0, 0.0}) // => 0.0
+/// mad([Float]{}) // => null
+/// ```
+mad: fn(xs: [Float]) -> Float? {
+    if xs.len() == 0 || invalid_sample(xs) { return None }
     m: median(xs) ?? return None
     ^scale: Float{0.0}
     loop x in xs {
         magnitude: abs_value(x)
-        if magnitude > scale -> scale = magnitude
+        if magnitude > scale { scale = magnitude }
     }
-    if scale <= (Float{0.0}) -> return Val(Float{0.0})
-    ^center: m / scale
+    if scale <= (Float{0.0}) { return Val(Float{0.0}) }
+    center: m / scale
     ^dev: [Float]{}
-    loop x in xs -> dev.push(abs_value(x / scale - center))
+    loop x in xs { dev.push(abs_value(x / scale - center)) }
     d: median(dev) ?? return None
-    ^value: d * scale
-    if nonfinite(value) -> return None
+    value: d * scale
+    if nonfinite(value) { return None }
     Val(value)
 }
 
-mean_abs_deviation: fn(xs: [Float]) -> Float? Never! {
-    if xs.len() == 0 || invalid_sample(xs) -> return None
+/// The mean absolute deviation from the mean; None for an empty list or any
+/// non-finite value.
+///
+/// ```jet
+/// mean_abs_deviation([Float]{1.0, 3.0}) // => 1.0
+/// mean_abs_deviation([Float]{}) // => null
+/// ```
+mean_abs_deviation: fn(xs: [Float]) -> Float? {
+    if xs.len() == 0 || invalid_sample(xs) { return None }
     ^scale: Float{0.0}
     loop x in xs {
         magnitude: abs_value(x)
-        if magnitude > scale -> scale = magnitude
+        if magnitude > scale { scale = magnitude }
     }
-    if scale <= (Float{0.0}) -> return Val(Float{0.0})
+    if scale <= (Float{0.0}) { return Val(Float{0.0}) }
     m: compensated_sum_scaled(xs, scale) / (Float{xs.len()})
     ^acc: Float{0.0}
-    loop x in xs -> acc += abs_value(x / scale - m)
-    ^value: (acc / (Float{xs.len()})) * scale
-    if nonfinite(value) -> return None
+    loop x in xs { acc += abs_value(x / scale - m) }
+    value: (acc / (Float{xs.len()})) * scale
+    if nonfinite(value) { return None }
     Val(value)
 }
 
-skew: fn(xs: [Float]) -> Float? Never! {
+/// The population skewness; None for fewer than three values, a constant
+/// list, or any non-finite value.
+///
+/// ```jet
+/// math.abs(skew([Float]{1.0, 2.0, 3.0}) ?? 1.0) < 1e-12 // => true
+/// skew([Float]{1.0, 1.0, 4.0}) // => 0.7071067811865474
+/// skew([Float]{1.0, 2.0}) // => null
+/// skew([Float]{2.0, 2.0, 2.0}) // => null
+/// ```
+skew: fn(xs: [Float]) -> Float? {
     n: xs.len()
-    if n < 3 -> return None
+    if n < 3 { return None }
     t: central_terms(xs) ?? return None
-    variance: t.s2 / (Float{t.n})
-    if variance <= (Float{0.0}) -> return None
-    root: sqrt_value(variance)
+    pop_variance: t.s2 / (Float{t.n})
+    if pop_variance <= (Float{0.0}) { return None }
+    root: sqrt_value(pop_variance)
     Val((t.s3 / (Float{t.n})) / (root * root * root))
 }
 
-kurtosis: fn(xs: [Float]) -> Float? Never! {
+/// The population excess kurtosis (a normal distribution's is 0); None for
+/// fewer than four values, a constant list, or any non-finite value.
+///
+/// ```jet
+/// kurtosis([Float]{1.0, 2.0, 3.0, 4.0}) // => -1.36
+/// kurtosis([Float]{1.0, 2.0, 3.0}) // => null
+/// ```
+kurtosis: fn(xs: [Float]) -> Float? {
     n: xs.len()
-    if n < 4 -> return None
+    if n < 4 { return None }
     t: central_terms(xs) ?? return None
-    variance: t.s2 / (Float{t.n})
-    if variance <= (Float{0.0}) -> return None
-    Val((t.s4 / (Float{t.n})) / (variance * variance) - (Float{3.0}))
+    pop_variance: t.s2 / (Float{t.n})
+    if pop_variance <= (Float{0.0}) { return None }
+    Val((t.s4 / (Float{t.n})) / (pop_variance * pop_variance) - (Float{3.0}))
 }
 
-moving_average: fn(xs: [Float], window: Int) -> [Float] Never! {
+/// The mean of each value and up to `window - 1` values before it; empty for
+/// a window at or below zero, any non-finite value, or an overflow.
+///
+/// ```jet
+/// moving_average([Float]{1.0, 2.0, 3.0, 4.0}, 2) == [Float]{1.0, 1.5, 2.5, 3.5} // => true
+/// moving_average([Float]{1.0}, 0).len() // => 0
+/// ```
+moving_average: fn(xs: [Float], window: Int) -> [Float] {
     ^out: [Float]{}
-    if window <= 0 || invalid_sample(xs) -> return out
+    if window <= 0 || invalid_sample(xs) { return out }
     ^acc: Float{0.0}
     ^i: 0
     loop i < xs.len() {
         acc += xs[i]
-        if i >= window -> acc -= xs[i - window]
-        if nonfinite(acc) -> return [Float]{}
+        if i >= window { acc -= xs[i - window] }
+        if nonfinite(acc) { return [Float]{} }
         ^width: i + 1
-        if width > window -> width = window
-        ^value: acc / (Float{width})
-        if nonfinite(value) -> return [Float]{}
+        if width > window { width = window }
+        value: acc / (Float{width})
+        if nonfinite(value) { return [Float]{} }
         out.push(value)
         i += 1
     }
     out
 }
 
-ewma: fn(xs: [Float], alpha: Float) -> [Float] Never! {
+/// The exponentially weighted moving average, starting at the first value;
+/// `alpha` is clamped to 0 to 1. Empty for an empty list, any non-finite
+/// value, or a non-finite `alpha`.
+///
+/// ```jet
+/// ewma([Float]{1.0, 3.0, 3.0}, 0.5) == [Float]{1.0, 2.0, 2.5} // => true
+/// ewma([Float]{1.0, 3.0}, 2.0) == [Float]{1.0, 3.0} // => true
+/// ewma([Float]{1.0}, math.NAN).len() // => 0
+/// ```
+ewma: fn(xs: [Float], alpha: Float) -> [Float] {
     ^out: [Float]{}
-    if xs.len() == 0 || invalid_sample(xs) || nonfinite(alpha) -> return out
+    if xs.len() == 0 || invalid_sample(xs) || nonfinite(alpha) { return out }
     ^a: alpha
-    if a < (Float{0.0}) -> a = (Float{0.0})
-    if a > (Float{1.0}) -> a = (Float{1.0})
+    if a < (Float{0.0}) { a = (Float{0.0}) }
+    if a > (Float{1.0}) { a = (Float{1.0}) }
     ^acc: xs[0].copy()
     out.push(acc)
     ^i: 1
     loop i < xs.len() {
         acc = a * xs[i] + ((Float{1.0}) - a) * acc
-        if nonfinite(acc) -> return [Float]{}
+        if nonfinite(acc) { return [Float]{} }
         out.push(acc)
         i += 1
     }
     out
 }
 
-cumprod: fn(xs: [Float]) -> [Float] Never! {
+/// The running products; empty for any non-finite value or a product that
+/// overflows.
+///
+/// ```jet
+/// cumprod([Float]{1.0, 2.0, 3.0}) == [Float]{1.0, 2.0, 6.0} // => true
+/// cumprod([Float]{1e200, 1e200}).len() // => 0
+/// ```
+cumprod: fn(xs: [Float]) -> [Float] {
     ^out: [Float]{}
-    if invalid_sample(xs) -> return out
+    if invalid_sample(xs) { return out }
     ^acc: Float{1.0}
     loop x in xs {
         acc *= x
-        if nonfinite(acc) -> return [Float]{}
+        if nonfinite(acc) { return [Float]{} }
         out.push(acc)
     }
     out
 }
 
-diff: fn(xs: [Float]) -> [Float] Never! {
+/// Each value minus the one before it; empty for fewer than two values, any
+/// non-finite value, or a difference that overflows.
+///
+/// ```jet
+/// diff([Float]{1.0, 4.0, 9.0}) == [Float]{3.0, 5.0} // => true
+/// diff([Float]{1.0}).len() // => 0
+/// ```
+diff: fn(xs: [Float]) -> [Float] {
     ^out: [Float]{}
-    if xs.len() < 2 || invalid_sample(xs) -> return out
+    if xs.len() < 2 || invalid_sample(xs) { return out }
     ^i: 1
     loop i < xs.len() {
-        ^value: xs[i] - xs[i - 1]
-        if nonfinite(value) -> return [Float]{}
+        value: xs[i] - xs[i - 1]
+        if nonfinite(value) { return [Float]{} }
         out.push(value)
         i += 1
     }
     out
 }
 
-// Positions are one-based in input order; ties share their average position.
-// One sort of the positions and one pass over the tie groups.
-rank: fn(xs: [Float]) -> [Float] Never! {
+/// Each value's one-based position in sorted order, in input order; ties share
+/// their average position. Empty for any NaN; infinities are ordinary values.
+/// One sort of the positions and one pass over the tie groups.
+///
+/// ```jet
+/// rank([Float]{10.0, 30.0, 20.0, 20.0}) == [Float]{1.0, 4.0, 2.5, 2.5} // => true
+/// rank([Float]{math.INFINITY, 1.0}) == [Float]{2.0, 1.0} // => true
+/// rank([Float]{1.0, math.NAN}).len() // => 0
+/// ```
+rank: fn(xs: [Float]) -> [Float] {
     ^out: [Float]{}
-    if holds_nan(xs) -> return out
+    if holds_nan(xs) { return out }
     n: xs.len()
     order: sorted_positions(xs)
-    loop _ in 0..<n -> out.push(Float{0.0})
+    loop _ in 0..<n { out.push(Float{0.0}) }
     ^start: 0
     loop start < n {
         ^end: start + 1
-        loop end < n && xs[order[end]] == xs[order[start]] -> end += 1
+        loop end < n && xs[order[end]] == xs[order[start]] { end += 1 }
         shared: (Float{start + 1 + end}) / (Float{2.0})
-        loop k in start..<end -> out[order[k]] = shared
+        loop k in start..<end { out[order[k]] = shared }
         start = end
     }
     out
 }
 
-spearman: fn(xs: [Float], ys: [Float]) -> Float? Never! {
-    if xs.len() != ys.len() -> return None
+/// The Spearman rank correlation, the Pearson correlation of the ranks; None
+/// for lists of different lengths or when `correlation` has none.
+///
+/// ```jet
+/// spearman([Float]{1.0, 2.0, 3.0}, [Float]{1.0, 4.0, 9.0}) // => 1.0
+/// spearman([Float]{1.0, 2.0}, [Float]{1.0}) // => null
+/// ```
+spearman: fn(xs: [Float], ys: [Float]) -> Float? {
+    if xs.len() != ys.len() { return None }
     correlation(rank(xs), rank(ys))
 }
 
-r_squared: fn(xs: [Float], ys: [Float]) -> Float? Never! {
+/// The coefficient of determination of the least-squares line, the squared
+/// correlation; None when `linear_regression` or `correlation` has none.
+///
+/// ```jet
+/// r_squared([Float]{1.0, 2.0, 3.0, 4.0}, [Float]{3.0, 5.0, 7.0, 9.0}) // => 1.0
+/// r_squared([Float]{2.0, 2.0}, [Float]{1.0, 3.0}) // => null
+/// ```
+r_squared: fn(xs: [Float], ys: [Float]) -> Float? {
     n: xs.len()
-    if n < 2 || ys.len() != n -> return None
+    if n < 2 || ys.len() != n { return None }
     _: linear_regression(xs, ys) ?? return None
     r: correlation(xs, ys) ?? return None
     Val(r * r)
 }
 
-residuals: fn(xs: [Float], ys: [Float]) -> [Float] Never! {
+/// Each `y` minus the least-squares line's value at its `x`; empty when the
+/// line has none or a residual is not finite.
+///
+/// ```jet
+/// left: residuals([Float]{1.0, 2.0, 3.0}, [Float]{1.0, 3.0, 2.0})
+/// left[0] // => -0.5
+/// left[1] // => 1.0
+/// residuals([Float]{2.0, 2.0}, [Float]{1.0, 3.0}).len() // => 0
+/// ```
+residuals: fn(xs: [Float], ys: [Float]) -> [Float] {
     ^out: [Float]{}
-    if xs.len() != ys.len() || invalid_sample(xs) || invalid_sample(ys) -> return out
+    if xs.len() != ys.len() || invalid_sample(xs) || invalid_sample(ys) { return out }
     fit: linear_regression(xs, ys) ?? return out
     loop i in 0..<xs.len() {
-        ^value: ys[i] - (fit.slope * xs[i] + fit.intercept)
-        if nonfinite(value) -> return [Float]{}
+        value: ys[i] - (fit.slope * xs[i] + fit.intercept)
+        if nonfinite(value) { return [Float]{} }
         out.push(value)
     }
     out
 }
 
-histogram: fn(xs: [Float], bins: Int) -> [Int] Never! {
+/// Counts of values in `bins` equal-width bins from the smallest value to the
+/// largest, which lands in the last bin; a constant list fills the first bin.
+/// Empty for `bins` at or below zero, an empty list, or any non-finite value.
+///
+/// ```jet
+/// histogram([Float]{0.0, 1.0, 5.0, 6.0, 10.0}, 2) == [Int]{2, 3} // => true
+/// histogram([Float]{2.0, 2.0}, 3) == [Int]{2, 0, 0} // => true
+/// histogram([Float]{1.0}, 0).len() // => 0
+/// ```
+histogram: fn(xs: [Float], bins: Int) -> [Int] {
     ^out: [Int]{}
-    if bins <= 0 || xs.len() == 0 || invalid_sample(xs) -> return out
+    if bins <= 0 || xs.len() == 0 || invalid_sample(xs) { return out }
     lo: min(xs) ?? return out
     hi: max(xs) ?? return out
-    loop _ in 0..<bins -> out.push(0)
+    loop _ in 0..<bins { out.push(0) }
     if lo == hi {
         out[0] = xs.len()
         return out
     }
     ^scale: abs_value(lo)
-    if abs_value(hi) > scale -> scale = abs_value(hi)
+    if abs_value(hi) > scale { scale = abs_value(hi) }
     loop x in xs {
         ^t: Float{0.0}
         if scale > (Float{0.0}) {
@@ -937,16 +1318,27 @@ histogram: fn(xs: [Float], bins: Int) -> [Int] Never! {
             t = (value - lower) / (upper - lower)
         }
         ^idx: checked(Int{math.trunc(t * (Float{bins}))}) ?? panic("histogram position must be finite")
-        if idx < 0 -> idx = 0
-        if idx >= bins -> idx = bins - 1
+        if idx < 0 { idx = 0 }
+        if idx >= bins { idx = bins - 1 }
         out[idx] = out[idx] + 1
     }
     out
 }
 
-describe: fn(xs: [Float]) -> {max: Float, mean: Float, median: Float, min: Float, n: Int, q1: Float, q3: Float, stdev: Float} Never! {
-    ^empty: {max: (Float{0.0}), mean: (Float{0.0}), median: (Float{0.0}), min: (Float{0.0}), n: 0, q1: (Float{0.0}), q3: (Float{0.0}), stdev: (Float{0.0})}
-    if xs.len() == 0 || invalid_sample(xs) -> return empty
+/// A summary: count, mean, sample standard deviation, extremes, median and
+/// quartiles. An empty list or any non-finite value gives all zeros.
+///
+/// ```jet
+/// summary: describe([Float]{1.0, 2.0, 3.0, 4.0, 5.0})
+/// summary.n // => 5
+/// summary.median // => 3.0
+/// summary.q3 // => 4.0
+/// summary.stdev // => 1.5811388300841898
+/// describe([Float]{1.0, math.NAN}).n // => 0
+/// ```
+describe: fn(xs: [Float]) -> {max: Float, mean: Float, median: Float, min: Float, n: Int, q1: Float, q3: Float, stdev: Float} {
+    empty: {max: (Float{0.0}), mean: (Float{0.0}), median: (Float{0.0}), min: (Float{0.0}), n: 0, q1: (Float{0.0}), q3: (Float{0.0}), stdev: (Float{0.0})}
+    if xs.len() == 0 || invalid_sample(xs) { return empty }
     return {
         max: max(xs) ?? (Float{0.0}),
         mean: mean(xs) ?? (Float{0.0}),
@@ -959,43 +1351,71 @@ describe: fn(xs: [Float]) -> {max: Float, mean: Float, median: Float, min: Float
     }
 }
 
-clip: fn(xs: [Float], lo: Float, hi: Float) -> [Float] Never! {
+/// Each value held between `lo` and `hi`, which may come in either order;
+/// empty for any non-finite value or bound.
+///
+/// ```jet
+/// clip([Float]{1.0, 5.0, 10.0}, 8.0, 2.0) == [Float]{2.0, 5.0, 8.0} // => true
+/// clip([Float]{1.0}, 0.0, math.INFINITY).len() // => 0
+/// ```
+clip: fn(xs: [Float], lo: Float, hi: Float) -> [Float] {
     ^out: [Float]{}
-    if invalid_sample(xs) || nonfinite(lo) || nonfinite(hi) -> return out
+    if invalid_sample(xs) || nonfinite(lo) || nonfinite(hi) { return out }
     ^lower: lo
     ^upper: hi
     if lower > upper {
-        ^swap: lower.copy()
+        swap: lower.copy()
         lower = upper
         upper = swap
     }
     loop x in xs {
         ^v: x.copy()
-        if v < lower -> v = lower
-        if v > upper -> v = upper
+        if v < lower { v = lower }
+        if v > upper { v = upper }
         out.push(v)
     }
     out
 }
 
-winsorize: fn(xs: [Float], p: Float) -> [Float] Never! {
-    if invalid_sample(xs) || p != p || p < (Float{0.0}) || p > (Float{0.5}) -> return [Float]{}
+/// Each value clipped to the `p` and `1 - p` quantiles; empty for any
+/// non-finite value or `p` outside 0 to 0.5.
+///
+/// ```jet
+/// winsorize([Float]{1.0, 2.0, 3.0, 4.0, 100.0}, 0.25) == [Float]{2.0, 2.0, 3.0, 4.0, 4.0} // => true
+/// winsorize([Float]{1.0, 2.0}, 0.6).len() // => 0
+/// ```
+winsorize: fn(xs: [Float], p: Float) -> [Float] {
+    if invalid_sample(xs) || p != p || p < (Float{0.0}) || p > (Float{0.5}) { return [Float]{} }
     lo: quantile(xs, p) ?? return [Float]{}
     hi: quantile(xs, (Float{1.0}) - p) ?? return [Float]{}
     clip(xs, lo, hi)
 }
 
-pearson: fn(xs: [Float], ys: [Float]) -> Float? Never! { correlation(xs, ys) }
+/// Another name for `correlation`.
+///
+/// ```jet
+/// pearson([Float]{1.0, 2.0, 3.0}, [Float]{3.0, 2.0, 1.0}) // => -1.0
+/// ```
+pearson: fn(xs: [Float], ys: [Float]) -> Float? { correlation(xs, ys) }
 
-covariance_population: fn(xs: [Float], ys: [Float]) -> Float? Never! {
+/// The population covariance (dividing by n); 0.0 when either list is
+/// constant, None for lists of different lengths, an empty list, or any
+/// non-finite value.
+///
+/// ```jet
+/// covariance_population([Float]{1.0, 2.0, 3.0, 4.0}, [Float]{2.0, 4.0, 6.0, 8.0}) // => 2.5
+/// covariance_population([Float]{3.0}, [Float]{4.0}) // => 0.0
+/// covariance_population([Float]{}, [Float]{}) // => null
+/// ```
+covariance_population: fn(xs: [Float], ys: [Float]) -> Float? {
     n: xs.len()
-    if n == 0 || ys.len() != n -> return None
+    if n == 0 || ys.len() != n { return None }
     t: covariance_terms(xs, ys) ?? return None
-    if t.sx <= (Float{0.0}) || t.sy <= (Float{0.0}) -> return Val(Float{0.0})
-    ^x_deviation: t.sx * t.x_scale
-    ^y_deviation: t.sy * t.y_scale
-    if nonfinite(x_deviation) || nonfinite(y_deviation) -> return None
-    ^value: (t.xy / (Float{n})) * x_deviation * y_deviation
-    if nonfinite(value) -> return None
+    if t.sx <= (Float{0.0}) || t.sy <= (Float{0.0}) { return Val(Float{0.0}) }
+    x_deviation: t.sx * t.x_scale
+    y_deviation: t.sy * t.y_scale
+    if nonfinite(x_deviation) || nonfinite(y_deviation) { return None }
+    value: (t.xy / (Float{n})) * x_deviation * y_deviation
+    if nonfinite(value) { return None }
     Val(value)
 }

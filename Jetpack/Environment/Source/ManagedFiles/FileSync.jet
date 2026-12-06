@@ -30,7 +30,7 @@ FileActionKind: enum {
     Unchanged,
 
     // The two kinds that write a destination.
-    mutates: fn(self) -> Bool Never! {
+    mutates: fn(self) -> Bool {
         if self == {
             .Create | .ReplaceOwned -> true
             .Preserve | .Unchanged -> false
@@ -59,7 +59,7 @@ ManagedStateEntry: struct {
 ManagedFileState: struct {
     entries: [String:ManagedStateEntry],
 
-    empty: fn() -> ManagedFileState Never! {
+    empty: fn() -> ManagedFileState {
         ManagedFileState{entries: [String:ManagedStateEntry]{}}
     }
 }
@@ -75,7 +75,7 @@ PlannedFile: struct {
     // Sensitive bytes never reach debug output.
     impl Debug {
         debug: fn(self) -> String {
-            bytes: if self.declaration.sensitive -> "\"<redacted>\"" else -> "{self.bytes:Debug}"
+            bytes: if self.declaration.sensitive { "\"<redacted>\"" } else { "{self.bytes:Debug}" }
             "PlannedFile {{ declaration: {self.declaration:Debug}, bytes: {bytes}, digest: {self.digest:Debug}, destination: {self.destination:Debug}, action: {self.action:Debug} }}"
         }
     }
@@ -95,9 +95,9 @@ FilePlan: struct {
     priv state_path: String,
     priv objects_dir: String,
 
-    has_changes: fn(self) -> Bool Never! {
+    has_changes: fn(self) -> Bool {
         loop action in self.actions {
-            if action.kind.mutates() -> return true
+            if action.kind.mutates() { return true }
         }
         self.state_before != self.state_after
     }
@@ -105,26 +105,26 @@ FilePlan: struct {
     // Hash the exact source bytes captured by the plan. `apply` consumes the
     // same snapshot, so trust cannot approve a path while a different file
     // is applied later.
-    source_snapshot_hash: fn(self) -> String Never! {
+    source_snapshot_hash: fn(self) -> String {
         ^canonical: "jet-managed-source-snapshot-v1\n".bytes()
         loop file in self.planned {
-            loop byte in file.declaration.destination.bytes() -> canonical.push(byte)
+            loop byte in file.declaration.destination.bytes() { canonical.push(byte) }
             canonical.push(U8{0})
-            loop byte in env_hook_u64_le(file.bytes.len()) -> canonical.push(byte)
-            loop byte in file.bytes -> canonical.push(byte)
+            loop byte in env_hook_u64_le(file.bytes.len()) { canonical.push(byte) }
+            loop byte in file.bytes { canonical.push(byte) }
         }
         pkg_sha256_hex(canonical)
     }
 
-    apply: fn(self) -[FS, Env]> FileSyncReport EnvironmentError! { env_files_apply_plan(self) }
+    apply: fn(self) -[FS, Env, State]> FileSyncReport EnvironmentError! { env_files_apply_plan(self)! }
 }
 
-env_files_error: fn(text: String) -> EnvironmentError Never! { EnvironmentError.ManagedFile(text) }
+env_files_error: fn(text: String) -> EnvironmentError { EnvironmentError.ManagedFile(text.copy()) }
 
 // Resolve every managed file, including source bytes and all destination
 // conflicts, without changing the project.
 env_files_plan: fn(project_dir: String, declarations: [ManagedFile]) -[FS, Env]> FilePlan EnvironmentError! {
-    project_root: files.canonicalize(project_dir) ?? return Err(env_files_error("couldn't resolve project root `{project_dir}`: {err}"))
+    project_root: files.canonicalize(project_dir) !! return Err(env_files_error("couldn't resolve project root `{project_dir}`: {err:Debug}"))
     if !sys.is_unix() {
         loop declaration in declarations {
             if declaration.sensitive {
@@ -135,32 +135,35 @@ env_files_plan: fn(project_dir: String, declarations: [ManagedFile]) -[FS, Env]>
     files_root: files.join(files.join(project_root, SOURCE_ROOT_DIR), ENV_FILES_DIR)
     objects_dir: files.join(files_root, ENV_FILES_OBJECTS_DIR)
     state_path: files.join(files_root, ENV_FILES_STATE_FILE)
-    state_before: env_files_load_state(state_path)
+    state_before: env_files_load_state(state_path)!
     ^sorted: declarations
     sorted.sort_by(fn(declaration) { declaration.destination })
     ^planned: [PlannedFile]{}
     ^actions: [FileAction]{}
-    ^state_after: state_before
+    ^state_after: state_before.copy()
     loop declaration in sorted {
-        destination: env_files_safe_project_path(project_root, declaration.destination, "destination")
-        bytes: env_files_resolve_bytes(project_root, declaration)
+        destination: env_files_safe_project_path(project_root, declaration.destination, "destination")!
+        bytes: env_files_resolve_bytes(project_root, declaration)!
         digest: pkg_sha256_hex(bytes)
-        kind: env_files_classify_action(destination, declaration, digest, state_before.entries, objects_dir)
-        actions.push(FileAction{destination: declaration.destination, digest: digest, mode: declaration.mode, permissions: declaration.permissions, sensitive: declaration.sensitive, kind: kind})
+        kind: env_files_classify_action(destination, declaration, digest, state_before.entries, objects_dir)!
+        actions.push(FileAction{destination: declaration.destination, digest: digest.copy(), mode: declaration.mode, permissions: declaration.permissions, sensitive: declaration.sensitive, kind: kind})
         seed: declaration.mode == FileMode.Seed
-        if kind != FileActionKind.Preserve && !seed {
-            state_after.entries[declaration.destination] = ManagedStateEntry{digest: digest, mode: declaration.mode, permissions: declaration.permissions, sensitive: declaration.sensitive, generation: declaration.generation}
-        } else { ^_: state_after.entries.remove(declaration.destination) }
+        if {
+            kind != FileActionKind.Preserve && !seed -> {
+                state_after.entries[declaration.destination] = ManagedStateEntry{digest: digest.copy(), mode: declaration.mode, permissions: declaration.permissions, sensitive: declaration.sensitive, generation: declaration.generation}
+            }
+            else -> { ^_: state_after.entries.remove(declaration.destination) }
+        }
         planned.push(PlannedFile{declaration: declaration, bytes: bytes, digest: digest, destination: destination, action: kind})
     }
     Ok(FilePlan{actions: actions, planned: planned, state_before: state_before, state_after: state_after, state_path: state_path, objects_dir: objects_dir})
 }
 
 env_files_resolve_bytes: fn(project_root: String, declaration: ManagedFile) -[FS, Env]> [U8] EnvironmentError! {
-    if declaration.content == .Val(content) -> return Ok(content)
+    if declaration.content == .Val(content) { return Ok(content.copy()) }
     source: declaration.source ?? return Err(env_files_error("managed file `{declaration.destination}` has neither content nor source"))
-    path: env_files_safe_project_path(project_root, source, "source")
-    bytes: files.read_bytes(path) ?? return Err(env_files_error("couldn't read managed file source `{path}`: {err}"))
+    path: env_files_safe_project_path(project_root, source, "source")!
+    bytes: files.read_bytes(path) !! return Err(env_files_error("couldn't read managed file source `{path}`: {err:Debug}"))
     Ok(bytes)
 }
 
@@ -176,23 +179,23 @@ env_files_lstat: fn(path: String, what: String) -[FS]> Stat? EnvironmentError! {
 }
 
 env_files_classify_action: fn(destination: String, declaration: ManagedFile, digest: String, state: [String:ManagedStateEntry], objects_dir: String) -[FS, Env]> FileActionKind EnvironmentError! {
-    existing: env_files_lstat(destination, "`{destination}`") ?? return Ok(FileActionKind.Create)
+    existing: (env_files_lstat(destination, "`{destination}`") !! None) ?? return Ok(FileActionKind.Create)
     if existing.is_dir {
         return Err(env_files_error("managed file destination `{declaration.destination}` is a directory"))
     }
-    if declaration.mode == FileMode.Seed -> return Ok(FileActionKind.Preserve)
+    if declaration.mode == FileMode.Seed { return Ok(FileActionKind.Preserve) }
     owner: state.get(declaration.destination) ?? return Err(env_files_error("refusing to overwrite unmanaged destination `{declaration.destination}`"))
     if existing.is_symlink && declaration.mode == FileMode.Symlink && owner.mode == FileMode.Symlink {
         object: env_files_object_path(objects_dir, declaration, digest)
-        current: files.read_link(destination) ?? return Err(env_files_error("couldn't inspect managed link `{declaration.destination}`: {err}"))
-        unchanged: env_files_same_link_target(destination, current, object) && env_files_object_permissions_match(object, declaration) && owner.permissions == declaration.permissions && owner.sensitive == declaration.sensitive
-        return Ok(if unchanged -> FileActionKind.Unchanged else -> FileActionKind.ReplaceOwned)
+        current: files.read_link(destination) !! return Err(env_files_error("couldn't inspect managed link `{declaration.destination}`: {err:Debug}"))
+        unchanged: env_files_same_link_target(destination, current, object) && env_files_object_permissions_match(object, declaration)! && owner.permissions == declaration.permissions && owner.sensitive == declaration.sensitive
+        return Ok(if unchanged { FileActionKind.Unchanged } else { FileActionKind.ReplaceOwned })
     }
     if !existing.is_symlink && declaration.mode == FileMode.Copy && owner.mode == FileMode.Copy {
-        current_digest: env_files_file_digest(destination)
-        permissions_match: owner.permissions == declaration.permissions && env_files_destination_permissions_match(destination, declaration)
+        current_digest: env_files_file_digest(destination)!
+        permissions_match: owner.permissions == declaration.permissions && env_files_destination_permissions_match(destination, declaration)!
         unchanged: current_digest == digest && permissions_match && owner.sensitive == declaration.sensitive
-        return Ok(if unchanged -> FileActionKind.Unchanged else -> FileActionKind.ReplaceOwned)
+        return Ok(if unchanged { FileActionKind.Unchanged } else { FileActionKind.ReplaceOwned })
     }
     if existing.is_symlink && owner.mode != FileMode.Symlink {
         return Err(env_files_error("managed destination `{declaration.destination}` changed type; refusing to replace it"))
@@ -204,26 +207,26 @@ env_files_classify_action: fn(destination: String, declaration: ManagedFile, dig
 }
 
 env_files_file_digest: fn(path: String) -[FS]> String EnvironmentError! {
-    bytes: files.read_bytes(path) ?? return Err(env_files_error("couldn't read managed destination `{path}`: {err}"))
+    bytes: files.read_bytes(path) !! return Err(env_files_error("couldn't read managed destination `{path}`: {err:Debug}"))
     Ok(pkg_sha256_hex(bytes))
 }
 
 // An unresolvable path is None.
-env_files_canonical_or_none: fn(path: String) -[FS, Env]> String? Never! {
-    resolved: files.canonicalize(path) ?? return None
+env_files_canonical_or_none: fn(path: String) -[FS, Env]> String? {
+    resolved: files.canonicalize(path) !! return None
     Val(resolved)
 }
 
-env_files_same_link_target: fn(link: String, current: String, desired: String) -[FS, Env]> Bool Never! {
+env_files_same_link_target: fn(link: String, current: String, desired: String) -[FS, Env]> Bool {
     parent: files.dirname(link)
-    resolved: if files.is_absolute(current) -> current else -> files.join(if parent == "" -> "." else -> parent, current)
+    resolved: if files.is_absolute(current) { current.copy() } else { files.join(if parent == "" { "." } else { parent }, current) }
     resolved == desired || env_files_canonical_or_none(resolved) == env_files_canonical_or_none(desired)
 }
 
 // The content-addressed object for one declaration. Mode, permissions, and
 // sensitivity are part of the identity, so equal bytes with different
 // privacy never share an object.
-env_files_object_path: fn(objects_dir: String, declaration: ManagedFile, digest: String) -> String Never! {
+env_files_object_path: fn(objects_dir: String, declaration: ManagedFile, digest: String) -> String {
     permissions: if declaration.permissions == {
         .Val(value) -> "Some({value})"
         .None -> "None"
@@ -232,45 +235,45 @@ env_files_object_path: fn(objects_dir: String, declaration: ManagedFile, digest:
     files.join(objects_dir, pkg_sha256_hex(identity.bytes()))
 }
 
-env_files_effective_permissions: fn(declaration: ManagedFile, fallback: Int) -> Int Never! {
-    permissions: declaration.permissions ?? fallback
-    if declaration.sensitive -> return (permissions) & 0o700
+env_files_effective_permissions: fn(declaration: ManagedFile, fallback: Int) -> Int {
+    permissions: declaration.permissions.copy() ?? fallback
+    if declaration.sensitive { return (permissions) & 0o700 }
     permissions
 }
 
-env_files_object_permissions: fn(declaration: ManagedFile) -> Int Never! {
-    env_files_effective_permissions(declaration, if declaration.sensitive -> 0o400 else -> 0o444)
+env_files_object_permissions: fn(declaration: ManagedFile) -> Int {
+    env_files_effective_permissions(declaration, if declaration.sensitive { 0o400 } else { 0o444 })
 }
 
-env_files_destination_permissions: fn(declaration: ManagedFile) -> Int? Never! {
+env_files_destination_permissions: fn(declaration: ManagedFile) -> Int? {
     permissions: if declaration.permissions == {
         .Val(value) -> value
         .None -> {
-            if !declaration.sensitive -> return None
+            if !declaration.sensitive { return None }
             0o600
         }
     }
-    if declaration.sensitive -> return Val((permissions) & 0o700)
+    if declaration.sensitive { return Val((permissions) & 0o700) }
     Val(permissions)
 }
 
 // Whether the file at `path` carries `expected` mode bits. Non-Unix hosts
 // compare the readonly mapping.
-env_files_mode_matches: fn(info: Stat, expected: Int) -[Env]> Bool Never! {
-    if sys.is_unix() -> return (info.mode) & 0o7777 == expected
+env_files_mode_matches: fn(info: Stat, expected: Int) -[Env]> Bool {
+    if sys.is_unix() { return (info.mode) & 0o7777 == expected }
     info.readonly == ((expected) & 0o222 == 0)
 }
 
 env_files_destination_permissions_match: fn(path: String, declaration: ManagedFile) -[FS, Env]> Bool EnvironmentError! {
     expected: env_files_destination_permissions(declaration) ?? return Ok(true)
-    info: files.stat(path) ?? return Err(env_files_error("couldn't inspect managed destination `{declaration.destination}`: {err}"))
-    if info.is_symlink || !info.is_file -> return Ok(false)
+    info: files.stat(path) !! return Err(env_files_error("couldn't inspect managed destination `{declaration.destination}`: {err:Debug}"))
+    if info.is_symlink || !info.is_file { return Ok(false) }
     Ok(env_files_mode_matches(info, expected))
 }
 
 env_files_object_permissions_match: fn(path: String, declaration: ManagedFile) -[FS, Env]> Bool EnvironmentError! {
-    info: env_files_lstat(path, "managed object `{path}`") ?? return Ok(false)
-    if info.is_symlink || !info.is_file -> return Ok(false)
+    info: (env_files_lstat(path, "managed object `{path}`") !! None) ?? return Ok(false)
+    if info.is_symlink || !info.is_file { return Ok(false) }
     Ok(env_files_mode_matches(info, env_files_object_permissions(declaration)))
 }
 
@@ -281,14 +284,14 @@ env_files_create_new_file: fn(path: String, permissions: Int?) -[FS]> FileWriter
         .Val(value) -> Val((value) & 0o7777)
         .None -> None
     }
-    files.create(path, if_exists: .Refuse, mode: mode, links: .Refuse)
+    files.create_new(path, mode: mode, links: .Refuse)!
 }
 
 env_files_apply_plan: fn(plan: FilePlan) -[FS, Env]> FileSyncReport EnvironmentError! {
     ^report: FileSyncReport{applied: 0, preserved: 0, unchanged: 0}
     ^has_mutations: false
     loop file in plan.planned {
-        if file.action.mutates() -> has_mutations = true
+        if file.action.mutates() { has_mutations = true }
     }
     if !has_mutations && plan.state_before == plan.state_after {
         loop file in plan.planned {
@@ -300,13 +303,13 @@ env_files_apply_plan: fn(plan: FilePlan) -[FS, Env]> FileSyncReport EnvironmentE
         }
         return Ok(report)
     }
-    files.create_dir_all(plan.objects_dir) ?? return Err(env_files_error("couldn't create managed file object store: {err}"))
+    files.create_dir_all(plan.objects_dir) !! return Err(env_files_error("couldn't create managed file object store: {err:Debug}"))
     backup_dir: files.join(files.dirname(plan.objects_dir), ".backup-{sys.pid()}")
     if has_mutations {
-        files.create_dir_all(backup_dir) ?? return Err(env_files_error("couldn't create managed file rollback area: {err}"))
+        files.create_dir_all(backup_dir) !! return Err(env_files_error("couldn't create managed file rollback area: {err:Debug}"))
     }
     ^journal: ManagedApplyJournal{backups: [ManagedBackup]{}, created: [String]{}, new_objects: [String]{}}
-    if env_files_apply_steps(plan, backup_dir, report, journal) == {
+    if env_files_apply_steps(plan, backup_dir, ^report, ^journal) == {
         .Err(error) -> {
             loop index in 0..<journal.created.len() {
                 env_files_remove_destination(journal.created[journal.created.len() - 1 - index]).drop("rollback removes what it can")
@@ -350,32 +353,35 @@ env_files_apply_steps: fn(plan: FilePlan, backup_dir: String, report: ^FileSyncR
             .Preserve -> { report.preserved += 1 }
             .Unchanged -> report.unchanged += 1
             .Create | .ReplaceOwned -> {
-                object: env_files_ensure_object(plan, file, journal.new_objects)
-                if files.stat(file.destination) == .Ok(info) {
-                    if info.is_dir {
-                        return Err(env_files_error("managed destination `{file.declaration.destination}` became a directory"))
+                object: env_files_ensure_object(plan, file, ^journal.new_objects)!
+                if {
+                    files.stat(file.destination) == .Ok(info) -> {
+                        if info.is_dir {
+                            return Err(env_files_error("managed destination `{file.declaration.destination}` became a directory"))
+                        }
+                        backup: files.join(backup_dir, "{index}.old")
+                        files.rename(file.destination, backup) !! return Err(env_files_error("couldn't stage `{file.declaration.destination}` for atomic replacement: {err:Debug}"))
+                        journal.backups.push(ManagedBackup{destination: file.destination.copy(), backup: backup})
                     }
-                    backup: files.join(backup_dir, "{index}.old")
-                    files.rename(file.destination, backup) ?? return Err(env_files_error("couldn't stage `{file.declaration.destination}` for atomic replacement: {err}"))
-                    journal.backups.push(ManagedBackup{destination: file.destination, backup: backup})
-                } else if file.action != FileActionKind.Create {
-                    return Err(env_files_error("managed destination `{file.declaration.destination}` disappeared during sync"))
+                    file.action != FileActionKind.Create -> {
+                        return Err(env_files_error("managed destination `{file.declaration.destination}` disappeared during sync"))
+                    }
                 }
-                env_files_install_file(file, object)
-                journal.created.push(file.destination)
+                env_files_install_file(file, object)!
+                journal.created.push(file.destination.copy())
                 report.applied += 1
             }
         }
     }
-    env_files_write_state_atomic(plan.state_path, plan.state_after)
+    env_files_write_state_atomic(plan.state_path, plan.state_after)!
 }
 
 env_files_read_all: fn(reader: ^FileReader) -[FS]> [U8] IOError! {
     ^bytes: [U8]{}
     loop {
-        chunk: reader.read_bytes(ENV_FILES_READ_CHUNK)
-        if chunk.len() == 0 -> break
-        loop byte in chunk -> bytes.push(byte)
+        chunk: reader.read_bytes(ENV_FILES_READ_CHUNK)!
+        if chunk.len() == 0 { break }
+        loop byte in chunk { bytes.push(byte) }
     }
     Ok(bytes)
 }
@@ -383,26 +389,26 @@ env_files_read_all: fn(reader: ^FileReader) -[FS]> [U8] IOError! {
 env_files_ensure_object: fn(plan: FilePlan, file: PlannedFile, new_objects: ^[String]) -[FS, Env]> String EnvironmentError! {
     object: env_files_object_path(plan.objects_dir, file.declaration, file.digest)
     mode: env_files_object_permissions(file.declaration)
-    if env_files_open_existing_object(object) == {
+    if env_files_open_existing_object(object)! == {
         .Val(opened) -> {
             ^reader: opened
-            existing: env_files_read_all(reader) ?? return Err(env_files_error("couldn't read managed object `{object}`: {err}"))
+            existing: env_files_read_all(^reader) !! return Err(env_files_error("couldn't read managed object `{object}`: {err:Debug}"))
             if pkg_sha256_hex(existing) != file.digest {
                 return Err(env_files_error("managed object `{object}` failed its content hash"))
             }
-            files.set_mode(object, mode) ?? return Err(env_files_error("couldn't set permissions on `{object}`: {err}"))
+            files.set_mode(object, mode) !! return Err(env_files_error("couldn't set permissions on `{object}`: {err:Debug}"))
         }
         .None -> {
             temp: files.join(plan.objects_dir, ".{file.digest}.tmp-{sys.pid()}")
-            ^output: env_files_create_new_file(temp, Val(mode)) ?? return Err(env_files_error("couldn't create managed object `{object}`: {err}"))
-            output.write_bytes(file.bytes) ?? return Err(env_files_error("couldn't write managed object `{object}`: {err}"))
-            output.fsync() ?? return Err(env_files_error("couldn't write managed object `{object}`: {err}"))
-            output.set_mode(mode) ?? return Err(env_files_error("couldn't set permissions on `{temp}`: {err}"))
-            output.fsync() ?? return Err(env_files_error("couldn't sync managed object `{object}`: {err}"))
+            ^output: env_files_create_new_file(temp, Val(mode)) !! return Err(env_files_error("couldn't create managed object `{object}`: {err:Debug}"))
+            output.write_bytes(file.bytes) !! return Err(env_files_error("couldn't write managed object `{object}`: {err:Debug}"))
+            output.fsync() !! return Err(env_files_error("couldn't write managed object `{object}`: {err:Debug}"))
+            output.set_mode(mode) !! return Err(env_files_error("couldn't set permissions on `{temp}`: {err:Debug}"))
+            output.fsync() !! return Err(env_files_error("couldn't sync managed object `{object}`: {err:Debug}"))
             if files.rename(temp, object) == {
                 .Err(error) -> {
                     files.remove(temp).drop("the staged object is discarded")
-                    return Err(env_files_error("couldn't publish managed object `{object}`: {error}"))
+                    return Err(env_files_error("couldn't publish managed object `{object}`: {error:Debug}"))
                 }
                 .Ok(_) -> {}
             }
@@ -415,9 +421,9 @@ env_files_ensure_object: fn(plan: FilePlan, file: PlannedFile, new_objects: ^[St
 // An existing object opened without following a final link; a symlink or
 // special file in the object store is refused before any read or chmod.
 env_files_open_existing_object: fn(path: String) -[FS]> FileReader? EnvironmentError! {
-    info: env_files_lstat(path, "managed object `{path}`") ?? return Ok(None)
-    if info.is_symlink -> return Err(env_files_error("managed object `{path}` is a symlink"))
-    if !info.is_file -> return Err(env_files_error("managed object `{path}` is not a regular file"))
+    info: (env_files_lstat(path, "managed object `{path}`") !! None) ?? return Ok(None)
+    if info.is_symlink { return Err(env_files_error("managed object `{path}` is a symlink")) }
+    if !info.is_file { return Err(env_files_error("managed object `{path}` is not a regular file")) }
     if files.open(path, links: .Refuse) == {
         .Ok(reader) -> Ok(Val(reader))
         .Err(error) -> if error == {
@@ -429,35 +435,35 @@ env_files_open_existing_object: fn(path: String) -[FS]> FileReader? EnvironmentE
 
 env_files_install_file: fn(file: PlannedFile, object: String) -[FS, Env]> EnvironmentError! {
     dirname: files.dirname(file.destination)
-    parent: if dirname == "" -> "." else -> dirname
-    files.create_dir_all(parent) ?? return Err(env_files_error("couldn't create parent for `{file.declaration.destination}`: {err}"))
+    parent: if dirname == "" { "." } else { dirname }
+    files.create_dir_all(parent) !! return Err(env_files_error("couldn't create parent for `{file.declaration.destination}`: {err:Debug}"))
     basename: files.basename(file.destination)
-    name: if basename == "" -> "file" else -> basename
+    name: if basename == "" { "file" } else { basename }
     temp: files.join(parent, ".{name}.jet-file-{sys.pid()}.tmp")
     if file.declaration.mode == {
         .Symlink -> {
             if files.symlink(object, temp) == {
                 .Err(error) -> {
                     files.remove(temp).drop("the staged link is discarded")
-                    return Err(env_files_error("couldn't create managed symlink `{temp}`: {error}"))
+                    return Err(env_files_error("couldn't create managed symlink `{temp}`: {error:Debug}"))
                 }
                 .Ok(_) -> {}
             }
         }
         .Seed | .Copy -> {
             permissions: env_files_destination_permissions(file.declaration)
-            ^output: env_files_create_new_file(temp, permissions) ?? return Err(env_files_error("couldn't create `{file.declaration.destination}`: {err}"))
-            output.write_bytes(file.bytes) ?? return Err(env_files_error("couldn't write `{file.declaration.destination}`: {err}"))
-            output.fsync() ?? return Err(env_files_error("couldn't write `{file.declaration.destination}`: {err}"))
+            ^output: env_files_create_new_file(temp, permissions) !! return Err(env_files_error("couldn't create `{file.declaration.destination}`: {err:Debug}"))
+            output.write_bytes(file.bytes) !! return Err(env_files_error("couldn't write `{file.declaration.destination}`: {err:Debug}"))
+            output.fsync() !! return Err(env_files_error("couldn't write `{file.declaration.destination}`: {err:Debug}"))
             if permissions == .Val(mode) {
-                files.set_mode(temp, mode) ?? return Err(env_files_error("couldn't set permissions on `{temp}`: {err}"))
+                files.set_mode(temp, mode) !! return Err(env_files_error("couldn't set permissions on `{temp}`: {err:Debug}"))
             }
         }
     }
     if files.rename(temp, file.destination) == {
         .Err(error) -> {
             files.remove(temp).drop("the staged file is discarded")
-            return Err(env_files_error("couldn't install `{file.declaration.destination}` atomically: {error}"))
+            return Err(env_files_error("couldn't install `{file.declaration.destination}` atomically: {error:Debug}"))
         }
         .Ok(_) -> {}
     }
@@ -466,8 +472,8 @@ env_files_install_file: fn(file: PlannedFile, object: String) -[FS, Env]> Enviro
 env_files_remove_destination: fn(path: String) -[FS]> IOError! {
     if files.stat(path) == {
         .Ok(info) -> {
-            if info.is_dir -> return files.remove_dir(path)
-            files.remove(path)
+            if info.is_dir { return files.remove_dir(path)! }
+            files.remove(path)!
         }
         .Err(error) -> {
             if error == {
@@ -485,13 +491,13 @@ env_files_safe_project_path: fn(project_root: String, raw: String, label: String
         return Err(env_files_error("managed file {label} `{raw}` must stay inside the project"))
     }
     candidate: files.join(project_root, raw)
-    ^probe: candidate
+    ^probe: candidate.copy()
     loop !files.exists(probe) && probe != project_root {
         parent: files.dirname(probe)
-        if parent == "" || parent == probe -> break
+        if parent == "" || parent == probe { break }
         probe = parent
     }
-    canonical: files.canonicalize(probe) ?? return Err(env_files_error("couldn't resolve managed file {label} `{raw}`: {err}"))
+    canonical: files.canonicalize(probe) !! return Err(env_files_error("couldn't resolve managed file {label} `{raw}`: {err:Debug}"))
     if !env_hook_path_within(canonical, project_root) {
         return Err(env_files_error("managed file {label} `{raw}` escapes the project"))
     }
@@ -504,7 +510,7 @@ env_files_load_state: fn(path: String) -[FS]> ManagedFileState EnvironmentError!
         .Err(error) -> {
             if error == {
                 .NotFound(_) -> return Ok(ManagedFileState.empty())
-                .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> return Err(env_files_error("couldn't read managed file state `{path}`: {error}"))
+                .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> return Err(env_files_error("couldn't read managed file state `{path}`: {error:Debug}"))
             }
         }
     }
@@ -512,14 +518,14 @@ env_files_load_state: fn(path: String) -[FS]> ManagedFileState EnvironmentError!
     lines: text.lines()
     loop line_number in 0..<lines.len() {
         line: lines[line_number]
-        if line == "" || line == ENV_FILES_STATE_HEADER -> next
+        if line == "" || line == ENV_FILES_STATE_HEADER { skip }
         fields: line.split("\t").to_list()
         if fields.len() != 7 || fields[0] != "file" {
             return Err(env_files_error("managed file state `{path}` has invalid line {line_number + 1}"))
         }
-        destination: env_files_unescape(fields[1])
-        digest: env_files_unescape(fields[2])
-        mode_name: env_files_unescape(fields[3])
+        destination: env_files_unescape(fields[1])!
+        digest: env_files_unescape(fields[2])!
+        mode_name: env_files_unescape(fields[3])!
         mode: if mode_name == {
             "symlink" -> FileMode.Symlink
             "seed" -> FileMode.Seed
@@ -541,21 +547,21 @@ env_files_load_state: fn(path: String) -[FS]> ManagedFileState EnvironmentError!
             }
         }
         ^generation: String?{None}
-        if fields[6] != "" -> generation = Val(env_files_unescape(fields[6]))
+        if fields[6] != "" { generation = Val(env_files_unescape(fields[6])!) }
         state.entries[destination] = ManagedStateEntry{digest: digest, mode: mode, permissions: permissions, sensitive: sensitive, generation: generation}
     }
     Ok(state)
 }
 
-env_files_parse_u32: fn(text: String) -> Int? Never! {
-    value: Int.parse(text) ?? return None
-    if value < 0 || value > 4294967295 -> return None
+env_files_parse_u32: fn(text: String) -> Int? {
+    value: Int.parse(text) !! return None
+    if value < 0 || value > 4294967295 { return None }
     Val(value)
 }
 
 env_files_write_state_atomic: fn(path: String, state: ManagedFileState) -[FS, Env]> EnvironmentError! {
     parent: files.dirname(path)
-    files.create_dir_all(parent) ?? return Err(env_files_error("couldn't create managed file state directory: {err}"))
+    files.create_dir_all(parent) !! return Err(env_files_error("couldn't create managed file state directory: {err:Debug}"))
     temp: files.join(parent, ".state-{sys.pid()}.tmp")
     ^lines: [String]{"{ENV_FILES_STATE_HEADER}\n"}
     loop destination in envmodel_sorted_keys(state.entries) {
@@ -564,7 +570,7 @@ env_files_write_state_atomic: fn(path: String, state: ManagedFileState) -[FS, En
             .Val(value) -> "{value}"
             .None -> ""
         }
-        sensitive: if entry.sensitive -> "1" else -> "0"
+        sensitive: if entry.sensitive { "1" } else { "0" }
         generation: if entry.generation == {
             .Val(value) -> env_files_escape(value)
             .None -> ""
@@ -574,7 +580,7 @@ env_files_write_state_atomic: fn(path: String, state: ManagedFileState) -[FS, En
     if env_files_publish(temp, path, lines.join("").bytes()) == {
         .Err(error) -> {
             files.remove(temp).drop("the staged state is discarded")
-            return Err(env_files_error("couldn't write managed file state `{path}`: {error}"))
+            return Err(env_files_error("couldn't write managed file state `{path}`: {error:Debug}"))
         }
         .Ok(_) -> {}
     }
@@ -582,20 +588,20 @@ env_files_write_state_atomic: fn(path: String, state: ManagedFileState) -[FS, En
 
 // Stage `bytes` in a new file, sync it, and rename it over `path`.
 env_files_publish: fn(temp: String, path: String, bytes: [U8]) -[FS]> IOError! {
-    ^output: files.create(temp, if_exists: .Refuse)
-    output.write_bytes(bytes)
-    output.fsync()
-    files.rename(temp, path)
+    ^output: files.create_new(temp)!
+    output.write_bytes(bytes)!
+    output.fsync()!
+    files.rename(temp, path)!
 }
 
-env_files_escape: fn(value: String) -> String Never! {
+env_files_escape: fn(value: String) -> String {
     value.replace("%", "%25").replace("\t", "%09").replace("\n", "%0A").replace(env_shell_control(13), "%0D")
 }
 
-env_files_hex_value: fn(code: Int) -> Int Never! {
-    if code >= 48 && code <= 57 -> return code - 48
-    if code >= 65 && code <= 70 -> return code - 55
-    if code >= 97 && code <= 102 -> return code - 87
+env_files_hex_value: fn(code: Int) -> Int {
+    if code >= 48 && code <= 57 { return code - 48 }
+    if code >= 65 && code <= 70 { return code - 55 }
+    if code >= 97 && code <= 102 { return code - 87 }
     return -1
 }
 
@@ -604,22 +610,25 @@ env_files_unescape: fn(value: String) -> String EnvironmentError! {
     ^output: [U8]{}
     ^index: 0
     loop index < bytes.len() {
-        if (Int{bytes[index]}) == 37 {
-            if index + 2 >= bytes.len() {
-                return Err(env_files_error("managed file state has an invalid escape"))
+        if {
+            (Int{bytes[index]}) == 37 -> {
+                if index + 2 >= bytes.len() {
+                    return Err(env_files_error("managed file state has an invalid escape"))
+                }
+                high: env_files_hex_value(Int{bytes[index + 1]})
+                low: env_files_hex_value(Int{bytes[index + 2]})
+                if high < 0 || low < 0 {
+                    return Err(env_files_error("managed file state has an invalid escape"))
+                }
+                output.push(U8{high * 16 + low})
+                index += 3
             }
-            high: env_files_hex_value(Int{bytes[index + 1]})
-            low: env_files_hex_value(Int{bytes[index + 2]})
-            if high < 0 || low < 0 {
-                return Err(env_files_error("managed file state has an invalid escape"))
+            else -> {
+                output.push(bytes[index])
+                index += 1
             }
-            output.push(U8{high * 16 + low})
-            index += 3
-        } else {
-            output.push(bytes[index])
-            index += 1
         }
     }
-    text: String.from_bytes(output) ?? return Err(env_files_error("managed file state has invalid UTF-8"))
+    text: String.from_bytes(output) !! return Err(env_files_error("managed file state has invalid UTF-8"))
     Ok(text)
 }

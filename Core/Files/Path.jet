@@ -25,221 +25,477 @@ use {
 // `as_uri`, suffix lists, and POSIX/Windows separator conversion.
 
 Path: struct {
-    raw: String,
+    priv raw: String,
+
+    /// The path's text as written.
+    ///
+    /// ```jet
+    /// of("/srv/app").text() // => /srv/app
+    /// ```
+    text: fn(self) -> String { self.raw.copy() }
+
+    /// The path's text as written.
+    ///
+    /// ```jet
+    /// of("a//b").to_string() // => a//b
+    /// ```
+    to_string: fn(self) -> String { self.raw.copy() }
+
+    impl Display {
+        /// The path's text as written.
+        ///
+        /// ```jet
+        /// "{of("/srv/app")}" // => /srv/app
+        /// ```
+        display: fn(self) -> String { self.raw.copy() }
+    }
 
     /// Lexical component containment: compares normalized lexical components
     /// across separators, `.`, `..`, partial names, and roots.
     /// This is pure lexical comparison and is not symlink truth; canonicalize
     /// both paths on the filesystem when symlink identity matters.
-    is_within: fn(self, base: Path) -> Bool Never! { is_within(self, base) }
+    ///
+    /// ```jet
+    /// of("/srv/root/a/../file").is_within(of("/srv/root")) // => true
+    /// of("/srv/rooted").is_within(of("/srv/root")) // => false
+    /// ```
+    is_within: fn(self, base: Path) -> Bool { is_within(self, base) }
+
+    // `Path{…}` on this record reads the same grammar as the runtime handle's
+    // literal, so an explicit `use core.files.path.[Path]` keeps the literal.
+    impl DSL {
+        Hole: String,
+        Slot: DSLSlot,
+        Shape: [String],
+
+        /// The literal's text parts around its `{…}` holes; a NUL byte is an
+        /// error.
+        ///
+        /// ```jet
+        /// result: Path.parse("/srv/{{name}}/log")
+        /// result.errors.len() // => 0
+        /// result.holes.len() // => 1
+        /// ```
+        parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> { files.path_dsl_parse(raw) }
+
+        /// A hole's display text, before `build` percent-encodes it.
+        ///
+        /// ```jet
+        /// Path.encode_hole(42, DSLSlot.Text) // => 42
+        /// ```
+        encode_hole: fn<T: Display>(value: T, _slot: DSLSlot) -[]> String { "{value}" }
+
+        /// The path the literal names; each hole is one percent-encoded
+        /// component.
+        ///
+        /// ```jet
+        /// name: "a b/c"
+        /// Path{/srv/{name}/log}.text() // => /srv/a%20b%2Fc/log
+        /// ```
+        build: fn(shape: [String], holes: [String]) -[]> Path { Path{raw: files.path_dsl_text(shape, holes)} }
+    }
 }
 
-of: fn(raw: String) -> Path Never! { Path{raw: raw.copy()} }
+/// The path spelled `raw`, kept as written.
+///
+/// ```jet
+/// of("/srv/app") // => /srv/app
+/// ```
+of: fn(raw: String) -> Path { Path{raw: raw.copy()} }
 
 /// Construct a path from its platform-neutral textual spelling.
-path: fn(raw: String) -> Path Never! { of(raw) }
+///
+/// ```jet
+/// path("logs/day.txt") // => logs/day.txt
+/// ```
+path: fn(raw: String) -> Path { of(raw) }
 
-from_parts: fn(parts: [String]) -> Path Never! {
+/// The `join` of `segments` in order.
+///
+/// ```jet
+/// from_parts([String]{"/", "srv", "app"}) // => /srv/app
+/// from_parts([String]{}) == of("") // => true
+/// ```
+from_parts: fn(segments: [String]) -> Path {
     ^acc: ""
-    loop p in parts {
-        if acc.bytes().len() == 0 -> acc = p else -> acc = files.join(acc, p)
+    loop p in segments {
+        if acc.bytes().len() == 0 { acc = p.copy() } else { acc = files.join(acc, p) }
     }
     Path{raw: acc}
 }
 
+/// The current directory.
+///
+/// ```jet
+/// (cwd() !! of("")).text() == (files.cwd() !! "missing") // => true
+/// ```
 cwd: fn() -[FS, Env]> Path IOError! {
-    p: files.cwd()
+    p: files.cwd()!
     Ok(Path{raw: p})
 }
 
+/// The current user's home directory.
+///
+/// ```jet
+/// (home() !! of("")).text() == (files.home() !! "missing") // => true
+/// ```
 home: fn() -[FS, Env]> Path IOError! {
-    p: files.home()
+    p: files.home()!
     Ok(Path{raw: p})
 }
 
-join: fn(base: Path, other: String) -> Path Never! { Path{raw: files.join(base.raw, other)} }
+/// `base` with `other` joined on; an absolute `other` replaces it.
+///
+/// ```jet
+/// join(of("/srv/"), "app") // => /srv/app
+/// join(of("/srv"), "/etc") // => /etc
+/// ```
+join: fn(base: Path, other: String) -> Path { Path{raw: files.join(base.raw, other)} }
 
-join_path: fn(base: Path, other: Path) -> Path Never! { Path{raw: files.join(base.raw, other.raw)} }
+/// `base` with the path `other` joined on.
+///
+/// ```jet
+/// join_path(of("/srv"), of("app/log")) // => /srv/app/log
+/// ```
+join_path: fn(base: Path, other: Path) -> Path { Path{raw: files.join(base.raw, other.raw)} }
 
-join_many: fn(base: Path, parts: [String]) -> Path Never! {
+/// `base` with each of `segments` joined on in order.
+///
+/// ```jet
+/// join_many(of("/srv"), [String]{"app", "log"}) // => /srv/app/log
+/// ```
+join_many: fn(base: Path, segments: [String]) -> Path {
     ^acc: base
-    loop p in parts -> acc = join(acc, p)
+    loop p in segments { acc = join(acc, p) }
     acc
 }
 
-parent: fn(path: Path) -> Path Never! { Path{raw: files.dirname(path.raw)} }
+/// The path without its last part.
+///
+/// ```jet
+/// parent(of("/srv/app/log")) // => /srv/app
+/// ```
+parent: fn(target_path: Path) -> Path { Path{raw: files.dirname(target_path.raw)} }
 
-ends_colon: fn(text: String) -> Bool {
+priv ends_colon: fn(text: String) -> Bool {
     raw: text.bytes()
-    if raw.len() == 0 -> return false
+    if raw.len() == 0 { return false }
     raw[raw.len() - 1] == (U8{58})
 }
 
-parents: fn(path: Path) -> [Path] Never! {
+/// Each ancestor of `target_path`, nearest first, up to its root.
+///
+/// ```jet
+/// up: parents(of("/srv/app/log"))
+/// up.len() // => 3
+/// up[0] // => /srv/app
+/// up[2] // => /
+/// parents(of("a/b")).len() // => 1
+/// ```
+parents: fn(target_path: Path) -> [Path] {
     ^out: [Path]{}
-    ^cur: parent(path)
-    ^seen: path.raw.copy()
+    ^cur: parent(target_path)
+    ^seen: target_path.raw.copy()
     loop {
-        if cur.raw == seen || cur.raw.bytes().len() == 0 -> return out
+        if cur.raw == seen || cur.raw.bytes().len() == 0 { return out }
         out.push(cur.copy())
-        if cur.raw == "/" || (cur.raw.bytes().len() == 2 && ends_colon(cur.raw)) -> return out
+        if cur.raw == "/" || (cur.raw.bytes().len() == 2 && ends_colon(cur.raw)) { return out }
         seen = cur.raw.copy()
-        ^nxt: parent(cur)
-        if nxt.raw == cur.raw -> return out
+        nxt: parent(cur)
+        if nxt.raw == cur.raw { return out }
         cur = nxt
     }
 }
 
-name: fn(path: Path) -> String Never! { files.basename(path.raw) }
+/// The last part.
+///
+/// ```jet
+/// name(of("/srv/app/log.txt")) // => log.txt
+/// ```
+name: fn(target_path: Path) -> String { files.basename(target_path.raw) }
 
-stem: fn(path: Path) -> String Never! { files.stem(path.raw) }
+/// The last part without its suffix.
+///
+/// ```jet
+/// stem(of("/srv/archive.tar.gz")) // => archive.tar
+/// ```
+stem: fn(target_path: Path) -> String { files.stem(target_path.raw) }
 
-suffix: fn(path: Path) -> String Never! { files.suffix(path.raw) }
+/// The last part's final suffix, dot included; "" when there is none.
+///
+/// ```jet
+/// suffix(of("/srv/archive.tar.gz")) // => .gz
+/// suffix(of("/srv/README")) == "" // => true
+/// ```
+suffix: fn(target_path: Path) -> String { files.suffix(target_path.raw) }
 
-files_slice: fn(raw: [U8], start: Int, end: Int) -> String {
+priv files_slice: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i >= end || i < 0 || i >= raw.len() -> return String.from_bytes(out) ?? ""
+        if i >= end || i < 0 || i >= raw.len() { return String.from_bytes(out) !! panic("core.files.path.files_slice: Core-built text is not UTF-8: {err:Debug}") }
         out.push(raw[i])
         i += 1
     }
 }
 
-suffixes: fn(path: Path) -> [String] Never! {
-    n: files.basename(path.raw)
+/// Every suffix of the last part, in order; a leading dot starts none.
+///
+/// ```jet
+/// suffixes(of("/srv/archive.tar.gz")) == [String]{".tar", ".gz"} // => true
+/// suffixes(of(".bashrc")).len() // => 0
+/// ```
+suffixes: fn(target_path: Path) -> [String] {
+    n: files.basename(target_path.raw)
     raw: n.bytes()
     ^out: [String]{}
     ^start: -1
     ^i: 1
     loop i < raw.len() {
         if raw[i] == (U8{46}) {
-            if start >= 0 -> out.push(files_slice(raw, start, i))
+            if start >= 0 { out.push(files_slice(raw, start, i)) }
             start = i
         }
         i += 1
     }
-    if start >= 0 -> out.push(files_slice(raw, start, raw.len()))
+    if start >= 0 { out.push(files_slice(raw, start, raw.len())) }
     out
 }
 
-with_name: fn(path: Path, name: String) -> Path Never! {
-    Path{raw: files.with_name(path.raw, name)}
+/// `target_path` with its last part replaced by `new_name`.
+///
+/// ```jet
+/// with_name(of("/srv/log.txt"), "out.bin") // => /srv/out.bin
+/// ```
+with_name: fn(target_path: Path, new_name: String) -> Path {
+    Path{raw: files.with_name(target_path.raw, new_name)}
 }
 
-with_suffix: fn(path: Path, suffix: String) -> Path Never! {
-    Path{raw: files.with_suffix(path.raw, suffix)}
+/// `target_path` with its final suffix replaced by `new_suffix`.
+///
+/// ```jet
+/// with_suffix(of("/srv/log.txt"), ".md") // => /srv/log.md
+/// ```
+with_suffix: fn(target_path: Path, new_suffix: String) -> Path {
+    Path{raw: files.with_suffix(target_path.raw, new_suffix)}
 }
 
-with_stem: fn(path: Path, stem: String) -> Path Never! {
-    Path{raw: files.with_name(path.raw, "{stem}{files.suffix(path.raw)}")}
+/// `target_path` with its last part's stem replaced by `new_stem`, suffix kept.
+///
+/// ```jet
+/// with_stem(of("/srv/log.txt"), "day") // => /srv/day.txt
+/// ```
+with_stem: fn(target_path: Path, new_stem: String) -> Path {
+    Path{raw: files.with_name(target_path.raw, "{new_stem}{files.suffix(target_path.raw)}")}
 }
 
-with_segments: fn(path: Path, segments: [String]) -> Path Never! { from_parts(segments) }
+/// The path joined from `segments`; `target_path` itself does not contribute.
+///
+/// ```jet
+/// with_segments(of("/ignored"), [String]{"a", "b"}) // => a/b
+/// ```
+with_segments: fn(target_path: Path, segments: [String]) -> Path { from_parts(segments) }
 
 // The anchor (drive and root, when the path has one), then each named
 // component, as pathlib's `parts`: the empty components of doubled or
 // trailing separators and every `.` drop, and `..` stays (that is
 // `collapse`'s job). `from_parts(parts(p))` spells the same path.
-parts: fn(path: Path) -> [String] Never! {
+///
+/// ```jet
+/// parts(of("/srv//app/./log")) == [String]{"/", "srv", "app", "log"} // => true
+/// parts(of("C:\\x\\y")) == [String]{"C:/", "x", "y"} // => true
+/// ```
+parts: fn(target_path: Path) -> [String] {
     ^out: [String]{}
-    head: anchor(path)
-    if head.bytes().len() > 0 -> out.push(head)
-    raw: path.raw.bytes()
-    rest: files_slice(raw, drive(path).bytes().len(), raw.len())
+    head: anchor(target_path)
+    if head.bytes().len() > 0 { out.push(head) }
+    raw: target_path.raw.bytes()
+    rest: files_slice(raw, drive(target_path).bytes().len(), raw.len())
     loop component in files.split_slash(rest) {
-        if component == "" || component == "." -> next
+        if component == "" || component == "." { skip }
         out.push(component)
     }
     out
 }
 
-is_letter: fn(b: U8) -> Bool {
+priv is_letter: fn(b: U8) -> Bool {
     n: b
     (n >= 65 && n <= 90) || (n >= 97 && n <= 122)
 }
 
-drive: fn(path: Path) -> String Never! {
-    raw: path.raw.bytes()
-    if raw.len() >= 2 && is_letter(raw[0]) && raw[1] == (U8{58}) -> return files_slice(raw, 0, 2)
+/// The drive letter and colon, as `C:`; "" when there is none.
+///
+/// ```jet
+/// drive(of("C:\\x")) // => C:
+/// drive(of("/srv")) == "" // => true
+/// ```
+drive: fn(target_path: Path) -> String {
+    raw: target_path.raw.bytes()
+    if raw.len() >= 2 && is_letter(raw[0]) && raw[1] == (U8{58}) { return files_slice(raw, 0, 2) }
     ""
 }
 
-is_absolute: fn(path: Path) -> Bool Never! { files.is_absolute(path.raw) }
+/// Whether `target_path` starts at a root or a drive.
+///
+/// ```jet
+/// is_absolute(of("/srv")) // => true
+/// is_absolute(of("C:x")) // => true
+/// is_absolute(of("srv")) // => false
+/// ```
+is_absolute: fn(target_path: Path) -> Bool { files.is_absolute(target_path.raw) }
 
-root: fn(path: Path) -> String Never! {
-    if is_absolute(path) {
-        d: drive(path)
-        if d.bytes().len() > 0 -> return "{d}/"
+/// The root: `/`, the drive with `/`, or "" for a relative path.
+///
+/// ```jet
+/// root(of("/srv")) // => /
+/// root(of("C:\\x")) // => C:/
+/// root(of("srv")) == "" // => true
+/// ```
+root: fn(target_path: Path) -> String {
+    if is_absolute(target_path) {
+        d: drive(target_path)
+        if d.bytes().len() > 0 { return "{d}/" }
         return "/"
     }
     ""
 }
 
-anchor: fn(path: Path) -> String Never! {
-    d: drive(path)
-    r: root(path)
-    if d.bytes().len() > 0 -> return r
+/// The drive and root together, as pathlib's `anchor`.
+///
+/// ```jet
+/// anchor(of("C:\\x")) // => C:/
+/// anchor(of("/srv")) // => /
+/// ```
+anchor: fn(target_path: Path) -> String {
+    d: drive(target_path)
+    r: root(target_path)
+    if d.bytes().len() > 0 { return r }
     r
 }
 
-is_relative: fn(path: Path) -> Bool Never! { !files.is_absolute(path.raw) }
+/// Whether `target_path` has neither root nor drive.
+///
+/// ```jet
+/// is_relative(of("srv/app")) // => true
+/// is_relative(of("/srv")) // => false
+/// ```
+is_relative: fn(target_path: Path) -> Bool { !files.is_absolute(target_path.raw) }
 
-is_empty: fn(path: Path) -> Bool Never! { path.raw.bytes().len() == 0 || path.raw == "." }
+/// Whether `target_path` is "" or `.`.
+///
+/// ```jet
+/// is_empty(of(".")) // => true
+/// is_empty(of("a")) // => false
+/// ```
+is_empty: fn(target_path: Path) -> Bool { target_path.raw.bytes().len() == 0 || target_path.raw == "." }
 
-as_posix: fn(path: Path) -> String Never! {
+/// The path's text with each `\` turned into `/`.
+///
+/// ```jet
+/// as_posix(of("C:\\x\\y")) // => C:/x/y
+/// ```
+as_posix: fn(target_path: Path) -> String {
     ^out: [U8]{}
-    loop b in path.raw.bytes() {
-        if b == (U8{92}) -> out.push(U8{47}) else -> out.push(b)
+    loop b in target_path.raw.bytes() {
+        if b == (U8{92}) { out.push(U8{47}) } else { out.push(b) }
     }
-    String.from_bytes(out) ?? path.raw.copy()
+    String.from_bytes(out) !! target_path.raw.copy()
 }
 
-as_windows: fn(path: Path) -> String Never! {
+/// The path's text with each `/` turned into `\`.
+///
+/// ```jet
+/// as_windows(of("a/b")) == "a\\b" // => true
+/// ```
+as_windows: fn(target_path: Path) -> String {
     ^out: [U8]{}
-    loop b in path.raw.bytes() {
-        if b == (U8{47}) -> out.push(U8{92}) else -> out.push(b)
+    loop b in target_path.raw.bytes() {
+        if b == (U8{47}) { out.push(U8{92}) } else { out.push(b) }
     }
-    String.from_bytes(out) ?? path.raw.copy()
+    String.from_bytes(out) !! target_path.raw.copy()
 }
 
-collapse: fn(path: Path) -> Path Never! { Path{raw: files.collapse(path.raw)} }
+/// `target_path` with `.`, `..` and doubled separators folded away lexically.
+///
+/// ```jet
+/// collapse(of("a//b/./c/..")) // => a/b
+/// ```
+collapse: fn(target_path: Path) -> Path { Path{raw: files.collapse(target_path.raw)} }
 
-resolve_pure: fn(path: Path) -> Path Never! { collapse(path) }
+/// The lexical `collapse` of `target_path`; the file system is not read.
+///
+/// ```jet
+/// resolve_pure(of("/srv/app/../web")) // => /srv/web
+/// ```
+resolve_pure: fn(target_path: Path) -> Path { collapse(target_path) }
 
-starts_slash: fn(text: String) -> Bool {
+priv starts_slash: fn(text: String) -> Bool {
     raw: text.bytes()
     raw.len() > 0 && raw[0] == (U8{47})
 }
 
-as_uri: fn(path: Path) -> String Never! {
-    posix: as_posix(resolve_pure(path))
-    if starts_slash(posix) -> return "file://{posix}"
+/// A `file://` URI for the collapsed path.
+///
+/// ```jet
+/// as_uri(of("/srv/app/../web")) // => file:///srv/web
+/// ```
+as_uri: fn(target_path: Path) -> String {
+    posix: as_posix(resolve_pure(target_path))
+    if starts_slash(posix) { return "file://{posix}" }
     "file:///{posix}"
 }
 
-resolve: fn(path: Path) -[FS, Env]> Path IOError! {
-    abs: files.absolute(path.raw)
+/// `target_path` made absolute against the current directory.
+///
+/// ```jet
+/// is_absolute(resolve(of("logs")) !! of("")) // => true
+/// resolve(of("/srv")) !! of("") // => /srv
+/// ```
+resolve: fn(target_path: Path) -[FS, Env]> Path IOError! {
+    abs: files.absolute(target_path.raw)!
     Ok(Path{raw: abs})
 }
 
-absolute: fn(path: Path) -[FS, Env]> Path IOError! { resolve(path) }
+/// The `resolve` of `target_path`.
+///
+/// ```jet
+/// is_absolute(absolute(of("logs")) !! of("")) // => true
+/// ```
+absolute: fn(target_path: Path) -[FS, Env]> Path IOError! { resolve(target_path)! }
 
-expanduser: fn(path: Path) -[FS, Env]> Path IOError! {
-    raw: files.expanduser(path.raw)
+/// `target_path` with a leading `~` replaced by the home directory.
+///
+/// ```jet
+/// h: files.home() !! panic("{err}")
+/// (expanduser(of("~/notes")) !! of("")).text() == files.join(h, "notes") // => true
+/// ```
+expanduser: fn(target_path: Path) -[FS, Env]> Path IOError! {
+    raw: files.expanduser(target_path.raw)!
     Ok(Path{raw: raw})
 }
 
-relative_to: fn(path: Path, start: Path) -> Path Never! {
-    Path{raw: files.relative(path.raw, start.raw)}
+/// `target_path` written relative to `start`.
+///
+/// ```jet
+/// relative_to(of("/srv/app/log"), of("/srv")) // => app/log
+/// relative_to(of("/srv/app"), of("/srv/web")) // => ../app
+/// ```
+relative_to: fn(target_path: Path, start: Path) -> Path {
+    Path{raw: files.relative(target_path.raw, start.raw)}
 }
 
-is_relative_to: fn(path: Path, start: Path) -> Bool Never! { is_within(path, start) }
+/// Whether `target_path` lies lexically within `start`, as `Path.is_within` reads it.
+///
+/// ```jet
+/// is_relative_to(of("/srv/app/log"), of("/srv")) // => true
+/// is_relative_to(of("/srv/app"), of("/srv/web")) // => false
+/// ```
+is_relative_to: fn(target_path: Path, start: Path) -> Bool { is_within(target_path, start) }
 
-priv lexical_parts: fn(path: Path) -> [String] Never! {
-    posix: as_posix(path)
+priv lexical_parts: fn(target_path: Path) -> [String] {
+    posix: as_posix(target_path)
     collapsed: files.collapse(posix)
-    if collapsed == "." || collapsed == "" -> return [String]{}
+    if collapsed == "." || collapsed == "" { return [String]{} }
     p: Path{raw: collapsed}
     parts(p)
 }
@@ -249,151 +505,470 @@ priv lexical_parts: fn(path: Path) -> [String] Never! {
 // `/a/b`), and roots (`/`). `Path.is_within` is its public spelling.
 // This is pure lexical comparison and is not symlink truth; canonicalize both
 // paths on the filesystem when symlink identity matters.
-priv is_within: fn(path: Path, base: Path) -> Bool Never! {
-    path_abs: is_absolute(Path{raw: as_posix(path)})
+priv is_within: fn(target_path: Path, base: Path) -> Bool {
+    path_abs: is_absolute(Path{raw: as_posix(target_path)})
     base_abs: is_absolute(Path{raw: as_posix(base)})
-    if path_abs != base_abs -> return false
-    p_parts: lexical_parts(path)
+    if path_abs != base_abs { return false }
+    p_parts: lexical_parts(target_path)
     b_parts: lexical_parts(base)
     // A relative path that escapes above the base (`..`) is never within `.` or a relative root.
-    if !path_abs && b_parts.len() == 0 -> return p_parts.len() == 0 || p_parts[0] != ".."
-    if p_parts.len() < b_parts.len() -> return false
+    if !path_abs && b_parts.len() == 0 { return p_parts.len() == 0 || p_parts[0] != ".." }
+    if p_parts.len() < b_parts.len() { return false }
     loop i in 0..<b_parts.len() {
-        if p_parts[i] != b_parts[i] -> return false
+        if p_parts[i] != b_parts[i] { return false }
     }
     true
 }
 
-match_glob: fn(path: Path, pattern: String) -> Bool Never! { files.fnmatch(name(path), pattern) }
+/// Whether the last part matches the glob `pattern`.
+///
+/// ```jet
+/// match_glob(of("src/main.jet"), "*.jet") // => true
+/// match_glob(of("src/main.c"), "*.jet") // => false
+/// ```
+match_glob: fn(target_path: Path, pattern: String) -> Bool { files.fnmatch(name(target_path), pattern) }
 
-match_path: fn(path: Path, pattern: String) -> Bool Never! {
-    files.fnmatch(as_posix(path), pattern)
+/// Whether the whole path, with `/` separators, matches the glob `pattern`.
+///
+/// ```jet
+/// match_path(of("src/main.jet"), "src/*.jet") // => true
+/// match_path(of("src/main.jet"), "*.jet") // => false
+/// ```
+match_path: fn(target_path: Path, pattern: String) -> Bool {
+    files.fnmatch(as_posix(target_path), pattern)
 }
 
-exists: fn(path: Path) -[FS]> Bool Never! { files.exists(path.raw) }
+/// Whether an entry is at `target_path`, following a final link.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-exists"))
+/// exists(root) // => true
+/// exists(join(root, "missing")) // => false
+/// ```
+exists: fn(target_path: Path) -[FS]> Bool { files.exists(target_path.raw) }
 
-is_dir: fn(path: Path) -[FS]> Bool Never! { files.is_dir(path.raw) }
+/// Whether `target_path` is a directory, following a final link.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-is-dir"))
+/// write_text(join(root, "f"), "") !! panic("{err}")
+/// is_dir(root) // => true
+/// is_dir(join(root, "f")) // => false
+/// ```
+is_dir: fn(target_path: Path) -[FS]> Bool { files.is_dir(target_path.raw) }
 
-is_file: fn(path: Path) -[FS]> Bool Never! { files.is_file(path.raw) }
+/// Whether `target_path` is a regular file, following a final link.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-is-file"))
+/// write_text(join(root, "f"), "") !! panic("{err}")
+/// is_file(join(root, "f")) // => true
+/// is_file(root) // => false
+/// ```
+is_file: fn(target_path: Path) -[FS]> Bool { files.is_file(target_path.raw) }
 
-is_symlink: fn(path: Path) -[FS]> Bool Never! { files.is_symlink(path.raw) }
+/// Whether `target_path` itself is a symbolic link.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-is-symlink"))
+/// symlink_to(join(root, "link"), root) !! panic("{err}")
+/// is_symlink(join(root, "link")) // => true
+/// is_symlink(root) // => false
+/// ```
+is_symlink: fn(target_path: Path) -[FS]> Bool { files.is_symlink(target_path.raw) }
 
-stat: fn(path: Path) -[FS]> Stat IOError! { files.stat(path.raw) }
+/// The entry at `target_path`, following a final link.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-stat"))
+/// write_text(join(root, "f"), "abc") !! panic("{err}")
+/// (stat(join(root, "f")) !! panic("{err}")).size // => 3
+/// stat(join(root, "missing")) == .Err(.NotFound(_)) // => true
+/// ```
+stat: fn(target_path: Path) -[FS]> Stat IOError! { files.stat(target_path.raw, links: None)! }
 
-size: fn(path: Path) -[FS]> Int IOError! {
-    s: files.getsize(path.raw)
+/// The size in bytes of the entry at `target_path`.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-size"))
+/// write_text(join(root, "f"), "abcd") !! panic("{err}")
+/// size(join(root, "f")) !! -1 // => 4
+/// ```
+size: fn(target_path: Path) -[FS]> Int IOError! {
+    s: files.getsize(target_path.raw)!
     Ok(s)
 }
 
-mtime: fn(path: Path) -[FS]> Int IOError! {
-    s: files.getmtime(path.raw)
+/// The modification time of the entry at `target_path`, in milliseconds since the
+/// Unix epoch.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-mtime"))
+/// write_text(join(root, "f"), "") !! panic("{err}")
+/// (mtime(join(root, "f")) !! 0) > 1600000000000 // => true
+/// ```
+mtime: fn(target_path: Path) -[FS]> Int IOError! {
+    s: files.getmtime(target_path.raw)!
     Ok(s)
 }
 
-samefile: fn(a: Path, b: Path) -[FS]> Bool IOError! { files.samefile(a.raw, b.raw) }
+/// Whether `a` and `b` name the same file.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-samefile"))
+/// write_text(join(root, "a"), "") !! panic("{err}")
+/// write_text(join(root, "c"), "") !! panic("{err}")
+/// hardlink_to(join(root, "b"), join(root, "a")) !! panic("{err}")
+/// samefile(join(root, "a"), join(root, "b")) !! false // => true
+/// samefile(join(root, "a"), join(root, "c")) !! true // => false
+/// ```
+samefile: fn(a: Path, b: Path) -[FS]> Bool IOError! { files.samefile(a.raw, b.raw)! }
 
-read_text: fn(path: Path) -[FS]> String IOError! { files.read(path.raw) }
+/// The text of the UTF-8 file at `target_path`.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-read-text"))
+/// write_text(join(root, "f"), "hi") !! panic("{err}")
+/// read_text(join(root, "f")) !! "" // => hi
+/// read_text(join(root, "missing")) == .Err(.NotFound(_)) // => true
+/// ```
+read_text: fn(target_path: Path) -[FS]> String IOError! { files.read(target_path.raw)! }
 
-read_bytes: fn(path: Path) -[FS]> [U8] IOError! { files.read_bytes(path.raw) }
+/// The bytes of the file at `target_path`.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-read-bytes"))
+/// write_bytes(join(root, "f"), [U8]{1, 2}) !! panic("{err}")
+/// (read_bytes(join(root, "f")) !! [U8]{}) == [U8]{1, 2} // => true
+/// ```
+read_bytes: fn(target_path: Path) -[FS]> [U8] IOError! { files.read_bytes(target_path.raw)! }
 
-read_lines: fn(path: Path) -[FS]> [String] IOError! { files.read_lines(path.raw) }
+/// The lines of the text file at `target_path`, without their line ends.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-read-lines"))
+/// write_text(join(root, "f"), "a\nb\n") !! panic("{err}")
+/// (read_lines(join(root, "f")) !! [String]{}) == [String]{"a", "b"} // => true
+/// ```
+read_lines: fn(target_path: Path) -[FS]> [String] IOError! { files.read_lines(target_path.raw)! }
 
-write_text: fn(path: Path, text: String) -[FS]> IOError! { files.write(path.raw, text) }
+/// Replace the file at `target_path` with `text`.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-write-text"))
+/// write_text(join(root, "f"), "old") !! panic("{err}")
+/// write_text(join(root, "f"), "new") !! panic("{err}")
+/// read_text(join(root, "f")) !! "" // => new
+/// ```
+write_text: fn(target_path: Path, text: String) -[FS]> IOError! { files.write(target_path.raw, text)! }
 
-write_bytes: fn(path: Path, bytes: [U8]) -[FS]> IOError! { files.write_bytes(path.raw, bytes) }
+/// Replace the file at `target_path` with `bytes`.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-write-bytes"))
+/// write_bytes(join(root, "f"), [U8]{104, 105}) !! panic("{err}")
+/// read_text(join(root, "f")) !! "" // => hi
+/// ```
+write_bytes: fn(target_path: Path, bytes: [U8]) -[FS]> IOError! { files.write_bytes(target_path.raw, bytes)! }
 
-write_lines: fn(path: Path, lines: [String]) -[FS]> IOError! { files.write_lines(path.raw, lines) }
+/// Replace the file at `target_path` with each line followed by LF.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-write-lines"))
+/// write_lines(join(root, "f"), [String]{"a", "b"}) !! panic("{err}")
+/// (read_text(join(root, "f")) !! "") == "a\nb\n" // => true
+/// ```
+write_lines: fn(target_path: Path, lines: [String]) -[FS]> IOError! { files.write_lines(target_path.raw, lines)! }
 
-append_text: fn(path: Path, text: String) -[FS]> IOError! { files.append_all(path.raw, text) }
+/// Add `text` to the end of the file at `target_path`, creating it when missing.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-append-text"))
+/// append_text(join(root, "f"), "a") !! panic("{err}")
+/// append_text(join(root, "f"), "b") !! panic("{err}")
+/// read_text(join(root, "f")) !! "" // => ab
+/// ```
+append_text: fn(target_path: Path, text: String) -[FS]> IOError! { files.append_all(target_path.raw, text)! }
 
 /// pathlib spelling of `files.create_dir_all`: missing parents are always
-/// created, so `parents` does not change the result.
-mkdir: fn(path: Path, parents: Bool) -[FS]> IOError! { files.create_dir_all(path.raw) }
+/// created, so `create_parents` does not change the result.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-mkdir"))
+/// mkdir(join(root, "a/b"), false) !! panic("{err}")
+/// is_dir(join(root, "a/b")) // => true
+/// ```
+mkdir: fn(target_path: Path, create_parents: Bool) -[FS]> IOError! { files.create_dir_all(target_path.raw)! }
 
-ensure_dir: fn(path: Path) -[FS]> IOError! { files.create_dir_all(path.raw) }
+/// Create the directory `target_path` and its missing parents; an existing one is
+/// kept.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-ensure-dir"))
+/// ensure_dir(join(root, "a/b")) !! panic("{err}")
+/// ensure_dir(join(root, "a/b")) !! panic("{err}")
+/// is_dir(join(root, "a/b")) // => true
+/// ```
+ensure_dir: fn(target_path: Path) -[FS]> IOError! { files.create_dir_all(target_path.raw)! }
 
-rmdir: fn(path: Path) -[FS]> IOError! { files.remove_dir(path.raw) }
+/// Remove the empty directory `target_path`.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-rmdir"))
+/// ensure_dir(join(root, "d")) !! panic("{err}")
+/// rmdir(join(root, "d")) !! panic("{err}")
+/// exists(join(root, "d")) // => false
+/// ```
+rmdir: fn(target_path: Path) -[FS]> IOError! { files.remove_dir(target_path.raw)! }
 
-rmtree: fn(path: Path) -[FS]> IOError! { files.remove_all(path.raw) }
+/// Remove `target_path` and everything below it.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-rmtree"))
+/// ensure_dir(join(root, "tree/sub")) !! panic("{err}")
+/// rmtree(join(root, "tree")) !! panic("{err}")
+/// exists(join(root, "tree")) // => false
+/// ```
+rmtree: fn(target_path: Path) -[FS]> IOError! { files.remove_all(target_path.raw)! }
 
-unlink: fn(path: Path) -[FS]> IOError! { files.remove(path.raw) }
+/// Remove the file or link at `target_path`.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-unlink"))
+/// write_text(join(root, "f"), "") !! panic("{err}")
+/// unlink(join(root, "f")) !! panic("{err}")
+/// exists(join(root, "f")) // => false
+/// unlink(join(root, "f")) == .Err(.NotFound(_)) // => true
+/// ```
+unlink: fn(target_path: Path) -[FS]> IOError! { files.remove(target_path.raw)! }
 
-rename: fn(path: Path, to: Path) -[FS]> IOError! { files.rename(path.raw, to.raw) }
+/// Move `target_path` to `to`.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-rename"))
+/// write_text(join(root, "a"), "x") !! panic("{err}")
+/// rename(join(root, "a"), join(root, "b")) !! panic("{err}")
+/// read_text(join(root, "b")) !! "" // => x
+/// exists(join(root, "a")) // => false
+/// ```
+rename: fn(target_path: Path, to: Path) -[FS]> IOError! { files.rename(target_path.raw, to.raw)! }
 
-replace: fn(path: Path, to: Path) -[FS]> IOError! { files.relocate(path.raw, to.raw) }
+/// Move `target_path` over `to`, replacing it.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-replace"))
+/// write_text(join(root, "a"), "new") !! panic("{err}")
+/// write_text(join(root, "b"), "old") !! panic("{err}")
+/// replace(join(root, "a"), join(root, "b")) !! panic("{err}")
+/// read_text(join(root, "b")) !! "" // => new
+/// ```
+replace: fn(target_path: Path, to: Path) -[FS]> IOError! { files.relocate(target_path.raw, to.raw)! }
 
-touch: fn(path: Path) -[FS]> IOError! { files.touch(path.raw) }
+/// Create the empty file `target_path` and its missing parents; an existing file
+/// is kept.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-touch"))
+/// touch(join(root, "a/f")) !! panic("{err}")
+/// is_file(join(root, "a/f")) // => true
+/// ```
+touch: fn(target_path: Path) -[FS]> IOError! { files.touch(target_path.raw)! }
 
-chmod: fn(path: Path, mode: Int) -[FS]> IOError! { files.set_mode(path.raw, mode) }
+/// Set the permission bits of `target_path` to `mode`.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-chmod"))
+/// write_text(join(root, "f"), "") !! panic("{err}")
+/// chmod(join(root, "f"), 448) !! panic("{err}")
+/// (stat(join(root, "f")) !! panic("{err}")).mode % 512 // => 448
+/// ```
+chmod: fn(target_path: Path, mode: Int) -[FS]> IOError! { files.set_mode(target_path.raw, mode)! }
 
-symlink_to: fn(path: Path, target: Path) -[FS]> IOError! { files.symlink(target.raw, path.raw) }
+/// Make `link` a symbolic link to `target`.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-symlink-to"))
+/// write_text(join(root, "f"), "hi") !! panic("{err}")
+/// symlink_to(join(root, "link"), join(root, "f")) !! panic("{err}")
+/// read_text(join(root, "link")) !! "" // => hi
+/// ```
+symlink_to: fn(link: Path, target: Path) -[FS]> IOError! { files.symlink(target.raw, link.raw)! }
 
-hardlink_to: fn(path: Path, target: Path) -[FS]> IOError! { files.hard_link(target.raw, path.raw) }
+/// Make `link` a hard link to the file `target`.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-hardlink-to"))
+/// write_text(join(root, "f"), "hi") !! panic("{err}")
+/// hardlink_to(join(root, "g"), join(root, "f")) !! panic("{err}")
+/// unlink(join(root, "f")) !! panic("{err}")
+/// read_text(join(root, "g")) !! "" // => hi
+/// ```
+hardlink_to: fn(link: Path, target: Path) -[FS]> IOError! { files.hard_link(target.raw, link.raw)! }
 
-readlink: fn(path: Path) -[FS]> Path IOError! {
-    t: files.read_link(path.raw)
+/// The target text of the symbolic link `link`.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-readlink"))
+/// symlink_to(join(root, "link"), of("target.txt")) !! panic("{err}")
+/// readlink(join(root, "link")) !! of("") // => target.txt
+/// ```
+readlink: fn(link: Path) -[FS]> Path IOError! {
+    t: files.read_link(link.raw)!
     Ok(Path{raw: t})
 }
 
-copy_file: fn(path: Path, to: Path) -[FS]> IOError! { files.copy2(path.raw, to.raw) }
+/// Copy the bytes of `target_path` to `to`, creating missing parents.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-copy-file"))
+/// write_text(join(root, "a"), "x") !! panic("{err}")
+/// copy_file(join(root, "a"), join(root, "new/b")) !! panic("{err}")
+/// read_text(join(root, "new/b")) !! "" // => x
+/// ```
+copy_file: fn(target_path: Path, to: Path) -[FS]> IOError! { files.copy2(target_path.raw, to.raw)! }
 
-copy_into: fn(path: Path, dir: Path) -[FS]> Path IOError! {
-    dest: join(dir, name(path))
-    copied: files.copy2(path.raw, dest.raw)
+/// Copy the file `target_path` into the directory `dir` under its own name; the
+/// answer is the new path.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-copy-into"))
+/// write_text(join(root, "a.txt"), "x") !! panic("{err}")
+/// copied: copy_into(join(root, "a.txt"), join(root, "out")) !! panic("{err}")
+/// name(copied) // => a.txt
+/// read_text(copied) !! "" // => x
+/// ```
+copy_into: fn(target_path: Path, dir: Path) -[FS]> Path IOError! {
+    dest: join(dir, name(target_path))
+    copied: files.copy2(target_path.raw, dest.raw)!
     _: copied
     Ok(dest)
 }
 
-glob: fn(path: Path, pattern: String) -[FS]> [Path] IOError! {
-    full: files.join(path.raw, pattern) ?? ""
-    names: files.glob(full)?("glob")
+/// The paths below `target_path` that match `pattern`, sorted; `*` crosses
+/// separators.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-glob"))
+/// write_text(join(root, "a.txt"), "") !! panic("{err}")
+/// write_text(join(root, "b.md"), "") !! panic("{err}")
+/// found: glob(root, "*.txt") !! panic("{err}")
+/// found.len() // => 1
+/// name(found[0]) // => a.txt
+/// ```
+glob: fn(target_path: Path, pattern: String) -[FS]> [Path] IOError! {
+    full: files.join(target_path.raw, pattern)
+    names: files.glob(full)!("glob")
     ^out: [Path]{}
-    loop n in names -> out.push(Path{raw: n})
+    loop n in names { out.push(Path{raw: n}) }
     Ok(out)
 }
 
-rglob: fn(path: Path, pattern: String) -[FS]> [Path] IOError! {
-    first: files.join(path.raw, "**") ?? ""
-    full: files.join(first, pattern) ?? ""
-    names: files.glob(full)?("glob")
+/// The paths at least one directory below `target_path` that match `pattern`.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-rglob"))
+/// ensure_dir(join(root, "sub/deep")) !! panic("{err}")
+/// write_text(join(root, "sub/deep/c.txt"), "") !! panic("{err}")
+/// found: rglob(root, "*.txt") !! panic("{err}")
+/// found.len() // => 1
+/// name(found[0]) // => c.txt
+/// ```
+rglob: fn(target_path: Path, pattern: String) -[FS]> [Path] IOError! {
+    first: files.join(target_path.raw, "**")
+    full: files.join(first, pattern)
+    names: files.glob(full)!("glob")
     ^out: [Path]{}
-    loop n in names -> out.push(Path{raw: n})
+    loop n in names { out.push(Path{raw: n}) }
     Ok(out)
 }
 
-iterdir: fn(path: Path) -[FS]> [Path] IOError! {
-    entries: files.list_dir(path.raw)
+/// The entries of the directory `target_path`, in name order.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-iterdir"))
+/// write_text(join(root, "b"), "") !! panic("{err}")
+/// write_text(join(root, "a"), "") !! panic("{err}")
+/// entries: iterdir(root) !! panic("{err}")
+/// entries.len() // => 2
+/// name(entries[0]) // => a
+/// ```
+iterdir: fn(target_path: Path) -[FS]> [Path] IOError! {
+    entries: files.list_dir(target_path.raw, matching: None)!
     ^out: [Path]{}
-    loop e in entries -> out.push(Path{raw: e.path})
+    loop e in entries { out.push(Path{raw: e.path}) }
     Ok(out)
 }
 
-walk: fn(path: Path) -[FS]> [Path] IOError! {
+/// Every entry below `target_path`, in walk order.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-walk"))
+/// ensure_dir(join(root, "sub")) !! panic("{err}")
+/// write_text(join(root, "sub/f"), "") !! panic("{err}")
+/// entries: walk(root) !! panic("{err}")
+/// entries.len() // => 2
+/// name(entries[1]) // => f
+/// ```
+walk: fn(target_path: Path) -[FS]> [Path] IOError! {
     ^out: [Path]{}
-    loop entry in files.walk(path.raw, None) {
-        item: entry ?? return Err(err)
+    loop entry in files.walk(target_path.raw, None) {
+        item: entry !! return Err(err)
         out.push(Path{raw: item.path})
     }
     Ok(out)
 }
 
-which: fn(name: String) -[FS, Env]> Path? Never! {
-    found: files.which(name) ?? return None
+/// The first file named `program` in the PATH directories; None when there is
+/// none.
+///
+/// ```jet
+/// name(which("sh") ?? of("")) // => sh
+/// which("doc-example-missing-tool") == None // => true
+/// ```
+which: fn(program: String) -[FS, Env]> Path? {
+    found: files.which(program) ?? return None
     Val(Path{raw: found})
 }
 
-open_read: fn(path: Path) -[FS]> FileReader IOError! { files.open(path.raw) }
+/// A reader over the file at `target_path`.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-open-read"))
+/// write_text(join(root, "f"), "") !! panic("{err}")
+/// open_read(join(root, "f")) == .Ok(_) // => true
+/// open_read(join(root, "missing")) == .Err(.NotFound(_)) // => true
+/// ```
+open_read: fn(target_path: Path) -[FS]> FileReader IOError! { files.open(target_path.raw)! }
 
-open_write: fn(path: Path) -[FS]> FileWriter IOError! { files.create(path.raw) }
+/// A writer that creates or empties the file at `target_path`.
+///
+/// ```jet
+/// root: of(core.testing.temp_dir("path-open-write"))
+/// opened: open_write(join(root, "f")) == .Ok(_)
+/// opened // => true
+/// is_file(join(root, "f")) // => true
+/// ```
+open_write: fn(target_path: Path) -[FS]> FileWriter IOError! { files.create(target_path.raw, mode: None)! }
 
-show: fn(path: Path) -> String Never! { path.raw.copy() }
+/// The path's text as written.
+///
+/// ```jet
+/// show(of("a/./b")) // => a/./b
+/// ```
+show: fn(target_path: Path) -> String { target_path.raw.copy() }
 
-equals: fn(a: Path, b: Path) -> Bool Never! { files.collapse(a.raw) == files.collapse(b.raw) }
+/// Whether `a` and `b` are the same path once collapsed.
+///
+/// ```jet
+/// equals(of("a/./b/"), of("a//b")) // => true
+/// equals(of("a/b"), of("a/c")) // => false
+/// ```
+equals: fn(a: Path, b: Path) -> Bool { files.collapse(a.raw) == files.collapse(b.raw) }
 
-starts_dotdot: fn(text: String) -> Bool {
+priv starts_dotdot: fn(text: String) -> Bool {
     raw: text.bytes()
-    if raw.len() < 2 -> return false
-    if raw[0] != (U8{46}) || raw[1] != (U8{46}) -> return false
+    if raw.len() < 2 { return false }
+    if raw[0] != (U8{46}) || raw[1] != (U8{46}) { return false }
     raw.len() == 2 || raw[2] == (U8{47})
 }
 

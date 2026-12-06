@@ -1,28 +1,45 @@
 use {
     service: core.service
+    tasks: core.tasks
     testing: core.testing
-    time: core.time
 }
 
-worker: fn() {}
+WorkerState: struct {
+    entered: tasks.Semaphore,
+    gate: tasks.Semaphore,
+    out: Sender<String>,
+}
 
-receipt_id: fn(receipt: ^^Delivery) -> Delivery { return receipt }
+worker: fn(state: ^WorkerState, message: String) {
+    state.entered.release()
+    _: state.gate.acquire()
+    state.out.send(message.copy()) !! {}
+}
+
+receipt_id: fn(receipt: ^^Delivery) -> Delivery { receipt }
 
 run: fn() {
-    ^temp: testing.temp_dir("drain-durable")
+    entered: tasks.Semaphore.new(0)
+    gate: tasks.Semaphore.new(0)
+    { sender: tx, receiver: rx }: channel<String>()
+    temp: testing.temp_dir("drain-durable")
     store: Path.from(temp).join("authority.log").to_string()
-    retention: Duration.seconds(86400) ?? panic("retention")
-    ^runtime: service.runtime(store, retention: retention)
+    retention: Duration.seconds(86400) !! panic("retention")
+    runtime: service.runtime(store, retention: retention)
     ^tree: service.tree("drain-durable")
-    endpoint: tree.mailbox_worker("api", worker, capacity: 2) ?? panic("worker")
-    tree.start() ?? panic("start")
-    tree.send(endpoint, "before") ?? panic("before")
-    tree.drain_worker(endpoint) ?? panic("drain")
-    receipt: runtime.send(endpoint, "after", key: "after") ?? panic("send")
+    endpoint: tree.stateful_worker("api", worker, state: WorkerState{entered: entered.copy(), gate: gate.copy(), out: tx}, capacity: 2) !! panic("worker")
+    tree.start() !! panic("start")
+    tree.send(endpoint, "before") !! panic("before")
+    _: entered.acquire()
+    tree.drain_worker(endpoint) !! panic("drain")
+    receipt: runtime.send(endpoint, "after", key: "after") !! panic("send")
     id: receipt_id(receipt)
     print("accepted")
-    print("first:{tree.receive(endpoint) ?? panic("first")}")
-    print("second:{tree.receive(endpoint) ?? panic("second")}")
-    runtime.commit(id) ?? panic("commit")
-    print("generation:{tree.handoff_generation() ?? panic("handoff")}")
+    gate.release()
+    print("first:{rx.receive() !! panic("first")}")
+    _: entered.acquire()
+    gate.release()
+    print("second:{rx.receive() !! panic("second")}")
+    runtime.commit(id) !! panic("commit")
+    print("generation:{tree.handoff_generation() !! panic("handoff")}")
 }

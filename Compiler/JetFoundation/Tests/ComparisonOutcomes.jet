@@ -27,27 +27,27 @@ use {
     ]
 }
 
-outcome_value: fn(observation: ComparisonObservation) -> Dyn Never! {
-    json.parse(observation.raw) ?? panic("comparison outcome observation `{observation.raw}` is not JSON")
+outcome_value: fn(observation: ComparisonObservation) -> Dyn {
+    json.parse(observation.raw) !! panic("comparison outcome observation `{observation.raw}` is not JSON")
 }
 
-outcome_sample: fn(case_id: String, reference: ComparisonObservation, candidate: ComparisonObservation) -> ComparisonSample Never! {
+outcome_sample: fn(case_id: String, reference: ComparisonObservation, candidate: ComparisonObservation) -> ComparisonSample {
     equal: outcome_value(reference).equal_unordered(outcome_value(candidate))
     ComparisonSample{
-        identity: ComparisonIdentity{case_id: case_id, input_id: "input-{case_id}", seed: None, source: "fixture", tool: "test", target: "host"},
-        reference: reference,
-        candidate: candidate,
+        identity: ComparisonIdentity{case_id: case_id.copy(), input_id: "input-{case_id}", seed: None, source: "fixture", tool: "test", target: "host"},
+        reference: reference.copy(),
+        candidate: candidate.copy(),
         reference_replay: None,
         candidate_replay: None,
         declared_equal: Val(equal),
     }
 }
 
-outcome_value_sample: fn(case_id: String, reference: String, candidate: String) -> ComparisonSample Never! {
+outcome_value_sample: fn(case_id: String, reference: String, candidate: String) -> ComparisonSample {
     outcome_sample(case_id, comparison_observation_value(reference), comparison_observation_value(candidate))
 }
 
-outcome_with_replays: fn(sample: ComparisonSample, reference: String, candidate: String) -> ComparisonSample Never! {
+outcome_with_replays: fn(sample: ComparisonSample, reference: String, candidate: String) -> ComparisonSample {
     ^result: sample
     result.reference_replay = Val(comparison_observation_value(reference))
     result.candidate_replay = Val(comparison_observation_value(candidate))
@@ -55,22 +55,22 @@ outcome_with_replays: fn(sample: ComparisonSample, reference: String, candidate:
 }
 
 // The text of the assertion failure, or "" when the record passes.
-outcome_failure: fn(record: ComparisonRecord) -> String Never! {
+outcome_failure: fn(record: ComparisonRecord) -> String {
     if comparison_record_assert_equal(record) == {
         .Ok(_) -> ""
         .Err(error) -> comparison_assertion_error_text(error)
     }
 }
 
-outcome_invalid: fn(record: ComparisonRecord) -> String Never! {
+outcome_invalid: fn(record: ComparisonRecord) -> String {
     if comparison_record_validate(record) == {
         .Ok(_) -> ""
         .Err(error) -> error.message
     }
 }
 
-outcome_case: fn(sample: ComparisonSample?) -> String Never! {
-    found: sample ?? return "none"
+outcome_case: fn(sample: ComparisonSample?) -> String {
+    found: sample.copy() ?? return "none"
     found.identity.case_id
 }
 
@@ -109,14 +109,14 @@ outcome_case: fn(sample: ComparisonSample?) -> String Never! {
 }
 
 #Test("comparison outcome: no record claims universal proof, and a matched record needs cases and no discards") {
-    ^matched: testing_compare_samples(ObservationRelation.TypedEquality, [ComparisonSample]{outcome_value_sample("a", "1", "1")})
+    matched: testing_compare_samples(ObservationRelation.TypedEquality, [ComparisonSample]{outcome_value_sample("a", "1", "1")})
     assert(!matched.universal_proof, "equal samples are not a universal proof")
     assert_eq(outcome_invalid(matched), "")
     assert_eq(outcome_failure(matched), "")
-    ^claimed: matched
+    ^claimed: matched.copy()
     claimed.universal_proof = true
     assert_eq(outcome_invalid(claimed), "comparison records cannot claim universal proof")
-    ^hollow: matched
+    ^hollow: matched.copy()
     hollow.samples = [ComparisonSample]{}
     assert_eq(outcome_invalid(hollow), "matched comparison records require non-empty samples and no discarded cases")
     assert(outcome_failure(hollow) != "", "a matched record without cases passed")
@@ -128,7 +128,7 @@ outcome_case: fn(sample: ComparisonSample?) -> String Never! {
 
 #Test("comparison outcome: an observation that changes on replay is contamination, ahead of any mismatch") {
     steady: outcome_with_replays(outcome_value_sample("a", "1", "1"), "1", "1")
-    assert(testing_compare_samples(ObservationRelation.TypedEquality, [ComparisonSample]{steady}).status == ComparisonStatus.Matched, "stable replays match")
+    assert(testing_compare_samples(ObservationRelation.TypedEquality, [ComparisonSample]{steady.copy()}).status == ComparisonStatus.Matched, "stable replays match")
     drifting: outcome_with_replays(outcome_value_sample("b", "1", "1"), "2", "1")
     reference: testing_compare_samples(ObservationRelation.TypedEquality, [ComparisonSample]{steady, drifting})
     assert(reference.status == ComparisonStatus.Contaminated, "a changed reference replay is contamination")
@@ -149,8 +149,8 @@ outcome_case: fn(sample: ComparisonSample?) -> String Never! {
     passing: [ComparisonSample]{outcome_value_sample("passing", "[1]", "[1]")}
     drifting: [ComparisonSample]{outcome_with_replays(outcome_value_sample("drifting", "[7]", "[8]"), "[9]", "[8]")}
     short: [ComparisonSample]{outcome_value_sample("short", "[7]", "[8]")}
-    assert_eq(outcome_case(testing_reduce_mismatch(original, [[ComparisonSample]]{passing, drifting, short})), "short")
-    assert_eq(outcome_case(testing_reduce_mismatch(original, [[ComparisonSample]]{passing, drifting})), "long")
+    assert_eq(outcome_case(testing_reduce_mismatch(original, [[ComparisonSample]]{passing.copy(), drifting.copy(), short.copy()})), "short")
+    assert_eq(outcome_case(testing_reduce_mismatch(original, [[ComparisonSample]]{passing.copy(), drifting})), "long")
     assert_eq(outcome_case(testing_reduce_mismatch(original, [[ComparisonSample]]{})), "long")
     matched: testing_compare_samples(ObservationRelation.TypedEquality, passing)
     assert_eq(outcome_case(testing_reduce_mismatch(matched, [[ComparisonSample]]{short})), "none")
@@ -165,7 +165,7 @@ outcome_case: fn(sample: ComparisonSample?) -> String Never! {
     same: [ComparisonSample]{outcome_sample("same", reference, reference)}
     // Equal values whose effects are still out of order keep the mismatch.
     kept: [ComparisonSample]{outcome_sample("kept", reference, swapped)}
-    assert_eq(outcome_case(testing_reduce_mismatch(original, [[ComparisonSample]]{same, kept})), "kept")
+    assert_eq(outcome_case(testing_reduce_mismatch(original, [[ComparisonSample]]{same, kept.copy()})), "kept")
     // Under typed equality the same pair would match: the relation is what decides.
     assert(testing_compare_samples(ObservationRelation.TypedEquality, kept).status == ComparisonStatus.Matched, "typed equality ignores effects")
 
@@ -175,6 +175,6 @@ outcome_case: fn(sample: ComparisonSample?) -> String Never! {
     assert(failing.status == ComparisonStatus.Mismatch, "a different typed failure mismatches")
     agree: [ComparisonSample]{outcome_sample("agree", refused, refused)}
     differ: [ComparisonSample]{outcome_sample("differ", refused, denied)}
-    assert_eq(outcome_case(testing_reduce_mismatch(failing, [[ComparisonSample]]{agree, differ})), "differ")
+    assert_eq(outcome_case(testing_reduce_mismatch(failing, [[ComparisonSample]]{agree.copy(), differ})), "differ")
     assert_eq(outcome_case(testing_reduce_mismatch(failing, [[ComparisonSample]]{agree})), "long")
 }

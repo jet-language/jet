@@ -28,40 +28,40 @@ JetDriverSettingWriter: struct {
 // package's `build: fn` contributed (the lock's environment-layer rows); and
 // each `--set`. The entry package writes a dependency's setting by its
 // qualified name (jet_driver_setting_name).
-jet_driver_setting_writers: fn(load: JetDriverLoadResult, package: JetDriverPackageInfo, setting: JetDriverPackageSetting, request: JetDriverCompileRequest) -> [JetDriverSettingWriter] Never! {
+jet_driver_setting_writers: fn(load: JetDriverLoadResult, package: JetDriverPackageInfo, setting: JetDriverPackageSetting, request: JetDriverCompileRequest) -> [JetDriverSettingWriter] {
     name: jet_driver_setting_name(load, package, setting)
     key: "Build.Settings.{name}"
     no_site: Span{start: 0, end: 0}
     ^writers: [JetDriverSettingWriter]{}
     writers.push(jet_driver_setting_writer(key, setting.ty, setting.default, ContributionLayer.Declaration, SourceScope.Package, "{jet_driver_writer_label(load, package)}:settings.{setting.name} (default)", None, package.manifest_path ?? "", setting.span))
     if package.identity != load.package_identity {
-        jet_driver_entry_setting_writers(load, package, setting, key, ContributionLayer.DependencyEntry, writers)
-        jet_driver_entry_setting_writers(load, package, setting, key, ContributionLayer.RootEntry, writers)
+        jet_driver_entry_setting_writers(load, package, setting, key, ContributionLayer.DependencyEntry, ^writers)
+        jet_driver_entry_setting_writers(load, package, setting, key, ContributionLayer.RootEntry, ^writers)
     }
     loop entry in load.packages {
-        if entry.identity != load.package_identity -> next
+        if entry.identity != load.package_identity { skip }
         manifest: jet_driver_manifest_label(entry)
         loop given in entry.profile_settings {
-            if given.profile != request.profile || given.name != name -> next
+            if given.profile != request.profile || given.name != name { skip }
             writers.push(jet_driver_setting_writer(key, setting.ty, given.value, ContributionLayer.OptimizationBundle, SourceScope.Package, "{manifest}:build.{request.profile}.settings.{name}", None, entry.manifest_path ?? "", given.span))
         }
         if package.identity == load.package_identity {
             loop given in request.output_settings {
-                if given.name != name -> next
+                if given.name != name { skip }
                 writers.push(jet_driver_setting_writer(key, setting.ty, given.value, ContributionLayer.Output, SourceScope.Package, "build: fn:{request.output}.options.settings.{name}", None, "", no_site))
             }
         }
         loop contribution in request.build_contributions {
             if contribution.package != entry.name || contribution.key != key || contribution.layer != "environment" {
-                next
+                skip
             }
-            text: jet_driver_locked_setting_text(contribution.value) ?? next
-            reason: if contribution.reason == "" -> String?{None} else -> Val(contribution.reason)
+            text: jet_driver_locked_setting_text(contribution.value) ?? skip
+            reason: if contribution.reason == "" { String?{None} } else { Val(contribution.reason.copy()) }
             writers.push(jet_driver_setting_writer(key, setting.ty, text, ContributionLayer.Environment, jet_driver_source_scope(contribution.scope), contribution.source, reason, "", no_site))
         }
     }
     loop override in request.setting_overrides {
-        if override.name != name -> next
+        if override.name != name { skip }
         writers.push(jet_driver_setting_writer(key, setting.ty, override.value, ContributionLayer.CommandLine, SourceScope.Package, "command line:--set {override.name}={override.value}", None, "", no_site))
     }
     writers
@@ -73,13 +73,13 @@ jet_driver_setting_writers: fn(load: JetDriverLoadResult, package: JetDriverPack
 // `DependencyEntry` layer.
 jet_driver_entry_setting_writers: fn(load: JetDriverLoadResult, package: JetDriverPackageInfo, setting: JetDriverPackageSetting, key: String, layer: ContributionLayer, writers: ^[JetDriverSettingWriter]) {
     loop declarer in load.packages {
-        declarer_layer: if declarer.identity == load.package_identity -> ContributionLayer.RootEntry else -> ContributionLayer.DependencyEntry
-        if declarer_layer != layer -> next
+        declarer_layer: if declarer.identity == load.package_identity { ContributionLayer.RootEntry } else { ContributionLayer.DependencyEntry }
+        if declarer_layer != layer { skip }
         label: jet_driver_writer_label(load, declarer)
         loop dependency in declarer.dependencies {
-            if dependency.target_root_index != package.root_index -> next
+            if dependency.target_root_index != package.root_index { skip }
             loop given in dependency.settings {
-                if given.name != setting.name -> next
+                if given.name != setting.name { skip }
                 writers.push(jet_driver_setting_writer(key, setting.ty, given.value, layer, SourceScope.Package, "{label}:deps.{dependency.name}.settings.{given.name}", None, dependency.source_path, given.span))
             }
         }
@@ -89,16 +89,16 @@ jet_driver_entry_setting_writers: fn(load: JetDriverLoadResult, package: JetDriv
 // A declared setting's name as the entry package writes it: its own
 // settings bare (`loud`), and a dependency's qualified by that dependency's
 // name (`tool.loud`), in a profile, `b.contribute` and `--set` alike.
-jet_driver_setting_name: fn(load: JetDriverLoadResult, package: JetDriverPackageInfo, setting: JetDriverPackageSetting) -> String Never! {
-    if package.identity == load.package_identity -> return setting.name.copy()
+jet_driver_setting_name: fn(load: JetDriverLoadResult, package: JetDriverPackageInfo, setting: JetDriverPackageSetting) -> String {
+    if package.identity == load.package_identity { return setting.name.copy() }
     "{package.name}.{setting.name}"
 }
 
 // The file a writer of `package` sits in, as its chain names it: the entry
 // package's manifest label, and a dependency's manifest from the entry
 // package's root (`../tool/package.jet`), so two packages' writers differ.
-jet_driver_writer_label: fn(load: JetDriverLoadResult, package: JetDriverPackageInfo) -> String Never! {
-    if package.identity == load.package_identity -> return jet_driver_manifest_label(package)
+jet_driver_writer_label: fn(load: JetDriverLoadResult, package: JetDriverPackageInfo) -> String {
+    if package.identity == load.package_identity { return jet_driver_manifest_label(package) }
     path: package.manifest_path ?? return jet_driver_manifest_label(package)
     loop entry in load.packages {
         if entry.identity == load.package_identity {
@@ -116,7 +116,7 @@ JetDriverSettingTarget: struct {
     setting: Int,
 }
 
-jet_driver_setting_target: fn(load: JetDriverLoadResult, name: String) -> JetDriverSettingTarget? Never! {
+jet_driver_setting_target: fn(load: JetDriverLoadResult, name: String) -> JetDriverSettingTarget? {
     loop (package_index, package) in load.packages {
         loop (setting_index, setting) in package.settings {
             if jet_driver_setting_name(load, package, setting) == name {
@@ -127,10 +127,10 @@ jet_driver_setting_target: fn(load: JetDriverLoadResult, name: String) -> JetDri
     None
 }
 
-jet_driver_setting_writer: fn(key: String, ty: String, text: String, layer: ContributionLayer, scope: SourceScope, source: String, reason: String?, file: String, span: Span) -> JetDriverSettingWriter Never! {
+jet_driver_setting_writer: fn(key: String, ty: String, text: String, layer: ContributionLayer, scope: SourceScope, source: String, reason: String?, file: String, span: Span) -> JetDriverSettingWriter {
     ^contribution: FactContribution.new(key, jet_driver_setting_fact_value(ty, text), scope, layer, source)
-    contribution.reason = reason
-    JetDriverSettingWriter{contribution: contribution, text: text, file: file, span: span}
+    contribution.reason = reason.copy()
+    JetDriverSettingWriter{contribution: contribution, text: text.copy(), file: file.copy(), span: span}
 }
 
 // `setting` as the build reads it: the text of the writer the contribution
@@ -138,29 +138,29 @@ jet_driver_setting_writer: fn(key: String, ty: String, text: String, layer: Cont
 // selected one marked. A chain the law refuses is reported before any compile
 // reads it (jet_driver_setting_writer_diagnostics); its last writer stands
 // in.
-jet_driver_setting_effective: fn(setting: JetDriverPackageSetting, writers: [JetDriverSettingWriter]) -> SemaBuildSetting Never! {
+jet_driver_setting_effective: fn(setting: JetDriverPackageSetting, writers: [JetDriverSettingWriter]) -> SemaBuildSetting {
     if writers.len() == 0 {
-        return SemaBuildSetting{name: setting.name, ty: setting.ty, value: setting.default, default: setting.default, contributions: [SemaSettingContribution]{}}
+        return SemaBuildSetting{name: setting.name.copy(), ty: setting.ty.copy(), value: setting.default.copy(), default: setting.default.copy(), contributions: [SemaSettingContribution]{}}
     }
     at: jet_driver_setting_selected(writers)
-    rows: loop (index, writer) in writers -> SemaSettingContribution{value: writer.text, file: writer.file, span: writer.span, kind: jet_driver_setting_contribution_kind(writer.contribution.layer), selected: index == at}
-    SemaBuildSetting{name: setting.name, ty: setting.ty, value: writers[at].text, default: setting.default, contributions: rows}
+    rows: [loop (index, writer) in writers { SemaSettingContribution{value: writer.text.copy(), file: writer.file.copy(), span: writer.span, kind: jet_driver_setting_contribution_kind(writer.contribution.layer), selected: index == at} }]
+    SemaBuildSetting{name: setting.name.copy(), ty: setting.ty.copy(), value: writers[at].text.copy(), default: setting.default.copy(), contributions: rows}
 }
 
 // The index in `writers` of the writer the contribution law selects. When
 // the law refuses the chain, its last writer stands in (the refusal is
 // reported by jet_driver_setting_writer_diagnostics).
-jet_driver_setting_selected: fn(writers: [JetDriverSettingWriter]) -> Int Never! {
+jet_driver_setting_selected: fn(writers: [JetDriverSettingWriter]) -> Int {
     ^contributions: [FactContribution]{}
-    loop writer in writers -> contributions.push(writer.contribution)
+    loop writer in writers { contributions.push(writer.contribution.copy()) }
     jet_driver_contribution_selected(contributions) ?? writers.len() - 1
 }
 
 // The index in `contributions` of the one the contribution law selects, the
 // last when the law resolves no fact; None when the law refuses the chain.
-jet_driver_contribution_selected: fn(contributions: [FactContribution]) -> Int? Never! {
+jet_driver_contribution_selected: fn(contributions: [FactContribution]) -> Int? {
     ^at: contributions.len() - 1
-    if at < 0 -> return Val(at)
+    if at < 0 { return Val(at) }
     if pkg_fact_resolve(FactKey.new(contributions[0].key), contributions) == {
         .Ok(resolved) -> {
             if resolved == .Val(fact) {
@@ -185,21 +185,21 @@ jet_driver_contribution_selected: fn(contributions: [FactContribution]) -> Int? 
 // entry package's build rows (jet_cli_record_build_contributions), so they
 // stay the same whatever profile or `--set` a run takes. A load that fails,
 // or a chain the law refuses, records none; the compile reports why.
-jet_driver_overridden_entry_writers: fn(request: JetDriverCompileRequest) -> [FactContribution] Never! {
+jet_driver_overridden_entry_writers: fn(request: JetDriverCompileRequest) -> [FactContribution] {
     ^overridden: [FactContribution]{}
-    load: jet_driver_load_reach(request, false) ?? return overridden
-    if !load.complete || jet_driver_has_errors(load.diagnostics) -> return overridden
+    load: jet_driver_load_reach(request, false) !! return overridden
+    if !load.complete || jet_driver_has_errors(load.diagnostics) { return overridden }
     loop package in load.packages {
-        if package.identity == load.package_identity -> next
+        if package.identity == load.package_identity { skip }
         loop setting in package.settings {
             ^contributions: [FactContribution]{}
             writers: jet_driver_setting_writers(load, package, setting, request)
             loop writer in writers.move() {
                 layer: writer.contribution.layer
-                if layer != .Declaration && layer != .DependencyEntry && layer != .RootEntry -> next
+                if layer != .Declaration && layer != .DependencyEntry && layer != .RootEntry { skip }
                 contributions.push(writer.contribution.move())
             }
-            at: jet_driver_contribution_selected(contributions) ?? next
+            at: jet_driver_contribution_selected(contributions) ?? skip
             loop (index, contribution) in contributions.move() {
                 if index != at && contribution.layer != .Declaration {
                     overridden.push(contribution.with_reason("overridden by a more explicit entry"))
@@ -216,40 +216,40 @@ jet_driver_overridden_entry_writers: fn(request: JetDriverCompileRequest) -> [Fa
 // a contribution), or a `--set`. An entry's value counts as `Declaration`;
 // reflection lists only the entry package's own settings, which no entry
 // writes.
-jet_driver_setting_contribution_kind: fn(layer: ContributionLayer) -> String Never! {
-    if layer == .OptimizationBundle -> return "Profile"
-    if layer == .Output || layer == .Environment -> return "Build"
-    if layer == .CommandLine -> return "CommandLine"
+jet_driver_setting_contribution_kind: fn(layer: ContributionLayer) -> String {
+    if layer == .OptimizationBundle { return "Profile" }
+    if layer == .Output || layer == .Environment { return "Build" }
+    if layer == .CommandLine { return "CommandLine" }
     "Declaration"
 }
 
 // A declared setting's text as the contribution law compares and prints it,
 // read by its declared type as sema reads it. Text sema would refuse stays
 // text; sema reports it where the setting is read.
-jet_driver_setting_fact_value: fn(ty: String, text: String) -> FactValue Never! {
+jet_driver_setting_fact_value: fn(ty: String, text: String) -> FactValue {
     raw: text.trim()
     declared: ty.trim()
-    if declared == "Bool" {
-        if raw == "true" -> return FactValue.Bool{value: true}
-        if raw == "false" -> return FactValue.Bool{value: false}
-        return FactValue.Text{value: raw}
+    if declared.copy() == "Bool" {
+        if raw.copy() == "true" { return FactValue.Bool{value: true} }
+        if raw.copy() == "false" { return FactValue.Bool{value: false} }
+        return FactValue.Text{value: raw.copy()}
     }
-    if declared == "Int" {
-        number: Int.parse(raw) ?? return FactValue.Text{value: raw}
+    if declared.copy() == "Int" {
+        number: Int.parse(raw.copy()) !! return FactValue.Text{value: raw.copy()}
         return FactValue.Int{value: number}
     }
-    if declared == "String" -> return FactValue.Text{value: jet_driver_setting_unquoted(raw, "\"")}
-    if declared == "Char" {
-        body: jet_driver_setting_unquoted(raw, "'")
+    if declared.copy() == "String" { return FactValue.Text{value: jet_driver_setting_unquoted(raw.copy(), "\"")} }
+    if declared.copy() == "Char" {
+        body: jet_driver_setting_unquoted(raw.copy(), "'")
         ^chars: [Char]{}
-        loop ch in body.chars() -> chars.push(ch)
-        if chars.len() == 1 -> return FactValue.Char{value: chars[0]}
-        return FactValue.Text{value: raw}
+        loop ch in body.chars() { chars.push(ch) }
+        if chars.len() == 1 { return FactValue.Char{value: chars[0]} }
+        return FactValue.Text{value: raw.copy()}
     }
     FactValue.Enum{variant: raw.removeprefix(".").trim()}
 }
 
-jet_driver_setting_unquoted: fn(raw: String, quote: String) -> String Never! {
+jet_driver_setting_unquoted: fn(raw: String, quote: String) -> String {
     if raw.len() >= 2 && raw.starts_with(quote) && raw.ends_with(quote) {
         return raw.slice(1..<raw.len() - 1)
     }
@@ -257,7 +257,7 @@ jet_driver_setting_unquoted: fn(raw: String, quote: String) -> String Never! {
 }
 
 // The lock's spelling of a writer's scope (SourceScope.name).
-jet_driver_source_scope: fn(name: String) -> SourceScope Never! {
+jet_driver_source_scope: fn(name: String) -> SourceScope {
     if name == {
         "file" -> SourceScope.File
         "module" -> SourceScope.Module
@@ -270,18 +270,18 @@ jet_driver_source_scope: fn(name: String) -> SourceScope Never! {
 
 // The file a package's facts are written in: `package.jet`, or the carrier
 // of an inline `package: { … }` block.
-jet_driver_manifest_label: fn(package: JetDriverPackageInfo) -> String Never! {
+jet_driver_manifest_label: fn(package: JetDriverPackageInfo) -> String {
     path: package.manifest_path ?? return "package.jet"
-    if !package.inline_package -> return "package.jet"
+    if !package.inline_package { return "package.jet" }
     segments: path.split("/").to_list()
-    segments[segments.len() - 1]
+    segments[segments.len() - 1].copy()
 }
 
 // The row of `load.packages` that is the entry package, None for a
 // manifest-less source.
-jet_driver_entry_package: fn(load: JetDriverLoadResult) -> Int? Never! {
+jet_driver_entry_package: fn(load: JetDriverLoadResult) -> Int? {
     loop (at, package) in load.packages {
-        if package.identity == load.package_identity -> return Val(at)
+        if package.identity == load.package_identity { return Val(at) }
     }
     None
 }
@@ -292,28 +292,28 @@ jet_driver_entry_package: fn(load: JetDriverLoadResult) -> Int? Never! {
 // `--set` or profile values for one setting, or two dependency entries that
 // disagree with no more explicit writer. Every compile checks every chain,
 // `--set` or not. Empty when every writer stands.
-jet_driver_setting_writer_diagnostics: fn(load: JetDriverLoadResult, request: JetDriverCompileRequest) -> [Diagnostic] Never! {
+jet_driver_setting_writer_diagnostics: fn(load: JetDriverLoadResult, request: JetDriverCompileRequest) -> [Diagnostic] {
     ^diagnostics: [Diagnostic]{}
     loop override in request.setting_overrides {
-        if jet_driver_setting_target(load, override.name) != None -> next
+        if jet_driver_setting_target(load, override.name) != None { skip }
         writer: "`--set {override.name}={override.value}`"
-        fix: if override.name.contains(".") -> "write one of that dependency's settings, or drop the `--set`" else -> "add `{override.name}: Type = default` to the `settings: {{ … }}` block in `package.jet`, or drop the `--set`"
+        fix: if override.name.contains(".") { "write one of that dependency's settings, or drop the `--set`" } else { "add `{override.name}: Type = default` to the `settings: {{ … }}` block in `package.jet`, or drop the `--set`" }
         diagnostics.push(jet_driver_diagnostic_without_span("E0302", "`#build.settings.{override.name}` is undeclared", jet_driver_undeclared_setting_why(load, override.name, writer), fix))
     }
     // The loader checks a profile's own setting names; a dependency's waits
     // for its package (jet_driver_check_profile_settings).
     loop root in load.packages {
-        if root.identity != load.package_identity -> next
+        if root.identity != load.package_identity { skip }
         loop given in root.profile_settings {
             if !given.name.contains(".") || jet_driver_setting_target(load, given.name) != None {
-                next
+                skip
             }
             diagnostics.push(jet_driver_diagnostic_without_span("E0302", "`#build.settings.{given.name}` is undeclared", jet_driver_undeclared_setting_why(load, given.name, "build profile `{given.profile}`"), "write one of that dependency's settings, as `dependency.setting`"))
         }
     }
     loop package in load.packages {
         loop setting in package.settings {
-            contributions: loop writer in jet_driver_setting_writers(load, package, setting, request) -> writer.contribution
+            contributions: [loop writer in jet_driver_setting_writers(load, package, setting, request) { writer.contribution }]
             if pkg_fact_resolve(FactKey.new("Build.Settings.{jet_driver_setting_name(load, package, setting)}"), contributions) == .Err(error) {
                 diagnostics.push(jet_driver_fact_error_diagnostic(error))
             }
@@ -324,7 +324,7 @@ jet_driver_setting_writer_diagnostics: fn(load: JetDriverLoadResult, request: Je
 
 // Why a written setting name (`--set`, a profile) is undeclared, as
 // `writer` gives it: for `tool.lound`, what dependency `tool` does declare.
-jet_driver_undeclared_setting_why: fn(load: JetDriverLoadResult, name: String, writer: String) -> String Never! {
+jet_driver_undeclared_setting_why: fn(load: JetDriverLoadResult, name: String, writer: String) -> String {
     parts: name.split(".").to_list()
     if parts.len() == 1 {
         return "{writer} gives it a value, but `package.jet` declares no such setting"
@@ -339,18 +339,18 @@ jet_driver_undeclared_setting_why: fn(load: JetDriverLoadResult, name: String, w
 
 // The settings a package declares, as a message lists them: "`loud`,
 // `fast`", or "no settings".
-jet_driver_setting_names_text: fn(settings: [JetDriverPackageSetting]) -> String Never! {
-    if settings.len() == 0 -> return "no settings"
+jet_driver_setting_names_text: fn(settings: [JetDriverPackageSetting]) -> String {
+    if settings.len() == 0 { return "no settings" }
     ^names: [String]{}
-    loop setting in settings -> names.push("`{setting.name}`")
+    loop setting in settings { names.push("`{setting.name}`") }
     names.join(", ")
 }
 
 // Whether `text` reads as a value of declared type `ty`
 // (jet_driver_setting_fact_value). An enum's variants are checked where the
 // setting is read.
-jet_driver_setting_text_fits: fn(ty: String, text: String) -> Bool Never! {
-    if ty.trim() == "String" -> return true
+jet_driver_setting_text_fits: fn(ty: String, text: String) -> Bool {
+    if ty.trim() == "String" { return true }
     if jet_driver_setting_fact_value(ty, text) == {
         .Text(_) -> false
         .Bool(_) | .Int(_) | .Char(_) | .Enum(_) | .OptionalText(_) | .Policy(_) -> true
@@ -368,8 +368,8 @@ JetDriverBuildFactExplanation: struct {
 // `Build.Settings.tls`, ...) for `request`: the same writers the compile's
 // build snapshot folds (jet_driver_build_facts), resolved through the
 // contribution law and recorded as the build-fact producer's derivation.
-jet_driver_explain_build_fact: fn(request: JetDriverCompileRequest, key: String) -> JetDriverBuildFactExplanation {
-    ^load: jet_driver_load_reach(request, false)
+jet_driver_explain_build_fact: fn(request: JetDriverCompileRequest, key: String) -> JetDriverBuildFactExplanation Err! {
+    load: jet_driver_load_reach(request, false)!
     if !load.complete || jet_driver_has_errors(load.diagnostics) {
         return JetDriverBuildFactExplanation{derivation: None, diagnostics: load.diagnostics}
     }
@@ -378,7 +378,7 @@ jet_driver_explain_build_fact: fn(request: JetDriverCompileRequest, key: String)
         return JetDriverBuildFactExplanation{derivation: None, diagnostics: refusals}
     }
     ^diagnostics: [Diagnostic]{}
-    target: jet_driver_selected_target_machine(request, diagnostics) ?? return JetDriverBuildFactExplanation{derivation: None, diagnostics: diagnostics}
+    target: jet_driver_selected_target_machine(request, ^diagnostics) ?? return JetDriverBuildFactExplanation{derivation: None, diagnostics: diagnostics}
     facts: jet_driver_build_facts(load, request, target)
     package: jet_driver_entry_package(load)
     ^contributions: [FactContribution]{}
@@ -399,7 +399,7 @@ jet_driver_explain_build_fact: fn(request: JetDriverCompileRequest, key: String)
     }
     if pkg_fact_resolve(FactKey.new(key), contributions) == {
         .Ok(resolved) -> {
-            derivation: if resolved == .Val(fact) -> Val(jet_driver_build_fact_derivation(fact, request.profile, target.triple)) else -> None
+            derivation: if resolved == .Val(fact) { Val(jet_driver_build_fact_derivation(fact, request.profile, target.triple)) } else { None }
             return JetDriverBuildFactExplanation{derivation: derivation, diagnostics: [Diagnostic]{}}
         }
         .Err(error) -> return JetDriverBuildFactExplanation{derivation: None, diagnostics: [Diagnostic]{jet_driver_fact_error_diagnostic(error)}}
@@ -410,10 +410,10 @@ jet_driver_explain_build_fact: fn(request: JetDriverCompileRequest, key: String)
 // the fact, its claim the folded value, its premises each writer by layer and
 // source, and its payload every writer's line in the order the contribution
 // law ranked it, which the sorted premises cannot keep.
-jet_driver_build_fact_derivation: fn(fact: EffectiveFact, profile: String, triple: String) -> DerivationRecord Never! {
+jet_driver_build_fact_derivation: fn(fact: EffectiveFact, profile: String, triple: String) -> DerivationRecord {
     lines: fact.explain().split("\n").to_list()
-    writers: loop index in 1..<lines.len() -> lines[index].removeprefix("  ")
-    premises: loop contribution in fact.provenance -> "{contribution.layer.name()}:{contribution.source}"
+    writers: [loop index in 1..<lines.len() { lines[index].removeprefix("  ") }]
+    premises: [loop contribution in fact.provenance { "{contribution.layer.name()}:{contribution.source}" }]
     record: derivation_record(fact.key.name, lines[0], "jet-driver", DerivationMethod.StaticDerivation, "build-fact-chain", premises, derivation_identity("", profile, "", triple))
     derivation_record_with_payload(record, DerivationPayload.BuildFactChain{writers: writers})
 }
@@ -422,7 +422,7 @@ jet_driver_build_fact_derivation: fn(fact: EffectiveFact, profile: String, tripl
 // writers sit in the manifest, the lock or on the command line, never at a
 // span of the entry file, so the report carries no span; it names each
 // writer by its source instead.
-jet_driver_fact_error_diagnostic: fn(error: FactError) -> Diagnostic Never! {
+jet_driver_fact_error_diagnostic: fn(error: FactError) -> Diagnostic {
     if error == .Conflict(key, layer, first, second) {
         return jet_driver_diagnostic_without_span("E3521", "fact `{key}` has conflicting values at the {layer.name()} layer", "`{first.source}` writes {first.value.display()}; `{second.source}` writes {second.value.display()}", "make same-layer writers agree, or move one value to a more explicit contribution layer")
     }
@@ -437,44 +437,44 @@ jet_driver_fact_error_diagnostic: fn(error: FactError) -> Diagnostic Never! {
 // (`<target>`) and the machine running the build its own OS and architecture
 // (`<host>`); the lock's `[build.stamp]` supplies the stamp; `--profile`
 // is the command-line writer of the profile.
-jet_driver_fixed_fact_writers: fn(key: String, facts: SemaBuildFacts, machine: TargetMachine, load: JetDriverLoadResult, package: Int?, request: JetDriverCompileRequest) -> [FactContribution] Never! {
-    manifest: if package == .Val(at) && load.packages[at].manifest_path != None -> Val(jet_driver_manifest_label(load.packages[at])) else -> String?{None}
-    declared_version: if package == .Val(at) -> load.packages[at].version else -> String?{None}
+jet_driver_fixed_fact_writers: fn(key: String, facts: SemaBuildFacts, machine: TargetMachine, load: JetDriverLoadResult, package: Int?, request: JetDriverCompileRequest) -> [FactContribution] {
+    manifest: if package == .Val(at) && load.packages[at].manifest_path != None { Val(jet_driver_manifest_label(load.packages[at])) } else { String?{None} }
+    declared_version: if package == .Val(at) { load.packages[at].version.copy() } else { String?{None} }
     stamped: request.build_stamp != None
     if key == {
         "Build.Package.Name" -> {
-            source: if manifest == .Val(label) -> "{label}:name" else -> "<source>"
-            return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.package_name}, source)}
+            source: if manifest == .Val(label) { "{label}:name" } else { "<source>" }
+            return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.package_name.copy()}, source)}
         }
         "Build.Package.Version" -> {
-            source: if manifest == .Val(label) && declared_version != None -> "{label}:version" else -> "<default>"
-            return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.package_version}, source)}
+            source: if manifest == .Val(label) && declared_version != None { "{label}:version" } else { "<default>" }
+            return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.package_version.copy()}, source)}
         }
-        "Build.OS" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.os}, "<target>")}
+        "Build.OS" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.os.copy()}, "<target>")}
         "Build.Profile" -> {
             ^writers: [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: JET_BUILD_DEFAULT_PROFILE}, "<default>")}
             if facts.profile != JET_BUILD_DEFAULT_PROFILE {
-                writers.push(FactContribution.new(key, FactValue.Text{value: facts.profile}, SourceScope.Package, ContributionLayer.CommandLine, "command line:--profile={facts.profile}"))
+                writers.push(FactContribution.new(key, FactValue.Text{value: facts.profile.copy()}, SourceScope.Package, ContributionLayer.CommandLine, "command line:--profile {facts.profile}"))
             }
             return writers
         }
-        "Build.Stamp.Git" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.OptionalText{value: facts.stamp_git}, jet_driver_stamp_source(stamped, "git"))}
+        "Build.Stamp.Git" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.OptionalText{value: facts.stamp_git.copy()}, jet_driver_stamp_source(stamped, "git"))}
         "Build.Stamp.Dirty" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Bool{value: facts.stamp_dirty}, jet_driver_stamp_source(stamped, "dirty"))}
-        "Build.Stamp.Toolchain" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.stamp_toolchain}, jet_driver_stamp_source(stamped, "toolchain"))}
-        "Build.Stamp.At" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.stamp_at}, jet_driver_stamp_source(stamped, "at"))}
+        "Build.Stamp.Toolchain" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.stamp_toolchain.copy()}, jet_driver_stamp_source(stamped, "toolchain"))}
+        "Build.Stamp.At" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.stamp_at.copy()}, jet_driver_stamp_source(stamped, "at"))}
         "Build.Cpu.CacheLine" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Int{value: jet_target_layout_cache_line(machine.triple)}, "<target>")}
-        "Build.Host.OS" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.host_os}, "<host>")}
-        "Build.Host.Arch" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.host_arch}, "<host>")}
+        "Build.Host.OS" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.host_os.copy()}, "<host>")}
+        "Build.Host.Arch" -> return [FactContribution]{jet_driver_fact_writer(key, FactValue.Text{value: facts.host_arch.copy()}, "<host>")}
         else -> return [FactContribution]{}
     }
 }
 
 // The lock's `[build.stamp]` field, or `<default>` when no lock stamp is read.
-jet_driver_stamp_source: fn(stamped: Bool, field: String) -> String Never! {
-    if stamped -> return ".jet/lock:build.stamp.{field}"
+jet_driver_stamp_source: fn(stamped: Bool, field: String) -> String {
+    if stamped { return ".jet/lock:build.stamp.{field}" }
     "<default>"
 }
 
-jet_driver_fact_writer: fn(key: String, value: FactValue, source: String) -> FactContribution Never! {
+jet_driver_fact_writer: fn(key: String, value: FactValue, source: String) -> FactContribution {
     FactContribution.new(key, value, SourceScope.Package, ContributionLayer.Declaration, source)
 }

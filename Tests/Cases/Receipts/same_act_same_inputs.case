@@ -1,0 +1,44 @@
+# Inputs are named by content address, so the same act over the same inputs is recognizable.
+# A repeat `jet test` of an unchanged file finds the first run's receipt by its closure and
+# records nothing new; rewriting the file with the same bytes changes no address; an edit is a
+# new closure and a new receipt; and restoring the original bytes is recognized as the first
+# act again, so the store still holds two receipts.
+write: package.jet = "name: \"same\"\nversion: \"0.1.0\"\n"
+write: check.jet = "run: fn() {}\n\n#Test(\"adds\") {\n    assert_eq(1 + 1, 2)\n}\n"
+env: NO_COLOR=1
+step first: jet test check.jet
+exit: 0
+entries: .jet/receipts/objects kind file = 1
+capture: first = first-entry .jet/receipts/objects
+step: jet status check.jet --json
+exit: 0
+capture: first_id stdout doc $.claims[0].receipt
+step repeat: jet test check.jet
+exit: 0
+entries: .jet/receipts/objects kind file = 1
+file: {cap:first} is-file
+write: check.jet = "run: fn() {}\n\n#Test(\"adds\") {\n    assert_eq(1 + 1, 2)\n}\n"
+step same_bytes: jet test check.jet
+exit: 0
+entries: .jet/receipts/objects kind file = 1
+write: check.jet = "run: fn() {}\n\n#Test(\"adds\") {\n    assert_eq(2 + 2, 4)\n}\n"
+step: jet status check.jet --json
+exit: 0
+json: stdout doc $.claims[0].state = "stale"
+json: stdout doc $.claims[0].reason = "receipt input closure changed"
+step edited: jet test check.jet
+exit: 0
+entries: .jet/receipts/objects kind file = 2
+step: jet status check.jet --json
+exit: 0
+json: stdout doc $.claims[0].state = "proven"
+capture: edited_id stdout doc $.claims[0].receipt
+cap:edited_id: != "{cap:first_id}" # an edit is a new closure
+write: check.jet = "run: fn() {}\n\n#Test(\"adds\") {\n    assert_eq(1 + 1, 2)\n}\n"
+step restored: jet test check.jet
+exit: 0
+entries: .jet/receipts/objects kind file = 2
+step: jet status check.jet --json
+exit: 0
+json: stdout doc $.claims[0].state = "proven"
+json: stdout doc $.claims[0].receipt = "{cap:first_id}"

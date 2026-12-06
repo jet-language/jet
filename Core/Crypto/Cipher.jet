@@ -40,23 +40,23 @@ AESKey: struct {
     impl Close {
         close: fn(^^self) {
             ^sk: self.sk.move()
-            loop i in 0..<sk.len() -> sk[i] = U64{0}
+            crypto_rt.wipe_u64(^sk)
             ^rk: self.rk.move()
-            core.crypto.wipe(rk)
+            core.crypto.wipe(^rk)
             ^dk: self.dk.move()
-            core.crypto.wipe(dk)
+            core.crypto.wipe(^dk)
         }
     }
 
     impl ForwardBlock {
-        encrypt_one: fn(self, b: ^[U8]) Never! { encrypt_in_place(self, b) }
+        encrypt_one: fn(self, b: ^[U8]) { encrypt_in_place(self, ^b) }
 
-        ctr32_blocks: fn(self, ctr: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never! {
-            blocks(self, CTR32, ctr, src, off, count, out)
+        ctr32_blocks: fn(self, counter_block: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) {
+            blocks(self, CTR32, ^counter_block, src, off, count, ^out)
         }
 
-        cbc_blocks: fn(self, iv: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never! {
-            blocks(self, CBC_ENC, iv, src, off, count, out)
+        cbc_blocks: fn(self, iv: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) {
+            blocks(self, CBC_ENC, ^iv, src, off, count, ^out)
         }
     }
 }
@@ -97,49 +97,47 @@ XTS_DEC: 10
 
 // Exact-capacity buffers. Secret-bearing buffers are never grown
 // geometrically, which could leave freed copies behind.
-words: fn(count: Int) -> [U64] Never! {
+words: fn(count: Int) -> [U64] {
     ^w: [U64]{}
-    if !mem.__list_reserve_exact<U64>(w, count) -> panic("cipher workspace allocation failed")
-    loop _ in 0..<count -> w.push(U64{0})
+    if !mem.__list_reserve_exact<U64>(^w, count) { panic("cipher workspace allocation failed") }
+    loop _ in 0..<count { w.push(U64{0}) }
     w
 }
 
-zero_bytes: fn(count: Int) -> [U8] Never! {
+zero_bytes: fn(count: Int) -> [U8] {
     ^out: [U8]{}
-    reserve(out, count)
-    loop _ in 0..<count -> out.push(U8{0})
+    reserve(^out, count)
+    loop _ in 0..<count { out.push(U8{0}) }
     out
 }
 
 /// Grow `out`'s capacity by exactly `count` bytes before they are appended.
-reserve: fn(out: ^[U8], count: Int) Never! {
-    if !mem.__list_reserve_exact<U8>(out, count) -> panic("cipher output allocation failed")
+reserve: fn(out: ^[U8], count: Int) {
+    if !mem.__list_reserve_exact<U8>(^out, count) { panic("cipher output allocation failed") }
 }
 
 /// `count` bytes of `src` from `off`, in a buffer of exactly that size.
-bytes_of: fn(src: [U8], off: Int, count: Int) -> [U8] Never! {
+bytes_of: fn(src: [U8], off: Int, count: Int) -> [U8] {
     ^out: [U8]{}
-    reserve(out, count)
-    loop i in 0..<count -> out.push(src[off + i])
+    reserve(^out, count)
+    loop i in 0..<count { out.push(src[off + i]) }
     out
 }
 
-wipe_words: fn(w: ^[U64]) Never! {
-    loop i in 0..<w.len() -> w[i] = U64{0}
-}
+wipe_words: fn(w: ^[U64]) { crypto_rt.wipe_u64(^w) }
 
-le32: fn(b: [U8], off: Int) -> U64 Never! {
+le32: fn(b: [U8], off: Int) -> U64 {
     U64{b[off]} | U64{b[off + 1]} << 8 | U64{b[off + 2]} << 16 | U64{b[off + 3]} << 24
 }
 
 // The low byte of `x` (wrapping): no test of the value.
-low_byte: fn(x: U64) -> U8 Never! { wrapping(U8{x}) }
+low_byte: fn(x: U64) -> U8 { wrapping(U8{x}) }
 
 // ---------------------------------------------------------------------------
 // Bitsliced AES. q[j] holds bit j of every byte of four blocks: bit
 // 16 * row + 4 * column + slot.
 
-swap_planes: fn(q: ^[U64], a: Int, b: Int, low: U64, high: U64, shift: Int) Never! {
+swap_planes: fn(q: ^[U64], a: Int, b: Int, low: U64, high: U64, shift: Int) {
     x: q[a]
     y: q[b]
     q[a] = x & low | (y & low) << shift
@@ -148,40 +146,40 @@ swap_planes: fn(q: ^[U64], a: Int, b: Int, low: U64, high: U64, shift: Int) Neve
 
 /// The bit-matrix transpose between byte-interleaved blocks and bit planes;
 /// it is its own inverse.
-ortho: fn(q: ^[U64]) Never! {
+ortho: fn(q: ^[U64]) {
     l1: U64{0x5555555555555555}
     h1: U64{0xaaaaaaaaaaaaaaaa}
-    swap_planes(q, 0, 1, l1, h1, 1)
-    swap_planes(q, 2, 3, l1, h1, 1)
-    swap_planes(q, 4, 5, l1, h1, 1)
-    swap_planes(q, 6, 7, l1, h1, 1)
+    swap_planes(^q, 0, 1, l1, h1, 1)
+    swap_planes(^q, 2, 3, l1, h1, 1)
+    swap_planes(^q, 4, 5, l1, h1, 1)
+    swap_planes(^q, 6, 7, l1, h1, 1)
     l2: U64{0x3333333333333333}
     h2: U64{0xcccccccccccccccc}
-    swap_planes(q, 0, 2, l2, h2, 2)
-    swap_planes(q, 1, 3, l2, h2, 2)
-    swap_planes(q, 4, 6, l2, h2, 2)
-    swap_planes(q, 5, 7, l2, h2, 2)
+    swap_planes(^q, 0, 2, l2, h2, 2)
+    swap_planes(^q, 1, 3, l2, h2, 2)
+    swap_planes(^q, 4, 6, l2, h2, 2)
+    swap_planes(^q, 5, 7, l2, h2, 2)
     l4: U64{0x0f0f0f0f0f0f0f0f}
     h4: U64{0xf0f0f0f0f0f0f0f0}
-    swap_planes(q, 0, 4, l4, h4, 4)
-    swap_planes(q, 1, 5, l4, h4, 4)
-    swap_planes(q, 2, 6, l4, h4, 4)
-    swap_planes(q, 3, 7, l4, h4, 4)
+    swap_planes(^q, 0, 4, l4, h4, 4)
+    swap_planes(^q, 1, 5, l4, h4, 4)
+    swap_planes(^q, 2, 6, l4, h4, 4)
+    swap_planes(^q, 3, 7, l4, h4, 4)
 }
 
-spread: fn(x: U64) -> U64 Never! {
+spread: fn(x: U64) -> U64 {
     a: (x | x << 16) & U64{0x0000ffff0000ffff}
     (a | a << 8) & U64{0x00ff00ff00ff00ff}
 }
 
-gather: fn(x: U64) -> U64 Never! {
+gather: fn(x: U64) -> U64 {
     a: x & U64{0x00ff00ff00ff00ff}
     b: (a | a >> 8) & U64{0x0000ffff0000ffff}
     (b | b >> 16) & U64{0xffffffff}
 }
 
 /// Block `slot`'s four little-endian words into q[slot] and q[slot + 4].
-interleave_in: fn(q: ^[U64], slot: Int, b: [U8], off: Int) Never! {
+interleave_in: fn(q: ^[U64], slot: Int, b: [U8], off: Int) {
     x0: spread(le32(b, off))
     x1: spread(le32(b, off + 4))
     x2: spread(le32(b, off + 8))
@@ -190,7 +188,7 @@ interleave_in: fn(q: ^[U64], slot: Int, b: [U8], off: Int) Never! {
     q[slot + 4] = x1 | x3 << 8
 }
 
-put_word: fn(out: ^[U8], at: Int, w: U64) Never! {
+put_word: fn(out: ^[U8], at: Int, w: U64) {
     out[at] = low_byte(w)
     out[at + 1] = low_byte(w >> 8)
     out[at + 2] = low_byte(w >> 16)
@@ -198,19 +196,19 @@ put_word: fn(out: ^[U8], at: Int, w: U64) Never! {
 }
 
 /// Block `slot` of q into out[at..<at + 16].
-interleave_out: fn(q: [U64], slot: Int, out: ^[U8], at: Int) Never! {
+interleave_out: fn(q: [U64], slot: Int, out: ^[U8], at: Int) {
     q0: q[slot]
     q1: q[slot + 4]
-    put_word(out, at, gather(q0))
-    put_word(out, at + 4, gather(q1))
-    put_word(out, at + 8, gather(q0 >> 8))
-    put_word(out, at + 12, gather(q1 >> 8))
+    put_word(^out, at, gather(q0))
+    put_word(^out, at + 4, gather(q1))
+    put_word(^out, at + 8, gather(q0 >> 8))
+    put_word(^out, at + 12, gather(q1 >> 8))
 }
 
 /// The AES S-box on every byte of the planes: the Boyar-Peralta circuit's
 /// top linear layer, 32 AND gates of GF(2^4) inversion, then its bottom
 /// linear layer. x0 is a byte's most significant bit.
-sbox: fn(q: ^[U64]) Never! {
+sbox: fn(q: ^[U64]) {
     x0: q[7]
     x1: q[6]
     x2: q[5]
@@ -346,7 +344,7 @@ sbox: fn(q: ^[U64]) Never! {
 
 /// The affine map T(y) = A^-1(y + 0x63) on the planes. It is an involution
 /// with S^-1 = T . S . T, since S(x) = A(x^-1) + 0x63.
-inv_affine: fn(q: ^[U64]) Never! {
+inv_affine: fn(q: ^[U64]) {
     q0: ~q[0]
     q1: ~q[1]
     q2: q[2]
@@ -365,21 +363,21 @@ inv_affine: fn(q: ^[U64]) Never! {
     q[0] = q2 ~ q5 ~ q7
 }
 
-inv_sbox: fn(q: ^[U64]) Never! {
-    inv_affine(q)
-    sbox(q)
-    inv_affine(q)
+inv_sbox: fn(q: ^[U64]) {
+    inv_affine(^q)
+    sbox(^q)
+    inv_affine(^q)
 }
 
 /// ShiftRows: row r of every block rotates left by r columns.
-shift_rows: fn(q: ^[U64]) Never! {
+shift_rows: fn(q: ^[U64]) {
     loop i in 0..<8 {
         x: q[i]
         q[i] = x & U64{0x000000000000ffff} | (x & U64{0x00000000fff00000}) >> 4 | (x & U64{0x00000000000f0000}) << 12 | (x & U64{0x0000ff0000000000}) >> 8 | (x & U64{0x000000ff00000000}) << 8 | (x & U64{0xf000000000000000}) >> 12 | (x & U64{0x0fff000000000000}) << 4
     }
 }
 
-inv_shift_rows: fn(q: ^[U64]) Never! {
+inv_shift_rows: fn(q: ^[U64]) {
     loop i in 0..<8 {
         x: q[i]
         q[i] = x & U64{0x000000000000ffff} | (x & U64{0x000000000fff0000}) << 4 | (x & U64{0x00000000f0000000}) >> 12 | (x & U64{0x000000ff00000000}) << 8 | (x & U64{0x0000ff0000000000}) >> 8 | (x & U64{0x000f000000000000}) << 12 | (x & U64{0xfff0000000000000}) >> 4
@@ -387,15 +385,15 @@ inv_shift_rows: fn(q: ^[U64]) Never! {
 }
 
 /// The next row of the same column.
-row_next: fn(x: U64) -> U64 Never! { (x >> 16) | x << 48 }
+row_next: fn(x: U64) -> U64 { (x >> 16) | x << 48 }
 
 /// The row two below in the same column.
-row_opposite: fn(x: U64) -> U64 Never! { (x << 32) | x >> 32 }
+row_opposite: fn(x: U64) -> U64 { (x << 32) | x >> 32 }
 
 /// MixColumns: a0' = 2(a0 + a1) + a1 + a2 + a3 for every column, where
 /// doubling moves plane j to j + 1 and folds plane 7 into planes 0, 1, 3
 /// and 4 (x^8 = x^4 + x^3 + x + 1).
-mix_columns: fn(q: ^[U64]) Never! {
+mix_columns: fn(q: ^[U64]) {
     q0: q[0]
     q1: q[1]
     q2: q[2]
@@ -425,7 +423,7 @@ mix_columns: fn(q: ^[U64]) Never! {
 /// InvMixColumns as MixColumns after the circulant (05, 00, 04, 00):
 /// circ(0e, 0b, 0d, 09) = circ(02, 03, 01, 01) * circ(05, 00, 04, 00), so
 /// a_r' = a_r + 4 (a_r + a_{r+2}) and then MixColumns.
-inv_mix_columns: fn(q: ^[U64]) Never! {
+inv_mix_columns: fn(q: ^[U64]) {
     w0: q[0] ~ row_opposite(q[0])
     w1: q[1] ~ row_opposite(q[1])
     w2: q[2] ~ row_opposite(q[2])
@@ -443,74 +441,74 @@ inv_mix_columns: fn(q: ^[U64]) Never! {
     q[5] = q[5] ~ w3 ~ w7
     q[6] = q[6] ~ w4
     q[7] = q[7] ~ w5
-    mix_columns(q)
+    mix_columns(^q)
 }
 
-add_round_key: fn(q: ^[U64], sk: [U64], round: Int) Never! {
+add_round_key: fn(q: ^[U64], sk: [U64], round: Int) {
     base: round * 8
-    loop i in 0..<8 -> q[i] = q[i] ~ sk[base + i]
+    loop i in 0..<8 { q[i] = q[i] ~ sk[base + i] }
 }
 
 /// FIPS 197 section 5.1 Cipher on the four blocks in q.
-encrypt_planes: fn(k: AESKey, q: ^[U64]) Never! {
-    add_round_key(q, k.sk, 0)
+encrypt_planes: fn(k: AESKey, q: ^[U64]) {
+    add_round_key(^q, k.sk, 0)
     loop round in 1..<k.rounds {
-        sbox(q)
-        shift_rows(q)
-        mix_columns(q)
-        add_round_key(q, k.sk, round)
+        sbox(^q)
+        shift_rows(^q)
+        mix_columns(^q)
+        add_round_key(^q, k.sk, round)
     }
-    sbox(q)
-    shift_rows(q)
-    add_round_key(q, k.sk, k.rounds)
+    sbox(^q)
+    shift_rows(^q)
+    add_round_key(^q, k.sk, k.rounds)
 }
 
 /// FIPS 197 section 5.3 InvCipher on the four blocks in q.
-decrypt_planes: fn(k: AESKey, q: ^[U64]) Never! {
-    add_round_key(q, k.sk, k.rounds)
+decrypt_planes: fn(k: AESKey, q: ^[U64]) {
+    add_round_key(^q, k.sk, k.rounds)
     ^round: k.rounds - 1
     loop round > 0 {
-        inv_shift_rows(q)
-        inv_sbox(q)
-        add_round_key(q, k.sk, round)
-        inv_mix_columns(q)
+        inv_shift_rows(^q)
+        inv_sbox(^q)
+        add_round_key(^q, k.sk, round)
+        inv_mix_columns(^q)
         round -= 1
     }
-    inv_shift_rows(q)
-    inv_sbox(q)
-    add_round_key(q, k.sk, 0)
+    inv_shift_rows(^q)
+    inv_sbox(^q)
+    add_round_key(^q, k.sk, 0)
 }
 
 /// `count` (1 to 4) blocks of `src` from `off` through the cipher into
 /// out[at..], in place. Unused slots carry zeros.
-crypt4: fn(k: AESKey, decrypt: Bool, q: ^[U64], src: [U8], off: Int, count: Int, out: ^[U8], at: Int) Never! {
+crypt4: fn(k: AESKey, decrypt: Bool, q: ^[U64], src: [U8], off: Int, count: Int, out: ^[U8], at: Int) {
     loop slot in 0..<4 {
-        if slot < count -> interleave_in(q, slot, src, off + 16 * slot) else {
+        if slot < count { interleave_in(^q, slot, src, off + 16 * slot) } else {
             q[slot] = U64{0}
             q[slot + 4] = U64{0}
         }
     }
-    ortho(q)
-    if decrypt -> decrypt_planes(k, q) else -> encrypt_planes(k, q)
-    ortho(q)
-    loop slot in 0..<count -> interleave_out(q, slot, out, at + 16 * slot)
+    ortho(^q)
+    if decrypt { decrypt_planes(k, ^q) } else { encrypt_planes(k, ^q) }
+    ortho(^q)
+    loop slot in 0..<count { interleave_out(q, slot, ^out, at + 16 * slot) }
 }
 
 /// SubWord (FIPS 197 section 5.2) of a 32-bit word.
-sub_word: fn(q: ^[U64], x: U64) -> U64 Never! {
-    wipe_words(q)
+sub_word: fn(q: ^[U64], x: U64) -> U64 {
+    wipe_words(^q)
     q[0] = x
-    ortho(q)
-    sbox(q)
-    ortho(q)
+    ortho(^q)
+    sbox(^q)
+    ortho(^q)
     q[0] & U64{0xffffffff}
 }
 
 // GF(2^8) doubling modulo x^8 + x^4 + x^3 + x + 1, without a branch.
-#Overflow(.Wrapping) xtime: fn(a: U8) -> U8 Never! { (a << 1) ~ U8{0x1b} & U8{0} - (a >> 7) }
+xtime: fn(a: U8) -> U8 { (a << 1) ~ U8{0x1b} & wrapping(U8{0} - (a >> 7)) }
 
 /// InvMixColumns of the round key at rk[off..<off + 16] into out[at..].
-inv_mix_key: fn(rk: [U8], off: Int, out: ^[U8], at: Int) Never! {
+inv_mix_key: fn(rk: [U8], off: Int, out: ^[U8], at: Int) {
     loop c in 0..<4 {
         i: off + 4 * c
         a0: rk[i]
@@ -557,7 +555,7 @@ inv_mix_key: fn(rk: [U8], off: Int, out: ^[U8], at: Int) Never! {
 
 /// The AES round count for a key of `len` bytes: 10, 12 or 14 for 16, 24
 /// or 32 bytes, else None.
-aes_rounds: fn(len: Int) -> Int? Never! {
+aes_rounds: fn(len: Int) -> Int? {
     rounds: if len == {
         16 -> 10
         24 -> 12
@@ -572,7 +570,7 @@ aes_rounds: fn(len: Int) -> Int? Never! {
 /// The FIPS 197 section 5.2 KeyExpansion of a 16-, 24- or 32-byte key;
 /// `decrypt` also derives the equivalent inverse cipher's keys. None for
 /// any other key length.
-aes_key: fn(key: [#Secret U8], decrypt: Bool) -> AESKey? Never! {
+aes_key: fn(key: [#Secret U8], decrypt: Bool) -> AESKey? {
     rounds: aes_rounds(key.len()) ?? return None
     Val(aes_expand(key, rounds, decrypt))
 }
@@ -580,12 +578,12 @@ aes_key: fn(key: [#Secret U8], decrypt: Bool) -> AESKey? Never! {
 /// aes_key's schedule, for a key whose length gives `rounds` (aes_rounds).
 /// It returns no Option, so a caller holding a secret key needs no `??` on
 /// it. Its branches test only public word indices.
-aes_expand: fn(key: [#Secret U8], rounds: Int, decrypt: Bool) -> AESKey Never! {
+aes_expand: fn(key: [#Secret U8], rounds: Int, decrypt: Bool) -> AESKey {
     nk: key.len() /% 4
     total: (rounds + 1) * 4
     ^q: words(8)
     ^w: words(total)
-    loop i in 0..<nk -> w[i] = le32(key, 4 * i)
+    loop i in 0..<nk { w[i] = le32(key, 4 * i) }
     ^rcon: U64{1}
     ^j: 0
     loop i in nk..<total {
@@ -593,26 +591,26 @@ aes_expand: fn(key: [#Secret U8], rounds: Int, decrypt: Bool) -> AESKey Never! {
         if j == 0 {
             // RotWord on a little-endian word, SubWord, then Rcon.
             tmp = ((tmp << 24) | tmp >> 8) & U64{0xffffffff}
-            tmp = sub_word(q, tmp) ~ rcon
+            tmp = sub_word(^q, tmp) ~ rcon
             rcon = U64{xtime(low_byte(rcon))}
-        } else if nk > 6 && j == 4 { tmp = sub_word(q, tmp) }
+        } else if nk > 6 && j == 4 { tmp = sub_word(^q, tmp) }
         w[i] = tmp ~ w[i - nk]
         j += 1
-        if j == nk -> j = 0
+        if j == nk { j = 0 }
     }
     ^sk: words((rounds + 1) * 8)
     ^rk: zero_bytes(total * 4)
-    loop i in 0..<total -> put_word(rk, 4 * i, w[i])
+    loop i in 0..<total { put_word(^rk, 4 * i, w[i]) }
     loop round in 0..<rounds + 1 {
-        interleave_in(q, 0, rk, 16 * round)
+        interleave_in(^q, 0, rk, 16 * round)
         q[1] = q[0]
         q[2] = q[0]
         q[3] = q[0]
         q[5] = q[4]
         q[6] = q[4]
         q[7] = q[4]
-        ortho(q)
-        loop i in 0..<8 -> sk[8 * round + i] = q[i]
+        ortho(^q)
+        loop i in 0..<8 { sk[8 * round + i] = q[i] }
     }
     ^dk: [U8]{}
     if decrypt {
@@ -621,27 +619,27 @@ aes_expand: fn(key: [#Secret U8], rounds: Int, decrypt: Bool) -> AESKey Never! {
             dk[i] = rk[16 * rounds + i]
             dk[16 * rounds + i] = rk[i]
         }
-        loop round in 1..<rounds -> inv_mix_key(rk, 16 * (rounds - round), dk, 16 * round)
+        loop round in 1..<rounds { inv_mix_key(rk, 16 * (rounds - round), ^dk, 16 * round) }
     }
-    wipe_words(q)
-    wipe_words(w)
+    wipe_words(^q)
+    wipe_words(^w)
     AESKey{rounds: rounds, sk: sk, rk: rk, dk: dk}
 }
 
 // ---------------------------------------------------------------------------
 // Block operations.
 
-xor_into: fn(dst: ^[U8], at: Int, a: [U8], a_off: Int, b: [U8], b_off: Int, count: Int) Never! {
-    loop i in 0..<count -> dst[at + i] = a[a_off + i] ~ b[b_off + i]
+xor_into: fn(dst: ^[U8], at: Int, a: [U8], a_off: Int, b: [U8], b_off: Int, count: Int) {
+    loop i in 0..<count { dst[at + i] = a[a_off + i] ~ b[b_off + i] }
 }
 
 /// Add one to the 16-byte counter as a big-endian integer of its last
 /// `width` bytes (16 for CTR, 4 for CTR32). The counter is public.
-increment: fn(ctr: ^[U8], width: Int) Never! {
+increment: fn(counter_block: ^[U8], width: Int) {
     ^carry: U64{1}
     loop i in 0..<width {
-        n: U64{ctr[15 - i]} + carry
-        ctr[15 - i] = low_byte(n)
+        n: U64{counter_block[15 - i]} + carry
+        counter_block[15 - i] = low_byte(n)
         carry = n >> 8
     }
 }
@@ -649,14 +647,14 @@ increment: fn(ctr: ^[U8], width: Int) Never! {
 /// The tweak times x in GF(2^128), little-endian (IEEE 1619-2007 section
 /// 5.2): a one-bit left shift with x^128 = x^7 + x^2 + x + 1, without a
 /// branch on the secret carry.
-#Overflow(.Wrapping) xts_double: fn(t: ^[U8]) Never! {
+xts_double: fn(t: ^[U8]) {
     ^a: U64{0}
     ^b: U64{0}
     loop i in 0..<8 {
         a |= U64{t[i]} << (8 * i)
         b |= U64{t[8 + i]} << (8 * i)
     }
-    ra: (a << 1) ~ U64{0x87} & U64{0} - (b >> 63)
+    ra: (a << 1) ~ U64{0x87} & wrapping(U64{0} - (b >> 63))
     rb: (a >> 63) | b << 1
     loop i in 0..<8 {
         t[i] = low_byte(ra >> (8 * i))
@@ -668,116 +666,116 @@ increment: fn(ctr: ^[U8], width: Int) Never! {
 /// `iv` is the 16-byte chaining value the operation updates (see CBC_ENC
 /// and below). The host leaf runs them when it can; otherwise the
 /// bitsliced rounds run, four independent blocks at a time.
-blocks: fn(k: AESKey, op: Int, iv: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never! {
+blocks: fn(k: AESKey, op: Int, iv: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) {
     if count <= 0 {
         return
     }
-    reserve(out, count * 16)
-    if crypto_rt.aes_blocks(if op == ECB_DEC || op == CBC_DEC || op == XTS_DEC -> k.dk else -> k.rk, k.rounds, op, iv, src, off, count, out) {
+    reserve(^out, count * 16)
+    if crypto_rt.aes_blocks(if op == ECB_DEC || op == CBC_DEC || op == XTS_DEC { k.dk } else { k.rk }, k.rounds, op, ^iv, src, off, count, ^out) {
         return
     }
-    blocks_portable(k, op, iv, src, off, count, out)
+    blocks_portable(k, op, ^iv, src, off, count, ^out)
 }
 
 /// `blocks` on the bitsliced rounds alone.
-blocks_portable: fn(k: AESKey, op: Int, iv: ^[U8], src: [#Secret U8], off: Int, count: Int, out: ^[U8]) Never! {
+blocks_portable: fn(k: AESKey, op: Int, iv: ^[U8], src: [#Secret U8], off: Int, count: Int, out: ^[U8]) {
     if count <= 0 {
         return
     }
     base: out.len()
-    loop _ in 0..<count * 16 -> out.push(U8{0})
+    loop _ in 0..<count * 16 { out.push(U8{0}) }
     ^q: words(8)
     ^buf: zero_bytes(64)
     ^pad: zero_bytes(64)
     ^done: 0
     if op == ECB_ENC || op == ECB_DEC {
         loop done < count {
-            n: if count - done < 4 -> count - done else -> 4
-            crypt4(k, op == ECB_DEC, q, src, off + 16 * done, n, out, base + 16 * done)
+            n: if count - done < 4 { count - done } else { 4 }
+            crypt4(k, op == ECB_DEC, ^q, src, off + 16 * done, n, ^out, base + 16 * done)
             done += n
         }
     } else if op == CBC_DEC {
         loop done < count {
-            n: if count - done < 4 -> count - done else -> 4
+            n: if count - done < 4 { count - done } else { 4 }
             at: off + 16 * done
-            crypt4(k, true, q, src, at, n, buf, 0)
+            crypt4(k, true, ^q, src, at, n, ^buf, 0)
             // Each plaintext is D(C_i) + C_{i-1}; C_{-1} is the iv.
-            loop i in 0..<16 -> pad[i] = iv[i]
-            loop i in 16..<16 * n -> pad[i] = src[at + i - 16]
-            xor_into(out, base + 16 * done, buf, 0, pad, 0, 16 * n)
-            loop i in 0..<16 -> iv[i] = src[at + 16 * (n - 1) + i]
+            loop i in 0..<16 { pad[i] = iv[i] }
+            loop i in 16..<16 * n { pad[i] = src[at + i - 16] }
+            xor_into(^out, base + 16 * done, buf, 0, pad, 0, 16 * n)
+            loop i in 0..<16 { iv[i] = src[at + 16 * (n - 1) + i] }
             done += n
         }
     } else if op == CTR || op == CTR32 {
-        width: if op == CTR -> 16 else -> 4
+        width: if op == CTR { 16 } else { 4 }
         loop done < count {
-            n: if count - done < 4 -> count - done else -> 4
+            n: if count - done < 4 { count - done } else { 4 }
             loop b in 0..<n {
-                loop i in 0..<16 -> pad[16 * b + i] = iv[i]
-                increment(iv, width)
+                loop i in 0..<16 { pad[16 * b + i] = iv[i] }
+                increment(^iv, width)
             }
-            crypt4(k, false, q, pad, 0, n, buf, 0)
-            xor_into(out, base + 16 * done, buf, 0, src, off + 16 * done, 16 * n)
+            crypt4(k, false, ^q, pad, 0, n, ^buf, 0)
+            xor_into(^out, base + 16 * done, buf, 0, src, off + 16 * done, 16 * n)
             done += n
         }
     } else if op == XTS_ENC || op == XTS_DEC {
         ^tweaked: zero_bytes(64)
         loop done < count {
-            n: if count - done < 4 -> count - done else -> 4
+            n: if count - done < 4 { count - done } else { 4 }
             at: off + 16 * done
             // pad holds the n tweaks, tweaked the tweaked inputs.
             loop b in 0..<n {
-                loop i in 0..<16 -> pad[16 * b + i] = iv[i]
-                xts_double(iv)
+                loop i in 0..<16 { pad[16 * b + i] = iv[i] }
+                xts_double(^iv)
             }
-            xor_into(tweaked, 0, src, at, pad, 0, 16 * n)
-            crypt4(k, op == XTS_DEC, q, tweaked, 0, n, buf, 0)
-            xor_into(out, base + 16 * done, buf, 0, pad, 0, 16 * n)
+            xor_into(^tweaked, 0, src, at, pad, 0, 16 * n)
+            crypt4(k, op == XTS_DEC, ^q, tweaked, 0, n, ^buf, 0)
+            xor_into(^out, base + 16 * done, buf, 0, pad, 0, 16 * n)
             done += n
         }
-        core.crypto.wipe(tweaked)
+        core.crypto.wipe(^tweaked)
     } else {
         // CBC_ENC, CFB_ENC, CFB_DEC and OFB chain every block on the last.
         loop done < count {
             at: off + 16 * done
             o: base + 16 * done
             if op == CBC_ENC {
-                xor_into(pad, 0, src, at, iv, 0, 16)
-                crypt4(k, false, q, pad, 0, 1, buf, 0)
+                xor_into(^pad, 0, src, at, iv, 0, 16)
+                crypt4(k, false, ^q, pad, 0, 1, ^buf, 0)
                 loop i in 0..<16 {
                     out[o + i] = buf[i]
                     iv[i] = buf[i]
                 }
             } else {
-                crypt4(k, false, q, iv, 0, 1, buf, 0)
+                crypt4(k, false, ^q, iv, 0, 1, ^buf, 0)
                 loop i in 0..<16 {
                     c: buf[i] ~ src[at + i]
                     out[o + i] = c
-                    iv[i] = if op == CFB_ENC -> c else if op == CFB_DEC -> src[at + i] else -> buf[i]
+                    iv[i] = if op == CFB_ENC { c } else if op == CFB_DEC { src[at + i] } else { buf[i] }
                 }
             }
             done += 1
         }
     }
-    wipe_words(q)
-    core.crypto.wipe(buf)
-    core.crypto.wipe(pad)
+    wipe_words(^q)
+    core.crypto.wipe(^buf)
+    core.crypto.wipe(^pad)
 }
 
 /// One block of `src` at `off` encrypted into out[at..<at + 16], in place.
-encrypt_block: fn(k: AESKey, src: [U8], off: Int, out: ^[U8], at: Int) Never! {
+encrypt_block: fn(k: AESKey, src: [U8], off: Int, out: ^[U8], at: Int) {
     ^one: [U8]{}
-    blocks(k, ECB_ENC, zero_bytes(16), src, off, 1, one)
-    loop i in 0..<16 -> out[at + i] = one[i]
-    core.crypto.wipe(one)
+    blocks(k, ECB_ENC, zero_bytes(16), src, off, 1, ^one)
+    loop i in 0..<16 { out[at + i] = one[i] }
+    core.crypto.wipe(^one)
 }
 
 /// The 16-byte block `b` replaced by its encryption.
-encrypt_in_place: fn(k: AESKey, b: ^[U8]) Never! {
+encrypt_in_place: fn(k: AESKey, b: ^[U8]) {
     ^one: [U8]{}
-    blocks(k, ECB_ENC, zero_bytes(16), b, 0, 1, one)
-    loop i in 0..<16 -> b[i] = one[i]
-    core.crypto.wipe(one)
+    blocks(k, ECB_ENC, zero_bytes(16), b, 0, 1, ^one)
+    loop i in 0..<16 { b[i] = one[i] }
+    core.crypto.wipe(^one)
 }
 
 /// The forward direction of a 128-bit block cipher, all GCM and CCM
@@ -786,30 +784,30 @@ encrypt_in_place: fn(k: AESKey, b: ^[U8]) Never! {
 /// 16-byte blocks. The key must hold an encryption schedule.
 ForwardBlock: trait {
     /// The 16-byte block `b` replaced by its encryption.
-    encrypt_one: fn(self, b: ^[U8]) Never!,
+    encrypt_one: fn(self, b: ^[U8]),
     /// `count` whole blocks of `src` from `off` XORed with the keystream of
     /// the counter block `ctr`, appended to `out`; `ctr` ends incremented
     /// by `count` in its last 32 bits (the CTR32 operation of `blocks`).
-    ctr32_blocks: fn(self, ctr: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never!,
+    ctr32_blocks: fn(self, ctr: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]),
     /// `count` whole blocks of `src` from `off` CBC-encrypted from the
     /// chaining value `iv`, appended to `out`; `iv` ends holding the last
     /// ciphertext block (the CBC_ENC operation of `blocks`).
-    cbc_blocks: fn(self, iv: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]) Never!,
+    cbc_blocks: fn(self, iv: ^[U8], src: [U8], off: Int, count: Int, out: ^[U8]),
 }
 
 // ---------------------------------------------------------------------------
 // The SP 800-38A modes, with mbedtls's streaming offsets.
 
 /// ECB over `count` whole blocks.
-ecb: fn(k: AESKey, decrypt: Bool, src: [U8], off: Int, count: Int, out: ^[U8]) Never! {
-    blocks(k, if decrypt -> ECB_DEC else -> ECB_ENC, zero_bytes(16), src, off, count, out)
+ecb: fn(k: AESKey, decrypt: Bool, src: [U8], off: Int, count: Int, out: ^[U8]) {
+    blocks(k, if decrypt { ECB_DEC } else { ECB_ENC }, zero_bytes(16), src, off, count, ^out)
 }
 
 /// CBC over `len` bytes, a multiple of 16; false, appending nothing, for
 /// any other length.
-cbc: fn(k: AESKey, decrypt: Bool, iv: ^[U8], src: [U8], off: Int, len: Int, out: ^[U8]) -> Bool Never! {
-    if len %% 16 != 0 -> return false
-    blocks(k, if decrypt -> CBC_DEC else -> CBC_ENC, iv, src, off, len /% 16, out)
+cbc: fn(k: AESKey, decrypt: Bool, iv: ^[U8], src: [U8], off: Int, len: Int, out: ^[U8]) -> Bool {
+    if len %% 16 != 0 { return false }
+    blocks(k, if decrypt { CBC_DEC } else { CBC_ENC }, ^iv, src, off, len /% 16, ^out)
     true
 }
 
@@ -817,11 +815,11 @@ cbc: fn(k: AESKey, decrypt: Bool, iv: ^[U8], src: [U8], off: Int, len: Int, out:
 /// the current keystream block and `offset` the bytes of it already used;
 /// the new offset is returned (mbedtls_aes_crypt_ctr). As there, `stream`
 /// ends holding the last keystream block used.
-ctr: fn(k: AESKey, offset: Int, counter: ^[U8], stream: ^[U8], src: [U8], off: Int, len: Int, out: ^[U8]) -> Int Never! {
+ctr: fn(k: AESKey, offset: Int, counter: ^[U8], stream: ^[U8], src: [U8], off: Int, len: Int, out: ^[U8]) -> Int {
     ^n: offset
     ^at: off
     end: off + len
-    reserve(out, len)
+    reserve(^out, len)
     loop n != 0 && at < end {
         out.push(src[at] ~ stream[n])
         n = (n + 1) %% 16
@@ -831,13 +829,13 @@ ctr: fn(k: AESKey, offset: Int, counter: ^[U8], stream: ^[U8], src: [U8], off: I
     // through `stream`.
     whole: (end - at) /% 16
     if whole > 1 {
-        blocks(k, CTR, counter, src, at, whole - 1, out)
+        blocks(k, CTR, ^counter, src, at, whole - 1, ^out)
         at += (whole - 1) * 16
     }
     loop at < end {
         if n == 0 {
-            encrypt_block(k, counter, 0, stream, 0)
-            increment(counter, 16)
+            encrypt_block(k, counter, 0, ^stream, 0)
+            increment(^counter, 16)
         }
         out.push(src[at] ~ stream[n])
         n = (n + 1) %% 16
@@ -848,25 +846,25 @@ ctr: fn(k: AESKey, offset: Int, counter: ^[U8], stream: ^[U8], src: [U8], off: I
 
 /// CFB128 over `len` bytes; `offset` bytes of the current block are used.
 /// Returns the new offset (mbedtls_aes_crypt_cfb128).
-cfb128: fn(k: AESKey, decrypt: Bool, offset: Int, iv: ^[U8], src: [U8], off: Int, len: Int, out: ^[U8]) -> Int Never! {
+cfb128: fn(k: AESKey, decrypt: Bool, offset: Int, iv: ^[U8], src: [U8], off: Int, len: Int, out: ^[U8]) -> Int {
     ^n: offset
     ^at: off
     end: off + len
-    reserve(out, len)
+    reserve(^out, len)
     loop n != 0 && at < end {
-        c: if decrypt -> src[at] else -> src[at] ~ iv[n]
+        c: if decrypt { src[at] } else { src[at] ~ iv[n] }
         out.push(src[at] ~ iv[n])
         iv[n] = c
         n = (n + 1) %% 16
         at += 1
     }
     whole: (end - at) /% 16
-    blocks(k, if decrypt -> CFB_DEC else -> CFB_ENC, iv, src, at, whole, out)
+    blocks(k, if decrypt { CFB_DEC } else { CFB_ENC }, ^iv, src, at, whole, ^out)
     at += whole * 16
     if at < end {
-        encrypt_in_place(k, iv)
+        encrypt_in_place(k, ^iv)
         loop at < end {
-            c: if decrypt -> src[at] else -> src[at] ~ iv[n]
+            c: if decrypt { src[at] } else { src[at] ~ iv[n] }
             out.push(src[at] ~ iv[n])
             iv[n] = c
             n += 1
@@ -878,36 +876,36 @@ cfb128: fn(k: AESKey, decrypt: Bool, offset: Int, iv: ^[U8], src: [U8], off: Int
 
 /// CFB8 over `len` bytes: one block encryption per byte
 /// (mbedtls_aes_crypt_cfb8).
-cfb8: fn(k: AESKey, decrypt: Bool, iv: ^[U8], src: [U8], off: Int, len: Int, out: ^[U8]) Never! {
+cfb8: fn(k: AESKey, decrypt: Bool, iv: ^[U8], src: [U8], off: Int, len: Int, out: ^[U8]) {
     ^ks: zero_bytes(16)
-    reserve(out, len)
+    reserve(^out, len)
     loop i in 0..<len {
-        encrypt_block(k, iv, 0, ks, 0)
+        encrypt_block(k, iv, 0, ^ks, 0)
         b: src[off + i]
         c: ks[0] ~ b
         out.push(c)
-        loop j in 0..<15 -> iv[j] = iv[j + 1]
-        iv[15] = if decrypt -> b else -> c
+        loop j in 0..<15 { iv[j] = iv[j + 1] }
+        iv[15] = if decrypt { b } else { c }
     }
-    core.crypto.wipe(ks)
+    core.crypto.wipe(^ks)
 }
 
 /// OFB over `len` bytes; returns the new offset (mbedtls_aes_crypt_ofb).
-ofb: fn(k: AESKey, offset: Int, iv: ^[U8], src: [U8], off: Int, len: Int, out: ^[U8]) -> Int Never! {
+ofb: fn(k: AESKey, offset: Int, iv: ^[U8], src: [U8], off: Int, len: Int, out: ^[U8]) -> Int {
     ^n: offset
     ^at: off
     end: off + len
-    reserve(out, len)
+    reserve(^out, len)
     loop n != 0 && at < end {
         out.push(src[at] ~ iv[n])
         n = (n + 1) %% 16
         at += 1
     }
     whole: (end - at) /% 16
-    blocks(k, OFB, iv, src, at, whole, out)
+    blocks(k, OFB, ^iv, src, at, whole, ^out)
     at += whole * 16
     if at < end {
-        encrypt_in_place(k, iv)
+        encrypt_in_place(k, ^iv)
         loop at < end {
             out.push(src[at] ~ iv[n])
             n += 1
@@ -928,43 +926,43 @@ XTSKey: struct {
 
 /// The two halves of a 32- or 64-byte XTS key: the first encrypts the
 /// data, the second the tweak. None for any other length.
-xts_key: fn(key: [#Secret U8], decrypt: Bool) -> XTSKey? Never! {
-    if key.len() != 32 && key.len() != 64 -> return None
+xts_key: fn(key: [#Secret U8], decrypt: Bool) -> XTSKey? {
+    if key.len() != 32 && key.len() != 64 { return None }
     half: key.len() /% 2
     ^data_half: bytes_of(key, 0, half)
     ^tweak_half: bytes_of(key, half, half)
     rounds: aes_rounds(half) ?? return None
     crypt: aes_expand(data_half, rounds, decrypt)
     tweak: aes_expand(tweak_half, rounds, false)
-    core.crypto.wipe(data_half)
-    core.crypto.wipe(tweak_half)
+    core.crypto.wipe(^data_half)
+    core.crypto.wipe(^tweak_half)
     Val(XTSKey{crypt: crypt, tweak: tweak})
 }
 
 /// XTS-AES over one data unit of `len` bytes, 16 up to 2^20 blocks, with
 /// ciphertext stealing for a partial last block (IEEE 1619-2007 sections
 /// 5.3.2 and 5.4.2). False, appending nothing, for any other length.
-xts: fn(xk: XTSKey, decrypt: Bool, data_unit: [U8], src: [U8], off: Int, len: Int, out: ^[U8]) -> Bool Never! {
-    if len < 16 || len > 16777216 -> return false
+xts: fn(xk: XTSKey, decrypt: Bool, data_unit: [U8], src: [U8], off: Int, len: Int, out: ^[U8]) -> Bool {
+    if len < 16 || len > 16777216 { return false }
     ^full: len /% 16
     leftover: len %% 16
     ^tweak: zero_bytes(16)
-    encrypt_block(xk.tweak, data_unit, 0, tweak, 0)
-    op: if decrypt -> XTS_DEC else -> XTS_ENC
+    encrypt_block(xk.tweak, data_unit, 0, ^tweak, 0)
+    op: if decrypt { XTS_DEC } else { XTS_ENC }
     base: out.len()
-    reserve(out, len)
+    reserve(^out, len)
     // A decryption that steals runs its last full block on the tweak after
     // the stolen block's.
-    if leftover != 0 && decrypt -> full -= 1
-    blocks(xk.crypt, op, tweak, src, off, full, out)
+    if leftover != 0 && decrypt { full -= 1 }
+    blocks(xk.crypt, op, ^tweak, src, off, full, ^out)
     if leftover == 0 {
-        core.crypto.wipe(tweak)
+        core.crypto.wipe(^tweak)
         return true
     }
     ^steal: tweak.copy()
     if decrypt {
-        xts_double(tweak)
-        blocks(xk.crypt, op, tweak, src, off + 16 * full, 1, out)
+        xts_double(^tweak)
+        blocks(xk.crypt, op, ^tweak, src, off + 16 * full, 1, ^out)
     }
     // out's last whole block gives the partial block its leading bytes and
     // the stolen block its tail.
@@ -974,14 +972,14 @@ xts: fn(xk: XTSKey, decrypt: Bool, data_unit: [U8], src: [U8], off: Int, len: In
         tail[i] = src[off + 16 * (len /% 16) + i] ~ steal[i]
         out.push(out[last + i])
     }
-    loop i in leftover..<16 -> tail[i] = out[last + i] ~ steal[i]
+    loop i in leftover..<16 { tail[i] = out[last + i] ~ steal[i] }
     ^one: [U8]{}
-    blocks(xk.crypt, if decrypt -> ECB_DEC else -> ECB_ENC, zero_bytes(16), tail, 0, 1, one)
-    loop i in 0..<16 -> out[last + i] = one[i] ~ steal[i]
-    core.crypto.wipe(one)
-    core.crypto.wipe(tail)
-    core.crypto.wipe(steal)
-    core.crypto.wipe(tweak)
+    blocks(xk.crypt, if decrypt { ECB_DEC } else { ECB_ENC }, zero_bytes(16), tail, 0, 1, ^one)
+    loop i in 0..<16 { out[last + i] = one[i] ~ steal[i] }
+    core.crypto.wipe(^one)
+    core.crypto.wipe(^tail)
+    core.crypto.wipe(^steal)
+    core.crypto.wipe(^tweak)
     true
 }
 
@@ -991,48 +989,48 @@ xts: fn(xk: XTSKey, decrypt: Bool, data_unit: [U8], src: [U8], off: Int, len: In
 /// The 16-byte block doubled in GF(2^128), big-endian (SP 800-38B section
 /// 6.1): a one-bit left shift, then 0x87 into the last byte when the shifted
 /// out bit was set, without a branch on it.
-#Overflow(.Wrapping) cmac_double: fn(b: ^[U8]) Never! {
-    carry: U8{0} - (b[0] >> 7)
-    loop i in 0..<15 -> b[i] = (b[i] << 1) | b[i + 1] >> 7
+cmac_double: fn(b: ^[U8]) {
+    carry: wrapping(U8{0} - (b[0] >> 7))
+    loop i in 0..<15 { b[i] = (b[i] << 1) | b[i + 1] >> 7 }
     b[15] = (b[15] << 1) ~ U8{0x87} & carry
 }
 
 /// The AES-CMAC of `msg` (SP 800-38B section 6.2), 16 bytes.
-cmac: fn(k: AESKey, msg: [U8]) -> [U8] Never! {
+cmac: fn(k: AESKey, msg: [U8]) -> [U8] {
     ^sub: zero_bytes(16)
-    encrypt_in_place(k, sub)
-    cmac_double(sub)
+    encrypt_in_place(k, ^sub)
+    cmac_double(^sub)
     ^n: (msg.len() + 15) /% 16
-    ^complete: n > 0 && msg.len() %% 16 == 0
-    if n == 0 -> n = 1
+    complete: n > 0 && msg.len() %% 16 == 0
+    if n == 0 { n = 1 }
     // K1 for a complete last block, else K2 and the 10* padding.
-    if !complete -> cmac_double(sub)
+    if !complete { cmac_double(^sub) }
     ^last: zero_bytes(16)
     start: 16 * (n - 1)
     loop i in 0..<16 {
         at: start + i
-        m: if at < msg.len() -> msg[at] else if at == msg.len() -> U8{0x80} else -> U8{0}
+        m: if at < msg.len() { msg[at] } else if at == msg.len() { U8{0x80} } else { U8{0} }
         last[i] = m ~ sub[i]
     }
     ^x: zero_bytes(16)
     ^chain: [U8]{}
-    blocks(k, CBC_ENC, x, msg, 0, n - 1, chain)
-    blocks(k, CBC_ENC, x, last, 0, 1, chain)
-    core.crypto.wipe(chain)
-    core.crypto.wipe(last)
-    core.crypto.wipe(sub)
+    blocks(k, CBC_ENC, ^x, msg, 0, n - 1, ^chain)
+    blocks(k, CBC_ENC, ^x, last, 0, 1, ^chain)
+    core.crypto.wipe(^chain)
+    core.crypto.wipe(^last)
+    core.crypto.wipe(^sub)
     x
 }
 
 /// AES-CMAC-PRF-128 (RFC 4615 section 3): a key that is not 16 bytes is
 /// first reduced to AES-CMAC(0^128, key).
-cmac_prf_128: fn(key: [U8], msg: [U8]) -> [U8] Never! {
-    ^derived: if key.len() == 16 -> key.copy() else -> {
+cmac_prf_128: fn(key: [U8], msg: [U8]) -> [U8] {
+    ^derived: if key.len() == 16 { key.copy() } else {
         zero_key: aes_key(zero_bytes(16), false) ?? panic("AES-128 key")
         cmac(zero_key, key)
     }
     k: aes_expand(derived, 10, false)
-    core.crypto.wipe(derived)
+    core.crypto.wipe(^derived)
     cmac(k, msg)
 }
 
@@ -1045,6 +1043,24 @@ cmac_prf_128: fn(key: [U8], msg: [U8]) -> [U8] Never! {
 CipherError: enum {
     Input,
     Auth,
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .Input -> "Invalid cryptographic input."
+                .Auth -> "Cryptographic authentication failed."
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .Input -> "cipher error: invalid input"
+                .Auth -> "cipher error: authentication tag mismatch"
+            }
+        }
+    }
 }
 
 /// A length or parameter outside the algorithm's limits.
@@ -1057,7 +1073,7 @@ KWP_ICV2: [U8]{0xa6, 0x59, 0x59, 0xa6}
 
 /// W (SP 800-38F section 6.1, algorithm 1) over buf = A || R1 || ... || Rn
 /// in place: 6n rounds of A || R_i encrypted, then A ^= t.
-kw_w: fn(k: AESKey, buf: ^[U8]) Never! {
+kw_w: fn(k: AESKey, buf: ^[U8]) {
     n: buf.len() /% 8 - 1
     ^block: zero_bytes(16)
     ^one: zero_bytes(16)
@@ -1068,7 +1084,7 @@ kw_w: fn(k: AESKey, buf: ^[U8]) Never! {
                 block[b] = buf[b]
                 block[8 + b] = buf[8 * i + b]
             }
-            encrypt_block(k, block, 0, one, 0)
+            encrypt_block(k, block, 0, ^one, 0)
             loop b in 0..<8 {
                 buf[b] = one[b] ~ low_byte(U64{t} >> (56 - 8 * b))
                 buf[8 * i + b] = one[8 + b]
@@ -1076,12 +1092,12 @@ kw_w: fn(k: AESKey, buf: ^[U8]) Never! {
             t += 1
         }
     }
-    core.crypto.wipe(block)
-    core.crypto.wipe(one)
+    core.crypto.wipe(^block)
+    core.crypto.wipe(^one)
 }
 
 /// W^-1 (SP 800-38F section 6.1, algorithm 2) in place.
-kw_w_inverse: fn(k: AESKey, buf: ^[U8]) Never! {
+kw_w_inverse: fn(k: AESKey, buf: ^[U8]) {
     n: buf.len() /% 8 - 1
     ^block: zero_bytes(16)
     ^one: [U8]{}
@@ -1094,17 +1110,17 @@ kw_w_inverse: fn(k: AESKey, buf: ^[U8]) Never! {
                 block[8 + b] = buf[8 * i + b]
             }
             one = [U8]{}
-            blocks(k, ECB_DEC, zero_bytes(16), block, 0, 1, one)
+            blocks(k, ECB_DEC, zero_bytes(16), block, 0, 1, ^one)
             loop b in 0..<8 {
                 buf[b] = one[b]
                 buf[8 * i + b] = one[8 + b]
             }
-            core.crypto.wipe(one)
+            core.crypto.wipe(^one)
             t -= 1
             i -= 1
         }
     }
-    core.crypto.wipe(block)
+    core.crypto.wipe(^block)
 }
 
 /// KW-AE or, `padded`, KWP-AE (SP 800-38F sections 6.2 and 6.3) of
@@ -1112,27 +1128,27 @@ kw_w_inverse: fn(k: AESKey, buf: ^[U8]) Never! {
 kw_wrap: fn(k: AESKey, padded: Bool, plain: [U8]) -> [U8] CipherError! {
     len: plain.len()
     if padded {
-        if len < 1 || len > 4294967295 -> return Err(.Input)
+        if len < 1 || len > 4294967295 { return Err(.Input) }
     } else {
-        if len < 16 || len %% 8 != 0 || len > 0x1ffffffffffffff8 -> return Err(.Input)
+        if len < 16 || len %% 8 != 0 || len > 0x1ffffffffffffff8 { return Err(.Input) }
     }
-    pad: if padded -> (8 - len %% 8) %% 8 else -> 0
+    pad: if padded { (8 - len %% 8) %% 8 } else { 0 }
     ^buf: zero_bytes(8 + len + pad)
     if padded {
-        loop i in 0..<4 -> buf[i] = KWP_ICV2[i]
-        loop i in 0..<4 -> buf[4 + i] = low_byte(U64{len} >> (24 - 8 * i))
+        loop i in 0..<4 { buf[i] = KWP_ICV2[i] }
+        loop i in 0..<4 { buf[4 + i] = low_byte(U64{len} >> (24 - 8 * i)) }
     } else {
-        loop i in 0..<8 -> buf[i] = U8{KW_ICV1}
+        loop i in 0..<8 { buf[i] = U8{KW_ICV1} }
     }
-    loop i in 0..<len -> buf[8 + i] = plain[i]
+    loop i in 0..<len { buf[8 + i] = plain[i] }
     if padded && len <= 8 {
         // A single semiblock is one AES block (section 6.3, step 2).
         ^out: [U8]{}
-        ecb(k, false, buf, 0, 1, out)
-        core.crypto.wipe(buf)
+        ecb(k, false, buf, 0, 1, ^out)
+        core.crypto.wipe(^buf)
         return Ok(out)
     }
-    kw_w(k, buf)
+    kw_w(k, ^buf)
     Ok(buf)
 }
 
@@ -1142,21 +1158,21 @@ kw_wrap: fn(k: AESKey, padded: Bool, plain: [U8]) -> [U8] CipherError! {
 kw_unwrap: fn(k: AESKey, padded: Bool, wrapped: [U8]) -> [U8] CipherError! {
     len: wrapped.len()
     if padded {
-        if len < 16 || len > 4294967296 || len %% 8 != 0 -> return Err(.Input)
+        if len < 16 || len > 4294967296 || len %% 8 != 0 { return Err(.Input) }
     } else {
-        if len < 24 || len > 0x200000000000000 || len %% 8 != 0 -> return Err(.Input)
+        if len < 24 || len > 0x200000000000000 || len %% 8 != 0 { return Err(.Input) }
     }
     ^buf: [U8]{}
-    if padded && len == 16 -> ecb(k, true, wrapped, 0, 1, buf) else {
+    if padded && len == 16 { ecb(k, true, wrapped, 0, 1, ^buf) } else {
         buf = bytes_of(wrapped, 0, len)
-        kw_w_inverse(k, buf)
+        kw_w_inverse(k, ^buf)
     }
     ^diff: U64{0}
     ^plen: U64{len - 8}
     if padded {
-        loop i in 0..<4 -> diff |= U64{buf[i] ~ KWP_ICV2[i]}
+        loop i in 0..<4 { diff |= U64{buf[i] ~ KWP_ICV2[i]} }
         ^mli: U64{0}
-        loop i in 0..<4 -> mli = (mli << 8) | U64{buf[4 + i]}
+        loop i in 0..<4 { mli = (mli << 8) | U64{buf[4 + i]} }
         // The padding is len - 8 - MLI bytes: 0 to 7, and all zero. An MLI
         // past len - 8 fails, and is capped there, without a branch.
         room: U64{len - 8}
@@ -1172,30 +1188,30 @@ kw_unwrap: fn(k: AESKey, padded: Bool, wrapped: [U8]) -> [U8] CipherError! {
         }
         plen = capped
     } else {
-        loop i in 0..<8 -> diff |= U64{buf[i] ~ U8{KW_ICV1}}
+        loop i in 0..<8 { diff |= U64{buf[i] ~ U8{KW_ICV1}} }
     }
     if !kw_unwrap_ok(diff) {
-        core.crypto.wipe(buf)
+        core.crypto.wipe(^buf)
         return Err(.Auth)
     }
-    ^out: bytes_of(buf, 8, kw_unwrapped_len(plen))
-    core.crypto.wipe(buf)
+    out: bytes_of(buf, 8, kw_unwrapped_len(plen))
+    core.crypto.wipe(^buf)
     Ok(out)
 }
 
 /// Whether a key unwrap's integrity check, length and padding all held:
 /// the combined verdict, revealed as mbedtls_nist_kw_unwrap returns it.
-kw_unwrap_ok: fn(diff: U64) -> Bool Never! { diff == U64{0} }
+kw_unwrap_ok: fn(diff: U64) -> Bool { diff == U64{0} }
 
 /// An unwrapped key's length, revealed once kw_unwrap_ok holds: the caller
 /// is handed that many bytes. It is below 2^32 (the wrapped input is at
 /// most 2^32 bytes), so it is built as a 32-bit word: a wider one would
 /// test its range on the way to an Int.
-kw_unwrapped_len: fn(plen: U64) -> Int Never! { Int{wrapping(U32{plen})} }
+kw_unwrapped_len: fn(plen: U64) -> Int { Int{wrapping(U32{plen})} }
 
 /// All ones when a > b, else zero, for a and b below 2^63, without a
 /// branch.
-#Overflow(.Wrapping) ct_gt: fn(a: U64, b: U64) -> U64 Never! { U64{0} - ((b - a) >> 63) }
+ct_gt: fn(a: U64, b: U64) -> U64 { wrapping(U64{0} - (wrapping(b - a) >> 63)) }
 
 // ---------------------------------------------------------------------------
 // CBC padding (mbedtls cipher.c).
@@ -1217,7 +1233,7 @@ CBCPadding: enum {
 /// Fill out[data_len..<len] with `mode`'s padding, so out[0..<len] is one
 /// padded block (mbedtls's add_*_padding). `.Unpadded` writes nothing, as
 /// mbedtls has no add function for it.
-cbc_add_padding: fn(mode: CBCPadding, out: ^[U8], len: Int, data_len: Int) Never! {
+cbc_add_padding: fn(mode: CBCPadding, out: ^[U8], len: Int, data_len: Int) {
     if mode == .Unpadded {
         return
     }
@@ -1225,8 +1241,8 @@ cbc_add_padding: fn(mode: CBCPadding, out: ^[U8], len: Int, data_len: Int) Never
     loop i in data_len..<len {
         out[i] = if mode == {
             .PKCS7 -> U8{fill}
-            .OneAndZeros -> if i == data_len -> U8{0x80} else -> U8{0}
-            .ZerosAndLen -> if i == len - 1 -> U8{fill} else -> U8{0}
+            .OneAndZeros -> if i == data_len { U8{0x80} } else { U8{0} }
+            .ZerosAndLen -> if i == len - 1 { U8{fill} } else { U8{0} }
             .Zeros | .Unpadded -> U8{0}
         }
     }
@@ -1243,7 +1259,7 @@ CBCPaddingCheck: struct {
 }
 
 /// All ones when x is not zero, else zero, without a branch.
-#Overflow(.Wrapping) ct_nonzero: fn(x: U64) -> U64 Never! { U64{0} - ((x | U64{0} - x) >> 63) }
+ct_nonzero: fn(x: U64) -> U64 { wrapping(U64{0} - ((x | wrapping(U64{0} - x)) >> 63)) }
 
 /// The padding of the `len`-byte block at input[off] (mbedtls's
 /// get_*_padding). Every byte is read and the result built from masks,
@@ -1253,18 +1269,18 @@ CBCPaddingCheck: struct {
 /// - ZerosAndLen: the last byte n must be 1..len, after n - 1 zeros.
 /// - Zeros: the data ends at the last non-zero byte; never invalid.
 /// - Unpadded: all `len` bytes are data.
-#Overflow(.Wrapping) cbc_get_padding: fn(mode: CBCPadding, input: [U8], off: Int, len: Int) -> CBCPaddingCheck Never! {
-    total: U64{len}
+cbc_get_padding: fn(mode: CBCPadding, input: [U8], off: Int, len: Int) -> CBCPaddingCheck {
+    total: wrapping(U64{len})
     if mode == {
         .Unpadded -> CBCPaddingCheck{data_len: total, bad: U64{0}}
         .PKCS7 | .ZerosAndLen -> {
             n: U64{input[off + len - 1]}
             ^bad: ct_gt(n, total) | ~ct_nonzero(n)
-            pad_idx: total - n
-            want: if mode == .PKCS7 -> n else -> U64{0}
-            checked: if mode == .PKCS7 -> len else -> len - 1
+            pad_idx: wrapping(total - n)
+            want: if mode == .PKCS7 { n } else { U64{0} }
+            checked: if mode == .PKCS7 { len } else { len - 1 }
             loop i in 0..<checked {
-                inside: ct_gt(U64{i + 1}, pad_idx)
+                inside: ct_gt(wrapping(U64{i + 1}), pad_idx)
                 bad |= inside & ct_nonzero(U64{input[off + i]} ~ want)
             }
             CBCPaddingCheck{data_len: pad_idx &~ bad, bad: bad}
@@ -1278,7 +1294,7 @@ CBCPaddingCheck: struct {
                 b: U64{input[off + i]}
                 nonzero: ct_nonzero(b)
                 hit: nonzero & in_padding
-                at = U64{i} & hit | at &~ hit
+                at = wrapping(U64{i}) & hit | at &~ hit
                 bad = ct_nonzero(b ~ U64{0x80}) & hit | bad &~ hit
                 in_padding &~= nonzero
                 i -= 1
@@ -1293,7 +1309,7 @@ CBCPaddingCheck: struct {
                 was: done
                 done |= ct_nonzero(U64{input[off + i - 1]})
                 turned: done ~ was
-                at = U64{i} & turned | at &~ turned
+                at = wrapping(U64{i}) & turned | at &~ turned
                 i -= 1
             }
             CBCPaddingCheck{data_len: at, bad: U64{0}}
@@ -1318,10 +1334,10 @@ CBCPaddingCheck: struct {
     loop (i, key) in keys {
         k: aes_key(key, true) ?? panic("AES key")
         ^sealed: [U8]{}
-        ecb(k, false, plain, 0, 1, sealed)
+        ecb(k, false, plain, 0, 1, ^sealed)
         assert(sealed == expected[i])
         ^opened: [U8]{}
-        ecb(k, true, sealed, 0, 1, opened)
+        ecb(k, true, sealed, 0, 1, ^opened)
         assert(opened == plain)
     }
     assert(aes_key([U8]{1, 2, 3}, false) == None)
@@ -1334,20 +1350,20 @@ CBCPaddingCheck: struct {
     iv: [U8]{0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f}
     ^chain: iv.copy()
     ^sealed: [U8]{}
-    assert(cbc(k, false, chain, plain, 0, 64, sealed))
+    assert(cbc(k, false, ^chain, plain, 0, 64, ^sealed))
     assert(sealed == [U8]{0x76, 0x49, 0xab, 0xac, 0x81, 0x19, 0xb2, 0x46, 0xce, 0xe9, 0x8e, 0x9b, 0x12, 0xe9, 0x19, 0x7d, 0x50, 0x86, 0xcb, 0x9b, 0x50, 0x72, 0x19, 0xee, 0x95, 0xdb, 0x11, 0x3a, 0x91, 0x76, 0x78, 0xb2, 0x73, 0xbe, 0xd6, 0xb8, 0xe3, 0xc1, 0x74, 0x3b, 0x71, 0x16, 0xe6, 0x9e, 0x22, 0x22, 0x95, 0x16, 0x3f, 0xf1, 0xca, 0xa1, 0x68, 0x1f, 0xac, 0x09, 0x12, 0x0e, 0xca, 0x30, 0x75, 0x86, 0xe1, 0xa7})
     chain = iv.copy()
     ^opened: [U8]{}
-    assert(cbc(k, true, chain, sealed, 0, 64, opened))
+    assert(cbc(k, true, ^chain, sealed, 0, 64, ^opened))
     assert(opened == plain)
     ^counter: [U8]{0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff}
     ^stream: zero_bytes(16)
     ^streamed: [U8]{}
-    assert(ctr(k, 0, counter, stream, plain, 0, 64, streamed) == 0)
+    assert(ctr(k, 0, ^counter, ^stream, plain, 0, 64, ^streamed) == 0)
     assert(streamed == [U8]{0x87, 0x4d, 0x61, 0x91, 0xb6, 0x20, 0xe3, 0x26, 0x1b, 0xef, 0x68, 0x64, 0x99, 0x0d, 0xb6, 0xce, 0x98, 0x06, 0xf6, 0x6b, 0x79, 0x70, 0xfd, 0xff, 0x86, 0x17, 0x18, 0x7b, 0xb9, 0xff, 0xfd, 0xff, 0x5a, 0xe4, 0xdf, 0x3e, 0xdb, 0xd5, 0xd3, 0x5e, 0x5b, 0x4f, 0x09, 0x02, 0x0d, 0xb0, 0x3e, 0xab, 0x1e, 0x03, 0x1d, 0xda, 0x2f, 0xbe, 0x03, 0xd1, 0x79, 0x21, 0x70, 0xa0, 0xf3, 0x00, 0x9c, 0xee})
     chain = iv.copy()
     ^fed: [U8]{}
-    assert(ofb(k, 0, chain, plain, 0, 64, fed) == 0)
+    assert(ofb(k, 0, ^chain, plain, 0, 64, ^fed) == 0)
     assert(fed == [U8]{0x3b, 0x3f, 0xd9, 0x2e, 0xb7, 0x2d, 0xad, 0x20, 0x33, 0x34, 0x49, 0xf8, 0xe8, 0x3c, 0xfb, 0x4a, 0x77, 0x89, 0x50, 0x8d, 0x16, 0x91, 0x8f, 0x03, 0xf5, 0x3c, 0x52, 0xda, 0xc5, 0x4e, 0xd8, 0x25, 0x97, 0x40, 0x05, 0x1e, 0x9c, 0x5f, 0xec, 0xf6, 0x43, 0x44, 0xf7, 0xa8, 0x22, 0x60, 0xed, 0xcc, 0x30, 0x4c, 0x65, 0x28, 0xf6, 0x59, 0xc7, 0x78, 0x66, 0xa5, 0x10, 0xd9, 0xc1, 0xd6, 0xae, 0x5e})
 }
 
@@ -1359,9 +1375,9 @@ CBCPaddingCheck: struct {
     kek: [U8]{0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f}
     data: [U8]{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff}
     wrap_key: aes_key(kek, true) ?? panic("AES key")
-    wrapped: kw_wrap(wrap_key, false, data) ?? panic("wrap")
+    wrapped: kw_wrap(wrap_key, false, data) !! panic("wrap")
     assert(wrapped == [U8]{0x1f, 0xa6, 0x8b, 0x0a, 0x81, 0x12, 0xb4, 0x47, 0xae, 0xf3, 0x4b, 0xd8, 0xfb, 0x5a, 0x7b, 0x82, 0x9d, 0x3e, 0x86, 0x23, 0x71, 0xd2, 0xcf, 0xe5})
-    assert((kw_unwrap(wrap_key, false, wrapped) ?? panic("unwrap")) == data)
+    assert((kw_unwrap(wrap_key, false, wrapped) !! panic("unwrap")) == data)
     ^forged: wrapped.copy()
     forged[3] = forged[3] ~ U8{1}
     refused: if kw_unwrap(wrap_key, false, forged) == {
@@ -1373,10 +1389,10 @@ CBCPaddingCheck: struct {
 
 #Test("The AES host leaf agrees with the bitsliced rounds on every operation, key size, block count and offset") {
     ^src: [U8]{}
-    loop i in 0..<160 -> src.push(U8{(i * 37 + 11) %% 256})
+    loop i in 0..<160 { src.push(U8{(i * 37 + 11) %% 256}) }
     loop size in ([Int]{16, 24, 32}) {
         ^key: [U8]{}
-        loop i in 0..<size -> key.push(U8{(i * 13 + 5) %% 256})
+        loop i in 0..<size { key.push(U8{(i * 13 + 5) %% 256}) }
         k: aes_key(key, true) ?? panic("AES key")
         loop op in ECB_ENC..<XTS_DEC + 1 {
             loop count in 1..<10 {
@@ -1386,8 +1402,8 @@ CBCPaddingCheck: struct {
                     ^slow: [U8]{0xee}
                     ^fast_iv: bytes_of(src, 144, 16)
                     ^slow_iv: bytes_of(src, 144, 16)
-                    blocks(k, op, fast_iv, src, off, count, fast)
-                    blocks_portable(k, op, slow_iv, src, off, count, slow)
+                    blocks(k, op, ^fast_iv, src, off, count, ^fast)
+                    blocks_portable(k, op, ^slow_iv, src, off, count, ^slow)
                     assert(fast == slow)
                     assert(fast_iv == slow_iv)
                 }

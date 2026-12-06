@@ -6,6 +6,7 @@
 use jet_foundation.[
     Diagnostic,
     DiagnosticOrigin,
+    NameTable,
     SourceFile,
     Span,
     TextEdit,
@@ -21,6 +22,10 @@ use jet_foundation.[
     diagnostic_split_roots,
     diagnostic_without_fix,
     diagnostic_theme_dim,
+    name_column,
+    name_column_get,
+    name_column_set,
+    name_column_table,
     sha256_hex,
     EXIT_OK,
     EXIT_USAGE,
@@ -41,22 +46,19 @@ JetDriverFailure: struct {
     notice: String,
 }
 
-// `reused`: a build whose image was restored from the store instead of
-// written again.
 JetDriverVerbOutput: struct {
     stdout: String,
     stderr: String,
     exit_code: Int,
     failure: JetDriverFailure?{None},
-    reused: Bool{false},
 }
 
 // Accessibility lints that only `jet lint --a11y` shows.
-jet_driver_is_a11y_lint: fn(code: String) -> Bool Never! { code == "E2930" || code == "E2931" }
+jet_driver_is_a11y_lint: fn(code: String) -> Bool { code == "E2930" || code == "E2931" }
 
 // The one dim teaching pointer after a rendered report: the report's name,
 // or a library's own code.
-jet_driver_explain_pointer_line: fn(code: String, color: Bool) -> String Never! {
+jet_driver_explain_pointer_line: fn(code: String, color: Bool) -> String {
     diagnostic_theme_dim(color, "Run `jet explain {diagnostic_display_name(code)}` to learn more")
 }
 
@@ -65,7 +67,7 @@ jet_driver_explain_pointer_line: fn(code: String, color: Bool) -> String Never! 
 // diagnostic exists. The other explain subjects
 // (syntax tokens, build facts, policies, markers, and the `--web-graph` view)
 // belong to the CLI (`jet_cli_explain`).
-jet_driver_explain_code: fn(code: String?, color: Bool) -> JetDriverVerbOutput Never! {
+jet_driver_explain_code: fn(code: String?, color: Bool) -> JetDriverVerbOutput {
     if code == .Val(query) {
         if diagnostic_explanation(query) == .Val(explanation) {
             return JetDriverVerbOutput{stdout: diagnostic_explanation_render(explanation, color), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
@@ -86,7 +88,7 @@ jet_driver_explain_code: fn(code: String?, color: Bool) -> JetDriverVerbOutput N
     }
 }
 
-jet_driver_shift_span: fn(span: Span, shift: Int) -> Span Never! {
+jet_driver_shift_span: fn(span: Span, shift: Int) -> Span {
     Span{start: span.start + shift, end: span.end + shift}
 }
 
@@ -95,10 +97,10 @@ jet_driver_shift_span: fn(span: Span, shift: Int) -> Span Never! {
 // displays root-relative; a file of another root (a dependency package's error,
 // reported inline before its E0626) keeps the entry-relative display path, so
 // it names that package.
-jet_driver_present_origin: fn(path: String, snapshot: JetDriverAuthorizedSourceSnapshot, generated: [SourceFile]) -> DiagnosticOrigin? Never! {
+jet_driver_present_origin: fn(path: String, snapshot: JetDriverAuthorizedSourceSnapshot, generated: [SourceFile]) -> DiagnosticOrigin? {
     loop file in generated {
         if file.path == path {
-            return Val(DiagnosticOrigin{display: path, path: path, source: file.source, revision: sha256_hex(file.source)})
+            return Val(DiagnosticOrigin{display: path.copy(), path: path.copy(), source: file.source.copy(), revision: sha256_hex(file.source)})
         }
     }
     physical: jet_driver_physical_path(jet_driver_entry_root_path(snapshot), path)
@@ -106,12 +108,12 @@ jet_driver_present_origin: fn(path: String, snapshot: JetDriverAuthorizedSourceS
         entry: root.identity == snapshot.entry_root_identity
         loop file in root.files {
             if file.path == physical {
-                return Val(DiagnosticOrigin{display: if entry -> file.relative_path else -> path, path: physical, source: file.source, revision: sha256_hex(file.source)})
+                return Val(DiagnosticOrigin{display: if entry { file.relative_path.copy() } else { path.copy() }, path: physical.copy(), source: file.source.copy(), revision: sha256_hex(file.source)})
             }
         }
         loop file in root.foreign_cache_files {
             if file.path == physical {
-                return Val(DiagnosticOrigin{display: file.relative_path, path: physical, source: file.source, revision: sha256_hex(file.source)})
+                return Val(DiagnosticOrigin{display: file.relative_path.copy(), path: physical.copy(), source: file.source.copy(), revision: sha256_hex(file.source)})
             }
         }
     }
@@ -121,11 +123,19 @@ jet_driver_present_origin: fn(path: String, snapshot: JetDriverAuthorizedSourceS
 // One presented origin per display path for a whole result: every diagnostic
 // of a file carries that file's exact bytes, so the file is hashed once, not
 // once per diagnostic (the compiler unit is one 12.8 MB file with thousands of
-// lints).
-jet_driver_present_origin_once: fn(path: String, snapshot: JetDriverAuthorizedSourceSnapshot, generated: [SourceFile], origins: ^[String:DiagnosticOrigin]) -> DiagnosticOrigin? Never! {
-    if origins.get(path) == .Val(origin) -> return Val(origin)
+// lints). A path's id in `paths` binds its origin's row in `origins`.
+JetDriverPresentOrigins: struct {
+    paths: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+    origins: [DiagnosticOrigin]{[DiagnosticOrigin]{}},
+}
+
+jet_driver_present_origin_once: fn(path: String, snapshot: JetDriverAuthorizedSourceSnapshot, generated: [SourceFile], origins: ^JetDriverPresentOrigins) -> DiagnosticOrigin? {
+    if name_column_get(origins.paths, origins.rows, path) == .Val(row) { return Val(origins.origins[row].copy()) }
     origin: jet_driver_present_origin(path, snapshot, generated) ?? return None
-    origins[path] = origin
+    name_column_set(^origins.paths, ^origins.rows, path, origins.origins.len())
+    // copy: the result keeps each origin for the file's next diagnostic; the caller gets its own.
+    origins.origins.push(origin.copy())
     Val(origin)
 }
 
@@ -135,30 +145,30 @@ jet_driver_present_origin_once: fn(path: String, snapshot: JetDriverAuthorizedSo
 // labels move from aggregate offsets to offsets in that file's exact bytes.
 // An edit that names its own file keeps its span and takes that file's
 // physical path; when one can't, the diagnostic keeps no fix.
-jet_driver_present_diagnostic: fn(diagnostic: Diagnostic, snapshot: JetDriverAuthorizedSourceSnapshot, generated: [SourceFile], origins: ^[String:DiagnosticOrigin]) -> Diagnostic Never! {
+jet_driver_present_diagnostic: fn(diagnostic: Diagnostic, snapshot: JetDriverAuthorizedSourceSnapshot, generated: [SourceFile], origins: ^JetDriverPresentOrigins) -> Diagnostic {
     // copy: `presented` is the shifted copy returned for display, while `diagnostic` stays the
     // caller's raw row (a read parameter). Its source_start/offset/span/edit are read below to
     // compute the shift.
     ^presented: diagnostic
     path: diagnostic.source_path ?? return jet_driver_present_unplaced(presented)
     if presented.origin == None {
-        presented.origin = jet_driver_present_origin_once(path, snapshot, generated, origins)
-        if presented.origin == None -> return jet_driver_present_unplaced(presented)
+        presented.origin = jet_driver_present_origin_once(path, snapshot, generated, ^origins)
+        if presented.origin == None { return jet_driver_present_unplaced(presented) }
     }
     shift: (diagnostic.source_start ?? 0) - (diagnostic.source_offset ?? 0)
-    if diagnostic.span == .Val(span) -> presented.span = Val(jet_driver_shift_span(span, shift))
+    if diagnostic.span == .Val(span) { presented.span = Val(jet_driver_shift_span(span, shift)) }
     ^placed: true
     if diagnostic.edit == .Val(edit) {
-        if jet_driver_present_edit(edit, shift, snapshot, generated, origins) == .Val(moved) {
+        if jet_driver_present_edit(edit, shift, snapshot, generated, ^origins) == .Val(moved) {
             presented.edit = Val(moved)
         } else { placed = false }
     }
     loop index in 0..<diagnostic.fix_edits.len() {
-        if jet_driver_present_edit(diagnostic.fix_edits[index], shift, snapshot, generated, origins) == .Val(moved) {
+        if jet_driver_present_edit(diagnostic.fix_edits[index], shift, snapshot, generated, ^origins) == .Val(moved) {
             presented.fix_edits[index] = moved
         } else { placed = false }
     }
-    if !placed -> presented = diagnostic_without_fix(presented)
+    if !placed { presented = diagnostic_without_fix(presented) }
     loop index in 0..<presented.labels.len() {
         presented.labels[index].span = jet_driver_shift_span(presented.labels[index].span, shift)
     }
@@ -167,8 +177,8 @@ jet_driver_present_diagnostic: fn(diagnostic: Diagnostic, snapshot: JetDriverAut
     // origin and shift, and the batch's clear counts can match it. A cause
     // with no location stays unknown: it never takes this file.
     loop index in 0..<presented.cause.len() {
-        if presented.cause[index].origin != None -> next
-        cause_span: presented.cause[index].span ?? next
+        if presented.cause[index].origin != None { skip }
+        cause_span: presented.cause[index].span ?? skip
         presented.cause[index].origin = presented.origin
         presented.cause[index].span = Val(jet_driver_shift_span(cause_span, shift))
     }
@@ -179,32 +189,32 @@ jet_driver_present_diagnostic: fn(diagnostic: Diagnostic, snapshot: JetDriverAut
 }
 
 // A diagnostic with no file of its own keeps no fix that names another one.
-jet_driver_present_unplaced: fn(diagnostic: ^^Diagnostic) -> Diagnostic Never! {
+jet_driver_present_unplaced: fn(diagnostic: ^^Diagnostic) -> Diagnostic {
     ^named: diagnostic.fix_edits.len() > 0
-    if diagnostic.edit == .Val(edit) && edit.path != None -> named = true
-    if named -> return diagnostic_without_fix(diagnostic)
+    if diagnostic.edit == .Val(edit) && edit.path != None { named = true }
+    if named { return diagnostic_without_fix(diagnostic) }
     diagnostic
 }
 
 // `edit` in its file: shifted by `shift` into the diagnostic's own file, or,
 // when it names its file, unshifted with that file's physical path.
-jet_driver_present_edit: fn(edit: TextEdit, shift: Int, snapshot: JetDriverAuthorizedSourceSnapshot, generated: [SourceFile], origins: ^[String:DiagnosticOrigin]) -> TextEdit? Never! {
-    named: edit.path ?? return Val(TextEdit{span: jet_driver_shift_span(edit.span, shift), new_text: edit.new_text})
-    origin: jet_driver_present_origin_once(named, snapshot, generated, origins) ?? return None
-    Val(TextEdit{span: edit.span, new_text: edit.new_text, path: Val(origin.path)})
+jet_driver_present_edit: fn(edit: TextEdit, shift: Int, snapshot: JetDriverAuthorizedSourceSnapshot, generated: [SourceFile], origins: ^JetDriverPresentOrigins) -> TextEdit? {
+    named: edit.path ?? return Val(TextEdit{span: jet_driver_shift_span(edit.span, shift), new_text: edit.new_text.copy()})
+    origin: jet_driver_present_origin_once(named, snapshot, generated, ^origins) ?? return None
+    Val(TextEdit{span: edit.span, new_text: edit.new_text.copy(), path: Val(origin.path)})
 }
 
-jet_driver_present_diagnostics: fn(diagnostics: [Diagnostic], snapshot: JetDriverAuthorizedSourceSnapshot, generated: [SourceFile]) -> [Diagnostic] Never! {
-    ^origins: [String:DiagnosticOrigin]{}
-    presented: loop diagnostic in diagnostics -> jet_driver_present_diagnostic(diagnostic, snapshot, generated, origins)
+jet_driver_present_diagnostics: fn(diagnostics: [Diagnostic], snapshot: JetDriverAuthorizedSourceSnapshot, generated: [SourceFile]) -> [Diagnostic] {
+    ^origins: JetDriverPresentOrigins{}
+    presented: [loop diagnostic in diagnostics { jet_driver_present_diagnostic(diagnostic, snapshot, generated, ^origins) }]
     presented
 }
 
 // Rendered problems, a blank line, the summary verdict, and the pointer that
 // names the first report, when `jet explain` knows it: a registered row or a
 // library's own type path.
-jet_driver_problem_report: fn(file: String, source: String, diagnostics: [Diagnostic], summary: String, color: Bool) -> String Never! {
-    if diagnostics.len() == 0 -> return ""
+jet_driver_problem_report: fn(file: String, source: String, diagnostics: [Diagnostic], summary: String, color: Bool) -> String {
+    if diagnostics.len() == 0 { return "" }
     rendered: diagnostic_render_all(file, source, diagnostics, color)
     code: diagnostics[0].code
     if diagnostic_registry_row(code) == None && !code.contains(".") {
@@ -213,23 +223,23 @@ jet_driver_problem_report: fn(file: String, source: String, diagnostics: [Diagno
     "{rendered}\n{summary}\n{jet_driver_explain_pointer_line(code, color)}\n"
 }
 
-jet_driver_plural: fn(count: Int) -> String Never! { if count == 1 -> "" else -> "s" }
+jet_driver_plural: fn(count: Int) -> String { if count == 1 { "" } else { "s" } }
 
 // Front-end problems ending in the "N problems found" count. `run`, `dev`,
 // and `test` hide ordinary advisory lints unless `--verbose` asks — pass
 // `show_advisories` accordingly. Follow-on reports caused by an earlier report
 // in the same batch are hidden from text output and counted in the summary.
-jet_driver_report_problems: fn(file: String, source: String, diagnostics: [Diagnostic], color: Bool, show_advisories: Bool) -> String Never! {
+jet_driver_report_problems: fn(file: String, source: String, diagnostics: [Diagnostic], color: Bool, show_advisories: Bool) -> String {
     ^shown: [Diagnostic]{}
     loop diagnostic in diagnostics {
         if show_advisories || diagnostic.severity != DIAGNOSTIC_LINT {
             shown.push(diagnostic.copy())
         }
     }
-    split: diagnostic_split_roots(shown.move())
+    split: diagnostic_split_roots(^^shown)
     count: split.roots.len()
     hidden: split.follow_on.len()
-    summary: if hidden > 0 -> "{count} problem{jet_driver_plural(count)} found ({hidden} follow-on hidden)" else -> "{count} problem{jet_driver_plural(count)} found"
+    summary: if hidden > 0 { "{count} problem{jet_driver_plural(count)} found ({hidden} follow-on hidden)" } else { "{count} problem{jet_driver_plural(count)} found" }
     jet_driver_problem_report(file, source, split.roots, summary, color)
 }
 
@@ -237,64 +247,112 @@ jet_driver_report_problems: fn(file: String, source: String, diagnostics: [Diagn
 // errors (diagnostic_is_tidy). Empty when the check passes. Like a warning, a
 // tidy error is only reported once the errors are fixed, and a run, a dev
 // session or a test never stops for one.
-jet_driver_check_failures: fn(diagnostics: [Diagnostic]) -> [Diagnostic] Never! {
+jet_driver_check_failures: fn(diagnostics: [Diagnostic]) -> [Diagnostic] {
     ^has_error: false
     loop diagnostic in diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR -> has_error = true
+        if diagnostic.severity == DIAGNOSTIC_ERROR { has_error = true }
     }
     ^failures: [Diagnostic]{}
     loop diagnostic in diagnostics {
-        failing: if has_error -> diagnostic.severity == DIAGNOSTIC_ERROR else -> diagnostic_is_tidy(diagnostic)
-        if failing -> failures.push(diagnostic.copy())
+        failing: if has_error { diagnostic.severity == DIAGNOSTIC_ERROR } else { diagnostic_is_tidy(diagnostic) }
+        if failing { failures.push(diagnostic.copy()) }
     }
     failures
 }
 
 // What a check shows: every diagnostic but the accessibility lints.
-jet_driver_check_shown: fn(diagnostics: [Diagnostic]) -> [Diagnostic] Never! {
+jet_driver_check_shown: fn(diagnostics: [Diagnostic]) -> [Diagnostic] {
     ^shown: [Diagnostic]{}
     loop diagnostic in diagnostics {
-        if !jet_driver_is_a11y_lint(diagnostic.code) -> shown.push(diagnostic.copy())
+        if !jet_driver_is_a11y_lint(diagnostic.code) { shown.push(diagnostic.copy()) }
     }
     shown
 }
 
 // What a failed `jet check` reports: its errors, or with none every lint but
 // the accessibility lints, the tidy errors among them. Empty when it passes.
-jet_driver_check_reported: fn(diagnostics: [Diagnostic]) -> [Diagnostic] Never! {
+jet_driver_check_reported: fn(diagnostics: [Diagnostic]) -> [Diagnostic] {
     failures: jet_driver_check_failures(diagnostics)
-    if failures.len() == 0 || failures[0].severity == DIAGNOSTIC_ERROR -> return failures
+    if failures.len() == 0 || failures[0].severity == DIAGNOSTIC_ERROR { return failures }
     jet_driver_check_shown(diagnostics)
 }
 
 // The status a command that `problems` stop ends with: 128 plus the signal
 // from outside jet that ended a process one of them reports (E3007), as a
 // shell reports a process that signal ended; else a user error's.
-jet_driver_problems_exit: fn(problems: [Diagnostic]) -> Int Never! {
+jet_driver_problems_exit: fn(problems: [Diagnostic]) -> Int {
     loop problem in problems {
-        if problem.outside_signal == .Val(signal) -> return 128 + signal
+        if problem.outside_signal == .Val(signal) { return 128 + signal }
     }
     JET_DRIVER_EXIT_USER_ERROR
 }
 
+// The `severity` of `jet check --deny-warnings`.
+JET_DRIVER_CHECK_DENY_WARNINGS: "deny-warnings"
+
+// The warnings a check shows: every diagnostic jet_driver_check_shown keeps
+// that is no error. `jet check --deny-warnings` and `jet build
+// --deny-warnings` fail on them; no profile does on its own.
+jet_driver_check_warnings: fn(diagnostics: [Diagnostic]) -> [Diagnostic] {
+    ^warnings: [Diagnostic]{}
+    shown: jet_driver_check_shown(diagnostics)
+    loop diagnostic in shown.move() {
+        if diagnostic.severity != DIAGNOSTIC_ERROR { warnings.push(^^diagnostic) }
+    }
+    warnings
+}
+
+// The failure of a check or build with no errors whose `warnings` the gate
+// `gate` (`--deny-warnings`) denies.
+jet_driver_denied_warnings: fn(file: String, source: String, warnings: [Diagnostic], gate: String, color: Bool) -> JetDriverVerbOutput {
+    count: warnings.len()
+    denied: jet_driver_problem_report(file, source, warnings, "{count} warning{jet_driver_plural(count)} denied by `{gate}`", color)
+    JetDriverVerbOutput{stdout: "", stderr: denied, exit_code: JET_DRIVER_EXIT_USER_ERROR}
+}
+
 // `jet check` human output for presented diagnostics, the accessibility lints
-// left out: errors fail with the problem count; with none, a tidy error fails
+// left out: errors fail with the problem count, the warnings printed first and
+// the errors last, so the errors end the output; with none, a tidy error fails
 // with every lint; warnings alone end in one `ok:` verdict; a clean check says
 // so unless `--quiet`. `file` is the entry as the user named it and `source`
 // its bytes, used for any diagnostic that carries no origin of its own.
-jet_driver_check_outcome: fn(file: String, source: String, diagnostics: [Diagnostic], color: Bool, quiet: Bool) -> JetDriverVerbOutput Never! {
+// `severity` is "" for both, "errors" (`--errors`) for the errors alone,
+// "warnings" (`--warnings`) for the warnings alone, or
+// JET_DRIVER_CHECK_DENY_WARNINGS (`--deny-warnings`), under which a check
+// with no errors still fails on any warning it shows; the exit status is the
+// check's either way.
+jet_driver_check_outcome: fn(file: String, source: String, diagnostics: [Diagnostic], color: Bool, quiet: Bool, severity: String{""}) -> JetDriverVerbOutput {
     failed: jet_driver_check_reported(diagnostics)
+    warnings: jet_driver_check_warnings(diagnostics)
+    if failed.len() > 0 && failed[0].severity == DIAGNOSTIC_ERROR {
+        exit_code: jet_driver_problems_exit(failed)
+        if severity == "warnings" {
+            count: warnings.len()
+            hidden: "{failed.len()} error{jet_driver_plural(failed.len())} hidden by `--warnings`"
+            shown: if count > 0 { jet_driver_problem_report(file, source, warnings, "{count} warning{jet_driver_plural(count)} found; {hidden}", color) } else { "0 warnings found; {hidden}\n" }
+            return JetDriverVerbOutput{stdout: "", stderr: shown, exit_code: exit_code}
+        }
+        errors: jet_driver_report_problems(file, source, failed, color, true)
+        if severity == "errors" || warnings.len() == 0 {
+            return JetDriverVerbOutput{stdout: "", stderr: errors, exit_code: exit_code}
+        }
+        return JetDriverVerbOutput{stdout: "", stderr: "{diagnostic_render_all(file, source, warnings, color)}\n{errors}", exit_code: exit_code}
+    }
     if failed.len() > 0 {
         return JetDriverVerbOutput{stdout: "", stderr: jet_driver_report_problems(file, source, failed, color, true), exit_code: jet_driver_problems_exit(failed)}
     }
-    shown: jet_driver_check_shown(diagnostics)
-    count: shown.len()
+    count: warnings.len()
+    if severity == JET_DRIVER_CHECK_DENY_WARNINGS && count > 0 {
+        return jet_driver_denied_warnings(file, source, warnings, "--deny-warnings", color)
+    }
     ^stderr: ""
     if {
-        count > 0 -> {
-            stderr = jet_driver_problem_report(file, source, shown, "OK: `{file}` has no errors ({count} warning{jet_driver_plural(count)})", color)
+        count > 0 && severity != "errors" -> {
+            stderr = jet_driver_problem_report(file, source, warnings, "OK: `{file}` has no errors ({count} warning{jet_driver_plural(count)})", color)
         }
         quiet -> {}
+        count > 0 -> stderr = "OK: `{file}` has no errors ({count} warning{jet_driver_plural(count)} hidden by `--errors`)\n"
+        severity == "warnings" || severity == JET_DRIVER_CHECK_DENY_WARNINGS -> stderr = "OK: `{file}` has no warnings\n"
         else -> stderr = "OK: `{file}` has no problems\n"
     }
     JetDriverVerbOutput{stdout: "", stderr: stderr, exit_code: JET_DRIVER_EXIT_OK}

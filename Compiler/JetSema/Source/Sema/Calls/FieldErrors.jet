@@ -7,14 +7,30 @@
 // of the function it is written in, so the error shows beside that field, as
 // a failed `validate` check does; any other path is E2813.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
+    Name,
     CallArg,
     Diagnostic,
-    Expr,
     Span,
     SymbolKind,
     Type,
     diagnostic_registry_row_of,
-    expr_span,
+    ASTTables,
+    ExprNode,
+    ast_over_expr_kind,
+    ast_over_expr_span,
+    ast_over_expr_str,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_is_none,
+    type_none,
+    type_view,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
 ]
 
 SEMA_FIELD_ERROR_MEMBER: "field_error"
@@ -38,13 +54,13 @@ SemaFieldErrorPath: struct {
 // Whether `module_name.member` is `app.field_error` with an `at:` path that
 // names no field of an argument of the function being checked. The refusal
 // is reported (E2813), so the caller checks the call no further.
-sema_app_field_error_refused: fn(module_name: String, member: String, args: [CallArg], check: ^SemaBodyCheck) -> Bool {
-    if module_name != SEMA_APP_MARKER_MODULE || member != SEMA_FIELD_ERROR_MEMBER -> return false
-    graph: check.program.registration_graph
+sema_app_field_error_refused: fn(type_delta: ^[InternerDelta], tables: ASTTables, module_name: String, member: String, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    if module_name != SEMA_APP_MARKER_MODULE || member != SEMA_FIELD_ERROR_MEMBER { return false }
+    graph: program.registration_graph
     at_index: sema_field_error_at(args) ?? return false
-    at_span: expr_span(args[at_index].expr)
-    roots: sema_field_error_roots(graph, check)
-    path: sema_field_error_path(args[at_index].expr) ?? {
+    at_span: ast_over_expr_span(tables, check.tables_own, args[at_index].expr)
+    roots: sema_field_error_roots(^type_delta, graph, program, environment, check)
+    path: sema_field_error_path(program.registration_graph.interner.names, tables, check.tables_own, args[at_index].expr) ?? {
         check.diagnostics.push(sema_field_error_computed(graph, roots, at_span))
         return true
     }
@@ -57,8 +73,9 @@ sema_app_field_error_refused: fn(module_name: String, member: String, args: [Cal
         ^found: Type?{None}
         ^owner: -1
         loop row in holders {
-            if sema_field_error_field(graph, row, step.name) == .Val(declared) {
-                found = Val(declared)
+            declared: sema_field_error_field(^type_delta, graph, row, step.name)
+            if !type_is_none(declared) {
+                found = Val(types_syntax(program.registration_graph.interner, type_delta, declared))
                 owner = row.module_index
                 break
             }
@@ -69,15 +86,17 @@ sema_app_field_error_refused: fn(module_name: String, member: String, args: [Cal
         }
         ^indexes: step.indexes
         loop indexes > 0 {
-            element: sema_field_error_element(ty) ?? {
+            element: sema_field_error_element(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, ty))
+            if type_is_none(element) {
                 check.diagnostics.push(sema_field_error_unknown(graph, path.shown, holders, at_span))
                 return true
             }
-            ty = element
+            ty = types_syntax(program.registration_graph.interner, type_delta, element)
             indexes -= 1
         }
-        if position + 1 == steps.len() -> return false
-        inner: sema_field_error_struct_row(graph, ty, owner) ?? {
+        if position + 1 == steps.len() { return false }
+        ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+        inner: sema_field_error_struct_row(^type_delta, graph, ty_id, owner) ?? {
             check.diagnostics.push(sema_field_error_unknown(graph, path.shown, holders, at_span))
             return true
         }
@@ -90,33 +109,35 @@ sema_app_field_error_refused: fn(module_name: String, member: String, args: [Cal
 sema_field_error_at: fn(args: [CallArg]) -> Int? {
     loop (index, argument) in args {
         if argument.label == .Val(label) {
-            if label.name == "at" -> return Val(index)
+            if label.name == Name{id: U32{387}} { return Val(index) }
         }
     }
-    if args.len() > 0 && args[0].label == None -> return Val(0)
+    if args.len() > 0 && args[0].label == None { return Val(0) }
     None
 }
 
 // The path the string literal `expression` writes, or None when it is
 // computed: anything but literal text, or an interpolation that is not the
 // whole of a `[…]` index.
-sema_field_error_path: fn(expression: Expr) -> SemaFieldErrorPath? {
-    if expression == .Str(parts, _, _) {
+sema_field_error_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> SemaFieldErrorPath? {
+    if ast_over_expr_kind(tables, own, expression) == .Str {
+        str_view: ast_over_expr_str(tables, own, expression)
+        parts: str_view.parts
         ^shown: ""
         ^checked: ""
         loop (index, part) in parts {
             if part == .Lit(text) {
-                shown = "{shown}{text}"
-                checked = "{checked}{text}"
-                next
+                shown = "{shown}{ast_over_name_text(ast_names, own, text)}"
+                checked = "{checked}{ast_over_name_text(ast_names, own, text)}"
+                skip
             }
             if part == .Interp(_, _) {
-                if !checked.ends_with("[") || index + 1 >= parts.len() -> return None
-                closed: if parts[index + 1] == .Lit(after) -> after.starts_with("]") else -> false
-                if !closed -> return None
+                if !checked.ends_with("[") || index + 1 >= parts.len() { return None }
+                closed: if parts[index + 1] == .Lit(after) { ast_over_name_text(ast_names, own, after).starts_with("]") } else { false }
+                if !closed { return None }
                 shown = "{shown}{{…}}"
                 checked = "{checked}0"
-                next
+                skip
             }
             return None
         }
@@ -128,46 +149,47 @@ sema_field_error_path: fn(expression: Expr) -> SemaFieldErrorPath? {
 // The steps of `path`, or None when it is not a path of field names each
 // followed by `[n]` indexes.
 sema_field_error_steps: fn(path: String) -> [SemaFieldErrorStep]? {
-    steps: loop segment in path.split(".") -> {
+    steps: [loop segment in path.split(".") {
         bytes: segment.bytes()
         ^end: 0
-        loop end < bytes.len() && bytes[end] != 91 -> end += 1
-        if end == 0 -> return None
-        name: String.from_bytes(bytes.slice(0, end)) ?? return None
+        loop end < bytes.len() && bytes[end] != 91 { end += 1 }
+        if end == 0 { return None }
+        name: String.from_bytes(bytes.slice(0, end)) !! return None
         ^indexes: 0
         ^at: end
         loop at < bytes.len() {
-            if bytes[at] != 91 -> return None
+            if bytes[at] != 91 { return None }
             ^digits: at + 1
-            loop digits < bytes.len() && bytes[digits] >= 48 && bytes[digits] <= 57 -> digits += 1
-            if digits == at + 1 || digits >= bytes.len() || bytes[digits] != 93 -> return None
+            loop digits < bytes.len() && bytes[digits] >= 48 && bytes[digits] <= 57 { digits += 1 }
+            if digits == at + 1 || digits >= bytes.len() || bytes[digits] != 93 { return None }
             indexes += 1
             at = digits + 1
         }
         SemaFieldErrorStep{name: name, indexes: indexes}
-    }
-    if steps.len() == 0 -> return None
+    }]
+    if steps.len() == 0 { return None }
     Val(steps)
 }
 
 // The structs the parameters visible here take, `self` aside, each once.
-sema_field_error_roots: fn(graph: SemaRegistrationGraph, check: SemaBodyCheck) -> [SemaRegistrationRowRef] {
+sema_field_error_roots: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [SemaRegistrationRowRef] {
     ^roots: [SemaRegistrationRowRef]{}
-    caller: sema_type_module_row(graph, check.environment.module_identity)
+    caller: sema_type_module_row(graph, environment.module_identity)
     ^frame: check.scopes.current
     loop frame >= 0 {
         loop binding in check.scopes.bindings {
             if binding.frame != frame || binding.symbol.kind != SymbolKind.Parameter || binding.symbol.name == "self" {
-                next
+                skip
             }
-            ty: binding.symbol.ty ?? next
-            row: sema_field_error_struct_row(graph, ty, caller) ?? next
+            ty: binding.symbol.ty ?? skip
+            ty_id: types_intern_syntax(graph.interner, ^type_delta, ty)
+            row: sema_field_error_struct_row(^type_delta, graph, ty_id, caller) ?? skip
             known: loop root in roots {
                 if root.module_index == row.module_index && root.row == row.row {
                     break true
                 }
             } ?? false
-            if !known -> roots.push(row)
+            if !known { roots.push(row) }
         }
         frame = check.scopes.frames[frame].parent
     }
@@ -176,25 +198,25 @@ sema_field_error_roots: fn(graph: SemaRegistrationGraph, check: SemaBodyCheck) -
 
 // The struct row `ty` names (through optionals) from the module row `caller`,
 // or None when it names no struct.
-sema_field_error_struct_row: fn(graph: SemaRegistrationGraph, ty: Type, caller: Int) -> SemaRegistrationRowRef? {
-    if ty == .Option(inner) -> return sema_field_error_struct_row(graph, inner, caller)
-    row: sema_type_resolve_nominal_row_at(graph, ty, caller) ?? return None
+sema_field_error_struct_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller: Int) -> SemaRegistrationRowRef? {
+    if types_view(graph.interner, type_delta, ty) == .Option(inner) { return sema_field_error_struct_row(^type_delta, graph, inner, caller) }
+    row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, caller) ?? return None
     if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
-        if item == .Struct(_) -> return Val(row)
+        if item == .Struct(_) { return Val(row) }
     }
     None
 }
 
 // The declared type of the stored field `name` of the struct at `row`.
-sema_field_error_field: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, name: String) -> Type? {
+sema_field_error_field: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, name: String) -> TypeID {
     if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
         if item == .Struct(definition) {
             loop field in definition.fields {
-                if field.name == name && field.computed == None -> return Val(field.ty.copy())  // copy: the graph keeps its declaration
+                if sema_graph_name_text(graph, field.name) == name && field.computed == None { return if Val(field.ty.copy()) == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() } }  // copy: the graph keeps its declaration
             }
         }
     }
-    None
+    type_none()
 }
 
 // The stored field names of the structs at `rows`, each once.
@@ -204,8 +226,8 @@ sema_field_error_field_names: fn(graph: SemaRegistrationGraph, rows: [SemaRegist
         if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
             if item == .Struct(definition) {
                 loop field in definition.fields {
-                    if field.computed == None && !names.contains(field.name) {
-                        names.push("{field.name}")
+                    if field.computed == None && !names.contains(sema_graph_name_text(graph, field.name)) {
+                        names.push("{sema_graph_name_text(graph, field.name)}")
                     }
                 }
             }
@@ -215,19 +237,19 @@ sema_field_error_field_names: fn(graph: SemaRegistrationGraph, rows: [SemaRegist
 }
 
 // The element type of the list `ty` names, through an optional.
-sema_field_error_element: fn(ty: Type) -> Type? {
-    if ty == {
-        .Option(inner) -> sema_field_error_element(inner)
-        .List(element) -> Val(element.copy())  // copy: the caller walks on from it
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+sema_field_error_element: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, ty) == {
+        .Option(inner) -> sema_field_error_element(type_table, type_delta, inner)
+        .List(element) -> element.copy()  // copy: the caller walks on from it
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
     }
 }
 
 // The fields a path can start with here, as the fix lists them.
 sema_field_error_fields_text: fn(graph: SemaRegistrationGraph, rows: [SemaRegistrationRowRef]) -> String {
     names: sema_field_error_field_names(graph, rows)
-    if names.len() == 0 -> return "none, since no argument here is a struct"
-    shown: loop name in names -> "`{name}`"
+    if names.len() == 0 { return "none, since no argument here is a struct" }
+    shown: [loop name in names { "`{name}`" }]
     shown.join(", ")
 }
 

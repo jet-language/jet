@@ -25,42 +25,39 @@ use {
     jetpack_trust.[TrustRecord]
 }
 
-jet_cli_gates_entry: fn(args: [String]) -> String? Never! {
+jet_cli_gates_entry: fn(args: [String]) -> String? {
     ^skip: false
     loop argument in args {
         if skip {
             skip = false
-            next
+            skip
         }
-        if argument == "--scope" || argument == "--kind" || argument == "--gate" {
+        if jet_cli_value_flag(argument) {
             skip = true
-            next
+            skip
         }
-        if argument.starts_with("--scope=") || argument.starts_with("--kind=") || argument.starts_with("--gate=") {
-            next
-        }
-        if !argument.starts_with("-") -> return Val(argument)
+        if !argument.starts_with("-") { return Val(argument.copy()) }
     }
     None
 }
 
-jet_cli_gate_external: fn(kind: GateKind, scope: String, source: String, subject: String, detail: String, provenance: [String]) -> GateEntry Never! {
-    GateEntry{kind: kind, domain: "security", scope: scope, source: source, span: None, subject: subject, reason: None, status: Val("recorded"), detail: detail, provenance: provenance, operations: []}
+jet_cli_gate_external: fn(kind: GateKind, scope: String, source: String, subject: String, detail: String, provenance: [String]) -> GateEntry {
+    GateEntry{kind: kind, domain: "security", scope: scope.copy(), source: source.copy(), span: None, subject: subject.copy(), reason: None, status: Val("recorded"), detail: detail.copy(), provenance: provenance.copy(), operations: []}
 }
 
 // The gate of a build option value: `check_removal` for one that removes a
 // runtime check (BuildOptionRow.removes_check), `link_override` for
 // `link_args`, as the command line, a `package.jet` profile or `build: fn`
 // wrote it.
-jet_cli_build_option_gate: fn(kind: GateKind, choice: BuildOptionChoice, detail: String) -> GateEntry Never! {
-    source: if choice.layer == BuildOptionLayer.Flag -> "command line" else -> "build options"
-    subject: if choice.site == "" -> choice.written.copy() else -> "{choice.written} {choice.site}"
-    jet_cli_gate_external(kind, "build", source, subject, detail, [source])
+jet_cli_build_option_gate: fn(kind: GateKind, choice: BuildOptionChoice, detail: String) -> GateEntry {
+    source: if choice.layer == BuildOptionLayer.Flag { "command line" } else { "build options" }
+    subject: if choice.site == "" { choice.written.copy() } else { "{choice.written} {choice.site}" }
+    jet_cli_gate_external(kind, "build", source, subject, detail, [source.copy()])
 }
 
 // Host reads the actual canonical TrustStore once; only typed projection lives
 // here. Unknown authorities/raw records survive exactly as the store parsed them.
-jet_cli_gate_trust_entries: fn(path: String, records: [TrustRecord]) -> [GateEntry] Never! {
+jet_cli_gate_trust_entries: fn(path: String, records: [TrustRecord]) -> [GateEntry] {
     ^rows: [GateEntry]{}
     loop record in records {
         if record == {
@@ -81,62 +78,62 @@ jet_cli_gate_trust_entries: fn(path: String, records: [TrustRecord]) -> [GateEnt
     rows
 }
 
-jet_cli_gate_invocation_kind: fn(argument: String) -> GateKind? Never! {
-    if argument == "--force" -> return Val(GateKind.ForcePin)
-    if argument == "--gate" || argument.starts_with("--gate=") || argument == "--allow" || argument.starts_with("--allow=") || argument == "--allow-all" || argument == "-A" || argument == "--release" || argument == "--target" || argument == "--profile" || argument.starts_with("--target=") || argument.starts_with("--profile=") {
+jet_cli_gate_invocation_kind: fn(argument: String) -> GateKind? {
+    if argument == "--force" { return Val(GateKind.ForcePin) }
+    if argument == "--gate" || argument == "--allow" || argument == "--allow-all" || argument == "-A" || argument == "--release" || argument == "--target" || argument == "--profile" {
         return Val(GateKind.BuildFlag)
     }
-    if argument == "--deny" || argument.starts_with("--deny=") || argument == "--trust" || argument == "--online" || argument == "--try-anyway" || argument == "--offline" || argument == "--locked" {
+    if argument == "--deny" || argument == "--trust" || argument == "--online" || argument == "--try-anyway" || argument == "--offline" || argument == "--locked" {
         return Val(GateKind.SessionFlag)
     }
     None
 }
 
 // Call before gate_query so policy diagnostics see these same real writers.
-jet_cli_gate_append_invocation: fn(ledger: ^GateLedger, args: [String]) Never! {
+jet_cli_gate_append_invocation: fn(ledger: ^GateLedger, args: [String]) {
     loop (index, argument) in args {
-        kind: jet_cli_gate_invocation_kind(argument) ?? next
+        kind: jet_cli_gate_invocation_kind(argument) ?? skip
         ^subject: argument.copy()
         separate: argument == "--gate" || argument == "--allow" || argument == "--deny" || argument == "--target" || argument == "--profile"
-        if separate && index + 1 < args.len() -> subject = "{argument} {args[index + 1]}"
-        scope: if kind == GateKind.SessionFlag -> "session" else -> "build"
-        gate_ledger_push(ledger, jet_cli_gate_external(kind, scope, "command line", subject, "written invocation choice", ["command line"]))
-        if argument == "--allow" || argument.starts_with("--allow=") || argument == "--allow-all" || argument == "-A" {
-            gate_ledger_push(ledger, jet_cli_gate_external(GateKind.DependencyGrant, "build", "command line", subject, "invocation authority grant", ["command line"]))
+        if separate && index + 1 < args.len() { subject = "{argument} {args[index + 1]}" }
+        scope: if kind == GateKind.SessionFlag { "session" } else { "build" }
+        gate_ledger_push(^ledger, jet_cli_gate_external(kind, scope, "command line", subject, "written invocation choice", ["command line"]))
+        if argument == "--allow" || argument == "--allow-all" || argument == "-A" {
+            gate_ledger_push(^ledger, jet_cli_gate_external(GateKind.DependencyGrant, "build", "command line", subject, "invocation authority grant", ["command line"]))
         }
     }
     if build_option_flags(args) == .Resolved(flags, _) {
         loop choice in flags.written {
             if build_option_removes_check(choice) {
-                gate_ledger_push(ledger, jet_cli_build_option_gate(GateKind.CheckRemoval, choice, "build option that removes a runtime check"))
+                gate_ledger_push(^ledger, jet_cli_build_option_gate(GateKind.CheckRemoval, choice, "build option that removes a runtime check"))
             }
             if choice.name == "link_args" {
-                gate_ledger_push(ledger, jet_cli_build_option_gate(GateKind.LinkOverride, choice, "build option that adds native link inputs"))
+                gate_ledger_push(^ledger, jet_cli_build_option_gate(GateKind.LinkOverride, choice, "build option that adds native link inputs"))
             }
         }
     }
 }
 
-jet_cli_gates_source: fn(modules: [JetDriverSourceQueryModule], path: String) -> String Never! {
+jet_cli_gates_source: fn(modules: [JetDriverSourceQueryModule], path: String) -> String {
     loop module_row in modules {
-        if module_row.path == path || module_row.physical_path == path -> return module_row.source
+        if module_row.path == path || module_row.physical_path == path { return module_row.source.copy() }
     }
     ""
 }
 
-jet_cli_gates_point: fn(source: String, offset: Int) -> JetCLIStatusValue Never! {
+jet_cli_gates_point: fn(source: String, offset: Int) -> JetCLIStatusValue {
     jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("line", jet_cli_status_int(diagnostic_line_at(source, offset))), jet_cli_status_field("column", jet_cli_status_int(diagnostic_column_at(source, offset)))})
 }
 
-jet_cli_gates_location: fn(source: String, span: Span) -> JetCLIStatusValue Never! {
+jet_cli_gates_location: fn(source: String, span: Span) -> JetCLIStatusValue {
     jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("start", jet_cli_gates_point(source, span.start)), jet_cli_status_field("end", jet_cli_gates_point(source, span.end))})
 }
 
-jet_cli_gates_span: fn(span: Span) -> JetCLIStatusValue Never! {
+jet_cli_gates_span: fn(span: Span) -> JetCLIStatusValue {
     jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("start", jet_cli_status_int(span.start)), jet_cli_status_field("end", jet_cli_status_int(span.end))})
 }
 
-jet_cli_gates_entry_json: fn(entry: GateEntry, modules: [JetDriverSourceQueryModule]) -> JetCLIStatusValue Never! {
+jet_cli_gates_entry_json: fn(entry: GateEntry, modules: [JetDriverSourceQueryModule]) -> JetCLIStatusValue {
     source: jet_cli_gates_source(modules, entry.source)
     ^span: JetCLIStatusValue.Null
     ^location: JetCLIStatusValue.Null
@@ -144,7 +141,7 @@ jet_cli_gates_entry_json: fn(entry: GateEntry, modules: [JetDriverSourceQueryMod
         span = jet_cli_gates_span(site)
         location = jet_cli_gates_location(source, site)
     }
-    operations: loop operation in entry.operations -> jet_cli_status_object(
+    operations: [loop operation in entry.operations { jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("kind", jet_cli_status_text(operation.kind)),
             jet_cli_status_field("span", jet_cli_gates_span(operation.span)),
@@ -153,7 +150,7 @@ jet_cli_gates_entry_json: fn(entry: GateEntry, modules: [JetDriverSourceQueryMod
             jet_cli_status_field("asserted", jet_cli_status_texts(operation.asserted)),
             jet_cli_status_field("discharged", jet_cli_status_bool(operation.discharged)),
         },
-    )
+    ) }]
     jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("kind", jet_cli_status_text(gate_kind_name(entry.kind))),
@@ -172,15 +169,15 @@ jet_cli_gates_entry_json: fn(entry: GateEntry, modules: [JetDriverSourceQueryMod
     )
 }
 
-jet_cli_gates_matches: fn(entry: GateEntry, kind: GateKind?, scope: String?) -> Bool Never! {
-    if kind == .Val(wanted) && entry.kind != wanted -> return false
-    filter: scope ?? return true
+jet_cli_gates_matches: fn(entry: GateEntry, kind: GateKind?, scope: String?) -> Bool {
+    if kind == .Val(wanted) && entry.kind != wanted { return false }
+    filter: scope.copy() ?? return true
     filter == "all" || entry.scope.to_ascii_lower() == filter || entry.domain.to_ascii_lower() == filter || entry.source.to_ascii_lower() == filter
 }
 
 // Index selection borrows canonical rows instead of copying GateEntry payloads.
-jet_cli_gates_report: fn(ledger: GateLedger, modules: [JetDriverSourceQueryModule], kind: GateKind?, scope: String?, json: Bool) -> String Never! {
-    selected: loop (index, entry) in ledger.rows if jet_cli_gates_matches(entry, kind, scope) -> index
+jet_cli_gates_report: fn(ledger: GateLedger, modules: [JetDriverSourceQueryModule], kind: GateKind?, scope: String?, json: Bool) -> String {
+    selected: [loop (index, entry) in ledger.rows if jet_cli_gates_matches(entry, kind, scope) { index }]
     if json {
         ^names: [String]{}
         ^counts: [String:Int]{}
@@ -188,13 +185,13 @@ jet_cli_gates_report: fn(ledger: GateLedger, modules: [JetDriverSourceQueryModul
         loop index in selected {
             entry: ledger.rows[index]
             name: gate_kind_name(entry.kind)
-            if !names.contains(name) -> names.push(name.copy())
+            if !names.contains(name) { names.push(name.copy()) }
             counts[name] = (counts.get(name) ?? 0) + 1
             entries.push(jet_cli_gates_entry_json(entry, modules))
         }
         // The ledger is in kind order (gate_kind_order), so the counts list
         // the security kinds first, as the text view does.
-        fields: loop name in names -> jet_cli_status_field(name, jet_cli_status_int(counts.get(name) ?? 0))
+        fields: [loop name in names { jet_cli_status_field(name, jet_cli_status_int(counts.get(name) ?? 0)) }]
         gates: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("entries", jet_cli_status_array(entries)), jet_cli_status_field("counts", jet_cli_status_object(fields))})
         return "{jet_cli_status_render("inspect.gates", true, [JetCLIStatusField]{jet_cli_status_field("gates", gates)})}\n"
     }
@@ -203,7 +200,7 @@ jet_cli_gates_report: fn(ledger: GateLedger, modules: [JetDriverSourceQueryModul
     loop index < selected.len() {
         entry_kind: ledger.rows[selected[index]].kind
         ^end: index + 1
-        loop end < selected.len() && ledger.rows[selected[end]].kind == entry_kind -> end += 1
+        loop end < selected.len() && ledger.rows[selected[end]].kind == entry_kind { end += 1 }
         count: end - index
         if {
             count >= 16 && !gate_kind_is_security(entry_kind) -> {
@@ -214,19 +211,19 @@ jet_cli_gates_report: fn(ledger: GateLedger, modules: [JetDriverSourceQueryModul
                 loop position in index..<end {
                     entry: ledger.rows[selected[position]]
                     source: jet_cli_gates_source(modules, entry.source)
-                    ^location: entry.source
+                    ^location: entry.source.copy()
                     if entry.span == .Val(site) {
                         location = "{entry.source}:{diagnostic_line_at(source, site.start)}:{diagnostic_column_at(source, site.start)}"
                     }
-                    status: if entry.status == .Val(value) -> " status={value}" else -> ""
-                    reason: if entry.reason == .Val(value) -> " reason={value}" else -> ""
+                    status: if entry.status == .Val(value) { " status={value}" } else { "" }
+                    reason: if entry.reason == .Val(value) { " reason={value}" } else { "" }
                     out = "{out}    {location}  {entry.subject}  {entry.detail}{status}{reason}\n"
                     loop provenance in entry.provenance {
                         out = "{out}      Provenance {provenance}\n"
                     }
                     loop operation in entry.operations {
                         site: operation.span
-                        out = "{out}      {entry.source}:{diagnostic_line_at(source, site.start)}:{diagnostic_column_at(source, site.start)}  {operation.kind}  {if operation.discharged -> "discharged" else -> "missing"}  required=[{operation.required.join(",")}] asserted=[{operation.asserted.join(",")}]\n"
+                        out = "{out}      {entry.source}:{diagnostic_line_at(source, site.start)}:{diagnostic_column_at(source, site.start)}  {operation.kind}  {if operation.discharged { "discharged" } else { "missing" }}  required=[{operation.required.join(",")}] asserted=[{operation.asserted.join(",")}]\n"
                     }
                 }
             }
@@ -239,11 +236,11 @@ jet_cli_gates_report: fn(ledger: GateLedger, modules: [JetDriverSourceQueryModul
 jet_cli_gates_diagnostics: fn(result: JetDriverGateQueryResult, snapshot: JetDriverAuthorizedSourceSnapshot, file: String, color: Bool, json: Bool) -[FS, Env]> JetDriverVerbOutput {
     ^reports: [String]{}
     ^stderr: ""
-    base: if json -> jet_cli_report_base(file) else -> None
+    base: if json { jet_cli_report_base(file) } else { None }
     diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, [SourceFile]{})
     loop (index, diagnostic) in diagnostics {
-        path: if diagnostic.origin == .Val(origin) -> origin.display else -> file
-        source: if diagnostic.origin == .Val(origin) -> origin.source else -> jet_cli_gates_source(result.source.modules, path)
+        path: if diagnostic.origin == .Val(origin) { origin.display } else { file.copy() }
+        source: if diagnostic.origin == .Val(origin) { origin.source } else { jet_cli_gates_source(result.source.modules, path) }
         if {
             json -> {
                 loop report in jet_cli_reports_json(base, path, source, [Diagnostic]{diagnostic}) {
@@ -251,19 +248,19 @@ jet_cli_gates_diagnostics: fn(result: JetDriverGateQueryResult, snapshot: JetDri
                 }
             }
             else -> {
-                if index > 0 -> stderr = "{stderr}\n"
+                if index > 0 { stderr = "{stderr}\n" }
                 stderr = "{stderr}{diagnostic_render_all(path, source, [Diagnostic]{diagnostic}, color)}"
             }
         }
     }
-    stdout: if json -> "{jet_cli_status_render_with_reports("inspect.gates", false, reports, [JetCLIStatusField]{})}\n" else -> ""
+    stdout: if json { "{jet_cli_status_render_with_reports("inspect.gates", false, reports, [JetCLIStatusField]{})}\n" } else { "" }
     JetDriverVerbOutput{stdout: stdout, stderr: stderr, exit_code: JET_DRIVER_EXIT_USER_ERROR}
 }
 
 // Host prepares the authorized load-only request, including canonical package,
 // lock/trust and invocation writers. Preserve raw argv after `inspect gates`.
-jet_cli_gates_host: fn(request: JetDriverCompileRequest, args: [String], file: String, color: Bool, json: Bool) -[FS, Env, Time, FFI.Asm]> JetDriverVerbOutput {
-    result: jet_driver_gate_query(request)
+jet_cli_gates_host: fn(request: JetDriverCompileRequest, args: [String], file: String, color: Bool, json: Bool) -[FS, Env, Time, FFI, State]> JetDriverVerbOutput Err! {
+    result: jet_driver_gate_query(request)!
     if !result.source.complete {
         return jet_cli_gates_diagnostics(result, request.authorized_sources, file, color, json)
     }
@@ -279,7 +276,7 @@ jet_cli_gates_host: fn(request: JetDriverCompileRequest, args: [String], file: S
     JetDriverVerbOutput{stdout: jet_cli_gates_report(result.ledger, result.source.modules, kind, scope, json), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 
-jet_cli_gates_usage: fn(what: String, fix: String, color: Bool, json: Bool) -> JetDriverVerbOutput Never! {
+jet_cli_gates_usage: fn(what: String, fix: String, color: Bool, json: Bool) -> JetDriverVerbOutput {
     diagnostic: diagnostic_from_registry("E2104", None, what, jet_cli_why("E2104"), fix)
-    JetDriverVerbOutput{stdout: if json -> jet_cli_report_status_json(diagnostic) else -> "", stderr: if json -> "" else -> diagnostic_render_all("", "", [Diagnostic]{diagnostic}, color), exit_code: JET_DRIVER_EXIT_USAGE}
+    JetDriverVerbOutput{stdout: if json { jet_cli_report_status_json(diagnostic) } else { "" }, stderr: if json { "" } else { diagnostic_render_all("", "", [Diagnostic]{diagnostic}, color) }, exit_code: JET_DRIVER_EXIT_USAGE}
 }

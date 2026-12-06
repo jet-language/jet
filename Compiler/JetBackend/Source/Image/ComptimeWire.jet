@@ -82,15 +82,12 @@ X64_COMPTIME_HOST_LITERAL: 6
 X64_COMPTIME_HOST_TRACE: 7
 
 // Stop kinds (JetRuntime Trap.jet's trap_stop calls): a message
-// (data, length), a shift (count, count unsigned, bits), a list bound
-// (length, index), a require stop (kind, message, left, right), a reached
+// (data, length), a require stop (kind, message, left, right), a reached
 // `#Todo` (file, line, expected type), a call that spent its step limit
-// (JetRuntime ComptimeServe.jet comptime_serve_out_of_steps; no words).
+// (JetRuntime ComptimeServe.jet comptime_serve_out_of_steps; no words). A
+// shift or list-position stop arrives as the message of the runtime's own
+// reason (ComptimeServe.jet jet_rt_comptime_serve_stop).
 X64_COMPTIME_STOP_MESSAGE: 1
-
-X64_COMPTIME_STOP_SHIFT: 2
-
-X64_COMPTIME_STOP_LIST_BOUNDS: 3
 
 X64_COMPTIME_STOP_REQUIRE: 4
 
@@ -104,17 +101,17 @@ X64_COMPTIME_COMMAND_FD: 3
 X64_COMPTIME_REPLY_FD: 4
 
 // One frame: `kind` and up to seven operands.
-x64_comptime_frame: fn(kind: Int, operands: [Int]) -> [U8] Never! {
+x64_comptime_frame: fn(kind: Int, operands: [Int]) -> [U8] {
     ^bytes: [U8]{}
-    x64_comptime_put_word(bytes, kind)
+    x64_comptime_put_word(^bytes, kind)
     loop index in 0..<7 {
-        x64_comptime_put_word(bytes, if index < operands.len() -> operands[index] else -> 0)
+        x64_comptime_put_word(^bytes, if index < operands.len() { operands[index] } else { 0 })
     }
     bytes
 }
 
-x64_comptime_put_word: fn(bytes: ^[U8], value: Int) Never! {
-    ^bits: if value < 0 -> value + 18446744073709551616 else -> value
+x64_comptime_put_word: fn(bytes: ^[U8], value: Int) {
+    ^bits: if value < 0 { value + 18446744073709551616 } else { value }
     loop _ in 0..<8 {
         bytes.push(U8{bits & 255})
         bits = bits >> 8
@@ -122,18 +119,18 @@ x64_comptime_put_word: fn(bytes: ^[U8], value: Int) Never! {
 }
 
 // The signed word of the eight bytes at `at`.
-x64_comptime_word: fn(bytes: [U8], at: Int) -> Int Never! {
+x64_comptime_word: fn(bytes: [U8], at: Int) -> Int {
     ^value: 0
     ^index: 7
     loop index >= 0 {
         value = value * 256 + Int{bytes[at + index]}
         index -= 1
     }
-    if value >= 9223372036854775808 -> value - 18446744073709551616 else -> value
+    if value >= 9223372036854775808 { value - 18446744073709551616 } else { value }
 }
 
 // The unsigned little-endian value of `width` bytes at `at`.
-x64_comptime_unsigned: fn(bytes: [U8], at: Int, width: Int) -> Int Never! {
+x64_comptime_unsigned: fn(bytes: [U8], at: Int, width: Int) -> Int {
     ^value: 0
     ^index: width - 1
     loop index >= 0 {
@@ -143,25 +140,26 @@ x64_comptime_unsigned: fn(bytes: [U8], at: Int, width: Int) -> Int Never! {
     value
 }
 
-// The system calls a comptime run makes freely: memory and its fences, threads
-// and their waits, its own identity, and the exits. Reading the command descriptor,
+// The system calls a comptime run makes freely: memory, its fences and its
+// residency (a Secret's mlock), threads and their waits, its own identity, and
+// the exits. Reading the command descriptor,
 // writing the reply descriptor and standard error (and, for a run that is
 // not compile-time evaluation, standard output) are checked by descriptor;
 // every other call traps to the refusal handler.
-X64_COMPTIME_ALLOWED: [Int]{9, 10, 11, 12, 14, 15, 16, 24, 25, 28, 39, 56, 60, 131, 158, 186, 200, 202, 218, 231, 234, 273, 324, 334, 435}
+X64_COMPTIME_ALLOWED: [Int]{9, 10, 11, 12, 14, 15, 16, 24, 25, 28, 39, 56, 60, 131, 149, 158, 186, 200, 202, 218, 231, 234, 273, 324, 334, 435}
 
 // The file system calls an admitted `#Impure` block makes natively (the
 // child's ADMIT, JetEval Native.jet jet_eval_native_admit): the reads and
-// writes of files, links and directories Core's FS.Read and FS.Write leaves
+// writes of files, links and directories Core's FS.Read, FS.Add and FS.Replace leaves
 // make. Sema has checked the block's authority before the code runs; the
 // filter admits only what the child's refusal handler reissues with the
 // spawn's cookie as its sixth argument, which none of these calls reads.
-X64_COMPTIME_FILE_CALLS: [Int]{0, 1, 2, 3, 4, 5, 6, 8, 17, 18, 21, 74, 75, 77, 82, 83, 84, 86, 87, 88, 89, 90, 91, 192, 217, 257, 258, 262, 263, 264, 265, 266, 267, 268, 269, 280, 316, 332, 439}
+X64_COMPTIME_FILE_CALLS: [Int]{0, 1, 2, 3, 4, 5, 6, 8, 17, 18, 21, 26, 73, 74, 75, 77, 79, 82, 83, 84, 86, 87, 88, 89, 90, 91, 192, 217, 257, 258, 262, 263, 264, 265, 266, 267, 268, 269, 280, 316, 332, 439}
 
 // The file calls whose first argument is a descriptor: only a descriptor
 // past the five the child starts with (standard input, output and error,
 // the command and reply descriptors), so one the block opened.
-X64_COMPTIME_FILE_FD_CALLS: [Int]{0, 1, 3, 5, 8, 17, 18, 74, 75, 77, 91, 217}
+X64_COMPTIME_FILE_FD_CALLS: [Int]{0, 1, 3, 5, 8, 17, 18, 73, 74, 75, 77, 91, 217}
 
 X64_COMPTIME_FIRST_OPENED_FD: 5
 
@@ -199,16 +197,16 @@ X64_AUDIT_ARCH_X86_64: 3221225534
 // standard output (a fn-build or fn-dev invocation, whose output is its own),
 // and a call whose sixth argument is `cookie` (nonzero) is admitted when it
 // is a file call (x64_comptime_admit_block).
-x64_comptime_filter: fn(stdout: Bool, cookie: Int) -> [U8] Never! {
+x64_comptime_filter: fn(stdout: Bool, cookie: Int) -> [U8] {
     ^program: [X64ComptimeBpf]{
         X64ComptimeBpf{code: X64_BPF_LD_W_ABS, k: 4, jt: -1, jf: -1},
         X64ComptimeBpf{code: X64_BPF_JEQ_K, k: X64_AUDIT_ARCH_X86_64, jt: 3, jf: 2},
         X64ComptimeBpf{code: X64_BPF_RET_K, k: X64_SECCOMP_RET_KILL_PROCESS, jt: -1, jf: -1},
     }
-    x64_comptime_admit_block(program, cookie)
+    x64_comptime_admit_block(^program, cookie)
     ^fds: [Int]{X64_COMPTIME_REPLY_FD, 2}
-    if stdout -> fds.push(1)
-    x64_comptime_refusal_block(program, fds)
+    if stdout { fds.push(1) }
+    x64_comptime_refusal_block(^program, fds)
     x64_comptime_bpf_bytes(program)
 }
 
@@ -221,7 +219,7 @@ x64_comptime_filter: fn(stdout: Bool, cookie: Int) -> [U8] Never! {
 // returns through its restorer with the reissue's cookie still in r9, and the
 // restorer's rt_sigreturn is no reissue. Classic BPF jumps only forward, so
 // the descriptor check ends in its own -4095 return.
-x64_comptime_admit_block: fn(program: ^[X64ComptimeBpf], cookie: Int) Never! {
+x64_comptime_admit_block: fn(program: ^[X64ComptimeBpf], cookie: Int) {
     start: program.len()
     calls: X64_COMPTIME_FILE_CALLS
     unadmitted: start + 7 + calls.len()
@@ -237,7 +235,7 @@ x64_comptime_admit_block: fn(program: ^[X64ComptimeBpf], cookie: Int) Never! {
     program.push(X64ComptimeBpf{code: X64_BPF_JEQ_K, k: (cookie >> 32) & 4294967295, jt: -1, jf: rest})
     program.push(X64ComptimeBpf{code: X64_BPF_LD_W_ABS, k: 0, jt: -1, jf: -1})
     loop number in calls {
-        program.push(X64ComptimeBpf{code: X64_BPF_JEQ_K, k: number, jt: if X64_COMPTIME_FILE_FD_CALLS.contains(number) -> fd_check else -> allow, jf: -1})
+        program.push(X64ComptimeBpf{code: X64_BPF_JEQ_K, k: number, jt: if X64_COMPTIME_FILE_FD_CALLS.contains(number) { fd_check } else { allow }, jf: -1})
     }
     program.push(X64ComptimeBpf{code: X64_BPF_RET_K, k: X64_SECCOMP_RET_UNADMITTED, jt: -1, jf: -1})
     program.push(X64ComptimeBpf{code: X64_BPF_LD_W_ABS, k: 16, jt: -1, jf: -1})
@@ -252,7 +250,7 @@ x64_comptime_admit_block: fn(program: ^[X64ComptimeBpf], cookie: Int) Never! {
 // The refusal block: the calls a comptime run makes freely, the descriptor
 // checks of read and write (`fds`: the descriptors write admits), and a trap
 // for every other call.
-x64_comptime_refusal_block: fn(program: ^[X64ComptimeBpf], fds: [Int]) Never! {
+x64_comptime_refusal_block: fn(program: ^[X64ComptimeBpf], fds: [Int]) {
     // Labels are instruction indices, fixed by this layout; classic BPF
     // jumps only forward, so each check ends in its own trap.
     start: program.len()
@@ -288,11 +286,11 @@ x64_comptime_refusal_block: fn(program: ^[X64ComptimeBpf], fds: [Int]) Never! {
 
 // Encodes `program`: a jump target becomes its offset past the next
 // instruction.
-x64_comptime_bpf_bytes: fn(program: [X64ComptimeBpf]) -> [U8] Never! {
+x64_comptime_bpf_bytes: fn(program: [X64ComptimeBpf]) -> [U8] {
     ^bytes: [U8]{}
     loop (at, row) in program {
-        jt: if row.jt < 0 -> 0 else -> row.jt - at - 1
-        jf: if row.jf < 0 -> 0 else -> row.jf - at - 1
+        jt: if row.jt < 0 { 0 } else { row.jt - at - 1 }
+        jf: if row.jf < 0 { 0 } else { row.jf - at - 1 }
         if jt < 0 || jt > 255 || jf < 0 || jf > 255 {
             panic("comptime seccomp jump out of range at {at}")
         }
@@ -300,7 +298,7 @@ x64_comptime_bpf_bytes: fn(program: [X64ComptimeBpf]) -> [U8] Never! {
         bytes.push(U8{(row.code >> 8) & 255})
         bytes.push(U8{jt})
         bytes.push(U8{jf})
-        loop shift in 0..<4 -> bytes.push(U8{(row.k >> (8 * shift)) & 255})
+        loop shift in 0..<4 { bytes.push(U8{(row.k >> (8 * shift)) & 255}) }
     }
     bytes
 }
@@ -317,31 +315,31 @@ x64_comptime_bpf_bytes: fn(program: [X64ComptimeBpf]) -> [U8] Never! {
 
 // The action `program` (a filter's bytes) takes on system call `number` with
 // first argument `first` and sixth argument `sixth`.
-x64_comptime_bpf_run: fn(program: [U8], number: Int, first: Int, sixth: Int) -> Int Never! {
+x64_comptime_bpf_run: fn(program: [U8], number: Int, first: Int, sixth: Int) -> Int {
     ^data: [U8]{}
     // seccomp_data: the call's number and architecture (32 bits each), its
     // instruction pointer, then its six arguments.
     header: [Int]{number, X64_AUDIT_ARCH_X86_64}
     loop word in header {
-        loop shift in 0..<4 -> data.push(U8{(word >> (8 * shift)) & 255})
+        loop shift in 0..<4 { data.push(U8{(word >> (8 * shift)) & 255}) }
     }
-    x64_comptime_put_word(data, 0)
-    x64_comptime_put_word(data, first)
-    loop _ in 0..<4 -> x64_comptime_put_word(data, 0)
-    x64_comptime_put_word(data, sixth)
+    x64_comptime_put_word(^data, 0)
+    x64_comptime_put_word(^data, first)
+    loop _ in 0..<4 { x64_comptime_put_word(^data, 0) }
+    x64_comptime_put_word(^data, sixth)
     ^accumulator: 0
     ^at: 0
     loop at * 8 < program.len() {
         code: x64_comptime_unsigned(program, at * 8, 2)
         k: x64_comptime_unsigned(program, at * 8 + 4, 4)
-        if code == X64_BPF_RET_K -> return k
+        if code == X64_BPF_RET_K { return k }
         if code == X64_BPF_LD_W_ABS {
             accumulator = x64_comptime_unsigned(data, k, 4)
             at += 1
-            next
+            skip
         }
-        taken: if code == X64_BPF_JEQ_K -> accumulator == k else -> accumulator >= k
-        step: if taken -> (Int{program[at * 8 + 2]}) else -> (Int{program[at * 8 + 3]})
+        taken: if code == X64_BPF_JEQ_K { accumulator == k } else { accumulator >= k }
+        step: if taken { (Int{program[at * 8 + 2]}) } else { (Int{program[at * 8 + 3]}) }
         at += 1 + step
     }
     panic("the comptime seccomp program runs off its end")

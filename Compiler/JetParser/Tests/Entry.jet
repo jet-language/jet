@@ -1,23 +1,25 @@
-use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
+use jet_foundation.[ast_module_is_template, ast_module_is_instance, ast_module_is_code, ast_name_text, ByteTextPart, ast_expr_call, ast_expr_kind, ast_expr_or_fallback, ast_expr_span, ast_expr_typed_lit, ast_expr_ptr_from_addr, ast_expr_call_value, ast_expr_lambda, ast_expr_if, ast_expr_pattern_test, ast_expr_ident, ast_expr_int, ast_pattern_kind, ast_pattern_variant, ast_stmt_kind, ast_stmt_expr, ast_stmt_switch, ast_stmt_val, ast_stmt_for, pattern_binding_names, type_name]
 
-#Test("generic_module_slots_remain_unresolved_until_sema_without_casing_heuristics") {
-    result: parser_test_result("Weird: module<lower>(UPPER: Int) {{ ready: fn() -> Bool {{ return true }} }}\nUse: Weird<String>(32)")
+#Test("generic_module_params_take_their_kind_from_casing") {
+    result: parser_test_result("Weird: module<Item: Token, count: Int> {{ ready: fn() -> Bool {{ return true }} }}\nUse: Weird<String, 32>")
     assert(result.diagnostics.is_empty(), "{result.diagnostics:Debug}")
     program: result.program
-    program.items[0] == .GenericModule(def) ?? panic("template")
+    program.items[0] == .Module(def) ?? panic("template")
+    assert(ast_module_is_template(def))
     assert(
         if def.params[0] == {
-            .Type(name, _, bound) -> name == "lower" && bound == None
+            .Type(name, _, bound) -> ast_name_text(result.names, name) == "Item" && bound != None
             .Value(_, _, _) -> false
         },
     )
     assert(
         if def.params[1] == {
-            .Value(name, _, _) -> name == "UPPER"
+            .Value(name, _, _) -> ast_name_text(result.names, name) == "count"
             .Type(_, _, _) -> false
         },
     )
-    program.items[1] == .ModuleAlias(alias) ?? panic("alias")
+    program.items[1] == .Module(alias) ?? panic("alias")
+    assert(ast_module_is_instance(alias))
     assert(
         if alias.args[0] == {
             .Type(_, _) -> true
@@ -33,11 +35,12 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
 }
 
 #Test("generic_module_value_slots_parse_closed_identifier_led_expressions") {
-    result: parser_test_result("retry: module(count: Int) {{ ready: fn() -> Bool {{ return true }} }}\na: retry(limit + 1)\nb: retry(compute())")
+    result: parser_test_result("retry: module<count: Int> {{ ready: fn() -> Bool {{ return true }} }}\na: retry<limit + 1>\nb: retry<compute()>")
     assert(result.diagnostics.is_empty(), "{result.diagnostics:Debug}")
     loop index in 1..<result.program.items.len() {
         item: result.program.items[index]
-        item == .ModuleAlias(alias) ?? panic("alias")
+        item == .Module(alias) ?? panic("alias")
+        assert(ast_module_is_instance(alias))
         assert(
             if alias.args[0] == {
                 .Value(_, _) -> true
@@ -47,29 +50,53 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
     }
 }
 
-// Retired spellings carry no teaching any more, so only the rejection
-// remains. A `<K, capacity: Int>` value slot has no parser claim left: a
-// bounded type parameter is valid syntax and sema judges the bound.
+// A build fact `#build.settings.name` is a value argument, never a type.
+#Test("generic_module_value_slots_take_build_facts") {
+    result: parser_test_result("cache: module<K, capacity: Int> {{ size: fn() -> Int {{ return capacity }} }}\ntuned: cache<Int, #build.settings.cache_slots>")
+    assert(result.diagnostics.is_empty(), "{result.diagnostics:Debug}")
+    result.program.items[1] == .Module(alias) ?? panic("alias")
+    assert(ast_module_is_instance(alias))
+    assert(
+        if alias.args[0] == {
+            .Type(_, _) -> true
+            .Value(_, _) -> false
+        },
+    )
+    assert(
+        if alias.args[1] == {
+            .Value(_, _) -> true
+            .Type(_, _) -> false
+        },
+    )
+}
+
+// An instance is `name: template<args>`; `= template<…>` declares nothing.
 #Test("generic_module_equals_alias_is_rejected") {
-    result: parser_test_result("cache: module<K>(capacity: Int) {{ size: fn() -> Int {{ return capacity }} }}\nold: module = cache<Int>(64)")
+    result: parser_test_result("cache: module<K, capacity: Int> {{ size: fn() -> Int {{ return capacity }} }}\nold: module = cache<Int, 64>")
     assert(!result.diagnostics.is_empty(), "equals alias spelling")
 }
 
 #Test("generic_module_retains_symbolic_fixed_length_and_nested_modules") {
-    result: parser_test_result("buffer: module<T>(capacity: Int) {{ Data: struct {{ items: [T#capacity] }} stats: module {{ size: fn() -> Int {{ return capacity }} }} }}")
+    result: parser_test_result("buffer: module<T, capacity: Int> {{ Data: struct {{ items: [T#capacity] }} stats: module {{ size: fn() -> Int {{ return capacity }} }} }}")
     assert(result.diagnostics.is_empty(), "{result.diagnostics:Debug}")
-    result.program.items[0] == .GenericModule(def) ?? panic("template")
-    def.body[0] == .Struct(data) ?? panic("struct")
+    result.program.items[0] == .Module(def) ?? panic("template")
+    body: def.body ?? panic("template body")
+    body[0] == .Struct(data) ?? panic("struct")
     assert(
         if data.fields[0].ty == {
             .FixedList(_, .Symbol(_, name)) -> name == "capacity"
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
         },
     )
     assert(
-        if def.body[1] == {
-            .CodeModule(child) -> child.name == "stats"
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+        if body[1] == {
+            .Module(child) -> {
+                if {
+                    ast_module_is_code(child) -> ast_name_text(result.names, child.name) == "stats"
+                    else -> false
+                }
+            }
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
         },
     )
 }
@@ -84,13 +111,16 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
     result: parser_test_result(source)
     assert(result.diagnostics.is_empty(), "script should parse: {result.diagnostics:Debug}")
     program: result.program
+    tables: program.tables
     assert_eq(program.script_body.len(), 2)
-    program.script_body[0] == .Expr(first_statement) ?? panic("first loose expression")
-    program.script_body[1] == .Expr(last_statement) ?? panic("last loose expression")
-    assert(expr_span(first_statement).start < expr_span(last_statement).start, "loose statements must retain authored source order")
+    if ast_stmt_kind(tables, program.script_body[0]) != .Expr { panic("first loose expression") }
+    first_statement: ast_stmt_expr(tables, program.script_body[0]).expr
+    if ast_stmt_kind(tables, program.script_body[1]) != .Expr { panic("last loose expression") }
+    last_statement: ast_stmt_expr(tables, program.script_body[1]).expr
+    assert(ast_expr_span(tables, first_statement).start < ast_expr_span(tables, last_statement).start, "loose statements must retain authored source order")
     ^found: false
     loop item in program.items {
-        if item == .Func(function) && function.name == "helper" -> found = true
+        if item == .Func(function) && ast_name_text(result.names, function.name) == "helper" { found = true }
     }
     assert(found)
     formatted: parser_test_format(source)
@@ -110,13 +140,17 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
     loop source in sources {
         result: parser_test_result(source)
         assert(result.diagnostics.is_empty(), "compact table should parse: {result.diagnostics:Debug}")
+        tables: result.program.tables
         result.program.items[0] == .Func(function) ?? panic("function")
-        function.body[0] == .Expr(table) ?? panic("the table is the body's value")
-        table == .If(ok_cond, _, _, _, else_value, _, _) ?? panic("value table")
-        assert(ok_cond == .PatternTest(_, _, _, _), "first arm tests a pattern")
-        else_value == .If(err_cond, _, _, _, terminal, _, _) ?? panic("second arm")
-        assert(err_cond == .PatternTest(_, _, _, _), "second arm tests a pattern")
-        assert(terminal == .NoElse(_, _), "an all-pattern table ends without a fallback")
+        if ast_stmt_kind(tables, function.body[0]) != .Expr { panic("the table is the body's value") }
+        table: ast_stmt_expr(tables, function.body[0]).expr
+        if ast_expr_kind(tables, table) != .If { panic("value table") }
+        table_view: ast_expr_if(tables, table)
+        assert(ast_expr_kind(tables, table_view.cond) == .PatternTest, "first arm tests a pattern")
+        if ast_expr_kind(tables, table_view.else_value) != .If { panic("second arm") }
+        second_view: ast_expr_if(tables, table_view.else_value)
+        assert(ast_expr_kind(tables, second_view.cond) == .PatternTest, "second arm tests a pattern")
+        assert(ast_expr_kind(tables, second_view.else_value) == .NoElse, "an all-pattern table ends without a fallback")
     }
 }
 
@@ -126,7 +160,7 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
         "run: fn(flag: Bool) {{\n    if {{ flag -> print(1), else -> print(2), }}\n}}\n",
         "pick: fn(k: Int) -> Int {{\n    if k == {{ 0 -> return 1, else -> k }}\n}}\n",
         "pick: fn(k: Int) -> Int {{\n    loop {{\n        if k == {{ 0 -> break, else -> print(k) }}\n    }}\n    k\n}}\n",
-        "pick: fn(k: Int) -> Int {{\n    loop {{\n        if k == {{ 0 -> next, 1 -> break, else -> break k }}\n    }}\n}}\n",
+        "pick: fn(k: Int) -> Int {{\n    loop {{\n        if k == {{ 0 -> skip, 1 -> break, else -> break k }}\n    }}\n}}\n",
         "run: fn(k: Int) {{\n    if k == {{ 0 -> return, else -> print(k) }}\n}}\n",
         "pick: fn(value: Int String!) -> Int {{ if value == {{ .Ok(ok) -> if ok == {{ 0 -> 1, else -> ok }}, .Err(_) -> 0 }} }}\n",
     ]
@@ -136,7 +170,9 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
     }
     statement: parser_test_result("run: fn(value: Int String!) {{\n    if value == {{ .Ok(ok) -> print(ok), .Err(error) -> print(error) }}\n}}\n")
     statement.program.items[0] == .Func(function) ?? panic("function")
-    function.body[0] == .Switch(_, arms, _, _) ?? panic("statement table")
+    if ast_stmt_kind(statement.program.tables, function.body[0]) != .Switch { panic("statement table") }
+    stmt_switch: ast_stmt_switch(statement.program.tables, function.body[0])
+    arms: stmt_switch.arms
     assert_eq(arms.len(), 2)
 }
 
@@ -171,62 +207,63 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
 }
 
 #Test("result_neighboring_postfix_and_branch_forms_keep_their_meanings") {
-    source: "\noptional: fn() -> Success? {{ None }}\nfallible: fn() Err! {{ Err(\"bad\") }}\nresult: fn() -> Success? Err! {{ Ok(1) }}\nrun: fn(value: Int Err!, optional: String) {{\n    propagated: value\n    noted: value?(\"context\")\n    chained: optional?.len\n    negated: !true\n    if value == {{\n        .Ok(ok) -> print(ok)\n        .Err(error) -> print(error)\n    }}\n    fallback: value ?? 0\n}}\n"
+    source: "\noptional: fn() -> Success? {{ None }}\nfallible: fn() Err! {{ Err(\"bad\") }}\nresult: fn() -> Success? Err! {{ Ok(1) }}\nrun: fn(value: Int Err!, optional: String) {{\n    propagated: value\n    noted: value!(\"context\")\n    chained: optional?.len\n    negated: !true\n    if value == {{\n        .Ok(ok) -> print(ok)\n        .Err(error) -> print(error)\n    }}\n    fallback: value !! 0\n}}\n"
     result: parser_test_result(source)
     assert(result.diagnostics.is_empty(), "neighboring Result syntax should keep its meanings: {result.diagnostics:Debug}")
 }
 
 #Test("result_one_sided_pattern_checks_and_fallbacks_parse") {
-    source: "\nrun: fn(value: Int Err!, maybe: Int?) {{\n    if value == .Ok(ok) -> print(ok)\n    if value == .Err(error) -> print(error)\n    fallback: maybe ?? 0\n    value == .Ok(other) ?? return\n}}\n"
+    source: "\nrun: fn(value: Int Err!, maybe: Int?) {{\n    if value == .Ok(ok) {{ print(ok) }}\n    if value == .Err(error) {{ print(error) }}\n    fallback: maybe ?? 0\n    value == .Ok(other) ?? return\n}}\n"
     result: parser_test_result(source)
     assert(result.diagnostics.is_empty(), "one-sided Result checks should parse: {result.diagnostics:Debug}")
+    tables: result.program.tables
     result.program.items[0] == .Func(function) ?? panic("function")
-    function.body[0] == .Switch(_, ok_arms, _, _) ?? panic("success switch")
+    if ast_stmt_kind(tables, function.body[0]) != .Switch { panic("success switch") }
+    ok_switch: ast_stmt_switch(tables, function.body[0])
+    ok_arms: ok_switch.arms
     assert(!ok_arms.is_empty())
-    ok_arms[0].cond == .PatternTest(_, ok_pattern, _, _) ?? panic("success pattern")
+    if ast_expr_kind(tables, ok_arms[0].cond) != .PatternTest { panic("success pattern") }
+    ok_pattern: ast_expr_pattern_test(tables, ok_arms[0].cond).pattern
     ^ok_name: false
-    loop name in pattern_binding_names(ok_pattern) {
-        if name.name == "ok" -> ok_name = true
+    loop name in pattern_binding_names(tables, tables, ok_pattern) {
+        if ast_name_text(result.names, name.name) == "ok" { ok_name = true }
     }
     assert(ok_name)
     assert(
-        if ok_pattern == {
-            .Ok(_, _, _, _) -> true
-            .Variant(variant, _, _, _) -> variant == "Ok"
-            .Present(_, _, _, _) | .Absent(_) | .Err(_, _, _, _) | .Range(_, _, _) | .Or(_, _) | .Struct(_, _, _, _) | .List(_, _, _) | .Map(_, _, _) | .StrMatch(_, _) | .BinMatch(_, _) -> false
+        if ast_pattern_kind(tables, ok_pattern) == {
+            .Ok -> true
+            .Variant -> ast_name_text(result.names, ast_pattern_variant(tables, ok_pattern).variant) == "Ok"
+            .Present | .Absent | .Err | .Range | .Or | .Struct | .List | .Map | .StrMatch | .BinMatch -> false
         },
     )
-    function.body[1] == .Switch(_, err_arms, _, _) ?? panic("failure switch")
+    if ast_stmt_kind(tables, function.body[1]) != .Switch { panic("failure switch") }
+    err_switch: ast_stmt_switch(tables, function.body[1])
+    err_arms: err_switch.arms
     assert(!err_arms.is_empty())
-    err_arms[0].cond == .PatternTest(_, err_pattern, _, _) ?? panic("failure pattern")
+    if ast_expr_kind(tables, err_arms[0].cond) != .PatternTest { panic("failure pattern") }
+    err_pattern: ast_expr_pattern_test(tables, err_arms[0].cond).pattern
     ^err_name: false
-    loop name in pattern_binding_names(err_pattern) {
-        if name.name == "error" -> err_name = true
+    loop name in pattern_binding_names(tables, tables, err_pattern) {
+        if ast_name_text(result.names, name.name) == "error" { err_name = true }
     }
     assert(err_name)
     assert(
-        if err_pattern == {
-            .Err(_, _, _, _) -> true
-            .Variant(variant, _, _, _) -> variant == "Err"
-            .Present(_, _, _, _) | .Absent(_) | .Ok(_, _, _, _) | .Range(_, _, _) | .Or(_, _) | .Struct(_, _, _, _) | .List(_, _, _) | .Map(_, _, _) | .StrMatch(_, _) | .BinMatch(_, _) -> false
+        if ast_pattern_kind(tables, err_pattern) == {
+            .Err -> true
+            .Variant -> ast_name_text(result.names, ast_pattern_variant(tables, err_pattern).variant) == "Err"
+            .Present | .Absent | .Ok | .Range | .Or | .Struct | .List | .Map | .StrMatch | .BinMatch -> false
         },
     )
-    function.body[2] == .Val(binding) ?? panic("fallback binding")
-    binding.init == .OrFallback(value, fallback, _, _, _) ?? panic("value fallback")
-    assert(
-        if value == {
-            .Ident(name, _, _) -> name == "maybe"
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-        },
-    )
-    fallback == .Value(fallback_value) ?? panic("value fallback")
-    assert(
-        if fallback_value == {
-            .Int(_, _, _, _, _) -> true
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-        },
-    )
-    function.body[3] == .Val(refutable) ?? panic("refutable binding")
+    if ast_stmt_kind(tables, function.body[2]) != .Val { panic("fallback binding") }
+    binding: ast_stmt_val(tables, function.body[2]).binding
+    if ast_expr_kind(tables, binding.init) != .OrFallback { panic("value fallback") }
+    fallback_view: ast_expr_or_fallback(tables, binding.init)
+    value: fallback_view.value
+    assert(ast_expr_kind(tables, value) == .Ident && ast_name_text(result.names, ast_expr_ident(tables, value).name) == "maybe")
+    fallback_view.fallback == .Value(fallback_value) ?? panic("value fallback")
+    assert(ast_expr_kind(tables, fallback_value) == .Int)
+    if ast_stmt_kind(tables, function.body[3]) != .Val { panic("refutable binding") }
+    refutable: ast_stmt_val(tables, function.body[3]).binding
     refutable.pattern == .Val(bind_pattern) ?? panic("refutable pattern")
     bind_pattern == .Refutable(pattern, return_fallback, _, _) ?? panic("refutable pattern")
     assert(
@@ -236,15 +273,15 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
         },
     )
     ^other_name: false
-    loop name in pattern_binding_names(pattern) {
-        if name.name == "other" -> other_name = true
+    loop name in pattern_binding_names(tables, tables, pattern) {
+        if ast_name_text(result.names, name.name) == "other" { other_name = true }
     }
     assert(other_name)
     assert(
-        if pattern == {
-            .Ok(_, _, _, _) -> true
-            .Variant(variant, _, _, _) -> variant == "Ok"
-            .Present(_, _, _, _) | .Absent(_) | .Err(_, _, _, _) | .Range(_, _, _) | .Or(_, _) | .Struct(_, _, _, _) | .List(_, _, _) | .Map(_, _, _) | .StrMatch(_, _) | .BinMatch(_, _) -> false
+        if ast_pattern_kind(tables, pattern) == {
+            .Ok -> true
+            .Variant -> ast_name_text(result.names, ast_pattern_variant(tables, pattern).variant) == "Ok"
+            .Present | .Absent | .Err | .Range | .Or | .Struct | .List | .Map | .StrMatch | .BinMatch -> false
         },
     )
 }
@@ -256,7 +293,9 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
     result: parser_test_result(source)
     assert(result.diagnostics.is_empty(), "a module arm on a later line should start an arm: {result.diagnostics:Debug}")
     result.program.items[0] == .Func(function) ?? panic("function")
-    function.body[0] == .Switch(_, arms, _, _) ?? panic("arm table")
+    if ast_stmt_kind(result.program.tables, function.body[0]) != .Switch { panic("arm table") }
+    arm_switch: ast_stmt_switch(result.program.tables, function.body[0])
+    arms: arm_switch.arms
     assert(arms.len() == 2, "{arms.len()} arms")
 }
 
@@ -268,12 +307,16 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
     source: "\nrun: fn(item: Box<Int> | geo.Pair<Int, [String]> | geo.Point) {{\n    if item == {{\n        .Box<Int>(b) -> print(b)\n        .geo.Pair<Int, [String]>(p) -> print(p)\n        .geo.Point(q) -> print(q)\n    }}\n}}\n"
     result: parser_test_result(source)
     assert(result.diagnostics.is_empty(), "type arguments in arms should parse: {result.diagnostics:Debug}")
+    tables: result.program.tables
     result.program.items[0] == .Func(function) ?? panic("function")
-    function.body[0] == .Switch(_, arms, _, _) ?? panic("arm table")
+    if ast_stmt_kind(tables, function.body[0]) != .Switch { panic("arm table") }
+    union_switch: ast_stmt_switch(tables, function.body[0])
+    arms: union_switch.arms
     ^names: [String]{}
     loop arm in arms {
-        if arm.cond == .PatternTest(_, pattern, _, _) {
-            if pattern == .Variant(variant, _, _, _) -> names.push("{variant}")
+        if ast_expr_kind(tables, arm.cond) == .PatternTest {
+            pattern: ast_expr_pattern_test(tables, arm.cond).pattern
+            if ast_pattern_kind(tables, pattern) == .Variant { names.push(ast_name_text(result.names, ast_pattern_variant(tables, pattern).variant)) }
         }
     }
     assert(names == ["Box<Int>", "geo.Pair<Int, [String]>", "geo.Point"], "{names:Debug}")
@@ -287,12 +330,19 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
     source: "\nK: enum {{\n    Kept,\n    _Held,\n}}\n\nrun: fn(k: K) {{\n    if k == {{\n        .Kept -> print(1)\n        ._Held -> print(2)\n    }}\n    n: if k == {{\n        ._Held -> 2\n        .Kept -> 1\n    }}\n    print(n)\n}}\n"
     result: parser_test_result(source)
     assert(result.diagnostics.is_empty(), "underscore case arms should parse: {result.diagnostics:Debug}")
+    tables: result.program.tables
     result.program.items[1] == .Func(function) ?? panic("function")
-    function.body[0] == .Switch(_, arms, _, _) ?? panic("arm table")
+    if ast_stmt_kind(tables, function.body[0]) != .Switch { panic("arm table") }
+    under_switch: ast_stmt_switch(tables, function.body[0])
+    arms: under_switch.arms
     ^names: [String]{}
     loop arm in arms {
-        if arm.cond == .PatternTest(_, pattern, _, _) {
-            if pattern == .Variant(variant, _, leading_dot, _) && leading_dot -> names.push(variant)
+        if ast_expr_kind(tables, arm.cond) == .PatternTest {
+            pattern: ast_expr_pattern_test(tables, arm.cond).pattern
+            if ast_pattern_kind(tables, pattern) == .Variant {
+                variant_view: ast_pattern_variant(tables, pattern)
+                if variant_view.leading_dot { names.push(ast_name_text(result.names, variant_view.variant)) }
+            }
         }
     }
     assert(names == ["Kept", "_Held"], "{names:Debug}")
@@ -312,32 +362,6 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
             assert(!diagnostic.what.contains("Result handler"), "no handler teaching: {diagnostic.what}")
         }
     }
-}
-
-#Test("callable_policy_marker_keeps_one_typed_wrapper_chain") {
-    result: parser_test_result("#Policy(retry(3), trace(\"users.load\"))\nload_user: fn(id: Int) -> Int {{ return id }}\n")
-    assert(result.diagnostics.is_empty(), "callable policy marker should parse: {result.diagnostics:Debug}")
-    result.program.items[0] == .Func(function) ?? panic("function")
-    ^found: false
-    loop marker in function.markers {
-        if marker.name == "Policy" {
-            assert(
-                if marker.args[0] == {
-                    .Expr(.Call(call, _)) -> call.name == "retry"
-                    .Expr(_) | .EffectRow(_, _) -> false
-                },
-            )
-            assert(
-                if marker.args[1] == {
-                    .Expr(.Call(call, _)) -> call.name == "trace"
-                    .Expr(_) | .EffectRow(_, _) -> false
-                },
-            )
-            found = true
-            break
-        }
-    }
-    assert(found, "policy marker")
 }
 
 #Test("memory floor words are not scoped policies") {
@@ -364,16 +388,6 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
     assert(found)
 }
 
-#Test("duplicate_callable_policy_markers_are_rejected") {
-    result: parser_test_result("#Policy(trace(\"one\"))\n#Policy(trace(\"two\"))\nrun: fn() {{}}\n")
-    assert(!result.diagnostics.is_empty(), "duplicate policy marker")
-    ^found: false
-    loop diagnostic in result.diagnostics {
-        if diagnostic.code == "E0355" -> found = true
-    }
-    assert(found)
-}
-
 #Test("comptime_braced_values_accept_implicit_eof_termination") {
     loop suffix in ["", "\n", " // trailing comment"] {
         loop testcase in
@@ -386,10 +400,14 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
             result: parser_test_result(source)
             assert(result.diagnostics.is_empty(), "complete comptime value: {result.diagnostics:Debug}")
             assert(result.program.items.len() == 1, "{source:Debug}")
+            tables: result.program.tables
             result.program.items[0] == .Const(def) ?? panic("expected comptime declaration: {source:Debug}")
-            assert(def.span.end == expr_span(def.value).end, "{source:Debug}")
+            assert(def.span.end == ast_expr_span(tables, def.value).end, "{source:Debug}")
+            if ast_expr_kind(tables, def.value) != .TypedLit { panic("expected a typed literal: {source:Debug}") }
+            typed_view: ast_expr_typed_lit(tables, def.value)
+            head: typed_view.head
+            body: typed_view.body
             if typed_array {
-                def.value == .TypedLit(head, body, _, _) ?? panic("typed array")
                 assert(
                     if head == {
                         .Val(.List(_)) -> true
@@ -403,7 +421,6 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
                     },
                 )
             } else {
-                def.value == .TypedLit(head, body, _, _) ?? panic("typed struct literal")
                 assert(
                     if head == {
                         .Val(.Named(name)) -> name == "CoreModuleExportNames"
@@ -425,11 +442,13 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
     result: parser_test_result("TABLE: [U8]{{\"\\x4A\\x00\\xFFab\\x07\"}}")
     assert(result.diagnostics.is_empty(), "{result.diagnostics:Debug}")
     result.program.items[0] == .Const(def) ?? panic("expected a constant")
-    def.value == .TypedLit(_, body, _, _) ?? panic("expected a typed literal")
+    if ast_expr_kind(result.program.tables, def.value) != .TypedLit { panic("expected a typed literal") }
+    body: ast_expr_typed_lit(result.program.tables, def.value).body
     body == .ByteText(parts) ?? panic("expected a byte text body")
     assert_eq(parts.len(), 3)
     assert(parts[0] == ByteTextPart.Bytes{values: [U8]{0x4A, 0x00, 0xFF}})
-    assert(parts[1] == ByteTextPart.Lit{text: "ab"})
+    parts[1] == .Lit(lit_text) ?? panic("expected a literal part")
+    assert_eq(ast_name_text(result.names, lit_text), "ab")
     assert(parts[2] == ByteTextPart.Bytes{values: [U8]{0x07}})
 }
 
@@ -440,14 +459,14 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
     assert(result.program.items.len() == 2, "{source:Debug}")
     assert(
         if result.program.items[0] == {
-            .Const(def) -> def.name == "FIRST"
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+            .Const(def) -> ast_name_text(result.names, def.name) == "FIRST"
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
         },
     )
     assert(
         if result.program.items[1] == {
-            .Const(def) -> def.name == "SECOND"
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+            .Const(def) -> ast_name_text(result.names, def.name) == "SECOND"
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
         },
     )
 }
@@ -485,21 +504,28 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
 }
 
 #Test("yielding_loop_keeps_numeric_stride_after_source") {
-    result: parser_test_result("run: fn() {{\n    values: loop i in 0..10, 2 -> i\n}}\n")
+    result: parser_test_result("run: fn() {{\n    values: [loop i in 0..10, 2 {{ i }}]\n}}\n")
     assert(result.diagnostics.is_empty(), "genuine stride should parse: {result.diagnostics:Debug}")
     ^found: false
+    tables: result.program.tables
     loop item in result.program.items {
-        if item == .Func(function) && function.name == "run" {
+        if item == .Func(function) && ast_name_text(result.names, function.name) == "run" {
             ^binding_found: false
             loop stmt in function.body {
-                if stmt == .Val(binding) {
-                    binding.init == .CallValue(callee, _, _, _) ?? panic("expected collecting loop call, got {binding.init:Debug}")
-                    callee == .Lambda(lambda, _) ?? panic("expected collecting loop lambda, got {callee:Debug}")
+                if ast_stmt_kind(tables, stmt) == .Val {
+                    binding: ast_stmt_val(tables, stmt).binding
+                    if ast_expr_kind(tables, binding.init) != .CallValue { panic("expected collecting loop call, got {binding.init:Debug}") }
+                    callee: ast_expr_call_value(tables, binding.init).callee
+                    if ast_expr_kind(tables, callee) != .Lambda { panic("expected collecting loop lambda, got {callee:Debug}") }
+                    lambda: ast_expr_lambda(tables, callee).lambda
                     lambda.body == .Block(body) ?? panic("expected collecting loop block")
                     assert(!body.is_empty(), "expected one source loop, got {body:Debug}")
-                    body[0] == .For(_, _, _, kind, _, _, _, _, _) ?? panic("expected one source loop, got {body:Debug}")
+                    if ast_stmt_kind(tables, body[0]) != .For { panic("expected one source loop, got {body:Debug}") }
+                    kind: ast_stmt_for(tables, body[0]).kind
                     kind == .Range(_, _, step, _) ?? panic("expected range source, got {kind:Debug}")
-                    step == .Val(.Int(value, _, _, _, _)) ?? panic("expected numeric stride, got {step:Debug}")
+                    step == .Val(stride) ?? panic("expected numeric stride, got {step:Debug}")
+                    if ast_expr_kind(tables, stride) != .Int { panic("expected numeric stride, got {step:Debug}") }
+                    value: ast_expr_int(tables, stride).value
                     assert_eq(value, 2)
                     binding_found = true
                     break
@@ -514,7 +540,7 @@ use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
 }
 
 #Test("source_loops_use_in_for_bindings_and_keep_stride_comma") {
-    result: parser_test_result("\nrun: fn() {{\n    loop x in xs {{ print(x) }}\n    loop (key, value) in map {{ print(key, value) }}\n    loop n in 0..10, 2 {{ print(n) }}\n    filtered: loop x in xs if x > 0 -> x\n}}\n")
+    result: parser_test_result("\nrun: fn() {{\n    loop x in xs {{ print(x) }}\n    loop (key, value) in map {{ print(key, value) }}\n    loop n in 0..10, 2 {{ print(n) }}\n    filtered: [loop x in xs if x > 0 {{ x }}]\n}}\n")
     assert(result.diagnostics.is_empty(), "canonical source-loop forms should parse: {result.diagnostics:Debug}")
 }
 
@@ -586,47 +612,18 @@ run: fn(addr: Int) {
 }`
     result: parser_test_result(source)
     assert(result.diagnostics.is_empty(), "Ptr<T>.from_addr should parse cleanly: {result.diagnostics:Debug}")
+    tables: result.program.tables
     result.program.items[0] == .Func(function) ?? panic("expected run function")
-    function.body[0] == .Val(first) ?? panic("expected first binding")
-    first.init == .PtrFromAddr(alias1, _, elem1, _, _, _) ?? panic("expected Expr.PtrFromAddr for mem.Ptr")
-    assert_eq(alias1, "mem")
-    assert_eq(type_name(elem1), "Int")
-    function.body[1] == .Val(second) ?? panic("expected second binding")
-    second.init == .PtrFromAddr(alias2, _, elem2, _, _, _) ?? panic("expected Expr.PtrFromAddr for core.mem.Ptr")
-    assert_eq(alias2, "core.mem")
-    assert_eq(type_name(elem2), "U8")
-}
-
-#Test("live_link_types_and_expressions_parse_and_format") {
-    source: `Node: struct {
-    val: Int,
-    next: @Node?,
-}
-make: fn(items: [@Node], p: @Node, xs: @[Int]) -> @Node {
-    a: @p.val
-    b: @Node{val: 1, next: None}
-    c: @(p)
-    p
-}`
-    result: parser_test_result(source)
-    assert(result.diagnostics.is_empty(), "live link syntax should parse cleanly: {result.diagnostics:Debug}")
-    result.program.items[0] == .Struct(node_def) ?? panic("expected Node struct")
-    assert_eq(type_name(node_def.fields[1].ty), "@Node?")
-    result.program.items[1] == .Func(make_fn) ?? panic("expected make fn")
-    assert_eq(type_name(make_fn.params[0].ty), "[@Node]")
-    assert_eq(type_name(make_fn.params[1].ty), "@Node")
-    assert_eq(type_name(make_fn.params[2].ty), "@[Int]")
-    make_fn.return_type == .Val(ret_ty) ?? panic("expected return type")
-    assert_eq(type_name(ret_ty), "@Node")
-    make_fn.body[0] == .Val(bind_a) ?? panic("expected bind a")
-    bind_a.init == .Call(call_a, _) ?? panic("expected __jet_link call for @p.val")
-    assert_eq(call_a.name, "__jet_link")
-    call_a.args[0].expr == .Field(_, member_a, _, _) ?? panic("expected Field inside @p.val")
-    assert_eq(member_a, "val")
-    make_fn.body[1] == .Val(bind_b) ?? panic("expected bind b")
-    bind_b.init == .Call(call_b, _) ?? panic("expected __jet_link call for @Node")
-    assert_eq(call_b.name, "__jet_link")
-    formatted: parser_test_format(source)
-    assert(formatted.contains("@p.val"))
-    assert(formatted.contains("@Node{{"))
+    if ast_stmt_kind(tables, function.body[0]) != .Val { panic("expected first binding") }
+    first: ast_stmt_val(tables, function.body[0]).binding
+    if ast_expr_kind(tables, first.init) != .PtrFromAddr { panic("expected Expr.PtrFromAddr for mem.Ptr") }
+    first_view: ast_expr_ptr_from_addr(tables, first.init)
+    assert_eq(ast_name_text(result.names, first_view.alias), "mem")
+    assert_eq(type_name(first_view.elem), "Int")
+    if ast_stmt_kind(tables, function.body[1]) != .Val { panic("expected second binding") }
+    second: ast_stmt_val(tables, function.body[1]).binding
+    if ast_expr_kind(tables, second.init) != .PtrFromAddr { panic("expected Expr.PtrFromAddr for core.mem.Ptr") }
+    second_view: ast_expr_ptr_from_addr(tables, second.init)
+    assert_eq(ast_name_text(result.names, second_view.alias), "core.mem")
+    assert_eq(type_name(second_view.elem), "U8")
 }

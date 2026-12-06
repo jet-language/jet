@@ -4,11 +4,11 @@
 
 // JetInt.to_i64(): an exact Int carrier word fits a native i64.
 text_route_fits: fn(value: I64) -> Bool {
-    if int_inline(value) -> return true
-    int_fits(value, if int_negative(value) -> U64{9223372036854775808} else -> U64{9223372036854775807})
+    if int_inline(value) { return true }
+    int_fits(value, if int_negative(value) { U64{9223372036854775808} } else { U64{9223372036854775807} })
 }
 
-text_route_native: fn(value: I64) -> I64 { if int_inline(value) -> value else -> int_word(value) }
+text_route_native: fn(value: I64) -> I64 { if int_inline(value) { value } else { int_word(value) } }
 
 // The kernels' panic reasons cross the guard as an ordinary panic.
 text_route_panic: fn(message: I64) {
@@ -34,105 +34,96 @@ text_push_repeat_byte: fn(target: I64, byte: I64, count: I64) {
 }
 
 // Start of the scalar that ends at byte offset end (> floor).
-text_scalar_start: fn(data: I64, floor: I64, end: I64) -> I64 {
+text_scalar_start: fn(data_value: I64, floor: I64, end: I64) -> I64 {
     ^at: end - I64{1}
-    loop at > floor && (rt_text_byte(wrapping(data + at)) & I64{192}) == (I64{128}) -> at -= I64{1}
+    loop at > floor && (rt_text_byte(wrapping(data_value + at)) & I64{192}) == (I64{128}) { at -= I64{1} }
     at
 }
 
-// jet_unicode_trim_start/_end (and str.trim_start/_end, whose
-// char.is_whitespace is the same White_Space property).
-text_trim_side: fn(value: I64, leading: Bool, trailing: Bool) -> I64 {
-    data: rt_text_data(value)
+// The trim of `value` at its leading and/or trailing White_Space side
+// (char.is_whitespace's property) as the value at `out` (rt_text_slice_into).
+text_trim_side_into: fn(out: I64, value: I64, leading: Bool, trailing: Bool) {
+    bounds: text_trim_bounds(value, leading, trailing)
+    rt_text_slice_into(out, value, bounds.start, bounds.end)
+}
+
+text_trim_bounds: fn(value: I64, leading: Bool, trailing: Bool) -> RtTextBounds {
+    data_value: rt_text_data(value)
     ^start: I64{0}
     ^end: rt_text_len(value)
     if leading {
         loop start < end {
-            if !unicode_is_white_space(rt_text_decode(wrapping(data + start))) -> break
-            start += rt_text_width(wrapping(data + start))
+            if !unicode_is_white_space(rt_text_decode(wrapping(data_value + start))) { break }
+            start += rt_text_width(wrapping(data_value + start))
         }
     }
     if trailing {
         loop end > start {
-            at: text_scalar_start(data, start, end)
-            if !unicode_is_white_space(rt_text_decode(wrapping(data + at))) -> break
+            at: text_scalar_start(data_value, start, end)
+            if !unicode_is_white_space(rt_text_decode(wrapping(data_value + at))) { break }
             end = at
         }
     }
-    rt_text_slice(value, start, end)
-}
-
-#Export(c) jet_text_trim_start: fn(value: I64) -> I64 { text_trim_side(value, true, false) }
-
-#Export(c) jet_text_trim_end: fn(value: I64) -> I64 { text_trim_side(value, false, true) }
-
-#Export(c) jet_text_parse_lstrip: fn(value: I64) -> I64 { text_trim_side(value, true, false) }
-
-#Export(c) jet_text_parse_rstrip: fn(value: I64) -> I64 { text_trim_side(value, false, true) }
-
-#Export(c) jet_text_parse_strip: fn(value: I64) -> I64 { rt_text_trim(value) }
-
-#Export(c) jet_text_remove_prefix: fn(value: I64, prefix: I64) -> I64 {
-    if jet_string_starts_with(value, prefix) {
-        return rt_text_slice(value, rt_text_len(prefix), rt_text_len(value))
-    }
-    jet_rt_string_clone(value)
-}
-
-#Export(c) jet_text_remove_suffix: fn(value: I64, suffix: I64) -> I64 {
-    if jet_string_ends_with(value, suffix) {
-        return rt_text_slice(value, I64{0}, rt_text_len(value) - rt_text_len(suffix))
-    }
-    jet_rt_string_clone(value)
+    RtTextBounds{start: start, end: end}
 }
 
 // s.chars().rev(): whole scalars in reverse order.
-#Export(c) jet_text_reverse: fn(value: I64) -> I64 {
-    data: rt_text_data(value)
+#Export(c) jet_text_reverse_into: fn(out: I64, value: I64) {
+    data_value: rt_text_data(value)
     length: rt_text_len(value)
     result: rt_text_builder_with_capacity(length)
     ^at: length
     loop at > (I64{0}) {
-        start: text_scalar_start(data, I64{0}, at)
-        rt_text_append(result, data + start, at - start)
+        start: text_scalar_start(data_value, I64{0}, at)
+        rt_text_append(result, data_value + start, at - start)
         at = start
     }
-    result
+    jet_rt_string_builder_finish_into(out, result)
 }
 
 #Export(c) jet_text_unicode_is_ascii: fn(value: I64) -> Bool {
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     length: rt_text_len(value)
     ^at: I64{0}
     loop at < length {
-        if (rt_text_byte(wrapping(data + at)) >= I64{128}) { return false }
+        if (rt_text_byte(wrapping(data_value + at)) >= I64{128}) { return false }
         at += I64{1}
     }
     true
 }
 
-// str.find: the byte offset of the first match, or -1.
-#Export(c) jet_text_parse_find: fn(value: I64, needle: I64) -> I64 {
-    jet_int_owned_from_i64(rt_text_find(value, needle, I64{0}, false))
+// str.find: Some(the byte offset of the first match), or None. `some` is the
+// caller's writable aligned Option<Int> payload slot, written only on a match.
+#Export(c) jet_text_parse_find: fn(value: I64, needle: I64, some: I64) -> I64 {
+    text_parse_found(rt_text_find(value, needle, I64{0}, false), some)
 }
 
+// Inline Int carrier: |v| < 2^62 by construction (bounded by live text bytes).
+text_parse_found: fn(at: I64, some: I64) -> I64 {
+    if (at < I64{0}) { return I64{0} }
+    rt_text_store(some, at)
+    I64{1}
+}
+
+// The partition routes write values to their 24-byte item cells; a cut is a
+// slice of `value` (rt_text_slice_into).
 #Export(c) jet_text_parse_partition: fn(value: I64, separator: I64, item0: I64, item1: I64, item2: I64) {
     found: rt_text_find(value, separator, I64{0}, false)
     if (found < I64{0}) {
-        rt_text_store(item0, jet_rt_string_clone(value))
-        rt_text_store(item1, jet_rt_string_builder_new())
-        rt_text_store(item2, jet_rt_string_builder_new())
+        jet_rt_string_clone_into(item0, value)
+        rt_text_put_inline(item1, I64{0}, I64{0})
+        rt_text_put_inline(item2, I64{0}, I64{0})
         return
     }
-    rt_text_store(item0, rt_text_slice(value, I64{0}, found))
-    rt_text_store(item1, jet_rt_string_clone(separator))
-    rt_text_store(item2, rt_text_slice(value, found + rt_text_len(separator), rt_text_len(value)))
+    rt_text_slice_into(item0, value, I64{0}, found)
+    jet_rt_string_clone_into(item1, separator)
+    rt_text_slice_into(item2, value, found + rt_text_len(separator), rt_text_len(value))
 }
 
-// str.rfind: the byte offset of the last match, or -1 (an empty needle
-// matches at the end).
-#Export(c) jet_text_parse_rfind: fn(value: I64, needle: I64) -> I64 {
-    jet_int_owned_from_i64(rt_text_find(value, needle, I64{0}, true))
+// str.rfind: Some(the byte offset of the last match), or None (an empty
+// needle matches at the end).
+#Export(c) jet_text_parse_rfind: fn(value: I64, needle: I64, some: I64) -> I64 {
+    text_parse_found(rt_text_find(value, needle, I64{0}, true), some)
 }
 
 // jet_text_parse_rpartition: cut at the last separator; a miss keeps the whole
@@ -140,14 +131,14 @@ text_trim_side: fn(value: I64, leading: Bool, trailing: Bool) -> I64 {
 #Export(c) jet_text_parse_rpartition: fn(value: I64, separator: I64, item0: I64, item1: I64, item2: I64) {
     found: rt_text_find(value, separator, I64{0}, true)
     if (found < I64{0}) {
-        rt_text_store(item0, jet_rt_string_builder_new())
-        rt_text_store(item1, jet_rt_string_builder_new())
-        rt_text_store(item2, jet_rt_string_clone(value))
+        rt_text_put_inline(item0, I64{0}, I64{0})
+        rt_text_put_inline(item1, I64{0}, I64{0})
+        jet_rt_string_clone_into(item2, value)
         return
     }
-    rt_text_store(item0, rt_text_slice(value, I64{0}, found))
-    rt_text_store(item1, jet_rt_string_clone(separator))
-    rt_text_store(item2, rt_text_slice(value, found + rt_text_len(separator), rt_text_len(value)))
+    rt_text_slice_into(item0, value, I64{0}, found)
+    jet_rt_string_clone_into(item1, separator)
+    rt_text_slice_into(item2, value, found + rt_text_len(separator), rt_text_len(value))
 }
 
 // jet_text_parse_split_once: (found, head, tail) at the first separator; a miss
@@ -156,57 +147,63 @@ text_trim_side: fn(value: I64, leading: Bool, trailing: Bool) -> I64 {
     found: rt_text_find(value, separator, I64{0}, false)
     if (found < I64{0}) {
         rt_text_put(item0, I64{0})
-        rt_text_store(item1, jet_rt_string_clone(value))
-        rt_text_store(item2, jet_rt_string_builder_new())
+        jet_rt_string_clone_into(item1, value)
+        rt_text_put_inline(item2, I64{0}, I64{0})
         return
     }
     rt_text_put(item0, I64{1})
-    rt_text_store(item1, rt_text_slice(value, I64{0}, found))
-    rt_text_store(item2, rt_text_slice(value, found + rt_text_len(separator), rt_text_len(value)))
+    rt_text_slice_into(item1, value, I64{0}, found)
+    rt_text_slice_into(item2, value, found + rt_text_len(separator), rt_text_len(value))
 }
 
 // jet_text_zfill: zeros after a leading '+'/'-' up to width scalars.
-#Export(c) jet_text_zfill_ref: fn(value: I64, width: I64) -> I64 {
+#Export(c) jet_text_zfill_ref_into: fn(out: I64, value: I64, width: I64) {
     if !text_route_fits(width) {
         text_route_panic(rt_static_text("text zfill width does not fit native i64"))
-        return I64{0}
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
     }
     target: text_route_native(width)
     count: jet_char_len(value)
-    if target <= count -> return jet_rt_string_clone(value)
-    data: rt_text_data(value)
+    if target <= count {
+        jet_rt_string_clone_into(out, value)
+        return
+    }
+    data_value: rt_text_data(value)
     length: rt_text_len(value)
     zeros: target - count
     if (zeros > I64{9223372036854775807} - length) {
         rt_seq_capacity_overflow_stop()
-        return I64{0}
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
     }
-    lead: if (length == I64{0}) -> I64{0} else -> rt_text_byte(data)
-    sign: if (lead == I64{43} || lead == I64{45}) -> I64{1} else -> I64{0}
+    lead: if (length == I64{0}) { I64{0} } else { rt_text_byte(data_value) }
+    sign: if (lead == I64{43} || lead == I64{45}) { I64{1} } else { I64{0} }
     result: rt_text_builder_with_capacity(length + zeros)
-    rt_text_append(result, data, sign)
+    rt_text_append(result, data_value, sign)
     text_push_repeat_byte(result, I64{48}, zeros)
-    rt_text_append(result, data + sign, length - sign)
-    result
+    rt_text_append(result, data_value + sign, length - sign)
+    jet_rt_string_builder_finish_into(out, result)
 }
 
-// jet_text_expandtabs: tabs advance to the next multiple of the nonnegative tab
-// size (dropped at zero); CR/LF reset the scalar column.
-#Export(c) jet_text_expandtabs: fn(value: I64, tabsize: I64) -> I64 {
+// Tabs advance to the next multiple of the nonnegative tab size (dropped at
+// zero); CR/LF reset the scalar column.
+#Export(c) jet_text_expandtabs_into: fn(out: I64, value: I64, tabsize: I64) {
     if !text_route_fits(tabsize) {
         text_route_panic(rt_static_text("text tab size does not fit native i64"))
-        return I64{0}
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
     }
     native: text_route_native(tabsize)
-    width: if (native < I64{0}) -> I64{0} else -> native
-    data: rt_text_data(value)
+    width: if (native < I64{0}) { I64{0} } else { native }
+    data_value: rt_text_data(value)
     length: rt_text_len(value)
     result: rt_text_builder_with_capacity(length)
     ^column: I64{0}
     ^at: I64{0}
     loop at < length {
-        byte: rt_text_byte(wrapping(data + at))
-        step: rt_text_width(wrapping(data + at))
+        byte: rt_text_byte(wrapping(data_value + at))
+        step: rt_text_width(wrapping(data_value + at))
         if {
             (byte == I64{9}) -> {
                 if (width > I64{0}) {
@@ -216,17 +213,17 @@ text_trim_side: fn(value: I64, leading: Bool, trailing: Bool) -> I64 {
                 }
             }
             (byte == I64{10} || byte == I64{13}) -> {
-                rt_text_append(result, data + at, step)
+                rt_text_append(result, data_value + at, step)
                 column = I64{0}
             }
             else -> {
-                rt_text_append(result, data + at, step)
+                rt_text_append(result, data_value + at, step)
                 column = wrapping(column + I64{1})
             }
         }
         at += step
     }
-    result
+    jet_rt_string_builder_finish_into(out, result)
 }
 
 // ---- classification -------------------------------------------------------
@@ -235,19 +232,19 @@ text_trim_side: fn(value: I64, leading: Bool, trailing: Bool) -> I64 {
 text_char_alnum: fn(cp: I64) -> Bool { compiler_text_alphabetic(cp) || compiler_text_numeric(cp) }
 
 text_route_all: fn(value: I64, kind: I64, empty: Bool) -> Bool {
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     length: rt_text_len(value)
     if (length == I64{0}) { return empty }
     ^at: I64{0}
     loop at < length {
-        cp: rt_text_decode(wrapping(data + at))
+        cp: rt_text_decode(wrapping(data_value + at))
         holds: if {
             (kind == I64{0}) -> text_char_alnum(cp)
             (kind == I64{1}) -> cp >= I64{48} && cp <= I64{57}
             else -> !unicode_is_control(cp)
         }
-        if !holds -> return false
-        at += rt_text_width(wrapping(data + at))
+        if !holds { return false }
+        at += rt_text_width(wrapping(data_value + at))
     }
     true
 }
@@ -263,29 +260,29 @@ text_route_all: fn(value: I64, kind: I64, empty: Bool) -> Bool {
 #Export(c) jet_text_isnumeric: fn(value: I64) -> Bool { compiler_text_all(value, I64{1}) }
 
 #Export(c) jet_text_isidentifier: fn(value: I64) -> Bool {
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     length: rt_text_len(value)
     if (length == I64{0}) { return false }
-    first: rt_text_decode(data)
-    if !(first == I64{95} || compiler_text_alphabetic(first)) -> return false
-    ^at: rt_text_width(data)
+    first: rt_text_decode(data_value)
+    if !(first == I64{95} || compiler_text_alphabetic(first)) { return false }
+    ^at: rt_text_width(data_value)
     loop at < length {
-        cp: rt_text_decode(wrapping(data + at))
-        if !(cp == I64{95} || text_char_alnum(cp)) -> return false
-        at += rt_text_width(wrapping(data + at))
+        cp: rt_text_decode(wrapping(data_value + at))
+        if !(cp == I64{95} || text_char_alnum(cp)) { return false }
+        at += rt_text_width(wrapping(data_value + at))
     }
     true
 }
 
 // jet_text_istitle over char Uppercase/Lowercase/Alphabetic.
 #Export(c) jet_text_istitle: fn(value: I64) -> Bool {
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     length: rt_text_len(value)
     ^has_cased: false
     ^expect_upper: true
     ^at: I64{0}
     loop at < length {
-        cp: rt_text_decode(wrapping(data + at))
+        cp: rt_text_decode(wrapping(data_value + at))
         if {
             unicode_is_uppercase(cp) -> {
                 has_cased = true
@@ -293,12 +290,12 @@ text_route_all: fn(value: I64, kind: I64, empty: Bool) -> Bool {
             }
             unicode_is_lowercase(cp) -> {
                 has_cased = true
-                if expect_upper -> return false
+                if expect_upper { return false }
             }
             compiler_text_alphabetic(cp) -> return false
             else -> expect_upper = true
         }
-        at += rt_text_width(wrapping(data + at))
+        at += rt_text_width(wrapping(data_value + at))
     }
     has_cased
 }
@@ -307,18 +304,18 @@ text_route_all: fn(value: I64, kind: I64, empty: Bool) -> Bool {
 // one-scalar full mapping changes every Cased scalar (a lone scalar has no
 // Final_Sigma predecessor, so its lowercase is its table mapping).
 text_cased_all: fn(value: I64, lower: Bool) -> Bool {
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     length: rt_text_len(value)
     ^saw: false
     ^at: I64{0}
     loop at < length {
-        cp: rt_text_decode(wrapping(data + at))
+        cp: rt_text_decode(wrapping(data_value + at))
         if unicode_is_cased(cp) {
-            changed: if lower -> unicode_upper_mapping(cp) != cp else -> unicode_lower_mapping(cp) != cp
-            if !changed -> return false
+            changed: if lower { unicode_upper_mapping(cp) != cp } else { unicode_lower_mapping(cp) != cp }
+            if !changed { return false }
             saw = true
         }
-        at += rt_text_width(wrapping(data + at))
+        at += rt_text_width(wrapping(data_value + at))
     }
     saw
 }
@@ -328,71 +325,104 @@ text_cased_all: fn(value: I64, lower: Bool) -> Bool {
 #Export(c) jet_text_is_upper: fn(value: I64) -> Bool { text_cased_all(value, false) }
 
 // ---- case conversion -------------------------------------------------------
-// jet_text_capitalize: the first scalar's titlecase mapping, then the remaining
-// suffix lowercased as its own string (Final_Sigma restarts there).
-#Export(c) jet_text_capitalize: fn(value: I64) -> I64 {
-    data: rt_text_data(value)
+// The first scalar's titlecase mapping, then the remaining suffix lowercased
+// as its own string (Final_Sigma restarts there).
+#Export(c) jet_text_capitalize_into: fn(out: I64, value: I64) {
+    data_value: rt_text_data(value)
     length: rt_text_len(value)
     result: rt_text_builder_with_capacity(length)
-    if (length == I64{0}) { return result }
-    unicode_append_mapping(result, unicode_title_mapping(rt_text_decode(data)))
-    unicode_lower_append(result, data, rt_text_width(data), length)
-    result
-}
-
-// jet_text_casefold: full default case folding (C+F).
-#Export(c) jet_text_casefold: fn(value: I64) -> I64 {
-    data: rt_text_data(value)
-    length: rt_text_len(value)
-    result: rt_text_builder_with_capacity(length)
-    ^at: I64{0}
-    loop at < length {
-        unicode_append_mapping(result, unicode_fold_mapping(rt_text_decode(wrapping(data + at))))
-        at += rt_text_width(wrapping(data + at))
+    if (length > I64{0}) {
+        unicode_append_mapping(result, unicode_title_mapping(rt_text_decode(data_value)))
+        unicode_lower_append(result, data_value, rt_text_width(data_value), length)
     }
-    result
+    jet_rt_string_builder_finish_into(out, result)
 }
 
-// jet_text_swapcase: a Cased scalar takes its uppercase mapping if that changes
-// it, else its lowercase mapping; everything else is copied.
-#Export(c) jet_text_swapcase: fn(value: I64) -> I64 {
-    data: rt_text_data(value)
+// Full default case folding (C+F).
+#Export(c) jet_text_casefold_into: fn(out: I64, value: I64) {
+    data_value: rt_text_data(value)
     length: rt_text_len(value)
     result: rt_text_builder_with_capacity(length)
     ^at: I64{0}
     loop at < length {
-        step: rt_text_width(wrapping(data + at))
-        cp: rt_text_decode(wrapping(data + at))
-        upper: if unicode_is_cased(cp) -> unicode_upper_mapping(cp) else -> cp
+        unicode_append_mapping(result, unicode_fold_mapping(rt_text_decode(wrapping(data_value + at))))
+        at += rt_text_width(wrapping(data_value + at))
+    }
+    jet_rt_string_builder_finish_into(out, result)
+}
+
+// A Cased scalar takes its uppercase mapping if that changes it, else its
+// lowercase mapping; everything else is copied.
+#Export(c) jet_text_swapcase_into: fn(out: I64, value: I64) {
+    data_value: rt_text_data(value)
+    length: rt_text_len(value)
+    result: rt_text_builder_with_capacity(length)
+    ^at: I64{0}
+    loop at < length {
+        step: rt_text_width(wrapping(data_value + at))
+        cp: rt_text_decode(wrapping(data_value + at))
+        upper: if unicode_is_cased(cp) { unicode_upper_mapping(cp) } else { cp }
         if {
             upper != cp -> unicode_append_mapping(result, upper)
             unicode_is_cased(cp) -> unicode_append_mapping(result, unicode_lower_mapping(cp))
-            else -> rt_text_append(result, data + at, step)
+            else -> rt_text_append(result, data_value + at, step)
         }
         at += step
     }
-    result
+    jet_rt_string_builder_finish_into(out, result)
 }
 
-// jet_text_title: an Alphabetic/Numeric run starts with its titlecase mapping
-// and continues lowercased per scalar; any other scalar ends the word.
-#Export(c) jet_text_title: fn(value: I64) -> I64 {
-    data: rt_text_data(value)
+// An Alphabetic/Numeric run starts with its titlecase mapping and continues
+// lowercased per scalar; any other scalar ends the word.
+#Export(c) jet_text_title_into: fn(out: I64, value: I64) {
+    data_value: rt_text_data(value)
     length: rt_text_len(value)
     result: rt_text_builder_with_capacity(length)
     ^word_start: true
     ^at: I64{0}
     loop at < length {
-        step: rt_text_width(wrapping(data + at))
-        cp: rt_text_decode(wrapping(data + at))
+        step: rt_text_width(wrapping(data_value + at))
+        cp: rt_text_decode(wrapping(data_value + at))
         if (compiler_text_alphabetic(cp) || compiler_text_numeric(cp)) {
-            unicode_append_mapping(result, if word_start -> unicode_title_mapping(cp) else -> unicode_lower_mapping(cp))
+            unicode_append_mapping(result, if word_start { unicode_title_mapping(cp) } else { unicode_lower_mapping(cp) })
             word_start = false
         } else {
-            rt_text_append(result, data + at, step)
+            rt_text_append(result, data_value + at, step)
             word_start = true
         }
         at += step
     }
-    result
+    jet_rt_string_builder_finish_into(out, result)
+}
+
+// Layout A twins (Text.jet "Layout A entries"): the result is the value at
+// `out`; a cut is a slice of `value` (rt_text_slice_into), so a short one
+// is inline and a long one shares `value`'s root.
+#Export(c) jet_text_trim_start_into: fn(out: I64, value: I64) { text_trim_side_into(out, value, true, false) }
+
+#Export(c) jet_text_trim_end_into: fn(out: I64, value: I64) { text_trim_side_into(out, value, false, true) }
+
+#Export(c) jet_text_parse_lstrip_into: fn(out: I64, value: I64) { text_trim_side_into(out, value, true, false) }
+
+#Export(c) jet_text_parse_rstrip_into: fn(out: I64, value: I64) { text_trim_side_into(out, value, false, true) }
+
+#Export(c) jet_text_parse_strip_into: fn(out: I64, value: I64) {
+    start: rt_text_trim_start(value)
+    rt_text_slice_into(out, value, start, rt_text_trim_end(value, start))
+}
+
+#Export(c) jet_text_remove_prefix_into: fn(out: I64, value: I64, prefix: I64) {
+    if jet_string_starts_with(value, prefix) {
+        rt_text_slice_into(out, value, rt_text_len(prefix), rt_text_len(value))
+        return
+    }
+    jet_rt_string_clone_into(out, value)
+}
+
+#Export(c) jet_text_remove_suffix_into: fn(out: I64, value: I64, suffix: I64) {
+    if jet_string_ends_with(value, suffix) {
+        rt_text_slice_into(out, value, I64{0}, rt_text_len(value) - rt_text_len(suffix))
+        return
+    }
+    jet_rt_string_clone_into(out, value)
 }

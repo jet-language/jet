@@ -7,26 +7,42 @@ use jet_foundation.[
     AccessConvention,
     CallArg,
     Diagnostic,
-    Expr,
     ParamZone,
     Span,
     Type,
+    ExprNode,
+    ASTTables,
+    TYPE_ID_BOOL,
+    TYPE_ID_INT,
+    TYPE_ID_STRING,
+    TypeID,
+    Interner,
+    InternerDelta,
+    TYPE_ID_UNIT,
+    interner,
+    type_view,
+    TypeView,
+    types_make,
+    types_intern_syntax,
+    types_view,
+    types_syntax,
 ]
 
-sema_event_unit: fn() -> Type Never! { Type.Named{name: "Unit"} }
+sema_event_unit: fn() -> TypeID { TYPE_ID_UNIT }
 
 // The handle family a receiver type is named for: `Event<T>`, `Hook<T, R>`,
 // `DecisionHook<T, E>`, `AsyncEvent<T, E>`, `DispatchReport<E>`,
 // `EventScope`, `Subscription`, `EventTrace`; None for any other type (a
 // non-generic `Event` included).
-sema_event_handle_family: fn(ty: Type) -> String? {
-    if ty == {
+sema_event_handle_family: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
+    if types_view(type_table, type_delta, ty) == {
         .Apply(name, args) -> if name == {
-            "Event" | "DispatchReport" | "FfiCallbackEvent" -> if args.len() == 1 -> Val(name) else -> None
-            "Hook" | "DecisionHook" | "AsyncEvent" -> if args.len() == 2 -> Val(name) else -> None
+            "Event" | "DispatchReport" | "FfiCallbackEvent" -> if args.len() == 1 { Val(name) } else { None }
+            "Hook" | "DecisionHook" | "AsyncEvent" -> if args.len() == 2 { Val(name) } else { None }
             else -> None
         }
-        .Named(name) -> if name == "EventScope" || name == "Subscription" || name == "EventTrace" -> Val(name) else -> None
+        .Never -> None
+        .Named(name) -> if name == "EventScope" || name == "Subscription" || name == "EventTrace" { Val(name) } else { None }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
@@ -39,59 +55,59 @@ sema_event_handle_family: fn(ty: Type) -> String? {
 // owner path: a bare handle name, one of SYMBOL_BUILTIN_TYPES, never resolves
 // to it only because its module is loaded (TypeRelations.jet
 // `sema_type_graph_unique_type_owner`).
-sema_event_handle_owner: fn(ty: Type, check: SemaBodyCheck) -> String? {
-    owner: sema_event_handle_family(ty) ?? return None
-    graph: check.program.registration_graph
-    if sema_type_resolve_nominal_row(graph, ty, check.environment.module_identity) != None {
+sema_event_handle_owner: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
+    owner: sema_event_handle_family(program.registration_graph.interner, type_delta, ty) ?? return None
+    graph: program.registration_graph
+    if sema_type_resolve_nominal_row(^type_delta, graph, ty, environment.module_identity) != None {
         return None
     }
     Val(owner)
 }
 
 // Arity of a known method on `owner`, or None when `owner` has no such method.
-sema_event_method_arity: fn(owner: String, method: String) -> Int? Never! {
+sema_event_method_arity: fn(owner: String, method: String) -> Int? {
     if owner == "Event" || owner == "Hook" || owner == "DecisionHook" || owner == "AsyncEvent" {
-        if method == "on" || method == "once" -> return Val(2)
-        if method == "on_priority" -> return Val(3)
-        if method == "listener_count" -> return Val(0)
+        if method == "on" || method == "once" { return Val(2) }
+        if method == "on_priority" { return Val(3) }
+        if method == "listener_count" { return Val(0) }
     }
     if owner == "Event" {
-        if method == "emit" -> return Val(1)
-        if method == "trace" -> return Val(0)
+        if method == "emit" { return Val(1) }
+        if method == "trace" { return Val(0) }
         return None
     }
     if owner == "Hook" {
-        if method == "run" -> return Val(2)
-        if method == "trace" -> return Val(0)
+        if method == "run" { return Val(2) }
+        if method == "trace" { return Val(0) }
         return None
     }
     if owner == "DecisionHook" {
-        if method == "run" -> return Val(1)
+        if method == "run" { return Val(1) }
         return None
     }
     if owner == "AsyncEvent" {
-        if method == "emit_async" -> return Val(1)
-        if method == "close" || method == "queued_count" || method == "running_count" || method == "blocked_count" -> return Val(0)
+        if method == "emit_async" { return Val(1) }
+        if method == "close" || method == "queued_count" || method == "running_count" || method == "blocked_count" { return Val(0) }
         return None
     }
     if owner == "DispatchReport" {
-        if method == "state" || method == "accepted" || method == "delivered_handlers" || method == "failures" || method == "trace" -> return Val(0)
+        if method == "state" || method == "accepted" || method == "delivered_handlers" || method == "failures" || method == "trace" { return Val(0) }
         return None
     }
     if owner == "EventScope" {
-        if method == "cancel" || method == "active_count" -> return Val(0)
+        if method == "cancel" || method == "active_count" { return Val(0) }
         return None
     }
     if owner == "Subscription" {
-        if method == "unsubscribe" || method == "is_active" -> return Val(0)
+        if method == "unsubscribe" || method == "is_active" { return Val(0) }
         return None
     }
     if owner == "EventTrace" {
-        if method == "summary" || method == "delivered" || method == "queued" || method == "dropped" -> return Val(0)
+        if method == "summary" || method == "delivered" || method == "queued" || method == "dropped" { return Val(0) }
         return None
     }
     if owner == "FfiCallbackEvent" {
-        if method == "stop" -> return Val(0)
+        if method == "stop" { return Val(0) }
         return None
     }
     None
@@ -99,69 +115,70 @@ sema_event_method_arity: fn(owner: String, method: String) -> Int? Never! {
 
 // Result type of a known method over the receiver's owned type arguments
 // `args` (checked by sema_event_handle_family).
-sema_event_method_result: fn(owner: String, method: String, args: ^^[Type]) -> Type Never! {
+sema_event_method_result: fn(type_table: Interner, type_delta: ^[InternerDelta], owner: String, method: String, args: ^^[TypeID]) -> TypeID {
     ^owned_args: args.move()
     if owner == "Event" || owner == "Hook" || owner == "DecisionHook" || owner == "AsyncEvent" {
-        if method == "on" || method == "once" || method == "on_priority" -> return Type.Named{name: "Subscription"}
-        if method == "listener_count" -> return Type.Int
+        if method == "on" || method == "once" || method == "on_priority" { return types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_SUBSCRIPTION}) }
+        if method == "listener_count" { return TYPE_ID_INT }
     }
     if owner == "Event" {
-        if method == "emit" -> return Type.Named{name: "EventTrace"}
-        return Type.String
+        if method == "emit" { return types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_EVENT_TRACE}) }
+        return TYPE_ID_STRING
     }
     if owner == "Hook" {
-        if method == "run" -> return owned_args.pop() ?? sema_event_unit()
-        return Type.String
+        if method == "run" { return owned_args.pop() ?? sema_event_unit() }
+        return TYPE_ID_STRING
     }
     if owner == "DecisionHook" {
-        return Type.Apply{name: "HookOutcome", args: owned_args.move()}
+        return types_make(type_table, ^type_delta, TypeView.Apply{name: SEMA_CORE_HOOK_OUTCOME, args: owned_args.move()})
     }
     if owner == "AsyncEvent" {
         if method == "emit_async" {
             err_ty: owned_args.pop() ?? sema_event_unit()
-            report: Type.Apply{name: "DispatchReport", args: [Type]{err_ty}}
-            return Type.Apply{name: "Task", args: [Type]{report}}
+            report: types_make(type_table, ^type_delta, TypeView.Apply{name: SEMA_CORE_DISPATCH_REPORT, args: [TypeID]{err_ty}})
+            return types_make(type_table, ^type_delta, TypeView.Apply{name: "Task", args: [TypeID]{report}})
         }
-        if method == "close" -> return sema_event_unit()
-        return Type.Int
+        if method == "close" { return sema_event_unit() }
+        return TYPE_ID_INT
     }
     if owner == "DispatchReport" {
-        if method == "state" -> return Type.Named{name: "DispatchState"}
-        if method == "accepted" -> return Type.Bool
-        if method == "delivered_handlers" -> return Type.Int
+        if method == "state" { return types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_DISPATCH_STATE}) }
+        if method == "accepted" { return TYPE_ID_BOOL }
+        if method == "delivered_handlers" { return TYPE_ID_INT }
         if method == "failures" {
-            return Type.List{element: Type.Apply{name: "DispatchFailure", args: owned_args.move()}}
+            apply_id: types_make(type_table, ^type_delta, TypeView.Apply{name: SEMA_CORE_DISPATCH_FAILURE, args: owned_args.move()})
+            return types_make(type_table, ^type_delta, TypeView.List{element: apply_id})
         }
-        return Type.Named{name: "EventTrace"}
+        return types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_EVENT_TRACE})
     }
     if owner == "EventScope" {
-        if method == "cancel" -> return sema_event_unit()
-        return Type.Int
+        if method == "cancel" { return sema_event_unit() }
+        return TYPE_ID_INT
     }
     if owner == "Subscription" {
-        if method == "unsubscribe" -> return sema_event_unit()
-        return Type.Bool
+        if method == "unsubscribe" { return sema_event_unit() }
+        return TYPE_ID_BOOL
     }
     if owner == "EventTrace" {
-        if method == "summary" -> return Type.String
-        return Type.Int
+        if method == "summary" { return TYPE_ID_STRING }
+        return TYPE_ID_INT
     }
     sema_event_unit()
 }
 
-sema_event_parameter: fn(name: String, ty: Type, convention: AccessConvention) -> SemaCallParam Never! {
-    SemaCallParam{label: "", name: name, zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: convention, ty: Val(ty), variadic: false}
+sema_event_parameter: fn(name: String, ty: TypeID, convention: AccessConvention) -> SemaCallParam {
+    SemaCallParam{label: "", name: name.copy(), zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: convention, ty: ty, variadic: false}
 }
 
 // The non-handler parameters: scope (and priority) of a registration, the
 // moved payload of an emit or a run, and a Hook run's moved fallback.
-sema_event_value_parameters: fn(owner: String, method: String, args: [Type]) -> [SemaCallParam] Never! {
+sema_event_value_parameters: fn(type_table: Interner, type_delta: ^[InternerDelta], owner: String, method: String, args: [TypeID]) -> [SemaCallParam] {
     ^params: [SemaCallParam]{}
     if method == "on" || method == "once" || method == "on_priority" {
-        params.push(sema_event_parameter("scope", Type.Named{name: "EventScope"}, AccessConvention.Read))
+        params.push(sema_event_parameter("scope", types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_EVENT_SCOPE}), AccessConvention.Read))
     }
     if method == "on_priority" {
-        params.push(sema_event_parameter("priority", Type.Int, AccessConvention.Read))
+        params.push(sema_event_parameter("priority", TYPE_ID_INT, AccessConvention.Read))
     }
     if method == "emit" || method == "emit_async" || method == "run" {
         params.push(sema_event_parameter("payload", args[0], AccessConvention.Move))
@@ -176,67 +193,71 @@ sema_event_value_parameters: fn(owner: String, method: String, args: [Type]) -> 
 // `fn(T)` (Event), `fn(T) -> R` (Hook), `fn(T) -> HookDecision<T, E>`
 // (DecisionHook), and `fn(T) -> R` for AsyncEvent, where a handler returns
 // through a `Result<Unit, E>` carrier, so a unit body is its Ok.
-sema_event_handler_type: fn(owner: String, args: ^^[Type]) -> Type Never! {
+sema_event_handler_type: fn(type_table: Interner, type_delta: ^[InternerDelta], owner: String, args: ^^[TypeID]) -> TypeID {
     ^owned_args: args.move()
     if owner == "DecisionHook" {
         payload: owned_args[0]
-        ret: Type.Apply{name: "HookDecision", args: owned_args.move()}
-        return Type.Fn{params: [Type]{payload}, ret: Val(ret), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
+        ret: types_make(type_table, ^type_delta, TypeView.Apply{name: SEMA_CORE_HOOK_DECISION, args: owned_args.move()})
+        return types_make(type_table, ^type_delta, TypeView.Fn{params: [TypeID]{payload}, ret: ret, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
     }
     owned_args.reverse()
     payload: owned_args.pop() ?? sema_event_unit()
     ret: if owner == {
         "Hook" -> owned_args.pop() ?? sema_event_unit()
-        "AsyncEvent" -> Type.Result{ok: sema_event_unit(), err: owned_args.pop() ?? sema_event_unit()}
+        "AsyncEvent" -> types_make(type_table, ^type_delta, TypeView.Result{ok: sema_event_unit(), err: owned_args.pop() ?? sema_event_unit()})
         else -> sema_event_unit()
     }
-    Type.Fn{params: [Type]{payload}, ret: Val(ret), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
+    types_make(type_table, ^type_delta, TypeView.Fn{params: [TypeID]{payload}, ret: ret, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
 }
 
 // The provider route a checked method lowers through (JetIR BuildEvents.jet
 // ir_event_method): the family's runtime type and the method, whose
 // `is_active` the Subscription provider spells `active`.
-sema_event_route_symbol: fn(owner: String, method: String) -> String Never! {
-    member: if owner == "Subscription" && method == "is_active" -> "active" else -> method
+sema_event_route_symbol: fn(owner: String, method: String) -> String {
+    member: if owner == "Subscription" && method == "is_active" { "active" } else { method.copy() }
     "jet_std.Jet{owner}.{member}"
 }
 
-sema_call_try_event_handle_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    receiver_type: sema_call_resolved_type(receiver_value.ty, check.environment.*, check.program.*)
-    owner: sema_event_handle_owner(receiver_type, check) ?? return SemaMethodSpecialCheck{handled: false, value: None}
-    ^type_args: [Type]{}
-    if receiver_type == .Apply(_, receiver_args) {
+sema_call_try_event_handle_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    receiver_type: sema_call_resolved_type(^type_delta, receiver_value.ty, environment, program)
+    owner: sema_event_handle_owner(^type_delta, receiver_type, program, environment, check) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    ^type_args: [TypeID]{}
+    if types_view(program.registration_graph.interner, type_delta, receiver_type) == .Apply(_, receiver_args) {
         loop arg in receiver_args {
-            type_args.push(sema_call_resolved_type(arg, check.environment.*, check.program.*))
+            type_args.push(sema_call_resolved_type(^type_delta, arg, environment, program))
         }
     }
     arity: sema_event_method_arity(owner, method) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     callee: "{owner}.{method}"
     if args.len() != arity {
-        ^_: sema_reactive_infer_args(args, check)
+        ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
         check.diagnostics.push(sema_call_arity_diagnostic(callee, arity, args.len(), false, span))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     registers: method == "on" || method == "once" || method == "on_priority"
-    params: sema_event_value_parameters(owner, method, type_args)
+    params: sema_event_value_parameters(program.registration_graph.interner, ^type_delta, owner, method, [loop each_type in type_args { 
+        _tid_238: each_type
+        _tid_238
+    }])
     ^checked_args: [CallArg]{}
-    loop index in 0..<params.len() -> checked_args.push(args[index])
-    binding: sema_call_bind_args(callee, params, checked_args, span, check.diagnostics) ?? {
-        ^_: sema_reactive_infer_args(args, check)
+    loop index in 0..<params.len() { checked_args.push(args[index].copy()) }
+    binding: sema_call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, callee, params, ^checked_args, span, ^check.diagnostics) ?? {
+        ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    typed: sema_call_typecheck_bound_arguments(callee, params, None, false, binding, checked_args, check, span, true) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    ^ownership: sema_ownership_check_method_call(check, callee, receiver, AccessConvention.Read, params, checked_args, span)
+    typed: sema_call_typecheck_bound_arguments(^type_delta, tables, callee, params, None, false, binding, ^checked_args, program, environment, ^check, span, true) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, callee, receiver, AccessConvention.Read, params, ^checked_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^values: typed.values
-    result_type: if registers -> {
-        handler: sema_expression_lambda_host_callback_stored(args[args.len() - 1].expr, Val(sema_event_handler_type(owner, type_args.move())), false, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    result_type: if registers {
+        handler_type: sema_event_handler_type(program.registration_graph.interner, ^type_delta, owner, ^^type_args)
+        handler: sema_expression_lambda_host_callback_stored(^type_delta, tables, args[args.len() - 1].expr, handler_type, false, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         values.push(handler)
-        Type.Named{name: "Subscription"}
-    } else -> sema_event_method_result(owner, method, type_args.move())
-    ^value: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: BodyHandleOp.EventMethod{symbol: sema_event_route_symbol(owner, method)}, args: values}, span)
-    checked: sema_expression_call_expected(value, expected, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_SUBSCRIPTION})
+    } else { sema_event_method_result(program.registration_graph.interner, ^type_delta, owner, method, ^^type_args) }
+    value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: BodyHandleOp.EventMethod{symbol: sema_event_route_symbol(owner, method)}, args: values}, span)
+    checked: sema_expression_call_expected(^type_delta, value, expected, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     SemaMethodSpecialCheck{handled: true, value: Val(checked)}
 }

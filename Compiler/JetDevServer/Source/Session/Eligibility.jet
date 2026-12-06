@@ -10,23 +10,23 @@ CapturePolicy: struct {
     no_capture: NoCaptureOverrideFact,
     explicit_capture: Bool,
 
-    default: fn() -> CapturePolicy Never! { CapturePolicy.development() }
+    default: fn() -> CapturePolicy { CapturePolicy.development() }
 
-    new: fn(mode: CaptureMode, package: PackageCapturePolicy, no_capture: NoCaptureOverrideFact) -> CapturePolicy Never! {
+    new: fn(mode: CaptureMode, package: PackageCapturePolicy, no_capture: NoCaptureOverrideFact) -> CapturePolicy {
         CapturePolicy{mode, package, no_capture, explicit_capture: false}
     }
 
-    development: fn() -> CapturePolicy Never! {
+    development: fn() -> CapturePolicy {
         CapturePolicy.new(CaptureMode.Development, PackageCapturePolicy.new(DevCaptureSetting.Default, CaptureBudget.new_unchecked(DEFAULT_CAPTURE_BUDGET_BYTES)), NoCaptureOverrideFact.none())
     }
 
-    release: fn() -> CapturePolicy Never! {
+    release: fn() -> CapturePolicy {
         CapturePolicy.new(CaptureMode.Release, PackageCapturePolicy.new(DevCaptureSetting.Default, CaptureBudget.new_unchecked(DEFAULT_CAPTURE_BUDGET_BYTES)), NoCaptureOverrideFact.none())
     }
 
-    budget: fn(self) -> CaptureBudget Never! { self.package.budget }
+    budget: fn(self) -> CaptureBudget { self.package.budget }
 
-    consent_scope: fn(self, attempt: CaptureAttempt) -> CaptureConsentScope Never! {
+    consent_scope: fn(self, attempt: CaptureAttempt) -> CaptureConsentScope {
         ^scope: attempt.base_consent_scope()
         scope.mode = self.mode
         scope.byte_limit = self.budget().max_bytes
@@ -34,7 +34,7 @@ CapturePolicy: struct {
         scope
     }
 
-    eligibility: fn(self, attempt: CaptureAttempt) -> CaptureEligibility Never! {
+    eligibility: fn(self, attempt: CaptureAttempt) -> CaptureEligibility {
         if self.no_capture.active {
             return CaptureEligibility.Skipped{skip: CaptureSkip{reason: CaptureSkipReason.NoCaptureOverride, terminal_available: attempt.terminal_available}}
         }
@@ -47,7 +47,7 @@ CapturePolicy: struct {
         // Preserve input order: only the first unsafe source determines the
         // denial anchor. Borrow until denial, then clone only that owned row.
         loop source in attempt.sources {
-            if !source.source.requires_sensitive_consent() -> next
+            if !source.source.requires_sensitive_consent() { skip }
             if !attempt.terminal_available {
                 return CaptureEligibility.Skipped{skip: CaptureSkip{reason: CaptureSkipReason.UnsafeSource{source: source.copy()}, terminal_available: false}}
             }
@@ -68,7 +68,7 @@ CapturePolicy: struct {
         CaptureEligibility.SafeClock{budget: self.budget()}
     }
 
-    start_fact: fn(self, attempt: CaptureAttempt) -> CaptureStartFact Never! {
+    start_fact: fn(self, attempt: CaptureAttempt) -> CaptureStartFact {
         CaptureStartFact.new(self, attempt)
     }
 }
@@ -83,13 +83,13 @@ CaptureStartFact: struct {
     budget: CaptureBudget,
     eligibility: CaptureEligibility,
 
-    new: fn(policy: CapturePolicy, attempt: CaptureAttempt) -> CaptureStartFact Never! {
-        CaptureStartFact{identity: attempt.identity, mode: policy.mode, package: policy.package, no_capture: policy.no_capture, explicit_capture: policy.explicit_capture, budget: policy.budget(), eligibility: policy.eligibility(attempt)}
+    new: fn(policy: CapturePolicy, attempt: CaptureAttempt) -> CaptureStartFact {
+        CaptureStartFact{identity: attempt.identity.copy(), mode: policy.mode, package: policy.package, no_capture: policy.no_capture, explicit_capture: policy.explicit_capture, budget: policy.budget(), eligibility: policy.eligibility(attempt)}
     }
 
-    capture_kind: fn(self) -> CaptureKind? Never! { self.eligibility.kind() }
+    capture_kind: fn(self) -> CaptureKind? { self.eligibility.kind() }
 
-    fault: fn(self, fault_code: ^^String, location: ^^CaptureLocation?) -> CaptureFaultFact Never! {
+    fault: fn(self, fault_code: ^^String, location: ^^CaptureLocation?) -> CaptureFaultFact {
         CaptureFaultFact.new(self, fault_code, location)
     }
 }
@@ -101,13 +101,13 @@ CaptureFaultFact: struct {
     location: CaptureLocation?,
     eligibility: CaptureEligibility,
 
-    new: fn(start: CaptureStartFact, fault_code: ^^String, location: ^^CaptureLocation?) -> CaptureFaultFact Never! {
-        CaptureFaultFact{identity: start.identity, mode: start.mode, fault_code: fault_code.move(), location: location.move(), eligibility: start.eligibility}
+    new: fn(start: CaptureStartFact, fault_code: ^^String, location: ^^CaptureLocation?) -> CaptureFaultFact {
+        CaptureFaultFact{identity: start.identity.copy(), mode: start.mode, fault_code: fault_code.move(), location: location.move(), eligibility: start.eligibility.copy()}
     }
 
-    captured: fn(self) -> Bool Never! { self.eligibility.is_allowed() }
+    captured: fn(self) -> Bool { self.eligibility.is_allowed() }
 
-    capture_kind: fn(self) -> CaptureKind? Never! { self.eligibility.kind() }
+    capture_kind: fn(self) -> CaptureKind? { self.eligibility.kind() }
 }
 
 // Actual native associated-error contract: implementations mutate their index

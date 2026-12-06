@@ -1,10 +1,11 @@
 // Link with the composed Jet-only runtime and CompilerRoutesTests.c. The C
 // caller supplies one disk-backed temporary root and real forked child pids.
+// root + suffix as a String value (a cell), the form the file routes take.
 compiler_routes_path: fn(root: I64, suffix: I64) -> I64 {
     text: jet_rt_string_builder_new()
     jet_rt_string_builder_push(text, root)
     jet_rt_string_builder_push(text, suffix)
-    jet_rt_string_builder_finish(text)
+    rt_text_cell(text)
 }
 
 compiler_routes_bytes_drop: fn(data: I64, length: I64) {
@@ -27,7 +28,7 @@ compiler_routes_bytes_drop: fn(data: I64, length: I64) {
     if (jet_files_read_bytes_os(missing, output, len, error) != I64{0}) { return I64{3} }
     if (rt_text_word(output) != I64{723} || rt_text_word(len) != I64{724}) { return I64{4} }
     fault: rt_text_word(error)
-    if (rt_text_word(fault) != HOST_IO_KIND_NOT_FOUND || rt_text_word(fault + I64{8}) != HOST_IO_OP_READ || rt_text_word(fault + I64{32}) != I64{2}) {
+    if (rt_text_word(fault) != HOST_IO_KIND_NOT_FOUND || rt_text_word(fault + HOST_IO_ERROR_CONTEXT) != HOST_IO_OP_READ || rt_text_word(fault + HOST_IO_ERROR_CONTEXT + HOST_IO_CONTEXT_CODE) != I64{2}) {
         return I64{5}
     }
     jet_rt_handle_drop_io_error(fault)
@@ -84,10 +85,11 @@ compiler_routes_bytes_drop: fn(data: I64, length: I64) {
     if (jet_files_write_bytes_os(path, bytes, I64{3}, error) != I64{1}) { return I64{20} }
     jet_fs_link_raw(path, alias, true, os_error)
     if (rt_text_word(os_error) != I64{0}) { return I64{21} }
-    if (jet_files_read_link_os(alias, output, error) != I64{1}) { return I64{22} }
-    target: rt_text_word(output)
-    if !jet_rt_string_eq(target, path) -> return I64{23}
-    jet_rt_string_drop(target)
+    link: jet_rt_alloc(I64{24}, I64{8})
+    if (jet_files_read_link_os(alias, link, error) != I64{1}) { return I64{22} }
+    if !jet_rt_string_eq(link, path) { return I64{23} }
+    jet_rt_string_drop(link)
+    jet_rt_free(link, I64{24}, I64{8})
     if (jet_std_files_map(path, output, error) != I64{1}) { return I64{24} }
     first: rt_text_word(output)
     if (jet_std_files_map(alias, output, error) != I64{1}) { return I64{25} }
@@ -97,7 +99,7 @@ compiler_routes_bytes_drop: fn(data: I64, length: I64) {
     if (kind < I64{1} || kind > I64{3}) { return I64{35} }
     if (jet_std_files_writer_refusal(alias, output) != I64{1}) { return I64{26} }
     refusal: rt_text_word(output)
-    if (rt_text_word(refusal) != HOST_IO_KIND_OTHER || rt_text_word(refusal + I64{8}) != HOST_IO_OP_WRITE || !jet_rt_string_eq(rt_text_word(refusal + I64{16}), alias) || !jet_rt_string_eq(rt_text_word(refusal + I64{40}), rt_static_text("file is mapped read-only"))) {
+    if (rt_text_word(refusal) != HOST_IO_KIND_OTHER || rt_text_word(refusal + HOST_IO_ERROR_CONTEXT) != HOST_IO_OP_WRITE || !jet_rt_string_eq(host_text_field(refusal + HOST_IO_ERROR_CONTEXT + HOST_IO_CONTEXT_RESOURCE), alias) || !jet_rt_string_eq(host_text_field(refusal + HOST_IO_ERROR_CONTEXT + HOST_IO_CONTEXT_CAUSE), rt_static_text("file is mapped read-only"))) {
         return I64{27}
     }
     jet_rt_handle_drop_io_error(refusal)
@@ -112,24 +114,47 @@ compiler_routes_bytes_drop: fn(data: I64, length: I64) {
     if (jet_files_write_bytes_os(path, bytes, I64{0}, error) != I64{1}) { return I64{30} }
     if (jet_std_files_map(path, output, error) != I64{1}) { return I64{31} }
     empty: rt_text_word(output)
-    if (rt_text_word(empty + I64{40}) != I64{0}) { return I64{32} }
+    if (rt_text_word(empty + MAPPED_LENGTH) != I64{0}) { return I64{32} }
     if (jet_std_fs_map_kind(empty) != I64{3}) { return I64{36} }
     if (jet_std_files_writer_refusal(path, output) != I64{1}) { return I64{33} }
     jet_rt_handle_drop_io_error(rt_text_word(output))
     jet_rt_handle_drop_jet_mapped_file(empty)
     if (jet_std_files_writer_refusal(path, output) != I64{0}) { return I64{34} }
+    // A writable map refuses every other map of the file, by any path (its
+    // exclusive flock), and this process's writer of it, until its drop.
+    if (jet_files_write_bytes_os(path, bytes, I64{3}, error) != I64{1}) { return I64{37} }
+    if (jet_std_files_map_write(path, output, error) != I64{1}) { return I64{38} }
+    writable: rt_text_word(output)
+    if (rt_text_word(writable + MAPPED_LENGTH) != I64{3} || rt_text_word(writable + MAPPED_KIND) != MAPPED_WRITE) { return I64{39} }
+    if (jet_std_files_writer_refusal(alias, output) != I64{1}) { return I64{40} }
+    writing: rt_text_word(output)
+    if !jet_rt_string_eq(host_text_field(writing + HOST_IO_ERROR_CONTEXT + HOST_IO_CONTEXT_CAUSE), rt_static_text("file is mapped for writing")) { return I64{41} }
+    jet_rt_handle_drop_io_error(writing)
+    if (jet_std_files_map(alias, output, error) != I64{0}) { return I64{42} }
+    shared: rt_text_word(error)
+    if !jet_rt_string_eq(host_text_field(shared + HOST_IO_ERROR_CONTEXT + HOST_IO_CONTEXT_CAUSE), rt_static_text("file is mapped for writing or locked")) { return I64{47} }
+    jet_rt_handle_drop_io_error(shared)
+    if (jet_std_files_map_write(alias, output, error) != I64{0}) { return I64{43} }
+    exclusive: rt_text_word(error)
+    if !jet_rt_string_eq(host_text_field(exclusive + HOST_IO_ERROR_CONTEXT + HOST_IO_CONTEXT_CAUSE), rt_static_text("file is already mapped or locked")) { return I64{48} }
+    jet_rt_handle_drop_io_error(exclusive)
+    if (jet_std_fs_map_sync(writable, error) != I64{1}) { return I64{44} }
+    jet_rt_handle_drop_jet_mapped_file(writable)
+    if (jet_std_files_writer_refusal(path, output) != I64{0}) { return I64{45} }
+    if (jet_std_files_map(path, output, error) != I64{1}) { return I64{46} }
+    jet_rt_handle_drop_jet_mapped_file(rt_text_word(output))
     jet_fs_unlink_raw(alias, false, os_error)
     jet_fs_unlink_raw(path, false, os_error)
     jet_fs_unlink_raw(nested, true, os_error)
     parent: compiler_routes_path(root, rt_static_text("/one"))
     jet_fs_unlink_raw(parent, true, os_error)
-    jet_rt_string_drop(parent)
+    rt_text_cell_free(parent)
     compiler_routes_bytes_drop(bytes, I64{3})
-    jet_rt_string_drop(alias)
-    jet_rt_string_drop(fifo)
-    jet_rt_string_drop(path)
-    jet_rt_string_drop(missing)
-    jet_rt_string_drop(nested)
+    rt_text_cell_free(alias)
+    rt_text_cell_free(fifo)
+    rt_text_cell_free(path)
+    rt_text_cell_free(missing)
+    rt_text_cell_free(nested)
     jet_rt_free(scratch, I64{48}, I64{8})
     I64{0}
 }
@@ -147,21 +172,19 @@ compiler_routes_bytes_drop: fn(data: I64, length: I64) {
     }
     jet_process_drop_raw(child)
     if (jet_process_exit_status_raw(pid, slots) != I64{1}) { return I64{3} }
-    value: rt_text_word(slots)
-    if !jet_rt_string_eq(value, expected) -> return I64{4}
-    jet_rt_string_drop(value)
+    if !jet_rt_string_eq(slots, expected) { return I64{4} }
+    jet_rt_string_drop(slots)
     jet_rt_free(slots, I64{48}, I64{8})
     I64{0}
 }
 
 #Export(c) jet_rt_compiler_status_history_fixture: fn() -> I64 {
-    slot: jet_rt_alloc(I64{8}, I64{8})
+    slot: jet_rt_alloc(I64{24}, I64{8})
     compiler_process_record_exit_status(I64{10000001}, I64{15})
     compiler_process_record_exit_status(I64{10000001}, I64{1792})
     if (jet_process_exit_status_raw(I64{10000001}, slot) != I64{1}) { return I64{1} }
-    ^value: rt_text_word(slot)
-    if !jet_rt_string_eq(value, rt_static_text("exit status: 7")) -> return I64{2}
-    jet_rt_string_drop(value)
+    if !jet_rt_string_eq(slot, rt_static_text("exit status: 7")) { return I64{2} }
+    jet_rt_string_drop(slot)
     ^at: I64{0}
     loop at < (I64{64}) {
         compiler_process_record_exit_status(I64{20000000} + at, I64{0})
@@ -171,18 +194,22 @@ compiler_routes_bytes_drop: fn(data: I64, length: I64) {
     if (jet_process_exit_status_raw(I64{10000001}, slot) != I64{0} || rt_text_word(slot) != I64{732}) {
         return I64{3}
     }
-    value = compiler_process_status_text(I64{139})
+    value: compiler_process_status_text(I64{139})
     if !jet_rt_string_eq(value, rt_static_text("signal: 11 (SIGSEGV) (core dumped)")) {
         return I64{4}
     }
     jet_rt_string_drop(value)
-    name: jet_std_os_name()
-    arch: jet_std_os_arch()
+    names: jet_rt_alloc(I64{48}, I64{8})
+    name: names
+    arch: wrapping(names + I64{24})
+    jet_std_os_name_into(name)
+    jet_std_os_arch_into(arch)
     if !jet_rt_string_eq(name, rt_static_text("linux")) || !jet_rt_string_eq(arch, rt_static_text("x86_64")) {
         return I64{5}
     }
     jet_rt_string_drop(name)
     jet_rt_string_drop(arch)
-    jet_rt_free(slot, I64{8}, I64{8})
+    jet_rt_free(names, I64{48}, I64{8})
+    jet_rt_free(slot, I64{24}, I64{8})
     I64{0}
 }

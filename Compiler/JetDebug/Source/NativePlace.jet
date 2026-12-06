@@ -128,13 +128,13 @@ NATIVE_PLACE_TEXT: 120
 
 // The bytes of a slot of a ring of logpoint parts `parts`, `texts` of them
 // String parts read as text.
-native_place_slot: fn(parts: Int, texts: Int) -> Int Never! {
+native_place_slot: fn(parts: Int, texts: Int) -> Int {
     8 * (parts + 2) + NATIVE_PLACE_TEXT * texts
 }
 
 // Where in a slot of `parts` parts the text of its `index`th text part
 // starts.
-native_place_text_at: fn(parts: Int, index: Int) -> Int Never! { native_place_slot(parts, index) }
+native_place_text_at: fn(parts: Int, index: Int) -> Int { native_place_slot(parts, index) }
 
 // A condition's scratch arena, after the logpoint's ring in its region: the
 // take's words (NativeEval.jet NATIVE_EVAL_CURSOR, NATIVE_EVAL_END and
@@ -155,7 +155,7 @@ NATIVE_PLACE_ARENA_WORDS: 64
 // serves values from (none: the heap's entries, which are the arena's) and
 // of a pending stop (none: an arena with no room calls out); -1 for any
 // other, which calls out.
-native_place_arena_route: fn(symbol: String) -> Int Never! {
+native_place_arena_route: fn(symbol: String) -> Int {
     if {
         symbol == "jet_rt_alloc" || symbol == "jet_rt_alloc_value" -> 0
         symbol == "jet_rt_alloc_8" || symbol == "jet_rt_alloc_value_8" || symbol == "unit.alloc_bytes" -> 1
@@ -172,9 +172,9 @@ native_place_arena_route: fn(symbol: String) -> Int Never! {
 // given to drop, which JetIR EvalPlace.jet keeps to text the code made.
 // Each is one of the runtime's C exports (RUNTIME_C_EXPORTS), which
 // NATIVE_PLACE_PACKED_CHECKED holds it to.
-NATIVE_PLACE_PACKED: [String]{"jet_rt_string_builder_new", "jet_rt_string_builder_value", "jet_rt_string_builder_push", "jet_rt_string_builder_push_static", "jet_rt_string_builder_push_int", "jet_rt_string_builder_push_i64", "jet_rt_string_builder_push_u64", "jet_rt_string_builder_push_bool", "jet_rt_string_builder_push_char", "jet_rt_string_builder_finish", "jet_rt_string_serve", "jet_rt_string_from_static", "jet_rt_string_byte_len", "jet_rt_int_to_string", "jet_rt_i64_to_string", "jet_rt_u64_to_string", "jet_rt_bool_to_string", "jet_rt_char_to_string", "jet_rt_string_eq", "jet_rt_string_compare", "jet_rt_string_clone", "jet_rt_string_drop", "jet_string_contains", "jet_string_starts_with", "jet_string_ends_with"}
+NATIVE_PLACE_PACKED: [String]{"jet_rt_string_builder_new", "jet_rt_string_builder_value", "jet_rt_string_builder_push", "jet_rt_string_builder_push_static", "jet_rt_string_builder_push_int", "jet_rt_string_builder_push_i64", "jet_rt_string_builder_push_u64", "jet_rt_string_builder_push_bool", "jet_rt_string_builder_push_char", "jet_rt_string_builder_finish_into", "jet_rt_string_serve_into", "jet_rt_string_from_static_into", "jet_rt_string_byte_len", "jet_rt_int_to_string_into", "jet_rt_i64_to_string_into", "jet_rt_u64_to_string_into", "jet_rt_bool_to_string_into", "jet_rt_char_to_string_into", "jet_rt_string_eq", "jet_rt_string_compare", "jet_rt_string_clone_into", "jet_rt_string_drop", "jet_string_contains", "jet_string_starts_with", "jet_string_ends_with"}
 
-NATIVE_PLACE_PACKED_CHECKED: #run native_eval_exports_checked("NATIVE_PLACE_PACKED", NATIVE_PLACE_PACKED, RUNTIME_C_EXPORTS)
+NATIVE_PLACE_PACKED_CHECKED: #run native_eval_exports_checked("NATIVE_PLACE_PACKED", NATIVE_PLACE_PACKED, RUNTIME_C_EXPORTS)!
 
 // The routines those reach that leave the placed code, so a call of one
 // calls out: the runtime's stops, and the allocator's paths for a request
@@ -186,14 +186,14 @@ NATIVE_PLACE_OUT: [String]{"jet_rt_numeric_stop", "jet_rt_fixed_shift_stop", "je
 // with it: one of the arena's (native_place_arena_route), one that leaves
 // the placed code (NATIVE_PLACE_OUT) or an `#FFI(asm)` routine (a system
 // call), which calls out.
-native_place_routed: fn(symbol: String) -> Bool Never! {
+native_place_routed: fn(symbol: String) -> Bool {
     native_place_arena_route(symbol) >= 0 || NATIVE_PLACE_OUT.contains(symbol) || symbol.ends_with("__asm")
 }
 
 // Where in the trampoline `built` a runtime call of `symbol` goes: the
 // arena's entry for it (native_place_arena_route), when it has an arena,
 // else the stub, which calls out.
-native_place_routine: fn(built: NativePlaceCode, symbol: String) -> Int Never! {
+native_place_routine: fn(built: NativePlaceCode, symbol: String) -> Int {
     route: native_place_arena_route(symbol)
     if {
         route == 0 && built.alloc >= 0 -> built.alloc
@@ -261,28 +261,28 @@ NativePlaced: struct {
 // move it: past the end, bytes that start no instruction (x64_decode's
 // "(bad)"), a 16-bit branch, loop and jrcxz (whose short branch has no long
 // form).
-native_decode: fn(bytes: [U8], from: Int) -> NativeInsn? Never! {
+native_decode: fn(bytes: [U8], from: Int) -> NativeInsn? {
     insn: x64_decode(bytes, from, 0) ?? return None
-    if insn.invalid || insn.flow == .Loop -> return None
-    kind: if insn.width == 0 -> X64Flow.Plain else -> insn.flow
+    if insn.invalid || insn.flow == .Loop { return None }
+    kind: if insn.width == 0 { X64Flow.Plain } else { insn.flow }
     Val(NativeInsn{length: insn.length, rip: insn.rip, field: insn.field, width: insn.width, kind: kind, cond: insn.cond, indirect: insn.indirect && insn.flow == .Jump})
 }
 
 // Where a relative branch at `at` of `bytes`, which runs at `address`, goes.
-native_branch_target: fn(bytes: [U8], at: Int, address: Int, insn: NativeInsn) -> Int Never! {
+native_branch_target: fn(bytes: [U8], at: Int, address: Int, insn: NativeInsn) -> Int {
     address + insn.length + native_number(bytes, at + insn.field, insn.width, X64DebugEncoding.Signed)
 }
 
 // The instructions from `at` of `bytes` the jump at a breakpoint replaces:
 // whole instructions covering NATIVE_PLACE_JUMP bytes. None when one can't
 // be read or moved: an indirect jump, or a call before the last.
-native_displaced: fn(bytes: [U8], at: Int) -> [NativeInsn]? Never! {
+native_displaced: fn(bytes: [U8], at: Int) -> [NativeInsn]? {
     ^insns: [NativeInsn]{}
     ^covered: 0
     loop covered < NATIVE_PLACE_JUMP {
         insn: native_decode(bytes, at + covered) ?? return None
-        if insn.indirect -> return None
-        if insns.len() > 0 && insns[insns.len() - 1].kind == .Call -> return None
+        if insn.indirect { return None }
+        if insns.len() > 0 && insns[insns.len() - 1].kind == .Call { return None }
         covered += insn.length
         insns.push(insn)
     }
@@ -293,13 +293,13 @@ native_displaced: fn(bytes: [U8], at: Int) -> [NativeInsn]? Never! {
 // whose code is `bytes` at `address`, "" when it can: its code must read as
 // whole instructions with one starting at `at`, none an indirect jump, and
 // no branch may land inside the bytes replaced.
-native_place_refusal: fn(bytes: [U8], address: Int, at: Int, length: Int) -> String Never! {
+native_place_refusal: fn(bytes: [U8], address: Int, at: Int, length: Int) -> String {
     ^offset: 0
     ^boundary: false
     loop offset < bytes.len() {
-        if offset == at -> boundary = true
+        if offset == at { boundary = true }
         insn: native_decode(bytes, offset) ?? return "the debugger can't read its function's code"
-        if insn.indirect -> return "its function jumps through a register"
+        if insn.indirect { return "its function jumps through a register" }
         if insn.kind != .Plain {
             target: native_branch_target(bytes, offset, address + offset, insn)
             if target > address + at && target < address + at + length {
@@ -308,26 +308,26 @@ native_place_refusal: fn(bytes: [U8], address: Int, at: Int, length: Int) -> Str
         }
         offset += insn.length
     }
-    if boundary -> "" else -> "the debugger can't read its function's code"
+    if boundary { "" } else { "the debugger can't read its function's code" }
 }
 
 // Whether `value` fits a signed 32-bit field.
-native_place_near: fn(value: Int) -> Bool Never! { value >= -2147483648 && value <= 2147483647 }
+native_place_near: fn(value: Int) -> Bool { value >= -2147483648 && value <= 2147483647 }
 
-native_place_emit: fn(out: ^[U8], bytes: [Int]) Never! {
-    loop byte in bytes -> out.push(U8{byte & 255})
+native_place_emit: fn(out: ^[U8], bytes: [Int]) {
+    loop byte in bytes { out.push(U8{byte & 255}) }
 }
 
-native_place_word: fn(out: ^[U8], value: Int, size: Int) Never! {
-    loop k in 0..<size -> out.push(U8{(value >> (8 * k)) & 255})
+native_place_word: fn(out: ^[U8], value: Int, size: Int) {
+    loop k in 0..<size { out.push(U8{(value >> (8 * k)) & 255}) }
 }
 
 // A rel32 field at `field` of `out` (which runs at `base`) to `target`;
 // false when it can't reach.
-native_place_rel: fn(out: ^[U8], field: Int, base: Int, target: Int) -> Bool Never! {
+native_place_rel: fn(out: ^[U8], field: Int, base: Int, target: Int) -> Bool {
     rel: target - (base + field + 4)
-    if !native_place_near(rel) -> return false
-    native_fix_put(out, field, rel, 4)
+    if !native_place_near(rel) { return false }
+    native_fix_put(^out, field, rel, 4)
     true
 }
 
@@ -336,7 +336,7 @@ native_place_rel: fn(out: ^[U8], field: Int, base: Int, target: Int) -> Bool Nev
 // instruction after them: a rip-relative operand keeps its target, a branch
 // takes its rel32 form and a call pushes the return address it would have
 // pushed and jumps. False when a target can't be reached from there.
-native_moved: fn(out: ^[U8], base: Int, bytes: [U8], at: Int, address: Int, insns: [NativeInsn]) -> Bool Never! {
+native_moved: fn(out: ^[U8], base: Int, bytes: [U8], at: Int, address: Int, insns: [NativeInsn]) -> Bool {
     ^offset: at
     loop insn in insns {
         here: address + (offset - at)
@@ -344,12 +344,12 @@ native_moved: fn(out: ^[U8], base: Int, bytes: [U8], at: Int, address: Int, insn
         if insn.kind == {
             // native_decode gives no relative loop, return or stop.
             .Plain | .Loop | .Return | .Stop -> {
-                loop index in offset..<offset + insn.length -> out.push(bytes[index])
+                loop index in offset..<offset + insn.length { out.push(bytes[index]) }
                 if insn.rip >= 0 {
                     target: here + insn.length + native_number(bytes, offset + insn.rip, 4, X64DebugEncoding.Signed)
                     moved: target - (base + start + insn.length)
-                    if !native_place_near(moved) -> return false
-                    native_fix_put(out, start + insn.rip, moved, 4)
+                    if !native_place_near(moved) { return false }
+                    native_fix_put(^out, start + insn.rip, moved, 4)
                 }
             }
             .Jump | .Cond | .Call -> {
@@ -357,49 +357,49 @@ native_moved: fn(out: ^[U8], base: Int, bytes: [U8], at: Int, address: Int, insn
                 if insn.kind == .Call {
                     back: here + insn.length
                     // lea rsp,[rsp-8]; mov dword [rsp],lo; mov dword [rsp+4],hi
-                    native_place_emit(out, [Int]{0x48, 0x8d, 0x64, 0x24, 0xf8, 0xc7, 0x04, 0x24})
-                    native_place_word(out, back, 4)
-                    native_place_emit(out, [Int]{0xc7, 0x44, 0x24, 0x04})
-                    native_place_word(out, back >> 32, 4)
+                    native_place_emit(^out, [Int]{0x48, 0x8d, 0x64, 0x24, 0xf8, 0xc7, 0x04, 0x24})
+                    native_place_word(^out, back, 4)
+                    native_place_emit(^out, [Int]{0xc7, 0x44, 0x24, 0x04})
+                    native_place_word(^out, back >> 32, 4)
                 }
-                if insn.kind == .Cond -> native_place_emit(out, [Int]{0x0f, 0x80 + insn.cond}) else {
+                if insn.kind == .Cond { native_place_emit(^out, [Int]{0x0f, 0x80 + insn.cond}) } else {
                     out.push(0xe9)
                 }
                 field: out.len()
-                native_place_word(out, 0, 4)
-                if !native_place_rel(out, field, base, target) -> return false
+                native_place_word(^out, 0, 4)
+                if !native_place_rel(^out, field, base, target) { return false }
             }
         }
         offset += insn.length
     }
     out.push(0xe9)
     field: out.len()
-    native_place_word(out, 0, 4)
-    native_place_rel(out, field, base, address + (offset - at))
+    native_place_word(^out, 0, 4)
+    native_place_rel(^out, field, base, address + (offset - at))
 }
 
 // Puts every register and the flags back from the trampoline's frame (rbp),
 // leaving rsp as the program had it.
-native_place_restore: fn(out: ^[U8]) Never! {
+native_place_restore: fn(out: ^[U8]) {
     loop k in 0..<16 {
         // movups xmmk,[rbp+NATIVE_PLACE_XMM+16k]
-        if k >= 8 -> out.push(0x44)
-        native_place_emit(out, [Int]{0x0f, 0x10, 0x85 | ((k & 7) << 3)})
-        native_place_word(out, NATIVE_PLACE_XMM + 16 * k, 4)
+        if k >= 8 { out.push(0x44) }
+        native_place_emit(^out, [Int]{0x0f, 0x10, 0x85 | ((k & 7) << 3)})
+        native_place_word(^out, NATIVE_PLACE_XMM + 16 * k, 4)
     }
     // lea rsp,[rbp+NATIVE_PLACE_GPR]
-    native_place_emit(out, [Int]{0x48, 0x8d, 0xa5})
-    native_place_word(out, NATIVE_PLACE_GPR, 4)
+    native_place_emit(^out, [Int]{0x48, 0x8d, 0xa5})
+    native_place_word(^out, NATIVE_PLACE_GPR, 4)
     loop d in 0..<16 {
         reg: NATIVE_PLACE_REGS[d]
         if {
-            d == 7 -> native_place_emit(out, [Int]{0x48, 0x8d, 0x64, 0x24, 0x08})
-            reg >= 8 -> native_place_emit(out, [Int]{0x41, 0x58 + reg - 8})
+            d == 7 -> native_place_emit(^out, [Int]{0x48, 0x8d, 0x64, 0x24, 0x08})
+            reg >= 8 -> native_place_emit(^out, [Int]{0x41, 0x58 + reg - 8})
             else -> out.push(U8{0x58 + reg})
         }
     }
     // popfq; lea rsp,[rsp+128]
-    native_place_emit(out, [Int]{0x9d, 0x48, 0x8d, 0xa4, 0x24, 0x80, 0, 0, 0})
+    native_place_emit(^out, [Int]{0x9d, 0x48, 0x8d, 0xa4, 0x24, 0x80, 0, 0, 0})
 }
 
 // The trampoline at breakpoint `address`, to run at `base`, of a condition
@@ -414,42 +414,42 @@ native_place_restore: fn(out: ^[U8]) Never! {
 // claimed goes to the debugger too. None when an entry or a moved
 // instruction's target can't be reached, or a text part has no ring or
 // not one capture.
-native_place_code: fn(base: Int, address: Int, calls: [NativePlaceCall], ring: NativePlaceRing?, arena: Int, bytes: [U8], at: Int, insns: [NativeInsn]) -> NativePlaceCode? Never! {
+native_place_code: fn(base: Int, address: Int, calls: [NativePlaceCall], ring: NativePlaceRing?, arena: Int, bytes: [U8], at: Int, insns: [NativeInsn]) -> NativePlaceCode? {
     ^out: [U8]{}
     // lea rsp,[rsp-128]; pushfq; push each register, DWARF 15 down to 0
-    native_place_emit(out, [Int]{0x48, 0x8d, 0x64, 0x24, 0x80, 0x9c})
+    native_place_emit(^out, [Int]{0x48, 0x8d, 0x64, 0x24, 0x80, 0x9c})
     loop k in 0..<16 {
         reg: NATIVE_PLACE_REGS[15 - k]
-        if reg >= 8 -> native_place_emit(out, [Int]{0x41, 0x50 + reg - 8}) else {
+        if reg >= 8 { native_place_emit(^out, [Int]{0x41, 0x50 + reg - 8}) } else {
             out.push(U8{0x50 + reg})
         }
     }
     // sub rsp,NATIVE_PLACE_GPR; mov rbp,rsp
-    native_place_emit(out, [Int]{0x48, 0x81, 0xec})
-    native_place_word(out, NATIVE_PLACE_GPR, 4)
-    native_place_emit(out, [Int]{0x48, 0x89, 0xe5})
+    native_place_emit(^out, [Int]{0x48, 0x81, 0xec})
+    native_place_word(^out, NATIVE_PLACE_GPR, 4)
+    native_place_emit(^out, [Int]{0x48, 0x89, 0xe5})
     // [rbp] = the program's rbp; [rbp+8] = the breakpoint; rsp's slot = the
     // program's rsp; the cell = 0
-    native_place_emit(out, [Int]{0x48, 0x8b, 0x85})
-    native_place_word(out, NATIVE_PLACE_GPR + 8 * 6, 4)
-    native_place_emit(out, [Int]{0x48, 0x89, 0x45, 0x00, 0x48, 0xb8})
-    native_place_word(out, address, 8)
-    native_place_emit(out, [Int]{0x48, 0x89, 0x45, 0x08, 0x48, 0x8d, 0x85})
-    native_place_word(out, NATIVE_PLACE_STACK, 4)
-    native_place_emit(out, [Int]{0x48, 0x89, 0x85})
-    native_place_word(out, NATIVE_PLACE_GPR + 8 * 7, 4)
-    native_place_emit(out, [Int]{0x48, 0xc7, 0x45, NATIVE_PLACE_CELL, 0, 0, 0, 0, 0x48, 0xc7, 0x45, NATIVE_PLACE_CELL + 8, 0, 0, 0, 0})
+    native_place_emit(^out, [Int]{0x48, 0x8b, 0x85})
+    native_place_word(^out, NATIVE_PLACE_GPR + 8 * 6, 4)
+    native_place_emit(^out, [Int]{0x48, 0x89, 0x45, 0x00, 0x48, 0xb8})
+    native_place_word(^out, address, 8)
+    native_place_emit(^out, [Int]{0x48, 0x89, 0x45, 0x08, 0x48, 0x8d, 0x85})
+    native_place_word(^out, NATIVE_PLACE_STACK, 4)
+    native_place_emit(^out, [Int]{0x48, 0x89, 0x85})
+    native_place_word(^out, NATIVE_PLACE_GPR + 8 * 7, 4)
+    native_place_emit(^out, [Int]{0x48, 0xc7, 0x45, NATIVE_PLACE_CELL, 0, 0, 0, 0, 0x48, 0xc7, 0x45, NATIVE_PLACE_CELL + 8, 0, 0, 0, 0})
     loop k in 0..<16 {
         // movups [rbp+NATIVE_PLACE_XMM+16k],xmmk
-        if k >= 8 -> out.push(0x44)
-        native_place_emit(out, [Int]{0x0f, 0x11, 0x85 | ((k & 7) << 3)})
-        native_place_word(out, NATIVE_PLACE_XMM + 16 * k, 4)
+        if k >= 8 { out.push(0x44) }
+        native_place_emit(^out, [Int]{0x0f, 0x11, 0x85 | ((k & 7) << 3)})
+        native_place_word(^out, NATIVE_PLACE_XMM + 16 * k, 4)
     }
-    if ring == None && calls.len() != 1 -> return None
+    if ring == None && calls.len() != 1 { return None }
     parts: calls.len()
     ^texts: 0
     loop call in calls {
-        if call.text -> texts += 1
+        if call.text { texts += 1 }
     }
     slot: native_place_slot(parts, texts)
     // The arena's claim: movabs r11,arena; xor eax,eax; mov ecx,1;
@@ -457,41 +457,41 @@ native_place_code: fn(base: Int, address: Int, calls: [NativePlaceCall], ring: N
     // then it empties: mov rax,[r11+base]; mov [r11+cursor],rax
     ^contended: -1
     if arena != 0 {
-        native_eval_r11(out, arena)
-        native_place_emit(out, [Int]{0x31, 0xc0, 0xb9, 1, 0, 0, 0, 0xf0, 0x49, 0x0f, 0xb1, 0x4b, NATIVE_PLACE_ARENA_BUSY, 0x0f, 0x85})
+        native_eval_r11(^out, arena)
+        native_place_emit(^out, [Int]{0x31, 0xc0, 0xb9, 1, 0, 0, 0, 0xf0, 0x49, 0x0f, 0xb1, 0x4b, NATIVE_PLACE_ARENA_BUSY, 0x0f, 0x85})
         contended = out.len()
-        native_place_word(out, 0, 4)
-        native_place_emit(out, [Int]{0x49, 0x8b, 0x43, NATIVE_EVAL_BASE, 0x49, 0x89, 0x43, NATIVE_EVAL_CURSOR})
+        native_place_word(^out, 0, 4)
+        native_place_emit(^out, [Int]{0x49, 0x8b, 0x43, NATIVE_EVAL_BASE, 0x49, 0x89, 0x43, NATIVE_EVAL_CURSOR})
     }
     ^full: -1
     if ring == .Val(log) {
         // The claim: movabs rax,ring; mov rcx,1; lock xadd [rax],rcx;
         // cmp rcx,slots; jae out (patched once `abort` is known)
-        native_place_emit(out, [Int]{0x48, 0xb8})
-        native_place_word(out, log.address, 8)
-        native_place_emit(out, [Int]{0x48, 0xc7, 0xc1, 1, 0, 0, 0, 0xf0, 0x48, 0x0f, 0xc1, 0x08, 0x48, 0x81, 0xf9})
-        native_place_word(out, log.slots, 4)
-        native_place_emit(out, [Int]{0x0f, 0x83})
+        native_place_emit(^out, [Int]{0x48, 0xb8})
+        native_place_word(^out, log.address, 8)
+        native_place_emit(^out, [Int]{0x48, 0xc7, 0xc1, 1, 0, 0, 0, 0xf0, 0x48, 0x0f, 0xc1, 0x08, 0x48, 0x81, 0xf9})
+        native_place_word(^out, log.slots, 4)
+        native_place_emit(^out, [Int]{0x0f, 0x83})
         full = out.len()
-        native_place_word(out, 0, 4)
+        native_place_word(^out, 0, 4)
         // The cell holds the slot's index, then its address:
         // mov [rbp+cell],rcx; imul rcx,rcx,slot; lea rcx,[rax+rcx+header];
         // mov [rbp+cell+8],rcx
-        native_place_emit(out, [Int]{0x48, 0x89, 0x4d, NATIVE_PLACE_CELL, 0x48, 0x69, 0xc9})
-        native_place_word(out, slot, 4)
-        native_place_emit(out, [Int]{0x48, 0x8d, 0x4c, 0x08, NATIVE_PLACE_RING_HEADER, 0x48, 0x89, 0x4d, NATIVE_PLACE_CELL + 8})
+        native_place_emit(^out, [Int]{0x48, 0x89, 0x4d, NATIVE_PLACE_CELL, 0x48, 0x69, 0xc9})
+        native_place_word(^out, slot, 4)
+        native_place_emit(^out, [Int]{0x48, 0x8d, 0x4c, 0x08, NATIVE_PLACE_RING_HEADER, 0x48, 0x89, 0x4d, NATIVE_PLACE_CELL + 8})
         // The sequence number: movabs rax,clock; mov rdx,1;
         // lock xadd [rax],rdx; mov [rcx+8*parts+8],rdx
-        native_place_emit(out, [Int]{0x48, 0xb8})
-        native_place_word(out, log.clock, 8)
-        native_place_emit(out, [Int]{0x48, 0xc7, 0xc2, 1, 0, 0, 0, 0xf0, 0x48, 0x0f, 0xc1, 0x10, 0x48, 0x89, 0x91})
-        native_place_word(out, 8 * parts + 8, 4)
+        native_place_emit(^out, [Int]{0x48, 0xb8})
+        native_place_word(^out, log.clock, 8)
+        native_place_emit(^out, [Int]{0x48, 0xc7, 0xc2, 1, 0, 0, 0, 0xf0, 0x48, 0x0f, 0xc1, 0x10, 0x48, 0x89, 0x91})
+        native_place_word(^out, 8 * parts + 8, 4)
     }
     ^back: 0
     ^read: 0
     loop (index, call) in calls {
         if call.text {
-            if ring == None || call.arguments.len() != 1 -> return None
+            if ring == None || call.arguments.len() != 1 { return None }
             // The String's header (rax: its word's address, then the word);
             // its length into the part's word, then up to
             // NATIVE_PLACE_TEXT bytes of its text into the slot:
@@ -499,23 +499,23 @@ native_place_code: fn(base: Int, address: Int, calls: [NativePlaceCall], ring: N
             // mov rdi,[rbp+cell+8]; mov [rdi+8*index],rdx;
             // mov ecx,NATIVE_PLACE_TEXT; cmp rdx,rcx; cmovb rcx,rdx;
             // add rdi,text; cld; rep movsb
-            native_place_capture(out, call.arguments[0], 0)
-            native_place_emit(out, [Int]{0x48, 0x8b, 0x00, 0x48, 0x8b, 0x30, 0x48, 0x8b, 0x50, 0x08, 0x48, 0x8b, 0x7d, NATIVE_PLACE_CELL + 8, 0x48, 0x89, 0x97})
-            native_place_word(out, 8 * index, 4)
+            native_place_capture(^out, call.arguments[0], 0)
+            native_place_emit(^out, [Int]{0x48, 0x8b, 0x00, 0x48, 0x8b, 0x30, 0x48, 0x8b, 0x50, 0x08, 0x48, 0x8b, 0x7d, NATIVE_PLACE_CELL + 8, 0x48, 0x89, 0x97})
+            native_place_word(^out, 8 * index, 4)
             out.push(0xb9)
-            native_place_word(out, NATIVE_PLACE_TEXT, 4)
-            native_place_emit(out, [Int]{0x48, 0x39, 0xca, 0x48, 0x0f, 0x42, 0xca, 0x48, 0x81, 0xc7})
-            native_place_word(out, native_place_text_at(parts, read), 4)
-            native_place_emit(out, [Int]{0xfc, 0xf3, 0xa4})
+            native_place_word(^out, NATIVE_PLACE_TEXT, 4)
+            native_place_emit(^out, [Int]{0x48, 0x39, 0xca, 0x48, 0x0f, 0x42, 0xca, 0x48, 0x81, 0xc7})
+            native_place_word(^out, native_place_text_at(parts, read), 4)
+            native_place_emit(^out, [Int]{0xfc, 0xf3, 0xa4})
             read += 1
-            next
+            skip
         }
         // The result's place: the cell, or the part's word of the slot
         // (mov rdi,[rbp+cell+8]; add rdi,8*index); then each capture's
         // address
-        if ring == None -> native_place_emit(out, [Int]{0x48, 0x8d, 0x7d, NATIVE_PLACE_CELL}) else {
-            native_place_emit(out, [Int]{0x48, 0x8b, 0x7d, NATIVE_PLACE_CELL + 8, 0x48, 0x81, 0xc7})
-            native_place_word(out, 8 * index, 4)
+        if ring == None { native_place_emit(^out, [Int]{0x48, 0x8d, 0x7d, NATIVE_PLACE_CELL}) } else {
+            native_place_emit(^out, [Int]{0x48, 0x8b, 0x7d, NATIVE_PLACE_CELL + 8, 0x48, 0x81, 0xc7})
+            native_place_word(^out, 8 * index, 4)
         }
         // More captures than registers go by a table of their addresses on
         // the stack, its address in rsi, as the condition was compiled to
@@ -523,95 +523,95 @@ native_place_code: fn(base: Int, address: Int, calls: [NativePlaceCall], ring: N
         // sub rsp,table
         table: call.arguments.len() > NATIVE_EVAL_CAPTURES
         if table {
-            native_place_emit(out, [Int]{0x48, 0x83, 0xe4, 0xf0, 0x48, 0x81, 0xec})
-            native_place_word(out, ((8 * call.arguments.len() + 15) >> 4) << 4, 4)
+            native_place_emit(^out, [Int]{0x48, 0x83, 0xe4, 0xf0, 0x48, 0x81, 0xec})
+            native_place_word(^out, ((8 * call.arguments.len() + 15) >> 4) << 4, 4)
         }
         loop (k, argument) in call.arguments {
-            native_place_capture(out, argument, if table -> 0 else -> NATIVE_PLACE_ARGS[k])
+            native_place_capture(^out, argument, if table { 0 } else { NATIVE_PLACE_ARGS[k] })
             // a table's row: mov [rsp+8k],rax
             if table {
-                native_place_emit(out, [Int]{0x48, 0x89, 0x84, 0x24})
-                native_place_word(out, 8 * k, 4)
+                native_place_emit(^out, [Int]{0x48, 0x89, 0x84, 0x24})
+                native_place_word(^out, 8 * k, 4)
             }
         }
         // mov rsi,rsp
-        if table -> native_place_emit(out, [Int]{0x48, 0x89, 0xe6})
+        if table { native_place_emit(^out, [Int]{0x48, 0x89, 0xe6}) }
         // and rsp,-16; call entry; mov rsp,rbp
-        native_place_emit(out, [Int]{0x48, 0x83, 0xe4, 0xf0, 0xe8})
+        native_place_emit(^out, [Int]{0x48, 0x83, 0xe4, 0xf0, 0xe8})
         field: out.len()
-        native_place_word(out, 0, 4)
-        if !native_place_rel(out, field, base, call.entry) -> return None
-        if back == 0 -> back = out.len()
-        native_place_emit(out, [Int]{0x48, 0x89, 0xec})
+        native_place_word(^out, 0, 4)
+        if !native_place_rel(^out, field, base, call.entry) { return None }
+        if back == 0 { back = out.len() }
+        native_place_emit(^out, [Int]{0x48, 0x89, 0xec})
     }
-    if arena != 0 -> native_place_free_arena(out, arena)
+    if arena != 0 { native_place_free_arena(^out, arena) }
     if ring == .Val(log) {
         // Written: movabs rax,ring; mov rdx,[rax+8]; mov rcx,[rbp+cell+8];
         // mov [rcx+8*parts],rdx; then the last slot traps:
         // cmp qword [rbp+cell],slots-1; je trap
-        native_place_emit(out, [Int]{0x48, 0xb8})
-        native_place_word(out, log.address, 8)
-        native_place_emit(out, [Int]{0x48, 0x8b, 0x50, 0x08, 0x48, 0x8b, 0x4d, NATIVE_PLACE_CELL + 8, 0x48, 0x89, 0x91})
-        native_place_word(out, 8 * parts, 4)
-        native_place_emit(out, [Int]{0x48, 0x81, 0x7d, NATIVE_PLACE_CELL})
-        native_place_word(out, log.slots - 1, 4)
-        native_place_emit(out, [Int]{0x0f, 0x84})
+        native_place_emit(^out, [Int]{0x48, 0xb8})
+        native_place_word(^out, log.address, 8)
+        native_place_emit(^out, [Int]{0x48, 0x8b, 0x50, 0x08, 0x48, 0x8b, 0x4d, NATIVE_PLACE_CELL + 8, 0x48, 0x89, 0x91})
+        native_place_word(^out, 8 * parts, 4)
+        native_place_emit(^out, [Int]{0x48, 0x81, 0x7d, NATIVE_PLACE_CELL})
+        native_place_word(^out, log.slots - 1, 4)
+        native_place_emit(^out, [Int]{0x0f, 0x84})
     }
     // cmp byte [rbp+cell],0; jne trap
-    if ring == None -> native_place_emit(out, [Int]{0x80, 0x7d, NATIVE_PLACE_CELL, 0, 0x0f, 0x85})
+    if ring == None { native_place_emit(^out, [Int]{0x80, 0x7d, NATIVE_PLACE_CELL, 0, 0x0f, 0x85}) }
     holds: out.len()
-    native_place_word(out, 0, 4)
-    native_place_restore(out)
+    native_place_word(^out, 0, 4)
+    native_place_restore(^out)
     out.push(0xe9)
     run_on: out.len()
-    native_place_word(out, 0, 4)
-    native_fix_put(out, holds, out.len() - (holds + 4), 4)
-    native_place_restore(out)
+    native_place_word(^out, 0, 4)
+    native_fix_put(^out, holds, out.len() - (holds + 4), 4)
+    native_place_restore(^out)
     // Each trap is followed by a jump to the moved instructions, which runs
     // once the debugger lets the program go untraced (detach puts a nop in
     // the trap's place).
     truth: out.len()
-    native_place_emit(out, [Int]{0xcc, 0xe9})
+    native_place_emit(^out, [Int]{0xcc, 0xe9})
     held_on: out.len()
-    native_place_word(out, 0, 4)
+    native_place_word(^out, 0, 4)
     // Called out, or a logpoint's ring full: mov rsp,rbp, the arena given
     // up, then as the condition had held. A hit that found the arena
     // claimed has rsp at rbp already and gives up none.
     abort: out.len()
-    if full >= 0 -> native_fix_put(out, full, abort - (full + 4), 4)
-    native_place_emit(out, [Int]{0x48, 0x89, 0xec})
-    if arena != 0 -> native_place_free_arena(out, arena)
-    if contended >= 0 -> native_fix_put(out, contended, out.len() - (contended + 4), 4)
-    native_place_restore(out)
+    if full >= 0 { native_fix_put(^out, full, abort - (full + 4), 4) }
+    native_place_emit(^out, [Int]{0x48, 0x89, 0xec})
+    if arena != 0 { native_place_free_arena(^out, arena) }
+    if contended >= 0 { native_fix_put(^out, contended, out.len() - (contended + 4), 4) }
+    native_place_restore(^out)
     unknown: out.len()
-    native_place_emit(out, [Int]{0xcc, 0xe9})
+    native_place_emit(^out, [Int]{0xcc, 0xe9})
     unknown_on: out.len()
-    native_place_word(out, 0, 4)
+    native_place_word(^out, 0, 4)
     moved: out.len()
     loop field in ([Int]{run_on, held_on, unknown_on}) {
-        native_fix_put(out, field, moved - (field + 4), 4)
+        native_fix_put(^out, field, moved - (field + 4), 4)
     }
-    if !native_moved(out, base, bytes, at, address, insns) -> return None
+    if !native_moved(^out, base, bytes, at, address, insns) { return None }
     moved_end: out.len()
     // The runtime stub: walk the frame chain from rbp to the condition's
     // entry frame (its return address is `back`) or the trampoline's own
     // frame (the breakpoint's address), set rbp to the trampoline's frame
     // and go to `abort`.
     stub: out.len()
-    native_place_emit(out, [Int]{0x48, 0x89, 0xe8, 0x49, 0xbb})
-    native_place_word(out, base + back, 8)
-    native_place_emit(out, [Int]{0x49, 0xba})
-    native_place_word(out, address, 8)
+    native_place_emit(^out, [Int]{0x48, 0x89, 0xe8, 0x49, 0xbb})
+    native_place_word(^out, base + back, 8)
+    native_place_emit(^out, [Int]{0x49, 0xba})
+    native_place_word(^out, address, 8)
     // cmp [rax+8],r11; je entry; cmp [rax+8],r10; je own; mov rax,[rax]; jmp
-    native_place_emit(out, [Int]{0x4c, 0x39, 0x58, 0x08, 0x74, 0x0b, 0x4c, 0x39, 0x50, 0x08, 0x74, 0x0d, 0x48, 0x8b, 0x00, 0xeb, 0xef})
+    native_place_emit(^out, [Int]{0x4c, 0x39, 0x58, 0x08, 0x74, 0x0b, 0x4c, 0x39, 0x50, 0x08, 0x74, 0x0d, 0x48, 0x8b, 0x00, 0xeb, 0xef})
     // entry: mov rbp,[rax]; jmp abort
-    native_place_emit(out, [Int]{0x48, 0x8b, 0x28, 0xe9})
+    native_place_emit(^out, [Int]{0x48, 0x8b, 0x28, 0xe9})
     first: out.len()
-    native_place_word(out, abort - (first + 4), 4)
+    native_place_word(^out, abort - (first + 4), 4)
     // own: mov rbp,rax; jmp abort
-    native_place_emit(out, [Int]{0x48, 0x89, 0xc5, 0xe9})
+    native_place_emit(^out, [Int]{0x48, 0x89, 0xc5, 0xe9})
     second: out.len()
-    native_place_word(out, abort - (second + 4), 4)
+    native_place_word(^out, abort - (second + 4), 4)
     if arena == 0 {
         return Val(NativePlaceCode{bytes: out, truth: truth, unknown: unknown, moved: moved, moved_end: moved_end, out: stub})
     }
@@ -621,15 +621,15 @@ native_place_code: fn(base: Int, address: Int, calls: [NativePlaceCall], ring: N
     // follow the call); test rax,rax; je stub; ret. An arena with no room
     // left calls out.
     grow: out.len()
-    native_place_emit(out, [Int]{0x48, 0x89, 0xf7})
+    native_place_emit(^out, [Int]{0x48, 0x89, 0xf7})
     alloc_8: out.len()
-    native_place_emit(out, [Int]{0xbe, 8, 0, 0, 0})
+    native_place_emit(^out, [Int]{0xbe, 8, 0, 0, 0})
     alloc: out.len()
     out.push(0xe8)
-    native_place_word(out, 10, 4)
-    native_place_emit(out, [Int]{0x48, 0x85, 0xc0, 0x0f, 0x84})
+    native_place_word(^out, 10, 4)
+    native_place_emit(^out, [Int]{0x48, 0x85, 0xc0, 0x0f, 0x84})
     no_room: out.len()
-    native_place_word(out, stub - (no_room + 4), 4)
+    native_place_word(^out, stub - (no_room + 4), 4)
     out.push(0xc3)
     out.extend(native_eval_take_code(arena))
     // free: a block of the arena is left be (the next hit empties it); a
@@ -637,50 +637,50 @@ native_place_code: fn(base: Int, address: Int, calls: [NativePlaceCall], ring: N
     // movabs r11,arena; cmp rdi,[r11+base]; jb stub; cmp rdi,[r11+end];
     // jae stub; then zero: xor eax,eax; ret
     free: out.len()
-    native_eval_r11(out, arena)
-    native_place_emit(out, [Int]{0x49, 0x3b, 0x7b, NATIVE_EVAL_BASE, 0x0f, 0x82})
+    native_eval_r11(^out, arena)
+    native_place_emit(^out, [Int]{0x49, 0x3b, 0x7b, NATIVE_EVAL_BASE, 0x0f, 0x82})
     below: out.len()
-    native_place_word(out, stub - (below + 4), 4)
-    native_place_emit(out, [Int]{0x49, 0x3b, 0x7b, NATIVE_EVAL_END, 0x0f, 0x83})
+    native_place_word(^out, stub - (below + 4), 4)
+    native_place_emit(^out, [Int]{0x49, 0x3b, 0x7b, NATIVE_EVAL_END, 0x0f, 0x83})
     past: out.len()
-    native_place_word(out, stub - (past + 4), 4)
+    native_place_word(^out, stub - (past + 4), 4)
     zero: out.len()
-    native_place_emit(out, [Int]{0x31, 0xc0, 0xc3})
+    native_place_emit(^out, [Int]{0x31, 0xc0, 0xc3})
     Val(NativePlaceCode{bytes: out, truth: truth, unknown: unknown, moved: moved, moved_end: moved_end, out: stub, alloc: alloc, alloc_8: alloc_8, free: free, grow: grow, zero: zero})
 }
 
 // Gives up the arena at `arena` (native_place_code): movabs r11,arena;
 // mov qword [r11+busy],0.
-native_place_free_arena: fn(out: ^[U8], arena: Int) Never! {
-    native_eval_r11(out, arena)
-    native_place_emit(out, [Int]{0x49, 0xc7, 0x43, NATIVE_PLACE_ARENA_BUSY, 0, 0, 0, 0})
+native_place_free_arena: fn(out: ^[U8], arena: Int) {
+    native_eval_r11(^out, arena)
+    native_place_emit(^out, [Int]{0x49, 0xc7, 0x43, NATIVE_PLACE_ARENA_BUSY, 0, 0, 0, 0})
 }
 
 // The address of a capture's bytes into x86 register `reg`: a register's
 // saved slot (lea R,[rbp+saved]), or memory at one (mov R,[rbp+saved];
 // lea R,[R+offset]), read once more (mov R,[R]) when it says so.
-native_place_capture: fn(out: ^[U8], argument: NativePlaceArg, reg: Int) Never! {
-    high: if reg >= 8 -> 4 else -> 0
+native_place_capture: fn(out: ^[U8], argument: NativePlaceArg, reg: Int) {
+    high: if reg >= 8 { 4 } else { 0 }
     low: reg & 7
     saved: NATIVE_PLACE_GPR + 8 * argument.register
-    native_place_emit(out, [Int]{0x48 | high, if argument.memory -> 0x8b else -> 0x8d, 0x85 | (low << 3)})
-    native_place_word(out, saved, 4)
+    native_place_emit(^out, [Int]{0x48 | high, if argument.memory { 0x8b } else { 0x8d }, 0x85 | (low << 3)})
+    native_place_word(^out, saved, 4)
     if argument.memory {
-        native_place_emit(out, [Int]{0x48 | high | (high >> 2), 0x8d, 0x80 | (low << 3) | low})
-        native_place_word(out, argument.offset, 4)
+        native_place_emit(^out, [Int]{0x48 | high | (high >> 2), 0x8d, 0x80 | (low << 3) | low})
+        native_place_word(^out, argument.offset, 4)
     }
     if argument.deref {
-        native_place_emit(out, [Int]{0x48 | high | (high >> 2), 0x8b, (low << 3) | low})
+        native_place_emit(^out, [Int]{0x48 | high | (high >> 2), 0x8b, (low << 3) | low})
     }
 }
 
 // The jump at a breakpoint `address` to a trampoline at `target`, padded
 // with int3 to `length` bytes; empty when it can't reach.
-native_place_jump: fn(address: Int, target: Int, length: Int) -> [U8] Never! {
+native_place_jump: fn(address: Int, target: Int, length: Int) -> [U8] {
     ^out: [U8]{0xe9}
-    native_place_word(out, 0, 4)
-    if !native_place_rel(out, 1, address, target) -> return [U8]{}
-    loop out.len() < length -> out.push(0xcc)
+    native_place_word(^out, 0, 4)
+    if !native_place_rel(^out, 1, address, target) { return [U8]{} }
+    loop out.len() < length { out.push(0xcc) }
     out
 }
 
@@ -688,8 +688,8 @@ native_place_jump: fn(address: Int, target: Int, length: Int) -> [U8] Never! {
 // `expression`: a register, or a register (DW_OP_breg, DW_OP_bregx,
 // DW_OP_fbreg through rbp) plus an offset, maybe read once more
 // (DW_OP_deref). None for any other.
-native_place_arg: fn(expression: [U8]) -> NativePlaceArg? Never! {
-    if expression.len() == 0 -> return None
+native_place_arg: fn(expression: [U8]) -> NativePlaceArg? {
+    if expression.len() == 0 { return None }
     op: Int{expression[0]}
     if op >= 0x50 && op <= 0x5f && expression.len() == 1 {
         return Val(NativePlaceArg{register: op - 0x50, memory: false, offset: 0, deref: false})
@@ -699,14 +699,14 @@ native_place_arg: fn(expression: [U8]) -> NativePlaceArg? Never! {
     if {
         op >= 0x70 && op <= 0x7f -> register = op - 0x70
         op == 0x91 -> register = 6
-        op == 0x92 -> register = link_debug_uleb(expression, at)
+        op == 0x92 -> register = link_debug_uleb(expression, ^at)
         else -> return None
     }
-    if register < 0 || register > 15 || at >= expression.len() -> return None
-    offset: x64_jetline_sleb(expression, at)
+    if register < 0 || register > 15 || at >= expression.len() { return None }
+    offset: x64_jetline_sleb(expression, ^at)
     deref: at < expression.len() && expression[at] == 0x06
-    if deref -> at += 1
-    if at != expression.len() -> return None
+    if deref { at += 1 }
+    if at != expression.len() { return None }
     Val(NativePlaceArg{register: register, memory: true, offset: offset, deref: deref})
 }
 
@@ -755,7 +755,7 @@ native_place_arg: fn(expression: [U8]) -> NativePlaceArg? Never! {
     code: [U8]{0x48, 0x8b, 0x05, 0x00, 0x01, 0, 0, 0x75, 0xfe}
     insns: [NativeInsn]{native_decode(code, 0) ?? panic("load"), native_decode(code, 7) ?? panic("jne")}
     ^out: [U8]{}
-    assert(native_moved(out, 0x2000, code, 0, 0x1000, insns))
+    assert(native_moved(^out, 0x2000, code, 0, 0x1000, insns))
     // The load reads 0x1107 from 0x2007: rip+0x-F00.
     assert_eq(native_number(out, 3, 4, X64DebugEncoding.Signed), 0x1107 - 0x2007)
     // jne rel32 to 0x1007, then jmp back to 0x1009.
@@ -802,7 +802,7 @@ native_place_arg: fn(expression: [U8]) -> NativePlaceArg? Never! {
 #Test("a condition with more captures than registers takes a table of their addresses") {
     code: [U8]{0x55, 0x48, 0x89, 0xe5, 0x90}
     insns: native_displaced(code, 0) ?? panic("displaced")
-    arguments: loop k in 0..<6 -> NativePlaceArg{register: 6, memory: true, offset: -8 * (k + 1), deref: false}
+    arguments: [loop k in 0..<6 { NativePlaceArg{register: 6, memory: true, offset: -8 * (k + 1), deref: false} }]
     placed: native_place_code(0x200000, 0x1000, [NativePlaceCall]{NativePlaceCall{entry: 0x201000, arguments: arguments}}, None, 0, code, 0, insns) ?? panic("code")
     bytes: placed.bytes
     // and rsp,-16; sub rsp,48: the table's six rows, aligned
@@ -819,7 +819,7 @@ native_place_arg: fn(expression: [U8]) -> NativePlaceArg? Never! {
 }
 
 // Where `wanted` first starts in `bytes`; -1 when nowhere.
-native_place_find: fn(bytes: [U8], wanted: [Int]) -> Int Never! {
+native_place_find: fn(bytes: [U8], wanted: [Int]) -> Int {
     loop k in 0..<bytes.len() - wanted.len() + 1 {
         ^same: true
         loop (j, byte) in wanted {
@@ -829,7 +829,7 @@ native_place_find: fn(bytes: [U8], wanted: [Int]) -> Int Never! {
                 break
             }
         }
-        if same -> return k
+        if same { return k }
     }
     -1
 }
@@ -850,7 +850,7 @@ native_place_find: fn(bytes: [U8], wanted: [Int]) -> Int Never! {
     abort: full + 4 + native_number(bytes, full, 4, X64DebugEncoding.Signed)
     assert_eq(native_place_find(bytes[abort..<abort + 3], [Int]{0x48, 0x89, 0xec}), 0)
     ^restore: [U8]{}
-    native_place_restore(restore)
+    native_place_restore(^restore)
     assert_eq(abort + 3 + restore.len(), placed.unknown)
     // The second part writes the slot's second word.
     assert(native_place_find(bytes, [Int]{0x48, 0x8b, 0x7d, NATIVE_PLACE_CELL + 8, 0x48, 0x81, 0xc7, 8, 0, 0, 0}) > claim)
@@ -867,7 +867,7 @@ native_place_find: fn(bytes: [U8], wanted: [Int]) -> Int Never! {
     placed: native_place_code(0x200000, 0x1000, calls, None, 0x400000, code, 0, insns) ?? panic("code")
     bytes: placed.bytes
     ^restore: [U8]{}
-    native_place_restore(restore)
+    native_place_restore(^restore)
     // The claim's lock cmpxchg, then its jne past the arena's release on
     // the path that calls out: a hit that finds it claimed gives up none.
     claim: native_place_find(bytes, [Int]{0xf0, 0x49, 0x0f, 0xb1, 0x4b, NATIVE_PLACE_ARENA_BUSY, 0x0f, 0x85})
@@ -905,7 +905,7 @@ native_place_find: fn(bytes: [U8], wanted: [Int]) -> Int Never! {
     code: [U8]{0x55, 0x48, 0x89, 0xe5, 0x90}
     insns: native_displaced(code, 0) ?? panic("displaced")
     word: [NativePlaceArg]{NativePlaceArg{register: 3, memory: false, offset: 0, deref: false}}
-    calls: [NativePlaceCall]{NativePlaceCall{entry: 0x201000, arguments: [NativePlaceArg]{}}, NativePlaceCall{entry: 0, arguments: word, text: true}}
+    calls: [NativePlaceCall]{NativePlaceCall{entry: 0x201000, arguments: [NativePlaceArg]{}}, NativePlaceCall{entry: 0, arguments: word.copy(), text: true}}
     ring: NativePlaceRing{address: 0x300000, slots: 4, clock: 0x300100}
     placed: native_place_code(0x200000, 0x1000, calls, Val(ring), 0, code, 0, insns) ?? panic("code")
     bytes: placed.bytes

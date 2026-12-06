@@ -1,0 +1,940 @@
+// Deep subtree copy across ASTTables and structural equality for AST handles
+// and auxiliary records.
+//
+// `ast_copy_expr`, `ast_copy_stmt`, `ast_copy_pattern`, `ast_expr_equal`,
+// `ast_stmt_equal`, and `ast_pattern_equal` are generated in Views.jet by
+// Tools/Agent/GenViews.jet (so String/Name field types stay in sync). This
+// file provides the recursive auxiliary record copy/equality helpers and
+// top-level item/impl/module deep copies (`ast_copy_item`,
+// `ast_copy_impl`, `ast_copy_module`).
+
+// --- Option / list copy helpers ---
+
+ast_copy_opt_expr: fn(src: ASTTables, own: ASTTables, node: ExprNode?, dst: ^ASTTables) -> ExprNode? {
+    if node == .Val(inner) { return Val(ast_copy_expr(src, own, inner, ^dst)) }
+    None
+}
+
+ast_copy_opt_stmt: fn(src: ASTTables, own: ASTTables, node: StmtNode?, dst: ^ASTTables) -> StmtNode? {
+    if node == .Val(inner) { return Val(ast_copy_stmt(src, own, inner, ^dst)) }
+    None
+}
+
+ast_copy_opt_pattern: fn(src: ASTTables, own: ASTTables, node: PatternNode?, dst: ^ASTTables) -> PatternNode? {
+    if node == .Val(inner) { return Val(ast_copy_pattern_over(src, own, inner, ^dst)) }
+    None
+}
+
+ast_copy_expr_list: fn(src: ASTTables, own: ASTTables, items: [ExprNode], dst: ^ASTTables) -> [ExprNode] {
+    [loop item in items { ast_copy_expr(src, own, item, ^dst) }]
+}
+
+ast_copy_stmt_list: fn(src: ASTTables, own: ASTTables, items: [StmtNode], dst: ^ASTTables) -> [StmtNode] {
+    [loop item in items { ast_copy_stmt(src, own, item, ^dst) }]
+}
+
+ast_copy_opt_stmt_list: fn(src: ASTTables, own: ASTTables, items: [StmtNode]?, dst: ^ASTTables) -> [StmtNode]? {
+    if items == .Val(list) { return Val(ast_copy_stmt_list(src, own, list, ^dst)) }
+    None
+}
+
+// --- Expression auxiliary copy helpers ---
+
+ast_copy_str_part: fn(src: ASTTables, own: ASTTables, part: StrPart, dst: ^ASTTables) -> StrPart {
+    if part == {
+        .Lit(text) -> StrPart.Lit{text: text}
+        .Interp(expr, format) -> StrPart.Interp{expr: ast_copy_expr(src, own, expr, ^dst), format: format.copy()}
+        .Byte(value) -> StrPart.Byte{value: value}
+    }
+}
+
+ast_copy_expr_pair: fn(src: ASTTables, own: ASTTables, pair: ExprPair, dst: ^ASTTables) -> ExprPair {
+    ExprPair{key: ast_copy_expr(src, own, pair.key, ^dst), value: ast_copy_expr(src, own, pair.value, ^dst)}
+}
+
+ast_copy_call_arg_flags: fn(src: ASTTables, own: ASTTables, flags: CallArgFlags, dst: ^ASTTables) -> CallArgFlags {
+    ^out: flags.copy()
+    if flags.template_items == .Val(items) {
+        out.template_items = Val([loop item in items { ast_copy_derive_body_item(src, own, item, ^dst) }])
+    }
+    out
+}
+
+ast_copy_call_arg: fn(src: ASTTables, own: ASTTables, arg: CallArg, dst: ^ASTTables) -> CallArg {
+    ^out: arg.copy()
+    out.expr = ast_copy_expr(src, own, arg.expr, ^dst)
+    out.flags = ast_copy_call_arg_flags(src, own, arg.flags, ^dst)
+    out
+}
+
+ast_copy_call: fn(src: ASTTables, own: ASTTables, call: Call, dst: ^ASTTables) -> Call {
+    ^out: call.copy()
+    out.args = [loop arg in call.args { ast_copy_call_arg(src, own, arg, ^dst) }]
+    out
+}
+
+ast_copy_expr_field: fn(src: ASTTables, own: ASTTables, field: ExprField, dst: ^ASTTables) -> ExprField {
+    ExprField{name: Name{id: field.name.id}, name_span: Span{start: field.name_span.start, end: field.name_span.end}, value: ast_copy_expr(src, own, field.value, ^dst)}
+}
+
+ast_copy_typed_lit_body: fn(src: ASTTables, own: ASTTables, body: TypedLitBody, dst: ^ASTTables) -> TypedLitBody {
+    if body == {
+        .Fields(fields) -> TypedLitBody.Fields{fields: [loop f in fields { ast_copy_expr_field(src, own, f, ^dst) }]}
+        .Elements(elements) -> TypedLitBody.Elements{elements: ast_copy_expr_list(src, own, elements, ^dst)}
+        .Entries(entries) -> TypedLitBody.Entries{entries: [loop e in entries { ast_copy_expr_pair(src, own, e, ^dst) }]}
+        .Value(value) -> TypedLitBody.Value{value: ast_copy_expr(src, own, value, ^dst)}
+        .ByteText(parts) -> TypedLitBody.ByteText{parts: parts.copy()}
+        .Empty -> TypedLitBody.Empty
+    }
+}
+
+ast_copy_enum_lit_arg: fn(src: ASTTables, own: ASTTables, arg: EnumLitArg, dst: ^ASTTables) -> EnumLitArg {
+    if arg == {
+        .Positional(value) -> EnumLitArg.Positional{value: ast_copy_expr(src, own, value, ^dst)}
+        .Named(label, expr) -> EnumLitArg.Named{label: label, expr: ast_copy_expr(src, own, expr, ^dst)}
+    }
+}
+
+ast_copy_or_fallback: fn(src: ASTTables, own: ASTTables, fb: OrFallback, dst: ^ASTTables) -> OrFallback {
+    if fb == {
+        .Value(value) -> OrFallback.Value{value: ast_copy_expr(src, own, value, ^dst)}
+        .Block(body, value, span) -> OrFallback.Block{body: ast_copy_stmt_list(src, own, body, ^dst), value: ast_copy_opt_expr(src, own, value, ^dst), span: span}
+        .Return(value, span) -> OrFallback.Return{value: ast_copy_opt_expr(src, own, value, ^dst), span: span}
+        .Panic(name_span, args) -> OrFallback.Panic{name_span: name_span, args: [loop arg in args { ast_copy_call_arg(src, own, arg, ^dst) }]}
+        .Break(span) -> OrFallback.Break{span: span}
+        .Continue(span) -> OrFallback.Continue{span: span}
+        .BreakLabel(name, span) -> OrFallback.BreakLabel{name: name, span: span}
+        .ContinueLabel(name, span) -> OrFallback.ContinueLabel{name: name, span: span}
+    }
+}
+
+ast_copy_tuple_field: fn(src: ASTTables, own: ASTTables, field: TupleField, dst: ^ASTTables) -> TupleField {
+    TupleField{name: Name{id: field.name.id}, value: ast_copy_expr(src, own, field.value, ^dst)}
+}
+
+ast_copy_lambda_body: fn(src: ASTTables, own: ASTTables, body: LambdaBody, dst: ^ASTTables) -> LambdaBody {
+    if body == {
+        .Expr(value) -> LambdaBody.Expr{value: ast_copy_expr(src, own, value, ^dst)}
+        .Block(stmts) -> LambdaBody.Block{body: ast_copy_stmt_list(src, own, stmts, ^dst)}
+    }
+}
+
+ast_copy_lambda: fn(src: ASTTables, own: ASTTables, lambda: Lambda, dst: ^ASTTables) -> Lambda {
+    ^out: lambda.copy()
+    out.body = ast_copy_lambda_body(src, own, lambda.body, ^dst)
+    out
+}
+
+ast_copy_ct_value: fn(src: ASTTables, own: ASTTables, value: CtValue, dst: ^ASTTables) -> CtValue {
+    if value == {
+        .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) -> value.copy()
+        .List(values) -> CtValue.List{values: [loop v in values { ast_copy_ct_value(src, own, v, ^dst) }]}
+        .Map(entries) -> CtValue.Map{entries: [loop e in entries { CtMapEntry{key: e.key.copy(), value: ast_copy_ct_value(src, own, e.value, ^dst)} }]}
+        .Struct(type_name, fields) -> CtValue.Struct{type_name: type_name.copy(), fields: [loop f in fields { NamedCtValue{name: f.name.copy(), value: ast_copy_ct_value(src, own, f.value, ^dst)} }]}
+        .Enum(type_name, variant, args) -> CtValue.Enum{type_name: type_name.copy(), variant: variant.copy(), args: [loop a in args { CtEnumArg{label: a.label.copy(), value: ast_copy_ct_value(src, own, a.value, ^dst)} }]}
+        .Present(inner) -> CtValue.Present{value: ast_copy_ct_value(src, own, inner, ^dst)}
+        .Failed(report) -> CtValue.Failed{report: if report == {
+            .Clean(ty) -> CtReport.Clean{ty: ty.copy()}
+            .Told(inner) -> CtReport.Told{value: ast_copy_ct_value(src, own, inner, ^dst)}
+        }}
+        .Unit -> CtValue.Unit
+        .Closure(closure) -> {
+            ^out: closure.copy()
+            out.lambda = ast_copy_lambda(src, own, closure.lambda, ^dst)
+            out.captured = [loop f in closure.captured { NamedCtValue{name: f.name.copy(), value: ast_copy_ct_value(src, own, f.value, ^dst)} }]
+            CtValue.Closure{value: out}
+        }
+    }
+}
+
+ast_copy_opt_ct_value: fn(src: ASTTables, own: ASTTables, value: CtValue?, dst: ^ASTTables) -> CtValue? {
+    if value == .Val(inner) { return Val(ast_copy_ct_value(src, own, inner, ^dst)) }
+    None
+}
+
+ast_copy_pipe_step: fn(src: ASTTables, own: ASTTables, step: PipeStep, dst: ^ASTTables) -> PipeStep {
+    PipeStep{name: Name{id: step.name.id}, value: ast_copy_expr(src, own, step.value, ^dst), reads: step.reads, span: Span{start: step.span.start, end: step.span.end}}
+}
+
+// --- Statement auxiliary copy helpers ---
+
+ast_copy_marker_call_arg: fn(src: ASTTables, own: ASTTables, arg: MarkerCallArg, dst: ^ASTTables) -> MarkerCallArg {
+    if arg == {
+        .Expr(value) -> MarkerCallArg.Expr{value: ast_copy_expr(src, own, value, ^dst)}
+        .EffectRow(effects, span) -> MarkerCallArg.EffectRow{effects: effects.copy(), span: span}
+    }
+}
+
+ast_copy_marker: fn(src: ASTTables, own: ASTTables, marker: Marker, dst: ^ASTTables) -> Marker {
+    ^out: marker.copy()
+    out.args = [loop arg in marker.args { ast_copy_marker_call_arg(src, own, arg, ^dst) }]
+    out.ct = ast_copy_opt_ct_value(src, own, marker.ct, ^dst)
+    out
+}
+
+ast_copy_markers: fn(src: ASTTables, own: ASTTables, markers: [Marker], dst: ^ASTTables) -> [Marker] {
+    [loop m in markers { ast_copy_marker(src, own, m, ^dst) }]
+}
+
+ast_copy_meta_field: fn(src: ASTTables, own: ASTTables, field: MetaField, dst: ^ASTTables) -> MetaField {
+    if field == {
+        .Category(value, span) -> MetaField.Category{value: ast_copy_expr(src, own, value, ^dst), span: span}
+        .Tunable(span) -> MetaField.Tunable{span: span}
+        .Maturity(value, span) -> MetaField.Maturity{value: ast_copy_expr(src, own, value, ^dst), span: span}
+        .Unknown(name, value, span) -> MetaField.Unknown{name: name, value: ast_copy_opt_expr(src, own, value, ^dst), span: span}
+    }
+}
+
+ast_copy_opt_meta_attr: fn(src: ASTTables, own: ASTTables, meta: MetaAttr?, dst: ^ASTTables) -> MetaAttr? {
+    if meta == .Val(m) {
+        return Val(MetaAttr{fields: [loop f in m.fields { ast_copy_meta_field(src, own, f, ^dst) }], span: m.span})
+    }
+    None
+}
+
+ast_copy_bind_pattern: fn(src: ASTTables, own: ASTTables, bp: BindPattern, dst: ^ASTTables) -> BindPattern {
+    if bp == {
+        .Struct(_, _, _, _, _) | .List(_, _) | .Tuple(_, _) -> bp.copy()
+        .Refutable(pattern, fallback, names, span) -> BindPattern.Refutable{
+            pattern: ast_copy_pattern_over(src, own, pattern, ^dst),
+            fallback: ast_copy_or_fallback(src, own, fallback, ^dst),
+            names: names.copy(),
+            span: span,
+        }
+    }
+}
+
+ast_copy_binding: fn(src: ASTTables, own: ASTTables, binding: Binding, dst: ^ASTTables) -> Binding {
+    ^out: binding.copy()
+    out.markers = ast_copy_markers(src, own, binding.markers, ^dst)
+    out.meta = ast_copy_opt_meta_attr(src, own, binding.meta, ^dst)
+    if binding.pattern == .Val(bp) { out.pattern = Val(ast_copy_bind_pattern(src, own, bp, ^dst)) }
+    out.init = ast_copy_expr(src, own, binding.init, ^dst)
+    out.ct = ast_copy_opt_ct_value(src, own, binding.ct, ^dst)
+    out
+}
+
+ast_copy_for_kind: fn(src: ASTTables, own: ASTTables, kind: ForKind, dst: ^ASTTables) -> ForKind {
+    if kind == {
+        .Range(start, end, step, exclusive) -> ForKind.Range{
+            start: ast_copy_expr(src, own, start, ^dst),
+            end: ast_copy_expr(src, own, end, ^dst),
+            step: ast_copy_opt_expr(src, own, step, ^dst),
+            exclusive: exclusive,
+        }
+        .In(collection, step, failure_mark) -> ForKind.In{
+            collection: ast_copy_expr(src, own, collection, ^dst),
+            step: ast_copy_opt_expr(src, own, step, ^dst),
+            failure_mark: failure_mark.copy(),
+        }
+        .InMut(collection, step, failure_mark) -> ForKind.InMut{
+            collection: ast_copy_expr(src, own, collection, ^dst),
+            step: ast_copy_opt_expr(src, own, step, ^dst),
+            failure_mark: failure_mark.copy(),
+        }
+    }
+}
+
+ast_copy_switch_arm: fn(src: ASTTables, own: ASTTables, arm: SwitchArm, dst: ^ASTTables) -> SwitchArm {
+    SwitchArm{cond: ast_copy_expr(src, own, arm.cond, ^dst), body: ast_copy_stmt_list(src, own, arm.body, ^dst), span: Span{start: arm.span.start, end: arm.span.end}, through: if arm.through == .Val(s) { Val(Span{start: s.start, end: s.end}) } else { None }}
+}
+
+ast_copy_task_group_args: fn(src: ASTTables, own: ASTTables, args: TaskGroupArgs, dst: ^ASTTables) -> TaskGroupArgs {
+    TaskGroupArgs{limit: ast_copy_opt_expr(src, own, args.limit, ^dst), stack: ast_copy_opt_expr(src, own, args.stack, ^dst)}
+}
+
+ast_copy_context_field: fn(src: ASTTables, own: ASTTables, field: ContextField, dst: ^ASTTables) -> ContextField {
+    ContextField{name: Name{id: field.name.id}, value: ast_copy_expr(src, own, field.value, ^dst), span: Span{start: field.span.start, end: field.span.end}, borrowed: field.borrowed, mark_span: if field.mark_span == .Val(s) { Val(Span{start: s.start, end: s.end}) } else { None }}
+}
+
+// --- Pattern auxiliary copy helpers ---
+
+ast_copy_pat_slot: fn(src: ASTTables, own: ASTTables, slot: PatSlot, dst: ^ASTTables) -> PatSlot {
+    if slot == {
+        .Wildcard -> PatSlot.Wildcard
+        .Bind(name, span) -> PatSlot.Bind{name: name, span: span}
+        .Range(lo, hi) -> PatSlot.Range{lo: lo, hi: hi}
+        .Nested(pattern) -> PatSlot.Nested{pattern: ast_copy_pattern_over(src, own, pattern, ^dst)}
+        .Named(field, field_span, inner) -> PatSlot.Named{field: field, field_span: field_span, slot: ast_copy_pat_slot(src, own, inner, ^dst)}
+        .Rest(span) -> PatSlot.Rest{span: span}
+        .Value(value) -> PatSlot.Value{value: ast_copy_expr(src, own, value, ^dst)}
+    }
+}
+
+ast_copy_struct_pat_field: fn(src: ASTTables, own: ASTTables, field: StructPatField, dst: ^ASTTables) -> StructPatField {
+    if field == {
+        .Bind(f, fs, local, ls) -> StructPatField.Bind{field: f, field_span: fs, local: local, local_span: ls}
+        .Value(f, fs, value) -> StructPatField.Value{field: f, field_span: fs, value: ast_copy_expr(src, own, value, ^dst)}
+        .Nested(f, fs, pattern) -> StructPatField.Nested{field: f, field_span: fs, pattern: ast_copy_pattern_over(src, own, pattern, ^dst)}
+    }
+}
+
+ast_copy_map_pat_entry: fn(src: ASTTables, own: ASTTables, entry: MapPatEntry, dst: ^ASTTables) -> MapPatEntry {
+    MapPatEntry{
+        key: ast_copy_expr(src, own, entry.key, ^dst),
+        optional: entry.optional,
+        slot: ast_copy_pat_slot(src, own, entry.slot, ^dst),
+        span: entry.span,
+    }
+}
+
+// --- Item / ImplDef / ModuleDef deep copy ---
+
+ast_copy_param: fn(src: ASTTables, own: ASTTables, param: Param, dst: ^ASTTables) -> Param {
+    ^out: param.copy()
+    out.default = ast_copy_opt_expr(src, own, param.default, ^dst)
+    out
+}
+
+ast_copy_contract_clause: fn(src: ASTTables, own: ASTTables, clause: ContractClause, dst: ^ASTTables) -> ContractClause {
+    ^out: clause.copy()
+    out.cond = ast_copy_expr(src, own, clause.cond, ^dst)
+    out.message_expr = ast_copy_expr(src, own, clause.message_expr, ^dst)
+    out
+}
+
+ast_copy_every_marker: fn(src: ASTTables, own: ASTTables, every: EveryMarker, dst: ^ASTTables) -> EveryMarker {
+    ^out: every.copy()
+    if every.arg == .Expression(value) {
+        out.arg = EveryArg.Expression{value: ast_copy_expr(src, own, value, ^dst)}
+    }
+    out
+}
+
+ast_copy_func: fn(src: ASTTables, own: ASTTables, func: Func, dst: ^ASTTables) -> Func {
+    ^out: func.copy()
+    out.meta = ast_copy_opt_meta_attr(src, own, func.meta, ^dst)
+    out.head_pattern = ast_copy_opt_pattern(src, own, func.head_pattern, ^dst)
+    out.params = [loop p in func.params { ast_copy_param(src, own, p, ^dst) }]
+    if func.every == .Val(e) { out.every = Val(ast_copy_every_marker(src, own, e, ^dst)) }
+    out.pre = [loop c in func.pre { ast_copy_contract_clause(src, own, c, ^dst) }]
+    out.post = [loop c in func.post { ast_copy_contract_clause(src, own, c, ^dst) }]
+    out.markers = ast_copy_markers(src, own, func.markers, ^dst)
+    out.body = ast_copy_stmt_list(src, own, func.body, ^dst)
+    out
+}
+
+ast_copy_field: fn(src: ASTTables, own: ASTTables, field: Field, dst: ^ASTTables) -> Field {
+    ^out: field.copy()
+    out.serde_markers = ast_copy_markers(src, own, field.serde_markers, ^dst)
+    out.computed = ast_copy_opt_expr(src, own, field.computed, ^dst)
+    out.default = ast_copy_opt_expr(src, own, field.default, ^dst)
+    out.default_ct = ast_copy_opt_ct_value(src, own, field.default_ct, ^dst)
+    out
+}
+
+ast_copy_cli_binding: fn(src: ASTTables, own: ASTTables, binding: CLICommandBinding, dst: ^ASTTables) -> CLICommandBinding {
+    ^out: binding.copy()
+    out.markers = ast_copy_markers(src, own, binding.markers, ^dst)
+    out.target = ast_copy_expr(src, own, binding.target, ^dst)
+    out
+}
+
+ast_copy_impl_const_value: fn(src: ASTTables, own: ASTTables, c: ImplConstValue, dst: ^ASTTables) -> ImplConstValue {
+    ^out: c.copy()
+    out.value = ast_copy_expr(src, own, c.value, ^dst)
+    out
+}
+
+ast_copy_trait_impl_block: fn(src: ASTTables, own: ASTTables, block: TraitImplBlock, dst: ^ASTTables) -> TraitImplBlock {
+    ^out: block.copy()
+    out.methods = [loop m in block.methods { ast_copy_func(src, own, m, ^dst) }]
+    out.constants = [loop c in block.constants { ast_copy_impl_const_value(src, own, c, ^dst) }]
+    out.markers = ast_copy_markers(src, own, block.markers, ^dst)
+    out
+}
+
+ast_copy_effect_impl: fn(src: ASTTables, own: ASTTables, eff: EffectImpl, dst: ^ASTTables) -> EffectImpl {
+    ^out: eff.copy()
+    out.irreversible = ast_copy_opt_expr(src, own, eff.irreversible, ^dst)
+    out.expert = ast_copy_opt_expr(src, own, eff.expert, ^dst)
+    out.access = ast_copy_opt_expr(src, own, eff.access, ^dst)
+    out
+}
+
+ast_copy_marker_decl_param: fn(src: ASTTables, own: ASTTables, param: MarkerDeclParam, dst: ^ASTTables) -> MarkerDeclParam {
+    ^out: param.copy()
+    out.value = ast_copy_opt_expr(src, own, param.value, ^dst)
+    out
+}
+
+ast_copy_derive_body_item: fn(src: ASTTables, own: ASTTables, item: DeriveBodyItem, dst: ^ASTTables) -> DeriveBodyItem {
+    if item == {
+        .Item(inner) -> DeriveBodyItem.Item{value: ast_copy_item(src, own, inner, ^dst)}
+        .Stmt(inner) -> DeriveBodyItem.Stmt{value: ast_copy_stmt(src, own, inner, ^dst)}
+        .Loop(var, var_span, source, body, span) -> DeriveBodyItem.Loop{
+            var: var,
+            var_span: var_span,
+            source: ast_copy_expr(src, own, source, ^dst),
+            body: [loop b in body { ast_copy_derive_body_item(src, own, b, ^dst) }],
+            span: span,
+        }
+        .If(cond, cond_span, then_body, else_body, span) -> DeriveBodyItem.If{
+            cond: ast_copy_expr(src, own, cond, ^dst),
+            cond_span: cond_span,
+            then_body: [loop b in then_body { ast_copy_derive_body_item(src, own, b, ^dst) }],
+            else_body: if else_body == .Val(eb) { Val([loop b in eb { ast_copy_derive_body_item(src, own, b, ^dst) }]) } else { None },
+            span: span,
+        }
+    }
+}
+
+ast_copy_marker_decl: fn(src: ASTTables, own: ASTTables, decl: MarkerDecl, dst: ^ASTTables) -> MarkerDecl {
+    ^out: decl.copy()
+    if decl.group == .Val(g) { out.group = Val(ast_copy_markers(src, own, g, ^dst)) }
+    out.params = [loop p in decl.params { ast_copy_marker_decl_param(src, own, p, ^dst) }]
+    if decl.body == .Val(b) { out.body = Val([loop d in b { ast_copy_derive_body_item(src, own, d, ^dst) }]) }
+    out
+}
+
+ast_copy_fact_decl: fn(src: ASTTables, own: ASTTables, decl: FactDecl, dst: ^ASTTables) -> FactDecl {
+    ^out: decl.copy()
+    out.params = [loop p in decl.params { ast_copy_marker_decl_param(src, own, p, ^dst) }]
+    out
+}
+
+ast_copy_struct_field_loop: fn(src: ASTTables, own: ASTTables, field_loop: StructFieldLoop, dst: ^ASTTables) -> StructFieldLoop {
+    StructFieldLoop{
+        var: field_loop.var,
+        var_span: field_loop.var_span,
+        source: ast_copy_expr(src, own, field_loop.source, ^dst),
+        fields: [loop f in field_loop.fields { ast_copy_field(src, own, f, ^dst) }],
+        span: field_loop.span,
+    }
+}
+
+ast_copy_struct_def: fn(src: ASTTables, own: ASTTables, def: StructDef, dst: ^ASTTables) -> StructDef {
+    ^out: def.copy()
+    out.fields = [loop f in def.fields { ast_copy_field(src, own, f, ^dst) }]
+    out.field_loops = [loop fl in def.field_loops { ast_copy_struct_field_loop(src, own, fl, ^dst) }]
+    out.methods = [loop m in def.methods { ast_copy_func(src, own, m, ^dst) }]
+    out.cli_bindings = [loop b in def.cli_bindings { ast_copy_cli_binding(src, own, b, ^dst) }]
+    out.trait_impls = [loop ti in def.trait_impls { ast_copy_trait_impl_block(src, own, ti, ^dst) }]
+    out.serde_markers = ast_copy_markers(src, own, def.serde_markers, ^dst)
+    out.type_markers = ast_copy_markers(src, own, def.type_markers, ^dst)
+    if def.marker == .Val(m) { out.marker = Val(ast_copy_marker_decl(src, own, m, ^dst)) }
+    if def.effect_impl == .Val(e) { out.effect_impl = Val(ast_copy_effect_impl(src, own, e, ^dst)) }
+    if def.fact == .Val(f) { out.fact = Val(ast_copy_fact_decl(src, own, f, ^dst)) }
+    out
+}
+
+ast_copy_variant: fn(src: ASTTables, own: ASTTables, v: Variant, dst: ^ASTTables) -> Variant {
+    ^out: v.copy()
+    out.discriminant_expr = ast_copy_opt_expr(src, own, v.discriminant_expr, ^dst)
+    out.serde_markers = ast_copy_markers(src, own, v.serde_markers, ^dst)
+    out
+}
+
+ast_copy_enum_def: fn(src: ASTTables, own: ASTTables, def: EnumDef, dst: ^ASTTables) -> EnumDef {
+    ^out: def.copy()
+    out.variants = [loop v in def.variants { ast_copy_variant(src, own, v, ^dst) }]
+    out.methods = [loop m in def.methods { ast_copy_func(src, own, m, ^dst) }]
+    out.trait_impls = [loop ti in def.trait_impls { ast_copy_trait_impl_block(src, own, ti, ^dst) }]
+    out.serde_markers = ast_copy_markers(src, own, def.serde_markers, ^dst)
+    out.type_markers = ast_copy_markers(src, own, def.type_markers, ^dst)
+    if def.effect_impl == .Val(e) { out.effect_impl = Val(ast_copy_effect_impl(src, own, e, ^dst)) }
+    out.fields = [loop f in def.fields { ast_copy_field(src, own, f, ^dst) }]
+    out
+}
+
+ast_copy_distinct_def: fn(src: ASTTables, own: ASTTables, def: DistinctDef, dst: ^ASTTables) -> DistinctDef {
+    ^out: def.copy()
+    out.type_markers = ast_copy_markers(src, own, def.type_markers, ^dst)
+    out
+}
+
+ast_copy_type_alias_def: fn(src: ASTTables, own: ASTTables, def: TypeAliasDef, dst: ^ASTTables) -> TypeAliasDef {
+    ^out: def.copy()
+    out.choices = [loop c in def.choices {
+        ^co: c.copy()
+        co.cond = ast_copy_opt_expr(src, own, c.cond, ^dst)
+        co
+    }]
+    out
+}
+
+ast_copy_unit_family_def: fn(src: ASTTables, own: ASTTables, def: UnitFamilyDef, dst: ^ASTTables) -> UnitFamilyDef {
+    ^out: def.copy()
+    if def.dimension == .Val(.Derived(expr)) {
+        out.dimension = Val(UnitDimensionDecl.Derived{expr: ast_copy_expr(src, own, expr, ^dst)})
+    }
+    out
+}
+
+ast_copy_test_def: fn(src: ASTTables, own: ASTTables, def: TestDef, dst: ^ASTTables) -> TestDef {
+    ^out: def.copy()
+    out.name_expr = ast_copy_opt_expr(src, own, def.name_expr, ^dst)
+    out.faults_expr = ast_copy_opt_expr(src, own, def.faults_expr, ^dst)
+    out.expected_fail_expr = ast_copy_opt_expr(src, own, def.expected_fail_expr, ^dst)
+    out.params = [loop p in def.params { ast_copy_param(src, own, p, ^dst) }]
+    out.body = ast_copy_stmt_list(src, own, def.body, ^dst)
+    out.pre = [loop c in def.pre { ast_copy_contract_clause(src, own, c, ^dst) }]
+    out
+}
+
+ast_copy_trait_method_sig: fn(src: ASTTables, own: ASTTables, sig: TraitMethodSig, dst: ^ASTTables) -> TraitMethodSig {
+    ^out: sig.copy()
+    out.params = [loop p in sig.params { ast_copy_param(src, own, p, ^dst) }]
+    out.default_body = ast_copy_opt_stmt_list(src, own, sig.default_body, ^dst)
+    out.markers = ast_copy_markers(src, own, sig.markers, ^dst)
+    out
+}
+
+ast_copy_trait_def: fn(src: ASTTables, own: ASTTables, def: TraitDef, dst: ^ASTTables) -> TraitDef {
+    ^out: def.copy()
+    out.constants = [loop c in def.constants {
+        ^co: c.copy()
+        co.default = ast_copy_opt_expr(src, own, c.default, ^dst)
+        co
+    }]
+    out.methods = [loop m in def.methods { ast_copy_trait_method_sig(src, own, m, ^dst) }]
+    out.markers = ast_copy_markers(src, own, def.markers, ^dst)
+    out.laws = [loop l in def.laws { ast_copy_test_def(src, own, l, ^dst) }]
+    out
+}
+
+ast_copy_const_def: fn(src: ASTTables, own: ASTTables, def: ConstDef, dst: ^ASTTables) -> ConstDef {
+    ^out: def.copy()
+    out.value = ast_copy_expr(src, own, def.value, ^dst)
+    out.meta = ast_copy_opt_meta_attr(src, own, def.meta, ^dst)
+    out.markers = ast_copy_markers(src, own, def.markers, ^dst)
+    out.ct = ast_copy_opt_ct_value(src, own, def.ct, ^dst)
+    out
+}
+
+ast_copy_extern_fn: fn(src: ASTTables, own: ASTTables, f: ExternFn, dst: ^ASTTables) -> ExternFn {
+    ^out: f.copy()
+    out.params = [loop p in f.params { ast_copy_param(src, own, p, ^dst) }]
+    out
+}
+
+ast_copy_named_expr: fn(src: ASTTables, own: ASTTables, ne: NamedExpr, dst: ^ASTTables) -> NamedExpr {
+    ^out: ne.copy()
+    out.value = ast_copy_expr(src, own, ne.value, ^dst)
+    out
+}
+
+ast_copy_contrib_value: fn(src: ASTTables, own: ASTTables, cv: ContribValue, dst: ^ASTTables) -> ContribValue {
+    if cv == {
+        .Expr(value) -> ContribValue.Expr{value: ast_copy_expr(src, own, value, ^dst)}
+        .Env(value) -> {
+            ^out: value.copy()
+            out.fields = [loop f in value.fields { ast_copy_named_expr(src, own, f, ^dst) }]
+            out.services = [loop s in value.services {
+                ^so: s.copy()
+                so.fields = [loop f in s.fields { ast_copy_named_expr(src, own, f, ^dst) }]
+                so
+            }]
+            ContribValue.Env{value: out}
+        }
+        .Image(value) -> {
+            ^out: value.copy()
+            out.fields = [loop f in value.fields {
+                ^fo: f.copy()
+                if f.value == .Other(e) { fo.value = ImageFieldValue.Other{value: ast_copy_expr(src, own, e, ^dst)} }
+                fo
+            }]
+            ContribValue.Image{value: out}
+        }
+        .Profile(value) -> {
+            ^out: value.copy()
+            out.fields = [loop f in value.fields { ast_copy_named_expr(src, own, f, ^dst) }]
+            ContribValue.Profile{value: out}
+        }
+        .Perf(value) -> {
+            ^out: value.copy()
+            out.budgets = [loop b in value.budgets {
+                ^bo: b.copy()
+                bo.fields = [loop f in b.fields {
+                    ^fo: f.copy()
+                    fo.value = ast_copy_expr(src, own, f.value, ^dst)
+                    fo
+                }]
+                bo
+            }]
+            out.compile_workloads = [loop w in value.compile_workloads {
+                ^wo: w.copy()
+                wo.target = ast_copy_expr(src, own, w.target, ^dst)
+                wo.patch = ast_copy_expr(src, own, w.patch, ^dst)
+                wo
+            }]
+            ContribValue.Perf{value: out}
+        }
+    }
+}
+
+ast_copy_module_over: fn(src: ASTTables, own: ASTTables, def: ModuleDef, dst: ^ASTTables) -> ModuleDef {
+    ^out: def.copy()
+    out.args = [loop arg in def.args {
+        if arg == {
+            .Type(ty, span) -> ModuleArg.Type{ty: ty.copy(), span: span}
+            .Value(expr, span) -> ModuleArg.Value{expr: ast_copy_expr(src, own, expr, ^dst), span: span}
+        }
+    }]
+    if def.body == .Val(items) { out.body = Val([loop i in items { ast_copy_item(src, own, i, ^dst) }]) }
+    if def.config == .Val(config) {
+        ^copied: config.copy()
+        copied.imports = ast_copy_expr_list(src, own, config.imports, ^dst)
+        copied.members = ast_copy_expr_list(src, own, config.members, ^dst)
+        copied.contributions = [loop c in config.contributions {
+            ^co: c.copy()
+            co.value = ast_copy_contrib_value(src, own, c.value, ^dst)
+            co
+        }]
+        out.config = Val(copied)
+    }
+    if def.foreign == .Val(foreign) {
+        ^copied: foreign.copy()
+        copied.functions = [loop f in foreign.functions { ast_copy_extern_fn(src, own, f, ^dst) }]
+        out.foreign = Val(copied)
+    }
+    out.markers = ast_copy_markers(src, own, def.markers, ^dst)
+    out
+}
+
+ast_copy_impl_over: fn(src: ASTTables, own: ASTTables, definition: ImplDef, dst: ^ASTTables) -> ImplDef {
+    ^out: definition.copy()
+    out.methods = [loop m in definition.methods { ast_copy_func(src, own, m, ^dst) }]
+    out.constants = [loop c in definition.constants { ast_copy_impl_const_value(src, own, c, ^dst) }]
+    out.markers = ast_copy_markers(src, own, definition.markers, ^dst)
+    out
+}
+
+// Public deep-copy entrypoints (walk subtrees in src/own and append fresh rows into dst).
+ast_copy_item: fn(src: ASTTables, own: ASTTables, item: Item, dst: ^ASTTables) -> Item {
+    if item == {
+        .Func(value) -> Item.Func{value: ast_copy_func(src, own, value, ^dst)}
+        .Struct(value) -> Item.Struct{value: ast_copy_struct_def(src, own, value, ^dst)}
+        .Enum(value) -> Item.Enum{value: ast_copy_enum_def(src, own, value, ^dst)}
+        .Distinct(value) -> Item.Distinct{value: ast_copy_distinct_def(src, own, value, ^dst)}
+        .TypeAlias(value) -> Item.TypeAlias{value: ast_copy_type_alias_def(src, own, value, ^dst)}
+        .UnitFamily(value) -> Item.UnitFamily{value: ast_copy_unit_family_def(src, own, value, ^dst)}
+        .Trait(value) -> Item.Trait{value: ast_copy_trait_def(src, own, value, ^dst)}
+        .Tag(_) | .EffectDecl(_) -> item.copy()
+        .Impl(value) -> Item.Impl{value: ast_copy_impl_over(src, own, value, ^dst)}
+        .Const(value) -> Item.Const{value: ast_copy_const_def(src, own, value, ^dst)}
+        .Test(value) -> Item.Test{value: ast_copy_test_def(src, own, value, ^dst)}
+        .ExternRust(value) -> {
+            ^out: value.copy()
+            out.functions = [loop f in value.functions { ast_copy_extern_fn(src, own, f, ^dst) }]
+            Item.ExternRust{value: out}
+        }
+        .Module(value) -> Item.Module{value: ast_copy_module_over(src, own, value, ^dst)}
+        .TemplateLoop(value) -> {
+            ^out: value.copy()
+            out.source = ast_copy_expr(src, own, value.source, ^dst)
+            out.body = [loop b in value.body { ast_copy_derive_body_item(src, own, b, ^dst) }]
+            Item.TemplateLoop{value: out}
+        }
+        .MarkerDecl(value) -> Item.MarkerDecl{value: ast_copy_marker_decl(src, own, value, ^dst)}
+        .FactDecl(value) -> Item.FactDecl{value: ast_copy_fact_decl(src, own, value, ^dst)}
+    }
+}
+
+ast_copy_impl: fn(src: ASTTables, definition: ImplDef, dst: ^ASTTables) -> ImplDef {
+    ast_copy_impl_over(src, src, definition, ^dst)
+}
+
+ast_copy_module: fn(src: ASTTables, definition: ModuleDef, dst: ^ASTTables) -> ModuleDef {
+    ast_copy_module_over(src, src, definition, ^dst)
+}
+
+ast_copy_applied_rule: fn(src: ASTTables, own: ASTTables, app: AppliedRuleApplication, dst: ^ASTTables) -> AppliedRuleApplication {
+    ^out: app.copy()
+    out.marker = ast_copy_marker(src, own, app.marker, ^dst)
+    out
+}
+
+// --- Structural equality helpers (used by ast_expr_equal/ast_stmt_equal/ast_pattern_equal) ---
+
+ast_equal_opt_expr: fn(t1: ASTTables, a: ExprNode?, t2: ASTTables, b: ExprNode?) -> Bool {
+    if a == .Val(va) && b == .Val(vb) { return ast_expr_equal(t1, va, t2, vb) }
+    a == None && b == None
+}
+
+ast_equal_opt_stmt: fn(t1: ASTTables, a: StmtNode?, t2: ASTTables, b: StmtNode?) -> Bool {
+    if a == .Val(va) && b == .Val(vb) { return ast_stmt_equal(t1, va, t2, vb) }
+    a == None && b == None
+}
+
+ast_equal_opt_pattern: fn(t1: ASTTables, a: PatternNode?, t2: ASTTables, b: PatternNode?) -> Bool {
+    if a == .Val(va) && b == .Val(vb) { return ast_pattern_equal(t1, va, t2, vb) }
+    a == None && b == None
+}
+
+ast_equal_expr_list: fn(t1: ASTTables, a: View<ExprNode>, t2: ASTTables, b: View<ExprNode>) -> Bool {
+    if a.len() != b.len() { return false }
+    loop i in 0..<a.len() {
+        if !ast_expr_equal(t1, a[i], t2, b[i]) { return false }
+    }
+    true
+}
+
+ast_equal_stmt_list: fn(t1: ASTTables, a: View<StmtNode>, t2: ASTTables, b: View<StmtNode>) -> Bool {
+    if a.len() != b.len() { return false }
+    loop i in 0..<a.len() {
+        if !ast_stmt_equal(t1, a[i], t2, b[i]) { return false }
+    }
+    true
+}
+
+ast_equal_opt_stmt_list: fn(t1: ASTTables, a: View<StmtNode>?, t2: ASTTables, b: View<StmtNode>?) -> Bool {
+    if a == .Val(va) && b == .Val(vb) { return ast_equal_stmt_list(t1, va, t2, vb) }
+    a == None && b == None
+}
+
+ast_equal_pattern_list: fn(t1: ASTTables, a: View<PatternNode>, t2: ASTTables, b: View<PatternNode>) -> Bool {
+    if a.len() != b.len() { return false }
+    loop i in 0..<a.len() {
+        if !ast_pattern_equal(t1, a[i], t2, b[i]) { return false }
+    }
+    true
+}
+
+ast_equal_str_part: fn(t1: ASTTables, a: StrPart, t2: ASTTables, b: StrPart) -> Bool {
+    if a == {
+        .Lit(ta) -> if b == .Lit(tb) { ta == tb } else { false }
+        .Interp(ea, fa) -> if b == .Interp(eb, fb) { ast_expr_equal(t1, ea, t2, eb) && fa == fb } else { false }
+        .Byte(va) -> if b == .Byte(vb) { va == vb } else { false }
+    }
+}
+
+ast_equal_expr_pair: fn(t1: ASTTables, a: ExprPair, t2: ASTTables, b: ExprPair) -> Bool {
+    ast_expr_equal(t1, a.key, t2, b.key) && ast_expr_equal(t1, a.value, t2, b.value)
+}
+
+ast_equal_call_arg: fn(t1: ASTTables, a: CallArg, t2: ASTTables, b: CallArg) -> Bool {
+    a.convention == b.convention && ast_expr_equal(t1, a.expr, t2, b.expr) && a.span == b.span && a.label == b.label && a.spread == b.spread && a.mark == b.mark
+}
+
+ast_equal_call: fn(t1: ASTTables, a: Call, t2: ASTTables, b: Call) -> Bool {
+    if a.name != b.name || a.name_span != b.name_span || a.type_args != b.type_args || a.args.len() != b.args.len() { return false }
+    loop i in 0..<a.args.len() {
+        if !ast_equal_call_arg(t1, a.args[i], t2, b.args[i]) { return false }
+    }
+    true
+}
+
+ast_equal_expr_field: fn(t1: ASTTables, a: ExprField, t2: ASTTables, b: ExprField) -> Bool {
+    a.name == b.name && a.name_span == b.name_span && ast_expr_equal(t1, a.value, t2, b.value)
+}
+
+ast_equal_typed_lit_body: fn(t1: ASTTables, a: TypedLitBody, t2: ASTTables, b: TypedLitBody) -> Bool {
+    if a == {
+        .Fields(fa) -> {
+            if b == .Fields(fb) {
+                if fa.len() != fb.len() { return false }
+                loop i in 0..<fa.len() {
+                    if !ast_equal_expr_field(t1, fa[i], t2, fb[i]) { return false }
+                }
+                return true
+            }
+            false
+        }
+        .Elements(ea) -> if b == .Elements(eb) { ast_equal_expr_list(t1, ea[0..<ea.len()], t2, eb[0..<eb.len()]) } else { false }
+        .Entries(ea) -> {
+            if b == .Entries(eb) {
+                if ea.len() != eb.len() { return false }
+                loop i in 0..<ea.len() {
+                    if !ast_equal_expr_pair(t1, ea[i], t2, eb[i]) { return false }
+                }
+                return true
+            }
+            false
+        }
+        .Value(va) -> if b == .Value(vb) { ast_expr_equal(t1, va, t2, vb) } else { false }
+        .ByteText(pa) -> if b == .ByteText(pb) { pa == pb } else { false }
+        .Empty -> b == .Empty
+    }
+}
+
+ast_equal_enum_lit_arg: fn(t1: ASTTables, a: EnumLitArg, t2: ASTTables, b: EnumLitArg) -> Bool {
+    if a == {
+        .Positional(va) -> if b == .Positional(vb) { ast_expr_equal(t1, va, t2, vb) } else { false }
+        .Named(la, ea) -> if b == .Named(lb, eb) { la == lb && ast_expr_equal(t1, ea, t2, eb) } else { false }
+    }
+}
+
+ast_equal_or_fallback: fn(t1: ASTTables, a: OrFallback, t2: ASTTables, b: OrFallback) -> Bool {
+    if a == {
+        .Value(va) -> if b == .Value(vb) { ast_expr_equal(t1, va, t2, vb) } else { false }
+        .Block(ba, va, sa) -> if b == .Block(bb, vb, sb) {
+            sa == sb && ast_equal_stmt_list(t1, ba[0..<ba.len()], t2, bb[0..<bb.len()]) && ast_equal_opt_expr(t1, va, t2, vb)
+        } else { false }
+        .Return(va, sa) -> if b == .Return(vb, sb) { sa == sb && ast_equal_opt_expr(t1, va, t2, vb) } else { false }
+        .Panic(sa, aa) -> if b == .Panic(sb, ab) {
+            if sa != sb || aa.len() != ab.len() { return false }
+            loop i in 0..<aa.len() {
+                if !ast_equal_call_arg(t1, aa[i], t2, ab[i]) { return false }
+            }
+            true
+        } else { false }
+        .Break(sa) -> if b == .Break(sb) { sa == sb } else { false }
+        .Continue(sa) -> if b == .Continue(sb) { sa == sb } else { false }
+        .BreakLabel(na, sa) -> if b == .BreakLabel(nb, sb) { na == nb && sa == sb } else { false }
+        .ContinueLabel(na, sa) -> if b == .ContinueLabel(nb, sb) { na == nb && sa == sb } else { false }
+    }
+}
+
+ast_equal_tuple_field: fn(t1: ASTTables, a: TupleField, t2: ASTTables, b: TupleField) -> Bool {
+    a.name == b.name && ast_expr_equal(t1, a.value, t2, b.value)
+}
+
+ast_equal_lambda: fn(t1: ASTTables, a: Lambda, t2: ASTTables, b: Lambda) -> Bool {
+    if a.take_names != b.take_names || a.write_names != b.write_names || a.params != b.params || a.effects != b.effects || a.span != b.span || a.result != b.result {
+        return false
+    }
+    if a.body == {
+        .Expr(ea) -> if b.body == .Expr(eb) { ast_expr_equal(t1, ea, t2, eb) } else { false }
+        .Block(ba) -> if b.body == .Block(bb) { ast_equal_stmt_list(t1, ba[0..<ba.len()], t2, bb[0..<bb.len()]) } else { false }
+    }
+}
+
+ast_equal_ct_value: fn(t1: ASTTables, a: CtValue, t2: ASTTables, b: CtValue) -> Bool {
+    if a == {
+        .Int(va) -> if b == .Int(vb) { va == vb } else { false }
+        .Float(va) -> if b == .Float(vb) { va == vb } else { false }
+        .Bool(va) -> if b == .Bool(vb) { va == vb } else { false }
+        .Char(va) -> if b == .Char(vb) { va == vb } else { false }
+        .Str(va) -> if b == .Str(vb) { va == vb } else { false }
+        .BigInt(va) -> if b == .BigInt(vb) { va == vb } else { false }
+        .Bytes(va) -> if b == .Bytes(vb) { va == vb } else { false }
+        .List(va) -> if b == .List(vb) {
+            if va.len() != vb.len() { return false }
+            loop i in 0..<va.len() { if !ast_equal_ct_value(t1, va[i], t2, vb[i]) { return false } }
+            true
+        } else { false }
+        .Map(va) -> if b == .Map(vb) {
+            if va.len() != vb.len() { return false }
+            loop i in 0..<va.len() { if va[i].key != vb[i].key || !ast_equal_ct_value(t1, va[i].value, t2, vb[i].value) { return false } }
+            true
+        } else { false }
+        .Struct(na, fa) -> if b == .Struct(nb, fb) {
+            if na != nb || fa.len() != fb.len() { return false }
+            loop i in 0..<fa.len() { if fa[i].name != fb[i].name || !ast_equal_ct_value(t1, fa[i].value, t2, fb[i].value) { return false } }
+            true
+        } else { false }
+        .Enum(na, va, aa) -> if b == .Enum(nb, vb, ab) {
+            if na != nb || va != vb || aa.len() != ab.len() { return false }
+            loop i in 0..<aa.len() { if aa[i].label != ab[i].label || !ast_equal_ct_value(t1, aa[i].value, t2, ab[i].value) { return false } }
+            true
+        } else { false }
+        .Present(va) -> if b == .Present(vb) { ast_equal_ct_value(t1, va, t2, vb) } else { false }
+        .Failed(ra) -> if b == .Failed(rb) {
+            if ra == {
+                .Clean(ta) -> if rb == .Clean(tb) { ta == tb } else { false }
+                .Told(va) -> if rb == .Told(vb) { ast_equal_ct_value(t1, va, t2, vb) } else { false }
+            }
+        } else { false }
+        .Unit -> b == .Unit
+        .Closure(ca) -> if b == .Closure(cb) {
+            if !ast_equal_lambda(t1, ca.lambda, t2, cb.lambda) || ca.return_type != cb.return_type || ca.opaque != cb.opaque || ca.captured.len() != cb.captured.len() { return false }
+            loop i in 0..<ca.captured.len() {
+                if ca.captured[i].name != cb.captured[i].name || !ast_equal_ct_value(t1, ca.captured[i].value, t2, cb.captured[i].value) { return false }
+            }
+            true
+        } else { false }
+    }
+}
+
+ast_equal_opt_ct_value: fn(t1: ASTTables, a: CtValue?, t2: ASTTables, b: CtValue?) -> Bool {
+    if a == .Val(va) && b == .Val(vb) { return ast_equal_ct_value(t1, va, t2, vb) }
+    a == None && b == None
+}
+
+ast_equal_pipe_step: fn(t1: ASTTables, a: PipeStep, t2: ASTTables, b: PipeStep) -> Bool {
+    a.name == b.name && ast_expr_equal(t1, a.value, t2, b.value) && a.reads == b.reads && a.span == b.span
+}
+
+ast_equal_marker_call_arg: fn(t1: ASTTables, a: MarkerCallArg, t2: ASTTables, b: MarkerCallArg) -> Bool {
+    if a == {
+        .Expr(ea) -> if b == .Expr(eb) { ast_expr_equal(t1, ea, t2, eb) } else { false }
+        .EffectRow(ea, sa) -> if b == .EffectRow(eb, sb) { ea == eb && sa == sb } else { false }
+    }
+}
+
+ast_equal_marker: fn(t1: ASTTables, a: Marker, t2: ASTTables, b: Marker) -> Bool {
+    if a.name != b.name || a.negated != b.negated || a.name_span != b.name_span || a.arg_labels != b.arg_labels || a.span != b.span || a.inside != b.inside || a.required != b.required || a.args.len() != b.args.len() {
+        return false
+    }
+    loop i in 0..<a.args.len() {
+        if !ast_equal_marker_call_arg(t1, a.args[i], t2, b.args[i]) { return false }
+    }
+    ast_equal_opt_ct_value(t1, a.ct, t2, b.ct)
+}
+
+ast_equal_bind_pattern: fn(t1: ASTTables, a: BindPattern, t2: ASTTables, b: BindPattern) -> Bool {
+    if a == {
+        .Struct(na, sa, fa, ra, spa) -> if b == .Struct(nb, sb, fb, rb, spb) { na == nb && sa == sb && fa == fb && ra == rb && spa == spb } else { false }
+        .List(ea, sa) -> if b == .List(eb, sb) { ea == eb && sa == sb } else { false }
+        .Tuple(ea, sa) -> if b == .Tuple(eb, sb) { ea == eb && sa == sb } else { false }
+        .Refutable(pa, fa, na, sa) -> if b == .Refutable(pb, fb, nb, sb) {
+            na == nb && sa == sb && ast_pattern_equal(t1, pa, t2, pb) && ast_equal_or_fallback(t1, fa, t2, fb)
+        } else { false }
+    }
+}
+
+ast_equal_binding: fn(t1: ASTTables, a: Binding, t2: ASTTables, b: Binding) -> Bool {
+    if a.mutable != b.mutable || a.name != b.name || a.name_span != b.name_span || a.sigil_span != b.sigil_span || a.ty != b.ty || a.ty_span != b.ty_span || a.is_comptime != b.is_comptime || a.uninit != b.uninit || a.markers.len() != b.markers.len() {
+        return false
+    }
+    loop i in 0..<a.markers.len() {
+        if !ast_equal_marker(t1, a.markers[i], t2, b.markers[i]) { return false }
+    }
+    pat_ok: if a.pattern == .Val(pa) && b.pattern == .Val(pb) {
+        ast_equal_bind_pattern(t1, pa, t2, pb)
+    } else {
+        a.pattern == None && b.pattern == None
+    }
+    pat_ok && ast_expr_equal(t1, a.init, t2, b.init) && ast_equal_opt_ct_value(t1, a.ct, t2, b.ct)
+}
+
+ast_equal_for_kind: fn(t1: ASTTables, a: ForKind, t2: ASTTables, b: ForKind) -> Bool {
+    if a == {
+        .Range(sa, ea, sta, exa) -> if b == .Range(sb, eb, stb, exb) {
+            exa == exb && ast_expr_equal(t1, sa, t2, sb) && ast_expr_equal(t1, ea, t2, eb) && ast_equal_opt_expr(t1, sta, t2, stb)
+        } else { false }
+        .In(ca, sta, fa) -> if b == .In(cb, stb, fb) {
+            fa == fb && ast_expr_equal(t1, ca, t2, cb) && ast_equal_opt_expr(t1, sta, t2, stb)
+        } else { false }
+        .InMut(ca, sta, fa) -> if b == .InMut(cb, stb, fb) {
+            fa == fb && ast_expr_equal(t1, ca, t2, cb) && ast_equal_opt_expr(t1, sta, t2, stb)
+        } else { false }
+    }
+}
+
+ast_equal_switch_arm: fn(t1: ASTTables, a: SwitchArm, t2: ASTTables, b: SwitchArm) -> Bool {
+    a.span == b.span && a.through == b.through && ast_expr_equal(t1, a.cond, t2, b.cond) && ast_equal_stmt_list(t1, a.body[0..<a.body.len()], t2, b.body[0..<b.body.len()])
+}
+
+ast_equal_task_group_args: fn(t1: ASTTables, a: TaskGroupArgs, t2: ASTTables, b: TaskGroupArgs) -> Bool {
+    ast_equal_opt_expr(t1, a.limit, t2, b.limit) && ast_equal_opt_expr(t1, a.stack, t2, b.stack)
+}
+
+ast_equal_context_field: fn(t1: ASTTables, a: ContextField, t2: ASTTables, b: ContextField) -> Bool {
+    a.name == b.name && a.span == b.span && a.borrowed == b.borrowed && a.mark_span == b.mark_span && ast_expr_equal(t1, a.value, t2, b.value)
+}
+
+ast_equal_pat_slot: fn(t1: ASTTables, a: PatSlot, t2: ASTTables, b: PatSlot) -> Bool {
+    if a == {
+        .Wildcard -> b == .Wildcard
+        .Bind(na, sa) -> if b == .Bind(nb, sb) { na == nb && sa == sb } else { false }
+        .Range(la, ha) -> if b == .Range(lb, hb) { la == lb && ha == hb } else { false }
+        .Nested(pa) -> if b == .Nested(pb) { ast_pattern_equal(t1, pa, t2, pb) } else { false }
+        .Named(fa, fsa, sa) -> if b == .Named(fb, fsb, sb) { fa == fb && fsa == fsb && ast_equal_pat_slot(t1, sa, t2, sb) } else { false }
+        .Rest(sa) -> if b == .Rest(sb) { sa == sb } else { false }
+        .Value(va) -> if b == .Value(vb) { ast_expr_equal(t1, va, t2, vb) } else { false }
+    }
+}
+
+ast_equal_struct_pat_field: fn(t1: ASTTables, a: StructPatField, t2: ASTTables, b: StructPatField) -> Bool {
+    if a == {
+        .Bind(fa, fsa, la, lsa) -> if b == .Bind(fb, fsb, lb, lsb) { fa == fb && fsa == fsb && la == lb && lsa == lsb } else { false }
+        .Value(fa, fsa, va) -> if b == .Value(fb, fsb, vb) { fa == fb && fsa == fsb && ast_expr_equal(t1, va, t2, vb) } else { false }
+        .Nested(fa, fsa, pa) -> if b == .Nested(fb, fsb, pb) { fa == fb && fsa == fsb && ast_pattern_equal(t1, pa, t2, pb) } else { false }
+    }
+}
+
+ast_equal_map_pat_entry: fn(t1: ASTTables, a: MapPatEntry, t2: ASTTables, b: MapPatEntry) -> Bool {
+    a.optional == b.optional && a.span == b.span && ast_expr_equal(t1, a.key, t2, b.key) && ast_equal_pat_slot(t1, a.slot, t2, b.slot)
+}

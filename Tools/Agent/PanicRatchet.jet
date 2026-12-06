@@ -59,35 +59,35 @@ ProvenRow: struct {
 
 phase_sources: fn() -[Exec, IO, Time.Wait]> [String] RatchetError! {
     ^argv: [String]{"git", "ls-files", "--"}
-    loop phase in PHASES -> argv.push("Compiler/{phase}/Source")
-    receipt: process.cmd(argv).stdout(.Capture).stderr(.Capture).run() ?? return Err(RatchetError{message: "cannot run git ls-files: {err}"})
+    loop phase in PHASES { argv.push("Compiler/{phase}/Source") }
+    receipt: process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! return Err(RatchetError{message: "cannot run git ls-files: {err:Debug}"})
     if receipt.code != 0 {
         return Err(RatchetError{message: "git ls-files failed ({receipt.code}): {receipt.errors}"})
     }
     ^paths: [String]{}
     loop path in receipt.output.split("\n") {
-        if path.ends_with(".jet") -> paths.push(path.copy())
+        if path.ends_with(".jet") { paths.push(path.copy()) }
     }
     Ok(paths)
 }
 
 // The byte at `at` of `bytes`, or -1 past either end.
-byte_at: fn(bytes: [U8], at: Int) -> Int Never! {
-    if at < 0 || at >= bytes.len() -> return -1
+byte_at: fn(bytes: [U8], at: Int) -> Int {
+    if at < 0 || at >= bytes.len() { return -1 }
     Int{bytes[at]}
 }
 
 // Blanks `bytes[start..<end]` to spaces, keeping newlines.
-blank: fn(bytes: ^[U8], start: Int, end: Int) Never! {
+blank: fn(bytes: ^[U8], start: Int, end: Int) {
     loop index in start..<end {
-        if index < bytes.len() && bytes[index] != (U8{10}) -> bytes[index] = U8{32}
+        if index < bytes.len() && bytes[index] != (U8{10}) { bytes[index] = U8{32} }
     }
 }
 
 // Whether `fence` backticks start at `at`.
-fence_at: fn(bytes: [U8], at: Int, fence: Int) -> Bool Never! {
+fence_at: fn(bytes: [U8], at: Int, fence: Int) -> Bool {
     loop offset in 0..<fence {
-        if byte_at(bytes, at + offset) != 96 -> return false
+        if byte_at(bytes, at + offset) != 96 { return false }
     }
     true
 }
@@ -97,7 +97,7 @@ fence_at: fn(bytes: [U8], at: Int, fence: Int) -> Bool Never! {
 // fences stay too. A quoted string ends at its line's end at the latest, and
 // `\` escapes the byte after it; a triple-quoted string and a backtick fence
 // run to their close.
-code_bytes: fn(source: String) -> [U8] Never! {
+code_bytes: fn(source: String) -> [U8] {
     ^out: source.bytes()
     ^at: 0
     loop at < out.len() {
@@ -105,42 +105,42 @@ code_bytes: fn(source: String) -> [U8] Never! {
         if {
             code == 47 && byte_at(out, at + 1) == 47 -> {
                 start: at
-                loop at < out.len() && byte_at(out, at) != 10 -> at += 1
-                blank(out, start, at)
+                loop at < out.len() && byte_at(out, at) != 10 { at += 1 }
+                blank(^out, start, at)
             }
             code == 96 -> {
                 ^fence: 0
-                loop byte_at(out, at + fence) == 96 -> fence += 1
+                loop byte_at(out, at + fence) == 96 { fence += 1 }
                 start: at + fence
                 at = start
-                loop at < out.len() && !fence_at(out, at, fence) -> at += 1
-                blank(out, start, at)
+                loop at < out.len() && !fence_at(out, at, fence) { at += 1 }
+                blank(^out, start, at)
                 at += fence
             }
             code == 34 && byte_at(out, at + 1) == 34 && byte_at(out, at + 2) == 34 -> {
                 start: at + 3
                 at = start
                 loop at < out.len() && !(byte_at(out, at) == 34 && byte_at(out, at + 1) == 34 && byte_at(out, at + 2) == 34) {
-                    at += if byte_at(out, at) == 92 -> 2 else -> 1
+                    at += if byte_at(out, at) == 92 { 2 } else { 1 }
                 }
-                blank(out, start, at)
+                blank(^out, start, at)
                 at += 3
             }
             code == 34 -> {
                 start: at + 1
                 at = start
                 loop at < out.len() && byte_at(out, at) != 34 && byte_at(out, at) != 10 {
-                    at += if byte_at(out, at) == 92 -> 2 else -> 1
+                    at += if byte_at(out, at) == 92 { 2 } else { 1 }
                 }
-                blank(out, start, at)
+                blank(^out, start, at)
                 at += 1
             }
             code == 39 && byte_at(out, at + 2) == 39 -> {
-                blank(out, at + 1, at + 2)
+                blank(^out, at + 1, at + 2)
                 at += 3
             }
             code == 39 && byte_at(out, at + 1) == 92 && byte_at(out, at + 3) == 39 -> {
-                blank(out, at + 1, at + 3)
+                blank(^out, at + 1, at + 3)
                 at += 4
             }
             else -> at += 1
@@ -150,44 +150,44 @@ code_bytes: fn(source: String) -> [U8] Never! {
 }
 
 // Whether `code` spells `word` from `at`.
-spells_at: fn(code: [U8], at: Int, word: [U8]) -> Bool Never! {
+spells_at: fn(code: [U8], at: Int, word: [U8]) -> Bool {
     loop offset in 0..<word.len() {
-        if byte_at(code, at + offset) != (Int{word[offset]}) -> return false
+        if byte_at(code, at + offset) != (Int{word[offset]}) { return false }
     }
     true
 }
 
 // Whether `code` is a byte of a name or a member access, so a `panic(` right
 // after it calls another function (`report_panic(`, `self.panic(`).
-name_byte: fn(code: Int) -> Bool Never! {
+name_byte: fn(code: Int) -> Bool {
     (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95 || code == 46
 }
 
 // The message of the stop call whose arguments open at `open` of `line`: the
 // source text from the opening quote of its first argument to the next
 // unescaped quote, or "" when the first argument is no string literal.
-stop_message: fn(line: [U8], open: Int) -> String Never! {
-    if byte_at(line, open) != 34 -> return ""
+stop_message: fn(line: [U8], open: Int) -> String {
+    if byte_at(line, open) != 34 { return "" }
     ^message: [U8]{}
     ^escaped: false
     first: open + 1
     loop at in first..<line.len() {
         byte: line[at]
-        if !escaped && byte == (U8{34}) -> break
+        if !escaped && byte == (U8{34}) { break }
         escaped = !escaped && byte == (U8{92})
         message.push(byte)
     }
-    String.from_bytes(message) ?? ""
+    String.from_bytes(message) !! panic("stop_message: a message cut at an ASCII quote stays UTF-8")
 }
 
 // The message of each process-stopping call on one line, in order: `code` is
 // the line's code (code_bytes) and `line` its source, byte for byte.
-line_stops: fn(code: [U8], line: [U8]) -> [String] Never! {
+line_stops: fn(code: [U8], line: [U8]) -> [String] {
     panic_word: "panic(".bytes()
     unreachable_word: "unreachable(".bytes()
     ^messages: [String]{}
     loop at in 0..<code.len() {
-        if name_byte(byte_at(code, at - 1)) -> next
+        if name_byte(byte_at(code, at - 1)) { skip }
         if spells_at(code, at, panic_word) {
             messages.push(stop_message(line, at + panic_word.len()))
         }
@@ -201,20 +201,20 @@ line_stops: fn(code: [U8], line: [U8]) -> [String] Never! {
 // The message of each process-stopping call in `source`, outside comments,
 // string text and top-level `#Test` blocks (from a `#Test(` line to the next
 // line `}`).
-stop_messages: fn(source: String) -> [String] Never! {
+stop_messages: fn(source: String) -> [String] {
     lines: source.split("\n").to_list()
-    codes: (String.from_bytes(code_bytes(source)) ?? "").split("\n").to_list()
+    codes: (String.from_bytes(code_bytes(source)) !! panic("stop_messages: blanking comments and strings keeps UTF-8 valid")).split("\n").to_list()
     ^messages: [String]{}
     ^in_test: false
     loop index in 0..<lines.len() {
-        code: if index < codes.len() -> codes[index] else -> ""
+        code: if index < codes.len() { codes[index].copy() } else { "" }
         if in_test {
-            if code.starts_with("}}") && code.trim() == "}}" -> in_test = false
-            next
+            if code.starts_with("}}") && code.trim() == "}}" { in_test = false }
+            skip
         }
         if code.starts_with("#Test(") {
             in_test = !code.trim().ends_with("}}")
-            next
+            skip
         }
         messages.extend(line_stops(code.bytes(), lines[index].bytes()))
     }
@@ -224,10 +224,11 @@ stop_messages: fn(source: String) -> [String] Never! {
 // Each phase file's stop messages, for the files that have any.
 live_stops: fn() -[Exec, FS, IO, Time.Wait]> [String:[String]] RatchetError! {
     ^stops: [String:[String]]{}
-    loop path in phase_sources() ?? return Err(err) {
-        source: files.read(path) ?? return Err(RatchetError{message: "cannot read {path}: {err}"})
+    loop path in phase_sources() !! return Err(err) {
+        if !files.is_file(path) { skip }
+        source: files.read(path) !! return Err(RatchetError{message: "cannot read {path}: {err:Debug}"})
         messages: stop_messages(source)
-        if messages.len() > 0 -> stops[path] = messages
+        if messages.len() > 0 { stops[path] = messages }
     }
     Ok(stops)
 }
@@ -236,32 +237,32 @@ live_stops: fn() -[Exec, FS, IO, Time.Wait]> [String:[String]] RatchetError! {
 parse_baseline: fn(text: String) -> [String:Int] RatchetError! {
     ^rows: [String:Int]{}
     loop line in text.split("\n") {
-        if line.trim() == "" -> next
+        if line.trim() == "" { skip }
         cells: line.partition("\t")
-        count: Int.parse(cells.tail) ?? return Err(RatchetError{message: "{BASELINE}: unparsed line `{line}`"})
+        count: Int.parse(cells.tail) !! return Err(RatchetError{message: "{BASELINE}: unparsed line `{line}`"})
         rows[cells.head] = count
     }
     Ok(rows)
 }
 
-render_baseline: fn(counts: [String:Int]) -> String Never! {
+render_baseline: fn(counts: [String:Int]) -> String {
     ^paths: counts.keys().to_list()
     paths.sort()
-    lines: loop path in paths -> "{path}\t{counts.get(path) ?? 0}"
-    if lines.len() == 0 -> return ""
+    lines: [loop path in paths { "{path}\t{counts.get(path) ?? 0}" }]
+    if lines.len() == 0 { return "" }
     "{lines.join("\n")}\n"
 }
 
 // The PROVEN rows of `text`; a line that is no four-cell row with a reason
 // is a problem.
-parse_proven: fn(text: String, problems: ^[String]) -> [ProvenRow] Never! {
+parse_proven: fn(text: String, problems: ^[String]) -> [ProvenRow] {
     ^rows: [ProvenRow]{}
     loop line in text.split("\n") {
-        if line.trim() == "" || line.starts_with("#") -> next
+        if line.trim() == "" || line.starts_with("#") { skip }
         cells: line.split("\t").to_list()
         if cells.len() != 4 || cells[3].trim() == "" {
             problems.push("{PROVEN}: `{line}` is no `path<TAB>message<TAB>file:symbol<TAB>reason` row")
-            next
+            skip
         }
         rows.push(ProvenRow{path: cells[0].copy(), message: cells[1].copy(), citation: cells[2].copy()})
     }
@@ -269,33 +270,33 @@ parse_proven: fn(text: String, problems: ^[String]) -> [ProvenRow] Never! {
 }
 
 // Whether `source` declares `symbol` at the top level.
-declares: fn(source: String, symbol: String) -> Bool Never! {
+declares: fn(source: String, symbol: String) -> Bool {
     loop line in source.split("\n") {
-        if line.starts_with("{symbol}:") || line.starts_with("priv {symbol}:") -> return true
+        if line.starts_with("{symbol}:") || line.starts_with("priv {symbol}:") { return true }
     }
     false
 }
 
 // How many of `path`'s stops in `stops` say `message`.
-stops_saying: fn(stops: [String:[String]], path: String, message: String) -> Int Never! {
+stops_saying: fn(stops: [String:[String]], path: String, message: String) -> Int {
     found: stops.get(path) ?? return 0
     ^count: 0
     loop said in found {
-        if said == message -> count += 1
+        if said == message { count += 1 }
     }
     count
 }
 
 // A line per PROVEN row whose stop or citation does not hold. `cited` maps
 // each cited file that exists to its text.
-proven_problems: fn(rows: [ProvenRow], stops: [String:[String]], cited: [String:String]) -> [String] Never! {
+proven_problems: fn(rows: [ProvenRow], stops: [String:[String]], cited: [String:String]) -> [String] {
     ^problems: [String]{}
     ^seen: [String]{}
     loop row in rows {
         key: "{row.path}\t{row.message}"
         if seen.contains(key) {
             problems.push("{PROVEN}: `{row.message}` in {row.path} is listed twice")
-            next
+            skip
         }
         seen.push(key)
         named: stops_saying(stops, row.path, row.message)
@@ -308,11 +309,11 @@ proven_problems: fn(rows: [ProvenRow], stops: [String:[String]], cited: [String:
         target: row.citation.partition(":")
         if target.head == "" || target.tail == "" {
             problems.push("{PROVEN}: `{row.message}` in {row.path} cites `{row.citation}`, not the `file:symbol` of the check that rules it out")
-            next
+            skip
         }
         source: cited.get(target.head) ?? {
             problems.push("{PROVEN}: `{row.message}` in {row.path} cites {target.head}, which is gone")
-            next
+            skip
         }
         if !declares(source, target.tail) {
             problems.push("{PROVEN}: `{row.message}` in {row.path} cites {target.tail}, which {target.head} does not declare")
@@ -322,7 +323,7 @@ proven_problems: fn(rows: [ProvenRow], stops: [String:[String]], cited: [String:
 }
 
 // Each file's count of the stops in `stops` that no PROVEN row names.
-unproven_counts: fn(stops: [String:[String]], rows: [ProvenRow]) -> [String:Int] Never! {
+unproven_counts: fn(stops: [String:[String]], rows: [ProvenRow]) -> [String:Int] {
     ^counts: [String:Int]{}
     paths: stops.keys().to_list()
     loop path in paths {
@@ -331,17 +332,17 @@ unproven_counts: fn(stops: [String:[String]], rows: [ProvenRow]) -> [String:Int]
         loop message in found {
             ^proven: false
             loop row in rows {
-                if row.path == path && row.message == message -> proven = true
+                if row.path == path && row.message == message { proven = true }
             }
-            if !proven -> count += 1
+            if !proven { count += 1 }
         }
-        if count > 0 -> counts[path] = count
+        if count > 0 { counts[path] = count }
     }
     counts
 }
 
 // A line per file over its baseline row.
-over_rows: fn(counts: [String:Int], baseline: [String:Int]) -> [String] Never! {
+over_rows: fn(counts: [String:Int], baseline: [String:Int]) -> [String] {
     ^paths: counts.keys().to_list()
     paths.sort()
     ^over: [String]{}
@@ -356,7 +357,7 @@ over_rows: fn(counts: [String:Int], baseline: [String:Int]) -> [String] Never! {
 }
 
 // A line per baseline row above its file's live count.
-under_rows: fn(counts: [String:Int], baseline: [String:Int]) -> [String] Never! {
+under_rows: fn(counts: [String:Int], baseline: [String:Int]) -> [String] {
     ^paths: baseline.keys().to_list()
     paths.sort()
     ^under: [String]{}
@@ -371,41 +372,41 @@ under_rows: fn(counts: [String:Int], baseline: [String:Int]) -> [String] Never! 
 }
 
 panic_ratchet_main: fn(write: Bool) -[Exec, FS, IO, Time.Wait]> Int RatchetError! {
-    stops: live_stops() ?? return Err(err)
+    stops: live_stops() !! return Err(err)
     ^problems: [String]{}
     ^proven: [ProvenRow]{}
     if files.is_file(PROVEN) {
-        text: files.read(PROVEN) ?? return Err(RatchetError{message: "cannot read {PROVEN}: {err}"})
-        proven = parse_proven(text, problems)
+        text: files.read(PROVEN) !! return Err(RatchetError{message: "cannot read {PROVEN}: {err:Debug}"})
+        proven = parse_proven(text, ^problems)
     }
     ^cited: [String:String]{}
     loop row in proven {
         file: row.citation.partition(":").head
-        if file == "" || cited.get(file) != None || !files.is_file(file) -> next
-        cited[file] = files.read(file) ?? return Err(RatchetError{message: "cannot read {file}: {err}"})
+        if file == "" || cited.get(file) != None || !files.is_file(file) { skip }
+        cited[file] = files.read(file) !! return Err(RatchetError{message: "cannot read {file}: {err:Debug}"})
     }
     problems.extend(proven_problems(proven, stops, cited))
     counts: unproven_counts(stops, proven)
     seeded: files.is_file(BASELINE)
     ^baseline: [String:Int]{}
     if seeded {
-        text: files.read(BASELINE) ?? return Err(RatchetError{message: "cannot read {BASELINE}: {err}"})
-        baseline = parse_baseline(text) ?? return Err(err)
+        text: files.read(BASELINE) !! return Err(RatchetError{message: "cannot read {BASELINE}: {err:Debug}"})
+        baseline = parse_baseline(text) !! return Err(err)
     }
-    over: if seeded || !write -> over_rows(counts, baseline) else -> [String]{}
+    over: if seeded || !write { over_rows(counts, baseline) } else { [String]{} }
     ^under: [String]{}
     if write && over.len() == 0 && problems.len() == 0 {
-        files.write(BASELINE, render_baseline(counts)) ?? return Err(RatchetError{message: "cannot write {BASELINE}: {err}"})
+        files.write(BASELINE, render_baseline(counts)) !! return Err(RatchetError{message: "cannot write {BASELINE}: {err:Debug}"})
     } else { under = under_rows(counts, baseline) }
     if over.len() == 0 && under.len() == 0 && problems.len() == 0 {
         ^total: 0
-        loop path in counts.keys() -> total += counts.get(path) ?? 0
+        loop path in counts.keys() { total += counts.get(path) ?? 0 }
         print("panic-ratchet: ok ({total} panic or unreachable call(s) in {counts.len()} compiler phase file(s) remain in {BASELINE}; {proven.len()} proven unreachable in {PROVEN})")
         return Ok(0)
     }
-    loop line in over -> term.eprint(line)
-    loop line in under -> term.eprint(line)
-    loop line in problems -> term.eprint(line)
+    loop line in over { term.eprint(line) }
+    loop line in under { term.eprint(line) }
+    loop line in problems { term.eprint(line) }
     term.eprint("panic-ratchet: {over.len()} file(s) over and {under.len()} under their baseline; {problems.len()} PROVEN problem(s)")
     Ok(1)
 }
@@ -416,8 +417,8 @@ run: fn() {
     if args.len() > 0 && !write {
         process.fail(64, "usage: jet Tools/Agent/PanicRatchet.jet [--write]")
     }
-    code: panic_ratchet_main(write) ?? process.fail(1, err.message)
-    if code != 0 -> process.exit(code)
+    code: panic_ratchet_main(write) !! process.fail(1, err.message)
+    if code != 0 { process.exit(code) }
 }
 
 #Test("a stop call counts in code, not in comments, strings after a comment, or other names") {
@@ -444,7 +445,7 @@ run: fn() {
 }
 
 #Test("the baseline only falls") {
-    baseline: parse_baseline("Compiler/JetSema/Source/A.jet\t2\n") ?? panic("parse: {err.message}")
+    baseline: parse_baseline("Compiler/JetSema/Source/A.jet\t2\n") !! panic("parse: {err.message}")
     assert_eq(render_baseline(baseline), "Compiler/JetSema/Source/A.jet\t2\n")
     ^live: [String:Int]{}
     live["Compiler/JetSema/Source/A.jet"] = 3
@@ -452,14 +453,14 @@ run: fn() {
     assert_eq(over_rows(live, baseline).len(), 2)
     live["Compiler/JetSema/Source/A.jet"] = 1
     assert_eq(under_rows(live, baseline).len(), 1)
-    unparsed: parse_baseline("A.jet\tmany\n") ?? [String:Int]{}
+    unparsed: parse_baseline("A.jet\tmany\n") !! [String:Int]{}
     assert_eq(unparsed.len(), 0)
 }
 
 #Test("a proven row names one live stop, cites a declared check, and leaves the count") {
     ^problems: [String]{}
     text: "# a note\nA.jet\tleft\tB.jet:rule\tthe rule rejects it first\nA.jet\tgone\tB.jet:rule\twhy\nA.jet\ttwice\tB.jet:rule\twhy\nA.jet\tleft\tB.jet:rule\twhy\nA.jet\tunknown\tB.jet:missing\twhy\nA.jet\tmoved\tC.jet:rule\twhy\nA.jet\tbare\tB.jet\twhy\nA.jet\tsilent\tB.jet:rule\t \n"
-    rows: parse_proven(text, problems)
+    rows: parse_proven(text, ^problems)
     assert_eq(problems.len(), 1)
     assert_eq(rows.len(), 7)
     ^stops: [String:[String]]{}

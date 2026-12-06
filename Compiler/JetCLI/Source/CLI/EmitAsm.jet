@@ -1,0 +1,465 @@
+// `jet emit --asm <file.jet> [--symbol S]`: compiles the current source to
+// pre-link x86-64 machine code under ordinary build/permission/source-admission
+// rules, never links or executes the application entry, and prints
+// deterministic pre-link assembly mapped to producer-backed Jet source lines.
+use {
+    jet_backend.[
+        X64Jetline,
+        X64JetlineFunction,
+        X64ListingRow,
+        X64ListingSymbol,
+        X64Reloc,
+        X64_RELOC_DATA,
+        X64_RELOC_FUNCTION,
+        X64_RELOC_RUNTIME,
+        X64_RELOC_RUNTIME_DATA,
+        x64_jetline_rows,
+        x64_listing,
+        x64_listing_text,
+        x64_reloc_symbol,
+    ]
+    jet_driver.[
+        JetDriverAuthorizedSourceSnapshot,
+        JetDriverCompileResult,
+        JetDriverIceRow,
+        JetDriverLoweringInputs,
+        JetDriverVerbOutput,
+        JET_DRIVER_EXIT_OK,
+        JET_DRIVER_EXIT_USER_ERROR,
+        jet_driver_entry_root_path,
+        jet_driver_ice_record,
+        jet_driver_is_a11y_lint,
+        jet_driver_present_diagnostics,
+    ]
+    jet_foundation.[
+        CompilerThreads,
+        Diagnostic,
+        build_options_value,
+        diagnostic_from_registry,
+        diagnostic_render_all,
+        symbol_key_names,
+    ]
+    jet_ir.[IRX64Result, IR_INLINE_SITE_WORDS, ir_name, ir_x64_compile_module]
+    cli_files: core.files
+}
+
+// One declared entry-package function recorded before optimization so
+// `--symbol` can distinguish an inlined or optimized-away function from an
+// undeclared symbol without weakening optimization.
+JetCLIEmitAsmDeclared: struct {
+    name: String,
+    key: String,
+    source_file: String,
+    line: Int,
+}
+
+// One decoded pre-link instruction row with its optional relocation symbol and
+// producer-backed Jet source line.
+JetCLIEmitAsmInsn: struct {
+    offset: Int,
+    bytes_hex: String,
+    text: String,
+    line: Int,
+    reloc: String,
+}
+
+// One rendered pre-link function record shared between text and `--json`.
+JetCLIEmitAsmFunction: struct {
+    name: String,
+    identity: String,
+    symbol: String,
+    source_file: String,
+    line: Int,
+    status: String,
+    size: Int,
+    inlined_into: [String],
+    instructions: [JetCLIEmitAsmInsn],
+}
+
+JET_CLI_ASM_HEX_DIGITS: [String]{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"}
+
+jet_cli_emit_asm_hex_byte: fn(byte: U8) -> String {
+    value: Int{byte}
+    "{JET_CLI_ASM_HEX_DIGITS[(value >> 4) & 15]}{JET_CLI_ASM_HEX_DIGITS[value & 15]}"
+}
+
+jet_cli_emit_asm_hex4: fn(value: Int) -> String {
+    d3: JET_CLI_ASM_HEX_DIGITS[(value >> 12) & 15]
+    d2: JET_CLI_ASM_HEX_DIGITS[(value >> 8) & 15]
+    d1: JET_CLI_ASM_HEX_DIGITS[(value >> 4) & 15]
+    d0: JET_CLI_ASM_HEX_DIGITS[value & 15]
+    if value > 0xffff {
+        d5: JET_CLI_ASM_HEX_DIGITS[(value >> 20) & 15]
+        d4: JET_CLI_ASM_HEX_DIGITS[(value >> 16) & 15]
+        return "0x{d5}{d4}{d3}{d2}{d1}{d0}"
+    }
+    "0x{d3}{d2}{d1}{d0}"
+}
+
+jet_cli_emit_asm_bytes_hex: fn(bytes: [U8]) -> String {
+    parts: [loop byte in bytes { jet_cli_emit_asm_hex_byte(byte) }]
+    parts.join(" ")
+}
+
+jet_cli_emit_asm_reloc_target: fn(compiled: IRX64Result, reloc: X64Reloc) -> String {
+    if reloc.kind == {
+        X64_RELOC_FUNCTION -> {
+            if reloc.target >= 0 && reloc.target < compiled.program.functions.len() {
+                return ir_name(compiled.program, compiled.program.functions[reloc.target].name)
+            }
+            if reloc.target >= 0 && reloc.target < compiled.functions.len() {
+                return "{compiled.functions[reloc.target].name}"
+            }
+            "fn#{reloc.target}"
+        }
+        X64_RELOC_DATA -> {
+            if reloc.target >= 0 && reloc.target < compiled.tables.data.len() {
+                section: if compiled.tables.data[reloc.target].read_only { ".rodata" } else { ".data" }
+                return "{section}+{reloc.target}"
+            }
+            ".data+{reloc.target}"
+        }
+        X64_RELOC_RUNTIME | X64_RELOC_RUNTIME_DATA -> x64_reloc_symbol(reloc, compiled.tables.runtime_symbols)
+        else -> ""
+    }
+}
+
+jet_cli_emit_asm_insn_reloc: fn(compiled: IRX64Result, relocs: [X64Reloc], offset: Int, length: Int) -> String {
+    end: offset + length
+    loop reloc in relocs {
+        if reloc.at >= offset && reloc.at < end {
+            return jet_cli_emit_asm_reloc_target(compiled, reloc)
+        }
+    }
+    ""
+}
+
+jet_cli_emit_asm_insn_text: fn(row: X64ListingRow, code_len: Int, reloc_target: String) -> String {
+    if reloc_target == "" { return x64_listing_text(row, 0, code_len) }
+    pad: if row.mnemonic.len() < 6 { " ".repeat(6 - row.mnemonic.len()) } else { "" }
+    jump: row.flow == .Jump || row.flow == .Cond || row.flow == .Loop
+    if jump || row.flow == .Call {
+        return "{row.mnemonic}{pad} <{reloc_target}>"
+    }
+    if row.operands == "" { return "{row.mnemonic}  # <{reloc_target}>" }
+    "{row.mnemonic}{pad} {row.operands}  # <{reloc_target}>"
+}
+
+jet_cli_emit_asm_decode_function: fn(compiled: IRX64Result, row: Int) -> [JetCLIEmitAsmInsn] {
+    func: compiled.functions[row]
+    if func.code.len() == 0 { return [JetCLIEmitAsmInsn]{} }
+    ir_fn: compiled.program.functions[row]
+    ^table: [U8]{}
+    if row < compiled.debug.len() {
+        x64_jetline_rows(^table, compiled.debug[row].lines)
+    }
+    table_end: table.len()
+    lines: X64Jetline{
+        table: table,
+        functions: [X64JetlineFunction]{
+            X64JetlineFunction{
+                low: 0,
+                high: func.code.len(),
+                name: ir_name(compiled.program, ir_fn.name),
+                file: ir_name(compiled.program, ir_fn.source_file),
+                dir: "",
+                decl: ir_fn.line,
+                rows: 0,
+                rows_end: table_end,
+            },
+        },
+        ascending: true,
+    }
+    listed: x64_listing(func.code, 0, lines, 0, [X64ListingSymbol]{}, [Int:String]{})
+    ^insns: [JetCLIEmitAsmInsn]{}
+    loop item in listed {
+        reloc: jet_cli_emit_asm_insn_reloc(compiled, func.relocs, item.offset, item.bytes.len())
+        insns.push(
+            JetCLIEmitAsmInsn{
+                offset: item.offset,
+                bytes_hex: jet_cli_emit_asm_bytes_hex(item.bytes),
+                text: jet_cli_emit_asm_insn_text(item, func.code.len(), reloc),
+                line: item.line,
+                reloc: reloc,
+            },
+        )
+    }
+    insns
+}
+
+// Finds every compiled function in `compiled.program` whose producer-backed
+// `inline_sites` record inlining `wanted` (by exact key or name match).
+jet_cli_emit_asm_inlined_into: fn(compiled: IRX64Result, wanted: String) -> [String] {
+    ^callers: [String]{}
+    texts: compiled.program.names.texts
+    loop caller in compiled.program.functions {
+        count: caller.inline_sites.len() /% IR_INLINE_SITE_WORDS
+        ^matched: false
+        loop site in 0..<count {
+            callee_row: caller.inline_sites[site * IR_INLINE_SITE_WORDS]
+            if callee_row < 0 || callee_row >= compiled.program.functions.len() { skip }
+            callee: compiled.program.functions[callee_row]
+            key: texts[Int{callee.key.id}]
+            if key == wanted || texts[Int{callee.name.id}] == wanted || symbol_key_names(key, wanted) {
+                matched = true
+                break
+            }
+        }
+        caller_key: texts[Int{caller.key.id}]
+        if matched && !callers.contains(caller_key) {
+            callers.push(ir_name(compiled.program, caller.key))
+        }
+    }
+    callers
+}
+
+// Selects compiled function rows for `jet emit --asm`:
+// - Without `--symbol`: every function in the entry package.
+// - With `--symbol`: exact semantic key match first, then entry-package name or
+//   qualified suffix match, then non-entry match. Multiple matches are returned
+//   so the caller reports ambiguity without guessing.
+jet_cli_emit_asm_select: fn(compiled: IRX64Result, package: String, symbol: String?) -> [Int] {
+    prefix: "function:module:{package.len()}:{package}:"
+    texts: compiled.program.names.texts
+    if symbol == .Val(wanted) {
+        ^exact: [Int]{}
+        ^entry_matches: [Int]{}
+        ^other_matches: [Int]{}
+        loop (row, candidate) in compiled.program.functions {
+            key: texts[Int{candidate.key.id}]
+            if key == wanted {
+                exact.push(row)
+                skip
+            }
+            if texts[Int{candidate.name.id}] == wanted || texts[Int{candidate.symbol.id}] == wanted || symbol_key_names(key, wanted) {
+                if key.starts_with(prefix) { entry_matches.push(row) } else { other_matches.push(row) }
+            }
+        }
+        if exact.len() > 0 { return exact }
+        if entry_matches.len() > 0 { return entry_matches }
+        return other_matches
+    }
+    ^selected: [Int]{}
+    loop (row, candidate) in compiled.program.functions {
+        if texts[Int{candidate.key.id}].starts_with(prefix) { selected.push(row) }
+    }
+    selected
+}
+
+jet_cli_emit_asm_declared_matches: fn(declared: [JetCLIEmitAsmDeclared], package: String, wanted: String) -> [Int] {
+    prefix: "function:module:{package.len()}:{package}:"
+    ^exact: [Int]{}
+    ^entry_matches: [Int]{}
+    ^other_matches: [Int]{}
+    loop (row, item) in declared {
+        if item.key == wanted {
+            exact.push(row)
+            skip
+        }
+        if item.name == wanted || symbol_key_names(item.key, wanted) {
+            if item.key.starts_with(prefix) { entry_matches.push(row) } else { other_matches.push(row) }
+        }
+    }
+    if exact.len() > 0 { return exact }
+    if entry_matches.len() > 0 { return entry_matches }
+    other_matches
+}
+
+jet_cli_emit_asm_pad_right: fn(text: String, width: Int) -> String {
+    if text.len() >= width { return "{text}" }
+    "{text}{" ".repeat(width - text.len())}"
+}
+
+jet_cli_emit_asm_render_text: fn(file: String, target: String, profile: String, opt: String, functions: [JetCLIEmitAsmFunction]) -> String {
+    ^lines: [String]{
+        "; stage: pre-link asm",
+        "; file: {file}",
+        "; target: {target}  profile: {profile}  opt: {opt}",
+    }
+    loop func in functions {
+        lines.push("")
+        loc: if func.source_file != "" && func.line > 0 { "{func.source_file}:{func.line}" } else { func.source_file.copy() }
+        lines.push("fn {func.name} [{func.identity}] ({loc}, {func.size} bytes):")
+        if func.status == "inlined" {
+            lines.push("  ; (no standalone instructions; inlined into {func.inlined_into.join(", ")})")
+            skip
+        }
+        if func.status == "optimized_away" || func.instructions.len() == 0 {
+            lines.push("  ; (no standalone instructions; optimized away)")
+            skip
+        }
+        src_name: if func.source_file != "" { func.source_file.copy() } else { file.copy() }
+        ^last_line: -1
+        loop insn in func.instructions {
+            if insn.line > 0 && insn.line != last_line {
+                lines.push("  ; {src_name}:{insn.line}")
+                last_line = insn.line
+            }
+            offset_col: jet_cli_emit_asm_hex4(insn.offset)
+            bytes_col: jet_cli_emit_asm_pad_right(insn.bytes_hex, 21)
+            lines.push("  +{offset_col}  {bytes_col} {insn.text}")
+        }
+    }
+    "{lines.join("\n")}\n"
+}
+
+jet_cli_emit_asm_render_json: fn(file: String, symbol: String?, target: String, profile: String, opt: String, functions: [JetCLIEmitAsmFunction]) -> String {
+    fn_values: [loop func in functions {
+        insn_values: [loop insn in func.instructions { jet_cli_status_object(
+            [JetCLIStatusField]{
+                jet_cli_status_field("offset", jet_cli_status_int(insn.offset)),
+                jet_cli_status_field("bytes", jet_cli_status_text(insn.bytes_hex)),
+                jet_cli_status_field("text", jet_cli_status_text(insn.text)),
+                jet_cli_status_field("line", if insn.line > 0 { jet_cli_status_int(insn.line) } else { JetCLIStatusValue.Null }),
+                jet_cli_status_field("reloc", if insn.reloc != "" { jet_cli_status_text(insn.reloc) } else { JetCLIStatusValue.Null }),
+            },
+        ) }]
+        jet_cli_status_object(
+            [JetCLIStatusField]{
+                jet_cli_status_field("name", jet_cli_status_text(func.name)),
+                jet_cli_status_field("identity", jet_cli_status_text(func.identity)),
+                jet_cli_status_field("symbol", jet_cli_status_text(func.symbol)),
+                jet_cli_status_field("source_file", jet_cli_status_text(func.source_file)),
+                jet_cli_status_field("line", jet_cli_status_int(func.line)),
+                jet_cli_status_field("status", jet_cli_status_text(func.status)),
+                jet_cli_status_field("size", jet_cli_status_int(func.size)),
+                jet_cli_status_field("inlined_into", jet_cli_status_texts(func.inlined_into)),
+                jet_cli_status_field("instructions", jet_cli_status_array(insn_values)),
+            },
+        )
+    }]
+    fields: [JetCLIStatusField]{
+        jet_cli_status_field("tier", jet_cli_status_text("asm")),
+        jet_cli_status_field("stage", jet_cli_status_text("pre-link")),
+        jet_cli_status_field("file", jet_cli_status_text(file)),
+        jet_cli_status_field("symbol", jet_cli_status_optional_text(symbol)),
+        jet_cli_status_field("target", jet_cli_status_text(target)),
+        jet_cli_status_field("abi", jet_cli_status_text("sysv")),
+        jet_cli_status_field("profile", jet_cli_status_text(profile)),
+        jet_cli_status_field("opt", jet_cli_status_text(opt)),
+        jet_cli_status_field("functions", jet_cli_status_array(fn_values)),
+    }
+    "{jet_cli_status_render("emit", true, fields)}\n"
+}
+
+jet_cli_emit_asm_ambiguous: fn(file: String, source: String, symbol: String, candidates: [String], color: Bool, json: Bool) -[FS, Env]> JetDriverVerbOutput {
+    list: candidates.join(", ")
+    report: diagnostic_from_registry("E2104", None, "symbol `{symbol}` in `{file}` is ambiguous ({candidates.len()} candidates: {list})", "`--symbol` requires one unambiguous semantic symbol and never guesses between matches", "pass the exact semantic identity with `--symbol <identity>`")
+    jet_cli_emit_check_failure(file, source, [Diagnostic]{report}, color, json)
+}
+
+jet_cli_emit_asm_missing_symbol: fn(file: String, source: String, symbol: String, color: Bool, json: Bool) -[FS, Env]> JetDriverVerbOutput {
+    report: diagnostic_from_registry("E2104", None, "`{file}` has no symbol named `{symbol}`", "`--symbol` selects a declared function or semantic symbol in the program", "check the spelling, or run `jet emit --asm {file}` without `--symbol` to see every emitted function")
+    jet_cli_emit_check_failure(file, source, [Diagnostic]{report}, color, json)
+}
+
+// `jet emit --asm <file.jet> [--symbol S]` after checking the authorized
+// source snapshot: validates machine/authority rules, lowers and optimizes
+// to pre-link x86-64 machine code without linking or running the entry, and
+// emits deterministic source-mapped assembly (or writes it to `out_file`).
+jet_cli_emit_asm_result: fn(request: JetCLIEmitRequest, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot) -> JetDriverVerbOutput {
+    diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
+    errors: jet_cli_errors(diagnostics)
+    if errors.len() > 0 { return jet_cli_emit_check_failure(request.file, request.source, errors, request.color, request.json) }
+    if result.internal_problem == .Val(problem) { return jet_cli_ice(problem) }
+    if !result.complete { return jet_cli_ice("the Jet compiler stopped before finishing `{request.file}`") }
+    if jet_cli_build_machine_refusal(request.options, request.color) == .Val(refused) { return refused }
+    authority: jet_cli_traced_authority(request.invocation, result)
+    if jet_cli_authority_report(request.file, request.source, request.color, false, authority) == .Val(refusal) {
+        return refusal
+    }
+    ^lints: [Diagnostic]{}
+    loop diagnostic in diagnostics {
+        if !jet_driver_is_a11y_lint(diagnostic.code) { lints.push(diagnostic) }
+    }
+    stderr: if lints.len() > 0 { diagnostic_render_all(request.file, request.source, lints, request.color) } else { "" }
+    checked: inputs.move() ?? return jet_cli_ice("the Jet compiler finished `{request.file}` without its checked functions")
+    // Record checked function identities before IR lowering/optimization so
+    // `--symbol` can report producer-backed inlining or optimization absence.
+    ^declared: [JetCLIEmitAsmDeclared]{}
+    loop func in checked.functions {
+        declared.push(JetCLIEmitAsmDeclared{name: "{func.name}", key: "{func.key}", source_file: "{func.source_file}", line: 0})
+    }
+    runtime_dir: jet_cli_runtime_dir()
+    runtime: jet_cli_runtime_exports(runtime_dir)
+    if runtime.failure == .Val(failure) {
+        return jet_cli_native_report(request.file, "emit --asm", failure, request.color)
+    }
+    ^census: [JetDriverIceRow]{}
+    built: jet_cli_native_program(result, ^^checked, None, request.options, runtime, ^census, request.file, jet_driver_entry_root_path(snapshot))
+    if built.failure == .Val(failure) {
+        return jet_cli_native_report(request.file, "emit --asm", failure, request.color)
+    }
+    threads: CompilerThreads{cap: result.compiler_threads.cap.copy(), cores: result.compiler_threads.cores, memory_available: jet_cli_memory_available()}
+    compiled: ir_x64_compile_module(built.program.move(), threads)
+    loop error in compiled.errors {
+        jet_driver_ice_record(^census, "-", "ir.x64", "select", error)
+    }
+    if census.len() > 0 { return jet_cli_ice_census(request.file, census) }
+    selected: jet_cli_emit_asm_select(compiled, result.package_identity, request.function)
+    ^emitted_functions: [JetCLIEmitAsmFunction]{}
+    if request.function == .Val(wanted) {
+        if selected.len() > 1 {
+            candidates: [loop row in selected { ir_name(compiled.program, compiled.program.functions[row].key) }]
+            return jet_cli_emit_asm_ambiguous(request.file, request.source, wanted, candidates, request.color, request.json)
+        }
+        if selected.len() == 0 {
+            found_declared: jet_cli_emit_asm_declared_matches(declared, result.package_identity, wanted)
+            if found_declared.len() > 1 {
+                candidates: [loop idx in found_declared { "{declared[idx].key}" }]
+                return jet_cli_emit_asm_ambiguous(request.file, request.source, wanted, candidates, request.color, request.json)
+            }
+            if found_declared.len() == 0 {
+                return jet_cli_emit_asm_missing_symbol(request.file, request.source, wanted, request.color, request.json)
+            }
+            item: declared[found_declared[0]]
+            inlined: jet_cli_emit_asm_inlined_into(compiled, item.key)
+            status: if inlined.len() > 0 { "inlined" } else { "optimized_away" }
+            emitted_functions.push(
+                JetCLIEmitAsmFunction{
+                    name: "{item.name}",
+                    identity: "{item.key}",
+                    symbol: "",
+                    source_file: "{item.source_file}",
+                    line: item.line,
+                    status: status,
+                    size: 0,
+                    inlined_into: inlined,
+                    instructions: [JetCLIEmitAsmInsn]{},
+                },
+            )
+        }
+    }
+    loop row in selected {
+        ir_fn: compiled.program.functions[row]
+        x64_fn: compiled.functions[row]
+        inlined: if x64_fn.code.len() == 0 { jet_cli_emit_asm_inlined_into(compiled, compiled.program.names.texts[Int{ir_fn.key.id}]) } else { [String]{} }
+        status: if {
+            x64_fn.code.len() > 0 -> "emitted"
+            inlined.len() > 0 -> "inlined"
+            else -> "optimized_away"
+        }
+        emitted_functions.push(
+            JetCLIEmitAsmFunction{
+                name: ir_name(compiled.program, ir_fn.name),
+                identity: ir_name(compiled.program, ir_fn.key),
+                symbol: "{x64_fn.name}",
+                source_file: ir_name(compiled.program, ir_fn.source_file),
+                line: ir_fn.line,
+                status: status,
+                size: x64_fn.code.len(),
+                inlined_into: inlined,
+                instructions: jet_cli_emit_asm_decode_function(compiled, row),
+            },
+        )
+    }
+    target: if request.options.output_triple != "" { request.options.output_triple.copy() } else { "x86_64-linux" }
+    profile: if request.options.profile != "" { request.options.profile.copy() } else { "default" }
+    opt: build_options_value(request.options, "optimize")
+    rendered: if request.json { jet_cli_emit_asm_render_json(request.file, request.function, target, profile, opt, emitted_functions) } else { jet_cli_emit_asm_render_text(request.file, target, profile, opt, emitted_functions) }
+    if request.out_file == .Val(out_path) {
+        cli_files.write(out_path, rendered) !! return jet_cli_report_output("", "E2105", "couldn't write `{out_path}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "check the output path and permissions, then run the command again", request.color, JET_DRIVER_EXIT_USER_ERROR)
+        return JetDriverVerbOutput{stdout: "", stderr: stderr, exit_code: JET_DRIVER_EXIT_OK}
+    }
+    JetDriverVerbOutput{stdout: rendered, stderr: stderr, exit_code: JET_DRIVER_EXIT_OK}
+}

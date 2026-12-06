@@ -10,9 +10,9 @@ use {
 impl Theme {
     // `env.dev: 2 new, 3 cached, 1 repaired · download 1.5 MB · on disk
     // 4.2 MB · about 3s`. A cached-only plan says `no download` and no time.
-    render_download_summary: fn(label: String, plan: DownloadPlan) -> String Never! {
+    render_download_summary: fn(label: String, plan: DownloadPlan) -> String {
         download: if plan.download_bytes == {
-            .Val(bytes) -> if bytes == 0 -> "no download" else -> "download {terminal_human_size(bytes)}"
+            .Val(bytes) -> if bytes == 0 { "no download" } else { "download {terminal_human_size(bytes)}" }
             .None -> "download unknown"
         }
         disk: if plan.disk_bytes == {
@@ -28,7 +28,7 @@ impl Theme {
         "{label}: {plan.new} new, {plan.cached} cached, {plan.repaired} repaired · {download} · on disk {disk}{estimate}"
     }
 
-    download_plan_table: fn(self, plan: DownloadPlan) -[IO, Time.Wait]> Never! {
+    download_plan_table: fn(self, plan: DownloadPlan) -[IO, Time.Wait, State]> {
         self.detail("package                                  state     download   on disk")
         loop item in plan.items {
             state: if item.state == {
@@ -51,9 +51,9 @@ impl Theme {
     // Confirm the first acquisition for an environment. The closure is
     // already resolved, so the gate reports trusted plan facts before any
     // payload is fetched.
-    confirm_download: fn(self, label: String, plan: DownloadPlan, explain: Bool, assume_yes: Bool) -[IO, Time.Wait]> Bool Never! {
+    confirm_download: fn(self, label: String, plan: DownloadPlan, explain: Bool, assume_yes: Bool) -[IO, Time.Wait, Context.Read, State]> Bool {
         summary: Theme.render_download_summary(label, plan)
-        if explain -> self.download_plan_table(plan)
+        if explain { self.download_plan_table(plan) }
         if assume_yes || plan.new + plan.repaired == 0 {
             self.status(summary)
             return true
@@ -63,31 +63,31 @@ impl Theme {
             return false
         }
         terminal_write_output("  {self.gutter()}  {summary} - Continue? [Y/n] ")
-        answer: term.readline() ?? {
+        answer: term.readline() !! {
             self.status("download canceled.")
             return false
         }
         reply: answer.trim().to_lower()
         apply: reply == "" || reply == "y" || reply == "yes"
-        if !apply -> self.status("download canceled.")
+        if !apply { self.status("download canceled.") }
         apply
     }
 }
 
 impl ByteProgress {
     // The Store progress sink that drives this ledger.
-    handle: fn(self) -> ProgressHandle Never! {
-        progress: ByteProgress{state: self.state}
+    handle: fn(self) -> ProgressHandle {
+        progress: ByteProgress{state: self.state.copy()}
         ProgressHandle{
-            discovered_bytes: fn(bytes: Int) -[IO, Env, Time.Wait]> { progress.discovered_bytes(bytes) },
-            transferred_bytes: fn(bytes: Int) -[IO, Env, Time.Wait]> { progress.transferred_bytes(bytes) },
-            phase: fn(phase: String) -[IO, Env, Time.Wait]> { progress.phase(phase) },
-            object_progress: fn(done: Int, total: Int) -[IO, Env, Time.Wait]> { progress.object_progress(done, total) },
+            discovered_bytes: fn(bytes: Int) -[IO, Env, Time.Wait, State]> { progress.discovered_bytes(bytes) },
+            transferred_bytes: fn(bytes: Int) -[IO, Env, Time.Wait, State]> { progress.transferred_bytes(bytes) },
+            phase: fn(phase: String) -[IO, Env, Time.Wait, State]> { progress.phase(phase) },
+            object_progress: fn(done: Int, total: Int) -[IO, Env, Time.Wait, State]> { progress.object_progress(done, total) },
         }
     }
 }
 
 impl LiveRegion {
     // The sink a provider reports byte and object progress through.
-    progress_handle: fn(self) -> ProgressHandle Never! { self.progress.handle() }
+    progress_handle: fn(self) -> ProgressHandle { self.progress.handle() }
 }

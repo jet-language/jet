@@ -23,19 +23,19 @@ QueryEngine: struct<T> {
 
     new: fn() -> QueryEngine<T> { QueryEngine<T>{memos: [Key:Memo<T>]{}, revision: 0} }
 
-    put: fn(^self, key: Key, value: T, deps: [Key]) {
-        self.memos[key] = Memo<T>{_value: value, deps: deps, rev: self.revision}
+    put: fn(^self, memo_key: Key, value: T, deps: [Key]) {
+        self.memos[memo_key] = Memo<T>{_value: value.copy(), deps: deps.copy(), rev: self.revision}
     }
 
-    memo_key_valid: fn(self, key: Key, depth: Int) -> Bool {
-        if depth > 8 -> return false
-        entry: self.memos.get(key) ?? return false
-        self.memo_entry_valid(entry, depth + 1)
+    memo_key_valid: fn(self, memo_key: Key, level: Int) -> Bool {
+        if level > 8 { return false }
+        entry: self.memos.get(memo_key) ?? return false
+        self.memo_entry_valid(entry, level + 1)
     }
 
-    memo_entry_valid: fn(self, entry: Memo<T>, depth: Int) -> Bool {
+    memo_entry_valid: fn(self, entry: Memo<T>, level: Int) -> Bool {
         loop dep in entry.deps {
-            if !self.memo_key_valid(dep, depth) -> return false
+            if !self.memo_key_valid(dep, level) { return false }
         }
         entry.rev <= self.revision
     }
@@ -54,7 +54,7 @@ GCState: struct<O> {
     new: fn() -> GCState<O> { GCState<O>{entries: [U64:GCEntry<O>]{}} }
 
     insert: fn(^self, id: U64, object: O) {
-        self.entries[id] = GCEntry<O>{_object: object, _marked: false}
+        self.entries[id] = GCEntry<O>{_object: object.copy(), _marked: false}
     }
 
     count: fn(self) -> Int { self.entries.len() }
@@ -70,7 +70,7 @@ Tree: struct<T> {
 
     count: fn(self) -> Int {
         ^total: 1
-        loop child in self.children -> total += child.count()
+        loop child in self.children { total += child.count() }
         total
     }
 }
@@ -79,12 +79,12 @@ depth: fn<T>(tree: Tree<T>) -> Int {
     ^best: 0
     loop child in tree.children {
         d: depth<T>(child)
-        if d > best -> best = d
+        if d > best { best = d }
     }
     best + 1
 }
 
-key: fn(name: String, rev: Int) -> Key { Key{subject: Subject{name: name}, rev: rev} }
+key: fn(name: String, rev: Int) -> Key { Key{subject: Subject{name: name.copy()}, rev: rev} }
 
 run: fn() {
     empty: QueryEngine<Int>.new()
@@ -100,7 +100,7 @@ run: fn() {
     state.insert(U64{2}, GCTestObject{_n: 4})
     print(state.count())
     leaf: Tree<String>{_value: "b", children: [Tree<String>]{}}
-    middle: Tree<String>{_value: "m", children: [Tree<String>]{leaf}}
+    middle: Tree<String>{_value: "m", children: [Tree<String>]{leaf.copy()}}
     root: Tree<String>{_value: "a", children: [Tree<String>]{middle, leaf.copy()}}
     print(root.count())
     print(depth(root))

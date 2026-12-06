@@ -1,10 +1,10 @@
 package: {
     name: "context_reads"
-    authority: { allow: [IO, Time, Time.Wait] }
+    authority: { allow: [IO, Time] }
 }
 
-// `context.<field>` reads the task context, an implicit input of every
-// function: a read is no effect, so pure (`-[]>`) code reads it too.
+// `context.<field>` reads the task context: a read is the `Context.Read`
+// effect, which needs no grant, so a row names it like any other effect.
 // `context.deadline` is the installed absolute wall-millisecond deadline
 // (`Int?`), None outside every `#Deadline` block; a nested `#Deadline` can
 // only make it earlier, and a task reads the deadline it was spawned under.
@@ -15,12 +15,12 @@ deadline_or_none: fn() -> Int { context.deadline ?? -1 }
 
 on_a_thread: fn() -> Bool { context.thread >= 0 }
 
-has_deadline: fn() -[]> Bool { (context.deadline ?? -1) >= 0 }
+has_deadline: fn() -[Context.Read]> Bool { (context.deadline ?? -1) >= 0 }
 
 // A `#Memo` key holds the context fields the function can read, here
 // `deadline` through deadline_or_none: a call under another deadline runs
 // again rather than answering the result the old deadline gave.
-#Memo deadline_plus: fn(offset: Int) -[]> Int { deadline_or_none() + offset }
+#Memo deadline_plus: fn(offset: Int) -[Context.Read]> Int { deadline_or_none() + offset }
 
 spawn_under_deadline: fn() -> Task<Int> {
     #Deadline(3600s) { return task deadline_or_none() }
@@ -48,7 +48,7 @@ run: fn() {
         print("restored {deadline_or_none() == block}")
     }
     print("after {deadline_or_none()}")
-    inside: spawn_under_deadline()
+    inside: spawn_under_deadline()!
     plain: task deadline_or_none()
     report("task inside", inside)
     report("task outside", plain)
@@ -57,10 +57,10 @@ run: fn() {
         .Ok(value) -> { print("task thread: {value}") }
         .Err(_) -> { print("task thread: failed") }
     }
-    print("pure outside {has_deadline()}")
+    print("row outside {has_deadline()}")
     first: deadline_plus(1)
     #Deadline(3600s) {
-        print("pure inside {has_deadline()}")
+        print("row inside {has_deadline()}")
         inside_plus: deadline_plus(1)
         print("memo inside {inside_plus > 1}")
         print("memo again {deadline_plus(1) == inside_plus}")

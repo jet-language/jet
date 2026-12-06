@@ -5,7 +5,7 @@
 package: {
     name: "process_run_all"
     edition: "2026"
-    authority: { allow: [Exec, IO, FS, Time.Wait] }
+    authority: { allow: [Exec, IO, FS] }
 }
 
 use {
@@ -16,7 +16,7 @@ use {
 show: fn(label: String, result: ProcessReceipt IOError!) {
     if result == {
         .Ok(receipt) -> {
-            print(if receipt.timed_out -> "{label}: timed out" else -> "{label}: exit {receipt.code} out={receipt.output.trim()}")
+            print(if receipt.timed_out { "{label}: timed out" } else { "{label}: exit {receipt.code} out={receipt.output.trim()}" })
         }
         .Err(error) -> print("{label}: {kind(error)}")
     }
@@ -32,8 +32,8 @@ kind: fn(error: IOError) -> String {
 
 run: fn() -[Exec, IO, FS, Env, Time.Wait]> {
     // Later jobs finish first; the results still follow the input.
-    ordered: loop i in 0..<4 -> process.cmd(["sh", "-c", "sleep 0.{4 - i}; echo job {i}; exit {i}"])
-    loop result in process.run_all(ordered, 2) ?? panic("run_all failed") -> show("ordered", result)
+    ordered: [loop i in 0..<4 { process.cmd(["sh", "-c", "sleep 0.{4 - i}; echo job {i}; exit {i}"]) }]
+    loop result in process.run_all(ordered, 2) !! panic("run_all failed") { show("ordered", result) }
 
     // One spec cannot start and one times out; their neighbors still run.
     mixed: [ProcessSpec]{
@@ -41,34 +41,34 @@ run: fn() -[Exec, IO, FS, Env, Time.Wait]> {
         process.cmd(["sleep", "5"]).timeout(200ms),
         process.cmd(["echo", "fine"]),
     }
-    loop result in process.run_all(mixed, 3) ?? panic("run_all failed") -> show("mixed", result)
+    loop result in process.run_all(mixed, 3) !! panic("run_all failed") { show("mixed", result) }
 
     // Every job counts the jobs running when it starts. With jobs = 2 no job
     // ever sees more than 2.
-    dir: files.mkdtemp("run_all") ?? panic("temp dir")
+    dir: files.mkdtemp("run_all") !! panic("temp dir")
     marks: "{dir}/marks"
-    files.create_dir_all(marks) ?? panic("marks dir")
-    counted: loop _ in 0..<6 -> process.cmd(["sh", "-c", "touch {marks}/$$; ls {marks} | wc -l; sleep 0.2; rm {marks}/$$"])
+    files.create_dir_all(marks) !! panic("marks dir")
+    counted: [loop _ in 0..<6 { process.cmd(["sh", "-c", "touch {marks}/$$; ls {marks} | wc -l; sleep 0.2; rm {marks}/$$"]) }]
     ^most: 0
-    loop result in process.run_all(counted, 2) ?? panic("run_all failed") {
-        receipt: result ?? panic("count job failed")
-        seen: receipt.output.trim().to_int() ?? panic("count")
-        if seen > most -> most = seen
+    loop result in process.run_all(counted, 2) !! panic("run_all failed") {
+        receipt: result !! panic("count job failed")
+        seen: receipt.output.trim().to_int() !! panic("count")
+        if seen > most { most = seen }
     }
     print("bound held: {most <= 2}")
 
     // A FIFO rendezvous only completes when both ends run at the same time.
     fifo: "{dir}/meet"
-    process.run_spec(process.cmd(["mkfifo", fifo])) ?? panic("mkfifo")
+    process.run_spec(process.cmd(["mkfifo", fifo.copy()])) !! panic("mkfifo")
     meet: [ProcessSpec]{
         process.cmd(["sh", "-c", "echo hello > {fifo}"]).timeout(5s),
         process.cmd(["cat", fifo]).timeout(5s),
     }
-    loop result in process.run_all(meet, 2) ?? panic("run_all failed") -> show("rendezvous", result)
+    loop result in process.run_all(meet, 2) !! panic("run_all failed") { show("rendezvous", result) }
 
     if process.run_all(ordered, 0) == {
         .Ok(_) -> { print("jobs 0: ran") }
         .Err(error) -> print("jobs 0: {kind(error)}")
     }
-    files.remove_all(dir) ?? panic("cleanup")
+    files.remove_all(dir) !! panic("cleanup")
 }

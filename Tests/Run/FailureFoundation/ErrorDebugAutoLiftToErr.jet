@@ -1,0 +1,124 @@
+// #Error types with explicit impl Debug auto-lift into Err wherever a failure is
+// read as `Err`, without requiring manual `impl Err.From(MyErr)`, while
+// explicit `impl Err.From` still takes precedence when written. Each `lift_*`
+// writes `Err!`, which infers its one failure type; the handlers read it as
+// `Err`.
+
+RawDetail: struct {
+    code: Int,
+}
+
+#[Error, Allow(Jet.UnbuiltCase, "the Debug impl answers for every case; the test raises only `Timeout`")]
+FetchErr: enum {
+    Timeout(RawDetail),
+    Rejected(String),
+
+    impl Display {
+        display: fn(self) -> String { "fetch error" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .Timeout(d) -> "fetch timed out (code {d.code})"
+                .Rejected(msg) -> "fetch rejected: {msg}"
+            }
+        }
+    }
+}
+
+#Error
+ConfigErr: struct {
+    key: String,
+
+    impl Display {
+        display: fn(self) -> String { "config error" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            "missing config key `{self.key}`"
+        }
+    }
+}
+
+#Error
+OverrideErr: enum {
+    Boom,
+
+    impl Display {
+        display: fn(self) -> String { "override error" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            "from debug"
+        }
+    }
+}
+
+impl Err.From(OverrideErr) {
+    from: fn(source: OverrideErr) -> Err {
+        Err("from explicit impl")
+    }
+}
+
+fail_timeout: fn() -> Int FetchErr! {
+    return Err(FetchErr.Timeout(RawDetail{code: 504}))
+}
+
+fail_config: fn() -> Int ConfigErr! {
+    return Err(ConfigErr{key: "PORT"})
+}
+
+fail_override: fn() -> Int OverrideErr! {
+    return Err(OverrideErr.Boom)
+}
+
+lift_timeout: fn() -> Int Err! {
+    fail_timeout()!
+}
+
+lift_config: fn() -> Int Err! {
+    fail_config()!
+}
+
+lift_override: fn() -> Int Err! {
+    fail_override()!
+}
+
+// The failure as the default `Err` reads it.
+as_err_text: fn(error: Err) -> String { error.message.copy() }
+
+#Test("an error's Debug text auto-lifts into Err") {
+    r1: lift_timeout() !! {
+        assert_eq(as_err_text(err), "fetch timed out (code 504)")
+        0
+    }
+    assert_eq(r1, 0)
+    r2: lift_config() !! {
+        assert_eq(as_err_text(err), "missing config key `PORT`")
+        0
+    }
+    assert_eq(r2, 0)
+    r3: lift_override() !! {
+        assert_eq(as_err_text(err), "from explicit impl")
+        0
+    }
+    assert_eq(r3, 0)
+}
+
+run: fn() Err! {
+    ^_: lift_timeout() !! {
+        print(as_err_text(err))
+        0
+    }
+    ^_: lift_config() !! {
+        print(as_err_text(err))
+        0
+    }
+    ^_: lift_override() !! {
+        print(as_err_text(err))
+        0
+    }
+}

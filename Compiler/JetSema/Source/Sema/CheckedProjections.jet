@@ -1,5 +1,5 @@
 // Read-only projections of canonical checked reflection and prepared values.
-use jet_foundation.[Item, InternerDelta, Span, TargetLayoutEngine, TComptimeValue, TComptimeReport, TComptimeField, TOriginProjection, Expr, FactRead, Type, comptime_value_remap_types, jet_target_layout_struct_facts_in_module]
+use jet_foundation.[ASTTables, ExprNode, FactRead, Interner, InternerDelta, Item, NameTable, Span, TComptimeField, TComptimeReport, TComptimeValue, TOriginProjection, TYPE_ID_INT, TargetLayoutEngine, Type, TypeID, TypeView, ast_expr_comptime_name, ast_expr_copy, ast_expr_field, ast_expr_kind, ast_expr_paren, ast_expr_place, ast_over_expr_comptime_name, ast_over_expr_copy, ast_over_expr_field, ast_over_expr_ident, ast_over_expr_kind, ast_over_expr_paren, ast_over_expr_place, comptime_value_remap_types, interner, jet_target_layout_struct_facts_in_module, types_make, types_view]
 
 SemaLayoutProjectionRow: struct {
     name: String,
@@ -8,88 +8,109 @@ SemaLayoutProjectionRow: struct {
 }
 
 // `module_index` is the row in `registration` of the module whose `items`
-// these are; it qualifies each layout field's TypeId.
+// these are; it qualifies each layout field's Type.
 sema_checked_layout_items: fn(registration: SemaRegistrationGraph, types: ^[InternerDelta], module_index: Int, items: [Item], engine: TargetLayoutEngine, module_identity: String, rows: ^[SemaLayoutProjectionRow]) {
     loop item in items {
         if item == {
             .Struct(definition) -> {
-                rows.push(SemaLayoutProjectionRow{name: definition.name, span: definition.name_span, value: sema_comptime_reflection_struct_layout(registration, types, module_index, definition, engine, jet_target_layout_struct_facts_in_module(engine, definition, module_identity))})
+                in_module: jet_target_layout_struct_facts_in_module(registration.interner, ^types, engine, definition, module_identity)
+                rows.push(SemaLayoutProjectionRow{name: sema_graph_name_text(registration, definition.name), span: definition.name_span, value: sema_comptime_reflection_struct_layout(registration.modules[module_index].program.tables, registration, ^types, module_index, definition, engine, in_module)})
             }
             .Enum(definition) -> {
-                rows.push(SemaLayoutProjectionRow{name: definition.name, span: definition.name_span, value: sema_comptime_reflection_enum_layout(registration, types, module_index, definition, engine, module_identity)})
+                rows.push(SemaLayoutProjectionRow{name: sema_graph_name_text(registration, definition.name), span: definition.name_span, value: sema_comptime_reflection_enum_layout(registration, ^types, module_index, definition, engine, module_identity)})
             }
-            .CodeModule(definition) -> {
+            .Module(definition) -> {
                 if definition.body == .Val(body) {
-                    sema_checked_layout_items(registration, types, module_index, body, engine, module_identity, rows)
+                    sema_checked_layout_items(registration, ^types, module_index, body, engine, module_identity, ^rows)
                 }
             }
-            .GenericModule(definition) -> {
-                sema_checked_layout_items(registration, types, module_index, definition.body, engine, module_identity, rows)
-            }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
 
 // The layout of each struct and enum `items` declares. The graph is
-// read-only here, so a TypeId of a type it has no row for keeps no handle
+// read-only here, so a Type of a type it has no row for keeps no handle
 // (sema_comptime_reflection_dropped_types).
 sema_checked_layout_projections: fn(registration: SemaRegistrationGraph, module_index: Int, items: [Item], engine: TargetLayoutEngine, module_identity: String) -> [SemaLayoutProjectionRow] {
     ^rows: [SemaLayoutProjectionRow]{}
     ^types: [InternerDelta]{}
-    sema_checked_layout_items(registration, types, module_index, items, engine, module_identity, rows)
-    dropped: sema_comptime_reflection_dropped_types(types)
+    sema_checked_layout_items(registration, ^types, module_index, items, engine, module_identity, ^rows)
+    dropped: sema_comptime_reflection_dropped_types(^types)
     if dropped.types.len() > 0 {
-        loop index in 0..<rows.len() -> comptime_value_remap_types(rows[index].value, dropped)
+        loop index in 0..<rows.len() { comptime_value_remap_types(^rows[index].value, dropped) }
     }
     rows
 }
 
-sema_origin_optional_int: fn(value: Int?) -> TComptimeValue Never! {
-    if value == .Val(number) -> TComptimeValue.Present{value: TComptimeValue.Int{value: number}} else -> TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Option{inner: Type.Int}}}
+sema_origin_optional_int: fn(type_table: Interner, type_delta: ^[InternerDelta], value: Int?) -> TComptimeValue {
+    if value == .Val(number) { TComptimeValue.Present{value: TComptimeValue.Int{value: number}} } else { TComptimeValue.Failed{report: TComptimeReport.Clean{ty: types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_INT})}} }
 }
 
 // Moved/untracked locals answer None; a readable tracked origin retains its
 // actual source site.
-sema_fact_local_origin: fn(origin: SemaOriginFact?) -> TComptimeValue Never! {
-    fact: origin ?? return TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Option{inner: Type.Named{name: "OriginInfo"}}}}
+sema_fact_local_origin: fn(type_table: Interner, type_delta: ^[InternerDelta], origin: SemaOriginFact?) -> TComptimeValue {
+    named_id: types_make(type_table, ^type_delta, TypeView.Named{name: "OriginInfo"})
+    fact: origin.copy() ?? return TComptimeValue.Failed{report: TComptimeReport.Clean{ty: types_make(type_table, ^type_delta, TypeView.Option{inner: named_id})}}
     TComptimeValue.Present{
         value: TComptimeValue.Struct{
             type_name: "OriginInfo",
             fields: [TComptimeField]{
                 TComptimeField{name: "tracked", value: TComptimeValue.Bool{value: true}},
                 TComptimeField{name: "source", value: TComptimeValue.Present{value: TComptimeValue.String{value: fact.source}}},
-                TComptimeField{name: "line", value: sema_origin_optional_int(fact.line)},
-                TComptimeField{name: "column", value: sema_origin_optional_int(fact.column)},
+                TComptimeField{name: "line", value: sema_origin_optional_int(type_table, ^type_delta, fact.line)},
+                TComptimeField{name: "column", value: sema_origin_optional_int(type_table, ^type_delta, fact.column)},
                 TComptimeField{name: "ambiguity", value: TComptimeValue.Bool{value: false}},
             },
         },
     }
 }
 
-sema_origin_unwrap: fn(expression: Expr) -> Expr Never! {
-    if expression == {
-        .Paren(inner, _, _) | .Copy(inner, _, _) | .Place(inner, _, _, _) -> sema_origin_unwrap(inner)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> expression
+sema_origin_unwrap: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> ExprNode {
+    if ast_over_expr_kind(tables, own, expression) == {
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expression)
+            inner: paren_view.value
+            sema_origin_unwrap(tables, own, inner)
+        }
+        .Copy -> {
+            copy_view: ast_over_expr_copy(tables, own, expression)
+            inner: copy_view.value
+            sema_origin_unwrap(tables, own, inner)
+        }
+        .Place -> {
+            place_view: ast_over_expr_place(tables, own, expression)
+            inner: place_view.value
+            sema_origin_unwrap(tables, own, inner)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> expression
     }
 }
 
-sema_origin_prepared_projection: fn(expression: Expr, ty: Type, value: TComptimeValue, context: ^SemaCheckContext) Never! {
-    if ty != (Type.Option{inner: Type.Named{name: "OriginInfo"}}) {
+sema_origin_prepared_projection: fn(type_delta: [InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, ty: TypeID, value: TComptimeValue, context: ^SemaCheckContext) {
+    is_origin_opt: if types_view(type_table, type_delta, ty) == .Option(inner) { types_view(type_table, type_delta, inner) == TypeView.Named{name: "OriginInfo"} } else { false }
+    if !is_origin_opt {
         return
     }
-    init: sema_origin_unwrap(expression)
-    if init == {
-        .Field(base, member, span, _) -> {
-            if sema_fact_read_kind(member) != Val(FactRead.Origin) {
+    init: sema_origin_unwrap(tables, own, expression)
+    if ast_over_expr_kind(tables, own, init) == {
+        .Field -> {
+            field_view: ast_over_expr_field(tables, own, init)
+            base: field_view.base
+            member: field_view.member
+            span: field_view.span
+            if sema_fact_read_kind(sema_check_name_text(ast_names, context, member)) != Val(FactRead.Origin) {
                 return
             }
-            receiver: if sema_origin_unwrap(base) == .Ident(name, _, _) -> name else -> "value"
-            context.origin_facts.push(TOriginProjection{receiver: Val(receiver), span: span, value: value})
+            unwrapped: sema_origin_unwrap(tables, own, base)
+            receiver: if ast_over_expr_kind(tables, own, unwrapped) == .Ident { sema_check_name_text(ast_names, context, ast_over_expr_ident(tables, own, unwrapped).name) } else { "value" }
+            context.origin_facts.push(TOriginProjection{receiver: Val(receiver), span: span, value: value.copy()})
         }
-        .ComptimeName(_, span, _, _) -> {
-            context.origin_facts.push(TOriginProjection{receiver: None, span: span, value: value})
+        .ComptimeName -> {
+            comptime_name_view: ast_over_expr_comptime_name(tables, own, init)
+            span: comptime_name_view.span
+            context.origin_facts.push(TOriginProjection{receiver: None, span: span, value: value.copy()})
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .Paren | .Pipe | .TypeValue -> {}
     }
 }

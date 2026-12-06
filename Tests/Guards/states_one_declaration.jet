@@ -1,0 +1,70 @@
+// `States` names one declaration: the struct in Core/States/States.jet that
+// reads a `States{…}` member. A Prelude or Core source that declares another
+// item named `States` (a struct, enum, trait, union, module or function) fails
+// here, and so does a Prelude bare name for `States` that reads anything else.
+// Component tests (a `Tests` folder) and build output are left out.
+use sod_files: core.files
+
+SOD_ROOTS: [String]{"Compiler/Prelude", "Core"}
+
+SOD_SKIPPED: [String]{"Tests", ".jet", "target", "node_modules"}
+
+SOD_HOME: "Core/States/States.jet"
+
+SOD_KINDS: [String]{"struct", "enum", "trait", "union", "module", "fn"}
+
+sod_walk: fn(path: String, out: ^[String]) {
+    if !sod_files.is_dir(path) {
+        if path.ends_with(".jet") { out.push(path.copy()) }
+        return
+    }
+    loop child in (sod_files.list_dir(path) !! panic("list {path}: {err}")) {
+        if !SOD_SKIPPED.contains(child.name) { sod_walk(child.path, ^out) }
+    }
+}
+
+// The lines of `source` that declare an item named `States`.
+sod_declarations: fn(source: String) -> Int {
+    ^count: 0
+    loop line in source.lines() {
+        rest: line.trim().removeprefix("pub ").trim()
+        if !rest.starts_with("States:") { skip }
+        after: rest.removeprefix("States:").trim()
+        loop kind in SOD_KINDS {
+            if after == kind || after.starts_with("{kind} ") || after.starts_with("{kind}(") || after.starts_with("{kind}<") {
+                count += 1
+                break
+            }
+        }
+    }
+    count
+}
+
+#Test("States names one Core declaration") {
+    guards_enter_root()
+    ^sources: [String]{}
+    loop root in SOD_ROOTS { sod_walk(root, ^sources) }
+    assert(sources.len() > 100, "the census found only {sources.len()} Jet sources")
+    ^found: [String]{}
+    loop path in sources {
+        count: sod_declarations(sod_files.read(path) !! panic("read {path}: {err}"))
+        if count > 0 { found.push("{path}: {count}") }
+    }
+    assert_eq(found.join("\n"), "{SOD_HOME}: 1")
+    prelude: sod_files.read("Compiler/Prelude/Core/prelude.jet") !! panic("read the Core prelude: {err}")
+    ^aliases: [String]{}
+    loop line in prelude.lines() {
+        if line.trim().starts_with("States:") { aliases.push(line.trim()) }
+    }
+    assert_eq(aliases.join("\n"), "States: states.States")
+}
+
+#Test("the States census reads declarations, not uses") {
+    assert_eq(sod_declarations("States: struct {{\n"), 1)
+    assert_eq(sod_declarations("    pub States: enum {{\n"), 1)
+    assert_eq(sod_declarations("States: fn() -> Int {{\n"), 1)
+    assert_eq(sod_declarations("States: states.States\n"), 0)
+    assert_eq(sod_declarations("TypeStates: struct {{\n"), 0)
+    assert_eq(sod_declarations("    States{{ Draft -> Done; Done }}\n"), 0)
+    assert_eq(sod_declarations("    states: [States]\n"), 0)
+}

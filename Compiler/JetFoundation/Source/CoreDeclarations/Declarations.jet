@@ -1,15 +1,20 @@
 // What Compiler/Prelude/Core.rows declares, read while the compiler builds
 // (CORE_DECLARATIONS): its closed line grammar of `bootstrap`, `root_types`,
-// `namespace_only`, `error_types`, `format_row`, `source_module` and `module`
+// `namespace_only`, `toolchain_only`, `error_types`, `format_row`,
+// `source_module` and `module`
 // lines, the private parts of Compiler/Prelude/CoreSourceParts.tsv and the
 // runtime units (`Core/<area>/Runtime/**/<Unit>.jet`). The Core tables
 // (CORE_SOURCE_OWNED_ROWS, CORE_MODULE_EXPORTS, CORE_ENUM_CASE_ROWS,
 // CORE_MODULE_DECLARATIONS) are computed from it; nothing else in the compiler
-// reads Core.rows.
+// reads Core.rows. Tools/Agent/CoreRows.jet generates Core.rows from the Core
+// declarations, Compiler/Prelude/CoreUnits.rows and
+// Compiler/Prelude/Intrinsics.rows; its `--check` fails any hand edit.
 // A declaration that breaks the grammar or the checks below stops the build,
 // naming the file and line. The checks that read the Core sources the
 // declarations name (core_declarations_source_problems) run on every commit
 // in the guard Tests/Guards/core_declarations.
+
+use textparse: core.text.parse
 
 CORE_DECLARATIONS_CORE_PATH: "Compiler/Prelude/Core.rows"
 
@@ -87,6 +92,7 @@ CoreDeclarations: struct {
     bootstraps: [CoreBootstrapStep],
     root_types: [String],
     namespace_only: [String],
+    toolchain_only: [String],
     error_types: [String],
     formats: [CoreDeclarationFormat],
 }
@@ -98,10 +104,31 @@ CoreDeclTake: struct {
 }
 
 // Every Syntax file, whose string constants dispatcher rows may name.
-CORE_DECLARATIONS_SYNTAX_FILES: #run { loop path in find("toolchain:Compiler/JetFoundation/Data/Syntax/*.jet") -> CoreDeclarationFile{path: path.copy(), text: embed_file("toolchain:{path}")} }
+CORE_DECLARATIONS_SYNTAX_FILES: #run { [loop path in find("toolchain:Compiler/JetFoundation/Data/Syntax/*.jet") { CoreDeclarationFile{path: path.copy(), text: embed_file("toolchain:{path}")} }] }
 
 // Every runtime unit file (`Core/<area>/Runtime/**/<Unit>.jet`).
-CORE_DECLARATIONS_RUNTIME_FILES: #run { loop path in find("toolchain:Core/*/Runtime/**/*.jet") -> CoreDeclarationFile{path: path.copy(), text: embed_file("toolchain:{path}")} }
+CORE_DECLARATIONS_RUNTIME_FILES: #run { [loop path in find("toolchain:Core/*/Runtime/**/*.jet") { CoreDeclarationFile{path: path.copy(), text: embed_file("toolchain:{path}")} }] }
+
+// One toolchain file this compiler was built with: its root-relative path and
+// the SHA-256 of its text.
+CoreDeclarationDigest: struct {
+    path: String,
+    digest: String,
+}
+
+// The Core.rows and syntax registry files this compiler was built with. A
+// toolchain tree whose copies differ declares Core or syntax this compiler
+// doesn't read (`jet self lsp` reports it instead of checking the tree).
+CORE_DECLARATIONS_BUILT_DIGESTS: #run { core_declarations_digests(embed_file("toolchain:{CORE_DECLARATIONS_CORE_PATH}"), CORE_DECLARATIONS_SYNTAX_FILES) }
+
+// Core.rows's digest, then each syntax file's.
+core_declarations_digests: fn(core_rows: String, syntax: [CoreDeclarationFile]) -> [CoreDeclarationDigest] {
+    ^digests: [CoreDeclarationDigest]{CoreDeclarationDigest{path: CORE_DECLARATIONS_CORE_PATH, digest: sha256_hex(core_rows)}}
+    loop file in syntax {
+        digests.push(CoreDeclarationDigest{path: file.path.copy(), digest: sha256_hex(file.text)})
+    }
+    digests
+}
 
 CORE_DECLARATIONS: #run { core_declarations_built(
     embed_file("toolchain:{CORE_DECLARATIONS_CORE_PATH}"),
@@ -109,7 +136,7 @@ CORE_DECLARATIONS: #run { core_declarations_built(
     CORE_DECLARATIONS_SYNTAX_FILES,
     CORE_DECLARATIONS_RUNTIME_FILES,
     EFFECT_VOCABULARY_ROWS,
-) }
+)! }
 
 // Core.rows's bootstrap steps, in order (`jet inspect structure --core`).
 CORE_BOOTSTRAP_STEPS: #run CORE_DECLARATIONS.bootstraps
@@ -136,18 +163,18 @@ core_declarations_built: fn(core: String, parts: String, syntax: [CoreDeclaratio
     }
 }
 
-core_declarations_modules: fn(declared: CoreDeclarations) -> [CoreModuleDeclaration] Never! {
-    loop entry in declared.modules -> CoreModuleDeclaration{
+core_declarations_modules: fn(declared: CoreDeclarations) -> [CoreModuleDeclaration] {
+    [loop entry in declared.modules { CoreModuleDeclaration{
         module_name: entry.name.copy(),
         members: entry.members.copy(),
-        type_exports: loop leaf in entry.types -> CoreModuleTypeExport{name: leaf.name.copy(), kind: core_declarations_leaf_kind(leaf)},
+        type_exports: [loop leaf in entry.types { CoreModuleTypeExport{name: leaf.name.copy(), kind: core_declarations_leaf_kind(leaf)} }],
         dependencies: entry.dependencies.copy(),
         line: entry.line,
-    }
+    } }]
 }
 
 // A type's leaf kind: a generic arity first, then enum variants.
-core_declarations_leaf_kind: fn(leaf: CoreDeclarationType) -> CoreLeafKind Never! {
+core_declarations_leaf_kind: fn(leaf: CoreDeclarationType) -> CoreLeafKind {
     if {
         leaf.generic_arity > 0 -> CoreLeafKind.Generic{arity: leaf.generic_arity}
         leaf.variants.len() > 0 -> CoreLeafKind.Enum{variants: leaf.variants.copy()}
@@ -157,18 +184,18 @@ core_declarations_leaf_kind: fn(leaf: CoreDeclarationType) -> CoreLeafKind Never
 }
 
 // The `module` line named `name`, if any.
-core_declarations_module: fn(modules: [CoreDeclarationModule], name: String) -> CoreDeclarationModule? Never! {
+core_declarations_module: fn(modules: [CoreDeclarationModule], name: String) -> CoreDeclarationModule? {
     loop entry in modules {
-        if entry.name == name -> return Val(entry.copy())
+        if entry.name == name { return Val(entry.copy()) }
     }
     None
 }
 
-core_decl_fail_at: fn(line: Int, message: String) -> CoreDeclarationError Never! {
+core_decl_fail_at: fn(line: Int, message: String) -> CoreDeclarationError {
     core_decl_fail("{CORE_DECLARATIONS_CORE_PATH}:{line}: {message}")
 }
 
-core_decl_at: fn(line: Int, error: CoreDeclarationError) -> CoreDeclarationError Never! {
+core_decl_at: fn(line: Int, error: CoreDeclarationError) -> CoreDeclarationError {
     core_decl_fail_at(line, error.message)
 }
 
@@ -180,15 +207,15 @@ CoreDeclTexts: struct {
     values: [String]{[String]{""}},
 }
 
-core_decl_text_of: fn(texts: CoreDeclTexts, name: String) -> String? Never! {
+core_decl_text_of: fn(texts: CoreDeclTexts, name: String) -> String? {
     id: name_find(texts.names, name) ?? return None
-    if name_index(id) == 0 -> return None
-    Val(texts.values[name_index(id)])
+    if name_index(id) == 0 { return None }
+    Val(texts.values[name_index(id)].copy())
 }
 
-core_decl_text_put: fn(texts: ^CoreDeclTexts, name: String, value: ^^String) Never! {
-    row: name_index(name_intern(texts.names, name))
-    if row == texts.values.len() -> texts.values.push(value.move()) else {
+core_decl_text_put: fn(texts: ^CoreDeclTexts, name: String, value: ^^String) {
+    row: name_index(name_intern(^texts.names, name))
+    if row == texts.values.len() { texts.values.push(^^value) } else {
         texts.values[row] = value.move()
     }
 }
@@ -208,13 +235,13 @@ core_decl_jet_string_text: fn(content: String, context: String) -> String CoreDe
             }
             out.push(bytes[index])
             index += 1
-            next
+            skip
         }
         if code != 92 {
             out.push(bytes[index - 1])
-            next
+            skip
         }
-        escape: if index < bytes.len() -> (Int{bytes[index]}) else -> -1
+        escape: if index < bytes.len() { (Int{bytes[index]}) } else { -1 }
         index += 1
         simple: if escape == {
             110 -> 10
@@ -224,10 +251,10 @@ core_decl_jet_string_text: fn(content: String, context: String) -> String CoreDe
             34 -> 34
             else -> -1
         }
-        if simple < 0 -> return Err(core_decl_fail("unsupported Jet string escape in {context}"))
+        if simple < 0 { return Err(core_decl_fail("unsupported Jet string escape in {context}")) }
         out.push(U8{simple})
     }
-    Ok(String.from_bytes(out) ?? return Err(core_decl_fail("Jet string in {context} is not UTF-8")))
+    Ok(String.from_bytes(out) !! return Err(core_decl_fail("Jet string in {context} is not UTF-8")))
 }
 
 // The string constants of the Syntax registry, the names a dispatcher row
@@ -238,18 +265,18 @@ core_decl_syntax_constants: fn(syntax: [CoreDeclarationFile]) -> CoreDeclTexts C
     loop file in syntax {
         loop line in file.text.split("\n") {
             bytes: line.bytes()
-            colon: line.find(": ")
-            if colon <= 0 || !core_decl_is_constant(foundation_byte_text(bytes, 0, colon)) -> next
+            colon: textparse.find(line, ": ") ?? skip
+            if colon == 0 || !core_decl_is_constant(foundation_byte_text(bytes, 0, colon)) { skip }
             name: foundation_byte_text(bytes, 0, colon)
             open: colon + 2
             if open < bytes.len() && (Int{bytes[open]}) == 34 {
                 close: core_decl_quote_end(bytes, open)
-                if close < 0 -> next
-                core_decl_text_put(constants, name, core_decl_jet_string_text(foundation_byte_text(bytes, open + 1, close), "{file.path} {name}") ?? return Err(err))
-                next
+                if close < 0 { skip }
+                core_decl_text_put(^constants, name, core_decl_jet_string_text(foundation_byte_text(bytes, open + 1, close), "{file.path} {name}") !! return Err(err))
+                skip
             }
             rest: core_decl_tail(line, open)
-            if !rest.starts_with("String.from_bytes([U8]{{") || !rest.ends_with("}})") -> next
+            if !rest.starts_with("String.from_bytes([U8]{{") || !rest.ends_with("}})") { skip }
             items: foundation_byte_text(rest.bytes(), core_decl_len("String.from_bytes([U8]{{"), core_decl_len(rest) - 2)
             ^text_bytes: [U8]{}
             ^listed: true
@@ -257,8 +284,8 @@ core_decl_syntax_constants: fn(syntax: [CoreDeclarationFile]) -> CoreDeclTexts C
                 item_bytes: item.bytes()
                 ^lo: 0
                 ^hi: item_bytes.len()
-                loop lo < hi && core_decl_space(Int{item_bytes[lo]}) -> lo += 1
-                loop hi > lo && core_decl_space(Int{item_bytes[hi - 1]}) -> hi -= 1
+                loop lo < hi && core_decl_space(Int{item_bytes[lo]}) { lo += 1 }
+                loop hi > lo && core_decl_space(Int{item_bytes[hi - 1]}) { hi -= 1 }
                 if lo == hi {
                     listed = false
                     break
@@ -272,11 +299,11 @@ core_decl_syntax_constants: fn(syntax: [CoreDeclarationFile]) -> CoreDeclTexts C
                     }
                     num = num * 10 + (digit - 48)
                 }
-                if !listed -> break
+                if !listed { break }
                 text_bytes.push(U8{num})
             }
-            if !listed -> next
-            core_decl_text_put(constants, name, String.from_bytes(text_bytes) ?? return Err(core_decl_fail("{file.path}: a String.from_bytes constant is not UTF-8")))
+            if !listed { skip }
+            core_decl_text_put(^constants, name, String.from_bytes(text_bytes) !! return Err(core_decl_fail("{file.path}: a String.from_bytes constant is not UTF-8")))
         }
     }
     Ok(constants)
@@ -285,67 +312,67 @@ core_decl_syntax_constants: fn(syntax: [CoreDeclarationFile]) -> CoreDeclTexts C
 // ---- Core.rows line grammar ----------------------------------------------
 
 // The first byte after the whitespace at byte `at`, or -1 when none is there.
-core_decl_after_space: fn(bytes: [U8], at: Int) -> Int Never! {
-    if at >= bytes.len() || !core_decl_space(Int{bytes[at]}) -> return -1
+core_decl_after_space: fn(bytes: [U8], at: Int) -> Int {
+    if at >= bytes.len() || !core_decl_space(Int{bytes[at]}) { return -1 }
     core_decl_skip_space(bytes, at)
 }
 
 // The run of non-space bytes after the whitespace at byte `at`.
-core_decl_take_word: fn(line: String, at: Int) -> CoreDeclTake? Never! {
+core_decl_take_word: fn(line: String, at: Int) -> CoreDeclTake? {
     bytes: line.bytes()
     start: core_decl_after_space(bytes, at)
-    if start < 0 || start >= bytes.len() -> return None
+    if start < 0 || start >= bytes.len() { return None }
     ^end: start
-    loop end < bytes.len() && !core_decl_space(Int{bytes[end]}) -> end += 1
+    loop end < bytes.len() && !core_decl_space(Int{bytes[end]}) { end += 1 }
     Val(CoreDeclTake{text: foundation_byte_text(bytes, start, end), end: end})
 }
 
 // The body between byte `open` and the first byte `close` after the
 // whitespace at byte `at`.
-core_decl_take_block: fn(line: String, at: Int, open: Int, close: Int) -> CoreDeclTake? Never! {
+core_decl_take_block: fn(line: String, at: Int, open: Int, close: Int) -> CoreDeclTake? {
     bytes: line.bytes()
     start: core_decl_after_space(bytes, at)
-    if start < 0 || start >= bytes.len() || (Int{bytes[start]}) != open -> return None
+    if start < 0 || start >= bytes.len() || (Int{bytes[start]}) != open { return None }
     ^end: start + 1
-    loop end < bytes.len() && (Int{bytes[end]}) != close -> end += 1
-    if end >= bytes.len() -> return None
+    loop end < bytes.len() && (Int{bytes[end]}) != close { end += 1 }
+    if end >= bytes.len() { return None }
     Val(CoreDeclTake{text: foundation_byte_text(bytes, start + 1, end), end: end + 1})
 }
 
 // `<keyword> <open>…<close>` after byte `at`: its body, an empty body ending
 // at `at` when the keyword is absent, or None when the keyword has no body.
-core_decl_optional_block: fn(line: String, at: Int, keyword: String, open: Int, close: Int) -> CoreDeclTake? Never! {
+core_decl_optional_block: fn(line: String, at: Int, keyword: String, open: Int, close: Int) -> CoreDeclTake? {
     word: core_decl_take_word(line, at) ?? return Val(CoreDeclTake{text: "", end: at})
-    if word.text != keyword -> return Val(CoreDeclTake{text: "", end: at})
+    if word.text != keyword { return Val(CoreDeclTake{text: "", end: at}) }
     core_decl_take_block(line, word.end, open, close)
 }
 
 // The word after byte `at` when it is exactly `keyword`.
-core_decl_take_keyword: fn(line: String, at: Int, keyword: String) -> Int? Never! {
+core_decl_take_keyword: fn(line: String, at: Int, keyword: String) -> Int? {
     word: core_decl_take_word(line, at) ?? return None
-    if word.text != keyword -> return None
+    if word.text != keyword { return None }
     Val(word.end)
 }
 
 // `bootstrap NAME depends_on [DEPENDENCIES]`: the name and the list body.
-core_decl_bootstrap_line: fn(line: String, at: Int) -> {name: String, dependencies: String}? Never! {
+core_decl_bootstrap_line: fn(line: String, at: Int) -> {name: String, dependencies: String}? {
     name: core_decl_take_word(line, at) ?? return None
-    if !core_decl_is_name(name.text, ".-") -> return None
+    if !core_decl_is_name(name.text, ".-") { return None }
     after: core_decl_take_keyword(line, name.end, "depends_on") ?? return None
     list: core_decl_take_block(line, after, 91, 93) ?? return None
-    if list.end != core_decl_len(line) -> return None
+    if list.end != core_decl_len(line) { return None }
     Val({name: name.text, dependencies: list.text})
 }
 
 // `root_types { … }`, `namespace_only { … }` or `error_types { … }`: the body.
-core_decl_braced_line: fn(line: String, at: Int) -> String? Never! {
+core_decl_braced_line: fn(line: String, at: Int) -> String? {
     body: core_decl_take_block(line, at, 123, 125) ?? return None
-    if body.end != core_decl_len(line) -> return None
+    if body.end != core_decl_len(line) { return None }
     Val(body.text)
 }
 
 // `format_row VARIANT module LABEL`.
-core_decl_format_line: fn(line: String, at: Int) -> {variant: String, module_name: String, label: String}? Never! {
+core_decl_format_line: fn(line: String, at: Int) -> {variant: String, module_name: String, label: String}? {
     variant: core_decl_take_word(line, at) ?? return None
     module_name: core_decl_take_word(line, variant.end) ?? return None
     label: core_decl_take_word(line, module_name.end) ?? return None
@@ -356,7 +383,7 @@ core_decl_format_line: fn(line: String, at: Int) -> {variant: String, module_nam
 }
 
 // `source_module NAME path PATH alias ALIAS owns { … } [types { … }] [impls { … }]`.
-core_decl_source_line: fn(line: String, at: Int) -> {module_name: String, path: String, alias: String, owns: String, types: String, impls: String}? Never! {
+core_decl_source_line: fn(line: String, at: Int) -> {module_name: String, path: String, alias: String, owns: String, types: String, impls: String}? {
     name: core_decl_take_word(line, at) ?? return None
     after_path: core_decl_take_keyword(line, name.end, "path") ?? return None
     path: core_decl_take_word(line, after_path) ?? return None
@@ -373,13 +400,13 @@ core_decl_source_line: fn(line: String, at: Int) -> {module_name: String, path: 
 }
 
 // `module NAME exports { … } [types { … }] [depends_on [ … ]]`.
-core_decl_module_line: fn(line: String, at: Int) -> {name: String, exports: String, types: String, dependencies: String}? Never! {
+core_decl_module_line: fn(line: String, at: Int) -> {name: String, exports: String, types: String, dependencies: String}? {
     name: core_decl_take_word(line, at) ?? return None
     after_exports: core_decl_take_keyword(line, name.end, "exports") ?? return None
     exports: core_decl_take_block(line, after_exports, 123, 125) ?? return None
     types: core_decl_optional_block(line, exports.end, "types", 123, 125) ?? return None
     dependencies: core_decl_optional_block(line, types.end, "depends_on", 91, 93) ?? return None
-    if dependencies.end != core_decl_len(line) || !core_decl_is_name(name.text, ".") -> return None
+    if dependencies.end != core_decl_len(line) || !core_decl_is_name(name.text, ".") { return None }
     Val({name: name.text, exports: exports.text, types: types.text, dependencies: dependencies.text})
 }
 
@@ -406,8 +433,8 @@ core_decl_core_paths: fn(list: String, context: String) -> [String] CoreDeclarat
 }
 
 // The argument of `<head>(<argument>)` when `descriptor` is exactly that.
-core_decl_descriptor_argument: fn(descriptor: String, head: String) -> String? Never! {
-    if !descriptor.starts_with("{head}(") || !descriptor.ends_with(")") -> return None
+core_decl_descriptor_argument: fn(descriptor: String, head: String) -> String? {
+    if !descriptor.starts_with("{head}(") || !descriptor.ends_with(")") { return None }
     Val(foundation_byte_text(descriptor.bytes(), core_decl_len(head) + 1, core_decl_len(descriptor) - 1))
 }
 
@@ -415,25 +442,25 @@ core_decl_descriptor_argument: fn(descriptor: String, head: String) -> String? N
 // `Name: generic(N)` or `Name: from(core.x)`. A `plain(…)` case may carry
 // its one positional payload, `B(Int)`: see core_decl_payload_text.
 core_decl_type: fn(raw: String, context: String) -> CoreDeclarationType CoreDeclarationError! {
-    parts: loop part in raw.split(":") -> part.trim()
+    parts: [loop part in raw.split(":") { part.trim() }]
     name: parts[0]
     if parts.len() > 2 || !core_decl_is_name(name, "") {
         return Err(core_decl_fail("invalid Core type export `{raw}` in {context}"))
     }
-    descriptor: if parts.len() == 2 && parts[1] != "" -> parts[1].copy() else -> "plain"
+    descriptor: if parts.len() == 2 && parts[1] != "" { parts[1].copy() } else { "plain" }
     ^kind: ""
     ^arity: 0
     ^variants: [String]{}
     ^payloads: [String]{}
     ^from_module: ""
     if core_decl_descriptor_argument(descriptor, "generic") == .Val(count) && core_decl_is_digits(count) && !count.starts_with("0") {
-        arity = Int.parse(count) ?? 0
+        arity = Int.parse(count) !! return Err(core_decl_fail("generic arity `{count}` in {context} is not a whole number"))
         kind = "plain"
     }
     if core_decl_descriptor_argument(descriptor, "plain") == .Val(listed) {
         loop case_text in listed.split("|") {
             case_parts: case_text.trim().partition("(")
-            payload: if case_parts.sep == "" -> "" else -> case_parts.tail.removesuffix(")")
+            payload: if case_parts.sep == "" { "" } else { case_parts.tail.removesuffix(")") }
             if case_parts.sep != "" && (!case_parts.tail.ends_with(")") || !core_decl_payload_text(payload)) {
                 return Err(core_decl_fail("invalid payload of Core enum case `{case_text}` of `{name}` in {context}"))
             }
@@ -451,7 +478,7 @@ core_decl_type: fn(raw: String, context: String) -> CoreDeclarationType CoreDecl
         from_module = reference
         kind = "plain"
     }
-    if kind == "" -> kind = descriptor
+    if kind == "" { kind = descriptor }
     if kind != "plain" && kind != "crypto_nominal" {
         return Err(core_decl_fail("invalid Core type kind `{kind}` in {context}"))
     }
@@ -470,11 +497,11 @@ core_decl_type: fn(raw: String, context: String) -> CoreDeclarationType CoreDecl
 
 // A payload a Core.rows case list carries: one unlabeled slot whose type is a
 // name, a list or an option of them (`String`, `[U8]`, `[FieldError]`,
-// `Int?`), read with core_enum_payload_type. Tools/agent/CoreEnumCases.jet writes
+// `Int?`), read with core_enum_payload_type. Tools/Agent/CoreRows.jet writes
 // no other payload, so a list whose enum declares one carries none.
-core_decl_payload_text: fn(text: String) -> Bool Never! {
+core_decl_payload_text: fn(text: String) -> Bool {
     bytes: text.bytes()
-    if bytes.len() == 0 -> return false
+    if bytes.len() == 0 { return false }
     loop byte in bytes {
         code: Int{byte}
         if !(core_decl_lower(code) || core_decl_upper(code) || core_decl_digit(code) || code == 95 || code == 91 || code == 93 || code == 63) {
@@ -485,7 +512,7 @@ core_decl_payload_text: fn(text: String) -> Bool Never! {
 }
 
 core_decl_module: fn(name: ^^String, exports: String, types_body: String, dependencies_body: String, number: Int, context: String) -> CoreDeclarationModule CoreDeclarationError! {
-    members: core_decl_core_names(exports, context) ?? return Err(err)
+    members: core_decl_core_names(exports, context) !! return Err(err)
     ^seen: [String]{}
     loop member in members {
         if seen.contains(member) {
@@ -495,7 +522,7 @@ core_decl_module: fn(name: ^^String, exports: String, types_body: String, depend
     }
     ^types: [CoreDeclarationType]{}
     loop raw in core_decl_names(types_body) {
-        leaf: core_decl_type(raw, context) ?? return Err(err)
+        leaf: core_decl_type(raw, context) !! return Err(err)
         loop seen_leaf in types {
             if seen_leaf.name == leaf.name {
                 return Err(core_decl_fail("duplicate Core type export `{name}.{leaf.name}`"))
@@ -503,7 +530,7 @@ core_decl_module: fn(name: ^^String, exports: String, types_body: String, depend
         }
         types.push(leaf)
     }
-    dependencies: core_decl_core_paths(dependencies_body, context) ?? return Err(err)
+    dependencies: core_decl_core_paths(dependencies_body, context) !! return Err(err)
     Ok(CoreDeclarationModule{name: name.move(), members: members, types: types, dependencies: dependencies, line: number})
 }
 
@@ -511,16 +538,16 @@ core_decl_module: fn(name: ^^String, exports: String, types_body: String, depend
 // the kind, variants, payloads and arity of the type it names. Re-exports
 // share one definition instead of copying variant lists.
 core_decl_resolve_type: fn(modules: [CoreDeclarationModule], module_name: String, leaf: CoreDeclarationType, visiting: ^[String]) -> CoreDeclarationType CoreDeclarationError! {
-    if leaf.from_module == "" -> return Ok(leaf.copy())
+    if leaf.from_module == "" { return Ok(leaf.copy()) }
     key: "{module_name}.{leaf.name}"
-    if visiting.contains(key) -> return Err(core_decl_fail("cyclic Core type reference `{key}`"))
+    if visiting.contains(key) { return Err(core_decl_fail("cyclic Core type reference `{key}`")) }
     loop owner in modules {
-        if owner.name != leaf.from_module -> next
-        if !owner.members.contains(leaf.name) -> break
+        if owner.name != leaf.from_module { skip }
+        if !owner.members.contains(leaf.name) { break }
         loop target in owner.types {
-            if target.name != leaf.name -> next
+            if target.name != leaf.name { skip }
             visiting.push(key)
-            ^resolved: core_decl_resolve_type(modules, owner.name, target, visiting) ?? {
+            ^resolved: core_decl_resolve_type(modules, owner.name, target, ^visiting) !! {
                 ^_: visiting.pop()
                 return Err(err)
             }
@@ -533,19 +560,19 @@ core_decl_resolve_type: fn(modules: [CoreDeclarationModule], module_name: String
     Err(core_decl_fail("unknown Core type reference `{leaf.from_module}.{leaf.name}`"))
 }
 
-core_decl_position: fn(values: [String], value: String) -> Int Never! {
+core_decl_position: fn(values: [String], value: String) -> Int {
     loop (index, item) in values {
-        if item == value -> return index
+        if item == value { return index }
     }
     -1
 }
 
 // What is wrong with the declarations as a whole, or "".
-core_decl_problem: fn(declared: CoreDeclarations) -> String Never! {
+core_decl_problem: fn(declared: CoreDeclarations) -> String {
     if declared.bootstraps.len() == 0 {
         return "{CORE_DECLARATIONS_CORE_PATH} has no bootstrap declarations"
     }
-    steps: loop step in declared.bootstraps -> step.name
+    steps: [loop step in declared.bootstraps { step.name.copy() }]
     loop (position, step) in declared.bootstraps {
         loop dependency in step.dependencies {
             at: core_decl_position(steps, dependency)
@@ -560,7 +587,7 @@ core_decl_problem: fn(declared: CoreDeclarations) -> String Never! {
     if steps.join(" ") != "Syntax Effects Core Derives" {
         return "{CORE_DECLARATIONS_CORE_PATH}: Core bootstrap order must be Syntax -> Effects -> Core -> Derives"
     }
-    module_names: loop entry in declared.modules -> entry.name
+    module_names: [loop entry in declared.modules { entry.name.copy() }]
     loop row in declared.source_rows {
         owner: core_declarations_module(declared.modules, row.module_name) ?? return "{CORE_DECLARATIONS_CORE_PATH}:{row.line}: Core source module names missing Core module `{row.module_name}`"
         loop member in row.members {
@@ -590,6 +617,15 @@ core_decl_problem: fn(declared: CoreDeclarations) -> String Never! {
             return "{CORE_DECLARATIONS_CORE_PATH}: Core namespace_only module is not declared: {namespace}"
         }
     }
+    loop at in 0..<declared.toolchain_only.len() {
+        module_name: declared.toolchain_only[at]
+        if declared.toolchain_only.slice(0, at).contains(module_name) {
+            return "{CORE_DECLARATIONS_CORE_PATH}: Core toolchain_only declarations contain a duplicate"
+        }
+        if !module_names.contains(module_name) {
+            return "{CORE_DECLARATIONS_CORE_PATH}: Core toolchain_only module is not declared: {module_name}"
+        }
+    }
     loop at in 0..<declared.error_types.len() {
         if declared.error_types.slice(0, at).contains(declared.error_types[at]) {
             return "{CORE_DECLARATIONS_CORE_PATH}: Core error_types declarations contain a duplicate: {declared.error_types[at]}"
@@ -606,13 +642,13 @@ core_decl_problem: fn(declared: CoreDeclarations) -> String Never! {
 // build grants); Mem, Panic and Unsafe are the deny-only roots, declared with the
 // rest of the vocabulary and refused by a policy but never granted; the
 // irreversible roots are exactly Net, FS, Exec and FFI.
-core_decl_effect_roots_problem: fn(rows: [EffectVocabularyRow]) -> String Never! {
+core_decl_effect_roots_problem: fn(rows: [EffectVocabularyRow]) -> String {
     ^roots: [String]{}
     ^irreversible: [String]{}
     loop row in rows {
-        if row.name.contains(".") -> next
-        roots.push(row.name)
-        if row.irreversible -> irreversible.push(row.name)
+        if row.name.contains(".") { skip }
+        roots.push(row.name.copy())
+        if row.irreversible { irreversible.push(row.name.copy()) }
     }
     loop root in ([String]{"Mem", "Panic", "Unsafe"}) {
         if !roots.contains(root) {
@@ -637,7 +673,7 @@ core_decl_effect_roots_problem: fn(rows: [EffectVocabularyRow]) -> String Never!
 }
 
 // What is wrong with the Core module names other tables rely on, or "".
-core_decl_names_problem: fn(declared: CoreDeclarations) -> String Never! {
+core_decl_names_problem: fn(declared: CoreDeclarations) -> String {
     if core_declarations_module(declared.modules, "core.tasks") == None {
         return "{CORE_DECLARATIONS_CORE_PATH}: missing canonical core.tasks module"
     }
@@ -649,34 +685,33 @@ core_decl_names_problem: fn(declared: CoreDeclarations) -> String Never! {
 
 // What is wrong with the `core.compiler.lang` type `type_name:plain(…)`, or
 // "": it lists `cases`, the effect vocabulary's names, in order.
-core_decl_lang_type_problem: fn(declared: CoreDeclarations, type_name: String, cases: [String], what: String) -> String Never! {
+core_decl_lang_type_problem: fn(declared: CoreDeclarations, type_name_value: String, cases: [String], what: String) -> String {
     owner: core_declarations_module(declared.modules, "core.compiler.lang") ?? return "{CORE_DECLARATIONS_CORE_PATH} declares no `core.compiler.lang` module"
     loop leaf in owner.types {
-        if leaf.name != type_name -> next
-        if leaf.variants.join("|") == cases.join("|") -> return ""
-        return "{CORE_DECLARATIONS_CORE_PATH}:{owner.line}: the `core.compiler.lang` type `{type_name}:plain({leaf.variants.join("|")})` differs from {what}; write `{type_name}:plain({cases.join("|")})`"
+        if leaf.name != type_name_value { skip }
+        if leaf.variants.join("|") == cases.join("|") { return "" }
+        return "{CORE_DECLARATIONS_CORE_PATH}:{owner.line}: the `core.compiler.lang` type `{type_name_value}:plain({leaf.variants.join("|")})` differs from {what}; write `{type_name_value}:plain({cases.join("|")})`"
     }
-    "{CORE_DECLARATIONS_CORE_PATH}:{owner.line}: the `core.compiler.lang` declaration has no `{type_name}:plain(…)` type; write `{type_name}:plain({cases.join("|")})`"
+    "{CORE_DECLARATIONS_CORE_PATH}:{owner.line}: the `core.compiler.lang` declaration has no `{type_name_value}:plain(…)` type; write `{type_name_value}:plain({cases.join("|")})`"
 }
 
 // The `{ … }` body of the Jet list literal declared at `anchor`: the first
 // `{` outside the list type's `[ … ]`, which may hold a record type's braces.
 core_decl_list_body: fn(source: String, anchor: String, path: String) -> String CoreDeclarationError! {
-    start: source.find(anchor)
-    if start < 0 -> return Err(core_decl_fail("{path} has no `{anchor}`"))
+    start: textparse.find(source, anchor) ?? return Err(core_decl_fail("{path} has no `{anchor}`"))
     bytes: source.bytes()
     ^open: -1
     ^brackets: 0
     loop index in start..<bytes.len() {
         code: Int{bytes[index]}
-        if code == 91 -> brackets += 1
-        if code == 93 -> brackets -= 1
+        if code == 91 { brackets += 1 }
+        if code == 93 { brackets -= 1 }
         if code == 123 && brackets == 0 {
             open = index
             break
         }
     }
-    if open < 0 -> return Err(core_decl_fail("{path}: `{anchor}` has no list body"))
+    if open < 0 { return Err(core_decl_fail("{path}: `{anchor}` has no list body")) }
     ^depth: 0
     ^quoted: false
     ^escaped: false
@@ -689,14 +724,14 @@ core_decl_list_body: fn(source: String, anchor: String, path: String) -> String 
                 code == 34 -> quoted = false
                 else -> {}
             }
-            next
+            skip
         }
         if code == {
             34 -> quoted = true
             123 -> depth += 1
             125 -> {
                 depth -= 1
-                if depth == 0 -> return Ok(foundation_byte_text(bytes, open + 1, index))
+                if depth == 0 { return Ok(foundation_byte_text(bytes, open + 1, index)) }
             }
             else -> {}
         }
@@ -706,32 +741,32 @@ core_decl_list_body: fn(source: String, anchor: String, path: String) -> String 
 
 // A list body's quoted strings and the values of the Syntax constants it
 // names, each once, sorted.
-core_decl_resolve_items: fn(body: String, constants: CoreDeclTexts) -> [String] Never! {
+core_decl_resolve_items: fn(body: String, constants: CoreDeclTexts) -> [String] {
     ^out: [String]{}
     bytes: body.bytes()
     ^at: 0
     loop at < bytes.len() {
         if (Int{bytes[at]}) != 34 {
             at += 1
-            next
+            skip
         }
         close: core_decl_quote_end(bytes, at)
-        if close < 0 -> break
+        if close < 0 { break }
         value: foundation_byte_text(bytes, at + 1, close).replace("\\\"", "\"")
-        if !out.contains(value) -> out.push(value)
+        if !out.contains(value) { out.push(value) }
         at = close + 1
     }
     ^start: -1
     loop index in 0..<bytes.len() + 1 {
         word: index < bytes.len() && core_decl_word(Int{bytes[index]})
         if word {
-            if start < 0 -> start = index
-            next
+            if start < 0 { start = index }
+            skip
         }
-        if start < 0 -> next
+        if start < 0 { skip }
         name: foundation_byte_text(bytes, start, index)
         start = -1
-        if !core_decl_is_constant(name) -> next
+        if !core_decl_is_constant(name) { skip }
         if core_decl_text_of(constants, name) == .Val(value) && !out.contains(value) {
             out.push(value)
         }
@@ -743,61 +778,117 @@ core_decl_resolve_items: fn(body: String, constants: CoreDeclTexts) -> [String] 
 // The `{ … }` body of the syntax registry's core.mem gate-tier map.
 core_decl_mem_tiers_body: fn(syntax: [CoreDeclarationFile]) -> String CoreDeclarationError! {
     surface: core_decl_source_text(syntax, CORE_DECLARATIONS_SURFACE_PATH) ?? return Err(core_decl_fail("{CORE_DECLARATIONS_SURFACE_PATH} is not among the Syntax files"))
-    Ok(core_decl_list_body(surface, "CORE_MEM_GATE_TIERS: ", CORE_DECLARATIONS_SURFACE_PATH) ?? return Err(err))
+    Ok(core_decl_list_body(surface, "CORE_MEM_GATE_TIERS: ", CORE_DECLARATIONS_SURFACE_PATH) !! return Err(err))
+}
+
+// Whether a gate-tier row names a member of one of `items`: `Type.member`.
+core_decl_mem_member_of: fn(row: String, items: [String]) -> Bool {
+    loop name in items {
+        if row.starts_with("{name}.") { return true }
+    }
+    false
 }
 
 // What is wrong with core.mem's exports, or "": they are exactly the named
-// items of the syntax registry's core.mem gate-tier map.
+// items of the syntax registry's core.mem gate-tier map, and each of its
+// `Type.member` rows names a member of an export.
 core_decl_mem_problem: fn(declared: CoreDeclarations, syntax: [CoreDeclarationFile], constants: CoreDeclTexts) -> String CoreDeclarationError! {
-    tiers: core_decl_resolve_items(core_decl_mem_tiers_body(syntax) ?? return Err(err), constants)
+    rows: core_decl_resolve_items(core_decl_mem_tiers_body(syntax) !! return Err(err), constants)
     owner: core_declarations_module(declared.modules, "core.mem") ?? return Ok("{CORE_DECLARATIONS_CORE_PATH} declares no core.mem module")
     ^members: owner.members.copy()
     members.sort()
-    if members.join("\n") == tiers.join("\n") -> return Ok("")
-    missing: loop name in tiers if !members.contains(name) -> name
-    extra: loop name in members if !tiers.contains(name) -> name
-    Ok("{CORE_DECLARATIONS_CORE_PATH}:{owner.line}: core.mem exports drift from CORE_MEM_GATE_TIERS: missing={missing.join(",")} extra={extra.join(",")}")
+    tiers: [loop name in rows if !name.contains(".") { name }]
+    strays: [loop name in rows if name.contains(".") && !core_decl_mem_member_of(name, members) { name }]
+    if members.join("\n") == tiers.join("\n") && strays.is_empty() { return Ok("") }
+    missing: [loop name in tiers if !members.contains(name) { name }]
+    extra: [loop name in members if !tiers.contains(name) { name }]
+    Ok("{CORE_DECLARATIONS_CORE_PATH}:{owner.line}: core.mem exports drift from CORE_MEM_GATE_TIERS: missing={missing.join(",")} extra={extra.join(",")} members of no export={strays.join(",")}")
+}
+
+// Whether a declaration's attributes, as written, carry `#Unsafe("…")`,
+// alone or inside an attribute list `#[ … ]`.
+core_decl_mem_unsafe_written: fn(written: String) -> Bool {
+    written.contains("#Unsafe(\"") || (written.contains("#[") && written.contains("Unsafe(\""))
+}
+
+// The type a column-0 line of a core.mem source opens: a `Name: struct`,
+// `trait` or `enum` after any attributes, not `priv`; else "".
+core_decl_mem_type_opened: fn(line: String) -> String {
+    at: core_decl_attributes_end(line)
+    if at < 0 || core_decl_word_then_space(line, at, "priv") { return "" }
+    name: core_decl_type_name(line)
+    if name == "" { return "" }
+    if line.contains("{name}: struct") || line.contains("{name}: trait") || line.contains("{name}: enum") { name } else { "" }
 }
 
 // What is wrong with the core.mem gate tiers against the checker, or "". The
 // checker asks for an enclosing `#Unsafe("reason")` at a call exactly when
-// the called declaration carries `#Unsafe("…")`, so the items the map tiers
-// Audit are exactly core.mem's `#Unsafe` functions but its reserved `__` ones.
+// the called declaration carries `#Unsafe("…")`, so of the rows naming
+// items core.mem's source declares (its functions, its types and their
+// members), the ones tiered Audit are exactly its `#Unsafe` functions and
+// members but its reserved `__` ones. Rows the compiler declares (`Ptr`
+// and its operations) have no source here; the core_mem_tiers guard checks
+// those against the checker itself.
 core_decl_mem_tier_problem: fn(declared: CoreDeclarations, syntax: [CoreDeclarationFile], sources: [CoreDeclarationFile]) -> String CoreDeclarationError! {
-    body: core_decl_mem_tiers_body(syntax) ?? return Err(err)
-    audit_entries: loop entry in body.split("{{field_0:") if entry.find("CoreMemGate.Audit") >= 0 -> entry
-    tiered: core_decl_resolve_items(audit_entries.join("\n"), core_decl_syntax_constants(syntax) ?? return Err(err))
+    body: core_decl_mem_tiers_body(syntax) !! return Err(err)
+    audit_entries: [loop entry in body.split("{{field_0:") if entry.contains("CoreMemGate.Audit") { entry }]
+    audit: core_decl_resolve_items(audit_entries.join("\n"), core_decl_syntax_constants(syntax) !! return Err(err))
     ^text: ""
     loop row in declared.source_rows {
-        if row.module_name == "core.mem" -> text = core_decl_source_text(sources, row.path) ?? ""
+        if row.module_name == "core.mem" { text = core_decl_source_text(sources, row.path) ?? "" }
     }
     if text == "" {
         return Ok("{CORE_DECLARATIONS_CORE_PATH}: core.mem has no source module among the Core sources")
     }
     ^marked: [String]{}
+    ^items: [String]{}
     // Attributes may stand on their own lines above the declaration, and an
     // attribute list spells the marker `Unsafe("…")` inside `#[ … ]`.
     ^attributes: ""
+    ^member_attributes: ""
+    // The public type whose body the scan is in, or "": its members sit at
+    // one indent.
+    ^owner: ""
     loop line in text.split("\n") {
-        if line.starts_with(" ") || line.starts_with("\t") -> next
+        if line.starts_with("    ") && !line.starts_with("     ") {
+            if owner == "" { skip }
+            member: core_decl_member_fn_name(line)
+            trimmed: line.trim()
+            if member == "" {
+                member_attributes = if trimmed.starts_with("#") { "{member_attributes}{trimmed}" } else { "" }
+                skip
+            }
+            written: "{member_attributes}{foundation_byte_text(trimmed.bytes(), 0, core_decl_attributes_end(trimmed))}"
+            member_attributes = ""
+            if !member.starts_with("__") && core_decl_mem_unsafe_written(written) {
+                marked.push("{owner}.{member}")
+            }
+            skip
+        }
+        if line.starts_with(" ") || line.starts_with("\t") { skip }
+        if line != "" && !line.starts_with(COMMENT_PREFIX) {
+            owner = core_decl_mem_type_opened(line)
+            member_attributes = ""
+            if owner != "" { items.push("{owner}") }
+        }
         name: core_decl_member_fn_name(line)
         if name == "" {
-            attributes = if line.starts_with("#") -> "{attributes}{line}" else -> ""
-            next
+            attributes = if line.starts_with("#") { "{attributes}{line}" } else { "" }
+            skip
         }
         written: "{attributes}{foundation_byte_text(line.bytes(), 0, core_decl_attributes_end(line))}"
         attributes = ""
         // A reserved `__` function is Core's own, never a core.mem item, so
         // it takes no tier; the checker still asks for `#Unsafe` at its calls.
-        if name.starts_with("__") -> next
-        if written.find("#Unsafe(\"") >= 0 || (written.find("#[") >= 0 && written.find("Unsafe(\"") >= 0) {
-            marked.push(name)
-        }
+        if name.starts_with("__") { skip }
+        if core_decl_mem_unsafe_written(written) { marked.push("{name}") }
+        items.push(name)
     }
     marked.sort()
-    if tiered.join("\n") == marked.join("\n") -> return Ok("")
-    unmarked: loop name in tiered if !marked.contains(name) -> name
-    untiered: loop name in marked if !tiered.contains(name) -> name
+    tiered: [loop name in audit if items.contains(name) || core_decl_mem_member_of(name, items) { name }]
+    if tiered.join("\n") == marked.join("\n") { return Ok("") }
+    unmarked: [loop name in tiered if !marked.contains(name) { name }]
+    untiered: [loop name in marked if !tiered.contains(name) { name }]
     Ok("{CORE_DECLARATIONS_SURFACE_PATH}: CORE_MEM_GATE_TIERS disagrees with core.mem's source: tiered Audit but not declared `#Unsafe(\"…\")`={unmarked.join(",")} declared `#Unsafe(\"…\")` but not tiered Audit={untiered.join(",")}")
 }
 
@@ -809,7 +900,7 @@ core_decl_parts: fn(source: String) -> [CoreDeclarationSource] CoreDeclarationEr
     lines: source.split("\n").to_list()
     loop index in 0..<lines.len() {
         line: lines[index]
-        if line == "" || line.starts_with("#") -> next
+        if line == "" || line.starts_with("#") { skip }
         fields: line.split("\t").to_list()
         if fields.len() != 6 || fields[0] == "" || fields[1] == "" || fields[2] == "" || fields[3] == "" {
             return Err(core_decl_fail("{CORE_DECLARATIONS_PARTS_PATH}:{index + 1}: expected module, owner, path, alias, owns, impls"))
@@ -819,7 +910,7 @@ core_decl_parts: fn(source: String) -> [CoreDeclarationSource] CoreDeclarationEr
                 return Err(core_decl_fail("{CORE_DECLARATIONS_PARTS_PATH}:{index + 1}: duplicate source part {fields[0]}"))
             }
         }
-        rows.push(CoreDeclarationSource{module_name: fields[0], alias: fields[3], path: fields[2], owner: fields[1], members: core_decl_names(fields[4]), owned_types: [String]{}, impl_types: core_decl_names(fields[5]), runtime: false, line: 0})
+        rows.push(CoreDeclarationSource{module_name: fields[0].copy(), alias: fields[3].copy(), path: fields[2].copy(), owner: fields[1].copy(), members: core_decl_names(fields[4]), owned_types: [String]{}, impl_types: core_decl_names(fields[5]), runtime: false, line: 0})
     }
     if rows.len() == 0 {
         return Err(core_decl_fail("{CORE_DECLARATIONS_PARTS_PATH} declares no source parts"))
@@ -829,13 +920,13 @@ core_decl_parts: fn(source: String) -> [CoreDeclarationSource] CoreDeclarationEr
 
 // The snake_case module segment of a PascalCase Core path segment
 // (`UnicodeCcc` is `unicode_ccc`, `HTTPServer` is `http_server`).
-core_decl_snake_segment: fn(segment: String) -> String Never! {
+core_decl_snake_segment: fn(segment: String) -> String {
     bytes: segment.bytes()
     ^parts: [String]{}
     ^start: 0
     loop index in 1..<bytes.len() {
         code: Int{bytes[index]}
-        if !core_decl_upper(code) -> next
+        if !core_decl_upper(code) { skip }
         previous: Int{bytes[index - 1]}
         acronym_end: core_decl_upper(previous) && index + 1 < bytes.len() && core_decl_lower(Int{bytes[index + 1]})
         if acronym_end || core_decl_lower(previous) || core_decl_digit(previous) {
@@ -847,23 +938,23 @@ core_decl_snake_segment: fn(segment: String) -> String Never! {
     parts.join("_").lower()
 }
 
-core_decl_unit_segment: fn(segment: String) -> Bool Never! {
+core_decl_unit_segment: fn(segment: String) -> Bool {
     bytes: segment.bytes()
-    if bytes.len() == 0 || !core_decl_lower(Int{bytes[0]}) -> return false
+    if bytes.len() == 0 || !core_decl_lower(Int{bytes[0]}) { return false }
     loop byte in bytes {
         code: Int{byte}
-        if !(core_decl_lower(code) || core_decl_digit(code) || code == 95) -> return false
+        if !(core_decl_lower(code) || core_decl_digit(code) || code == 95) { return false }
     }
     true
 }
 
 // A `// PORT-PENDING` packet: its body is still the code it replaces.
-core_decl_port_pending: fn(source: String) -> Bool Never! {
+core_decl_port_pending: fn(source: String) -> Bool {
     marker: "// PORT-PENDING"
     loop line in source.split("\n") {
-        if !line.starts_with(marker) -> next
-        if core_decl_len(line) == core_decl_len(marker) -> return true
-        if !core_decl_word(Int{line.bytes()[core_decl_len(marker)]}) -> return true
+        if !line.starts_with(marker) { skip }
+        if core_decl_len(line) == core_decl_len(marker) { return true }
+        if !core_decl_word(Int{line.bytes()[core_decl_len(marker)]}) { return true }
     }
     false
 }
@@ -887,9 +978,9 @@ core_decl_runtime_units: fn(found: [CoreDeclarationFile]) -> [CoreDeclarationSou
     ^rows: [CoreDeclarationSource]{}
     loop file_index in order {
         file: found[file_index]
-        if core_decl_port_pending(file.text) -> next
+        if core_decl_port_pending(file.text) { skip }
         segments: file.path.split("/").to_list()
-        module_segments: loop index in 1..<segments.len() -> core_decl_snake_segment(if index + 1 == segments.len() -> segments[index].removesuffix(".jet") else -> segments[index])
+        module_segments: [loop index in 1..<segments.len() { core_decl_snake_segment(if index + 1 == segments.len() { segments[index].removesuffix(".jet") } else { segments[index] }) }]
         loop segment in module_segments {
             if !core_decl_unit_segment(segment) {
                 return Err(core_decl_fail("{file.path}: runtime unit path segment `{segment}` is not a lowercase identifier"))
@@ -911,23 +1002,24 @@ core_decl_runtime_units: fn(found: [CoreDeclarationFile]) -> [CoreDeclarationSou
 // Everything Core.rows declares, checked. `syntax` is every Syntax file and
 // `runtime` every runtime unit file; `effects` the effect vocabulary.
 core_declarations_read: fn(core: String, parts: String, syntax: [CoreDeclarationFile], runtime: [CoreDeclarationFile], effects: [EffectVocabularyRow]) -> CoreDeclarations CoreDeclarationError! {
-    constants: core_decl_syntax_constants(syntax) ?? return Err(err)
+    constants: core_decl_syntax_constants(syntax) !! return Err(err)
     ^rows: [CoreDeclarationSource]{}
     ^modules: [CoreDeclarationModule]{}
     ^bootstraps: [CoreBootstrapStep]{}
     ^root_types: [String]{}
     ^namespace_only: [String]{}
+    ^toolchain_only: [String]{}
     ^error_types: [String]{}
     ^formats: [CoreDeclarationFormat]{}
     lines: core.split("\n").to_list()
     loop index in 0..<lines.len() {
         line: core_decl_line(lines[index])
-        if line == "" -> next
+        if line == "" { skip }
         number: index + 1
         context: "Core.rows line {number}"
         bytes: line.bytes()
         ^head_end: 0
-        loop head_end < bytes.len() && !core_decl_space(Int{bytes[head_end]}) -> head_end += 1
+        loop head_end < bytes.len() && !core_decl_space(Int{bytes[head_end]}) { head_end += 1 }
         head: foundation_byte_text(bytes, 0, head_end)
         if head == {
             "bootstrap" -> {
@@ -937,20 +1029,24 @@ core_declarations_read: fn(core: String, parts: String, syntax: [CoreDeclaration
                         return Err(core_decl_fail_at(number, "duplicate Core bootstrap step `{groups.name}`"))
                     }
                 }
-                dependencies: core_decl_core_paths(groups.dependencies, context) ?? return Err(core_decl_at(number, err))
+                dependencies: core_decl_core_paths(groups.dependencies, context) !! return Err(core_decl_at(number, err))
                 bootstraps.push(CoreBootstrapStep{name: groups.name, dependencies: dependencies})
             }
             "root_types" -> {
                 body: core_decl_braced_line(line, head_end) ?? return Err(core_decl_unrecognized(number, line))
-                root_types = core_decl_core_names(body, context) ?? return Err(core_decl_at(number, err))
+                root_types = core_decl_core_names(body, context) !! return Err(core_decl_at(number, err))
             }
             "namespace_only" -> {
                 body: core_decl_braced_line(line, head_end) ?? return Err(core_decl_unrecognized(number, line))
-                namespace_only = core_decl_core_paths(body, context) ?? return Err(core_decl_at(number, err))
+                namespace_only = core_decl_core_paths(body, context) !! return Err(core_decl_at(number, err))
+            }
+            "toolchain_only" -> {
+                body: core_decl_braced_line(line, head_end) ?? return Err(core_decl_unrecognized(number, line))
+                toolchain_only = core_decl_core_paths(body, context) !! return Err(core_decl_at(number, err))
             }
             "error_types" -> {
                 body: core_decl_braced_line(line, head_end) ?? return Err(core_decl_unrecognized(number, line))
-                error_types = core_decl_core_names(body, context) ?? return Err(core_decl_at(number, err))
+                error_types = core_decl_core_names(body, context) !! return Err(core_decl_at(number, err))
             }
             "format_row" -> {
                 groups: core_decl_format_line(line, head_end) ?? return Err(core_decl_unrecognized(number, line))
@@ -970,12 +1066,12 @@ core_declarations_read: fn(core: String, parts: String, syntax: [CoreDeclaration
             }
             "source_module" -> {
                 groups: core_decl_source_line(line, head_end) ?? return Err(core_decl_unrecognized(number, line))
-                members: core_decl_core_names(groups.owns, context) ?? return Err(core_decl_at(number, err))
+                members: core_decl_core_names(groups.owns, context) !! return Err(core_decl_at(number, err))
                 // `types { … }` names the module's source-owned nominals:
                 // every tier uses the Jet declaration.
-                owned_types: core_decl_core_names(groups.types, context) ?? return Err(core_decl_at(number, err))
+                owned_types: core_decl_core_names(groups.types, context) !! return Err(core_decl_at(number, err))
                 // Owner-only impl admission never exports a type.
-                impl_types: core_decl_core_names(groups.impls, context) ?? return Err(core_decl_at(number, err))
+                impl_types: core_decl_core_names(groups.impls, context) !! return Err(core_decl_at(number, err))
                 row: CoreDeclarationSource{
                     module_name: groups.module_name,
                     alias: groups.alias,
@@ -999,7 +1095,7 @@ core_declarations_read: fn(core: String, parts: String, syntax: [CoreDeclaration
             }
             "module" -> {
                 groups: core_decl_module_line(line, head_end) ?? return Err(core_decl_unrecognized(number, line))
-                declared: core_decl_module(groups.name, groups.exports, groups.types, groups.dependencies, number, context) ?? return Err(core_decl_at(number, err))
+                declared: core_decl_module(groups.name, groups.exports, groups.types, groups.dependencies, number, context) !! return Err(core_decl_at(number, err))
                 if core_declarations_module(modules, declared.name) != None {
                     return Err(core_decl_fail_at(number, "duplicate Core module `{declared.name}`"))
                 }
@@ -1016,7 +1112,7 @@ core_declarations_read: fn(core: String, parts: String, syntax: [CoreDeclaration
     loop entry in modules {
         ^types: [CoreDeclarationType]{}
         loop leaf in entry.types {
-            types.push(core_decl_resolve_type(modules, entry.name, leaf, visiting) ?? return Err(core_decl_at(entry.line, err)))
+            types.push(core_decl_resolve_type(modules, entry.name, leaf, ^visiting) !! return Err(core_decl_at(entry.line, err)))
         }
         resolved_types.push(types)
     }
@@ -1025,20 +1121,20 @@ core_declarations_read: fn(core: String, parts: String, syntax: [CoreDeclaration
         at -= 1
         modules[at].types = resolved_types.pop() ?? [CoreDeclarationType]{}
     }
-    declared: CoreDeclarations{source_rows: rows, parts: core_decl_parts(parts) ?? return Err(err), runtime: core_decl_runtime_units(runtime) ?? return Err(err), modules: modules, bootstraps: bootstraps, root_types: root_types, namespace_only: namespace_only, error_types: error_types, formats: formats}
+    declared: CoreDeclarations{source_rows: rows, parts: core_decl_parts(parts) !! return Err(err), runtime: core_decl_runtime_units(runtime) !! return Err(err), modules: modules, bootstraps: bootstraps, root_types: root_types, namespace_only: namespace_only, toolchain_only: toolchain_only, error_types: error_types, formats: formats}
     roots: effect_vocabulary_names(effects, false)
     problems: [String]{
         core_decl_problem(declared),
         core_decl_effect_roots_problem(effects),
         core_decl_names_problem(declared),
-        core_decl_mem_problem(declared, syntax, constants) ?? return Err(err),
+        core_decl_mem_problem(declared, syntax, constants) !! return Err(err),
         core_decl_lang_type_problem(declared, "Effect", roots, "the effect vocabulary's roots"),
     }
-    found: loop problem in problems if problem != "" -> problem
-    if found.len() > 0 -> return Err(core_decl_fail(found.join("\n")))
+    found: [loop problem in problems if problem != "" { problem }]
+    if found.len() > 0 { return Err(core_decl_fail(found.join("\n"))) }
     Ok(declared)
 }
 
-core_decl_unrecognized: fn(number: Int, line: String) -> CoreDeclarationError Never! {
+core_decl_unrecognized: fn(number: Int, line: String) -> CoreDeclarationError {
     core_decl_fail_at(number, "unrecognized Core declaration: {line}")
 }

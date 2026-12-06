@@ -5,7 +5,7 @@
 // initializes `dart_api_dl`, and pins isolate-local callbacks for Jet calls.
 use {
     jet_foundation.[TYPE_NAMES]
-    jetpack_foundation.[DART_MODULE_ROOT, JET_KEYWORD_LIST, foundation_sanitize_crate_name]
+    jetpack_foundation.[DART_MODULE_ROOT, JET_KEYWORD_LIST]
     files: core.files
     jet_pkg_model.[
         ForeignBindError,
@@ -59,7 +59,7 @@ DartScalar: enum {
     Int,
     Float,
 
-    parse: fn(value: String) -> DartScalar? Never! {
+    parse: fn(value: String) -> DartScalar? {
         if value == {
             "int" -> Val(DartScalar.Int)
             "double" -> Val(DartScalar.Float)
@@ -67,35 +67,35 @@ DartScalar: enum {
         }
     }
 
-    jet: fn(self) -> String Never! {
+    jet: fn(self) -> String {
         if self == {
             .Int -> "Int"
             .Float -> "Float"
         }
     }
 
-    c: fn(self) -> String Never! {
+    c: fn(self) -> String {
         if self == {
             .Int -> "int64_t"
             .Float -> "double"
         }
     }
 
-    rust: fn(self) -> String Never! {
+    rust: fn(self) -> String {
         if self == {
             .Int -> "i64"
             .Float -> "f64"
         }
     }
 
-    dart_native: fn(self) -> String Never! {
+    dart_native: fn(self) -> String {
         if self == {
             .Int -> "Int64"
             .Float -> "Double"
         }
     }
 
-    dart: fn(self) -> String Never! {
+    dart: fn(self) -> String {
         if self == {
             .Int -> "int"
             .Float -> "double"
@@ -122,33 +122,33 @@ pkg_dart_bind: fn(path: String, source: String, lib: String, cache: String) -[FS
     if !pkg_binder_is_ident(lib) {
         return Err(ForeignBindError.Source("`{lib}` is not a valid Jet library name"))
     }
-    functions: pkg_dart_parse(source)
-    canonical: pkg_binder_canonicalize(path, "could not resolve the Dart contract path")
-    pkg_binder_create_dir_all(cache, "could not create Dart binding cache")
+    functions: pkg_dart_parse(source)!
+    canonical: pkg_binder_canonicalize(path, "could not resolve the Dart contract path")!
+    pkg_binder_create_dir_all(cache, "could not create Dart binding cache")!
     found: pkg_bridge_tool_path("dart") ?? return Err(ForeignBindError.ToolMissing("dart"))
-    dart: files.canonicalize(found) ?? return Err(ForeignBindError.ToolMissing("dart"))
+    dart: files.canonicalize(found) !! return Err(ForeignBindError.ToolMissing("dart"))
     sdk: files.dirname(files.dirname(dart))
     if sdk == "" {
         return Err(ForeignBindError.Source("the Dart SDK root could not be derived from the provisioned `dart` tool"))
     }
-    header: pkg_dart_find_named(sdk, "dart_api_dl.h") ?? return Err(ForeignBindError.Source("the provisioned Dart SDK has no `dart_api_dl.h`"))
-    api_c: pkg_dart_find_named(sdk, "dart_api_dl.c") ?? return Err(ForeignBindError.Source("the provisioned Dart SDK has no `dart_api_dl.c`"))
+    header: if pkg_dart_find_named(sdk, "dart_api_dl.h") == { .Val(header) -> header, .None -> return Err(ForeignBindError.Source("the provisioned Dart SDK has no `dart_api_dl.h`")), .Err(_) -> return Err(ForeignBindError.Source("the provisioned Dart SDK has no `dart_api_dl.h`")) }
+    api_c: if pkg_dart_find_named(sdk, "dart_api_dl.c") == { .Val(api_c) -> api_c, .None -> return Err(ForeignBindError.Source("the provisioned Dart SDK has no `dart_api_dl.c`")), .Err(_) -> return Err(ForeignBindError.Source("the provisioned Dart SDK has no `dart_api_dl.c`")) }
     build: files.join(cache, ".dart-build-{lib}")
     pkg_binder_remove_tree_quiet(build)
-    pkg_binder_create_dir_all(build, "could not create Dart build directory")
+    pkg_binder_create_dir_all(build, "could not create Dart build directory")!
     bridge_c: files.join(build, "jet_dart_{lib}.c")
     bridge_o: files.join(build, "bridge.o")
     api_o: files.join(build, "dart_api_dl.o")
     archive: files.join(cache, "libjet_dart_{lib}.a")
     pkg_binder_remove_file_quiet(archive)
-    pkg_binder_write(bridge_c, pkg_dart_render_c(lib, functions), "could not write Dart callback bridge")
+    pkg_binder_write(bridge_c, pkg_dart_render_c(lib, functions), "could not write Dart callback bridge")!
     include: files.dirname(header)
     if include == "" {
         return Err(ForeignBindError.Source("the Dart API DL header has no parent directory"))
     }
-    pkg_dart_run([String]{"cc", "-std=c11", "-fPIC", "-c", bridge_c, "-I", include, "-o", bridge_o}, "cc")
-    pkg_dart_run([String]{"cc", "-std=c11", "-fPIC", "-c", api_c, "-I", include, "-o", api_o}, "cc")
-    if pkg_dart_run([String]{"ar", "rcs", archive, bridge_o, api_o}, "ar") == {
+    pkg_dart_run([String]{"cc", "-std=c11", "-fPIC", "-c", bridge_c, "-I", include.copy(), "-o", bridge_o.copy()}, "cc")!
+    pkg_dart_run([String]{"cc", "-std=c11", "-fPIC", "-c", api_c, "-I", include, "-o", api_o.copy()}, "cc")!
+    if pkg_dart_run([String]{"ar", "rcs", archive.copy(), bridge_o, api_o}, "ar") == {
         .Ok(_) -> {}
         .Err(error) -> {
             pkg_binder_remove_file_quiet(archive)
@@ -156,15 +156,15 @@ pkg_dart_bind: fn(path: String, source: String, lib: String, cache: String) -[FS
         }
     }
     ^identity: [U8]{}
-    pkg_binder_append_field(identity, DART_BIND_SCHEMA.bytes())
-    pkg_binder_append_field(identity, source.bytes())
-    pkg_binder_append_field(identity, canonical.bytes())
-    pkg_binder_append_field(identity, sdk.bytes())
-    loop byte in dart.bytes() -> identity.push(byte)
+    pkg_binder_append_field(^identity, DART_BIND_SCHEMA.bytes())
+    pkg_binder_append_field(^identity, source.bytes())
+    pkg_binder_append_field(^identity, canonical.bytes())
+    pkg_binder_append_field(^identity, sdk.bytes())
+    loop byte in dart.bytes() { identity.push(byte) }
     ^provenance: "schema={DART_BIND_SCHEMA}\nsha256={pkg_sha256_hex(identity)}\ndart={dart}\nsdk={sdk}\ncontract={canonical}\n"
-    pkg_binder_append_artifact_boundary(provenance, DART_MODULE_ROOT, "Dart", lib, canonical, archive, "dart={dart};{pkg_binder_cc_ar_identity()}")
+    pkg_binder_append_artifact_boundary(^provenance, DART_MODULE_ROOT, "Dart", lib, canonical, archive, "dart={dart};{pkg_binder_cc_ar_identity()}")!
     ^bound: [String]{}
-    loop function in functions -> bound.push(function.jet)
+    loop function in functions { bound.push(function.jet) }
     result: DartBindResult{
         source: pkg_dart_render_jet(lib, functions),
         host_source: pkg_dart_render_host(canonical, lib, functions),
@@ -177,55 +177,14 @@ pkg_dart_bind: fn(path: String, source: String, lib: String, cache: String) -[FS
     Ok(result)
 }
 
-// Build the native Jet compute plugin as a cdylib linked against the bridge
-// archive, returning the library path.
-pkg_dart_build_compute: fn(guest_rust: String, host_rust: String, ffi: FFILink?, clinks: [String], lib: String, cache: String) -[FS, Env, Exec, Time.Wait]> String ForeignBindError! {
-    source: files.join(cache, "{lib}_compute.rs")
-    output: files.join(cache, "libjet_dart_{lib}_compute{VariantOS.current().shared_ext()}")
-    archive: files.join(cache, "libjet_dart_{lib}.a")
-    pkg_binder_remove_file_quiet(output)
-    pkg_binder_write(source, "{guest_rust}\n{host_rust}", "could not write the native Jet plugin source")
-    ^argv: [String]{"rustc", "--edition", "2021", "--crate-type", "cdylib", "-O", "--crate-name", foundation_sanitize_crate_name("jet_dart_{lib}"), source, "-o", output}
-    if ffi == {
-        .Val(link) -> {
-            argv.push("--extern")
-            argv.push("{link.crate_name}={link.rlib_path}")
-            loop deps_dir in link.dependency_dirs() {
-                if !files.is_dir(deps_dir) -> next
-                argv.push("-L")
-                argv.push("dependency={deps_dir}")
-            }
-        }
-        .None -> {}
-    }
-    loop arg in clinks -> argv.push(arg.copy())
-    argv.push("-L")
-    argv.push("native={cache}")
-    argv.push("-l")
-    argv.push("static=jet_dart_{lib}")
-    if pkg_dart_run(argv, "rustc") == {
-        .Ok(_) -> {}
-        .Err(error) -> {
-            pkg_binder_remove_file_quiet(output)
-            pkg_binder_remove_file_quiet(archive)
-            return Err(error)
-        }
-    }
-    if !files.is_file(output) {
-        pkg_binder_remove_file_quiet(archive)
-        return Err(ForeignBindError.Source("rustc did not produce the native Jet compute library"))
-    }
-    Ok(output)
-}
-
 // Extend a contract provenance record with the compute plugin identity.
 pkg_dart_bind_compute_provenance: fn(base: String, compute_path: String, compute_source: String) -[FS, Env]> String ForeignBindError! {
-    canonical: pkg_binder_canonicalize(compute_path, "could not resolve the Jet compute path")
+    canonical: pkg_binder_canonicalize(compute_path, "could not resolve the Jet compute path")!
     ^identity: [U8]{}
-    pkg_binder_append_field(identity, DART_COMPUTE_SCHEMA.bytes())
-    pkg_binder_append_field(identity, base.bytes())
-    pkg_binder_append_field(identity, compute_source.bytes())
-    loop byte in canonical.bytes() -> identity.push(byte)
+    pkg_binder_append_field(^identity, DART_COMPUTE_SCHEMA.bytes())
+    pkg_binder_append_field(^identity, base.bytes())
+    pkg_binder_append_field(^identity, compute_source.bytes())
+    loop byte in canonical.bytes() { identity.push(byte) }
     Ok("{base}compute_sha256={pkg_sha256_hex(identity)}\ncompute={canonical}\ncontract_provenance_sha256={pkg_sha256_hex(base.bytes())}\n")
 }
 
@@ -238,7 +197,7 @@ pkg_dart_parse: fn(source: String) -> [DartFunction] ForeignBindError! {
     ^cursor: 0
     loop {
         at: pkg_dart_find_top_level_pragma(raw, cursor)
-        if at < 0 -> break
+        if at < 0 { break }
         end: pkg_dart_find_annotation_end(raw, at)
         if end < 0 {
             return Err(ForeignBindError.Source("a Dart `@pragma` annotation is not closed"))
@@ -246,7 +205,7 @@ pkg_dart_parse: fn(source: String) -> [DartFunction] ForeignBindError! {
         annotation: pkg_bytes_text(raw, at, end)
         cursor = end
         if !annotation.contains("'vm:entry-point'") && !annotation.contains("\"vm:entry-point\"") {
-            next
+            skip
         }
         boundary: pkg_dart_find_decl_boundary(raw, cursor)
         if boundary < 0 {
@@ -287,7 +246,7 @@ pkg_dart_parse: fn(source: String) -> [DartFunction] ForeignBindError! {
         ^params: [DartParam]{}
         loop raw_item in pkg_binder_slice(header, open + 1, close).split(",") {
             item: raw_item.trim()
-            if item == "" -> next
+            if item.copy() == "" { skip }
             if item.contains("{{") || item.contains("}}") || item.contains("[") || item.contains("]") {
                 return Err(ForeignBindError.Source("Dart entry point `{name}` cannot use named or optional parameters"))
             }
@@ -315,7 +274,7 @@ pkg_dart_parse: fn(source: String) -> [DartFunction] ForeignBindError! {
                 return Err(ForeignBindError.Source("Dart entry point `{name}` collides with another generated Jet function `{jet}`"))
             }
         }
-        functions.push(DartFunction{name: name, jet: jet, params: params, result: result})
+        functions.push(DartFunction{name: name.copy(), jet: jet, params: params, result: result})
         cursor = boundary + 1
     }
     if functions.len() == 0 {
@@ -325,18 +284,18 @@ pkg_dart_parse: fn(source: String) -> [DartFunction] ForeignBindError! {
 }
 
 // The quote byte (`'` or `"`) a string opens with, or 0.
-pkg_dart_quote: fn(code: Int) -> Int Never! {
-    if code == 39 || code == 34 -> return code
+pkg_dart_quote: fn(code: Int) -> Int {
+    if code == 39 || code == 34 { return code }
     0
 }
 
 // Whether a triple quote of `quote` starts at `at`.
-pkg_dart_triple_at: fn(raw: [U8], at: Int, quote: Int) -> Bool Never! {
+pkg_dart_triple_at: fn(raw: [U8], at: Int, quote: Int) -> Bool {
     pkg_bytes_code(raw, at) == quote && pkg_bytes_code(raw, at + 1) == quote && pkg_bytes_code(raw, at + 2) == quote
 }
 
 // The first `@pragma(` at brace depth 0, at or after `from`, outside strings.
-pkg_dart_find_top_level_pragma: fn(raw: [U8], from: Int) -> Int Never! {
+pkg_dart_find_top_level_pragma: fn(raw: [U8], from: Int) -> Int {
     marker: "@pragma(".bytes()
     ^depth: 0
     ^quote: 0
@@ -352,7 +311,7 @@ pkg_dart_find_top_level_pragma: fn(raw: [U8], from: Int) -> Int Never! {
                     quote = 0
                     triple = false
                 } else { i += 1 }
-                next
+                skip
             }
             if {
                 escaped -> escaped = false
@@ -361,17 +320,17 @@ pkg_dart_find_top_level_pragma: fn(raw: [U8], from: Int) -> Int Never! {
                 else -> {}
             }
             i += 1
-            next
+            skip
         }
         if pkg_dart_quote(code) != 0 {
             quote = code
             triple = pkg_dart_triple_at(raw, i, code)
-            i += if triple -> 3 else -> 1
-            next
+            i += if triple { 3 } else { 1 }
+            skip
         }
-        if depth == 0 && i >= from && pkg_bytes_starts_with(raw, i, marker) -> return i
-        if code == 123 -> depth += 1
-        if code == 125 && depth > 0 -> depth -= 1
+        if depth == 0 && i >= from && pkg_bytes_starts_with(raw, i, marker) { return i }
+        if code == 123 { depth += 1 }
+        if code == 125 && depth > 0 { depth -= 1 }
         i += 1
     }
     -1
@@ -379,7 +338,7 @@ pkg_dart_find_top_level_pragma: fn(raw: [U8], from: Int) -> Int Never! {
 
 // The offset just past the `)` closing the annotation that starts at
 // `start`, or -1.
-pkg_dart_find_annotation_end: fn(raw: [U8], start: Int) -> Int Never! {
+pkg_dart_find_annotation_end: fn(raw: [U8], start: Int) -> Int {
     ^depth: 0
     ^quote: 0
     ^escaped: false
@@ -398,9 +357,9 @@ pkg_dart_find_annotation_end: fn(raw: [U8], start: Int) -> Int Never! {
             pkg_dart_quote(code) != 0 -> quote = code
             code == 40 -> depth += 1
             code == 41 -> {
-                if depth == 0 -> return -1
+                if depth == 0 { return -1 }
                 depth -= 1
-                if depth == 0 -> return i + 1
+                if depth == 0 { return i + 1 }
             }
             else -> {}
         }
@@ -410,7 +369,7 @@ pkg_dart_find_annotation_end: fn(raw: [U8], start: Int) -> Int Never! {
 }
 
 // The first `{`, `=`, or `;` outside parentheses and strings, or -1.
-pkg_dart_find_decl_boundary: fn(raw: [U8], start: Int) -> Int Never! {
+pkg_dart_find_decl_boundary: fn(raw: [U8], start: Int) -> Int {
     ^parens: 0
     ^quote: 0
     ^escaped: false
@@ -429,7 +388,7 @@ pkg_dart_find_decl_boundary: fn(raw: [U8], start: Int) -> Int Never! {
             pkg_dart_quote(code) != 0 -> quote = code
             code == 40 -> parens += 1
             code == 41 -> {
-                if parens > 0 -> parens -= 1
+                if parens > 0 { parens -= 1 }
             }
             parens == 0 && (code == 123 || code == 61 || code == 59) -> return i
             else -> {}
@@ -440,7 +399,7 @@ pkg_dart_find_decl_boundary: fn(raw: [U8], start: Int) -> Int Never! {
 }
 
 // The `)` closing the `(` at `open`, outside strings, or -1.
-pkg_dart_matching_close: fn(raw: [U8], open: Int) -> Int Never! {
+pkg_dart_matching_close: fn(raw: [U8], open: Int) -> Int {
     ^depth: 0
     ^quote: 0
     ^escaped: false
@@ -453,23 +412,23 @@ pkg_dart_matching_close: fn(raw: [U8], open: Int) -> Int Never! {
                 code == quote -> quote = 0
                 else -> {}
             }
-            next
+            skip
         }
         if pkg_dart_quote(code) != 0 {
             quote = code
-            next
+            skip
         }
-        if code == 40 -> depth += 1
+        if code == 40 { depth += 1 }
         if code == 41 {
-            if depth == 0 -> return -1
+            if depth == 0 { return -1 }
             depth -= 1
-            if depth == 0 -> return i
+            if depth == 0 { return i }
         }
     }
     -1
 }
 
-pkg_dart_render_jet: fn(lib: String, functions: [DartFunction]) -> String Never! {
+pkg_dart_render_jet: fn(lib: String, functions: [DartFunction]) -> String {
     abi: "jet_dart_{lib}"
     ^out: "#Import c.{abi}: module {{\n    take_error: fn() -> Int = \"{abi}_take_error\"\n"
     loop function in functions {
@@ -477,31 +436,31 @@ pkg_dart_render_jet: fn(lib: String, functions: [DartFunction]) -> String Never!
     }
     out = "{out}}}\nuse abi: c.{abi}\n\nDartError: enum {{ NotInitialized, CallbackUnavailable }}\n\n"
     loop function in functions {
-        out = "{out}{function.jet}: fn{pkg_dart_jet_params(function.params)} -[FFI.Dart]> {function.result.jet()} DartError! {{\n    result: abi.{function.jet}{pkg_dart_call_args(function.params)}\n    code: abi.take_error()\n    if code == 1 {{ return Err(DartError.NotInitialized) }}\n    if code == 2 {{ return Err(DartError.CallbackUnavailable) }}\n    return Ok(result)\n}}\n\n"
+        out = "{out}{function.jet}: fn{pkg_dart_jet_params(function.params)} -[FFI]> {function.result.jet()} DartError! {{\n    result: abi.{function.jet}{pkg_dart_call_args(function.params)}\n    code: abi.take_error()\n    if code == 1 {{ return Err(DartError.NotInitialized) }}\n    if code == 2 {{ return Err(DartError.CallbackUnavailable) }}\n    return Ok(result)\n}}\n\n"
     }
     out
 }
 
-pkg_dart_jet_params: fn(params: [DartParam]) -> String Never! {
+pkg_dart_jet_params: fn(params: [DartParam]) -> String {
     ^parts: [String]{}
-    loop param in params -> parts.push("{param.name}: {param.kind.jet()}")
+    loop param in params { parts.push("{param.name}: {param.kind.jet()}") }
     "({parts.join(", ")})"
 }
 
-pkg_dart_call_args: fn(params: [DartParam]) -> String Never! {
+pkg_dart_call_args: fn(params: [DartParam]) -> String {
     ^parts: [String]{}
-    loop param in params -> parts.push(param.name)
+    loop param in params { parts.push(param.name.copy()) }
     "({parts.join(", ")})"
 }
 
-pkg_dart_render_c: fn(lib: String, functions: [DartFunction]) -> String Never! {
+pkg_dart_render_c: fn(lib: String, functions: [DartFunction]) -> String {
     abi: "jet_dart_{lib}"
     ^out: "#include <stdint.h>\n#include <stddef.h>\n#include \"dart_api_dl.h\"\nstatic _Thread_local int64_t jet_dart_error;\nstatic _Thread_local int initialized;\n"
     loop function in functions {
         out = "{out}typedef {function.result.c()} (*callback_{function.name})({pkg_dart_c_param_types(function.params)});\nstatic _Thread_local callback_{function.name} cb_{function.name};\n"
     }
     out = "{out}int64_t {abi}_initialize(void* data){{if(!data)return 1;intptr_t status=Dart_InitializeApiDL(data);if(status!=0)return 1;initialized=1;return 0;}}\nint64_t {abi}_take_error(void){{int64_t value=jet_dart_error;jet_dart_error=0;return value;}}\nvoid {abi}_reset(void){{initialized=0;"
-    loop function in functions -> out = "{out}cb_{function.name}=0;"
+    loop function in functions { out = "{out}cb_{function.name}=0;" }
     out = "{out}}}\n"
     loop function in functions {
         name: function.name
@@ -511,27 +470,27 @@ pkg_dart_render_c: fn(lib: String, functions: [DartFunction]) -> String Never! {
     out
 }
 
-pkg_dart_c_param_types: fn(params: [DartParam]) -> String Never! {
-    if params.len() == 0 -> return "void"
+pkg_dart_c_param_types: fn(params: [DartParam]) -> String {
+    if params.len() == 0 { return "void" }
     ^parts: [String]{}
-    loop param in params -> parts.push(param.kind.c())
+    loop param in params { parts.push(param.kind.c()) }
     parts.join(",")
 }
 
-pkg_dart_c_params: fn(params: [DartParam]) -> String Never! {
-    if params.len() == 0 -> return "void"
+pkg_dart_c_params: fn(params: [DartParam]) -> String {
+    if params.len() == 0 { return "void" }
     ^parts: [String]{}
-    loop param in params -> parts.push("{param.kind.c()} {param.name}")
+    loop param in params { parts.push("{param.kind.c()} {param.name}") }
     parts.join(",")
 }
 
-pkg_dart_rust_types: fn(params: [DartParam]) -> String Never! {
+pkg_dart_rust_types: fn(params: [DartParam]) -> String {
     ^parts: [String]{}
-    loop param in params -> parts.push(param.kind.rust())
+    loop param in params { parts.push(param.kind.rust()) }
     parts.join(", ")
 }
 
-pkg_dart_render_host_rust: fn(lib: String, functions: [DartFunction]) -> String Never! {
+pkg_dart_render_host_rust: fn(lib: String, functions: [DartFunction]) -> String {
     abi: "jet_dart_{lib}"
     ^out: "\nuse std::ffi::c_void;\nunsafe extern \"C\" {{\n"
     out = "{out}fn {abi}_initialize(data: *mut c_void) -> i64;\nfn {abi}_reset();\n"
@@ -547,7 +506,7 @@ pkg_dart_render_host_rust: fn(lib: String, functions: [DartFunction]) -> String 
     out
 }
 
-pkg_dart_render_host: fn(contract: String, lib: String, functions: [DartFunction]) -[Env]> String Never! {
+pkg_dart_render_host: fn(contract: String, lib: String, functions: [DartFunction]) -[Env]> String {
     abi: "jet_dart_{lib}"
     uri: pkg_dart_file_uri(contract)
     ext: VariantOS.current().shared_ext()
@@ -555,7 +514,7 @@ pkg_dart_render_host: fn(contract: String, lib: String, functions: [DartFunction
     loop function in functions {
         name: function.name
         native_sig: pkg_dart_signature(function, true)
-        exceptional: if function.result == DartScalar.Int -> "0" else -> "0.0"
+        exceptional: if function.result == DartScalar.Int { "0" } else { "0.0" }
         out = "{out}  final callback_{name} = NativeCallable<{native_sig}>.isolateLocal(contract.{name}, exceptionalReturn: {exceptional});\n  _jetDartCallbacks.add(callback_{name});\n  final register_{name} = jetDartLibrary.lookupFunction<Int64 Function(Pointer<NativeFunction<{native_sig}>>), int Function(Pointer<NativeFunction<{native_sig}>>)>('{abi}_host_register_{name}');\n  if (register_{name}(callback_{name}.nativeFunction) != 0) {{ throw StateError('Dart callback registration failed: {name}'); }}\n"
     }
     "{out}  _jetDartReady = true;\n}}\n\nvoid shutdownJetDart() {{\n  if (!_jetDartReady) return;\n  final reset = jetDartLibrary.lookupFunction<Void Function(), void Function()>('{abi}_host_reset');\n  reset();\n  for (final callback in _jetDartCallbacks) {{ callback.close(); }}\n  _jetDartCallbacks.clear();\n  _jetDartReady = false;\n  _jetDartClosed = true;\n}}\n"
@@ -563,29 +522,29 @@ pkg_dart_render_host: fn(contract: String, lib: String, functions: [DartFunction
 
 // A `file://` URI with every byte outside the unreserved set, `/`, and `:`
 // percent-encoded.
-pkg_dart_file_uri: fn(path: String) -> String Never! {
-    hex: "0123456789ABCDEF".bytes()
+pkg_dart_file_uri: fn(path: String) -> String {
+    hex_here: "0123456789ABCDEF".bytes()
     ^out: [U8]{}
-    loop byte in "file://".bytes() -> out.push(byte)
+    loop byte in "file://".bytes() { out.push(byte) }
     loop byte in path.replace("\\", "/").bytes() {
         code: Int{byte}
         if pkg_binder_is_ascii_alpha(code) || pkg_binder_is_ascii_digit(code) || code == 45 || code == 46 || code == 95 || code == 126 || code == 47 || code == 58 {
             out.push(byte)
-            next
+            skip
         }
         out.push(U8{37})
-        out.push(hex[code /% 16])
-        out.push(hex[code % 16])
+        out.push(hex_here[code /% 16])
+        out.push(hex_here[code % 16])
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! panic("pkg_dart_file_uri: percent-encoded text is ASCII")
 }
 
-pkg_dart_signature: fn(function: DartFunction, native: Bool) -> String Never! {
+pkg_dart_signature: fn(function: DartFunction, native: Bool) -> String {
     ^parts: [String]{}
     loop param in function.params {
-        parts.push(if native -> param.kind.dart_native() else -> param.kind.dart())
+        parts.push(if native { param.kind.dart_native() } else { param.kind.dart() })
     }
-    result: if native -> function.result.dart_native() else -> function.result.dart()
+    result: if native { function.result.dart_native() } else { function.result.dart() }
     "{result} Function({parts.join(", ")})"
 }
 
@@ -598,11 +557,11 @@ pkg_dart_find_named: fn(root: String, name: String) -[FS]> String? ForeignBindEr
     loop head < queue.len() {
         current: queue[head]
         head += 1
-        if current.depth > DART_SDK_SEARCH_DEPTH || seen >= DART_SDK_SEARCH_ENTRIES -> next
-        entries: files.list_dir(current.dir) ?? return Err(ForeignBindError.IO("could not inspect the Dart SDK at `{current.dir}`: {err}"))
+        if current.depth > DART_SDK_SEARCH_DEPTH || seen >= DART_SDK_SEARCH_ENTRIES { skip }
+        entries: files.list_dir(current.dir) !! return Err(ForeignBindError.IO("could not inspect the Dart SDK at `{current.dir}`: {err:Debug}"))
         loop entry in entries {
             seen += 1
-            if entry.name == name -> return Ok(Val(entry.path))
+            if entry.name == name { return Ok(Val(entry.path)) }
             if current.depth < DART_SDK_SEARCH_DEPTH && entry.is_dir {
                 queue.push({dir: entry.path, depth: current.depth + 1})
             }
@@ -613,7 +572,7 @@ pkg_dart_find_named: fn(root: String, name: String) -[FS]> String? ForeignBindEr
 
 // Dart source with `//` and `/* */` comments removed outside strings; a line
 // comment keeps its newline and a block comment keeps its line breaks.
-pkg_dart_strip_comments: fn(source: String) -> String Never! {
+pkg_dart_strip_comments: fn(source: String) -> String {
     raw: source.bytes()
     ^out: [U8]{}
     ^i: 0
@@ -625,7 +584,7 @@ pkg_dart_strip_comments: fn(source: String) -> String Never! {
         if quote != 0 {
             if triple {
                 if pkg_dart_triple_at(raw, i, quote) {
-                    loop index in 0..<3 -> out.push(raw[i + index])
+                    loop index in 0..<3 { out.push(raw[i + index]) }
                     i += 3
                     quote = 0
                     triple = false
@@ -633,7 +592,7 @@ pkg_dart_strip_comments: fn(source: String) -> String Never! {
                     out.push(raw[i])
                     i += 1
                 }
-                next
+                skip
             }
             out.push(raw[i])
             if {
@@ -643,16 +602,16 @@ pkg_dart_strip_comments: fn(source: String) -> String Never! {
                 else -> {}
             }
             i += 1
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(raw, i + 1) == 47 {
             i += 2
-            loop i < raw.len() && (Int{raw[i]}) != 10 -> i += 1
+            loop i < raw.len() && (Int{raw[i]}) != 10 { i += 1 }
             if i < raw.len() {
                 out.push(U8{10})
                 i += 1
             }
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(raw, i + 1) == 42 {
             i += 2
@@ -663,43 +622,43 @@ pkg_dart_strip_comments: fn(source: String) -> String Never! {
                     out.push(U8{32})
                     break
                 }
-                if (Int{raw[i]}) == 10 -> out.push(U8{10})
+                if (Int{raw[i]}) == 10 { out.push(U8{10}) }
                 i += 1
             }
-            next
+            skip
         }
         if pkg_dart_quote(code) != 0 {
             triple = pkg_dart_triple_at(raw, i, code)
             quote = code
-            count: if triple -> 3 else -> 1
-            loop index in 0..<count -> out.push(raw[i + index])
+            count: if triple { 3 } else { 1 }
+            loop index in 0..<count { out.push(raw[i + index]) }
             i += count
-            next
+            skip
         }
         out.push(raw[i])
         i += 1
     }
-    String.from_bytes(out) ?? source
+    String.from_bytes(out) !! source.copy()
 }
 
-pkg_dart_reserved_name: fn(value: String) -> Bool Never! {
+pkg_dart_reserved_name: fn(value: String) -> Bool {
     JET_KEYWORD_LIST.contains(value) || TYPE_NAMES.contains(value)
 }
 
-pkg_dart_reserved_function: fn(value: String) -> Bool Never! {
+pkg_dart_reserved_function: fn(value: String) -> Bool {
     value == "take_error" || value == "abi" || pkg_dart_reserved_name(value)
 }
 
-pkg_dart_reserved_parameter: fn(value: String) -> Bool Never! {
+pkg_dart_reserved_parameter: fn(value: String) -> Bool {
     value == "abi" || pkg_dart_reserved_name(value)
 }
 
 // A failing tool's detail is its stderr, or its stdout when stderr is empty.
 pkg_dart_run: fn(argv: [String], tool: String) -[Exec, Time.Wait]> ForeignBindError! {
-    output: pkg_binder_capture(argv, None, tool, DART_TOOL_ACTION)
+    output: pkg_binder_capture(argv, None, tool, DART_TOOL_ACTION)!
     if output.success {
         return
     }
-    detail: if output.stderr.len() == 0 -> output.stdout else -> output.stderr
-    return Err(ForeignBindError.ToolFailed{tool: tool, action: DART_TOOL_ACTION, detail: pkg_binder_launder_first_line(detail)})
+    detail: if output.stderr.len() == 0 { output.stdout } else { output.stderr }
+    return Err(ForeignBindError.ToolFailed{tool: tool.copy(), action: DART_TOOL_ACTION, detail: pkg_binder_launder_first_line(detail)})
 }

@@ -22,50 +22,48 @@ use jet_foundation.[
     sema_effect_covers,
 ]
 
-pkg_test_jetlib_identity: fn() -> JetLibIdentity Never! {
+pkg_test_jetlib_identity: fn() -> JetLibIdentity {
     JetLibIdentity{compiler_version: "1.4.2", target: "linux-x86_64", host_max: 18446744073709551615}
 }
 
-pkg_test_jetlib_stamp: fn(version: String, effects: [String]) -> JetLibStamp Never! {
+pkg_test_jetlib_stamp: fn(version: String, effects: [String]) -> JetLibStamp {
     ^stamp: JetLibStamp.empty()
-    stamp.compiler_version = version
+    stamp.compiler_version = version.copy()
     stamp.declared_effects = jetlib_effects_canonical(effects)
     stamp
 }
 
-pkg_test_jetlib_library: fn() -> JetLibStamp Never! {
+pkg_test_jetlib_library: fn() -> JetLibStamp {
     ^stamp: JetLibStamp.for_library("loadable", [JetLibExport]{JetLibExport.new("advance", JetLibScalar.Int, 1)}, [String]{}, pkg_test_jetlib_identity())
     // Pure metadata fixture: valid wire shape, not a claim of payload identity.
     stamp.payload_digest = "sha256-0000000000000000000000000000000000000000000000000000000000000000"
     stamp
 }
 
-jetlib_test_seal: fn(stamp: ^JetLibStamp, payload: [U8]) Never! {
-    view: payload[0..<payload.len()]
-    stamp.seal_payload(view)
+jetlib_test_seal: fn(stamp: ^JetLibStamp, payload: [U8]) {
+    stamp.seal_payload(payload)
 }
 
 jetlib_test_decode_stamp: fn(bytes: [U8]) -> JetLibStamp Err! {
     view: bytes[0..<bytes.len()]
-    JetLibStamp.decode_bytes(view)
+    JetLibStamp.decode_bytes(view)!
 }
 
 jetlib_test_digest: fn(stamp: JetLibStamp, payload: [U8]) Err! {
-    view: payload[0..<payload.len()]
-    pkg_jetlib_validate_payload_digest(stamp, view)
+    pkg_jetlib_validate_payload_digest(stamp, payload)!
 }
 
 #Test("jetlib stamp round trips through byte encode and decode") {
     stamp: pkg_test_jetlib_stamp("1.4.2", [String]{"FS", "Net"})
-    assert_eq(jetlib_test_decode_stamp(stamp.encode_bytes()) ?? panic("decode"), stamp)
+    assert_eq(jetlib_test_decode_stamp(stamp.encode_bytes()) !! panic("decode"), stamp)
 }
 
 #Test("jetlib library stamp carries the exact native export table") {
     exports: [JetLibExport]{JetLibExport.new("on_tick", JetLibScalar.Int, 1), JetLibExport.new("greet", JetLibScalar.Text, 1)}
     ^stamp: JetLibStamp.for_library("loadable", exports, [String]{"FS"}, pkg_test_jetlib_identity())
     stamp.entry = Val("run")
-    jetlib_test_seal(stamp, "native-shared-object".bytes())
-    decoded: jetlib_test_decode_stamp(stamp.encode_bytes()) ?? panic("decode")
+    jetlib_test_seal(^stamp, "native-shared-object".bytes())
+    decoded: jetlib_test_decode_stamp(stamp.encode_bytes()) !! panic("decode")
     assert_eq(decoded, stamp)
     assert_eq(decoded.entry, Val("run"))
     assert(pkg_jetlib_validate_load_metadata(decoded, pkg_test_jetlib_identity().target, false) == None)
@@ -73,11 +71,11 @@ jetlib_test_digest: fn(stamp: JetLibStamp, payload: [U8]) Err! {
 
 #Test("jetlib empty effect set round trips") {
     stamp: JetLibStamp.for_this_compiler([String]{}, pkg_test_jetlib_identity())
-    assert_eq(jetlib_test_decode_stamp(stamp.encode_bytes()) ?? panic("decode"), stamp)
+    assert_eq(jetlib_test_decode_stamp(stamp.encode_bytes()) !! panic("decode"), stamp)
 }
 
 // The artifact's payload view borrows `payload`, as decode borrows its bytes.
-jetlib_test_artifact: fn(payload: [U8]) -> JetLibArtifact Never! from payload {
+jetlib_test_artifact: fn(payload: [U8]) -> JetLibArtifact from payload {
     JetLibArtifact{stamp: JetLibStamp.for_this_compiler([String]{}, pkg_test_jetlib_identity()), payload: payload[0..<payload.len()]}
 }
 
@@ -85,10 +83,10 @@ jetlib_test_artifact: fn(payload: [U8]) -> JetLibArtifact Never! from payload {
     payload: "native-shared-object".bytes()
     artifact: jetlib_test_artifact(payload)
     bytes: artifact.encode_bytes()
-    decoded: JetLibArtifact.decode_bytes(bytes, pkg_test_jetlib_identity().host_max, false) ?? panic("decode")
+    decoded: JetLibArtifact.decode_bytes(bytes, pkg_test_jetlib_identity().host_max, false) !! panic("decode")
     assert_eq(decoded.stamp, artifact.stamp)
     assert_eq(decoded.payload.len(), artifact.payload.len())
-    loop i in 0..<payload.len() -> assert_eq(decoded.payload[i], artifact.payload[i])
+    loop i in 0..<payload.len() { assert_eq(decoded.payload[i], artifact.payload[i]) }
 }
 
 #Test("jetlib artifact rejects a truncated payload") {
@@ -105,7 +103,7 @@ jetlib_test_artifact: fn(payload: [U8]) -> JetLibArtifact Never! from payload {
 #Test("jetlib load metadata accepts generic export names and shapes") {
     exports: [JetLibExport]{JetLibExport.with_conventions("advance", JetLibScalar.Bool, [AccessConvention]{AccessConvention.Write})}
     ^stamp: JetLibStamp.for_library("loadable", exports, [String]{}, pkg_test_jetlib_identity())
-    jetlib_test_seal(stamp, "native-shared-object".bytes())
+    jetlib_test_seal(^stamp, "native-shared-object".bytes())
     assert(pkg_jetlib_validate_load_metadata(stamp, pkg_test_jetlib_identity().target, false) == None)
 }
 
@@ -161,7 +159,7 @@ jetlib_test_artifact: fn(payload: [U8]) -> JetLibArtifact Never! from payload {
 }
 
 #Test("jetlib sibling leaf is not covered by a different leaf grant") {
-    stamp: JetLibStamp.for_this_compiler([String]{"FS.Write"}, pkg_test_jetlib_identity())
+    stamp: JetLibStamp.for_this_compiler([String]{"FS.Replace"}, pkg_test_jetlib_identity())
     diagnostics: pkg_jetlib_check_effect_grant("skyhawk", stamp, [String]{"FS.Read"}).diagnostics
     assert_eq(diagnostics.len(), 1)
     assert_eq(diagnostics[0].code, "E1339")
@@ -196,11 +194,11 @@ jetlib_test_artifact: fn(payload: [U8]) -> JetLibArtifact Never! from payload {
 #Test("jetlib scalar access tags and C symbols") {
     scalars: [JetLibScalar]{JetLibScalar.Int, JetLibScalar.Float, JetLibScalar.Bool, JetLibScalar.Text}
     loop value in scalars {
-        assert_eq(JetLibScalar.from_int(value.to_int()) ?? panic("scalar"), value)
+        assert_eq(JetLibScalar.from_int(value.to_int()) !! panic("scalar"), value)
     }
     accesses: [AccessConvention]{AccessConvention.Read, AccessConvention.Write, AccessConvention.Move}
     loop value in accesses {
-        assert_eq(AccessConvention.from_int(value.to_int()) ?? panic("access"), value)
+        assert_eq(AccessConvention.from_int(value.to_int()) !! panic("access"), value)
     }
     assert(JetLibScalar.from_int(4) == .Err(_))
     assert(AccessConvention.from_int(3) == .Err(_))
@@ -225,7 +223,7 @@ jetlib_test_artifact: fn(payload: [U8]) -> JetLibArtifact Never! from payload {
     assert(sema_effect_covers("FS", "FS.Read"))
 }
 
-jetlib_test_error: fn(bytes: [U8], loader: Bool, host_max: Int) -> String Never! {
+jetlib_test_error: fn(bytes: [U8], loader: Bool, host_max: Int) -> String {
     if JetLibArtifact.decode_bytes(bytes, host_max, loader) == {
         .Ok(_) -> panic("malformed artifact was accepted")
         .Err(error) -> error.message
@@ -241,7 +239,7 @@ jetlib_test_error: fn(bytes: [U8], loader: Bool, host_max: Int) -> String Never!
     bytes2: stamp.encode_bytes()
     assert_eq(jetlib_test_error(bytes2, false, 4294967295), ".jetlib export has too many parameters")
     stamp.exports = [JetLibExport]{}
-    loop _ in 0..<4096 -> stamp.exports.push(JetLibExport.new("f", JetLibScalar.Bool, 0))
+    loop _ in 0..<4096 { stamp.exports.push(JetLibExport.new("f", JetLibScalar.Bool, 0)) }
     bytes3: stamp.encode_bytes()
     assert(jetlib_test_decode_stamp(bytes3) == .Ok(_))
     stamp.exports.push(JetLibExport.new("f", JetLibScalar.Bool, 0))
@@ -257,7 +255,7 @@ jetlib_test_error: fn(bytes: [U8], loader: Bool, host_max: Int) -> String Never!
     ^oversized: "jet-jetlib-v3".bytes()
     oversized.push(U8{0})
     prefix: [U8]{0, 16, 0, 1}
-    loop byte in prefix -> oversized.push(byte)
+    loop byte in prefix { oversized.push(byte) }
     assert_eq(jetlib_test_error(oversized, true, 4294967295), ".jetlib header compiler version is too large")
     assert_eq(jetlib_test_error(oversized, false, 4294967295), ".jetlib header field is too large (compiler version)")
 }
@@ -266,14 +264,14 @@ jetlib_test_error: fn(bytes: [U8], loader: Bool, host_max: Int) -> String Never!
     stamp: JetLibStamp.for_this_compiler([String]{}, pkg_test_jetlib_identity())
     ^bytes: stamp.encode_bytes()
     length: [U8]{0, 0, 0, 1, 0, 0, 0, 0}
-    loop byte in length -> bytes.push(byte)
+    loop byte in length { bytes.push(byte) }
     assert_eq(jetlib_test_error(bytes, true, 4294967295), "the .jetlib payload is too large for this host")
     assert_eq(jetlib_test_error(bytes, true, 18446744073709551615), "truncated .jetlib artifact (payload declares 4294967296 bytes, found 0)")
 }
 
 #Test("jetlib payload digest validates actual opaque bytes and refuses tampering") {
     ^stamp: pkg_test_jetlib_library()
-    jetlib_test_seal(stamp, "native-shared-object".bytes())
+    jetlib_test_seal(^stamp, "native-shared-object".bytes())
     assert(jetlib_test_digest(stamp, "native-shared-object".bytes()) == .Ok(_))
     assert(jetlib_test_digest(stamp, "tampered".bytes()) == .Err(_))
     stamp.library_name = ""
@@ -288,23 +286,23 @@ jetlib_test_error: fn(bytes: [U8], loader: Bool, host_max: Int) -> String Never!
 
 // Construct noncanonical wire input, not a second codec: use the real private
 // writer and preserve the original producer's entire header prefix unchanged.
-jetlib_test_wire_effects: fn(stamp: JetLibStamp, effects: [String]) -> [U8] Never! {
+jetlib_test_wire_effects: fn(stamp: JetLibStamp, effects: [String]) -> [U8] {
     bytes: stamp.encode_bytes()
     end: bytes.len() - stamp.payload_digest.bytes().len() - 8
     ^out: JetLibWriter.new()
-    loop i in 0..<end -> out.bytes.push(bytes[i])
+    loop i in 0..<end { out.bytes.push(bytes[i]) }
     out.push_u32(effects.len())
-    loop effect_name in effects -> out.push_text(effect_name)
+    loop effect_name in effects { out.push_text(effect_name) }
     out.push_text(stamp.payload_digest)
-    loop _ in 0..<8 -> out.bytes.push(U8{0})
+    loop _ in 0..<8 { out.bytes.push(U8{0}) }
     out.bytes
 }
 
 #Test("jetlib loader retains wire effect order while package dedups and sorts") {
     stamp: JetLibStamp.for_this_compiler([String]{}, pkg_test_jetlib_identity())
     bytes: jetlib_test_wire_effects(stamp, [String]{"Net.Z", "Env.A", "Net.Z"})
-    loader: JetLibArtifact.decode_bytes(bytes, 4294967295, true) ?? panic("loader decode")
-    package: JetLibArtifact.decode_bytes(bytes, 4294967295, false) ?? panic("package decode")
+    loader: JetLibArtifact.decode_bytes(bytes, 4294967295, true) !! panic("loader decode")
+    package: JetLibArtifact.decode_bytes(bytes, 4294967295, false) !! panic("package decode")
     assert_eq(loader.stamp.declared_effects, [String]{"Net.Z", "Env.A", "Net.Z"})
     assert_eq(package.stamp.declared_effects, [String]{"Env.A", "Net.Z"})
 }
@@ -312,9 +310,9 @@ jetlib_test_wire_effects: fn(stamp: JetLibStamp, effects: [String]) -> [U8] Neve
 #Test("jetlib effect count bounds and package canonical trailing-payload refusal") {
     stamp: JetLibStamp.for_this_compiler([String]{}, pkg_test_jetlib_identity())
     ^effects: [String]{}
-    loop _ in 0..<4096 -> effects.push("FS")
+    loop _ in 0..<4096 { effects.push("FS") }
     bytes: jetlib_test_wire_effects(stamp, effects)
-    parsed: JetLibArtifact.decode_bytes(bytes, 4294967295, false) ?? panic("4096 effects")
+    parsed: JetLibArtifact.decode_bytes(bytes, 4294967295, false) !! panic("4096 effects")
     assert_eq(parsed.stamp.declared_effects, [String]{"FS"})
     effects.push("FS")
     bytes2: jetlib_test_wire_effects(stamp, effects)
@@ -349,7 +347,7 @@ jetlib_test_wire_effects: fn(stamp: JetLibStamp, effects: [String]) -> [U8] Neve
     ^truncated: "jet-jetlib-v3".bytes()
     truncated.push(U8{0})
     length: [U8]{0, 0, 0, 5}
-    loop byte in length -> truncated.push(byte)
+    loop byte in length { truncated.push(byte) }
     assert_eq(jetlib_test_error(truncated, false, 4294967295), "truncated .jetlib header (field bytes) (compiler version)")
     assert_eq(jetlib_test_error(truncated, true, 4294967295), "truncated .jetlib header (compiler version)")
 }
@@ -369,11 +367,9 @@ jetlib_test_wire_effects: fn(stamp: JetLibStamp, effects: [String]) -> [U8] Neve
     assert_eq(jetlib_parse_message(utf8, true), ".jetlib header effect is not UTF-8")
 }
 
-#Test("jetlib payload identity hashes the retained window without widening") {
-    bytes: "xabcx".bytes()
-    payload: bytes[1..<4]
-    empty: bytes[2..<2]
+#Test("jetlib payload identity is the SHA-256 of the payload bytes") {
+    payload: "abc".bytes()
     assert_eq(record_blob_key(payload), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     assert_eq(pkg_jetlib_payload_digest(payload), "sha256-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-    assert_eq(pkg_jetlib_payload_digest(empty), "sha256-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    assert_eq(pkg_jetlib_payload_digest([U8]{}), "sha256-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
 }

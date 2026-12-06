@@ -23,39 +23,16 @@ DiagnosticCallRewrite: struct {
     method: String,
 }
 
-DiagnosticMoment: enum {
-    Compile,
-    Run,
-    Test,
-    Tool,
-}
-
 DiagnosticFixApplicability: enum {
     Safe,
     Suggested,
 }
 
-// A copy of core.prelude's DiagnosticFixSafety, in its order: the compiler
-// can't import Core.
-DiagnosticFixSafety: enum {
-    Formatting,
-    BehaviorPreserving,
-    APIChanging,
-    NeedsReview,
-    TargetChanging,
-}
-
-// A copy of core.prelude's DiagnosticNoFix, in its order: the compiler
-// can't import Core.
-DiagnosticNoFixReasonKind: enum {
-    Design,
-    Behavior,
-    Ambiguous,
-}
-
 DiagnosticNoFixReason: struct {
-    kind: DiagnosticNoFixReasonKind,
-    next: String,
+    kind: DiagnosticNoFix,
+    // The step to take instead of an edit; None when that step is the
+    // diagnostic's Fix.
+    next: String?,
 }
 
 DiagnosticOrigin: struct {
@@ -181,7 +158,7 @@ Diagnostic: struct {
     outside_signal: Int?{None},
 }
 
-diagnostic_with_source_path: fn(diagnostic: ^^Diagnostic, source_path: String, aggregate_source_offset: Int) -> Diagnostic Never! {
+diagnostic_with_source_path: fn(diagnostic: ^^Diagnostic, source_path: String, aggregate_source_offset: Int) -> Diagnostic {
     ^updated: diagnostic
     updated.source_path = Val(source_path)
     updated.source_offset = Val(aggregate_source_offset)
@@ -189,7 +166,7 @@ diagnostic_with_source_path: fn(diagnostic: ^^Diagnostic, source_path: String, a
     updated
 }
 
-diagnostic_with_source_mapping: fn(diagnostic: ^^Diagnostic, source_path: String, aggregate_source_offset: Int, source_start: Int) -> Diagnostic Never! {
+diagnostic_with_source_mapping: fn(diagnostic: ^^Diagnostic, source_path: String, aggregate_source_offset: Int, source_start: Int) -> Diagnostic {
     ^updated: diagnostic
     updated.source_path = Val(source_path)
     updated.source_offset = Val(aggregate_source_offset)
@@ -197,18 +174,18 @@ diagnostic_with_source_mapping: fn(diagnostic: ^^Diagnostic, source_path: String
     updated
 }
 
-diagnostic_with_edit: fn(diagnostic: Diagnostic, edit: TextEdit) -> Diagnostic Never! {
+diagnostic_with_edit: fn(diagnostic: Diagnostic, edit: TextEdit) -> Diagnostic {
     // copy: `diagnostic` is a read parameter; the registry builder owns the value it edits.
     diagnostic_registry_with_edit(diagnostic.copy(), edit)
 }
 
-diagnostic_with_origin: fn(diagnostic: ^^Diagnostic, origin: DiagnosticOrigin) -> Diagnostic Never! {
+diagnostic_with_origin: fn(diagnostic: ^^Diagnostic, origin: DiagnosticOrigin) -> Diagnostic {
     ^updated: diagnostic
     updated.origin = Val(origin)
     updated
 }
 
-diagnostic_with_cause: fn(diagnostic: ^^Diagnostic, cause: DiagnosticCause) -> Diagnostic Never! {
+diagnostic_with_cause: fn(diagnostic: ^^Diagnostic, cause: DiagnosticCause) -> Diagnostic {
     ^updated: diagnostic
     updated.cause.push(cause.copy())
     updated
@@ -216,22 +193,22 @@ diagnostic_with_cause: fn(diagnostic: ^^Diagnostic, cause: DiagnosticCause) -> D
 
 // Put the nearest wrapped report first, followed by its own causes in their
 // existing order.
-diagnostic_caused_by: fn(diagnostic: ^^Diagnostic, cause: Diagnostic) -> Diagnostic Never! {
+diagnostic_caused_by: fn(diagnostic: ^^Diagnostic, cause: Diagnostic) -> Diagnostic {
     ^updated: diagnostic
-    updated.cause.push(DiagnosticCause{code: cause.code, span: cause.span, origin: cause.origin})
-    loop link in cause.cause -> updated.cause.push(link.copy())
+    updated.cause.push(DiagnosticCause{code: cause.code.copy(), span: cause.span.copy(), origin: cause.origin.copy()})
+    loop link in cause.cause { updated.cause.push(link.copy()) }
     updated
 }
 
 // A cause names a report by its code, primary span and owning source snapshot.
-diagnostic_cause_matches: fn(cause: DiagnosticCause, diagnostic: Diagnostic) -> Bool Never! {
+diagnostic_cause_matches: fn(cause: DiagnosticCause, diagnostic: Diagnostic) -> Bool {
     cause.code == diagnostic.code && cause.span == diagnostic.span && cause.origin == diagnostic.origin
 }
 
-diagnostic_cause_is_pending: fn(diagnostic: Diagnostic, pending: [Diagnostic]) -> Bool Never! {
+diagnostic_cause_is_pending: fn(diagnostic: Diagnostic, pending: [Diagnostic]) -> Bool {
     loop cause in diagnostic.cause {
         loop candidate in pending {
-            if diagnostic_cause_matches(cause, candidate) -> return true
+            if diagnostic_cause_matches(cause, candidate) { return true }
         }
     }
     false
@@ -240,7 +217,7 @@ diagnostic_cause_is_pending: fn(diagnostic: Diagnostic, pending: [Diagnostic]) -
 // Put root diagnostics before reports that name them as causes. The stable pass
 // keeps source order among independent reports and breaks a cycle by leaving
 // the remaining reports in their original order.
-diagnostic_order_root_first: fn(diagnostics: ^^[Diagnostic]) -> [Diagnostic] Never! {
+diagnostic_order_root_first: fn(diagnostics: ^^[Diagnostic]) -> [Diagnostic] {
     ^pending: diagnostics
     ^ordered: [Diagnostic]{}
     loop pending.len() > 0 {
@@ -276,7 +253,7 @@ DiagnosticRootSplit: struct {
 // Splits `diagnostics` into root-first root reports and follow-on reports. A
 // report whose `cause` matches an earlier report in the ordered batch is a
 // follow-on; cycles still keep their first member as a root so nothing is lost.
-diagnostic_split_roots: fn(diagnostics: ^^[Diagnostic]) -> DiagnosticRootSplit Never! {
+diagnostic_split_roots: fn(diagnostics: ^^[Diagnostic]) -> DiagnosticRootSplit {
     ordered: diagnostic_order_root_first(diagnostics)
     ^roots: [Diagnostic]{}
     ^follow_on: [Diagnostic]{}
@@ -290,17 +267,17 @@ diagnostic_split_roots: fn(diagnostics: ^^[Diagnostic]) -> DiagnosticRootSplit N
                         break
                     }
                 }
-                if caused -> break
+                if caused { break }
                 loop prior in follow_on {
                     if diagnostic_cause_matches(cause, prior) {
                         caused = true
                         break
                     }
                 }
-                if caused -> break
+                if caused { break }
             }
         }
-        if caused -> follow_on.push(diagnostic) else -> roots.push(diagnostic)
+        if caused { follow_on.push(diagnostic) } else { roots.push(diagnostic) }
     }
     DiagnosticRootSplit{roots: roots.move(), follow_on: follow_on.move()}
 }
@@ -308,20 +285,20 @@ diagnostic_split_roots: fn(diagnostics: ^^[Diagnostic]) -> DiagnosticRootSplit N
 // A label's types print by the shared display rule
 // (diagnostic_display_identities), as the message's do, with clashes judged
 // over the label.
-diagnostic_with_label: fn(diagnostic: ^^Diagnostic, span: Span, message: String) -> Diagnostic Never! {
+diagnostic_with_label: fn(diagnostic: ^^Diagnostic, span: Span, message: String) -> Diagnostic {
     ^updated: diagnostic
     shown: diagnostic_display_identities(message, diagnostic_identity_clashes(message.bytes()))
     updated.labels.push(DiagnosticLabel{span: span, message: shown})
     updated
 }
 
-diagnostic_with_edit_grade: fn(diagnostic: Diagnostic, edit: TextEdit, applicability: DiagnosticFixApplicability, safety: DiagnosticFixSafety) -> Diagnostic Never! {
+diagnostic_with_edit_grade: fn(diagnostic: Diagnostic, edit: TextEdit, applicability: DiagnosticFixApplicability, safety: DiagnosticFixSafety) -> Diagnostic {
     // copy: `diagnostic` is a read parameter; the registry builder owns the value it edits.
     diagnostic_registry_with_edit_grade(diagnostic.copy(), edit, applicability, safety)
 }
 
 // The diagnostic with no fix: no edit, no grade and no pending rewrite.
-diagnostic_without_fix: fn(diagnostic: ^^Diagnostic) -> Diagnostic Never! {
+diagnostic_without_fix: fn(diagnostic: ^^Diagnostic) -> Diagnostic {
     ^updated: diagnostic
     updated.edit = None
     updated.fix_edits = [TextEdit]{}
@@ -331,38 +308,38 @@ diagnostic_without_fix: fn(diagnostic: ^^Diagnostic) -> Diagnostic Never! {
     updated
 }
 
-diagnostic_with_structured_edit: fn(diagnostic: Diagnostic, edit: TextEdit) -> Diagnostic Never! {
+diagnostic_with_structured_edit: fn(diagnostic: Diagnostic, edit: TextEdit) -> Diagnostic {
     // copy: `diagnostic` is a read parameter; the registry builder owns the value it edits.
     diagnostic_registry_with_structured_edit(diagnostic.copy(), edit)
 }
 
-diagnostic_with_source_derived_suggestion: fn(diagnostic: Diagnostic, span: Span, new_text: String) -> Diagnostic Never! {
+diagnostic_with_source_derived_suggestion: fn(diagnostic: Diagnostic, span: Span, new_text: String) -> Diagnostic {
     // copy: `diagnostic` is a read parameter; the registry builder owns the value it edits.
     diagnostic_registry_with_source_derived_suggestion(diagnostic.copy(), span, new_text)
 }
 
-diagnostic_with_migration_edit: fn(diagnostic: Diagnostic, edit: TextEdit) -> Diagnostic Never! {
+diagnostic_with_migration_edit: fn(diagnostic: Diagnostic, edit: TextEdit) -> Diagnostic {
     // copy: `diagnostic` is a read parameter; the registry builder owns the value it edits.
     diagnostic_registry_with_migration_edit(diagnostic.copy(), edit)
 }
 
-diagnostic_with_alternative_edit: fn(diagnostic: Diagnostic, edit: TextEdit) -> Diagnostic Never! {
+diagnostic_with_alternative_edit: fn(diagnostic: Diagnostic, edit: TextEdit) -> Diagnostic {
     // copy: `diagnostic` is a read parameter; the registry builder owns the value it edits.
     diagnostic_registry_with_alternative_edit(diagnostic.copy(), edit)
 }
 
-diagnostic_with_detail: fn(diagnostic: ^^Diagnostic, detail: String) -> Diagnostic Never! {
+diagnostic_with_detail: fn(diagnostic: ^^Diagnostic, detail: String) -> Diagnostic {
     ^updated: diagnostic
     updated.detail = Val(detail)
     updated
 }
 
-diagnostic_with_rights: fn(diagnostic: ^^Diagnostic, denial_kind: String, call_chain: [String], scope_chain: [String], nearest_granting_scope: String?) -> Diagnostic Never! {
+diagnostic_with_rights: fn(diagnostic: ^^Diagnostic, denial_kind: String, call_chain: [String], scope_chain: [String], nearest_granting_scope: String?) -> Diagnostic {
     ^updated: diagnostic
     updated.denial_kind = Val(denial_kind)
-    updated.call_chain = call_chain
-    updated.scope_chain = scope_chain
-    updated.nearest_granting_scope = nearest_granting_scope
+    updated.call_chain = call_chain.copy()
+    updated.scope_chain = scope_chain.copy()
+    updated.nearest_granting_scope = nearest_granting_scope.copy()
     updated
 }
 

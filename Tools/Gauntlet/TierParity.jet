@@ -21,7 +21,7 @@
 // planted change is caught on all three levels, 1 otherwise.
 package: {
     name: "tier-parity"
-    authority: { allow: [Env, Exec, Exec.Args, FS, IO, Mem.Alloc, Net, Time, Time.Wait] }
+    authority: { allow: [Env, Exec, Exec.Args, FS, IO, Net, Time] }
 }
 
 use {
@@ -97,10 +97,10 @@ fail: fn(message: String) -> Never {
     process.exit(2)
 }
 
-member: fn(d: Dyn, name: String) -> Dyn { d.field(name) ?? fail("entry.json: no `{name}`") }
+member: fn(d: Dyn, name: String) -> Dyn { d.field(name) !! fail("entry.json: no `{name}`") }
 
 text_of: fn(d: Dyn, name: String) -> String {
-    member(d, name).text() ?? fail("entry.json: `{name}` is not text")
+    member(d, name).text() !! fail("entry.json: `{name}` is not text")
 }
 
 items: fn(d: Dyn) -> [Dyn] {
@@ -115,11 +115,12 @@ probe_of: fn(d: Dyn) -> Probe { Probe{send: text_of(d, "send"), expect: text_of(
 load: fn(root: String, row: TierEntry) -> Entry {
     name: row.name
     dir: "{root}/Tools/Gauntlet/Entries/{row.folder}"
-    tree: json.parse(fs.read("{dir}/entry.json") ?? fail("can't read {dir}/entry.json")) ?? fail("{dir}/entry.json is not JSON")
+    tree: json.parse(fs.read("{dir}/entry.json") !! fail("can't read {dir}/entry.json")) !! fail("{dir}/entry.json is not JSON")
     spec: member(tree, "spec")
     ^args: [String]{}
-    loop a in items(member(spec, "args")) {
-        args.push(a.text() ?? fail("{name}: an argument is not text"))
+    arg_rows: member(spec, "args")
+    loop a in items(arg_rows) {
+        args.push(a.text() !! fail("{name}: an argument is not text"))
     }
     ^gen: ""
     ^input: ""
@@ -133,44 +134,45 @@ load: fn(root: String, row: TierEntry) -> Entry {
     }
     service: text_of(tree, "mode") == "service"
     if !service {
-        expected: fs.read("{dir}/{text_of(spec, "expected")}") ?? fail("{name}: can't read its expected output")
+        expected: fs.read("{dir}/{text_of(spec, "expected")}") !! fail("{name}: can't read its expected output")
         return Entry{name: name.copy(), dir: dir, service: false, args: args, gen: gen, input: input, ready: Probe{send: "", expect: ""}, probes: [Probe]{}, expected: expected}
     }
     s: member(tree, "service")
     ready: probe_of(member(s, "ready"))
     ^probes: [Probe]{}
-    loop p in items(member(s, "probe")) -> probes.push(probe_of(p))
+    probe_rows: member(s, "probe")
+    loop p in items(probe_rows) { probes.push(probe_of(p)) }
     ^answers: ready.expect.copy()
-    loop p in probes -> answers = "{answers}{p.expect}"
+    loop p in probes { answers = "{answers}{p.expect}" }
     Entry{name: name.copy(), dir: dir, service: true, args: args, gen: gen, input: input, ready: ready, probes: probes, expected: answers}
 }
 
 // DIR/ENTRY: the entry's Jet/ package and its input.
 prepare: fn(opts: Options, e: Entry) -> String {
     work: "{opts.out}/{e.name}"
-    fs.create_dir_all(work) ?? fail("mkdir {work}: {err}")
+    fs.create_dir_all(work) !! fail("mkdir {work}: {err:Debug}")
     loop file in ["package.jet", "run.jet"] {
         fs.remove_all("{work}/{file}").drop("a copy left by an earlier run may be absent")
-        fs.copy("{e.dir}/Jet/{file}", "{work}/{file}") ?? fail("{e.name}: can't copy Jet/{file}: {err}")
+        fs.copy("{e.dir}/Jet/{file}", "{work}/{file}") !! fail("{e.name}: can't copy Jet/{file}: {err:Debug}")
     }
     if e.gen != "" && !fs.exists("{work}/{e.input}") {
-        made: process.cmd([String]{"python3", e.gen.copy(), "{work}/{e.input}"}).output_limit(1048576).run() ?? fail("{e.name}: python3 could not start for {e.gen}: {err}")
-        if !made.success -> fail("{e.name}: {e.gen} failed (exit {made.code}): {made.errors}")
+        made: process.cmd([String]{"python3", e.gen.copy(), "{work}/{e.input}"}).output_limit(1048576).run() !! fail("{e.name}: python3 could not start for {e.gen}: {err:Debug}")
+        if !made.success { fail("{e.name}: {e.gen} failed (exit {made.code}): {made.errors}") }
     }
     work
 }
 
 jet_argv: fn(opts: Options, level: Int, args: [String]) -> [String] {
     ^argv: [String]{opts.jet.copy(), "run", "-O{level}", "run.jet"}
-    if args.len() > 0 -> argv.push("--")
-    loop a in args -> argv.push(a.copy())
+    if args.len() > 0 { argv.push("--") }
+    loop a in args { argv.push(a.copy()) }
     argv
 }
 
 run_batch: fn(opts: Options, e: Entry, work: String, level: Int) -> Ran {
     started: time.instant()
     spec: process.cmd(jet_argv(opts, level, e.args)).cwd(work.copy()).env("XDG_CACHE_HOME", "{opts.out}/cache").timeout(time.duration_ms(RUN_TIMEOUT_MS)).output_limit(67108864)
-    receipt: spec.run() ?? return Ran{output: "", ns: 0, error: "{opts.jet} could not start: {err}"}
+    receipt: spec.run() !! return Ran{output: "", ns: 0, error: "{opts.jet} could not start: {err:Debug}"}
     ns: started.elapsed().ns
     if receipt.timed_out {
         return Ran{output: receipt.output.copy(), ns: ns, error: "timed out after {RUN_TIMEOUT_MS / 1000} s"}
@@ -184,23 +186,23 @@ run_batch: fn(opts: Options, e: Entry, work: String, level: Int) -> Ran {
 // Sends one probe on its own connection and reads the answer to its end;
 // None when the service does not take the connection.
 ask: fn(address: String, send: String) -> String? {
-    ^stream: net.tcp_connect(address) ?? return None
-    stream.write(send) ?? return None
+    stream: net.tcp_connect(address) !! return None
+    stream.write(send) !! return None
     ^answer: ""
     loop {
-        part: stream.read(1024) ?? return None
-        if part == "" -> break
+        part: stream.read(1024) !! return None
+        if part == "" { break }
         answer = "{answer}{part}"
     }
     // The answer is read whole, so a failed close loses nothing.
-    stream.close() ?? return Val(answer)
+    stream.close()
     Val(answer)
 }
 
 run_service: fn(opts: Options, e: Entry, work: String, level: Int, port: Int) -> Ran {
     address: "127.0.0.1:{port}"
     started: time.instant()
-    child: process.cmd(jet_argv(opts, level, [String]{"{port}"})).cwd(work.copy()).env("XDG_CACHE_HOME", "{opts.out}/cache").output_limit(1048576).spawn() ?? return Ran{output: "", ns: 0, error: "{opts.jet} could not start: {err}"}
+    child: process.cmd(jet_argv(opts, level, [String]{"{port}"})).cwd(work.copy()).env("XDG_CACHE_HOME", "{opts.out}/cache").output_limit(1048576).spawn() !! return Ran{output: "", ns: 0, error: "{opts.jet} could not start: {err:Debug}"}
     ^answers: ""
     ^ready: false
     loop started.elapsed_millis() < RUN_TIMEOUT_MS {
@@ -222,7 +224,7 @@ run_service: fn(opts: Options, e: Entry, work: String, level: Int, port: Int) ->
         }
         answers = "{answers}{answer}"
     }
-    receipt: child.wait() ?? return Ran{output: answers, ns: started.elapsed().ns, error: "the service could not be waited for: {err}"}
+    receipt: child.wait() !! return Ran{output: answers, ns: started.elapsed().ns, error: "the service could not be waited for: {err:Debug}"}
     ns: started.elapsed().ns
     if !receipt.success {
         return Ran{output: answers, ns: ns, error: "the service exited {receipt.code}: {receipt.errors.trim().last_lines(6).join(" | ")}"}
@@ -231,7 +233,7 @@ run_service: fn(opts: Options, e: Entry, work: String, level: Int, port: Int) ->
 }
 
 run_once: fn(opts: Options, e: Entry, work: String, level: Int) -> Ran {
-    if e.service -> return run_service(opts, e, work, level, PORT_BASE + level)
+    if e.service { return run_service(opts, e, work, level, PORT_BASE + level) }
     run_batch(opts, e, work, level)
 }
 
@@ -249,8 +251,8 @@ seconds: fn(ns: Int) -> String {
 
 // `text` with its first character changed: the planted output change.
 planted: fn(text: String) -> String {
-    if text == "" -> return "planted"
-    head: if text.starts_with("X") -> "Y" else -> "X"
+    if text == "" { return "planted" }
+    head: if text.starts_with("X") { "Y" } else { "X" }
     "{head}{text.slice(1, text.len())}"
 }
 
@@ -258,19 +260,19 @@ planted: fn(text: String) -> String {
 first_difference: fn(want: String, got: String) -> String {
     a: want.split("\n").to_list()
     b: got.split("\n").to_list()
-    n: if a.len() > b.len() -> a.len() else -> b.len()
+    n: if a.len() > b.len() { a.len() } else { b.len() }
     loop i in 0..<n {
-        wanted: if i < a.len() -> a[i].copy() else -> "<end>"
-        printed: if i < b.len() -> b[i].copy() else -> "<end>"
-        if wanted != printed -> return "line {i + 1}: expected `{wanted}`, printed `{printed}`"
+        wanted: if i < a.len() { a[i].copy() } else { "<end>" }
+        printed: if i < b.len() { b[i].copy() } else { "<end>" }
+        if wanted != printed { return "line {i + 1}: expected `{wanted}`, printed `{printed}`" }
     }
     "the same lines"
 }
 
 // Why a level fails, "" when the run ran cleanly and printed `expected`.
 verdict: fn(expected: String, ran: Ran) -> String {
-    if ran.error != "" -> return ran.error.copy()
-    if ran.output != expected -> return first_difference(expected, ran.output)
+    if ran.error != "" { return ran.error.copy() }
+    if ran.output != expected { return first_difference(expected, ran.output) }
     ""
 }
 
@@ -279,7 +281,7 @@ options: fn() -> Options {
     ^opts: Options{out: "", jet: process.which("jet") ?? "", plant: ""}
     ^i: 0
     loop i < argv.len() {
-        value: if i + 1 < argv.len() -> argv[i + 1].copy() else -> fail("`{argv[i]}` needs a value")
+        value: if i + 1 < argv.len() { argv[i + 1].copy() } else { fail("`{argv[i]}` needs a value") }
         if argv[i] == {
             "--out" -> opts.out = value
             "--jet" -> opts.jet = value
@@ -312,8 +314,8 @@ picked_entries: fn(plant: String) -> [TierEntry] {
 
 run: fn() {
     opts: options()
-    root: sys.current_dir() ?? fail("no working directory")
-    fs.create_dir_all(opts.out) ?? fail("mkdir {opts.out}: {err}")
+    root: sys.current_dir() !! fail("no working directory")
+    fs.create_dir_all(opts.out) !! fail("mkdir {opts.out}: {err:Debug}")
     fs.remove_all("{opts.out}/cache").drop("a cache left by an earlier run may be absent")
     picked: picked_entries(opts.plant)
     ^rows: ["entry\tlevel\tstatus\trun_seconds"]
@@ -323,7 +325,7 @@ run: fn() {
         name: row.name
         e: load(root, row)
         work: prepare(opts, e)
-        expected: if opts.plant != "" -> planted(e.expected) else -> e.expected.copy()
+        expected: if opts.plant != "" { planted(e.expected) } else { e.expected.copy() }
         loop level in 0..<LEVELS {
             ran: run_once(opts, e, work, level)
             why: verdict(expected, ran)
@@ -332,14 +334,14 @@ run: fn() {
                 ran.error != "" -> "error"
                 else -> "differs"
             }
-            if status != "ok" -> failures += 1
-            if status == "differs" && ran.output == e.expected -> caught += 1
+            if status != "ok" { failures += 1 }
+            if status == "differs" && ran.output == e.expected { caught += 1 }
             rows.push("{name}\tO{level}\t{status}\t{seconds(ran.ns)}")
-            shown: if why == "" -> "" else -> " ({why})"
+            shown: if why == "" { "" } else { " ({why})" }
             print("{name.pad_end(20, " ")} O{level} {status.pad_end(7, " ")} run {seconds(ran.ns).pad_start(8, " ")} s{shown}")
         }
     }
-    fs.write("{opts.out}/tiers.tsv", "{rows.join("\n")}\n") ?? fail("can't write {opts.out}/tiers.tsv: {err}")
+    fs.write("{opts.out}/tiers.tsv", "{rows.join("\n")}\n") !! fail("can't write {opts.out}/tiers.tsv: {err:Debug}")
     if opts.plant != "" {
         if caught == LEVELS {
             print("tier-parity: the planted change in {opts.plant}'s expected output is caught on O0, O1 and O2")
@@ -349,7 +351,7 @@ run: fn() {
         process.exit(1)
     }
     print("tier-parity: {picked.len()} entries on O0, O1 and O2, {failures} failing; rows in {opts.out}/tiers.tsv")
-    if failures > 0 -> process.exit(1)
+    if failures > 0 { process.exit(1) }
 }
 
 #Test("a planted change alters one byte, and the report names the line it differs on") {

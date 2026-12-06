@@ -1,0 +1,53 @@
+# Claim: an address round trip through `mem.from_addr` keeps the allocation
+# provenance of the block the address came from. While the block is live,
+# writes through the remade pointer land in the block on every tier; the
+# storage sentry still knows the block's extent, so a read stepped past its
+# two Ints is a located R0801 fault; and it still knows the block's
+# lifetime, so a read through the remade address after `mem.free_raw` is a
+# located R0802 fault.
+fixture: FromAddrProvenance.fixture
+env: NO_COLOR=1
+step check: jet check live.jet
+exit: 0
+step o0: jet run -O0 live.jet
+exit: 0
+stdout: = "20 22 42\n"
+step o1: jet run -O1 live.jet
+exit: 0
+stdout: = "20 22 42\n"
+step o2: jet run -O2 live.jet
+exit: 0
+stdout: = "20 22 42\n"
+when tool node
+step: jet build --target web live.jet
+exit: 0
+file: .jet/build/app.wasm is-file
+step: node app.js
+cwd: .jet/build
+exit: 0
+stdout: = "20 22 42\n"
+end when
+step pastnone: jet run -O0 past.jet
+exit: 70
+stdout: = "4\n"
+stderr: ~ "Error: Jet.RawAccessOutsideProvenance:" # the report also carries the gate and the obligation
+stderr: ~ "past.jet:11:15, in #Unsafe gate" # the fault is located at the read past the block
+stderr: ~ "the access starts at offset 16 of the live range 0x" # the range's addresses vary with ASLR
+stderr: ~ "(16 bytes) and runs past its end" # the remade pointer keeps the block's two Ints
+step pastfull: jet run -O2 past.jet
+exit: 70
+stdout: = "4\n"
+stderr: ~ "Error: Jet.RawAccessOutsideProvenance:" # the report also carries the gate and the obligation
+stderr: ~ "past.jet:11:15, in #Unsafe gate" # the fault is located at the read past the block
+stderr: ~ "(16 bytes) and runs past its end" # the remade pointer keeps the block's two Ints
+step expirednone: jet run -O0 expired.jet
+exit: 70
+stdout: = "6\n"
+stderr: ~ "Error: Jet.UseAfterLifetime:" # the report also carries the gate and the obligation
+stderr: ~ "expired.jet:12:15, in #Unsafe gate" # the fault is located at the read through the remade address
+stderr: ~ "before this raw `read`" # the access the released storage refused
+step expiredfull: jet run -O2 expired.jet
+exit: 70
+stdout: = "6\n"
+stderr: ~ "Error: Jet.UseAfterLifetime:" # the report also carries the gate and the obligation
+stderr: ~ "expired.jet:12:15, in #Unsafe gate" # the fault is located at the read through the remade address

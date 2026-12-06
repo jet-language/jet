@@ -56,7 +56,7 @@ Reading: enum {
 }
 
 is_number: fn(value: Dyn?) -> Bool {
-    item: value ?? return false
+    item: value.copy() ?? return false
     item == .Int(_) || item == .Float(_) || item == .Number(_)
 }
 
@@ -64,7 +64,7 @@ is_number: fn(value: Dyn?) -> Bool {
 // `<measured>`.
 masked: fn(value: Dyn, key: String, reading: Reading) -> Dyn {
     if value == {
-        .Int(_) | .Float(_) | .Number(_) -> if KEPT.contains(key) -> value.copy() else -> Dyn.Text("<measured>")
+        .Int(_) | .Float(_) | .Number(_) -> if KEPT.contains(key) { value.copy() } else { Dyn.Text("<measured>") }
         .Array(items) -> Dyn.Array(items.map(fn(item) { masked(item, key, reading) }))
         .Object(_) -> {
             numeric_comparison: reading == .Measured && is_number(value.get("jet")) && is_number(value.get("peer"))
@@ -72,14 +72,14 @@ masked: fn(value: Dyn, key: String, reading: Reading) -> Dyn {
             loop field in members(value) {
                 if numeric_comparison && (field.key == "verdict" || field.key == "evidence" || field.key == "reason") {
                     out[field.key] = Dyn.Text("<measured>")
-                    next
+                    skip
                 }
-                inner: if reading == .Measured || key == "comparisons" || field.key == "cache_state" -> Reading.Measured else -> Reading.Plain
-                out[field.key] = masked(field.value, if key == "verdicts" -> "verdict" else -> field.key, inner)
+                inner: if reading == .Measured || key == "comparisons" || field.key == "cache_state" { Reading.Measured } else { Reading.Plain }
+                out[field.key] = masked(field.value, if key == "verdicts" { "verdict" } else { field.key }, inner)
             }
             out
         }
-        .Text(_) -> if reading == .Measured && DERIVED.contains(key) -> Dyn.Text("<measured>") else -> value.copy()
+        .Text(_) -> if reading == .Measured && DERIVED.contains(key) { Dyn.Text("<measured>") } else { value.copy() }
         .Null | .Bool(_) | .Bytes(_) | .DateTime(_) -> value.copy()
     }
 }
@@ -90,11 +90,13 @@ without_notes: fn(text: String) -> String {
     parts: text.split("note: ").to_list()
     ^out: parts[0].copy()
     loop part in parts[1..<parts.len()] {
-        line: part.find("\\n")
-        quote: part.find("\"")
+        // An absent mark sits just past the part's end.
+        past: part.count_bytes()
+        line: part.find("\\n") ?? past
+        quote: part.find("\"") ?? past
         out = if {
-            line >= 0 && (quote < 0 || line < quote) -> "{out}{part.partition("\\n").tail}"
-            quote < 0 -> "{out}note: {part}"
+            line < quote -> "{out}{part.partition("\\n").tail}"
+            quote == past -> "{out}note: {part}"
             else -> "{out}\"{part.partition("\"").tail}"
         }
     }
@@ -121,24 +123,24 @@ fail: fn(place: Place, message: String) -> Never {
 // Stages the entry in `dir` with `runs`, `dev` and `measure` (None for every
 // row) as `stage` does.
 stage: fn(dir: String, runs: String, dev: String, measure: [String]?) {
-    place: Place{cwd: files.cwd(), repo: sys.executable().remove_suffix(DRIVER)}
+    place: Place{cwd: files.cwd() !! process.fail(1, "the working directory cannot be read: {err}"), repo: sys.executable().remove_suffix(DRIVER)}
     jet: files.join(place.cwd, "jet")
-    files.copy("fake-jet.txt", jet) ?? fail(place, "cannot copy fake-jet.txt: {err}")
-    files.set_mode(jet, 0o755) ?? fail(place, "cannot make {jet} executable: {err}")
+    files.copy("fake-jet.txt", jet) !! fail(place, "cannot copy fake-jet.txt: {err:Debug}")
+    files.set_mode(jet, 0o755) !! fail(place, "cannot make {jet} executable: {err:Debug}")
     launcher: files.join(place.cwd, "launch")
-    built: process.cmd(["cc", "-O2", "-o", launcher.copy(), files.join(place.repo, "Tools/Gauntlet/Harness/launch.c")]).run()
-    if built.code != 0 -> fail(place, "cannot build the launcher: {built.errors.trim()}")
-    entry_dir: files.resolve(dir) ?? dir.copy()
+    built: process.cmd(["cc", "-O2", "-o", launcher.copy(), files.join(place.repo, "Tools/Gauntlet/Harness/launch.c")]).run() !! fail(place, "cannot build the launcher: {err:Debug}")
+    if built.code != 0 { fail(place, "cannot build the launcher: {built.errors.trim()}") }
+    entry_dir: files.resolve(dir) !! dir.copy()
     entry: read_json(files.join(entry_dir, "entry.json")) ?? fail(place, "{dir}/entry.json is not a JSON file")
-    count: if runs == "default" -> None else -> Val(Int.parse(runs) ?? fail(place, "RUNS is not a whole number: {runs}"))
-    options: StageOptions{jet_bin: jet.copy(), runs: count, dev: dev == "dev", launcher: launcher.copy(), measure: measure}
-    result: stage_entry(place.repo, entry_dir, entry, files.join(place.cwd, "run"), options) ?? fail(place, "{err}")
+    count: if runs == "default" { None } else { Val(Int.parse(runs) !! fail(place, "RUNS is not a whole number: {runs}")) }
+    options: StageOptions{jet_bin: jet.copy(), runs: count, dev: dev == "dev", launcher: launcher.copy(), measure: measure.copy()}
+    result: stage_entry(place.repo, entry_dir, entry, files.join(place.cwd, "run"), options) !! fail(place, "{err:Debug}")
     print(without_notes(local(place, json.stringify(masked(result, "", .Plain), 2))))
 }
 
 run: fn() {
     args: process.args()
     if args.get(0) == Val("stage") && args.len() >= 4 {
-        stage(args[1], args[2], args[3], if args.len() >= 5 -> Val(args[4].split(",").to_list()) else -> None)
+        stage(args[1], args[2], args[3], if args.len() >= 5 { Val(args[4].split(",").to_list()) } else { None })
     } else { process.fail(64, USAGE) }
 }

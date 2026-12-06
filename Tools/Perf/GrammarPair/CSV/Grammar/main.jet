@@ -1,0 +1,92 @@
+// The grammar arm of the csv grammar pair (Tools/Perf/GrammarPair.jet): parses
+// the corpus N times through a `Grammar` literal into the same row/cell table
+// and prints the exact same digest as Hand/main.jet.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+}
+
+Sheet: Grammar{
+        sheet     : rows+=record (EOL rows+=record)* EOF ;
+        record    : first=field rest+=more_field* ;
+        more_field: ',' cell=field ;
+        field     : raw=QUOTED # Quoted
+                  | raw=PLAIN # Plain
+                  | # Empty
+                  ;
+        QUOTED    : '"' ([^"] | '""')* '"' ;
+        PLAIN     : [^,"\r\n]+ ;
+        EOL       : '\r'? '\n' ;
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+unquote_csv: fn(raw: String) -> String {
+    bytes: raw.bytes()
+    ^out: [U8]{}
+    ^i: 1
+    end: bytes.len() - 1
+    loop i < end {
+        if bytes[i] == (U8{34}) && i + 1 < end && bytes[i + 1] == (U8{34}) {
+            out.push(U8{34})
+            i += 2
+        } else {
+            out.push(bytes[i])
+            i += 1
+        }
+    }
+    String.from_bytes(out) !! panic("unquote_csv: dropping ASCII quotes keeps UTF-8 valid")
+}
+
+field_text: fn(f: Field) -> String {
+    if f == {
+        .Quoted(raw) -> unquote_csv(raw)
+        .Plain(raw) -> raw.copy()
+        .Empty -> ""
+    }
+}
+
+read_rows: fn(text: String) -> [[String]] {
+    sheet: Sheet.parse(text) !! panic("csv grammar parse failed: {err:Debug}")
+    ^rows: [[String]]{}
+    loop rec in sheet.rows {
+        if rec.rest.len() == 0 && rec.first == .Empty { skip }
+        ^cols: [String]{field_text(rec.first)}
+        loop more in rec.rest { cols.push(field_text(more.cell)) }
+        rows.push(cols)
+    }
+    rows
+}
+
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [[String]]) -> String {
+    ^cells: 0
+    ^hash: 7
+    loop cols in rows {
+        loop col in cols {
+            cells += 1
+            hash = mix(hash, col)
+        }
+    }
+    "rows {rows.len()} cells {cells} hash {hash}"
+}
+
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    first: read_rows(text)
+    ^total: first.len()
+    loop _ in 1..<args.n {
+        total += read_rows(text).len()
+    }
+    if total != first.len() * args.n { panic("csv row count changed") }
+    print(digest(first))
+}

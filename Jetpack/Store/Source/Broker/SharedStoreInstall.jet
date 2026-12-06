@@ -19,17 +19,17 @@ SharedStoreConfig: struct {
     grants: String,
 
     // Descriptor field order.
-    fields: fn(self) -> [BrokerField] Never! {
+    fields: fn(self) -> [BrokerField] {
         [BrokerField]{
-            {key: "socket", value: self.socket},
-            {key: "shared_root", value: self.shared_root},
-            {key: "trust_key", value: self.trust_key},
-            {key: "grants", value: self.grants},
+            {key: "socket", value: self.socket.copy()},
+            {key: "shared_root", value: self.shared_root.copy()},
+            {key: "trust_key", value: self.trust_key.copy()},
+            {key: "grants", value: self.grants.copy()},
         }
     }
 
     // Whether this is the administrator's system broker.
-    is_admin: fn(self) -> Bool Never! { self.socket == STORE_BROKER_ADMIN_SOCKET }
+    is_admin: fn(self) -> Bool { self.socket == STORE_BROKER_ADMIN_SOCKET }
 }
 
 SharedStoreInstallReport: struct {
@@ -50,12 +50,12 @@ BrokerLayout: struct {
 
 store_broker_user_layout: fn(roots: HangarRoots) -> BrokerLayout {
     base: files.join(store_broker_absolute_path(roots.root), STORE_BROKER_SHARED_DIR)
-    BrokerLayout{admin: false, config: files.join(base, "config"), base: base, socket: files.join(base, "broker.sock"), shared_root: files.join(base, "root"), trust_key: files.join(base, "trust/hangar.key"), grants: files.join(base, "users")}
+    BrokerLayout{admin: false, config: files.join(base, "config"), base: base.copy(), socket: files.join(base, "broker.sock"), shared_root: files.join(base, "root"), trust_key: files.join(base, "trust/hangar.key"), grants: files.join(base, "users")}
 }
 
-store_broker_admin_layout: fn() -> BrokerLayout Never! {
+store_broker_admin_layout: fn() -> BrokerLayout {
     base: STORE_BROKER_ADMIN_BASE
-    BrokerLayout{admin: true, config: STORE_BROKER_ADMIN_CONFIG, base: base, socket: STORE_BROKER_ADMIN_SOCKET, shared_root: files.join(base, "root"), trust_key: files.join(base, "trust/hangar.key"), grants: files.join(base, "users")}
+    BrokerLayout{admin: true, config: STORE_BROKER_ADMIN_CONFIG, base: base.copy(), socket: STORE_BROKER_ADMIN_SOCKET, shared_root: files.join(base, "root"), trust_key: files.join(base, "trust/hangar.key"), grants: files.join(base, "users")}
 }
 
 // Normal callers resolve their private root; the administrator layout is
@@ -63,20 +63,20 @@ store_broker_admin_layout: fn() -> BrokerLayout Never! {
 store_broker_layout: fn(roots: HangarRoots) -> BrokerLayout { store_broker_user_layout(roots) }
 
 store_broker_absolute_path: fn(path: String) -> String {
-    if files.is_abs(path) -> return path.copy()
-    files.join(sys.current_dir() ?? ".", path)
+    if files.is_abs(path) { return path.copy() }
+    files.join(sys.current_dir() !! ".", path)
 }
 
 // ASCII-whitespace separated words of one `/proc/self/status` line.
-store_broker_words: fn(text: String) -> [String] Never! {
+store_broker_words: fn(text: String) -> [String] {
     raw: text.bytes()
     ^words: [String]{}
     ^index: 0
     loop index < raw.len() {
         index = pkg_bytes_skip_space(raw, index)
-        if index >= raw.len() -> break
+        if index >= raw.len() { break }
         start: index
-        loop index < raw.len() && pkg_bytes_space_width(raw, index) == 0 -> index += 1
+        loop index < raw.len() && pkg_bytes_space_width(raw, index) == 0 { index += 1 }
         words.push(pkg_bytes_text(raw, start, index))
     }
     words
@@ -85,13 +85,13 @@ store_broker_words: fn(text: String) -> [String] Never! {
 // The `position`th uid of the first parseable `Uid:` line of
 // `/proc/self/status` (0 real, 1 effective).
 store_broker_status_uid: fn(position: Int) -> Int? {
-    status: files.read("/proc/self/status") ?? return None
+    status: files.read("/proc/self/status") !! return None
     loop line in store_text_lines(status) {
-        if !line.starts_with("Uid:") -> next
+        if !line.starts_with("Uid:") { skip }
         values: store_broker_words(line.removeprefix("Uid:"))
-        if values.len() <= position -> next
-        uid: store_broker_parse_unsigned(values[position]) ?? next
-        if uid > 4294967295 -> next
+        if values.len() <= position { skip }
+        uid: store_broker_parse_unsigned(values[position]) ?? skip
+        if uid > 4294967295 { skip }
         return Val(uid)
     }
     None
@@ -109,7 +109,7 @@ store_broker_lstat: fn(path: String) -> Stat? StoreError! {
 }
 
 // Whether any node (including a link) is at `path`.
-store_broker_node_exists: fn(path: String) -> Bool Never! {
+store_broker_node_exists: fn(path: String) -> Bool {
     if files.stat(path) == {
         .Ok(_) -> true
         .Err(_) -> false
@@ -118,7 +118,7 @@ store_broker_node_exists: fn(path: String) -> Bool Never! {
 
 // Whether the effective uid is 0 (Unix only).
 store_broker_is_effective_root: fn() -> Bool {
-    if sys.family() == "windows" -> return false
+    if sys.family() == "windows" { return false }
     (store_broker_status_uid(1) ?? -1) == 0
 }
 
@@ -133,7 +133,7 @@ store_broker_current_uid: fn() -> Int StoreError! {
 
 // The owner uid of a path, never following a final link.
 store_broker_owner_uid: fn(path: String) -> Int StoreError! {
-    info: files.stat(path)
+    info: files.stat(path)!
     owner: info.owner ?? return Err(StoreError.Unsupported("file owner is unavailable on this host"))
     Ok(owner)
 }
@@ -143,17 +143,17 @@ store_broker_owner_uid: fn(path: String) -> Int StoreError! {
 store_shared_store_config: fn(roots: HangarRoots) -> SharedStoreConfig? StoreError! {
     layout: store_broker_layout(roots)
     if !layout.admin {
-        if store_broker_read_config(store_broker_admin_layout()) == {
+        if store_broker_read_config(store_broker_admin_layout())! == {
             .Val(config) -> return Ok(Val(config))
             .None -> {}
         }
     }
-    store_broker_read_config(layout)
+    store_broker_read_config(layout)!
 }
 
 store_broker_read_config: fn(layout: BrokerLayout) -> SharedStoreConfig? StoreError! {
     path: layout.config
-    found: store_broker_lstat(path)
+    found: store_broker_lstat(path)!
     info: found ?? return Ok(None)
     if info.is_symlink || !info.is_file {
         return Err(store_broker_invalid("shared-store config is not a regular file"))
@@ -161,12 +161,12 @@ store_broker_read_config: fn(layout: BrokerLayout) -> SharedStoreConfig? StoreEr
     if info.size > STORE_BROKER_MAX_CONFIG_BYTES {
         return Err(store_broker_invalid("shared-store config is too large"))
     }
-    if layout.admin -> store_broker_require_admin_descriptor(path) else {
-        store_broker_require_private_mode(path, "shared-store config")
+    if layout.admin { store_broker_require_admin_descriptor(path)! } else {
+        store_broker_require_private_mode(path, "shared-store config")!
     }
-    text: store_broker_bounded_text_file(path, STORE_BROKER_MAX_CONFIG_BYTES, "shared-store config")
-    config: store_broker_parse_config(text)
-    store_broker_validate_config_paths(layout, config)
+    text: store_broker_bounded_text_file(path, STORE_BROKER_MAX_CONFIG_BYTES, "shared-store config")!
+    config: store_broker_parse_config(text)!
+    store_broker_validate_config_paths(layout, config)!
     Ok(Val(config))
 }
 
@@ -187,17 +187,17 @@ store_broker_parse_config: fn(text: String) -> SharedStoreConfig StoreError! {
     }
     Ok(
         SharedStoreConfig{
-            socket: store_broker_config_path(fields, "socket"),
-            shared_root: store_broker_config_path(fields, "shared_root"),
-            trust_key: store_broker_config_path(fields, "trust_key"),
-            grants: store_broker_config_path(fields, "grants"),
+            socket: store_broker_config_path(fields, "socket")!,
+            shared_root: store_broker_config_path(fields, "shared_root")!,
+            trust_key: store_broker_config_path(fields, "trust_key")!,
+            grants: store_broker_config_path(fields, "grants")!,
         },
     )
 }
 
 store_broker_config_path: fn(fields: [String:String], key: String) -> String StoreError! {
     value: fields.get(key) ?? return Err(store_broker_invalid("shared-store config is missing `{key}`"))
-    path: String.from_bytes(store_broker_decode_hex(value)) ?? return Err(store_broker_invalid("shared-store config contains invalid UTF-8"))
+    path: String.from_bytes(store_broker_decode_hex(value)!) !! return Err(store_broker_invalid("shared-store config contains invalid UTF-8"))
     if !files.is_abs(path) {
         return Err(store_broker_invalid("shared-store config paths must be absolute"))
     }
@@ -224,56 +224,56 @@ store_install_shared_store: fn(roots: HangarRoots) -> SharedStoreInstallReport S
         return Err(store_broker_invalid("shared-store install requires administrator authority; run `sudo jetpack hangar shared install`"))
     }
     layout: store_broker_admin_layout()
-    store_broker_ensure_system_dir(store_broker_parent_or_root(layout.base))
-    store_broker_ensure_admin_public_dir(layout.base)
-    store_broker_ensure_system_dir(store_broker_parent_or_root(layout.config))
-    store_broker_ensure_system_dir(store_broker_parent_or_root(layout.socket))
+    store_broker_ensure_system_dir(store_broker_parent_or_root(layout.base))!
+    store_broker_ensure_admin_public_dir(layout.base)!
+    store_broker_ensure_system_dir(store_broker_parent_or_root(layout.config))!
+    store_broker_ensure_system_dir(store_broker_parent_or_root(layout.socket))!
     trust_dir: files.dirname(layout.trust_key)
-    if trust_dir == "" -> return Err(store_broker_invalid("shared-store trust key has no parent"))
-    store_broker_ensure_private_dir(trust_dir)
-    store_broker_ensure_admin_public_dir(layout.grants)
-    store_broker_ensure_secret(layout.trust_key)
+    if trust_dir == "" { return Err(store_broker_invalid("shared-store trust key has no parent")) }
+    store_broker_ensure_private_dir(trust_dir)!
+    store_broker_ensure_admin_public_dir(layout.grants)!
+    store_broker_ensure_secret(layout.trust_key)!
 
     config: SharedStoreConfig{socket: layout.socket, shared_root: layout.shared_root, trust_key: layout.trust_key, grants: layout.grants}
     config_path: layout.config
-    store_broker_atomic_write(config_path, store_broker_render_config(config).bytes())
-    if layout.admin -> store_broker_set_mode(config_path, 0o644)
+    store_broker_atomic_write(config_path, store_broker_render_config(config)!.bytes())!
+    if layout.admin { store_broker_set_mode(config_path, 0o644)! }
 
     if sys.family() == "windows" {
-        return Ok(SharedStoreInstallReport{config: config_path, socket_unit: None, service_unit: None})
+        return Ok(SharedStoreInstallReport{config: config_path.copy(), socket_unit: None, service_unit: None})
     }
     executable: sys.executable()
-    unit_dir: if layout.admin -> "/etc/systemd/system" else -> store_broker_user_systemd_unit_dir()
-    store_broker_ensure_real_dir(unit_dir)
+    unit_dir: if layout.admin { "/etc/systemd/system" } else { store_broker_user_systemd_unit_dir()! }
+    store_broker_ensure_real_dir(unit_dir)!
     socket_unit: files.join(unit_dir, "jet-shared-store.socket")
     service_unit: files.join(unit_dir, "jet-shared-store.service")
     socket_text: store_broker_socket_unit_text(config, layout.admin)
     service_text: store_broker_admin_service_unit_text(executable, config)
-    store_broker_atomic_write(socket_unit, socket_text.bytes())
-    store_broker_atomic_write(service_unit, service_text.bytes())
-    if layout.admin && sys.name() == "linux" -> store_broker_activate_admin_socket()
-    Ok(SharedStoreInstallReport{config: config_path, socket_unit: Val(socket_unit), service_unit: Val(service_unit)})
+    store_broker_atomic_write(socket_unit, socket_text.bytes())!
+    store_broker_atomic_write(service_unit, service_text.bytes())!
+    if layout.admin && sys.name() == "linux" { store_broker_activate_admin_socket()! }
+    Ok(SharedStoreInstallReport{config: config_path.copy(), socket_unit: Val(socket_unit), service_unit: Val(service_unit)})
 }
 
-store_broker_parent_or_root: fn(path: String) -> String Never! {
+store_broker_parent_or_root: fn(path: String) -> String {
     parent: files.dirname(path)
-    if parent == "" -> return "/"
+    if parent == "" { return "/" }
     parent
 }
 
-store_broker_systemd_escape_path: fn(path: String) -> String Never! {
+store_broker_systemd_escape_path: fn(path: String) -> String {
     path.replace("\\", "\\\\").replace(" ", "\\x20")
 }
 
-store_broker_socket_unit_text: fn(config: SharedStoreConfig, admin: Bool) -> String Never! {
-    modes: if admin -> "SocketMode=0666\nDirectoryMode=0755" else -> "SocketMode=0600\nDirectoryMode=0700"
+store_broker_socket_unit_text: fn(config: SharedStoreConfig, admin: Bool) -> String {
+    modes: if admin { "SocketMode=0666\nDirectoryMode=0755" } else { "SocketMode=0600\nDirectoryMode=0700" }
     "[Unit]\nDescription=Jet shared-store broker socket\n\n[Socket]\nListenStream={store_broker_systemd_escape_path(config.socket)}\n{modes}\nRemoveOnStop=yes\n\n[Install]\nWantedBy=sockets.target\n"
 }
 
 // The admin service unit text. StateDirectory creates the root and each
 // nested write target before systemd applies the filesystem namespace;
 // ReadWritePaths does not create missing mount points.
-store_broker_admin_service_unit_text: fn(executable: String, config: SharedStoreConfig) -> String Never! {
+store_broker_admin_service_unit_text: fn(executable: String, config: SharedStoreConfig) -> String {
     state_directories: "jet/shared-store/root jet/shared-store/root/.incoming jet/shared-store/root/hangar jet/shared-store/root/.locks"
     ^writable: [String]{}
     members: [String]{".incoming", "hangar", ".locks"}
@@ -281,8 +281,8 @@ store_broker_admin_service_unit_text: fn(executable: String, config: SharedStore
         writable.push(store_broker_systemd_escape_path(files.join(config.shared_root, member)))
     }
     ^readonly: [String]{}
-    readonly_roots: [String]{config.shared_root, config.grants, store_broker_parent_or_root(config.trust_key)}
-    loop path in readonly_roots -> readonly.push(store_broker_systemd_escape_path(path))
+    readonly_roots: [String]{config.shared_root.copy(), config.grants.copy(), store_broker_parent_or_root(config.trust_key)}
+    loop path in readonly_roots { readonly.push(store_broker_systemd_escape_path(path)) }
     "[Unit]\nDescription=Jet shared-store broker request\nRequires=jet-shared-store.socket\n\n[Service]\nType=oneshot\nExecStart={store_broker_systemd_escape_path(executable)} hangar shared broker --fd 3\nDynamicUser=yes\nStateDirectory={state_directories}\nStateDirectoryMode=0700\nLoadCredential=hangar.key:{store_broker_systemd_escape_path(config.trust_key)}\nEnvironment=JET_SHARED_STORE_TRUST_KEY=%d/hangar.key\nNoNewPrivileges=yes\nPrivateTmp=yes\nPrivateDevices=yes\nProtectSystem=strict\nProtectHome=read-only\nProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectControlGroups=yes\nProtectClock=yes\nProtectProc=invisible\nProcSubset=pid\nLockPersonality=yes\nRestrictNamespaces=yes\nRestrictSUIDSGID=yes\nRestrictRealtime=yes\nMemoryDenyWriteExecute=yes\nCapabilityBoundingSet=\nAmbientCapabilities=\nRestrictAddressFamilies=AF_UNIX\nIPAddressDeny=any\nReadOnlyPaths={readonly.join(" ")}\nUMask=0077\nTimeoutStartSec=120\nReadWritePaths={writable.join(" ")}\n"
 }
 
@@ -291,8 +291,8 @@ store_broker_activate_admin_socket: fn() StoreError! {
     commands: [[String]]{[String]{"daemon-reload"}, [String]{"enable", "--now", "jet-shared-store.socket"}}
     loop args in commands {
         ^argv: [String]{"systemctl"}
-        loop arg in args -> argv.push(arg)
-        receipt: process.cmd(argv).stdout(.Inherit).stderr(.Inherit).run() ?? return Err(store_broker_invalid("could not activate shared-store systemd socket: {err}"))
+        loop arg in args { argv.push(arg) }
+        receipt: process.cmd(argv).stdout(.Inherit).stderr(.Inherit).run() !! return Err(store_broker_invalid("could not activate shared-store systemd socket: {err:Debug}"))
         if !receipt.success {
             return Err(store_broker_invalid("systemctl {args.join(" ")} failed with exit status: {receipt.code}"))
         }
@@ -302,8 +302,8 @@ store_broker_activate_admin_socket: fn() StoreError! {
 // Every configured path is exactly the installed layout, and every directory
 // keeps its ownership and mode law.
 store_broker_validate_config_paths: fn(layout: BrokerLayout, config: SharedStoreConfig) StoreError! {
-    base: files.canonicalize(layout.base) ?? return Err(store_broker_invalid("could not resolve shared-store directory: {err}"))
-    socket: if layout.admin -> STORE_BROKER_ADMIN_SOCKET else -> files.join(base, "broker.sock")
+    base: files.canonicalize(layout.base) !! return Err(store_broker_invalid("could not resolve shared-store directory: {err:Debug}"))
+    socket: if layout.admin { STORE_BROKER_ADMIN_SOCKET } else { files.join(base, "broker.sock") }
     expected: [BrokerField]{
         {key: "socket", value: socket},
         {key: "shared root", value: files.join(base, "root")},
@@ -316,25 +316,25 @@ store_broker_validate_config_paths: fn(layout: BrokerLayout, config: SharedStore
             return Err(store_broker_invalid("shared-store {expected[index].key} is outside the installed private boundary"))
         }
     }
-    if layout.admin -> store_broker_require_admin_descriptor(STORE_BROKER_ADMIN_CONFIG)
+    if layout.admin { store_broker_require_admin_descriptor(STORE_BROKER_ADMIN_CONFIG)! }
     if layout.admin {
-        store_broker_validate_admin_directory(base, "shared-store directory")
-        store_broker_validate_managed_directory(config.shared_root, "shared-store root")
+        store_broker_validate_admin_directory(base, "shared-store directory")!
+        store_broker_validate_managed_directory(config.shared_root, "shared-store root")!
     } else {
-        store_broker_validate_private_directory(base, "shared-store directory")
-        store_broker_validate_private_directory(config.shared_root, "shared-store root")
+        store_broker_validate_private_directory(base, "shared-store directory")!
+        store_broker_validate_private_directory(config.shared_root, "shared-store root")!
     }
-    store_broker_validate_private_directory(files.join(base, "trust"), "shared-store trust directory")
+    store_broker_validate_private_directory(files.join(base, "trust"), "shared-store trust directory")!
     if layout.admin {
-        store_broker_validate_admin_directory(config.grants, "shared-store grants directory")
+        store_broker_validate_admin_directory(config.grants, "shared-store grants directory")!
     } else {
-        store_broker_validate_private_directory(config.grants, "shared-store grants directory")
+        store_broker_validate_private_directory(config.grants, "shared-store grants directory")!
     }
-    key: files.stat(config.trust_key)
+    key: files.stat(config.trust_key)!
     if key.is_symlink || !key.is_file {
         return Err(store_broker_invalid("shared-store trust key is not a regular file"))
     }
-    store_broker_require_private_mode(config.trust_key, "shared-store trust key")
+    store_broker_require_private_mode(config.trust_key, "shared-store trust key")!
     if files.stat(config.socket) == {
         .Ok(info) -> {
             if info.is_symlink {
@@ -346,28 +346,28 @@ store_broker_validate_config_paths: fn(layout: BrokerLayout, config: SharedStore
 }
 
 store_broker_validate_private_directory: fn(path: String, label: String) StoreError! {
-    info: files.stat(path)
+    info: files.stat(path)!
     if info.is_symlink || !info.is_dir {
         return Err(store_broker_invalid("{label} is not a real directory"))
     }
-    store_broker_require_private_mode(path, label)
+    store_broker_require_private_mode(path, label)!
 }
 
 // The systemd-managed state root: absent, a private directory, or exactly
 // the DynamicUser link `/var/lib/jet/shared-store/root` ->
 // `/var/lib/private/jet/shared-store/root`.
 store_broker_validate_managed_directory: fn(path: String, label: String) StoreError! {
-    found: store_broker_lstat(path)
+    found: store_broker_lstat(path)!
     info: found ?? return
     if info.is_symlink {
-        canonical: files.canonicalize(path) ?? return Err(store_broker_invalid("{label} managed state target cannot be resolved: {err}"))
+        canonical: files.canonicalize(path) !! return Err(store_broker_invalid("{label} managed state target cannot be resolved: {err:Debug}"))
         if path != files.join(STORE_BROKER_ADMIN_BASE, "root") || canonical != "/var/lib/private/jet/shared-store/root" {
             return Err(store_broker_invalid("{label} is an unexpected symlink"))
         }
-        return store_broker_require_private_mode_followed(path, label)
+        return store_broker_require_private_mode_followed(path, label)!
     }
-    if !info.is_dir -> return Err(store_broker_invalid("{label} is not a real directory"))
-    store_broker_require_private_mode(path, label)
+    if !info.is_dir { return Err(store_broker_invalid("{label} is not a real directory")) }
+    store_broker_require_private_mode(path, label)!
 }
 
 // The mode of the node a link resolves to.
@@ -375,7 +375,7 @@ store_broker_require_private_mode_followed: fn(path: String, label: String) Stor
     if sys.family() == "windows" {
         return
     }
-    info: files.stat(files.canonicalize(path))
+    info: files.stat(files.canonicalize(path)!)!
     if (info.mode) & 0o077 != 0 {
         return Err(store_broker_invalid("{label} has insecure permissions"))
     }
@@ -392,7 +392,7 @@ store_broker_user_systemd_unit_dir: fn() -> String StoreError! {
 
 // A real directory at `path`, created (with parents) when absent.
 store_broker_ensure_real_dir: fn(path: String) StoreError! {
-    found: store_broker_lstat(path)
+    found: store_broker_lstat(path)!
     if found == {
         .Val(info) -> {
             if info.is_symlink || !info.is_dir {
@@ -400,8 +400,8 @@ store_broker_ensure_real_dir: fn(path: String) StoreError! {
             }
         }
         .None -> {
-            files.create_dir_all(path)
-            info: files.stat(path)
+            files.create_dir_all(path)!
+            info: files.stat(path)!
             if info.is_symlink || !info.is_dir {
                 return Err(store_broker_invalid("shared-store path is not a real directory"))
             }
@@ -410,29 +410,29 @@ store_broker_ensure_real_dir: fn(path: String) StoreError! {
 }
 
 store_broker_ensure_system_dir: fn(path: String) StoreError! {
-    store_broker_ensure_real_dir(path)
-    store_broker_require_admin_dir(path)
+    store_broker_ensure_real_dir(path)!
+    store_broker_require_admin_dir(path)!
 }
 
 // A root-owned directory enrolled users can traverse (at least 0o005).
 store_broker_ensure_admin_public_dir: fn(path: String) StoreError! {
     existed: store_broker_node_exists(path)
-    store_broker_ensure_real_dir(path)
+    store_broker_ensure_real_dir(path)!
     if existed {
-        store_broker_require_admin_dir(path)
+        store_broker_require_admin_dir(path)!
         if sys.family() != "windows" {
-            info: files.stat(path)
-            if (info.mode) & 0o005 != 0o005 -> store_broker_set_mode(path, 0o755)
+            info: files.stat(path)!
+            if (info.mode) & 0o005 != 0o005 { store_broker_set_mode(path, 0o755)! }
         }
-    } else { store_broker_set_mode(path, 0o755) }
-    store_broker_require_admin_public_dir(path)
+    } else { store_broker_set_mode(path, 0o755)! }
+    store_broker_require_admin_public_dir(path)!
 }
 
 store_broker_require_admin_dir: fn(path: String) StoreError! {
     if sys.family() == "windows" {
         return
     }
-    info: files.stat(path)
+    info: files.stat(path)!
     if (info.owner ?? -1) != 0 {
         return Err(store_broker_invalid("shared-store administrator directory is not root-owned"))
     }
@@ -442,45 +442,45 @@ store_broker_require_admin_dir: fn(path: String) StoreError! {
 }
 
 store_broker_require_admin_public_dir: fn(path: String) StoreError! {
-    store_broker_require_admin_dir(path)
+    store_broker_require_admin_dir(path)!
     if sys.family() == "windows" {
         return
     }
-    info: files.stat(path)
+    info: files.stat(path)!
     if (info.mode) & 0o005 != 0o005 {
         return Err(store_broker_invalid("shared-store administrator directory is not traversable by enrolled users"))
     }
 }
 
 store_broker_validate_admin_directory: fn(path: String, label: String) StoreError! {
-    info: files.stat(path)
+    info: files.stat(path)!
     if info.is_symlink || !info.is_dir {
         return Err(store_broker_invalid("{label} is not a real directory"))
     }
-    store_broker_require_admin_public_dir(path)
+    store_broker_require_admin_public_dir(path)!
 }
 
 store_broker_set_mode: fn(path: String, mode: Int) StoreError! {
     if sys.family() == "windows" {
         return
     }
-    files.set_mode(path, mode)
+    files.set_mode(path, mode)!
 }
 
 // A private directory: an existing one with group or other bits is refused;
 // a fresh one is narrowed to 0o700.
 store_broker_ensure_private_dir: fn(path: String) StoreError! {
     existed: store_broker_node_exists(path)
-    store_broker_ensure_real_dir(path)
+    store_broker_ensure_real_dir(path)!
     if sys.family() == "windows" {
         return
     }
-    info: files.stat(path)
+    info: files.stat(path)!
     if (info.mode) & 0o077 != 0 {
         if existed {
             return Err(store_broker_invalid("shared-store directory has insecure permissions"))
         }
-        files.set_mode(path, 0o700)
+        files.set_mode(path, 0o700)!
     }
 }
 
@@ -488,17 +488,17 @@ store_broker_require_private_mode: fn(path: String, label: String) StoreError! {
     if sys.family() == "windows" {
         return
     }
-    info: files.stat(path)
+    info: files.stat(path)!
     if (info.mode) & 0o077 != 0 {
         return Err(store_broker_invalid("{label} has insecure permissions"))
     }
 }
 
-store_broker_set_private_mode: fn(path: String) StoreError! { store_broker_set_mode(path, 0o600) }
+store_broker_set_private_mode: fn(path: String) StoreError! { store_broker_set_mode(path, 0o600)! }
 
 // A regular descriptor that no other user can write.
 store_broker_require_safe_descriptor: fn(path: String, label: String) StoreError! {
-    info: files.stat(path)
+    info: files.stat(path)!
     if info.is_symlink || !info.is_file {
         return Err(store_broker_invalid("{label} is not a regular file"))
     }
@@ -508,8 +508,8 @@ store_broker_require_safe_descriptor: fn(path: String, label: String) StoreError
 }
 
 store_broker_require_admin_descriptor: fn(path: String) StoreError! {
-    store_broker_require_safe_descriptor(path, "shared-store administrator descriptor")
-    if sys.family() != "windows" && store_broker_owner_uid(path) != 0 {
+    store_broker_require_safe_descriptor(path, "shared-store administrator descriptor")!
+    if sys.family() != "windows" && store_broker_owner_uid(path)! != 0 {
         return Err(store_broker_invalid("shared-store administrator descriptor is not root-owned"))
     }
 }
@@ -517,31 +517,31 @@ store_broker_require_admin_descriptor: fn(path: String) StoreError! {
 // An existing private secret of at least 32 bytes, or 32 fresh random bytes
 // written privately. The local copy is zeroed.
 store_broker_ensure_secret: fn(path: String) StoreError! {
-    found: store_broker_lstat(path)
+    found: store_broker_lstat(path)!
     if found == {
         .Val(info) -> {
             if info.is_symlink || !info.is_file {
                 return Err(store_broker_invalid("shared-store secret is not a regular file"))
             }
-            store_broker_require_private_mode(path, "shared-store secret")
-            secret: store_broker_bounded_file(path, STORE_BROKER_MAX_CONFIG_BYTES, "shared-store secret")
+            store_broker_require_private_mode(path, "shared-store secret")!
+            secret: store_broker_bounded_file(path, STORE_BROKER_MAX_CONFIG_BYTES, "shared-store secret")!
             if secret.len() < 32 {
                 return Err(store_broker_invalid("shared-store secret is too short"))
             }
         }
         .None -> {
-            ^secret: random.bytes(32) ?? return Err(StoreError.Other("operating-system randomness is unavailable: {err}"))
+            ^secret: random.bytes(32) !! return Err(StoreError.Other("operating-system randomness is unavailable: {err:Debug}"))
             ^failure: StoreError?{None}
             if store_broker_atomic_write(path, secret) == {
                 .Err(error) -> { failure = Val(error) }
                 .Ok(_) -> {}
             }
-            loop index in 0..<secret.len() -> secret[index] = U8{0}
+            loop index in 0..<secret.len() { secret[index] = U8{0} }
             if failure == {
                 .Val(error) -> return Err(error)
                 .None -> {}
             }
-            store_broker_set_private_mode(path)
+            store_broker_set_private_mode(path)!
         }
     }
 }
@@ -550,8 +550,8 @@ store_broker_ensure_secret: fn(path: String) StoreError! {
 // attempt removes its partial file.
 store_broker_atomic_write: fn(path: String, bytes: [U8]) StoreError! {
     parent: files.dirname(path)
-    if parent == "" -> return Err(store_broker_invalid("shared-store file has no parent"))
-    store_broker_ensure_real_dir(parent)
+    if parent == "" { return Err(store_broker_invalid("shared-store file has no parent")) }
+    store_broker_ensure_real_dir(parent)!
     if files.stat(path) == {
         .Ok(info) -> {
             if info.is_symlink || !info.is_file {
@@ -561,7 +561,7 @@ store_broker_atomic_write: fn(path: String, bytes: [U8]) StoreError! {
         .Err(_) -> {}
     }
     name: files.basename(path)
-    partial: files.join(parent, ".{if name == "" -> "file" else -> name}.partial-{sys.pid()}")
+    partial: files.join(parent, ".{if name == "" { "file" } else { name }}.partial-{sys.pid()}")
     if store_broker_write_partial(partial, path, bytes) == {
         .Err(error) -> {
             store_broker_discard_remove(partial)
@@ -572,14 +572,14 @@ store_broker_atomic_write: fn(path: String, bytes: [U8]) StoreError! {
 }
 
 store_broker_write_partial: fn(partial: String, path: String, bytes: [U8]) StoreError! {
-    ^out: files.create(partial, if_exists: .Refuse, mode: Val(0o600))
-    out.write_bytes(bytes)
-    out.fsync()
-    files.rename(partial, path)
+    ^out: files.create_new(partial, mode: Val(0o600))!
+    out.write_bytes(bytes)!
+    out.fsync()!
+    files.rename(partial, path)!
 }
 
 // Best-effort removal of a file this broker created.
-store_broker_discard_remove: fn(path: String) Never! {
+store_broker_discard_remove: fn(path: String) {
     if files.remove(path) == {
         .Err(_) -> {}
         .Ok(_) -> {}
@@ -588,18 +588,18 @@ store_broker_discard_remove: fn(path: String) Never! {
 
 // At most `limit` bytes; one more is "too large".
 store_broker_bounded_file: fn(path: String, limit: Int, label: String) -> [U8] StoreError! {
-    ^input: files.open(path)
+    ^input: files.open(path)!
     ^bytes: [U8]{}
     loop bytes.len() <= limit {
-        chunk: input.read_bytes(limit + 1 - bytes.len())
-        if chunk.len() == 0 -> break
-        loop byte in chunk -> bytes.push(byte)
+        chunk: input.read_bytes(limit + 1 - bytes.len())!
+        if chunk.len() == 0 { break }
+        loop byte in chunk { bytes.push(byte) }
     }
-    if bytes.len() > limit -> return Err(store_broker_invalid("{label} is too large"))
+    if bytes.len() > limit { return Err(store_broker_invalid("{label} is too large")) }
     Ok(bytes)
 }
 
 store_broker_bounded_text_file: fn(path: String, limit: Int, label: String) -> String StoreError! {
-    text: String.from_bytes(store_broker_bounded_file(path, limit, label)) ?? return Err(store_broker_invalid("{label} is not UTF-8"))
+    text: String.from_bytes(store_broker_bounded_file(path, limit, label)!) !! return Err(store_broker_invalid("{label} is not UTF-8"))
     Ok(text)
 }

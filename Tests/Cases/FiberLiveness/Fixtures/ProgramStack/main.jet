@@ -7,7 +7,7 @@
 // 18 stacks of 192 MiB would add 3.4 GiB.
 package: {
     name: "program_stack"
-    authority: { allow: [Env, Exec, FS, FS.Read, IO, Time, Time.Wait] }
+    authority: { allow: [Env, Exec, FS, FS.Read, IO, Time] }
 }
 
 use {
@@ -23,30 +23,30 @@ PROGRAM_STACK: 8388608
 GROWTH_LIMIT: 1073741824
 
 vm_size: fn() -[FS]> Int {
-    text: files.read("/proc/self/status") ?? panic("read status")
+    text: files.read("/proc/self/status") !! panic("read status")
     loop line in text.lines() {
         if line.starts_with("VmSize:") {
-            return (Int.parse(line.remove_prefix("VmSize:").remove_suffix("kB").trim()) ?? -1) * 1024
+            return (Int.parse(line.remove_prefix("VmSize:").remove_suffix("kB").trim()) !! -1) * 1024
         }
     }
     -1
 }
 
-waiter: fn(rx: Receiver<Int>) -> Int { rx.receive() ?? 0 }
+waiter: fn(rx: Receiver<Int>) -> Int { rx.receive() !! 0 }
 
 run: fn() {
-    limit: sys.stack_limit() ?? panic("stack limit: {err}")
-    sys.set_stack_limit(Val(PROGRAM_STACK), limit.hard) ?? panic("set stack limit: {err}")
+    limit: sys.stack_limit() !! panic("stack limit: {err}")
+    sys.set_stack_limit(Val(PROGRAM_STACK), limit.hard) !! panic("set stack limit: {err}")
     before: vm_size()
     { sender: tx, receiver: rx }: channel<Int>(capacity: 1)
     ^handles: [Task<Int>]{}
-    loop _ in 0..<TASKS -> handles.push(task waiter(rx))
+    loop _ in 0..<TASKS { handles.push(task waiter(rx)) }
     time.sleep(200ms)
     parked: vm_size()
-    loop _ in 0..<TASKS -> tx.send(1)
+    loop _ in 0..<TASKS { tx.send(1)! }
     ^total: 0
-    loop handle in handles -> total += handle.join() ?? 0
+    loop handle in handles { total += handle.join() !! 0 }
     print("{total} of {TASKS} tasks completed")
     print("address space grew under 1 GiB while parked {before > 0 && parked - before < GROWTH_LIMIT}")
-    if parked - before >= GROWTH_LIMIT -> print("  grew {(parked - before) /% 1048576} MiB")
+    if parked - before >= GROWTH_LIMIT { print("  grew {(parked - before) /% 1048576} MiB") }
 }

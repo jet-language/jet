@@ -87,35 +87,35 @@ fake_put: fn(out: ^[U8], value: Int) {
 
 fake_words: fn(values: [Int]) -> [U8] {
     ^out: [U8]{}
-    loop value in values -> fake_put(out, value)
+    loop value in values { fake_put(^out, value) }
     out
 }
 
 fake_u32: fn(bytes: [U8], at: Int) -> Int {
-    if at + 4 > bytes.len() -> return 0
+    if at + 4 > bytes.len() { return 0 }
     Int{bytes[at]} + (Int{bytes[at + 1]} << 8) + (Int{bytes[at + 2]} << 16) + (Int{bytes[at + 3]} << 24)
 }
 
 fake_text: fn(text: String) -> [U8] {
     ^out: [U8]{}
     bytes: text.bytes()
-    fake_put(out, bytes.len() + 1)
-    loop b in bytes -> out.push(b)
+    fake_put(^out, bytes.len() + 1)
+    loop b in bytes { out.push(b) }
     out.push(U8{0})
-    loop out.len() %% 4 != 0 -> out.push(U8{0})
+    loop out.len() %% 4 != 0 { out.push(U8{0}) }
     out
 }
 
 fake_string: fn(bytes: [U8], at: Int) -> String {
     length: fake_u32(bytes, at)
-    if length <= 1 || at + 4 + length > bytes.len() -> return ""
-    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) ?? ""
+    if length <= 1 || at + 4 + length > bytes.len() { return "" }
+    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) !! ""
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
-    fake_put(f.out, object)
-    fake_put(f.out, ((args.len() + 8) << 16) + opcode)
-    loop b in args -> f.out.push(b)
+    fake_put(^f.out, object)
+    fake_put(^f.out, ((args.len() + 8) << 16) + opcode)
+    loop b in args { f.out.push(b) }
 }
 
 fake_flush: fn(f: ^Fake) -[Net, Time]> {
@@ -124,14 +124,14 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     }
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{}) ?? {
-        if !f.closed -> f.failures.push("send failed: {err}")
+    net.unix_send(^f.stream, out, [sys.Fd]{}) !! {
+        if !f.closed { f.failures.push("send failed: {err}") }
         return
     }
 }
 
 fake_fail: fn(f: ^Fake, message: String) {
-    if f.failures.len() < 8 -> f.failures.push("step {f.step}: {message}")
+    if f.failures.len() < 8 { f.failures.push("step {f.step}: {message}") }
 }
 
 // Milliseconds since the compositor started.
@@ -140,31 +140,31 @@ fake_now: fn(f: Fake) -[Time]> Int { f.clock.elapsed_millis() }
 // The keymap rides with its wl_keyboard.keymap event in one message: the
 // text and its NUL in sealed shared memory, format 1 (XKB text v1).
 fake_keymap: fn(f: ^Fake) -[Env, Net, Time]> {
-    fake_flush(f)
+    fake_flush(^f)
     ^bytes: KEYMAP.bytes().copy()
     bytes.push(U8{0})
-    size: Int(1..1073741824).from_int(bytes.len()) ?? {
-        fake_fail(f, "keymap of {bytes.len()} bytes")
+    size: Int(1..1073741824).from_int(bytes.len()) !! {
+        fake_fail(^f, "keymap of {bytes.len()} bytes")
         return
     }
-    ^memory: sys.shared_memory(size) ?? {
-        fake_fail(f, "keymap memory: {err}")
+    ^memory: sys.shared_memory(size) !! {
+        fake_fail(^f, "keymap memory: {err}")
         return
     }
-    memory.write(0, bytes) ?? {
-        fake_fail(f, "keymap write: {err}")
+    memory.write(0, bytes) !! {
+        fake_fail(^f, "keymap write: {err}")
         return
     }
-    fd: memory.descriptor() ?? {
-        fake_fail(f, "keymap descriptor: {err}")
+    fd: memory.descriptor() !! {
+        fake_fail(^f, "keymap descriptor: {err}")
         return
     }
     keyboard: f.keyboard
-    fake_event(f, keyboard, 0, fake_words([Int]{1, bytes.len()}))
+    fake_event(^f, keyboard, 0, fake_words([Int]{1, bytes.len()}))
     out: f.out.copy()
     f.out = [U8]{}
-    net.unix_send(f.stream, out, [sys.Fd]{fd}) ?? {
-        fake_fail(f, "keymap send failed: {err}")
+    net.unix_send(^f.stream, out, [sys.Fd]{fd}) !! {
+        fake_fail(^f, "keymap send failed: {err}")
         return
     }
 }
@@ -175,21 +175,21 @@ fake_send: fn(f: ^Fake, words: [Int]) -[Env, Net, Time]> {
     f.serial += 1
     kind: words[0]
     if kind == KEY {
-        fake_event(f, keyboard, 3, fake_words([Int]{f.serial, 1000 + f.serial, words[1], words[2]}))
+        fake_event(^f, keyboard, 3, fake_words([Int]{f.serial, 1000 + f.serial, words[1], words[2]}))
     }
     if kind == MODS {
-        fake_event(f, keyboard, 4, fake_words([Int]{f.serial, words[1], words[2], words[3], words[4]}))
+        fake_event(^f, keyboard, 4, fake_words([Int]{f.serial, words[1], words[2], words[3], words[4]}))
     }
-    if kind == MAP -> fake_keymap(f)
-    if kind == REPEAT -> fake_event(f, keyboard, 5, fake_words([Int]{words[1], words[2]}))
+    if kind == MAP { fake_keymap(^f) }
+    if kind == REPEAT { fake_event(^f, keyboard, 5, fake_words([Int]{words[1], words[2]})) }
     if kind == ENTER {
         surface: f.surface
-        fake_event(f, keyboard, 1, fake_words([Int]{f.serial, surface, 0}))
+        fake_event(^f, keyboard, 1, fake_words([Int]{f.serial, surface, 0}))
     }
     if kind == CLOSE {
         toplevel: f.toplevel
         f.closed = true
-        fake_event(f, toplevel, 1, [U8]{})
+        fake_event(^f, toplevel, 1, [U8]{})
     }
 }
 
@@ -199,7 +199,7 @@ fake_script: fn(f: ^Fake) -[Env, Net, Time]> {
         return
     }
     step: f.steps[f.step].copy()
-    loop words in step.keys -> fake_send(f, words)
+    loop words in step.keys { fake_send(^f, words) }
     f.step += 1
     f.due_commit = f.commits + 2
     f.due_ms = fake_now(f) + step.wait_ms
@@ -211,12 +211,12 @@ fake_commit: fn(f: ^Fake) -[Env, Net, Time]> {
         previous: f.current
         f.current = f.attached
         f.attached = 0
-        if previous != 0 && previous != f.current -> fake_event(f, previous, 0, [U8]{})
+        if previous != 0 && previous != f.current { fake_event(^f, previous, 0, [U8]{}) }
     }
     callbacks: f.callbacks.copy()
     f.callbacks = [Int]{}
-    loop id in callbacks -> fake_event(f, id, 0, fake_words([Int]{f.commits}))
-    if f.current != 0 -> fake_script(f)
+    loop id in callbacks { fake_event(^f, id, 0, fake_words([Int]{f.commits})) }
+    if f.current != 0 { fake_script(^f) }
 }
 
 fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Time]> {
@@ -225,15 +225,15 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         registry: f.registry
         loop (index, interface) in GLOBALS {
             ^args: fake_words([Int]{index + 1})
-            loop b in fake_text(interface) -> args.push(b)
-            version: if interface == "wl_compositor" -> 6 else if interface == "wl_seat" -> 5 else if interface == "xdg_wm_base" -> 2 else -> 1
-            fake_put(args, version)
-            fake_event(f, registry, 0, args)
+            loop b in fake_text(interface) { args.push(b) }
+            version: if interface == "wl_compositor" { 6 } else if interface == "wl_seat" { 5 } else if interface == "xdg_wm_base" { 2 } else { 1 }
+            fake_put(^args, version)
+            fake_event(^f, registry, 0, args)
         }
         return
     }
     if object == 1 && opcode == 0 {
-        fake_event(f, fake_u32(body, 0), 0, fake_words([Int]{0}))
+        fake_event(^f, fake_u32(body, 0), 0, fake_words([Int]{0}))
         return
     }
     if object == f.registry && opcode == 0 {
@@ -242,18 +242,18 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         length: fake_u32(body, 4)
         id: fake_u32(body, 8 + ((length + 3) /% 4) * 4 + 4)
         if name < 1 || name > GLOBALS.len() || GLOBALS[name - 1] != interface {
-            fake_fail(f, "bound global {name} as {interface}")
+            fake_fail(^f, "bound global {name} as {interface}")
         }
-        if interface == "wl_compositor" -> f.compositor = id
+        if interface == "wl_compositor" { f.compositor = id }
         if interface == "wl_shm" {
             f.shm = id
-            fake_event(f, id, 0, fake_words([Int]{1}))
+            fake_event(^f, id, 0, fake_words([Int]{1}))
         }
-        if interface == "xdg_wm_base" -> f.wm_base = id
+        if interface == "xdg_wm_base" { f.wm_base = id }
         if interface == "wl_seat" {
             f.seat = id
             // capabilities: a keyboard.
-            fake_event(f, id, 0, fake_words([Int]{2}))
+            fake_event(^f, id, 0, fake_words([Int]{2}))
         }
         return
     }
@@ -278,12 +278,12 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         return
     }
     if object == f.seat && opcode != 1 {
-        fake_fail(f, "seat request {opcode}: only the keyboard was offered")
+        fake_fail(^f, "seat request {opcode}: only the keyboard was offered")
         return
     }
     if object == f.surface {
-        if opcode == 1 -> f.attached = fake_u32(body, 0)
-        if opcode == 3 -> f.callbacks.push(fake_u32(body, 0))
+        if opcode == 1 { f.attached = fake_u32(body, 0) }
+        if opcode == 3 { f.callbacks.push(fake_u32(body, 0)) }
         if opcode == 6 {
             if !f.configured {
                 // The initial commit: the first configure, activated.
@@ -291,11 +291,11 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
                 f.serial += 1
                 toplevel: f.toplevel
                 xdg_surface: f.xdg_surface
-                fake_event(f, toplevel, 0, fake_words([Int]{200, 100, 4, 4}))
-                fake_event(f, xdg_surface, 0, fake_words([Int]{f.serial}))
+                fake_event(^f, toplevel, 0, fake_words([Int]{200, 100, 4, 4}))
+                fake_event(^f, xdg_surface, 0, fake_words([Int]{f.serial}))
                 return
             }
-            fake_commit(f)
+            fake_commit(^f)
         }
     }
 }
@@ -307,21 +307,21 @@ fake_dispatch: fn(f: ^Fake) -[Env, Net, Time]> {
         word: fake_u32(f.inbox, at + 4)
         size: word >> 16
         if size < 8 {
-            fake_fail(f, "malformed request header")
+            fake_fail(^f, "malformed request header")
             f.inbox = [U8]{}
             return
         }
-        if f.inbox.len() - at < size -> break
+        if f.inbox.len() - at < size { break }
         body: f.inbox[(at + 8)..<(at + size)].copy()
-        fake_request(f, object, word & 65535, body)
+        fake_request(^f, object, word & 65535, body)
         at += size
     }
-    if at > 0 -> f.inbox = f.inbox[at..<f.inbox.len()].copy()
+    if at > 0 { f.inbox = f.inbox[at..<f.inbox.len()].copy() }
 }
 
 // Accepts one window and serves it until it disconnects.
 fake_serve: fn(listener: net.UnixListener, steps: [FakeStep]) -[Env, Net, Time, IO]> Fake {
-    stream: net.unix_accept(listener) ?? panic("accept: {err}")
+    stream: net.unix_accept(listener) !! panic("accept: {err}")
     ^f: Fake{
         stream: stream,
         inbox: [U8]{},
@@ -343,7 +343,7 @@ fake_serve: fn(listener: net.UnixListener, steps: [FakeStep]) -[Env, Net, Time, 
         serial: 0,
         configured: false,
         clock: time.instant(),
-        steps: steps,
+        steps: steps.copy(),
         step: 0,
         commits: 0,
         due_commit: 0,
@@ -353,24 +353,24 @@ fake_serve: fn(listener: net.UnixListener, steps: [FakeStep]) -[Env, Net, Time, 
     }
     ^idle: 0
     loop idle < 40 {
-        ready: net.unix_wait(f.stream, 50000000) ?? {
+        ready: net.unix_wait(^f.stream, 50000000) !! {
             f.failures.push("wait failed: {err}")
             return f
         }
         if !ready {
             idle += 1
-            next
+            skip
         }
         idle = 0
-        message: net.unix_receive(f.stream, 65536) ?? {
-            if !f.closed -> f.failures.push("receive failed: {err}")
+        message: net.unix_receive(^f.stream, 65536) !! {
+            if !f.closed { f.failures.push("receive failed: {err}") }
             return f
         }
-        if message.bytes.len() == 0 -> return f
-        loop fd in message.fds.move() -> f.fds.push(fd)
-        loop b in message.bytes -> f.inbox.push(b)
-        fake_dispatch(f)
-        fake_flush(f)
+        if message.bytes.len() == 0 { return f }
+        loop fd in message.fds.move() { f.fds.push(fd) }
+        loop b in message.bytes { f.inbox.push(b) }
+        fake_dispatch(^f)
+        fake_flush(^f)
     }
     f.failures.push("the window went quiet")
     f
@@ -378,8 +378,8 @@ fake_serve: fn(listener: net.UnixListener, steps: [FakeStep]) -[Env, Net, Time, 
 
 // Each key event the window reports, one line each; a held key's repeats
 // are counted, not printed, and its release says whether it repeated.
-client: fn() -[Env, IO, Net, Time]> {
-    window: ui.open(width: 200, height: 100, title: "keys") ?? {
+client: fn() -[Env, IO, Net, Time, State.Replace]> {
+    window: ui.open(width: 200, height: 100, title: "keys") !! {
         print("open failed: {err}")
         return
     }
@@ -391,8 +391,8 @@ client: fn() -[Env, IO, Net, Time]> {
     loop frame in window.frames() {
         ^closed: false
         loop event in frame.events() {
-            if event == .Close -> closed = true
-            if event == .Focus(focused) -> print("focus {focused}")
+            if event == .Close { closed = true }
+            if event == .Focus(focused) { print("focus {focused}") }
             if event == .KeyDown(key) {
                 name: "{key}"
                 if held == name {
@@ -406,31 +406,31 @@ client: fn() -[Env, IO, Net, Time]> {
                 }
             }
             if event == .Text(text) {
-                if after_repeat && text == held_text -> after_repeat = false else {
+                if after_repeat && text == held_text { after_repeat = false } else {
                     print("text {text}")
                     held_text = text
                 }
             }
             if event == .KeyUp(key) {
-                if repeats > 0 -> print("up {key}, repeated while held") else -> print("up {key}")
+                if repeats > 0 { print("up {key}, repeated while held") } else { print("up {key}") }
                 held = ""
                 repeats = 0
                 after_repeat = false
             }
         }
-        if closed -> break
+        if closed { break }
         ^pixels: [U8]{}
         ^count: frame.width * frame.height * 4
         loop count > 0 {
             pixels.push(U8{255})
             count -= 1
         }
-        frame.present(pixels) ?? {
+        frame.present(pixels) !! {
             print("present failed: {err}")
             return
         }
     }
-    if window.failure() == .Val(failure) -> print("failed: {failure}")
+    if window.failure() == .Val(failure) { print("failed: {failure}") }
     print("closed")
 }
 
@@ -470,13 +470,13 @@ run: fn() {
         print("WAYLAND_DISPLAY must be an absolute socket path")
         return
     }
-    listener: net.unix_listen(path) ?? {
+    listener: net.unix_listen(path) !! {
         print("listen failed: {err}")
         return
     }
     server: task { fake_serve(listener, script()) }
     client()
-    f: server.join() ?? panic("compositor task failed")
-    if f.step != f.steps.len() -> print("FAIL the script stopped at step {f.step}")
-    loop failure in f.failures -> print("FAIL {failure}")
+    f: server.join() !! panic("compositor task failed")
+    if f.step != f.steps.len() { print("FAIL the script stopped at step {f.step}") }
+    loop failure in f.failures { print("FAIL {failure}") }
 }

@@ -1,0 +1,44 @@
+# Census probe, tasks: the near misses in safe.jet are accepted and run the
+# same on O0, O1 and O2. A task capturing a writer of shared state (E1101), a
+# detached task holding a view (E1106) and a freeze of a lock-backed `Shared`
+# (E1114) are refused, as are detaching a task holding an unsendable value
+# (E1103), storing a `Group` in a field (E1110) and writing a frozen value
+# (E1113).
+fixture: Tasks.fixture
+env: NO_COLOR=1
+step safe: jet check safe.jet
+exit: 0
+step o0: jet run -O0 safe.jet
+exit: 0
+stdout: = "42\n3\n3\n"
+step o1: jet run -O1 safe.jet
+exit: 0
+stdout: = "42\n3\n3\n"
+step o2: jet run -O2 safe.jet
+exit: 0
+stdout: = "42\n3\n3\n"
+step capture_not_owned: jet check unsafe_capture_not_owned.jet
+exit: 1
+stderr: ~ "Error: Jet.ConcurrentCaptureNotOwned" # the capture writes shared state (E1101)
+stderr: ~ "unsafe_capture_not_owned.jet:5:13" # at the capture
+step detach_view: jet check unsafe_detach_view.jet
+exit: 1
+stderr: ~ "Error: Jet.DetachWithView" # a detached task may outlive the view (E1106)
+stderr: ~ "unsafe_detach_view.jet:7:16" # at the detach
+stderr: ~ "Error: Jet.ValueNotSendable" # the view cannot be shared into a task (E1102)
+step freeze_shared: jet check unsafe_freeze_shared.jet
+exit: 1
+stderr: ~ "Error: Jet.FreezeNotSnapshotable" # a lock-backed handle keeps shared mutation (E1114)
+stderr: ~ "unsafe_freeze_shared.jet:5:5" # at the freeze
+step detach_unsendable: jet check unsafe_detach_unsendable.jet
+exit: 1
+stderr: ~ "Error: Jet.DetachUnsendableTask" # the task holds a value that cannot cross threads (E1103)
+stderr: ~ "unsafe_detach_unsendable.jet:4:7" # at the detach
+step group_field: jet check unsafe_group_field.jet
+exit: 1
+stderr: ~ "Error: Jet.TaskOutsideGroup" # a stored `Group` could outlive its scope (E1110)
+stderr: ~ "unsafe_group_field.jet:3:5" # at the field
+step frozen_write: jet check unsafe_frozen_write.jet
+exit: 1
+stderr: ~ "Error: Jet.FrozenValueWrite" # a frozen value never changes (E1113)
+stderr: ~ "unsafe_frozen_write.jet:9:12" # at the write

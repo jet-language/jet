@@ -9,7 +9,7 @@ use {
 
 // A C string-literal body: quote, backslash, and the common control escapes;
 // other bytes outside printable ASCII become three-digit octal escapes.
-pkg_binder_c_escape: fn(value: String) -> String Never! {
+pkg_binder_c_escape: fn(value: String) -> String {
     ^out: [String]{}
     loop byte in value.bytes() {
         code: Int{byte}
@@ -32,13 +32,13 @@ pkg_binder_c_escape: fn(value: String) -> String Never! {
 
 // Fill `@@name@@` holes in a raw template. Values are inserted verbatim and
 // never rescanned, so a path that happens to spell a hole stays literal.
-pkg_binder_fill_template: fn(template: String, slots: [String:String]) -> String Never! {
+pkg_binder_fill_template: fn(template: String, slots: [String:String]) -> String {
     parts: template.split("@@").to_list()
     ^out: [String]{}
     loop index in 0..<parts.len() {
         if index % 2 == 0 {
-            out.push(parts[index])
-            next
+            out.push(parts[index].copy())
+            skip
         }
         out.push(slots.get(parts[index]) ?? "@@{parts[index]}@@")
     }
@@ -47,24 +47,24 @@ pkg_binder_fill_template: fn(template: String, slots: [String:String]) -> String
 
 // The SHA-256 of the binder identity preimage: every part, NUL-separated
 // (`b"jet-<lang>-bind-v1\0" + source + b"\0" + ...`).
-pkg_binder_identity_digest: fn(parts: [String]) -> String Never! {
+pkg_binder_identity_digest: fn(parts: [String]) -> String {
     ^identity: [U8]{}
     loop index in 0..<parts.len() {
-        if index > 0 -> identity.push(U8{0})
-        loop byte in parts[index].bytes() -> identity.push(byte)
+        if index > 0 { identity.push(U8{0}) }
+        loop byte in parts[index].bytes() { identity.push(byte) }
     }
     pkg_sha256_hex(identity)
 }
 
 // Rust `{:?}` of an identifier-shaped string.
-pkg_binder_debug_quote: fn(value: String) -> String Never! {
+pkg_binder_debug_quote: fn(value: String) -> String {
     "\"{value.replace("\\", "\\\\").replace("\"", "\\\"")}\""
 }
 
 // The detail after the last `separator`, or the whole line (`rsplit_once`).
-pkg_binder_after_last: fn(line: String, separator: String) -> String Never! {
+pkg_binder_after_last: fn(line: String, separator: String) -> String {
     at: pkg_binder_rfind(line, separator)
-    if at < 0 -> return line.copy()
+    if at < 0 { return line.copy() }
     pkg_binder_tail(line, at + separator.bytes().len())
 }
 
@@ -81,8 +81,8 @@ pkg_binder_descriptor_for: fn(root: String, label: String) -> BinderDescriptor F
 
 // Append the standard boundary record for one built archive.
 pkg_binder_append_artifact_boundary: fn(provenance: ^String, root: String, label: String, lib: String, source: String, archive: String, toolchain: String) -[FS, Env, Exec, Time.Wait]> ForeignBindError! {
-    descriptor: pkg_binder_descriptor_for(root, label)
-    if pkg_bridge_append_boundary_for_artifact(provenance, descriptor, lib, source, archive, toolchain) == {
+    descriptor: pkg_binder_descriptor_for(root, label)!
+    if pkg_bridge_append_boundary_for_artifact(^provenance, descriptor, lib, source, archive, toolchain) == {
         .Ok(_) -> {}
         .Err(error) -> return Err(pkg_binder_bridge_error(error))
     }
@@ -95,29 +95,29 @@ pkg_binder_cc_ar_identity: fn() -[FS, Env, Exec, Time.Wait]> String {
 
 // The first `tool` on PATH, canonicalized (the persistent and Pascal
 // binders' `tool_path`); a path that cannot be resolved counts as missing.
-pkg_binder_resolved_tool_path: fn(tool: String) -[FS, Env]> String? Never! {
+pkg_binder_resolved_tool_path: fn(tool: String) -[FS, Env]> String? {
     found: pkg_bridge_tool_path(tool) ?? return None
-    resolved: files.canonicalize(found) ?? return None
+    resolved: files.canonicalize(found) !! return None
     Val(resolved)
 }
 
 // The runtime prefix two directories above the canonical `tool` path
 // (`<prefix>/bin/<tool>`), or None when it cannot be resolved.
-pkg_binder_tool_root: fn(tool: String) -[FS, Env]> String? Never! {
-    exe: files.canonicalize(tool) ?? return None
+pkg_binder_tool_root: fn(tool: String) -[FS, Env]> String? {
+    exe: files.canonicalize(tool) !! return None
     bin: files.dirname(exe)
-    if bin == "" || bin == exe -> return None
+    if bin == "" || bin == exe { return None }
     root: files.dirname(bin)
-    if root == "" || root == bin -> return None
+    if root == "" || root == bin { return None }
     Val(root)
 }
 
 // A failing tool's detail: the first non-empty stderr line after its last
 // `: `, at most 160 characters (the Lua, Tcl, and JVM binders' laundering).
-pkg_binder_launder_last_detail: fn(bytes: [U8]) -> String Never! {
+pkg_binder_launder_last_detail: fn(bytes: [U8]) -> String {
     loop line in pkg_binder_lines(String.from_bytes_lossy(bytes)) {
         trimmed: line.trim()
-        if trimmed != "" {
+        if trimmed.copy() != "" {
             return pkg_binder_take_chars(pkg_binder_after_last(trimmed.copy(), ": "), 160)
         }
     }
@@ -127,9 +127,9 @@ pkg_binder_launder_last_detail: fn(bytes: [U8]) -> String Never! {
 // Run one build tool; a failing status is `ToolFailed` with the laundered
 // stderr detail. Returns the captured output on success.
 pkg_binder_run_reporting_detail: fn(argv: [String], tool: String, action: String) -[Exec, Time.Wait]> BinderToolOutput ForeignBindError! {
-    output: pkg_binder_capture(argv, None, tool, action)
+    output: pkg_binder_capture(argv, None, tool, action)!
     if !output.success {
-        return Err(ForeignBindError.ToolFailed{tool: tool, action: action, detail: pkg_binder_launder_last_detail(output.stderr)})
+        return Err(ForeignBindError.ToolFailed{tool: tool.copy(), action: action.copy(), detail: pkg_binder_launder_last_detail(output.stderr)})
     }
     Ok(output)
 }
@@ -152,20 +152,20 @@ ScalarBindResult: struct {
 }
 
 // The scalar sidecar reports its failures as binding-source errors.
-pkg_binder_scalar_bridge_error: fn(error: ForeignBridgeError) -> ForeignBindError Never! {
-    ForeignBindError.Source(error.message)
+pkg_binder_scalar_bridge_error: fn(error: ForeignBridgeError) -> ForeignBindError {
+    ForeignBindError.Source(error.message.copy())
 }
 
 // Read a declared source file as text; `context` names it in a failure.
 pkg_binder_read_text: fn(path: String, context: String) -[FS]> String ForeignBindError! {
     if files.read(path) == {
         .Ok(text) -> Ok(text)
-        .Err(error) -> Err(ForeignBindError.IO("{context}: {error}"))
+        .Err(error) -> Err(ForeignBindError.IO("{context}: {error:Debug}"))
     }
 }
 
 // The quoted scalar-kind rows a sidecar worker's `KINDS` table lists.
-pkg_binder_scalar_kind: fn(scalar: ForeignScalar) -> String Never! {
+pkg_binder_scalar_kind: fn(scalar: ForeignScalar) -> String {
     if scalar == {
         .Int -> "int"
         .Float -> "float"

@@ -1,0 +1,95 @@
+package: {
+    name: "context_read_fields"
+    authority: { allow: [IO] }
+}
+
+use {
+    dbg: core.debug
+    log: core.log
+    mem: core.mem
+    term: core.term
+}
+
+// Every context field, read in source: `allocator`, `logger`, `deadline`,
+// `scratch`, `on_stop`, `print`, `thread` and `trace`. Reading the task
+// context is the `Context.Read` effect. It needs no grant, so the package's
+// authority lists only `IO`, and a function whose row names `Context.Read`
+// reads every field. Each reader below answers one field, and `run` calls it
+// outside and inside a block that sets the field.
+// `context.allocator` is the current allocator as a `mem.Allocator` value:
+// the program heap outside every `#Context(allocator:)` block, the block's
+// allocator inside one.
+// `context.scratch` is the task's scratch arena, read as a view of a
+// `mem.Arena`: `alloc` makes values in it, dropping them frees nothing, and
+// neither the view nor a value made in it may leave the reading function
+// (E0631).
+
+read_allocator: fn() -[Context.Read]> mem.Allocator { context.allocator }
+
+// Takes a block of `size` bytes from the current allocator and gives it back.
+// A call through a `mem.Allocator` value may reach any implementation, so this
+// row is left to inference.
+allocator_serves: fn(size: Int) -> Bool {
+    ^allocator: read_allocator()
+    block: allocator.allocate(size, 16) !! return false
+    fits: block.size() == size
+    allocator.release(block)
+    fits
+}
+
+read_deadline: fn() -[Context.Read]> Int { context.deadline ?? -1 }
+
+read_thread: fn() -[Context.Read]> Int { context.thread }
+
+logger_level: fn() -[Context.Read]> String {
+    if context.logger.minimum == {
+        .Debug -> "debug"
+        .Info -> "info"
+        .Warn -> "warn"
+        .Error | .Critical | .Fatal -> "error or above"
+    }
+}
+
+read_on_stop: fn() -[Context.Read]> fn(dbg.Stop) { context.on_stop }
+
+read_separator: fn() -[Context.Read]> String { context.print.list_separator }
+
+read_trace_line: fn() -[Context.Read]> Int { context.trace[0].line }
+
+show_stop: fn(stop: dbg.Stop) { print("on_stop: {stop.message}") }
+
+// `s` borrows the task's scratch arena; a reset through it ends the views
+// made so far, and a later `alloc` reuses the arena.
+fill_scratch: fn() {
+    s: context.scratch
+    loop i in 1..<4 {
+        square: s.alloc(i * i)
+        print(square)
+    }
+    word: context.scratch.alloc("borrowed")
+    print(word)
+    s.reset()
+    again: s.alloc(7)
+    print(again)
+}
+
+run: fn() {
+    print("allocator serves {allocator_serves(64)}")
+    arena: mem.Arena.new()
+    #Context(allocator: arena) { print("arena serves {allocator_serves(64)}") }
+    print("deadline {read_deadline()}, thread {read_thread()}")
+    #Deadline(3600s) { print("deadline {read_deadline() >= 0}") }
+    print("logger {logger_level()}")
+    #Context(logger: log.handler(.Warn)) { print("logger {logger_level()}") }
+    #Context(on_stop: show_stop) {
+        handler: read_on_stop()
+        handler(dbg.Stop{message: "read under Context.Read", kind: .Panic})
+    }
+    print("separator \"{read_separator()}\"")
+    #Context(print: term.PrintStyle{list_separator: " | "}) {
+        print("separator \"{read_separator()}\"")
+    }
+    print("trace line {read_trace_line()}")
+    fill_scratch()
+    fill_scratch()
+}

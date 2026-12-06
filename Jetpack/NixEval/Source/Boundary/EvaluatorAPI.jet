@@ -46,7 +46,7 @@ NixEvalError: enum {
     OracleIdentityMismatch(system: String, field: String, expected: String, actual: String),
     OracleBuildBlocked(system: String, status: String),
 
-    message: fn(self) -> String Never! {
+    message: fn(self) -> String {
         if self == {
             .InputTooLarge -> "foreign flake exceeds the 1 MiB evaluator limit"
             .UnsupportedSystem(system) -> "native flake evaluation does not support system `{system}`"
@@ -70,7 +70,7 @@ NixEvalError: enum {
     }
 
     // A missing attribute: flake output lookups fall through to the next path.
-    is_missing: fn(self) -> Bool Never! {
+    is_missing: fn(self) -> Bool {
         if self == {
             .Missing(_) -> true
             .InputTooLarge | .UnsupportedSystem(_) | .Unsupported(_) | .Invalid(_) | .ResourceLimit(_) | .Syntax(_) | .TypeMismatch(_, _) | .Cycle | .Denied(_) | .JSON(_) | .Manifest(_) | .Evaluation(_) | .UnsupportedOracleSystem(_) | .MissingOracleIdentity(_, _) | .MalformedSRI(_) | .OracleIdentityMismatch(_, _, _, _) | .OracleBuildBlocked(_, _) -> false
@@ -80,7 +80,7 @@ NixEvalError: enum {
 
 // Project an internal evaluator failure onto the public evaluation kinds.
 // A free function because an enum method cannot return `self` (Tower #3671 D3).
-nixeval_public_error: fn(error: NixEvalError) -> NixEvalError Never! {
+nixeval_public_error: fn(error: NixEvalError) -> NixEvalError {
     if error == {
         .Syntax(_) | .Invalid(_) | .Missing(_) | .Cycle | .TypeMismatch(_, _) -> return NixEvalError.Invalid(error.message())
         .InputTooLarge | .UnsupportedSystem(_) | .Unsupported(_) | .ResourceLimit(_) | .Denied(_) | .JSON(_) | .Manifest(_) | .Evaluation(_) | .UnsupportedOracleSystem(_) | .MissingOracleIdentity(_, _) | .MalformedSRI(_) | .OracleIdentityMismatch(_, _, _, _) | .OracleBuildBlocked(_, _) -> {}
@@ -108,7 +108,7 @@ NixEvalRequest: enum {
     // A project-relative source, scoped to the external flake importing it.
 
     // The request spelling the authority answers.
-    text: fn(self) -> String Never! {
+    text: fn(self) -> String {
         if self == {
             .Import(path, flake) -> if flake == {
                 .Val(scope) -> "@flake-import:{scope}\n{path}"
@@ -121,7 +121,7 @@ NixEvalRequest: enum {
     }
 
     // The failure reported when the authority refuses this request.
-    refused: fn(self, reason: String) -> NixEvalError Never! {
+    refused: fn(self, reason: String) -> NixEvalError {
         if self == {
             .Import(path, _) -> NixEvalError.Invalid("could not import `{path}`: {reason}")
             .CrossTarget(target) -> NixEvalError.Unsupported("cross target {target} is not authorized: {reason}")
@@ -139,7 +139,7 @@ NixEvalBudget: struct {
     string_bytes: Int,
 }
 
-nixeval_budget: fn() -> NixEvalBudget Never! {
+nixeval_budget: fn() -> NixEvalBudget {
     NixEvalBudget{
         input_bytes: NIXEVAL_INPUT_BYTES,
         tokens: NIXEVAL_TOKEN_LIMIT,
@@ -149,13 +149,13 @@ nixeval_budget: fn() -> NixEvalBudget Never! {
     }
 }
 
-nixeval_required_systems: fn() -> [String] Never! {
+nixeval_required_systems: fn() -> [String] {
     [String]{"aarch64-darwin", "aarch64-linux", "x86_64-darwin", "x86_64-linux"}
 }
 
-nixeval_is_required_system: fn(system: String) -> Bool Never! {
+nixeval_is_required_system: fn(system: String) -> Bool {
     loop required in nixeval_required_systems() {
-        if required == system -> return true
+        if required == system { return true }
     }
     false
 }
@@ -190,60 +190,60 @@ NixEvalDerivation: struct {
 }
 
 nixeval_check_request: fn(source: String, system: String) NixEvalError! {
-    if source.bytes().len() > NIXEVAL_INPUT_BYTES -> return Err(NixEvalError.InputTooLarge)
-    if !nixeval_is_required_system(system) -> return Err(NixEvalError.UnsupportedSystem(system))
+    if source.bytes().len() > NIXEVAL_INPUT_BYTES { return Err(NixEvalError.InputTooLarge) }
+    if !nixeval_is_required_system(system) { return Err(NixEvalError.UnsupportedSystem(system.copy())) }
 }
 
 // Evaluate the bounded native devShell surface without filesystem authority.
 nixeval_evaluate_devshell: fn(source: String, system: String) -> NixEvalDevShell NixEvalError! {
-    nixeval_evaluate_devshell_output_with_import_authority(source, system, "default", None)
+    nixeval_evaluate_devshell_output_with_import_authority(source, system, "default", None)!
 }
 
 // Evaluate one named devShell output (a flake output attribute path).
 nixeval_evaluate_devshell_output: fn(source: String, system: String, output: String) -> NixEvalDevShell NixEvalError! {
-    nixeval_evaluate_devshell_output_with_import_authority(source, system, output, None)
+    nixeval_evaluate_devshell_output_with_import_authority(source, system, output, None)!
 }
 
 // Evaluate the devShell surface with explicit, read-only project-root authority.
 nixeval_evaluate_devshell_with_import_authority: fn(source: String, system: String, authority: ^^NixEvalAuthority?) -> NixEvalDevShell NixEvalError! {
-    nixeval_evaluate_devshell_output_with_import_authority(source, system, "default", authority)
+    nixeval_evaluate_devshell_output_with_import_authority(source, system, "default", authority)!
 }
 
 nixeval_evaluate_devshell_output_with_import_authority: fn(source: String, system: String, output: String, authority: ^^NixEvalAuthority?) -> NixEvalDevShell NixEvalError! {
-    nixeval_check_request(source, system)
+    nixeval_check_request(source, system)!
     if output == "" || nixeval_has_empty_segment(output) {
         return Err(NixEvalError.Invalid("devShell output selector must be a non-empty attribute path"))
     }
     ^evaluator: NixEvaluator.new(system, authority)
-    evaluator.devshell(source, output)
+    evaluator.devshell(source, output)!
 }
 
 // Evaluate the bounded pure `builtins.derivation` surface. It never executes
 // a builder, reads the host store, or shells out to Nix.
 nixeval_evaluate_derivation: fn(source: String, system: String) -> NixEvalDerivation NixEvalError! {
-    nixeval_evaluate_derivation_with_import_authority(source, system, None)
+    nixeval_evaluate_derivation_with_import_authority(source, system, None)!
 }
 
 nixeval_evaluate_derivation_with_import_authority: fn(source: String, system: String, authority: ^^NixEvalAuthority?) -> NixEvalDerivation NixEvalError! {
-    nixeval_check_request(source, system)
+    nixeval_check_request(source, system)!
     ^evaluator: NixEvaluator.new(system, authority)
-    evaluator.derivation(source)
+    evaluator.derivation(source)!
 }
 
 // Evaluate one bounded packages.<system>.<attribute> derivation output.
 nixeval_evaluate_derivation_output: fn(source: String, system: String, attribute: String) -> NixEvalDerivation NixEvalError! {
-    nixeval_evaluate_derivation_output_with_import_authority(source, system, attribute, None)
+    nixeval_evaluate_derivation_output_with_import_authority(source, system, attribute, None)!
 }
 
 nixeval_evaluate_derivation_output_with_import_authority: fn(source: String, system: String, attribute: String, authority: ^^NixEvalAuthority?) -> NixEvalDerivation NixEvalError! {
-    nixeval_check_request(source, system)
+    nixeval_check_request(source, system)!
     ^evaluator: NixEvaluator.new(system, authority)
-    evaluator.derivation_output(source, attribute)
+    evaluator.derivation_output(source, attribute)!
 }
 
-nixeval_has_empty_segment: fn(path: String) -> Bool Never! {
+nixeval_has_empty_segment: fn(path: String) -> Bool {
     loop segment in path.split(".") {
-        if segment == "" -> return true
+        if segment == "" { return true }
     }
     false
 }

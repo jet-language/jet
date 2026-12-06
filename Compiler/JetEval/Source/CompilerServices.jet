@@ -3,6 +3,9 @@
 // offsets. Missing preparation is not treated as unmodified-source success.
 use {
     jet_foundation.[
+        ast_module_is_code,
+        ast_module_is_template,
+        ast_module_is_instance,
         DIAGNOSTIC_ERROR,
         Diagnostic,
         DiagnosticRecord,
@@ -18,13 +21,23 @@ use {
         TComptimeField,
         TComptimeReport,
         TComptimeValue,
+        TEffectLibraryFact,
         TGenericParam,
+        TYPE_ID_STRING,
+        TYPE_ID_UNIT,
         Type,
+        TypeID,
+        type_is_none,
+        type_syntax,
+        types_intern_syntax,
+        types_syntax,
+        name_empty,
+        ast_name_text,
         ast_program,
         comptime_value_remap_types,
         diagnostic_record,
         diagnostic_repair_paths,
-        interner_empty,
+        interner,
         interner_fork,
         name_column,
         name_column_set,
@@ -70,8 +83,6 @@ use {
         TOKEN_HASH,
         TOKEN_IDENT,
         TOKEN_INT,
-        TOKEN_KW_CONST,
-        TOKEN_KW_COPY,
         TOKEN_KW_ELSE,
         TOKEN_KW_ENUM,
         TOKEN_KW_EXTERN,
@@ -79,16 +90,12 @@ use {
         TOKEN_KW_IF,
         TOKEN_KW_IMPL,
         TOKEN_KW_IN,
-        TOKEN_KW_IT,
         TOKEN_KW_LOOP,
         TOKEN_KW_MODULE,
-        TOKEN_KW_MOVE,
-        TOKEN_KW_MUTATE,
         TOKEN_KW_PRIV,
         TOKEN_KW_STRUCT,
         TOKEN_KW_TRAIT,
         TOKEN_KW_USE,
-        TOKEN_KW_YIELD,
         TOKEN_LBRACE,
         TOKEN_LBRACKET,
         TOKEN_LE,
@@ -165,6 +172,7 @@ use {
         SemaGraphResult,
         SemaRegistrationGraph,
         SemaTypeIDHead,
+        SemaRegistrationFunction,
         SemaRegistrationModule,
         SemaSourceSegment,
         SemaScopeMembersMarkerRegistry,
@@ -172,7 +180,6 @@ use {
         sema_compiler_semantic_index_from_checked,
         sema_comptime_reflection_merge_types,
         sema_comptime_reflection_type_heads_into,
-        sema_comptime_reflection_arithmetic_facts,
         sema_comptime_reflection_callable_signature,
         sema_comptime_reflection_declared_constants,
         sema_comptime_reflection_declared_effect_names,
@@ -191,8 +198,13 @@ use {
         sema_comptime_reflection_written_markers,
         sema_comptime_reflection_package_function_markers,
         sema_comptime_reflection_package_registry,
+        sema_comptime_reflection_names_row,
+        sema_name_lifted_spelling,
         sema_registration_module_index,
+        SemaRegistrationRowRef,
         sema_recorded_lists,
+        sema_recorded_callees,
+        sema_recorded_callee_identity,
         sema_diagnostic_checked_origins,
         sema_diagnostic_loaded_origins,
         sema_diagnostic_origin_file_row,
@@ -202,7 +214,6 @@ use {
         sema_type_graph_lookup_symbol_at,
         sema_type_lookup_nominal_row,
         sema_type_resolve_declared_recursive,
-        sema_type_resolve_nominal_row_at,
     ]
 }
 
@@ -251,18 +262,18 @@ JetCompilerServicesCheckedFacts: struct {
     semantic_index_complete: Bool,
 }
 
-jet_eval_compiler_services_int: fn(value: Int) -> TComptimeValue Never! {
+jet_eval_compiler_services_int: fn(value: Int) -> TComptimeValue {
     TComptimeValue.Int{value: value}
 }
 
-jet_eval_compiler_services_string: fn(value: String) -> TComptimeValue Never! {
-    TComptimeValue.String{value: value}
+jet_eval_compiler_services_string: fn(value: String) -> TComptimeValue {
+    TComptimeValue.String{value: value.copy()}
 }
 
 // `span` as a SourceSpan of the text of `file`. A text a query was given as a
 // value (`compiler.lex`, `compiler.parse`) and a query's own call site name
 // no file: their `file` is empty.
-jet_eval_compiler_services_span: fn(span: Span, file: String) -> TComptimeValue Never! {
+jet_eval_compiler_services_span: fn(span: Span, file: String) -> TComptimeValue {
     TComptimeValue.Struct{
         type_name: "SourceSpan",
         fields: [TComptimeField]{
@@ -273,53 +284,53 @@ jet_eval_compiler_services_span: fn(span: Span, file: String) -> TComptimeValue 
     }
 }
 
-jet_eval_compiler_services_option_string: fn(value: String?) -> TComptimeValue Never! {
+jet_eval_compiler_services_option_string: fn(value: String?) -> TComptimeValue {
     if value == .Val(item) {
         return TComptimeValue.Present{value: jet_eval_compiler_services_string(item)}
     }
-    TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.String}}
+    TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TYPE_ID_STRING}}
 }
 
-jet_eval_compiler_services_option_span: fn(value: Span?, file: String) -> TComptimeValue Never! {
+jet_eval_compiler_services_option_span: fn(value: Span?, file: String) -> TComptimeValue {
     if value == .Val(item) {
         return TComptimeValue.Present{value: jet_eval_compiler_services_span(item, file)}
     }
-    TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Named{name: "SourceSpan"}}}
+    TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TYPE_ID_UNIT}}
 }
 
-jet_eval_compiler_services_record_span: fn(span: DiagnosticRecordSpan) -> TComptimeValue Never! {
+jet_eval_compiler_services_record_span: fn(span: DiagnosticRecordSpan) -> TComptimeValue {
     jet_eval_compiler_services_span(Span{start: span.start, end: span.end}, span.file)
 }
 
 // The record of `diagnostic` over its row of `origins`: its span names the
 // row's path ("" for text a query was handed), and each repair the path of
 // its own file's row.
-jet_eval_compiler_services_record: fn(diagnostic: Diagnostic, origins: [SemaDiagnosticOrigin]) -> DiagnosticRecord Never! {
+jet_eval_compiler_services_record: fn(diagnostic: Diagnostic, origins: [SemaDiagnosticOrigin]) -> DiagnosticRecord {
     row: sema_diagnostic_origin_row(origins, diagnostic)
     ^origin: DiagnosticRecordOrigin?{None}
     if row >= 0 {
-        path: if origins[row].path == .Val(named) -> String?{Val("{named}")} else -> String?{None}
+        path: if origins[row].path == .Val(named) { String?{Val("{named}")} } else { String?{None} }
         origin = Val(DiagnosticRecordOrigin{path: path, source_digest: "{origins[row].digest}"})
     }
     paths: diagnostic_repair_paths(diagnostic)
     ^names: [String]{}
     loop path in paths {
         found: sema_diagnostic_origin_file_row(origins, path)
-        names.push(if found >= 0 -> "{origins[found].path ?? ""}" else -> "{path}")
+        names.push(if found >= 0 { "{origins[found].path ?? ""}" } else { "{path}" })
     }
     diagnostic_record(diagnostic, jet_eval_compiler_services_diagnostic_file(diagnostic, origins), origin, paths, names)
 }
 
 // The file a diagnostic's span names: its origin's path (empty for text a
 // query was handed), else the file the diagnostic was reported in.
-jet_eval_compiler_services_diagnostic_file: fn(diagnostic: Diagnostic, origins: [SemaDiagnosticOrigin]) -> String Never! {
+jet_eval_compiler_services_diagnostic_file: fn(diagnostic: Diagnostic, origins: [SemaDiagnosticOrigin]) -> String {
     row: sema_diagnostic_origin_row(origins, diagnostic)
-    if row >= 0 -> return "{origins[row].path ?? ""}"
+    if row >= 0 { return "{origins[row].path ?? ""}" }
     "{diagnostic.source_path ?? ""}"
 }
 
 // A CompilerDiagnosticOrigin value; a cause in a report prints its own too.
-jet_eval_compiler_services_record_origin: fn(origin: DiagnosticRecordOrigin) -> TComptimeValue Never! {
+jet_eval_compiler_services_record_origin: fn(origin: DiagnosticRecordOrigin) -> TComptimeValue {
     TComptimeValue.Struct{
         type_name: "CompilerDiagnosticOrigin",
         fields: [TComptimeField]{
@@ -331,9 +342,9 @@ jet_eval_compiler_services_record_origin: fn(origin: DiagnosticRecordOrigin) -> 
 
 // The one writer of a CompilerDiagnostic value. `jet inspect compiler` and
 // `jet check --json` print this value too.
-jet_eval_compiler_services_record_value: fn(record: DiagnosticRecord) -> TComptimeValue Never! {
-    span: if record.span == .Val(found) -> TComptimeValue.Present{value: jet_eval_compiler_services_record_span(found)} else -> TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Named{name: "SourceSpan"}}}
-    origin: if record.origin == .Val(placed) -> TComptimeValue.Present{value: jet_eval_compiler_services_record_origin(placed)} else -> TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Named{name: "CompilerDiagnosticOrigin"}}}
+jet_eval_compiler_services_record_value: fn(record: DiagnosticRecord) -> TComptimeValue {
+    span: if record.span == .Val(found) { TComptimeValue.Present{value: jet_eval_compiler_services_record_span(found)} } else { TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TYPE_ID_UNIT}} }
+    origin: if record.origin == .Val(placed) { TComptimeValue.Present{value: jet_eval_compiler_services_record_origin(placed)} } else { TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TYPE_ID_UNIT}} }
     ^edits: [TComptimeValue]{}
     loop edit in record.fix_edits {
         edits.push(
@@ -364,131 +375,125 @@ jet_eval_compiler_services_record_value: fn(record: DiagnosticRecord) -> TCompti
 
 // The diagnostics of a result, each with its row of `origins`
 // (sema_diagnostic_checked_origins, sema_diagnostic_loaded_origins).
-jet_eval_compiler_services_diagnostic_values: fn(diagnostics: [Diagnostic], origins: [SemaDiagnosticOrigin]) -> TComptimeValue Never! {
-    values: loop diagnostic in diagnostics -> jet_eval_compiler_services_record_value(jet_eval_compiler_services_record(diagnostic, origins))
+jet_eval_compiler_services_diagnostic_values: fn(diagnostics: [Diagnostic], origins: [SemaDiagnosticOrigin]) -> TComptimeValue {
+    values: [loop diagnostic in diagnostics { jet_eval_compiler_services_record_value(jet_eval_compiler_services_record(diagnostic, origins)) }]
     TComptimeValue.List{values: values}
 }
 
 // The origins of diagnostics over one text alone: the text of `file`, or
 // text handed to the query when `file` is empty.
-jet_eval_compiler_services_text_origins: fn(diagnostics: [Diagnostic], file: String, source: String) -> [SemaDiagnosticOrigin] Never! {
-    path: if file == "" -> String?{None} else -> String?{Val("{file}")}
+jet_eval_compiler_services_text_origins: fn(diagnostics: [Diagnostic], file: String, source: String) -> [SemaDiagnosticOrigin] {
+    path: if file == "" { String?{None} } else { String?{Val("{file}")} }
     sema_diagnostic_loaded_origins(diagnostics, [SourceFile]{}, file, source, path)
 }
 
 jet_eval_compiler_services_token_kind: fn(kind: Int) -> String? {
-    if kind == TOKEN_IDENT -> return Val("identifier")
-    if kind == TOKEN_RAW_STRING -> return Val("literal.raw_string")
-    if kind == TOKEN_STRING -> return Val("literal.string")
-    if kind == TOKEN_INT -> return Val("literal.int")
-    if kind == TOKEN_FLOAT -> return Val("literal.float")
-    if kind == TOKEN_UNIT_NUMBER -> return Val("literal.unit_number")
-    if kind == TOKEN_CHAR -> return Val("literal.char")
-    if kind == TOKEN_TRUE -> return Val("literal.true")
-    if kind == TOKEN_FALSE -> return Val("literal.false")
-    if kind == TOKEN_SELF -> return Val("keyword.self")
-    if kind == TOKEN_NULL -> return Val("literal.null")
-    if kind == TOKEN_BREAK -> return Val("keyword.break")
-    if kind == TOKEN_RETURN -> return Val("keyword.return")
-    if kind == TOKEN_RPAREN -> return Val("punctuation.right_paren")
-    if kind == TOKEN_RBRACKET -> return Val("punctuation.right_bracket")
-    if kind == TOKEN_RBRACE -> return Val("punctuation.right_brace")
-    if kind == TOKEN_QUESTION -> return Val("operator.try")
-    if kind == TOKEN_PLUS_PLUS -> return Val("operator.plus_plus")
-    if kind == TOKEN_MINUS_MINUS -> return Val("operator.minus_minus")
-    if kind == TOKEN_GT -> return Val("operator.greater")
-    if kind == TOKEN_SHR -> return Val("operator.shift_right")
-    if kind == TOKEN_FENCE_CLOSE -> return Val("operator.fence_close")
-    if kind == TOKEN_DOT -> return Val("punctuation.dot")
-    if kind == TOKEN_QUESTION_DOT -> return Val("operator.optional_field")
-    if kind == TOKEN_AND_AND -> return Val("operator.and")
-    if kind == TOKEN_OR_OR -> return Val("operator.or")
-    if kind == TOKEN_PLUS -> return Val("operator.add")
-    if kind == TOKEN_MINUS -> return Val("operator.subtract")
-    if kind == TOKEN_STAR -> return Val("operator.star")
-    if kind == TOKEN_SLASH -> return Val("operator.divide")
-    if kind == TOKEN_SLASH_PERCENT -> return Val("operator.floor_divide")
-    if kind == TOKEN_PERCENT -> return Val("operator.modulo")
-    if kind == TOKEN_PERCENT_PERCENT -> return Val("operator.remainder")
-    if kind == TOKEN_EQ_EQ -> return Val("operator.equal")
-    if kind == TOKEN_NOT_EQ -> return Val("operator.not_equal")
-    if kind == TOKEN_LT -> return Val("operator.less")
-    if kind == TOKEN_LE -> return Val("operator.less_equal")
-    if kind == TOKEN_GE -> return Val("operator.greater_equal")
-    if kind == TOKEN_COMPARE -> return Val("operator.compare")
-    if kind == TOKEN_AMP -> return Val("operator.amp")
-    if kind == TOKEN_PIPE -> return Val("operator.alternative")
-    if kind == TOKEN_CARET -> return Val("operator.caret")
-    if kind == TOKEN_TILDE_PIPE -> return Val("operator.tilde_pipe")
-    if kind == TOKEN_SHL -> return Val("operator.shift_left")
-    if kind == TOKEN_QUESTION_QUESTION -> return Val("operator.fallback")
-    if kind == TOKEN_LBRACE -> return Val("punctuation.left_brace")
-    if kind == TOKEN_LPAREN -> return Val("punctuation.left_paren")
-    if kind == TOKEN_LBRACKET -> return Val("punctuation.left_bracket")
-    if kind == TOKEN_EOF -> return Val("eof")
-    if kind == TOKEN_BANG -> return Val("operator.not")
-    if kind == TOKEN_UNIFIED_ARROW -> return Val("operator.unified_arrow")
-    if kind == TOKEN_EQ -> return Val("operator.assign")
-    if kind == TOKEN_LINE_COMMENT -> return Val("comment.line")
-    if kind == TOKEN_BLOCK_COMMENT -> return Val("comment.block")
-    if kind == TOKEN_KW_FN -> return Val("keyword.fn")
-    if kind == TOKEN_KW_PRIV -> return Val("keyword.priv")
-    if kind == TOKEN_KW_IF -> return Val("keyword.if")
-    if kind == TOKEN_KW_ELSE -> return Val("keyword.else")
-    if kind == TOKEN_KW_IN -> return Val("keyword.in")
-    if kind == TOKEN_KW_MUTATE -> return Val("keyword.mutate")
-    if kind == TOKEN_KW_MOVE -> return Val("keyword.move")
-    if kind == TOKEN_KW_COPY -> return Val("keyword.copy")
-    if kind == TOKEN_KW_STRUCT -> return Val("keyword.struct")
-    if kind == TOKEN_KW_ENUM -> return Val("keyword.enum")
-    if kind == TOKEN_KW_IMPL -> return Val("keyword.impl")
-    if kind == TOKEN_KW_TRAIT -> return Val("keyword.trait")
-    if kind == TOKEN_KW_IT -> return Val("keyword.it")
-    if kind == TOKEN_KW_CONST -> return Val("keyword.const")
-    if kind == TOKEN_PREP -> return Val("keyword.comptime")
-    if kind == TOKEN_KW_LOOP -> return Val("keyword.loop")
-    if kind == TOKEN_KW_YIELD -> return Val("keyword.yield")
-    if kind == TOKEN_KW_USE -> return Val("keyword.use")
-    if kind == TOKEN_KW_EXTERN -> return Val("keyword.extern")
-    if kind == TOKEN_KW_MODULE -> return Val("keyword.module")
-    if kind == TOKEN_FENCE_OPEN -> return Val("operator.fence_open")
-    if kind == TOKEN_COLON -> return Val("punctuation.colon")
-    if kind == TOKEN_COLON_COLON -> return Val("punctuation.colon_colon")
-    if kind == TOKEN_COMMA -> return Val("punctuation.comma")
-    if kind == TOKEN_SEMI -> return Val("terminator")
-    if kind == TOKEN_DOT_DOT -> return Val("operator.range")
-    if kind == TOKEN_DOT_DOT_LT -> return Val("operator.range_exclusive")
-    if kind == TOKEN_DOT_DOT_DOT -> return Val("operator.spread")
-    if kind == TOKEN_AT -> return Val("punctuation.at")
-    if kind == TOKEN_TILDE -> return Val("operator.tilde")
-    if kind == TOKEN_TILDE_PIPE_EQ -> return Val("operator.tilde_pipe_assign")
-    if kind == TOKEN_TILDE_TILDE -> return Val("operator.trait_attach")
-    if kind == TOKEN_PLUS_EQ -> return Val("operator.add_assign")
-    if kind == TOKEN_MINUS_EQ -> return Val("operator.subtract_assign")
-    if kind == TOKEN_STAR_EQ -> return Val("operator.multiply_assign")
-    if kind == TOKEN_SLASH_EQ -> return Val("operator.divide_assign")
-    if kind == TOKEN_SLASH_PERCENT_EQ -> return Val("operator.floor_divide_assign")
-    if kind == TOKEN_PERCENT_EQ -> return Val("operator.modulo_assign")
-    if kind == TOKEN_PERCENT_PERCENT_EQ -> return Val("operator.remainder_assign")
-    if kind == TOKEN_AMP_EQ -> return Val("operator.amp_assign")
-    if kind == TOKEN_PIPE_EQ -> return Val("operator.bit_or_assign")
-    if kind == TOKEN_CARET_EQ -> return Val("operator.caret_assign")
-    if kind == TOKEN_SHL_EQ -> return Val("operator.shift_left_assign")
-    if kind == TOKEN_SHR_EQ -> return Val("operator.shift_right_assign")
-    if kind == TOKEN_HASH -> return Val("punctuation.hash")
-    if kind == TOKEN_DOLLAR -> return Val("punctuation.dollar")
-    if kind == TOKEN_PIPE_GT -> return Val("operator.pipe")
-    if kind == TOKEN_LT_GT -> return Val("operator.pipe_value")
-    if kind == TOKEN_TILDE_EQ -> return Val("operator.xor_assign")
-    if kind == TOKEN_AMP_TILDE -> return Val("operator.clear_bits")
-    if kind == TOKEN_AMP_TILDE_EQ -> return Val("operator.clear_bits_assign")
-    if kind == TOKEN_CARET_CARET -> return Val("operator.caret_caret")
+    if kind == TOKEN_IDENT { return Val("identifier") }
+    if kind == TOKEN_RAW_STRING { return Val("literal.raw_string") }
+    if kind == TOKEN_STRING { return Val("literal.string") }
+    if kind == TOKEN_INT { return Val("literal.int") }
+    if kind == TOKEN_FLOAT { return Val("literal.float") }
+    if kind == TOKEN_UNIT_NUMBER { return Val("literal.unit_number") }
+    if kind == TOKEN_CHAR { return Val("literal.char") }
+    if kind == TOKEN_TRUE { return Val("literal.true") }
+    if kind == TOKEN_FALSE { return Val("literal.false") }
+    if kind == TOKEN_SELF { return Val("keyword.self") }
+    if kind == TOKEN_NULL { return Val("literal.null") }
+    if kind == TOKEN_BREAK { return Val("keyword.break") }
+    if kind == TOKEN_RETURN { return Val("keyword.return") }
+    if kind == TOKEN_RPAREN { return Val("punctuation.right_paren") }
+    if kind == TOKEN_RBRACKET { return Val("punctuation.right_bracket") }
+    if kind == TOKEN_RBRACE { return Val("punctuation.right_brace") }
+    if kind == TOKEN_QUESTION { return Val("operator.try") }
+    if kind == TOKEN_PLUS_PLUS { return Val("operator.plus_plus") }
+    if kind == TOKEN_MINUS_MINUS { return Val("operator.minus_minus") }
+    if kind == TOKEN_GT { return Val("operator.greater") }
+    if kind == TOKEN_SHR { return Val("operator.shift_right") }
+    if kind == TOKEN_FENCE_CLOSE { return Val("operator.fence_close") }
+    if kind == TOKEN_DOT { return Val("punctuation.dot") }
+    if kind == TOKEN_QUESTION_DOT { return Val("operator.optional_field") }
+    if kind == TOKEN_AND_AND { return Val("operator.and") }
+    if kind == TOKEN_OR_OR { return Val("operator.or") }
+    if kind == TOKEN_PLUS { return Val("operator.add") }
+    if kind == TOKEN_MINUS { return Val("operator.subtract") }
+    if kind == TOKEN_STAR { return Val("operator.star") }
+    if kind == TOKEN_SLASH { return Val("operator.divide") }
+    if kind == TOKEN_SLASH_PERCENT { return Val("operator.floor_divide") }
+    if kind == TOKEN_PERCENT { return Val("operator.modulo") }
+    if kind == TOKEN_PERCENT_PERCENT { return Val("operator.remainder") }
+    if kind == TOKEN_EQ_EQ { return Val("operator.equal") }
+    if kind == TOKEN_NOT_EQ { return Val("operator.not_equal") }
+    if kind == TOKEN_LT { return Val("operator.less") }
+    if kind == TOKEN_LE { return Val("operator.less_equal") }
+    if kind == TOKEN_GE { return Val("operator.greater_equal") }
+    if kind == TOKEN_COMPARE { return Val("operator.compare") }
+    if kind == TOKEN_AMP { return Val("operator.amp") }
+    if kind == TOKEN_PIPE { return Val("operator.alternative") }
+    if kind == TOKEN_CARET { return Val("operator.caret") }
+    if kind == TOKEN_TILDE_PIPE { return Val("operator.tilde_pipe") }
+    if kind == TOKEN_SHL { return Val("operator.shift_left") }
+    if kind == TOKEN_QUESTION_QUESTION { return Val("operator.fallback") }
+    if kind == TOKEN_LBRACE { return Val("punctuation.left_brace") }
+    if kind == TOKEN_LPAREN { return Val("punctuation.left_paren") }
+    if kind == TOKEN_LBRACKET { return Val("punctuation.left_bracket") }
+    if kind == TOKEN_EOF { return Val("eof") }
+    if kind == TOKEN_BANG { return Val("operator.not") }
+    if kind == TOKEN_UNIFIED_ARROW { return Val("operator.unified_arrow") }
+    if kind == TOKEN_EQ { return Val("operator.assign") }
+    if kind == TOKEN_LINE_COMMENT { return Val("comment.line") }
+    if kind == TOKEN_BLOCK_COMMENT { return Val("comment.block") }
+    if kind == TOKEN_KW_FN { return Val("keyword.fn") }
+    if kind == TOKEN_KW_PRIV { return Val("keyword.priv") }
+    if kind == TOKEN_KW_IF { return Val("keyword.if") }
+    if kind == TOKEN_KW_ELSE { return Val("keyword.else") }
+    if kind == TOKEN_KW_IN { return Val("keyword.in") }
+    if kind == TOKEN_KW_STRUCT { return Val("keyword.struct") }
+    if kind == TOKEN_KW_ENUM { return Val("keyword.enum") }
+    if kind == TOKEN_KW_IMPL { return Val("keyword.impl") }
+    if kind == TOKEN_KW_TRAIT { return Val("keyword.trait") }
+    if kind == TOKEN_PREP { return Val("keyword.comptime") }
+    if kind == TOKEN_KW_LOOP { return Val("keyword.loop") }
+    if kind == TOKEN_KW_USE { return Val("keyword.use") }
+    if kind == TOKEN_KW_EXTERN { return Val("keyword.extern") }
+    if kind == TOKEN_KW_MODULE { return Val("keyword.module") }
+    if kind == TOKEN_FENCE_OPEN { return Val("operator.fence_open") }
+    if kind == TOKEN_COLON { return Val("punctuation.colon") }
+    if kind == TOKEN_COLON_COLON { return Val("punctuation.colon_colon") }
+    if kind == TOKEN_COMMA { return Val("punctuation.comma") }
+    if kind == TOKEN_SEMI { return Val("terminator") }
+    if kind == TOKEN_DOT_DOT { return Val("operator.range") }
+    if kind == TOKEN_DOT_DOT_LT { return Val("operator.range_exclusive") }
+    if kind == TOKEN_DOT_DOT_DOT { return Val("operator.spread") }
+    if kind == TOKEN_AT { return Val("punctuation.at") }
+    if kind == TOKEN_TILDE { return Val("operator.tilde") }
+    if kind == TOKEN_TILDE_PIPE_EQ { return Val("operator.tilde_pipe_assign") }
+    if kind == TOKEN_TILDE_TILDE { return Val("operator.trait_attach") }
+    if kind == TOKEN_PLUS_EQ { return Val("operator.add_assign") }
+    if kind == TOKEN_MINUS_EQ { return Val("operator.subtract_assign") }
+    if kind == TOKEN_STAR_EQ { return Val("operator.multiply_assign") }
+    if kind == TOKEN_SLASH_EQ { return Val("operator.divide_assign") }
+    if kind == TOKEN_SLASH_PERCENT_EQ { return Val("operator.floor_divide_assign") }
+    if kind == TOKEN_PERCENT_EQ { return Val("operator.modulo_assign") }
+    if kind == TOKEN_PERCENT_PERCENT_EQ { return Val("operator.remainder_assign") }
+    if kind == TOKEN_AMP_EQ { return Val("operator.amp_assign") }
+    if kind == TOKEN_PIPE_EQ { return Val("operator.bit_or_assign") }
+    if kind == TOKEN_CARET_EQ { return Val("operator.caret_assign") }
+    if kind == TOKEN_SHL_EQ { return Val("operator.shift_left_assign") }
+    if kind == TOKEN_SHR_EQ { return Val("operator.shift_right_assign") }
+    if kind == TOKEN_HASH { return Val("punctuation.hash") }
+    if kind == TOKEN_DOLLAR { return Val("punctuation.dollar") }
+    if kind == TOKEN_PIPE_GT { return Val("operator.pipe") }
+    if kind == TOKEN_LT_GT { return Val("operator.pipe_value") }
+    if kind == TOKEN_TILDE_EQ { return Val("operator.xor_assign") }
+    if kind == TOKEN_AMP_TILDE { return Val("operator.clear_bits") }
+    if kind == TOKEN_AMP_TILDE_EQ { return Val("operator.clear_bits_assign") }
+    if kind == TOKEN_CARET_CARET { return Val("operator.caret_caret") }
     None
 }
 
-jet_eval_compiler_services_string_values: fn(values: [String]) -> TComptimeValue Never! {
+jet_eval_compiler_services_string_values: fn(values: [String]) -> TComptimeValue {
     ^output: [TComptimeValue]{}
-    loop value in values -> output.push(jet_eval_compiler_services_string(value))
+    loop value in values { output.push(jet_eval_compiler_services_string(value)) }
     TComptimeValue.List{values: output}
 }
 
@@ -527,138 +532,128 @@ jet_eval_compiler_services_lex: fn(input: JetCompilerServicesSourceInput) -> Jet
     ^lexed: Lexed{tokens: [Token]{}, tables: token_tables(), diagnostics: [Diagnostic]{}}
     if preparation == {
         .Masked(source) -> {
-            compiler_source = source
+            compiler_source = source.copy()
             bytes: source.bytes()
             lexed = lex(bytes)
         }
         .Rejected(diagnostic) -> lexed.diagnostics.push(diagnostic.copy())
     }
     value: jet_eval_compiler_services_lex_value(input.source, lexed) ?? return None
-    Val(JetCompilerServicesLexFacts{source: input.source, compiler_source: compiler_source, lexed: lexed, value: value})
+    Val(JetCompilerServicesLexFacts{source: input.source.copy(), compiler_source: compiler_source, lexed: lexed, value: value})
 }
 
-jet_eval_compiler_services_syntax_node: fn(item: Item) -> TComptimeValue Never! {
+jet_eval_compiler_services_syntax_node: fn(names: NameTable, item: Item) -> TComptimeValue {
     ^kind: ""
     ^name: String?{None}
     ^span: Span{start: 0, end: 0}
     if item == {
         .Func(value) -> {
             kind = "function"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .Struct(value) -> {
             kind = "struct"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .Enum(value) -> {
             kind = "enum"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .Distinct(value) -> {
             kind = "distinct"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .TypeAlias(value) -> {
             kind = "type_alias"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .UnitFamily(value) -> {
             kind = "unit_family"
-            name = Val(value.family)
+            name = Val(ast_name_text(names, value.family))
             span = value.family_span
         }
         .Trait(value) -> {
             kind = "trait"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .Tag(value) -> {
             kind = "tag"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .EffectDecl(value) -> {
             kind = "effect"
-            name = Val(value.name)
+            name = Val(value.name.copy())
             span = value.name_span
         }
         .Impl(value) -> {
             kind = "impl"
-            name = Val(value.type_name)
+            name = Val(ast_name_text(names, value.type_name))
             span = value.type_span
         }
         .Const(value) -> {
             kind = "const"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .Test(value) -> {
             kind = "test"
-            name = value.name
+            name = if value.name == name_empty() { None } else { Val(ast_name_text(names, value.name)) }
             span = value.name_span
         }
         .ExternRust(value) -> {
             kind = "extern_rust"
-            name = Val(value.crate_spec)
+            name = Val(ast_name_text(names, value.crate_spec))
             span = value.span
         }
         .Module(value) -> {
-            kind = "module"
-            name = Val(value.name)
-            span = value.name_span
-        }
-        .CModule(value) -> {
-            kind = "c_module"
-            name = Val(value.lib)
-            span = value.path_span
-        }
-        .CodeModule(value) -> {
-            kind = "code_module"
-            name = Val(value.name)
-            span = value.name_span
-        }
-        .ErrorConv(value) -> {
-            kind = "error_conversion"
-            name = Val("{value.from_ty} -> {value.to_ty}")
-            span = value.from_span
-        }
-        .Migration(value) -> {
-            kind = "migration"
-            name = Val(value.type_name)
-            span = value.type_span
-        }
-        .ProtocolDecl(value) -> {
-            kind = "protocol"
-            name = Val(value.name)
-            span = value.name_span
+            if {
+                value.foreign == .Val(foreign) -> {
+                    kind = "c_module"
+                    name = Val(ast_name_text(names, value.name))
+                    span = foreign.path_span
+                }
+                ast_module_is_template(value) -> {
+                    kind = "generic_module"
+                    name = Val(ast_name_text(names, value.name))
+                    span = value.name_span
+                }
+                ast_module_is_instance(value) -> {
+                    kind = "module_alias"
+                    name = Val(ast_name_text(names, value.name))
+                    span = value.name_span
+                }
+                ast_module_is_code(value) -> {
+                    kind = "code_module"
+                    name = Val(ast_name_text(names, value.name))
+                    span = value.name_span
+                }
+                value.config == .Val(config) -> {
+                    kind = "module"
+                    name = Val(ast_name_text(names, value.name))
+                    span = value.name_span
+                }
+                else -> {}
+            }
         }
         .TemplateLoop(value) -> {
             kind = "template_loop"
             span = value.span
         }
-        .GenericModule(value) -> {
-            kind = "generic_module"
-            name = Val(value.name)
-            span = value.name_span
-        }
-        .ModuleAlias(value) -> {
-            kind = "module_alias"
-            name = Val(value.name)
-            span = value.name_span
-        }
         .MarkerDecl(value) -> {
             kind = "marker"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .FactDecl(value) -> {
             kind = "fact"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
     }
@@ -672,15 +667,15 @@ jet_eval_compiler_services_syntax_node: fn(item: Item) -> TComptimeValue Never! 
     }
 }
 
-jet_eval_compiler_services_syntax_value: fn(source: String, parsed: ParseResult) -> TComptimeValue Never! {
+jet_eval_compiler_services_syntax_value: fn(source: String, parsed: ParseResult) -> TComptimeValue {
     ^items: [TComptimeValue]{}
     ^has_error: false
     loop diagnostic in parsed.diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR -> has_error = true
+        if diagnostic.severity == DIAGNOSTIC_ERROR { has_error = true }
     }
     if !has_error {
         loop item in parsed.program.items {
-            items.push(jet_eval_compiler_services_syntax_node(item))
+            items.push(jet_eval_compiler_services_syntax_node(parsed.names, item))
         }
     }
     TComptimeValue.Struct{
@@ -701,7 +696,7 @@ jet_eval_compiler_services_parse: fn(input: JetCompilerServicesSourceInput) -> J
         else -> parse_lexed(lex_facts.lexed.copy())
     }
     value: jet_eval_compiler_services_syntax_value(input.source, parsed)
-    Val(JetCompilerServicesParseFacts{source: input.source, compiler_source: lex_facts.compiler_source, lexed: lex_facts.lexed, parsed: parsed, value: value})
+    Val(JetCompilerServicesParseFacts{source: input.source.copy(), compiler_source: lex_facts.compiler_source, lexed: lex_facts.lexed, parsed: parsed, value: value})
 }
 
 // `package` is the identity of the package that declares the function, as
@@ -709,47 +704,56 @@ jet_eval_compiler_services_parse: fn(input: JetCompilerServicesSourceInput) -> J
 // `registration`. `markers` are the function's written MarkerInfo rows
 // (sema_comptime_reflection_written_markers); `source` is its module's text,
 // read for the function's documentation. Its `recorded` and `returns` calls
-// are the ones its check in `checked_module` recorded.
-jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph, types: ^[InternerDelta], module_index: Int, function: Func, source: SemaComptimeReflectionSource, checked_module: SemaGraphModuleResult?, function_key: String?, markers: [TComptimeValue]) -> TComptimeValue {
+// are the ones its check in `checked_module` recorded, and its `callees` the
+// functions that check calls (sema_recorded_callees). `identity` names a
+// method by its owner (`main.Point.norm`, sema_recorded_callee_identity);
+// None names a function by its module and name.
+jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph, types: ^[InternerDelta], module_index: Int, function: Func, source: SemaComptimeReflectionSource, checked_module: SemaGraphModuleResult?, function_key: String?, markers: [TComptimeValue], identity: String?{None}) -> TComptimeValue {
     registration_module: registration.modules[module_index]
     // The solved row, when the check solved this function (a failed check
-    // leaves it None, read as not yet inferred).
+    // leaves it None, read as not yet inferred), and the library effects it
+    // reaches.
     ^solved_effects: [String]?{None}
+    ^library_reached: [TEffectLibraryFact]{}
     ^reaches_panic: false
     ^recorded: SemaRecordedLists{recorded: [TComptimeValue]{}, returns: [TComptimeValue]{}}
+    ^callees: [TComptimeValue]{}
     if checked_module == .Val(checked) {
         if function_key == .Val(key) {
             loop checked_function in checked.functions {
-                if checked_function.key != key -> next
-                solved_effects = Val(checked_function.effects.solved)
+                if checked_function.key != key { skip }
+                solved_effects = Val(checked_function.effects.solved.copy())
+                library_reached = checked_function.effects.library.copy()
                 loop effect_name in checked_function.effects.solved {
-                    if effect_name == "Panic" -> reaches_panic = true
+                    if effect_name == "Panic" { reaches_panic = true }
                 }
             }
-            recorded = sema_recorded_lists(checked.recorded_calls, SemaRuleFunctionSource{key: key, within: None, returned: [Int]{}})
+            recorded = sema_recorded_lists(checked.recorded_calls, SemaRuleFunctionSource{key: key.copy(), within: None, returned: [Int]{}})
+            callees = sema_recorded_callees(registration, checked.call_facts, key)
         }
     }
-    arithmetic: sema_comptime_reflection_arithmetic_facts(function, registration_module.source_file)
-    identity: "{registration_module.module_name}.{function.name}"
-    facts: sema_comptime_reflection_declared_function_facts(function, identity)
+    function_name: ast_name_text(registration.interner.names, function.name)
+    identity_text: identity.copy() ?? "{registration_module.module_name}.{function_name}"
+    facts: sema_comptime_reflection_declared_function_facts(registration.interner, ^types, function, identity_text)
     TComptimeValue.Struct{
         type_name: "FunctionInfo",
         fields: [TComptimeField]{
-            TComptimeField{name: "name", value: jet_eval_compiler_services_string(function.name)},
+            TComptimeField{name: "name", value: jet_eval_compiler_services_string(function_name)},
             TComptimeField{name: "module", value: jet_eval_compiler_services_string(registration_module.module_name)},
-            TComptimeField{name: "identity", value: jet_eval_compiler_services_string(identity)},
+            TComptimeField{name: "identity", value: jet_eval_compiler_services_string(identity_text)},
             TComptimeField{name: "package", value: jet_eval_compiler_services_string(registration_module.package_identity)},
-            TComptimeField{name: "signature", value: sema_comptime_reflection_callable_signature(registration, types, module_index, function, solved_effects, registration_module.source_file)},
+            TComptimeField{name: "signature", value: sema_comptime_reflection_callable_signature(registration, ^types, module_index, function, solved_effects, library_reached, registration_module.source_file)},
             TComptimeField{name: "span", value: jet_eval_compiler_services_span(function.name_span, registration_module.source_file)},
             TComptimeField{name: "reaches_panic", value: TComptimeValue.Bool{value: reaches_panic}},
-            TComptimeField{name: "arithmetic", value: TComptimeValue.List{values: arithmetic}},
             TComptimeField{name: "facts", value: TComptimeValue.List{values: facts}},
-            TComptimeField{name: "markers", value: TComptimeValue.List{values: markers}},
-            TComptimeField{name: "location", value: sema_comptime_reflection_location(registration_module.source_segments, sema_comptime_reflection_module_of(registration_module), Val(function.name_span))},
+            TComptimeField{name: "markers", value: TComptimeValue.List{values: markers.copy()}},
+            TComptimeField{name: "location", value: sema_comptime_reflection_location(registration.interner, ^types, registration_module.source_segments, sema_comptime_reflection_module_of(registration_module), Val(function.name_span))},
             TComptimeField{name: "documentation", value: TComptimeValue.List{values: sema_comptime_reflection_documentation(source, Val(function.name_span))}},
             TComptimeField{name: "recorded", value: TComptimeValue.List{values: recorded.recorded}},
             TComptimeField{name: "returns", value: TComptimeValue.List{values: recorded.returns}},
-            TComptimeField{name: "repeatable", value: TComptimeValue.Bool{value: sema_comptime_reflection_func_repeatable(function, solved_effects)}},
+            TComptimeField{name: "repeatable", value: TComptimeValue.Bool{value: sema_comptime_reflection_func_repeatable(registration.interner.names, function, solved_effects, library_reached)}},
+            TComptimeField{name: "callees", value: TComptimeValue.List{values: callees}},
+            TComptimeField{name: "type_params", value: TComptimeValue.List{values: [loop param in function.type_params { jet_eval_compiler_services_string(ast_name_text(registration.interner.names, param.name)) }]}},
         },
     }
 }
@@ -767,10 +771,10 @@ jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph
 // (sema_checked_foreign_basis_verified); one with no boundary record has no
 // evidence and is never verified. The span indexes the file it was written
 // in (jet_eval_compiler_services_segment_span).
-jet_eval_compiler_services_foreign_info: fn(function: SemaCheckedForeignFunction, providers: [SemaCheckedForeignProvider], segments: [SemaSourceSegment], file: String) -> TComptimeValue {
-    params: loop parameter in function.params -> jet_eval_compiler_services_string(type_name(parameter.ty))
+jet_eval_compiler_services_foreign_info: fn(type_table: Interner, function: SemaCheckedForeignFunction, providers: [SemaCheckedForeignProvider], segments: [SemaSourceSegment], file: String) -> TComptimeValue {
+    params: [loop parameter in function.params { jet_eval_compiler_services_string(type_name(type_syntax(type_table, parameter.ty))) }]
     ^returns: String?{None}
-    if function.return_type == .Val(ty) -> returns = Val(type_name(ty))
+    if !type_is_none(function.return_type) { returns = Val(type_name(type_syntax(type_table, function.return_type))) }
     ^library: ""
     ^target: ""
     ^artifact: ""
@@ -779,7 +783,7 @@ jet_eval_compiler_services_foreign_info: fn(function: SemaCheckedForeignFunction
     ^verified: false
     if function.owner == SemaCheckedForeignOwner.CModule {
         loop provider in providers {
-            if provider.module_identity != function.module_identity -> next
+            if provider.module_identity != function.module_identity { skip }
             library = provider.library.copy()  // copy: the checked graph keeps its providers
             if provider.boundary == .Val(boundary) {
                 target = boundary.target.copy()  // copy: the checked graph keeps its providers
@@ -788,7 +792,7 @@ jet_eval_compiler_services_foreign_info: fn(function: SemaCheckedForeignFunction
                 verified = boundary.obligations.len() > 0
                 loop obligation in boundary.obligations {
                     checked: sema_checked_foreign_basis_verified(obligation.basis)
-                    if !checked -> verified = false
+                    if !checked { verified = false }
                     evidence.push(
                         TComptimeValue.Struct{
                             type_name: "ForeignEvidence",
@@ -832,13 +836,13 @@ jet_eval_compiler_services_foreign_info: fn(function: SemaCheckedForeignFunction
 // close adapters) indexes the assembly; the segment `span` falls in names
 // that file and where in it the segment starts. A span no written segment
 // holds indexes the module's `file` as given.
-jet_eval_compiler_services_segment_span: fn(span: Span, segments: [SemaSourceSegment], file: String) -> TComptimeValue Never! {
+jet_eval_compiler_services_segment_span: fn(span: Span, segments: [SemaSourceSegment], file: String) -> TComptimeValue {
     location: sema_source_location_at(segments, span) ?? return jet_eval_compiler_services_span(span, file)
     shift: location.source_start - location.aggregate_start
     jet_eval_compiler_services_span(Span{start: span.start + shift, end: span.end + shift}, location.source_path)
 }
 
-jet_eval_compiler_services_error_diagnostic: fn(diagnostic: Diagnostic) -> Bool Never! {
+jet_eval_compiler_services_error_diagnostic: fn(diagnostic: Diagnostic) -> Bool {
     diagnostic.severity == DIAGNOSTIC_ERROR
 }
 
@@ -855,16 +859,16 @@ jet_eval_compiler_services_function_key: fn(registration: SemaRegistrationGraph,
 // Core-source module (one a reflected record's layout loads beside the
 // program) or a module of the canonical Prelude's error and effect
 // declarations.
-jet_eval_compiler_services_module_is_supplied: fn(module_row: SemaRegistrationModule) -> Bool Never! {
+jet_eval_compiler_services_module_is_supplied: fn(module_row: SemaRegistrationModule) -> Bool {
     module_is_core(module_row.module_identity) || module_row.package_identity == JET_CANONICAL_EFFECT_PACKAGE_IDENTITY
 }
 
 // The checked entry's module under the file its caller names: `file`, the
 // file the caller read it from, or empty for text handed to the query. The
 // loader holds it under the query's own name, which no caller wrote.
-jet_eval_compiler_services_name_entry: fn(registration: ^SemaRegistrationGraph, file: String) Never! {
+jet_eval_compiler_services_name_entry: fn(registration: ^SemaRegistrationGraph, file: String) {
     loop index in 0..<registration.modules.len() {
-        if registration.modules[index].module_identity != registration.entry_module_identity -> next
+        if registration.modules[index].module_identity != registration.entry_module_identity { skip }
         staged: "{registration.modules[index].source_file}"
         registration.modules[index].source_file = "{file}"
         loop segment_index in 0..<registration.modules[index].source_segments.len() {
@@ -873,6 +877,84 @@ jet_eval_compiler_services_name_entry: fn(registration: ^SemaRegistrationGraph, 
             }
         }
     }
+}
+
+// The FunctionInfo of each function the checked program's modules declare,
+// by module and declaration order, and with `methods` each module's written
+// methods after its functions, each named by its owner; a module the
+// compiler supplies adds none. Its Types are of `registration` and
+// `reflected`.
+jet_eval_compiler_services_functions: fn(registration: SemaRegistrationGraph, graph: SemaGraphResult, reflected: ^[InternerDelta], methods: Bool{false}) -> [TComptimeValue] {
+    ^functions: [TComptimeValue]{}
+    catalog: TAppliedRuleCatalog{rows: [TAppliedRule]{}, argument_menus: [TAppliedRuleArgumentMenu]{}}
+    package_registry: sema_comptime_reflection_package_registry(^reflected, registration, catalog)
+    loop (module_index, registration_module) in registration.modules {
+        if jet_eval_compiler_services_module_is_supplied(registration_module) { skip }
+        module_text_value: sema_comptime_reflection_doc_source(registration_module.source, registration_module.source_file)
+        ^checked_module: SemaGraphModuleResult?{None}
+        loop candidate in graph.modules {
+            if candidate.module_identity == registration_module.module_identity {
+                checked_module = Val(candidate.copy())
+            }
+        }
+        ^registry: SemaScopeMembersMarkerRegistry?{None}
+        loop item in registration_module.program.items {
+            if item == .Func(function) {
+                if ast_name_text(registration.interner.names, function.name) == "build" { skip }
+                function_key: jet_eval_compiler_services_function_key(registration, function, registration_module)
+                // A failed check leaves the registration incomplete, with no
+                // marker registry; like the failed-check FunctionInfo
+                // (JetDriver ComptimeCompiler.jet), its markers then read empty.
+                ^markers: sema_comptime_reflection_written_markers(registration, ^reflected, registration_module.module_identity, registration_module.program, catalog, function.markers, ^registry) ?? [TComptimeValue]{}
+                if registration_module.package_identity == registration.package_identity {
+                    markers.extend(sema_comptime_reflection_package_function_markers(registration, ^reflected, package_registry))
+                }
+                functions.push(jet_eval_compiler_services_function_info(registration, ^reflected, module_index, function, module_text_value, checked_module, function_key, markers))
+            }
+        }
+        if !methods { skip }
+        // A written method registers on its owner's nominal row
+        // (sema_registration_nominal), not among the module's functions. An
+        // `impl` block's methods join its type's row too; the block keeps its
+        // own copy, so a package member's `impl` of a sibling's type lists its
+        // methods with the member that writes them.
+        loop nominal in registration_module.nominals {
+            loop registered in nominal.methods {
+                if registered.symbol.module_identity != registration_module.module_identity { skip }
+                jet_eval_compiler_services_method_info(registration, ^reflected, module_index, registered, module_text_value, checked_module, catalog, ^registry, ^functions)
+            }
+        }
+        loop implementation in registration_module.impls {
+            if implementation.target_module_identity == registration_module.module_identity { skip }
+            loop registered in implementation.methods {
+                jet_eval_compiler_services_method_info(registration, ^reflected, module_index, registered, module_text_value, checked_module, catalog, ^registry, ^functions)
+            }
+        }
+    }
+    functions
+}
+
+// Adds the FunctionInfo of `registered`, a method written in the module
+// `module_index`, to `functions`, named by its owner
+// (sema_recorded_callee_identity); a method the compiler generated adds none.
+jet_eval_compiler_services_method_info: fn(
+    registration: SemaRegistrationGraph,
+    reflected: ^[InternerDelta],
+    module_index: Int,
+    registered: SemaRegistrationFunction,
+    module_text_value: SemaComptimeReflectionSource,
+    checked_module: SemaGraphModuleResult?,
+    catalog: TAppliedRuleCatalog,
+    registry: ^SemaScopeMembersMarkerRegistry?,
+    functions: ^[TComptimeValue],
+) {
+    if registered.declaration.compiler_generated { return }
+    registration_module: registration.modules[module_index]
+    function: registered.declaration
+    function_key: Val(symbol_table_key(registration.symbols, registered.symbol.id))
+    markers: sema_comptime_reflection_written_markers(registration, ^reflected, registration_module.module_identity, registration_module.program, catalog, function.markers, ^registry) ?? [TComptimeValue]{}
+    identity: sema_recorded_callee_identity(registration, registered.symbol.id)
+    functions.push(jet_eval_compiler_services_function_info(registration, ^reflected, module_index, function, module_text_value, checked_module, function_key, markers, identity: Val(identity)))
 }
 
 // The checked source's own functions and their effects; a module the
@@ -885,40 +967,17 @@ jet_eval_compiler_services_checked: fn(input: JetCompilerServicesCheckedInput) -
     // The origins read the files as the loader named them; every record
     // after them names the entry as its caller does.
     origins: sema_diagnostic_checked_origins(diagnostics, input.registration, source_digest, input.entry_path)
-    ^registration: input.registration
-    jet_eval_compiler_services_name_entry(registration, input.entry_path ?? "")
-    ^functions: [TComptimeValue]{}
+    ^registration: input.registration.copy()
+    jet_eval_compiler_services_name_entry(^registration, input.entry_path ?? "")
     ^effects: [TComptimeValue]{}
-    catalog: TAppliedRuleCatalog{rows: [TAppliedRule]{}, argument_menus: [TAppliedRuleArgumentMenu]{}}
-    // The registration is read-only here, so a TypeId of a type it has no
+    // The registration is read-only here, so a Type of a type it has no
     // row for keeps no handle (sema_comptime_reflection_drop_types).
     ^reflected: [InternerDelta]{}
-    package_registry: sema_comptime_reflection_package_registry(registration, catalog)
-    loop (module_index, registration_module) in registration.modules {
-        if jet_eval_compiler_services_module_is_supplied(registration_module) -> next
-        module_text: sema_comptime_reflection_doc_source(registration_module.source, registration_module.source_file)
-        ^checked_module: SemaGraphModuleResult?{None}
-        loop candidate in input.graph.modules {
-            if candidate.module_identity == registration_module.module_identity {
-                checked_module = Val(candidate)
-            }
-        }
-        ^registry: SemaScopeMembersMarkerRegistry?{None}
-        loop item in registration_module.program.items {
-            if item == .Func(function) {
-                if function.name == "build" -> next
-                function_key: jet_eval_compiler_services_function_key(registration, function, registration_module)
-                // A failed check leaves the registration incomplete, with no
-                // marker registry; like the failed-check FunctionInfo
-                // (JetDriver ComptimeCompiler.jet), its markers then read empty.
-                ^markers: sema_comptime_reflection_written_markers(registration, reflected, registration_module.module_identity, registration_module.program, catalog, function.markers, registry) ?? [TComptimeValue]{}
-                if registration_module.package_identity == registration.package_identity {
-                    markers.extend(sema_comptime_reflection_package_function_markers(registration, reflected, package_registry))
-                }
-                functions.push(jet_eval_compiler_services_function_info(registration, reflected, module_index, function, module_text, checked_module, function_key, markers))
-            }
-        }
-        if checked_module == .Val(checked) {
+    functions: jet_eval_compiler_services_functions(registration, input.graph, ^reflected)
+    loop registration_module in registration.modules {
+        if jet_eval_compiler_services_module_is_supplied(registration_module) { skip }
+        loop checked in input.graph.modules {
+            if checked.module_identity != registration_module.module_identity { skip }
             loop function in checked.functions {
                 ^declared: [String]?{None}
                 function_id: symbol_find(registration.symbols, function.key)
@@ -929,30 +988,30 @@ jet_eval_compiler_services_checked: fn(input: JetCompilerServicesCheckedInput) -
                         }
                     }
                 }
-                effects.push(sema_comptime_reflection_effect_info(declared, Val(function.effects.solved)))
+                effects.push(sema_comptime_reflection_effect_info(registration.interner, ^reflected, declared, Val(function.effects.solved), function.effects.library))
             }
         }
     }
-    index: sema_compiler_semantic_index_from_checked(registration, input.graph, source_digest, input.module_sources)
+    index: sema_compiler_semantic_index_from_checked(^reflected, registration, input.graph, source_digest, input.module_sources)
     ^has_errors: false
     loop diagnostic in diagnostics {
-        if jet_eval_compiler_services_error_diagnostic(diagnostic) -> has_errors = true
+        if jet_eval_compiler_services_error_diagnostic(diagnostic) { has_errors = true }
     }
-    ^semantic_index: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Named{name: "CompilerSemanticIndex"}}}
-    if !has_errors && index.complete -> semantic_index = TComptimeValue.Present{value: index.value}
+    ^semantic_index: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: types_intern_syntax(registration.interner, ^reflected, Type.Named{name: "CompilerSemanticIndex"})}}
+    if !has_errors && index.complete { semantic_index = TComptimeValue.Present{value: index.value} }
     ^value: TComptimeValue.Struct{
         type_name: "CompilerChecked",
         fields: [TComptimeField]{
             TComptimeField{name: "schema_version", value: jet_eval_compiler_services_int(JET_COMPILER_SERVICES_SCHEMA_VERSION)},
             TComptimeField{name: "source", value: jet_eval_compiler_services_string(input.parsed.source)},
-            TComptimeField{name: "syntax", value: input.parsed.value},
+            TComptimeField{name: "syntax", value: input.parsed.value.copy()},
             TComptimeField{name: "diagnostics", value: jet_eval_compiler_services_diagnostic_values(diagnostics, origins)},
             TComptimeField{name: "functions", value: TComptimeValue.List{values: functions}},
             TComptimeField{name: "effects", value: TComptimeValue.List{values: effects}},
             TComptimeField{name: "semantic_index", value: semantic_index},
         },
     }
-    sema_comptime_reflection_drop_types(value, reflected)
+    sema_comptime_reflection_drop_types(^value, ^reflected)
     JetCompilerServicesCheckedFacts{value: value, semantic_index_complete: !has_errors && index.complete}
 }
 
@@ -960,22 +1019,22 @@ jet_eval_compiler_services_checked: fn(input: JetCompilerServicesCheckedInput) -
 // failure): its text, syntax and diagnostics, and no checked facts. Nothing
 // was checked, so it lists no function or effect and has no semantic index;
 // a fact read from the syntax alone would claim what no check established.
-jet_eval_compiler_services_failed_check: fn(source: String, syntax: TComptimeValue, diagnostics: [Diagnostic], origins: [SemaDiagnosticOrigin]) -> TComptimeValue Never! {
+jet_eval_compiler_services_failed_check: fn(source: String, syntax: TComptimeValue, diagnostics: [Diagnostic], origins: [SemaDiagnosticOrigin]) -> TComptimeValue {
     TComptimeValue.Struct{
         type_name: "CompilerChecked",
         fields: [TComptimeField]{
             TComptimeField{name: "schema_version", value: jet_eval_compiler_services_int(JET_COMPILER_SERVICES_SCHEMA_VERSION)},
             TComptimeField{name: "source", value: jet_eval_compiler_services_string(source)},
-            TComptimeField{name: "syntax", value: syntax},
+            TComptimeField{name: "syntax", value: syntax.copy()},
             TComptimeField{name: "diagnostics", value: jet_eval_compiler_services_diagnostic_values(diagnostics, origins)},
             TComptimeField{name: "functions", value: TComptimeValue.List{values: [TComptimeValue]{}}},
             TComptimeField{name: "effects", value: TComptimeValue.List{values: [TComptimeValue]{}}},
-            TComptimeField{name: "semantic_index", value: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.Named{name: "CompilerSemanticIndex"}}}},
+            TComptimeField{name: "semantic_index", value: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TYPE_ID_UNIT}}},
         },
     }
 }
 
-// The build context's whole-program view and the type table its TypeIds
+// The build context's whole-program view and the type table its Types
 // name, or the first producer fact it lacks.
 JetCompilerServicesProgramInfo: enum {
     Ready(value: TComptimeValue, types: JetCompilerServicesTypeTable),
@@ -989,7 +1048,7 @@ JetCompilerServicesProgramInfo: enum {
 // checked call written in the root package's own source outside its `build`
 // functions, an ambient call's callee being its name (`print`), in the order
 // the checker met them; `meta.events(watch: .Calls{to: f}, …)` reads it.
-// Each TypeId the view holds names its row in the type table that comes
+// Each Type the view holds names its row in the type table that comes
 // with it (jet_eval_compiler_services_type_table).
 // `packages` holds one PackageInfo per package, its modules in load order,
 // each listing every comment of its file; the built package's also lists
@@ -1005,14 +1064,14 @@ JetCompilerServicesProgramInfo: enum {
 // compile reached, each its `core.compiler.Event`, which `meta.stages()`
 // reads.
 jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph, graph: SemaGraphResult, source: String, module_sources: [SemaCompilerModuleSource], *, checked_complete: Bool, stages: ^^[TComptimeValue]) -> JetCompilerServicesProgramInfo {
-    if !registration.complete -> return .Missing{fact: "the registration graph is incomplete"}
-    if !graph.complete -> return .Missing{fact: "the checked graph is incomplete"}
-    index: sema_compiler_semantic_index_from_checked(registration, graph, sema_source_digest(source), module_sources)
-    if !index.complete -> return .Missing{fact: "semantic index: {index.missing}"}
-    catalog: TAppliedRuleCatalog{rows: [TAppliedRule]{}, argument_menus: [TAppliedRuleArgumentMenu]{}}
-    // As in a checked record (jet_eval_compiler_services_checked), a TypeId
+    if !registration.complete { return .Missing{fact: "the registration graph is incomplete"} }
+    if !graph.complete { return .Missing{fact: "the checked graph is incomplete"} }
+    // As in a checked record (jet_eval_compiler_services_checked), a Type
     // of a type the registration has no row for keeps no handle.
     ^reflected: [InternerDelta]{}
+    index: sema_compiler_semantic_index_from_checked(^reflected, registration, graph, sema_source_digest(source), module_sources)
+    if !index.complete { return .Missing{fact: "semantic index: {index.missing}"} }
+    catalog: TAppliedRuleCatalog{rows: [TAppliedRule]{}, argument_menus: [TAppliedRuleArgumentMenu]{}}
     ^types: [TComptimeValue]{}
     ^functions: [TComptimeValue]{}
     ^traits: [TComptimeValue]{}
@@ -1021,15 +1080,15 @@ jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph,
     ^foreign: [TComptimeValue]{}
     ^build_keys: [String]{}
     // The header markers of the package record that its functions inherit.
-    package_registry: sema_comptime_reflection_package_registry(registration, catalog)
+    package_registry: sema_comptime_reflection_package_registry(^reflected, registration, catalog)
     loop (module_index, module_row) in registration.modules {
-        if jet_eval_compiler_services_module_is_supplied(module_row) -> next
+        if jet_eval_compiler_services_module_is_supplied(module_row) { skip }
         // Lexed whole: the ModuleInfo lists every comment, and each
         // FunctionInfo its documentation.
         doc_text: sema_comptime_reflection_source(module_row.source, module_row.source_file)
         ^checked: SemaGraphModuleResult?{None}
         loop candidate in graph.modules {
-            if candidate.module_identity == module_row.module_identity -> checked = Val(candidate)
+            if candidate.module_identity == module_row.module_identity { checked = Val(candidate.copy()) }
         }
         if checked == None {
             return .Missing{fact: "module `{module_text(registration.module_table, module_row.module_identity)}` has no checked result"}
@@ -1040,43 +1099,44 @@ jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph,
         loop item in module_row.program.items {
             ^name: String?{None}
             if item == {
-                .Struct(definition) -> { name = Val(definition.name) }
-                .Enum(definition) -> { name = Val(definition.name) }
-                .Distinct(definition) -> { name = Val(definition.name) }
+                .Struct(definition) -> { name = Val(ast_name_text(registration.interner.names, definition.name)) }
+                .Enum(definition) -> { name = Val(ast_name_text(registration.interner.names, definition.name)) }
+                .Distinct(definition) -> { name = Val(ast_name_text(registration.interner.names, definition.name)) }
                 .Func(function) -> {
-                    if function.name == "build" {
+                    function_name: ast_name_text(registration.interner.names, function.name)
+                    if function_name == "build" {
                         if jet_eval_compiler_services_function_key(registration, function, module_row) == .Val(key) {
                             build_keys.push(key)
                         }
-                        next
+                        skip
                     }
-                    key: jet_eval_compiler_services_function_key(registration, function, module_row) ?? return .Missing{fact: "function `{module_row.module_name}.{function.name}` is not registered"}
-                    ^markers: sema_comptime_reflection_written_markers(registration, reflected, module_row.module_identity, module_row.program, catalog, function.markers, registry) ?? return .Missing{fact: "module `{module_row.module_name}` has no marker registry"}
+                    key: jet_eval_compiler_services_function_key(registration, function, module_row) ?? return .Missing{fact: "function `{module_row.module_name}.{function_name}` is not registered"}
+                    ^markers: sema_comptime_reflection_written_markers(registration, ^reflected, module_row.module_identity, module_row.program, catalog, function.markers, ^registry) ?? return .Missing{fact: "module `{module_row.module_name}` has no marker registry"}
                     if module_row.package_identity == registration.package_identity {
-                        markers.extend(sema_comptime_reflection_package_function_markers(registration, reflected, package_registry))
+                        markers.extend(sema_comptime_reflection_package_function_markers(registration, ^reflected, package_registry))
                     }
-                    value: jet_eval_compiler_services_function_info(registration, reflected, module_index, function, doc_text, checked, Val(key), markers)
+                    value: jet_eval_compiler_services_function_info(registration, ^reflected, module_index, function, doc_text, checked, Val(key), markers)
                     functions.push(value.copy())
                     module_functions.push(value)
                 }
-                .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
             }
             if name == .Val(type_name) {
-                value: sema_comptime_reflection_type_info(registration, reflected, module_row.module_identity, type_name, catalog, [Type]{}) ?? return .Missing{fact: "type `{module_row.module_name}.{type_name}` has no TypeInfo"}
+                value: sema_comptime_reflection_type_info(registration, ^reflected, module_row.module_identity, type_name, catalog, [TypeID]{}) ?? return .Missing{fact: "type `{module_row.module_name}.{type_name}` has no TypeInfo"}
                 types.push(value.copy())
                 module_types.push(value)
             }
         }
         if checked == .Val(module_result) {
             loop function in module_result.foreign_functions {
-                foreign.push(jet_eval_compiler_services_foreign_info(function, module_result.foreign_providers, module_row.source_segments, module_row.source_file))
+                foreign.push(jet_eval_compiler_services_foreign_info(registration.interner, function, module_result.foreign_providers, module_row.source_segments, module_row.source_file))
             }
-            constants.extend(sema_comptime_reflection_declared_constants(registration, reflected, module_index, module_result.declarations.constants))
+            constants.extend(sema_comptime_reflection_declared_constants(registration, ^reflected, module_index, module_result.declarations.constants))
         }
-        traits.extend(sema_comptime_reflection_declared_traits(registration, reflected, module_index, catalog) ?? return .Missing{fact: "module `{module_row.module_name}` has no marker registry"})
+        traits.extend(sema_comptime_reflection_declared_traits(registration, ^reflected, module_index, catalog) ?? return .Missing{fact: "module `{module_row.module_name}` has no marker registry"})
         ^at: -1
         loop (row, package) in packages {
-            if package.identity == module_row.package_identity -> at = row
+            if package.identity == module_row.package_identity { at = row }
         }
         if at < 0 {
             at = packages.len()
@@ -1103,11 +1163,11 @@ jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph,
     ^package_values: [TComptimeValue]{}
     // Settings belong to the build, which takes them from the built package
     // alone; any other package lists none.
-    settings: sema_comptime_reflection_setting_infos(registration, reflected, registration.build_facts.settings)
+    settings: sema_comptime_reflection_setting_infos(registration, ^reflected, registration.build_facts.settings)
     loop package in packages {
         ^package_settings: [TComptimeValue]{}
         // copy: a loop body can't move a list every pass reads.
-        if package.identity == registration.package_identity -> package_settings = settings.copy()
+        if package.identity == registration.package_identity { package_settings = settings.copy() }
         package_values.push(
             TComptimeValue.Struct{
                 type_name: "PackageInfo",
@@ -1139,42 +1199,44 @@ jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph,
         {name: "revision", value: jet_eval_compiler_services_string(record_key_digest(revision_fields))},
         {name: "complete", value: TComptimeValue.Bool{value: checked_complete}},
         {name: "foreign", value: TComptimeValue.List{values: foreign}},
-        {name: "root_calls", value: TComptimeValue.List{values: jet_eval_compiler_services_root_calls(registration, graph, build_keys)}},
+        {name: "root_calls", value: TComptimeValue.List{values: jet_eval_compiler_services_root_calls(^reflected, registration, graph, build_keys)}},
         {name: "stages", value: TComptimeValue.List{values: stages.move()}},
     }
     if index.value == .Struct(_, index_fields) {
         loop name in ([String]{"definitions", "references", "calls", "structural_nodes"}) {
             ^value: TComptimeValue?{None}
             loop field in index_fields {
-                if field.name == name -> value = Val(field.value)
+                if field.name == name { value = Val(field.value) }
             }
-            fields.push(TComptimeField{name: if name == "calls" -> "call_edges" else -> name, value: value ?? return .Missing{fact: "the semantic index has no `{name}`"}})
+            fields.push(TComptimeField{name: if name == "calls" { "call_edges" } else { name }, value: value ?? return .Missing{fact: "the semantic index has no `{name}`"}})
         }
     } else { return .Missing{fact: "the semantic index is not a struct"} }
     ^value: TComptimeValue.Struct{type_name: "ProgramInfo", fields: fields}
-    // The build reads the table as this snapshot leaves it; the compile keeps its own.
+    // copy: the build reads the table as this snapshot leaves it, while the
+    // compile's own interner, which it forks, keeps growing after the fork,
+    // so the snapshot can't share its rows.
     ^frozen: interner_fork(registration.interner)
-    remap: sema_comptime_reflection_merge_types(frozen, reflected)
-    if remap.types.len() > 0 -> comptime_value_remap_types(value, remap)
+    remap: sema_comptime_reflection_merge_types(^frozen, ^reflected)
+    if remap.types.len() > 0 { comptime_value_remap_types(^value, remap) }
     JetCompilerServicesProgramInfo.Ready{value: value, types: jet_eval_compiler_services_type_table(registration, frozen)}
 }
 
-jet_eval_compiler_services_root_calls: fn(registration: SemaRegistrationGraph, graph: SemaGraphResult, build_keys: [String]) -> [TComptimeValue] {
+jet_eval_compiler_services_root_calls: fn(reflected: ^[InternerDelta], registration: SemaRegistrationGraph, graph: SemaGraphResult, build_keys: [String]) -> [TComptimeValue] {
     ^calls: [TComptimeValue]{}
     loop module_row in registration.modules {
-        if module_row.package_identity != registration.package_identity -> next
+        if module_row.package_identity != registration.package_identity { skip }
         loop checked in graph.modules {
-            if checked.module_identity != module_row.module_identity -> next
+            if checked.module_identity != module_row.module_identity { skip }
             loop call in checked.call_facts {
-                if build_keys.contains(call.caller_key) -> next
+                if build_keys.contains(call.caller_key) { skip }
                 ^callee: sema_call_site_detail(call).intrinsic_api.copy()  // copy: the checked graph keeps its call facts
                 if call.callee == .Val(id) {
                     if !symbol_is_local(id) {
                         callee = Val(symbol_table_key(registration.symbols, id))
                     }
                 }
-                name: callee ?? next
-                calls.push(sema_compiler_call_heard(sema_compiler_identity(registration, call.caller_key), sema_compiler_identity(registration, name), module_row.module_name, call.span, module_row.source_file))
+                name: callee ?? skip
+                calls.push(sema_compiler_call_heard(registration.interner, ^reflected, sema_compiler_identity(registration, call.caller_key), sema_compiler_identity(registration, name), module_row.module_name, call.span, module_row.source_file))
             }
         }
     }
@@ -1183,12 +1245,12 @@ jet_eval_compiler_services_root_calls: fn(registration: SemaRegistrationGraph, g
 
 // The type table a fn build reads (jet_eval_compiler_services_program_info):
 // the compilation's interner as the snapshot left it, holding the row of
-// each TypeId ProgramInfo holds, and the types the build can name. A fn
-// build makes its TypeIds in it (JetDriver BuildAdapter `meta.find_type`,
+// each Type ProgramInfo holds, and the types the build can name. A fn
+// build makes its Types in it (JetDriver BuildAdapter `meta.find_type`,
 // `meta.add_struct`), appending the rows they name.
 JetCompilerServicesTypeTable: struct {
     interner: Interner,
-    // What the TypeId maker reads of each type head the root module's types
+    // What the Type maker reads of each type head the root module's types
     // name (sema_comptime_reflection_type_head), its `written` the head's
     // key.
     heads: [SemaTypeIDHead],
@@ -1205,8 +1267,8 @@ JetCompilerServicesTypeTable: struct {
 }
 
 // A table with no rows: the view of a build no body can read.
-jet_eval_compiler_services_type_table_empty: fn() -> JetCompilerServicesTypeTable Never! {
-    JetCompilerServicesTypeTable{interner: interner_empty(), heads: [SemaTypeIDHead]{}, root_names: name_column_table(), roots: name_column(), scope: [Int:String]{}}
+jet_eval_compiler_services_type_table_empty: fn() -> JetCompilerServicesTypeTable {
+    JetCompilerServicesTypeTable{interner: interner(), heads: [SemaTypeIDHead]{}, root_names: name_column_table(), roots: name_column(), scope: [Int:String]{}}
 }
 
 // The type table of `registration`'s view over `frozen`, its interner as
@@ -1214,37 +1276,46 @@ jet_eval_compiler_services_type_table_empty: fn() -> JetCompilerServicesTypeTabl
 // the root module to that very type; each type is keyed as the checker
 // keys it (sema_type_resolve_declared_recursive).
 jet_eval_compiler_services_type_table: fn(registration: SemaRegistrationGraph, frozen: Interner) -> JetCompilerServicesTypeTable {
-    ^table: JetCompilerServicesTypeTable{interner: frozen, heads: [SemaTypeIDHead]{}, root_names: name_column_table(), roots: name_column(), scope: [Int:String]{}}
+    ^table: JetCompilerServicesTypeTable{interner: frozen.copy(), heads: [SemaTypeIDHead]{}, root_names: name_column_table(), roots: name_column(), scope: [Int:String]{}}
+    ^td: [InternerDelta]{}
     root: sema_registration_module_index(registration, registration.entry_module_identity) ?? return table
     namespace: registration.modules[root].namespace
     ^aliases: [String]{}
     loop import in registration.modules[root].program.imports {
-        if import.alias != "" && !aliases.contains(import.alias) {
-            aliases.push(import.alias.copy())
+        alias_text: ast_name_text(registration.interner.names, import.alias)
+        if alias_text != "" && !aliases.contains(alias_text) {
+            aliases.push(alias_text)
         }
     }
     loop (module_index, module_row) in registration.modules {
         loop (row, nominal) in module_row.nominals {
             name: nominal.symbol.name
+            target: SemaRegistrationRowRef{module_index: module_index, row: row}
+            lifted: sema_name_lifted_spelling(registration.interner.names, module_row.program.items, name)
             ^spellings: [String]{name.copy()}
-            loop alias in aliases -> spellings.push("{alias}.{name}")
-            loop spelling in spellings {
-                found: sema_type_resolve_nominal_row_at(registration, Type.Named{name: spelling}, root) ?? next
-                if found.module_index == module_index && found.row == row {
-                    keyed: sema_type_resolve_declared_recursive(registration, Type.Named{name: spelling}, root, [TGenericParam]{})
-                    sema_comptime_reflection_type_heads_into(registration, root, keyed, table.heads)
-                    name_column_set(table.root_names, table.roots, spelling, Int{type_intern_syntax(table.interner, keyed).id})
+            loop alias in aliases { spellings.push("{alias}.{name}") }
+            loop (index, spelling) in spellings {
+                if sema_comptime_reflection_names_row(^td, registration, root, target, spelling) {
+                    named_id: types_intern_syntax(registration.interner, ^td, Type.Named{name: spelling.copy()})
+                    keyed: sema_type_resolve_declared_recursive(^td, registration, named_id, root, [TGenericParam]{})
+                    sema_comptime_reflection_type_heads_into(^td, registration, root, keyed, ^table.heads)
+                    id: Int{type_intern_syntax(^table.interner, types_syntax(registration.interner, td, keyed)).id}
+                    name_column_set(^table.root_names, ^table.roots, spelling, id)
+                    if lifted == .Val(inline_path) {
+                        user_spelling: if index == 0 { inline_path } else { "{aliases[index - 1]}.{inline_path}" }
+                        name_column_set(^table.root_names, ^table.roots, user_spelling, id)
+                    }
                 }
             }
             if module_index == root || (namespace != "" && module_row.namespace == namespace) {
-                jet_eval_compiler_services_type_scope(registration, table, module_index, name)
-                next
+                jet_eval_compiler_services_type_scope(registration, ^table, module_index, name)
+                skip
             }
             // The prelude's bare names, read from no module's scope.
-            bare: sema_type_graph_lookup_symbol_at(registration, -1, name) ?? next
-            found: sema_type_lookup_nominal_row(registration, Val(bare), name, -1) ?? next
+            bare: sema_type_graph_lookup_symbol_at(^td, registration, -1, name) ?? skip
+            found: sema_type_lookup_nominal_row(registration, Val(bare), name, -1) ?? skip
             if found.module_index == module_index && found.row == row {
-                jet_eval_compiler_services_type_scope(registration, table, module_index, name)
+                jet_eval_compiler_services_type_scope(registration, ^table, module_index, name)
             }
         }
     }
@@ -1254,14 +1325,16 @@ jet_eval_compiler_services_type_table: fn(registration: SemaRegistrationGraph, f
 // Adds to `table`'s scope the type `name` that module row `module_index`
 // declares, spelled bare.
 jet_eval_compiler_services_type_scope: fn(registration: SemaRegistrationGraph, table: ^JetCompilerServicesTypeTable, module_index: Int, name: String) {
-    keyed: sema_type_resolve_declared_recursive(registration, Type.Named{name: name}, module_index, [TGenericParam]{})
-    table.scope[Int{type_intern_syntax(table.interner, keyed).id}] = "{name}"
+    ^td: [InternerDelta]{}
+    named_id: types_intern_syntax(registration.interner, ^td, Type.Named{name: name.copy()})
+    keyed: sema_type_resolve_declared_recursive(^td, registration, named_id, module_index, [TGenericParam]{})
+    table.scope[Int{type_intern_syntax(^table.interner, types_syntax(registration.interner, td, keyed)).id}] = "{name}"
 }
 
 // The whole-program view of a build no body can read (no source outside
 // Core spells `program` or `compiler`): ProgramInfo's lists, every one
 // empty, and not complete, so the build skips the snapshot.
-jet_eval_compiler_services_program_unread: fn() -> TComptimeValue Never! {
+jet_eval_compiler_services_program_unread: fn() -> TComptimeValue {
     ^fields: [TComptimeField]{}
     loop name in
         ([String]{"types", "functions", "traits", "constants", "packages", "foreign", "root_calls", "stages", "definitions", "references", "call_edges", "structural_nodes"}) {
@@ -1285,14 +1358,14 @@ JetCompilerServicesPackageRows: struct {
 // package is named by the build facts (a source without a manifest takes
 // its file's name there); another package by the manifest the loader read,
 // and a package without one (a Core source) by its module.
-jet_eval_compiler_services_package_rows: fn(registration: SemaRegistrationGraph, module_row: SemaRegistrationModule) -> JetCompilerServicesPackageRows Never! {
+jet_eval_compiler_services_package_rows: fn(registration: SemaRegistrationGraph, module_row: SemaRegistrationModule) -> JetCompilerServicesPackageRows {
     entry: module_row.package_identity == registration.package_identity
     name: if {
         entry -> registration.build_facts.package_name.copy()
         module_row.package.name != "" -> module_row.package.name.copy()
         else -> module_row.module_name.copy()
     }
-    version: if entry -> registration.build_facts.package_version.copy() else -> module_row.package.version.copy()
+    version: if entry { registration.build_facts.package_version.copy() } else { module_row.package.version.copy() }
     JetCompilerServicesPackageRows{identity: module_row.package_identity.copy(), name: name, version: version, modules: [TComptimeValue]{}, types: [TComptimeValue]{}, functions: [TComptimeValue]{}}
 }
 
@@ -1304,7 +1377,7 @@ jet_eval_compiler_services_package_rows: fn(registration: SemaRegistrationGraph,
 // canonical checked BuildGraph projection; receipt_diff stays source-owned by
 // Core/Build and must consume those exact typed graph values.
 
-// One `// jet:line <n>` marker of generated Rust: its 1-based line, the
+// One `// jet:line <n>` marker of generated source: its 1-based line, the
 // source the nearest `// jet:source-map source=` marker above it opened, and
 // the source line it names.
 JetCompilerServicesGeneratedLine: struct {
@@ -1320,56 +1393,56 @@ JetCompilerServicesSourceMap: struct {
 }
 
 // Trim leading ASCII whitespace.
-jet_eval_compiler_services_trim_start: fn(line: String) -> String Never! {
+jet_eval_compiler_services_trim_start: fn(line: String) -> String {
     bytes: line.bytes()
     ^start: 0
     loop start < bytes.len() {
         code: Int{bytes[start]}
-        if code != 32 && code != 9 && code != 10 && code != 11 && code != 12 && code != 13 -> break
+        if code != 32 && code != 9 && code != 10 && code != 11 && code != 12 && code != 13 { break }
         start += 1
     }
     line.slice(start..<line.len())
 }
 
 // A `usize` parse: ASCII digits after an optional `+`.
-jet_eval_compiler_services_count: fn(text: String) -> Int? Never! {
+jet_eval_compiler_services_count: fn(text: String) -> Int? {
     bytes: text.bytes()
     ^start: 0
-    if bytes.len() > 0 && bytes[0] == (U8{43}) -> start = 1
-    if start >= bytes.len() -> return None
+    if bytes.len() > 0 && bytes[0] == (U8{43}) { start = 1 }
+    if start >= bytes.len() { return None }
     ^value: 0
     loop index in start..<bytes.len() {
         digit: Int{bytes[index]} - 48
-        if digit < 0 || digit > 9 -> return None
+        if digit < 0 || digit > 9 { return None }
         value = value * 10 + digit
     }
     Val(value)
 }
 
-// `source_map_from_generated_rust`: the one reader of generated Rust markers,
-// for `jet inspect compiler source-map` and `core.compiler.source_map`. Lines
-// split as Rust `str.lines` does.
-jet_eval_compiler_services_source_map: fn(rust_source: String) -> JetCompilerServicesSourceMap Never! {
+// The one reader of generated source's source-map markers, for
+// `jet inspect compiler source-map` and `core.compiler.source_map`. Lines
+// split at `\n`, each dropping one trailing `\r`; a final `\n` opens no line.
+jet_eval_compiler_services_source_map: fn(generated_source: String) -> JetCompilerServicesSourceMap {
     ^sources: [String]{}
     ^current: String?{None}
     ^lines: [JetCompilerServicesGeneratedLine]{}
-    ^raw_lines: rust_source.split("\n").to_list()
-    if rust_source.ends_with("\n") -> ^_: raw_lines.pop()
+    ^raw_lines: generated_source.split("\n").to_list()
+    if generated_source.ends_with("\n") { ^_: raw_lines.pop() }
     loop (index, raw) in raw_lines {
         raw_bytes: raw.bytes()
         carriage: raw_bytes.len() > 0 && Int{raw_bytes[raw_bytes.len() - 1]} == 13
-        line: if carriage -> raw.slice(0..<(raw.len() - 1)) else -> raw
+        line: if carriage { raw.slice(0..<(raw.len() - 1)) } else { raw }
         trimmed: jet_eval_compiler_services_trim_start(line)
         source_marker: "// jet:source-map source="
         if trimmed.starts_with(source_marker) {
             source: trimmed.slice(source_marker.len()..<trimmed.len())
             current = Val(source)
-            if !sources.contains(source) -> sources.push(source)
-            next
+            if !sources.contains(source) { sources.push(source) }
+            skip
         }
         line_marker: "// jet:line "
         if trimmed.starts_with(line_marker) {
-            number: jet_eval_compiler_services_count(trimmed.slice(line_marker.len()..<trimmed.len()).trim()) ?? next
+            number: jet_eval_compiler_services_count(trimmed.slice(line_marker.len()..<trimmed.len()).trim()) ?? skip
             lines.push(JetCompilerServicesGeneratedLine{generated_line: index + 1, source: current.copy(), source_line: number})
         }
     }
@@ -1377,7 +1450,7 @@ jet_eval_compiler_services_source_map: fn(rust_source: String) -> JetCompilerSer
 }
 
 // `source_map_value`: the `CompilerSourceMap` comptime value.
-jet_eval_compiler_services_source_map_value: fn(map: JetCompilerServicesSourceMap) -> TComptimeValue Never! {
+jet_eval_compiler_services_source_map_value: fn(map: JetCompilerServicesSourceMap) -> TComptimeValue {
     ^lines: [TComptimeValue]{}
     loop line in map.generated_lines {
         lines.push(

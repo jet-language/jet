@@ -25,10 +25,10 @@ FREE_PORT_DRAWS: 64
 // the case ends (kit_steps_free_ports), so no other run is handed the port meanwhile.
 run: fn() {
     args: process.args()
-    count: if args.len() == 0 -> 1 else -> Int.parse(args[args.len() - 1]) ?? panic("free-port count is not an Int")
-    ceiling: free_port_ceiling() ?? process.fail(2, "free-port: {err.message}")
+    count: if args.len() == 0 { 1 } else { Int.parse(args[args.len() - 1]) !! panic("free-port count is not an Int") }
+    ceiling: free_port_ceiling() !! process.fail(2, "free-port: {err.message}")
     ^listeners: [net.TCPListener]{}
-    loop port in free_port_reserve(count, ceiling, listeners) ?? process.fail(2, "free-port: {err.message}") {
+    loop port in free_port_reserve(count, ceiling, ^listeners) !! process.fail(2, "free-port: {err.message}") {
         print(port)
     }
 }
@@ -36,8 +36,8 @@ run: fn() {
 // The first port of the kernel's ephemeral range, which bounds the draw from above. A range that starts too
 // low to leave FREE_PORT_ROOM ports below it is an error, never a draw from inside the range.
 free_port_ceiling: fn() -[FS.Read]> Int Err! {
-    text: files.read(FREE_PORT_RANGE_PATH) ?? return Err("can't read the kernel's ephemeral port range at {FREE_PORT_RANGE_PATH}: {err}")
-    low: Int.parse(text.trim().split("\t").to_list()[0].trim()) ?? return Err("{FREE_PORT_RANGE_PATH} holds `{text.trim()}`, not a port range")
+    text: files.read(FREE_PORT_RANGE_PATH) !! return Err("can't read the kernel's ephemeral port range at {FREE_PORT_RANGE_PATH}: {err:Debug}")
+    low: Int.parse(text.trim().split("\t").to_list()[0].trim()) !! return Err("{FREE_PORT_RANGE_PATH} holds `{text.trim()}`, not a port range")
     if low - FREE_PORT_FIRST < FREE_PORT_ROOM {
         return Err("the kernel's ephemeral ports start at {low}, which leaves fewer than {FREE_PORT_ROOM} ports from {FREE_PORT_FIRST} below them; raise the range's first port in {FREE_PORT_RANGE_PATH}")
     }
@@ -56,9 +56,9 @@ free_port_reserve: fn(count: Int, ceiling: Int, listeners: ^[net.TCPListener]) -
                 return Err("{FREE_PORT_DRAWS} ports drawn from {FREE_PORT_FIRST} to {ceiling - 1} were all bound by other sockets")
             }
             draws += 1
-            port: random.int_range(FREE_PORT_FIRST, ceiling) ?? return Err("no random port: {err}")
-            if ports.contains(port) -> next
-            listener: net.tcp_listen("127.0.0.1:{port}") ?? next
+            port: random.int_range(FREE_PORT_FIRST, ceiling) !! return Err("no random port: {err:Debug}")
+            if ports.contains(port) { skip }
+            listener: net.tcp_listen("127.0.0.1:{port}") !! skip
             ports.push(port)
             listeners.push(listener)
             break
@@ -68,9 +68,9 @@ free_port_reserve: fn(count: Int, ceiling: Int, listeners: ^[net.TCPListener]) -
 }
 
 #Test("free_port reserves distinct bound loopback ports below the kernel's ephemeral range") {
-    ceiling: free_port_ceiling() ?? panic(err.message)
+    ceiling: free_port_ceiling() !! panic(err.message)
     ^listeners: [net.TCPListener]{}
-    ports: free_port_reserve(3, ceiling, listeners) ?? panic(err.message)
+    ports: free_port_reserve(3, ceiling, ^listeners) !! panic(err.message)
     assert_eq(ports.len(), 3)
     assert_eq(listeners.len(), 3)
     loop port in ports {

@@ -12,14 +12,16 @@ use {
 LookupError: enum {
     NotFound,
     Unreachable(String),
-}
 
-impl app.CallError -> LookupError {
-    if self == {
-        .Unreachable(why) -> LookupError.Unreachable(why)
-        .Invalid(errors) -> LookupError.Unreachable("{errors.len()} invalid arguments")
-        .SignedOut -> LookupError.Unreachable("signed out")
-        .UpdateRequired -> LookupError.Unreachable("update required")
+    impl From(app.CallError) {
+        from: fn(error: app.CallError) -> LookupError {
+            if error == {
+                .Unreachable(why) -> LookupError.Unreachable(why.copy())
+                .Invalid(errors) -> LookupError.Unreachable("{errors.len()} invalid arguments")
+                .SignedOut -> LookupError.Unreachable("signed out")
+                .UpdateRequired -> LookupError.Unreachable("update required")
+            }
+        }
     }
 }
 
@@ -28,14 +30,14 @@ Crew: struct {
 
     // Any caller looks a task up, twice a minute.
     #App.Public(limit: 2, per: 1min) lookup: fn(self, id: Int) -> Int LookupError! {
-        if id < 0 -> return Err(LookupError.NotFound)
+        if id < 0 { return Err(LookupError.NotFound) }
         Ok(id + 1)
     }
 }
 
 // A lookup through the Remote, as its value or what its failure says.
-lookup: fn(crew: app.Remote<Crew>, id: Int) -> String Never! {
-    found: crew.lookup(id) ?? return if err == {
+lookup: fn(crew: app.Remote<Crew>, id: Int) -> String {
+    found: crew.lookup(id) !! return if err == {
         .NotFound -> "not found"
         .Unreachable(why) -> "unreachable: {why}"
     }
@@ -44,16 +46,16 @@ lookup: fn(crew: app.Remote<Crew>, id: Int) -> String Never! {
 
 run: fn() (HTTPError | NetError | TaskFailure)! {
     served: web.app().mount("/api", Crew{name: "crew"})
-    listener: net.tcp_listen("127.0.0.1:0")
-    addr: listener.local_addr()
+    listener: net.tcp_listen("127.0.0.1:0")!
+    addr: listener.local_addr()!
     serving: task {
-        served.serve_once(listener)
-        served.serve_once(listener)
-        served.serve_once(listener)
+        served.serve_once(listener)!
+        served.serve_once(listener)!
+        served.serve_once(listener)!
     }
     crew: app.remote_at<Crew>("http://{addr}/api")
     print(lookup(crew, 41))
     print(lookup(crew, -1))
     print(lookup(crew, 41))
-    serving.join()
+    serving.join()!
 }

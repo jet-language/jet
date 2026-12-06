@@ -1,4 +1,4 @@
-// Spec192 is a native private value carrier, not HostSpawn Spec256.
+// Spec240 is a native private value carrier, not HostSpawn Spec256.
 // CAbiRoutes builders BORROW parent/inputs and return an independent clone.
 // TextDebug and UICarriersBasic own nested codecs; ProcessSpec owns its offsets.
 // Private prepared transport data (/dev/null), never a public enum arm: the
@@ -6,10 +6,14 @@
 PROCESS_STREAM_NULL: I64{4}
 
 // ONE private public ProcessSpec value carrier.
-PROCESS_SPEC_BYTES: I64{192}
+PROCESS_SPEC_BYTES: I64{240}
 
 PROCESS_SPEC_CMD: I64{0}
 
+// The cwd and the policy wire are String values held in place at
+// PROCESS_SPEC_CWD_TEXT and PROCESS_SPEC_POLICY_TEXT. Each one's word holds
+// that value's address when it is set and 0 when it is not, so a reader tests
+// and borrows a single word.
 PROCESS_SPEC_CWD: I64{8}
 
 PROCESS_SPEC_ENV_CLEAR: I64{16}
@@ -81,11 +85,21 @@ PROCESS_SPEC_MEMORY_SCOPE_BYTES: I64{176}
 // duplication, or one of the PROCESS_KEEP_REFUSED_* codes below.
 PROCESS_SPEC_KEEP_REFUSAL: I64{184}
 
+PROCESS_SPEC_CWD_TEXT: I64{192}
+
+PROCESS_SPEC_POLICY_TEXT: I64{216}
+
 PROCESS_KEEP_REFUSED_SLOT: I64{-1}
 
 PROCESS_KEEP_REFUSED_TAKEN: I64{-2}
 
 PROCESS_SPEC_DEFAULT_OUTPUT_LIMIT: I64{67108864}
+
+// One env row: the name's String value at 0 and the value's at
+// PROCESS_ENV_ROW_TEXT.
+PROCESS_ENV_ROW_BYTES: I64{48}
+
+PROCESS_ENV_ROW_TEXT: I64{24}
 
 process_raw_box: fn(value: I64) -> I64 {
     result: jet_rt_alloc(ENCODING_ENUM_BYTES, I64{8})
@@ -94,11 +108,16 @@ process_raw_box: fn(value: I64) -> I64 {
 }
 
 process_optional_raw_clone: fn(value: I64) -> I64 {
-    if (value == I64{0}) -> I64{0} else -> encoding_enum_clone(value)
+    if (value == I64{0}) { I64{0} } else { encoding_enum_clone(value) }
 }
 
-process_optional_text_clone: fn(value: I64) -> I64 {
-    if (value == I64{0}) -> I64{0} else -> jet_rt_string_clone(value)
+// Sets optional text `field` of `result`, a bitwise copy of `value`, to a
+// clone of value's held at `slot`, or leaves the copied 0.
+process_optional_text_clone_into: fn(result: I64, value: I64, field: I64, slot: I64) {
+    text: encoding_word(wrapping(value + field))
+    if (text == I64{0}) { return }
+    jet_rt_string_clone_into(wrapping(result + slot), text)
+    encoding_store(wrapping(result + field), wrapping(result + slot))
 }
 
 process_optional_text_eq: fn(a: I64, b: I64) -> Bool {
@@ -111,6 +130,16 @@ process_optional_raw_eq: fn(a: I64, b: I64) -> Bool {
     encoding_enum_eq(a, b)
 }
 
+// A process text list is an owned List24 of String values (RT_TEXT_VALUE_BYTES
+// apart), the program's own `[String]` layout; `pairs` lists hold
+// PROCESS_ENV_ROW_BYTES name/value rows of String values.
+process_text_list_new: fn(capacity: I64) -> I64 { data_sequence_new(capacity, RT_TEXT_VALUE_BYTES) }
+
+// The address of text `at`'s String value.
+process_text_at: fn(list: I64, at: I64) -> I64 {
+    wrapping(encoding_word(wrapping(list + DATA_SEQUENCE_DATA)) + at * RT_TEXT_VALUE_BYTES)
+}
+
 process_text_list_clone: fn(value: I64, pairs: Bool) -> I64 {
     if !pairs {
         result: jet_rt_alloc(DATA_SEQUENCE_BYTES, I64{8})
@@ -118,54 +147,81 @@ process_text_list_clone: fn(value: I64, pairs: Bool) -> I64 {
         return result
     }
     length: encoding_word(wrapping(value + DATA_SEQUENCE_LENGTH))
-    stride: DYN_ENTRY_BYTES
+    stride: PROCESS_ENV_ROW_BYTES
     result: data_sequence_new(length, stride)
     source: encoding_word(wrapping(value + DATA_SEQUENCE_DATA))
     target: encoding_word(wrapping(result + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length * stride {
-        encoding_store(wrapping(target + at), jet_rt_string_clone(encoding_word(wrapping(source + at))))
-        at += DYN_ELEMENT_BYTES
+        jet_rt_string_clone_into(wrapping(target + at), wrapping(source + at))
+        at += RT_TEXT_VALUE_BYTES
     }
     encoding_store(wrapping(result + DATA_SEQUENCE_LENGTH), length)
     result
 }
 
 process_text_list_drop: fn(value: I64, pairs: Bool) {
-    if !pairs -> coll_text_list_drop(value, true) else {
+    if !pairs { coll_text_list_drop(value) } else {
         length: encoding_word(wrapping(value + DATA_SEQUENCE_LENGTH))
         data: encoding_word(wrapping(value + DATA_SEQUENCE_DATA))
         ^at: I64{0}
-        loop at < length * DYN_ENTRY_BYTES {
-            jet_rt_string_drop(encoding_word(wrapping(data + at)))
-            at += DYN_ELEMENT_BYTES
+        loop at < length * PROCESS_ENV_ROW_BYTES {
+            jet_rt_string_drop(wrapping(data + at))
+            at += RT_TEXT_VALUE_BYTES
         }
         capacity: encoding_word(wrapping(value + DATA_SEQUENCE_CAPACITY))
-        if (capacity != I64{0}) { jet_rt_free(data, capacity * DYN_ENTRY_BYTES, I64{8}) }
+        if (capacity != I64{0}) { jet_rt_free(data, capacity * PROCESS_ENV_ROW_BYTES, I64{8}) }
     }
     jet_rt_free(value, DATA_SEQUENCE_BYTES, I64{8})
 }
 
 process_text_list_eq: fn(a: I64, b: I64, pairs: Bool) -> Bool {
     length: encoding_word(wrapping(a + DATA_SEQUENCE_LENGTH))
-    if length != encoding_word(wrapping(b + DATA_SEQUENCE_LENGTH)) -> return false
-    stride: if pairs -> DYN_ENTRY_BYTES else -> DYN_ELEMENT_BYTES
+    if length != encoding_word(wrapping(b + DATA_SEQUENCE_LENGTH)) { return false }
+    if !pairs {
+        ^index: I64{0}
+        loop index < length {
+            if !jet_rt_string_eq(process_text_at(a, index), process_text_at(b, index)) { return false }
+            index += I64{1}
+        }
+        return true
+    }
     left: encoding_word(wrapping(a + DATA_SEQUENCE_DATA))
     right: encoding_word(wrapping(b + DATA_SEQUENCE_DATA))
     ^at: I64{0}
-    loop at < length * stride {
-        if !jet_rt_string_eq(encoding_word(wrapping(left + at)), encoding_word(wrapping(right + at))) {
+    loop at < length * PROCESS_ENV_ROW_BYTES {
+        if !jet_rt_string_eq(wrapping(left + at), wrapping(right + at)) {
             return false
         }
-        at += DYN_ELEMENT_BYTES
+        at += RT_TEXT_VALUE_BYTES
     }
     true
 }
 
 process_text_list_push: fn(list: I64, text: I64) {
-    slot: data_sequence_reserve(list, DYN_ELEMENT_BYTES)
-    encoding_store(slot, jet_rt_string_clone(text))
+    slot: data_sequence_reserve(list, RT_TEXT_VALUE_BYTES)
+    jet_rt_string_clone_into(slot, text)
     encoding_store(wrapping(list + DATA_SEQUENCE_LENGTH), encoding_word(wrapping(list + DATA_SEQUENCE_LENGTH)) + I64{1})
+}
+
+// Appends fresh text handle `text`, which moves in (rt_text_settle).
+process_text_list_take: fn(list: I64, text: I64) {
+    rt_text_settle(data_sequence_reserve(list, RT_TEXT_VALUE_BYTES), text)
+    encoding_store(wrapping(list + DATA_SEQUENCE_LENGTH), encoding_word(wrapping(list + DATA_SEQUENCE_LENGTH)) + I64{1})
+}
+
+// Appends a copy of the `len` bytes at `data_value`.
+process_text_list_push_bytes: fn(list: I64, data_value: I64, len: I64) {
+    rt_text_copy_into(data_sequence_reserve(list, RT_TEXT_VALUE_BYTES), data_value, len)
+    encoding_store(wrapping(list + DATA_SEQUENCE_LENGTH), encoding_word(wrapping(list + DATA_SEQUENCE_LENGTH)) + I64{1})
+}
+
+// Appends one slot and returns its address; the caller writes a String value
+// there before the list is read again.
+process_text_list_next: fn(list: I64) -> I64 {
+    slot: data_sequence_reserve(list, RT_TEXT_VALUE_BYTES)
+    encoding_store(wrapping(list + DATA_SEQUENCE_LENGTH), encoding_word(wrapping(list + DATA_SEQUENCE_LENGTH)) + I64{1})
+    slot
 }
 
 // An owned List24 of plain words (`.cpu_affinity`'s CPUs), or 0 when unset.
@@ -192,12 +248,12 @@ process_word_list_drop: fn(value: I64) {
 process_word_list_eq: fn(a: I64, b: I64) -> Bool {
     if (a == I64{0} || b == I64{0}) { return a == b }
     length: encoding_word(wrapping(a + DATA_SEQUENCE_LENGTH))
-    if length != encoding_word(wrapping(b + DATA_SEQUENCE_LENGTH)) -> return false
+    if length != encoding_word(wrapping(b + DATA_SEQUENCE_LENGTH)) { return false }
     left: encoding_word(wrapping(a + DATA_SEQUENCE_DATA))
     right: encoding_word(wrapping(b + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length * DYN_ELEMENT_BYTES {
-        if encoding_word(wrapping(left + at)) != encoding_word(wrapping(right + at)) -> return false
+        if encoding_word(wrapping(left + at)) != encoding_word(wrapping(right + at)) { return false }
         at += DYN_ELEMENT_BYTES
     }
     true
@@ -214,10 +270,10 @@ process_spec_clone: fn(value: I64, directories: Bool) -> I64 {
     result: jet_rt_alloc(PROCESS_SPEC_BYTES, I64{8})
     coll_copy(value, result, PROCESS_SPEC_BYTES)
     // Field helpers lend Bool bytes, so ignore padding and normalize clone words.
-    encoding_store(wrapping(result + PROCESS_SPEC_ENV_CLEAR), if ((encoding_word(wrapping(value + PROCESS_SPEC_ENV_CLEAR)) & I64{255}) == I64{0}) -> I64{0} else -> I64{1})
-    encoding_store(wrapping(result + PROCESS_SPEC_DETACHED), if ((encoding_word(wrapping(value + PROCESS_SPEC_DETACHED)) & I64{255}) == I64{0}) -> I64{0} else -> I64{1})
+    encoding_store(wrapping(result + PROCESS_SPEC_ENV_CLEAR), if ((encoding_word(wrapping(value + PROCESS_SPEC_ENV_CLEAR)) & I64{255}) == I64{0}) { I64{0} } else { I64{1} })
+    encoding_store(wrapping(result + PROCESS_SPEC_DETACHED), if ((encoding_word(wrapping(value + PROCESS_SPEC_DETACHED)) & I64{255}) == I64{0}) { I64{0} } else { I64{1} })
     encoding_store(wrapping(result + PROCESS_SPEC_CMD), process_text_list_clone(encoding_word(wrapping(value + PROCESS_SPEC_CMD)), false))
-    encoding_store(wrapping(result + PROCESS_SPEC_CWD), process_optional_text_clone(encoding_word(wrapping(value + PROCESS_SPEC_CWD))))
+    process_optional_text_clone_into(result, value, PROCESS_SPEC_CWD, PROCESS_SPEC_CWD_TEXT)
     encoding_store(wrapping(result + PROCESS_SPEC_ENV_SET), process_text_list_clone(encoding_word(wrapping(value + PROCESS_SPEC_ENV_SET)), true))
     encoding_store(wrapping(result + PROCESS_SPEC_ENV_REMOVE), process_text_list_clone(encoding_word(wrapping(value + PROCESS_SPEC_ENV_REMOVE)), false))
     encoding_store(wrapping(result + PROCESS_SPEC_STDIN), process_optional_raw_clone(encoding_word(wrapping(value + PROCESS_SPEC_STDIN))))
@@ -227,9 +283,9 @@ process_spec_clone: fn(value: I64, directories: Bool) -> I64 {
         field += DYN_ELEMENT_BYTES
     }
     terminal: encoding_word(wrapping(value + PROCESS_SPEC_TERMINAL))
-    encoding_store(wrapping(result + PROCESS_SPEC_TERMINAL), if (terminal == I64{0}) -> I64{0} else -> jet_rt_handle_clone_terminal_policy(terminal))
-    encoding_store(wrapping(result + PROCESS_SPEC_POLICY_WIRE), process_optional_text_clone(encoding_word(wrapping(value + PROCESS_SPEC_POLICY_WIRE))))
-    encoding_store(wrapping(result + PROCESS_SPEC_DIRECTORIES), if directories -> spawn_dirs_clone(encoding_word(wrapping(value + PROCESS_SPEC_DIRECTORIES))) else -> I64{0})
+    encoding_store(wrapping(result + PROCESS_SPEC_TERMINAL), if (terminal == I64{0}) { I64{0} } else { jet_rt_handle_clone_terminal_policy(terminal) })
+    process_optional_text_clone_into(result, value, PROCESS_SPEC_POLICY_WIRE, PROCESS_SPEC_POLICY_TEXT)
+    encoding_store(wrapping(result + PROCESS_SPEC_DIRECTORIES), if directories { spawn_dirs_clone(encoding_word(wrapping(value + PROCESS_SPEC_DIRECTORIES))) } else { I64{0} })
     encoding_store(wrapping(result + PROCESS_SPEC_CPU_AFFINITY), process_word_list_clone(encoding_word(wrapping(value + PROCESS_SPEC_CPU_AFFINITY))))
     result
 }
@@ -322,25 +378,25 @@ process_spec_clone: fn(value: I64, directories: Bool) -> I64 {
     left: encoding_word(wrapping(a + PROCESS_SPEC_TERMINAL))
     right: encoding_word(wrapping(b + PROCESS_SPEC_TERMINAL))
     if (left == I64{0} || right == I64{0}) {
-        if left != right -> return false
+        if left != right { return false }
     } else if !jet_rt_handle_eq_terminal_policy(left, right) { return false }
     if !process_optional_text_eq(encoding_word(wrapping(a + PROCESS_SPEC_POLICY_WIRE)), encoding_word(wrapping(b + PROCESS_SPEC_POLICY_WIRE))) {
         return false
     }
     left_directories: encoding_word(wrapping(a + PROCESS_SPEC_DIRECTORIES))
     right_directories: encoding_word(wrapping(b + PROCESS_SPEC_DIRECTORIES))
-    left_count: if left_directories == (I64{0}) -> {
+    left_count: if left_directories == (I64{0}) {
         I64{0}
-    } else -> {
+    } else {
         encoding_word(left_directories)
     }
-    right_count: if right_directories == (I64{0}) -> {
+    right_count: if right_directories == (I64{0}) {
         I64{0}
-    } else -> {
+    } else {
         encoding_word(right_directories)
     }
-    if left_count != right_count -> return false
-    if left_count == (I64{0}) -> return true
+    if left_count != right_count { return false }
+    if left_count == (I64{0}) { return true }
     left_data: encoding_word(wrapping(left_directories + I64{16}))
     right_data: encoding_word(wrapping(right_directories + I64{16}))
     ^offset: I64{0}
@@ -361,21 +417,20 @@ process_spec_clone: fn(value: I64, directories: Bool) -> I64 {
     value + PROCESS_SPEC_DETACHED
 }
 
-#Export(c) jet_rt_handle_show_process_spec: fn(value: I64) -> I64 {
+#Export(c) jet_rt_handle_show_process_spec_into: fn(out: I64, value: I64) {
     result: jet_rt_string_builder_new()
     rt_text_push_word(result, I64{6013276806766883408}, I64{8})  // ProcessS
     rt_text_push_word(result, I64{391519626608}, I64{5})  // pec([
     cmd: encoding_word(wrapping(value + PROCESS_SPEC_CMD))
-    data: encoding_word(wrapping(cmd + DATA_SEQUENCE_DATA))
     length: encoding_word(wrapping(cmd + DATA_SEQUENCE_LENGTH))
     ^at: I64{0}
     loop at < length {
         if (at != I64{0}) { rt_text_push_word(result, I64{8236}, I64{2}) }
-        rt_text_push_rust_debug_str(result, encoding_word(wrapping(data + at * DYN_ELEMENT_BYTES)))
+        rt_text_push_rust_debug_str(result, process_text_at(cmd, at))
         at += I64{1}
     }
     rt_text_push_word(result, I64{10589}, I64{2})  // ])
-    jet_rt_string_builder_finish(result)
+    jet_rt_string_builder_finish_into(out, result)
 }
 
 // Real pure-data producer, consumes an already-owned native [Text] holder.
@@ -383,21 +438,22 @@ jet_std_process_cmd_owned: fn(cmd: I64) -> I64 {
     result: jet_rt_alloc(PROCESS_SPEC_BYTES, I64{8})
     coll_zero(result, PROCESS_SPEC_BYTES)
     encoding_store(wrapping(result + PROCESS_SPEC_CMD), cmd)
-    encoding_store(wrapping(result + PROCESS_SPEC_ENV_SET), data_sequence_new(I64{0}, DYN_ENTRY_BYTES))
-    encoding_store(wrapping(result + PROCESS_SPEC_ENV_REMOVE), data_sequence_new(I64{0}, DYN_ELEMENT_BYTES))
+    encoding_store(wrapping(result + PROCESS_SPEC_ENV_SET), data_sequence_new(I64{0}, PROCESS_ENV_ROW_BYTES))
+    encoding_store(wrapping(result + PROCESS_SPEC_ENV_REMOVE), process_text_list_new(I64{0}))
     encoding_store(wrapping(result + PROCESS_SPEC_STDOUT), PROCESS_STREAM_CAPTURE)
     encoding_store(wrapping(result + PROCESS_SPEC_STDERR), PROCESS_STREAM_CAPTURE)
     encoding_store(wrapping(result + PROCESS_SPEC_OUTPUT_LIMIT), process_raw_box(PROCESS_SPEC_DEFAULT_OUTPUT_LIMIT))
     result
 }
 
-#Export(c) jet_std_process_cmd: fn(data: I64, length: I64) -> I64 {
+// The command's column holds String values, as list_in passes them.
+#Export(c) jet_std_process_cmd: fn(data_value: I64, length: I64) -> I64 {
     // list_in treats null data or nonpositive length as empty.
-    count: if (length <= I64{0} || data == I64{0}) -> I64{0} else -> length
-    cmd: data_sequence_new(count, DYN_ELEMENT_BYTES)
+    count: if (length <= I64{0} || data_value == I64{0}) { I64{0} } else { length }
+    cmd: process_text_list_new(count)
     ^at: I64{0}
     loop at < count {
-        process_text_list_push(cmd, encoding_word(wrapping(data + at * DYN_ELEMENT_BYTES)))
+        process_text_list_push(cmd, wrapping(data_value + at * RT_TEXT_VALUE_BYTES))
         at += I64{1}
     }
     jet_std_process_cmd_owned(cmd)
@@ -412,13 +468,14 @@ jet_std_process_cmd_owned: fn(cmd: I64) -> I64 {
     result
 }
 
-#Export(c) jet_process_spec_args_extend: fn(value: I64, data: I64, length: I64) -> I64 {
+// The arguments' column holds String values, as does the spec's command.
+#Export(c) jet_process_spec_args_extend: fn(value: I64, data_value: I64, length: I64) -> I64 {
     result: value
-    if (data == I64{0}) { return result }
+    if (data_value == I64{0}) { return result }
     cmd: encoding_word(wrapping(result + PROCESS_SPEC_CMD))
     ^at: I64{0}
     loop at < length {
-        process_text_list_push(cmd, encoding_word(wrapping(data + at * DYN_ELEMENT_BYTES)))
+        process_text_list_push(cmd, wrapping(data_value + at * RT_TEXT_VALUE_BYTES))
         at += I64{1}
     }
     result
@@ -427,29 +484,41 @@ jet_std_process_cmd_owned: fn(cmd: I64) -> I64 {
 #Export(c) jet_process_spec_cwd: fn(value: I64, cwd: I64) -> I64 {
     result: value
     jet_rt_string_drop(encoding_word(wrapping(result + PROCESS_SPEC_CWD)))
-    encoding_store(wrapping(result + PROCESS_SPEC_CWD), jet_rt_string_clone(cwd))
+    jet_rt_string_clone_into(wrapping(result + PROCESS_SPEC_CWD_TEXT), cwd)
+    encoding_store(wrapping(result + PROCESS_SPEC_CWD), wrapping(result + PROCESS_SPEC_CWD_TEXT))
     result
 }
 
 // The last env/env_remove for a name wins: each forgets the other's earlier rows for it.
-// `stride` is 16 for [name, value] set rows and 8 for removal names; dropped rows free their texts.
-process_spec_env_forget: fn(list: I64, stride: I64, name: I64) {
+// Set rows are name/value String values; dropped rows drop both.
+process_spec_env_forget_set: fn(list: I64, name: I64) {
     length: encoding_word(wrapping(list + DATA_SEQUENCE_LENGTH))
-    data: encoding_word(wrapping(list + DATA_SEQUENCE_DATA))
+    data_value: encoding_word(wrapping(list + DATA_SEQUENCE_DATA))
     ^kept: I64{0}
     ^at: I64{0}
     loop at < length {
-        row: wrapping(data + at * stride)
-        if jet_rt_string_eq(encoding_word(row), name) {
-            jet_rt_string_drop(encoding_word(row))
-            if (stride == I64{16}) { jet_rt_string_drop(encoding_word(wrapping(row + I64{8}))) }
+        row: wrapping(data_value + at * PROCESS_ENV_ROW_BYTES)
+        if jet_rt_string_eq(row, name) {
+            jet_rt_string_drop(row)
+            jet_rt_string_drop(wrapping(row + PROCESS_ENV_ROW_TEXT))
         } else {
-            if (kept != at) {
-                encoding_store(wrapping(data + kept * stride), encoding_word(row))
-                if (stride == I64{16}) {
-                    encoding_store(wrapping(wrapping(data + kept * stride) + I64{8}), encoding_word(wrapping(row + I64{8})))
-                }
-            }
+            if (kept != at) { coll_copy(row, wrapping(data_value + kept * PROCESS_ENV_ROW_BYTES), PROCESS_ENV_ROW_BYTES) }
+            kept += I64{1}
+        }
+        at += I64{1}
+    }
+    encoding_store(wrapping(list + DATA_SEQUENCE_LENGTH), kept)
+}
+
+// Removal names are a process text list.
+process_spec_env_forget_removal: fn(list: I64, name: I64) {
+    length: encoding_word(wrapping(list + DATA_SEQUENCE_LENGTH))
+    ^kept: I64{0}
+    ^at: I64{0}
+    loop at < length {
+        row: process_text_at(list, at)
+        if jet_rt_string_eq(row, name) { jet_rt_string_drop(row) } else {
+            if (kept != at) { coll_copy(row, process_text_at(list, kept), RT_TEXT_VALUE_BYTES) }
             kept += I64{1}
         }
         at += I64{1}
@@ -459,20 +528,20 @@ process_spec_env_forget: fn(list: I64, stride: I64, name: I64) {
 
 #Export(c) jet_process_spec_env: fn(value: I64, name: I64, text: I64) -> I64 {
     result: value
-    process_spec_env_forget(encoding_word(wrapping(result + PROCESS_SPEC_ENV_REMOVE)), DYN_ELEMENT_BYTES, name)
-    process_spec_env_forget(encoding_word(wrapping(result + PROCESS_SPEC_ENV_SET)), DYN_ENTRY_BYTES, name)
+    process_spec_env_forget_removal(encoding_word(wrapping(result + PROCESS_SPEC_ENV_REMOVE)), name)
+    process_spec_env_forget_set(encoding_word(wrapping(result + PROCESS_SPEC_ENV_SET)), name)
     list: encoding_word(wrapping(result + PROCESS_SPEC_ENV_SET))
-    slot: data_sequence_reserve(list, DYN_ENTRY_BYTES)
-    encoding_store(wrapping(slot + DYN_ENTRY_KEY), jet_rt_string_clone(name))
-    encoding_store(wrapping(slot + DYN_ENTRY_VALUE), jet_rt_string_clone(text))
+    slot: data_sequence_reserve(list, PROCESS_ENV_ROW_BYTES)
+    jet_rt_string_clone_into(slot, name)
+    jet_rt_string_clone_into(wrapping(slot + PROCESS_ENV_ROW_TEXT), text)
     encoding_store(wrapping(list + DATA_SEQUENCE_LENGTH), encoding_word(wrapping(list + DATA_SEQUENCE_LENGTH)) + I64{1})
     result
 }
 
 #Export(c) jet_process_spec_env_remove: fn(value: I64, name: I64) -> I64 {
     result: value
-    process_spec_env_forget(encoding_word(wrapping(result + PROCESS_SPEC_ENV_SET)), DYN_ENTRY_BYTES, name)
-    process_spec_env_forget(encoding_word(wrapping(result + PROCESS_SPEC_ENV_REMOVE)), DYN_ELEMENT_BYTES, name)
+    process_spec_env_forget_set(encoding_word(wrapping(result + PROCESS_SPEC_ENV_SET)), name)
+    process_spec_env_forget_removal(encoding_word(wrapping(result + PROCESS_SPEC_ENV_REMOVE)), name)
     process_text_list_push(encoding_word(wrapping(result + PROCESS_SPEC_ENV_REMOVE)), name)
     result
 }
@@ -506,8 +575,8 @@ process_spec_raw_replace: fn(value: I64, field: I64, raw: I64) -> I64 {
 }
 
 jet_process_limit_i64: fn(value: I64) -> I64 {
-    if int_negative(value) -> return I64{0}
-    if !int_fits(value, U64{9223372036854775807}) -> return I64{9223372036854775807}
+    if int_negative(value) { return I64{0} }
+    if !int_fits(value, U64{9223372036854775807}) { return I64{9223372036854775807} }
     int_word(value)
 }
 
@@ -527,15 +596,15 @@ jet_process_limit_i64: fn(value: I64) -> I64 {
 // sched_setaffinity in the child before exec. The list is kept as given;
 // launch refuses an empty one or a CPU outside the PROCESS_CPU_SET_CPUS set
 // (process_execution_affinity_mask).
-#Export(c) jet_process_spec_cpu_affinity: fn(value: I64, data: I64, length: I64) -> I64 {
+#Export(c) jet_process_spec_cpu_affinity: fn(value: I64, data_value: I64, length: I64) -> I64 {
     result: value
     process_word_list_drop(encoding_word(wrapping(result + PROCESS_SPEC_CPU_AFFINITY)))
-    count: if (length <= I64{0} || data == I64{0}) -> I64{0} else -> length
+    count: if (length <= I64{0} || data_value == I64{0}) { I64{0} } else { length }
     cpus: data_sequence_new(count, DYN_ELEMENT_BYTES)
     target: encoding_word(wrapping(cpus + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < count {
-        encoding_store(wrapping(target + at * DYN_ELEMENT_BYTES), int_saturated(encoding_word(wrapping(data + at * DYN_ELEMENT_BYTES))))
+        encoding_store(wrapping(target + at * DYN_ELEMENT_BYTES), int_saturated(encoding_word(wrapping(data_value + at * DYN_ELEMENT_BYTES))))
         at += I64{1}
     }
     encoding_store(wrapping(cpus + DATA_SEQUENCE_LENGTH), count)
@@ -621,7 +690,7 @@ process_spec_mode: fn(value: I64, mode: I64, field: I64) -> I64 {
 process_duration_millis: fn(nanos: I64) -> I64 {
     // Truncate towards zero before max(0).
     millis: host_native_int(nanos) /% I64{1000000}
-    if (millis < I64{0}) -> I64{0} else -> millis
+    if (millis < I64{0}) { I64{0} } else { millis }
 }
 
 #Export(c) jet_process_spec_timeout: fn(value: I64, timeout: I64) -> I64 {

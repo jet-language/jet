@@ -23,6 +23,26 @@ LMSError: enum {
     OutOfPrivateKeys,
     VerifyFailed,
     RandomFailed,
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .VerifyFailed -> "Signature verification failed."
+                .BadInput | .OutOfPrivateKeys | .RandomFailed -> "Cryptographic signature operation failed."
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .BadInput -> "lms error: BadInput"
+                .OutOfPrivateKeys -> "lms error: OutOfPrivateKeys"
+                .VerifyFailed -> "lms error: VerifyFailed"
+                .RandomFailed -> "lms error: RandomFailed"
+            }
+        }
+    }
 }
 
 /// A malformed key, an unsupported type, or a used or absent private
@@ -93,33 +113,33 @@ D_INTERNAL: [U8]{0x83, 0x83}
 // The largest Winternitz digit at w = 8.
 DIGIT_MAX: 255
 
-lmots_code: fn(kind: LMOTSType) -> Int Never! {
+lmots_code: fn(kind: LMOTSType) -> Int {
     if kind == { .SHA256N32W8 -> 4 }
 }
 
-lms_code: fn(kind: LMSType) -> Int Never! {
+lms_code: fn(kind: LMSType) -> Int {
     if kind == { .SHA256M32H10 -> 6 }
 }
 
-push_u32_be: fn(out: ^[U8], v: Int) Never! {
+push_u32_be: fn(out: ^[U8], v: Int) {
     out.push(U8{(v >> 24) & 0xFF})
     out.push(U8{(v >> 16) & 0xFF})
     out.push(U8{(v >> 8) & 0xFF})
     out.push(U8{v & 0xFF})
 }
 
-get_u32_be: fn(data: [U8], at: Int) -> Int Never! {
+get_u32_be: fn(data: [U8], at: Int) -> Int {
     (Int{data[at]} << 24) | Int{data[at + 1]} << 16 | Int{data[at + 2]} << 8 | Int{data[at + 3]}
 }
 
-u32_bytes: fn(v: Int) -> [U8] Never! {
+u32_bytes: fn(v: Int) -> [U8] {
     ^out: [U8]{}
-    push_u32_be(out, v)
+    push_u32_be(^out, v)
     out
 }
 
-put_all: fn(out: ^[U8], src: [U8]) Never! {
-    loop b in src -> out.push(b)
+put_all: fn(out: ^[U8], src: [U8]) {
+    loop b in src { out.push(b) }
 }
 
 // ---------------------------------------------------------------------------
@@ -150,27 +170,27 @@ LMOTSPrivate: struct {
     impl Close {
         close: fn(^^self) {
             ^keys: self.keys.move()
-            loop i in 0..<keys.len() -> core.crypto.wipe(keys[i])
+            loop i in 0..<keys.len() { core.crypto.wipe(^keys[i]) }
         }
     }
 }
 
-copy_params: fn(p: LMOTSParams) -> LMOTSParams Never! {
+copy_params: fn(p: LMOTSParams) -> LMOTSParams {
     LMOTSParams{key_id: p.key_id.copy(), leaf_id: p.leaf_id.copy(), kind: p.kind}
 }
 
 // SHA-256 over I || q || D_MESG || C || msg, then the 16-bit checksum of its
 // digits: the 34 digits a signature hashes (create_digit_array_with_checksum).
-digit_array: fn(params: LMOTSParams, msg: [U8], sig: [U8], c_at: Int) -> [U8] Never! {
+digit_array: fn(params: LMOTSParams, msg: [U8], sig: [U8], c_at: Int) -> [U8] {
     ^ctx: hashes.hash_start(.SHA256)
-    hashes.hash_update(ctx, params.key_id)
-    hashes.hash_update(ctx, params.leaf_id)
-    hashes.hash_update(ctx, D_MESSAGE)
-    hashes.hash_update_range(ctx, sig, c_at, N_HASH_LEN)
-    hashes.hash_update(ctx, msg)
-    ^out: hashes.hash_finish(ctx)
+    hashes.hash_update(^ctx, params.key_id)
+    hashes.hash_update(^ctx, params.leaf_id)
+    hashes.hash_update(^ctx, D_MESSAGE)
+    hashes.hash_update_range(^ctx, sig, c_at, N_HASH_LEN)
+    hashes.hash_update(^ctx, msg)
+    ^out: hashes.hash_finish(^ctx)
     ^sum: 0
-    loop i in 0..<N_HASH_LEN -> sum += DIGIT_MAX - (Int{out[i]})
+    loop i in 0..<N_HASH_LEN { sum += DIGIT_MAX - (Int{out[i]}) }
     out.push(U8{(sum >> 8) & 0xFF})
     out.push(U8{sum & 0xFF})
     out
@@ -179,39 +199,39 @@ digit_array: fn(params: LMOTSParams, msg: [U8], sig: [U8], c_at: Int) -> [U8] Ne
 // Each of the p chains: from x[i] (32 bytes at x_at + 32 i), steps
 // min[i] up to max[i] of tmp = H(I || q || u16 i || u8 j || tmp); a missing
 // bound is 0 or 255 (hash_digit_array).
-hash_chains: fn(params: LMOTSParams, x: [U8], x_at: Int, min: [U8]?, max: [U8]?) -> [U8] Never! {
+hash_chains: fn(params: LMOTSParams, x: [U8], x_at: Int, min: [U8]?, max: [U8]?) -> [U8] {
     ^out: [U8]{}
     ^block: [U8]{}
-    loop b in params.key_id -> block.push(b)
-    loop b in params.leaf_id -> block.push(b)
+    loop b in params.key_id { block.push(b) }
+    loop b in params.leaf_id { block.push(b) }
     prefix: block.len()
-    loop _ in 0..<(3 + N_HASH_LEN) -> block.push(U8{0})
+    loop _ in 0..<(3 + N_HASH_LEN) { block.push(U8{0}) }
     loop i in 0..<P_DIGITS {
-        loop k in 0..<N_HASH_LEN -> block[prefix + 3 + k] = x[x_at + i * N_HASH_LEN + k]
+        loop k in 0..<N_HASH_LEN { block[prefix + 3 + k] = x[x_at + i * N_HASH_LEN + k] }
         block[prefix] = U8{(i >> 8) & 0xFF}
         block[prefix + 1] = U8{i & 0xFF}
-        lo: if min == .Val(m) -> (Int{m[i]}) else -> 0
-        hi: if max == .Val(m) -> (Int{m[i]}) else -> DIGIT_MAX
+        lo: if min == .Val(m) { (Int{m[i]}) } else { 0 }
+        hi: if max == .Val(m) { (Int{m[i]}) } else { DIGIT_MAX }
         loop j in lo..<hi {
             block[prefix + 2] = U8{j}
             step: hashes.hash(.SHA256, block)
-            loop k in 0..<N_HASH_LEN -> block[prefix + 3 + k] = step[k]
+            loop k in 0..<N_HASH_LEN { block[prefix + 3 + k] = step[k] }
         }
-        loop k in 0..<N_HASH_LEN -> out.push(block[prefix + 3 + k])
+        loop k in 0..<N_HASH_LEN { out.push(block[prefix + 3 + k]) }
     }
-    core.crypto.wipe(block)
+    core.crypto.wipe(^block)
     out
 }
 
 // K = H(I || q || D_PBLC || y[0] || ... || y[p-1])
 // (public_key_from_hashed_digit_array).
-public_from_chains: fn(params: LMOTSParams, y: [U8]) -> [U8] Never! {
+public_from_chains: fn(params: LMOTSParams, y: [U8]) -> [U8] {
     ^ctx: hashes.hash_start(.SHA256)
-    hashes.hash_update(ctx, params.key_id)
-    hashes.hash_update(ctx, params.leaf_id)
-    hashes.hash_update(ctx, D_PUBLIC)
-    hashes.hash_update(ctx, y)
-    hashes.hash_finish(ctx)
+    hashes.hash_update(^ctx, params.key_id)
+    hashes.hash_update(^ctx, params.leaf_id)
+    hashes.hash_update(^ctx, D_PUBLIC)
+    hashes.hash_update(^ctx, y)
+    hashes.hash_finish(^ctx)
 }
 
 /// Read an LM-OTS public key: type, I, q and K (mbedtls_lmots_import_public_key).
@@ -219,7 +239,7 @@ lmots_import_public_key: fn(key: [U8]) -> LMOTSPublic LMSError! {
     if key.len() < TYPE_LEN || get_u32_be(key, 0) != lmots_code(.SHA256N32W8) {
         return Err(.BadInput)
     }
-    if key.len() != LMOTS_PUBLIC_KEY_LEN -> return Err(.BadInput)
+    if key.len() != LMOTS_PUBLIC_KEY_LEN { return Err(.BadInput) }
     params: LMOTSParams{
         key_id: cipher.bytes_of(key, TYPE_LEN, KEY_ID_LEN),
         leaf_id: cipher.bytes_of(key, TYPE_LEN + KEY_ID_LEN, LEAF_ID_LEN),
@@ -229,11 +249,11 @@ lmots_import_public_key: fn(key: [U8]) -> LMOTSPublic LMSError! {
 }
 
 /// The encoding lmots_import_public_key reads (mbedtls_lmots_export_public_key).
-lmots_export_public_key: fn(ctx: LMOTSPublic) -> [U8] Never! {
+lmots_export_public_key: fn(ctx: LMOTSPublic) -> [U8] {
     ^out: u32_bytes(lmots_code(ctx.params.kind))
-    put_all(out, ctx.params.key_id)
-    put_all(out, ctx.params.leaf_id)
-    put_all(out, ctx.key)
+    put_all(^out, ctx.params.key_id)
+    put_all(^out, ctx.params.leaf_id)
+    put_all(^out, ctx.key)
     out
 }
 
@@ -241,7 +261,7 @@ lmots_export_public_key: fn(ctx: LMOTSPublic) -> [U8] Never! {
 /// (mbedtls_lmots_calculate_public_key_candidate). The signature's type is
 /// not checked here.
 lmots_public_key_candidate: fn(params: LMOTSParams, msg: [U8], sig: [U8]) -> [U8] LMSError! {
-    if sig.len() != LMOTS_SIG_LEN -> return Err(.BadInput)
+    if sig.len() != LMOTS_SIG_LEN { return Err(.BadInput) }
     digits: digit_array(params, msg, sig, TYPE_LEN)
     y: hash_chains(params, sig, TYPE_LEN + N_HASH_LEN, Val(digits), None)
     Ok(public_from_chains(params, y))
@@ -252,65 +272,65 @@ lmots_verify: fn(ctx: LMOTSPublic, msg: [U8], sig: [U8]) LMSError! {
     if sig.len() < TYPE_LEN || get_u32_be(sig, 0) != lmots_code(.SHA256N32W8) {
         return Err(.VerifyFailed)
     }
-    candidate: lmots_public_key_candidate(ctx.params, msg, sig) ?? return Err(.VerifyFailed)
-    if candidate != ctx.key -> return Err(.VerifyFailed)
+    candidate: lmots_public_key_candidate(ctx.params, msg, sig) !! return Err(.VerifyFailed)
+    if candidate != ctx.key { return Err(.VerifyFailed) }
 }
 
 /// The LM-OTS private key for I, leaf q and a secret seed: x[i] =
 /// H(I || q || u16 i || 0xFF || seed), as RFC 8554 appendix A derives
 /// them (mbedtls_lmots_generate_private_key).
 lmots_generate_private_key: fn(kind: LMOTSType, key_id: [U8], leaf: Int, seed: [U8]) -> LMOTSPrivate LMSError! {
-    if key_id.len() != KEY_ID_LEN || leaf < 0 || leaf > 0xFFFFFFFF -> return Err(.BadInput)
+    if key_id.len() != KEY_ID_LEN || leaf < 0 || leaf > 0xFFFFFFFF { return Err(.BadInput) }
     params: LMOTSParams{key_id: key_id.copy(), leaf_id: u32_bytes(leaf), kind: kind}
     ^keys: [[U8]]{}
     loop i in 0..<P_DIGITS {
         ^ctx: hashes.hash_start(.SHA256)
-        hashes.hash_update(ctx, params.key_id)
-        hashes.hash_update(ctx, params.leaf_id)
-        hashes.hash_update_byte(ctx, U8{(i >> 8) & 0xFF})
-        hashes.hash_update_byte(ctx, U8{i & 0xFF})
-        hashes.hash_update_byte(ctx, U8{0xFF})
-        hashes.hash_update(ctx, seed)
-        keys.push(hashes.hash_finish(ctx))
+        hashes.hash_update(^ctx, params.key_id)
+        hashes.hash_update(^ctx, params.leaf_id)
+        hashes.hash_update_byte(^ctx, U8{(i >> 8) & 0xFF})
+        hashes.hash_update_byte(^ctx, U8{i & 0xFF})
+        hashes.hash_update_byte(^ctx, U8{0xFF})
+        hashes.hash_update(^ctx, seed)
+        keys.push(hashes.hash_finish(^ctx))
     }
     Ok(LMOTSPrivate{params: params, keys: keys, usable: true})
 }
 
 // The p private hashes end to end.
-flat_keys: fn(ctx: LMOTSPrivate) -> [U8] Never! {
+flat_keys: fn(ctx: LMOTSPrivate) -> [U8] {
     ^out: [U8]{}
-    loop k in ctx.keys -> put_all(out, k)
+    loop k in ctx.keys { put_all(^out, k) }
     out
 }
 
 /// The public key of an unused private key (mbedtls_lmots_calculate_public_key).
 lmots_calculate_public_key: fn(secret: LMOTSPrivate) -> LMOTSPublic LMSError! {
-    if !secret.usable -> return Err(.BadInput)
+    if !secret.usable { return Err(.BadInput) }
     ^x: flat_keys(secret)
     ^y: hash_chains(secret.params, x, 0, None, None)
     key: public_from_chains(secret.params, y)
-    core.crypto.wipe(x)
-    core.crypto.wipe(y)
+    core.crypto.wipe(^x)
+    core.crypto.wipe(^y)
     Ok(LMOTSPublic{params: copy_params(secret.params), key: key})
 }
 
 /// Sign msg with a fresh randomizer C from rng, then wipe the private key
 /// so it never signs again (mbedtls_lmots_sign).
 lmots_sign: fn<R: RNG>(ctx: ^LMOTSPrivate, rng: ^R, msg: [U8]) -> [U8] LMSError! {
-    if !ctx.usable -> return Err(.BadInput)
+    if !ctx.usable { return Err(.BadInput) }
     ^c: cipher.zero_bytes(N_HASH_LEN)
-    if !rng.fill(c) -> return Err(.RandomFailed)
+    if !rng.fill(^c) { return Err(.RandomFailed) }
     ^sig: u32_bytes(lmots_code(ctx.params.kind))
-    put_all(sig, c)
+    put_all(^sig, c)
     digits: digit_array(ctx.params, msg, sig, TYPE_LEN)
     ^x: flat_keys(ctx)
     ^y: hash_chains(ctx.params, x, 0, None, Val(digits))
-    core.crypto.wipe(x)
+    core.crypto.wipe(^x)
     // The key is spent before the signature leaves.
     ctx.usable = false
-    loop i in 0..<ctx.keys.len() -> core.crypto.wipe(ctx.keys[i])
-    put_all(sig, y)
-    core.crypto.wipe(y)
+    loop i in 0..<ctx.keys.len() { core.crypto.wipe(^ctx.keys[i]) }
+    put_all(^sig, y)
+    core.crypto.wipe(^y)
     Ok(sig)
 }
 
@@ -341,25 +361,25 @@ LMSPrivate: struct {
 }
 
 // T[r] for leaf r: H(I || u32 r || D_LEAF || K) (create_merkle_leaf_value).
-merkle_leaf: fn(key_id: [U8], ots_key: [U8], r: Int) -> [U8] Never! {
+merkle_leaf: fn(key_id: [U8], ots_key: [U8], r: Int) -> [U8] {
     ^ctx: hashes.hash_start(.SHA256)
-    hashes.hash_update(ctx, key_id)
-    hashes.hash_update(ctx, u32_bytes(r))
-    hashes.hash_update(ctx, D_LEAF)
-    hashes.hash_update(ctx, ots_key)
-    hashes.hash_finish(ctx)
+    hashes.hash_update(^ctx, key_id)
+    hashes.hash_update(^ctx, u32_bytes(r))
+    hashes.hash_update(^ctx, D_LEAF)
+    hashes.hash_update(^ctx, ots_key)
+    hashes.hash_finish(^ctx)
 }
 
 // T[r] for an inner node: H(I || u32 r || D_INTR || left || right)
 // (create_merkle_internal_value).
-merkle_internal: fn(key_id: [U8], left: [U8], right: [U8], r: Int) -> [U8] Never! {
+merkle_internal: fn(key_id: [U8], left: [U8], right: [U8], r: Int) -> [U8] {
     ^ctx: hashes.hash_start(.SHA256)
-    hashes.hash_update(ctx, key_id)
-    hashes.hash_update(ctx, u32_bytes(r))
-    hashes.hash_update(ctx, D_INTERNAL)
-    hashes.hash_update(ctx, left)
-    hashes.hash_update(ctx, right)
-    hashes.hash_finish(ctx)
+    hashes.hash_update(^ctx, key_id)
+    hashes.hash_update(^ctx, u32_bytes(r))
+    hashes.hash_update(^ctx, D_INTERNAL)
+    hashes.hash_update(^ctx, left)
+    hashes.hash_update(^ctx, right)
+    hashes.hash_finish(^ctx)
 }
 
 /// Read an LMS public key: type, LM-OTS type, I and T[1]
@@ -376,48 +396,48 @@ lms_import_public_key: fn(key: [U8]) -> LMSPublic LMSError! {
 }
 
 /// The encoding lms_import_public_key reads (mbedtls_lms_export_public_key).
-lms_export_public_key: fn(ctx: LMSPublic) -> [U8] Never! {
+lms_export_public_key: fn(ctx: LMSPublic) -> [U8] {
     ^out: u32_bytes(lms_code(ctx.params.kind))
-    push_u32_be(out, lmots_code(ctx.params.ots))
-    put_all(out, ctx.params.key_id)
-    put_all(out, ctx.root)
+    push_u32_be(^out, lmots_code(ctx.params.ots))
+    put_all(^out, ctx.params.key_id)
+    put_all(^out, ctx.root)
     out
 }
 
 /// Check an LMS signature of msg: its leaf's LM-OTS candidate key, hashed
 /// up the authentication path, must give the root (mbedtls_lms_verify).
 lms_verify: fn(ctx: LMSPublic, msg: [U8], sig: [U8]) LMSError! {
-    if sig.len() != LMS_SIG_LEN -> return Err(.VerifyFailed)
-    if get_u32_be(sig, LEAF_ID_LEN) != lmots_code(.SHA256N32W8) -> return Err(.VerifyFailed)
+    if sig.len() != LMS_SIG_LEN { return Err(.VerifyFailed) }
+    if get_u32_be(sig, LEAF_ID_LEN) != lmots_code(.SHA256N32W8) { return Err(.VerifyFailed) }
     type_at: LEAF_ID_LEN + LMOTS_SIG_LEN
-    if get_u32_be(sig, type_at) != lms_code(.SHA256M32H10) -> return Err(.VerifyFailed)
+    if get_u32_be(sig, type_at) != lms_code(.SHA256M32H10) { return Err(.VerifyFailed) }
     q: get_u32_be(sig, 0)
-    if q >= LEAF_COUNT -> return Err(.VerifyFailed)
+    if q >= LEAF_COUNT { return Err(.VerifyFailed) }
     ots_params: LMOTSParams{key_id: ctx.params.key_id.copy(), leaf_id: u32_bytes(q), kind: ctx.params.ots}
     ots_sig: cipher.bytes_of(sig, LEAF_ID_LEN, LMOTS_SIG_LEN)
-    candidate: lmots_public_key_candidate(ots_params, msg, ots_sig) ?? return Err(.VerifyFailed)
+    candidate: lmots_public_key_candidate(ots_params, msg, ots_sig) !! return Err(.VerifyFailed)
     ^node: LEAF_COUNT + q
     ^t: merkle_leaf(ctx.params.key_id, candidate, node)
     path_at: type_at + TYPE_LEN
     loop height in 0..<TREE_HEIGHT {
         sibling: cipher.bytes_of(sig, path_at + height * M_NODE_LEN, M_NODE_LEN)
         parent: node >> 1
-        t = if node & 1 == 1 -> merkle_internal(ctx.params.key_id, sibling, t, parent) else -> merkle_internal(ctx.params.key_id, t, sibling, parent)
+        t = if node & 1 == 1 { merkle_internal(ctx.params.key_id, sibling, t, parent) } else { merkle_internal(ctx.params.key_id, t, sibling, parent) }
         node = parent
     }
-    if t != ctx.root -> return Err(.VerifyFailed)
+    if t != ctx.root { return Err(.VerifyFailed) }
 }
 
 /// A new LMS private key: I from rng and the LM-OTS keys of every leaf from
 /// seed, with their public keys (mbedtls_lms_generate_private_key).
 lms_generate_private_key: fn<R: RNG>(kind: LMSType, ots: LMOTSType, rng: ^R, seed: [U8]) -> LMSPrivate LMSError! {
     ^key_id: cipher.zero_bytes(KEY_ID_LEN)
-    if !rng.fill(key_id) -> return Err(.RandomFailed)
+    if !rng.fill(^key_id) { return Err(.RandomFailed) }
     ^ots_private: [LMOTSPrivate]{}
     ^ots_public: [LMOTSPublic]{}
     loop leaf in 0..<LEAF_COUNT {
-        private: lmots_generate_private_key(ots, key_id, leaf, seed)
-        public: lmots_calculate_public_key(private)
+        private: lmots_generate_private_key(ots, key_id, leaf, seed)!
+        public: lmots_calculate_public_key(private)!
         ots_private.push(private)
         ots_public.push(public)
     }
@@ -426,9 +446,9 @@ lms_generate_private_key: fn<R: RNG>(kind: LMSType, ots: LMOTSType, rng: ^R, see
 
 // The whole Merkle tree, node r at index r (1 the root, LEAF_COUNT + q the
 // leaf of q; index 0 unused) (calculate_merkle_tree).
-merkle_tree: fn(ctx: LMSPrivate) -> [[U8]] Never! {
+merkle_tree: fn(ctx: LMSPrivate) -> [[U8]] {
     ^tree: [[U8]]{}
-    loop _ in 0..<(2 * LEAF_COUNT) -> tree.push([U8]{})
+    loop _ in 0..<(2 * LEAF_COUNT) { tree.push([U8]{}) }
     loop q in 0..<LEAF_COUNT {
         tree[LEAF_COUNT + q] = merkle_leaf(ctx.params.key_id, ctx.ots_public[q].key, LEAF_COUNT + q)
     }
@@ -442,7 +462,7 @@ merkle_tree: fn(ctx: LMSPrivate) -> [[U8]] Never! {
 
 /// The public key, the root of the Merkle tree over every leaf's LM-OTS
 /// public key (mbedtls_lms_calculate_public_key).
-lms_calculate_public_key: fn(secret: LMSPrivate) -> LMSPublic Never! {
+lms_calculate_public_key: fn(secret: LMSPrivate) -> LMSPublic {
     tree: merkle_tree(secret)
     LMSPublic{params: LMSParams{key_id: secret.params.key_id.copy(), ots: secret.params.ots, kind: secret.params.kind}, root: tree[1].copy()}
 }
@@ -450,17 +470,17 @@ lms_calculate_public_key: fn(secret: LMSPrivate) -> LMSPublic Never! {
 /// Sign msg with the next unused leaf: q, its LM-OTS signature, the LMS type
 /// and the leaf's authentication path (mbedtls_lms_sign).
 lms_sign: fn<R: RNG>(ctx: ^LMSPrivate, rng: ^R, msg: [U8]) -> [U8] LMSError! {
-    if ctx.next_leaf >= LEAF_COUNT -> return Err(.OutOfPrivateKeys)
+    if ctx.next_leaf >= LEAF_COUNT { return Err(.OutOfPrivateKeys) }
     q: ctx.next_leaf
     ctx.next_leaf += 1
-    ots_sig: lmots_sign(ctx.ots_private[q], rng, msg)
+    ots_sig: lmots_sign(^ctx.ots_private[q], ^rng, msg)!
     ^sig: u32_bytes(q)
-    put_all(sig, ots_sig)
-    push_u32_be(sig, lms_code(ctx.params.kind))
+    put_all(^sig, ots_sig)
+    push_u32_be(^sig, lms_code(ctx.params.kind))
     tree: merkle_tree(ctx)
     ^node: LEAF_COUNT + q
     loop _ in 0..<TREE_HEIGHT {
-        put_all(sig, tree[node ~ 1])
+        put_all(^sig, tree[node ~ 1])
         node >>= 1
     }
     Ok(sig)
@@ -468,15 +488,15 @@ lms_sign: fn<R: RNG>(ctx: ^LMSPrivate, rng: ^R, msg: [U8]) -> [U8] LMSError! {
 
 #Test("An LM-OTS key signs once, its signature verifies, and a changed message fails") {
     key_id: [U8]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
-    ^private: lmots_generate_private_key(.SHA256N32W8, key_id, 7, "Lms.jet seed".bytes()) ?? panic("generate")
-    public: lmots_calculate_public_key(private) ?? panic("public")
+    ^private: lmots_generate_private_key(.SHA256N32W8, key_id, 7, "Lms.jet seed".bytes()) !! panic("generate")
+    public: lmots_calculate_public_key(private) !! panic("public")
     assert(lmots_export_public_key(public).len() == LMOTS_PUBLIC_KEY_LEN)
-    assert((lmots_import_public_key(lmots_export_public_key(public)) ?? panic("import")).key == public.key)
+    assert((lmots_import_public_key(lmots_export_public_key(public)) !! panic("import")).key == public.key)
     ^rng: hashes.hash_start(.SHA256)
     hashes.hash_update(rng, "randomizer".bytes())
     c: hashes.hash_finish(rng)
     ^fixed: FixedRNG{bytes: c}
-    sig: lmots_sign(private, fixed, "message".bytes()) ?? panic("sign")
+    sig: lmots_sign(private, fixed, "message".bytes()) !! panic("sign")
     assert(sig.len() == LMOTS_SIG_LEN)
     if lmots_verify(public, "message".bytes(), sig) == .Err(_) {
         panic("The signature does not verify")
@@ -545,7 +565,7 @@ lms_sign: fn<R: RNG>(ctx: ^LMSPrivate, rng: ^R, msg: [U8]) -> [U8] LMSError! {
         30,
         31,
     }
-    public: lms_import_public_key(key) ?? panic("import")
+    public: lms_import_public_key(key) !! panic("import")
     assert(lms_export_public_key(public) == key)
     assert(lms_import_public_key(cipher.bytes_of(key, 0, 3)) == .Err(.BadInput))
     assert(lms_import_public_key(cipher.bytes_of(key, 0, 55)) == .Err(.BadInput))
@@ -561,8 +581,8 @@ FixedRNG: struct {
     bytes: [U8],
 
     impl RNG {
-        fill: fn(^self, out: ^[U8]) -> Bool Never! {
-            loop i in 0..<out.len() -> out[i] = self.bytes[i %% self.bytes.len()]
+        fill: fn(^self, out: ^[U8]) -> Bool {
+            loop i in 0..<out.len() { out[i] = self.bytes[i %% self.bytes.len()] }
             true
         }
     }

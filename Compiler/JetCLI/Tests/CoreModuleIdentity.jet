@@ -1,0 +1,229 @@
+// A Core module's identity is its module path, never its file path: moving a
+// Core source file without changing its module declaration changes no symbol,
+// core.interface cache key, or diagnostic name.
+use {
+    jet_cli.[
+        jet_cli_builtin_core_rows,
+        jet_cli_checked_semindex,
+        jet_cli_driver_request,
+    ]
+    jet_driver.[
+        JetDriverAuthorizedSourceFile,
+        JetDriverAuthorizedSourceRoot,
+        JetDriverAuthorizedSourceSnapshot,
+        JetDriverCompileMode,
+        JetDriverCompileRequest,
+        JetDriverCoreInterfaceReader,
+        JetDriverCoreSource,
+        jet_driver_checked_projection,
+        jet_driver_compile,
+        jet_driver_core_interface_block,
+        jet_driver_core_interface_bytes,
+        jet_driver_core_interface_entries,
+        jet_driver_core_interface_index,
+        jet_driver_core_interface_units,
+        jet_driver_core_text,
+        jet_driver_load,
+        jet_driver_lowering_inputs,
+        jet_driver_runtime_interface_sources,
+    ]
+    jet_foundation.[
+        compiler_threads_single,
+        module_text,
+    ]
+    jet_ir.[ir_core_symbol]
+    jet_sema.[SchemaSnapshots]
+}
+
+CORE_IDENTITY_OK_MAIN: "use color: core.color\n\ndemo: fn() -> Int {{\n    c: color.Color.from_hex(\"#112233\") !! panic(\"hex\")\n    Int{{c.r}}\n}}\n\nrun: fn() {{\n    _: demo()\n}}\n"
+
+CORE_IDENTITY_ERR_MAIN: "use color: core.color\n\ndemo: fn() -> Int {{\n    bad: Int = color.Color.from_hex(\"#112233\") !! panic(\"hex\")\n    bad\n}}\n"
+
+CoreIdentityMemoryInterface: struct {
+    bytes: [U8],
+
+    impl JetDriverCoreInterfaceReader {
+        read: fn(self, at: Int, size: Int) -[Env, FFI]> [U8]? {
+            if at < 0 || size < 0 || at + size > self.bytes.len() { return None }
+            Val(self.bytes[at..<at + size])
+        }
+
+        read_into: fn(self, at: Int, into: ^[U8], size: Int) -[Env, FFI]> Bool {
+            if at < 0 || size < 0 || at + size > self.bytes.len() { return false }
+            loop index in 0..<min(size, into.len()) { into[index] = self.bytes[at + index] }
+            if into.len() < size { into.extend(self.bytes[at + into.len()..<at + size]) }
+            true
+        }
+
+        size: fn(self) -[Env]> Int { self.bytes.len() }
+    }
+}
+
+core_identity_core_rows: fn(color_path: String) -> [JetDriverCoreSource] {
+    ^rows: jet_cli_builtin_core_rows()
+    rows.extend(jet_driver_runtime_interface_sources())
+    loop i in 0..<rows.len() {
+        if rows[i].module_name == "core.color" {
+            rows[i].path = color_path.copy()
+            break
+        }
+    }
+    rows
+}
+
+core_identity_color_row: fn(color_path: String) -> [JetDriverCoreSource] {
+    loop row in jet_cli_builtin_core_rows() {
+        if row.module_name == "core.color" {
+            return [JetDriverCoreSource]{
+                JetDriverCoreSource{
+                    module_name: row.module_name,
+                    alias: row.alias,
+                    path: color_path.copy(),
+                    owner: row.owner,
+                    owned_members: row.owned_members,
+                    runtime: row.runtime,
+                    text: jet_driver_core_text(row.source()),
+                },
+            }
+        }
+    }
+    panic("core.color row not found in builtin Core rows")
+}
+
+core_identity_request: fn(main_source: String, color_path: String, mode: JetDriverCompileMode) -> JetDriverCompileRequest {
+    snapshot: JetDriverAuthorizedSourceSnapshot{
+        roots: [JetDriverAuthorizedSourceRoot]{
+            JetDriverAuthorizedSourceRoot{
+                canonical_path: "/core-identity-fixture",
+                identity: "core-identity-root",
+                allow_hardlinks: false,
+                files: [JetDriverAuthorizedSourceFile]{
+                    JetDriverAuthorizedSourceFile{
+                        path: "/core-identity-fixture/main.jet",
+                        relative_path: "main.jet",
+                        identity: "core-identity-main",
+                        source: main_source.copy(),
+                    },
+                },
+                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
+            },
+        },
+        entry_root_identity: "core-identity-root",
+        entry_path: "/core-identity-fixture/main.jet",
+    }
+    core_rows: core_identity_core_rows(color_path)
+    ^request: jet_cli_driver_request(snapshot, ^^core_rows, Val(1), mode)
+    request.schema_snapshots = Val(SchemaSnapshots{})
+    request
+}
+
+core_identity_sorted_symbols: fn(request: ^^JetDriverCompileRequest) -> [String] Err! {
+    front: jet_driver_lowering_inputs(request, None)!
+    inputs: front.inputs ?? panic("core identity fixture produced no lowering inputs: {front.compile.internal_problem:Debug} {front.compile.diagnostics.map(fn(d) { "{d.code}: {d.what}" })}")
+    ^keys: [String]{}
+    loop function in inputs.functions {
+        if function.key.contains("core.color") {
+            keys.push("{function.key}|{ir_core_symbol(function.key)}")
+        }
+    }
+    keys.sort()
+    keys
+}
+
+core_identity_semindex_ids: fn(request: ^^JetDriverCompileRequest, color_path: String) -> [String] Err! {
+    projected: jet_driver_checked_projection(request)!
+    assert(projected.compile.complete, "core identity projection must complete")
+    index: jet_cli_checked_semindex(projected.compile)
+    ^ids: [String]{}
+    loop def in index.definition_facts {
+        if def.module_path == color_path {
+            ids.push("{def.name}|{def.stable_id}|{def.signature_id}|{def.human_identity}")
+        }
+    }
+    ids.sort()
+    ids
+}
+
+#Test("core_module_identity_ignores_file_path") {
+    path_a: "Core/Color/Color.jet"
+    path_b: "Core/Relocated/Nested/MovedColor.jet"
+
+    // 1. Module identity, package identity, SemIndex identities, and checked
+    //    function keys / IR Core symbols are identical across file moves.
+    load_a: jet_driver_load(core_identity_request(CORE_IDENTITY_OK_MAIN, path_a, JetDriverCompileMode.Program))!
+    load_b: jet_driver_load(core_identity_request(CORE_IDENTITY_OK_MAIN, path_b, JetDriverCompileMode.Program))!
+    assert(load_a.complete && load_b.complete, "both loads must complete")
+    ^mod_id_a: ""
+    ^pkg_id_a: ""
+    loop m in load_a.modules {
+        if m.module_name == "core.color" {
+            mod_id_a = module_text(load_a.module_table, m.module_identity)
+            pkg_id_a = m.package_identity
+        }
+    }
+    ^mod_id_b: ""
+    ^pkg_id_b: ""
+    loop m in load_b.modules {
+        if m.module_name == "core.color" {
+            mod_id_b = module_text(load_b.module_table, m.module_identity)
+            pkg_id_b = m.package_identity
+        }
+    }
+    assert_eq(mod_id_a, "<corelib>/core.color")
+    assert_eq(mod_id_a, mod_id_b)
+    assert_eq(pkg_id_a, "<corelib>/core.color")
+    assert_eq(pkg_id_a, pkg_id_b)
+
+    syms_a: core_identity_sorted_symbols(core_identity_request(CORE_IDENTITY_OK_MAIN, path_a, JetDriverCompileMode.Program))!
+    syms_b: core_identity_sorted_symbols(core_identity_request(CORE_IDENTITY_OK_MAIN, path_b, JetDriverCompileMode.Program))!
+    assert(syms_a.len() > 0, "expected core.color checked symbols")
+    assert_eq(syms_a, syms_b)
+    loop sym in syms_a {
+        assert(!sym.contains("Color.jet") && !sym.contains("Relocated") && !sym.contains("MovedColor"), "symbol must not embed file path: {sym}")
+    }
+
+    sem_a: core_identity_semindex_ids(core_identity_request(CORE_IDENTITY_OK_MAIN, path_a, JetDriverCompileMode.Program), path_a)!
+    sem_b: core_identity_semindex_ids(core_identity_request(CORE_IDENTITY_OK_MAIN, path_b, JetDriverCompileMode.Program), path_b)!
+    assert(sem_a.len() > 0, "expected core.color SemIndex definitions")
+    assert_eq(sem_a, sem_b)
+
+    // 2. core.interface cache bytes and cache lookups are identical when the
+    //    Core source file moves without changing its module_name.
+    rows_a: core_identity_color_row(path_a)
+    rows_b: core_identity_color_row(path_b)
+    made_a: jet_driver_core_interface_units(^^rows_a, compiler_threads_single())!
+    made_b: jet_driver_core_interface_units(^^rows_b, compiler_threads_single())!
+    assert(made_a.problem == None && made_b.problem == None, "core.interface build must succeed")
+    bytes_a: jet_driver_core_interface_bytes(made_a.units)
+    bytes_b: jet_driver_core_interface_bytes(made_b.units)
+    assert(bytes_a == bytes_b, "core.interface cache bytes must be identical across Core file moves")
+    entries: jet_driver_core_interface_entries(bytes_a) ?? panic("core.interface header must decode")
+    assert_eq(entries.len(), 1)
+    assert_eq(entries[0].module_name, "core.color")
+
+    // A cache built from path_a hits when loading the moved file at path_b.
+    ^idx: jet_driver_core_interface_index(true)
+    hit: jet_driver_core_interface_block(CoreIdentityMemoryInterface{bytes: bytes_a.copy()}, ^idx, 0, "core.color")
+    assert(hit.len() > 0, "core.interface cache lookup by module_name must hit across file moves")
+    ^cached_req: core_identity_request(CORE_IDENTITY_OK_MAIN, path_b, JetDriverCompileMode.Program)
+    cached_req.core_interface = Val(CoreIdentityMemoryInterface{bytes: bytes_a})
+    cached_load: jet_driver_load(cached_req)!
+    assert(cached_load.complete, "load at moved file path must succeed using cache from original path")
+
+    // 3. Diagnostic names (code, what, why, fix) are identical across file
+    //    moves and never leak the Core file path.
+    diag_a: jet_driver_compile(core_identity_request(CORE_IDENTITY_ERR_MAIN, path_a, JetDriverCompileMode.Check))!
+    diag_b: jet_driver_compile(core_identity_request(CORE_IDENTITY_ERR_MAIN, path_b, JetDriverCompileMode.Check))!
+    assert(diag_a.diagnostics.len() > 0, "expected type mismatch diagnostic for bad Color assignment")
+    assert_eq(diag_a.diagnostics.len(), diag_b.diagnostics.len())
+    loop i in 0..<diag_a.diagnostics.len() {
+        a: diag_a.diagnostics[i]
+        b: diag_b.diagnostics[i]
+        assert_eq(a.code, b.code)
+        assert_eq(a.what, b.what)
+        assert_eq(a.why, b.why)
+        assert_eq(a.fix, b.fix)
+        assert(!a.what.contains("Color.jet") && !a.what.contains("Core/Color"), "diagnostic must name module, not file path: {a.what}")
+        assert(!b.what.contains("Relocated") && !b.what.contains("MovedColor"), "diagnostic must name module, not file path: {b.what}")
+    }
+}

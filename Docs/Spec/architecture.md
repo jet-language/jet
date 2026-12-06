@@ -6,6 +6,9 @@ concurrency/plugin laws, Core module classification, and stable CLI exit codes.
 (Historical package maps and Rust-transpiler rationale remain in git history:
 `git show 20be9d938a5:Docs/Spec/architecture.md`.)
 
+Terms such as stream, reader and event are used as
+[Jet vocabulary](vocabulary.md) defines them.
+
 ## Pipeline and execution tiers
 
 ```text
@@ -35,13 +38,13 @@ every safe program, including reactive state and task crossings:
   reactive graph updates remain data-race-free and deadlock-free without an
   external language runtime backstop.
 
-## Plugin boundaries
+## Sandbox and extension boundaries
 
-- **Application plugins:** Export a typed, versioned ABI boundary with explicit
-  capability grants; host and plugin exchange value/handle representations
-  without sharing raw allocator ownership.
+- **Sandbox guests (`target: sandbox`):** Export a typed, versioned ABI
+  boundary with explicit authority grants; host and guest exchange
+  value/handle representations without sharing raw allocator ownership.
 - **Compiler-extension plugins:** Hook into declared compile-time / lint /
-  inspection extension points under explicit capability sandboxing; they cannot
+  inspection extension points under explicitly granted authority; they cannot
   bypass sema safety checks or mutate compiler internals directly.
 
 ## Core namespace classification
@@ -54,8 +57,9 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.archive` | Host | Package bridge; comptime rejects unsupported host work. |
 | `core.args` | Kernel | `Core/Args/Args.jet`; comptime marshals values. |
 | `core.auth` | Kernel | `Core/Auth/Auth.jet` and the crypto entropy kernel; comptime marshals values. |
-| `core.archive.gzip` | Host | Native compression boundary; comptime rejects unavailable calls. |
-| `core.archive.zstd` | Host | Native compression boundary; comptime rejects unavailable calls. |
+| `core.compress.gzip` | Host | Native compression boundary; comptime rejects unavailable calls. |
+| `core.compress.zstd` | Host | Native compression boundary; comptime rejects unavailable calls. |
+| `core.cli` | Kernel | `Core/CLI/CLI.jet`; `#CLI` and `#Arg` markers, option parsing, and schema records. |
 | `core.compute` | Kernel | `Core/Compute/Compute.jet`; comptime marshals values. |
 | `core.crypto` | Kernel | `Core/Crypto/` owns typed crypto rules; every engine marshals values. |
 | `core.crypto.expert` | Kernel | The audited raw-byte route shares the crypto Prelude symbols; the `#Unsafe` gate is policy, not a second engine implementation. |
@@ -64,6 +68,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.data line renderers need options` | Kernel | `Core/Data/Plot.jet` owns line-renderer option validation. |
 | `core.data: argument must be `[DataGroup]`` | Kernel | `Core/Data/Plot.jet` owns `DataGroup` validation. |
 | `core.data: argument must be `[Float]`` | Kernel | `Core/Math/Stats.jet` owns numeric input validation. |
+| `core.effects` | Jet | `Core/Effects/Providers.jet` declares each service's `#Effect` provider trait, its host default (which calls the owning Core module) and its in-memory test fake. |
 | `core.encoding` | Kernel | Encoding dispatch and value validation use the shared encoding Prelude/Core kernels. |
 | `core.encoding.jsonl.to_string: expected a list` | Kernel | JSONL value validation stays with the encoding kernel. |
 | `core.encoding.base32` | Kernel | `Core/Encoding/Base32.jet` owns encode and edition-aware decode; comptime marshals values. |
@@ -73,6 +78,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.encoding.hex` | Kernel | `Core/Encoding/Hex.jet` owns encode/decode; comptime marshals values. |
 | `core.encoding.json` | Kernel | Typed JSON uses the shared Dyn/codec kernel. |
 | `core.encoding.jsonl` | Kernel | JSONL uses the shared typed JSON kernel. |
+| `core.encoding.jsonc` | Kernel | JSONC admits comments into the shared JSON parser. |
 | `core.encoding.toml` | Kernel | Typed TOML uses the shared codec kernel. |
 | `core.encoding.xml` | Kernel | `Core/Encoding/XMLKernel.jet`; comptime marshals `Dyn` values. |
 | `core.encoding.yaml` | Kernel | Typed YAML uses the shared codec kernel. |
@@ -95,7 +101,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.regex` | Kernel | The generated regex engine exposes one shared matching and validation kernel. |
 | `core.units` | Kernel | `Core/Units/Units.jet`; all tiers marshal `(value, uncertainty)`. |
 | `core.image` | Kernel | `Core/Image/Image.jet` owns format detection, PNG and JPEG decode and encode, resizing and every budget check; comptime marshals values. |
-| `core.actor` | Jet | `Core/Actor/Actor.jet` writes spawn, send, ask and supervision over `task` and `channel`, each supervised turn in a `task.group` child; no compiler support. |
+| `core.actor` | Jet | `Core/Actor/Actor.jet` writes spawn, send, ask and supervision over `task` and `channel`, each supervised turn in a `#Task(.Group)` child; no compiler support. |
 | `core.service` | Kernel | Typed tree declarations and the shipped mailbox, lifecycle, authenticated directory/routing, handoff, rollback, partition, reconciliation, and typed observability paths use `Core/Service/Service.jet`; structured export uses the existing `core.log` sink. |
 | `core.data.sketch.cms` | Jet | `Core/Data/Sketch/CMS.jet` owns seeded hash selection, unit saturation and additive source merge over plain value storage. |
 | `core.data.sketch.hll` | Jet | `Core/Data/Sketch/HLL.jet` owns the 256-register estimator over plain value storage; seeded FNV lives in `Core/Data/Sketch.jet`. |
@@ -131,11 +137,13 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.color` | Jet | `Core/Color/Color.jet` owns the one Core color value and its hex, HSL and other spellings. |
 | `core.compiler` | Intrinsic | `Core/Compiler/Compiler.jet` names the extension points library code runs under inside the compiler; their Meta effects are in `Core/Compiler/Meta.jet`. |
 | `core.compiler.lang` | Intrinsic | `Core/Compiler/Lang.jet` holds the closed menus of marker arguments that the compiler consults. |
+| `core.compress` | Namespace | `Core/Compress/Compress.jet` holds the `gzip` and `zstd` codec modules; it declares nothing else. |
 | `core.context` | Namespace | The task context the compiler provides; no source declares it. |
 | `core.crypto.random` | Host | `Core/Crypto/Random.jet` is the fail-closed CSPRNG; every request crosses the OS entropy provider. |
 | `core.crypto.uuid` | Mixed | `Core/Crypto/UUID.jet` owns UUID formatting, parsing and name-based construction; v4 and v7 entropy crosses `core.crypto.random`. |
 | `core.crypto.vault` | Host | `Core/Crypto/Vault.jet` validates names and reasons; the vault provider owns repository state and key material. |
 | `core.data.arrow` | Host | `Core/Data/Arrow.jet` carries a foreign Arrow batch's owner; the provider validates and releases it. |
+| `core.data.jmespath` | Jet | `Core/Data/JMESPath.jet` compiles and evaluates bounded JMESPath queries over `core.encoding.Dyn`, with no I/O. |
 | `core.data.loader` | Jet | `Core/Data/Loader.jet` owns the `DataLoader<T>` lifecycle; payload bytes come from its provider. |
 | `core.data.plot` | Jet | `Core/Data/Plot.jet` owns text and SVG charts. |
 | `core.data.sketch` | Jet | `Core/Data/Sketch.jet` owns sketch-state framing and the seeded FNV hash. |
@@ -146,15 +154,20 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.debug` | Intrinsic | `Core/Debug/Debug.jet` declares the stop record the runtime passes to `context.on_stop` and the records `context.trace` reads. |
 | `core.devtools` | Host | `Core/Devtools/Devtools.jet` owns the inspector identity and field envelope; the raw leaf publishes through the global sink. |
 | `core.encoding.binary` | Jet | `Core/Encoding/Binary.jet` owns integer packing and the named float packers. |
+| `core.encoding.bson` | Jet | `Core/Encoding/BSON.jet` owns the strict BSON profile (parse to `Dyn`, typed decode, the writer) and the records that carry BSON-only values. |
+| `core.encoding.codable` | Jet | `Core/Encoding/Codable.jet` owns the `#Codable` marker's checks and the lazy `Encode` and `Decode` derive providers. |
 | `core.encoding.eetf` | Jet | `Core/Encoding/Eetf.jet` owns the Erlang external term format codec. |
-| `core.encoding.ini` | Jet | `Core/Encoding/Ini.jet` owns the INI codec. |
-| `core.encoding.validate` | Jet | `Core/Encoding/Validate.jet` owns the use-site rule builder, sharing the `validate` block's vocabulary. |
+| `core.encoding.ini` | Jet | `Core/Encoding/Ini.jet` owns the strict INI profile (parse to `Dyn`, typed decode, explicit interpolation, the writer); its line grammar is the private `Syntax/Ini.jet` part. |
+| `core.encoding.migration` | Jet | `Core/Encoding/Migration.jet` parses a published record's `Migration{…}` steps and expands their helpers. |
+| `core.encoding.patchable` | Jet | `Core/Encoding/Patchable.jet` owns the `#Patchable` marker's `Patch` type, `apply`, `diff` and `merge`. |
+| `core.encoding.validate` | Jet | `Core/Encoding/Validate.jet` owns the `Validate` trait, the `FieldChecks` builder and `ValidationError`. |
 | `core.files.data` | Host | `Core/Files/Data.jet` reads a file loader's payload and the CSV and JSON record cursors. |
 | `core.files.path` | Mixed | `Core/Files/Path.jet` owns path construction and string math; existence queries are file-bound. |
 | `core.files.sealed` | Host | `Core/Files/Sealed.jet` seals and opens whole files with `core.crypto`'s chunk engine, publishing through a private temporary. |
+| `core.files.toolchain` | Host | `Core/Files/Toolchain.jet` is the toolchain-private held-directory seam; every call works through held descriptors. |
 | `core.game` | Intrinsic | `Core/Game/Game.jet`: scene, replay and backend are compiler-owned handles; the runtime owns frame scheduling and presentation. |
 | `core.git` | Host | `Core/Git/Git.jet` runs git command blocks in a work tree. |
-| `core.grammar` | Jet | `Core/Grammar/Grammar.jet` owns typed grammar definitions, parse trees and checked text-literal lowering. |
+| `core.grammar` | Jet | `Core/Grammar/Grammar.jet` owns typed grammar definitions, parse trees and DSL-literal lowering. |
 | `core.grammar.error` | Jet | `Core/Grammar/Error.jet` owns grammar parse and compile-time format diagnostics. |
 | `core.grammar.plan` | Jet | `Core/Grammar/Plan.jet` owns compiled grammar rule tables and AST node plans. |
 | `core.grammar.runtime` | Jet | `Core/Grammar/Runtime.jet` executes compiled grammar plans over source text. |
@@ -167,18 +180,22 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.math.combinatorics` | Jet | `Core/Math/Combinatorics.jet` owns permutations, combinations, products and the counts `core.math` lacks. |
 | `core.math.stats` | Mixed | `Core/Math/Stats.jet` owns descriptive statistics; random sampling takes the `Rand` effect. |
 | `core.mem` | Intrinsic | `Core/Mem/Mem.jet`: allocator and pointer values are compiler-owned, and each raw memory primitive is a compiler intrinsic. |
-| `core.mem.scope` | Namespace | Scoped allocation names the compiler provides; no source declares them. |
 | `core.meta` | Intrinsic | `Core/Meta/Meta.jet` declares the module and package metadata the compiler fills. |
 | `core.mod` | Host | `Core/Mod/Mod.jet` owns loader sequencing and typed refusals; mapping a compiled unit stays native. |
 | `core.net.dtls` | Mixed | `Core/Net/DTLS.jet` owns DTLS 1.2 framing, handshakes, cookies and replay protection over `core.net` UDP and `core.net.tls` crypto. |
 | `core.net.ip` | Jet | `Core/Net/IP.jet` owns IPv4 and IPv6 addresses and CIDR networks. |
-| `core.net.ws` | Host | `Core/Net/Ws.jet` validates the URL and handshake; the provider owns socket I/O and the frame codec. |
+| `core.net.ws` | Mixed | `Core/Net/Ws.jet` owns the URL, the opening handshake, the frame codec and the live hub over a `core.net` TCP or `core.net.tls` stream. |
+| `core.package` | Jet | `Core/Package/Package.jet` owns SPDX license expressions: the one parser, checker and writer, over the SPDX License List rows in `Core/Package/SpdxCatalog.jet`. |
 | `core.plugin` | Intrinsic | `Core/Plugin/Plugin.jet` is the WASM Component boundary; the compiler attaches the component interface and `load` is the native route. |
+| `core.predicate` | Jet | `Core/Predicate/Predicate.jet` owns `Predicate<T>`, the one rule value: its compiled `holds` and the node arena its readers translate. |
 | `core.prelude` | Intrinsic | `Core/Prelude/Prelude.jet`: `keep` is the compiler's use-site barrier; the other helpers are plain Jet. |
 | `core.reactive` | Mixed | `Core/Reactive/Reactive.jet` owns the value transitions; the runtime provider retains the `computed`, `derived` and `effect` closures. |
+| `core.retry` | Jet | `Core/Retry/Retry.jet` owns the `#Retry` wrap marker; its backoff waits are `Time.Wait`. |
 | `core.rt` | Host | `Core/Rt/Rt.jet` runs realtime callback streams and reads their provider receipt. |
+| `core.states` | Jet | `Core/States/States.jet` parses a `States{…}` typestate body; sema checks its states, moves and groups. |
 | `core.target` | Jet | `Core/Target/Target.jet` declares the machines a build can target and derives each machine's denial row. |
 | `core.tasks` | Mixed | `Core/Tasks/Tasks.jet` owns task state transitions; timers and the scheduler's identity are host cells. |
+| `core.tasks.protocol` | Jet | `Core/Tasks/Protocol.jet` expands a `Protocol{…}` exchange into its two typestate handles, message structs and link. |
 | `core.text.html` | Jet | `Core/Text/HTML.jet` owns XML-safe escaping and bounded entity decoding. |
 | `core.text.parse` | Jet | `Core/Text/Parse.jet` owns scanning, splitting and number parsing. |
 | `core.text.wrap` | Jet | `Core/Text/Wrap.jet` owns paragraph filling and indentation in display columns. |
@@ -231,8 +248,8 @@ host kill or abort skips all three mechanisms; finalizers registered after the
 stop are never run.
 
 Presentation is TTY-aware (E2-M3): color and progress appear only when
-the relevant stream is a terminal. `NO_COLOR` and `--color=never` force
-plain output; `FORCE_COLOR` and `--color=always` force color; `--color=auto`
+the relevant stream is a terminal. `NO_COLOR` and `--color never` force
+plain output; `FORCE_COLOR` and `--color always` force color; `--color auto`
 (the default) defers to TTY detection. Piped or CI output is always plain,
 deterministic, ANSI-free bytes — scripts never parse escape sequences.
 
@@ -266,12 +283,12 @@ suite pass.
 
 Testkit runs each case's commands directly, as the case wrote them; no
 wrapper or outer process trace stands between a row and the `jet` under test.
-The FFI helper cache is the run's own `ffi` directory when the rows stage in
+The FFI helper directory is the run's own `ffi` directory when the rows stage in
 memory, else the kit state's `ffi` directory, unless a case sets its own
 `JET_FFI_CACHE_DIR`, which is passed through verbatim.
 The missing-Cargo fixture always runs with a case-local PATH containing no
-Cargo or rustup shim and a cleared case-private foreign cache. Installed tools
-or a warmed helper cannot turn its E0703 contract into a skipped observation.
+Cargo or rustup shim and a cleared case-private foreign directory. Installed
+tools cannot turn its E0703 contract into a skipped observation.
 
 Proven UI support modules and route fixtures use `// @fixture_module`.
 Only testkit's collection reads this marker; it is neither language syntax nor
@@ -285,6 +302,9 @@ host that lacks one the fixture reports SKIP-HOST and does not run, whatever
 its known-failing row. The lines in a `.fixed.jet` companion gate only the
 companion's rows. Every fixture that builds a Rust bridge declares
 `// @requires tool:cargo`; the missing-Cargo fixture never does.
+A fixture whose report reads an environment variable sets it with
+`// @env NAME=VALUE` (`// @env NAME=` sets it empty): the invocation runs with
+that value whatever the host's, so the fixture never skips for it.
 The repository's own `#Test` claims that drive a host tool (Node, LLDB,
 Cargo, clang++) start with the testkit's `kit_require_tool(name) ?? return`:
 with the tool absent from PATH the claim reports skip, and the `packages`
@@ -307,7 +327,7 @@ UI `@jetpack_e1250` copies its program as `main.jet` into a private scratch
 package with `name: "e1250_fixture"`, `version: "1"` and `jet: "a0.9"`; it runs
 public `jet build main.jet --offline`, requires a nonzero refusal, and compares
 combined stdout/stderr. `@web_target` uses public
-`jet build FILE --target=web`, not an internal compiler hook. Target availability
+`jet build FILE --target web`, not an internal compiler hook. Target availability
 prerequisites do not substitute for a fixture's intended web semantic diagnostic.
 `@a11y_cli` uses public `jet lint --a11y FILE`, the only surface of the
 accessibility lints (E2930/E2931), requires a nonzero exit, and compares the
@@ -320,7 +340,7 @@ stderr with the hidden-cost summary line.
 "N reports found" count; a lint fixture keeps its lint acceptance, since the
 command exits 0.
 
-The case corpus keeps no retirement or pending table: every `.case` under
+The case corpus keeps no skip or pending table: every `.case` under
 `Tests/Cases` is active, and the user-Rust interoperability acceptance cases
 report their own verdicts like any other case. Rust performance peers and
 historical fixture provenance are not Jet implementation dependencies.

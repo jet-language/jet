@@ -15,13 +15,13 @@ pkg_to_manifest: fn(facts: PackageFacts, raw: String) -> Manifest ManifestError!
         if !pkg_validate_dependency_name(name) && !is_clib {
             return Err(pkg_bad_dep_error(name, "dependency names must be one safe path component without `/`, `\\`, or `:`"))
         }
-        if is_clib -> next
+        if is_clib { skip }
         spec: if facts.deps[name] == {
-            .Foreign(language, reference) -> DepSpec.Foreign{language: language, reference: reference}
-            .Version(version) -> DepSpec.Registry(version)
+            .Foreign(language, reference) -> DepSpec.Foreign{language: language.copy(), reference: reference.copy()}
+            .Version(version) -> DepSpec.Registry(version.copy())
             // copy: `selector` is a payload of read parameter `facts`, which keeps the original; field `selector` of the new DepSpec.Git owns this one
-            .Git(url, selector) -> DepSpec.Git{url: url, selector: selector.copy()}
-            .Provider(provider, target) -> pkg_provider_dep_spec(name, provider, target)
+            .Git(url, selector) -> DepSpec.Git{url: url.copy(), selector: selector.copy()}
+            .Provider(provider, target) -> pkg_provider_dep_spec(name, provider, target)!
             .CLib(_) -> {
                 return Err(pkg_bad_dep_error(name, "native C links are not Jet packages"))
             }
@@ -31,22 +31,22 @@ pkg_to_manifest: fn(facts: PackageFacts, raw: String) -> Manifest ManifestError!
     Ok(
         Manifest{
             package: PackageMeta{
-                name: facts.name,
-                version: facts.version ?? "",
-                edition: facts.edition,
-                jet_constraint: facts.jet,
-                description: facts.description,
-                license: facts.license,
-                repository: facts.repository,
-                layer: facts.layer,
-                allocator: facts.allocator,
+                name: facts.name.copy(),
+                version: facts.version.copy() ?? "",
+                edition: facts.edition.copy(),
+                jet_constraint: facts.jet.copy(),
+                description: facts.description.copy(),
+                license: facts.license.copy(),
+                repository: facts.repository.copy(),
+                layer: facts.layer.copy(),
+                allocator: facts.allocator.copy(),
             },
-            policy: facts.policy,
-            authority: facts.authority,
-            boundaries: facts.boundaries,
+            policy: facts.policy.copy(),
+            authority: facts.authority.copy(),
+            boundaries: facts.boundaries.copy(),
             dependencies: dependencies,
             dependencies_rust: [String:String]{},
-            raw: raw,
+            raw: raw.copy(),
         },
     )
 }
@@ -55,7 +55,7 @@ pkg_to_manifest: fn(facts: PackageFacts, raw: String) -> Manifest ManifestError!
 // rev; every other provider is refused for a Jet library dependency.
 pkg_provider_dep_spec: fn(name: String, provider: RefSource, target: String) -> DepSpec ManifestError! {
     if provider == {
-        .Path -> Ok(DepSpec.Path{path: target})
+        .Path -> Ok(DepSpec.Path{path: target.copy()})
         .Github -> {
             parts: target.cut_last("/") ?? return Err(pkg_bad_dep_error(name, "an `owner/repo/rev@github` dependency needs a pinned rev as its last segment; use the inline `{{ git: \"...\", branch/tag: \"...\" }}` form to track a moving branch or tag"))
             Ok(DepSpec.Git{url: "https://github.com/{parts.before}", selector: GitSelector.Rev(parts.after)})
@@ -64,11 +64,11 @@ pkg_provider_dep_spec: fn(name: String, provider: RefSource, target: String) -> 
     }
 }
 
-pkg_bad_dep_error: fn(name: String, why: String) -> ManifestError Never! {
+pkg_bad_dep_error: fn(name: String, why: String) -> ManifestError {
     ManifestError{diagnostic: pkg_bad_dep_shape(name, why)}
 }
 
-pkg_bad_dep_shape: fn(name: String, why: String) -> Diagnostic Never! {
+pkg_bad_dep_shape: fn(name: String, why: String) -> Diagnostic {
     diagnostic_from_registry(
         "E1215",
         None,
@@ -79,8 +79,8 @@ pkg_bad_dep_shape: fn(name: String, why: String) -> Diagnostic Never! {
 }
 
 // The canonical `package.jet` template for `jet new`.
-pkg_new_template: fn(name: String, annotated: Bool) -> String Never! {
-    head: "name: \"{name}\"\nversion: \"0.1.0\"\njet: \"{JET_VERSION}\"\ndescription: \"\"\nlicense: \"MIT OR Apache-2.0\"\nrepository: \"\"\nauthority: {{ allow: [IO, Mem.Alloc] }}\n\n"
+pkg_new_template: fn(name: String, annotated: Bool) -> String {
+    head: "name: \"{name}\"\nversion: \"0.1.0\"\njet: \"{JET_VERSION}\"\ndescription: \"\"\nlicense: \"MIT OR Apache-2.0\"\nrepository: \"\"\nauthority: {{ allow: [IO] }}\n\n"
     if annotated {
         return "{head}// Jet package dependencies:\n// deps: {{\n//     helpers:  ../helpers,\n//     parsekit: {{ git: \"https://github.com/acme/parsekit\", tag: \"v0.4.1\" }},\n// }}\n"
     }

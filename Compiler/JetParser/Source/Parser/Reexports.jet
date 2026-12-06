@@ -19,30 +19,36 @@
 // alias, a constant). A type name re-exports through the alias rule
 // (`Point: geo.Point`). A dotted path in parentheses still re-exports, and
 // the parse refuses the parentheses (parser_report_parenthesized_reexport).
-use jet_foundation.[ConstDef, Expr, ImportDecl, ImportKind, ImportedItem, Item, Span, TextEdit, expr_span, member_import_local]
+use jet_lexer.[TokenTables, token_name_text, token_intern_name]
+use jet_foundation.[ConstDef, ImportDecl, ImportKind, ImportedItem, Item, Span, TextEdit, member_import_local, ExprNode, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_span, ASTTables, ast_expr_paren, name_empty, ast_name_text]
 
 // `name: (core.math.sqrt)`: a re-export target written in parentheses, with
 // the edit that drops them. The line still re-exports (parser_reexport_import),
 // so this is its one error.
 parser_report_parenthesized_reexport: fn(state: ^JetParserState, definition: ConstDef) -[]> {
-    if definition.mutable || definition.is_comptime || definition.markers.len() > 0 || !parser_reexport_value_word(definition.name) {
+    if definition.mutable || definition.is_comptime || definition.markers.len() > 0 || !parser_reexport_value_word(parser_name_text(state, definition.name)) {
         return
     }
-    if definition.value == .Paren(inner, span, _) && inner == .Field(_, _, _, _) {
-        path: parser_reexport_target(inner, [ImportDecl]{}, false) ?? return
-        parser_add_error_code_edit(state, "E0003", span, "a re-export's target is written in parentheses", "a re-export names its target as a bare path; in parentheses the line is a constant, and a constant holds a value, not a function or a module", "drop the parentheses: `{definition.name}: {path}`", TextEdit{span: span, new_text: path})
+    if ast_expr_kind(state.ast[0], definition.value) == .Paren {
+        paren_view: ast_expr_paren(state.ast[0], definition.value)
+        inner: paren_view.value
+        span: paren_view.span
+        if ast_expr_kind(state.ast[0], inner) == .Field {
+            path: parser_reexport_target(state.tables[0], state.ast[0], inner, [ImportDecl]{}, false) ?? return
+            parser_add_error_code_edit(^state, "E0003", span, "a re-export's target is written in parentheses", "a re-export names its target as a bare path; in parentheses the line is a constant, and a constant holds a value, not a function or a module", "drop the parentheses: `{parser_name_text(state, definition.name)}: {path}`", TextEdit{span: span, new_text: path})
+        }
     }
 }
 
 // Fast chunk-local check: whether `items` holds any plain lowercase immutable
 // constant binding that could re-export a path or import.
-parser_has_reexport_candidate: fn(items: [Item]) -> Bool Never! {
+parser_has_reexport_candidate: fn(tok_tables: TokenTables, items: [Item]) -> Bool {
     loop item in items {
         if item == .Const(definition) {
             if definition.mutable || definition.is_comptime || definition.is_persist || definition.ty != None || definition.meta != None || definition.ct != None || definition.attrs.len() > 0 || definition.markers.len() > 0 {
-                next
+                skip
             }
-            if parser_reexport_value_word(definition.name) -> return true
+            if parser_reexport_value_word(token_name_text(tok_tables, definition.name)) { return true }
         }
     }
     false
@@ -50,23 +56,23 @@ parser_has_reexport_candidate: fn(items: [Item]) -> Bool Never! {
 
 // `items` with each re-exporting binding moved out, as a public import, to
 // the end of `imports`; the items as they are when none re-exports.
-parser_reexport_declarations: fn(items: ^^[Item], imports: ^[ImportDecl]) -> [Item] Never! {
+parser_reexport_declarations: fn(tok_tables: ^TokenTables, tables: ASTTables, items: ^^[Item], imports: ^[ImportDecl]) -> [Item] {
     ^found: false
     loop item in items {
         if item == .Const(definition) {
-            if parser_reexport_import(definition, imports) != None {
+            if parser_reexport_import(^tok_tables, tables, definition, imports) != None {
                 found = true
                 break
             }
         }
     }
-    if !found -> return items.move()
+    if !found { return items.move() }
     ^kept: [Item]{}
     loop item in items.move() {
         if item == .Const(definition) {
-            if parser_reexport_import(definition, imports) == .Val(import) {
+            if parser_reexport_import(^tok_tables, tables, definition, imports) == .Val(import) {
                 imports.push(import)
-                next
+                skip
             }
         }
         kept.push(item)
@@ -81,43 +87,57 @@ parser_reexport_declarations: fn(items: ^^[Item], imports: ^[ImportDecl]) -> [It
 // through a module beside it in the same file too. A dotted target written
 // in parentheses, which the constant parse refuses (parser_parse_const),
 // still re-exports, so that refusal is the line's one error.
-parser_reexport_import: fn(definition: ConstDef, imports: [ImportDecl]) -> ImportDecl? Never! {
+parser_reexport_import: fn(tok_tables: ^TokenTables, tables: ASTTables, definition: ConstDef, imports: [ImportDecl]) -> ImportDecl? {
     if definition.mutable || definition.is_comptime || definition.is_persist || definition.ty != None || definition.meta != None || definition.ct != None || definition.attrs.len() > 0 || definition.markers.len() > 0 {
         return None
     }
-    if !parser_reexport_value_word(definition.name) -> return None
-    if definition.value == .Paren(inner, _, _) && inner == .Field(_, _, _, _) {
-        return parser_reexport_path_import(definition, inner, imports)
+    if !parser_reexport_value_word(token_name_text(tok_tables, definition.name)) { return None }
+    if ast_expr_kind(tables, definition.value) == .Paren {
+        paren_view: ast_expr_paren(tables, definition.value)
+        inner: paren_view.value
+        if ast_expr_kind(tables, inner) == .Field {
+            return parser_reexport_path_import(^tok_tables, tables, definition, inner, imports)
+        }
     }
-    file: parser_reexport_file(definition.value, imports)
+    file: parser_reexport_file(tok_tables, tables, definition.value, imports)
     if file == .Val(path) {
-        return Val(ImportDecl{kind: ImportKind.File{path: path, span: expr_span(definition.value)}, alias: definition.name, alias_span: definition.name_span, span: parser_cover(definition.span, expr_span(definition.value)), item_spans: [Span]{}, local_spans: [Span]{}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, inline_version: None})
+        return Val(ImportDecl{kind: ImportKind.File{path: token_intern_name(^tok_tables, path), span: ast_expr_span(tables, definition.value)}, alias: definition.name, alias_span: definition.name_span, span: parser_cover(definition.span, ast_expr_span(tables, definition.value)), item_spans: [Span]{}, local_spans: [Span]{}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, inline_version: None})
     }
-    parser_reexport_path_import(definition, definition.value, imports)
+    parser_reexport_path_import(^tok_tables, tables, definition, definition.value, imports)
 }
 
 // The import re-exporting binding `definition` means when its target is the
 // bare path `value`, or None when `value` is no such path.
-parser_reexport_path_import: fn(definition: ConstDef, value: Expr, imports: [ImportDecl]) -[]> ImportDecl? {
-    target: parser_reexport_target(value, imports, true) ?? return None
-    path: parser_cover(parser_reexport_head_span(value), expr_span(value))
+parser_reexport_path_import: fn(tok_tables: ^TokenTables, tables: ASTTables, definition: ConstDef, value: ExprNode, imports: [ImportDecl]) -[]> ImportDecl? {
+    target: parser_reexport_target(tok_tables, tables, value, imports, true) ?? return None
+    path: parser_cover(parser_reexport_head_span(tables, value), ast_expr_span(tables, value))
     span: parser_cover(definition.span, path)
-    if value == .Field(base, member, member_span, _) && base == .Ident(head, head_span, _) && member == definition.name {
-        bound: parser_reexport_bound(head, imports) ?? ""
-        if bound == "" || bound == head {
-            return Val(ImportDecl{kind: ImportKind.Unqualified{module_alias: head, module_alias_span: head_span, items: [ImportedItem]{ImportedItem{original: member, alias: None}}, items_span: member_span, span: span}, alias: definition.name, alias_span: definition.name_span, span: span, item_spans: [Span]{member_span}, local_spans: [Span]{definition.name_span}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, inline_version: None})
+    if ast_expr_kind(tables, value) == .Field {
+        field_view: ast_expr_field(tables, value)
+        member: field_view.member
+        member_span: field_view.span
+        if ast_expr_kind(tables, field_view.base) == .Ident && member == definition.name {
+            base_view: ast_expr_ident(tables, field_view.base)
+            head: base_view.name
+            head_span: base_view.span
+            bound: parser_reexport_bound(tok_tables, token_name_text(tok_tables, head), imports) ?? ""
+            if bound == "" || bound == token_name_text(tok_tables, head) {
+                return Val(ImportDecl{kind: ImportKind.Unqualified{module_alias: head, module_alias_span: head_span, items: [ImportedItem]{ImportedItem{original: member, alias: name_empty()}}, items_span: member_span, span: span}, alias: definition.name, alias_span: definition.name_span, span: span, item_spans: [Span]{member_span}, local_spans: [Span]{definition.name_span}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, inline_version: None})
+            }
         }
     }
-    ImportDecl{kind: ImportKind.Module{name: target, span: path}, alias: definition.name, alias_span: definition.name_span, span: span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, inline_version: None}
+    ImportDecl{kind: ImportKind.Module{name: token_intern_name(^tok_tables, target), span: path}, alias: definition.name, alias_span: definition.name_span, span: span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, inline_version: None}
 }
 
 // The file a one-word `value` names through a file `use` row of `imports`,
 // or None.
-parser_reexport_file: fn(value: Expr, imports: [ImportDecl]) -> String? Never! {
-    if value == .Ident(name, _, _) {
+parser_reexport_file: fn(tok_tables: TokenTables, tables: ASTTables, value: ExprNode, imports: [ImportDecl]) -> String? {
+    if ast_expr_kind(tables, value) == .Ident {
+        ident_view: ast_expr_ident(tables, value)
+        name: ident_view.name
         loop import in imports {
-            if import.comptime_span != None || import.alias != name -> next
-            if import.kind == .File(path, _) -> return Val("{path}")
+            if import.comptime_span != None || import.alias != name { skip }
+            if import.kind == .File(path, _) { return Val(token_name_text(tok_tables, path)) }
         }
     }
     None
@@ -125,24 +145,32 @@ parser_reexport_file: fn(value: Expr, imports: [ImportDecl]) -> String? Never! {
 
 // The span of the first word of the path `value`; a field's own span is its
 // member's.
-parser_reexport_head_span: fn(value: Expr) -> Span Never! {
-    if value == .Field(base, _, _, _) -> return parser_reexport_head_span(base)
-    expr_span(value)
+parser_reexport_head_span: fn(tables: ASTTables, value: ExprNode) -> Span {
+    if ast_expr_kind(tables, value) == .Field {
+        field_view: ast_expr_field(tables, value)
+        return parser_reexport_head_span(tables, field_view.base)
+    }
+    ast_expr_span(tables, value)
 }
 
 // The dotted path `value` re-exports, its head replaced by what a `use` of
 // the body binds it to; None when `value` is not a bare path of value names,
 // or is one word (`whole`) that no `use` binds.
-parser_reexport_target: fn(value: Expr, imports: [ImportDecl], whole: Bool) -> String? Never! {
-    if value == .Ident(name, _, _) {
-        if !parser_reexport_value_word(name) -> return None
-        bound: parser_reexport_bound(name, imports)
-        if bound != None || whole -> return bound
-        return Val("{name}")
+parser_reexport_target: fn(tok_tables: TokenTables, tables: ASTTables, value: ExprNode, imports: [ImportDecl], whole: Bool) -> String? {
+    if ast_expr_kind(tables, value) == .Ident {
+        ident_view: ast_expr_ident(tables, value)
+        name: token_name_text(tok_tables, ident_view.name)
+        if !parser_reexport_value_word(name) { return None }
+        bound: parser_reexport_bound(tok_tables, name, imports)
+        if bound != None || whole { return bound }
+        return Val(name)
     }
-    if value == .Field(base, member, _, _) {
-        if !parser_reexport_value_word(member) -> return None
-        head: parser_reexport_target(base, imports, false) ?? return None
+    if ast_expr_kind(tables, value) == .Field {
+        field_view: ast_expr_field(tables, value)
+        base: field_view.base
+        member: token_name_text(tok_tables, field_view.member)
+        if !parser_reexport_value_word(member) { return None }
+        head: parser_reexport_target(tok_tables, tables, base, imports, false) ?? return None
         return Val("{head}.{member}")
     }
     None
@@ -151,16 +179,18 @@ parser_reexport_target: fn(value: Expr, imports: [ImportDecl], whole: Bool) -> S
 // The path the word `name` stands for through a `use` row of `imports`, or
 // None when no row binds it. A build-only row binds nothing a member can
 // name, and a file row has no path to name.
-parser_reexport_bound: fn(name: String, imports: [ImportDecl]) -> String? Never! {
+parser_reexport_bound: fn(tok_tables: TokenTables, name: String, imports: [ImportDecl]) -> String? {
     loop import in imports {
-        if import.comptime_span != None -> next
+        if import.comptime_span != None { skip }
         if import.kind == .Module(path, _) {
-            if import.alias == name -> return Val("{path}")
+            if token_name_text(tok_tables, import.alias) == name { return Val(token_name_text(tok_tables, path)) }
         }
         if import.kind == .Unqualified(module_alias, _, items, _, _) {
             loop item in items {
-                if member_import_local(item.original, item.alias) == name {
-                    return Val("{module_alias}.{item.original}")
+                orig: token_name_text(tok_tables, item.original)
+                al: if item.alias == name_empty() { None } else { Val(token_name_text(tok_tables, item.alias)) }
+                if member_import_local(orig, al) == name {
+                    return Val("{token_name_text(tok_tables, module_alias)}.{orig}")
                 }
             }
         }
@@ -170,9 +200,8 @@ parser_reexport_bound: fn(name: String, imports: [ImportDecl]) -> String? Never!
 
 // A value name: it starts with a lowercase letter, or with one `_` before
 // one (a soft-public `_preview`).
-parser_reexport_value_word: fn(word: String) -> Bool Never! {
+parser_reexport_value_word: fn(word: String) -> Bool {
     bytes: word.bytes()
-    ^first: 0
-    if bytes.len() > 1 && bytes[0] == 95 -> first = 1
+    first: if bytes.len() > 1 && bytes[0] == 95 { 1 } else { 0 }
     bytes.len() > first && bytes[first] >= 97 && bytes[first] <= 122
 }

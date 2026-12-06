@@ -1,0 +1,146 @@
+use {
+    files: core.files
+    gz: core.compress.gzip
+    zs: core.compress.zstd
+}
+
+zs_err_tag: fn(e: zs.ZstdFileError) -> String {
+    if e == {
+        .Malformed -> "Malformed"
+        .Unsupported -> "Unsupported"
+        .Checksum -> "Checksum"
+        .Read -> "Read"
+        .Write -> "Write"
+    }
+}
+
+gz_err_tag: fn(e: gz.GzipFileError) -> String {
+    if e == {
+        .Malformed -> "Malformed"
+        .Checksum -> "Checksum"
+        .Unsupported -> "Unsupported"
+        .Read -> "Read"
+        .Write -> "Write"
+    }
+}
+
+stream_decode_zstd: fn(data: [U8]) -> [U8] zs.ZstdFileError! {
+    ^dec: zs.decoder()
+    ^out: [U8]{}
+    ^pos: 0
+    loop pos < data.len() {
+        stop: if pos + 137 < data.len() { pos + 137 } else { data.len() }
+        ^chunk: [U8]{}
+        loop i in pos..<stop { chunk.push(data[i]) }
+        dec.feed(chunk)
+        pos = stop
+        loop {
+            part: dec.read_bytes(1024)!
+            if part.len() == 0 { break }
+            loop b in part { out.push(b) }
+        }
+    }
+    dec.finish()!
+    loop {
+        part: dec.read_bytes(1024)!
+        if part.len() == 0 { break }
+        loop b in part { out.push(b) }
+    }
+    Ok(out)
+}
+
+zs_err_of: fn(data: [U8]) -> String {
+    _: zs.decompress(data) !! return zs_err_tag(err)
+    "none"
+}
+
+gz_err_of: fn(data: [U8]) -> String {
+    _: gz.decompress(data) !! return gz_err_tag(err)
+    "none"
+}
+
+run: fn() {
+    raw: files.read_bytes("sample.txt") !! {
+        print("read sample failed")
+        return
+    }
+    l1: files.read_bytes("sample.l1.zst") !! {
+        print("read l1 failed")
+        return
+    }
+    l3: files.read_bytes("sample.l3.zst") !! {
+        print("read l3 failed")
+        return
+    }
+    l19: files.read_bytes("sample.l19.zst") !! {
+        print("read l19 failed")
+        return
+    }
+    l22: files.read_bytes("sample.l22.zst") !! {
+        print("read l22 failed")
+        return
+    }
+
+    // 1. Reference-tool .zst fixtures at levels 1, 3, 19, and 22 (whole + streaming).
+    d1: zs.decompress(l1) !! [U8]{}
+    d3: zs.decompress(l3) !! [U8]{}
+    d19: zs.decompress(l19) !! [U8]{}
+    d22: zs.decompress(l22) !! [U8]{}
+    s22: stream_decode_zstd(l22) !! [U8]{}
+    print("zstd levels: l1={d1 == raw} l3={d3 == raw} l19={d19 == raw} l22={d22 == raw} stream22={s22 == raw}")
+
+    // 2. RFC 8878 test frames: skippable + RLE + raw concatenated frames.
+    // Skippable frame (magic 0x184D2A50, 3-byte payload) + RLE frame (4 x 'A') + raw frame ("BC").
+    rfc_frames: [U8]{
+        0x50, 0x2A, 0x4D, 0x18, 3, 0, 0, 0, 9, 8, 7,
+        0x28, 0xB5, 0x2F, 0xFD, 0x20, 4, 0x23, 0x00, 0x00, 65,
+        0x28, 0xB5, 0x2F, 0xFD, 0x20, 2, 0x11, 0x00, 0x00, 66, 67,
+    }
+    rfc_dec: zs.decompress(rfc_frames) !! [U8]{}
+    rfc_expected: [U8]{65, 65, 65, 65, 66, 67}
+    print("zstd rfc_frames: {rfc_dec == rfc_expected}")
+
+    // 3. Window-cap (> 128 MiB), dictionary, and content-checksum typed errors.
+    // Non-single-segment frame with Window_Descriptor = 0xFF (window > 128 MiB).
+    huge_win: [U8]{0x28, 0xB5, 0x2F, 0xFD, 0x00, 0xFF, 0x01, 0x00, 0x00}
+    win_err: zs_err_of(huge_win)
+
+    // Frame with Dictionary_ID_Flag = 1 (1-byte dictionary ID = 42).
+    dict_frame: [U8]{0x28, 0xB5, 0x2F, 0xFD, 0x21, 42, 0, 0x01, 0x00, 0x00}
+    dict_err: zs_err_of(dict_frame)
+
+    // Corrupt trailing 4-byte content checksum on reference l3 frame (zstd writes checksum by default).
+    ^bad_ck: [U8]{}
+    loop b in l3 { bad_ck.push(b) }
+    bad_ck[bad_ck.len() - 1] = bad_ck[bad_ck.len() - 1] ~ U8{1}
+    ck_err: zs_err_of(bad_ck)
+
+    print("zstd errors: window={win_err} dict={dict_err} checksum={ck_err}")
+
+    // 4. Multi-member gzip decode + per-member CRC-32 and ISIZE typed errors.
+    p1: "first gzip member payload\n".bytes()
+    p2: "second gzip member payload\n".bytes()
+    m1: gz.compress(p1) !! [U8]{}
+    m2: gz.compress(p2) !! [U8]{}
+    ^combined: [U8]{}
+    loop b in m1 { combined.push(b) }
+    loop b in m2 { combined.push(b) }
+    ^expected_gz: [U8]{}
+    loop b in p1 { expected_gz.push(b) }
+    loop b in p2 { expected_gz.push(b) }
+    gz_multi: gz.decompress(combined) !! [U8]{}
+
+    // Corrupt member-2 CRC-32 (8 bytes from end).
+    ^bad_crc: [U8]{}
+    loop b in combined { bad_crc.push(b) }
+    bad_crc[bad_crc.len() - 8] = bad_crc[bad_crc.len() - 8] ~ U8{1}
+    crc_err: gz_err_of(bad_crc)
+
+    // Corrupt member-2 ISIZE (4 bytes from end).
+    ^bad_isize: [U8]{}
+    loop b in combined { bad_isize.push(b) }
+    bad_isize[bad_isize.len() - 4] = bad_isize[bad_isize.len() - 4] ~ U8{1}
+    isize_err: gz_err_of(bad_isize)
+
+    print("gzip multi: ok={gz_multi == expected_gz} crc={crc_err} isize={isize_err}")
+}

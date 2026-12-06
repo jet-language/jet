@@ -1,170 +1,200 @@
 // generic-instance/inline-module display paths, reused from
 // origin/port/compiler CheckProgram.jet. Identity paths remain untouched.
-use jet_foundation.[NameFacts, NameDisplayPath, Item, Func, CodeModule, Diagnostic, DiagnosticLabel, ModuleID, Span, DIAGNOSTIC_ERROR]
+use jet_foundation.[ast_module_is_code, ModuleDef, DIAGNOSTIC_ERROR, Diagnostic, DiagnosticLabel, Func, Item, ModuleID, NameDisplayPath, NameFacts, NameTable, Span, name_column, name_column_get, name_column_set, name_column_table, ast_name_text]
 
-sema_name_strip_prefix: fn(name: String, prefix: String) -> String Never! {
-    if !name.starts_with(prefix) -> return name.copy()
+sema_name_strip_prefix: fn(name: String, prefix: String) -> String {
+    if !name.starts_with(prefix) { return name.copy() }
     name.slice(prefix.len(), name.len())
 }
 
-sema_name_display_add: fn(facts: ^NameFacts, module_index: Int, module_alias: String, internal: String, display: String) Never! {
-    facts.display_paths.push(NameDisplayPath{module_index: module_index, internal_path: "{module_alias}.{internal}", display_path: display})
+sema_name_display_add: fn(facts: ^NameFacts, module_index: Int, module_alias: String, internal: String, display: String) {
+    facts.display_paths.push(NameDisplayPath{module_index: module_index, internal_path: "{module_alias}.{internal}", display_path: display.copy()})
 }
 
-sema_name_display_methods: fn(facts: ^NameFacts, module_index: Int, module_alias: String, internal: String, display: String, methods: [Func]) Never! {
+sema_name_display_methods: fn(ast_names: NameTable, facts: ^NameFacts, module_index: Int, module_alias: String, internal: String, display: String, methods: [Func]) {
     loop method in methods {
-        sema_name_display_add(facts, module_index, module_alias, "{internal}.{method.name}", "{display}.{method.name}")
+        sema_name_display_add(^facts, module_index, module_alias, "{internal}.{ast_name_text(ast_names, method.name)}", "{display}.{ast_name_text(ast_names, method.name)}")
     }
 }
 
-sema_name_display_item: fn(facts: ^NameFacts, module_index: Int, module_alias: String, scope: String, internal_prefix: String, display_prefix: String, item: Item) Never! {
+sema_name_display_item: fn(ast_names: NameTable, facts: ^NameFacts, module_index: Int, module_alias: String, scope: String, internal_prefix: String, display_prefix: String, item: Item) {
     type_prefix: sema_inline_type_prefix(scope)
     value_prefix: sema_genmod_value_name(scope, "")
     if item == {
         .Struct(definition) -> {
-            internal: sema_name_scoped(internal_prefix, definition.name)
-            display: "{display_prefix}.{sema_name_strip_prefix(definition.name, type_prefix)}"
-            sema_name_display_add(facts, module_index, module_alias, internal, display)
+            internal: sema_name_scoped(internal_prefix, ast_name_text(ast_names, definition.name))
+            display: "{display_prefix}.{sema_name_strip_prefix(ast_name_text(ast_names, definition.name), type_prefix)}"
+            sema_name_display_add(^facts, module_index, module_alias, internal, display)
             loop field in definition.fields {
-                sema_name_display_add(facts, module_index, module_alias, "{internal}.{field.name}", "{display}.{field.name}")
+                sema_name_display_add(^facts, module_index, module_alias, "{internal}.{ast_name_text(ast_names, field.name)}", "{display}.{ast_name_text(ast_names, field.name)}")
             }
-            sema_name_display_methods(facts, module_index, module_alias, internal, display, definition.methods)
+            sema_name_display_methods(ast_names, ^facts, module_index, module_alias, internal, display, definition.methods)
             loop implementation in definition.trait_impls {
-                sema_name_display_methods(facts, module_index, module_alias, internal, display, implementation.methods)
+                sema_name_display_methods(ast_names, ^facts, module_index, module_alias, internal, display, implementation.methods)
             }
         }
         .Enum(definition) -> {
-            internal: sema_name_scoped(internal_prefix, definition.name)
-            display: "{display_prefix}.{sema_name_strip_prefix(definition.name, type_prefix)}"
-            sema_name_display_add(facts, module_index, module_alias, internal, display)
+            internal: sema_name_scoped(internal_prefix, ast_name_text(ast_names, definition.name))
+            display: "{display_prefix}.{sema_name_strip_prefix(ast_name_text(ast_names, definition.name), type_prefix)}"
+            sema_name_display_add(^facts, module_index, module_alias, internal, display)
             loop variant in definition.variants {
-                sema_name_display_add(facts, module_index, module_alias, "{internal}.{variant.name}", "{display}.{variant.name}")
+                sema_name_display_add(^facts, module_index, module_alias, "{internal}.{ast_name_text(ast_names, variant.name)}", "{display}.{ast_name_text(ast_names, variant.name)}")
             }
-            sema_name_display_methods(facts, module_index, module_alias, internal, display, definition.methods)
+            sema_name_display_methods(ast_names, ^facts, module_index, module_alias, internal, display, definition.methods)
             loop implementation in definition.trait_impls {
-                sema_name_display_methods(facts, module_index, module_alias, internal, display, implementation.methods)
+                sema_name_display_methods(ast_names, ^facts, module_index, module_alias, internal, display, implementation.methods)
             }
         }
         .Trait(definition) -> {
-            internal: sema_name_scoped(internal_prefix, definition.name)
-            display: "{display_prefix}.{sema_name_strip_prefix(definition.name, type_prefix)}"
-            sema_name_display_add(facts, module_index, module_alias, internal, display)
+            internal: sema_name_scoped(internal_prefix, ast_name_text(ast_names, definition.name))
+            display: "{display_prefix}.{sema_name_strip_prefix(ast_name_text(ast_names, definition.name), type_prefix)}"
+            sema_name_display_add(^facts, module_index, module_alias, internal, display)
             loop method in definition.methods {
-                sema_name_display_add(facts, module_index, module_alias, "{internal}.{method.name}", "{display}.{method.name}")
+                sema_name_display_add(^facts, module_index, module_alias, "{internal}.{ast_name_text(ast_names, method.name)}", "{display}.{ast_name_text(ast_names, method.name)}")
             }
         }
         .Tag(definition) -> {
-            sema_name_display_add(facts, module_index, module_alias, sema_name_scoped(internal_prefix, definition.name), "{display_prefix}.{sema_name_strip_prefix(definition.name, type_prefix)}")
+            sema_name_display_add(^facts, module_index, module_alias, sema_name_scoped(internal_prefix, ast_name_text(ast_names, definition.name)), "{display_prefix}.{sema_name_strip_prefix(ast_name_text(ast_names, definition.name), type_prefix)}")
         }
         .Const(definition) -> {
-            sema_name_display_add(facts, module_index, module_alias, sema_name_scoped(internal_prefix, definition.name), "{display_prefix}.{sema_name_strip_prefix(definition.name, value_prefix)}")
+            sema_name_display_add(^facts, module_index, module_alias, sema_name_scoped(internal_prefix, ast_name_text(ast_names, definition.name)), "{display_prefix}.{sema_name_strip_prefix(ast_name_text(ast_names, definition.name), value_prefix)}")
         }
         .Func(function) -> {
-            sema_name_display_add(facts, module_index, module_alias, sema_name_scoped(internal_prefix, function.name), "{display_prefix}.{function.name}")
+            sema_name_display_add(^facts, module_index, module_alias, sema_name_scoped(internal_prefix, ast_name_text(ast_names, function.name)), "{display_prefix}.{ast_name_text(ast_names, function.name)}")
         }
         .Impl(implementation) -> {
-            internal: sema_name_scoped(internal_prefix, implementation.type_name)
-            display: "{display_prefix}.{sema_name_strip_prefix(implementation.type_name, type_prefix)}"
-            sema_name_display_add(facts, module_index, module_alias, internal, display)
-            sema_name_display_methods(facts, module_index, module_alias, internal, display, implementation.methods)
+            internal: sema_name_scoped(internal_prefix, ast_name_text(ast_names, implementation.type_name))
+            display: "{display_prefix}.{sema_name_strip_prefix(ast_name_text(ast_names, implementation.type_name), type_prefix)}"
+            sema_name_display_add(^facts, module_index, module_alias, internal, display)
+            sema_name_display_methods(ast_names, ^facts, module_index, module_alias, internal, display, implementation.methods)
         }
-        .CodeModule(child) -> {
-            internal: sema_name_scoped(internal_prefix, child.name)
-            display: "{display_prefix}.{sema_name_strip_prefix(child.name, value_prefix)}"
-            sema_name_display_add(facts, module_index, module_alias, internal, display)
-            if child.body == .Val(body) {
-                loop nested in body {
-                    sema_name_display_item(facts, module_index, module_alias, child.name, internal, display, nested)
+        .Module(child) -> {
+            if ast_module_is_code(child) {
+                internal: sema_name_scoped(internal_prefix, ast_name_text(ast_names, child.name))
+                display: "{display_prefix}.{sema_name_strip_prefix(ast_name_text(ast_names, child.name), value_prefix)}"
+                sema_name_display_add(^facts, module_index, module_alias, internal, display)
+                if child.body == .Val(body) {
+                    loop nested in body {
+                        sema_name_display_item(ast_names, ^facts, module_index, module_alias, ast_name_text(ast_names, child.name), internal, display, nested)
+                    }
                 }
             }
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
 }
 
-sema_name_display_selected: fn(item: Item, type_prefix: String, value_prefix: String?) -> Bool Never! {
+sema_name_display_selected: fn(ast_names: NameTable, item: Item, type_prefix: String, value_prefix: String?) -> Bool {
     if item == {
-        .Struct(definition) -> definition.name.starts_with(type_prefix)
-        .Enum(definition) -> definition.name.starts_with(type_prefix)
-        .Trait(definition) -> definition.name.starts_with(type_prefix)
-        .Tag(definition) -> definition.name.starts_with(type_prefix)
-        .Impl(implementation) -> implementation.type_name.starts_with(type_prefix)
-        .Const(definition) -> if value_prefix == .Val(prefix) -> definition.name.starts_with(prefix) else -> false
-        .CodeModule(child) -> if value_prefix == .Val(prefix) -> child.name.starts_with(prefix) else -> false
-        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+        .Struct(definition) -> ast_name_text(ast_names, definition.name).starts_with(type_prefix)
+        .Enum(definition) -> ast_name_text(ast_names, definition.name).starts_with(type_prefix)
+        .Trait(definition) -> ast_name_text(ast_names, definition.name).starts_with(type_prefix)
+        .Tag(definition) -> ast_name_text(ast_names, definition.name).starts_with(type_prefix)
+        .Impl(implementation) -> ast_name_text(ast_names, implementation.type_name).starts_with(type_prefix)
+        .Const(definition) -> if value_prefix == .Val(prefix) { ast_name_text(ast_names, definition.name).starts_with(prefix) } else { false }
+        .Module(child) -> {
+            if {
+                ast_module_is_code(child) -> { if value_prefix == .Val(prefix) { ast_name_text(ast_names, child.name).starts_with(prefix) } else { false } }
+                else -> false
+            }
+        }
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> false
     }
 }
 
-sema_name_plain_display_paths: fn(facts: ^NameFacts, module_index: Int, module_alias: String, instance: CodeModule, source_path: String, display_path: String, items: [Item]) Never! {
+sema_name_plain_display_paths: fn(ast_names: NameTable, facts: ^NameFacts, module_index: Int, module_alias: String, instance: ModuleDef, source_path: String, display_path: String, items: [Item]) {
     scope: sema_inline_type_alias(source_path)
     type_prefix: sema_inline_type_prefix(scope)
     loop item in items {
-        if sema_name_display_selected(item, type_prefix, None) {
-            sema_name_display_item(facts, module_index, module_alias, scope, "", display_path, item)
+        if sema_name_display_selected(ast_names, item, type_prefix, None) {
+            sema_name_display_item(ast_names, ^facts, module_index, module_alias, scope, "", display_path, item)
         }
     }
     if instance.body == .Val(body) {
         loop item in body {
-            if item == .CodeModule(child) {
-                sema_name_plain_display_paths(facts, module_index, module_alias, child, "{source_path}.{child.name}", "{display_path}.{child.name}", items)
+            if item == .Module(child) && ast_module_is_code(child) {
+                sema_name_plain_display_paths(ast_names, ^facts, module_index, module_alias, child, "{source_path}.{ast_name_text(ast_names, child.name)}", "{display_path}.{ast_name_text(ast_names, child.name)}", items)
             }
         }
     }
 }
 
-sema_name_add_display_paths: fn(facts: ^NameFacts, module_index: Int, module_alias: String, items: [Item]) Never! {
+sema_name_add_display_paths: fn(ast_names: NameTable, facts: ^NameFacts, module_index: Int, module_alias: String, items: [Item]) {
     loop item in items {
-        if item == .CodeModule(instance) {
+        if item == .Module(instance) && ast_module_is_code(instance) {
             if instance.instance_identity != None {
-                sema_name_display_add(facts, module_index, module_alias, instance.name, instance.name)
+                sema_name_display_add(^facts, module_index, module_alias, ast_name_text(ast_names, instance.name), ast_name_text(ast_names, instance.name))
                 if instance.body == .Val(body) {
                     loop nested in body {
-                        sema_name_display_item(facts, module_index, module_alias, instance.name, instance.name, instance.name, nested)
+                        sema_name_display_item(ast_names, ^facts, module_index, module_alias, ast_name_text(ast_names, instance.name), ast_name_text(ast_names, instance.name), ast_name_text(ast_names, instance.name), nested)
                     }
                 }
-                type_prefix: sema_inline_type_prefix(instance.name)
-                value_prefix: sema_genmod_value_name(instance.name, "")
+                type_prefix: sema_inline_type_prefix(ast_name_text(ast_names, instance.name))
+                value_prefix: sema_genmod_value_name(ast_name_text(ast_names, instance.name), "")
                 loop lifted in items {
-                    if sema_name_display_selected(lifted, type_prefix, Val(value_prefix)) {
-                        sema_name_display_item(facts, module_index, module_alias, instance.name, "", instance.name, lifted)
+                    if sema_name_display_selected(ast_names, lifted, type_prefix, Val(value_prefix)) {
+                        sema_name_display_item(ast_names, ^facts, module_index, module_alias, ast_name_text(ast_names, instance.name), "", ast_name_text(ast_names, instance.name), lifted)
                     }
                 }
             } else if instance.body != None {
-                sema_name_plain_display_paths(facts, module_index, module_alias, instance, instance.name, instance.name, items)
+                sema_name_plain_display_paths(ast_names, ^facts, module_index, module_alias, instance, ast_name_text(ast_names, instance.name), ast_name_text(ast_names, instance.name), items)
             }
         }
     }
+}
+
+// Source paths by generated name: `rows` binds a generated type name or a
+// lifted member identity to its row of `paths`.
+SemaNamePaths: struct {
+    names: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+    paths: [String]{[String]{}},
+}
+
+// Binds `name` to `path`, in place of a path bound to it before.
+sema_name_paths_set: fn(paths: ^SemaNamePaths, name: String, path: ^^String) {
+    if name_column_get(paths.names, paths.rows, name) == .Val(row) {
+        paths.paths[row] = path.move()
+        return
+    }
+    name_column_set(^paths.names, ^paths.rows, name, paths.paths.len())
+    paths.paths.push(^^path)
+}
+
+sema_name_paths_get: fn(paths: SemaNamePaths, name: String) -> String? {
+    row: name_column_get(paths.names, paths.rows, name) ?? return None
+    Val(paths.paths[row].copy())
 }
 
 // The file-level types `items` holds that a module spelled `display` lifted
 // under `scope`'s compiler-owned prefix, each keyed by its generated name
 // (`M3GeoPoint` -> `geo.Point`, sema_name_lifted_under).
-sema_name_lifted_type_paths: fn(items: [Item], scope: String, display: String, paths: ^[String:String]) Never! {
+sema_name_lifted_type_paths: fn(ast_names: NameTable, items: [Item], scope: String, display: String, paths: ^SemaNamePaths) {
     type_prefix: sema_inline_type_prefix(scope)
     loop item in items {
         ^name: ""
         if item == {
-            .Struct(definition) -> { name = definition.name }
-            .Enum(definition) -> { name = definition.name }
-            .Trait(definition) -> { name = definition.name }
-            .Tag(definition) -> { name = definition.name }
-            .Distinct(definition) -> { name = definition.name }
-            .TypeAlias(definition) -> name = definition.name
-            .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
-                next
+            .Struct(definition) -> { name = ast_name_text(ast_names, definition.name) }
+            .Enum(definition) -> { name = ast_name_text(ast_names, definition.name) }
+            .Trait(definition) -> { name = ast_name_text(ast_names, definition.name) }
+            .Tag(definition) -> { name = ast_name_text(ast_names, definition.name) }
+            .Distinct(definition) -> { name = ast_name_text(ast_names, definition.name) }
+            .TypeAlias(definition) -> name = ast_name_text(ast_names, definition.name)
+            .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {
+                skip
             }
         }
-        spelled: sema_name_lifted_under(name, type_prefix, display) ?? next
-        paths[name] = spelled
+        spelled: sema_name_lifted_under(name, type_prefix, display) ?? skip
+        sema_name_paths_set(^paths, name, spelled)
     }
 }
 
-sema_name_plain_type_paths: fn(code_module: CodeModule, source_path: String, items: [Item], paths: ^[String:String]) Never! {
-    sema_name_lifted_type_paths(items, sema_inline_type_alias(source_path), source_path, paths)
+sema_name_plain_type_paths: fn(ast_names: NameTable, code_module: ModuleDef, source_path: String, items: [Item], paths: ^SemaNamePaths) {
+    sema_name_lifted_type_paths(ast_names, items, sema_inline_type_alias(source_path), source_path, ^paths)
     if code_module.body == .Val(body) {
         loop item in body {
-            if item == .CodeModule(child) {
-                sema_name_plain_type_paths(child, "{source_path}.{child.name}", items, paths)
+            if item == .Module(child) && ast_module_is_code(child) {
+                sema_name_plain_type_paths(ast_names, child, "{source_path}.{ast_name_text(ast_names, child.name)}", items, ^paths)
             }
         }
     }
@@ -173,15 +203,15 @@ sema_name_plain_type_paths: fn(code_module: CodeModule, source_path: String, ite
 // Every lifted inline-module and generic-module-instance type of one
 // module's items, keyed by its generated name, the same projection
 // sema_name_add_display_paths records for tooling.
-sema_name_generated_type_paths: fn(items: [Item], paths: ^[String:String]) Never! {
+sema_name_generated_type_paths: fn(ast_names: NameTable, items: [Item], paths: ^SemaNamePaths) {
     loop item in items {
-        if item == .CodeModule(instance) {
+        if item == .Module(instance) && ast_module_is_code(instance) {
             if {
                 instance.instance_identity != None -> {
-                    sema_name_lifted_type_paths(items, instance.name, instance.name, paths)
+                    sema_name_lifted_type_paths(ast_names, items, ast_name_text(ast_names, instance.name), ast_name_text(ast_names, instance.name), ^paths)
                 }
                 instance.body != None -> {
-                    sema_name_plain_type_paths(instance, instance.name, items, paths)
+                    sema_name_plain_type_paths(ast_names, instance, ast_name_text(ast_names, instance.name), items, ^paths)
                 }
                 else -> {}
             }
@@ -194,25 +224,25 @@ sema_name_generated_type_paths: fn(items: [Item], paths: ^[String:String]) Never
 // (sema_name_add_item): a type lifted from an inline module or a
 // generic-module instance is its source path (`M3GeoPoint` ->
 // `app.geo.Point`), any other type `module.Name`.
-sema_name_type_path: fn(module_path: String, items: [Item], name: String) -> String Never! {
-    spelled: sema_name_lifted_spelling(items, name) ?? name
-    if module_path == "" -> return spelled
+sema_name_type_path: fn(ast_names: NameTable, module_path: String, items: [Item], name: String) -> String {
+    spelled: sema_name_lifted_spelling(ast_names, items, name) ?? name.copy()
+    if module_path == "" { return spelled }
     "{module_path}.{spelled}"
 }
 
 // The source path inside its module of the type `name` lifted from an inline
 // module or a generic-module instance (`M3GeoPoint` -> `geo.Point`), found the
 // way sema_name_generated_type_paths keys it; None for any other type.
-sema_name_lifted_spelling: fn(items: [Item], name: String) -> String? Never! {
+sema_name_lifted_spelling: fn(ast_names: NameTable, items: [Item], name: String) -> String? {
     bytes: name.bytes()
-    if !sema_name_generated_shape(bytes, 0, bytes.len()) -> return None
+    if !sema_name_generated_shape(bytes, 0, bytes.len()) { return None }
     loop item in items {
-        if item == .CodeModule(code_module) {
+        if item == .Module(code_module) && ast_module_is_code(code_module) {
             if code_module.instance_identity != None {
-                return sema_name_lifted_under(name, sema_inline_type_prefix(code_module.name), code_module.name) ?? next
+                return sema_name_lifted_under(name, sema_inline_type_prefix(ast_name_text(ast_names, code_module.name)), ast_name_text(ast_names, code_module.name)) ?? skip
             }
             if code_module.body != None {
-                return sema_name_plain_lifted(code_module, code_module.name, name) ?? next
+                return sema_name_plain_lifted(ast_names, code_module, ast_name_text(ast_names, code_module.name), name) ?? skip
             }
         }
     }
@@ -221,14 +251,14 @@ sema_name_lifted_spelling: fn(items: [Item], name: String) -> String? Never! {
 
 // `name`'s source path when the module `source_path` (or one nested in it)
 // lifted it (sema_name_plain_type_paths).
-sema_name_plain_lifted: fn(code_module: CodeModule, source_path: String, name: String) -> String? Never! {
+sema_name_plain_lifted: fn(ast_names: NameTable, code_module: ModuleDef, source_path: String, name: String) -> String? {
     found: sema_name_lifted_under(name, sema_inline_type_prefix(sema_inline_type_alias(source_path)), source_path)
-    if found != None -> return found
+    if found != None { return found }
     body: code_module.body ?? return None
     loop item in body {
-        if item == .CodeModule(child) {
-            nested: sema_name_plain_lifted(child, "{source_path}.{child.name}", name)
-            if nested != None -> return nested
+        if item == .Module(child) && ast_module_is_code(child) {
+            nested: sema_name_plain_lifted(ast_names, child, "{source_path}.{ast_name_text(ast_names, child.name)}", name)
+            if nested != None { return nested }
         }
     }
     None
@@ -237,30 +267,30 @@ sema_name_plain_lifted: fn(code_module: CodeModule, source_path: String, name: S
 // `display.Rest` when `name` is the compiler-owned `type_prefix` then `Rest`.
 // A remainder that starts with a digit belongs to a nested module's longer
 // prefix, which its own module claims.
-sema_name_lifted_under: fn(name: String, type_prefix: String, display: String) -> String? Never! {
+sema_name_lifted_under: fn(name: String, type_prefix: String, display: String) -> String? {
     prefix_end: type_prefix.bytes().len()
-    if !name.starts_with(type_prefix) || name.bytes().len() == prefix_end -> return None
+    if !name.starts_with(type_prefix) || name.bytes().len() == prefix_end { return None }
     first: Int{name.bytes()[prefix_end]}
-    if first >= 48 && first <= 57 -> return None
+    if first >= 48 && first <= 57 { return None }
     Val("{display}.{sema_name_strip_prefix(name, type_prefix)}")
 }
 
 // The leaf of the type `name` inside its module: a lifted type's own name
 // (`M3GeoPoint` -> `Point`), any other type its name.
-sema_name_type_leaf: fn(items: [Item], name: String) -> String Never! {
-    spelled: sema_name_lifted_spelling(items, name) ?? return name
-    if spelled.cut_last(".") == .Val(parts) -> return parts.after
+sema_name_type_leaf: fn(ast_names: NameTable, items: [Item], name: String) -> String {
+    spelled: sema_name_lifted_spelling(ast_names, items, name) ?? return name
+    if spelled.cut_last(".") == .Val(parts) { return parts.after }
     spelled
 }
 
 // The path of every module with a body in `items`' module tree (`outer`,
 // `outer.inner`), as the lifted member identities spell them.
-sema_name_module_paths: fn(items: [Item], prefix: String, paths: ^[String]) Never! {
+sema_name_module_paths: fn(ast_names: NameTable, items: [Item], prefix: String, paths: ^[String]) {
     loop item in items {
-        if item == .CodeModule(child) {
+        if item == .Module(child) && ast_module_is_code(child) {
             if child.body == .Val(body) {
-                path: if prefix == "" -> child.name.copy() else -> "{prefix}.{child.name}"
-                sema_name_module_paths(body, path, paths)
+                path: if prefix == "" { ast_name_text(ast_names, child.name) } else { "{prefix}.{ast_name_text(ast_names, child.name)}" }
+                sema_name_module_paths(ast_names, body, path, ^paths)
                 paths.push(path)
             }
         }
@@ -272,19 +302,19 @@ sema_name_module_paths: fn(items: [Item], prefix: String, paths: ^[String]) Neve
 // source path (`__jet_loud_dtotal` -> `loud.total`). The identity is matched
 // by re-encoding, never decoded: a module name such as `my_data` keeps its
 // underscores unescaped there, so decoding it would misread `_d` as `.`.
-sema_name_lifted_function_paths: fn(items: [Item], paths: ^[String:String]) Never! {
+sema_name_lifted_function_paths: fn(ast_names: NameTable, items: [Item], paths: ^SemaNamePaths) {
     ^modules: [String]{}
-    sema_name_module_paths(items, "", modules)
+    sema_name_module_paths(ast_names, items, "", ^modules)
     if modules.len() == 0 {
         return
     }
     loop item in items {
         if item == .Func(function) {
-            if !function.name.starts_with("__jet_") -> next
-            member: sema_inline_member_source_name(function.name)
+            if !ast_name_text(ast_names, function.name).starts_with("__jet_") { skip }
+            member: sema_inline_member_source_name(ast_name_text(ast_names, function.name))
             loop module_path in modules {
-                if sema_inline_member_name(module_path, member) == function.name {
-                    paths[function.name] = "{module_path}.{member}"
+                if sema_inline_member_name(module_path, member) == ast_name_text(ast_names, function.name) {
+                    sema_name_paths_set(^paths, ast_name_text(ast_names, function.name), "{module_path}.{member}")
                     break
                 }
             }
@@ -294,18 +324,18 @@ sema_name_lifted_function_paths: fn(items: [Item], paths: ^[String:String]) Neve
 
 // Whether the identifier at `bytes[start..<end]` has the shape of a
 // generated type name: `M` (after an optional `_`) and a digit.
-sema_name_generated_shape: fn(bytes: [U8], start: Int, end: Int) -> Bool Never! {
+sema_name_generated_shape: fn(bytes: [U8], start: Int, end: Int) -> Bool {
     ^at: start
-    if at >= end -> return false
-    if (Int{bytes[at]}) == 95 -> at += 1
-    if at + 1 >= end || (Int{bytes[at]}) != 77 -> return false
+    if at >= end { return false }
+    if (Int{bytes[at]}) == 95 { at += 1 }
+    if at + 1 >= end || (Int{bytes[at]}) != 77 { return false }
     digit: Int{bytes[at + 1]}
     digit >= 48 && digit <= 57
 }
 
 // `text` with every whole identifier that is a generated type name or a
 // lifted member identity replaced by its source path.
-sema_name_display_text: fn(text: String, paths: [String:String]) -> String Never! {
+sema_name_display_text: fn(text: String, paths: SemaNamePaths) -> String {
     bytes: text.bytes()
     ^out: ""
     ^copied: 0
@@ -314,7 +344,7 @@ sema_name_display_text: fn(text: String, paths: [String:String]) -> String Never
         code: Int{bytes[index]}
         if !sema_inline_is_alphanumeric(code) && code != 95 {
             index += 1
-            next
+            skip
         }
         start: index
         loop index < bytes.len() && (sema_inline_is_alphanumeric(Int{bytes[index]}) || Int{bytes[index]} == 95) {
@@ -323,40 +353,40 @@ sema_name_display_text: fn(text: String, paths: [String:String]) -> String Never
         generated: sema_name_generated_shape(bytes, start, index)
         // `__j`: only then can the word be a lifted member (`__jet_…`).
         lifted: !generated && index - start > 6 && Int{bytes[start]} == 95 && Int{bytes[start + 1]} == 95 && Int{bytes[start + 2]} == 106
-        if !generated && !lifted -> next
-        word: String.from_bytes(bytes[start..<index]) ?? next
-        display: paths.get(word) ?? ""
-        if display == "" || display == word -> next
-        out = "{out}{String.from_bytes(bytes[copied..<start]) ?? ""}{display}"
+        if !generated && !lifted { skip }
+        word: String.from_bytes(bytes[start..<index]) !! skip
+        display: sema_name_paths_get(paths, word) ?? ""
+        if display == "" || display == word { skip }
+        out = "{out}{String.from_bytes(bytes[copied..<start]) !! panic("sema_name_display_text: a cut at ASCII word boundaries of UTF-8 text is UTF-8")}{display}"
         copied = index
     }
-    if copied == 0 -> return text.copy()
-    "{out}{String.from_bytes(bytes[copied..<bytes.len()]) ?? ""}"
+    if copied == 0 { return text.copy() }
+    "{out}{String.from_bytes(bytes[copied..<bytes.len()]) !! panic("sema_name_display_text: a cut at ASCII word boundaries of UTF-8 text is UTF-8")}"
 }
 
 // A type lifted from an inline module or a generic-module instance keeps a
 // compiler-owned name (`boxed.Entry` -> `M5BoxedEntry`) that the type checks
 // print, and a lifted function its member identity (`__jet_boxed_dput`);
 // every diagnostic names both by their source paths instead.
-sema_name_display_diagnostics: fn(graph: SemaRegistrationGraph, diagnostics: ^[Diagnostic]) Never! {
+sema_name_display_diagnostics: fn(graph: SemaRegistrationGraph, diagnostics: ^[Diagnostic]) {
     if diagnostics.len() == 0 {
         return
     }
-    ^paths: [String:String]{}
+    ^paths: SemaNamePaths{}
     loop source_module in graph.modules {
-        sema_name_generated_type_paths(source_module.program.items, paths)
-        sema_name_lifted_function_paths(source_module.program.items, paths)
+        sema_name_generated_type_paths(graph.interner.names, source_module.program.items, ^paths)
+        sema_name_lifted_function_paths(graph.interner.names, source_module.program.items, ^paths)
     }
     loop index in 0..<diagnostics.len() {
         diagnostics[index].what = sema_name_display_text(diagnostics[index].what, paths)
         diagnostics[index].why = sema_name_display_text(diagnostics[index].why, paths)
         diagnostics[index].fix = sema_name_display_text(diagnostics[index].fix, paths)
         if diagnostics[index].call_chain.len() > 0 {
-            chain: loop step in diagnostics[index].call_chain -> sema_name_display_text(step, paths)
+            chain: [loop step in diagnostics[index].call_chain { sema_name_display_text(step, paths) }]
             diagnostics[index].call_chain = chain
         }
-        if diagnostics[index].labels.len() == 0 -> next
-        labels: loop label in diagnostics[index].labels -> DiagnosticLabel{span: label.span, message: sema_name_display_text(label.message, paths)}
+        if diagnostics[index].labels.len() == 0 { skip }
+        labels: [loop label in diagnostics[index].labels { DiagnosticLabel{span: label.span, message: sema_name_display_text(label.message, paths)} }]
         diagnostics[index].labels = labels
     }
 }
@@ -370,26 +400,26 @@ SemaNameInstance: struct {
 }
 
 // The instance whose lifted function is `function`, if it is one.
-sema_name_instance_span: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, function: String) -> SemaNameInstance? Never! {
-    if !function.starts_with("__jet_") -> return None
+sema_name_instance_span: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, function: String) -> SemaNameInstance? {
+    if !function.starts_with("__jet_") { return None }
     module_index: sema_registration_module_index(graph, module_identity) ?? return None
-    sema_name_instance_item_span(graph.modules[module_index].program.items, graph.modules[module_index].program.items, "", sema_inline_member_source_name(function), function)
+    sema_name_instance_item_span(graph.interner.names, graph.modules[module_index].program.items, graph.modules[module_index].program.items, "", sema_inline_member_source_name(function), function)
 }
 
-sema_name_instance_item_span: fn(all: [Item], items: [Item], prefix: String, member: String, function: String) -> SemaNameInstance? Never! {
+sema_name_instance_item_span: fn(ast_names: NameTable, all: [Item], items: [Item], prefix: String, member: String, function: String) -> SemaNameInstance? {
     loop item in items {
-        if item == .CodeModule(child) {
+        if item == .Module(child) && ast_module_is_code(child) {
             if child.body == .Val(body) {
-                path: if prefix == "" -> child.name.copy() else -> "{prefix}.{child.name}"
+                path: if prefix == "" { ast_name_text(ast_names, child.name) } else { "{prefix}.{ast_name_text(ast_names, child.name)}" }
                 if child.instance_identity == .Val(identity) {
                     if sema_inline_member_name(path, member) == function {
                         first: sema_name_template_first_span(all, identity.definition_id) ?? child.span
                         return Val(SemaNameInstance{span: child.span, first: first.start == child.span.start && first.end == child.span.end})
                     }
-                    next
+                    skip
                 }
-                found: sema_name_instance_item_span(all, body, path, member, function)
-                if found != None -> return found
+                found: sema_name_instance_item_span(ast_names, all, body, path, member, function)
+                if found != None { return found }
             }
         }
     }
@@ -398,16 +428,16 @@ sema_name_instance_item_span: fn(all: [Item], items: [Item], prefix: String, mem
 
 // The instance line of the first instance in `items` of the template
 // `definition_id`.
-sema_name_template_first_span: fn(items: [Item], definition_id: String) -> Span? Never! {
+sema_name_template_first_span: fn(items: [Item], definition_id: String) -> Span? {
     loop item in items {
-        if item == .CodeModule(child) {
+        if item == .Module(child) && ast_module_is_code(child) {
             if child.body == .Val(body) {
                 if child.instance_identity == .Val(identity) {
-                    if identity.definition_id == definition_id -> return Val(child.span)
-                    next
+                    if identity.definition_id == definition_id { return Val(child.span) }
+                    skip
                 }
                 found: sema_name_template_first_span(body, definition_id)
-                if found != None -> return found
+                if found != None { return found }
             }
         }
     }
@@ -420,13 +450,13 @@ sema_name_template_first_span: fn(items: [Item], definition_id: String) -> Span?
 // of a `^`) is about the template text the edit rewrites for every instance, so it
 // stays at that text; a non-error one is reported once, by the template's
 // first instance.
-sema_name_at_instance: fn(diagnostic: ^^Diagnostic, instance: SemaNameInstance) -> Diagnostic? Never! {
+sema_name_at_instance: fn(diagnostic: ^^Diagnostic, instance: SemaNameInstance) -> Diagnostic? {
     original: diagnostic.span ?? return Val(diagnostic)
     if original.start >= instance.span.start && original.end <= instance.span.end {
         return Val(diagnostic)
     }
     if diagnostic.edit != None {
-        if !instance.first && diagnostic.severity != DIAGNOSTIC_ERROR -> return None
+        if !instance.first && diagnostic.severity != DIAGNOSTIC_ERROR { return None }
         return Val(diagnostic)
     }
     ^updated: diagnostic

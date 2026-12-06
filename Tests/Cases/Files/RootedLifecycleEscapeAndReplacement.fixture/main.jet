@@ -1,0 +1,115 @@
+package: {
+    name: "main"
+    authority: { allow: [Env, FS, FS.Add, FS.Read, FS.Replace, IO] }
+}
+
+// A held root refuses every escape spelling, and the handles opened through
+// it keep naming the objects they opened while paths are renamed, removed
+// and replaced underneath them.
+use files: core.files
+
+kind: fn(error: IOError) -> String {
+    if error == {
+        .InvalidInput(_) -> "InvalidInput"
+        .NotFound(_) -> "NotFound"
+        .PermissionDenied(_) -> "PermissionDenied"
+        .TimedOut(_) -> "TimedOut"
+        .Canceled(_) -> "Canceled"
+        .Closed(_) -> "Closed"
+        .Protocol(_) -> "Protocol"
+        .Other(_) -> "Other"
+        .ResourceLimit(_) -> "ResourceLimit"
+        .AlreadyExists(_) -> "AlreadyExists"
+        .Unsupported(_) -> "Unsupported"
+    }
+}
+
+held_read: fn(store: Directory, name: String) -> String {
+    ^reader: store.open(name) !! return kind(err)
+    line: reader.read_line() !! return kind(err)
+    "read {line ?? "<end>"}"
+}
+
+held_directory: fn(store: Directory, name: String) -> String {
+    inner: store.open_directory(name) !! return kind(err)
+    info: inner.stat() !! return kind(err)
+    "opened dir={info.is_dir}"
+}
+
+run: fn() {
+    scratch: files.temp_dir("rooted-escape") !! panic("temp dir")
+    base: scratch.path
+    root: files.join(base, "root")
+    outside: files.join(base, "outside")
+    files.create_dir_all(files.join(root, "sub")) !! panic("mkdir root")
+    files.create_dir_all(outside) !! panic("mkdir outside")
+    files.write(files.join(root, "inside.txt"), "inside") !! panic("write inside")
+    files.write(files.join(root, "sub/kept.txt"), "kept") !! panic("write kept")
+    files.write(files.join(outside, "secret.txt"), "secret") !! panic("write secret")
+    files.symlink(outside, files.join(root, "link")) !! panic("symlink dir")
+    files.symlink(files.join(outside, "secret.txt"), files.join(root, "file_link")) !! panic("symlink file")
+    store: files.open_directory(root) !! panic("open root")
+
+    // Every escape spelling is refused before the system sees a path.
+    print("plain name: {held_read(store, "inside.txt")}")
+    print("nested name: {held_read(store, "sub/kept.txt")}")
+    print("dot-dot part: {held_read(store, "../outside/secret.txt")}")
+    print("inner dot-dot: {held_read(store, "sub/../inside.txt")}")
+    print("dot part: {held_read(store, "./inside.txt")}")
+    print("empty part: {held_read(store, "sub//kept.txt")}")
+    print("absolute name: {held_read(store, outside)}")
+    print("empty name: {held_read(store, "")}")
+    // Links are never followed inside the root, as a middle or final part. A
+    // link where a directory part must be fails its no-follow directory open
+    // with the system's "not a directory" (Other); a final link is InvalidInput.
+    print("through dir link: {held_read(store, "link/secret.txt")}")
+    print("final file link: {held_read(store, "file_link")}")
+    print("open_directory link: {held_directory(store, "link")}")
+    print("open_directory dot-dot: {held_directory(store, "..")}")
+
+    // A reader keeps the file it opened when the path is replaced.
+    data: files.join(root, "data.txt")
+    files.write(data, "first\n") !! panic("write data")
+    ^reader: files.open(data) !! panic("open data")
+    opened: reader.stat() !! panic("reader stat")
+    files.write(files.join(root, "data.next"), "second\n") !! panic("write next")
+    files.rename(files.join(root, "data.next"), data) !! panic("replace data")
+    now: files.stat(data) !! panic("stat replaced")
+    print("replaced path keeps reader identity: {opened.id == (reader.stat() !! panic("reader stat again")).id}")
+    print("replacement detected by id: {opened.id != now.id}")
+    print("reader sees original: {reader.read_line() !! panic("read original")}")
+    print("path sees replacement: {(files.read(data) !! panic("read replaced")).trim()}")
+
+    // A held directory keeps working after its path is renamed and the old
+    // name is swapped for a link to the outside.
+    sub: store.open_directory("sub") !! panic("open sub")
+    sub_id: (sub.stat() !! panic("sub stat")).id
+    files.rename(files.join(root, "sub"), files.join(root, "sub-moved")) !! panic("move sub")
+    files.symlink(outside, files.join(root, "sub")) !! panic("swap sub for link")
+    print("held sub after swap: {held_read(sub, "kept.txt")}")
+    print("held sub names moved dir: {(files.stat(files.join(root, "sub-moved")) !! panic("stat moved")).id == sub_id}")
+    print("reopen swapped name: {held_directory(store, "sub")}")
+    print("read through swapped name: {held_read(store, "sub/secret.txt")}")
+
+    // A held directory whose path is removed refuses new entries.
+    gone: store.create_directory("gone") !! panic("create gone")
+    store.remove_directory("gone") !! panic("remove gone")
+    if gone.create_new("late.txt") == {
+        .Ok(_) -> { print("create in removed dir: created") }
+        .Err(error) -> print("create in removed dir: {kind(error)}")
+    }
+    print("removed dir stays absent: {!files.exists(files.join(root, "gone"))}")
+
+    // A publish that refuses to replace loses the race to a contender and
+    // leaves the contender's bytes alone.
+    ^stage: store.create_new("final.partial") !! panic("stage")
+    stage.write_all("mine".bytes()) !! panic("write stage")
+    stage.fsync() !! panic("sync stage")
+    files.write(files.join(root, "final"), "theirs") !! panic("contender")
+    if store.rename("final.partial", "final", if_exists: .Refuse) == {
+        .Ok(_) -> { print("refusing publish: replaced") }
+        .Err(error) -> print("refusing publish: {kind(error)}")
+    }
+    print("contender kept: {files.read(files.join(root, "final")) !! "?"}")
+    print("stage kept: {files.read(files.join(root, "final.partial")) !! "?"}")
+}

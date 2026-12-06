@@ -1,4 +1,7 @@
-use files: core.files
+use {
+    files: core.files
+    jet_environment_names.[ENV_JETPACK_BIN, ENV_JET_COMPILER_EXTENSION, ENV_JET_FFI_CACHE_DIR, ENV_JET_FRONT_CORE_CARRIED, ENV_JET_FRONT_CORE_OBJECT_OUTPUT, ENV_JET_FRONT_CORE_SOURCE, ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT, ENV_JET_ORG_UNSAFE_POLICY, ENV_JET_SCHEMA_CACHE_DIR, ENV_JET_TOOLCHAIN_ROOT]
+}
 
 // Ordered exactly like uiInvocation: the first invocation row wins. Hook-only
 // rows never change the plain check; unavailable facts are never substituted.
@@ -10,13 +13,14 @@ kit_ui_directives: fn() -> [KitUIDirective] {
         // `jet check` of a file with `#Todo` goals: a passing check prints
         // each goal card on stdout, so the snapshot keeps both streams.
         {name: "check_goals", argv: ["check", "$file"], parent: false, exit: "any", streams: "both", capability: ""},
-        // `jet check Core` of a project entry's Core: the repository's Core
-        // and compiler prelude staged as a toolchain, under the project's own
-        // `Core/` files (a layer table), with the entry's text on top of the
-        // Core file the directive names (kit_ui_stage_core).
-        {name: "check_core", argv: ["check", "Core"], parent: false, exit: "nonzero", streams: "rendered", capability: ""},
-        {name: "cli_e2101", argv: ["bench"], parent: false, exit: "nonzero", streams: "both", capability: ""},
-        {name: "cli_e1219", argv: ["build", "$file", "--profile=turbo"], parent: false, exit: "nonzero", streams: "both", capability: ""},
+        // `jet check --errors Core` of a project entry's Core: the repository's
+        // Core and compiler prelude staged as a toolchain, under the project's
+        // own `Core/` files (a layer table), with the entry's text on top of
+        // the Core file the directive names (kit_ui_stage_core). `--errors`
+        // keeps the staged Core's own warnings and lint debt out of the
+        // snapshot, which pins the entry's errors.
+        {name: "check_core", argv: ["check", "--errors", "Core"], parent: false, exit: "nonzero", streams: "rendered", capability: ""},
+        {name: "cli_e1219", argv: ["build", "$file", "--profile", "turbo"], parent: false, exit: "nonzero", streams: "both", capability: ""},
         // `jet inspect target` of the named machine (E3302 when none is
         // declared), and with a live scope it refuses (E2104).
         {name: "inspect_target", argv: ["inspect", "target", "$arg"], parent: false, exit: "nonzero", streams: "both", capability: ""},
@@ -27,15 +31,20 @@ kit_ui_directives: fn() -> [KitUIDirective] {
         // `jet inspect impact` of the file for the dotted path the directive
         // spells: one no single module of the program starts is refused (E2122).
         {name: "inspect_impact", argv: ["inspect", "impact", "$file", "$arg"], parent: false, exit: "nonzero", streams: "both", capability: ""},
-        {name: "retired_gate_flag", argv: ["run", "$file", "--allow-impure"], parent: false, exit: "nonzero", streams: "both", capability: ""},
+        // `@carried_core KEY`: the toolchain build's runtime step (`jet doc`
+        // under Toolchain/RuntimePack.jet's variables), carrying the Core
+        // library of the jet under test and holding it to the source key
+        // KEY (kit_ui_outcomes); a key that jet's Core wasn't built from is
+        // refused (E2127).
+        {name: "carried_core", argv: ["doc", "$file"], parent: false, exit: "nonzero", streams: "both", capability: ""},
         // `jet build` of the file under the build option the directive
-        // spells (`@build_option --bounds=off`): a check removal its package
+        // spells (`@build_option --bounds off`): a check removal its package
         // or organization policy forbids is refused (E3415).
         {name: "build_option", argv: ["build", "$file", "$arg"], parent: false, exit: "nonzero", streams: "both", capability: ""},
         {name: "cli_build", argv: ["build", "$file"], parent: false, exit: "any", streams: "both", capability: ""},
         // A programmable build entry's `jet build` under the invocation grants
         // the directive spells, as `--allow` takes them (`@build_grants Exec`).
-        {name: "build_grants", argv: ["build", "$file", "--allow=$arg"], parent: false, exit: "nonzero", streams: "stderr", capability: ""},
+        {name: "build_grants", argv: ["build", "$file", "--allow", "$arg"], parent: false, exit: "nonzero", streams: "stderr", capability: ""},
         // `jet build --locked` of a project whose staged `state/lock` records
         // the generated-input hashes the build must match (E3512 on drift).
         {name: "build_locked", argv: ["build", "$file", "--locked"], parent: false, exit: "nonzero", streams: "both", capability: ""},
@@ -45,8 +54,8 @@ kit_ui_directives: fn() -> [KitUIDirective] {
         {name: "fetched_build_locked", argv: ["build", "$file", "--locked"], parent: false, exit: "nonzero", streams: "both", capability: ""},
         // A freestanding (`no-os`) or cross-target fixture is a `jet build` for
         // that target: the surface where E3301-E3305 and E3311 are reported.
-        {name: "no-os", argv: ["build", "$file", "--target=wasm.no-os"], parent: false, exit: "nonzero", streams: "rendered", capability: ""},
-        {name: "target", argv: ["build", "$file", "--target=$arg"], parent: false, exit: "nonzero", streams: "rendered", capability: ""},
+        {name: "no-os", argv: ["build", "$file", "--target", "wasm.no-os"], parent: false, exit: "nonzero", streams: "rendered", capability: ""},
+        {name: "target", argv: ["build", "$file", "--target", "$arg"], parent: false, exit: "nonzero", streams: "rendered", capability: ""},
         // A Library output's bindings are validated when `jet build --lib`
         // builds it (E1341); a loadable `.jetlib` that a later `jet run`
         // refuses (E1338, E1339) comes from the same build.
@@ -59,23 +68,30 @@ kit_ui_directives: fn() -> [KitUIDirective] {
         // `jet env --trust` in a project whose staged `state/lock` is a
         // malformed workspace lock (E1202).
         {name: "workspace_lock_e1202", argv: ["env", "--trust"], parent: true, exit: "nonzero", streams: "rendered", capability: ""},
+        // `jet fetch` in the project, run by the `jet` under test staged
+        // alone in a directory of its own with JETPACK_BIN unset
+        // (kit_ui_stage_package_engine). Beside it is no `jetpack`
+        // (`@package_engine missing`), one that answers the version
+        // handshake with nothing (`silent`), or one that answers another
+        // version (`disagree`).
+        {name: "package_engine", argv: ["fetch"], parent: true, exit: "nonzero", streams: "rendered", capability: ""},
         // `jetpack hangar verify <digest>` of an object whose payload was
         // rewritten after `jetpack hangar ingest` (kit_ui_hangar_tamper).
         {name: "jetpack_hangar_digest_mismatch", argv: ["hangar", "verify", "--no-color"], parent: false, exit: "nonzero", streams: "rendered", capability: ""},
         {name: "jetpack_e1250", argv: ["build", "main.jet", "--offline"], parent: true, exit: "nonzero", streams: "both", capability: ""},
-        {name: "web_target", argv: ["build", "$file", "--target=web"], parent: false, exit: "any", streams: "rendered-both", capability: ""},
+        {name: "web_target", argv: ["build", "$file", "--target", "web"], parent: false, exit: "any", streams: "rendered-both", capability: ""},
         {name: "web_run", argv: ["run", "$file"], parent: false, exit: "any", streams: "both", capability: ""},
         {name: "run_cli", argv: ["run", "$file"], parent: false, exit: "any", streams: "both", capability: ""},
         // `jet run --json` of the file: an unhandled failure the entry
         // returns is one `jet.err/v1` line on stderr.
         {name: "run_json", argv: ["run", "--json", "$file"], parent: false, exit: "any", streams: "both", capability: ""},
-        // `jet run --deny=<rights>` of the file: the invocation's deny row
+        // `jet run --deny <rights>` of the file: the invocation's deny row
         // refuses a right the program reaches (E1803).
-        {name: "run_deny", argv: ["run", "--deny=$arg", "$file"], parent: false, exit: "nonzero", streams: "both", capability: ""},
-        // `jet run --deep-checks=<scope>` of the file: a malformed scope
+        {name: "run_deny", argv: ["run", "--deny", "$arg", "$file"], parent: false, exit: "nonzero", streams: "both", capability: ""},
+        // `jet run --deep-checks-in <scope>` of the file: a malformed scope
         // (E2119), or one that keeps no deep check (E2120, E2121), is refused.
-        {name: "deep_checks", argv: ["run", "--deep-checks=$arg", "$file"], parent: false, exit: "nonzero", streams: "both", capability: ""},
-        {name: "complexity_cli", argv: ["lint", "--complexity", "$file", "--max=$max"], parent: false, exit: "any", streams: "both", capability: ""},
+        {name: "deep_checks", argv: ["run", "--deep-checks-in", "$arg", "$file"], parent: false, exit: "nonzero", streams: "both", capability: ""},
+        {name: "complexity_cli", argv: ["lint", "--complexity", "$file", "--max", "$max"], parent: false, exit: "any", streams: "both", capability: ""},
         // `jet lint --a11y` is the only surface of E2930/E2931 and exits
         // nonzero when it finds one (syntax-decisions.md:3891).
         {name: "a11y_cli", argv: ["lint", "--a11y", "$file"], parent: false, exit: "nonzero", streams: "rendered", capability: ""},
@@ -85,7 +101,7 @@ kit_ui_directives: fn() -> [KitUIDirective] {
         // `jet lint <file>` is the surface of the advice (the report tier),
         // which exits 0 with or without a report.
         {name: "report_cli", argv: ["lint", "$file"], parent: false, exit: "any", streams: "rendered", capability: ""},
-        {name: "repl_deny", argv: ["repl", "--deny=FS"], parent: false, exit: "nonzero", streams: "stderr", capability: ""},
+        {name: "repl_deny", argv: ["repl", "--deny", "FS"], parent: false, exit: "nonzero", streams: "stderr", capability: ""},
         {name: "command_override_conflict", argv: ["run"], parent: true, exit: "nonzero", streams: "both", capability: ""},
         {name: "gate", argv: ["check", "--gate", "$arg", "$file"], parent: false, exit: "any", streams: "rendered", capability: ""},
         // `jet status` and `jet project parts` in the project directory: at a
@@ -94,6 +110,10 @@ kit_ui_directives: fn() -> [KitUIDirective] {
         {name: "parts_cli", argv: ["project", "parts"], parent: true, exit: "any", streams: "both", capability: ""},
         {name: "compiler_extension", argv: [], parent: false, exit: "any", streams: "", capability: ""},
         {name: "requires", argv: [], parent: false, exit: "any", streams: "", capability: ""},
+        // `@env NAME=VALUE` sets NAME to VALUE (`@env NAME=` to empty) for
+        // the invocation, so a report that reads the variable does not
+        // depend on the host's value (kit_ui_invocation).
+        {name: "env", argv: [], parent: false, exit: "any", streams: "", capability: ""},
         // `@org_policy FILE` runs the invocation under that organization
         // policy file (JET_ORG_UNSAFE_POLICY), named from the entry's directory.
         {name: "org_policy", argv: [], parent: false, exit: "any", streams: "", capability: ""},
@@ -117,7 +137,7 @@ kit_ui_arg: fn(source: String, name: String) -> String? {
     ^present: false
     loop raw in source.split("\n") {
         line: raw.trim().copy()
-        if !line.starts_with("//") -> next
+        if !line.starts_with("//") { skip }
         directive: kit_steps_byte_slice(line, 2, line.count_bytes()).trim().copy()
         prefix: "@{name}"
         if {
@@ -132,22 +152,28 @@ kit_ui_arg: fn(source: String, name: String) -> String? {
             else -> {}
         }
     }
-    if present -> Val(found) else -> None
+    if present { Val(found) } else { None }
+}
+
+// Every `// @NAME ARGUMENT` line's argument, in order.
+kit_ui_args: fn(source: String, name: String) -> [String] {
+    prefix: "@{name}"
+    ^found: [String]{}
+    loop raw in source.split("\n") {
+        line: raw.trim().copy()
+        if !line.starts_with("//") { skip }
+        directive: kit_steps_byte_slice(line, 2, line.count_bytes()).trim().copy()
+        if directive.starts_with("{prefix} ") || directive.starts_with("{prefix}\t") || directive == prefix {
+            found.push(kit_steps_byte_slice(directive, prefix.count_bytes(), directive.count_bytes()).trim())
+        }
+    }
+    found
 }
 
 // Every `// @requires REQUIREMENT` line, in order. A requirement is spelled as
 // in a case's `requires:` (`tool:cargo`, `os-name:linux`, `env:NAME=VALUE`, ...).
 kit_ui_requirements: fn(source: String) -> [String] {
-    ^found: [String]{}
-    loop raw in source.split("\n") {
-        line: raw.trim().copy()
-        if !line.starts_with("//") -> next
-        directive: kit_steps_byte_slice(line, 2, line.count_bytes()).trim().copy()
-        if directive.starts_with("@requires ") || directive.starts_with("@requires\t") || directive == "@requires" {
-            found.push(kit_steps_byte_slice(directive, 9, directive.count_bytes()).trim())
-        }
-    }
-    found
+    kit_ui_args(source, "requires")
 }
 
 // The verdict of the first requirement this host lacks (SKIP-HOST, or REFUSED
@@ -162,27 +188,38 @@ kit_ui_host: fn(source: String, ctx: KitCtx) -> KitVerdict? {
 }
 
 kit_ui_invocation: fn(source: String, file: String, lint: Bool) -> KitUICall {
-    ^call: KitUICall{argv: if lint -> ["check", "--verbose", file] else -> ["check", file], parent: false, exit: "any", streams: if lint -> "lint" else -> "rendered", stdin: "", extension: kit_ui_arg(source, "compiler_extension") ?? "", refused: "", org_policy: kit_ui_arg(source, "org_policy") ?? ""}
+    // A lint fixture runs `--verbose` with `--session off`: the snapshot is
+    // the fresh compiler's report, never a note about a workspace session.
+    ^call: KitUICall{argv: if lint { ["check", "--verbose", "--session", "off", file] } else { ["check", file] }, parent: false, exit: "any", streams: if lint { "lint" } else { "rendered" }, stdin: "", extension: kit_ui_arg(source, "compiler_extension") ?? "", refused: "", org_policy: kit_ui_arg(source, "org_policy") ?? ""}
     rows: kit_ui_directives()
     loop raw in source.split("\n") {
         line: raw.trim().copy()
-        if !line.starts_with("//") -> next
+        if !line.starts_with("//") { skip }
         body: kit_steps_byte_slice(line, 2, line.count_bytes()).trim().copy()
-        if !body.starts_with("@") -> next
-        name: kit_steps_byte_slice(body, 1, body.count_bytes()).replace("\t", " ").split(" ").to_list()[0]
+        if !body.starts_with("@") { skip }
+        name: kit_steps_byte_slice(body, 1, body.count_bytes()).replace("\t", " ").split(" ").to_list()[0].copy()
         ^known: false
         loop row in rows {
             if row.name == name {
                 known = true
-                if row.capability != "" -> call.refused = row.capability
+                if row.capability != "" { call.refused = row.capability }
             }
         }
-        if !known -> call.refused = "unported fixture directive: {name}"
+        if !known { call.refused = "unported fixture directive: {name}" }
     }
-    if call.refused != "" -> return call
+    if call.refused != "" { return call }
+    loop assignment in kit_ui_args(source, "env") {
+        equals: kit_steps_byte_index(assignment, "=") ?? 0
+        name: kit_steps_byte_slice(assignment, 0, equals).trim()
+        if name == "" {
+            call.refused = "@env names no variable: `{assignment}`"
+            return call
+        }
+        call.env.push(KitEnvVar{name: name, value: Val(kit_steps_byte_slice(assignment, equals + 1, assignment.count_bytes()))})
+    }
     ^selected: false
     loop row in rows {
-        if row.argv.len() == 0 || kit_ui_arg(source, row.name) == None -> next
+        if row.argv.len() == 0 || kit_ui_arg(source, row.name) == None { skip }
         selected = true
         call.argv = []
         maximum: (kit_ui_arg(source, "complexity_cli") ?? "").replace("\t", " ").split(" ").filter(fn(word) { word != "" }).to_list()
@@ -192,14 +229,27 @@ kit_ui_invocation: fn(source: String, file: String, lint: Bool) -> KitUICall {
         }
         argument: kit_ui_arg(source, row.name) ?? ""
         loop arg in row.argv {
-            call.argv.push(arg.replace("$file", file).replace("$base", files.basename(file)).replace("$arg", argument).replace("$max", if maximum.len() >= 2 -> maximum[1] else -> ""))
+            // A whole `$arg` word is the directive's words: `@build_option
+            // --bounds off` is the flag and its value.
+            if arg == "$arg" {
+                call.argv.extend(argument.replace("\t", " ").split(" ").filter(fn(word) { word != "" }).to_list())
+                skip
+            }
+            call.argv.push(arg.replace("$file", file).replace("$base", files.basename(file)).replace("$arg", argument).replace("$max", if maximum.len() >= 2 { maximum[1] } else { "" }))
         }
         call.parent = row.parent
         call.exit = row.exit
-        call.streams = if lint && row.name != "a11y_cli" && row.name != "cost_cli" -> "lint" else -> row.streams
+        call.streams = if lint && row.name != "a11y_cli" && row.name != "cost_cli" { "lint" } else { row.streams }
         call.unlocked_toolchain = row.name == "jetpack_e1250"
         call.hangar_tamper = row.name == "jetpack_hangar_digest_mismatch"
         call.fetch_first = row.name == "fetched_build_locked"
+        if row.name == "package_engine" {
+            if !kit_expect_named(KIT_UI_PACKAGE_ENGINES, argument) {
+                call.refused = "@package_engine names no engine state: `{argument}` (one of {KIT_UI_PACKAGE_ENGINES.join(", ")})"
+                return call
+            }
+            call.package_engine = argument.copy()
+        }
         call.check_core = row.name == "check_core"
         if call.check_core {
             // FILE, or FILE after "LINE": the anchor keeps its quotes, which
@@ -213,7 +263,7 @@ kit_ui_invocation: fn(source: String, file: String, lint: Bool) -> KitUICall {
         if row.name == "repl_deny" {
             loop line in source.split("\n") {
                 trimmed: line.trim()
-                if trimmed != "" && !trimmed.starts_with("//") {
+                if trimmed.copy() != "" && !trimmed.starts_with("//") {
                     call.stdin = "{call.stdin}{line}\n"
                 }
             }
@@ -226,7 +276,7 @@ kit_ui_invocation: fn(source: String, file: String, lint: Bool) -> KitUICall {
     }
     if kit_ui_arg(source, "signal_child") == .Val(named) {
         number: kit_steps_signal_number(named) ?? 0
-        if number <= 0 -> call.refused = "@signal_child names no signal: `{named}`"
+        if number <= 0 { call.refused = "@signal_child names no signal: `{named}`" }
         call.signal_child = number
     }
     call
@@ -235,7 +285,7 @@ kit_ui_invocation: fn(source: String, file: String, lint: Bool) -> KitUICall {
 // A project directory's entry file (`run.jet`, `main.jet`, `workspace.jet`), or "".
 kit_ui_project_entry: fn(directory: String) -> String {
     loop name in ["run.jet", "main.jet", "workspace.jet"] {
-        if files.exists(files.join(directory, name)) -> return name
+        if files.exists(files.join(directory, name)) { return name }
     }
     ""
 }
@@ -246,28 +296,28 @@ kit_ui_loose: fn(path: String, name: String) -> Bool {
     if !name.ends_with(".jet") || name.ends_with(".fixed.jet") || name == "package.jet" || name == "workspace.jet" {
         return false
     }
-    source: files.read(path) ?? panic("read UI fixture {path}: {err}")
+    source: files.read(path) !! panic("read UI fixture {path}: {err:Debug}")
     kit_ui_arg(source, "fixture_module") == None
 }
 
 kit_ui_collect: fn(root: String, directory: String, lint: Bool) -> [KitEntry] {
     ^entries: [KitEntry]{}
-    if !files.exists(files.join(root, directory)) -> return entries
+    if !files.exists(files.join(root, directory)) { return entries }
     loop child in
-        (files.list_dir(files.join(root, directory)) ?? panic("discover UI {directory}: {err}")) {
-        if child.name.starts_with(".") -> next
+        (files.list_dir(files.join(root, directory)) !! panic("discover UI {directory}: {err:Debug}")) {
+        if child.name.starts_with(".") { skip }
         shown: files.join(directory, child.name)
         if child.is_dir {
             entry: kit_ui_project_entry(child.path)
             if entry != "" {
-                expected: if entry == "workspace.jet" -> "{shown}.stderr" else -> files.join(shown, "stderr")
-                entries.push(KitEntry{path: files.join(shown, entry), expected: expected, project: shown, suite: "ui", mode: if lint -> "lint-project" else -> "project"})
+                expected: if entry == "workspace.jet" { "{shown}.stderr" } else { files.join(shown, "stderr") }
+                entries.push(KitEntry{path: files.join(shown, entry), expected: expected, project: shown, suite: "ui", mode: if lint { "lint-project" } else { "project" }})
             } else {
-                loop item in kit_ui_collect(root, shown, lint) -> entries.push(item)
+                loop item in kit_ui_collect(root, shown, lint) { entries.push(item) }
             }
         } else if kit_ui_loose(child.path, child.name) {
             stem: kit_steps_byte_slice(shown, 0, shown.count_bytes() - 4)
-            entries.push(KitEntry{path: shown, expected: "{stem}{if lint -> ".warn" else -> ".stderr"}", project: directory, suite: "ui", mode: if lint -> "lint" else -> "plain"})
+            entries.push(KitEntry{path: shown, expected: "{stem}{if lint { ".warn" } else { ".stderr" }}", project: directory.copy(), suite: "ui", mode: if lint { "lint" } else { "plain" }})
         }
     }
     entries
@@ -302,9 +352,9 @@ kit_ui_rendered_only: fn(text: String) -> String {
     }
     summary: lines[n - 3]
     problem: summary.split(" ").to_list()
-    counted: problem.len() == 3 && (Int.parse(problem[0]) ?? -1) >= 0 && (problem[1] == "problem" || problem[1] == "problems" || problem[1] == "report" || problem[1] == "reports") && problem[2] == "found"
+    counted: problem.len() == 3 && (Int.parse(problem[0]) !! -1) >= 0 && (problem[1] == "problem" || problem[1] == "problems" || problem[1] == "report" || problem[1] == "reports") && problem[2] == "found"
     warnings: summary.starts_with("OK: `") && summary.contains("` has no errors (") && (summary.ends_with(" warning)") || summary.ends_with(" warnings)"))
-    if !counted && !warnings -> return text.copy()
+    if !counted && !warnings { return text.copy() }
     "{lines.slice(0, n - 4).join("\n")}\n"
 }
 
@@ -313,7 +363,7 @@ kit_ui_rendered_only: fn(text: String) -> String {
 // comparison sides. Diagnostic bodies and imported-source paths remain exact.
 kit_ui_primary_source_headers: fn(shown: String, text: String) -> String {
     prefix: "  --> {files.basename(shown)}:"
-    text.split("\n").map(fn(line) { if line.starts_with(prefix) -> "  --> {shown}:{line.removeprefix(prefix)}" else -> line.copy() }).to_list().join("\n")
+    text.split("\n").map(fn(line) { if line.starts_with(prefix) { "  --> {shown}:{line.removeprefix(prefix)}" } else { line.copy() } }).to_list().join("\n")
 }
 
 kit_ui_normalize: fn(shown: String, actual: String, root: String) -> String {
@@ -325,8 +375,8 @@ kit_ui_normalize: fn(shown: String, actual: String, root: String) -> String {
     lines: text.replace(crlf, "\n").split("\n").to_list()
     ^out: ""
     loop (index, line) in lines {
-        if index == lines.len() - 1 && line == "" -> next
-        if line.contains("Blocking waiting for file lock on package cache") -> next
+        if index == lines.len() - 1 && line == "" { skip }
+        if line.contains("Blocking waiting for file lock on package cache") { skip }
         out = "{out}{line}\n"
     }
     out
@@ -334,17 +384,17 @@ kit_ui_normalize: fn(shown: String, actual: String, root: String) -> String {
 
 kit_ui_actual: fn(call: KitUICall, run: KitRun) -> String {
     // A signaled child's report shows the status jet ended with.
-    if call.signal_child > 0 -> return "{kit_ui_rendered_only(run.stderr)}Exit status: {run.code}\n"
-    if call.streams == "lint" -> return kit_ui_rendered_only(run.stderr)
-    if call.streams == "both" -> return "{run.stdout}{run.stderr}"
-    if call.streams == "stderr" -> return run.stderr
+    if call.signal_child > 0 { return "{kit_ui_rendered_only(run.stderr)}Exit status: {run.code}\n" }
+    if call.streams == "lint" { return kit_ui_rendered_only(run.stderr) }
+    if call.streams == "both" { return "{run.stdout}{run.stderr}" }
+    if call.streams == "stderr" { return run.stderr.copy() }
     // `@all_diags` snapshots every rendered diagnostic, so a check that
     // passes with warnings shows them.
     if run.code == 0 && !(call.streams == "rendered-both" && kit_expect_diagnostics("{run.stdout}{run.stderr}") > 0) {
         return "(no errors)\n"
     }
-    if call.streams == "check" -> return "{run.stdout}{run.stderr}"
-    kit_ui_rendered_only(if call.streams == "rendered-both" -> "{run.stdout}{run.stderr}" else -> run.stderr)
+    if call.streams == "check" { return "{run.stdout}{run.stderr}" }
+    kit_ui_rendered_only(if call.streams == "rendered-both" { "{run.stdout}{run.stderr}" } else { run.stderr })
 }
 
 // Whether a lint fixture's check compiled and emitted a lint. A tidy lint is
@@ -354,19 +404,19 @@ kit_ui_lint_compiled: fn(code: Int, actual: String, root: String) -> Bool {
     if code == 0 {
         return actual.split("\n").any(fn(line) { line.starts_with("Warning: ") && kit_expect_heading_name(line) != None })
     }
-    registry: files.read(files.join(root, "Compiler/Prelude/Diagnostics.jet")) ?? return false
+    registry: files.read(files.join(root, "Compiler/Prelude/Diagnostics.jet")) !! return false
     rows: kit_ui_registry(registry)
     ^reports: 0
     loop line in actual.split("\n") {
-        name: kit_expect_heading_name(line) ?? next
-        if !rows.any(fn(row) { row.lint && row.name == name }) -> return false
+        name: kit_expect_heading_name(line) ?? skip
+        if !rows.any(fn(row) { row.lint && row.name == name }) { return false }
         reports += 1
     }
     reports > 0
 }
 
 kit_ui_snapshot: fn(entry: KitEntry, call: KitUICall, result: KitRun, actual: String, ctx: KitCtx) -> KitVerdict {
-    if kit_exec_process_failure(result) == .Val(failure) -> return failure
+    if kit_exec_process_failure(result) == .Val(failure) { return failure }
     if call.exit == "nonzero" && result.code == 0 {
         return kit_expect_verdict("FAIL", "directive requires nonzero exit")
     }
@@ -378,41 +428,41 @@ kit_ui_snapshot: fn(entry: KitEntry, call: KitUICall, result: KitRun, actual: St
     }
     expected: files.join(ctx.root, entry.expected)
     original: kit_exec_optional(expected)
-    normalized: if original == .Val(text) -> Val(kit_ui_primary_source_headers(entry.path, text)) else -> None
+    normalized: if original == .Val(text) { Val(kit_ui_primary_source_headers(entry.path, text)) } else { None }
     kit_expect_exact_with_count(entry.path, expected, normalized, kit_ui_primary_source_headers(entry.path, actual), ctx.bless, fn(text: String) -[]> { kit_expect_diagnostics(text) })
 }
 
 kit_ui_fixed: fn(entry: KitEntry, ctx: KitCtx, source: String, overlay: [KitEnvVar]) -> [KitOutcome] {
     ^outcomes: [KitOutcome]{}
     fixed: kit_ui_fixed_path(entry.path)
-    if !files.exists(files.join(ctx.root, fixed)) -> return outcomes
-    fixed_source: files.read(files.join(ctx.root, fixed)) ?? return [KitOutcome{verdict: kit_expect_verdict("ERROR", "read fixed companion: {err}"), run: kit_exec_failed("read fixed companion"), tier: "fixed-check"}]
+    if !files.exists(files.join(ctx.root, fixed)) { return outcomes }
+    fixed_source: files.read(files.join(ctx.root, fixed)) !! return [KitOutcome{verdict: kit_expect_verdict("ERROR", "read fixed companion: {err:Debug}"), run: kit_exec_failed("read fixed companion"), tier: "fixed-check"}]
     if kit_ui_host(fixed_source, ctx) == .Val(skip) {
-        return [KitOutcome{verdict: skip, run: kit_exec_failed(skip.detail), tier: "fixed-check"}]
+        return [KitOutcome{verdict: skip.copy(), run: kit_exec_failed(skip.detail), tier: "fixed-check"}]
     }
-    checked: kit_exec_invoke_with_env(ctx.env, [ctx.env.jet, "check", fixed], source, ctx.scratch, [U8]{}, overlay)
-    verdict: kit_exec_process_failure(checked) ?? kit_expect_verdict(if checked.code == 0 && kit_expect_diagnostics(checked.stderr) == 0 -> "PASS" else -> "FAIL", "fixed companion must check clean")
+    checked: kit_exec_invoke_with_env(ctx.env, [ctx.env.jet.copy(), "check", fixed.copy()], source, ctx.scratch, [U8]{}, overlay)
+    verdict: kit_exec_process_failure(checked) ?? kit_expect_verdict(if checked.code == 0 && kit_expect_diagnostics(checked.stderr) == 0 { "PASS" } else { "FAIL" }, "fixed companion must check clean")
     if verdict.status != "PASS" {
         return [KitOutcome{verdict: verdict, run: checked, tier: "fixed-check"}]
     }
     loop tier in ctx.options.tiers {
-        ^row: kit_golden_tier(tier)
+        row: kit_golden_tier(tier)
         direct: row.direct
-        ^args: [String]{ctx.env.jet, if direct -> "run" else -> "build", fixed.copy()}
-        loop flag in row.flags.move() -> args.push(flag.move())
+        ^args: [String]{ctx.env.jet.copy(), if direct { "run" } else { "build" }, fixed.copy()}
+        loop flag in row.flags.move() { args.push(^^flag) }
         built: kit_exec_invoke_with_env(ctx.env, args, source, ctx.scratch, [U8]{}, overlay)
-        failure: kit_exec_process_failure(built) ?? kit_expect_verdict(if built.code == 0 -> "PASS" else -> "FAIL", "fixed companion build/run exit {built.code}")
+        failure: kit_exec_process_failure(built) ?? kit_expect_verdict(if built.code == 0 { "PASS" } else { "FAIL" }, "fixed companion build/run exit {built.code}")
         if failure.status != "PASS" || direct {
-            outcomes.push(KitOutcome{verdict: failure, run: built, tier: tier})
-            next
+            outcomes.push(KitOutcome{verdict: failure, run: built, tier: tier.copy()})
+            skip
         }
         binary: kit_steps_artifact(fixed, source, "")
         if binary == "" {
-            outcomes.push(KitOutcome{verdict: kit_expect_verdict("ERROR", "fixed companion build did not report artifact"), run: built, tier: tier})
-            next
+            outcomes.push(KitOutcome{verdict: kit_expect_verdict("ERROR", "fixed companion build did not report artifact"), run: built, tier: tier.copy()})
+            skip
         }
         ran: kit_exec_invoke_with_env(ctx.env, [binary], source, ctx.scratch, [U8]{}, overlay)
-        outcomes.push(KitOutcome{verdict: kit_exec_process_failure(ran) ?? kit_expect_verdict(if ran.code == 0 -> "PASS" else -> "FAIL", "fixed companion run exit {ran.code}"), run: ran, tier: tier})
+        outcomes.push(KitOutcome{verdict: kit_exec_process_failure(ran) ?? kit_expect_verdict(if ran.code == 0 { "PASS" } else { "FAIL" }, "fixed companion run exit {ran.code}"), run: ran, tier: tier.copy()})
     }
     outcomes
 }
@@ -432,7 +482,7 @@ kit_ui_fixed_path: fn(path: String) -> String {
 kit_ui_stage: fn(root: String, scratch: String, projects: Bool, corpora: [String]) {
     loop directory in corpora {
         original: files.join(root, directory)
-        if !files.exists(original) -> next
+        if !files.exists(original) { skip }
         if projects {
             kit_exec_copy_tree(original, files.join(files.join(scratch, "ui-source"), directory), true, false)
         }
@@ -448,13 +498,13 @@ kit_ui_support_key: fn(directory: String) -> String { directory.replace("/", "~"
 // a subdirectory that does gets its own support.
 kit_ui_stage_support: fn(root: String, directory: String, scratch: String) -> Bool {
     support: files.join(files.join(scratch, "ui-support"), kit_ui_support_key(directory))
-    files.create_dir_all(support) ?? panic("mkdir {support}: {err}")
-    children: files.list_dir(files.join(root, directory)) ?? panic("stage UI {directory}: {err}")
+    files.create_dir_all(support) !! panic("mkdir {support}: {err:Debug}")
+    children: files.list_dir(files.join(root, directory)) !! panic("stage UI {directory}: {err:Debug}")
     owned: kit_ui_sidecars(children)
     ^holds: owned.len() > 0
     loop child in children {
-        if child.name == ".git" || child.name == ".jet" -> next
-        name: if child.name == "state" || child.name == "fixture-state" -> ".jet" else -> child.name
+        if child.name == ".git" || child.name == ".jet" { skip }
+        name: if child.name == "state" || child.name == "fixture-state" { ".jet" } else { child.name }
         if {
             child.is_dir && ((!child.name.starts_with(".") && kit_ui_project_entry(child.path) != "") || kit_ui_stage_support(root, files.join(directory, child.name), scratch)) -> {
                 holds = true
@@ -475,7 +525,7 @@ kit_ui_sidecars: fn(children: [DirEntry]) -> [String:Bool] {
     ^owned: [String:Bool]{}
     loop child in children {
         if child.is_dir || child.name.starts_with(".") || !kit_ui_loose(child.path, child.name) {
-            next
+            skip
         }
         stem: kit_steps_byte_slice(child.name, 0, child.name.count_bytes() - 4)
         loop suffix in [".jet", ".fixed.jet", ".stderr", ".warn", ".published.snapshot"] {
@@ -491,8 +541,8 @@ kit_ui_stage_entry: fn(entry: KitEntry, ctx: KitCtx) -> String {
     source: files.join(ctx.scratch, "ui-source")
     directory: files.join(source, entry.project)
     support: files.join(files.join(ctx.env.scratch, "ui-support"), kit_ui_support_key(entry.project))
-    if files.is_dir(support) -> kit_exec_copy_tree(support, directory, false, false) else {
-        files.create_dir_all(directory) ?? panic("mkdir {directory}: {err}")
+    if files.is_dir(support) { kit_exec_copy_tree(support, directory, false, false) } else {
+        files.create_dir_all(directory) !! panic("mkdir {directory}: {err:Debug}")
     }
     kit_exec_copy_file(files.join(ctx.root, entry.path), files.join(source, entry.path))
     fixed: kit_ui_fixed_path(entry.path)
@@ -508,9 +558,9 @@ kit_ui_stage_entry: fn(entry: KitEntry, ctx: KitCtx) -> String {
 // belong to the companion's.
 kit_ui_run: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
     owned: entry.mode != "coverage"
-    annotation: if owned -> kit_known_ledger(ctx.known, entry.path) else -> ""
-    fixed: if owned -> kit_known_ledger(ctx.known, kit_ui_fixed_path(entry.path)) else -> ""
-    outcomes: loop outcome in kit_ui_outcomes(entry, ctx) -> kit_cases_known_verdict(outcome, if outcome.tier == "-" -> annotation else -> fixed)
+    annotation: if owned { kit_known_ledger(ctx.known, entry.path) } else { "" }
+    fixed: if owned { kit_known_ledger(ctx.known, kit_ui_fixed_path(entry.path)) } else { "" }
+    outcomes: [loop outcome in kit_ui_outcomes(entry, ctx) { kit_cases_known_verdict(outcome, if outcome.tier == "-" { annotation } else { fixed }) }]
     outcomes
 }
 
@@ -520,34 +570,37 @@ kit_ui_outcomes: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
         return [KitOutcome{verdict: kit_ui_coverage(ctx.root, blessed), run: KitRun{stdout: "", stderr: "", code: 0, signal: None, timed_out: false, error: ""}, tier: "-"}]
     }
     original: files.join(ctx.root, entry.path)
-    text: files.read(original) ?? return [KitOutcome{verdict: kit_expect_verdict("ERROR", "read fixture: {err}"), run: kit_exec_failed("read fixture"), tier: "-"}]
+    text: files.read(original) !! return [KitOutcome{verdict: kit_expect_verdict("ERROR", "read fixture: {err:Debug}"), run: kit_exec_failed("read fixture"), tier: "-"}]
     lint: entry.mode.starts_with("lint")
     call: kit_ui_invocation(text, entry.path, lint)
     if call.refused != "" {
         return [KitOutcome{verdict: kit_expect_verdict("REFUSED", call.refused), run: kit_exec_failed(call.refused), tier: "-"}]
     }
     if kit_ui_host(text, ctx) == .Val(skip) {
-        return [KitOutcome{verdict: skip, run: kit_exec_failed(skip.detail), tier: "-"}]
+        return [KitOutcome{verdict: skip.copy(), run: kit_exec_failed(skip.detail), tier: "-"}]
     }
     source: if {
         call.unlocked_toolchain -> files.join(ctx.scratch, "unlocked-toolchain")
         entry.mode == "plain" || entry.mode == "lint" -> kit_ui_stage_entry(entry, ctx)
         else -> files.join(ctx.env.scratch, "ui-source")
     }
-    work: if call.unlocked_toolchain -> source else -> files.join(source, entry.project)
+    work: if call.unlocked_toolchain { source.copy() } else { files.join(source, entry.project) }
     if call.unlocked_toolchain {
         kit_exec_write(files.join(source, "package.jet"), "name: \"e1250_fixture\"\nversion: \"1\"\njet: \"a0.9\"\n")
         kit_exec_copy_file(original, files.join(source, "main.jet"))
     }
-    ^overlay: [KitEnvVar]{KitEnvVar{name: ENV_JET_SCHEMA_CACHE_DIR, value: None}}
+    // copy: the fixture's `@env` variables lead the overlay, so the kit's own
+    // entries pushed after them win.
+    ^overlay: call.env.copy()
+    overlay.push(KitEnvVar{name: ENV_JET_SCHEMA_CACHE_DIR, value: None})
     if entry.path == "Tests/UI/ffi_no_cargo.jet" {
         // Invoke absolute Jet/trace executables with no Cargo or rustup shims.
         unavailable: files.join(ctx.scratch, "no-cargo-path")
         if files.exists(unavailable) {
-            files.remove_all(unavailable) ?? panic("reset no-Cargo case: {err}")
+            files.remove_all(unavailable) !! panic("reset no-Cargo case: {err:Debug}")
         }
         kit_exec_write(files.join(unavailable, ".case"), "ffi_no_cargo\n")
-        overlay.push(KitEnvVar{name: "PATH", value: Val(unavailable)})
+        overlay.push(KitEnvVar{name: "PATH", value: Val(unavailable.copy())})
         overlay.push(KitEnvVar{name: ENV_JET_FFI_CACHE_DIR, value: Val(unavailable)})
     }
     if call.extension != "" {
@@ -555,6 +608,13 @@ kit_ui_outcomes: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
     }
     if call.org_policy != "" {
         overlay.push(KitEnvVar{name: ENV_JET_ORG_UNSAFE_POLICY, value: Val(files.join(work, call.org_policy))})
+    }
+    if kit_ui_arg(text, "carried_core") == .Val(key) {
+        carried: files.join(ctx.scratch, "carried-core")
+        overlay.push(KitEnvVar{name: ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT, value: Val(files.join(carried, "jet_runtime_jet"))})
+        overlay.push(KitEnvVar{name: ENV_JET_FRONT_CORE_OBJECT_OUTPUT, value: Val(files.join(carried, "jet_core"))})
+        overlay.push(KitEnvVar{name: ENV_JET_FRONT_CORE_CARRIED, value: Val(ctx.env.jet.copy())})
+        overlay.push(KitEnvVar{name: ENV_JET_FRONT_CORE_SOURCE, value: Val(key)})
     }
     published: "{kit_steps_byte_slice(original, 0, original.count_bytes() - 4)}.published.snapshot"
     if kit_exec_optional(published) == .Val(snapshot) {
@@ -569,37 +629,71 @@ kit_ui_outcomes: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
         kit_exec_write(files.join(schema, "{name}.snapshot"), snapshot)
         overlay.push(KitEnvVar{name: ENV_JET_SCHEMA_CACHE_DIR, value: Val(schema)})
     }
-    ^args: [String]{if call.hangar_tamper -> ctx.env.jetpack else -> ctx.env.jet}
-    loop arg in call.argv -> args.push(arg)
+    ^args: [String]{if call.hangar_tamper { ctx.env.jetpack.copy() } else { ctx.env.jet.copy() }}
+    loop arg in call.argv { args.push(arg) }
     if call.hangar_tamper {
         if ctx.env.jetpack == "" {
             return [KitOutcome{verdict: kit_expect_verdict("ERROR", "jetpack binary required"), run: kit_exec_failed("jetpack binary required"), tier: "-"}]
         }
-        digest: kit_ui_hangar_tamper(ctx, source, overlay) ?? return [KitOutcome{verdict: kit_expect_verdict("ERROR", "{err}"), run: kit_exec_failed("{err}"), tier: "-"}]
+        digest: kit_ui_hangar_tamper(ctx, source, overlay) !! return [KitOutcome{verdict: kit_expect_verdict("ERROR", "{err:Debug}"), run: kit_exec_failed("{err:Debug}"), tier: "-"}]
         args.push(digest)
     }
     if call.fetch_first {
-        fetched: kit_exec_invoke_with_env(ctx.env, [ctx.env.jet, "fetch"], work, ctx.scratch, [U8]{}, overlay)
+        fetched: kit_exec_invoke_with_env(ctx.env, [ctx.env.jet.copy(), "fetch"], work, ctx.scratch, [U8]{}, overlay)
         if fetched.code != 0 {
             return [KitOutcome{verdict: kit_expect_verdict("ERROR", "jet fetch exited {fetched.code}: {fetched.stderr}"), run: fetched, tier: "-"}]
         }
     }
-    ^cwd: if call.parent -> work else -> source
+    if call.package_engine != "" {
+        args[0] = kit_ui_stage_package_engine(ctx, call.package_engine) !! {
+            return [KitOutcome{verdict: kit_expect_verdict("ERROR", "{err:Debug}"), run: kit_exec_failed("{err:Debug}"), tier: "-"}]
+        }
+        // The staged directory alone decides the engine: none is named.
+        overlay.push(KitEnvVar{name: ENV_JETPACK_BIN, value: None})
+    }
+    ^cwd: if call.parent { work.copy() } else { source.copy() }
     if call.check_core {
-        cwd = kit_ui_stage_core(ctx, text, work, call.core_top, call.core_after) ?? {
-            return [KitOutcome{verdict: kit_expect_verdict("ERROR", "{err}"), run: kit_exec_failed("{err}"), tier: "-"}]
+        cwd = kit_ui_stage_core(ctx, text, work, call.core_top, call.core_after) !! {
+            return [KitOutcome{verdict: kit_expect_verdict("ERROR", "{err:Debug}"), run: kit_exec_failed("{err:Debug}"), tier: "-"}]
         }
         // The staged tree is the toolchain the check finds around `Core`.
         overlay.push(KitEnvVar{name: ENV_JET_TOOLCHAIN_ROOT, value: None})
     }
     result: kit_exec_run(ctx.env, args, cwd, ctx.scratch, call.stdin.bytes(), overlay, None, call.signal_child)
-    actual: kit_ui_normalize(entry.path, kit_ui_actual(call, result), if call.check_core -> cwd else -> source)
+    actual: kit_ui_normalize(entry.path, kit_ui_actual(call, result), if call.check_core { cwd } else { source })
     verdict: kit_ui_snapshot(entry, call, result, actual, ctx)
-    ^outcomes: [KitOutcome]{KitOutcome{verdict: verdict, run: result, tier: "-"}}
+    ^outcomes: [KitOutcome]{KitOutcome{verdict: verdict.copy(), run: result, tier: "-"}}
     if verdict.status == "PASS" {
-        loop outcome in kit_ui_fixed(entry, ctx, source, overlay) -> outcomes.push(outcome)
+        loop outcome in kit_ui_fixed(entry, ctx, source, overlay) { outcomes.push(outcome) }
     }
     outcomes
+}
+
+// The engine states `@package_engine` stages beside `jet`.
+KIT_UI_PACKAGE_ENGINES: [String]{"missing", "silent", "disagree"}
+
+// `@package_engine STATE`'s toolchain directory under the entry's scratch:
+// the `jet` under test alone in it (a hard link, else a copy, of the resolved
+// binary, so the engine lookup beside the running `jet` sees this directory),
+// with the `jetpack` STATE names beside it. Returns the staged `jet`.
+kit_ui_stage_package_engine: fn(ctx: KitCtx, state: String) -> String Err! {
+    toolchain: files.join(ctx.scratch, "package-engine")
+    if files.exists(toolchain) {
+        _: kit_exec_remove_tree(toolchain) !! return Err("@package_engine: reset {toolchain}: {err:Debug}")
+    }
+    files.create_dir_all(toolchain) !! return Err("@package_engine: mkdir {toolchain}: {err:Debug}")
+    original: files.canonicalize(ctx.env.jet) !! return Err("@package_engine: resolve {ctx.env.jet}: {err:Debug}")
+    jet: files.join(toolchain, "jet")
+    files.hard_link(original, jet) !! {
+        // On another filesystem the scratch holds its own copy.
+        kit_exec_copy_file(original, jet)
+    }
+    if state == "missing" { return Ok(jet) }
+    reply: if state == "silent" { "" } else { "echo a0.0.0\n" }
+    engine: files.join(toolchain, "jetpack")
+    kit_exec_write(engine, "#!/bin/sh\n{reply}exit 0\n")
+    files.chmod(engine, 0o755) !! return Err("@package_engine: chmod {engine}: {err:Debug}")
+    Ok(jet)
 }
 
 // `@check_core [FILE]`'s toolchain, under the entry's scratch: the
@@ -614,11 +708,11 @@ kit_ui_stage_core: fn(ctx: KitCtx, text: String, work: String, top: String, afte
     kit_exec_copy_tree(files.join(ctx.root, "Core"), core, false, false)
     kit_exec_copy_tree(files.join(ctx.root, "Compiler/Prelude"), files.join(toolchain, "Compiler/Prelude"), false, false)
     own: files.join(work, "Core")
-    if files.is_dir(own) -> kit_exec_copy_tree(own, core, false, false)
+    if files.is_dir(own) { kit_exec_copy_tree(own, core, false, false) }
     if top != "" {
         target: files.join(core, top)
-        below: files.read(target) ?? return Err("@check_core {top}: read {target}: {err}")
-        staged: if after == "" -> "{text}{below}" else -> kit_ui_core_insert(text, below, top, after) ?? return Err("{err}")
+        below: files.read(target) !! return Err("@check_core {top}: read {target}: {err:Debug}")
+        staged: if after == "" { "{text}{below}" } else { kit_ui_core_insert(text, below, top, after) !! return Err("{err:Debug}") }
         kit_exec_write(target, staged)
     }
     Ok(toolchain)
@@ -638,7 +732,7 @@ kit_ui_core_insert: fn(text: String, below: String, top: String, after: String) 
     ^offset: 0
     loop (index, line) in below.split("\n").to_list() {
         offset += line.count_bytes() + 1
-        if line != anchor -> next
+        if line != anchor { skip }
         if found >= 0 {
             return Err("@check_core {top} after {after}: Core/{top} has the anchor line twice (lines {found + 1} and {index + 1})")
         }
@@ -648,7 +742,7 @@ kit_ui_core_insert: fn(text: String, below: String, top: String, after: String) 
     if found < 0 {
         return Err("@check_core {top} after {after}: no line of Core/{top} reads the anchor")
     }
-    if end > below.count_bytes() -> return Ok("{below}\n{text}")
+    if end > below.count_bytes() { return Ok("{below}\n{text}") }
     Ok("{kit_steps_byte_slice(below, 0, end)}{text}{kit_steps_byte_slice(below, end, below.count_bytes())}")
 }
 
@@ -658,40 +752,38 @@ kit_ui_core_insert: fn(text: String, below: String, top: String, after: String) 
 kit_ui_hangar_tamper: fn(ctx: KitCtx, source: String, overlay: [KitEnvVar]) -> String Err! {
     tree: files.join(source, "hangar-source")
     kit_exec_write(files.join(tree, "payload"), "trusted bytes\n")
-    ingest: kit_exec_invoke_with_env(ctx.env, [ctx.env.jetpack, "hangar", "ingest", tree, "--name", "ui-e1315", "--version", "1.0.0", "--no-color"], source, ctx.scratch, [U8]{}, overlay)
-    if ingest.code != 0 -> return Err("jetpack hangar ingest exited {ingest.code}: {ingest.stderr}")
+    ingest: kit_exec_invoke_with_env(ctx.env, [ctx.env.jetpack.copy(), "hangar", "ingest", tree, "--name", "ui-e1315", "--version", "1.0.0", "--no-color"], source, ctx.scratch, [U8]{}, overlay)
+    if ingest.code != 0 { return Err("jetpack hangar ingest exited {ingest.code}: {ingest.stderr}") }
     digests: "{ingest.stdout}\n{ingest.stderr}".replace("\n", " ").split(" ").filter(fn(word) { word.starts_with("sha256-") }).to_list()
-    if digests.len() == 0 -> return Err("jetpack hangar ingest printed no digest: {ingest.stderr}")
+    if digests.len() == 0 { return Err("jetpack hangar ingest printed no digest: {ingest.stderr}") }
     digest: digests[digests.len() - 1]
     // JETPACK_ROOT is the case scratch's `jetpack` (kit_exec_base_value).
     object: files.join(files.join(ctx.scratch, "jetpack"), "hangar/objects/{digest}")
     payload: files.join(object, "payload")
-    files.set_mode(object, 0o755) ?? return Err("unseal {object}: {err}")
-    files.set_mode(payload, 0o644) ?? return Err("unseal {payload}: {err}")
-    files.write(payload, "tampered bytes\n") ?? return Err("tamper {payload}: {err}")
-    Ok(digest)
+    files.set_mode(object, 0o755) !! return Err("unseal {object}: {err:Debug}")
+    files.set_mode(payload, 0o644) !! return Err("unseal {payload}: {err:Debug}")
+    files.write(payload, "tampered bytes\n") !! return Err("tamper {payload}: {err:Debug}")
+    Ok(digest.copy())
 }
 
 // The typed rows from their one home, the diagnostic types in
 // Compiler/Prelude/Diagnostics.jet: each `X: struct {` whose last member is its
 // `impl Diagnostic` block. A row's report header names it by its name,
-// `Jet.X`. Tools/Agent/DiagnosticRows.jet owns the rows' other facts and the
-// repair-coverage baseline it generates from them.
+// `Jet.X`. Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet reads the
+// rows' other facts for the build.
 kit_ui_registry: fn(text: String) -> [KitUIRegistryRow] {
     ^rows: [KitUIRegistryRow]{}
-    ^row: KitUIRegistryRow{code: "", name: "", active: false, lint: false}
+    ^row: KitUIRegistryRow{code: "", name: "", lint: false}
     ^name: ""
     ^open: false
     loop line in text.split("\n") {
         if line.ends_with(": struct {{") && !line.starts_with(" ") {
             name = kit_steps_byte_slice(line, 0, line.count_bytes() - 10)
         } else if line == "    impl Diagnostic {{" {
-            row = KitUIRegistryRow{code: "", name: "Jet.{name}", active: true, lint: false}
+            row = KitUIRegistryRow{code: "", name: "Jet.{name}", lint: false}
             open = true
-        } else if !open { next } else if line.starts_with("        code: \"") && line.ends_with("\",") {
+        } else if !open { skip } else if line.starts_with("        code: \"") && line.ends_with("\",") {
             row.code = kit_steps_byte_slice(line, 15, line.count_bytes() - 2)
-        } else if line.starts_with("        status: .") {
-            row.active = line == "        status: .Active,"
         } else if line == "        severity: .Lint," { row.lint = true } else if line == "    }}" {
             rows.push(row.copy())
             open = false
@@ -702,7 +794,7 @@ kit_ui_registry: fn(text: String) -> [KitUIRegistryRow] {
 
 kit_ui_report_code: fn(code: String) -> Bool {
     bytes: code.bytes()
-    if bytes.len() == 0 || bytes[0] < (U8{65}) || bytes[0] > (U8{90}) -> return false
+    if bytes.len() == 0 || bytes[0] < (U8{65}) || bytes[0] > (U8{90}) { return false }
     loop byte in bytes {
         if !(byte >= (U8{65}) && byte <= (U8{90})) && !(byte >= (U8{48}) && byte <= (U8{57})) && byte != (U8{45}) {
             return false
@@ -722,13 +814,13 @@ kit_ui_source_code: fn(code: String) -> Bool {
     if bytes.len() == 6 && code.starts_with("JT") && bytes.slice(2, bytes.len()).all(fn(byte) { byte >= (U8{48}) && byte <= (U8{57}) }) {
         return true
     }
-    if !code.starts_with("E-") && !code.starts_with("L-") -> return false
+    if !code.starts_with("E-") && !code.starts_with("L-") { return false }
     words: kit_steps_byte_slice(code, 2, code.count_bytes()).split("-").to_list()
     words.len() >= 2 && words.all(fn(word) { word != "" && word.bytes().all(fn(byte) { (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{48}) && byte <= (U8{57})) }) })
 }
 
 kit_ui_add_code: fn(codes: ^[String], code: String) {
-    if !kit_expect_named(codes, code) -> codes.push(code.copy())
+    if !kit_expect_named(codes, code) { codes.push(code.copy()) }
 }
 
 // A byte of a name after `Jet.`: an ASCII letter or digit.
@@ -738,14 +830,13 @@ kit_ui_name_byte: fn(byte: U8) -> Bool {
 
 // The codes `text` names: in double quotes or square brackets, or by the
 // name of one of `rows` that a message or report heading in it opens with
-// (`"Jet.EnvDecodeFailed: …"`, `"Error: Jet.UseAfterLifetime: …"`), as
-// Tools/Agent/DiagnosticRows.jet's source_codes reads them.
+// (`"Jet.EnvDecodeFailed: …"`, `"Error: Jet.UseAfterLifetime: …"`).
 kit_ui_extract_source: fn(text: String, rows: [KitUIRegistryRow]) -> [String] {
     ^codes: [String]{}
     bytes: text.bytes()
     loop (index, byte) in bytes {
-        if byte != (U8{34}) && byte != (U8{91}) -> next
-        close: if byte == (U8{34}) -> U8{34} else -> U8{93}
+        if byte != (U8{34}) && byte != (U8{91}) { skip }
+        close: if byte == (U8{34}) { U8{34} } else { U8{93} }
         ^end: index + 1
         loop end < bytes.len() {
             c: bytes[end]
@@ -756,36 +847,37 @@ kit_ui_extract_source: fn(text: String, rows: [KitUIRegistryRow]) -> [String] {
         }
         if end > index + 1 && end < bytes.len() && bytes[end] == close {
             code: kit_steps_byte_slice(text, index + 1, end)
-            if kit_ui_source_code(code) -> kit_ui_add_code(codes, code)
+            if kit_ui_source_code(code) { kit_ui_add_code(^codes, code) }
         }
     }
     loop (index, byte) in bytes {
-        if byte != (U8{74}) || index + 4 >= bytes.len() -> next
+        if byte != (U8{74}) || index + 4 >= bytes.len() { skip }
         if index > 0 && (kit_ui_name_byte(bytes[index - 1]) || bytes[index - 1] == (U8{95}) || bytes[index - 1] == (U8{46})) {
-            next
+            skip
         }
         if bytes[index + 1] != (U8{101}) || bytes[index + 2] != (U8{116}) || bytes[index + 3] != (U8{46}) {
-            next
+            skip
         }
-        if bytes[index + 4] < (U8{65}) || bytes[index + 4] > (U8{90}) -> next
+        if bytes[index + 4] < (U8{65}) || bytes[index + 4] > (U8{90}) { skip }
         ^end: index + 5
-        loop end < bytes.len() && kit_ui_name_byte(bytes[end]) -> end += 1
-        if end + 1 >= bytes.len() || bytes[end] != (U8{58}) || bytes[end + 1] != (U8{32}) -> next
+        loop end < bytes.len() && kit_ui_name_byte(bytes[end]) { end += 1 }
+        if end + 1 >= bytes.len() || bytes[end] != (U8{58}) || bytes[end + 1] != (U8{32}) { skip }
         name: kit_steps_byte_slice(text, index, end)
         loop row in rows {
-            if row.name == name -> kit_ui_add_code(codes, row.code)
+            if row.name == name { kit_ui_add_code(^codes, row.code) }
         }
     }
     codes
 }
 
-// The registry rows and their Prelude source list every code by construction;
-// they are the registry, not an emission site.
+// The Prelude source lists every code, and its build reader names the codes
+// its rules set apart; they are the registry, not an emission site.
 KIT_UI_REGISTRY_FILES: [String]{"Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet", "Compiler/Prelude/Diagnostics.jet"}
 
-// The snapshot-coverage exceptions, generated by Tools/Agent/DiagnosticRows.jet
-// with the same derivation (and the exclusions kit_ui_excluded lists). A
-// blessed coverage run drops its stale rows and never adds one.
+// The snapshot-coverage exceptions, each on the card that covers its code. A
+// blessed coverage run drops its stale rows and never adds one, and the
+// diagnostic census (Tests/Guards/diagnostic_census.jet) refuses a new
+// compiler row that no ui snapshot shows.
 KIT_UI_ALLOWLIST: "Tests/diagnostics_coverage_allowlist.tsv"
 
 // The codes a `.jet` implementation source under `directory` names, skipping
@@ -796,22 +888,22 @@ kit_ui_emitted: fn(root: String, directory: String, rows: [KitUIRegistryRow], co
     if !files.exists(path) {
         return
     }
-    loop child in (files.list_dir(path) ?? panic("coverage source scan: {err}")) {
+    loop child in (files.list_dir(path) !! panic("coverage source scan: {err:Debug}")) {
         relative: "{directory}/{child.name}"
         if child.is_dir {
             if child.name != "Tests" && child.name != "Fixtures" && child.name != "fixtures" {
-                kit_ui_emitted(root, relative, rows, codes)
+                kit_ui_emitted(root, relative, rows, ^codes)
             }
         } else if child.name.ends_with(".jet") && !kit_expect_named(KIT_UI_REGISTRY_FILES, relative) {
-            text: files.read(child.path) ?? next
-            loop code in kit_ui_extract_source(text, rows) -> kit_ui_add_code(codes, code)
+            text: files.read(child.path) !! skip
+            loop code in kit_ui_extract_source(text, rows) { kit_ui_add_code(^codes, code) }
         }
     }
 }
 
 // A report's trail section opens with KIT_UI_TRAIL_HEADER and prints no
 // heading of its own: it is the report of the row named KIT_UI_TRAIL_ROW.
-// Tools/Agent/DiagnosticRows.jet reads trail sections by the same rule.
+// Docs/Site/generate.jet reads trail sections by the same rule.
 KIT_UI_TRAIL_HEADER: " Trail ("
 
 KIT_UI_TRAIL_ROW: "Jet.FailureTrail"
@@ -823,26 +915,25 @@ KIT_UI_TRAIL_ROW: "Jet.FailureTrail"
 kit_ui_extract_reports: fn(text: String, rows: [KitUIRegistryRow]) -> [String] {
     ^codes: [String]{}
     loop line in text.split("\n") {
-        named: if line.starts_with(KIT_UI_TRAIL_HEADER) -> Val(KIT_UI_TRAIL_ROW) else -> kit_expect_heading_name(line)
-        token: named ?? next
+        named: if line.starts_with(KIT_UI_TRAIL_HEADER) { Val(KIT_UI_TRAIL_ROW) } else { kit_expect_heading_name(line) }
+        token: named ?? skip
         if token.starts_with("Jet.") {
             loop row in rows {
-                if row.name == token -> kit_ui_add_code(codes, row.code)
+                if row.name == token { kit_ui_add_code(^codes, row.code) }
             }
-        } else if kit_ui_source_code(token) { kit_ui_add_code(codes, token) }
+        } else if kit_ui_source_code(token) { kit_ui_add_code(^codes, token) }
     }
     codes
 }
 
-// The codes coverage leaves out on both sides. Tools/Agent/DiagnosticRows.jet
-// reads this list from this source when it generates the allowlist.
+// The codes coverage leaves out on both sides.
 kit_ui_excluded: fn(code: String) -> Bool {
     kit_expect_named(["E0061", "E0277", "E0425", "E0420", "E0421", "E0423", "E0424"], code)
 }
 
 kit_ui_allowed: fn(rows: [KitUIAllowance], code: String, side: String) -> Bool {
     loop row in rows {
-        if row.code == code && row.side == side -> return true
+        if row.code == code && row.side == side { return true }
     }
     false
 }
@@ -857,13 +948,13 @@ kit_ui_set_coverage: fn(rows: [KitUIRegistryRow], emitted: [String], rendered: [
         if row.code == "" || !kit_ui_report_code(row.code) || kit_expect_named(registered, row.code) {
             return kit_expect_verdict("FAIL", "invalid or duplicate registry code: {row.code}")
         }
-        registered.push(row.code)
-        if row.active && kit_expect_named(emitted, row.code) && !kit_ui_excluded(row.code) {
-            left.push(row.code)
+        registered.push(row.code.copy())
+        if kit_expect_named(emitted, row.code) && !kit_ui_excluded(row.code) {
+            left.push(row.code.copy())
         }
     }
     loop code in rendered {
-        if !kit_ui_excluded(code) -> kit_ui_add_code(right, code)
+        if !kit_ui_excluded(code) { kit_ui_add_code(^right, code) }
     }
     ^allowances: [KitUIAllowance]{}
     ^errors: [String]{}
@@ -871,31 +962,31 @@ kit_ui_set_coverage: fn(rows: [KitUIRegistryRow], emitted: [String], rendered: [
         line: raw.trim().copy()
         if line == "" || line.starts_with("#") {
             kept.push(raw.copy())
-            next
+            skip
         }
         fields: line.split("\t").to_list()
         if fields.len() != 3 {
             errors.push("coverage allowlist requires code, side, card")
             kept.push(raw.copy())
-            next
+            skip
         }
         code: fields[0]
         side: fields[1]
         ^duplicate: false
         loop existing in allowances {
-            if existing.code == code -> duplicate = true
+            if existing.code == code { duplicate = true }
         }
         valid: kit_ui_report_code(code) && (side == "right-only" || kit_expect_named(registered, code)) && !duplicate && (side == "left-only" || side == "right-only") && fields[2].trim() != ""
-        if !valid -> errors.push("invalid coverage allowlist row: {line}")
-        allowances.push(KitUIAllowance{code: code, side: side, card: fields[2]})
-        needed: if side == "left-only" -> kit_expect_named(left, code) && !kit_expect_named(right, code) else -> kit_expect_named(right, code) && !kit_expect_named(left, code)
+        if !valid { errors.push("invalid coverage allowlist row: {line}") }
+        allowances.push(KitUIAllowance{code: code.copy(), side: side.copy(), card: fields[2].copy()})
+        needed: if side == "left-only" { kit_expect_named(left, code) && !kit_expect_named(right, code) } else { kit_expect_named(right, code) && !kit_expect_named(left, code) }
         if valid && !needed {
             errors.push("stale coverage allowance: {code} ({side}; {fields[2]})")
-            next
+            skip
         }
         kept.push(raw.copy())
     }
-    if allowances.len() > 152 -> errors.push("coverage allowlist exceeds lowering-only ceiling 152")
+    if allowances.len() > 152 { errors.push("coverage allowlist exceeds lowering-only ceiling 152") }
     loop code in left {
         if !kit_expect_named(right, code) && !kit_ui_allowed(allowances, code, "left-only") {
             errors.push("missing diagnostic snapshot: {code}")
@@ -906,21 +997,21 @@ kit_ui_set_coverage: fn(rows: [KitUIRegistryRow], emitted: [String], rendered: [
             errors.push("report without active emitted row: {code}")
         }
     }
-    if errors.len() > 0 -> return kit_expect_verdict("FAIL", errors.join("\n"))
+    if errors.len() > 0 { return kit_expect_verdict("FAIL", errors.join("\n")) }
     kit_expect_verdict("PASS", "diagnostic snapshot coverage")
 }
 
 // Snapshot coverage over the registry, the implementation sources and every
 // rendered report. A blessed run rewrites the allowlist without its stale rows.
 kit_ui_coverage: fn(root: String, bless: Bool) -> KitVerdict {
-    registry: files.read(files.join(root, "Compiler/Prelude/Diagnostics.jet")) ?? return kit_expect_verdict("ERROR", "read diagnostic registry: {err}")
+    registry: files.read(files.join(root, "Compiler/Prelude/Diagnostics.jet")) !! return kit_expect_verdict("ERROR", "read diagnostic registry: {err:Debug}")
     allowlist: files.join(root, KIT_UI_ALLOWLIST)
-    allowance: files.read(allowlist) ?? return kit_expect_verdict("ERROR", "read coverage allowlist: {err}")
+    allowance: files.read(allowlist) !! return kit_expect_verdict("ERROR", "read coverage allowlist: {err:Debug}")
     rows: kit_ui_registry(registry)
-    if rows.len() == 0 -> return kit_expect_verdict("ERROR", "diagnostic registry contains no rows")
+    if rows.len() == 0 { return kit_expect_verdict("ERROR", "diagnostic registry contains no rows") }
     ^emitted: [String]{}
     loop directory in ["Compiler", "Jetpack", "Core"] {
-        kit_ui_emitted(root, directory, rows, emitted)
+        kit_ui_emitted(root, directory, rows, ^emitted)
     }
     ^snapshots: [String]{}
     loop entry in kit_ui_collect(root, "Tests/UI", false) {
@@ -933,24 +1024,24 @@ kit_ui_coverage: fn(root: String, bless: Bool) -> KitVerdict {
         ["Tests/CLI\t.txt", "Tests/Release\t.txt", "Tests/Fixtures/CLIDiagnostics\t.stderr", "Tests/Fixtures/JetpackDiagnostics\t.stderr", "Tests/Fixtures/ModuleEvalDiagnostics\t.stderr"] {
         fields: pair.split("\t").to_list()
         path: files.join(root, fields[0])
-        if !files.exists(path) -> next
-        loop child in (files.list_dir(path) ?? panic("coverage report scan: {err}")) {
-            if !child.is_dir && child.name.ends_with(fields[1]) -> snapshots.push(child.path)
+        if !files.exists(path) { skip }
+        loop child in (files.list_dir(path) !! panic("coverage report scan: {err:Debug}")) {
+            if !child.is_dir && child.name.ends_with(fields[1]) { snapshots.push(child.path) }
         }
     }
     ^rendered: [String]{}
     loop path in snapshots {
         if kit_exec_optional(path) == .Val(text) {
-            loop code in kit_ui_extract_reports(text, rows) -> kit_ui_add_code(rendered, code)
+            loop code in kit_ui_extract_reports(text, rows) { kit_ui_add_code(^rendered, code) }
         }
     }
     ^kept: [String]{}
-    verdict: kit_ui_set_coverage(rows, emitted, rendered, allowance, kept)
+    verdict: kit_ui_set_coverage(rows, emitted, rendered, allowance, ^kept)
     pruned: kept.join("\n")
-    if !bless || pruned == allowance -> return verdict
-    files.write_atomic(allowlist, pruned.bytes()) ?? return kit_expect_verdict("ERROR", "write coverage allowlist: {err}")
+    if !bless || pruned == allowance { return verdict }
+    files.write_atomic(allowlist, pruned.bytes()) !! return kit_expect_verdict("ERROR", "write coverage allowlist: {err:Debug}")
     ^after: [String]{}
-    rechecked: kit_ui_set_coverage(rows, emitted, rendered, pruned, after)
-    if rechecked.status != "PASS" -> return rechecked
+    rechecked: kit_ui_set_coverage(rows, emitted, rendered, pruned, ^after)
+    if rechecked.status != "PASS" { return rechecked }
     kit_expect_verdict("PASS", "blessed {KIT_UI_ALLOWLIST}: stale allowances dropped")
 }

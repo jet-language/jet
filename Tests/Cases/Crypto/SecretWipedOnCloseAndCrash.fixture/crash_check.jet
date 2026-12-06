@@ -1,0 +1,81 @@
+package: {
+    name: "crash_check"
+    authority: { allow: [Env, IO] }
+}
+
+use {
+    crypto: core.crypto
+    process: core.process
+}
+
+room: fn(count: Int) -> [U8] AllocError! { List.try_with_capacity(count)! }
+
+push_unmasked: fn(out: ^[U8], encoded: String, delta: U8) {
+    loop b in encoded.bytes() { out.push(wrapping(b + delta)) }
+}
+
+make_unmasked: fn(encoded: String, delta: U8) -> [U8] {
+    ^out: room(encoded.bytes().len()) !! panic("cap")
+    push_unmasked(^out, encoded, delta)
+    out
+}
+
+make_secret_with_spare: fn(delta: U8) -> crypto.Secret {
+    ^sec_buf: room(64) !! panic("cap")
+    push_unmasked(^sec_buf, "RDBQDS^KHUD^AXSDR^B@M@QX^//////1", delta)
+    push_unmasked(^sec_buf, "RDBQDS^RO@QD^B@O^B@M@QX^///////2", delta)
+    loop _ in 0..<32 { _: sec_buf.pop() }
+    crypto.Secret.from_bytes(sec_buf.move())
+}
+
+close_secret_in_scope: fn(delta: U8) {
+    ^closed_buf: room(64) !! panic("cap")
+    push_unmasked(^closed_buf, "BKNRDC^RDBQDS^VHODC^B@M@QX^////5", delta)
+    push_unmasked(^closed_buf, "BKNRDC^RO@QD^B@O^B@M@QX^///////6", delta)
+    loop _ in 0..<32 { _: closed_buf.pop() }
+    closed_secret: crypto.Secret.from_bytes(closed_buf.move())
+    close(closed_secret)
+}
+
+trigger_crash: fn(
+    control: [U8],
+    secret: crypto.Secret,
+    signer: crypto.SigningKey,
+    x_priv: crypto.X25519SecretKey,
+    shared: crypto.SharedSecret,
+) {
+    #Defer { close(shared) }
+    same: crypto.constant_time_equal(secret, secret)
+    vk: signer.public_key()
+    x_pub: x_priv.public_key()
+    if same && control.len() == 32 && vk.bytes.len() == 32 && x_pub.bytes.len() == 32 {
+        panic("intentional crash with live secrets")
+    }
+}
+
+run: fn() {
+    // Runtime delta (= 1 with no CLI args) keeps every canary on the heap, not constant-folded into .rodata
+    delta: wrapping(U8{process.args().len() + 1})
+
+    // Non-secret control canary on the heap (must remain visible in the crash dump)
+    control: make_unmasked("BNMSQNK^UHRHAKD^B@M@QX^@KOG@^//0", delta)
+
+    // Closed Secret: wiped in place before the crash begins
+    close_secret_in_scope(delta)
+
+    // Live Secret with non-zero spare capacity past len=32
+    secret: make_secret_with_spare(delta)
+
+    // Live crypto keys built on the runtime Secret mechanism
+    signer: crypto.SigningKey.from_bytes(make_unmasked("RHFMHMF^JDX^RDBQDS^B@M@QX^/////3", delta)) !! panic("signer")
+    x_priv: crypto.X25519SecretKey.from_bytes(make_unmasked("W14408^OQHU^RDBQDS^B@M@QX^/////4", delta)) !! panic("x_priv")
+    peer_pub: crypto.X25519PublicKey.from_bytes([U8]{
+        U8{0xde}, U8{0x9e}, U8{0xdb}, U8{0x7d}, U8{0x7b}, U8{0x7d}, U8{0xc1}, U8{0xb4},
+        U8{0xd3}, U8{0x5b}, U8{0x61}, U8{0xc2}, U8{0xec}, U8{0xe4}, U8{0x35}, U8{0x37},
+        U8{0x3f}, U8{0x83}, U8{0x43}, U8{0xc8}, U8{0x5b}, U8{0x78}, U8{0x67}, U8{0x4d},
+        U8{0xad}, U8{0xfc}, U8{0x7e}, U8{0x14}, U8{0x6f}, U8{0x88}, U8{0x2b}, U8{0x4f},
+    }) !! panic("peer_pub")
+    shared: crypto.x25519(x_priv, peer_pub) !! panic("shared")
+
+    trigger_crash(control, secret, signer, x_priv, shared)
+}

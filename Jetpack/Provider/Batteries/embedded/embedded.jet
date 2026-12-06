@@ -64,7 +64,7 @@ TargetDossier: struct {
 // The proof profile uses QEMU MPS2 AN386: 4 MiB image memory and
 // SSRAM, 64 KiB APB space, and the CMSDK UART0. DMA is not provided.
 board: fn() -> BoardDescription {
-    return BoardDescription{
+    BoardDescription{
         name: "board.sensor_v1",
         mcu: "MPS2 AN386 Cortex-M4",
         triple: "thumbv7em-none-eabihf",
@@ -111,7 +111,7 @@ board: fn() -> BoardDescription {
 }
 
 target_dossier: fn() -> TargetDossier {
-    return TargetDossier{
+    TargetDossier{
         target: "board.sensor_v1",
         mcu: "MPS2 AN386 Cortex-M4",
         toolchain: "thumbv7em-none-eabihf",
@@ -166,7 +166,7 @@ RegisterBlock: struct {
 }
 
 registers: fn() -> RegisterBlock {
-    return RegisterBlock{
+    RegisterBlock{
         gpio: GPIORegisters{mode: U32{0}, output: U32{0}, input: U32{0}},
         timer: TimerRegisters{counter: U32{0}, compare: U32{0}, status: U32{0}},
         uart: UARTRegisters{data: U32{0}, state: U32{0}, control: U32{0}, interrupt_status: U32{0}, bauddiv: U32{0}},
@@ -179,57 +179,57 @@ registers: fn() -> RegisterBlock {
 // not dereference it. The single unsafe audit writes a stack cell instead;
 // a target MMIO provider will replace this boundary.
 mmio_replay: fn(_documented_address: Int, value: Int) -> Int {
-    ^cell: 0
+    cell: 0
     #Unsafe("host replay uses a stack cell for the CMSDK UART0 control register and never dereferences the target address") {
         pointer: mem.Ptr<Int>.from_addr(mem.address_of(cell))
         mem.volatile_write(pointer, value)
-        return mem.volatile_read(pointer)
+        mem.volatile_read(pointer)
     }
 }
 
-gpio_init: fn(registers: ^RegisterBlock) {
-    registers.gpio.mode = U32{1}
-    registers.gpio.output = U32{0}
-    registers.gpio.input = U32{0}
+gpio_init: fn(registers_value: ^RegisterBlock) {
+    registers_value.gpio.mode = U32{1}
+    registers_value.gpio.output = U32{0}
+    registers_value.gpio.input = U32{0}
 }
 
-gpio_write: fn(registers: ^RegisterBlock, high: Bool) {
-    if high -> registers.gpio.output = U32{1} else { registers.gpio.output = U32{0} }
+gpio_write: fn(registers_value: ^RegisterBlock, high: Bool) {
+    if high { registers_value.gpio.output = U32{1} } else { registers_value.gpio.output = U32{0} }
 }
 
-timer_init: fn(registers: ^RegisterBlock, period: Int) {
-    registers.timer.counter = U32{0}
-    registers.timer.compare = U32{period}
-    registers.timer.status = U32{0}
+timer_init: fn(registers_value: ^RegisterBlock, period: Int) {
+    registers_value.timer.counter = U32{0}
+    registers_value.timer.compare = U32{period}
+    registers_value.timer.status = U32{0}
 }
 
-timer_advance: fn(registers: ^RegisterBlock) -> Bool {
-    ^counter: registers.timer.counter
+timer_advance: fn(registers_value: ^RegisterBlock) -> Bool {
+    ^counter: registers_value.timer.counter
     counter += U32{1}
-    registers.timer.counter = counter
-    if registers.timer.counter >= registers.timer.compare {
-        registers.timer.counter = U32{0}
-        registers.timer.status = U32{1}
+    registers_value.timer.counter = counter
+    if registers_value.timer.counter >= registers_value.timer.compare {
+        registers_value.timer.counter = U32{0}
+        registers_value.timer.status = U32{1}
         return true
     }
-    registers.timer.status = U32{0}
-    return false
+    registers_value.timer.status = U32{0}
+    false
 }
 
-uart_init: fn(registers: ^RegisterBlock) {
-    registers.uart.control = U32{1}
-    registers.uart.data = U32{0}
+uart_init: fn(registers_value: ^RegisterBlock) {
+    registers_value.uart.control = U32{1}
+    registers_value.uart.data = U32{0}
 }
 
-uart_control_write: fn(registers: ^RegisterBlock, value: Int) -> Int {
-    registers.uart.control = U32{value}
-    registers.mmio_echo = mmio_replay(0x40004008, value)
-    return registers.mmio_echo
+uart_control_write: fn(registers_value: ^RegisterBlock, value: Int) -> Int {
+    registers_value.uart.control = U32{value}
+    registers_value.mmio_echo = mmio_replay(0x40004008, value)
+    registers_value.mmio_echo
 }
 
-dma_init: fn(registers: ^RegisterBlock) {
-    registers.dma.status = U32{0}
-    registers.dma.clear = U32{0}
+dma_init: fn(registers_value: ^RegisterBlock) {
+    registers_value.dma.status = U32{0}
+    registers_value.dma.clear = U32{0}
 }
 
 InterruptQueue: struct {
@@ -241,7 +241,7 @@ InterruptQueue: struct {
 }
 
 interrupt_queue: fn() -> InterruptQueue {
-    return InterruptQueue{
+    InterruptQueue{
         slots: [Int#4]{0, 0, 0, 0},
         head: 0,
         tail: 0,
@@ -261,15 +261,15 @@ interrupt_enqueue: fn(queue: ^InterruptQueue, event: Int) -> Bool {
     queue.slots[queue.tail] = event
     queue.tail = (queue.tail + 1) % queue.slots.len()
     queue.count += 1
-    return true
+    true
 }
 
 task_drain: fn(queue: ^InterruptQueue) -> Int? {
-    if queue.count == 0 -> return None
+    if queue.count == 0 { return None }
     event: queue.slots[queue.head]
     queue.head = (queue.head + 1) % queue.slots.len()
     queue.count -= 1
-    return Val(event)
+    Val(event)
 }
 
 DMABuffer: struct {
@@ -281,8 +281,8 @@ DMABuffer: struct {
 }
 
 dma_buffer: fn(words: [Int#4]) -> DMABuffer {
-    return DMABuffer{
-        words: words,
+    DMABuffer{
+        words: words.copy(),
         checksum: 0,
         owner: 0,
         submitted: false,
@@ -293,43 +293,43 @@ dma_buffer: fn(words: [Int#4]) -> DMABuffer {
 // Pin establishes address stability for this read. It does not map memory
 // for a device and it does not complete a transfer.
 dma_checksum: fn(buffer: ^DMABuffer) -> Int {
-    pinned: mem.pin(buffer)
-    return pinned.words[0] + pinned.words[1] + pinned.words[2] + pinned.words[3]
+    pinned: mem.pin(^buffer)
+    pinned.words[0] + pinned.words[1] + pinned.words[2] + pinned.words[3]
 }
 
 // Host replay uses the same ownership transitions that a target provider
 // must drive. Source/destination remain unmapped until the board surface
 // supplies the target DMA mapping boundary.
-dma_submit: fn(buffer: ^DMABuffer, registers: ^RegisterBlock) -> Bool {
-    if buffer.owner != 0 || buffer.submitted -> return false
-    buffer.checksum = dma_checksum(buffer)
-    registers.dma.status = U32{0}
-    registers.dma.clear = U32{0}
+dma_submit: fn(buffer: ^DMABuffer, registers_value: ^RegisterBlock) -> Bool {
+    if buffer.owner != 0 || buffer.submitted { return false }
+    buffer.checksum = dma_checksum(^buffer)
+    registers_value.dma.status = U32{0}
+    registers_value.dma.clear = U32{0}
     buffer.owner = 1
     buffer.submitted = true
     buffer.completed = false
-    return true
+    true
 }
 
-dma_complete: fn(buffer: ^DMABuffer, registers: ^RegisterBlock) -> Bool {
-    if buffer.owner != 1 || !buffer.submitted -> return false
-    registers.dma.status = U32{1}
+dma_complete: fn(buffer: ^DMABuffer, registers_value: ^RegisterBlock) -> Bool {
+    if buffer.owner != 1 || !buffer.submitted { return false }
+    registers_value.dma.status = U32{1}
     buffer.completed = true
     buffer.owner = 0
-    return true
+    true
 }
 
 // A completed CPU-owned buffer may be reused. Reuse clears the transfer
 // markers; submitting while the device owns it is rejected above.
 dma_reuse: fn(buffer: ^DMABuffer) -> Bool {
-    if buffer.owner != 0 || !buffer.submitted || !buffer.completed -> return false
+    if buffer.owner != 0 || !buffer.submitted || !buffer.completed { return false }
     buffer.checksum = 0
     buffer.submitted = false
     buffer.completed = false
-    return true
+    true
 }
 
-dma_mapping_status: fn() -> String { return "target DMA mapping/provider boundary open" }
+dma_mapping_status: fn() -> String { "target DMA mapping/provider boundary open" }
 
 UARTRing: struct {
     bytes: [U8#8],
@@ -340,7 +340,7 @@ UARTRing: struct {
 }
 
 uart_ring: fn() -> UARTRing {
-    return UARTRing{
+    UARTRing{
         bytes: [U8#8]{0, 0, 0, 0, 0, 0, 0, 0},
         head: 0,
         tail: 0,
@@ -359,15 +359,15 @@ uart_enqueue: fn(ring: ^UARTRing, byte: U8) -> Bool {
     ring.bytes[ring.tail] = byte
     ring.tail = (ring.tail + 1) % ring.bytes.len()
     ring.count += 1
-    return true
+    true
 }
 
 uart_dequeue: fn(ring: ^UARTRing) -> U8? {
-    if ring.count == 0 -> return None
+    if ring.count == 0 { return None }
     byte: ring.bytes[ring.head]
     ring.head = (ring.head + 1) % ring.bytes.len()
     ring.count -= 1
-    return Val(byte)
+    Val(byte)
 }
 
 ControlState: struct {
@@ -381,7 +381,7 @@ ControlState: struct {
 }
 
 control_state: fn(setpoint: Int, deadline_us: Int) -> ControlState {
-    return ControlState{
+    ControlState{
         setpoint: setpoint,
         integrator: 0,
         actuator: 0,
@@ -397,13 +397,13 @@ control_state: fn(setpoint: Int, deadline_us: Int) -> ControlState {
 control_tick: fn(state: ^ControlState, sample: Int) -> Int {
     error: state.setpoint - sample
     state.integrator += error
-    if state.integrator > 8192 -> state.integrator = 8192
-    if state.integrator < -8192 -> state.integrator = -8192
+    if state.integrator > 8192 { state.integrator = 8192 }
+    if state.integrator < -8192 { state.integrator = -8192 }
     state.actuator = error * 4 + state.integrator /% 8
-    if state.actuator > 4095 -> state.actuator = 4095
-    if state.actuator < -4095 -> state.actuator = -4095
+    if state.actuator > 4095 { state.actuator = 4095 }
+    if state.actuator < -4095 { state.actuator = -4095 }
     state.ticks += 1
-    return state.wcet_estimate_us
+    state.wcet_estimate_us
 }
 
 control_account: fn(state: ^ControlState, work_us: Int) -> Bool {
@@ -411,10 +411,10 @@ control_account: fn(state: ^ControlState, work_us: Int) -> Bool {
         state.deadline_misses += 1
         return false
     }
-    return true
+    true
 }
 
-control_timing_status: fn() -> String { return "deadline comparison is accounting, not WCET proof" }
+control_timing_status: fn() -> String { "deadline comparison is accounting, not WCET proof" }
 
 // The trial slot holds at most one staged image: the verifier's verdict on it,
 // then whether confirm_trial accepted it for activation.
@@ -428,7 +428,7 @@ SlotPolicy: struct {
 }
 
 slot_policy: fn(active: Int) -> SlotPolicy {
-    return SlotPolicy{active: active, staged: false, trial: 0, authenticated: false, confirmed: false, rollback_count: 0}
+    SlotPolicy{active: active, staged: false, trial: 0, authenticated: false, confirmed: false, rollback_count: 0}
 }
 
 // Authentication is an input from the image verifier. Keeping this policy
@@ -439,13 +439,13 @@ stage_image: fn(slots: ^SlotPolicy, image_digest: Int, authenticated: Bool) -> B
     slots.trial = image_digest
     slots.authenticated = authenticated
     slots.confirmed = false
-    return authenticated
+    authenticated
 }
 
 confirm_trial: fn(slots: ^SlotPolicy) -> Bool {
-    if !slots.staged || !slots.authenticated || slots.confirmed -> return false
+    if !slots.staged || !slots.authenticated || slots.confirmed { return false }
     slots.confirmed = true
-    return true
+    true
 }
 
 slot_clear: fn(slots: ^SlotPolicy) {
@@ -456,25 +456,25 @@ slot_clear: fn(slots: ^SlotPolicy) {
 }
 
 activate_confirmed: fn(slots: ^SlotPolicy) -> Bool {
-    if !slots.staged || !slots.confirmed -> return false
+    if !slots.staged || !slots.confirmed { return false }
     slots.active = slots.trial
-    slot_clear(slots)
-    return true
+    slot_clear(^slots)
+    true
 }
 
 // A pending or rejected image rolls back; a confirmed one only activates.
 rollback_trial: fn(slots: ^SlotPolicy) -> Bool {
-    if !slots.staged || slots.confirmed -> return false
-    slot_clear(slots)
+    if !slots.staged || slots.confirmed { return false }
+    slot_clear(^slots)
     slots.rollback_count += 1
-    return true
+    true
 }
 
 slot_state: fn(slots: SlotPolicy) -> String {
-    if !slots.staged -> return "empty"
-    if !slots.authenticated -> return "rejected"
-    if slots.confirmed -> return "confirmed"
-    return "pending"
+    if !slots.staged { return "empty" }
+    if !slots.authenticated { return "rejected" }
+    if slots.confirmed { return "confirmed" }
+    "pending"
 }
 
 // A receipt is only reproducible after real build, programmer, and debug
@@ -491,14 +491,14 @@ ReleaseReceipt: struct {
 }
 
 release_receipt: fn(target: String, image: String, build_output: String, flash_output: String, debug_output: String) -> ReleaseReceipt {
-    ^captured: build_output != "" && flash_output != "" && debug_output != ""
-    return ReleaseReceipt{
-        target: target,
-        image: image,
-        build_command: "jet build --target=board.sensor_v1 Examples/LowLevel/Embedded/Battery/run.jet --release",
-        build_output: build_output,
-        flash_output: flash_output,
-        debug_output: debug_output,
+    captured: build_output != "" && flash_output != "" && debug_output != ""
+    ReleaseReceipt{
+        target: target.copy(),
+        image: image.copy(),
+        build_command: "jet build --target board.sensor_v1 Examples/LowLevel/Embedded/Battery/run.jet --release",
+        build_output: build_output.copy(),
+        flash_output: flash_output.copy(),
+        debug_output: debug_output.copy(),
         captured: captured,
     }
 }

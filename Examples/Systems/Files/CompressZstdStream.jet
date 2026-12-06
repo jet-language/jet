@@ -1,6 +1,6 @@
 package: {
     name: "compress_zstd_stream"
-    authority: { allow: [FS, FS.Read, FS.Write, IO, Mem.Alloc] }
+    authority: { allow: [FS, FS.Add, FS.Read, FS.Replace, IO] }
 }
 
 // Zstandard compressed blocks (Huffman literals, FSE sequences, repeat
@@ -8,7 +8,7 @@ package: {
 // `zstd.decoder()` takes chunks of any size and hands decoded bytes back in
 // bounded reads; `zstd.reader(file)` pulls a FileReader through one.
 use {
-    zstd: core.archive.zstd
+    zstd: core.compress.zstd
     base64: core.encoding.base64
     files: core.files
 }
@@ -30,18 +30,18 @@ expected_bytes: fn() -> [U8] {
         second: words[i * 3 % 13]
         square: i * i % 1000
         line: "line {i}: {first} {second} {square}\n"
-        loop byte in line.bytes() -> out.push(byte)
+        loop byte in line.bytes() { out.push(byte) }
     }
     out
 }
 
 run: fn() {
     expected: expected_bytes()
-    big: base64.decode(C_BIG) ?? panic("base64")
-    whole: zstd.decompress(big) ?? panic("decompress")
+    big: base64.decode(C_BIG) !! panic("base64")
+    whole: zstd.decompress(big) !! panic("decompress")
     print("whole: {whole.len()} bytes, equal {whole == expected}")
 
-    multi: zstd.decompress_text(base64.decode(C_MULTI) ?? panic("base64")) ?? panic("multi")
+    multi: zstd.decompress_text(base64.decode(C_MULTI) !! panic("base64")) !! panic("multi")
     small: C_SMALL
     doubled: "{small}{small}"
     print("frames: {multi == doubled}")
@@ -51,29 +51,29 @@ run: fn() {
     ^largest: 0
     ^at: 0
     loop at < big.len() {
-        stop: if at + 1000 < big.len() -> at + 1000 else -> big.len()
+        stop: if at + 1000 < big.len() { at + 1000 } else { big.len() }
         decoder.feed(big[at..<stop])
         at = stop
         loop {
-            piece: decoder.read_bytes(4096) ?? panic("stream")
-            if piece.len() == 0 -> break
-            if piece.len() > largest -> largest = piece.len()
-            loop byte in piece -> streamed.push(byte)
+            piece: decoder.read_bytes(4096) !! panic("stream")
+            if piece.len() == 0 { break }
+            if piece.len() > largest { largest = piece.len() }
+            loop byte in piece { streamed.push(byte) }
         }
     }
-    decoder.finish() ?? panic("finish")
+    decoder.finish() !! panic("finish")
     print("streamed: {streamed.len()} bytes in reads of at most {largest}, equal {streamed == expected}")
 
-    scratch: files.temp_dir("zstd-stream")
+    scratch: files.temp_dir("zstd-stream")!
     path: files.join(scratch.path, "big.zst")
-    files.write_bytes(path, big)
-    file: files.open(path)
+    files.write_bytes(path, big)!
+    file: files.open(path)!
     ^reader: zstd.reader(file)
     ^from_file: [U8]{}
     loop {
-        piece: reader.read_bytes(65536) ?? panic("reader")
-        if piece.len() == 0 -> break
-        loop byte in piece -> from_file.push(byte)
+        piece: reader.read_bytes(65536) !! panic("reader")
+        if piece.len() == 0 { break }
+        loop byte in piece { from_file.push(byte) }
     }
     print("reader: equal {from_file == expected}")
 
@@ -86,8 +86,8 @@ run: fn() {
     ^truncated: zstd.decoder()
     truncated.feed(big[0..<big.len() - 100])
     loop {
-        piece: truncated.read_bytes(65536) ?? panic("truncated read")
-        if piece.len() == 0 -> break
+        piece: truncated.read_bytes(65536) !! panic("truncated read")
+        if piece.len() == 0 { break }
     }
     if truncated.finish() == {
         .Ok(_) -> { print("truncated: accepted") }

@@ -1,0 +1,154 @@
+// The `DSL` hooks of Core's typed heads, called directly: what `parse`
+// accepts and refuses for a literal's raw body and the shape and hole slots it
+// returns, what `encode_hole` makes of a value, and what `build` assembles
+// from the shape and encoded holes.
+use {
+    core.db.[SQL, SQLHole, DBValue]
+    core.net.url.[URL]
+    core.process.[Sh]
+    core.text.html.[HTML]
+    time: core.time
+    core.time.[DateTime]
+}
+
+// A bound value as `kind:value` text, so one assert_eq checks its variant too.
+bound: fn(value: DBValue) -> String {
+    if value == {
+        .Null -> "null"
+        .Int(n) -> "int:{n}"
+        .Float(f) -> "float:{f}"
+        .Text(t) -> "text:{t}"
+        .Bool(b) -> "bool:{b}"
+        .Blob(bytes) -> "blob:{bytes.len()}"
+    }
+}
+
+bound_hole: fn(hole: SQLHole) -> String {
+    if hole == {
+        .Value(v) -> bound(v)
+        .Name(n) -> "name:{n.text()}"
+    }
+}
+
+path_refusal: fn(raw: String) -> String {
+    result: Path.parse(raw) !! panic("{err}")
+    if result.errors.len() > 0 { return result.errors[0].message.copy() }
+    ""
+}
+
+url_refusal: fn(raw: String) -> String {
+    result: URL.parse(raw) !! panic("{err}")
+    if result.errors.len() > 0 { return result.errors[0].message.copy() }
+    ""
+}
+
+datetime_refusal: fn(raw: String) -> String {
+    result: DateTime.parse(raw) !! panic("{err}")
+    if result.errors.len() > 0 { return result.errors[0].message.copy() }
+    ""
+}
+
+#Test("SQL parses a query and keeps each hole a bound value") {
+    checked: SQL.parse("select * from users where id = {{id}}") !! panic("{err}")
+    assert_eq(checked.errors.len(), 0)
+    assert_eq(checked.shape, [String]?{Val([String]{"select * from users where id = ", ""})})
+    assert_eq(checked.holes.len(), 1)
+    assert_eq(checked.holes[0].span.start, 32)
+    assert_eq(checked.holes[0].span.end, 34)
+    refused: SQL.parse("SELEC id FROM users") !! panic("{err}")
+    assert_eq(refused.errors.len(), 1)
+    assert_eq(bound_hole(SQL.encode_hole(7, .Operand)!), "int:7")
+    assert_eq(bound_hole(SQL.encode_hole(true, .Operand)!), "bool:true")
+    assert_eq(bound_hole(SQL.encode_hole("o'hara", .Operand)!), "text:o'hara")
+    assert_eq(bound_hole(SQL.encode_hole(DBValue.Null, .Operand)!), "null")
+    assert_eq(bound_hole(SQL.encode_hole([U8]{1, 2, 3}, .Operand)!), "blob:3")
+    #Unsafe("dsl hook unit test") {
+        query: SQL.build([String]{"select * from users where id = ", " and name = ", ""}, [SQLHole]{SQLHole.Value(DBValue.Int(7)), SQLHole.Value(DBValue.Text("o'hara"))})!
+        assert_eq(query.template(), "select * from users where id = ? and name = ?")
+        assert_eq(query.params().map(fn(value) { bound(value) }), [String]{"int:7", "text:o'hara"})
+    }
+}
+
+#Test("Path refuses NUL and encodes each hole as one component") {
+    assert_eq(path_refusal("/srv/{{name}}/data"), "")
+    nul: String.from_bytes([U8]{47, 97, 0, 98}) !! panic("{err}")
+    assert_eq(path_refusal(nul), "a Path cannot contain a NUL character")
+    assert_eq(path_refusal("/srv/{{name}}{nul}"), "a Path cannot contain a NUL character")
+    assert_eq(Path.encode_hole(42, .Text)!, "42")
+    #Unsafe("dsl hook unit test") {
+        built: Path.build([String]{"/srv/", "/data"}, [String]{"a/b"})!
+        assert_eq("{built}", "/srv/a%2Fb/data")
+    }
+}
+
+#Test("URL refuses an interpolated scheme and keeps holes opaque") {
+    assert_eq(url_refusal("https://example.com/{{page}}"), "")
+    assert_eq(url_refusal("{{scheme}}://example.com/"), "URL scheme cannot contain interpolation")
+    assert_eq(URL.encode_hole(8080, .Text)!, "8080")
+    #Unsafe("dsl hook unit test") {
+        built: URL.build([String]{"https://example.com/files/", ""}, [String]{"a b"})!
+        assert_eq(built.host() ?? "", "example.com")
+        assert_eq("{built}", "https://example.com/files/a%20b")
+    }
+}
+
+#Test("URL finds port and data-URL MIME holes before the skeleton parses") {
+    assert_eq(url_refusal("https://example.com:{{port}}/"), "URL port cannot contain interpolation")
+    assert_eq(url_refusal("data:{{mime}},hello"), "data URL MIME metadata cannot contain interpolation")
+    assert_eq(url_refusal("data:{{payload}}"), "data URL payload needs a MIME separator")
+    assert_eq(url_refusal("data:text/plain,{{payload}}"), "")
+    assert_eq(url_refusal("http://[::1/{{rest}}"), "the text is not a valid URL (Syntax)")
+}
+
+#Test("Sh splits literal text on whitespace and keeps each hole one argument") {
+    checked: Sh.parse("ls -l {{name}}") !! panic("{err}")
+    assert_eq(checked.errors.len(), 0)
+    assert_eq(checked.holes.len(), 1)
+    assert_eq(Sh.encode_hole(3, .Arg)!, "3")
+    cmd_checked: Sh.parse("ls -l {{name}} --color") !! panic("{err}")
+    shape: cmd_checked.shape ?? panic("Sh refused command with tail")
+    #Unsafe("dsl hook unit test") {
+        built: Sh.build(shape, [String]{"my file"})!
+        assert_eq(built.args(), [String]{"ls", "-l", "my file", "--color"})
+    }
+}
+
+#Test("HTML escapes a plain hole and keeps an HTML hole as markup") {
+    checked: HTML.parse("<p>{{name}}</p>") !! panic("{err}")
+    assert_eq(checked.errors.len(), 0)
+    assert_eq(checked.shape, [String]?{Val([String]{"<p>", "</p>"})})
+    assert_eq(HTML.encode_hole("<b>&", .Text)!, "&lt;b&gt;&amp;")
+    #Unsafe("audited HTML fragment for encode_hole test") {
+        assert_eq(HTML.encode_hole(HTML.raw("<i>x</i>"), .Text)!, "<i>x</i>")
+        built: HTML.build([String]{"<p>", "</p>"}, [String]{"&lt;b&gt;"})!
+        assert_eq(built.text(), "<p>&lt;b&gt;</p>")
+    }
+}
+
+#Test("HTML escapes a hole in an attribute value apart from one in text") {
+    text_hole: HTML.encode_hole("say \"hi\" 'x'", .Text)!
+    assert_eq(text_hole, "say \"hi\" 'x'")
+    attr_hole: HTML.encode_hole("say \"hi\" 'x'", .QuotedAttr)!
+    #Unsafe("audited HTML attribute fragment for test") {
+        quoted: HTML.build([String]{"<a title=\"", "\">", "</a>"}, [String]{attr_hole, text_hole})!
+        assert_eq(quoted.text(), "<a title=\"say &quot;hi&quot; &#x27;x&#x27;\">say \"hi\" 'x'</a>")
+        unquoted: HTML.build(
+            [String]{"<a data-x=", ">", "</a>"},
+            [String]{HTML.encode_hole("a=b c", .UnquotedAttr)!, HTML.encode_hole("a=b c", .Text)!},
+        )!
+        assert_eq(unquoted.text(), "<a data-x=a&#61;b&#32;c>a=b c</a>")
+        // An HTML hole among a tag's attributes stays markup.
+        flag: HTML.build([String]{"<a", ">x</a>"}, [String]{HTML.encode_hole(HTML.raw(" aria-current=\"page\""), .Text)!})!
+        assert_eq(flag.text(), "<a aria-current=\"page\">x</a>")
+    }
+}
+
+#Test("DateTime accepts one RFC 3339 instant and refuses interpolation") {
+    assert_eq(datetime_refusal("2024-02-29T13:04:05Z"), "")
+    assert_eq(datetime_refusal("2024-02-29T{{hour}}:04:05Z"), "a `DateTime` literal cannot contain interpolation")
+    assert(datetime_refusal("2024-02-30T13:04:05Z") != "")
+    #Unsafe("dsl hook unit test") {
+        built: DateTime.build("2024-02-29T13:04:05Z", [String]{})!
+        assert_eq(built, time.parse_rfc3339("2024-02-29T13:04:05Z") !! panic("{err}"))
+    }
+}

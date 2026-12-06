@@ -21,10 +21,10 @@ OverlayInvalidation: struct {
 
 // Every `(overlay, package)` whose fingerprint changed, in (overlay, package)
 // order. A package without declared actions invalidates `action:<package>`.
-trust_overlay_invalidations: fn(before: [OverlayFingerprint], after: [OverlayFingerprint], actions_by_package: [String:[String]]) -> [OverlayInvalidation] Never! {
+trust_overlay_invalidations: fn(before: [OverlayFingerprint], after: [OverlayFingerprint], actions_by_package: [String:[String]]) -> [OverlayInvalidation] {
     ^keys: [OverlayFingerprint]{}
-    loop entry in before -> keys.push(entry.copy())
-    loop entry in after -> keys.push(entry.copy())
+    loop entry in before { keys.push(entry.copy()) }
+    loop entry in after { keys.push(entry.copy()) }
     keys.sort_by(fn(left: OverlayFingerprint, right: OverlayFingerprint) { (left.overlay <=> right.overlay).then(left.package <=> right.package) })
     ^out: [OverlayInvalidation]{}
     ^previous_overlay: ""
@@ -32,45 +32,45 @@ trust_overlay_invalidations: fn(before: [OverlayFingerprint], after: [OverlayFin
     loop index in 0..<keys.len() {
         overlay: keys[index].overlay
         package: keys[index].package
-        if index > 0 && overlay == previous_overlay && package == previous_package -> next
+        if index > 0 && overlay == previous_overlay && package == previous_package { skip }
         previous_overlay = overlay.copy()
         previous_package = package.copy()
         fingerprint_before: trust_overlay_fingerprint(before, overlay, package)
         fingerprint_after: trust_overlay_fingerprint(after, overlay, package)
-        if fingerprint_before == fingerprint_after -> next
+        if fingerprint_before == fingerprint_after { skip }
         affected: actions_by_package.get(package) ?? [String]{"action:{package}"}
         reason: if {
             fingerprint_before == "" -> "overlay `{overlay}` added package `{package}`"
             fingerprint_after == "" -> "overlay `{overlay}` removed package `{package}`"
             else -> "overlay `{overlay}` changed package `{package}` policy ({fingerprint_before} → {fingerprint_after})"
         }
-        out.push(OverlayInvalidation{overlay: overlay, package: package, policy_fingerprint_before: fingerprint_before, policy_fingerprint_after: fingerprint_after, affected_action_keys: affected, reason: reason})
+        out.push(OverlayInvalidation{overlay: overlay.copy(), package: package.copy(), policy_fingerprint_before: fingerprint_before, policy_fingerprint_after: fingerprint_after, affected_action_keys: affected, reason: reason})
     }
     out
 }
 
 // The fingerprint recorded for `(overlay, package)`, the last one when
 // repeated, or "" when absent.
-trust_overlay_fingerprint: fn(entries: [OverlayFingerprint], overlay: String, package: String) -> String Never! {
+trust_overlay_fingerprint: fn(entries: [OverlayFingerprint], overlay: String, package: String) -> String {
     ^found: ""
     loop entry in entries {
-        if entry.overlay == overlay && entry.package == package -> found = entry.fingerprint
+        if entry.overlay == overlay && entry.package == package { found = entry.fingerprint.copy() }
     }
     found
 }
 
 // Drop each invalidated `package-overlay` record and clear the hash of
 // every record the invalidation names by package or action key.
-trust_apply_overlay_invalidations: fn(lock: ^SemanticLockFile, invalidations: [OverlayInvalidation]) Never! {
+trust_apply_overlay_invalidations: fn(lock: ^SemanticLockFile, invalidations: [OverlayInvalidation]) {
     loop invalidation in invalidations {
         lock.remove_records(LockRecordKind.PackageOverlay, "{invalidation.overlay}:{invalidation.package}")
         loop index in 0..<lock.records.len() {
             key: lock.records[index].identity.key
             ^affected: key == invalidation.package
             loop action in invalidation.affected_action_keys {
-                if action == key || action.ends_with(":{key}") -> affected = true
+                if action == key || action.ends_with(":{key}") { affected = true }
             }
-            if affected -> lock.records[index].identity.hash = ""
+            if affected { lock.records[index].identity.hash = "" }
         }
     }
 }

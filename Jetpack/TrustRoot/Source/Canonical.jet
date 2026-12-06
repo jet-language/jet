@@ -2,11 +2,11 @@
 // Maps render in key order; length-framed `label:len:value` lines keep every
 // field boundary unambiguous.
 
-trust_canonical_root: fn(root: TUFRootMetadata) -> String Never! {
+trust_canonical_root: fn(root: TUFRootMetadata) -> String {
     ^out: [String]{"jet-tuf-root-v1\n", "version={root.version}\n", "expires={root.expires_unix}\n", "consistent_snapshot={root.consistent_snapshot}\n"}
     roles: MetadataRole.all()
     loop role in roles {
-        keys: root.role(role) ?? next
+        keys: root.role(role) ?? skip
         out.push("role.{role.label()}={keys.threshold}@{keys.key_ids.join(",")}\n")
     }
     loop key_id in trust_sorted_text_keys(root.public_key_ids) {
@@ -18,7 +18,7 @@ trust_canonical_root: fn(root: TUFRootMetadata) -> String Never! {
     out.join("")
 }
 
-trust_canonical_targets: fn(targets: TargetsMetadata) -> String Never! {
+trust_canonical_targets: fn(targets: TargetsMetadata) -> String {
     ^out: [String]{"jet-tuf-targets-v1\nversion={targets.version}\nexpires={targets.expires_unix}\n"}
     ^paths: targets.targets.keys().to_list()
     paths.sort()
@@ -26,18 +26,18 @@ trust_canonical_targets: fn(targets: TargetsMetadata) -> String Never! {
         meta: targets.targets[path]
         hash: meta.hashes.get("sha256") ?? ""
         out.push("target.{path}={meta.length}:{hash}\n")
-        trust_append_framed(out, "target-meta", [String]{path.copy(), "{meta.length}"})
+        trust_append_framed(^out, "target-meta", [String]{path.copy(), "{meta.length}"})
         loop algorithm in trust_sorted_text_keys(meta.hashes) {
-            trust_append_framed(out, "target-hash", [String]{path.copy(), algorithm.copy(), meta.hashes[algorithm]})
+            trust_append_framed(^out, "target-hash", [String]{path.copy(), algorithm.copy(), meta.hashes[algorithm].copy()})
         }
         loop name in trust_sorted_text_keys(meta.custom) {
-            trust_append_framed(out, "target-custom", [String]{path.copy(), name.copy(), meta.custom[name]})
+            trust_append_framed(^out, "target-custom", [String]{path.copy(), name.copy(), meta.custom[name].copy()})
         }
     }
     out.join("")
 }
 
-trust_canonical_snapshot: fn(snapshot: SnapshotMetadata) -> String Never! {
+trust_canonical_snapshot: fn(snapshot: SnapshotMetadata) -> String {
     ^out: [String]{"jet-tuf-snapshot-v1\nversion={snapshot.version}\nexpires={snapshot.expires_unix}\n"}
     ^names: snapshot.meta.keys().to_list()
     names.sort()
@@ -45,58 +45,58 @@ trust_canonical_snapshot: fn(snapshot: SnapshotMetadata) -> String Never! {
         entry: snapshot.meta[name]
         hash: entry.hashes.get("sha256") ?? ""
         out.push("meta.{name}={entry.version}:{hash}:{entry.length}\n")
-        trust_append_framed(out, "snapshot-meta", [String]{name.copy(), "{entry.version}", "{entry.length}"})
+        trust_append_framed(^out, "snapshot-meta", [String]{name.copy(), "{entry.version}", "{entry.length}"})
         loop algorithm in trust_sorted_text_keys(entry.hashes) {
-            trust_append_framed(out, "snapshot-hash", [String]{name.copy(), algorithm.copy(), entry.hashes[algorithm]})
+            trust_append_framed(^out, "snapshot-hash", [String]{name.copy(), algorithm.copy(), entry.hashes[algorithm].copy()})
         }
     }
     out.join("")
 }
 
-trust_canonical_timestamp: fn(timestamp: TimestampMetadata) -> String Never! {
+trust_canonical_timestamp: fn(timestamp: TimestampMetadata) -> String {
     entry: timestamp.snapshot
     hash: entry.hashes.get("sha256") ?? ""
     ^out: [String]{"jet-tuf-timestamp-v1\nversion={timestamp.version}\nexpires={timestamp.expires_unix}\nsnapshot={entry.version}:{hash}:{entry.length}\n"}
-    trust_append_framed(out, "timestamp-snapshot", [String]{"{entry.version}", "{entry.length}"})
+    trust_append_framed(^out, "timestamp-snapshot", [String]{"{entry.version}", "{entry.length}"})
     loop algorithm in trust_sorted_text_keys(entry.hashes) {
-        trust_append_framed(out, "timestamp-hash", [String]{algorithm.copy(), entry.hashes[algorithm]})
+        trust_append_framed(^out, "timestamp-hash", [String]{algorithm.copy(), entry.hashes[algorithm].copy()})
     }
     out.join("")
 }
 
 // `label:len:value...` with byte lengths, one line.
-trust_append_framed: fn(out: ^[String], label: String, values: [String]) Never! {
+trust_append_framed: fn(out: ^[String], label: String, values: [String]) {
     ^line: [String]{label}
-    loop value in values -> line.push(":{value.bytes().len()}:{value}")
+    loop value in values { line.push(":{value.bytes().len()}:{value}") }
     line.push("\n")
     out.push(line.join(""))
 }
 
-trust_sorted_text_keys: fn(map: [String:String]) -> [String] Never! {
+trust_sorted_text_keys: fn(map: [String:String]) -> [String] {
     ^keys: map.keys().to_list()
     keys.sort()
     keys
 }
 
 // Every key signs the same canonical bytes.
-trust_sign_canonical: fn(canonical: String, keys: [TrustKey]) -> [TrustSignature] Never! {
+trust_sign_canonical: fn(canonical: String, keys: [TrustKey]) -> [TrustSignature] {
     ^signatures: [TrustSignature]{}
-    loop key in keys -> signatures.push(key.sign(canonical.bytes()))
+    loop key in keys { signatures.push(key.sign(canonical.bytes())) }
     signatures
 }
 
 trust_sign_root: fn(root: TUFRootMetadata, keys: [TrustKey]) -> SignedMetadata<TUFRootMetadata> TrustRootError! {
-    Ok(SignedMetadata<TUFRootMetadata>{signed: root, signatures: trust_sign_canonical(trust_canonical_root(root), keys)})
+    Ok(SignedMetadata<TUFRootMetadata>{signed: root.copy(), signatures: trust_sign_canonical(trust_canonical_root(root), keys)})
 }
 
 trust_sign_targets: fn(targets: TargetsMetadata, keys: [TrustKey]) -> SignedMetadata<TargetsMetadata> TrustRootError! {
-    Ok(SignedMetadata<TargetsMetadata>{signed: targets, signatures: trust_sign_canonical(trust_canonical_targets(targets), keys)})
+    Ok(SignedMetadata<TargetsMetadata>{signed: targets.copy(), signatures: trust_sign_canonical(trust_canonical_targets(targets), keys)})
 }
 
 trust_sign_snapshot: fn(snapshot: SnapshotMetadata, keys: [TrustKey]) -> SignedMetadata<SnapshotMetadata> TrustRootError! {
-    Ok(SignedMetadata<SnapshotMetadata>{signed: snapshot, signatures: trust_sign_canonical(trust_canonical_snapshot(snapshot), keys)})
+    Ok(SignedMetadata<SnapshotMetadata>{signed: snapshot.copy(), signatures: trust_sign_canonical(trust_canonical_snapshot(snapshot), keys)})
 }
 
 trust_sign_timestamp: fn(timestamp: TimestampMetadata, keys: [TrustKey]) -> SignedMetadata<TimestampMetadata> TrustRootError! {
-    Ok(SignedMetadata<TimestampMetadata>{signed: timestamp, signatures: trust_sign_canonical(trust_canonical_timestamp(timestamp), keys)})
+    Ok(SignedMetadata<TimestampMetadata>{signed: timestamp.copy(), signatures: trust_sign_canonical(trust_canonical_timestamp(timestamp), keys)})
 }

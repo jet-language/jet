@@ -33,7 +33,7 @@ StagedPlanActionError: enum {
     Failed(String),
     UndeclaredAccess(String),
 
-    message: fn(self) -> String Never! {
+    message: fn(self) -> String {
         if self == {
             .Canceled -> "staged plan action was canceled"
             .Failed(detail) -> detail
@@ -53,10 +53,10 @@ PlanSandbox: struct {
     priv declared_inputs: [String:String],
     priv observed_inputs: [String],
 
-    new: fn(source_dir: String, inputs: [PlanInput]) -> PlanSandbox Never! {
+    new: fn(source_dir: String, inputs: [PlanInput]) -> PlanSandbox {
         ^declared: [String:String]{}
-        loop input in inputs -> declared[input.path] = input.digest
-        PlanSandbox{source_dir: source_dir, declared_inputs: declared, observed_inputs: [String]{}}
+        loop input in inputs { declared[input.path] = input.digest.copy() }
+        PlanSandbox{source_dir: source_dir.copy(), declared_inputs: declared, observed_inputs: [String]{}}
     }
 
     // Read one exact declared input and verify its locked digest before the
@@ -97,14 +97,14 @@ PlanSandbox: struct {
         Err(StagedPlanActionError.UndeclaredAccess("package resolution `{package}`"))
     }
 
-    observed_inputs: fn(self) -> [String] Never! { self.observed_inputs }
+    observed_inputs: fn(self) -> [String] { self.observed_inputs.copy() }
 
     // Every declared input is read and digest-checked, even ones the
     // callback did not open.
     verify_declared_inputs: fn(^self) -[FS, Env]> StagedPlanActionError! {
         ^paths: self.declared_inputs.keys().to_list()
         paths.sort()
-        loop path in paths -> self.read_input(path)
+        loop path in paths { self.read_input(path)! }
     }
 }
 
@@ -132,9 +132,9 @@ recipe_run_staged_plan_action: fn(action: StagedPlanAction, ctx: StagedPlanConte
             return Err(recipe_staged_plan_model_error(error))
         }
     }
-    plan: recipe_lower_staged_plan_action(action, fragment, tools)
-    plan_fingerprint: recipe_plan_fingerprint(plan)
-    artifact_dir: recipe_publish_staged_plan_artifact(ctx.artifact_root, action, fragment, facts.lock, plan_fingerprint)
+    plan: recipe_lower_staged_plan_action(action, fragment, tools)!
+    plan_fingerprint: recipe_plan_fingerprint(plan)!
+    artifact_dir: recipe_publish_staged_plan_artifact(ctx.artifact_root, action, fragment, facts.lock, plan_fingerprint)!
     Ok(StagedPlanReport{action_identity: facts.identity, fragment_digest: facts.fragment_digest, plan_fingerprint: plan_fingerprint, artifact_dir: artifact_dir, lock: facts.lock})
 }
 
@@ -146,10 +146,10 @@ StagedPlanFacts: struct {
 }
 
 recipe_staged_plan_facts: fn(action: StagedPlanAction, fragment: BuildPlanFragment) -> StagedPlanFacts StagedPlanError! {
-    action.validate(fragment)
-    identity: action.identity(fragment)
-    fragment_digest: action.fragment_digest(fragment)
-    lock: action.lock(fragment)
+    action.validate(fragment)!
+    identity: action.identity(fragment)!
+    fragment_digest: action.fragment_digest(fragment)!
+    lock: action.lock(fragment)!
     Ok(StagedPlanFacts{identity: identity, fragment_digest: fragment_digest, lock: lock})
 }
 
@@ -176,7 +176,7 @@ recipe_lower_staged_plan_action: fn(action: StagedPlanAction, fragment: BuildPla
     namespace: recipe_staged_plan_namespace(action.name, identity)
     plan_output: ".jet/staged-plan/{namespace}/fragment.plan"
 
-    ^ordered: fragment.actions
+    ^ordered: fragment.actions.copy()
     ordered.sort_by(fn(emitted) { emitted.name })
     ^marker_paths: [String:String]{}
     loop index in 0..<ordered.len() {
@@ -187,7 +187,7 @@ recipe_lower_staged_plan_action: fn(action: StagedPlanAction, fragment: BuildPla
         loop output in emitted.outputs {
             ^reserved: recipe_output_paths_overlap(output, plan_output)
             loop marker in markers {
-                if recipe_output_paths_overlap(output, marker) -> reserved = true
+                if recipe_output_paths_overlap(output, marker) { reserved = true }
             }
             if reserved {
                 return Err(RecipeDiagnostic.e1238_plan("staged action `{emitted.name}` output `{output}` overlaps the reserved staged-plan graph"))
@@ -198,9 +198,9 @@ recipe_lower_staged_plan_action: fn(action: StagedPlanAction, fragment: BuildPla
     stage_text: "{action.stage}"
     bound_text: "{action.stage_bound}"
     ^plan_ctx: HermeticBuildContext.new()
-    ^planner_spec: ActionSpec.new([String]{"jet-staged-plan", action.name, identity})
+    ^planner_spec: ActionSpec.new([String]{"jet-staged-plan", action.name.copy(), identity.copy()})
         .with_kind(.Generic)
-        .with_outputs([String]{plan_output})
+        .with_outputs([String]{plan_output.copy()})
         .with_env("STAGED_PLAN_STAGE", stage_text)
         .with_env("STAGED_PLAN_BOUND", bound_text)
         .with_env("STAGED_PLAN_PLATFORM", action.authority.platform)
@@ -216,11 +216,11 @@ recipe_lower_staged_plan_action: fn(action: StagedPlanAction, fragment: BuildPla
     loop index in 0..<planner_inputs.len() {
         input: planner_inputs[index]
         planner_spec = planner_spec
-            .with_inputs([String]{input.path})
+            .with_inputs([String]{input.path.copy()})
             .with_label("staged.input.{index}.path", input.path)
             .with_label("staged.input.{index}.digest", input.digest)
     }
-    planner_spec = recipe_add_authority_tool_paths(planner_spec, action.authority.tools, tools)
+    planner_spec = recipe_add_authority_tool_paths(planner_spec, action.authority.tools, tools)!
     planner_spec = recipe_add_authority_labels(planner_spec, action.authority.tools, action.authority.effects)
     loop build_effect in action.authority.effects {
         planner_spec = planner_spec.with_cap(build_effect)
@@ -235,20 +235,20 @@ recipe_lower_staged_plan_action: fn(action: StagedPlanAction, fragment: BuildPla
     ^action_handles: [HermeticActionHandle]{planner_handle}
     loop index in 0..<ordered.len() {
         emitted: ordered[index]
-        tool_path: recipe_realized_tool(tools, emitted.tool)
+        tool_path: recipe_realized_tool(tools, emitted.tool)!
         ^argv: [String]{tool_path}
-        loop arg in emitted.args -> argv.push(arg.copy())
+        loop arg in emitted.args { argv.push(arg.copy()) }
         marker: marker_paths[emitted.name]
         ^input_set: [String]{plan_output.copy()}
         loop input in emitted.inputs {
-            if !input_set.contains(input) -> input_set.push(input.copy())
+            if !input_set.contains(input) { input_set.push(input.copy()) }
         }
         loop dependency in emitted.dependencies {
             dependency_marker: marker_paths[dependency]
-            if !input_set.contains(dependency_marker) -> input_set.push(dependency_marker.copy())
+            if !input_set.contains(dependency_marker) { input_set.push(dependency_marker.copy()) }
         }
         input_set.sort()
-        ^outputs: emitted.outputs
+        ^outputs: emitted.outputs.copy()
         outputs.sort()
         outputs.push(marker.copy())
         ^spec: ActionSpec.new(argv)
@@ -267,12 +267,12 @@ recipe_lower_staged_plan_action: fn(action: StagedPlanAction, fragment: BuildPla
             .with_label("staged.stage-bound", bound_text)
         ^env_keys: emitted.env.keys().to_list()
         env_keys.sort()
-        loop key in env_keys -> spec = spec.with_env(key, emitted.env[key])
+        loop key in env_keys { spec = spec.with_env(key, emitted.env[key]) }
         spec = spec.with_env_allowlist(env_keys)
-        loop build_effect in emitted.effects -> spec = spec.with_cap(build_effect)
+        loop build_effect in emitted.effects { spec = spec.with_cap(build_effect) }
         ^emitted_input_facts: [PlanInput]{}
         loop input in action.inputs {
-            if emitted.inputs.contains(input.path) -> emitted_input_facts.push(input.copy())
+            if emitted.inputs.contains(input.path) { emitted_input_facts.push(input.copy()) }
         }
         emitted_input_facts.sort_by(fn(input) { input.path })
         loop input_index in 0..<emitted_input_facts.len() {
@@ -281,7 +281,7 @@ recipe_lower_staged_plan_action: fn(action: StagedPlanAction, fragment: BuildPla
                 .with_label("staged.input.{input_index}.path", fact.path)
                 .with_label("staged.input.{input_index}.digest", fact.digest)
         }
-        spec = recipe_add_authority_tool_paths(spec, action.authority.tools, tools)
+        spec = recipe_add_authority_tool_paths(spec, action.authority.tools, tools)!
         spec = recipe_add_authority_labels(spec, action.authority.tools, action.authority.effects)
         handle: if plan_ctx.action("staged-plan-{namespace}-action-{index}", spec) == {
             .Ok(handle) -> handle
@@ -299,7 +299,7 @@ recipe_lower_staged_plan_action: fn(action: StagedPlanAction, fragment: BuildPla
         .with_metadata("staged.platform", action.authority.platform)
         .with_metadata("staged.stage", stage_text)
         .with_metadata("staged.stage-bound", bound_text)
-    loop handle in action_handles -> target_spec = target_spec.with_action(handle)
+    loop handle in action_handles { target_spec = target_spec.with_action(handle) }
     target: if plan_ctx.add_package("staged-plan-{namespace}", target_spec) == {
         .Ok(target) -> target
         .Err(error) -> {
@@ -318,7 +318,7 @@ recipe_add_authority_tool_paths: fn(spec: ActionSpec, authority_tools: [String],
     sorted.sort()
     ^out: spec
     loop index in 0..<sorted.len() {
-        path: recipe_realized_tool(tools, sorted[index])
+        path: recipe_realized_tool(tools, sorted[index])!
         out = out.with_label("authority.tool.{index}.path", path)
     }
     Ok(out)
@@ -326,7 +326,7 @@ recipe_add_authority_tool_paths: fn(spec: ActionSpec, authority_tools: [String],
 
 // `authority.tool.<index>` and `authority.effect.<index>` labels in sorted
 // order, so declaration order never changes the plan fingerprint.
-recipe_add_authority_labels: fn(spec: ActionSpec, tools: [String], effects: [BuildEffect]) -> ActionSpec Never! {
+recipe_add_authority_labels: fn(spec: ActionSpec, tools: [String], effects: [BuildEffect]) -> ActionSpec {
     ^sorted_tools: tools
     sorted_tools.sort()
     ^out: spec
@@ -340,11 +340,11 @@ recipe_add_authority_labels: fn(spec: ActionSpec, tools: [String], effects: [Bui
     out
 }
 
-recipe_staged_plan_model_error: fn(error: StagedPlanError) -> RecipeDiagnostic Never! {
+recipe_staged_plan_model_error: fn(error: StagedPlanError) -> RecipeDiagnostic {
     RecipeDiagnostic.e1238_plan(error.message())
 }
 
-recipe_staged_plan_action_error: fn(error: StagedPlanActionError) -> RecipeDiagnostic Never! {
+recipe_staged_plan_action_error: fn(error: StagedPlanActionError) -> RecipeDiagnostic {
     if error == {
         .Canceled -> RecipeDiagnostic.new("E1238", "staged plan action was canceled", "the finite stage produced no publishable fragment", "retry the build; cancellation leaves the previous artifact unchanged.")
         .Failed(detail) -> RecipeDiagnostic.e1238_plan("staged plan action failed before publication: {detail}")
@@ -353,15 +353,15 @@ recipe_staged_plan_action_error: fn(error: StagedPlanActionError) -> RecipeDiagn
 }
 
 // `<safe action name>-<first 16 characters of the identity digest>`.
-recipe_staged_plan_namespace: fn(name: String, identity: String) -> String Never! {
+recipe_staged_plan_namespace: fn(name: String, identity: String) -> String {
     digest_source: if identity.cut_last(":") == {
         .Val(parts) -> parts.after
-        .None -> identity
+        .None -> identity.copy()
     }
     ^digest: ""
     ^count: 0
     loop scalar in digest_source.chars() {
-        if count == 16 -> break
+        if count == 16 { break }
         digest = "{digest}{scalar}"
         count += 1
     }
@@ -369,15 +369,15 @@ recipe_staged_plan_namespace: fn(name: String, identity: String) -> String Never
 }
 
 // ASCII alphanumerics, `-` and `_` kept; every other scalar becomes `_`.
-recipe_safe_plan_component: fn(value: String) -> String Never! {
+recipe_safe_plan_component: fn(value: String) -> String {
     ^output: ""
     loop scalar in value.chars() {
         text: "{scalar}"
-        code: if text.bytes().len() == 1 -> (Int{text.bytes()[0]}) else -> 0
-        keep: (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 45 || code == 95
-        output = if keep -> "{output}{text}" else -> "{output}_"
+        code: if text.bytes().len() == 1 { (Int{text.bytes()[0]}) } else { 0 }
+        keep_value: (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 45 || code == 95
+        output = if keep_value { "{output}{text}" } else { "{output}_" }
     }
-    if output == "" -> return "action"
+    if output == "" { return "action" }
     output
 }
 
@@ -402,10 +402,10 @@ recipe_publish_staged_plan_artifact: fn(artifact_root: String, action: StagedPla
         }
     }
     if exists {
-        same_fragment: (files.read_bytes(files.join(artifact, "fragment.plan")) ?? [U8]{}) == fragment_bytes
-        same_lock: (files.read(files.join(artifact, "lock")) ?? "") == lock_text
-        same_fingerprint: (files.read(files.join(artifact, "plan.fingerprint")) ?? "") == plan_fingerprint
-        if same_fragment && same_lock && same_fingerprint -> return Ok(artifact)
+        same_fragment: (files.read_bytes(files.join(artifact, "fragment.plan")) !! [U8]{}) == fragment_bytes
+        same_lock: (files.read(files.join(artifact, "lock")) !! "") == lock_text
+        same_fingerprint: (files.read(files.join(artifact, "plan.fingerprint")) !! "") == plan_fingerprint
+        if same_fragment && same_lock && same_fingerprint { return Ok(artifact) }
         return Err(RecipeDiagnostic.e1238_plan("staged-plan artifact identity collides with a different published result"))
     }
     staging: if parent.exclusive_child("jet-staged-plan") == {

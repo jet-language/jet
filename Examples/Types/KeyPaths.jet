@@ -1,0 +1,66 @@
+// Typed key paths (`KeyPath<T, V>`): compiler-checked, composable paths to
+// stored fields (including nested structs, generic structs, and enum shared
+// fields) with read/write indexing, `.modify`, `.then`, `Display`, and `==`.
+Address: struct {
+    city: String,
+    zip: Int,
+}
+
+User: struct {
+    name: String,
+    age: Int,
+    address: Address,
+}
+
+Box: struct<T> {
+    item: T,
+}
+
+#Allow(Jet.UnbuiltCase, "a second case makes `at` a field every case shares; the example builds only `Click`")
+Event: enum {
+    at: Int,
+
+    Click{x: Int, y: Int},
+    Quit,
+}
+
+read_field: fn<T, V>(root: T, path: KeyPath<T, V>) -> V { root[path] }
+
+write_field: fn<T, V>(root: ^T, path: KeyPath<T, V>, value: ^^V) {
+    root[path] = value.move()
+}
+
+run: fn() {
+    city_path: KeyPath<User, String>{.address.city}
+    addr_path: KeyPath<User, Address>{.address}
+    zip_step: KeyPath<Address, Int>{.zip}
+    zip_path: addr_path.then(zip_step)
+    city_composed: addr_path.then(KeyPath<Address, String>{.city})
+
+    ^user: User{
+        name: "Ada",
+        age: 36,
+        address: Address{city: "London", zip: 1000},
+    }
+
+    print("path={city_path} name={city_path.name()} eq={city_path == city_composed} segs={city_path.segments().len()}")
+    print("read={user[city_path]} direct={user[.address.zip]}")
+    print("inferred={read_field(user, .address.city)} age={read_field(user, .age)}")
+
+    user[city_path] = "Wellington"
+    user[zip_path] += 23
+    user[.age] += 1
+    write_field(^user, .name, "Grace")
+    city_path.modify(^user, fn(c: ^String) Never! { c = "{c} NZ" })
+
+    print("updated={user.name} {user.age} {user.address.city} {user.address.zip}")
+
+    box: Box<Int>{item: 42}
+    print("generic={read_field(box, .item)}")
+
+    ev_at: KeyPath<Event, Int>{.at}
+    ^ev: Event.Click{at: 10, x: 4, y: 8}
+    ev_copy: ev.copy()
+    ev[ev_at] = 99
+    print("enum={ev[ev_at]} copy={ev_copy.at}")
+}

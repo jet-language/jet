@@ -1,0 +1,46 @@
+package: {
+    name: "get_route_side_adds_replaces"
+    authority: { allow: [FS.Read, FS.Add, FS.Replace, Net] }
+}
+
+use {
+    server: core.http.server
+    web: core.web
+}
+
+#FX(FS.Add)
+Journal: enum {
+    Append,
+
+    impl Effect {
+        access: fn(self) -> EffectAccess { .Adds }
+    }
+}
+
+#FX(FS.Replace)
+Scratch: struct {
+    impl Effect {
+        access: fn(self) -> EffectAccess { .Replaces }
+    }
+}
+
+append_entry: fn() -[Journal.Append]> Int { 1 }
+
+evict_entry: fn() -[Scratch]> Int { 2 }
+
+Pages: struct {
+    #Server.Get("/visits", side_adds: true) visits: fn(self) -> HTTPResponse HTTPError! {
+        _: append_entry()
+        Ok(server.response(200, "counted"))
+    }
+
+    #Server.Get("/evict", side_adds: true) evict: fn(self) -> HTTPResponse HTTPError! {
+        _: evict_entry()
+        Ok(server.response(200, "evicted"))
+    }
+}
+
+run: fn() {
+    mux: web.app()
+    _: mux.mount(Pages{})
+}

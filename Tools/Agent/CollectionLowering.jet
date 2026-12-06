@@ -25,9 +25,9 @@ row_names: fn(rows: String, receiver: String) -> [String] {
     marker: "receivers: CollectionReceivers.{receiver}, name: \""
     ^names: [String]{}
     loop line in rows.split("\n") {
-        if !line.contains(marker) || !line.contains("status: CollectionStatus.Current") -> next
-        name: line.split(marker).to_list()[1].split("\"").to_list()[0]
-        if !names.contains(name) -> names.push(name.copy())
+        if !line.contains(marker) || !line.contains("status: CollectionStatus.Current") { skip }
+        name: line.split(marker).to_list()[1].split("\"").to_list()[0].copy()
+        if !names.contains(name) { names.push(name.copy()) }
     }
     names
 }
@@ -36,7 +36,7 @@ row_names: fn(rows: String, receiver: String) -> [String] {
 uncalled: fn(names: [String], code: String, receiver: String) -> [String] {
     ^missing: [String]{}
     loop name in names {
-        if !code.contains(".{name}(") -> missing.push("{receiver}.{name}")
+        if !code.contains(".{name}(") { missing.push("{receiver}.{name}") }
     }
     missing
 }
@@ -46,18 +46,18 @@ uncalled: fn(names: [String], code: String, receiver: String) -> [String] {
 faults_in: fn(text: String, found: ^[String]) -> Int {
     ^seen: 0
     loop line in text.split("\n") {
-        if !line.contains(FAULT) -> next
+        if !line.contains(FAULT) { skip }
         seen += 1
-        fault: line.split(FAULT).to_list()[1]
-        what: if fault.contains("]: ") -> fault.split("]: ").to_list()[1] else -> fault
-        if !found.contains(what) -> found.push(what.copy())
+        fault: line.split(FAULT).to_list()[1].copy()
+        what: if fault.contains("]: ") { fault.split("]: ").to_list()[1].copy() } else { fault }
+        if !found.contains(what) { found.push(what.copy()) }
     }
     seen
 }
 
 run: fn() {
-    rows: files.read(ROWS) ?? process.fail(1, "collection lowering: {ROWS}: {err}")
-    code: files.read(EXAMPLE) ?? process.fail(1, "collection lowering: {EXAMPLE}: {err}")
+    rows: files.read(ROWS) !! process.fail(1, "collection lowering: {ROWS}: {err:Debug}")
+    code: files.read(EXAMPLE) !! process.fail(1, "collection lowering: {EXAMPLE}: {err:Debug}")
     parts: code.split("\nsets: fn(").to_list()
     if parts.len() != 2 {
         process.fail(1, "collection lowering: {EXAMPLE} has no `sets` function after `maps`")
@@ -66,20 +66,20 @@ run: fn() {
     set_names: row_names(rows, "Set")
     ^missing: uncalled(map_names, parts[0], "Map")
     missing.extend(uncalled(set_names, parts[1], "Set"))
-    loop name in missing -> print("not called: {name}")
+    loop name in missing { print("not called: {name}") }
     jet: sys.get("JET") ?? "jet"
     ^found: [String]{}
     ^failed: [String]{}
     loop level in LEVELS {
-        ran: process.cmd([String]{jet.copy(), "run", "-{level}", EXAMPLE}).run() ?? process.fail(1, "collection lowering: {jet} cannot start: {err}")
-        seen: faults_in(ran.output, found) + faults_in(ran.errors, found)
+        ran: process.cmd([String]{jet.copy(), "run", "-{level}", EXAMPLE}).run() !! process.fail(1, "collection lowering: {jet} cannot start: {err:Debug}")
+        seen: faults_in(ran.output, ^found) + faults_in(ran.errors, ^found)
         if ran.code != 0 && seen == 0 {
             failed.push("{level}: exit {ran.code}: {ran.errors.trim()}")
         }
     }
-    loop fault in found -> print("unlowered: {fault}")
-    loop failure in failed -> print("build failed at {failure}")
+    loop fault in found { print("unlowered: {fault}") }
+    loop failure in failed { print("build failed at {failure}") }
     print("{map_names.len()} Map and {set_names.len()} Set methods, {missing.len()} not called")
     print("unlowered collection methods: {found.len()}")
-    if missing.len() > 0 || found.len() > 0 || failed.len() > 0 -> process.exit(1)
+    if missing.len() > 0 || found.len() > 0 || failed.len() > 0 { process.exit(1) }
 }

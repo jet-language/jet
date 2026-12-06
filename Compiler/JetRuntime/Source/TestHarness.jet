@@ -3,12 +3,13 @@
 // calling thread: spawn runs the unit and parks its outcome, join hands it on.
 // A fault that ends the process is attributed by the host's fatal-child rerun.
 
-// `invoke(env)` returns null for success or one owned diagnostic String. It
-// runs under its own root, as jet_rt_main runs the entry (Main.jet): a stop in
-// the test (a panic, a failed assert) is published there, every generated
-// frame leaves by its stop edge, and the stop's rendered report is the test's
-// failure; the stopped invoke wrote no result. A stop without a report
-// (process.exit) ends the process: it is published again on the enclosing root.
+// `invoke(env, message)` returns 0 for success, or 1 with one diagnostic
+// String value written to the cell `message`. It runs under its own root, as
+// jet_rt_main runs the entry (Main.jet): a stop in the test (a panic, a failed
+// assert) is published there, every generated frame leaves by its stop edge,
+// and the stop's rendered report is the test's failure; the stopped invoke
+// wrote no result. A stop without a report (process.exit) ends the process:
+// it is published again on the enclosing root.
 #Export(c) jet_rt_test_unit: fn(name: I64, expected: Bool, env: I64, invoke: I64) -> I64 {
     jet_rt_test_capture_begin()
     jet_rt_testing_clear_failure()
@@ -17,8 +18,9 @@
     jet_rt_test_expect_fail_abort()
     _: test_stop_assertion_take()
     save: jet_rt_alloc(I64{40}, I64{8})
+    message: jet_rt_alloc(I64{24}, I64{8})
     root: jet_rt_root_begin(save)
-    returned: coll_call1(invoke, env)
+    failed: coll_call2(invoke, env, message)
     record: jet_rt_root_take_stop(root, wrapping(save + I64{32}))
     jet_rt_root_leave(root, save)
     task_test_drain()
@@ -26,7 +28,7 @@
     // stop (proof-replay-decisions.md: caught assertions exit 1, runtime
     // stops 70); the outcome's runtime_stop flag carries it to the host.
     runtime_stop: record != I64{0} && !test_stop_assertion_take()
-    ^error: returned
+    ^error: test_invoke_error(record, failed, message)
     if (record != I64{0}) {
         error = scheduler_stop_take_message(record)
         scheduler_stop_drop(record)
@@ -39,8 +41,24 @@
     stdout: jet_rt_test_capture_take()
     skipped: jet_rt_test_take_whole_skip()
     outcome: jet_rt_test_unit_outcome(name, expected, skipped, stdout, error)
-    if runtime_stop -> trap_store(outcome, trap_word(outcome) | I64{8})
+    if runtime_stop { trap_store(outcome, trap_word(outcome) | I64{8}) }
     outcome
+}
+
+// The failure text an invoke that returned without a stop (`record` 0)
+// wrote to the cell `message`, as an owned handle; 0 for a pass or a stop.
+// Frees the cell.
+test_invoke_error: fn(record: I64, failed: I64, message: I64) -> I64 {
+    ^error: I64{0}
+    if (record == I64{0} && failed != I64{0}) {
+        // The value moves into an owner: its own owner when it covers that
+        // owner's text, else a fresh one, and then the value is released.
+        lent: rt_text_lend(message)
+        if lent.boxed { jet_rt_string_drop(message) }
+        error = lent.handle
+    }
+    jet_rt_free(message, I64{24}, I64{8})
+    error
 }
 
 // `#Test(faults: [...])`. `selectors` is the test's canonical
@@ -52,21 +70,21 @@
 // run that fails, is skipped or expects failure is the outcome unchanged. A
 // property test (`property`) runs all its generated cases each time.
 #Export(c) jet_rt_test_unit_faults: fn(name: I64, expected: Bool, env: I64, invoke: I64, selectors: I64, property: Bool) -> I64 {
-    data: rt_text_data(selectors)
+    data_value: rt_text_data(selectors)
     length: rt_text_len(selectors)
     ^count: I64{0}
     ^at: I64{0}
     loop at <= length {
-        if (at == length || trap_byte(wrapping(data + at)) == I64{10}) { count += I64{1} }
+        if (at == length || trap_byte(wrapping(data_value + at)) == I64{10}) { count += I64{1} }
         at += I64{1}
     }
-    rows: jet_rt_alloc(count * I64{8}, I64{8})
+    rows: jet_rt_alloc(count * RT_TEXT_VALUE_BYTES, I64{8})
     ^start: I64{0}
     ^row: I64{0}
     at = I64{0}
     loop at <= length {
-        if (at == length || trap_byte(wrapping(data + at)) == I64{10}) {
-            trap_store(wrapping(rows + row * I64{8}), rt_text_copy(wrapping(data + start), at - start))
+        if (at == length || trap_byte(wrapping(data_value + at)) == I64{10}) {
+            rt_text_copy_into(wrapping(rows + row * RT_TEXT_VALUE_BYTES), wrapping(data_value + start), at - start)
             row += I64{1}
             start = at + I64{1}
         }
@@ -78,7 +96,7 @@
     schedule: trap_word(wrapping(fault_allocation_state() + I64{40}))
     row = I64{0}
     loop row < count {
-        trap_store(wrapping(observed + row * I64{8}), trap_word(wrapping(wrapping(schedule + row * I64{16}) + I64{8})))
+        trap_store(wrapping(observed + row * I64{8}), trap_word(wrapping(wrapping(schedule + row * FAULT_SCHEDULE_ROW_BYTES) + FAULT_SCHEDULE_ROW_COUNT)))
         row += I64{1}
     }
     flags: trap_word(outcome)
@@ -91,7 +109,7 @@
                 injected: test_fault_run(name, expected, env, invoke, property)
                 if (trap_word(injected) & I64{1} == I64{0}) {
                     jet_rt_test_outcome_drop(outcome)
-                    test_fault_report(injected, trap_word(wrapping(rows + row * I64{8})), nth)
+                    test_fault_report(injected, wrapping(rows + row * RT_TEXT_VALUE_BYTES), nth)
                     outcome = injected
                     row = count
                     break
@@ -105,16 +123,16 @@
     jet_rt_fault_allocation_clear()
     row = I64{0}
     loop row < count {
-        jet_rt_string_drop(trap_word(wrapping(rows + row * I64{8})))
+        jet_rt_string_drop(wrapping(rows + row * RT_TEXT_VALUE_BYTES))
         row += I64{1}
     }
-    jet_rt_free(rows, count * I64{8}, I64{8})
+    jet_rt_free(rows, count * RT_TEXT_VALUE_BYTES, I64{8})
     jet_rt_free(observed, count * I64{8}, I64{8})
     outcome
 }
 
 test_fault_run: fn(name: I64, expected: Bool, env: I64, invoke: I64, property: Bool) -> I64 {
-    if property -> return jet_rt_test_property(name, expected, env, invoke)
+    if property { return jet_rt_test_property(name, expected, env, invoke) }
     jet_rt_test_unit(name, expected, env, invoke)
 }
 
@@ -168,7 +186,8 @@ test_fault_report: fn(outcome: I64, selector: I64, nth: I64) {
     jet_files_append_bytes_os(path, rt_text_data(text), rt_text_len(text), error)
 }
 
-// 1 with the file's text stored through `ok`, or 0 with the IOError in `error`.
+// 1 with the file's text as the String value at `ok` (24 bytes), or 0 with
+// the IOError in `error`.
 // The harness wrote this file itself, so its bytes are the text it appended.
 #Export(c) jet_rt_test_read: fn(path: I64, ok: I64, error: I64) -> I64 {
     cells: jet_rt_alloc(I64{16}, I64{8})
@@ -176,11 +195,11 @@ test_fault_report: fn(outcome: I64, selector: I64, nth: I64) {
         jet_rt_free(cells, I64{16}, I64{8})
         return I64{0}
     }
-    data: rt_text_word(cells)
+    data_value: rt_text_word(cells)
     length: rt_text_word(wrapping(cells + I64{8}))
     jet_rt_free(cells, I64{16}, I64{8})
-    rt_text_store(ok, rt_text_copy(data, length))
-    if (length != I64{0}) { jet_rt_free(data, length, I64{8}) }
+    rt_text_copy_into(ok, data_value, length)
+    if (length != I64{0}) { jet_rt_free(data_value, length, I64{8}) }
     I64{1}
 }
 

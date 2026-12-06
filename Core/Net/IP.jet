@@ -43,101 +43,101 @@ ipv4: fn(a: Int, b: Int, c: Int, d: Int) -> IPv4 IOError! {
 
 parse_ipv4: fn(text: String) -> IPv4 IOError! {
     parsed: ip_syntax.ip_parse_v4(text) ?? return Err(net_err("bad IPv4 address"))
-    ipv4(parsed.a, parsed.b, parsed.c, parsed.d)
+    ipv4(parsed.a, parsed.b, parsed.c, parsed.d)!
 }
 
-ipv4_to_string: fn(addr: IPv4) -> String Never! { "{addr.a}.{addr.b}.{addr.c}.{addr.d}" }
+ipv4_to_string: fn(addr: IPv4) -> String { "{addr.a}.{addr.b}.{addr.c}.{addr.d}" }
 
-ipv4_int: fn(addr: IPv4) -> Int Never! { ((addr.a * 256 + addr.b) * 256 + addr.c) * 256 + addr.d }
+ipv4_int: fn(addr: IPv4) -> Int { ((addr.a * 256 + addr.b) * 256 + addr.c) * 256 + addr.d }
 
 ipv4_from_int: fn(n: Int) -> IPv4 IOError! {
-    if n < 0 || n > 4294967295 -> return Err(net_err("IPv4 integer out of range"))
+    if n < 0 || n > 4294967295 { return Err(net_err("IPv4 integer out of range")) }
     d: n %% 256
     c: (n /% 256) %% 256
     b: (n /% 65536) %% 256
     a: (n /% 16777216) %% 256
-    ipv4(a, b, c, d)
+    ipv4(a, b, c, d)!
 }
 
-is_private: fn(addr: IPv4) -> Bool Never! {
-    if addr.a == 10 -> return true
-    if addr.a == 192 && addr.b == 168 -> return true
-    if addr.a == 172 && addr.b >= 16 && addr.b <= 31 -> return true
+is_private: fn(addr: IPv4) -> Bool {
+    if addr.a == 10 { return true }
+    if addr.a == 192 && addr.b == 168 { return true }
+    if addr.a == 172 && addr.b >= 16 && addr.b <= 31 { return true }
     false
 }
 
-is_loopback: fn(addr: IPv4) -> Bool Never! { addr.a == 127 }
+is_loopback: fn(addr: IPv4) -> Bool { addr.a == 127 }
 
-is_link_local: fn(addr: IPv4) -> Bool Never! { addr.a == 169 && addr.b == 254 }
+is_link_local: fn(addr: IPv4) -> Bool { addr.a == 169 && addr.b == 254 }
 
-is_multicast: fn(addr: IPv4) -> Bool Never! { addr.a >= 224 && addr.a <= 239 }
+is_multicast: fn(addr: IPv4) -> Bool { addr.a >= 224 && addr.a <= 239 }
 
-is_reserved: fn(addr: IPv4) -> Bool Never! { addr.a >= 240 }
+is_reserved: fn(addr: IPv4) -> Bool { addr.a >= 240 }
 
-is_unspecified: fn(addr: IPv4) -> Bool Never! {
+is_unspecified: fn(addr: IPv4) -> Bool {
     addr.a == 0 && addr.b == 0 && addr.c == 0 && addr.d == 0
 }
 
-is_global: fn(addr: IPv4) -> Bool Never! {
+is_global: fn(addr: IPv4) -> Bool {
     if is_private(addr) || is_loopback(addr) || is_link_local(addr) || is_multicast(addr) || is_reserved(addr) || is_unspecified(addr) {
         return false
     }
-    if addr.a == 0 -> return false  // "This network" /8 is a separate class, never global.
+    if addr.a == 0 { return false }  // "This network" /8 is a separate class, never global.
     // IANA IPv4 Special-Purpose Address Space, updated 2025-10-09:
     // reject Globally Reachable=False rows, with more-specific True exceptions.
-    if addr.a == 100 && addr.b >= 64 && addr.b <= 127 -> return false  // Shared address space /10.
+    if addr.a == 100 && addr.b >= 64 && addr.b <= 127 { return false }  // Shared address space /10.
     if addr.a == 192 {
-        if addr.b == 0 && addr.c == 0 -> return addr.d == 9 || addr.d == 10
-        if addr.b == 0 && addr.c == 2 -> return false  // TEST-NET-1 /24.
+        if addr.b == 0 && addr.c == 0 { return addr.d == 9 || addr.d == 10 }
+        if addr.b == 0 && addr.c == 2 { return false }  // TEST-NET-1 /24.
         // The deprecated /24 parent has a blank global field; only this /32 is False.
-        if addr.b == 88 && addr.c == 99 && addr.d == 2 -> return false
+        if addr.b == 88 && addr.c == 99 && addr.d == 2 { return false }
     }
     if addr.a == 198 {
-        if addr.b == 18 || addr.b == 19 -> return false  // Benchmarking /15.
-        if addr.b == 51 && addr.c == 100 -> return false  // TEST-NET-2 /24.
+        if addr.b == 18 || addr.b == 19 { return false }  // Benchmarking /15.
+        if addr.b == 51 && addr.c == 100 { return false }  // TEST-NET-2 /24.
     }
-    if addr.a == 203 && addr.b == 0 && addr.c == 113 -> return false  // TEST-NET-3 /24.
+    if addr.a == 203 && addr.b == 0 && addr.c == 113 { return false }  // TEST-NET-3 /24.
     true
 }
 
 // Safe to fetch, which is stricter than reachable: also refuses carrier-grade
 // NAT, 192.0.0.0/24 whole, benchmarking, documentation and every address from
 // 224.0.0.0 up, then requires is_global.
-is_public_destination: fn(addr: IPv4) -> Bool Never! {
-    if addr.a == 0 || addr.a == 10 || addr.a == 127 || addr.a >= 224 -> return false
-    if addr.a == 100 && addr.b >= 64 && addr.b <= 127 -> return false
-    if addr.a == 169 && addr.b == 254 -> return false
-    if addr.a == 172 && addr.b >= 16 && addr.b <= 31 -> return false
-    if addr.a == 192 && addr.b == 0 && (addr.c == 0 || addr.c == 2) -> return false
-    if addr.a == 192 && addr.b == 168 -> return false
-    if addr.a == 198 && (addr.b == 18 || addr.b == 19) -> return false
-    if addr.a == 198 && addr.b == 51 && addr.c == 100 -> return false
-    if addr.a == 203 && addr.b == 0 && addr.c == 113 -> return false
+is_public_destination: fn(addr: IPv4) -> Bool {
+    if addr.a == 0 || addr.a == 10 || addr.a == 127 || addr.a >= 224 { return false }
+    if addr.a == 100 && addr.b >= 64 && addr.b <= 127 { return false }
+    if addr.a == 169 && addr.b == 254 { return false }
+    if addr.a == 172 && addr.b >= 16 && addr.b <= 31 { return false }
+    if addr.a == 192 && addr.b == 0 && (addr.c == 0 || addr.c == 2) { return false }
+    if addr.a == 192 && addr.b == 168 { return false }
+    if addr.a == 198 && (addr.b == 18 || addr.b == 19) { return false }
+    if addr.a == 198 && addr.b == 51 && addr.c == 100 { return false }
+    if addr.a == 203 && addr.b == 0 && addr.c == 113 { return false }
     is_global(addr)
 }
 
 network: fn(cidr: String) -> Network IOError! {
     parsed: ip_syntax.ip_parse_v4_network(cidr) ?? return Err(net_err("bad CIDR network"))
-    addr: ipv4(parsed.a, parsed.b, parsed.c, parsed.d) ?? return Err(net_err("bad IPv4 address"))
-    masked: ipv4_from_int((ipv4_int(addr)) & prefix_mask(parsed.prefix)) ?? return Err(net_err("bad network address"))
+    addr: ipv4(parsed.a, parsed.b, parsed.c, parsed.d) !! return Err(net_err("bad IPv4 address"))
+    masked: ipv4_from_int((ipv4_int(addr)) & prefix_mask(parsed.prefix)) !! return Err(net_err("bad network address"))
     Ok(Network{addr: masked, prefix: parsed.prefix})
 }
 
-network_contains: fn(net: Network, addr: IPv4) -> Bool Never! {
-    if net.prefix < 0 || net.prefix > 32 -> return false
+network_contains: fn(net: Network, addr: IPv4) -> Bool {
+    if net.prefix < 0 || net.prefix > 32 { return false }
     mask: prefix_mask(net.prefix)
     ((ipv4_int(addr)) & mask) == ((ipv4_int(net.addr)) & mask)
 }
 
-network_broadcast: fn(net: Network) -> IPv4 Never! {
-    if net.prefix < 0 || net.prefix > 32 -> return net.addr
+network_broadcast: fn(net: Network) -> IPv4 {
+    if net.prefix < 0 || net.prefix > 32 { return net.addr }
     mask: prefix_mask(net.prefix)
     bcast: (((ipv4_int(net.addr)) & mask)) | (4294967295 - mask)
-    ipv4_from_int(bcast) ?? net.addr
+    ipv4_from_int(bcast) !! net.addr
 }
 
-network_hosts: fn(net: Network) -> Int Never! {
-    if net.prefix < 0 || net.prefix > 32 || net.prefix >= 31 -> return 0
+network_hosts: fn(net: Network) -> Int {
+    if net.prefix < 0 || net.prefix > 32 || net.prefix >= 31 { return 0 }
     int_pow2(32 - net.prefix) - 2
 }
 
@@ -146,46 +146,46 @@ parse_ipv6: fn(text: String) -> IPv6 IOError! {
     Ok(IPv6{words: words})
 }
 
-ipv6_to_string: fn(addr: IPv6) -> String Never! {
+ipv6_to_string: fn(addr: IPv6) -> String {
     ^s: ""
     ^i: 0
     loop i < addr.words.len() {
         piece: hex4(addr.words[i])
-        if i == 0 -> s = piece else -> s = "{s}:{piece}"
+        if i == 0 { s = piece } else { s = "{s}:{piece}" }
         i += 1
     }
     s
 }
 
-ipv6_is_loopback: fn(addr: IPv6) -> Bool Never! {
-    if addr.words.len() != 8 -> return false
+ipv6_is_loopback: fn(addr: IPv6) -> Bool {
+    if addr.words.len() != 8 { return false }
     ^i: 0
     loop i < 7 {
-        if addr.words[i] != 0 -> return false
+        if addr.words[i] != 0 { return false }
         i += 1
     }
     addr.words[7] == 1
 }
 
-ipv6_is_unspecified: fn(addr: IPv6) -> Bool Never! {
-    if addr.words.len() != 8 -> return false
+ipv6_is_unspecified: fn(addr: IPv6) -> Bool {
+    if addr.words.len() != 8 { return false }
     loop w in addr.words {
-        if w != 0 -> return false
+        if w != 0 { return false }
     }
     true
 }
 
-ipv6_is_link_local: fn(addr: IPv6) -> Bool Never! {
+ipv6_is_link_local: fn(addr: IPv6) -> Bool {
     addr.words.len() == 8 && addr.words[0] & 65472 == 65152
 }
 
-prefix_mask: fn(prefix: Int) -> Int Never! {
-    if prefix <= 0 -> return 0
-    if prefix >= 32 -> return 4294967295
+priv prefix_mask: fn(prefix: Int) -> Int {
+    if prefix <= 0 { return 0 }
+    if prefix >= 32 { return 4294967295 }
     (int_pow2(prefix) - 1) * int_pow2(32 - prefix)
 }
 
-int_pow2: fn(n: Int) -> Int Never! {
+priv int_pow2: fn(n: Int) -> Int {
     ^acc: 1
     ^i: 0
     loop i < n {
@@ -195,122 +195,38 @@ int_pow2: fn(n: Int) -> Int Never! {
     acc
 }
 
-split_dot: fn(text: String) -> [String] Never! { split_byte(text, 46) }
-
-split_colon: fn(text: String) -> [String] Never! {
-    raw: text.bytes()
-    if raw.len() == 0 -> return [String]{}
-    split_byte(String.from_bytes(raw) ?? "", 58)
-}
-
-split_byte: fn(text: String, code: Int) -> [String] Never! {
-    raw: text.bytes()
-    ^out: [String]{}
-    ^start: 0
-    ^i: 0
-    loop i <= raw.len() {
-        ^n: 0
-        if i < raw.len() -> n = (Int{raw[i]})
-        if i == raw.len() || n == code {
-            out.push(String.from_bytes(slice_u(raw, start, i)) ?? "")
-            start = i + 1
-        }
-        i += 1
-    }
-    out
-}
-
-parse_oct: fn(text: String) -> Int? {
-    raw: text.bytes()
-    if raw.len() == 0 || raw.len() > 3 -> return None
-    if raw.len() > 1 && raw[0] == (U8{48}) -> return None
-    ^n: 0
-    loop b in raw {
-        d: Int{b}
-        if d < 48 || d > 57 -> return None
-        n = n * 10 + (d - 48)
-        if n > 255 -> return None
-    }
-    Val(n)
-}
-
-parse_int: fn(text: String) -> Int? {
-    raw: text.bytes()
-    if raw.len() == 0 -> return None
-    ^n: 0
-    loop b in raw {
-        d: Int{b}
-        if d < 48 || d > 57 -> return None
-        digit: d - 48
-        if n > (9223372036854775807 - digit) /% 10 -> return None
-        n = n * 10 + digit
-    }
-    Val(n)
-}
-
-parse_hex4: fn(text: String) -> Int? {
-    raw: text.bytes()
-    if raw.len() == 0 || raw.len() > 4 -> return None
-    ^n: 0
-    loop b in raw {
-        d: hex_val(b)
-        if d < 0 -> return None
-        n = n * 16 + d
-    }
-    Val(n)
-}
-
-hex_val: fn(b: U8) -> Int Never! {
-    n: Int{b}
-    if n >= 48 && n <= 57 -> return n - 48
-    if n >= 65 && n <= 70 -> return n - 55
-    if n >= 97 && n <= 102 -> return n - 87
-    return -1
-}
-
-hex4: fn(n: Int) -> String {
+priv hex4: fn(n: Int) -> String {
     ^v: n
-    if v < 0 -> v = 0
+    if v < 0 { v = 0 }
     ^out: [U8]{}
     ^shift: 12
     loop shift >= 0 {
         d: (v /% int_pow2(shift)) %% 16
-        if d < 10 -> out.push(U8{48 + d}) else -> out.push(U8{97 + (d - 10)})
+        if d < 10 { out.push(U8{48 + d}) } else { out.push(U8{97 + (d - 10)}) }
         shift -= 4
     }
-    String.from_bytes(out) ?? "0000"
+    String.from_bytes(out) !! "0000"
 }
 
-find_dcolon: fn(text: String) -> Int Never! {
-    raw: text.bytes()
-    if raw.len() < 2 -> return -1
-    ^i: 0
-    loop i + 1 < raw.len() {
-        if raw[i] == (U8{58}) && raw[i + 1] == (U8{58}) -> return i
-        i += 1
-    }
-    -1
-}
-
-slice_u: fn(raw: [U8], start: Int, end: Int) -> [U8] Never! {
+priv slice_u: fn(raw: [U8], start: Int, end: Int) -> [U8] {
     ^out: [U8]{}
-    ^limit: if end < raw.len() -> end else -> raw.len()
-    if start < 0 || start >= limit -> return out
-    loop i in start..<limit -> out.push(raw[i])
+    limit: if end < raw.len() { end } else { raw.len() }
+    if start < 0 || start >= limit { return out }
+    loop i in start..<limit { out.push(raw[i]) }
     out
 }
 
-slice_str: fn(text: String, start: Int, end: Int) -> String Never! {
-    String.from_bytes(slice_u(text.bytes(), start, end)) ?? ""
+priv slice_str: fn(text: String, start: Int, end: Int) -> String {
+    String.from_bytes(slice_u(text.bytes(), start, end)) !! panic("core.net.ip.slice_str: Core-built text is not UTF-8: {err:Debug}")
 }
 
-net_err: fn(message: String) -> IOError Never! {
+priv net_err: fn(message: String) -> IOError {
     IOError.InvalidInput(
         IOContext{
             operation: .Resolve,
             resource: None,
             os_code: None,
-            cause: Val(message),
+            cause: Val(message.copy()),
         },
     )
 }
@@ -320,61 +236,61 @@ IPv4Interface: struct {
     network: Network,
 }
 
-packed_ipv4: fn(addr: IPv4) -> [U8] Never! {
+packed_ipv4: fn(addr: IPv4) -> [U8] {
     [U8]{(U8{addr.a}), (U8{addr.b}), (U8{addr.c}), (U8{addr.d})}
 }
 
 from_packed_ipv4: fn(bytes: [U8]) -> IPv4 IOError! {
-    if bytes.len() != 4 -> return Err(net_err("IPv4 packed needs 4 bytes"))
-    ipv4(Int{bytes[0]}, Int{bytes[1]}, Int{bytes[2]}, Int{bytes[3]})
+    if bytes.len() != 4 { return Err(net_err("IPv4 packed needs 4 bytes")) }
+    ipv4(Int{bytes[0]}, Int{bytes[1]}, Int{bytes[2]}, Int{bytes[3]})!
 }
 
-reverse_pointer: fn(addr: IPv4) -> String Never! {
+reverse_pointer: fn(addr: IPv4) -> String {
     "{addr.d}.{addr.c}.{addr.b}.{addr.a}.in-addr.arpa"
 }
 
-with_prefixlen: fn(net: Network) -> String Never! {
+with_prefixlen: fn(net: Network) -> String {
     return "{ipv4_to_string(net.addr)}/{net.prefix}"
 }
 
-with_netmask: fn(net: Network) -> String Never! {
-    mask: ipv4_from_int(prefix_mask(net.prefix)) ?? net.addr
+with_netmask: fn(net: Network) -> String {
+    mask: ipv4_from_int(prefix_mask(net.prefix)) !! net.addr
     return "{ipv4_to_string(net.addr)}/{ipv4_to_string(mask)}"
 }
 
-with_hostmask: fn(net: Network) -> String Never! {
-    host: ipv4_from_int(4294967295 - prefix_mask(net.prefix)) ?? net.addr
+with_hostmask: fn(net: Network) -> String {
+    host: ipv4_from_int(4294967295 - prefix_mask(net.prefix)) !! net.addr
     return "{ipv4_to_string(net.addr)}/{ipv4_to_string(host)}"
 }
 
-num_addresses: fn(net: Network) -> Int Never! {
-    if net.prefix < 0 || net.prefix > 32 -> return 0
+num_addresses: fn(net: Network) -> Int {
+    if net.prefix < 0 || net.prefix > 32 { return 0 }
     int_pow2(32 - net.prefix)
 }
 
-network_first: fn(net: Network) -> IPv4 Never! { net.addr }
+network_first: fn(net: Network) -> IPv4 { net.addr }
 
-network_last: fn(net: Network) -> IPv4 Never! { network_broadcast(net) }
+network_last: fn(net: Network) -> IPv4 { network_broadcast(net) }
 
-network_overlaps: fn(a: Network, b: Network) -> Bool Never! {
+network_overlaps: fn(a: Network, b: Network) -> Bool {
     network_contains(a, b.addr) || network_contains(b, a.addr)
 }
 
-subnet_of: fn(inner: Network, outer: Network) -> Bool Never! {
-    if inner.prefix < outer.prefix -> return false
+subnet_of: fn(inner: Network, outer: Network) -> Bool {
+    if inner.prefix < outer.prefix { return false }
     network_contains(outer, inner.addr)
 }
 
-supernet_of: fn(outer: Network, inner: Network) -> Bool Never! { subnet_of(inner, outer) }
+supernet_of: fn(outer: Network, inner: Network) -> Bool { subnet_of(inner, outer) }
 
-supernet: fn(net: Network) -> Network Never! {
+supernet: fn(net: Network) -> Network {
     ^p: net.prefix - 1
-    if p < 0 -> p = 0
-    masked: ipv4_from_int((ipv4_int(net.addr)) & prefix_mask(p)) ?? net.addr
+    if p < 0 { p = 0 }
+    masked: ipv4_from_int((ipv4_int(net.addr)) & prefix_mask(p)) !! net.addr
     {addr: masked, prefix: p}
 }
 
-subnets: fn(net: Network, new_prefix: Int) -> [Network] Never! {
+subnets: fn(net: Network, new_prefix: Int) -> [Network] {
     ^out: [Network]{}
     if net.prefix < 0 || net.prefix > 32 || new_prefix <= net.prefix || new_prefix > 32 {
         return out
@@ -384,33 +300,33 @@ subnets: fn(net: Network, new_prefix: Int) -> [Network] Never! {
     end: start + int_pow2(32 - net.prefix)
     ^n: start
     loop n < end {
-        addr: ipv4_from_int(n) ?? net.addr
+        addr: ipv4_from_int(n) !! net.addr
         out.push(Network{addr: addr, prefix: new_prefix})
         n += step
     }
     out
 }
 
-hosts: fn(net: Network) -> [IPv4] Never! {
+hosts: fn(net: Network) -> [IPv4] {
     ^out: [IPv4]{}
-    if net.prefix < 0 || net.prefix > 32 -> return out
+    if net.prefix < 0 || net.prefix > 32 { return out }
     if net.prefix >= 31 {
         out.push(net.addr)
-        if net.prefix == 31 -> out.push(network_broadcast(net))
+        if net.prefix == 31 { out.push(network_broadcast(net)) }
         return out
     }
     start: ipv4_int(net.addr) + 1
     stop: ipv4_int(network_broadcast(net))
     ^n: start
     loop n < stop {
-        out.push(ipv4_from_int(n) ?? net.addr)
+        out.push(ipv4_from_int(n) !! net.addr)
         n += 1
     }
     out
 }
 
 interface: fn(text: String) -> IPv4Interface IOError! {
-    network_value: network(text) ?? return Err(net_err("invalid interface network"))
+    network_value: network(text) !! return Err(net_err("invalid interface network"))
     ^slash: -1
     raw: text.bytes()
     loop i in 0..<raw.len() {
@@ -420,31 +336,31 @@ interface: fn(text: String) -> IPv4Interface IOError! {
         }
     }
     ^host: text
-    if slash >= 0 -> host = slice_str(text, 0, slash)
-    addr: parse_ipv4(host) ?? return Err(net_err("invalid interface address"))
+    if slash >= 0 { host = slice_str(text, 0, slash) }
+    addr: parse_ipv4(host) !! return Err(net_err("invalid interface address"))
     Ok(IPv4Interface{addr: addr, network: network_value})
 }
 
-is_carrier_grade_nat: fn(addr: IPv4) -> Bool Never! {
+is_carrier_grade_nat: fn(addr: IPv4) -> Bool {
     addr.a == 100 && addr.b >= 64 && addr.b <= 127
 }
 
-is_benchmarking: fn(addr: IPv4) -> Bool Never! { addr.a == 198 && (addr.b == 18 || addr.b == 19) }
+is_benchmarking: fn(addr: IPv4) -> Bool { addr.a == 198 && (addr.b == 18 || addr.b == 19) }
 
-is_documentation: fn(addr: IPv4) -> Bool Never! {
-    if addr.a == 192 && addr.b == 0 && addr.c == 2 -> return true
-    if addr.a == 198 && addr.b == 51 && addr.c == 100 -> return true
-    if addr.a == 203 && addr.b == 0 && addr.c == 113 -> return true
+is_documentation: fn(addr: IPv4) -> Bool {
+    if addr.a == 192 && addr.b == 0 && addr.c == 2 { return true }
+    if addr.a == 198 && addr.b == 51 && addr.c == 100 { return true }
+    if addr.a == 203 && addr.b == 0 && addr.c == 113 { return true }
     false
 }
 
-is_shared: fn(addr: IPv4) -> Bool Never! { is_carrier_grade_nat(addr) }
+is_shared: fn(addr: IPv4) -> Bool { is_carrier_grade_nat(addr) }
 
-ipv6_is_multicast: fn(addr: IPv6) -> Bool Never! {
+ipv6_is_multicast: fn(addr: IPv6) -> Bool {
     addr.words.len() == 8 && addr.words[0] & 65280 == 65280
 }
 
-ipv6_is_private: fn(addr: IPv6) -> Bool Never! {
+ipv6_is_private: fn(addr: IPv6) -> Bool {
     // Unique-local addresses are fc00::/7.
     addr.words.len() == 8 && (addr.words[0]) & 65024 == 64512
 }
@@ -454,8 +370,8 @@ ipv6_is_private: fn(addr: IPv6) -> Bool Never! {
 // marked N/A (6to4 2002::/16) stay global; Teredo 2001::/32 sits inside the
 // False 2001::/23 parent. Multicast, link-local and unique-local are never
 // global.
-ipv6_is_global: fn(addr: IPv6) -> Bool Never! {
-    if addr.words.len() != 8 -> return false
+ipv6_is_global: fn(addr: IPv6) -> Bool {
+    if addr.words.len() != 8 { return false }
     if ipv6_is_loopback(addr) || ipv6_is_unspecified(addr) || ipv6_is_link_local(addr) || ipv6_is_multicast(addr) || ipv6_is_private(addr) {
         return false
     }
@@ -463,22 +379,22 @@ ipv6_is_global: fn(addr: IPv6) -> Bool Never! {
     if w[0] == 0 && w[1] == 0 && w[2] == 0 && w[3] == 0 && w[4] == 0 && w[5] == 65535 {
         return false  // IPv4-mapped ::ffff:0:0/96.
     }
-    if w[0] == 100 && w[1] == 65435 && w[2] == 1 -> return false  // Local-use translation 64:ff9b:1::/48.
-    if w[0] == 256 && w[1] == 0 && w[2] == 0 && (w[3] == 0 || w[3] == 1) -> return false  // Discard 100::/64 and dummy 100:0:0:1::/64.
+    if w[0] == 100 && w[1] == 65435 && w[2] == 1 { return false }  // Local-use translation 64:ff9b:1::/48.
+    if w[0] == 256 && w[1] == 0 && w[2] == 0 && (w[3] == 0 || w[3] == 1) { return false }  // Discard 100::/64 and dummy 100:0:0:1::/64.
     if w[0] == 8193 {
-        if w[1] == 3512 -> return false  // Documentation 2001:db8::/32.
+        if w[1] == 3512 { return false }  // Documentation 2001:db8::/32.
         if w[1] < 512 {
             // IETF protocol assignments 2001::/23 and their reachable rows.
             if w[1] == 1 && w[2] == 0 && w[3] == 0 && w[4] == 0 && w[5] == 0 && w[6] == 0 {
                 return w[7] >= 1 && w[7] <= 3
             }
-            if w[1] == 3 -> return true  // AMT 2001:3::/32.
-            if w[1] == 4 && w[2] == 274 -> return true  // AS112-v6 2001:4:112::/48.
+            if w[1] == 3 { return true }  // AMT 2001:3::/32.
+            if w[1] == 4 && w[2] == 274 { return true }  // AS112-v6 2001:4:112::/48.
             return w[1] >= 32 && w[1] <= 63  // ORCHIDv2 2001:20::/28 and DETs 2001:30::/28.
         }
     }
-    if w[0] == 16383 && w[1] < 4096 -> return false  // Documentation 3fff::/20.
-    if w[0] == 24320 -> return false  // SRv6 SIDs 5f00::/16.
+    if w[0] == 16383 && w[1] < 4096 { return false }  // Documentation 3fff::/20.
+    if w[0] == 24320 { return false }  // SRv6 SIDs 5f00::/16.
     true
 }
 
@@ -486,19 +402,19 @@ ipv6_is_global: fn(addr: IPv6) -> Bool Never! {
 // takes the IPv4 rule; anything else must sit in global unicast 2000::/3
 // (refusing every NAT64 prefix), must not be 6to4 2002::/16 or Teredo
 // 2001::/32, and must be global.
-ipv6_is_public_destination: fn(addr: IPv6) -> Bool Never! {
-    if addr.words.len() != 8 -> return false
+ipv6_is_public_destination: fn(addr: IPv6) -> Bool {
+    if addr.words.len() != 8 { return false }
     w: addr.words
     if w[0] == 0 && w[1] == 0 && w[2] == 0 && w[3] == 0 && w[4] == 0 && w[5] == 65535 {
         return is_public_destination(IPv4{a: w[6] /% 256, b: w[6] %% 256, c: w[7] /% 256, d: w[7] %% 256})
     }
-    if w[0] & 57344 != 8192 -> return false
-    if w[0] == 8194 || (w[0] == 8193 && w[1] == 0) -> return false
+    if w[0] & 57344 != 8192 { return false }
+    if w[0] == 8194 || (w[0] == 8193 && w[1] == 0) { return false }
     ipv6_is_global(addr)
 }
 
-ipv6_packed: fn(addr: IPv6) -> [U8] Never! {
-    if addr.words.len() != 8 -> return [U8]{}
+ipv6_packed: fn(addr: IPv6) -> [U8] {
+    if addr.words.len() != 8 { return [U8]{} }
     ^out: [U8]{}
     loop w in addr.words {
         out.push(wrapping(U8{(w /% 256) %% 256}))
@@ -507,15 +423,15 @@ ipv6_packed: fn(addr: IPv6) -> [U8] Never! {
     out
 }
 
-ipv6_compressed: fn(addr: IPv6) -> String Never! {
-    if addr.words.len() != 8 -> return ipv6_to_string(addr)
+ipv6_compressed: fn(addr: IPv6) -> String {
+    if addr.words.len() != 8 { return ipv6_to_string(addr) }
     ^best_i: -1
     ^best_n: 0
     ^i: 0
     loop i < 8 {
         if addr.words[i] == 0 {
             ^j: i
-            loop j < 8 && addr.words[j] == 0 -> j += 1
+            loop j < 8 && addr.words[j] == 0 { j += 1 }
             n: j - i
             if n > best_n {
                 best_i = i
@@ -524,36 +440,36 @@ ipv6_compressed: fn(addr: IPv6) -> String Never! {
             i = j
         } else { i += 1 }
     }
-    if best_n < 2 -> best_i = -1
+    if best_n < 2 { best_i = -1 }
     ^s: ""
     i = 0
     loop i < 8 {
         if i == best_i {
-            if s.bytes().len() == 0 -> s = "::" else -> s = "{s}::"
+            if s.bytes().len() == 0 { s = "::" } else { s = "{s}::" }
             i += best_n
-            next
+            skip
         }
-        if s.bytes().len() > 0 && !ends_colon_str(s) -> s = "{s}:"
+        if s.bytes().len() > 0 && !ends_colon_str(s) { s = "{s}:" }
         s = "{s}{hex_trim(addr.words[i])}"
         i += 1
     }
     s
 }
 
-compare_ipv4: fn(a: IPv4, b: IPv4) -> Int Never! {
+compare_ipv4: fn(a: IPv4, b: IPv4) -> Int {
     na: ipv4_int(a)
     nb: ipv4_int(b)
-    if na < nb -> return -1
-    if na > nb -> return 1
+    if na < nb { return -1 }
+    if na > nb { return 1 }
     0
 }
 
-ipv4_equals: fn(a: IPv4, b: IPv4) -> Bool Never! { ipv4_int(a) == ipv4_int(b) }
+ipv4_equals: fn(a: IPv4, b: IPv4) -> Bool { ipv4_int(a) == ipv4_int(b) }
 
-hex_trim: fn(n: Int) -> String {
+priv hex_trim: fn(n: Int) -> String {
     ^v: n
-    if v < 0 -> v = 0
-    if v == 0 -> return "0"
+    if v < 0 { v = 0 }
+    if v == 0 { return "0" }
     ^out: [U8]{}
     ^started: false
     ^shift: 12
@@ -561,54 +477,54 @@ hex_trim: fn(n: Int) -> String {
         d: (v /% int_pow2(shift)) %% 16
         if d != 0 || started || shift == 0 {
             started = true
-            if d < 10 -> out.push(U8{48 + d}) else -> out.push(U8{97 + (d - 10)})
+            if d < 10 { out.push(U8{48 + d}) } else { out.push(U8{97 + (d - 10)}) }
         }
         shift -= 4
     }
-    result: String.from_bytes(out) ?? "0"
+    result: String.from_bytes(out) !! panic("core.net.ip.hex_trim: Core-built text is not UTF-8: {err:Debug}")
     return result
 }
 
-ends_colon_str: fn(text: String) -> Bool {
+priv ends_colon_str: fn(text: String) -> Bool {
     ^found: false
-    loop b in text.bytes() -> found = Int{b} == 58
+    loop b in text.bytes() { found = Int{b} == 58 }
     return found
 }
 
 #Test("IPv4 and CIDR grammars parse valid addresses and reject malformed ones") {
-    a: parse_ipv4("192.168.1.42") ?? panic("valid ipv4")
+    a: parse_ipv4("192.168.1.42") !! panic("valid ipv4")
     assert_eq(ipv4_to_string(a), "192.168.1.42")
-    z: parse_ipv4("0.0.0.0") ?? panic("zero ipv4")
+    z: parse_ipv4("0.0.0.0") !! panic("zero ipv4")
     assert(is_unspecified(z))
     for_bad_v4: [String]{"", "1.2.3", "1.2.3.4.5", "256.0.0.1", "01.2.3.4", "1.2.3.a", "1.2.3.4 "}
     loop bad in for_bad_v4 {
-        if parse_ipv4(bad) == .Ok(_) -> panic("expected parse_ipv4 to reject `{bad}`")
+        if parse_ipv4(bad) == .Ok(_) { panic("expected parse_ipv4 to reject `{bad}`") }
     }
-    net: network("10.20.30.40/24") ?? panic("valid cidr")
+    net: network("10.20.30.40/24") !! panic("valid cidr")
     assert_eq(ipv4_to_string(net.addr), "10.20.30.0")
     assert_eq(net.prefix, 24)
-    assert(network_contains(net, parse_ipv4("10.20.30.99") ?? panic("host")))
-    assert(!network_contains(net, parse_ipv4("10.20.31.1") ?? panic("other")))
+    assert(network_contains(net, parse_ipv4("10.20.30.99") !! panic("host")))
+    assert(!network_contains(net, parse_ipv4("10.20.31.1") !! panic("other")))
     for_bad_cidr: [String]{"10.0.0.1", "10.0.0.1/33", "10.0.0.1/", "10.0.0.1/8/16", "01.0.0.0/8"}
     loop bad in for_bad_cidr {
-        if network(bad) == .Ok(_) -> panic("expected network to reject `{bad}`")
+        if network(bad) == .Ok(_) { panic("expected network to reject `{bad}`") }
     }
 }
 
 #Test("IPv6 grammar parses full and compressed forms and rejects malformed ones") {
-    loopback: parse_ipv6("::1") ?? panic("valid ::1")
+    loopback: parse_ipv6("::1") !! panic("valid ::1")
     assert(ipv6_is_loopback(loopback))
-    unspec: parse_ipv6("::") ?? panic("valid ::")
+    unspec: parse_ipv6("::") !! panic("valid ::")
     assert(ipv6_is_unspecified(unspec))
-    ll: parse_ipv6("fe80::") ?? panic("valid fe80::")
+    ll: parse_ipv6("fe80::") !! panic("valid fe80::")
     assert(ipv6_is_link_local(ll))
-    doc: parse_ipv6("2001:db8::1") ?? panic("valid 2001:db8::1")
+    doc: parse_ipv6("2001:db8::1") !! panic("valid 2001:db8::1")
     assert_eq(ipv6_to_string(doc), "2001:0db8:0000:0000:0000:0000:0000:0001")
-    full: parse_ipv6("2001:0db8:0000:0000:0000:ff00:0042:8329") ?? panic("valid full ipv6")
+    full: parse_ipv6("2001:0db8:0000:0000:0000:ff00:0042:8329") !! panic("valid full ipv6")
     assert_eq(ipv6_to_string(full), "2001:0db8:0000:0000:0000:ff00:0042:8329")
     for_bad_v6: [String]{"", ":", ":::", "2001::db8::1", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7:8::", "12345::1", "zzzz::1", ":1", "1:"}
     loop bad in for_bad_v6 {
-        if parse_ipv6(bad) == .Ok(_) -> panic("expected parse_ipv6 to reject `{bad}`")
+        if parse_ipv6(bad) == .Ok(_) { panic("expected parse_ipv6 to reject `{bad}`") }
     }
 }
 

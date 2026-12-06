@@ -22,10 +22,10 @@ GoldenError: struct {
 
 // Lowercase hex pairs only.
 hex_pairs: fn(text: String) -> Bool {
-    if text.len() % 2 != 0 -> return false
+    if text.len() % 2 != 0 { return false }
     loop byte in text.bytes() {
         code: Int{byte}
-        if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) -> return false
+        if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) { return false }
     }
     true
 }
@@ -47,7 +47,7 @@ render: fn(tsv: String) -> String GoldenError! {
     loop line in tsv.trim_end().split("\n") {
         parts: line.split("\t").to_list()
         valid: parts.len() == 5 && (["0", "1", "2", "3"]).contains(parts[0]) && (["0", "1", "2", "3", "4"]).contains(parts[1]) && (parts[2] == "0" || parts[2] == "2") && hex_pairs(parts[3]) && hex_pairs(parts[4])
-        if !valid -> return Err(GoldenError{message: "invalid oracle row {index}"})
+        if !valid { return Err(GoldenError{message: "invalid oracle row {index}"}) }
         rows.push("    {{ {parts[0]}, {parts[1]}, {parts[2]}, {c_literal(parts[3])}, {c_literal(parts[4])}, {parts[3].len() / 2}, {parts[4].len() / 2} }},\n")
         index += 1
     }
@@ -58,19 +58,19 @@ goldens_main: fn(args: [String]) -[FS]> String GoldenError! {
     if args.len() != 1 {
         return Err(GoldenError{message: "usage: jet Tools/Agent/PluginDebugGoldens.jet <pinned-oracle.tsv>"})
     }
-    tsv: files.read(args[0]) ?? return Err(GoldenError{message: "cannot read {args[0]}: {err}"})
-    text: render(tsv)
-    files.write(OUTPUT, text) ?? return Err(GoldenError{message: "cannot write {OUTPUT}: {err}"})
+    tsv: files.read(args[0]) !! return Err(GoldenError{message: "cannot read {args[0]}: {err:Debug}"})
+    text: render(tsv)!
+    files.write(OUTPUT, text) !! return Err(GoldenError{message: "cannot write {OUTPUT}: {err:Debug}"})
     Ok("plugin-error golden vectors: {tsv.trim_end().split("\n").to_list().len()}; pinned rustc 1.97.1")
 }
 
-run: fn() { print(goldens_main(process.args()) ?? process.fail(1, err.message)) }
+run: fn() { print(goldens_main(process.args()) !! process.fail(1, err.message)) }
 
 #Test("an oracle row renders as one C golden with byte lengths") {
-    assert_eq(render("1\t0\t2\t4100\t0a\n") ?? err.message, "{HEADER}    {{ 1, 0, 2, \"\\x41\\x00\", \"\\x0a\", 2, 1 }},\n}};\n")
+    assert_eq(render("1\t0\t2\t4100\t0a\n") !! err.message, "{HEADER}    {{ 1, 0, 2, \"\\x41\\x00\", \"\\x0a\", 2, 1 }},\n}};\n")
 }
 
 #Test("a malformed oracle row is refused") {
-    assert_eq(render("4\t0\t0\t41\t41\n") ?? err.message, "invalid oracle row 0")
-    assert_eq(render("0\t0\t0\t4G\t41\n") ?? err.message, "invalid oracle row 0")
+    assert_eq(render("4\t0\t0\t41\t41\n") !! err.message, "invalid oracle row 0")
+    assert_eq(render("0\t0\t0\t4G\t41\n") !! err.message, "invalid oracle row 0")
 }

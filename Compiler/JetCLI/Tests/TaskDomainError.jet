@@ -1,0 +1,132 @@
+// End-to-end Sema, JetIR, IR lint, optimization, x64, and execution tests for:
+// - Task<T E!> domain error delivery to joiners as E (not TaskFailure.Panicked),
+//   while plain task failures still join as TaskFailure.Panicked.
+// - Task-group expansion in concurrency services producing strictly unique
+//   JetIR function keys and symbols across O0, O1, and O2.
+use {
+    td_files: core.files
+    jet_cli.[
+        jet_cli_compile_executable_file,
+        jet_cli_toolchain_root,
+    ]
+    jet_driver.[jet_driver_checked_declarations]
+    jet_foundation.[build_options_stock, compiler_threads_single]
+    jet_ir.[
+        IROptInline,
+        IROptOptions,
+        ir_build_program,
+        ir_checks_stock,
+        ir_function_text,
+        ir_lint_module,
+        ir_lint_text,
+        ir_optimize_module_measured,
+        ir_x64_compile_module,
+        ir_x64_object,
+    ]
+}
+
+priv task_domain_root: fn() -> String {
+    if jet_cli_toolchain_root(td_files.cwd() !! ".") == {
+        .Found(found) -> found
+        .Missing(what, fix) -> panic("{what}; {fix}")
+    }
+}
+
+priv task_domain_verify_ir_and_x64: fn(entry: String, mode: String) Err! {
+    compiled: jet_cli_compile_executable_file(entry, None, false, None, build_options_stock("build"), None)!
+    if compiled.move() == {
+        .Refused(refusal) -> { panic("compile refused for {entry}: {refusal.stderr}") }
+        .Checked(result, inputs, _) -> {
+            ^diags: [String]{}
+            loop d in result.diagnostics { diags.push("{d.code}: {d.what}") }
+            assert(result.complete && result.internal_problem == None, "compile incomplete for {entry}: internal={result.internal_problem:Debug} diags={diags.join("; ")}")
+            ^checked: inputs.move() ?? panic("missing lowering inputs for {entry}")
+            declarations: jet_driver_checked_declarations(^checked)
+            ^built: ir_build_program(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", ir_checks_stock(), compiler_threads_single(), None)
+            ^ir_fails: [String]{}
+            loop fl in built.failures { ir_fails.push("{fl.name}: {fl.message}") }
+            assert(built.failures.len() == 0, "IR lowering failures for {entry}: {ir_fails.join("; ")}")
+
+            if mode == "domain" {
+                ^domain_lambdas: 0
+                loop f in built.program.functions {
+                    key: built.program.names.texts[Int{f.key.id}]
+                    if key.contains(".spawn_validate#lambda") || key.contains(".spawn_direct#lambda") || key.contains(".spawn_explicit#lambda") {
+                        text: ir_function_text(built.program, f)
+                        assert(!text.contains("jet_rt_require_stop"), "domain task lambda must not trap as TaskFailure.Panicked: {key}\n{text}")
+                        domain_lambdas += 1
+                    }
+                }
+                assert(domain_lambdas == 3, "expected 3 domain task lambdas, got {domain_lambdas}")
+            } else if mode == "control_tiers" {
+                ^stop_lambdas: 0
+                loop f in built.program.functions {
+                    if built.program.names.texts[Int{f.key.id}].contains("#lambda") {
+                        text: ir_function_text(built.program, f)
+                        if text.contains("jet_rt_require_stop") { stop_lambdas += 1 }
+                    }
+                }
+                assert(stop_lambdas > 0, "expected plain task failure lambda to emit jet_rt_require_stop")
+            } else if mode == "unique_ids" {
+                // One module NameTable: two functions share a key or a symbol
+                // exactly when they share its Name id.
+                ^seen_keys: [Int:Bool]{}
+                ^seen_lambda_symbols: [Int:Bool]{}
+                ^lambda_count: 0
+                loop f in built.program.functions {
+                    key: built.program.names.texts[Int{f.key.id}]
+                    symbol: built.program.names.texts[Int{f.symbol.id}]
+                    assert(seen_keys.get(Int{f.key.id}) == None, "duplicate JetIR function key: {key}")
+                    seen_keys[Int{f.key.id}] = true
+                    if key.contains("#lambda") {
+                        assert(seen_lambda_symbols.get(Int{f.symbol.id}) == None, "duplicate JetIR lambda symbol: {symbol} (key={key})")
+                        seen_lambda_symbols[Int{f.symbol.id}] = true
+                        lambda_count += 1
+                    }
+                }
+                assert(lambda_count >= 10, "expected >=10 expanded task-group lambdas, got {lambda_count}")
+            }
+
+            lint_o0: ir_lint_module(^built.program, "ir.build", compiler_threads_single())
+            assert(lint_o0.len() == 0, "O0 IR lint errors: {ir_lint_text(lint_o0)}")
+            x0: ir_x64_compile_module(built.program, compiler_threads_single())
+            assert(x0.errors.len() == 0, "x64 O0 failed: {x0.errors.join("; ")}")
+            obj0: ir_x64_object(x0, true)
+            assert(obj0.errors.len() == 0 && obj0.bytes.len() > 0, "O0 ELF object failed: {obj0.errors.join("; ")}")
+
+            ^_: ir_optimize_module_measured(^built.program, IROptOptions{level: 1, small: false, inline: IROptInline.Auto, disabled: [String]{}, verify: true, stress: false, dump: ""}, compiler_threads_single())
+            lint_o1: ir_lint_module(^built.program, "ir.opt1", compiler_threads_single())
+            assert(lint_o1.len() == 0, "O1 IR lint errors: {ir_lint_text(lint_o1)}")
+            x1: ir_x64_compile_module(built.program, compiler_threads_single())
+            assert(x1.errors.len() == 0, "x64 O1 failed: {x1.errors.join("; ")}")
+            obj1: ir_x64_object(x1, true)
+            assert(obj1.errors.len() == 0 && obj1.bytes.len() > 0, "O1 ELF object failed: {obj1.errors.join("; ")}")
+
+            ^_: ir_optimize_module_measured(^built.program, IROptOptions{level: 2, small: false, inline: IROptInline.Auto, disabled: [String]{}, verify: true, stress: false, dump: ""}, compiler_threads_single())
+            lint_o2: ir_lint_module(^built.program, "ir.opt2", compiler_threads_single())
+            assert(lint_o2.len() == 0, "O2 IR lint errors: {ir_lint_text(lint_o2)}")
+            x2: ir_x64_compile_module(built.program, compiler_threads_single())
+            assert(x2.errors.len() == 0, "x64 O2 failed: {x2.errors.join("; ")}")
+            obj2: ir_x64_object(x2, true)
+            assert(obj2.errors.len() == 0 && obj2.bytes.len() > 0, "O2 ELF object failed: {obj2.errors.join("; ")}")
+        }
+    }
+}
+
+#Test("task_domain_error_o0_o1_o2: Task<T E!> lowers, lints, and compiles across O0, O1, and O2") {
+    root: task_domain_root()
+    entry: "{root}/Examples/Concurrency/TaskDomainError.jet"
+    task_domain_verify_ir_and_x64(entry, "domain")!
+}
+
+#Test("task_control_tiers_plain_failure_still_panicked: plain task failure lowers and compiles across O0, O1, and O2") {
+    root: task_domain_root()
+    entry: "{root}/Tests/Cases/TaskControlTiers/AFailureLeavingATaskBodyJoinsAsPanickedOnEveryTier.fixture/main.jet"
+    task_domain_verify_ir_and_x64(entry, "control_tiers")!
+}
+
+#Test("task_group_expansion_unique_ids_ir: service task-group expansion yields unique JetIR identities on O0, O1, and O2") {
+    root: task_domain_root()
+    entry: "{root}/Tests/Cases/Concurrency/TaskGroupExpansionUniqueIDs.fixture/main.jet"
+    task_domain_verify_ir_and_x64(entry, "unique_ids")!
+}

@@ -8,8 +8,8 @@ kit_steps_relation_label: fn(reference: String) -> String {
 }
 
 kit_steps_relation_stream: fn(reference: String, fallback: String) -> String {
-    if reference.ends_with(".stdout") -> return "stdout"
-    if reference.ends_with(".stderr") -> return "stderr"
+    if reference.ends_with(".stdout") { return "stdout" }
+    if reference.ends_with(".stderr") { return "stderr" }
     fallback.copy()
 }
 
@@ -46,16 +46,16 @@ kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
     if !kit_steps_assertion_subject_valid(key) || (transform != "" && !kit_steps_reason(original)) {
         return None
     }
-    offset: if subject == "file" || subject == "file?" -> 1 else -> 0
-    if tokens.len() <= offset -> return None
-    stream: if offset == 1 -> "file" else -> subject
-    path: if offset == 1 -> tokens[0].text else -> ""
-    if offset == 1 && !kit_steps_relative_path(path) -> return None
-    ^mode: tokens[offset].text
+    offset: if subject == "file" || subject == "file?" { 1 } else { 0 }
+    if tokens.len() <= offset { return None }
+    stream: if offset == 1 { "file" } else { subject.copy() }
+    path: if offset == 1 { tokens[0].text.copy() } else { "" }
+    if offset == 1 && !kit_steps_relative_path(path) { return None }
+    ^mode: tokens[offset].text.copy()
     if stream == "file" && mode == "first" {
         inner: "{kit_steps_byte_slice(original, 0, tokens[offset].start)}{kit_steps_byte_slice(original, tokens[offset].end, original.count_bytes())}"
         ^assertion: kit_steps_stream_assertion(key, inner) ?? return None
-        if assertion.file_first -> return None
+        if assertion.file_first { return None }
         assertion.file_first = true
         return Val(assertion)
     }
@@ -72,99 +72,99 @@ kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
         return kit_steps_batch_assertion(stream, path, transform, original, offset)
     }
     if stream == "file" && mode == "same-as" {
-        if arity != 2 -> return None
-        data = tokens[offset + 1].text
-        if !data.starts_with("{{cap:") || !data.ends_with("}}") -> return None
-        return Val(KitAssertion{stream: stream, path: path, mode: mode, value: data})
+        if arity != 2 { return None }
+        data = tokens[offset + 1].text.copy()
+        if !data.starts_with("{{cap:") || !data.ends_with("}}") { return None }
+        return Val(KitAssertion{stream: stream.copy(), path: path, mode: mode, value: data.copy()})
     }
     if stream == "file" && mode == "names" {
         if arity < 3 || (tokens[offset + 1].text != "=" && tokens[offset + 1].text != "==") {
             return None
         }
-        extra = tokens[offset + 1].text
-        data = if extra == "==" -> tokens[offset + 2].text else -> kit_steps_byte_slice(value, tokens[offset + 2].start, value.count_bytes()).trim().copy()
+        extra = tokens[offset + 1].text.copy()
+        data = if extra == "==" { tokens[offset + 2].text.copy() } else { kit_steps_byte_slice(value, tokens[offset + 2].start, value.count_bytes()).trim().copy() }
         if extra == "==" {
-            if arity != 3 || !kit_steps_relative_path(data) -> return None
+            if arity != 3 || !kit_steps_relative_path(data) { return None }
         } else if kit_steps_string_array(data) == None { return None }
-        return Val(KitAssertion{stream: stream, path: path, mode: mode, value: data, extra: extra})
+        return Val(KitAssertion{stream: stream, path: path, mode: mode, value: data, extra: extra.copy()})
     }
     if stream == "file" && (mode == "size" || mode == "mode" || mode == "permissions" || mode == "sha256") {
         if arity != 3 || !kit_expect_named(["=", ">=", "<=", ">", "<"], tokens[offset + 1].text) {
             return None
         }
-        extra = tokens[offset + 1].text
-        data = tokens[offset + 2].text
+        extra = tokens[offset + 1].text.copy()
+        data = tokens[offset + 2].text.copy()
         token_value: data.starts_with("{{cap:") && data.ends_with("}}")
         if mode == "mode" || mode == "permissions" {
             if extra != "=" || (!token_value && mode == "mode" && kit_steps_octal(data) == None) {
                 return None
             }
         } else if mode == "sha256" {
-            if extra != "=" || (!token_value && data.len() != 64) -> return None
-        } else if !token_value && (Int.parse(data) ?? -1) < 0 && kit_steps_arithmetic(kit_steps_json_preview(data)) == None {
+            if extra != "=" || (!token_value && data.len() != 64) { return None }
+        } else if !token_value && (Int.parse(data) !! -1) < 0 && kit_steps_arithmetic(kit_steps_json_preview(data)) == None {
             return None
         }
         return Val(KitAssertion{stream: stream, path: path, mode: mode, value: data, extra: extra, optional_file: subject == "file?"})
     }
     if kit_expect_named(["empty", "nonempty", "exists", "absent", "is-file", "is-dir", "!is-file", "!is-dir", "is-symlink", "not-symlink"], mode) {
-        if arity != 1 || (stream != "file" && mode != "empty" && mode != "nonempty") -> return None
-        if mode == "nonempty" && !kit_steps_reason(original) -> return None
+        if arity != 1 || (stream != "file" && mode != "empty" && mode != "nonempty") { return None }
+        if mode == "nonempty" && !kit_steps_reason(original) { return None }
     } else if mode == "~" || mode == "!~" {
-        if arity < 2 || !kit_steps_reason(original) -> return None
-        if arity == 2 -> data = tokens[offset + 1].text else {
+        if arity < 2 || !kit_steps_reason(original) { return None }
+        if arity == 2 { data = tokens[offset + 1].text.copy() } else {
             raw: kit_steps_byte_slice(value, tokens[offset + 1].start, value.count_bytes()).trim().copy()
-            if raw.starts_with("\"") || raw.starts_with("'") -> return None
+            if raw.starts_with("\"") || raw.starts_with("'") { return None }
             data = raw
         }
     } else if mode == "~any" {
-        if arity < 2 || !kit_steps_reason(original) -> return None
-        loop token in tokens.slice(offset + 1, tokens.len()) -> alternatives.push(token.text)
+        if arity < 2 || !kit_steps_reason(original) { return None }
+        loop token in tokens.slice(offset + 1, tokens.len()) { alternatives.push(token.text) }
     } else if mode == "one-of" {
-        if arity < 3 || !kit_steps_reason(original) -> return None
+        if arity < 3 || !kit_steps_reason(original) { return None }
         data = kit_steps_byte_slice(value, tokens[offset + 1].start, value.count_bytes()).trim().copy()
     } else if mode == "line" {
         if (arity != 3 && arity != 5) || tokens[offset + 1].text != "^=" || !kit_steps_reason(original) {
             return None
         }
-        data = tokens[offset + 2].text
+        data = tokens[offset + 2].text.copy()
         if arity == 5 {
-            if tokens[offset + 3].text != "~" -> return None
-            extra = tokens[offset + 4].text
+            if tokens[offset + 3].text != "~" { return None }
+            extra = tokens[offset + 4].text.copy()
         }
     } else if mode == "from" || mode == "count" {
         if arity != 4 || tokens[offset + 2].text != "=" || !kit_steps_reason(original) {
             return None
         }
-        data = tokens[offset + 1].text
-        extra = tokens[offset + 3].text
-        if mode == "count" && (data == "" || (Int.parse(extra) ?? -1) < 0) -> return None
+        data = tokens[offset + 1].text.copy()
+        extra = tokens[offset + 3].text.copy()
+        if mode == "count" && (data == "" || (Int.parse(extra) !! -1) < 0) { return None }
     } else if mode == "lines" {
         if arity != 3 || tokens[offset + 1].text != "=" || !kit_steps_reason(original) {
             return None
         }
-        data = tokens[offset + 2].text
-        if !kit_steps_count_target_valid(data) -> return None
+        data = tokens[offset + 2].text.copy()
+        if !kit_steps_count_target_valid(data) { return None }
     } else if mode == "first-line" {
         if arity != 5 || tokens[offset + 1].text != "~" || !kit_steps_reason(original) {
             return None
         }
         comparison: tokens[offset + 3].text
-        if comparison != "=" && comparison != "==" -> return None
+        if comparison != "=" && comparison != "==" { return None }
         mode = "first-line{comparison}"
-        extra = tokens[offset + 2].text
-        data = tokens[offset + 4].text
+        extra = tokens[offset + 2].text.copy()
+        data = tokens[offset + 4].text.copy()
     } else if mode == "before" {
-        if arity != 3 || !kit_steps_reason(original) -> return None
-        data = tokens[offset + 1].text
-        extra = tokens[offset + 2].text
+        if arity != 3 || !kit_steps_reason(original) { return None }
+        data = tokens[offset + 1].text.copy()
+        extra = tokens[offset + 2].text.copy()
     } else {
-        if !kit_expect_named(["=", "==", "!=", "~", "!~", "^=", "~i", "!~i"], mode) -> return None
+        if !kit_expect_named(["=", "==", "!=", "~", "!~", "^=", "~i", "!~i"], mode) { return None }
         explicit_path: arity == 3 && tokens[offset + 1].text == "path"
-        if arity != 2 && !explicit_path -> return None
-        rhs: tokens[offset + if explicit_path -> 2 else -> 1]
-        data = rhs.text
+        if arity != 2 && !explicit_path { return None }
+        rhs: tokens[offset + if explicit_path { 2 } else { 1 }]
+        data = rhs.text.copy()
         literal = !explicit_path && (value.bytes()[rhs.start] == (U8{34}) || value.bytes()[rhs.start] == (U8{39}))
-        if explicit_path && mode != "=" && mode != "!=" -> return None
+        if explicit_path && mode != "=" && mode != "!=" { return None }
         if !literal && mode == "=" && data.ends_with(".trim") {
             rhs_transform = "trim"
             data = kit_steps_byte_slice(data, 0, data.count_bytes() - 5)
@@ -172,8 +172,8 @@ kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
         if kit_expect_named(["~", "!~", "^=", "~i", "!~i"], mode) && !kit_steps_reason(original) {
             return None
         }
-        if (mode == "~i" || mode == "!~i") && kit_steps_ascii_lower(data) != data -> return None
-        if mode == "!=" && stream != "file" && arity != 2 -> return None
+        if (mode == "~i" || mode == "!~i") && kit_steps_ascii_lower(data) != data { return None }
+        if mode == "!=" && stream != "file" && arity != 2 { return None }
         if !literal && (mode == "==" || mode == "!=") && stream == "file" && !kit_steps_relative_path(data) {
             return None
         }
@@ -197,7 +197,7 @@ kit_steps_stream_assertion: fn(key: String, original: String) -> KitAssertion? {
 // `L0104`. A report prints its diagnostic's Jet.Name and never the code, so
 // the match fails, or, negated, passes whatever the report says.
 kit_steps_stream_names_bare_code: fn(assertion: KitAssertion) -> Bool {
-    if !assertion.stream.contains("stdout") && !assertion.stream.contains("stderr") -> return false
+    if !assertion.stream.contains("stdout") && !assertion.stream.contains("stderr") { return false }
     if assertion.mode == "~" || assertion.mode == "!~" {
         return kit_steps_bare_code(assertion.value)
     }
@@ -210,8 +210,8 @@ kit_steps_stream_names_bare_code: fn(assertion: KitAssertion) -> Bool {
 // `text` is one of E, L or W and four digits.
 kit_steps_bare_code: fn(text: String) -> Bool {
     bytes: text.bytes()
-    if bytes.len() != 5 -> return false
-    if bytes[0] != (U8{69}) && bytes[0] != (U8{76}) && bytes[0] != (U8{87}) -> return false
+    if bytes.len() != 5 { return false }
+    if bytes[0] != (U8{69}) && bytes[0] != (U8{76}) && bytes[0] != (U8{87}) { return false }
     bytes.slice(1, 5).all(fn(byte) { byte >= (U8{48}) && byte <= (U8{57}) })
 }
 
@@ -219,13 +219,13 @@ kit_steps_ascii_lower: fn(text: String) -> String {
     ^bytes: text.bytes()
     loop i in 0..<bytes.len() {
         byte: Int{bytes[i]}
-        if byte >= 65 && byte <= 90 -> bytes[i] = U8{byte + 32}
+        if byte >= 65 && byte <= 90 { bytes[i] = U8{byte + 32} }
     }
-    String.from_bytes(bytes) ?? panic("ASCII case conversion changed UTF-8")
+    String.from_bytes(bytes) !! panic("ASCII case conversion changed UTF-8")
 }
 
 kit_steps_occurrences: fn(text: String, needle: String) -> Int {
-    if needle == "" -> return 0
+    if needle == "" { return 0 }
     ^count: 0
     ^cursor: 0
     loop cursor <= text.count_bytes() {
@@ -246,11 +246,11 @@ kit_steps_line_value: fn(text: String, prefix: String, substring: String, tail: 
     ^start: 0
     loop start < bytes.len() {
         ^end: start
-        loop end < bytes.len() && bytes[end] != (U8{10}) -> end += 1
-        content_end: if end < bytes.len() && end > start && bytes[end - 1] == (U8{13}) -> end - 1 else -> end
-        ^line: String.from_bytes(bytes.slice(start, content_end)) ?? panic("line span is not UTF-8")
+        loop end < bytes.len() && bytes[end] != (U8{10}) { end += 1 }
+        content_end: if end < bytes.len() && end > start && bytes[end - 1] == (U8{13}) { end - 1 } else { end }
+        line: String.from_bytes(bytes.slice(start, content_end)) !! panic("line span is not UTF-8")
         if line.starts_with(prefix) && line.contains(substring) {
-            return Val(if tail -> kit_steps_byte_slice(line, prefix.count_bytes(), line.count_bytes()) else -> line.move())
+            return Val(if tail { kit_steps_byte_slice(line, prefix.count_bytes(), line.count_bytes()) } else { line.move() })
         }
         start = end + 1
     }
@@ -258,29 +258,29 @@ kit_steps_line_value: fn(text: String, prefix: String, substring: String, tail: 
 }
 
 kit_steps_count_target_valid: fn(target: String) -> Bool {
-    if kit_steps_numeric(kit_steps_json_preview(target)) != None -> return true
+    if kit_steps_numeric(kit_steps_json_preview(target)) != None { return true }
     star: kit_steps_byte_index(target, "*") ?? return false
-    (Int.parse(kit_steps_byte_slice(target, 0, star)) ?? -1) >= 0 && kit_steps_byte_slice(target, star + 1, target.count_bytes()) != ""
+    (Int.parse(kit_steps_byte_slice(target, 0, star)) !! -1) >= 0 && kit_steps_byte_slice(target, star + 1, target.count_bytes()) != ""
 }
 
 kit_steps_count_label: fn(target: String) -> String {
     star: kit_steps_byte_index(target, "*") ?? return ""
-    if kit_steps_numeric(kit_steps_json_preview(target)) != None -> return ""
+    if kit_steps_numeric(kit_steps_json_preview(target)) != None { return "" }
     kit_steps_byte_slice(target, star + 1, target.count_bytes())
 }
 
 kit_steps_lines: fn(text: String) -> Int {
-    if text == "" -> return 0
+    if text == "" { return 0 }
     count: kit_steps_occurrences(text, "\n")
-    if text.ends_with("\n") -> count else -> count + 1
+    if text.ends_with("\n") { count } else { count + 1 }
 }
 
 kit_steps_select_stream: fn(stdout: String, stderr: String, subject: String) -> String {
-    if subject == "stderr" -> return stderr.copy()
-    if subject == "stdout+stderr" -> return "{stdout}{stderr}"
-    if subject == "stderr+stdout" -> return "{stderr}{stdout}"
+    if subject == "stderr" { return stderr.copy() }
+    if subject == "stdout+stderr" { return "{stdout}{stderr}" }
+    if subject == "stderr+stdout" { return "{stderr}{stdout}" }
     if subject == "machine" {
-        return if stdout.trim_start().starts_with("{{") -> stdout.trim().copy() else -> stderr.trim().copy()
+        return if stdout.trim_start().starts_with("{{") { stdout.trim().copy() } else { stderr.trim().copy() }
     }
     stdout.copy()
 }
@@ -293,15 +293,15 @@ kit_steps_bytes_search: fn(bytes: [U8], needle: [U8], start: Int, end: Int, inse
             ^left: Int{bytes[cursor + i]}
             ^right: Int{needle[i]}
             if insensitive {
-                if left >= 65 && left <= 90 -> left += 32
-                if right >= 65 && right <= 90 -> right += 32
+                if left >= 65 && left <= 90 { left += 32 }
+                if right >= 65 && right <= 90 { right += 32 }
             }
             if left != right {
                 matches = false
                 break
             }
         }
-        if matches -> return Val(cursor)
+        if matches { return Val(cursor) }
         cursor += 1
     }
     None
@@ -309,7 +309,7 @@ kit_steps_bytes_search: fn(bytes: [U8], needle: [U8], start: Int, end: Int, inse
 
 // Raw file predicates operate on bytes, not on a lossy or fallible UTF-8 view.
 kit_steps_file_predicate: fn(bytes: [U8], mode: String, value: String, extra: String, alternatives: [String]) -> Bool {
-    if mode == "empty" || mode == "nonempty" -> return (bytes.len() == 0) == (mode == "empty")
+    if mode == "empty" || mode == "nonempty" { return (bytes.len() == 0) == (mode == "empty") }
     needle: value.bytes()
     if mode == "^=" {
         return needle.len() <= bytes.len() && (kit_steps_bytes_search(bytes, needle, 0, needle.len(), false) ?? -1) == 0
@@ -327,7 +327,7 @@ kit_steps_file_predicate: fn(bytes: [U8], mode: String, value: String, extra: St
         return false
     }
     if mode == "count" {
-        if needle.len() == 0 -> return false
+        if needle.len() == 0 { return false }
         ^count: 0
         ^cursor: 0
         loop cursor <= bytes.len() {
@@ -336,7 +336,7 @@ kit_steps_file_predicate: fn(bytes: [U8], mode: String, value: String, extra: St
             cursor = at + needle.len()
         }
         expected: kit_steps_numeric(extra) ?? return false
-        op: if alternatives.len() > 0 -> alternatives[0] else -> "="
+        op: if alternatives.len() > 0 { alternatives[0].copy() } else { "=" }
         return kit_steps_compare(count, op, expected)
     }
     if mode == "before" {
@@ -348,8 +348,8 @@ kit_steps_file_predicate: fn(bytes: [U8], mode: String, value: String, extra: St
     ^start: 0
     loop start < bytes.len() {
         ^end: start
-        loop end < bytes.len() && bytes[end] != (U8{10}) -> end += 1
-        content_end: if end < bytes.len() && end > start && bytes[end - 1] == (U8{13}) -> end - 1 else -> end
+        loop end < bytes.len() && bytes[end] != (U8{10}) { end += 1 }
+        content_end: if end < bytes.len() && end > start && bytes[end - 1] == (U8{13}) { end - 1 } else { end }
         if (kit_steps_bytes_search(bytes, needle, start, content_end, false) ?? -1) == start && kit_steps_bytes_search(bytes, tail, start, content_end, false) != None {
             return true
         }
@@ -359,7 +359,7 @@ kit_steps_file_predicate: fn(bytes: [U8], mode: String, value: String, extra: St
 }
 
 kit_steps_string_array: fn(text: String) -> [String]? {
-    tree: json.parse(text) ?? return None
+    tree: json.parse(text) !! return None
     if tree == {
         .Array(items) -> {
             ^result: [String]{}

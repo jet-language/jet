@@ -42,7 +42,7 @@ AdmissionFailurePoint: enum {
     AfterReceiptPublication,
     AfterClosureRegistration,
 
-    tag: fn(self) -> Int Never! {
+    tag: fn(self) -> Int {
         if self == {
             .AfterObjectPublication -> 1
             .AfterReceiptPublication -> 2
@@ -50,7 +50,7 @@ AdmissionFailurePoint: enum {
         }
     }
 
-    name: fn(self) -> String Never! {
+    name: fn(self) -> String {
         if self == {
             .AfterObjectPublication -> "AfterObjectPublication"
             .AfterReceiptPublication -> "AfterReceiptPublication"
@@ -61,14 +61,14 @@ AdmissionFailurePoint: enum {
 
 // Arm the injected failure for the admissions that follow; returns the
 // previous setting for `store_end_admission_failure`.
-store_begin_admission_failure: fn(point: AdmissionFailurePoint) -> Int Never! {
+store_begin_admission_failure: fn(point: AdmissionFailurePoint) -> Int {
     permit: STORE_ADMISSION_FAILURE.guard_edit()
     previous: permit.value.armed
     permit.value.armed = point.tag()
     previous
 }
 
-store_end_admission_failure: fn(previous: Int) Never! { STORE_ADMISSION_FAILURE.armed = previous }
+store_end_admission_failure: fn(previous: Int) { STORE_ADMISSION_FAILURE.armed = previous }
 
 store_injected_failure: fn(point: AdmissionFailurePoint) StoreError! {
     if STORE_ADMISSION_FAILURE.armed == point.tag() {
@@ -96,14 +96,14 @@ AdmissionTransaction: struct {
 
     new: fn(verification: StoreVerification, roots: HangarRoots) -> AdmissionTransaction StoreError! {
         hangar: roots.hangar_dir()
-        store_ensure_real_directory(hangar, "Hangar root")
+        store_ensure_real_directory(hangar, "Hangar root")!
         stage_parent: files.join(hangar, STORE_STAGE_DIR)
-        store_ensure_real_directory(stage_parent, "Hangar admission staging")
+        store_ensure_real_directory(stage_parent, "Hangar admission staging")!
         loop {
             sequence: process_sequence_take(STORE_TRANSACTION_SEQUENCE)
             candidate: files.join(stage_parent, "admission-{process.current_pid()}-{sequence}")
             if files.create_dir_all(candidate) == {
-                .Ok(_) -> return Ok(AdmissionTransaction{verification: verification.copy(), roots: roots, stage: candidate, objects: [AdmissionObject]{}, published: [PublishedObject]{}, receipts: [String]{}, committed: false})
+                .Ok(_) -> return Ok(AdmissionTransaction{verification: verification.copy(), roots: roots.copy(), stage: candidate, objects: [AdmissionObject]{}, published: [PublishedObject]{}, receipts: [String]{}, committed: false})
                 .Err(error) -> {
                     if !StoreError.IO(error.copy()).is_already_exists() {
                         return Err(StoreError.IO(error))
@@ -118,25 +118,25 @@ AdmissionTransaction: struct {
     // surface and is swept by the Nix adapter.
     recover_unlocked: fn(roots: HangarRoots) -> Int StoreError! {
         hangar: roots.hangar_dir()
-        ^swept: store_recover_seals(hangar)
-        swept += store_sweep_abandoned_directory(files.join(hangar, STORE_STAGE_DIR), "Hangar admission staging")
+        ^swept: store_recover_seals(hangar)!
+        swept += store_sweep_abandoned_directory(files.join(hangar, STORE_STAGE_DIR), "Hangar admission staging")!
         objects: files.join(hangar, STORE_OBJECTS_DIR)
         metadata: if files.stat(objects) == {
             .Ok(metadata) -> metadata
             .Err(error) -> {
-                if StoreError.IO(error).is_not_found() -> return Ok(swept)
+                if StoreError.IO(error.copy()).is_not_found() { return Ok(swept) }
                 return Err(StoreError.IO(error))
             }
         }
         if metadata.is_symlink || !metadata.is_dir {
             return Err(StoreError.InvalidData("Hangar object pool is not a real directory; repair the path before recovery"))
         }
-        loop entry in files.list_dir(objects) {
-            if !entry.name.ends_with(STORE_PARTIAL_SUFFIX) -> next
-            node: files.stat(entry.path)
+        loop entry in files.list_dir(objects)! {
+            if !entry.name.ends_with(STORE_PARTIAL_SUFFIX) { skip }
+            node: files.stat(entry.path)!
             if {
-                node.is_symlink || node.is_file -> files.remove(entry.path)
-                node.is_dir -> store_transaction_remove_node(entry.path)
+                node.is_symlink || node.is_file -> files.remove(entry.path)!
+                node.is_dir -> store_transaction_remove_node(entry.path)!
                 else -> return Err(StoreError.InvalidData("Hangar partial object `{entry.path}` is not removable"))
             }
             swept += 1
@@ -147,8 +147,8 @@ AdmissionTransaction: struct {
     // Queue one adapter-verified object and return its deterministic CAS
     // path. No bytes become visible until `commit`.
     stage_object: fn(^self, object: AdmissionObject) -> String StoreError! {
-        store_transaction_validate_digest(object.digest)
-        files.stat(object.source) ?? return Err(StoreError.IO(err).with_message("cannot inspect staged Hangar object `{object.source}`: {StoreError.IO(err).message()}"))
+        store_transaction_validate_digest(object.digest)!
+        files.stat(object.source) !! return Err(StoreError.IO(err.copy()).with_message("cannot inspect staged Hangar object `{object.source}`: {StoreError.IO(err).message()}"))
         destination: files.join(files.join(self.roots.hangar_dir(), STORE_OBJECTS_DIR), object.digest)
         self.objects.push(object.copy())
         Ok(destination)
@@ -162,37 +162,37 @@ AdmissionTransaction: struct {
             return Err(StoreError.Other("Hangar admission transaction already committed"))
         }
         ^registered: false
-        if self.commit_steps(entries, extra_receipts, excluded, mode, fresh_action_key) == {
+        if self.commit_steps(^entries, extra_receipts, excluded, mode, fresh_action_key) == {
             .Ok(value) -> { registered = value }
             .Err(error) -> {
                 self.rollback()
                 return Err(error)
             }
         }
-        store_injected_failure(AdmissionFailurePoint.AfterClosureRegistration)
+        store_injected_failure(AdmissionFailurePoint.AfterClosureRegistration)!
         Ok(registered)
     }
 
     commit_steps: fn(^self, entries: ^[StoreEntry], extra_receipts: [AdmissionReceipt], excluded: String?, mode: RegistrationMode, fresh_action_key: String?) -> Bool StoreError! {
-        ^verification: self.verification.copy()
-        self.publish_objects(excluded)
-        store_injected_failure(AdmissionFailurePoint.AfterObjectPublication)
+        verification: self.verification.copy()
+        self.publish_objects(excluded)!
+        store_injected_failure(AdmissionFailurePoint.AfterObjectPublication)!
         receipts_dir: files.join(self.roots.hangar_dir(), STORE_RECEIPTS_DIR)
         loop receipt in extra_receipts {
-            if self.publish_receipt(receipt) {
+            if self.publish_receipt(receipt)! {
                 self.receipts.push(files.join(receipts_dir, receipt.digest))
             }
         }
         loop index in 0..<entries.len() {
-            ^entry: entries[index]
-            wrote: store_prepare_entry_receipt_with_status(self.roots, entry)
+            ^entry: entries[index].copy()
+            wrote: store_prepare_entry_receipt_with_status(self.roots, ^entry)!
             entries[index] = entry.copy()
-            if wrote -> self.receipts.push(files.join(receipts_dir, entry.receipt))
+            if wrote { self.receipts.push(files.join(receipts_dir, entry.receipt)) }
         }
-        store_injected_failure(AdmissionFailurePoint.AfterReceiptPublication)
-        registered: store_register_entries_unlocked_with_mode(verification, self.roots, entries, mode, fresh_action_key)
+        store_injected_failure(AdmissionFailurePoint.AfterReceiptPublication)!
+        registered: store_register_entries_unlocked_with_mode(verification, self.roots, entries, mode, fresh_action_key)!
         self.committed = true
-        if !registered -> self.remove_new_receipts()
+        if !registered { self.remove_new_receipts() }
         self.finish()
         Ok(registered)
     }
@@ -210,20 +210,20 @@ AdmissionTransaction: struct {
     }
 
     commit_objects_steps: fn(^self, excluded: String?) -> [String] StoreError! {
-        self.publish_objects(excluded)
-        store_injected_failure(AdmissionFailurePoint.AfterObjectPublication)
+        self.publish_objects(excluded)!
+        store_injected_failure(AdmissionFailurePoint.AfterObjectPublication)!
         objects_dir: files.join(self.roots.hangar_dir(), STORE_OBJECTS_DIR)
         ^destinations: [String]{}
-        loop object in self.objects -> destinations.push(files.join(objects_dir, object.digest))
+        loop object in self.objects { destinations.push(files.join(objects_dir, object.digest)) }
         self.committed = true
         self.finish()
         Ok(destinations)
     }
 
     publish_objects: fn(^self, excluded: String?) StoreError! {
-        ^verification: self.verification.copy()
+        verification: self.verification.copy()
         objects_dir: files.join(self.roots.hangar_dir(), STORE_OBJECTS_DIR)
-        store_ensure_real_directory(objects_dir, "Hangar object pool")
+        store_ensure_real_directory(objects_dir, "Hangar object pool")!
         ^incoming: 0
         ^already_counted: 0
         ^counted: [String:Bool]{}
@@ -231,10 +231,10 @@ AdmissionTransaction: struct {
             if object.repair_corrupt {
                 store_invalidate_verified_digest(verification, files.join(objects_dir, object.digest))
             }
-            if counted.has_key(object.digest) -> next
+            if counted.has_key(object.digest) { skip }
             counted[object.digest] = true
             destination: files.join(objects_dir, object.digest)
-            if !self.object_is_verified(destination, object) {
+            if !self.object_is_verified(destination, object)! {
                 if incoming > STORE_INT_MAX - object.bytes {
                     return Err(StoreError.Other("Hangar admission size overflowed"))
                 }
@@ -244,29 +244,29 @@ AdmissionTransaction: struct {
                 .Val(path) -> store_path_starts_with(object.source, path)
                 .None -> false
             }
-            if object.source != destination && self.source_is_internal(object.source) && !source_excluded {
-                size: store_admission_size(object.source)
+            if object.source != destination && self.source_is_internal(object.source)! && !source_excluded {
+                size: store_admission_size(object.source)!
                 if already_counted > STORE_INT_MAX - size {
                     return Err(StoreError.Other("Hangar admission size overflowed"))
                 }
                 already_counted += size
             }
         }
-        incoming = if incoming > already_counted -> incoming - already_counted else -> 0
-        store_ensure_hangar_capacity(verification, self.roots, store_admission_reservation(incoming), excluded)
-        loop index in 0..<self.objects.len() -> self.publish_object(index)
-        if self.published.len() > 0 -> store_sync_store_directory(objects_dir)
+        incoming = if incoming > already_counted { incoming - already_counted } else { 0 }
+        store_ensure_hangar_capacity(verification, self.roots, store_admission_reservation(incoming), excluded)!
+        loop index in 0..<self.objects.len() { self.publish_object(index)! }
+        if self.published.len() > 0 { store_sync_store_directory(objects_dir)! }
     }
 
     object_is_verified: fn(self, destination: String, object: AdmissionObject) -> Bool StoreError! {
-        ^verification: self.verification.copy()
+        verification: self.verification.copy()
         if files.stat(destination) == {
             .Ok(_) -> {
-                actual: store_verified_output_hash_persistent(verification, destination, Val(self.roots.hangar_dir()), object.allow_semantic_xattrs) ?? return Ok(false)
+                actual: store_verified_output_hash_persistent(verification, destination, Val(self.roots.hangar_dir()), object.allow_semantic_xattrs) !! return Ok(false)
                 Ok(actual == object.digest)
             }
             .Err(error) -> {
-                if StoreError.IO(error).is_not_found() -> return Ok(false)
+                if StoreError.IO(error.copy()).is_not_found() { return Ok(false) }
                 Err(StoreError.IO(error))
             }
         }
@@ -277,20 +277,20 @@ AdmissionTransaction: struct {
     // dangling one) and either misclassify it or reject valid no-follow
     // input before the adapter can publish the link itself.
     source_is_internal: fn(self, source: String) -> Bool StoreError! {
-        if files.stat(source).is_symlink -> return Ok(false)
-        hangar: files.canonicalize(self.roots.hangar_dir())
-        Ok(store_path_starts_with(files.canonicalize(source), hangar))
+        if files.stat(source)!.is_symlink { return Ok(false) }
+        hangar: files.canonicalize(self.roots.hangar_dir())!
+        Ok(store_path_starts_with(files.canonicalize(source)!, hangar))
     }
 
     publish_object: fn(^self, index: Int) StoreError! {
-        ^verification: self.verification.copy()
+        verification: self.verification.copy()
         object: self.objects[index]
         objects_dir: files.join(self.roots.hangar_dir(), STORE_OBJECTS_DIR)
         destination: files.join(objects_dir, object.digest)
-        internal: self.source_is_internal(object.source)
+        internal: self.source_is_internal(object.source)!
 
         if object.source == destination {
-            if self.object_is_verified(destination, object) {
+            if self.object_is_verified(destination, object)! {
                 return
             }
             return Err(StoreError.InvalidData("canonical Hangar object `{destination}` does not match its digest"))
@@ -299,18 +299,18 @@ AdmissionTransaction: struct {
         existing: if files.stat(destination) == {
             .Ok(_) -> true
             .Err(error) -> {
-                if !StoreError.IO(error).is_not_found() -> return Err(StoreError.IO(error))
+                if !StoreError.IO(error.copy()).is_not_found() { return Err(StoreError.IO(error)) }
                 false
             }
         }
-        if existing && self.object_is_verified(destination, object) {
+        if existing && self.object_is_verified(destination, object)! {
             if internal {
                 held: files.join(files.join(self.stage, "consumed"), "{index}")
-                files.create_dir_all(files.dirname(held))
-                store_make_tree_writable_for_removal(object.source)
-                files.rename(object.source, held)
-                store_sync_store_directory(files.dirname(object.source))
-                self.published.push(PublishedObject{destination: destination, original_source: Val(object.source), held_source: Val(held), backup: None, pending: None, created: false})
+                files.create_dir_all(files.dirname(held))!
+                store_make_tree_writable_for_removal(object.source)!
+                files.rename(object.source, held)!
+                store_sync_store_directory(files.dirname(object.source))!
+                self.published.push(PublishedObject{destination: destination, original_source: Val(object.source.copy()), held_source: Val(held), backup: None, pending: None, created: false})
             }
             return
         }
@@ -318,52 +318,52 @@ AdmissionTransaction: struct {
             return Err(StoreError.InvalidData("existing Hangar object `{destination}` does not match its digest"))
         }
 
-        backup: if existing -> Val(self.move_aside(destination, index)) else -> None
-        original_source: if internal -> Val(object.source) else -> None
-        record_index: self.published.len()
-        self.published.push(PublishedObject{destination: destination, original_source: original_source, held_source: None, backup: backup, pending: None, created: false})
-        if backup != None -> store_sync_store_directory(objects_dir)
+        backup: if existing { Val(self.move_aside(destination, index)!) } else { None }
+        original_source: if internal { Val(object.source.copy()) } else { None }
+        record_index_value: self.published.len()
+        self.published.push(PublishedObject{destination: destination.copy(), original_source: original_source, held_source: None, backup: backup.copy(), pending: None, created: false})
+        if backup != None { store_sync_store_directory(objects_dir)! }
 
         partial: files.join(objects_dir, "{object.digest}{STORE_PARTIAL_SUFFIX}")
-        if files.lexists(partial) -> store_transaction_remove_node(partial)
-        self.published[record_index].pending = Val(partial)
+        if files.lexists(partial) { store_transaction_remove_node(partial)! }
+        self.published[record_index_value].pending = Val(partial)
 
         if {
             internal -> {
-                store_make_tree_writable_for_removal(object.source)
-                files.rename(object.source, partial)
-                store_sync_store_directory(files.dirname(object.source))
+                store_make_tree_writable_for_removal(object.source)!
+                files.rename(object.source, partial)!
+                store_sync_store_directory(files.dirname(object.source))!
             }
             else -> {
-                store_copy_nofollow_tree(object.source, partial) ?? return Err(StoreError.Other(err.what()))
+                store_copy_nofollow_tree(object.source, partial) !! return Err(StoreError.Other(err.what()))
             }
         }
-        store_seal_node(partial)
+        store_seal_node(partial)!
         // A tree this process hashed and then renamed keeps its digest; only
         // a copied or unhashed source is hashed again here.
         if internal {
-            store_carry_verified_digest(verification, object.source, partial, self.roots.hangar_dir(), object.allow_semantic_xattrs)
+            store_carry_verified_digest(verification, object.source, partial, self.roots.hangar_dir(), object.allow_semantic_xattrs)!
         }
-        actual: store_verified_output_hash(verification, partial, Val(self.roots.hangar_dir()), object.allow_semantic_xattrs)
+        actual: store_verified_output_hash(verification, partial, Val(self.roots.hangar_dir()), object.allow_semantic_xattrs)!
         if actual != object.digest {
             return Err(StoreError.Other("Hangar object `{object.digest}` re-hashed as `{actual}`"))
         }
-        store_fsync_tree(partial)
-        store_sync_store_directory(objects_dir)
-        files.rename(partial, destination)
-        self.published[record_index].pending = None
-        self.published[record_index].created = true
-        store_write_seal(verification, destination, self.roots.hangar_dir(), object.digest)
-        store_refresh_verified_digest(verification, destination, self.roots.hangar_dir(), object.allow_semantic_xattrs, object.digest)
-        store_sync_store_directory(objects_dir)
+        store_fsync_tree(partial)!
+        store_sync_store_directory(objects_dir)!
+        files.rename(partial, destination)!
+        self.published[record_index_value].pending = None
+        self.published[record_index_value].created = true
+        store_write_seal(verification, destination, self.roots.hangar_dir(), object.digest)!
+        store_refresh_verified_digest(verification, destination, self.roots.hangar_dir(), object.allow_semantic_xattrs, object.digest)!
+        store_sync_store_directory(objects_dir)!
     }
 
     // Move a corrupt existing object aside into the stage before repair.
     move_aside: fn(self, destination: String, index: Int) -> String StoreError! {
         moved: files.join(files.join(self.stage, "replaced"), "{index}")
-        files.create_dir_all(files.dirname(moved))
-        store_make_tree_writable_for_removal(destination)
-        files.rename(destination, moved)
+        files.create_dir_all(files.dirname(moved))!
+        store_make_tree_writable_for_removal(destination)!
+        files.rename(destination, moved)!
         Ok(moved)
     }
 
@@ -373,20 +373,20 @@ AdmissionTransaction: struct {
             return Err(StoreError.InvalidData("Hangar admission receipt digest is `{receipt.digest}`, expected `{expected}`"))
         }
         receipts: files.join(self.roots.hangar_dir(), STORE_RECEIPTS_DIR)
-        store_ensure_real_directory(receipts, "Hangar receipt directory")
+        store_ensure_real_directory(receipts, "Hangar receipt directory")!
         path: files.join(receipts, receipt.digest)
         if files.stat(path) == {
             .Ok(metadata) -> {
                 if metadata.is_symlink || !metadata.is_file {
                     return Err(StoreError.InvalidData("Hangar receipt `{receipt.digest}` is not a regular file"))
                 }
-                if files.read_bytes(path) != receipt.bytes {
+                if files.read_bytes(path)! != receipt.bytes {
                     return Err(StoreError.InvalidData("Hangar receipt `{receipt.digest}` is corrupt"))
                 }
                 return Ok(false)
             }
             .Err(error) -> {
-                if !StoreError.IO(error).is_not_found() -> return Err(StoreError.IO(error))
+                if !StoreError.IO(error.copy()).is_not_found() { return Err(StoreError.IO(error)) }
             }
         }
         sequence: process_sequence_take(STORE_TRANSACTION_SEQUENCE)
@@ -401,14 +401,14 @@ AdmissionTransaction: struct {
         Ok(published)
     }
 
-    remove_new_receipts: fn(^self) Never! {
+    remove_new_receipts: fn(^self) {
         loop path in self.receipts {
             files.remove(path).drop("an unregistered receipt is swept by the next cleanup")
         }
         self.receipts = [String]{}
     }
 
-    finish: fn(^self) Never! {
+    finish: fn(^self) {
         loop published in self.published {
             if published.held_source == {
                 .Val(path) -> {
@@ -428,8 +428,8 @@ AdmissionTransaction: struct {
     }
 
     // Undo every publication step in reverse order.
-    rollback: fn(^self) Never! {
-        ^verification: self.verification.copy()
+    rollback: fn(^self) {
+        verification: self.verification.copy()
         if self.committed {
             return
         }
@@ -446,7 +446,7 @@ AdmissionTransaction: struct {
 }
 
 // Reverse one publication step, best effort.
-store_transaction_undo: fn(verification: StoreVerification, hangar: String, published: PublishedObject) Never! {
+store_transaction_undo: fn(verification: StoreVerification, hangar: String, published: PublishedObject) {
     if published.pending == {
         .Val(pending) -> {
             if files.lexists(pending) {
@@ -501,14 +501,14 @@ store_transaction_undo: fn(verification: StoreVerification, hangar: String, publ
 
 // Exclusive-create the receipt partial, make it durable, and publish it.
 store_transaction_publish_receipt: fn(partial: String, path: String, receipts: String, receipt: AdmissionReceipt) -> Bool StoreError! {
-    ^file: files.create(partial, if_exists: .Refuse)
-    file.write_bytes(receipt.bytes)
-    file.fsync()
-    files.rename(partial, path) ?? {
+    ^file: files.create_new(partial)!
+    file.write_bytes(receipt.bytes)!
+    file.fsync()!
+    files.rename(partial, path) !! {
         if err == {
             .AlreadyExists(_) -> {
                 files.remove(partial).drop("the receipt partial is disposable")
-                if files.read_bytes(path) != receipt.bytes {
+                if files.read_bytes(path)! != receipt.bytes {
                     return Err(StoreError.InvalidData("Hangar receipt `{receipt.digest}` changed during publication"))
                 }
                 return Ok(false)
@@ -516,7 +516,7 @@ store_transaction_publish_receipt: fn(partial: String, path: String, receipts: S
             .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .Unsupported(_) -> return Err(StoreError.IO(err))
         }
     }
-    store_sync_store_directory(receipts)
+    store_sync_store_directory(receipts)!
     Ok(true)
 }
 
@@ -531,17 +531,17 @@ store_transaction_remove_node: fn(path: String) StoreError! {
     metadata: if files.stat(path) == {
         .Ok(metadata) -> metadata
         .Err(error) -> {
-            if StoreError.IO(error).is_not_found() {
+            if StoreError.IO(error.copy()).is_not_found() {
                 return
             }
             return Err(StoreError.IO(error))
         }
     }
     if metadata.is_dir && !metadata.is_symlink {
-        store_make_tree_writable_for_removal(path)
-        return files.remove_all(path)
+        store_make_tree_writable_for_removal(path)!
+        return files.remove_all(path)!
     }
-    files.remove(path)
+    files.remove(path)!
 }
 
 // Remove only abandoned children from a staging directory. The directory
@@ -551,7 +551,7 @@ store_sweep_abandoned_directory: fn(path: String, label: String) -> Int StoreErr
     metadata: if files.stat(path) == {
         .Ok(metadata) -> metadata
         .Err(error) -> {
-            if StoreError.IO(error).is_not_found() -> return Ok(0)
+            if StoreError.IO(error.copy()).is_not_found() { return Ok(0) }
             return Err(StoreError.IO(error))
         }
     }
@@ -559,11 +559,11 @@ store_sweep_abandoned_directory: fn(path: String, label: String) -> Int StoreErr
         return Err(StoreError.InvalidData("{label} is not a real directory; repair the path before recovery"))
     }
     ^swept: 0
-    loop entry in files.list_dir(path) {
-        node: files.stat(entry.path)
+    loop entry in files.list_dir(path)! {
+        node: files.stat(entry.path)!
         if {
-            node.is_symlink || node.is_file -> files.remove(entry.path)
-            node.is_dir -> store_transaction_remove_node(entry.path)
+            node.is_symlink || node.is_file -> files.remove(entry.path)!
+            node.is_dir -> store_transaction_remove_node(entry.path)!
             else -> return Err(StoreError.InvalidData("{label} contains an unsupported entry `{entry.path}`"))
         }
         swept += 1

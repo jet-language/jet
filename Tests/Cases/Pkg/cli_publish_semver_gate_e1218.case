@@ -2,7 +2,9 @@
 # artifact (apis/<pkg>/<version>.api) and holds each release to the snapshot of
 # the highest published version below it: a breaking change under a minor bump
 # is E1218 and mutates nothing, an additive change under a minor bump passes,
-# and the same breaking change under a major bump passes.
+# and the same breaking change under a major bump passes. An added public
+# function is a minor change: under a patch bump it is E2612 naming the
+# smallest release that may add it, and under that release it passes.
 fixture: CLIPublishSemverGateE1218.fixture
 requires: tool:git
 mkdir: store
@@ -31,6 +33,7 @@ mkdir: review/reviews/semkit
 copy: reviews/semkit/1.0.0.review review/reviews/semkit/1.0.0.review
 copy: reviews/semkit/1.1.0.review review/reviews/semkit/1.1.0.review
 copy: reviews/semkit/2.0.0.review review/reviews/semkit/2.0.0.review
+copy: reviews/semkit/2.1.0.review review/reviews/semkit/2.1.0.review
 step: git config user.email test@jet.test
 cwd: {work}/review
 exit: 0
@@ -55,9 +58,11 @@ env: JET_PACKAGE_STORE_DIR={work}/store
 env: JET_KEYS_DIR={work}/keys
 exit: 0
 stdout: ~ "Semver: first release" # the gate's progress line; the rest is the publish log
+# A function that writes no contract publishes none; a top-level `run` that
+# writes no return publishes the entry's `Err!` contract.
 step: git --git-dir {work}/registry.git show HEAD:apis/semkit/1.0.0.api
 exit: 0
-stdout: = "api_version = 4\npackage = semkit\npublished_version = 1.0.0\nfn greet(name: String) -[]> String Never!\nfn run() -[IO]> Never!\nfn shout(name: String) -[]> String Never!\n"
+stdout: = "api_version = 4\npackage = semkit\npublished_version = 1.0.0\nfn greet(name: String) -[]> String\nfn run() -[IO]> Err!\nfn shout(name: String) -[]> String\n"
 file: proj/.jet/cache/api/semkit.api is-file
 step: git add .
 cwd: {work}/proj
@@ -119,3 +124,42 @@ env: JET_PACKAGE_STORE_DIR={work}/store
 env: JET_KEYS_DIR={work}/keys
 exit: 0
 stdout: ~ "breaking release after v1.1.0" # the gate's progress line; the rest is the publish log
+step: git add .
+cwd: {work}/proj
+exit: 0
+step: git commit -m "snapshot api"
+cwd: {work}/proj
+exit: 0
+# An added public function under a patch bump: E2612 names 2.1.0, and the
+# registry is untouched.
+copy: run-nod.jet proj/run.jet
+copy: package-2.0.1.jet proj/package.jet
+step: git commit -am "add nod in 2.0.1"
+cwd: {work}/proj
+exit: 0
+step: jet registry publish --no-sign
+cwd: {work}/proj
+env: JET_REGISTRY_URL=file://{work}/registry.git
+env: JET_REGISTRY_CACHE_DIR={work}/cache
+env: JET_PACKAGE_STORE_DIR={work}/store
+env: JET_KEYS_DIR={work}/keys
+exit: 1
+stderr: = ../../Fixtures/JetpackDiagnostics/publish_version_too_small_e2612.stderr
+step: git --git-dir {work}/registry.git cat-file -e HEAD:apis/semkit/2.0.1.api
+exit: nonzero
+# The same change under the minor release E2612 named passes.
+copy: package-2.1.0.jet proj/package.jet
+step: git add .
+cwd: {work}/proj
+exit: 0
+step: git commit -m "add nod in 2.1.0"
+cwd: {work}/proj
+exit: 0
+step: jet registry publish --no-sign
+cwd: {work}/proj
+env: JET_REGISTRY_URL=file://{work}/registry.git
+env: JET_REGISTRY_CACHE_DIR={work}/cache
+env: JET_PACKAGE_STORE_DIR={work}/store
+env: JET_KEYS_DIR={work}/keys
+exit: 0
+stdout: ~ "Semver: OK — public API compatible with v2.0.0 (minor change)" # the gate's progress line names the change class; the rest is the publish log

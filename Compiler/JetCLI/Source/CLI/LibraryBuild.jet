@@ -19,34 +19,36 @@ use {
         JET_DRIVER_EXIT_USAGE,
         JET_DRIVER_EXIT_USER_ERROR,
         jet_driver_check_failures,
+        jet_driver_entry_root_path,
         jet_driver_present_diagnostics,
         jet_driver_report_problems,
     ]
-    jet_foundation.[BuildOptions, CompilerThreads, FnBody, build_options_value]
+    jet_foundation.[Interner, TypeID, type_is_none, type_syntax, type_view, BuildOptions, CompilerThreads, FnBody, build_option_int, build_options_list, build_options_value]
     jet_ir.[IRLibraryExportRow, ir_c_export_result, ir_untag, ir_x64_compile_module, ir_x64_library_object]
 }
 
 // Build the Library of `file` (whose bytes are `source`) under `options`
 // (moved in). A compile that reaches its object ends the process
 // (jet_cli_finish); a refusal before it returns.
-jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^BuildOptions, threads: Int?, trace_sink: JetCLITraceSink?) -[Env, FS, Exec, IO, Net, Time, Rand, FFI.Asm]> JetDriverVerbOutput {
+jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^BuildOptions, threads: Int?, trace_sink: JetCLITraceSink?) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State]> JetDriverVerbOutput Err! {
     owned: options.move()
     if build_options_value(owned, "os") == "web" || owned.target_machine != "" {
         return jet_cli_report_output("", "E2104", "`jet build --lib` builds a native Library for this machine, and this build targets another", jet_cli_why("E2104"), "drop `--target`, or build the program without `--lib`", color, JET_DRIVER_EXIT_USAGE)
     }
     opt: jet_cli_opt_options(jet_cli_native_level(owned), owned)
     debug_info: build_options_value(owned, "debug_info") != "false"
-    name: jet_cli_library_name(file, source)
+    explicit_name: build_options_value(owned, "output_name")
+    name: if explicit_name != "" { explicit_name } else { jet_cli_library_name(file, source) }
     if name == "" || name.contains("/") || name.contains("\\") {
         return jet_cli_report_output("", "E1341", "the Library name `{name}` can't name a file", jet_cli_why("E1341"), "give the package's Library output a `name:` of letters, digits, `_` and `-`", color, JET_DRIVER_EXIT_USER_ERROR)
     }
-    if trace_sink == .Val(sink) -> sink.begin("sources", "", -1, -1)
+    if trace_sink == .Val(sink) { sink.begin("sources", "", -1, -1) }
     // The compile is the runtime library's (Request.jet
     // jet_cli_compile_prepared): a library has no entry function, and it
     // checks and builds every Core body it calls, since its object carries
     // them.
     prepared: jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{}, color, threads, JetDriverCompileMode.Doc)
-    if trace_sink == .Val(sink) -> sink.end("sources", jet_cli_prepared_file_count(prepared))
+    if trace_sink == .Val(sink) { sink.end("sources", jet_cli_prepared_file_count(prepared)) }
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     if prepared.move() == {
         .Refused(refusal) -> { output = refusal }
@@ -54,13 +56,17 @@ jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^
             directory: jet_cli_output_dir_path(snapshot, owned)
             ^selected: request
             selected.trace_sink = jet_cli_trace_boxed(trace_sink)
-            if owned.profile != "" -> selected.profile = owned.profile
+            if owned.profile != "" { selected.profile = owned.profile }
+            selected.type_info = build_options_value(owned, "type_info")
+            selected.polymorph_depth = build_option_int(build_options_value(owned, "polymorph_depth")) ?? 64
+            selected.cpu_features = build_options_list(owned, "cpu_features")
+            selected.eval_config.max_collection_len = build_option_int(build_options_value(owned, "comptime_array_limit")) ?? 1000000
             selected.setting_overrides = owned.settings.move()
             selected.release_state_aside = true
             // The request's threads, which the IR build and machine code
             // compile on too.
             compiler_threads: CompilerThreads{cap: selected.compiler_threads.cap, cores: selected.compiler_threads.cores, memory_available: selected.compiler_threads.memory_available}
-            front: jet_cli_lowering_inputs(selected, trace_sink)
+            front: jet_cli_lowering_inputs(selected, trace_sink)!
             result: front.compile.move()
             errors: jet_driver_present_diagnostics(jet_driver_check_failures(result.diagnostics), snapshot, result.generated_source_files)
             if errors.len() > 0 {
@@ -78,16 +84,15 @@ jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^
                 jet_cli_finish(jet_cli_report_output("", "E1341", "`{file}` exports no function, so its Library would be empty", jet_cli_why("E1341"), "mark the functions a C host calls with `#Export(c)`", color, JET_DRIVER_EXIT_USER_ERROR), trace_sink)
             }
             ^problems: [String]{}
-            prototypes: jet_cli_library_prototypes(rows, checked.functions, problems)
-            if problems.len() > 0 {
-                jet_cli_finish(jet_cli_report_output("", "E1341", problems.join("; "), jet_cli_why("E1341"), "export only functions whose parameters and result are C scalars (`Int`, `Float`, `F32`, `Bool`, `I8`-`I64`, `U8`-`U64`)", color, JET_DRIVER_EXIT_USER_ERROR), trace_sink)
-            }
-            built: jet_cli_library_ir(checked, rows, [String]{}, opt, false, compiler_threads, trace_sink)
-            if built.refused {
-                jet_cli_finish(jet_cli_report_output("", "E1341", built.issues.join("; "), jet_cli_why("E1341"), "give each export its own C symbol, and export only functions a C host can call", color, JET_DRIVER_EXIT_USER_ERROR), trace_sink)
-            }
+            prototypes: jet_cli_library_prototypes(checked.interner, rows, checked.functions, ^problems)
+            built: jet_cli_library_ir(checked, rows, [String]{}, opt, false, compiler_threads, trace_sink)!
             if built.issues.len() > 0 {
                 jet_cli_finish(jet_cli_ice("the Library of `{file}` failed to lower: {built.issues.join("; ")}"), trace_sink)
+            }
+            // Every export the object holds is one of C primitives, which a
+            // header spells.
+            if problems.len() > 0 {
+                jet_cli_finish(jet_cli_ice("the Library header of `{file}` can't declare what its object exports: {problems.join("; ")}"), trace_sink)
             }
             // The header declares what the object exports, in its order.
             ^declarations: ""
@@ -98,17 +103,17 @@ jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^
                     }
                 }
             }
-            if trace_sink == .Val(sink) -> sink.begin("ir.x64", "", -1, -1)
+            if trace_sink == .Val(sink) { sink.begin("ir.x64", "", -1, -1) }
             compiled: ir_x64_compile_module(built.library.program.move(), built.threads)
-            if trace_sink == .Val(sink) -> sink.end("ir.x64", compiled.functions.len())
-            if trace_sink == .Val(sink) -> sink.begin("ir.object", "", -1, -1)
+            if trace_sink == .Val(sink) { sink.end("ir.x64", compiled.functions.len()) }
+            if trace_sink == .Val(sink) { sink.begin("ir.object", "", -1, -1) }
             object: ir_x64_library_object(compiled, built.library.exports, built.library.data, debug_info, true)
-            if trace_sink == .Val(sink) -> sink.end("ir.object", object.bytes.len())
+            if trace_sink == .Val(sink) { sink.end("ir.object", object.bytes.len()) }
             if object.errors.len() > 0 {
                 jet_cli_finish(jet_cli_ice("the Library object of `{file}` failed: {object.errors.join("; ")}"), trace_sink)
             }
             runtime_dir: jet_cli_runtime_dir()
-            runtime: jet_cli_runtime_bytes(runtime_dir, JET_CLI_RUNTIME_OBJECT_FILE) ?? jet_cli_finish(jet_cli_native_report(file, "build", JetCLINativeFailure.Runtime{what: "couldn't read the Jet runtime object: {err.message}"}, color), trace_sink)
+            runtime: jet_cli_runtime_bytes(runtime_dir, JET_CLI_RUNTIME_OBJECT_FILE) !! jet_cli_finish(jet_cli_native_report(file, "build", JetCLINativeFailure.Runtime{what: "couldn't read the Jet runtime object: {err.message}"}, color), trace_sink)
             // The members: the Library's object, the runtime and its fault
             // report, each name short enough for the member header.
             archive: x64_static_archive([String]{"library.o", "runtime.o", "fault.o"}, [[U8]]{object.bytes.move(), runtime, x64_fault_report_object()})
@@ -120,8 +125,9 @@ jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^
             }
             archive_path: "{directory}/lib{name}.a"
             header_path: "{directory}/{name}.h"
-            cli_files.write_bytes(archive_path, archive.bytes) ?? jet_cli_finish(jet_cli_build_failed("couldn't write the Library archive {archive_path}: {err}", jet_cli_why("E2105"), "check that the build directory is writable", color), trace_sink)
-            cli_files.write(header_path, jet_cli_library_header(name, declarations)) ?? jet_cli_finish(jet_cli_build_failed("couldn't write the Library header {header_path}: {err}", jet_cli_why("E2105"), "check that the build directory is writable", color), trace_sink)
+            cli_files.write_bytes(archive_path, archive.bytes) !! jet_cli_finish(jet_cli_build_failed("couldn't write the Library archive {archive_path}: {err:Debug}", jet_cli_why("E2105"), "check that the build directory is writable", color), trace_sink)
+            cli_files.write(header_path, jet_cli_library_header(name, declarations)) !! jet_cli_finish(jet_cli_build_failed("couldn't write the Library header {header_path}: {err:Debug}", jet_cli_why("E2105"), "check that the build directory is writable", color), trace_sink)
+            jet_cli_record_build_options(jet_driver_entry_root_path(snapshot), owned.profile, owned.values)
             jet_cli_finish(JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}, trace_sink)
         }
     }
@@ -134,10 +140,10 @@ jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^
 // of the package `file` (whose bytes are `source`) compiles under, else
 // that output's key; the stem of `file` when the package has no Library
 // output or `file` is a loose file.
-jet_cli_library_name: fn(file: String, source: String) -[FS]> String Never! {
+jet_cli_library_name: fn(file: String, source: String) -[FS]> String {
     manifest: jet_cli_file_manifest(file, source) ?? return jet_cli_stem(file)
     loop output in manifest.outputs {
-        if output.kind == "Library" -> return output.artifact ?? output.name
+        if output.kind == "Library" { return output.artifact ?? output.name }
     }
     jet_cli_stem(file)
 }
@@ -148,48 +154,57 @@ jet_cli_library_name: fn(file: String, source: String) -[FS]> String Never! {
 // Never!` carrier an infallible export is checked with), and a parameter's
 // type is read without its tags. An export whose parameter or result has no
 // C spelling (jet_cli_inline_c_type) is a row in `problems`.
-jet_cli_library_prototypes: fn(rows: [IRLibraryExportRow], functions: [FnBody], problems: ^[String]) -> [String] Never! {
-    ^prototypes: loop _ in rows -> ""
+jet_cli_library_prototypes: fn(interner: Interner, rows: [IRLibraryExportRow], functions: [FnBody], problems: ^[String]) -> [String] {
+    ^prototypes: [loop _ in rows { "" }]
     loop function in functions {
         loop (index, row) in rows {
             if row.key == function.key {
-                prototypes[index] = jet_cli_library_prototype(row.symbol, function, problems)
+                prototypes[index] = jet_cli_library_prototype(interner, row.symbol, function, ^problems)
             }
         }
     }
     prototypes
 }
 
-jet_cli_library_prototype: fn(symbol: String, function: FnBody, problems: ^[String]) -> String Never! {
+jet_cli_library_untag: fn(interner: Interner, tid: TypeID) -> TypeID {
+    ^cur: tid
+    loop {
+        if type_view(interner, cur) == .Tagged(_, inner) { cur = inner } else { return cur }
+    }
+    cur
+}
+
+jet_cli_library_prototype: fn(interner: Interner, symbol: String, function: FnBody, problems: ^[String]) -> String {
     ^result: "void"
-    if ir_c_export_result(function) == .Val(ty) {
-        result = jet_cli_inline_c_type(ir_untag(ty)) ?? {
+    export_ret: ir_c_export_result(interner, function)
+    if !type_is_none(export_ret) {
+        result = jet_cli_inline_c_type(type_syntax(interner, jet_cli_library_untag(interner, export_ret))) ?? {
             problems.push("the export `{symbol}` returns a type a C header can't spell")
             "void"
         }
     }
     ^parameters: [String]{}
     loop (position, parameter) in function.params {
-        spelled: jet_cli_inline_c_type(ir_untag(parameter.ty)) ?? {
+        spelled: jet_cli_inline_c_type(type_syntax(interner, jet_cli_library_untag(interner, parameter.ty))) ?? {
             problems.push("parameter `{parameter.name}` of the export `{symbol}` has a type a C header can't spell")
             "void"
         }
         parameters.push("{spelled} p{position}")
     }
-    listed: if parameters.len() == 0 -> "void" else -> parameters.join(", ")
+    listed: if parameters.len() == 0 { "void" } else { parameters.join(", ") }
     "{result} {symbol}({listed})"
 }
 
 // The C header of the Library `name`: its include guard, the integer and
 // bool types the prototypes use, and the `declarations` (one prototype a
 // line) with C linkage in C++.
-jet_cli_library_header: fn(name: String, declarations: String) -> String Never! {
+jet_cli_library_header: fn(name: String, declarations: String) -> String {
     ^guard: [U8]{}
     loop byte in name.to_upper().bytes() {
         letter: byte >= U8{65} && byte <= U8{90}
         digit: byte >= U8{48} && byte <= U8{57}
-        guard.push(if letter || digit -> byte else -> U8{95})
+        guard.push(if letter || digit { byte } else { U8{95} })
     }
-    macro: "JET_LIBRARY_{String.from_bytes(guard) ?? ""}_H"
+    macro: "JET_LIBRARY_{String.from_bytes(guard) !! panic("jet_cli_library_header: the include guard is ASCII")}_H"
     "/* The C interface of the Jet Library `{name}`, written by `jet build --lib`. */\n#ifndef {macro}\n#define {macro}\n\n#include <stdbool.h>\n#include <stdint.h>\n\n#ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n{declarations}\n#ifdef __cplusplus\n}}\n#endif\n\n#endif\n"
 }

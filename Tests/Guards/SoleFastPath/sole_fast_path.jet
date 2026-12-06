@@ -1,0 +1,694 @@
+// While `sync_sole` holds (Compiler/JetRuntime/Source/Sync.jet: one thread
+// runs Jet code), the entry points of a shared value take and give back
+// its permits with plain loads and stores. This guard reads that from the
+// machine code of the runtime image the compiler under test links, the code
+// a program runs. It walks each entry point in SOLE_ROOTS from its first
+// instruction to every return:
+// - each load of `sync_sole` reads 1;
+// - constants, registers, pushes and stack slots are followed;
+// - a branch whose condition is not known takes both ways.
+// No path may reach a locked instruction (a `lock` prefix, or `xchg` with
+// memory) or a call of the mutex or the waker (SOLE_LOCKING_CALLS), except
+// the sites SOLE_OTHERS lists: counts other threads also touch, inlined
+// from `shared_weak_release` (a native holder's weak handle) and
+// `wait_cycle_writer` (the scheduler's task control). The image's line table
+// places inlined code at the runtime unit's line of `sync_add`, so these
+// sites are told apart by entry point and instruction, not by source line.
+// The walk is repeated with `sync_sole` read as 0, and then every entry point
+// but SOLE_ENTERED must reach more locked instructions than its fast path,
+// which shows the walk sees them. `sync_sole` has no symbol: its address is
+// the one global that `unit.sync_sole_end` stores 0 into, and each entry
+// point but SOLE_ENTERED must load it.
+use {
+    jet_backend.[X64Flow, X64ImageFunction, X64Insn, X64_COND_NAMES, x64_decode, x64_image_function_find, x64_image_functions, x64_image_segments, X64Segment, x64_link_runtime_image, x64_link_runtime_pack]
+    jet_foundation.[compiler_threads_single]
+    guards.[guards_enter_root]
+    sole_files: core.files
+    sole_process: core.process
+    sole_sys: core.sys
+}
+
+SOLE_ROOTS: [String]{
+    "unit.shared_borrow_pin",
+    "unit.shared_borrow_unpin",
+    "unit.shared_count_release",
+    "unit.shared_count_retain_unlocked",
+    "unit.shared_release",
+    "unit.shared_sole_take",
+}
+
+// The entry point only called with the fast path already open
+// (shared_acquire_wait, after sync_sole_enter), which reads no `sync_sole`
+// of its own.
+SOLE_ENTERED: "unit.shared_sole_take"
+
+SOLE_LOCKING_CALLS: [String]{"unit.sync_mutex_lock", "unit.sync_mutex_unlock", "unit.sync_wake"}
+
+// The locked sites the fast paths keep, by entry point and instruction:
+// the two `shared_weak_release` calls of `shared_count_release` (Shared.jet,
+// after the last strong permit), and `wait_cycle_writer` in
+// `shared_sole_take`, which retains the scheduler's task control.
+SOLE_OTHERS: [String]{
+    "unit.shared_count_release: lock xadd",
+    "unit.shared_count_release: lock xadd",
+    "unit.shared_sole_take: lock xadd",
+}
+
+// The routines a fast path may call or tail-call besides the entry points:
+// the walk does not enter them, so each is here for a reason.
+// - The stops: the count overflows, and `shared_guard_invalid`, the stop for
+//   a shared value or guard used without its permit; each ends the run.
+// - The value's teardown after its last permit: its drop (a call through a
+//   register), its collection metadata and its memory.
+// - `scheduler_control_drop` (`wait_cycle_writer_drop` in `shared_release`),
+//   which gives back the task control `wait_cycle_writer` retained.
+// - The profiler's lock events, which do nothing unless `jet perf run`
+//   opened their file.
+// Any other call on a fast path fails the guard: add it here only once its
+// code is known to take no lock while `sync_sole` holds.
+SOLE_CALLS: [String]{
+    "jet_rt_panic_overflow",
+    "jet_rt_numeric_stop",
+    "unit.shared_guard_invalid",
+    SOLE_THROUGH_REGISTER,
+    "unit.coll_meta_drop",
+    "jet_rt_free",
+    "unit.scheduler_control_drop",
+    "unit.perf_samples_lock_release",
+    "unit.perf_samples_wake",
+}
+
+SOLE_THROUGH_REGISTER: "a call through a register"
+
+// The walk gives up past this many instruction visits, failing the guard.
+SOLE_STEP_LIMIT: 400000
+
+SOLE_REGS64: [String]{"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"}
+SOLE_REGS32: [String]{"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d"}
+SOLE_REGS16: [String]{"ax", "cx", "dx", "bx", "sp", "bp", "si", "di", "r8w", "r9w", "r10w", "r11w", "r12w", "r13w", "r14w", "r15w"}
+SOLE_REGS8: [String]{"al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil", "r8b", "r9b", "r10b", "r11b", "r12b", "r13b", "r14b", "r15b"}
+SOLE_REGS8_HIGH: [String]{"ah", "ch", "dh", "bh"}
+
+// The registers a call leaves unknown: rax, rcx, rdx, rsi, rdi, r8-r11.
+SOLE_CALLER_SAVED: [Int]{0, 1, 2, 6, 7, 8, 9, 10, 11}
+
+// Instructions that change no register, flag or stack slot the walk reads.
+SOLE_QUIET: [String]{"nop", "endbr64", "pause", "mfence", "lfence", "sfence"}
+
+// The registers an instruction the walk does not model may write besides
+// its operands: rax, rcx, rdx, rbx, rsi, rdi, r11.
+SOLE_IMPLICIT: [Int]{0, 1, 2, 3, 6, 7, 11}
+
+SoleImage: struct {
+    bytes: [U8],
+    functions: [X64ImageFunction],
+    segments: [X64Segment],
+}
+
+SoleRegister: struct {
+    index: Int,
+    width: Int,
+}
+
+// A memory operand: its size word, its base register (-1: none the walk
+// reads, -2: rip) and displacement; `simple` when it is base + displacement.
+SoleMemory: struct {
+    size: String,
+    base: Int,
+    disp: Int,
+    simple: Bool,
+}
+
+// What the walk knows of a value; `sole` when it is a load of `sync_sole`.
+SoleValue: struct {
+    known: Bool,
+    value: Int,
+    sole: Bool{false},
+}
+
+// A known stack slot below rbp: its size word and displacement.
+SoleSlot: struct {
+    key: String,
+    value: Int,
+}
+
+// One path's machine state. A register's kind: 0 unknown, 1 known, 2 only
+// its low byte known. The flags: 0 unknown; 1 a `test` or logic result in
+// `left`; 2 a `cmp` of `left` with `right`; 3 an add or sub result in
+// `left` (carry and overflow unknown).
+SoleState: struct {
+    kinds: [Int],
+    values: [Int],
+    slots: [SoleSlot],
+    stack: [SoleValue],
+    flags: Int,
+    left: Int,
+    right: Int,
+}
+
+SoleItem: struct {
+    pc: Int,
+    state: SoleState,
+}
+
+// One walk of an entry point: the locked sites it reaches, each as its
+// address and text (`hits`) and as its entry point and instruction
+// (`sites`, matched against SOLE_OTHERS); the calls it makes that are
+// neither an entry point nor in SOLE_CALLS (`strangers`); its returns and
+// tail calls; and its loads of `sync_sole`.
+SoleWalk: struct {
+    hits: [String],
+    sites: [String],
+    strangers: [String],
+    returns: Int,
+    reads: Int,
+}
+
+// The runtime object of the compiler under test, never this test binary's.
+sole_runtime_object_path: fn() -> String {
+    jet: sole_sys.get("JET") ?? (sole_process.which("jet") ?? panic("set JET to the compiler under test"))
+    ^parts: jet.split("/").to_list()
+    ^_: parts.pop()
+    "{parts.join("/")}/jet-runtime/jet_runtime_jet.o"
+}
+
+sole_runtime_image: fn() -> SoleImage {
+    path: sole_runtime_object_path()
+    object: sole_files.read_bytes(path) !! panic("the compiler under test has no runtime object at {path}")
+    pack: x64_link_runtime_pack([String]{path}, [[U8]]{object.move()}, [String]{})
+    assert(pack.errors.len() == 0, "the runtime object packs: {pack.errors.join("; ")}")
+    image: x64_link_runtime_image(path, pack.bytes.move(), compiler_threads_single())
+    assert(image.errors.len() == 0, "the pack prelinks: {image.errors.join("; ")}")
+    read: x64_image_functions(image.bytes)
+    assert(read.failure == "", "the runtime image names its functions: {read.failure}")
+    segments: x64_image_segments(image.bytes)
+    assert(segments.failure == "", "the runtime image has its segments: {segments.failure}")
+    SoleImage{bytes: image.bytes.copy(), functions: read.functions.copy(), segments: segments.segments.copy()}
+}
+
+sole_function: fn(image: SoleImage, name: String) -> X64ImageFunction {
+    loop function in image.functions {
+        if function.name == name { return function.copy() }
+    }
+    panic("the runtime image defines no `{name}`")
+}
+
+sole_name: fn(image: SoleImage, address: Int) -> String {
+    found: x64_image_function_find(image.functions, address)
+    if found < 0 || image.functions[found].start != address { return "" }
+    image.functions[found].name.copy()
+}
+
+sole_offset: fn(image: SoleImage, address: Int) -> Int {
+    loop segment in image.segments {
+        if segment.vaddr <= address && address < segment.vaddr + segment.file_size {
+            return segment.offset + address - segment.vaddr
+        }
+    }
+    -1
+}
+
+sole_has: fn(values: [String], value: String) -> Bool {
+    loop item in values {
+        if item == value { return true }
+    }
+    false
+}
+
+sole_has_int: fn(values: [Int], value: Int) -> Bool {
+    loop item in values {
+        if item == value { return true }
+    }
+    false
+}
+
+sole_slice: fn(text: String, start: Int, end: Int) -> String {
+    if start >= end { return "" }
+    String.from_bytes(text.bytes()[start..(end - 1)]) !! panic("operand text slices end on ASCII")
+}
+
+// The address of `sync_sole`: the one global `unit.sync_sole_end` stores 0
+// into, through a rip-relative operand or a register a rip-relative `lea`
+// set.
+sole_flag_address: fn(image: SoleImage) -> Int {
+    function: sole_function(image, "unit.sync_sole_end")
+    ^addresses: [Int]{}
+    ^loaded: [Int]{}
+    loop _ in 0..<16 { loaded.push(-1) }
+    ^pc: function.start
+    loop pc < function.start + function.size {
+        insn: x64_decode(image.bytes, sole_offset(image, pc), pc) ?? panic("unit.sync_sole_end: no instruction decodes at +{pc - function.start}")
+        if insn.mnemonic == "lea" && insn.operands.len() == 2 && insn.reaches {
+            reg: sole_register(insn.operands[0])
+            if reg.index >= 0 && reg.width == 64 { loaded[reg.index] = insn.reach }
+        } else if insn.mnemonic == "mov" && insn.operands.len() == 2 && insn.operands[1] == "0x0" {
+            if sole_memory(insn.operands[0]) == .Val(memory) {
+                ^target: -1
+                if memory.size == "QWORD" && memory.base == -2 && insn.reaches { target = insn.reach }
+                if memory.size == "QWORD" && memory.simple && memory.base >= 0 && memory.disp == 0 { target = loaded[memory.base] }
+                if target >= 0 && !sole_has_int(addresses, target) { addresses.push(target) }
+            }
+        } else if insn.operands.len() > 0 {
+            reg: sole_register(insn.operands[0])
+            if reg.index >= 0 { loaded[reg.index] = -1 }
+        }
+        pc += insn.length
+    }
+    assert(addresses.len() == 1, "unit.sync_sole_end must store 0 into exactly one global, `sync_sole`; it stores 0 into {addresses.len()}")
+    addresses[0]
+}
+
+sole_register: fn(name: String) -> SoleRegister {
+    loop k in 0..<16 {
+        if SOLE_REGS64[k] == name { return SoleRegister{index: k, width: 64} }
+        if SOLE_REGS32[k] == name { return SoleRegister{index: k, width: 32} }
+        if SOLE_REGS16[k] == name { return SoleRegister{index: k, width: 16} }
+        if SOLE_REGS8[k] == name { return SoleRegister{index: k, width: 8} }
+    }
+    loop k in 0..<4 {
+        if SOLE_REGS8_HIGH[k] == name { return SoleRegister{index: k, width: 0} }
+    }
+    SoleRegister{index: -1, width: 0}
+}
+
+sole_hex_digit: fn(byte: U8) -> Int {
+    if byte >= (U8{48}) && byte <= (U8{57}) { return Int{byte} - 48 }
+    if byte >= (U8{97}) && byte <= (U8{102}) { return Int{byte} - 87 }
+    -1
+}
+
+// An immediate or displacement as objdump writes it ("0x1", "-0x30",
+// "+0x8"); None for any other text and for one too wide to be a small
+// constant.
+sole_immediate: fn(text: String) -> Int? {
+    bytes: text.bytes()
+    ^at: 0
+    ^negative: false
+    if bytes.len() > 0 && (bytes[0] == (U8{45}) || bytes[0] == (U8{43})) {
+        negative = bytes[0] == (U8{45})
+        at = 1
+    }
+    if at + 2 >= bytes.len() + 1 || bytes[at] != (U8{48}) || bytes[at + 1] != (U8{120}) { return None }
+    at += 2
+    if at == bytes.len() || bytes.len() - at > 15 { return None }
+    ^value: 0
+    loop at < bytes.len() {
+        digit: sole_hex_digit(bytes[at])
+        if digit < 0 { return None }
+        value = value * 16 + digit
+        at += 1
+    }
+    if negative { return Val(0 - value) }
+    Val(value)
+}
+
+sole_memory: fn(operand: String) -> SoleMemory? {
+    bytes: operand.bytes()
+    ^open: -1
+    ^close: -1
+    loop (k, byte) in bytes {
+        if byte == (U8{91}) && open < 0 { open = k }
+        if byte == (U8{93}) { close = k }
+    }
+    if open < 0 || close < open { return None }
+    size: if operand.starts_with("QWORD") { "QWORD" } else if operand.starts_with("DWORD") { "DWORD" } else if operand.starts_with("WORD") { "WORD" } else if operand.starts_with("BYTE") { "BYTE" } else { "" }
+    if operand.contains(":") { return Val(SoleMemory{size: size, base: -1, disp: 0, simple: false}) }
+    inner: sole_slice(operand, open + 1, close)
+    inner_bytes: inner.bytes()
+    ^cut: 0
+    loop cut < inner_bytes.len() && inner_bytes[cut] != (U8{43}) && inner_bytes[cut] != (U8{45}) { cut += 1 }
+    base_name: sole_slice(inner, 0, cut)
+    rest: sole_slice(inner, cut, inner_bytes.len())
+    if base_name == "rip" { return Val(SoleMemory{size: size, base: -2, disp: 0, simple: true}) }
+    reg: sole_register(base_name)
+    if reg.index < 0 || reg.width != 64 || inner.contains("*") { return Val(SoleMemory{size: size, base: -1, disp: 0, simple: false}) }
+    if rest == "" { return Val(SoleMemory{size: size, base: reg.index, disp: 0, simple: true}) }
+    disp: sole_immediate(rest) ?? return Val(SoleMemory{size: size, base: -1, disp: 0, simple: false})
+    Val(SoleMemory{size: size, base: reg.index, disp: disp, simple: true})
+}
+
+sole_unknown: fn() -> SoleValue { SoleValue{known: false, value: 0} }
+
+sole_known: fn(value: Int) -> SoleValue { SoleValue{known: true, value: value} }
+
+// The value `operand` reads; a QWORD load of `sync_sole` reads `mode`.
+sole_read: fn(state: SoleState, operand: String, insn: X64Insn, flag: Int, mode: Int) -> SoleValue {
+    if sole_memory(operand) == .Val(memory) {
+        if memory.base == -2 {
+            if insn.reaches && insn.reach == flag && memory.size == "QWORD" { return SoleValue{known: true, value: mode, sole: true} }
+            return sole_unknown()
+        }
+        if !memory.simple || memory.base < 0 { return sole_unknown() }
+        if state.kinds[memory.base] == 1 && state.values[memory.base] == flag && memory.disp == 0 {
+            if memory.size == "QWORD" { return SoleValue{known: true, value: mode, sole: true} }
+            return sole_unknown()
+        }
+        if memory.base == 5 {
+            key: "{memory.size}{memory.disp}"
+            loop slot in state.slots {
+                if slot.key == key { return sole_known(slot.value) }
+            }
+        }
+        return sole_unknown()
+    }
+    reg: sole_register(operand)
+    if reg.index >= 0 {
+        kind: state.kinds[reg.index]
+        value: state.values[reg.index]
+        if reg.width == 0 || kind == 0 { return sole_unknown() }
+        if kind == 2 {
+            if reg.width == 8 { return sole_known(value) }
+            return sole_unknown()
+        }
+        if reg.width == 32 { return sole_known(value & 0xffffffff) }
+        if reg.width == 16 { return sole_known(value & 0xffff) }
+        if reg.width == 8 { return sole_known(value & 0xff) }
+        return sole_known(value)
+    }
+    if sole_immediate(operand) == .Val(value) { return sole_known(value) }
+    sole_unknown()
+}
+
+// The address `lea` computes from `operand`.
+sole_address: fn(state: SoleState, operand: String, insn: X64Insn) -> SoleValue {
+    memory: sole_memory(operand) ?? return sole_unknown()
+    if memory.base == -2 && insn.reaches { return sole_known(insn.reach) }
+    if memory.simple && memory.base >= 0 && state.kinds[memory.base] == 1 { return sole_known(state.values[memory.base] + memory.disp) }
+    sole_unknown()
+}
+
+sole_write: fn(state: ^SoleState, operand: String, value: SoleValue) {
+    if sole_memory(operand) == .Val(memory) {
+        if memory.base != 5 || !memory.simple { return }
+        key: "{memory.size}{memory.disp}"
+        ^kept: [SoleSlot]{}
+        loop slot in state.slots {
+            if slot.key != key { kept.push(slot.copy()) }
+        }
+        if value.known { kept.push(SoleSlot{key: key, value: value.value}) }
+        state.slots = kept
+        return
+    }
+    reg: sole_register(operand)
+    if reg.index < 0 { return }
+    if !value.known || reg.width == 0 || reg.width == 16 {
+        state.kinds[reg.index] = 0
+        return
+    }
+    if reg.width == 8 {
+        state.kinds[reg.index] = 2
+        state.values[reg.index] = value.value & 0xff
+        return
+    }
+    state.kinds[reg.index] = 1
+    state.values[reg.index] = if reg.width == 32 { value.value & 0xffffffff } else { value.value }
+}
+
+sole_forget: fn(state: ^SoleState, indices: [Int]) {
+    loop index in indices { state.kinds[index] = 0 }
+}
+
+sole_bit: fn(value: Bool) -> Int { if value { 1 } else { 0 } }
+
+// The condition `name` (X64_COND_NAMES) under the state's flags: 1 holds,
+// 0 does not, -1 unknown.
+sole_condition: fn(state: SoleState, name: String) -> Int {
+    if state.flags == 0 { return -1 }
+    l: state.left
+    if state.flags == 2 {
+        r: state.right
+        if name == "e" { return sole_bit(l == r) }
+        if name == "ne" { return sole_bit(l != r) }
+        if name == "l" { return sole_bit(l < r) }
+        if name == "ge" { return sole_bit(l >= r) }
+        if name == "le" { return sole_bit(l <= r) }
+        if name == "g" { return sole_bit(l > r) }
+        if l < 0 || r < 0 { return -1 }
+        if name == "b" { return sole_bit(l < r) }
+        if name == "ae" { return sole_bit(l >= r) }
+        if name == "be" { return sole_bit(l <= r) }
+        if name == "a" { return sole_bit(l > r) }
+        return -1
+    }
+    if name == "e" { return sole_bit(l == 0) }
+    if name == "ne" { return sole_bit(l != 0) }
+    if name == "s" { return sole_bit(l < 0) }
+    if name == "ns" { return sole_bit(l >= 0) }
+    if state.flags == 3 { return -1 }
+    // A `test` or logic op clears carry and overflow.
+    if name == "l" { return sole_bit(l < 0) }
+    if name == "ge" { return sole_bit(l >= 0) }
+    if name == "le" { return sole_bit(l <= 0) }
+    if name == "g" { return sole_bit(l > 0) }
+    if name == "b" || name == "o" { return 0 }
+    if name == "ae" || name == "no" { return 1 }
+    if name == "be" { return sole_bit(l == 0) }
+    if name == "a" { return sole_bit(l != 0) }
+    -1
+}
+
+// A setcc or cmovcc mnemonic's condition in X64_COND_NAMES spelling.
+sole_condition_name: fn(op: String, prefix: String) -> String {
+    name: sole_slice(op, prefix.count_bytes(), op.count_bytes())
+    if name == "z" { return "e" }
+    if name == "nz" { return "ne" }
+    if name == "c" || name == "nae" { return "b" }
+    if name == "nc" || name == "nb" { return "ae" }
+    if name == "na" { return "be" }
+    if name == "nbe" { return "a" }
+    if name == "nge" { return "l" }
+    if name == "nl" { return "ge" }
+    if name == "ng" { return "le" }
+    if name == "nle" { return "g" }
+    name
+}
+
+sole_entry_state: fn() -> SoleState {
+    ^kinds: [Int]{}
+    ^values: [Int]{}
+    loop _ in 0..<16 {
+        kinds.push(0)
+        values.push(0)
+    }
+    SoleState{kinds: kinds, values: values, slots: [SoleSlot]{}, stack: [SoleValue]{}, flags: 0, left: 0, right: 0}
+}
+
+sole_key: fn(pc: Int, state: SoleState) -> String {
+    ^key: "{pc}|{state.flags}:{state.left}:{state.right}"
+    loop k in 0..<16 {
+        if state.kinds[k] != 0 { key = "{key}|{k}={state.kinds[k]}:{state.values[k]}" }
+    }
+    loop slot in state.slots { key = "{key}|{slot.key}={slot.value}" }
+    loop item in state.stack {
+        key = if item.known { "{key}|s{item.value}" } else { "{key}|s?" }
+    }
+    key
+}
+
+sole_hit: fn(function: X64ImageFunction, pc: Int, site: String, text: String, walk: ^SoleWalk) {
+    hit: "{function.name}+{pc - function.start}: {text}"
+    if sole_has(walk.hits, hit) { return }
+    walk.hits.push(hit)
+    walk.sites.push("{function.name}: {site}")
+}
+
+sole_call: fn(function: X64ImageFunction, pc: Int, callee: String, walk: ^SoleWalk) {
+    if sole_has(SOLE_ROOTS, callee) || sole_has(SOLE_CALLS, callee) { return }
+    target: if callee == "" { "a jump out to no function start" } else { callee }
+    stranger: "{function.name}+{pc - function.start}: {target}"
+    if !sole_has(walk.strangers, stranger) { walk.strangers.push(stranger) }
+}
+
+// One instruction that leaves to the next: its effect on the state.
+sole_step: fn(state: ^SoleState, insn: X64Insn, op: String, flag: Int, mode: Int, walk: ^SoleWalk) {
+    operands: insn.operands
+    count: operands.len()
+    if sole_has(SOLE_QUIET, op) { return }
+    if (op == "mov" || op == "movzx") && count == 2 {
+        value: sole_read(state, operands[1], insn, flag, mode)
+        if value.sole { walk.reads += 1 }
+        sole_write(^state, operands[0], value)
+        return
+    }
+    if op == "lea" && count == 2 {
+        sole_write(^state, operands[0], sole_address(state, operands[1], insn))
+        return
+    }
+    if op == "push" && count == 1 {
+        value: sole_read(state, operands[0], insn, flag, mode)
+        if value.sole { walk.reads += 1 }
+        state.stack.push(value)
+        return
+    }
+    if op == "pop" && count == 1 {
+        value: state.stack.pop() ?? sole_unknown()
+        sole_write(^state, operands[0], value)
+        return
+    }
+    if (op == "test" || op == "cmp") && count == 2 {
+        l: sole_read(state, operands[0], insn, flag, mode)
+        r: sole_read(state, operands[1], insn, flag, mode)
+        if l.sole || r.sole { walk.reads += 1 }
+        state.flags = 0
+        if !l.known || !r.known { return }
+        if op == "test" {
+            state.flags = 1
+            state.left = l.value & r.value
+            return
+        }
+        state.flags = 2
+        state.left = l.value
+        state.right = r.value
+        return
+    }
+    if (op == "xor" || op == "and" || op == "or" || op == "add" || op == "sub") && count == 2 {
+        state.flags = 0
+        if op == "xor" && operands[0] == operands[1] {
+            sole_write(^state, operands[0], sole_known(0))
+            state.flags = 1
+            state.left = 0
+            return
+        }
+        l: sole_read(state, operands[0], insn, flag, mode)
+        r: sole_read(state, operands[1], insn, flag, mode)
+        if l.sole || r.sole { walk.reads += 1 }
+        small: l.known && r.known && l.value < 0x10000000000 && l.value > -0x10000000000 && r.value < 0x10000000000 && r.value > -0x10000000000
+        if !l.known || !r.known || ((op == "add" || op == "sub") && !small) {
+            sole_write(^state, operands[0], sole_unknown())
+            return
+        }
+        result: if {
+            op == "xor" -> l.value ~ r.value
+            op == "and" -> l.value & r.value
+            op == "or" -> l.value | r.value
+            op == "add" -> l.value + r.value
+            else -> l.value - r.value
+        }
+        sole_write(^state, operands[0], sole_known(result))
+        state.flags = if op == "add" || op == "sub" { 3 } else { 1 }
+        state.left = result
+        return
+    }
+    if op.starts_with("set") && count == 1 {
+        holds: sole_condition(state, sole_condition_name(op, "set"))
+        sole_write(^state, operands[0], if holds < 0 { sole_unknown() } else { sole_known(holds) })
+        return
+    }
+    if op.starts_with("cmov") && count == 2 {
+        holds: sole_condition(state, sole_condition_name(op, "cmov"))
+        if holds == 0 { return }
+        value: sole_read(state, operands[1], insn, flag, mode)
+        sole_write(^state, operands[0], if holds == 1 { value } else { sole_unknown() })
+        return
+    }
+    if op == "xchg" && count == 2 && !operands[0].contains("[") && !operands[1].contains("[") {
+        a: sole_read(state, operands[0], insn, flag, mode)
+        b: sole_read(state, operands[1], insn, flag, mode)
+        sole_write(^state, operands[0], b)
+        sole_write(^state, operands[1], a)
+        return
+    }
+    // Any other instruction: its operands and the registers it may write
+    // implicitly become unknown, and so do the flags.
+    state.flags = 0
+    loop operand in operands { sole_write(^state, operand, sole_unknown()) }
+    sole_forget(^state, SOLE_IMPLICIT)
+}
+
+// Walks `function` with every load of `sync_sole` (at `flag`) reading `mode`.
+sole_walk: fn(image: SoleImage, function: X64ImageFunction, flag: Int, mode: Int) -> SoleWalk {
+    ^walk: SoleWalk{hits: [String]{}, sites: [String]{}, strangers: [String]{}, returns: 0, reads: 0}
+    ^seen: [String:Bool]{}
+    ^work: [SoleItem]{SoleItem{pc: function.start, state: sole_entry_state()}}
+    ^steps: 0
+    end: function.start + function.size
+    loop {
+        item: work.pop() ?? break
+        ^pc: item.pc
+        ^state: item.state.copy()
+        loop {
+            assert(pc >= function.start && pc < end, "{function.name} runs past its code at {pc}")
+            key: sole_key(pc, state)
+            if seen.get(key) != None { break }
+            seen[key] = true
+            steps += 1
+            assert(steps <= SOLE_STEP_LIMIT, "{function.name}: the walk passed {SOLE_STEP_LIMIT} steps")
+            insn: x64_decode(image.bytes, sole_offset(image, pc), pc) ?? panic("{function.name}: no instruction decodes at +{pc - function.start}")
+            assert(!insn.invalid, "{function.name}: no instruction starts at +{pc - function.start}")
+            words: insn.mnemonic.split(" ").to_list()
+            op: words[words.len() - 1]
+            text: "{insn.mnemonic} {insn.operands.join(",")}"
+            memory_xchg: op == "xchg" && insn.operands.len() == 2 && (insn.operands[0].contains("[") || insn.operands[1].contains("["))
+            if words[0] == "lock" || memory_xchg { sole_hit(function, pc, insn.mnemonic, text, ^walk) }
+            next: pc + insn.length
+            if insn.flow == .Return {
+                walk.returns += 1
+                break
+            }
+            if insn.flow == .Stop { break }
+            if insn.flow == .Call {
+                callee: if insn.indirect || !insn.reaches { SOLE_THROUGH_REGISTER } else { sole_name(image, insn.reach) }
+                if sole_has(SOLE_LOCKING_CALLS, callee) {
+                    sole_hit(function, pc, "call {callee}", "call {callee}", ^walk)
+                } else {
+                    sole_call(function, pc, callee, ^walk)
+                }
+                sole_forget(^state, SOLE_CALLER_SAVED)
+                state.flags = 0
+                pc = next
+                skip
+            }
+            if insn.flow == .Plain {
+                sole_step(^state, insn, op, flag, mode, ^walk)
+                pc = next
+                skip
+            }
+            assert(!insn.indirect && insn.reaches, "{function.name} jumps through a register at +{pc - function.start}: the walk cannot follow it")
+            taken: if insn.flow == .Cond { sole_condition(state, X64_COND_NAMES[insn.cond]) } else if insn.flow == .Jump { 1 } else { -1 }
+            if taken != 0 && (insn.reach < function.start || insn.reach >= end) {
+                // A jump out of the function is a tail call, which ends the
+                // path as a return does (shared_borrow_unpin ends in one to
+                // shared_count_release, a root of its own).
+                callee: sole_name(image, insn.reach)
+                if sole_has(SOLE_LOCKING_CALLS, callee) {
+                    sole_hit(function, pc, "jmp {callee}", "jmp {callee}", ^walk)
+                } else {
+                    sole_call(function, pc, callee, ^walk)
+                }
+                walk.returns += 1
+                if taken == 1 { break }
+            } else if taken == 1 {
+                pc = insn.reach
+                skip
+            } else if taken < 0 {
+                work.push(SoleItem{pc: insn.reach, state: state.copy()})
+            }
+            pc = next
+        }
+    }
+    walk
+}
+
+#Test("a shared value's single-thread fast path runs no locked instruction") {
+    guards_enter_root()
+    image: sole_runtime_image()
+    flag: sole_flag_address(image)
+    ^hits: [String]{}
+    ^sites: [String]{}
+    ^strangers: [String]{}
+    loop root in SOLE_ROOTS {
+        function: sole_function(image, root)
+        open: sole_walk(image, function, flag, 1)
+        closed: sole_walk(image, function, flag, 0)
+        assert(open.returns > 0, "{root}: no path of the fast path returns or tail-calls, so the walk shows nothing")
+        if root != SOLE_ENTERED {
+            assert(open.reads > 0, "{root} loads no `sync_sole`: the global unit.sync_sole_end clears at {flag} is not the one {root} tests")
+            assert(closed.hits.len() > open.hits.len(), "{root}: with `sync_sole` clear the walk reaches no locked instruction the fast path skips, so it does not see them")
+        }
+        loop hit in open.hits { hits.push(hit.copy()) }
+        loop site in open.sites { sites.push(site.copy()) }
+        loop stranger in open.strangers { strangers.push(stranger.copy()) }
+    }
+    assert(sites.join("\n") == SOLE_OTHERS.join("\n"), "the fast paths reach these locked sites, not the ones SOLE_OTHERS lists:\n{hits.join("\n")}")
+    assert(strangers.len() == 0, "the fast paths call routines SOLE_CALLS does not list, whose code the walk does not see:\n{strangers.join("\n")}")
+}

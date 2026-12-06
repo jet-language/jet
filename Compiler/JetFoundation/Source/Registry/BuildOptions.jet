@@ -1,6 +1,6 @@
 // The one build-option
 // table. By one naming rule a row is the field of a `package.jet` build profile
-// (`build: { fast: Build{ inline: off } }`), the flag `--inline=off` (`_`
+// (`build: { fast: Build{ inline: off } }`), the flag `--inline off` (`_`
 // is `-` in a flag), the `build: fn` method `b.inline(.Off)` and the pin
 // `b.pin(.inline, .Off)`; a value's method spelling is its PascalCase form.
 // One order holds: the command's stock value, then the selected profile, then
@@ -8,21 +8,25 @@
 // a flag with another value an error (E2113) that names the pin.
 
 // How a row's value is written. A Choice value is a word (`inline: off`,
-// `--inline=off`, `b.inline(.Off)`); a Level value is a word that is also
+// `--inline off`, `b.inline(.Off)`); a Level value is a word that is also
 // its own flag (`optimize: O2`, `-O2`, `b.optimize(.O2)`), and its row has no
-// `--name` flag; a Bool value is `true` or `false`
-// everywhere (`debug_info: false`, `--debug-info=false`,
-// `b.debug_info(false)`), and its bare flag (`--small`) is `true`;
-// `debug_info` also takes the word `split` as a profile field and a flag. A Text
-// value is a string (`output_dir: "dist"`, `--output-dir=dist`,
+// `--name` flag; a Bool value is `true` or `false` (`small: false`,
+// `b.small(false)`), its flag (`--small`) true and its off form
+// (`--no-small`) false; `debug_info` also takes the word `split`, so its
+// flag takes its value (`--debug-info split`). A Text
+// value is a string (`output_dir: "dist"`, `--output-dir dist`,
 // `b.output_dir("dist")`). A List value is strings (`libs: ["z"]`,
-// `b.libs(["z"])`), one flag per item (`--libs=z --libs=bz2`); it is kept as
+// `b.libs(["z"])`), one flag per item (`--libs z --libs bz2`); it is kept as
 // one value, its items joined by newlines (build_options_list). A Duration
 // value is a positive Time literal written the same way everywhere
-// (`action_timeout: 10min`, `--action-timeout=10min`,
-// `b.action_timeout(10min)`), whole milliseconds or more. A Hook value is
+// (`action_timeout: 10min`, `--action-timeout 10min`,
+// `b.action_timeout(10min)`), whole milliseconds or more. An Int value is a
+// positive whole integer (`polymorph_depth: 64`, `--polymorph-depth 64`,
+// `b.polymorph_depth(64)`). A Size value is a positive byte count, written as
+// whole bytes or a whole number with a byte unit (`temp_storage: 64KiB`,
+// `--temp-storage 64KiB`, `b.temp_storage(64KiB)`). A Hook value is
 // `default` or the path of a hook function, its module and its name
-// (`link: tools.relink`, `--link=tools.relink`, `b.link(tools.relink)`;
+// (`link: tools.relink`, `--link tools.relink`, `b.link(tools.relink)`;
 // `b.link(.Default)` writes default). A Hooks value is hook paths
 // (`post_link: [tools.sign]`, `b.post_link([tools.sign])`), one flag per
 // item, kept as a List value is.
@@ -33,6 +37,8 @@ BuildOptionKind: enum {
     Text,
     List,
     Duration,
+    Int,
+    Size,
     Hook,
     Hooks,
 }
@@ -76,7 +82,7 @@ JET_BUILD_OPTIONS: #run { [BuildOptionRow]{
     {name: "debug_info", kind: BuildOptionKind.Bool, values: [String]{"true", "false", "split"}, stock_build: "true", stock_run: "true", removes_check: [String]{}, shapes_image: true, help: "Whether the image carries DWARF debug info: true, false or split"},
     // true keeps the optimizer's inlining to the O1 limits at any level, so
     // inlining grows the code no more than `optimize: O1` does.
-    {name: "small", kind: BuildOptionKind.Bool, values: [String]{"false", "true"}, stock_build: "false", stock_run: "false", removes_check: [String]{}, shapes_image: true, help: "Favor a smaller binary by keeping inlining to the O1 limits: true or false"},
+    {name: "small", kind: BuildOptionKind.Bool, values: [String]{"false", "true"}, stock_build: "false", stock_run: "false", removes_check: [String]{}, shapes_image: true, help: "Favor a smaller binary by keeping inlining to the O1 limits"},
     // Which unmarked callees the optimizer inlines (O1 and O2): auto picks
     // them by size, always_marked and off take none. Every `#Inline(Always)`
     // callee is inlined under each value and on every tier, O0 included.
@@ -96,7 +102,7 @@ JET_BUILD_OPTIONS: #run { [BuildOptionRow]{
     // stops the program with a report naming the call sites. false (the stock)
     // links none of it and the program reads nothing at start for it. A web
     // build has no checked heap, so true with `os: web` is refused (E2104).
-    {name: "checked_alloc", kind: BuildOptionKind.Bool, values: [String]{"false", "true"}, stock_build: "false", stock_run: "false", removes_check: [String]{}, shapes_image: true, help: "Build with the checked memory allocator, which stops at a bad free or a write after free: true or false"},
+    {name: "checked_alloc", kind: BuildOptionKind.Bool, values: [String]{"false", "true"}, stock_build: "false", stock_run: "false", removes_check: [String]{}, shapes_image: true, help: "Build with the checked memory allocator, which stops at a bad free or a write after free"},
     // on writes each source `build: fn` generates (`b.generate`) to its
     // `.jet/generated/<package>/<name>.jet` path under the package root for
     // inspection; off (the stock) writes none. The compile reads the
@@ -154,11 +160,47 @@ JET_BUILD_OPTIONS: #run { [BuildOptionRow]{
     // Per-part linkage overrides, each `<part>=static` or `<part>=dynamic`
     // (such as `helper=dynamic` or `z=static`), overriding the part's default.
     {name: "link_parts", kind: BuildOptionKind.List, values: [String]{}, stock_build: "", stock_run: "", removes_check: [String]{}, shapes_image: true, help: "Per-part linkage overrides as <part>=static or <part>=dynamic"},
+    // Maximum generic instantiation depth before sema refuses the build (E0909).
+    {name: "polymorph_depth", kind: BuildOptionKind.Int, values: [String]{}, stock_build: "64", stock_run: "64", removes_check: [String]{}, shapes_image: false, help: "Maximum generic instantiation depth before refusing the build, such as 64"},
+    // Maximum element count of a compile-time array or list value.
+    {name: "comptime_array_limit", kind: BuildOptionKind.Int, values: [String]{}, stock_build: "1000000", stock_run: "1000000", removes_check: [String]{}, shapes_image: false, help: "Maximum element count of a compile-time array or list, such as 1000000"},
+    // Initial byte capacity of each task's scratch allocator (`context.scratch`).
+    {name: "temp_storage", kind: BuildOptionKind.Size, values: [String]{}, stock_build: "4096", stock_run: "4096", removes_check: [String]{}, shapes_image: true, help: "Initial byte size of each task's scratch allocator, such as 64KiB or 4096"},
+    // Which run-time type info the image retains: `reachable` (the stock) keeps
+    // only types reachable from run-time `reflect.of` calls and explicit retain
+    // roots, `full` retains every program-declared type, and `none` refuses
+    // `reflect.of` at compile time.
+    {name: "type_info", kind: BuildOptionKind.Choice, values: [String]{"full", "reachable", "none"}, stock_build: "reachable", stock_run: "reachable", removes_check: [String]{}, shapes_image: true, help: "Which run-time type info the image keeps: full, reachable or none"},
+    // What artifact `jet build` produces: executable (the stock), static_lib,
+    // object, check_only, or dynamic_lib (refused: native ELF emitter builds
+    // static executables, archives and objects only).
+    {name: "output_kind", kind: BuildOptionKind.Choice, values: [String]{"executable", "static_lib", "dynamic_lib", "object", "check_only"}, stock_build: "executable", stock_run: "executable", removes_check: [String]{}, shapes_image: true, help: "What artifact jet build writes: executable, static_lib, dynamic_lib, object or check_only"},
+    // Base name of the artifact `jet build` writes ("" uses the target or file
+    // stem). Places a product without changing its bytes.
+    {name: "output_name", kind: BuildOptionKind.Text, values: [String]{}, stock_build: "", stock_run: "", removes_check: [String]{}, shapes_image: false, help: "The base name of the artifact jet build writes (\"\" uses the target or file stem)"},
+    // Entry-point function name to start from ("" selects the default entry).
+    {name: "entry", kind: BuildOptionKind.Text, values: [String]{}, stock_build: "", stock_run: "", removes_check: [String]{}, shapes_image: true, help: "The entry-point function name to start from (\"\" selects the default entry)"},
+    // Additional per-build target CPU features assumed for this build
+    // (reported by `#build.cpu.features`).
+    {name: "cpu_features", kind: BuildOptionKind.List, values: [String]{}, stock_build: "", stock_run: "", removes_check: [String]{}, shapes_image: true, help: "Additional target CPU features assumed for this build, such as avx2 or popcnt"},
+    // How compiler diagnostics are formatted: human (the stock), json or short.
+    {name: "diagnostic_format", kind: BuildOptionKind.Choice, values: [String]{"human", "json", "short"}, stock_build: "human", stock_run: "human", removes_check: [String]{}, shapes_image: false, help: "How compiler diagnostics are formatted: human, json or short"},
 } }
+
+// Whether `feature` is a valid per-build CPU feature for target `os`.
+build_option_cpu_feature_valid: fn(os: String, feature: String) -> Bool {
+    if os == "web" || os == "wasm" {
+        return feature == "simd128" || feature == "bulk-memory" || feature == "mutable-globals"
+    }
+    if feature == {
+        "sse2" | "sse3" | "ssse3" | "sse4.1" | "sse4.2" | "avx" | "avx2" | "fma" | "popcnt" | "bmi1" | "bmi2" | "aes" | "sha" | "neon" | "crc" -> true
+        else -> false
+    }
+}
 
 // OS driver libraries that must load from the host operating system at run
 // time and cannot be forced static.
-build_option_is_os_driver: fn(name: String) -> Bool Never! {
+build_option_is_os_driver: fn(name: String) -> Bool {
     if name == {
         "GL" | "EGL" | "vulkan" | "X11" | "X11-xcb" | "xcb" | "wayland-client" | "wayland-egl" | "wayland-cursor" | "xkbcommon" | "drm" | "gbm" | "asound" | "pulse" | "pipewire-0.3" | "d3d11" | "opengl32" | "kernel32" | "Metal" -> true
         else -> false
@@ -171,14 +213,14 @@ BuildLinkPartOverride: struct {
 }
 
 // Parse one `link_parts` entry `<part>=static` or `<part>=dynamic`.
-build_option_link_part_entry: fn(entry: String) -> BuildLinkPartOverride? Never! {
+build_option_link_part_entry: fn(entry: String) -> BuildLinkPartOverride? {
     split: entry.split("=").to_list()
-    if split.len() != 2 -> return None
+    if split.len() != 2 { return None }
     part: split[0]
     mode: split[1]
-    if part == "" || part.contains(" ") || part.contains("\t") -> return None
-    if mode != "static" && mode != "dynamic" -> return None
-    Val(BuildLinkPartOverride{part: part, linkage: mode})
+    if part == "" || part.contains(" ") || part.contains("\t") { return None }
+    if mode != "static" && mode != "dynamic" { return None }
+    Val(BuildLinkPartOverride{part: part.copy(), linkage: mode.copy()})
 }
 
 // The runtime exports of the checked heap (JetRuntime Alloc.jet): its link
@@ -209,20 +251,22 @@ BuildOptionRefusal: struct {
 JET_BUILD_OPTION_REFUSALS: #run { [BuildOptionRefusal]{
     {name: "null", law: "Jet has no null check to switch: a reference is never null, and a raw pointer's validity is the obligation of the `#Unsafe` code that uses it"},
     {name: "casts", law: "Jet has no unchecked conversion to switch: a conversion is total or returns an Optional"},
+    {name: "backend", law: "Jet has one native backend per target and no LLVM or C backend switch; select a web build with `os: web` or `--target web`"},
+    {name: "min_size", law: "Jet's native backend has no separate size pass; use `small: true` to keep inlining within O1 limits"},
+    {name: "intermediate_dir", law: "Jet compiles intermediates in memory and keeps build state under `.jet/`; there is no separate intermediate directory to configure"},
 } }
 
 build_option_refusal: fn(name: String) -> BuildOptionRefusal? {
     loop refusal in JET_BUILD_OPTION_REFUSALS {
-        if refusal.name == name -> return Val(refusal.copy())
+        if refusal.name == name { return Val(refusal.copy()) }
     }
     None
 }
 
-// The refused option a jet flag (`--null` or `--null=off`) names.
+// The refused option a jet flag (`--null`) names.
 build_option_flag_refusal: fn(argument: String) -> BuildOptionRefusal? {
-    head: argument.split("=").to_list()[0]
     loop refusal in JET_BUILD_OPTION_REFUSALS {
-        if build_option_flag(refusal.name) == head -> return Val(refusal.copy())
+        if build_option_flag(refusal.name) == argument { return Val(refusal.copy()) }
     }
     None
 }
@@ -272,13 +316,13 @@ BuildSettingOverride: struct {
 // prints which partition, JS or Wasm, each function went to and why; it
 // shapes no image either.
 // `target_machine` is the declared machine, other than the browser's, that
-// `jet build --target=<machine>` names: the program is checked for that
+// `jet build --target <machine>` names: the program is checked for that
 // machine, and no image is written for it yet; "" builds for the host.
 // `compiler_events` is `jet build --json`: the compile records its public moments
 // (Registry/CompilerEvents.jet) and the build writes one line for each; it
 // shapes no image. `library` is `jet build --lib`: the build writes the
 // entry's native Library, a static archive and its C header, in place of an
-// executable. `record` is the NAME of `jet run --record=NAME`, "" when none
+// executable. `record` is the NAME of `jet run --record NAME`, "" when none
 // is given: the program links the observation start, as an observed one
 // does, and its run writes the replay `.jet/replays/NAME.jetproof-replay`.
 // `output` names the `build: fn` output this compile builds, "" for none, and
@@ -297,6 +341,9 @@ BuildOptions: struct {
     observe: Bool{false},
     log: String{""},
     locked: Bool{false},
+    // `jet build --deny-warnings`: the build fails on any warning, as every
+    // `--release` build does.
+    deny_warnings: Bool{false},
     deep_checks: DeepChecks{DeepChecks{}},
     explain_partition: Bool{false},
     target_machine: String{""},
@@ -310,17 +357,18 @@ BuildOptions: struct {
 
 // The deep checks one compile keeps (`--deep-checks` of run, dev, test, build,
 // debug and repl). `all` is a bare `--deep-checks`: every deep check of the program
-// and its Jet libraries. `scopes` are the `--deep-checks=<scope>` values, in
+// and its Jet libraries. `scopes` are the `--deep-checks-in <scope>` values, in
 // argv order without repeats; each keeps the deep checks of the declarations
 // it names (deep_checks_selects), and each must name one that holds a deep
-// check, even beside a bare flag (deep_checks_unselected). Neither is the
-// default in every profile: every deep check is off.
+// check (deep_checks_unselected). Neither is the default in every profile:
+// every deep check is off.
 DeepChecks: struct {
     all: Bool{false},
     scopes: [String]{[String]{}},
 }
 
 DEEP_CHECKS_FLAG: "--deep-checks"
+DEEP_CHECKS_IN_FLAG: "--deep-checks-in"
 
 // What argv asks of the deep checks, or the flag it refuses (E2119).
 DeepChecksRead: enum {
@@ -328,24 +376,29 @@ DeepChecksRead: enum {
     Refused(argument: String),
 }
 
-// The deep-check request of `argv`, up to `--`: each bare `--deep-checks`
-// selects every deep check and each `--deep-checks=<scope>` adds its scope.
-// An empty or malformed scope is refused (deep_checks_malformed).
-deep_checks_read: fn(argv: [String]) -> DeepChecksRead Never! {
+// The deep-check request of `argv`, up to `--`: a `--deep-checks` selects
+// every deep check and each `--deep-checks-in <scope>` adds its scope. An
+// empty or malformed scope is refused (deep_checks_malformed).
+deep_checks_read: fn(argv: [String]) -> DeepChecksRead {
     ^request: DeepChecks{}
-    prefix: "{DEEP_CHECKS_FLAG}="
-    loop argument in argv {
-        if argument == "--" -> break
+    ^value_next: false
+    loop (index, argument) in argv {
+        if value_next {
+            value_next = false
+            skip
+        }
+        if argument == "--" { break }
+        value_next = build_option_takes_value(argument)
         if argument == DEEP_CHECKS_FLAG {
             request.all = true
-            next
+            skip
         }
-        if !argument.starts_with(prefix) -> next
-        scope: argument.slice(prefix.len()..<argument.len())
+        if argument != DEEP_CHECKS_IN_FLAG { skip }
+        scope: if index + 1 < argv.len() { argv[index + 1].copy() } else { "" }
         if !deep_checks_scope_valid(scope) {
-            return DeepChecksRead.Refused{argument: argument.copy()}  // copy: the refusal outlives argv.
+            return DeepChecksRead.Refused{argument: "{DEEP_CHECKS_IN_FLAG} {scope}"}
         }
-        if !request.scopes.contains(scope) -> request.scopes.push(scope)
+        if !request.scopes.contains(scope) { request.scopes.push(scope.copy()) }  // copy: argv keeps its word.
     }
     DeepChecksRead.Read{request: request}
 }
@@ -354,10 +407,10 @@ deep_checks_read: fn(argv: [String]) -> DeepChecksRead Never! {
 // module, type or function under it (`tree`, `tree.run`,
 // `tree.balance.Tree.fix`). A package name is ASCII letters, digits, `_`
 // and `-`; every later name is letters, digits and `_`.
-deep_checks_scope_valid: fn(scope: String) -> Bool Never! {
+deep_checks_scope_valid: fn(scope: String) -> Bool {
     ^package: true
     loop name in scope.split(".") {
-        if !deep_checks_name_valid(name, package) -> return false
+        if !deep_checks_name_valid(name, package) { return false }
         package = false
     }
     true
@@ -365,38 +418,41 @@ deep_checks_scope_valid: fn(scope: String) -> Bool Never! {
 
 // One name of a scope: ASCII letters, digits and `_`, and `-` in a package
 // name (`dashed`).
-deep_checks_name_valid: fn(name: String, dashed: Bool) -> Bool Never! {
+deep_checks_name_valid: fn(name: String, dashed: Bool) -> Bool {
     bytes: name.bytes()
-    if bytes.len() == 0 -> return false
+    if bytes.len() == 0 { return false }
     loop byte in bytes {
         n: Int{byte}
         letter: (n >= 65 && n <= 90) || (n >= 97 && n <= 122)
         digit: n >= 48 && n <= 57
-        if !letter && !digit && n != 95 && !(dashed && n == 45) -> return false
+        if !letter && !digit && n != 95 && !(dashed && n == 45) { return false }
     }
     true
 }
 
 // Is the deep-check request off: no flag selects anything.
-deep_checks_off: fn(request: DeepChecks) -> Bool Never! {
+deep_checks_off: fn(request: DeepChecks) -> Bool {
     !request.all && request.scopes.len() == 0
 }
 
 // The request's identity in a cache key: "" when off, else `all` then the
 // scopes in sorted order, so one selection written in any order has one key.
-deep_checks_key: fn(request: DeepChecks) -> String Never! {
-    if deep_checks_off(request) -> return ""
-    ^words: loop scope in request.scopes -> scope.copy()  // copy: sorted for the key; the request keeps argv order.
+deep_checks_key: fn(request: DeepChecks) -> String {
+    if deep_checks_off(request) { return "" }
+    ^words: [loop scope in request.scopes { scope.copy() }]  // copy: sorted for the key; the request keeps argv order.
     words.sort()
-    if request.all -> words.insert(0, "all")
+    if request.all { words.insert(0, "all") }
     words.join(",")
 }
 
 // The flags that write the request again, as deep_checks_read reads them.
-deep_checks_flags: fn(request: DeepChecks) -> [String] Never! {
+deep_checks_flags: fn(request: DeepChecks) -> [String] {
     ^words: [String]{}
-    if request.all -> words.push(DEEP_CHECKS_FLAG)
-    loop scope in request.scopes -> words.push("{DEEP_CHECKS_FLAG}={scope}")
+    if request.all { words.push(DEEP_CHECKS_FLAG) }
+    loop scope in request.scopes {
+        words.push(DEEP_CHECKS_IN_FLAG)
+        words.push(scope.copy())  // copy: the request keeps its scope.
+    }
     words
 }
 
@@ -404,7 +460,7 @@ deep_checks_flags: fn(request: DeepChecks) -> [String] Never! {
 // path itself, or one under it at a `.` (`tree` selects `tree.run` and
 // `tree.balance.Tree.fix`; `tree.balance` selects the latter and not
 // `tree.balanced.fix`).
-deep_checks_selects: fn(scope: String, path: String) -> Bool Never! {
+deep_checks_selects: fn(scope: String, path: String) -> Bool {
     path == scope || path.starts_with("{scope}.")
 }
 
@@ -424,18 +480,18 @@ DeepChecksUnselected: struct {
 // a deep check (`holders`). A scope is read as every dotted path is: at its
 // longest prefix that names one module. A bare flag beside a scope excuses
 // none.
-deep_checks_unselected: fn(request: DeepChecks, modules: [NameModule], paths: [String], holders: [String]) -> [DeepChecksUnselected] Never! {
+deep_checks_unselected: fn(request: DeepChecks, modules: [NameModule], paths: [String], holders: [String]) -> [DeepChecksUnselected] {
     ^found: [DeepChecksUnselected]{}
     loop scope in request.scopes {
         split: dotted_path_split(scope, modules)
-        unresolved: if split.named == 1 -> DottedPathSplit?{None} else -> Val(split)
+        unresolved: if split.named == 1 { DottedPathSplit?{None} } else { Val(split) }
         ^selected: [String]{}
         if unresolved == None {
             ^kept: false
             loop path in holders {
-                if deep_checks_selects(scope, path) -> kept = true
+                if deep_checks_selects(scope, path) { kept = true }
             }
-            if kept -> next
+            if kept { skip }
             loop path in paths {
                 if deep_checks_selects(scope, path) && !selected.contains(path) {
                     selected.push(path.copy())  // copy: the report owns its paths.
@@ -450,9 +506,9 @@ deep_checks_unselected: fn(request: DeepChecks, modules: [NameModule], paths: [S
 // How many declarations a report names before `and N more`.
 DEEP_CHECKS_SHOWN: 3
 
-// The E2119 refusal of a malformed `--deep-checks=<scope>` flag
+// The E2119 refusal of a malformed `--deep-checks-in <scope>` flag
 // (deep_checks_read).
-deep_checks_malformed: fn(argument: String) -> Diagnostic Never! {
+deep_checks_malformed: fn(argument: String) -> Diagnostic {
     deep_checks_report("E2119", argument, "", "", "")
 }
 
@@ -461,31 +517,31 @@ deep_checks_malformed: fn(argument: String) -> Diagnostic Never! {
 // program's own), E2120 when it names no declaration, E2121 when the
 // declarations it names hold none. The E2120 and E2121 fix offers the scopes
 // that do keep a deep check, ready to copy.
-deep_checks_unselected_report: fn(row: DeepChecksUnselected, modules: [NameModule], package: String, holders: [String]) -> Diagnostic Never! {
+deep_checks_unselected_report: fn(row: DeepChecksUnselected, modules: [NameModule], package: String, holders: [String]) -> Diagnostic {
     if row.unresolved == .Val(split) {
         return dotted_path_unresolved(row.scope, modules, package, split)
     }
-    held: if holders.len() == 0 -> "no declaration of this program holds one" else -> deep_checks_names(holders, "{DEEP_CHECKS_FLAG}=")
-    if row.selected.len() == 0 -> return deep_checks_report("E2120", "", row.scope, "", held)
+    held: if holders.len() == 0 { "no declaration of this program holds one" } else { deep_checks_names(holders, "{DEEP_CHECKS_IN_FLAG} ") }
+    if row.selected.len() == 0 { return deep_checks_report("E2120", "", row.scope, "", held) }
     deep_checks_report("E2121", "", row.scope, deep_checks_names(row.selected, ""), held)
 }
 
 // The first DEEP_CHECKS_SHOWN of `paths`, each after `prefix` in backticks,
 // then `and N more`.
-deep_checks_names: fn(paths: [String], prefix: String) -> String Never! {
+deep_checks_names: fn(paths: [String], prefix: String) -> String {
     ^shown: [String]{}
     loop path in paths {
-        if shown.len() == DEEP_CHECKS_SHOWN -> break
+        if shown.len() == DEEP_CHECKS_SHOWN { break }
         shown.push("`{prefix}{path}`")
     }
     more: paths.len() - shown.len()
-    if more > 0 -> return "{shown.join(", ")} and {more} more"
+    if more > 0 { return "{shown.join(", ")} and {more} more" }
     shown.join(", ")
 }
 
 // One deep-check scope report, worded by its registry row with the holes
 // filled.
-deep_checks_report: fn(code: String, argument: String, scope: String, selected: String, holders: String) -> Diagnostic Never! {
+deep_checks_report: fn(code: String, argument: String, scope: String, selected: String, holders: String) -> Diagnostic {
     row: diagnostic_registry_row_of(code)
     what: deep_checks_text(row.what, argument, scope, selected, holders)
     why: deep_checks_text(row.why, argument, scope, selected, holders)
@@ -493,7 +549,7 @@ deep_checks_report: fn(code: String, argument: String, scope: String, selected: 
     diagnostic_from_registry(code, None, what, why, fix)
 }
 
-deep_checks_text: fn(text: String, argument: String, scope: String, selected: String, holders: String) -> String Never! {
+deep_checks_text: fn(text: String, argument: String, scope: String, selected: String, holders: String) -> String {
     text.replace("{{argument}}", argument).replace("{{scope}}", scope).replace("{{selected}}", selected).replace("{{holders}}", holders)
 }
 
@@ -504,10 +560,10 @@ deep_checks_text: fn(text: String, argument: String, scope: String, selected: St
 // skipped.
 log_filter_bad_pair: fn(text: String) -> String? {
     loop raw in text.split(",") {
-        if raw.trim() == "" -> next
+        if raw.trim() == "" { skip }
         parts: raw.split("=").to_list()
-        valid: if parts.len() == 1 -> log_filter_level(parts[0].trim()) else -> parts.len() == 2 && log_filter_module(parts[0].trim()) && log_filter_level(parts[1].trim())
-        if !valid -> return Val(raw.trim().copy())
+        valid: if parts.len() == 1 { log_filter_level(parts[0].trim()) } else { parts.len() == 2 && log_filter_module(parts[0].trim()) && log_filter_level(parts[1].trim()) }
+        if !valid { return Val(raw.trim().copy()) }
     }
     None
 }
@@ -515,20 +571,20 @@ log_filter_bad_pair: fn(text: String) -> String? {
 // The fix line of every report of a bad level filter pair.
 LOG_FILTER_FIX: "write `level` or `module=level`, where level is debug, info, warn, error, critical or fatal"
 
-log_filter_level: fn(name: String) -> Bool Never! {
+log_filter_level: fn(name: String) -> Bool {
     name == "debug" || name == "info" || name == "warn" || name == "error" || name == "critical" || name == "fatal"
 }
 
-log_filter_module: fn(path: String) -> Bool Never! {
-    if path == "" -> return false
+log_filter_module: fn(path: String) -> Bool {
+    if path == "" { return false }
     loop segment in path.split(".") {
         bytes: segment.bytes()
-        if bytes.len() == 0 -> return false
+        if bytes.len() == 0 { return false }
         loop (index, byte) in bytes {
             n: Int{byte}
             letter: (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 95
             digit: n >= 48 && n <= 57
-            if !letter && !(digit && index > 0) -> return false
+            if !letter && !(digit && index > 0) { return false }
         }
     }
     true
@@ -543,60 +599,62 @@ BuildOptionsResolved: enum {
 
 build_option_row: fn(name: String) -> BuildOptionRow? {
     loop row in JET_BUILD_OPTIONS {
-        if row.name == name -> return Val(row.copy())
+        if row.name == name { return Val(row.copy()) }
     }
     None
 }
 
-build_option_flag: fn(name: String) -> String Never! { "--{name.replace("_", "-")}" }
+build_option_flag: fn(name: String) -> String { "--{name.replace("_", "-")}" }
 
-// The row a jet flag names: `--bounds` or `--bounds=off` the `bounds` row,
-// a level flag (`-O2`) its Level row.
+// The row a jet flag names: `--bounds` the `bounds` row, `--small` or
+// `--no-small` a Switch row (build_option_switch), a level flag (`-O2`) its
+// Level row.
 build_option_flag_row: fn(argument: String) -> BuildOptionRow? {
-    head: argument.split("=").to_list()[0]
     loop row in JET_BUILD_OPTIONS {
-        ^named: row.kind != BuildOptionKind.Level && build_option_flag(row.name) == head
+        ^named: row.kind != BuildOptionKind.Level && build_option_flag(row.name) == argument
+        if build_option_switch(row) && "--no-{row.name.replace("_", "-")}" == argument { named = true }
         if row.kind == BuildOptionKind.Level {
             loop value in row.values {
-                if build_option_level_flag(value) == argument -> named = true
+                if build_option_level_flag(value) == argument { named = true }
             }
         }
-        if named -> return Val(row.copy())
+        if named { return Val(row.copy()) }
     }
     None
 }
 
 // The flag of a Level row's value: `-O2` for `O2`.
-build_option_level_flag: fn(value: String) -> String Never! { "-{value}" }
+build_option_level_flag: fn(value: String) -> String { "-{value}" }
 
 // The value a level flag (`-O2`) names; None for any other word, which
 // includes a level past the last value.
-build_option_level_of_flag: fn(word: String) -> String? Never! {
+build_option_level_of_flag: fn(word: String) -> String? {
     loop row in JET_BUILD_OPTIONS {
-        if row.kind != BuildOptionKind.Level -> next
+        if row.kind != BuildOptionKind.Level { skip }
         loop value in row.values {
-            if build_option_level_flag(value) == word -> return Val(value.copy())
+            if build_option_level_flag(value) == word { return Val(value.copy()) }
         }
     }
     None
 }
 
 // A Level row's flags, as a fix names them: `-O0, -O1 or -O2`.
-build_option_level_flags_text: fn(row: BuildOptionRow) -> String Never! {
-    build_option_join(loop value in row.values -> build_option_level_flag(value))
+build_option_level_flags_text: fn(row: BuildOptionRow) -> String {
+    build_option_join([loop value in row.values { build_option_level_flag(value) }])
 }
 
 // A value as a `build: fn` argument: `min_size` -> `.MinSize` for a Choice
 // row, `O2` -> `.O2` for a Level row, `false` as it is for a Bool row,
-// `"dist"` for a Text row, `["z", "bz2"]` for a List row, `tools.relink`
-// (`.Default` for default) for a Hook row and `[tools.sign]` for a Hooks row.
+// `64` for an Int row, `64KiB` for a Size row, `"dist"` for a Text row,
+// `["z", "bz2"]` for a List row, `tools.relink` (`.Default` for default) for a
+// Hook row and `[tools.sign]` for a Hooks row.
 build_option_argument: fn(row: BuildOptionRow, value: String) -> String {
-    if row.kind == BuildOptionKind.Hook && value == BUILD_OPTION_HOOK_DEFAULT -> return ".Default"
+    if row.kind == BuildOptionKind.Hook && value == BUILD_OPTION_HOOK_DEFAULT { return ".Default" }
     if row.kind == {
-        .Bool | .Duration | .Hook -> value.copy()
+        .Bool | .Duration | .Int | .Size | .Hook -> value.copy()
         .Text -> "\"{value}\""
         .List -> {
-            items: loop item in build_option_items(value) -> "\"{item}\""
+            items: [loop item in build_option_items(value) { "\"{item}\"" }]
             "[{items.join(", ")}]"
         }
         .Hooks -> "[{build_option_items(value).join(", ")}]"
@@ -610,130 +668,183 @@ BUILD_OPTION_HOOK_DEFAULT: "default"
 // Whether `value` is a hook path: a module path and a function name, each a
 // name of letters, digits and `_` not starting with a digit, joined by `.`
 // (`tools.relink`, `build.tools.relink`).
-build_option_hook_path: fn(value: String) -> Bool Never! {
+build_option_hook_path: fn(value: String) -> Bool {
     value.contains(".") && log_filter_module(value)
 }
 
 // Whether a row's value is items, one flag per item: a List or Hooks row.
-build_option_listed: fn(row: BuildOptionRow) -> Bool Never! {
+build_option_listed: fn(row: BuildOptionRow) -> Bool {
     row.kind == BuildOptionKind.List || row.kind == BuildOptionKind.Hooks
 }
 
 // The row value a `build: fn` argument `.Variant` spells, if any.
 build_option_value_of_variant: fn(row: BuildOptionRow, variant: String) -> String? {
-    if row.kind != BuildOptionKind.Choice && row.kind != BuildOptionKind.Level -> return None
+    if row.kind != BuildOptionKind.Choice && row.kind != BuildOptionKind.Level { return None }
     spelled: ".{variant}"
     loop value in row.values {
-        if build_option_argument(row, value) == spelled -> return Val(value)
+        if build_option_argument(row, value) == spelled { return Val(value.copy()) }
     }
     None
 }
 
 // Whether `value` is a value of `row`: one of its spellings for a Choice,
 // Level or Bool row, any one-line text for a Text row, items none of which
-// is empty for a List row, `default` or a hook path for a Hook row, and
-// hook paths for a Hooks row.
-build_option_accepts: fn(row: BuildOptionRow, value: String) -> Bool Never! {
+// is empty for a List row, a positive duration for Duration, a positive whole
+// integer for Int, a positive byte size for Size, `default` or a hook path for
+// a Hook row, and hook paths for a Hooks row.
+build_option_accepts: fn(row: BuildOptionRow, value: String) -> Bool {
     if row.kind == {
         .Choice | .Level | .Bool -> row.values.contains(value)
         .Text -> !value.contains("\n")
         .List -> !build_option_items(value).contains("")
         .Duration -> build_option_duration_ms(value) != None
+        .Int -> build_option_int(value) != None
+        .Size -> build_option_size_bytes(value) != None
         .Hook -> value == BUILD_OPTION_HOOK_DEFAULT || build_option_hook_path(value)
         .Hooks -> !build_option_items(value).any(fn(item) { !build_option_hook_path(item) })
     }
 }
 
-// The milliseconds a Duration value (`10min`, `30s`, `1_500ms`) spells: a
-// whole number and one Time unit, ns through h. A value that is not
-// written so, or that comes to less than one millisecond, has none.
-build_option_duration_ms: fn(value: String) -> Int? Never! {
-    // Longer suffixes first, so `ms` is not read as `s`.
-    units: [{suffix: String, ns: Int}]{{suffix: "ns", ns: 1}, {suffix: "us", ns: 1000}, {suffix: "ms", ns: 1000000}, {suffix: "min", ns: 60000000000}, {suffix: "s", ns: 1000000000}, {suffix: "h", ns: 3600000000000}}
+// The positive whole integer an Int value (`64`, `1_000_000`) spells.
+build_option_int: fn(value: String) -> Int? {
+    digits: value.replace("_", "")
+    if digits == "" || digits.len() > 12 { return None }
+    loop character in digits.chars() {
+        if character < '0' || character > '9' { return None }
+    }
+    parsed: Int.parse(digits) !! return None
+    if parsed <= 0 { return None }
+    Val(parsed)
+}
+
+// The positive byte count a Size value (`4096`, `64KiB`, `1MiB`, `512KB`)
+// spells. Plain digits are bytes; longer suffixes are checked first so `KiB`
+// is not read as `B`.
+build_option_size_bytes: fn(value: String) -> Int? {
+    units: [{suffix: String, scale: Int}]{
+        {suffix: "GiB", scale: 1073741824},
+        {suffix: "MiB", scale: 1048576},
+        {suffix: "KiB", scale: 1024},
+        {suffix: "GB", scale: 1000000000},
+        {suffix: "MB", scale: 1000000},
+        {suffix: "KB", scale: 1000},
+        {suffix: "B", scale: 1},
+        {suffix: "", scale: 1},
+    }
     loop unit in units {
-        if !value.ends_with(unit.suffix) -> next
-        digits: value.removesuffix(unit.suffix).replace("_", "")
-        if digits == "" || digits.len() > 12 -> return None
+        if unit.suffix != "" && !value.ends_with(unit.suffix) { skip }
+        raw: if unit.suffix == "" { value.copy() } else { value.removesuffix(unit.suffix) }
+        digits: raw.replace("_", "")
+        if digits == "" || digits.len() > 12 { return None }
         loop character in digits.chars() {
-            if character < '0' || character > '9' -> return None
+            if character < '0' || character > '9' { return None }
         }
-        count: Int.parse(digits) ?? return None
+        count: Int.parse(digits) !! return None
+        if count <= 0 { return None }
+        // Cap at 4 GiB so the product never overflows and stays sane.
+        if count > 4294967296.div_nonneg(unit.scale) { return None }
+        return Val(count * unit.scale)
+    }
+    None
+}
+
+// The milliseconds a Duration value (`10min`, `30s`, `1_500ms`) spells: a
+// whole number and one Time unit, ns through day. A value that is not
+// written so, or that comes to less than one millisecond, has none.
+build_option_duration_ms: fn(value: String) -> Int? {
+    // Longer suffixes first, so `ms` is not read as `s`.
+    units: [{suffix: String, ns: Int}]{{suffix: "ns", ns: 1}, {suffix: "us", ns: 1000}, {suffix: "ms", ns: 1000000}, {suffix: "min", ns: 60000000000}, {suffix: "hour", ns: 3600000000000}, {suffix: "day", ns: 86400000000000}, {suffix: "s", ns: 1000000000}}
+    loop unit in units {
+        if !value.ends_with(unit.suffix) { skip }
+        digits: value.removesuffix(unit.suffix).replace("_", "")
+        if digits == "" || digits.len() > 12 { return None }
+        loop character in digits.chars() {
+            if character < '0' || character > '9' { return None }
+        }
+        count: Int.parse(digits) !! return None
         // At most 12 digits, so no unit's product overflows.
-        ms: if unit.ns >= 1000000 -> count * unit.ns.div_euclid(1000000) else -> count.div_euclid(1000000.div_euclid(unit.ns))
-        if ms <= 0 -> return None
+        ms: if unit.ns >= 1000000 { count * unit.ns.div_nonneg(1000000) } else { count.div_nonneg(1000000.div_nonneg(unit.ns)) }
+        if ms <= 0 { return None }
         return Val(ms)
     }
     None
 }
 
 // The items of a List value (build_option_accepts): "" is no item.
-build_option_items: fn(value: String) -> [String] Never! {
-    if value == "" -> return [String]{}
+build_option_items: fn(value: String) -> [String] {
+    if value == "" { return [String]{} }
     value.split("\n").to_list()
 }
 
 // The List value of `items`.
-build_option_list_value: fn(items: [String]) -> String Never! { items.join("\n") }
+build_option_list_value: fn(items: [String]) -> String { items.join("\n") }
 
 // `fatal, report or off`
-build_option_values_text: fn(row: BuildOptionRow) -> String Never! { build_option_join(row.values) }
+build_option_values_text: fn(row: BuildOptionRow) -> String { build_option_join(row.values) }
 
 // What a value of `row` is, as a fix names it: `one of fatal, report or
 // off`, `one of -O0, -O1 or -O2`, `a path or other text`, `one item per flag`.
-build_option_value_hint: fn(row: BuildOptionRow) -> String Never! {
+build_option_value_hint: fn(row: BuildOptionRow) -> String {
     if row.kind == {
         .Choice | .Bool -> "one of {build_option_values_text(row)}"
         .Level -> "one of {build_option_level_flags_text(row)}"
         .Text -> "a path or other text"
         .List -> "one item per flag"
         .Duration -> "a positive duration such as 10min, 90s or 500ms"
+        .Int -> "a positive integer such as 64"
+        .Size -> "a positive byte size such as 64KiB, 1MiB or 4096"
         .Hook -> "default or a hook path such as tools.relink"
         .Hooks -> "one hook path such as tools.sign per flag"
     }
 }
 
 // What a `package.jet` profile field of `row` holds, as a fix names it.
-build_option_profile_hint: fn(row: BuildOptionRow) -> String Never! {
+build_option_profile_hint: fn(row: BuildOptionRow) -> String {
     if row.kind == {
         .Choice | .Level | .Bool -> "one of {build_option_values_text(row)}"
         .Text -> "a string"
         .List -> "a list of strings, none empty"
         .Duration -> "a positive Time literal such as 10min"
+        .Int -> "a positive integer such as 64"
+        .Size -> "a positive byte size such as 64KiB or 4096"
         .Hook -> "default or a hook path such as tools.relink"
         .Hooks -> "a list of hook paths such as [tools.sign]"
     }
 }
 
 // `one of .Fatal, .Report or .Off`: the values as `build: fn` writes them; for
-// a Text, List, Duration, Hook or Hooks row, the shape of its argument.
-build_option_variants_text: fn(row: BuildOptionRow) -> String Never! {
-    if row.kind == BuildOptionKind.Text -> return "a string literal"
-    if row.kind == BuildOptionKind.List -> return "a list literal of strings"
-    if row.kind == BuildOptionKind.Duration -> return "a positive Time literal such as `10min`"
+// a Text, List, Duration, Int, Size, Hook or Hooks row, the shape of its
+// argument.
+build_option_variants_text: fn(row: BuildOptionRow) -> String {
+    if row.kind == BuildOptionKind.Text { return "a string literal" }
+    if row.kind == BuildOptionKind.List { return "a list literal of strings" }
+    if row.kind == BuildOptionKind.Duration { return "a positive Time literal such as `10min`" }
+    if row.kind == BuildOptionKind.Int { return "a positive integer literal such as `64`" }
+    if row.kind == BuildOptionKind.Size { return "a positive byte size such as `64KiB` or `4096`" }
     if row.kind == BuildOptionKind.Hook {
         return "`.Default` or a hook function such as `tools.relink`"
     }
     if row.kind == BuildOptionKind.Hooks {
         return "a list literal of hook functions such as `[tools.sign]`"
     }
-    words: loop value in build_option_method_values(row) -> build_option_argument(row, value)
+    words: [loop value in build_option_method_values(row) { build_option_argument(row, value) }]
     "one of {build_option_join(words)}"
 }
 
 // The values `build: fn` writes for a Choice or Bool row: a Bool row's are
 // its Bool literals, since `debug_info`'s `split` is a profile field's and a
 // flag's value only.
-build_option_method_values: fn(row: BuildOptionRow) -> [String] Never! {
-    if row.kind != BuildOptionKind.Bool -> return row.values
-    loop value in row.values if value == "true" || value == "false" -> if value == "true" -> "true" else -> "false"
+build_option_method_values: fn(row: BuildOptionRow) -> [String] {
+    if row.kind != BuildOptionKind.Bool { return row.values.copy() }
+    [loop value in row.values if value == "true" || value == "false" { if value == "true" { "true" } else { "false" } }]
 }
 
-build_option_join: fn(words: [String]) -> String Never! {
+build_option_join: fn(words: [String]) -> String {
     ^out: ""
     loop i in 0..<words.len() {
         ^joint: ", "
-        if i == 0 -> joint = ""
-        if i > 0 && i == words.len() - 1 -> joint = " or "
+        if i == 0 { joint = "" }
+        if i > 0 && i == words.len() - 1 { joint = " or " }
         out = "{out}{joint}{words[i]}"
     }
     out
@@ -748,18 +859,18 @@ JET_BUILD_DEFAULT_PROFILE: "dev"
 // that shapes the image, then each `--set` setting value, then `observe`
 // (a `record` links the same observation start; its NAME shapes no image),
 // `log` and the deep checks a flag selects.
-build_options_key: fn(options: BuildOptions) -> String Never! {
-    ^out: if options.profile == "" -> JET_BUILD_DEFAULT_PROFILE else -> options.profile
+build_options_key: fn(options: BuildOptions) -> String {
+    ^out: if options.profile == "" { JET_BUILD_DEFAULT_PROFILE } else { options.profile.copy() }
     loop choice in options.values {
         if JET_BUILD_OPTIONS[build_option_index(choice.name)].shapes_image {
             out = "{out};{choice.name}={choice.value}"
         }
     }
-    loop setting in options.settings -> out = "{out};set.{setting.name}={setting.value}"
-    if options.observe || options.record != "" -> out = "{out};observe"
-    if options.log != "" -> out = "{out};log={options.log}"
+    loop setting in options.settings { out = "{out};set.{setting.name}={setting.value}" }
+    if options.observe || options.record != "" { out = "{out};observe" }
+    if options.log != "" { out = "{out};log={options.log}" }
     deep: deep_checks_key(options.deep_checks)
-    if deep != "" -> out = "{out};deep={deep}"
+    if deep != "" { out = "{out};deep={deep}" }
     out
 }
 
@@ -769,27 +880,27 @@ build_options_key: fn(options: BuildOptions) -> String Never! {
 // as `name=value` parts, sorted and joined by `;`. Two builds of one source
 // whose options shape the same image have one identity; "" is the stock
 // image's.
-build_options_identity: fn(options: BuildOptions) -> String Never! {
+build_options_identity: fn(options: BuildOptions) -> String {
     stock: build_options_stock(options.command)
     ^parts: [String]{}
     loop choice in options.values {
-        if !JET_BUILD_OPTIONS[build_option_index(choice.name)].shapes_image -> next
-        if build_options_value(stock, choice.name) == choice.value -> next
+        if !JET_BUILD_OPTIONS[build_option_index(choice.name)].shapes_image { skip }
+        if build_options_value(stock, choice.name) == choice.value { skip }
         parts.push("{choice.name}={choice.value}")
     }
-    loop setting in options.settings -> parts.push("set.{setting.name}={setting.value}")
-    loop setting in options.output_settings -> parts.push("output.{setting.name}={setting.value}")
-    if options.output_triple != "" -> parts.push("triple={options.output_triple}")
-    if options.observe || options.record != "" -> parts.push("observe")
-    if options.log != "" -> parts.push("log={options.log}")
+    loop setting in options.settings { parts.push("set.{setting.name}={setting.value}") }
+    loop setting in options.output_settings { parts.push("output.{setting.name}={setting.value}") }
+    if options.output_triple != "" { parts.push("triple={options.output_triple}") }
+    if options.observe || options.record != "" { parts.push("observe") }
+    if options.log != "" { parts.push("log={options.log}") }
     deep: deep_checks_key(options.deep_checks)
-    if deep != "" -> parts.push("deep={deep}")
+    if deep != "" { parts.push("deep={deep}") }
     parts.sort()
     parts.join(";")
 }
 
 // The stock options of `command`: no profile, no flag.
-build_options_stock: fn(command: String) -> BuildOptions Never! {
+build_options_stock: fn(command: String) -> BuildOptions {
     if build_options_resolve(command, "", [BuildOptionChoice]{}) == {
         .Resolved(options, _) -> options
         .Refused(_, what, _) -> panic("the stock build options refused: {what}")
@@ -797,100 +908,125 @@ build_options_stock: fn(command: String) -> BuildOptions Never! {
 }
 
 // The resolved value of row `name`.
-build_options_value: fn(options: BuildOptions, name: String) -> String Never! {
+build_options_value: fn(options: BuildOptions, name: String) -> String {
     loop choice in options.values {
-        if choice.name == name -> return choice.value
+        if choice.name == name { return choice.value.copy() }
     }
     panic("build option `{name}` is not a row of JET_BUILD_OPTIONS")
 }
 
 // The items of List row `name`'s resolved value.
-build_options_list: fn(options: BuildOptions, name: String) -> [String] Never! {
+build_options_list: fn(options: BuildOptions, name: String) -> [String] {
     build_option_items(build_options_value(options, name))
 }
 
 // The resolved `link_args`, when there are any: the `link_override` gate
 // of the package being built.
-build_options_link_override: fn(options: BuildOptions) -> BuildOptionChoice? Never! {
+build_options_link_override: fn(options: BuildOptions) -> BuildOptionChoice? {
     loop choice in options.values {
-        if choice.name == "link_args" && choice.value != "" -> return Val(choice.copy())
+        if choice.name == "link_args" && choice.value != "" { return Val(choice.copy()) }
     }
     None
 }
 
 // Whether `choice`'s value removes a runtime check (its row's `removes_check`).
-build_option_removes_check: fn(choice: BuildOptionChoice) -> Bool Never! {
+build_option_removes_check: fn(choice: BuildOptionChoice) -> Bool {
     row: build_option_row(choice.name) ?? return false
     row.removes_check.contains(choice.value)
 }
 
 // The resolved values that remove a runtime check, in table order.
-build_options_check_removals: fn(options: BuildOptions) -> [BuildOptionChoice] Never! {
-    loop choice in options.values if build_option_removes_check(choice) -> choice.copy()
+build_options_check_removals: fn(options: BuildOptions) -> [BuildOptionChoice] {
+    [loop choice in options.values if build_option_removes_check(choice) { choice.copy() }]
 }
 
 // The stderr receipt of one check removal (build_options_check_removals), the
 // `check_removal` gate `jet inspect gates` lists for the same choice.
-build_option_check_removal_note: fn(choice: BuildOptionChoice) -> String Never! {
-    place: if choice.site == "" -> "`{choice.written}`" else -> "`{choice.written}` {choice.site}"
+build_option_check_removal_note: fn(choice: BuildOptionChoice) -> String {
+    place: if choice.site == "" { "`{choice.written}`" } else { "`{choice.written}` {choice.site}" }
     "note: {place} removes {choice.name} checks from this package's code (check_removal gate)"
 }
 
 // The jet flags of `argv` that name a row, as Flag-layer choices, or the
-// refusal of a value outside its row. A level flag (`-O2`) is its value.
-build_option_flags: fn(argv: [String]) -> BuildOptionsResolved Never! {
+// refusal of a value outside its row. A level flag (`-O2`) is its value, a
+// Switch row's flag is true and its off form (`--no-small`) false, and any
+// other row's flag takes the next word as its value. The word after any
+// value flag is its value, never a flag.
+build_option_flags: fn(argv: [String]) -> BuildOptionsResolved {
     ^flags: [BuildOptionChoice]{}
-    loop argument in argv {
-        if argument == "--" -> break
-        row: build_option_flag_row(argument) ?? next
+    ^value_next: false
+    loop (index, argument) in argv {
+        if value_next {
+            value_next = false
+            skip
+        }
+        if argument == "--" { break }
+        value_next = build_option_takes_value(argument)
+        row: build_option_flag_row(argument) ?? skip
         level: row.kind == BuildOptionKind.Level
-        flag: if level -> build_option_level_flags_text(row) else -> build_option_flag(row.name)
-        bare: argument == flag && row.kind == BuildOptionKind.Bool
-        if !level && !bare && !argument.starts_with("{flag}=") {
-            return BuildOptionsResolved.Refused{code: "E2104", what: "`{flag}` needs a value", fix: "write `{flag}=<value>` with {build_option_value_hint(row)}"}
+        switch_row: build_option_switch(row)
+        flag: if level { build_option_level_flags_text(row) } else { build_option_flag(row.name) }
+        if !level && !switch_row && index + 1 >= argv.len() {
+            return BuildOptionsResolved.Refused{code: "E2104", what: "`{flag}` needs a value", fix: "write `{flag}` and then {build_option_value_hint(row)}"}
         }
         value: if {
             level -> argument.slice(1..<argument.len())
-            bare -> "true"
-            else -> argument.slice(flag.len() + 1..<argument.len())
+            switch_row -> if argument == flag { "true" } else { "false" }
+            else -> argv[index + 1].copy()  // copy: argv keeps its word.
         }
+        written: if level || switch_row { argument.copy() } else { "{flag} {value}" }  // copy: argv keeps its word.
         if !build_option_accepts(row, value) || (build_option_listed(row) && value == "") {
-            return BuildOptionsResolved.Refused{code: "E2104", what: "`{argument}` isn't a value of `{row.name}`", fix: "write `{flag}=<value>` with {build_option_value_hint(row)}"}
+            return BuildOptionsResolved.Refused{code: "E2104", what: "`{written}` isn't a value of `{row.name}`", fix: "write `{flag}` and then {build_option_value_hint(row)}"}
         }
         // Each flag of a List or Hooks row is one more item.
         if build_option_listed(row) {
             ^merged: false
             loop at in 0..<flags.len() {
-                if flags[at].name != row.name -> next
+                if flags[at].name != row.name { skip }
                 flags[at].value = "{flags[at].value}\n{value}"
-                flags[at].written = "{flags[at].written} {argument}"
+                flags[at].written = "{flags[at].written} {written}"
                 flags[at].site = ""
                 flags[at].pinned = false
                 merged = true
             }
-            if merged -> next
+            if merged { skip }
         }
         loop earlier in flags {
             if earlier.name == row.name && earlier.value != value {
-                return BuildOptionsResolved.Refused{code: "E2104", what: "`{earlier.written}` and `{argument}` disagree", fix: if level -> "pass one of {flag}" else -> "pass `{flag}` once"}
+                return BuildOptionsResolved.Refused{code: "E2104", what: "`{earlier.written}` and `{written}` disagree", fix: if level { "pass one of {flag}" } else { "pass `{flag}` once" }}
             }
         }
-        flags.push(BuildOptionChoice{name: row.name.move(), value: value, layer: BuildOptionLayer.Flag, written: argument.copy(), site: "", pinned: false})
+        flags.push(BuildOptionChoice{name: row.name.move(), value: value, layer: BuildOptionLayer.Flag, written: written, site: "", pinned: false})
     }
     BuildOptionsResolved.Resolved{options: BuildOptions{command: "", profile: "", written: flags, values: [BuildOptionChoice]{}}, notes: [String]{}}
+}
+
+// Is `word` a jet flag whose value is the next word (a Value or Repeated
+// JET_CLI_FLAGS row)?
+build_option_takes_value: fn(word: String) -> Bool {
+    loop spec in JET_CLI_FLAGS {
+        if spec.long == word { return spec.value != .Switch }
+    }
+    false
+}
+
+// Is `row` a Switch, whose flag is true and whose off form is false: a Bool
+// row with no third value (`--small`, `--no-small`).
+build_option_switch: fn(row: BuildOptionRow) -> Bool {
+    row.kind == BuildOptionKind.Bool && row.values.len() == 2
 }
 
 // Resolve `written` (layer order: profile, then code, then flags) over the
 // stock values of `command`. A flag that replaces a profile or code value
 // leaves a note; a flag against a pin with another value is E2113.
-build_options_resolve: fn(command: String, profile: String, written: [BuildOptionChoice]) -> BuildOptionsResolved Never! {
+build_options_resolve: fn(command: String, profile: String, written: [BuildOptionChoice]) -> BuildOptionsResolved {
     ^values: [BuildOptionChoice]{}
     ^notes: [String]{}
     loop row in JET_BUILD_OPTIONS {
-        stock: if command == "build" -> row.stock_build else -> row.stock_run
+        stock: if command == "build" { row.stock_build } else { row.stock_run }
         ^winner: -1
         loop (at, choice) in written {
-            if choice.name != row.name -> next
+            if choice.name != row.name { skip }
             if choice.layer == BuildOptionLayer.Flag && winner >= 0 {
                 prior: written[winner]
                 if prior.pinned && prior.value != choice.value {
@@ -904,7 +1040,7 @@ build_options_resolve: fn(command: String, profile: String, written: [BuildOptio
             }
             winner = at
         }
-        current: if winner >= 0 -> written[winner].copy() else -> BuildOptionChoice{name: row.name, value: stock, layer: BuildOptionLayer.Stock, written: "", site: "", pinned: false}
+        current: if winner >= 0 { written[winner].copy() } else { BuildOptionChoice{name: row.name, value: stock, layer: BuildOptionLayer.Stock, written: "", site: "", pinned: false} }
         // Each layer's reader refuses a value outside its row (build_option_flags,
         // a profile's fields in JetCLI Front.jet, the build session's option
         // calls); one written by any other way is refused here, so every
@@ -952,8 +1088,8 @@ build_options_resolve: fn(command: String, profile: String, written: [BuildOptio
     // The native linker takes no flags and reads `ar` archives only.
     link_args: build_option_index("link_args")
     loop word in build_option_items(values[link_args].value) {
-        if (word.starts_with("-L") || word.starts_with("-l")) && word.len() > 2 -> next
-        if !word.starts_with("-") && word.ends_with(".a") -> next
+        if (word.starts_with("-L") || word.starts_with("-l")) && word.len() > 2 { skip }
+        if !word.starts_with("-") && word.ends_with(".a") { skip }
         return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[link_args])} passes `{word}`, and the native linker takes only `-L<dir>`, `-l<name>` and `.a` archive paths", fix: "drop `{word}`, or name the library or archive it links"}
     }
     // A run, a test and `jet dev` link their image in memory, and a web build
@@ -992,50 +1128,124 @@ build_options_resolve: fn(command: String, profile: String, written: [BuildOptio
             return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[link_parts])} forces OS driver library `{parsed.part}` static, and OS drivers must load dynamically from the operating system", fix: "drop `{parsed.part}=static`, or set `{parsed.part}=dynamic`"}
         }
     }
-    BuildOptionsResolved.Resolved{options: BuildOptions{command: command, profile: profile, written: written, values: values}, notes: notes}
+    output_kind: build_option_index("output_kind")
+    if values[output_kind].value != "executable" && command != "build" {
+        return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[output_kind])} selects a build artifact kind, and `jet {command}` runs executables only", fix: "drop it, or use `jet build`"}
+    }
+    if values[output_kind].value == "dynamic_lib" {
+        return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[output_kind])} asks for a dynamic library, and Jet's native ELF emitter builds static executables, static archives, and relocatable objects only", fix: "use `output_kind: static_lib` or `output_kind: object`"}
+    }
+    if (values[output_kind].value == "static_lib" || values[output_kind].value == "object") && values[os].value == "web" {
+        return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[output_kind])} asks for a native artifact, and a web build writes a WebAssembly module", fix: "drop it, or build for a native target"}
+    }
+    output_name: build_option_index("output_name")
+    if values[output_name].value != "" && command != "build" {
+        return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[output_name])} names the artifact `jet build` writes, and `jet {command}` writes none", fix: "drop it, or use `jet build`"}
+    }
+    if values[output_name].value != "" && (values[output_name].value.contains("/") || values[output_name].value.contains("\\")) {
+        return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[output_name])} contains a path separator, and `output_name` names a file stem only", fix: "put the directory in `output_dir` and the base name in `output_name`"}
+    }
+    entry: build_option_index("entry")
+    if values[entry].value != "" && !log_filter_module(values[entry].value) {
+        return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[entry])} isn't a valid entry-point function path", fix: "write an entry function name such as `start` or `app.start`"}
+    }
+    cpu_features: build_option_index("cpu_features")
+    loop feature in build_option_items(values[cpu_features].value) {
+        if !build_option_cpu_feature_valid(values[os].value, feature) {
+            return BuildOptionsResolved.Refused{code: "E2104", what: "{build_option_place(values[cpu_features])} names unknown or incompatible CPU feature `{feature}` for `os: {values[os].value}`", fix: "use a valid target CPU feature such as `avx2`, `popcnt`, or `sse4.2`"}
+        }
+    }
+    BuildOptionsResolved.Resolved{options: BuildOptions{command: command.copy(), profile: profile.copy(), written: written.copy(), values: values}, notes: notes}
 }
 
-// Where `choice` was written, as a report quotes it: "`--os=web`" or
+// The layer name as recorded in build receipts and `jet inspect build --options`.
+build_option_layer_name: fn(layer: BuildOptionLayer) -> String {
+    if layer == {
+        .Stock -> "stock"
+        .Profile -> "profile"
+        .Code -> "build_fn"
+        .Flag -> "flag"
+    }
+}
+
+// A project or package policy rule pinning or forbidding one build option.
+// When `forbid` is true, any explicit setting of `name` is refused (E2113).
+// When `forbid` is false, `name` is pinned to `value`, and any layer setting
+// another value is refused (E2113) naming both `site` and where the option
+// was set.
+BuildOptionPolicyRule: struct {
+    name: String,
+    value: String,
+    forbid: Bool,
+    site: String,
+}
+
+BuildOptionPolicyRefusal: struct {
+    code: String,
+    what: String,
+    fix: String,
+}
+
+// Enforce project/package build-option policy rules on `options` in place.
+// A pin rule sets the pinned value when no layer wrote another, and refuses
+// any profile, `build: fn`, or CLI layer that sets a different value (E2113).
+// A forbid rule refuses any non-stock setting of the named option (E2113).
+build_options_enforce_policy: fn(options: ^BuildOptions, rules: [BuildOptionPolicyRule]) -> BuildOptionPolicyRefusal? {
+    loop rule in rules {
+        row: build_option_row(rule.name) ?? return Val(BuildOptionPolicyRefusal{code: "E2104", what: "`{rule.name}` {rule.site} isn't a build option", fix: "name a row of the build-option table in `policy.build_options`"})
+        if !rule.forbid && !build_option_accepts(row, rule.value) {
+            return Val(BuildOptionPolicyRefusal{code: "E2104", what: "`{rule.name}: {rule.value}` {rule.site} isn't a value of `{rule.name}`", fix: "write `{rule.name}:` with {build_option_profile_hint(row)} or `.Forbid`"})
+        }
+        at: build_option_index(rule.name)
+        current: options.values[at]
+        if rule.forbid {
+            if current.layer != BuildOptionLayer.Stock {
+                return Val(BuildOptionPolicyRefusal{code: "E2113", what: "`{rule.name}` is forbidden {rule.site}, so {build_option_place(current)} can't set it", fix: "remove {build_option_place(current)}, or change the rule {rule.site}"})
+            }
+            skip
+        }
+        if current.layer != BuildOptionLayer.Stock && current.value != rule.value {
+            return Val(BuildOptionPolicyRefusal{code: "E2113", what: "`{rule.name}` is pinned to `{rule.value}` {rule.site}, so {build_option_place(current)} can't change it", fix: "remove {build_option_place(current)}, or change the pin {rule.site}"})
+        }
+        if {
+            current.layer == BuildOptionLayer.Stock -> {
+                options.values[at] = BuildOptionChoice{name: "{rule.name}", value: "{rule.value}", layer: BuildOptionLayer.Profile, written: "{rule.name}: {rule.value}", site: "{rule.site}", pinned: true}
+            }
+            else -> {
+                options.values[at].pinned = true
+            }
+        }
+    }
+    None
+}
+
+// Where `choice` was written, as a report quotes it: "`--os web`" or
 // "`os: web` in profile `p` of package.jet".
-build_option_place: fn(choice: BuildOptionChoice) -> String Never! {
-    if choice.site == "" -> return "`{choice.written}`"
+build_option_place: fn(choice: BuildOptionChoice) -> String {
+    if choice.site == "" { return "`{choice.written}`" }
     "`{choice.written}` {choice.site}"
 }
 
 // The position of row `name` in JET_BUILD_OPTIONS.
-build_option_index: fn(name: String) -> Int Never! {
+build_option_index: fn(name: String) -> Int {
     loop at in 0..<JET_BUILD_OPTIONS.len() {
-        if JET_BUILD_OPTIONS[at].name == name -> return at
+        if JET_BUILD_OPTIONS[at].name == name { return at }
     }
     panic("build option `{name}` has no position in JET_BUILD_OPTIONS")
 }
 
 // `options` with the `build: fn` layer `code` placed between its profile
 // values and its flags, resolved again.
-build_options_with_code: fn(options: BuildOptions, code: [BuildOptionChoice]) -> BuildOptionsResolved Never! {
+build_options_with_code: fn(options: BuildOptions, code: [BuildOptionChoice]) -> BuildOptionsResolved {
     ^written: [BuildOptionChoice]{}
     loop choice in options.written {
-        if choice.layer == BuildOptionLayer.Profile -> written.push(choice.copy())
+        if choice.layer == BuildOptionLayer.Profile { written.push(choice.copy()) }
     }
-    loop choice in code -> written.push(choice.copy())
+    loop choice in code { written.push(choice.copy()) }
     loop choice in options.written {
-        if choice.layer == BuildOptionLayer.Flag -> written.push(choice.copy())
+        if choice.layer == BuildOptionLayer.Flag { written.push(choice.copy()) }
     }
     build_options_resolve(options.command, options.profile, written)
-}
-
-/// Whether a command may reuse work an earlier run saved instead of doing it
-/// live. The reuse covers `jet run`'s kept programs, `jet build`'s stored
-/// executables, core.build action records, the foreign C archive,
-/// provisioning and bridge caches, `jet check` receipts and `jet test`'s
-/// stored results. It is off: every run compiles, checks and tests live, and
-/// reads and writes none of those stores. The reuse code stays in place, but
-/// no flag, variable or setting reaches it until a ballot ratifies how a run
-/// opts in.
-BUILD_REUSE_SAVED_WORK: false
-
-#Test("no command reuses work an earlier run saved") {
-    assert(!BUILD_REUSE_SAVED_WORK)
 }
 
 #Test("every row's stock values are values of the row, and a written value outside its row is refused") {
@@ -1068,7 +1278,7 @@ BUILD_REUSE_SAVED_WORK: false
     assert(build_option_accepts(post_link, hooks))
     assert(!build_option_accepts(post_link, "default"))
     assert_eq(build_option_argument(post_link, hooks), "[tools.sign, tools.notarize]")
-    if build_option_flags([String]{"--post-link=tools.sign", "--post-link=tools.notarize"}) == {
+    if build_option_flags([String]{"--post-link", "tools.sign", "--post-link", "tools.notarize"}) == {
         .Resolved(given, _) -> {
             assert_eq(given.written.len(), 1)
             assert_eq(given.written[0].value, hooks)
@@ -1076,7 +1286,7 @@ BUILD_REUSE_SAVED_WORK: false
                 .Resolved(_, _) -> { panic("`jet run` took a post_link hook") }
                 .Refused(code, what, _) -> {
                     assert_eq(code, "E2104")
-                    assert(what.contains("`--post-link=tools.sign --post-link=tools.notarize` names steps"))
+                    assert(what.contains("`--post-link tools.sign --post-link tools.notarize` names steps"))
                 }
             }
             if build_options_resolve("build", "", given.written) == {
@@ -1088,12 +1298,12 @@ BUILD_REUSE_SAVED_WORK: false
         }
         .Refused(_, what, _) -> panic(what)
     }
-    if build_option_flags([String]{"--link=tools.relink"}) == {
+    if build_option_flags([String]{"--link", "tools.relink"}) == {
         .Resolved(given, _) -> {
             if build_options_resolve("run", "", given.written) == {
                 .Resolved(_, _) -> { panic("`jet run` took a link hook") }
                 .Refused(_, what, _) -> {
-                    assert(what.contains("`--link=tools.relink` names a link hook, and `jet run` links every image itself"))
+                    assert(what.contains("`--link tools.relink` names a link hook, and `jet run` links every image itself"))
                 }
             }
             if build_options_resolve("build", "", given.written) == {
@@ -1105,7 +1315,7 @@ BUILD_REUSE_SAVED_WORK: false
         }
         .Refused(_, what, _) -> panic(what)
     }
-    if build_option_flags([String]{"--link=tools.relink", "--os=web"}) == {
+    if build_option_flags([String]{"--link", "tools.relink", "--os", "web"}) == {
         .Resolved(given, _) -> {
             if build_options_resolve("build", "", given.written) == {
                 .Resolved(_, _) -> { panic("a web build took a link hook") }
@@ -1116,8 +1326,8 @@ BUILD_REUSE_SAVED_WORK: false
         }
         .Refused(_, what, _) -> panic(what)
     }
-    if build_option_flags([String]{"--link=relink"}) == {
-        .Resolved(_, _) -> { panic("`--link=relink` names no module") }
+    if build_option_flags([String]{"--link", "relink"}) == {
+        .Resolved(_, _) -> { panic("`--link relink` names no module") }
         .Refused(code, _, _) -> assert_eq(code, "E2104")
     }
 }
@@ -1125,7 +1335,7 @@ BUILD_REUSE_SAVED_WORK: false
 #Test("linkage and link_parts accept valid values and refuse impossible combinations") {
     assert_eq(build_options_value(build_options_stock("build"), "linkage"), "auto")
     assert_eq(build_options_value(build_options_stock("build"), "link_parts"), "")
-    if build_option_flags([String]{"--linkage=dynamic", "--link-parts=helper=dynamic", "--link-parts=z=static"}) == {
+    if build_option_flags([String]{"--linkage", "dynamic", "--link-parts", "helper=dynamic", "--link-parts", "z=static"}) == {
         .Resolved(given, _) -> {
             if build_options_resolve("build", "", given.written) == {
                 .Resolved(options, _) -> {
@@ -1137,7 +1347,7 @@ BUILD_REUSE_SAVED_WORK: false
         }
         .Refused(_, what, _) -> assert(false, what)
     }
-    if build_option_flags([String]{"--link-parts=GL=static"}) == {
+    if build_option_flags([String]{"--link-parts", "GL=static"}) == {
         .Resolved(given, _) -> {
             if build_options_resolve("build", "", given.written) == {
                 .Resolved(_, _) -> { assert(false, "GL=static must be refused") }
@@ -1149,11 +1359,88 @@ BUILD_REUSE_SAVED_WORK: false
         }
         .Refused(_, what, _) -> assert(false, what)
     }
-    if build_option_flags([String]{"--link-parts=badentry"}) == {
+    if build_option_flags([String]{"--link-parts", "badentry"}) == {
         .Resolved(given, _) -> {
             if build_options_resolve("build", "", given.written) == {
                 .Resolved(_, _) -> { assert(false, "malformed link_parts must be refused") }
                 .Refused(code, _, _) -> assert_eq(code, "E2104")
+            }
+        }
+        .Refused(_, what, _) -> assert(false, what)
+    }
+}
+
+#Test("Int and Size build options parse and validate cleanly") {
+    assert_eq(build_option_int("64"), Val(64))
+    assert_eq(build_option_int("1_000_000"), Val(1000000))
+    assert_eq(build_option_int("0"), None)
+    assert_eq(build_option_int("-5"), None)
+    assert_eq(build_option_size_bytes("4096"), Val(4096))
+    assert_eq(build_option_size_bytes("64KiB"), Val(65536))
+    assert_eq(build_option_size_bytes("1MiB"), Val(1048576))
+    assert_eq(build_option_size_bytes("0KiB"), None)
+    assert_eq(build_options_value(build_options_stock("build"), "polymorph_depth"), "64")
+    assert_eq(build_options_value(build_options_stock("build"), "comptime_array_limit"), "1000000")
+    assert_eq(build_options_value(build_options_stock("build"), "temp_storage"), "4096")
+    assert_eq(build_options_value(build_options_stock("build"), "type_info"), "reachable")
+    assert_eq(build_options_value(build_options_stock("build"), "output_kind"), "executable")
+    assert_eq(build_options_value(build_options_stock("build"), "diagnostic_format"), "human")
+}
+
+#Test("refused Jai option families record their laws and policy pin/forbid refuses conflicts") {
+    assert(build_option_refusal("null") != None)
+    assert(build_option_refusal("casts") != None)
+    assert(build_option_refusal("backend") != None)
+    assert(build_option_refusal("min_size") != None)
+    assert(build_option_refusal("intermediate_dir") != None)
+    if build_option_flags([String]{"--output-kind", "dynamic_lib"}) == {
+        .Resolved(given, _) -> {
+            if build_options_resolve("build", "", given.written) == {
+                .Resolved(_, _) -> assert(false, "dynamic_lib must be refused")
+                .Refused(code, what, _) -> {
+                    assert_eq(code, "E2104")
+                    assert(what.contains("dynamic library"))
+                }
+            }
+        }
+        .Refused(_, what, _) -> assert(false, what)
+    }
+    if build_option_flags([String]{"--bounds", "off"}) == {
+        .Resolved(given, _) -> {
+            if build_options_resolve("build", "", given.written) == {
+                .Resolved(options, _) -> {
+                    ^checked: options
+                    rules: [BuildOptionPolicyRule]{{name: "bounds", value: "", forbid: true, site: "in policy.build_options of package.jet"}}
+                    if build_options_enforce_policy(^checked, rules) == {
+                        .None -> assert(false, "forbidden option must be refused")
+                        .Val(refused) -> {
+                            assert_eq(refused.code, "E2113")
+                            assert(refused.what.contains("forbidden"))
+                            assert(refused.what.contains("--bounds off"))
+                        }
+                    }
+                }
+                .Refused(_, what, _) -> assert(false, what)
+            }
+        }
+        .Refused(_, what, _) -> assert(false, what)
+    }
+    if build_option_flags([String]{"-O0"}) == {
+        .Resolved(given, _) -> {
+            if build_options_resolve("build", "", given.written) == {
+                .Resolved(options, _) -> {
+                    ^checked: options
+                    rules: [BuildOptionPolicyRule]{{name: "optimize", value: "O2", forbid: false, site: "in policy.build_options of package.jet"}}
+                    if build_options_enforce_policy(^checked, rules) == {
+                        .None -> assert(false, "pinned option conflict must be refused")
+                        .Val(refused) -> {
+                            assert_eq(refused.code, "E2113")
+                            assert(refused.what.contains("pinned to `O2`"))
+                            assert(refused.what.contains("-O0"))
+                        }
+                    }
+                }
+                .Refused(_, what, _) -> assert(false, what)
             }
         }
         .Refused(_, what, _) -> assert(false, what)

@@ -14,15 +14,8 @@ Item: enum {
     Const(value: ConstDef),
     Test(value: TestDef),
     ExternRust(value: ExternRustBlock),
-    Module(value: ModuleDecl),
-    CModule(value: CModule),
-    CodeModule(value: CodeModule),
-    ErrorConv(value: ErrorConvDef),
-    Migration(value: MigrationDecl),
-    ProtocolDecl(value: ProtocolDecl),
+    Module(value: ModuleDef),
     TemplateLoop(value: ItemTemplateLoop),
-    GenericModule(value: GenericModuleDef),
-    ModuleAlias(value: ModuleAliasDef),
     MarkerDecl(value: MarkerDecl),
     FactDecl(value: FactDecl),
 }
@@ -30,7 +23,7 @@ Item: enum {
 Program: struct {
     imports: [ImportDecl],
     items: [Item],
-    script_body: [Stmt],
+    script_body: [StmtNode],
     block_spans: [Span],
     fenced_statements: [FencedStatement],
     web_target_ceiling: WebBucket?,
@@ -38,7 +31,6 @@ Program: struct {
     default_target: String?,
     html_path: String?,
     policy_declarations: [PolicyDeclaration],
-    user_policy_declarations: [UserPolicyDecl],
     applied_rules: [AppliedRuleApplication],
     rule_facts: [AppliedRuleApplication],
     // E0641: each dispatch table's authored `else` arm, so sema can point at
@@ -73,14 +65,13 @@ Program: struct {
 }
 
 // One `debug(…)` call as written. `name_start` keys it to the call's
-// name span; `text` is the argument exactly as written; `close_end` is the
-// byte after the closing `)`; `grouped` holds when the argument, put in the
-// call's place, needs parentheses to keep its meaning (an operator
-// expression that is an operand, a `#run` value or a member receiver).
+// name span, and its end is the call's CallClose row; `text` is the argument
+// exactly as written; `grouped` holds when the argument, put in the call's
+// place, needs parentheses to keep its meaning (an operator expression that
+// is an operand, a `#run` value or a member receiver).
 DebugTraceSite: struct {
     name_start: Int,
     text: String,
-    close_end: Int,
     grouped: Bool,
 }
 
@@ -97,6 +88,8 @@ ElseArmSpan: struct {
     // one-line table holds one arm and its `else`, so the cases the `else`
     // stands for take a line of their own.
     layout: ElseArmLayout?,
+    // Optional trailing `#CatchAll` marker on this `else` arm.
+    catch_all: Span?{None},
 }
 
 ElseArmLayout: struct {
@@ -123,8 +116,8 @@ FencedNames: struct {
 }
 
 NameRange: struct {
-    start: String,
-    end: String,
+    start: Name,
+    end: Name,
 }
 
 WebBucket: enum {
@@ -164,17 +157,15 @@ RuleSite: enum {
     Variant,
     Parameter,
     Test,
-    Operation,
-    Text,
+    // A match arm: `#Through` is written before the arm's head.
     Arm,
     TypeUse,
+    FunctionType,
 }
-
-// A match arm: `#Through` is written after the arm's body.
 
 ImportDecl: struct {
     kind: ImportKind,
-    alias: String,
+    alias: Name,
     alias_span: Span,
     span: Span,
     item_spans: [Span],
@@ -188,14 +179,14 @@ ImportDecl: struct {
 }
 
 ImportKind: enum {
-    File(path: String, span: Span),
-    Module(name: String, span: Span),
-    Unqualified(module_alias: String, module_alias_span: Span, items: [ImportedItem], items_span: Span, span: Span),
+    File(path: Name, span: Span),
+    Module(name: Name, span: Span),
+    Unqualified(module_alias: Name, module_alias_span: Span, items: [ImportedItem], items_span: Span, span: Span),
 }
 
 ImportedItem: struct {
-    original: String,
-    alias: String?,
+    original: Name,
+    alias: Name,
 }
 
 // One name an import declaration binds, as owned leaf projections of the
@@ -216,39 +207,42 @@ ImportBinding: struct {
 
 // The local name of one `use c: a.b` member: its alias, else the last
 // segment of its path.
-member_import_local: fn(original: String, alias: String?) -> String Never! {
-    if alias == .Val(name) -> return name
+member_import_local: fn(original: String, alias: String?) -> String {
+    if alias == .Val(name) { return name.copy() }
     parts: original.split(".").to_list()
-    parts[parts.len() - 1]
+    parts[parts.len() - 1].copy()
 }
 
 // The name a whole-module or file import binds.
-import_alias: fn(declaration: ImportDecl) -> String Never! {
-    if declaration.alias != "" -> return declaration.alias
+import_alias: fn(names: NameTable, declaration: ImportDecl) -> String {
+    if declaration.alias != name_empty() { return ast_name_text(names, declaration.alias) }
     if declaration.kind == {
         .File(path, _) -> {
-            parts: path.split("/").to_list()
-            parts[parts.len() - 1]
+            parts: ast_name_text(names, path).split("/").to_list()
+            parts[parts.len() - 1].copy()
         }
-        .Module(name, _) -> name
-        .Unqualified(module_alias, _, _, _, _) -> module_alias
+        .Module(name, _) -> ast_name_text(names, name)
+        .Unqualified(module_alias, _, _, _, _) -> ast_name_text(names, module_alias)
     }
 }
 
 // Every binding a declaration introduces, in source order. A file import binds
 // through its program, not through a name here.
-import_walk_bindings: fn(declaration: ImportDecl) -> [ImportBinding] Never! {
+import_walk_bindings: fn(names: NameTable, declaration: ImportDecl) -> [ImportBinding] {
     ^bindings: [ImportBinding]{}
     if declaration.kind == {
         .Module(name, path_span) -> {
-            alias: if declaration.alias == "" -> None else -> Val(declaration.alias)
-            bindings.push(ImportBinding{module_alias: name, original: None, local: import_alias(declaration), alias: alias, module_alias_span: path_span, item_span: None, local_span: declaration.alias_span, items_span: None, import_span: declaration.span, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub})
+            alias: if declaration.alias == name_empty() { None } else { Val(ast_name_text(names, declaration.alias)) }
+            bindings.push(ImportBinding{module_alias: ast_name_text(names, name), original: None, local: import_alias(names, declaration), alias: alias, module_alias_span: path_span, item_span: None, local_span: declaration.alias_span, items_span: None, import_span: declaration.span, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub})
         }
         .Unqualified(module_alias, module_alias_span, items, items_span, _) -> {
+            module_alias_text: ast_name_text(names, module_alias)
             loop (index, item) in items {
-                item_span: if index < declaration.item_spans.len() -> Val(declaration.item_spans[index]) else -> None
-                local_span: if index < declaration.local_spans.len() -> declaration.local_spans[index] else -> item_span ?? module_alias_span
-                bindings.push(ImportBinding{module_alias: module_alias.copy(), original: Val(item.original), local: member_import_local(item.original, item.alias), alias: item.alias, module_alias_span: module_alias_span, item_span: item_span, local_span: local_span, items_span: Val(items_span), import_span: declaration.span, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub})
+                item_span: if index < declaration.item_spans.len() { Val(declaration.item_spans[index]) } else { None }
+                local_span: if index < declaration.local_spans.len() { declaration.local_spans[index] } else { item_span ?? module_alias_span }
+                original_text: ast_name_text(names, item.original)
+                alias_text: if item.alias == name_empty() { None } else { Val(ast_name_text(names, item.alias)) }
+                bindings.push(ImportBinding{module_alias: module_alias_text.copy(), original: Val(original_text.copy()), local: member_import_local(original_text, alias_text), alias: alias_text, module_alias_span: module_alias_span, item_span: item_span, local_span: local_span, items_span: Val(items_span), import_span: declaration.span, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub})
             }
         }
         .File(_, _) -> {}
@@ -257,16 +251,7 @@ import_walk_bindings: fn(declaration: ImportDecl) -> [ImportBinding] Never! {
 }
 
 InlineVersion: struct {
-    text: String,
-    span: Span,
-}
-
-UserPolicyDecl: struct {
-    is_pub: Bool,
-    name: String,
-    name_span: Span,
-    params: [Param],
-    body: [Stmt],
+    text: Name,
     span: Span,
 }
 
@@ -296,18 +281,18 @@ EffectDecl: struct {
 // body (EffectVocabularyRow `expert`).
 EffectImpl: struct {
     span: Span,
-    irreversible: Expr?,
+    irreversible: ExprNode?,
     method_span: Span?,
     parent: NamedSpan?{None},
     decls: [EffectDecl],
-    expert: Expr?{None},
+    expert: ExprNode?{None},
     expert_span: Span?{None},
-    access: Expr?{None},
+    access: ExprNode?{None},
     access_span: Span?{None},
 }
 
 MarkerDecl: struct {
-    name: String,
+    name: Name,
     name_span: Span,
     is_pub: Bool{false},
     is_package_pub: Bool{false},
@@ -330,39 +315,98 @@ MarkerDecl: struct {
     // whose row on the same table has an equal key, which `check` takes as
     // `first`. None: `check` hears each call alone.
     pairs: Span?{None},
+    // The span of the marker struct's `wrap: fn(self, call: fn() -> R) -> R`
+    // member's name: the compiler lowers each body the marker marks into
+    // `Marker{args}.wrap(fn() -> R { body })`. None: no wrap.
+    wrap: Span?{None},
+    // The span of the marker struct's `lower: fn(self, call: CompilerCall)
+    // -> CompilerLowering?` name: each call of what the marker marks whose
+    // `lower` answers a CompilerLowering is checked as the call it names.
+    // None: every call is checked as written.
+    lower: Span?{None},
     span: Span,
 }
 
 MarkerDeclParam: struct {
-    name: String,
+    name: Name,
     name_span: Span,
     ty: Type?,
-    value: Expr?,
+    value: ExprNode?,
     variadic: Bool,
 }
 
 FactDecl: struct {
-    name: String,
+    name: Name,
     name_span: Span,
     params: [MarkerDeclParam],
     span: Span,
 }
 
-CodeModule: struct {
-    name: String,
+// A module. One declaration covers every module a source writes; the parts
+// it carries say which:
+// - a code module `name: module { … }`, or a file module `name: module;`
+//   (`body` None);
+// - a template `name: module<K: Hash, capacity: Int> { … }`: `params` holds
+//   its one comptime parameter list;
+// - an instance `name: template<Int, 64>`: `target` names the template (or
+//   another instance) and `args` its comptime arguments, in the same order;
+// - a configuration module `module workspace { … }`: `config`;
+// - a foreign library `#Import module c.zlib { … }`: `foreign`, with the
+//   library path as `name`.
+ModuleDef: struct {
+    name: Name,
     name_span: Span,
-    is_pub: Bool,
-    is_package_pub: Bool,
-    body: [Item]?,
-    imports: [ImportDecl],
-    web_target: WebBucket?,
-    instance_identity: ModuleInstanceIdentity?,
+    is_pub: Bool{false},
+    is_package_pub: Bool{false},
+    params: [GenericModuleParam]{[GenericModuleParam]{}},
+    target: Name{name_empty()},
+    target_span: Span{Span{start: 0, end: 0}},
+    args: [ModuleArg]{[ModuleArg]{}},
+    body: [Item]?{None},
+    imports: [ImportDecl]{[ImportDecl]{}},
+    config: ModuleConfig?{None},
+    foreign: ModuleForeign?{None},
+    web_target: WebBucket?{None},
+    instance_identity: ModuleInstanceIdentity?{None},
     span: Span,
+    // The `#FX(…)` written above the module, carried by every function of
+    // its body.
     cap: ModuleCap?{None},
     // The markers written above `module` and as `#X: value` lines in its
     // body, in source order. `#FX` is the cap, not a marker.
     markers: [Marker]{[Marker]{}},
+    // The written `(toolchain)` of a `priv(toolchain)` file module: only the
+    // Jet toolchain reaches it (sema_toolchain_private_module); None for any
+    // other module.
+    toolchain_span: Span?{None},
 }
+
+// A configuration module's sources, imports, members and contributions.
+ModuleConfig: struct {
+    auto_discovered: Bool,
+    sources: [SourceDecl],
+    imports: [ExprNode],
+    members: [ExprNode],
+    contributions: [Contribution],
+}
+
+// A foreign library module's binding kind and its functions.
+ModuleForeign: struct {
+    kind: CModuleKind,
+    path_span: Span,
+    functions: [ExternFn],
+}
+
+// A module with a body or a file of its own, none of the other parts.
+ast_module_is_code: fn(declared: ModuleDef) -> Bool {
+    declared.params.len() == 0 && !ast_module_is_instance(declared) && declared.config == None && declared.foreign == None
+}
+
+// A module template: it declares comptime parameters.
+ast_module_is_template: fn(declared: ModuleDef) -> Bool { declared.params.len() > 0 }
+
+// A module instance: it names the template or instance it applies.
+ast_module_is_instance: fn(declared: ModuleDef) -> Bool { declared.target != name_empty() }
 
 // A module's, a type's or a trait's `#FX(…)` cap. Its plain entries are the
 // ceiling and its `!` entries are denials: for every function inside the
@@ -372,8 +416,8 @@ CodeModule: struct {
 // function's solved row against it. `scope` is `module`, `type` or `trait`;
 // `owner` is the module's, the type's or the trait's name.
 ModuleCap: struct {
-    owner: String,
-    scope: String{"module"},
+    owner: Name,
+    scope: Name{NAME_KW_MODULE},
     entries: [EffectRowEntry],
     span: Span,
 }
@@ -397,39 +441,13 @@ ModuleInstanceApplication: struct {
 }
 
 GenericModuleParam: enum {
-    Type(name: String, name_span: Span, bound: Type?),
-    Value(name: String, name_span: Span, ty: Type),
+    Type(name: Name, name_span: Span, bound: Type?),
+    Value(name: Name, name_span: Span, ty: Type),
 }
 
 ModuleArg: enum {
     Type(ty: Type, span: Span),
-    Value(expr: Expr, span: Span),
-}
-
-GenericModuleDef: struct {
-    name: String,
-    name_span: Span,
-    is_pub: Bool,
-    is_package_pub: Bool,
-    params: [GenericModuleParam],
-    imports: [ImportDecl],
-    body: [Item],
-    span: Span,
-    // The markers written above the template. An `#FX(…)` among them is also
-    // `cap`, carried by every function of the body as for a code module.
-    markers: [Marker]{[Marker]{}},
-    cap: ModuleCap?{None},
-}
-
-ModuleAliasDef: struct {
-    name: String,
-    name_span: Span,
-    is_pub: Bool,
-    is_package_pub: Bool,
-    target: String,
-    target_span: Span,
-    args: [ModuleArg],
-    span: Span,
+    Value(expr: ExprNode, span: Span),
 }
 
 CModuleKind: enum {
@@ -437,30 +455,8 @@ CModuleKind: enum {
     Bindgen,
 }
 
-CModule: struct {
-    kind: CModuleKind,
-    lib: String,
-    path_span: Span,
-    functions: [ExternFn],
-    span: Span,
-}
-
-ModuleDecl: struct {
-    name: String,
-    name_span: Span,
-    auto_discovered: Bool,
-    sources: [SourceDecl],
-    imports: [Expr],
-    members: [Expr],
-    contributions: [Contribution],
-    span: Span,
-    // The markers written above `module` and the `#X: value` lines of its
-    // body, in source order.
-    markers: [Marker]{[Marker]{}},
-}
-
 SourceDecl: struct {
-    name: String,
+    name: Name,
     name_span: Span,
     ref_span: Span,
     span: Span,
@@ -468,14 +464,14 @@ SourceDecl: struct {
 
 Contribution: struct {
     namespace: Namespace,
-    path: String,
+    path: Name,
     path_span: Span,
     value: ContribValue,
     span: Span,
 }
 
 ContribValue: enum {
-    Expr(value: Expr),
+    Expr(value: ExprNode),
     Env(value: EnvLit),
     Image(value: ImageLit),
     Profile(value: ProfileLit),
@@ -492,10 +488,10 @@ PerfLit: struct {
 }
 
 CompileWorkloadDecl: struct {
-    name: String,
+    name: Name,
     name_span: Span,
-    target: Expr,
-    patch: Expr,
+    target: ExprNode,
+    patch: ExprNode,
     span: Span,
 }
 
@@ -510,9 +506,9 @@ BudgetDecl: struct {
 }
 
 BudgetField: struct {
-    name: String,
+    name: Name,
     name_span: Span,
-    value: Expr,
+    value: ExprNode,
     span: Span,
 }
 
@@ -523,7 +519,7 @@ EnvLit: struct {
 }
 
 ServiceEntry: struct {
-    name: String,
+    name: Name,
     name_span: Span,
     explicit_type: Span?,
     fields: [NamedExpr],
@@ -537,21 +533,21 @@ ImageLit: struct {
 }
 
 ImageField: struct {
-    name: String,
+    name: Name,
     name_span: Span,
     value: ImageFieldValue,
     span: Span,
 }
 
 ImageFromRef: enum {
-    Package(name: String),
-    Environment(name: String),
+    Package(name: Name),
+    Environment(name: Name),
 }
 
 ImageFieldValue: enum {
     From(source: ImageFromRef, span: Span),
-    Platform(os: String, arch: String, span: Span),
-    Other(value: Expr),
+    Platform(os: Name, arch: Name, span: Span),
+    Other(value: ExprNode),
 }
 
 Namespace: enum {
@@ -562,13 +558,13 @@ Namespace: enum {
 }
 
 NamedExpr: struct {
-    name: String,
+    name: Name,
     name_span: Span,
-    value: Expr,
+    value: ExprNode,
 }
 
 TypeParam: struct {
-    name: String,
+    name: Name,
     name_span: Span,
     bounds: [String],
     // Set when the declaration is a compile-time number
@@ -581,7 +577,7 @@ TypeParam: struct {
 // generic parameter whose arguments are numbers (#3505).
 PrepParam: struct {
     prep_span: Span,
-    value_type: String,
+    value_type: Name,
     value_type_span: Span,
 }
 
@@ -589,7 +585,7 @@ TraitDef: struct {
     span: Span,
     is_pub: Bool,
     is_package_pub: Bool,
-    name: String,
+    name: Name,
     name_span: Span,
     // The traits this one builds on (`T: trait: A`,
     // `T: trait: [A, B]`).
@@ -601,7 +597,7 @@ TraitDef: struct {
     methods: [TraitMethodSig],
     // The markers written above `trait` and as lines in its body.
     markers: [Marker]{[Marker]{}},
-    // `#FX(…)` above the trait, or an `#FX: (…)` line in its body.
+    // `#FX(…)` above the trait.
     cap: ModuleCap?{None},
     // The trait's laws, each `#Test name: fn(a: Self, …) { … }` in its body.
     // `jet test` runs each one as a property of every type in the package
@@ -617,26 +613,26 @@ TraitDef: struct {
 // One trait constant requirement. `ty` is written in the trait's module;
 // `default` is the value an implementation that writes none takes.
 TraitConstDecl: struct {
-    name: String,
+    name: Name,
     name_span: Span,
     ty: Type,
     ty_span: Span,
-    default: Expr?,
+    default: ExprNode?,
     span: Span,
 }
 
 // One trait constant an implementation supplies: `sides: 4`.
 ImplConstValue: struct {
-    name: String,
+    name: Name,
     name_span: Span,
-    value: Expr,
+    value: ExprNode,
     span: Span,
 }
 
 TagDef: struct {
     is_pub: Bool,
     is_package_pub: Bool,
-    name: String,
+    name: Name,
     name_span: Span,
     deny: [NamedSpan],
     from: [NamedSpan],
@@ -648,30 +644,8 @@ TagDef: struct {
     protects: NamedSpan?{None},
 }
 
-ProtocolDirection: enum {
-    ClientToServer,
-    ServerToClient,
-}
-
-ProtocolMessage: struct {
-    direction: ProtocolDirection,
-    name: String,
-    name_span: Span,
-    fields: [TypedNamedField],
-    span: Span,
-}
-
-ProtocolDecl: struct {
-    is_pub: Bool,
-    is_package_pub: Bool,
-    name: String,
-    name_span: Span,
-    messages: [ProtocolMessage],
-    span: Span,
-}
-
-// One entry of a `state { }` list: `From -> To, Other` names the moves out
-// of `From`; a bare `From` is a state with no moves.
+// One entry of a `States{ }` member's list: `From -> To, Other` names the
+// moves out of `From`; a bare `From` is a state with no moves.
 StateArrow: struct {
     from: NamedSpan,
     to: [NamedSpan],
@@ -685,46 +659,51 @@ StateGroup: struct {
     span: Span,
 }
 
-// `states` lists every entry's state in order; `arrows` keeps each entry
-// with its moves, and `groups` the named groups.
+// A `States{…}` member of a struct or enum body. The parser keeps the body
+// as written (`raw`, at `raw_span`); sema reads it with Core's `States` and
+// fills the lists, setting `lowered`. `states` lists every entry's state in
+// order; `arrows` keeps each entry with its moves, and `groups` the named
+// groups. `head_span` covers `States`; `span` the member through its `}`.
 StateDecl: struct {
-    is_pub: Bool,
-    is_package_pub: Bool,
-    type_name: String,
+    type_name: Name,
     type_name_span: Span,
-    states: [NamedSpan],
+    head_span: Span,
+    raw: String,
+    raw_span: Span,
+    states: [NamedSpan]{[NamedSpan]{}},
     arrows: [StateArrow]{[StateArrow]{}},
     groups: [StateGroup]{[StateGroup]{}},
+    lowered: Bool{false},
     span: Span,
 }
 
 DeriveBodyItem: enum {
     Item(value: Item),
-    Stmt(value: Stmt),
-    Loop(var: String, var_span: Span, source: Expr, body: [DeriveBodyItem], span: Span),
-    If(cond: Expr, cond_span: Span, then_body: [DeriveBodyItem], else_body: [DeriveBodyItem]?, span: Span),
+    Stmt(value: StmtNode),
+    Loop(var: Name, var_span: Span, source: ExprNode, body: [DeriveBodyItem], span: Span),
+    If(cond: ExprNode, cond_span: Span, then_body: [DeriveBodyItem], else_body: [DeriveBodyItem]?, span: Span),
 }
 
 // `#if cond { … } else { … }`: the template expands only the
 // chosen branch's items.
 
 ItemTemplateLoop: struct {
-    var: String,
+    var: Name,
     var_span: Span,
-    source: Expr,
+    source: ExprNode,
     body: [DeriveBodyItem],
     span: Span,
 }
 
 TraitMethodSig: struct {
-    name: String,
+    name: Name,
     name_span: Span,
-    // The method's own type parameters (`encode_hole: fn<T: Printable>(…)`).
+    // The method's own type parameters (`encode_hole: fn<T: Display>(…)`).
     type_params: [TypeParam],
     params: [Param],
     return_type: Type?,
     span: Span,
-    default_body: [Stmt]?,
+    default_body: [StmtNode]?,
     is_pure: Bool,
     declared_effects: [EffectRowEntry]?,
     return_view_provenance: ViewProvenanceMap?,
@@ -733,10 +712,13 @@ TraitMethodSig: struct {
     // The `#FX(…)` caps of the modules enclosing the trait, outermost first:
     // an impl that inherits the default body inherits them with it.
     module_caps: [ModuleCap]{[ModuleCap]{}},
+    // Source span where an effect row may be inserted or replace `->`.
+    effect_edit_span: Span?{None},
+    effect_edit_replaces_arrow: Bool{false},
 }
 
 TraitImplBlock: struct {
-    trait_name: String,
+    trait_name: Name,
     trait_span: Span,
     operator_rhs: Type?,
     operator_marker: OperatorMarker?,
@@ -744,11 +726,11 @@ TraitImplBlock: struct {
     compiler_generated: Bool,
     assoc_type_impls: [NamedType],
     constants: [ImplConstValue],
-    delegation_field: String?{None},
+    delegation_field: Name{name_empty()},
     // The block's markers: those above `impl`, then its `#X: value` lines.
     markers: [Marker]{[Marker]{}},
     // The native OS the block is gated to by `#Target(OS.…)`, as on `ImplDef`.
-    os_target: String?{None},
+    os_target: Name{name_empty()},
     // From `impl` through the block's end; None for a generated block.
     span: Span?{None},
 }
@@ -758,7 +740,7 @@ OperatorMarker: enum {
 }
 
 ExternRustBlock: struct {
-    crate_spec: String,
+    crate_spec: Name,
     crate_span: Span,
     functions: [ExternFn],
     span: Span,
@@ -766,12 +748,12 @@ ExternRustBlock: struct {
 
 ExternFn: struct {
     abi: NamedSpan?,
-    name: String,
+    name: Name,
     name_span: Span,
     params: [Param],
     return_type: Type?,
     return_type_span: Span?,
-    rust_path: String,
+    rust_path: Name,
     rust_path_span: Span,
     generated: Bool,
     callback_transport: String?,
@@ -779,24 +761,23 @@ ExternFn: struct {
     callback_identity: String?,
     effect_root: String?,
     undo: NamedSpan?,
-    close: NamedSpan?,
     span: Span,
 }
 
 TestDef: struct {
     span: Span,
-    name: String?,
-    name_expr: Expr?,
-    faults_expr: Expr?,
+    name: Name,
+    name_expr: ExprNode?,
+    faults_expr: ExprNode?,
     faults: [String],
-    expected_fail_expr: Expr?,
+    expected_fail_expr: ExprNode?,
     expected_fail: Bool,
     marker_name_span: Span,
-    name_prefix: String?,
+    name_prefix: Name,
     name_span: Span,
     params: [Param],
     fn_keyword_span: Span?,
-    body: [Stmt],
+    body: [StmtNode],
     // A property test's `#Pre(cond, msg)` clauses: a generated case that
     // fails one is rejected and does not count toward the case budget.
     pre: [ContractClause]{[ContractClause]{}},
@@ -864,10 +845,10 @@ StringMapEntry: struct {
 }
 
 InlineForeign: struct {
-    lang: String,
+    lang: Name,
     lang_span: Span,
     marker_span: Span,
-    source: String,
+    source: Name,
     source_span: Span,
 }
 
@@ -883,8 +864,8 @@ InlineAsmOutput: enum {
 }
 
 ContractClause: struct {
-    cond: Expr,
-    message_expr: Expr,
+    cond: ExprNode,
+    message_expr: ExprNode,
     message_span: Span,
     span: Span,
     // Written `#run { cond }`: each call decides the condition while
@@ -894,9 +875,9 @@ ContractClause: struct {
 }
 
 EveryArg: enum {
-    Duration(int: Int?, float: Float?, suffix: String, suffix_span: Span),
-    WallClock(text: String, text_span: Span),
-    Expression(value: Expr),
+    Duration(int: Int?, float: Float?, suffix: Name, suffix_span: Span),
+    WallClock(text: Name, text_span: Span),
+    Expression(value: ExprNode),
 }
 
 EveryMarker: struct {
@@ -911,7 +892,7 @@ EveryMarker: struct {
 StateTypeUse: struct {
     // The parameter's position, or -1 for the result.
     position: Int,
-    owner: String,
+    owner: Name,
     states: [String],
     span: Span,
 }
@@ -934,13 +915,13 @@ EveryScheduleError: enum {
 Param: struct {
     convention: AccessConvention,
     root: Bool,
-    name: String,
+    name: Name,
     name_span: Span,
     public_label: CallLabel?,
     zone: ParamZone,
     ty: Type,
     ty_span: Span,
-    default: Expr?,
+    default: ExprNode?,
     variadic: Bool,
     variadic_bound_list: [String]?,
     declared_view_from_names: [String]?,
@@ -962,31 +943,25 @@ Func: struct {
     is_pub: Bool,
     is_package_pub: Bool,
     is_comptime: Bool,
-    external_type: NamedSpan?,
-    name: String,
+    name: Name,
     name_span: Span,
     meta: MetaAttr?,
     type_params: [TypeParam],
-    head_pattern: Pattern?,
+    head_pattern: PatternNode?,
     params: [Param],
     return_type: Type?,
     return_type_span: Span?,
     return_view_provenance: ViewProvenanceMap?,
     declared_return_view_provenance: ViewProvenanceMap?,
-    gc_return: Bool,
     diverges: Bool,
-    gc_scope: Bool,
     is_unsafe: Bool,
-    unsafe_reason: String?,
+    unsafe_reason: Name,
     unsafe_span: Span?,
     is_pure: Bool,
-    scrub_tag: String?,
+    scrub_tag: Name,
     declared_effects: [EffectRowEntry]?,
-    effect_via: NamedSpan?,
     is_reactive: Bool,
     reactive_upgrades: [String],
-    is_replayable: Bool,
-    replayable_span: Span?,
     is_job: Bool,
     job_span: Span?,
     job_metadata: JobMetadata?,
@@ -1006,7 +981,13 @@ Func: struct {
     undo: NamedSpan?,
     markers: [Marker],
     compiler_generated: Bool,
-    body: [Stmt],
+    // Cold function hint: runs at most once off the program's hot path
+    // (optimized for size at O2).
+    is_cold: Bool{false},
+    // Compiler-synthesized entry thunk whose argv/env/prompt setup is exempt
+    // from user-entry effect notices.
+    toolchain_entry: Bool{false},
+    body: [StmtNode],
     // The caps of every module enclosing this function, outermost first.
     module_caps: [ModuleCap]{[ModuleCap]{}},
     // A function a marker template of another module generated: that
@@ -1027,11 +1008,18 @@ Func: struct {
     // `CompilerRejection? Err!` result and a closing `None`
     // (parser_parse_marker_check).
     marker_check: Bool{false},
+    // Where a failure contract is written after the signature: right after
+    // the result, or after the parameters (and effect row) when there is
+    // none. -1 on a function no source wrote.
+    contract_at: Int{-1},
+    effect_edit_span: Span?{None},
+    effect_edit_replaces_arrow: Bool{false},
 }
 
 // Only a concrete `App` or `App E!` return makes `run` an app entry.
-type_is_app: fn(ty: Type) -> Bool Never! {
+type_is_app: fn(ty: Type) -> Bool {
     if ty == {
+        .Never -> false
         .Named(name) -> name == "App"
         .Result(ok, _) -> ok == Type.Named{name: "App"}
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
@@ -1039,20 +1027,20 @@ type_is_app: fn(ty: Type) -> Bool Never! {
 }
 
 // The app entry `run`, searched through authored code-module bodies.
-app_entry_run_fn: fn(items: [Item]) -> Func? Never! {
+app_entry_run_fn: fn(items: [Item]) -> Func? {
     loop item in items {
         if item == {
             .Func(function) -> {
-                if function.name == "run" && function.return_type == .Val(ty) && type_is_app(ty) {
-                    return Val(function)
+                if function.name == NAME_RUN && function.return_type == .Val(ty) && type_is_app(ty) {
+                    return Val(function.copy())
                 }
             }
-            .CodeModule(module_value) -> {
-                if module_value.body == .Val(body) {
-                    if app_entry_run_fn(body) == .Val(function) -> return Val(function)
+            .Module(module_value) -> {
+                if ast_module_is_code(module_value) && module_value.body == .Val(body) {
+                    if app_entry_run_fn(body) == .Val(function) { return Val(function) }
                 }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     None
@@ -1064,7 +1052,7 @@ StructDef: struct {
     is_package_pub: Bool,
     // Minted only on the authenticated original Prelude Err declaration.
     compiler_builtin_error: Bool{false},
-    name: String,
+    name: Name,
     name_span: Span,
     type_params: [TypeParam],
     fields: [Field],
@@ -1076,8 +1064,8 @@ StructDef: struct {
     auto_derive_default: Bool,
     is_published_schema: Bool,
     published_schema_span: Span?,
-    is_single_use: Bool,
-    single_use_span: Span?,
+    is_linear: Bool,
+    linear_span: Span?,
     is_must_use: Bool,
     must_use_span: Span?,
     layout: StructLayout?,
@@ -1085,8 +1073,6 @@ StructDef: struct {
     layout_alignment_span: Span?,
     serde_markers: [Marker],
     type_markers: [Marker],
-    validate_block: [Stmt],
-    validate_span: Span?,
     // A marker type's `impl Marker { … }` block: the marker the struct declares
     // (its fields first, then the block's settings), where the block starts and
     // the span of its `expand: fn` template.
@@ -1103,13 +1089,27 @@ StructDef: struct {
     // (sema_inline_hoist_module sets it). Its `priv` fields belong to that
     // module and its children; None for a struct declared at file level.
     inline_module: Span?{None},
+    // `#loop var in source { fields... }` inside a template struct body,
+    // expanded into `fields` during template expansion.
+    field_loops: [StructFieldLoop]{[StructFieldLoop]{}},
+    // Hygienic defining module and site-local names for generated structs.
+    definition_module: String{""},
+    site_names: [String]{[String]{}},
+}
+
+StructFieldLoop: struct {
+    var: Name,
+    var_span: Span,
+    source: ExprNode,
+    fields: [Field],
+    span: Span,
 }
 
 CLICommandBinding: struct {
-    name: String,
+    name: Name,
     name_span: Span,
     markers: [Marker],
-    target: Expr,
+    target: ExprNode,
 }
 
 StructLayout: enum {
@@ -1134,16 +1134,16 @@ CEnumTag: enum {
 // width Jet integer type, or `CInt`, the C compiler's own `int`. While the
 // compiler builds, C_ENUM_TAG_COUNT stops the build naming any other case
 // TYPE_NAMES lacks.
-C_ENUM_TAG_COUNT: #run effect_vocabulary_enum_view_count("AST/Items.jet", embed_file("Items.jet"), "CEnumTag", TYPE_NAMES, "TYPE_NAMES", [String]{"CInt"})
+C_ENUM_TAG_COUNT: #run effect_vocabulary_enum_view_count("AST/Items.jet", embed_file("Items.jet"), "CEnumTag", TYPE_NAMES, "TYPE_NAMES", [String]{"CInt"})!
 
 TypeAliasDef: struct {
     is_pub: Bool,
     is_package_pub: Bool,
-    name: String,
+    name: Name,
     name_span: Span,
     type_params: [TypeParam],
-    // A computed alias (`Storage<N: Int>: Store #run { if N <= 16 -> Inline<N>
-    // else -> Heap }`) writes its bound here, the trait every choice
+    // A computed alias (`Storage<N: Int>: Store #run { if N <= 16 { Inline<N> }
+    // else { Heap } }`) writes its bound here, the trait every choice
     // implements.
     target: Type,
     target_span: Span,
@@ -1153,10 +1153,10 @@ TypeAliasDef: struct {
     choices: [TypeAliasChoice]{[TypeAliasChoice]{}},
 }
 
-// One choice of a computed alias: `if cond -> Type`, or the final
-// `else -> Type` with no condition.
+// One choice of a computed alias: `if cond { Type }`, or the final
+// `else { Type }` with no condition.
 TypeAliasChoice: struct {
-    cond: Expr?,
+    cond: ExprNode?,
     target: Type,
     target_span: Span,
 }
@@ -1166,12 +1166,11 @@ DistinctDef: struct {
     is_package_pub: Bool,
     type_markers: [Marker],
     derives: [NamedSpan],
-    // Whether the package's auto-derive default gives the type its base's
-    // codecs without a `#Codable` marker; a package denying auto_derive
-    // clears it.
+    // Whether the type takes its base's codecs without a `#Codable` marker:
+    // true for a parsed declaration, false for a compiler-built one.
     auto_derive_default: Bool,
     quantity: QuantityInfo?,
-    name: String,
+    name: Name,
     name_span: Span,
     base: Type,
     base_span: Span,
@@ -1199,7 +1198,7 @@ QuantityKind: enum {
 UnitFamilyDef: struct {
     is_pub: Bool,
     is_package_pub: Bool,
-    family: String,
+    family: Name,
     family_span: Span,
     dimension: UnitDimensionDecl?,
     resolved_dimension: Dimension?,
@@ -1211,11 +1210,11 @@ UnitFamilyDef: struct {
 
 UnitDimensionDecl: enum {
     Base(span: Span),
-    Derived(expr: Expr),
+    Derived(expr: ExprNode),
 }
 
 UnitFamilyMember: struct {
-    name: String,
+    name: Name,
     name_span: Span,
     scale: UnitRatio,
     scale_provenance: UnitScaleProvenance,
@@ -1230,20 +1229,20 @@ UnitRatio: struct {
 UnitScaleProvenance: enum {
     Rational,
     SymbolicPi(numerator: UnitRatio, denominator: UnitRatio),
-    Conventional(value: String, source: String),
-    Measured(central_value: String, standard_uncertainty: String, source: String),
+    Conventional(value: Name, source: Name),
+    Measured(central_value: Name, standard_uncertainty: Name, source: Name),
 }
 
 // The type a unit member declares: each `_`-separated segment with its first
 // character uppercased.
-unit_family_type_name: fn(member: String) -> String Never! {
+unit_family_type_name: fn(member: String) -> String {
     ^out: ""
     loop segment in member.split("_") {
         if segment.len() > 0 {
             out = "{out}{segment.slice(0, 1).to_upper()}{segment.slice(1, segment.len())}"
         }
     }
-    if out == "" -> return member.copy()
+    if out == "" { return member.copy() }
     out
 }
 
@@ -1252,34 +1251,34 @@ unit_family_type_name: fn(member: String) -> String Never! {
 // not inherit point+point arithmetic; sema adds the closed Point/Delta algebra.
 // Every generated name and derive keeps the member's span. The canonical
 // core.units Time family declares none.
-unit_family_distinct_defs: fn(family: UnitFamilyDef) -> [DistinctDef] Never! {
+unit_family_distinct_defs: fn(names_table: ^NameTable, family: UnitFamilyDef) -> [DistinctDef] {
     ^definitions: [DistinctDef]{}
-    if family.family == "Time" && family.resolved_owner == Val("core.units") -> return definitions
+    if family.family == NAME_TIME && family.resolved_owner == Val("core.units") { return definitions }
     ^affine: false
     if family.base != None {
         loop member in family.members {
-            if member.offset.numerator != 0 -> affine = true
+            if member.offset.numerator != 0 { affine = true }
         }
     }
     loop member in family.members {
-        base_name: unit_family_type_name(member.name)
-        names: if affine -> [String]{"{base_name}Point", "{base_name}Delta"} else -> [String]{base_name}
+        base_name: unit_family_type_name(ast_name_text(names_table, member.name))
+        names: if affine { [String]{"{base_name}Point", "{base_name}Delta"} } else { [String]{base_name} }
         loop (index, name) in names {
             point: affine && index == 0
-            ^derives: [NamedSpan]{NamedSpan{name: if point -> "Comparable" else -> "Numeric", span: member.name_span}}
+            ^derives: [NamedSpan]{NamedSpan{name: if point { NAME_COMPARABLE } else { NAME_NUMERIC }, span: member.name_span}}
             ^quantity: QuantityInfo?{None}
             if family.resolved_dimension == .Val(dimension) {
                 loop codec in owned_trait_codec_names() {
-                    derives.push(NamedSpan{name: codec.copy(), span: member.name_span})
+                    derives.push(NamedSpan{name: name_intern(^names_table, codec), span: member.name_span})
                 }
                 kind: if {
                     !affine -> QuantityKind.Linear
                     point -> QuantityKind.Point
                     else -> QuantityKind.Delta
                 }
-                quantity = Val(QuantityInfo{dimension: dimension, kind: kind})
+                quantity = Val(QuantityInfo{dimension: dimension.copy(), kind: kind})
             }
-            definitions.push(DistinctDef{is_pub: family.is_pub, is_package_pub: family.is_package_pub, type_markers: [Marker]{}, derives: derives, auto_derive_default: false, quantity: quantity, name: name, name_span: member.name_span, base: Type.Float, base_span: member.name_span, range: None, span: member.name_span})
+            definitions.push(DistinctDef{is_pub: family.is_pub, is_package_pub: family.is_package_pub, type_markers: [Marker]{}, derives: derives, auto_derive_default: false, quantity: quantity, name: name_intern(^names_table, name), name_span: member.name_span, base: Type.Float, base_span: member.name_span, range: None, span: member.name_span})
         }
     }
     definitions
@@ -1289,7 +1288,7 @@ EnumDef: struct {
     span: Span,
     is_pub: Bool,
     is_package_pub: Bool,
-    name: String,
+    name: Name,
     name_span: Span,
     type_params: [TypeParam],
     variants: [Variant],
@@ -1297,8 +1296,8 @@ EnumDef: struct {
     trait_impls: [TraitImplBlock],
     derives: [NamedSpan],
     auto_derive_default: Bool,
-    is_single_use: Bool,
-    single_use_span: Span?,
+    is_linear: Bool,
+    linear_span: Span?,
     is_must_use: Bool,
     must_use_span: Span?,
     serde_markers: [Marker],
@@ -1307,21 +1306,28 @@ EnumDef: struct {
     effect_impl: EffectImpl?{None},
     // The type's `#FX(…)` cap; the marker stays in `type_markers`.
     cap: ModuleCap?{None},
-    // The `state { }` list; its states are the enum's cases.
+    // The `States{ }` member; its states are the enum's cases.
     state: StateDecl?{None},
+    // Fields declared before cases and shared by every case of the enum.
+    fields: [Field]{[Field]{}},
+    // Parsed C ABI enum tag from `#Layout(c)` / `#Layout(c, U8)`, filled by the parser.
+    c_tag: CEnumTag?{None},
+    // Hygienic defining module and site-local names for generated enums.
+    definition_module: String{""},
+    site_names: [String]{[String]{}},
 }
 
 EnumGroup: struct {
-    path: String,
+    path: Name,
     name_span: Span,
 }
 
 Variant: struct {
-    name: String,
+    name: Name,
     name_span: Span,
     payload: VariantPayload,
     discriminant: Int?,
-    discriminant_expr: Expr?,
+    discriminant_expr: ExprNode?,
     serde_markers: [Marker],
 }
 
@@ -1334,7 +1340,7 @@ VariantPayload: enum {
 }
 
 VariantField: struct {
-    name: String,
+    name: Name,
     name_span: Span,
     ty: Type,
     ty_span: Span,
@@ -1342,37 +1348,42 @@ VariantField: struct {
 
 ImplDef: struct {
     span: Span,
-    type_name: String,
+    type_name: Name,
     type_span: Span,
-    trait_name: String?,
+    trait_name: Name,
     trait_span: Span?,
     operator_rhs: Type?,
     operator_marker: OperatorMarker?,
     methods: [Func],
-    delegation_field: String?,
+    delegation_field: Name,
     assoc_type_impls: [NamedType],
     constants: [ImplConstValue],
     is_generated_serde: Bool,
-    os_target: String?,
+    os_target: Name,
     // The markers written above `impl` and as lines in its body.
     markers: [Marker]{[Marker]{}},
-    // `impl Pair<T: Priced>.Describe`: the type's parameters with the bounds
+    // `impl Pair<T: Priced>.Summary`: the type's parameters with the bounds
     // under which the impl applies. Empty for an impl that always applies.
     type_params: [TypeParam]{[TypeParam]{}},
+    // Hygienic defining module and site-local names for generated impls.
+    definition_module: String{""},
+    site_names: [String]{[String]{}},
 }
 
 Field: struct {
     is_pub: Bool,
     is_package_pub: Bool,
-    name: String,
+    name: Name,
     name_span: Span,
     ty: Type,
     ty_span: Span,
     serde_markers: [Marker],
     redact: Bool,
-    computed: Expr?,
-    default: Expr?,
+    computed: ExprNode?,
+    default: ExprNode?,
     default_ct: CtValue?,
+    effect_edit_span: Span?{None},
+    effect_edit_replaces_arrow: Bool{false},
 }
 
 SerdeWireShape: enum {
@@ -1387,28 +1398,28 @@ SerdeWireShape: enum {
 }
 
 TypedField: struct {
-    name: String,
+    name: Name,
     name_span: Span,
     ty: Type,
     span: Span,
 }
 
 TypedNamedField: struct {
-    name: String,
+    name: Name,
     ty: Type,
 }
 
 NamedType: struct {
-    name: String,
+    name: Name,
     span: Span,
     ty: Type,
 }
 
 ConstDef: struct {
     span: Span,
-    name: String,
+    name: Name,
     name_span: Span,
-    value: Expr,
+    value: ExprNode,
     // `NAME: v` is public like any other top-level item; `priv(package)`
     // keeps it inside the package.
     is_pub: Bool,
@@ -1426,6 +1437,9 @@ ConstDef: struct {
     persist_span: Span?,
     mutable: Bool,
     resolved_output: ResolvedOutput?,
+    // Hygienic defining module and site-local names for generated constants.
+    definition_module: String{""},
+    site_names: [String]{[String]{}},
 }
 
 ConstAttr: enum {
@@ -1450,7 +1464,7 @@ OutputKind: enum {
     Bundle,
 
     // The variant name, as `package.jet` spells it after the dot.
-    debug_name: fn(self) -> String Never! {
+    debug_name: fn(self) -> String {
         if self == {
             .Library -> "Library"
             .Executable -> "Executable"
@@ -1492,45 +1506,19 @@ OutputParam: struct {
     ty: Type,
 }
 
-ErrorConvDef: struct {
-    from_ty: String,
-    from_span: Span,
-    to_ty: String,
-    to_span: Span,
-    body: [Stmt],
-    body_span: Span,
-    // The markers written above `impl`.
-    markers: [Marker]{[Marker]{}},
-}
-
-MigrationDecl: struct {
-    type_name: String,
-    type_span: Span,
-    ops: [MigrationOp],
-    span: Span,
-}
-
-MigrationOp: enum {
-    Rename(from: String, from_span: Span, to: String, to_span: Span),
-    Add(field: String, field_span: Span, ty: Type, ty_span: Span, default: Expr, default_span: Span, default_fn: String?),
-    Remove(field: String, field_span: Span),
-    Change(field: String, field_span: Span, from_ty: Type, from_span: Span, to_ty: Type, to_span: Span, converter: Expr?, converter_span: Span?, conv_fn: String?),
-}
-
-// A migration op is spelled with the keyword of its case in lower case;
-// MIGRATION_OP_COUNT stops the build naming any case KEYWORD_NAMES lacks.
-MIGRATION_OP_COUNT: #run effect_vocabulary_list_view_count("AST/Items.jet", effect_vocabulary_lowered(effect_vocabulary_enum_names("AST/Items.jet", embed_file("Items.jet"), "MigrationOp")), "MigrationOp", KEYWORD_NAMES, "KEYWORD_NAMES", [String]{})
-
 ParseResult: struct {
     program: Program,
     diagnostics: [Diagnostic],
+    names: NameTable{name_table_compilation()},
+    late_name_base: Int{0},
+    late_names: [String]{[String]{}},
 }
 
-ast_program: fn() -> Program Never! {
+ast_program: fn() -> Program {
     Program{
         imports: [ImportDecl]{},
         items: [Item]{},
-        script_body: [Stmt]{},
+        script_body: [StmtNode]{},
         block_spans: [Span]{},
         fenced_statements: [FencedStatement]{},
         web_target_ceiling: None,
@@ -1538,19 +1526,17 @@ ast_program: fn() -> Program Never! {
         default_target: None,
         html_path: None,
         policy_declarations: [PolicyDeclaration]{},
-        user_policy_declarations: [UserPolicyDecl]{},
         applied_rules: [AppliedRuleApplication]{},
         rule_facts: [AppliedRuleApplication]{},
     }
 }
 
-ast_func: fn(name: String, name_span: Span, span: Span) -> Func Never! {
+ast_func: fn(name: Name, name_span: Span, span: Span) -> Func {
     Func{
         span: span,
         is_pub: false,
         is_package_pub: false,
         is_comptime: false,
-        external_type: None,
         name: name,
         name_span: name_span,
         meta: None,
@@ -1561,20 +1547,15 @@ ast_func: fn(name: String, name_span: Span, span: Span) -> Func Never! {
         return_type_span: None,
         return_view_provenance: None,
         declared_return_view_provenance: None,
-        gc_return: false,
         diverges: false,
-        gc_scope: false,
         is_unsafe: false,
-        unsafe_reason: None,
+        unsafe_reason: name_empty(),
         unsafe_span: None,
         is_pure: false,
-        scrub_tag: None,
+        scrub_tag: name_empty(),
         declared_effects: None,
-        effect_via: None,
         is_reactive: false,
         reactive_upgrades: [String]{},
-        is_replayable: false,
-        replayable_span: None,
         is_job: false,
         job_span: None,
         job_metadata: None,
@@ -1594,17 +1575,17 @@ ast_func: fn(name: String, name_span: Span, span: Span) -> Func Never! {
         undo: None,
         markers: [Marker]{},
         compiler_generated: false,
-        body: [Stmt]{},
+        body: [StmtNode]{},
     }
 }
 
 /// The metadata a bare `#Job` carries: `.Dev` scope and every optional field
 /// empty. `#Job(...)` starts from the same row before binding its arguments.
-ast_job_metadata: fn() -> JobMetadata Never! {
+ast_job_metadata: fn() -> JobMetadata {
     JobMetadata{scope: JobScope.Dev, after: [String]{}, packages: [String]{}, cwd: None, inputs: [String]{}, outputs: [String]{}, skip: None, cache: JobCachePolicy.Uncached, parallel: None, limits: [StringMapEntry]{}}
 }
 
-ast_struct: fn(name: String, name_span: Span, span: Span) -> StructDef Never! {
+ast_struct: fn(name: Name, name_span: Span, span: Span) -> StructDef {
     StructDef{
         span: span,
         is_pub: false,
@@ -1621,8 +1602,8 @@ ast_struct: fn(name: String, name_span: Span, span: Span) -> StructDef Never! {
         auto_derive_default: false,
         is_published_schema: false,
         published_schema_span: None,
-        is_single_use: false,
-        single_use_span: None,
+        is_linear: false,
+        linear_span: None,
         is_must_use: false,
         must_use_span: None,
         layout: None,
@@ -1630,12 +1611,10 @@ ast_struct: fn(name: String, name_span: Span, span: Span) -> StructDef Never! {
         layout_alignment_span: None,
         serde_markers: [Marker]{},
         type_markers: [Marker]{},
-        validate_block: [Stmt]{},
-        validate_span: None,
     }
 }
 
-ast_enum: fn(name: String, name_span: Span, span: Span) -> EnumDef Never! {
+ast_enum: fn(name: Name, name_span: Span, span: Span) -> EnumDef {
     EnumDef{
         span: span,
         is_pub: false,
@@ -1648,8 +1627,8 @@ ast_enum: fn(name: String, name_span: Span, span: Span) -> EnumDef Never! {
         trait_impls: [TraitImplBlock]{},
         derives: [NamedSpan]{},
         auto_derive_default: false,
-        is_single_use: false,
-        single_use_span: None,
+        is_linear: false,
+        linear_span: None,
         is_must_use: false,
         must_use_span: None,
         serde_markers: [Marker]{},
@@ -1658,7 +1637,7 @@ ast_enum: fn(name: String, name_span: Span, span: Span) -> EnumDef Never! {
     }
 }
 
-ast_const: fn(name: String, name_span: Span, span: Span, value: Expr) -> ConstDef Never! {
+ast_const: fn(name: Name, name_span: Span, span: Span, value: ExprNode) -> ConstDef {
     ConstDef{
         span: span,
         name: name,
@@ -1680,17 +1659,12 @@ ast_const: fn(name: String, name_span: Span, span: Span, value: Expr) -> ConstDe
 }
 
 // Whether `key` (with `synthetic` = `Func.compiler_generated`) names a
-// compiler-generated source fragment function: a typed-CLI entry or parser
-// (`__jet_cli_run`, `__jet_cli_run_<binding>`, `__jet_cli_parse`,
-// `__jet_cli_parse_<binding>`), a `#CLI` projection (`__jet_cli_decode`,
-// `merge`), or a numbered-enum helper (`to_int`, `from_int`).
+// compiler-generated fragment helper (`merge`, `to_int`, `from_int`).
 //
 // Shared across Sema (E0434), JetIR (failure journeys), and CLI review so
 // generated wrappers never demand marks or appear as user journey hops while
 // embedded Core library code stays checked normally.
-ast_generated_fragment_function_key: fn(key: String, synthetic: Bool) -> Bool Never! {
-    if key.ends_with(".__jet_cli_run") || key.contains(".__jet_cli_run_") -> return true
-    if key.ends_with(".__jet_cli_parse") || key.contains(".__jet_cli_parse_") -> return true
-    if !synthetic -> return false
-    symbol_key_names(key, "__jet_cli_decode") || symbol_key_names(key, "merge") || symbol_key_names(key, "to_int") || symbol_key_names(key, "from_int")
+ast_generated_fragment_function_key: fn(key: String, synthetic: Bool) -> Bool {
+    if !synthetic { return false }
+    symbol_key_names(key, "merge") || symbol_key_names(key, "to_int") || symbol_key_names(key, "from_int")
 }

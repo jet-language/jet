@@ -70,12 +70,12 @@ SOURCE_DIRS: [String]{"Compiler", "Core", "Jetpack"}
 
 // A copy of one function: an owned clone, a lambda in it, a generic
 // instance, a foreign asm body, or the program entry's wrapper.
-COPY_SUFFIX: Regex{"(?:\.own\d+|__lambda_[0-9a-f]{{16}}|__[0-9a-f]{{16}}|__asm|__entry)$"}
+COPY_SUFFIX: Regex{(?:\.own\d+|__lambda_[0-9a-f]{16}|__[0-9a-f]{16}|__asm|__entry)$}
 
 // A function's declaration, after any attributes (`#Unsafe("why") name: fn`).
-FN_DECL: Regex{"^\s*(?:#\w+(?:\((?:\"[^\"]*\"|[^()\"])*\))?\s+)*(\w+)\s*:\s*fn\b"}
+FN_DECL: Regex{^\s*(?:#\w+(?:\((?:\"[^\"]*\"|[^()\"])*\))?\s+)*(\w+)\s*:\s*fn\b}
 
-TYPE_DECL: Regex{"^(\w+)(?:<[^>]*>)?\s*:\s*(?:struct|enum)\b"}
+TYPE_DECL: Regex{^(\w+)(?:<[^>]*>)?\s*:\s*(?:struct|enum)\b}
 
 // The workload's programs: each trace runs one in a fresh project.
 WORKLOAD: "Tools/Perf/HotText/Workload"
@@ -117,41 +117,41 @@ run: fn() -> Never Err! {
     root: files.normalize("{sys.executable()}/../../../..")
     argv: process.args()
     if argv.len() == 1 && argv[0] == "--check" {
-        print(check(root))
+        print(check(root)!)
         process.exit(0)
     }
     if argv.len() == 2 && argv[0] == "--image" {
-        print(check_image(root, files.resolve(argv[1])))
+        print(check_image(root, files.resolve(argv[1])!)!)
         process.exit(0)
     }
     ^args: [String:String]{"jet": "", "out": files.join(root, LIST), "twins": ""}
     ^i: 0
     loop i < argv.len() {
         key: argv[i].remove_prefix("--")
-        if !args.has_key(key) || i + 1 >= argv.len() -> return Err(USAGE)
-        args[key] = files.resolve(argv[i + 1])
+        if !args.has_key(key) || i + 1 >= argv.len() { return Err(USAGE) }
+        args[key] = files.resolve(argv[i + 1])!
         i += 2
     }
     jet: args["jet"]
-    if jet == "" -> return Err("--jet is required")
-    jet_bytes: files.read_bytes(jet)
+    if jet == "" { return Err("--jet is required") }
+    jet_bytes: files.read_bytes(jet)!
     pack_path: files.join(files.dirname(jet), "jet-runtime/jet_runtime.pack.o")
-    pack: function_symbols(files.read_bytes(pack_path), pack_path).map(fn(symbol) { symbol.name }).to_set()
-    symbols: function_symbols(jet_bytes, jet)
+    pack: function_symbols(files.read_bytes(pack_path)!, pack_path)!.map(fn(symbol) { symbol.name }).to_set()
+    symbols: function_symbols(jet_bytes, jet)!
     boundary: symbols.filter(fn(symbol) { pack.has(symbol.name) }).map(fn(symbol) { symbol.value }).min() ?? return Err("{jet} defines none of the runtime pack's functions")
     // `main` is the object's first function whatever the list says.
     ^addresses: [Int]{}
     ^by_address: [Int:String]{}
     loop symbol in symbols.filter(fn(symbol) { symbol.value < boundary && symbol.name != "main" }) {
-        if by_address.has_key(symbol.value) -> next
+        if by_address.has_key(symbol.value) { skip }
         addresses.push(symbol.value)
         by_address[symbol.value] = symbol.name.copy()  // copy: the map owns its names
     }
-    work: files.temp_dir("hot-text")
+    work: files.temp_dir("hot-text")!
     tracer: files.join(work.path, "fntrace")
-    process.cmd([process.env_nonempty("CC") ?? "cc", "-O2", "-o", tracer, files.join(root, "Tools/Perf/fntrace.c")]).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run_checked()
+    process.cmd([process.env_nonempty("CC") ?? "cc", "-O2", "-o", tracer.copy(), files.join(root, "Tools/Perf/fntrace.c")]).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run_checked()!
     address_file: files.join(work.path, "addresses")
-    files.write(address_file, "{addresses.map(fn(value) { fmt.hex(value, 1) }).join("\n")}\n")
+    files.write(address_file, "{addresses.map(fn(value) { fmt.hex(value, 1) }).join("\n")}\n")!
     ^traces: [Trace]{
         {file: "hello.jet", argv: [String]{"run", "hello.jet"}, dir: "", ranked: true},
         {file: "numbers.jet", argv: [String]{"run", "numbers.jet"}, dir: "", ranked: true},
@@ -164,7 +164,7 @@ run: fn() -> Never Err! {
     twins: files.join(work.path, "twins")
     if args["twins"] != "" {
         loop path in TWIN_COPIED {
-            twin_copy(files.join(args["twins"], path), files.join(twins, path))
+            twin_copy(files.join(args["twins"], path), files.join(twins, path))!
         }
         traces.push({file: "", argv: [String]{"check", TWIN_SCALING}, dir: "Tools", ranked: false})
         traces.push({file: "", argv: [String]{TWIN_SCALING, "--", "shapes"}, dir: "Tools", ranked: false})
@@ -176,53 +176,53 @@ run: fn() -> Never Err! {
     loop index in 0..<traces.len() {
         trace: traces[index]
         // Each trace has a user cache of its own, empty, and a project of its
-        // own unless it runs in the twins' copy; that one also has an empty
-        // store and names no toolchain tree, as a cold run out of tree.
+        // own unless it runs in the twins' copy; that one names no toolchain
+        // tree, as a cold run out of tree.
         entered: files.join(work.path, "{index}.entered")
         ^command: process.cmd([tracer.copy(), address_file.copy(), entered.copy(), "--", jet.copy()].concat(trace.argv)).env("XDG_CACHE_HOME", files.join(work.path, "cache-{index}"))
         if {
             trace.dir == "" -> {
                 project: files.join(work.path, "trace-{index}")
-                files.create_dir_all(project)
-                files.copy(files.join(files.join(root, WORKLOAD), trace.file), files.join(project, trace.file))
+                files.create_dir_all(project)!
+                files.copy(files.join(files.join(root, WORKLOAD), trace.file), files.join(project, trace.file))!
                 command = command.cwd(project)
             }
             else -> {
-                command = command.cwd(files.join(twins, trace.dir)).env("JET_STORE_DIR", files.join(work.path, "store-{index}")).env_remove("JET_TOOLCHAIN_ROOT").env_remove("JET_SEED")
+                command = command.cwd(files.join(twins, trace.dir)).env_remove("JET_TOOLCHAIN_ROOT").env_remove("JET_SEED")
             }
         }
-        command.stdin(.Capture).stdout(.Capture).stderr(.Inherit).run_checked()
+        command.stdin(.Capture).stdout(.Capture).stderr(.Inherit).run_checked()!
         ^traced: [String]{}
-        loop line in files.read(entered).split("\n").filter(fn(line) { line != "" }) {
-            name: by_address.get(Int.from_radix(line, 16) ?? return Err("Cannot convert 0x{line} to a BigInt")) ?? next
+        loop line in files.read(entered)!.split("\n").filter(fn(line) { line != "" }) {
+            name: by_address.get(Int.from_radix(line, 16) !! return Err("Cannot convert 0x{line} to a BigInt")) ?? skip
             traced.push(name.copy())  // copy: the map keeps its names
         }
         if trace.ranked {
             ranked.push(traced)
             // The last of the workload's runs: their functions come first.
-            if index + 1 < traces.len() && traces[index + 1].ranked -> next
+            if index + 1 < traces.len() && traces[index + 1].ranked { skip }
             loop name in ranked_names(ranked) {
                 listed.add(name.copy())  // copy: the set and the list each keep the name
                 names.push(name)
             }
-            next
+            skip
         }
         loop name in traced {
-            if listed.add(name.copy()) -> names.push(name)  // copy: the set and the list each keep the name
+            if listed.add(name.copy()) { names.push(name) }  // copy: the set and the list each keep the name
         }
     }
     // A name the sources no longer declare (the traced compiler predates a
     // rename or a removal) is left out, as the build would skip it.
-    declared: hot_text_declared(root)
+    declared: hot_text_declared(root)!
     kept: names.filter(fn(name) { hot_text_row_declared(declared, name) })
     digest: String.from_bytes_lossy(crypto.sha256(jet_bytes).hex().bytes()[0..<16])
-    twin_runs: if args["twins"] != "" -> ", then the scaling-corpora twin's cold `jet check` and run and the optimization twin's cold run" else -> ""
+    twin_runs: if args["twins"] != "" { ", then the scaling-corpora twin's cold `jet check` and run and the optimization twin's cold run" } else { "" }
     lines: [String]{
         "# Generated by `node Tools/Perf/HotText.mjs`; do not edit.",
         "# It stays committed: it records profiled runs of a built jet, which no build step repeats, and `jet build` reads it to lay out jet's text.",
         "# The {kept.len()} functions the runs of Tools/Perf/HotText/Workload's programs entered, those more runs entered first, then those a hello `jet check` and `jet build`{twin_runs} added, first entry first (jet sha256 {digest}).",
     }.concat(kept)
-    files.write(args["out"], "{lines.join("\n")}\n")
+    files.write(args["out"], "{lines.join("\n")}\n")!
     print("{args["out"]}: {kept.len()} functions, {names.len() - kept.len()} entered ones the sources no longer declare left out")
     process.exit(0)
 }
@@ -230,21 +230,21 @@ run: fn() -> Never Err! {
 // The names the workload's runs entered (`entries`: per run its entered
 // names, first entry first): those more runs entered first, then, among as
 // many, the one entered first in run order first.
-ranked_names: fn(entries: [[String]]) -> [String] Never! {
+ranked_names: fn(entries: [[String]]) -> [String] {
     ^order: [String]{}
     ^counts: [String:Int]{}
     loop names in entries {
         ^seen: Set<String>.new()
         loop name in names {
-            if !seen.add(name.copy()) -> next
+            if !seen.add(name.copy()) { skip }
             count: counts.get(name) ?? 0
-            if count == 0 -> order.push(name.copy())
+            if count == 0 { order.push(name.copy()) }
             counts[name.copy()] = count + 1
         }
     }
-    ^rows: loop (at, name) in order -> {name: name.copy(), count: counts[name], at: at}
+    ^rows: [loop (at, name) in order {name: name.copy(), count: counts[name], at: at}]
     rows.sort_by(fn(left: {name: String, count: Int, at: Int}, right: {name: String, count: Int, at: Int}) { (right.count <=> left.count).then(left.at <=> right.at) })
-    loop row in rows -> row.name.copy()
+    [loop row in rows { row.name.copy() }]
 }
 
 #Test("the workload's functions come by how many runs entered them, then by first entry") {
@@ -262,23 +262,23 @@ ranked_names: fn(entries: [[String]]) -> [String] Never! {
 // `to`.
 twin_copy: fn(from: String, to: String) Err! {
     if !files.is_dir(from) {
-        files.create_dir_all(files.dirname(to))
-        files.copy(from, to)
+        files.create_dir_all(files.dirname(to))!
+        files.copy(from, to)!
         return
     }
     loop walked in files.walk_files(from, skip: [String]{".jet"}) {
-        entry: walked ?? return Err("cannot walk {from}: {err}")
+        entry: walked !! return Err("cannot walk {from}: {err:Debug}")
         target: files.join(to, files.relative(entry.path, from))
-        files.create_dir_all(files.dirname(target))
-        files.copy(entry.path, target)
+        files.create_dir_all(files.dirname(target))!
+        files.copy(entry.path, target)!
     }
 }
 
 // `--check`: the list's rows that name no function the sources declare, as
 // the failure, else how many rows were read.
 check: fn(root: String) -> String Err! {
-    declared: hot_text_declared(root)
-    rows: files.read(files.join(root, LIST)).lines().filter(fn(line) { line != "" && !line.starts_with("#") })
+    declared: hot_text_declared(root)!
+    rows: files.read(files.join(root, LIST))!.lines().filter(fn(line) { line != "" && !line.starts_with("#") })
     stale: rows.filter(fn(row) { !hot_text_row_declared(declared, row) })
     if stale.len() > 0 {
         return Err("{LIST}: {stale.len()} of {rows.len()} rows name no function the sources declare; regenerate the list (jet Tools/Perf/HotText/run.jet -- --jet <jet>):\n{stale.join("\n")}")
@@ -290,8 +290,8 @@ check: fn(root: String) -> String Err! {
 // `jet`, as the failure when they are more than IMAGE_MISSING_PERCENT
 // percent of the rows (image_missing_over), else how many there are.
 check_image: fn(root: String, jet: String) -> String Err! {
-    names: function_symbols(files.read_bytes(jet), jet).map(fn(symbol) { symbol.name }).to_set()
-    rows: files.read(files.join(root, LIST)).lines().filter(fn(line) { line != "" && !line.starts_with("#") })
+    names: function_symbols(files.read_bytes(jet)!, jet)!.map(fn(symbol) { symbol.name }).to_set()
+    rows: files.read(files.join(root, LIST))!.lines().filter(fn(line) { line != "" && !line.starts_with("#") })
     missing: rows.filter(fn(row) { !names.has(row) })
     report: "{LIST}: {missing.len()} of {rows.len()} rows name no function of {jet}"
     if image_missing_over(missing.len(), rows.len()) {
@@ -302,7 +302,7 @@ check_image: fn(root: String, jet: String) -> String Err! {
 
 // Whether `missing` of `rows` rows are more than IMAGE_MISSING_PERCENT
 // percent of them.
-image_missing_over: fn(missing: Int, rows: Int) -> Bool Never! {
+image_missing_over: fn(missing: Int, rows: Int) -> Bool {
     missing * 100 > rows * IMAGE_MISSING_PERCENT
 }
 
@@ -338,13 +338,13 @@ HotTextDeclared: struct {
 
 hot_text_declared: fn(root: String) -> HotTextDeclared Err! {
     ^declared: HotTextDeclared{functions: Set.from([String]{}), leaves: Set.from([String]{}), modules: Set.from([String]{}), typed: Set.from([String]{})}
-    parts: hot_text_parts(files.read(files.join(root, PARTS)))
+    parts: hot_text_parts(files.read(files.join(root, PARTS))!)
     loop dir in SOURCE_DIRS {
         top: files.join(root, dir)
         loop walked in files.walk_files(top) {
-            entry: walked ?? return Err("cannot walk {top}: {err}")
-            if !entry.relative.ends_with(".jet") -> next
-            hot_text_declare(declared, hot_text_modules(dir, entry.relative, parts), files.read(files.join(top, entry.relative)))
+            entry: walked !! return Err("cannot walk {top}: {err:Debug}")
+            if !entry.relative.ends_with(".jet") { skip }
+            hot_text_declare(^declared, hot_text_modules(dir, entry.relative, parts), files.read(files.join(top, entry.relative))!)
         }
     }
     Ok(declared)
@@ -352,31 +352,31 @@ hot_text_declared: fn(root: String) -> HotTextDeclared Err! {
 
 // The private Core parts of `table` (PARTS' rows: module, owner, path, ...)
 // by their source path.
-hot_text_parts: fn(table: String) -> [String:String] Never! {
+hot_text_parts: fn(table: String) -> [String:String] {
     ^parts: [String:String]{}
     loop line in table.lines() {
-        if line == "" || line.starts_with("#") -> next
-        fields: line.split("\t").to_list()
-        if fields.len() > 2 -> parts[fields[2].copy()] = fields[0].copy()  // copy: the map owns its rows
+        if line == "" || line.starts_with("#") { skip }
+        cells: line.split("\t").to_list()
+        if cells.len() > 2 { parts[cells[2].copy()] = cells[0].copy() }  // copy: the map owns its rows
     }
     parts
 }
 
 // The module names the build may give the file at `relative` under `dir`;
 // `parts` maps a private Core part's path to its module.
-hot_text_modules: fn(dir: String, relative: String, parts: [String:String]) -> [String] Never! {
+hot_text_modules: fn(dir: String, relative: String, parts: [String:String]) -> [String] {
     stem: files.stem(relative)
-    if dir != "Core" -> return [String]{stem}
-    if parts.get("Core/{relative}") == .Val(part) -> return [String]{part}
+    if dir != "Core" { return [String]{stem} }
+    if parts.get("Core/{relative}") == .Val(part) { return [String]{part} }
     segments: relative.split("/").to_list()
     path: ["core"].concat(segments[0..<segments.len() - 1].map(fn(segment) { hot_text_snake(segment) })).join(".")
-    [String]{path, "{path}.{hot_text_snake(stem)}"}
+    [String]{path.copy(), "{path}.{hot_text_snake(stem)}"}
 }
 
 // The snake_case name of a PascalCase path segment, as the compiler names
 // Core modules (`KernelTextWidth` is `kernel_text_width`, `HTTPServer` is
 // `http_server`).
-hot_text_snake: fn(segment: String) -> String Never! {
+hot_text_snake: fn(segment: String) -> String {
     bytes: segment.bytes()
     ^out: [U8]{}
     loop index in 0..<bytes.len() {
@@ -384,30 +384,30 @@ hot_text_snake: fn(segment: String) -> String Never! {
         upper: code >= 65 && code <= 90
         if upper && index > 0 {
             previous: Int{bytes[index - 1]}
-            following: if index + 1 < bytes.len() -> (Int{bytes[index + 1]}) else -> 0
+            following: if index + 1 < bytes.len() { (Int{bytes[index + 1]}) } else { 0 }
             acronym_end: previous >= 65 && previous <= 90 && following >= 97 && following <= 122
             if acronym_end || (previous >= 97 && previous <= 122) || (previous >= 48 && previous <= 57) {
                 out.push(U8{95})
             }
         }
-        out.push(if upper -> U8{code + 32} else -> bytes[index])
+        out.push(if upper { U8{code + 32} } else { bytes[index] })
     }
     String.from_bytes_lossy(out)
 }
 
 // Adds what `text`, the source of a file the build names by `modules`,
 // declares.
-hot_text_declare: fn(declared: ^HotTextDeclared, modules: [String], text: String) Never! {
-    loop prefix in modules -> declared.modules.add(prefix.copy())  // copy: the set owns its names
+hot_text_declare: fn(declared: ^HotTextDeclared, modules: [String], text: String) {
+    loop prefix in modules { declared.modules.add(prefix.copy()) }  // copy: the set owns its names
     loop line in text.lines() {
         if FN_DECL.match(line) == .Val(found) {
-            name: found.group(1) ?? next
+            name: found.group(1) ?? skip
             loop prefix in modules {
                 declared.functions.add("{prefix}.{name}")
                 declared.leaves.add("{prefix}_{name}".replace(".", "_"))
             }
         } else if TYPE_DECL.is_match(line) {
-            loop prefix in modules -> declared.typed.add(prefix.copy())
+            loop prefix in modules { declared.typed.add(prefix.copy()) }
         }
     }
 }
@@ -419,12 +419,12 @@ hot_text_declare: fn(declared: ^HotTextDeclared, modules: [String], text: String
 // source to check. The build also makes a module's failure conversions
 // (`<module>.errconv_<Source>_to_<Target>`), a typed module's derived order
 // and equality and its computed-field getters (`<module>.__computed_<field>`).
-hot_text_row_declared: fn(declared: HotTextDeclared, row: String) -> Bool Never! {
+hot_text_row_declared: fn(declared: HotTextDeclared, row: String) -> Bool {
     leaf: row.ends_with("__asm")
     ^name: row.copy()
-    loop COPY_SUFFIX.is_match(name) -> name = COPY_SUFFIX.replace_first(name, "")
-    if name.starts_with("jet_ir_") || declared.functions.has(name) -> return true
-    if leaf && (name.starts_with("jet_") || declared.leaves.has(name)) -> return true
+    loop COPY_SUFFIX.is_match(name) { name = COPY_SUFFIX.replace_first(name, "") }
+    if name.starts_with("jet_ir_") || declared.functions.has(name) { return true }
+    if leaf && (name.starts_with("jet_") || declared.leaves.has(name)) { return true }
     if declared.modules.has(name.split(".errconv_").to_list()[0]) && name.contains(".errconv_") {
         return true
     }
@@ -437,11 +437,11 @@ hot_text_row_declared: fn(declared: HotTextDeclared, row: String) -> Bool Never!
 #Test("a row names a declared function, a copy of one, or a build-made helper") {
     ^declared: HotTextDeclared{functions: Set.from([String]{}), leaves: Set.from([String]{}), modules: Set.from([String]{}), typed: Set.from([String]{})}
     parts: hot_text_parts("# module\towner\tpath\n__core_crypto_md\tcore.crypto\tCore/Crypto/MD.jet\t__core_crypto_md\t\t\n")
-    hot_text_declare(declared, hot_text_modules("Compiler", "JetCLI/Source/CLI/Host.jet", parts), "jet_cli_run: fn() {{\n    open: fn(self) -> Int {{ 1 }}\n}}\nRow: struct {{\n}}\n#Unsafe(\"the caller owns `n()` bytes\") put_text: fn(at: Int) -> Int {{ at }}\n")
-    hot_text_declare(declared, hot_text_modules("Compiler", "JetCLI/Source/CLI/Plain.jet", parts), "plain: fn() -> Int {{ 1 }}\n")
-    hot_text_declare(declared, hot_text_modules("Core", "Files/Files.jet", parts), "is_dir: fn(path: String) -> Bool {{ false }}\n")
-    hot_text_declare(declared, hot_text_modules("Core", "Text/Runtime/KernelTextWidth.jet", parts), "decode_scalars: fn(text: String) -> [Int] {{ [] }}\n")
-    hot_text_declare(declared, hot_text_modules("Core", "Crypto/MD.jet", parts), "start: fn() -> Int {{ 0 }}\n")
+    hot_text_declare(^declared, hot_text_modules("Compiler", "JetCLI/Source/CLI/Host.jet", parts), "jet_cli_run: fn() {{\n    open: fn(self) -> Int {{ 1 }}\n}}\nRow: struct {{\n}}\n#Unsafe(\"the caller owns `n()` bytes\") put_text: fn(at: Int) -> Int {{ at }}\n")
+    hot_text_declare(^declared, hot_text_modules("Compiler", "JetCLI/Source/CLI/Plain.jet", parts), "plain: fn() -> Int {{ 1 }}\n")
+    hot_text_declare(^declared, hot_text_modules("Core", "Files/Files.jet", parts), "is_dir: fn(path: String) -> Bool {{ false }}\n")
+    hot_text_declare(^declared, hot_text_modules("Core", "Text/Runtime/KernelTextWidth.jet", parts), "decode_scalars: fn(text: String) -> [Int] {{ [] }}\n")
+    hot_text_declare(^declared, hot_text_modules("Core", "Crypto/MD.jet", parts), "start: fn() -> Int {{ 0 }}\n")
     assert(hot_text_row_declared(declared, "Host.jet_cli_run"))
     assert(hot_text_row_declared(declared, "Host.open"))
     assert(hot_text_row_declared(declared, "Host.put_text"))
@@ -476,24 +476,24 @@ hot_text_row_declared: fn(declared: HotTextDeclared, row: String) -> Bool Never!
 
 // The little-endian `format` fields of the ELF file `bytes` at `at`.
 fields: fn(bytes: [U8], at: Int, format: String, path: String) -> [Int] Err! {
-    width: binary.calcsize(format) ?? 0
-    Ok(binary.unpack(format, collections.slice_clamped(bytes, at, at + width)) ?? return Err("{path}: not an ELF file, or one cut short"))
+    width: binary.calcsize(format) !! 0
+    Ok(binary.unpack(format, collections.slice_clamped(bytes, at, at + width)) !! return Err("{path}: not an ELF file, or one cut short"))
 }
 
 // Every sized FUNC symbol of the ELF file `bytes`, in symbol-table order.
 function_symbols: fn(bytes: [U8], path: String) -> [Symbol] Err! {
     // e_shoff, then e_shnum.
-    header: fields(bytes, 40, "<Q12xH", path)
+    header: fields(bytes, 40, "<Q12xH", path)!
     ^symbols: [Symbol]{}
     loop k in 0..<header[1] {
         // sh_type, sh_offset, sh_size and sh_link.
-        table: fields(bytes, header[0] + 64 * k, "<4xI16xQQI", path)
-        if table[0] != 2 -> next
-        strings: fields(bytes, header[0] + 64 * table[3], "<24xQ", path)
+        table: fields(bytes, header[0] + 64 * k, "<4xI16xQQI", path)!
+        if table[0] != 2 { skip }
+        strings: fields(bytes, header[0] + 64 * table[3], "<24xQ", path)!
         loop entry in 0..<(table[2] + 23) /% 24 {
             // st_name, st_info, st_value and st_size.
-            symbol: fields(bytes, table[1] + 24 * entry, "<IB3xQQ", path)
-            if symbol[1] & 15 != 2 || symbol[3] == 0 -> next
+            symbol: fields(bytes, table[1] + 24 * entry, "<IB3xQQ", path)!
+            if symbol[1] & 15 != 2 || symbol[3] == 0 { skip }
             symbols.push(Symbol{value: symbol[2], name: c_string(bytes, strings[0] + symbol[0])})
         }
     }
@@ -501,8 +501,8 @@ function_symbols: fn(bytes: [U8], path: String) -> [Symbol] Err! {
 }
 
 // The NUL-ended text at `start` of `bytes`; none past their end.
-c_string: fn(bytes: [U8], start: Int) -> String Never! {
+c_string: fn(bytes: [U8], start: Int) -> String {
     ^end: min(start, bytes.len())
-    loop end < bytes.len() && bytes[end] != 0 -> end += 1
+    loop end < bytes.len() && bytes[end] != 0 { end += 1 }
     String.from_bytes_lossy(bytes[min(start, end)..<end])
 }

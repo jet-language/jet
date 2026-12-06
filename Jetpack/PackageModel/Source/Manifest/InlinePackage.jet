@@ -4,9 +4,7 @@
 // endings stay, so later compiler diagnostics still point at the user's file.
 use {
     jetpack_foundation.[
-        BLOCK_COMMENT_OPEN,
         BUILD_ENTRY_FN,
-        COMMENT_PREFIX,
         INLINE_PACKAGE_DECL,
         MANIFEST_BLOCK_AUTHORITY,
         MANIFEST_BLOCK_BOUNDARIES,
@@ -14,33 +12,34 @@ use {
         MANIFEST_BLOCK_EFFECTS,
         MANIFEST_BLOCK_GRANTS,
         MANIFEST_BLOCK_POLICY,
+        MANIFEST_FIELD_CORE,
         MANIFEST_FIELD_NAME,
         MANIFEST_FIELD_VERSION,
     ]
-    jet_foundation.[Diagnostic, Span]
+    jet_foundation.[BLOCK_COMMENT_OPEN, COMMENT_PREFIX, Diagnostic, Span]
 }
 
 // The manifest blocks masked out of `package.jet` before looking for `build: fn`.
 PKG_MANIFEST_BLOCKS: #run { [String]{"deps", "packages", "services", "outputs", "environments", "defaults", "settings", "commands", "layers", MANIFEST_BLOCK_BUILD, "test", "suites", MANIFEST_BLOCK_EFFECTS, MANIFEST_BLOCK_GRANTS, MANIFEST_BLOCK_AUTHORITY, MANIFEST_BLOCK_POLICY, MANIFEST_BLOCK_BOUNDARIES, "dev_deps", "patch", "workspace"} }
 
-// Bare top-level identity/metadata fields with no `{ … }` body.
-PKG_MANIFEST_SCALAR_FIELDS: #run { [String]{MANIFEST_FIELD_NAME, MANIFEST_FIELD_VERSION, "jet", "source", "edition", "description", "license", "repository", "target", "runtime", "allocator", "log", "members", "configs"} }
+// Bare top-level identity/metadata/list fields with no `{ … }` body.
+PKG_MANIFEST_SCALAR_FIELDS: #run { [String]{MANIFEST_FIELD_NAME, MANIFEST_FIELD_VERSION, "jet", MANIFEST_FIELD_CORE, "source", "edition", "description", "license", "repository", "target", "runtime", "allocator", "log", "members", "configs", "layers"} }
 
 // The Jet declarations beside the manifest blocks in `package.jet`, with every
 // manifest block and package marker blanked, or None when no top-level
 // `build: fn` remains.
-pkg_build_entry_source: fn(text: String) -> String? Never! {
+pkg_build_entry_source: fn(text: String) -> String? {
     ^masked: text.bytes()
-    pkg_mask_manifest_blocks(text.bytes(), masked)
+    pkg_mask_manifest_blocks(text.bytes(), ^masked)
     if pkg_package_markers(text) == .Ok(markers) {
-        loop marker in markers -> pkg_blank_range(masked, marker.start, marker.end)
+        loop marker in markers { pkg_blank_range(^masked, marker.start, marker.end) }
     }
-    source: String.from_bytes(masked) ?? return None
-    if !pkg_has_top_level_build_function(source.bytes()) -> return None
+    source: String.from_bytes(masked) !! return None
+    if !pkg_has_top_level_build_function(source.bytes()) { return None }
     Val(source)
 }
 
-pkg_mask_manifest_blocks: fn(bytes: [U8], masked: ^[U8]) Never! {
+pkg_mask_manifest_blocks: fn(bytes: [U8], masked: ^[U8]) {
     ^i: 0
     ^brace_depth: 0
     ^bracket_depth: 0
@@ -57,48 +56,48 @@ pkg_mask_manifest_blocks: fn(bytes: [U8], masked: ^[U8]) Never! {
                 else -> {}
             }
             i += 1
-            next
+            skip
         }
         if code == 34 {
             in_string = true
             i += 1
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 47 {
             i += 2
-            loop i < bytes.len() && (Int{bytes[i]}) != 10 -> i += 1
-            next
+            loop i < bytes.len() && (Int{bytes[i]}) != 10 { i += 1 }
+            skip
         }
         if brace_depth == 0 && bracket_depth == 0 && paren_depth == 0 {
             if pkg_manifest_block_start(bytes, i) == .Val(block) {
                 if pkg_balanced_block_end(bytes, block.end) == .Val(end) {
-                    pkg_blank_range(masked, block.start, end)
+                    pkg_blank_range(^masked, block.start, end)
                     i = end
-                    next
+                    skip
                 }
             }
             if pkg_manifest_scalar_start(bytes, i) == .Val(scalar) {
-                pkg_blank_range(masked, scalar.start, scalar.end)
+                pkg_blank_range(^masked, scalar.start, scalar.end)
                 i = scalar.end
-                next
+                skip
             }
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 42 {
             i = pkg_skip_block_comment(bytes, i)
-            next
+            skip
         }
         if code == {
             123 -> brace_depth += 1
             125 -> {
-                if brace_depth > 0 -> brace_depth -= 1
+                if brace_depth > 0 { brace_depth -= 1 }
             }
             91 -> bracket_depth += 1
             93 -> {
-                if bracket_depth > 0 -> bracket_depth -= 1
+                if bracket_depth > 0 { bracket_depth -= 1 }
             }
             40 -> paren_depth += 1
             41 -> {
-                if paren_depth > 0 -> paren_depth -= 1
+                if paren_depth > 0 { paren_depth -= 1 }
             }
             else -> {}
         }
@@ -106,50 +105,50 @@ pkg_mask_manifest_blocks: fn(bytes: [U8], masked: ^[U8]) Never! {
     }
 }
 
-pkg_is_ascii_space_code: fn(code: Int) -> Bool Never! {
+pkg_is_ascii_space_code: fn(code: Int) -> Bool {
     code == 32 || code == 9 || code == 10 || code == 12 || code == 13
 }
 
-pkg_skip_ascii_space: fn(bytes: [U8], at: Int) -> Int Never! {
+pkg_skip_ascii_space: fn(bytes: [U8], at: Int) -> Int {
     ^cursor: at
-    loop pkg_is_ascii_space_code(pkg_bytes_code(bytes, cursor)) -> cursor += 1
+    loop pkg_is_ascii_space_code(pkg_bytes_code(bytes, cursor)) { cursor += 1 }
     cursor
 }
 
 // A whole-word `key` at `at`, not preceded or followed by an identifier byte.
-pkg_key_at: fn(bytes: [U8], at: Int, key: String) -> Int? Never! {
+pkg_key_at: fn(bytes: [U8], at: Int, key: String) -> Int? {
     word: key.bytes()
-    if !pkg_bytes_starts_with(bytes, at, word) -> return None
+    if !pkg_bytes_starts_with(bytes, at, word) { return None }
     end: at + word.len()
-    if at > 0 && pkg_bytes_is_word(Int{bytes[at - 1]}) -> return None
-    if end < bytes.len() && pkg_bytes_is_word(Int{bytes[end]}) -> return None
+    if at > 0 && pkg_bytes_is_word(Int{bytes[at - 1]}) { return None }
+    if end < bytes.len() && pkg_bytes_is_word(Int{bytes[end]}) { return None }
     Val(end)
 }
 
 // `key:` (optionally `.`) followed by `{`: the key start and the brace.
-pkg_manifest_block_start: fn(bytes: [U8], at: Int) -> EditSpan? Never! {
+pkg_manifest_block_start: fn(bytes: [U8], at: Int) -> EditSpan? {
     loop key in PKG_MANIFEST_BLOCKS {
-        end: pkg_key_at(bytes, at, key) ?? next
+        end: pkg_key_at(bytes, at, key) ?? skip
         ^cursor: pkg_skip_ascii_space(bytes, end)
-        if pkg_bytes_code(bytes, cursor) != 58 -> next
+        if pkg_bytes_code(bytes, cursor) != 58 { skip }
         cursor = pkg_skip_ascii_space(bytes, cursor + 1)
-        if pkg_bytes_code(bytes, cursor) == 46 -> cursor = pkg_skip_ascii_space(bytes, cursor + 1)
-        if pkg_bytes_code(bytes, cursor) == 123 -> return Val(EditSpan{start: at, end: cursor})
+        if pkg_bytes_code(bytes, cursor) == 46 { cursor = pkg_skip_ascii_space(bytes, cursor + 1) }
+        if pkg_bytes_code(bytes, cursor) == 123 { return Val(EditSpan{start: at, end: cursor}) }
     }
     None
 }
 
 // A bare `field: value` entry: its start and the next top-level `,`/newline.
-pkg_manifest_scalar_start: fn(bytes: [U8], at: Int) -> EditSpan? Never! {
+pkg_manifest_scalar_start: fn(bytes: [U8], at: Int) -> EditSpan? {
     loop key in PKG_MANIFEST_SCALAR_FIELDS {
-        end: pkg_key_at(bytes, at, key) ?? next
+        end: pkg_key_at(bytes, at, key) ?? skip
         cursor: pkg_skip_ascii_space(bytes, end)
-        if pkg_bytes_code(bytes, cursor) != 58 -> next
+        if pkg_bytes_code(bytes, cursor) != 58 { skip }
         value_start: pkg_skip_ascii_space(bytes, cursor + 1)
         peek: pkg_bytes_code(bytes, value_start)
-        if peek == 123 -> next
+        if peek == 123 { skip }
         if peek == 46 && pkg_bytes_code(bytes, pkg_skip_ascii_space(bytes, value_start + 1)) == 123 {
-            next
+            skip
         }
         ^i: value_start
         ^depth: 0
@@ -165,14 +164,14 @@ pkg_manifest_scalar_start: fn(bytes: [U8], at: Int) -> EditSpan? Never! {
                     else -> {}
                 }
                 i += 1
-                next
+                skip
             }
             if code == {
                 34 -> quoted = true
                 123 | 91 | 40 -> depth += 1
                 125 | 93 | 41 -> depth -= 1
                 44 | 10 -> {
-                    if depth == 0 -> return Val(EditSpan{start: at, end: i})
+                    if depth == 0 { return Val(EditSpan{start: at, end: i}) }
                 }
                 else -> {}
             }
@@ -185,7 +184,7 @@ pkg_manifest_scalar_start: fn(bytes: [U8], at: Int) -> EditSpan? Never! {
 
 // The byte after the `}` matching the `{` at `open`, skipping strings
 // (including `"""` and `'…'`) and comments.
-pkg_balanced_block_end: fn(bytes: [U8], open: Int) -> Int? Never! {
+pkg_balanced_block_end: fn(bytes: [U8], open: Int) -> Int? {
     ^depth: 0
     ^i: open
     ^quote: -1
@@ -195,18 +194,18 @@ pkg_balanced_block_end: fn(bytes: [U8], open: Int) -> Int? Never! {
         if quote >= 0 {
             if code == 92 {
                 i += 2
-                next
+                skip
             }
             if triple {
                 if pkg_bytes_starts_with(bytes, i, "\"\"\"".bytes()) {
                     quote = -1
                     triple = false
                     i += 3
-                    next
+                    skip
                 }
             } else if code == quote { quote = -1 }
             i += 1
-            next
+            skip
         }
         if code == 34 {
             quote = 34
@@ -214,26 +213,26 @@ pkg_balanced_block_end: fn(bytes: [U8], open: Int) -> Int? Never! {
                 triple = true
                 i += 3
             } else { i += 1 }
-            next
+            skip
         }
         if code == 39 {
             quote = 39
             i += 1
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 47 {
             i += 2
-            loop i < bytes.len() && (Int{bytes[i]}) != 10 -> i += 1
-            next
+            loop i < bytes.len() && (Int{bytes[i]}) != 10 { i += 1 }
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 42 {
             i = pkg_skip_block_comment(bytes, i)
-            next
+            skip
         }
-        if code == 123 -> depth += 1 else if code == 125 {
-            if depth == 0 -> return None
+        if code == 123 { depth += 1 } else if code == 125 {
+            if depth == 0 { return None }
             depth -= 1
-            if depth == 0 -> return Val(i + 1)
+            if depth == 0 { return Val(i + 1) }
         }
         i += 1
     }
@@ -241,15 +240,15 @@ pkg_balanced_block_end: fn(bytes: [U8], open: Int) -> Int? Never! {
 }
 
 // Blank `[start, end)` with spaces, keeping CR and LF.
-pkg_blank_range: fn(masked: ^[U8], start: Int, end: Int) Never! {
-    limit: if end < masked.len() -> end else -> masked.len()
+pkg_blank_range: fn(masked: ^[U8], start: Int, end: Int) {
+    limit: if end < masked.len() { end } else { masked.len() }
     loop index in start..<limit {
         code: Int{masked[index]}
-        if code != 10 && code != 13 -> masked[index] = U8{32}
+        if code != 10 && code != 13 { masked[index] = U8{32} }
     }
 }
 
-pkg_has_top_level_build_function: fn(bytes: [U8]) -> Bool Never! {
+pkg_has_top_level_build_function: fn(bytes: [U8]) -> Bool {
     ^i: 0
     ^depth: 0
     ^in_string: false
@@ -264,25 +263,25 @@ pkg_has_top_level_build_function: fn(bytes: [U8]) -> Bool Never! {
                 else -> {}
             }
             i += 1
-            next
+            skip
         }
         if code == 34 {
             in_string = true
             i += 1
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 47 {
             i += 2
-            loop i < bytes.len() && (Int{bytes[i]}) != 10 -> i += 1
-            next
+            loop i < bytes.len() && (Int{bytes[i]}) != 10 { i += 1 }
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 42 {
             i = pkg_skip_block_comment(bytes, i)
-            next
+            skip
         }
         if depth == 0 && pkg_key_at(bytes, i, "fn") != None {
             cursor: pkg_skip_ascii_space(bytes, i + 2)
-            if pkg_key_at(bytes, cursor, BUILD_ENTRY_FN) != None -> return true
+            if pkg_key_at(bytes, cursor, BUILD_ENTRY_FN) != None { return true }
         }
         // `build: fn(…)`, the colon spelling of the build function.
         if depth == 0 && pkg_key_at(bytes, i, BUILD_ENTRY_FN) != None {
@@ -291,14 +290,14 @@ pkg_has_top_level_build_function: fn(bytes: [U8]) -> Bool Never! {
                 return true
             }
         }
-        if code == 123 -> depth += 1 else if code == 125 && depth > 0 -> depth -= 1
+        if code == 123 { depth += 1 } else if code == 125 && depth > 0 { depth -= 1 }
         i += 1
     }
     false
 }
 
 // The offset just past the nested `/* … */` comment opening at `start`.
-pkg_skip_block_comment: fn(bytes: [U8], start: Int) -> Int Never! {
+pkg_skip_block_comment: fn(bytes: [U8], start: Int) -> Int {
     ^depth: 1
     ^i: start + 2
     loop i < bytes.len() {
@@ -308,7 +307,7 @@ pkg_skip_block_comment: fn(bytes: [U8], start: Int) -> Int Never! {
         } else if (Int{bytes[i]}) == 42 && pkg_bytes_code(bytes, i + 1) == 47 {
             depth -= 1
             i += 2
-            if depth == 0 -> return i
+            if depth == 0 { return i }
         } else { i += 1 }
     }
     bytes.len()
@@ -325,20 +324,20 @@ InlinePackageBlock: struct {
     close_span: Span,
 
     // The exact package body from the original source.
-    body: fn(self, source: String) -> String Never! {
+    body: fn(self, source: String) -> String {
         pkg_binder_slice(source, self.body_span.start, self.body_span.end)
     }
 
     // The exact source carrier from the original source.
-    source: fn(self, source: String) -> String Never! {
+    source: fn(self, source: String) -> String {
         pkg_binder_slice(source, self.span.start, self.span.end)
     }
 
     // The source with the carrier blanked, every offset and line ending kept.
-    mask_source: fn(self, source: String) -> String Never! {
+    mask_source: fn(self, source: String) -> String {
         ^masked: source.bytes()
-        pkg_blank_range(masked, self.span.start, self.span.end)
-        String.from_bytes(masked) ?? source
+        pkg_blank_range(^masked, self.span.start, self.span.end)
+        String.from_bytes(masked) !! source.copy()
     }
 }
 
@@ -357,7 +356,7 @@ InlinePackageError: enum {
     // A structural shape that cannot be masked safely.
 
     // The registered diagnostic for this structural failure.
-    diagnostic: fn(self) -> Diagnostic Never! {
+    diagnostic: fn(self) -> Diagnostic {
         if self == {
             .NotFirst(span) -> pkg_manifest_diagnostic_from_row("E1360", [ManifestEntry]{}, Val(span))
             .Duplicate(_, duplicate) -> pkg_manifest_diagnostic_from_row("E1361", [ManifestEntry]{}, Val(duplicate))
@@ -366,7 +365,7 @@ InlinePackageError: enum {
         }
     }
 
-    message: fn(self) -> String Never! {
+    message: fn(self) -> String {
         if self == {
             .NotFirst(_) -> "the inline Package declaration must be first"
             .Duplicate(_, _) -> "only one inline Package declaration is allowed"
@@ -410,16 +409,16 @@ MaskedInlineSource: struct {
 }
 
 pkg_mask_inline_package_source: fn(source: String) -> MaskedInlineSource InlinePackageError! {
-    block: pkg_extract_inline_package(source)
+    block: pkg_extract_inline_package(source)!
     masked: if block == {
         .Val(found) -> found.mask_source(source)
-        .None -> source
+        .None -> source.copy()
     }
     Ok(MaskedInlineSource{source: masked, block: block})
 }
 
-pkg_inline_package_block: fn(keyword: Int, open: Int, end: Int) -> InlinePackageBlock Never! {
-    close: if end > 0 -> end - 1 else -> 0
+pkg_inline_package_block: fn(keyword: Int, open: Int, end: Int) -> InlinePackageBlock {
+    close: if end > 0 { end - 1 } else { 0 }
     InlinePackageBlock{
         span: Span{start: keyword, end: end},
         keyword_span: Span{start: keyword, end: keyword + INLINE_PACKAGE_DECL.bytes().len()},
@@ -431,17 +430,17 @@ pkg_inline_package_block: fn(keyword: Int, open: Int, end: Int) -> InlinePackage
 
 // `package` at `at`, then trivia, an optional `:` and trivia, then `{`: the
 // keyword and the brace.
-pkg_inline_package_start: fn(bytes: [U8], at: Int) -> EditSpan? Never! {
+pkg_inline_package_start: fn(bytes: [U8], at: Int) -> EditSpan? {
     end: pkg_key_at(bytes, at, INLINE_PACKAGE_DECL) ?? return None
     ^cursor: pkg_skip_inline_trivia(bytes, end)
     if pkg_bytes_code(bytes, cursor) == 58 && pkg_bytes_code(bytes, cursor + 1) != 58 && pkg_bytes_code(bytes, cursor + 1) != 61 {
         cursor = pkg_skip_inline_trivia(bytes, cursor + 1)
     }
-    if pkg_bytes_code(bytes, cursor) != 123 -> return None
+    if pkg_bytes_code(bytes, cursor) != 123 { return None }
     Val(EditSpan{start: at, end: cursor})
 }
 
-pkg_find_top_level_inline_package: fn(bytes: [U8], from: Int) -> EditSpan? Never! {
+pkg_find_top_level_inline_package: fn(bytes: [U8], from: Int) -> EditSpan? {
     ^i: from
     ^braces: 0
     ^brackets: 0
@@ -451,19 +450,19 @@ pkg_find_top_level_inline_package: fn(bytes: [U8], from: Int) -> EditSpan? Never
         code: Int{bytes[i]}
         if code == 34 || code == 39 {
             i = pkg_skip_inline_string(bytes, i)
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 47 {
             i = pkg_skip_inline_line_comment(bytes, i)
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 42 {
             i = pkg_skip_block_comment(bytes, i)
-            next
+            skip
         }
         top: braces == 0 && brackets == 0 && parens == 0
         if top && item_position {
-            if pkg_inline_package_start(bytes, i) == .Val(found) -> return Val(found)
+            if pkg_inline_package_start(bytes, i) == .Val(found) { return Val(found) }
         }
         if code == {
             123 -> {
@@ -471,28 +470,28 @@ pkg_find_top_level_inline_package: fn(bytes: [U8], from: Int) -> EditSpan? Never
                 item_position = false
             }
             125 -> {
-                if braces > 0 -> braces -= 1
-                if braces == 0 && brackets == 0 && parens == 0 -> item_position = true
+                if braces > 0 { braces -= 1 }
+                if braces == 0 && brackets == 0 && parens == 0 { item_position = true }
             }
             91 -> {
                 brackets += 1
                 item_position = false
             }
             93 -> {
-                if brackets > 0 -> brackets -= 1
+                if brackets > 0 { brackets -= 1 }
             }
             40 -> {
                 parens += 1
                 item_position = false
             }
             41 -> {
-                if parens > 0 -> parens -= 1
+                if parens > 0 { parens -= 1 }
             }
             59 -> {
-                if top -> item_position = true
+                if top { item_position = true }
             }
             else -> {
-                if top && !pkg_is_ascii_space_code(code) -> item_position = false
+                if top && !pkg_is_ascii_space_code(code) { item_position = false }
             }
         }
         i += 1
@@ -500,53 +499,53 @@ pkg_find_top_level_inline_package: fn(bytes: [U8], from: Int) -> EditSpan? Never
     None
 }
 
-pkg_skip_inline_trivia: fn(bytes: [U8], from: Int) -> Int Never! {
+pkg_skip_inline_trivia: fn(bytes: [U8], from: Int) -> Int {
     ^at: from
     loop {
         if at == 0 && pkg_bytes_starts_with(bytes, 0, "#!/".bytes()) {
             at = pkg_skip_inline_line_comment(bytes, at)
-            next
+            skip
         }
         at = pkg_skip_ascii_space(bytes, at)
         if pkg_bytes_starts_with(bytes, at, COMMENT_PREFIX.bytes()) {
             at = pkg_skip_inline_line_comment(bytes, at)
-            next
+            skip
         }
         if pkg_bytes_starts_with(bytes, at, BLOCK_COMMENT_OPEN.bytes()) {
             following: pkg_skip_block_comment(bytes, at)
-            if following == at -> return at
+            if following == at { return at }
             at = following
-            next
+            skip
         }
         return at
     }
 }
 
-pkg_skip_inline_line_comment: fn(bytes: [U8], from: Int) -> Int Never! {
+pkg_skip_inline_line_comment: fn(bytes: [U8], from: Int) -> Int {
     ^at: from + 2
-    loop at < bytes.len() && (Int{bytes[at]}) != 10 -> at += 1
+    loop at < bytes.len() && (Int{bytes[at]}) != 10 { at += 1 }
     at
 }
 
-pkg_skip_inline_string: fn(bytes: [U8], start: Int) -> Int Never! {
+pkg_skip_inline_string: fn(bytes: [U8], start: Int) -> Int {
     triple: pkg_bytes_starts_with(bytes, start, "\"\"\"".bytes())
     quote: Int{bytes[start]}
-    ^i: start + (if triple -> 3 else -> 1)
+    ^i: start + (if triple { 3 } else { 1 })
     ^escaped: false
     loop i < bytes.len() {
         code: Int{bytes[i]}
         if escaped {
             escaped = false
             i += 1
-            next
+            skip
         }
         if code == 92 {
             escaped = true
             i += 1
-            next
+            skip
         }
         if triple {
-            if pkg_bytes_starts_with(bytes, i, "\"\"\"".bytes()) -> return i + 3
+            if pkg_bytes_starts_with(bytes, i, "\"\"\"".bytes()) { return i + 3 }
         } else if code == quote { return i + 1 }
         i += 1
     }
@@ -578,7 +577,7 @@ pkg_package_markers: fn(text: String) -> [PackageMarker] PackageParseError! {
         loop pkg_bytes_is_word(pkg_bytes_code(bytes, cursor)) || (cursor > start + 1 && pkg_bytes_code(bytes, cursor) == 46 && pkg_bytes_is_word(pkg_bytes_code(bytes, cursor + 1))) {
             cursor += 1
         }
-        if cursor == start + 1 -> return Err(PackageParseError.MalformedField("#"))
+        if cursor == start + 1 { return Err(PackageParseError.MalformedField("#")) }
         name: pkg_bytes_text(bytes, start + 1, cursor)
         ^args: ""
         if pkg_bytes_code(bytes, cursor) == 40 {
@@ -595,27 +594,27 @@ pkg_package_markers: fn(text: String) -> [PackageMarker] PackageParseError! {
 // The offset just past the `)` that closes the argument list opening at
 // `open`, skipping strings, comments and nested delimiters; None when it
 // never closes.
-pkg_package_marker_args_end: fn(bytes: [U8], open: Int) -> Int? Never! {
+pkg_package_marker_args_end: fn(bytes: [U8], open: Int) -> Int? {
     ^depth: 0
     ^i: open
     loop i < bytes.len() {
         code: Int{bytes[i]}
         if code == 34 || code == 39 {
             i = pkg_skip_inline_string(bytes, i)
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 47 {
             i = pkg_skip_inline_line_comment(bytes, i)
-            next
+            skip
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 42 {
             i = pkg_skip_block_comment(bytes, i)
-            next
+            skip
         }
-        if code == 40 || code == 91 || code == 123 -> depth += 1
+        if code == 40 || code == 91 || code == 123 { depth += 1 }
         if code == 41 || code == 93 || code == 125 {
             depth -= 1
-            if depth == 0 -> return if code == 41 -> Val(i + 1) else -> None
+            if depth == 0 { return if code == 41 { Val(i + 1) } else { None } }
         }
         i += 1
     }
@@ -624,17 +623,17 @@ pkg_package_marker_args_end: fn(bytes: [U8], open: Int) -> Int? Never! {
 
 // `text` with each of `markers` blanked, every offset and line ending kept:
 // the record the field readers see.
-pkg_package_markers_masked: fn(text: String, markers: [PackageMarker]) -> String Never! {
+pkg_package_markers_masked: fn(text: String, markers: [PackageMarker]) -> String {
     ^masked: text.bytes()
-    loop marker in markers -> pkg_blank_range(masked, marker.start, marker.end)
-    String.from_bytes(masked) ?? text
+    loop marker in markers { pkg_blank_range(^masked, marker.start, marker.end) }
+    String.from_bytes(masked) !! panic("pkg_package_markers_masked: blanking marker spans keeps UTF-8 valid")
 }
 
 // `marker` alone as Jet source at its own offsets: the file cut after it and
 // blanked before it, so the Jet parser reads it as the file's last rule and
 // every span stays a `package.jet` span.
-pkg_package_marker_source: fn(text: String, marker: PackageMarker) -> String Never! {
+pkg_package_marker_source: fn(text: String, marker: PackageMarker) -> String {
     ^masked: pkg_binder_slice(text, 0, marker.end).bytes()
-    pkg_blank_range(masked, 0, marker.start)
-    String.from_bytes(masked) ?? ""
+    pkg_blank_range(^masked, 0, marker.start)
+    String.from_bytes(masked) !! panic("pkg_package_marker_source: blanking before a marker keeps UTF-8 valid")
 }

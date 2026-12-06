@@ -37,7 +37,7 @@ ballot (§6).
 None of the 12 words is reserved by the lexer. There is no `TOKEN_KW_` token for
 any of them; a search for
 `TOKEN_KW_(MIGRATION|RENAME|ADD|REMOVE|CHANGE|VIA|PROTOCOL|CLIENT|SERVER|STATE|VALIDATE|CHECK)`
-in `Compiler/` returns 0 matches. Each word is recognised contextually as
+in `Compiler/` returns 0 matches. Each word is recognized contextually as
 `TOKEN_IDENT` plus lookahead:
 
 - `migration`: `Parser/Declarations/Migrations.jet:38-40` (`migration <Ident> {`).
@@ -103,9 +103,9 @@ The pipeline has five layers, not one "IR check":
 | Sema rules E0737, E0738, E0739; interprocedural callee walk; the derived `equal`/`compare` rule | `JetSema/Source/Sema/Taint.jet` (shared with `Secret`/`Credential`/`PII`/`Input`) | 3474 lines | **User diagnostics.** I3 requires them to stay in sema. |
 | Masked-branch and masked early-return lowering | `JetIR/Source/BuildMask.jet` | 338 | **Code transform.** It changes the generated code. |
 | Fixed-bit marking and flow | `JetIR/Source/IR.jet:401-405` (`slot_fixed`), `Timing.jet` `ir_timing_marked` and `ir_timing_fixed` | — | Core IR data |
-| IR Lint fixed rule, run after every optimiser pass | `JetIR/Source/Lint.jet:877-890` `ir_lint_fixed`; called at `:798` | rule within 1785 | ICE only |
+| IR Lint fixed rule, run after every optimizer pass | `JetIR/Source/Lint.jet:877-890` `ir_lint_fixed`; called at `:798` | rule within 1785 | ICE only |
 | Selected-instruction validator | x86-64: `JetIR/Source/Timing.jet` `ir_timing_x64_row`/`ir_timing_x64_check`, 234 lines, called from `X64Select.jet:6573`. wasm32: `JetWeb/Source/Web/Timing.jet`, 212 lines, `web_timing_check`. | 446 | ICE only |
-| Selection gating | `X64Select.jet:5564` and `:6158` gate the fast path and the emission log on `ir_timing_marked(f)`; `JetWeb/Source/Web/Select.jet:120-131` does the same | — | **Selection behaviour** |
+| Selection gating | `X64Select.jet:5564` and `:6158` gate the fast path and the emission log on `ir_timing_marked(f)`; `JetWeb/Source/Web/Select.jet:120-131` does the same | — | **Selection behavior** |
 | Host admission | `JetRuntime/Source/HostTiming.jet` (66), `IR/Build.jet:2439-2450` (`jet_rt_timing_admit`), E0744 | — | Runtime plus a user diagnostic |
 
 `Core/` lines that use `#Secret` or `#Scrub`: Core/Crypto 80 lines in 8 files;
@@ -360,9 +360,9 @@ is a new mechanism under I8 and deletes no user-facing one.
    forbids. The fix: the core decides activation from the presence of any fixed
    slot, and a missing validator is a hard error. But then the core still knows
    the whole feature, which defeats the extraction.
-2. **The optimiser contract stays in core.** IR Lint must run "after each of its
+2. **The optimizer contract stays in core.** IR Lint must run "after each of its
    passes" (`spec.md:1467`). Any core pass that turns a masked select back into
-   a branch breaks the guarantee. The core optimiser must keep respecting
+   a branch breaks the guarantee. The core optimizer must keep respecting
    `slot_fixed` regardless of the plugin. The plugin can detect a violation; it
    cannot prevent one.
 3. **ABI freeze.** A pass-level hook exposes `IROp`, the slot columns and the
@@ -374,7 +374,7 @@ is a new mechanism under I8 and deletes no user-facing one.
 4. **Cold-compile cost.** Today an unmarked function costs one `ir_timing_marked`
    scan (`Timing.jet:31-36`) and allocates nothing (`Timing.jet:10-11`). The only
    live plugin host is a WebAssembly component runtime (`JetPlugin`). Calling it
-   per function, per pass, with IR serialised across the component boundary,
+   per function, per pass, with IR serialized across the component boundary,
    works against the 30M LOC/s target. Any hook must short-circuit in core on
    `!ir_timing_marked(f)` before crossing into a plugin.
 5. **I9 across targets.** The x86-64 and wasm32 tables live in different
@@ -388,7 +388,7 @@ preserves today's guarantees:
 
 ```
 TimingValidator: trait {            // proposed; name subject to ballot
-    // After every optimiser pass in verify mode, and once before selection.
+    // After every optimizer pass in verify mode, and once before selection.
     // Called only for f with ir_timing_marked(f) == true (core short-circuits).
     check_ir: fn(self, f: IRFunctionView, fixed: [Bool], pass: String) -> [IRLintFinding] Never!
     // After selection, per target, with that target's emission log.
@@ -476,7 +476,7 @@ mechanism. This goes on the ballot.
      library can only *refine*, never *erase*.
    - Spelling: the card's `c.FFI` inverts today's `FFI.C("<lib>")` and drops the
      per-library key that grants depend on. `allow: [FFI.C("c")]` refusing `m`
-     is live, specified behaviour. The library-keyed grant must survive the
+     is live, specified behavior. The library-keyed grant must survive the
      cutover.
 2. **The vetted-gate boundary moves.**
    - `Effects.jet:145-149`: "Core's gates are vetted and sealed, so calling Core
@@ -514,14 +514,14 @@ mechanism. This goes on the ballot.
    - **GIL × Jet tasks.** A GIL-holding call blocks every Jet task that touches
      Python. PyO3 models this with a `Python<'py>` token. Jet needs an
      equivalent capability parameter (`^PyGIL`), or every Python call becomes
-     serialising and process-global.
+     serializing and process-global.
    - **Refcounts × I1.** Every `PyObject*` must be a non-Copy handle with
      `impl Close` (decref). Borrowed versus new references
      (`PyList_GetItem` versus `PyList_GetSlice`) must be distinguished in the
      binding's types, or the result is leaks (an I1 violation) or a
      use-after-free.
    - **Free-threaded CPython (3.13t)** removes the GIL assumption completely.
-   - **Interpreter finalisation order** at process exit, and crash isolation: a
+   - **Interpreter finalization order** at process exit, and crash isolation: a
      segfault in an extension module kills the Jet process. Today's worker
      contains it.
 
@@ -685,7 +685,7 @@ The card cannot close while any item below remains open.
 
 ## 7. What this review did not do
 
-- It did not build or run any compiler, test or benchmark. No tier behaviour is
+- It did not build or run any compiler, test or benchmark. No tier behavior is
   claimed from execution.
 - It did not re-read peer sources this session: Django/Alembic, Serde,
   `session_types`/Ferrite, Scribble, CT-Wasm, GCC/LLVM plugins, Zig `@cImport`,
@@ -694,3 +694,61 @@ The card cannot close while any item below remains open.
 - It did not check whether `Item.TemplateLoop`/`UserTemplates` can host
   protocol expansion (§2.3 attack 1).
 - It did not locate the E0738 and E0739 UI fixtures by code string (§1.3).
+
+---
+
+## Addendum (2026-12-03): Primary peer sources & verified open checks
+
+This addendum resolves all three verification gaps noted in §7 of the 2026-11-27 review (primary peer documentation URLs, live `TemplateLoop` capability in `Compiler/`, and live E0738/E0739 UI fixture paths on `dev`) and records the ratified `#7066` ballot outcomes.
+
+### A.1 Verified primary peer documentation sources (replaces §7 general-knowledge caveat)
+
+- **Schema migrations (`sqlx` & `diesel`):**
+  - Rust `sqlx::migrate!`: [`docs.rs/sqlx` — `migrate!` macro](https://docs.rs/sqlx/latest/sqlx/macro.migrate.html) — embeds versioned SQL migration files at compile time from a filesystem directory, confirming the build-input / cache-key dependency analyzed in §2.2.
+  - Rust `diesel` / `diesel_migrations`: [`docs.rs/diesel_migrations`](https://docs.rs/diesel_migrations/latest/diesel_migrations/) and [Diesel Getting Started](https://diesel.rs/guides/getting-started) — pairs `up.sql`/`down.sql` migrations with generated schema tables rather than checking deleted historical fields against current struct fields alone.
+- **Validation & error accumulation (`Ecto.Changeset`):**
+  - Elixir `Ecto.Changeset`: [HexDocs — `Ecto.Changeset`](https://hexdocs.pm/ecto/Ecto.Changeset.html) — threads an accumulating changeset struct collecting all `(field, message)` errors rather than short-circuiting on a single error, reinforcing §2.1's requirement to preserve `[FieldError]` accumulation (ratified as `D-VALIDATE-ERRLIST1=B` and `D-VALIDATE-NAME1=A` `FieldChecks`).
+- **Trait-driven derive & per-field codec attributes (`serde`):**
+  - Rust `serde` / `serde_derive`: [`serde.rs/derive.html`](https://serde.rs/derive.html) and [`serde.rs/attributes.html`](https://serde.rs/attributes.html) — proc-macro derive reads per-field attributes (`#[serde(alias = "...")]`, `#[serde(default)]`) to emit `Serialize`/`Deserialize` impls without adding language-level keywords.
+- **Constant-time crypto libraries (`subtle` & `ct-codecs`):**
+  - Rust `subtle`: [`docs.rs/subtle` — `ConstantTimeEq`](https://docs.rs/subtle/latest/subtle/trait.ConstantTimeEq.html) — library-level constant-time primitives (`Choice`, `ConditionallySelectable`) rely on opaque optimization barriers and *cannot* prove that LLVM codegen did not introduce secret-dependent branches or `DIV` instructions without compiler-level IR/selection verification, directly reinforcing §3's conclusion (ratified as `D-CONSTTIME-HOME1=B`).
+  - Rust `ct-codecs`: [`docs.rs/ct-codecs`](https://docs.rs/ct-codecs/latest/ct_codecs/) — `no_std` constant-time Base64/Base32/hex codecs illustrating that user libraries depend on constant-time discipline across encoding layers (not only `Core/Crypto`, matching Jet's `Core/Net` and `Core/DB` `#Secret` usage in §1.3).
+- **Session types in libraries (`session_types`):**
+  - Rust `session_types`: [`docs.rs/session_types`](https://docs.rs/session_types/latest/session_types/) — encodes protocols as type-level lists (`Send<T, Recv<U, Eps>>`) over linear affine channels without item-generating macros, at the cost of recursive generic types and verbose type-mismatch errors (§2.3).
+- **FFI bridges & C header import (`PyO3`, `cxx`, Zig `@cImport`):**
+  - Rust `PyO3`: [`pyo3.rs`](https://pyo3.rs/) and [`docs.rs/pyo3`](https://docs.rs/pyo3/latest/pyo3/) — models CPython GIL ownership via a `Python<'py>` capability token and separates borrowed vs owned `PyObject` references (`Bound<'py, T>` / `Py<T>`), validating §4.3 attack 4.
+  - Rust `cxx`: [`cxx.rs`](https://cxx.rs/) — statically verified FFI bridge over a minimal C ABI boundary with explicit ownership/extern declarations instead of unchecked header scraping.
+  - Zig `@cImport`: [Zig Language Reference — `@cImport`](https://ziglang.org/documentation/master/#cImport) — embeds Clang at compile time to translate `#include` macros, target-dependent typedefs, bitfields, and layouts, illustrating the exact gap a pure-Jet header parser without Clang must document (§4.3 attack 3).
+
+### A.2 Live verification of `TemplateLoop` capability on `dev` (closes §2.3 attack 1 & §7)
+
+Inspecting `Compiler/` on live `dev` yields an exact answer to whether `Item.TemplateLoop` / `UserTemplates.jet` can host library-level `protocol` expansion:
+
+- **AST definition:** `Compiler/JetFoundation/Source/AST/Items.jet:23` (`Item.TemplateLoop(value: ItemTemplateLoop)`), `:706-711` (`DeriveBodyItem`: `.Item`, `.Stmt`, `.Loop`, `.If`), and `:716-722` (`ItemTemplateLoop{var, var_span, source, body, span}`).
+- **Root loop expansion:** `Compiler/JetSema/Source/Sema/Registration/UserTemplates.jet:356-384` (`sema_derive_expand_template_loops`) expands module-root `#loop var in source { ... }` by feeding `DeriveBodyItem.Loop` into `sema_derive_expand_template_body` (`Compiler/JetSema/Source/Sema/Registration/Derives.jet:3962-3975`) and `sema_derive_expand_body` (`Derives.jet:3342-3406`).
+- **Item expansion (`sema_derive_expand_item`, `Derives.jet:3182-3280`):**
+  - It **can** emit module-level `Item.Struct`, `Item.Enum`, `Item.Impl`, `Item.Func`, `Item.ErrorConv`, and `Item.Test`, and **does** support `field_loops` inside `StructDef` (`Derives.jet:3228-3273`).
+  - **Why it CANNOT host `protocol` expansion as built today:**
+    1. `.Struct` expansion (`Derives.jet:3218-3280`) updates `name`, `fields`, `field_loops`, `serde_markers`, `type_markers`, `methods`, `trait_impls`, and `validate_block`, **but never expands `StructDef.states` (the typestate state list)** and supports **no `method_loops` inside `StructDef` or `Item.Impl`**. Therefore `#loop` cannot generate a variable-length typestate `state` list or per-message transition methods inside `Name.Client` / `Name.Server` from a protocol descriptor.
+    2. User packages run with `reserved_pastes: false` (`Derives.jet:1349-1353`, `sema_derive_paste_refused` -> `E0067`), blocking any `__`-prefixed compiler/internal helper names.
+    3. `#loop` iterates over a compile-time list value (`sema_derive_loop_values`, `Derives.jet:3378-3381`), not a declarative `protocol X { ... }` block syntax.
+- **Conclusion:** Extracting `protocol` into a library still requires either extending the item-generation / `#7046` DSL mechanism (tracked by `#7066 c4`) or keeping `protocol` in core / writing endpoint typestates directly (per ratified `D-PROTOCOL-HOME1=C`).
+
+### A.3 Live verification of E0738 and E0739 UI fixtures on `dev` (closes §1.3, §5 item 16 & §7)
+
+Grepping `Tests/` on live `dev` confirms that **both E0738 and E0739 already have live UI fixture pairs**. The 2026-11-27 review missed them because `.stderr` snapshots print symbolic diagnostic names (`Jet.FixedTimingWideHolder` and `Jet.FixedTimingCheckedArithmetic`) rather than numeric `E0738`/`E0739` codes:
+
+- **E0738 (`Jet.FixedTimingWideHolder`, declared at `Compiler/Prelude/Diagnostics.jet:8374`, emitted at `Compiler/JetSema/Source/Sema/Taint.jet:1891-1896,2660-2686`):**
+  - `Tests/UI/Taint/fixed_timing_value_in_int_or_float_is_e0738.jet`
+  - `Tests/UI/Taint/fixed_timing_value_in_int_or_float_is_e0738.stderr:19,26,28,35` (`Error: Jet.FixedTimingWideHolder: \`Int\` holds a \`Key\` value`)
+- **E0739 (`Jet.FixedTimingCheckedArithmetic`, declared at `Compiler/Prelude/Diagnostics.jet:8399`, emitted at `Compiler/JetSema/Source/Sema/Taint.jet:1901-1906,1934`):**
+  - `Tests/UI/Taint/fixed_timing_checked_arithmetic_is_e0739.jet`
+  - `Tests/UI/Taint/fixed_timing_checked_arithmetic_is_e0739.stderr:1,8,10,17` (`Error: Jet.FixedTimingCheckedArithmetic: Checked \`+\`, \`-\` or \`*\` of a \`Key\` value could stop the program`)
+  - `Tests/UI/Taint/fixed_timing_overflow_block_sets_the_checked_arithmetic_mode.jet`
+  - `Tests/UI/Taint/fixed_timing_overflow_block_sets_the_checked_arithmetic_mode.stderr:1,8` (`Error: Jet.FixedTimingCheckedArithmetic`)
+
+Parity baselines for E0738 and E0739 are therefore already present on `dev`.
+
+### A.4 Ratified `#7066` ballot outcomes (as of 2026-12-03)
+
+All §6 ballots have since been ratified on Tower: `D-VALIDATE-NAME1=A` (`FieldChecks`), `D-VALIDATE-ERRLIST1=B` (keep `[FieldError]` list), `D-STATE-TEACH1=B` (keep E0175 teaching error), `D-CONSTTIME-HOME1=B`, `D-MIGRATION-SHAPE1=C`, `D-PROTOCOL-HOME1=C`, `D-FFI-FIRSTPARTY1=B`, and `D-PYTHON-MODE1=A` (`FFI` child of `Unsafe`).

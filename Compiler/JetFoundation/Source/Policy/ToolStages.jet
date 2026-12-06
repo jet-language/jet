@@ -40,30 +40,47 @@ StageHook: struct {
 // `#On(moment)` or `#On(stage, Marker)` with a dotted stage path and a marker
 // name. Whether the stage is a moment or in TOOL_STAGES is the caller's
 // question.
-stage_hook: fn(marker: Marker) -> StageHook? Never! {
-    if marker.name != MARKER_ON || marker.negated || marker.args.len() < 1 || marker.args.len() > 2 {
+stage_hook: fn(names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker) -> StageHook? {
+    if marker.name != NAME_MARKER_ON || marker.negated || marker.args.len() < 1 || marker.args.len() > 2 {
         return None
     }
     loop label in marker.arg_labels {
-        if label != None -> return None
+        if label != None { return None }
     }
-    stage: tool_stage_path(marker.args[0]) ?? return None
-    if !stage.contains(".") -> return None
-    if marker.args.len() == 1 -> return Val(StageHook{stage: stage, marker: ""})
-    key: tool_stage_path(marker.args[1]) ?? return None
+    stage: tool_stage_path(names, tables, own, marker.args[0]) ?? return None
+    if !stage.contains(".") { return None }
+    if marker.args.len() == 1 { return Val(StageHook{stage: stage, marker: ""}) }
+    key: tool_stage_path(names, tables, own, marker.args[1]) ?? return None
     Val(StageHook{stage: stage, marker: key})
+}
+
+// Whether `markers` hold `#On(compiler.settled)`: the function is a settled
+// hook, whose `reject` makes a finding it answers.
+stage_hook_settled: fn(names: NameTable, tables: ASTTables, markers: [Marker]) -> Bool {
+    loop marker in markers {
+        hook: stage_hook(names, tables, tables, marker) ?? skip
+        if hook.marker == "" && hook.stage == COMPILER_EVENT_SETTLED { return true }
+    }
+    false
 }
 
 // The dotted name an argument writes (`lsp.completion`, `Query`), or None for
 // any other expression.
-tool_stage_path: fn(arg: MarkerCallArg) -> String? Never! {
-    if arg == .Expr(value) -> return tool_stage_expr_path(value, "")
+tool_stage_path: fn(names: NameTable, tables: ASTTables, own: ASTTables, arg: MarkerCallArg) -> String? {
+    if arg == .Expr(value) { return tool_stage_expr_path(names, tables, own, value, "") }
     None
 }
 
 // The dotted name `value` writes, followed by `tail`.
-tool_stage_expr_path: fn(value: Expr, tail: String) -> String? Never! {
-    if value == .Ident(name, _, _) -> return Val("{name}{tail}")
-    if value == .Field(base, member, _, _) -> return tool_stage_expr_path(base, ".{member}{tail}")
+tool_stage_expr_path: fn(names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, tail: String) -> String? {
+    kind: ast_over_expr_kind(tables, own, value)
+    if {
+        kind == .Ident -> return Val("{ast_name_text(names, ast_over_expr_ident(tables, own, value).name)}{tail}")
+        kind == .Field -> {
+            v: ast_over_expr_field(tables, own, value)
+            return tool_stage_expr_path(names, tables, own, v.base, ".{ast_name_text(names, v.member)}{tail}")
+        }
+        else -> {}
+    }
     None
 }

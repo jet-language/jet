@@ -1,61 +1,61 @@
-// Named View boundaries carry inferred owner provenance;
-// `.copy()` materializes a view at an output boundary that requires Display.
-// The caller keeps each owner alive; no user-written lifetime syntax is needed.
+// A returned list `View<T>` carries inferred owner provenance; the caller keeps
+// each owner alive and no user-written lifetime syntax is needed.
+// Text has no view type: a function or field that hands back part of a string
+// takes a plain `String`, which owns its bytes (a long slice shares them).
 Domain: struct {
-    value: View<str>,
+    value: String,
 }
 
 Token: struct {
-    text: View<str>,
-    rest: View<str>,
+    text: String,
+    rest: String,
 }
 
-BorrowedRecord: struct {
-    kind: View<str>,
-    body: View<str>,
+Record: struct {
+    kind: String,
+    body: String,
 }
 
 first: fn(values: [Int]) -> View<Int> from values { values[0..1] }
 
-// The result safely borrows whichever input wins at runtime. Both possible
-// owners remain live at the call site. The `from` clause
-// makes that contract explicit for library APIs.
-longer: fn(left: String, right: String) -> View<str> from left | right {
+// The result is whichever input wins at runtime, as its own String: neither
+// input has to outlive it, so the signature names no source.
+longer: fn(left: String, right: String) -> String {
     if left.len() >= right.len() {
         winner: left.trim()
-        return winner
+        return winner.copy()
     }
     winner: right.trim()
-    return winner
+    return winner.copy()
 }
 
 domain: fn(email: String) -> Domain {
     value: email.after("@")
-    return Domain{value: value}
+    return Domain{value: value.copy()}
 }
 
-// Both parser outputs borrow one caller-owned input. `parse` proves that
-// provenance composes through an ordinary wrapper call.
+// Both parser outputs are cut from one input. `parse` shows a plain wrapper
+// call passing the parsed fields on.
 scan: fn(source: String) -> Token {
     text: source.before(":")
     rest: source.after(":")
-    return Token{text: text, rest: rest}
+    return Token{text: text.copy(), rest: rest.copy()}
 }
 
 parse: fn(source: String) -> Token { scan(source) }
 
-// A parser can return a list of tokens borrowed from different input buffers.
-tokenize: fn(left: String, right: String) -> [View<str>] {
+// A parser can return a list of tokens cut from different input buffers.
+tokenize: fn(left: String, right: String) -> [String] {
     left_token: left.before(":")
     right_token: right.before(":")
-    return [left_token, right_token]
+    return [left_token.copy(), right_token.copy()]
 }
 
-// A borrowing deserializer can also keep one field from each input buffer.
-deserialize: fn(header: String, payload: String) -> BorrowedRecord {
+// A deserializer can keep one field from each input buffer.
+deserialize: fn(header: String, payload: String) -> Record {
     kind: header.after(":")
     body: payload.after(":")
-    return BorrowedRecord{kind: kind, body: body}
+    return Record{kind: kind.copy(), body: body.copy()}
 }
 
 run: fn() {
@@ -72,22 +72,15 @@ run: fn() {
     tokens: tokenize(left_source, right_source)
     record: deserialize(header, payload)
     domain_value: domain(email)
-    domain_text: domain_value.value
-    token_text: token.text
-    token_rest: token.rest
     longer_value: longer(left, right)
-    left_token: tokens[0]
-    right_token: tokens[1]
-    record_kind: record.kind
-    record_body: record.body
     print(first(values)[0])
-    print(domain_text.copy())
-    print(token_text.copy())
-    print("wrapped: {token_text.copy()}")
-    print(token_rest.copy())
-    print(longer_value.copy())
-    print(left_token.copy())
-    print(right_token.copy())
-    print(record_kind.copy())
-    print(record_body.copy())
+    print(domain_value.value)
+    print(token.text)
+    print("wrapped: {token.text}")
+    print(token.rest)
+    print(longer_value)
+    print(tokens[0])
+    print(tokens[1])
+    print(record.kind)
+    print(record.body)
 }

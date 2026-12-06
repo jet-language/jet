@@ -22,42 +22,42 @@ SHAPE_OPTIONAL: 1
 SHAPE_REPEAT: 2
 
 /// Whether node `n` references a parser rule.
-is_rule_ref: fn(work: GrammarWork, n: Int) -> Bool Never! {
+is_rule_ref: fn(work: GrammarWork, n: Int) -> Bool {
     node: work.tree.nodes[n]
     node.kind == .Ref && node.rule >= 0 && work.tree.rules[node.rule].kind == .Parser
 }
 
 /// Whether node `n` is one token: a literal or a token rule reference.
-is_token_atom: fn(work: GrammarWork, n: Int) -> Bool Never! {
+is_token_atom: fn(work: GrammarWork, n: Int) -> Bool {
     node: work.tree.nodes[n]
     node.kind == .Literal || node.kind == .Hole || (node.kind == .Ref && !is_rule_ref(work, n))
 }
 
 /// The type a field shows as in a refusal.
-field_type: fn(work: GrammarWork, field: GrammarField) -> String Never! {
+field_type: fn(work: GrammarWork, field: GrammarField) -> String {
     ^base: "String"
-    if field.kind == .Rule -> base = pascal_name(work.tree.rules[field.rule].name)
-    if field.kind == .Flag -> base = "Bool"
-    if field.list -> return "[{base}]"
-    if field.optional -> return "{base}?"
+    if field.kind == .Rule { base = pascal_name(work.tree.rules[field.rule].name) }
+    if field.kind == .Flag { base = "Bool" }
+    if field.list { return "[{base}]" }
+    if field.optional { return "{base}?" }
     base
 }
 
-same_type: fn(a: GrammarField, b: GrammarField) -> Bool Never! {
+same_type: fn(a: GrammarField, b: GrammarField) -> Bool {
     a.kind == b.kind && a.rule == b.rule
 }
 
 /// Adds `field` after the fields an alternative already sets: a second
 /// `+=` extends a list; any other second use of a name is refused.
-add_field: fn(work: ^GrammarWork, out: ^[GrammarField], field: GrammarField) Never! {
+add_field: fn(work: ^GrammarWork, out: ^[GrammarField], field: GrammarField) {
     loop i in 0..<out.len() {
-        if out[i].name != field.name -> next
+        if out[i].name != field.name { skip }
         at: work.tree.nodes[field.nodes[0]].at
         name: field.name
         if !same_type(out[i], field) {
             work.faults.push(grammar_fault(.FieldShape, at, "the field `{name}` holds both `{field_type(work, out[i])}` and `{field_type(work, field)}`", "Give each its own label"))
         } else if out[i].list && field.list {
-            loop n in field.nodes -> out[i].nodes.push(n)
+            loop n in field.nodes { out[i].nodes.push(n) }
         } else if out[i].list || field.list {
             work.faults.push(grammar_fault(.FieldShape, at, "the field `{name}` is set both with `{name}=` and with `{name}+=`", "Write `{name}+=` at each use to keep every one"))
         } else if work.tree.nodes[field.nodes[0]].label == "" {
@@ -71,7 +71,7 @@ add_field: fn(work: ^GrammarWork, out: ^[GrammarField], field: GrammarField) Nev
 }
 
 /// The field atom `n` sets, reached the way `mode` says, if any.
-atom_field: fn(work: ^GrammarWork, n: Int, mode: Int, out: ^[GrammarField]) Never! {
+atom_field: fn(work: ^GrammarWork, n: Int, mode: Int, out: ^[GrammarField]) {
     node: work.tree.nodes[n]
     ^name: node.label.copy()
     ^kind: GrammarFieldKind.Text
@@ -79,7 +79,7 @@ atom_field: fn(work: ^GrammarWork, n: Int, mode: Int, out: ^[GrammarField]) Neve
     if is_rule_ref(work, n) {
         kind = .Rule
         rule = node.rule
-        if name == "" -> name = work.tree.rules[node.rule].name.copy()
+        if name == "" { name = work.tree.rules[node.rule].name.copy() }
     }
     if name == "" {
         return
@@ -89,15 +89,15 @@ atom_field: fn(work: ^GrammarWork, n: Int, mode: Int, out: ^[GrammarField]) Neve
         return
     }
     list: node.append || mode == SHAPE_REPEAT
-    add_field(work, out, GrammarField{name: name, kind: kind, rule: rule, optional: !list && mode == SHAPE_OPTIONAL, list: list, nodes: [Int]{n}})
+    add_field(^work, ^out, GrammarField{name: name, kind: kind, rule: rule, optional: !list && mode == SHAPE_OPTIONAL, list: list, nodes: [Int]{n}})
 }
 
 /// Adds the fields node `n` of an alternative sets to `out`.
-collect_fields: fn(work: ^GrammarWork, n: Int, mode: Int, out: ^[GrammarField]) Never! {
+collect_fields: fn(work: ^GrammarWork, n: Int, mode: Int, out: ^[GrammarField]) {
     node: work.tree.nodes[n]
     kind: node.kind
     if kind == .Alt {
-        loop child in node.children -> collect_fields(work, child, mode, out)
+        loop child in node.children { collect_fields(^work, child, mode, ^out) }
     } else if kind == .Choice && node.label != "" {
         loop alt in node.children {
             kids: work.tree.nodes[alt].children
@@ -111,33 +111,33 @@ collect_fields: fn(work: ^GrammarWork, n: Int, mode: Int, out: ^[GrammarField]) 
             work.faults.push(grammar_fault(.FieldShape, node.at, "`{node.label}=` inside a repeat keeps only the last one", "Write `{node.label}+=` to keep each one"))
             return
         }
-        add_field(work, out, GrammarField{name: node.label.copy(), kind: .Text, rule: -1, optional: !list && mode == SHAPE_OPTIONAL, list: list, nodes: [Int]{n}})
-    } else if kind == .Choice { collect_branches(work, node.children, mode, out) } else if kind == .Optional {
+        add_field(^work, ^out, GrammarField{name: node.label.copy(), kind: .Text, rule: -1, optional: !list && mode == SHAPE_OPTIONAL, list: list, nodes: [Int]{n}})
+    } else if kind == .Choice { collect_branches(^work, node.children, mode, ^out) } else if kind == .Optional {
         child: work.tree.nodes[node.children[0]]
         if child.kind == .Literal && child.label != "" && !child.append && mode != SHAPE_REPEAT {
-            add_field(work, out, GrammarField{name: child.label.copy(), kind: .Flag, rule: -1, optional: false, list: false, nodes: [Int]{node.children[0]}})
+            add_field(^work, ^out, GrammarField{name: child.label.copy(), kind: .Flag, rule: -1, optional: false, list: false, nodes: [Int]{node.children[0]}})
             return
         }
         ^inner: SHAPE_OPTIONAL
-        if mode == SHAPE_REPEAT -> inner = SHAPE_REPEAT
-        collect_fields(work, node.children[0], inner, out)
+        if mode == SHAPE_REPEAT { inner = SHAPE_REPEAT }
+        collect_fields(^work, node.children[0], inner, ^out)
     } else if kind == .Star || kind == .Plus {
-        collect_fields(work, node.children[0], SHAPE_REPEAT, out)
-    } else if kind == .Ref || kind == .Literal || kind == .Hole { atom_field(work, n, mode, out) }
+        collect_fields(^work, node.children[0], SHAPE_REPEAT, ^out)
+    } else if kind == .Ref || kind == .Literal || kind == .Hole { atom_field(^work, n, mode, ^out) }
 }
 
 /// Adds the fields of a group's alternatives: a field every alternative
 /// sets keeps its shape; one only some set is optional.
-collect_branches: fn(work: ^GrammarWork, alts: [Int], mode: Int, out: ^[GrammarField]) Never! {
+collect_branches: fn(work: ^GrammarWork, alts: [Int], mode: Int, out: ^[GrammarField]) {
     ^merged: [GrammarField]{}
     ^counts: [Int]{}
     loop alt in alts {
         ^branch: [GrammarField]{}
-        collect_fields(work, alt, mode, branch)
+        collect_fields(^work, alt, mode, ^branch)
         loop field in branch {
             ^found: -1
             loop (i, have) in merged {
-                if have.name == field.name -> found = i
+                if have.name == field.name { found = i }
             }
             if found < 0 {
                 merged.push(field.copy())
@@ -146,22 +146,22 @@ collect_branches: fn(work: ^GrammarWork, alts: [Int], mode: Int, out: ^[GrammarF
                 work.faults.push(grammar_fault(.FieldShape, work.tree.nodes[field.nodes[0]].at, "the field `{field.name}` holds both `{field_type(work, merged[found])}` and `{field_type(work, field)}`", "Give each its own label"))
             } else {
                 counts[found] = counts[found] + 1
-                if field.optional -> merged[found].optional = true
-                loop n in field.nodes -> merged[found].nodes.push(n)
+                if field.optional { merged[found].optional = true }
+                loop n in field.nodes { merged[found].nodes.push(n) }
             }
         }
     }
     loop (i, field) in merged {
         ^shaped: field.copy()
-        if counts[i] < alts.len() && !shaped.list && shaped.kind != .Flag -> shaped.optional = true
-        add_field(work, out, shaped)
+        if counts[i] < alts.len() && !shaped.list && shaped.kind != .Flag { shaped.optional = true }
+        add_field(^work, ^out, shaped)
     }
 }
 
 /// Whether some finite parse builds each parser rule.
-productive_rules: fn(work: GrammarWork) -> [Bool] Never! {
+productive_rules: fn(work: GrammarWork) -> [Bool] {
     ^productive: [Bool]{}
-    loop rule in work.tree.rules -> productive.push(rule.kind != .Parser)
+    loop rule in work.tree.rules { productive.push(rule.kind != .Parser) }
     ^grew: true
     loop grew {
         grew = false
@@ -175,33 +175,33 @@ productive_rules: fn(work: GrammarWork) -> [Bool] Never! {
     productive
 }
 
-node_productive: fn(work: GrammarWork, productive: [Bool], n: Int) -> Bool Never! {
+node_productive: fn(work: GrammarWork, productive: [Bool], n: Int) -> Bool {
     node: work.tree.nodes[n]
     kind: node.kind
-    if kind == .Ref -> return node.rule < 0 || productive[node.rule]
-    if kind == .Optional || kind == .Star -> return true
+    if kind == .Ref { return node.rule < 0 || productive[node.rule] }
+    if kind == .Optional || kind == .Star { return true }
     if kind == .Choice {
         loop child in node.children {
-            if node_productive(work, productive, child) -> return true
+            if node_productive(work, productive, child) { return true }
         }
         return false
     }
     if kind == .Alt || kind == .Plus {
         loop child in node.children {
-            if !node_productive(work, productive, child) -> return false
+            if !node_productive(work, productive, child) { return false }
         }
     }
     true
 }
 
 /// The type of parser rule `r`.
-rule_shape: fn(work: ^GrammarWork, r: Int) -> GrammarShape Never! {
+rule_shape: fn(work: ^GrammarWork, r: Int) -> GrammarShape {
     rule: work.tree.rules[r]
     ^alts: work.tree.nodes[rule.body].children.copy()
-    if work.operator_of[r] >= 0 -> alts = work.operators[work.operator_of[r]].alts.copy()
+    if work.operator_of[r] >= 0 { alts = work.operators[work.operator_of[r]].alts.copy() }
     ^shape: GrammarShape{rule: r, name: pascal_name(rule.name), is_enum: alts.len() > 1, fields: [GrammarField]{}, cases: [GrammarCase]{}}
     if alts.len() == 1 {
-        collect_fields(work, alts[0], SHAPE_PLAIN, shape.fields)
+        collect_fields(^work, alts[0], SHAPE_PLAIN, ^shape.fields)
         return shape
     }
     named: work.tree.nodes[alts[0]].text != ""
@@ -236,48 +236,48 @@ rule_shape: fn(work: ^GrammarWork, r: Int) -> GrammarShape Never! {
         }
         ^taken: false
         loop case in shape.cases {
-            if case.name == name -> taken = true
+            if case.name == name { taken = true }
         }
         if taken {
             work.faults.push(grammar_fault(.FieldShape, node.at, "two alternatives of `{rule.name}` are both `{name}`", "Name every alternative with its own `# Name`"))
-            next
+            skip
         }
         ^fields: [GrammarField]{}
-        if wraps < 0 -> collect_fields(work, alt, SHAPE_PLAIN, fields)
+        if wraps < 0 { collect_fields(^work, alt, SHAPE_PLAIN, ^fields) }
         shape.cases.push(GrammarCase{name: name, alt: alt, fields: fields, wraps: wraps})
     }
     shape
 }
 
 /// The type of every parser rule, in rule order, with the refusals.
-plan_shapes: fn(work: ^GrammarWork) -> [GrammarShape] Never! {
+plan_shapes: fn(work: ^GrammarWork) -> [GrammarShape] {
     productive: productive_rules(work)
     ^shapes: [GrammarShape]{}
     loop (r, rule) in work.tree.rules {
-        if rule.kind != .Parser -> next
+        if rule.kind != .Parser { skip }
         if !productive[r] {
             work.faults.push(grammar_fault(.FieldShape, rule.at, "the rule `{rule.name}` cannot end: every alternative of it needs a rule that needs it again", "Add an alternative that ends the recursion, or make the recursive part optional"))
         }
-        shapes.push(rule_shape(work, r))
+        shapes.push(rule_shape(^work, r))
     }
     shapes
 }
 
 /// `name` in TitleCase, as a generated case names it: `KEY` and `key` are
 /// `Key`, `QUOTED_ID` is `QuotedId`.
-title_name: fn(name: String) -> String Never! {
+title_name: fn(name: String) -> String {
     ^lower: [U8]{}
     loop b in name.bytes() {
         c: Int{b}
-        if is_upper(c) -> lower.push(U8{c + 32}) else -> lower.push(b)
+        if is_upper(c) { lower.push(U8{c + 32}) } else { lower.push(b) }
     }
-    pascal_name(String.from_bytes(lower) ?? name.copy())
+    pascal_name(String.from_bytes(lower) !! name.copy())
 }
 
 /// The case-name word of one byte of a literal that is no letter, digit or
 /// `_`: a sign's name, "" for a space, and `X` with the byte in hex for any
 /// other.
-sign_name: fn(c: Int) -> String Never! {
+sign_name: fn(c: Int) -> String {
     if c == {
         9 -> "Tab"
         10 -> "Newline"
@@ -317,9 +317,9 @@ sign_name: fn(c: Int) -> String Never! {
         else -> {
             ^hex: [U8]{U8{88}}
             loop d in [c >> 4, c & 15] {
-                if d < 10 -> hex.push(U8{48 + d}) else -> hex.push(U8{55 + d})
+                if d < 10 { hex.push(U8{48 + d}) } else { hex.push(U8{55 + d}) }
             }
-            String.from_bytes(hex) ?? "X"
+            String.from_bytes(hex) !! "X"
         }
     }
 }
@@ -329,7 +329,7 @@ sign_name: fn(c: Int) -> String Never! {
 /// `sign_name` (`'<='` is `LessEquals`, `'IS NOT'i` is `IsNot`). A literal
 /// of spaces is `Space`, and a name that would start with a digit starts
 /// with `Literal`.
-literal_case: fn(text: String) -> String Never! {
+literal_case: fn(text: String) -> String {
     ^out: ""
     ^word: [U8]{}
     // A space past the end closes the last word.
@@ -339,27 +339,27 @@ literal_case: fn(text: String) -> String Never! {
         c: Int{b}
         if is_lower(c) || is_upper(c) || is_digit(c) || c == 95 {
             word.push(b)
-            next
+            skip
         }
         if word.len() > 0 {
-            piece: title_name(String.from_bytes(word) ?? "")
-            if piece == "" -> out = "{out}Underscore" else -> out = "{out}{piece}"
+            piece: title_name(String.from_bytes(word) !! panic("core.grammar.shape.literal_case: Core-built text is not UTF-8: {err:Debug}"))
+            if piece == "" { out = "{out}Underscore" } else { out = "{out}{piece}" }
             word = [U8]{}
         }
         out = "{out}{sign_name(c)}"
     }
-    if out == "" -> return "Space"
-    if is_digit(Int{out.bytes()[0]}) -> return "Literal{out}"
+    if out == "" { return "Space" }
+    if is_digit(Int{out.bytes()[0]}) { return "Literal{out}" }
     out
 }
 
 /// Where token kind `k` is written: its token rule, or the first literal
 /// or hole of that kind.
-kind_at: fn(work: GrammarWork, k: Int) -> Int Never! {
+kind_at: fn(work: GrammarWork, k: Int) -> Int {
     rule: work.tokens[k].rule
-    if rule >= 0 -> return work.tree.rules[rule].at
+    if rule >= 0 { return work.tree.rules[rule].at }
     loop node in work.tree.nodes {
-        if node.token == k -> return node.at
+        if node.token == k { return node.at }
     }
     0
 }
@@ -371,9 +371,9 @@ kind_at: fn(work: GrammarWork, k: Int) -> Int Never! {
 /// earlier kind has takes the first free number after it (`'select'i` and
 /// `'SELECT'` are `Select` and `Select2`). A kind named as a rule's type is
 /// refused.
-plan_kind_names: fn(work: ^GrammarWork, shapes: [GrammarShape]) -> [String] Never! {
+plan_kind_names: fn(work: ^GrammarWork, shapes: [GrammarShape]) -> [String] {
     ^types: [String:Int]{}
-    loop (s, shape) in shapes -> _: types.add(shape.name.copy(), s)
+    loop (s, shape) in shapes { _: types.add(shape.name.copy(), s) }
     ^seen: [String:Int]{}
     ^names: [String]{}
     loop (k, token) in work.tokens {

@@ -11,8 +11,8 @@ cli_test_job_metadata: fn(cache: JobCachePolicy, inputs: [String], outputs: [Str
         after: [String]{},
         packages: [String]{},
         cwd: None,
-        inputs: inputs,
-        outputs: outputs,
+        inputs: inputs.copy(),
+        outputs: outputs.copy(),
         skip: None,
         cache: cache,
         parallel: None,
@@ -21,16 +21,16 @@ cli_test_job_metadata: fn(cache: JobCachePolicy, inputs: [String], outputs: [Str
 }
 
 cli_test_job_root: fn(label: String) -> String {
-    files.tmpdir("jet-job-{label}-") ?? panic("claim job scratch")
+    files.tmpdir("jet-job-{label}-") !! panic("claim job scratch")
 }
 
 cli_test_write: fn(path: String, text: String) {
-    files.write(path, text) ?? panic("write job fixture {path}")
+    files.write(path, text) !! panic("write job fixture {path}")
 }
 
 cli_test_cache_key: fn(root: String, entry: String, compiler: String, metadata: JobMetadata, args: [String], environment_hash: String) -> String {
-    build: foundation_sha256_file_hex(compiler) ?? panic("hash compiler")
-    cli_task_cache_key(root, entry, "build", build, metadata, args, [RefSpec]{}, SourceTable.empty(), environment_hash) ?? panic("cache key")
+    build: foundation_sha256_file_hex(compiler) !! panic("hash compiler")
+    cli_task_cache_key(root, entry, "build", build, metadata, args, [RefSpec]{}, SourceTable.empty(), environment_hash) !! panic("cache key")
 }
 
 cli_test_metadata_error: fn(root: String, metadata: JobMetadata) -> String {
@@ -41,7 +41,7 @@ cli_test_metadata_error: fn(root: String, metadata: JobMetadata) -> String {
 }
 
 cli_test_host_compiler: fn() -> String {
-    cli_resolve_executable_path(envmodel_find_jet_binary()) ?? panic("resolve the jet compiler")
+    cli_resolve_executable_path(envmodel_find_jet_binary()) !! panic("resolve the jet compiler")
 }
 
 #Test("job cache key changes when job arguments change") {
@@ -96,10 +96,10 @@ cli_test_host_compiler: fn() -> String {
     cli_test_write(input, "input\n")
     cli_test_write(hidden, "hidden\n")
     cli_test_write(secret, "secret\n")
-    files.create_dir_all(state_dir) ?? panic("create state dir")
+    files.create_dir_all(state_dir) !! panic("create state dir")
     cli_test_write(state_secret, "secret\n")
     nested: files.join(root, "workspace/credentials/prod")
-    files.create_dir_all(nested) ?? panic("create nested dir")
+    files.create_dir_all(nested) !! panic("create nested dir")
     cli_test_write(files.join(nested, "config"), "secret\n")
     lines: [String]{
         "123 openat(AT_FDCWD, \"{input}\", O_RDONLY) = 3",
@@ -110,7 +110,7 @@ cli_test_host_compiler: fn() -> String {
     }
     cli_test_write(trace, "{lines.join("\n")}\n")
     metadata: cli_test_job_metadata(JobCachePolicy.Local, [String]{"input.txt"}, [String]{"out.txt"})
-    accesses: cli_task_undeclared_accesses(root, root, entry, metadata, trace) ?? panic("access proof")
+    accesses: cli_task_undeclared_accesses(root, root, entry, metadata, trace) !! panic("access proof")
     assert(accesses == [String]{state_secret.replace("\\", "/"), hidden.replace("\\", "/"), renamed.replace("\\", "/"), secret.replace("\\", "/")})
     sensitive: cli_test_job_metadata(JobCachePolicy.Local, [String]{".jet/credentials"}, [String]{"out.txt"})
     assert(cli_test_metadata_error(root, sensitive).contains("secret-bearing or Jet state"))
@@ -172,7 +172,7 @@ cli_test_host_compiler: fn() -> String {
     table: SourceTable.empty()
     ^first: EnvironmentFacts{}
     first.active_environment = Val("dev")
-    ^second: first
+    ^second: first.copy()
     second.active_environment = Val("ci")
     no_vars: [String:String]{}
     assert(cli_task_environment_hash_with_vars([RefSpec]{}, table, [SecretSpec]{}, first, no_vars) != cli_task_environment_hash_with_vars([RefSpec]{}, table, [SecretSpec]{}, second, no_vars))
@@ -183,7 +183,7 @@ cli_test_host_compiler: fn() -> String {
     facts: EnvironmentFacts{}
     ^first: [String:String]{}
     first["PORT"] = "8080"
-    ^second: first
+    ^second: first.copy()
     second["PORT"] = "8081"
     assert(cli_task_environment_hash_with_vars([RefSpec]{}, table, [SecretSpec]{}, facts, first) != cli_task_environment_hash_with_vars([RefSpec]{}, table, [SecretSpec]{}, facts, second))
 }

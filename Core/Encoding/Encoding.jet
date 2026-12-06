@@ -12,11 +12,11 @@ package: {
 // core.encoding — interchange codecs and the one dynamic value tree.
 //
 // Every format in this package speaks the same two verbs: `parse` (text or
-// bytes → `Dyn`) and `to_string` / `to_bytes` (value → wire). JSON, JSONL
-// CSV, TOML, YAML, XML, CBOR and ETF are nested modules so a program pays only
-// for the format it imports. Hex, Base32, and Base64 are byte alphabets, not
-// Dyn adapters; they live beside the formats because they are the usual
-// way to carry those bytes through text.
+// bytes → `Dyn`) and `to_string` / `to_bytes` (value → wire). JSON, JSONC,
+// JSONL, CSV, TOML, YAML, XML, CBOR, ETF and INI are nested modules so a
+// program pays only for the format it imports. Hex, Base32, and Base64 are
+// byte alphabets, not Dyn adapters; they live beside the formats because they
+// are the usual way to carry those bytes through text.
 //
 // This is compiler-owned Core source and is loaded as the `core.encoding`
 // package entry. Its nested modules share the carriers below; only narrow
@@ -40,6 +40,7 @@ use {
     rt: jet.runtime.encoding
     stream: __core_encoding_stream
     time: core.time
+    core.prelude.[Transient]
 }
 
 hex: module
@@ -51,6 +52,8 @@ base64: module
 json: module
 
 jsonl: module
+
+jsonc: module
 
 csv: module
 
@@ -67,6 +70,8 @@ eetf: module
 binary: module
 
 ini: module
+
+bson: module
 
 /// Handle-free streaming events. Number is public; writers reject it as Unsupported.
 DataEvent: enum {
@@ -94,8 +99,16 @@ EncodingFormat: enum {
     XML,
     CBOR,
     ETF,
+    INI,
+    BSON,
 
-    as_str: fn(self) -> String Never! {
+    /// The format's name as written in error text.
+    ///
+    /// ```jet
+    /// EncodingFormat.JSONL.as_str() // => JSONL
+    /// EncodingFormat.ETF.as_str() // => ETF
+    /// ```
+    as_str: fn(self) -> String {
         if self == {
             .JSON -> "JSON"
             .JSONL -> "JSONL"
@@ -105,6 +118,8 @@ EncodingFormat: enum {
             .XML -> "XML"
             .CBOR -> "CBOR"
             .ETF -> "ETF"
+            .INI -> "INI"
+            .BSON -> "BSON"
         }
     }
 }
@@ -119,7 +134,7 @@ EncodingErrorKind: enum {
     State,
 }
 
-encoding_kind_name: fn(kind: EncodingErrorKind) -> String Never! {
+priv encoding_kind_name: fn(kind: EncodingErrorKind) -> String {
     if kind == {
         .Syntax -> "Syntax"
         .Truncated -> "Truncated"
@@ -137,10 +152,30 @@ EncodingCause: struct {
     kind: String,
     os_code: Int?,
     message: String,
+
+    impl Display {
+        /// ```jet
+        /// EncodingCause{kind: "NotFound", os_code: Val(2), message: "gone"}.display() // => I/O error during encoding.
+        /// ```
+        display: fn(self) -> String { "I/O error during encoding." }
+    }
+
+    impl Debug {
+        /// The cause's kind, its OS code when known, and its message.
+        ///
+        /// ```jet
+        /// EncodingCause{kind: "NotFound", os_code: Val(2), message: "gone"}.debug() // => encoding cause (NotFound, os_code=2): gone
+        /// EncodingCause{kind: "Closed", os_code: None, message: "eof"}.debug() // => encoding cause (Closed): eof
+        /// ```
+        debug: fn(self) -> String {
+            if self.os_code == .Val(code) { return "encoding cause ({self.kind}, os_code={code}): {self.message}" }
+            "encoding cause ({self.kind}): {self.message}"
+        }
+    }
 }
 
 /// The same location ladder used by the seed encoding error kernel.
-encoding_error_text: fn(format: String, kind: String, byte_offset: Int, line: Int?, column: Int?, path: String, reason: String) -> String Never! {
+priv encoding_error_text: fn(format: String, kind: String, byte_offset: Int, line: Int?, column: Int?, path: String, reason: String) -> String {
     ^out: "{format} {kind} at byte {byte_offset}"
     if line == {
         Val(value) -> { out = "{out}, line {value}" }
@@ -150,10 +185,18 @@ encoding_error_text: fn(format: String, kind: String, byte_offset: Int, line: In
         Val(value) -> { out = "{out}, column {value}" }
         None -> {}
     }
-    if path != "" -> out = "{out}, path {path}"
+    if path != "" { out = "{out}, path {path}" }
     "{out}: {reason}"
 }
 
+/// A codec failure: its format and kind, where in the input it happened, the
+/// value path, the reason, and the OS cause of a failed read or write.
+///
+/// ```jet
+/// error: EncodingError.new(.JSON, .Syntax, 3, Val(1), Val(4), "$.a", "expected a value")
+/// "{error}" // => Invalid encoded syntax.
+/// "{error:Debug}" // => JSON Syntax at byte 3, line 1, column 4, path $.a: expected a value
+/// ```
 #[Error, Equatable]
 EncodingError: struct {
     format: EncodingFormat,
@@ -166,15 +209,13 @@ EncodingError: struct {
     cause: EncodingCause?,
 
     impl Display {
-        display: fn(self) -> String { self.display_text() }
-    }
-
-    impl Debug {
-        debug: fn(^^self) -> String { self.display_text() }
-    }
-
-    impl Describe {
-        public: fn(self) -> String Never! {
+        /// One fixed sentence per kind.
+        ///
+        /// ```jet
+        /// EncodingError.new(.CSV, .Limit, 0, None, None, "", "big").display() // => Input exceeds size limits.
+        /// EncodingError.new(.CSV, .State, 0, None, None, "", "done").display() // => Invalid encoder state.
+        /// ```
+        display: fn(self) -> String {
             if self.kind == {
                 .Syntax -> "Invalid encoded syntax."
                 .Truncated -> "Input is incomplete."
@@ -184,22 +225,73 @@ EncodingError: struct {
                 .State -> "Invalid encoder state."
             }
         }
-
-        detail: fn(self) -> String Never! { self.display_text() }
     }
 
-    new: fn(format: EncodingFormat, kind: EncodingErrorKind, byte_offset: Int, line: Int?, column: Int?, path: String, reason: String) -> EncodingError Never! {
-        EncodingError{format: format, kind: kind, byte_offset: byte_offset, line: line, column: column, path: path, reason: reason, cause: None}
+    impl Debug {
+        /// `display_text`.
+        ///
+        /// ```jet
+        /// EncodingError.new(.CBOR, .Truncated, 9, None, None, "", "ended early").debug() // => CBOR Truncated at byte 9: ended early
+        /// ```
+        debug: fn(self) -> String { self.display_text() }
     }
 
-    with_cause: fn(self, cause: EncodingCause) -> EncodingError Never! {
-        EncodingError{format: self.format, kind: self.kind, byte_offset: self.byte_offset, line: self.line, column: self.column, path: self.path.copy(), reason: self.reason.copy(), cause: Val(cause)}
+    // The same input fails the same way, a limit is a resource stop, and
+    // `IO` groups every reader and writer failure, so none may clear.
+    impl Transient {
+        /// ```jet
+        /// EncodingError.new(.JSON, .IO, 0, None, None, "", "closed").transient() // => false
+        /// ```
+        transient: fn(self) -[]> Bool {
+            if self.kind == {
+                .Syntax | .Truncated | .Unsupported | .Limit | .IO | .State -> false
+            }
+        }
     }
 
-    cause: fn(self) -> EncodingCause? Never! { self.cause.copy() }
+    /// An error with no OS cause.
+    ///
+    /// ```jet
+    /// error: EncodingError.new(.TOML, .Unsupported, 2, None, None, "", "no dates")
+    /// error.kind == .Unsupported && error.cause() == None // => true
+    /// ```
+    new: fn(format: EncodingFormat, kind: EncodingErrorKind, byte_offset: Int, line: Int?, column: Int?, path: String, reason: String) -> EncodingError {
+        EncodingError{format: format, kind: kind, byte_offset: byte_offset, line: line.copy(), column: column.copy(), path: path.copy(), reason: reason.copy(), cause: None}
+    }
 
-    display_text: fn(self) -> String Never! {
+    /// The same error carrying `cause`.
+    ///
+    /// ```jet
+    /// cause: EncodingCause{kind: "BrokenPipe", os_code: Val(32), message: "pipe"}
+    /// error: EncodingError.new(.JSONL, .IO, 0, None, None, "", "write failed").with_cause(cause)
+    /// error.cause() == Val((cause)) // => true
+    /// error.reason // => write failed
+    /// ```
+    with_cause: fn(self, cause: EncodingCause) -> EncodingError {
+        EncodingError{format: self.format, kind: self.kind, byte_offset: self.byte_offset, line: self.line.copy(), column: self.column.copy(), path: self.path.copy(), reason: self.reason.copy(), cause: Val(cause.copy())}
+    }
+
+    /// The OS cause of a failed read or write, if any.
+    ///
+    /// ```jet
+    /// EncodingError.new(.JSON, .Syntax, 0, None, None, "", "bad").cause() == None // => true
+    /// ```
+    cause: fn(self) -> EncodingCause? { self.cause.copy() }
+
+    /// The format, kind, byte offset, then line, column and path when set,
+    /// and the reason, as one line.
+    ///
+    /// ```jet
+    /// EncodingError.new(.YAML, .Syntax, 12, Val(2), None, "", "tab indent").display_text() // => YAML Syntax at byte 12, line 2: tab indent
+    /// ```
+    display_text: fn(self) -> String {
         encoding_error_text(self.format.as_str(), encoding_kind_name(self.kind), self.byte_offset, self.line, self.column, self.path, self.reason)
+    }
+}
+
+#Test("EncodingError is never transient") {
+    loop kind in [EncodingErrorKind]{.Syntax, .Truncated, .Unsupported, .Limit, .IO, .State} {
+        assert(!EncodingError.new(.JSON, kind, 0, None, None, "", "bad").transient())
     }
 }
 
@@ -212,7 +304,15 @@ EncodingLimits: struct {
     max_expansion_depth: Int,
     max_expansion_bytes: Int,
 
-    safe: fn() -> EncodingLimits Never! {
+    /// The default streaming bounds: 64 KiB reads, depth 256, 16 MiB per
+    /// item, no total cap, 32 levels and 8 MiB of expansion.
+    ///
+    /// ```jet
+    /// limits: EncodingLimits.safe()
+    /// limits.buffer_bytes // => 65536
+    /// limits.max_total_bytes == None // => true
+    /// ```
+    safe: fn() -> EncodingLimits {
         EncodingLimits{buffer_bytes: 65536, max_depth: 256, max_item_bytes: 16777216, max_total_bytes: None, max_expansion_depth: 32, max_expansion_bytes: 8388608}
     }
 }
@@ -234,7 +334,7 @@ Format: trait {
 /// A `Format`'s failure to read or write: the format's name and why.
 ///
 /// ```jet
-/// FormatError{format: "json", reason: "the bytes are not UTF-8"}.display() == "json: the bytes are not UTF-8" // => true
+/// FormatError{format: "json", reason: "the bytes are not UTF-8"}.display() == "Invalid formatted input." // => true
 /// FormatError{format: "csv", reason: "no rows"}.debug() == "csv: no rows" // => true
 /// ```
 #Error
@@ -243,69 +343,108 @@ FormatError: struct {
     reason: String,
 
     impl Display {
-        display: fn(self) -> String { "{self.format}: {self.reason}" }
+        display: fn(self) -> String { "Invalid formatted input." }
     }
 
     impl Debug {
-        debug: fn(^^self) -> String { "{self.format}: {self.reason}" }
-    }
-
-    impl Describe {
-        public: fn(self) -> String Never! { "Invalid formatted input." }
-
-        detail: fn(self) -> String Never! { "{self.format}: {self.reason}" }
+        debug: fn(self) -> String { "{self.format}: {self.reason}" }
     }
 }
 
 /// Error returned by the root hexadecimal decoder.
+///
+/// ```jet
+/// error: HexError.new("odd digit count")
+/// "{error}" // => Invalid hexadecimal input.
+/// "{error:Debug}" // => odd digit count
+/// ```
 #Error
 HexError: struct {
     reason: String,
 
     impl Display {
-        display: fn(self) -> String { self.reason }
+        /// ```jet
+        /// HexError{reason: "x"}.display() // => Invalid hexadecimal input.
+        /// ```
+        display: fn(self) -> String { "Invalid hexadecimal input." }
     }
 
     impl Debug {
-        debug: fn(^^self) -> String { self.reason }
+        /// The reason.
+        ///
+        /// ```jet
+        /// HexError{reason: "bad digit"}.debug() // => bad digit
+        /// ```
+        debug: fn(self) -> String { self.reason.copy() }
     }
 
-    impl Describe {
-        public: fn(self) -> String Never! { "Invalid hexadecimal input." }
+    /// An error with `reason`.
+    ///
+    /// ```jet
+    /// HexError.new("odd").reason // => odd
+    /// ```
+    new: fn(reason: String) -> HexError { HexError{reason: reason.copy()} }
 
-        detail: fn(self) -> String Never! { self.reason.copy() }
+    // The same text never decodes on a second try.
+    impl Transient {
+        /// ```jet
+        /// HexError.new("odd").transient() // => false
+        /// ```
+        transient: fn(self) -[]> Bool { false }
     }
+}
 
-    new: fn(reason: String) -> HexError Never! { HexError{reason: reason} }
+#Test("HexError is never transient") {
+    assert(!HexError.new("odd digit count").transient())
 }
 
 /// Convert one nibble to lowercase ASCII. Callers must pass `0..15`.
-hex_nibble: fn(n: Int) -> U8 Never! {
-    if n < 10 -> return (U8{48 + n})
+///
+/// ```jet
+/// hex_nibble(9) // => 57
+/// hex_nibble(11) == U8{98} // => true
+/// ```
+hex_nibble: fn(n: Int) -> U8 {
+    if n < 10 { return (U8{48 + n}) }
     (U8{87 + n})
 }
 
 /// Hex alphabet lookup. Accepts `0-9A-Fa-f`. Other bytes are absent.
-hex_value: fn(b: U8) -> Int? Never! {
+///
+/// ```jet
+/// hex_value(U8{70}) == Val(15) // => true
+/// hex_value(U8{103}) == None // => true
+/// ```
+hex_value: fn(b: U8) -> Int? {
     n: Int{b}
-    if n >= 48 && n <= 57 -> return Val(n - 48)
-    if n >= 97 && n <= 102 -> return Val(n - 87)
-    if n >= 65 && n <= 70 -> return Val(n - 55)
+    if n >= 48 && n <= 57 { return Val(n - 48) }
+    if n >= 97 && n <= 102 { return Val(n - 87) }
+    if n >= 65 && n <= 70 { return Val(n - 55) }
     None
 }
 
 /// Lowercase hex of `bytes`. Allocates `2 * bytes.len()` ASCII bytes.
-bytes_to_hex: fn(bytes: [U8]) -> String Never! {
+///
+/// ```jet
+/// bytes_to_hex([U8]{0, 171, 255}) // => 00abff
+/// ```
+bytes_to_hex: fn(bytes: [U8]) -> String {
     ^out: [U8]{}
     loop b in bytes {
         n: Int{b}
         out.push(hex_nibble(n /% 16))
         out.push(hex_nibble(n %% 16))
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! panic("core.encoding.encoding.bytes_to_hex: Core-built text is not UTF-8: {err:Debug}")
 }
 
 /// Decode a hex string into bytes. Whitespace is rejected; length must be even.
+///
+/// ```jet
+/// (hex_to_bytes("00aBff") !! [U8]{}) == [U8]{0, 171, 255} // => true
+/// hex_to_bytes("abc") == .Err(_) // => true
+/// hex_to_bytes("zz") == .Err(_) // => true
+/// ```
 hex_to_bytes: fn(text: String) -> [U8] HexError! {
     raw: text.bytes()
     if raw.len() %% 2 != 0 {
@@ -326,10 +465,10 @@ hex_to_bytes: fn(text: String) -> [U8] HexError! {
 // (csv.__input_csv, json.__input_json): every FieldError of the input, one
 // per line, under a head naming the `format`. They fail with it as an `Err`,
 // so a script's `run: fn()` passes it up as it is.
-priv __input_failure: fn(format: String, failures: [FieldError]) -> String Never! {
+priv __input_failure: fn(format: String, failures: [FieldError]) -> String {
     ^shown: "the input is not {format} that decodes as the expected records:"
     loop failure in failures {
-        at: if failure.path.is_empty() -> "" else -> "{failure.path}: "
+        at: if failure.path.is_empty() { "" } else { "{failure.path}: " }
         shown += "\n  {at}{failure.reason}"
     }
     shown
@@ -350,20 +489,36 @@ Decode: trait {
 
 // An F32: a Float decode inside the F32 range.
 impl F32.Decode {
+    /// A Float tree inside the F32 range.
+    ///
+    /// ```jet
+    /// Dyn.Float(1.5).decode<F32>() == .Ok(_) // => true
+    /// Dyn.Float(1.0e300).decode<F32>() == .Err(_) // => true
+    /// ```
     decode: fn(tree: Dyn) -> F32 [FieldError]! {
-        value: tree.decode<Float>() ?? return Err(err)
-        single: F32.from_float(value) ?? return Err([FieldError]{FieldError{path: "", reason: "expected F32, found out-of-range Float"}})
+        value: tree.decode<Float>() !! return Err(err)
+        single: F32.from_float(value) !! return Err([FieldError]{FieldError{path: "", reason: "expected F32, found out-of-range Float"}})
         Ok(single)
     }
 }
 
 // A Dyn decodes as its own copy.
 impl Dyn.Decode {
+    /// A copy of the tree.
+    ///
+    /// ```jet
+    /// (Dyn.Int(3).decode<Dyn>() !! Dyn.Null) == Dyn.Int(3) // => true
+    /// ```
     decode: fn(tree: Dyn) -> Dyn [FieldError]! { Ok(tree.copy()) }
 }
 
 // A Dyn encodes as its own copy.
 impl Dyn.Encode {
+    /// A copy of the tree.
+    ///
+    /// ```jet
+    /// Dyn.Text("a").encode() == Dyn.Text("a") // => true
+    /// ```
     encode: fn(self) -> Dyn { self.copy() }
 }
 
@@ -385,7 +540,7 @@ impl Dyn.Encode {
 // `segment`; a success is handed back as is, its carrier and value neither
 // copied nor retained.
 #Builtin.Role(.DecodeUnder) priv __decode_under: fn<Item>(segment: String, inner: ^^Item [FieldError]!) -> Item [FieldError]! {
-    if inner == .Err(errors) -> return Err(loop error in errors -> decode_under(segment, error))
+    if inner == .Err(errors) { return Err([loop error in errors { decode_under(segment, error) }]) }
     inner
 }
 
@@ -398,13 +553,13 @@ impl Dyn.Encode {
             ^failures: [FieldError]{}
             loop (index, item) in items {
                 // `??` hands each decoded item over; a match would copy it out.
-                value: item.decode<Item>() ?? {
-                    loop error in err -> failures.push(decode_under("[{index}]", error))
-                    next
+                value: item.decode<Item>() !! {
+                    loop error in err { failures.push(decode_under("[{index}]", error)) }
+                    skip
                 }
                 values.push(value)
             }
-            if failures.len() > 0 -> return Err(failures)
+            if failures.len() > 0 { return Err(failures) }
             Ok(values)
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> Err(decode_expected("a list", tree))
@@ -413,11 +568,21 @@ impl Dyn.Encode {
 
 // A fixed List `[Item#length]`: the List decode of exactly `length` items.
 #Builtin.Role(.DecodeFixedList) priv __decode_fixed_list: fn<Item: Decode>(tree: Dyn, length: Int) -> [Item] [FieldError]! {
-    values: tree.decode<[Item]>() ?? return Err(err)
+    values: tree.decode<[Item]>() !! return Err(err)
     if values.len() != length {
         return Err([FieldError]{FieldError{path: "", reason: "expected a fixed list of length {length}, found {values.len()}"}})
     }
     Ok(values)
+}
+
+// A range Int `Int(lo..hi)`: the Int decode, refused when the value lies
+// outside `lo..hi`, so a decoded range value is always in its range.
+#Builtin.Role(.DecodeRange) priv __decode_range: fn(tree: Dyn, lo: Int, hi: Int) -> Int [FieldError]! {
+    value: tree.decode<Int>() !! return Err(err)
+    if value < lo || value > hi {
+        return Err([FieldError]{FieldError{path: "", reason: "expected Int({lo}..{hi}), found out-of-range Int"}})
+    }
+    Ok(value)
 }
 
 // A byte List ([U8]) also takes Dyn.Bytes as is and Text as strict padded
@@ -426,7 +591,7 @@ impl Dyn.Encode {
     if tree == {
         .Bytes(bytes) -> Ok(bytes.copy())
         .Text(text) -> {
-            bytes: base64.decode(text) ?? return Err([FieldError]{FieldError{path: "", reason: err.reason}})
+            bytes: base64.decode(text) !! return Err([FieldError]{FieldError{path: "", reason: err.reason}})
             Ok(bytes)
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .DateTime(_) | .Array(_) | .Object(_) -> __decode_list<U8>(tree)
@@ -439,7 +604,7 @@ impl Dyn.Encode {
     if tree == {
         .Null -> Ok(None)
         .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> {
-            value: tree.decode<Item>() ?? return Err(err)
+            value: tree.decode<Item>() !! return Err(err)
             Ok(Val(value))
         }
     }
@@ -457,11 +622,11 @@ impl Dyn.Encode {
                 if entry.value.decode<Item>() == {
                     .Ok(value) -> { values[entry.key] = value }
                     .Err(errors) -> {
-                        loop error in errors -> failures.push(decode_under(entry.key, error))
+                        loop error in errors { failures.push(decode_under(entry.key, error)) }
                     }
                 }
             }
-            if failures.len() > 0 -> return Err(failures)
+            if failures.len() > 0 { return Err(failures) }
             Ok(values)
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> Err(decode_expected("an object", tree))
@@ -472,36 +637,38 @@ impl Dyn.Encode {
 // (`__DecodeTree`) and core.encoding.json's text cursor. A generated Decode
 // reads a record's members through it, and `capture` hands one whole value to
 // a type that decodes from a tree. Core-private; the compiler finds it by its
-// role.
+// role. A read only moves the source's own cursor, so every method is pure
+// (`-[]>`): a generated `__read` reaches its source through this trait, and
+// the row is that call's effect bound.
 #Builtin.Role(.TypedDecodeSource)
 priv __DecodeSource: trait {
     // Enters the Object at the cursor; false (nothing read) for any other value.
-    begin_object: fn(^self) -> Bool Never!,
+    begin_object: fn(^self) -[]> Bool,
     // How many members the Object at the cursor has, read without moving the
     // cursor; -1 for any other value, and for every value of a source that
     // can't count them before reading them. A generated enum `__read` reads a
     // one-member Object in place and captures any other value.
-    object_members: fn(self) -> Int Never!,
+    object_members: fn(self) -[]> Int,
     // Moves to the open Object's next member, its value at the cursor; false,
     // and the Object closed, after the last one.
-    next_key: fn(^self) -> Bool Never!,
-    key_is: fn(self, name: String) -> Bool Never!,
-    key_text: fn(self) -> String Never!,
+    next_key: fn(^self) -[]> Bool,
+    key_is: fn(self, name: String) -[]> Bool,
+    key_text: fn(self) -[]> String,
     // Enters the Array at the cursor; false (nothing read) for any other value.
-    begin_array: fn(^self) -> Bool Never!,
+    begin_array: fn(^self) -[]> Bool,
     // Moves to the open Array's next item; false, and the Array closed,
     // after the last one.
-    next_item: fn(^self) -> Bool Never!,
+    next_item: fn(^self) -[]> Bool,
     // Reads a Null at the cursor; false (nothing read) for any other value.
-    take_null: fn(^self) -> Bool Never!,
+    take_null: fn(^self) -[]> Bool,
     // Reads past the value at the cursor.
-    skip: fn(^self) Never!,
+    skip: fn(^self) -[]>,
     // The value at the cursor as its typed-decode tree.
-    capture: fn(^self) -> Dyn Never!,
-    read_int: fn(^self) -> Int [FieldError]!,
-    read_bool: fn(^self) -> Bool [FieldError]!,
-    read_float: fn(^self) -> Float [FieldError]!,
-    read_string: fn(^self) -> String [FieldError]!,
+    capture: fn(^self) -[]> Dyn,
+    read_int: fn(^self) -[]> Int [FieldError]!,
+    read_bool: fn(^self) -[]> Bool [FieldError]!,
+    read_float: fn(^self) -[]> Float [FieldError]!,
+    read_string: fn(^self) -[]> String [FieldError]!,
 }
 
 // Typed decode from a `__DecodeSource`, in
@@ -514,7 +681,7 @@ priv __DecodeSource: trait {
 #Allow(Jet.StaticOnlyStruct, "JetIR lowers `read` and its siblings by its role (ir_decoding_read)")
 priv __Decoding: struct {
     #Builtin.Role(.TypedDecodeRead) read: fn<Target: Decode, Source: __DecodeSource>(reader: ^Source) -> Target [FieldError]! {
-        value: reader.capture().decode<Target>() ?? return Err(err)
+        value: reader.capture().decode<Target>() !! return Err(err)
         Ok(value)
     }
 
@@ -522,7 +689,7 @@ priv __Decoding: struct {
     // `[index]`. Any value but an Array decodes as a tree, for its error.
     read_list: fn<Item: Decode, Source: __DecodeSource>(reader: ^Source) -> [Item] [FieldError]! {
         if !reader.begin_array() {
-            listed: reader.capture().decode<[Item]>() ?? return Err(err)
+            listed: reader.capture().decode<[Item]>() !! return Err(err)
             return Ok(listed)
         }
         ^values: [Item]{}
@@ -532,21 +699,21 @@ priv __Decoding: struct {
             at: index
             index += 1
             // `??` hands each read item over; a match would copy it out.
-            value: __Decoding.read<Item, Source>(reader) ?? {
-                loop error in err -> failures.push(decode_under("[{at}]", error))
-                next
+            value: __Decoding.read<Item, Source>(^reader) !! {
+                loop error in err { failures.push(decode_under("[{at}]", error)) }
+                skip
             }
             values.push(value)
         }
-        if failures.len() > 0 -> return Err(failures)
+        if failures.len() > 0 { return Err(failures) }
         Ok(values)
     }
 
     // __decode_option: Null is None; any other value is Some of its read,
     // whose errors pass through unframed.
     read_option: fn<Item: Decode, Source: __DecodeSource>(reader: ^Source) -> Item? [FieldError]! {
-        if reader.take_null() -> return Ok(None)
-        value: __Decoding.read<Item, Source>(reader)
+        if reader.take_null() { return Ok(None) }
+        value: __Decoding.read<Item, Source>(^reader)!
         Ok(Val(value))
     }
 
@@ -555,36 +722,36 @@ priv __Decoding: struct {
     // decodes as a tree, for its error.
     read_map: fn<Item: Decode, Source: __DecodeSource>(reader: ^Source) -> [String:Item] [FieldError]! {
         if !reader.begin_object() {
-            mapped: reader.capture().decode<[String:Item]>() ?? return Err(err)
+            mapped: reader.capture().decode<[String:Item]>() !! return Err(err)
             return Ok(mapped)
         }
         ^values: [String:Item]{}
         ^failures: [FieldError]{}
         loop reader.next_key() {
             key: reader.key_text()
-            if __Decoding.read<Item, Source>(reader) == {
+            if __Decoding.read<Item, Source>(^reader) == {
                 .Ok(value) -> { values[key] = value }
                 .Err(errors) -> {
-                    loop error in errors -> failures.push(decode_under(key, error))
+                    loop error in errors { failures.push(decode_under(key, error)) }
                 }
             }
         }
-        if failures.len() > 0 -> return Err(failures)
+        if failures.len() > 0 { return Err(failures) }
         Ok(values)
     }
 
-    read_int: fn<Source: __DecodeSource>(reader: ^Source) -> Int [FieldError]! { reader.read_int() }
+    read_int: fn<Source: __DecodeSource>(reader: ^Source) -> Int [FieldError]! { reader.read_int()! }
 
     read_bool: fn<Source: __DecodeSource>(reader: ^Source) -> Bool [FieldError]! {
-        reader.read_bool()
+        reader.read_bool()!
     }
 
     read_float: fn<Source: __DecodeSource>(reader: ^Source) -> Float [FieldError]! {
-        reader.read_float()
+        reader.read_float()!
     }
 
     read_string: fn<Source: __DecodeSource>(reader: ^Source) -> String [FieldError]! {
-        reader.read_string()
+        reader.read_string()!
     }
 }
 
@@ -600,39 +767,39 @@ priv __DecodeTree: struct {
     open: [Dyn],
     at: [Int],
 
-    #Builtin.Role(.TypedDecodeTree) new: fn(tree: Dyn) -> __DecodeTree Never! {
+    #Builtin.Role(.TypedDecodeTree) new: fn(tree: Dyn) -> __DecodeTree {
         __DecodeTree{pending: tree.copy(), key: "", open: [Dyn]{}, at: [Int]{}}
     }
 
-    enter: fn(^self) Never! {
+    enter: fn(^self) {
         self.open.push(self.pending.copy())
         self.pending = Dyn.Null
         self.at.push(-1)
     }
 
-    leave: fn(^self) Never! {
+    leave: fn(^self) {
         ^_: self.open.pop()
         ^_: self.at.pop()
     }
 
     impl __DecodeSource {
-        begin_object: fn(^self) -> Bool Never! {
+        begin_object: fn(^self) -> Bool {
             object: if self.pending == {
                 .Object(_) -> true
                 .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> false
             }
-            if object -> self.enter()
+            if object { self.enter() }
             object
         }
 
         // Uncounted: entering a container copies its tree, so an enum read
         // through this reader would copy each level of it; its capture copies
         // the value once.
-        object_members: fn(self) -> Int Never! { -1 }
+        object_members: fn(self) -> Int { -1 }
 
-        next_key: fn(^self) -> Bool Never! {
+        next_key: fn(^self) -> Bool {
             top: self.open.len() - 1
-            if top < 0 -> return false
+            if top < 0 { return false }
             position: self.at[top] + 1
             ^found: false
             ^key: ""
@@ -657,22 +824,22 @@ priv __DecodeTree: struct {
             true
         }
 
-        key_is: fn(self, name: String) -> Bool Never! { self.key == name }
+        key_is: fn(self, name: String) -> Bool { self.key == name }
 
-        key_text: fn(self) -> String Never! { self.key.copy() }
+        key_text: fn(self) -> String { self.key.copy() }
 
-        begin_array: fn(^self) -> Bool Never! {
+        begin_array: fn(^self) -> Bool {
             array: if self.pending == {
                 .Array(_) -> true
                 .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> false
             }
-            if array -> self.enter()
+            if array { self.enter() }
             array
         }
 
-        next_item: fn(^self) -> Bool Never! {
+        next_item: fn(^self) -> Bool {
             top: self.open.len() - 1
-            if top < 0 -> return false
+            if top < 0 { return false }
             position: self.at[top] + 1
             ^found: false
             ^value: Dyn.Null
@@ -694,38 +861,38 @@ priv __DecodeTree: struct {
             true
         }
 
-        take_null: fn(^self) -> Bool Never! {
+        take_null: fn(^self) -> Bool {
             if self.pending == {
                 .Null -> true
                 .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> false
             }
         }
 
-        skip: fn(^self) Never! { self.pending = Dyn.Null }
+        skip: fn(^self) { self.pending = Dyn.Null }
 
-        capture: fn(^self) -> Dyn Never! {
+        capture: fn(^self) -> Dyn {
             value: self.pending.copy()
             self.pending = Dyn.Null
             value
         }
 
         read_int: fn(^self) -> Int [FieldError]! {
-            value: self.pending.decode<Int>() ?? return Err(err)
+            value: self.pending.decode<Int>() !! return Err(err)
             Ok(value)
         }
 
         read_bool: fn(^self) -> Bool [FieldError]! {
-            value: self.pending.decode<Bool>() ?? return Err(err)
+            value: self.pending.decode<Bool>() !! return Err(err)
             Ok(value)
         }
 
         read_float: fn(^self) -> Float [FieldError]! {
-            value: self.pending.decode<Float>() ?? return Err(err)
+            value: self.pending.decode<Float>() !! return Err(err)
             Ok(value)
         }
 
         read_string: fn(^self) -> String [FieldError]! {
-            value: self.pending.decode<String>() ?? return Err(err)
+            value: self.pending.decode<String>() !! return Err(err)
             Ok(value)
         }
     }
@@ -733,13 +900,13 @@ priv __DecodeTree: struct {
 
 // `error` framed under the path `segment`: an empty child path is the segment,
 // an indexed child path joins without a dot.
-decode_under: fn(segment: String, error: FieldError) -> FieldError Never! {
-    path: if error.path == "" -> segment.copy() else if error.path.starts_with("[") -> "{segment}{error.path}" else -> "{segment}.{error.path}"
+priv decode_under: fn(segment: String, error: FieldError) -> FieldError {
+    path: if error.path == "" { segment.copy() } else if error.path.starts_with("[") { "{segment}{error.path}" } else { "{segment}.{error.path}" }
     FieldError{path: path, reason: error.reason.copy()}
 }
 
 // The one root failure "expected {expected}, found {kind}" (__dyn_kind).
-decode_expected: fn(expected: String, tree: Dyn) -> [FieldError] Never! {
+priv decode_expected: fn(expected: String, tree: Dyn) -> [FieldError] {
     [FieldError]{FieldError{path: "", reason: "expected {expected}, found {__dyn_kind(tree)}"}}
 }
 
@@ -747,7 +914,7 @@ decode_expected: fn(expected: String, tree: Dyn) -> [FieldError] Never! {
 // vocabulary. Time and Math decodes report through it, and
 // Tools/Agent/RuntimeGenerators.jet generates the runtime's and the web
 // tier's tables from these arms.
-priv __dyn_kind: fn(tree: Dyn) -> String Never! {
+priv __dyn_kind: fn(tree: Dyn) -> String {
     if tree == {
         .Null -> "Null"
         .Bool(_) -> "Bool"
@@ -764,7 +931,12 @@ priv __dyn_kind: fn(tree: Dyn) -> String Never! {
 
 /// 32-bit wrap used by hashes and CBOR integer codecs. Jet `Int` is exact; mask
 /// after arithmetic to get machine-word wrapping without a second integer type.
-wrap32: fn(n: Int) -> Int Never! { n & 4294967295 }
+///
+/// ```jet
+/// wrap32(4294967296 + 5) // => 5
+/// wrap32(-1) // => 4294967295
+/// ```
+wrap32: fn(n: Int) -> Int { n & 4294967295 }
 
 #Test("every Dyn variant has one decode kind in Core and in the runtime scalar decodes") {
     stamp: Dyn.DateTime(time.zoned(time.from_unix_seconds(0), time.utc()))

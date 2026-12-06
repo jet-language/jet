@@ -1,9 +1,12 @@
 // Projections of facts from the already checked program. No lens performs
 // another analysis or infers intent from text.
 use {
-    jet_driver.[JetDriverDocModule, JetDriverVerbOutput, JET_DRIVER_EXIT_USER_ERROR]
-    jet_foundation.[Diagnostic, diagnostic_from_registry, Func, Item, Span, Type, diagnostic_column_at, diagnostic_line_at, type_name]
+    jet_driver.[BUILD_SESSION_EXPANDED_DIR, JetDriverDocModule, JetDriverVerbOutput, JET_DRIVER_CORE_SOURCE_ROOT, JET_DRIVER_EXIT_USER_ERROR]
+    jet_foundation.[ast_module_is_code, InternerDelta, interner, Diagnostic, diagnostic_from_registry, Func, Item, Span, diagnostic_column_at, diagnostic_line_at, type_name, ast_stmt_kind, ast_stmt_scope_member, ast_name_text, name_empty]
     jet_foundation.[ViewProvenanceEntry, ViewSourcePath, failure_contract_shown_name, failure_contract_shown_type, failure_contract_source]
+    jet_foundation.[ASTTables, ExprNode, Marker, NameTable, StmtNode, TraitImplBlock, ast_expr_call_value, ast_expr_kind, ast_expr_lambda, ast_expr_method_call, ast_expr_struct_lit, ast_program, ast_stmt_expr, ast_visit_body]
+    jet_lexer.[Token]
+    jet_parser.[jfmt_fmt_func, jfmt_fmt_item, jfmt_fmt_trait_impl_block, jfmt_new, jfmt_out_text]
     jet_sema.[SemaDistinctForwards, sema_derive_distinct_forward, sema_derive_distinct_forward_source]
     jet_semindex.[
         SemCallable,
@@ -12,7 +15,6 @@ use {
         semindex_access_name,
         semindex_display_text,
         semindex_doc_text,
-        semindex_policy_display,
         semindex_zone_name,
     ]
 }
@@ -30,7 +32,11 @@ JetCLIExpandLensSpec: struct {
     summary: String,
 }
 
+// The lens a bare `jet expand FILE` shows.
+JET_CLI_EXPAND_DEFAULT_LENS: "source"
+
 JET_CLI_EXPAND_LENSES: [JetCLIExpandLensSpec]{
+    {name: "source", summary: "each checked file whole: what markers generated and the wraps lowered into bodies, inlined and labeled"},
     {name: "inline", summary: "#Inline / #Inline(Always) contracts"},
     {name: "memory", summary: "transitive Mem.* denial facts"},
     {name: "web", summary: "application graph facts (routes/actions/policy)"},
@@ -41,9 +47,10 @@ JET_CLI_EXPAND_LENSES: [JetCLIExpandLensSpec]{
     {name: "derive", summary: "derived behavior already attached to types"},
     {name: "templates", summary: "checked #loop marker in impl, test, and measurement expansions"},
     {name: "callable-signature", summary: "typed checked semindex projection; metadata identity and convention producers remain unavailable"},
+    {name: "all", summary: "every other lens, one section each"},
 }
 
-jet_cli_expand_span: fn(span: Span, source: String?) -> JetCLIStatusValue Never! {
+jet_cli_expand_span: fn(span: Span, source: String?) -> JetCLIStatusValue {
     ^fields: [JetCLIStatusField]{jet_cli_status_field("start", jet_cli_status_int(span.start)), jet_cli_status_field("end", jet_cli_status_int(span.end))}
     if source == .Val(text) {
         fields.push(jet_cli_status_field("line", jet_cli_status_int(diagnostic_line_at(text, span.start))))
@@ -52,26 +59,26 @@ jet_cli_expand_span: fn(span: Span, source: String?) -> JetCLIStatusValue Never!
     jet_cli_status_object(fields)
 }
 
-jet_cli_expand_source: fn(modules: [JetDriverDocModule], path: String) -> String? Never! {
+jet_cli_expand_source: fn(modules: [JetDriverDocModule], path: String) -> String? {
     loop unit in modules {
-        if unit.path == path || unit.physical_path == path -> return Val(unit.source)
+        if unit.path == path || unit.physical_path == path { return Val(unit.source.copy()) }
     }
     None
 }
 
-jet_cli_expand_sort_facts: fn(facts: ^[JetCLIExpandFact]) Never! {
-    facts = loop fresh_item in facts -> fresh_item
+jet_cli_expand_sort_facts: fn(facts: ^[JetCLIExpandFact]) {
+    facts = [loop fresh_item in facts { fresh_item.copy() }]
     facts.sort_by(fn(left: JetCLIExpandFact, right: JetCLIExpandFact) { (left.source <=> right.source).then(left.offset <=> right.offset).then(left.name <=> right.name) })
 }
 
-jet_cli_expand_inline_function: fn(function: Func, owner: String?, unit: JetDriverDocModule, facts: ^[JetCLIExpandFact]) Never! {
+jet_cli_expand_inline_function: fn(function: Func, owner: String?, unit: JetDriverDocModule, facts: ^[JetCLIExpandFact]) {
     if !function.is_inline && !function.is_inline_always {
         return
     }
-    contract: if function.is_inline_always -> "#Inline(Always)" else -> "#Inline"
-    attribute: if function.is_inline_always -> "#[inline(always)]" else -> "#[inline]"
-    name: if owner == .Val(value) -> "{value}.{function.name}" else -> function.name
-    span: function.inline_span ?? function.name_span
+    contract: if function.is_inline_always { "#Inline(Always)" } else { "#Inline" }
+    attribute: if function.is_inline_always { "#[inline(always)]" } else { "#[inline]" }
+    name: if owner == .Val(value) { "{value}.{ast_name_text(unit.ast_names, function.name)}" } else { ast_name_text(unit.ast_names, function.name) }
+    span: if function.inline_span == .Val(inline_span) { Span{start: inline_span.start, end: inline_span.end} } else { Span{start: function.name_span.start, end: function.name_span.end} }
     line: diagnostic_line_at(unit.source, span.start)
     column: diagnostic_column_at(unit.source, span.start)
     value: jet_cli_status_object(
@@ -83,63 +90,63 @@ jet_cli_expand_inline_function: fn(function: Func, owner: String?, unit: JetDriv
             jet_cli_status_field("rust_attribute", jet_cli_status_text(attribute)),
         },
     )
-    facts.push(JetCLIExpandFact{source: unit.path, offset: span.start, name: name, text: "{unit.path}:{line}:{column}   {name}   {contract}   -> {attribute}", value: value})
+    facts.push(JetCLIExpandFact{source: unit.path.copy(), offset: span.start, name: name.copy(), text: "{unit.path}:{line}:{column}   {name}   {contract}   -> {attribute}", value: value})
 }
 
-jet_cli_expand_inline_items: fn(items: [Item], owner: String?, unit: JetDriverDocModule, facts: ^[JetCLIExpandFact]) Never! {
+jet_cli_expand_inline_items: fn(items: [Item], owner: String?, unit: JetDriverDocModule, facts: ^[JetCLIExpandFact]) {
     loop item in items {
         if item == {
-            .Func(function) -> { jet_cli_expand_inline_function(function, owner, unit, facts) }
+            .Func(function) -> { jet_cli_expand_inline_function(function, owner, unit, ^facts) }
             .Struct(structure) -> {
                 loop function in structure.methods {
-                    jet_cli_expand_inline_function(function, Val(structure.name), unit, facts)
+                    jet_cli_expand_inline_function(function, Val(ast_name_text(unit.ast_names, structure.name)), unit, ^facts)
                 }
                 loop block in structure.trait_impls {
                     loop function in block.methods {
-                        jet_cli_expand_inline_function(function, Val(structure.name), unit, facts)
+                        jet_cli_expand_inline_function(function, Val(ast_name_text(unit.ast_names, structure.name)), unit, ^facts)
                     }
                 }
             }
             .Enum(enumeration) -> {
                 loop function in enumeration.methods {
-                    jet_cli_expand_inline_function(function, Val(enumeration.name), unit, facts)
+                    jet_cli_expand_inline_function(function, Val(ast_name_text(unit.ast_names, enumeration.name)), unit, ^facts)
                 }
                 loop block in enumeration.trait_impls {
                     loop function in block.methods {
-                        jet_cli_expand_inline_function(function, Val(enumeration.name), unit, facts)
+                        jet_cli_expand_inline_function(function, Val(ast_name_text(unit.ast_names, enumeration.name)), unit, ^facts)
                     }
                 }
             }
             .Impl(implementation) -> {
                 loop function in implementation.methods {
-                    jet_cli_expand_inline_function(function, Val(implementation.type_name), unit, facts)
+                    jet_cli_expand_inline_function(function, Val(ast_name_text(unit.ast_names, implementation.type_name)), unit, ^facts)
                 }
             }
-            .CodeModule(code) -> {
-                if code.body == .Val(body) -> jet_cli_expand_inline_items(body, owner, unit, facts)
+            .Module(code) -> {
+                if ast_module_is_code(code) && code.body == .Val(body) { jet_cli_expand_inline_items(body, owner, unit, ^facts) }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
 
-jet_cli_expand_inline: fn(modules: [JetDriverDocModule], json: Bool) -> [JetCLIExpandFact] Never! {
+jet_cli_expand_inline: fn(modules: [JetDriverDocModule], json: Bool) -> [JetCLIExpandFact] {
     ^output: [JetCLIExpandFact]{}
     loop unit in modules {
         ^rows: [JetCLIExpandFact]{}
-        jet_cli_expand_inline_items(unit.items, None, unit, rows)
+        jet_cli_expand_inline_items(unit.items, None, unit, ^rows)
         rows.sort_by(fn(left: JetCLIExpandFact, right: JetCLIExpandFact) { left.offset <=> right.offset })
-        loop row in rows -> output.push(row)
+        loop row in rows { output.push(row) }
     }
-    if json -> jet_cli_expand_sort_facts(output)
+    if json { jet_cli_expand_sort_facts(^output) }
     output
 }
 
-jet_cli_expand_effects: fn(index: SemIndex) -> [JetCLIExpandFact] Never! {
+jet_cli_expand_effects: fn(index: SemIndex) -> [JetCLIExpandFact] {
     ^output: [JetCLIExpandFact]{}
     loop row in index.effects {
-        provenance: loop proof in row.provenance -> {
-            spans: loop span in proof.spans -> jet_cli_expand_span(span, None)
+        provenance: [loop proof in row.provenance {
+            spans: [loop span in proof.spans { jet_cli_expand_span(span, None) }]
             jet_cli_status_object(
                 [JetCLIStatusField]{
                     jet_cli_status_field("effect", jet_cli_status_text(proof.effect_name)),
@@ -147,7 +154,7 @@ jet_cli_expand_effects: fn(index: SemIndex) -> [JetCLIExpandFact] Never! {
                     jet_cli_status_field("spans", jet_cli_status_array(spans)),
                 },
             )
-        }
+        }]
         value: jet_cli_status_object(
             [JetCLIStatusField]{
                 jet_cli_status_field("function", jet_cli_status_text(row.function)),
@@ -160,8 +167,8 @@ jet_cli_expand_effects: fn(index: SemIndex) -> [JetCLIExpandFact] Never! {
                 jet_cli_status_field("provenance", jet_cli_status_array(provenance)),
             },
         )
-        maximal: if row.maximal -> " (maximal)" else -> ""
-        output.push(JetCLIExpandFact{source: "", offset: 0, name: row.function, text: "{row.function}: resolved=[{row.inferred.join(", ")}]{maximal}", value: value})
+        maximal: if row.maximal { " (maximal)" } else { "" }
+        output.push(JetCLIExpandFact{source: "", offset: 0, name: row.function.copy(), text: "{row.function}: resolved=[{row.inferred.join(", ")}]{maximal}", value: value})
     }
     output
 }
@@ -174,9 +181,9 @@ jet_cli_expand_derive: fn(index: SemIndex, modules: [JetDriverDocModule]) -> [Je
     ^output: [JetCLIExpandFact]{}
     ^forwards: [Int:SemaDistinctForwards]{}
     loop definition in index.definitions {
-        if definition.derives.len() == 0 -> next
+        if definition.derives.len() == 0 { skip }
         row: definition.def
-        forwarded: jet_cli_expand_distinct_forward(modules, row.module_path, row.name, definition.derives, forwards)
+        forwarded: jet_cli_expand_distinct_forward(modules, row.module_path, row.name, definition.derives, ^forwards)
         value: jet_cli_status_object(
             [JetCLIStatusField]{
                 jet_cli_status_field("name", jet_cli_status_text(row.name)),
@@ -188,10 +195,10 @@ jet_cli_expand_derive: fn(index: SemIndex, modules: [JetDriverDocModule]) -> [Je
             },
         )
         ^text: "{row.name}: {definition.derives.join(", ")} [{row.identity}]"
-        loop line in forwarded.split("\n") -> text = "{text}\n    {line}".trim_end()
-        output.push(JetCLIExpandFact{source: row.module_path, offset: row.def_span.start, name: row.name, text: text, value: value})
+        loop line in forwarded.split("\n") { text = "{text}\n    {line}".trim_end() }
+        output.push(JetCLIExpandFact{source: row.module_path.copy(), offset: row.def_span.start, name: row.name.copy(), text: text, value: value})
     }
-    jet_cli_expand_sort_facts(output)
+    jet_cli_expand_sort_facts(^output)
     output
 }
 
@@ -200,18 +207,20 @@ jet_cli_expand_derive: fn(index: SemIndex, modules: [JetDriverDocModule]) -> [Je
 // module's generated source, by its row in `modules`, so a module expands once.
 jet_cli_expand_distinct_forward: fn(modules: [JetDriverDocModule], path: String, name: String, derives: [String], forwards: ^[Int:SemaDistinctForwards]) -> String {
     loop (unit_index, unit) in modules {
-        if unit.path != path && unit.physical_path != path -> next
+        if unit.path != path && unit.physical_path != path { skip }
         loop item in unit.items {
             if item == .Distinct(declaration) {
-                if declaration.name != name -> next
+                if ast_name_text(unit.ast_names, declaration.name) != name { skip }
                 if forwards.get(unit_index) == None {
-                    forwards[unit_index] = sema_derive_distinct_forward_source(unit.items)
+                    ^td: [InternerDelta]{}
+                    ^ast_names: unit.ast_names.copy()
+                    forwards[unit_index] = sema_derive_distinct_forward_source(interner(), ^td, ^ast_names, unit.tables, unit.items)
                 }
-                ^source: if forwards.get(unit_index) == .Val(generated) -> sema_derive_distinct_forward(generated, name) ?? "" else -> ""
+                ^source: if forwards.get(unit_index) == .Val(generated) { sema_derive_distinct_forward(generated, name) ?? "" } else { "" }
                 ^native: [String]{}
                 loop derived in derives {
                     if derived != "Equatable" && derived != "Comparable" {
-                        native.push(derived.copy())
+                        native.push("{derived}")
                     }
                 }
                 if native.len() > 0 {
@@ -224,7 +233,7 @@ jet_cli_expand_distinct_forward: fn(modules: [JetDriverDocModule], path: String,
     ""
 }
 
-jet_cli_expand_template: fn(unit: JetDriverDocModule, span: Span, kind: String, name: String, methods: [String], text: String) -> JetCLIExpandFact Never! {
+jet_cli_expand_template: fn(unit: JetDriverDocModule, span: Span, kind: String, name: String, methods: [String], text: String) -> JetCLIExpandFact {
     value: jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("kind", jet_cli_status_text(kind)),
@@ -238,22 +247,24 @@ jet_cli_expand_template: fn(unit: JetDriverDocModule, span: Span, kind: String, 
     )
     line: diagnostic_line_at(unit.source, span.start)
     column: diagnostic_column_at(unit.source, span.start)
-    JetCLIExpandFact{source: unit.path, offset: span.start, name: "{kind}:{name}", text: "{unit.path}:{line}:{column}   {text}   [from closed #loop]", value: value}
+    JetCLIExpandFact{source: unit.path.copy(), offset: span.start, name: "{kind}:{name}", text: "{unit.path}:{line}:{column}   {text}   [from closed #loop]", value: value}
 }
 
-jet_cli_expand_templates: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandFact] Never! {
+jet_cli_expand_templates: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandFact] {
     ^output: [JetCLIExpandFact]{}
     loop unit in modules {
         ^has_loop: false
         loop line in unit.source.split("\n") {
-            if line.trim_start().starts_with("#loop") -> has_loop = true
+            if line.trim_start().starts_with("#loop") { has_loop = true }
         }
-        if !has_loop -> next
+        if !has_loop { skip }
         loop item in unit.items {
             if item == {
                 .Struct(structure) -> {
+                    struct_name: ast_name_text(unit.ast_names, structure.name)
                     loop marker in structure.type_markers {
-                        output.push(jet_cli_expand_template(unit, marker.span, "marker", structure.name, [String]{}, "marker #{marker.name} on {structure.name}"))
+                        marker_name: ast_name_text(unit.ast_names, marker.name)
+                        output.push(jet_cli_expand_template(unit, marker.span, "marker", ast_name_text(unit.ast_names, structure.name), [String]{}, "marker #{marker_name} on {struct_name}"))
                     }
                     loop derived in structure.derives {
                         ^duplicated: false
@@ -263,42 +274,59 @@ jet_cli_expand_templates: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandFact
                             }
                         }
                         if !duplicated {
-                            output.push(jet_cli_expand_template(unit, derived.span, "derive", structure.name, [String]{}, "derive #{derived.name} on {structure.name}"))
+                            derived_name: ast_name_text(unit.ast_names, derived.name)
+                            output.push(jet_cli_expand_template(unit, derived.span, "derive", ast_name_text(unit.ast_names, structure.name), [String]{}, "derive #{derived_name} on {struct_name}"))
                         }
                     }
                 }
                 .Impl(implementation) -> {
-                    if implementation.is_generated_serde -> next
-                    methods: loop function in implementation.methods -> function.name
-                    suffix: if implementation.trait_name == .Val(name) -> ": {name}" else -> ""
-                    members: if methods.len() == 0 -> "" else -> " [{methods.join(", ")}]"
-                    output.push(jet_cli_expand_template(unit, implementation.span, "impl", implementation.type_name, methods, "impl {implementation.type_name}{suffix}{members}"))
+                    if implementation.is_generated_serde { skip }
+                    methods: [loop function in implementation.methods { ast_name_text(unit.ast_names, function.name) }]
+                    suffix: if implementation.trait_name != name_empty() { ": {ast_name_text(unit.ast_names, implementation.trait_name)}" } else { "" }
+                    members: if methods.len() == 0 { "" } else { " [{methods.join(", ")}]" }
+                    type_text: ast_name_text(unit.ast_names, implementation.type_name)
+                    output.push(jet_cli_expand_template(unit, implementation.span, "impl", ast_name_text(unit.ast_names, implementation.type_name), methods, "impl {type_text}{suffix}{members}"))
                 }
                 .Test(test) -> {
-                    name: test.name ?? "<unresolved>"
+                    name: if test.name != name_empty() { ast_name_text(unit.ast_names, test.name) } else { "<unresolved>" }
                     ^kind: "test"
                     loop statement in test.body {
-                        if statement == .ScopeMember(member, _, _, _, _, _, _, _) && member == "measure" {
-                            kind = "measurement"
+                        if ast_stmt_kind(unit.tables, statement) == .ScopeMember {
+                            scope_member_view: ast_stmt_scope_member(unit.tables, statement)
+                            member: ast_name_text(unit.ast_names, scope_member_view.name)
+                            if member == "measure" {
+                                kind = "measurement"
+                            }
                         }
                     }
                     output.push(jet_cli_expand_template(unit, test.span, kind, name, [String]{}, "{kind} #Test({name})"))
                 }
-                .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
             }
         }
     }
-    jet_cli_expand_sort_facts(output)
+    jet_cli_expand_sort_facts(^output)
     output
+}
+
+jet_cli_expand_lens_section_text: fn(lens: JetCLIExpandLensSpec, facts: [JetCLIExpandFact]) -> String {
+    plural: if facts.len() == 1 { "" } else { "s" }
+    ^text: "{lens.name} — {lens.summary} ({facts.len()} fact{plural})\n"
+    if facts.len() == 0 { text = "{text}  (none in this program)\n" }
+    loop fact in facts { text = "{text}  {fact.text}\n" }
+    text
 }
 
 // Shared presentation for completed lenses. The host supplies the canonical
 // check record, also used by the sibling inspect commands.
-jet_cli_expand_text: fn(index: SemIndex, lens: JetCLIExpandLensSpec, facts: [JetCLIExpandFact], check_text: String) -> String Never! {
-    plural: if facts.len() == 1 -> "" else -> "s"
-    ^text: "Effect Roles\n  {jet_cli_effect_projection_line(index.effect_projection)}\n{lens.name} — {lens.summary} ({facts.len()} fact{plural})\n"
-    if facts.len() == 0 -> text = "{text}  (none in this program)\n"
-    loop fact in facts -> text = "{text}  {fact.text}\n"
+jet_cli_expand_text: fn(index: SemIndex, lens: JetCLIExpandLensSpec, facts: [JetCLIExpandFact], check_text: String) -> String {
+    text: "Effect Roles\n  {jet_cli_effect_projection_line(index.effect_projection)}\n{jet_cli_expand_lens_section_text(lens, facts)}"
+    semindex_display_text(index, "{text}{check_text}")
+}
+
+jet_cli_expand_all_text: fn(index: SemIndex, sections: [String], check_text: String) -> String {
+    ^text: "Effect Roles\n  {jet_cli_effect_projection_line(index.effect_projection)}\n"
+    loop section in sections { text = "{text}{section}" }
     semindex_display_text(index, "{text}{check_text}")
 }
 
@@ -310,12 +338,12 @@ jet_cli_expand_json: fn(index: SemIndex, selection: String, lenses: [JetCLIStatu
     "{jet_cli_status_render("inspect.semindex", true, [JetCLIStatusField]{jet_cli_status_field("semindex", JetCLIStatusValue.Float{text: expanded}), jet_cli_status_field("check", check)})}\n"
 }
 
-jet_cli_expand_lens_value: fn(lens: JetCLIExpandLensSpec, facts: [JetCLIExpandFact]) -> JetCLIStatusValue Never! {
-    values: loop fact in facts -> fact.value
+jet_cli_expand_lens_value: fn(lens: JetCLIExpandLensSpec, facts: [JetCLIExpandFact]) -> JetCLIStatusValue {
+    values: [loop fact in facts { fact.value.copy() }]
     jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text(lens.name)), jet_cli_status_field("summary", jet_cli_status_text(lens.summary)), jet_cli_status_field("facts", jet_cli_status_array(values))})
 }
 
-jet_cli_expand_view_source: fn(path: ViewSourcePath) -> String Never! {
+jet_cli_expand_view_source: fn(path: ViewSourcePath) -> String {
     if path.source == {
         .Receiver -> "receiver"
         .Parameter(index) -> "parameter:{index}"
@@ -323,33 +351,33 @@ jet_cli_expand_view_source: fn(path: ViewSourcePath) -> String Never! {
     }
 }
 
-jet_cli_expand_view_projections: fn(path: ViewSourcePath) -> [String] Never! {
-    loop projection in path.projections -> if projection == {
+jet_cli_expand_view_projections: fn(path: ViewSourcePath) -> [String] {
+    [loop projection in path.projections { if projection == {
         .Field(name) -> "field:{name}"
         .Index -> "index"
         .Range -> "range"
-    }
+    } }]
 }
 
 // Inputs retain semindex order.
-jet_cli_expand_view_text: fn(entry: ViewProvenanceEntry) -> String Never! {
-    slot: if entry.slot.len() == 0 -> "$" else -> entry.slot.join(".")
-    access: if entry.value.mutable -> "write" else -> "read"
+jet_cli_expand_view_text: fn(entry: ViewProvenanceEntry) -> String {
+    slot: if entry.slot.len() == 0 { "$" } else { entry.slot.join(".") }
+    access: if entry.value.mutable { "write" } else { "read" }
     if entry.value.sources.len() == 1 {
         path: entry.value.sources[0]
         return "slot:{slot};{jet_cli_expand_view_source(path)};access:{access};path:{jet_cli_expand_view_projections(path).join("/")}"
     }
-    sources: loop path in entry.value.sources -> "{jet_cli_expand_view_source(path)};path:{jet_cli_expand_view_projections(path).join("/")}"
+    sources: [loop path in entry.value.sources { "{jet_cli_expand_view_source(path)};path:{jet_cli_expand_view_projections(path).join("/")}" }]
     "slot:{slot};one_of({sources.join(",")});access:{access}"
 }
 
-jet_cli_expand_view_value: fn(entry: ViewProvenanceEntry) -> JetCLIStatusValue Never! {
-    sources: loop path in entry.value.sources -> jet_cli_status_object(
+jet_cli_expand_view_value: fn(entry: ViewProvenanceEntry) -> JetCLIStatusValue {
+    sources: [loop path in entry.value.sources { jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("source", jet_cli_status_text(jet_cli_expand_view_source(path))),
             jet_cli_status_field("projections", jet_cli_status_texts(jet_cli_expand_view_projections(path))),
         },
-    )
+    ) }]
     jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("output_path", jet_cli_status_texts(entry.slot)),
@@ -359,12 +387,12 @@ jet_cli_expand_view_value: fn(entry: ViewProvenanceEntry) -> JetCLIStatusValue N
     )
 }
 
-jet_cli_expand_parameter_text: fn(parameter: SemParam) -> String Never! {
+jet_cli_expand_parameter_text: fn(parameter: SemParam) -> String {
     access_name: semindex_access_name(parameter.access)
-    access: if access_name == "read" -> "" else -> "{access_name} "
-    label: if parameter.label == "" || parameter.label == parameter.name -> parameter.name else -> "{parameter.label}: {parameter.name}"
-    default: if parameter.default == .Val(value) -> "{{{value.source_text}}}" else -> ""
-    variadic: if parameter.variadic -> "..." else -> ""
+    access: if access_name == "read" { "" } else { "{access_name} " }
+    label: if parameter.label == "" || parameter.label == parameter.name { parameter.name.copy() } else { "{parameter.label}: {parameter.name}" }
+    default: if parameter.default == .Val(value) { "{{{value.source_text}}}" } else { "" }
+    variadic: if parameter.variadic { "..." } else { "" }
     "{access}{variadic}{label}{default}: {type_name(parameter.ty)} [{semindex_zone_name(parameter.zone)}]"
 }
 
@@ -372,35 +400,29 @@ jet_cli_expand_callable: fn(index: SemIndex, modules: [JetDriverDocModule]) -> [
     ^output: [JetCLIExpandFact]{}
     loop definition in index.definitions {
         row: definition.def
-        callable: (if row.kind == .Function(value) -> Val(value) else -> SemCallable?{None}) ?? next
-        if !callable.signature_facts_available -> next
-        parameters: loop parameter in callable.params -> jet_cli_expand_parameter_text(parameter)
+        callable: (if row.kind == .Function(value) { Val(value) } else { SemCallable?{None} }) ?? skip
+        if !callable.signature_facts_available { skip }
+        parameters: [loop parameter in callable.params { jet_cli_expand_parameter_text(parameter) }]
         ^effects: "unavailable"
-        if {
-            callable.effect_via == .Val(via) -> effects = "[via {via.name}]"
-            callable.effects == .Val(rows) -> {
-                names: loop entry in rows -> entry.name
-                effects = "[{names.join(", ")}]"
-            }
-            else -> {}
+        if callable.effects == .Val(rows) {
+            names: [loop entry in rows { entry.name }]
+            effects = "[{names.join(", ")}]"
         }
         ^errors: "unavailable"
         ^failure: "unavailable"
-        ^failure_source: if callable.failure_unavailable == .Val(unavailable) -> unavailable.reason else -> ""
+        ^failure_source: if callable.failure_unavailable == .Val(unavailable) { unavailable.reason } else { "" }
         if callable.failure_contract == .Val(contract) {
             effective: failure_contract_shown_type(contract)
             failure = failure_contract_shown_name(contract)
             failure_source = failure_contract_source(contract)
             ^names: [String]{}
             if effective == .Result(_, err) {
-                never: if err == .Named(name) -> name == "Never" else -> false
-                if !never -> names.push(type_name(err))
+                if err != .Never { names.push(type_name(err)) }
             }
             errors = "[{names.join(", ")}]"
         }
-        generics: if callable.generic_parameters == .Val(names) -> names.join(", ") else -> "unavailable"
-        policies: loop policy in callable.policies -> semindex_policy_display(policy)
-        return_type: if callable.return_type == .Val(ty) -> type_name(ty) else -> "no value"
+        generics: if callable.generic_parameters == .Val(names) { names.join(", ") } else { "unavailable" }
+        return_type: if callable.return_type == .Val(ty) { type_name(ty) } else { "no value" }
         ^view_texts: [String]{}
         ^view_values: [JetCLIStatusValue]{}
         if definition.view_provenance == .Val(map) {
@@ -412,24 +434,434 @@ jet_cli_expand_callable: fn(index: SemIndex, modules: [JetDriverDocModule]) -> [
         fields: jet_cli_sem_json_callable_fields(callable, jet_cli_status_json(jet_cli_status_array(view_values)), "ExistingCallableProducerNeedsExtension")
         span: jet_cli_status_json(jet_cli_expand_span(row.def_span, jet_cli_expand_source(modules, row.module_path)))
         encoded: "{{\"name\":{jet_cli_json_string(row.name)},\"identity\":{jet_cli_json_string(row.identity)},\"source\":{jet_cli_json_string(row.module_path)},\"evidence\":\"checked_static\",\"runtime_observation\":\"not_run\",\"span\":{span},{fields}}}"
-        text: "{row.name} [{row.identity}] ({parameters.join(", ")}) -> {return_type} effects={effects} errors={errors} failure={failure} ({failure_source}) views=[{view_texts.join(" | ")}] policies=[{policies.join(", ")}] generics=[{generics}]"
-        output.push(JetCLIExpandFact{source: row.module_path, offset: row.def_span.start, name: row.name, text: text, value: JetCLIStatusValue.Float{text: encoded}})
+        text: "{row.name} [{row.identity}] ({parameters.join(", ")}) -> {return_type} effects={effects} errors={errors} failure={failure} ({failure_source}) views=[{view_texts.join(" | ")}] generics=[{generics}]"
+        output.push(JetCLIExpandFact{source: row.module_path.copy(), offset: row.def_span.start, name: row.name.copy(), text: text, value: JetCLIStatusValue.Float{text: encoded}})
     }
-    jet_cli_expand_sort_facts(output)
+    jet_cli_expand_sort_facts(^output)
     output
 }
 
+// ---------------------------------------------------------------------------
+// The source lens: each checked file whole, as the compiler checks it,
+// printed by `jet fmt`'s printer with what each marker made inlined under a
+// comment naming the marker, its Meta role and where it was written: each
+// item a marker template generated, each impl block a derive attached, and
+// each wrap a marker lowered (sema_user_wrap_lower_module) around a
+// function's body, an expression or a block. It reads the checked items
+// only: a generated item is one whose span lies in a marker declaration or
+// use of the module, or that another module's template wrote
+// (Func.definition_module); a wrap is the generated wrap call. The text is
+// the same every run, and is the file's companion under
+// BUILD_SESSION_EXPANDED_DIR.
+
+// A marker declaration or use of one module, by the span its output points
+// into.
+JetCLIExpandSourceMarker: struct {
+    name: String,
+    span: Span,
+}
+
+jet_cli_expand_source_markers: fn(unit: JetDriverDocModule, items: [Item], markers: ^[JetCLIExpandSourceMarker]) {
+    loop item in items {
+        if item == {
+            .MarkerDecl(declaration) -> markers.push(JetCLIExpandSourceMarker{name: ast_name_text(unit.ast_names, declaration.name), span: declaration.span})
+            .Func(function) -> jet_cli_expand_source_marker_uses(unit, function.markers, ^markers)
+            .Struct(structure) -> {
+                // A marker type: its template generates what lies in it.
+                if structure.marker != None { markers.push(JetCLIExpandSourceMarker{name: ast_name_text(unit.ast_names, structure.name), span: structure.span}) }
+                jet_cli_expand_source_marker_uses(unit, structure.type_markers, ^markers)
+                loop method in structure.methods { jet_cli_expand_source_marker_uses(unit, method.markers, ^markers) }
+            }
+            .Enum(enumeration) -> {
+                jet_cli_expand_source_marker_uses(unit, enumeration.type_markers, ^markers)
+                loop method in enumeration.methods { jet_cli_expand_source_marker_uses(unit, method.markers, ^markers) }
+            }
+            .Impl(implementation) -> {
+                loop method in implementation.methods { jet_cli_expand_source_marker_uses(unit, method.markers, ^markers) }
+            }
+            .Module(code) -> {
+                if ast_module_is_code(code) && code.body == .Val(body) { jet_cli_expand_source_markers(unit, body, ^markers) }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .FactDecl(_) -> {}
+        }
+    }
+}
+
+jet_cli_expand_source_marker_uses: fn(unit: JetDriverDocModule, uses: [Marker], markers: ^[JetCLIExpandSourceMarker]) {
+    loop marker in uses {
+        markers.push(JetCLIExpandSourceMarker{name: ast_name_text(unit.ast_names, marker.name), span: marker.span})
+    }
+}
+
+// The index of the marker whose declaration or use holds all of `span`: the
+// one that generated an item spanning there, or -1. The innermost holder
+// wins; an item never holds itself, and a marked item's own span runs past
+// its markers.
+jet_cli_expand_source_owner: fn(markers: [JetCLIExpandSourceMarker], span: Span) -> Int {
+    ^owner: -1
+    ^width: -1
+    loop (index, marker) in markers {
+        if span == marker.span || span.start < marker.span.start || span.end > marker.span.end { skip }
+        holder_width: marker.span.end - marker.span.start
+        if width < 0 || holder_width < width {
+            owner = index
+            width = holder_width
+        }
+    }
+    owner
+}
+
+// One wrap a marker lowered: a generated `Name{…}.wrap(fn() { … })` call
+// whose method and marker value share the application's span. `block` is a
+// wrapped block, whose thunk calls the block in place as a sealed closure
+// (LambdaMeta.value_block); otherwise the thunk holds the wrapped
+// expression or, outermost in a function, the function's body.
+JetCLIExpandSourceWrap: struct {
+    marker: String,
+    span: Span,
+    block: Bool,
+}
+
+jet_cli_expand_wrap_at: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> JetCLIExpandSourceWrap? {
+    if ast_expr_kind(tables, expression) != .MethodCall { return None }
+    call: ast_expr_method_call(tables, expression)
+    if ast_name_text(names, call.method) != "wrap" || call.args.len() != 1 { return None }
+    if ast_expr_kind(tables, call.receiver) != .StructLit || ast_expr_kind(tables, call.args[0].expr) != .Lambda { return None }
+    value: ast_expr_struct_lit(tables, call.receiver)
+    if value.span != call.method_span { return None }
+    thunk: ast_expr_lambda(tables, call.args[0].expr).lambda
+    if thunk.params.len() != 0 { return None }
+    marker: if value.import_ns != name_empty() { "{ast_name_text(names, value.import_ns)}.{ast_name_text(names, value.type_name)}" } else { ast_name_text(names, value.type_name) }
+    ^block: false
+    if thunk.body == .Block(statements) {
+        if statements.len() == 1 && ast_stmt_kind(tables, statements[0]) == .Expr {
+            inner: ast_stmt_expr(tables, statements[0]).expr
+            if ast_expr_kind(tables, inner) == .CallValue {
+                callee: ast_expr_call_value(tables, inner).callee
+                block = ast_expr_kind(tables, callee) == .Lambda && ast_expr_lambda(tables, callee).lambda.meta.value_block != None
+            }
+        }
+    }
+    Val(JetCLIExpandSourceWrap{marker: marker, span: Span{start: value.span.start, end: value.span.end}, block: block})
+}
+
+// The wraps lowered around a whole function `body`, outermost first: the
+// body is one wrap call, nested once per wrap.
+jet_cli_expand_wraps: fn(tables: ASTTables, names: NameTable, body: [StmtNode]) -> [JetCLIExpandSourceWrap] {
+    ^wraps: [JetCLIExpandSourceWrap]{}
+    jet_cli_expand_wraps_into(tables, names, body, ^wraps)
+    wraps
+}
+
+jet_cli_expand_wraps_into: fn(tables: ASTTables, names: NameTable, body: [StmtNode], wraps: ^[JetCLIExpandSourceWrap]) {
+    if body.len() != 1 || ast_stmt_kind(tables, body[0]) != .Expr { return }
+    expression: ast_stmt_expr(tables, body[0]).expr
+    found: jet_cli_expand_wrap_at(tables, names, expression) ?? return
+    wraps.push(found)
+    call: ast_expr_method_call(tables, expression)
+    thunk: ast_expr_lambda(tables, call.args[0].expr).lambda
+    if thunk.body == .Block(statements) { jet_cli_expand_wraps_into(tables, names, statements, ^wraps) }
+}
+
+jet_cli_expand_source_text: fn(unit: JetDriverDocModule, item: Item) -> String {
+    ^formatter: jfmt_new(unit.ast_names, ast_program(), "", [Token]{}, false)
+    jfmt_fmt_item(unit.tables, unit.tables, ^formatter, item)
+    jfmt_out_text(formatter)
+}
+
+jet_cli_expand_source_function_text: fn(unit: JetDriverDocModule, function: Func) -> String {
+    ^formatter: jfmt_new(unit.ast_names, ast_program(), "", [Token]{}, false)
+    jfmt_fmt_func(unit.tables, unit.tables, ^formatter, function, false)
+    jfmt_out_text(formatter)
+}
+
+jet_cli_expand_source_block_text: fn(unit: JetDriverDocModule, block: TraitImplBlock) -> String {
+    ^formatter: jfmt_new(unit.ast_names, ast_program(), "", [Token]{}, false)
+    jfmt_fmt_trait_impl_block(unit.tables, unit.tables, ^formatter, block)
+    jfmt_out_text(formatter)
+}
+
+// One labeled piece of a file's expansion: what `marker` (empty for a
+// marker of another module; the comma-joined chain for a function's wraps)
+// made in `role` for `name` at `span`. `text` is the printed source the
+// piece made, or empty when the enclosing item's text already shows it; a
+// function's wraps carry the whole lowered function, shown by `--marker`,
+// which the file shows in place.
+JetCLIExpandSourcePiece: struct {
+    kind: String,
+    marker: String,
+    role: String,
+    name: String,
+    span: Span,
+    heading: String,
+    text: String,
+}
+
+jet_cli_expand_source_label: fn(unit: JetDriverDocModule, span: Span, heading: String) -> String {
+    "// {unit.path}:{diagnostic_line_at(unit.source, span.start)}:{diagnostic_column_at(unit.source, span.start)}: {heading}"
+}
+
+jet_cli_expand_source_wanted: fn(filter: String?, marker: String) -> Bool {
+    wanted: filter.copy() ?? return true
+    loop written in marker.split(",") {
+        if written == wanted || written.ends_with(".{wanted}") { return true }
+    }
+    false
+}
+
+// The wraps lowered into `function`: the chain around its whole body,
+// outermost first, then each wrapped expression or block in its body, in
+// source order.
+jet_cli_expand_source_function: fn(unit: JetDriverDocModule, function: Func, owner: String?, pieces: ^[JetCLIExpandSourcePiece]) {
+    name: if owner == .Val(value) { "{value}.{ast_name_text(unit.ast_names, function.name)}" } else { ast_name_text(unit.ast_names, function.name) }
+    chain: jet_cli_expand_wraps(unit.tables, unit.ast_names, function.body)
+    if chain.len() > 0 {
+        shown: [loop link in chain { "`#{link.marker}`" }]
+        written: [loop link in chain { "{link.marker}" }]
+        pieces.push(JetCLIExpandSourcePiece{kind: "wrap", marker: written.join(","), role: "Meta.Wrap", name: "{name}", span: Span{start: function.name_span.start, end: function.name_span.end}, heading: "{shown.join(" then ")} wrap `{name}` (Meta.Wrap), outermost first", text: jet_cli_expand_source_function_text(unit, function)})
+    }
+    ^inner: [JetCLIExpandSourceWrap]{}
+    ast_visit_body(unit.tables, unit.tables, function.body, fn(^inner, expression: ExprNode) {
+        if jet_cli_expand_wrap_at(unit.tables, unit.ast_names, expression) == .Val(found) { inner.push(found) }
+    }, true)
+    inner.sort_by(fn(left: JetCLIExpandSourceWrap, right: JetCLIExpandSourceWrap) { left.span.start <=> right.span.start })
+    loop wrap in inner {
+        ^in_chain: false
+        loop link in chain {
+            if link.span == wrap.span { in_chain = true }
+        }
+        if in_chain { skip }
+        what: if wrap.block { "a block" } else { "an expression" }
+        pieces.push(JetCLIExpandSourcePiece{kind: "wrap", marker: "{wrap.marker}", role: "Meta.Wrap", name: "{name}", span: Span{start: wrap.span.start, end: wrap.span.end}, heading: "`#{wrap.marker}` wraps {what} in `{name}` (Meta.Wrap)", text: ""})
+    }
+}
+
+// Whether a marker generated `item`, whose `span` and `definition_module`
+// are given; if so `pieces` gains it, its whole printed text.
+jet_cli_expand_source_generated: fn(unit: JetDriverDocModule, markers: [JetCLIExpandSourceMarker], item: Item, name: String, span: Span, definition_module: String, pieces: ^[JetCLIExpandSourcePiece]) -> Bool {
+    at: jet_cli_expand_source_owner(markers, span)
+    if at < 0 && definition_module == "" { return false }
+    owner: if at >= 0 { "{markers[at].name}" } else { "" }
+    shown: if {
+        owner == "" -> "a marker of {definition_module}"
+        definition_module != "" -> "`#{owner}` of {definition_module}"
+        else -> "`#{owner}`"
+    }
+    pieces.push(JetCLIExpandSourcePiece{kind: "generated", marker: owner, role: "Meta.Generate", name: "{name}", span: Span{start: span.start, end: span.end}, heading: "generated by {shown} (Meta.Generate)", text: jet_cli_expand_source_text(unit, item)})
+    true
+}
+
+// The blocks a derive attached to `owner`. A struct's printed text leaves
+// them out, so each carries its own text; an enum's prints them in its body
+// (`printed_inside`), so each is a label.
+jet_cli_expand_source_blocks: fn(unit: JetDriverDocModule, owner: String, blocks: [TraitImplBlock], span: Span, printed_inside: Bool, pieces: ^[JetCLIExpandSourcePiece]) {
+    loop block in blocks {
+        if !block.compiler_generated { skip }
+        trait_name: ast_name_text(unit.ast_names, block.trait_name)
+        at: if block.span == .Val(block_span) { Span{start: block_span.start, end: block_span.end} } else { Span{start: span.start, end: span.end} }
+        heading: if printed_inside { "`{trait_name}` derived on `{owner}` (Meta.Generate), printed in its body" } else { "`{trait_name}` derived on `{owner}` (Meta.Generate)" }
+        text: if printed_inside { "" } else { jet_cli_expand_source_block_text(unit, block) }
+        pieces.push(JetCLIExpandSourcePiece{kind: "derived", marker: "{trait_name}", role: "Meta.Generate", name: "{owner}.{trait_name}", span: at, heading: heading, text: text})
+    }
+}
+
+// The pieces markers made in or as `item`, in source order, and whether the
+// item's own text prints after their labels (false when a marker made the
+// item itself, whose piece carries the text).
+jet_cli_expand_source_item: fn(unit: JetDriverDocModule, markers: [JetCLIExpandSourceMarker], item: Item, pieces: ^[JetCLIExpandSourcePiece]) -> Bool {
+    if item == {
+        .Func(function) -> {
+            if jet_cli_expand_source_generated(unit, markers, item, ast_name_text(unit.ast_names, function.name), function.span, function.definition_module, ^pieces) { return false }
+            jet_cli_expand_source_function(unit, function, None, ^pieces)
+        }
+        .Struct(structure) -> {
+            owner: ast_name_text(unit.ast_names, structure.name)
+            if jet_cli_expand_source_generated(unit, markers, item, owner, structure.span, "", ^pieces) { return false }
+            loop method in structure.methods { jet_cli_expand_source_function(unit, method, Val("{owner}"), ^pieces) }
+            loop block in structure.trait_impls {
+                if block.compiler_generated { skip }
+                loop method in block.methods { jet_cli_expand_source_function(unit, method, Val("{owner}"), ^pieces) }
+            }
+            jet_cli_expand_source_blocks(unit, owner, structure.trait_impls, structure.name_span, false, ^pieces)
+        }
+        .Enum(enumeration) -> {
+            owner: ast_name_text(unit.ast_names, enumeration.name)
+            if jet_cli_expand_source_generated(unit, markers, item, owner, enumeration.span, "", ^pieces) { return false }
+            loop method in enumeration.methods { jet_cli_expand_source_function(unit, method, Val("{owner}"), ^pieces) }
+            loop block in enumeration.trait_impls {
+                if block.compiler_generated { skip }
+                loop method in block.methods { jet_cli_expand_source_function(unit, method, Val("{owner}"), ^pieces) }
+            }
+            jet_cli_expand_source_blocks(unit, owner, enumeration.trait_impls, enumeration.name_span, true, ^pieces)
+        }
+        .Impl(implementation) -> {
+            owner: ast_name_text(unit.ast_names, implementation.type_name)
+            if implementation.is_generated_serde {
+                // A derived codec's bodies are generated only where a call
+                // demands them (sema_codec_set_body); until one does, the
+                // checked block is a header with nothing to show.
+                trait_name: ast_name_text(unit.ast_names, implementation.trait_name)
+                ^made: false
+                loop method in implementation.methods {
+                    if method.body.len() > 0 { made = true }
+                }
+                heading: if made { "`{trait_name}` derived on `{owner}` (Meta.Generate)" } else { "`{trait_name}` derived on `{owner}` (Meta.Generate); its body is generated where a call demands it, and none in this program does" }
+                text: if made { jet_cli_expand_source_text(unit, item) } else { "" }
+                pieces.push(JetCLIExpandSourcePiece{kind: "derived", marker: "{trait_name}", role: "Meta.Generate", name: "{owner}.{trait_name}", span: Span{start: implementation.span.start, end: implementation.span.end}, heading: heading, text: text})
+                return false
+            }
+            if jet_cli_expand_source_generated(unit, markers, item, owner, implementation.span, "", ^pieces) { return false }
+            loop method in implementation.methods { jet_cli_expand_source_function(unit, method, Val("{owner}"), ^pieces) }
+        }
+        .Module(code) -> {
+            // The module's printed text holds its items, so what markers
+            // made inside it is labeled before it.
+            if ast_module_is_code(code) && code.body == .Val(body) {
+                loop inner in body {
+                    ^inside: [JetCLIExpandSourcePiece]{}
+                    ^_: jet_cli_expand_source_item(unit, markers, inner, ^inside)
+                    loop piece in inside {
+                        pieces.push(JetCLIExpandSourcePiece{kind: piece.kind, marker: piece.marker, role: piece.role, name: piece.name, span: piece.span, heading: piece.heading, text: ""})
+                    }
+                }
+            }
+        }
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+    }
+    true
+}
+
+// One checked file: `text` is the file as the compiler checks it (its
+// companion's content), `pieces` what markers made in it, in source order.
+JetCLIExpandSourceFile: struct {
+    path: String,
+    text: String,
+    pieces: [JetCLIExpandSourcePiece],
+}
+
+jet_cli_expand_source_file: fn(unit: JetDriverDocModule) -> JetCLIExpandSourceFile {
+    ^markers: [JetCLIExpandSourceMarker]{}
+    jet_cli_expand_source_markers(unit, unit.items, ^markers)
+    ^blocks: [String]{}
+    ^pieces: [JetCLIExpandSourcePiece]{}
+    loop item in unit.items {
+        ^own: [JetCLIExpandSourcePiece]{}
+        printed: jet_cli_expand_source_item(unit, markers, item, ^own)
+        ^before: ""
+        ^after: ""
+        loop piece in own {
+            label: jet_cli_expand_source_label(unit, piece.span, piece.heading)
+            if piece.text == "" || piece.kind == "wrap" {
+                before = "{before}{label}\n"
+            } else if printed {
+                after = "{after}\n\n{label}\n{piece.text.trim_end()}"
+            } else {
+                before = "{before}{label}\n{piece.text.trim_end()}\n"
+            }
+        }
+        if printed {
+            blocks.push("{before}{jet_cli_expand_source_text(unit, item).trim_end()}{after}")
+        } else {
+            blocks.push("{before.trim_end()}")
+        }
+        loop piece in own { pieces.push(piece) }
+    }
+    header: "// {unit.path} as the compiler checks it: what each marker made is inlined\n// under a comment naming the marker, its Meta role and where it was written.\n"
+    JetCLIExpandSourceFile{path: "{unit.path}", text: "{header}\n{blocks.join("\n\n")}\n", pieces: pieces}
+}
+
+// The files the source lens shows: every checked module of the program but
+// Core's, in module order.
+jet_cli_expand_source_files: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandSourceFile] {
+    ^files: [JetCLIExpandSourceFile]{}
+    loop unit in modules {
+        if unit.path.starts_with(JET_DRIVER_CORE_SOURCE_ROOT) { skip }
+        files.push(jet_cli_expand_source_file(unit))
+    }
+    files
+}
+
+// Where `path` (a checked file's path, relative to the entry's folder
+// `root`) keeps its expanded companion: `<root>/.jet/expanded/<path>.expanded.jet`.
+// A file outside the entry's folder has none.
+jet_cli_expand_companion_path: fn(root: String, path: String) -> String? {
+    if path.starts_with("/") || path == "" { return None }
+    if root == "" { return Val("./{BUILD_SESSION_EXPANDED_DIR}/{path}.expanded.jet") }
+    Val("{root}/{BUILD_SESSION_EXPANDED_DIR}/{path}.expanded.jet")
+}
+
+jet_cli_expand_piece_value: fn(file: JetCLIExpandSourceFile, unit: JetDriverDocModule, piece: JetCLIExpandSourcePiece) -> JetCLIStatusValue {
+    jet_cli_status_object(
+        [JetCLIStatusField]{
+            jet_cli_status_field("kind", jet_cli_status_text(piece.kind)),
+            jet_cli_status_field("marker", jet_cli_status_text(piece.marker)),
+            jet_cli_status_field("role", jet_cli_status_text(piece.role)),
+            jet_cli_status_field("name", jet_cli_status_text(piece.name)),
+            jet_cli_status_field("source", jet_cli_status_text(file.path)),
+            jet_cli_status_field("span", jet_cli_expand_span(piece.span, Val(unit.source))),
+            jet_cli_status_field("heading", jet_cli_status_text(piece.heading)),
+            jet_cli_status_field("text", jet_cli_status_text(piece.text)),
+        },
+    )
+}
+
+// The source lens over every checked file: one fact per file, its whole
+// expanded text; with `filter`, one fact per piece the named marker (or
+// derive) made, sorted by file and offset.
+jet_cli_expand_source_lens: fn(modules: [JetDriverDocModule], filter: String?) -> [JetCLIExpandFact] {
+    ^output: [JetCLIExpandFact]{}
+    loop unit in modules {
+        if unit.path.starts_with(JET_DRIVER_CORE_SOURCE_ROOT) { skip }
+        file: jet_cli_expand_source_file(unit)
+        if filter == None {
+            values: [loop piece in file.pieces { jet_cli_expand_piece_value(file, unit, piece) }]
+            value: jet_cli_status_object(
+                [JetCLIStatusField]{
+                    jet_cli_status_field("kind", jet_cli_status_text("file")),
+                    jet_cli_status_field("source", jet_cli_status_text(file.path)),
+                    jet_cli_status_field("text", jet_cli_status_text(file.text)),
+                    jet_cli_status_field("pieces", jet_cli_status_array(values)),
+                },
+            )
+            // Indented under the lens heading when shown among other lenses.
+            shown: file.text.trim_end().replace("\n", "\n  ")
+            output.push(JetCLIExpandFact{source: "{file.path}", offset: 0, name: "file:{file.path}", text: shown, value: value})
+            skip
+        }
+        loop piece in file.pieces {
+            if !jet_cli_expand_source_wanted(filter, piece.marker) { skip }
+            ^text: jet_cli_expand_source_label(unit, piece.span, piece.heading)
+            loop source_line in piece.text.trim_end().split("\n") {
+                if source_line != "" { text = "{text}\n    {source_line}".trim_end() }
+            }
+            output.push(JetCLIExpandFact{source: "{file.path}", offset: piece.span.start, name: "{piece.kind}:{piece.name}", text: text, value: jet_cli_expand_piece_value(file, unit, piece)})
+        }
+    }
+    if filter != None { jet_cli_expand_sort_facts(^output) }
+    output
+}
+
+// `marker` filters the source lens to what one marker generated or wraps
+// (`--marker Audit`); None shows every marker's output.
 JetCLIExpandParse: enum {
-    Ready(file: String, selection: String?),
+    Ready(file: String, selection: String, marker: String?),
     Done(output: JetDriverVerbOutput),
 }
 
-jet_cli_expand_available_lenses: fn() -> String Never! {
+jet_cli_expand_available_lenses: fn() -> String {
     ^out: " Available Lenses:\n"
     loop lens in JET_CLI_EXPAND_LENSES {
         out = "{out}   {jet_cli_pad(lens.name, 8)} {lens.summary}\n"
     }
     out
+}
+
+// The registered lens names, quoted and joined for a report: "`source`,
+// `inline`, …, or `callable-signature`".
+jet_cli_expand_lens_names: fn(prefix: String) -> String {
+    names: [loop lens in JET_CLI_EXPAND_LENSES { "`{prefix}{lens.name}`" }]
+    if names.len() < 2 { return names.join("") }
+    "{names.slice(0, names.len() - 1).join(", ")}, or {names[names.len() - 1]}"
 }
 
 jet_cli_expand_usage: fn(code: String, what: String, why: String, fix: String, json: Bool, color: Bool, list_lenses: Bool) -> JetCLIExpandParse {
@@ -438,44 +870,57 @@ jet_cli_expand_usage: fn(code: String, what: String, why: String, fix: String, j
         output: jet_cli_reports_status_json("cli", false, jet_cli_report_base(""), "", "", [Diagnostic]{diagnostic})
         return JetCLIExpandParse.Done{output: JetDriverVerbOutput{stdout: output, stderr: "", exit_code: JET_DRIVER_EXIT_USER_ERROR}}
     }
-    text_why: if code == "E2941" -> "jet prove accepts only its registered proof lenses" else -> jet_cli_why(code)
-    text_fix: if code == "E2941" -> "use `all`, `refinements`, `effects`, `taint`, `contracts`, `tests`, `budgets`, `replay`, or `solver`" else -> "correct the named argument or input, then run the command again"
-    error: jet_cli_report(code, what, text_why, text_fix, color)
-    suffix: if list_lenses -> jet_cli_expand_available_lenses() else -> ""
+    error: jet_cli_report(code, what, jet_cli_why(code), "correct the named argument or input, then run the command again", color)
+    suffix: if list_lenses { jet_cli_expand_available_lenses() } else { "" }
     JetCLIExpandParse.Done{output: JetDriverVerbOutput{stdout: "", stderr: "{error}{suffix}", exit_code: JET_DRIVER_EXIT_USER_ERROR}}
 }
 
+// `jet expand FILE [--lens NAME] [--marker NAME]`. `--lens` names one
+// registered lens (`--facts` is the same flag); a bare `jet expand FILE`
+// shows the `source` lens. Any other flag is refused rather than ignored.
 jet_cli_expand_parse: fn(args: [String], json: Bool, color: Bool) -> JetCLIExpandParse {
     ^selection: String?{None}
+    ^marker: String?{None}
     ^file: String?{None}
     ^index: 0
     loop index < args.len() {
         argument: args[index]
         if {
-            argument.starts_with("--facts=") -> {
-                selection = Val(semindex_doc_text(argument.bytes(), 8, argument.bytes().len()))
-            }
-            argument == "--facts" -> {
+            argument == "--lens" || argument == "--facts" -> {
                 index += 1
                 if index == args.len() {
-                    return jet_cli_expand_usage("E2104", "`--facts` needs a lens name", "the expand command must know which registered lens to project", "pass `--facts inline`, `--facts memory`, `--facts web`, `--facts effects`, `--facts layout`, `--facts origin`, `--facts reflect`, `--facts derive`, `--facts templates`, or `--facts callable-signature`", json, color, true)
+                    return jet_cli_expand_usage("E2104", "`{argument}` needs a lens name", "the expand command must know which registered lens to project", "pass {jet_cli_expand_lens_names("{argument} ")}", json, color, true)
                 }
-                selection = Val(args[index])
+                selection = Val(args[index].copy())
             }
-            !argument.starts_with("-") && file == .None -> file = Val(argument)
+            argument == "--marker" -> {
+                index += 1
+                if index == args.len() {
+                    return jet_cli_expand_usage("E2104", "`--marker` needs a marker name", "the source lens shows what one named marker generated or wraps", "pass `--marker NAME`, for example `--marker Audit`", json, color, false)
+                }
+                marker = Val(jet_cli_trim_start_matches(args[index], "#"))
+            }
+            // Another value flag's value is never the entry file.
+            jet_cli_value_flag(argument) -> index += 1
+            argument.starts_with("-") && !jet_cli_is_known_flag(argument) -> {
+                return jet_cli_expand_usage("E2104", "unknown `jet expand` flag `{argument}`", "the expand command reads `--lens` (or `--facts`) and `--marker` besides the global flags", "remove `{argument}`", json, color, false)
+            }
+            !argument.starts_with("-") && file == .None -> file = Val(argument.copy())
             else -> {}
         }
         index += 1
     }
-    entry: file ?? return jet_cli_expand_usage("E2104", "`jet inspect expand` needs an entry file", "expand facts come from one checked Jet entry file", "run `jet inspect expand --facts inline Examples/Basics/Hello.jet`", json, color, false)
-    if selection == .Val(name) {
-        ^known: false
-        loop lens in JET_CLI_EXPAND_LENSES {
-            if lens.name == name -> known = true
-        }
-        if !known {
-            return jet_cli_expand_usage("E2941", "unknown expand lens `{name}`", "only registered lenses have checked semantic facts", "use `inline`, `memory`, `web`, `effects`, `layout`, `origin`, `reflect`, `derive`, `templates`, or `callable-signature`", json, color, true)
-        }
+    entry: file ?? return jet_cli_expand_usage("E2104", "`jet expand` needs an entry file", "expand facts come from one checked Jet entry file", "run `jet expand Examples/Basics/Hello.jet`", json, color, false)
+    name: selection ?? JET_CLI_EXPAND_DEFAULT_LENS
+    ^known: false
+    loop lens in JET_CLI_EXPAND_LENSES {
+        if lens.name == name { known = true }
     }
-    JetCLIExpandParse.Ready{file: entry, selection: selection}
+    if !known {
+        return jet_cli_expand_usage("E2104", "unknown expand lens `{name}`", "only registered lenses have checked semantic facts", "use {jet_cli_expand_lens_names("")}", json, color, true)
+    }
+    if marker != None && name != JET_CLI_EXPAND_DEFAULT_LENS {
+        return jet_cli_expand_usage("E2104", "`--marker` filters the `source` lens, not `{name}`", "only the source lens shows marker output", "drop `--lens {name}`, or drop `--marker`", json, color, false)
+    }
+    JetCLIExpandParse.Ready{file: entry, selection: name, marker: marker}
 }

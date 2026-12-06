@@ -1,0 +1,95 @@
+// Lossless XML namespaces and canonicalization (Inclusive 1.1 and Exclusive 1.0)
+// represented over DataTree (Dyn) through core.encoding.xml.
+use xml: core.encoding.xml
+
+reason_tag: fn(kind: xml.XMLReason) -> String {
+    if kind == {
+        .InvalidEncoding -> "InvalidEncoding"
+        .Malformed -> "Malformed"
+        .MismatchedTag -> "MismatchedTag"
+        .InvalidName -> "InvalidName"
+        .Namespace -> "Namespace"
+        .DuplicateAttribute -> "DuplicateAttribute"
+        .Entity -> "Entity"
+        .EntityCycle -> "EntityCycle"
+        .Limit -> "Limit"
+        .Canonicalization -> "Canonicalization"
+        .Shape -> "Shape"
+        .Unsupported -> "Unsupported"
+    }
+}
+
+parse_error_tag: fn(text: String) -> String {
+    _: xml.parse(text) !! return reason_tag(err.kind)
+    "none"
+}
+
+canonical_error_tag: fn(tree: Dyn, options: xml.XMLCanonical) -> String {
+    _: xml.canonical(tree, options) !! return reason_tag(err.kind)
+    "none"
+}
+
+run: fn() {
+    source: "<?xml version='1.0'?><env xmlns='urn:default' xmlns:unused='urn:u' xmlns:p='urn:p' p:z='2' a='x&#xA;y'><inherited/><local xmlns=''><p:item/><!--note--><![CDATA[<&>]]></local></env>"
+    tree: xml.parse(source) !! {
+        print("parse failed: {reason_tag(err.kind)}")
+        return
+    }
+
+    // 1. Lossless round-trip over Dyn.
+    rendered: xml.to_string(tree) !! panic("render xml")
+    print("lossless roundtrip: {rendered == source}")
+
+    // 2. Expanded names, Clark attribute lookup, inheritance, and xmlns="" undeclaration.
+    env_el: xml.root(tree) !! {
+        print("root failed")
+        return
+    }
+    env_name: xml.expanded_name(env_el) !! {
+        print("expanded_name failed")
+        return
+    }
+    env_ns: env_name.namespace_uri ?? "none"
+    env_pfx: env_name.prefix ?? "none"
+    attr_pz: (xml.attribute(env_el, "{{urn:p}}z") !! None) ?? "missing"
+    print("root expanded: raw={env_name.raw} prefix={env_pfx} local={env_name.local} ns={env_ns} attr_pz={attr_pz}")
+
+    children: xml.content(env_el) !! [Dyn]{}
+    inh_name: xml.expanded_name(children[0]) !! {
+        print("inherited expanded_name failed")
+        return
+    }
+    loc_name: xml.expanded_name(children[1]) !! {
+        print("local expanded_name failed")
+        return
+    }
+    loc_children: xml.content(children[1]) !! [Dyn]{}
+    item_name: xml.expanded_name(loc_children[0]) !! {
+        print("item expanded_name failed")
+        return
+    }
+    print("child inherited: local={inh_name.local} ns={inh_name.namespace_uri ?? "none"}")
+    print("child undeclared: local={loc_name.local} ns={loc_name.namespace_uri ?? "none"}")
+    print("child prefixed: raw={item_name.raw} prefix={item_name.prefix ?? "none"} local={item_name.local} ns={item_name.namespace_uri ?? "none"}")
+
+    // 3. Inclusive C14N 1.1 (sorted namespaces/attributes, CDATA normalized, comments stripped).
+    inc: xml.canonical(tree, xml.XMLCanonical.inclusive11()) !! "error"
+    print("c14n inclusive11: {inc}")
+
+    // 4. Exclusive C14N 1.0 (unused prefix pruned, p emitted where utilized, xmlns="" kept).
+    exc: xml.canonical(tree, xml.XMLCanonical.exclusive10()) !! "error"
+    print("c14n exclusive10: {exc}")
+
+    // 5. Exclusive C14N 1.0 with comments and inclusive_prefixes.
+    ^exc_opts: xml.XMLCanonical.exclusive10()
+    exc_opts.comments = true
+    exc_opts.inclusive_prefixes = [String]{"unused"}
+    exc_keep: xml.canonical(tree, exc_opts) !! "error"
+    print("c14n exclusive10_keep: {exc_keep}")
+
+    // 6. Typed namespace and canonicalization option errors.
+    print("unbound prefix error: {parse_error_tag("<r><missing:item/></r>")}")
+    ^bad_inc: xml.XMLCanonical.inclusive11()
+    bad_inc.inclusive_prefixes = [String]{"p"}
+    print("inclusive_prefixes on inclusive11: {canonical_error_tag(tree, bad_inc)}")
+}

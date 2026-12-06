@@ -182,7 +182,7 @@ Top-level fields are:
 A compact graph payload contains the fields clients must preserve:
 
 ```json
-{"protocol":"jet.canvas.graph","schema_version":1,"source_id":"main.jet","revision":"sha256-...","fmt_fingerprint":"sha256-...","source_text":"square: fn(n: Int) -> Int { n * n }\n","graphs":[],"diagnostics":[],"facts":{"semindex_schema_version":20,"blueprint":{},"handles":[]},"rails":[]}
+{"protocol":"jet.canvas.graph","schema_version":1,"source_id":"main.jet","revision":"sha256-...","fmt_fingerprint":"sha256-...","source_text":"square: fn(n: Int) -> Int { n * n }\n","graphs":[],"diagnostics":[],"facts":{"semindex_schema_version":21,"blueprint":{},"handles":[]},"rails":[]}
 ```
 
 Each graph carries a stable `graph_id`, title, `source_span`, nodes, pins,
@@ -227,7 +227,7 @@ meaning, plus an optional live event projection:
   out of this source-authoring surface. Facts include module scope, associated
   types, canonical method signatures, required/default status, effect row, and
   source span.
-- `task_flows` contains `task` spawn/join/channel and `task.group` facts for
+- `task_flows` contains `task` spawn/join/channel and `#Task(.Group)` facts for
   asynchronous rails.
 
 Rails are display facts only. They project control flow, data flow, fallible
@@ -302,7 +302,7 @@ Requests carry:
 | `revision` | Source revision from the graph document. |
 | `session_id` | Returned by a running response to continue or stop that session. |
 | `tier` | `native` (the default) keeps one live paused program; `native-recorded` replays a `jet run --record` recording, as `jet debug --replay` does, so the reverse commands and `why` run; `native-dump` reads a `.jetdump`, as `jet debug <dump>` does, where nothing runs. All run on Jet's own native debugger. A new session's tier follows `recording` or `dump`, and a tier that disagrees with them is refused `bad_request`; any other tier is refused `bad_request`. Continuations keep the tier: one that names another is refused `conflict` and the session kept. |
-| `recording` | Opens a `native-recorded` session on the recording: the NAME of a `jet run --record=NAME` run of the entry, or a project-relative `.jetproof-replay` path. A recording that can't be replayed answers its own report as a `diagnostic`. |
+| `recording` | Opens a `native-recorded` session on the recording: the NAME of a `jet run --record NAME` run of the entry, or a project-relative `.jetproof-replay` path. A recording that can't be replayed answers its own report as a `diagnostic`. |
 | `dump` | Opens a `native-dump` session on a `.jetdump` of the entry, a path taken from the entry's directory when relative. A dump of another program is refused `bad_request`. Its `#Secret` locals read redacted. |
 | `commands` | `step`, `next`, `continue`, `finish`, `reverse-step`, `reverse-next`, `reverse-finish`, `reverse-continue`, `why <name>`, `locals`, `print <name>`, `backtrace`, `frame <n>`, `tasks`, `task <n>`, `events` or `disassemble [NAME \| LINE \| FILE:LINE \| FILE:A-B] [--bytes]`, with the console's short forms (`disas`). The reverse commands and `why` answer a refusal outside a replay; a dump answers that it doesn't run to every run command. `disassemble` lists machine code as the console does, into the transcript the overlay's `trace` shows. |
 | `breakpoint_spans` | Local source anchors encoded as `start:end`, or `start:end@REVISION` to name the source revision the span was drawn on. |

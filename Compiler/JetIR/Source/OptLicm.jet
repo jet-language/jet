@@ -3,7 +3,7 @@
 // the Loop header, working innermost-first to a fixed point.
 //
 // Soundness rules:
-// - Only a non-owning scalar/pointer slot (`ty.drop == ""`, not dropped or
+// - Only a non-owning scalar/pointer slot (`ty.drop == name_empty()`, not dropped or
 //   closed anywhere) written once in the entire function (`writes[dst] == 1`)
 //   is hoisted, so the move extends its single definition past the Loop entry
 //   without disturbing ownership or aliasing any other write.
@@ -15,41 +15,41 @@
 //   already loaded unconditionally at the loop header).
 // - Only instructions at top level of the loop (not inside an If or inner Loop)
 //   are hoisted, so cold error/bounds-stop paths never move into hot preheaders.
-use jet_foundation.[Type, compiler_threads_single]
+use jet_foundation.[Type, compiler_threads_single, name_empty, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT]
 
 // Whether `op` is a pure non-trapping operation whose value depends only on
 // its operands (never traps, never reads memory, never has side effects).
-ir_licm_pure_op: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
+ir_licm_pure_op: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     op: f.op[at]
-    if op == .Offset -> return true
+    if op == .Offset { return true }
     dst: f.dst[at]
-    if dst < 0 -> return false
+    if dst < 0 { return false }
     kind: m.types[f.slot_type[dst]].kind
-    if op == .Const -> return kind == .Word || kind == .Int || kind == .Bool
+    if op == .Const { return kind == .Word || kind == .Int || kind == .Bool }
     if op == .Add || op == .Sub || op == .Mul {
         return (kind == .Word || kind == .Int) && f.c[at] == IR_OVERFLOW_WRAP
     }
-    if op == .BitAnd || op == .BitOr || op == .BitXor -> return kind == .Word || kind == .Bool
+    if op == .BitAnd || op == .BitOr || op == .BitXor { return kind == .Word || kind == .Bool }
     if op == .Neg || op == .Not {
         return kind == .Word || kind == .Bool || kind == .Float || kind == .Float32
     }
-    if op == .Convert -> return true
+    if op == .Convert { return true }
     false
 }
 
 // Whether instruction `def` strictly dominates `target` in structured IR
 // (every If/Loop open at `def` stays open through `target`).
-ir_licm_dominates: fn(f: IRFunction, def: Int, target: Int) -> Bool Never! {
-    if def < 0 || def >= target -> return false
+ir_licm_dominates: fn(f: IRFunction, def: Int, target: Int) -> Bool {
+    if def < 0 || def >= target { return false }
     ^k: def + 1
     loop k < target {
         op: f.op[k]
         if op == .End {
             opener: f.a[k]
-            if opener < def && (f.op[opener] == .If || f.op[opener] == .Loop) -> return false
+            if opener < def && (f.op[opener] == .If || f.op[opener] == .Loop) { return false }
         } else if op == .Else {
             opener: f.a[k]
-            if opener < def -> return false
+            if opener < def { return false }
         }
         k += 1
     }
@@ -57,7 +57,7 @@ ir_licm_dominates: fn(f: IRFunction, def: Int, target: Int) -> Bool Never! {
 }
 
 // Runtime route ids known not to mutate user struct/list headers.
-ir_licm_safe_routes: fn(m: IRModule) -> [Int] Never! {
+ir_licm_safe_routes: fn(m: IRModule) -> [Int] {
     names: [String]{
         "jet_int_owned_to_i64",
         "jet_rt_int_clone",
@@ -79,21 +79,21 @@ ir_licm_safe_routes: fn(m: IRModule) -> [Int] Never! {
     ^ids: [Int]{}
     loop name in names {
         id: ir_interned_name(m, name) ?? -2
-        if id >= 0 -> ids.push(id)
+        if id >= 0 { ids.push(id) }
     }
     ids
 }
 
-ir_licm_route_safe: fn(safe: [Int], id: Int) -> Bool Never! {
+ir_licm_route_safe: fn(safe: [Int], id: Int) -> Bool {
     loop known in safe {
-        if known == id -> return true
+        if known == id { return true }
     }
     false
 }
 
 // Whether loop `(loop_at + 1)..<loop_end` writes no user memory that an
 // invariant Load could observe.
-ir_licm_memory_pure: fn(m: IRModule, stop_keys: [Bool], f: IRFunction, safe_routes: [Int], loop_at: Int, loop_end: Int) -> Bool Never! {
+ir_licm_memory_pure: fn(m: IRModule, stop_keys: [Bool], f: IRFunction, safe_routes: [Int], loop_at: Int, loop_end: Int) -> Bool {
     loop k in (loop_at + 1)..<loop_end {
         op: f.op[k]
         if op == .Store || op == .StreamStore || op == .CopyBytes || op == .CallIndirect || op == .Close {
@@ -101,38 +101,38 @@ ir_licm_memory_pure: fn(m: IRModule, stop_keys: [Bool], f: IRFunction, safe_rout
         }
         if op == .Drop {
             slot: f.a[k]
-            if slot < 0 || slot >= f.slot_type.len() -> return false
+            if slot < 0 || slot >= f.slot_type.len() { return false }
             kind: m.types[f.slot_type[slot]].kind
-            if kind != .Int && kind != .Word -> return false
+            if kind != .Int && kind != .Word { return false }
         }
         if op == .Call {
             callee: f.a[k]
-            if callee < 0 || callee >= stop_keys.len() || !stop_keys[callee] -> return false
+            if callee < 0 || callee >= stop_keys.len() || !stop_keys[callee] { return false }
         }
         if op == .CallRuntime {
-            if !ir_licm_route_safe(safe_routes, f.a[k]) -> return false
+            if !ir_licm_route_safe(safe_routes, f.a[k]) { return false }
         }
     }
     true
 }
 
 // Known dereferenceable byte size of pointer/aggregate slot `slot` (0 if unknown).
-ir_licm_base_size: fn(m: IRModule, f: IRFunction, write_at: [Int], slot: Int) -> Int Never! {
-    if slot < 0 || slot >= f.slot_type.len() -> return 0
+ir_licm_base_size: fn(m: IRModule, f: IRFunction, write_at: [Int], slot: Int) -> Int {
+    if slot < 0 || slot >= f.slot_type.len() { return 0 }
     type_row: f.slot_type[slot]
     if slot < f.param_count && m.types[type_row].kind == .Aggregate && m.types[type_row].size > 0 {
         return m.types[type_row].size
     }
     def: write_at[slot]
-    if def >= 0 && f.op[def] == .StackAddress && f.a[def] > 0 -> return f.a[def]
+    if def >= 0 && f.op[def] == .StackAddress && f.a[def] > 0 { return f.a[def] }
     0
 }
 
 // Hoists loop-invariant Loads and pure ops out of loops in `f`, innermost first.
 // Returns the number of instructions hoisted.
-ir_opt_licm: fn(m: IRModule, stop_keys: [Bool], f: ^IRFunction) -> Int Never! {
+ir_opt_licm: fn(m: IRModule, stop_keys: [Bool], f: ^IRFunction) -> Int {
     count: f.op.len()
-    if count < 4 -> return 0
+    if count < 4 { return 0 }
     ^has_loop: false
     loop at in 0..<count {
         if f.op[at] == .Loop {
@@ -140,15 +140,15 @@ ir_opt_licm: fn(m: IRModule, stop_keys: [Bool], f: ^IRFunction) -> Int Never! {
             break
         }
     }
-    if !has_loop -> return 0
+    if !has_loop { return 0 }
     safe_routes: ir_licm_safe_routes(m)
     char_len_route: ir_interned_name(m, "jet_char_len") ?? -2
-    ir_opt_licm_with(m, stop_keys, safe_routes, char_len_route, f)
+    ir_opt_licm_with(m, stop_keys, safe_routes, char_len_route, ^f)
 }
 
-ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_len_route: Int, f: ^IRFunction) -> Int Never! {
+ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_len_route: Int, f: ^IRFunction) -> Int {
     count: f.op.len()
-    if count < 4 -> return 0
+    if count < 4 { return 0 }
     ^has_loop: false
     loop at in 0..<count {
         if f.op[at] == .Loop {
@@ -156,12 +156,12 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
             break
         }
     }
-    if !has_loop -> return 0
+    if !has_loop { return 0 }
 
     slots: f.slot_type.len()
-    ^writes: loop _ in 0..<slots -> 0
-    ^write_at: loop _ in 0..<slots -> -1
-    ^dropped: loop _ in 0..<slots -> false
+    ^writes: [loop _ in 0..<slots { 0 }]
+    ^write_at: [loop _ in 0..<slots { -1 }]
+    ^dropped: [loop _ in 0..<slots { false }]
     loop at in 0..<count {
         w: ir_x64_write(f, at)
         if w >= 0 {
@@ -170,7 +170,7 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
         }
         if f.op[at] == .Drop || f.op[at] == .Close {
             s: f.a[at]
-            if s >= 0 && s < slots -> dropped[s] = true
+            if s >= 0 && s < slots { dropped[s] = true }
         }
     }
 
@@ -178,32 +178,32 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
     ^loops: [Int]{}
     ^idx: count - 1
     loop idx >= 0 {
-        if f.op[idx] == .Loop -> loops.push(idx)
+        if f.op[idx] == .Loop { loops.push(idx) }
         idx -= 1
     }
 
     // For each instruction, which Loop header it is hoisted before (-1: stays).
-    ^hoist_to: loop _ in 0..<count -> -1
+    ^hoist_to: [loop _ in 0..<count { -1 }]
     ^total_hoisted: 0
     ^reads: [Int]{}
 
     loop loop_at in loops {
         loop_end: f.a[loop_at]
-        if loop_end <= loop_at + 1 || loop_end >= count -> next
+        if loop_end <= loop_at + 1 || loop_end >= count { skip }
         mem_pure: ir_licm_memory_pure(m, stop_keys, f, safe_routes, loop_at, loop_end)
 
         // Track which slots are currently written inside this loop (and not yet hoisted out).
-        ^in_loop: loop _ in 0..<slots -> false
+        ^in_loop: [loop _ in 0..<slots { false }]
         loop k in (loop_at + 1)..<loop_end {
-            if hoist_to[k] >= 0 && hoist_to[k] <= loop_at -> next
+            if hoist_to[k] >= 0 && hoist_to[k] <= loop_at { skip }
             w: ir_x64_write(f, k)
-            if w >= 0 -> in_loop[w] = true
+            if w >= 0 { in_loop[w] = true }
         }
 
         // Compute top-level positions (not inside any If or nested Loop) and
         // unconditional prefix before the first branch/exit/call.
-        ^top_level: loop _ in 0..<(loop_end - loop_at) -> false
-        ^always_runs: loop _ in 0..<(loop_end - loop_at) -> false
+        ^top_level: [loop _ in 0..<(loop_end - loop_at) { false }]
+        ^always_runs: [loop _ in 0..<(loop_end - loop_at) { false }]
         ^if_or_loop_depth: 0
         ^prefix_open: true
         loop k in (loop_at + 1)..<loop_end {
@@ -213,14 +213,14 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
                 if opener > loop_at && (f.op[opener] == .If || f.op[opener] == .Loop) {
                     if_or_loop_depth -= 1
                 }
-                next
+                skip
             }
-            if op == .Else -> next
+            if op == .Else { skip }
             if if_or_loop_depth == 0 {
                 if op == .If || op == .Loop {
                     prefix_open = false
                     if_or_loop_depth += 1
-                    next
+                    skip
                 }
                 if op == .Br || op == .BrIf || op == .Return || op == .Unreachable || op == .Call || op == .CallRuntime || op == .CallIndirect {
                     prefix_open = false
@@ -237,20 +237,20 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
         loop round < 4 {
             ^gained: 0
             loop k in (loop_at + 1)..<loop_end {
-                if !top_level[k - loop_at] -> next
+                if !top_level[k - loop_at] { skip }
                 // If already hoisted to an inner loop inside this loop, we can hoist it
                 // further out to this enclosing loop if its operands are invariant here.
-                if hoist_to[k] >= 0 && hoist_to[k] <= loop_at -> next
+                if hoist_to[k] >= 0 && hoist_to[k] <= loop_at { skip }
                 op: f.op[k]
                 is_char_len: op == .CallRuntime && char_len_route >= 0 && f.a[k] == char_len_route && f.c[k] == 1
-                if op != .Load && !is_char_len && !ir_licm_pure_op(m, f, k) -> next
+                if op != .Load && !is_char_len && !ir_licm_pure_op(m, f, k) { skip }
                 dst: ir_x64_write(f, k)
-                if dst < f.param_count || writes[dst] != 1 || dropped[dst] -> next
+                if dst < f.param_count || writes[dst] != 1 || dropped[dst] { skip }
                 dst_row: f.slot_type[dst]
-                if m.types[dst_row].drop != "" && m.types[dst_row].kind != .Int -> next
+                if m.types[dst_row].drop != name_empty() && m.types[dst_row].kind != .Int { skip }
 
                 // Check all slot operands are invariant in this loop.
-                ir_x64_reads_into(f, k, reads)
+                ir_x64_reads_into(f, k, ^reads)
                 ^invariant: true
                 loop r in reads {
                     if r >= 0 && in_loop[r] {
@@ -258,49 +258,49 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
                         break
                     }
                 }
-                if !invariant -> next
+                if !invariant { skip }
 
                 if is_char_len {
-                    if !mem_pure -> next
+                    if !mem_pure { skip }
                     arg: f.args[f.b[k]]
-                    if arg < 0 -> next
+                    if arg < 0 { skip }
                     if arg >= f.param_count && !(writes[arg] == 1 && ir_licm_dominates(f, write_at[arg], loop_at)) {
-                        next
+                        skip
                     }
                 }
 
                 if op == .Load {
-                    if !mem_pure -> next
-                    if m.types[dst_row].drop != "" && !(m.types[dst_row].kind == .Int && f.c[k] == IR_LOAD_LENGTH) {
-                        next
+                    if !mem_pure { skip }
+                    if m.types[dst_row].drop != name_empty() && !(m.types[dst_row].kind == .Int && f.c[k] == IR_LOAD_LENGTH) {
+                        skip
                     }
                     if !always_runs[k - loop_at] {
                         base: f.a[k]
                         offset: f.b[k]
                         base_size: ir_licm_base_size(m, f, write_at, base)
                         if base_size <= 0 || offset < 0 || offset + m.types[dst_row].size > base_size {
-                            next
+                            skip
                         }
                     }
                 }
 
-                if hoist_to[k] < 0 -> total_hoisted += 1
+                if hoist_to[k] < 0 { total_hoisted += 1 }
                 hoist_to[k] = loop_at
                 in_loop[dst] = false
                 gained += 1
             }
-            if gained == 0 -> break
+            if gained == 0 { break }
             round += 1
         }
     }
 
-    if total_hoisted == 0 -> return 0
+    if total_hoisted == 0 { return 0 }
 
     // Bucket hoisted instructions by their target loop header, preserving original order.
     ^buckets: [Int:[Int]]{}
     loop k in 0..<count {
         target: hoist_to[k]
-        if target < 0 -> next
+        if target < 0 { skip }
         ^list: buckets.get(target) ?? [Int]{}
         list.push(k)
         buckets[target] = list.move()
@@ -310,11 +310,11 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
     loop at in 0..<count {
         if buckets.get(at) == .Val(items) {
             loop k in items {
-                ir_opt_code_put(code, f.op[k], f.dst[k], f.a[k], f.b[k], f.c[k], f.code_line[k])
+                ir_opt_code_put(^code, f.op[k], f.dst[k], f.a[k], f.b[k], f.c[k], f.code_line[k])
             }
         }
-        if hoist_to[at] >= 0 -> next
-        ir_opt_code_put(code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
+        if hoist_to[at] >= 0 { skip }
+        ir_opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
     }
 
     f.op = code.op.move()
@@ -323,60 +323,60 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
     f.b = code.b.move()
     f.c = code.c.move()
     f.code_line = code.line.move()
-    ir_opt_compact(f)
+    ir_opt_compact(^f)
     total_hoisted
 }
 
 #Test("LICM hoists loop-invariant aggregate field loads before the loop") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(m, Type.IntN{signed: true, bits: 64})
-    flag: ir_scalar_type_row(m, Type.Bool)
-    agg_tid: ir_module_intern_tid(m, Type.Named{name: "Pair"})
-    agg: ir_intern_type(m, "test Pair", ir_layout(IRTypeKind.Aggregate, agg_tid, 16, 8, IRClass.Memory, false, 64, ""))
-    ^g: ir_function_new("scan", "test:licm.jet.scan", "", "licm.jet", 1)
-    p: ir_slot(g, agg, IRSlotKind.Param, ir_intern_name(m, "p"), 1)
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+    agg_tid: ir_module_intern_tid(^m, Type.Named{name: "Pair"})
+    agg: ir_intern_type(^m, "test Pair", ir_layout(IRTypeKind.Aggregate, agg_tid, 16, 8, IRClass.Memory, false, 64, name_empty()))
+    ^g: ir_function_new(^m, "scan", "test:licm.jet.scan", "", "licm.jet", 1)
+    p: ir_slot(^g, agg, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
     g.result = word
-    i: ir_slot(g, word, IRSlotKind.Local, ir_intern_name(m, "i"), 2)
-    acc: ir_slot(g, word, IRSlotKind.Local, ir_intern_name(m, "acc"), 2)
-    n: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    v: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    one: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(g, IROp.Const, i, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, acc, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_open(g, IROp.Block, 3)
-    ^_: ir_open(g, IROp.Loop, 3)
-    ^_: ir_emit(g, IROp.Load, n, p, 0, IR_LOAD_LENGTH, 3)
-    ^_: ir_emit(g, IROp.Ge, done, i, n, -1, 3)
-    ^_: ir_emit(g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(g, IROp.Load, v, p, 8, -1, 4)
-    ^_: ir_emit(g, IROp.Add, acc, acc, v, IR_OVERFLOW_WRAP, 4)
-    ^_: ir_emit(g, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 4)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 4)
-    ir_end(g, 4)
-    ir_end(g, 4)
-    ^_: ir_emit(g, IROp.Return, -1, acc, -1, -1, 5)
+    i: ir_slot(^g, word, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
+    acc: ir_slot(^g, word, IRSlotKind.Local, ir_intern_name(^m, "acc"), 2)
+    n: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    v: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    one: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g, IROp.Const, i, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, acc, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 3)
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Load, n, p, 0, IR_LOAD_LENGTH, 3)
+    ^_: ir_emit(^g, IROp.Ge, done, i, n, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
+    ^_: ir_emit(^g, IROp.Load, v, p, 8, -1, 4)
+    ^_: ir_emit(^g, IROp.Add, acc, acc, v, IR_OVERFLOW_WRAP, 4)
+    ^_: ir_emit(^g, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 4)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 4)
+    ir_end(^g, 4)
+    ir_end(^g, 4)
+    ^_: ir_emit(^g, IROp.Return, -1, acc, -1, -1, 5)
     m.entry = 0
-    ir_function_bind(m, g.key, 0)
+    ir_function_bind_name(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true
-    report: ir_optimize_module(m, options, compiler_threads_single())
+    report: ir_optimize_module(^m, options, compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     f: m.functions[0]
     ^loop_at: -1
     ^loads_before: 0
     ^loads_inside: 0
     loop at in 0..<f.op.len() {
-        if f.op[at] == .Loop && loop_at < 0 -> loop_at = at
+        if f.op[at] == .Loop && loop_at < 0 { loop_at = at }
     }
     assert(loop_at >= 0)
     loop at in 0..<loop_at {
-        if f.op[at] == .Load -> loads_before += 1
+        if f.op[at] == .Load { loads_before += 1 }
     }
     loop at in (loop_at + 1)..<f.a[loop_at] {
-        if f.op[at] == .Load -> loads_inside += 1
+        if f.op[at] == .Load { loads_inside += 1 }
     }
     assert_eq(loads_before, 2)
     assert_eq(loads_inside, 0)
@@ -384,98 +384,98 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
 
 #Test("LICM does not hoist loads out of a loop that stores to memory") {
     ^m: ir_module_new()
-    word: ir_scalar_type_row(m, Type.IntN{signed: true, bits: 64})
-    flag: ir_scalar_type_row(m, Type.Bool)
-    agg_tid: ir_module_intern_tid(m, Type.Named{name: "Cell"})
-    agg: ir_intern_type(m, "test Cell", ir_layout(IRTypeKind.Aggregate, agg_tid, 8, 8, IRClass.Memory, false, 64, ""))
-    ^g: ir_function_new("mut_scan", "test:licm.jet.mut_scan", "", "licm.jet", 1)
-    p: ir_slot(g, agg, IRSlotKind.Param, ir_intern_name(m, "p"), 1)
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+    agg_tid: ir_module_intern_tid(^m, Type.Named{name: "Cell"})
+    agg: ir_intern_type(^m, "test Cell", ir_layout(IRTypeKind.Aggregate, agg_tid, 8, 8, IRClass.Memory, false, 64, name_empty()))
+    ^g: ir_function_new(^m, "mut_scan", "test:licm.jet.mut_scan", "", "licm.jet", 1)
+    p: ir_slot(^g, agg, IRSlotKind.Param, ir_intern_name(^m, "p"), 1)
     g.result = word
-    i: ir_slot(g, word, IRSlotKind.Local, ir_intern_name(m, "i"), 2)
-    ten: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    one: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    v: ir_slot(g, word, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(g, IROp.Const, i, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, ten, 10, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_open(g, IROp.Block, 3)
-    ^_: ir_open(g, IROp.Loop, 3)
-    ^_: ir_emit(g, IROp.Ge, done, i, ten, -1, 3)
-    ^_: ir_emit(g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(g, IROp.Load, v, p, 0, -1, 4)
-    ^_: ir_emit(g, IROp.Add, v, v, one, IR_OVERFLOW_WRAP, 4)
-    ^_: ir_emit(g, IROp.Store, -1, p, 0, v, 4)
-    ^_: ir_emit(g, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 4)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 4)
-    ir_end(g, 4)
-    ir_end(g, 4)
-    ^_: ir_emit(g, IROp.Return, -1, i, -1, -1, 5)
+    i: ir_slot(^g, word, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
+    ten: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    one: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    v: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g, IROp.Const, i, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, ten, 10, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 3)
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Ge, done, i, ten, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
+    ^_: ir_emit(^g, IROp.Load, v, p, 0, -1, 4)
+    ^_: ir_emit(^g, IROp.Add, v, v, one, IR_OVERFLOW_WRAP, 4)
+    ^_: ir_emit(^g, IROp.Store, -1, p, 0, v, 4)
+    ^_: ir_emit(^g, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 4)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 4)
+    ir_end(^g, 4)
+    ir_end(^g, 4)
+    ^_: ir_emit(^g, IROp.Return, -1, i, -1, -1, 5)
     m.entry = 0
-    ir_function_bind(m, g.key, 0)
+    ir_function_bind_name(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true
-    report: ir_optimize_module(m, options, compiler_threads_single())
+    report: ir_optimize_module(^m, options, compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     f: m.functions[0]
     ^loop_at: -1
     ^loads_inside: 0
     loop at in 0..<f.op.len() {
-        if f.op[at] == .Loop && loop_at < 0 -> loop_at = at
+        if f.op[at] == .Loop && loop_at < 0 { loop_at = at }
     }
     assert(loop_at >= 0)
     loop at in (loop_at + 1)..<f.a[loop_at] {
-        if f.op[at] == .Load -> loads_inside += 1
+        if f.op[at] == .Load { loads_inside += 1 }
     }
     assert_eq(loads_inside, 1)
 }
 
 #Test("LICM hoists an IR_LOAD_LENGTH Int load from a memory-pure loop") {
     ^m: ir_module_new()
-    exact: ir_scalar_type_row(m, Type.Int)
-    flag: ir_scalar_type_row(m, Type.Bool)
-    list_tid: ir_module_intern_tid(m, Type.List{element: Type.Int})
-    list: ir_intern_type(m, "test [Int]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Pointer, false, 64, ""))
-    ^g: ir_function_new("len_hoist", "test:licm.jet.len_hoist", "", "licm.jet", 1)
-    xs: ir_slot(g, list, IRSlotKind.Param, ir_intern_name(m, "xs"), 1)
+    exact: ir_scalar_type_row(^m, TYPE_ID_INT)
+    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+    list_tid: ir_module_intern_tid(^m, Type.List{element: Type.Int})
+    list: ir_intern_type(^m, "test [Int]", ir_layout(IRTypeKind.Aggregate, list_tid, 24, 8, IRClass.Pointer, false, 64, name_empty()))
+    ^g: ir_function_new(^m, "len_hoist", "test:licm.jet.len_hoist", "", "licm.jet", 1)
+    xs: ir_slot(^g, list, IRSlotKind.Param, ir_intern_name(^m, "xs"), 1)
     g.result = exact
-    i: ir_slot(g, exact, IRSlotKind.Local, ir_intern_name(m, "i"), 2)
-    one: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    n: ir_slot(g, exact, IRSlotKind.Temp, -1, 0)
-    done: ir_slot(g, flag, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(g, IROp.Const, i, 0, -1, -1, 2)
-    ^_: ir_emit(g, IROp.Const, one, 1, -1, -1, 2)
-    ^_: ir_open(g, IROp.Block, 3)
-    ^_: ir_open(g, IROp.Loop, 3)
-    ^_: ir_emit(g, IROp.Load, n, xs, 0, IR_LOAD_LENGTH, 3)
-    ^_: ir_emit(g, IROp.Ge, done, i, n, -1, 3)
-    ^_: ir_emit(g, IROp.BrIf, -1, done, 1, -1, 3)
-    ^_: ir_emit(g, IROp.Add, i, i, one, IR_OVERFLOW_TRAP, 4)
-    ^_: ir_emit(g, IROp.Br, -1, 0, -1, -1, 4)
-    ir_end(g, 4)
-    ir_end(g, 4)
-    ^_: ir_emit(g, IROp.Return, -1, i, -1, -1, 5)
+    i: ir_slot(^g, exact, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
+    one: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    n: ir_slot(^g, exact, IRSlotKind.Temp, -1, 0)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g, IROp.Const, i, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 3)
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Load, n, xs, 0, IR_LOAD_LENGTH, 3)
+    ^_: ir_emit(^g, IROp.Ge, done, i, n, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
+    ^_: ir_emit(^g, IROp.Add, i, i, one, IR_OVERFLOW_TRAP, 4)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 4)
+    ir_end(^g, 4)
+    ir_end(^g, 4)
+    ^_: ir_emit(^g, IROp.Return, -1, i, -1, -1, 5)
     m.entry = 0
-    ir_function_bind(m, g.key, 0)
+    ir_function_bind_name(^m, g.key, 0)
     m.functions.push(g)
     ^options: ir_opt_options(2)
     options.verify = true
-    report: ir_optimize_module(m, options, compiler_threads_single())
+    report: ir_optimize_module(^m, options, compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     f: m.functions[0]
     ^loop_at: -1
     ^loads_before: 0
     ^loads_inside: 0
     loop at in 0..<f.op.len() {
-        if f.op[at] == .Loop && loop_at < 0 -> loop_at = at
+        if f.op[at] == .Loop && loop_at < 0 { loop_at = at }
     }
     assert(loop_at >= 0)
     loop at in 0..<loop_at {
-        if f.op[at] == .Load -> loads_before += 1
+        if f.op[at] == .Load { loads_before += 1 }
     }
     loop at in (loop_at + 1)..<f.a[loop_at] {
-        if f.op[at] == .Load -> loads_inside += 1
+        if f.op[at] == .Load { loads_inside += 1 }
     }
     assert_eq(loads_before, 1)
     assert_eq(loads_inside, 0)

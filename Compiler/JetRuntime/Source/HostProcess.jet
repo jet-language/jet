@@ -2,9 +2,6 @@
 // most 32 bits and therefore already have the inline exact-Int carrier form.
 // Shared output is drained before every child/blocking/exit syscall here.
 host_call: fn(number: I64, a1: I64, a2: I64, a3: I64) -> I64 {
-    // `jet test`'s read recorder (TestReads.jet) sees every path syscall here;
-    // the first host call of a main resolves it.
-    if (test_reads_fd != I64{-1}) { rt_test_reads_call(number, a1, a2, a3) }
     #Unsafe("the audited caller supplies the Linux syscall's valid word arguments") {
         return host_syscall(number, a1, a2, a3, I64{0}, I64{0}, I64{0})
     }
@@ -17,8 +14,8 @@ host_call: fn(number: I64, a1: I64, a2: I64, a3: I64) -> I64 {
 // perf_syscall_now, perf_syscall_spent); otherwise it is one load and
 // branch before the leaf. host_write_line counts its writev the same way.
 // A few calls stay raw, each with its reason at its site: perf's and
-// Observe's own (observe_syscall) and `jet test`'s read recorder's, which
-// are not the program's; the code only a signal handler runs; the thread
+// Observe's own (observe_syscall), which are not the program's; the code
+// only a signal handler runs; the thread
 // block's own GS changes, before which the clock words a count reads are
 // not this thread's; and the fatal reports whose GS may be broken. So do
 // the memory family (mmap, mprotect, munmap, mremap, madvise), which the
@@ -52,7 +49,7 @@ host_i32: fn(value: I64) -> I64 {
     native: host_native_int(value)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     low: native & I64{4294967295}
-    if (low >= I64{2147483648}) -> wrapping(low - I64{4294967296}) else -> low
+    if (low >= I64{2147483648}) { wrapping(low - I64{4294967296}) } else { low }
 }
 
 // The process id: the native pid for the runtime's own uses, and as the
@@ -100,7 +97,7 @@ host_pid: fn() -> I64 { host_call(I64{39}, I64{0}, I64{0}, I64{0}) }
 }
 
 #Export(c) jet_std_os_sync: fn() {
-    jet_rt_stdout_flush()
+    host_stdout_drain()
     ^_: host_call(I64{162}, I64{0}, I64{0}, I64{0})
 }
 
@@ -108,7 +105,7 @@ host_pid: fn() -> I64 { host_call(I64{39}, I64{0}, I64{0}, I64{0}) }
 // cleans up on its stop edge, then the root runs the exit handlers and
 // exits with `code`. Elsewhere (a task's body, an exit handler) the exit
 // handlers run and the process exits here. The status is `code` unchanged:
-// Core's process.exit maps a program's 101 to 1 (S36) before it gets here.
+// Core's process.exit maps a program's 101 to 1 before it gets here.
 #Export(c) jet_std_process_exit: fn(code: I64) {
     status: host_i32(code)
     if (jet_scheduler_native_propagate() != I64{0}) {
@@ -131,7 +128,7 @@ host_pid: fn() -> I64 { host_call(I64{39}, I64{0}, I64{0}, I64{0}) }
 // tuple. Bool is one byte; each Int fact is written as its owned exact-Int
 // carrier (jet_int_owned_from_i64), as every route answers an Int.
 host_sample_out: fn(result: I64, available: I64, value: I64, errno: I64) {
-    host_sample_fields(if (result < I64{0}) -> I64{-1} else -> result, if (result < I64{0}) -> wrapping(I64{0} - result) else -> I64{0}, available, value, errno)
+    host_sample_fields(if (result < I64{0}) { I64{-1} } else { result }, if (result < I64{0}) { wrapping(I64{0} - result) } else { I64{0} }, available, value, errno)
 }
 
 host_sample_fields: fn(result: I64, error: I64, available: I64, value: I64, errno: I64) {
@@ -261,9 +258,9 @@ host_sample_fields: fn(result: I64, error: I64, available: I64, value: I64, errn
         result = host_syscall(I64{302}, I64{0}, native, I64{0}, buffer, I64{0}, I64{0})
     }
     rt_text_put(available, I64{1})
-    rt_text_store(soft, jet_int_owned_from_i64(if (result < I64{0}) -> I64{0} else -> rt_text_word(buffer)))
-    rt_text_store(hard, jet_int_owned_from_i64(if (result < I64{0}) -> I64{0} else -> rt_text_word(wrapping(buffer + I64{8}))))
-    rt_text_store(errno, jet_int_owned_from_i64(if (result < I64{0}) -> wrapping(I64{0} - result) else -> I64{0}))
+    rt_text_store(soft, jet_int_owned_from_i64(if (result < I64{0}) { I64{0} } else { rt_text_word(buffer) }))
+    rt_text_store(hard, jet_int_owned_from_i64(if (result < I64{0}) { I64{0} } else { rt_text_word(wrapping(buffer + I64{8})) }))
+    rt_text_store(errno, jet_int_owned_from_i64(if (result < I64{0}) { wrapping(I64{0} - result) } else { I64{0} }))
     jet_rt_free(buffer, I64{16}, I64{8})
 }
 
@@ -307,7 +304,7 @@ host_sample_fields: fn(result: I64, error: I64, available: I64, value: I64, errn
     rt_text_store(user, jet_int_owned_from_i64(rt_text_word(buffer) * I64{1000000} + rt_text_word(wrapping(buffer + I64{8}))))
     rt_text_store(system, jet_int_owned_from_i64(rt_text_word(wrapping(buffer + I64{16})) * I64{1000000} + rt_text_word(wrapping(buffer + I64{24}))))
     rt_text_store(peak, jet_int_owned_from_i64(rt_text_word(wrapping(buffer + I64{32})) * I64{1024}))
-    rt_text_store(errno, jet_int_owned_from_i64(if (result < I64{0}) -> wrapping(I64{0} - result) else -> I64{0}))
+    rt_text_store(errno, jet_int_owned_from_i64(if (result < I64{0}) { wrapping(I64{0} - result) } else { I64{0} }))
     jet_rt_free(buffer, I64{144}, I64{8})
 }
 
@@ -329,7 +326,7 @@ host_sample_fields: fn(result: I64, error: I64, available: I64, value: I64, errn
     if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    jet_rt_stdout_flush()
+    host_stdout_drain()
     rt_text_store(status, I64{0})
     #Unsafe("status lends an eight-byte out slot; wait4 writes its low four bytes and retains no pointer") {
         result: host_syscall(I64{61}, native_pid, status, native_options, I64{0}, I64{0}, I64{0})

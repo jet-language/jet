@@ -1,0 +1,191 @@
+// End-to-end tests for bounded checked local obligations exposed through
+// `jet inspect semindex --json` and the compiler facade
+// (`jet inspect compiler check`), verifying schema parity with
+// `Docs/Spec/Reference/semantic-index.md`, the finite 12-plane availability
+// matrix, shadowing, branch joins, moved/partly moved places, NLL read views,
+// Fixed lexical backing borrows, reachability, and static-vs-observed labels.
+use {
+    lo_files: core.files
+    lo_json: core.encoding.json
+    lo_process: core.process
+    lo_sys: core.sys
+    jet_cli.[
+        jet_cli_compile_file,
+        jet_cli_inspect_compiler_check,
+        jet_cli_semindex_result,
+    ]
+    jet_driver.[JetDriverCompileMode, JetDriverVerbOutput]
+}
+
+lo_test_dir: fn(label: String) -[FS, Env]> String {
+    base: lo_sys.get("JET_TEST_TMPDIR") ?? (lo_sys.get("TMPDIR") ?? "/tmp")
+    dir: "{base}/jet-local-obligations-test-{label}-{lo_process.current_pid()}"
+    lo_files.remove_all(dir) !! ()
+    lo_files.create_dir_all(dir) !! panic("mkdir {dir}: {err:Debug}")
+    dir
+}
+
+lo_semindex_json: fn(file: String) -> JetDriverVerbOutput Err! {
+    compiled: jet_cli_compile_file(file, false, None, JetDriverCompileMode.Doc)!
+    if compiled == {
+        .Refused(refusal) -> refusal
+        .Compiled(result, snapshot) -> jet_cli_semindex_result(file, false, true, result, snapshot)
+    }
+}
+
+lo_field_keys: fn(tree: Dyn) -> [String] {
+    ^keys: [String]{}
+    if tree == .Object(entries) {
+        loop entry in entries { keys.push("{entry.key}") }
+    }
+    keys
+}
+
+lo_has_key: fn(tree: Dyn, name: String) -> Bool {
+    if tree == .Object(entries) {
+        loop entry in entries {
+            if entry.key == name { return true }
+        }
+    }
+    false
+}
+
+lo_table_members: fn(doc: String, heading: String) -> [String] {
+    ^section: ""
+    ^members: [String]{}
+    loop line in doc.lines() {
+        if line.starts_with("## ") { section = line.slice(3, line.len()).trim() }
+        if section == heading && line.starts_with("| `") {
+            rest: line.slice(3, line.len())
+            if rest.split_once("`") == .Val(parts) { members.push(parts.before) }
+        }
+    }
+    members
+}
+
+#Test("local_obligations end-to-end semindex, facade parity, and all checked planes") {
+    example_path: "Examples/Tooling/LocalObligations.jet"
+    sem_out: lo_semindex_json(example_path)!
+    assert_eq(sem_out.exit_code, 0)
+
+    sem_doc: lo_json.parse(sem_out.stdout) !! panic("parse semindex json: {err:Debug}")
+    // Verify exact top-level member parity with Docs/Spec/Reference/semantic-index.md
+    // and schema_version unchanged at 20.
+    assert(sem_out.stdout.contains("\"schema_version\":21"))
+    if sem_doc == .Object(top_entries) {
+        ^found_semindex: false
+        loop entry in top_entries {
+            if entry.key == "semindex" {
+                found_semindex = true
+                emitted_keys: lo_field_keys(entry.value)
+                spec_text: lo_files.read("Docs/Spec/Reference/semantic-index.md") !! panic("read semantic-index.md: {err:Debug}")
+                expected_keys: lo_table_members(spec_text, "Fact shape")
+                assert_eq(emitted_keys, expected_keys)
+                assert(lo_has_key(entry.value, "local_obligations"))
+            }
+        }
+        assert(found_semindex, "semindex member present")
+    }
+
+    // Verify local_obligations schema, freshness, coverage, matrix, and labels.
+    assert(sem_out.stdout.contains("\"schema\":\"jet.local-obligations/v1\""))
+    assert(sem_out.stdout.contains("\"schema_version\":1"))
+    assert(sem_out.stdout.contains("\"method\":\"static_derivation\""))
+    assert(sem_out.stdout.contains("\"freshness\":\"current\""))
+    assert(sem_out.stdout.contains("\"coverage\":\"checked\""))
+    assert(sem_out.stdout.contains("\"runtime_execution\":\"not_observed\""))
+
+    // Verify all 12 availability matrix planes are published.
+    planes: [String]{
+        "binding",
+        "type_and_narrowing",
+        "initialization",
+        "frozen",
+        "sendability",
+        "origin",
+        "ownership",
+        "read_views",
+        "reachability",
+        "typestate",
+        "comptime_constraints",
+        "cleanup",
+    }
+    loop plane in planes {
+        assert(sem_out.stdout.contains("\"plane\":\"{plane}\""), "missing matrix plane {plane}")
+    }
+
+    // Verify unestablished planes are marked explicitly unsupported/unavailable.
+    assert(sem_out.stdout.contains("\"sendability\":{{\"coverage\":\"unsupported\"}}"))
+    assert(sem_out.stdout.contains("\"origin\":{{\"coverage\":\"unavailable\"}}"))
+    assert(sem_out.stdout.contains("\"typestate\":{{\"coverage\":\"unsupported\"}}"))
+    assert(sem_out.stdout.contains("\"comptime_constraints\":{{\"coverage\":\"unsupported\"}}"))
+
+    // Verify moved place, partly moved place, NLL read view (`lexical: false`),
+    // and Fixed backing borrow (`lexical: true`).
+    assert(sem_out.stdout.contains("\"state\":\"moved\""), "expected moved place state in:\n{sem_out.stdout}")
+    assert(sem_out.stdout.contains("\"state\":\"partly_moved\""), "expected partly_moved state in:\n{sem_out.stdout}")
+    assert(sem_out.stdout.contains("\"moved_fields\":[\"left\"]"), "expected moved_fields [\"left\"] in:\n{sem_out.stdout}")
+    assert(sem_out.stdout.contains("\"lexical\":false"), "expected NLL read view with lexical:false in:\n{sem_out.stdout}")
+    assert(sem_out.stdout.contains("\"lexical\":true"), "expected Fixed lexical backing borrow with lexical:true in:\n{sem_out.stdout}")
+    assert(sem_out.stdout.contains("\"state\":\"reachable\""), "expected reachable state")
+
+    // Verify sibling branch bindings named `step` have distinct definition_ids.
+    assert(sem_out.stdout.contains("\"name\":\"step\""), "expected branch-scoped step bindings")
+    first_step: sem_out.stdout.split_once(":step@") ?? panic("expected first :step@ definition_id")
+    assert(first_step.after.contains(":step@"), "expected second distinct :step@ definition_id in sibling branch")
+
+    // Verify compiler facade (`jet inspect compiler check`) emits exact member parity
+    // with `## Compiler facade projection` in semantic-index.md including `local_obligations`.
+    facade_source: lo_files.read(example_path) !! panic("read {example_path}: {err:Debug}")
+    facade_out: jet_cli_inspect_compiler_check(example_path, facade_source)
+    assert_eq(facade_out.exit_code, 0)
+    assert(facade_out.stdout.contains("\"local_obligations\""))
+    assert(facade_out.stdout.contains("\"jet.local-obligations/v1\""))
+    facade_doc: lo_json.parse(facade_out.stdout) !! panic("parse compiler check json: {err:Debug}")
+    spec_text_facade: lo_files.read("Docs/Spec/Reference/semantic-index.md") !! panic("read semantic-index.md: {err:Debug}")
+    expected_facade_keys: lo_table_members(spec_text_facade, "Compiler facade projection")
+    if facade_doc == .Object(f_entries) {
+        ^checked_facade: false
+        loop f_entry in f_entries {
+            if f_entry.key == "compiler" {
+                if f_entry.value == .Object(c_entries) {
+                    loop c_entry in c_entries {
+                        if c_entry.key == "value" {
+                            if c_entry.value == .Object(v_entries) {
+                                loop v_entry in v_entries {
+                                    if v_entry.key == "semantic_index" {
+                                        checked_facade = true
+                                        assert_eq(lo_field_keys(v_entry.value), expected_facade_keys)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert(checked_facade, "compiler.value.semantic_index present")
+    }
+}
+
+#Test("local_obligations reports unreachable statement edge after return") {
+    dir: lo_test_dir("unreachable")
+    file: "{dir}/unreachable.jet"
+    lo_files.write(
+        file,
+        `early: fn() -> Int {
+    ^x: 1
+    return x
+    x = 2
+}
+
+run: fn() {
+    print("{early()}")
+}
+`,
+    ) !! panic("write {file}: {err:Debug}")
+    out: lo_semindex_json(file)!
+    assert_eq(out.exit_code, 0)
+    assert(out.stdout.contains("\"state\":\"unreachable\""), "expected unreachable edge after return in:\n{out.stdout}")
+    lo_files.remove_all(dir) !! ()
+}

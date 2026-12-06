@@ -1,0 +1,272 @@
+// Scoped task captures marked `lent` by sema (TCaptureFacts.lent) must lower
+// without cloning or dropping, for non-aggregate handles such as `String` as
+// well as aggregates. Moved task captures (`moved`) must transfer ownership to
+// the task body without cloning. Verifies IR shape, zero `jet_rt_string_clone`,
+// lint, O1/O2 optimization, and x86-64 codegen across O0/O1/O2.
+use {
+    jet_foundation.[
+        BodyCoreClosureKind,
+        BodyLambda,
+        BodyLambdaBody,
+        BodyNode,
+        BodyParameter,
+        BodyStrPart,
+        BodyTree,
+        DeclTable,
+        FnBody,
+        NameVisibility,
+        NodeKind,
+        Span,
+        StmtKind,
+        Symbol,
+        SymbolID,
+        SymbolKind,
+        TCapture,
+        TCaptureFacts,
+        TConstantDef,
+        TEffectFacts,
+        TEffectSpan,
+        TExprType,
+        TFailureCarrier,
+        TFuncKind,
+        TGenericParam,
+        TImplDef,
+        TLetTy,
+        TLocal,
+        TTypeDef,
+        TWebParamReconstruction,
+        TYPE_ID_STRING,
+        TYPE_ID_UNIT,
+        Type,
+        TypeID,
+        body_tree_new,
+        compiler_threads_single,
+        decl_table_add,
+        decl_table_index,
+        interner,
+        module_none,
+        symbol_intern,
+        symbol_table,
+        type_intern_syntax,
+        type_none,
+    ]
+    jet_ir.[
+        IRBacktrace,
+        IRBoundsMode,
+        IRBuildResult,
+        IRChecks,
+        IRModule,
+        IROp,
+        IRSourceTexts,
+        ir_build_program,
+        ir_lint_module,
+        ir_lint_text,
+        ir_name,
+        ir_name_at,
+        ir_opt_options,
+        ir_optimize_module,
+        ir_x64_compile_module,
+    ]
+    jet_sema.[SemaCheckedForeignFunction]
+}
+
+priv tcb_checks: fn() -> IRChecks {
+    IRChecks{bounds: IRBoundsMode.Fatal, modules: [U32:Bool]{}, backtrace: IRBacktrace.Off, keep: false}
+}
+
+priv tcb_local: fn(name: String, ty: TypeID, span: Span) -> TLocal {
+    TLocal{name: name.copy(), symbol_id: None, span: span, ty: ty, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: type_none(), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+}
+
+priv tcb_fn_body: fn(name: String, key: String, params: [BodyParameter], body: [Int], tree: ^^BodyTree) -> FnBody {
+    FnBody{
+        name: name.copy(),
+        module_name: "demo",
+        module_identity: module_none(),
+        key: key.copy(),
+        source_file: "demo.jet",
+        source_span: Span{start: 0, end: 1},
+        failure_carrier: TFailureCarrier.Infallible,
+        effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}},
+        web_bucket: None,
+        web_marker: None,
+        visibility: NameVisibility.Public,
+        foreign: None,
+        params: params.copy(),
+        web_param_reconstructions: [TWebParamReconstruction]{},
+        ret: type_none(),
+        return_view_provenance: None,
+        generic_params: [TGenericParam]{},
+        is_main: false,
+        line: 1,
+        synthetic: false,
+        is_unsafe: false,
+        unsafe_gate: None,
+        is_pure: false,
+        memo_bound: None,
+        memo_unbounded: false,
+        is_reactive: false,
+        reactive_upgrades: [String]{},
+        is_inline: false,
+        is_inline_always: false,
+        is_scalar: false,
+        kernel_proof: None,
+        uses_stack_sentry: false,
+        body: body.copy(),
+        kind: TFuncKind.TopLevel,
+        tree: tree.move(),
+    }
+}
+
+priv tcb_build: fn(lent_mode: Bool) -> IRBuildResult {
+    span: Span{start: 0, end: 1}
+    ^symbols: symbol_table()
+    ^decls: DeclTable{}
+    ^types: interner()
+
+    entry_key: "function:demo.run"
+    entry_sym: symbol_intern(^symbols, entry_key)
+    _: decl_table_add(^decls, Symbol{id: entry_sym, kind: SymbolKind.Function, name: "run", module_identity: module_none(), owner: None, span: span, ty: None, visibility: 0})
+    decl_table_index(^decls)
+
+    task_unit_ty: Type.Apply{name: "Task", args: [Type]{Type.Named{name: "Unit"}}}
+    task_unit_tid: type_intern_syntax(^types, task_unit_ty)
+
+    ^tree: body_tree_new()
+    // Node 1: "hello"
+    tree.nodes.push(BodyNode{id: 1, kind: NodeKind.StrLit{parts: [BodyStrPart]{BodyStrPart.Literal{text: "hello"}}}, span: span})
+    tree.expr_types.push(TExprType{id: 1, ty: TYPE_ID_STRING})
+    // Stmt 0: s: "hello"
+    tree.stmts.push(StmtKind.Let{local: tcb_local("s", TYPE_ID_STRING, span), let_ty: TLetTy.Inferred, init: 1, span: span})
+
+    // Node 2: read `s` inside task body
+    tree.nodes.push(BodyNode{id: 2, kind: NodeKind.Local{local: tcb_local("s", TYPE_ID_STRING, span)}, span: span})
+    tree.expr_types.push(TExprType{id: 2, ty: TYPE_ID_STRING})
+    // Node 3: print(s)
+    tree.nodes.push(BodyNode{id: 3, kind: NodeKind.Print{value: 2}, span: span})
+    tree.expr_types.push(TExprType{id: 3, ty: TYPE_ID_UNIT})
+    // Stmt 1: print(s)
+    tree.stmts.push(StmtKind.ExprStmt{value: 3, span: span})
+
+    facts: TCaptureFacts{
+        escapes: !lent_mode,
+        needs_fn_mut: false,
+        mutable: [String]{},
+        cloned: [String]{},
+        frozen: [String]{},
+        materialized: [String]{},
+        moved: if lent_mode { [String]{} } else { [String]{"s"} },
+        lent: if lent_mode { [Int]{0} } else { [Int]{} },
+    }
+    lambda: BodyLambda{
+        executable: BodyLambdaBody.Block{body: [Int]{1}},
+        source_span: Span{start: 10, end: 20},
+        frame_schedule: None,
+        frame_schedule_derivation: None,
+        capture_facts: facts,
+        failure_carrier: TFailureCarrier.Infallible,
+        effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}},
+        host_param_conventions: None,
+        source_params: [String]{},
+        source_param_symbols: [SymbolID]{},
+        param_types: [TypeID]{},
+        ret: type_none(),
+        is_move: !lent_mode,
+        boxed: false,
+        rc: false,
+        captures: [TCapture]{TCapture{source: "s", local: tcb_local("s", TYPE_ID_STRING, span), ty: TYPE_ID_STRING}},
+        materialized_captures: [String]{},
+        frozen_captures: [String]{},
+        uses_stack_sentry: false,
+    }
+    // Node 4: task { print(s) }
+    tree.nodes.push(BodyNode{id: 4, kind: NodeKind.CoreClosureCall{kind: BodyCoreClosureKind.Spawn{group: None, site: 1, label: Val("worker"), executable: lambda}}, span: span})
+    tree.expr_types.push(TExprType{id: 4, ty: task_unit_tid})
+    // Stmt 2: t: task { print(s) }
+    tree.stmts.push(StmtKind.Let{local: tcb_local("t", task_unit_tid, span), let_ty: TLetTy.Inferred, init: 4, span: span})
+
+    entry_fn: tcb_fn_body("run", entry_key, [BodyParameter]{}, [Int]{0, 2}, ^^tree)
+    functions: [FnBody]{entry_fn}
+    ir_build_program(^^functions, decls, ^^symbols, ^^types, [TTypeDef]{}, [TImplDef]{}, IRSourceTexts{}, [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, tcb_checks(), compiler_threads_single(), None)
+}
+
+priv tcb_count_runtime_call: fn(m: IRModule, fn_id: Int, target: String) -> Int {
+    f: m.functions[fn_id]
+    ^count: 0
+    loop at in 0..<f.op.len() {
+        if f.op[at] == IROp.CallRuntime && ir_name_at(m, f.a[at]) == target { count += 1 }
+    }
+    count
+}
+
+priv tcb_count_drops: fn(m: IRModule, fn_id: Int) -> Int {
+    f: m.functions[fn_id]
+    ^count: 0
+    loop at in 0..<f.op.len() {
+        if f.op[at] == IROp.Drop { count += 1 }
+    }
+    count
+}
+
+priv tcb_find_by_prefix: fn(m: IRModule, prefix: String) -> Int? {
+    loop (index, f) in m.functions {
+        if ir_name(m, f.name).starts_with(prefix) { return Val(index) }
+    }
+    None
+}
+
+#Test("lent_string_task_capture_never_clones_or_drops_across_o0_o1_o2") {
+    loop level in ([Int]{0, 1, 2}) {
+        built: tcb_build(true)
+        assert_eq(built.failures.len(), 0)
+        ^m: built.program
+        lambda_id: tcb_find_by_prefix(m, "run.lambda@") ?? panic("expected task lambda")
+        release_id: tcb_find_by_prefix(m, "closure.release") ?? panic("expected closure.release")
+
+        assert_eq(tcb_count_runtime_call(m, m.entry, "jet_rt_string_clone_into"), 0)
+        assert_eq(tcb_count_runtime_call(m, lambda_id, "jet_rt_string_clone_into"), 0)
+        assert_eq(tcb_count_drops(m, lambda_id), 0)
+        assert_eq(tcb_count_drops(m, release_id), 0)
+
+        pre_lint: ir_lint_module(^m, "pre-opt", compiler_threads_single())
+        assert(pre_lint.len() == 0, "pre-opt lint failed at O{level}: {ir_lint_text(pre_lint)}")
+
+        if level > 0 {
+            ^_: ir_optimize_module(^m, ir_opt_options(level), compiler_threads_single())
+            post_lint: ir_lint_module(^m, "post-opt", compiler_threads_single())
+            assert(post_lint.len() == 0, "post-opt lint failed at O{level}: {ir_lint_text(post_lint)}")
+        }
+
+        m.fast_o0 = level == 0
+        compiled: ir_x64_compile_module(m, compiler_threads_single())
+        assert(compiled.errors.len() == 0, "x64 compile failed at O{level}: {compiled.errors.join("; ")}")
+    }
+}
+
+#Test("moved_string_task_capture_transfers_ownership_without_cloning") {
+    loop level in ([Int]{0, 1, 2}) {
+        built: tcb_build(false)
+        assert_eq(built.failures.len(), 0)
+        ^m: built.program
+        lambda_id: tcb_find_by_prefix(m, "run.lambda@") ?? panic("expected task lambda")
+        release_id: tcb_find_by_prefix(m, "closure.release") ?? panic("expected closure.release")
+
+        assert_eq(tcb_count_runtime_call(m, m.entry, "jet_rt_string_clone_into"), 0)
+        assert_eq(tcb_count_runtime_call(m, lambda_id, "jet_rt_string_clone_into"), 0)
+        assert(tcb_count_drops(m, lambda_id) >= 1, "moved task capture must be owned and dropped by the task body")
+        assert(tcb_count_drops(m, release_id) >= 1, "moved task capture must have an unstarted drop in closure.release")
+
+        pre_lint: ir_lint_module(^m, "pre-opt", compiler_threads_single())
+        assert(pre_lint.len() == 0, "pre-opt lint failed at O{level}: {ir_lint_text(pre_lint)}")
+
+        if level > 0 {
+            ^_: ir_optimize_module(^m, ir_opt_options(level), compiler_threads_single())
+            post_lint: ir_lint_module(^m, "post-opt", compiler_threads_single())
+            assert(post_lint.len() == 0, "post-opt lint failed at O{level}: {ir_lint_text(post_lint)}")
+        }
+
+        m.fast_o0 = level == 0
+        compiled: ir_x64_compile_module(m, compiler_threads_single())
+        assert(compiled.errors.len() == 0, "x64 compile failed at O{level}: {compiled.errors.join("; ")}")
+    }
+}

@@ -39,39 +39,39 @@ PLACE: [String]{
 }
 
 run: fn() -[FS, Net, Time]> {
-    listener: net.unix_listen("bus.sock") ?? panic("listen on bus.sock: {err}")
-    files.write("bus.ready", "") ?? panic("write bus.ready: {err}")
+    listener: net.unix_listen("bus.sock") !! panic("listen on bus.sock: {err}")
+    files.write("bus.ready", "") !! panic("write bus.ready: {err}")
     ^streams: [net.UnixStream]{}
     loop conversation in ([[String]]{CAMERA, PLACE}) {
-        ^stream: net.unix_accept(listener) ?? panic("accept on bus.sock: {err}")
+        ^stream: net.unix_accept(listener) !! panic("accept on bus.sock: {err}")
         // The credentials byte and the AUTH line come before any answer.
         ^said: [U8]{}
         loop !ends_line(said) {
-            got: net.unix_receive(stream, 4096) ?? panic("read the AUTH line: {err}")
-            if got.bytes.len() == 0 -> break
-            loop b in got.bytes -> said.push(b)
+            got: net.unix_receive(^stream, 4096) !! panic("read the AUTH line: {err}")
+            if got.bytes.len() == 0 { break }
+            loop b in got.bytes { said.push(b) }
         }
         ^answer: "OK 0123456789abcdef0123456789abcdef\r\n".bytes()
         loop message in conversation {
-            loop b in bytes_of(message) -> answer.push(b)
+            loop b in bytes_of(message) { answer.push(b) }
         }
-        net.unix_write_all_bytes(stream, answer) ?? panic("answer the app: {err}")
-        streams.push(stream.move())
+        net.unix_write_all_bytes(^stream, answer) !! panic("answer the app: {err}")
+        streams.push(^^stream)
     }
     ^camera_asks: 0
     ^location_sessions: 0
     loop i in 0..<streams.len() {
         ^heard: [U8]{}
         loop {
-            got: net.unix_receive(streams[i], 4096) ?? break
-            if got.bytes.len() == 0 -> break
-            loop b in got.bytes -> heard.push(b)
+            got: net.unix_receive(^streams[i], 4096) !! break
+            if got.bytes.len() == 0 { break }
+            loop b in got.bytes { heard.push(b) }
         }
         text: String.from_bytes_lossy(heard)
         camera_asks += text.split("AccessCamera").to_list().len() - 1
         location_sessions += text.split("CreateSession").to_list().len() - 1
     }
-    files.write("heard.txt", "connections: {streams.len()}\ncamera asks: {camera_asks}\nlocation sessions: {location_sessions}\n") ?? panic("write heard.txt: {err}")
+    files.write("heard.txt", "connections: {streams.len()}\ncamera asks: {camera_asks}\nlocation sessions: {location_sessions}\n") !! panic("write heard.txt: {err}")
 }
 
 // Whether `bytes` ends with CR LF.
@@ -90,4 +90,4 @@ bytes_of: fn(hex: String) -> [U8] {
     out
 }
 
-nibble: fn(b: Int) -> Int { if b >= 97 -> b - 87 else -> b - 48 }
+nibble: fn(b: Int) -> Int { if b >= 97 { b - 87 } else { b - 48 } }

@@ -45,7 +45,7 @@ entries_enter: fn(key: I64) -> I64 {
     loop node != (I64{0}) && rt_text_word(wrapping(node + I64{8})) != key {
         node = rt_text_word(node)
     }
-    context: if (node == I64{0}) -> I64{0} else -> rt_text_word(wrapping(node + I64{16}))
+    context: if (node == I64{0}) { I64{0} } else { rt_text_word(wrapping(node + I64{16})) }
     if (context != I64{0}) { ^_: sync_add(wrapping(context + I64{56}), I64{1}) }
     sync_mutex_unlock(root)
     if (context == I64{0}) {
@@ -114,7 +114,7 @@ entries_slot_take: fn(context: I64) -> I64 {
     count: rt_text_word(wrapping(context + I64{16}))
     capacity: rt_text_word(wrapping(context + I64{24}))
     if (count == capacity) {
-        grown: if (capacity == I64{0}) -> I64{8} else -> capacity * I64{2}
+        grown: if (capacity == I64{0}) { I64{8} } else { capacity * I64{2} }
         data: jet_rt_alloc(grown * ENTRIES_SLOT_BYTES, I64{8})
         thread_zero(data, grown * ENTRIES_SLOT_BYTES)
         old: rt_text_word(wrapping(context + I64{8}))
@@ -140,7 +140,7 @@ entries_errno_kind: fn(code: I64) -> I64 {
 // -errno, or ENTRIES_NUL (std's CString refusal, no OS code).
 entries_out_error: fn(failure: I64, kind: I64, code_tag: I64, code: I64, cause_tag: I64, cause: I64) {
     if (failure == I64{0} || failure == ENTRIES_NUL) {
-        walk_out_error(if (failure == I64{0}) -> I64{0} else -> WALK_NUL, kind, code_tag, code, cause_tag, cause)
+        walk_out_error(if (failure == I64{0}) { I64{0} } else { WALK_NUL }, kind, code_tag, code, cause_tag, cause)
         return
     }
     errno: -failure
@@ -148,22 +148,23 @@ entries_out_error: fn(failure: I64, kind: I64, code_tag: I64, code: I64, cause_t
     rt_text_store(code_tag, I64{1})
     rt_text_store(code, jet_int_owned_from_i64(errno))
     rt_text_store(cause_tag, I64{1})
-    rt_text_store(cause, host_errno_cause(errno))
+    jet_rt_string_builder_finish_into(cause, host_errno_cause(errno))
 }
 
 // The (kind, code?, cause?) of a std io.Error that a shared leaf already
 // carried in an IOError (its OS code, else its InvalidInput/Other kind and
 // Display cause); consumes the IOError.
 entries_out_io_error: fn(value: I64, kind: I64, code_tag: I64, code: I64, cause_tag: I64, cause: I64) {
-    present: rt_text_word(wrapping(value + I64{24})) != I64{0}
-    errno: rt_text_word(wrapping(value + I64{32}))
-    walk: if present -> entries_errno_kind(errno) else if (rt_text_word(value) == HOST_IO_KIND_INVALID_INPUT) -> I64{1} else -> I64{0}
+    context: wrapping(value + HOST_IO_ERROR_CONTEXT)
+    present: rt_text_word(wrapping(context + HOST_IO_CONTEXT_HAS_CODE)) != I64{0}
+    errno: rt_text_word(wrapping(context + HOST_IO_CONTEXT_CODE))
+    walk: if present { entries_errno_kind(errno) } else if (rt_text_word(value) == HOST_IO_KIND_INVALID_INPUT) { I64{1} } else { I64{0} }
     rt_text_store(kind, jet_int_owned_from_i64(walk))
-    rt_text_store(code_tag, if present -> I64{1} else -> I64{0})
-    if present -> rt_text_store(code, jet_int_owned_from_i64(errno))
-    text: rt_text_word(wrapping(value + I64{40}))
-    rt_text_store(cause_tag, if (text != I64{0}) -> I64{1} else -> I64{0})
-    if (text != I64{0}) { rt_text_store(cause, jet_rt_string_clone(text)) }
+    rt_text_store(code_tag, if present { I64{1} } else { I64{0} })
+    if present { rt_text_store(code, jet_int_owned_from_i64(errno)) }
+    text: host_text_field(wrapping(context + HOST_IO_CONTEXT_CAUSE))
+    rt_text_store(cause_tag, if (text != I64{0}) { I64{1} } else { I64{0} })
+    if (text != I64{0}) { jet_rt_string_clone_into(cause, text) }
     jet_rt_handle_drop_io_error(value)
 }
 
@@ -231,7 +232,7 @@ entries_out_io_error: fn(value: I64, kind: I64, code_tag: I64, code: I64, cause_
     free: rt_text_word(wrapping(context + I64{40}))
     capacity: rt_text_word(wrapping(context + I64{48}))
     if (free == capacity) {
-        grown: if (capacity == I64{0}) -> I64{8} else -> capacity * I64{2}
+        grown: if (capacity == I64{0}) { I64{8} } else { capacity * I64{2} }
         data: jet_rt_alloc(grown * I64{8}, I64{8})
         old: rt_text_word(wrapping(context + I64{32}))
         coll_copy(old, data, free * I64{8})
@@ -256,15 +257,15 @@ entries_out_io_error: fn(value: I64, kind: I64, code_tag: I64, code: I64, cause_
     if (slot == I64{0}) {
         return
     }
-    data: rt_text_word(wrapping(slot + I64{8}))
+    data_value: rt_text_word(wrapping(slot + I64{8}))
     data_len: rt_text_word(wrapping(slot + I64{16}))
     ^failure: ENTRIES_NUL
-    if !walk_has_nul(data, data_len) {
-        resolved: fd_c_fs_path_bytes(data, data_len)
+    if !walk_has_nul(data_value, data_len) {
+        resolved: fd_c_fs_path_bytes(data_value, data_len)
         ^fd: I64{-4}
-        loop fd == (I64{-4}) -> fd = host_call(I64{2}, resolved, FILES_O_DIRECTORY_CLOEXEC, I64{0})
+        loop fd == (I64{-4}) { fd = host_call(I64{2}, resolved, FILES_O_DIRECTORY_CLOEXEC, I64{0}) }
         fd_c_fs_path_drop(resolved)
-        failure = if (fd < I64{0}) -> fd else -> I64{0}
+        failure = if (fd < I64{0}) { fd } else { I64{0} }
         if (fd >= I64{0}) {
             stream: jet_rt_alloc(WALK_STREAM_BYTES, I64{8})
             rt_text_store(stream, fd)
@@ -369,14 +370,15 @@ entries_out_io_error: fn(value: I64, kind: I64, code_tag: I64, code: I64, cause_
         else -> files_lstat_c(rt_text_word(wrapping(slot + I64{8})))
     }
     entries_leave(context)
-    failure: if (mode < I64{0}) -> mode else -> I64{0}
-    bits: if (mode < I64{0}) -> I64{0} else -> mode & I64{61440}
+    failure: if (mode < I64{0}) { mode } else { I64{0} }
+    bits: if (mode < I64{0}) { I64{0} } else { mode & I64{61440} }
     walk_out_flag(directory, bits == I64{16384})
     walk_out_flag(file, bits == I64{32768})
     entries_out_error(failure, kind, code_tag, code, cause_tag, cause)
 }
 
-// The slot's copy destination as an owned text, or 0 after the panic.
+// The slot's copy destination as a String cell (rt_text_cell_free releases
+// it), or 0 after the panic.
 entries_destination_text: fn(context: I64, slot: I64) -> I64 {
     destination: rt_text_word(wrapping(slot + I64{24}))
     if (destination == I64{0}) {
@@ -384,7 +386,9 @@ entries_destination_text: fn(context: I64, slot: I64) -> I64 {
         walk_panic(rt_static_text("copy destination"))
         return I64{0}
     }
-    rt_text_copy(destination, rt_text_word(wrapping(slot + I64{32})))
+    cell: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    rt_text_copy_into(cell, destination, rt_text_word(wrapping(slot + I64{32})))
+    cell
 }
 
 // std.fs.create_dir_all(destination), the shared create_dirs leaf.
@@ -406,7 +410,7 @@ entries_destination_text: fn(context: I64, slot: I64) -> I64 {
     scratch: jet_rt_alloc(I64{8}, I64{8})
     made: jet_files_create_dirs_os(target, scratch)
     entries_leave(context)
-    jet_rt_string_drop(target)
+    rt_text_cell_free(target)
     if (made != I64{0}) { entries_out_error(I64{0}, kind, code_tag, code, cause_tag, cause) } else {
         entries_out_io_error(rt_text_word(scratch), kind, code_tag, code, cause_tag, cause)
     }
@@ -429,12 +433,13 @@ entries_destination_text: fn(context: I64, slot: I64) -> I64 {
     if (target == I64{0}) {
         return
     }
-    source: rt_text_copy(rt_text_word(wrapping(slot + I64{8})), rt_text_word(wrapping(slot + I64{16})))
+    source: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    rt_text_copy_into(source, rt_text_word(wrapping(slot + I64{8})), rt_text_word(wrapping(slot + I64{16})))
     scratch: jet_rt_alloc(I64{8}, I64{8})
     copied: jet_std_fs_copy_raw(source, target, scratch)
     entries_leave(context)
-    jet_rt_string_drop(source)
-    jet_rt_string_drop(target)
+    rt_text_cell_free(source)
+    rt_text_cell_free(target)
     if (copied != I64{0}) { entries_out_error(I64{0}, kind, code_tag, code, cause_tag, cause) } else {
         entries_out_io_error(rt_text_word(scratch), kind, code_tag, code, cause_tag, cause)
     }
@@ -466,23 +471,25 @@ entries_destination_text: fn(context: I64, slot: I64) -> I64 {
     result < I64{0}
 }
 
-#Export(c) jet_entries8_shown: fn(key_int: I64, index_int: I64) -> I64 {
+// The entry at `index`'s shown path, as the String value at `out`.
+#Export(c) jet_entries8_shown_into: fn(out: I64, key_int: I64, index_int: I64) {
     key: int_saturated(key_int)
     index: int_saturated(index_int)
     context: entries_enter(key)
-    if (context == I64{0}) { return jet_rt_string_builder_new() }
-    slot: entries_slot(context, index)
-    if (slot == I64{0}) { return jet_rt_string_builder_new() }
-    result: rt_text_lossy(rt_text_word(wrapping(slot + I64{8})), rt_text_word(wrapping(slot + I64{16})))
+    slot: if (context == I64{0}) { I64{0} } else { entries_slot(context, index) }
+    if (slot == I64{0}) {
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
+    }
+    jet_rt_string_from_static_into(out, rt_text_word(wrapping(slot + I64{8})), rt_text_word(wrapping(slot + I64{16})))
     entries_leave(context)
-    result
 }
 
 // ---------------------------------------------------------------------------:
 // symlink_metadata classification, 0 file, 1 dir, 2 link, 7 other; failures are
 // io_error_at(Read, path).
 #Export(c) jet_fs_path_kind: fn(path: I64, ok: I64, error: I64) -> I64 {
-    if !compiler_fs_link_path(path, HOST_IO_OP_READ, error) -> return I64{0}
+    if !compiler_fs_link_path(path, HOST_IO_OP_READ, error) { return I64{0} }
     mode: files_lstat_mode(path)
     if (mode < I64{0}) { return compiler_fs_errno(HOST_IO_OP_READ, path, -mode, error) }
     bits: mode & I64{61440}
@@ -522,10 +529,10 @@ entries_destination_text: fn(context: I64, slot: I64) -> I64 {
                 }
                 if (got < capacity) {
                     if files_utf8_valid(buffer, got) {
-                        rt_text_store(ok, rt_text_copy(buffer, got))
+                        rt_text_copy_into(ok, buffer, got)
                         result = I64{1}
                     } else {
-                        ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, shown, I64{0}, jet_rt_string_clone(rt_static_text("the link text is not valid UTF-8")), error)
+                        ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, shown, I64{0}, rt_static_text("the link text is not valid UTF-8"), error)
                     }
                     jet_rt_free(buffer, capacity, I64{1})
                     break
@@ -538,7 +545,7 @@ entries_destination_text: fn(context: I64, slot: I64) -> I64 {
         fs_held_release(parent)
     }
     jet_rt_free(scratch, I64{16}, I64{8})
-    jet_rt_string_drop(shown)
+    fs_shown_drop(shown)
     result
 }
 
@@ -556,11 +563,11 @@ host_call5: fn(number: I64, a1: I64, a2: I64, a3: I64, a4: I64, a5: I64) -> I64 
 
 // jet_fs_cstring's refusal: "the name contains a NUL byte" naming `shown`.
 files_name_valid: fn(text: I64, operation: I64, shown: I64, error: I64) -> Bool {
-    data: rt_text_data(text)
+    data_value: rt_text_data(text)
     ^at: I64{0}
     loop at < rt_text_len(text) {
-        if (rt_text_byte(wrapping(data + at)) == I64{0}) {
-            ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, operation, shown, I64{0}, jet_rt_string_clone(rt_static_text("the name contains a NUL byte")), error)
+        if (rt_text_byte(wrapping(data_value + at)) == I64{0}) {
+            ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, operation, shown, I64{0}, rt_static_text("the name contains a NUL byte"), error)
             return false
         }
         at += I64{1}
@@ -569,7 +576,8 @@ files_name_valid: fn(text: I64, operation: I64, shown: I64, error: I64) -> Bool 
 }
 
 // Llistxattr sized first (ERANGE resizes again), ENOTSUP lists nothing;
-// nonempty names, UTF-8 checked, sorted.
+// nonempty names, UTF-8 checked, sorted, as a column of String values
+// (files_texts_take).
 #Export(c) jet_fs_xattr_names: fn(path: I64, ok: I64, ok_len: I64, error: I64) -> I64 {
     if !files_name_valid(path, HOST_IO_OP_READ, path, error) || !effect_scope_admit_path(path, false, HOST_IO_OP_READ, error) {
         return I64{0}
@@ -588,7 +596,7 @@ files_name_valid: fn(text: I64, operation: I64, shown: I64, error: I64) -> Bool 
         }
         if (allocated != I64{0}) { jet_rt_free(buffer, allocated, I64{1}) }
         allocated = wanted
-        buffer = if (wanted == I64{0}) -> I64{0} else -> jet_rt_alloc(wanted, I64{1})
+        buffer = if (wanted == I64{0}) { I64{0} } else { jet_rt_alloc(wanted, I64{1}) }
         size = I64{0}
         if (wanted == I64{0}) { break }
         got: host_call(I64{195}, name, buffer, wanted)
@@ -638,21 +646,21 @@ files_name_valid: fn(text: I64, operation: I64, shown: I64, error: I64) -> Bool 
             at += I64{1}
         }
         files_words_free(names)
-        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, path, I64{0}, jet_rt_string_clone(rt_static_text("an extended attribute name is not valid UTF-8")), error)
+        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, path, I64{0}, rt_static_text("an extended attribute name is not valid UTF-8"), error)
     }
     files_texts_sort(rt_text_word(names), rt_text_word(wrapping(names + I64{8})))
-    rt_text_store(ok_len, files_words_take(names, ok))
+    rt_text_store(ok_len, files_texts_take(names, ok))
     I64{1}
 }
 
 // Lgetxattr on the path itself, sized first (ERANGE sizes again). Option<[U8]>
 // through some, data, length: None when the attribute is absent (ENODATA), or,
 // at sizing, when the file system has no attributes (ENOTSUP).
-#Export(c) jet_fs_xattr_get: fn(path: I64, attribute: I64, some: I64, data: I64, length: I64, error: I64) -> I64 {
+#Export(c) jet_fs_xattr_get: fn(path: I64, attribute: I64, some: I64, data_value: I64, length: I64, error: I64) -> I64 {
     if !files_name_valid(path, HOST_IO_OP_READ, path, error) || !effect_scope_admit_path(path, false, HOST_IO_OP_READ, error) {
         return I64{0}
     }
-    if !files_name_valid(attribute, HOST_IO_OP_READ, path, error) -> return I64{0}
+    if !files_name_valid(attribute, HOST_IO_OP_READ, path, error) { return I64{0} }
     name: fd_c_fs_path(path)
     key: fd_c_path(attribute)
     ^buffer: I64{0}
@@ -668,7 +676,7 @@ files_name_valid: fn(text: I64, operation: I64, shown: I64, error: I64) -> Bool 
         }
         if (allocated != I64{0}) { jet_rt_free(buffer, allocated, I64{8}) }
         allocated = wanted
-        buffer = if (wanted == I64{0}) -> I64{0} else -> jet_rt_alloc(wanted, I64{8})
+        buffer = if (wanted == I64{0}) { I64{0} } else { jet_rt_alloc(wanted, I64{8}) }
         size = I64{0}
         if (wanted == I64{0}) { break }
         got: host_call5(I64{192}, name, key, buffer, wanted, I64{0})
@@ -694,50 +702,50 @@ files_name_valid: fn(text: I64, operation: I64, shown: I64, error: I64) -> Bool 
     }
     rt_text_store(some, I64{1})
     if (allocated == I64{0}) {
-        rt_text_store(data, I64{0})
+        rt_text_store(data_value, I64{0})
         rt_text_store(length, I64{0})
         return I64{1}
     }
-    compiler_fs_bytes_take(buffer, allocated, size, data, length)
+    compiler_fs_bytes_take(buffer, allocated, size, data_value, length)
     I64{1}
 }
 
 // std's UTF-8 acceptance (String.from_utf8 / OsString.into_string).
-files_utf8_valid: fn(data: I64, length: I64) -> Bool {
-    message: text_bytes_utf8_error(data, length)
+files_utf8_valid: fn(data_value: I64, length: I64) -> Bool {
+    message: text_bytes_utf8_error(data_value, length)
     if (message == I64{0}) { return true }
     jet_rt_string_drop(message)
     false
 }
 
 // Vec<String>.sort: byte order (insertion sort keeps equal names stable).
-files_texts_sort: fn(data: I64, count: I64) {
+files_texts_sort: fn(data_value: I64, count: I64) {
     ^at: I64{1}
     loop at < count {
-        value: rt_text_word(wrapping(data + at * I64{8}))
+        value: rt_text_word(wrapping(data_value + at * I64{8}))
         ^cursor: at
-        loop cursor > (I64{0}) && jet_rt_string_compare(rt_text_word(wrapping(data + (cursor - I64{1}) * I64{8})), value) > (I64{0}) {
-            rt_text_store(wrapping(data + cursor * I64{8}), rt_text_word(wrapping(data + (cursor - I64{1}) * I64{8})))
+        loop cursor > (I64{0}) && jet_rt_string_compare(rt_text_word(wrapping(data_value + (cursor - I64{1}) * I64{8})), value) > (I64{0}) {
+            rt_text_store(wrapping(data_value + cursor * I64{8}), rt_text_word(wrapping(data_value + (cursor - I64{1}) * I64{8})))
             cursor -= I64{1}
         }
-        rt_text_store(wrapping(data + cursor * I64{8}), value)
+        rt_text_store(wrapping(data_value + cursor * I64{8}), value)
         at += I64{1}
     }
 }
 
 // lsetxattr(path, name, value, flags 0).
-#Export(c) jet_fs_xattr_set: fn(path: I64, name: I64, data: I64, length: I64, error: I64) -> I64 {
+#Export(c) jet_fs_xattr_set: fn(path: I64, name: I64, data_value: I64, length: I64, error: I64) -> I64 {
     if !files_name_valid(path, HOST_IO_OP_WRITE, path, error) || !effect_scope_admit_path(path, false, HOST_IO_OP_WRITE, error) {
         return I64{0}
     }
-    if !files_name_valid(name, HOST_IO_OP_WRITE, path, error) -> return I64{0}
+    if !files_name_valid(name, HOST_IO_OP_WRITE, path, error) { return I64{0} }
     c_path: fd_c_fs_path(path)
     c_name: fd_c_path(name)
     temporary: RT_HOST_U8_STRIDE != I64{1} && length != I64{0}
-    packed: if temporary -> jet_rt_alloc(length, I64{8}) else -> data
-    if temporary -> net_copy_packed(data, length, packed)
+    packed: if temporary { jet_rt_alloc(length, I64{8}) } else { data_value }
+    if temporary { net_copy_packed(data_value, length, packed) }
     result: host_call5(I64{189}, c_path, c_name, packed, length, I64{0})
-    if temporary -> jet_rt_free(packed, length, I64{8})
+    if temporary { jet_rt_free(packed, length, I64{8}) }
     fd_c_path_drop(c_name, name)
     fd_c_fs_path_drop(c_path)
     if (result < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -result, error) }
@@ -746,30 +754,30 @@ files_texts_sort: fn(data: I64, count: I64) {
 
 // create_dir(path) (mode 0777), then the path itself.
 #Export(c) jet_std_fs_temp_dir_path_raw: fn(path: I64, ok: I64, error: I64) -> I64 {
-    if !compiler_fs_link_path(path, HOST_IO_OP_WRITE, error) -> return I64{0}
+    if !compiler_fs_link_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(path)
     result: host_call(I64{83}, name, I64{511}, I64{0})
     fd_c_fs_path_drop(name)
     if (result < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -result, error) }
-    rt_text_store(ok, jet_rt_string_clone(path))
+    jet_rt_string_clone_into(ok, path)
     I64{1}
 }
 
 // (O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC, 0666, EINTR retried), closed at once,
-// then JetTempFileOwner: TempFile16 = shared refs @0, owned path E4 @8. Clones
-// share the Rc-like owner; the last owner's drop runs remove_file(path) and
-// ignores its result.
+// then JetTempFileOwner: TempFile32 = shared refs @0, owned String value path
+// @8. Clones share the Rc-like owner; the last owner's drop runs
+// remove_file(path) and ignores its result.
 #Export(c) jet_std_fs_temp_file_raw: fn(path: I64, ok: I64, error: I64) -> I64 {
-    if !compiler_fs_link_path(path, HOST_IO_OP_WRITE, error) -> return I64{0}
+    if !compiler_fs_link_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(path)
     ^fd: I64{-4}
-    loop fd == (I64{-4}) -> fd = host_call(I64{2}, name, I64{524481}, I64{438})
+    loop fd == (I64{-4}) { fd = host_call(I64{2}, name, I64{524481}, I64{438}) }
     fd_c_fs_path_drop(name)
     if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -fd, error) }
     ^_: host_call(I64{3}, fd, I64{0}, I64{0})
-    owner: jet_rt_alloc(I64{16}, I64{8})
+    owner: jet_rt_alloc(I64{32}, I64{8})
     sync_store(owner, I64{1})
-    rt_text_store(wrapping(owner + I64{8}), jet_rt_string_clone(path))
+    jet_rt_string_clone_into(wrapping(owner + I64{8}), path)
     rt_text_store(ok, owner)
     I64{1}
 }
@@ -786,21 +794,18 @@ files_texts_sort: fn(data: I64, count: I64) {
     if (sync_add(owner, I64{-1}) != I64{1}) {
         return
     }
-    path: rt_text_word(wrapping(owner + I64{8}))
+    path: wrapping(owner + I64{8})
     if !walk_has_nul(rt_text_data(path), rt_text_len(path)) {
         name: fd_c_fs_path(path)
         ^_: host_call(I64{87}, name, I64{0}, I64{0})
         fd_c_fs_path_drop(name)
     }
     jet_rt_string_drop(path)
-    jet_rt_free(owner, I64{16}, I64{8})
+    jet_rt_free(owner, I64{32}, I64{8})
 }
 
-// Out receives a read-only view (data, len, cap) with no owner word of its own:
-// a caller copies the bytes to own the path, never clones or drops the view.
-#Export(c) jet_rt_handle_field_jet_temp_file_owner_stored_path: fn(owner: I64, out: I64) {
-    coll_copy(rt_text_word(wrapping(owner + I64{8})), out, I64{24})
-}
+// Out receives the lent path (host_text_lend).
+#Export(c) jet_rt_handle_field_jet_temp_file_owner_stored_path: fn(owner: I64, out: I64) { host_text_lend(wrapping(owner + I64{8}), out) }
 
 // (unix): -1 keeps an id, other ids must be u32; the range refusals precede the
 // CString refusal; chown(2) failures are io_error_at(Write, path).
@@ -810,15 +815,15 @@ files_texts_sort: fn(data: I64, count: I64) {
     gid: jet_int_owned_to_i64(group)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if (uid != I64{-1} && (uid < I64{0} || uid > I64{4294967295})) {
-        return host_io_other_take(HOST_IO_OP_WRITE, jet_rt_string_clone(path), jet_rt_string_clone(rt_static_text("owner must be -1 or a non-negative u32")), error)
+        return host_io_other(HOST_IO_OP_WRITE, path, rt_static_text("owner must be -1 or a non-negative u32"), error)
     }
     if (gid != I64{-1} && (gid < I64{0} || gid > I64{4294967295})) {
-        return host_io_other_take(HOST_IO_OP_WRITE, jet_rt_string_clone(path), jet_rt_string_clone(rt_static_text("group must be -1 or a non-negative u32")), error)
+        return host_io_other(HOST_IO_OP_WRITE, path, rt_static_text("group must be -1 or a non-negative u32"), error)
     }
     if walk_has_nul(rt_text_data(path), rt_text_len(path)) {
-        return host_io_other_take(HOST_IO_OP_WRITE, jet_rt_string_clone(path), jet_rt_string_clone(rt_static_text("path contains an interior NUL")), error)
+        return host_io_other(HOST_IO_OP_WRITE, path, rt_static_text("path contains an interior NUL"), error)
     }
-    if !effect_scope_admit_path(path, true, HOST_IO_OP_WRITE, error) -> return I64{0}
+    if !effect_scope_admit_path(path, true, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(path)
     result: host_call(I64{92}, name, uid & I64{4294967295}, gid & I64{4294967295})
     fd_c_fs_path_drop(name)
@@ -832,7 +837,7 @@ files_texts_sort: fn(data: I64, count: I64) {
 }
 
 #Export(c) jet_std_fs_remove_dir_raw: fn(path: I64, error: I64) -> I64 {
-    if !compiler_fs_link_path(path, HOST_IO_OP_WRITE, error) -> return I64{0}
+    if !compiler_fs_link_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(path)
     result: host_call(I64{84}, name, I64{0}, I64{0})
     fd_c_fs_path_drop(name)
@@ -843,13 +848,13 @@ files_texts_sort: fn(data: I64, count: I64) {
 // OpenOptions create(true).write(true) (O_WRONLY|O_CREAT|
 // O_CLOEXEC, 0666), seek(Start(offset as u64)), write_all; every failure is
 // io_error_at(Write, path).
-#Export(c) jet_files_write_at_os: fn(path: I64, offset: I64, data: I64, length: I64, error: I64) -> I64 {
+#Export(c) jet_files_write_at_os: fn(path: I64, offset: I64, data_value: I64, length: I64, error: I64) -> I64 {
     position: jet_int_owned_to_i64(offset)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if !compiler_fs_path(path, HOST_IO_OP_WRITE, error) -> return I64{0}
+    if !compiler_fs_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(path)
     ^fd: I64{-4}
-    loop fd == (I64{-4}) -> fd = host_call(I64{2}, name, I64{524353}, I64{438})
+    loop fd == (I64{-4}) { fd = host_call(I64{2}, name, I64{524353}, I64{438}) }
     fd_c_fs_path_drop(name)
     if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -fd, error) }
     sought: host_call(I64{8}, fd, position, I64{0})
@@ -858,13 +863,13 @@ files_texts_sort: fn(data: I64, count: I64) {
         return compiler_fs_errno(HOST_IO_OP_WRITE, path, -sought, error)
     }
     temporary: RT_HOST_U8_STRIDE != I64{1} && length != I64{0}
-    packed: if temporary -> jet_rt_alloc(length, I64{8}) else -> data
-    if temporary -> net_copy_packed(data, length, packed)
+    packed: if temporary { jet_rt_alloc(length, I64{8}) } else { data_value }
+    if temporary { net_copy_packed(data_value, length, packed) }
     failure: host_write_all(fd, packed, length)
-    if temporary -> jet_rt_free(packed, length, I64{8})
+    if temporary { jet_rt_free(packed, length, I64{8}) }
     ^_: host_call(I64{3}, fd, I64{0}, I64{0})
     if (failure == HOST_WRITE_ZERO) {
-        return host_io_other_take(HOST_IO_OP_WRITE, jet_rt_string_clone(path), host_write_zero_text(), error)
+        return host_io_other(HOST_IO_OP_WRITE, path, host_write_zero_text(), error)
     }
     if (failure < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -failure, error) }
     I64{1}

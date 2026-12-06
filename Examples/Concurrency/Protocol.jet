@@ -1,22 +1,29 @@
-// Declare the exchange once; compiler generates ordered
-// Payment.Client / Payment.Server handles over #SingleUse + typestate (E0150
-// on out-of-order send/recv). See Tests/UI/protocol_out_of_order.jet.
-protocol Payment {
+// Declare the exchange once; core.tasks.protocol's `Protocol` generates ordered
+// Payment.Client / Payment.Server handles over #Linear + typestate (E0150
+// on out-of-order send/recv), one struct per message, and the link the two
+// handles exchange the messages over. Each side sends with `Hello(…)` and
+// hands the message it receives to `recv_Hello(on)`. See
+// Tests/UI/protocol_out_of_order.jet.
+use core.tasks.protocol.[Protocol]
+
+Payment: Protocol{
     client: Hello(version: Int)
     server: Ack(session: Int)
     client: Charge(cents: Int)
     server: Receipt(id: Int)
 }
 
-drive: fn(h: ^^Payment.Client) {
-    h1: h.Hello(1) ?? panic("hello failed")
-    h2: h1.recv_Ack() ?? panic("ack failed")
-    h3: h2.Charge(500) ?? panic("charge failed")
-    h3.recv_Receipt()
-}
-
 run: fn() {
-    h: Payment.Client.client()
-    drive(h)
+    link: Payment.Link.open()
+    client: Payment.Client.client(link)
+    server: Payment.Server.server(link)
+    c1: client.Hello(2) !! panic("hello failed")
+    s1: server.recv_Hello(fn(hello: Payment.Hello) { print("server: Hello(version: {hello.version})") }) !! panic("recv Hello failed")
+    s2: s1.Ack(41) !! panic("ack failed")
+    c2: c1.recv_Ack(fn(ack: Payment.Ack) { print("client: Ack(session: {ack.session})") }) !! panic("recv Ack failed")
+    c3: c2.Charge(500) !! panic("charge failed")
+    s3: s2.recv_Charge(fn(charge: Payment.Charge) { print("server: Charge(cents: {charge.cents})") }) !! panic("recv Charge failed")
+    s3.Receipt(9001)
+    c3.recv_Receipt(fn(receipt: Payment.Receipt) { print("client: Receipt(id: {receipt.id})") }) !! panic("recv Receipt failed")
     print("payment complete")
 }

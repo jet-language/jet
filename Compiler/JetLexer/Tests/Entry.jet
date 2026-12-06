@@ -1,8 +1,4 @@
-// U2-T1: tests run with the canonical JetFoundation/JetLexer unit sources. Reused
-// origin/port/compiler@371361c3e Entry.jet and Payload01.jet controls; inputs and
-// assertions are preserved from the Rust source tags below. Rust-only
-// scoped-driver/unwind, mutation injection and cross-tier orchestration:197-386
-// stay outside this source-lexer suite.
+// Lexer tests over the canonical JetFoundation/JetLexer unit sources.
 use {
     jet_foundation.[Diagnostic, Name, Span, name_empty, name_text]
     jet_lexer.[
@@ -40,16 +36,16 @@ use {
 
 lexer_test_raw: fn(source: String) -> Lexed { lex_payload(source.bytes(), false) }
 
-// Rust inputs contain a raw byte 13 in the source text.
-lexer_test_cr: fn() -> String Never! { "\r" }
+// A raw byte 13 in the source text.
+lexer_test_cr: fn() -> String { "\r" }
 
 // The spelling of a name of `lexed`'s table (token text, decoded value, part text).
-lexer_test_name: fn(lexed: Lexed, name: Name) -> String Never! {
+lexer_test_name: fn(lexed: Lexed, name: Name) -> String {
     name_text(lexed.tables.names, name)
 }
 
 // The literal facts of `token`; a token without a literal row has none.
-lexer_test_literal: fn(lexed: Lexed, token: Token) -> TokenLiteral Never! {
+lexer_test_literal: fn(lexed: Lexed, token: Token) -> TokenLiteral {
     if token.literal < 0 {
         return TokenLiteral{integer: None, decimal: None, suffix: name_empty(), interpolations: 0, string_parts: [StringPart]{}, head: -1, head_decoded: name_empty(), deferred: [Diagnostic]{}, escapes: [TextEscape]{}}
     }
@@ -57,53 +53,53 @@ lexer_test_literal: fn(lexed: Lexed, token: Token) -> TokenLiteral Never! {
 }
 
 // Each string's plain reading.
-lexer_test_strings: fn(lexed: Lexed) -> [[StringPart]] Never! {
+lexer_test_strings: fn(lexed: Lexed) -> [[StringPart]] {
     ^strings: [[StringPart]]{}
     loop token in lexed.tokens {
-        if token.kind == TOKEN_STRING -> strings.push(lexer_test_literal(lexed, token).string_parts)
+        if token.kind == TOKEN_STRING { strings.push(lexer_test_literal(lexed, token).string_parts) }
     }
     strings
 }
 
 // Each string's typed-head reading where a typed head may take it, else its
 // plain reading.
-lexer_test_head_strings: fn(lexed: Lexed) -> [[StringPart]] Never! {
+lexer_test_head_strings: fn(lexed: Lexed) -> [[StringPart]] {
     ^strings: [[StringPart]]{}
     loop token in lexed.tokens {
-        if token.kind != TOKEN_STRING -> next
+        if token.kind != TOKEN_STRING { skip }
         literal: lexer_test_literal(lexed, token)
-        strings.push(if literal.head >= 0 -> lexed.tables.literals[literal.head].string_parts else -> literal.string_parts)
+        strings.push(if literal.head >= 0 { lexed.tables.literals[literal.head].string_parts.copy() } else { literal.string_parts })
     }
     strings
 }
 
 // The lexer's diagnostics and those each string's plain reading reports once
 // the parser picks it.
-lexer_test_reported: fn(lexed: Lexed) -> [Diagnostic] Never! {
+lexer_test_reported: fn(lexed: Lexed) -> [Diagnostic] {
     ^reported: lexed.diagnostics.copy()
     loop token in lexed.tokens {
         if token.kind == TOKEN_STRING {
             literal: lexer_test_literal(lexed, token)
             loop diagnostic in text_reading_diagnostics(literal.deferred, literal.escapes) {
-                reported.push(diagnostic.move())
+                reported.push(^^diagnostic)
             }
         }
     }
     reported
 }
 
-lexer_test_text: fn(lexed: Lexed, parts: [StringPart], expected: String) -> Bool Never! {
+lexer_test_text: fn(lexed: Lexed, parts: [StringPart], expected: String) -> Bool {
     parts.len() == 1 && parts[0].kind == STRING_PART_TEXT && lexer_test_name(lexed, parts[0].text) == expected
 }
 
-lexer_test_hole: fn(parts: [StringPart]) -> Bool Never! {
+lexer_test_hole: fn(parts: [StringPart]) -> Bool {
     loop part in parts {
-        if part.kind == STRING_PART_INTERPOLATION -> return true
+        if part.kind == STRING_PART_INTERPOLATION { return true }
     }
     false
 }
 
-lexer_test_first_string: fn(source: String) -> String Never! {
+lexer_test_first_string: fn(source: String) -> String {
     lexed: lex(source.bytes())
     assert(lexed.diagnostics.is_empty())
     strings: lexer_test_strings(lexed)
@@ -113,7 +109,7 @@ lexer_test_first_string: fn(source: String) -> String Never! {
     lexer_test_name(lexed, parts[0].text)
 }
 
-lexer_test_first_head_string: fn(source: String) -> String Never! {
+lexer_test_first_head_string: fn(source: String) -> String {
     lexed: lex(source.bytes())
     assert(lexed.diagnostics.is_empty())
     strings: lexer_test_head_strings(lexed)
@@ -155,7 +151,7 @@ lexer_test_first_head_string: fn(source: String) -> String Never! {
     assert_eq(lexer_test_first_string(`f: fn(s: String) -> String { "a\\" }`), "a\\")
     assert_eq(lexer_test_first_head_string(`f: fn(s: String) -> String { "a\\" }`), `a\\`)
     assert_eq(lexer_test_first_head_string(`x: Regex{"\d+"}`), `\d+`)
-    assert_eq(lexer_test_first_head_string(`if ok(x) -> Regex{"\d+"}`), `\d+`)
+    assert_eq(lexer_test_first_head_string(`if ok(x) { Regex{"\d+"} }`), `\d+`)
 }
 
 // Each reading keeps its own diagnostics for the parser: `\d` is no escape
@@ -166,7 +162,7 @@ lexer_test_first_head_string: fn(source: String) -> String Never! {
     assert(lexed.diagnostics.is_empty())
     ^found: false
     loop token in lexed.tokens {
-        if token.kind != TOKEN_STRING -> next
+        if token.kind != TOKEN_STRING { skip }
         literal: lexer_test_literal(lexed, token)
         assert(literal.head >= 0)
         assert(literal.deferred.is_empty() && literal.escapes.len() == 1)
@@ -185,7 +181,7 @@ lexer_test_first_head_string: fn(source: String) -> String Never! {
     lexed: lexer_test_raw(`x: Regex{"\d { } \q"}`)
     ^found: false
     loop token in lexed.tokens {
-        if token.kind != TOKEN_STRING -> next
+        if token.kind != TOKEN_STRING { skip }
         literal: lexer_test_literal(lexed, token)
         reading: text_reading_diagnostics(literal.deferred, literal.escapes)
         assert(reading.len() == 3)
@@ -207,7 +203,7 @@ lexer_test_first_head_string: fn(source: String) -> String Never! {
     assert_eq(lexer_test_first_head_string(source), `a\{b`)
     ^found: false
     loop token in lexed.tokens {
-        if token.kind != TOKEN_STRING -> next
+        if token.kind != TOKEN_STRING { skip }
         literal: lexer_test_literal(lexed, token)
         assert(literal.head >= 0)
         assert(literal.deferred.any(fn(diagnostic) { diagnostic.code == "E0002" }))
@@ -236,7 +232,7 @@ lexer_test_first_head_string: fn(source: String) -> String Never! {
     lexed: lexer_test_raw(`"C:\path"`)
     ^found: false
     loop diagnostic in lexed.diagnostics {
-        if diagnostic.what.contains("isn't an escape") -> found = true
+        if diagnostic.what.contains("isn't an escape") { found = true }
     }
     assert(found)
 }
@@ -246,33 +242,33 @@ lexer_test_first_head_string: fn(source: String) -> String Never! {
     assert(lexed.diagnostics.is_empty())
     ^found: false
     loop token in lexed.tokens {
-        if token.kind == TOKEN_CHAR && lexer_test_name(lexed, token.decoded) == "'" -> found = true
+        if token.kind == TOKEN_CHAR && lexer_test_name(lexed, token.decoded) == "'" { found = true }
     }
     assert(found)
     quoted: lexer_test_raw(`"\'"`)
     ^rejected: false
     loop diagnostic in quoted.diagnostics {
-        if diagnostic.what.contains("isn't an escape") -> rejected = true
+        if diagnostic.what.contains("isn't an escape") { rejected = true }
     }
     assert(rejected)
 }
 
 // Whether `lexed` reports an E0001 at exactly `start..<end`, from the lexer
 // or from either reading of a string.
-lexer_test_escape_error_at: fn(lexed: Lexed, start: Int, end: Int) -> Bool Never! {
+lexer_test_escape_error_at: fn(lexed: Lexed, start: Int, end: Int) -> Bool {
     ^reported: lexer_test_reported(lexed)
     loop token in lexed.tokens {
-        if token.kind != TOKEN_STRING -> next
+        if token.kind != TOKEN_STRING { skip }
         literal: lexer_test_literal(lexed, token)
-        if literal.head < 0 -> next
+        if literal.head < 0 { skip }
         head: lexed.tables.literals[literal.head]
         loop diagnostic in text_reading_diagnostics(head.deferred, head.escapes) {
-            reported.push(diagnostic.move())
+            reported.push(^^diagnostic)
         }
     }
     loop diagnostic in reported {
         span: diagnostic.span ?? Span{start: -1, end: -1}
-        if diagnostic.code == "E0001" && span.start == start && span.end == end -> return true
+        if diagnostic.code == "E0001" && span.start == start && span.end == end { return true }
     }
     false
 }
@@ -280,14 +276,14 @@ lexer_test_escape_error_at: fn(lexed: Lexed, start: Int, end: Int) -> Bool Never
 // `\u{H}` names one Unicode scalar in quoted, triple-quoted and character
 // literals, beside `\r`; its braces open no hole.
 #Test("scalar_escapes_decode_in_text_and_characters") {
-    expected: String.from_bytes([U8]{97, 195, 169, 98, 240, 159, 152, 128, 0, 13}) ?? panic("UTF-8 text")
+    expected: String.from_bytes([U8]{97, 195, 169, 98, 240, 159, 152, 128, 0, 13}) !! panic("UTF-8 text")
     assert_eq(lexer_test_first_string(`"a\u{e9}b\u{1F600}\u{0}\r"`), expected)
-    assert_eq(lexer_test_first_string("x: \"\"\"\n\\u{{E9}}\n\"\"\""), String.from_bytes([U8]{195, 169}) ?? panic("UTF-8 text"))
+    assert_eq(lexer_test_first_string("x: \"\"\"\n\\u{{E9}}\n\"\"\""), String.from_bytes([U8]{195, 169}) !! panic("UTF-8 text"))
     lexed: lexer_test_raw(`c: '\u{1F600}'`)
     assert(lexed.diagnostics.is_empty())
     ^found: false
     loop token in lexed.tokens {
-        if token.kind == TOKEN_CHAR && lexer_test_name(lexed, token.decoded) == (String.from_bytes([U8]{240, 159, 152, 128}) ?? "") {
+        if token.kind == TOKEN_CHAR && lexer_test_name(lexed, token.decoded) == (String.from_bytes([U8]{240, 159, 152, 128}) !! panic("test: the fixture bytes are UTF-8")) {
             found = true
         }
     }
@@ -318,7 +314,7 @@ LexerTestDelimiterCase: struct {
     runs: [Span],
 }
 
-lexer_test_delimiter_cases: fn() -> [LexerTestDelimiterCase] Never! {
+lexer_test_delimiter_cases: fn() -> [LexerTestDelimiterCase] {
     [LexerTestDelimiterCase]{
         {source: "\"\"\"Hello\n    kept\n    \"\"\"", runs: [Span]{Span{start: 3, end: 8}}},
         {source: "\"\"\"\n    kept\n    end\"\"\"", runs: [Span]{Span{start: 17, end: 20}}},
@@ -356,7 +352,7 @@ lexer_test_delimiter_cases: fn() -> [LexerTestDelimiterCase] Never! {
     loop source in sources {
         lexed: lexer_test_raw(source)
         assert(lexed.diagnostics.is_empty())
-        expected: if source.contains(lexer_test_cr()) -> "hello{lexer_test_cr()}" else -> "hello"
+        expected: if source.contains(lexer_test_cr()) { "hello{lexer_test_cr()}" } else { "hello" }
         assert(lexer_test_text(lexed, lexer_test_strings(lexed)[0], expected))
     }
     languages: [String]{"c", "cpp", "asm"}
@@ -439,7 +435,7 @@ multiline: Path.{"""
 #Test("typed_head_lookbehind_preserves_comments_incomplete_and_byte_heads") {
     prefix_count: 128
     ^source: ""
-    loop index in 0..<prefix_count -> source = "{source}prefix{index}: \"prefix\"; "
+    loop index in 0..<prefix_count { source = "{source}prefix{index}: \"prefix\"; " }
     tail: `
 ordinary: "\n"
 raw_dot: Regex /* block */ . // line comment
@@ -498,7 +494,7 @@ byte_fixed: [ /* block */ U8 /* block */ # /* block */ 8 /* block */ ] /* block 
     assert(lexed.diagnostics.is_empty())
     ^kinds: [Int]{}
     loop token in lexed.tokens {
-        if token.kind != TOKEN_IDENT && token.kind != TOKEN_EOF -> kinds.push(token.kind)
+        if token.kind != TOKEN_IDENT && token.kind != TOKEN_EOF { kinds.push(token.kind) }
     }
     // `:=` is no token: it lexes as `:` then `=`.
     assert_eq(kinds, [Int]{TOKEN_FENCE_OPEN, TOKEN_FENCE_CLOSE, TOKEN_LT, TOKEN_LE, TOKEN_COMPARE, TOKEN_GT, TOKEN_LT, TOKEN_GT, TOKEN_COLON_COLON, TOKEN_COLON, TOKEN_EQ, TOKEN_COLON})
@@ -549,15 +545,15 @@ byte_fixed: [ /* block */ U8 /* block */ # /* block */ 8 /* block */ ] /* block 
     assert_eq(lexer_test_literal(result, nested).decimal ?? 0.0, 0.0125)
 }
 
-lexer_test_triple_parity: fn(source: String, starts: [Int], ends: [Int], kinds: [Int], decoded: String, runs: [Span], positions: [String]) Never! {
+lexer_test_triple_parity: fn(source: String, starts: [Int], ends: [Int], kinds: [Int], decoded: String, runs: [Span], positions: [String]) {
     result: lexer_test_raw(source)
     assert_eq(result.tokens.len(), kinds.len())
     loop (index, token) in result.tokens {
         assert_eq(token.kind, kinds[index])
         assert_eq(token.span, Span{start: starts[index], end: ends[index]})
-        expected_raw: String.from_bytes(source.bytes().slice(starts[index], ends[index])) ?? panic("literal UTF-8 boundary")
+        expected_raw: String.from_bytes(source.bytes().slice(starts[index], ends[index])) !! panic("literal UTF-8 boundary")
         assert_eq(lexer_test_name(result, token.text), expected_raw)
-        if token.kind == 3 -> assert_eq(lexer_test_name(result, token.decoded), decoded)
+        if token.kind == 3 { assert_eq(lexer_test_name(result, token.decoded), decoded) }
     }
     reported: lexer_test_reported(result)
     assert_eq(reported.len(), runs.len())
@@ -570,8 +566,7 @@ lexer_test_triple_parity: fn(source: String, starts: [Int], ends: [Int], kinds: 
     }
 }
 
-// (decoded compared for Str tokens only; Rust has no decoded fact for other
-// kinds).
+// (decoded compared for Str tokens only).
 #Test("triple_delimiter_parity_text_and_diagnostics") {
     lexer_test_triple_parity("\"\"\"Hello\n    kept\n    \"\"\"", [Int]{0, 25}, [Int]{25, 25}, [Int]{3, 49}, "kept", [Span]{Span{start: 3, end: 8}}, [String]{"after the opening"})
     lexer_test_triple_parity("\"\"\"\n    kept\n    end\"\"\"", [Int]{0, 23}, [Int]{23, 23}, [Int]{3, 49}, "    kept", [Span]{Span{start: 17, end: 20}}, [String]{"before the closing"})

@@ -20,39 +20,39 @@ CBD_SKIPPED: [String]{"Tests", ".jet", "target", "node_modules"}
 
 cbd_walk: fn(path: String, out: ^[String]) {
     if !cbd_files.is_dir(path) {
-        if path.ends_with(".jet") -> out.push(path.copy())
+        if path.ends_with(".jet") { out.push(path.copy()) }
         return
     }
-    loop child in (cbd_files.list_dir(path) ?? panic("list {path}: {err}")) {
+    loop child in (cbd_files.list_dir(path) !! panic("list {path}: {err}")) {
         ^skipped: false
         loop name in CBD_SKIPPED {
-            if child.name == name -> skipped = true
+            if child.name == name { skipped = true }
         }
-        if !skipped -> cbd_walk(child.path, out)
+        if !skipped { cbd_walk(child.path, ^out) }
     }
 }
 
-cbd_ident_start: fn(byte: U8) -> Bool Never! {
+cbd_ident_start: fn(byte: U8) -> Bool {
     code: Int{byte}
     (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95
 }
 
-cbd_ident_byte: fn(byte: U8) -> Bool Never! {
+cbd_ident_byte: fn(byte: U8) -> Bool {
     code: Int{byte}
     cbd_ident_start(byte) || (code >= 48 && code <= 57)
 }
 
 // The end of the identifier that starts at `at` of `raw`.
-cbd_ident_end: fn(raw: [U8], at: Int) -> Int Never! {
+cbd_ident_end: fn(raw: [U8], at: Int) -> Int {
     ^end: at
-    loop end < raw.len() && cbd_ident_byte(raw[end]) -> end += 1
+    loop end < raw.len() && cbd_ident_byte(raw[end]) { end += 1 }
     end
 }
 
 // Each reserved `__` word of `text`, added to `words`: a word that starts
 // with two underscores and does not continue another word. A `//` comment
 // names nothing; a string runs to its closing quote or the line's end.
-cbd_spelled: fn(text: String, words: ^[String:Bool]) Never! {
+cbd_spelled: fn(text: String, words: ^[String:Bool]) {
     raw: text.bytes()
     ^at: 0
     ^quoted: false
@@ -63,17 +63,17 @@ cbd_spelled: fn(text: String, words: ^[String:Bool]) Never! {
             quoted && byte == (U8{92}) -> at += 1
             byte == (U8{34}) -> quoted = !quoted
             !quoted && byte == (U8{47}) && raw[at + 1] == (U8{47}) -> {
-                loop at < raw.len() && raw[at] != (U8{10}) -> at += 1
-                next
+                loop at < raw.len() && raw[at] != (U8{10}) { at += 1 }
+                skip
             }
         }
         if byte != (U8{95}) || raw[at + 1] != (U8{95}) || (at > 0 && cbd_ident_byte(raw[at - 1])) {
             at += 1
-            next
+            skip
         }
         end: cbd_ident_end(raw, at)
         if end > at + 2 && cbd_ident_start(raw[at + 2]) {
-            words[String.from_bytes(raw.slice(at, end)) ?? ""] = true
+            words[String.from_bytes(raw.slice(at, end)) !! ""] = true
         }
         at = end
     }
@@ -82,7 +82,7 @@ cbd_spelled: fn(text: String, words: ^[String:Bool]) Never! {
 // The reserved `__` name a top-level declaration on `line` takes, or "": the
 // line starts at column 0, a marker such as `#Unsafe("…")` may lead it, and
 // `priv` may come before the name.
-cbd_declared_name: fn(line: String) -> String Never! {
+cbd_declared_name: fn(line: String) -> String {
     raw: line.bytes()
     ^at: 0
     if raw.len() > 0 && raw[0] == (U8{35}) {
@@ -96,52 +96,52 @@ cbd_declared_name: fn(line: String) -> String Never! {
                     byte == (U8{92}) -> at += 1
                     byte == (U8{34}) -> quoted = false
                 }
-                next
+                skip
             }
             if {
                 byte == (U8{34}) -> quoted = true
                 byte == (U8{40}) || byte == (U8{91}) -> depth += 1
                 byte == (U8{41}) || byte == (U8{93}) -> {
                     depth -= 1
-                    if depth == 0 -> break
+                    if depth == 0 { break }
                 }
                 byte == (U8{32}) && depth == 0 -> break
             }
         }
-        loop at < raw.len() && raw[at] == (U8{32}) -> at += 1
+        loop at < raw.len() && raw[at] == (U8{32}) { at += 1 }
     }
-    if at + 5 <= raw.len() && (String.from_bytes(raw.slice(at, at + 5)) ?? "") == "priv " -> at += 5
+    if at + 5 <= raw.len() && (String.from_bytes(raw.slice(at, at + 5)) !! "") == "priv " { at += 5 }
     if at + 2 >= raw.len() || raw[at] != (U8{95}) || raw[at + 1] != (U8{95}) || !cbd_ident_start(raw[at + 2]) {
         return ""
     }
     end: cbd_ident_end(raw, at)
-    if end >= raw.len() || raw[end] != (U8{58}) -> return ""
-    String.from_bytes(raw.slice(at, end)) ?? ""
+    if end >= raw.len() || raw[end] != (U8{58}) { return "" }
+    String.from_bytes(raw.slice(at, end)) !! ""
 }
 
 // The compiler-known Core names declared outside the door, sorted.
 cbd_outside: fn() -> [String] {
     ^spelled: [String:Bool]{}
     ^compiler: [String]{}
-    cbd_walk("Compiler", compiler)
+    cbd_walk("Compiler", ^compiler)
     assert(compiler.len() > 1000, "the walk found only {compiler.len()} compiler sources")
     loop path in compiler {
-        cbd_spelled(cbd_files.read(path) ?? panic("read {path}: {err}"), spelled)
+        cbd_spelled(cbd_files.read(path) !! panic("read {path}: {err}"), ^spelled)
     }
-    cbd_spelled(cbd_files.read(CBD_ROWS) ?? panic("read {CBD_ROWS}: {err}"), spelled)
+    cbd_spelled(cbd_files.read(CBD_ROWS) !! panic("read {CBD_ROWS}: {err}"), ^spelled)
     ^core: [String]{}
-    cbd_walk("Core", core)
+    cbd_walk("Core", ^core)
     ^found: [String:Bool]{}
     loop path in core {
-        if path == CBD_DOOR -> next
-        source: cbd_files.read(path) ?? panic("read {path}: {err}")
+        if path == CBD_DOOR { skip }
+        source: cbd_files.read(path) !! panic("read {path}: {err}")
         loop line in source.lines() {
             name: cbd_declared_name(line)
-            if name != "" && spelled.get(name) != None -> found[name] = true
+            if name != "" && spelled.get(name) != None { found[name] = true }
         }
     }
     ^names: [String]{}
-    loop (name, _) in found -> names.push(name.copy())
+    loop (name, _) in found { names.push(name.copy()) }
     names.sort()
     names
 }
@@ -155,16 +155,16 @@ cbd_outside: fn() -> [String] {
 
 #Test("the door is Core's own module, refused to every other program") {
     guards_enter_root()
-    door: cbd_files.read(CBD_DOOR) ?? panic("read {CBD_DOOR}: {err}")
+    door: cbd_files.read(CBD_DOOR) !! panic("read {CBD_DOOR}: {err}")
     loop line in door.lines() {
         name: cbd_declared_name(line)
         assert(name == "", "{CBD_DOOR} declares `{name}`; a name behind the door drops its `__`")
     }
-    rows: cbd_files.read(CBD_ROWS) ?? panic("read {CBD_ROWS}: {err}")
+    rows: cbd_files.read(CBD_ROWS) !! panic("read {CBD_ROWS}: {err}")
     assert(rows.contains("source_module jet_builtins path {CBD_DOOR} "), "{CBD_ROWS} must place `jet_builtins` at {CBD_DOOR}")
-    diagnostics: cbd_files.read("Compiler/Prelude/Diagnostics.jet") ?? panic("read Compiler/Prelude/Diagnostics.jet: {err}")
+    diagnostics: cbd_files.read("Compiler/Prelude/Diagnostics.jet") !! panic("read Compiler/Prelude/Diagnostics.jet: {err}")
     assert(diagnostics.contains("code: \"E1013\""), "E1013 must stay a registered diagnostic")
-    snapshot: cbd_files.read("Tests/UI/core_builtins_private.stderr") ?? panic("read the E1013 UI snapshot: {err}")
+    snapshot: cbd_files.read("Tests/UI/core_builtins_private.stderr") !! panic("read the E1013 UI snapshot: {err}")
     assert(snapshot.contains("Jet.BuiltinsOutsideCore"), "the E1013 UI snapshot must show the refusal")
 }
 
@@ -178,7 +178,7 @@ cbd_outside: fn() -> [String] {
     assert_eq(cbd_declared_name("AppCall: struct {{"), "")
     assert_eq(cbd_declared_name("__AppCall.call(x)"), "")
     ^words: [String:Bool]{}
-    cbd_spelled("a.__AppCall(x) + b__inner + \"__TempPath // \\\"x\" __Rows // core.time's __ClockObserver\n\"a\" __", words)
+    cbd_spelled("a.__AppCall(x) + b__inner + \"__TempPath // \\\"x\" __Rows // core.time's __ClockObserver\n\"a\" __", ^words)
     assert(words.get("__AppCall") != None)
     assert(words.get("__TempPath") != None)
     assert(words.get("__Rows") != None)

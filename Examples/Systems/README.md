@@ -7,6 +7,7 @@ Run a lesson from the repository root, for example `jet run Examples/Systems/<Le
 ## Lessons
 
 - [Bytes](Bytes.jet) — `Bytes` is the one in-memory byte buffer: a builder, a read cursor and text-like reads.
+- [Image](Image.jet) — `core.image` PNG round trip, bounded GIF decode/limits, malformed input, and bomb limits across native tiers and web.
 - [IOPrelude](IOPrelude.jet) — The readable Core prelude opens its closed ambient surface without a `use` line.
 - [IOSurface](IOSurface.jet) — Qualified Core IO remains available for #NoPrelude and explicit IO work.
 - [Log](Log.jet) — core.log — structured logging with levels, fields, spans and sinks.
@@ -39,6 +40,7 @@ Run a lesson from the repository root, for example `jet run Examples/Systems/<Le
 - [FilesProjection](Files/FilesProjection.jet) — Temporary paths make directory, mode, append, and rename operations explicit.
 - [FilesMapAdvise](Files/FilesMapAdvise.jet) — `mapped.advise(advice)` tells the system how a mapped file's bytes will be read (posix_madvise); the bytes stay the same.
 - [FilesMapViews](Files/FilesMapViews.jet) — a mapped file's windows come back from functions inside an Option, a Result, a named pair or a list, each a read view rooted in the caller's map with no copy.
+- [FilesMapWrite](Files/FilesMapWrite.jet) — `#Unsafe files.map_write(path)` stores into a file's pages through `write_at` and `map[i] = byte`, `sync` makes the stores durable (msync), and every other map and writer of the file is refused while it lives.
 - [FilesReaderSeek](Files/FilesReaderSeek.jet)
 - [FilesRootedLifecycle](Files/FilesRootedLifecycle.jet) — Rooted file and temporary-resource lifecycle (CORE-F010, SCRIPT-F13).
 - [FilesReserve](Files/FilesReserve.jet) — `writer.allocate(size)` reserves disk space for a file (posix_fallocate) and `reader.advise(advice)` tells the system how the file will be read (posix_fadvise).
@@ -47,8 +49,10 @@ Run a lesson from the repository root, for example `jet run Examples/Systems/<Le
 - [FilesStatLinks](Files/FilesStatLinks.jet)
 - [FilesStorePrimitives](Files/FilesStorePrimitives.jet)
 - [Path](Files/Path.jet) — Typed Path API — construction, decomposition, and directory listing.
+- [PathComponents](Files/PathComponents.jet) — `path.parts` splits a path into its anchor and named parts, and `root`, `anchor`, `drive` and `from_parts` read and rebuild it.
 - [PathWithin](Files/PathWithin.jet) — Lexical containment compares normalized components.
 - [ReadBytesPaths](Files/ReadBytesPaths.jet)
+- [RunTempFolder](Files/RunTempFolder.jet) — `files.temp_dir` and `files.temp_file` live in the run's own temp folder: `jet-run-<pid>-<nanos>` in the host's temp directory, open only to its owner, made by the first call and removed with everything in it when the run exits, also after a panic or `process.exit`.
 - [WalkFiles](Files/WalkFiles.jet) — File-only traversal keeps the walk policy and drops directories.
 - [WalkOrder](Files/WalkOrder.jet) — `walk` yields the entries in path order, depth first, without sorting the whole tree.
 - [Watcher](Files/Watcher.jet) — core.watcher owns file/process/port watch handles.
@@ -73,7 +77,7 @@ Run a lesson from the repository root, for example `jet run Examples/Systems/<Le
 - [ProcessBuilder](Process/ProcessBuilder.jet)
 - [ProcessExec](Process/ProcessExec.jet) — `process.exec(argv, env: …)` is a script's last line `NAME=value cmd args`: the child runs on the terminal's stdio and the program ends with its status (128 + n after signal n).
 - [ProcessExitCleanup](Process/ProcessExitCleanup.jet) — Explicit process termination runs the one cleanup boundary.
-- [ProcessExitUnmapped](Process/ProcessExitUnmapped.jet) — `process.exit(101)` ends a program with the user-error status 1, since 101 is the status of a Jet defect (S36).
+- [ProcessExitUnmapped](Process/ProcessExitUnmapped.jet) — `process.exit(101)` ends a program with the user-error status 1, since 101 is the status of a Jet defect.
 - [ProcessIOPriority](Process/ProcessIOPriority.jet) — `.io_idle()` and `.io_priority(level)` run the child in the idle or a best-effort I/O class.
 - [ProcessMemoryScope](Process/ProcessMemoryScope.jet) — `.memory_scope(bytes)` caps the child and everything it starts together, and ends them at the reap.
 - [ProcessKeepOpen](Process/ProcessKeepOpen.jet) — `spec.keep_open(handle, at:)` keeps a file, writer or directory open in the child at a chosen descriptor; `directory.duplicate()` passes one while the parent keeps its own.
@@ -84,7 +88,7 @@ Run a lesson from the repository root, for example `jet run Examples/Systems/<Le
 - [ResourceLimits](Process/ResourceLimits.jet) — This program's resource limits and usage live in core.sys.
 - [ScriptFallbacks](Process/ScriptFallbacks.jet) — `files.read_or(path, "")` and `files.list_dir_or(dir, [])` state a script's fallback in the call; `files.best_effort()` runs file operations past a failure and records it; `process.fail(code, message)` ends the run after the message on stderr.
 - [ScriptPorting](Process/ScriptPorting.jet) — What a shell or node script reads, in one call each: `sys.env_file` (the environment as `. file` leaves it, read with no shell), `process.env_nonempty` (`${NAME:-…}`), `sys.cache_dir`/`data_dir`, node's path math (`files.normalize`, `join_all`, `resolve`), and `text.decode_latin1`, `text.leading_int` and `collections.slice_clamped` for bytes.
-- [ShCommand](Process/ShCommand.jet) — `Sh{"…"}` is a whole command line, each `{hole}` one argv item; `status()`, `ok()`, `text()`, `lines()`, `run()` and `spec()` run it in one call.
+- [ShCommand](Process/ShCommand.jet) — `Sh{…}` is a whole command line, each `{hole}` one argv item; `status()`, `ok()`, `text()`, `lines()`, `run()` and `spec()` run it in one call.
 - [SysExecutable](Process/SysExecutable.jet) — `os.executable()` names the running program: the script's absolute path under `jet run`, the built binary after `jet build`.
 - [SystemPrivilegedEntry](Process/SystemPrivilegedEntry.jet) — Audited identity/session controls for a disposable user namespace only.
 - [SystemProjection](Process/SystemProjection.jet) — Process directories, timestamps, signals, and child reaping.

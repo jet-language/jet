@@ -1,33 +1,33 @@
 // The offline syntax dictionary's queries (crates/jet-cli and the syntax leaf
 // of `lookup`) over SyntaxDictionaryData.jet. Shared with the Jetpack unit:
 // `jetpack explain <token>` answers from the same one table.
-use jet_foundation.[DiagnosticExplanation, diagnostic_display_name, registration_marker_rule]
+use jet_foundation.[DiagnosticExplanation, applied_rule_declaration_render, diagnostic_display_name, registration_marker_rule]
 
 // ASCII lowercase.
-jet_cli_ascii_lower: fn(value: String) -> String Never! {
+jet_cli_ascii_lower: fn(value: String) -> String {
     ^bytes: [U8]{}
     loop byte in value.bytes() {
         code: Int{byte}
-        if code >= 65 && code <= 90 -> bytes.push(checked(U8{code + 32}) ?? byte) else {
+        if code >= 65 && code <= 90 { bytes.push(checked(U8{code + 32}) ?? byte) } else {
             bytes.push(byte)
         }
     }
-    String.from_bytes(bytes) ?? value
+    String.from_bytes(bytes) !! value.copy()
 }
 
 // Levenshtein distance over characters.
-jet_cli_edit_distance: fn(left: String, right: String) -> Int Never! {
+jet_cli_edit_distance: fn(left: String, right: String) -> Int {
     a: left.chars()
     b: right.chars()
     ^previous: [Int]{}
-    loop index in 0..<b.len() + 1 -> previous.push(index)
+    loop index in 0..<b.len() + 1 { previous.push(index) }
     loop i in 0..<a.len() {
         ^current: [Int]{i + 1}
         loop j in 0..<b.len() {
-            cost: if a[i] == b[j] -> 0 else -> 1
+            cost: if a[i] == b[j] { 0 } else { 1 }
             ^best: previous[j] + cost
-            if previous[j + 1] + 1 < best -> best = previous[j + 1] + 1
-            if current[j] + 1 < best -> best = current[j] + 1
+            if previous[j + 1] + 1 < best { best = previous[j + 1] + 1 }
+            if current[j] + 1 < best { best = current[j] + 1 }
             current.push(best)
         }
         previous = current
@@ -38,12 +38,12 @@ jet_cli_edit_distance: fn(left: String, right: String) -> Int Never! {
 // An exact spelling wins before ASCII case folding: `Effect` (the type) and
 // `effect` (the keyword), or `state` (the keyword) and `#State` (the marker),
 // are separate rows, and each row's own display must find that row.
-jet_cli_syntax_lookup: fn(query: String) -> Int? Never! {
+jet_cli_syntax_lookup: fn(query: String) -> Int? {
     trimmed: query.trim()
     loop (index, row) in JET_CLI_SYNTAX_ROWS {
-        if trimmed == jet_cli_syntax_display(row) -> return Val(index)
+        if trimmed.copy() == jet_cli_syntax_display(row) { return Val(index) }
     }
-    wanted: jet_cli_ascii_lower(trimmed)
+    wanted: jet_cli_ascii_lower(trimmed.copy())
     // A marker row also answers its query behind the `#` sigil.
     marker: wanted.removeprefix("#")
     sigil: marker.len() != wanted.len()
@@ -57,85 +57,97 @@ jet_cli_syntax_lookup: fn(query: String) -> Int? Never! {
 
 // A row's display, ASCII case-folded: the spelling the nearest-token
 // suggestion measures a query against.
-jet_cli_syntax_folded: fn(row: JetCLISyntaxRow) -> String Never! {
-    if row.kind == JetCLISyntaxKind.Marker -> "#{row.query}" else -> row.query
+jet_cli_syntax_folded: fn(row: JetCLISyntaxRow) -> String {
+    if row.kind == JetCLISyntaxKind.Marker { "#{row.query}" } else { row.query.copy() }
 }
 
-jet_cli_syntax_display: fn(row: JetCLISyntaxRow) -> String Never! {
-    if row.kind == JetCLISyntaxKind.Marker -> "#{row.token}" else -> row.token
+jet_cli_syntax_display: fn(row: JetCLISyntaxRow) -> String {
+    if row.kind == JetCLISyntaxKind.Marker { "#{row.token}" } else { row.token.copy() }
 }
 
 // The plain meaning of a row's kind, which is all a generated row has until
 // prose is written on it. A marker's plain meaning also names the sites its
 // registration row attaches it at.
-jet_cli_syntax_kind_meaning: fn(row: JetCLISyntaxRow) -> JetCLISyntaxMeaning Never! {
+jet_cli_syntax_kind_meaning: fn(row: JetCLISyntaxRow) -> JetCLISyntaxMeaning {
     display: jet_cli_syntax_display(row)
     text: if row.kind == {
         .Marker -> "The marker `{display}`.{jet_cli_syntax_marker_sites(row.token)}"
         .Literal -> "The literal `{display}`."
         .Keyword | .Operator | .Sigil | .Type | .Builtin -> "The Jet keyword `{display}`."
     }
-    example: if row.kind == JetCLISyntaxKind.Literal -> display else -> "{display} …"
+    example: if row.kind == JetCLISyntaxKind.Literal { display } else { "{display} …" }
     JetCLISyntaxMeaning{position: "", text: text, example: example, afterwards: "", related_codes: [String]{}}
 }
 
 // The sentence naming where the registration table's marker rule `name`
 // attaches; empty when no rule has that name (a derive marker of
 // Prelude/Traits.jet).
-jet_cli_syntax_marker_sites: fn(name: String) -> String Never! {
+jet_cli_syntax_marker_sites: fn(name: String) -> String {
     rule: registration_marker_rule(name) ?? return ""
     " It attaches at: {rule.sites.join(", ")}."
 }
 
-jet_cli_syntax_meanings_text: fn(meanings: [JetCLISyntaxMeaning]) -> String Never! {
+jet_cli_syntax_meanings_text: fn(meanings: [JetCLISyntaxMeaning]) -> String {
     ^text: ""
     loop (index, meaning) in meanings {
-        if index > 0 -> text = "{text}\n"
+        if index > 0 { text = "{text}\n" }
         ^indent: ""
         if meaning.position != "" {
             text = "{text}{meaning.position}:\n"
             indent = "  "
         }
         text = "{text}{indent}{meaning.text}\n{indent}Example:\n"
-        loop line in meaning.example.split("\n") -> text = "{text}{indent}  {line}\n"
-        if meaning.afterwards != "" -> text = "{text}{indent}Afterwards: {meaning.afterwards}\n"
+        loop line in meaning.example.split("\n") { text = "{text}{indent}  {line}\n" }
+        if meaning.afterwards != "" { text = "{text}{indent}Afterwards: {meaning.afterwards}\n" }
         if meaning.related_codes.len() > 0 {
             ^related: [String]{}
-            loop code in meaning.related_codes -> related.push(diagnostic_display_name(code))
+            loop code in meaning.related_codes { related.push(diagnostic_display_name(code)) }
             text = "{text}{indent}Related: {related.join(", ")}\n"
         }
     }
     text
 }
 
-// A row's meanings: its own, else the plain meaning of its kind.
-jet_cli_syntax_plain_text: fn(row: JetCLISyntaxRow) -> String Never! {
-    if row.meanings.len() > 0 -> return jet_cli_syntax_meanings_text(row.meanings)
-    jet_cli_syntax_meanings_text([JetCLISyntaxMeaning]{jet_cli_syntax_kind_meaning(row)})
+// A marker's purpose and declaration, from the registration table's rule
+// `name`, which reads them from the marker's struct and its `///` doc in
+// Prelude/Markers.jet; empty when no rule has that name.
+jet_cli_syntax_marker_purpose: fn(name: String) -> String {
+    rule: registration_marker_rule(name) ?? return ""
+    declared: "Declared: {applied_rule_declaration_render(rule)}\n"
+    if rule.purpose == "" { return declared }
+    "{rule.purpose}\n{declared}"
+}
+
+// A row's meanings: its own, else the plain meaning of its kind. A marker
+// row leads with its registered purpose and declaration.
+jet_cli_syntax_plain_text: fn(row: JetCLISyntaxRow) -> String {
+    lead: if row.kind == JetCLISyntaxKind.Marker { jet_cli_syntax_marker_purpose(row.token) } else { "" }
+    if row.meanings.len() > 0 { return "{lead}{jet_cli_syntax_meanings_text(row.meanings)}" }
+    "{lead}{jet_cli_syntax_meanings_text([JetCLISyntaxMeaning]{jet_cli_syntax_kind_meaning(row)})}"
 }
 
 // The first line of jet_cli_syntax_plain_text's meanings.
-jet_cli_syntax_first_meaning: fn(row: JetCLISyntaxRow) -> String Never! {
-    if row.meanings.len() > 0 -> return row.meanings[0].text
+jet_cli_syntax_first_meaning: fn(row: JetCLISyntaxRow) -> String {
+    if row.meanings.len() > 0 { return row.meanings[0].text.copy() }
     jet_cli_syntax_kind_meaning(row).text
 }
 
 // The syntax-registry explanation of a dictionary token, or None.
-jet_cli_syntax_explanation: fn(query: String) -> DiagnosticExplanation? Never! {
+jet_cli_syntax_explanation: fn(query: String) -> DiagnosticExplanation? {
     index: jet_cli_syntax_lookup(query) ?? return None
     row: JET_CLI_SYNTAX_ROWS[index]
     Val(DiagnosticExplanation{code: query.trim(), stage: "syntax registry", meaning: jet_cli_syntax_first_meaning(row), what: Val(jet_cli_syntax_plain_text(row).trim_end()), why: None, fix: None, example: None})
 }
 
-jet_cli_syntax_ascii_alphanumeric: fn(code: Int) -> Bool Never! {
+jet_cli_syntax_ascii_alphanumeric: fn(code: Int) -> Bool {
     (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
 }
 
 // looks_like_query: package references are not typo queries.
-jet_cli_syntax_query: fn(query: String) -> Bool Never! {
+jet_cli_syntax_query: fn(query: String) -> Bool {
     text: query.trim()
-    if text.starts_with("package-overlay:") -> return false
-    if text.contains("@") && !text.starts_with("@") -> return false
+    if text.starts_with("package-overlay:") { return false }
+    if text.contains("@") && !text.starts_with("@") { return false }
     raw: text.bytes()
     ^colon: -1
     loop (index, byte) in raw {
@@ -154,11 +166,11 @@ jet_cli_syntax_query: fn(query: String) -> Bool Never! {
         }
         if prefix {
             loop index in (colon + 1)..<raw.len() {
-                if jet_cli_syntax_ascii_alphanumeric(Int{raw[index]}) -> return false
+                if jet_cli_syntax_ascii_alphanumeric(Int{raw[index]}) { return false }
             }
         }
     }
-    if text.starts_with("@") || text.starts_with("#") || text.starts_with(":") -> return true
+    if text.starts_with("@") || text.starts_with("#") || text.starts_with(":") { return true }
     loop byte in raw {
         code: Int{byte}
         if !jet_cli_syntax_ascii_alphanumeric(code) && code != 95 && code != 46 && code != 45 && code != 47 && code != 64 {
@@ -168,7 +180,7 @@ jet_cli_syntax_query: fn(query: String) -> Bool Never! {
     false
 }
 
-jet_cli_syntax_nearest: fn(query: String) -> String Never! {
+jet_cli_syntax_nearest: fn(query: String) -> String {
     wanted: jet_cli_ascii_lower(query.trim())
     ^best: -1
     ^closest: -1
@@ -179,5 +191,5 @@ jet_cli_syntax_nearest: fn(query: String) -> String Never! {
             closest = index
         }
     }
-    if closest < 0 -> "a registered syntax token" else -> jet_cli_syntax_display(JET_CLI_SYNTAX_ROWS[closest])
+    if closest < 0 { "a registered syntax token" } else { jet_cli_syntax_display(JET_CLI_SYNTAX_ROWS[closest]) }
 }

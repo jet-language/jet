@@ -1,0 +1,214 @@
+package: {
+    name: "main"
+    authority: { allow: [Env, FS, FS.Add, FS.Read, FS.Replace, IO] }
+}
+
+// Partial reads, early exits from loops over file cursors, failures at flush
+// and close, and metadata, with every cursor read through the generic
+// `Iterable`/`Iterator` protocol: a user cursor over `FileReader.read` and
+// Core's lazy `Walk`.
+use files: core.files
+
+kind: fn(error: IOError) -> String {
+    if error == {
+        .InvalidInput(_) -> "InvalidInput"
+        .NotFound(_) -> "NotFound"
+        .PermissionDenied(_) -> "PermissionDenied"
+        .TimedOut(_) -> "TimedOut"
+        .Canceled(_) -> "Canceled"
+        .Closed(_) -> "Closed"
+        .Protocol(_) -> "Protocol"
+        .Other(_) -> "Other"
+        .ResourceLimit(_) -> "ResourceLimit"
+        .AlreadyExists(_) -> "AlreadyExists"
+        .Unsupported(_) -> "Unsupported"
+    }
+}
+
+// A user cursor over an open file: each step is one `read` of up to `size`
+// bytes. The cursor owns the reader, so dropping it closes the file.
+#[!Equatable, !Comparable]
+ByteChunks: struct {
+    reader: FileReader,
+    size: Int,
+
+    impl Iterator {
+        Item: [U8],
+        Error: IOError,
+
+        next: fn(^self) -> [U8]? IOError! {
+            part: self.reader.read(self.size)!
+            if part.len() == 0 { return Ok(None) }
+            Ok(Val(part))
+        }
+    }
+}
+
+// The loop source: `loop! part in chunks` moves the reader into its cursor.
+#[!Equatable, !Comparable]
+FileChunks: struct {
+    reader: FileReader,
+    size: Int,
+
+    impl Iterable {
+        Iter: ByteChunks,
+
+        iter: fn(^^self) -> ByteChunks { ByteChunks{reader: self.reader.move(), size: self.size} }
+    }
+}
+
+chunks_of: fn(path: String, size: Int) -> FileChunks IOError! {
+    Ok(FileChunks{reader: files.open(path)!, size: size})
+}
+
+fd_count: fn() -> Int {
+    entries: files.list_dir("/proc/self/fd") !! return -1
+    entries.len()
+}
+
+chunk_sizes: fn(path: String, size: Int) -> String IOError! {
+    ^sizes: [Int]{}
+    loop! part in chunks_of(path, size)! { sizes.push(part.len()) }
+    Ok("{sizes}")
+}
+
+first_chunk: fn(path: String) -> String IOError! {
+    loop! part in chunks_of(path, 4)! {
+        return Ok(String.from_bytes(part) !! "?")
+    }
+    Ok("")
+}
+
+first_walk_entry: fn(root: String) -> String {
+    loop item in files.walk(root) {
+        entry: item !! return kind(err)
+        return entry.relative
+    }
+    "<empty>"
+}
+
+stepped_walk_entry: fn(root: String) -> String {
+    ^cursor: files.walk(root).iter()
+    if cursor.next() == {
+        .Val(item) -> {
+            entry: item !! return kind(err)
+            entry.relative
+        }
+        .None -> "<empty>"
+    }
+}
+
+// The writer is dropped at this function's exit after its flush failed.
+full_device: fn() -> String {
+    ^out: files.create("/dev/full") !! return "open {kind(err)}"
+    buffered: if out.write_all("x".bytes()) == {
+        .Ok(_) -> "accepted"
+        .Err(error) -> kind(error)
+    }
+    flushed: if out.flush() == {
+        .Ok(_) -> "accepted"
+        .Err(error) -> kind(error)
+    }
+    "buffered write {buffered}, flush {flushed}"
+}
+
+whole_file_full: fn() -> String {
+    if files.write("/dev/full", "x") == {
+        .Ok(_) -> "accepted"
+        .Err(error) -> kind(error)
+    }
+}
+
+run: fn() {
+    scratch: files.temp_dir("rooted-io") !! panic("temp dir")
+    base: scratch.path
+    digits: files.join(base, "digits.txt")
+    files.write(digits, "0123456789") !! panic("write digits")
+
+    // Partial reads: a short read at the end, then an empty one.
+    ^reader: files.open(digits) !! panic("open digits")
+    ^sizes: [Int]{}
+    loop _ in 0..<4 { sizes.push((reader.read(4) !! panic("read")).len()) }
+    print("read(4) sizes: {sizes}")
+    reader.seek(8) !! panic("seek")
+    print("after seek(8): {String.from_bytes(reader.read(100) !! panic("read tail")) !! "?"}")
+    reader.seek(0) !! panic("rewind")
+    ^buffer: [U8]{}
+    got: reader.read_into(^buffer, 3) !! panic("read_into")
+    print("read_into 3: {got} bytes {String.from_bytes(buffer) !! "?"}")
+    close(reader)
+    ^probe: files.open(digits) !! panic("reopen")
+    if probe.chunks(0) == {
+        .Ok(_) -> { print("chunks(0): accepted") }
+        .Err(error) -> print("chunks(0): {kind(error)}")
+    }
+    print("read_at 7+10: {(files.read_at(digits, 7, 10) !! panic("read_at")).len()} bytes")
+    print("read_at past end: {(files.read_at(digits, 20, 4) !! panic("read_at past")).len()} bytes")
+
+    // The user cursor yields every chunk, the last one short.
+    print("cursor sizes(3): {chunk_sizes(digits, 3) !! kind(err)}")
+    print("cursor over missing: {chunk_sizes(files.join(base, "missing"), 3) !! kind(err)}")
+
+    // Leaving a loop early drops its cursor, which closes what it holds.
+    tree: files.join(base, "tree")
+    files.create_dir_all(files.join(tree, "a/b")) !! panic("mkdir tree")
+    files.write(files.join(tree, "a/b/leaf.txt"), "leaf") !! panic("write leaf")
+    files.write(files.join(tree, "z.txt"), "z") !! panic("write z")
+    before: fd_count()
+    loop _ in 0..<5 {
+        if (first_chunk(digits) !! panic("first chunk")) != "0123" { panic("wrong chunk") }
+    }
+    print("descriptors left after 5 early cursor exits: {fd_count() - before}")
+    loop _ in 0..<5 {
+        if first_walk_entry(tree) != "a" { panic("wrong walk entry") }
+    }
+    print("descriptors left after 5 early walk exits: {fd_count() - before}")
+    loop _ in 0..<5 {
+        if stepped_walk_entry(tree) != "a" { panic("wrong stepped entry") }
+    }
+    print("descriptors left after 5 dropped walk cursors: {fd_count() - before}")
+    print("walk of missing root: {first_walk_entry(files.join(base, "missing"))}")
+
+    // A failure at flush is reported; the writer that failed still closes
+    // when it leaves scope. A whole-file write reports the same failure.
+    full: if files.exists("/dev/full") { full_device() } else { "inapplicable" }
+    print("/dev/full: {full}")
+    print("descriptors left after failed flush: {fd_count() - before}")
+    whole: if files.exists("/dev/full") { whole_file_full() } else { "inapplicable" }
+    print("whole-file /dev/full: {whole}")
+
+    // Metadata: kinds, modes, identity, and link counts, by path, through a
+    // held directory, and through open handles.
+    note: files.join(base, "note.txt")
+    files.write(note, "note") !! panic("write note")
+    files.set_mode(note, 0o640) !! panic("chmod")
+    info: files.stat(note) !! panic("stat note")
+    print("file: kind={info.kind} size={info.size} mode={info.mode & 0o777} links={info.links} is_file={info.is_file}")
+    files.hard_link(note, files.join(base, "note.twin")) !! panic("hard link")
+    print("links after hard link: {(files.stat(note) !! panic("stat links")).links}")
+    files.symlink(note, files.join(base, "note.link")) !! panic("symlink")
+    link: files.stat(files.join(base, "note.link")) !! panic("stat link")
+    print("link: kind={link.kind} is_symlink={link.is_symlink}")
+    followed: files.stat(files.join(base, "note.link"), links: Val(.Follow)) !! panic("stat follow")
+    print("followed link names file: {followed.id == info.id}")
+    if files.stat(files.join(base, "note.link"), links: Val(.Refuse)) == {
+        .Ok(_) -> { print("refused link stat: described") }
+        .Err(error) -> print("refused link stat: {kind(error)}")
+    }
+    if files.stat(files.join(base, "missing")) == {
+        .Ok(_) -> { print("missing stat: described") }
+        .Err(error) -> print("missing stat: {kind(error)}")
+    }
+    held: files.open_directory(base) !! panic("open base")
+    print("held dir: is_dir={(held.stat() !! panic("held stat")).is_dir}")
+    print("held entry link: is_symlink={(held.entry_stat("note.link") !! panic("entry stat")).is_symlink}")
+    opened: files.open(note) !! panic("open note")
+    print("reader identity matches path: {(opened.stat() !! panic("reader stat")).id == info.id}")
+    ^writer: files.create(files.join(base, "fresh.txt"), mode: Val(0o600)) !! panic("create fresh")
+    writer.write_all("fresh".bytes()) !! panic("write fresh")
+    print("writer size before flush: {(writer.stat() !! panic("writer stat")).size}")
+    writer.fsync() !! panic("fsync fresh")
+    writer.set_mode(0o644) !! panic("writer chmod")
+    after: writer.stat() !! panic("writer stat after")
+    print("writer after fsync: size={after.size} mode={after.mode & 0o777}")
+}

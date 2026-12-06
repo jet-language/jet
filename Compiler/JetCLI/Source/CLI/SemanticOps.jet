@@ -34,49 +34,49 @@ JetCLISemOp: struct {
     files: [JetCLISemOpFile],
 }
 
-jet_cli_sem_json_field: fn(value: Dyn, name: String) -> Dyn? Never! {
+jet_cli_sem_json_field: fn(value: Dyn, name: String) -> Dyn? {
     if value == .Object(fields) {
         loop field in fields {
-            if field.key == name -> return Val(field.value)
+            if field.key == name { return Val(field.value.copy()) }
         }
     }
     None
 }
 
-jet_cli_sem_json_text: fn(value: Dyn, name: String) -> String? Never! {
+jet_cli_sem_json_text: fn(value: Dyn, name: String) -> String? {
     field: jet_cli_sem_json_field(value, name) ?? return None
-    if field == .Text(text) -> return Val(text)
+    if field == .Text(text) { return Val(text) }
     None
 }
 
-jet_cli_sem_json_array: fn(value: Dyn, name: String) -> [Dyn]? Never! {
+jet_cli_sem_json_array: fn(value: Dyn, name: String) -> [Dyn]? {
     field: jet_cli_sem_json_field(value, name) ?? return None
-    if field == .Array(items) -> return Val(items)
+    if field == .Array(items) { return Val(items) }
     None
 }
 
-jet_cli_sem_same_hash: fn(recorded: String, current: String) -> Bool Never! {
+jet_cli_sem_same_hash: fn(recorded: String, current: String) -> Bool {
     prefixed_current: "sha256-{current}"
     prefixed_recorded: "sha256-{recorded}"
     recorded == current || recorded == prefixed_current || current == prefixed_recorded
 }
 
 jet_cli_sem_normalize: fn(path: String) -> String {
-    cli_files.realpath(path) ?? if path.starts_with("/") -> path else -> "{cli_files.cwd() ?? "."}/{path}"
+    cli_files.realpath(path) !! if path.starts_with("/") { path.copy() } else { "{cli_files.cwd() !! "."}/{path}" }
 }
 
-jet_cli_sem_parse_op: fn(value: Dyn, files: [JetCLISemOpFile]) -> JetCLISemOp? Never! {
+jet_cli_sem_parse_op: fn(value: Dyn, files: [JetCLISemOpFile]) -> JetCLISemOp? {
     kind: jet_cli_sem_json_text(value, "kind") ?? return None
     ^targets: [JetCLISemOpTarget]{}
     loop row in (jet_cli_sem_json_array(value, "targets") ?? [Dyn]{}) {
-        stable: jet_cli_sem_json_text(row, "stable_id") ?? next
-        before: jet_cli_sem_json_text(row, "before") ?? next
-        after: jet_cli_sem_json_text(row, "after") ?? next
-        target_kind: jet_cli_sem_json_text(row, "kind") ?? next
-        path: jet_cli_sem_json_text(row, "module_path") ?? next
+        stable: jet_cli_sem_json_text(row, "stable_id") ?? skip
+        before: jet_cli_sem_json_text(row, "before") ?? skip
+        after: jet_cli_sem_json_text(row, "after") ?? skip
+        target_kind: jet_cli_sem_json_text(row, "kind") ?? skip
+        path: jet_cli_sem_json_text(row, "module_path") ?? skip
         targets.push(JetCLISemOpTarget{stable_id: stable, before: before, after: after, kind: target_kind, module_path: path})
     }
-    Val(JetCLISemOp{kind: kind, rule_id: jet_cli_sem_json_text(value, "rule_id"), from: jet_cli_sem_json_text(value, "from"), to: jet_cli_sem_json_text(value, "to"), node: jet_cli_sem_json_text(value, "node"), match_template: jet_cli_sem_json_text(value, "match"), replace_template: jet_cli_sem_json_text(value, "replace"), targets: targets, files: files})
+    Val(JetCLISemOp{kind: kind, rule_id: jet_cli_sem_json_text(value, "rule_id"), from: jet_cli_sem_json_text(value, "from"), to: jet_cli_sem_json_text(value, "to"), node: jet_cli_sem_json_text(value, "node"), match_template: jet_cli_sem_json_text(value, "match"), replace_template: jet_cli_sem_json_text(value, "replace"), targets: targets, files: files.copy()})
 }
 
 jet_cli_sem_ops_for_file: fn(raw: String, source_hash: String) -> [JetCLISemOp] {
@@ -87,31 +87,31 @@ jet_cli_sem_ops_for_file: fn(raw: String, source_hash: String) -> [JetCLISemOp] 
         root: directory ?? break
         receipts: "{root}/.jet/codemods"
         ^names: [String]{}
-        loop entry in (cli_files.list_dir(receipts) ?? [cli_files.DirEntry]{}) {
+        loop entry in (cli_files.list_dir(receipts) !! [cli_files.DirEntry]{}) {
             names.push(entry.name)
         }
         names.sort()
         loop name in names {
             receipt: "{receipts}/{name}"
-            if !name.ends_with(".log.json") || !cli_files.is_file(receipt) -> next
-            text: cli_files.read(receipt) ?? next
-            value: cli_sem_json.parse(text) ?? next
-            rows: jet_cli_sem_json_array(value, "files") ?? next
+            if !name.ends_with(".log.json") || !cli_files.is_file(receipt) { skip }
+            text: cli_files.read(receipt) !! skip
+            value: cli_sem_json.parse(text) !! skip
+            rows: jet_cli_sem_json_array(value, "files") ?? skip
             ^files: [JetCLISemOpFile]{}
             ^matches: false
             loop row in rows {
-                file_path: jet_cli_sem_json_text(row, "path") ?? next
-                before: jet_cli_sem_json_text(row, "before_hash") ?? next
-                after: jet_cli_sem_json_text(row, "after_hash") ?? next
-                normalized: jet_cli_sem_normalize(if file_path.starts_with("/") -> file_path else -> "{root}/{file_path}")
-                files.push(JetCLISemOpFile{path: normalized, before_hash: before, after_hash: after})
+                file_path: jet_cli_sem_json_text(row, "path") ?? skip
+                before: jet_cli_sem_json_text(row, "before_hash") ?? skip
+                after: jet_cli_sem_json_text(row, "after_hash") ?? skip
+                normalized: jet_cli_sem_normalize(if file_path.starts_with("/") { file_path } else { "{root}/{file_path}" })
+                files.push(JetCLISemOpFile{path: normalized.copy(), before_hash: before.copy(), after_hash: after.copy()})
                 if normalized == path && (jet_cli_sem_same_hash(before, source_hash) || jet_cli_sem_same_hash(after, source_hash)) {
                     matches = true
                 }
             }
-            if !matches -> next
+            if !matches { skip }
             loop row in (jet_cli_sem_json_array(value, "semantic_ops") ?? [Dyn]{}) {
-                if jet_cli_sem_parse_op(row, files) == .Val(operation) -> output.push(operation)
+                if jet_cli_sem_parse_op(row, files) == .Val(operation) { output.push(operation) }
             }
         }
         directory = jet_cli_parent(root)
@@ -122,16 +122,16 @@ jet_cli_sem_ops_for_file: fn(raw: String, source_hash: String) -> [JetCLISemOp] 
 jet_cli_sem_op_transition: fn(operation: JetCLISemOp, paths: [String], before: String, after: String) -> Bool {
     loop file in operation.files {
         if !jet_cli_sem_same_hash(file.before_hash, before) || !jet_cli_sem_same_hash(file.after_hash, after) {
-            next
+            skip
         }
         loop path in paths {
-            if jet_cli_sem_normalize(file.path) == jet_cli_sem_normalize(path) -> return true
+            if jet_cli_sem_normalize(file.path) == jet_cli_sem_normalize(path) { return true }
         }
     }
     false
 }
 
-jet_cli_sem_op_value: fn(operation: JetCLISemOp) -> JetCLIStatusValue Never! {
+jet_cli_sem_op_value: fn(operation: JetCLISemOp) -> JetCLIStatusValue {
     jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("kind", jet_cli_status_text(operation.kind)),
@@ -154,7 +154,7 @@ JetCLIRenamePair: struct {
 
 // The order jet_cli_semantic_rename_ops groups definition facts by: what a
 // rename keeps, the fact's kind, module and signature.
-jet_cli_rename_order: fn(left: SemDefinitionFact, right: SemDefinitionFact) -> Ordering Never! {
+jet_cli_rename_order: fn(left: SemDefinitionFact, right: SemDefinitionFact) -> Ordering {
     (left.kind <=> right.kind).then(left.module_path <=> right.module_path).then(left.signature_id <=> right.signature_id)
 }
 
@@ -166,12 +166,12 @@ jet_cli_rename_order: fn(left: SemDefinitionFact, right: SemDefinitionFact) -> O
 // those three (jet_cli_rename_order), so a fact is compared only with its own
 // group, never with every fact of the program; the renames come out in the
 // order of the facts before.
-jet_cli_semantic_rename_ops: fn(before: [SemDefinitionFact], after: [SemDefinitionFact]) -> [JetCLISemOp] Never! {
-    ^olds: loop index in 0..<before.len() -> index
+jet_cli_semantic_rename_ops: fn(before: [SemDefinitionFact], after: [SemDefinitionFact]) -> [JetCLISemOp] {
+    ^olds: [loop index in 0..<before.len() { index }]
     olds.sort_by(fn(left: Int, right: Int) { jet_cli_rename_order(before[left], before[right]).then(left <=> right) })
-    ^news: loop index in 0..<after.len() -> index
+    ^news: [loop index in 0..<after.len() { index }]
     news.sort_by(fn(left: Int, right: Int) { jet_cli_rename_order(after[left], after[right]).then(left <=> right) })
-    ^used: loop _ in 0..<after.len() -> false
+    ^used: [loop _ in 0..<after.len() { false }]
     ^pairs: [JetCLIRenamePair]{}
     ^start: 0
     ^group: 0
@@ -199,24 +199,24 @@ jet_cli_semantic_rename_ops: fn(before: [SemDefinitionFact], after: [SemDefiniti
                     count += 1
                 }
             }
-            if count != 1 -> next
+            if count != 1 { skip }
             ^reverse: 0
             loop other in group..<end {
-                if other == slot || before[olds[other]].name != after[found].name -> reverse += 1
+                if other == slot || before[olds[other]].name != after[found].name { reverse += 1 }
             }
-            if reverse != 1 -> next
+            if reverse != 1 { skip }
             used[found] = true
             pairs.push(JetCLIRenamePair{before: olds[slot], after: found})
         }
         group = end
     }
     pairs.sort_by(fn(left: JetCLIRenamePair, right: JetCLIRenamePair) { left.before <=> right.before })
-    loop pair in pairs -> {
+    [loop pair in pairs {
         old: before[pair.before]
         renamed: after[pair.after]
-        target: JetCLISemOpTarget{stable_id: old.stable_id, before: old.human_identity, after: renamed.human_identity, kind: renamed.kind, module_path: renamed.module_path}
-        JetCLISemOp{kind: "rename", rule_id: Val("jet-fix"), from: Val(old.name), to: Val(renamed.name), node: None, match_template: None, replace_template: None, targets: [JetCLISemOpTarget]{target}, files: [JetCLISemOpFile]{}}
-    }
+        target: JetCLISemOpTarget{stable_id: old.stable_id.copy(), before: old.human_identity.copy(), after: renamed.human_identity.copy(), kind: renamed.kind.copy(), module_path: renamed.module_path.copy()}
+        JetCLISemOp{kind: "rename", rule_id: Val("jet-fix"), from: Val(old.name.copy()), to: Val(renamed.name.copy()), node: None, match_template: None, replace_template: None, targets: [JetCLISemOpTarget]{target}, files: [JetCLISemOpFile]{}}
+    }]
 }
 
 // The definition facts of `result`, a `jet fix` compile
@@ -228,6 +228,6 @@ jet_cli_fix_result_facts: fn(result: JetDriverCompileResult) -> [SemDefinitionFa
     if !result.complete || result.internal_problem != None || jet_cli_errors(result.diagnostics).len() > 0 {
         return None
     }
-    index: jet_cli_checked_semindex(result, effects: false) ?? return None
+    index: jet_cli_checked_semindex(result, effects: false) !! return None
     Val(index.definition_facts)
 }

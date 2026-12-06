@@ -1,7 +1,7 @@
 package: {
     name: "mod-load-errors"
     version: "0.1.0"
-    authority: { allow: [Exec, FS, FS.Write, IO, Mem.Alloc] }
+    authority: { allow: [Exec, FS, FS.Add, FS.Replace, IO] }
 }
 
 // `core.mod.load` fails with `ModError`, one case per action a
@@ -14,7 +14,7 @@ use {
 }
 
 outcome: fn(path: String, roots: [String]) -> String {
-    if library.load(path, grant: {read: roots}) == {
+    if library.load(path, grant: {read: roots.copy()}) == {
         .Ok(_) -> "loaded"
         .Err(.Denied(_)) -> "Denied"
         .Err(.NotFound(_)) -> "NotFound"
@@ -24,21 +24,21 @@ outcome: fn(path: String, roots: [String]) -> String {
 }
 
 run: fn() {
-    scratch: files.temp_dir("jet-mod-load-errors") ?? panic("temp dir")
+    scratch: files.temp_dir("jet-mod-load-errors") !! panic("temp dir")
     granted: "{scratch.path}/plugins"
     other: "{scratch.path}/other"
-    files.create_dir_all(granted) ?? panic("mkdir plugins")
-    files.create_dir_all(other) ?? panic("mkdir other")
+    files.create_dir_all(granted) !! panic("mkdir plugins")
+    files.create_dir_all(other) !! panic("mkdir other")
     plain: "{granted}/plain.jetlib"
     stray: "{other}/plain.jetlib"
     missing: "{granted}/missing.jetlib"
-    files.write(plain, "not a library") ?? panic("write plain")
-    files.write(stray, "not a library") ?? panic("write stray")
+    files.write(plain, "not a library") !! panic("write plain")
+    files.write(stray, "not a library") !! panic("write stray")
 
     print("empty grant: {outcome(plain, [String]{})}")
-    print("outside the grant: {outcome(stray, [granted])}")
-    print("missing file: {outcome(missing, [granted])}")
-    print("not a library: {outcome(plain, [granted])}")
+    print("outside the grant: {outcome(stray, [granted.copy()])}")
+    print("missing file: {outcome(missing, [granted.copy()])}")
+    print("not a library: {outcome(plain, [granted.copy()])}")
 
     // Every case keeps the provider's reason.
     if library.load(missing, grant: {read: [granted]}) == {
@@ -46,12 +46,6 @@ run: fn() {
         .Err(.NotFound(reason)) -> {
             print("reason names the path: {reason.contains("missing.jetlib")}")
         }
-        .Err(error) -> print("unexpected: {error}")
-    }
-    // `unload` is a typed refusal: loaded handles unload on drop.
-    if library.unload(CompiledModule{path: plain, handle: 0}) == {
-        .Ok(_) -> { print("unloaded") }
-        .Err(.Unsupported(_)) -> { print("unload: Unsupported") }
         .Err(error) -> print("unexpected: {error}")
     }
 }

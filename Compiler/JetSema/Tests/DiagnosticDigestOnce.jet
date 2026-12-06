@@ -2,7 +2,7 @@
 // diagnostics name it, and from the text the check holds: the snapshot's root
 // is not on disk, so a re-read could not answer.
 use {
-    jet_driver.[JetDriverAuthorizedSourceFile, JetDriverAuthorizedSourceRoot, JetDriverAuthorizedSourceSnapshot, jet_driver_present_diagnostic]
+    jet_driver.[JetDriverAuthorizedSourceFile, JetDriverAuthorizedSourceRoot, JetDriverAuthorizedSourceSnapshot, JetDriverPresentOrigins, jet_driver_present_diagnostic]
     jet_foundation.[DIAGNOSTIC_ERROR, Diagnostic, DiagnosticOrigin, SourceFile, Span, sha256_hex, source_file_id]
     jet_sema.[sema_diagnostic_loaded_origins, sema_diagnostic_origin_row]
 }
@@ -13,12 +13,12 @@ DIGEST_MAIN: "use \"helper\"\n\nrun: fn() {{ print(helper.value() + missing_loca
 
 DIGEST_HELPER: "value: fn() -> Int {{ missing_helper + other_missing }}\n"
 
-digest_diagnostic: fn(file: String?, start: Int) -> Diagnostic Never! {
-    Diagnostic{severity: DIAGNOSTIC_ERROR, code: "E0107", span: Val(Span{start: start, end: start + 4}), source_path: file, source_offset: Val(0), source_start: Val(0), what: "unknown name", why: "why", fix: "fix"}
+digest_diagnostic: fn(file: String?, start: Int) -> Diagnostic {
+    Diagnostic{severity: DIAGNOSTIC_ERROR, code: "E0107", span: Val(Span{start: start, end: start + 4}), source_path: file.copy(), source_offset: Val(0), source_start: Val(0), what: "unknown name", why: "why", fix: "fix"}
 }
 
-digest_require: fn(ok: Bool, name: String) Never! {
-    if !ok -> panic("diagnostic digest: {name}")
+digest_require: fn(ok: Bool, name: String) {
+    if !ok { panic("diagnostic digest: {name}") }
 }
 
 #Test("diagnostic_digest_once_per_snapshot") {
@@ -39,17 +39,17 @@ digest_require: fn(ok: Bool, name: String) Never! {
     }
 
     // Presentation: one origin per file for the whole result, from the held bytes.
-    ^origins: [String:DiagnosticOrigin]{}
+    ^origins: JetDriverPresentOrigins{}
     ^presented: [Diagnostic]{}
     loop diagnostic in raw {
-        presented.push(jet_driver_present_diagnostic(diagnostic, snapshot, [SourceFile]{}, origins))
+        presented.push(jet_driver_present_diagnostic(diagnostic, snapshot, [SourceFile]{}, ^origins))
     }
-    digest_require(origins.len() == 2, "six diagnostics over two files take two digests, not six")
+    digest_require(origins.origins.len() == 2, "six diagnostics over two files take two digests, not six")
     main_digest: sha256_hex(DIGEST_MAIN)
     helper_digest: sha256_hex(DIGEST_HELPER)
     loop index in 0..<5 {
         placed: presented[index].origin ?? panic("diagnostic digest: a located diagnostic lost its origin")
-        held: if placed.display == "main.jet" -> DIGEST_MAIN else -> DIGEST_HELPER
+        held: if placed.display == "main.jet" { DIGEST_MAIN } else { DIGEST_HELPER }
         digest_require(placed.source == held, "an origin holds the snapshot's own bytes")
         digest_require(placed.revision == sha256_hex(held), "an origin's digest is the snapshot's SHA-256")
     }
@@ -76,7 +76,7 @@ digest_require: fn(ok: Bool, name: String) Never! {
     loop index in 0..<5 {
         row: sema_diagnostic_origin_row(rows, raw[index])
         digest_require(row >= 0, "a located diagnostic has an origin row")
-        expected: if raw[index].source_path == Val("main.jet") -> main_digest else -> helper_digest
+        expected: if raw[index].source_path == Val("main.jet") { main_digest.copy() } else { helper_digest.copy() }
         digest_require(rows[row].digest == expected, "an origin row's digest is its held snapshot's")
     }
     digest_require(sema_diagnostic_origin_row(rows, raw[5]) == -1, "a source-free diagnostic has no origin row")

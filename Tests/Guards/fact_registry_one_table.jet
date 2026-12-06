@@ -35,14 +35,14 @@ FRT_GUARD: "Tests/Guards/fact_registry_one_table.jet"
 // followed by `: `.
 frt_constant: fn(line: String) -[]> Bool {
     bytes: line.bytes()
-    if bytes.len() == 0 -> return false
+    if bytes.len() == 0 { return false }
     first: Int{bytes[0]}
-    if first < 65 || first > 90 -> return false
-    name: line.split(": ").to_list()[0]
-    if name.len() == line.len() -> return false
+    if first < 65 || first > 90 { return false }
+    name: line.split(": ").to_list()[0].copy()
+    if name.len() == line.len() { return false }
     loop byte in name.bytes() {
         code: Int{byte}
-        if !(code == 95 || (code >= 48 && code <= 57) || (code >= 65 && code <= 90)) -> return false
+        if !(code == 95 || (code >= 48 && code <= 57) || (code >= 65 && code <= 90)) { return false }
     }
     true
 }
@@ -55,19 +55,19 @@ frt_tables: fn(path: String, out: ^[String]) -[FS]> {
         return
     }
     if frt_files.is_dir(path) {
-        loop child in (frt_files.list_dir(path) ?? panic("list {path}: {err}")) {
-            if child.name.starts_with(".") || FRT_SKIPPED.contains(child.name) -> next
-            frt_tables(child.path, out)
+        loop child in (frt_files.list_dir(path) !! panic("list {path}: {err}")) {
+            if child.name.starts_with(".") || FRT_SKIPPED.contains(child.name) { skip }
+            frt_tables(child.path, ^out)
         }
         return
     }
     if !path.ends_with(".jet") || path == FRT_GUARD {
         return
     }
-    text: frt_files.read(path) ?? return
+    text: frt_files.read(path) !! return
     loop (index, line) in text.lines() {
-        if !frt_constant(line) -> next
-        if path == FRT_HOME && line == FRT_TABLE -> next
+        if !frt_constant(line) { skip }
+        if path == FRT_HOME && line == FRT_TABLE { skip }
         loop spelling in FRT_TABLE_SPELLINGS {
             if line.contains(spelling) {
                 out.push("{path}:{index + 1}: {line.split(": ").to_list()[0]}")
@@ -79,18 +79,18 @@ frt_tables: fn(path: String, out: ^[String]) -[FS]> {
 
 #Test("fact_registry_one_table") {
     guards_enter_root()
-    home: frt_files.read(FRT_HOME) ?? panic("read {FRT_HOME}: {err}")
+    home: frt_files.read(FRT_HOME) !! panic("read {FRT_HOME}: {err}")
     assert(home.lines().contains(FRT_TABLE), "{FRT_HOME} must hold the one registration table")
     ^found: [String]{}
     loop root in FRT_ROOTS {
         assert(frt_files.exists(root), "the root {root} must exist")
-        frt_tables(root, found)
+        frt_tables(root, ^found)
     }
     assert_eq(found.join("\n"), "")
 
     // The matcher sees module constants only.
     assert(frt_constant("MARKER_RULES: #run marker_source_read(MARKER_SOURCE)"))
     assert(!frt_constant("    rules: marker_source_read(MARKER_SOURCE)"))
-    assert(!frt_constant("registration_read: fn(markers: String, facts: String) -> RegistrationTable Never! {{"))
+    assert(!frt_constant("registration_read: fn(markers: String, facts: String) -> RegistrationTable {{"))
     assert(!frt_constant("// MARKER_RULES: a comment"))
 }

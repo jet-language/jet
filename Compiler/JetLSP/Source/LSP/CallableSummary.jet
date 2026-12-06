@@ -1,0 +1,459 @@
+// Opt-in local callable summary anchored by semantic identity: shows failure
+// type and source, write-access parameters, the effect row and checked links,
+// and labels missing or unobserved facts unavailable. Gated on a clean check so
+// edited/broken documents retain the last clean snapshot marked `stale`, and
+// documents that have never checked clean report `unavailable`.
+use {
+    core.encoding.[Dyn]
+    jet_foundation.[
+        AccessConvention,
+        FailureContract,
+        Span,
+        access_sigil,
+        failure_contract_shown_name,
+        failure_contract_source,
+        failure_contract_written,
+        foundation_json_quote,
+        sha256_hex,
+        type_name,
+    ]
+    jet_semindex.[SemCallable, SemDef, SemIndex]
+}
+
+LSP_CALLABLE_SUMMARY_USAGE: "jet.callableSummary expects arguments [uri, position_or_symbol, expanded?]"
+
+// One cached clean callable summary entry from the last clean check of a URI.
+LSPCallableSummaryEntry: struct {
+    semantic_identity: String,
+    stable_id: String,
+    name: String,
+    qualified_name: String,
+    module_path: String,
+    span: Span,
+    fields_json: String,
+}
+
+// Snapshot of all callable summaries from a document's last clean check.
+LSPCallableSummarySnapshot: struct {
+    version: Int,
+    source_sha256: String,
+    entries: [LSPCallableSummaryEntry],
+}
+
+// A check's rows a callable summary reads, grouped once by the names it
+// matches them on: a summary reads its own function's rows, so summarizing
+// every function of a check (lsp_capture_callable_summary_snapshot) is
+// linear in the check's calls, effect rows, definition facts and symbols,
+// not their product with its functions.
+LSPCallableRows: struct {
+    // The calls of each caller name.
+    by_caller: [String:[Int]],
+    // The calls resolved to each declaration identity.
+    by_declaration: [String:[Int]],
+    // The unresolved calls of each module path and callee name
+    // (lsp_callable_local_key).
+    by_unresolved: [String:[Int]],
+    // The effect rows of each function name.
+    effects: [String:[Int]],
+    // The first definition fact's stable id of each module path and human
+    // identity (lsp_callable_local_key).
+    stable_ids: [String:String],
+    // The first symbol's signature of each module path, name and span.
+    signatures: [String:String],
+    // The position in `sources` of each module path a location was asked of,
+    // each module's source indexed once on first use.
+    source_positions: [String:Int],
+    sources: [LSPCallableSource],
+}
+
+// A checked module's file and indexed text; `uri` is "" for a module with
+// no file (generated code), which has no location.
+LSPCallableSource: struct {
+    uri: String,
+    bytes: [U8],
+    table: LineTable,
+}
+
+lsp_callable_rows: fn(checked: LSPChecked, index: SemIndex) -> LSPCallableRows {
+    ^by_caller: [String:[Int]]{}
+    ^by_declaration: [String:[Int]]{}
+    ^by_unresolved: [String:[Int]]{}
+    loop (at, call) in index.calls {
+        lsp_group_add(^by_caller, call.caller, at)
+        if call.declaration == .Val(identity) {
+            lsp_group_add(^by_declaration, identity, at)
+        } else {
+            lsp_group_add(^by_unresolved, lsp_callable_local_key(call.module_path, call.callee), at)
+        }
+    }
+    ^effects: [String:[Int]]{}
+    loop (at, eff) in index.effects { lsp_group_add(^effects, eff.function, at) }
+    ^stable_ids: [String:String]{}
+    loop fact in index.definition_facts {
+        key: lsp_callable_local_key(fact.module_path, fact.human_identity)
+        if !stable_ids.has_key(key) { stable_ids[key] = "{fact.stable_id}" }
+    }
+    ^signatures: [String:String]{}
+    loop symbol in checked.symbols {
+        if symbol.span == .Val(span) {
+            key: lsp_callable_signature_key(symbol.module_path, symbol.name, span)
+            if !signatures.has_key(key) { signatures[key] = "{symbol.signature}" }
+        }
+    }
+    LSPCallableRows{by_caller: by_caller, by_declaration: by_declaration, by_unresolved: by_unresolved, effects: effects, stable_ids: stable_ids, signatures: signatures, source_positions: [String:Int]{}, sources: [LSPCallableSource]{}}
+}
+
+// A name within one module, as LSPCallableRows keys it.
+lsp_callable_local_key: fn(module_path: String, name: String) -> String { "{module_path}\n{name}" }
+
+lsp_callable_signature_key: fn(module_path: String, name: String, span: Span) -> String { "{module_path}\n{name}\n{span.start}\n{span.end}" }
+
+// The rows `groups` holds under any of `keys`, each once, in row order.
+lsp_callable_rows_of: fn(groups: [String:[Int]], keys: [String]) -> [Int] {
+    ^seen: [Int:Bool]{}
+    ^rows: [Int]{}
+    loop key in keys {
+        if groups.get(key) == .Val(found) {
+            loop row in found {
+                if seen.has_key(row) { skip }
+                seen[row] = true
+                rows.push(row)
+            }
+        }
+    }
+    rows.sort()
+    rows
+}
+
+lsp_callable_stable_id: fn(rows: LSPCallableRows, def: SemDef) -> String {
+    rows.stable_ids.get(lsp_callable_local_key(def.module_path, def.identity)) ?? "{def.identity}"
+}
+
+// lsp_location_json of lsp_location, over the module's source indexed once.
+lsp_callable_location_json: fn(rows: ^LSPCallableRows, checked: LSPChecked, module_path: String, span: Span) -> String? {
+    if !rows.source_positions.has_key(module_path) {
+        rows.source_positions[module_path] = rows.sources.len()
+        ^source: LSPCallableSource{uri: "", bytes: [U8]{}, table: LineTable{lines: [Span]{}}}
+        if lsp_module_index(checked, module_path) == .Val(at) {
+            if checked.modules[at].physical_path != "" {
+                bytes: checked.modules[at].source.bytes()
+                source = LSPCallableSource{uri: lsp_path_to_uri(checked.modules[at].physical_path), bytes: bytes.copy(), table: lsp_line_table_bytes(bytes)}
+            }
+        }
+        rows.sources.push(source)
+    }
+    lsp_callable_source_location_json(rows.sources[rows.source_positions[module_path]], span)
+}
+
+lsp_callable_source_location_json: fn(source: LSPCallableSource, span: Span) -> String? {
+    if source.uri == "" { return None }
+    range: lsp_byte_span_in_table(source.bytes, source.table, lsp_clamped_span_bytes(source.bytes, span))
+    Val("{{\"uri\":{foundation_json_quote(source.uri)},\"range\":{lsp_range_json(range)}}}")
+}
+
+lsp_callable_can_fail: fn(contract: FailureContract) -> Bool {
+    if failure_contract_written(contract) == {
+        .ProvenUnreachable(_) | .InferredNever(_) | .DeclaredNever -> false
+        .Default(_, _) | .Optional(_) | .Explicit(_, _) | .Converted(_, _, _) | .Inferred(_, _) -> true
+    }
+}
+
+lsp_callable_failure_json: fn(callable: SemCallable, unavailable: ^[String], summary_lines: ^[String]) -> String {
+    if callable.failure_contract == .Val(contract) {
+        can_fail: lsp_callable_can_fail(contract)
+        shown: failure_contract_shown_name(contract)
+        source: failure_contract_source(contract)
+        kind_word: if can_fail { "fallible" } else { "infallible" }
+        summary_lines.push("  failure: {shown}; {source}")
+        return "{{\"status\":\"checked\",\"kind\":{foundation_json_quote(kind_word)},\"can_fail\":{can_fail},\"type\":{foundation_json_quote(shown)},\"source\":{foundation_json_quote(source)}}}"
+    }
+    reason: if callable.failure_unavailable == .Val(u) { "{u.reason}" } else { "failure contract unavailable in this projection" }
+    unavailable.push("{{\"fact\":\"failure\",\"status\":\"unavailable\",\"reason\":{foundation_json_quote(reason)}}}")
+    summary_lines.push("  failure: unavailable ({reason})")
+    "{{\"status\":\"unavailable\",\"can_fail\":null,\"type\":null,\"source\":null,\"reason\":{foundation_json_quote(reason)}}}"
+}
+
+lsp_callable_write_access_json: fn(callable: SemCallable, unavailable: ^[String], summary_lines: ^[String]) -> String {
+    if !callable.signature_facts_available {
+        reason: "parameter access conventions unavailable in this projection"
+        unavailable.push("{{\"fact\":\"write_access\",\"status\":\"unavailable\",\"reason\":{foundation_json_quote(reason)}}}")
+        summary_lines.push("  write-access parameters: unavailable in this projection")
+        return "{{\"status\":\"unavailable\",\"has_writes\":null,\"parameters\":[],\"reason\":{foundation_json_quote(reason)}}}"
+    }
+    ^rows: [String]{}
+    ^names: [String]{}
+    if callable.receiver == .Val(recv) {
+        if recv == AccessConvention.Write || recv == AccessConvention.Move {
+            kind: if recv == AccessConvention.Write { "write" } else { "take" }
+            sigil: access_sigil(recv)
+            names.push("{sigil}self")
+            rows.push("{{\"name\":\"self\",\"type\":\"Self\",\"access\":{foundation_json_quote(kind)},\"sigil\":{foundation_json_quote(sigil)},\"is_receiver\":true}}")
+        }
+    }
+    loop param in callable.params {
+        if param.access == AccessConvention.Write || param.access == AccessConvention.Move {
+            kind: if param.access == AccessConvention.Write { "write" } else { "take" }
+            sigil: access_sigil(param.access)
+            ty_text: type_name(param.ty)
+            names.push("{sigil}{param.name}: {ty_text}")
+            rows.push("{{\"name\":{foundation_json_quote(param.name)},\"type\":{foundation_json_quote(ty_text)},\"access\":{foundation_json_quote(kind)},\"sigil\":{foundation_json_quote(sigil)},\"is_receiver\":false}}")
+        }
+    }
+    has_writes: rows.len() > 0
+    if has_writes {
+        summary_lines.push("  write-access parameters: {names.join(", ")}")
+    } else {
+        summary_lines.push("  write-access parameters: none")
+    }
+    "{{\"status\":\"checked\",\"has_writes\":{has_writes},\"parameters\":[{rows.join(",")}]}}"
+}
+
+lsp_callable_effects_json: fn(index: SemIndex, rows: LSPCallableRows, def: SemDef, callable: SemCallable, unavailable: ^[String], summary_lines: ^[String]) -> String {
+    ^declared: [String]{}
+    if callable.effects == .Val(entries) {
+        loop entry in entries {
+            if !declared.contains(entry.name) { declared.push("{entry.name}") }
+        }
+    }
+    ^inferred: [String]{}
+    ^provenance_rows: [String]{}
+    ^has_effect_row: callable.effects != None
+    loop at in lsp_callable_rows_of(rows.effects, [String]{def.name.copy(), def.qualified_name.copy(), def.identity.copy()}) {
+        eff: index.effects[at]
+        has_effect_row = true
+        loop name in eff.inferred {
+            if !inferred.contains(name) { inferred.push("{name}") }
+        }
+        loop prov in eff.provenance {
+            path_json: [loop step in prov.call_path { foundation_json_quote(step) }].join(",")
+            provenance_rows.push("{{\"effect\":{foundation_json_quote(prov.effect_name)},\"call_path\":[{path_json}]}}")
+        }
+    }
+    if !has_effect_row && !callable.signature_facts_available {
+        reason: "effect row unavailable in this projection"
+        unavailable.push("{{\"fact\":\"effects\",\"status\":\"unavailable\",\"reason\":{foundation_json_quote(reason)}}}")
+        summary_lines.push("  effects: unavailable in this projection")
+        return "{{\"status\":\"unavailable\",\"pure\":null,\"row\":[],\"declared\":[],\"inferred\":[],\"provenance\":[],\"runtime_execution\":\"not_observed\",\"reason\":{foundation_json_quote(reason)}}}"
+    }
+    ^row: [String]{}
+    loop name in declared {
+        if !row.contains(name) { row.push("{name}") }
+    }
+    loop name in inferred {
+        if !row.contains(name) { row.push("{name}") }
+    }
+    pure: row.len() == 0
+    row_json: [loop name in row { foundation_json_quote(name) }].join(",")
+    declared_json: [loop name in declared { foundation_json_quote(name) }].join(",")
+    inferred_json: [loop name in inferred { foundation_json_quote(name) }].join(",")
+    if pure {
+        summary_lines.push("  effects: []; pure (checked, not observed)")
+    } else {
+        summary_lines.push("  effects: [{row.join(", ")}]; checked, not observed")
+    }
+    "{{\"status\":\"checked\",\"pure\":{pure},\"row\":[{row_json}],\"declared\":[{declared_json}],\"inferred\":[{inferred_json}],\"provenance\":[{provenance_rows.join(",")}],\"runtime_execution\":\"not_observed\"}}"
+}
+
+lsp_callable_links_json: fn(checked: LSPChecked, index: SemIndex, rows: ^LSPCallableRows, def: SemDef, unavailable: ^[String], summary_lines: ^[String]) -> String {
+    decl_loc_json: if lsp_callable_location_json(^rows, checked, def.module_path, def.def_span) == .Val(loc) {
+        loc
+    } else {
+        unavailable.push("{{\"fact\":\"declaration_location\",\"status\":\"unavailable\",\"reason\":\"declaration has no physical source file\"}}")
+        "null"
+    }
+    ^callees: [String]{}
+    ^seen_callees: [String:Bool]{}
+    loop at in lsp_callable_rows_of(rows.by_caller, [String]{def.name.copy(), def.qualified_name.copy(), def.identity.copy()}) {
+        call: index.calls[at]
+        key: "{call.callee}:{call.span.start}"
+        if !seen_callees.has_key(key) {
+            seen_callees[key] = true
+            call_loc: lsp_callable_location_json(^rows, checked, call.module_path, call.span) ?? "null"
+            decl_id: if call.declaration == .Val(id) { foundation_json_quote(id) } else { "null" }
+            resolved: call.declaration != None
+            callees.push("{{\"callee\":{foundation_json_quote(call.callee)},\"declaration_identity\":{decl_id},\"resolved\":{resolved},\"location\":{call_loc}}}")
+        }
+    }
+    // A call names this function when it resolved to its declaration, or,
+    // unresolved, spells its name in its module; the two sets are disjoint.
+    ^calling: lsp_callable_rows_of(rows.by_declaration, [String]{def.identity.copy()})
+    loop at in lsp_callable_rows_of(rows.by_unresolved, [String]{lsp_callable_local_key(def.module_path, def.name)}) { calling.push(at) }
+    calling.sort()
+    ^callers: [String]{}
+    ^seen_callers: [String:Bool]{}
+    loop at in calling {
+        call: index.calls[at]
+        key: "{call.caller}:{call.module_path}:{call.span.start}"
+        if !seen_callers.has_key(key) {
+            seen_callers[key] = true
+            call_loc: lsp_callable_location_json(^rows, checked, call.module_path, call.span) ?? "null"
+            callers.push("{{\"caller\":{foundation_json_quote(call.caller)},\"location\":{call_loc}}}")
+        }
+    }
+    summary_lines.push("  links: {callees.len()} checked callee(s), {callers.len()} checked caller(s)")
+    "{{\"status\":\"checked\",\"declaration\":{decl_loc_json},\"callees\":[{callees.join(",")}],\"callers\":[{callers.join(",")}]}}"
+}
+
+lsp_callable_build_fields_json: fn(checked: LSPChecked, index: SemIndex, rows: ^LSPCallableRows, def: SemDef, callable: SemCallable) -> String {
+    stable_id: lsp_callable_stable_id(rows, def)
+    signature: rows.signatures.get(lsp_callable_signature_key(def.module_path, def.name, def.def_span)) ?? "{def.qualified_name}"
+    ^unavailable: [String]{
+        "{{\"fact\":\"cleanup_execution\",\"status\":\"unavailable\",\"reason\":\"not established by checked facts\"}}",
+        "{{\"fact\":\"runtime_execution\",\"status\":\"unavailable\",\"reason\":\"checked statically, not observed at run time\"}}",
+    }
+    ^summary_lines: [String]{"{def.qualified_name}"}
+    failure_json: lsp_callable_failure_json(callable, ^unavailable, ^summary_lines)
+    write_json: lsp_callable_write_access_json(callable, ^unavailable, ^summary_lines)
+    effects_json: lsp_callable_effects_json(index, rows, def, callable, ^unavailable, ^summary_lines)
+    links_json: lsp_callable_links_json(checked, index, ^rows, def, ^unavailable, ^summary_lines)
+    summary_lines.push("  cleanup execution: unavailable (not established by checked facts)")
+    summary_text: summary_lines.join("\n")
+    "\"semantic_identity\":{foundation_json_quote(def.identity)},\"stable_id\":{foundation_json_quote(stable_id)},\"name\":{foundation_json_quote(def.name)},\"qualified_name\":{foundation_json_quote(def.qualified_name)},\"module_path\":{foundation_json_quote(def.module_path)},\"signature\":{foundation_json_quote(signature)},\"failure\":{failure_json},\"write_access\":{write_json},\"effects\":{effects_json},\"links\":{links_json},\"unavailable_facts\":[{unavailable.join(",")}],\"summary_text\":{foundation_json_quote(summary_text)}"
+}
+
+// Captures callable summaries for every checked function in `doc`'s check so a
+// later broken edit can fall back to `stale` rather than presenting partial
+// recovered state as fresh.
+lsp_capture_callable_summary_snapshot: fn(doc: LSPDocument, checked: LSPChecked) -> LSPCallableSummarySnapshot {
+    ^entries: [LSPCallableSummaryEntry]{}
+    if checked.index == .Val(index) {
+        ^rows: lsp_callable_rows(checked, index)
+        loop row in index.definitions {
+            def: row.def
+            if def.kind == .Function(callable) {
+                fields: lsp_callable_build_fields_json(checked, index, ^rows, def, callable)
+                entries.push(LSPCallableSummaryEntry{
+                    semantic_identity: "{def.identity}",
+                    stable_id: lsp_callable_stable_id(rows, def),
+                    name: "{def.name}",
+                    qualified_name: "{def.qualified_name}",
+                    module_path: "{def.module_path}",
+                    span: def.def_span,
+                    fields_json: fields,
+                })
+            }
+        }
+    }
+    LSPCallableSummarySnapshot{
+        version: doc.version,
+        source_sha256: sha256_hex(doc.text),
+        entries: entries,
+    }
+}
+
+lsp_callable_find_def_index: fn(view: LSPView, index: SemIndex, selector: Dyn) -> Int? {
+    if selector == .Text(symbol) {
+        ^fallback: Int?{None}
+        loop (row_idx, row) in index.definitions {
+            def: row.def
+            is_fn: if def.kind == {
+                .Function(_) -> true
+                #CatchAll else -> false
+            }
+            if !is_fn { skip }
+            if def.name != symbol && def.qualified_name != symbol && def.identity != symbol { skip }
+            if view.module_path == .Val(mp) && def.module_path == mp { return Val(row_idx) }
+            if fallback == None { fallback = Val(row_idx) }
+        }
+        return fallback
+    }
+    pos: lsp_pos_from_json(selector) ?? return None
+    bytes: view.doc.text.bytes()
+    offset: lsp_checked_offset_bytes(lsp_line_table_bytes(bytes), bytes, pos) ?? return None
+    if lsp_target_at(view, offset) == .Val(target) {
+        loop (row_idx, row) in index.definitions {
+            def: row.def
+            if lsp_same_target(target, def.module_path, def.def_span) {
+                if def.kind == .Function(_) { return Val(row_idx) }
+                break
+            }
+        }
+    }
+    // Fallback: cursor anywhere on a function declaration name in the document.
+    if view.module_path == .Val(mp) {
+        loop (row_idx, row) in index.definitions {
+            def: row.def
+            if def.module_path == mp && def.kind == .Function(_) && lsp_span_holds(def.def_span, offset) {
+                return Val(row_idx)
+            }
+        }
+    }
+    None
+}
+
+lsp_callable_find_snapshot_index: fn(snap: LSPCallableSummarySnapshot, doc: LSPDocument, selector: Dyn) -> Int? {
+    if selector == .Text(symbol) {
+        loop (entry_idx, entry) in snap.entries {
+            if entry.name == symbol || entry.qualified_name == symbol || entry.semantic_identity == symbol {
+                return Val(entry_idx)
+            }
+        }
+        return None
+    }
+    pos: lsp_pos_from_json(selector) ?? return None
+    bytes: doc.text.bytes()
+    table: lsp_line_table_bytes(bytes)
+    offset: lsp_clamped_offset_bytes(table, bytes, pos) ?? return None
+    // Match exact span first, else nearest callable in the snapshot.
+    loop (entry_idx, entry) in snap.entries {
+        if lsp_span_holds(entry.span, offset) { return Val(entry_idx) }
+    }
+    ^best: Int?{None}
+    ^best_dist: -1
+    loop (entry_idx, entry) in snap.entries {
+        dist: if offset >= entry.span.start { offset - entry.span.start } else { entry.span.start - offset }
+        if best_dist < 0 || dist < best_dist {
+            best_dist = dist
+            best = Val(entry_idx)
+        }
+    }
+    best
+}
+
+lsp_callable_unavailable_json: fn(uri: String, doc: LSPDocument, sha: String, reason: String) -> String {
+    unavail_reason: foundation_json_quote(reason)
+    unavailable_facts: "[{{\"fact\":\"callable_summary\",\"status\":\"unavailable\",\"reason\":{unavail_reason}}},{{\"fact\":\"failure\",\"status\":\"unavailable\",\"reason\":{unavail_reason}}},{{\"fact\":\"write_access\",\"status\":\"unavailable\",\"reason\":{unavail_reason}}},{{\"fact\":\"effects\",\"status\":\"unavailable\",\"reason\":{unavail_reason}}},{{\"fact\":\"links\",\"status\":\"unavailable\",\"reason\":{unavail_reason}}},{{\"fact\":\"cleanup_execution\",\"status\":\"unavailable\",\"reason\":\"not established by checked facts\"}}]"
+    "{{\"kind\":\"jet.callable-summary/v1\",\"uri\":{foundation_json_quote(uri)},\"document_version\":{doc.version},\"source_sha256\":{foundation_json_quote(sha)},\"freshness\":\"unavailable\",\"status\":\"unavailable\",\"reason\":{unavail_reason},\"semantic_identity\":null,\"stable_id\":null,\"name\":null,\"qualified_name\":null,\"module_path\":null,\"signature\":null,\"failure\":{{\"status\":\"unavailable\",\"can_fail\":null,\"type\":null,\"source\":null,\"reason\":{unavail_reason}}},\"write_access\":{{\"status\":\"unavailable\",\"has_writes\":null,\"parameters\":[],\"reason\":{unavail_reason}}},\"effects\":{{\"status\":\"unavailable\",\"pure\":null,\"row\":[],\"declared\":[],\"inferred\":[],\"provenance\":[],\"runtime_execution\":\"not_observed\",\"reason\":{unavail_reason}}},\"links\":{{\"status\":\"unavailable\",\"declaration\":null,\"callees\":[],\"callers\":[]}},\"unavailable_facts\":{unavailable_facts},\"summary_text\":{foundation_json_quote("callable summary unavailable: {reason}")}}}"
+}
+
+// `jet.callableSummary` with arguments [uri, position_or_symbol, expanded?]
+lsp_callable_summary_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
+    arguments: if (lsp_param(params, "arguments") ?? return lsp_error_response(id, -32602, LSP_CALLABLE_SUMMARY_USAGE)) == {
+        .Array(rows) -> rows
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> {
+            return lsp_error_response(id, -32602, LSP_CALLABLE_SUMMARY_USAGE)
+        }
+    }
+    if arguments.len() < 2 { return lsp_error_response(id, -32602, LSP_CALLABLE_SUMMARY_USAGE) }
+    uri: lsp_text_value(arguments[0]) ?? return lsp_error_response(id, -32602, LSP_CALLABLE_SUMMARY_USAGE)
+    selector: arguments[1]
+    expanded: arguments.len() > 2 && arguments[2] == Dyn.Bool(true)
+    doc: server.diagnostic_state.docs.get(uri) ?? return lsp_error_response(id, -32602, "{uri} is not open")
+    current_sha: sha256_hex(doc.text)
+    view_opt: lsp_view_of(server, uri)
+    if view_opt == .Val(view) {
+        if lsp_checked_is_clean(view.checked) && view.module_path != None {
+            if view.checked.index == .Val(index) {
+                if lsp_callable_find_def_index(view, index, selector) == .Val(def_idx) {
+                    def: index.definitions[def_idx].def
+                    if def.kind == .Function(callable) {
+                        ^rows: lsp_callable_rows(view.checked, index)
+                        fields: lsp_callable_build_fields_json(view.checked, index, ^rows, def, callable)
+                        return lsp_response(id, "{{\"kind\":\"jet.callable-summary/v1\",\"uri\":{foundation_json_quote(uri)},\"document_version\":{doc.version},\"checked_version\":{doc.version},\"source_sha256\":{foundation_json_quote(current_sha)},\"freshness\":\"current\",\"status\":\"checked\",\"expanded\":{expanded},{fields}}}")
+                    }
+                }
+                return lsp_response(id, lsp_callable_unavailable_json(uri, doc, current_sha, "no checked callable matched the selected target"))
+            }
+        }
+    }
+    // Clean-check gate: fall back to the last clean snapshot marked `stale`
+    // rather than presenting partial recovered state as fresh.
+    if server.clean_callable_summaries.get(uri) == .Val(snap) {
+        if lsp_callable_find_snapshot_index(snap, doc, selector) == .Val(entry_idx) {
+            entry: snap.entries[entry_idx]
+            stale_reason: "document changed or failed to check cleanly since version {snap.version}"
+            return lsp_response(id, "{{\"kind\":\"jet.callable-summary/v1\",\"uri\":{foundation_json_quote(uri)},\"document_version\":{doc.version},\"checked_version\":{snap.version},\"source_sha256\":{foundation_json_quote(current_sha)},\"checked_source_sha256\":{foundation_json_quote(snap.source_sha256)},\"freshness\":\"stale\",\"status\":\"stale\",\"stale_reason\":{foundation_json_quote(stale_reason)},\"expanded\":{expanded},{entry.fields_json}}}")
+        }
+    }
+    lsp_response(id, lsp_callable_unavailable_json(uri, doc, current_sha, "document has no clean checked facts"))
+}

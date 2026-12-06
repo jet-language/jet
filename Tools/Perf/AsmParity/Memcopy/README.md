@@ -36,7 +36,7 @@ The two sides are counted as follows:
 
 | | Jet | ceiling |
 | --- | --- | --- |
-| object read | the release build's split debug file. `--debug-info=split` leaves the image byte-identical to a plain `--release` build. | `ref.S` assembled again with `as -g` |
+| object read | the release build's split debug file. `--debug-info split` leaves the image byte-identical to a plain `--release` build. | `ref.S` assembled again with `as -g` |
 | routines | `jet_rt_mem_move` | `dispatch`, `move_avx2`, `move_sse2` |
 | uses | `mem.copy<U8>(` lines of `run.jet` | `call [rsp]` lines of `ref.S` |
 | data | none | 8: the routine's stack slot |

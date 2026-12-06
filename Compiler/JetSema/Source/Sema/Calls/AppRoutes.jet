@@ -28,6 +28,7 @@
 // `.head(head)` to `App.__head<V>`, the page metadata of the screen whose
 // state is `V` (sema_call_app_head).
 use jet_foundation.[
+    ASTTables,
     AST_NODE_GENERATED,
     AccessConvention,
     Call,
@@ -35,34 +36,80 @@ use jet_foundation.[
     CompilerThreads,
     Diagnostic,
     EnumLitArg,
-    Expr,
     ExprField,
+    ExprNode,
     Field,
+    Interner,
+    InternerDelta,
     Lambda,
     LambdaBody,
     LambdaParam,
     ModuleID,
+    Name,
+    NameTable,
     NamedSpan,
     NodeKind,
     OrFallback,
     Span,
-    Stmt,
+    StmtNode,
     StrPart,
     SymbolKind,
+    TYPE_ID_BOOL,
+    TYPE_ID_FLOAT,
+    TYPE_ID_INT,
+    TYPE_ID_NEVER,
+    TYPE_ID_STRING,
+    TYPE_ID_UNIT,
     Type,
+    TypeID,
+    TypeView,
     TypedLitBody,
+    ast_add_expr_absent,
+    ast_add_expr_bool,
+    ast_add_expr_call,
+    ast_add_expr_call_value,
+    ast_add_expr_enum_lit,
+    ast_add_expr_field,
+    ast_add_expr_ident,
+    ast_add_expr_int,
+    ast_add_expr_lambda,
+    ast_add_expr_list_lit,
+    ast_add_expr_method_call,
+    ast_add_expr_or_fallback,
+    ast_add_expr_present,
+    ast_add_expr_str,
+    ast_add_expr_struct_lit,
+    ast_add_expr_typed_lit,
+    ast_add_stmt_expr,
+    ast_add_stmt_val,
     ast_binding,
     ast_empty_lambda_meta,
+    ast_name_is,
+    ast_name_text,
+    ast_over_expr_field,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_expr_span,
     compiler_threads_admit,
     compiler_threads_joined,
     compiler_threads_partition,
-    expr_span,
+    interner,
     module_is_core,
     name_count,
+    name_empty,
     name_find,
     name_intern,
     name_table,
+    type_is_none,
     type_name,
+    type_none,
+    type_or,
+    type_syntax,
+    type_view,
+    types_intern_syntax,
+    types_make,
+    types_syntax,
+    types_view,
 ]
 
 // The app module's graph type, its query marker, and the graph's members
@@ -105,41 +152,42 @@ SemaAppState: struct {
     key: String,
     name: String,
     fields: [String],
-    types: [Type],
+    types: [TypeID],
     query: [String],
     module_identity: ModuleID,
 }
 
 // Whether `ty` is `app.App`, the app graph.
-sema_app_is_graph: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+sema_app_is_graph: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     graph: program.registration_graph
-    row: sema_type_resolve_nominal_row(graph, sema_call_resolved_type(ty, environment, program), environment.module_identity) ?? return false
+    resolved_type: sema_call_resolved_type(^type_delta, ty, environment, program)
+    row: sema_type_resolve_nominal_row(^type_delta, graph, resolved_type, environment.module_identity) ?? return false
     module_row: graph.modules[row.module_index]
     module_is_core(module_row.module_identity) && module_row.module_name == SEMA_APP_MARKER_MODULE && module_row.nominals[row.row].symbol.name == SEMA_APP_GRAPH
 }
 
 // Whether `ty`, seen from `module_identity`, is core.ui's node tree, which a
 // screen's view may give for its page.
-sema_app_is_node: fn(graph: SemaRegistrationGraph, ty: Type, module_identity: ModuleID) -> Bool {
-    row: sema_type_resolve_nominal_row(graph, ty, module_identity) ?? return false
+sema_app_is_node: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, module_identity: ModuleID) -> Bool {
+    row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return false
     module_row: graph.modules[row.module_index]
     module_is_core(module_row.module_identity) && module_row.module_name == SEMA_APP_NODE_MODULE && module_row.nominals[row.row].symbol.name == SEMA_APP_NODE
 }
 
 // The screen state `ty` is, seen from `module_identity`; None when `ty` is no
 // struct declared outside Core, or one with type parameters.
-sema_app_state: fn(graph: SemaRegistrationGraph, ty: Type, module_identity: ModuleID) -> SemaAppState? {
-    row: sema_type_resolve_nominal_row(graph, ty, module_identity) ?? return None
+sema_app_state: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, module_identity: ModuleID) -> SemaAppState? {
+    row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return None
     module_row: graph.modules[row.module_index]
-    if module_is_core(module_row.module_identity) -> return None
+    if module_is_core(module_row.module_identity) { return None }
     nominal: module_row.nominals[row.row]
     if nominal.kind != SemaRegistrationNominalKind.Struct || nominal.generic_params.len() != 0 {
         return None
     }
-    ^found: SemaAppState{key: nominal.identity_key.copy(), name: nominal.symbol.name.copy(), fields: [String]{}, types: [Type]{}, query: [String]{}, module_identity: module_row.module_identity}
+    ^found: SemaAppState{key: nominal.identity_key.copy(), name: nominal.symbol.name.copy(), fields: [String]{}, types: [TypeID]{}, query: [String]{}, module_identity: module_row.module_identity}
     loop field in nominal.fields {
-        if field.computed -> next
-        found.fields.push(field.symbol.name)
+        if field.computed { skip }
+        found.fields.push(field.symbol.name.copy())
         found.types.push(field.ty)
     }
     item: sema_registration_nominal_source_item(nominal.source) ?? return Val(found)
@@ -147,7 +195,7 @@ sema_app_state: fn(graph: SemaRegistrationGraph, ty: Type, module_identity: Modu
         loop field in definition.fields {
             loop marker in field.serde_markers {
                 if sema_app_marker_is(marker, SEMA_APP_QUERY_MARKER, graph, module_row.module_identity) {
-                    found.query.push(field.name)
+                    found.query.push(sema_graph_name_text(graph, field.name))
                 }
             }
         }
@@ -170,22 +218,22 @@ sema_app_no_screen: fn(state: String, span: Span) -> Diagnostic {
 // query, signed_in, open)`, where `open` is the screen's opener
 // (`sema_app_screen_opener`), checked with no effect bound
 // (`sema_app_screen_callback`).
-sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_app_screen: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver_value: TExpr, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     ^positional: [CallArg]{}
-    ^signed_in: Expr?{None}
+    ^signed_in: ExprNode?{None}
     loop argument in args {
         if argument.spread {
             check.diagnostics.push(sema_error("E0104", argument.span, "`.screen` can't spread its arguments", "`.screen(path, view, signed_in:)` takes a path, a view and whether only a signed-in caller opens it", "pass each argument"))
             return rejected
         }
         if argument.label == .Val(label) {
-            if label.name == "signed_in" && signed_in == None {
+            if sema_name_is(program, check.context, label.name, "signed_in") && signed_in == None {
                 signed_in = Val(argument.expr.copy())  // copy: the caller's argument list keeps its expression
-                next
+                skip
             }
-            check.diagnostics.push(sema_error("E0104", label.span, "`.screen` has no parameter `{label.name}`", "`.screen(path, view, signed_in:)` takes a path, a view and whether only a signed-in caller opens it", "remove the `{label.name}:` argument"))
+            check.diagnostics.push(sema_error("E0104", label.span, "`.screen` has no parameter `{sema_name_text(program, check.context, label.name)}`", "`.screen(path, view, signed_in:)` takes a path, a view and whether only a signed-in caller opens it", "remove the `{sema_name_text(program, check.context, label.name)}:` argument"))
             return rejected
         }
         positional.push(argument.copy())  // copy: the caller's argument list keeps its arguments
@@ -194,7 +242,7 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
         check.diagnostics.push(sema_call_arity_diagnostic("screen", 2, positional.len(), false, span))
         return rejected
     }
-    path: sema_app_literal_text(positional[0].expr) ?? {
+    path: sema_app_literal_text(program.registration_graph.interner.names, tables, check.tables_own, positional[0].expr) ?? {
         check.diagnostics.push(sema_app_screen_error("…", "its path is not a string literal", positional[0].span))
         return rejected
     }
@@ -202,21 +250,22 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
         check.diagnostics.push(sema_app_screen_error(path, "the path does not start with `/`", positional[0].span))
         return rejected
     }
-    handler: sema_app_named_handler("screen", positional[1], check) ?? return rejected
+    handler: sema_app_named_handler(tables, "screen", positional[1], program, environment, ^check) ?? return rejected
     view_module: handler.function.symbol.module_identity
-    ^states: [Type]{}
+    ^states: [TypeID]{}
     // The view's parameters in order: the service of each `app.Remote<S>`
     // one, with its key, and None for the state.
-    ^services: [{ty: Type, key: String}?]{}
+    ^services: [{ty: TypeID, key: String}?]{}
     loop parameter in handler.function.declaration.params {
-        ty: sema_type_resolve_declared(graph, parameter.ty, view_module)
-        if !sema_app_is_remote(ty, check) {
+        ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, parameter.ty)
+        ty: sema_type_resolve_declared(^type_delta, graph, ty_id, view_module)
+        if !sema_app_is_remote(^type_delta, ty, program, environment, check) {
             states.push(ty)
             services.push(None)
-            next
+            skip
         }
-        service: sema_app_remote_service(graph, ty, view_module) ?? {
-            check.diagnostics.push(sema_app_screen_error(path, "the parameter `{parameter.name}` of `{handler.name}` is the Remote of no service struct", positional[1].span))
+        service: sema_app_remote_service(^type_delta, graph, ty, view_module) ?? {
+            check.diagnostics.push(sema_app_screen_error(path, "the parameter `{sema_name_text(program, check.context, parameter.name)}` of `{handler.name}` is the Remote of no service struct", positional[1].span))
             return rejected
         }
         services.push(Val(service))
@@ -225,13 +274,14 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
         check.diagnostics.push(sema_app_screen_error(path, "`{handler.name}` takes {states.len()} parameters besides its `app.Remote<S>` ones, and a view takes one, its state", positional[1].span))
         return rejected
     }
-    found: sema_app_state(graph, states[0], view_module) ?? {
-        check.diagnostics.push(sema_app_screen_error(path, "the state `{type_name(states[0])}` of `{handler.name}` is no struct declared outside Core, or has type parameters", positional[1].span))
+    states_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, states[0]))
+    found: sema_app_state(^type_delta, graph, states_id, view_module) ?? {
+        check.diagnostics.push(sema_app_screen_error(path, "the state `{type_name(types_syntax(program.registration_graph.interner, type_delta, states[0]))}` of `{handler.name}` is no struct declared outside Core, or has type parameters", positional[1].span))
         return rejected
     }
     ^segments: [String]{}
     loop segment in path.split("/") {
-        if !segment.starts_with(":") -> next
+        if !segment.starts_with(":") { skip }
         name: segment.removeprefix(":")
         problem: if {
             !found.fields.contains(name) -> "the path's `:{name}` names no field of `{found.name}`"
@@ -252,7 +302,7 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
             return rejected
         }
         loop codec in ([String]{"Encode", "Decode"}) {
-            if sema_type_bound_satisfied(graph, found.types[index], codec, found.module_identity) == (Val(false)) {
+            if sema_type_bound_satisfied(^type_delta, graph, found.types[index], codec, found.module_identity) == (Val(false)) {
                 check.diagnostics.push(sema_app_screen_error(path, "the type of the field `{field}` of `{found.name}` doesn't derive `{codec}`", positional[1].span))
                 return rejected
             }
@@ -260,10 +310,11 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
     }
     // What the view shows: its result, which can't fail and is a node tree
     // or derives `Encode`.
-    declared: sema_type_resolve_declared(graph, handler.function.declaration.return_type ?? Type.Named{name: "Unit"}, view_module)
+    return_type_id: if handler.function.declaration.return_type == .Val(written2) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written2) } else { type_none() }
+    declared: sema_type_resolve_declared(^type_delta, graph, type_or(return_type_id, TYPE_ID_UNIT), view_module)
     shown: if {
-        declared == .Result(ok, err) -> {
-            if err != (Type.Named{name: "Never"}) {
+        types_view(program.registration_graph.interner, type_delta, declared) == .Result(ok, err) -> {
+            if err != (TYPE_ID_NEVER) {
                 check.diagnostics.push(sema_app_screen_error(path, "`{handler.name}` can fail, and a view gives what its screen shows", positional[1].span))
                 return rejected
             }
@@ -271,18 +322,31 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
         }
         else -> declared
     }
-    node: sema_app_is_node(graph, shown, view_module)
-    if !node && sema_type_bound_satisfied(graph, shown, "Encode", view_module) == (Val(false)) {
-        check.diagnostics.push(sema_app_screen_error(path, "`{handler.name}` gives {sema_type_show_quoted(shown)}, which doesn't derive `Encode`, and a screen shows its view's result", positional[1].span))
+    node: sema_app_is_node(^type_delta, graph, shown, view_module)
+    if !node && sema_type_bound_satisfied(^type_delta, graph, shown, "Encode", view_module) == (Val(false)) {
+        check.diagnostics.push(sema_app_screen_error(path, "`{handler.name}` gives {sema_type_show_quoted(program.registration_graph.interner, type_delta, shown)}, which doesn't derive `Encode`, and a screen shows its view's result", positional[1].span))
         return rejected
     }
-    text: if node -> [Type]{} else -> [Type]{shown}
-    opener: sema_app_screen_callback(sema_app_screen_opener(positional[1].expr, services.move(), states[0], text, found, graph, span), sema_app_mux_param_type(receiver_value, SEMA_APP_SCREEN, 4, span, check) ?? return rejected, span, check) ?? return rejected
-    query: loop field in found.query -> sema_app_text(field, span)
-    listed: sema_app_strings(query, span)
-    queried: sema_check_expression(listed, Val(sema_app_mux_param_type(receiver_value, SEMA_APP_SCREEN, 2, span, check) ?? return rejected), check) ?? return rejected
-    open: signed_in ?? Expr.Bool{value: false, span: span, id: AST_NODE_GENERATED}
-    gated: sema_check_expression(open, Val(sema_app_mux_param_type(receiver_value, SEMA_APP_SCREEN, 3, span, check) ?? return rejected), check) ?? return rejected
+    text: if node { [Type]{} } else { [Type]{types_syntax(program.registration_graph.interner, type_delta, shown)} }
+    states_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, states[0]))
+    text_id: [loop each_type in text { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
+    opener_expr: sema_app_screen_opener(^type_delta, tables, positional[1].expr, ^^services, states_id2, text_id, found, graph, span, ^check)
+    opener_type: sema_app_mux_param_type(^type_delta, tables, receiver_value, SEMA_APP_SCREEN, 4, span, program, environment, ^check)
+    if type_is_none(opener_type) { return rejected }
+    opener: sema_app_screen_callback(^type_delta, tables, opener_expr, opener_type, span, program, environment, ^check) ?? return rejected
+    // The query's field names are fresh nodes only, so their list is built
+    // in the check's own tables (SemaBodyCheck `tables_own`) and checked
+    // there.
+    query_type: sema_app_mux_param_type(^type_delta, tables, receiver_value, SEMA_APP_SCREEN, 2, span, program, environment, ^check)
+    if type_is_none(query_type) { return rejected }
+    query: [loop field in found.query { ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: sema_intern_name(program, ^check.context, "{field}")}}, span, AST_NODE_GENERATED) }]
+    listed: ast_add_expr_typed_lit(^check.tables_own, Val(Type.List{element: Type.String}), TypedLitBody.Elements{elements: query}, span, AST_NODE_GENERATED)
+    query_checked: sema_check_expression(^type_delta, tables, listed, query_type, program, environment, ^check)
+    queried: query_checked ?? return rejected
+    gate_type: sema_app_mux_param_type(^type_delta, tables, receiver_value, SEMA_APP_SCREEN, 3, span, program, environment, ^check)
+    if type_is_none(gate_type) { return rejected }
+    gate: if signed_in == .Val(open) { sema_check_expression(^type_delta, tables, open, gate_type, program, environment, ^check) } else { sema_app_checked_gate(^type_delta, tables, SemaAppGate.Open, gate_type, span, program, environment, ^check) }
+    gated: gate ?? return rejected
     _: positional.pop()
     written: positional.pop() ?? {
         check.context.incomplete_reasons.push("`.screen` was checked to have a path")
@@ -293,26 +357,27 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     registration: [TCallArg]{
-        sema_call_http_static_tree_arg(sema_call_http_core_string(path, span), written),
-        sema_call_http_static_tree_arg(sema_call_http_core_string(found.key, span), sema_http_mount_arg(sema_app_text(found.key, span), span)),
-        sema_call_http_static_tree_arg(queried, sema_http_mount_arg(listed, span)),
-        sema_call_http_static_tree_arg(gated, sema_http_mount_arg(open, span)),
+        sema_call_http_static_tree_arg(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, sema_call_http_core_string(program.registration_graph.interner, type_delta, path, span), written),
+        sema_call_http_static_read_arg(program.registration_graph.interner, type_delta, sema_call_http_core_string(program.registration_graph.interner, type_delta, found.key, span)),
+        sema_call_http_static_read_arg(program.registration_graph.interner, type_delta, queried),
+        sema_call_http_static_read_arg(program.registration_graph.interner, type_delta, gated),
         opener,
     }
-    ^candidates: sema_expr_registration_method_candidates(graph, check.environment.module_identity, receiver_value.ty, SEMA_APP_SCREEN, [Type]{}, [Type]{}, span, check.environment.*, check.program.*, check.diagnostics)
+    ^candidates: sema_expr_registration_method_candidates(^type_delta, tables, check.tables_own, graph, environment.module_identity, receiver_value.ty, SEMA_APP_SCREEN, [TypeID]{}, [TypeID]{}, span, environment, program, ^check.diagnostics)
     registered: candidates.pop() ?? {
         check.context.incomplete_reasons.push("App.{SEMA_APP_SCREEN} is not registered")
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     // `__screen` can't fail (`App Never!`): the call is the graph, as a
     // declared method's call of it is.
-    declared_result: sema_call_signature_return(registered.signature) ?? {
+    declared_result: sema_call_signature_return(program.registration_graph.interner, type_delta, registered.signature)
+    if type_is_none(declared_result) {
         check.context.incomplete_reasons.push("App.{SEMA_APP_SCREEN} has no result")
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    result_type: sema_call_resolved_type(sema_owned_infallible(declared_result), check.environment.*, check.program.*)
-    built: sema_tree_node(result_type, TExprKind.MethodCall{receiver: receiver_value, method: registered.method, type_args: [Type]{viewed}, args: registration}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, check.environment.*, check.program.*, check.diagnostics)}
+    result_type: sema_call_resolved_type(^type_delta, sema_owned_infallible(program.registration_graph.interner, type_delta, declared_result), environment, program)
+    built: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.MethodCall{receiver: receiver_value.copy(), method: registered.method, type_args: [TypeID]{types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, viewed))}, args: registration}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)}
 }
 
 // A screen's opener `opener`, checked as the escaping callback type
@@ -320,15 +385,15 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
 // mounted method's answer is (`sema_app_mount_callback`): a view may use
 // whatever its package's authority allows, its reads and its Remotes' calls
 // among them, and the framework runs it on a request worker.
-sema_app_screen_callback: fn(opener: Expr, callback_type: Type, span: Span, check: ^SemaBodyCheck) -> TCallArg? {
+sema_app_screen_callback: fn(type_delta: ^[InternerDelta], tables: ASTTables, opener: ExprNode, callback_type: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TCallArg? {
     ^argument: sema_http_mount_arg(opener, span)
     unbounded: if {
-        callback_type == .Fn(params, ret, _, contract, metadata, provenance) -> Type.Fn{params: params, ret: ret, effect_bound: None, param_contract: contract, call_metadata: metadata, return_view_provenance: provenance}
+        types_view(program.registration_graph.interner, type_delta, callback_type) == .Fn(params, ret, _, contract, metadata, provenance) -> types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: params, ret: ret, effect_bound: None, param_contract: contract, call_metadata: metadata, return_view_provenance: provenance})
         else -> callback_type
     }
-    callback: sema_check_expression_with_lambda_escapes(argument.expr, Val(unbounded), check, Val(true)) ?? return None
+    callback: sema_check_expression_with_lambda_escapes(^type_delta, tables, argument.expr, unbounded, program, environment, ^check, Val(true)) ?? return None
     argument.convention = AccessConvention.Move
-    Val(sema_call_http_static_tree_arg(callback, argument))
+    Val(sema_call_http_static_tree_arg(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, callback, argument))
 }
 
 SEMA_APP_CACHE: "__cache"
@@ -337,16 +402,16 @@ SEMA_APP_CACHE: "__cache"
 // `module_identity`, for `.cache<V>` and for each mounted `#App.Public`
 // endpoint (`sema_app_mount_endpoint`), so an endpoint that replies a `V`
 // answers under `V`'s policy: a nominal's identity, else its written form.
-sema_app_reply_key: fn(graph: SemaRegistrationGraph, ty: Type, module_identity: ModuleID) -> String {
-    row: sema_type_resolve_nominal_row(graph, ty, module_identity) ?? return type_name(ty)
+sema_app_reply_key: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, module_identity: ModuleID) -> String {
+    row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return type_name(types_syntax(graph.interner, type_delta, ty))
     graph.modules[row.module_index].nominals[row.row].identity_key.copy()
 }
 
 // `graph.cache<V>(policy)` on an `app.App`: lowers the call to
 // `graph.__cache<V>(key, policy)`, `key` naming `V` (`sema_app_reply_key`).
-sema_call_app_cache: fn(receiver: Expr, receiver_value: TExpr, type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_app_cache: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, type_args: [TypeID], args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     if type_args.len() != 1 {
         check.diagnostics.push(sema_error("E0119", span, "`.cache` expects exactly one type argument, got {type_args.len()}", "`.cache<V>(policy)` sets how the replies of the type `V` may be kept", "write the reply type: `.cache<V>(.Public(max_age: 10min))`"))
         return rejected
@@ -355,12 +420,12 @@ sema_call_app_cache: fn(receiver: Expr, receiver_value: TExpr, type_args: [Type]
         check.diagnostics.push(sema_call_arity_diagnostic("cache", 1, args.len(), false, span))
         return rejected
     }
-    reply: sema_type_resolve_declared(graph, type_args[0], check.environment.module_identity)
+    reply: sema_type_resolve_declared(^type_delta, graph, type_args[0], environment.module_identity)
     registration: [CallArg]{
-        sema_app_arg(sema_app_text(sema_app_reply_key(graph, reply, check.environment.module_identity), span), AccessConvention.Read, span),
+        sema_app_arg(sema_app_text(program.registration_graph.interner.names, ^check.tables_own, ^check.context, sema_app_reply_key(^type_delta, graph, reply, environment.module_identity), span), AccessConvention.Read, span),
         args[0].copy(),  // copy: the caller's argument list keeps the written policy
     }
-    value: sema_expr_check_declared_method(receiver, receiver_value, SEMA_APP_CACHE, SEMA_APP_CACHE, span, [Type]{}, [Type]{reply}, registration, expected, check)
+    value: sema_expr_check_declared_method(^type_delta, tables, receiver, receiver_value, SEMA_APP_CACHE, SEMA_APP_CACHE, span, [TypeID]{}, [TypeID]{reply}, registration, expected, program, environment, ^check)
     SemaMethodSpecialCheck{handled: true, value: value}
 }
 
@@ -375,9 +440,9 @@ SEMA_APP_ADDRESS_TEXT: "__address_text"
 // state's fields' address text in field order, so the sitemap takes each
 // listed state's address as `url_of` does. The sitemap lists only states
 // whose screen opens for a caller who is not signed in (app.sitemap).
-sema_call_app_sitemap: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_app_sitemap: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     if args.len() != 1 {
         check.diagnostics.push(sema_call_arity_diagnostic("sitemap", 1, args.len(), false, span))
         return rejected
@@ -386,18 +451,19 @@ sema_call_app_sitemap: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg]
         check.diagnostics.push(sema_error("E0104", args[0].span, "`.sitemap` takes one unlabeled argument", "`.sitemap(list)` takes the function that gives the states of the pages the sitemap lists", "pass the function's name alone"))
         return rejected
     }
-    handler: sema_app_named_handler("sitemap", args[0], check) ?? return rejected
+    handler: sema_app_named_handler(tables, "sitemap", args[0], program, environment, ^check) ?? return rejected
     shape: "`{handler.name}` must take nothing and give a list of the states of public screens, as `fn() -> [LandingView]`"
     if handler.function.declaration.params.len() != 0 {
         check.diagnostics.push(sema_error("E2810", args[0].span, "App `sitemap` requires a function that takes nothing, and `{handler.name}` takes {handler.function.declaration.params.len()} parameters", "the sitemap asks the function for its pages each time a crawler reads it", shape))
         return rejected
     }
-    declared: handler.function.declaration.return_type ?? Type.Named{name: "Unit"}
-    resolved: sema_type_resolve_declared(graph, declared, handler.function.symbol.module_identity)
+    declared: if handler.function.declaration.return_type == .Val(written_ty) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written_ty) } else { TYPE_ID_UNIT }
+    declared_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, declared))
+    resolved: sema_type_resolve_declared(^type_delta, graph, declared_id, handler.function.symbol.module_identity)
     // A function that can't fail (`Never!`) gives its success type.
     returned: if {
-        resolved == .Result(ok, err) -> {
-            if err != (Type.Named{name: "Never"}) {
+        types_view(program.registration_graph.interner, type_delta, resolved) == .Result(ok, err) -> {
+            if err != (TYPE_ID_NEVER) {
                 check.diagnostics.push(sema_error("E2810", args[0].span, "App `sitemap` requires a function that can't fail, and `{handler.name}` can fail", "a crawler reads the sitemap whenever it likes, and no caller is there to handle a failure", shape))
                 return rejected
             }
@@ -405,34 +471,48 @@ sema_call_app_sitemap: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg]
         }
         else -> resolved
     }
-    listed: sema_app_list_element(returned) ?? {
-        check.diagnostics.push(sema_error("E2810", args[0].span, "App `sitemap` requires a function that gives a list of screen states, and `{handler.name}` gives `{type_name(returned)}`", "the sitemap lists the address of each state the function gives", shape))
+    listed: sema_app_list_element(program.registration_graph.interner, type_delta, returned)
+    if type_is_none(listed) {
+        check.diagnostics.push(sema_error("E2810", args[0].span, "App `sitemap` requires a function that gives a list of screen states, and `{handler.name}` gives `{type_name(types_syntax(program.registration_graph.interner, type_delta, returned))}`", "the sitemap lists the address of each state the function gives", shape))
         return rejected
     }
-    found: sema_app_state(graph, listed, handler.function.symbol.module_identity) ?? {
-        check.diagnostics.push(sema_error("E2810", args[0].span, "App `sitemap` requires a list of screen states, and `{type_name(listed)}` is no struct declared outside Core, or has type parameters", "a screen's state is the address the sitemap lists", shape))
+    found: sema_app_state(^type_delta, graph, listed, handler.function.symbol.module_identity) ?? {
+        check.diagnostics.push(sema_error("E2810", args[0].span, "App `sitemap` requires a list of screen states, and `{type_name(types_syntax(program.registration_graph.interner, type_delta, listed))}` is no struct declared outside Core, or has type parameters", "a screen's state is the address the sitemap lists", shape))
         return rejected
     }
     graph_name: "__jet_sitemap_graph_{span.start}"
     state_name: "__jet_sitemap_state_{span.start}"
-    ^names: [Expr]{}
-    texts: loop field in found.fields -> {
-        names.push(sema_app_text(field, span))
-        read: Expr.Field{base: Expr.Ident{name: state_name, span: span, id: AST_NODE_GENERATED}, member: field, span: span, id: AST_NODE_GENERATED}
-        Expr.MethodCall{receiver: Expr.Ident{name: graph_name, span: span, id: AST_NODE_GENERATED}, method: SEMA_APP_ADDRESS_TEXT, method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{sema_app_arg(read, AccessConvention.Read, span)}, id: AST_NODE_GENERATED}
-    }
+    ^names: [ExprNode]{}
+    texts: [loop field in found.fields.move() {
+        names.push(sema_app_text(program.registration_graph.interner.names, ^check.tables_own, ^check.context, field, span))
+        // copy: every field's read names the one state parameter
+        interned_name_457_0: sema_intern_name(program, ^check.context, state_name)
+        state_read: ast_add_expr_ident(^check.tables_own, interned_name_457_0, span, AST_NODE_GENERATED)
+        interned_name_458_0: sema_intern_name(program, ^check.context, field)
+        read: ast_add_expr_field(^check.tables_own, state_read, interned_name_458_0, span, AST_NODE_GENERATED)
+        // copy: every field's text is made by the one graph parameter
+        interned_name_460_0: sema_intern_name(program, ^check.context, graph_name)
+        graph_read: ast_add_expr_ident(^check.tables_own, interned_name_460_0, span, AST_NODE_GENERATED)
+        address_args: [CallArg]{sema_app_arg(read, AccessConvention.Read, span)}
+        interned_name_462_0: sema_intern_name(program, ^check.context, SEMA_APP_ADDRESS_TEXT)
+        ast_add_expr_method_call(^check.tables_own, graph_read, interned_name_462_0, span, [Type]{}, [Type]{}, address_args, AST_NODE_GENERATED)
+    }]
     params: [LambdaParam]{
-        LambdaParam{name: graph_name, name_span: span, ty: None, ty_span: None, convention: AccessConvention.Read},
-        LambdaParam{name: state_name, name_span: span, ty: Val(listed.copy()), ty_span: None, convention: AccessConvention.Read},
+        LambdaParam{name: sema_intern_name(program, ^check.context, graph_name), name_span: span, ty: None, ty_span: None, convention: AccessConvention.Read},
+        LambdaParam{name: sema_intern_name(program, ^check.context, state_name), name_span: span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, listed.copy())), ty_span: None, convention: AccessConvention.Read},
     }
-    address: Expr.Lambda{lambda: Lambda{take_names: [NamedSpan]{}, params: params, effects: None, body: LambdaBody.Expr{value: Expr.ListLit{elements: texts, span: span, id: AST_NODE_GENERATED}}, span: span, meta: ast_empty_lambda_meta()}, id: AST_NODE_GENERATED}
+    texts_list: ast_add_expr_list_lit(^check.tables_own, texts, span, AST_NODE_GENERATED)
+    address_lambda: Lambda{take_names: [NamedSpan]{}, params: params, effects: None, body: LambdaBody.Expr{value: texts_list}, span: span, meta: ast_empty_lambda_meta()}
+    address: ast_add_expr_lambda(^check.tables_own, address_lambda, AST_NODE_GENERATED)
+    names_list: ast_add_expr_list_lit(^check.tables_own, names, span, AST_NODE_GENERATED)
     registration: [CallArg]{
-        sema_app_arg(sema_app_text(found.key, span), AccessConvention.Read, span),
-        sema_app_arg(Expr.ListLit{elements: names, span: span, id: AST_NODE_GENERATED}, AccessConvention.Read, span),
+        sema_app_arg(sema_app_text(program.registration_graph.interner.names, ^check.tables_own, ^check.context, found.key, span), AccessConvention.Read, span),
+        sema_app_arg(names_list, AccessConvention.Read, span),
         args[0].copy(),  // copy: the caller's argument list keeps the written function
         sema_app_arg(address, AccessConvention.Read, span),
     }
-    value: sema_expr_check_declared_method(receiver, receiver_value, SEMA_APP_SITEMAP, SEMA_APP_SITEMAP, span, [Type]{}, [Type]{listed}, registration, expected, check)
+    sema_sync_own_names(^check)
+    value: sema_expr_check_declared_method(^type_delta, tables, receiver, receiver_value, SEMA_APP_SITEMAP, SEMA_APP_SITEMAP, span, [TypeID]{}, [TypeID]{listed}, registration, expected, program, environment, ^check)
     SemaMethodSpecialCheck{handled: true, value: value}
 }
 
@@ -445,9 +525,9 @@ SEMA_APP_HEAD: "__head"
 // (`sema_app_state_made`), as `current<V>()` makes it; the registration's
 // parameter checks that `head` gives an `app.Head`. A page asks the
 // function for the state at its address, so `V` derives `Decode`.
-sema_call_app_head: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_app_head: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     if args.len() != 1 {
         check.diagnostics.push(sema_call_arity_diagnostic("head", 1, args.len(), false, span))
         return rejected
@@ -456,47 +536,49 @@ sema_call_app_head: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg], s
         check.diagnostics.push(sema_error("E0104", args[0].span, "`.head` takes one unlabeled argument", "`.head(head)` takes the function that gives a screen's page metadata", "pass the function's name alone"))
         return rejected
     }
-    handler: sema_app_named_handler("head", args[0], check) ?? return rejected
+    handler: sema_app_named_handler(tables, "head", args[0], program, environment, ^check) ?? return rejected
     shape: "`{handler.name}` must take a screen's state and give its page's metadata, as `fn(view: LandingView) -> app.Head`"
     if handler.function.declaration.params.len() != 1 {
         check.diagnostics.push(sema_error("E2810", args[0].span, "App `head` requires a function that takes one screen state, and `{handler.name}` takes {handler.function.declaration.params.len()} parameters", "a page asks the function for the metadata of the state it shows", shape))
         return rejected
     }
     module_identity: handler.function.symbol.module_identity
-    viewed: sema_type_resolve_declared(graph, handler.function.declaration.params[0].ty, module_identity)
-    found: sema_app_state(graph, viewed, module_identity) ?? {
-        check.diagnostics.push(sema_error("E2810", args[0].span, "App `head` requires a function that takes a screen state, and `{type_name(viewed)}` is no struct declared outside Core, or has type parameters", "a screen's state is what its page shows", shape))
+    ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, handler.function.declaration.params[0].ty)
+    viewed: sema_type_resolve_declared(^type_delta, graph, ty_id, module_identity)
+    found: sema_app_state(^type_delta, graph, viewed, module_identity) ?? {
+        check.diagnostics.push(sema_error("E2810", args[0].span, "App `head` requires a function that takes a screen state, and `{type_name(types_syntax(program.registration_graph.interner, type_delta, viewed))}` is no struct declared outside Core, or has type parameters", "a screen's state is what its page shows", shape))
         return rejected
     }
-    if sema_type_bound_satisfied(graph, viewed, "Decode", module_identity) == (Val(false)) {
+    if sema_type_bound_satisfied(^type_delta, graph, viewed, "Decode", module_identity) == (Val(false)) {
         check.diagnostics.push(sema_error("E2810", args[0].span, "App `head` requires a screen state that derives `Decode`, and `{found.name}` doesn't", "a page makes the state it shows back from its address to ask its head", "derive `Decode` on `{found.name}`"))
         return rejected
     }
     graph_name: "__jet_app_graph_{span.start}"
     fields_name: "__jet_app_fields_{span.start}"
-    made: sema_app_state_made(sema_app_ident(graph_name, span), found, viewed, fields_name, graph, span)  // copy: the registration's type argument keeps the state
-    decode: sema_app_lambda([LambdaParam]{sema_app_lambda_param(graph_name, None, span), sema_app_lambda_param(fields_name, None, span)}, made, span)
+    graph_read: sema_app_ident(program.registration_graph.interner.names, ^check.tables_own, ^check.context, graph_name, span)
+    made: sema_app_state_made(^type_delta, graph_read, found, viewed, fields_name, graph, span, ^check)  // copy: the registration's type argument keeps the state
+    decode: sema_app_lambda([LambdaParam]{sema_app_lambda_param(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, graph_name, type_none(), span), sema_app_lambda_param(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, fields_name, type_none(), span)}, made, span, ^check)
     registration: [CallArg]{
-        sema_app_arg(sema_app_text(found.key, span), AccessConvention.Read, span),
+        sema_app_arg(sema_app_text(program.registration_graph.interner.names, ^check.tables_own, ^check.context, found.key, span), AccessConvention.Read, span),
         sema_app_arg(decode, AccessConvention.Read, span),
         args[0].copy(),  // copy: the caller's argument list keeps the written function
     }
-    value: sema_expr_check_declared_method(receiver, receiver_value, SEMA_APP_HEAD, SEMA_APP_HEAD, span, [Type]{}, [Type]{viewed}, registration, expected, check)
+    value: sema_expr_check_declared_method(^type_delta, tables, receiver, receiver_value, SEMA_APP_HEAD, SEMA_APP_HEAD, span, [TypeID]{}, [TypeID]{viewed}, registration, expected, program, environment, ^check)
     SemaMethodSpecialCheck{handled: true, value: value}
 }
 
 // The element type of the list type `ty`; None when `ty` is no list.
-sema_app_list_element: fn(ty: Type) -> Type? Never! {
-    if ty == .List(element) -> return Val(element)
-    None
+sema_app_list_element: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, ty) == .List(element) { return element }
+    type_none()
 }
 
 // The service `S` of the Remote type `ty` (`app.Remote<S>`), seen from
 // `module_identity`, with its key, the identity of its nominal; None when
 // `S` is no nominal type.
-sema_app_remote_service: fn(graph: SemaRegistrationGraph, ty: Type, module_identity: ModuleID) -> {ty: Type, key: String}? {
-    if ty == .Apply(_, args) && args.len() == 1 {
-        row: sema_type_resolve_nominal_row(graph, args[0], module_identity) ?? return None
+sema_app_remote_service: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, module_identity: ModuleID) -> {ty: TypeID, key: String}? {
+    if types_view(graph.interner, type_delta, ty) == .Apply(_, args) && args.len() == 1 {
+        row: sema_type_resolve_nominal_row(^type_delta, graph, args[0], module_identity) ?? return None
         return Val({ty: args[0].copy(), key: graph.modules[row.module_index].nominals[row.row].identity_key.copy()})
     }
     None
@@ -513,87 +595,120 @@ sema_app_remote_service: fn(graph: SemaRegistrationGraph, ty: Type, module_ident
 // `App.__remote<S>`) and the state one the state. The view runs in the
 // opener's own body, so it has the opener's unbounded effects
 // (`sema_app_screen_callback`): no inner callback bounds its Remotes' calls.
-sema_app_screen_opener: fn(view: Expr, services: ^^[{ty: Type, key: String}?], state_ty: Type, text: [Type], found: SemaAppState, graph: SemaRegistrationGraph, span: Span) -> Expr Never! {
+sema_app_screen_opener: fn(type_delta: ^[InternerDelta], tables: ASTTables, view: ExprNode, services: ^^[{ty: TypeID, key: String}?], state_ty: TypeID, text: ^^[TypeID], found: SemaAppState, graph: SemaRegistrationGraph, span: Span, check: ^SemaBodyCheck) -> ExprNode {
     graph_name: "__jet_app_graph_{span.start}"
     fields_name: "__jet_app_fields_{span.start}"
     state_name: "__jet_app_state_{span.start}"
-    view_args: loop service in services.move() -> {
-        argument: if service != None -> sema_app_member_call(sema_app_ident(graph_name, span), "__remote", [Type]{service.ty}, [CallArg]{sema_app_arg(sema_app_text(service.key, span), AccessConvention.Read, span)}, span) else -> sema_app_ident(state_name, span)
+    view_args: [loop service in services.move() {
+        argument: if {
+            service != None -> {
+                remote_graph: sema_app_ident(graph.interner.names, ^check.tables_own, ^check.context, graph_name, span)
+                remote_key: sema_app_text(graph.interner.names, ^check.tables_own, ^check.context, service.key, span)
+                sema_app_member_call(graph.interner, type_delta, graph.interner.names, remote_graph, "__remote", [TypeID]{service.ty}, [CallArg]{sema_app_arg(remote_key, AccessConvention.Read, span)}, span, ^check)
+            }
+            else -> sema_app_ident(graph.interner.names, ^check.tables_own, ^check.context, state_name, span)
+        }
         sema_app_arg(argument, AccessConvention.Read, span)
-    }
+    }]
     called: if {
-        view == .Ident(name, name_span, _) -> Expr.Call{call: Call{name: name, name_span: name_span, type_args: [Type]{}, args: view_args}, id: AST_NODE_GENERATED}
-        view == .Field(base, member, _, _) -> sema_app_member_call(base, member, [Type]{}, view_args, span)
-        else -> Expr.CallValue{callee: view.copy(), args: view_args, span: span, id: AST_NODE_GENERATED}  // copy: the written argument keeps its expression
+        ast_over_expr_kind(tables, check.tables_own, view) == .Ident -> {
+            ident_view: ast_over_expr_ident(tables, check.tables_own, view)
+            call: Call{name: ident_view.name, name_span: ident_view.span, type_args: [Type]{}, args: view_args}
+            ast_add_expr_call(^check.tables_own, call, AST_NODE_GENERATED)
+        }
+        ast_over_expr_kind(tables, check.tables_own, view) == .Field -> {
+            viewed: ast_over_expr_field(tables, check.tables_own, view)
+            sema_app_member_call(graph.interner, type_delta, graph.interner.names, viewed.base.move(), sema_graph_name_text(graph, viewed.member), [TypeID]{}, view_args, span, ^check)
+        }
+        else -> ast_add_expr_call_value(^check.tables_own, view.copy(), view_args, span, AST_NODE_GENERATED)  // copy: the written argument keeps its expression
     }
-    shown: if text.len() == 0 -> called else -> sema_app_member_call(sema_app_ident(graph_name, span), "__view_node", text, [CallArg]{sema_app_arg(called, AccessConvention.Read, span)}, span)
-    made: sema_app_state_made(sema_app_ident(graph_name, span), found, state_ty, fields_name, graph, span)
-    none: Expr.Absent{span: span, id: AST_NODE_GENERATED}
-    state: Expr.OrFallback{value: made, fallback: OrFallback.Return{value: Val(none), span: span}, is_option: true, span: span, id: AST_NODE_GENERATED}
-    body: [Stmt]{
-        Stmt.Val{binding: ast_binding(state_name, span, false, state, None)},
-        Stmt.Expr{expr: Expr.Present{value: shown, span: span, id: AST_NODE_GENERATED}},
+    shown: if {
+        text.len() == 0 -> called
+        else -> {
+            node_graph: sema_app_ident(graph.interner.names, ^check.tables_own, ^check.context, graph_name, span)
+            sema_app_member_call(graph.interner, type_delta, graph.interner.names, node_graph, "__view_node", text, [CallArg]{sema_app_arg(called, AccessConvention.Read, span)}, span, ^check)
+        }
     }
-    params: [LambdaParam]{sema_app_lambda_param(graph_name, None, span), sema_app_lambda_param(fields_name, None, span)}
-    Expr.Lambda{lambda: Lambda{take_names: [NamedSpan]{}, params: params, effects: None, body: LambdaBody.Block{body: body}, span: span, meta: ast_empty_lambda_meta()}, id: AST_NODE_GENERATED}
+    graph_read: sema_app_ident(graph.interner.names, ^check.tables_own, ^check.context, graph_name, span)
+    made: sema_app_state_made(^type_delta, graph_read, found, state_ty, fields_name, graph, span, ^check)
+    none: ast_add_expr_absent(^check.tables_own, span, AST_NODE_GENERATED)
+    state: ast_add_expr_or_fallback(^check.tables_own, made, OrFallback.Return{value: Val(none), span: span}, true, span, AST_NODE_GENERATED)
+    state_binding: ast_add_stmt_val(^check.tables_own, ast_binding(sema_check_intern_name(graph.interner.names, ^check.context, state_name), span, false, state, None))
+    present: ast_add_expr_present(^check.tables_own, shown, span, AST_NODE_GENERATED)
+    present_value: ast_add_stmt_expr(^check.tables_own, present)
+    body: [StmtNode]{state_binding, present_value}
+    p1: sema_app_lambda_param(graph.interner, type_delta, graph.interner.names, ^check.context, graph_name, type_none(), span)
+    p2: sema_app_lambda_param(graph.interner, type_delta, graph.interner.names, ^check.context, fields_name, type_none(), span)
+    params: [LambdaParam]{p1, p2}
+    opener_lambda: Lambda{take_names: [NamedSpan]{}, params: params, effects: None, body: LambdaBody.Block{body: body}, span: span, meta: ast_empty_lambda_meta()}
+    sema_sync_own_names(^check)
+    ast_add_expr_lambda(^check.tables_own, opener_lambda, AST_NODE_GENERATED)
 }
 
 // The state `state_ty` made from the address field texts `fields_name` by
 // the graph `graph_expr`: `graph.__address_state<V>(names,
 // [graph.__address_json<T>(fields, name), …])`, each field read as its own
 // type `T`.
-sema_app_state_made: fn(graph_expr: Expr, found: SemaAppState, state_ty: Type, fields_name: String, graph: SemaRegistrationGraph, span: Span) -> Expr Never! {
-    ^names: [Expr]{}
-    ^values: [Expr]{}
+sema_app_state_made: fn(type_delta: ^[InternerDelta], graph_expr: ExprNode, found: SemaAppState, state_ty: TypeID, fields_name: String, graph: SemaRegistrationGraph, span: Span, check: ^SemaBodyCheck) -> ExprNode {
+    ^names: [ExprNode]{}
+    ^values: [ExprNode]{}
     loop index in 0..<found.fields.len() {
-        names.push(sema_app_text(found.fields[index], span))
-        field_ty: sema_type_resolve_declared(graph, found.types[index], found.module_identity)
-        read: [CallArg]{sema_app_arg(sema_app_ident(fields_name, span), AccessConvention.Read, span), sema_app_arg(sema_app_text(found.fields[index], span), AccessConvention.Read, span)}
-        values.push(sema_app_member_call(graph_expr, "__address_json", [Type]{field_ty}, read, span))  // copy: each field reads the one graph
+        names.push(sema_app_text(graph.interner.names, ^check.tables_own, ^check.context, found.fields[index], span))
+        field_ty: sema_type_resolve_declared(^type_delta, graph, found.types[index], found.module_identity)
+        fields_read: sema_app_ident(graph.interner.names, ^check.tables_own, ^check.context, fields_name, span)
+        field_name: sema_app_text(graph.interner.names, ^check.tables_own, ^check.context, found.fields[index], span)
+        read: [CallArg]{sema_app_arg(fields_read, AccessConvention.Read, span), sema_app_arg(field_name, AccessConvention.Read, span)}
+        values.push(sema_app_member_call(graph.interner, type_delta, graph.interner.names, graph_expr.copy(), "__address_json", [TypeID]{field_ty}, read, span, ^check))  // copy: each field reads the one graph
     }
-    listed: Expr.TypedLit{head: Val(Type.List{element: Type.Option{inner: Type.String}}), body: TypedLitBody.Elements{elements: values}, span: span, id: AST_NODE_GENERATED}
-    sema_app_member_call(graph_expr, "__address_state", [Type]{state_ty}, [CallArg]{sema_app_arg(sema_app_strings(names, span), AccessConvention.Read, span), sema_app_arg(listed, AccessConvention.Read, span)}, span)
+    listed: ast_add_expr_typed_lit(^check.tables_own, Val(Type.List{element: Type.Option{inner: Type.String}}), TypedLitBody.Elements{elements: values}, span, AST_NODE_GENERATED)
+    names_list: sema_app_strings(graph.interner, ^type_delta, names, span, ^check)
+    state_args: [CallArg]{sema_app_arg(names_list, AccessConvention.Read, span), sema_app_arg(listed, AccessConvention.Read, span)}
+    sema_app_member_call(graph.interner, type_delta, graph.interner.names, graph_expr, "__address_state", [TypeID]{state_ty}, state_args, span, ^check)
 }
 
 // `[String]{…}` of `elements`.
-sema_app_strings: fn(elements: [Expr], span: Span) -> Expr Never! {
-    Expr.TypedLit{head: Val(Type.List{element: Type.String}), body: TypedLitBody.Elements{elements: elements}, span: span, id: AST_NODE_GENERATED}
+sema_app_strings: fn(type_table: Interner, type_delta: ^[InternerDelta], elements: ^^[ExprNode], span: Span, check: ^SemaBodyCheck) -> ExprNode {
+    ast_add_expr_typed_lit(^check.tables_own, Val(Type.List{element: Type.String}), TypedLitBody.Elements{elements: elements}, span, AST_NODE_GENERATED)
 }
 
 // `receiver.member<type_args>(args)`.
-sema_app_member_call: fn(receiver: Expr, member: String, type_args: [Type], args: [CallArg], span: Span) -> Expr Never! {
-    Expr.MethodCall{receiver: receiver, method: member, method_span: span, owner_type_args: [Type]{}, type_args: type_args, args: args, id: AST_NODE_GENERATED}
+sema_app_member_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, receiver: ExprNode, member: ^^String, type_args: ^^[TypeID], args: ^^[CallArg], span: Span, check: ^SemaBodyCheck) -> ExprNode {
+    built: ast_add_expr_method_call(^check.tables_own, receiver, sema_check_intern_name(ast_names, ^check.context, member), span, [Type]{}, [loop each_type in type_args { types_syntax(type_table, type_delta, each_type) }], args, AST_NODE_GENERATED)
+    sema_sync_own_names(^check)
+    built
 }
 
-sema_app_lambda_param: fn(name: String, ty: Type?, span: Span) -> LambdaParam Never! {
-    LambdaParam{name: name, name_span: span, ty: ty, ty_span: None, convention: AccessConvention.Read}
+sema_app_lambda_param: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, name: String, ty: TypeID, span: Span) -> LambdaParam {
+    LambdaParam{name: sema_check_intern_name(ast_names, ^context, name), name_span: span, ty: if type_is_none(ty) { Type?{None} } else { Val(types_syntax(type_table, type_delta, ty)) }, ty_span: None, convention: AccessConvention.Read}
 }
 
 // `fn(params) { value }`.
-sema_app_lambda: fn(params: [LambdaParam], value: Expr, span: Span) -> Expr Never! {
-    Expr.Lambda{lambda: Lambda{take_names: [NamedSpan]{}, params: params, effects: None, body: LambdaBody.Expr{value: value}, span: span, meta: ast_empty_lambda_meta()}, id: AST_NODE_GENERATED}
+sema_app_lambda: fn(params: ^^[LambdaParam], value: ExprNode, span: Span, check: ^SemaBodyCheck) -> ExprNode {
+    lambda: Lambda{take_names: [NamedSpan]{}, params: params, effects: None, body: LambdaBody.Expr{value: value}, span: span, meta: ast_empty_lambda_meta()}
+    sema_sync_own_names(^check)
+    ast_add_expr_lambda(^check.tables_own, lambda, AST_NODE_GENERATED)
 }
 
 // `graph.api<S>(path, max_upload:)` on an `app.App`: lowers to
 // `graph.__api<S>(path, key, max_upload)`, where `key` names `S`, the key
 // `App.__remote<S>` finds the service by.
-sema_call_app_api: fn(receiver: Expr, receiver_value: TExpr, type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_app_api: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, type_args: [TypeID], args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     shape: "`.api<S>(path, max_upload:)` declares the service `S` its clients reach at `path`"
     ^positional: [CallArg]{}
-    ^max_upload: Expr?{None}
+    ^max_upload: ExprNode?{None}
     loop argument in args {
         if argument.spread {
             check.diagnostics.push(sema_error("E0104", argument.span, "`.api` can't spread its arguments", shape, "pass each argument"))
             return rejected
         }
         if argument.label == .Val(label) {
-            if label.name == "max_upload" && max_upload == None {
+            if sema_name_is(program, check.context, label.name, "max_upload") && max_upload == None {
                 max_upload = Val(argument.expr.copy())  // copy: the caller's argument list keeps its expression
-                next
+                skip
             }
-            check.diagnostics.push(sema_error("E0104", label.span, "`.api` has no parameter `{label.name}`", shape, "remove the `{label.name}:` argument"))
+            check.diagnostics.push(sema_error("E0104", label.span, "`.api` has no parameter `{sema_name_text(program, check.context, label.name)}`", shape, "remove the `{sema_name_text(program, check.context, label.name)}:` argument"))
             return rejected
         }
         positional.push(argument.copy())  // copy: the caller's argument list keeps its arguments
@@ -606,36 +721,36 @@ sema_call_app_api: fn(receiver: Expr, receiver_value: TExpr, type_args: [Type], 
         check.diagnostics.push(sema_error("E0104", span, "`.api` names no service", shape, "name the service: `.api<S>(path)`"))
         return rejected
     }
-    service: sema_call_resolved_type(type_args[0], check.environment.*, check.program.*)
-    row: sema_type_resolve_nominal_row(graph, service, check.environment.module_identity) ?? {
-        check.diagnostics.push(sema_error("E0104", span, "`.api<{type_name(service)}>` names no service struct", shape, "name a struct whose methods `#App.Public` or `#App.SignedIn` marks"))
+    service: sema_call_resolved_type(^type_delta, type_args[0], environment, program)
+    row: sema_type_resolve_nominal_row(^type_delta, graph, service, environment.module_identity) ?? {
+        check.diagnostics.push(sema_error("E0104", span, "`.api<{type_name(types_syntax(program.registration_graph.interner, type_delta, service))}>` names no service struct", shape, "name a struct whose methods `#App.Public` or `#App.SignedIn` marks"))
         return rejected
     }
     key: graph.modules[row.module_index].nominals[row.row].identity_key
-    limit: max_upload ?? Expr.Int{value: SEMA_APP_MAX_UPLOAD, span: span, width: None, raw: None, id: AST_NODE_GENERATED}
+    limit: max_upload ?? ast_add_expr_int(^check.tables_own, SEMA_APP_MAX_UPLOAD, span, None, name_empty(), AST_NODE_GENERATED)
     path: positional.pop() ?? {
         check.context.incomplete_reasons.push("`.api` was checked to have a path")
         return rejected
     }
     registration: [CallArg]{
         path,
-        sema_app_arg(sema_app_text(key, span), AccessConvention.Read, span),
+        sema_app_arg(sema_app_text(program.registration_graph.interner.names, ^check.tables_own, ^check.context, key, span), AccessConvention.Read, span),
         sema_app_arg(limit, AccessConvention.Read, span),
     }
-    value: sema_expr_check_declared_method(receiver, receiver_value, SEMA_APP_API, SEMA_APP_API, span, [Type]{}, [Type]{service}, registration, expected, check)
+    value: sema_expr_check_declared_method(^type_delta, tables, receiver, receiver_value, SEMA_APP_API, SEMA_APP_API, span, [TypeID]{}, [TypeID]{service}, registration, expected, program, environment, ^check)
     SemaMethodSpecialCheck{handled: true, value: value}
 }
 
 // A method of the app graph the compiler lowers: `.screen`, `.api`,
 // `.mount` of a service, `.cache<V>`, `.sitemap` and `.head`.
-sema_call_app_graph_method: fn(receiver: Expr, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_app_graph_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, type_args: [TypeID], args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if method == {
-        "screen" -> sema_call_app_screen(receiver_value, args, span, expected, check)
-        "api" -> sema_call_app_api(receiver, receiver_value, type_args, args, span, expected, check)
-        "mount" -> sema_call_http_mount(receiver, receiver_value, args, span, expected, check)
-        "cache" -> sema_call_app_cache(receiver, receiver_value, type_args, args, span, expected, check)
-        "sitemap" -> sema_call_app_sitemap(receiver, receiver_value, args, span, expected, check)
-        "head" -> sema_call_app_head(receiver, receiver_value, args, span, expected, check)
+        "screen" -> sema_call_app_screen(^type_delta, tables, receiver_value, args, span, expected, program, environment, ^check)
+        "api" -> sema_call_app_api(^type_delta, tables, receiver, receiver_value, type_args, args, span, expected, program, environment, ^check)
+        "mount" -> sema_call_http_mount(^type_delta, tables, receiver, receiver_value, args, span, expected, program, environment, ^check)
+        "cache" -> sema_call_app_cache(^type_delta, tables, receiver, receiver_value, type_args, args, span, expected, program, environment, ^check)
+        "sitemap" -> sema_call_app_sitemap(^type_delta, tables, receiver, receiver_value, args, span, expected, program, environment, ^check)
+        "head" -> sema_call_app_head(^type_delta, tables, receiver, receiver_value, args, span, expected, program, environment, ^check)
         else -> SemaMethodSpecialCheck{handled: false, value: None}
     }
 }
@@ -649,17 +764,17 @@ sema_call_app_graph_method: fn(receiver: Expr, receiver_value: TExpr, method: St
 // and `notify` to `alias.App.__notify(to, title, body, address)`, or to
 // `alias.App.__notify_here(title, body, address)` without `to:`, and `go`
 // opens it: `alias.App.__go<V>(key, fields, texts)`.
-sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_app_address: fn(type_delta: ^[InternerDelta], tables: ASTTables, member: String, alias: String, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     rejected: SemaDirectSpecialCheck{handled: true, value: None}
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     if type_args.len() != 0 {
         check.diagnostics.push(sema_call_not_generic_diagnostic(member, span))
         return rejected
     }
     // `notify` written without `to:` notifies this device.
-    here: member == "notify" && sema_app_notify_here(args)
+    here: member == "notify" && sema_app_notify_here(program.registration_graph.interner.names, args)
     // The parameters in order, the state last.
-    params: if here -> [String]{"title", "body", "open"} else if member == "notify" -> [String]{"to", "title", "body", "open"} else -> [String]{"view"}
+    params: if here { [String]{"title", "body", "open"} } else if member == "notify" { [String]{"to", "title", "body", "open"} } else { [String]{"view"} }
     shape: sema_app_address_shape(member, here)
     if args.len() != params.len() {
         check.diagnostics.push(sema_call_arity_diagnostic(member, params.len(), args.len(), false, span))
@@ -673,7 +788,7 @@ sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_a
             check.diagnostics.push(sema_error("E0104", argument.span, "`{alias}.{member}` can't spread its arguments", shape, "pass each argument"))
             return rejected
         }
-        slot: if argument.label == .Val(label) -> params.index_of(label.name) ?? -1 else -> sema_app_first_unpassed(params.len(), slots)
+        slot: if argument.label == .Val(label) { params.index_of(sema_name_text(program, check.context, label.name)) ?? -1 } else { sema_app_first_unpassed(params.len(), slots) }
         if slot < 0 || slots.contains(slot) {
             check.diagnostics.push(sema_error("E0104", argument.span, "this argument of `{alias}.{member}` names no parameter left to pass", shape, "pass each parameter once"))
             return rejected
@@ -681,10 +796,10 @@ sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_a
         slots.push(slot)
     }
     state_slot: params.len() - 1
-    sema_scope_enter(check.scopes, check.state, "address:{span.start}")
+    sema_scope_enter(^check.scopes, ^check.state, "address:{span.start}")
     ^body: [TStmt]{}
-    ^locals: [Expr?]{}
-    loop _ in params -> locals.push(None)
+    ^locals: [ExprNode?]{}
+    loop _ in params { locals.push(None) }
     ^view: Type?{None}
     ^view_span: span
     loop index in 0..<args.len() {
@@ -693,68 +808,78 @@ sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_a
         // A bare name is read where the address is made, with no local of
         // its own: a local would take a read parameter this function doesn't
         // own (E0120), and a name reads the same value each time.
-        if value == .Ident(name, name_span, _) {
+        if ast_over_expr_kind(tables, check.tables_own, value) == .Ident {
+            ident_view: ast_over_expr_ident(tables, check.tables_own, value)
+            name: ident_view.name
+            name_span: ident_view.span
             if slot == state_slot {
-                read: sema_check_expression(Expr.Ident{name: "{name}", span: name_span, id: AST_NODE_GENERATED}, None, check) ?? {
-                    sema_single_use_leave_scope(check)
+                read: sema_app_checked_name(^type_delta, tables, sema_name_text(program, check.context, name), name_span, program, environment, ^check) ?? {
+                    sema_linear_leave_scope(^check)
                     return rejected
                 }
-                view = Val(read.ty.move())
+                view = Val(types_syntax(program.registration_graph.interner, type_delta, read.ty.move()))
                 view_span = name_span
             }
             locals[slot] = Val(value)
-            next
+            skip
         }
         local: "__jet_app_{span.start}_{params[slot]}"
-        binding: ast_binding(local, args[index].span, false, value, None)
-        statement: sema_stmt_check_binding(binding, None, check) ?? {
-            sema_single_use_leave_scope(check)
+        binding: ast_binding(sema_intern_name(program, ^check.context, local), args[index].span, false, value, None)
+        statement: sema_stmt_check_binding(^type_delta, tables, binding, None, program, environment, ^check) ?? {
+            sema_linear_leave_scope(^check)
             return rejected
         }
         if slot == state_slot {
-            if statement == .Let(_, _, init, _, _, _) -> view = Val(init.ty.copy())  // copy: the statement keeps its value's type
-            view_span = expr_span(args[index].expr)
+            if statement == .Let(_, _, init, _) { view = Val(types_syntax(program.registration_graph.interner, type_delta, init.ty.copy())) }  // copy: the statement keeps its value's type
+            view_span = ast_over_expr_span(tables, check.tables_own, args[index].expr)
         }
         body.push(statement)
-        locals[slot] = Val(Expr.Ident{name: local, span: args[index].span, id: AST_NODE_GENERATED})
+        interned_name_793_0: sema_intern_name(program, ^check.context, local)
+        locals[slot] = Val(ast_add_expr_ident(^check.tables_own, interned_name_793_0, args[index].span, AST_NODE_GENERATED))
     }
     ty: view ?? {
-        sema_single_use_leave_scope(check)
+        sema_linear_leave_scope(^check)
         return rejected
     }
-    found: sema_app_state(graph, ty, check.environment.module_identity) ?? {
+    ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+    found: sema_app_state(^type_delta, graph, ty_id, environment.module_identity) ?? {
         check.diagnostics.push(sema_app_no_screen(type_name(ty), view_span))
-        sema_single_use_leave_scope(check)
+        sema_linear_leave_scope(^check)
         return rejected
     }
     opened: locals[state_slot] ?? panic("the state's argument was bound above")
-    ^names: [Expr]{}
-    texts: loop field in found.fields.move() -> {
-        names.push(sema_app_text(field, view_span))
-        read: Expr.Field{base: opened.copy(), member: field, span: view_span, id: AST_NODE_GENERATED}  // copy: each field reads the one bound state
-        sema_app_graph_call(alias, SEMA_APP_ADDRESS_ARG, [Type]{}, [CallArg]{sema_live_arg(read, view_span)}, view_span)
-    }
-    taken: if member == "go" -> SEMA_APP_GO else -> SEMA_APP_URL_OF
-    address: sema_app_graph_call(alias, taken, [Type]{ty}, [CallArg]{sema_live_arg(sema_app_text(found.key, view_span), view_span), sema_live_arg(sema_app_strings(names, view_span), view_span), sema_live_arg(sema_app_strings(texts, view_span), view_span)}, view_span)
+    ^names: [ExprNode]{}
+    texts: [loop field in found.fields.move() {
+        names.push(sema_app_text(program.registration_graph.interner.names, ^check.tables_own, ^check.context, field, view_span))
+        interned_name_808_0: sema_intern_name(program, ^check.context, field)
+        read: ast_add_expr_field(^check.tables_own, opened.copy(), interned_name_808_0, view_span, AST_NODE_GENERATED)  // copy: each field reads the one bound state
+        sema_app_graph_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, alias, SEMA_APP_ADDRESS_ARG, [TypeID]{}, [CallArg]{sema_live_arg(read, view_span)}, view_span, ^check)
+    }]
+    taken: if member == "go" { SEMA_APP_GO } else { SEMA_APP_URL_OF }
+    names_list: sema_app_strings(program.registration_graph.interner, ^type_delta, names, view_span, ^check)
+    texts_list: sema_app_strings(program.registration_graph.interner, ^type_delta, texts, view_span, ^check)
+    address_args: [CallArg]{sema_live_arg(sema_app_text(program.registration_graph.interner.names, ^check.tables_own, ^check.context, found.key, view_span), view_span), sema_live_arg(names_list, view_span), sema_live_arg(texts_list, view_span)}
+    ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+    address: sema_app_graph_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, alias, taken, [TypeID]{ty_id2}, address_args, view_span, ^check)
     lowered: if member == {
-        "notify" -> sema_app_notify_call(alias, locals, address, here, span)
-        "presence" -> sema_app_graph_call(alias, SEMA_APP_PRESENCE, [Type]{}, [CallArg]{sema_live_arg(address, span)}, span)
+        "notify" -> sema_app_notify_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, alias, locals, address, here, span, ^check)
+        "presence" -> sema_app_graph_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, alias, SEMA_APP_PRESENCE, [TypeID]{}, [CallArg]{sema_live_arg(address, span)}, span, ^check)
         else -> address
     }
-    checked: sema_check_expression(lowered, None, check) ?? {
-        sema_single_use_leave_scope(check)
+    checked: sema_check_expression(^type_delta, tables, lowered, type_none(), program, environment, ^check) ?? {
+        sema_linear_leave_scope(^check)
         return rejected
     }
     result_type: checked.ty.copy()  // copy: the block's value keeps its own type
     body.push(TStmt.ExprStmt{value: checked, span: span})
-    sema_single_use_leave_scope(check)
-    lowered_value: sema_tree_node(result_type, TExprKind.InlineBlock{body: body}, span)
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(lowered_value, expected, check.environment.*, check.program.*, check.diagnostics)}
+    sema_linear_leave_scope(^check)
+    lowered_value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.InlineBlock{body: body}, span)
+    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, lowered_value, expected, environment, program, ^check.diagnostics)}
 }
 
 // What the address call `member` does, for its argument diagnostics; `here`
 // for a `notify` without `to:`.
-sema_app_address_shape: fn(member: String, here: Bool) -> String Never! {
+sema_app_address_shape: fn(member: String, here: Bool) -> String {
     if here {
         return "`notify(title:, body:, open:)` shows a notification on this device that opens the state `open`"
     }
@@ -768,11 +893,11 @@ sema_app_address_shape: fn(member: String, here: Bool) -> String Never! {
 
 // Whether `notify` with `args` notifies this device: three arguments, none
 // of them labeled `to`.
-sema_app_notify_here: fn(args: [CallArg]) -> Bool Never! {
-    if args.len() != 3 -> return false
+sema_app_notify_here: fn(ast_names: NameTable, args: [CallArg]) -> Bool {
+    if args.len() != 3 { return false }
     loop argument in args {
         if argument.label == .Val(label) {
-            if label.name == "to" -> return false
+            if ast_name_is(ast_names, label.name, "to") { return false }
         }
     }
     true
@@ -782,9 +907,9 @@ sema_app_notify_here: fn(args: [CallArg]) -> Bool Never! {
 // open now when it is a `V`, `alias.App.__current<V>(key, fn(graph, fields)
 // { made })`, where `made` is the state made from the address's field texts
 // (`sema_app_state_made`).
-sema_call_app_current: fn(alias: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_app_current: fn(type_delta: ^[InternerDelta], tables: ASTTables, alias: String, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     rejected: SemaDirectSpecialCheck{handled: true, value: None}
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     if args.len() != 0 {
         check.diagnostics.push(sema_call_arity_diagnostic("current", 0, args.len(), false, span))
         return rejected
@@ -793,23 +918,25 @@ sema_call_app_current: fn(alias: String, args: [CallArg], type_args: [Type], spa
         check.diagnostics.push(sema_error("E0104", span, "`{alias}.current` names no state", "`current<V>()` gives the state of the screen open now when it is a `V`", "name the state: `{alias}.current<V>()`"))
         return rejected
     }
-    ty: sema_call_resolved_type(type_args[0], check.environment.*, check.program.*)
-    found: sema_app_state(graph, ty, check.environment.module_identity) ?? {
-        check.diagnostics.push(sema_app_no_screen(type_name(ty), span))
+    ty: sema_call_resolved_type(^type_delta, type_args[0], environment, program)
+    found: sema_app_state(^type_delta, graph, ty, environment.module_identity) ?? {
+        check.diagnostics.push(sema_app_no_screen(type_name(types_syntax(program.registration_graph.interner, type_delta, ty)), span))
         return rejected
     }
     graph_name: "__jet_app_graph_{span.start}"
     fields_name: "__jet_app_fields_{span.start}"
-    made: sema_app_state_made(sema_app_ident(graph_name, span), found, ty, fields_name, graph, span)
-    decode: sema_app_lambda([LambdaParam]{sema_app_lambda_param(graph_name, None, span), sema_app_lambda_param(fields_name, None, span)}, made, span)
-    lowered: sema_app_graph_call(alias, SEMA_APP_CURRENT, [Type]{ty}, [CallArg]{sema_live_arg(sema_app_text(found.key, span), span), sema_live_arg(decode, span)}, span)
-    SemaDirectSpecialCheck{handled: true, value: sema_check_expression(lowered, expected, check)}
+    graph_read: sema_app_ident(program.registration_graph.interner.names, ^check.tables_own, ^check.context, graph_name, span)
+    made: sema_app_state_made(^type_delta, graph_read, found, ty, fields_name, graph, span, ^check)
+    decode: sema_app_lambda([LambdaParam]{sema_app_lambda_param(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, graph_name, type_none(), span), sema_app_lambda_param(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, fields_name, type_none(), span)}, made, span, ^check)
+    current_args: [CallArg]{sema_live_arg(sema_app_text(program.registration_graph.interner.names, ^check.tables_own, ^check.context, found.key, span), span), sema_live_arg(decode, span)}
+    lowered: sema_app_graph_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, alias, SEMA_APP_CURRENT, [TypeID]{ty}, current_args, span, ^check)
+    SemaDirectSpecialCheck{handled: true, value: sema_check_expression(^type_delta, tables, lowered, expected, program, environment, ^check)}
 }
 
 // The first of `count` parameters no slot of `slots` passes, or -1.
-sema_app_first_unpassed: fn(count: Int, slots: [Int]) -> Int Never! {
+sema_app_first_unpassed: fn(count: Int, slots: [Int]) -> Int {
     loop slot in 0..<count {
-        if !slots.contains(slot) -> return slot
+        if !slots.contains(slot) { return slot }
     }
     -1
 }
@@ -817,21 +944,25 @@ sema_app_first_unpassed: fn(count: Int, slots: [Int]) -> Int Never! {
 // `alias.App.__notify(to, title, body, address)`, or with `here`
 // `alias.App.__notify_here(title, body, address)`: `locals` are the locals
 // `notify`'s arguments were bound to, in parameter order, the state last.
-sema_app_notify_call: fn(alias: String, locals: [Expr?], address: Expr, here: Bool, span: Span) -> Expr Never! {
+sema_app_notify_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, alias: String, locals: [ExprNode?], address: ExprNode, here: Bool, span: Span, check: ^SemaBodyCheck) -> ExprNode {
     ^sent: [CallArg]{}
     loop index in 0..<locals.len() - 1 {
         bound: locals[index] ?? panic("each argument was bound above")
         sent.push(sema_live_arg(bound, span))
     }
     sent.push(sema_live_arg(address, span))
-    sema_app_graph_call(alias, if here -> SEMA_APP_NOTIFY_HERE else -> SEMA_APP_NOTIFY, [Type]{}, sent, span)
+    sema_app_graph_call(type_table, type_delta, ast_names, alias, if here { SEMA_APP_NOTIFY_HERE } else { SEMA_APP_NOTIFY }, [TypeID]{}, sent, span, ^check)
 }
 
 // `alias.App.member<type_args>(args)`: a member of the app graph's type,
 // written as the parser writes `app.App.member(…)`.
-sema_app_graph_call: fn(alias: String, member: String, type_args: [Type], args: [CallArg], span: Span) -> Expr Never! {
-    owner: Expr.Field{base: Expr.Ident{name: alias, span: span, id: AST_NODE_GENERATED}, member: SEMA_APP_GRAPH, span: span, id: AST_NODE_GENERATED}
-    Expr.MethodCall{receiver: owner, method: member, method_span: span, owner_type_args: [Type]{}, type_args: type_args, args: args, id: AST_NODE_GENERATED}
+sema_app_graph_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, alias: String, member: ^^String, type_args: ^^[TypeID], args: ^^[CallArg], span: Span, check: ^SemaBodyCheck) -> ExprNode {
+    // copy: `alias` names the app import in each graph call of the lowering
+    alias_read: ast_add_expr_ident(^check.tables_own, sema_check_intern_name(ast_names, ^check.context, alias), span, AST_NODE_GENERATED)
+    owner: ast_add_expr_field(^check.tables_own, alias_read, sema_check_intern_name(ast_names, ^check.context, SEMA_APP_GRAPH), span, AST_NODE_GENERATED)
+    built: ast_add_expr_method_call(^check.tables_own, owner, sema_check_intern_name(ast_names, ^check.context, member), span, [Type]{}, [loop each_type in type_args { types_syntax(type_table, type_delta, each_type) }], args, AST_NODE_GENERATED)
+    sema_sync_own_names(^check)
+    built
 }
 
 // One `__screen`, `__url_of`, `__go` or `__current` call of a checked body:
@@ -860,7 +991,7 @@ SEMA_APP_ROUTE_NODES_PER_THREAD: 20000
 // are checked where a graph is built. The scan reads each function on its
 // own, so it runs on as many of `threads` as the bodies admit, its parts
 // joined in function order: the reports are the same for any thread count.
-sema_app_route_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], threads: CompilerThreads) -> [Diagnostic] {
+sema_app_route_diagnostics: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], threads: CompilerThreads) -> [Diagnostic] {
     app_index: loop index in 0..<graph.modules.len() {
         if module_is_core(graph.modules[index].module_identity) && graph.modules[index].module_name == SEMA_APP_MARKER_MODULE {
             break index
@@ -870,14 +1001,14 @@ sema_app_route_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGraph
     // `__current`.
     ^takes: [U32]{}
     loop member in ([String]{SEMA_APP_URL_OF, SEMA_APP_GO, SEMA_APP_CURRENT}) {
-        takes.push(sema_app_graph_member(graph.modules[app_index], member) ?? return [Diagnostic]{})
+        takes.push(sema_app_graph_member(graph.interner.names, graph.modules[app_index], member) ?? return [Diagnostic]{})
     }
-    screen: sema_app_graph_member(graph.modules[app_index], SEMA_APP_SCREEN) ?? return [Diagnostic]{}
+    screen: sema_app_graph_member(graph.interner.names, graph.modules[app_index], SEMA_APP_SCREEN) ?? return [Diagnostic]{}
     ^places: [SemaAppCallerPlace]{}
     ^weights: [Int]{}
     ^work: 0
     loop module_index in 0..<modules.len() {
-        if module_is_core(modules[module_index].module_identity) -> next
+        if module_is_core(modules[module_index].module_identity) { skip }
         loop function_index in 0..<modules[module_index].functions.len() {
             places.push(SemaAppCallerPlace{module_index: module_index, function_index: function_index})
             weight: 1 + modules[module_index].functions[function_index].tree.nodes.len()
@@ -886,8 +1017,8 @@ sema_app_route_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGraph
         }
     }
     workers: compiler_threads_admit(threads, places.len(), work, SEMA_APP_ROUTE_NODES_PER_THREAD, 0, 0)
-    bounds: if workers <= 1 -> [Int]{0, places.len()} else -> compiler_threads_partition(weights, workers)
-    scans: sema_app_route_scans(graph, modules, places, bounds, 0, takes, screen)
+    bounds: if workers <= 1 { [Int]{0, places.len()} } else { compiler_threads_partition(weights, workers) }
+    scans: sema_app_route_scans(^type_delta, graph, modules, places, bounds, 0, takes, screen)
     // The states the screens open, by key; a key interned before is a state
     // a second screen opens. Id 0 is the empty name, so one name is none.
     ^opened: name_table()
@@ -895,13 +1026,13 @@ sema_app_route_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGraph
     loop scan in scans {
         loop site in scan.screens {
             known: name_count(opened)
-            ^_: name_intern(opened, site.key)
+            ^_: name_intern(^opened, site.key)
             if name_count(opened) == known {
                 reports.push(SemaAppCallerReport{module_index: site.module_index, diagnostic: sema_app_screen_error("…", "`{site.name}` is the state of another screen of the graph too, and a state has one address", site.span)})
             }
         }
     }
-    if name_count(opened) == 1 -> return [Diagnostic]{}
+    if name_count(opened) == 1 { return [Diagnostic]{} }
     loop scan in scans {
         loop site in scan.addresses {
             if name_find(opened, site.key) == None {
@@ -913,46 +1044,48 @@ sema_app_route_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGraph
     loop report in reports.move() {
         start: diagnostics.len()
         diagnostics.push(report.diagnostic)
-        registration: sema_registration_module_index(graph, modules[report.module_index].module_identity) ?? next
-        sema_attach_diagnostic_source_locations(diagnostics, start, graph.modules[registration].source_segments)
+        registration: sema_registration_module_index(graph, modules[report.module_index].module_identity) ?? skip
+        sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[registration].source_segments)
     }
     diagnostics
 }
 
 // The scans of the parts from bounds `at` on, each but the last on a task of
 // its own, in part order.
-sema_app_route_scans: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], places: [SemaAppCallerPlace], bounds: [Int], at: Int, takes: [U32], screen: U32) -> [SemaAppRouteScan] Never! {
+sema_app_route_scans: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], places: [SemaAppCallerPlace], bounds: [Int], at: Int, takes: [U32], screen: U32) -> [SemaAppRouteScan] {
     ^done: [SemaAppRouteScan]{}
-    if at + 1 >= bounds.len() -> return done
+    if at + 1 >= bounds.len() { return done }
     from: bounds[at]
     to: bounds[at + 1]
     if at + 2 == bounds.len() {
         done.push(sema_app_route_scan(graph, modules, places, from, to, takes, screen))
         return done
     }
-    task.group sema_app_route_scan_threads {
-        head: task sema_app_route_scan(graph, modules, places, from, to, takes, screen)
-        rest: sema_app_route_scans(graph, modules, places, bounds, at + 1, takes, screen)
+    sema_app_route_scan_threads: #Task(.Group) {
+        head: #Task sema_app_route_scan(graph, modules, places, from, to, takes, screen)
+        rest: sema_app_route_scans(^type_delta, graph, modules, places, bounds, at + 1, takes, screen)
         done.push(compiler_threads_joined(head))
-        loop part in rest.move() -> done.push(part)
+        loop part in rest.move() { done.push(part) }
     }
     done
 }
 
 // The `__screen` calls of functions `from..<to` of `places`, and their calls
 // of `takes`, the members that take a state's address.
-sema_app_route_scan: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], places: [SemaAppCallerPlace], from: Int, to: Int, takes: [U32], screen: U32) -> SemaAppRouteScan Never! {
+sema_app_route_scan: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], places: [SemaAppCallerPlace], from: Int, to: Int, takes: [U32], screen: U32) -> SemaAppRouteScan {
+    ^type_delta: [InternerDelta]{}
     ^scan: SemaAppRouteScan{screens: [SemaAppRouteSite]{}, addresses: [SemaAppRouteSite]{}}
     loop index in from..<to {
         place: places[index]
         function: modules[place.module_index].functions[place.function_index]
         loop node in function.tree.nodes {
-            callee: sema_app_caller_callee(graph, function, node.kind) ?? next
-            if callee != screen && !takes.contains(callee) -> next
-            ty: sema_app_route_state_type(node.kind) ?? next
-            found: sema_app_state(graph, ty, modules[place.module_index].module_identity) ?? next
+            callee: sema_app_caller_callee(graph, function, node.kind) ?? skip
+            if callee != screen && !takes.contains(callee) { skip }
+            ty: sema_app_route_state_type(node.kind)
+            if type_is_none(ty) { skip }
+            found: sema_app_state(^type_delta, graph, ty, modules[place.module_index].module_identity) ?? skip
             site: SemaAppRouteSite{key: found.key, name: found.name, span: node.span, module_index: place.module_index}
-            if callee == screen -> scan.screens.push(site) else -> scan.addresses.push(site)
+            if callee == screen { scan.screens.push(site) } else { scan.addresses.push(site) }
         }
     }
     scan
@@ -960,25 +1093,25 @@ sema_app_route_scan: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleR
 
 // The state type a `__screen<V>` call or a call that takes its address
 // names: its one type argument.
-sema_app_route_state_type: fn(kind: NodeKind) -> Type? Never! {
-    if kind == .Call(_, type_args, _) -> return sema_app_route_one_type(type_args)
-    if kind == .MethodCall(_, _, type_args, _) -> return sema_app_route_one_type(type_args)
-    if kind == .StaticCall(_, _, _, type_args, _) -> return sema_app_route_one_type(type_args)
-    None
+sema_app_route_state_type: fn(kind: NodeKind) -> TypeID {
+    if kind == .Call(_, type_args, _) { return sema_app_route_one_type(type_args) }
+    if kind == .MethodCall(_, _, type_args, _) { return sema_app_route_one_type(type_args) }
+    if kind == .StaticCall(_, _, _, type_args, _) { return sema_app_route_one_type(type_args) }
+    type_none()
 }
 
-sema_app_route_one_type: fn(type_args: [Type]) -> Type? Never! {
-    if type_args.len() != 1 -> return None
-    Val(type_args[0].copy())
+sema_app_route_one_type: fn(type_args: [TypeID]) -> TypeID {
+    if type_args.len() != 1 { return type_none() }
+    TypeID{id: type_args[0].id}
 }
 
 // The run-wide symbol of the member `name` of `App` in the app module
 // `module_row`.
-sema_app_graph_member: fn(module_row: SemaRegistrationModule, name: String) -> U32? Never! {
+sema_app_graph_member: fn(ast_names: NameTable, module_row: SemaRegistrationModule, name: String) -> U32? {
     loop nominal in module_row.nominals {
-        if nominal.symbol.name != SEMA_APP_GRAPH -> next
+        if nominal.symbol.name != SEMA_APP_GRAPH { skip }
         loop method in nominal.methods {
-            if method.declaration.name == name -> return Val(method.symbol.id.id)
+            if ast_name_text(ast_names, method.declaration.name) == name { return Val(method.symbol.id.id) }
         }
     }
     None
@@ -986,177 +1119,199 @@ sema_app_graph_member: fn(module_row: SemaRegistrationModule, name: String) -> U
 
 // ---- web.form elaboration -----------------------------------------------
 
-sema_call_http_core_unwrap_result: fn(value: TExpr, payload: Type, message: String, span: Span, check: SemaBodyCheck) -> TExpr Never! {
-    ^text: sema_call_http_core_string(message, span)
-    sema_tree_node(payload, TExprKind.OrFallback{value: value, fallback: TOrFallback.Panic{message: text, location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, span)}, ambient_err: None}, span)
+sema_call_http_core_unwrap_result: fn(value: TExpr, payload: TypeID, message: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TExpr {
+    text: sema_call_http_core_string(program.registration_graph.interner, [InternerDelta]{}, message, span)
+    sema_tree_node(program.registration_graph.interner, [InternerDelta]{}, payload, TExprKind.OrFallback{value: value.copy(), fallback: TOrFallback.Panic{message: text, location: sema_expression_panic_location(environment, program, check.scopes, span)}, ambient_err: None}, span)
 }
 
-sema_call_http_form_text: fn(value: String, span: Span) -> Expr Never! {
-    Expr.Str{parts: [StrPart]{StrPart.Lit{text: value}}, span: span, id: AST_NODE_GENERATED}
+sema_call_http_form_text: fn(ast_names: NameTable, tables: ^ASTTables, context: ^SemaCheckContext, value: String, span: Span) -> ExprNode {
+    ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: sema_check_intern_name(ast_names, ^context, value)}}, span, AST_NODE_GENERATED)
 }
 
-sema_call_http_form_enum: fn(type_name: String, variant: String, span: Span) -> Expr Never! {
-    Expr.EnumLit{type_name: type_name, variant: variant, variant_span: Val(span), args: [EnumLitArg]{}, leading_dot: false, span: span, id: AST_NODE_GENERATED}
+sema_call_http_form_enum: fn(ast_names: NameTable, tables: ^ASTTables, context: ^SemaCheckContext, type_name_value: String, variant: String, span: Span) -> ExprNode {
+    tn_id: sema_check_intern_name(ast_names, ^context, "{type_name_value}")
+    v_id: sema_check_intern_name(ast_names, ^context, "{variant}")
+    ast_add_expr_enum_lit(^tables, tn_id, v_id, Val(span), [EnumLitArg]{}, false, span, AST_NODE_GENERATED)
 }
 
-sema_call_http_core_form_descriptor: fn(field: Field, value_variant: String, control_variant: String) -> Expr Never! {
+sema_call_http_core_form_descriptor: fn(ast_names: NameTable, tables: ^ASTTables, context: ^SemaCheckContext, field: Field, value_variant: String, control_variant: String) -> ExprNode {
     field_span: field.name_span
-    Expr.StructLit{
-        type_name: "WebFormFieldSpec",
-        type_args: [Type]{},
-        import_ns: None,
-        as_trait: None,
-        fields: [ExprField]{
-            {name: "name", name_span: field_span, value: sema_call_http_form_text(field.name, field_span)},
-            {name: "value_type", name_span: field_span, value: sema_call_http_form_enum("WebFormValueType", value_variant, field_span)},
-            {name: "required", name_span: field_span, value: Expr.Bool{value: true, span: field_span, id: AST_NODE_GENERATED}},
-            {name: "default", name_span: field_span, value: Expr.Absent{span: field_span, id: AST_NODE_GENERATED}},
-            {name: "label", name_span: field_span, value: sema_call_http_form_text(field.name, field_span)},
-            {name: "control", name_span: field_span, value: sema_call_http_form_enum("WebFormControl", control_variant, field_span)},
-            {name: "group", name_span: field_span, value: Expr.Absent{span: field_span, id: AST_NODE_GENERATED}},
-            {name: "wire_name", name_span: field_span, value: sema_call_http_form_text(field.name, field_span)},
-        },
-        inferred: false,
-        span: field_span,
-        id: AST_NODE_GENERATED,
-    }
+    name_text: sema_call_http_form_text(ast_names, ^tables, ^context, sema_check_name_text(ast_names, context, field.name), field_span)
+    value_type: sema_call_http_form_enum(ast_names, ^tables, ^context, "WebFormValueType", value_variant, field_span)
+    required: ast_add_expr_bool(^tables, true, field_span, AST_NODE_GENERATED)
+    default_value: ast_add_expr_absent(^tables, field_span, AST_NODE_GENERATED)
+    label_text: sema_call_http_form_text(ast_names, ^tables, ^context, sema_check_name_text(ast_names, context, field.name), field_span)
+    control: sema_call_http_form_enum(ast_names, ^tables, ^context, "WebFormControl", control_variant, field_span)
+    group: ast_add_expr_absent(^tables, field_span, AST_NODE_GENERATED)
+    wire_text: sema_call_http_form_text(ast_names, ^tables, ^context, sema_check_name_text(ast_names, context, field.name), field_span)
+    built: ast_add_expr_struct_lit(^tables, sema_check_intern_name(ast_names, ^context, "WebFormFieldSpec"), [Type]{}, name_empty(), name_empty(), [ExprField]{
+            {name: Name{id: U32{239}}, name_span: field_span, value: name_text},
+            {name: sema_check_intern_name(ast_names, ^context, "value_type"), name_span: field_span, value: value_type},
+            {name: sema_check_intern_name(ast_names, ^context, "required"), name_span: field_span, value: required},
+            {name: sema_check_intern_name(ast_names, ^context, "default"), name_span: field_span, value: default_value},
+            {name: sema_check_intern_name(ast_names, ^context, "label"), name_span: field_span, value: label_text},
+            {name: sema_check_intern_name(ast_names, ^context, "control"), name_span: field_span, value: control},
+            {name: sema_check_intern_name(ast_names, ^context, "group"), name_span: field_span, value: group},
+            {name: sema_check_intern_name(ast_names, ^context, "wire_name"), name_span: field_span, value: wire_text},
+        }, false, field_span, AST_NODE_GENERATED)
+    sema_sync_own_names_from_context(^tables, context)
+    built
 }
 
 // `web.form(Model, action: submit)` derives field descriptors from the
 // `#Web.Form` model struct and lowers into `core.web.forms.input` and
 // `core.web.forms.typed<Model>`. Core's `#Web.Form` marker hears the call
 // first and rejects an action that does not take the model.
-sema_call_try_web_form: fn(module_name: String, member: String, alias: String, alias_span: Span, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_try_web_form: fn(type_delta: ^[InternerDelta], tables: ASTTables, module_name: String, member: String, alias: String, alias_span: Span, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if module_name != SEMA_WEB_MARKER_MODULE || member != "form" {
         return SemaDirectSpecialCheck{handled: false, value: None}
     }
-    imported: sema_call_core_import_target(check.environment.*, check.program.*, alias) ?? return SemaDirectSpecialCheck{handled: false, value: None}
-    if !sema_call_core_record_import_reference(check, imported, alias_span) {
+    imported: sema_call_core_import_target(environment, program, alias) ?? return SemaDirectSpecialCheck{handled: false, value: None}
+    if !sema_call_core_record_import_reference(program, environment, ^check, imported, alias_span) {
         return SemaDirectSpecialCheck{handled: false, value: None}
     }
     ^rules: [SemaCallRule]{}
-    ^action_index: 1
-    if args.len() == 2 && args[0].label == .Val(label) && label.name == "action" -> action_index = 0
+    action_index: if args.len() == 2 && args[0].label == .Val(label) && label.name == Name{id: U32{293}} { 0 } else { 1 }
     model_index: 1 - action_index
-    ^model: Type.Named{name: ""}
-    graph: check.program.registration_graph
-    if sema_call_rules_heard_here(check.scopes) && args.len() == 2 && args[model_index].expr == .Ident(name, _, _) {
-        model = Type.Named{name: name}
-        rules = sema_call_rules_of_type(graph, model, check.environment.module_row)
+    ^model: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: ""})
+    graph: program.registration_graph
+    if sema_call_rules_heard_here(check.scopes) && args.len() == 2 && ast_over_expr_kind(tables, check.tables_own, args[model_index].expr) == .Ident {
+        model = types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: sema_name_text(program, check.context, ast_over_expr_ident(tables, check.tables_own, args[model_index].expr).name)})
+        rules = sema_call_rules_of_type(^type_delta, graph, model, environment.module_row)
     }
-    if rules.len() == 0 -> return sema_call_http_web_form(args, type_args, span, expected, check)
-    hearing: sema_call_rules_hear(rules, None, member, span, [CallArg]{args[action_index]}, [Type]{}, None, Val(model), None, args[model_index].span, None, "", check.scopes.current, check)
-    if hearing.rejected -> return SemaDirectSpecialCheck{handled: true, value: None}
-    if !hearing.staged -> return sema_call_http_web_form(args, type_args, span, expected, check)
+    if rules.len() == 0 { return sema_call_http_web_form(^type_delta, tables, args, type_args, span, expected, program, environment, ^check) }
+    hearing: sema_call_rules_hear(^type_delta, tables, rules, None, member, span, [CallArg]{args[action_index].copy()}, [TypeID]{}, [TypeID]{}, None, model, None, args[model_index].span, None, "", check.scopes.current, program, environment, ^check)
+    if hearing.rejected { return SemaDirectSpecialCheck{handled: true, value: None} }
+    if !hearing.staged { return sema_call_http_web_form(^type_delta, tables, args, type_args, span, expected, program, environment, ^check) }
     ^held: [Diagnostic]{}
-    sema_body_check_swap_diagnostics(check, held)
-    checked: sema_call_http_web_form(args, type_args, span, expected, check)
-    sema_body_check_swap_diagnostics(check, held)
-    if sema_call_rules_hold(hearing, held, check) {
+    sema_body_check_swap_diagnostics(^check, ^held)
+    checked: sema_call_http_web_form(^type_delta, tables, args, type_args, span, expected, program, environment, ^check)
+    sema_body_check_swap_diagnostics(^check, ^held)
+    if sema_call_rules_hold(hearing, held, ^check) {
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     checked
 }
 
-sema_call_http_web_form: fn(args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck Never! {
-    if !sema_call_core_check_type_args(SEMA_WEB_MARKER_MODULE, "form", 0, false, type_args, span, check.diagnostics) {
+sema_call_http_web_form: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+    if !sema_call_core_check_type_args(SEMA_WEB_MARKER_MODULE, "form", 0, false, type_args, span, ^check.diagnostics) {
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     if args.len() != 2 {
         check.diagnostics.push(sema_call_arity_diagnostic("form", 2, args.len(), false, span))
-        loop argument in args -> ^_: sema_check_expression(argument.expr, None, check)
+        loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     ^action_index: 1
-    if args[0].label == .Val(label) && label.name == "action" -> action_index = 0
-    if args[1].label == .Val(label) && label.name == "action" -> action_index = 1
-    ^model_index: if action_index == 0 -> 1 else -> 0
-    model_name: if args[model_index].expr == {
-        .Ident(name, _, _) -> name
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
+    if args[0].label == .Val(label) && label.name == Name{id: U32{293}} { action_index = 0 }
+    if args[1].label == .Val(label) && label.name == Name{id: U32{293}} { action_index = 1 }
+    model_index: if action_index == 0 { 1 } else { 0 }
+    model_name: if ast_over_expr_kind(tables, check.tables_own, args[model_index].expr) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, check.tables_own, args[model_index].expr)
+            name: ident_view.name
+            name
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
             check.diagnostics.push(sema_error("E2474", args[model_index].span, "web.form needs a named model type", "the form field set is derived from one declared struct, so a runtime value cannot provide its schema", "pass the struct name as the first argument: `web.form(Checkout, action: submit)`"))
-            loop argument in args -> ^_: sema_check_expression(argument.expr, None, check)
+            loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
             return SemaDirectSpecialCheck{handled: true, value: None}
         }
     }
-    definition: sema_http_route_find_struct(check, Type.Named{name: model_name}, check.environment.module_identity) ?? {
-        check.diagnostics.push(sema_error("E2474", args[model_index].span, "web.form model `{model_name}` is not a declared struct", "the form field set must come from the model's declared fields", "declare `{model_name}: struct {{ ... }}` before constructing the form"))
+    named_id2: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: sema_name_text(program, check.context, model_name)})
+    definition: sema_http_route_find_struct(^type_delta, program, environment, check, named_id2, environment.module_identity) ?? {
+        check.diagnostics.push(sema_error("E2474", args[model_index].span, "web.form model `{sema_name_text(program, check.context, model_name)}` is not a declared struct", "the form field set must come from the model's declared fields", "declare `{sema_name_text(program, check.context, model_name)}: struct {{ ... }}` before constructing the form"))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    if !sema_web_type_marked(Type.Named{name: model_name}, SEMA_WEB_MARKER_FORM, check.environment.*, check.program.*) {
-        check.diagnostics.push(sema_error("E2474", args[model_index].span, "the web.form model `{model_name}` is not marked `#Web.Form`", "a form derives its fields only from a model struct the web module's `#Form` marks", "mark the model: `#Web.Form {model_name}: struct {{ ... }}`"))
+    named_id3: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: sema_name_text(program, check.context, model_name)})
+    if !sema_web_type_marked(^type_delta, named_id3, SEMA_WEB_MARKER_FORM, environment, program) {
+        check.diagnostics.push(sema_error("E2474", args[model_index].span, "the web.form model `{sema_name_text(program, check.context, model_name)}` is not marked `#Web.Form`", "a form derives its fields only from a model struct the web module's `#Form` marks", "mark the model: `#Web.Form {sema_name_text(program, check.context, model_name)}: struct {{ ... }}`"))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    graph: check.program.registration_graph
-    model_row: sema_type_resolve_nominal_row(graph, Type.Named{name: model_name}, check.environment.module_identity) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    ^model_module_identity: graph.modules[model_row.module_index].module_identity
-    action_name: if args[action_index].expr == {
-        .Ident(name, _, _) -> name
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
-            check.diagnostics.push(sema_error("E2474", args[action_index].span, "web.form action must be a named function", "the action is registered through the existing typed server-function boundary", "pass a named action function: `web.form({model_name}, action: submit)`"))
+    graph: program.registration_graph
+    named_id4: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: sema_name_text(program, check.context, model_name)})
+    model_row: sema_type_resolve_nominal_row(^type_delta, graph, named_id4, environment.module_identity) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    model_module_identity: graph.modules[model_row.module_index].module_identity
+    action_name: if ast_over_expr_kind(tables, check.tables_own, args[action_index].expr) == {
+        .Ident -> {
+            ident_view: ast_over_expr_ident(tables, check.tables_own, args[action_index].expr)
+            name: ident_view.name
+            name
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
+            check.diagnostics.push(sema_error("E2474", args[action_index].span, "web.form action must be a named function", "the action is registered through the existing typed server-function boundary", "pass a named action function: `web.form({sema_name_text(program, check.context, model_name)}, action: submit)`"))
             return SemaDirectSpecialCheck{handled: true, value: None}
         }
     }
-    action_binding: sema_scope_resolve_index(check.scopes, action_name) ?? {
-        check.diagnostics.push(sema_error("E2474", args[action_index].span, "form action `{action_name}` does not accept `{model_name}`", "the form derives its fields from the model and the one server-function action must receive that exact input type", "change `{action_name}` to accept `{model_name}` as its only parameter"))
+    action_binding: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, action_name)) ?? {
+        check.diagnostics.push(sema_error("E2474", args[action_index].span, "form action `{sema_name_text(program, check.context, action_name)}` does not accept `{sema_name_text(program, check.context, model_name)}`", "the form derives its fields from the model and the one server-function action must receive that exact input type", "change `{sema_name_text(program, check.context, action_name)}` to accept `{sema_name_text(program, check.context, model_name)}` as its only parameter"))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    ^action_symbol: check.scopes.bindings[action_binding].symbol
+    action_symbol: check.scopes.bindings[action_binding].symbol
     if action_symbol.kind != SymbolKind.Function {
-        check.diagnostics.push(sema_error("E2474", args[action_index].span, "web.form action must be a named function", "the action is registered through the existing typed server-function boundary", "pass a named action function: `web.form({model_name}, action: submit)`"))
+        check.diagnostics.push(sema_error("E2474", args[action_index].span, "web.form action must be a named function", "the action is registered through the existing typed server-function boundary", "pass a named action function: `web.form({sema_name_text(program, check.context, model_name)}, action: submit)`"))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    if sema_http_route_find_function(check, action_name) == None {
-        check.diagnostics.push(sema_error("E2474", args[action_index].span, "form action `{action_name}` does not accept `{model_name}`", "the form derives its fields from the model and the one server-function action must receive that exact input type", "change `{action_name}` to accept `{model_name}` as its only parameter"))
+    if sema_http_route_find_function(program, environment, check, sema_name_text(program, check.context, action_name)) == None {
+        check.diagnostics.push(sema_error("E2474", args[action_index].span, "form action `{sema_name_text(program, check.context, action_name)}` does not accept `{sema_name_text(program, check.context, model_name)}`", "the form derives its fields from the model and the one server-function action must receive that exact input type", "change `{sema_name_text(program, check.context, action_name)}` to accept `{sema_name_text(program, check.context, model_name)}` as its only parameter"))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
 
     ^descriptor_values: [TExpr]{}
     ^valid: true
     loop field in definition.fields {
-        if field.computed != None -> next
+        if field.computed != None { skip }
         ^value_variant: ""
         ^control_variant: ""
-        ^field_type: sema_type_resolve_declared(graph, field.ty, model_module_identity)
+        ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, field.ty)
+        field_type: sema_type_resolve_declared(^type_delta, graph, ty_id, model_module_identity)
         if {
-            field_type == Type.String -> {
+            field_type == TYPE_ID_STRING -> {
                 value_variant = "String"
                 control_variant = "Text"
             }
-            field_type == Type.Int -> {
+            field_type == TYPE_ID_INT -> {
                 value_variant = "Int"
                 control_variant = "Number"
             }
-            field_type == Type.Bool -> {
+            field_type == TYPE_ID_BOOL -> {
                 value_variant = "Bool"
                 control_variant = "Checkbox"
             }
-            field_type == Type.Float -> {
+            field_type == TYPE_ID_FLOAT -> {
                 value_variant = "Float"
                 control_variant = "Number"
             }
             else -> {
-                check.diagnostics.push(sema_error("E2474", field.name_span, "form field `{field.name}` on `{model_name}` has unsupported type `{type_name(field_type)}`", "web forms decode scalar controls into the declared model fields without a second coercion policy", "change `{field.name}` to `String`, `Int`, `Bool`, or `Float`"))
+                check.diagnostics.push(sema_error("E2474", field.name_span, "form field `{sema_name_text(program, check.context, field.name)}` on `{sema_name_text(program, check.context, model_name)}` has unsupported type `{type_name(types_syntax(program.registration_graph.interner, type_delta, field_type))}`", "web forms decode scalar controls into the declared model fields without a second coercion policy", "change `{sema_name_text(program, check.context, field.name)}` to `String`, `Int`, `Bool`, or `Float`"))
                 valid = false
-                next
+                skip
             }
         }
-        ^descriptor: sema_call_http_core_form_descriptor(field, value_variant, control_variant)
-        descriptor_value: sema_check_expression(descriptor, Val(Type.Named{name: "WebFormFieldSpec"}), check) ?? {
+        // The descriptor is made of fresh nodes only, so it is built in the
+        // check's own tables (SemaBodyCheck `tables_own`) and checked there.
+        descriptor: sema_call_http_core_form_descriptor(program.registration_graph.interner.names, ^check.tables_own, ^check.context, field, value_variant, control_variant)
+        named_id6: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_WEB_FORM_FIELD_SPEC})
+        descriptor_checked: sema_check_expression(^type_delta, tables, descriptor, named_id6, program, environment, ^check)
+        descriptor_value: descriptor_checked ?? {
             valid = false
-            next
+            skip
         }
         descriptor_values.push(descriptor_value)
     }
-    if !valid -> return SemaDirectSpecialCheck{handled: true, value: None}
+    if !valid { return SemaDirectSpecialCheck{handled: true, value: None} }
 
-    ^input_values: [TExpr]{sema_call_http_core_string(model_name, span), sema_tree_node(Type.List{element: Type.Named{name: "WebFormFieldSpec"}}, TExprKind.ListLit{values: descriptor_values}, span)}
-    input_call: sema_call_core_source_declared("core.web.forms", "input", [Type]{}, input_values, span, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    ^input: sema_call_http_core_unwrap_result(input_call, Type.Named{name: "WebFormInput"}, "web.form could not construct its derived input", span, check)
+    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_WEB_FORM_FIELD_SPEC})
+    input_values: [TExpr]{sema_call_http_core_string(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, model_name), span), sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: named_id}), TExprKind.ListLit{values: descriptor_values}, span)}
+    input_call: sema_call_core_source_declared(^type_delta, "core.web.forms", "input", [TypeID]{}, input_values, span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    input: sema_call_http_core_unwrap_result(input_call, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_WEB_FORM_INPUT}), "web.form could not construct its derived input", span, program, environment, check)
 
-    model_args: [Type]{sema_expr_expected_type(Type.Named{name: model_name}, check.environment.*, check.program.*)}
-    typed_call: sema_call_core_source_declared("core.web.forms", "typed", model_args, [TExpr]{input, sema_call_http_core_string(action_name, span)}, span, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    form_type: Type.Apply{name: sema_core_source_type_name(check.program.*, "core.web.forms", "WebFormTyped"), args: model_args}
-    ^result: sema_call_http_core_unwrap_result(typed_call, form_type, "web.form could not register its typed action", span, check)
-    return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(result, expected, check.environment.*, check.program.*, check.diagnostics)}
+    named_id5: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: sema_name_text(program, check.context, model_name)})
+    model_args: [Type]{types_syntax(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, named_id5, environment, program))}
+    model_args_id: [loop each_type in model_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
+    typed_call: sema_call_core_source_declared(^type_delta, "core.web.forms", "typed", model_args_id, [TExpr]{input, sema_call_http_core_string(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, action_name), span)}, span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    model_args_id2: [loop each_type in model_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
+    form_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: sema_core_source_type_name(program, "core.web.forms", "WebFormTyped"), args: model_args_id2})
+    result: sema_call_http_core_unwrap_result(typed_call, form_type, "web.form could not register its typed action", span, program, environment, check)
+    return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, result, expected, environment, program, ^check.diagnostics)}
 }

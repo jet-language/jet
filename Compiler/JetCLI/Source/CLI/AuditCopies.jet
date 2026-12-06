@@ -4,7 +4,10 @@
 // rule, the same one `jet fmt --explicit-copies` writes: with `#Policy(copies:
 // .Explicit)` laid over each module of the entry's source root, each implicit
 // copy is a diagnostic with a Safe `.copy()` edit, and the diagnostic's span is
-// the copied expression. Nothing is written.
+// the copied expression. An entry in a workspace member audits every root of
+// that workspace its compile loads, so one audit of a member lists the
+// workspace's sites (#7041 c2: `jet audit copies Compiler/JetCLI/run.jet` is
+// the compiler's site list). Nothing is written.
 use {
     cli_files: core.files
     jet_driver.[
@@ -30,11 +33,12 @@ JetCLICopySite: struct {
     end: Int,
 }
 
-// The entry-based `jet audit` subjects.
+// The entry-based `jet audit` subjects: implicit copies, foreign code, and
+// stores that grow without a bound (AuditRetention.jet).
 JetCLIAuditSubject: enum {
     Copies,
     Foreign,
-    Writes,
+    Retention,
 }
 
 // The modules of the entry's source root once it checks clean, or the report
@@ -44,22 +48,20 @@ JetCLIAuditModules: struct {
     refusal: JetDriverVerbOutput?,
 }
 
-// `"audit"`: `copies [file]` and a `.jet` argument audit copies; `writes
-// [file]` audits the calls that change or take a named value (AuditWrites.jet);
-// `foreign [file]` audits foreign code. `words` is the argv after the subject
+// `"audit"`: `copies [file]` and a `.jet` argument audit copies;
+// `foreign [file]` audits foreign code; `retention [file]` lists the stores
+// that grow without a bound. `words` is the argv after the subject
 // (flags included); the target is its first non-flag word, else the project
 // around the working directory, and a directory resolves to its stock entry as
 // `jet lint` resolves one.
-jet_cli_audit_entry_plan: fn(subject: JetCLIAuditSubject, words: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan Never! {
-    ^target: ""
-    loop word in words {
-        if target == "" && !word.starts_with("-") -> target = word
-    }
+jet_cli_audit_entry_plan: fn(subject: ^^JetCLIAuditSubject, words: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan {
+    operands: jet_cli_operands(words)
+    ^target: if operands.len() > 0 { operands[0].copy() } else { "" }  // copy: the operand list keeps its word.
     if target == "" {
-        cwd: cli_files.cwd() ?? "."
+        cwd: cli_files.cwd() !! "."
         target = jet_cli_manifest_root(cwd) ?? cwd
     }
-    ^file: target
+    ^file: target.copy()
     ^notice: ""
     if cli_files.is_dir(target) {
         if jet_cli_resolve_source_path("audit", target, color, [String]{}) == {
@@ -70,23 +72,17 @@ jet_cli_audit_entry_plan: fn(subject: JetCLIAuditSubject, words: [String], color
             .Refused(plan) -> return plan
         }
     }
-    source: cli_files.read(file) ?? return jet_cli_report_done(notice, "E2105", "can't find the file `{file}`", jet_cli_why("E2105"), "check the spelling, or run jet from the folder that contains it", color, JET_DRIVER_EXIT_USER_ERROR)
-    if subject == .Foreign {
-        return JetCLIPlan.AuditForeign{file: file, source: source, color: color, json: json, notice: notice}
-    }
-    if subject == .Writes {
-        return JetCLIPlan.AuditWrites{file: file, source: source, color: color, json: json, notice: notice}
-    }
-    JetCLIPlan.AuditCopies{file: file, source: source, color: color, json: json, notice: notice}
+    source: cli_files.read(file) !! return jet_cli_report_done(notice, "E2105", "can't find the file `{file}`", jet_cli_why("E2105"), "check the spelling, or run jet from the folder that contains it", color, JET_DRIVER_EXIT_USER_ERROR)
+    JetCLIPlan.AuditEntry{subject: subject, file: file, source: source, color: color, json: json, notice: notice}
 }
 
-jet_cli_audit_copies: fn(file: String, source: String, color: Bool, json: Bool) -> JetDriverVerbOutput {
-    entry: jet_cli_audit_entry_modules(file, source, color, json)
-    if entry.refusal == .Val(refusal) -> return refusal
-    ^sites: jet_cli_audit_copy_sites(file, entry.modules, color)
+jet_cli_audit_copies: fn(file: String, source: String, color: Bool, json: Bool) -> JetDriverVerbOutput Err! {
+    entry: jet_cli_audit_entry_modules(file, source, color, json)!
+    if entry.refusal == .Val(refusal) { return refusal }
+    ^sites: jet_cli_audit_copy_sites(file, entry.modules, color)!
     sites.sort_by(fn(left: JetCLICopySite, right: JetCLICopySite) { (left.path <=> right.path).then(left.start <=> right.start) })
     if json {
-        rows: loop site in sites -> jet_cli_status_object(
+        rows: [loop site in sites { jet_cli_status_object(
             [JetCLIStatusField]{
                 jet_cli_status_field("path", jet_cli_status_text(site.path)),
                 jet_cli_status_field("line", jet_cli_status_int(site.line)),
@@ -95,7 +91,7 @@ jet_cli_audit_copies: fn(file: String, source: String, color: Bool, json: Bool) 
                 jet_cli_status_field("size", jet_cli_status_text("dynamic")),
                 jet_cli_status_field("kind", jet_cli_status_text("implicit")),
             },
-        )
+        ) }]
         return JetDriverVerbOutput{stdout: "{jet_cli_status_render("audit.copies", true, [JetCLIStatusField]{jet_cli_status_field("copies", jet_cli_status_array(rows))})}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
     ^lines: "Implicit read-view copies: {sites.len()}\n"
@@ -105,26 +101,29 @@ jet_cli_audit_copies: fn(file: String, source: String, color: Bool, json: Bool) 
     JetDriverVerbOutput{stdout: lines, stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 
-// The first compile: the entry must check clean, and its source root's
-// ordinary `.jet` modules are the ones the audit lays its policy over.
-jet_cli_audit_entry_modules: fn(file: String, source: String, color: Bool, json: Bool) -> JetCLIAuditModules {
+// The first compile: the entry must check clean, and the ordinary `.jet`
+// modules of its source root, and of every other root the compile loads from
+// the directory of the workspace that lists the entry's root, are the ones the
+// audit lays its policy over.
+jet_cli_audit_entry_modules: fn(file: String, source: String, color: Bool, json: Bool) -> JetCLIAuditModules Err! {
     ^modules: [JetDriverAuthorizedSourceFile]{}
-    if jet_cli_compile_file(file, color, None, JetDriverCompileMode.Check) == {
+    if jet_cli_compile_file(file, color, None, JetDriverCompileMode.Check)! == {
         .Refused(refusal) -> return JetCLIAuditModules{modules: modules, refusal: Val(refusal)}
         .Compiled(result, snapshot) -> {
             errors: jet_cli_errors(jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files))
             if errors.len() > 0 {
-                rendered: if json -> jet_cli_reports_status_json("diagnostics", false, jet_cli_report_base(file), file, source, errors) else -> jet_driver_report_problems(file, source, errors, color, false)
+                rendered: if json { jet_cli_reports_status_json("diagnostics", false, jet_cli_report_base(file), file, source, errors) } else { jet_driver_report_problems(file, source, errors, color, false) }
                 return JetCLIAuditModules{modules: modules, refusal: Val(JetDriverVerbOutput{stdout: "", stderr: rendered, exit_code: JET_DRIVER_EXIT_USER_ERROR})}
             }
             if result.internal_problem == .Val(problem) {
                 return JetCLIAuditModules{modules: modules, refusal: Val(jet_cli_ice(problem))}
             }
+            workspace: jet_cli_audit_workspace_prefix(snapshot.workspace_manifest)
             loop root in snapshot.roots {
-                if root.identity != snapshot.entry_root_identity -> next
+                if root.identity != snapshot.entry_root_identity && (workspace == "" || !root.canonical_path.starts_with(workspace)) { skip }
                 loop member in root.files {
                     if !member.path.ends_with(".jet") || jet_cli_fmt_is_package_manifest_file(member.path) {
-                        next
+                        skip
                     }
                     modules.push(member)
                 }
@@ -134,37 +133,45 @@ jet_cli_audit_entry_modules: fn(file: String, source: String, color: Bool, json:
     JetCLIAuditModules{modules: modules, refusal: None}
 }
 
+// The directory, with its trailing `/`, of the workspace `package.jet` whose
+// `members:` lists the entry's root; "" for an entry outside a workspace.
+jet_cli_audit_workspace_prefix: fn(manifest: JetDriverSourceDocument?) -> String {
+    found: manifest.copy() ?? return ""
+    if !found.path.ends_with("/{JET_CLI_PACKAGE_FILE}") { return "" }
+    found.path.slice(0, found.path.len() - JET_CLI_PACKAGE_FILE.len())
+}
+
 // The second compile, every module under the explicit-copies policy: each
 // `.copy()` edit sema offers names one implicit copy of the clean compile.
-jet_cli_audit_copy_sites: fn(file: String, modules: [JetDriverAuthorizedSourceFile], color: Bool) -> [JetCLICopySite] {
+jet_cli_audit_copy_sites: fn(file: String, modules: [JetDriverAuthorizedSourceFile], color: Bool) -> [JetCLICopySite] Err! {
     shift: JET_CLI_FMT_EXPLICIT_COPIES_POLICY.len()
-    overlays: loop member in modules -> JetDriverSourceDocument{path: member.path, source: "{JET_CLI_FMT_EXPLICIT_COPIES_POLICY}{member.source}"}
+    overlays: [loop member in modules { JetDriverSourceDocument{path: member.path.copy(), source: "{JET_CLI_FMT_EXPLICIT_COPIES_POLICY}{member.source}"} }]
     ^sites: [JetCLICopySite]{}
-    if jet_cli_compile_overlays(file, file, overlays, color, None, JetDriverCompileMode.Check, None) == .Compiled(result, snapshot) {
+    if jet_cli_compile_overlays(file, file, overlays, color, None, JetDriverCompileMode.Check, None)! == .Compiled(result, snapshot) {
         loop diagnostic in jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files) {
-            owner: diagnostic.origin ?? next
-            edit: diagnostic.edit ?? next
-            if edit.new_text != ".copy()" || edit.span.start != edit.span.end -> next
-            span: diagnostic.span ?? next
+            owner: diagnostic.origin ?? skip
+            edit: diagnostic.edit ?? skip
+            if edit.new_text != ".copy()" || edit.span.start != edit.span.end { skip }
+            span: diagnostic.span ?? skip
             ^source: ""
             ^found: false
             loop member in modules {
                 if member.path == owner.path {
-                    source = member.source
+                    source = member.source.copy()
                     found = true
                 }
             }
-            if !found -> next
+            if !found { skip }
             start: span.start - shift
             end: span.end - shift
-            if start < 0 || end < start || end > source.len() -> next
+            if start < 0 || end < start || end > source.len() { skip }
             ^duplicate: false
             loop site in sites {
-                if site.path == owner.path && site.start == start -> duplicate = true
+                if site.path == owner.path && site.start == start { duplicate = true }
             }
-            if duplicate -> next
+            if duplicate { skip }
             position: jet_cli_audit_line_column(source, start)
-            sites.push(JetCLICopySite{path: owner.path, line: position[0], column: position[1], start: start, end: end})
+            sites.push(JetCLICopySite{path: owner.path.copy(), line: position[0], column: position[1], start: start, end: end})
         }
     }
     sites
@@ -172,7 +179,7 @@ jet_cli_audit_copy_sites: fn(file: String, modules: [JetDriverAuthorizedSourceFi
 
 // `span_line_col`: the 1-based line of byte `offset`, and its column counting
 // every character that starts before it on that line.
-jet_cli_audit_line_column: fn(source: String, offset: Int) -> [Int] Never! {
+jet_cli_audit_line_column: fn(source: String, offset: Int) -> [Int] {
     bytes: source.bytes()
     ^line: 1
     ^column: 1

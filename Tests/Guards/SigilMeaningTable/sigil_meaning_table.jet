@@ -9,6 +9,7 @@
 // place, or a meaning for a free sigil fails here until its row changes.
 use jet_lexer.[
     lex,
+    token_is_authored_semicolon,
     TOKEN_AMP,
     TOKEN_AMP_EQ,
     TOKEN_AMP_TILDE,
@@ -104,12 +105,15 @@ SigilPlace: enum {
 }
 
 // One meaning of a sigil: its spelling, the token kind the lexer reads it as,
-// the place the meaning holds in, and the meaning.
+// the place the meaning holds in, and the meaning. `lead` is the source the
+// spelling is lexed after, for a sigil that only stands after other code;
+// empty means the spelling lexes alone.
 SigilMeaning: struct {
     spelling: String,
     kind: Int,
     place: SigilPlace,
     meaning: String,
+    lead: String{""},
 }
 
 SIGIL_MEANINGS: [SigilMeaning]{
@@ -120,7 +124,7 @@ SIGIL_MEANINGS: [SigilMeaning]{
     {spelling: "{{", kind: TOKEN_LBRACE, place: .Punctuation, meaning: "opens a block, a body, a table or a value's fields"},
     {spelling: "}}", kind: TOKEN_RBRACE, place: .Punctuation, meaning: "closes what `{{` opened"},
     {spelling: ",", kind: TOKEN_COMMA, place: .Punctuation, meaning: "separates the items of a list, a call, a parameter list or a value's fields"},
-    {spelling: ";", kind: TOKEN_SEMI, place: .Punctuation, meaning: "ends a statement; the lexer writes it at each line end, and source never does"},
+    {spelling: ";", kind: TOKEN_SEMI, place: .Punctuation, meaning: "means a line break: it ends the statement before it, so the next one can start on the same line; the lexer also writes one at each line end", lead: "x"},
     {spelling: ".", kind: TOKEN_DOT, place: .Infix, meaning: "reads a member: a field, a method or a module's item, or several at once with `.[`"},
     {spelling: ".", kind: TOKEN_DOT, place: .Prefix, meaning: "names an enum case where the type is known: `.Red`"},
     {spelling: ":", kind: TOKEN_COLON, place: .Statement, meaning: "binds or declares the name before it: `limit: 100`, `area: fn(r: Float) -> Float`"},
@@ -169,7 +173,7 @@ SIGIL_MEANINGS: [SigilMeaning]{
     {spelling: "~", kind: TOKEN_TILDE, place: .Prefix, meaning: "the complement of an integer: exclusive-or with all ones"},
     {spelling: "&~", kind: TOKEN_AMP_TILDE, place: .Infix, meaning: "clears bits: `a &~ b` is `a & ~b`"},
     {spelling: "^", kind: TOKEN_CARET, place: .Type, meaning: "`^T` and `^self` let the function change the caller's value"},
-    {spelling: "^", kind: TOKEN_CARET, place: .Prefix, meaning: "marks a place written through: `^items.push(x)`, `fill(^xs)`"},
+    {spelling: "^", kind: TOKEN_CARET, place: .Prefix, meaning: "marks a named argument a call changes: `fill(^xs)`, `grow(^st.items)`, `^<>`"},
     {spelling: "^", kind: TOKEN_CARET, place: .Statement, meaning: "before a binding's name, the name can change later with `=`: `^count: 0`"},
     {spelling: "^^", kind: TOKEN_CARET_CARET, place: .Type, meaning: "`^^T` and `^^self` take the value for good"},
     {spelling: "^^", kind: TOKEN_CARET_CARET, place: .Prefix, meaning: "moves a value: `task ^^name` into the task, `f(^^xs)` into the call"},
@@ -197,15 +201,14 @@ SIGIL_MEANINGS: [SigilMeaning]{
     {spelling: "..<", kind: TOKEN_DOT_DOT_LT, place: .Infix, meaning: "a range that stops just before the last value"},
     {spelling: "...", kind: TOKEN_DOT_DOT_DOT, place: .Prefix, meaning: "spreads a list's items in place: `f(...xs)`, `[...a, x]`"},
     {spelling: "...", kind: TOKEN_DOT_DOT_DOT, place: .Type, meaning: "`name: ...T` collects any number of arguments into a list"},
-    {spelling: "@", kind: TOKEN_AT, place: .Prefix, meaning: "puts a new value behind a live link and gives the link"},
-    {spelling: "@", kind: TOKEN_AT, place: .Type, meaning: "`@T` is a live link to a `T`"},
+    {spelling: "@", kind: TOKEN_AT, place: .Free, meaning: "no meaning in program source; infix `@` names a package source"},
     {spelling: "#", kind: TOKEN_HASH, place: .Prefix, meaning: "applies a marker, `#Test`, or pastes a template binding, `#{{name}}`"},
     {spelling: "#", kind: TOKEN_HASH, place: .Type, meaning: "`[T#N]` is a list of exactly N items"},
     {spelling: "$", kind: TOKEN_DOLLAR, place: .Prefix, meaning: "reads an environment variable in a config surface, `$HOME`; program source has none"},
     {spelling: "<:", kind: TOKEN_FENCE_OPEN, place: .Punctuation, meaning: "opens a fence: the statement repeats once for each entry"},
     {spelling: ":>", kind: TOKEN_FENCE_CLOSE, place: .Punctuation, meaning: "closes the fence `<:` opened"},
     {spelling: "|>", kind: TOKEN_PIPE_GT, place: .Infix, meaning: "starts a pipe step: the expression after it runs on the value of the line above"},
-    {spelling: "<>", kind: TOKEN_LT_GT, place: .Value, meaning: "the value the expression is run with: the line above in a `|>` step, or each arm's candidate in an `if` table header"},
+    {spelling: "<>", kind: TOKEN_LT_GT, place: .Value, meaning: "the value the expression is run with: the line above in a `|>` step (`^<>` edits a named head in place in the first step), or each arm's candidate in an `if` table header"},
 }
 
 // The characters a sigil is spelled with. Letters, digits and `_` start
@@ -217,26 +220,32 @@ SIGIL_CHARACTERS: "!#$%&()*+,-./:;<=>?@[]^{{|}}~"
 // to this length, so a longer sigil needs it raised.
 SIGIL_LONGEST: 3
 
-// The one token the lexer reads `spelling` as, or None when it reads more or
-// fewer tokens than one or reports a problem. The terminators the lexer
-// writes have no width, so they never count.
-sigil_meaning_token: fn(spelling: String) -> Int? {
-    lexed: lex(spelling.bytes())
-    if !lexed.diagnostics.is_empty() -> return None
+// The one token the lexer reads `spelling` as when it follows `lead`, or None
+// when it reads more or fewer tokens than one there or reports a problem. The
+// tokens of `lead` and the terminators the lexer writes at line ends never
+// count. An accepted authored `;` lands with no width at its own place, so it
+// counts at the spelling's start.
+sigil_meaning_token: fn(lead: String, spelling: String) -> Int? {
+    start: lead.bytes().len()
+    end: start + spelling.bytes().len()
+    lexed: lex("{lead}{spelling}".bytes())
+    if !lexed.diagnostics.is_empty() { return None }
     ^found: [Int]{}
     loop token in lexed.tokens {
-        if token.span.end > token.span.start {
-            if token.span.start != 0 || token.span.end != spelling.bytes().len() -> return None
+        authored: token_is_authored_semicolon(token)
+        if token.span.end > token.span.start || authored {
+            if token.span.start < start && token.span.end <= start { skip }
+            if token.span.start != start || (token.span.end != end && !authored) { return None }
             found.push(token.kind)
         }
     }
-    if found.len() == 1 -> Val(found[0]) else -> None
+    if found.len() == 1 { Val(found[0]) } else { None }
 }
 
 // Every spelling of one to SIGIL_LONGEST sigil characters.
 sigil_meaning_spellings: fn() -> [String] {
     ^singles: [String]{}
-    loop byte in SIGIL_CHARACTERS.bytes() -> singles.push(String.from_bytes_lossy([U8]{byte}))
+    loop byte in SIGIL_CHARACTERS.bytes() { singles.push(String.from_bytes_lossy([U8]{byte})) }
     ^out: [String]{}
     ^shorter: [String]{""}
     loop _ in 0..<SIGIL_LONGEST {
@@ -266,8 +275,8 @@ sigil_meaning_rows: fn(spelling: String) -> Int {
         if row.spelling.bytes().len() > SIGIL_LONGEST {
             failures.push("`{row.spelling}` is longer than SIGIL_LONGEST")
         }
-        if row.meaning.is_empty() -> failures.push("`{row.spelling}` has an empty meaning")
-        if (sigil_meaning_token(row.spelling) ?? -1) != row.kind {
+        if row.meaning.is_empty() { failures.push("`{row.spelling}` has an empty meaning") }
+        if (sigil_meaning_token(row.lead, row.spelling) ?? -1) != row.kind {
             failures.push("the lexer does not read `{row.spelling}` as the one token its row names")
         }
     }
@@ -277,8 +286,8 @@ sigil_meaning_rows: fn(spelling: String) -> Int {
 #Test("sigil_meaning_table has a row for every sigil the lexer reads") {
     ^failures: [String]{}
     loop spelling in sigil_meaning_spellings() {
-        kind: sigil_meaning_token(spelling) ?? next
-        if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT -> next
+        kind: sigil_meaning_token("", spelling) ?? skip
+        if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT { skip }
         if sigil_meaning_rows(spelling) == 0 {
             failures.push("`{spelling}` lexes as token kind {kind} and has no row")
         }
@@ -323,4 +332,5 @@ sigil_meaning_rows: fn(spelling: String) -> Int {
     assert(sigil_meaning_has("!", .Prefix))
     assert(!sigil_meaning_has("!", .Infix))
     assert(!sigil_meaning_has("~", .Statement))
+    assert(sigil_meaning_has("@", .Free))
 }

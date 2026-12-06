@@ -13,35 +13,35 @@ use {
 // Where `jet registry key backup` writes when no destination is named.
 JET_CLI_KEY_BACKUP_DEFAULT: "./jet-signing-key.backup"
 
-// The registry `--registry <name>` or `--registry=<name>` names, else Jet's default registry.
-jet_cli_signing_registry: fn(jet_argv: [String]) -> String Never! {
+// The registry `--registry <name>` names, else Jet's default registry.
+jet_cli_signing_registry: fn(jet_argv: [String]) -> String {
     jet_cli_option_value(jet_argv, "--registry") ?? PUBLICATION_DEFAULT_REGISTRY
 }
 
 // The words after the command that are not flags, and not the value of `--registry`.
-jet_cli_signing_words: fn(jet_argv: [String]) -> [String] Never! {
+jet_cli_signing_words: fn(jet_argv: [String]) -> [String] {
     ^words: [String]{}
     ^skip_next: false
     loop argument in jet_argv {
         if skip_next {
             skip_next = false
-            next
+            skip
         }
-        if argument == "--registry" {
+        if argument == "--registry" || jet_cli_value_flag(argument) {
             skip_next = true
-            next
+            skip
         }
-        if !argument.starts_with("-") -> words.push(argument.copy())
+        if !argument.starts_with("-") { words.push(argument.copy()) }
     }
     words
 }
 
-jet_cli_keygen_plan: fn(jet_argv: [String], color: Bool) -> JetCLIPlan Never! {
+jet_cli_keygen_plan: fn(jet_argv: [String], color: Bool) -> JetCLIPlan {
     JetCLIPlan.Keygen{registry: jet_cli_signing_registry(jet_argv), force: jet_argv.contains("--force"), color: color}
 }
 
 // `jet registry key <subcommand>`: `backup` is the only one.
-jet_cli_key_plan: fn(jet_argv: [String], color: Bool, json: Bool) -> JetCLIPlan Never! {
+jet_cli_key_plan: fn(jet_argv: [String], color: Bool, json: Bool) -> JetCLIPlan {
     // words[0] is the command word `key`.
     words: jet_cli_signing_words(jet_argv)
     if words.len() < 2 {
@@ -50,12 +50,12 @@ jet_cli_key_plan: fn(jet_argv: [String], color: Bool, json: Bool) -> JetCLIPlan 
     if words[1] != "backup" {
         return jet_cli_inspect_b_error("E2101", "unknown `jet registry key` subcommand `{words[1]}` — did you mean `jet registry key backup`?", color, json, JET_DRIVER_EXIT_USER_ERROR)
     }
-    dest: if words.len() > 2 -> words[2] else -> JET_CLI_KEY_BACKUP_DEFAULT
+    dest: if words.len() > 2 { words[2].copy() } else { JET_CLI_KEY_BACKUP_DEFAULT }
     JetCLIPlan.KeyBackup{registry: jet_cli_signing_registry(jet_argv), dest: dest, color: color}
 }
 
 // Creates the registry's signing key; an existing key is E1248 unless `force`.
-jet_cli_keygen: fn(registry: String, force: Bool, color: Bool) -[FS, Env, Time, Rand]> JetDriverVerbOutput Never! {
+jet_cli_keygen: fn(registry: String, force: Bool, color: Bool) -[FS, Env, Time, Rand]> JetDriverVerbOutput {
     if publication_keygen(registry, force) == {
         .Ok(key) -> {
             stdout: "Created a signing key for registry `{registry}`.\n  Public key:  {key.public_key_hex}\n  Secret key:  {key.seed_path}\n  Public file: {key.public_key_path}\n`jet registry key backup` writes this to {key.seed_path} — losing it means losing your ability to publish signed updates.\n"
@@ -67,19 +67,19 @@ jet_cli_keygen: fn(registry: String, force: Bool, color: Bool) -[FS, Env, Time, 
 
 // Copies the registry's secret signing key to `dest`. The copy is not
 // encrypted: it is the publisher's own copy to keep safe.
-jet_cli_key_backup: fn(registry: String, dest: String, color: Bool) -[FS, Env]> JetDriverVerbOutput Never! {
+jet_cli_key_backup: fn(registry: String, dest: String, color: Bool) -[FS, Env]> JetDriverVerbOutput {
     seed_path: publication_key_paths(registry).seed_path
     if !key_files.is_file(seed_path) {
         return jet_cli_signing_failure("no signing key for registry `{registry}` — run `jet registry keygen` first", color)
     }
     if key_files.copy(seed_path, dest) == .Err(error) {
-        return jet_cli_signing_failure("couldn't copy the signing key to {dest}: {error}", color)
+        return jet_cli_signing_failure("couldn't copy the signing key to {dest}: {error:Debug}", color)
     }
     JetDriverVerbOutput{stdout: "Backed up the `{registry}` signing key to {dest}\nWarning: store this file somewhere safe (e.g. a password manager). Anyone who has it can publish signed updates as you.\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 
 // `cli_error!("E2105", ...)`: the code's shared Why and Fix, exit 1.
-jet_cli_signing_failure: fn(what: String, color: Bool) -> JetDriverVerbOutput Never! {
+jet_cli_signing_failure: fn(what: String, color: Bool) -> JetDriverVerbOutput {
     shared: jet_cli_diagnostic_copy("E2105")
     jet_cli_report_output("", "E2105", what, shared.why, shared.fix, color, JET_DRIVER_EXIT_USER_ERROR)
 }

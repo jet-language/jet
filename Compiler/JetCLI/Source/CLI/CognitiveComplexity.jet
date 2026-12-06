@@ -1,6 +1,6 @@
 // Adapted from the existing origin/port/compiler port. Score checked parser
 // nodes, never source heuristics.
-use jet_foundation.[ASTTables, ExprNode, Func, Item, Program, Span, StmtNode, ast_expr, ast_expr_span, ast_stmt, ast_visit_body, ast_visit_expr, ast_visit_statement]
+use jet_foundation.[ASTTables, ExprNode, Func, Item, Program, Span, StmtNode, SwitchArm, ast_expr_binary, ast_expr_call, ast_expr_if, ast_expr_kind, ast_expr_lambda, ast_expr_paren, ast_expr_span, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_while, ast_visit_body, ast_visit_expr, ast_visit_statement, ast_list_owned, Name, NameTable, ast_name_text, ast_view_owned]
 
 JetCLIComplexityReport: struct {
     name: String,
@@ -8,50 +8,47 @@ JetCLIComplexityReport: struct {
     score: Int,
 }
 
-jet_cli_complexity_reports: fn(program: Program) -> [JetCLIComplexityReport] Never! {
+jet_cli_complexity_reports: fn(ast_names: NameTable, program: Program) -> [JetCLIComplexityReport] {
     ^reports: [JetCLIComplexityReport]{}
-    jet_cli_complexity_items(program.tables, program.items, reports)
+    jet_cli_complexity_items(ast_names, program.tables, program.items, ^reports)
     // Descending score, then source position, then name: a stable order.
     reports.sort_by(fn(left: JetCLIComplexityReport, right: JetCLIComplexityReport) { (right.score <=> left.score).then(left.span.start <=> right.span.start).then(left.name <=> right.name) })
     reports
 }
 
-jet_cli_complexity_items: fn(tables: ASTTables, items: [Item], reports: ^[JetCLIComplexityReport]) Never! {
+jet_cli_complexity_items: fn(ast_names: NameTable, tables: ASTTables, items: [Item], reports: ^[JetCLIComplexityReport]) {
     loop item in items {
         if item == {
-            .Func(function) -> { jet_cli_complexity_function(tables, function, reports) }
+            .Func(function) -> { jet_cli_complexity_function(ast_names, tables, function, ^reports) }
             .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    jet_cli_complexity_function(tables, method, reports)
+                    jet_cli_complexity_function(ast_names, tables, method, ^reports)
                 }
             }
             .Struct(definition) -> {
                 loop method in definition.methods {
-                    jet_cli_complexity_function(tables, method, reports)
+                    jet_cli_complexity_function(ast_names, tables, method, ^reports)
                 }
                 loop implementation in definition.trait_impls {
                     loop method in implementation.methods {
-                        jet_cli_complexity_function(tables, method, reports)
+                        jet_cli_complexity_function(ast_names, tables, method, ^reports)
                     }
                 }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
-                    jet_cli_complexity_function(tables, method, reports)
+                    jet_cli_complexity_function(ast_names, tables, method, ^reports)
                 }
                 loop implementation in definition.trait_impls {
                     loop method in implementation.methods {
-                        jet_cli_complexity_function(tables, method, reports)
+                        jet_cli_complexity_function(ast_names, tables, method, ^reports)
                     }
                 }
             }
-            .CodeModule(code_module) -> {
-                if code_module.body == .Val(body) -> jet_cli_complexity_items(tables, body, reports)
+            .Module(code_module) -> {
+                if code_module.body == .Val(body) { jet_cli_complexity_items(ast_names, tables, body, ^reports) }
             }
-            .GenericModule(generic_module) -> {
-                jet_cli_complexity_items(tables, generic_module.body, reports)
-            }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -60,132 +57,212 @@ jet_cli_complexity_items: fn(tables: ASTTables, items: [Item], reports: ^[JetCLI
 // reports every expression here, which records its controls, nesting, mixed
 // boolean chains and direct recursion.
 JetCLIComplexityVisitor: struct {
-    function_name: String,
+    function_name: Name,
     controls: [Span],
     nesting: [Span],
     mixed: Int,
     recursive: Bool,
 
-    visit: fn(^self, tables: ASTTables, expression: ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]> Never! {
-        if ast_expr(tables, expression) == {
-            .If(_, _, _, _, _, span, _) -> {
+    visit: fn(^self, tables: ASTTables, expression: ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]> {
+        if ast_expr_kind(tables, expression) == {
+            .If -> {
+                span: ast_expr_if(tables, expression).span
                 self.controls.push(span.copy())
                 self.nesting.push(Span{start: span.start, end: jet_cli_complexity_extent(tables, expression, span.end)})
             }
-            .Lambda(lambda, _) -> {
+            .Lambda -> {
+                lambda: ast_expr_lambda(tables, expression).lambda
                 self.nesting.push(lambda.span)
                 if lambda.body == .Block(body) {
                     loop nested in body {
-                        jet_cli_complexity_statement(tables, nested, self.controls, self.nesting)
+                        jet_cli_complexity_statement(tables, nested, ^self.controls, ^self.nesting)
                     }
                 }
             }
-            .Call(call, _) -> {
-                if call.name == self.function_name -> self.recursive = true
+            .Call -> {
+                if ast_expr_call(tables, expression).call.name == self.function_name { self.recursive = true }
             }
-            .Binary(.And, _, _, _, _) | .Binary(.Or, _, _, _, _) -> {
-                operators: jet_cli_complexity_boolean_operators(tables, expression)
-                if operators == 3 -> self.mixed += 1
+            .Binary -> {
+                op: ast_expr_binary(tables, expression).op
+                if op == .And || op == .Or {
+                    operators: jet_cli_complexity_boolean_operators(tables, expression)
+                    if operators == 3 { self.mixed += 1 }
+                }
             }
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
         }
     }
 }
 
 // A control node's span covers its head only (`if`, `loop`): its nesting
 // scope runs to the end of the furthest expression under it, at least `end`.
-jet_cli_complexity_extent: fn(tables: ASTTables, expression: ExprNode, end: Int) -> Int Never! {
+jet_cli_complexity_extent: fn(tables: ASTTables, expression: ExprNode, end: Int) -> Int {
     ^ends: [Int]{end}
-    ast_visit_expr(tables, expression, fn(inner: ExprNode) { ends.push(ast_expr_span(tables, inner).end) })
+    ast_visit_expr(tables, tables, expression, fn(^ends, inner: ExprNode) { ends.push(ast_expr_span(tables, inner).end) })
     jet_cli_complexity_furthest(ends)
 }
 
-jet_cli_complexity_body_extent: fn(tables: ASTTables, bodies: [[StmtNode]], end: Int) -> Int Never! {
+jet_cli_complexity_body_extent: fn(tables: ASTTables, bodies: [[StmtNode]], end: Int) -> Int {
     ^ends: [Int]{end}
     loop body in bodies {
-        ast_visit_body(tables, body, fn(inner: ExprNode) { ends.push(ast_expr_span(tables, inner).end) }, true)
+        ast_visit_body(tables, tables, body, fn(^ends, inner: ExprNode) { ends.push(ast_expr_span(tables, inner).end) }, true)
     }
     jet_cli_complexity_furthest(ends)
 }
 
-jet_cli_complexity_furthest: fn(ends: [Int]) -> Int Never! {
+jet_cli_complexity_furthest: fn(ends: [Int]) -> Int {
     ^furthest: ends[0]
     loop value in ends {
-        if value > furthest -> furthest = value
+        if value > furthest { furthest = value }
     }
     furthest
 }
 
-jet_cli_complexity_function: fn(tables: ASTTables, function: Func, reports: ^[JetCLIComplexityReport]) Never! {
+jet_cli_complexity_function: fn(ast_names: NameTable, tables: ASTTables, function: Func, reports: ^[JetCLIComplexityReport]) {
     ^visitor: JetCLIComplexityVisitor{function_name: function.name, controls: [Span]{}, nesting: [Span]{}, mixed: 0, recursive: false}
     loop statement in function.body {
-        jet_cli_complexity_statement(tables, statement, visitor.controls, visitor.nesting)
-        ast_visit_statement(tables, statement, fn(expression: ExprNode) { visitor.visit(tables, expression) }, false)
+        jet_cli_complexity_statement(tables, statement, ^visitor.controls, ^visitor.nesting)
+        ast_visit_statement(tables, tables, statement, fn(^visitor, expression: ExprNode) { visitor.visit(tables, expression) }, false)
     }
-    ^score: visitor.mixed + if visitor.recursive -> 1 else -> 0
+    ^score: visitor.mixed + if visitor.recursive { 1 } else { 0 }
     loop inner in visitor.controls {
         score += 1
         loop outer in visitor.nesting {
-            if outer.start < inner.start && inner.start < outer.end -> score += 1
+            if outer.start < inner.start && inner.start < outer.end { score += 1 }
         }
     }
-    reports.push(JetCLIComplexityReport{name: function.name, span: function.span, score: score})
+    reports.push(JetCLIComplexityReport{name: ast_name_text(ast_names, function.name), span: function.span, score: score})
 }
 
-jet_cli_complexity_boolean_operators: fn(tables: ASTTables, expression: ExprNode) -> Int Never! {
-    if ast_expr(tables, expression) == {
-        .Binary(.And, left, right, _, _) -> (1) | jet_cli_complexity_boolean_operators(tables, left) | jet_cli_complexity_boolean_operators(tables, right)
-        .Binary(.Or, left, right, _, _) -> (2) | jet_cli_complexity_boolean_operators(tables, left) | jet_cli_complexity_boolean_operators(tables, right)
-        .Paren(inner, _, _) -> jet_cli_complexity_boolean_operators(tables, inner)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> 0
+jet_cli_complexity_boolean_operators: fn(tables: ASTTables, expression: ExprNode) -> Int {
+    if ast_expr_kind(tables, expression) == {
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expression)
+            if binary_view.op != .And && binary_view.op != .Or { return 0 }
+            own: if binary_view.op == .And { 1 } else { 2 }
+            own | jet_cli_complexity_boolean_operators(tables, binary_view.left) | jet_cli_complexity_boolean_operators(tables, binary_view.right)
+        }
+        .Paren -> jet_cli_complexity_boolean_operators(tables, ast_expr_paren(tables, expression).value)
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> 0
     }
 }
 
-jet_cli_complexity_body: fn(tables: ASTTables, body: [StmtNode], controls: ^[Span], nesting: ^[Span]) Never! {
-    loop statement in body -> jet_cli_complexity_statement(tables, statement, controls, nesting)
+jet_cli_complexity_body: fn(tables: ASTTables, body: [StmtNode], controls: ^[Span], nesting: ^[Span]) {
+    loop statement in body { jet_cli_complexity_statement(tables, statement, ^controls, ^nesting) }
 }
 
-jet_cli_complexity_statement: fn(tables: ASTTables, statement: StmtNode, controls: ^[Span], nesting: ^[Span]) Never! {
-    if ast_stmt(tables, statement) == {
-        .While(_, body, span, _, _) | .For(_, _, _, _, body, span, _, _, _) | .Loop(body, span, _, _) -> {
-            controls.push(span.copy())
-            nesting.push(span.copy())
-            jet_cli_complexity_body(tables, body, controls, nesting)
+jet_cli_complexity_statement: fn(tables: ASTTables, statement: StmtNode, controls: ^[Span], nesting: ^[Span]) {
+    if ast_stmt_kind(tables, statement) == {
+        .While -> {
+            while_view: ast_stmt_while(tables, statement)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            jet_cli_complexity_loop(tables, ast_view_owned(while_view.body), while_view.span, ^controls, ^nesting)
         }
-        .CountedLoop(_, _, step, body, span, _, _) -> {
-            controls.push(span.copy())
-            nesting.push(span.copy())
-            if step == .Val(value) -> jet_cli_complexity_statement(tables, value, controls, nesting)
-            jet_cli_complexity_body(tables, body, controls, nesting)
+        .For -> {
+            for_view: ast_stmt_for(tables, statement)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            jet_cli_complexity_loop(tables, ast_view_owned(for_view.body), for_view.span, ^controls, ^nesting)
         }
-        .Switch(_, arms, else_body, span) | .ComptimeSwitch(_, arms, else_body, span) -> {
-            controls.push(span.copy())
-            ^bodies: [[StmtNode]]{}
-            loop arm in arms {
-                jet_cli_complexity_body(tables, arm.body, controls, nesting)
-                // copy: the arm stays the statement's; the extent walk reads its own list.
-                bodies.push(arm.body.copy())
-            }
-            if else_body == .Val(body) {
-                jet_cli_complexity_body(tables, body, controls, nesting)
-                bodies.push(body.copy())
-            }
-            nesting.push(Span{start: span.start, end: jet_cli_complexity_body_extent(tables, bodies, span.end)})
+        .Loop -> {
+            loop_view: ast_stmt_loop(tables, statement)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            jet_cli_complexity_loop(tables, ast_view_owned(loop_view.body), loop_view.span, ^controls, ^nesting)
         }
-        .ComptimeIf(_, _, then_body, else_body, span, _) -> {
+        .CountedLoop -> {
+            counted_view: ast_stmt_counted_loop(tables, statement)
+            controls.push(counted_view.span.move())
+            nesting.push(counted_view.span.move())
+            if counted_view.step == .Val(value) { jet_cli_complexity_statement(tables, value, ^controls, ^nesting) }
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            jet_cli_complexity_body(tables, ast_view_owned(counted_view.body), ^controls, ^nesting)
+        }
+        .Switch -> {
+            switch_view: ast_stmt_switch(tables, statement)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            jet_cli_complexity_switch(tables, ast_view_owned(switch_view.arms), ast_list_owned(switch_view.else_body), switch_view.span, ^controls, ^nesting)
+        }
+        .ComptimeSwitch -> {
+            switch_view: ast_stmt_comptime_switch(tables, statement)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            jet_cli_complexity_switch(tables, ast_view_owned(switch_view.arms), ast_list_owned(switch_view.else_body), switch_view.span, ^controls, ^nesting)
+        }
+        .ComptimeIf -> {
+            comptime_if_view: ast_stmt_comptime_if(tables, statement)
+            span: comptime_if_view.span
             controls.push(span.copy())
-            jet_cli_complexity_body(tables, then_body, controls, nesting)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            jet_cli_complexity_body(tables, ast_view_owned(comptime_if_view.then_body), ^controls, ^nesting)
             // copy: the bodies stay the statement's; the extent walk reads its own list.
-            ^bodies: [[StmtNode]]{then_body.copy()}
-            if else_body == .Val(body) {
-                jet_cli_complexity_body(tables, body, controls, nesting)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            ^bodies: [[StmtNode]]{ast_view_owned(comptime_if_view.then_body)}
+            if comptime_if_view.else_body == .Val(body) {
+                jet_cli_complexity_body(tables, body.copy(), ^controls, ^nesting)
                 bodies.push(body.copy())
             }
             nesting.push(Span{start: span.start, end: jet_cli_complexity_body_extent(tables, bodies, span.end)})
         }
-        .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .ComptimeBlock(body, _, _) | .Live(body, _) | .Transact(_, _, body, _, _) | .ScopeMember(_, _, _, _, body, _, _, _) | .ContextBlock(_, body, _) | .AssumeDet(_, _, body, _) -> {
-            jet_cli_complexity_body(tables, body, controls, nesting)
-        }
-        .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Yield(_, _) | .DeferClose(_, _) -> {}
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Unsafe -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_unsafe(tables, statement).body), ^controls, ^nesting)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Impure -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_impure(tables, statement).body), ^controls, ^nesting)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Reactive -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_reactive(tables, statement).body), ^controls, ^nesting)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Shield -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_shield(tables, statement).body), ^controls, ^nesting)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Defer -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_defer(tables, statement).body), ^controls, ^nesting)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Switched -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_switched(tables, statement).body), ^controls, ^nesting)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Region -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_region(tables, statement).body), ^controls, ^nesting)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Policy -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_policy(tables, statement).body), ^controls, ^nesting)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .TaskGroup -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_task_group(tables, statement).body), ^controls, ^nesting)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Layout -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_layout(tables, statement).body), ^controls, ^nesting)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .AuthorityScope -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_authority_scope(tables, statement).body), ^controls, ^nesting)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .ComptimeBlock -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_comptime_block(tables, statement).body), ^controls, ^nesting)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Live -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_live(tables, statement).body), ^controls, ^nesting)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Transact -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_transact(tables, statement).body), ^controls, ^nesting)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .ScopeMember -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_scope_member(tables, statement).body), ^controls, ^nesting)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .ContextBlock -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_context_block(tables, statement).body), ^controls, ^nesting)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .AssumeDet -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_assume_det(tables, statement).body), ^controls, ^nesting)
+        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {}
     }
+}
+
+// `while`, `for` and `loop`: one control whose nesting scope is its head.
+jet_cli_complexity_loop: fn(tables: ASTTables, body: [StmtNode], span: Span, controls: ^[Span], nesting: ^[Span]) {
+    // copy: `controls.push` stores its own `span`; the caller keeps `span`.
+    controls.push(span.copy())
+    // copy: `nesting.push` stores its own `span`; the caller keeps `span`.
+    nesting.push(span.copy())
+    jet_cli_complexity_body(tables, body, ^controls, ^nesting)
+}
+
+// `switch` and comptime `switch`: one control whose nesting scope runs to the
+// end of its furthest arm.
+jet_cli_complexity_switch: fn(tables: ASTTables, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, controls: ^[Span], nesting: ^[Span]) {
+    // copy: `controls.push` stores its own `span`; the caller keeps `span`.
+    controls.push(span.copy())
+    ^bodies: [[StmtNode]]{}
+    loop arm in arms {
+        jet_cli_complexity_body(tables, arm.body, ^controls, ^nesting)
+        // copy: the arm stays the statement's; the extent walk reads its own list.
+        bodies.push(arm.body.copy())
+    }
+    if else_body == .Val(body) {
+        jet_cli_complexity_body(tables, body, ^controls, ^nesting)
+        // copy: `bodies.push` stores its own `body`; `body` is bound from a borrowed value.
+        bodies.push(body.copy())
+    }
+    nesting.push(Span{start: span.start, end: jet_cli_complexity_body_extent(tables, bodies, span.end)})
 }

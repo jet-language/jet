@@ -10,10 +10,11 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+#include "JetStringValue.h"
 
 extern bool jet_rt_observe_io_quiescent(void);
 extern void jet_rt_host_program_start(void);
-extern void *jet_fd_adopt_raw(int64_t, void *, bool);
+extern void *jet_fd_adopt_raw(int64_t, JetString *, bool);
 extern int64_t jet_fd_read_raw(void *, void *, int64_t, int64_t *);
 extern void jet_fd_drop_raw(void *);
 
@@ -67,8 +68,8 @@ int main(void) {
     pthread_t reader;
     assert(!pthread_create(&reader, NULL, read_once, &attempt));
     await_pipe_read(&attempt, pipe_fd[0]);
-    // The Rust original confines all three seed counters to Windows IOCP; the
-    // Rust original therefore returns true even with this Linux read.
+    // The I/O counters cover Windows IOCP only, so quiescence still holds
+    // during this blocked Linux read.
     assert(jet_rt_observe_io_quiescent());
     assert(write(pipe_fd[1], "Q", 1) == 1);
     assert(!pthread_join(reader, NULL));

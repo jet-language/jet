@@ -18,28 +18,35 @@ Run a lesson from the repository root, for example `jet run Examples/Basics/<Les
 - [FirstHour](FirstHour.jet) — First-hour tour: one small command-line tool that also builds as a native binary.
 - [FirstHourExpert](FirstHourExpert.jet) — Expert variant of FirstHour.jet.
 - [FizzBuzz](FizzBuzz.jet)
+- [FlowBindingAlgebra](FlowBindingAlgebra.jet) — A pattern test that binds names is a condition: its names flow into the branch the test makes true.
 - [Hello](Hello.jet) — Your first program: `run: fn` is the explicit entry.
 - [IfExpression](IfExpression.jet) — `if` as a value: ordered arm tables, distributed comparison markers and one-line branches.
 - [IfUniversal](IfUniversal.jet) — `if` is the one branching keyword.
 - [InterpDebugLabel](InterpDebugLabel.jet) — Trailing `=` reprints the expression text, then " = ", then the value.
-- [LabeledLoops](LabeledLoops.jet) — a loop can carry a compile-time name, `break(name)` and `next(name)` target it from inside a nested loop.
+- [JumpUnwindOrder](JumpUnwindOrder.jet) — A jump may leave an unwinding block (`#Transact`, `#Task(.Group)`, `#Context`, `#Frame`): every scope it leaves runs its cleanup, innermost first, before control moves, a transaction left by a jump rolls back, and a context or frame left by a jump is popped.
+- [LabeledLoops](LabeledLoops.jet) — a loop can carry a compile-time name, `break(name)` and `skip(name)` target it from inside a nested loop.
 - [LoopForms](LoopForms.jet) — the shapes of the single `loop` keyword.
+- [LoopSkip](LoopSkip.jet) — `skip`, `skip(name)`, `?? skip` and `!! skip` start a loop's next pass; `next` is an ordinary name.
 - [LoopPatternTest](LoopPatternTest.jet) — A pattern test in a `loop` condition binds its names for each pass, as in an `if` condition: `loop cur == .Val(c) { … }` runs once per `Val` and stops at the first `None`.
 - [MethodChain](MethodChain.jet) — A broken dot-chain keeps one step per line, each freely commented.
+- [ModuleVariables](ModuleVariables.jet) — A file-scope `^name: …` is a module variable any function reads, writes and edits in place; the main task owns it.
 - [MultilineString](MultilineString.jet) — `"""…"""` spans many lines.
+- [NeverIsNotLifted](NeverIsNotLifted.jet) — A branch that leaves (`return`, `skip`, `break`) has type `Never`.
 - [Numbers](Numbers.jet)
 - [Onboarding](Onboarding/) — First-hour lesson 3: the `run.jet` that `jet new` creates, edited to read a typed `#CLI` argument.
 - [PatternMatching](PatternMatching.jet)
 - [Pipes](Pipes.jet) — A pipe runs one step per line; inside a `|>` step, `<>` is the value of the line above.
+- [PreludeFiles](PreludeFiles.jet) — `read_file`, `write_file` and `file_exists` need no `use` line, and their file effects are part of their signatures; a random draw lives in `core.math.random`.
 - [PrintLines](PrintLines.jet) — Builtin `print` is variadic; each argument writes its own line.
 - [RecordBodies](RecordBodies.jet) — A body written as fields builds the record: a function's, a lambda's, a `#run` block's and an arm's.
 - [ScriptRun](ScriptRun.jet) — A file with `run: fn` runs that body; its module declarations are available to every function in the file.
 - [ScriptStatements](ScriptStatements.jet) — A file of top-level statements just runs them in order; the names they bind are locals of that entry.
 - [SplitJoin](SplitJoin.jet) — Splitting a text and joining the pieces again replaces every separator with the joiner, keeping empty pieces at the start, between two separators and at the…
+- [StackedMarkerLists](StackedMarkerLists.jet) — A `#[A, B]` marker list is the same markers written one after another, in order, at every marker slot.
 - [StringAppend](StringAppend.jet) — `text += piece` appends to a String place: a local, a struct field, a field reached through a list element, or a `^String` parameter.
 - [StructCallWord](StructCallWord.jet) — Calls in record fields preserve fixed-width bits, not exact-Int pointer tags.
 - [StructConstants](StructConstants.jet) — Module-scope `:` constants can hold struct, enum, and list literal data.
-- [Through](Through.jet) — `#Through` after an arm's body runs the next arm's body too, so cases that share a tail write it once.
+- [Through](Through.jet) — `#Through` before an arm runs the next arm's body after its own, so cases that share a tail write it once.
 - [Tuples](Tuples.jet)
 - [ValueDispatch](ValueDispatch.jet) — Choosing one branch from many: multi-arm `if`.
 - [ValueLoopSearch](ValueLoopSearch.jet) — A search loop states what exhaustion means.
@@ -48,7 +55,6 @@ Run a lesson from the repository root, for example `jet run Examples/Basics/<Les
 
 ## Functions
 
-- [CallablePolicies](Functions/CallablePolicies.jet) — Declaration defaults and apply(...) replacements keep the same checked callable signature.
 - [Callbacks](Functions/Callbacks.jet)
 - [ClosureCaptureWrites](Functions/ClosureCaptureWrites.jet)
 - [Closures](Functions/Closures.jet)
@@ -64,3 +70,5 @@ Run a lesson from the repository root, for example `jet run Examples/Basics/<Les
 - [StructAsFn](Functions/StructAsFn.jet) — Parentheses call functions and lambdas only.
 - [TrailingBlock](Functions/TrailingBlock.jet) — Pass a multiline code block as a function argument with `fn() { … }`.
 - [VariadicsSpread](Functions/VariadicsSpread.jet) — Variadic parameters, call spread, and list spread.
+- [WrapMarkerSites](Functions/WrapMarkerSites.jet) — A wrap marker on a function keeps its defaults, `apply` stacks on a wrapped value, and a marked value, value block or block statement runs inside the wrap.
+- [WrapMarkers](Functions/WrapMarkers.jet) — A marker's `wrap` member runs around every call of the function it marks, and `apply(Marker(args), f)` wraps a function value.

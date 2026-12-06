@@ -130,9 +130,9 @@ JetCLIPerfFollowed: struct {
 
 // What the attach says of a follow on stderr before its trace: how the
 // program ended, and the rows the trace lacks.
-jet_cli_perf_follow_said: fn(followed: JetCLIPerfFollowed) -> String Never! {
-    unkept: if followed.unkept > 0 -> "Rows not kept: {followed.unkept}; the trace keeps a follow's first 256 MiB of rows\n" else -> ""
-    lost: if followed.lost > 0 -> "Rows lost: {followed.lost}; the follow fell behind the program's zones buffers\n" else -> ""
+jet_cli_perf_follow_said: fn(followed: JetCLIPerfFollowed) -> String {
+    unkept: if followed.unkept > 0 { "Rows not kept: {followed.unkept}; the trace keeps a follow's first 256 MiB of rows\n" } else { "" }
+    lost: if followed.lost > 0 { "Rows lost: {followed.lost}; the follow fell behind the program's zones buffers\n" } else { "" }
     "{followed.ended}{unkept}{lost}"
 }
 
@@ -141,12 +141,12 @@ jet_cli_perf_follow_said: fn(followed: JetCLIPerfFollowed) -> String Never! {
 // the program's end, and meanwhile print each row it records, its names
 // in `source`. Without `quiet`, stderr says what it follows first. A live
 // file of another layout than this jet reads is refused.
-jet_cli_perf_attach_follow: fn(pid: Int, home: String, source: String, quiet: Bool) -[FS, Env, IO, Time]> JetCLIPerfFollowed JetCLIReadError! {
+jet_cli_perf_attach_follow: fn(pid: Int, home: String, source: String, quiet: Bool) -[FS, Env, IO, Time, State.Replace]> JetCLIPerfFollowed JetCLIReadError! {
     ring: follow_files.join(home, "jet-flight-{pid}.samples")
     request: "{ring}.zones"
     lease: "{request}.{follow_process.current_pid()}"
-    _: follow_files.create(lease, mode: Val(0o600), links: .Refuse) ?? return Err(jet_cli_read_error("cannot leave a zones lease for process {pid} in {home}: {jet_cli_io_error_text(err)}"))
-    _: follow_files.create(request, mode: Val(0o600), links: .Refuse) ?? {
+    _: follow_files.create(lease, mode: Val(0o600), links: .Refuse) !! return Err(jet_cli_read_error("cannot leave a zones lease for process {pid} in {home}: {jet_cli_io_error_text(err)}"))
+    _: follow_files.create(request, mode: Val(0o600), links: .Refuse) !! {
         follow_files.remove(lease).drop("a lease without the trigger turns nothing on")
         return Err(jet_cli_read_error("cannot ask process {pid} for its zones in {home}: {jet_cli_io_error_text(err)}"))
     }
@@ -158,7 +158,7 @@ jet_cli_perf_attach_follow: fn(pid: Int, home: String, source: String, quiet: Bo
     if !quiet {
         jet_cli_perf_follow_say("Following {pid} {source}; zones on while this runs; Ctrl-C stops\n")
     }
-    ^follow: JetCLIPerfFollow{pid: pid, source: source, link: "", opened: 0, slots: [JetCLIPerfFollowSlot]{}, rows: [U8]{}, unkept: 0, lost: 0, turns: false, spans_at: 0}
+    ^follow: JetCLIPerfFollow{pid: pid, source: source.copy(), link: "", opened: 0, slots: [JetCLIPerfFollowSlot]{}, rows: [U8]{}, unkept: 0, lost: 0, turns: false, spans_at: 0}
     ^out: follow_term.stdout()
     ^looked: follow_time.instant()
     ^renewed: follow_time.instant()
@@ -166,7 +166,7 @@ jet_cli_perf_attach_follow: fn(pid: Int, home: String, source: String, quiet: Bo
     ^ended: ""
     loop !jet_cli_perf_follow_stopped(stop) {
         if follow.link == "" && !follow.turns {
-            jet_cli_perf_follow_link(follow, home)
+            jet_cli_perf_follow_link(^follow, home)
             if follow.link == "" && looked.elapsed().ns >= JET_CLI_PERF_FOLLOW_FIND_NS {
                 follow.turns = true
                 jet_cli_perf_follow_say("Process {pid} keeps no live file, as it has no memory file system for one, so this follow shows each 100 ms turn\n")
@@ -176,7 +176,7 @@ jet_cli_perf_attach_follow: fn(pid: Int, home: String, source: String, quiet: Bo
         ^end: JET_CLI_PERF_LIVE_RUNNING
         if {
             follow.link != "" -> {
-                polled: jet_cli_perf_follow_poll(follow) ?? {
+                polled: jet_cli_perf_follow_poll(^follow) !! {
                     jet_cli_perf_follow_leave(follow, lease)
                     return Err(err)
                 }
@@ -185,13 +185,13 @@ jet_cli_perf_attach_follow: fn(pid: Int, home: String, source: String, quiet: Bo
             }
             follow.turns && turned.elapsed().ns >= 100000000 -> {
                 turned = follow_time.instant()
-                text = jet_cli_perf_follow_turn(follow, "{ring}.spans")
+                text = jet_cli_perf_follow_turn(^follow, "{ring}.spans")
             }
             else -> {}
         }
         if text != "" {
-            if out.write(text) == .Err(_) -> break
-            if out.flush() == .Err(_) -> break
+            if out.write(text) == .Err(_) { break }
+            if out.flush() == .Err(_) { break }
         }
         if end == JET_CLI_PERF_LIVE_CLOSED {
             // The window closed under this follow (its lease went
@@ -213,7 +213,7 @@ jet_cli_perf_attach_follow: fn(pid: Int, home: String, source: String, quiet: Bo
                 // buffers keep what it wrote.
                 ^killed: false
                 if follow.link != "" {
-                    last: jet_cli_perf_follow_poll(follow) ?? {
+                    last: jet_cli_perf_follow_poll(^follow) !! {
                         jet_cli_perf_follow_leave(follow, lease)
                         return Err(err)
                     }
@@ -222,7 +222,7 @@ jet_cli_perf_attach_follow: fn(pid: Int, home: String, source: String, quiet: Bo
                     // A program that exits marks it before it is gone.
                     killed = last.end != JET_CLI_PERF_LIVE_EXITED
                 }
-                ended = if killed -> "Process {pid} ended without an exit (killed)\n" else -> "Process {pid} ended\n"
+                ended = if killed { "Process {pid} ended without an exit (killed)\n" } else { "Process {pid} ended\n" }
                 break
             }
             // Rewritten from empty, its modification time is now.
@@ -262,7 +262,7 @@ jet_cli_perf_follow_say: fn(text: String) -[IO]> {
 // Whether process `pid` is gone: no /proc entry, or a zombie its parent
 // has not reaped.
 jet_cli_perf_follow_gone: fn(pid: Int) -[FS.Read]> Bool {
-    stat: follow_files.read("/proc/{pid}/stat") ?? return true
+    stat: follow_files.read("/proc/{pid}/stat") !! return true
     parts: stat.split(") ").to_list()
     rest: parts[parts.len() - 1]
     rest.starts_with("Z") || rest.starts_with("X")
@@ -277,19 +277,19 @@ jet_cli_perf_follow_gone: fn(pid: Int) -[FS.Read]> Bool {
 jet_cli_perf_follow_link: fn(follow: ^JetCLIPerfFollow, home: String) -[FS, Env, Time]> {
     owner: follow_sys.geteuid()
     loop dir in ([String]{home, "/dev/shm/jet-{owner}"}) {
-        place: follow_files.lstat(dir) ?? next
+        place: follow_files.lstat(dir) !! skip
         if !place.is_dir || place.is_symlink || place.owner != Val(owner) || place.mode & 0o077 != 0 {
-            next
+            skip
         }
         live: follow_files.join(dir, "jet-flight-{follow.pid}.samples.live")
-        facts: follow_files.lstat(live) ?? next
-        if !facts.is_file || facts.is_symlink || facts.owner != Val(owner) -> next
+        facts: follow_files.lstat(live) !! skip
+        if !facts.is_file || facts.is_symlink || facts.owner != Val(owner) { skip }
         link: follow_files.join(dir, "jet-perf-attach-{follow_process.current_pid()}-{follow.pid}-{follow_time.unix_ns()}.live")
-        if follow_files.hard_link(live, link) == .Err(_) -> next
-        held: follow_files.lstat(link) ?? next
+        if follow_files.hard_link(live, link) == .Err(_) { skip }
+        held: follow_files.lstat(link) !! skip
         if !held.is_file || held.is_symlink || held.owner != Val(owner) {
             follow_files.remove(link).drop("a name that isn't the live file is not read")
-            next
+            skip
         }
         follow.link = link
         return
@@ -312,38 +312,38 @@ JetCLIPerfFollowPolled: struct {
 // fails ends its slot's read at the head, drawn as a damaged gap. A file
 // cut short reads as no new record.
 jet_cli_perf_follow_poll: fn(follow: ^JetCLIPerfFollow) -[FS.Read]> JetCLIPerfFollowPolled JetCLIReadError! {
-    header: follow_files.read_at(follow.link, 0, JET_CLI_PERF_LIVE_HEADER) ?? return Ok(JetCLIPerfFollowPolled{text: "", end: JET_CLI_PERF_LIVE_RUNNING})
+    header: follow_files.read_at(follow.link, 0, JET_CLI_PERF_LIVE_HEADER) !! return Ok(JetCLIPerfFollowPolled{text: "", end: JET_CLI_PERF_LIVE_RUNNING})
     if header.len() < JET_CLI_PERF_LIVE_HEADER {
         return Ok(JetCLIPerfFollowPolled{text: "", end: JET_CLI_PERF_LIVE_RUNNING})
     }
     layout: [Int]{JET_CLI_PERF_LIVE_HEADS_AT, JET_CLI_PERF_LIVE_LINE, JET_CLI_PERF_LIVE_SLOTS_AT, JET_CLI_PERF_LIVE_SLOT, JET_CLI_PERF_LIVE_ZONES}
     ^fits: link_debug_addr(header, 0) == JET_CLI_PERF_LIVE_MAGIC && link_debug_addr(header, 8) == JET_CLI_PERF_LIVE_VERSION && link_debug_addr(header, 16) == JET_CLI_PERF_LIVE_SLOTS
     loop (index, word) in layout {
-        if link_debug_addr(header, 152 + index * 8) != word -> fits = false
+        if link_debug_addr(header, 152 + index * 8) != word { fits = false }
     }
     if !fits {
         return Err(jet_cli_read_error("process {follow.pid}'s live file is not the version this jet reads (version {link_debug_addr(header, 8)}, and this jet reads {JET_CLI_PERF_LIVE_VERSION}); follow it with the jet that started it"))
     }
     end: link_debug_addr(header, 48)
     opened: link_debug_addr(header, 144)
-    if follow.opened <= 0 && opened > 0 -> follow.opened = opened
+    if follow.opened <= 0 && opened > 0 { follow.opened = opened }
     pair: 72 + (link_debug_addr(header, 64) & 1) * 32
     clock: JetCLIPerfFollowClock{tsc: link_debug_addr(header, pair), tsc_base: link_debug_addr(header, pair + 8), ns_base: link_debug_addr(header, pair + 16), scale: link_debug_addr(header, pair + 24)}
     ^claimed: link_debug_addr(header, 24)
-    if claimed > JET_CLI_PERF_LIVE_SLOTS -> claimed = JET_CLI_PERF_LIVE_SLOTS
-    if claimed <= 0 -> return Ok(JetCLIPerfFollowPolled{text: "", end: end})
-    lines: follow_files.read_at(follow.link, JET_CLI_PERF_LIVE_HEADS_AT, claimed * JET_CLI_PERF_LIVE_LINE) ?? return Ok(JetCLIPerfFollowPolled{text: "", end: end})
+    if claimed > JET_CLI_PERF_LIVE_SLOTS { claimed = JET_CLI_PERF_LIVE_SLOTS }
+    if claimed <= 0 { return Ok(JetCLIPerfFollowPolled{text: "", end: end}) }
+    lines: follow_files.read_at(follow.link, JET_CLI_PERF_LIVE_HEADS_AT, claimed * JET_CLI_PERF_LIVE_LINE) !! return Ok(JetCLIPerfFollowPolled{text: "", end: end})
     ^text: ""
     loop index in 0..<claimed {
         line: index * JET_CLI_PERF_LIVE_LINE
-        if line + JET_CLI_PERF_LIVE_LINE > lines.len() -> break
+        if line + JET_CLI_PERF_LIVE_LINE > lines.len() { break }
         head: link_debug_addr(lines, line)
         tail: link_debug_addr(lines, line + 8)
         thread: link_debug_addr(lines, line + 72)
         if index >= follow.slots.len() {
             follow.slots.push(JetCLIPerfFollowSlot{at: tail, expected: -1})
         }
-        text = "{text}{jet_cli_perf_follow_slot(follow, index, head, tail, thread, clock)}"
+        text = "{text}{jet_cli_perf_follow_slot(^follow, index, head, tail, thread, clock)}"
     }
     Ok(JetCLIPerfFollowPolled{text: text, end: end})
 }
@@ -352,57 +352,57 @@ jet_cli_perf_follow_poll: fn(follow: ^JetCLIPerfFollow) -[FS.Read]> JetCLIPerfFo
 // buffer's tail `tail` as the poll read it.
 jet_cli_perf_follow_slot: fn(follow: ^JetCLIPerfFollow, index: Int, head: Int, tail: Int, thread: Int, clock: JetCLIPerfFollowClock) -[FS.Read]> String {
     ^slot: follow.slots[index]
-    if slot.at < tail -> slot.at = tail
+    if slot.at < tail { slot.at = tail }
     // A head behind the follower, or further ahead than the buffer holds,
     // is no head the writer stored.
     if head <= slot.at || head - slot.at > JET_CLI_PERF_LIVE_ZONES || tail < 0 {
-        if head < slot.at -> slot.at = head
+        if head < slot.at { slot.at = head }
         follow.slots[index] = slot
         return ""
     }
     base: JET_CLI_PERF_LIVE_SLOTS_AT + index * JET_CLI_PERF_LIVE_SLOT
     offset: slot.at % JET_CLI_PERF_LIVE_ZONES
     count: head - slot.at
-    first: if offset + count > JET_CLI_PERF_LIVE_ZONES -> JET_CLI_PERF_LIVE_ZONES - offset else -> count
-    ^chunk: follow_files.read_at(follow.link, base + offset, first) ?? return ""
+    first: if offset + count > JET_CLI_PERF_LIVE_ZONES { JET_CLI_PERF_LIVE_ZONES - offset } else { count }
+    ^chunk: follow_files.read_at(follow.link, base + offset, first) !! return ""
     if first < count {
-        chunk.extend(follow_files.read_at(follow.link, base, count - first) ?? return "")
+        chunk.extend(follow_files.read_at(follow.link, base, count - first) !! return "")
     }
-    if chunk.len() != count -> return ""
+    if chunk.len() != count { return "" }
     // Read again after the copy: a record below it was overwritten.
-    after: follow_files.read_at(follow.link, JET_CLI_PERF_LIVE_HEADS_AT + index * JET_CLI_PERF_LIVE_LINE + 8, 8) ?? return ""
-    if after.len() < 8 -> return ""
+    after: follow_files.read_at(follow.link, JET_CLI_PERF_LIVE_HEADS_AT + index * JET_CLI_PERF_LIVE_LINE + 8, 8) !! return ""
+    if after.len() < 8 { return "" }
     kept: link_debug_addr(after, 0)
     ^text: ""
     ^at: slot.at
     loop at < head {
         if at < kept {
             at = kept
-            next
+            skip
         }
         relative: at - slot.at
         room: JET_CLI_PERF_LIVE_ZONES - at % JET_CLI_PERF_LIVE_ZONES
         if room < 32 {
             at += room
-            next
+            skip
         }
         // A record's words past the bytes read are no record's.
         whole: relative + JET_CLI_PERF_LIVE_RECORD <= chunk.len()
-        shape: if whole -> link_debug_addr(chunk, relative + 24) else -> -1
+        shape: if whole { link_debug_addr(chunk, relative + 24) } else { -1 }
         kind: shape >> 32
         if kind == JET_CLI_PERF_LIVE_SKIP {
             at += room
-            next
+            skip
         }
         length: shape & 4294967295
         size: JET_CLI_PERF_LIVE_RECORD + ((length + 7) /% 8) * 8
         fits: whole && kind >= 0 && kind <= JET_CLI_PERF_ZONE_PLOT && size <= room && size <= JET_CLI_PERF_LIVE_RECORD_MOST && relative + size <= chunk.len()
-        sequence: if fits -> link_debug_addr(chunk, relative + 32) else -> -1
-        name: if fits -> chunk.slice(relative + JET_CLI_PERF_LIVE_RECORD, relative + JET_CLI_PERF_LIVE_RECORD + length) else -> [U8]{}
-        named: if fits && sequence >= 0 -> jet_cli_perf_follow_name(name) else -> None
-        start: if fits -> link_debug_addr(chunk, relative) else -> -1
-        finish: if fits -> link_debug_addr(chunk, relative + 8) else -> -1
-        edges: if kind == JET_CLI_PERF_ZONE_ZONE -> jet_cli_perf_follow_edges(start, finish, clock) else -> jet_cli_perf_follow_timed(kind, start, finish)
+        sequence: if fits { link_debug_addr(chunk, relative + 32) } else { -1 }
+        name: if fits { chunk.slice(relative + JET_CLI_PERF_LIVE_RECORD, relative + JET_CLI_PERF_LIVE_RECORD + length) } else { [U8]{} }
+        named: if fits && sequence >= 0 { jet_cli_perf_follow_name(name) } else { None }
+        start: if fits { link_debug_addr(chunk, relative) } else { -1 }
+        finish: if fits { link_debug_addr(chunk, relative + 8) } else { -1 }
+        edges: if kind == JET_CLI_PERF_ZONE_ZONE { jet_cli_perf_follow_edges(start, finish, clock) } else { jet_cli_perf_follow_timed(kind, start, finish) }
         if named == None || edges == None {
             text = "{text}Damaged records in thread {thread}: skipped to its newest\n"
             at = head
@@ -415,7 +415,7 @@ jet_cli_perf_follow_slot: fn(follow: ^JetCLIPerfFollow, index: Int, head: Int, t
         }
         slot.expected = sequence + 1
         timed: edges ?? JetCLIPerfFollowEdges{start: 0, end: 0}
-        text = "{text}{jet_cli_perf_follow_row(follow, kind, timed, link_debug_addr(chunk, relative + 16), name, named ?? "")}"
+        text = "{text}{jet_cli_perf_follow_row(^follow, kind, timed, link_debug_addr(chunk, relative + 16), name, named ?? "")}"
         at += size
     }
     slot.at = at
@@ -424,16 +424,16 @@ jet_cli_perf_follow_slot: fn(follow: ^JetCLIPerfFollow, index: Int, head: Int, t
 }
 
 // A record's name, None when it isn't UTF-8.
-jet_cli_perf_follow_name: fn(bytes: [U8]) -> String? Never! {
-    String.from_bytes(bytes) ?? return None
+jet_cli_perf_follow_name: fn(bytes: [U8]) -> String? {
+    String.from_bytes(bytes) !! return None
 }
 
 // A zone's edges, time-stamp counts when the clock pair says so, on the
 // program's timeline in nanoseconds, as the program converts them
 // (JetRuntime PerfSamples.jet perf_zone_ns). None for edges or a scale
 // past what any clock gives, which a damaged file holds.
-jet_cli_perf_follow_edges: fn(start: Int, end: Int, clock: JetCLIPerfFollowClock) -> JetCLIPerfFollowEdges? Never! {
-    if clock.tsc == 0 -> return jet_cli_perf_follow_timed(JET_CLI_PERF_ZONE_ZONE, start, end)
+jet_cli_perf_follow_edges: fn(start: Int, end: Int, clock: JetCLIPerfFollowClock) -> JetCLIPerfFollowEdges? {
+    if clock.tsc == 0 { return jet_cli_perf_follow_timed(JET_CLI_PERF_ZONE_ZONE, start, end) }
     if clock.scale <= 0 || clock.scale >= 2147483648 || clock.ns_base < 0 || clock.ns_base >= 4611686018427387904 {
         return None
     }
@@ -444,14 +444,14 @@ jet_cli_perf_follow_edges: fn(start: Int, end: Int, clock: JetCLIPerfFollowClock
 
 // The time-stamp count `edge` in nanoseconds: since the base, times the
 // scale, shifted down 30, in two halves.
-jet_cli_perf_follow_ns: fn(edge: Int, clock: JetCLIPerfFollowClock) -> Int? Never! {
-    if edge < 0 || clock.tsc_base < 0 -> return None
+jet_cli_perf_follow_ns: fn(edge: Int, clock: JetCLIPerfFollowClock) -> Int? {
+    if edge < 0 || clock.tsc_base < 0 { return None }
     since: edge - clock.tsc_base
-    span: if since < 0 -> 0 - since else -> since
-    if span >= 72057594037927936 -> return None
+    span: if since < 0 { 0 - since } else { since }
+    if span >= 72057594037927936 { return None }
     scaled: (span >> 32) * clock.scale * 4 + (((span & 4294967295) * clock.scale) >> 30)
-    now: if since < 0 -> clock.ns_base - scaled else -> clock.ns_base + scaled
-    Val(if now < 0 -> 0 else -> now)
+    now: if since < 0 { clock.ns_base - scaled } else { clock.ns_base + scaled }
+    Val(if now < 0 { 0 } else { now })
 }
 
 // A record's start and end on the program's timeline, in nanoseconds; a
@@ -463,27 +463,27 @@ JetCLIPerfFollowEdges: struct {
 
 // A record's edges on the timeline, checked: none negative or past any
 // clock's, a plot's end its value's bits.
-jet_cli_perf_follow_timed: fn(kind: Int, start: Int, end: Int) -> JetCLIPerfFollowEdges? Never! {
-    if start < 0 || start >= 4611686018427387904 -> return None
-    if kind != JET_CLI_PERF_ZONE_PLOT && (end < start || end >= 4611686018427387904) -> return None
+jet_cli_perf_follow_timed: fn(kind: Int, start: Int, end: Int) -> JetCLIPerfFollowEdges? {
+    if start < 0 || start >= 4611686018427387904 { return None }
+    if kind != JET_CLI_PERF_ZONE_PLOT && (end < start || end >= 4611686018427387904) { return None }
     Val(JetCLIPerfFollowEdges{start: start, end: end})
 }
 
 // One row the follow read: kept for the trace as a spans file holds it
 // (jet_cli_perf_log_spans_read), within JET_CLI_PERF_FOLLOW_ROWS_MOST,
 // and its line, as `jet perf view`'s timeline shows it.
-jet_cli_perf_follow_row: fn(follow: ^JetCLIPerfFollow, kind: Int, edges: JetCLIPerfFollowEdges, task: Int, name: ^^[U8], text: ^^String) -> String Never! {
+jet_cli_perf_follow_row: fn(follow: ^JetCLIPerfFollow, kind: Int, edges: JetCLIPerfFollowEdges, task: Int, name: ^^[U8], text: ^^String) -> String {
     ^row: [U8]{}
     loop word in ([Int]{edges.start, edges.end, task, name.len() | (kind << 32)}) {
-        loop shift in 0..<8 -> row.push(U8{(word >> (shift * 8)) & 255})
+        loop shift in 0..<8 { row.push(U8{(word >> (shift * 8)) & 255}) }
     }
     row.extend(name)
-    jet_cli_perf_follow_keep(follow, row)
-    jet_cli_perf_follow_line(follow, kind, edges, text.move())
+    jet_cli_perf_follow_keep(^follow, row)
+    jet_cli_perf_follow_line(^follow, kind, edges, ^^text)
 }
 
 // Keep `rows` for the trace, within JET_CLI_PERF_FOLLOW_ROWS_MOST.
-jet_cli_perf_follow_keep: fn(follow: ^JetCLIPerfFollow, rows: ^^[U8]) Never! {
+jet_cli_perf_follow_keep: fn(follow: ^JetCLIPerfFollow, rows: ^^[U8]) {
     if follow.rows.len() + rows.len() > JET_CLI_PERF_FOLLOW_ROWS_MOST {
         follow.unkept += 1
         return
@@ -493,10 +493,10 @@ jet_cli_perf_follow_keep: fn(follow: ^JetCLIPerfFollow, rows: ^^[U8]) Never! {
 
 // `[start..end] source#name`, timed from the window's opening; a plot's
 // `name = value` at its one instant.
-jet_cli_perf_follow_line: fn(follow: ^JetCLIPerfFollow, kind: Int, edges: JetCLIPerfFollowEdges, text: ^^String) -> String Never! {
-    if follow.opened <= 0 -> follow.opened = edges.start
+jet_cli_perf_follow_line: fn(follow: ^JetCLIPerfFollow, kind: Int, edges: JetCLIPerfFollowEdges, text: ^^String) -> String {
+    if follow.opened <= 0 { follow.opened = edges.start }
     since: jet_cli_perf_since(edges.start, follow.opened)
-    shown: jet_cli_perf_follow_shown(text.move())
+    shown: jet_cli_perf_follow_shown(^^text)
     if kind == JET_CLI_PERF_ZONE_PLOT {
         return "[{since}..{since}] {follow.source}#{shown} = {follow_math.from_bits(edges.end)}\n"
     }
@@ -505,13 +505,13 @@ jet_cli_perf_follow_line: fn(follow: ^JetCLIPerfFollow, kind: Int, edges: JetCLI
 
 // A name as a line shows it: each control character escaped, so a
 // program's name can't move the terminal's cursor.
-jet_cli_perf_follow_shown: fn(name: ^^String) -> String Never! {
+jet_cli_perf_follow_shown: fn(name: ^^String) -> String {
     bytes: name.bytes()
     ^plain: true
     loop byte in bytes {
-        if byte < (U8{32}) || byte == (U8{127}) -> plain = false
+        if byte < (U8{32}) || byte == (U8{127}) { plain = false }
     }
-    if plain -> return name.move()
+    if plain { return name.move() }
     digits: "0123456789abcdef".bytes()
     ^shown: [U8]{}
     loop byte in bytes {
@@ -522,7 +522,7 @@ jet_cli_perf_follow_shown: fn(name: ^^String) -> String Never! {
             else -> shown.push(byte)
         }
     }
-    String.from_bytes(shown) ?? name
+    String.from_bytes(shown) !! name
 }
 
 // A turn's rows, when the program keeps no live file: those its spans
@@ -531,12 +531,12 @@ jet_cli_perf_follow_shown: fn(name: ^^String) -> String Never! {
 // case the program ends first. A file shorter than the follower has read
 // was emptied by a later window, so it is read again from its start.
 jet_cli_perf_follow_turn: fn(follow: ^JetCLIPerfFollow, path: String) -[FS.Read]> String {
-    facts: follow_files.stat(path) ?? return ""
+    facts: follow_files.stat(path) !! return ""
     if facts.size < follow.spans_at {
         follow.spans_at = 0
         follow.rows = [U8]{}
     }
-    bytes: follow_files.read_at(path, follow.spans_at, facts.size - follow.spans_at) ?? return ""
+    bytes: follow_files.read_at(path, follow.spans_at, facts.size - follow.spans_at) !! return ""
     ^text: ""
     ^at: 0
     loop at + 32 <= bytes.len() {
@@ -546,19 +546,19 @@ jet_cli_perf_follow_turn: fn(follow: ^JetCLIPerfFollow, path: String) -[FS.Read]
         length: shape & 4294967295
         kind: shape >> 32
         // A row cut short is read whole next turn.
-        if shape < 0 || at + 32 + length > bytes.len() -> break
+        if shape < 0 || at + 32 + length > bytes.len() { break }
         name: bytes.slice(at + 32, at + 32 + length)
         at += 32 + length
         if kind == JET_CLI_PERF_ZONE_REFUSED {
             text = "{text}Zones are off: {jet_cli_perf_follow_shown(jet_cli_perf_follow_name(name) ?? "")}\n"
-            next
+            skip
         }
-        if kind > JET_CLI_PERF_ZONE_PLOT -> next
-        shown: jet_cli_perf_follow_name(name) ?? next
-        timed: jet_cli_perf_follow_timed(kind, start, end) ?? next
-        text = "{text}{jet_cli_perf_follow_line(follow, kind, timed, shown.move())}"
+        if kind > JET_CLI_PERF_ZONE_PLOT { skip }
+        shown: jet_cli_perf_follow_name(name) ?? skip
+        timed: jet_cli_perf_follow_timed(kind, start, end) ?? skip
+        text = "{text}{jet_cli_perf_follow_line(^follow, kind, timed, ^^shown)}"
     }
-    jet_cli_perf_follow_keep(follow, bytes.slice(0, at))
+    jet_cli_perf_follow_keep(^follow, bytes.slice(0, at))
     follow.spans_at += at
     text
 }

@@ -37,6 +37,7 @@ use {
         JetSymbolRef,
         TraceReceiptSection,
         canonical_json_sha256,
+        ast_name_text,
     ]
 }
 
@@ -489,30 +490,30 @@ JetCLIPerfHeapSite: struct {
 // there are no records or the image is missing or has no table. The
 // records of an attach's zones `window` are its window file's, read as
 // jet_cli_perf_samples_count reads them.
-jet_cli_perf_samples_read: fn(path: String, words: [U8], source: String, counters: [TraceCounter], sampler: JetCLIPerfSampler?, window: JetCLIPerfZonesWindow?{None}) -[FS, Env]> JetCLIPerfSamples? Never! {
+jet_cli_perf_samples_read: fn(path: String, words: [U8], source: String, counters: [TraceCounter], sampler: JetCLIPerfSampler?, window: JetCLIPerfZonesWindow?{None}) -[FS, Env]> JetCLIPerfSamples? {
     image_path: "{path}.image"
     threads_path: "{path}.threads"
     calls_path: "{path}.syscalls"
     // A file that can't be read reads as empty: no table.
-    image: perf_files.read_bytes(image_path) ?? [U8]{}
-    threads: perf_files.read_bytes(threads_path) ?? [U8]{}
-    calls: perf_files.read_bytes(calls_path) ?? [U8]{}
+    image: perf_files.read_bytes(image_path) !! [U8]{}
+    threads: perf_files.read_bytes(threads_path) !! [U8]{}
+    calls: perf_files.read_bytes(calls_path) !! [U8]{}
     perf_files.remove(path).drop("the session reads its samples once")
     perf_files.remove(image_path).drop("the session reads its samples' image once")
     perf_files.remove(threads_path).drop("the session reads its threads once")
     perf_files.remove(calls_path).drop("the session reads its host calls once")
-    if words.len() == 0 -> return None
+    if words.len() == 0 { return None }
     // An image without a symbol table names no sample outside Jet functions.
     functions: x64_image_functions(image).functions
     facts: native_image_read(image) ?? return None
     ^inlines: JetCLIPerfInlines{functions: [Int:NativeFunction]{}, abstracts: facts.abstracts}
     loop function in facts.functions {
-        if function.inlined.len() > 0 -> inlines.functions[function.low] = function
+        if function.inlined.len() > 0 { inlines.functions[function.low] = function }
     }
     owned: jet_cli_perf_samples_owned(facts.lines, source)
     files: jet_cli_perf_samples_files(facts.lines, source)
     ^periods: [U64]{}
-    loop counter in counters -> periods.push(counter.period ?? U64{0})
+    loop counter in counters { periods.push(counter.period.copy() ?? U64{0}) }
     // The type DIE each typed allocating call allocates for, by its call
     // site, the byte before its return address, as a heap site record's
     // stack names it (PerfSamples.jet perf_samples_heap_key); and each such
@@ -522,16 +523,16 @@ jet_cli_perf_samples_read: fn(path: String, words: [U8], source: String, counter
     loop (pc, ty) in facts.allocs {
         if facts.types.get(ty) == .Val(named) && named.name != "" {
             allocs[pc - 1] = ty
-            if names.get(ty) == None -> names[ty] = native_jet_spelling(named.name)
+            if names.get(ty) == None { names[ty] = native_jet_spelling(named.name) }
         }
     }
     objects: jet_cli_perf_heap_objects(image)
     ^sampled: jet_cli_perf_samples_count(facts.lines, functions, inlines, owned, periods, allocs, names, words, jet_cli_perf_code_low(image), files: files.at, window: window)
-    sampled.sampler = sampler
-    jet_cli_perf_samples_sources(sampled, files.paths)
-    jet_cli_perf_system_read(sampled, owned, threads, calls)
+    sampled.sampler = sampler.copy()
+    jet_cli_perf_samples_sources(^sampled, files.paths)
+    jet_cli_perf_system_read(^sampled, owned, threads, calls)
     loop index in 0..<sampled.heaps.len() {
-        jet_cli_perf_heap_retain(facts, objects, names, sampled.heaps[index])
+        jet_cli_perf_heap_retain(facts, objects, names, ^sampled.heaps[index])
     }
     sampled.instructions = jet_cli_perf_instructions_section(image, facts.level, sampled)
     Val(sampled)
@@ -545,8 +546,8 @@ jet_cli_perf_samples_read: fn(path: String, words: [U8], source: String, counter
 // 2 wrote, is refused, naming its version; so is one with a corrupt cite
 // (jet_cli_perf_cites_corrupt), naming it.
 jet_cli_perf_samples_records: fn(path: String) -[FS]> [U8] JetCLIReadError! {
-    bytes: perf_files.read_bytes(path) ?? return Ok([U8]{})
-    if bytes.len() == 0 -> return Ok(bytes)
+    bytes: perf_files.read_bytes(path) !! return Ok([U8]{})
+    if bytes.len() == 0 { return Ok(bytes) }
     if bytes.len() < 16 || link_debug_addr(bytes, 0) != JET_CLI_PERF_SAMPLES_MAGIC {
         return Err(jet_cli_read_error("the samples file {path} has no version header, as an older jet's runtime writes it; this jet reads version {JET_CLI_PERF_SAMPLES_VERSION}: build and run the program with this jet"))
     }
@@ -568,20 +569,20 @@ jet_cli_perf_samples_records: fn(path: String) -[FS]> [U8] JetCLIReadError! {
 // counter the file does not hold, as for a run that kept no samples, is
 // unavailable with errno 0: the program never opened it. The file is
 // removed once read.
-jet_cli_perf_counters_read: fn(samples: String?) -[FS]> [TraceCounter] Never! {
+jet_cli_perf_counters_read: fn(samples: String?) -[FS]> [TraceCounter] {
     ^words: [U8]{}
     if samples == .Val(file) {
         path: "{file}.counters"
-        words = perf_files.read_bytes(path) ?? [U8]{}
+        words = perf_files.read_bytes(path) !! [U8]{}
         perf_files.remove(path).drop("the session reads its counters once")
     }
     ^counters: [TraceCounter]{}
     loop (index, name) in TRACE_COUNTERS {
         at: index * 16
-        period: if at + 16 <= words.len() -> link_debug_addr(words, at) else -> 0
-        errno: if at + 16 <= words.len() -> link_debug_addr(words, at + 8) else -> 0
+        period: if at + 16 <= words.len() { link_debug_addr(words, at) } else { 0 }
+        errno: if at + 16 <= words.len() { link_debug_addr(words, at + 8) } else { 0 }
         captured: period > 0 && errno == 0
-        counters.push(TraceCounter{name: name, period: if captured -> Val(U64{period}) else -> None, errno: if captured -> None else -> Val(checked(U64{errno}) ?? U64{0})})
+        counters.push(TraceCounter{name: name, period: if captured { Val(U64{period}) } else { None }, errno: if captured { None } else { Val(checked(U64{errno}) ?? U64{0}) }})
     }
     counters
 }
@@ -609,10 +610,10 @@ JetCLIPerfSampler: struct {
 // The sampler, from the file the runtime keeps beside the `samples` file
 // (jet_cli_perf_pc_words). None when the run kept no such file. The file
 // is removed once read.
-jet_cli_perf_pc_read: fn(samples: String?) -[FS]> JetCLIPerfSampler? Never! {
-    file: samples ?? return None
+jet_cli_perf_pc_read: fn(samples: String?) -[FS]> JetCLIPerfSampler? {
+    file: samples.copy() ?? return None
     path: "{file}.pc"
-    words: perf_files.read_bytes(path) ?? return None
+    words: perf_files.read_bytes(path) !! return None
     perf_files.remove(path).drop("the session reads its sampler once")
     jet_cli_perf_pc_words(words)
 }
@@ -622,15 +623,15 @@ jet_cli_perf_pc_read: fn(samples: String?) -[FS]> JetCLIPerfSampler? Never! {
 // perf_event_paranoid (1000 where the kernel has none), the period and 1
 // where the causal lens kept the timer, then the callchain's depth. None
 // for a shorter file.
-jet_cli_perf_pc_words: fn(words: [U8]) -> JetCLIPerfSampler? Never! {
-    if words.len() < 56 -> return None
+jet_cli_perf_pc_words: fn(words: [U8]) -> JetCLIPerfSampler? {
+    if words.len() < 56 { return None }
     paranoid: link_debug_addr(words, 32)
-    depth: if words.len() >= 64 -> link_debug_addr(words, 56) else -> 0
-    Val(JetCLIPerfSampler{source: link_debug_addr(words, 0), ibs: link_debug_addr(words, 8), pebs: link_debug_addr(words, 16), task: link_debug_addr(words, 24), paranoid: if paranoid == 1000 -> None else -> Val(paranoid), period: link_debug_addr(words, 40), kept: link_debug_addr(words, 48) == 1, depth: depth})
+    depth: if words.len() >= 64 { link_debug_addr(words, 56) } else { 0 }
+    Val(JetCLIPerfSampler{source: link_debug_addr(words, 0), ibs: link_debug_addr(words, 8), pebs: link_debug_addr(words, 16), task: link_debug_addr(words, 24), paranoid: if paranoid == 1000 { None } else { Val(paranoid) }, period: link_debug_addr(words, 40), kept: link_debug_addr(words, 48) == 1, depth: depth})
 }
 
 // The source `source` of a sampler (JetCLIPerfSampler) by its receipt name.
-jet_cli_perf_pc_name: fn(source: Int) -> String Never! {
+jet_cli_perf_pc_name: fn(source: Int) -> String {
     if {
         source == 1 -> "ibs_op"
         source == 2 -> "pebs"
@@ -644,8 +645,8 @@ jet_cli_perf_pc_name: fn(source: Int) -> String Never! {
 // skid: the task clock's interrupt or the timer's signal, each at the
 // program counter it interrupted; each source the kernel refused, with its
 // errno; perf_event_paranoid; and the period, with its unit. Null for none.
-jet_cli_perf_pc_json: fn(sampler: JetCLIPerfSampler?) -> CanonicalJSON Never! {
-    used: sampler ?? return CanonicalJSON.Null
+jet_cli_perf_pc_json: fn(sampler: JetCLIPerfSampler?) -> CanonicalJSON {
+    used: sampler.copy() ?? return CanonicalJSON.Null
     ^refused: [CanonicalJSON]{}
     loop (index, errno) in ([Int]{used.ibs, used.pebs, used.task}) {
         if errno != 0 {
@@ -660,9 +661,9 @@ jet_cli_perf_pc_json: fn(sampler: JetCLIPerfSampler?) -> CanonicalJSON Never! {
     }
     CanonicalJSON.Object(
         [CanonicalJSONField]{
-            {key: "paranoid", value: if used.paranoid == .Val(level) -> CanonicalJSON.Integer("{level}") else -> CanonicalJSON.Null},
+            {key: "paranoid", value: if used.paranoid == .Val(level) { CanonicalJSON.Integer("{level}") } else { CanonicalJSON.Null }},
             {key: "period", value: CanonicalJSON.Integer("{used.period}")},
-            {key: "period_unit", value: CanonicalJSON.String(if precise -> "cycles" else -> "ns")},
+            {key: "period_unit", value: CanonicalJSON.String(if precise { "cycles" } else { "ns" })},
             {key: "precise", value: CanonicalJSON.Bool(precise)},
             {key: "refused", value: CanonicalJSON.Array(refused)},
             {key: "skid", value: skid},
@@ -676,14 +677,14 @@ jet_cli_perf_pc_json: fn(sampler: JetCLIPerfSampler?) -> CanonicalJSON Never! {
 // the rate it reached, which follows the clock speed; for a perf event,
 // that the kernel walked each sample's stack into its thread's ring; for
 // the timer, its cap of one sample a tick and why the run kept it.
-jet_cli_perf_sampler_reason: fn(used: JetCLIPerfSampler, total: U64, cpu_ns: U64?) -> String Never! {
-    ring: if used.depth > 0 -> ", and the kernel walked each sample's stack into its thread's ring, at most {used.depth} callchain entries" else -> ""
+jet_cli_perf_sampler_reason: fn(used: JetCLIPerfSampler, total: U64, cpu_ns: U64?) -> String {
+    ring: if used.depth > 0 { ", and the kernel walked each sample's stack into its thread's ring, at most {used.depth} callchain entries" } else { "" }
     if used.source == 3 {
         return "; the task clock took them, a perf event on each thread's CPU time in user mode, so time in the kernel takes none{ring}"
     }
     if used.source == 1 || used.source == 2 {
-        named: if used.source == 1 -> "IBS op sampling" else -> "PEBS"
-        rate: if cpu_ns == .Val(ns) && ns > (U64{0}) -> ": it reached {jet_cli_perf_per_ms(total, ns)} samples per millisecond of CPU time" else -> ""
+        named: if used.source == 1 { "IBS op sampling" } else { "PEBS" }
+        rate: if cpu_ns == .Val(ns) && ns > (U64{0}) { ": it reached {jet_cli_perf_per_ms(total, ns)} samples per millisecond of CPU time" } else { "" }
         return "; {named} took them once per {used.period} cycles, the cycles a core ran in {JET_CLI_PERF_SAMPLE_US} microseconds as sampling started, so its rate follows the clock speed{rate}{ring}"
     }
     why: if {
@@ -726,7 +727,7 @@ jet_cli_perf_sampler_reason: fn(used: JetCLIPerfSampler, total: U64, cpu_ns: U64
 // throttled or once restarted, counts at most the periods its time spans.
 // Its count past those adds neither CPU time nor periods, and the periods
 // it spans that took no sample are the throttled ones.
-jet_cli_perf_nominal: fn(sampled: JetCLIPerfSamples, cost: JetCLIPerfCost, per_sample: U64) -> String Never! {
+jet_cli_perf_nominal: fn(sampled: JetCLIPerfSamples, cost: JetCLIPerfCost, per_sample: U64) -> String {
     if sampled.sampler == .Val(used) && used.source == 3 && used.period > 0 && sampled.ends.len() > 0 {
         period: used.period
         low: (1 << JET_CLI_PERF_ADDRESS_BITS) - 1
@@ -736,9 +737,9 @@ jet_cli_perf_nominal: fn(sampled: JetCLIPerfSamples, cost: JetCLIPerfCost, per_s
             nominal += end /% period
             ns += end
         }
-        ^counts: sampled.counts
+        ^counts: sampled.counts.copy()
         counts.sort()
-        ^throttles: sampled.throttles
+        ^throttles: sampled.throttles.copy()
         throttles.sort_by(fn(left: JetCLIPerfThrottle, right: JetCLIPerfThrottle) { (left.serial <=> right.serial).then(left.at_ns <=> right.at_ns) })
         ^kernel: 0
         ^throttled: 0
@@ -755,16 +756,16 @@ jet_cli_perf_nominal: fn(sampled: JetCLIPerfSamples, cost: JetCLIPerfCost, per_s
         ^next: 0
         ^index: 0
         loop index <= counts.len() {
-            word: if index < counts.len() -> counts[index] else -> 0
+            word: if index < counts.len() { counts[index] } else { 0 }
             owner: (word >> JET_CLI_PERF_ADDRESS_BITS) & 65535
             if owner != serial {
                 if serial != 0 {
-                    ended: if sampled.ends.has_key(serial) -> sampled.ends[serial] /% period else -> 0
+                    ended: if sampled.ends.has_key(serial) { sampled.ends[serial] /% period } else { 0 }
                     if {
                         ended > reached -> {
                             ^resumed: false
                             loop next < throttles.len() && throttles[next].serial == serial {
-                                if !throttles[next].on -> resumed = true
+                                if !throttles[next].on { resumed = true }
                                 next += 1
                             }
                             tail: ended - reached
@@ -773,10 +774,10 @@ jet_cli_perf_nominal: fn(sampled: JetCLIPerfSamples, cost: JetCLIPerfCost, per_s
                                 (held || resumed) && since >= 0 && end_ns >= since -> {
                                     spent: end_ns - since
                                     spans: (spent + period /% 2) /% period
-                                    taken: if spans < tail -> spans else -> tail
+                                    taken: if spans < tail { spans } else { tail }
                                     nominal -= tail - taken
                                     counted: sampled.ends[serial] - last
-                                    if counted > spent -> ns -= counted - spent
+                                    if counted > spent { ns -= counted - spent }
                                     throttled += taken
                                 }
                                 else -> { kernel += tail }
@@ -791,16 +792,16 @@ jet_cli_perf_nominal: fn(sampled: JetCLIPerfSamples, cost: JetCLIPerfCost, per_s
                 last = 0
                 since = 0
                 held = false
-                loop next < throttles.len() && throttles[next].serial < serial -> next += 1
+                loop next < throttles.len() && throttles[next].serial < serial { next += 1 }
             }
-            if index == counts.len() -> break
+            if index == counts.len() { break }
             count: word & low
             at: sampled.count_times.get(word) ?? -1
             // The throttle records to this sample: whether the kernel
             // restarted the sampler since the previous one.
             ^resumed: false
             loop at >= 0 && next < throttles.len() && throttles[next].serial == serial && throttles[next].at_ns <= at {
-                if !throttles[next].on -> resumed = true
+                if !throttles[next].on { resumed = true }
                 held = throttles[next].on
                 next += 1
             }
@@ -814,11 +815,11 @@ jet_cli_perf_nominal: fn(sampled: JetCLIPerfSamples, cost: JetCLIPerfCost, per_s
                     // time since the one before.
                     spent: at - since
                     spans: (spent + period /% 2) /% period
-                    bound: if spans > 1 -> spans else -> 1
-                    taken: if bound < gap -> bound else -> gap
+                    bound: if spans > 1 { spans } else { 1 }
+                    taken: if bound < gap { bound } else { gap }
                     nominal -= gap - taken
-                    if count - last > spent -> ns -= count - last - spent
-                    if taken > 0 -> throttled += taken - 1
+                    if count - last > spent { ns -= count - last - spent }
+                    if taken > 0 { throttled += taken - 1 }
                 }
                 gap > 0 -> { kernel += gap - 1 }
             }
@@ -828,11 +829,11 @@ jet_cli_perf_nominal: fn(sampled: JetCLIPerfSamples, cost: JetCLIPerfCost, per_s
             index += 1
         }
         loop (owner, end) in sampled.ends {
-            if !took.has_key(owner) -> kernel += end /% period
+            if !took.has_key(owner) { kernel += end /% period }
         }
-        lost: if cost.ring_samples > sampled.total -> Int{cost.ring_samples - sampled.total} else -> 0
+        lost: if cost.ring_samples > sampled.total { Int{cost.ring_samples - sampled.total} } else { 0 }
         dropped: Int{cost.dropped}
-        kernel = if kernel > lost + dropped -> kernel - lost - dropped else -> 0
+        kernel = if kernel > lost + dropped { kernel - lost - dropped } else { 0 }
         return "; it kept {sampled.total} of the {nominal} samples that {ns /% 1000000} ms of CPU time on the threads' task clocks while sampled gives; {kernel} of their periods ended in kernel mode, where the task clock takes no sample; of their samples, {lost} were lost in the rings, drained but not kept, {dropped} dropped by the kernel, which found no room in a ring, and {throttled} not taken while the kernel throttled the sampler"
     }
     "; it kept {sampled.total} of the {cost.cpu_ns / per_sample} samples that {cost.cpu_ns / U64{1000000}} ms of CPU time under sampling gives"
@@ -840,18 +841,18 @@ jet_cli_perf_nominal: fn(sampled: JetCLIPerfSamples, cost: JetCLIPerfCost, per_s
 
 // `count` samples over `ns` nanoseconds as samples per millisecond, to two
 // decimals: "0.97".
-jet_cli_perf_per_ms: fn(count: U64, ns: U64) -> String Never! {
+jet_cli_perf_per_ms: fn(count: U64, ns: U64) -> String {
     basis: count * U64{100000000} / ns
     cents: basis % U64{100}
-    pad: if cents < (U64{10}) -> "0" else -> ""
+    pad: if cents < (U64{10}) { "0" } else { "" }
     "{basis / U64{100}}.{pad}{cents}"
 }
 
 // Whether each function of `table` is in the file `source`; none is when
 // `source` does not resolve.
-jet_cli_perf_samples_owned: fn(table: X64Jetline, source: String) -[FS]> [Bool] Never! {
+jet_cli_perf_samples_owned: fn(table: X64Jetline, source: String) -[FS]> [Bool] {
     ^owned: [Bool]{}
-    real: perf_files.realpath(source) ?? ""
+    real: perf_files.realpath(source) !! ""
     ^files: [String:Bool]{}
     loop function in table.functions {
         file: perf_files.join(function.dir, function.file)
@@ -872,10 +873,10 @@ jet_cli_perf_samples_owned: fn(table: X64Jetline, source: String) -[FS]> [Bool] 
 // function of `table` is in: -1 for the checked source, `source` (its
 // lines are `owned`), and for a function whose file does not resolve, as
 // none of the toolchain's library does.
-jet_cli_perf_samples_files: fn(table: X64Jetline, source: String) -[FS]> JetCLIPerfFiles Never! {
+jet_cli_perf_samples_files: fn(table: X64Jetline, source: String) -[FS]> JetCLIPerfFiles {
     ^files: JetCLIPerfFiles{at: [Int]{}, paths: [String]{}}
-    real: perf_files.realpath(source) ?? ""
-    here: perf_files.realpath(".") ?? ""
+    real: perf_files.realpath(source) !! ""
+    here: perf_files.realpath(".") !! ""
     ^named: [String:Int]{}
     loop function in table.functions {
         file: perf_files.join(function.dir, function.file)
@@ -883,7 +884,7 @@ jet_cli_perf_samples_files: fn(table: X64Jetline, source: String) -[FS]> JetCLIP
             ^at: -1
             if function.file.ends_with(".jet") && perf_files.realpath(file) == .Ok(resolved) && resolved != real {
                 at = files.paths.len()
-                files.paths.push(if here != "" -> resolved.removeprefix("{here}/") else -> resolved)
+                files.paths.push(if here != "" { resolved.removeprefix("{here}/") } else { resolved })
             }
             named[file] = at
         }
@@ -895,15 +896,15 @@ jet_cli_perf_samples_files: fn(table: X64Jetline, source: String) -[FS]> JetCLIP
 // Reads each of the program's other sources (`paths`, JetCLIPerfFiles)
 // that a line of `sampled` is in, for the rows of its lines
 // (JetCLIPerfProgramSource).
-jet_cli_perf_samples_sources: fn(sampled: ^JetCLIPerfSamples, paths: ^^[String]) -[FS]> Never! {
-    ^wanted: (loop _ in paths -> false)
+jet_cli_perf_samples_sources: fn(sampled: ^JetCLIPerfSamples, paths: ^^[String]) -[FS]> {
+    ^wanted: ([loop _ in paths { false }])
     loop line in sampled.lines {
-        if line.file >= 0 -> wanted[line.file] = true
+        if line.file >= 0 { wanted[line.file] = true }
     }
-    sampled.source_at = (loop _ in paths -> -1)
+    sampled.source_at = ([loop _ in paths { -1 }])
     loop (at, path) in paths.move() {
-        if !wanted[at] -> next
-        text: perf_files.read(path) ?? next
+        if !wanted[at] { skip }
+        text: perf_files.read(path) !! skip
         sampled.source_at[at] = sampled.sources.len()
         sampled.sources.push(JetCLIPerfProgramSource{identity: SourceIdentity{path: path, sha256: sha256_hex(text), symbols: [{name: String, kind: String}]{}}, ends: jet_cli_perf_line_ends(text)})
     }
@@ -911,16 +912,16 @@ jet_cli_perf_samples_sources: fn(sampled: ^JetCLIPerfSamples, paths: ^^[String])
 
 // Each line's end column of `text`, the first line's first, as
 // jet_cli_perf_line_end gives them.
-jet_cli_perf_line_ends: fn(text: String) -> [U64] Never! {
+jet_cli_perf_line_ends: fn(text: String) -> [U64] {
     ^ends: [U64]{}
     ^column: U64{1}
     loop byte in text.bytes() {
         if byte == (U8{10}) {
             ends.push(column)
             column = U64{1}
-            next
+            skip
         }
-        if byte < (U8{128}) || byte >= (U8{192}) -> column += U64{1}
+        if byte < (U8{128}) || byte >= (U8{192}) { column += U64{1} }
     }
     ends.push(column)
     ends
@@ -990,12 +991,12 @@ JetCLIPerfHead: struct {
 
 // The record at `at` of `words`. An allocations' record sets bit 63, which
 // link_debug_addr reads as -1, so its first word is read from its halves.
-jet_cli_perf_head: fn(words: [U8], at: Int) -> JetCLIPerfHead Never! {
+jet_cli_perf_head: fn(words: [U8], at: Int) -> JetCLIPerfHead {
     upper: link_debug_le(words, at + 4, 4)
     tallied: upper >= 0x80000000
-    first: if tallied -> link_debug_le(words, at, 4) + (upper - 0x80000000) * 0x100000000 else -> link_debug_addr(words, at)
-    size: if tallied -> (first >> JET_CLI_PERF_ADDRESS_BITS) & 32767 else -> (first >> JET_CLI_PERF_ADDRESS_BITS) & 2047
-    JetCLIPerfHead{first: first, size: size, record: if size < 1 -> 1 else -> size, kind: if tallied -> 0 else -> first >> JET_CLI_PERF_KIND_BITS, tallied: tallied}
+    first: if tallied { link_debug_le(words, at, 4) + (upper - 0x80000000) * 0x100000000 } else { link_debug_addr(words, at) }
+    size: if tallied { (first >> JET_CLI_PERF_ADDRESS_BITS) & 32767 } else { (first >> JET_CLI_PERF_ADDRESS_BITS) & 2047 }
+    JetCLIPerfHead{first: first, size: size, record: if size < 1 { 1 } else { size }, kind: if tallied { 0 } else { first >> JET_CLI_PERF_KIND_BITS }, tallied: tallied}
 }
 
 // The word at `at` of `words` as a cite word (JET_CLI_PERF_CITE_BIT): the
@@ -1008,7 +1009,7 @@ JetCLIPerfCite: struct {
     spare: Int,
 }
 
-jet_cli_perf_cite: fn(words: [U8], at: Int) -> JetCLIPerfCite Never! {
+jet_cli_perf_cite: fn(words: [U8], at: Int) -> JetCLIPerfCite {
     upper: link_debug_le(words, at + 4, 4)
     if upper < JET_CLI_PERF_CITE_BIT {
         return JetCLIPerfCite{cited: false, shared: 0, back: 0, spare: 0}
@@ -1023,14 +1024,14 @@ jet_cli_perf_cite: fn(words: [U8], at: Int) -> JetCLIPerfCite Never! {
 // `before`, the call sites of the sample before it.
 // jet_cli_perf_samples_records refuses a file whose cite shares more than
 // `before` holds; here such a cite shares all of `before`.
-jet_cli_perf_sites: fn(words: [U8], at: Int, callers: Int, before: [Int]) -> [Int] Never! {
+jet_cli_perf_sites: fn(words: [U8], at: Int, callers: Int, before: [Int]) -> [Int] {
     ^sites: [Int]{}
     loop k in 1..<callers {
-        if at + k * 8 + 8 > words.len() -> break
+        if at + k * 8 + 8 > words.len() { break }
         cite: jet_cli_perf_cite(words, at + k * 8)
         if cite.cited && k == callers - 1 {
-            shared: if cite.shared < before.len() -> cite.shared else -> before.len()
-            loop index in (before.len() - shared)..<before.len() -> sites.push(before[index])
+            shared: if cite.shared < before.len() { cite.shared } else { before.len() }
+            loop index in (before.len() - shared)..<before.len() { sites.push(before[index]) }
             break
         }
         sites.push(link_debug_addr(words, at + k * 8))
@@ -1043,7 +1044,7 @@ jet_cli_perf_sites: fn(words: [U8], at: Int, callers: Int, before: [Int]) -> [In
 // reaches back to the CPU-time sample just before it, within one write
 // (JET_CLI_PERF_WRITE_WORDS), and shares JET_CLI_PERF_CITE_LEAST or more of
 // that sample's call sites, at most all of them.
-jet_cli_perf_cites_corrupt: fn(words: [U8]) -> String? Never! {
+jet_cli_perf_cites_corrupt: fn(words: [U8]) -> String? {
     ^before: -1
     ^before_sites: 0
     ^at: 0
@@ -1061,7 +1062,7 @@ jet_cli_perf_cites_corrupt: fn(words: [U8]) -> String? Never! {
                         cite.shared < JET_CLI_PERF_CITE_LEAST || cite.shared > before_sites -> "its cite shares {cite.shared} call sites of the {before_sites} the sample before it holds"
                         else -> ""
                     }
-                    if problem != "" -> return Val("at byte {at} past its header: {problem}")
+                    if problem != "" { return Val("at byte {at} past its header: {problem}") }
                     sites = sites - 1 + cite.shared
                 }
             }
@@ -1149,7 +1150,7 @@ JET_CLI_PERF_HELPER_PREFIX: "jet_ir_"
 // runtime counts a topdown sample's program counter from (PerfSamples.jet
 // perf_samples_code_edge); 0 for an image without one.
 jet_cli_perf_code_low: fn(image: [U8]) -> Int {
-    if image.len() < 64 -> return 0
+    if image.len() < 64 { return 0 }
     // e_phoff; e_phentsize is bits 48..63 of the word at 48, e_phnum bits
     // 0..15 of the word at 56.
     table: link_debug_addr(image, 32)
@@ -1158,12 +1159,12 @@ jet_cli_perf_code_low: fn(image: [U8]) -> Int {
     ^low: 0
     loop index in 0..<count {
         header: table + index * entry
-        if header < 0 || header + 48 > image.len() -> break
+        if header < 0 || header + 48 > image.len() { break }
         kind: link_debug_addr(image, header)
         if kind & 4294967295 == 1 && (kind >> 32) & 1 != 0 {
             // p_vaddr of the program header.
             start: link_debug_addr(image, header + 16)
-            if low == 0 || start < low -> low = start
+            if low == 0 || start < low { low = start }
         }
     }
     low
@@ -1206,8 +1207,8 @@ jet_cli_perf_code_low: fn(image: [U8]) -> Int {
 // `window` (its window file's) count only the CPU-time samples stamped
 // within it, each standing for its interval, and its row, not a clock
 // record, gives what sampling cost and the records lost.
-jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFunction], inlines: ^^JetCLIPerfInlines, owned: [Bool], periods: ^^[U64], allocs: [Int:Int], names: [Int:String], words: [U8], code_low: Int, files: ^^[Int]{[Int]{}}, window: JetCLIPerfZonesWindow?{None}) -> JetCLIPerfSamples Never! {
-    ^sampled: JetCLIPerfSamples{table: table, inlines: inlines, lines: [JetCLIPerfSampledLine]{}, total: U64{0}, outside: U64{0}, helpers: U64{0}, stackless: U64{0}, signals: U64{0}, cost: None, sampler: None, functions: functions, natives: [JetCLIPerfNative]{}, sited: false, allocated: [JetCLIPerfAllocSite]{}, periods: periods, spawns: [JetCLIPerfSpawn]{}, waits: [JetCLIPerfWait]{}, wakes: [JetCLIPerfWake]{}, transfers: [JetCLIPerfIO]{}, heaps: [JetCLIPerfHeap]{}, experiments: [JetCLIPerfExperiment]{}, points: [Int:String]{}, idle: [Int]{}, timed: [JetCLIPerfTimed]{}, files: files, entries: x64_jetline_entry_runs(table.functions)}
+jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFunction], inlines: ^^JetCLIPerfInlines, owned: [Bool], periods: ^^[U64], allocs: [Int:Int], names: [Int:String], words: [U8], code_low: Int, files: ^^[Int]{[Int]{}}, window: JetCLIPerfZonesWindow?{None}) -> JetCLIPerfSamples {
+    ^sampled: JetCLIPerfSamples{table: table.copy(), inlines: inlines, lines: [JetCLIPerfSampledLine]{}, total: U64{0}, outside: U64{0}, helpers: U64{0}, stackless: U64{0}, signals: U64{0}, cost: None, sampler: None, functions: functions, natives: [JetCLIPerfNative]{}, sited: false, allocated: [JetCLIPerfAllocSite]{}, periods: periods, spawns: [JetCLIPerfSpawn]{}, waits: [JetCLIPerfWait]{}, wakes: [JetCLIPerfWake]{}, transfers: [JetCLIPerfIO]{}, heaps: [JetCLIPerfHeap]{}, experiments: [JetCLIPerfExperiment]{}, points: [Int:String]{}, idle: [Int]{}, timed: [JetCLIPerfTimed]{}, files: files, entries: x64_jetline_entry_runs(table.functions)}
     // One key per function, line, ownership and source.
     ^places: [String:Int]{}
     // Each address's entries in `lines`, innermost first, by twice the
@@ -1241,9 +1242,9 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
             allocations: checked(U64{pc}) ?? U64{0}
             loop k in 2..<size + 1 {
                 word: at + k * 8
-                if word + 8 > words.len() -> break
-                held: jet_cli_perf_samples_own(sampled, jet_cli_perf_samples_chain(sampled, places, resolved, owned, link_debug_addr(words, word), true))
-                if held < 0 -> next
+                if word + 8 > words.len() { break }
+                held: jet_cli_perf_samples_own(sampled, jet_cli_perf_samples_chain(^sampled, ^places, ^resolved, owned, link_debug_addr(words, word), true))
+                if held < 0 { skip }
                 sampled.lines[held].allocations += allocations
                 break
             }
@@ -1275,36 +1276,36 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
                 sampled.allocated[found].bytes += checked(U64{link_debug_addr(words, at + 8)}) ?? U64{0}
             }
             at += (size + 1) * 8
-            next
+            skip
         }
         if kind == JET_CLI_PERF_SPAWN_KIND {
             // The spawned task, then its parent and the spawning stack.
             if record >= 2 && at + 16 <= words.len() {
                 line: jet_cli_perf_samples_stack_line(sampled, owned, words, at, 2, record)
-                sampled.spawns.push(JetCLIPerfSpawn{task: U64{pc}, parent: U64{link_debug_addr(words, at + 8)}, line: if line == .Val(found) -> Val(U64{found}) else -> U64?{None}})
+                sampled.spawns.push(JetCLIPerfSpawn{task: U64{pc}, parent: U64{link_debug_addr(words, at + 8)}, line: if line == .Val(found) { Val(U64{found}) } else { U64?{None} }})
             }
             at += record * 8
-            next
+            skip
         }
         if kind == JET_CLI_PERF_WAIT_KIND {
             // The waiting task, then the slot, the start, the end, the
             // object, the lengths of the name, of the socket's own address
             // and of its peer's, 16 bits each, the three in turn, and the
             // stack.
-            lengths: if record >= 6 && at + 48 <= words.len() -> link_debug_addr(words, at + 40) else -> -1
-            length: if lengths < 0 -> -1 else -> lengths & 65535
-            own: if lengths < 0 -> 0 else -> (lengths >> 16) & 65535
-            peer: if lengths < 0 -> 0 else -> (lengths >> 32) & 65535
-            head: if length < 0 -> 0 else -> 6 + (length + own + peer + 7) /% 8
+            lengths: if record >= 6 && at + 48 <= words.len() { link_debug_addr(words, at + 40) } else { -1 }
+            length: if lengths < 0 { -1 } else { lengths & 65535 }
+            own: if lengths < 0 { 0 } else { (lengths >> 16) & 65535 }
+            peer: if lengths < 0 { 0 } else { (lengths >> 32) & 65535 }
+            head: if length < 0 { 0 } else { 6 + (length + own + peer + 7) /% 8 }
             if length >= 0 && head <= record && at + record * 8 <= words.len() {
-                name: String.from_bytes(words.slice(at + 48, at + 48 + length)) ?? "wait"
-                local: if own > 0 -> jet_cli_perf_io_target(JET_CLI_PERF_TARGET_SOCKET, words.slice(at + 48 + length, at + 48 + length + own)) else -> ""
-                remote: if peer > 0 -> jet_cli_perf_io_target(JET_CLI_PERF_TARGET_SOCKET, words.slice(at + 48 + length + own, at + 48 + length + own + peer)) else -> ""
+                name: String.from_bytes(words.slice(at + 48, at + 48 + length)) !! "wait"
+                local: if own > 0 { jet_cli_perf_io_target(JET_CLI_PERF_TARGET_SOCKET, words.slice(at + 48 + length, at + 48 + length + own)) } else { "" }
+                remote: if peer > 0 { jet_cli_perf_io_target(JET_CLI_PERF_TARGET_SOCKET, words.slice(at + 48 + length + own, at + 48 + length + own + peer)) } else { "" }
                 object: link_debug_addr(words, at + 32)
                 sampled.waits.push(JetCLIPerfWait{task: U64{pc}, slot: link_debug_addr(words, at + 8), start_ns: link_debug_addr(words, at + 16), end_ns: link_debug_addr(words, at + 24), class: (object >> JET_CLI_PERF_ADDRESS_BITS) & 255, id: U64{object & mask}, local: local, peer: remote, name: name, frames: jet_cli_perf_samples_stack_frames(sampled, owned, words, at, head, record)})
             }
             at += record * 8
-            next
+            skip
         }
         if kind == JET_CLI_PERF_WAKE_KIND {
             // The waking task, then the slot, the time and the stack.
@@ -1312,25 +1313,25 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
                 sampled.wakes.push(JetCLIPerfWake{task: U64{pc}, slot: link_debug_addr(words, at + 8), at_ns: link_debug_addr(words, at + 16), line: jet_cli_perf_samples_stack_line(sampled, owned, words, at, 3, record)})
             }
             at += record * 8
-            next
+            skip
         }
         if kind == JET_CLI_PERF_IO_KIND {
             // The task, then the operation (a socket's peer's address's
             // length from bit 16) and the target's class, the start, the
             // end, the result, the target's length, the target (a socket's
             // peer's address, then its own) and the stack.
-            length: if record >= 6 && at + 48 <= words.len() -> link_debug_addr(words, at + 40) else -> -1
-            head: if length < 0 -> 0 else -> 6 + (length + 7) /% 8
+            length: if record >= 6 && at + 48 <= words.len() { link_debug_addr(words, at + 40) } else { -1 }
+            head: if length < 0 { 0 } else { 6 + (length + 7) /% 8 }
             if length >= 0 && head <= record && at + record * 8 <= words.len() {
                 shape: link_debug_addr(words, at + 8)
                 class: (shape >> 8) & 255
-                split: if class == JET_CLI_PERF_TARGET_SOCKET && (shape >> 16) <= length -> shape >> 16 else -> length
-                target: if class == JET_CLI_PERF_TARGET_FD && length == 8 -> "fd {link_debug_addr(words, at + 48)}" else -> jet_cli_perf_io_target(class, words.slice(at + 48, at + 48 + split))
-                local: if split < length -> jet_cli_perf_io_target(JET_CLI_PERF_TARGET_SOCKET, words.slice(at + 48 + split, at + 48 + length)) else -> ""
+                split: if class == JET_CLI_PERF_TARGET_SOCKET && (shape >> 16) <= length { shape >> 16 } else { length }
+                target: if class == JET_CLI_PERF_TARGET_FD && length == 8 { "fd {link_debug_addr(words, at + 48)}" } else { jet_cli_perf_io_target(class, words.slice(at + 48, at + 48 + split)) }
+                local: if split < length { jet_cli_perf_io_target(JET_CLI_PERF_TARGET_SOCKET, words.slice(at + 48 + split, at + 48 + length)) } else { "" }
                 sampled.transfers.push(JetCLIPerfIO{task: U64{pc}, operation: shape & 255, class: class, start_ns: link_debug_addr(words, at + 16), end_ns: link_debug_addr(words, at + 24), result: link_debug_addr(words, at + 32), target: target, local: local, frames: jet_cli_perf_samples_stack_frames(sampled, owned, words, at, head, record)})
             }
             at += record * 8
-            next
+            skip
         }
         if kind == JET_CLI_PERF_CLOCK_KIND && pc == 1 {
             // A flight ring's tally (PerfSamples.jet perf_flight_tally): the
@@ -1338,10 +1339,10 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
             // run ended. Each counts every loss before it, so the most wins.
             if record >= 3 && at + record * 8 <= words.len() {
                 lost: checked(U64{link_debug_addr(words, at + 8)}) ?? U64{0}
-                if lost > sampled.records_lost -> sampled.records_lost = lost
+                if lost > sampled.records_lost { sampled.records_lost = lost }
             }
             at += record * 8
-            next
+            skip
         }
         if kind == JET_CLI_PERF_CLOCK_KIND && pc == 2 {
             // A sampler's end (PerfSamples.jet perf_precise_ended): its
@@ -1353,11 +1354,11 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
                 ended: link_debug_addr(words, at + 16)
                 if !sampled.ends.has_key(serial) || sampled.ends[serial] < ended {
                     sampled.ends[serial] = ended
-                    if record >= 4 -> sampled.end_times[serial] = link_debug_addr(words, at + 24)
+                    if record >= 4 { sampled.end_times[serial] = link_debug_addr(words, at + 24) }
                 }
             }
             at += record * 8
-            next
+            skip
         }
         if kind == JET_CLI_PERF_CLOCK_KIND && pc == 3 {
             // A sampler's throttle (PerfSamples.jet
@@ -1367,14 +1368,14 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
                 sampled.throttles.push(JetCLIPerfThrottle{serial: link_debug_addr(words, at + 8), at_ns: link_debug_addr(words, at + 16), on: link_debug_addr(words, at + 24) != 0})
             }
             at += record * 8
-            next
+            skip
         }
         if kind == JET_CLI_PERF_CLOCK_KIND {
             // The exit's clock record (PerfSamples.jet perf_samples_exit).
             if record >= 11 && at + record * 8 <= words.len() {
                 // The records the program could not write.
                 lost: checked(U64{link_debug_addr(words, at + 48)}) ?? U64{0}
-                if lost > sampled.records_lost -> sampled.records_lost = lost
+                if lost > sampled.records_lost { sampled.records_lost = lost }
                 if checked(U64{link_debug_addr(words, at + 8)}) == .Val(cpu) {
                     if checked(U64{link_debug_addr(words, at + 16)}) == .Val(handler) {
                         if checked(U64{link_debug_addr(words, at + 24)}) == .Val(delivery) {
@@ -1396,7 +1397,7 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
                 }
             }
             at += record * 8
-            next
+            skip
         }
         if kind == JET_CLI_PERF_CAUSAL_KIND {
             if record >= 3 && at + record * 8 <= words.len() {
@@ -1405,12 +1406,12 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
                         // The point's slot, the name's length and the name.
                         length: link_debug_addr(words, at + 16)
                         if length >= 0 && 3 + (length + 7) /% 8 <= record {
-                            sampled.points[link_debug_addr(words, at + 8)] = String.from_bytes(words.slice(at + 24, at + 24 + length)) ?? "point"
+                            sampled.points[link_debug_addr(words, at + 8)] = String.from_bytes(words.slice(at + 24, at + 24 + length)) !! "point"
                         }
                     }
                     pc == 2 -> {
                         // The idle table: a later exit's holds an earlier one's.
-                        sampled.idle = loop index in 1..<record -> link_debug_addr(words, at + index * 8)
+                        sampled.idle = [loop index in 1..<record { link_debug_addr(words, at + index * 8) }]
                     }
                     pc == 4 -> {
                         // The tasks that claimed a timing and the most kept; the
@@ -1423,10 +1424,10 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
                         if record == JET_CLI_PERF_CAUSAL_ROW_WORDS {
                             body: link_debug_addr(words, at + 8)
                             ^index: sampled.tasks.places.len()
-                            if sampled.tasks.bodies.get(body) == .Val(known) -> index = known else {
+                            if sampled.tasks.bodies.get(body) == .Val(known) { index = known } else {
                                 place: jet_cli_perf_causal_place(sampled, owned, body)
                                 sampled.tasks.bodies[body] = index
-                                sampled.tasks.places.push(place.move())
+                                sampled.tasks.places.push(^^place)
                             }
                             sampled.tasks.rows.push(index)
                             loop word in 2..<JET_CLI_PERF_CAUSAL_ROW_WORDS {
@@ -1446,17 +1447,17 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
                 }
             }
             at += record * 8
-            next
+            skip
         }
         if kind == JET_CLI_PERF_HEAP_MARK_KIND {
             // The blocks, their bytes, the name's length and the name.
-            length: if record >= 4 && at + 32 <= words.len() -> link_debug_addr(words, at + 24) else -> -1
+            length: if record >= 4 && at + 32 <= words.len() { link_debug_addr(words, at + 24) } else { -1 }
             if length >= 0 && 4 + (length + 7) /% 8 <= record && at + record * 8 <= words.len() {
                 heaps[pc] = sampled.heaps.len()
-                sampled.heaps.push(JetCLIPerfHeap{number: U64{pc}, name: String.from_bytes(words.slice(at + 32, at + 32 + length)) ?? "heap", blocks: checked(U64{link_debug_addr(words, at + 8)}) ?? U64{0}, bytes: checked(U64{link_debug_addr(words, at + 16)}) ?? U64{0}, sites: [JetCLIPerfHeapSite]{}, groups: [Int]{}, live: [JetCLIPerfHeapBlock]{}, frames: [JetCLIPerfHeapFrame]{}, roots: [JetCLIPerfHeapRoot]{}, retained: [JetCLIPerfRetained]{}})
+                sampled.heaps.push(JetCLIPerfHeap{number: U64{pc}, name: String.from_bytes(words.slice(at + 32, at + 32 + length)) !! "heap", blocks: checked(U64{link_debug_addr(words, at + 8)}) ?? U64{0}, bytes: checked(U64{link_debug_addr(words, at + 16)}) ?? U64{0}, sites: [JetCLIPerfHeapSite]{}, groups: [Int]{}, live: [JetCLIPerfHeapBlock]{}, frames: [JetCLIPerfHeapFrame]{}, roots: [JetCLIPerfHeapRoot]{}, retained: [JetCLIPerfRetained]{}})
             }
             at += record * 8
-            next
+            skip
         }
         if kind == JET_CLI_PERF_HEAP_SITE_KIND {
             // The blocks, their bytes and the call sites of their
@@ -1495,7 +1496,7 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
                 }
             }
             at += record * 8
-            next
+            skip
         }
         if kind == JET_CLI_PERF_HEAP_BLOCK_KIND {
             // A live block's address, size and site record's ordinal, then
@@ -1517,7 +1518,7 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
                 }
             }
             at += record * 8
-            next
+            skip
         }
         if kind == JET_CLI_PERF_HEAP_ROOT_KIND {
             // What the record holds, then the frames of the thread that
@@ -1547,7 +1548,7 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
                 }
             }
             at += record * 8
-            next
+            skip
         }
         if kind == JET_CLI_PERF_TOPDOWN_KIND {
             // Its program counter alone, as its distance past `code_low`,
@@ -1558,7 +1559,7 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
             event: pc >> JET_CLI_PERF_TOPDOWN_EVENT_BITS
             past: pc & ((1 << JET_CLI_PERF_TOPDOWN_EVENT_BITS) - 1)
             if past != 0 {
-                held: jet_cli_perf_samples_own(sampled, jet_cli_perf_samples_chain(sampled, places, resolved, owned, code_low + past - 1, false))
+                held: jet_cli_perf_samples_own(sampled, jet_cli_perf_samples_chain(^sampled, ^places, ^resolved, owned, code_low + past - 1, false))
                 if held >= 0 {
                     loop sampled.lines[held].topdown.len() <= event {
                         sampled.lines[held].topdown.push(0)
@@ -1567,51 +1568,51 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
                 }
             }
             at += record * 8
-            next
+            skip
         }
         if kind > 0 {
             sampled.signals += U64{1}
             // A counter the session did not ask for has no period to weigh.
             counter: kind - 1
             if counter < sampled.periods.len() {
-                named: jet_cli_perf_pc_entry(sampled, pc)
+                named: jet_cli_perf_pc_entry(^sampled, pc)
                 sampled.pcs[named].events[counter] = sampled.pcs[named].events[counter] + sampled.periods[counter]
             }
             loop k in 0..<record {
                 word: at + k * 8
-                if counter >= sampled.periods.len() || word + 8 > words.len() -> break
+                if counter >= sampled.periods.len() || word + 8 > words.len() { break }
                 // The first word keeps the record's length and kind above its program counter.
-                address: if k == 0 -> pc else -> link_debug_addr(words, word)
-                held: jet_cli_perf_samples_own(sampled, jet_cli_perf_samples_chain(sampled, places, resolved, owned, address, k > 0))
-                if held < 0 -> next
+                address: if k == 0 { pc } else { link_debug_addr(words, word) }
+                held: jet_cli_perf_samples_own(sampled, jet_cli_perf_samples_chain(^sampled, ^places, ^resolved, owned, address, k > 0))
+                if held < 0 { skip }
                 sampled.lines[held].events[counter] = sampled.lines[held].events[counter] + sampled.periods[counter]
                 break
             }
             at += record * 8
-            next
+            skip
         }
         // A CPU-time sample's record ends in its JET_CLI_PERF_TIMED words
         // when it holds more than its program counter.
-        callers: if record > JET_CLI_PERF_TIMED -> record - JET_CLI_PERF_TIMED else -> record
+        callers: if record > JET_CLI_PERF_TIMED { record - JET_CLI_PERF_TIMED } else { record }
         stack = jet_cli_perf_sites(words, at, callers, stack)
         depth: stack.len() + 1
         // A sample of a zones window's file stamped before the window
         // opened or after it closed, or unstamped, is the flight
         // recorder's, at its own interval.
         if window == .Val(open) {
-            stamp: if callers < record && at + record * 8 <= words.len() -> link_debug_addr(words, at + callers * 8) else -> -1
+            stamp: if callers < record && at + record * 8 <= words.len() { link_debug_addr(words, at + callers * 8) } else { -1 }
             if stamp < open.start_ns || stamp > open.end_ns {
                 sampled.unwindowed += U64{1}
                 at += record * 8
-                next
+                skip
             }
         }
         sample += 1
         sampled.total += U64{1}
         sampled.signals += U64{1}
-        sampled_at: jet_cli_perf_pc_entry(sampled, pc)
+        sampled_at: jet_cli_perf_pc_entry(^sampled, pc)
         sampled.pcs[sampled_at].samples += U64{1}
-        ^chain: jet_cli_perf_samples_chain(sampled, places, resolved, owned, pc, false)
+        ^chain: jet_cli_perf_samples_chain(^sampled, ^places, ^resolved, owned, pc, false)
         if chain.len() == 0 {
             if !native_at.has_key(pc) {
                 native_at[pc] = x64_image_function_find(sampled.functions, pc)
@@ -1619,11 +1620,11 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
             native: native_at[pc]
             if native >= 0 && sampled.functions[native].name.starts_with(JET_CLI_PERF_HELPER_PREFIX) {
                 loop site in stack {
-                    held: jet_cli_perf_samples_chain(sampled, places, resolved, owned, site, true)
-                    if held.len() == 0 -> next
+                    held: jet_cli_perf_samples_chain(^sampled, ^places, ^resolved, owned, site, true)
+                    if held.len() == 0 { skip }
                     chain = held
                     sampled.helpers += U64{1}
-                    jet_cli_perf_helper_count(sampled.lines, chain[0], native)
+                    jet_cli_perf_helper_count(^sampled.lines, chain[0], native)
                     break
                 }
             }
@@ -1640,22 +1641,22 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
         }
         if chain.len() > 0 {
             sampled.lines[chain[0]].count += U64{1}
-            if depth == 1 -> sampled.stackless += U64{1}
+            if depth == 1 { sampled.stackless += U64{1} }
         }
         // The innermost line of the checked source on the sample's stack.
         ^own: -1
         loop k in 0..<depth {
-            held: if k == 0 -> chain else -> jet_cli_perf_samples_chain(sampled, places, resolved, owned, stack[k - 1], true)
-            if own < 0 -> own = jet_cli_perf_samples_own(sampled, held)
+            held: if k == 0 { chain.copy() } else { jet_cli_perf_samples_chain(^sampled, ^places, ^resolved, owned, stack[k - 1], true) }
+            if own < 0 { own = jet_cli_perf_samples_own(sampled, held) }
             loop place in held {
-                if counted.has_key(place) && counted[place] == sample -> next
+                if counted.has_key(place) && counted[place] == sample { skip }
                 counted[place] = sample
                 sampled.lines[place].inclusive += U64{1}
             }
         }
         if callers < record && at + record * 8 <= words.len() {
             stamp: at + callers * 8
-            sampled.timed.push(JetCLIPerfTimed{at_ns: link_debug_addr(words, stamp), task: link_debug_addr(words, stamp + 8), line: if own < 0 -> 0 else -> sampled.lines[own].line})
+            sampled.timed.push(JetCLIPerfTimed{at_ns: link_debug_addr(words, stamp), task: link_debug_addr(words, stamp + 8), line: if own < 0 { 0 } else { sampled.lines[own].line }})
             counted_by: link_debug_addr(words, stamp + 16)
             if ((counted_by >> JET_CLI_PERF_ADDRESS_BITS) & 65535) != 0 {
                 sampled.counts.push(counted_by)
@@ -1687,7 +1688,7 @@ jet_cli_perf_samples_count: fn(table: ^^X64Jetline, functions: ^^[X64ImageFuncti
 }
 
 // One more sample of `lines[place]` in the helper image function `helper`.
-jet_cli_perf_helper_count: fn(lines: ^[JetCLIPerfSampledLine], place: Int, helper: Int) Never! {
+jet_cli_perf_helper_count: fn(lines: ^[JetCLIPerfSampledLine], place: Int, helper: Int) {
     loop index in 0..<lines[place].helpers.len() {
         if lines[place].helpers[index].function == helper {
             lines[place].helpers[index].count += U64{1}
@@ -1699,24 +1700,24 @@ jet_cli_perf_helper_count: fn(lines: ^[JetCLIPerfSampledLine], place: Int, helpe
 
 // The entry of `sampled.pcs` for program counter `pc`, added with no
 // samples or events when it has none.
-jet_cli_perf_pc_entry: fn(sampled: ^JetCLIPerfSamples, pc: Int) -> Int Never! {
-    if sampled.pc_at.get(pc) == .Val(found) -> return found
+jet_cli_perf_pc_entry: fn(sampled: ^JetCLIPerfSamples, pc: Int) -> Int {
+    if sampled.pc_at.get(pc) == .Val(found) { return found }
     ^events: [U64]{}
-    loop _ in sampled.periods -> events.push(U64{0})
+    loop _ in sampled.periods { events.push(U64{0}) }
     sampled.pc_at[pc] = sampled.pcs.len()
     sampled.pcs.push(JetCLIPerfPc{pc: pc, samples: U64{0}, events: events})
     sampled.pcs.len() - 1
 }
 
-jet_cli_perf_is_lower_hex: fn(byte: U8) -> Bool Never! {
+jet_cli_perf_is_lower_hex: fn(byte: U8) -> Bool {
     (byte >= (U8{48}) && byte <= (U8{57})) || (byte >= (U8{97}) && byte <= (U8{102}))
 }
 
-jet_cli_perf_has_hex_hash_suffix: fn(text: String) -> Bool Never! {
+jet_cli_perf_has_hex_hash_suffix: fn(text: String) -> Bool {
     bytes: text.bytes()
-    if bytes.len() <= 17 || bytes[bytes.len() - 17] != (U8{95}) -> return false
+    if bytes.len() <= 17 || bytes[bytes.len() - 17] != (U8{95}) { return false }
     loop index in (bytes.len() - 16)..<bytes.len() {
-        if !jet_cli_perf_is_lower_hex(bytes[index]) -> return false
+        if !jet_cli_perf_is_lower_hex(bytes[index]) { return false }
     }
     true
 }
@@ -1726,9 +1727,9 @@ jet_cli_perf_has_hex_hash_suffix: fn(text: String) -> Bool Never! {
 // keeps its callee symbol beside the readable kind (`map grow
 // (jet_ir_map_grow_76e6573179fa7127)`), and another helper is its name past
 // JET_CLI_PERF_HELPER_PREFIX with spaces for `_`.
-jet_cli_perf_helper_name: fn(name: String) -> String Never! {
-    if name.starts_with("jet_ir_stop_") -> return "stop poll"
-    rest: if name.starts_with(JET_CLI_PERF_HELPER_PREFIX) -> name.slice(JET_CLI_PERF_HELPER_PREFIX.len()..<name.len()) else -> name
+jet_cli_perf_helper_name: fn(name: String) -> String {
+    if name.starts_with("jet_ir_stop_") { return "stop poll" }
+    rest: if name.starts_with(JET_CLI_PERF_HELPER_PREFIX) { name.slice(JET_CLI_PERF_HELPER_PREFIX.len()..<name.len()) } else { name.copy() }
     if jet_cli_perf_has_hex_hash_suffix(rest) {
         stem: rest.slice(0..<(rest.len() - 17)).replace("_", " ")
         return "{stem} ({name})"
@@ -1739,29 +1740,29 @@ jet_cli_perf_helper_name: fn(name: String) -> String Never! {
 // The events line `line` counted of counter `counter` (an index of
 // TRACE_COUNTERS: 1 is LLC misses, 0 L1D misses), 0 for a counter the run
 // did not ask for.
-jet_cli_perf_line_counted: fn(line: JetCLIPerfSampledLine, counter: Int) -> U64 Never! {
-    if counter >= line.events.len() -> return U64{0}
+jet_cli_perf_line_counted: fn(line: JetCLIPerfSampledLine, counter: Int) -> U64 {
+    if counter >= line.events.len() { return U64{0} }
     line.events[counter]
 }
 
 // The entries in `sampled.lines` of the places link address `address`
 // stands for (jet_cli_perf_samples_frames), innermost first, each added at
 // first sight; none outside every Jet function.
-jet_cli_perf_samples_chain: fn(sampled: ^JetCLIPerfSamples, places: ^[String:Int], resolved: ^[Int:[Int]], owned: [Bool], address: Int, caller: Bool) -> [Int] Never! {
-    key: if caller -> address * 2 + 1 else -> address * 2
-    if resolved.has_key(key) -> return resolved[key]
+jet_cli_perf_samples_chain: fn(sampled: ^JetCLIPerfSamples, places: ^[String:Int], resolved: ^[Int:[Int]], owned: [Bool], address: Int, caller: Bool) -> [Int] {
+    key: if caller { address * 2 + 1 } else { address * 2 }
+    if resolved.has_key(key) { return resolved[key].copy() }
     ^chain: [Int]{}
     loop frame in jet_cli_perf_samples_frames(sampled, owned, address, caller) {
         name: "{frame.name}\n{frame.line}\n{frame.own}\n{frame.file}"
         if !places.has_key(name) {
             places[name] = sampled.lines.len()
             ^events: [U64]{}
-            loop _ in sampled.periods -> events.push(U64{0})
+            loop _ in sampled.periods { events.push(U64{0}) }
             sampled.lines.push(JetCLIPerfSampledLine{name: frame.name, line: frame.line, count: U64{0}, inclusive: U64{0}, allocations: U64{0}, events: events, topdown: [Int]{}, own: frame.own, file: frame.file})
         }
         chain.push(places[name])
     }
-    resolved[key] = chain
+    resolved[key] = chain.copy()
     chain
 }
 
@@ -1778,14 +1779,14 @@ jet_cli_perf_samples_chain: fn(sampled: ^JetCLIPerfSamples, places: ^[String:Int
 // file, else -1. A return address (`caller`) is looked up at the call
 // before it, as the debugger's frames are (JetDebug Native.jet
 // native_lookup), at the line of its call row when it has one.
-jet_cli_perf_samples_frames: fn(sampled: JetCLIPerfSamples, owned: [Bool], address: Int, caller: Bool) -> [JetCLIPerfFrame] Never! {
+jet_cli_perf_samples_frames: fn(sampled: JetCLIPerfSamples, owned: [Bool], address: Int, caller: Bool) -> [JetCLIPerfFrame] {
     ^frames: [JetCLIPerfFrame]{}
-    lookup: if caller -> address - 1 else -> address
-    found: if lookup < 0 -> -1 else -> x64_jetline_find(sampled.table, lookup)
-    if found < 0 -> return frames
+    lookup: if caller { address - 1 } else { address }
+    found: if lookup < 0 { -1 } else { x64_jetline_find(sampled.table, lookup) }
+    if found < 0 { return frames }
     function: sampled.table.functions[found]
     own: found < owned.len() && owned[found]
-    file: if found < sampled.files.len() -> sampled.files[found] else -> -1
+    file: if found < sampled.files.len() { sampled.files[found] } else { -1 }
     ^line: function.decl
     if {
         caller && x64_jetline_place(sampled.table, function, lookup) == .Val(row) -> line = row.line
@@ -1798,9 +1799,9 @@ jet_cli_perf_samples_frames: fn(sampled: JetCLIPerfSamples, owned: [Bool], addre
     if sampled.inlines.functions.get(function.low) == .Val(facts) {
         loop (index, site) in native_inline_chain(facts, lookup) {
             run: facts.inlined[site]
-            if index == 0 -> same = run.file == facts.file
-            name: if sampled.inlines.abstracts.get(run.origin) == .Val(origin) -> origin.name else -> function.name
-            frames.push(JetCLIPerfFrame{name: name, line: line, own: own && same, file: if same -> file else -> -1, path: if same -> function.file else -> ""})
+            if index == 0 { same = run.file == facts.file }
+            name: if sampled.inlines.abstracts.get(run.origin) == .Val(origin) { origin.name } else { function.name.copy() }
+            frames.push(JetCLIPerfFrame{name: name, line: line, own: own && same, file: if same { file } else { -1 }, path: if same { function.file.copy() } else { "" }})
             line = run.call_line
             same = run.call_file == facts.file
         }
@@ -1809,16 +1810,16 @@ jet_cli_perf_samples_frames: fn(sampled: JetCLIPerfSamples, owned: [Bool], addre
     // line of it is the source's, so a sample in it counts outside the
     // source, and as a caller it adds no frame (x64_jetline_entry_runs). The
     // code inlined into it keeps its frames.
-    if found < sampled.entries.len() && sampled.entries[found] >= 0 -> return frames
-    frames.push(JetCLIPerfFrame{name: function.name, line: line, own: own && same, file: if same -> file else -> -1, path: if same -> function.file else -> ""})
+    if found < sampled.entries.len() && sampled.entries[found] >= 0 { return frames }
+    frames.push(JetCLIPerfFrame{name: function.name.copy(), line: line, own: own && same, file: if same { file } else { -1 }, path: if same { function.file.copy() } else { "" }})
     frames
 }
 
 // The first of `chain`'s entries on a line of the checked source, -1 for
 // none.
-jet_cli_perf_samples_own: fn(sampled: JetCLIPerfSamples, chain: [Int]) -> Int Never! {
+jet_cli_perf_samples_own: fn(sampled: JetCLIPerfSamples, chain: [Int]) -> Int {
     loop place in chain {
-        if sampled.lines[place].own -> return place
+        if sampled.lines[place].own { return place }
     }
     -1
 }
@@ -1826,9 +1827,9 @@ jet_cli_perf_samples_own: fn(sampled: JetCLIPerfSamples, chain: [Int]) -> Int Ne
 // The innermost line of the checked source link address `address`, a
 // return address, stands for (jet_cli_perf_samples_frames); None when it
 // stands for none.
-jet_cli_perf_samples_own_line: fn(sampled: JetCLIPerfSamples, owned: [Bool], address: Int) -> Int? Never! {
+jet_cli_perf_samples_own_line: fn(sampled: JetCLIPerfSamples, owned: [Bool], address: Int) -> Int? {
     loop frame in jet_cli_perf_samples_frames(sampled, owned, address, true) {
-        if frame.own -> return Val(frame.line)
+        if frame.own { return Val(frame.line) }
     }
     None
 }
@@ -1836,11 +1837,11 @@ jet_cli_perf_samples_own_line: fn(sampled: JetCLIPerfSamples, owned: [Bool], add
 // The innermost line of the checked source the call sites of the record at
 // byte `at` of `words` stand for (jet_cli_perf_samples_own_line), those of
 // its words `from` up to `record`; None when they stand for none.
-jet_cli_perf_samples_stack_line: fn(sampled: JetCLIPerfSamples, owned: [Bool], words: [U8], at: Int, from: Int, record: Int) -> Int? Never! {
+jet_cli_perf_samples_stack_line: fn(sampled: JetCLIPerfSamples, owned: [Bool], words: [U8], at: Int, from: Int, record: Int) -> Int? {
     loop k in from..<record {
         word: at + k * 8
-        if word + 8 > words.len() -> break
-        line: jet_cli_perf_samples_own_line(sampled, owned, link_debug_addr(words, word)) ?? next
+        if word + 8 > words.len() { break }
+        line: jet_cli_perf_samples_own_line(sampled, owned, link_debug_addr(words, word)) ?? skip
         return Val(line)
     }
     None
@@ -1850,11 +1851,11 @@ jet_cli_perf_samples_stack_line: fn(sampled: JetCLIPerfSamples, owned: [Bool], w
 // `at` of `words` stand for (jet_cli_perf_samples_frames), those of its
 // words `from` up to `record`, innermost first, as a trace row's stack
 // frames. Each call site's frames move out of its lookup.
-jet_cli_perf_samples_stack_frames: fn(sampled: JetCLIPerfSamples, owned: [Bool], words: [U8], at: Int, from: Int, record: Int) -> [TraceStackFrame] Never! {
+jet_cli_perf_samples_stack_frames: fn(sampled: JetCLIPerfSamples, owned: [Bool], words: [U8], at: Int, from: Int, record: Int) -> [TraceStackFrame] {
     ^frames: [TraceStackFrame]{}
     loop k in from..<record {
         word: at + k * 8
-        if word + 8 > words.len() -> break
+        if word + 8 > words.len() { break }
         ^site: jet_cli_perf_samples_frames(sampled, owned, link_debug_addr(words, word), true)
         site.reverse()
         loop site.len() > 0 {
@@ -1880,11 +1881,11 @@ jet_cli_perf_samples_stack_frames: fn(sampled: JetCLIPerfSamples, owned: [Bool],
 // was left for, then each row: the host call's number, how many, their
 // nanoseconds and its calling stack's call sites, ending at a 0. A file
 // shorter than its header gives none.
-jet_cli_perf_system_read: fn(sampled: ^JetCLIPerfSamples, owned: [Bool], threads: [U8], calls: [U8]) Never! {
+jet_cli_perf_system_read: fn(sampled: ^JetCLIPerfSamples, owned: [Bool], threads: [U8], calls: [U8]) {
     if threads.len() >= 16 {
         width: link_debug_addr(threads, 0)
         claimed: link_debug_addr(threads, 8)
-        if claimed > 0 -> sampled.threads_claimed = U64{claimed}
+        if claimed > 0 { sampled.threads_claimed = U64{claimed} }
         plumbing: [String]{"perf_samples_stack", "perf_threads_spawn", "thread_spawn", "thread_libc_spawn"}
         ^at: 16
         loop width >= 8 && at + width * 8 <= threads.len() {
@@ -1894,21 +1895,21 @@ jet_cli_perf_system_read: fn(sampled: ^JetCLIPerfSamples, owned: [Bool], threads
                 ^name: "main"
                 if entry > 0 {
                     ^named: jet_cli_perf_system_frames(sampled, owned, entry, false)
-                    name = if named.pop() == .Val(outer) -> outer.name.move() else -> "code at {entry}"
+                    name = if named.pop() == .Val(outer) { outer.name.move() } else { "code at {entry}" }
                 }
                 stack_bytes: link_debug_addr(threads, at + 16)
                 begun: link_debug_addr(threads, at + 24)
                 ended_at: link_debug_addr(threads, at + 32)
                 cpu: link_debug_addr(threads, at + 40)
                 depth: link_debug_addr(threads, at + 56)
-                sites: if depth > width - 8 -> width - 8 else -> depth
+                sites: if depth > width - 8 { width - 8 } else { depth }
                 sampled.threads.push(
                     JetCLIPerfThread{
                         tid: U64{tid},
                         name: name.move(),
-                        stack_bytes: if stack_bytes > 0 -> U64{stack_bytes} else -> U64{0},
-                        alive_ns: if ended_at > begun -> U64{ended_at - begun} else -> U64{0},
-                        cpu_ns: if cpu > 0 -> U64{cpu} else -> U64{0},
+                        stack_bytes: if stack_bytes > 0 { U64{stack_bytes} } else { U64{0} },
+                        alive_ns: if ended_at > begun { U64{ended_at - begun} } else { U64{0} },
+                        cpu_ns: if cpu > 0 { U64{cpu} } else { U64{0} },
                         ended: link_debug_addr(threads, at + 48) != 0,
                         spawn: jet_cli_perf_system_stack(sampled, owned, threads, at + 64, sites, plumbing),
                     },
@@ -1920,7 +1921,7 @@ jet_cli_perf_system_read: fn(sampled: ^JetCLIPerfSamples, owned: [Bool], threads
     if calls.len() >= 24 {
         width: link_debug_addr(calls, 0)
         lost: link_debug_addr(calls, 16)
-        if lost > 0 -> sampled.syscalls_lost = U64{lost}
+        if lost > 0 { sampled.syscalls_lost = U64{lost} }
         plumbing: [String]{"perf_syscall_key", "perf_syscall_row", "host_syscall", "host_call", "host_call4", "host_call5", "trap_syscall"}
         ^at: 24
         loop width >= 4 && at + width * 8 <= calls.len() {
@@ -1931,7 +1932,7 @@ jet_cli_perf_system_read: fn(sampled: ^JetCLIPerfSamples, owned: [Bool], threads
                     JetCLIPerfSyscall{
                         number: U64{link_debug_addr(calls, at)},
                         count: U64{count},
-                        time_ns: if time > 0 -> U64{time} else -> U64{0},
+                        time_ns: if time > 0 { U64{time} } else { U64{0} },
                         stack: jet_cli_perf_system_stack(sampled, owned, calls, at + 24, width - 3, plumbing),
                     },
                 )
@@ -1947,18 +1948,18 @@ jet_cli_perf_system_read: fn(sampled: ^JetCLIPerfSamples, owned: [Bool], threads
 // first, less the leading ones in the functions `plumbing` names (by
 // jet_cli_perf_bare_name): the runtime's own frames between the table's
 // write and its caller.
-jet_cli_perf_system_stack: fn(sampled: JetCLIPerfSamples, owned: [Bool], words: [U8], at: Int, count: Int, plumbing: [String]) -> [JetCLIPerfSite] Never! {
+jet_cli_perf_system_stack: fn(sampled: JetCLIPerfSamples, owned: [Bool], words: [U8], at: Int, count: Int, plumbing: [String]) -> [JetCLIPerfSite] {
     ^stack: [JetCLIPerfSite]{}
     loop k in 0..<count {
         word: at + k * 8
-        if word + 8 > words.len() -> break
+        if word + 8 > words.len() { break }
         address: link_debug_addr(words, word)
-        if address <= 0 -> break
+        if address <= 0 { break }
         ^site: jet_cli_perf_system_frames(sampled, owned, address, true)
         site.reverse()
         loop site.len() > 0 {
             frame: site.pop() ?? break
-            if stack.len() == 0 && plumbing.contains(jet_cli_perf_bare_name(frame.name)) -> next
+            if stack.len() == 0 && plumbing.contains(jet_cli_perf_bare_name(frame.name)) { skip }
             stack.push(JetCLIPerfSite{name: frame.name.move(), file: frame.path.move(), line: U64{frame.line}, own: frame.own})
         }
     }
@@ -1970,10 +1971,10 @@ jet_cli_perf_system_stack: fn(sampled: JetCLIPerfSamples, owned: [Bool], words: 
 // holds it, by its symbol, at line 0 with no file: the runtime's own code,
 // which the prelinked runtime image keeps symbols for but no line table.
 // None outside both.
-jet_cli_perf_system_frames: fn(sampled: JetCLIPerfSamples, owned: [Bool], address: Int, caller: Bool) -> [JetCLIPerfFrame] Never! {
+jet_cli_perf_system_frames: fn(sampled: JetCLIPerfSamples, owned: [Bool], address: Int, caller: Bool) -> [JetCLIPerfFrame] {
     ^frames: jet_cli_perf_samples_frames(sampled, owned, address, caller)
-    if frames.len() > 0 -> return frames
-    symbol: x64_image_function_find(sampled.functions, if caller -> address - 1 else -> address)
+    if frames.len() > 0 { return frames }
+    symbol: x64_image_function_find(sampled.functions, if caller { address - 1 } else { address })
     if symbol >= 0 {
         frames.push(JetCLIPerfFrame{name: "{sampled.functions[symbol].name}", line: 0, own: false, file: -1})
     }
@@ -1982,7 +1983,7 @@ jet_cli_perf_system_frames: fn(sampled: JetCLIPerfSamples, owned: [Bool], addres
 
 // A function's name less its module path, as the runtime's sources write
 // it: `spawn_pipe` for the symbol `unit.spawn_pipe`.
-jet_cli_perf_bare_name: fn(name: String) -> String Never! { name.rpartition(".").tail }
+jet_cli_perf_bare_name: fn(name: String) -> String { name.rpartition(".").tail }
 
 // The trace's `threads` receipt section (type `JetPerfThreads`): how many
 // threads claimed a row of the runtime's table (`claimed`), and each it
@@ -1992,11 +1993,11 @@ jet_cli_perf_bare_name: fn(name: String) -> String Never! { name.rpartition(".")
 // time), `state` (`ended`, or `running` at the exit) and `spawned_at`, the
 // call sites of its spawning stack, innermost first
 // (jet_cli_perf_sites_json). None when the run kept no table.
-jet_cli_perf_threads_section: fn(threads: ^^[JetCLIPerfThread], claimed: U64) -> TraceReceiptSection? Never! {
-    if threads.len() == 0 -> return None
+jet_cli_perf_threads_section: fn(threads: ^^[JetCLIPerfThread], claimed: U64) -> TraceReceiptSection? {
+    if threads.len() == 0 { return None }
     ^rows: [CanonicalJSON]{}
     loop thread in threads.move() {
-        off: if thread.alive_ns > thread.cpu_ns -> thread.alive_ns - thread.cpu_ns else -> U64{0}
+        off: if thread.alive_ns > thread.cpu_ns { thread.alive_ns - thread.cpu_ns } else { U64{0} }
         rows.push(
             CanonicalJSON.Object(
                 [CanonicalJSONField]{
@@ -2004,8 +2005,8 @@ jet_cli_perf_threads_section: fn(threads: ^^[JetCLIPerfThread], claimed: U64) ->
                     {key: "name", value: CanonicalJSON.String(thread.name.move())},
                     {key: "off_cpu_ns", value: CanonicalJSON.Integer("{off}")},
                     {key: "spawned_at", value: jet_cli_perf_sites_json(thread.spawn.move())},
-                    {key: "stack_bytes", value: if thread.stack_bytes == 0 -> CanonicalJSON.Null else -> CanonicalJSON.Integer("{thread.stack_bytes}")},
-                    {key: "state", value: CanonicalJSON.String(if thread.ended -> "ended" else -> "running")},
+                    {key: "stack_bytes", value: if thread.stack_bytes == 0 { CanonicalJSON.Null } else { CanonicalJSON.Integer("{thread.stack_bytes}") }},
+                    {key: "state", value: CanonicalJSON.String(if thread.ended { "ended" } else { "running" })},
                     {key: "tid", value: CanonicalJSON.Integer("{thread.tid}")},
                 },
             ),
@@ -2027,8 +2028,8 @@ jet_cli_perf_threads_section: fn(threads: ^^[JetCLIPerfThread], claimed: U64) ->
 // never returned, as a successful execve, counts with no time) and
 // `stack`, the calling stack's sites, innermost first
 // (jet_cli_perf_sites_json). None when the run kept no table.
-jet_cli_perf_syscalls_section: fn(calls: ^^[JetCLIPerfSyscall], lost: U64) -> TraceReceiptSection? Never! {
-    if calls.len() == 0 -> return None
+jet_cli_perf_syscalls_section: fn(calls: ^^[JetCLIPerfSyscall], lost: U64) -> TraceReceiptSection? {
+    if calls.len() == 0 { return None }
     ^rows: [CanonicalJSON]{}
     loop call in calls.move() {
         rows.push(
@@ -2056,12 +2057,12 @@ jet_cli_perf_syscalls_section: fn(calls: ^^[JetCLIPerfSyscall], lost: U64) -> Tr
 // records the program made and could not write (`lost`, its
 // JetCLIPerfSamples.records_lost) and why (`reason`). None when it lost
 // none.
-jet_cli_perf_records_section: fn(lost: U64, reason: String) -> TraceReceiptSection? Never! {
-    if lost == (U64{0}) -> return None
+jet_cli_perf_records_section: fn(lost: U64, reason: String) -> TraceReceiptSection? {
+    if lost == (U64{0}) { return None }
     value: CanonicalJSON.Object(
         [CanonicalJSONField]{
             {key: "lost", value: CanonicalJSON.Integer("{lost}")},
-            {key: "reason", value: CanonicalJSON.String(reason)},
+            {key: "reason", value: CanonicalJSON.String(reason.copy())},
         },
     )
     Val(TraceReceiptSection{name: "records", type_name: "JetPerfRecords", digest: canonical_json_sha256(value), value: value})
@@ -2075,13 +2076,13 @@ jet_cli_perf_records_section: fn(lost: U64, reason: String) -> TraceReceiptSecti
 // outside the checked `source` and the program's other `sources` (each at
 // its `source_at` entry, JetCLIPerfSamples) has no row, as it has no
 // profile row. None when no sample landed in a helper.
-jet_cli_perf_helpers_section: fn(source: String, lines: [JetCLIPerfSampledLine], functions: [X64ImageFunction], sources: [JetCLIPerfProgramSource], source_at: [Int]) -> TraceReceiptSection? Never! {
+jet_cli_perf_helpers_section: fn(source: String, lines: [JetCLIPerfSampledLine], functions: [X64ImageFunction], sources: [JetCLIPerfProgramSource], source_at: [Int]) -> TraceReceiptSection? {
     ^found: [JetCLIPerfLineHelper]{}
     loop place in lines {
-        if place.helpers.len() == 0 -> next
-        other: if place.own || place.file < 0 || place.file >= source_at.len() -> -1 else -> source_at[place.file]
-        if !place.own && other < 0 -> next
-        path: if place.own -> "{source}" else -> "{sources[other].identity.path}"
+        if place.helpers.len() == 0 { skip }
+        other: if place.own || place.file < 0 || place.file >= source_at.len() { -1 } else { source_at[place.file] }
+        if !place.own && other < 0 { skip }
+        path: if place.own { "{source}" } else { "{sources[other].identity.path}" }
         loop held in place.helpers {
             helper: jet_cli_perf_helper_name(functions[held.function].name)
             ^at: -1
@@ -2098,7 +2099,7 @@ jet_cli_perf_helpers_section: fn(source: String, lines: [JetCLIPerfSampledLine],
             found[at].samples += Int{held.count}
         }
     }
-    if found.len() == 0 -> return None
+    if found.len() == 0 { return None }
     found.sort_by(fn(left: JetCLIPerfLineHelper, right: JetCLIPerfLineHelper) { (right.samples <=> left.samples).then(left.path <=> right.path).then(left.line <=> right.line).then(left.function <=> right.function).then(left.helper <=> right.helper) })
     ^rows: [CanonicalJSON]{}
     loop row in found.move() {
@@ -2131,16 +2132,16 @@ JetCLIPerfLineHelper: struct {
 // Call sites as a receipt's rows: each its `function`, `file` (null for an
 // inlined function's line from another file), `line` and whether the line
 // is in the checked source (`own`).
-jet_cli_perf_sites_json: fn(sites: ^^[JetCLIPerfSite]) -> CanonicalJSON Never! {
+jet_cli_perf_sites_json: fn(sites: ^^[JetCLIPerfSite]) -> CanonicalJSON {
     CanonicalJSON.Array(
-        loop site in sites.move() -> CanonicalJSON.Object(
+        [loop site in sites.move() { CanonicalJSON.Object(
             [CanonicalJSONField]{
-                {key: "file", value: if site.file == "" -> CanonicalJSON.Null else -> CanonicalJSON.String(site.file.move())},
+                {key: "file", value: if site.file == "" { CanonicalJSON.Null } else { CanonicalJSON.String(site.file.move()) }},
                 {key: "function", value: CanonicalJSON.String(site.name.move())},
                 {key: "line", value: CanonicalJSON.Integer("{site.line}")},
                 {key: "own", value: CanonicalJSON.Bool(site.own)},
             },
-        ),
+        ) }],
     )
 }
 
@@ -2156,12 +2157,12 @@ jet_cli_perf_sites_json: fn(sites: ^^[JetCLIPerfSite]) -> CanonicalJSON Never! {
 // code that kept no stack, and how many samples the CPU time sampled
 // should give (jet_cli_perf_nominal); and, when the runtime recorded it,
 // what sampling cost as its overhead. None when no sample landed in them.
-jet_cli_perf_samples_profile: fn(source: JetCLIPerfSource, sampled: JetCLIPerfSamples, wall: JetCLIPerfRunPlace?{None}, wall_samples: U64{0}) -> TraceProfile? Never! {
+jet_cli_perf_samples_profile: fn(source: JetCLIPerfSource, sampled: JetCLIPerfSamples, wall: JetCLIPerfRunPlace?{None}, wall_samples: U64{0}) -> TraceProfile? {
     ^rows: [TraceProfileRow]{}
     ^elsewhere: sampled.outside
     loop place in sampled.lines {
         // The line's other source of the program, -1 for none.
-        other: if place.own || place.file < 0 || place.file >= sampled.source_at.len() -> -1 else -> sampled.source_at[place.file]
+        other: if place.own || place.file < 0 || place.file >= sampled.source_at.len() { -1 } else { sampled.source_at[place.file] }
         ^end: U64?{None}
         if {
             place.own -> end = jet_cli_perf_line_end(source.text, place.line)
@@ -2171,13 +2172,13 @@ jet_cli_perf_samples_profile: fn(source: JetCLIPerfSource, sampled: JetCLIPerfSa
         }
         column: end ?? {
             elsewhere += place.count
-            next
+            skip
         }
         // The checked source's identity or the other source's, as the
         // location and the symbol name it.
-        location: TraceProfileSource{path: if place.own -> source.identity.path else -> sampled.sources[other].identity.path, sha256: if place.own -> source.identity.sha256 else -> sampled.sources[other].identity.sha256, start_line: U64{place.line}, start_column: U64{1}, end_line: U64{place.line}, end_column: column}
-        symbol: JetSymbolRef{path: if place.own -> source.identity.path else -> sampled.sources[other].identity.path, name: place.name}
-        allocations: if sampled.sited -> Val(place.allocations) else -> U64?{None}
+        location: TraceProfileSource{path: if place.own { source.identity.path.copy() } else { sampled.sources[other].identity.path.copy() }, sha256: if place.own { source.identity.sha256.copy() } else { sampled.sources[other].identity.sha256.copy() }, start_line: U64{place.line}, start_column: U64{1}, end_line: U64{place.line}, end_column: column}
+        symbol: JetSymbolRef{path: if place.own { source.identity.path.copy() } else { sampled.sources[other].identity.path.copy() }, name: place.name.copy()}
+        allocations: if sampled.sited { Val(place.allocations) } else { U64?{None} }
         rows.push(
             TraceProfileRow{
                 clock: "cpu",
@@ -2198,7 +2199,7 @@ jet_cli_perf_samples_profile: fn(source: JetCLIPerfSource, sampled: JetCLIPerfSa
     // Past the row limit the coldest rows fold, so every sample keeps one,
     // into the rows the wall row leaves.
     walls: wall_samples > (U64{0}) && wall != None
-    room: if walls -> TRACE_PROFILE_ROW_LIMIT - 1 else -> TRACE_PROFILE_ROW_LIMIT
+    room: if walls { TRACE_PROFILE_ROW_LIMIT - 1 } else { TRACE_PROFILE_ROW_LIMIT }
     fold: jet_cli_perf_profile_fold(rows.move(), limit: room)
     rows = fold.rows.move()
     elsewhere += fold.dropped
@@ -2217,37 +2218,37 @@ jet_cli_perf_samples_profile: fn(source: JetCLIPerfSource, sampled: JetCLIPerfSa
             break
         }
     }
-    if !held -> return None
+    if !held { return None }
     ^walled: ""
     if walls && wall == .Val(run) {
         row: jet_cli_perf_run_row(run, "wall", wall_samples)
         walled = "; the wall row is the run's {row.sample_count} observations of `run`, which do not separate the functions it calls"
         rows.push(row)
     }
-    status: if truncated -> "truncated" else -> "captured"
-    coverage: if elsewhere == (U64{0}) -> "complete" else -> "partial"
+    status: if truncated { "truncated" } else { "captured" }
+    coverage: if elsewhere == (U64{0}) { "complete" } else { "partial" }
     ^named: [String]{}
     loop native in sampled.natives {
-        if named.len() >= 8 -> break
+        if named.len() >= 8 { break }
         named.push("{sampled.functions[native.function].name} {native.count}")
     }
-    natives: if named.len() == 0 -> "" else -> "; outside Jet functions: {named.join(", ")}"
-    helpers: if sampled.helpers == (U64{0}) -> "" else -> "; {sampled.helpers} samples in compiler-emitted helpers, such as stop polls, count at the line that called them, which the `helpers` receipt splits out by line"
-    stackless: if sampled.stackless == (U64{0}) -> "" else -> "; {sampled.stackless} samples in Jet code kept no stack: their frames could not be walked, or other threads' samples held every record buffer"
+    natives: if named.len() == 0 { "" } else { "; outside Jet functions: {named.join(", ")}" }
+    helpers: if sampled.helpers == (U64{0}) { "" } else { "; {sampled.helpers} samples in compiler-emitted helpers, such as stop polls, count at the line that called them, which the `helpers` receipt splits out by line" }
+    stackless: if sampled.stackless == (U64{0}) { "" } else { "; {sampled.stackless} samples in Jet code kept no stack: their frames could not be walked, or other threads' samples held every record buffer" }
     // The interval a zones window's row gives is above 0 (jet_cli_perf_spans_window).
     per_sample: checked(U64{sampled.interval_us * 1000}) ?? U64{1}
-    nominal: if sampled.cost == .Val(cost) -> jet_cli_perf_nominal(sampled, cost, per_sample) else -> ""
-    windowed: if sampled.unwindowed == (U64{0}) -> "" else -> "; {sampled.unwindowed} samples the zones window's file held from outside the window count nowhere"
-    cpu_ns: if sampled.cost == .Val(cost) -> Val(cost.cpu_ns) else -> U64?{None}
-    taken: if sampled.sampler == .Val(used) -> jet_cli_perf_sampler_reason(used, sampled.total, cpu_ns) else -> ""
-    sites: if sampled.sited -> "; each allocation counts at the innermost line of {source.identity.path} on its stack" else -> ""
-    others: if sampled.sources.len() == 0 -> "" else -> " and the program's {sampled.sources.len()} other sources its rows are in"
+    nominal: if sampled.cost == .Val(cost) { jet_cli_perf_nominal(sampled, cost, per_sample) } else { "" }
+    windowed: if sampled.unwindowed == (U64{0}) { "" } else { "; {sampled.unwindowed} samples the zones window's file held from outside the window count nowhere" }
+    cpu_ns: if sampled.cost == .Val(cost) { Val(cost.cpu_ns) } else { U64?{None} }
+    taken: if sampled.sampler == .Val(used) { jet_cli_perf_sampler_reason(used, sampled.total, cpu_ns) } else { "" }
+    sites: if sampled.sited { "; each allocation counts at the innermost line of {source.identity.path} on its stack" } else { "" }
+    others: if sampled.sources.len() == 0 { "" } else { " and the program's {sampled.sources.len()} other sources its rows are in" }
     timed: "one CPU-time sample per {sampled.interval_us} microseconds of each thread's CPU time, at the function and source line its program counter is in and, inclusive, once at each line on its stack; {elsewhere} of {sampled.total} samples are outside {source.identity.path}{others}"
     // The memory lens or the alloc lens without the cpu lens takes no
     // CPU-time samples.
-    alone: if sampled.periods.len() == 0 && sampled.sited -> "the alloc lens alone: each row holds its allocations" else -> "the memory lens alone: each row holds its counters' events"
-    cut: if sampled.cost == .Val(cost) && cost.cut > (U64{0}) && sampled.sampler == .Val(used) -> "; {cost.cut} samples' stacks were cut at the {used.depth} callchain entries the kernel writes (perf_event_max_stack), so their outermost callers are missing" else -> ""
-    reason: if sampled.total == (U64{0}) -> "no CPU-time samples, as under {alone}{natives}{sites}{fold.note}{windowed}{walled}" else -> "{timed}{fold.note}{taken}{natives}{helpers}{stackless}{cut}{nominal}{windowed}{sites}{walled}"
+    alone: if sampled.periods.len() == 0 && sampled.sited { "the alloc lens alone: each row holds its allocations" } else { "the memory lens alone: each row holds its counters' events" }
+    cut: if sampled.cost == .Val(cost) && cost.cut > (U64{0}) && sampled.sampler == .Val(used) { "; {cost.cut} samples' stacks were cut at the {used.depth} callchain entries the kernel writes (perf_event_max_stack), so their outermost callers are missing" } else { "" }
+    reason: if sampled.total == (U64{0}) { "no CPU-time samples, as under {alone}{natives}{sites}{fold.note}{windowed}{walled}" } else { "{timed}{fold.note}{taken}{natives}{helpers}{stackless}{cut}{nominal}{windowed}{sites}{walled}" }
     ^profile: TraceProfile{method: "sampling", counters: [TraceCounter]{}, status: status, coverage: coverage, rows: rows, row_limit: U64{TRACE_PROFILE_ROW_LIMIT}, rows_truncated: truncated, overhead_ns: None, overhead_runtime_ns: None, overhead_kernel_ns: None, overhead_status: "not_measured", overhead_reason: "the runtime recorded no sampling cost", reason: reason, window_status: "unavailable", window_wall_ns: None, window_cpu_ns: None, window_reason: "the runtime published no run window"}
     if sampled.cost == .Val(cost) {
         // Each signal pays the kernel's delivery and return besides the
@@ -2258,7 +2259,7 @@ jet_cli_perf_samples_profile: fn(source: JetCLIPerfSource, sampled: JetCLIPerfSa
         // and drains and the signals it asked for, measured; the kernel's
         // is the rings' writes, estimated from the samples it timed (0
         // under the timer, which has no ring).
-        drained: if cost.ring_samples < sampled.signals -> cost.ring_samples else -> sampled.signals
+        drained: if cost.ring_samples < sampled.signals { cost.ring_samples } else { sampled.signals }
         signals: sampled.signals - drained
         runtime: cost.handler_ns + signals * cost.delivery_ns
         took: runtime + cost.ring_ns
@@ -2267,7 +2268,7 @@ jet_cli_perf_samples_profile: fn(source: JetCLIPerfSource, sampled: JetCLIPerfSa
         profile.overhead_kernel_ns = Val(cost.ring_ns)
         profile.overhead_status = "measured"
         sampler: "the sampler took {took / U64{1000}} microseconds, {jet_cli_perf_hundredths(took, cost.cpu_ns)} of the {cost.cpu_ns / U64{1000}} microseconds of CPU time sampled: "
-        profile.overhead_reason = if cost.ring_samples == (U64{0}) -> "{sampler}{cost.handler_ns / U64{1000}} in its handlers and {sampled.signals} signals at the {cost.delivery_ns} nanoseconds the kernel took to deliver and return from one as sampling started" else -> "{sampler}{cost.handler_ns / U64{1000}} in its handlers and drains, each drain timer's signal delivered within them, {signals} signals at the {cost.delivery_ns} nanoseconds the kernel took to deliver and return from one as sampling started, and {cost.ring_ns / U64{1000}} microseconds the kernel took to write the {cost.ring_samples} samples to the threads' rings, as timed when sampling started"
+        profile.overhead_reason = if cost.ring_samples == (U64{0}) { "{sampler}{cost.handler_ns / U64{1000}} in its handlers and {sampled.signals} signals at the {cost.delivery_ns} nanoseconds the kernel took to deliver and return from one as sampling started" } else { "{sampler}{cost.handler_ns / U64{1000}} in its handlers and drains, each drain timer's signal delivered within them, {signals} signals at the {cost.delivery_ns} nanoseconds the kernel took to deliver and return from one as sampling started, and {cost.ring_ns / U64{1000}} microseconds the kernel took to write the {cost.ring_samples} samples to the threads' rings, as timed when sampling started" }
     }
     Val(profile)
 }
@@ -2293,40 +2294,40 @@ JetCLIPerfFold: struct {
 // count twice a sample on two of its lines. The rows fit already, or the
 // sampled sources alone pass the limit: then the coldest sources' rows past
 // it are dropped, their samples counted.
-jet_cli_perf_profile_fold: fn(rows: [TraceProfileRow], limit: Int{TRACE_PROFILE_ROW_LIMIT}) -> JetCLIPerfFold Never! {
-    if rows.len() <= limit -> return JetCLIPerfFold{rows: rows, note: "", dropped: U64{0}}
+jet_cli_perf_profile_fold: fn(rows: [TraceProfileRow], limit: Int{TRACE_PROFILE_ROW_LIMIT}) -> JetCLIPerfFold {
+    if rows.len() <= limit { return JetCLIPerfFold{rows: rows.copy(), note: "", dropped: U64{0}} }
     ^by_function: true
-    ^keep: jet_cli_perf_profile_kept(rows, true, limit)
-    if keep < 0 {
+    ^kept_count: jet_cli_perf_profile_kept(rows, true, limit)
+    if kept_count < 0 {
         by_function = false
-        keep = jet_cli_perf_profile_kept(rows, false, limit)
+        kept_count = jet_cli_perf_profile_kept(rows, false, limit)
     }
-    if keep < 0 -> keep = 0
+    if kept_count < 0 { kept_count = 0 }
     ^folded: [TraceProfileRow]{}
     // Each folded row's place in `folded` by its key, and the functions of
     // each, by "path\nname", when they fold by source.
     ^places: [String:Int]{}
     ^functions: [Int]{}
     ^seen: [String:Bool]{}
-    loop at in keep..<rows.len() {
+    loop at in kept_count..<rows.len() {
         row: rows[at]
         key: jet_cli_perf_profile_fold_key(row, by_function)
         named: "{row.source.path}\n{row.symbol.name}"
         if !places.has_key(key) {
             seen[named] = true
             places[key] = folded.len()
-            ^first: row
+            ^first: row.copy()
             first.inclusive_count = None
             folded.push(first)
             functions.push(1)
-            next
+            skip
         }
         index: places[key]
         if !seen.has_key(named) {
             seen[named] = true
             functions[index] = functions[index] + 1
         }
-        ^into: folded[index]
+        ^into: folded[index].copy()
         into.sample_count += row.sample_count
         into.sample_weight += row.sample_weight
         into.allocation_count = jet_cli_perf_count_sum(into.allocation_count, row.allocation_count)
@@ -2344,72 +2345,72 @@ jet_cli_perf_profile_fold: fn(rows: [TraceProfileRow], limit: Int{TRACE_PROFILE_
         folded[index] = into
     }
     ^out: [TraceProfileRow]{}
-    loop at in 0..<keep -> out.push(rows[at])
+    loop at in 0..<kept_count { out.push(rows[at].copy()) }
     ^dropped: U64{0}
     loop (index, row) in folded {
         if out.len() >= limit {
             dropped += row.sample_count
-            next
+            skip
         }
         ^named: row
-        if functions[index] > 1 -> named.symbol.name = "{functions[index]} functions"
+        if functions[index] > 1 { named.symbol.name = "{functions[index]} functions" }
         out.push(named)
     }
-    by: if by_function -> "function" else -> "source, named by how many functions it holds"
-    past: if dropped > (U64{0}) -> ", and the {dropped} samples of the coldest sources past the limit are outside them" else -> ""
-    JetCLIPerfFold{rows: out, note: "; past the {TRACE_PROFILE_ROW_LIMIT}-row limit its {rows.len() - keep} coldest lines fold into {folded.len()} rows, one per {by}, each from its first folded line to its last{past}", dropped: dropped}
+    by: if by_function { "function" } else { "source, named by how many functions it holds" }
+    past: if dropped > (U64{0}) { ", and the {dropped} samples of the coldest sources past the limit are outside them" } else { "" }
+    JetCLIPerfFold{rows: out, note: "; past the {TRACE_PROFILE_ROW_LIMIT}-row limit its {rows.len() - kept_count} coldest lines fold into {folded.len()} rows, one per {by}, each from its first folded line to its last{past}", dropped: dropped}
 }
 
 // How many of the profile rows `rows`, hottest first, stay as they are
 // when the rest fold by function (`by_function`) or by source into `limit`
 // rows; -1 when the folded rows alone pass it.
-jet_cli_perf_profile_kept: fn(rows: [TraceProfileRow], by_function: Bool, limit: Int) -> Int Never! {
+jet_cli_perf_profile_kept: fn(rows: [TraceProfileRow], by_function: Bool, limit: Int) -> Int {
     ^groups: [String:Bool]{}
-    ^keep: limit
-    loop at in keep..<rows.len() {
+    ^kept_count: limit
+    loop at in kept_count..<rows.len() {
         groups[jet_cli_perf_profile_fold_key(rows[at], by_function)] = true
     }
-    loop keep + groups.len() > limit {
-        if keep == 0 -> return -1
-        keep -= 1
-        groups[jet_cli_perf_profile_fold_key(rows[keep], by_function)] = true
+    loop kept_count + groups.len() > limit {
+        if kept_count == 0 { return -1 }
+        kept_count -= 1
+        groups[jet_cli_perf_profile_fold_key(rows[kept_count], by_function)] = true
     }
-    keep
+    kept_count
 }
 
 // The fold a profile row joins (jet_cli_perf_profile_fold): its source and
 // function, or its source alone.
-jet_cli_perf_profile_fold_key: fn(row: TraceProfileRow, by_function: Bool) -> String Never! {
-    if by_function -> "{row.source.path}\n{row.symbol.name}" else -> "{row.source.path}"
+jet_cli_perf_profile_fold_key: fn(row: TraceProfileRow, by_function: Bool) -> String {
+    if by_function { "{row.source.path}\n{row.symbol.name}" } else { "{row.source.path}" }
 }
 
 // Two counts summed, None when neither was counted.
-jet_cli_perf_count_sum: fn(left: U64?, right: U64?) -> U64? Never! {
-    if left == .Val(counted) -> return Val(counted + (right ?? U64{0}))
-    if right == .Val(counted) -> return Val(counted)
+jet_cli_perf_count_sum: fn(left: U64?, right: U64?) -> U64? {
+    if left == .Val(counted) { return Val(counted + (right ?? U64{0})) }
+    if right == .Val(counted) { return Val(counted) }
     None
 }
 
 // `part` as a percentage of `whole`, to two decimals: "1.25%".
-jet_cli_perf_hundredths: fn(part: U64, whole: U64) -> String Never! {
-    if whole == (U64{0}) -> return "0.00%"
+jet_cli_perf_hundredths: fn(part: U64, whole: U64) -> String {
+    if whole == (U64{0}) { return "0.00%" }
     basis: part * U64{10000} / whole
     cents: basis % U64{100}
-    pad: if cents < (U64{10}) -> "0" else -> ""
+    pad: if cents < (U64{10}) { "0" } else { "" }
     "{basis / U64{100}}.{pad}{cents}%"
 }
 
 // The events of counter `counter` (an index of TRACE_COUNTERS) at line
 // `place`; None when the run did not capture that counter.
-jet_cli_perf_line_events: fn(sampled: JetCLIPerfSamples, place: JetCLIPerfSampledLine, counter: Int) -> U64? Never! {
-    if counter >= sampled.periods.len() || sampled.periods[counter] == (U64{0}) -> return None
+jet_cli_perf_line_events: fn(sampled: JetCLIPerfSamples, place: JetCLIPerfSampledLine, counter: Int) -> U64? {
+    if counter >= sampled.periods.len() || sampled.periods[counter] == (U64{0}) { return None }
     Val(place.events[counter])
 }
 
 // The memory lens's `profile`: the `counters` the run asked for, and in its
 // reason how each counter's samples count and why each one it lacks is
 // unavailable.
-jet_cli_perf_counters_profile: fn(profile: ^TraceProfile, counters: ^^[TraceCounter]) Never! {
+jet_cli_perf_counters_profile: fn(profile: ^TraceProfile, counters: ^^[TraceCounter]) {
     ^notes: [String]{}
     loop counter in counters {
         if {
@@ -2428,26 +2429,26 @@ jet_cli_perf_counters_profile: fn(profile: ^TraceProfile, counters: ^^[TraceCoun
 
 // Why a counter the kernel refused with `errno` is unavailable; 0 is a
 // counter the program never opened.
-jet_cli_perf_counter_refusal: fn(errno: U64) -> String Never! {
-    if errno == (U64{0}) -> return "the program opened no counters"
+jet_cli_perf_counter_refusal: fn(errno: U64) -> String {
+    if errno == (U64{0}) { return "the program opened no counters" }
     "the kernel refused the counter (errno {errno})"
 }
 
 // The first column past the last character of line `line` of `text`
 // (columns count characters from 1); None past its last line.
-jet_cli_perf_line_end: fn(text: String, line: Int) -> U64? Never! {
-    if line < 1 -> return None
+jet_cli_perf_line_end: fn(text: String, line: Int) -> U64? {
+    if line < 1 { return None }
     ^at: 1
     ^column: U64{1}
     loop byte in text.bytes() {
         if at != line {
-            if byte == (U8{10}) -> at += 1
-            next
+            if byte == (U8{10}) { at += 1 }
+            skip
         }
-        if byte == (U8{10}) -> return Val(column)
-        if byte < (U8{128}) || byte >= (U8{192}) -> column += U64{1}
+        if byte == (U8{10}) { return Val(column) }
+        if byte < (U8{128}) || byte >= (U8{192}) { column += U64{1} }
     }
-    if at == line -> Val(column) else -> None
+    if at == line { Val(column) } else { None }
 }
 
 JetCLIPerfSource: struct {
@@ -2456,22 +2457,23 @@ JetCLIPerfSource: struct {
     text: String,
 }
 
-jet_cli_perf_source: fn(path: String, text: String) -> JetCLIPerfSource Never! {
-    ^identity: SourceIdentity{path: path, sha256: sha256_hex(text), symbols: [{name: String, kind: String}]{}}
+jet_cli_perf_source: fn(path: String, text: String) -> JetCLIPerfSource {
+    ^identity: SourceIdentity{path: path.copy(), sha256: sha256_hex(text), symbols: [{name: String, kind: String}]{}}
     block: jet_driver_inline_package(text)
     if block.error != None {
-        return JetCLIPerfSource{identity: identity, run_span: None, text: text}
+        return JetCLIPerfSource{identity: identity, run_span: None, text: text.copy()}
     }
     masked: jet_driver_mask_inline_package(text, block)
-    program: jet_cli_parsed_program(masked) ?? return JetCLIPerfSource{identity: identity, run_span: None, text: text}
+    parsed: jet_cli_parsed_program(masked) ?? return JetCLIPerfSource{identity: identity, run_span: None, text: text.copy()}
     ^run_span: Span?{None}
-    loop item in program.items {
+    loop item in parsed.program.items {
         if item == .Func(function) {
-            identity.symbols.push({name: function.name, kind: "fn"})
-            if function.name == "run" -> run_span = Val(function.span)
+            fn_name: ast_name_text(parsed.names, function.name)
+            identity.symbols.push({name: ast_name_text(parsed.names, function.name), kind: "fn"})
+            if fn_name == "run" { run_span = Val(function.span) }
         }
     }
-    JetCLIPerfSource{identity: identity, run_span: run_span, text: text}
+    JetCLIPerfSource{identity: identity, run_span: run_span, text: text.copy()}
 }
 
 jet_cli_perf_source_position: fn(text: String, offset: Int) -> {line: U64, column: U64} JetCLIReadError! {
@@ -2509,18 +2511,18 @@ JetCLIPerfRunPlace: struct {
 // has no parseable top-level `run`.
 jet_cli_perf_run_place: fn(source: JetCLIPerfSource) -> JetCLIPerfRunPlace? JetCLIReadError! {
     span: source.run_span ?? return Ok(None)
-    if span.end <= span.start -> return Err(jet_cli_read_error("source sampling span is empty"))
-    start: jet_cli_perf_source_position(source.text, span.start)
-    end: jet_cli_perf_source_position(source.text, span.end)
-    Ok(Val(JetCLIPerfRunPlace{location: TraceProfileSource{path: source.identity.path, sha256: source.identity.sha256, start_line: start.line, start_column: start.column, end_line: end.line, end_column: end.column}, symbol: JetSymbolRef{path: source.identity.path, name: "run"}}))
+    if span.end <= span.start { return Err(jet_cli_read_error("source sampling span is empty")) }
+    start: jet_cli_perf_source_position(source.text, span.start)!
+    end: jet_cli_perf_source_position(source.text, span.end)!
+    Ok(Val(JetCLIPerfRunPlace{location: TraceProfileSource{path: source.identity.path.copy(), sha256: source.identity.sha256.copy(), start_line: start.line, start_column: start.column, end_line: end.line, end_column: end.column}, symbol: JetSymbolRef{path: source.identity.path.copy(), name: "run"}}))
 }
 
 // The `clock` row of `count` of the run's observations of `run` at
 // `place`, at most 4096: they do not separate the functions `run` calls,
 // and count no inclusive time or allocation.
-jet_cli_perf_run_row: fn(place: JetCLIPerfRunPlace, clock: String, count: U64) -> TraceProfileRow Never! {
-    kept: if count < (U64{4096}) -> count else -> U64{4096}
-    TraceProfileRow{clock: clock, allocation_count: None, dtlb_miss_count: None, execution_count: None, inclusive_count: None, l1d_miss_count: None, llc_miss_count: None, page_fault_count: None, sample_count: kept, sample_weight: kept, source: place.location, symbol: place.symbol}
+jet_cli_perf_run_row: fn(place: JetCLIPerfRunPlace, clock: String, count: U64) -> TraceProfileRow {
+    kept: if count < (U64{4096}) { count } else { U64{4096} }
+    TraceProfileRow{clock: clock.copy(), allocation_count: None, dtlb_miss_count: None, execution_count: None, inclusive_count: None, l1d_miss_count: None, llc_miss_count: None, page_fault_count: None, sample_count: kept, sample_weight: kept, source: place.location.copy(), symbol: place.symbol.copy()}
 }
 
 // The profile of a run whose CPU-time samples never reached its sources:
@@ -2528,25 +2530,25 @@ jet_cli_perf_run_row: fn(place: JetCLIPerfRunPlace, clock: String, count: U64) -
 // the `wall` row of all its `wall_samples` observations, as a sampled
 // profile keeps it after its CPU rows (jet_cli_perf_samples_profile).
 jet_cli_perf_source_profile: fn(source: JetCLIPerfSource, wall_samples: U64, cpu_samples: U64, truncated: Bool) -> TraceProfile JetCLIReadError! {
-    place: jet_cli_perf_run_place(source) ?? return Ok(trace_profile_unsupported("checked source attribution requires a parseable top-level `run` function"))
+    place: if jet_cli_perf_run_place(source) == { .Val(place) -> place, .None -> return Ok(trace_profile_unsupported("checked source attribution requires a parseable top-level `run` function")), .Err(_) -> return Ok(trace_profile_unsupported("checked source attribution requires a parseable top-level `run` function")) }
     ^rows: [TraceProfileRow]{}
-    if cpu_samples > (U64{0}) -> rows.push(jet_cli_perf_run_row(place, "cpu", cpu_samples))
-    if wall_samples > (U64{0}) -> rows.push(jet_cli_perf_run_row(place, "wall", wall_samples))
+    if cpu_samples > (U64{0}) { rows.push(jet_cli_perf_run_row(place, "cpu", cpu_samples)) }
+    if wall_samples > (U64{0}) { rows.push(jet_cli_perf_run_row(place, "wall", wall_samples)) }
     limited: truncated || wall_samples > U64{4096} || cpu_samples > U64{4096}
     status: if {
         limited -> "truncated"
         rows.len() == 0 -> "no_samples"
         else -> "captured"
     }
-    coverage: if rows.len() == 0 && !limited -> "none" else -> "partial"
-    reason: if rows.len() == 0 -> "no supported observations were captured" else -> "only the checked top-level entrypoint is source-attributed; invocation counts are not inferred"
+    coverage: if rows.len() == 0 && !limited { "none" } else { "partial" }
+    reason: if rows.len() == 0 { "no supported observations were captured" } else { "only the checked top-level entrypoint is source-attributed; invocation counts are not inferred" }
     Ok(TraceProfile{method: "sampling", counters: [TraceCounter]{}, status: status, coverage: coverage, rows: rows, row_limit: U64{4096}, rows_truncated: limited, overhead_ns: None, overhead_runtime_ns: None, overhead_kernel_ns: None, overhead_status: "not_measured", overhead_reason: "a matched unprofiled run was not captured", reason: reason, window_status: "unavailable", window_wall_ns: None, window_cpu_ns: None, window_reason: "the runtime published no run window"})
 }
 
-jet_cli_perf_window: fn(profile: ^TraceProfile, window: JetCLIPerfRuntimeWindow) Never! {
-    profile.window_status = if window.exit -> "exit" else -> "live"
+jet_cli_perf_window: fn(profile: ^TraceProfile, window: JetCLIPerfRuntimeWindow) {
+    profile.window_status = if window.exit { "exit" } else { "live" }
     profile.window_wall_ns = Val(window.elapsed_ns)
-    profile.window_cpu_ns = window.cpu_ns
+    profile.window_cpu_ns = window.cpu_ns.copy()
     profile.window_reason = "runtime-published monotonic run window"
 }
 
@@ -2571,8 +2573,8 @@ jet_cli_perf_window: fn(profile: ^TraceProfile, window: JetCLIPerfRuntimeWindow)
 // span, the earliest opened and of those the longest, names its phase
 // (`capture.task_phases`).
 // The file is removed once read; a row cut short ends the read.
-jet_cli_perf_log_spans_read: fn(capture: ^JetCLIPerfCapture, path: String, source: String, origin_ns: Int, timed: [JetCLIPerfTimed]) -[FS]> Never! {
-    bytes: perf_files.read_bytes(path) ?? [U8]{}
+jet_cli_perf_log_spans_read: fn(capture: ^JetCLIPerfCapture, path: String, source: String, origin_ns: Int, timed: [JetCLIPerfTimed]) -[FS]> {
+    bytes: perf_files.read_bytes(path) !! [U8]{}
     perf_files.remove(path).drop("the session reads its log spans once")
     ^zones: [JetCLIPerfZoneTotal]{}
     // Each zone name's entry in `zones`, and each plot's in `plots`.
@@ -2598,12 +2600,12 @@ jet_cli_perf_log_spans_read: fn(capture: ^JetCLIPerfCapture, path: String, sourc
         shape: link_debug_addr(bytes, at + 24)
         length: shape & 4294967295
         kind: shape >> 32
-        if shape < 0 || at + 32 + length > bytes.len() -> break
+        if shape < 0 || at + 32 + length > bytes.len() { break }
         // A zones window's row holds words, not a name
         // (jet_cli_perf_spans_window).
         if kind == JET_CLI_PERF_ZONE_WINDOW {
             at += 32 + length
-            next
+            skip
         }
         // So does the row of how many rows the bound dropped.
         if kind == JET_CLI_PERF_ZONE_DROPPED {
@@ -2611,17 +2613,17 @@ jet_cli_perf_log_spans_read: fn(capture: ^JetCLIPerfCapture, path: String, sourc
                 dropped = [Int]{link_debug_addr(bytes, at + 32), link_debug_addr(bytes, at + 40), link_debug_addr(bytes, at + 48), link_debug_addr(bytes, at + 56)}
             }
             at += 32 + length
-            next
+            skip
         }
-        name: String.from_bytes(bytes.slice(at + 32, at + 32 + length)) ?? break
+        name: String.from_bytes(bytes.slice(at + 32, at + 32 + length)) !! break
         at += 32 + length
         if kind == JET_CLI_PERF_ZONE_REFUSED {
             refused = name
-            next
+            skip
         }
         if kind == JET_CLI_PERF_ZONE_CUT {
             cut = name
-            next
+            skip
         }
         if kind != JET_CLI_PERF_ZONE_FRAME && kind != JET_CLI_PERF_ZONE_PLOT && task > 0 {
             owner: U64{task}
@@ -2642,14 +2644,14 @@ jet_cli_perf_log_spans_read: fn(capture: ^JetCLIPerfCapture, path: String, sourc
             index: zoned[name]
             zones[index].count += 1
             zones[index].total += end - start
-            if end - start > zones[index].longest -> zones[index].longest = end - start
+            if end - start > zones[index].longest { zones[index].longest = end - start }
             ^tally: [Int:Int]{}
             loop sample in jet_cli_perf_timed_first(timed, start)..<timed.len() {
-                if timed[sample].at_ns >= end -> break
-                if timed[sample].task != task -> next
+                if timed[sample].at_ns >= end { break }
+                if timed[sample].task != task { skip }
                 held += 1
                 line: timed[sample].line
-                if line == 0 -> next
+                if line == 0 { skip }
                 zones[index].lines[line] = (zones[index].lines.get(line) ?? 0) + 1
                 tally[line] = (tally.get(line) ?? 0) + 1
                 if hottest == 0 || tally[line] > tally[hottest] || (tally[line] == tally[hottest] && line < hottest) {
@@ -2661,31 +2663,31 @@ jet_cli_perf_log_spans_read: fn(capture: ^JetCLIPerfCapture, path: String, sourc
         if kind == JET_CLI_PERF_ZONE_LOG {
             ^tally: [Int:Int]{}
             loop sample in jet_cli_perf_timed_first(timed, start)..<timed.len() {
-                if timed[sample].at_ns >= end -> break
-                if timed[sample].task != task -> next
+                if timed[sample].at_ns >= end { break }
+                if timed[sample].task != task { skip }
                 held += 1
                 line: timed[sample].line
-                if line == 0 -> next
+                if line == 0 { skip }
                 tally[line] = (tally.get(line) ?? 0) + 1
                 if hottest == 0 || tally[line] > tally[hottest] || (tally[line] == tally[hottest] && line < hottest) {
                     hottest = line
                 }
             }
         }
-        if kind == JET_CLI_PERF_ZONE_FRAME -> frames.push(start)
+        if kind == JET_CLI_PERF_ZONE_FRAME { frames.push(start) }
         if kind == JET_CLI_PERF_ZONE_PLOT {
             if !plot_at.has_key(name) {
                 plot_at[name] = plots.len()
                 plots.push(JetCLIPerfPlotTotal{name: "{name}", count: 0, last: ""})
             }
-            ^plot: plots[plot_at[name]]
+            ^plot: plots[plot_at[name]].copy()
             plot.count += 1
             plot.last = "{perf_math.from_bits(end)}"
             plots[plot_at[name]] = plot
         }
         if (U64{capture.spans.len()}) >= TRACE_SPAN_ROW_LIMIT {
             capture.policy.span_rows_truncated = true
-            next
+            skip
         }
         row: if kind == {
             JET_CLI_PERF_ZONE_ZONE -> "zone"
@@ -2694,14 +2696,14 @@ jet_cli_perf_log_spans_read: fn(capture: ^JetCLIPerfCapture, path: String, sourc
             else -> "log_span"
         }
         plotted: kind == JET_CLI_PERF_ZONE_PLOT
-        label: if plotted -> "{name} = {perf_math.from_bits(end)}" else -> name
-        finish: if plotted -> start else -> end
+        label: if plotted { "{name} = {perf_math.from_bits(end)}" } else { name }
+        finish: if plotted { start } else { end }
         since: jet_cli_perf_since(start, origin_ns)
         until: jet_cli_perf_since(finish, origin_ns)
         if held > 0 {
             sampled.push(JetCLIPerfZoneSampled{name: "{label}", start_ns: since, end_ns: until, samples: held, line: hottest})
         }
-        symbol: JetSymbolRef{path: source, name: label}
+        symbol: JetSymbolRef{path: source.copy(), name: label}
         capture.spans.push(TraceSpan{awaited_task_id: None, channel_id: None, clock: "monotonic", start_ns: Val(since), end_ns: Val(until), kind: row, local_address: None, parent_task_id: None, peer_address: None, reason: "", spawn_line: None, status: "captured", symbol: symbol, task_id: None, wait_stack: [TraceStackFrame]{}, waker: "", waker_line: None, waker_task_id: None})
     }
     if zones.len() > 0 || frames.len() > 0 || plots.len() > 0 || refused != "" || cut != "" {
@@ -2713,12 +2715,12 @@ jet_cli_perf_log_spans_read: fn(capture: ^JetCLIPerfCapture, path: String, sourc
 
 // The first sample of `timed`, in time order, at or after `start`;
 // `timed.len()` for none.
-jet_cli_perf_timed_first: fn(timed: [JetCLIPerfTimed], start: Int) -> Int Never! {
+jet_cli_perf_timed_first: fn(timed: [JetCLIPerfTimed], start: Int) -> Int {
     ^low: 0
     ^high: timed.len()
     loop low < high {
         middle: low + (high - low) /% 2
-        if timed[middle].at_ns < start -> low = middle + 1 else -> high = middle
+        if timed[middle].at_ns < start { low = middle + 1 } else { high = middle }
     }
     low
 }
@@ -2748,12 +2750,12 @@ JetCLIPerfZoneSampled: struct {
 // marks and plotted values it dropped (`dropped`, in that order, empty
 // when the run gave no counts). `jet perf view` shows them
 // (jet_cli_perf_zone_lines, jet_cli_perf_timeline).
-jet_cli_perf_zones_section: fn(zones: [JetCLIPerfZoneTotal], frames: [Int], plots: [JetCLIPerfPlotTotal], sampled: [JetCLIPerfZoneSampled], source: String, refused: String, cut: String, dropped: [Int]) -> TraceReceiptSection Never! {
+jet_cli_perf_zones_section: fn(zones: [JetCLIPerfZoneTotal], frames: [Int], plots: [JetCLIPerfPlotTotal], sampled: [JetCLIPerfZoneSampled], source: String, refused: String, cut: String, dropped: [Int]) -> TraceReceiptSection {
     ^widest: 0
     loop at in 1..<frames.len() {
-        if frames[at] - frames[at - 1] > widest -> widest = frames[at] - frames[at - 1]
+        if frames[at] - frames[at - 1] > widest { widest = frames[at] - frames[at - 1] }
     }
-    mean: if frames.len() > 1 -> (frames[frames.len() - 1] - frames[0]).div_euclid(frames.len() - 1) else -> 0
+    mean: if frames.len() > 1 { (frames[frames.len() - 1] - frames[0]).div_nonneg(frames.len() - 1) } else { 0 }
     ^zone_rows: [CanonicalJSON]{}
     loop zone in zones {
         ^ranked: [JetCLIPerfZoneLine]{}
@@ -2763,7 +2765,7 @@ jet_cli_perf_zones_section: fn(zones: [JetCLIPerfZoneTotal], frames: [Int], plot
         ranked.sort_by(fn(left: JetCLIPerfZoneLine, right: JetCLIPerfZoneLine) { (right.samples <=> left.samples).then(left.line <=> right.line) })
         ^hot: [CanonicalJSON]{}
         loop held in ranked {
-            if hot.len() >= JET_CLI_PERF_ZONE_LINES -> break
+            if hot.len() >= JET_CLI_PERF_ZONE_LINES { break }
             hot.push(CanonicalJSON.Object([CanonicalJSONField]{{key: "line", value: CanonicalJSON.Integer("{held.line}")}, {key: "samples", value: CanonicalJSON.Integer("{held.samples}")}}))
         }
         zone_rows.push(
@@ -2883,13 +2885,13 @@ JET_CLI_PERF_ZONE_DROPPED: 7
 // handlers' time, the kernel's time to deliver one signal and the records
 // lost (PerfSamples.jet perf_flight_window_close). None when it holds none,
 // or only one with no interval.
-jet_cli_perf_spans_window: fn(bytes: [U8]) -> JetCLIPerfZonesWindow? Never! {
+jet_cli_perf_spans_window: fn(bytes: [U8]) -> JetCLIPerfZonesWindow? {
     ^found: JetCLIPerfZonesWindow?{None}
     ^at: 0
     loop at + 32 <= bytes.len() {
         shape: link_debug_addr(bytes, at + 24)
         length: shape & 4294967295
-        if shape < 0 || at + 32 + length > bytes.len() -> break
+        if shape < 0 || at + 32 + length > bytes.len() { break }
         if (shape >> 32) == JET_CLI_PERF_ZONE_WINDOW && length >= 40 && link_debug_addr(bytes, at + 32) > 0 {
             found = Val(JetCLIPerfZonesWindow{
                 start_ns: link_debug_addr(bytes, at),
@@ -2929,35 +2931,35 @@ jet_cli_perf_spans_window: fn(bytes: [U8]) -> JetCLIPerfZonesWindow? Never! {
 // runtime id) keep their rows (jet_cli_perf_tasks_admitted) and the rest
 // count in the `tasks` receipt section (jet_cli_perf_tasks_section). Each
 // wait's name, addresses and stack move into its row.
-jet_cli_perf_waits_read: fn(capture: ^JetCLIPerfCapture, waits: ^^[JetCLIPerfWait], wakes: [JetCLIPerfWake], spawns: [JetCLIPerfSpawn], samples: [U64:U64], transfers: [JetCLIPerfIO], source: String, origin_ns: Int) Never! {
+jet_cli_perf_waits_read: fn(capture: ^JetCLIPerfCapture, waits: ^^[JetCLIPerfWait], wakes: [JetCLIPerfWake], spawns: [JetCLIPerfSpawn], samples: [U64:U64], transfers: [JetCLIPerfIO], source: String, origin_ns: Int) {
     // Each spawned task's line by its runtime id, and its row when no
     // observation gave it one; a spawner's spawn came before its own.
     admitted: jet_cli_perf_tasks_admitted(capture.task_ids, TRACE_TASK_ROW_LIMIT - U64{capture.tasks.len()}, spawns, samples)
     ^lines: [U64:U64]{}
     loop spawn in spawns {
-        if spawn.line == .Val(line) -> lines[spawn.task] = line
-        if capture.task_ids.has_key(spawn.task) || !capture.task_ids.has_key(spawn.parent) -> next
+        if spawn.line == .Val(line) { lines[spawn.task] = line }
+        if capture.task_ids.has_key(spawn.task) || !capture.task_ids.has_key(spawn.parent) { skip }
         if !admitted.has_key(spawn.task) {
             capture.policy.task_rows_truncated = true
-            next
+            skip
         }
         id: U64{capture.tasks.len() + 1}
-        capture.tasks.push(TraceTask{id: id, parent: capture.task_ids[spawn.parent], state: "done", wait: "", canceled: false, symbol: JetSymbolRef{path: source, name: "run"}})
+        capture.tasks.push(TraceTask{id: id, parent: capture.task_ids[spawn.parent], state: "done", wait: "", canceled: false, symbol: JetSymbolRef{path: source.copy(), name: "run"}})
         capture.task_ids[spawn.task] = id
     }
     // Each slot's wakes by their place in `wakes`, earliest first.
     ^order: [Int]{}
-    loop index in 0..<wakes.len() -> order.push(index)
+    loop index in 0..<wakes.len() { order.push(index) }
     order.sort_by(fn(left: Int, right: Int) { wakes[left].at_ns <=> wakes[right].at_ns })
     ^slots: [Int:[Int]]{}
     loop index in order {
         slot: wakes[index].slot
-        if !slots.has_key(slot) -> slots[slot] = [Int]{}
+        if !slots.has_key(slot) { slots[slot] = [Int]{} }
         slots[slot].push(index)
     }
     // What ended each socket wait if a task's act did, by its place in
     // `waits`.
-    causes: loop wait in waits -> jet_cli_perf_socket_cause(transfers, wait)
+    causes: [loop wait in waits { jet_cli_perf_socket_cause(transfers, wait) }]
     // The end of each task's last wait on each slot, by "slot/task".
     ^ends: [String:Int]{}
     ^pending: waits
@@ -2968,9 +2970,9 @@ jet_cli_perf_waits_read: fn(capture: ^JetCLIPerfCapture, waits: ^^[JetCLIPerfWai
         place += 1
         key: "{wait.slot}/{wait.task}"
         lead: wait.start_ns - JET_CLI_PERF_WAKE_LEAD_NS
-        floor: if ends.has_key(key) && ends[key] > lead -> ends[key] else -> lead
+        floor: if ends.has_key(key) && ends[key] > lead { ends[key] } else { lead }
         ends[key] = wait.end_ns
-        if !capture.task_ids.has_key(wait.task) -> next
+        if !capture.task_ids.has_key(wait.task) { skip }
         if (U64{capture.spans.len()}) >= TRACE_SPAN_ROW_LIMIT {
             capture.policy.span_rows_truncated = true
             break
@@ -2978,14 +2980,14 @@ jet_cli_perf_waits_read: fn(capture: ^JetCLIPerfCapture, waits: ^^[JetCLIPerfWai
         ^waker: "timeout"
         ^waker_task_id: U64?{None}
         ^waker_line: U64?{None}
-        found: if slots.has_key(wait.slot) -> jet_cli_perf_wait_waker(wakes, slots[wait.slot], floor, wait.end_ns) else -> -1
+        found: if slots.has_key(wait.slot) { jet_cli_perf_wait_waker(wakes, slots[wait.slot], floor, wait.end_ns) } else { -1 }
         if found >= 0 {
             wake: wakes[found]
-            waker = if wake.task == (U64{0}) -> "runtime" else -> "task"
+            waker = if wake.task == (U64{0}) { "runtime" } else { "task" }
             if capture.task_ids.has_key(wake.task) {
                 waker_task_id = Val(capture.task_ids[wake.task])
             }
-            if wake.line == .Val(line) -> waker_line = Val(U64{line})
+            if wake.line == .Val(line) { waker_line = Val(U64{line}) }
         }
         if wait.class == JET_CLI_PERF_OBJECT_SOCKET && waker == "runtime" {
             // The peer's wake reaches the poller from outside the program:
@@ -2997,30 +2999,30 @@ jet_cli_perf_waits_read: fn(capture: ^JetCLIPerfCapture, waits: ^^[JetCLIPerfWai
                 if capture.task_ids.has_key(cause.task) {
                     waker_task_id = Val(capture.task_ids[cause.task])
                 }
-                waker_line = cause.line
+                waker_line = cause.line.copy()
             }
         }
         ^awaited: U64?{None}
         ^spawn_line: U64?{None}
         if wait.class == JET_CLI_PERF_OBJECT_TASK && capture.task_ids.has_key(wait.id) {
             awaited = Val(capture.task_ids[wait.id])
-            if lines.has_key(wait.id) -> spawn_line = Val(lines[wait.id])
+            if lines.has_key(wait.id) { spawn_line = Val(lines[wait.id]) }
         }
-        channel_id: if wait.class == JET_CLI_PERF_OBJECT_CHANNEL && wait.id != (U64{0}) -> Val(wait.id) else -> U64?{None}
-        local_address: if jet_cli_perf_socket_named(wait.local) -> Val(wait.local.move()) else -> String?{None}
-        peer_address: if jet_cli_perf_socket_named(wait.peer) -> Val(wait.peer.move()) else -> String?{None}
+        channel_id: if wait.class == JET_CLI_PERF_OBJECT_CHANNEL && wait.id != (U64{0}) { Val(wait.id) } else { U64?{None} }
+        local_address: if jet_cli_perf_socket_named(wait.local) { Val(wait.local.move()) } else { String?{None} }
+        peer_address: if jet_cli_perf_socket_named(wait.peer) { Val(wait.peer.move()) } else { String?{None} }
         stack: wait.frames.move()
-        symbol: JetSymbolRef{path: source, name: wait.name.move()}
+        symbol: JetSymbolRef{path: source.copy(), name: wait.name.move()}
         capture.spans.push(TraceSpan{awaited_task_id: awaited, channel_id: channel_id, clock: "monotonic", end_ns: Val(jet_cli_perf_since(wait.end_ns, origin_ns)), kind: "task_wait", local_address: local_address, parent_task_id: None, peer_address: peer_address, reason: "", spawn_line: spawn_line, start_ns: Val(jet_cli_perf_since(wait.start_ns, origin_ns)), status: "captured", symbol: symbol, task_id: Val(capture.task_ids[wait.task]), wait_stack: stack, waker: waker, waker_line: waker_line, waker_task_id: waker_task_id})
     }
 }
 
 // The CPU-time samples of `timed` each task took, by its runtime id; the
 // samples outside every task count for none.
-jet_cli_perf_task_samples: fn(timed: [JetCLIPerfTimed]) -> [U64:U64] Never! {
+jet_cli_perf_task_samples: fn(timed: [JetCLIPerfTimed]) -> [U64:U64] {
     ^counts: [U64:U64]{}
     loop sample in timed {
-        if sample.task <= 0 -> next
+        if sample.task <= 0 { skip }
         task: U64{sample.task}
         counts[task] = (counts.get(task) ?? U64{0}) + U64{1}
     }
@@ -3033,25 +3035,25 @@ jet_cli_perf_task_samples: fn(timed: [JetCLIPerfTimed]) -> [U64:U64] Never! {
 // the fewest, ties in spawn order, each task with its spawners that have
 // no row yet, while they fit. A task none of whose spawners has a row gets
 // none.
-jet_cli_perf_tasks_admitted: fn(rowed: [U64:U64], room: U64, spawns: [JetCLIPerfSpawn], samples: [U64:U64]) -> [U64:Bool] Never! {
+jet_cli_perf_tasks_admitted: fn(rowed: [U64:U64], room: U64, spawns: [JetCLIPerfSpawn], samples: [U64:U64]) -> [U64:Bool] {
     ^parents: [U64:U64]{}
     ^fresh: [U64]{}
     loop spawn in spawns {
-        if rowed.has_key(spawn.task) || parents.has_key(spawn.task) -> next
+        if rowed.has_key(spawn.task) || parents.has_key(spawn.task) { skip }
         parents[spawn.task] = spawn.parent
         fresh.push(spawn.task)
     }
     ^admitted: [U64:Bool]{}
     if (U64{fresh.len()}) <= room {
-        loop task in fresh -> admitted[task] = true
+        loop task in fresh { admitted[task] = true }
         return admitted
     }
     ^order: [Int]{}
-    loop index in 0..<fresh.len() -> order.push(index)
+    loop index in 0..<fresh.len() { order.push(index) }
     order.sort_by(fn(left: Int, right: Int) { ((samples.get(fresh[right]) ?? U64{0}) <=> (samples.get(fresh[left]) ?? U64{0})).then(left <=> right) })
     ^taken: U64{0}
     loop index in order {
-        if taken == room -> break
+        if taken == room { break }
         // The task and its spawners up to one with a row.
         ^chain: [U64]{}
         ^rooted: true
@@ -3064,8 +3066,8 @@ jet_cli_perf_tasks_admitted: fn(rowed: [U64:U64], room: U64, spawns: [JetCLIPerf
             chain.push(at)
             at = parents[at]
         }
-        if !rooted || taken + (U64{chain.len()}) > room -> next
-        loop task in chain -> admitted[task] = true
+        if !rooted || taken + (U64{chain.len()}) > room { skip }
+        loop task in chain { admitted[task] = true }
         taken += U64{chain.len()}
     }
     admitted
@@ -3095,15 +3097,15 @@ JetCLIPerfTaskPhase: struct {
 // samples of a task the run neither observed nor recorded the spawn of are
 // unattributed. `jet perf view` shows it (jet_cli_perf_task_phase_lines).
 // None when the run had no task.
-jet_cli_perf_tasks_section: fn(rowed: [U64:U64], named: [U64:String], spawns: [JetCLIPerfSpawn], samples: [U64:U64]) -> TraceReceiptSection? Never! {
+jet_cli_perf_tasks_section: fn(rowed: [U64:U64], named: [U64:String], spawns: [JetCLIPerfSpawn], samples: [U64:U64]) -> TraceReceiptSection? {
     // Each task's phase by its runtime id; a spawner's spawn came before
     // its own.
     ^phase: [U64:String]{}
-    loop task in rowed.keys() -> phase[task] = named.get(task) ?? ""
+    loop task in rowed.keys() { phase[task] = named.get(task) ?? "" }
     loop spawn in spawns {
         phase[spawn.task] = named.get(spawn.task) ?? phase.get(spawn.parent) ?? ""
     }
-    if phase.len() == 0 -> return None
+    if phase.len() == 0 { return None }
     ^totals: [JetCLIPerfTaskPhase]{}
     ^at: [String:Int]{}
     loop task in phase.keys() {
@@ -3123,7 +3125,7 @@ jet_cli_perf_tasks_section: fn(rowed: [U64:U64], named: [U64:String], spawns: [J
     }
     ^unattributed: U64{0}
     loop task in samples.keys() {
-        if !phase.has_key(task) -> unattributed += samples[task]
+        if !phase.has_key(task) { unattributed += samples[task] }
     }
     totals.sort_by(fn(left: JetCLIPerfTaskPhase, right: JetCLIPerfTaskPhase) { (right.samples <=> left.samples).then(left.name <=> right.name) })
     ^phases: [CanonicalJSON]{}
@@ -3133,7 +3135,7 @@ jet_cli_perf_tasks_section: fn(rowed: [U64:U64], named: [U64:String], spawns: [J
                 [CanonicalJSONField]{
                     {key: "folded", value: CanonicalJSON.Integer("{total.folded}")},
                     {key: "folded_samples", value: CanonicalJSON.Integer("{total.folded_samples}")},
-                    {key: "name", value: if total.name == "" -> CanonicalJSON.Null else -> CanonicalJSON.String("{total.name}")},
+                    {key: "name", value: if total.name == "" { CanonicalJSON.Null } else { CanonicalJSON.String("{total.name}") }},
                     {key: "samples", value: CanonicalJSON.Integer("{total.samples}")},
                     {key: "tasks", value: CanonicalJSON.Integer("{total.tasks}")},
                 },
@@ -3143,13 +3145,13 @@ jet_cli_perf_tasks_section: fn(rowed: [U64:U64], named: [U64:String], spawns: [J
     value: CanonicalJSON.Object(
         [CanonicalJSONField]{
             {key: "count", value: CanonicalJSON.Integer("{phase.len()}")},
-            {key: "coverage", value: CanonicalJSON.String(if unattributed == (U64{0}) -> "complete" else -> "partial")},
+            {key: "coverage", value: CanonicalJSON.String(if unattributed == (U64{0}) { "complete" } else { "partial" })},
             {key: "phases", value: CanonicalJSON.Array(phases)},
             {key: "rows", value: CanonicalJSON.Integer("{rowed.len()}")},
             {key: "unattributed_samples", value: CanonicalJSON.Integer("{unattributed}")},
         },
     )
-    Val(TraceReceiptSection{name: "tasks", type_name: "JetPerfTasks", value: value, digest: canonical_json_sha256(value)})
+    Val(TraceReceiptSection{name: "tasks", type_name: "JetPerfTasks", value: value.copy(), digest: canonical_json_sha256(value)})
 }
 
 // The task of the program whose act at a connection's other end ended a
@@ -3163,7 +3165,7 @@ JetCLIPerfCause: struct {
 // Whether a socket's address `address` (jet_cli_perf_io_target) names an
 // endpoint: an unbound or unnamed Unix socket's is `socket`, and an address
 // the kernel gave none of is empty.
-jet_cli_perf_socket_named: fn(address: String) -> Bool Never! {
+jet_cli_perf_socket_named: fn(address: String) -> Bool {
     address.len() > 0 && address != "socket"
 }
 
@@ -3179,30 +3181,30 @@ jet_cli_perf_socket_named: fn(address: String) -> Bool Never! {
 // The runtime records each connect that succeeds, whether or not it had
 // to wait, so a loopback connect the poller found ready at once still
 // names its task.
-jet_cli_perf_socket_cause: fn(transfers: [JetCLIPerfIO], wait: JetCLIPerfWait) -> JetCLIPerfCause? Never! {
+jet_cli_perf_socket_cause: fn(transfers: [JetCLIPerfIO], wait: JetCLIPerfWait) -> JetCLIPerfCause? {
     listener: wait.peer.len() == 0
     if wait.class != JET_CLI_PERF_OBJECT_SOCKET || !jet_cli_perf_socket_named(wait.local) || (!listener && !jet_cli_perf_socket_named(wait.peer)) {
         return None
     }
     floor: wait.start_ns - JET_CLI_PERF_WAKE_LEAD_NS
-    lead: if listener -> JET_CLI_PERF_WAKE_LEAD_NS else -> 0
+    lead: if listener { JET_CLI_PERF_WAKE_LEAD_NS } else { 0 }
     ^found: JetCLIPerfCause?{None}
     // The monotonic clock counts from boot, so every act begins after 0.
     ^begun: 0
     loop transfer in transfers {
         if transfer.class != JET_CLI_PERF_TARGET_SOCKET || transfer.task == (U64{0}) || transfer.task == wait.task {
-            next
+            skip
         }
-        if (transfer.operation == JET_CLI_PERF_IO_CONNECT) != listener -> next
+        if (transfer.operation == JET_CLI_PERF_IO_CONNECT) != listener { skip }
         // A connect to the listener's address, or an act at the
         // connection's other end.
-        reached: if listener -> jet_cli_perf_socket_named(transfer.target) && jet_cli_perf_socket_reaches(transfer.target, wait.local) else -> transfer.target == wait.local && transfer.local == wait.peer
-        if !reached -> next
+        reached: if listener { jet_cli_perf_socket_named(transfer.target) && jet_cli_perf_socket_reaches(transfer.target, wait.local) } else { transfer.target == wait.local && transfer.local == wait.peer }
+        if !reached { skip }
         if transfer.start_ns - lead > wait.end_ns || transfer.end_ns < floor || transfer.start_ns < begun {
-            next
+            skip
         }
         begun = transfer.start_ns
-        found = Val(JetCLIPerfCause{task: transfer.task, line: if transfer.frames.len() > 0 -> Val(transfer.frames[0].line) else -> U64?{None}})
+        found = Val(JetCLIPerfCause{task: transfer.task, line: if transfer.frames.len() > 0 { Val(transfer.frames[0].line) } else { U64?{None} }})
     }
     found
 }
@@ -3210,11 +3212,11 @@ jet_cli_perf_socket_cause: fn(transfers: [JetCLIPerfIO], wait: JetCLIPerfWait) -
 // Whether a connect to `address` reaches the listener bound to `bound`: the
 // same address, or the same port when the listener's host is any
 // (`0.0.0.0`, `[::]`).
-jet_cli_perf_socket_reaches: fn(address: String, bound: String) -> Bool Never! {
-    if address == bound -> return true
+jet_cli_perf_socket_reaches: fn(address: String, bound: String) -> Bool {
+    if address == bound { return true }
     // The listener's `:port`.
-    if bound.starts_with("0.0.0.0:") -> return address.ends_with(bound.slice(7..<bound.len()))
-    if bound.starts_with("[::]:") -> return address.ends_with(bound.slice(4..<bound.len()))
+    if bound.starts_with("0.0.0.0:") { return address.ends_with(bound.slice(7..<bound.len())) }
+    if bound.starts_with("[::]:") { return address.ends_with(bound.slice(4..<bound.len())) }
     false
 }
 
@@ -3225,22 +3227,22 @@ jet_cli_perf_socket_reaches: fn(address: String, bound: String) -> Bool Never! {
 // the bytes it moved or the errno that refused it, its target, and the
 // functions and lines of `source` on its stack. Each transfer's target and
 // stack move into its row.
-jet_cli_perf_io_read: fn(capture: ^JetCLIPerfCapture, transfers: ^^[JetCLIPerfIO], source: String, origin_ns: Int) Never! {
+jet_cli_perf_io_read: fn(capture: ^JetCLIPerfCapture, transfers: ^^[JetCLIPerfIO], source: String, origin_ns: Int) {
     ^pending: transfers
     pending.reverse()
     loop pending.len() > 0 {
         transfer: pending.pop() ?? break
-        if transfer.operation == JET_CLI_PERF_IO_CONNECT -> next
+        if transfer.operation == JET_CLI_PERF_IO_CONNECT { skip }
         if (U64{capture.io.len()}) >= TRACE_IO_ROW_LIMIT {
             capture.policy.io_rows_truncated = true
             break
         }
-        operation: if transfer.operation == JET_CLI_PERF_IO_WRITE -> "write" else -> "read"
-        task_id: if capture.task_ids.has_key(transfer.task) -> Val(capture.task_ids[transfer.task]) else -> U64?{None}
-        bytes: if transfer.result > 0 -> checked(U64{transfer.result}) ?? U64{0} else -> U64{0}
-        error: if transfer.result < 0 -> checked(U64{0 - transfer.result}) else -> U64?{None}
-        symbol: JetSymbolRef{path: source, name: "{operation} {transfer.target}"}
-        capture.io.push(TraceIO{bytes: bytes, end_ns: jet_cli_perf_since(transfer.end_ns, origin_ns), error: error, kind: if transfer.class == JET_CLI_PERF_TARGET_SOCKET -> "network" else -> "file", operation: operation, stack: transfer.frames.move(), start_ns: jet_cli_perf_since(transfer.start_ns, origin_ns), symbol: symbol, target: transfer.target.move(), task_id: task_id})
+        operation: if transfer.operation == JET_CLI_PERF_IO_WRITE { "write" } else { "read" }
+        task_id: if capture.task_ids.has_key(transfer.task) { Val(capture.task_ids[transfer.task]) } else { U64?{None} }
+        bytes: if transfer.result > 0 { checked(U64{transfer.result}) ?? U64{0} } else { U64{0} }
+        error: if transfer.result < 0 { checked(U64{0 - transfer.result}) } else { U64?{None} }
+        symbol: JetSymbolRef{path: source.copy(), name: "{operation} {transfer.target}"}
+        capture.io.push(TraceIO{bytes: bytes, end_ns: jet_cli_perf_since(transfer.end_ns, origin_ns), error: error, kind: if transfer.class == JET_CLI_PERF_TARGET_SOCKET { "network" } else { "file" }, operation: operation, stack: transfer.frames.move(), start_ns: jet_cli_perf_since(transfer.start_ns, origin_ns), symbol: symbol, target: transfer.target.move(), task_id: task_id})
     }
 }
 
@@ -3248,13 +3250,14 @@ jet_cli_perf_io_read: fn(capture: ^JetCLIPerfCapture, transfers: ^^[JetCLIPerfIO
 // `class` (a JET_CLI_PERF_TARGET_*): a file's path, or a socket's peer, its
 // sockaddr: an IPv4 or IPv6 host and port, or a Unix socket's path, `@name`
 // for an abstract one. A peer the kernel named by no address is `socket`.
-jet_cli_perf_io_target: fn(class: Int, bytes: [U8]) -> String Never! {
+jet_cli_perf_io_target: fn(class: Int, bytes: [U8]) -> String {
     if class == JET_CLI_PERF_TARGET_PATH {
-        path: String.from_bytes(bytes) ?? ""
-        return if path.len() == 0 -> "file" else -> path
+        // The kernel's path of a mapping need not be UTF-8; show it with U+FFFD.
+        path: String.from_bytes_lossy(bytes)
+        return if path.len() == 0 { "file" } else { path }
     }
-    if class != JET_CLI_PERF_TARGET_SOCKET -> return "descriptor"
-    if bytes.len() < 4 -> return "socket"
+    if class != JET_CLI_PERF_TARGET_SOCKET { return "descriptor" }
+    if bytes.len() < 4 { return "socket" }
     family: Int{bytes[0]} | (Int{bytes[1]} << 8)
     port: (Int{bytes[2]} << 8) | Int{bytes[3]}
     if family == 2 && bytes.len() >= 8 {
@@ -3263,19 +3266,20 @@ jet_cli_perf_io_target: fn(class: Int, bytes: [U8]) -> String Never! {
     if family == 10 && bytes.len() >= 24 {
         // The host's eight big-endian words, which core.net.ip spells
         // canonically (RFC 5952), an IPv4-mapped host as its last two words.
-        words: loop k in 0..<8 -> (Int{bytes[8 + 2 * k]} << 8) | Int{bytes[9 + 2 * k]}
+        words: [loop k in 0..<8 { (Int{bytes[8 + 2 * k]} << 8) | Int{bytes[9 + 2 * k]} }]
         return "[{perf_ip.ipv6_compressed(perf_ip.IPv6{words: words})}]:{port}"
     }
-    if family != 1 -> return "socket"
+    if family != 1 { return "socket" }
     // A Unix socket's path runs from byte 2 to its NUL; an abstract one's
     // name follows a leading NUL.
     if bytes[2] == (U8{0}) {
-        name: String.from_bytes(loop k in 3..<bytes.len() -> bytes[k]) ?? ""
-        return if name.len() == 0 -> "socket" else -> "@{name}"
+        // A socket name from the kernel need not be UTF-8; show it with U+FFFD.
+        name: String.from_bytes_lossy([loop k in 3..<bytes.len() { bytes[k] }])
+        return if name.len() == 0 { "socket" } else { "@{name}" }
     }
     ^end: 2
-    loop end < bytes.len() && bytes[end] != (U8{0}) -> end += 1
-    String.from_bytes(loop k in 2..<end -> bytes[k]) ?? "socket"
+    loop end < bytes.len() && bytes[end] != (U8{0}) { end += 1 }
+    String.from_bytes([loop k in 2..<end { bytes[k] }]) !! "socket"
 }
 
 // How long before a wait's start a wake may end it: a wake that lands
@@ -3285,20 +3289,20 @@ JET_CLI_PERF_WAKE_LEAD_NS: 1000000
 
 // The last of `wakes` that `order` lists, earliest first, at or before `end`
 // and not before `floor`, by its place in `wakes`; -1 for none.
-jet_cli_perf_wait_waker: fn(wakes: [JetCLIPerfWake], order: [Int], floor: Int, end: Int) -> Int Never! {
+jet_cli_perf_wait_waker: fn(wakes: [JetCLIPerfWake], order: [Int], floor: Int, end: Int) -> Int {
     ^low: 0
     ^high: order.len()
     loop low < high {
         middle: (low + high) /% 2
-        if wakes[order[middle]].at_ns <= end -> low = middle + 1 else -> high = middle
+        if wakes[order[middle]].at_ns <= end { low = middle + 1 } else { high = middle }
     }
-    if low == 0 || wakes[order[low - 1]].at_ns < floor -> return -1
+    if low == 0 || wakes[order[low - 1]].at_ns < floor { return -1 }
     order[low - 1]
 }
 
 // `at_ns` less `origin_ns`, both on the monotonic clock; 0 for a moment
 // before the origin.
-jet_cli_perf_since: fn(at_ns: Int, origin_ns: Int) -> U64 Never! {
-    if at_ns <= origin_ns -> return U64{0}
+jet_cli_perf_since: fn(at_ns: Int, origin_ns: Int) -> U64 {
+    if at_ns <= origin_ns { return U64{0} }
     checked(U64{at_ns - origin_ns}) ?? U64{0}
 }

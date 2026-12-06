@@ -3,23 +3,25 @@
 // (`split(sep).to_list()`, a `lines()` List bound and then walked) and a
 // hand-written expectation, including empty separators and pieces, CR before
 // LF, a trailing LF, a separator that overlaps itself, multibyte text, `break`,
-// an index binding, and a body that reassigns the walked text.
+// an index binding, and a body that reassigns the walked text. Pieces past
+// the inline size are views of the walked text (a parameter, a static
+// literal); those the body keeps or returns outlive the walk.
 package: {
     name: "run"
-    authority: { allow: [IO, Mem.Alloc] }
+    authority: { allow: [IO] }
 }
 
 show: fn(items: [String]) -> String {
     joined: items.join("|")
     ^sizes: [String]{}
-    loop item in items -> sizes.push("{item.count_bytes()}")
+    loop item in items { sizes.push("{item.count_bytes()}") }
     widths: sizes.join(",")
     "{items.len()}:[{joined}]({widths})"
 }
 
 split_walked: fn(text: String, sep: String) -> [String] {
     ^out: [String]{}
-    loop piece in text.split(sep) -> out.push(piece)
+    loop piece in text.split(sep) { out.push(piece) }
     out
 }
 
@@ -27,29 +29,44 @@ split_listed: fn(text: String, sep: String) -> [String] { text.split(sep).to_lis
 
 lines_walked: fn(text: String) -> [String] {
     ^out: [String]{}
-    loop line in text.lines() -> out.push(line)
+    loop line in text.lines() { out.push(line) }
     out
 }
 
 lines_listed: fn(text: String) -> [String] {
     all: text.lines()
     ^out: [String]{}
-    loop line in all -> out.push(line)
+    loop line in all { out.push(line) }
     out
+}
+
+long_kept: fn(text: String) -> [String] {
+    ^out: [String]{}
+    loop line in text.lines() {
+        if line.count_bytes() > 23 { out.push(line) }
+    }
+    out
+}
+
+first_long: fn(text: String) -> String {
+    loop line in text.lines() {
+        if line.count_bytes() > 23 { return line }
+    }
+    ""
 }
 
 // Each check prints its number and verdict, not the pieces: one holds a CR.
 check_split: fn(number: Int, text: String, sep: String, expected: String) {
     walked: show(split_walked(text, sep))
     listed: show(split_listed(text, sep))
-    verdict: if walked == expected && listed == expected -> "ok" else -> "MISMATCH walked={walked} listed={listed}"
+    verdict: if walked == expected && listed == expected { "ok" } else { "MISMATCH walked={walked} listed={listed}" }
     print("split {number} {verdict}")
 }
 
 check_lines: fn(number: Int, text: String, expected: String) {
     walked: show(lines_walked(text))
     listed: show(lines_listed(text))
-    verdict: if walked == expected && listed == expected -> "ok" else -> "MISMATCH walked={walked} listed={listed}"
+    verdict: if walked == expected && listed == expected { "ok" } else { "MISMATCH walked={walked} listed={listed}" }
     print("lines {number} {verdict}")
 }
 
@@ -75,7 +92,7 @@ run: fn() {
         text = "changed"
         stop: word == "two"
         seen.push(word)
-        if stop -> break
+        if stop { break }
     }
     print("reassigned {show(seen)} {text}")
 
@@ -88,14 +105,14 @@ run: fn() {
     print("lines reassigned {show(kept)} {doc.count_bytes()}")
 
     ^indexed: [String]{}
-    loop (i, line) in "x\ny".lines() -> indexed.push("{i}{line}")
-    loop (i, line) in "p\r\nq\n".lines() -> indexed.push("{i}{line}")
+    loop (i, line) in "x\ny".lines() { indexed.push("{i}{line}") }
+    loop (i, line) in "p\r\nq\n".lines() { indexed.push("{i}{line}") }
     print("indexed {show(indexed)}")
 
     left: "alpha beta"
     right: "gamma"
     ^fresh: [String]{}
-    loop word in "{left} {right}".split(" ") -> fresh.push(word)
+    loop word in "{left} {right}".split(" ") { fresh.push(word) }
     print("fresh {show(fresh)}")
 
     ^count: 0
@@ -106,8 +123,14 @@ run: fn() {
             size: word.count_bytes()
             count += 1
             bytes += size
-            if size > 4 -> long += 1
+            if size > 4 { long += 1 }
         }
     }
     print("words={count} long={long} bytes={bytes}")
+
+    block: "the first line is longer than inline\nshort\nthe third line also runs past inline\n"
+    print("long {show(long_kept(block))} first={first_long(block)}")
+    ^static_kept: [String]{}
+    loop piece in "a piece of static text that is long;another static piece past the inline size".split(";") { static_kept.push(piece) }
+    print("static {show(static_kept)}")
 }

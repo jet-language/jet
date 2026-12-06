@@ -13,12 +13,12 @@ use {
 
 // Whether CBOR major type 0 or 1 holds `n`: their argument is at most
 // 2^64-1, so they reach 2^64-1 and -2^64. A wider Int is a bignum.
-integer_fits: fn(n: Int) -> Bool Never! { n >= -18446744073709551616 && n <= 18446744073709551615 }
+integer_fits: fn(n: Int) -> Bool { n >= -18446744073709551616 && n <= 18446744073709551615 }
 
 // The bignum payload of `magnitude` (> 0): its big-endian bytes with no
 // leading zero (RFC 8949 §3.4.3). Tag 2 carries a wide n >= 0 as n, tag 3 a
 // wide n < 0 as -1 - n.
-bignum_bytes: fn(magnitude: Int) -> [U8] Never! {
+bignum_bytes: fn(magnitude: Int) -> [U8] {
     ^reversed: [U8]{}
     ^rest: magnitude
     loop rest > 0 {
@@ -26,59 +26,161 @@ bignum_bytes: fn(magnitude: Int) -> [U8] Never! {
         rest = rest >> 8
     }
     ^out: [U8]{}
-    loop i in 0..<reversed.len() -> out.push(reversed[reversed.len() - 1 - i])
+    loop i in 0..<reversed.len() { out.push(reversed[reversed.len() - 1 - i]) }
     out
 }
 
 // The exact Int a CBOR bignum's big-endian `bytes` hold: tag 2 the unsigned
 // value, tag 3 (`negative`) minus one minus it.
-bignum_value: fn(bytes: [U8], negative: Bool) -> Int Never! {
+bignum_value: fn(bytes: [U8], negative: Bool) -> Int {
     ^magnitude: 0
-    loop byte in bytes -> magnitude = magnitude * 256 + (Int{byte})
-    if negative -> -magnitude - 1 else -> magnitude
+    loop byte in bytes { magnitude = magnitude * 256 + (Int{byte}) }
+    if negative { -magnitude - 1 } else { magnitude }
 }
 
 // The CBOR head byte of a bignum: tag 2 for a wide n >= 0, tag 3 below.
-bignum_head: fn(n: Int) -> U8 Never! { if n >= 0 -> U8{194} else -> U8{195} }
+bignum_head: fn(n: Int) -> U8 { if n >= 0 { U8{194} } else { U8{195} } }
 
 // The bignum magnitude of a wide `n`: n itself, or -1 - n below zero.
-bignum_magnitude: fn(n: Int) -> Int Never! { if n >= 0 -> n else -> -(n + 1) }
+bignum_magnitude: fn(n: Int) -> Int { if n >= 0 { n } else { -(n + 1) } }
 
 // Exact representability, rather than a rounded conversion, selects the RFC
 // preferred float width. Inexact values retain all their original f64 bits.
-narrow_bits: fn(bits: Int, exponent_bits: Int, fraction_bits: Int) -> Int? Never! {
+narrow_bits: fn(bits: Int, exponent_bits: Int, fraction_bits: Int) -> Int? {
     negative: bits < 0
-    sign: if negative -> 1 << (exponent_bits + fraction_bits) else -> 0
+    sign: if negative { 1 << (exponent_bits + fraction_bits) } else { 0 }
     exponent: (bits >> 52) & 2047
     fraction: bits & 4503599627370495
     max_exponent: (1 << exponent_bits) - 1
     if exponent == 2047 {
-        if fraction != 0 -> return Val((max_exponent << fraction_bits) | (1 << (fraction_bits - 1)))
+        if fraction != 0 { return Val((max_exponent << fraction_bits) | (1 << (fraction_bits - 1))) }
         return Val(sign | (max_exponent << fraction_bits))
     }
     if exponent == 0 {
-        if fraction == 0 -> return Val(sign)
+        if fraction == 0 { return Val(sign) }
         return None
     }
     bias: (1 << (exponent_bits - 1)) - 1
     target_exponent: exponent - 1023 + bias
-    if target_exponent >= max_exponent -> return None
+    if target_exponent >= max_exponent { return None }
     ^shift: 52 - fraction_bits
     ^significand: fraction
     if target_exponent <= 0 {
         shift += 1 - target_exponent
-        if shift > 52 + fraction_bits -> return None
+        if shift > 52 + fraction_bits { return None }
         significand |= 4503599627370496
     }
-    if shift >= 63 -> return None
-    if (significand & ((1 << shift) - 1)) != 0 -> return None
+    if shift >= 63 { return None }
+    if (significand & ((1 << shift) - 1)) != 0 { return None }
     mantissa: significand >> shift
-    if target_exponent <= 0 -> return Val(sign | mantissa)
+    if target_exponent <= 0 { return Val(sign | mantissa) }
     Val(sign | (target_exponent << fraction_bits) | mantissa)
 }
 
-failure: fn(kind: CBORErrorKind, offset: Int, path: String, reason: String) -> CBORError Never! {
-    CBORError{kind: kind, byte_offset: offset, path: path, reason: reason}
+failure: fn(kind: CBORErrorKind, offset: Int, path: String, reason: String) -> CBORError {
+    CBORError{kind: kind, byte_offset: offset, path: path.copy(), reason: reason.copy()}
+}
+
+// Inline signed 63-bit Int fits -2^62 .. 2^62-1. Values beyond that allocate a
+// boxed carrier: 48-byte node + ceil(bits / log2(1e9)) * 4 bytes for base-1e9
+// u32 limbs (JetRuntime/Source/Int.jet).
+priv INT_INLINE_MAX_U64: U64{4611686018427387903}
+
+priv INT_BOXED_64_BYTES: 60
+
+priv boxed_int_bytes: fn(sig_bytes: Int, top_byte: Int) -> Int {
+    if sig_bytes < 8 { return 0 }
+    if sig_bytes == 8 && top_byte < 64 { return 0 }
+    ^limbs: (sig_bytes * 240824 + 899999) /% 900000
+    if limbs < 3 { limbs = 3 }
+    48 + limbs * 4
+}
+
+priv u64_to_int: fn(raw: U64) -> Int {
+    if raw <= INT_INLINE_MAX_U64 { return Int{raw} }
+    hi: Int{raw >> 32}
+    lo: Int{raw & (U64{4294967295})}
+    (hi << 32) | lo
+}
+
+priv bignum_inline: fn(bytes: [U8], lead: Int, negative: Bool) -> Int {
+    ^raw: U64{0}
+    loop i in lead..<bytes.len() { raw = (raw << 8) | U64{Int{bytes[i]}} }
+    n: Int{raw}
+    if negative { -n - 1 } else { n }
+}
+
+priv decimal_len: fn(n: Int) -> Int {
+    if n < 10 { return 1 }
+    ^count: 0
+    ^rest: n
+    loop rest > 0 {
+        rest = rest /% 10
+        count += 1
+    }
+    count
+}
+
+// Byte count of `"{key:Debug}".replace("'", "\\'")` without allocating.
+priv debug_key_escaped_len: fn(key: String) -> Int {
+    ^total: 2
+    loop b in key.bytes() {
+        n: Int{b}
+        if n == 34 || n == 92 || n == 39 || n == 10 || n == 13 || n == 9 { total += 2 } else if n < 32 || n == 127 {
+            total += 6
+        } else { total += 1 }
+    }
+    total
+}
+
+// Strict UTF-8 validation over `bytes[start ..< start + length]` with zero
+// allocation, matching String.from_bytes and rt.utf8_validate.
+priv utf8_valid_range: fn(bytes: [U8], start: Int, length: Int) -> Bool {
+    end: start + length
+    ^i: start
+    loop i < end {
+        b0: Int{bytes[i]}
+        if b0 < 128 {
+            i += 1
+            skip
+        }
+        if b0 >= 194 && b0 <= 223 {
+            if i + 1 >= end { return false }
+            b1: Int{bytes[i + 1]}
+            if b1 < 128 || b1 > 191 { return false }
+            i += 2
+            skip
+        }
+        if b0 >= 224 && b0 <= 239 {
+            if i + 2 >= end { return false }
+            b1: Int{bytes[i + 1]}
+            b2: Int{bytes[i + 2]}
+            if b2 < 128 || b2 > 191 { return false }
+            if b0 == 224 {
+                if b1 < 160 || b1 > 191 { return false }
+            } else if b0 == 237 {
+                if b1 < 128 || b1 > 159 { return false }
+            } else if b1 < 128 || b1 > 191 { return false }
+            i += 3
+            skip
+        }
+        if b0 >= 240 && b0 <= 244 {
+            if i + 3 >= end { return false }
+            b1: Int{bytes[i + 1]}
+            b2: Int{bytes[i + 2]}
+            b3: Int{bytes[i + 3]}
+            if b2 < 128 || b2 > 191 || b3 < 128 || b3 > 191 { return false }
+            if b0 == 240 {
+                if b1 < 144 || b1 > 191 { return false }
+            } else if b0 == 244 {
+                if b1 < 128 || b1 > 143 { return false }
+            } else if b1 < 128 || b1 > 191 { return false }
+            i += 4
+            skip
+        }
+        return false
+    }
+    true
 }
 
 parse: fn(bytes: [U8], options: CBOROptions) -> Dyn CBORError! {
@@ -94,9 +196,10 @@ parse: fn(bytes: [U8], options: CBOROptions) -> Dyn CBORError! {
     if bytes.len() > options.max_bytes {
         return Err(failure(.Limit, 0, "$", "input exceeds max_bytes {options.max_bytes}"))
     }
-    ^parser: Parser{cursor: 0, items: 0, live: 0, options: options}
-    value: parser.value(bytes, 0, "$") ?? return Err(err)
+    ^parser: Parser{cursor: 0, items: 0, live: 0, peak: 0, options: options}
+    value: parser.value(bytes, 0, "$") !! return Err(err)
     if parser.cursor != bytes.len() {
+        parser.live = 0
         return Err(failure(.TrailingData, parser.cursor, "$", "trailing CBOR data after root value"))
     }
     Ok(value)
@@ -106,13 +209,25 @@ Parser: struct {
     cursor: Int,
     items: Int,
     live: Int,
+    peak: Int,
     options: CBOROptions,
 
     charge: fn(^self, size: Int, offset: Int, path: String, what: String) CBORError! {
+        if size <= 0 {
+            return
+        }
         if size > self.options.max_bytes - self.live {
             return Err(failure(.Limit, offset, path, "{what} allocation exceeds max_bytes {self.options.max_bytes}"))
         }
         self.live += size
+        if self.live > self.peak { self.peak = self.live }
+    }
+
+    release: fn(^self, size: Int) {
+        if size <= 0 {
+            return
+        }
+        self.live = if size >= self.live { 0 } else { self.live - size }
     }
 
     reserve: fn<T>(^self, values: ^[T], count: Int, slot: Int, offset: Int, path: String, what: String) CBORError! {
@@ -125,7 +240,7 @@ Parser: struct {
         if count > available /% slot || values.len() > available /% slot - count {
             return Err(failure(.Limit, offset, path, "{what} allocation exceeds max_bytes {self.options.max_bytes}"))
         }
-        if !mem.__list_reserve_exact<T>(values, count) {
+        if !mem.__list_reserve_exact<T>(^values, count) {
             return Err(failure(.Limit, offset, path, "{what} allocation exceeds max_bytes {self.options.max_bytes}"))
         }
         actual: mem.__list_capacity<T>(values)
@@ -137,6 +252,7 @@ Parser: struct {
             return Err(failure(.Limit, offset, path, "{what} allocation exceeds max_bytes {self.options.max_bytes}"))
         }
         self.live = retained + actual * slot
+        if self.live > self.peak { self.peak = self.live }
     }
 
     count: fn(^self, offset: Int, path: String) CBORError! {
@@ -152,37 +268,39 @@ Parser: struct {
         }
     }
 
-    // A head's argument, exact: Jet Int holds every 64-bit CBOR argument.
-    argument: fn(^self, input: [U8], additional: Int, start: Int, path: String) -> Int CBORError! {
-        if additional < 24 -> return Ok(additional)
-        width: if additional == 24 -> 1 else if additional == 25 -> 2 else if additional == 26 -> 4 else if additional == 27 -> 8 else -> 0
+    // A head's 64-bit argument read in U64 with zero boxed Int allocation.
+    argument_u64: fn(^self, input: [U8], additional: Int, start: Int, path: String) -> U64 CBORError! {
+        if additional < 24 { return Ok(U64{additional}) }
+        width: if additional == 24 { 1 } else if additional == 25 { 2 } else if additional == 26 { 4 } else if additional == 27 { 8 } else { 0 }
         if width == 0 {
             return Err(failure(.Unsupported, start, path, "indefinite/reserved CBOR length is unsupported by whole-value decoding"))
         }
         if width > input.len() - self.cursor {
             return Err(failure(.Truncated, input.len(), path, "CBOR length argument is truncated"))
         }
-        ^number: 0
+        ^number: U64{0}
         loop _ in 0..<width {
-            number = (number << 8) | Int{input[self.cursor]}
+            number = (number << 8) | U64{Int{input[self.cursor]}}
             self.cursor += 1
         }
-        if self.options.require_canonical && ((additional == 24 && number < 24) || (additional == 25 && number <= 255) || (additional == 26 && number <= 65535) || (additional == 27 && number <= 4294967295)) {
+        if self.options.require_canonical && ((additional == 24 && number < (U64{24})) || (additional == 25 && number <= (U64{255})) || (additional == 26 && number <= (U64{65535})) || (additional == 27 && number <= (U64{4294967295}))) {
             return Err(failure(.NonCanonical, start, path, "CBOR argument does not use its shortest form"))
         }
         Ok(number)
     }
 
     string: fn(^self, input: [U8], additional: Int, start: Int, depth: Int, path: String, major: Int) -> Dyn CBORError! {
+        saved_live: self.live
+        what: if major == 2 { "CBOR byte string" } else { "CBOR text string" }
+        ^bytes: [U8]{}
         if additional == 31 {
-            self.indefinite(start, path) ?? return Err(err)
+            self.indefinite(start, path) !! return Err(err)
             if depth + 1 > self.options.max_depth {
                 return Err(failure(.Limit, start, path, "max_depth {self.options.max_depth} exceeded"))
             }
-            what: if major == 2 -> "CBOR byte string" else -> "CBOR text string"
-            ^bytes: [U8]{}
             loop {
                 if self.cursor == input.len() {
+                    self.live = saved_live
                     return Err(failure(.Truncated, input.len(), path, "indefinite CBOR string ended before its break"))
                 }
                 if input[self.cursor] == (U8{255}) {
@@ -192,39 +310,69 @@ Parser: struct {
                 chunk: self.cursor
                 head: Int{input[self.cursor]}
                 self.cursor += 1
-                self.count(chunk, path) ?? return Err(err)
+                self.count(chunk, path) !! {
+                    self.live = saved_live
+                    return Err(err)
+                }
                 if (head >> 5) != major || (head & 31) == 31 {
+                    self.live = saved_live
                     return Err(failure(.Syntax, chunk, path, "indefinite CBOR string contains a wrong or indefinite chunk"))
                 }
-                length: self.argument(input, head & 31, chunk, path) ?? return Err(err)
-                if length > input.len() - self.cursor {
+                raw_len: self.argument_u64(input, head & 31, chunk, path) !! {
+                    self.live = saved_live
+                    return Err(err)
+                }
+                remaining: U64{input.len() - self.cursor}
+                if raw_len > remaining {
+                    self.live = saved_live
                     return Err(failure(.Truncated, input.len(), path, "CBOR byte/text string chunk is truncated"))
                 }
-                if major == 3 {
-                    rt.utf8_validate(input[self.cursor..<(self.cursor + length)]) ?? return Err(failure(.Syntax, chunk, path, "CBOR text chunk is not UTF-8"))
+                length: Int{raw_len}
+                if major == 3 && !utf8_valid_range(input, self.cursor, length) {
+                    self.live = saved_live
+                    return Err(failure(.Syntax, chunk, path, "CBOR text chunk is not UTF-8"))
                 }
-                self.reserve<U8>(bytes, length, 1, chunk, path, what) ?? return Err(err)
-                piece: input[self.cursor..<(self.cursor + length)]
-                loop byte in piece -> bytes.push(byte)
-                self.cursor += length
+                self.reserve<U8>(^bytes, length, 1, chunk, path, what) !! {
+                    self.live = saved_live
+                    return Err(err)
+                }
+                loop _ in 0..<length {
+                    bytes.push(input[self.cursor])
+                    self.cursor += 1
+                }
             }
-            if major == 2 -> return Ok(Dyn.Bytes(bytes))
-            text: String.from_bytes(bytes) ?? return Err(failure(.Syntax, start, path, "CBOR text is not UTF-8"))
-            return Ok(Dyn.Text(text))
+        } else {
+            raw_len: self.argument_u64(input, additional, start, path) !! return Err(err)
+            remaining: U64{input.len() - self.cursor}
+            if raw_len > remaining {
+                return Err(failure(.Truncated, input.len(), path, "CBOR byte/text string is truncated"))
+            }
+            length: Int{raw_len}
+            if major == 3 && !utf8_valid_range(input, self.cursor, length) {
+                return Err(failure(.Syntax, start, path, "CBOR text is not UTF-8"))
+            }
+            self.reserve<U8>(^bytes, length, 1, start, path, what) !! {
+                self.live = saved_live
+                return Err(err)
+            }
+            loop _ in 0..<length {
+                bytes.push(input[self.cursor])
+                self.cursor += 1
+            }
         }
-        length: self.argument(input, additional, start, path) ?? return Err(err)
-        if length > input.len() - self.cursor {
-            return Err(failure(.Truncated, input.len(), path, "CBOR byte/text string is truncated"))
+        if major == 2 { return Ok(Dyn.Bytes(bytes)) }
+        // `String.from_bytes` copies `bytes` while `bytes` is still alive;
+        // charge the peak, then settle live accounting to the String's bytes.
+        text_len: bytes.len()
+        self.charge(text_len, start, path, what) !! {
+            self.live = saved_live
+            return Err(err)
         }
-        what: if major == 2 -> "CBOR byte string" else -> "CBOR text string"
-        ^bytes: [U8]{}
-        self.reserve<U8>(bytes, length, 1, start, path, what) ?? return Err(err)
-        loop _ in 0..<length {
-            bytes.push(input[self.cursor])
-            self.cursor += 1
+        text: String.from_bytes(bytes) !! {
+            self.live = saved_live
+            return Err(failure(.Syntax, start, path, "CBOR text is not UTF-8"))
         }
-        if major == 2 -> return Ok(Dyn.Bytes(bytes))
-        text: String.from_bytes(bytes) ?? return Err(failure(.Syntax, start, path, "CBOR text is not UTF-8"))
+        self.live = saved_live + text_len
         Ok(Dyn.Text(text))
     }
 
@@ -232,55 +380,105 @@ Parser: struct {
     // DateTime; tags 2 and 3 (bignums over a byte string) are exact Ints, the
     // one integer case; every other tag is Unsupported.
     tagged: fn(^self, input: [U8], additional: Int, start: Int, depth: Int, path: String) -> Dyn CBORError! {
-        tag_number: self.argument(input, additional, start, path) ?? return Err(err)
-        if tag_number > 3 {
+        saved_live: self.live
+        tag_number: self.argument_u64(input, additional, start, path) !! return Err(err)
+        if tag_number == (U64{28}) || tag_number == (U64{29}) {
+            return Err(failure(.Unsupported, start, path, "CBOR value-sharing tag {tag_number} is refused"))
+        }
+        if tag_number > (U64{3}) {
             return Err(failure(.Unsupported, start, path, "only CBOR date-time tags 0 and 1 and bignum tags 2 and 3 are supported"))
         }
         if depth + 1 > self.options.max_depth {
             return Err(failure(.Limit, start, path, "CBOR tag exceeds max_depth"))
         }
-        inner: self.value(input, depth + 1, path) ?? return Err(err)
-        if tag_number >= 2 {
-            if inner == .Bytes(bytes) -> return Ok(Dyn.Int(bignum_value(bytes, tag_number == 3)))
+        inner: self.value(input, depth + 1, path) !! {
+            self.live = saved_live
+            return Err(err)
+        }
+        if tag_number >= (U64{2}) {
+            if inner == .Bytes(bytes) {
+                ^lead: 0
+                loop lead < bytes.len() && bytes[lead] == (U8{0}) { lead += 1 }
+                sig_bytes: bytes.len() - lead
+                top_byte: if sig_bytes > 0 { Int{bytes[lead]} } else { 0 }
+                int_bytes: boxed_int_bytes(sig_bytes, top_byte)
+                if int_bytes > 0 {
+                    self.charge(int_bytes, start, path, "CBOR bignum") !! {
+                        self.live = saved_live
+                        return Err(err)
+                    }
+                    result: bignum_value(bytes, tag_number == (U64{3}))
+                    // `bytes` drops at return; only the boxed Int remains live.
+                    self.live = saved_live + int_bytes
+                    return Ok(Dyn.Int(result))
+                }
+                result: bignum_inline(bytes, lead, tag_number == (U64{3}))
+                // `bytes` drops at return; an inline Int holds zero heap bytes.
+                self.live = saved_live
+                return Ok(Dyn.Int(result))
+            }
+            self.live = saved_live
             return Err(failure(.Syntax, start, path, "a CBOR bignum tag holds a byte string"))
         }
-        if tag_number == 0 {
+        if tag_number == (U64{0}) {
             if inner == .Text(_) {
-                stamp: inner.decode<ZonedDateTime>() ?? return Err(failure(.Unsupported, start, path, "invalid CBOR date-time tag payload"))
+                stamp: inner.decode<ZonedDateTime>() !! {
+                    self.live = saved_live
+                    return Err(failure(.Unsupported, start, path, "invalid CBOR date-time tag payload"))
+                }
+                self.live = saved_live
                 return Ok(Dyn.DateTime(stamp))
             }
         } else {
             if inner == {
-                .Int(seconds) -> return Ok(Dyn.DateTime(time.zoned(time.from_unix_seconds(seconds), time.utc())))
+                .Int(seconds) -> {
+                    self.live = saved_live
+                    return Ok(Dyn.DateTime(time.zoned(time.from_unix_seconds(seconds), time.utc())))
+                }
                 .Float(seconds) -> {
                     if math.is_finite(seconds) && seconds > -9000000000.0 && seconds < 9000000000.0 {
                         whole: math.floor(seconds)
                         nanos: Int{math.round((seconds - whole) * 1000000000.0)}
-                        epoch: checked(Int{whole}) ?? return Err(failure(.Unsupported, start, path, "epoch is outside DateTime"))
+                        epoch: checked(Int{whole}) ?? {
+                            self.live = saved_live
+                            return Err(failure(.Unsupported, start, path, "epoch is outside DateTime"))
+                        }
+                        self.live = saved_live
                         return Ok(Dyn.DateTime(time.zoned(time.from_unix_nanoseconds(epoch * 1000000000 + nanos), time.utc())))
                     }
+                    self.live = saved_live
                     return Err(failure(.Unsupported, start, path, "epoch is outside DateTime"))
                 }
                 .Null | .Bool(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> {}
             }
         }
+        self.live = saved_live
         Err(failure(.Unsupported, start, path, "invalid CBOR date-time tag payload"))
     }
 
     array: fn(^self, input: [U8], additional: Int, start: Int, depth: Int, path: String) -> Dyn CBORError! {
+        saved_live: self.live
         if depth + 1 > self.options.max_depth {
             return Err(failure(.Limit, start, path, "max_depth {self.options.max_depth} exceeded"))
         }
         ^items: [Dyn]{}
         ^length: -1
-        if additional == 31 -> self.indefinite(start, path) ?? return Err(err) else {
-            length = self.argument(input, additional, start, path) ?? return Err(err)
-            self.reserve<Dyn>(items, length, 32, start, path, "CBOR array") ?? return Err(err)
+        if additional == 31 { self.indefinite(start, path) !! return Err(err) } else {
+            raw_len: self.argument_u64(input, additional, start, path) !! return Err(err)
+            if raw_len > (U64{self.options.max_bytes /% 32}) {
+                return Err(failure(.Limit, start, path, "CBOR array allocation exceeds max_bytes {self.options.max_bytes}"))
+            }
+            length = Int{raw_len}
+            self.reserve<Dyn>(^items, length, 32, start, path, "CBOR array") !! {
+                self.live = saved_live
+                return Err(err)
+            }
         }
         ^index: 0
         loop length < 0 || index < length {
             if length < 0 {
                 if self.cursor == input.len() {
+                    self.live = saved_live
                     return Err(failure(.Truncated, input.len(), path, "indefinite CBOR array ended before its break"))
                 }
                 if input[self.cursor] == (U8{255}) {
@@ -288,21 +486,28 @@ Parser: struct {
                     break
                 }
             }
-            child_path: "{path}[{index}]"
-            charged: child_path.count_bytes()
-            offset: if length < 0 -> self.cursor else -> start
-            self.charge(charged, offset, path, "CBOR path") ?? return Err(err)
-            if length < 0 {
-                if self.items >= self.options.max_items {
-                    return Err(failure(.Limit, self.cursor, child_path, "max_items {self.options.max_items} exceeded"))
-                }
-                self.reserve<Dyn>(items, 1, 32, self.cursor, child_path, "CBOR array") ?? return Err(err)
-            }
-            child: self.value(input, depth + 1, child_path) ?? {
-                self.live -= charged
+            offset: if length < 0 { self.cursor } else { start }
+            charged: path.count_bytes() + 2 + decimal_len(index)
+            self.charge(charged, offset, path, "CBOR path") !! {
+                self.live = saved_live
                 return Err(err)
             }
-            self.live -= charged
+            child_path: "{path}[{index}]"
+            if length < 0 {
+                if self.items >= self.options.max_items {
+                    self.live = saved_live
+                    return Err(failure(.Limit, self.cursor, child_path, "max_items {self.options.max_items} exceeded"))
+                }
+                self.reserve<Dyn>(^items, 1, 32, self.cursor, child_path, "CBOR array") !! {
+                    self.live = saved_live
+                    return Err(err)
+                }
+            }
+            child: self.value(input, depth + 1, child_path) !! {
+                self.live = saved_live
+                return Err(err)
+            }
+            self.release(charged)
             items.push(child)
             index += 1
         }
@@ -310,14 +515,22 @@ Parser: struct {
     }
 
     object: fn(^self, input: [U8], additional: Int, start: Int, depth: Int, path: String) -> Dyn CBORError! {
+        saved_live: self.live
         if depth + 1 > self.options.max_depth {
             return Err(failure(.Limit, start, path, "max_depth {self.options.max_depth} exceeded"))
         }
         ^entries: [{key: String, value: Dyn}]{}
         ^length: -1
-        if additional == 31 -> self.indefinite(start, path) ?? return Err(err) else {
-            length = self.argument(input, additional, start, path) ?? return Err(err)
-            self.reserve<{key: String, value: Dyn}>(entries, length, 56, start, path, "CBOR map") ?? return Err(err)
+        if additional == 31 { self.indefinite(start, path) !! return Err(err) } else {
+            raw_len: self.argument_u64(input, additional, start, path) !! return Err(err)
+            if raw_len > (U64{self.options.max_bytes /% 56}) {
+                return Err(failure(.Limit, start, path, "CBOR map allocation exceeds max_bytes {self.options.max_bytes}"))
+            }
+            length = Int{raw_len}
+            self.reserve<{key: String, value: Dyn}>(^entries, length, 56, start, path, "CBOR map") !! {
+                self.live = saved_live
+                return Err(err)
+            }
         }
         ^prior_start: -1
         ^prior_end: -1
@@ -325,6 +538,7 @@ Parser: struct {
         loop length < 0 || index < length {
             if length < 0 {
                 if self.cursor == input.len() {
+                    self.live = saved_live
                     return Err(failure(.Truncated, input.len(), path, "indefinite CBOR map ended before its break"))
                 }
                 if input[self.cursor] == (U8{255}) {
@@ -332,23 +546,35 @@ Parser: struct {
                     break
                 }
                 if self.items >= self.options.max_items {
+                    self.live = saved_live
                     return Err(failure(.Limit, self.cursor, path, "max_items {self.options.max_items} exceeded"))
                 }
-                self.reserve<{key: String, value: Dyn}>(entries, 1, 56, self.cursor, path, "CBOR map") ?? return Err(err)
+                self.reserve<{key: String, value: Dyn}>(^entries, 1, 56, self.cursor, path, "CBOR map") !! {
+                    self.live = saved_live
+                    return Err(err)
+                }
             }
             key_start: self.cursor
-            key_value: self.value(input, depth + 1, path) ?? return Err(err)
+            key_value: self.value(input, depth + 1, path) !! {
+                self.live = saved_live
+                return Err(err)
+            }
             ^key: ""
             if key_value == {
                 .Text(text) -> key = text
-                .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return Err(failure(.Unsupported, key_start, path, "CBOR map key must be text"))
+                .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> {
+                    self.live = saved_live
+                    return Err(failure(.Unsupported, key_start, path, "CBOR map key must be text"))
+                }
             }
             key_end: self.cursor
             if self.options.require_canonical && prior_start >= 0 && !bytewise_before(input, prior_start, prior_end, key_start, key_end) {
+                self.live = saved_live
                 return Err(failure(.NonCanonical, key_start, path, "CBOR map keys are not in Core deterministic bytewise order"))
             }
             loop entry in entries {
                 if entry.key == key {
+                    self.live = saved_live
                     return Err(failure(.Unsupported, key_start, path, "duplicate CBOR text map key"))
                 }
             }
@@ -356,21 +582,27 @@ Parser: struct {
             prior_end = key_end
             if length < 0 {
                 if self.cursor == input.len() {
+                    self.live = saved_live
                     return Err(failure(.Truncated, input.len(), path, "indefinite CBOR map ended before its value"))
                 }
                 if input[self.cursor] == (U8{255}) {
+                    self.live = saved_live
                     return Err(failure(.Syntax, self.cursor, path, "indefinite CBOR map break appears where a value is required"))
                 }
             }
-            key_debug: "{key:Debug}".replace("'", "\\'")
-            child_path: "{path}[{key_debug}]"
-            charged: child_path.count_bytes()
-            self.charge(charged, key_start, path, "CBOR path") ?? return Err(err)
-            child: self.value(input, depth + 1, child_path) ?? {
-                self.live -= charged
+            key_len: debug_key_escaped_len(key)
+            charged: path.count_bytes() + 2 + key_len
+            self.charge(charged, key_start, path, "CBOR path") !! {
+                self.live = saved_live
                 return Err(err)
             }
-            self.live -= charged
+            key_debug: "{key:Debug}".replace("'", "\\'")
+            child_path: "{path}[{key_debug}]"
+            child: self.value(input, depth + 1, child_path) !! {
+                self.live = saved_live
+                return Err(err)
+            }
+            self.release(charged)
             entries.push({key: key, value: child})
             index += 1
         }
@@ -378,20 +610,20 @@ Parser: struct {
     }
 
     float: fn(^self, input: [U8], additional: Int, start: Int, path: String) -> Dyn CBORError! {
-        width: if additional == 25 -> 2 else if additional == 26 -> 4 else -> 8
-        name: if width == 2 -> "Float16" else if width == 4 -> "Float32" else -> "Float64"
+        width: if additional == 25 { 2 } else if additional == 26 { 4 } else { 8 }
+        name: if width == 2 { "Float16" } else if width == 4 { "Float32" } else { "Float64" }
         if width > input.len() - self.cursor {
             return Err(failure(.Truncated, input.len(), path, "CBOR {name} is truncated"))
         }
         ^bits: 0
         loop i in 0..<width {
             byte: Int{input[self.cursor]}
-            if width == 8 && i == 0 && byte >= 128 -> bits = byte - 256 else {
+            if width == 8 && i == 0 && byte >= 128 { bits = byte - 256 } else {
                 bits = (bits << 8) | byte
             }
             self.cursor += 1
         }
-        value: if width == 2 -> widen_float(bits, 5, 10) else if width == 4 -> widen_float(bits, 8, 23) else -> math.from_bits(bits)
+        value: if width == 2 { widen_float(bits, 5, 10) } else if width == 4 { widen_float(bits, 8, 23) } else { math.from_bits(bits) }
         if self.options.require_canonical {
             if width == 2 {
                 if math.is_nan(value) && bits != 32256 {
@@ -411,23 +643,27 @@ Parser: struct {
         start: self.cursor
         head: Int{input[self.cursor]}
         self.cursor += 1
-        self.count(start, path) ?? return Err(err)
+        self.count(start, path) !! return Err(err)
         major: head >> 5
         additional: head & 31
         if major == 0 || major == 1 {
-            number: self.argument(input, additional, start, path) ?? return Err(err)
-            return Ok(Dyn.Int(if major == 0 -> number else -> -number - 1))
+            raw: self.argument_u64(input, additional, start, path) !! return Err(err)
+            if raw > INT_INLINE_MAX_U64 {
+                self.charge(INT_BOXED_64_BYTES, start, path, "CBOR integer") !! return Err(err)
+            }
+            number: u64_to_int(raw)
+            return Ok(Dyn.Int(if major == 0 { number } else { -number - 1 }))
         }
         if major == 2 || major == 3 {
-            return self.string(input, additional, start, depth, path, major)
+            return self.string(input, additional, start, depth, path, major)!
         }
-        if major == 4 -> return self.array(input, additional, start, depth, path)
-        if major == 5 -> return self.object(input, additional, start, depth, path)
-        if major == 6 -> return self.tagged(input, additional, start, depth, path)
-        if additional == 20 -> return Ok(Dyn.Bool(false))
-        if additional == 21 -> return Ok(Dyn.Bool(true))
-        if additional == 22 -> return Ok(Dyn.Null)
-        if additional >= 25 && additional <= 27 -> return self.float(input, additional, start, path)
+        if major == 4 { return self.array(input, additional, start, depth, path)! }
+        if major == 5 { return self.object(input, additional, start, depth, path)! }
+        if major == 6 { return self.tagged(input, additional, start, depth, path)! }
+        if additional == 20 { return Ok(Dyn.Bool(false)) }
+        if additional == 21 { return Ok(Dyn.Bool(true)) }
+        if additional == 22 { return Ok(Dyn.Null) }
+        if additional >= 25 && additional <= 27 { return self.float(input, additional, start, path)! }
         if additional == 31 {
             return Err(failure(.Syntax, start, path, "CBOR break outside an indefinite container"))
         }
@@ -435,17 +671,17 @@ Parser: struct {
     }
 }
 
-bytewise_before: fn(bytes: [U8], a: Int, a_end: Int, b: Int, b_end: Int) -> Bool Never! {
+bytewise_before: fn(bytes: [U8], a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
     ^width: a_end - a
-    if b_end - b < width -> width = b_end - b
+    if b_end - b < width { width = b_end - b }
     loop i in 0..<width {
-        if bytes[a + i] != bytes[b + i] -> return bytes[a + i] < bytes[b + i]
+        if bytes[a + i] != bytes[b + i] { return bytes[a + i] < bytes[b + i] }
     }
     a_end - a < b_end - b
 }
 
-widen_float: fn(bits: Int, exponent_bits: Int, fraction_bits: Int) -> Float Never! {
-    sign: if (bits >> (exponent_bits + fraction_bits)) != 0 -> (-9223372036854775807 - 1) else -> 0
+widen_float: fn(bits: Int, exponent_bits: Int, fraction_bits: Int) -> Float {
+    sign: if (bits >> (exponent_bits + fraction_bits)) != 0 { (-9223372036854775807 - 1) } else { 0 }
     maximum: (1 << exponent_bits) - 1
     exponent: (bits >> fraction_bits) & maximum
     fraction: bits & ((1 << fraction_bits) - 1)
@@ -454,9 +690,9 @@ widen_float: fn(bits: Int, exponent_bits: Int, fraction_bits: Int) -> Float Neve
     }
     bias: (1 << (exponent_bits - 1)) - 1
     if exponent == 0 {
-        if fraction == 0 -> return math.from_bits(sign)
+        if fraction == 0 { return math.from_bits(sign) }
         ^lead: fraction_bits - 1
-        loop 0 == (fraction & (1 << lead)) -> lead -= 1
+        loop 0 == (fraction & (1 << lead)) { lead -= 1 }
         normal_exponent: 1 - bias - fraction_bits + lead
         mantissa: (fraction - (1 << lead)) << (52 - lead)
         return math.from_bits(sign | ((normal_exponent + 1023) << 52) | mantissa)
@@ -500,8 +736,44 @@ widen_float: fn(bits: Int, exponent_bits: Int, fraction_bits: Int) -> Float Neve
             .Err(error) -> validation = Val(error.message)
         }
         if String.from_bytes(bytes) == {
-            .Ok(_) -> { assert(validation == None) }
-            .Err(error) -> assert_eq(validation, Val(error.message))
+            .Ok(_) -> {
+                assert(validation == None)
+                assert(utf8_valid_range(bytes, 0, bytes.len()))
+            }
+            .Err(error) -> {
+                assert_eq(validation, Val(error.message))
+                assert(!utf8_valid_range(bytes, 0, bytes.len()))
+            }
         }
     }
+}
+
+#Test("CBOR scoped requested-capacity accounting releases on error paths and bounds Int growth") {
+    opts: CBOROptions{max_depth: 256, max_items: 1000000, max_bytes: 256, require_canonical: false}
+    // Error paths must restore parser.live to 0 and never exceed max_bytes.
+    error_inputs: [[U8]]{
+        [U8]{130, 97, 120},
+        [U8]{159, 97, 120},
+        [U8]{162, 97, 97, 1, 97, 97, 2},
+        [U8]{161, 1, 2},
+        [U8]{127, 97, 255, 255},
+        [U8]{194, 1},
+    }
+    loop payload in error_inputs {
+        ^parser: Parser{cursor: 0, items: 0, live: 0, peak: 0, options: opts}
+        assert(parser.value(payload, 0, "$") == .Err(_))
+        assert_eq(parser.live, 0)
+        assert(parser.peak <= opts.max_bytes)
+    }
+
+    // Boxed Int (2^64 - 1) and Tag 2 bignum (2^64) track exact peak and live bytes.
+    ^p_u64: Parser{cursor: 0, items: 0, live: 0, peak: 0, options: opts}
+    assert(p_u64.value([U8]{27, 255, 255, 255, 255, 255, 255, 255, 255}, 0, "$") == .Ok(_))
+    assert_eq(p_u64.live, 60)
+    assert_eq(p_u64.peak, 60)
+
+    ^p_big: Parser{cursor: 0, items: 0, live: 0, peak: 0, options: opts}
+    assert(p_big.value([U8]{194, 73, 1, 0, 0, 0, 0, 0, 0, 0, 0}, 0, "$") == .Ok(_))
+    assert_eq(p_big.live, 60)
+    assert_eq(p_big.peak, 69)
 }

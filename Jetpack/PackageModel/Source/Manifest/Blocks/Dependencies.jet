@@ -19,7 +19,7 @@ DepSource: enum {
 // A package-backed foreign namespace dependency.
 
 // Render one `DepSource` back to its display/audit string form.
-pkg_dep_display: fn(source: DepSource) -> String Never! {
+pkg_dep_display: fn(source: DepSource) -> String {
     if source == {
         .Version(value) -> value
         .Provider(provider, target) -> if provider == {
@@ -34,14 +34,14 @@ pkg_dep_display: fn(source: DepSource) -> String Never! {
 
 // Render one `DepSource` for a public package view: git URL user
 // information and query/fragment text never cross the projection.
-pkg_dep_display_redacted: fn(source: DepSource) -> String Never! {
+pkg_dep_display_redacted: fn(source: DepSource) -> String {
     if source == {
         .Git(url, selector) -> "{{ git: {pkg_debug_str(pkg_redact_dependency_url(url))}, {selector.field()}: {pkg_debug_str(selector.value())} }}"
         .Version(_) | .Provider(_, _) | .CLib(_) | .Foreign(_, _) -> pkg_dep_display(source)
     }
 }
 
-pkg_redact_dependency_url: fn(input: String) -> String Never! {
+pkg_redact_dependency_url: fn(input: String) -> String {
     raw: input.bytes()
     ^cut: raw.len()
     loop index in 0..<raw.len() {
@@ -53,7 +53,7 @@ pkg_redact_dependency_url: fn(input: String) -> String Never! {
     }
     value: pkg_bytes_text(raw, 0, cut)
     separator: pkg_binder_find(value, "://", 0)
-    if separator < 0 -> return value
+    if separator < 0 { return value }
     bytes: value.bytes()
     authority_start: separator + 3
     ^authority_end: bytes.len()
@@ -69,16 +69,16 @@ pkg_redact_dependency_url: fn(input: String) -> String Never! {
     "{pkg_bytes_text(bytes, 0, authority_start)}{pkg_binder_tail(authority, at + 1)}{pkg_bytes_text(bytes, authority_end, bytes.len())}"
 }
 
-pkg_bad_dep_value: fn(name: String, value: String) -> PackageParseError Never! {
+pkg_bad_dep_value: fn(name: String, value: String) -> PackageParseError {
     PackageParseError.Composition("dependency `{name}` has value `{value}`, which is not a `name#version`, bare path, `target@provider` ref, foreign `lang@\"ref\"`, or inline git struct")
 }
 
-pkg_dep_ref_error: fn(name: String, error: RefError) -> PackageParseError Never! {
+pkg_dep_ref_error: fn(name: String, error: RefError) -> PackageParseError {
     PackageParseError.Composition("dependency `{name}`'s ref is invalid: {pkg_ref_error_debug(error)}")
 }
 
 // The derived `Debug` spelling of a `RefError`.
-pkg_ref_error_debug: fn(error: RefError) -> String Never! {
+pkg_ref_error_debug: fn(error: RefError) -> String {
     if error == {
         .MissingSeparator(raw) -> "MissingSeparator({pkg_debug_str(raw)})"
         .EmptyHalf(raw) -> "EmptyHalf({pkg_debug_str(raw)})"
@@ -107,7 +107,7 @@ DepRecord: struct {
 pkg_parse_deps: fn(body: String) -> ParsedDeps PackageParseError! {
     ^deps: [String:DepSource]{}
     ^settings: [String:[ManifestEntry]]{}
-    loop entry in pkg_key_value_entries(body) {
+    loop entry in pkg_key_value_entries(body)! {
         name: entry.key
         if !pkg_validate_dependency_name(name) {
             return Err(PackageParseError.Composition("dependency name `{name}` must be one safe path component"))
@@ -117,12 +117,12 @@ pkg_parse_deps: fn(body: String) -> ParsedDeps PackageParseError! {
         }
         trimmed: entry.value.trim()
         if trimmed.starts_with("{{") {
-            record: pkg_parse_dep_record(name, pkg_record_body(trimmed, "deps.{name}"))
+            record: pkg_parse_dep_record(name, pkg_record_body(trimmed, "deps.{name}")!)!
             deps[name] = record.source
-            if record.settings.len() > 0 -> settings[name] = record.settings
-            next
+            if record.settings.len() > 0 { settings[name] = record.settings }
+            skip
         }
-        deps[name] = pkg_parse_dep_value(name, trimmed)
+        deps[name] = pkg_parse_dep_value(name, trimmed)!
     }
     Ok(ParsedDeps{sources: deps, settings: settings})
 }
@@ -134,7 +134,7 @@ pkg_parse_dep_value: fn(name: String, trimmed: String) -> DepSource PackageParse
         .Val(target) -> return Ok(DepSource.CLib{target: target})
         .None -> {}
     }
-    if pkg_parse_foreign_ref(name, trimmed) == {
+    if pkg_parse_foreign_ref(name, trimmed)! == {
         .Val(foreign) -> return Ok(foreign)
         .None -> {}
     }
@@ -157,20 +157,20 @@ pkg_parse_dep_value: fn(name: String, trimmed: String) -> DepSource PackageParse
     }
     // A bare quoted string with no `#`/`@`/path shape is a plain version
     // selector (`deps: { httpkit: "^2" }`).
-    if trimmed.starts_with("\"") -> return Ok(DepSource.Version(unquoted))
+    if trimmed.starts_with("\"") { return Ok(DepSource.Version(unquoted)) }
     Err(pkg_bad_dep_value(name, trimmed))
 }
 
 // Dependency names become directory names in the store and build tree, so
 // the package model keeps them one safe path component.
-pkg_validate_dependency_name: fn(name: String) -> Bool Never! {
+pkg_validate_dependency_name: fn(name: String) -> Bool {
     name != "" && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") && !name.contains(":") && !pkg_text_has_control(name)
 }
 
 // A native C-library link ref: `c@system` or `c@"vendor/path"`.
-pkg_parse_c_lib_ref: fn(value: String) -> String? Never! {
+pkg_parse_c_lib_ref: fn(value: String) -> String? {
     parts: value.split_once(REF_PROVIDER_AT) ?? return None
-    if parts.before.trim() != DEP_PROVIDER_C -> return None
+    if parts.before.trim() != DEP_PROVIDER_C { return None }
     Val(pkg_unquote(parts.after))
 }
 
@@ -179,7 +179,7 @@ pkg_parse_c_lib_ref: fn(value: String) -> String? Never! {
 pkg_parse_foreign_ref: fn(name: String, value: String) -> DepSource? PackageParseError! {
     parts: value.split_once(REF_PROVIDER_AT) ?? return Ok(None)
     language: pkg_foreign_language(parts.before.trim()) ?? return Ok(None)
-    if language == C_MODULE_ROOT -> return Ok(None)
+    if language == C_MODULE_ROOT { return Ok(None) }
     reference: parts.after.trim()
     if !reference.starts_with("\"") || !reference.ends_with("\"") {
         return Err(PackageParseError.Composition("foreign dependency `{name}` must quote its provider ref as `{language}@\"ref\"`"))
@@ -204,7 +204,7 @@ pkg_parse_dep_record: fn(name: String, body: String) -> DepRecord PackageParseEr
     ^rev_value: String?{None}
     ^settings: [ManifestEntry]{}
     ^seen: [String]{}
-    loop entry in pkg_key_value_entries(body) {
+    loop entry in pkg_key_value_entries(body)! {
         if seen.contains(entry.key) {
             return Err(PackageParseError.Composition("dependency `{name}.{entry.key}` is declared more than once"))
         }
@@ -217,25 +217,25 @@ pkg_parse_dep_record: fn(name: String, body: String) -> DepRecord PackageParseEr
             "tag" -> tag_value = Val(value)
             "branch" -> branch_value = Val(value)
             "rev" -> rev_value = Val(value)
-            "settings" -> settings = pkg_parse_dep_settings(name, entry.value)
+            "settings" -> settings = pkg_parse_dep_settings(name, entry.value)!
             else -> {
                 return Err(PackageParseError.Composition("dependency `{name}` has unknown field `{entry.key}`; a dependency record takes `path`, `git` with `tag`, `branch` or `rev`, `version`, and `settings`"))
             }
         }
     }
-    sources: (if path == None -> 0 else -> 1) + (if url == None -> 0 else -> 1) + (if version == None -> 0 else -> 1)
+    sources: (if path == None { 0 } else { 1 }) + (if url == None { 0 } else { 1 }) + (if version == None { 0 } else { 1 })
     if sources != 1 {
         return Err(PackageParseError.Composition("dependency `{name}` needs exactly one of `path`, `git`, `version`"))
     }
     ^selectors: [GitSelector]{}
-    if tag_value == .Val(value) -> selectors.push(GitSelector.Tag(value))
-    if branch_value == .Val(value) -> selectors.push(GitSelector.Branch(value))
-    if rev_value == .Val(value) -> selectors.push(GitSelector.Rev(value))
+    if tag_value == .Val(value) { selectors.push(GitSelector.Tag(value)) }
+    if branch_value == .Val(value) { selectors.push(GitSelector.Branch(value)) }
+    if rev_value == .Val(value) { selectors.push(GitSelector.Rev(value)) }
     if url == .Val(found_url) {
         if selectors.len() != 1 {
             return Err(PackageParseError.Composition("git dependency `{name}` must have exactly one of `tag`, `branch`, `rev`"))
         }
-        return Ok(DepRecord{source: DepSource.Git{url: found_url, selector: selectors[0]}, settings: settings})
+        return Ok(DepRecord{source: DepSource.Git{url: found_url, selector: selectors[0].copy()}, settings: settings.copy()})
     }
     if selectors.len() > 0 {
         return Err(PackageParseError.Composition("dependency `{name}` gives `tag`, `branch` or `rev` without `git:`"))
@@ -261,7 +261,7 @@ pkg_parse_dep_record: fn(name: String, body: String) -> DepRecord PackageParseEr
 // dependency declares.
 pkg_parse_dep_settings: fn(name: String, value: String) -> [ManifestEntry] PackageParseError! {
     ^settings: [ManifestEntry]{}
-    loop entry in pkg_key_value_entries(pkg_record_body(value, "deps.{name}.settings")) {
+    loop entry in pkg_key_value_entries(pkg_record_body(value, "deps.{name}.settings")!)! {
         if !pkg_is_ascii_identifier(entry.key) {
             return Err(PackageParseError.Composition("dependency `{name}` gives setting `{entry.key}`, which is not a setting name"))
         }

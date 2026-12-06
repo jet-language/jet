@@ -1,0 +1,1311 @@
+#!/usr/bin/env jet
+// Generate Compiler/JetFoundation/Source/AST/Views.jet from the AST declarations.
+//
+// Deterministic: output depends only on Expressions.jet, Statements.jet,
+// Patterns.jet, the scalar types declared in JetFoundation and JetLexer, and
+// top-level function names in Compiler/JetFoundation/Source.
+//
+// Emits true Structure-of-Arrays (SoA) column readers (`from tables` for views
+// holding `View<T>` slices over flat `ASTTables` list columns), column-appending
+// `ast_add_*` builders, list accessors, subtree deep-copy (`ast_copy_expr`,
+// `ast_copy_stmt`, `ast_copy_pattern`), and structural equality
+// (`ast_expr_equal`, `ast_stmt_equal`, `ast_pattern_equal`). Supports both
+// `String`/`String?` and `Name`/`Name?` fields seamlessly.
+//
+// Usage (from the repository root):
+//   jet Tools/Agent/GenViews.jet [--check]
+use {
+    files: core.files
+    process: core.process
+}
+
+AST_DIR: "Compiler/JetFoundation/Source/AST"
+
+VIEWS_PATH: "Compiler/JetFoundation/Source/AST/Views.jet"
+
+FOUNDATION_DIR: "Compiler/JetFoundation/Source"
+
+LEXER_DIR: "Compiler/JetLexer/Source"
+
+USAGE: "usage: jet Tools/Agent/GenViews.jet [--check]"
+
+LBRACE: "{{"
+
+RBRACE: "}}"
+
+BASE_SCALARS: [String]{"Int", "Bool", "Float", "U8", "U16", "U32", "U64", "I8", "I16", "I32", "I64", "Char", "Span", "Name", "ExprNode", "StmtNode", "PatternNode"}
+
+HEADER: "// The AST's typed views (Docs/Spec/compiler-data.md). A reader asks a\n// node's kind with `ast_expr_kind`, `ast_stmt_kind` or `ast_pattern_kind`\n// (Nodes.jet), whose values carry no payload, and reads the case it matched\n// through that case's view: `ast_expr_binary(tables, node)` reads directly\n// from `tables`' flat SoA columns with zero heap-boxed AST nodes:\n//\n//     if ast_expr_kind(tables, node) == {{\n//         .Binary -> {{\n//             binary: ast_expr_binary(tables, node)\n//             walk(tables, binary.left)\n//         }}\n//         else -> {{}}\n//     }}\n//\n// List fields are `View<T>` slices borrowed directly from `tables`' contiguous\n// flat side columns (`from tables`), never a copy. Each reader is asked only\n// for the kind its node has: any other kind is a compiler bug, and it panics.\n"
+
+MISMATCH: "// A reader's stop when its node is not the case it reads. Every reader is\n// reached only after its kind test (`ast_expr_kind(tables, node) == .Binary`,\n// Nodes.jet), so reaching this is a compiler bug. It is the file's one stop.\nast_view_kind_mismatch: fn(reader: String, variant: String) -> Never {{\n    panic(\"{{reader}}: the node is not a {{variant}}\")\n}}\n"
+
+BUILDERS_HEADER: "// The SoA builders. A builder appends one node row (and any list runs into\n// the flat side pools) into `tables` and returns its 4-byte handle.\n"
+
+COPY_HEADER: "// Deep subtree copy across ASTTables (walks src/own via overlay readers and\n// appends fresh rows into dst, renumbering every handle).\n"
+
+EQUAL_HEADER: "// Structural equality across ASTTables (compares node kinds and payloads\n// recursively; handles themselves are #!Equatable).\n"
+
+#Error
+GenViewsError: struct {
+    message: String,
+}
+
+views_fail: fn(message: String) -> GenViewsError { GenViewsError{message: "gen-views: {message}"} }
+
+Category: struct {
+    key: String,
+    enum_name: String,
+    file_name: String,
+    handle_type: String,
+}
+
+CATEGORIES: [Category]{
+    Category{key: "expr", enum_name: "Expr", file_name: "Expressions.jet", handle_type: "ExprNode"},
+    Category{key: "stmt", enum_name: "Stmt", file_name: "Statements.jet", handle_type: "StmtNode"},
+    Category{key: "pattern", enum_name: "Pattern", file_name: "Patterns.jet", handle_type: "PatternNode"},
+}
+
+FieldDef: struct {
+    name: String,
+    ty: String,
+}
+
+VariantDef: struct {
+    name: String,
+    has_fields: Bool,
+    fields: [FieldDef],
+}
+
+BlockDef: struct {
+    is_enum: Bool,
+    name: String,
+    body: [String],
+}
+
+BlockHead: struct {
+    is_enum: Bool,
+    name: String,
+}
+
+ListType: struct {
+    element: String,
+    optional: Bool,
+}
+
+is_upper: fn(b: Int) -> Bool { b >= 65 && b <= 90 }
+
+is_lower: fn(b: Int) -> Bool { b >= 97 && b <= 122 }
+
+is_digit: fn(b: Int) -> Bool { b >= 48 && b <= 57 }
+
+is_alnum: fn(b: Int) -> Bool { is_upper(b) || is_lower(b) || is_digit(b) }
+
+is_word: fn(b: Int) -> Bool { is_alnum(b) || b == 95 }
+
+is_ws: fn(b: Int) -> Bool { b == 32 || b == 9 || b == 13 || b == 11 || b == 12 }
+
+byte_at: fn(bytes: [U8], index: Int) -> Int {
+    if index >= 0 && index < bytes.len() { Int{bytes[index]} } else { -1 }
+}
+
+slice_bytes: fn(bytes: [U8], start: Int, end: Int) -> String {
+    if start >= end { return "" }
+    String.from_bytes(bytes[start..<end]) !! panic("slice_bytes: slice {start}..<{end} splits a UTF-8 sequence")
+}
+
+starts_with_comment_at: fn(bytes: [U8], index: Int) -> Bool {
+    byte_at(bytes, index) == 47 && byte_at(bytes, index + 1) == 47
+}
+
+skip_ws: fn(bytes: [U8], start: Int) -> Int {
+    ^at: start
+    loop at < bytes.len() && is_ws(byte_at(bytes, at)) { at += 1 }
+    at
+}
+
+matches_keyword_at: fn(bytes: [U8], start: Int, keyword: String) -> Bool {
+    kw: keyword.bytes()
+    if start + kw.len() > bytes.len() { return false }
+    ^i: 0
+    loop i < kw.len() {
+        if byte_at(bytes, start + i) != byte_at(kw, i) { return false }
+        i += 1
+    }
+    !is_word(byte_at(bytes, start + kw.len()))
+}
+
+parse_block_head: fn(line: String) -> BlockHead? {
+    bytes: line.bytes()
+    n: bytes.len()
+    if n == 0 || !is_upper(byte_at(bytes, 0)) { return None }
+    ^i: 1
+    loop i < n && is_alnum(byte_at(bytes, i)) { i += 1 }
+    name: slice_bytes(bytes, 0, i)
+    i = skip_ws(bytes, i)
+    if byte_at(bytes, i) != 58 { return None }
+    i = skip_ws(bytes, i + 1)
+    ^is_enum: false
+    ^kw_len: 0
+    if {
+        matches_keyword_at(bytes, i, "enum") -> {
+            is_enum = true
+            kw_len = 4
+        }
+        matches_keyword_at(bytes, i, "struct") -> {
+            is_enum = false
+            kw_len = 6
+        }
+        else -> return None
+    }
+    ^end: n
+    loop end > 0 && is_ws(byte_at(bytes, end - 1)) { end -= 1 }
+    if end <= i + kw_len || byte_at(bytes, end - 1) != 123 { return None }
+    Val(BlockHead{is_enum: is_enum, name: name})
+}
+
+matches_variant_tail: fn(bytes: [U8], start: Int) -> Bool {
+    ^at: skip_ws(bytes, start)
+    if byte_at(bytes, at) == 44 { at = skip_ws(bytes, at + 1) }
+    at == bytes.len() || starts_with_comment_at(bytes, at)
+}
+
+matches_field_tail: fn(bytes: [U8], start: Int) -> Bool {
+    ^at: start
+    if byte_at(bytes, at) == 44 { at += 1 }
+    at = skip_ws(bytes, at)
+    at == bytes.len() || starts_with_comment_at(bytes, at)
+}
+
+split_top: fn(text: String) -> [String] {
+    bytes: text.bytes()
+    ^out: [String]{}
+    ^depth: 0
+    ^start: 0
+    ^i: 0
+    loop i < bytes.len() {
+        b: byte_at(bytes, i)
+        if {
+            b == 40 || b == 91 || b == 123 || b == 60 -> depth += 1
+            b == 41 || b == 93 || b == 125 || b == 62 -> depth -= 1
+            else -> {}
+        }
+        if b == 44 && depth == 0 {
+            part: slice_bytes(bytes, start, i).trim()
+            out.push(part)
+            start = i + 1
+        }
+        i += 1
+    }
+    tail: slice_bytes(bytes, start, bytes.len()).trim()
+    if tail != "" { out.push(tail) }
+    out
+}
+
+strip_default: fn(ty: String) -> String {
+    bytes: ty.bytes()
+    ^depth: 0
+    ^i: 0
+    loop i < bytes.len() {
+        b: byte_at(bytes, i)
+        if {
+            b == 40 || b == 91 || b == 60 -> depth += 1
+            b == 41 || b == 93 || b == 62 -> depth -= 1
+            b == 123 && depth == 0 -> return slice_bytes(bytes, 0, i).trim()
+            else -> {}
+        }
+        i += 1
+    }
+    ty.trim()
+}
+
+read_blocks_text: fn(text: String) -> [BlockDef] {
+    lines: text.split("\n").to_list()
+    ^blocks: [BlockDef]{}
+    ^i: 0
+    loop i < lines.len() {
+        head: parse_block_head(lines[i])
+        if head == .Val(h) {
+            ^body: [String]{}
+            i += 1
+            loop i < lines.len() && lines[i] != RBRACE {
+                body.push(lines[i].copy())
+                i += 1
+            }
+            blocks.push(BlockDef{is_enum: h.is_enum, name: h.name, body: body})
+        }
+        i += 1
+    }
+    blocks
+}
+
+enum_variants: fn(body: [String]) -> [VariantDef] {
+    ^out: [VariantDef]{}
+    loop line in body {
+        trimmed: line.trim()
+        if line.starts_with("        ") || trimmed.is_empty() || starts_with_comment_at(trimmed.bytes(), 0) {
+            skip
+        }
+        bytes: line.bytes()
+        n: bytes.len()
+        if n < 5 { skip }
+        if !is_ws(byte_at(bytes, 0)) || !is_ws(byte_at(bytes, 1)) || !is_ws(byte_at(bytes, 2)) || !is_ws(byte_at(bytes, 3)) {
+            skip
+        }
+        if !is_upper(byte_at(bytes, 4)) { skip }
+        ^i: 5
+        loop i < n && is_alnum(byte_at(bytes, i)) { i += 1 }
+        name: slice_bytes(bytes, 4, i)
+        if byte_at(bytes, i) == 40 {
+            ^close: n - 1
+            ^found_close: -1
+            loop close > i {
+                if byte_at(bytes, close) == 41 && matches_variant_tail(bytes, close + 1) {
+                    found_close = close
+                    break
+                }
+                close -= 1
+            }
+            if found_close < 0 { skip }
+            params: slice_bytes(bytes, i + 1, found_close)
+            ^fields: [FieldDef]{}
+            loop part in split_top(params) {
+                pieces: part.partition(":")
+                fields.push(FieldDef{name: pieces.head.trim(), ty: strip_default(pieces.tail.trim())})
+            }
+            out.push(VariantDef{name: name, has_fields: true, fields: fields})
+            skip
+        }
+        if !matches_variant_tail(bytes, i) { skip }
+        out.push(VariantDef{name: name, has_fields: false, fields: [FieldDef]{}})
+    }
+    out
+}
+
+struct_fields: fn(body: [String]) -> [FieldDef] {
+    ^out: [FieldDef]{}
+    loop line in body {
+        trimmed: line.trim()
+        if line.starts_with("        ") || trimmed.is_empty() || starts_with_comment_at(trimmed.bytes(), 0) {
+            skip
+        }
+        bytes: line.bytes()
+        n: bytes.len()
+        if n < 5 { skip }
+        if !is_ws(byte_at(bytes, 0)) || !is_ws(byte_at(bytes, 1)) || !is_ws(byte_at(bytes, 2)) || !is_ws(byte_at(bytes, 3)) {
+            skip
+        }
+        first: byte_at(bytes, 4)
+        if !is_lower(first) && first != 95 { skip }
+        ^i: 5
+        loop i < n && (is_lower(byte_at(bytes, i)) || is_digit(byte_at(bytes, i)) || byte_at(bytes, i) == 95) {
+            i += 1
+        }
+        name: slice_bytes(bytes, 4, i)
+        i = skip_ws(bytes, i)
+        if byte_at(bytes, i) != 58 { skip }
+        val_start: skip_ws(bytes, i + 1)
+        if val_start >= n { skip }
+        ^pos: val_start + 1
+        ^found_end: -1
+        loop pos <= n {
+            if matches_field_tail(bytes, pos) {
+                found_end = pos
+                break
+            }
+            pos += 1
+        }
+        if found_end < 0 { skip }
+        ty: strip_default(slice_bytes(bytes, val_start, found_end))
+        if ty.starts_with("fn") { skip }
+        out.push(FieldDef{name: name, ty: ty})
+    }
+    out
+}
+
+collect_jet_files: fn(directory: String, out: ^[String]) -[FS]> GenViewsError! {
+    entries: files.list_dir(directory) !! return Err(views_fail("cannot list {directory}: {err:Debug}"))
+    loop entry in entries {
+        if entry.name.starts_with(".") || entry.name == "build" || entry.name == "target" { skip }
+        if {
+            entry.is_dir -> collect_jet_files(entry.path, ^out)!
+            entry.name.ends_with(".jet") -> out.push(entry.path.copy())
+            else -> {}
+        }
+    }
+}
+
+scalar_types: fn() -[FS]> [String:Bool] GenViewsError! {
+    ^paths: [String]{}
+    collect_jet_files(FOUNDATION_DIR, ^paths)!
+    collect_jet_files(LEXER_DIR, ^paths)!
+    paths.sort()
+    ^enums: [String:[VariantDef]]{}
+    ^structs: [String:[FieldDef]]{}
+    loop path in paths {
+        text: files.read(path) !! return Err(views_fail("cannot read {path}: {err:Debug}"))
+        loop block in read_blocks_text(text) {
+            if {
+                block.is_enum -> enums[block.name] = enum_variants(block.body)
+                else -> structs[block.name] = struct_fields(block.body)
+            }
+        }
+    }
+    ^scalars: [String:Bool]{}
+    loop name in BASE_SCALARS { scalars[name] = true }
+    loop (name, variants) in enums {
+        if variants.len() == 0 { skip }
+        ^all_unit: true
+        loop v in variants {
+            if v.has_fields {
+                all_unit = false
+                break
+            }
+        }
+        if all_unit { scalars[name] = true }
+    }
+    ^changed: true
+    loop changed {
+        changed = false
+        loop (name, fields) in structs {
+            if scalars.has_key(name) || fields.len() == 0 { skip }
+            ^all_scalar: true
+            loop f in fields {
+                if !is_scalar(f.ty, scalars) {
+                    all_scalar = false
+                    break
+                }
+            }
+            if all_scalar {
+                scalars[name] = true
+                changed = true
+            }
+        }
+    }
+    Ok(scalars)
+}
+
+is_scalar: fn(ty: String, scalars: [String:Bool]) -> Bool {
+    ^cur: ty.trim()
+    loop cur.ends_with("?") { cur = cur.removesuffix("?").trim() }
+    scalars.has_key(cur)
+}
+
+view_type: fn(ty: String) -> String {
+    bytes: ty.bytes()
+    n: bytes.len()
+    ^parts: [String]{}
+    ^i: 0
+    ^lit_start: 0
+    loop i < n {
+        if !is_word(byte_at(bytes, i)) {
+            i += 1
+            skip
+        }
+        tok_start: i
+        loop i < n && is_word(byte_at(bytes, i)) { i += 1 }
+        if byte_at(bytes, i) == 46 { skip }
+        tok: slice_bytes(bytes, tok_start, i)
+        handle: if tok == {
+            "Expr" -> "ExprNode"
+            "Stmt" -> "StmtNode"
+            "Pattern" -> "PatternNode"
+            else -> ""
+        }
+        if handle != "" {
+            if tok_start > lit_start { parts.push(slice_bytes(bytes, lit_start, tok_start)) }
+            parts.push(handle)
+            lit_start = i
+        }
+    }
+    if lit_start < n { parts.push(slice_bytes(bytes, lit_start, n)) }
+    parts.join("")
+}
+
+match_list_type: fn(vt: String) -> ListType? {
+    bytes: vt.bytes()
+    n: bytes.len()
+    if n < 3 || byte_at(bytes, 0) != 91 { return None }
+    ^optional: false
+    ^end: n - 1
+    if {
+        byte_at(bytes, n - 1) == 63 -> {
+            if n < 4 || byte_at(bytes, n - 2) != 93 { return None }
+            optional = true
+            end = n - 2
+        }
+        byte_at(bytes, n - 1) != 93 -> return None
+        else -> {}
+    }
+    if end <= 1 { return None }
+    ^i: 1
+    loop i < end {
+        b: byte_at(bytes, i)
+        if b == 91 || b == 93 || b == 58 { return None }
+        i += 1
+    }
+    Val(ListType{element: slice_bytes(bytes, 1, end), optional: optional})
+}
+
+view_field: fn(ty: String) -> String {
+    vt: view_type(ty)
+    if match_list_type(vt) == .Val(list) {
+        opt: if list.optional { "?" } else { "" }
+        return "View<{list.element}>{opt}"
+    }
+    vt
+}
+
+snake: fn(name: String) -> String {
+    bytes: name.bytes()
+    ^out: [U8]{}
+    ^i: 0
+    loop i < bytes.len() {
+        b: byte_at(bytes, i)
+        if {
+            is_upper(b) -> {
+                if i > 0 { out.push(U8{95}) }
+                out.push(U8{b + 32})
+            }
+            else -> out.push(bytes[i])
+        }
+        i += 1
+    }
+    String.from_bytes(out) !! panic("snake: ASCII case folding keeps UTF-8 valid")
+}
+
+view_name: fn(enum_name: String, variant: String) -> String { "{enum_name}{variant}View" }
+
+reader_name: fn(cat: String, variant: String) -> String { "ast_{cat}_{snake(variant)}" }
+
+builder_name: fn(cat: String, variant: String) -> String { "ast_add_{cat}_{snake(variant)}" }
+
+parse_top_level_fn: fn(line: String) -> String? {
+    bytes: line.bytes()
+    n: bytes.len()
+    if n == 0 { return None }
+    first: byte_at(bytes, 0)
+    if !is_lower(first) && first != 95 { return None }
+    ^i: 1
+    loop i < n && (is_lower(byte_at(bytes, i)) || is_digit(byte_at(bytes, i)) || byte_at(bytes, i) == 95) {
+        i += 1
+    }
+    name: slice_bytes(bytes, 0, i)
+    i = skip_ws(bytes, i)
+    if byte_at(bytes, i) != 58 { return None }
+    i = skip_ws(bytes, i + 1)
+    if !matches_keyword_at(bytes, i, "fn") { return None }
+    Val(name)
+}
+
+foundation_functions: fn() -[FS]> [String:Bool] GenViewsError! {
+    ^paths: [String]{}
+    collect_jet_files(FOUNDATION_DIR, ^paths)!
+    paths.sort()
+    ^names: [String:Bool]{}
+    loop path in paths {
+        text: files.read(path) !! return Err(views_fail("cannot read {path}: {err:Debug}"))
+        loop line in text.split("\n") {
+            if parse_top_level_fn(line) == .Val(name) { names[name] = true }
+        }
+    }
+    Ok(names)
+}
+
+SCHEMA_FILE: "Tools/Agent/ASTSchema.jet"
+
+ast_enums: fn() -[FS]> [String:[VariantDef]] GenViewsError! {
+    ^result: [String:[VariantDef]]{}
+    text: files.read(SCHEMA_FILE) !! return Err(views_fail("cannot read {SCHEMA_FILE}: {err:Debug}"))
+    blocks: read_blocks_text(text)
+    loop cat in CATEGORIES {
+        loop block in blocks {
+            if block.is_enum && block.name == cat.enum_name {
+                result[cat.key] = enum_variants(block.body)
+            }
+        }
+        if !result.has_key(cat.key) {
+            return Err(views_fail("enum {cat.enum_name} not found in {SCHEMA_FILE}"))
+        }
+    }
+    Ok(result)
+}
+
+// --- SoA column mapping for each field type ---
+
+// Flat list column name in ASTTables for a list element type `elem`.
+list_pool_name: fn(elem: String) -> String GenViewsError! {
+    if elem == {
+        "ExprNode" -> Ok("list_expr")
+        "StmtNode" -> Ok("list_stmt")
+        "PatternNode" -> Ok("list_pattern")
+        "Type" -> Ok("list_type")
+        "CallArg" -> Ok("list_call_arg")
+        "StrPart" -> Ok("list_str_part")
+        "StrMatchPart" -> Ok("list_str_match_part")
+        "BinMatchPart" -> Ok("list_bin_match_part")
+        "ExprMember" -> Ok("list_expr_member")
+        "ExprPair" -> Ok("list_expr_pair")
+        "BinOp" -> Ok("list_bin_op")
+        "Bool" -> Ok("list_bool")
+        "ExprField" -> Ok("list_expr_field")
+        "EnumLitArg" -> Ok("list_enum_lit_arg")
+        "TupleField" -> Ok("list_tuple_field")
+        "PipeStep" -> Ok("list_pipe_step")
+        "SwitchArm" -> Ok("list_switch_arm")
+        "PolicyDeclaration" -> Ok("list_policy_decl")
+        "NamedSpan" -> Ok("list_named_span")
+        "ContextField" -> Ok("list_context_field")
+        "PatSlot" -> Ok("list_pat_slot")
+        "StructPatField" -> Ok("list_struct_pat_field")
+        "MapPatEntry" -> Ok("list_map_pat_entry")
+        else -> Err(views_fail("unsupported AST list element type: {elem}"))
+    }
+}
+
+// Whether field `f` of an Expr variant is stored in the primary expr columns
+// (`expr_span_start`/`expr_span_end` or `expr_fact_id`) instead of payload words.
+expr_primary_field: fn(variant: String, field_name: String) -> String {
+    if field_name == "id" { return "fact_id" }
+    if variant == "MethodCall" || variant == "OptMethodCall" {
+        if field_name == "method_span" { return "span" }
+        return ""
+    }
+    if variant == "Call" || variant == "Lambda" { return "" }
+    if field_name == "span" { return "span" }
+    ""
+}
+
+// How many U32 words a payload field of view type `vt` occupies.
+field_word_count: fn(vt: String) -> Int {
+    if vt == "Span" || vt == "Span?" { return 2 }
+    if match_list_type(vt) != None { return 2 }
+    1
+}
+
+// Emit U32 word expression(s) to push field `arg` of view type `vt` into `^tables`.
+// Appends any pre-statements to `pre` and pushes 1 or 2 word expressions to `words`.
+encode_field: fn(vt: String, arg: String, idx: Int, pre: ^[String], words: ^[String]) GenViewsError! {
+    if match_list_type(vt) == .Val(list) {
+        pool: list_pool_name(list.element)!
+        prefix: if list.optional { "ast_push_opt_" } else { "ast_push_" }
+        pre.push("    r{idx}: {prefix}{pool}(^tables, {arg})")
+        words.push("r{idx}.start")
+        words.push("r{idx}.len")
+        return Ok()
+    }
+    if vt == {
+        "ExprNode" | "StmtNode" | "PatternNode" | "Name" -> words.push("{arg}.id")
+        "ExprNode?" -> words.push("ast_enc_opt_expr({arg})")
+        "StmtNode?" -> words.push("ast_enc_opt_stmt({arg})")
+        "PatternNode?" -> words.push("ast_enc_opt_pattern({arg})")
+        "Name?" -> words.push("ast_enc_opt_name({arg})")
+        "Bool" -> words.push("ast_enc_bool({arg})")
+        "Bool?" -> words.push("ast_enc_opt_bool({arg})")
+        "Span" -> {
+            words.push("ast_enc_span_start({arg})")
+            words.push("ast_enc_span_end({arg})")
+        }
+        "Span?" -> {
+            words.push("ast_enc_opt_span_start({arg})")
+            words.push("ast_enc_opt_span_end({arg})")
+        }
+        "UnOp" -> words.push("ast_enc_un_op({arg})")
+        "BinOp" -> words.push("ast_enc_bin_op({arg})")
+        "BinOp?" -> words.push("ast_enc_opt_bin_op({arg})")
+        "PlaceAccess" -> words.push("ast_enc_place_access({arg})")
+        "IntegerWidth?" -> words.push("ast_enc_opt_integer_width({arg})")
+        "Int" -> words.push("ast_push_int(^tables, {arg})")
+        "Int?" -> words.push("ast_push_opt_int(^tables, {arg})")
+        "Float" -> words.push("ast_push_float(^tables, {arg})")
+        "Float?" -> words.push("ast_push_opt_float(^tables, {arg})")
+        "String" -> words.push("ast_push_string(^tables, {arg})")
+        "String?" -> words.push("ast_push_opt_string(^tables, {arg})")
+        "Type" -> words.push("ast_push_type(^tables, {arg})")
+        "Type?" -> words.push("ast_push_opt_type(^tables, {arg})")
+        "IndexKind" -> words.push("ast_push_index_kind(^tables, {arg})")
+        "Call" -> words.push("ast_push_call(^tables, {arg})")
+        "TypedLitBody" -> words.push("ast_push_typed_lit_body(^tables, {arg})")
+        "TryConvert" -> words.push("ast_push_try_convert(^tables, {arg})")
+        "OrFallback" -> words.push("ast_push_or_fallback(^tables, {arg})")
+        "Lambda" -> words.push("ast_push_lambda(^tables, {arg})")
+        "CtValue?" -> words.push("ast_push_opt_ct_value(^tables, {arg})")
+        "NamedSpan?" -> words.push("ast_push_opt_named_span(^tables, {arg})")
+        "Binding" -> words.push("ast_push_binding(^tables, {arg})")
+        "ForKind" -> words.push("ast_push_for_kind(^tables, {arg})")
+        "AutoVectorizationFacts?" -> words.push("ast_push_opt_auto_vec_facts(^tables, {arg})")
+        "Marker" -> words.push("ast_push_marker(^tables, {arg})")
+        "TaskGroupArgs" -> words.push("ast_push_task_group_args(^tables, {arg})")
+        "PatternTypeHead?" -> words.push("ast_push_opt_pattern_type_head(^tables, {arg})")
+        "ListPatRest?" -> words.push("ast_push_opt_list_pat_rest(^tables, {arg})")
+        else -> return Err(views_fail("unsupported AST field type for SoA encode: {vt}"))
+    }
+    Ok()
+}
+
+// Decode expression reading field of view type `vt` from word expressions `w0` (and `w1` for 2-word fields).
+decode_field: fn(vt: String, w0: String, w1: String) -> String GenViewsError! {
+    if match_list_type(vt) == .Val(list) {
+        pool: list_pool_name(list.element)!
+        if list.optional {
+            return Ok("if {w0} == AST_NO_RANGE {LBRACE} None {RBRACE} else {LBRACE} Val(tables.{pool}[Int{LBRACE}{w0}{RBRACE}..<Int{LBRACE}{w0} + {w1}{RBRACE}]) {RBRACE}")
+        }
+        return Ok("tables.{pool}[Int{LBRACE}{w0}{RBRACE}..<Int{LBRACE}{w0} + {w1}{RBRACE}]")
+    }
+    if vt == {
+        "ExprNode" -> Ok("ExprNode{LBRACE}id: {w0}{RBRACE}")
+        "StmtNode" -> Ok("StmtNode{LBRACE}id: {w0}{RBRACE}")
+        "PatternNode" -> Ok("PatternNode{LBRACE}id: {w0}{RBRACE}")
+        "Name" -> Ok("Name{LBRACE}id: {w0}{RBRACE}")
+        "ExprNode?" -> Ok("ast_dec_opt_expr({w0})")
+        "StmtNode?" -> Ok("ast_dec_opt_stmt({w0})")
+        "PatternNode?" -> Ok("ast_dec_opt_pattern({w0})")
+        "Name?" -> Ok("ast_dec_opt_name({w0})")
+        "Bool" -> Ok("ast_dec_bool({w0})")
+        "Bool?" -> Ok("ast_dec_opt_bool({w0})")
+        "Span" -> Ok("Span{LBRACE}start: Int{LBRACE}{w0}{RBRACE}, end: Int{LBRACE}{w1}{RBRACE}{RBRACE}")
+        "Span?" -> Ok("ast_dec_opt_span({w0}, {w1})")
+        "UnOp" -> Ok("ast_dec_un_op({w0})")
+        "BinOp" -> Ok("ast_dec_bin_op({w0})")
+        "BinOp?" -> Ok("ast_dec_opt_bin_op({w0})")
+        "PlaceAccess" -> Ok("ast_dec_place_access({w0})")
+        "IntegerWidth?" -> Ok("ast_dec_opt_integer_width({w0})")
+        "Int" -> Ok("tables.ints[Int{LBRACE}{w0}{RBRACE}]")
+        "Int?" -> Ok("ast_dec_opt_int(tables, {w0})")
+        "Float" -> Ok("tables.floats[Int{LBRACE}{w0}{RBRACE}]")
+        "Float?" -> Ok("ast_dec_opt_float(tables, {w0})")
+        "String" -> Ok("tables.strings[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "String?" -> Ok("ast_dec_opt_string(tables, {w0})")
+        "Type" -> Ok("tables.list_type[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "Type?" -> Ok("ast_dec_opt_type(tables, {w0})")
+        "IndexKind" -> Ok("tables.index_kinds[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "Call" -> Ok("tables.calls[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "TypedLitBody" -> Ok("tables.typed_lit_bodies[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "TryConvert" -> Ok("tables.try_converts[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "OrFallback" -> Ok("tables.or_fallbacks[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "Lambda" -> Ok("tables.lambdas[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "CtValue?" -> Ok("ast_dec_opt_ct_value(tables, {w0})")
+        "NamedSpan?" -> Ok("ast_dec_opt_named_span(tables, {w0})")
+        "Binding" -> Ok("tables.bindings[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "ForKind" -> Ok("tables.for_kinds[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "AutoVectorizationFacts?" -> Ok("ast_dec_opt_auto_vec_facts(tables, {w0})")
+        "Marker" -> Ok("tables.markers[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "TaskGroupArgs" -> Ok("tables.task_group_args[Int{LBRACE}{w0}{RBRACE}].copy()")
+        "PatternTypeHead?" -> Ok("ast_dec_opt_pattern_type_head(tables, {w0})")
+        "ListPatRest?" -> Ok("ast_dec_opt_list_pat_rest(tables, {w0})")
+        else -> Err(views_fail("unsupported AST field type for SoA decode: {vt}"))
+    }
+}
+
+// Helper for copying one view field value `expr` of view type `vt` from `(src, own)` into `^dst`.
+copy_field_expr: fn(vt: String, expr: String, scalars: [String:Bool]) -> String {
+    if match_list_type(vt) == .Val(list) {
+        elem_copy: copy_elem_helper(list.element)
+        if list.optional {
+            if elem_copy == "" { return "ast_list_owned({expr})" }
+            return "if {expr} == .Val(items) {LBRACE} Val([loop item in items {LBRACE} {elem_copy}(src, own, item, ^dst) {RBRACE}]) {RBRACE} else {LBRACE} None {RBRACE}"
+        }
+        if elem_copy == "" { return "ast_view_owned({expr})" }
+        return "[loop item in {expr} {LBRACE} {elem_copy}(src, own, item, ^dst) {RBRACE}]"
+    }
+    if vt == {
+        "ExprNode" -> "ast_copy_expr(src, own, {expr}, ^dst)"
+        "ExprNode?" -> "ast_copy_opt_expr(src, own, {expr}, ^dst)"
+        "StmtNode" -> "ast_copy_stmt(src, own, {expr}, ^dst)"
+        "StmtNode?" -> "ast_copy_opt_stmt(src, own, {expr}, ^dst)"
+        "PatternNode" -> "ast_copy_pattern_over(src, own, {expr}, ^dst)"
+        "PatternNode?" -> "ast_copy_opt_pattern(src, own, {expr}, ^dst)"
+        "Call" -> "ast_copy_call(src, own, {expr}, ^dst)"
+        "TypedLitBody" -> "ast_copy_typed_lit_body(src, own, {expr}, ^dst)"
+        "OrFallback" -> "ast_copy_or_fallback(src, own, {expr}, ^dst)"
+        "Lambda" -> "ast_copy_lambda(src, own, {expr}, ^dst)"
+        "CtValue?" -> "ast_copy_opt_ct_value(src, own, {expr}, ^dst)"
+        "Binding" -> "ast_copy_binding(src, own, {expr}, ^dst)"
+        "ForKind" -> "ast_copy_for_kind(src, own, {expr}, ^dst)"
+        "Marker" -> "ast_copy_marker(src, own, {expr}, ^dst)"
+        "TaskGroupArgs" -> "ast_copy_task_group_args(src, own, {expr}, ^dst)"
+        else -> {
+            if is_scalar(vt, scalars) { expr.copy() } else { "{expr}.move()" }
+        }
+    }
+}
+
+// Copy helper function name for a list element type that contains AST handles, else "".
+copy_elem_helper: fn(elem: String) -> String {
+    if elem == {
+        "ExprNode" -> "ast_copy_expr"
+        "StmtNode" -> "ast_copy_stmt"
+        "PatternNode" -> "ast_copy_pattern_over"
+        "StrPart" -> "ast_copy_str_part"
+        "ExprPair" -> "ast_copy_expr_pair"
+        "CallArg" -> "ast_copy_call_arg"
+        "ExprField" -> "ast_copy_expr_field"
+        "EnumLitArg" -> "ast_copy_enum_lit_arg"
+        "TupleField" -> "ast_copy_tuple_field"
+        "PipeStep" -> "ast_copy_pipe_step"
+        "SwitchArm" -> "ast_copy_switch_arm"
+        "ContextField" -> "ast_copy_context_field"
+        "PatSlot" -> "ast_copy_pat_slot"
+        "StructPatField" -> "ast_copy_struct_pat_field"
+        "MapPatEntry" -> "ast_copy_map_pat_entry"
+        else -> ""
+    }
+}
+
+// Equality helper function name for a list element type that contains AST handles, else "".
+equal_elem_helper: fn(elem: String) -> String {
+    if elem == {
+        "ExprNode" -> "ast_expr_equal"
+        "StmtNode" -> "ast_stmt_equal"
+        "PatternNode" -> "ast_pattern_equal"
+        "StrPart" -> "ast_equal_str_part"
+        "ExprPair" -> "ast_equal_expr_pair"
+        "CallArg" -> "ast_equal_call_arg"
+        "ExprField" -> "ast_equal_expr_field"
+        "EnumLitArg" -> "ast_equal_enum_lit_arg"
+        "TupleField" -> "ast_equal_tuple_field"
+        "PipeStep" -> "ast_equal_pipe_step"
+        "SwitchArm" -> "ast_equal_switch_arm"
+        "ContextField" -> "ast_equal_context_field"
+        "PatSlot" -> "ast_equal_pat_slot"
+        "StructPatField" -> "ast_equal_struct_pat_field"
+        "MapPatEntry" -> "ast_equal_map_pat_entry"
+        else -> ""
+    }
+}
+
+// Emit structural equality check lines for field `fname` of view type `vt`.
+emit_equal_field: fn(out: ^[String], vt: String, fname: String) {
+    if match_list_type(vt) == .Val(list) {
+        if list.optional {
+            out.push("            if !ast_equal_opt_stmt_list(t1, va.{fname}, t2, vb.{fname}) {LBRACE} return false {RBRACE}")
+            return
+        }
+        helper: equal_elem_helper(list.element)
+        if helper == "" {
+            out.push("            if va.{fname}.len() != vb.{fname}.len() {LBRACE} return false {RBRACE}")
+            out.push("            loop i in 0..<va.{fname}.len() {LBRACE} if va.{fname}[i] != vb.{fname}[i] {LBRACE} return false {RBRACE} {RBRACE}")
+            return
+        }
+        out.push("            if va.{fname}.len() != vb.{fname}.len() {LBRACE} return false {RBRACE}")
+        out.push("            loop i in 0..<va.{fname}.len() {LBRACE} if !{helper}(t1, va.{fname}[i], t2, vb.{fname}[i]) {LBRACE} return false {RBRACE} {RBRACE}")
+        return
+    }
+    check: if vt == {
+        "ExprNode" -> "ast_expr_equal(t1, va.{fname}, t2, vb.{fname})"
+        "ExprNode?" -> "ast_equal_opt_expr(t1, va.{fname}, t2, vb.{fname})"
+        "StmtNode" -> "ast_stmt_equal(t1, va.{fname}, t2, vb.{fname})"
+        "StmtNode?" -> "ast_equal_opt_stmt(t1, va.{fname}, t2, vb.{fname})"
+        "PatternNode" -> "ast_pattern_equal(t1, va.{fname}, t2, vb.{fname})"
+        "PatternNode?" -> "ast_equal_opt_pattern(t1, va.{fname}, t2, vb.{fname})"
+        "Call" -> "ast_equal_call(t1, va.{fname}, t2, vb.{fname})"
+        "TypedLitBody" -> "ast_equal_typed_lit_body(t1, va.{fname}, t2, vb.{fname})"
+        "OrFallback" -> "ast_equal_or_fallback(t1, va.{fname}, t2, vb.{fname})"
+        "Lambda" -> "ast_equal_lambda(t1, va.{fname}, t2, vb.{fname})"
+        "CtValue?" -> "ast_equal_opt_ct_value(t1, va.{fname}, t2, vb.{fname})"
+        "Binding" -> "ast_equal_binding(t1, va.{fname}, t2, vb.{fname})"
+        "ForKind" -> "ast_equal_for_kind(t1, va.{fname}, t2, vb.{fname})"
+        "Marker" -> "ast_equal_marker(t1, va.{fname}, t2, vb.{fname})"
+        "TaskGroupArgs" -> "ast_equal_task_group_args(t1, va.{fname}, t2, vb.{fname})"
+        else -> "va.{fname} == vb.{fname}"
+    }
+    out.push("            if !({check}) {LBRACE} return false {RBRACE}")
+}
+
+emit_builders: fn(out: ^[String], enums: [String:[VariantDef]], scalars: [String:Bool], functions: [String:Bool]) GenViewsError! {
+    out.push(BUILDERS_HEADER)
+    loop cat in CATEGORIES {
+        variants: enums[cat.key]
+        loop variant in variants {
+            ^params: [String]{"tables: ^ASTTables"}
+            ^pre: [String]{}
+            ^words: [String]{}
+            ^span_expr: "Span{LBRACE}start: 0, end: 0{RBRACE}"
+            ^id_expr: "AST_NODE_GENERATED"
+            if variant.has_fields {
+                ^fidx: 0
+                loop f in variant.fields {
+                    vt: view_type(f.ty)
+                    param: if functions.has_key(f.name) || f.name == "tables" { "{f.name}_value" } else { f.name.copy() }
+                    if {
+                        is_scalar(vt, scalars) -> params.push("{param}: {vt}")
+                        else -> params.push("{param}: ^^{vt}")
+                    }
+                    if cat.key == "expr" {
+                        prim: expr_primary_field(variant.name, f.name)
+                        if prim == "fact_id" {
+                            id_expr = param
+                            fidx += 1
+                            skip
+                        }
+                        if prim == "span" {
+                            span_expr = param
+                            fidx += 1
+                            skip
+                        }
+                        if variant.name == "Call" && f.name == "call" {
+                            pre.push("    node_span: {param}.name_span")
+                            span_expr = "node_span"
+                        }
+                        if variant.name == "Lambda" && f.name == "lambda" {
+                            pre.push("    node_span: {param}.span")
+                            span_expr = "node_span"
+                        }
+                    }
+                    encode_field(vt, param, fidx, ^pre, ^words)!
+                    fidx += 1
+                }
+            }
+            out.push("{builder_name(cat.key, variant.name)}: fn({params.join(", ")}) -> {cat.handle_type} {LBRACE}")
+            loop line in pre { out.push(line) }
+            ^word_vars: [String]{}
+            ^wi: 0
+            loop w in words {
+                out.push("    w{wi}: {w}")
+                word_vars.push("w{wi}")
+                wi += 1
+            }
+            ^a_expr: "U32{LBRACE}0{RBRACE}"
+            ^b_expr: "U32{LBRACE}0{RBRACE}"
+            if {
+                word_vars.len() == 0 -> {}
+                word_vars.len() == 1 -> {
+                    a_expr = "w0"
+                }
+                word_vars.len() == 2 -> {
+                    a_expr = "w0"
+                    b_expr = "w1"
+                }
+                else -> {
+                    out.push("    extra_base: U32{LBRACE}tables.extra.len(){RBRACE}")
+                    loop wv in word_vars { out.push("    tables.extra.push({wv})") }
+                    a_expr = "extra_base"
+                    b_expr = "U32{LBRACE}{word_vars.len()}{RBRACE}"
+                }
+            }
+            if cat.key == {
+                "expr" -> out.push("    ast_push_expr_row(^tables, ASTExprKind.{variant.name}, {span_expr}, {id_expr}, {a_expr}, {b_expr})")
+                "stmt" -> out.push("    ast_push_stmt_row(^tables, ASTStmtKind.{variant.name}, {a_expr}, {b_expr})")
+                else -> out.push("    ast_push_pattern_row(^tables, ASTPatternKind.{variant.name}, {a_expr}, {b_expr})")
+            }
+            out.push("}}")
+            out.push("")
+        }
+    }
+    loop cat in CATEGORIES {
+        out.push("ast_{cat.key}_count: fn(_tables: ASTTables, list: [{cat.handle_type}]) -> Int {LBRACE} list.len() {RBRACE}")
+        out.push("")
+        out.push("ast_{cat.key}_at: fn(_tables: ASTTables, list: [{cat.handle_type}], index: Int) -> {cat.handle_type} {LBRACE} list[index] {RBRACE}")
+        out.push("")
+    }
+    out.push("// An owned copy of a view's list, releasing the ASTTables borrow before mutating.")
+    out.push("ast_view_owned: fn<T>(list: View<T>) -> [T] {LBRACE} list.copy() {RBRACE}")
+    out.push("")
+    out.push("// An owned copy of a view's optional list, for a reader that keeps it.")
+    out.push("ast_list_owned: fn<T>(list: View<T>?) -> [T]? {LBRACE}")
+    out.push("    if list == .Val(items) {LBRACE} return Val(ast_view_owned(items)) {RBRACE}")
+    out.push("    None")
+    out.push("}}")
+    out.push("")
+    Ok()
+}
+
+emit_copies: fn(out: ^[String], enums: [String:[VariantDef]], scalars: [String:Bool]) {
+    out.push(COPY_HEADER)
+    loop cat in CATEGORIES {
+        variants: enums[cat.key]
+        fn_name: if cat.key == "pattern" { "ast_copy_pattern_over" } else { "ast_copy_{cat.key}" }
+        out.push("{fn_name}: fn(src: ASTTables, own: ASTTables, node: {cat.handle_type}, dst: ^ASTTables) -> {cat.handle_type} {LBRACE}")
+        out.push("    if ast_over_{cat.key}_kind(src, own, node) == {LBRACE}")
+        loop variant in variants {
+            reader: "ast_over_{cat.key}_{snake(variant.name)}"
+            builder: builder_name(cat.key, variant.name)
+            out.push("        .{variant.name} -> {LBRACE}")
+            out.push("            v: {reader}(src, own, node)")
+            ^args: [String]{"^dst"}
+            ^ci: 0
+            loop f in variant.fields {
+                vt: view_type(f.ty)
+                copied: copy_field_expr(vt, "v.{f.name}", scalars)
+                out.push("            c{ci}: {copied}")
+                args.push("c{ci}")
+                ci += 1
+            }
+            out.push("            {builder}({args.join(", ")})")
+            out.push("        {RBRACE}")
+        }
+        out.push("    {RBRACE}")
+        out.push("}}")
+        out.push("")
+    }
+    out.push("ast_copy_pattern: fn(src: ASTTables, node: PatternNode, dst: ^ASTTables) -> PatternNode {LBRACE}")
+    out.push("    ast_copy_pattern_over(src, src, node, ^dst)")
+    out.push("}}")
+    out.push("")
+}
+
+emit_equals: fn(out: ^[String], enums: [String:[VariantDef]]) {
+    out.push(EQUAL_HEADER)
+    loop cat in CATEGORIES {
+        variants: enums[cat.key]
+        out.push("ast_{cat.key}_equal: fn(t1: ASTTables, a: {cat.handle_type}, t2: ASTTables, b: {cat.handle_type}) -> Bool {LBRACE}")
+        out.push("    ka: ast_{cat.key}_kind(t1, a)")
+        out.push("    if ka != ast_{cat.key}_kind(t2, b) {LBRACE} return false {RBRACE}")
+        out.push("    if ka == {LBRACE}")
+        loop variant in variants {
+            reader: reader_name(cat.key, variant.name)
+            out.push("        .{variant.name} -> {LBRACE}")
+            out.push("            va: {reader}(t1, a)")
+            out.push("            vb: {reader}(t2, b)")
+            loop f in variant.fields {
+                // Ignore fact_id when comparing structural equality; compare all structural fields.
+                if cat.key == "expr" && f.name == "id" { skip }
+                vt: view_type(f.ty)
+                emit_equal_field(^out, vt, f.name)
+            }
+            out.push("            true")
+            out.push("        {RBRACE}")
+        }
+        out.push("    {RBRACE}")
+        out.push("}}")
+        out.push("")
+    }
+}
+
+emit_debug: fn(out: ^[String], enums: [String:[VariantDef]]) {
+    out.push("// Debug rendering of SoA AST nodes (used by formatter structure verification).")
+    out.push("")
+    loop cat in CATEGORIES {
+        variants: enums[cat.key]
+        out.push("ast_{cat.key}_debug: fn(t: ASTTables, node: {cat.handle_type}) -> String {LBRACE}")
+        out.push("    if ast_{cat.key}_kind(t, node) == {LBRACE}")
+        loop variant in variants {
+            reader: reader_name(cat.key, variant.name)
+            if !variant.has_fields {
+                out.push("        .{variant.name} -> \"{variant.name}\"")
+                skip
+            }
+            out.push("        .{variant.name} -> {LBRACE}")
+            out.push("            v: {reader}(t, node)")
+            ^parts: [String]{}
+            loop f in variant.fields {
+                vf: view_field(f.ty)
+                val_expr: if {
+                    vf.starts_with("View<") && vf.ends_with("?") -> "ast_list_owned(v.{f.name})"
+                    vf.starts_with("View<") -> "ast_view_owned(v.{f.name})"
+                    else -> "v.{f.name}"
+                }
+                parts.push("{f.name}: {LBRACE}{val_expr}:Debug{RBRACE}")
+            }
+            out.push("            \"{variant.name} {LBRACE}{LBRACE} {parts.join(", ")} {RBRACE}{RBRACE}\"")
+            out.push("        {RBRACE}")
+        }
+        out.push("    {RBRACE}")
+        out.push("}}")
+        out.push("")
+    }
+}
+
+emit_remap_names: fn(out: ^[String], enums: [String:[VariantDef]]) {
+    out.push("// In-place Name id remapping over flat SoA node columns (`expr_a/b`, `stmt_a/b`, `pattern_a/b`, `extra`).")
+    out.push("")
+    out.push("ast_tables_remap_node_names: fn(tables: ^ASTTables, base: Int, remap: [Name]) {LBRACE}")
+    out.push("    if remap.len() == 0 {LBRACE} return {RBRACE}")
+    loop cat in CATEGORIES {
+        variants: enums[cat.key]
+        out.push("    loop row in 0..<tables.{cat.key}_tag.len() {LBRACE}")
+        out.push("        if tables.{cat.key}_tag[row] == {LBRACE}")
+        ^no_name_variants: [String]{}
+        loop variant in variants {
+            ^total_words: 0
+            loop f in variant.fields {
+                if cat.key == "expr" && expr_primary_field(variant.name, f.name) != "" { skip }
+                total_words += field_word_count(view_type(f.ty))
+            }
+            ^stmts: [String]{}
+            ^cursor: 0
+            loop f in variant.fields {
+                vt: view_type(f.ty)
+                if cat.key == "expr" && expr_primary_field(variant.name, f.name) != "" { skip }
+                wcount: field_word_count(vt)
+                if vt == "Name" || vt == "Name?" {
+                    slot: if {
+                        total_words <= 2 && cursor == 0 -> "tables.{cat.key}_a[row]"
+                        total_words <= 2 && cursor == 1 -> "tables.{cat.key}_b[row]"
+                        else -> "tables.extra[slot_base + {cursor}]"
+                    }
+                    if vt == "Name" {
+                        stmts.push("                {slot} = ast_remap_name(Name{LBRACE}id: {slot}{RBRACE}, base, remap).id")
+                    } else {
+                        stmts.push("                if {slot} != 0 {LBRACE} {slot} = ast_remap_name(Name{LBRACE}id: {slot} - U32{LBRACE}1{RBRACE}{RBRACE}, base, remap).id + U32{LBRACE}1{RBRACE} {RBRACE}")
+                    }
+                }
+                cursor += wcount
+            }
+            if stmts.len() == 0 {
+                no_name_variants.push(".{variant.name}")
+            } else {
+                out.push("            .{variant.name} -> {LBRACE}")
+                if total_words > 2 {
+                    out.push("                slot_base: Int{LBRACE}tables.{cat.key}_a[row]{RBRACE}")
+                }
+                loop s in stmts { out.push(s) }
+                out.push("            {RBRACE}")
+            }
+        }
+        if no_name_variants.len() > 0 {
+            out.push("            {no_name_variants.join(" | ")} -> {LBRACE}{RBRACE}")
+        }
+        out.push("        {RBRACE}")
+        out.push("    {RBRACE}")
+    }
+    out.push("}}")
+    out.push("")
+}
+
+emit_codec_node_names: fn(out: ^[String], enums: [String:[VariantDef]]) {
+    out.push("// Collects and reapplies non-well-known inline Name words across SoA node columns for binary codec round-trips.")
+    out.push("")
+    out.push("ast_tables_collect_node_names: fn(source: ASTTables, out: ^[Name]) {LBRACE}")
+    loop cat in CATEGORIES {
+        variants: enums[cat.key]
+        out.push("    loop row in 0..<source.{cat.key}_tag.len() {LBRACE}")
+        out.push("        if source.{cat.key}_tag[row] == {LBRACE}")
+        ^no_name_variants: [String]{}
+        loop variant in variants {
+            ^total_words: 0
+            loop f in variant.fields {
+                if cat.key == "expr" && expr_primary_field(variant.name, f.name) != "" { skip }
+                total_words += field_word_count(view_type(f.ty))
+            }
+            ^stmts: [String]{}
+            ^cursor: 0
+            loop f in variant.fields {
+                vt: view_type(f.ty)
+                if cat.key == "expr" && expr_primary_field(variant.name, f.name) != "" { skip }
+                wcount: field_word_count(vt)
+                if vt == "Name" || vt == "Name?" {
+                    slot: if {
+                        total_words <= 2 && cursor == 0 -> "source.{cat.key}_a[row]"
+                        total_words <= 2 && cursor == 1 -> "source.{cat.key}_b[row]"
+                        else -> "source.extra[slot_base + {cursor}]"
+                    }
+                    if vt == "Name" {
+                        stmts.push("                if Int{LBRACE}{slot}{RBRACE} >= NAME_WELL_KNOWN_COUNT {LBRACE} out.push(Name{LBRACE}id: {slot}{RBRACE}) {RBRACE}")
+                    } else {
+                        stmts.push("                if {slot} != 0 && Int{LBRACE}{slot} - U32{LBRACE}1{RBRACE}{RBRACE} >= NAME_WELL_KNOWN_COUNT {LBRACE} out.push(Name{LBRACE}id: {slot} - U32{LBRACE}1{RBRACE}{RBRACE}) {RBRACE}")
+                    }
+                }
+                cursor += wcount
+            }
+            if stmts.len() == 0 {
+                no_name_variants.push(".{variant.name}")
+            } else {
+                out.push("            .{variant.name} -> {LBRACE}")
+                if total_words > 2 {
+                    out.push("                slot_base: Int{LBRACE}source.{cat.key}_a[row]{RBRACE}")
+                }
+                loop s in stmts { out.push(s) }
+                out.push("            {RBRACE}")
+            }
+        }
+        if no_name_variants.len() > 0 {
+            out.push("            {no_name_variants.join(" | ")} -> {LBRACE}{RBRACE}")
+        }
+        out.push("        {RBRACE}")
+        out.push("    {RBRACE}")
+    }
+    out.push("}}")
+    out.push("")
+    out.push("ast_tables_apply_node_names: fn(tables: ^ASTTables, names: [Name]) -> Bool {LBRACE}")
+    out.push("    ^k: 0")
+    loop cat in CATEGORIES {
+        variants: enums[cat.key]
+        out.push("    loop row in 0..<tables.{cat.key}_tag.len() {LBRACE}")
+        out.push("        if tables.{cat.key}_tag[row] == {LBRACE}")
+        ^no_name_variants: [String]{}
+        loop variant in variants {
+            ^total_words: 0
+            loop f in variant.fields {
+                if cat.key == "expr" && expr_primary_field(variant.name, f.name) != "" { skip }
+                total_words += field_word_count(view_type(f.ty))
+            }
+            ^stmts: [String]{}
+            ^cursor: 0
+            loop f in variant.fields {
+                vt: view_type(f.ty)
+                if cat.key == "expr" && expr_primary_field(variant.name, f.name) != "" { skip }
+                wcount: field_word_count(vt)
+                if vt == "Name" || vt == "Name?" {
+                    slot: if {
+                        total_words <= 2 && cursor == 0 -> "tables.{cat.key}_a[row]"
+                        total_words <= 2 && cursor == 1 -> "tables.{cat.key}_b[row]"
+                        else -> "tables.extra[slot_base + {cursor}]"
+                    }
+                    if vt == "Name" {
+                        stmts.push("                if Int{LBRACE}{slot}{RBRACE} >= NAME_WELL_KNOWN_COUNT {LBRACE} if k >= names.len() {LBRACE} return false {RBRACE}; {slot} = names[k].id; k += 1 {RBRACE}")
+                    } else {
+                        stmts.push("                if {slot} != 0 && Int{LBRACE}{slot} - U32{LBRACE}1{RBRACE}{RBRACE} >= NAME_WELL_KNOWN_COUNT {LBRACE} if k >= names.len() {LBRACE} return false {RBRACE}; {slot} = names[k].id + U32{LBRACE}1{RBRACE}; k += 1 {RBRACE}")
+                    }
+                }
+                cursor += wcount
+            }
+            if stmts.len() == 0 {
+                no_name_variants.push(".{variant.name}")
+            } else {
+                out.push("            .{variant.name} -> {LBRACE}")
+                if total_words > 2 {
+                    out.push("                slot_base: Int{LBRACE}tables.{cat.key}_a[row]{RBRACE}")
+                }
+                loop s in stmts { out.push(s) }
+                out.push("            {RBRACE}")
+            }
+        }
+        if no_name_variants.len() > 0 {
+            out.push("            {no_name_variants.join(" | ")} -> {LBRACE}{RBRACE}")
+        }
+        out.push("        {RBRACE}")
+        out.push("    {RBRACE}")
+    }
+    out.push("    k == names.len()")
+    out.push("}}")
+    out.push("")
+}
+
+render_views: fn() -[FS]> String GenViewsError! {
+    enums: ast_enums()!
+    scalars: scalar_types()!
+    functions: foundation_functions()!
+    ^out: [String]{HEADER, MISMATCH}
+    loop cat in CATEGORIES {
+        variants: enums[cat.key]
+        loop variant in variants {
+            if !variant.has_fields { skip }
+            view: view_name(cat.enum_name, variant.name)
+            out.push("{view}: struct {LBRACE}")
+            ^holds_view: false
+            loop f in variant.fields {
+                vf: view_field(f.ty)
+                if vf.starts_with("View<") { holds_view = true }
+                out.push("    {f.name}: {vf},")
+            }
+            out.push("}}")
+            out.push("")
+            // Compute total payload words for this variant.
+            ^total_words: 0
+            loop f in variant.fields {
+                if cat.key == "expr" && expr_primary_field(variant.name, f.name) != "" { skip }
+                total_words += field_word_count(view_type(f.ty))
+            }
+            holds: if holds_view { " from tables" } else { "" }
+            reader: reader_name(cat.key, variant.name)
+            out.push("{reader}: fn(tables: ASTTables, node: {cat.handle_type}) -> {view}{holds} {LBRACE}")
+            out.push("    row: Int{LBRACE}node.id - tables.{cat.key}_base{RBRACE}")
+            out.push("    if tables.{cat.key}_tag[row] != .{variant.name} {LBRACE} ast_view_kind_mismatch(\"{reader}\", \"{variant.name}\") {RBRACE}")
+            if {
+                total_words == 0 -> {}
+                total_words == 1 -> {
+                    out.push("    w0: tables.{cat.key}_a[row]")
+                }
+                total_words == 2 -> {
+                    out.push("    w0: tables.{cat.key}_a[row]")
+                    out.push("    w1: tables.{cat.key}_b[row]")
+                }
+                else -> {
+                    out.push("    base: Int{LBRACE}tables.{cat.key}_a[row]{RBRACE}")
+                }
+            }
+            ^inits: [String]{}
+            ^cursor: 0
+            loop f in variant.fields {
+                vt: view_type(f.ty)
+                if cat.key == "expr" {
+                    prim: expr_primary_field(variant.name, f.name)
+                    if prim == "fact_id" {
+                        inits.push("{f.name}: tables.expr_fact_id[row]")
+                        skip
+                    }
+                    if prim == "span" {
+                        inits.push("{f.name}: Span{LBRACE}start: Int{LBRACE}tables.expr_span_start[row]{RBRACE}, end: Int{LBRACE}tables.expr_span_end[row]{RBRACE}{RBRACE}")
+                        skip
+                    }
+                }
+                wcount: field_word_count(vt)
+                w0: if total_words <= 2 { "w{cursor}" } else { "tables.extra[base + {cursor}]" }
+                w1: if wcount == 2 {
+                    if total_words <= 2 { "w{cursor + 1}" } else { "tables.extra[base + {cursor + 1}]" }
+                } else {
+                    ""
+                }
+                dec: decode_field(vt, w0, w1)!
+                inits.push("{f.name}: {dec}")
+                cursor += wcount
+            }
+            out.push("    {view}{LBRACE}{inits.join(", ")}{RBRACE}")
+            out.push("}}")
+            out.push("")
+        }
+    }
+    emit_builders(^out, enums, scalars, functions)!
+    emit_copies(^out, enums, scalars)
+    emit_equals(^out, enums)
+    emit_debug(^out, enums)
+    emit_remap_names(^out, enums)
+    emit_codec_node_names(^out, enums)
+    copy_helpers: files.read("Tools/Agent/ASTCopyHelpers.jet") !! return Err(views_fail("cannot read Tools/Agent/ASTCopyHelpers.jet: {err:Debug}"))
+    out.push(copy_helpers)
+    ^text: out.join("\n")
+    loop text.ends_with("\n") { text = text.removesuffix("\n") }
+    Ok("{text}\n")
+}
+
+gen_views_main: fn(args: [String]) -[FS]> String GenViewsError! {
+    ^check: false
+    loop arg in args {
+        if arg == {
+            "--check" -> check = true
+            else -> return Err(views_fail(USAGE))
+        }
+    }
+    generated: render_views()!
+    if check {
+        current: files.read(VIEWS_PATH) !! return Err(views_fail("cannot read {VIEWS_PATH}: {err:Debug}"))
+        if current != generated {
+            return Err(views_fail("{VIEWS_PATH} is out of date; run `jet Tools/Agent/GenViews.jet`"))
+        }
+        return Ok("ast views check passed ({VIEWS_PATH})")
+    }
+    files.write(VIEWS_PATH, generated) !! return Err(views_fail("cannot write {VIEWS_PATH}: {err:Debug}"))
+    Ok(VIEWS_PATH)
+}
+
+run: fn() { print(gen_views_main(process.args()) !! process.fail(1, err.message)) }
+
+#Test("snake, view_type, split_top, strip_default and list matching") {
+    assert_eq(snake("StrMatchLit"), "str_match_lit")
+    assert_eq(snake("Binary"), "binary")
+    assert_eq(view_type("Expr"), "ExprNode")
+    assert_eq(view_type("[Stmt]?"), "[StmtNode]?")
+    assert_eq(view_type("Expr.Kind"), "Expr.Kind")
+    assert_eq(view_type("ExprNode"), "ExprNode")
+    assert_eq(view_type("Pair<String, Pattern>"), "Pair<String, PatternNode>")
+    assert_eq(strip_default("CallMark?{{None}}"), "CallMark?")
+    assert_eq(strip_default("[Expr]"), "[Expr]")
+    parts: split_top("a: Int, b: [String:Int], c: CallMark?{{None}}")
+    assert_eq(parts.len(), 3)
+    assert_eq(parts[0], "a: Int")
+    assert_eq(parts[1], "b: [String:Int]")
+    assert_eq(parts[2], "c: CallMark?{{None}}")
+    assert_eq(view_field("[Stmt]"), "View<StmtNode>")
+    assert_eq(view_field("[CallArg]?"), "View<CallArg>?")
+    assert_eq(view_field("[String:Int]"), "[String:Int]")
+    assert_eq(field_word_count("Name"), 1)
+    assert_eq(field_word_count("Name?"), 1)
+    assert_eq(field_word_count("String"), 1)
+    assert_eq(field_word_count("Span"), 2)
+    assert_eq(field_word_count("[StmtNode]?"), 2)
+}
+
+#Test("Views.jet matches generator output") {
+    passed: gen_views_main([String]{"--check"}) !! panic(err.message)
+    assert(passed.contains(VIEWS_PATH))
+}

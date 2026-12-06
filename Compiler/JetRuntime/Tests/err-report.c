@@ -5,45 +5,50 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef intptr_t W;
 typedef struct { char *data; W length, capacity, cache; } Text;
 typedef struct { W length, capacity; void *data; } List;
-typedef struct { Text *text, *file; W line; } Context;
-typedef struct { Text *source, *target; } Conversion;
-typedef struct { Text *name, *value; } Field;
-typedef struct { Text *variant; List fields; W has_span, start, end; } Details;
-typedef struct Err { Text *message, *code; struct Err *cause; Text *identity; List context, conversions; Details *details; W *payload; } Err;
-_Static_assert(sizeof(Text)==32 && sizeof(Err)==96 && sizeof(Details)==56 && sizeof(Context)==24 && sizeof(Conversion)==16 && sizeof(Field)==16,"canonical native error ABI");
-typedef struct { Text *function, *file; W line, column; Text *note; W count; Text *source; } Hop;
+// Every Err text is a String value in place; a `String?` is a presence word
+// before its value.
+typedef struct { JetString text, file; W line; } Context;
+typedef struct { JetString source, target; } Conversion;
+typedef struct { JetString name, value; } Field;
+typedef struct { JetString variant; List fields; W has_span, start, end; } Details;
+typedef struct Err { JetString message; W has_code; JetString code; struct Err *cause; W has_identity; JetString identity; List context, conversions; Details *details; W *payload; } Err;
+_Static_assert(sizeof(Text)==32 && sizeof(Err)==160 && sizeof(Details)==72 && sizeof(Context)==56 && sizeof(Conversion)==48 && sizeof(Field)==48,"canonical native error ABI");
+// A hop's four texts are String values in place, then its words.
+typedef struct { JetString function, file, note, source; W line, column, count; } Hop;
 typedef struct { Hop *origin; List hops; } Journey;
-_Static_assert(sizeof(Hop)==56 && sizeof(Journey)==32,"canonical native Journey ABI");
+_Static_assert(sizeof(Hop)==120 && sizeof(Journey)==32,"canonical native Journey ABI");
 extern Text *jet_journey_render_styled(Journey *,bool,W);
 extern Journey *jet_rt_native_journey_new(void);
 extern Journey *jet_rt_native_journey_clone(Journey *);
 extern void jet_rt_native_journey_drop(Journey *);
 extern void jet_rt_native_journey_reset(Journey *);
-extern void jet_rt_native_journey_origin(Journey *,Text *,W,W,Text *,Text *);
-extern void jet_rt_native_journey_frame(Journey *,Text *,W,W,Text *,Text *,Text *);
+extern void jet_rt_native_journey_origin(Journey *,JetString *,W,W,JetString *,JetString *);
+extern void jet_rt_native_journey_frame(Journey *,JetString *,W,W,JetString *,JetString *,JetString *);
 extern Journey *jet_rt_native_journey_take(Journey **);
 extern void jet_rt_native_journey_adopt(Journey *,Journey *);
 extern W jet_rt_journey_destructor(W,Journey *);
-extern Err *jet_rt_native_err_context_frame(Err *,Journey *,Text *,W,W,Text *,Text *,Text *);
+extern Err *jet_rt_native_err_context_frame(Err *,Journey *,JetString *,W,W,JetString *,JetString *,JetString *);
 extern void *jet_rt_alloc(W,W);
 extern void jet_rt_free(void *,W,W);
 extern Text *jet_rt_string_from_static(const char *,W);
 extern void jet_rt_string_drop(Text *);
-extern Err *jet_rt_record_new_jet_err(Text *,Text **,Err *);
-extern Err *jet_err_from_message(Text *);
+extern void jet_rt_string_from_static_into(JetString *,const void *,int64_t);
+extern Err *jet_rt_record_new_jet_err(JetString *,Text **,Err *);
+extern Err *jet_err_from_message(JetString *);
 extern Err *jet_rt_handle_clone_jet_err(Err *);
 extern void jet_rt_handle_drop_jet_err(Err *);
 extern bool jet_rt_handle_eq_jet_err(Err *,Err *);
-extern Text *jet_rt_record_get_jet_err_message(Err *);
-extern W jet_rt_record_get_jet_err_code(Err *,Text **);
+JET_STRING_INTO(jet_rt_record_get_jet_err_message,Err *)
+extern W jet_rt_record_get_jet_err_code_into(JetString *,Err *);
 extern W jet_rt_record_get_jet_err_cause(Err *,Err **);
-extern Text *jet_rt_handle_display_jet_err(Err *);
-extern Text *jet_rt_handle_show_jet_err(Err *);
-extern Text *jet_rt_handle_debug_jet_err(Err *);
-extern Err *jet_err_apply_conversion(Err *,Text *,Text *,W *);
+JET_STRING_INTO(jet_rt_handle_display_jet_err,Err *)
+JET_STRING_INTO(jet_rt_handle_show_jet_err,Err *)
+JET_STRING_INTO(jet_rt_handle_debug_jet_err,Err *)
+extern Err *jet_err_apply_conversion(Err *,JetString *,JetString *,W *);
 extern Text *jet_render_err(Err *);
 extern Text *jet_error_report_json(Err *,void *);
 extern void jet_rt_program_allocator_configure(W,W);
@@ -56,13 +61,22 @@ static void equal(Text *value,const char *expected) {
     assert(!memcmp(value->data,expected,(size_t)value->length));
     jet_rt_string_drop(value);
 }
-static Text borrowed(char *value) { return (Text){value,(W)strlen(value),0,0}; }
+// A rendering is a String value the caller owns.
+static void equal_value(JetString value,const char *expected) {
+    assert(jet_string_len(&value)==(int64_t)strlen(expected));
+    assert(!memcmp(jet_string_data(&value),expected,strlen(expected)));
+    jet_rt_string_drop((Text *)(void *)&value);
+}
+static void same(const JetString *value,const char *expected) {
+    assert(jet_string_len(value)==(int64_t)strlen(expected));
+    assert(!memcmp(jet_string_data(value),expected,strlen(expected)));
+}
 static void journey_goldens(void) {
     // Literal bytes; no regenerated approximation.
-    Text file=borrowed("Examples/ErrorsAndEffects/Errors/ErrorContext.jet");
-    Text empty=borrowed(""), a=borrowed("read_raw"), b=borrowed("parse_config"), c=borrowed("load_config"), d=borrowed("run");
-    Text n1=borrowed("reading raw config"), n2=borrowed("loading config app.toml");
-    Hop origin={&a,&file,4,1,&empty,1,&empty}, first={&b,&file,7,1,&n1,1,&empty}, second={&c,&file,12,1,&n2,1,&empty}, third={&d,&file,16,1,&empty,1,&empty};
+    JetString file=jet_string_static("Examples/ErrorsAndEffects/Errors/ErrorContext.jet");
+    JetString empty=jet_string_static(""), a=jet_string_static("read_raw"), b=jet_string_static("parse_config"), c=jet_string_static("load_config"), d=jet_string_static("run");
+    JetString n1=jet_string_static("reading raw config"), n2=jet_string_static("loading config app.toml");
+    Hop origin={a,file,empty,empty,4,1,1}, first={b,file,n1,empty,7,1,1}, second={c,file,n2,empty,12,1,1}, third={d,file,empty,empty,16,1,1};
     Hop *hops[]={&first,&second,&third}; Journey journey={&origin,{3,3,hops}};
     const char *plain=
         "  failed here: read_raw (Examples/ErrorsAndEffects/Errors/ErrorContext.jet:4)\n"
@@ -98,16 +112,15 @@ static void journey_goldens(void) {
         assert(count>0 && (size_t)count<sizeof expected-used); used+=(size_t)count; start=end+1;
     }
     equal(colored,expected);
-    file=borrowed("a.jet"); a=borrowed("g"); b=borrowed("f"); n1=borrowed("a very long note");
-    origin=(Hop){&a,&file,1,1,&empty,1,&empty}; first=(Hop){&b,&file,2,1,&n1,1,&empty}; journey.hops.length=1;
+    file=jet_string_static("a.jet"); a=jet_string_static("g"); b=jet_string_static("f"); n1=jet_string_static("a very long note");
+    origin=(Hop){a,file,empty,empty,1,1,1}; first=(Hop){b,file,n1,empty,2,1,1}; journey.hops.length=1;
     equal(jet_journey_render_styled(&journey,false,30),
         "  failed here: g (a.jet:1)\n Trail (1 call):\n  1. f (a.jet:2) — a very lon…\n");
-    first.count=4; n1=empty;
+    first.count=4; first.note=empty;
     equal(jet_journey_render_styled(&journey,false,0),
         "  failed here: g (a.jet:1)\n Trail (4 calls passed it up, origin first):\n  1. f (a.jet:2) ×4\n");
     // #6014: each hop's trimmed source line under its header, cut to width.
-    Text s0=borrowed("return Err(\"empty\")"), s1=borrowed("n :: g()");
-    origin.source=&s0; first.source=&s1; first.count=1;
+    origin.source=jet_string_static("return Err(\"empty\")"); first.source=jet_string_static("n :: g()"); first.count=1;
     equal(jet_journey_render_styled(&journey,false,0),
         "  failed here: g (a.jet:1)\n      return Err(\"empty\")\n Trail (1 call passed it up, origin first):\n  1. f (a.jet:2)\n      n :: g()\n");
     equal(jet_journey_render_styled(&journey,false,20),
@@ -118,41 +131,46 @@ static void journey_ownership(void) {
     Journey *value=jet_rt_native_journey_new();
     Text *file=text("a.jet"), *function=text("g"), *next=text("f"), *note=text("first"), *ignored=text("ignored"), *source=text("n :: g()");
     // A first call failure becomes origin; an explicit new origin resets it.
-    jet_rt_native_journey_frame(value,file,1,7,function,source,note);
+    jet_rt_native_journey_frame(value,JET_STRING_ARG(file),1,7,JET_STRING_ARG(function),JET_STRING_ARG(source),JET_STRING_ARG(note));
     assert(value->origin && value->origin->column==7 && !value->hops.length);
-    jet_rt_native_journey_origin(value,file,1,8,function,source);
-    assert(!value->origin->note->length && value->origin->column==8);
-    jet_rt_native_journey_frame(value,file,2,9,next,source,note);
-    jet_rt_native_journey_frame(value,file,2,99,next,source,ignored);
+    jet_rt_native_journey_origin(value,JET_STRING_ARG(file),1,8,JET_STRING_ARG(function),JET_STRING_ARG(source));
+    assert(!jet_string_len(&value->origin->note) && value->origin->column==8);
+    jet_rt_native_journey_frame(value,JET_STRING_ARG(file),2,9,JET_STRING_ARG(next),JET_STRING_ARG(source),JET_STRING_ARG(note));
+    jet_rt_native_journey_frame(value,JET_STRING_ARG(file),2,99,JET_STRING_ARG(next),JET_STRING_ARG(source),JET_STRING_ARG(ignored));
     assert(value->hops.length==1);
     Hop *held=((Hop **)value->hops.data)[0];
-    assert(held->source->length==8 && !memcmp(held->source->data,"n :: g()",8));
-    assert(held->count==2 && held->column==9 && held->note->length==5 && !memcmp(held->note->data,"first",5));
+    assert(jet_string_len(&held->source)==8 && !memcmp(jet_string_data(&held->source),"n :: g()",8));
+    assert(held->count==2 && held->column==9 && jet_string_len(&held->note)==5 && !memcmp(jet_string_data(&held->note),"first",5));
     Journey *clone=jet_rt_native_journey_clone(value);
     assert(clone!=value && clone->origin!=value->origin && clone->hops.data!=value->hops.data);
-    assert(((Hop **)clone->hops.data)[0]!=held && ((Hop **)clone->hops.data)[0]->count==2 && ((Hop **)clone->hops.data)[0]->source->length==8);
+    assert(((Hop **)clone->hops.data)[0]!=held && ((Hop **)clone->hops.data)[0]->count==2 && jet_string_len(&((Hop **)clone->hops.data)[0]->source)==8);
     jet_rt_native_journey_drop(value);
     equal(jet_journey_render_styled(clone,false,0),
         "  failed here: g (a.jet:1)\n      n :: g()\n Trail (2 calls passed it up, origin first):\n  1. f (a.jet:2) ×2 — first\n      n :: g()\n");
     Journey *carried=jet_rt_native_journey_new();
     // A carried origin replaces an old handled failure; all source children
     // move, not clone. The native caller drops neither carried nor its hops.
-    jet_rt_native_journey_origin(carried,file,10,1,function,source);
-    jet_rt_native_journey_frame(carried,file,11,1,next,source,note);
+    jet_rt_native_journey_origin(carried,JET_STRING_ARG(file),10,1,JET_STRING_ARG(function),JET_STRING_ARG(source));
+    jet_rt_native_journey_frame(carried,JET_STRING_ARG(file),11,1,JET_STRING_ARG(next),JET_STRING_ARG(source),JET_STRING_ARG(note));
     Hop *moved_origin=carried->origin;
     jet_rt_native_journey_adopt(clone,carried);
     assert(clone->origin==moved_origin && clone->hops.length==1);
     carried=jet_rt_native_journey_new(); // No origin: incoming same-site collapse
+    // Owned texts the adopt drops with the collapsed hop.
     Hop *transferred=jet_rt_alloc(sizeof(*transferred),8);
-    *transferred=(Hop){text("f"),text("a.jet"),11,99,text("discarded"),3,text("")};
+    jet_rt_string_from_static_into(&transferred->function,"f",1);
+    jet_rt_string_from_static_into(&transferred->file,"a.jet",5);
+    jet_rt_string_from_static_into(&transferred->note,"discarded by the collapse",25);
+    jet_rt_string_from_static_into(&transferred->source,"",0);
+    transferred->line=11; transferred->column=99; transferred->count=3;
     Hop **column=jet_rt_alloc(sizeof(*column),8); *column=transferred;
     carried->hops=(List){1,1,column};
     jet_rt_native_journey_adopt(clone,carried);
     assert(((Hop **)clone->hops.data)[0]->count==4);
     equal(jet_journey_render_styled(clone,false,0),
         "  failed here: g (a.jet:10)\n      n :: g()\n Trail (4 calls passed it up, origin first):\n  1. f (a.jet:11) ×4 — first\n      n :: g()\n");
-    Text *message=text("error"); Err *error=jet_err_from_message(message); jet_rt_string_drop(message);
-    Err *context=jet_rt_native_err_context_frame(error,clone,file,12,3,next,source,note);
+    Text *message=text("error"); Err *error=jet_err_from_message(JET_STRING_ARG(message)); jet_rt_string_drop(message);
+    Err *context=jet_rt_native_err_context_frame(error,clone,JET_STRING_ARG(file),12,3,JET_STRING_ARG(next),JET_STRING_ARG(source),JET_STRING_ARG(note));
     assert(!error->context.length && context->context.length==1);
     jet_rt_handle_drop_jet_err(error);
     jet_rt_native_journey_reset(clone);
@@ -177,14 +195,14 @@ static W *payload_node(W value) {
 }
 static void payload_sharing(void) {
     Text *message=text("typed"), *source=text("Source"), *target=text("Err");
-    Err *error=jet_err_from_message(message);
+    Err *error=jet_err_from_message(JET_STRING_ARG(message));
     W *node=payload_node(42);
-    Err *typed=jet_err_apply_conversion(error,source,target,node);
+    Err *typed=jet_err_apply_conversion(error,JET_STRING_ARG(source),JET_STRING_ARG(target),node);
     assert(!error->payload && typed->payload==node && node[0]==1);
     jet_rt_handle_drop_jet_err(error);
     Err *shared=jet_rt_handle_clone_jet_err(typed);
     assert(shared->payload==node && node[0]==2);
-    Err *again=jet_err_apply_conversion(typed,source,target,payload_node(9));
+    Err *again=jet_err_apply_conversion(typed,JET_STRING_ARG(source),JET_STRING_ARG(target),payload_node(9));
     assert(again->payload==node && node[0]==3 && payload_releases==1);
     jet_rt_handle_drop_jet_err(typed);
     jet_rt_handle_drop_jet_err(shared);
@@ -202,63 +220,64 @@ int main(void) {
     journey_ownership();
     payload_sharing();
     Text *message=text("outer"), *code=text("E42"), *cause_message=text("inner");
-    Err *cause=jet_err_from_message(cause_message);
+    Err *cause=jet_err_from_message(JET_STRING_ARG(cause_message));
     jet_rt_string_drop(cause_message);
-    // cause TAKEN; message and code are borrowed and shared by one more owner.
+    // cause TAKEN; message and code are borrowed and cloned into the record's
+    // own String values: short texts copy inline and share no owner.
     assert(owners(message)==1 && owners(code)==1);
-    Err *value=jet_rt_record_new_jet_err(message,&code,cause);
-    assert(value->cause==cause && value->message==message && value->code==code && owners(message)==2 && owners(code)==2);
+    Err *value=jet_rt_record_new_jet_err(JET_STRING_ARG(message),&code,cause);
+    assert(value->cause==cause && value->has_code==1 && jet_string_is_inline(&value->message) && jet_string_is_inline(&value->code) && owners(message)==1 && owners(code)==1);
+    same(&value->message,"outer"); same(&value->code,"E42");
     jet_rt_string_drop(message); jet_rt_string_drop(code);
     Text *source=text("Source"), *target=text("Target");
-    Err *converted=jet_err_apply_conversion(value,source,target,NULL);
+    Err *converted=jet_err_apply_conversion(value,JET_STRING_ARG(source),JET_STRING_ARG(target),NULL);
     jet_rt_string_drop(source); jet_rt_string_drop(target); jet_rt_handle_drop_jet_err(value);
     Context *context=jet_rt_alloc(sizeof(*context),8);
-    *context=(Context){text("note\n\t\"\\\177\302\200"),text("main.jet"),7};
+    *context=(Context){jet_string_static("note\n\t\"\\\177\302\200"),jet_string_static("main.jet"),7};
     converted->context=(List){1,1,context};
     Details *details=jet_rt_alloc(sizeof(*details),8);
     Field *field=jet_rt_alloc(sizeof(*field),8);
-    *field=(Field){text("n"),text("[1,{\"x\":true}]")};
-    *details=(Details){text("Variant"),{1,1,field},1,10,20};
+    *field=(Field){jet_string_static("n"),jet_string_static("[1,{\"x\":true}]")};
+    *details=(Details){jet_string_static("Variant"),{1,1,field},1,10,20};
     converted->details=details;
-    // A clone is a fresh record over fresh rows; its texts are shared owners.
-    // The identity is also the conversion row's source, so the clone adds two.
-    W identity_owners=owners(converted->identity);
+    // A clone is a fresh record over fresh rows holding its own String values.
     Err *clone=jet_rt_handle_clone_jet_err(converted);
-    assert(clone!=converted && clone->cause!=converted->cause && clone->identity==converted->identity && owners(clone->identity)==identity_owners+2);
+    assert(clone!=converted && clone->cause!=converted->cause && clone->has_identity==1 && !memcmp(&clone->identity,&converted->identity,sizeof(JetString)));
+    same(&clone->identity,"Source");
     assert(clone->context.data!=converted->context.data && clone->conversions.data!=converted->conversions.data);
     assert(clone->details!=details && clone->details->fields.data!=details->fields.data);
     assert(jet_rt_handle_eq_jet_err(converted,clone));
     jet_rt_handle_drop_jet_err(converted);
-    equal(jet_rt_record_get_jet_err_message(clone),"outer");
-    Text *projection=NULL; assert(jet_rt_record_get_jet_err_code(clone,&projection)==1); equal(projection,"E42");
+    equal_value(jet_rt_record_get_jet_err_message(clone),"outer");
+    JetString projection; assert(jet_rt_record_get_jet_err_code_into(&projection,clone)==1); equal_value(projection,"E42");
     Err *projected_cause=NULL; assert(jet_rt_record_get_jet_err_cause(clone,&projected_cause)==1);
-    assert(projected_cause!=clone->cause); equal(jet_rt_record_get_jet_err_message(projected_cause),"inner");
+    assert(projected_cause!=clone->cause); equal_value(jet_rt_record_get_jet_err_message(projected_cause),"inner");
     jet_rt_handle_drop_jet_err(projected_cause);
-    equal(jet_rt_handle_display_jet_err(clone),"outer");
-    equal(jet_rt_handle_show_jet_err(clone),"outer");
-    equal(jet_rt_handle_debug_jet_err(clone),"outer");
+    equal_value(jet_rt_handle_display_jet_err(clone),"outer");
+    equal_value(jet_rt_handle_show_jet_err(clone),"outer");
+    equal_value(jet_rt_handle_debug_jet_err(clone),"outer");
     equal(jet_render_err(clone),"Error: E42: outer (type: Source)\n  cause: inner\n  context (main.jet:7): note\n\t\"\\\177\302\200\n  conversion: Source -> Target");
     equal(jet_error_report_json(clone,NULL),"{\"schema\":\"jet.err/v1\",\"message\":\"outer\",\"code\":\"E42\",\"cause\":{\"schema\":\"jet.err/v1\",\"message\":\"inner\",\"code\":null,\"cause\":null},\"typed_identity\":\"Source\",\"context_frames\":[{\"text\":\"note\\n\\t\\\"\\\\\\u007f\\u0080\",\"file\":\"main.jet\",\"line\":7}],\"conversion_history\":[{\"source\":\"Source\",\"target\":\"Target\"}],\"details\":{\"variant\":\"Variant\",\"fields\":{\"n\":[1,{\"x\":true}]},\"source_span\":{\"start\":10,\"end\":20}}}");
     W getter_live=jet_rt_program_allocator_fact(2);
     for (unsigned i=0;i<1000;i++) {
-        Text *m=jet_rt_record_get_jet_err_message(clone), *c=NULL;
+        JetString m=jet_rt_record_get_jet_err_message(clone), c;
         Err *cause_copy=NULL;
-        assert(jet_rt_record_get_jet_err_code(clone,&c)==1);
+        assert(jet_rt_record_get_jet_err_code_into(&c,clone)==1);
         assert(jet_rt_record_get_jet_err_cause(clone,&cause_copy)==1);
-        jet_rt_string_drop(m); jet_rt_string_drop(c);
+        jet_rt_string_drop((Text *)(void *)&m); jet_rt_string_drop((Text *)(void *)&c);
         jet_rt_handle_drop_jet_err(cause_copy);
         assert(jet_rt_program_allocator_fact(2)==getter_live);
     }
     jet_rt_handle_drop_jet_err(clone);
     // Empty code differs from None in projections; a report heading names no
     // empty code, so it renders as None does. Absent projections never initialize slots.
-    message=text(""); code=text(""); value=jet_rt_record_new_jet_err(message,&code,NULL);
+    message=text(""); code=text(""); value=jet_rt_record_new_jet_err(JET_STRING_ARG(message),&code,NULL);
     jet_rt_string_drop(message); jet_rt_string_drop(code);
     equal(jet_render_err(value),"Error: ");
     projected_cause=NULL; assert(!jet_rt_record_get_jet_err_cause(value,&projected_cause) && !projected_cause);
     jet_rt_handle_drop_jet_err(value);
     assert(jet_rt_program_allocator_fact(2)==0); // LIVE BYTES, not allocation history
     jet_rt_program_allocator_restore(mode,cap);
-    puts("Err96: taken cause, deep clone/projection/metadata, shared payload node, root+wire bytes, ledger zero");
+    puts("Err: taken cause, deep clone/projection/metadata, shared payload node, root+wire bytes, ledger zero");
     return 0;
 }

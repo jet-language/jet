@@ -11,32 +11,32 @@ text: fn(row: [U8]) -> String {
     ^out: ""
     loop byte in row {
         n: Int{byte}
-        out = if n >= 32 && n < 127 -> "{out}{String.from_bytes([U8]{byte}) ?? "?"}" else -> "{out}\\x{n}"
+        out = if n >= 32 && n < 127 { "{out}{String.from_bytes([U8]{byte}) !! "?"}" } else { "{out}\\x{n}" }
     }
     out
 }
 
 show: fn(rows: [[U8]]) -> String {
     ^out: ""
-    loop row in rows -> out = "{out}[{text(row)}]"
+    loop row in rows { out = "{out}[{text(row)}]" }
     out
 }
 
-serve: fn(listener: TCPListener, response: [U8], hold: Bool) -[Net, Time.Wait]> String Never! {
-    ^stream: net.tcp_accept(listener) ?? return "accept failed"
+serve: fn(listener: TCPListener, response: [U8], hold: Bool) -[Net, Time.Wait]> String {
+    stream: net.tcp_accept(listener) !! return "accept failed"
     ^request: [U8]{}
     loop {
-        chunk: stream.read_bytes(4096, deadline: 10s) ?? return "read failed"
-        if chunk.len() == 0 -> break
-        loop byte in chunk -> request.push(byte)
+        chunk: stream.read_bytes(4096, deadline: 10s) !! return "read failed"
+        if chunk.len() == 0 { break }
+        loop byte in chunk { request.push(byte) }
         n: request.len()
-        if !hold && n >= 4 && request[n - 4] == (U8{13}) && request[n - 3] == (U8{10}) && request[n - 2] == (U8{13}) && request[n - 1] == (U8{10}) -> break
+        if !hold && n >= 4 && request[n - 4] == (U8{13}) && request[n - 3] == (U8{10}) && request[n - 2] == (U8{13}) && request[n - 1] == (U8{10}) { break }
     }
     ^at: 0
     loop at < response.len() {
         ^rest: [U8]{}
-        loop index in at..<response.len() -> rest.push(response[index])
-        sent: stream.write_some(rest, deadline: 10s) ?? return "write failed"
+        loop index in at..<response.len() { rest.push(response[index]) }
+        sent: stream.write_some(rest, deadline: 10s) !! return "write failed"
         at += sent
     }
     close(stream)
@@ -44,15 +44,15 @@ serve: fn(listener: TCPListener, response: [U8], hold: Bool) -[Net, Time.Wait]> 
 }
 
 exchange: fn(name: String, response: [U8], limit: Int, timeout_ms: Int, hold: Bool) {
-    listener: net.tcp_listen("127.0.0.1:0") ?? panic("listen")
-    port: net.socket_port(net.listener_local_socket_addr(listener) ?? panic("address"))
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
+    port: net.socket_port(net.listener_local_socket_addr(listener) !! panic("address"))
     peer: task { serve(listener, response, hold) }
     if client.jet_http_build_get("fixture.test", "fixture.test:8080", "/pkg/a.tar?v=1", false, [[U8]]{[U8]{127, 0, 0, 1}}, port, timeout_ms, limit) == {
         .Ok(rows) -> print("{name}: {rows.len()} {show(rows)}")
         .Err(error) -> print("{name}: error {error}")
     }
-    request: peer.join() ?? panic("peer task failed")
-    if name == "redirect" -> print("request: {request}")
+    request: peer.join() !! panic("peer task failed")
+    if name == "redirect" { print("request: {request}") }
 }
 
 answer: fn(name: String, response: String, limit: Int) { exchange(name, response.bytes(), limit, 5000, false) }
@@ -74,18 +74,18 @@ run: fn() {
     ^chunked: "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, Chunked\r\n\r\n2\r\n".bytes()
     chunked.push(U8{255})
     chunked.push(U8{0})
-    loop byte in "\r\n3;extension=x\r\nabc\r\n0\r\n\r\n".bytes() -> chunked.push(byte)
+    loop byte in "\r\n3;extension=x\r\nabc\r\n0\r\n\r\n".bytes() { chunked.push(byte) }
     exchange("chunked", chunked, 512, 5000, false)
     ^bounded: "HTTP/1.1 200 OK\r\nContent-Length: 514\r\n\r\n".bytes()
-    loop _ in 0..<514 -> bounded.push(U8{120})
-    listener: net.tcp_listen("127.0.0.1:0") ?? panic("listen")
-    port: net.socket_port(net.listener_local_socket_addr(listener) ?? panic("address"))
+    loop _ in 0..<514 { bounded.push(U8{120}) }
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
+    port: net.socket_port(net.listener_local_socket_addr(listener) !! panic("address"))
     peer: task { serve(listener, bounded, false) }
     if client.jet_http_build_get("fixture.test", "fixture.test", "/", false, [[U8]]{[U8]{127, 0, 0, 1}}, port, 5000, 512) == {
         .Ok(rows) -> print("bounded: {rows.len()} body {rows[1].len()} status {text(rows[2])}")
         .Err(error) -> print("bounded: error {error}")
     }
-    _: peer.join() ?? panic("peer task failed")
+    _: peer.join() !! panic("peer task failed")
 
     // Malformed Content-Length takes no body; EOF without a length reads all.
     answer("malformed", "HTTP/1.1 200 OK\r\nContent-Length: +x\r\n\r\nignored", 1024)

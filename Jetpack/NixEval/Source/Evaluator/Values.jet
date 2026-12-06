@@ -19,7 +19,7 @@ NixEvalFetcher: enum {
     FetchTree,
     FetchGit,
 
-    name: fn(self) -> String Never! {
+    name: fn(self) -> String {
         if self == {
             .Fetchurl -> "fetchurl"
             .FetchTarball -> "fetchTarball"
@@ -70,7 +70,7 @@ NixEvalOperation: enum {
     ReplaceStrings,
     Substring,
 
-    arity: fn(self) -> Int Never! {
+    arity: fn(self) -> Int {
         if self == {
             .ReplaceStrings | .Substring -> 3
             .GetAttr | .HasAttr | .Map | .Filter | .ConcatStringsSep -> 2
@@ -110,7 +110,7 @@ NixEvalValue: enum {
     Function(lambda: Int, frame: Int),
     Native(NixEvalNative),
 
-    type_name: fn(self) -> String Never! {
+    type_name: fn(self) -> String {
         if self == {
             .Null -> "null"
             .Bool(_) -> "boolean"
@@ -128,7 +128,7 @@ NixEvalValue: enum {
         }
     }
 
-    text: fn(self) -> String? Never! {
+    text: fn(self) -> String? {
         if self == {
             .Str(value) -> Val(value)
             .Contextual(value, _) -> Val(value)
@@ -136,21 +136,21 @@ NixEvalValue: enum {
         }
     }
 
-    is_function: fn(self) -> Bool Never! {
+    is_function: fn(self) -> Bool {
         if self == {
             .Function(_, _) -> true
             .Null | .Bool(_) | .Integer(_) | .Str(_) | .Contextual(_, _) | .Path(_) | .Package(_) | .Packages(_) | .CrossPackages(_) | .BuiltinsNamespace | .LibraryNamespace | .List(_) | .AttrSet(_) | .Derivation(_, _) | .Native(_) -> false
         }
     }
 
-    attr_fields: fn(self) -> [String:Int]? Never! {
+    attr_fields: fn(self) -> [String:Int]? {
         if self == {
             .AttrSet(fields) -> Val(fields)
             .Null | .Bool(_) | .Integer(_) | .Str(_) | .Contextual(_, _) | .Path(_) | .Package(_) | .Packages(_) | .CrossPackages(_) | .BuiltinsNamespace | .LibraryNamespace | .List(_) | .Derivation(_, _) | .Function(_, _) | .Native(_) -> None
         }
     }
 
-    list_items: fn(self) -> [Int]? Never! {
+    list_items: fn(self) -> [Int]? {
         if self == {
             .List(items) -> Val(items)
             .Null | .Bool(_) | .Integer(_) | .Str(_) | .Contextual(_, _) | .Path(_) | .Package(_) | .Packages(_) | .CrossPackages(_) | .BuiltinsNamespace | .LibraryNamespace | .AttrSet(_) | .Derivation(_, _) | .Function(_, _) | .Native(_) -> None
@@ -161,7 +161,7 @@ NixEvalValue: enum {
     // string whose contexts name no project path.
     package_text: fn(self) -> String NixEvalError! {
         if self == {
-            .Package(name) -> return Ok(name)
+            .Package(name) -> return Ok(name.copy())
             .Contextual(_, contexts) -> {
                 loop context in contexts {
                     if nixeval_has_prefix(context, "path:") {
@@ -178,8 +178,8 @@ NixEvalValue: enum {
     // String coercion with its string contexts.
     stringify: fn(self) -> NixEvalText NixEvalError! {
         if self == {
-            .Str(value) -> return Ok(NixEvalText{value: value, contexts: [String]{}})
-            .Contextual(value, contexts) -> return Ok(NixEvalText{value: value, contexts: contexts})
+            .Str(value) -> return Ok(NixEvalText{value: value.copy(), contexts: [String]{}})
+            .Contextual(value, contexts) -> return Ok(NixEvalText{value: value.copy(), contexts: contexts.copy()})
             .Integer(value) -> return Ok(NixEvalText{value: "{value}", contexts: [String]{}})
             .Package(name) -> return Ok(NixEvalText{value: name.copy(), contexts: [String]{"package:{name}"}})
             .Path(path) -> return Ok(NixEvalText{value: path.copy(), contexts: [String]{"path:{path}"}})
@@ -189,13 +189,13 @@ NixEvalValue: enum {
     }
 
     plain_string: fn(self) -> String NixEvalError! {
-        text: self.stringify()
+        text: self.stringify()!
         Ok(text.value)
     }
 
     // Nix `==` over the bounded value kinds: strings compare by text, and a
     // package equals the string naming its last attribute segment.
-    equals: fn(self, other: NixEvalValue) -> Bool Never! {
+    equals: fn(self, other: NixEvalValue) -> Bool {
         if self == {
             .Null -> other == NixEvalValue.Null
             .Bool(value) -> other == NixEvalValue.Bool(value)
@@ -214,13 +214,13 @@ NixEvalValue: enum {
 }
 
 // True when `text` names the last attribute segment of `package`.
-nixeval_package_named: fn(package: String, text: String?) -> Bool Never! {
-    name: text ?? return false
+nixeval_package_named: fn(package: String, text: String?) -> Bool {
+    name: text.copy() ?? return false
     nixeval_last_segment(package, "./:") == name
 }
 
-nixeval_same_text: fn(text: String?, expected: String) -> Bool Never! {
-    value: text ?? return false
+nixeval_same_text: fn(text: String?, expected: String) -> Bool {
+    value: text.copy() ?? return false
     value == expected
 }
 
@@ -229,9 +229,9 @@ NixEvalText: struct {
     value: String,
     contexts: [String],
 
-    into_value: fn(self) -> NixEvalValue Never! {
-        if self.contexts.len() == 0 -> return NixEvalValue.Str(self.value)
-        NixEvalValue.Contextual{value: self.value, contexts: self.contexts}
+    into_value: fn(self) -> NixEvalValue {
+        if self.contexts.len() == 0 { return NixEvalValue.Str(self.value.copy()) }
+        NixEvalValue.Contextual{value: self.value.copy(), contexts: self.contexts.copy()}
     }
 }
 
@@ -259,24 +259,24 @@ nixeval_package_name: fn(raw: String) -> String NixEvalError! {
     Ok(name)
 }
 
-nixeval_cross_package_name: fn(raw: String) -> String? Never! {
+nixeval_cross_package_name: fn(raw: String) -> String? {
     identity: nixeval_strip_prefix(raw, "cross:") ?? return None
     bytes: identity.bytes()
     colon: nixeval_first_byte(bytes, 58)
-    if colon < 0 -> return None
+    if colon < 0 { return None }
     target: nixeval_slice(bytes, 0, colon)
     package: nixeval_last_segment(nixeval_slice(bytes, colon + 1, bytes.len()), "./:")
-    if target == "" || package == "" -> return None
+    if target == "" || package == "" { return None }
     Val("{target}/{package}")
 }
 
-nixeval_is_store_path: fn(path: String) -> Bool Never! {
+nixeval_is_store_path: fn(path: String) -> Bool {
     name: nixeval_strip_prefix(path, "/nix/store/") ?? return false
     bytes: name.bytes()
-    if nixeval_first_byte(bytes, 45) != 32 || bytes.len() <= 33 -> return false
+    if nixeval_first_byte(bytes, 45) != 32 || bytes.len() <= 33 { return false }
     alphabet: "0123456789abcdfghijklmnpqrsvwxyz".bytes()
     loop index in 0..<32 {
-        if nixeval_first_byte(alphabet, Int{bytes[index]}) < 0 -> return false
+        if nixeval_first_byte(alphabet, Int{bytes[index]}) < 0 { return false }
     }
     label_marks: "+._?=-".bytes()
     loop index in 33..<bytes.len() {

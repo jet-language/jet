@@ -1,5 +1,4 @@
 use {
-    core.mem.scope
     reactive: core.reactive
     ui: core.ui
 }
@@ -13,20 +12,20 @@ Fail: enum {
     Bad,
 }
 
-// Scope guards run newest first when the function returns.
+// `#Defer` cleanups run newest first when the function returns.
 guarded: fn(log: Shared<Log>) -> Int Fail! {
-    _first: scope.guard(fn() { log.rows.push("guard 1") })
-    _second: scope.guard(fn() { log.rows.push("guard 2") })
+    #Defer { log.rows.push("guard 1") }
+    #Defer { log.rows.push("guard 2") }
     log.rows.push("body")
     Ok(1)
 }
 
-// A committed transaction runs its commit hook; a failed one its rollback.
+// A committed transaction runs its `.Ok` cleanup; a failed one its `.Err`.
 transact: fn(log: Shared<Log>, commit: Bool) -> Int Fail! {
-    #Transact(order) {
-        order.on_commit(fn() { log.rows.push("commit") })
-        order.on_rollback(fn() { log.rows.push("rollback") })
-        if !commit -> return Err(Fail.Bad)
+    #Transact {
+        #Defer(.Ok, scope: .Transact) { log.rows.push("commit") }
+        #Defer(.Err, scope: .Transact) { log.rows.push("rollback") }
+        if !commit { return Err(Fail.Bad) }
         log.rows.push("held")
     }
     Ok(2)
@@ -34,13 +33,13 @@ transact: fn(log: Shared<Log>, commit: Bool) -> Int Fail! {
 
 closures: fn() -> String {
     log: Shared{Log{rows: [String]{}}}
-    ^_: guarded(log) ?? 0
-    ^_: transact(log, true) ?? 0
-    ^_: transact(log, false) ?? 0
+    ^_: guarded(log) !! 0
+    ^_: transact(log, true) !! 0
+    ^_: transact(log, false) !! 0
     worker: task log.rows.len()
-    seen: worker.join() ?? -1
-    ^price: reactive.signal(100)
-    ^qty: reactive.signal(2)
+    seen: worker.join() !! -1
+    price: reactive.signal(100)
+    qty: reactive.signal(2)
     total: reactive.derived(fn() { price.get() * qty.get() })
     _subscription: reactive.autorun(fn() { log.rows.push("total {total.get()}") })
     price.set(150)
@@ -48,20 +47,30 @@ closures: fn() -> String {
 }
 
 // A click handler, a drop handler and a render body are registered, not run;
-// each keeps its own count.
+// each keeps its own count in a `Shared` it captures, since a stored handler
+// can't change a `^` local of the function that registered it.
 interface: fn() -> String {
-    ^clicks: 0
-    save: ui.button("Save", fn() { clicks += 1 })
-    ^dropped: 0
+    clicks: Shared{0}
+    save: ui.button("Save", fn() {
+        ^count: clicks.guard_edit()
+        count.value += 1
+    })
+    dropped: Shared{0}
     draft: ui.text_input(
         "draft",
         UIIMEMode.Native,
         on_drop: fn(item: UIDropItem) {
-            if item == .Text(value) -> dropped += value.len()
+            if item == .Text(value) {
+                ^count: dropped.guard_edit()
+                count.value += value.len()
+            }
         },
     )
-    ^renders: 0
-    ui.reactive_render(fn() { renders += 10 })
+    renders: Shared{0}
+    ui.reactive_render(fn() {
+        ^count: renders.guard_edit()
+        count.value += 10
+    })
     "{save.label} {draft.label}"
 }
 
@@ -72,17 +81,17 @@ User: struct {
 // Each typed-text head escapes the same hole its own way.
 texts: fn() -> String {
     word: "two words; <b>"
-    page: HTML{"<p>{word}</p>"}
-    command: Sh{"echo {word} plain"}
-    link: URL{"https://example.test/base/{word}?q={word}"}
-    file: Path{"/srv/{word}/x"}
-    stamp: DateTime{"2024-02-29T23:58:57Z"}
+    page: HTML{<p>{word}</p>}
+    command: Sh{echo {word} plain}
+    link: URL{https://example.test/base/{word}?q={word}}
+    file: Path{/srv/{word}/x}
+    stamp: DateTime{2024-02-29T23:58:57Z}
     "{page.text()}|{command.args().join("+")}|{link.to_string()}|{file}|{stamp.to_string()}"
 }
 
 query: fn() -> String {
     #SQL(User) {
-        q: SQL{"select id from users"}
+        q: SQL{select id from users}
         return q.template()
     }
 }

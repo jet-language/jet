@@ -106,32 +106,32 @@ PerlBoundFunction: struct {
 // Bind the named top-level subs of the Perl script at `path`.
 pkg_perl_bind: fn(path: String, source: String, lib: String, cache: String) -[FS, Env, Exec, Time.Wait]> ForeignBindResult ForeignBindError! {
     language: PERL_MODULE_ROOT
-    pkg_worker_require_supported_host(language, pkg_binder_host_is_unix())
-    pkg_binder_require_lib_name(lib)
+    pkg_worker_require_supported_host(language, pkg_binder_host_is_unix())!
+    pkg_binder_require_lib_name(lib)!
     perl: pkg_binder_resolved_tool_path("perl") ?? return Err(ForeignBindError.ToolMissing("perl"))
-    script: pkg_binder_canonicalize(path, "could not resolve the Perl script")
-    build: pkg_worker_prepare_build(cache, "perl", lib, "Perl")
+    script: pkg_binder_canonicalize(path, "could not resolve the Perl script")!
+    build: pkg_worker_prepare_build(cache, "perl", lib, "Perl")!
     // Discovery is deliberately source-only. `perl -c` executes BEGIN/CHECK
     // blocks and `use` imports, so it is not a safe parser for attacker-owned
     // binding input. The worker remains the explicit runtime boundary after a
     // binding has been generated.
-    functions: pkg_perl_parse_function_names(source.bytes())
+    functions: pkg_perl_parse_function_names(source.bytes())!
     worker_source: pkg_perl_render_worker(functions)
     worker_file: files.join(cache, "{lib}_worker.pl")
-    pkg_binder_write(worker_file, worker_source, "could not write Perl worker")
-    worker: pkg_binder_canonicalize(worker_file, "could not resolve the Perl worker")
+    pkg_binder_write(worker_file, worker_source, "could not write Perl worker")!
+    worker: pkg_binder_canonicalize(worker_file, "could not resolve the Perl worker")!
     abi: "jet_perl_{lib}"
     ^wrappers: [String]{}
     loop function in functions {
         wrappers.push(pkg_worker_invoke_wrapper(abi, function.jet, "invoke", function.perl))
     }
     bridge: pkg_worker_render_supervisor_c(abi, perl, worker, script, wrappers.join(""), "worker_path,script_path")
-    archive: pkg_worker_build_archive(language, abi, build, cache, bridge, "could not write Perl process bridge")
-    digest: pkg_binder_identity_digest([String]{"jet-perl-bind-v1", source, script, perl, worker_source})
+    archive: pkg_worker_build_archive(language, abi, build, cache, bridge, "could not write Perl process bridge")!
+    digest: pkg_binder_identity_digest([String]{"jet-perl-bind-v1", source, script.copy(), perl.copy(), worker_source})
     ^provenance: "schema=jet-perl-bind-v1\nsha256={digest}\nperl={perl}\nscript={script}\nworker={worker}\n"
-    pkg_binder_append_artifact_boundary(provenance, language, "Perl", lib, script, archive, "perl={perl};{pkg_binder_cc_ar_identity()}")
+    pkg_binder_append_artifact_boundary(^provenance, language, "Perl", lib, script, archive, "perl={perl};{pkg_binder_cc_ar_identity()}")!
     ^bound: [String]{}
-    loop function in functions -> bound.push(function.jet)
+    loop function in functions { bound.push(function.jet) }
     result: ForeignBindResult{source: pkg_perl_render_jet(lib, functions), bound: bound, archive: archive, provenance: provenance}
     pkg_binder_remove_tree_quiet(build)
     Ok(result)
@@ -139,16 +139,16 @@ pkg_perl_bind: fn(path: String, source: String, lib: String, cache: String) -[FS
 
 // Source-only discovery of `sub Name` declarations; never runs Perl.
 pkg_perl_parse_function_names: fn(bytes: [U8]) -> [PerlBoundFunction] ForeignBindError! {
-    text: String.from_bytes(bytes) ?? return Err(ForeignBindError.Source("Perl source is not UTF-8"))
-    pkg_perl_validate_structure(text)
+    text: String.from_bytes(bytes) !! return Err(ForeignBindError.Source("Perl source is not UTF-8"))
+    pkg_perl_validate_structure(text)!
     ^out: [PerlBoundFunction]{}
     loop raw_line in pkg_binder_lines(text) {
         line: raw_line.trim_start()
-        if !line.starts_with("sub") -> next
+        if !line.starts_with("sub") { skip }
         after: line.removeprefix("sub")
         after_bytes: after.bytes()
         if after_bytes.len() == 0 || pkg_bytes_space_width(after_bytes, 0) == 0 || (Int{after_bytes[0]}) > 127 {
-            next
+            skip
         }
         rest: after.trim_start()
         rest_bytes: rest.bytes()
@@ -194,8 +194,8 @@ pkg_perl_validate_structure: fn(source: String) ForeignBindError! {
     loop byte in source.bytes() {
         code: Int{byte}
         if comment {
-            if code == 10 -> comment = false
-            next
+            if code == 10 { comment = false }
+            skip
         }
         if quote != 0 {
             if {
@@ -204,7 +204,7 @@ pkg_perl_validate_structure: fn(source: String) ForeignBindError! {
                 code == quote -> quote = 0
                 else -> {}
             }
-            next
+            skip
         }
         if code == {
             35 -> comment = true
@@ -228,47 +228,47 @@ pkg_perl_validate_structure: fn(source: String) ForeignBindError! {
     }
 }
 
-pkg_perl_render_worker: fn(functions: [PerlBoundFunction]) -> String Never! {
+pkg_perl_render_worker: fn(functions: [PerlBoundFunction]) -> String {
     ^allowed: [String]{}
-    loop function in functions -> allowed.push("    '{function.perl.replace("'", "\\'")}' => 1")
+    loop function in functions { allowed.push("    '{function.perl.replace("'", "\\'")}' => 1") }
     pkg_binder_fill_template(PKG_PERL_WORKER, [String:String]{"allowed": allowed.join(",\n")})
 }
 
-pkg_perl_render_jet: fn(lib: String, functions: [PerlBoundFunction]) -> String Never! {
+pkg_perl_render_jet: fn(lib: String, functions: [PerlBoundFunction]) -> String {
     abi: "jet_perl_{lib}"
     ^out: [String]{"#Import c.{abi}: module {{\n    open: fn() -> Int = \"{abi}_open\"\n    take_error: fn() -> Int = \"{abi}_take_error\"\n    cancel: fn(handle: Int) = \"{abi}_cancel\"\n    close: fn(handle: Int) = \"{abi}_close\"\n"}
     loop function in functions {
         name: function.jet
         out.push("    {name}: fn(handle: Int, input: String, deadline_ms: Int) -> String = \"{abi}_invoke_{name}\"\n")
     }
-    out.push("}}\nuse abi: c.{abi}\nuse json: core.encoding.json\n\nSession: struct {{ value: Int }}\n#Error\nPerlError: enum {{ NotRunning, Timeout, Canceled, Protocol, CommandFailed, Limit }}\n\nimpl Session.Close {{\n    close: fn(^^self) {{ abi.close(self.value) }}\n}}\n\nclose: fn(^^session: Session) -[FFI.Perl]> {{ abi.close(session.value) }}\n\nopen: fn() -[FFI.Perl]> Session PerlError! {{\n    handle: abi.open()\n    if abi.take_error() != 0 {{ return Err(PerlError.NotRunning) }}\n    return Ok(Session{{ value: handle }})\n}}\n\ncancel: fn(session: Session) -[FFI.Perl]> {{ abi.cancel(session.value) }}\n\n")
+    out.push("}}\nuse abi: c.{abi}\nuse json: core.encoding.json\n\nSession: struct {{ value: Int }}\n#Error\nPerlError: enum {{ NotRunning, Timeout, Canceled, Protocol, CommandFailed, Limit }}\n\nimpl Session.Close {{\n    close: fn(^^self) {{ abi.close(self.value) }}\n}}\n\nclose: fn(^^session: Session) -[FFI]> {{ abi.close(session.value) }}\n\nopen: fn() -[FFI]> Session PerlError! {{\n    handle: abi.open()\n    if abi.take_error() != 0 {{ return Err(PerlError.NotRunning) }}\n    return Ok(Session{{ value: handle }})\n}}\n\ncancel: fn(session: Session) -[FFI]> {{ abi.cancel(session.value) }}\n\n")
     out.push(pkg_render_decode_response("PerlError", DecoderProtocol.StandardEnvelope))
     loop function in functions {
         name: function.jet
-        out.push("{name}: fn(session: Session, input: Dyn, deadline_ms: Int) -[FFI.Perl]> Dyn PerlError! {{\n    payload: json.to_string(input) ?? return Err(PerlError.Protocol)\n    raw: abi.{name}(session.value, payload, deadline_ms)\n    code: abi.take_error()\n    return decode_response(raw, code)\n}}\n\n")
+        out.push("{name}: fn(session: Session, input: Dyn, deadline_ms: Int) -[FFI]> Dyn PerlError! {{\n    payload: json.to_string(input) ?? return Err(PerlError.Protocol)\n    raw: abi.{name}(session.value, payload, deadline_ms)\n    code: abi.take_error()\n    return decode_response(raw, code)\n}}\n\n")
     }
     out.join("")
 }
 
 // The generated surface for the binder registry's rendering probe.
-pkg_perl_render_probe: fn() -> String Never! {
+pkg_perl_render_probe: fn() -> String {
     pkg_perl_render_jet("registry", [PerlBoundFunction]{PerlBoundFunction{perl: "Transform", jet: "transform"}})
 }
 
 // `FooBar` -> `foo_bar`: an `_` before every non-leading ASCII capital.
-pkg_perl_snake: fn(value: String) -> String Never! {
+pkg_perl_snake: fn(value: String) -> String {
     ^out: [String]{}
     ^index: 0
     loop scalar in value.chars() {
         text: "{scalar}"
         code: pkg_bytes_code(text.bytes(), 0)
-        if code >= 65 && code <= 90 && index > 0 -> out.push("_")
+        if code >= 65 && code <= 90 && index > 0 { out.push("_") }
         out.push(pkg_ascii_lower(text))
         index += 1
     }
     out.join("")
 }
 
-pkg_perl_reserved: fn(value: String) -> Bool Never! {
+pkg_perl_reserved: fn(value: String) -> Bool {
     PKG_PERL_RESERVED.contains(value) || JET_KEYWORD_LIST.contains(value) || TYPE_NAMES.contains(value)
 }

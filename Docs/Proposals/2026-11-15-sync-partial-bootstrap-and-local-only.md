@@ -677,7 +677,7 @@ beyond `true` and `owner == user` (#6869). It is not built before both are
 screens.crewboard()
     .offline(.Queue, warm: fn(crew: app.Remote<logic.Crew>) {
         crew.assigned_to_me()
-        loop project in crew.my_projects() -> crew.board(project.id)
+        loop project in crew.my_projects() { crew.board(project.id) }
     })
 ```
 

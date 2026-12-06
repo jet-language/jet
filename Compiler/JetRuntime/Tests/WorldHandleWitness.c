@@ -1,4 +1,4 @@
-// Real native World128 lease client.
+// Real native World144 lease client.
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,7 +15,7 @@ static unsigned releases,intercepted;
 // included (jet_rt_alloc_check_observe), before it reclaims the block.
 static void observe_free(void *p,int64_t bytes,int64_t align) {
     ++intercepted;
-    if(p==watched) { assert(bytes==128 && align==8 && ++releases==1); }
+    if(p==watched) { assert(bytes==144 && align==8 && ++releases==1); }
 }
 int main(void) {
     assert(jet_rt_alloc_check_observe(0, (int64_t)(uintptr_t)observe_free) == 1);

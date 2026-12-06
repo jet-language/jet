@@ -1,7 +1,10 @@
 // One schedule extends FaultAllocation's existing TLS owner:
 // failNth0,allocationCount8,allocationActive16,injected24,
-// selectorCount32,owned [owned E4 selector,count] rows40,activeSelector48. The
-// allocation channel remains the final target; -1 is a clean pass.
+// selectorCount32,owned [owned selector value,count] rows40,activeSelector48.
+// The allocation channel remains the final target; -1 is a clean pass.
+FAULT_SCHEDULE_ROW_BYTES: I64{32}
+
+FAULT_SCHEDULE_ROW_COUNT: I64{24}
 
 // The schedule's check (jet_rt_fault_check), installed by the first arming
 // (fault_schedule_ensure). Only a test fixture or harness arms a schedule, so
@@ -20,10 +23,10 @@ fault_schedule_release_selectors: fn(state: I64) {
     rows: trap_word(wrapping(state + I64{40}))
     ^at: I64{0}
     loop at < count {
-        jet_rt_string_drop(trap_word(wrapping(rows + at * I64{16})))
+        jet_rt_string_drop(wrapping(rows + at * FAULT_SCHEDULE_ROW_BYTES))
         at += I64{1}
     }
-    if (count != I64{0}) { jet_rt_free(rows, count * I64{16}, I64{8}) }
+    if (count != I64{0}) { jet_rt_free(rows, count * FAULT_SCHEDULE_ROW_BYTES, I64{8}) }
     trap_store(wrapping(state + I64{32}), I64{0})
     trap_store(wrapping(state + I64{40}), I64{0})
     trap_store(wrapping(state + I64{48}), I64{-1})
@@ -45,35 +48,37 @@ fault_schedule_ensure: fn() -> I64 {
     state
 }
 
-// Borrow the checked selector slots; retain independent text owners. This is
-// the same arming edge used by the allocator-only fixture, not a second cell.
+// Borrow the checked selector values (a column of `count` String values);
+// retain independent texts. This is the same arming edge used by the
+// allocator-only fixture, not a second cell.
 fault_schedule_arm: fn(selectors: I64, count: I64, active: I64, fail_nth: I64) {
     if (active < I64{-1} || active > count || count < I64{0}) {
         panic("fault schedule selected an invalid target")
     }
     state: fault_schedule_ensure()
     fault_schedule_release_selectors(state)
-    rows: if (count == I64{0}) -> I64{0} else -> jet_rt_alloc(count * I64{16}, I64{8})
+    rows: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * FAULT_SCHEDULE_ROW_BYTES, I64{8}) }
     ^at: I64{0}
     loop at < count {
-        trap_store(wrapping(rows + at * I64{16}), jet_rt_string_clone(trap_word(wrapping(selectors + at * I64{8}))))
-        trap_store(wrapping(wrapping(rows + at * I64{16}) + I64{8}), I64{0})
+        row: wrapping(rows + at * FAULT_SCHEDULE_ROW_BYTES)
+        jet_rt_string_clone_into(row, wrapping(selectors + at * RT_TEXT_VALUE_BYTES))
+        trap_store(wrapping(row + FAULT_SCHEDULE_ROW_COUNT), I64{0})
         at += I64{1}
     }
     trap_store(state, fail_nth)
     trap_store(wrapping(state + I64{8}), I64{0})
-    trap_store(wrapping(state + I64{16}), if (active == count) -> I64{1} else -> I64{0})
+    trap_store(wrapping(state + I64{16}), if (active == count) { I64{1} } else { I64{0} })
     trap_store(wrapping(state + I64{24}), I64{0})
     trap_store(wrapping(state + I64{32}), count)
     trap_store(wrapping(state + I64{40}), rows)
-    trap_store(wrapping(state + I64{48}), if (active < count) -> active else -> I64{-1})
+    trap_store(wrapping(state + I64{48}), if (active < count) { active } else { I64{-1} })
 }
 
 fault_schedule_covers: fn(bound: I64, observed: I64) -> Bool {
     length: rt_text_len(bound)
     observed_length: rt_text_len(observed)
     if (observed_length < length) { return false }
-    if !rt_text_equal_bytes(rt_text_data(bound), rt_text_data(observed), length) -> return false
+    if !rt_text_equal_bytes(rt_text_data(bound), rt_text_data(observed), length) { return false }
     observed_length == length || rt_text_byte(wrapping(rt_text_data(observed) + length)) == I64{46}
 }
 
@@ -89,7 +94,7 @@ fault_schedule_covers: fn(bound: I64, observed: I64) -> Bool {
 // (fault_allocation_should_fail).
 #Export(c) jet_rt_fault_check: fn(operation: I64) -> I64 {
     if (operation == I64{0}) {
-        if fault_allocation_should_fail() -> return I64{1}
+        if fault_allocation_should_fail() { return I64{1} }
         return I64{0}
     }
     state: fault_allocation_state()
@@ -100,18 +105,18 @@ fault_schedule_covers: fn(bound: I64, observed: I64) -> Bool {
     ^injected: false
     ^at: I64{0}
     loop at < count {
-        row: wrapping(rows + at * I64{16})
-        if fault_schedule_covers(trap_word(row), operation) {
-            old: trap_word(wrapping(row + I64{8}))
-            observed: if (old == I64{-1}) -> old else -> wrapping(old + I64{1})
-            trap_store(wrapping(row + I64{8}), observed)
+        row: wrapping(rows + at * FAULT_SCHEDULE_ROW_BYTES)
+        if fault_schedule_covers(row, operation) {
+            old: trap_word(wrapping(row + FAULT_SCHEDULE_ROW_COUNT))
+            observed: if (old == I64{-1}) { old } else { wrapping(old + I64{1}) }
+            trap_store(wrapping(row + FAULT_SCHEDULE_ROW_COUNT), observed)
             if (trap_word(wrapping(state + I64{48})) == at && fail_nth != I64{0} && observed == fail_nth) {
                 injected = true
             }
         }
         at += I64{1}
     }
-    if !injected -> return I64{0}
+    if !injected { return I64{0} }
     trap_store(wrapping(state + I64{24}), I64{1})
     I64{1}
 }

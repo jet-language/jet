@@ -12,10 +12,11 @@ extern bool jet_rt_comptime_begin(uint64_t fuel, uint64_t depth);
 extern void jet_rt_comptime_work(uint64_t units);
 extern void jet_rt_comptime_end(void);
 extern uint64_t jet_rt_session_propagate(void);
-extern int64_t jet_rt_string_from_static(int64_t data, int64_t length);
+extern void jet_rt_string_from_static_into(int64_t out, int64_t data, int64_t length);
 extern void jet_rt_free(int64_t address, int64_t size, int64_t alignment);
 extern void collections_stop_test(int64_t family, int64_t unary, int64_t binary,
-                                  int64_t show, int64_t release, int64_t list_drop);
+                                  int64_t show, int64_t release, int64_t list_drop,
+                                  int64_t clone);
 extern void collections_stop_restored(void);
 extern void collections_stop_warm(void);
 static int calls, stop_at, releases, lists_dropped;
@@ -41,16 +42,22 @@ static int64_t binary(int64_t env, int64_t a, int64_t b, int64_t output) {
     if (!stopped()) *(unsigned char *)(intptr_t)output = 0;
     return 0;
 }
-static int64_t show(int64_t input) {
+static int64_t show(int64_t input, int64_t out) {
     (void)input;
     // Poison must never be read or dropped by join on the stopped edge.
-    if (stopped()) return 1;
+    int64_t *words = (int64_t *)(intptr_t)out;
+    if (stopped()) { words[0] = words[1] = words[2] = 1; return 0; }
     static const char text[] = "x";
-    return jet_rt_string_from_static((int64_t)(intptr_t)text, 1);
+    jet_rt_string_from_static_into(out, (int64_t)(intptr_t)text, 1);
+    return 0;
 }
 static void release(int64_t env) {
     (void)env;
     ++releases;
+}
+// Compiled descriptors carry clone glue; the inert word payload copies.
+static void word_clone(int64_t input, int64_t output) {
+    *(int64_t *)(intptr_t)output = *(int64_t *)(intptr_t)input;
 }
 static void list_drop(int64_t slot) {
     int64_t *header = (int64_t *)(intptr_t)slot;
@@ -61,7 +68,8 @@ static void list_drop(int64_t slot) {
 extern int64_t jet_rt_alloc(int64_t size, int64_t alignment);
 extern void jet_rt_progress_state_advance(int64_t state);
 extern void collections_review_test(int64_t family, int64_t unary, int64_t binary,
-                                    int64_t clone, int64_t drop, int64_t box_drop);
+                                    int64_t clone, int64_t drop, int64_t box_drop,
+                                    int64_t equal);
 static int review_family, clones, drops, binaries, hooks, advances;
 static int64_t armed;
 void coll_stop_arm(int64_t address) { assert(!armed); armed = address; }
@@ -82,6 +90,9 @@ static void owned_clone(int64_t input, int64_t output) {
     *(int64_t *)(intptr_t)payload = **(int64_t **)(intptr_t)input;
     *(int64_t *)(intptr_t)output = payload;
     ++clones;
+}
+static int64_t owned_equal(int64_t a, int64_t b) {
+    return **(int64_t **)(intptr_t)a == **(int64_t **)(intptr_t)b;
 }
 static void owned_drop(int64_t slot) {
     int64_t *word = (int64_t *)(intptr_t)slot;
@@ -124,7 +135,8 @@ int main(int argc, char **argv) {
         assert(jet_rt_comptime_begin(UINT64_C(1000000), UINT64_C(1000)));
         collections_stop_test(family, (int64_t)(intptr_t)unary,
                               (int64_t)(intptr_t)binary, (int64_t)(intptr_t)show,
-                              (int64_t)(intptr_t)release, (int64_t)(intptr_t)list_drop);
+                              (int64_t)(intptr_t)release, (int64_t)(intptr_t)list_drop,
+                              (int64_t)(intptr_t)word_clone);
         assert(calls == stop_at);
         assert(releases == (family == 8 ? 0 : family >= 11 ? 2 : 1));
         if (family == 7) assert(lists_dropped == 1);
@@ -143,7 +155,8 @@ int main(int argc, char **argv) {
                                 (int64_t)(intptr_t)owned_binary,
                                 (int64_t)(intptr_t)owned_clone,
                                 (int64_t)(intptr_t)owned_drop,
-                                (int64_t)(intptr_t)boxed_drop);
+                                (int64_t)(intptr_t)boxed_drop,
+                                (int64_t)(intptr_t)owned_equal);
         assert(jet_rt_session_propagate() != 0);
         assert(!armed && binaries == 0);
         if (review_family <= 6) assert(calls == stop_at);

@@ -1,0 +1,65 @@
+// A wrap marker runs its `wrap` around every entry to what it marks. The
+// compiler lowers `#Audit("users.load")` into the marked body as
+// `Audit{topic: "users.load"}.wrap(fn() -> String { … })`; markers written
+// first wrap outermost. `apply(Audit(…), f)` wraps a function value the same
+// way, and a wrap may be generic over the body's result, as `PassThrough`
+// is. WrapMarkerSites.jet wraps one value and one block. `jet expand` on
+// this file prints each lowered body.
+Audit: struct {
+    topic: String,
+    prefix: String{"audit"},
+
+    impl Marker {
+        sites: [.Function],
+        repeatable: true,
+
+        wrap: fn(self, call: fn() -> String) -> String { "{self.prefix}:{self.topic}:{call()}" }
+    }
+}
+
+Tagged: struct {
+    label: String,
+
+    impl Marker {
+        sites: [.Function],
+
+        wrap: fn(self, call: fn() -> String) -> String { "{self.label}:{call()}" }
+    }
+}
+
+// Runs the call and gives back what it returns, whatever its type.
+PassThrough: struct {
+    topic: String,
+
+    impl Marker {
+        sites: [.Function],
+
+        wrap: fn<R>(self, call: fn() -> R) -> R { call() }
+    }
+}
+
+#Audit("users.load") audited_load: fn() -> String { "ok" }
+
+#[Audit("outer"), Audit("inner")]
+layered_load: fn() -> String { "ok" }
+
+load_name: fn() -> String { "ok" }
+
+load_user: fn(id: Int) -> String { "{id}" }
+
+#PassThrough("users.count") load_count: fn() -> Int { 7 }
+
+run: fn() {
+    print(audited_load())
+    audited: apply(Audit("users.load"), load_name)
+    print(audited())
+    print(layered_load())
+    print(load_name())
+    tagged: apply(Tagged("user"), load_user)
+    print(tagged(6))
+    print(tagged(7))
+    print(tagged(8))
+    print(load_count())
+    labeled: apply(Tagged("users.load"), load_name)
+    print(labeled())
+}

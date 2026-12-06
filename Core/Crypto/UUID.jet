@@ -6,6 +6,7 @@ use {
     crypto: core.crypto
     random: core.crypto.random
     uuid_syntax: __core_crypto_syntax_uuid
+    core.prelude.[Transient]
 }
 
 #Error
@@ -13,23 +14,27 @@ UUIDError: struct {
     reason: String,
 
     impl Display {
-        display: fn(self) -> String { self.reason }
+        display: fn(self) -> String { "Invalid identifier." }
     }
 
     impl Debug {
-        debug: fn(^^self) -> String Never! { self.reason }
+        debug: fn(self) -> String { self.reason.copy() }
     }
 
-    impl Describe {
-        public: fn(self) -> String Never! { "Invalid identifier." }
-
-        detail: fn(self) -> String Never! { self.reason.copy() }
+    // Bad text stays bad, and a host with no secure random source fails
+    // closed rather than waiting for one.
+    impl Transient {
+        transient: fn(self) -[]> Bool { false }
     }
 }
 
+#Test("UUIDError is never transient") {
+    assert(!UUIDError{reason: "secure random unavailable"}.transient())
+}
+
 v4: fn() -[Rand]> String UUIDError! {
-    raw: random.bytes(16) ?? return Err(UUIDError{reason: "secure random unavailable"})
-    if raw.len() != 16 -> return Err(UUIDError{reason: "secure random returned invalid length"})
+    raw: random.bytes(16) !! return Err(UUIDError{reason: "secure random unavailable"})
+    if raw.len() != 16 { return Err(UUIDError{reason: "secure random returned invalid length"}) }
     ^bytes: copy_bytes(raw)
     bytes[6] = U8{(((Int{bytes[6]}) & 15)) | 64}
     bytes[8] = U8{(((Int{bytes[8]}) & 63)) | 128}
@@ -42,7 +47,7 @@ v7: fn(clock: Clock) -[Rand, Time]> String UUIDError! {
     if timestamp < 0 || timestamp > 281474976710655 {
         return Err(UUIDError{reason: "UUID v7 timestamp is outside the 48-bit range"})
     }
-    tail: random.bytes(10) ?? return Err(UUIDError{reason: "secure random unavailable"})
+    tail: random.bytes(10) !! return Err(UUIDError{reason: "secure random unavailable"})
     ^bytes: [U8]{
         wrapping(U8{timestamp >> 40}),
         wrapping(U8{timestamp >> 32}),
@@ -51,7 +56,7 @@ v7: fn(clock: Clock) -[Rand, Time]> String UUIDError! {
         wrapping(U8{timestamp >> 8}),
         wrapping(U8{timestamp}),
     }
-    loop b in tail -> bytes.push(b)
+    loop b in tail { bytes.push(b) }
     bytes[6] = U8{(((Int{bytes[6]}) & 15)) | 112}
     bytes[8] = U8{(((Int{bytes[8]}) & 63)) | 128}
     value: format_uuid(bytes) ?? return Err(UUIDError{reason: "invalid UUID encoding"})
@@ -61,19 +66,19 @@ v7: fn(clock: Clock) -[Rand, Time]> String UUIDError! {
 v5: fn(namespace: String, name: String) -> String UUIDError! {
     ns: parse_uuid(namespace) ?? return Err(UUIDError{reason: "invalid UUID namespace"})
     ^input: copy_bytes(ns)
-    loop b in name.bytes() -> input.push(b)
-    digest_hex: crypto.sha1(input) ?? return Err(UUIDError{reason: "invalid UUID digest"})
+    loop b in name.bytes() { input.push(b) }
+    digest_hex: crypto.sha1(input)
     digest: hex_decode(digest_hex) ?? return Err(UUIDError{reason: "invalid UUID digest"})
-    if digest.len() != 20 -> return Err(UUIDError{reason: "invalid UUID digest length"})
+    if digest.len() != 20 { return Err(UUIDError{reason: "invalid UUID digest length"}) }
     ^bytes: [U8]{}
-    loop i in 0..<16 -> bytes.push(digest[i])
+    loop i in 0..<16 { bytes.push(digest[i]) }
     bytes[6] = U8{(((Int{bytes[6]}) & 15)) | 80}
     bytes[8] = U8{(((Int{bytes[8]}) & 63)) | 128}
     value: format_uuid(bytes) ?? return Err(UUIDError{reason: "invalid UUID encoding"})
     Ok(value)
 }
 
-uuid5: fn(namespace: String, name: String) -> String UUIDError! { v5(namespace, name) }
+uuid5: fn(namespace: String, name: String) -> String UUIDError! { v5(namespace, name)! }
 
 parse: fn(text: String) -> String UUIDError! {
     bytes: parse_uuid(text) ?? return Err(UUIDError{reason: "invalid UUID text"})
@@ -81,44 +86,44 @@ parse: fn(text: String) -> String UUIDError! {
     Ok(value)
 }
 
-copy_bytes: fn(bytes: [U8]) -> [U8] Never! {
+priv copy_bytes: fn(bytes: [U8]) -> [U8] {
     ^out: [U8]{}
-    loop b in bytes -> out.push(b)
+    loop b in bytes { out.push(b) }
     out
 }
 
-parse_uuid: fn(text: String) -> [U8]? {
+priv parse_uuid: fn(text: String) -> [U8]? {
     uuid_syntax.parse_uuid_bytes(text)
 }
 
-hex_value: fn(b: U8) -> Int? {
+priv hex_value: fn(b: U8) -> Int? {
     n: Int{b}
-    if n >= 48 && n <= 57 -> return Val(n - 48)
-    if n >= 65 && n <= 70 -> return Val(n - 55)
-    if n >= 97 && n <= 102 -> return Val(n - 87)
+    if n >= 48 && n <= 57 { return Val(n - 48) }
+    if n >= 65 && n <= 70 { return Val(n - 55) }
+    if n >= 97 && n <= 102 { return Val(n - 87) }
     None
 }
 
-format_uuid: fn(bytes: [U8]) -> String? {
-    if bytes.len() != 16 -> return None
+priv format_uuid: fn(bytes: [U8]) -> String? {
+    if bytes.len() != 16 { return None }
     ^out: [U8]{}
     loop i in 0..<16 {
-        if i == 4 || i == 6 || i == 8 || i == 10 -> out.push(U8{45})
+        if i == 4 || i == 6 || i == 8 || i == 10 { out.push(U8{45}) }
         value: Int{bytes[i]}
         out.push(hex_digit(value >> 4))
         out.push(hex_digit((value) & 15))
     }
-    Val(String.from_bytes(out) ?? "")
+    Val(String.from_bytes(out) !! panic("core.crypto.uuid.format_uuid: Core-built text is not UTF-8: {err:Debug}"))
 }
 
-hex_digit: fn(n: Int) -> U8 Never! {
-    if n < 10 -> return U8{48 + n}
+priv hex_digit: fn(n: Int) -> U8 {
+    if n < 10 { return U8{48 + n} }
     U8{87 + n}
 }
 
-hex_decode: fn(text: String) -> [U8]? {
+priv hex_decode: fn(text: String) -> [U8]? {
     raw: text.bytes()
-    if raw.len() % 2 != 0 -> return None
+    if raw.len() % 2 != 0 { return None }
     ^out: [U8]{}
     loop i in 0..<raw.len(), 2 {
         hi: hex_value(raw[i]) ?? return None
@@ -129,8 +134,8 @@ hex_decode: fn(text: String) -> [U8]? {
 }
 
 #Test("UUID v7 keeps the manual Clock timestamp and RFC version and variant") {
-    ^clock: Clock.new(1250999896491)
-    value: v7(clock) ?? panic("UUID v7")
+    clock: Clock.new(1250999896491)
+    value: v7(clock) !! panic("UUID v7")
     assert(value.starts_with("01234567-89ab-7"))
     bytes: parse_uuid(value) ?? panic("UUID encoding")
     assert_eq(Int{bytes[6]} >> 4, 7)
@@ -139,7 +144,7 @@ hex_decode: fn(text: String) -> [U8]? {
 
 #Test("UUID grammar parses canonical hex groups, prints back, and refuses malformed input") {
     upper: "550E8400-E29B-41D4-A716-446655440000"
-    assert_eq(parse(upper) ?? panic("parse UUID"), "550e8400-e29b-41d4-a716-446655440000")
+    assert_eq(parse(upper) !! panic("parse UUID"), "550e8400-e29b-41d4-a716-446655440000")
     printed: uuid_syntax.print_uuid(upper) ?? panic("print UUID")
     assert_eq(printed, upper)
     loop bad in ["550e8400e29b41d4a716446655440000", "550e8400-e29b-41d4-a716-44665544000g", "short"] {

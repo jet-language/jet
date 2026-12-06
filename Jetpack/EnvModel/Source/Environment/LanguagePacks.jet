@@ -27,10 +27,10 @@ LanguagePack: struct {
     // Stable identity for one catalog entry. Pack metadata is environment
     // policy, not presentation: variables and commands must invalidate trust
     // even when its package list is unchanged.
-    fingerprint: fn(self) -> String Never! {
+    fingerprint: fn(self) -> String {
         ^lines: [String]{"jet-language-pack-v1\n", "name={self.name}\n"}
-        envmodel_push_labeled(lines, "package", self.packages)
-        envmodel_push_labeled(lines, "venv-package", self.venv_packages)
+        envmodel_push_labeled(^lines, "package", self.packages)
+        envmodel_push_labeled(^lines, "venv-package", self.venv_packages)
         loop name in envmodel_sorted_keys(self.variables) {
             lines.push("var={name}={self.variables[name]}\n")
         }
@@ -38,9 +38,9 @@ LanguagePack: struct {
             lines.push("command={name}={self.commands[name]}\n")
         }
         lines.push("host={self.host}\n")
-        envmodel_push_labeled(lines, "platform", self.platforms)
+        envmodel_push_labeled(^lines, "platform", self.platforms)
         lines.push("license={self.license}\n")
-        envmodel_push_labeled(lines, "required-tool", self.required_tools)
+        envmodel_push_labeled(^lines, "required-tool", self.required_tools)
         lines.join("")
     }
 
@@ -95,15 +95,15 @@ LanguageSpec: struct {
     venv: Bool{false},
     extra_packages: [String]{[String]{}},
 
-    key: fn(self) -> String Never! { envmodel_language_key(self.name) }
+    key: fn(self) -> String { envmodel_language_key(self.name) }
 
-    fingerprint: fn(self) -> String Never! {
-        version: self.version ?? ""
-        channel: self.channel ?? ""
-        "{self.name}\tenable={self.enable}\tversion={version}\tchannel={channel}\tvenv={self.venv}\textra={self.extra_packages.join(",")}"
+    fingerprint: fn(self) -> String {
+        version: self.version.copy() ?? ""
+        channel_value: self.channel.copy() ?? ""
+        "{self.name}\tenable={self.enable}\tversion={version}\tchannel={channel_value}\tvenv={self.venv}\textra={self.extra_packages.join(",")}"
     }
 
-    same_selection: fn(self, other: LanguageSpec) -> Bool Never! {
+    same_selection: fn(self, other: LanguageSpec) -> Bool {
         self.key() == other.key() && self.enable == other.enable && self.version == other.version && self.channel == other.channel && self.venv == other.venv && self.extra_packages == other.extra_packages
     }
 }
@@ -122,7 +122,7 @@ LanguageProjection: struct {
     license: String{""},
     missing_tools: [String]{[String]{}},
 
-    fingerprint: fn(self) -> String Never! {
+    fingerprint: fn(self) -> String {
         "selection={self.selection.fingerprint()}\npack={self.pack.fingerprint()}included={self.included.join(",")}\nomitted={self.omitted.join(",")}\nchanged={self.changed.join(",")}\nhost={self.host}\nplatform={self.platform}\nlicense={self.license}\nmissing-tools={self.missing_tools.join(",")}\n"
     }
 }
@@ -139,36 +139,36 @@ LanguageExpansion: struct {
     commands: [String:String]{[String:String]{}},
     projections: [LanguageProjection]{[LanguageProjection]{}},
 
-    fingerprint: fn(self) -> String Never! {
+    fingerprint: fn(self) -> String {
         ^lines: [String]{"jet-language-expansion-v1\n"}
-        loop selection in self.selections -> lines.push("selection={selection.fingerprint()}\n")
-        loop pack in self.packs -> lines.push("pack={pack.fingerprint()}")
-        envmodel_push_labeled(lines, "expanded-package", self.packages)
+        loop selection in self.selections { lines.push("selection={selection.fingerprint()}\n") }
+        loop pack in self.packs { lines.push("pack={pack.fingerprint()}") }
+        envmodel_push_labeled(^lines, "expanded-package", self.packages)
         loop name in envmodel_sorted_keys(self.variables) {
             lines.push("expanded-var={name}={self.variables[name]}\n")
         }
         loop name in envmodel_sorted_keys(self.commands) {
             lines.push("expanded-command={name}={self.commands[name]}\n")
         }
-        loop projection in self.projections -> lines.push("projection={projection.fingerprint()}")
+        loop projection in self.projections { lines.push("projection={projection.fingerprint()}") }
         lines.join("")
     }
 
     // Add `package` to the expanded package list once.
-    add_package: fn(^self, package: String) Never! {
-        if !self.packages.contains(package) -> self.packages.push(package.copy())
+    add_package: fn(^self, package: String) {
+        if !self.packages.contains(package) { self.packages.push(package.copy()) }
     }
 }
 
 LanguagePackCatalog: struct {
     priv packs: [String:LanguagePack]{[String:LanguagePack]{}},
 
-    empty: fn() -> LanguagePackCatalog Never! { LanguagePackCatalog{} }
+    empty: fn() -> LanguagePackCatalog { LanguagePackCatalog{} }
 
-    builtin: fn() -> LanguagePackCatalog Never! {
+    builtin: fn() -> LanguagePackCatalog {
         ^catalog: LanguagePackCatalog{}
         loop pack in envmodel_core_language_packs() {
-            if catalog.register(pack) == .Err(_) -> panic("built-in language pack names are unique")
+            if catalog.register(pack) == .Err(_) { panic("built-in language pack names are unique") }
         }
         loop row in envmodel_extended_language_rows() {
             if catalog.register(row.pack()) == .Err(_) {
@@ -188,26 +188,26 @@ LanguagePackCatalog: struct {
                 return Err(EnvironmentFactError.new("language pack '{pack.name}' is already registered"))
             }
         }
-        pack.validate()
-        self.packs[pack.name] = pack
+        pack.validate()!
+        self.packs[pack.name] = pack.copy()
     }
 
     // Exact name first, then the same language key (case and punctuation
     // insensitive) in catalog order.
-    get: fn(self, name: String) -> LanguagePack? Never! {
-        if self.packs.get(name) == .Val(pack) -> return Val(pack)
+    get: fn(self, name: String) -> LanguagePack? {
+        if self.packs.get(name) == .Val(pack) { return Val(pack) }
         key: envmodel_language_key(name)
         loop pack_name in envmodel_sorted_keys(self.packs) {
-            if envmodel_language_key(pack_name) == key -> return Val(self.packs[pack_name])
+            if envmodel_language_key(pack_name) == key { return Val(self.packs[pack_name].copy()) }
         }
         None
     }
 
-    names: fn(self) -> [String] Never! { envmodel_sorted_keys(self.packs) }
+    names: fn(self) -> [String] { envmodel_sorted_keys(self.packs) }
 
     // Stable catalog identity disclosed by `jet env info`; changing a pack's
     // packages or host variables changes this fingerprint.
-    fingerprint: fn(self) -> String Never! {
+    fingerprint: fn(self) -> String {
         ^lines: [String]{"jet-language-catalog-v1\n"}
         loop name in envmodel_sorted_keys(self.packs) {
             lines.push("{self.packs[name].fingerprint()}\n")
@@ -216,7 +216,7 @@ LanguagePackCatalog: struct {
     }
 
     expand: fn(self, selections: [LanguageSpec]) -[Env]> LanguageExpansion EnvironmentFactError! {
-        self.expand_for_platform(selections, pkg_host_key())
+        self.expand_for_platform(selections, pkg_host_key())!
     }
 
     // Expand selections for one explicit host platform. Keeping the target
@@ -238,9 +238,9 @@ LanguagePackCatalog: struct {
                     break
                 }
             }
-            if duplicate -> next
+            if duplicate { skip }
             expansion.selections.push(normalized.copy())
-            ^projection: LanguageProjection{selection: normalized, pack: pack, host: pack.host, platform: platform, license: pack.license}
+            ^projection: LanguageProjection{selection: normalized, pack: pack.copy(), host: pack.host, platform: platform.copy(), license: pack.license}
             if selection.enable && pack.license.trim() == "" {
                 return Err(EnvironmentFactError.new("language pack `{pack.name}` has no license fact"))
             }
@@ -249,7 +249,7 @@ LanguagePackCatalog: struct {
             }
             ^missing_tools: [String]{}
             loop tool in pack.required_tools {
-                if pack.commands.get(tool) == None -> missing_tools.push(tool)
+                if pack.commands.get(tool) == None { missing_tools.push(tool) }
             }
             if selection.enable && missing_tools.len() > 0 {
                 return Err(EnvironmentFactError.new("language pack `{pack.name}` is missing catalog tools: {missing_tools.join(", ")}"))
@@ -258,19 +258,19 @@ LanguagePackCatalog: struct {
             projection.changed.push("host={pack.host}")
             projection.changed.push("platform={platform}")
             projection.changed.push("license={pack.license}")
-            if selection.version == .Val(version) -> projection.changed.push("version={version}")
-            if selection.channel == .Val(channel) -> projection.changed.push("channel={channel}")
-            if selection.venv -> projection.changed.push("venv=true")
+            if selection.version == .Val(version) { projection.changed.push("version={version}") }
+            if selection.channel == .Val(channel) { projection.changed.push("channel={channel}") }
+            if selection.venv { projection.changed.push("venv=true") }
             if selection.extra_packages.len() > 0 {
                 projection.changed.push("extra={selection.extra_packages.join(",")}")
             }
             if !selection.enable {
                 projection.omitted.extend(pack.packages)
                 projection.omitted.extend(pack.venv_packages)
-                projection.omitted.extend(selection.extra_packages)
+                projection.omitted.extend(selection.extra_packages.copy())
                 projection.changed.push("enable=false")
                 expansion.projections.push(projection)
-                next
+                skip
             }
             if !expansion.applied.contains(pack.name) {
                 expansion.applied.push(pack.name)
@@ -296,10 +296,10 @@ LanguagePackCatalog: struct {
                 else -> { projection.omitted.extend(pack.venv_packages) }
             }
             loop key in envmodel_sorted_keys(pack.variables) {
-                envmodel_merge_language_fact(expansion.variables, pack.name, "variable", key, pack.variables[key])
+                envmodel_merge_language_fact(^expansion.variables, pack.name, "variable", key, pack.variables[key])!
             }
             loop key in envmodel_sorted_keys(pack.commands) {
-                envmodel_merge_language_fact(expansion.commands, pack.name, "command", key, pack.commands[key])
+                envmodel_merge_language_fact(^expansion.commands, pack.name, "command", key, pack.commands[key])!
             }
             expansion.projections.push(projection)
         }
@@ -308,19 +308,19 @@ LanguagePackCatalog: struct {
 
     expand_names: fn(self, names: [String]) -[Env]> LanguageExpansion EnvironmentFactError! {
         ^selections: [LanguageSpec]{}
-        loop name in names -> selections.push(LanguageSpec{name: name, enable: true})
-        self.expand(selections)
+        loop name in names { selections.push(LanguageSpec{name: name.copy(), enable: true}) }
+        self.expand(selections)!
     }
 }
 
 // The case- and punctuation-insensitive identity of a language name: its
 // ASCII letters and digits, lowercased.
-envmodel_language_key: fn(name: String) -> String Never! {
+envmodel_language_key: fn(name: String) -> String {
     ^out: [U8]{}
     loop byte in name.bytes() {
-        if pkg_bytes_is_word(Int{byte}) && (Int{byte}) != 95 -> out.push(byte)
+        if pkg_bytes_is_word(Int{byte}) && (Int{byte}) != 95 { out.push(byte) }
     }
-    pkg_ascii_lower(String.from_bytes(out) ?? "")
+    pkg_ascii_lower(String.from_bytes(out) !! panic("envmodel_language_key: ASCII letters and digits are UTF-8"))
 }
 
 envmodel_merge_language_fact: fn(facts: ^[String:String], pack_name: String, kind: String, key: String, value: String) EnvironmentFactError! {
@@ -330,14 +330,14 @@ envmodel_merge_language_fact: fn(facts: ^[String:String], pack_name: String, kin
                 return Err(EnvironmentFactError.new("language pack '{pack_name}' conflicts with existing {kind} '{key}'"))
             }
         }
-        .None -> facts[key] = value
+        .None -> facts[key] = value.copy()
     }
 }
 
 // Pin a catalog package to the selected version unless it already carries a
 // version or channel marker.
-envmodel_versioned_package: fn(package: String, version: String?) -> String Never! {
-    selected: version ?? return package.copy()
+envmodel_versioned_package: fn(package: String, version: String?) -> String {
+    selected: version.copy() ?? return package.copy()
     parts: package.cut_last(REF_PROVIDER_AT) ?? return package.copy()
     if parts.before.contains("#version=") || parts.after.contains(REF_CHANNEL_MARKER) {
         return package.copy()
@@ -346,7 +346,7 @@ envmodel_versioned_package: fn(package: String, version: String?) -> String Neve
 }
 
 // The four core language families with their curated command maps.
-envmodel_core_language_packs: fn() -> [LanguagePack] Never! {
+envmodel_core_language_packs: fn() -> [LanguagePack] {
     [LanguagePack]{
         {
             name: "Rust",
@@ -395,31 +395,31 @@ LanguageCatalogRow: struct {
     tools: [String],
     license: String,
 
-    pack: fn(self) -> LanguagePack Never! {
+    pack: fn(self) -> LanguagePack {
         ^commands: [String:String]{}
-        loop tool in self.tools -> commands[tool] = tool
-        LanguagePack{name: self.name, packages: self.packages, commands: commands, host: "native", platforms: ENVMODEL_LANGUAGE_PLATFORMS, license: self.license, required_tools: self.tools}
+        loop tool in self.tools { commands[tool] = tool.copy() }
+        LanguagePack{name: self.name.copy(), packages: self.packages.copy(), commands: commands, host: "native", platforms: ENVMODEL_LANGUAGE_PLATFORMS, license: self.license.copy(), required_tools: self.tools.copy()}
     }
 }
 
-envmodel_extended_language_names: fn() -> [String] Never! {
+envmodel_extended_language_names: fn() -> [String] {
     ^names: [String]{}
-    loop row in envmodel_extended_language_rows() -> names.push(row.name)
+    loop row in envmodel_extended_language_rows() { names.push(row.name) }
     names
 }
 
-envmodel_extended_language_pack: fn(name: String) -> LanguagePack Never! {
+envmodel_extended_language_pack: fn(name: String) -> LanguagePack {
     loop row in envmodel_extended_language_rows() {
-        if row.name == name -> return row.pack()
+        if row.name == name { return row.pack() }
     }
     panic("unknown extended language pack: {name}")
 }
 
-envmodel_language_row: fn(name: String, packages: [String], tools: [String], license: String) -> LanguageCatalogRow Never! {
-    LanguageCatalogRow{name: name, packages: packages, tools: tools, license: license}
+envmodel_language_row: fn(name: String, packages: [String], tools: [String], license: String) -> LanguageCatalogRow {
+    LanguageCatalogRow{name: name.copy(), packages: packages.copy(), tools: tools.copy(), license: license.copy()}
 }
 
-envmodel_extended_language_rows: fn() -> [LanguageCatalogRow] Never! {
+envmodel_extended_language_rows: fn() -> [LanguageCatalogRow] {
     [LanguageCatalogRow]{
         envmodel_language_row("Ansible", [String]{"ansible@jetpack"}, [String]{"ansible", "ansible-playbook"}, "GPL-3.0-or-later"),
         envmodel_language_row("C", [String]{"cc-toolchain@jetpack"}, [String]{"cc"}, "GPL-3.0-or-later"),

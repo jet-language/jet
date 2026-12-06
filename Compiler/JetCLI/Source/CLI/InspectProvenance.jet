@@ -87,20 +87,20 @@ JetCLILockSource: enum {
     Unported(shape: String),
 }
 
-jet_cli_lock_partial: fn() -> JetCLILockPartial Never! {
+jet_cli_lock_partial: fn() -> JetCLILockPartial {
     JetCLILockPartial{name: None, version: None, source_raw: None, locked_raw: None, content_hash: None, envelope: false, envelope_provenance: "", effects: [String]{}, effect_grants: [String]{}, required_effects: [String]{}, granted_effects: [String]{}, denied_effects: [String]{}, effect_authority: None, transparency: None, publisher: None, build: None}
 }
 
-jet_cli_lock_trim_quotes: fn(value: String) -> String Never! {
+jet_cli_lock_trim_quotes: fn(value: String) -> String {
     bytes: value.bytes()
     ^start: 0
     ^end: bytes.len()
-    loop start < end && bytes[start] == (U8{34}) -> start += 1
-    loop end > start && bytes[end - 1] == (U8{34}) -> end -= 1
+    loop start < end && bytes[start] == (U8{34}) { start += 1 }
+    loop end > start && bytes[end - 1] == (U8{34}) { end -= 1 }
     foundation_byte_text(bytes, start, end)
 }
 
-jet_cli_lock_unescape: fn(raw: String) -> String Never! {
+jet_cli_lock_unescape: fn(raw: String) -> String {
     ^text: raw.trim()
     if text.len() >= 2 && text.starts_with("\"") && text.ends_with("\"") {
         text = text.slice(1..<text.len() - 1)
@@ -123,16 +123,16 @@ jet_cli_lock_unescape: fn(raw: String) -> String Never! {
             else -> { out.push(byte) }
         }
     }
-    if escaped -> out.push(U8{92})
-    String.from_bytes(out) ?? ""
+    if escaped { out.push(U8{92}) }
+    String.from_bytes(out) !! panic("jet_cli_lock_unescape: whole characters of UTF-8 text are UTF-8")
 }
 
 // None is its `invalid string array` error.
-jet_cli_lock_string_array: fn(raw: String) -> [String]? Never! {
+jet_cli_lock_string_array: fn(raw: String) -> [String]? {
     value: raw.trim()
-    if !value.starts_with("[") || !value.ends_with("]") || value.len() < 2 -> return None
-    inner: value.slice(1..<value.len() - 1)
-    if inner.trim() == "" -> return Val([String]{})
+    if !value.starts_with("[") || !value.ends_with("]") || value.len() < 2 { return None }
+    inner: value.copy().slice(1..<value.len() - 1)
+    if inner.trim() == "" { return Val([String]{}) }
     ^values: [String]{}
     ^current: [U8]{}
     ^quoted: false
@@ -159,9 +159,9 @@ jet_cli_lock_string_array: fn(raw: String) -> [String]? Never! {
                 item_quoted = true
             }
             code == 44 && !quoted -> {
-                if !item_started -> return None
-                text: String.from_bytes(current) ?? ""
-                values.push(if item_quoted -> text else -> text.trim())
+                if !item_started { return None }
+                text: String.from_bytes(current) !! panic("jet_cli_lock_string_array: whole characters of UTF-8 text are UTF-8")
+                values.push(if item_quoted { text } else { text.trim() })
                 current = [U8]{}
                 item_started = false
                 item_quoted = false
@@ -172,16 +172,16 @@ jet_cli_lock_string_array: fn(raw: String) -> [String]? Never! {
             }
         }
     }
-    if quoted || escaped || !item_started -> return None
-    text: String.from_bytes(current) ?? ""
-    values.push(if item_quoted -> text else -> text.trim())
+    if quoted || escaped || !item_started { return None }
+    text: String.from_bytes(current) !! panic("jet_cli_lock_string_array: whole characters of UTF-8 text are UTF-8")
+    values.push(if item_quoted { text } else { text.trim() })
     Val(values)
 }
 
 // `kv_field`: the value of `key = …` among the comma-separated parts of an
 // inline table. The first part that starts with `key` but has no `=` ends the
 // search with None.
-jet_cli_lock_kv_field: fn(inline: String, key: String) -> String? Never! {
+jet_cli_lock_kv_field: fn(inline: String, key: String) -> String? {
     ^parts: [String]{}
     ^start: 0
     ^quoted: false
@@ -202,31 +202,31 @@ jet_cli_lock_kv_field: fn(inline: String, key: String) -> String? Never! {
     parts.push(foundation_byte_text(bytes, start, bytes.len()))
     loop raw_part in parts {
         part: raw_part.trim()
-        if !part.starts_with(key) -> next
+        if !part.starts_with(key) { skip }
         rest: part.after(key).trim()
-        if !rest.starts_with("=") -> return None
+        if !rest.starts_with("=") { return None }
         value: rest.slice(1..<rest.len()).trim()
-        if value.starts_with("\"") -> return Val(jet_cli_lock_unescape(value))
+        if value.starts_with("\"") { return Val(jet_cli_lock_unescape(value)) }
         return Val(value)
     }
     None
 }
 
 // `parse_source` and `parse_locked`: the inline table with its braces trimmed.
-jet_cli_lock_inline: fn(raw: String) -> String Never! {
+jet_cli_lock_inline: fn(raw: String) -> String {
     text: raw.trim()
     bytes: text.bytes()
     ^start: 0
     ^end: bytes.len()
-    loop start < end && bytes[start] == (U8{123}) -> start += 1
-    loop end > start && bytes[end - 1] == (U8{125}) -> end -= 1
+    loop start < end && bytes[start] == (U8{123}) { start += 1 }
+    loop end > start && bytes[end - 1] == (U8{125}) { end -= 1 }
     foundation_byte_text(bytes, start, end).trim()
 }
 
 // `parse_source`, keeping only what the provenance report reads. A Nix source
 // cannot finish without the closure record this port refuses, so it is the
 // parse error for a Nix package without one.
-jet_cli_lock_source: fn(raw: String) -> JetCLILockSource Never! {
+jet_cli_lock_source: fn(raw: String) -> JetCLILockSource {
     inline: jet_cli_lock_inline(raw)
     if jet_cli_lock_kv_field(inline, "root") != None {
         return JetCLILockSource.Parsed{root: true, source_hash: None}
@@ -234,7 +234,7 @@ jet_cli_lock_source: fn(raw: String) -> JetCLILockSource Never! {
     if jet_cli_lock_kv_field(inline, "path") != None {
         return JetCLILockSource.Parsed{root: false, source_hash: None}
     }
-    if jet_cli_lock_kv_field(inline, "nix") != None -> return JetCLILockSource.Missing
+    if jet_cli_lock_kv_field(inline, "nix") != None { return JetCLILockSource.Missing }
     registry_kinds: [String]{"cran", "luarocks", "registry"}
     loop registry_kind in registry_kinds {
         if jet_cli_lock_kv_field(inline, registry_kind) != None {
@@ -250,7 +250,7 @@ jet_cli_lock_source: fn(raw: String) -> JetCLILockSource Never! {
     JetCLILockSource.Missing
 }
 
-jet_cli_lock_finish: fn(partial: JetCLILockPartial, packages: ^[JetCLILockPackage]) -> JetCLILockStep Never! {
+jet_cli_lock_finish: fn(partial: JetCLILockPartial, packages: ^[JetCLILockPackage]) -> JetCLILockStep {
     name: partial.name ?? return JetCLILockStep.Missing
     version: partial.version ?? return JetCLILockStep.Missing
     ^root: false
@@ -268,14 +268,14 @@ jet_cli_lock_finish: fn(partial: JetCLILockPartial, packages: ^[JetCLILockPackag
         tree_hash = Val(jet_cli_lock_kv_field(jet_cli_lock_inline(locked), "tree-hash") ?? "")
     }
     ^envelope_provenance: String?{None}
-    if partial.envelope -> envelope_provenance = Val(partial.envelope_provenance)
+    if partial.envelope { envelope_provenance = Val(partial.envelope_provenance.copy()) }
     packages.push(
         JetCLILockPackage{
-            name: name,
-            version: version,
+            name: name.copy(),
+            version: version.copy(),
             root: root,
             source_hash: source_hash,
-            content_hash: partial.content_hash,
+            content_hash: partial.content_hash.copy(),
             tree_hash: tree_hash,
             envelope_provenance: envelope_provenance,
             effects: jet_cli_lock_canonical(partial.effects),
@@ -283,46 +283,45 @@ jet_cli_lock_finish: fn(partial: JetCLILockPartial, packages: ^[JetCLILockPackag
             required_effects: jet_cli_lock_canonical(partial.required_effects),
             granted_effects: jet_cli_lock_canonical(partial.granted_effects),
             denied_effects: jet_cli_lock_canonical(partial.denied_effects),
-            effect_authority: partial.effect_authority,
-            transparency: partial.transparency,
-            publisher: partial.publisher,
-            build: partial.build,
+            effect_authority: partial.effect_authority.copy(),
+            transparency: partial.transparency.copy(),
+            publisher: partial.publisher.copy(),
+            build: partial.build.copy(),
         },
     )
     JetCLILockStep.Ok
 }
 
 // `canonicalize_lock` for one list: sorted, duplicates dropped.
-jet_cli_lock_canonical: fn(values: [String]) -> [String] Never! {
+jet_cli_lock_canonical: fn(values: [String]) -> [String] {
     ^sorted: values
     sorted.sort()
     ^out: [String]{}
     loop value in sorted {
-        if out.len() == 0 || out[out.len() - 1] != value -> out.push(value)
+        if out.len() == 0 || out[out.len() - 1] != value { out.push(value) }
     }
     out
 }
 
-jet_cli_lock_u32: fn(text: String) -> Int? Never! {
+jet_cli_lock_u32: fn(text: String) -> Int? {
     bytes: text.bytes()
-    ^start: 0
-    if bytes.len() > 0 && bytes[0] == (U8{43}) -> start = 1
-    if start >= bytes.len() -> return None
+    start: if bytes.len() > 0 && bytes[0] == (U8{43}) { 1 } else { 0 }
+    if start >= bytes.len() { return None }
     ^value: 0
     loop index in start..<bytes.len() {
         digit: Int{bytes[index]} - 48
-        if digit < 0 || digit > 9 -> return None
+        if digit < 0 || digit > 9 { return None }
         value = value * 10 + digit
-        if value > 4294967295 -> return None
+        if value > 4294967295 { return None }
     }
     Val(value)
 }
 
 // `load` then `parse`, over the sections the provenance report reads. `section`
 // names the open `[[…]]` record ("" for none).
-jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad Never! {
-    raw: cli_files.read(jet_cli_entry_join(root, ".jet/lock")) ?? return JetCLILockLoad.Missing
-    if raw.len() > JET_CLI_LOCK_MAX_BYTES -> return JetCLILockLoad.Missing
+jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad {
+    raw: cli_files.read(jet_cli_entry_join(root, ".jet/lock")) !! return JetCLILockLoad.Missing
+    if raw.len() > JET_CLI_LOCK_MAX_BYTES { return JetCLILockLoad.Missing }
     ^packages: [JetCLILockPackage]{}
     ^version: Int?{None}
     ^section: ""
@@ -330,12 +329,12 @@ jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad Never! {
     ^in_root: false
     ^in_build_stamp: false
     loop raw_line in raw.split("\n").to_list() {
-        if raw_line.len() > JET_CLI_LOCK_MAX_BYTES -> return JetCLILockLoad.Missing
+        if raw_line.len() > JET_CLI_LOCK_MAX_BYTES { return JetCLILockLoad.Missing }
         line: raw_line.trim()
-        if line == "" || line.starts_with("#") -> next
+        if line.copy() == "" || line.starts_with("#") { skip }
         if line.starts_with("[") {
             if section == "package" {
-                if jet_cli_lock_finish(partial, packages) == {
+                if jet_cli_lock_finish(partial, ^packages) == {
                     .Ok -> {}
                     .Missing -> return JetCLILockLoad.Missing
                     .Unported(shape) -> return JetCLILockLoad.Unported{shape: shape}
@@ -347,7 +346,7 @@ jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad Never! {
             if JET_CLI_LOCK_UNPORTED_SECTIONS.contains(line.copy()) {
                 return JetCLILockLoad.Unported{shape: "lock with a `{line}` record"}
             }
-            if line == {
+            if line.copy() == {
                 "[[comptime_inputs]]" -> section = "comptime_inputs"
                 "[[package]]" -> {
                     section = "package"
@@ -355,11 +354,12 @@ jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad Never! {
                 }
                 "[[toolchain]]" -> section = "toolchain"
                 "[[source_channel]]" -> section = "source_channel"
+                "[core]" -> section = "core"
                 "[root]" -> in_root = true
                 "[build.stamp]" -> in_build_stamp = true
                 else -> return JetCLILockLoad.Missing
             }
-            next
+            skip
         }
         line_bytes: line.copy().bytes()
         ^equals: -1
@@ -369,22 +369,26 @@ jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad Never! {
                 break
             }
         }
-        if equals < 0 -> return JetCLILockLoad.Missing
+        if equals < 0 { return JetCLILockLoad.Missing }
         key: foundation_byte_text(line_bytes, 0, equals).trim()
         value: foundation_byte_text(line_bytes, equals + 1, line_bytes.len()).trim()
-        if key == "version" && section != "package" && section != "toolchain" && !in_root {
+        if key == "version" && section != "package" && section != "toolchain" && section != "core" && !in_root {
             version = Val(jet_cli_lock_u32(jet_cli_lock_trim_quotes(value)) ?? return JetCLILockLoad.Missing)
-            next
+            skip
         }
         if in_build_stamp {
             if key == {
                 "git" | "toolchain" | "at" -> {}
                 "dirty" -> {
-                    if value != "true" && value != "false" -> return JetCLILockLoad.Missing
+                    if value != "true" && value != "false" { return JetCLILockLoad.Missing }
                 }
                 else -> return JetCLILockLoad.Missing
             }
-            next
+            skip
+        }
+        if section == "core" {
+            if key != "version" && key != "bundle" && key != "digest" { return JetCLILockLoad.Missing }
+            skip
         }
         if section != "package" && !in_root {
             if key == "workspace_source_digest" || key == "workspace_policy_allow_unfree" || key == "workspace_policy_build_deny" {
@@ -398,9 +402,9 @@ jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad Never! {
             if key == "authority" {
                 return JetCLILockLoad.Unported{shape: "lock with a root authority row"}
             }
-            next
+            skip
         }
-        if section != "package" -> next
+        if section != "package" { skip }
         if key.starts_with("nix-") {
             return JetCLILockLoad.Unported{shape: "lock with a Nix closure record"}
         }
@@ -411,7 +415,7 @@ jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad Never! {
             "source" -> partial.source_raw = Val(value)
             "locked" -> partial.locked_raw = Val(value)
             "dependencies" -> {
-                if jet_cli_lock_string_array(value) == None -> return JetCLILockLoad.Missing
+                if jet_cli_lock_string_array(value) == None { return JetCLILockLoad.Missing }
             }
             "effects" -> {
                 partial.effects = jet_cli_lock_string_array(value) ?? return JetCLILockLoad.Missing
@@ -443,13 +447,13 @@ jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad Never! {
         }
     }
     if section == "package" {
-        if jet_cli_lock_finish(partial, packages) == {
+        if jet_cli_lock_finish(partial, ^packages) == {
             .Ok -> {}
             .Missing -> return JetCLILockLoad.Missing
             .Unported(shape) -> return JetCLILockLoad.Unported{shape: shape}
         }
     }
-    if version != Val(1) -> return JetCLILockLoad.Missing
+    if version != Val(1) { return JetCLILockLoad.Missing }
     // `canonicalize_last_preserving_order`: a replayed record replaces the
     // earlier one of the same name.
     ^kept: [JetCLILockPackage]{}
@@ -459,7 +463,7 @@ jet_cli_lock_load: fn(root: String) -[FS]> JetCLILockLoad Never! {
                 break true
             }
         } ?? false
-        if !replaced -> kept.push(package)
+        if !replaced { kept.push(package) }
     }
     JetCLILockLoad.Loaded{packages: kept}
 }
@@ -482,45 +486,45 @@ JetCLIProvenanceReport: struct {
     authority: String,
 }
 
-jet_cli_provenance_present: fn(value: String?) -> String? Never! {
-    text: value ?? return None
-    if text.trim() == "" -> return None
+jet_cli_provenance_present: fn(value: String?) -> String? {
+    text: value.copy() ?? return None
+    if text.trim() == "" { return None }
     Val(text)
 }
 
-jet_cli_provenance_report: fn(package: JetCLILockPackage) -> JetCLIProvenanceReport Never! {
+jet_cli_provenance_report: fn(package: JetCLILockPackage) -> JetCLIProvenanceReport {
     absent: "not recorded"
-    ^locked_hash: package.content_hash
-    if locked_hash == None -> locked_hash = package.tree_hash
-    if locked_hash == None -> locked_hash = package.source_hash
+    ^locked_hash: package.content_hash.copy()
+    if locked_hash == None { locked_hash = package.tree_hash.copy() }
+    if locked_hash == None { locked_hash = package.source_hash.copy() }
     integrity: jet_cli_provenance_present(locked_hash) ?? absent
-    integrity_status: if integrity == absent -> "recorded" else -> "enforced"
+    integrity_status: if integrity == absent { "recorded" } else { "enforced" }
     transparency: jet_cli_provenance_present(package.transparency)
     publisher: jet_cli_provenance_present(package.publisher)
     ^build: jet_cli_provenance_present(package.build)
-    if build == None -> build = jet_cli_provenance_present(package.envelope_provenance)
+    if build == None { build = jet_cli_provenance_present(package.envelope_provenance) }
     JetCLIProvenanceReport{
-        name: package.name,
-        version: package.version,
+        name: package.name.copy(),
+        version: package.version.copy(),
         integrity: JetCLIProvenanceField{value: integrity, status: integrity_status},
-        transparency: if transparency == .Val(text) -> JetCLIProvenanceField{value: text, status: "verified"} else -> JetCLIProvenanceField{value: absent, status: "recorded"},
-        publisher: if publisher == .Val(text) -> JetCLIProvenanceField{value: text, status: "verified"} else -> JetCLIProvenanceField{value: absent, status: "recorded"},
+        transparency: if transparency == .Val(text) { JetCLIProvenanceField{value: text, status: "verified"} } else { JetCLIProvenanceField{value: absent.copy(), status: "recorded"} },
+        publisher: if publisher == .Val(text) { JetCLIProvenanceField{value: text, status: "verified"} } else { JetCLIProvenanceField{value: absent.copy(), status: "recorded"} },
         build: JetCLIProvenanceField{value: build ?? absent, status: "recorded"},
-        required_effects: if package.required_effects.len() == 0 -> package.effects else -> package.required_effects,
-        granted_effects: if package.granted_effects.len() == 0 -> package.effect_grants else -> package.granted_effects,
-        denied_effects: package.denied_effects,
-        authority: package.effect_authority ?? absent,
+        required_effects: if package.required_effects.len() == 0 { package.effects.copy() } else { package.required_effects.copy() },
+        granted_effects: if package.granted_effects.len() == 0 { package.effect_grants.copy() } else { package.granted_effects.copy() },
+        denied_effects: package.denied_effects.copy(),
+        authority: package.effect_authority.copy() ?? absent,
     }
 }
 
 // The reports of the non-root packages (only `target`'s when named), by
 // name, then version.
-jet_cli_provenance_reports: fn(packages: [JetCLILockPackage], target: String?) -> [JetCLIProvenanceReport] Never! {
+jet_cli_provenance_reports: fn(packages: [JetCLILockPackage], target: String?) -> [JetCLIProvenanceReport] {
     ^reports: [JetCLIProvenanceReport]{}
     loop package in packages {
-        if package.root -> next
+        if package.root { skip }
         if target == .Val(name) {
-            if package.name != name -> next
+            if package.name != name { skip }
         }
         reports.push(jet_cli_provenance_report(package))
     }
@@ -528,16 +532,16 @@ jet_cli_provenance_reports: fn(packages: [JetCLILockPackage], target: String?) -
     reports
 }
 
-jet_cli_provenance_effects: fn(effects: [String]) -> String Never! {
-    if effects.len() == 0 -> return "none"
+jet_cli_provenance_effects: fn(effects: [String]) -> String {
+    if effects.len() == 0 { return "none" }
     effects.join(", ")
 }
 
-jet_cli_provenance_text: fn(requirement: String, reports: [JetCLIProvenanceReport]) -> String Never! {
+jet_cli_provenance_text: fn(requirement: String, reports: [JetCLIProvenanceReport]) -> String {
     ^out: "Provenance\nRequire: {requirement}\n"
     loop (index, report) in reports {
-        if index > 0 -> out = "{out}\n"
-        evidence: if report.integrity.status == "enforced" -> ", Jet.StoreEntryTampered" else -> ""
+        if index > 0 { out = "{out}\n" }
+        evidence: if report.integrity.status == "enforced" { ", Jet.StoreEntryTampered" } else { "" }
         out = "{out}{report.name} {report.version}\n  Integrity    {report.integrity.value} — matches .jet/lock ({report.integrity.status}{evidence})\n"
         out = "{out}  Transparency {report.transparency.value} ({report.transparency.status})\n"
         out = "{out}  Publisher    {report.publisher.value} ({report.publisher.status})\n"
@@ -548,14 +552,14 @@ jet_cli_provenance_text: fn(requirement: String, reports: [JetCLIProvenanceRepor
     out
 }
 
-jet_cli_provenance_field_value: fn(field: JetCLIProvenanceField, evidence: Bool) -> JetCLIStatusValue Never! {
+jet_cli_provenance_field_value: fn(field: JetCLIProvenanceField, evidence: Bool) -> JetCLIStatusValue {
     ^fields: [JetCLIStatusField]{jet_cli_status_field("value", jet_cli_status_text(field.value)), jet_cli_status_field("status", jet_cli_status_text(field.status))}
-    if evidence -> fields.push(jet_cli_status_field("evidence", jet_cli_status_text("E1204")))
+    if evidence { fields.push(jet_cli_status_field("evidence", jet_cli_status_text("E1204"))) }
     jet_cli_status_object(fields)
 }
 
-jet_cli_provenance_json: fn(requirement: String, reports: [JetCLIProvenanceReport]) -> String Never! {
-    packages: loop report in reports -> jet_cli_status_object(
+jet_cli_provenance_json: fn(requirement: String, reports: [JetCLIProvenanceReport]) -> String {
+    packages: [loop report in reports { jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("name", jet_cli_status_text(report.name)),
             jet_cli_status_field("version", jet_cli_status_text(report.version)),
@@ -568,7 +572,7 @@ jet_cli_provenance_json: fn(requirement: String, reports: [JetCLIProvenanceRepor
             jet_cli_status_field("denied_effects", jet_cli_status_texts(report.denied_effects)),
             jet_cli_status_field("authority", jet_cli_status_text(report.authority)),
         },
-    )
+    ) }]
     provenance: jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("require", jet_cli_status_text(requirement)),
@@ -581,8 +585,8 @@ jet_cli_provenance_json: fn(requirement: String, reports: [JetCLIProvenanceRepor
 // `run_provenance` up to the package facts: the manifest root (or its one-line
 // error), the lock (E1202 when absent or unreadable), then the project entry
 // whose package facts the host checks.
-jet_cli_inspect_provenance: fn(args: [String], color: Bool, json: Bool, threads: Int?) -[FS, Env]> JetCLIPlan Never! {
-    root: jet_cli_inspect_package_root(cli_files.cwd() ?? ".") ?? return jet_cli_inspect_plain_error("Error: no package.jet found — run `jet inspect provenance` inside a project\n", "no package.jet found", "run `jet inspect provenance` inside a project", JET_DRIVER_EXIT_USER_ERROR)
+jet_cli_inspect_provenance: fn(args: [String], color: Bool, json: Bool, threads: Int?) -[FS, Env]> JetCLIPlan {
+    root: jet_cli_inspect_package_root(cli_files.cwd() !! ".") ?? return jet_cli_inspect_plain_error("Error: no package.jet found — run `jet inspect provenance` inside a project\n", "no package.jet found", "run `jet inspect provenance` inside a project", JET_DRIVER_EXIT_USER_ERROR)
     if jet_cli_lock_load(root) == {
         .Missing -> return jet_cli_inspect_b_report("E1202", "no lockfile found — run `jet fetch` first", "the lockfile must contain the exact dependency graph before a locked or supply-chain command can run", "run `jet fetch`, then run the command again", color, json, JET_DRIVER_EXIT_USER_ERROR)
         .Unported(shape) -> return jet_cli_not_ported("inspect provenance <{shape}>", color)
@@ -590,32 +594,27 @@ jet_cli_inspect_provenance: fn(args: [String], color: Bool, json: Bool, threads:
     }
     ^notices: [String]{}
     ^entry: ""
-    found_entry: jet_cli_find_project_entry(root, "inspect provenance", color, notices)
+    found_entry: jet_cli_find_project_entry(root, "inspect provenance", color, ^notices)
     if found_entry == {
         .Entry(found) -> entry = found.path
         .Refused(plan) -> return jet_cli_with_notices(notices, plan)
         .Absent -> return jet_cli_with_notices(notices, jet_cli_not_ported("inspect provenance <project without an entry>", color))
     }
-    ^target: String?{None}
-    loop argument in args {
-        if !argument.starts_with("-") {
-            target = Val(argument)
-            break
-        }
-    }
-    JetCLIPlan.Inspect{job: JetCLIInspectJob{action: "provenance", file: entry, subject: target, json: json, color: color, threads: threads, notice: notices.join(""), project: true, root: root}}
+    operands: jet_cli_operands(args)
+    target: if operands.len() > 0 { Val(operands[0].copy()) } else { String?{None} }  // copy: the operand list keeps its word.
+    JetCLIPlan.Inspect{job: JetCLIInspectJob{action: "provenance", file: entry, subject: target, json: json, color: color, threads: threads.copy(), notice: notices.join(""), project: true, root: root}}
 }
 
 // The host half of `run_provenance`: `package_facts_for_entry` reads the
 // entry's package facts. The Jet driver reads the same manifest as it checks
 // the entry, so the requirement is the checked entry root's
 // `authority.trust.require`; a project that does not check is refused.
-jet_cli_inspect_provenance_host: fn(job: JetCLIInspectJob) -> JetDriverVerbOutput {
+jet_cli_inspect_provenance_host: fn(job: JetCLIInspectJob) -> JetDriverVerbOutput Err! {
     if !cli_files.is_file(job.file) {
         return jet_cli_not_ported_output("inspect provenance <unreadable project entry>", job.color)
     }
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    compiled: jet_cli_compile_file(job.file, job.color, job.threads, JetDriverCompileMode.Doc)
+    compiled: jet_cli_compile_file(job.file, job.color, job.threads, JetDriverCompileMode.Doc)!
     if compiled == {
         .Refused(_) -> {
             output = jet_cli_not_ported_output("inspect provenance <project the Jet compiler refuses>", job.color)
@@ -623,7 +622,7 @@ jet_cli_inspect_provenance_host: fn(job: JetCLIInspectJob) -> JetDriverVerbOutpu
         .Compiled(result, snapshot) -> {
             diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
             checked: jet_cli_errors(diagnostics).len() == 0 && result.internal_problem == None
-            jet_cli_inspect_finish(job, if checked -> jet_cli_inspect_provenance_report(job, jet_cli_provenance_requirement(snapshot)) else -> jet_cli_not_ported_output("inspect provenance <project that does not check>", job.color))
+            jet_cli_inspect_finish(job, if checked { jet_cli_inspect_provenance_report(job, jet_cli_provenance_requirement(snapshot)) } else { jet_cli_not_ported_output("inspect provenance <project that does not check>", job.color) })
         }
     }
     output
@@ -631,9 +630,9 @@ jet_cli_inspect_provenance_host: fn(job: JetCLIInspectJob) -> JetDriverVerbOutpu
 
 // The entry package's `authority.trust.require` floor; `none` when its
 // manifest names none.
-jet_cli_provenance_requirement: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> String Never! {
+jet_cli_provenance_requirement: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> String {
     loop root in snapshot.roots {
-        if root.identity != snapshot.entry_root_identity -> next
+        if root.identity != snapshot.entry_root_identity { skip }
         facts: jet_cli_root_package_facts(root) ?? break
         trust: facts.authority.trust ?? break
         require: trust.require ?? break

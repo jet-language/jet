@@ -6,7 +6,8 @@
 //
 // What breaks (the spec's publish section lists the same rules): a removed or
 // changed row, except a fn whose solved effect row only narrowed and a `cap`
-// whose `#FX(…)` ceiling only narrowed; a `variant` added to an existing
+// whose `#FX(…)` ceiling only narrowed (each keeping every denial, a bounded
+// one at a bound no higher); a `variant` added to an existing
 // enum; a `require` added to an existing trait; a `field` without a default
 // added to an existing struct whose row is not sealed (`{ .. }`). Every other
 // added row is compatible, a new `cap` included.
@@ -22,7 +23,7 @@ PublicationBreakingChange: struct {
 
 // A registry snapshot's rows; publication_read_api_snapshot has checked every
 // line names its kind.
-publication_api_snapshot_items: fn(snapshot: PackageCapabilitySnapshot) -> [PublicAPIItem] Never! {
+publication_api_snapshot_items: fn(snapshot: PackageCapabilitySnapshot) -> [PublicAPIItem] {
     ^items: [PublicAPIItem]{}
     loop line in snapshot.signatures {
         if pkg_api_snapshot_line_name(line) == .Val(row) {
@@ -35,26 +36,35 @@ publication_api_snapshot_items: fn(snapshot: PackageCapabilitySnapshot) -> [Publ
 // The published entry a new release's API is compared with: the highest
 // version below it, yanked or not, so a backport to 1.4.x is held to 1.4's
 // API and not to a later 2.0.
-publication_api_baseline: fn(entries: [PublicationIndexEntry], version: PublicationSemVer) -> PublicationIndexEntry? Never! {
+publication_api_baseline: fn(entries: [PublicationIndexEntry], version: PublicationSemVer) -> PublicationIndexEntry? {
     ^best: PublicationIndexEntry?{None}
     ^best_version: publication_ver(0, 0, 0)
     loop entry in entries {
-        published: publication_parse_semver(entry.version) ?? next
-        if publication_precedence(published, version) != Ordering.Less -> next
+        published: publication_parse_semver(entry.version) ?? skip
+        if publication_precedence(published, version) != Ordering.Less { skip }
         if best != None && publication_precedence(published, best_version) != Ordering.Greater {
-            next
+            skip
         }
-        best = Val(entry)
+        best = Val(entry.copy())
         best_version = published
     }
     best
 }
 
+// The rows of a new release against the published ones: what breaks a
+// caller, and what changes the public API compatibly (a new row, a fn whose
+// effect row only narrowed, a `cap` whose ceiling only narrowed).
+PublicationAPIChanges: struct {
+    breaking: [PublicationBreakingChange],
+    compatible: [PublicationBreakingChange],
+}
+
 // Match the first unused full triple before the first unused kind/name pair.
 // Duplicate legacy names therefore retain signature-multiset semantics.
-publication_diff_public_api: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [PublicationBreakingChange] Never! {
+publication_api_changes: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> PublicationAPIChanges {
     ^changes: [PublicationBreakingChange]{}
-    ^matched: (loop _ in new -> false)
+    ^compatible: [PublicationBreakingChange]{}
+    ^matched: ([loop _ in new { false }])
     loop old_item in old {
         ^exact: -1
         loop index in 0..<new.len() {
@@ -66,7 +76,7 @@ publication_diff_public_api: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [
         }
         if exact >= 0 {
             matched[exact] = true
-            next
+            skip
         }
         ^replacement: -1
         loop index in 0..<new.len() {
@@ -80,7 +90,13 @@ publication_diff_public_api: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [
             matched[replacement] = true
             item: new[replacement]
             if publication_api_effects_narrowed(old_item, item) || publication_api_cap_narrowed(old_item, item) {
-                next
+                compatible.push(
+                    PublicationBreakingChange{
+                        description: "public {old_item.kind} `{old_item.name}` narrowed\n   | was: {old_item.signature}\n   | now: {item.signature}",
+                        item_name: old_item.name.copy(),
+                    },
+                )
+                skip
             }
             changes.push(
                 PublicationBreakingChange{
@@ -99,7 +115,16 @@ publication_diff_public_api: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [
     }
     loop index in 0..<new.len() {
         item: new[index]
-        if matched[index] || !publication_api_addition_breaks(old, new, item) -> next
+        if matched[index] { skip }
+        if !publication_api_addition_breaks(old, new, item) {
+            compatible.push(
+                PublicationBreakingChange{
+                    description: "public {item.kind} `{item.name}` was added\n   | (absent)\n   | {item.signature}",
+                    item_name: item.name.copy(),
+                },
+            )
+            skip
+        }
         changes.push(
             PublicationBreakingChange{
                 description: "public {item.kind} `{item.name}` was added to an existing type\n   | (absent)\n   | {item.signature}",
@@ -107,14 +132,63 @@ publication_diff_public_api: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [
             },
         )
     }
-    changes
+    PublicationAPIChanges{breaking: changes, compatible: compatible}
+}
+
+publication_diff_public_api: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [PublicationBreakingChange] {
+    publication_api_changes(old, new).breaking
+}
+
+// The SemVer class of `changes`: major when one breaks a caller, minor when
+// the public API (effect rows and caps included) changed compatibly, patch
+// when it did not change.
+publication_classify_api_change: fn(changes: PublicationAPIChanges) -> PublicationBumpKind {
+    if changes.breaking.len() > 0 { return PublicationBumpKind.Major }
+    if changes.compatible.len() > 0 { return PublicationBumpKind.Minor }
+    PublicationBumpKind.Patch
+}
+
+// The smallest release after `baseline` that a change of class `change` may
+// ship as, by the caret rule the resolver uses (publication_release_may_break):
+// below 1.0 the leftmost nonzero component is the breaking one and the next
+// one the additive one, so in 0.0.x every change takes the next patch.
+publication_required_release: fn(baseline: PublicationSemVer, change: PublicationBumpKind) -> PublicationSemVer {
+    if baseline.major > 0 {
+        return if change == {
+            .Major -> publication_ver(baseline.major + 1, 0, 0)
+            .Minor -> publication_ver(baseline.major, baseline.minor + 1, 0)
+            .Patch | .Same -> publication_ver(baseline.major, baseline.minor, baseline.patch + 1)
+        }
+    }
+    if baseline.minor > 0 {
+        return if change == {
+            .Major -> publication_ver(0, baseline.minor + 1, 0)
+            .Minor | .Patch | .Same -> publication_ver(0, baseline.minor, baseline.patch + 1)
+        }
+    }
+    publication_ver(0, 0, baseline.patch + 1)
+}
+
+// Whether `release` is at least `required` by major.minor.patch: a
+// prerelease of the required version announces it (2.0.0-rc.1 may break 1.x).
+publication_release_covers: fn(release: PublicationSemVer, required: PublicationSemVer) -> Bool {
+    publication_precedence(publication_ver(release.major, release.minor, release.patch), required) != Ordering.Less
+}
+
+publication_bump_label: fn(bump: PublicationBumpKind) -> String {
+    if bump == {
+        .Major -> "major"
+        .Minor -> "minor"
+        .Patch -> "patch"
+        .Same -> "unchanged"
+    }
 }
 
 // The row of kind `kind` that `member` (`Owner.member`) belongs to.
-publication_api_owner: fn(items: [PublicAPIItem], kind: String, member: String) -> PublicAPIItem? Never! {
+publication_api_owner: fn(items: [PublicAPIItem], kind: String, member: String) -> PublicAPIItem? {
     loop item in items {
         if item.kind == kind && member.starts_with("{item.name}.") && !member.removeprefix("{item.name}.").contains(".") {
-            return Val(item)
+            return Val(item.copy())
         }
     }
     None
@@ -125,7 +199,7 @@ publication_api_owner: fn(items: [PublicAPIItem], kind: String, member: String) 
 // required member breaks every implementation, and a new field without a
 // default breaks every literal of a struct dependents can build. Members of a
 // new owner are new API.
-publication_api_addition_breaks: fn(old: [PublicAPIItem], new: [PublicAPIItem], item: PublicAPIItem) -> Bool Never! {
+publication_api_addition_breaks: fn(old: [PublicAPIItem], new: [PublicAPIItem], item: PublicAPIItem) -> Bool {
     if item.kind == {
         "variant" -> {
             owner: publication_api_owner(old, "enum", item.name) ?? return false
@@ -150,27 +224,62 @@ PublicationAPIEffects: struct {
 }
 
 // `f: fn(x: Int) -[IO, Net]> Int = _` as `f: fn(x: Int) Int = _` and [IO, Net].
-publication_api_effects: fn(signature: String) -> PublicationAPIEffects? Never! {
+publication_api_effects: fn(signature: String) -> PublicationAPIEffects? {
     parts: signature.split(" -[").to_list()
-    if parts.len() < 2 -> return None
+    if parts.len() < 2 { return None }
     tail: parts[parts.len() - 1].split_once("]>") ?? return None
-    head: (loop index in 0..<(parts.len() - 1) -> parts[index].copy()).join(" -[")
-    effects: if tail.before == "" -> [String]{} else -> (loop name in tail.before.split(", ") -> name.copy())
+    head: ([loop index in 0..<(parts.len() - 1) { parts[index].copy() }]).join(" -[")
+    effects: if tail.before == "" { [String]{} } else { ([loop name in tail.before.split(", ") { name.copy() }]) }
     Val(PublicationAPIEffects{rest: "{head}{tail.after}", effects: effects})
 }
 
 // A fn whose effect row only lost effects still runs in every caller's
-// context; a widened row (or a newly maximal `*` one) does not.
-publication_api_effects_narrowed: fn(old: PublicAPIItem, new: PublicAPIItem) -> Bool Never! {
-    if old.kind != "fn" -> return false
+// context; a widened row (or a newly maximal `*` one) does not. Its `!Mem.*`
+// denials are promises a caller's own denial leans on: the row narrows only
+// while it keeps each one (publication_api_denials_kept), so adding a denial
+// or lowering its bound is compatible and dropping or raising one breaks.
+publication_api_effects_narrowed: fn(old: PublicAPIItem, new: PublicAPIItem) -> Bool {
+    if old.kind != "fn" { return false }
     before: publication_api_effects(old.signature) ?? return false
     after: publication_api_effects(new.signature) ?? return false
-    if before.rest != after.rest -> return false
-    if before.effects.contains("*") -> return true
+    if before.rest != after.rest { return false }
+    if !publication_api_denials_kept(publication_api_denials(before.effects), publication_api_denials(after.effects)) { return false }
+    if before.effects.contains("*") { return true }
     loop name in after.effects {
-        if !before.effects.contains(name) -> return false
+        if !name.starts_with("!") && !before.effects.contains(name) { return false }
     }
     true
+}
+
+// The denials of a row's entries (`!Mem.Rc` as `Mem.Rc`).
+publication_api_denials: fn(names: [String]) -> [String] {
+    [loop name in names { if name.starts_with("!") { name.removeprefix("!") } else { skip } }]
+}
+
+// Whether `after` keeps every denial of `before`: the same denial, or for a
+// bounded one (`Mem.Alloc(above: N)`, `Mem.Stack(above: N)`) one of its
+// family with a bound no higher; `Mem.Alloc`, no allocation at all, keeps
+// every `Mem.Alloc(above: N)`.
+publication_api_denials_kept: fn(before: [String], after: [String]) -> Bool {
+    loop name in before {
+        if after.contains(name) { skip }
+        family: name.split_once("(above:") ?? return false
+        bound: publication_api_denial_bound(name) ?? return false
+        ^kept: false
+        loop other in after {
+            if family.before == "Mem.Alloc" && other == "Mem.Alloc" { kept = true }
+            if other.starts_with("{family.before}(above:") && publication_api_denial_bound(other) == .Val(tighter) && tighter <= bound { kept = true }
+        }
+        if !kept { return false }
+    }
+    true
+}
+
+// The `N` of a bounded denial `Mem.Alloc(above: N)`.
+publication_api_denial_bound: fn(name: String) -> Int? {
+    parts: name.split_once("(above:") ?? return None
+    bytes: Int.parse(parts.after.removesuffix(")").trim()) !! return None
+    Val(bytes)
 }
 
 // `cap Receipt #FX(IO, !FS)` as its ceiling (the allowed effects, `Panic`
@@ -180,39 +289,38 @@ PublicationAPICap: struct {
     denied: [String],
 }
 
-publication_api_cap: fn(signature: String) -> PublicationAPICap? Never! {
+publication_api_cap: fn(signature: String) -> PublicationAPICap? {
     parts: signature.split_once(" #FX(") ?? return None
     inner: parts.after.removesuffix(")")
     ^cap: PublicationAPICap{allowed: [String]{}, denied: [String]{}}
-    if inner == "" -> return Val(cap)
+    if inner == "" { return Val(cap) }
     loop name in inner.split(", ") {
-        if name.starts_with("!") -> cap.denied.push(name.removeprefix("!")) else if name != "Panic" && !name.starts_with("Panic.") {
+        if name.starts_with("!") { cap.denied.push(name.removeprefix("!")) } else if name != "Panic" && !name.starts_with("Panic.") {
             cap.allowed.push(name.copy())
         }
     }
     Val(cap)
 }
 
-// A cap that keeps every denial and allows nothing it did not still holds
-// every dependent's assumption about the code under it. An empty ceiling
-// bounds nothing: giving it effects narrows the cap, and emptying a ceiling
-// widens it.
-publication_api_cap_narrowed: fn(old: PublicAPIItem, new: PublicAPIItem) -> Bool Never! {
-    if old.kind != "cap" || new.kind != "cap" -> return false
+// A cap that keeps every denial (publication_api_denials_kept: a bounded one
+// may lower its bound) and allows nothing it did not still holds every
+// dependent's assumption about the code under it. An empty ceiling bounds
+// nothing: giving it effects narrows the cap, and emptying a ceiling widens
+// it.
+publication_api_cap_narrowed: fn(old: PublicAPIItem, new: PublicAPIItem) -> Bool {
+    if old.kind != "cap" || new.kind != "cap" { return false }
     before: publication_api_cap(old.signature) ?? return false
     after: publication_api_cap(new.signature) ?? return false
-    loop name in before.denied {
-        if !after.denied.contains(name) -> return false
-    }
-    if before.allowed.len() == 0 -> return true
-    if after.allowed.len() == 0 -> return false
+    if !publication_api_denials_kept(before.denied, after.denied) { return false }
+    if before.allowed.len() == 0 { return true }
+    if after.allowed.len() == 0 { return false }
     loop name in after.allowed {
-        if !before.allowed.contains(name) -> return false
+        if !before.allowed.contains(name) { return false }
     }
     true
 }
 
-publication_e2601: fn(version: String, bump_kind: PublicationBumpKind, change: PublicationBreakingChange, next_major: Int) -> Diagnostic Never! {
+publication_e2601: fn(version: String, bump_kind: PublicationBumpKind, change: PublicationBreakingChange, next_major: Int) -> Diagnostic {
     bump: if bump_kind == {
         .Minor -> "minor"
         .Patch -> "patch"
@@ -221,7 +329,7 @@ publication_e2601: fn(version: String, bump_kind: PublicationBumpKind, change: P
     // split('.').next() is always present, including the empty version.
     // Core find is a byte offset while slice is character-indexed, so take the
     // text prefix directly; mixing them corrupts non-ASCII text before the dot.
-    major: if version.split_once(".") == .Val(parts) -> parts.before else -> version
+    major: if version.split_once(".") == .Val(parts) { parts.before } else { version.copy() }
     diagnostic_from_registry(
         "E2601",
         None,
@@ -231,22 +339,59 @@ publication_e2601: fn(version: String, bump_kind: PublicationBumpKind, change: P
     )
 }
 
-publication_e1218: fn(old_version: String, new_version: String, bump: PublicationBumpKind, change: PublicationBreakingChange, next_major: Int) -> Diagnostic Never! {
-    label: if bump == {
-        .Minor -> "minor"
-        .Patch -> "patch"
-        .Same -> "unchanged"
-        .Major -> "major"
-    }
+// `required` is publication_required_release's version for a major change.
+publication_e1218: fn(old_version: String, new_version: String, bump: PublicationBumpKind, change: PublicationBreakingChange, required: PublicationSemVer) -> Diagnostic {
+    label: publication_bump_label(bump)
+    kind: if required.major > 0 && required.minor == 0 && required.patch == 0 { "a major release" } else { "the next breaking release below 1.0" }
     ^diagnostic: diagnostic_from_registry(
         "E1218",
         None,
         "publishing {new_version} after {old_version} is a {label} bump but breaks the public API item `{change.item_name}`",
         "a {label} bump promises callers no breaking changes, but the public API changed since {old_version}",
-        "bump to {next_major}.0.0 (a major release), or restore `{change.item_name}` (a deprecated shim counts); `--force` publishes anyway with a warning banner.",
+        "bump to {required} ({kind}), or restore `{change.item_name}` (a deprecated shim counts); `--force` publishes anyway with a warning banner.",
     )
     diagnostic.detail = Val("  {change.description}")
     diagnostic
+}
+
+// A compatible change (`change`) under a release too small for new API:
+// `required` is publication_required_release's version for a minor change.
+publication_e2612: fn(old_version: String, new_version: String, bump: PublicationBumpKind, change: PublicationBreakingChange, required: PublicationSemVer) -> Diagnostic {
+    label: publication_bump_label(bump)
+    ^diagnostic: diagnostic_from_registry(
+        "E2612",
+        None,
+        "publishing {new_version} after {old_version} is a {label} bump but changes the public API item `{change.item_name}`",
+        "a {label} bump promises callers an unchanged public API, but `{change.item_name}` changed since {old_version}, so a caller that relies on the change could resolve {old_version}",
+        "bump to {required} (the smallest release that may add API), or drop the change to `{change.item_name}`; `--force` publishes anyway with a warning banner.",
+    )
+    diagnostic.detail = Val("  {change.description}")
+    diagnostic
+}
+
+// The public functions (`fn` rows, methods included) whose name is in
+// `documented`, the items a passing `///` example documents, over all of them.
+publication_example_coverage: fn(rows: [PublicAPIItem], documented: [String]) -> PublicationExampleCoverage {
+    ^covered: 0
+    ^public: 0
+    loop row in rows {
+        if row.kind != "fn" { skip }
+        public += 1
+        if documented.contains(row.name) { covered += 1 }
+    }
+    PublicationExampleCoverage{covered: covered, public: public}
+}
+
+// A `///` example of the release failed: publication stops before any
+// registry access, and `--force` does not bypass it.
+publication_e2614: fn(name: String, version: String) -> Diagnostic {
+    diagnostic_from_registry(
+        "E2614",
+        None,
+        "a doc example of `{name}` v{version} fails",
+        "every `///` example of a published package runs and passes before publication, so its documentation never shows code that does not work",
+        "run `jet test --docs`, fix or update each failing example (`-u` rewrites a stale `// =>` value), commit, and publish again; `--force` does not bypass this gate.",
+    )
 }
 
 PublicationPrePublishGate: struct {
@@ -257,12 +402,12 @@ PublicationPrePublishGate: struct {
     bump_kind: PublicationBumpKind,
     next_major: Int,
 
-    is_blocked: fn(self) -> Bool Never! {
+    is_blocked: fn(self) -> Bool {
         !self.build_ok || !self.tests_ok || (self.breaking.len() != 0 && self.bump_kind != .Major)
     }
 
-    semver_errors: fn(self) -> [Diagnostic] Never! {
-        if self.bump_kind == .Major -> return [Diagnostic]{}
-        loop change in self.breaking -> publication_e2601(self.version, self.bump_kind, change, self.next_major)
+    semver_errors: fn(self) -> [Diagnostic] {
+        if self.bump_kind == .Major { return [Diagnostic]{} }
+        [loop change in self.breaking { publication_e2601(self.version, self.bump_kind, change, self.next_major) }]
     }
 }

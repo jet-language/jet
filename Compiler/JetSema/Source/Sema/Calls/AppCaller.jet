@@ -28,6 +28,11 @@ use jet_foundation.[
     symbol_key,
     Type,
     type_name,
+    ASTTables,
+    Interner,
+    InternerDelta,
+    interner,
+    types_syntax,
 ]
 
 // A checked function outside Core: its symbol and where its body is.
@@ -88,13 +93,13 @@ sema_app_caller_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
             break index
         }
     } ?? return [Diagnostic]{}
-    caller: sema_registration_direct_symbol(graph.modules[app_index], "caller") ?? return [Diagnostic]{}
-    as_caller: sema_registration_direct_symbol(graph.modules[app_index], "as_caller") ?? return [Diagnostic]{}
+    caller: sema_registration_direct_symbol(graph.interner.names, graph.modules[app_index], "caller") ?? return [Diagnostic]{}
+    as_caller: sema_registration_direct_symbol(graph.interner.names, graph.modules[app_index], "as_caller") ?? return [Diagnostic]{}
     ^places: [SemaAppCallerPlace]{}
     ^weights: [Int]{}
     ^work: 0
     loop module_index in 0..<modules.len() {
-        if module_is_core(modules[module_index].module_identity) -> next
+        if module_is_core(modules[module_index].module_identity) { skip }
         loop function_index in 0..<modules[module_index].functions.len() {
             places.push(SemaAppCallerPlace{module_index: module_index, function_index: function_index})
             weight: 1 + modules[module_index].functions[function_index].tree.nodes.len()
@@ -103,20 +108,20 @@ sema_app_caller_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
         }
     }
     workers: compiler_threads_admit(threads, places.len(), work, SEMA_APP_CALLER_NODES_PER_THREAD, 0, 0)
-    bounds: if workers <= 1 -> [Int]{0, places.len()} else -> compiler_threads_partition(weights, workers)
+    bounds: if workers <= 1 { [Int]{0, places.len()} } else { compiler_threads_partition(weights, workers) }
     caller_id: caller.symbol.id.id
     gates: sema_app_caller_scans(graph, modules, places, bounds, 0, caller_id, SemaAppCallerRead.Nodes)
     ^named: false
     loop scan in gates {
-        if scan.reached -> named = true
+        if scan.reached { named = true }
     }
-    if !named -> return [Diagnostic]{}
+    if !named { return [Diagnostic]{} }
     scans: sema_app_caller_scans(graph, modules, places, bounds, 0, caller_id, SemaAppCallerRead.Walk)
     ^reached: false
     loop scan in scans {
-        if scan.reached -> reached = true
+        if scan.reached { reached = true }
     }
-    if !reached -> return [Diagnostic]{}
+    if !reached { return [Diagnostic]{} }
     ^program: SemaAppCallerProgram{functions: [SemaAppCallerFunction]{}, rows: [U32:Int]{}, signed_in: [U32:Bool]{}, caller: caller_id, as_caller: as_caller.symbol.id.id}
     loop scan in scans {
         loop function in scan.functions {
@@ -129,7 +134,7 @@ sema_app_caller_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
     ^called: [U32:Bool]{}
     loop scan in scans {
         loop (symbol, _) in scan.callees {
-            if symbol == program.caller || program.rows.get(symbol) != None -> called[symbol] = true
+            if symbol == program.caller || program.rows.get(symbol) != None { called[symbol] = true }
         }
     }
     // The marked methods: a public one, a webhook and a signing key each
@@ -139,11 +144,11 @@ sema_app_caller_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
     ^signed_in: [Int]{}
     ^marked: [Int]{}
     loop module_row in graph.modules {
-        if module_is_core(module_row.module_identity) -> next
+        if module_is_core(module_row.module_identity) { skip }
         loop nominal in module_row.nominals {
             loop method in nominal.methods {
                 loop marker in method.declaration.markers {
-                    row: program.rows.get(method.symbol.id.id) ?? next
+                    row: program.rows.get(method.symbol.id.id) ?? skip
                     access: sema_app_endpoint_access(marker, graph, module_row.module_identity)
                     if {
                         (access ?? "") == "SignedIn" -> {
@@ -154,8 +159,8 @@ sema_app_caller_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
                             marked.push(row)
                         }
                         sema_app_marker_is(marker, SEMA_APP_UPLOAD_CHECK_MARKER, graph, module_row.module_identity) -> {
-                            check: sema_app_caller_upload_check(nominal, method.declaration, marker, graph, module_row.module_identity) ?? next
-                            check_row: program.rows.get(check) ?? next
+                            check: sema_app_caller_upload_check(module_row.program.tables, nominal, method.declaration, marker, graph, module_row.module_identity) ?? skip
+                            check_row: program.rows.get(check) ?? skip
                             program.signed_in[check] = true
                             signed_in.push(check_row)
                         }
@@ -167,22 +172,22 @@ sema_app_caller_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
     }
     ^walk: SemaAppCallerWalk{visited: [U32:Bool]{}, certain_visited: [U32:Bool]{}, root: "", path: [String]{}, reports: [SemaAppCallerReport]{}}
     loop row in marked {
-        sema_app_caller_root(graph, modules, program, row, SemaAppCallerAccount.Uncertain, walk)
+        sema_app_caller_root(graph, modules, program, row, SemaAppCallerAccount.Uncertain, ^walk)
     }
     loop row in signed_in {
-        sema_app_caller_root(graph, modules, program, row, SemaAppCallerAccount.Certain, walk)
+        sema_app_caller_root(graph, modules, program, row, SemaAppCallerAccount.Certain, ^walk)
     }
     loop row in 0..<program.functions.len() {
         symbol: program.functions[row].symbol
-        if called.get(symbol) != None || program.signed_in.get(symbol) != None -> next
-        sema_app_caller_root(graph, modules, program, row, SemaAppCallerAccount.Uncertain, walk)
+        if called.get(symbol) != None || program.signed_in.get(symbol) != None { skip }
+        sema_app_caller_root(graph, modules, program, row, SemaAppCallerAccount.Uncertain, ^walk)
     }
     ^diagnostics: [Diagnostic]{}
     loop report in walk.reports.move() {
         start: diagnostics.len()
         diagnostics.push(report.diagnostic)
-        registration: sema_registration_module_index(graph, modules[report.module_index].module_identity) ?? next
-        sema_attach_diagnostic_source_locations(diagnostics, start, graph.modules[registration].source_segments)
+        registration: sema_registration_module_index(graph, modules[report.module_index].module_identity) ?? skip
+        sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[registration].source_segments)
     }
     diagnostics
 }
@@ -191,27 +196,27 @@ sema_app_caller_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGrap
 // `marker` of its signed-in method `endpoint` names by a literal: the server
 // runs the check as the upload's caller. None when `endpoint` isn't
 // signed-in or the marker names no method so.
-sema_app_caller_upload_check: fn(nominal: SemaRegistrationNominal, endpoint: Func, marker: Marker, graph: SemaRegistrationGraph, module_identity: ModuleID) -> U32? {
+sema_app_caller_upload_check: fn(tables: ASTTables, nominal: SemaRegistrationNominal, endpoint: Func, marker: Marker, graph: SemaRegistrationGraph, module_identity: ModuleID) -> U32? {
     signed_in: loop other in endpoint.markers {
         if (sema_app_endpoint_access(other, graph, module_identity) ?? "") == "SignedIn" {
             break true
         }
     } ?? false
-    if !signed_in -> return None
-    at: sema_app_marker_arg_at(marker, "method", 0) ?? return None
-    name: if marker.args[at] == .Expr(value) -> sema_comptime_input_literal(value) ?? return None else -> {
+    if !signed_in { return None }
+    at: sema_app_marker_arg_at(graph.interner.names, marker, "method", 0) ?? return None
+    name: if marker.args[at] == .Expr(value) { sema_comptime_input_literal(graph.interner.names, tables, tables, value) ?? return None } else {
         return None
     }
     loop checked in nominal.methods {
-        if checked.declaration.name == name -> return Val(checked.symbol.id.id)
+        if sema_graph_name_text(graph, checked.declaration.name) == name { return Val(checked.symbol.id.id) }
     }
     None
 }
 
 // The run-wide symbol of the function a node calls directly, or names as a
 // value; None for any other node.
-sema_app_caller_callee: fn(graph: SemaRegistrationGraph, function: FnBody, kind: NodeKind) -> U32? Never! {
-    if kind == .Call(callee, _, _) -> return Val(graph.decls.rows[callee.row].symbol.id)
+sema_app_caller_callee: fn(graph: SemaRegistrationGraph, function: FnBody, kind: NodeKind) -> U32? {
+    if kind == .Call(callee, _, _) { return Val(graph.decls.rows[callee.row].symbol.id) }
     if kind == .MethodCall(_, method, _, _) {
         return sema_app_caller_symbol(graph, function, method.symbol)
     }
@@ -220,30 +225,30 @@ sema_app_caller_callee: fn(graph: SemaRegistrationGraph, function: FnBody, kind:
     }
     if kind == .FnValue(value) {
         if value == .NamedFn(named, _) {
-            if named == .Val(callee) -> return Val(graph.decls.rows[callee.row].symbol.id)
+            if named == .Val(callee) { return Val(graph.decls.rows[callee.row].symbol.id) }
         }
     }
     None
 }
 
 // A method's run-wide symbol: a body-local one is found by its key.
-sema_app_caller_symbol: fn(graph: SemaRegistrationGraph, function: FnBody, symbol: SymbolID) -> U32? Never! {
-    if !symbol_is_local(symbol) -> return Val(symbol.id)
+sema_app_caller_symbol: fn(graph: SemaRegistrationGraph, function: FnBody, symbol: SymbolID) -> U32? {
+    if !symbol_is_local(symbol) { return Val(symbol.id) }
     found: symbol_find(graph.symbols, symbol_key(graph.symbols, function.tree.symbols, symbol)) ?? return None
     Val(found.id)
 }
 
 // The name a path shows for `function`: `Owner.name` for a method and
 // `test "name"` for a `#Test` block's function.
-sema_app_caller_name: fn(function: FnBody) -> String Never! {
+sema_app_caller_name: fn(type_table: Interner, type_delta: [InternerDelta], function: FnBody) -> String {
     if function.kind == {
         .Method(_, owner) | .TraitMethod(_, _, owner, _, _) -> {
-            return "{type_name(owner)}.{function.name}"
+            return "{type_name(types_syntax(type_table, type_delta, owner))}.{function.name}"
         }
         .TopLevel -> {}
     }
     if function.synthetic && function.name.cut_last("test.") == .Val(test) {
-        if test.after.cut_last("@") == .Val(named) -> return "test \"{named.before}\""
+        if test.after.cut_last("@") == .Val(named) { return "test \"{named.before}\"" }
     }
     "{function.name}"
 }
@@ -280,27 +285,27 @@ SEMA_APP_CALLER_NODES_PER_THREAD: 20000
 
 // The scans of the parts from bounds `at` on, each but the last on a task of
 // its own, in part order.
-sema_app_caller_scans: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], places: [SemaAppCallerPlace], bounds: [Int], at: Int, caller: U32, read: SemaAppCallerRead) -> [SemaAppCallerScan] Never! {
+sema_app_caller_scans: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], places: [SemaAppCallerPlace], bounds: [Int], at: Int, caller: U32, read: SemaAppCallerRead) -> [SemaAppCallerScan] {
     ^done: [SemaAppCallerScan]{}
-    if at + 1 >= bounds.len() -> return done
+    if at + 1 >= bounds.len() { return done }
     from: bounds[at]
     to: bounds[at + 1]
     if at + 2 == bounds.len() {
         done.push(sema_app_caller_scan(graph, modules, places, from, to, caller, read))
         return done
     }
-    task.group sema_app_caller_scan_threads {
-        head: task sema_app_caller_scan(graph, modules, places, from, to, caller, read)
+    sema_app_caller_scan_threads: #Task(.Group) {
+        head: #Task sema_app_caller_scan(graph, modules, places, from, to, caller, read)
         rest: sema_app_caller_scans(graph, modules, places, bounds, at + 1, caller, read)
         done.push(compiler_threads_joined(head))
-        loop part in rest.move() -> done.push(part)
+        loop part in rest.move() { done.push(part) }
     }
     done
 }
 
 // The scan of functions `from..<to` of `places` for `app.caller`
 // (`caller`), read as `read` says.
-sema_app_caller_scan: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], places: [SemaAppCallerPlace], from: Int, to: Int, caller: U32, read: SemaAppCallerRead) -> SemaAppCallerScan Never! {
+sema_app_caller_scan: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], places: [SemaAppCallerPlace], from: Int, to: Int, caller: U32, read: SemaAppCallerRead) -> SemaAppCallerScan {
     ^scan: SemaAppCallerScan{reached: false, functions: [SemaAppCallerFunction]{}, callees: [U32:Bool]{}}
     loop index in from..<to {
         place: places[index]
@@ -310,18 +315,18 @@ sema_app_caller_scan: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
                 scan.reached = true
                 return scan
             }
-            next
+            skip
         }
-        symbol: symbol_find(graph.symbols, function.key) ?? next
+        symbol: symbol_find(graph.symbols, function.key) ?? skip
         scan.functions.push(SemaAppCallerFunction{symbol: symbol.id, module_index: place.module_index, function_index: place.function_index})
-        sema_app_caller_scan_calls(graph, function, scan.callees)
+        sema_app_caller_scan_calls(graph, function, ^scan.callees)
     }
-    if read == .Walk -> scan.reached = scan.callees.get(caller) != None
+    if read == .Walk { scan.reached = scan.callees.get(caller) != None }
     scan
 }
 
 // Whether a node of `function`'s checked tree calls or names `caller`.
-sema_app_caller_names: fn(graph: SemaRegistrationGraph, function: FnBody, caller: U32) -> Bool Never! {
+sema_app_caller_names: fn(graph: SemaRegistrationGraph, function: FnBody, caller: U32) -> Bool {
     loop node in function.tree.nodes {
         if sema_app_caller_callee(graph, function, node.kind) == .Val(named) && named == caller {
             return true
@@ -331,7 +336,7 @@ sema_app_caller_names: fn(graph: SemaRegistrationGraph, function: FnBody, caller
 }
 
 // Adds each symbol `function` calls or names to `callees`.
-sema_app_caller_scan_calls: fn(graph: SemaRegistrationGraph, function: FnBody, callees: ^[U32:Bool]) Never! {
+sema_app_caller_scan_calls: fn(graph: SemaRegistrationGraph, function: FnBody, callees: ^[U32:Bool]) {
     loop i in 0..<function.tree.nodes.len() {
         if sema_app_caller_callee(graph, function, function.tree.nodes[i].kind) == .Val(symbol) {
             callees[symbol] = true
@@ -341,15 +346,15 @@ sema_app_caller_scan_calls: fn(graph: SemaRegistrationGraph, function: FnBody, c
 
 // Walks a root: one where a caller is certain (a signed-in method) only for
 // the tasks it spawns, any other as where a path starts.
-sema_app_caller_root: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], program: SemaAppCallerProgram, row: Int, account: SemaAppCallerAccount, walk: ^SemaAppCallerWalk) Never! {
+sema_app_caller_root: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], program: SemaAppCallerProgram, row: Int, account: SemaAppCallerAccount, walk: ^SemaAppCallerWalk) {
     entry: program.functions[row]
-    walk.root = "`{sema_app_caller_name(modules[entry.module_index].functions[entry.function_index])}`"
-    sema_app_caller_function(graph, modules, program, row, account, walk)
+    walk.root = "`{sema_app_caller_name(graph.interner, [InternerDelta]{}, modules[entry.module_index].functions[entry.function_index])}`"
+    sema_app_caller_function(graph, modules, program, row, account, ^walk)
 }
 
 // Walks function `row`'s body once for each `account`, as the next step of
 // the walk's path.
-sema_app_caller_function: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], program: SemaAppCallerProgram, row: Int, account: SemaAppCallerAccount, walk: ^SemaAppCallerWalk) Never! {
+sema_app_caller_function: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], program: SemaAppCallerProgram, row: Int, account: SemaAppCallerAccount, walk: ^SemaAppCallerWalk) {
     entry: program.functions[row]
     if account == {
         .Certain -> {
@@ -366,17 +371,17 @@ sema_app_caller_function: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
         }
     }
     function: modules[entry.module_index].functions[entry.function_index]
-    walk.path.push(sema_app_caller_name(function))
+    walk.path.push(sema_app_caller_name(graph.interner, [InternerDelta]{}, function))
     loop statement in function.body {
-        sema_app_caller_statement(graph, modules, program, entry.module_index, function, statement, account, walk)
+        sema_app_caller_statement(graph, modules, program, entry.module_index, function, statement, account, ^walk)
     }
     _: walk.path.pop()
 }
 
 // One statement of a walked body. Its own function so the visitor closure
 // is the last use of the `walk` write parameter (as in PureRoot.jet).
-sema_app_caller_statement: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], program: SemaAppCallerProgram, module_index: Int, function: FnBody, statement: Int, account: SemaAppCallerAccount, walk: ^SemaAppCallerWalk) Never! {
-    body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(expression: Int) { sema_app_caller_expr(graph, modules, program, module_index, function, expression, account, walk) })
+sema_app_caller_statement: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], program: SemaAppCallerProgram, module_index: Int, function: FnBody, statement: Int, account: SemaAppCallerAccount, walk: ^SemaAppCallerWalk) {
+    body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(^walk, expression: Int) { sema_app_caller_expr(graph, modules, program, module_index, function, expression, account, ^walk) })
 }
 
 // Where a caller is uncertain, a call to `app.caller` reports the path and
@@ -384,7 +389,7 @@ sema_app_caller_statement: fn(graph: SemaRegistrationGraph, modules: [SemaGraphM
 // `task` starts a path, since it acts for no account. A call into another
 // function outside Core walks it, and a signed-in method as certain however
 // it is reached; a lambda's body is walked where it is written.
-sema_app_caller_expr: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], program: SemaAppCallerProgram, module_index: Int, function: FnBody, expression: Int, account: SemaAppCallerAccount, walk: ^SemaAppCallerWalk) Never! {
+sema_app_caller_expr: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], program: SemaAppCallerProgram, module_index: Int, function: FnBody, expression: Int, account: SemaAppCallerAccount, walk: ^SemaAppCallerWalk) {
     node: body_node(function.tree, expression)
     callee: sema_app_caller_callee(graph, function, node.kind) ?? U32{0}
     certain: account == .Certain
@@ -396,29 +401,29 @@ sema_app_caller_expr: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
         return
     }
     if certain && sema_app_caller_spawns(node.kind) {
-        sema_app_caller_spawn(graph, modules, program, module_index, function, expression, walk)
+        sema_app_caller_spawn(graph, modules, program, module_index, function, expression, ^walk)
         return
     }
-    inner: if certain || callee == program.as_caller -> SemaAppCallerAccount.Certain else -> SemaAppCallerAccount.Uncertain
+    inner: if certain || callee == program.as_caller { SemaAppCallerAccount.Certain } else { SemaAppCallerAccount.Uncertain }
     if program.rows.get(callee) == .Val(row) {
-        reached: if program.signed_in.get(callee) != None -> SemaAppCallerAccount.Certain else -> inner
-        sema_app_caller_function(graph, modules, program, row, reached, walk)
+        reached: if program.signed_in.get(callee) != None { SemaAppCallerAccount.Certain } else { inner }
+        sema_app_caller_function(graph, modules, program, row, reached, ^walk)
     }
-    body_each_expr_child(function.tree, node, fn(child: Int) { sema_app_caller_expr(graph, modules, program, module_index, function, child, inner, walk) })
+    body_each_expr_child(function.tree, node, fn(^walk, child: Int) { sema_app_caller_expr(graph, modules, program, module_index, function, child, inner, ^walk) })
 }
 
 // Whether a node spawns a `task`.
-sema_app_caller_spawns: fn(kind: NodeKind) -> Bool Never! {
-    if kind == .CoreClosureCall(closure) -> return closure == .Spawn(_, _, _, _)
+sema_app_caller_spawns: fn(kind: NodeKind) -> Bool {
+    if kind == .CoreClosureCall(closure) { return closure == .Spawn(_, _, _, _) }
     false
 }
 
 // A `task` spawned where a caller is certain: its body starts a path.
-sema_app_caller_spawn: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], program: SemaAppCallerProgram, module_index: Int, function: FnBody, expression: Int, walk: ^SemaAppCallerWalk) Never! {
+sema_app_caller_spawn: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], program: SemaAppCallerProgram, module_index: Int, function: FnBody, expression: Int, walk: ^SemaAppCallerWalk) {
     outer: "{walk.root}"
-    walk.root = "a `task` spawned in `{sema_app_caller_name(function)}`"
+    walk.root = "a `task` spawned in `{sema_app_caller_name(graph.interner, [InternerDelta]{}, function)}`"
     walk.path.push("task")
-    body_each_expr_child(function.tree, body_node(function.tree, expression), fn(child: Int) { sema_app_caller_expr(graph, modules, program, module_index, function, child, SemaAppCallerAccount.Uncertain, walk) })
+    body_each_expr_child(function.tree, body_node(function.tree, expression), fn(^walk, child: Int) { sema_app_caller_expr(graph, modules, program, module_index, function, child, SemaAppCallerAccount.Uncertain, ^walk) })
     _: walk.path.pop()
     walk.root = outer
 }

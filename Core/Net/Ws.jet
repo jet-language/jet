@@ -1,9 +1,16 @@
 use {
     core: core
     url: core.net.url
+    net: core.net
+    tls: core.net.tls
     http: core.http
-    core.http.[HTTPRequest]
-    rt: jet.runtime.net
+    routes: core.http.server
+    core.http.[HTTPRequest, HTTPResponse]
+    core.prelude.[Transient]
+    random: core.crypto.random
+    hashes: __core_crypto_md
+    base64: core.encoding.base64
+    rt: jet.runtime.time
 }
 
 #Error
@@ -18,8 +25,8 @@ WsError: enum {
     MessageTooLarge(limit: Int),
     IO(operation: String),
 
-    impl Describe {
-        public: fn(self) -> String Never! {
+    impl Display {
+        display: fn(self) -> String {
             if self == {
                 .InvalidURL -> "Invalid WebSocket URL."
                 .InvalidHandshake -> "WebSocket handshake failed."
@@ -32,8 +39,10 @@ WsError: enum {
                 .IO(_) -> "WebSocket I/O error."
             }
         }
+    }
 
-        detail: fn(self) -> String Never! {
+    impl Debug {
+        debug: fn(self) -> String {
             if self == {
                 .InvalidURL -> "invalid WebSocket URL"
                 .InvalidHandshake -> "WebSocket handshake failed"
@@ -47,90 +56,918 @@ WsError: enum {
             }
         }
     }
+
+    // Only an expired wait may clear. `IO` carries every write-side failure,
+    // resets included, and `Closed` folds a reset into a local close, so
+    // neither can say the failure may clear.
+    impl Transient {
+        transient: fn(self) -[]> Bool {
+            if self == {
+                .Timeout -> true
+                .InvalidURL | .InvalidHandshake | .Protocol | .Closed | .Canceled | .UnsupportedTarget | .MessageTooLarge(_) | .IO(_) -> false
+            }
+        }
+    }
 }
 
-/// A WebSocket connection. Every send and receive waits at most the
-/// connection's timeout (30 s unless set). Only `connect` and `upgrade` fill
-/// the `priv handle`.
+priv C_MAX_MESSAGE: 1048576
+
+priv C_MAX_CONTROL: 125
+
+priv C_TIMEOUT_NS: 30000000000
+
+priv C_READ_CHUNK: 4096
+
+priv C_MAX_HEAD: 16384
+
+priv C_MAX_REASON: 123
+
+priv C_ACCEPT_GUID: "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+priv C_OP_CONTINUATION: 0
+
+priv C_OP_TEXT: 1
+
+priv C_OP_BINARY: 2
+
+priv C_OP_CLOSE: 8
+
+priv C_OP_PING: 9
+
+priv C_OP_PONG: 10
+
+/// A WebSocket connection (RFC 6455) over a TCP or TLS stream. Every send and
+/// receive waits at most the connection's timeout (30 s unless set). One
+/// task receives at a time; sends from any task go out whole, and a task
+/// waiting to receive holds nothing a send needs. Only `connect`,
+/// `connect_secure` and `upgrade` make one.
 #[!Equatable, !Comparable, !Codable]
 WsConn: struct {
-    priv handle: Int,
+    priv io: WsIO,
 
-    /// Sends `text` as one text message.
-    send_text: fn(self, text: String) -[Net]> WsError! { rt.ws_send_text(self, text) }
-
-    /// Sends `bytes` as one binary message.
-    send_bytes: fn(self, bytes: [U8]) -[Net]> WsError! { rt.ws_send_binary(self, bytes) }
-
-    /// The next whole message; the peer's close frame is a message whose
-    /// `is_close()` holds.
-    recv: fn(self) -[Net]> WsMessage WsError! { rt.ws_recv(self) }
-
-    /// Sends a close frame with `code` (1000 when outside 1000 through 4999) and
-    /// `reason` (cut to 123 bytes), then shuts the connection.
-    finish: fn(self, code: Int{1000}, reason: String{""}) -[Net]> WsError! {
-        rt.ws_close(self, code, reason)
+    /// Sets how long each send and receive waits (30 s unless set).
+    set_timeout: fn(self, timeout: Duration) -[State.Replace]> WsError! {
+        if timeout.ns <= 0 { return Err(WsError.IO{operation: "set timeout"}) }
+        ^guard: self.io.shared.guard_edit()
+        guard.value.timeout_ns = timeout.ns
     }
 
-    /// Closes the WebSocket connection and releases its underlying socket
-    /// without failing. Call `finish(code, reason)` first to send a close
-    /// frame and observe network errors.
+    /// Sets the maximum WebSocket message size in bytes (1 MiB unless set).
+    set_max_message: fn(self, limit: Int) -[State.Replace]> WsError! {
+        if limit <= 0 { return Err(WsError.IO{operation: "set max message"}) }
+        ^guard: self.io.shared.guard_edit()
+        guard.value.max_message = limit
+    }
+
+    /// Sends `text` as one text message.
+    send_text: fn(self, text: String) -[Net, State.Replace]> WsError! { ws_send(self.io, C_OP_TEXT, text.bytes())! }
+
+    /// Sends `bytes` as one binary message.
+    send_bytes: fn(self, bytes: [U8]) -[Net, State.Replace]> WsError! { ws_send(self.io, C_OP_BINARY, bytes)! }
+
+    /// The next whole message. A ping is answered and a pong dropped on the
+    /// way. The peer's close is a message whose `is_close()` holds, with the
+    /// peer's code and reason; it is echoed and the connection shut.
+    recv: fn(self) -[Net, State.Replace]> WsMessage WsError! { ws_recv(self.io)! }
+
+    /// Sends a close frame with `code` (1000 when outside 1000 through 4999)
+    /// and `reason` (cut to 123 bytes on a character boundary), then shuts
+    /// the connection. A connection already closed is left as it is.
+    finish: fn(self, code: Int{1000}, reason: String{""}) -[Net, State.Replace]> WsError! {
+        ws_finish(self.io, code, reason)!
+    }
+
+    /// Drops the connection from every live topic it watches. It sends no
+    /// close frame: call `finish(code, reason)` first for that. The socket
+    /// closes once nothing holds the connection.
     impl Close {
-        close: fn(^^self) Never! {}
+        close: fn(^^self) { hub_leave(self.io) }
     }
 }
 
 /// One received WebSocket message: text, binary, or the peer's close.
 #[!Comparable, !Codable]
 WsMessage: struct {
-    priv handle: Int,
+    priv kind: WsKind,
+    // A text message's text, or a close's reason.
+    priv text_value: String,
+    priv bytes_value: [U8],
+    // A close's code: the peer's, or 1005 when it sent none.
+    priv code: Int,
 
-    is_text: fn(self) -> Bool { rt.ws_message_is_text(self) }
+    is_text: fn(self) -> Bool { self.kind == .Text }
 
-    is_binary: fn(self) -> Bool { rt.ws_message_is_binary(self) }
+    is_binary: fn(self) -> Bool { self.kind == .Binary }
 
-    is_close: fn(self) -> Bool { rt.ws_message_is_close(self) }
+    is_close: fn(self) -> Bool { self.kind == .Close }
 
     /// A text message's text; `WsError.Protocol` for any other kind.
-    text: fn(self) -> String WsError! { rt.ws_message_text(self) }
+    text: fn(self) -> String WsError! {
+        if self.kind != .Text { return Err(WsError.Protocol) }
+        Ok(self.text_value.copy())
+    }
 
     /// A binary message's bytes; `WsError.Protocol` for any other kind.
-    bytes: fn(self) -> [U8] WsError! { rt.ws_message_bytes(self) }
+    bytes: fn(self) -> [U8] WsError! {
+        if self.kind != .Binary { return Err(WsError.Protocol) }
+        Ok(self.bytes_value.copy())
+    }
+
+    /// A close's status code (1005 when the peer sent none); None for any
+    /// other kind.
+    close_code: fn(self) -> Int? {
+        if self.kind != .Close { return None }
+        Val(self.code)
+    }
+
+    /// A close's reason, decoded with each invalid sequence replaced; None
+    /// for any other kind.
+    close_reason: fn(self) -> String? {
+        if self.kind != .Close { return None }
+        Val(self.text_value.copy())
+    }
 }
 
-// The provider owns socket I/O, entropy, and frame codec. Jet validates the
-// URL and handshake shape before crossing the typed boundary. Control bytes
-// and spaces are refused in the text as written: parsing percent-encodes
-// them, which would carry a hostile URL through to the handshake.
-connect: fn(url_text: String) -[Net, Time.Wait]> WsConn WsError! {
+priv WsKind: enum {
+    Text,
+    Binary,
+    Close,
+}
+
+// The parts of one connection every copy shares: the stream, the reader's
+// state behind the one-reader lock, the writer's behind the write lock that
+// keeps each frame whole, the settings, and the live hub's events waiting to
+// go out. A client masks what it sends.
+#[!Equatable, !Comparable, !Codable]
+priv WsIO: struct {
+    stream: http.HTTPStream,
+    reading: Shared<WsReadState>,
+    writing: Shared<WsWriteState>,
+    shared: Shared<WsShared>,
+    outbox: Shared<[String]>,
+    client: Bool,
+}
+
+priv WsShared: struct {
+    timeout_ns: Int,
+    max_message: Int,
+    closed: Bool,
+    // The connection's key in the live hub, 0 until it first watches.
+    hub_id: Int,
+}
+
+// Bytes read and not yet parsed (from `at` on), and the message being
+// assembled from its frames: its opcode (0 for none) and its bytes so far.
+priv WsReadState: struct {
+    buffer: [U8],
+    at: Int,
+    kind: Int,
+    parts: [U8],
+}
+
+// A client's masks: HMAC-SHA-256 of a counter under a key drawn from the OS
+// at connect, 32 bytes at a time, four per frame. A server has no key.
+#[!Equatable, !Comparable, !Codable]
+priv WsWriteState: struct {
+    mask_key: hashes.HMACKey?,
+    counter: Int,
+    pool: [U8],
+    pool_at: Int,
+}
+
+priv WsFrame: struct {
+    fin: Bool,
+    opcode: Int,
+    payload: [U8],
+}
+
+// A ws:// or wss:// URL taken apart for the handshake.
+priv WsTarget: struct {
+    host: String,
+    port: Int,
+    // `Host`'s value: the host, bracketed when IPv6, and the port unless it
+    // is the scheme's own.
+    authority: String,
+    // The request target: the path ("/" when empty) and the query.
+    resource: String,
+}
+
+priv ws_io: fn(stream: http.HTTPStream, buffer: ^^[U8], mask_key: ^^hashes.HMACKey?, client: Bool) -> WsIO {
+    WsIO{
+        stream: stream.copy(),
+        reading: Shared{WsReadState{buffer: buffer.move(), at: 0, kind: 0, parts: [U8]{}}},
+        writing: Shared{WsWriteState{mask_key: mask_key.move(), counter: 0, pool: [U8]{}, pool_at: 0}},
+        shared: Shared{WsShared{timeout_ns: C_TIMEOUT_NS, max_message: C_MAX_MESSAGE, closed: false, hub_id: 0}},
+        outbox: Shared{[String]{}},
+        client: client,
+    }
+}
+
+/// Opens a ws:// connection: TCP to the URL's host and port (80 unless
+/// given), then the opening handshake. A wss:// URL is `connect_secure`'s.
+/// Control bytes and spaces are refused in the text as written: parsing
+/// percent-encodes them, which would carry a hostile URL into the handshake.
+connect: fn(url_text: String) -[Net, Time.Wait, Rand, State.Replace]> WsConn WsError! {
+    target: ws_target(url_text, "ws", 80)!
+    socket: net.tcp_connect(net.format_host_port(target.host, target.port)) !! return Err(connect_error(err))
+    client_open(http.plain_stream(Shared{socket}), target)!
+}
+
+/// Opens a wss:// connection: TCP to the URL's host and port (443 unless
+/// given), the TLS handshake under `config` naming the host, then the
+/// opening handshake over the TLS stream.
+connect_secure: fn(url_text: String, config: tls.ClientConfig{tls.ClientConfig.default()}) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> WsConn WsError! {
+    target: ws_target(url_text, "wss", 443)!
+    socket: net.tcp_connect(net.format_host_port(target.host, target.port)) !! return Err(connect_error(err))
+    secure: tls.client(socket, server_name: target.host, config: config, deadline: Duration{ns: C_TIMEOUT_NS}) !! return Err(connect_error(err))
+    client_open(http.secure_stream(secure), target)!
+}
+
+/// Takes a server request's connection over as a WebSocket: the request
+/// must be a GET opening handshake of version 13, and its connection not
+/// taken yet. The 101 reply goes out here; the server sends nothing more on
+/// the connection, and ends it with 1001 as it stops. `app.websocket` routes
+/// through here after its Origin check; a custom server calls it itself.
+upgrade: fn(request: HTTPRequest) -[Net, Time.Wait, State.Replace]> WsConn WsError! {
+    if handshake_status(request) != 0 { return Err(WsError.InvalidHandshake) }
+    key: trim_ascii(request.header("sec-websocket-key") ?? "")
+    stream: http.upgrade_claim(request) ?? return Err(WsError.InvalidHandshake)
+    reply: "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept_key(key)}\r\n\r\n"
+    end_ns: rt.clock_mono_ns() + C_TIMEOUT_NS
+    stream.write_all(reply.bytes(), Duration{ns: C_TIMEOUT_NS}) !! {
+        stream.close()
+        return Err(write_error(err, end_ns))
+    }
+    io: ws_io(stream, [U8]{}, None, false)
+    ending: io.copy()
+    if http.upgrade_attach(request, fn(code: Int) { ws_end(ending, code) }) { ws_end(io, 1001) }
+    Ok(WsConn{io: io})
+}
+
+// The opening handshake's verdict on a request: 0 when it upgrades, 426 when
+// it asks for a version other than 13, else 400.
+priv handshake_status: fn(request: HTTPRequest) -> Int {
+    if request.method() != "GET" { return 400 }
+    upgrade_header: request.header("upgrade") ?? return 400
+    if !header_has_token(upgrade_header, "websocket") { return 400 }
+    connection_header: request.header("connection") ?? return 400
+    if !header_has_token(connection_header, "upgrade") { return 400 }
+    key: trim_ascii(request.header("sec-websocket-key") ?? "")
+    if key.bytes().len() == 0 || key.bytes().len() > 256 { return 400 }
+    version: request.header("sec-websocket-version") ?? return 426
+    if trim_ascii(version) != "13" { return 426 }
+    0
+}
+
+// What `app.websocket(pattern, handler)` answers its GET with. A browser's
+// Origin must be the request's own host or one of `origins` ("*" for any),
+// else 403; then the handshake is checked (400, or 426 naming version 13),
+// the connection upgraded and handed to `handler`. A handler that returns
+// closes with 1000, one that fails with 1011 (internal error); either is
+// sent only while the connection is open, so a code the peer or the
+// protocol already closed with is kept. Nothing reaches the client after the
+// 101: the server sends no response for an upgraded request.
+priv route_answer: fn(request: HTTPRequest, handler: fn(HTTPRequest, WsConn) -[Net, FS.Read, State]> WsError!, origins: [String]) -[Net, FS.Read, State]> HTTPResponse {
+    if !origin_allowed(request, origins) { return routes.status_page(403) }
+    status: handshake_status(request)
+    if status == 426 {
+        ^refused: routes.status_page(426)
+        refused.headers = http.headers_set(refused.headers, "Sec-WebSocket-Version", "13")
+        return refused
+    }
+    if status != 0 { return routes.status_page(status) }
+    socket: upgrade(request) !! return routes.status_page(400)
+    code: if handler(request, socket) == .Err(_) { 1011 } else { 1000 }
+    if socket.finish(code) == {
+        .Ok(_) -> {}
+        .Err(_) -> {}
+    }
+    routes.status_page(101)
+}
+
+priv origin_allowed: fn(request: HTTPRequest, origins: [String]) -> Bool {
+    origin: request.header("origin") ?? return true
+    if origins.contains("*") || origins.contains(origin) { return true }
+    host: request.header("host") ?? return false
+    given: ascii_lower(origin)
+    bare: if given.starts_with("https://") { given.removeprefix("https://") } else if given.starts_with("http://") { given.removeprefix("http://") } else { return false }
+    bare == ascii_lower(host)
+}
+
+priv accept_key: fn(key: String) -> String {
+    base64.encode(hashes.hash_with(hashes.SHA1Hash{}, .SHA1, "{key}{C_ACCEPT_GUID}".bytes()))
+}
+
+priv ws_target: fn(url_text: String, scheme: String, default_port: Int) -> WsTarget WsError! {
     loop byte in url_text.bytes() {
-        if byte <= (U8{32}) || byte == (U8{127}) -> return Err(WsError.InvalidURL)
+        if byte <= (U8{32}) || byte == (U8{127}) { return Err(WsError.InvalidURL) }
     }
-    parsed: url.parse(url_text) ?? return Err(WsError.InvalidURL)
-    if parsed.scheme() != "ws" -> return Err(WsError.UnsupportedTarget)
-    if parsed.host() == None || parsed.userinfo().bytes().len() > 0 {
-        return Err(WsError.InvalidURL)
-    }
-    ^fragment: parsed.fragment() ?? ""
-    if fragment.bytes().len() > 0 -> return Err(WsError.InvalidURL)
-    rt.ws_connect(url.unparse(parsed))
+    parsed: url.parse(url_text) !! return Err(WsError.InvalidURL)
+    if parsed.scheme() != scheme { return Err(WsError.UnsupportedTarget) }
+    host: parsed.host() ?? return Err(WsError.InvalidURL)
+    if parsed.userinfo().bytes().len() > 0 { return Err(WsError.InvalidURL) }
+    fragment: parsed.fragment() ?? ""
+    if fragment.bytes().len() > 0 { return Err(WsError.InvalidURL) }
+    port: parsed.port() ?? default_port
+    named: if host.contains(":") && !host.starts_with("[") { "[{host}]" } else { host.copy() }
+    authority: if port == default_port { named } else { "{named}:{port}" }
+    path: parsed.path()
+    ^resource: if path == "" { "/" } else { path }
+    query: parsed.query()
+    if query != "" { resource = "{resource}?{query}" }
+    Ok(WsTarget{host: host, port: port, authority: authority, resource: resource})
 }
 
-upgrade: fn(request: HTTPRequest) -[Net, Time.Wait]> WsConn WsError! {
-    if request.method() != "GET" -> return Err(WsError.InvalidHandshake)
-    upgrade_header: request.header("upgrade") ?? return Err(WsError.InvalidHandshake)
-    if !header_has_token(upgrade_header, "websocket") -> return Err(WsError.InvalidHandshake)
-    connection_header: request.header("connection") ?? return Err(WsError.InvalidHandshake)
-    if !header_has_token(connection_header, "upgrade") -> return Err(WsError.InvalidHandshake)
-    version: request.header("sec-websocket-version") ?? return Err(WsError.InvalidHandshake)
-    if trim_ascii(version) != "13" -> return Err(WsError.InvalidHandshake)
-    key: request.header("sec-websocket-key") ?? return Err(WsError.InvalidHandshake)
-    if key.bytes().len() == 0 || key.bytes().len() > 256 -> return Err(WsError.InvalidHandshake)
-    fd: http.upgrade_claim(request) ?? return Err(WsError.InvalidHandshake)
-    rt.ws_upgrade(fd, trim_ascii(key))
+priv connect_error: fn(error: NetError) -> WsError {
+    if error == {
+        .Timeout(_) -> WsError.Timeout
+        .Canceled(_) -> WsError.Canceled
+        .InvalidInput(_) -> WsError.InvalidURL
+        .TLS(_) | .Protocol(_) -> WsError.InvalidHandshake
+        .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .ConnectionReset(_) | .NotConnected(_) | .Closed(_) | .Unsupported(_) | .Other(_) | .DNS(_) -> WsError.IO{operation: "connect"}
+    }
 }
 
-header_has_token: fn(value: String, wanted: String) -> Bool Never! {
+// The client's side of the opening handshake: a fresh key, the GET, and a
+// 101 reply that accepts it. Bytes the server sent after its reply stay
+// buffered for the first receive.
+priv client_open: fn(stream: http.HTTPStream, target: WsTarget) -[Net, Time.Wait, Rand, State.Replace]> WsConn WsError! {
+    nonce: random.bytes(16) !! {
+        stream.close()
+        return Err(WsError.IO{operation: "entropy"})
+    }
+    seed: random.bytes(32) !! {
+        stream.close()
+        return Err(WsError.IO{operation: "entropy"})
+    }
+    key: base64.encode(nonce)
+    request: "GET {target.resource} HTTP/1.1\r\nHost: {target.authority}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    end_ns: rt.clock_mono_ns() + C_TIMEOUT_NS
+    stream.write_all(request.bytes(), Duration{ns: C_TIMEOUT_NS}) !! {
+        stream.close()
+        return Err(write_error(err, end_ns))
+    }
+    ^buffer: [U8]{}
+    head_end: client_head(stream, ^buffer, end_ns) !! {
+        stream.close()
+        return Err(err)
+    }
+    head: String.from_bytes(byte_span(buffer, 0, head_end)) !! {
+        stream.close()
+        return Err(WsError.InvalidHandshake)
+    }
+    if !reply_accepts(head, accept_key(key)) {
+        stream.close()
+        return Err(WsError.InvalidHandshake)
+    }
+    mask_key: hashes.hmac_key_with(hashes.SHA256Hash{}, .SHA256, seed)
+    Ok(WsConn{io: ws_io(stream, byte_span(buffer, head_end, buffer.len()), Val(mask_key), true)})
+}
+
+// Reads the reply's head into `buffer`: the index just past its blank line.
+// A head over C_MAX_HEAD bytes, or a stream that ends first, fails the
+// handshake.
+priv client_head: fn(stream: http.HTTPStream, buffer: ^[U8], end_ns: Int) -[Net, Time.Wait, State.Replace]> Int WsError! {
+    ^scanned: 0
+    loop {
+        loop scanned + 3 < buffer.len() {
+            if buffer[scanned] == (U8{13}) && buffer[scanned + 1] == (U8{10}) && buffer[scanned + 2] == (U8{13}) && buffer[scanned + 3] == (U8{10}) {
+                return Ok(scanned + 4)
+            }
+            scanned += 1
+        }
+        if buffer.len() > C_MAX_HEAD { return Err(WsError.InvalidHandshake) }
+        remaining: end_ns - rt.clock_mono_ns()
+        if remaining <= 0 { return Err(WsError.Timeout) }
+        count: stream.read_into(C_READ_CHUNK, Duration{ns: remaining}) !! return Err(read_error(err, end_ns))
+        if count == 0 { return Err(WsError.InvalidHandshake) }
+        ^staged: stream.staged.guard_edit()
+        loop b in staged.value { buffer.push(b) }
+        staged.value.clear()
+    }
+}
+
+// Whether a reply head is a 101 that upgrades to websocket and accepts the
+// key the request sent.
+priv reply_accepts: fn(head: String, expected: String) -> Bool {
+    lines: head.split("\r\n").to_list()
+    if lines.len() == 0 { return false }
+    status: lines[0]
+    if !(status == "HTTP/1.1 101" || status == "HTTP/1.0 101" || status.starts_with("HTTP/1.1 101 ") || status.starts_with("HTTP/1.0 101 ")) {
+        return false
+    }
+    ^upgrades: false
+    ^connection: false
+    ^accepted: false
+    loop index in 1..<lines.len() {
+        line: lines[index].bytes()
+        ^colon: -1
+        loop at in 0..<line.len() {
+            if line[at] == (U8{58}) {
+                colon = at
+                break
+            }
+        }
+        if colon < 0 { skip }
+        name: ascii_lower(trim_ascii(slice(line, 0, colon)))
+        value: trim_ascii(slice(line, colon + 1, line.len()))
+        if name == "upgrade" && ascii_lower(value) == "websocket" { upgrades = true }
+        if name == "connection" && header_has_token(value, "upgrade") { connection = true }
+        if name == "sec-websocket-accept" && value == expected { accepted = true }
+    }
+    upgrades && connection && accepted
+}
+
+priv ws_settings: fn(io: WsIO) -> WsShared {
+    guard: io.shared.guard_read()
+    guard.value.copy()
+}
+
+// Marks the connection closed: true for the one caller that closed it.
+priv mark_closing: fn(io: WsIO) -[State.Replace]> Bool {
+    ^guard: io.shared.guard_edit()
+    if guard.value.closed { return false }
+    guard.value.closed = true
+    true
+}
+
+// The transport failed: the connection is closed with no close frame.
+priv fail: fn(io: WsIO) -[Net, Time.Wait, State.Replace]> {
+    if mark_closing(io) { io.stream.close() }
+}
+
+// A protocol violation by the peer: the close with `code` goes out (1002
+// protocol error, 1007 invalid text, 1009 too large), the connection shuts,
+// and the receive fails with `error`.
+priv refuse: fn(io: WsIO, code: Int, error: WsError) -[Net, Time.Wait, State.Replace]> WsError {
+    if mark_closing(io) {
+        settings: ws_settings(io)
+        if write_frame(io, C_OP_CLOSE, close_payload(code, ""), rt.clock_mono_ns() + settings.timeout_ns, true) == {
+            .Ok(_) -> {}
+            .Err(_) -> {}
+        }
+        io.stream.close()
+    }
+    error.copy()
+}
+
+// A wait that ran out before the operation's own deadline was cut short by
+// the caller's (an ambient `#Deadline`): the operation is Canceled.
+priv read_error: fn(error: IOError, end_ns: Int) -> WsError {
+    if error == .TimedOut(_) { return if rt.clock_mono_ns() < end_ns { WsError.Canceled } else { WsError.Timeout } }
+    if error == .Canceled(_) { return WsError.Canceled }
+    if error == .Closed(_) { return WsError.Closed }
+    WsError.IO{operation: "read"}
+}
+
+priv write_error: fn(error: IOError, end_ns: Int) -> WsError {
+    if error == .TimedOut(_) { return if rt.clock_mono_ns() < end_ns { WsError.Canceled } else { WsError.Timeout } }
+    if error == .Canceled(_) { return WsError.Canceled }
+    WsError.IO{operation: "write"}
+}
+
+// A failed read: a wait that ran out or was canceled leaves the connection
+// as it is, its partial frame still buffered; any other failure ends it.
+priv read_failed: fn(io: WsIO, error: IOError, end_ns: Int) -[Net, Time.Wait, State.Replace]> WsError {
+    mapped: read_error(error, end_ns)
+    if mapped != WsError.Timeout && mapped != WsError.Canceled { fail(io) }
+    mapped
+}
+
+priv ws_send: fn(io: WsIO, opcode: Int, payload: [U8]) -[Net, Time.Wait, State.Replace]> WsError! {
+    settings: ws_settings(io)
+    if settings.closed { return Err(WsError.Closed) }
+    if payload.len() > settings.max_message { return Err(WsError.MessageTooLarge{limit: settings.max_message}) }
+    write_frame(io, opcode, payload, rt.clock_mono_ns() + settings.timeout_ns, false)!
+}
+
+// One whole frame under the write lock, after the hub's events queued for
+// the connection. Only a close (`closing`) goes out on a connection marked
+// closed. A frame that fails to go out whole leaves the stream unusable, so
+// the connection ends.
+priv write_frame: fn(io: WsIO, opcode: Int, payload: [U8], end_ns: Int, closing: Bool) -[Net, Time.Wait, State.Replace]> WsError! {
+    ^writer: io.writing.guard_edit()
+    if !closing {
+        settings: ws_settings(io)
+        if settings.closed { return Err(WsError.Closed) }
+        if settings.hub_id != 0 { send_outbox(io, ^writer.value, end_ns)! }
+    }
+    write_one(io, ^writer.value, opcode, payload, end_ns)!
+}
+
+// Each event the hub queued for the connection, one text frame apiece. The
+// caller holds the write lock.
+priv send_outbox: fn(io: WsIO, writer: ^WsWriteState, end_ns: Int) -[Net, Time.Wait, State.Replace]> WsError! {
+    events: take_outbox(io)
+    loop event in events { write_one(io, ^writer, C_OP_TEXT, event.bytes(), end_ns)! }
+}
+
+priv take_outbox: fn(io: WsIO) -[State.Replace]> [String] {
+    ^queue: io.outbox.guard_edit()
+    replace(^queue.value, [String]{})
+}
+
+priv write_one: fn(io: WsIO, writer: ^WsWriteState, opcode: Int, payload: [U8], end_ns: Int) -[Net, Time.Wait, State.Replace]> WsError! {
+    frame: encode_frame(^writer, opcode, payload, io.client)
+    remaining: end_ns - rt.clock_mono_ns()
+    if remaining <= 0 { return Err(WsError.Timeout) }
+    io.stream.write_all(frame, Duration{ns: remaining}) !! {
+        fail(io)
+        return Err(write_error(err, end_ns))
+    }
+}
+
+priv encode_frame: fn(writer: ^WsWriteState, opcode: Int, payload: [U8], client: Bool) -> [U8] {
+    ^frame: [U8]{}
+    frame.push(U8{128 | opcode})
+    mask_bit: if client { 128 } else { 0 }
+    n: payload.len()
+    if n < 126 {
+        frame.push(U8{mask_bit | n})
+    } else if n < 65536 {
+        frame.push(U8{mask_bit | 126})
+        frame.push(U8{(n >> 8) & 255})
+        frame.push(U8{n & 255})
+    } else {
+        frame.push(U8{mask_bit | 127})
+        ^shift: 56
+        loop shift >= 0 {
+            frame.push(U8{(n >> shift) & 255})
+            shift -= 8
+        }
+    }
+    if !client {
+        loop b in payload { frame.push(b) }
+        return frame
+    }
+    mask: next_mask(^writer)
+    loop b in mask { frame.push(b) }
+    loop i in 0..<n { frame.push(U8{Int{payload[i]} ~ Int{mask[i & 3]}}) }
+    frame
+}
+
+priv next_mask: fn(writer: ^WsWriteState) -> [U8] {
+    if writer.pool_at + 4 > writer.pool.len() {
+        writer.counter += 1
+        ^count: [U8]{}
+        ^shift: 56
+        loop shift >= 0 {
+            count.push(U8{(writer.counter >> shift) & 255})
+            shift -= 8
+        }
+        pool: if writer.mask_key == .Val(key) { hashes.hmac_mac(key, count) } else { panic("core.net.ws: a client connection has a mask key") }
+        writer.pool = pool
+        writer.pool_at = 0
+    }
+    mask: byte_span(writer.pool, writer.pool_at, writer.pool_at + 4)
+    writer.pool_at += 4
+    mask
+}
+
+priv close_payload: fn(code: Int, reason: String) -> [U8] {
+    ^payload: [U8]{U8{(code >> 8) & 255}, U8{code & 255}}
+    raw: reason.bytes()
+    ^end: if raw.len() > C_MAX_REASON { C_MAX_REASON } else { raw.len() }
+    // Cut on a character boundary: never before a continuation byte.
+    loop end < raw.len() && end > 0 && (Int{raw[end]} & 192) == 128 { end -= 1 }
+    loop i in 0..<end { payload.push(raw[i]) }
+    payload
+}
+
+priv ws_finish: fn(io: WsIO, code: Int, reason: String) -[Net, Time.Wait, State.Replace]> WsError! {
+    if !mark_closing(io) { return Ok() }
+    sent: if code < 1000 || code > 4999 { 1000 } else { code }
+    settings: ws_settings(io)
+    write_frame(io, C_OP_CLOSE, close_payload(sent, reason), rt.clock_mono_ns() + settings.timeout_ns, true) !! {
+        io.stream.close()
+        return Err(err)
+    }
+    io.stream.close()
+}
+
+// What the server runs as it ends an upgraded connection: the close with
+// `code`, unless the connection is already closed.
+priv ws_end: fn(io: WsIO, code: Int) -[Net, Time.Wait, State.Replace]> {
+    if ws_finish(io, code, "") == {
+        .Ok(_) -> {}
+        .Err(_) -> {}
+    }
+}
+
+priv ws_recv: fn(io: WsIO) -[Net, Time.Wait, State.Replace]> WsMessage WsError! {
+    settings: ws_settings(io)
+    if settings.closed { return Err(WsError.Closed) }
+    end_ns: rt.clock_mono_ns() + settings.timeout_ns
+    ^reader: io.reading.guard_edit()
+    loop {
+        frame: read_frame(io, ^reader.value, end_ns, settings.max_message)!
+        if frame.opcode == C_OP_CLOSE { return close_received(io, frame.payload, end_ns)! }
+        if frame.opcode == C_OP_PING {
+            write_frame(io, C_OP_PONG, frame.payload, end_ns, false)!
+            skip
+        }
+        if frame.opcode == C_OP_PONG { skip }
+        if frame.opcode == C_OP_CONTINUATION {
+            if reader.value.kind == 0 { return Err(refuse(io, 1002, WsError.Protocol)) }
+            if reader.value.parts.len() + frame.payload.len() > settings.max_message {
+                return Err(refuse(io, 1009, WsError.MessageTooLarge{limit: settings.max_message}))
+            }
+            loop b in frame.payload { reader.value.parts.push(b) }
+        } else if frame.opcode == C_OP_TEXT || frame.opcode == C_OP_BINARY {
+            if reader.value.kind != 0 { return Err(refuse(io, 1002, WsError.Protocol)) }
+            reader.value.kind = frame.opcode
+            loop b in frame.payload { reader.value.parts.push(b) }
+        } else {
+            return Err(refuse(io, 1002, WsError.Protocol))
+        }
+        if !frame.fin { skip }
+        kind: reader.value.kind
+        reader.value.kind = 0
+        bytes: replace(^reader.value.parts, [U8]{})
+        if kind == C_OP_BINARY {
+            return Ok(WsMessage{kind: .Binary, text_value: "", bytes_value: bytes, code: 0})
+        }
+        text: String.from_bytes(bytes) !! return Err(refuse(io, 1007, WsError.Protocol))
+        return Ok(WsMessage{kind: .Text, text_value: text, bytes_value: [U8]{}, code: 0})
+    }
+}
+
+// The peer's close: its code (1005 when it sent none) and reason are the
+// message. The close goes back with the same code, and the connection shuts.
+priv close_received: fn(io: WsIO, payload: [U8], end_ns: Int) -[Net, Time.Wait, State.Replace]> WsMessage WsError! {
+    if payload.len() == 1 { return Err(refuse(io, 1002, WsError.Protocol)) }
+    code: if payload.len() >= 2 { (Int{payload[0]} << 8) | Int{payload[1]} } else { 1005 }
+    reason: String.from_bytes_lossy(byte_span(payload, if payload.len() >= 2 { 2 } else { 0 }, payload.len()))
+    if mark_closing(io) {
+        echo: if payload.len() >= 2 { byte_span(payload, 0, 2) } else { [U8]{} }
+        if write_frame(io, C_OP_CLOSE, echo, end_ns, true) == {
+            .Ok(_) -> {}
+            .Err(_) -> {}
+        }
+        io.stream.close()
+    }
+    Ok(WsMessage{kind: .Close, text_value: reason, bytes_value: [U8]{}, code: code})
+}
+
+// One frame: its header checked against the side and the limits (a
+// violation closes with 1002, an oversized message with 1009), its payload
+// unmasked.
+priv read_frame: fn(io: WsIO, reader: ^WsReadState, end_ns: Int, limit: Int) -[Net, Time.Wait, State.Replace]> WsFrame WsError! {
+    fill_to(io, ^reader, 2, end_ns)!
+    b0: Int{reader.buffer[reader.at]}
+    b1: Int{reader.buffer[reader.at + 1]}
+    if (b0 & 112) != 0 { return Err(refuse(io, 1002, WsError.Protocol)) }
+    fin: (b0 & 128) != 0
+    opcode: b0 & 15
+    masked: (b1 & 128) != 0
+    // A server reads masked frames only, a client unmasked ones only.
+    if masked == io.client { return Err(refuse(io, 1002, WsError.Protocol)) }
+    control: opcode >= 8
+    if control && !fin { return Err(refuse(io, 1002, WsError.Protocol)) }
+    cap: if control { C_MAX_CONTROL } else { limit }
+    ^length: b1 & 127
+    ^head: 2
+    if length == 126 {
+        fill_to(io, ^reader, 4, end_ns)!
+        length = (Int{reader.buffer[reader.at + 2]} << 8) | Int{reader.buffer[reader.at + 3]}
+        head = 4
+    } else if length == 127 {
+        fill_to(io, ^reader, 10, end_ns)!
+        length = 0
+        loop i in 2..<10 {
+            length = (length << 8) | Int{reader.buffer[reader.at + i]}
+            if length > cap { break }
+        }
+        head = 10
+    }
+    if length > cap {
+        if control { return Err(refuse(io, 1002, WsError.Protocol)) }
+        return Err(refuse(io, 1009, WsError.MessageTooLarge{limit: limit}))
+    }
+    mask_len: if masked { 4 } else { 0 }
+    fill_to(io, ^reader, head + mask_len + length, end_ns)!
+    start: reader.at + head + mask_len
+    ^payload: [U8]{}
+    if masked {
+        key_at: reader.at + head
+        loop i in 0..<length { payload.push(U8{Int{reader.buffer[start + i]} ~ Int{reader.buffer[key_at + (i & 3)]}}) }
+    } else {
+        loop i in 0..<length { payload.push(reader.buffer[start + i]) }
+    }
+    reader.at = start + length
+    Ok(WsFrame{fin: fin, opcode: opcode, payload: payload})
+}
+
+// Reads until `need` bytes past `reader.at` are buffered. The wait for bytes
+// holds nothing a send needs (HTTPStream.await_read); the read after it does
+// not wait on the socket.
+priv fill_to: fn(io: WsIO, reader: ^WsReadState, need: Int, end_ns: Int) -[Net, Time.Wait, State.Replace]> WsError! {
+    loop reader.buffer.len() - reader.at < need {
+        remaining: end_ns - rt.clock_mono_ns()
+        if remaining <= 0 { return Err(WsError.Timeout) }
+        io.stream.await_read(Duration{ns: remaining}) !! return Err(read_failed(io, err, end_ns))
+        left: end_ns - rt.clock_mono_ns()
+        if left <= 0 { return Err(WsError.Timeout) }
+        count: io.stream.read_into(C_READ_CHUNK, Duration{ns: left}) !! return Err(read_failed(io, err, end_ns))
+        if count == 0 {
+            fail(io)
+            return Err(WsError.Closed)
+        }
+        take_staged(io, ^reader)
+    }
+    Ok()
+}
+
+// Moves what the stream read into the reader's buffer, dropping the bytes
+// already parsed.
+priv take_staged: fn(io: WsIO, reader: ^WsReadState) -[State.Replace]> {
+    if reader.at > 0 {
+        reader.buffer = byte_span(reader.buffer, reader.at, reader.buffer.len())
+        reader.at = 0
+    }
+    ^staged: io.stream.staged.guard_edit()
+    loop b in staged.value { reader.buffer.push(b) }
+    staged.value.clear()
+}
+
+priv byte_span: fn(raw: [U8], start: Int, end: Int) -> [U8] {
+    ^out: [U8]{}
+    loop i in start..<end { out.push(raw[i]) }
+    out
+}
+
+// The live hub: which server connection watches which topic, each topic's
+// latest event (topics oldest first, at most C_HUB_TOPICS), and the topics
+// whose last watcher left, until `hub_left` takes them. The hub queues a
+// watching connection's events in its outbox (an event past C_HUB_BACKLOG
+// waiting is dropped for that connection), so a publish never waits on a
+// peer. They go out ahead of the connection's next frame, so the handler's
+// own sends follow every event published before them, and a task of the
+// connection's own sends them when the handler sends nothing.
+priv C_HUB_TOPICS: 2048
+
+priv C_HUB_WATCHES: 8192
+
+priv C_HUB_TOPIC_BYTES: 512
+
+priv C_HUB_BACKLOG: 256
+
+priv WsHub: struct {
+    events: [String:String],
+    order: [String],
+    watches: [WsWatch],
+    outlets: [WsOutlet],
+    left: [String],
+    next: Int,
+}
+
+priv WsWatch: struct {
+    conn: Int,
+    topic: String,
+}
+
+priv WsOutlet: struct {
+    conn: Int,
+    outbox: Shared<[String]>,
+    wake: Sender<Bool>,
+}
+
+priv HUB: Shared{WsHub{events: [String:String]{}, order: [String]{}, watches: [WsWatch]{}, outlets: [WsOutlet]{}, left: [String]{}, next: 0}}
+
+// `conn` watches `topic`: it gets the topic's latest event now and each one
+// published from now on. Only a server's connection watches; an empty or
+// overlong topic, a repeat, or a watch past C_HUB_WATCHES is ignored.
+priv hub_watch: fn(conn: WsConn, topic: String) -[Net, State.Read, State.Replace]> {
+    if conn.io.client || topic == "" || topic.bytes().len() > C_HUB_TOPIC_BYTES { return }
+    id: hub_attach(conn.io)
+    ^hub: HUB.guard_edit()
+    loop watch in hub.value.watches {
+        if watch.conn == id && watch.topic == topic { return }
+    }
+    if hub.value.watches.len() >= C_HUB_WATCHES { return }
+    hub.value.watches.push(WsWatch{conn: id, topic: topic.copy()})
+    hub.value.left = without(hub.value.left, topic)
+    if hub.value.events.get(topic) == .Val(event) { hub_deliver(hub.value, id, event) }
+}
+
+// The connection's hub key, given with its outlet and the task that sends
+// its outbox the first time it watches.
+priv hub_attach: fn(io: WsIO) -[Net, State.Read, State.Replace]> Int {
+    ^guard: io.shared.guard_edit()
+    if guard.value.hub_id != 0 { return guard.value.hub_id }
+    pair: channel<Bool>(capacity: 1)
+    id: hub_open(io.outbox.copy(), pair.sender)
+    guard.value.hub_id = id
+    writer: io.copy()
+    draining: task { hub_drain(writer, pair.receiver) }
+    draining.detach()
+    id
+}
+
+priv hub_open: fn(outbox: ^^Shared<[String]>, wake: ^^Sender<Bool>) -[State.Read, State.Replace]> Int {
+    ^hub: HUB.guard_edit()
+    hub.value.next += 1
+    id: hub.value.next
+    hub.value.outlets.push(WsOutlet{conn: id, outbox: outbox.move(), wake: wake.move()})
+    id
+}
+
+// Sends the outbox each time the hub wakes it, until the outlet closes (the
+// connection left the hub) or a send fails.
+priv hub_drain: fn(io: WsIO, wake: Receiver<Bool>) -[Net, State.Replace]> {
+    loop _woken in wake {
+        if ws_flush(io) == .Err(_) { return }
+    }
+}
+
+priv ws_flush: fn(io: WsIO) -[Net, Time.Wait, State.Replace]> WsError! {
+    ^writer: io.writing.guard_edit()
+    settings: ws_settings(io)
+    if settings.closed { return Err(WsError.Closed) }
+    send_outbox(io, ^writer.value, rt.clock_mono_ns() + settings.timeout_ns)!
+}
+
+// Queues `event` in the outbox of hub connection `conn` and wakes its task;
+// a wake already pending covers this event too.
+priv hub_deliver: fn(hub: WsHub, conn: Int, event: String) -[State.Replace]> {
+    loop outlet in hub.outlets {
+        if outlet.conn != conn { skip }
+        ^queue: outlet.outbox.guard_edit()
+        if queue.value.len() < C_HUB_BACKLOG { queue.value.push(event.copy()) }
+        if outlet.wake.try_send(true) == {
+            .Ok(_) -> {}
+            .Err(_) -> {}
+        }
+    }
+}
+
+// `event` is `topic`'s latest, and goes to each connection watching it. An
+// empty or overlong topic, and an empty event or one over a message's 1 MiB,
+// are dropped.
+priv hub_publish: fn(topic: String, event: String) -[State.Read, State.Replace]> {
+    if topic == "" || topic.bytes().len() > C_HUB_TOPIC_BYTES { return }
+    if event == "" || event.bytes().len() > C_MAX_MESSAGE { return }
+    ^hub: HUB.guard_edit()
+    if hub.value.order.contains(topic) {
+        hub.value.order = without(hub.value.order, topic)
+    } else if hub.value.order.len() >= C_HUB_TOPICS {
+        oldest: hub.value.order[0].copy()
+        _: hub.value.events.remove(oldest)
+        hub.value.order = without(hub.value.order, oldest)
+    }
+    hub.value.order.push(topic.copy())
+    hub.value.events[topic.copy()] = event.copy()
+    loop watch in hub.value.watches {
+        if watch.topic == topic { hub_deliver(hub.value, watch.conn, event) }
+    }
+}
+
+priv without: fn(topics: [String], gone: String) -> [String] {
+    ^kept: [String]{}
+    loop topic in topics {
+        if topic != gone { kept.push(topic.copy()) }
+    }
+    kept
+}
+
+// The connection leaves the hub: its watches and its outlet go, which ends
+// its draining task, and each topic no one watches any more is left.
+priv hub_leave: fn(io: WsIO) -[State.Read, State.Replace]> {
+    id: ws_settings(io).hub_id
+    if id == 0 { return }
+    ^hub: HUB.guard_edit()
+    ^kept: [WsWatch]{}
+    ^gone: [String]{}
+    loop watch in hub.value.watches {
+        if watch.conn == id { gone.push(watch.topic.copy()) } else { kept.push(watch.copy()) }
+    }
+    hub.value.watches = kept
+    loop topic in gone {
+        ^watched: false
+        loop watch in hub.value.watches {
+            if watch.topic == topic { watched = true }
+        }
+        if watched || hub.value.left.contains(topic) { skip }
+        if hub.value.left.len() >= C_HUB_TOPICS { skip }
+        hub.value.left.push(topic.copy())
+    }
+    ^outlets: [WsOutlet]{}
+    loop outlet in hub.value.outlets {
+        if outlet.conn != id { outlets.push(outlet.copy()) }
+    }
+    hub.value.outlets = outlets
+}
+
+// The topics whose last watcher left since the last call, one per line;
+// each is reported once.
+priv hub_left: fn() -[State.Read, State.Replace]> String {
+    ^hub: HUB.guard_edit()
+    topics: hub.value.left.join("\n")
+    hub.value.left.clear()
+    topics
+}
+
+priv header_has_token: fn(value: String, wanted: String) -> Bool {
     raw: ascii_lower(value).bytes()
     target: ascii_lower(wanted)
     ^start: 0
@@ -138,7 +975,7 @@ header_has_token: fn(value: String, wanted: String) -> Bool Never! {
     loop i <= raw.len() {
         if i == raw.len() || raw[i] == (U8{44}) {
             piece: trim_ascii(slice(raw, start, i))
-            if piece == target -> return true
+            if piece == target { return true }
             start = i + 1
         }
         i += 1
@@ -146,37 +983,69 @@ header_has_token: fn(value: String, wanted: String) -> Bool Never! {
     false
 }
 
-trim_ascii: fn(text: String) -> String Never! {
+priv trim_ascii: fn(text: String) -> String {
     raw: text.bytes()
     ^start: 0
     ^end: raw.len()
     loop start < end {
         n: Int{raw[start]}
-        if n == 32 || n == 9 || n == 10 || n == 13 -> start += 1 else -> break
+        if n == 32 || n == 9 || n == 10 || n == 13 { start += 1 } else { break }
     }
     loop end > start {
         n: Int{raw[end - 1]}
-        if n == 32 || n == 9 || n == 10 || n == 13 -> end -= 1 else -> break
+        if n == 32 || n == 9 || n == 10 || n == 13 { end -= 1 } else { break }
     }
-    if end <= start -> return ""
+    if end <= start { return "" }
     slice(raw, start, end)
 }
 
-ascii_lower: fn(text: String) -> String Never! {
+priv ascii_lower: fn(text: String) -> String {
     ^out: [U8]{}
     loop b in text.bytes() {
         n: Int{b}
-        if n >= 65 && n <= 90 -> out.push(U8{n + 32}) else -> out.push(b)
+        if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(b) }
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! panic("core.net.ws.ascii_lower: Core-built text is not UTF-8: {err:Debug}")
 }
 
-slice: fn(raw: [U8], start: Int, end: Int) -> String Never! {
-    ^out: [U8]{}
-    ^i: start
-    loop {
-        if i >= end -> return String.from_bytes(out) ?? ""
-        out.push(raw[i])
-        i += 1
-    }
+priv slice: fn(raw: [U8], start: Int, end: Int) -> String {
+    String.from_bytes_lossy(byte_span(raw, start, end))
+}
+
+#Test("WsError is transient only when timed out") {
+    assert(WsError.Timeout.transient())
+    assert(!WsError.InvalidURL.transient())
+    assert(!WsError.InvalidHandshake.transient())
+    assert(!WsError.Protocol.transient())
+    assert(!WsError.Closed.transient())
+    assert(!WsError.Canceled.transient())
+    assert(!WsError.UnsupportedTarget.transient())
+    assert(!WsError.MessageTooLarge{limit: 4}.transient())
+    assert(!WsError.IO{operation: "write"}.transient())
+}
+
+#Test("the accept key is RFC 6455's for its sample key") {
+    assert_eq(accept_key("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+}
+
+#Test("a close reason is cut to 123 bytes on a character boundary") {
+    ^reason: ""
+    loop reason.bytes().len() < 124 { reason = "{reason}é" }
+    payload: close_payload(1000, reason)
+    assert_eq(payload.len(), 2 + 122)
+    assert_eq(Int{payload[0]}, 3)
+    assert_eq(Int{payload[1]}, 232)
+}
+
+#Test("a client frame is masked and a server frame is not") {
+    ^server: WsWriteState{mask_key: None, counter: 0, pool: [U8]{}, pool_at: 0}
+    plain: encode_frame(^server, C_OP_TEXT, "hi".bytes(), false)
+    assert_eq(plain, [U8]{U8{129}, U8{2}, U8{104}, U8{105}})
+    key: hashes.hmac_key_with(hashes.SHA256Hash{}, .SHA256, [U8]{U8{7}, U8{7}, U8{7}, U8{7}})
+    ^client: WsWriteState{mask_key: Val(key), counter: 0, pool: [U8]{}, pool_at: 0}
+    masked: encode_frame(^client, C_OP_TEXT, "hi".bytes(), true)
+    assert_eq(masked.len(), 8)
+    assert_eq(Int{masked[1]}, 130)
+    assert_eq(U8{Int{masked[6]} ~ Int{masked[2]}}, U8{104})
+    assert_eq(U8{Int{masked[7]} ~ Int{masked[3]}}, U8{105})
 }

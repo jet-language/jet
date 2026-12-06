@@ -5,7 +5,7 @@
 // changes the answers while the real app keeps its own, with no global state.
 package: {
     name: "app_composition"
-    authority: { allow: [FS.Read, IO, Mem.Alloc, Mem.Rc, Net, Time] }
+    authority: { allow: [FS.Read, IO, Net, Rand, Time] }
 }
 
 use {
@@ -47,7 +47,7 @@ compose: fn(catalog: Catalog?, at: SourceLocation{#caller}) -> App? {
     if catalog == {
         .Val(found) -> {
             shared: found.copy()
-            return Val(web.app().get("/price/:item", fn(item: String) { price(shared.copy(), item) }))
+            return Val(web.app().get("/price/:item", fn(item: String) { price(shared.copy(), item)! }))
         }
         None -> {
             print("not composed: {at} asked for an app with no catalog")
@@ -58,17 +58,17 @@ compose: fn(catalog: Catalog?, at: SourceLocation{#caller}) -> App? {
 
 // One GET over a fresh connection; the body of the answer.
 get: fn(addr: String, path: String) -> String NetError! {
-    client: net.tcp_connect(addr) ?? return Err(err)
+    client: net.tcp_connect(addr) !! return Err(err)
     crlf: "\r\n"
-    client.write_bytes("GET {path} HTTP/1.1{crlf}Host: local{crlf}Connection: close{crlf}{crlf}".bytes()) ?? return Err(err)
+    client.write_bytes("GET {path} HTTP/1.1{crlf}Host: local{crlf}Connection: close{crlf}{crlf}".bytes()) !! return Err(err)
     ^parts: [String]{}
     loop {
-        part: client.read(8192) ?? break
-        if part == "" -> break
+        part: client.read(8192) !! break
+        if part == "" { break }
         parts.push(part)
     }
     sections: parts.join("").split("{crlf}{crlf}").to_list()
-    Ok(sections[sections.len() - 1])
+    Ok(sections[sections.len() - 1].copy())
 }
 
 run: fn() (HTTPError | NetError | TaskFailure)! {
@@ -83,24 +83,24 @@ run: fn() (HTTPError | NetError | TaskFailure)! {
     live_app: compose(Val(shop.copy())) ?? panic("compose shop")
     fake_app: compose(Val(fake.copy())) ?? panic("compose fake")
 
-    live: live_app.bind("127.0.0.1:0")
-    live_addr: live.local_addr()
-    live_serving: task { live.serve() ?? panic("serve shop") }
-    stub: fake_app.bind("127.0.0.1:0")
-    stub_addr: stub.local_addr()
-    stub_serving: task { stub.serve() ?? panic("serve fake") }
+    live: live_app.bind("127.0.0.1:0")!
+    live_addr: live.local_addr()!
+    live_serving: task { live.serve() !! panic("serve shop") }
+    stub: fake_app.bind("127.0.0.1:0")!
+    stub_addr: stub.local_addr()!
+    stub_serving: task { stub.serve() !! panic("serve fake") }
 
     // The two apps answer side by side, each from its own catalog.
-    print(get(live_addr, "/price/tea"))
-    print(get(stub_addr, "/price/tea"))
-    print(get(live_addr, "/price/cake"))
-    print(get(stub_addr, "/price/cake"))
-    print(get(live_addr, "/price/tea"))
+    print(get(live_addr, "/price/tea")!)
+    print(get(stub_addr, "/price/tea")!)
+    print(get(live_addr, "/price/cake")!)
+    print(get(stub_addr, "/price/cake")!)
+    print(get(live_addr, "/price/tea")!)
 
-    _: live.shutdown()
-    _: stub.shutdown()
-    live_serving.join()
-    stub_serving.join()
+    _: live.shutdown()!
+    _: stub.shutdown()!
+    live_serving.join()!
+    stub_serving.join()!
     print("shop lookups: {shop.lookups.count} over 3 requests, one catalog for all")
     print("fake lookups: {fake.lookups.count} over 2 requests")
 }

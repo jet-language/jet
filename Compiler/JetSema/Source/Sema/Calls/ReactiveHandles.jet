@@ -2,233 +2,267 @@
 // Reactive subscriptions are recorded by lambda checking; these helpers only
 // construct the native operation and preserve its ordinary call/effect facts.
 use jet_foundation.[
+    ASTTables,
     AST_NODE_GENERATED,
-    BodyHandleOp,
     AccessConvention,
+    BodyHandleOp,
     CallArg,
     CallLabel,
     Diagnostic,
     EffectRowEntry,
-    Expr,
+    ExprNode,
     FunctionDefaultRef,
+    Interner,
+    InternerDelta,
+    NameTable,
     NodeKind,
     ParamZone,
     Span,
     SymbolID,
     SymbolKind,
+    TYPE_ID_BOOL,
+    TYPE_ID_INT,
+    TYPE_ID_STRING,
+    TYPE_ID_UNIT,
     Type,
-    expr_span,
-    type_name,
+    TypeID,
+    TypeView,
+    ast_add_expr_absent,
+    ast_over_expr_ident,
+    ast_over_expr_kind,
+    ast_over_expr_lambda,
+    ast_over_expr_list_lit,
+    ast_over_expr_method_call,
+    ast_over_expr_paren,
+    ast_over_expr_span,
     core_identity_is,
     core_identity_module,
     core_record_leaf,
+    interner,
+    type_is_none,
+    type_name,
+    type_none,
+    type_or,
+    type_syntax,
+    types_make,
+    types_syntax,
+    types_view,
+    ast_view_owned,
 ]
 
-sema_reactive_unit_type: fn() -> Type Never! { Type.Named{name: "Unit"} }
+sema_reactive_unit_type: fn() -> TypeID { TYPE_ID_UNIT }
 
-sema_reactive_loadable_type: fn(value: Type, error: Type) -> Type Never! {
-    Type.Apply{name: "Loadable", args: [Type]{value, error}}
+sema_reactive_loadable_type: fn(type_table: Interner, type_delta: ^[InternerDelta], value: TypeID, error: TypeID) -> TypeID {
+    types_make(type_table, ^type_delta, TypeView.Apply{name: SEMA_CORE_LOADABLE, args: [TypeID]{value, error}})
 }
 
-sema_reactive_element_type: fn(ty: Type, name: String, fallback: Type) -> Type Never! {
-    if ty == {
-        .Apply(_, args) -> if sema_reactive_type_name(ty) == name && args.len() == 1 -> args[0] else -> fallback
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> fallback
+sema_reactive_element_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, name: String, fallback: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, ty) == {
+        .Apply(_, args) -> if sema_reactive_type_name(type_table, type_delta, ty) == name && args.len() == 1 { args[0] } else { fallback }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> fallback
     }
 }
 
-sema_reactive_context_element: fn(expected: Type?, name: String, check: SemaBodyCheck) -> Type? {
-    if expected == {
-        .Val(value) -> {
-            ^resolved: sema_call_resolved_type(value, check.environment.*, check.program.*)
-            if resolved == {
-                .Apply(owner, args) -> if owner == name && args.len() == 1 -> Val(args[0]) else -> None
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
-            }
+sema_reactive_context_element: fn(type_delta: ^[InternerDelta], expected: TypeID, name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
+    if !type_is_none(expected) {
+        value: TypeID{id: expected.id}
+        resolved: sema_call_resolved_type(^type_delta, value, environment, program)
+        if types_view(program.registration_graph.interner, type_delta, resolved) == {
+            .Apply(owner, args) -> if owner == name && args.len() == 1 { args[0] } else { type_none() }
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
         }
-        .None -> None
+    } else {
+        type_none()
     }
 }
 
-sema_reactive_function_value: fn(ty: Type) -> Bool Never! {
-    if ty == {
+sema_reactive_function_value: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Fn(_, _, _, _, _, _) -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
-sema_reactive_value_ok: fn(ty: Type, kind: String, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
-    if sema_reactive_function_value(ty) {
+sema_reactive_value_ok: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, kind: String, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+    if sema_reactive_function_value(type_table, type_delta, ty) {
         diagnostics.push(sema_error("E2913", span, "a reactive {kind} can't hold a function", "signals and derived values hold ordinary data so they can be copied to dependents", "use a data value (number, text, list, struct, …); wrap behavior in `reactive.autorun` instead"))
         return false
     }
     true
 }
 
-sema_reactive_source_lambda_arity: fn(expr: Expr) -> Int? {
-    if expr == {
-        .Lambda(lambda, _) -> Val(lambda.params.len())
-        .Paren(value, _, _) -> sema_reactive_source_lambda_arity(value)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
+sema_reactive_source_lambda_arity: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Int? {
+    if ast_over_expr_kind(tables, own, expr) == {
+        .Lambda -> {
+            lambda_view: ast_over_expr_lambda(tables, own, expr)
+            lambda: lambda_view.lambda
+            Val(lambda.params.len())
+        }
+        .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, expr)
+            value: paren_view.value
+            sema_reactive_source_lambda_arity(tables, own, value)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
 }
 
-sema_reactive_infer_args: fn(args: [CallArg], check: ^SemaBodyCheck) -> [TExpr] Never! {
+sema_reactive_infer_args: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [TExpr] {
     ^values: [TExpr]{}
     loop arg in args {
-        if sema_check_expression(arg.expr, None, check) == .Val(value) -> values.push(value)
+        if sema_check_expression(^type_delta, tables, arg.expr, type_none(), program, environment, ^check) == .Val(value) { values.push(value) }
     }
     values
 }
 
-sema_reactive_call_fact: fn(check: ^SemaBodyCheck, api: String, span: Span, result_type: Type, type_args: [Type], effect_name: String) -> Bool Never! {
+sema_reactive_call_fact: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, api: String, span: Span, result_type: TypeID, type_args: [TypeID], effect_name: String) -> Bool {
     ^effect_entries: [EffectRowEntry]{}
-    if effect_name != "" -> effect_entries.push(EffectRowEntry{name: effect_name, span: span})
-    ^facts: SemaCallFacts{
+    if effect_name != "" { effect_entries.push(EffectRowEntry{name: effect_name.copy(), span: span}) }
+    facts: SemaCallFacts{
         return_type: result_type,
-        failure_carrier: sema_call_failure_carrier(Val(result_type)),
+        failure_carrier: sema_call_failure_carrier(program.registration_graph.interner, ^type_delta, result_type),
         effect_bound: Val(effect_entries),
-        type_args: type_args,
+        type_args: type_args.copy(),
         default_refs: [FunctionDefaultRef]{},
     }
-    sema_effect_record_intrinsic_fact(check.environment.*, check.program.*, check.scopes, check.context, api, span, facts, check.diagnostics)
+    sema_effect_record_intrinsic_fact(environment, program, check.scopes, ^check.context, api, span, facts, ^check.diagnostics)
 }
 
-sema_reactive_typed_single_argument: fn(member: String, argument: CallArg, required: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    sema_check_expression(argument.expr, required, check)
+sema_reactive_typed_single_argument: fn(type_delta: ^[InternerDelta], tables: ASTTables, member: String, argument: CallArg, required: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    sema_check_expression(^type_delta, tables, argument.expr, required, program, environment, ^check)
 }
 
-sema_reactive_callback_type: fn(return_type: Type?) -> Type Never! {
-    Type.Fn{params: [Type]{}, ret: return_type, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
+sema_reactive_callback_type: fn(type_table: Interner, type_delta: ^[InternerDelta], return_type: TypeID) -> TypeID {
+    types_make(type_table, ^type_delta, TypeView.Fn{params: [TypeID]{}, ret: return_type, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
 }
 
-sema_reactive_check_retained_lambda: fn(kind: String, argument: CallArg, expected_return: Type?, expected_element: Type?, check: ^SemaBodyCheck) -> TLambda? {
-    source_arity: sema_reactive_source_lambda_arity(argument.expr) ?? {
-        checked: sema_check_expression(argument.expr, None, check)
-        actual: if checked == .Val(value) -> sema_type_show(value.ty) else -> "an invalid value"
-        check.diagnostics.push(sema_error("E2910", expr_span(argument.expr), "`reactive.{kind}` needs a lambda, not {actual}", "a reactive {kind} is built from a `fn() {{ … }}` body so it can re-run when a signal changes", "write `reactive.{kind}(fn() {{ … }})`"))
+sema_reactive_check_retained_lambda: fn(type_delta: ^[InternerDelta], tables: ASTTables, kind: String, argument: CallArg, expected_return: TypeID, expected_element: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TLambda? {
+    source_arity: sema_reactive_source_lambda_arity(tables, check.tables_own, argument.expr) ?? {
+        checked: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check)
+        actual: if checked == .Val(value) { sema_type_show(program.registration_graph.interner, type_delta, value.ty) } else { "an invalid value" }
+        check.diagnostics.push(sema_error("E2910", ast_over_expr_span(tables, check.tables_own, argument.expr), "`reactive.{kind}` needs a lambda, not {actual}", "a reactive {kind} is built from a `fn() {{ … }}` body so it can re-run when a signal changes", "write `reactive.{kind}(fn() {{ … }})`"))
         return None
     }
     if source_arity != 0 {
-        ^_: sema_expression_lambda_host_callback_stored(argument.expr, None, false, check)
-        check.diagnostics.push(sema_error("E2911", expr_span(argument.expr), "`reactive.{kind}` needs a zero-parameter lambda, got {source_arity} parameter{if source_arity == 1 -> "" else -> "s"}", "the body takes no arguments — it reads the signals it depends on via `.get()`", "write `reactive.{kind}(fn() {{ … }})` with no parameters"))
+        ^_: sema_expression_lambda_host_callback_stored(^type_delta, tables, argument.expr, type_none(), false, program, environment, ^check)
+        check.diagnostics.push(sema_error("E2911", ast_over_expr_span(tables, check.tables_own, argument.expr), "`reactive.{kind}` needs a zero-parameter lambda, got {source_arity} parameter{if source_arity == 1 { "" } else { "s" }}", "the body takes no arguments — it reads the signals it depends on via `.get()`", "write `reactive.{kind}(fn() {{ … }})` with no parameters"))
         return None
     }
     ^expected_callback_return: expected_return
-    if expected_element != None -> expected_callback_return = expected_element
-    ^callback_type: sema_reactive_callback_type(expected_callback_return)
-    checked: sema_expression_lambda_host_callback_stored(argument.expr, Val(callback_type), false, check) ?? return None
+    if !type_is_none(expected_element) { expected_callback_return = expected_element }
+    callback_type: sema_reactive_callback_type(program.registration_graph.interner, ^type_delta, expected_callback_return)
+    checked: sema_expression_lambda_host_callback_stored(^type_delta, tables, argument.expr, callback_type, false, program, environment, ^check) ?? return None
     if checked.kind == {
         .Lambda(lambda) -> Val(lambda)
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> {
-            check.diagnostics.push(sema_error("E2910", expr_span(argument.expr), "`reactive.{kind}` needs a lambda, not {sema_type_show(checked.ty)}", "a reactive {kind} is built from a `fn() {{ … }}` body so it can re-run when a signal changes", "write `reactive.{kind}(fn() {{ … }})`"))
+            check.diagnostics.push(sema_error("E2910", ast_over_expr_span(tables, check.tables_own, argument.expr), "`reactive.{kind}` needs a lambda, not {sema_type_show(program.registration_graph.interner, type_delta, checked.ty)}", "a reactive {kind} is built from a `fn() {{ … }}` body so it can re-run when a signal changes", "write `reactive.{kind}(fn() {{ … }})`"))
             return None
         }
     }
 }
 
-sema_reactive_direct_closure: fn(kind: String, lambda: TLambda, result_type: Type, span: Span, expected: Type?, check: ^SemaBodyCheck, type_args: [Type]) -> TExpr? {
-    closure_kind: if kind == "autorun" -> TCoreClosureKind.ReactiveEffect{executable: lambda} else -> TCoreClosureKind.ReactiveDerived{executable: lambda}
-    ^value: sema_tree_node(result_type, TExprKind.CoreClosureCall{kind: closure_kind}, span)
-    checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics) ?? return None
-    if !sema_reactive_call_fact(check, "core.reactive.{kind}", span, result_type, type_args, "") {
+sema_reactive_direct_closure: fn(type_delta: ^[InternerDelta], kind: String, lambda: TLambda, result_type: TypeID, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, type_args: [TypeID]) -> TExpr? {
+    closure_kind: if kind == "autorun" { TCoreClosureKind.ReactiveEffect{executable: lambda.copy()} } else { TCoreClosureKind.ReactiveDerived{executable: lambda.copy()} }
+    value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.CoreClosureCall{kind: closure_kind}, span)
+    checked: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics) ?? return None
+    if !sema_reactive_call_fact(^type_delta, program, environment, ^check, "core.reactive.{kind}", span, result_type, type_args, "") {
         return None
     }
     Val(checked)
 }
 
-sema_reactive_autorun_value: fn(type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck, args: [CallArg]) -> SemaDirectSpecialCheck {
+sema_reactive_autorun_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, args: [CallArg]) -> SemaDirectSpecialCheck {
     if args.len() != 1 {
-        ^_: sema_reactive_infer_args(args, check)
+        ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
         check.diagnostics.push(sema_call_arity_diagnostic("core.reactive.autorun", 1, args.len(), false, span))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    if !sema_call_core_check_type_args("core.reactive", "autorun", 0, false, type_args, span, check.diagnostics) {
-        ^_: sema_reactive_infer_args(args, check)
+    if !sema_call_core_check_type_args("core.reactive", "autorun", 0, false, type_args, span, ^check.diagnostics) {
+        ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    lambda: sema_reactive_check_retained_lambda("autorun", args[0], Val(sema_reactive_unit_type()), None, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    ^result_type: Type.Named{name: "Effect"}
-    value: sema_reactive_direct_closure("autorun", lambda, result_type, span, expected, check, type_args)
+    lambda: sema_reactive_check_retained_lambda(^type_delta, tables, "autorun", args[0], sema_reactive_unit_type(), type_none(), program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    result_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_REACTIVE_EFFECT})
+    value: sema_reactive_direct_closure(^type_delta, "autorun", lambda, result_type, span, expected, program, environment, ^check, type_args)
     SemaDirectSpecialCheck{handled: true, value: value}
 }
 
-sema_reactive_derived_value: fn(member: String, type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck, args: [CallArg]) -> SemaDirectSpecialCheck {
+sema_reactive_derived_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, member: String, type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, args: [CallArg]) -> SemaDirectSpecialCheck {
     if args.len() != 1 {
-        ^_: sema_reactive_infer_args(args, check)
+        ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
         check.diagnostics.push(sema_call_arity_diagnostic("core.reactive.{member}", 1, args.len(), false, span))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    if !sema_call_core_check_type_args("core.reactive", member, 1, true, type_args, span, check.diagnostics) {
-        ^_: sema_reactive_infer_args(args, check)
+    if !sema_call_core_check_type_args("core.reactive", member, 1, true, type_args, span, ^check.diagnostics) {
+        ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    ^expected_element: if type_args.len() == 1 -> Val(sema_call_resolved_type(type_args[0], check.environment.*, check.program.*)) else -> None
+    ^expected_element: if type_args.len() == 1 { Val(sema_call_resolved_type(^type_delta, type_args[0], environment, program)) } else { None }
     if expected_element == None {
-        expected_element = sema_reactive_context_element(expected, if member == "computed" -> "Computed" else -> "Derived", check)
+        expected_element = sema_reactive_context_element(^type_delta, expected, if member == "computed" { "Computed" } else { "Derived" }, program, environment, check)
     }
-    lambda: sema_reactive_check_retained_lambda(member, args[0], None, expected_element, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    result_type: lambda.ret ?? Type.Named{name: "Unit"}
+    lambda: sema_reactive_check_retained_lambda(^type_delta, tables, member, args[0], type_none(), expected_element ?? type_none(), program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    result_type: type_or(lambda.ret, TYPE_ID_UNIT)
     if result_type == sema_reactive_unit_type() {
-        check.diagnostics.push(sema_error("E2912", expr_span(args[0].expr), "`reactive.{member}` must compute and return a value", "a derived value is recomputed from its signals; its lambda has to return the value", "return a value from the body, or use `reactive.autorun(fn() {{ … }})` for a side effect"))
+        check.diagnostics.push(sema_error("E2912", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`reactive.{member}` must compute and return a value", "a derived value is recomputed from its signals; its lambda has to return the value", "return a value from the body, or use `reactive.autorun(fn() {{ … }})` for a side effect"))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    if !sema_reactive_value_ok(result_type, member, args[0].span, check.diagnostics) {
+    if !sema_reactive_value_ok(program.registration_graph.interner, type_delta, result_type, member, args[0].span, ^check.diagnostics) {
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    ^owner: if member == "computed" -> "Computed" else -> "Derived"
-    ^reactive_type: Type.Apply{name: owner, args: [Type]{result_type}}
-    value: sema_reactive_direct_closure(member, lambda, reactive_type, span, expected, check, [Type]{result_type})
+    owner: if member == "computed" { "Computed" } else { "Derived" }
+    reactive_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: owner, args: [TypeID]{result_type}})
+    value: sema_reactive_direct_closure(^type_delta, member, lambda, reactive_type, span, expected, program, environment, ^check, [TypeID]{result_type})
     SemaDirectSpecialCheck{handled: true, value: value}
 }
 
 // `reactive.signal(value)` has no Core registry row: sema types the element
 // and rewrites the call into the Core source function `signal<T>`.
-sema_reactive_signal_value: fn(type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck, args: [CallArg]) -> SemaDirectSpecialCheck {
+sema_reactive_signal_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, args: [CallArg]) -> SemaDirectSpecialCheck {
     if args.len() != 1 {
-        ^_: sema_reactive_infer_args(args, check)
+        ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
         check.diagnostics.push(sema_call_arity_diagnostic("core.reactive.signal", 1, args.len(), false, span))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    if !sema_call_core_check_type_args("core.reactive", "signal", 1, true, type_args, span, check.diagnostics) {
-        ^_: sema_reactive_infer_args(args, check)
+    if !sema_call_core_check_type_args("core.reactive", "signal", 1, true, type_args, span, ^check.diagnostics) {
+        ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    ^expected_element: if type_args.len() == 1 -> Val(sema_call_resolved_type(type_args[0], check.environment.*, check.program.*)) else -> sema_reactive_context_element(expected, "Signal", check)
-    value: sema_reactive_typed_single_argument("signal", args[0], expected_element, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    if !sema_reactive_value_ok(value.ty, "signal", args[0].span, check.diagnostics) {
+    expected_element: if type_args.len() == 1 { sema_call_resolved_type(^type_delta, type_args[0], environment, program) } else { sema_reactive_context_element(^type_delta, expected, "Signal", program, environment, check) }
+    value: sema_reactive_typed_single_argument(^type_delta, tables, "signal", args[0], expected_element, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    if !sema_reactive_value_ok(program.registration_graph.interner, type_delta, value.ty, "signal", args[0].span, ^check.diagnostics) {
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    ^element: if expected_element == .Val(required) -> required else -> sema_call_resolved_type(value.ty, check.environment.*, check.program.*)
-    ^result_type: Type.Apply{name: "Signal", args: [Type]{element}}
-    identity: sema_call_core_module_identity(check.environment.*, check.program.*, "core.reactive") ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    target: sema_call_core_source_target(check.environment.*, check.program.*, identity, "signal", [Type]{element}, span, false, check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    callee: sema_call_callee_decl(check.program.*, target.symbol.id, span, check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    ^argument: TCallArg{value: value, template_items: [SymbolID]{}, borrow: false, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: None, box_as_trait: None, label: None, spread: false}
-    ^call: sema_tree_node(result_type, TExprKind.Call{callee: callee, type_args: target.type_args, args: [TCallArg]{argument}}, span)
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(call, expected, check.environment.*, check.program.*, check.diagnostics)}
+    element: if !type_is_none(expected_element) { expected_element } else { sema_call_resolved_type(^type_delta, value.ty, environment, program) }
+    result_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: SEMA_CORE_SIGNAL, args: [TypeID]{element}})
+    identity: sema_call_core_module_identity(environment, program, "core.reactive") ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    target: sema_call_core_source_target(^type_delta, environment, program, identity, "signal", [TypeID]{element}, span, false, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    callee: sema_call_callee_decl(program, target.symbol.id, span, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    argument: TCallArg{value: value, template_items: [SymbolID]{}, borrow: false, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false}
+    call: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.Call{callee: callee, type_args: target.type_args, args: [TCallArg]{argument}}, span)
+    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, call, expected, environment, program, ^check.diagnostics)}
 }
 
-sema_reactive_loadable_value: fn(member: String, _type_args: [Type], span: Span, _expected: Type?, check: ^SemaBodyCheck, args: [CallArg]) -> SemaDirectSpecialCheck Never! {
+sema_reactive_loadable_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, member: String, _type_args: [TypeID], span: Span, _expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, args: [CallArg]) -> SemaDirectSpecialCheck {
     check.diagnostics.push(sema_call_core_unknown_item("core.reactive.loadable", member, span))
-    ^_: sema_reactive_infer_args(args, check)
+    ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
     SemaDirectSpecialCheck{handled: true, value: None}
 }
 
-sema_call_try_reactive_core_call: fn(module_name: String, member: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_try_reactive_core_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, module_name: String, member: String, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if module_name == "core.reactive" {
         if member == "signal" {
-            return sema_reactive_signal_value(type_args, span, expected, check, args)
+            return sema_reactive_signal_value(^type_delta, tables, type_args, span, expected, program, environment, ^check, args)
         }
         if member == "derived" || member == "computed" {
-            return sema_reactive_derived_value(member, type_args, span, expected, check, args)
+            return sema_reactive_derived_value(^type_delta, tables, member, type_args, span, expected, program, environment, ^check, args)
         }
         if member == "autorun" {
-            return sema_reactive_autorun_value(type_args, span, expected, check, args)
+            return sema_reactive_autorun_value(^type_delta, tables, type_args, span, expected, program, environment, ^check, args)
         }
     }
     if module_name == "core.reactive.loadable" && (member == "idle" || member == "loading" || member == "loaded" || member == "failed") {
-        return sema_reactive_loadable_value(member, type_args, span, expected, check, args)
+        return sema_reactive_loadable_value(^type_delta, tables, member, type_args, span, expected, program, environment, ^check, args)
     }
     SemaDirectSpecialCheck{handled: false, value: None}
 }
@@ -236,68 +270,68 @@ sema_call_try_reactive_core_call: fn(module_name: String, member: String, args: 
 // The handle owner a receiver names: the bare runtime handle, or the leaf of
 // its `core.reactive` declaration (the identity of `core.reactive.Signal`,
 // the type a written `Signal<Int>` resolves to).
-sema_reactive_type_name: fn(ty: Type) -> String Never! {
-    owner: sema_expr_type_base_name(ty) ?? type_name(ty)
-    if core_identity_module(owner) == Val("core.reactive") -> return core_record_leaf(owner)
+sema_reactive_type_name: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
+    owner: sema_expr_type_base_name(type_table, type_delta, ty) ?? type_name(types_syntax(type_table, type_delta, ty))
+    if core_identity_module(owner) == Val("core.reactive") { return core_record_leaf(owner) }
     owner
 }
 
-sema_reactive_handle_member: fn(owner: String, method: String) -> Bool Never! {
-    if owner == "Signal" -> return method == "get" || method == "set"
-    if owner == "Derived" || owner == "Computed" -> return method == "get"
-    if owner == "Effect" -> return method == "unsubscribe" || method == "is_active"
+sema_reactive_handle_member: fn(owner: String, method: String) -> Bool {
+    if owner == "Signal" { return method == "get" || method == "set" }
+    if owner == "Derived" || owner == "Computed" { return method == "get" }
+    if owner == "Effect" { return method == "unsubscribe" || method == "is_active" }
     false
 }
 
-sema_reactive_handle_result: fn(owner: String, method: String, receiver_type: Type) -> Type Never! {
-    if method == "get" -> return sema_reactive_element_type(receiver_type, owner, Type.Int)
-    if method == "is_active" -> return Type.Bool
+sema_reactive_handle_result: fn(type_table: Interner, type_delta: [InternerDelta], owner: String, method: String, receiver_type: TypeID) -> TypeID {
+    if method == "get" { return sema_reactive_element_type(type_table, type_delta, receiver_type, owner, TYPE_ID_INT) }
+    if method == "is_active" { return TYPE_ID_BOOL }
     sema_reactive_unit_type()
 }
 
-sema_reactive_method_parameter: fn(name: String, ty: Type, convention: AccessConvention) -> SemaCallParam Never! {
-    SemaCallParam{label: "", name: name, zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: convention, ty: Val(ty), variadic: false}
+sema_reactive_method_parameter: fn(name: String, ty: TypeID, convention: AccessConvention) -> SemaCallParam {
+    SemaCallParam{label: "", name: name.copy(), zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: convention, ty: ty, variadic: false}
 }
 
-sema_reactive_checked_handle_args: fn(owner: String, method: String, args: [CallArg], receiver: Expr, receiver_type: Type, span: Span, check: ^SemaBodyCheck) -> [TExpr]? {
+sema_reactive_checked_handle_args: fn(type_delta: ^[InternerDelta], tables: ASTTables, owner: String, method: String, args: [CallArg], receiver: ExprNode, receiver_type: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [TExpr]? {
     ^params: [SemaCallParam]{}
     if method == "set" {
-        params.push(sema_reactive_method_parameter("value", sema_reactive_element_type(receiver_type, owner, Type.Int), AccessConvention.Move))
+        params.push(sema_reactive_method_parameter("value", sema_reactive_element_type(program.registration_graph.interner, type_delta, receiver_type, owner, TYPE_ID_INT), AccessConvention.Move))
     }
     ^checked_args: args
-    binding: sema_call_bind_args("{owner}.{method}", params, checked_args, span, check.diagnostics) ?? {
-        ^_: sema_reactive_infer_args(args, check)
+    binding: sema_call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, "{owner}.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
+        ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
         return None
     }
     // A bare name passed to `set` is an ordinary
     // owning argument. A copy value passes; any other moves at its last use,
     // and the ownership check below rejects it (E0209) when it is used again.
-    typed: sema_call_typecheck_bound_arguments("{owner}.{method}", params, None, false, binding, checked_args, check, span, false) ?? return None
-    ^ownership: sema_ownership_check_method_call(check, "{owner}.{method}", receiver, AccessConvention.Read, params, checked_args, span)
-    if !ownership.accepted || !ownership.complete -> return None
+    typed: sema_call_typecheck_bound_arguments(^type_delta, tables, "{owner}.{method}", params, None, false, binding, ^checked_args, program, environment, ^check, span, false) ?? return None
+    ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "{owner}.{method}", receiver, AccessConvention.Read, params, ^checked_args, span)
+    if !ownership.accepted || !ownership.complete { return None }
     Val(typed.values)
 }
 
-sema_call_try_reactive_handle_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    owner: sema_reactive_type_name(receiver_value.ty)
+sema_call_try_reactive_handle_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    owner: sema_reactive_type_name(program.registration_graph.interner, type_delta, receiver_value.ty)
     if !sema_reactive_handle_member(owner, method) {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
-    ^expected_arity: if method == "set" -> 1 else -> 0
+    expected_arity: if method == "set" { 1 } else { 0 }
     if args.len() != expected_arity {
-        ^_: sema_reactive_infer_args(args, check)
+        ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
         check.diagnostics.push(sema_call_arity_diagnostic("{owner}.{method}", expected_arity, args.len(), false, span))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    ^result_type: sema_reactive_handle_result(owner, method, receiver_value.ty)
-    checked_args: sema_reactive_checked_handle_args(owner, method, args, receiver, receiver_value.ty, span, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    result_type: sema_reactive_handle_result(program.registration_graph.interner, type_delta, owner, method, receiver_value.ty)
+    checked_args: sema_reactive_checked_handle_args(^type_delta, tables, owner, method, args, receiver, receiver_value.ty, span, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     operation: if {
         owner == "Effect" -> BodyHandleOp.ReactiveEffectMethod
         method == "set" -> BodyHandleOp.ReactiveSet
         else -> BodyHandleOp.ReactiveGet
     }
-    ^value: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: checked_args}, span)
-    checked: sema_expression_call_expected(value, expected, check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: operation, args: checked_args}, span)
+    checked: sema_expression_call_expected(^type_delta, value, expected, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     SemaMethodSpecialCheck{handled: true, value: Val(checked)}
 }
 
@@ -307,50 +341,66 @@ sema_call_try_reactive_handle_method: fn(receiver: Expr, receiver_value: TExpr, 
 // closures into CoreClosureCall nodes (`UIClickSlot`, `UIDropSlot`,
 // `UIReactiveRender`). `ui.mount` and `ui.node_role` live in Core/UI/UI.jet.
 
-sema_ui_handle_imported_ui_alias: fn(alias: String, check: SemaBodyCheck) -> Bool Never! {
-    if sema_call_core_import_module(check.environment.*, check.program.*, alias) != .Val("core.ui") {
+sema_ui_handle_imported_ui_alias: fn(alias: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    if sema_call_core_import_module(environment, program, alias) != .Val("core.ui") {
         return false
     }
     visible: sema_scope_resolve(check.scopes, alias) ?? return false
     visible.kind == SymbolKind.Import
 }
 
-sema_ui_handle_interactive_role: fn(expr: Expr, check: SemaBodyCheck) -> String? {
-    if expr == {
-        .MethodCall(receiver, method, _, _, _, _, _) -> {
-            if receiver == {
-                .Ident(alias, _, _) -> {
-                    if !sema_ui_handle_imported_ui_alias(alias, check) -> return None
-                    if method == "aria_role_button" -> return Val("button")
-                    if method == "aria_role_text_input" -> return Val("text input")
+sema_ui_handle_interactive_role: fn(tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
+    if ast_over_expr_kind(tables, check.tables_own, expr) == {
+        .MethodCall -> {
+            method_call_view: ast_over_expr_method_call(tables, check.tables_own, expr)
+            receiver: method_call_view.receiver
+            method: method_call_view.method
+            if ast_over_expr_kind(tables, check.tables_own, receiver) == {
+                .Ident -> {
+                    ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+                    alias: ident_view.name
+                    if !sema_ui_handle_imported_ui_alias(sema_name_text(program, check.context, alias), program, environment, check) { return None }
+                    if sema_name_is(program, check.context, method, "aria_role_button") { return Val("button") }
+                    if sema_name_is(program, check.context, method, "aria_role_text_input") { return Val("text input") }
                 }
-                .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
     None
 }
 
-sema_call_core_ui_focus_group_lint: fn(args: [CallArg], span: Span, check: ^SemaBodyCheck) {
+sema_call_core_ui_focus_group_lint: fn(tables: ASTTables, args: [CallArg], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     if args.len() == 0 {
         return
     }
-    if args[0].expr == {
-        .ListLit(items, _, _) -> {
+    if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == {
+        .ListLit -> {
+            list_lit_view: ast_over_expr_list_lit(tables, check.tables_own, args[0].expr)
+            items: list_lit_view.elements
             ^labels: [String]{}
             loop item in items {
-                if item == {
-                    .MethodCall(receiver, method, _, _, _, call_args, _) -> {
-                        if method != "node_role" || call_args.len() != 4 -> next
-                        alias: if receiver == {
-                            .Ident(name, _, _) -> Val(name)
-                            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
-                        } ?? next
-                        if !sema_ui_handle_imported_ui_alias(alias, check) -> next
-                        if sema_ui_handle_interactive_role(call_args[3].expr, check) == None -> next
-                        label: sema_comptime_input_literal(call_args[0].expr) ?? next
-                        if label == "" -> next
+                if ast_over_expr_kind(tables, check.tables_own, item) == {
+                    .MethodCall -> {
+                        method_call_view: ast_over_expr_method_call(tables, check.tables_own, item)
+                        receiver: method_call_view.receiver
+                        method: method_call_view.method
+                        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                        call_args: ast_view_owned(method_call_view.args)
+                        if !sema_name_is(program, check.context, method, "node_role") || call_args.len() != 4 { skip }
+                        alias: if ast_over_expr_kind(tables, check.tables_own, receiver) == {
+                            .Ident -> {
+                                ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+                                name: ident_view.name
+                                Val(name)
+                            }
+                            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
+                        } ?? skip
+                        if !sema_ui_handle_imported_ui_alias(sema_name_text(program, check.context, alias), program, environment, check) { skip }
+                        if sema_ui_handle_interactive_role(tables, call_args[3].expr, program, environment, check) == None { skip }
+                        label: sema_comptime_input_literal(program.registration_graph.interner.names, tables, check.tables_own, call_args[0].expr) ?? skip
+                        if label == "" { skip }
                         ^duplicate: false
                         loop existing in labels {
                             if existing == label {
@@ -364,207 +414,218 @@ sema_call_core_ui_focus_group_lint: fn(args: [CallArg], span: Span, check: ^Sema
                         }
                         labels.push(label)
                     }
-                    .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+                    .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
                 }
             }
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
 }
 
-sema_ui_handle_callback_type: fn(params: [Type]) -> Type Never! {
-    Type.Fn{params: params, ret: Val(sema_reactive_unit_type()), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
+sema_ui_handle_callback_type: fn(type_table: Interner, type_delta: ^[InternerDelta], params: [TypeID]) -> TypeID {
+    types_make(type_table, ^type_delta, TypeView.Fn{params: params.copy(), ret: sema_reactive_unit_type(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
 }
 
-sema_ui_handle_stored_callback: fn(kind: String, argument: CallArg, params: [Type], span: Span, check: ^SemaBodyCheck) -> TLambda? {
-    actual_arity: sema_reactive_source_lambda_arity(argument.expr) ?? {
-        checked: sema_expression_lambda_host_callback_stored(argument.expr, Val(sema_ui_handle_callback_type(params)), false, check)
-        actual: if checked == .Val(value) -> type_name(value.ty) else -> "an invalid value"
+sema_ui_handle_stored_callback: fn(type_delta: ^[InternerDelta], tables: ASTTables, kind: String, argument: CallArg, params: [TypeID], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TLambda? {
+    actual_arity: sema_reactive_source_lambda_arity(tables, check.tables_own, argument.expr) ?? {
+        callback_type: sema_ui_handle_callback_type(program.registration_graph.interner, ^type_delta, params)
+        checked: sema_expression_lambda_host_callback_stored(^type_delta, tables, argument.expr, callback_type, false, program, environment, ^check)
+        actual: if checked == .Val(value) { type_name(types_syntax(program.registration_graph.interner, type_delta, value.ty)) } else { "an invalid value" }
         check.diagnostics.push(sema_error("E2910", argument.span, "`{kind}` needs a lambda, not {actual}", "the callback is retained and invoked later by the UI runtime", "pass a lambda expression as the callback"))
         return None
     }
     if actual_arity != params.len() {
-        ^_: sema_expression_lambda_host_callback_stored(argument.expr, None, false, check)
+        ^_: sema_expression_lambda_host_callback_stored(^type_delta, tables, argument.expr, type_none(), false, program, environment, ^check)
         check.diagnostics.push(sema_error("E2911", argument.span, "`{kind}` needs a {params.len()}-parameter lambda, got {actual_arity}", "the callback parameters must match the UI event", "use a callback with {params.len()} parameter(s)"))
         return None
     }
-    checked: sema_expression_lambda_host_callback_stored(argument.expr, Val(sema_ui_handle_callback_type(params)), false, check) ?? return None
+    callback_type2: sema_ui_handle_callback_type(program.registration_graph.interner, ^type_delta, params)
+    checked: sema_expression_lambda_host_callback_stored(^type_delta, tables, argument.expr, callback_type2, false, program, environment, ^check) ?? return None
     if checked.kind == {
         .Lambda(lambda) -> Val(lambda)
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> None
     }
 }
 
-sema_ui_handle_callback_param: fn(name: String, label: String, ty: Type, span: Span, convention: AccessConvention, zone: ParamZone, default: Expr?) -> SemaCallParam Never! {
-    SemaCallParam{label: label, name: name, zone: zone, default: default, default_ref: None, convention: convention, ty: Val(ty), variadic: false}
+sema_ui_handle_callback_param: fn(name: String, label: String, ty: TypeID, span: Span, convention: AccessConvention, zone: ParamZone, default: ExprNode?) -> SemaCallParam {
+    SemaCallParam{label: label.copy(), name: name.copy(), zone: zone, default: default.copy(), default_ref: None, convention: convention, ty: ty, variadic: false}
 }
 
 // The callback is an ordinary `() -> { … }` argument; an
 // unlabeled lambda after the positional params fills the callback slot.
-sema_ui_handle_bind_callback_args: fn(member: String, args: [CallArg], span: Span, callback_label: String, params: [SemaCallParam], diagnostics: ^[Diagnostic]) -> [CallArg]? {
+sema_ui_handle_bind_callback_args: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, member: String, args: [CallArg], span: Span, callback_label: String, params: [SemaCallParam], diagnostics: ^[Diagnostic]) -> [CallArg]? {
     ^normalized: args
     ^positional: 0
     loop param in params {
-        if param.zone == .PositionalOnly -> positional += 1
+        if param.zone == .PositionalOnly { positional += 1 }
     }
     last: normalized.len() - 1
-    if last >= positional && normalized[last].label == None && normalized[last].expr == .Lambda(_, _) {
-        normalized[last].label = Val(CallLabel{name: callback_label, span: normalized[last].span})
+    if last >= positional && normalized[last].label == None && ast_over_expr_kind(tables, own, normalized[last].expr) == .Lambda {
+        normalized[last].label = Val(CallLabel{name: sema_check_intern_name(ast_names, ^context, callback_label), span: normalized[last].span})
     }
-    ^_: sema_call_bind_args("core.ui.{member}", params, normalized, span, diagnostics) ?? return None
+    ^_: sema_call_bind_args(type_table, type_delta, ast_names, ^context, tables, own, "core.ui.{member}", params, ^normalized, span, ^diagnostics) ?? return None
     Val(normalized)
 }
 
-sema_ui_handle_typed_arg: fn(arg: CallArg, ty: Type, check: ^SemaBodyCheck) -> TExpr? {
-    sema_check_expression(arg.expr, Val(ty), check)
+sema_ui_handle_typed_arg: fn(type_delta: ^[InternerDelta], tables: ASTTables, arg: CallArg, ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    sema_check_expression(^type_delta, tables, arg.expr, ty, program, environment, ^check)
 }
 
-sema_ui_handle_optional_arg: fn(arg: CallArg, ty: Type, check: ^SemaBodyCheck) -> TExpr? {
-    if sema_expression_absent_none(arg.expr) {
-        return Val(sema_node(check.context, Type.Option{inner: ty}, NodeKind.Absent, arg.span))
+sema_ui_handle_optional_arg: fn(type_delta: ^[InternerDelta], tables: ASTTables, arg: CallArg, ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    if sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, arg.expr) {
+        return Val(sema_node(program.registration_graph.interner, ^check.context, types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: ty}), NodeKind.Absent, arg.span))
     }
-    value: sema_ui_handle_typed_arg(arg, ty, check) ?? return None
-    return Val(sema_tree_node(Type.Option{inner: ty}, TExprKind.Present{value: value}, value.span))
+    value: sema_ui_handle_typed_arg(^type_delta, tables, arg, ty, program, environment, ^check) ?? return None
+    return Val(sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: ty}), TExprKind.Present{value: value.copy()}, value.span))
 }
 
-sema_ui_handle_button: fn(args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_ui_handle_button: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if args.len() == 1 && args[0].label == None {
-        label: sema_ui_handle_typed_arg(args[0], Type.String, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-        value: sema_call_core_source("core.ui", "button", [TExpr]{label}, Type.Named{name: "UINode"}, false, span, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-        return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+        label: sema_ui_handle_typed_arg(^type_delta, tables, args[0], TYPE_ID_STRING, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+        named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_UI_NODE})
+        value: sema_call_core_source(^type_delta, "core.ui", "button", [TExpr]{label}, named_id, false, span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+        return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
     }
-    ^params: [SemaCallParam]{
-        sema_ui_handle_callback_param("display", "display", Type.String, span, AccessConvention.Read, ParamZone.PositionalOnly, None),
-        sema_ui_handle_callback_param("shortcut", "shortcut", Type.Option{inner: Type.Named{name: "UIShortcut"}}, span, AccessConvention.Move, ParamZone.LabelOnly, Val(Expr.Absent{span: span, id: AST_NODE_GENERATED})),
-        sema_ui_handle_callback_param("label", "label", Type.Option{inner: Type.String}, span, AccessConvention.Move, ParamZone.LabelOnly, Val(Expr.Absent{span: span, id: AST_NODE_GENERATED})),
-        sema_ui_handle_callback_param("on_click", "on_click", sema_ui_handle_callback_type([Type]{}), span, AccessConvention.Move, ParamZone.LabelOnly, Val(Expr.Absent{span: span, id: AST_NODE_GENERATED})),
+    shortcut_inner: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_UI_SHORTCUT})
+    shortcut_opt: types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: shortcut_inner})
+    params: [SemaCallParam]{
+        sema_ui_handle_callback_param("display", "display", TYPE_ID_STRING, span, AccessConvention.Read, ParamZone.PositionalOnly, None),
+        sema_ui_handle_callback_param("shortcut", "shortcut", shortcut_opt, span, AccessConvention.Move, ParamZone.LabelOnly, Val(ast_add_expr_absent(^check.tables_own, span, AST_NODE_GENERATED))),
+        sema_ui_handle_callback_param("label", "label", types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: TYPE_ID_STRING}), span, AccessConvention.Move, ParamZone.LabelOnly, Val(ast_add_expr_absent(^check.tables_own, span, AST_NODE_GENERATED))),
+        sema_ui_handle_callback_param("on_click", "on_click", sema_ui_handle_callback_type(program.registration_graph.interner, ^type_delta, [TypeID]{}), span, AccessConvention.Move, ParamZone.LabelOnly, Val(ast_add_expr_absent(^check.tables_own, span, AST_NODE_GENERATED))),
     }
-    bound: sema_ui_handle_bind_callback_args("button", args, span, "on_click", params, check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    bound: sema_ui_handle_bind_callback_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, "button", args, span, "on_click", params, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     if bound.len() != 4 {
-        ^_: sema_reactive_infer_args(bound, check)
+        ^_: sema_reactive_infer_args(^type_delta, tables, bound, program, environment, ^check)
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    if sema_expression_absent_none(bound[3].expr) {
+    if sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, bound[3].expr) {
         check.diagnostics.push(sema_error("E2910", span, "`button` with a shortcut or label needs its click lambda", "the shortcut and accessible label belong to the click form, whose handler is the `fn() {{ … }}` argument after them", "write `ui.button(\"Save\", shortcut: …, fn() {{ save() }})`"))
-        ^_: sema_reactive_infer_args(args, check)
+        ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    label: sema_ui_handle_typed_arg(bound[0], Type.String, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    shortcut: sema_ui_handle_optional_arg(bound[1], Type.Named{name: "UIShortcut"}, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    accessible_label: sema_ui_handle_optional_arg(bound[2], Type.String, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    callback: sema_ui_handle_stored_callback("button on_click", bound[3], [Type]{}, span, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    ^result_type: Type.Named{name: "UINode"}
-    ^click: sema_tree_node(Type.Int, TExprKind.CoreClosureCall{kind: TCoreClosureKind.UIClickSlot{executable: callback}}, span)
-    if sema_call_core_module_identity(check.environment.*, check.program.*, "core.ui") == None {
+    label: sema_ui_handle_typed_arg(^type_delta, tables, bound[0], TYPE_ID_STRING, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    shortcut: sema_ui_handle_optional_arg(^type_delta, tables, bound[1], shortcut_inner, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    accessible_label: sema_ui_handle_optional_arg(^type_delta, tables, bound[2], TYPE_ID_STRING, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    callback: sema_ui_handle_stored_callback(^type_delta, tables, "button on_click", bound[3], [TypeID]{}, span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    result_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_UI_NODE})
+    click: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.CoreClosureCall{kind: TCoreClosureKind.UIClickSlot{executable: callback}}, span)
+    if sema_call_core_module_identity(environment, program, "core.ui") == None {
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    value: sema_call_core_role_source("ButtonClick", [TExpr]{label, shortcut, accessible_label, click}, result_type, span, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    if !sema_reactive_call_fact(check, "core.ui.button", span, result_type, [Type]{}, "Browser") {
+    value: sema_call_core_role_source(^type_delta, "ButtonClick", [TExpr]{label, shortcut, accessible_label, click}, result_type, span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    checked: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    if !sema_reactive_call_fact(^type_delta, program, environment, ^check, "core.ui.button", span, result_type, [TypeID]{}, "Browser") {
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     SemaDirectSpecialCheck{handled: true, value: Val(checked)}
 }
 
-sema_ui_handle_text_input: fn(args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck Never! {
+sema_ui_handle_text_input: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+    ime_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_UI_IME_MODE})
+    drop_item_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_UI_DROP_ITEM})
+    on_drop_cb: sema_ui_handle_callback_type(program.registration_graph.interner, ^type_delta, [TypeID]{drop_item_ty})
+    on_drop_opt: types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: on_drop_cb})
+    on_change_cb: sema_ui_handle_callback_type(program.registration_graph.interner, ^type_delta, [TypeID]{TYPE_ID_STRING})
+    on_change_opt: types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: on_change_cb})
     params: [SemaCallParam]{
-        sema_ui_handle_callback_param("state", "state", Type.String, span, AccessConvention.Read, ParamZone.PositionalOnly, None),
-        sema_ui_handle_callback_param("ime", "ime", Type.Named{name: "UIIMEMode"}, span, AccessConvention.Read, ParamZone.PositionalOnly, None),
-        sema_ui_handle_callback_param("on_drop", "on_drop", Type.Option{inner: sema_ui_handle_callback_type([Type]{Type.Named{name: "UIDropItem"}})}, span, AccessConvention.Move, ParamZone.LabelOnly, Val(Expr.Absent{span: span, id: AST_NODE_GENERATED})),
-        sema_ui_handle_callback_param("on_change", "on_change", Type.Option{inner: sema_ui_handle_callback_type([Type]{Type.String})}, span, AccessConvention.Move, ParamZone.LabelOnly, Val(Expr.Absent{span: span, id: AST_NODE_GENERATED})),
+        sema_ui_handle_callback_param("state", "state", TYPE_ID_STRING, span, AccessConvention.Read, ParamZone.PositionalOnly, None),
+        sema_ui_handle_callback_param("ime", "ime", ime_ty, span, AccessConvention.Read, ParamZone.PositionalOnly, None),
+        sema_ui_handle_callback_param("on_drop", "on_drop", on_drop_opt, span, AccessConvention.Move, ParamZone.LabelOnly, Val(ast_add_expr_absent(^check.tables_own, span, AST_NODE_GENERATED))),
+        sema_ui_handle_callback_param("on_change", "on_change", on_change_opt, span, AccessConvention.Move, ParamZone.LabelOnly, Val(ast_add_expr_absent(^check.tables_own, span, AST_NODE_GENERATED))),
     }
-    bound: sema_ui_handle_bind_callback_args("text_input", args, span, "on_drop", params, check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    bound: sema_ui_handle_bind_callback_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, "text_input", args, span, "on_drop", params, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     if bound.len() != 4 {
-        ^_: sema_reactive_infer_args(bound, check)
+        ^_: sema_reactive_infer_args(^type_delta, tables, bound, program, environment, ^check)
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    state_value: sema_ui_handle_typed_arg(bound[0], Type.String, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    ime_value: sema_ui_handle_typed_arg(bound[1], Type.Named{name: "UIIMEMode"}, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    result_type: Type.Named{name: "UINode"}
-    on_drop_absent: sema_expression_absent_none(bound[2].expr)
-    on_change_absent: sema_expression_absent_none(bound[3].expr)
+    state_value: sema_ui_handle_typed_arg(^type_delta, tables, bound[0], TYPE_ID_STRING, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    ime_value: sema_ui_handle_typed_arg(^type_delta, tables, bound[1], ime_ty, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    result_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_UI_NODE})
+    on_drop_absent: sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, bound[2].expr)
+    on_change_absent: sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, bound[3].expr)
     if on_drop_absent && on_change_absent {
-        value: sema_call_core_source("core.ui", "text_input", [TExpr]{state_value, ime_value}, result_type, false, span, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-        return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics)}
+        value: sema_call_core_source(^type_delta, "core.ui", "text_input", [TExpr]{state_value, ime_value}, result_type, false, span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+        return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
     }
-    ^drop_slot: sema_tree_node(Type.Int, TExprKind.IntLit{value: 0, width: None}, span)
+    ^drop_slot: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: 0, width: None}, span)
     if !on_drop_absent {
-        callback: sema_ui_handle_stored_callback("text_input on_drop", bound[2], [Type]{Type.Named{name: "UIDropItem"}}, span, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-        drop_slot = sema_tree_node(Type.Int, TExprKind.CoreClosureCall{kind: TCoreClosureKind.UIDropSlot{executable: callback}}, span)
+        callback: sema_ui_handle_stored_callback(^type_delta, tables, "text_input on_drop", bound[2], [TypeID]{drop_item_ty}, span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+        drop_slot = sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.CoreClosureCall{kind: TCoreClosureKind.UIDropSlot{executable: callback}}, span)
     }
     ^role: SEMA_CORE_ROLE_TEXT_INPUT_DROP
     ^slots: [TExpr]{state_value, ime_value}
-    if on_change_absent -> slots.push(drop_slot) else {
-        callback: sema_ui_handle_stored_callback("text_input on_change", bound[3], [Type]{Type.String}, span, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-        slots.push(sema_tree_node(Type.Int, TExprKind.CoreClosureCall{kind: TCoreClosureKind.UIClickSlot{executable: callback}}, span))
+    if on_change_absent { slots.push(drop_slot) } else {
+        callback: sema_ui_handle_stored_callback(^type_delta, tables, "text_input on_change", bound[3], [TypeID]{TYPE_ID_STRING}, span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+        slots.push(sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.CoreClosureCall{kind: TCoreClosureKind.UIClickSlot{executable: callback}}, span))
         slots.push(drop_slot)
         role = SEMA_CORE_ROLE_TEXT_INPUT_CHANGE
     }
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     builder: sema_core_role_function(graph, role) ?? {
         check.diagnostics.push(sema_missing_core_role(role, span))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    value: sema_call_core_source("core.ui", builder.name, slots, result_type, true, span, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    if !sema_reactive_call_fact(check, "core.ui.text_input", span, result_type, [Type]{}, "Browser") {
+    value: sema_call_core_source(^type_delta, "core.ui", builder.name, slots, result_type, true, span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    checked: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    if !sema_reactive_call_fact(^type_delta, program, environment, ^check, "core.ui.text_input", span, result_type, [TypeID]{}, "Browser") {
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     SemaDirectSpecialCheck{handled: true, value: Val(checked)}
 }
 
-sema_ui_handle_reactive_render: fn(args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_ui_handle_reactive_render: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if args.len() != 1 {
         check.diagnostics.push(sema_wrong_core_arity("reactive_render", 1, args.len(), span))
-        ^_: sema_reactive_infer_args(args, check)
+        ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    if !sema_call_core_check_type_args("core.ui", "reactive_render", 0, false, type_args, span, check.diagnostics) {
-        ^_: sema_reactive_infer_args(args, check)
+    if !sema_call_core_check_type_args("core.ui", "reactive_render", 0, false, type_args, span, ^check.diagnostics) {
+        ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     result_type: sema_reactive_unit_type()
-    callback: sema_reactive_check_retained_lambda("reactive_render", args[0], Val(result_type), None, check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    ^value: sema_tree_node(result_type, TExprKind.CoreClosureCall{kind: TCoreClosureKind.UIReactiveRender{executable: callback}}, span)
-    checked: sema_expr_expected(value, expected, check.environment.*, check.program.*, check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    if !sema_reactive_call_fact(check, "core.ui.reactive_render", span, result_type, [Type]{}, "Browser") {
+    callback: sema_reactive_check_retained_lambda(^type_delta, tables, "reactive_render", args[0], result_type, type_none(), program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.CoreClosureCall{kind: TCoreClosureKind.UIReactiveRender{executable: callback}}, span)
+    checked: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    if !sema_reactive_call_fact(^type_delta, program, environment, ^check, "core.ui.reactive_render", span, result_type, [TypeID]{}, "Browser") {
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     SemaDirectSpecialCheck{handled: true, value: Val(checked)}
 }
 
-sema_call_try_ui_core_call: fn(module_name: String, member: String, alias: String, alias_span: Span, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_try_ui_core_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, module_name: String, member: String, alias: String, alias_span: Span, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if module_name == "core.ui" && member == "asset" {
-        if !sema_ui_asset_refused(args, check) {
+        if !sema_ui_asset_refused(tables, args, program, environment, ^check) {
             return SemaDirectSpecialCheck{handled: false, value: None}
         }
-        if sema_call_core_import_target(check.environment.*, check.program.*, alias) == .Val(imported) {
-            _: sema_call_core_record_import_reference(check, imported, alias_span)
+        if sema_call_core_import_target(environment, program, alias) == .Val(imported) {
+            _: sema_call_core_record_import_reference(program, environment, ^check, imported, alias_span)
         }
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     if module_name != "core.ui" || (member != "button" && member != "text_input" && member != "reactive_render") {
         return SemaDirectSpecialCheck{handled: false, value: None}
     }
-    imported: sema_call_core_import_target(check.environment.*, check.program.*, alias) ?? return SemaDirectSpecialCheck{handled: false, value: None}
-    if !sema_call_core_record_import_reference(check, imported, alias_span) {
+    imported: sema_call_core_import_target(environment, program, alias) ?? return SemaDirectSpecialCheck{handled: false, value: None}
+    if !sema_call_core_record_import_reference(program, environment, ^check, imported, alias_span) {
         return SemaDirectSpecialCheck{handled: false, value: None}
     }
     if member == {
-        "button" -> sema_ui_handle_button(args, span, expected, check)
-        "text_input" -> sema_ui_handle_text_input(args, span, expected, check)
-        else -> sema_ui_handle_reactive_render(args, type_args, span, expected, check)
+        "button" -> sema_ui_handle_button(^type_delta, tables, args, span, expected, program, environment, ^check)
+        "text_input" -> sema_ui_handle_text_input(^type_delta, tables, args, span, expected, program, environment, ^check)
+        else -> sema_ui_handle_reactive_render(^type_delta, tables, args, type_args, span, expected, program, environment, ^check)
     }
 }
 
 // A UI backend's `set_focus_group` (a Core source method) lints the focus
 // ring it is given.
-sema_call_ui_backend_lint: fn(receiver_value: TExpr, method: String, args: [CallArg], span: Span, check: ^SemaBodyCheck) {
+sema_call_ui_backend_lint: fn(type_delta: [InternerDelta], tables: ASTTables, receiver_value: TExpr, method: String, args: [CallArg], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     if method != "set_focus_group" {
         return
     }
-    owner: sema_expr_type_base_name(receiver_value.ty) ?? type_name(receiver_value.ty)
+    owner: sema_expr_type_base_name(program.registration_graph.interner, type_delta, receiver_value.ty) ?? type_name(types_syntax(program.registration_graph.interner, type_delta, receiver_value.ty))
     if owner == "NullBackend" || owner == "TUIBackend" || core_identity_is(owner, "core.ui", "NullBackend") || core_identity_is(owner, "core.ui", "TUIBackend") {
-        sema_call_core_ui_focus_group_lint(args, span, check)
+        sema_call_core_ui_focus_group_lint(tables, args, span, program, environment, ^check)
     }
 }

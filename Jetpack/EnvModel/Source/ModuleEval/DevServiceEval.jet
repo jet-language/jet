@@ -24,7 +24,7 @@ use {
         GENERATED_NAME_PREFIX,
         SERVICE_FIELD_ENABLE,
     ]
-    jet_foundation.[Call, CtEnumArg, CtValue, Expr, ServiceEntry, Span, ast_comptime_value_show, effect_vocabulary_view_count]
+    jet_foundation.[NameTable, ast_name_text, Call, CtEnumArg, CtValue, ServiceEntry, Span, ast_comptime_value_show, effect_vocabulary_view_count, ASTTables, ExprNode, ast_expr_call, ast_expr_kind]
     jet_pkg_model.[pkg_ascii_lower]
 }
 
@@ -43,7 +43,7 @@ DevServiceField: enum {
     Sockets,
     Other,
 
-    parse: fn(name: String) -> DevServiceField Never! {
+    parse: fn(name: String) -> DevServiceField {
         if name == {
             SERVICE_FIELD_ENABLE -> DevServiceField.Enable
             DEV_SERVICE_FIELD_PORTS -> DevServiceField.Ports
@@ -64,7 +64,7 @@ DevServiceField: enum {
 // The closed typed readiness probes (`ready: .exec(...)` and friends), one per
 // ReadyProbe case of the plan it builds. While Jetpack builds,
 // READY_PROBE_KIND_COUNT stops the build naming any case ReadyProbe lacks.
-READY_PROBE_KIND_COUNT: #run effect_vocabulary_view_count("ModuleEval/DevServiceEval.jet", embed_file("DevServiceEval.jet"), "ReadyProbeKind", "ModuleEval/Plans.jet", embed_file("Plans.jet"), "ReadyProbe", [String]{})
+READY_PROBE_KIND_COUNT: #run effect_vocabulary_view_count("ModuleEval/DevServiceEval.jet", embed_file("DevServiceEval.jet"), "ReadyProbeKind", "ModuleEval/Plans.jet", embed_file("Plans.jet"), "ReadyProbe", [String]{})!
 
 ReadyProbeKind: enum {
     Exec,
@@ -72,7 +72,7 @@ ReadyProbeKind: enum {
     Notify,
     TCP,
 
-    parse: fn(name: String) -> ReadyProbeKind? Never! {
+    parse: fn(name: String) -> ReadyProbeKind? {
         if name == {
             "exec" -> Val(ReadyProbeKind.Exec)
             "http" -> Val(ReadyProbeKind.HTTP)
@@ -82,7 +82,7 @@ ReadyProbeKind: enum {
         }
     }
 
-    name: fn(self) -> String Never! {
+    name: fn(self) -> String {
         if self == {
             .Exec -> "exec"
             .HTTP -> "http"
@@ -92,7 +92,7 @@ ReadyProbeKind: enum {
     }
 
     // Each probe has a closed argument shape.
-    accepts_arity: fn(self, count: Int) -> Bool Never! {
+    accepts_arity: fn(self, count: Int) -> Bool {
         if self == {
             .Exec | .Notify -> count == 1
             .HTTP | .TCP -> count >= 1 && count <= 2
@@ -103,36 +103,38 @@ ReadyProbeKind: enum {
 // Plan the values written in one dev service record: a typed readiness
 // probe's arguments one by one (the probe call itself names the probe), and
 // every other field value whole.
-envmodel_plan_dev_service: fn(plan: ^EnvValueProgram, entry: ServiceEntry, globals: [String:CtValue]) EnvModelEvalError! {
+envmodel_plan_dev_service: fn(tables: ASTTables, plan: ^EnvValueProgram, entry: ServiceEntry, globals: [String:CtValue]) EnvModelEvalError! {
     loop field in entry.fields {
-        if DevServiceField.parse(field.name) == DevServiceField.Ready {
-            if envmodel_ready_probe_call(field.value) == .Val(probe) {
+        if DevServiceField.parse(ast_name_text(plan.names, field.name)) == DevServiceField.Ready {
+            if envmodel_ready_probe_call(plan.names, tables, field.value) == .Val(probe) {
                 loop arg in probe.call.args {
-                    envmodel_value_plan(plan, arg.expr, [String:String]{}, globals)
+                    envmodel_value_plan(tables, ^plan, arg.expr, [String:String]{}, globals)!
                 }
-                next
+                skip
             }
         }
-        envmodel_value_plan(plan, field.value, [String:String]{}, globals)
+        envmodel_value_plan(tables, ^plan, field.value, [String:String]{}, globals)!
     }
 }
 
 // U12: evaluate one `name: { … }` entry from an `env.<name>` role-module's
 // `services:` map into a `DevServicePlan`.
-envmodel_evaluate_dev_service: fn(entry: ServiceEntry, scope: ModuleEvalScope) -> DevServicePlan EnvModelEvalError! {
-    ^plan: DevServicePlan{name: entry.name}
+envmodel_evaluate_dev_service: fn(tables: ASTTables, entry: ServiceEntry, scope: ModuleEvalScope) -> DevServicePlan EnvModelEvalError! {
+    entry_name: ast_name_text(scope.names, entry.name)
+    ^plan: DevServicePlan{name: entry_name.copy()}
     ^enable: Bool?{None}
     loop field in entry.fields {
-        kind: DevServiceField.parse(field.name)
+        field_name: ast_name_text(scope.names, field.name)
+        kind: DevServiceField.parse(field_name)
         if kind == DevServiceField.Ready {
-            if envmodel_ready_probe_call(field.value) == .Val(probe) {
-                plan.ready_probe = Val(envmodel_ready_probe_from(probe.call, probe.kind, scope))
-                next
+            if envmodel_ready_probe_call(scope.names, tables, field.value) == .Val(probe) {
+                plan.ready_probe = Val(envmodel_ready_probe_from(tables, probe.call, probe.kind, scope)!)
+                skip
             }
         }
         // A leading-dot `restart:`/`shutdown:` enum value is assembled
         // around the values inside it.
-        value: envmodel_value_of(field.value, scope)
+        value: envmodel_value_of(tables, field.value, scope)!
         if kind == {
             .Enable -> {
                 if value == {
@@ -148,26 +150,26 @@ envmodel_evaluate_dev_service: fn(entry: ServiceEntry, scope: ModuleEvalScope) -
             .Ports -> {
                 if envmodel_ports_from(value) == {
                     .Val(ports) -> { plan.ports = ports }
-                    .None -> envmodel_push_service_extra(plan, field.name, value)
+                    .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
             .Run -> {
                 if envmodel_command_from(value) == {
                     .Val(command) -> { plan.run = Val(command) }
-                    .None -> envmodel_push_service_extra(plan, field.name, value)
+                    .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
             .Shutdown -> {
                 if envmodel_shutdown_from(value) == {
                     .Val(shutdown) -> { plan.shutdown = Val(shutdown) }
-                    .None -> envmodel_push_service_extra(plan, field.name, value)
+                    .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
             .DataDir -> {
                 if value == {
                     .Str(text) -> plan.data_dir = Val(text)
                     .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
-                        envmodel_push_service_extra(plan, field.name, value)
+                        envmodel_push_service_extra(^plan, field_name, value)
                     }
                 }
             }
@@ -175,48 +177,48 @@ envmodel_evaluate_dev_service: fn(entry: ServiceEntry, scope: ModuleEvalScope) -
                 if value == {
                     .Str(text) -> plan.ready = Val(text)
                     .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
-                        envmodel_push_service_extra(plan, field.name, value)
+                        envmodel_push_service_extra(^plan, field_name, value)
                     }
                 }
             }
             .Restart -> {
                 if envmodel_restart_from(value) == {
                     .Val(restart) -> { plan.restart = Val(restart) }
-                    .None -> envmodel_push_service_extra(plan, field.name, value)
+                    .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
             .Watch -> {
                 if envmodel_strings_from(value) == {
                     .Val(paths) -> { plan.watch = paths }
-                    .None -> envmodel_push_service_extra(plan, field.name, value)
+                    .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
             .After -> {
                 if envmodel_strings_from(value) == {
                     .Val(names) -> { plan.after = names }
-                    .None -> envmodel_push_service_extra(plan, field.name, value)
+                    .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
             .BeforeStart -> {
                 if envmodel_strings_from(value) == {
                     .Val(names) -> { plan.before_start = names }
-                    .None -> envmodel_push_service_extra(plan, field.name, value)
+                    .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
             .Sockets -> {
                 if envmodel_strings_from(value) == {
                     .Val(names) -> { plan.sockets = names }
-                    .None -> envmodel_push_service_extra(plan, field.name, value)
+                    .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
-            .Other -> envmodel_push_service_extra(plan, field.name, value)
+            .Other -> envmodel_push_service_extra(^plan, field_name, value)
         }
     }
     plan.enable = if enable == {
         .Val(flag) -> flag
         .None -> {
             if plan.run == None {
-                return Err(envmodel_service_missing_enable(entry.name, entry.span))
+                return Err(envmodel_service_missing_enable(entry_name, entry.span))
             }
             true
         }
@@ -224,20 +226,23 @@ envmodel_evaluate_dev_service: fn(entry: ServiceEntry, scope: ModuleEvalScope) -
     Ok(plan)
 }
 
-envmodel_push_service_extra: fn(plan: ^DevServicePlan, name: String, value: CtValue) Never! {
-    plan.extra.push(DevServiceExtra{name: name, value: ast_comptime_value_show(value)})
+envmodel_push_service_extra: fn(plan: ^DevServicePlan, name: String, value: CtValue) {
+    plan.extra.push(DevServiceExtra{name: name.copy(), value: ast_comptime_value_show(value)})
 }
 
-envmodel_probe_error: fn(what: String, why: String, fix: String, span: Span) -> EnvModelEvalError Never! {
+envmodel_probe_error: fn(what: String, why: String, fix: String, span: Span) -> EnvModelEvalError {
     envmodel_error("E1328", what, why, fix, Val(span))
 }
 
 // A typed readiness probe call (`exec`/`http`/`notify`/`tcp`) and its kind,
 // or None when `value` is not one and the ordinary `ready:` shell-command
 // path applies.
-envmodel_ready_probe_call: fn(value: Expr) -> {call: Call, kind: ReadyProbeKind}? Never! {
-    if value == .Call(call, _) {
-        leaf: call.name.cut_last(".")?.after ?? call.name
+envmodel_ready_probe_call: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> {call: Call, kind: ReadyProbeKind}? {
+    if ast_expr_kind(tables, value) == .Call {
+        call_view: ast_expr_call(tables, value)
+        call: call_view.call
+        call_name: ast_name_text(ast_names, call.name)
+        leaf: call_name.cut_last(".")?.after ?? call_name
         kind: ReadyProbeKind.parse(leaf) ?? return None
         // copy: `call` is a payload of read parameter `value`, which keeps the original
         return Val({call: call.copy(), kind: kind})
@@ -247,9 +252,9 @@ envmodel_ready_probe_call: fn(value: Expr) -> {call: Call, kind: ReadyProbeKind}
 
 // The typed readiness probe `call` of `kind` spells, from its computed
 // arguments.
-envmodel_ready_probe_from: fn(call: Call, kind: ReadyProbeKind, scope: ModuleEvalScope) -> ReadyProbe EnvModelEvalError! {
+envmodel_ready_probe_from: fn(tables: ASTTables, call: Call, kind: ReadyProbeKind, scope: ModuleEvalScope) -> ReadyProbe EnvModelEvalError! {
     ^values: [CtValue]{}
-    loop arg in call.args -> values.push(envmodel_value_of(arg.expr, scope))
+    loop arg in call.args { values.push(envmodel_value_of(tables, arg.expr, scope)!) }
     probe: if kind == {
         .Exec -> {
             command: envmodel_probe_string_at(values, 0) ?? return Err(envmodel_probe_error("typed exec readiness needs one command", "ServiceProbe.exec carries one shell command string", "write ready: .exec(\"...\")", call.name_span))
@@ -273,7 +278,7 @@ envmodel_ready_probe_from: fn(call: Call, kind: ReadyProbeKind, scope: ModuleEva
         }
         .TCP -> {
             host: envmodel_probe_string_at(values, 0) ?? "127.0.0.1"
-            port_index: if values.len() > 1 -> 1 else -> 0
+            port_index: if values.len() > 1 { 1 } else { 0 }
             port: envmodel_probe_port_at(values, port_index) ?? return Err(envmodel_probe_error("typed TCP readiness needs a port", "ServiceProbe.tcp carries a host and port, or only a port", "write ready: .tcp(5432) or .tcp(\"127.0.0.1\", 5432)", call.name_span))
             ReadyProbe.TCP{host: host, port: port}
         }
@@ -284,8 +289,8 @@ envmodel_ready_probe_from: fn(call: Call, kind: ReadyProbeKind, scope: ModuleEva
     Ok(probe)
 }
 
-envmodel_probe_string_at: fn(values: [CtValue], index: Int) -> String? Never! {
-    if index >= values.len() -> return None
+envmodel_probe_string_at: fn(values: [CtValue], index: Int) -> String? {
+    if index >= values.len() { return None }
     if values[index] == {
         .Str(text) -> Val(text)
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> None
@@ -293,25 +298,25 @@ envmodel_probe_string_at: fn(values: [CtValue], index: Int) -> String? Never! {
 }
 
 // A nonzero `u16` at `index` (a port or an HTTP status).
-envmodel_probe_port_at: fn(values: [CtValue], index: Int) -> Int? Never! {
-    if index >= values.len() -> return None
+envmodel_probe_port_at: fn(values: [CtValue], index: Int) -> Int? {
+    if index >= values.len() { return None }
     if values[index] == {
-        .Int(number) -> if number > 0 && number <= 65535 -> Val(number) else -> None
+        .Int(number) -> if number > 0 && number <= 65535 { Val(number) } else { None }
         .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> None
     }
 }
 
 // True when a `/`-separated relative path has a `..` component.
-envmodel_path_has_parent_component: fn(path: String) -> Bool Never! {
+envmodel_path_has_parent_component: fn(path: String) -> Bool {
     loop part in envmodel_dev_service_files.split_slash(path) {
-        if part == ".." -> return true
+        if part == ".." { return true }
     }
     false
 }
 
 // `ports: [Int]` — None when `value` isn't a list of `Int` (the caller falls
 // back to capturing it in `extra`).
-envmodel_ports_from: fn(value: CtValue) -> [Int]? Never! {
+envmodel_ports_from: fn(value: CtValue) -> [Int]? {
     items: if value == {
         .List(items) -> items
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
@@ -330,13 +335,13 @@ envmodel_ports_from: fn(value: CtValue) -> [Int]? Never! {
     Val(ports)
 }
 
-envmodel_command_from: fn(value: CtValue) -> [String]? Never! {
+envmodel_command_from: fn(value: CtValue) -> [String]? {
     strings: envmodel_strings_from(value) ?? return None
-    if strings.len() == 0 -> return None
+    if strings.len() == 0 { return None }
     Val(strings)
 }
 
-envmodel_strings_from: fn(value: CtValue) -> [String]? Never! {
+envmodel_strings_from: fn(value: CtValue) -> [String]? {
     items: if value == {
         .List(items) -> items
         .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
@@ -357,11 +362,11 @@ envmodel_strings_from: fn(value: CtValue) -> [String]? Never! {
 
 // The final `.`-segment of an enum variant path (`RestartPolicy.OnFailure` ->
 // `OnFailure`).
-envmodel_variant_leaf: fn(variant: String) -> String Never! {
-    variant.cut_last(".")?.after ?? variant
+envmodel_variant_leaf: fn(variant: String) -> String {
+    variant.cut_last(".")?.after ?? variant.copy()
 }
 
-envmodel_restart_from: fn(value: CtValue) -> RestartPolicy? Never! {
+envmodel_restart_from: fn(value: CtValue) -> RestartPolicy? {
     if value == {
         .Str(text) -> {
             lowered: pkg_ascii_lower(text)
@@ -375,7 +380,7 @@ envmodel_restart_from: fn(value: CtValue) -> RestartPolicy? Never! {
         .Enum(_, variant, args) -> {
             parsed: envmodel_restart_args(args) ?? return None
             if envmodel_variant_leaf(variant) == {
-                "Never" -> if args.len() == 0 -> Val(RestartPolicy.Never) else -> None
+                "Never" -> if args.len() == 0 { Val(RestartPolicy.Never) } else { None }
                 "OnFailure" -> Val(RestartPolicy.OnFailure{max: parsed.max, backoff_ms: parsed.backoff_ms, exponential: parsed.exponential})
                 "Always" -> Val(RestartPolicy.Always{max: parsed.max, backoff_ms: parsed.backoff_ms, exponential: parsed.exponential})
                 else -> None
@@ -385,10 +390,10 @@ envmodel_restart_from: fn(value: CtValue) -> RestartPolicy? Never! {
     }
 }
 
-envmodel_shutdown_from: fn(value: CtValue) -> ShutdownPolicy? Never! {
+envmodel_shutdown_from: fn(value: CtValue) -> ShutdownPolicy? {
     if value == {
         .Enum(_, variant, args) -> if envmodel_variant_leaf(variant) == {
-            "Kill" -> if args.len() == 0 -> Val(ShutdownPolicy.Kill) else -> None
+            "Kill" -> if args.len() == 0 { Val(ShutdownPolicy.Kill) } else { None }
             "Term" | "Graceful" -> envmodel_shutdown_term_args(args)
             else -> None
         }
@@ -398,8 +403,8 @@ envmodel_shutdown_from: fn(value: CtValue) -> ShutdownPolicy? Never! {
 
 // `max`/`backoff` payload of a restart policy: labeled in any order, or
 // positional as `(max, backoff)`; each at most once.
-envmodel_restart_args: fn(args: [CtEnumArg]) -> {max: Int, backoff_ms: Int, exponential: Bool}? Never! {
-    ^max: 3
+envmodel_restart_args: fn(args: [CtEnumArg]) -> {max: Int, backoff_ms: Int, exponential: Bool}? {
+    ^max_value: 3
     ^backoff_ms: 250
     ^exponential: false
     ^saw_max: false
@@ -409,11 +414,11 @@ envmodel_restart_args: fn(args: [CtEnumArg]) -> {max: Int, backoff_ms: Int, expo
         wants_max: if label == {
             .Val(name) -> if name == {
                 "max" -> {
-                    if saw_max -> return None
+                    if saw_max { return None }
                     true
                 }
                 "backoff" | "backoff_ms" -> {
-                    if saw_backoff -> return None
+                    if saw_backoff { return None }
                     false
                 }
                 else -> {
@@ -423,13 +428,13 @@ envmodel_restart_args: fn(args: [CtEnumArg]) -> {max: Int, backoff_ms: Int, expo
             .None -> if {
                 !saw_max -> true
                 else -> {
-                    if saw_backoff -> return None
+                    if saw_backoff { return None }
                     false
                 }
             }
         }
         if wants_max {
-            max = envmodel_nonnegative_u32(arg.value) ?? return None
+            max_value = envmodel_nonnegative_u32(arg.value) ?? return None
             saw_max = true
         } else {
             backoff: envmodel_backoff_value(arg.value) ?? return None
@@ -438,31 +443,31 @@ envmodel_restart_args: fn(args: [CtEnumArg]) -> {max: Int, backoff_ms: Int, expo
             saw_backoff = true
         }
     }
-    Val({backoff_ms: backoff_ms, exponential: exponential, max: max})
+    Val({backoff_ms: backoff_ms, exponential: exponential, max: max_value})
 }
 
-envmodel_nonnegative_u32: fn(value: CtValue) -> Int? Never! {
+envmodel_nonnegative_u32: fn(value: CtValue) -> Int? {
     if value == {
-        .Int(number) -> if number >= 0 && number <= 4294967295 -> Val(number) else -> None
+        .Int(number) -> if number >= 0 && number <= 4294967295 { Val(number) } else { None }
         .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> None
     }
 }
 
-envmodel_nonnegative_u64: fn(value: CtValue) -> Int? Never! {
+envmodel_nonnegative_u64: fn(value: CtValue) -> Int? {
     if value == {
-        .Int(number) -> if number >= 0 -> Val(number) else -> None
+        .Int(number) -> if number >= 0 { Val(number) } else { None }
         .Float(_) | .Bool(_) | .Char(_) | .Str(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> None
     }
 }
 
-envmodel_backoff_value: fn(value: CtValue) -> {ms: Int, exponential: Bool}? Never! {
+envmodel_backoff_value: fn(value: CtValue) -> {ms: Int, exponential: Bool}? {
     if value == {
-        .Int(number) -> if number >= 0 -> Val({exponential: false, ms: number}) else -> None
-        .Str(text) -> if pkg_ascii_lower(text) == "exponential" -> Val({exponential: true, ms: 250}) else -> None
+        .Int(number) -> if number >= 0 { Val({exponential: false, ms: number}) } else { None }
+        .Str(text) -> if pkg_ascii_lower(text) == "exponential" { Val({exponential: true, ms: 250}) } else { None }
         .Enum(_, variant, args) -> if envmodel_variant_leaf(variant) == {
-            "Exponential" -> if args.len() == 0 -> Val({exponential: true, ms: 250}) else -> None
+            "Exponential" -> if args.len() == 0 { Val({exponential: true, ms: 250}) } else { None }
             "Fixed" -> {
-                if args.len() != 1 -> return None
+                if args.len() != 1 { return None }
                 ms: envmodel_nonnegative_u64(args[0].value) ?? return None
                 Val({exponential: false, ms: ms})
             }
@@ -472,13 +477,13 @@ envmodel_backoff_value: fn(value: CtValue) -> {ms: Int, exponential: Bool}? Neve
     }
 }
 
-envmodel_shutdown_term_args: fn(args: [CtEnumArg]) -> ShutdownPolicy? Never! {
-    if args.len() > 1 -> return None
-    if args.len() == 0 -> return Val(ShutdownPolicy.Term{grace_ms: 3000})
+envmodel_shutdown_term_args: fn(args: [CtEnumArg]) -> ShutdownPolicy? {
+    if args.len() > 1 { return None }
+    if args.len() == 0 { return Val(ShutdownPolicy.Term{grace_ms: 3000}) }
     arg: args[0]
     if envmodel_named_payload_field(arg.label) == {
         .Val(name) -> {
-            if name != "grace" && name != "grace_ms" -> return None
+            if name != "grace" && name != "grace_ms" { return None }
         }
         .None -> {}
     }
@@ -487,7 +492,7 @@ envmodel_shutdown_term_args: fn(args: [CtEnumArg]) -> ShutdownPolicy? Never! {
 }
 
 // A payload label without the compiler-generated name prefix.
-envmodel_named_payload_field: fn(label: String?) -> String? Never! {
-    name: label ?? return None
+envmodel_named_payload_field: fn(label: String?) -> String? {
+    name: label.copy() ?? return None
     Val(name.removeprefix(GENERATED_NAME_PREFIX))
 }

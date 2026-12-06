@@ -19,6 +19,7 @@ LockParseSection: enum {
     WorkspaceOverlay,
     WorkspaceOverlayPackage,
     WorkspaceBuildGrant,
+    Core,
     Semantic,
 
     // Top-level keys before the first header.
@@ -27,7 +28,7 @@ LockParseSection: enum {
     // in `LockFile.semantic_text` for the writer, and the Trust codec reads them.
 
     // The section a header line opens, or None for an unknown header.
-    from_header: fn(line: String) -> LockParseSection? Never! {
+    from_header: fn(line: String) -> LockParseSection? {
         if line == {
             "[[comptime_inputs]]" -> Val(LockParseSection.ComptimeInput)
             "[[package]]" -> Val(LockParseSection.Package)
@@ -41,23 +42,24 @@ LockParseSection: enum {
             "[[workspace_build_grant]]" -> Val(LockParseSection.WorkspaceBuildGrant)
             "[root]" -> Val(LockParseSection.Root)
             "[build.stamp]" -> Val(LockParseSection.BuildStamp)
+            "[core]" -> Val(LockParseSection.Core)
             "[[semantic_record]]" | "[[semantic_record.rationale]]" | "[[lock_input]]" | "[[source_map]]" -> Val(LockParseSection.Semantic)
             else -> None
         }
     }
 
     // Sections whose own `version` key is not the lockfile version.
-    owns_version_key: fn(self) -> Bool Never! {
+    owns_version_key: fn(self) -> Bool {
         if self == {
-            .Package | .Toolchain | .Browser | .WorkspaceOverlayPackage | .Root | .Semantic -> true
+            .Package | .Toolchain | .Browser | .WorkspaceOverlayPackage | .Root | .Core | .Semantic -> true
             .Preamble | .BuildStamp | .ComptimeInput | .WorkspaceMember | .SourceChannel | .BuildContribution | .WorkspaceOverlay | .WorkspaceBuildGrant -> false
         }
     }
 
     // Sections that shadow the top-level workspace keys.
-    shadows_workspace_keys: fn(self) -> Bool Never! {
+    shadows_workspace_keys: fn(self) -> Bool {
         if self == {
-            .Package | .Root | .Semantic -> true
+            .Package | .Root | .Core | .Semantic -> true
             .Preamble | .BuildStamp | .ComptimeInput | .WorkspaceMember | .Toolchain | .Browser | .SourceChannel | .BuildContribution | .WorkspaceOverlay | .WorkspaceOverlayPackage | .WorkspaceBuildGrant -> false
         }
     }
@@ -71,7 +73,7 @@ pkg_lock_parse: fn(raw: String) -> LockFile LockError! {
     ^parser: LockParser.new()
     lines: raw.split("\n").to_list()
     loop index in 0..<lines.len() {
-        ^line_text: lines[index]
+        ^line_text: lines[index].copy()
         if line_text.ends_with(pkg_lock_carriage_return()) {
             line_text = line_text.removesuffix(pkg_lock_carriage_return())
         }
@@ -80,10 +82,10 @@ pkg_lock_parse: fn(raw: String) -> LockFile LockError! {
         if line_text.bytes().len() > PKG_MAX_LOCK_VALUE_BYTES {
             return Err(LockError.Invalid(pkg_lock_oversized_value_message(index + 1)))
         }
-        parser.accept(line_text.trim(), index + 1)
-        if parser.in_semantic -> parser.semantic_lines.push(line_text)
+        parser.accept(line_text.trim(), index + 1)!
+        if parser.in_semantic { parser.semantic_lines.push(line_text) }
     }
-    parser.finish()
+    parser.finish()!
 }
 
 // Parse a lock read from `lock_path`. An unsupported format version is
@@ -102,10 +104,10 @@ pkg_lock_parse_with_path: fn(raw: String, lock_path: String) -> LockFile LockErr
 // Identify a lock that claims workspace authority even when its typed parse
 // fails, so callers report the malformed/stale lock instead of treating it as
 // an ordinary package lock or an empty workspace.
-pkg_lock_looks_like_workspace_lock: fn(raw: String) -> Bool Never! {
+pkg_lock_looks_like_workspace_lock: fn(raw: String) -> Bool {
     loop line_text in raw.split("\n") {
         line: line_text.trim()
-        if line == {
+        if line.copy() == {
             "[[workspace_member]]" | "[[workspace_overlay]]" | "[[workspace_overlay_package]]" | "[[workspace_build_grant]]" -> {
                 return true
             }
@@ -118,11 +120,11 @@ pkg_lock_looks_like_workspace_lock: fn(raw: String) -> Bool Never! {
     false
 }
 
-pkg_lock_oversized_value_message: fn(line: Int) -> String Never! {
+pkg_lock_oversized_value_message: fn(line: Int) -> String {
     "lock value exceeds the 1 MiB safety limit at line {line}"
 }
 
-pkg_lock_oversized_file_message: fn() -> String Never! {
+pkg_lock_oversized_file_message: fn() -> String {
     "lock file exceeds the 1 MiB safety limit"
 }
 
@@ -145,6 +147,7 @@ LockParser: struct {
     source_channels: [LockedSourceChannel],
     build_contributions: [LockedBuildContribution],
     build_stamp: BuildStamp?,
+    core: LockedCore?,
     section: LockParseSection,
     comptime_input: PartialComptimeInput,
     package: PartialPackage,
@@ -161,7 +164,7 @@ LockParser: struct {
     in_semantic: Bool,
     semantic_lines: [String],
 
-    new: fn() -> LockParser Never! {
+    new: fn() -> LockParser {
         LockParser{
             version: None,
             packages: [LockedPackage]{},
@@ -180,6 +183,7 @@ LockParser: struct {
             source_channels: [LockedSourceChannel]{},
             build_contributions: [LockedBuildContribution]{},
             build_stamp: None,
+            core: None,
             section: LockParseSection.Preamble,
             comptime_input: PartialComptimeInput{},
             package: PartialPackage{},
@@ -203,7 +207,7 @@ LockParser: struct {
         }
         if line.starts_with("[") {
             // Any section header closes the section being built.
-            self.close_section()
+            self.close_section()!
             self.section = LockParseSection.from_header(line) ?? return Err(LockError.Invalid("unknown lock section `{line}`"))
             self.in_semantic = self.section == LockParseSection.Semantic
             return
@@ -223,7 +227,7 @@ LockParser: struct {
             self.version = Val(pkg_lock_parse_unsigned(pkg_lock_trim_quotes(value), 4294967295) ?? return Err(LockError.Invalid("invalid lock version: {value}")))
             return
         }
-        if self.section == LockParseSection.BuildStamp -> return self.assign_build_stamp(key, value)
+        if self.section == LockParseSection.BuildStamp { return self.assign_build_stamp(key, value)! }
         if !self.section.shadows_workspace_keys() {
             if key == {
                 "workspace_source_digest" -> {
@@ -231,11 +235,11 @@ LockParser: struct {
                     return
                 }
                 "workspace_policy_allow_unfree" -> {
-                    self.policy_allow_unfree = pkg_lock_parse_string_array(value)
+                    self.policy_allow_unfree = pkg_lock_parse_string_array(value)!
                     return
                 }
                 "workspace_policy_build_deny" -> {
-                    self.policy_build_deny = pkg_lock_parse_string_array(value)
+                    self.policy_build_deny = pkg_lock_parse_string_array(value)!
                     return
                 }
                 else -> {}
@@ -243,22 +247,23 @@ LockParser: struct {
         }
         if self.section == {
             .Preamble | .BuildStamp | .Semantic -> {}
-            .Root -> { self.assign_root(key, value) }
+            .Root -> { self.assign_root(key, value)! }
+            .Core -> { self.assign_core(key, value)! }
             .ComptimeInput -> { self.comptime_input.assign(key, value) }
-            .BuildContribution -> { self.build_contribution.assign(key, value) }
+            .BuildContribution -> { self.build_contribution.assign(key, value)! }
             .WorkspaceMember -> { self.workspace_member.assign(key, value) }
-            .WorkspaceOverlay -> { self.overlay.assign(key, value) }
-            .WorkspaceOverlayPackage -> { self.overlay_package.assign(key, value) }
-            .WorkspaceBuildGrant -> { self.build_grant.assign(key, value) }
+            .WorkspaceOverlay -> { self.overlay.assign(key, value)! }
+            .WorkspaceOverlayPackage -> { self.overlay_package.assign(key, value)! }
+            .WorkspaceBuildGrant -> { self.build_grant.assign(key, value)! }
             .Toolchain -> { self.toolchain.assign(key, value) }
-            .Browser -> { self.browser.assign(key, value) }
+            .Browser -> { self.browser.assign(key, value)! }
             .SourceChannel -> { self.source_channel.assign(key, value) }
-            .Package -> self.package.assign(key, value)
+            .Package -> self.package.assign(key, value)!
         }
     }
 
     assign_build_stamp: fn(^self, key: String, value: String) LockError! {
-        ^stamp: self.build_stamp ?? BuildStamp.default()
+        ^stamp: self.build_stamp.copy() ?? BuildStamp.default()
         if key == {
             "git" -> stamp.git = Val(pkg_lock_unescape(value))
             "dirty" -> {
@@ -277,9 +282,21 @@ LockParser: struct {
         self.build_stamp = Val(stamp)
     }
 
+    // One `[core]` key: the Core bundle a build used.
+    assign_core: fn(^self, key: String, value: String) LockError! {
+        ^core: self.core.copy() ?? LockedCore{version: "", bundle: "", digest: ""}
+        if key == {
+            "version" -> core.version = pkg_lock_unescape(value)
+            "bundle" -> core.bundle = pkg_lock_unescape(value)
+            "digest" -> core.digest = pkg_lock_unescape(value)
+            else -> { return Err(LockError.Invalid("unknown core field `{key}`")) }
+        }
+        self.core = Val(core)
+    }
+
     assign_root: fn(^self, key: String, value: String) LockError! {
         if key == {
-            "dependencies" -> self.root_dependencies = pkg_lock_parse_string_array(value)
+            "dependencies" -> self.root_dependencies = pkg_lock_parse_string_array(value)!
             "authority" -> {
                 parsed: if pkg_parse_authority_value(value) == {
                     .Ok(block) -> block
@@ -304,11 +321,11 @@ LockParser: struct {
                 self.comptime_input = PartialComptimeInput{}
             }
             .WorkspaceMember -> {
-                self.workspace_members.push(self.workspace_member.finish())
+                self.workspace_members.push(self.workspace_member.finish()!)
                 self.workspace_member = PartialWorkspaceMember{}
             }
             .Package -> {
-                self.packages.push(self.package.finish())
+                self.packages.push(self.package.finish()!)
                 self.package = PartialPackage{}
             }
             .Toolchain -> {
@@ -316,7 +333,7 @@ LockParser: struct {
                 self.toolchain = PartialToolchain{}
             }
             .Browser -> {
-                self.browsers.push(self.browser.finish())
+                self.browsers.push(self.browser.finish()!)
                 self.browser = PartialBrowser{}
             }
             .SourceChannel -> {
@@ -324,20 +341,26 @@ LockParser: struct {
                 self.source_channel = PartialSourceChannel{}
             }
             .BuildContribution -> {
-                self.build_contributions.push(self.build_contribution.finish())
+                self.build_contributions.push(self.build_contribution.finish()!)
                 self.build_contribution = PartialBuildContribution{}
             }
             .WorkspaceOverlayPackage -> {
-                self.overlay_packages.push(self.overlay_package.finish())
+                self.overlay_packages.push(self.overlay_package.finish()!)
                 self.overlay_package = PartialWorkspaceOverlayPackage{}
             }
             .WorkspaceOverlay -> {
-                self.overlays.push(self.overlay.finish())
+                self.overlays.push(self.overlay.finish()!)
                 self.overlay = PartialWorkspaceOverlay{}
             }
             .WorkspaceBuildGrant -> {
-                self.build_grants.push(self.build_grant.finish())
+                self.build_grants.push(self.build_grant.finish()!)
                 self.build_grant = PartialWorkspaceBuildGrant{}
+            }
+            .Core -> {
+                core: self.core.copy() ?? LockedCore{version: "", bundle: "", digest: ""}
+                if core.version == "" || core.bundle == "" || core.digest == "" {
+                    return Err(LockError.Invalid("`[core]` needs `version`, `bundle` and `digest`"))
+                }
             }
             .Preamble | .Root | .BuildStamp | .Semantic -> {}
         }
@@ -345,44 +368,45 @@ LockParser: struct {
     }
 
     finish: fn(^self) -> LockFile LockError! {
-        self.close_section()
-        policy: pkg_lock_build_workspace_overlay_policy(self.overlays, self.overlay_packages, self.build_grants, self.policy_allow_unfree, self.policy_build_deny)
+        self.close_section()!
+        policy: pkg_lock_build_workspace_overlay_policy(self.overlays, self.overlay_packages, self.build_grants, self.policy_allow_unfree, self.policy_build_deny)!
         version: self.version ?? return Err(LockError.Invalid("lock is missing top-level `version`"))
-        if version != PKG_LOCK_VERSION -> return Err(LockError.UnsupportedVersion("{version}"))
+        if version != PKG_LOCK_VERSION { return Err(LockError.UnsupportedVersion("{version}")) }
         ^lock: LockFile{
             version: version,
-            packages: self.packages,
-            root_dependencies: self.root_dependencies,
-            authority: self.authority,
-            workspace_members: self.workspace_members,
-            workspace_source_digest: self.workspace_source_digest,
+            packages: self.packages.copy(),
+            root_dependencies: self.root_dependencies.copy(),
+            authority: self.authority.copy(),
+            workspace_members: self.workspace_members.copy(),
+            workspace_source_digest: self.workspace_source_digest.copy(),
             workspace_overlay_policy: policy,
-            comptime_inputs: self.comptime_inputs,
-            toolchains: self.toolchains,
-            browsers: self.browsers,
-            source_channels: self.source_channels,
-            build_stamp: self.build_stamp,
-            build_contributions: self.build_contributions,
+            comptime_inputs: self.comptime_inputs.copy(),
+            toolchains: self.toolchains.copy(),
+            core: self.core.copy(),
+            browsers: self.browsers.copy(),
+            source_channels: self.source_channels.copy(),
+            build_stamp: self.build_stamp.copy(),
+            build_contributions: self.build_contributions.copy(),
             semantic_text: pkg_lock_semantic_text(self.semantic_lines),
         }
-        pkg_lock_canonicalize(lock)
+        pkg_lock_canonicalize(^lock)
         Ok(lock)
     }
 }
 
 // The raw SemanticLock lines as one newline-terminated block, or "" when the
 // lock has none. A tail that already ends the file keeps its exact bytes.
-pkg_lock_semantic_text: fn(lines: [String]) -> String Never! {
-    if lines.len() == 0 -> return ""
+pkg_lock_semantic_text: fn(lines: [String]) -> String {
+    if lines.len() == 0 { return "" }
     text: lines.join("\n")
-    if text.ends_with("\n") -> text else -> "{text}\n"
+    if text.ends_with("\n") { text } else { "{text}\n" }
 }
 
 PartialComptimeInput: struct {
     path: String?{None},
     hash: String?{None},
 
-    assign: fn(^self, key: String, value: String) Never! {
+    assign: fn(^self, key: String, value: String) {
         if key == {
             "path" -> self.path = Val(pkg_lock_unescape(value))
             "hash" -> self.hash = Val(pkg_lock_trim_quotes(value))
@@ -391,10 +415,10 @@ PartialComptimeInput: struct {
     }
 
     // An input without both facts is dropped.
-    finish: fn(self) -> ComptimeInput? Never! {
+    finish: fn(self) -> ComptimeInput? {
         path: self.path ?? return None
         hash: self.hash ?? return None
-        Val(ComptimeInput{path: path, hash: hash})
+        Val(ComptimeInput{path: path.copy(), hash: hash.copy()})
     }
 }
 
@@ -423,20 +447,20 @@ PartialBuildContribution: struct {
 
     finish: fn(self) -> LockedBuildContribution LockError! {
         LockedBuildContribution{
-            package: pkg_lock_required_contribution_field("package", self.package),
-            key: pkg_lock_required_contribution_field("key", self.key),
-            value: pkg_lock_required_contribution_field("value", self.value),
-            scope: pkg_lock_required_contribution_field("scope", self.scope),
-            layer: pkg_lock_required_contribution_field("layer", self.layer),
-            source: pkg_lock_required_contribution_field("source", self.source),
-            reason: self.reason ?? "",
+            package: pkg_lock_required_contribution_field("package", self.package)!,
+            key: pkg_lock_required_contribution_field("key", self.key)!,
+            value: pkg_lock_required_contribution_field("value", self.value)!,
+            scope: pkg_lock_required_contribution_field("scope", self.scope)!,
+            layer: pkg_lock_required_contribution_field("layer", self.layer)!,
+            source: pkg_lock_required_contribution_field("source", self.source)!,
+            reason: self.reason.copy() ?? "",
         }
     }
 }
 
 pkg_lock_required_contribution_field: fn(name: String, value: String?) -> String LockError! {
-    text: value ?? return Err(LockError.Invalid("build contribution is missing `{name}`"))
-    if text == "" -> return Err(LockError.Invalid("build contribution is missing `{name}`"))
+    text: value.copy() ?? return Err(LockError.Invalid("build contribution is missing `{name}`"))
+    if text == "" { return Err(LockError.Invalid("build contribution is missing `{name}`")) }
     Ok(text)
 }
 
@@ -447,7 +471,7 @@ PartialWorkspaceMember: struct {
     canonical_path: String?{None},
     package_digest: String?{None},
 
-    assign: fn(^self, key: String, value: String) Never! {
+    assign: fn(^self, key: String, value: String) {
         if key == {
             "name" -> self.name = Val(pkg_lock_unescape(value))
             "path" -> self.path = Val(pkg_lock_unescape(value))
@@ -460,18 +484,18 @@ PartialWorkspaceMember: struct {
 
     finish: fn(self) -> LockedWorkspaceMember LockError! {
         LockedWorkspaceMember{
-            name: pkg_lock_required_member_field("name", self.name),
-            path: pkg_lock_required_member_field("path", self.path),
-            source_digest: pkg_lock_required_member_field("source_digest", self.source_digest),
-            canonical_path: pkg_lock_required_member_field("canonical_path", self.canonical_path),
-            package_digest: pkg_lock_required_member_field("package_digest", self.package_digest),
+            name: pkg_lock_required_member_field("name", self.name)!,
+            path: pkg_lock_required_member_field("path", self.path)!,
+            source_digest: pkg_lock_required_member_field("source_digest", self.source_digest)!,
+            canonical_path: pkg_lock_required_member_field("canonical_path", self.canonical_path)!,
+            package_digest: pkg_lock_required_member_field("package_digest", self.package_digest)!,
         }
     }
 }
 
 pkg_lock_required_member_field: fn(name: String, value: String?) -> String LockError! {
-    text: value ?? return Err(LockError.Invalid("workspace member is missing `{name}`"))
-    if text == "" -> return Err(LockError.Invalid("workspace member is missing `{name}`"))
+    text: value.copy() ?? return Err(LockError.Invalid("workspace member is missing `{name}`"))
+    if text == "" { return Err(LockError.Invalid("workspace member is missing `{name}`")) }
     Ok(text)
 }
 
@@ -494,7 +518,7 @@ PartialWorkspaceOverlay: struct {
         if self.channel != None && self.provider == None {
             return Err(LockError.Invalid("workspace overlay `{name}` has `channel` without `provider`"))
         }
-        Ok(PartialWorkspaceOverlay{name: Val(name), provider: self.provider, channel: self.channel})
+        Ok(PartialWorkspaceOverlay{name: Val(name), provider: self.provider.copy(), channel: self.channel.copy()})
     }
 }
 
@@ -516,13 +540,13 @@ PartialWorkspaceOverlayPackage: struct {
             "package" -> self.package = Val(pkg_lock_unescape(value))
             "source" -> self.source = Val(pkg_lock_unescape(value))
             "version" -> self.version = Val(pkg_lock_unescape(value))
-            "flags" -> self.flags = pkg_lock_parse_string_array(value)
+            "flags" -> self.flags = pkg_lock_parse_string_array(value)!
             "priority" -> {
                 self.priority = Val(pkg_overlay_parse_i32(value) ?? return Err(LockError.Invalid("invalid workspace overlay priority `{value}`")))
             }
-            "field_priorities" -> self.field_priorities = pkg_lock_parse_string_array(value)
-            "env" -> self.env = pkg_lock_parse_string_array(value)
-            "patches" -> self.patches = pkg_lock_parse_string_array(value)
+            "field_priorities" -> self.field_priorities = pkg_lock_parse_string_array(value)!
+            "env" -> self.env = pkg_lock_parse_string_array(value)!
+            "patches" -> self.patches = pkg_lock_parse_string_array(value)!
             "allow_unfree" -> {
                 self.allow_unfree = if value == {
                     "true" -> true
@@ -555,21 +579,21 @@ PartialWorkspaceBuildGrant: struct {
     assign: fn(^self, key: String, value: String) LockError! {
         if key == {
             "package" -> self.package = Val(pkg_lock_unescape(value))
-            "effects" -> self.effects = pkg_lock_parse_string_array(value)
+            "effects" -> self.effects = pkg_lock_parse_string_array(value)!
             else -> { return Err(LockError.Invalid("unknown workspace build grant field `{key}`")) }
         }
     }
 
     finish: fn(self) -> PartialWorkspaceBuildGrant LockError! {
         package: pkg_lock_nonempty(self.package) ?? return Err(LockError.Invalid("workspace build grant is missing `package`"))
-        Ok(PartialWorkspaceBuildGrant{package: Val(package), effects: self.effects})
+        Ok(PartialWorkspaceBuildGrant{package: Val(package), effects: self.effects.copy()})
     }
 }
 
 // Assemble the workspace overlay policy from its finished lock tables,
 // rejecting duplicate or dangling identities.
 pkg_lock_build_workspace_overlay_policy: fn(overlays: [PartialWorkspaceOverlay], packages: [PartialWorkspaceOverlayPackage], grants: [PartialWorkspaceBuildGrant], allow_unfree: [String], build_deny: [String]) -> OverlayPolicy LockError! {
-    ^policy: OverlayPolicy{overlays: [OverlaySet]{}, allow_unfree: allow_unfree, build_deny: build_deny, build_grants: [BuildGrant]{}}
+    ^policy: OverlayPolicy{overlays: [OverlaySet]{}, allow_unfree: allow_unfree.copy(), build_deny: build_deny.copy(), build_grants: [BuildGrant]{}}
     ^overlay_names: [String]{}
     loop overlay in overlays {
         name: overlay.name ?? return Err(LockError.Invalid("workspace overlay is missing `name`"))
@@ -578,10 +602,10 @@ pkg_lock_build_workspace_overlay_policy: fn(overlays: [PartialWorkspaceOverlay],
         }
         overlay_names.push(name.copy())
         provider: if overlay.provider == {
-            .Val(provider_name) -> Val(ProviderOverride{provider: provider_name, channel: overlay.channel})
+            .Val(provider_name) -> Val(ProviderOverride{provider: provider_name.copy(), channel: overlay.channel.copy()})
             .None -> None
         }
-        policy.overlays.push(OverlaySet{name: name, provider: provider, packages: [PackageOverride]{}})
+        policy.overlays.push(OverlaySet{name: name.copy(), provider: provider, packages: [PackageOverride]{}})
     }
     loop grant in grants {
         package: grant.package ?? return Err(LockError.Invalid("workspace build grant is missing `package`"))
@@ -590,7 +614,7 @@ pkg_lock_build_workspace_overlay_policy: fn(overlays: [PartialWorkspaceOverlay],
                 return Err(LockError.Invalid("duplicate workspace build grant `{package}`"))
             }
         }
-        policy.build_grants.push(BuildGrant{subject: package, effects: grant.effects})
+        policy.build_grants.push(BuildGrant{subject: package.copy(), effects: grant.effects.copy()})
     }
     ^package_keys: [String]{}
     loop package in packages {
@@ -603,7 +627,7 @@ pkg_lock_build_workspace_overlay_policy: fn(overlays: [PartialWorkspaceOverlay],
         package_keys.push(package_key)
         ^target: -1
         loop index in 0..<policy.overlays.len() {
-            if target < 0 && policy.overlays[index].name == overlay_name -> target = index
+            if target < 0 && policy.overlays[index].name == overlay_name { target = index }
         }
         if target < 0 {
             return Err(LockError.Invalid("workspace overlay package names unknown overlay `{overlay_name}`"))
@@ -629,17 +653,17 @@ pkg_lock_build_workspace_overlay_policy: fn(overlays: [PartialWorkspaceOverlay],
             }
             env_keys.push(fact.key)
         }
-        ^overlay: policy.overlays[target]
+        ^overlay: policy.overlays[target].copy()
         overlay.packages.push(
             PackageOverride{
-                package: package_name,
-                source: package.source,
-                version: package.version,
-                flags: package.flags,
-                priority: package.priority ?? 0,
+                package: package_name.copy(),
+                source: package.source.copy(),
+                version: package.version.copy(),
+                flags: package.flags.copy(),
+                priority: package.priority.copy() ?? 0,
                 field_priorities: field_priorities,
                 env: env,
-                patches: package.patches,
+                patches: package.patches.copy(),
                 allow_unfree: package.allow_unfree,
             },
         )
@@ -664,13 +688,14 @@ PartialPackage: struct {
     granted_effects: [String]{[String]{}},
     denied_effects: [String]{[String]{}},
     effect_authority: String?{None},
+    pass_through_positions: [String]{[String]{}},
     envelope: LockEnvelope?{None},
     nix_closure: PartialNixClosure?{None},
     receipt: String?{None},
     provenance: DependencyProvenance?{None},
 
     assign: fn(^self, key: String, value: String) LockError! {
-        if key.starts_with("nix-") -> return self.assign_nix_closure(key, value)
+        if key.starts_with("nix-") { return self.assign_nix_closure(key, value)! }
         if key == {
             "name" -> self.name = Val(pkg_lock_unescape(value))
             "version" -> self.version = Val(pkg_lock_unescape(value))
@@ -679,23 +704,24 @@ PartialPackage: struct {
             "content-hash" -> self.content_hash = Val(pkg_lock_unescape(value))
             "source" -> self.source_raw = Val(value)
             "locked" -> self.locked_raw = Val(value)
-            "dependencies" -> self.dependencies = pkg_lock_parse_string_array(value)
+            "dependencies" -> self.dependencies = pkg_lock_parse_string_array(value)!
             "layer" -> self.layer = jet_ring_parse_manifest_layer(pkg_lock_trim_quotes(value))
             "inferred-layer" -> {
                 self.inferred_layer = jet_ring_parse_manifest_layer(pkg_lock_trim_quotes(value))
             }
-            "effects" -> self.effects = pkg_lock_parse_string_array(value)
-            "effect-grants" -> self.effect_grants = pkg_lock_parse_string_array(value)
-            "required-effects" -> self.required_effects = pkg_lock_parse_string_array(value)
-            "granted-effects" -> self.granted_effects = pkg_lock_parse_string_array(value)
-            "denied-effects" -> self.denied_effects = pkg_lock_parse_string_array(value)
+            "effects" -> self.effects = pkg_lock_parse_string_array(value)!
+            "effect-grants" -> self.effect_grants = pkg_lock_parse_string_array(value)!
+            "required-effects" -> self.required_effects = pkg_lock_parse_string_array(value)!
+            "granted-effects" -> self.granted_effects = pkg_lock_parse_string_array(value)!
+            "denied-effects" -> self.denied_effects = pkg_lock_parse_string_array(value)!
             "effect-authority" -> self.effect_authority = Val(pkg_lock_unescape(value))
+            "pass-through-positions" -> self.pass_through_positions = pkg_lock_parse_string_array(value)!
             "receipt" -> {
                 receipt: pkg_lock_unescape(value)
-                self.receipt = if receipt == "" -> None else -> Val(receipt)
+                self.receipt = if receipt == "" { None } else { Val(receipt) }
             }
             "provenance-transparency" | "provenance-publisher" | "provenance-build" -> {
-                ^provenance: self.provenance ?? DependencyProvenance.empty()
+                ^provenance: self.provenance.copy() ?? DependencyProvenance.empty()
                 text: pkg_lock_unescape(value)
                 if key == {
                     "provenance-transparency" -> provenance.transparency = Val(text)
@@ -708,8 +734,8 @@ PartialPackage: struct {
                 // (A4): any envelope key marks the package as
                 // realized (the envelope becomes present).
                 if pkg_lock_is_envelope_key(key) {
-                    ^envelope: self.envelope ?? LockEnvelope.empty()
-                    pkg_lock_assign_envelope(envelope, key, value)
+                    ^envelope: self.envelope.copy() ?? LockEnvelope.empty()
+                    pkg_lock_assign_envelope(^envelope, key, value)
                     self.envelope = Val(envelope)
                 }
             }
@@ -717,7 +743,7 @@ PartialPackage: struct {
     }
 
     assign_nix_closure: fn(^self, key: String, value: String) LockError! {
-        ^closure: self.nix_closure ?? PartialNixClosure{}
+        ^closure: self.nix_closure.copy() ?? PartialNixClosure{}
         if key == {
             "nix-channel" -> closure.channel = Val(pkg_lock_unescape(value))
             "nix-revision" -> closure.revision = Val(pkg_lock_unescape(value))
@@ -728,7 +754,7 @@ PartialPackage: struct {
             "nix-nar-hash" -> closure.nar_hash = Val(pkg_lock_unescape(value))
             "nix-size" -> closure.size = Val(pkg_lock_parse_unsigned(pkg_lock_trim_quotes(value), 9223372036854775807) ?? return Err(LockError.Invalid("invalid Nix closure size: {value}")))
             "nix-compression" -> closure.compression = Val(pkg_lock_unescape(value))
-            "nix-references" -> closure.references = Val(pkg_lock_parse_string_array(value))
+            "nix-references" -> closure.references = Val(pkg_lock_parse_string_array(value)!)
             "nix-upstream-proof" -> closure.upstream_proof = Val(pkg_lock_unescape(value))
             "nix-cache-key" -> closure.cache_key = Val(pkg_lock_unescape(value))
             "nix-project-cas-bundle" -> closure.project_cas_bundle = Val(pkg_lock_unescape(value))
@@ -740,37 +766,38 @@ PartialPackage: struct {
     finish: fn(self) -> LockedPackage LockError! {
         name: self.name ?? return Err(LockError.Invalid("missing name"))
         version: self.version ?? return Err(LockError.Invalid("missing version"))
-        source: pkg_lock_parse_source(self.source_raw ?? "")
+        source: pkg_lock_parse_source(self.source_raw ?? "")!
         nix_closure: if self.nix_closure == {
-            .Val(partial) -> Val(partial.finish())
+            .Val(partial) -> Val(partial.finish()!)
             .None -> None
         }
-        pkg_lock_validate_package_nix(source, nix_closure, self.envelope)
+        pkg_lock_validate_package_nix(source, nix_closure, self.envelope)!
         locked: if self.locked_raw == {
             .Val(raw) -> Val(pkg_lock_parse_locked(raw))
             .None -> None
         }
         Ok(
             LockedPackage{
-                name: name,
-                version: version,
+                name: name.copy(),
+                version: version.copy(),
                 source: source,
                 nix_closure: nix_closure,
                 locked: locked,
-                fingerprint: self.fingerprint ?? "",
-                content_hash: self.content_hash,
-                dependencies: self.dependencies,
-                layer: self.layer,
-                inferred_layer: self.inferred_layer,
-                effects: self.effects,
-                effect_grants: self.effect_grants,
-                required_effects: self.required_effects,
-                granted_effects: self.granted_effects,
-                denied_effects: self.denied_effects,
-                effect_authority: self.effect_authority,
-                envelope: self.envelope,
-                receipt: self.receipt,
-                provenance: self.provenance,
+                fingerprint: self.fingerprint.copy() ?? "",
+                content_hash: self.content_hash.copy(),
+                dependencies: self.dependencies.copy(),
+                layer: self.layer.copy(),
+                inferred_layer: self.inferred_layer.copy(),
+                effects: self.effects.copy(),
+                effect_grants: self.effect_grants.copy(),
+                required_effects: self.required_effects.copy(),
+                granted_effects: self.granted_effects.copy(),
+                denied_effects: self.denied_effects.copy(),
+                effect_authority: self.effect_authority.copy(),
+                pass_through_positions: self.pass_through_positions.copy(),
+                envelope: self.envelope.copy(),
+                receipt: self.receipt.copy(),
+                provenance: self.provenance.copy(),
             },
         )
     }
@@ -782,7 +809,7 @@ PartialPackage: struct {
 pkg_lock_validate_package_nix: fn(source: LockSource, nix_closure: NixClosureRecord?, envelope: LockEnvelope?) LockError! {
     if source == {
         .Nix(_, output) -> {
-            closure: nix_closure ?? return Err(LockError.Invalid("Nix package is missing its portable closure record"))
+            closure: nix_closure.copy() ?? return Err(LockError.Invalid("Nix package is missing its portable closure record"))
             if closure.output != output {
                 return Err(LockError.Invalid("Nix source output disagrees with its closure record"))
             }
@@ -825,26 +852,26 @@ PartialNixClosure: struct {
 
     finish: fn(self) -> NixClosureRecord LockError! {
         record: NixClosureRecord{
-            channel: self.channel ?? return Err(pkg_lock_nix_closure_missing("channel")),
-            revision: self.revision ?? return Err(pkg_lock_nix_closure_missing("revision")),
-            system: self.system ?? return Err(pkg_lock_nix_closure_missing("system")),
-            index_authority: self.index_authority ?? return Err(pkg_lock_nix_closure_missing("index-authority")),
-            derivation: self.derivation ?? return Err(pkg_lock_nix_closure_missing("derivation")),
-            output: self.output ?? return Err(pkg_lock_nix_closure_missing("output")),
-            nar_hash: self.nar_hash ?? return Err(pkg_lock_nix_closure_missing("nar-hash")),
-            size: self.size ?? return Err(pkg_lock_nix_closure_missing("size")),
-            compression: self.compression ?? return Err(pkg_lock_nix_closure_missing("compression")),
-            references: self.references ?? return Err(pkg_lock_nix_closure_missing("references")),
-            upstream_proof: self.upstream_proof ?? return Err(pkg_lock_nix_closure_missing("upstream-proof")),
-            cache_key: self.cache_key ?? return Err(pkg_lock_nix_closure_missing("cache-key")),
-            project_cas_bundle: self.project_cas_bundle ?? return Err(pkg_lock_nix_closure_missing("project-cas-bundle")),
+            channel: self.channel.copy() ?? return Err(pkg_lock_nix_closure_missing("channel")),
+            revision: self.revision.copy() ?? return Err(pkg_lock_nix_closure_missing("revision")),
+            system: self.system.copy() ?? return Err(pkg_lock_nix_closure_missing("system")),
+            index_authority: self.index_authority.copy() ?? return Err(pkg_lock_nix_closure_missing("index-authority")),
+            derivation: self.derivation.copy() ?? return Err(pkg_lock_nix_closure_missing("derivation")),
+            output: self.output.copy() ?? return Err(pkg_lock_nix_closure_missing("output")),
+            nar_hash: self.nar_hash.copy() ?? return Err(pkg_lock_nix_closure_missing("nar-hash")),
+            size: self.size.copy() ?? return Err(pkg_lock_nix_closure_missing("size")),
+            compression: self.compression.copy() ?? return Err(pkg_lock_nix_closure_missing("compression")),
+            references: self.references.copy() ?? return Err(pkg_lock_nix_closure_missing("references")),
+            upstream_proof: self.upstream_proof.copy() ?? return Err(pkg_lock_nix_closure_missing("upstream-proof")),
+            cache_key: self.cache_key.copy() ?? return Err(pkg_lock_nix_closure_missing("cache-key")),
+            project_cas_bundle: self.project_cas_bundle.copy() ?? return Err(pkg_lock_nix_closure_missing("project-cas-bundle")),
         }
-        record.validate()
+        record.validate()!
         Ok(record)
     }
 }
 
-pkg_lock_nix_closure_missing: fn(field: String) -> LockError Never! {
+pkg_lock_nix_closure_missing: fn(field: String) -> LockError {
     LockError.Invalid("Nix closure is missing `{field}`")
 }
 
@@ -854,17 +881,17 @@ PartialToolchain: struct {
     version: String?{None},
     envelope: LockEnvelope{LockEnvelope.empty()},
 
-    assign: fn(^self, key: String, value: String) Never! {
+    assign: fn(^self, key: String, value: String) {
         if key == {
             "id" -> self.id = Val(pkg_lock_unescape(value))
             "channel" -> self.channel = Val(pkg_lock_unescape(value))
             "version" -> self.version = Val(pkg_lock_unescape(value))
-            else -> pkg_lock_assign_envelope(self.envelope, key, value)
+            else -> pkg_lock_assign_envelope(^self.envelope, key, value)
         }
     }
 
-    finish: fn(self) -> LockedToolchain Never! {
-        LockedToolchain{id: self.id ?? "", channel: self.channel ?? "", version: self.version ?? "", envelope: self.envelope}
+    finish: fn(self) -> LockedToolchain {
+        LockedToolchain{id: self.id.copy() ?? "", channel: self.channel.copy() ?? "", version: self.version.copy() ?? "", envelope: self.envelope.copy()}
     }
 }
 
@@ -891,19 +918,19 @@ PartialBrowser: struct {
             "driver-size" -> {
                 self.driver_size = pkg_lock_parse_unsigned(pkg_lock_trim_quotes(value), 9223372036854775807) ?? return Err(LockError.Invalid("invalid browser driver size: {value}"))
             }
-            else -> pkg_lock_assign_envelope(self.envelope, key, value)
+            else -> pkg_lock_assign_envelope(^self.envelope, key, value)
         }
     }
 
     finish: fn(self) -> LockedBrowser LockError! {
         LockedBrowser{
-            engine: self.engine ?? return Err(LockError.Invalid("missing browser engine")),
-            version: self.version ?? return Err(LockError.Invalid("missing browser version")),
-            binary: self.binary ?? return Err(LockError.Invalid("missing browser binary")),
-            protocol: self.protocol ?? return Err(LockError.Invalid("missing browser protocol")),
-            size: self.size ?? return Err(LockError.Invalid("missing browser size")),
-            envelope: self.envelope,
-            driver: self.driver,
+            engine: self.engine.copy() ?? return Err(LockError.Invalid("missing browser engine")),
+            version: self.version.copy() ?? return Err(LockError.Invalid("missing browser version")),
+            binary: self.binary.copy() ?? return Err(LockError.Invalid("missing browser binary")),
+            protocol: self.protocol.copy() ?? return Err(LockError.Invalid("missing browser protocol")),
+            size: self.size.copy() ?? return Err(LockError.Invalid("missing browser size")),
+            envelope: self.envelope.copy(),
+            driver: self.driver.copy(),
             driver_size: self.driver_size,
         }
     }
@@ -914,7 +941,7 @@ PartialSourceChannel: struct {
     channel: String?{None},
     exact: String?{None},
 
-    assign: fn(^self, key: String, value: String) Never! {
+    assign: fn(^self, key: String, value: String) {
         if key == {
             "name" -> self.name = Val(pkg_lock_unescape(value))
             "channel" -> self.channel = Val(pkg_lock_unescape(value))
@@ -923,12 +950,12 @@ PartialSourceChannel: struct {
         }
     }
 
-    finish: fn(self) -> LockedSourceChannel Never! {
-        LockedSourceChannel{name: self.name ?? "", channel: self.channel ?? "", exact: pkg_canonical_locked_ref(self.exact ?? "")}
+    finish: fn(self) -> LockedSourceChannel {
+        LockedSourceChannel{name: self.name.copy() ?? "", channel: self.channel.copy() ?? "", exact: pkg_canonical_locked_ref(self.exact ?? "")}
     }
 }
 
-pkg_lock_is_envelope_key: fn(key: String) -> Bool Never! {
+pkg_lock_is_envelope_key: fn(key: String) -> Bool {
     if key == {
         "output-hash" | "platform" | "signature" | "catalog-tier" | "catalog-trust" | "provenance" -> true
         else -> false
@@ -936,7 +963,7 @@ pkg_lock_is_envelope_key: fn(key: String) -> Bool Never! {
 }
 
 // Fill one envelope field; other keys are ignored.
-pkg_lock_assign_envelope: fn(envelope: ^LockEnvelope, key: String, value: String) Never! {
+pkg_lock_assign_envelope: fn(envelope: ^LockEnvelope, key: String, value: String) {
     if key == {
         "output-hash" -> envelope.output_hash = pkg_lock_unescape(value)
         "platform" -> envelope.platform = pkg_lock_unescape(value)
@@ -952,7 +979,7 @@ pkg_lock_assign_envelope: fn(envelope: ^LockEnvelope, key: String, value: String
 // wins, in a fixed key order.
 pkg_lock_parse_source: fn(input: String) -> LockSource LockError! {
     inline: pkg_lock_inline_body(input)
-    if pkg_lock_kv_field(inline, "root") != None -> return Ok(LockSource.Root)
+    if pkg_lock_kv_field(inline, "root") != None { return Ok(LockSource.Root) }
     if pkg_lock_kv_field(inline, "path") == {
         .Val(path) -> { return Ok(LockSource.Path(path)) }
         .None -> {}
@@ -1037,7 +1064,7 @@ pkg_lock_parse_source: fn(input: String) -> LockSource LockError! {
 }
 
 // Parse a `locked = { rev = …, tree-hash = …, last-modified = … }` table.
-pkg_lock_parse_locked: fn(input: String) -> LockedRevision Never! {
+pkg_lock_parse_locked: fn(input: String) -> LockedRevision {
     inline: pkg_lock_inline_body(input)
     last_modified: if pkg_lock_kv_field(inline, "last-modified") == {
         .Val(text) -> pkg_lock_parse_unsigned(text, 9223372036854775807) ?? 0
@@ -1047,19 +1074,20 @@ pkg_lock_parse_locked: fn(input: String) -> LockedRevision Never! {
 }
 
 // The inside of an inline table: every leading `{` and trailing `}` removed.
-pkg_lock_inline_body: fn(input: String) -> String Never! {
+pkg_lock_inline_body: fn(input: String) -> String {
     ^text: input.trim()
-    loop text.starts_with("{{") -> text = text.removeprefix("{{")
-    loop text.ends_with("}}") -> text = text.removesuffix("}}")
-    text.trim()
+    loop text.starts_with("{{") { text = text.removeprefix("{{") }
+    loop text.ends_with("}}") { text = text.removesuffix("}}") }
+    text = text.trim()
+    text
 }
 
 // The one-scalar carriage return (U+000D) text.
-pkg_lock_carriage_return: fn() -> String Never! { "\r" }
+pkg_lock_carriage_return: fn() -> String { "\r" }
 
 // The value for `key = "…"` or `key = digits` in an inline table body. A
 // part that starts with `key` but has no `=` after it ends the search.
-pkg_lock_kv_field: fn(inline: String, key: String) -> String? Never! {
+pkg_lock_kv_field: fn(inline: String, key: String) -> String? {
     raw: inline.bytes()
     ^parts: [String]{}
     ^start: 0
@@ -1081,11 +1109,11 @@ pkg_lock_kv_field: fn(inline: String, key: String) -> String? Never! {
     parts.push(pkg_bytes_text(raw, start, raw.len()))
     loop part_text in parts {
         part: part_text.trim()
-        if !part.starts_with(key) -> next
+        if !part.starts_with(key) { skip }
         rest: part.copy().removeprefix(key).trim()
-        if !rest.starts_with("=") -> return None
+        if !rest.starts_with("=") { return None }
         value: rest.removeprefix("=").trim()
-        if value.starts_with("\"") -> return Val(pkg_lock_unescape(value))
+        if value.starts_with("\"") { return Val(pkg_lock_unescape(value)) }
         return Val(value)
     }
     None
@@ -1100,7 +1128,7 @@ pkg_lock_parse_string_array: fn(input: String) -> [String] LockError! {
     }
     raw_all: value.bytes()
     inner: pkg_bytes_text(raw_all, 1, raw_all.len() - 1)
-    if inner.trim() == "" -> return Ok([String]{})
+    if inner.trim() == "" { return Ok([String]{}) }
     raw: inner.bytes()
     ^values: [String]{}
     ^current: [U8]{}
@@ -1132,7 +1160,7 @@ pkg_lock_parse_string_array: fn(input: String) -> [String] LockError! {
                 item_quoted = true
             }
             code == 44 && !quoted -> {
-                if !item_started -> return Err(LockError.Invalid("invalid string array: {inner}"))
+                if !item_started { return Err(LockError.Invalid("invalid string array: {inner}")) }
                 values.push(pkg_lock_array_item(current, item_quoted))
                 current = [U8]{}
                 item_started = false
@@ -1146,7 +1174,7 @@ pkg_lock_parse_string_array: fn(input: String) -> [String] LockError! {
                 width: pkg_bytes_space_width(raw, index)
                 if width > 0 {
                     index += width
-                    next
+                    skip
                 }
                 current.push(byte)
                 item_started = true
@@ -1161,20 +1189,20 @@ pkg_lock_parse_string_array: fn(input: String) -> [String] LockError! {
     Ok(values)
 }
 
-pkg_lock_array_item: fn(bytes: [U8], quoted: Bool) -> String Never! {
-    text: pkg_bytes_text(bytes, 0, bytes.len())
-    if quoted -> return text
-    text.trim()
+pkg_lock_array_item: fn(bytes: [U8], quoted: Bool) -> String {
+    ^text: pkg_bytes_text(bytes, 0, bytes.len())
+    if !quoted { text = text.trim() }
+    text
 }
 
 // Undo `pkg_lock_escape` on a (possibly quoted) value. The surrounding
 // quotes are removed only when both are present.
-pkg_lock_unescape: fn(input: String) -> String Never! {
+pkg_lock_unescape: fn(input: String) -> String {
     trimmed: input.trim()
-    ^text: trimmed
+    ^text: trimmed.copy()
     if trimmed.starts_with("\"") {
         inner: trimmed.removeprefix("\"")
-        if inner.ends_with("\"") -> text = inner.removesuffix("\"")
+        if inner.ends_with("\"") { text = inner.removesuffix("\"") }
     }
     raw: text.bytes()
     ^out: [U8]{}
@@ -1197,38 +1225,38 @@ pkg_lock_unescape: fn(input: String) -> String Never! {
             else -> out.push(byte)
         }
     }
-    if escaped -> out.push(U8{92})
+    if escaped { out.push(U8{92}) }
     pkg_bytes_text(out, 0, out.len())
 }
 
 // `value` with every leading and trailing `"` removed.
-pkg_lock_trim_quotes: fn(value: String) -> String Never! {
+pkg_lock_trim_quotes: fn(value: String) -> String {
     ^text: value
-    loop text.starts_with("\"") -> text = text.removeprefix("\"")
-    loop text.ends_with("\"") -> text = text.removesuffix("\"")
+    loop text.starts_with("\"") { text = text.removeprefix("\"") }
+    loop text.ends_with("\"") { text = text.removesuffix("\"") }
     text
 }
 
 // A decimal unsigned integer (optional leading `+`) no larger than `max`.
-pkg_lock_parse_unsigned: fn(text: String, max: Int) -> Int? Never! {
+pkg_lock_parse_unsigned: fn(text: String, max_value: Int) -> Int? {
     ^digits: text
-    if digits.starts_with("+") -> digits = digits.removeprefix("+")
+    if digits.starts_with("+") { digits = digits.removeprefix("+") }
     raw: digits.bytes()
-    if raw.len() == 0 -> return None
+    if raw.len() == 0 { return None }
     ^value: 0
     loop byte in raw {
         code: Int{byte}
-        if code < 48 || code > 57 -> return None
+        if code < 48 || code > 57 { return None }
         digit: code - 48
-        if value > (max - digit) /% 10 -> return None
+        if value > (max_value - digit) /% 10 { return None }
         value = value * 10 + digit
     }
     Val(value)
 }
 
 // The value when it is present and non-empty.
-pkg_lock_nonempty: fn(value: String?) -> String? Never! {
-    text: value ?? return None
-    if text == "" -> return None
+pkg_lock_nonempty: fn(value: String?) -> String? {
+    text: value.copy() ?? return None
+    if text == "" { return None }
     Val(text)
 }

@@ -4,8 +4,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "JetCoreLayout.h"
 typedef struct { int64_t readable,writable; } Ready;
-_Static_assert(sizeof(Ready)==16 && _Alignof(Ready)==8,"Ready16");
+_Static_assert(sizeof(Ready)==JET_LAYOUT_NET_READY_BYTES && offsetof(Ready,writable)==JET_LAYOUT_NET_READY_WRITABLE && _Alignof(Ready)==8,"Ready16");
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t,int64_t);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);

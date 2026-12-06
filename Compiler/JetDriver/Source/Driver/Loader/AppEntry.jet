@@ -1,0 +1,371 @@
+// The entry the loaded program runs: the `run` member paths, and the
+// app routes and assets a web package attaches.
+use {
+    jet_foundation.[
+        NameTable,
+        ast_name_text,
+        AppRouteFile,
+        AppRouteRoot,
+        ASTTables,
+        CallArg,
+        ExprNode,
+        ast_visit_body,
+        Program,
+        Span,
+        ModuleID,
+        ast_expr_kind,
+        ast_expr_method_call,
+        ast_expr_call,
+        ast_expr_str,
+        ast_view_owned,
+    ]
+    jet_sema.[
+        SemaSourceOrigin,
+        sema_comptime_input_named,
+        sema_comptime_input_path_law,
+    ]
+}
+
+// The generated module that holds the entry's `run: fn` once a
+// `meta.rewrite_body` module replaced it: the one that replaces a function
+// of the entry file and declares `run`. None when the entry module keeps
+// its own `run`.
+jet_driver_entry_run_module: fn(ast_names: NameTable, request: JetDriverCompileRequest, modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], entry_module_identity: ModuleID) -> ModuleID? {
+    ^entry_path: ""
+    loop loaded in modules {
+        if loaded.module_identity != entry_module_identity || loaded.source_unit_index < 0 || loaded.source_unit_index >= source_units.len() {
+            skip
+        }
+        unit: source_units[loaded.source_unit_index]
+        if unit.root_index < 0 || unit.root_index >= request.authorized_sources.roots.len() { skip }
+        files: request.authorized_sources.roots[unit.root_index].files
+        if unit.file_index >= 0 && unit.file_index < files.len() {
+            entry_path = "{files[unit.file_index].path}"
+        }
+    }
+    if entry_path == "" { return None }
+    loop generated in request.generated_modules {
+        replaced: generated.replaces ?? skip
+        if replaced.path != entry_path { skip }
+        loop loaded in modules {
+            if loaded.source_unit_index < 0 || loaded.source_unit_index >= source_units.len() {
+                skip
+            }
+            unit: source_units[loaded.source_unit_index]
+            if unit.source_origin != SemaSourceOrigin.CompilerGenerated || unit.package_identity != generated.package_identity || unit.relative_path != generated.relative_path {
+                skip
+            }
+            loop item in loaded.program.items {
+                if item == .Func(function) && ast_name_text(ast_names, function.name) == "run" {
+                    return Val(loaded.module_identity)
+                }
+            }
+        }
+    }
+    None
+}
+
+// A file whose function a `meta.rewrite_body` module replaced reads the
+// imports that function reads. The module holds the function under the
+// file's own imports (BuildQueries.jet jet_driver_build_generated_row), and
+// the loader blanked it in the file (jet_driver_withdraw_replaced), so the
+// names the module reads count as read in the file: L0103 doesn't call an
+// import unused that only the replaced function, its markers included,
+// read.
+jet_driver_replaced_import_uses: fn(request: JetDriverCompileRequest, modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit]) {
+    loop generated in request.generated_modules {
+        replaced: generated.replaces ?? skip
+        ^names: [String]{}
+        ^file: -1
+        loop (index, loaded) in modules {
+            if loaded.source_unit_index < 0 || loaded.source_unit_index >= source_units.len() {
+                skip
+            }
+            unit: source_units[loaded.source_unit_index]
+            if unit.source_origin == SemaSourceOrigin.CompilerGenerated {
+                if unit.package_identity == generated.package_identity && unit.relative_path == generated.relative_path {
+                    loop name in loaded.program.used_import_names { names.push("{name}") }
+                }
+                skip
+            }
+            if unit.root_index < 0 || unit.root_index >= request.authorized_sources.roots.len() {
+                skip
+            }
+            files: request.authorized_sources.roots[unit.root_index].files
+            if unit.file_index >= 0 && unit.file_index < files.len() && files[unit.file_index].path == replaced.path {
+                file = index
+            }
+        }
+        if file < 0 { skip }
+        loop name in names {
+            if !modules[file].program.used_import_names.contains(name) {
+                modules[file].program.used_import_names.push(name)
+            }
+        }
+    }
+}
+
+// The member files of the entry package (a `package.jet` namespace) that
+// declare a top-level `run: fn`, in load order: the host's library test
+// (JetCLI `jet_cli_package_is_library_only`) reads them from the load
+// instead of parsing every member again.
+jet_driver_run_member_paths: fn(ast_names: NameTable, modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], package_identity: String) -> [String] {
+    ^paths: [String]{}
+    loop loaded in modules {
+        if loaded.package_identity != package_identity || loaded.source_unit_index < 0 || loaded.source_unit_index >= source_units.len() {
+            skip
+        }
+        unit: source_units[loaded.source_unit_index]
+        if !unit.in_namespace || unit.path.starts_with("<build-generated>/") { skip }
+        loop item in loaded.program.items {
+            if item == .Func(function) {
+                if ast_name_text(ast_names, function.name) == "run" {
+                    paths.push(unit.path.copy())
+                    break
+                }
+            }
+        }
+    }
+    paths
+}
+
+// A module path segment names its file in PascalCase: `unicode_assets` is
+// `UnicodeAssets.jet`, so `use core.encoding.base64` finds `Encoding/Base64.jet`.
+jet_driver_pascal_segment: fn(part: String) -> String {
+    ^out: ""
+    loop word in part.split("_").to_list() {
+        if word.len() == 0 { skip }
+        out = "{out}{word.slice(0, 1).to_ascii_upper()}{word.slice(1, word.len())}"
+    }
+    out
+}
+
+// `.routes(from: "dir")` convention facts. The CLI's authorized snapshot
+// keeps every directory listing under the source root; each root a user
+// module names resolves against that module's directory, and the `.jet`
+// files below it, with whether each parses to a top-level `page: fn`, go on
+// the module's Program for sema's App graph check. A file whose name starts
+// with `_` opts out of routing and is left out. A file whose source never
+// spells `routes` names no root, and its tree isn't walked.
+jet_driver_attach_app_route_roots: fn(ast_names: NameTable, modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], snapshot: JetDriverAuthorizedSourceSnapshot) {
+    loop index in 0..<modules.len() {
+        unit_index: modules[index].source_unit_index
+        if unit_index < 0 || unit_index >= source_units.len() { skip }
+        unit: source_units[unit_index]
+        if unit.root_index < 0 || unit.root_index >= snapshot.roots.len() { skip }
+        root: snapshot.roots[unit.root_index]
+        if root.directories.len() == 0 || unit.file_index < 0 || unit.file_index >= root.files.len() {
+            skip
+        }
+        if !root.files[unit.file_index].source.contains("routes") { skip }
+        names: jet_driver_app_route_names(ast_names, modules[index].program)
+        if names.len() == 0 { skip }
+        directory: jet_driver_parent_path(root.files[unit.file_index].path)
+        loop name in names {
+            modules[index].program.app_route_roots.push(jet_driver_app_route_root(root, directory, name))
+        }
+    }
+}
+
+// The literal roots of every `.routes(from: "…")` call in the file, once each.
+jet_driver_app_route_names: fn(ast_names: NameTable, program: Program) -> [String] {
+    ^names: [String]{}
+    loop item in program.items {
+        if item == .Func(function) {
+            ast_visit_body(program.tables, program.tables, function.body, fn(^names, expression: ExprNode) { jet_driver_note_app_route_name(ast_names, program.tables, ^names, expression) }, false)
+        }
+    }
+    ast_visit_body(program.tables, program.tables, program.script_body, fn(^names, expression: ExprNode) { jet_driver_note_app_route_name(ast_names, program.tables, ^names, expression) }, false)
+    names
+}
+
+jet_driver_note_app_route_name: fn(ast_names: NameTable, tables: ASTTables, names: ^[String], expression: ExprNode) {
+    if ast_expr_kind(tables, expression) == .MethodCall {
+        method_call_view: ast_expr_method_call(tables, expression)
+        method: method_call_view.method
+        args: method_call_view.args
+        if ast_name_text(ast_names, method) != "routes" || args.len() != 1 {
+            return
+        }
+        if ast_expr_kind(tables, args[0].expr) == .Str {
+            str_view: ast_expr_str(tables, args[0].expr)
+            parts: str_view.parts
+            ^text: ""
+            loop part in parts {
+                if part == .Lit(value) { text = "{text}{ast_name_text(ast_names, value)}" } else {
+                    return
+                }
+            }
+            if !names.contains(text) { names.push(text) }
+        }
+    }
+}
+
+jet_driver_app_route_root: fn(root: JetDriverAuthorizedSourceRoot, directory: String, name: String) -> AppRouteRoot {
+    ^files: [AppRouteFile]{}
+    found: jet_driver_app_route_walk(root, jet_driver_app_route_directory(directory, name), "", ^files)
+    files.sort_by(fn(left: AppRouteFile, right: AppRouteFile) { left.path <=> right.path })
+    AppRouteRoot{root: name.copy(), found: found, files: files}
+}
+
+// The directory `.routes(from: name)` names, resolved against `directory`,
+// the directory of the file that calls it.
+jet_driver_app_route_directory: fn(directory: String, name: String) -> String {
+    ^relative: name
+    if relative.starts_with("./") { relative = relative.slice(2, relative.len()) }
+    if relative.ends_with("/") && relative.len() > 1 {
+        relative = relative.slice(0, relative.len() - 1)
+    }
+    if {
+        relative.starts_with("/") -> relative
+        directory == "/" -> "/{relative}"
+        else -> "{directory}/{relative}"
+    }
+}
+
+// The route directories the package's members name with `.routes(from:)`,
+// resolved as jet_driver_attach_app_route_roots resolves them.
+jet_driver_package_route_directories: fn(ast_names: NameTable, modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], members: [Int], snapshot: JetDriverAuthorizedSourceSnapshot) -> [String] {
+    ^directories: [String]{}
+    loop module_index in members {
+        unit: source_units[modules[module_index].source_unit_index]
+        if unit.root_index < 0 || unit.root_index >= snapshot.roots.len() { skip }
+        root: snapshot.roots[unit.root_index]
+        if unit.file_index < 0 || unit.file_index >= root.files.len() { skip }
+        if !root.files[unit.file_index].source.contains("routes") { skip }
+        directory: jet_driver_parent_path(root.files[unit.file_index].path)
+        loop name in jet_driver_app_route_names(ast_names, modules[module_index].program) {
+            directories.push(jet_driver_app_route_directory(directory, name))
+        }
+    }
+    directories
+}
+
+// Whether the unit is a page file of one of `directories`: a `.jet` file
+// below a route directory whose name doesn't opt out of routing with `_`
+// (jet_driver_app_route_walk).
+jet_driver_unit_is_route_page: fn(unit: JetDriverSourceUnit, snapshot: JetDriverAuthorizedSourceSnapshot, directories: [String]) -> Bool {
+    if directories.len() == 0 || unit.root_index < 0 || unit.root_index >= snapshot.roots.len() {
+        return false
+    }
+    root: snapshot.roots[unit.root_index]
+    if unit.file_index < 0 || unit.file_index >= root.files.len() { return false }
+    path: root.files[unit.file_index].path
+    if jet_driver_path_leaf(path).starts_with("_") { return false }
+    loop directory in directories {
+        if path.starts_with("{directory}/") { return true }
+    }
+    false
+}
+
+jet_driver_app_route_walk: fn(root: JetDriverAuthorizedSourceRoot, directory: String, relative: String, files: ^[AppRouteFile]) -> Bool {
+    loop listing in root.directories {
+        if listing.path != directory { skip }
+        loop entry in listing.entries {
+            child: if relative == "" { entry.name.copy() } else { "{relative}/{entry.name}" }
+            if entry.is_directory {
+                _: jet_driver_app_route_walk(root, entry.path, child, ^files)
+                skip
+            }
+            if !entry.name.ends_with(".jet") || (entry.name.starts_with("_") && entry.name_is_unicode) {
+                skip
+            }
+            files.push(AppRouteFile{path: child, has_page: jet_driver_app_route_has_page(root, entry.path)})
+        }
+        return true
+    }
+    false
+}
+
+// A page is the parsed top-level `page: fn` declaration, never a text match,
+// so commented-out text does not count.
+jet_driver_app_route_has_page: fn(root: JetDriverAuthorizedSourceRoot, path: String) -> Bool {
+    loop file in root.files {
+        if file.path != path { skip }
+        parsed: jet_driver_parse_user_source(file.source)
+        if jet_driver_has_errors(parsed.diagnostics) { return false }
+        loop item in parsed.program.items {
+            if item == .Func(function) && ast_name_text(parsed.names, function.name) == "page" { return true }
+        }
+        return false
+    }
+    false
+}
+
+// `asset("…")` facts. An asset path is resolved as `embed_bytes` resolves its
+// path: from the calling file's own directory, read through that file's
+// comptime input host (jet_driver_comptime_inputs_for), so the compile records
+// the asset as an input and an edit to it rebuilds. Each literal path a module
+// passes to an `asset` call that the host can't read goes on the module's
+// Program, so sema reports the `ui.asset` call (E2822). A path that breaks the
+// comptime input path law is sema's E0957, not a missing file. A file whose
+// source never spells `asset` isn't searched, and a compile with no comptime
+// input host checks nothing.
+jet_driver_attach_app_missing_assets: fn(ast_names: NameTable, modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], request: JetDriverCompileRequest) {
+    snapshot: request.authorized_sources
+    loop index in 0..<modules.len() {
+        unit_index: modules[index].source_unit_index
+        if unit_index < 0 || unit_index >= source_units.len() { skip }
+        unit: source_units[unit_index]
+        if unit.root_index < 0 || unit.root_index >= snapshot.roots.len() { skip }
+        root: snapshot.roots[unit.root_index]
+        if unit.file_index < 0 || unit.file_index >= root.files.len() { skip }
+        if !root.files[unit.file_index].source.contains("asset") { skip }
+        paths: jet_driver_app_asset_paths(ast_names, modules[index].program)
+        if paths.len() == 0 { skip }
+        ^host: jet_driver_comptime_inputs_for(request, unit.path) ?? skip
+        loop path in paths {
+            if sema_comptime_input_path_law(sema_comptime_input_named(path)) != None { skip }
+            if host.comptime_input("embed_bytes", path, Span{start: 0, end: 0}) == .Err(_) {
+                modules[index].program.app_missing_assets.push(path)
+            }
+        }
+    }
+}
+
+// The literal paths of every `asset("…")` call in the file, once each: a
+// method call named `asset`, or a call of `asset` through an import.
+jet_driver_app_asset_paths: fn(ast_names: NameTable, program: Program) -> [String] {
+    ^paths: [String]{}
+    loop item in program.items {
+        if item == .Func(function) {
+            ast_visit_body(program.tables, program.tables, function.body, fn(^paths, expression: ExprNode) { jet_driver_note_app_asset_path(ast_names, program.tables, ^paths, expression) }, false)
+        }
+    }
+    ast_visit_body(program.tables, program.tables, program.script_body, fn(^paths, expression: ExprNode) { jet_driver_note_app_asset_path(ast_names, program.tables, ^paths, expression) }, false)
+    paths
+}
+
+jet_driver_note_app_asset_path: fn(ast_names: NameTable, tables: ASTTables, paths: ^[String], expression: ExprNode) {
+    if ast_expr_kind(tables, expression) == .MethodCall {
+        method_call_view: ast_expr_method_call(tables, expression)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        if ast_name_text(ast_names, method_call_view.method) == "asset" { jet_driver_note_app_asset_literal(ast_names, tables, ^paths, ast_view_owned(method_call_view.args)) }
+        return
+    }
+    if ast_expr_kind(tables, expression) == .Call {
+        call: ast_expr_call(tables, expression).call
+        call_name: ast_name_text(ast_names, call.name)
+        if call_name == "asset" || call_name.ends_with(".asset") {
+            jet_driver_note_app_asset_literal(ast_names, tables, ^paths, call.args)
+        }
+    }
+}
+
+// A path written as one string literal; a built path isn't checked.
+jet_driver_note_app_asset_literal: fn(ast_names: NameTable, tables: ASTTables, paths: ^[String], args: [CallArg]) {
+    if args.len() != 1 {
+        return
+    }
+    if ast_expr_kind(tables, args[0].expr) == .Str {
+        str_view: ast_expr_str(tables, args[0].expr)
+        parts: str_view.parts
+        ^text: ""
+        loop part in parts {
+            if part == .Lit(value) { text = "{text}{ast_name_text(ast_names, value)}" } else {
+                return
+            }
+        }
+        if !paths.contains(text) { paths.push(text) }
+    }
+}

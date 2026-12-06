@@ -35,16 +35,17 @@ effect_name_declared: fn(text: String, out: ^[String]) {
     loop line in text.lines() {
         if family != "" {
             word: line.trim()
-            if word == "" || word.starts_with("impl ") || line == "}}" {
+            if word.copy() == "" || word.starts_with("impl ") || line == "}}" {
                 family = ""
-                next
+                skip
             }
-            if !word.starts_with("//") -> out.push("{family}.{word.removesuffix(",")}")
-            next
+            if !word.starts_with("//") { out.push("{family}.{word.removesuffix(",")}") }
+            skip
         }
-        if line.starts_with(" ") || !line.ends_with(" {{") -> next
+        if line.starts_with(" ") || !line.ends_with(" {{") { skip }
         head: line.removesuffix(" {{")
-        if head.ends_with(": struct") -> out.push(head.removesuffix(": struct"))
+        if head.ends_with(": struct") { out.push(head.removesuffix(": struct")) }
+        if head.ends_with(": trait") { out.push(head.removesuffix(": trait")) }
         if head.ends_with(": enum") {
             family = head.removesuffix(": enum")
             out.push(head.removesuffix(": enum"))
@@ -55,8 +56,8 @@ effect_name_declared: fn(text: String, out: ^[String]) {
 effect_name_vocabulary: fn() -> [String] {
     ^names: [String]{}
     loop path in EFFECT_NAME_SOURCES {
-        text: effect_name_files.read(path) ?? panic("read the effect source {path}: {err}")
-        effect_name_declared(text, names)
+        text: effect_name_files.read(path) !! panic("read the effect source {path}: {err}")
+        effect_name_declared(text, ^names)
     }
     names
 }
@@ -64,12 +65,12 @@ effect_name_vocabulary: fn() -> [String] {
 // Whether `name` is a capitalized identifier, or two joined by one dot.
 effect_name_shaped: fn(name: String) -> Bool {
     parts: name.split(".").to_list()
-    if parts.len() > 2 -> return false
+    if parts.len() > 2 { return false }
     loop part in parts {
         bytes: part.bytes()
-        if bytes.len() == 0 || !closed_list_upper_byte(bytes[0]) -> return false
+        if bytes.len() == 0 || !closed_list_upper_byte(bytes[0]) { return false }
         loop byte in bytes {
-            if !closed_list_ident_byte(byte) -> return false
+            if !closed_list_ident_byte(byte) { return false }
         }
     }
     true
@@ -83,29 +84,29 @@ effect_name_list_at: fn(text: String, start: Int) -> [String]? {
     ^members: [String]{}
     ^at: start
     loop {
-        if at >= bytes.len() || bytes[at] != 34 -> return None
+        if at >= bytes.len() || bytes[at] != 34 { return None }
         ^end: at + 1
         loop {
-            if end >= bytes.len() -> return None
-            if bytes[end] == 34 -> break
-            if bytes[end] == 92 || bytes[end] == 123 || bytes[end] == 10 -> return None
+            if end >= bytes.len() { return None }
+            if bytes[end] == 34 { break }
+            if bytes[end] == 92 || bytes[end] == 123 || bytes[end] == 10 { return None }
             end += 1
         }
         members.push(policy_slice_bytes(text, at + 1, end))
         at = end + 1
         loop {
-            if at >= bytes.len() || (bytes[at] != 32 && bytes[at] != 10) -> break
+            if at >= bytes.len() || (bytes[at] != 32 && bytes[at] != 10) { break }
             at += 1
         }
-        if at >= bytes.len() -> return None
-        if bytes[at] == 93 || bytes[at] == 125 -> return Val(members)
-        if bytes[at] != 44 -> return None
+        if at >= bytes.len() { return None }
+        if bytes[at] == 93 || bytes[at] == 125 { return Val(members) }
+        if bytes[at] != 44 { return None }
         at += 1
         loop {
-            if at >= bytes.len() || (bytes[at] != 32 && bytes[at] != 10) -> break
+            if at >= bytes.len() || (bytes[at] != 32 && bytes[at] != 10) { break }
             at += 1
         }
-        if at < bytes.len() && (bytes[at] == 93 || bytes[at] == 125) -> return Val(members)
+        if at < bytes.len() && (bytes[at] == 93 || bytes[at] == 125) { return Val(members) }
     }
 }
 
@@ -116,45 +117,45 @@ effect_name_lists_in: fn(path: String, text: String, vocabulary: [String], out: 
     bytes: text.bytes()
     ^line: 1
     loop index in 0..<bytes.len() {
-        if bytes[index] == 10 -> line += 1
-        if bytes[index] != 91 && bytes[index] != 123 -> next
+        if bytes[index] == 10 { line += 1 }
+        if bytes[index] != 91 && bytes[index] != 123 { skip }
         ^first: index + 1
         loop {
-            if first >= bytes.len() || (bytes[first] != 32 && bytes[first] != 10) -> break
+            if first >= bytes.len() || (bytes[first] != 32 && bytes[first] != 10) { break }
             first += 1
         }
-        members: effect_name_list_at(text, first) ?? next
+        members: effect_name_list_at(text, first) ?? skip
         ^declared: 0
         ^shaped: true
         loop member in members {
-            if !effect_name_shaped(member) -> shaped = false
-            if vocabulary.contains(member) -> declared += 1
+            if !effect_name_shaped(member) { shaped = false }
+            if vocabulary.contains(member) { declared += 1 }
         }
         if shaped && declared >= 2 && declared * 2 > members.len() {
-            out.push(EffectNameList{path: path, line: line, members: members})
+            out.push(EffectNameList{path: path.copy(), line: line, members: members})
         }
     }
 }
 
 effect_name_scan: fn(path: String, vocabulary: [String], out: ^[EffectNameList]) {
-    kind: effect_name_files.stat(path) ?? return
+    kind: effect_name_files.stat(path) !! return
     if kind.is_symlink {
         return
     }
     if kind.is_dir {
-        loop child in (effect_name_files.list_dir(path) ?? panic("list {path}: {err}")) {
+        loop child in (effect_name_files.list_dir(path) !! panic("list {path}: {err}")) {
             if child.name.starts_with(".") || child.name == "node_modules" || child.name == "target" || child.name == "Vendor" {
-                next
+                skip
             }
-            effect_name_scan("{path}/{child.name}", vocabulary, out)
+            effect_name_scan("{path}/{child.name}", vocabulary, ^out)
         }
         return
     }
     if !path.ends_with(".jet") {
         return
     }
-    text: effect_name_files.read(path) ?? return
-    effect_name_lists_in(path, text, vocabulary, out)
+    text: effect_name_files.read(path) !! return
+    effect_name_lists_in(path, text, vocabulary, ^out)
 }
 
 // Each member of `lists` that `vocabulary` does not declare, as
@@ -165,17 +166,17 @@ effect_name_strays: fn(lists: [EffectNameList], vocabulary: [String], not_effect
     ^seen: [String]{}
     loop list in lists {
         loop member in list.members {
-            if vocabulary.contains(member) -> next
+            if vocabulary.contains(member) { skip }
             key: "{list.path}: {member}"
             if not_effects.contains(key) {
                 seen.push(key)
-                next
+                skip
             }
             strays.push("{list.path}:{list.line}: {member}")
         }
     }
     loop row in not_effects {
-        if !seen.contains(row) -> strays.push("stale: {row}")
+        if !seen.contains(row) { strays.push("stale: {row}") }
     }
     strays
 }
@@ -187,7 +188,7 @@ effect_name_strays: fn(lists: [EffectNameList], vocabulary: [String], not_effect
     ^lists: [EffectNameList]{}
     loop root in EFFECT_NAME_ROOTS {
         assert(effect_name_files.is_dir(root), "the effect name root {root} must exist")
-        effect_name_scan(root, vocabulary, lists)
+        effect_name_scan(root, vocabulary, ^lists)
     }
     assert(lists.len() > 0, "no effect list was found; the scanner is broken")
     strays: effect_name_strays(lists, vocabulary, EFFECT_NAME_NOT_EFFECTS)
@@ -196,10 +197,10 @@ effect_name_strays: fn(lists: [EffectNameList], vocabulary: [String], not_effect
 
 #Test("the effect name scanner reads declarations and finds a stray in a list") {
     ^declared: [String]{}
-    effect_name_declared("Net: struct {{\n    impl Effect {{}}\n}}\n\nFS: enum {{\n    Read,\n    Write,\n\n    impl Effect {{}}\n}}\n", declared)
-    assert_eq(declared, [String]{"Net", "FS", "FS.Read", "FS.Write"})
+    effect_name_declared("Net: struct {{\n    impl Effect {{}}\n}}\n\nFS: enum {{\n    Read,\n    Add,\n    Replace,\n\n    impl Effect {{}}\n}}\n", ^declared)
+    assert_eq(declared, [String]{"Net", "FS", "FS.Read", "FS.Add", "FS.Replace"})
     ^lists: [EffectNameList]{}
-    effect_name_lists_in("a.jet", "x: [\"Net\", \"FS.Read\", \"Disk\"]\ny: [String]{{\n    \"Net\",\n    \"FS\",\n}}\nz: [\"Net\", \"name\"]\nw: [\"Net\", \"Disk\"]\nv: [\"Net\", \"FS\", \"URL\", \"SQL\"]\n", declared, lists)
+    effect_name_lists_in("a.jet", "x: [\"Net\", \"FS.Read\", \"Disk\"]\ny: [String]{{\n    \"Net\",\n    \"FS\",\n}}\nz: [\"Net\", \"name\"]\nw: [\"Net\", \"Disk\"]\nv: [\"Net\", \"FS\", \"URL\", \"SQL\"]\n", declared, ^lists)
     assert_eq(lists.len(), 2)
     assert_eq(effect_name_strays(lists, declared, [String]{}), [String]{"a.jet:1: Disk"})
     assert_eq(effect_name_strays(lists, declared, [String]{"a.jet: Disk"}), [String]{})
@@ -223,21 +224,21 @@ EffectListRow: struct {
 
 // The roots the effect source `text` declares, in order: each top-level
 // `Name: struct {` or `Name: enum {` whose body names no `parent:` (a kind of
-// another effect is no root).
+// another effect is no root) and no `members:` (a bundle is no effect).
 effect_name_roots: fn(text: String, out: ^[String]) -[]> {
     ^name: ""
     ^kind: false
     loop line in text.lines() {
         if name == "" {
-            if line.starts_with(" ") -> next
-            if line.ends_with(": struct {{") -> name = line.removesuffix(": struct {{")
-            if line.ends_with(": enum {{") -> name = line.removesuffix(": enum {{")
+            if line.starts_with(" ") { skip }
+            if line.ends_with(": struct {{") { name = line.removesuffix(": struct {{") }
+            if line.ends_with(": enum {{") { name = line.removesuffix(": enum {{") }
             kind = false
-            next
+            skip
         }
-        if line.trim().starts_with("parent:") -> kind = true
+        if line.trim().starts_with("parent:") || line.trim().starts_with("members:") { kind = true }
         if line == "}}" {
-            if !kind -> out.push(name)
+            if !kind { out.push(name) }
             name = ""
         }
     }
@@ -250,15 +251,15 @@ effect_list_rows: fn(text: String) -[]> [EffectListRow] {
     ^inside: false
     loop line in text.lines() {
         if !inside {
-            if line == EFFECT_LIST_HEADER -> inside = true
-            next
+            if line == EFFECT_LIST_HEADER { inside = true }
+            skip
         }
-        if !line.starts_with("|") -> break
-        if line.starts_with("| ---") -> next
+        if !line.starts_with("|") { break }
+        if line.starts_with("| ---") { skip }
         cells: line.removeprefix("| `").partition("` | ")
         if !line.starts_with("| `") || cells.sep == "" {
             rows.push(EffectListRow{root: "", covers: line.copy()})
-            next
+            skip
         }
         rows.push(EffectListRow{root: cells.head.copy(), covers: cells.tail.removesuffix("|").trim().copy()})
     }
@@ -274,17 +275,17 @@ effect_list_problems: fn(roots: [String], rows: [EffectListRow]) -[]> [String] {
     loop row in rows {
         if row.root == "" {
             problems.push("a row names no root: {row.covers}")
-            next
+            skip
         }
         if !roots.contains(row.root) {
             problems.push("`{row.root}` is no root an effect source declares")
         }
-        if named.contains(row.root) -> problems.push("`{row.root}` has two rows")
-        if row.covers == "" -> problems.push("`{row.root}` says nothing about what it covers")
+        if named.contains(row.root) { problems.push("`{row.root}` has two rows") }
+        if row.covers == "" { problems.push("`{row.root}` says nothing about what it covers") }
         named.push(row.root.copy())
     }
     loop root in roots {
-        if !named.contains(root) -> problems.push("`{root}` has no row")
+        if !named.contains(root) { problems.push("`{root}` has no row") }
     }
     if problems.len() == 0 && named != roots {
         problems.push("the rows run {named.join(", ")}; the sources declare {roots.join(", ")}")
@@ -294,17 +295,17 @@ effect_list_problems: fn(roots: [String], rows: [EffectListRow]) -[]> [String] {
 
 // The spec pages under `path` that hold a table headed EFFECT_LIST_HEADER.
 effect_list_homes: fn(path: String, out: ^[String]) -[FS.Read]> {
-    kind: effect_name_files.stat(path) ?? return
+    kind: effect_name_files.stat(path) !! return
     if kind.is_dir {
-        loop child in (effect_name_files.list_dir(path) ?? panic("list {path}: {err}")) {
-            effect_list_homes("{path}/{child.name}", out)
+        loop child in (effect_name_files.list_dir(path) !! panic("list {path}: {err}")) {
+            effect_list_homes("{path}/{child.name}", ^out)
         }
         return
     }
     if !path.ends_with(".md") {
         return
     }
-    text: effect_name_files.read(path) ?? panic("read {path}: {err}")
+    text: effect_name_files.read(path) !! panic("read {path}: {err}")
     loop line in text.lines() {
         if line == EFFECT_LIST_HEADER {
             out.push(path.copy())
@@ -317,21 +318,21 @@ effect_list_homes: fn(path: String, out: ^[String]) -[FS.Read]> {
     guards_enter_root()
     ^roots: [String]{}
     loop path in EFFECT_NAME_SOURCES {
-        text: effect_name_files.read(path) ?? panic("read the effect source {path}: {err}")
-        effect_name_roots(text, roots)
+        text: effect_name_files.read(path) !! panic("read the effect source {path}: {err}")
+        effect_name_roots(text, ^roots)
     }
     assert(roots.contains("Net") && roots.contains("Secret") && roots.contains("Meta") && !roots.contains("MetaCode"), "the effect sources declare no Net, Secret or Meta root, or MetaCode reads as a root; the root scanner is broken")
     ^homes: [String]{}
-    effect_list_homes("Docs/Spec", homes)
+    effect_list_homes("Docs/Spec", ^homes)
     assert_eq(homes, [String]{EFFECT_LIST_HOME})
-    text: effect_name_files.read(EFFECT_LIST_HOME) ?? panic("read {EFFECT_LIST_HOME}: {err}")
+    text: effect_name_files.read(EFFECT_LIST_HOME) !! panic("read {EFFECT_LIST_HOME}: {err}")
     problems: effect_list_problems(roots, effect_list_rows(text))
     assert(problems.len() == 0, "the effect list in {EFFECT_LIST_HOME} must document every declared root, in the order of {EFFECT_NAME_SOURCES.join(", ")}:\n{problems.join("\n")}")
 }
 
 #Test("the effect list scanner reads roots and rows and finds each gap") {
     ^roots: [String]{}
-    effect_name_roots("Net: struct {{\n    impl Effect {{}}\n}}\n\nFS: enum {{\n    Read,\n\n    impl Effect {{}}\n}}\n\nAudit: struct {{\n    impl Effect {{\n        parent: Net,\n    }}\n}}\n", roots)
+    effect_name_roots("Net: struct {{\n    impl Effect {{}}\n}}\n\nFS: enum {{\n    Read,\n\n    impl Effect {{}}\n}}\n\nAudit: struct {{\n    impl Effect {{\n        parent: Net,\n    }}\n}}\n\nBoth: struct {{\n    impl Effect {{\n        members: [Net, FS],\n    }}\n}}\n", ^roots)
     assert_eq(roots, [String]{"Net", "FS"})
     rows: effect_list_rows("x\n{EFFECT_LIST_HEADER}\n| --- | --- |\n| `FS` | files |\n| `Net` | |\n| `Disk` | disks |\n| plain | row |\n\n| `IO` | after |\n")
     assert_eq(rows.len(), 4)
@@ -339,4 +340,27 @@ effect_list_homes: fn(path: String, out: ^[String]) -[FS.Read]> {
     assert_eq(effect_list_problems(roots, [EffectListRow{root: "FS", covers: "files"}, EffectListRow{root: "Net", covers: "sockets"}]), [String]{"the rows run FS, Net; the sources declare Net, FS"})
     assert_eq(effect_list_problems(roots, [EffectListRow{root: "Net", covers: "sockets"}]), [String]{"`FS` has no row"})
     assert_eq(effect_list_problems(roots, [EffectListRow{root: "Net", covers: "sockets"}, EffectListRow{root: "FS", covers: "files"}]), [String]{})
+}
+
+#Test("authority_effect_action reads from EffectVocabulary with no shadow prose switch") {
+    guards_enter_root()
+    authority: effect_name_files.read("Compiler/JetFoundation/Source/Policy/Authority.jet") !! panic("read Authority.jet: {err}")
+    assert(authority.contains("effect_vocabulary_action("), "Authority.jet must delegate authority_effect_action to effect_vocabulary_action")
+    assert(!authority.contains("\"reads and writes files\""), "Authority.jet must not duplicate effect action prose from Prelude/Effects.jet")
+    assert(!authority.contains("\"reads the clock\""), "Authority.jet must not duplicate effect action prose from Prelude/Effects.jet")
+}
+
+#Test("target provider binding and machine facts stay consolidated with zero drift switches") {
+    guards_enter_root()
+    assert(!effect_name_files.exists("Compiler/JetDriver/Source/Driver/SchedulerProvider.jet"), "SchedulerProvider.jet must remain deleted in favor of table-driven TargetProviders.jet")
+    target_providers: effect_name_files.read("Compiler/JetDriver/Source/Driver/TargetProviders.jet") !! panic("read TargetProviders.jet: {err}")
+    assert(target_providers.contains("JET_DRIVER_TARGET_PROVIDER_BINDINGS"), "TargetProviders.jet must drive target provider binding from a single table")
+
+    target_machine: effect_name_files.read("Compiler/JetFoundation/Source/Target/TargetMachine.jet") !! panic("read TargetMachine.jet: {err}")
+    assert(target_machine.contains("TARGET_CAPABILITY_FACT_NAMES"), "TargetMachine.jet must derive capability names from Prelude/Facts.jet via registration_fact_rows()")
+    assert(!target_machine.contains(".Allocator -> \"Target.Allocator\""), "TargetMachine.jet must not duplicate capability name strings from Prelude/Facts.jet")
+
+    core_target: effect_name_files.read("Core/Target/Target.jet") !! panic("read Core/Target/Target.jet: {err}")
+    assert(core_target.contains("effect_slots"), "Core/Target/Target.jet must derive MachineFacts.row() from its effect_slots table")
+    assert(!core_target.contains("denied.push(\"!Net\")"), "Core/Target/Target.jet must not hand-code a 15-branch denied.push switch")
 }

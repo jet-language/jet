@@ -3,6 +3,7 @@ use {
     core.encoding.[Dyn]
     lsp_command_files: core.files
     jet_foundation.[
+        ast_name_text,
         CanonicalJSON,
         DerivationRecord,
         Span,
@@ -10,8 +11,14 @@ use {
         foundation_json_integer,
         foundation_json_quote,
         perf_verify_budget_report,
+        sha256_hex,
     ]
     jet_impact.[ImpactReport]
+    jet_semindex.[
+        SemLocalObligationsReport,
+        semindex_local_obligations_for_editor,
+        semindex_local_obligations_json,
+    ]
 }
 
 // How far a `jet.impact` report follows calls when the request names no
@@ -42,7 +49,7 @@ lsp_code_lens_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
     ^rows: [String]{}
     loop item in doc_module.items {
         if item == .Func(func) {
-            if func.name == "run" {
+            if ast_name_text(doc_module.ast_names, func.name) == "run" {
                 rows.push(lsp_code_lens_json(view, func.name_span.start, "Run file", "jet.runFile"))
             }
         }
@@ -50,33 +57,37 @@ lsp_code_lens_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
             rows.push(lsp_code_lens_json(view, test.span.start, "Run test", "jet.testFile"))
         }
     }
-    loop lens in lsp_footprint_code_lenses(view, doc_module) -> rows.push(lens)
+    loop lens in lsp_footprint_code_lenses(view, doc_module) { rows.push(lens) }
     lsp_response(id, "[{rows.join(",")}]")
 }
 
-lsp_code_lens_json: fn(view: LSPView, start: Int, title: String, command: String) -> String Never! {
+lsp_code_lens_json: fn(view: LSPView, start: Int, title: String, command: String) -> String {
     bytes: view.doc.text.bytes()
     ^end: start
-    loop end < bytes.len() && bytes[end] != (U8{10}) -> end += 1
+    loop end < bytes.len() && bytes[end] != (U8{10}) { end += 1 }
     range: lsp_range_json(lsp_byte_span_to_range(view.doc.text, Span{start: start, end: end}))
     "{{\"range\":{range},\"command\":{{\"title\":{foundation_json_quote(title)},\"command\":{foundation_json_quote(command)},\"arguments\":[{foundation_json_quote(view.uri)}]}}}}"
 }
 
-lsp_text_value: fn(value: Dyn) -> String? Never! {
-    if value == .Text(text) -> return Val(text)
+lsp_text_value: fn(value: Dyn) -> String? {
+    if value == .Text(text) { return Val(text.copy()) }
     None
 }
 
 // The commands `workspace/executeCommand` runs: `jet.impact`, `jet.reasoning`,
-// and `jet.budgetReports`.
+// `jet.budgetReports`, `jet.callableSummary`, `jet.signatureChangePreview`,
+// and `jet.refactorReceipt`.
 lsp_execute_command_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
     command: lsp_text_member(params ?? Dyn.Null, "command") ?? return lsp_error_response(id, -32602, "executeCommand names no command")
-    if command == "jet.reasoning" -> return lsp_reasoning_response(server, params, id)
-    if command == "jet.budgetReports" -> return lsp_budget_reports_response(params, id)
-    if command != "jet.impact" {
-        return lsp_error_response(id, -32602, "unknown command: {command}")
+    if command == {
+        "jet.impact" -> lsp_impact_response(server, params, id)
+        "jet.reasoning" -> lsp_reasoning_response(server, params, id)
+        "jet.budgetReports" -> lsp_budget_reports_response(params, id)
+        "jet.callableSummary" -> lsp_callable_summary_response(server, params, id)
+        "jet.signatureChangePreview" -> lsp_signature_change_preview_response(server, params, id)
+        "jet.refactorReceipt" -> lsp_refactor_receipt_response(server, params, id)
+        else -> lsp_error_response(id, -32602, "unknown command: {command}")
     }
-    lsp_impact_response(server, params, id)
 }
 
 // `jet.impact` with arguments [uri, symbol, depth?] answers the impact
@@ -89,25 +100,25 @@ lsp_impact_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
             return lsp_error_response(id, -32602, LSP_IMPACT_USAGE)
         }
     }
-    if arguments.len() < 2 -> return lsp_error_response(id, -32602, LSP_IMPACT_USAGE)
+    if arguments.len() < 2 { return lsp_error_response(id, -32602, LSP_IMPACT_USAGE) }
     uri: lsp_text_value(arguments[0]) ?? return lsp_error_response(id, -32602, LSP_IMPACT_USAGE)
     symbol: lsp_text_value(arguments[1]) ?? return lsp_error_response(id, -32602, LSP_IMPACT_USAGE)
     ^depth: LSP_IMPACT_DEPTH
     if arguments.len() > 2 {
         depth = foundation_json_integer(arguments[2]) ?? return lsp_error_response(id, -32602, LSP_IMPACT_USAGE)
     }
-    if depth < 1 -> depth = 1
-    if depth > LSP_IMPACT_MAX_DEPTH -> depth = LSP_IMPACT_MAX_DEPTH
+    if depth < 1 { depth = 1 }
+    if depth > LSP_IMPACT_MAX_DEPTH { depth = LSP_IMPACT_MAX_DEPTH }
     view: lsp_view_of(server, uri) ?? return lsp_error_response(id, -32602, "{uri} is not open")
     index: view.checked.index ?? return lsp_error_response(id, -32603, "{uri} has no checked index")
     lsp_response(id, ImpactReport.analyze(index, symbol, depth).to_json())
 }
 
 // `jet.reasoning` with arguments [uri, selection?, expanded?] answers the
-// `jet.reasoning/v1` projection of the open document's checked derivations:
-// every record, or only those whose subject is `selection`, each sorted into
-// one lens. A summary (`expanded` false) shows the first
-// LSP_REASONING_SUMMARY_RECORDS and says when it cut the rest.
+// `jet.reasoning/v1` projection of the open document's checked derivations
+// and bounded local obligations (gated on a clean check so invalid edits
+// return `stale` over the last clean check or `unavailable`, never partial
+// recovered state as fresh).
 lsp_reasoning_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
     arguments: if (lsp_param(params, "arguments") ?? return lsp_error_response(id, -32602, LSP_REASONING_USAGE)) == {
         .Array(rows) -> rows
@@ -115,32 +126,40 @@ lsp_reasoning_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
             return lsp_error_response(id, -32602, LSP_REASONING_USAGE)
         }
     }
-    if arguments.len() < 1 -> return lsp_error_response(id, -32602, LSP_REASONING_USAGE)
+    if arguments.len() < 1 { return lsp_error_response(id, -32602, LSP_REASONING_USAGE) }
     uri: lsp_text_value(arguments[0]) ?? return lsp_error_response(id, -32602, LSP_REASONING_USAGE)
-    selection: if arguments.len() > 1 -> lsp_text_value(arguments[1]) ?? "" else -> ""
+    selection: if arguments.len() > 1 { lsp_text_value(arguments[1]) ?? "" } else { "" }
     expanded: arguments.len() > 2 && arguments[2] == Dyn.Bool(true)
     view: lsp_view_of(server, uri) ?? return lsp_error_response(id, -32602, "{uri} is not open")
-    index: view.checked.index ?? return lsp_error_response(id, -32603, "{uri} has no checked index")
     ^records: [String]{}
     ^lens_rows: [String:[String]]{}
     ^selected: 0
-    loop record in index.derivations.records {
-        if selection != "" && record.subject != selection -> next
-        selected += 1
-        if !expanded && records.len() == LSP_REASONING_SUMMARY_RECORDS -> next
-        records.push(derivation_record_json(record))
-        lens: lsp_reasoning_lens(record)
-        ^rows: lens_rows.get(lens) ?? [String]{}
-        rows.push(foundation_json_quote(record.id))
-        lens_rows[lens] = rows
+    ^current_obligations: SemLocalObligationsReport?{None}
+    if view.checked.index == .Val(index) {
+        current_obligations = Val(semindex_local_obligations_for_editor(true, Val(index.local_obligations), None, "", ""))
+        loop record in index.derivations.records {
+            if selection != "" && record.subject != selection { skip }
+            selected += 1
+            if !expanded && records.len() == LSP_REASONING_SUMMARY_RECORDS { skip }
+            records.push(derivation_record_json(record))
+            lens: lsp_reasoning_lens(record)
+            ^rows: lens_rows.get(lens) ?? [String]{}
+            rows.push(foundation_json_quote(record.id))
+            lens_rows[lens] = rows
+        }
     }
-    lenses: loop name in lsp_reasoning_lens_names() -> {
+    lenses: [loop name in lsp_reasoning_lens_names() {
         rows: lens_rows.get(name) ?? [String]{}
         "{{\"name\":{foundation_json_quote(name)},\"records\":[{rows.join(",")}]}}"
-    }
-    shown: if selection == "" -> "all" else -> selection
+    }]
+    clean_now: lsp_checked_is_clean(view.checked)
+    last_good: server.clean_local_obligations.get(uri)
+    source_id: view.module_path ?? view.doc.path
+    current_sha256: sha256_hex(view.doc.text)
+    obligations: semindex_local_obligations_for_editor(clean_now, current_obligations, last_good, source_id, current_sha256)
+    shown: if selection == "" { "all" } else { selection }
     limits: "{{\"records\":{selected},\"records_truncated\":{records.len() < selected},\"expanded\":{expanded}}}"
-    lsp_response(id, "{{\"kind\":\"jet.reasoning/v1\",\"source\":{foundation_json_quote(uri)},\"selection\":{foundation_json_quote(shown)},\"records\":[{records.join(",")}],\"lenses\":[{lenses.join(",")}],\"limits\":{limits}}}")
+    lsp_response(id, "{{\"kind\":\"jet.reasoning/v1\",\"source\":{foundation_json_quote(uri)},\"selection\":{foundation_json_quote(shown)},\"records\":[{records.join(",")}],\"lenses\":[{lenses.join(",")}],\"limits\":{limits},\"local_obligations\":{semindex_local_obligations_json(obligations)}}}")
 }
 
 // One reasoning lens and the words in a derivation that place it there.
@@ -149,7 +168,7 @@ LSPReasoningLens: struct {
     needles: [String],
 }
 
-lsp_reasoning_lenses: fn() -> [LSPReasoningLens] Never! {
+lsp_reasoning_lenses: fn() -> [LSPReasoningLens] {
     [LSPReasoningLens]{
         LSPReasoningLens{name: "value", needles: [String]{"value", "observed"}},
         LSPReasoningLens{name: "ownership", needles: [String]{"owner", "ownership", "lifetime", "borrow"}},
@@ -163,20 +182,20 @@ lsp_reasoning_lenses: fn() -> [LSPReasoningLens] Never! {
 }
 
 // Every lens name in display order, `relationships` last.
-lsp_reasoning_lens_names: fn() -> [String] Never! {
+lsp_reasoning_lens_names: fn() -> [String] {
     ^names: [String]{}
-    loop lens in lsp_reasoning_lenses() -> names.push(lens.name)
+    loop lens in lsp_reasoning_lenses() { names.push(lens.name) }
     names.push("relationships")
     names
 }
 
 // The lens of a derivation: the first whose words its subject, claim, rule or
 // producer contains, else `relationships`.
-lsp_reasoning_lens: fn(record: DerivationRecord) -> String Never! {
+lsp_reasoning_lens: fn(record: DerivationRecord) -> String {
     text: "{record.subject} {record.claim} {record.rule} {record.producer}".to_lower()
     loop lens in lsp_reasoning_lenses() {
         loop needle in lens.needles {
-            if text.contains(needle) -> return lens.name
+            if text.contains(needle) { return lens.name }
         }
     }
     "relationships"
@@ -184,41 +203,41 @@ lsp_reasoning_lens: fn(record: DerivationRecord) -> String Never! {
 
 // The nearest enclosing directory holding `package.jet` or `.jet/perf/reports`,
 // else the file's own parent directory.
-lsp_budget_project_root: fn(path: String) -[FS.Read]> String Never! {
-    ^dir: if lsp_command_files.is_dir(path) -> "{path}" else -> lsp_command_files.dirname(path)
-    if dir == "" -> return "."
+lsp_budget_project_root: fn(path: String) -[FS.Read]> String {
+    ^dir: if lsp_command_files.is_dir(path) { "{path}" } else { lsp_command_files.dirname(path) }
+    if dir == "" { return "." }
     first: "{dir}"
     loop {
         if lsp_command_files.is_file(lsp_command_files.join(dir, "package.jet")) || lsp_command_files.is_dir(lsp_command_files.join(dir, ".jet/perf/reports")) {
             return dir
         }
         parent: lsp_command_files.dirname(dir)
-        if parent == "" || parent == dir -> return first
+        if parent == "" || parent == dir { return first }
         dir = parent
     }
 }
 
-lsp_budget_json_text: fn(value: CanonicalJSON, key: String) -> String? Never! {
+lsp_budget_json_text: fn(value: CanonicalJSON, key: String) -> String? {
     if value == .Object(fields) {
         loop field in fields {
             if field.key == key {
-                if field.value == .String(text) -> return Val("{text}")
+                if field.value == .String(text) { return Val("{text}") }
             }
         }
     }
     None
 }
 
-lsp_budget_json_nested_text: fn(value: CanonicalJSON, outer: String, inner: String) -> String? Never! {
+lsp_budget_json_nested_text: fn(value: CanonicalJSON, outer: String, inner: String) -> String? {
     if value == .Object(fields) {
         loop field in fields {
-            if field.key == outer -> return lsp_budget_json_text(field.value, inner)
+            if field.key == outer { return lsp_budget_json_text(field.value, inner) }
         }
     }
     None
 }
 
-lsp_budget_measurement_json: fn(measurement: CanonicalJSON) -> String? Never! {
+lsp_budget_measurement_json: fn(measurement: CanonicalJSON) -> String? {
     budget_id: lsp_budget_json_text(measurement, "budget_id") ?? return None
     enforcement: lsp_budget_json_text(measurement, "enforcement") ?? return None
     evidence: lsp_budget_json_nested_text(measurement, "decision", "evidence") ?? return None
@@ -229,17 +248,17 @@ lsp_budget_measurement_json: fn(measurement: CanonicalJSON) -> String? Never! {
     Val("{{\"budget_id\":{foundation_json_quote(budget_id)},\"source\":{foundation_json_quote(source)},\"metric\":{foundation_json_quote(metric)},\"enforcement\":{foundation_json_quote(enforcement)},\"evidence\":{foundation_json_quote(evidence)},\"outcome\":{foundation_json_quote(outcome)},\"comparison_kind\":{foundation_json_quote(comparison_kind)}}}")
 }
 
-lsp_budget_report_entry_json: fn(report: CanonicalJSON) -> String? Never! {
+lsp_budget_report_entry_json: fn(report: CanonicalJSON) -> String? {
     report_id: lsp_budget_json_text(report, "report_id") ?? return None
     ^evidence_id: ""
     ^measurements: [String]{}
     if report == .Object(fields) {
         loop field in fields {
-            if field.key != "content" -> next
+            if field.key != "content" { skip }
             evidence_id = lsp_budget_json_text(field.value, "evidence_id") ?? return None
             if field.value == .Object(content_fields) {
                 loop content_field in content_fields {
-                    if content_field.key != "measurements" -> next
+                    if content_field.key != "measurements" { skip }
                     if content_field.value == .Array(items) {
                         loop item in items {
                             rendered: lsp_budget_measurement_json(item) ?? return None
@@ -256,48 +275,48 @@ lsp_budget_report_entry_json: fn(report: CanonicalJSON) -> String? Never! {
 // `jet.budgetReports` with arguments [uri] projects the verified canonical
 // reports under `<root>/.jet/perf/reports` strictly read-only without
 // measuring or writing any file.
-lsp_budget_reports_response: fn(params: Dyn?, id: Dyn) -[FS.Read]> String Never! {
+lsp_budget_reports_response: fn(params: Dyn?, id: Dyn) -[FS.Read]> String {
     arguments: if (lsp_param(params, "arguments") ?? return lsp_error_response(id, -32602, LSP_BUDGET_REPORTS_USAGE)) == {
         .Array(rows) -> rows
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> {
             return lsp_error_response(id, -32602, LSP_BUDGET_REPORTS_USAGE)
         }
     }
-    if arguments.len() < 1 -> return lsp_error_response(id, -32602, LSP_BUDGET_REPORTS_USAGE)
+    if arguments.len() < 1 { return lsp_error_response(id, -32602, LSP_BUDGET_REPORTS_USAGE) }
     uri: lsp_text_value(arguments[0]) ?? return lsp_error_response(id, -32602, LSP_BUDGET_REPORTS_USAGE)
     root: lsp_budget_project_root(lsp_uri_to_path(uri))
     reports_dir: lsp_command_files.join(root, ".jet/perf/reports")
     ^reports: [String]{}
     ^rejected: [String]{}
     if lsp_command_files.is_dir(reports_dir) {
-        ^entries: lsp_command_files.list_dir(reports_dir) ?? [DirEntry]{}
+        ^entries: lsp_command_files.list_dir(reports_dir) !! [DirEntry]{}
         entries.sort_by(fn(left: DirEntry, right: DirEntry) { left.name <=> right.name })
         loop entry in entries {
-            if !entry.name.ends_with(".json") -> next
+            if !entry.name.ends_with(".json") { skip }
             full_path: lsp_command_files.join(reports_dir, entry.name)
-            stat: lsp_command_files.stat(full_path) ?? {
+            stat: lsp_command_files.stat(full_path) !! {
                 rejected.push(foundation_json_quote("{entry.name}: unreadable"))
-                next
+                skip
             }
             if stat.is_symlink || !stat.is_file {
                 rejected.push(foundation_json_quote("{entry.name}: not a regular no-follow report"))
-                next
+                skip
             }
             if stat.size > LSP_BUDGET_REPORT_LIMIT {
                 rejected.push(foundation_json_quote("{entry.name}: report exceeds 16 MiB projection limit"))
-                next
+                skip
             }
-            bytes: lsp_command_files.read_bytes(full_path) ?? {
+            bytes: lsp_command_files.read_bytes(full_path) !! {
                 rejected.push(foundation_json_quote("{entry.name}: unreadable"))
-                next
+                skip
             }
-            verified: perf_verify_budget_report(bytes) ?? {
+            verified: perf_verify_budget_report(bytes) !! {
                 rejected.push(foundation_json_quote("{entry.name}: {err.message}"))
-                next
+                skip
             }
             projected: lsp_budget_report_entry_json(verified) ?? {
                 rejected.push(foundation_json_quote("{entry.name}: report projection fields are invalid"))
-                next
+                skip
             }
             reports.push(projected)
         }

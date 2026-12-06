@@ -5,9 +5,10 @@ use {
     jet_driver.[JetDriverAuthorizedSourceSnapshot, JetDriverCompileResult, JetDriverSourceDocument, JetDriverVerbOutput, JetDriverCompileMode, jet_driver_present_diagnostics, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR]
     jet_foundation.[CORE_BOOTSTRAP_STEPS, CORE_MODULE_DECLARATIONS, CORE_ROOT_TYPES, CORE_SOURCE_OWNED_ROWS, CoreModuleTypeExport, StructureFact, StructureFactKind, NameFacts, GateLedger, GateEntry, GateKind, Span, Diagnostic, RegistrationFactRow, REGISTRATION_TABLE, diagnostic_render_all, name_ledger_from_facts]
     jet_sema.[sema_gate_append_structure]
+    cli_files: core.files
 }
 
-jet_cli_structure_kind: fn(kind: StructureFactKind) -> String Never! {
+jet_cli_structure_kind: fn(kind: StructureFactKind) -> String {
     if kind == {
         .Liveness -> "liveness"
         .Lifecycle -> "lifecycle"
@@ -16,7 +17,7 @@ jet_cli_structure_kind: fn(kind: StructureFactKind) -> String Never! {
 }
 
 // The registration row that names a structure fact kind.
-jet_cli_structure_registry: fn(kind: StructureFactKind) -> String Never! {
+jet_cli_structure_registry: fn(kind: StructureFactKind) -> String {
     leaf: if kind == {
         .Liveness -> "Liveness"
         .Lifecycle -> "Lifecycle"
@@ -26,36 +27,32 @@ jet_cli_structure_registry: fn(kind: StructureFactKind) -> String Never! {
 }
 
 // The `Structure.*` fact rows of the registration table, in table order.
-jet_cli_structure_rows: fn() -> [RegistrationFactRow] Never! {
-    loop row in REGISTRATION_TABLE.facts if row.name.starts_with("Structure.") -> row
+jet_cli_structure_rows: fn() -> [RegistrationFactRow] {
+    [loop row in REGISTRATION_TABLE.facts if row.name.starts_with("Structure.") { row }]
 }
 
-jet_cli_structure_span: fn(span: Span) -> JetCLIStatusValue Never! {
+jet_cli_structure_span: fn(span: Span) -> JetCLIStatusValue {
     jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("start", jet_cli_status_int(span.start)), jet_cli_status_field("end", jet_cli_status_int(span.end))})
 }
 
-jet_cli_structure_facts: fn(result: JetDriverCompileResult) -> [StructureFact] Never! {
-    loop doc in result.doc_modules {
-        storage: doc.name_ledger ?? next
-        permit: storage.guard_read()
-        // copy: the structure facts stay in the shared name ledger (owner: its storage cell, read
-        // through a guard view) and the caller gets its own list.
-        return permit.value.facts.structure_facts.copy()
+jet_cli_structure_facts: fn(result: JetDriverCompileResult) -> [StructureFact] {
+    if result.doc_name_ledger == .Val(ledger) {
+        return ledger.facts.structure_facts.copy()
     }
-    result.structure_facts
+    result.structure_facts.copy()
 }
 
 // The `structure` field of the `inspect.structure` envelope: the registry
 // rows, the facts and the structure gates.
-jet_cli_structure_value: fn(facts: [StructureFact], gates: [GateEntry]) -> JetCLIStatusValue Never! {
-    rows: loop row in jet_cli_structure_rows() -> jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text(row.name)), jet_cli_status_field("safe_direction", jet_cli_status_text(row.safe_direction)), jet_cli_status_field("gates", jet_cli_status_texts(row.gates))})
-    fact_rows: loop fact in facts -> jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("kind", jet_cli_status_text(jet_cli_structure_kind(fact.kind))), jet_cli_status_field("registry", jet_cli_status_text(jet_cli_structure_registry(fact.kind))), jet_cli_status_field("subject", jet_cli_status_text(fact.subject)), jet_cli_status_field("source", jet_cli_status_text(fact.source)), jet_cli_status_field("span", jet_cli_structure_span(fact.span)), jet_cli_status_field("status", jet_cli_status_text(fact.status)), jet_cli_status_field("detail", jet_cli_status_text(fact.detail)), jet_cli_status_field("gate", jet_cli_status_optional_text(fact.gate))})
-    gate_rows: loop entry in gates -> jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("kind", jet_cli_status_text("structure")), jet_cli_status_field("scope", jet_cli_status_text(entry.scope)), jet_cli_status_field("source", jet_cli_status_text(entry.source)), jet_cli_status_field("span", jet_cli_structure_span(entry.span ?? Span{start: 0, end: 0})), jet_cli_status_field("subject", jet_cli_status_text(entry.subject)), jet_cli_status_field("reason", jet_cli_status_optional_text(entry.reason)), jet_cli_status_field("status", jet_cli_status_optional_text(entry.status)), jet_cli_status_field("detail", jet_cli_status_text(entry.detail)), jet_cli_status_field("provenance", jet_cli_status_texts(entry.provenance))})
+jet_cli_structure_value: fn(facts: [StructureFact], gates: [GateEntry]) -> JetCLIStatusValue {
+    rows: [loop row in jet_cli_structure_rows() { jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text(row.name)), jet_cli_status_field("safe_direction", jet_cli_status_text(row.safe_direction)), jet_cli_status_field("gates", jet_cli_status_texts(row.gates))}) }]
+    fact_rows: [loop fact in facts { jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("kind", jet_cli_status_text(jet_cli_structure_kind(fact.kind))), jet_cli_status_field("registry", jet_cli_status_text(jet_cli_structure_registry(fact.kind))), jet_cli_status_field("subject", jet_cli_status_text(fact.subject)), jet_cli_status_field("source", jet_cli_status_text(fact.source)), jet_cli_status_field("span", jet_cli_structure_span(fact.span)), jet_cli_status_field("status", jet_cli_status_text(fact.status)), jet_cli_status_field("detail", jet_cli_status_text(fact.detail)), jet_cli_status_field("gate", jet_cli_status_optional_text(fact.gate))}) }]
+    gate_rows: [loop entry in gates { jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("kind", jet_cli_status_text("structure")), jet_cli_status_field("scope", jet_cli_status_text(entry.scope)), jet_cli_status_field("source", jet_cli_status_text(entry.source)), jet_cli_status_field("span", jet_cli_structure_span(entry.span ?? Span{start: 0, end: 0})), jet_cli_status_field("subject", jet_cli_status_text(entry.subject)), jet_cli_status_field("reason", jet_cli_status_optional_text(entry.reason)), jet_cli_status_field("status", jet_cli_status_optional_text(entry.status)), jet_cli_status_field("detail", jet_cli_status_text(entry.detail)), jet_cli_status_field("provenance", jet_cli_status_texts(entry.provenance))}) }]
     jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("rows", jet_cli_status_array(rows)), jet_cli_status_field("facts", jet_cli_status_array(fact_rows)), jet_cli_status_field("gates", jet_cli_status_array(gate_rows))})
 }
 
-jet_cli_structure_report: fn(facts: [StructureFact], ledger: GateLedger, json: Bool) -> String Never! {
-    gates: loop entry in ledger.rows if entry.kind == GateKind.Structure -> entry
+jet_cli_structure_report: fn(facts: [StructureFact], ledger: GateLedger, json: Bool) -> String {
+    gates: [loop entry in ledger.rows if entry.kind == GateKind.Structure { entry.copy() }]
     if json {
         return "{jet_cli_status_render("inspect.structure", true, [JetCLIStatusField]{jet_cli_status_field("structure", jet_cli_structure_value(facts, gates))})}\n"
     }
@@ -64,21 +61,21 @@ jet_cli_structure_report: fn(facts: [StructureFact], ledger: GateLedger, json: B
         output = "{output}  {row.name}  safe={row.safe_direction}  gates={row.gates.join(", ")}\n"
     }
     output = "{output}Facts: {facts.len()}\n"
-    if facts.len() == 0 -> output = "{output}  (none in this program)\n"
+    if facts.len() == 0 { output = "{output}  (none in this program)\n" }
     loop fact in facts {
         output = "{output}  {jet_cli_structure_kind(fact.kind)}  {fact.source}:{fact.span.start}..{fact.span.end}  {fact.subject}  {fact.status} — {fact.detail}\n"
     }
     output = "{output}Gates: {gates.len()}\n"
-    if gates.len() == 0 -> output = "{output}  (none in this program)\n"
+    if gates.len() == 0 { output = "{output}  (none in this program)\n" }
     loop entry in gates {
         span: entry.span ?? Span{start: 0, end: 0}
         output = "{output}  {entry.scope}  {entry.source}:{span.start}..{span.end}  {entry.subject}  {entry.reason ?? "unknown"} — {entry.detail}\n"
-        loop provenance in entry.provenance -> output = "{output}    Provenance {provenance}\n"
+        loop provenance in entry.provenance { output = "{output}    Provenance {provenance}\n" }
     }
     output
 }
 
-jet_cli_structure_core_type: fn(entry: CoreModuleTypeExport) -> JetCLIStatusValue Never! {
+jet_cli_structure_core_type: fn(entry: CoreModuleTypeExport) -> JetCLIStatusValue {
     kind: if entry.kind == {
         .Plain -> "plain"
         .CryptoNominal -> "crypto_nominal"
@@ -97,25 +94,29 @@ jet_cli_structure_core_type: fn(entry: CoreModuleTypeExport) -> JetCLIStatusValu
 }
 
 // `jet inspect structure --core`: Core.rows's bootstrap steps, root types and
-// modules (each with its Core.rows line), and the Core sources the compiler
-// loads; `--json` is the machine view Tools/Agent/CoreSurfaceLedger.jet reads.
-jet_cli_structure_core: fn(json: Bool) -> JetDriverVerbOutput Never! {
+// modules (each with its Core.rows line), the Core sources the compiler
+// loads, and the versioned Core package a compile here builds against
+// (jet_cli_selected_core): its version, bundle and digest; `--json` is the
+// machine view Tools/Agent/CoreSurfaceLedger.jet reads.
+jet_cli_structure_core: fn(json: Bool) -> JetDriverVerbOutput {
+    selected: jet_cli_selected_core(cli_files.cwd() !! ".")
     if json {
-        bootstrap: loop step in CORE_BOOTSTRAP_STEPS -> jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text(step.name)), jet_cli_status_field("dependencies", jet_cli_status_texts(step.dependencies))})
-        modules: loop core_module in CORE_MODULE_DECLARATIONS -> jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("module", jet_cli_status_text(core_module.module_name)), jet_cli_status_field("source_line", jet_cli_status_int(core_module.line)), jet_cli_status_field("members", jet_cli_status_texts(core_module.members)), jet_cli_status_field("type_exports", jet_cli_status_array(loop entry in core_module.type_exports -> jet_cli_structure_core_type(entry))), jet_cli_status_field("dependencies", jet_cli_status_texts(core_module.dependencies))})
-        sources: loop row in CORE_SOURCE_OWNED_ROWS -> jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("path", jet_cli_status_text(row.path)), jet_cli_status_field("module", jet_cli_status_text(row.module_name)), jet_cli_status_field("owner", jet_cli_status_text(row.owner)), jet_cli_status_field("runtime", jet_cli_status_bool(row.runtime))})
+        bootstrap: [loop step in CORE_BOOTSTRAP_STEPS { jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text(step.name)), jet_cli_status_field("dependencies", jet_cli_status_texts(step.dependencies))}) }]
+        modules: [loop core_module in CORE_MODULE_DECLARATIONS { jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("module", jet_cli_status_text(core_module.module_name)), jet_cli_status_field("source_line", jet_cli_status_int(core_module.line)), jet_cli_status_field("members", jet_cli_status_texts(core_module.members)), jet_cli_status_field("type_exports", jet_cli_status_array([loop entry in core_module.type_exports { jet_cli_structure_core_type(entry) }])), jet_cli_status_field("dependencies", jet_cli_status_texts(core_module.dependencies))}) }]
+        sources: [loop row in CORE_SOURCE_OWNED_ROWS { jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("path", jet_cli_status_text(row.path)), jet_cli_status_field("module", jet_cli_status_text(row.module_name)), jet_cli_status_field("owner", jet_cli_status_text(row.owner)), jet_cli_status_field("runtime", jet_cli_status_bool(row.runtime))}) }]
         calls: [JetCLIStatusValue]{}
-        core: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("bootstrap", jet_cli_status_array(bootstrap)), jet_cli_status_field("root_types", jet_cli_status_texts(CORE_ROOT_TYPES)), jet_cli_status_field("modules", jet_cli_status_array(modules)), jet_cli_status_field("sources", jet_cli_status_array(sources)), jet_cli_status_field("calls", jet_cli_status_array(calls))})
+        core_package: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text("core")), jet_cli_status_field("version", jet_cli_status_text(selected.version)), jet_cli_status_field("bundle", jet_cli_status_text(selected.bundle)), jet_cli_status_field("digest", jet_cli_status_text(selected.digest))})
+        core: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("package", core_package), jet_cli_status_field("bootstrap", jet_cli_status_array(bootstrap)), jet_cli_status_field("root_types", jet_cli_status_texts(CORE_ROOT_TYPES)), jet_cli_status_field("modules", jet_cli_status_array(modules)), jet_cli_status_field("sources", jet_cli_status_array(sources)), jet_cli_status_field("calls", jet_cli_status_array(calls))})
         return JetDriverVerbOutput{stdout: "{jet_cli_status_render("inspect.structure", true, [JetCLIStatusField]{jet_cli_status_field("core", core)})}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
     ^output: "Core\nBootstrap:\n"
     loop (index, step) in CORE_BOOTSTRAP_STEPS {
-        output = "{output}  {index + 1}. {step.name}  depends_on [{if step.dependencies.len() == 0 -> "none" else -> step.dependencies.join(", ")}]\n"
+        output = "{output}  {index + 1}. {step.name}  depends_on [{if step.dependencies.len() == 0 { "none" } else { step.dependencies.join(", ") }}]\n"
     }
     output = "{output}Root types: {CORE_ROOT_TYPES.join(", ")}\nModules: {CORE_MODULE_DECLARATIONS.len()}\n"
     loop core_module in CORE_MODULE_DECLARATIONS {
-        output = "{output}  Module {core_module.module_name}  depends_on [{if core_module.dependencies.len() == 0 -> "none" else -> core_module.dependencies.join(", ")}]\n    Members: {core_module.members.join(", ")}\n"
-        if core_module.type_exports.len() == 0 -> output = "{output}    Types: (none)\n" else {
+        output = "{output}  Module {core_module.module_name}  depends_on [{if core_module.dependencies.len() == 0 { "none" } else { core_module.dependencies.join(", ") }}]\n    Members: {core_module.members.join(", ")}\n"
+        if core_module.type_exports.len() == 0 { output = "{output}    Types: (none)\n" } else {
             output = "{output}    Types:\n"
             loop entry in core_module.type_exports {
                 kind: if entry.kind == {
@@ -128,12 +129,13 @@ jet_cli_structure_core: fn(json: Bool) -> JetDriverVerbOutput Never! {
             }
         }
     }
+    output = "{output}Package: core {selected.version} ({selected.bundle}, {selected.digest})\n"
     JetDriverVerbOutput{stdout: output, stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 
 // Compilation and ledger failures use inspect.structure, with no human summary.
 // A checked result ends the process behind `notice` (jet_cli_finish).
-jet_cli_structure_host: fn(file: String, color: Bool, json: Bool, threads: Int?, notice: String) -> JetDriverVerbOutput {
+jet_cli_structure_host: fn(file: String, color: Bool, json: Bool, threads: Int?, notice: String) -> JetDriverVerbOutput Err! {
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     prepared: jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{}, color, threads, JetDriverCompileMode.Doc)
     compiled: if prepared.move() == {
@@ -141,7 +143,7 @@ jet_cli_structure_host: fn(file: String, color: Bool, json: Bool, threads: Int?,
         .Prepared(request, snapshot) -> {
             ^gated: request.move()
             gated.capture_gate_ledger = true
-            jet_cli_compile_prepared(JetCLIPrepared.Prepared{request: gated.move(), snapshot: snapshot.move()}, None, None)
+            jet_cli_compile_prepared(JetCLIPrepared.Prepared{request: gated.move(), snapshot: snapshot.move()}, None)!
         }
     }
     if compiled == {
@@ -158,17 +160,13 @@ jet_cli_structure_result: fn(file: String, color: Bool, json: Bool, result: JetD
     errors: jet_cli_errors(diagnostics)
     facts: jet_cli_structure_facts(result)
     ^ledger: GateLedger{}
-    if jet_cli_gate_ledger(result) == .Val(storage) {
-        permit: storage.guard_read()
-        // copy: the compile result's shared gate ledger (owner: its storage cell, still
-        // read by the result) seeds this verb's ledger (owner: `ledger`, rebuilt below on
-        // errors); the read guard only lends a view, so there is no value to move.
-        ledger = permit.value.copy()
+    if jet_cli_gate_ledger(result) == .Val(found) {
+        ledger = found
     }
     if errors.len() > 0 {
         ledger = GateLedger{}
-        names: name_ledger_from_facts(NameFacts{modules: [], declarations: [], aliases: [], references: [], structure_facts: facts})
-        sema_gate_append_structure(ledger, names)
+        names: name_ledger_from_facts(NameFacts{modules: [], declarations: [], aliases: [], references: [], structure_facts: facts.copy()})
+        sema_gate_append_structure(^ledger, names)
         // Published structure facts survive a frontend failure: the text
         // report prints ahead of the diagnostics, and the one JSON failure
         // envelope carries them in its `structure` field.
@@ -176,21 +174,21 @@ jet_cli_structure_result: fn(file: String, color: Bool, json: Bool, result: JetD
             source: jet_cli_inspection_source(result, snapshot, file)
             ^fields: [JetCLIStatusField]{}
             if facts.len() > 0 {
-                gates: loop entry in ledger.rows if entry.kind == GateKind.Structure -> entry
+                gates: [loop entry in ledger.rows if entry.kind == GateKind.Structure { entry }]
                 fields.push(jet_cli_status_field("structure", jet_cli_structure_value(facts, gates)))
             }
             return JetDriverVerbOutput{stdout: jet_cli_status_render_with_reports("inspect.structure", false, jet_cli_reports_json(jet_cli_report_base(file), file, source, diagnostics), fields), stderr: "", exit_code: JET_DRIVER_EXIT_USER_ERROR}
         }
-        stdout: if facts.len() > 0 -> jet_cli_structure_report(facts, ledger, false) else -> ""
+        stdout: if facts.len() > 0 { jet_cli_structure_report(facts, ledger, false) } else { "" }
         ^stderr: ""
         loop error in diagnostics {
-            origin: if error.origin == .Val(value) -> value.display else -> file
-            source: if error.origin == .Val(value) -> value.source else -> jet_cli_inspection_source(result, snapshot, origin)
+            origin: if error.origin == .Val(value) { value.display } else { file.copy() }
+            source: if error.origin == .Val(value) { value.source } else { jet_cli_inspection_source(result, snapshot, origin) }
             stderr = "{stderr}{diagnostic_render_all(origin, source, [Diagnostic]{error}, color)}"
         }
         return JetDriverVerbOutput{stdout: stdout, stderr: stderr, exit_code: JET_DRIVER_EXIT_USER_ERROR}
     }
-    if result.internal_problem == .Val(problem) -> return jet_cli_ice(problem)
+    if result.internal_problem == .Val(problem) { return jet_cli_ice(problem) }
     if ledger.diagnostic_rows.len() > 0 {
         ^reports: [String]{}
         ^stderr: ""
@@ -207,7 +205,7 @@ jet_cli_structure_result: fn(file: String, color: Bool, json: Bool, result: JetD
                 }
             }
         }
-        return JetDriverVerbOutput{stdout: if json -> jet_cli_status_render_with_reports("inspect.structure", false, reports, [JetCLIStatusField]{}) else -> "", stderr: stderr, exit_code: JET_DRIVER_EXIT_USER_ERROR}
+        return JetDriverVerbOutput{stdout: if json { jet_cli_status_render_with_reports("inspect.structure", false, reports, [JetCLIStatusField]{}) } else { "" }, stderr: stderr, exit_code: JET_DRIVER_EXIT_USER_ERROR}
     }
     JetDriverVerbOutput{stdout: jet_cli_structure_report(facts, ledger, json), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }

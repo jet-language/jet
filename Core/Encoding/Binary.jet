@@ -27,76 +27,165 @@ BinaryError: enum {
     Format,
     Values,
     Buffer,
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .Range -> "Binary value out of range."
+                .Format -> "Invalid binary format specification."
+                .Values -> "Binary value count mismatch."
+                .Buffer -> "Binary buffer size mismatch."
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .Range -> "binary encoding error: value out of range"
+                .Format -> "binary encoding error: invalid format string"
+                .Values -> "binary encoding error: values count mismatch"
+                .Buffer -> "binary encoding error: buffer length mismatch"
+            }
+        }
+    }
 }
 
-u8_int: fn(b: U8) -> Int Never! { Int{b} }
+priv u8_int: fn(b: U8) -> Int { Int{b} }
 
+/// `n` as one unsigned byte; outside 0 through 255 is `BinaryError.Range`.
+///
+/// ```jet
+/// (pack_u8(200) !! [U8]{}) == [U8]{200} // => true
+/// pack_u8(256) == .Err(.Range) // => true
+/// shown: fn(err: BinaryError) -> String { "{err.display()} / {err.debug()}" }
+/// shown(BinaryError.Range) // => Binary value out of range. / binary encoding error: value out of range
+/// ```
 pack_u8: fn(n: Int) -> [U8] BinaryError! {
-    if n < 0 || n > 255 -> return Err(BinaryError.Range)
+    if n < 0 || n > 255 { return Err(BinaryError.Range) }
     [U8]{U8{n}}
 }
 
+/// `n` as one two's-complement byte; outside -128 through 127 is
+/// `BinaryError.Range`.
+///
+/// ```jet
+/// (pack_i8(-1) !! [U8]{}) == [U8]{255} // => true
+/// pack_i8(128) == .Err(.Range) // => true
+/// ```
 pack_i8: fn(n: Int) -> [U8] BinaryError! {
-    if n < -128 || n > 127 -> return Err(BinaryError.Range)
-    pack_u8((n) & 255)
+    if n < -128 || n > 127 { return Err(BinaryError.Range) }
+    pack_u8((n) & 255)!
 }
 
+/// `n` as 2 little-endian bytes.
+///
+/// ```jet
+/// (pack_u16le(258) !! [U8]{}) == [U8]{2, 1} // => true
+/// ```
 pack_u16le: fn(n: Int) -> [U8] BinaryError! {
-    if n < 0 || n > 65535 -> return Err(BinaryError.Range)
+    if n < 0 || n > 65535 { return Err(BinaryError.Range) }
     [U8]{wrapping(U8{n}), wrapping(U8{n >> 8})}
 }
 
+/// `n` as 2 big-endian bytes.
+///
+/// ```jet
+/// (pack_u16be(258) !! [U8]{}) == [U8]{1, 2} // => true
+/// ```
 pack_u16be: fn(n: Int) -> [U8] BinaryError! {
-    if n < 0 || n > 65535 -> return Err(BinaryError.Range)
+    if n < 0 || n > 65535 { return Err(BinaryError.Range) }
     [U8]{wrapping(U8{n >> 8}), wrapping(U8{n})}
 }
 
+/// `n` as 4 little-endian bytes.
+///
+/// ```jet
+/// (pack_u32le(16909060) !! [U8]{}) == [U8]{4, 3, 2, 1} // => true
+/// ```
 pack_u32le: fn(n: Int) -> [U8] BinaryError! {
-    if n < 0 || n > 4294967295 -> return Err(BinaryError.Range)
+    if n < 0 || n > 4294967295 { return Err(BinaryError.Range) }
     [U8]{wrapping(U8{n}), wrapping(U8{n >> 8}), wrapping(U8{n >> 16}), wrapping(U8{n >> 24})}
 }
 
+/// `n` as 4 big-endian bytes.
+///
+/// ```jet
+/// (pack_u32be(16909060) !! [U8]{}) == [U8]{1, 2, 3, 4} // => true
+/// ```
 pack_u32be: fn(n: Int) -> [U8] BinaryError! {
-    if n < 0 || n > 4294967295 -> return Err(BinaryError.Range)
+    if n < 0 || n > 4294967295 { return Err(BinaryError.Range) }
     [U8]{wrapping(U8{n >> 24}), wrapping(U8{n >> 16}), wrapping(U8{n >> 8}), wrapping(U8{n})}
 }
 
+/// `n` as 8 little-endian bytes.
+///
+/// ```jet
+/// (pack_u64le(258) !! [U8]{}) == [U8]{2, 1, 0, 0, 0, 0, 0, 0} // => true
+/// ```
 pack_u64le: fn(n: Int) -> [U8] BinaryError! {
-    if n < 0 || n > 18446744073709551615 -> return Err(BinaryError.Range)
+    if n < 0 || n > 18446744073709551615 { return Err(BinaryError.Range) }
     ^out: [U8]{}
-    loop k in 0..<8 -> out.push(wrapping(U8{n >> (k * 8)}))
+    loop k in 0..<8 { out.push(wrapping(U8{n >> (k * 8)})) }
     out
 }
 
+/// `n` as 8 big-endian bytes.
+///
+/// ```jet
+/// (pack_u64be(258) !! [U8]{}) == [U8]{0, 0, 0, 0, 0, 0, 1, 2} // => true
+/// ```
 pack_u64be: fn(n: Int) -> [U8] BinaryError! {
-    if n < 0 || n > 18446744073709551615 -> return Err(BinaryError.Range)
+    if n < 0 || n > 18446744073709551615 { return Err(BinaryError.Range) }
     ^out: [U8]{}
-    loop k in 0..<8 -> out.push(wrapping(U8{n >> ((7 - k) * 8)}))
+    loop k in 0..<8 { out.push(wrapping(U8{n >> ((7 - k) * 8)})) }
     out
 }
 
-unpack_u8: fn(data: [U8], offset: Int) -> Int? Never! {
-    if offset < 0 || offset >= data.len() -> return None
+/// The byte at `offset`, or None past the end.
+///
+/// ```jet
+/// unpack_u8([U8]{7, 9}, 1) == Val(9) // => true
+/// unpack_u8([U8]{7}, 1) == None // => true
+/// ```
+unpack_u8: fn(data: [U8], offset: Int) -> Int? {
+    if offset < 0 || offset >= data.len() { return None }
     n: u8_int(data[offset])
     Val(n)
 }
 
-unpack_u16le: fn(data: [U8], offset: Int) -> Int? Never! {
-    if offset < 0 || offset + 1 >= data.len() -> return None
+/// The little-endian 16-bit value at `offset`, or None past the end.
+///
+/// ```jet
+/// unpack_u16le([U8]{2, 1}, 0) == Val(258) // => true
+/// ```
+unpack_u16le: fn(data: [U8], offset: Int) -> Int? {
+    if offset < 0 || offset + 1 >= data.len() { return None }
     a: u8_int(data[offset])
     b: u8_int(data[offset + 1])
     Val((a) | (b << 8))
 }
 
-unpack_u16be: fn(data: [U8], offset: Int) -> Int? Never! {
-    if offset < 0 || offset + 1 >= data.len() -> return None
+/// The big-endian 16-bit value at `offset`, or None past the end.
+///
+/// ```jet
+/// unpack_u16be([U8]{1, 2}, 0) == Val(258) // => true
+/// unpack_u16be([U8]{1}, 0) == None // => true
+/// ```
+unpack_u16be: fn(data: [U8], offset: Int) -> Int? {
+    if offset < 0 || offset + 1 >= data.len() { return None }
     a: u8_int(data[offset])
     b: u8_int(data[offset + 1])
     Val(((a << 8)) | b)
 }
 
-unpack_u32le: fn(data: [U8], offset: Int) -> Int? Never! {
-    if offset < 0 || offset + 3 >= data.len() -> return None
+/// The little-endian 32-bit value at `offset`, or None past the end.
+///
+/// ```jet
+/// unpack_u32le([U8]{4, 3, 2, 1}, 0) == Val(16909060) // => true
+/// ```
+unpack_u32le: fn(data: [U8], offset: Int) -> Int? {
+    if offset < 0 || offset + 3 >= data.len() { return None }
     ^n: 0
     ^k: 0
     loop k < 4 {
@@ -107,8 +196,13 @@ unpack_u32le: fn(data: [U8], offset: Int) -> Int? Never! {
     Val(n)
 }
 
-unpack_u32be: fn(data: [U8], offset: Int) -> Int? Never! {
-    if offset < 0 || offset + 3 >= data.len() -> return None
+/// The big-endian 32-bit value at `offset`, or None past the end.
+///
+/// ```jet
+/// unpack_u32be([U8]{0, 1, 2, 3, 4}, 1) == Val(16909060) // => true
+/// ```
+unpack_u32be: fn(data: [U8], offset: Int) -> Int? {
+    if offset < 0 || offset + 3 >= data.len() { return None }
     ^n: 0
     ^k: 0
     loop k < 4 {
@@ -119,23 +213,40 @@ unpack_u32be: fn(data: [U8], offset: Int) -> Int? Never! {
     Val(n)
 }
 
-unpack_u64le: fn(data: [U8], offset: Int) -> Int? Never! {
+/// The little-endian 64-bit value at `offset`, or None past the end.
+///
+/// ```jet
+/// unpack_u64le([U8]{2, 1, 0, 0, 0, 0, 0, 0}, 0) == Val(258) // => true
+/// ```
+unpack_u64le: fn(data: [U8], offset: Int) -> Int? {
     lo: unpack_u32le(data, offset) ?? return None
     hi: unpack_u32le(data, offset + 4) ?? return None
     Val((lo) | (hi << 32))
 }
 
-unpack_u64be: fn(data: [U8], offset: Int) -> Int? Never! {
+/// The big-endian 64-bit value at `offset`, or None past the end.
+///
+/// ```jet
+/// unpack_u64be([U8]{0, 0, 0, 0, 0, 0, 1, 2}, 0) == Val(258) // => true
+/// ```
+unpack_u64be: fn(data: [U8], offset: Int) -> Int? {
     hi: unpack_u32be(data, offset) ?? return None
     lo: unpack_u32be(data, offset + 4) ?? return None
     Val((lo) | (hi << 32))
 }
 
-sign_extend: fn(n: Int, bits: Int) -> Int Never! {
-    sign: 1 << (bits - 1)
-    mask: (1 << bits) - 1
-    ^v: (n) & mask
-    if ((v) & sign) != 0 -> return v - (1 << bits)
+/// Sign-extends the low `bits` bits of `n` (1..64) to a signed `Int`.
+///
+/// ```jet
+/// sign_extend(255, 8) // => -1
+/// sign_extend(127, 8) // => 127
+/// ```
+sign_extend: fn(n: Int, bits: Int(1..64)) -> Int {
+    bit_width: Int{bits}
+    sign: 1 << (bit_width - 1)
+    mask: (1 << bit_width) - 1
+    v: (n) & mask
+    if ((v) & sign) != 0 { return v - (1 << bit_width) }
     v
 }
 
@@ -144,64 +255,103 @@ sign_extend: fn(n: Int, bits: Int) -> Int Never! {
 /// between little and big endian. A width other than 2, 4 or 8 is
 /// `BinaryError.Range`; a length that is not a multiple of `width` is
 /// `BinaryError.Buffer`, where `swab` would leave the last byte unspecified.
-byteswap: fn(data: [U8], width: Int) -> [U8] BinaryError! {
-    if width != 2 && width != 4 && width != 8 -> return Err(BinaryError.Range)
-    if data.len() %% width != 0 -> return Err(BinaryError.Buffer)
+///
+/// ```jet
+/// (byteswap([U8]{1, 2, 3, 4}, 2) !! [U8]{}) == [U8]{2, 1, 4, 3} // => true
+/// (byteswap([U8]{1, 2, 3, 4}, 4) !! [U8]{}) == [U8]{4, 3, 2, 1} // => true
+/// byteswap([U8]{1, 2, 3}, 2) == .Err(.Buffer) // => true
+/// ```
+byteswap: fn(data: [U8], byte_width: Int) -> [U8] BinaryError! {
+    if byte_width != 2 && byte_width != 4 && byte_width != 8 { return Err(BinaryError.Range) }
+    if data.len() %% byte_width != 0 { return Err(BinaryError.Buffer) }
     ^out: [U8]{}
     ^item: 0
     loop item < data.len() {
-        ^k: width - 1
+        ^k: byte_width - 1
         loop k >= 0 {
             out.push(data[item + k])
             k -= 1
         }
-        item += width
+        item += byte_width
     }
     out
 }
 
+/// The IEEE-754 bits of `n` as 8 little-endian bytes.
+///
+/// ```jet
+/// (pack_f64le(1.5) !! [U8]{}) == [U8]{0, 0, 0, 0, 0, 0, 248, 63} // => true
+/// ```
 pack_f64le: fn(n: Float) -> [U8] BinaryError! {
-    bits: math.to_bits(n) ?? return Err(BinaryError.Range)
-    pack_u64le(bits & 18446744073709551615)
+    bits: math.to_bits(n)
+    pack_u64le(bits & 18446744073709551615)!
 }
 
+/// The IEEE-754 bits of `n` as 8 big-endian bytes.
+///
+/// ```jet
+/// (pack_f64be(1.5) !! [U8]{}) == [U8]{63, 248, 0, 0, 0, 0, 0, 0} // => true
+/// ```
 pack_f64be: fn(n: Float) -> [U8] BinaryError! {
-    bits: math.to_bits(n) ?? return Err(BinaryError.Range)
-    pack_u64be(bits & 18446744073709551615)
+    bits: math.to_bits(n)
+    pack_u64be(bits & 18446744073709551615)!
 }
 
-unpack_f64le: fn(data: [U8], offset: Int) -> Float? Never! {
+/// The Float whose little-endian IEEE-754 bits sit at `offset`, or None.
+///
+/// ```jet
+/// unpack_f64le([U8]{0, 0, 0, 0, 0, 0, 248, 63}, 0) == Val(1.5) // => true
+/// ```
+unpack_f64le: fn(data: [U8], offset: Int) -> Float? {
     bits: unpack_u64le(data, offset) ?? return None
-    value: math.from_bits(sign_extend(bits, 64)) ?? return None
+    value: math.from_bits(sign_extend(bits, 64))
     Val(value)
 }
 
-unpack_f64be: fn(data: [U8], offset: Int) -> Float? Never! {
+/// The Float whose big-endian IEEE-754 bits sit at `offset`, or None.
+///
+/// ```jet
+/// unpack_f64be([U8]{63, 248, 0, 0, 0, 0, 0, 0}, 0) == Val(1.5) // => true
+/// unpack_f64be([U8]{63}, 0) == None // => true
+/// ```
+unpack_f64be: fn(data: [U8], offset: Int) -> Float? {
     bits: unpack_u64be(data, offset) ?? return None
-    value: math.from_bits(bits) ?? return None
+    value: math.from_bits(bits)
     Val(value)
 }
 
+/// The byte size of the struct format `fmt`.
+///
+/// ```jet
+/// (calcsize("<HI") !! -1) // => 6
+/// (calcsize("3B") !! -1) // => 3
+/// ```
 calcsize: fn(fmt: String) -> Int BinaryError! {
-    spec: parse_fmt(fmt)
+    spec: parse_fmt(fmt)!
     Ok(spec.size)
 }
 
+/// `values` packed by the struct format `fmt`; the value count must match.
+///
+/// ```jet
+/// (pack(">HB", [Int]{258, 7}) !! [U8]{}) == [U8]{1, 2, 7} // => true
+/// pack("<H", [Int]{1, 2}) == .Err(.Values) // => true
+/// ```
 pack: fn(fmt: String, values: [Int]) -> [U8] BinaryError! {
-    spec: parse_fmt(fmt)
-    if values.len() != spec.count -> return Err(BinaryError.Values)
+    spec: parse_fmt(fmt)!
+    if values.len() != spec.count { return Err(BinaryError.Values) }
     ^out: [U8]{}
     ^i: 0
     loop op in spec.ops {
         if op.code == 120 {
-            loop _ in 0..<op.repeat -> out.push(U8{0})
-            next
+            loop _ in 0..<op.repeat { out.push(U8{0}) }
+            skip
         }
         ^r: 0
         loop r < op.repeat {
-            if i >= values.len() -> return Err(BinaryError.Values)
-            packed: pack_one(op.code, spec.little, values[i])
-            loop b in packed -> out.push(b)
+            if i >= values.len() { return Err(BinaryError.Values) }
+            packed: pack_one(op.code, spec.little, values[i])!
+            loop b in packed { out.push(b) }
             i += 1
             r += 1
         }
@@ -209,19 +359,25 @@ pack: fn(fmt: String, values: [Int]) -> [U8] BinaryError! {
     Ok(out)
 }
 
+/// The values of `data` read by the struct format `fmt`; its size must match.
+///
+/// ```jet
+/// (unpack("<hB", [U8]{255, 255, 7}) !! [Int]{}) == [Int]{-1, 7} // => true
+/// unpack("<H", [U8]{1}) == .Err(.Buffer) // => true
+/// ```
 unpack: fn(fmt: String, data: [U8]) -> [Int] BinaryError! {
-    spec: parse_fmt(fmt)
-    if data.len() != spec.size -> return Err(BinaryError.Buffer)
+    spec: parse_fmt(fmt)!
+    if data.len() != spec.size { return Err(BinaryError.Buffer) }
     ^out: [Int]{}
     ^off: 0
     loop op in spec.ops {
         if op.code == 120 {
             off += op.repeat
-            next
+            skip
         }
         ^r: 0
         loop r < op.repeat {
-            pair: unpack_one(op.code, spec.little, data, off)
+            pair: unpack_one(op.code, spec.little, data, off)!
             out.push(pair.value)
             off = pair.next
             r += 1
@@ -230,10 +386,15 @@ unpack: fn(fmt: String, data: [U8]) -> [Int] BinaryError! {
     Ok(out)
 }
 
+/// `unpack` of each consecutive `calcsize(fmt)`-byte chunk of `data`.
+///
+/// ```jet
+/// (iter_unpack("<H", [U8]{1, 0, 2, 0}) !! [[Int]]{}) == [[Int]]{[Int]{1}, [Int]{2}} // => true
+/// ```
 iter_unpack: fn(fmt: String, data: [U8]) -> [[Int]] BinaryError! {
-    size: calcsize(fmt)
-    if size <= 0 -> return Err(BinaryError.Format)
-    if data.len() %% size != 0 -> return Err(BinaryError.Buffer)
+    size: calcsize(fmt)!
+    if size <= 0 { return Err(BinaryError.Format) }
+    if data.len() %% size != 0 { return Err(BinaryError.Buffer) }
     ^rows: [[Int]]{}
     ^off: 0
     loop off < data.len() {
@@ -243,26 +404,26 @@ iter_unpack: fn(fmt: String, data: [U8]) -> [[Int]] BinaryError! {
             chunk.push(data[off + k])
             k += 1
         }
-        row: unpack(fmt, chunk)
+        row: unpack(fmt, chunk)!
         rows.push(row)
         off += size
     }
     Ok(rows)
 }
 
-Op: struct {
+priv Op: struct {
     code: Int,
     repeat: Int,
 }
 
-Spec: struct {
+priv Spec: struct {
     little: Bool,
     size: Int,
     count: Int,
     ops: [Op],
 }
 
-parse_fmt: fn(fmt: String) -> Spec BinaryError! {
+priv parse_fmt: fn(fmt: String) -> Spec BinaryError! {
     raw: fmt.bytes()
     ^i: 0
     ^little: true
@@ -293,30 +454,30 @@ parse_fmt: fn(fmt: String) -> Spec BinaryError! {
             ^rep: 0
             loop i < raw.len() {
                 d: u8_int(raw[i])
-                if d < 48 || d > 57 -> break
+                if d < 48 || d > 57 { break }
                 rep = rep * 10 + (d - 48)
                 i += 1
             }
-            if i >= raw.len() -> return Err(BinaryError.Format)
+            if i >= raw.len() { return Err(BinaryError.Format) }
             code: u8_int(raw[i])
             i += 1
-            if rep < 1 -> return Err(BinaryError.Format)
+            if rep < 1 { return Err(BinaryError.Format) }
             w: width(code) ?? return Err(BinaryError.Format)
             ops.push(Op{code: code, repeat: rep})
             size += w * rep
-            if code != 120 -> count += rep
-            next
+            if code != 120 { count += rep }
+            skip
         }
         w: width(n) ?? return Err(BinaryError.Format)
         ops.push(Op{code: n, repeat: 1})
         size += w
-        if n != 120 -> count += 1
+        if n != 120 { count += 1 }
         i += 1
     }
     Ok({little: little, size: size, count: count, ops: ops})
 }
 
-width: fn(code: Int) -> Int? {
+priv width: fn(code: Int) -> Int? {
     if code == {
         120 | 99 | 98 | 66 -> Val(1)
         104 | 72 -> Val(2)
@@ -326,39 +487,39 @@ width: fn(code: Int) -> Int? {
     }
 }
 
-pack_one: fn(code: Int, little: Bool, value: Int) -> [U8] BinaryError! {
-    if code == 99 || code == 66 -> return pack_u8(value)
-    if code == 98 -> return pack_i8(value)
+priv pack_one: fn(code: Int, little: Bool, value: Int) -> [U8] BinaryError! {
+    if code == 99 || code == 66 { return pack_u8(value)! }
+    if code == 98 { return pack_i8(value)! }
     if code == 104 {
-        if value < -32768 || value > 32767 -> return Err(BinaryError.Range)
-        if little -> return pack_u16le((value) & 65535)
-        return pack_u16be((value) & 65535)
+        if value < -32768 || value > 32767 { return Err(BinaryError.Range) }
+        if little { return pack_u16le((value) & 65535)! }
+        return pack_u16be((value) & 65535)!
     }
     if code == 72 {
-        if little -> return pack_u16le(value)
-        return pack_u16be(value)
+        if little { return pack_u16le(value)! }
+        return pack_u16be(value)!
     }
     if code == 105 || code == 108 {
-        if value < -2147483648 || value > 2147483647 -> return Err(BinaryError.Range)
-        if little -> return pack_u32le((value) & 4294967295)
-        return pack_u32be((value) & 4294967295)
+        if value < -2147483648 || value > 2147483647 { return Err(BinaryError.Range) }
+        if little { return pack_u32le((value) & 4294967295)! }
+        return pack_u32be((value) & 4294967295)!
     }
     if code == 73 || code == 76 {
-        if little -> return pack_u32le(value)
-        return pack_u32be(value)
+        if little { return pack_u32le(value)! }
+        return pack_u32be(value)!
     }
     if code == 113 {
         if value < -9223372036854775808 || value > 9223372036854775807 {
             return Err(BinaryError.Range)
         }
-        if little -> return pack_u64le((value) & 18446744073709551615)
-        return pack_u64be((value) & 18446744073709551615)
+        if little { return pack_u64le((value) & 18446744073709551615)! }
+        return pack_u64be((value) & 18446744073709551615)!
     }
-    if little -> return pack_u64le(value)
-    pack_u64be(value)
+    if little { return pack_u64le(value)! }
+    pack_u64be(value)!
 }
 
-unpack_one: fn(code: Int, little: Bool, data: [U8], offset: Int) -> {next: Int, value: Int} BinaryError! {
+priv unpack_one: fn(code: Int, little: Bool, data: [U8], offset: Int) -> {next: Int, value: Int} BinaryError! {
     if code == 99 || code == 66 {
         n: unpack_u8(data, offset) ?? return Err(BinaryError.Buffer)
         return {value: n, next: offset + 1}
@@ -369,24 +530,39 @@ unpack_one: fn(code: Int, little: Bool, data: [U8], offset: Int) -> {next: Int, 
     }
     if code == 104 || code == 72 {
         ^n: 0
-        if little -> n = unpack_u16le(data, offset) ?? return Err(BinaryError.Buffer) else {
+        if little { n = unpack_u16le(data, offset) ?? return Err(BinaryError.Buffer) } else {
             n = unpack_u16be(data, offset) ?? return Err(BinaryError.Buffer)
         }
-        if code == 104 -> n = sign_extend(n, 16)
+        if code == 104 { n = sign_extend(n, 16) }
         return {value: n, next: offset + 2}
     }
     if code == 105 || code == 73 || code == 108 || code == 76 {
         ^n: 0
-        if little -> n = unpack_u32le(data, offset) ?? return Err(BinaryError.Buffer) else {
+        if little { n = unpack_u32le(data, offset) ?? return Err(BinaryError.Buffer) } else {
             n = unpack_u32be(data, offset) ?? return Err(BinaryError.Buffer)
         }
-        if code == 105 || code == 108 -> n = sign_extend(n, 32)
+        if code == 105 || code == 108 { n = sign_extend(n, 32) }
         return {value: n, next: offset + 4}
     }
     ^n: 0
-    if little -> n = unpack_u64le(data, offset) ?? return Err(BinaryError.Buffer) else {
+    if little { n = unpack_u64le(data, offset) ?? return Err(BinaryError.Buffer) } else {
         n = unpack_u64be(data, offset) ?? return Err(BinaryError.Buffer)
     }
-    if code == 113 -> n = sign_extend(n, 64)
+    if code == 113 { n = sign_extend(n, 64) }
     {value: n, next: offset + 8}
+}
+
+#Test("sign_extend sign-extends low bits across widths 1 through 64") {
+    assert_eq(sign_extend(0, 1), 0)
+    assert_eq(sign_extend(1, 1), -1)
+    assert_eq(sign_extend(127, 8), 127)
+    assert_eq(sign_extend(128, 8), -128)
+    assert_eq(sign_extend(255, 8), -1)
+    assert_eq(sign_extend(0x7FFF, 16), 32767)
+    assert_eq(sign_extend(0x8000, 16), -32768)
+    assert_eq(sign_extend(0x7FFFFFFF, 32), 2147483647)
+    assert_eq(sign_extend(0x80000000, 32), -2147483648)
+    assert_eq(sign_extend(0x7FFFFFFFFFFFFFFF, 64), 9223372036854775807)
+    assert_eq(sign_extend(0x8000000000000000, 64), -9223372036854775808)
+    assert_eq(sign_extend(0xFFFFFFFFFFFFFFFF, 64), -1)
 }

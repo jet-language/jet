@@ -129,7 +129,7 @@ without lifetime syntax.
 
 ### 1.4 Concurrency
 
-A task owns or copies its captures. `freeze(x)` makes one deeply immutable
+A task owns or copies its captures. `x.freeze()` makes one deeply immutable
 owned snapshot. `task ^x` moves. A `task.group` child may borrow reads freely
 and writes on proven-disjoint places (D-TASKBORROW1=A). `Shared<T>` locks per
 statement, and `#Transact` commits several statements at once. One prover
@@ -458,7 +458,7 @@ becomes a real `&`/`&mut` split (C07), returned views are real Rust references
 | Last use into a store | Move (C47) | Move | Parity | — |
 | Non-last use into a store | Eager deep clone (`Vec<String>.clone()` in the emitted Rust, C46), not the copy-on-first-write that D-COPY-DEFAULT1 ratified | Rust rejects; user writes `.clone()` | Parity with Rust's workaround, **loss** against ratified law | K14: build the shared counter and copy on first write |
 | Swap, take, replace through `&` | Two deep copies (C53b, C54b) | Three pointer moves | **Loss** | K6: `^place` plus refill |
-| `freeze(x)` | Deep copy into the snapshot | `Arc<T>` (one allocation) or a scoped borrow | **Loss** when `x` is not used again | K12: a last-use `freeze` moves into immutable storage |
+| `x.freeze()` | Deep copy into the snapshot | `Arc<T>` (one allocation) or a scoped borrow | **Loss** when `x` is not used again | K12: a last-use `freeze` moves into immutable storage |
 | `map.get(k)` in a branch | `map.get(k).cloned()` (C56) | `Option<&V>` | **Loss** for large values | K13: return a link; materialize only on store |
 | Map get-or-insert | Two or three hash lookups (C16b, C15b) | One (`entry`) | **Loss** | D-MAP-SLOT1 |
 | Mutable iteration | Index loop, bounds check per access (C20b) | `iter_mut`, no checks | **Loss** | K5: `loop p in &ps` |

@@ -1,6 +1,8 @@
 // Checked-build transport policy, assembled with the canonical compiler unit.
 use {
     jet_driver.[
+        BuildSessionReplyKind,
+        BuildSessionValueKind,
         JetDriverBuildEntry,
         JetDriverBuildHTTPError,
         JetDriverBuildHTTPInputs,
@@ -19,8 +21,8 @@ use {
 }
 
 // The refusal message of a Content-Length check; empty when the headers are accepted.
-build_http_length_problem: fn(headers: [[U8]]) -> String Never! {
-    if jet_driver_build_http_length(headers) == .Err(error) -> return error.message
+build_http_length_problem: fn(headers: [[U8]]) -> String {
+    if jet_driver_build_http_length(headers) == .Err(error) { return error.message }
     ""
 }
 
@@ -45,9 +47,9 @@ build_http_length_problem: fn(headers: [[U8]]) -> String Never! {
         [U8]{224, 0, 0, 1},
         [U8]{255, 255, 255, 255},
     }
-    loop address in denied -> assert(!jet_driver_build_public_address(address))
+    loop address in denied { assert(!jet_driver_build_public_address(address)) }
     allowed: [[U8]]{[U8]{100, 63, 255, 255}, [U8]{100, 128, 0, 1}, [U8]{172, 15, 0, 1}, [U8]{172, 32, 0, 1}, [U8]{192, 0, 1, 1}, [U8]{198, 17, 0, 1}, [U8]{198, 20, 0, 1}, [U8]{223, 255, 255, 255}}
-    loop address in allowed -> assert(jet_driver_build_public_address(address))
+    loop address in allowed { assert(jet_driver_build_public_address(address)) }
     public6: [U8]{32, 1, 72, 96, 72, 96, 0, 0, 0, 0, 0, 0, 0, 0, 136, 136}
     documentation6: [U8]{32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}
     assert(jet_driver_build_public_address(public6))
@@ -67,11 +69,11 @@ build_http_length_problem: fn(headers: [[U8]]) -> String Never! {
     assert_eq(build_http_length_problem([[U8]]{"Location: https://other.invalid/".bytes()}), "")
     span: Span{start: 3, end: 5}
     unavailable: jet_driver_build_fetch(None, None, "/", "https://example.invalid/data", "pin", span)
-    if unavailable == .HostRequest(service, _) -> assert_eq(service, "fetch") else {
+    if unavailable.kind == BuildSessionReplyKind.HostRequest { assert_eq(unavailable.method, "fetch") } else {
         panic("unavailable HTTP transport did not ask its host")
     }
     certificate: jet_driver_build_http_error("https://example.invalid/data", "unknownissuer", span)
-    if certificate == .Failure(error) {
+    if certificate.kind == BuildSessionReplyKind.Failure && certificate.error == .Val(error) {
         assert(error.what == "TLS certificate for `example.invalid` could not be trusted")
     } else { panic("raw TLS error lost source-owned meaning") }
 }
@@ -85,8 +87,12 @@ LoopbackBuildTransport: struct {
             Ok([[U8]]{[U8]{127, 0, 0, 1}})
         }
 
-        get: fn(self, url: String, addresses: [[U8]], port: Int, timeout_ms: Int, limit: Int) -[Net, Time.Wait]> JetDriverBuildHTTPResponse JetDriverBuildHTTPError! {
+        get: fn(self, url: String, addresses: [[U8]], port: Int, timeout_ms: Int, limit: Int) -[Net, FS.Read, Time, Rand, Env.Read]> JetDriverBuildHTTPResponse JetDriverBuildHTTPError! {
             Err(JetDriverBuildHTTPError{message: "connected to {url}"})
+        }
+
+        clone_http_inputs: fn(self) -[]> JetDriverBuildHTTPInputs {
+            LoopbackBuildTransport{}
         }
     }
 }
@@ -97,7 +103,7 @@ LoopbackBuildTransport: struct {
 #Test("comptime http fetch rejects loopback before connecting") {
     span: Span{start: 3, end: 5}
     refused: jet_driver_build_fetch(None, Val(jet_driver_shared_build_http_inputs(LoopbackBuildTransport{})), "/", "http://127.0.0.1:9/data", "pin", span)
-    if refused == .Failure(error) {
+    if refused.kind == BuildSessionReplyKind.Failure && refused.error == .Val(error) {
         assert_eq(error.code, "E3414")
         assert_eq(error.what, "fetch failed: compile-time network destination is not public")
     } else { panic("a loopback destination was not refused") }
@@ -109,12 +115,12 @@ FixtureBuildInputs: struct {
     impl JetDriverBuildInputs {
         resolve: fn(self, path: String) -[FS.Read]> JetDriverBuildPath JetDriverBuildInputError! {
             if path == "/case" {
-                return Ok(JetDriverBuildPath{exists: true, path: path, file: false, links: 1})
+                return Ok(JetDriverBuildPath{exists: true, path: path.copy(), file: false, links: 1})
             }
             if path == "/case/payload.txt" {
-                return Ok(JetDriverBuildPath{exists: true, path: path, file: true, links: 1})
+                return Ok(JetDriverBuildPath{exists: true, path: path.copy(), file: true, links: 1})
             }
-            Ok(JetDriverBuildPath{exists: false, path: path, file: false, links: 0})
+            Ok(JetDriverBuildPath{exists: false, path: path.copy(), file: false, links: 0})
         }
 
         entries: fn(self, directory: String) -[FS.Read]> [JetDriverBuildEntry] JetDriverBuildInputError! {
@@ -135,6 +141,10 @@ FixtureBuildInputs: struct {
         source_key: fn(self, directory: String) -[FS.Read]> String JetDriverBuildInputError! {
             Err(JetDriverBuildInputError{message: "{directory} is in no toolchain tree"})
         }
+
+        clone_inputs: fn(self) -[]> JetDriverBuildInputs {
+            FixtureBuildInputs{}
+        }
     }
 }
 
@@ -145,11 +155,11 @@ FixtureBuildInputs: struct {
     span: Span{start: 3, end: 5}
     pin: "e46971c0fe4c87c91ab12d79ce0f8f3de03c27b6c283bc485fe920572d87cdd4"
     fetched: jet_driver_build_fetch(Val(jet_driver_shared_build_inputs(FixtureBuildInputs{})), None, "/case", "file://payload.txt", pin, span)
-    if fetched == .Value(value) && value == .Text(text) -> assert_eq(text, "pinned payload\n") else {
+    if fetched.kind == BuildSessionReplyKind.Value && fetched.value.kind == BuildSessionValueKind.Text { assert_eq(fetched.value.text, "pinned payload\n") } else {
         panic("a file:// fixture with its pin was not its text")
     }
     mismatch: jet_driver_build_fetch(Val(jet_driver_shared_build_inputs(FixtureBuildInputs{})), None, "/case", "file://payload.txt", "deadbeef", span)
-    if mismatch == .Failure(error) {
+    if mismatch.kind == BuildSessionReplyKind.Failure && mismatch.error == .Val(error) {
         assert_eq(error.code, "E3413")
         assert_eq(error.what, "fetch: sha256 mismatch for `file://payload.txt`")
     } else { panic("a file:// fixture with a wrong pin was not refused") }

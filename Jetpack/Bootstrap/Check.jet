@@ -86,8 +86,8 @@ run: fn() {
         fail(64, "--hosted builds the whole engine; it takes no area selection, --each or --syntax")
     }
     jet: admitted_jet()
-    state: resolve_path(files.cwd() ?? ".", "{state_root()}/jetpack-bootstrap")
-    if options.each -> process.exit(each_area(repo, state, jet))
+    state: resolve_path(files.cwd() !! ".", "{state_root()}/jetpack-bootstrap")
+    if options.each { process.exit(each_area(repo, state, jet)) }
     process.exit(prove(repo, state, jet, options))
 }
 
@@ -96,7 +96,7 @@ fail: fn(code: Int, message: String) -> Never { process.fail(code, "jetpack-boot
 
 // The checkout that holds this script.
 repo_root: fn() -> String {
-    cwd: files.cwd() ?? "."
+    cwd: files.cwd() !! "."
     script: resolve_path(cwd, sys.executable())
     if !script.ends_with("/{SELF}") {
         fail(64, "run {SELF} of a checkout with jet (this is {script})")
@@ -107,9 +107,9 @@ repo_root: fn() -> String {
 // The state root of Tools/Agent/roots.sh.
 state_root: fn() -> String {
     given: process.env_get("JET_STATE_ROOT") ?? ""
-    if given != "" -> return given
+    if given != "" { return given }
     cache: process.env_get("XDG_CACHE_HOME") ?? ""
-    if cache != "" -> return files.join(cache, "jet-dev")
+    if cache != "" { return files.join(cache, "jet-dev") }
     files.join(files.join(process.env_get("HOME") ?? "", ".cache"), "jet-dev")
 }
 
@@ -146,18 +146,10 @@ parse_options: fn(args: [String]) -> Options {
                 options.areas = args[at].copy()  // copy: the arguments stay whole
                 options.closure = false
             }
-            word.starts_with("--areas=") -> {
-                options.areas = word.removeprefix("--areas=")
-                options.closure = false
-            }
             word == "--area" -> {
                 at += 1
-                if at >= args.len() || args[at] == "" -> fail(64, "--area needs an area name")
+                if at >= args.len() || args[at] == "" { fail(64, "--area needs an area name") }
                 options.own = args[at].copy()  // copy: the arguments stay whole
-                options.closure = true
-            }
-            word.starts_with("--area=") -> {
-                options.own = word.removeprefix("--area=")
                 options.closure = true
             }
             else -> process.fail(64, USAGE)
@@ -170,14 +162,14 @@ parse_options: fn(args: [String]) -> Options {
 // $JET resolved through any links: an executable file, else exit 69.
 admitted_jet: fn() -> String {
     jet: process.env_get("JET") ?? ""
-    if jet == "" -> fail(69, "JET must name the admitted native jet compiler")
-    binary: files.canonicalize(jet) ?? fail(69, "JET must name the admitted native jet compiler: {err}")
-    if !executable(binary) -> fail(69, "JET must name the admitted native jet compiler")
+    if jet == "" { fail(69, "JET must name the admitted native jet compiler") }
+    binary: files.canonicalize(jet) !! fail(69, "JET must name the admitted native jet compiler: {err:Debug}")
+    if !executable(binary) { fail(69, "JET must name the admitted native jet compiler") }
     binary
 }
 
 executable: fn(path: String) -> Bool {
-    info: files.stat(path) ?? return false
+    info: files.stat(path) !! return false
     // Any of the owner, group or other execute bits.
     info.is_file && ((info.mode /% 64) % 2 == 1 || (info.mode /% 8) % 2 == 1 || info.mode % 2 == 1)
 }
@@ -201,42 +193,42 @@ Proof: struct {
 
 prove: fn(repo: String, state: String, jet: String, options: Options) -> Int {
     worker: process.env_get("JETPACK_WORKER") ?? ""
-    worker_name: if worker == "" -> "lead" else -> worker
-    if !plain_name(worker_name) -> fail(64, "JETPACK_WORKER must be a plain name")
+    worker_name: if worker == "" { "lead" } else { worker }
+    if !plain_name(worker_name) { fail(64, "JETPACK_WORKER must be a plain name") }
     given_root: process.env_get("JETPACK_BOOTSTRAP_SOURCE_ROOT") ?? ""
-    source_root: if given_root != "" -> given_root else -> repo.copy()  // copy: the proof keeps the checkout
-    absolute_root: resolve_path(files.cwd() ?? ".", source_root)
-    if !files.is_dir(absolute_root) -> fail(1, "{source_root} is not a directory")
-    selection: if options.closure -> area_closure(repo, state, absolute_root, jet, options.own) else -> options.areas.copy()  // copy: the options stay whole
+    source_root: if given_root != "" { given_root } else { repo.copy() }  // copy: the proof keeps the checkout
+    absolute_root: resolve_path(files.cwd() !! ".", source_root)
+    if !files.is_dir(absolute_root) { fail(1, "{source_root} is not a directory") }
+    selection: if options.closure { area_closure(repo, state, absolute_root, jet, options.own) } else { options.areas.copy() }  // copy: the options stay whole
     areas: sorted_areas(selection)
     identity_set: process.env_get("JET_COMPILER_IDENTITY") ?? ""
-    identity: if identity_set != "" -> identity_set else -> identity_beside(jet)
+    identity: if identity_set != "" { identity_set } else { identity_beside(jet) }
 
-    if options.deps_from_head && options.own == "" -> fail(64, "--deps-from-head needs --area")
-    scratch: "{state}/{worker_name}-{root_tag(absolute_root, areas, options.own, if options.deps_from_head -> "1" else -> "0")}"
+    if options.deps_from_head && options.own == "" { fail(64, "--deps-from-head needs --area") }
+    scratch: "{state}/{worker_name}-{root_tag(absolute_root, areas, options.own, if options.deps_from_head { "1" } else { "0" })}"
     ^child: Child{names: [String]{}, values: [String]{}, unset: [String]{}}
-    set(child, "JETPACK_BOOTSTRAP_SOURCE_ROOT", absolute_root)
-    set(child, "JETPACK_BOOTSTRAP_SCRATCH", scratch)
-    set(child, "JETPACK_WORKER", worker_name)
-    set_or_unset(child, "JETPACK_BOOTSTRAP_AREAS", areas)
-    set_or_unset(child, "JETPACK_BOOTSTRAP_OWN_AREA", options.own)
-    set_or_unset(child, "JETPACK_BOOTSTRAP_DEPS_FROM_HEAD", if options.deps_from_head -> "1" else -> "")
-    set(child, "JET_COMPILER_IDENTITY", identity)
+    set(^child, "JETPACK_BOOTSTRAP_SOURCE_ROOT", absolute_root)
+    set(^child, "JETPACK_BOOTSTRAP_SCRATCH", scratch)
+    set(^child, "JETPACK_WORKER", worker_name)
+    set_or_unset(^child, "JETPACK_BOOTSTRAP_AREAS", areas)
+    set_or_unset(^child, "JETPACK_BOOTSTRAP_OWN_AREA", options.own)
+    set_or_unset(^child, "JETPACK_BOOTSTRAP_DEPS_FROM_HEAD", if options.deps_from_head { "1" } else { "" })
+    set(^child, "JET_COMPILER_IDENTITY", identity)
     // The unit's jet finds the toolchain tree Assemble.jet stages beside its
     // project; the assembler finds this checkout's.
     child.unset.push("JET_TOOLCHAIN_ROOT")
-    set(child, "JET_BIN", jet)
-    files.create_dir_all(scratch) ?? fail(1, "cannot create {scratch}: {err}")
-    files.create_dir_all("{state}/slots") ?? fail(1, "cannot create {state}/slots: {err}")
-    receipt: "{scratch}/{if options.hosted -> "hosted" else -> "check"}.receipt"
-    proof: Proof{repo: repo, jet: jet, scratch: scratch, receipt: receipt, child: child}
+    set(^child, "JET_BIN", jet)
+    files.create_dir_all(scratch) !! fail(1, "cannot create {scratch}: {err:Debug}")
+    files.create_dir_all("{state}/slots") !! fail(1, "cannot create {state}/slots: {err:Debug}")
+    receipt: "{scratch}/{if options.hosted { "hosted" } else { "check" }}.receipt"
+    proof: Proof{repo: repo.copy(), jet: jet.copy(), scratch: scratch, receipt: receipt.copy(), child: child}
     head: receipt_head(proof, worker_name, areas, options, source_root)
-    files.write(receipt, head) ?? fail(1, "cannot write {receipt}: {err}")
-    if options.hosted -> return prove_hosted(proof)
+    files.write(receipt, head) !! fail(1, "cannot write {receipt}: {err:Debug}")
+    if options.hosted { return prove_hosted(proof) }
     assembled: inherit(assembler(proof, [String]{"check"}))
-    if assembled != 0 -> return assembled
+    if assembled != 0 { return assembled }
     unit_record(proof, "check")
-    if options.syntax -> return prove_syntax(proof)
+    if options.syntax { return prove_syntax(proof) }
     prove_check(proof, state)
 }
 
@@ -246,25 +238,25 @@ set: fn(child: ^Child, name: String, value: String) {
 }
 
 set_or_unset: fn(child: ^Child, name: String, value: String) {
-    if value == "" -> child.unset.push(name.copy()) else -> set(child, name, value)  // copy: the names are literals
+    if value == "" { child.unset.push(name.copy()) } else { set(^child, name, value) }  // copy: the names are literals
 }
 
 // The first line of the IDENTITY file beside `jet`, else exit 69.
 identity_beside: fn(jet: String) -> String {
     path: "{files.dirname(jet)}/IDENTITY"
-    text: files.read(path) ?? ""
+    text: files.read(path) !! ""
     line: text.partition("\n").head
-    if line == "" -> fail(69, "JET_COMPILER_IDENTITY is unset and {path} is missing or empty")
+    if line == "" { fail(69, "JET_COMPILER_IDENTITY is unset and {path} is missing or empty") }
     line
 }
 
 // The comma-joined closure `Assemble.jet areas closure` answers for `area` of
 // the tree `source`, run in the state directory.
 area_closure: fn(repo: String, state: String, source: String, jet: String, area: String) -> String {
-    files.create_dir_all(state) ?? fail(1, "cannot create {state}: {err}")
-    ran: process.cmd([String]{jet, "{repo}/{ASSEMBLER}", "areas", "closure", area}).cwd(state).env("JETPACK_BOOTSTRAP_SOURCE_ROOT", source).output_limit(OUTPUT_LIMIT).run() ?? fail(1, "{jet} could not run {ASSEMBLER}: {err}")
-    if ran.errors != "" -> term.eprint(ran.errors.removesuffix("\n"))
-    if status_of(ran) != 0 -> process.exit(status_of(ran))
+    files.create_dir_all(state) !! fail(1, "cannot create {state}: {err:Debug}")
+    ran: process.cmd([String]{jet, "{repo}/{ASSEMBLER}", "areas", "closure", area}).cwd(state).env("JETPACK_BOOTSTRAP_SOURCE_ROOT", source).output_limit(OUTPUT_LIMIT).run() !! fail(1, "{jet} could not run {ASSEMBLER}: {err:Debug}")
+    if ran.errors != "" { term.eprint(ran.errors.removesuffix("\n")) }
+    if status_of(ran) != 0 { process.exit(status_of(ran)) }
     ran.output.trim()
 }
 
@@ -272,18 +264,18 @@ receipt_head: fn(proof: Proof, worker: String, areas: String, options: Options, 
     ^selection: ""
     if {
         options.own != "" -> {
-            selection = " --area {options.own}{if options.deps_from_head -> " --deps-from-head" else -> ""}"
+            selection = " --area {options.own}{if options.deps_from_head { " --deps-from-head" } else { "" }}"
         }
         areas != "" -> selection = " --areas {areas}"
         else -> ()
     }
     head_text: git_head(source_root)
-    modified: files.stat(proof.jet) ?? fail(1, "cannot stat {proof.jet}: {err}")
+    modified: files.stat(proof.jet) !! fail(1, "cannot stat {proof.jet}: {err:Debug}")
     ^lines: [String]{}
-    lines.push("entry-command: JETPACK_WORKER={worker} JET={proof.jet} {proof.jet} {SELF}{if options.hosted -> " --hosted" else -> ""}{selection}")
+    lines.push("entry-command: JETPACK_WORKER={worker} JET={proof.jet} {proof.jet} {SELF}{if options.hosted { " --hosted" } else { "" }}{selection}")
     lines.push("worker: {worker}")
-    lines.push("areas: {if areas == "" -> "all" else -> areas}")
-    lines.push("proved-area: {if options.own == "" -> "all selected" else -> options.own}")
+    lines.push("areas: {if areas == "" { "all" } else { areas }}")
+    lines.push("proved-area: {if options.own == "" { "all selected" } else { options.own }}")
     lines.push("input-source-root: {source_root}")
     lines.push("source-head: {head_text}")
     lines.push("jet-binary: {proof.jet}")
@@ -295,12 +287,12 @@ receipt_head: fn(proof: Proof, worker: String, areas: String, options: Options, 
 }
 
 file_sha256: fn(path: String) -> String {
-    bytes: files.read_bytes(path) ?? fail(1, "cannot read {path}: {err}")
+    bytes: files.read_bytes(path) !! fail(1, "cannot read {path}: {err:Debug}")
     crypto.sha256(bytes).hex()
 }
 
 note: fn(proof: Proof, text: String) {
-    files.append_all(proof.receipt, text) ?? fail(1, "cannot write {proof.receipt}: {err}")
+    files.append_all(proof.receipt, text) !! fail(1, "cannot write {proof.receipt}: {err:Debug}")
 }
 
 unit_record: fn(proof: Proof, mode: String) {
@@ -310,92 +302,92 @@ unit_record: fn(proof: Proof, mode: String) {
 // `argv` with the proof's environment, in `cwd`.
 child_spec: fn(child: Child, argv: [String], cwd: String) -> ProcessSpec {
     ^spec: process.cmd(argv).cwd(cwd).output_limit(OUTPUT_LIMIT)
-    loop at in 0..<child.names.len() -> spec = spec.env(child.names[at], child.values[at])
-    loop name in child.unset -> spec = spec.env_remove(name)
+    loop at in 0..<child.names.len() { spec = spec.env(child.names[at], child.values[at]) }
+    loop name in child.unset { spec = spec.env_remove(name) }
     spec
 }
 
 // Assemble.jet with `words`, in the proof's scratch directory (never the checkout).
 assembler: fn(proof: Proof, words: [String]) -> ProcessSpec {
-    ^argv: [String]{proof.jet, "{proof.repo}/{ASSEMBLER}"}
+    ^argv: [String]{proof.jet.copy(), "{proof.repo}/{ASSEMBLER}"}
     argv.extend(words.copy())  // copy: the words are the caller's
     child_spec(proof.child, argv, proof.scratch)
 }
 
 // The source tree's HEAD commit, or `unknown`.
 git_head: fn(root: String) -> String {
-    ran: process.cmd([String]{"git", "-C", root, "rev-parse", "HEAD"}).run() ?? return "unknown"
-    if ran.success -> ran.output.trim() else -> "unknown"
+    ran: process.cmd([String]{"git", "-C", root, "rev-parse", "HEAD"}).run() !! return "unknown"
+    if ran.success { ran.output.trim() } else { "unknown" }
 }
 
 // `spec` with this terminal's output; its exit status.
 inherit: fn(spec: ^^ProcessSpec) -> Int {
-    ran: spec.stdout(.Inherit).stderr(.Inherit).run() ?? fail(1, "a child of the proof could not start: {err}")
+    ran: spec.stdout(.Inherit).stderr(.Inherit).run() !! fail(1, "a child of the proof could not start: {err:Debug}")
     status_of(ran)
 }
 
 status_of: fn(ran: ProcessReceipt) -> Int {
-    if ran.timed_out -> return 124
-    if ran.signal == .Val(number) -> return 128 + number
+    if ran.timed_out { return 124 }
+    if ran.signal == .Val(number) { return 128 + number }
     ran.code
 }
 
 prove_hosted: fn(proof: Proof) -> Int {
     assembled: inherit(assembler(proof, [String]{"hosted"}))
-    if assembled != 0 -> return assembled
+    if assembled != 0 { return assembled }
     unit_record(proof, "hosted")
     binary: "{proof.scratch}/hosted/project/.jet/build/jetpack"
     memory: process.env_get("JETPACK_HOSTED_MEM") ?? "20G"
     secs: int_or(process.env_get("JETPACK_HOSTED_SECS") ?? "", 5400)
-    status: bounded(proof, "hosted", memory, secs, "{proof.scratch}/hosted/project", [String]{proof.jet, "build", "src/jetpack.jet"})
+    status: bounded(proof, "hosted", memory, secs, "{proof.scratch}/hosted/project", [String]{proof.jet.copy(), "build", "src/jetpack.jet"})
     errors: locate_file("{proof.scratch}/hosted/jetpack.map.json", "{proof.scratch}/hosted.log")
-    files.write("{proof.scratch}/hosted-errors.txt", errors) ?? fail(1, "cannot write {proof.scratch}/hosted-errors.txt: {err}")
-    overall: if status == 0 && executable(binary) -> 0 else -> 1
+    files.write("{proof.scratch}/hosted-errors.txt", errors) !! fail(1, "cannot write {proof.scratch}/hosted-errors.txt: {err:Debug}")
+    overall: if status == 0 && executable(binary) { 0 } else { 1 }
     if {
         overall == 0 -> {
             note(proof, "hosted-binary: {binary}\nhosted-binary-sha256: {file_sha256(binary)}\n")
         }
         else -> {
             print("--- errors by source file ({proof.scratch}/hosted-errors.txt)")
-            loop line in errors_section(errors) -> print(line)
+            loop line in errors_section(errors) { print(line) }
         }
     }
     note(proof, "exit: {overall}\n")
     print("jetpack-bootstrap receipt: {proof.receipt}")
-    if overall == 0 -> print("JETPACK HOSTED OK {binary}")
+    if overall == 0 { print("JETPACK HOSTED OK {binary}") }
     overall
 }
 
 // Grammar only: the admitted compiler's own parser (`jet inspect compiler
 // parse`). Any non-zero status (crash, cap kill) leaves no verdict and fails.
 prove_syntax: fn(proof: Proof) -> Int {
-    argv: [String]{proof.jet, "inspect", "compiler", "parse", "src/jetpack.jet"}
+    argv: [String]{proof.jet.copy(), "inspect", "compiler", "parse", "src/jetpack.jet"}
     parse_json: "{proof.scratch}/syntax.parse.json"
     parse_err: "{proof.scratch}/syntax.parse.err"
     log: "{proof.scratch}/syntax.log"
     ^probe: ""
     ^probe_status: 0
-    results: process.run_all([ProcessSpec]{child_spec(proof.child, argv, "{proof.scratch}/check/project").memory_scope(3 * GIB)}, 1) ?? fail(1, "the parser could not run: {err}")
+    results: process.run_all([ProcessSpec]{child_spec(proof.child, argv, "{proof.scratch}/check/project").memory_scope(3 * GIB)}, 1) !! fail(1, "the parser could not run: {err:Debug}")
     if results[0] == {
         .Ok(ran) -> {
             probe_status = status_of(ran)
             probe = ran.output.copy()  // copy: the receipt is dropped
-            files.write(parse_err, ran.errors) ?? fail(1, "cannot write {parse_err}: {err}")
+            files.write(parse_err, ran.errors) !! fail(1, "cannot write {parse_err}: {err:Debug}")
         }
         .Err(error) -> {
             probe_status = 127
-            files.write(parse_err, "{error}\n") ?? fail(1, "cannot write {parse_err}: {err}")
+            files.write(parse_err, "{error:Debug}\n") !! fail(1, "cannot write {parse_err}: {err:Debug}")
         }
     }
-    files.write(parse_json, probe) ?? fail(1, "cannot write {parse_json}: {err}")
+    files.write(parse_json, probe) !! fail(1, "cannot write {parse_json}: {err:Debug}")
     map_path: "{proof.scratch}/check/jetpack.map.json"
     known_path: "{proof.repo}/Jetpack/Bootstrap/known-syntax-defects.list"
-    report: if probe_status != 0 -> "jetpack-bootstrap: parser failed with status {probe_status} (3G cap or crash); no verdict ({parse_err})\n" else -> locate_syntax_file(map_path, probe, known_path)
+    report: if probe_status != 0 { "jetpack-bootstrap: parser failed with status {probe_status} (3G cap or crash); no verdict ({parse_err})\n" } else { locate_syntax_file(map_path, probe, known_path) }
     print(report.removesuffix("\n"))
-    files.write(log, report) ?? fail(1, "cannot write {log}: {err}")
-    overall: if report.split("\n").to_list().contains("total errors: 0") -> 0 else -> 1
+    files.write(log, report) !! fail(1, "cannot write {log}: {err:Debug}")
+    overall: if report.split("\n").to_list().contains("total errors: 0") { 0 } else { 1 }
     note(proof, "syntax-log: {log}\nexit: {overall}\n")
-    if overall == 0 -> print("JETPACK SYNTAX OK")
+    if overall == 0 { print("JETPACK SYNTAX OK") }
     overall
 }
 
@@ -403,19 +395,19 @@ prove_check: fn(proof: Proof, state: String) -> Int {
     memory: process.env_get("JETPACK_CHECK_MEM") ?? "6G"
     secs: int_or(process.env_get("JETPACK_CHECK_SECS") ?? "", 1200)
     ^held: check_slot(state)
-    status: bounded(proof, "check", memory, secs, "{proof.scratch}/check/project", [String]{proof.jet, "check", "--keep-going", "src/jetpack.jet"})
+    status: bounded(proof, "check", memory, secs, "{proof.scratch}/check/project", [String]{proof.jet.copy(), "check", "--keep-going", "src/jetpack.jet"})
     held.clear()
     // Per-file error summary mapped back to source paths (advisory type check).
     errors: locate_file("{proof.scratch}/check/jetpack.map.json", "{proof.scratch}/check.log")
-    files.write("{proof.scratch}/check-errors.txt", errors) ?? fail(1, "cannot write {proof.scratch}/check-errors.txt: {err}")
-    overall: if status == 0 -> 0 else -> 1
+    files.write("{proof.scratch}/check-errors.txt", errors) !! fail(1, "cannot write {proof.scratch}/check-errors.txt: {err:Debug}")
+    overall: if status == 0 { 0 } else { 1 }
     if overall != 0 {
         print("--- errors by source file ({proof.scratch}/check-errors.txt)")
-        loop line in errors_section(errors) -> print(line)
+        loop line in errors_section(errors) { print(line) }
     }
     note(proof, "exit: {overall}\n")
     print("jetpack-bootstrap receipt: {proof.receipt}")
-    if overall == 0 -> print("JETPACK CHECK OK")
+    if overall == 0 { print("JETPACK CHECK OK") }
     overall
 }
 
@@ -427,13 +419,13 @@ check_slot: fn(state: String) -> [FileLock] {
     ^held: [FileLock]{}
     loop held.len() == 0 {
         loop slot in 1..<slots + 1 {
-            lock: files.try_lock("{state}/slots/check-{slot}") ?? next
+            lock: if files.try_lock("{state}/slots/check-{slot}") == { .Val(lock) -> lock, .None -> skip, .Err(_) -> skip }
             held.push(lock)
             break
         }
-        if held.len() > 0 -> break
+        if held.len() > 0 { break }
         ^waiting: [FileLock]{}
-        waiting.push(files.lock("{state}/slots/check-wait") ?? fail(1, "cannot lock {state}/slots/check-wait: {err}"))
+        waiting.push(files.lock("{state}/slots/check-wait") !! fail(1, "cannot lock {state}/slots/check-wait: {err:Debug}"))
         time.sleep(5s)
         waiting.clear()
     }
@@ -441,7 +433,7 @@ check_slot: fn(state: String) -> [FileLock] {
 }
 
 mem_available_mb: fn() -> Int {
-    text: files.read("/proc/meminfo") ?? return 0
+    text: files.read("/proc/meminfo") !! return 0
     loop line in text.lines() {
         if line.starts_with("MemAvailable:") {
             return int_or(line.removeprefix("MemAvailable:").trim().partition(" ").head, 0) /% 1024
@@ -475,10 +467,10 @@ bounded: fn(proof: Proof, label: String, memory: String, secs: Int, workdir: Str
     }
     wait_for_memory()
     ^quoted: [String]{}
-    loop word in argv -> quoted.push(shell_quote(word))
+    loop word in argv { quoted.push(shell_quote(word)) }
     note(proof, "{label}-command: {quoted.join(" ")}\n")
     spec: child_spec(proof.child, argv, workdir).timeout(time.duration_seconds(secs)).memory_scope(cap)
-    results: process.run_all([ProcessSpec]{spec}, 1) ?? fail(1, "{label} could not run: {err}")
+    results: process.run_all([ProcessSpec]{spec}, 1) !! fail(1, "{label} could not run: {err:Debug}")
     ^status: 127
     ^peak: ""
     ^text: ""
@@ -486,14 +478,14 @@ bounded: fn(proof: Proof, label: String, memory: String, secs: Int, workdir: Str
         .Ok(ran) -> {
             status = status_of(ran)
             text = "{ran.output}{ran.errors}"
-            if ran.peak_memory_bytes == .Val(bytes) -> peak = "{bytes}"
+            if ran.peak_memory_bytes == .Val(bytes) { peak = "{bytes}" }
         }
-        .Err(error) -> text = "jetpack-bootstrap: {argv[0]} could not start: {error}\n"
+        .Err(error) -> text = "jetpack-bootstrap: {argv[0]} could not start: {error:Debug}\n"
     }
-    files.write(log, text) ?? fail(1, "cannot write {log}: {err}")
-    note(proof, "{label}-exit: {status}\n{label}-peak-bytes: {if peak == "" -> "unknown" else -> peak}\n{label}-log: {log}\n")
+    files.write(log, text) !! fail(1, "cannot write {log}: {err:Debug}")
+    note(proof, "{label}-exit: {status}\n{label}-peak-bytes: {if peak == "" { "unknown" } else { peak }}\n{label}-log: {log}\n")
     if text != "" {
-        loop line in text.removesuffix("\n").split("\n") -> print(line)
+        loop line in text.removesuffix("\n").split("\n") { print(line) }
     }
     // Going over the cap kills the whole scope with SIGKILL (a timeout is 124).
     if status == 137 {
@@ -507,14 +499,14 @@ GIB: 1073741824
 
 // `6G`, `512M`, `64K` or a byte count, in bytes; 0 when it is none of them.
 memory_bytes: fn(text: String) -> Int {
-    if text == "" -> return 0
+    if text == "" { return 0 }
     scale: if {
         text.ends_with("G") -> GIB
         text.ends_with("M") -> 1048576
         text.ends_with("K") -> 1024
         else -> 1
     }
-    digits: if scale == 1 -> text.copy() else -> text.slice(0..<text.len() - 1).copy()
+    digits: if scale == 1 { text.copy() } else { text.slice(0..<text.len() - 1).copy() }
     int_or(digits, 0) * scale
 }
 
@@ -526,11 +518,11 @@ memory_bytes: fn(text: String) -> Int {
 each_area: fn(repo: String, state: String, jet: String) -> Int {
     parallel: int_or(process.env_get("JETPACK_EACH_PARALLEL") ?? "", 4)
     worker: process.env_get("JETPACK_WORKER") ?? ""
-    base: if worker == "" -> "lead" else -> worker
+    base: if worker == "" { "lead" } else { worker }
     given_root: process.env_get("JETPACK_BOOTSTRAP_SOURCE_ROOT") ?? ""
-    source: resolve_path(files.cwd() ?? ".", if given_root != "" -> given_root else -> repo)
-    files.create_dir_all(state) ?? fail(1, "cannot create {state}: {err}")
-    listed: process.cmd([String]{jet, "{repo}/{ASSEMBLER}", "areas", "populated"}).cwd(state).env("JETPACK_BOOTSTRAP_SOURCE_ROOT", source).output_limit(OUTPUT_LIMIT).run() ?? fail(1, "{jet} could not run {ASSEMBLER}: {err}")
+    source: resolve_path(files.cwd() !! ".", if given_root != "" { given_root } else { repo })
+    files.create_dir_all(state) !! fail(1, "cannot create {state}: {err:Debug}")
+    listed: process.cmd([String]{jet, "{repo}/{ASSEMBLER}", "areas", "populated"}).cwd(state).env("JETPACK_BOOTSTRAP_SOURCE_ROOT", source).output_limit(OUTPUT_LIMIT).run() !! fail(1, "{jet} could not run {ASSEMBLER}: {err:Debug}")
     if status_of(listed) != 0 {
         term.eprint(listed.errors.removesuffix("\n"))
         return status_of(listed)
@@ -538,20 +530,20 @@ each_area: fn(repo: String, state: String, jet: String) -> Int {
     // Each area's unit leaves its dependency areas' unlisted files out as
     // another writer's work in progress, so the whole tree is held to the
     // lists once, first.
-    held: process.cmd([String]{jet, "{repo}/{ASSEMBLER}", "listed"}).cwd(state).env("JETPACK_BOOTSTRAP_SOURCE_ROOT", source).output_limit(OUTPUT_LIMIT).run() ?? fail(1, "{jet} could not run {ASSEMBLER}: {err}")
+    held: process.cmd([String]{jet, "{repo}/{ASSEMBLER}", "listed"}).cwd(state).env("JETPACK_BOOTSTRAP_SOURCE_ROOT", source).output_limit(OUTPUT_LIMIT).run() !! fail(1, "{jet} could not run {ASSEMBLER}: {err:Debug}")
     if status_of(held) != 0 {
         term.eprint(held.errors.removesuffix("\n"))
         return status_of(held)
     }
     ^areas: [String]{}
     loop line in listed.output.split("\n") {
-        if line.trim() != "" -> areas.push(line.trim())
+        if line.trim() != "" { areas.push(line.trim()) }
     }
     ^specs: [ProcessSpec]{}
     loop area in areas {
-        specs.push(process.cmd([String]{jet, "{repo}/{SELF}", "--area", area}).cwd(state).env("JETPACK_WORKER", "{base}-each-{area}").env("JETPACK_BOOTSTRAP_SOURCE_ROOT", source).output_limit(OUTPUT_LIMIT))
+        specs.push(process.cmd([String]{jet, "{repo}/{SELF}", "--area", area.copy()}).cwd(state).env("JETPACK_WORKER", "{base}-each-{area}").env("JETPACK_BOOTSTRAP_SOURCE_ROOT", source).output_limit(OUTPUT_LIMIT))
     }
-    results: process.run_all(specs, if parallel < 1 -> 1 else -> parallel) ?? fail(1, "the areas could not run: {err}")
+    results: process.run_all(specs, if parallel < 1 { 1 } else { parallel }) !! fail(1, "the areas could not run: {err:Debug}")
     ^rows: [String]{}
     loop at in 0..<areas.len() {
         log: "{state}/{base}-each-{areas[at]}.log"
@@ -559,26 +551,26 @@ each_area: fn(repo: String, state: String, jet: String) -> Int {
         if results[at] == {
             .Ok(ran) -> {
                 status = status_of(ran)
-                files.write(log, "{ran.output}{ran.errors}") ?? fail(1, "cannot write {log}: {err}")
+                files.write(log, "{ran.output}{ran.errors}") !! fail(1, "cannot write {log}: {err:Debug}")
             }
             .Err(error) -> {
                 status = 127
-                files.write(log, "jetpack-bootstrap: {jet} could not start: {error}\n") ?? fail(1, "cannot write {log}: {err}")
+                files.write(log, "jetpack-bootstrap: {jet} could not start: {error:Debug}\n") !! fail(1, "cannot write {log}: {err:Debug}")
             }
         }
         rows.push("{areas[at]} {status}")
     }
     ordered: sorted(rows)
     summary: "{state}/{base}-each.summary"
-    files.write(summary, if ordered.len() == 0 -> "" else -> "{ordered.join("\n")}\n") ?? fail(1, "cannot write {summary}: {err}")
+    files.write(summary, if ordered.len() == 0 { "" } else { "{ordered.join("\n")}\n" }) !! fail(1, "cannot write {summary}: {err:Debug}")
     ^failed: 0
     loop row in ordered {
         split: row.rpartition(" ")
-        verdict: if split.tail == "0" -> "OK" else -> "FAILED exit {split.tail}"
+        verdict: if split.tail == "0" { "OK" } else { "FAILED exit {split.tail}" }
         print("area {pad_right(split.head, 14)} {verdict} (log {state}/{base}-each-{split.head}.log)")
-        if split.tail != "0" -> failed = 1
+        if split.tail != "0" { failed = 1 }
     }
-    if failed == 0 -> print("JETPACK EACH OK")
+    if failed == 0 { print("JETPACK EACH OK") }
     failed
 }
 
@@ -614,25 +606,25 @@ Located: struct {
 // `locate_check` of the files at `map_path` and `log_path`; empty when either
 // cannot be read (the summary is advisory).
 locate_file: fn(map_path: String, log_path: String) -> String {
-    map_text: files.read(map_path) ?? return ""
-    map: parse_whole(map_text) ?? return ""
-    log: files.read(log_path) ?? return ""
+    map_text: files.read(map_path) !! return ""
+    map: parse_whole(map_text) !! return ""
+    log: files.read(log_path) !! return ""
     locate_check(map, log)
 }
 
 locate_syntax_file: fn(map_path: String, probe: String, known_path: String) -> String {
-    map_text: files.read(map_path) ?? return "jetpack-bootstrap: cannot read {map_path}: {err}\n"
-    map: parse_whole(map_text) ?? return "jetpack-bootstrap: {map_path} is not JSON: {err}\n"
-    parsed: parse_whole(probe) ?? return "jetpack-bootstrap: the parser's output is not JSON: {err}\n"
-    locate_syntax(map, parsed, known_defects(files.read(known_path) ?? ""))
+    map_text: files.read(map_path) !! return "jetpack-bootstrap: cannot read {map_path}: {err:Debug}\n"
+    map: parse_whole(map_text) !! return "jetpack-bootstrap: {map_path} is not JSON: {err:Debug}\n"
+    parsed: parse_whole(probe) !! return "jetpack-bootstrap: the parser's output is not JSON: {err:Debug}\n"
+    locate_syntax(map, parsed, known_defects(files.read(known_path) !! ""))
 }
 
 // JSON with the safe limits but no byte ceiling: the unit's map and the
 // parser's output for the whole unit run past the safe 16 MiB.
 parse_whole: fn(text: String) -> Dyn EncodingError! {
     ^limits: EncodingLimits.safe()
-    limits.max_item_bytes = if text.count_bytes() > 0 -> text.count_bytes() else -> 1
-    json.parse_with_limits(text, limits)
+    limits.max_item_bytes = if text.count_bytes() > 0 { text.count_bytes() } else { 1 }
+    json.parse(text, limits: limits)!
 }
 
 // `jet check` errors (`Error: NAME: message`, then `--> path:line:col`
@@ -641,19 +633,19 @@ parse_whole: fn(text: String) -> Dyn EncodingError! {
 // as `Jet.UnknownType`, else the raw code.
 locate_check: fn(map: Dyn, log: String) -> String {
     spans: file_spans(map)
-    head: regex.compile("^Error: ([^: ]+): (.*)$") ?? panic("error pattern: {err}")
-    arrow: regex.compile("-->\\s+(\\S+?):(\\d+):(\\d+)") ?? panic("location pattern: {err}")
+    head: regex.compile("^Error: ([^: ]+): (.*)$") !! panic("error pattern: {err:Debug}")
+    arrow: regex.compile("-->\\s+(\\S+?):(\\d+):(\\d+)") !! panic("location pattern: {err:Debug}")
     lines: log.split("\n").to_list()
     ^found: [Located]{}
     loop index in 0..<lines.len() {
-        error: head.match(lines[index]) ?? next
-        stop: if index + 4 < lines.len() -> index + 4 else -> lines.len()
+        error: head.match(lines[index]) ?? skip
+        stop: if index + 4 < lines.len() { index + 4 } else { lines.len() }
         loop following in index + 1..<stop {
-            at: arrow.match(lines[following]) ?? next
+            at: arrow.match(lines[following]) ?? skip
             path: at.group(1) ?? ""
             line: int_or(at.group(2) ?? "", 0)
             column: int_or(at.group(3) ?? "", 0)
-            place: if path == "src/jetpack.jet" -> from_line(spans, line, column) ?? Place{path: "(generated)", line: line, column: 0} else -> Place{path: path, line: line, column: column}
+            place: if path == "src/jetpack.jet" { from_line(spans, line, column) ?? Place{path: "(generated)", line: line, column: 0} } else { Place{path: path, line: line, column: column} }
             found.push(Located{place: place, code: error.group(1) ?? "", message: error.group(2) ?? ""})
             break
         }
@@ -671,16 +663,16 @@ locate_syntax: fn(map: Dyn, parsed: Dyn, known: [String:String]) -> String {
     diagnostics: field(field(field(parsed, "compiler"), "value"), "diagnostics")
     if diagnostics == .Array(rows) {
         loop row in rows {
-            if field(row, "severity") != .Text("error") -> next
-            start: dyn_int(field(field(row, "span"), "start")) ?? next
+            if field(row, "severity") != .Text("error") { skip }
+            start: dyn_int(field(field(row, "span"), "start")) ?? skip
             place: from_byte(segments, start) ?? Place{path: "(generated)", line: 0, column: 0}
             key: "{place.path}:{place.line}"
             if known.get(key) == .Val(card) {
                 hits.push("{key} {card}")
-                next
+                skip
             }
-            code: if field(row, "code") == .Text(text) -> text.copy() else -> ""  // copy: the row is borrowed
-            message: if field(row, "message") == .Text(text) -> text.copy() else -> ""  // copy: the row is borrowed
+            code: if field(row, "code") == .Text(text) { text.copy() } else { "" }  // copy: the row is borrowed
+            message: if field(row, "message") == .Text(text) { text.copy() } else { "" }  // copy: the row is borrowed
             found.push(Located{place: place, code: code, message: message})
         }
     }
@@ -712,11 +704,11 @@ render: fn(found: [Located], hits: [String]) -> String {
         out.push("errors per file:")
         // A stable selection: the first-seen file of the highest remaining count.
         ^taken: [Bool]{}
-        loop _ in paths -> taken.push(false)
+        loop _ in paths { taken.push(false) }
         loop _ in paths {
             ^best: -1
             loop at in 0..<paths.len() {
-                if !taken[at] && (best < 0 || counts[at] > counts[best]) -> best = at
+                if !taken[at] && (best < 0 || counts[at] > counts[best]) { best = at }
             }
             taken[best] = true
             out.push("  {pad_left("{counts[best]}", 5)}  {paths[best]}")
@@ -731,10 +723,10 @@ render: fn(found: [Located], hits: [String]) -> String {
 
 // known-syntax-defects.list: `path:line  #card ...` per blocked line.
 known_defects: fn(text: String) -> [String:String] {
-    entry: regex.compile("^(\\S+:\\d+)\\s+(#\\d+)") ?? panic("defect pattern: {err}")
+    entry: regex.compile("^(\\S+:\\d+)\\s+(#\\d+)") !! panic("defect pattern: {err:Debug}")
     ^known: [String:String]{}
     loop raw in text.split("\n") {
-        found: entry.match(raw.trim()) ?? next
+        found: entry.match(raw.trim()) ?? skip
         known[found.group(1) ?? ""] = found.group(2) ?? ""
     }
     known
@@ -743,7 +735,7 @@ known_defects: fn(text: String) -> [String:String] {
 // The source file and line of the unit's generated `line`.
 from_line: fn(spans: [FileSpan], line: Int, column: Int) -> Place? {
     loop span in spans {
-        if line < span.start || line > span.end -> next
+        if line < span.start || line > span.end { skip }
         return Val(Place{path: span.path.copy(), line: line - span.start + 1, column: column})  // copy: the spans stay whole
     }
     None
@@ -752,7 +744,7 @@ from_line: fn(spans: [FileSpan], line: Int, column: Int) -> Place? {
 // The source file, line and column of the unit's generated `byte`.
 from_byte: fn(segments: [Segment], byte: Int) -> Place? {
     loop segment in segments {
-        if byte < segment.start || byte >= segment.end || segment.line_starts.len() == 0 -> next
+        if byte < segment.start || byte >= segment.end || segment.line_starts.len() == 0 { skip }
         local: byte - segment.start
         ^line: 0
         loop line + 1 < segment.line_starts.len() && segment.line_starts[line + 1] <= local {
@@ -767,7 +759,7 @@ file_spans: fn(map: Dyn) -> [FileSpan] {
     ^out: [FileSpan]{}
     if field(map, "files") == .Array(items) {
         loop item in items {
-            path: if field(item, "path") == .Text(text) -> text.copy() else -> ""  // copy: the map is dropped
+            path: if field(item, "path") == .Text(text) { text.copy() } else { "" }  // copy: the map is dropped
             out.push(FileSpan{path: path, start: dyn_int(field(item, "generated_start_line")) ?? 0, end: dyn_int(field(item, "generated_end_line")) ?? -1})
         }
     }
@@ -778,11 +770,11 @@ source_segments: fn(map: Dyn) -> [Segment] {
     ^out: [Segment]{}
     if field(map, "source_segments") == .Array(items) {
         loop item in items {
-            path: if field(item, "source_file") == .Text(text) -> text.copy() else -> ""  // copy: the map is dropped
+            path: if field(item, "source_file") == .Text(text) { text.copy() } else { "" }  // copy: the map is dropped
             generated: field(item, "generated")
             ^starts: [Int]{}
             if field(item, "line_starts") == .Array(values) {
-                loop value in values -> starts.push(dyn_int(value) ?? 0)
+                loop value in values { starts.push(dyn_int(value) ?? 0) }
             }
             out.push(Segment{path: path, start: dyn_int(field(generated, "start")) ?? 0, end: dyn_int(field(generated, "end")) ?? 0, line_starts: starts})
         }
@@ -793,7 +785,7 @@ source_segments: fn(map: Dyn) -> [Segment] {
 field: fn(tree: Dyn, name: String) -> Dyn {
     if tree == .Object(entries) {
         loop entry in entries {
-            if entry.key == name -> return entry.value.copy()  // copy: the tree is borrowed
+            if entry.key == name { return entry.value.copy() }  // copy: the tree is borrowed
         }
     }
     Dyn.Null
@@ -802,7 +794,7 @@ field: fn(tree: Dyn, name: String) -> Dyn {
 dyn_int: fn(value: Dyn) -> Int? {
     if value == {
         .Int(number) -> Val(number)
-        .Number(lexeme) -> Val(Int.parse(lexeme) ?? return None)
+        .Number(lexeme) -> Val(Int.parse(lexeme) !! return None)
         .Null | .Bool(_) | .Float(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> None
     }
 }
@@ -817,8 +809,8 @@ errors_section: fn(text: String) -> [String] {
             break
         }
     }
-    if start < 0 -> return [String]{}
-    lines[start..<(if start + 201 < lines.len() -> start + 201 else -> lines.len())]
+    if start < 0 { return [String]{} }
+    lines[start..<(if start + 201 < lines.len() { start + 201 } else { lines.len() })]
 }
 
 // --- small helpers -------------------------------------------------------------
@@ -830,7 +822,7 @@ root_tag: fn(source_root: String, areas: String, own: String, head_flag: String)
     ^input: [U8]{}
     input.extend(source_root.bytes())
     input.push(U8{0})
-    input.extend((if areas == "" -> "*" else -> areas).bytes())
+    input.extend((if areas == "" { "*" } else { areas }).bytes())
     input.push(U8{0})
     input.extend(own.bytes())
     input.push(U8{0})
@@ -843,7 +835,7 @@ sorted_areas: fn(text: String) -> String {
     ^parts: [String]{}
     loop part in text.split(",") {
         name: part.trim()
-        if name != "" -> parts.push(name)
+        if name != "" { parts.push(name.copy()) }
     }
     sorted(parts).join(",")
 }
@@ -858,7 +850,7 @@ compare_bytes: fn(left: [U8], right: [U8]) -> Ordering {
     ^at: 0
     loop at < left.len() && at < right.len() {
         if left[at] != right[at] {
-            return if left[at] < right[at] -> Ordering.Less else -> Ordering.Greater
+            return if left[at] < right[at] { Ordering.Less } else { Ordering.Greater }
         }
         at += 1
     }
@@ -871,18 +863,18 @@ compare_bytes: fn(left: [U8], right: [U8]) -> Ordering {
 
 // One shell word for the receipt: bare when every byte is safe, else quoted.
 shell_quote: fn(word: String) -> String {
-    if word == "" -> return "''"
+    if word == "" { return "''" }
     ^safe: true
     loop b in word.bytes() {
         code: Int{b}
         letter: (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57)
-        if !letter && !"_-./=:,+@%".bytes().contains(b) -> safe = false
+        if !letter && !"_-./=:,+@%".bytes().contains(b) { safe = false }
     }
-    if safe -> word.copy() else -> "'{word.replace("'", "'\\''")}'"
+    if safe { word.copy() } else { "'{word.replace("'", "'\\''")}'" }
 }
 
 plain_name: fn(name: String) -> Bool {
-    if name == "" -> return false
+    if name == "" { return false }
     loop b in name.bytes() {
         code: Int{b}
         if !((code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57) || code == 95 || code == 45) {
@@ -893,11 +885,11 @@ plain_name: fn(name: String) -> Bool {
 }
 
 int_or: fn(text: String, fallback: Int) -> Int {
-    if text == "" -> return fallback
+    if text == "" { return fallback }
     ^value: 0
     loop b in text.bytes() {
         code: Int{b}
-        if code < 48 || code > 57 -> return fallback
+        if code < 48 || code > 57 { return fallback }
         value = value * 10 + code - 48
     }
     value
@@ -905,25 +897,25 @@ int_or: fn(text: String, fallback: Int) -> Int {
 
 pad_left: fn(text: String, width: Int) -> String {
     ^out: ""
-    loop _ in text.len()..<width -> out = "{out} "
+    loop _ in text.len()..<width { out = "{out} " }
     "{out}{text}"
 }
 
 pad_right: fn(text: String, width: Int) -> String {
     ^out: text.copy()
-    loop _ in text.len()..<width -> out = "{out} "
+    loop _ in text.len()..<width { out = "{out} " }
     out
 }
 
 // `path` against `base`: an absolute `path` stands alone; `.` and `..` resolve.
 resolve_path: fn(base: String, path: String) -> String {
-    whole: if path.starts_with("/") -> path else -> "{base}/{path}"
+    whole: if path.starts_with("/") { path.copy() } else { "{base}/{path}" }
     ^parts: [String]{}
     loop part in whole.split("/") {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." { skip }
         if part == ".." {
-            if parts.len() > 0 -> ^_: parts.pop()
-            next
+            if parts.len() > 0 { ^_: parts.pop() }
+            skip
         }
         parts.push(part.copy())  // copy: the path text is dropped
     }
@@ -967,13 +959,13 @@ CHECK_MAP: "{{\"files\": [{{\"path\": \"Jetpack/A.jet\", \"generated_start_line\
 // script: the report text is the compiler's, not this script's.
 CHECK_FIXTURES: "Jetpack/Bootstrap/Fixtures"
 
-check_fixture: fn(name: String) -[FS]> String Never! {
-    text: files.read(files.join(CHECK_FIXTURES, name)) ?? panic("{name}: {err}")
+check_fixture: fn(name: String) -[FS]> String {
+    text: files.read(files.join(CHECK_FIXTURES, name)) !! panic("{name}: {err:Debug}")
     text.removesuffix("\n")
 }
 
 #Test("check errors map through the unit's files; the location path is the shortest") {
-    map: json.parse(CHECK_MAP) ?? panic("{err}")
+    map: json.parse(CHECK_MAP) !! panic("{err:Debug}")
     log: check_fixture("check-errors.log")
     want: [String]{
         "Jetpack/A.jet:3:5: Jet.UnknownName Nothing named `x` exists here",
@@ -994,7 +986,7 @@ check_fixture: fn(name: String) -[FS]> String Never! {
 }
 
 #Test("a rendered `jet check` error counts once; warnings and its snippet do not") {
-    map: json.parse(CHECK_MAP) ?? panic("{err}")
+    map: json.parse(CHECK_MAP) !! panic("{err:Debug}")
     log: check_fixture("check-rendered.log")
     want: [String]{
         "Jetpack/A.jet:5:19: Jet.UnknownType There's no type called `PolicyValue`",
@@ -1006,8 +998,8 @@ check_fixture: fn(name: String) -[FS]> String Never! {
 }
 
 #Test("syntax errors map byte spans through the source segments; known defects are apart") {
-    map: json.parse(CHECK_MAP) ?? panic("{err}")
-    probe: json.parse("{{\"compiler\": {{\"value\": {{\"diagnostics\": [{{\"severity\": \"error\", \"code\": \"E0201\", \"message\": \"m1\", \"span\": {{\"start\": 130}}}}, {{\"severity\": \"warning\", \"code\": \"W1\", \"message\": \"w\", \"span\": {{\"start\": 130}}}}, {{\"severity\": \"error\", \"code\": \"E0202\", \"message\": \"known\", \"span\": {{\"start\": 112}}}}, {{\"severity\": \"error\", \"code\": \"E0203\", \"message\": \"far\", \"span\": {{\"start\": 5}}}}, {{\"severity\": \"error\", \"code\": \"E0204\", \"message\": \"no span\"}}]}}}}}}") ?? panic("{err}")
+    map: json.parse(CHECK_MAP) !! panic("{err:Debug}")
+    probe: json.parse("{{\"compiler\": {{\"value\": {{\"diagnostics\": [{{\"severity\": \"error\", \"code\": \"E0201\", \"message\": \"m1\", \"span\": {{\"start\": 130}}}}, {{\"severity\": \"warning\", \"code\": \"W1\", \"message\": \"w\", \"span\": {{\"start\": 130}}}}, {{\"severity\": \"error\", \"code\": \"E0202\", \"message\": \"known\", \"span\": {{\"start\": 112}}}}, {{\"severity\": \"error\", \"code\": \"E0203\", \"message\": \"far\", \"span\": {{\"start\": 5}}}}, {{\"severity\": \"error\", \"code\": \"E0204\", \"message\": \"no span\"}}]}}}}}}") !! panic("{err:Debug}")
     known: known_defects("# a comment\n  Jetpack/B.jet:2   #1234 parser defect\nJetpack/B.jet:9 no card\n")
     assert_eq(known.len(), 1)
     want: [String]{

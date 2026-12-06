@@ -1,0 +1,110 @@
+// Bounded raster image codecs in core.image: PNG round trip, GIF limits and
+// decode, and malformed and decompression-bomb inputs bounded with ImageError.
+use {
+    img: core.image
+    ar: core.archive
+}
+
+err_tag: fn(e: img.ImageError) -> String {
+    if e == {
+        .Malformed -> "Malformed"
+        .Unsupported -> "Unsupported"
+        .TooLarge -> "TooLarge"
+        .Limit -> "Limit"
+    }
+}
+
+push_be32: fn(out: ^[U8], v: Int) {
+    out.push(wrapping(U8{v >> 24}))
+    out.push(wrapping(U8{v >> 16}))
+    out.push(wrapping(U8{v >> 8}))
+    out.push(wrapping(U8{v}))
+}
+
+push_chunk: fn(out: ^[U8], kind: [U8], payload: [U8]) {
+    push_be32(^out, payload.len())
+    ^body: [U8]{}
+    loop b in kind { body.push(b) }
+    loop b in payload { body.push(b) }
+    loop b in body { out.push(b) }
+    push_be32(^out, ar.crc32(body))
+}
+
+make_png_bomb: fn() -> [U8] {
+    ^png: [U8]{137, 80, 78, 71, 13, 10, 26, 10}
+    // 1x1 8-bit RGBA IHDR (exact scanline length is 5 bytes).
+    ihdr: [U8]{0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0}
+    push_chunk(^png, [U8]{73, 72, 68, 82}, ihdr)
+    // IDAT inflating to 256 zero bytes (far beyond the 5-byte scanline budget).
+    ^over: [U8]{}
+    loop _ in 0..<256 { over.push(U8{0}) }
+    zlib_data: ar.compress(over) !! [U8]{}
+    push_chunk(^png, [U8]{73, 68, 65, 84}, zlib_data)
+    push_chunk(^png, [U8]{73, 69, 78, 68}, [U8]{})
+    png
+}
+
+decode_err_tag: fn(data: [U8], limits: img.Limits) -> String {
+    _: img.decode(data, limits) !! return err_tag(err)
+    "none"
+}
+
+run: fn() {
+    limits: img.Limits{max_input_bytes: 8192, max_pixels: 64, max_output_bytes: 256}
+
+    // 1. PNG round trip (2x2 RGBA with alpha).
+    pixels: [U8]{
+        255, 0, 0, 255, 0, 255, 0, 128,
+        0, 0, 255, 255, 255, 255, 0, 64,
+    }
+    src: img.Image{width: 2, height: 2, pixels: pixels}
+    png: img.encode(src, .PNG, limits) !! {
+        print("png encode err: {err_tag(err)}")
+        return
+    }
+    png_info: img.inspect(png, limits) !! {
+        print("png inspect err: {err_tag(err)}")
+        return
+    }
+    png_back: img.decode(png, limits) !! {
+        print("png decode err: {err_tag(err)}")
+        return
+    }
+    png_ok: png_info.width == 2 && png_info.height == 2 && png_info.format == .PNG && png_info.color == .RGBA && png_back.pixels == src.pixels
+    print("png round_trip: {png_ok}")
+
+    // 2. GIF inspection, decode, dimension limits, and LZW overrun bound.
+    gif_2x2: [U8]{
+        71, 73, 70, 56, 57, 97,
+        2, 0, 2, 0, 0x81, 0, 0,
+        255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0,
+        0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0,
+        2, 3, 0x44, 0x34, 0x05, 0, 0x3B,
+    }
+    gif_info: img.inspect(gif_2x2, limits) !! {
+        print("gif inspect err: {err_tag(err)}")
+        return
+    }
+    gif_img: img.decode(gif_2x2, limits) !! {
+        print("gif decode err: {err_tag(err)}")
+        return
+    }
+    gif_ok: gif_info.format == .GIF && gif_info.color == .Indexed && gif_img.width == 2 && gif_img.height == 2 && gif_img.pixels[0] == U8{255} && gif_img.pixels[5] == U8{255}
+    print("gif decode: {gif_ok}")
+
+    gif_huge: [U8]{71, 73, 70, 56, 57, 97, 0xE8, 0x03, 0xE8, 0x03, 0, 0, 0}
+    print("gif too_large: {decode_err_tag(gif_huge, limits)}")
+
+    gif_lzw_bomb: [U8]{
+        71, 73, 70, 56, 57, 97,
+        1, 0, 1, 0, 0x81, 0, 0,
+        255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0,
+        0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0,
+        2, 3, 0x44, 0x34, 0x05, 0, 0x3B,
+    }
+    print("gif bomb: {decode_err_tag(gif_lzw_bomb, limits)}")
+
+    // 3. Malformed bytes and PNG decompression bomb bounded with ImageError.
+    print("malformed: {decode_err_tag([U8]{1, 2, 3, 4}, limits)}")
+    print("png bomb: {decode_err_tag(make_png_bomb(), limits)}")
+}

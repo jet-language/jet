@@ -1,0 +1,308 @@
+// The hand arm of the ip grammar pair (Tools/Perf/GrammarPair.jet): the
+// hand-written IPv4, IPv4 CIDR and IPv6 readers core.net.ip had before its
+// address grammars, run N times over the pair's corpus. Each corpus line is
+// `4 `, `n ` or `6 ` and then an IPv4 address, a CIDR network or an IPv6
+// address. The readers split at dots, the prefix slash, colons and the one
+// `::`, then check each octet, prefix and group. Grammar/main.jet reads the
+// same lines through the V4Address, V4Network and V6Address grammars of
+// Core/Net/Syntax/IP.jet, and both print the same digest.
+use {
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: core.net.ip `IPv4`, `ipv4`, `ipv4_int`, `ipv4_from_int`,
+// `prefix_mask`, `int_pow2` and `hex4`, an absent value standing for the
+// `IOError` the module returns.
+IPv4: struct {
+    a: Int,
+    b: Int,
+    c: Int,
+    d: Int,
+}
+
+ipv4: fn(a: Int, b: Int, c: Int, d: Int) -> IPv4? {
+    if a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255 {
+        return None
+    }
+    Val(IPv4{a: a, b: b, c: c, d: d})
+}
+
+ipv4_int: fn(addr: IPv4) -> Int { ((addr.a * 256 + addr.b) * 256 + addr.c) * 256 + addr.d }
+
+ipv4_from_int: fn(n: Int) -> IPv4? {
+    if n < 0 || n > 4294967295 { return None }
+    d: n %% 256
+    c: (n /% 256) %% 256
+    b: (n /% 65536) %% 256
+    a: (n /% 16777216) %% 256
+    ipv4(a, b, c, d)
+}
+
+prefix_mask: fn(prefix: Int) -> Int {
+    if prefix <= 0 { return 0 }
+    if prefix >= 32 { return 4294967295 }
+    (int_pow2(prefix) - 1) * int_pow2(32 - prefix)
+}
+
+int_pow2: fn(n: Int) -> Int {
+    ^acc: 1
+    ^i: 0
+    loop i < n {
+        acc *= 2
+        i += 1
+    }
+    acc
+}
+
+hex4: fn(n: Int) -> String {
+    ^v: n
+    if v < 0 { v = 0 }
+    ^out: [U8]{}
+    ^shift: 12
+    loop shift >= 0 {
+        d: (v /% int_pow2(shift)) %% 16
+        if d < 10 { out.push(U8{48 + d}) } else { out.push(U8{97 + (d - 10)}) }
+        shift -= 4
+    }
+    String.from_bytes(out) !! "0000"
+}
+
+// copy: core.net.ip `parse_ipv4`, `network` and `parse_ipv6` before their
+// address grammars.
+parse_ipv4: fn(text: String) -> IPv4? {
+    parts: split_dot(text)
+    if parts.len() != 4 { return None }
+    a: parse_oct(parts[0]) ?? return None
+    b: parse_oct(parts[1]) ?? return None
+    c: parse_oct(parts[2]) ?? return None
+    d: parse_oct(parts[3]) ?? return None
+    ipv4(a, b, c, d)
+}
+
+network: fn(cidr: String) -> String? {
+    ^slash: -1
+    raw: cidr.bytes()
+    loop i in 0..<raw.len() {
+        if raw[i] == (U8{47}) {
+            if slash >= 0 { return None }
+            slash = i
+        }
+    }
+    if slash < 0 { return None }
+    host: String.from_bytes(slice_u(raw, 0, slash)) !! ""
+    pref: parse_int(String.from_bytes(slice_u(raw, slash + 1, raw.len())) !! "") ?? return None
+    if pref < 0 || pref > 32 { return None }
+    addr: parse_ipv4(host) ?? return None
+    masked: ipv4_from_int((ipv4_int(addr)) & prefix_mask(pref)) ?? return None
+    Val("{masked.a}.{masked.b}.{masked.c}.{masked.d}/{pref}")
+}
+
+parse_ipv6: fn(text: String) -> [Int]? {
+    raw: text.bytes()
+    if raw.len() == 0 { return None }
+    dbl: find_dcolon(text)
+    if dbl >= 0 {
+        tail: slice_u(raw, dbl + 2, raw.len())
+        if find_dcolon(String.from_bytes(tail) !! "") >= 0 { return None }
+    }
+    ^left: String.from_bytes(raw) !! ""
+    ^right: ""
+    compressed: dbl >= 0
+    if compressed {
+        left = String.from_bytes(slice_u(raw, 0, dbl)) !! ""
+        right = String.from_bytes(slice_u(raw, dbl + 2, raw.len())) !! ""
+    }
+    lw: split_colon(left)
+    rw: split_colon(right)
+    total: lw.len() + rw.len()
+    if compressed {
+        if total >= 8 { return None }
+    } else if total != 8 { return None }
+    ^words: [Int]{}
+    loop w in lw {
+        n: parse_hex4(w) ?? return None
+        words.push(n)
+    }
+    ^pad: 0
+    if compressed { pad = 8 - total }
+    loop pad > 0 {
+        words.push(0)
+        pad -= 1
+    }
+    loop w in rw {
+        n: parse_hex4(w) ?? return None
+        words.push(n)
+    }
+    if words.len() != 8 { return None }
+    Val(words)
+}
+
+// copy: core.net.ip `split_dot`, `split_colon`, `split_byte`, `parse_oct`,
+// `parse_int`, `parse_hex4`, `hex_val`, `find_dcolon` and `slice_u`.
+split_dot: fn(text: String) -> [String] { split_byte(text, 46) }
+
+split_colon: fn(text: String) -> [String] {
+    raw: text.bytes()
+    if raw.len() == 0 { return [String]{} }
+    split_byte(String.from_bytes(raw) !! panic("split_colon: Core-built text is not UTF-8: {err:Debug}"), 58)
+}
+
+split_byte: fn(text: String, code: Int) -> [String] {
+    raw: text.bytes()
+    ^out: [String]{}
+    ^start: 0
+    ^i: 0
+    loop i <= raw.len() {
+        ^n: 0
+        if i < raw.len() { n = (Int{raw[i]}) }
+        if i == raw.len() || n == code {
+            out.push(String.from_bytes(slice_u(raw, start, i)) !! panic("split_byte: Core-built text is not UTF-8: {err:Debug}"))
+            start = i + 1
+        }
+        i += 1
+    }
+    out
+}
+
+parse_oct: fn(text: String) -> Int? {
+    raw: text.bytes()
+    if raw.len() == 0 || raw.len() > 3 { return None }
+    if raw.len() > 1 && raw[0] == (U8{48}) { return None }
+    ^n: 0
+    loop b in raw {
+        d: Int{b}
+        if d < 48 || d > 57 { return None }
+        n = n * 10 + (d - 48)
+        if n > 255 { return None }
+    }
+    Val(n)
+}
+
+parse_int: fn(text: String) -> Int? {
+    raw: text.bytes()
+    if raw.len() == 0 { return None }
+    ^n: 0
+    loop b in raw {
+        d: Int{b}
+        if d < 48 || d > 57 { return None }
+        digit: d - 48
+        if n > (9223372036854775807 - digit) /% 10 { return None }
+        n = n * 10 + digit
+    }
+    Val(n)
+}
+
+parse_hex4: fn(text: String) -> Int? {
+    raw: text.bytes()
+    if raw.len() == 0 || raw.len() > 4 { return None }
+    ^n: 0
+    loop b in raw {
+        d: hex_val(b)
+        if d < 0 { return None }
+        n = n * 16 + d
+    }
+    Val(n)
+}
+
+hex_val: fn(b: U8) -> Int {
+    n: Int{b}
+    if n >= 48 && n <= 57 { return n - 48 }
+    if n >= 65 && n <= 70 { return n - 55 }
+    if n >= 97 && n <= 102 { return n - 87 }
+    return -1
+}
+
+find_dcolon: fn(text: String) -> Int {
+    raw: text.bytes()
+    if raw.len() < 2 { return -1 }
+    ^i: 0
+    loop i + 1 < raw.len() {
+        if raw[i] == (U8{58}) && raw[i + 1] == (U8{58}) { return i }
+        i += 1
+    }
+    -1
+}
+
+slice_u: fn(raw: [U8], start: Int, end: Int) -> [U8] {
+    ^out: [U8]{}
+    limit: if end < raw.len() { end } else { raw.len() }
+    if start < 0 || start >= limit { return out }
+    loop i in start..<limit { out.push(raw[i]) }
+    out
+}
+
+// One corpus line read: `4 `, `n ` or `6 ` picks the reader. The address in
+// its canonical text, or None when refused.
+read_line: fn(line: String) -> String? {
+    if line.len() < 2 { return None }
+    text: line.slice(2, line.len())
+    if line.starts_with("4 ") {
+        addr: parse_ipv4(text) ?? return None
+        return Val("{addr.a}.{addr.b}.{addr.c}.{addr.d}")
+    }
+    if line.starts_with("n ") { return network(text) }
+    if line.starts_with("6 ") {
+        words: parse_ipv6(text) ?? return None
+        ^shown: [String]{}
+        loop w in words { shown.push(hex4(w)) }
+        return Val(shown.join(":"))
+    }
+    None
+}
+
+corpus_lines: fn(text: String) -> [String] {
+    ^lines: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [String?] {
+    ^out: [String?]{}
+    loop line in lines { out.push(read_line(line)) }
+    out
+}
+
+// The addresses read: each pass counts them, so none is dead work.
+read_in: fn(rows: [String?]) -> Int {
+    ^count: 0
+    loop row in rows {
+        if row != None { count += 1 }
+    }
+    count
+}
+
+// A polynomial hash of one text's bytes, folded into `hash`, with a
+// separator so that adjacent texts cannot trade bytes.
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [String?]) -> String {
+    ^hash: 7
+    loop row in rows { hash = mix(hash, row ?? "refused") }
+    "addresses {rows.len()} read {read_in(rows)} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(text)
+    first: read_all(lines)
+    per_pass: read_in(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += read_in(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

@@ -26,7 +26,7 @@ extern char **environ;
 extern void jet_rt_host_main_arguments(int64_t, char **, char **);
 extern void jet_rt_host_init(void);
 extern int32_t jet_rt_main(void (*entry)(void));
-extern void jet_term_write_stdout_line(const Text *, uint8_t);
+extern void jet_term_write_stdout_line(const Text *, bool);
 extern void jet_rt_panic_message(const unsigned char *, int64_t);
 extern void jet_rt_entry_error_exit(const Text *);
 extern bool jet_rt_root_publish_rendered(const unsigned char *, int64_t, int64_t);
@@ -74,7 +74,7 @@ static const char root_stop_report[] =
     "a bounds/key check triggered at runtime, or another program-side stop. "
     "The shared report boundary owns the program-side stop; an unhandled entry "
     "error is a returned report, not Jet.Panic. Jet file and line are shown in Jet "
-    "terms (I2).\n"
+    "terms.\n"
     " Fix: Fix the logic that led to the failure. Program-side stops exit 70 "
     "through the shared boundary; unhandled entry errors print their report "
     "and exit 1; exit 101 is reserved for Jet defects.\n"

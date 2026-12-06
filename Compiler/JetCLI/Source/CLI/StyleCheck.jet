@@ -5,21 +5,21 @@
 // has one home, jet_parser's parser_impl_placement_lints.
 use {
     jet_driver.[JetDriverAuthorizedSourceSnapshot, jet_driver_apply_edits]
-    jet_foundation.[COMMENT_PREFIX, Diagnostic, ImplDef, Span, TextEdit, diagnostic_with_source_path]
+    jet_foundation.[COMMENT_PREFIX, Diagnostic, ImplDef, Span, TextEdit, diagnostic_with_source_path, ast_name_text, name_empty]
     jet_parser.[parse_source, parser_impl_placement_exception, parser_impl_placement_lints]
 }
 
 // The impl placement findings of every source file of the entry root the
 // check admitted, each on its own file. An impl whose head carries a parse
 // error is left to that error (rule f); the file's other impls are checked.
-jet_cli_style_diagnostics: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [Diagnostic] Never! {
+jet_cli_style_diagnostics: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [Diagnostic] {
     ^found: [Diagnostic]{}
     loop root in snapshot.roots {
-        if root.identity != snapshot.entry_root_identity -> next
+        if root.identity != snapshot.entry_root_identity { skip }
         loop file in root.files {
-            if !file.path.ends_with(".jet") -> next
+            if !file.path.ends_with(".jet") { skip }
             parsed: parse_source(file.source.bytes())
-            loop diagnostic in parser_impl_placement_lints(parsed.program, file.source.bytes(), parsed.diagnostics) {
+            loop diagnostic in parser_impl_placement_lints(parsed.names, parsed.program, file.source.bytes(), parsed.diagnostics) {
                 found.push(diagnostic_with_source_path(diagnostic, file.path, 0))
             }
         }
@@ -36,19 +36,19 @@ jet_cli_style_diagnostics: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [D
 // fix cannot lift whole is left for a hand edit: one whose type closes its
 // body on a line holding other text, or an inherent impl that opens its body
 // on the head line and closes it on a later one. `deferred` counts those.
-jet_cli_fix_style: fn(before: String) -> JetCLIFixApply Never! {
+jet_cli_fix_style: fn(before: String) -> JetCLIFixApply {
     unchanged: JetCLIFixApply{source: before.copy(), applied: 0, deferred: 0}  // copy: the caller keeps the input.
     parsed: parse_source(before.bytes())
-    if jet_cli_errors(parsed.diagnostics).len() > 0 -> return unchanged
+    if jet_cli_errors(parsed.diagnostics).len() > 0 { return unchanged }
     bytes: before.bytes()
     // Each declared type, and where the line of its closing `}` starts when
     // the brace stands alone on it (-1 when it does not).
     ^closes: [String:Int]{}
     loop item in parsed.program.items {
         if item == {
-            .Struct(value) -> { closes[value.name] = jet_cli_style_close_line(bytes, value.span) }
-            .Enum(value) -> closes[value.name] = jet_cli_style_close_line(bytes, value.span)
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(value) -> { closes[ast_name_text(parsed.names, value.name)] = jet_cli_style_close_line(bytes, value.span) }
+            .Enum(value) -> closes[ast_name_text(parsed.names, value.name)] = jet_cli_style_close_line(bytes, value.span)
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     ^edits: [TextEdit]{}
@@ -60,16 +60,17 @@ jet_cli_fix_style: fn(before: String) -> JetCLIFixApply Never! {
     ^floor: 0
     loop item in parsed.program.items {
         if item == .Impl(value) {
-            at: closes.get(value.type_name) ?? next
-            if parser_impl_placement_exception(value) != None -> next
+            type_name: ast_name_text(parsed.names, value.type_name)
+            at: closes.get(type_name) ?? skip
+            if parser_impl_placement_exception(parsed.names, value) != None { skip }
             ^lifted: JetCLIStyleLift?{None}
-            if at >= 0 -> lifted = jet_cli_style_lift(bytes, value, floor)
+            if at >= 0 { lifted = jet_cli_style_lift(bytes, value, floor) }
             if {
                 lifted == .Val(block) -> {
                     edits.push(TextEdit{span: Span{start: block.start, end: block.end}, new_text: ""})
                     floor = block.end
-                    if !order.contains(value.type_name) -> order.push(value.type_name.copy())  // copy: the order list keeps the name.
-                    moved[value.type_name] = "{moved.get(value.type_name) ?? ""}\n{block.text}"
+                    if !order.contains(type_name) { order.push(type_name.copy()) }  // copy: the order list keeps the name.
+                    moved[type_name] = "{moved.get(type_name) ?? ""}\n{block.text}"
                 }
                 else -> { deferred += 1 }
             }
@@ -80,11 +81,11 @@ jet_cli_fix_style: fn(before: String) -> JetCLIFixApply Never! {
     }
     applied: edits.len()
     loop name in order {
-        at: closes.get(name) ?? next
+        at: closes.get(name) ?? skip
         edits.push(TextEdit{span: Span{start: at, end: at}, new_text: moved.get(name) ?? ""})
     }
     // The edits cannot overlap: each lifted range starts at or after `floor`.
-    text: jet_driver_apply_edits(before, edits) ?? return unchanged
+    text: jet_driver_apply_edits(before, edits) !! return unchanged
     JetCLIFixApply{source: text, applied: applied, deferred: deferred}
 }
 
@@ -99,39 +100,39 @@ JetCLIStyleLift: struct {
 
 // Where the line of the `}` closing `span` starts, or -1 when the brace
 // shares its line with other text.
-jet_cli_style_close_line: fn(bytes: [U8], span: Span) -> Int Never! {
+jet_cli_style_close_line: fn(bytes: [U8], span: Span) -> Int {
     close: span.end - 1
-    if close < 0 || close >= bytes.len() || bytes[close] != 125 -> return -1
+    if close < 0 || close >= bytes.len() || bytes[close] != 125 { return -1 }
     start: jet_cli_style_line_start(bytes, close)
-    if !jet_cli_style_blank(bytes, start, close) -> return -1
+    if !jet_cli_style_blank(bytes, start, close) { return -1 }
     start
 }
 
 // `value` lifted whole, or None when it shares a line with other code.
 // `floor`: where the bytes the previous lifted impl leaves end; no line
 // before it is taken twice.
-jet_cli_style_lift: fn(bytes: [U8], value: ImplDef, floor: Int) -> JetCLIStyleLift? Never! {
+jet_cli_style_lift: fn(bytes: [U8], value: ImplDef, floor: Int) -> JetCLIStyleLift? {
     head: jet_cli_style_line_start(bytes, value.span.start)
-    if head != value.span.start -> return None
+    if head != value.span.start { return None }
     // The impl's closing line holds nothing after it but a comment.
     after: jet_cli_style_line_end(bytes, value.span.end)
-    if !jet_cli_style_blank_or_comment(bytes, value.span.end, after) -> return None
+    if !jet_cli_style_blank_or_comment(bytes, value.span.end, after) { return None }
     // The comment and marker lines written right above it.
     ^start: head
     loop start > floor {
         above: jet_cli_style_line_start(bytes, start - 1)
         text: jet_cli_style_text(bytes, above, start).trim().copy()
-        if !text.starts_with(COMMENT_PREFIX) && !text.starts_with("#") -> break
+        if !text.starts_with(COMMENT_PREFIX) && !text.starts_with("#") { break }
         start = above
     }
     leading: jet_cli_style_text(bytes, start, head)
     ^body: ""
     if {
-        value.trait_name == None -> {
+        value.trait_name == name_empty() -> {
             // Inherent: the members, at the indentation they already have.
             open: jet_cli_style_find(bytes, value.type_span.end, 123)
             close: value.span.end - 1
-            if open < 0 || open >= close -> return None
+            if open < 0 || open >= close { return None }
             if {
                 jet_cli_style_blank(bytes, open + 1, jet_cli_style_line_end(bytes, open) - 1) && jet_cli_style_line_start(bytes, close) > open -> {
                     if !jet_cli_style_blank(bytes, jet_cli_style_line_start(bytes, close), close) {
@@ -161,44 +162,44 @@ jet_cli_style_lift: fn(bytes: [U8], value: ImplDef, floor: Int) -> JetCLIStyleLi
         }
         start > floor -> {
             above: jet_cli_style_line_start(bytes, start - 1)
-            if above >= floor && jet_cli_style_blank(bytes, above, start - 1) -> start = above
+            if above >= floor && jet_cli_style_blank(bytes, above, start - 1) { start = above }
         }
     }
     Val(JetCLIStyleLift{start: start, end: end, text: body})
 }
 
 // Every non-blank line of `text` one level (4 spaces) deeper.
-jet_cli_style_indent: fn(text: String) -> String Never! {
-    shifted: loop line in text.split("\n").to_list() -> if line.trim() == "" -> "" else -> "    {line}"
+jet_cli_style_indent: fn(text: String) -> String {
+    shifted: [loop line in text.split("\n").to_list() { if line.trim() == "" { "" } else { "    {line}" } }]
     shifted.join("\n")
 }
 
 // Where the line holding `at` starts.
-jet_cli_style_line_start: fn(bytes: [U8], at: Int) -> Int Never! {
+jet_cli_style_line_start: fn(bytes: [U8], at: Int) -> Int {
     ^start: at
-    loop start > 0 && bytes[start - 1] != 10 -> start -= 1
+    loop start > 0 && bytes[start - 1] != 10 { start -= 1 }
     start
 }
 
 // The start of the line after the one holding `at` (or the end of the file).
-jet_cli_style_line_end: fn(bytes: [U8], at: Int) -> Int Never! {
+jet_cli_style_line_end: fn(bytes: [U8], at: Int) -> Int {
     ^end: at
-    loop end < bytes.len() && bytes[end] != 10 -> end += 1
-    if end < bytes.len() -> end + 1 else -> end
+    loop end < bytes.len() && bytes[end] != 10 { end += 1 }
+    if end < bytes.len() { end + 1 } else { end }
 }
 
 // The first `byte` at or after `at` on its line, or -1.
-jet_cli_style_find: fn(bytes: [U8], at: Int, byte: U8) -> Int Never! {
+jet_cli_style_find: fn(bytes: [U8], at: Int, byte: U8) -> Int {
     ^index: at
     loop index < bytes.len() && bytes[index] != 10 {
-        if bytes[index] == byte -> return index
+        if bytes[index] == byte { return index }
         index += 1
     }
     -1
 }
 
 // Whether `bytes[start..<end]` is only spaces, tabs and line ends.
-jet_cli_style_blank: fn(bytes: [U8], start: Int, end: Int) -> Bool Never! {
+jet_cli_style_blank: fn(bytes: [U8], start: Int, end: Int) -> Bool {
     loop index in start..<end {
         if bytes[index] != 32 && bytes[index] != 9 && bytes[index] != 10 && bytes[index] != 13 {
             return false
@@ -208,11 +209,11 @@ jet_cli_style_blank: fn(bytes: [U8], start: Int, end: Int) -> Bool Never! {
 }
 
 // Whether `bytes[start..<end]` is blank or a `//` comment.
-jet_cli_style_blank_or_comment: fn(bytes: [U8], start: Int, end: Int) -> Bool Never! {
+jet_cli_style_blank_or_comment: fn(bytes: [U8], start: Int, end: Int) -> Bool {
     rest: jet_cli_style_text(bytes, start, end).trim().copy()
     rest == "" || rest.starts_with(COMMENT_PREFIX)
 }
 
-jet_cli_style_text: fn(bytes: [U8], start: Int, end: Int) -> String Never! {
-    String.from_bytes(bytes[start..<end]) ?? panic("a source slice is not UTF-8")
+jet_cli_style_text: fn(bytes: [U8], start: Int, end: Int) -> String {
+    String.from_bytes(bytes[start..<end]) !! panic("a source slice is not UTF-8")
 }

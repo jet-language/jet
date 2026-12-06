@@ -16,22 +16,22 @@ EnvironmentSelection: struct {
     metadata: String,
 
     // The (reference, name, version, output) half used to pre-filter.
-    base_key: fn(self) -> String Never! {
+    base_key: fn(self) -> String {
         "{self.reference}\t{self.name}\t{self.version}\t{self.output_hash}"
     }
 
-    key: fn(self) -> String Never! { "{self.base_key()}\t{self.metadata}" }
+    key: fn(self) -> String { "{self.base_key()}\t{self.metadata}" }
 }
 
-store_environment_entry_selection: fn(entry: StoreEntry) -> EnvironmentSelection Never! {
+store_environment_entry_selection: fn(entry: StoreEntry) -> EnvironmentSelection {
     ^stable: entry.copy()
     stable.realized_at = 0
     stable.last_used_at = 0
     EnvironmentSelection{
-        reference: entry.reference,
-        name: entry.name,
-        version: entry.version,
-        output_hash: entry.envelope.output_hash,
+        reference: entry.reference.copy(),
+        name: entry.name.copy(),
+        version: entry.version.copy(),
+        output_hash: entry.envelope.output_hash.copy(),
         metadata: store_sha256_hex(stable.meta_json().bytes()),
     }
 }
@@ -41,15 +41,15 @@ store_environment_entry_selection: fn(entry: StoreEntry) -> EnvironmentSelection
 EnvironmentEntryIndex: struct {
     priv by_selection: [String:StoreEntry],
 
-    from_entries: fn(entries: [StoreEntry]) -> EnvironmentEntryIndex Never! {
+    from_entries: fn(entries: [StoreEntry]) -> EnvironmentEntryIndex {
         ^index: EnvironmentEntryIndex{by_selection: [String:StoreEntry]{}}
-        loop entry in entries -> index.offer(store_environment_entry_selection(entry).key(), entry)
+        loop entry in entries { index.offer(store_environment_entry_selection(entry).key(), entry) }
         index
     }
 
     // Build only the receipt members that can be selected. Store metadata
     // hashes for unrelated entries cannot affect an environment stamp.
-    from_entries_for_selections: fn(entries: [StoreEntry], selections: [EnvironmentSelection]) -> EnvironmentEntryIndex Never! {
+    from_entries_for_selections: fn(entries: [StoreEntry], selections: [EnvironmentSelection]) -> EnvironmentEntryIndex {
         ^wanted: [String:Bool]{}
         ^base_keys: [String:Bool]{}
         loop selection in selections {
@@ -59,79 +59,79 @@ EnvironmentEntryIndex: struct {
         ^index: EnvironmentEntryIndex{by_selection: [String:StoreEntry]{}}
         loop entry in entries {
             base: "{entry.reference}\t{entry.name}\t{entry.version}\t{entry.envelope.output_hash}"
-            if !base_keys.has_key(base) -> next
+            if !base_keys.has_key(base) { skip }
             key: store_environment_entry_selection(entry).key()
-            if !wanted.has_key(key) -> next
+            if !wanted.has_key(key) { skip }
             index.offer(key, entry)
         }
         index
     }
 
-    offer: fn(^self, key: String, entry: StoreEntry) Never! {
+    offer: fn(^self, key: String, entry: StoreEntry) {
         if self.by_selection.get(key) == {
             .Val(current) -> {
                 newer: entry.last_used_at > current.last_used_at || (entry.last_used_at == current.last_used_at && entry.id > current.id)
-                if newer -> self.by_selection[key] = entry
+                if newer { self.by_selection[key] = entry.copy() }
             }
-            .None -> self.by_selection[key] = entry
+            .None -> self.by_selection[key] = entry.copy()
         }
     }
 
-    get: fn(self, selection: EnvironmentSelection) -> StoreEntry? Never! {
+    get: fn(self, selection: EnvironmentSelection) -> StoreEntry? {
         self.by_selection.get(selection.key())
     }
 }
 
-store_append_environment_stamp_field: fn(stamp: ^[U8], field: [U8]) Never! {
-    store_push_u64_le(stamp, field.len())
-    store_push_bytes(stamp, field)
+store_append_environment_stamp_field: fn(stamp: ^[U8], field: [U8]) {
+    store_push_u64_le(^stamp, field.len())
+    store_push_bytes(^stamp, field)
 }
 
 // External output paths of the selected entries that live outside this
 // Hangar: non-Hangar outputs and, for non-Nix providers, recorded output
 // paths and dependency files, which stay part of the activation witness.
-store_external_output_paths: fn(roots: HangarRoots, entries: [StoreEntry]) -> [String] Never! {
+store_external_output_paths: fn(roots: HangarRoots, entries: [StoreEntry]) -> [String] {
     hangar: roots.hangar_dir()
     ^paths: [String]{}
     loop entry in entries {
-        if entry.out != "" && !store_path_starts_with(entry.out, hangar) -> paths.push(entry.out)
-        producer: ProducerRecord.decode(entry.producer_record) ?? next
+        if entry.out != "" && !store_path_starts_with(entry.out, hangar) { paths.push(entry.out.copy()) }
+        producer: ProducerRecord.decode(entry.producer_record) !! skip
         // Nix named outputs are projected from their verified Hangar objects.
-        if producer.provider == "nix" -> next
+        if producer.provider == "nix" { skip }
         loop key in store_sorted_keys(producer.facts) {
             value: producer.facts[key]
             ^path: ""
             if {
-                key.starts_with("nix.output.") || key.starts_with("output.path.") -> path = value
+                key.starts_with("nix.output.") || key.starts_with("output.path.") -> path = value.copy()
                 key.starts_with("dependency.object.") -> {
-                    if !store_path_is_normal_relative(value) -> next
+                    if !store_path_is_normal_relative(value) { skip }
                     path = files.join(entry.out, value)
                 }
-                else -> next
+                else -> skip
             }
-            if !store_path_starts_with(path, hangar) -> paths.push(path)
+            if !store_path_starts_with(path, hangar) { paths.push(path) }
         }
     }
     store_sorted_unique(paths)
 }
 
-store_append_external_metadata_stamp: fn(stamp: ^[U8], metadata: Stat) Never! {
+store_append_external_metadata_stamp: fn(stamp: ^[U8], metadata: Stat) {
     kind: if {
         metadata.is_symlink -> "symlink"
         metadata.is_dir -> "directory"
         metadata.is_file -> "file"
         else -> "other"
     }
-    store_append_environment_stamp_field(stamp, kind.bytes())
-    store_append_environment_stamp_field(stamp, "{metadata.size}".bytes())
-    nanos: metadata.modified.to_unix_ns() ?? panic("file times fit Unix nanoseconds")
+    store_append_environment_stamp_field(^stamp, kind.bytes())
+    store_append_environment_stamp_field(^stamp, "{metadata.size}".bytes())
+    nanos: metadata.modified.to_unix_ns() !! panic("file times fit Unix nanoseconds")
     seconds: nanos /% 1000000000
-    modified: if nanos < 0 -> "" else -> "{seconds}:{nanos - seconds * 1000000000}"
-    store_append_environment_stamp_field(stamp, modified.bytes())
+    modified: if nanos < 0 { "" } else { "{seconds}:{nanos - seconds * 1000000000}" }
+    store_append_environment_stamp_field(^stamp, modified.bytes())
 }
 
 // The `Debug` name of the error's kind, for the stamp.
-store_io_kind_name: fn(error: IOError) -> String Never! {
+store_io_kind_name: fn(error: IOError) -> String {
     if error == {
         .NotFound(_) -> "NotFound"
         .PermissionDenied(_) -> "PermissionDenied"
@@ -143,47 +143,47 @@ store_io_kind_name: fn(error: IOError) -> String Never! {
     }
 }
 
-store_append_external_output_stamp: fn(stamp: ^[U8], path: String) Never! {
-    store_append_environment_stamp_field(stamp, path.bytes())
+store_append_external_output_stamp: fn(stamp: ^[U8], path: String) {
+    store_append_environment_stamp_field(^stamp, path.bytes())
     if files.stat(path) == {
         .Ok(metadata) -> {
-            store_append_environment_stamp_field(stamp, "present".bytes())
-            store_append_external_metadata_stamp(stamp, metadata)
+            store_append_environment_stamp_field(^stamp, "present".bytes())
+            store_append_external_metadata_stamp(^stamp, metadata)
             if metadata.is_symlink {
                 if files.read_link(path) == {
                     .Ok(target) -> {
-                        store_append_environment_stamp_field(stamp, "symlink-target".bytes())
-                        store_append_environment_stamp_field(stamp, target.bytes())
+                        store_append_environment_stamp_field(^stamp, "symlink-target".bytes())
+                        store_append_environment_stamp_field(^stamp, target.bytes())
                     }
                     .Err(error) -> {
-                        store_append_environment_stamp_field(stamp, "symlink-target-error".bytes())
-                        store_append_environment_stamp_field(stamp, store_io_kind_name(error).bytes())
+                        store_append_environment_stamp_field(^stamp, "symlink-target-error".bytes())
+                        store_append_environment_stamp_field(^stamp, store_io_kind_name(error).bytes())
                     }
                 }
                 if files.stat(path, links: .Follow) == {
                     .Ok(target) -> {
-                        store_append_environment_stamp_field(stamp, "target-present".bytes())
-                        store_append_external_metadata_stamp(stamp, target)
+                        store_append_environment_stamp_field(^stamp, "target-present".bytes())
+                        store_append_external_metadata_stamp(^stamp, target)
                     }
                     .Err(error) -> {
-                        store_append_stat_failure(stamp, error, "target-missing", "target-error")
+                        store_append_stat_failure(^stamp, error, "target-missing", "target-error")
                     }
                 }
             }
         }
-        .Err(error) -> store_append_stat_failure(stamp, error, "missing", "error")
+        .Err(error) -> store_append_stat_failure(^stamp, error, "missing", "error")
     }
 }
 
 // A missing node records `missing`; any other failure records `failed` and
 // the error-kind name.
-store_append_stat_failure: fn(stamp: ^[U8], error: IOError, missing: String, failed: String) Never! {
-    if StoreError.IO(error).is_not_found() {
-        store_append_environment_stamp_field(stamp, missing.bytes())
+store_append_stat_failure: fn(stamp: ^[U8], error: IOError, missing: String, failed: String) {
+    if StoreError.IO(error.copy()).is_not_found() {
+        store_append_environment_stamp_field(^stamp, missing.bytes())
         return
     }
-    store_append_environment_stamp_field(stamp, failed.bytes())
-    store_append_environment_stamp_field(stamp, store_io_kind_name(error).bytes())
+    store_append_environment_stamp_field(^stamp, failed.bytes())
+    store_append_environment_stamp_field(^stamp, store_io_kind_name(error).bytes())
 }
 
 // The composite warm-entry stamp: Store state, the environment definition,
@@ -191,35 +191,35 @@ store_append_stat_failure: fn(stamp: ^[U8], error: IOError, missing: String, fai
 // path is not an input: entry composes it fresh, so it never invalidates a
 // verified closure.
 store_environment_entry_stamp_with_index: fn(roots: HangarRoots, project: String, definition_fingerprint: String, selections: [EnvironmentSelection], index: EnvironmentEntryIndex) -> String StoreError! {
-    store_stamp: store_wal_state_stamp(roots)
+    store_stamp: store_wal_state_stamp(roots)!
     ^canonical: "jetpack-env-entry-v5".bytes()
     canonical.push(U8{0})
     header: [String]{store_stamp, definition_fingerprint, project}
-    loop field in header -> store_append_environment_stamp_field(canonical, field.bytes())
+    loop field in header { store_append_environment_stamp_field(^canonical, field.bytes()) }
     ^ordered: selections.copy()
     ordered.sort_by(fn(selection) { selection.key() })
     ^selected: [StoreEntry]{}
     seals: files.join(roots.hangar_dir(), STORE_SEALS_DIR)
     loop selection in ordered {
         fields: [String]{selection.reference, selection.name, selection.version, selection.output_hash, selection.metadata}
-        loop field in fields -> store_append_environment_stamp_field(canonical, field.bytes())
+        loop field in fields { store_append_environment_stamp_field(^canonical, field.bytes()) }
         if index.get(selection) == {
             .Val(entry) -> {
-                store_append_environment_stamp_field(canonical, "seal-v1".bytes())
+                store_append_environment_stamp_field(^canonical, "seal-v1".bytes())
                 if files.read_bytes(files.join(seals, entry.envelope.output_hash)) == {
-                    .Ok(bytes) -> { store_append_environment_stamp_field(canonical, bytes) }
+                    .Ok(bytes) -> { store_append_environment_stamp_field(^canonical, bytes) }
                     .Err(error) -> {
-                        store_append_environment_stamp_field(canonical, "error:{store_io_kind_name(error)}".bytes())
+                        store_append_environment_stamp_field(^canonical, "error:{store_io_kind_name(error)}".bytes())
                     }
                 }
                 selected.push(entry)
             }
-            .None -> store_append_environment_stamp_field(canonical, "missing-selection".bytes())
+            .None -> store_append_environment_stamp_field(^canonical, "missing-selection".bytes())
         }
     }
-    store_append_environment_stamp_field(canonical, "external-output-stamps-v1".bytes())
+    store_append_environment_stamp_field(^canonical, "external-output-stamps-v1".bytes())
     loop path in store_external_output_paths(roots, selected) {
-        store_append_external_output_stamp(canonical, path)
+        store_append_external_output_stamp(^canonical, path)
     }
     Ok(store_sha256_hex(canonical))
 }
@@ -227,5 +227,5 @@ store_environment_entry_stamp_with_index: fn(roots: HangarRoots, project: String
 store_environment_entry_stamp: fn(roots: HangarRoots, project: String, definition_fingerprint: String, selections: [EnvironmentSelection]) -> String StoreError! {
     entries: store_list_read_only(roots)
     index: EnvironmentEntryIndex.from_entries_for_selections(entries, selections)
-    store_environment_entry_stamp_with_index(roots, project, definition_fingerprint, selections, index)
+    store_environment_entry_stamp_with_index(roots, project, definition_fingerprint, selections, index)!
 }

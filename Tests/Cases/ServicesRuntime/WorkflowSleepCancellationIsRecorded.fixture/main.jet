@@ -5,17 +5,17 @@ use {
     time: core.time
 }
 
-worker: fn() {}
+worker: fn(_: String) {}
 
-sleeping_workflow: fn(store_path: String, ready: Sender<Int>) {
+sleeping_workflow: fn(store_path: String, ready: Sender<Int>) Err! {
     ^tree: service.tree("checkout")
-    store: service.state_store(store_path) ?? panic("state store")
-    tree.set_state_event_log(store, "workflow-events", 1, "reversible") ?? panic("state")
-    tree.mailbox_worker("activities", worker, capacity: 1) ?? panic("worker")
-    tree.start() ?? panic("start")
-    workflow: tree.workflow_start("checkout", 1) ?? panic("workflow")
-    ready.send(1)
-    workflow.sleep(Duration.seconds(10) ?? panic("duration")) ?? panic("sleep completed")
+    store: service.state_store(store_path) !! panic("state store")
+    tree.set_state_event_log(store, "workflow-events", 1, "reversible") !! panic("state")
+    tree.worker("activities", worker, capacity: 1) !! panic("worker")
+    tree.start() !! panic("start")
+    workflow: tree.workflow_start("checkout", 1) !! panic("workflow")
+    ready.send(1)!
+    workflow.sleep(Duration.seconds(10) !! panic("duration")) !! panic("sleep completed")
 }
 
 // A task's cancel is taken at its next stop poll, so a cancel sent before the
@@ -23,7 +23,7 @@ sleeping_workflow: fn(store_path: String, ready: Sender<Int>) {
 // store's workflow log records the sleep before the wait starts; the short
 // pause after it lets the task enter the wait the cancel ends.
 sleep_recorded: fn(store_path: String) -> Bool {
-    text: files.read("{store_path}.workflows") ?? return false
+    text: files.read("{store_path}.workflows") !! return false
     text.contains("workflow-wait-sleep:")
 }
 
@@ -31,11 +31,11 @@ run: fn() {
     temp: testing.temp_dir("workflow-sleep-cancel")
     store_path: Path.from(temp).join("workflow.log").to_string()
     { sender: ready, receiver: started }: channel<Int>()
-    task_handle: task sleeping_workflow(store_path.copy(), ready)
-    started.receive() ?? panic("workflow did not start")
+    task_handle: task sleeping_workflow(store_path.copy(), ready)!
+    started.receive() !! panic("workflow did not start")
     ^tries: 0
     loop !sleep_recorded(store_path.copy()) {
-        if tries == 2000 -> panic("the workflow never recorded its sleep")
+        if tries == 2000 { panic("the workflow never recorded its sleep") }
         time.sleep(5ms)
         tries += 1
     }
@@ -47,9 +47,9 @@ run: fn() {
     }
 
     ^tree: service.tree("checkout")
-    store: service.state_store(store_path) ?? panic("state store")
-    tree.set_state_event_log(store, "workflow-events", 1, "reversible") ?? panic("state")
-    tree.mailbox_worker("activities", worker, capacity: 1) ?? panic("worker")
-    tree.start() ?? panic("restart")
-    print("history:{tree.workflow_history(1) ?? panic("history")}")
+    store: service.state_store(store_path) !! panic("state store")
+    tree.set_state_event_log(store, "workflow-events", 1, "reversible") !! panic("state")
+    tree.worker("activities", worker, capacity: 1) !! panic("worker")
+    tree.start() !! panic("restart")
+    print("history:{tree.workflow_history(1) !! panic("history")}")
 }

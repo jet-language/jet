@@ -1,0 +1,42 @@
+# `jet fmt` writes each missing failure mark where the language spells it:
+# after the call's own `)`, past a typed list, a lambda, an interpolated
+# string and a raw string among its arguments, before `.member` on a chained
+# receiver, and as `loop!` on a loop whose iterator can fail, while a loop
+# that cannot fail stays `loop`. In a `#CLI` program the user's `run` body is
+# marked and the generated entry wrapper needs none. `jet fmt --check` reports
+# every one without writing; the marked files check, run and stay formatted.
+fixture: FmtFailureMarksPlacement/Input
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+step: jet fmt --check --diff calls.jet loop.jet
+exit: 1 # missing marks are a formatting difference
+stdout: ~ "+    a: each_size([String]{\"a\", \"bb\"})!\n" # past a typed list
+stdout: ~ "parse_one(s)! })!\n" # past a lambda, not inside it
+stdout: ~ "`raw )`)!\n" # past strings holding `)`
+stdout: ~ "+    d: make_box([String]{\"x\"})!.count\n" # before a chained member
+stdout: ~ "+    loop! item in source { total += item }\n" # on a failing loop header
+file: calls.jet ~ "    e: parse_one(\"z\")\n" # --check never writes
+file: loop.jet !~ "loop!" # nor the loop mark
+step: jet fmt calls.jet loop.jet
+exit: 0
+file: calls.jet = FmtFailureMarksPlacement/calls.formatted.out
+file: loop.jet = FmtFailureMarksPlacement/loop.formatted.out
+step: jet fmt --check calls.jet loop.jet
+exit: 0
+step: jet run calls.jet
+exit: 0
+stdout: = "15\n"
+step: jet run loop.jet
+exit: 0
+stdout: = "1\n1\n" # the failing loop and the plain one both run
+step: jet fmt run.jet
+cwd: cli
+exit: 0
+file: cli/run.jet = FmtFailureMarksPlacement/cli.formatted.out
+step: jet check run.jet
+cwd: cli
+exit: 0
+step: jet run run.jet
+cwd: cli
+exit: 0
+stdout: = "hello world\n"

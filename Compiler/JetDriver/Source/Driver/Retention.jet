@@ -1,0 +1,119 @@
+// The module globals `jet audit retention` lists: each module `Shared{…}`
+// holder and each module storage binding whose checked type can hold
+// growable data at any depth. Growable data is a String, a list, a map, or a
+// Core collection with no bound on its length (sema_collection_kind: a Set,
+// a Rank, Bits, a Tally, a Queue, a PriorityQueue); a Cache keeps at most its
+// capacity and a fixed list its length, so either holds growable data only
+// through its elements. Such a global lives as long as the program, so what
+// it holds is never given back while the program runs. The rows ride the Doc
+// projection (JetDriverDocModule.retained_globals): a checked module's
+// declarations reach no consumer of a Doc compile otherwise.
+use {
+    jet_foundation.[Interner, InternerDelta, Span, TTypeDef, TypeID, sema_collection_kind, type_view]
+    jet_sema.[SemaGraphModuleResult, SemaGraphResult]
+}
+
+// One module global that can grow without a bound: its name, its
+// declaration's span in the module's source, and its checked type.
+JetDriverRetainedGlobal: struct {
+    name: String,
+    span: Span,
+    ty: TypeID,
+}
+
+jet_driver_retained_globals: fn(table: Interner, graph: SemaGraphResult, checked: SemaGraphModuleResult) -> [JetDriverRetainedGlobal] {
+    ^rows: [JetDriverRetainedGlobal]{}
+    loop constant in checked.declarations.constants {
+        if !constant.shared_holder && !constant.is_storage { skip }
+        ^visited: [String]{}
+        if !jet_driver_type_holds_growable(table, graph, constant.ty, ^visited) { skip }
+        rows.push(JetDriverRetainedGlobal{name: "{constant.name}", span: Span{start: constant.span.start, end: constant.span.end}, ty: constant.ty})
+    }
+    rows
+}
+
+// Whether a value of `ty` can hold growable data at any depth. `visited`
+// holds the keys of the declared types the walk has entered, so a recursive
+// type ends it.
+jet_driver_type_holds_growable: fn(table: Interner, graph: SemaGraphResult, ty: TypeID, visited: ^[String]) -> Bool {
+    if sema_collection_kind(table, [InternerDelta]{}, ty) == .Val(kind) {
+        if kind == {
+            .List(_) | .Map(_, _) | .Set(_) | .Rank(_) | .Bits | .Tally(_) | .Queue(_) | .PriorityQueue(_) -> return true
+            .FixedList(element) -> return jet_driver_type_holds_growable(table, graph, element, ^visited)
+            .Cache(_, value) -> return jet_driver_type_holds_growable(table, graph, value, ^visited)
+            .Iter(_) | .ViewIter(_) | .View(_) -> return false
+        }
+    }
+    if type_view(table, ty) == {
+        .String -> true
+        .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Case(_, inner) -> jet_driver_type_holds_growable(table, graph, inner, ^visited)
+        .Result(ok, err) -> jet_driver_type_holds_growable(table, graph, ok, ^visited) || jet_driver_type_holds_growable(table, graph, err, ^visited)
+        .Tuple(fields) -> {
+            loop field in fields {
+                if jet_driver_type_holds_growable(table, graph, field.ty, ^visited) { return true }
+            }
+            false
+        }
+        .Union(members) -> {
+            loop member in members {
+                if jet_driver_type_holds_growable(table, graph, member, ^visited) { return true }
+            }
+            false
+        }
+        .Named(name) -> jet_driver_declared_holds_growable(table, graph, name, ^visited)
+        // A generic type holds growable data when its declaration does or
+        // when an argument it is applied to does.
+        .Apply(name, args) -> {
+            loop arg in args {
+                if jet_driver_type_holds_growable(table, graph, arg, ^visited) { return true }
+            }
+            jet_driver_declared_holds_growable(table, graph, name, ^visited)
+        }
+        .Int | .Float | .Bool | .Char | .List(_) | .Map(_, _, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) | .Never -> false
+    }
+}
+
+// Whether the declared type whose key is `name` holds growable data: a
+// struct through a field, an enum through a shared field or a case's
+// payload, a distinct type or an alias through the type it stands for. A
+// name no checked module declares (a generic parameter) holds none.
+jet_driver_declared_holds_growable: fn(table: Interner, graph: SemaGraphResult, name: String, visited: ^[String]) -> Bool {
+    if visited.contains(name) { return false }
+    visited.push("{name}")
+    loop checked in graph.modules {
+        loop definition in checked.declarations.type_defs {
+            if definition.key == name { return jet_driver_type_def_holds_growable(table, graph, definition, ^visited) }
+        }
+    }
+    false
+}
+
+jet_driver_type_def_holds_growable: fn(table: Interner, graph: SemaGraphResult, definition: TTypeDef, visited: ^[String]) -> Bool {
+    loop field in definition.enum_fields {
+        if jet_driver_type_holds_growable(table, graph, field.ty, ^visited) { return true }
+    }
+    if definition.kind == {
+        .Struct(fields, _) -> {
+            loop field in fields {
+                if jet_driver_type_holds_growable(table, graph, field.ty, ^visited) { return true }
+            }
+            false
+        }
+        .Enum(variants, _) -> {
+            loop variant in variants {
+                if variant.payload == .Single(value) {
+                    if jet_driver_type_holds_growable(table, graph, value, ^visited) { return true }
+                }
+                if variant.payload == .Named(fields) {
+                    loop field in fields {
+                        if jet_driver_type_holds_growable(table, graph, field.ty, ^visited) { return true }
+                    }
+                }
+            }
+            false
+        }
+        .Distinct(base, _) -> jet_driver_type_holds_growable(table, graph, base, ^visited)
+        .Alias(target) -> jet_driver_type_holds_growable(table, graph, target, ^visited)
+        .UnitFamily(_, _) -> false
+    }
+}

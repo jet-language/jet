@@ -5,7 +5,7 @@ use {
     jet_driver.[JET_DRIVER_EXIT_USER_ERROR]
 }
 
-inspect_facts_refused: fn(argv: [String], what: String) Never! {
+inspect_facts_refused: fn(argv: [String], what: String) {
     if jet_cli_plan(argv) == .Refused(report, _, code, _) {
         assert_eq(report.code, "E2104")
         assert(report.what.contains(what))
@@ -16,11 +16,11 @@ inspect_facts_refused: fn(argv: [String], what: String) Never! {
 }
 
 #Test("inspect facts needs a store and a kind, and the schema store takes no SOURCE") {
-    inspect_facts_refused([String]{"inspect", "facts", "--kind=marker"}, "needs a store")
-    inspect_facts_refused([String]{"inspect", "facts", "--store=ledger", "--kind=marker"}, "`--store=ledger` names no fact store; the stores are schema, program, run")
-    inspect_facts_refused([String]{"inspect", "facts", "--store=schema"}, "needs a fact kind")
-    inspect_facts_refused([String]{"inspect", "facts", "--store=schema", "--kind=field"}, "`--kind=field` names no fact kind")
-    inspect_facts_refused([String]{"inspect", "facts", "--store=schema", "--kind=marker", "main.jet"}, "takes no SOURCE: `main.jet`")
+    inspect_facts_refused([String]{"inspect", "facts", "--kind", "marker"}, "needs a store")
+    inspect_facts_refused([String]{"inspect", "facts", "--store", "ledger", "--kind", "marker"}, "`--store ledger` names no fact store; the stores are schema, program, run")
+    inspect_facts_refused([String]{"inspect", "facts", "--store", "schema"}, "needs a fact kind")
+    inspect_facts_refused([String]{"inspect", "facts", "--store", "schema", "--kind", "field"}, "`--kind field` names no fact kind")
+    inspect_facts_refused([String]{"inspect", "facts", "--store", "schema", "--kind", "marker", "main.jet"}, "takes no SOURCE: `main.jet`")
     inspect_facts_refused([String]{"inspect", "facts", "--store", "schema", "--kind", "read", "main.jet"}, "takes no SOURCE: `main.jet`")
 }
 
@@ -31,16 +31,16 @@ inspect_facts_refused: fn(argv: [String], what: String) Never! {
 }
 
 #Test("the program store reads exactly one SOURCE, checked by the host") {
-    inspect_facts_refused([String]{"inspect", "facts", "--store=program", "--kind=marker"}, "name its SOURCE")
-    inspect_facts_refused([String]{"inspect", "facts", "--store=program", "--kind=marker", "a.jet", "b.jet"}, "not both `a.jet` and `b.jet`")
-    inspect_facts_refused([String]{"inspect", "facts", "--store=program", "--kind=field", "main.jet"}, "`--kind=field` names no fact kind")
-    if jet_cli_plan([String]{"inspect", "facts", "--store=program", "--kind=read", "main.jet"}) == .Inspect(job) {
+    inspect_facts_refused([String]{"inspect", "facts", "--store", "program", "--kind", "marker"}, "name its SOURCE")
+    inspect_facts_refused([String]{"inspect", "facts", "--store", "program", "--kind", "marker", "a.jet", "b.jet"}, "not both `a.jet` and `b.jet`")
+    inspect_facts_refused([String]{"inspect", "facts", "--store", "program", "--kind", "field", "main.jet"}, "`--kind field` names no fact kind")
+    if jet_cli_plan([String]{"inspect", "facts", "--store", "program", "--kind", "read", "main.jet"}) == .Inspect(job) {
         assert_eq(job.action, "facts")
         assert_eq(job.file, "main.jet")
         assert(job.subject == Val("read"))
         return
     }
-    panic("`jet inspect facts --store=program --kind=read main.jet` is not a host inspect job")
+    panic("`jet inspect facts --store program --kind read main.jet` is not a host inspect job")
 }
 
 #Test("the program store runs the core.compiler query over the checked ProgramInfo") {
@@ -54,23 +54,23 @@ inspect_facts_refused: fn(argv: [String], what: String) Never! {
     assert(program.contains("compiler.query(compiler.FactSource.Program{{program: program}}, compiler.FactKind.MarkerArg)"))
     assert(program.contains("revision: program.revision()"))
     assert(jet_cli_facts_program("marker-arg").contains("compiler.FactKind.MarkerArg)"))
-    if jet_cli_plan([String]{"inspect", "facts", "--store=program", "--kind=marker-arg", "main.jet"}) == .Inspect(job) {
+    if jet_cli_plan([String]{"inspect", "facts", "--store", "program", "--kind", "marker-arg", "main.jet"}) == .Inspect(job) {
         assert(job.subject == Val("marker-arg"))
         return
     }
-    panic("`jet inspect facts --store=program --kind=marker-arg main.jet` is not a host inspect job")
+    panic("`jet inspect facts --store program --kind marker-arg main.jet` is not a host inspect job")
 }
 
 #Test("the run store reads exactly one RECEIPT") {
-    inspect_facts_refused([String]{"inspect", "facts", "--store=run", "--kind=claim"}, "run store reads one recorded run: name its RECEIPT file")
-    inspect_facts_refused([String]{"inspect", "facts", "--store=run", "--kind=claim", "a.receipt", "b.receipt"}, "run store reads one RECEIPT, not both `a.receipt` and `b.receipt`")
-    inspect_facts_refused([String]{"inspect", "facts", "--store=run", "--kind=status", "a.receipt"}, "`--kind=status` names no fact kind")
+    inspect_facts_refused([String]{"inspect", "facts", "--store", "run", "--kind", "claim"}, "run store reads one recorded run: name its RECEIPT file")
+    inspect_facts_refused([String]{"inspect", "facts", "--store", "run", "--kind", "claim", "a.receipt", "b.receipt"}, "run store reads one RECEIPT, not both `a.receipt` and `b.receipt`")
+    inspect_facts_refused([String]{"inspect", "facts", "--store", "run", "--kind", "status", "a.receipt"}, "`--kind status` names no fact kind")
 }
 
 #Test("the run store reads RECEIPT with compiler.receipt and runs the core.compiler query over it") {
     program: jet_cli_facts_run_program("runs/build.receipt", "consumed")
     assert(program.contains("if compiler.receipt(\"runs/build.receipt\") == {{"))
-    assert(program.contains("compiler.query(compiler.FactSource.Run{{receipt: receipt}}, compiler.FactKind.Consumed)"))
+    assert(program.contains("compiler.query(compiler.FactSource.Run{{receipt: receipt.copy()}}, compiler.FactKind.Consumed)"))
     assert(program.contains("JET_FACTS_ANSWER: #run {{"))
     // The path is a Jet string literal in the generated program.
     quoted: jet_cli_facts_run_program("odd \"{{name}}\\.receipt", "claim")

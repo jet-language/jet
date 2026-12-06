@@ -1,10 +1,10 @@
-// State machines: a `state { }` block declares every state, its legal
+// State machines: a `States{ }` member declares every state, its legal
 // transitions (`->`), and named state groups (`Active: Queued | Running`).
 // Method signatures carry those state types directly on parameters and return
 // values, so out-of-order calls (E0150) and undeclared transitions (E0174) are
 // rejected at compile time while struct states erase to zero runtime cost.
 Job: struct {
-    state {
+    States{
         Queued -> Running, Failed
         Running -> Done, Failed
         Done
@@ -22,9 +22,9 @@ Job: struct {
 
     finish: fn(self: ^^Job.Running) -> Job.Done { Job{id: self.id, note: "done"} }
 
-    fail: fn(self: ^^Job.Running, reason: String) -> Job.Failed { Job{id: self.id, note: reason} }
+    fail: fn(self: ^^Job.Running, reason: String) -> Job.Failed { Job{id: self.id, note: reason.copy()} }
 
-    abort: fn(self: ^^Job.Active, reason: String) -> Job.Failed { Job{id: self.id, note: reason} }
+    abort: fn(self: ^^Job.Active, reason: String) -> Job.Failed { Job{id: self.id, note: reason.copy()} }
 }
 
 // Parameters carry a single state, a state union, or a named state group.
@@ -37,7 +37,7 @@ Turnstile: enum {
     Locked(coins: Int),
     Unlocked(coins: Int, passes: Int),
 
-    state {
+    States{
         Locked -> Unlocked
         Unlocked -> Locked
     }
@@ -69,8 +69,8 @@ Turnstile: enum {
 // Exhaustive dispatch narrows `gate` to each case's state type inside its arm.
 step_turnstile: fn(gate: Turnstile, action: String) -> Turnstile {
     if gate == {
-        .Locked(_) -> if action == "coin" -> gate.insert_coin() else -> gate.copy()
-        .Unlocked(_, _) -> if action == "pass" -> gate.pass() else -> gate.copy()
+        .Locked(_) -> if action == "coin" { gate.insert_coin() } else { gate.copy() }
+        .Unlocked(_, _) -> if action == "pass" { gate.pass() } else { gate.copy() }
     }
 }
 
@@ -90,6 +90,6 @@ run: fn() {
 
     ^gate: step_turnstile(Turnstile.closed(), "pass")
     actions: [String]{"coin", "pass", "coin", "coin", "pass"}
-    loop action in actions -> gate = step_turnstile(gate, action)
+    loop action in actions { gate = step_turnstile(gate, action) }
     print(gate.status())
 }

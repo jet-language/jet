@@ -1,0 +1,2369 @@
+// JMESPath query compiler and evaluator over `core.encoding.Dyn`.
+//
+// Implements the JMESPath expression language (identifiers, quoted identifiers,
+// raw strings, JSON literals, sub-expressions, indexing, slicing, list/object
+// wildcards, flattening, filters, pipes, boolean/comparison operators,
+// multiselect lists/hashes, expression references, current node `@`) and all
+// 26 standard JMESPath built-in functions. It passes the official
+// jmespath.test compliance corpus, pinned in the jmespath_compliance case.
+//
+// Contract:
+// - Pure: no I/O, clock, environment, randomness or callbacks; `compile` and
+//   `search` are declared `-[]>`.
+// - Bounded: `JMESPathLimits` caps the expression size and nesting at compile
+//   and the visited/built nodes, retained text bytes and work units at search;
+//   going past a cap is a `ResourceLimit` error, never a partial result.
+// - Reusable: a compiled `JMESPathExpr` holds no search state.
+// - Numbers: Int and Float compare by numeric value (an Int beyond 2^53 is
+//   compared as its nearest Float); arithmetic built-ins (abs, avg, ceil,
+//   floor, sum) return an Int when the result is integral and within 2^53,
+//   else a Float. A number no finite Float holds (an infinity, a NaN, a
+//   lexeme such as `1e400`) is an `InvalidValue` error wherever a search
+//   reads it as a number, in an expression literal and in `to_number`; it is
+//   never rounded to an infinity. A result holding an infinite or NaN Float
+//   is refused too, while an input lexeme the search only passes along comes
+//   back exactly as it was. Strings become numbers only through `to_number`.
+// - Objects: an input object with a repeated name is an `InvalidValue` error
+//   wherever a search reads its names; a multiselect hash that repeats a key
+//   keeps the last value at the first key's position.
+// - Errors: every error carries the expression byte offset of the failing
+//   token or call and, from a search, the JSON Pointer of the input value it
+//   failed on (see `JMESPathError.path`).
+use {
+    core.encoding.[Dyn]
+    json: core.encoding.json
+    math: core.math
+}
+
+#Equatable
+JMESPathErrorKind: enum {
+    Syntax,
+    InvalidType,
+    InvalidArity,
+    InvalidValue,
+    UnknownFunction,
+    ResourceLimit,
+}
+
+#[Error, Equatable]
+JMESPathError: struct {
+    kind: JMESPathErrorKind,
+    // The byte offset in the expression of the failing token or call.
+    offset: Int,
+    // The RFC 6901 JSON Pointer, from the searched input's root, of the input
+    // value the search failed on: the value itself when the search read it in
+    // place, else the input node the search stood on while it built the
+    // failing value (a function result, a literal, a filtered or sliced
+    // array). Empty for compile errors and for the root.
+    path: String,
+    reason: String,
+
+    impl Display {
+        display: fn(self) -> String { self.display_text() }
+    }
+
+    impl Debug {
+        debug: fn(^^self) -> String { self.display_text() }
+    }
+
+    kind_name: fn(self) -> String {
+        if self.kind == {
+            .Syntax -> "Syntax"
+            .InvalidType -> "InvalidType"
+            .InvalidArity -> "InvalidArity"
+            .InvalidValue -> "InvalidValue"
+            .UnknownFunction -> "UnknownFunction"
+            .ResourceLimit -> "ResourceLimit"
+        }
+    }
+
+    display_text: fn(self) -> String {
+        if self.path == "" { return "JMESPath {self.kind_name()} at byte {self.offset}: {self.reason}" }
+        "JMESPath {self.kind_name()} at byte {self.offset}, data `{self.path}`: {self.reason}"
+    }
+}
+
+priv jerr: fn(kind: JMESPathErrorKind, offset: Int, reason: String) -> JMESPathError {
+    JMESPathError{kind: kind, offset: offset, path: "", reason: reason.copy()}
+}
+
+// An RFC 6901 reference token: `~` and `/` escaped.
+priv pointer_token: fn(name: String) -> String {
+    name.replace("~", "~0").replace("/", "~1")
+}
+
+// `err`, raised under the array element at `index` of the value it was read
+// from.
+priv under_index: fn(failure: JMESPathError, index: Int) -> JMESPathError {
+    JMESPathError{kind: failure.kind, offset: failure.offset, path: "/{index}{failure.path}", reason: failure.reason.copy()}
+}
+
+// `err`, raised under the object member named `key` of the value it was
+// read from.
+priv under_key: fn(failure: JMESPathError, key: String) -> JMESPathError {
+    JMESPathError{kind: failure.kind, offset: failure.offset, path: "/{pointer_token(key)}{failure.path}", reason: failure.reason.copy()}
+}
+
+// `err`, raised under the value expression node `id` produced from the
+// current node: its path moves under the input location `id` reads in
+// place. A value the search built has no input location, so the path
+// restarts at the current node. Paths are built only on failure.
+priv under_node: fn(failure: JMESPathError, nodes: [ExprNode], id: Int) -> JMESPathError {
+    if node_pointer(nodes, id) == .Val(prefix) {
+        return JMESPathError{kind: failure.kind, offset: failure.offset, path: "{prefix}{failure.path}", reason: failure.reason.copy()}
+    }
+    JMESPathError{kind: failure.kind, offset: failure.offset, path: "", reason: failure.reason.copy()}
+}
+
+// The JSON Pointer, from the current node, of the input value expression
+// node `id` reads in place; None for a value the search builds.
+priv node_pointer: fn(nodes: [ExprNode], id: Int) -> String? {
+    if nodes[id] == {
+        .Current -> Val("")
+        .Field(name) -> Val("/{pointer_token(name)}")
+        .Index(index) -> {
+            if index < 0 { return None }
+            Val("/{index}")
+        }
+        .IndexExpr(left, index) -> {
+            if index < 0 { return None }
+            base: node_pointer(nodes, left) ?? return None
+            Val("{base}/{index}")
+        }
+        .Sub(left, right) -> {
+            base: node_pointer(nodes, left) ?? return None
+            rest: node_pointer(nodes, right) ?? return None
+            Val("{base}{rest}")
+        }
+        .Pipe(left, right) -> {
+            base: node_pointer(nodes, left) ?? return None
+            rest: node_pointer(nodes, right) ?? return None
+            Val("{base}{rest}")
+        }
+        .ListWildcard(left) -> node_pointer(nodes, left)
+        .Literal(_) | .Slice(_, _, _) | .Project(_, _) | .ObjectWildcard(_) | .Flatten(_) | .Filter(_, _) | .Or(_, _) | .And(_, _) | .Not(_) | .Compare(_, _, _) | .MultiList(_) | .MultiHash(_) | .ExpRef(_) | .FuncCall(_, _, _) -> None
+    }
+}
+
+/// The bounds one `compile` or `search` runs under; `safe()` is every entry
+/// point's default. Compile reads `max_expression_bytes` and `max_nesting`;
+/// search reads `max_nodes` (elements visited or built, nodes of copied
+/// values), `max_bytes` (text bytes copied or processed) and `max_work` (one
+/// unit per evaluated expression node, element walked, comparison and 16
+/// processed text bytes, sorting and string work included).
+#Equatable
+JMESPathLimits: struct {
+    max_expression_bytes: Int,
+    max_nesting: Int,
+    max_nodes: Int,
+    max_bytes: Int,
+    max_work: Int,
+
+    safe: fn() -> JMESPathLimits {
+        JMESPathLimits{max_expression_bytes: 65536, max_nesting: 128, max_nodes: 1000000, max_bytes: 16777216, max_work: 10000000}
+    }
+}
+
+// --- Tokens & Lexer ---
+
+priv T_EOF: 0
+priv T_IDENT: 1
+priv T_QUOTED_IDENT: 2
+priv T_RAW_STRING: 3
+priv T_LITERAL: 4
+priv T_NUMBER: 5
+priv T_DOT: 6
+priv T_STAR: 7
+priv T_PIPE: 8
+priv T_OR: 9
+priv T_AND: 10
+priv T_NOT: 11
+priv T_EQ: 12
+priv T_NE: 13
+priv T_LT: 14
+priv T_LE: 15
+priv T_GT: 16
+priv T_GE: 17
+priv T_LBRACKET: 18
+priv T_RBRACKET: 19
+priv T_FLATTEN: 20
+priv T_FILTER: 21
+priv T_LBRACE: 22
+priv T_RBRACE: 23
+priv T_LPAREN: 24
+priv T_RPAREN: 25
+priv T_COMMA: 26
+priv T_COLON: 27
+priv T_CURRENT: 28
+priv T_EXPREF: 29
+
+priv Token: struct {
+    kind: Int,
+    text: String,
+    num: Int,
+    offset: Int,
+}
+
+priv is_ident_start: fn(b: Int) -> Bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+priv is_ident_cont: fn(b: Int) -> Bool {
+    is_ident_start(b) || (b >= 48 && b <= 57)
+}
+
+priv is_digit: fn(b: Int) -> Bool {
+    b >= 48 && b <= 57
+}
+
+priv is_ws: fn(b: Int) -> Bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+priv lex_jmespath: fn(source: String) -> [Token] JMESPathError! {
+    bytes: source.bytes()
+    n: bytes.len()
+    ^i: 0
+    ^out: [Token]{}
+    loop i < n {
+        b: (Int{bytes[i]})
+        if is_ws(b) {
+            i += 1
+            skip
+        }
+        start: i
+        if is_ident_start(b) {
+            i += 1
+            loop i < n && is_ident_cont(Int{bytes[i]}) { i += 1 }
+            text: String.from_bytes(bytes[start..<i]) !! return Err(jerr(.Syntax, start, "invalid UTF-8 in identifier"))
+            out.push(Token{kind: T_IDENT, text: text, num: 0, offset: start})
+            skip
+        }
+        if is_digit(b) || (b == 45 && i + 1 < n && is_digit(Int{bytes[i + 1]})) {
+            i += 1
+            loop i < n && is_digit(Int{bytes[i]}) { i += 1 }
+            text: String.from_bytes(bytes[start..<i]) !! return Err(jerr(.Syntax, start, "invalid number"))
+            val: Int.parse(text) !! return Err(jerr(.Syntax, start, "invalid integer literal `{text}`"))
+            out.push(Token{kind: T_NUMBER, text: text, num: val, offset: start})
+            skip
+        }
+        if b == 34 {
+            // Quoted identifier (JSON string syntax).
+            i += 1
+            loop i < n {
+                ch: (Int{bytes[i]})
+                if ch == 92 {
+                    i += 2
+                    skip
+                }
+                if ch == 34 {
+                    i += 1
+                    break
+                }
+                i += 1
+            }
+            if i > n || (Int{bytes[i - 1]}) != 34 {
+                return Err(jerr(.Syntax, start, "unterminated quoted identifier"))
+            }
+            raw_json: String.from_bytes(bytes[start..<i]) !! return Err(jerr(.Syntax, start, "invalid UTF-8 in quoted identifier"))
+            parsed: json.parse(raw_json) !! return Err(jerr(.Syntax, start, "invalid escape in quoted identifier"))
+            decoded: parsed.decode<String>() !! return Err(jerr(.Syntax, start, "quoted identifier must be a string"))
+            out.push(Token{kind: T_QUOTED_IDENT, text: decoded, num: 0, offset: start})
+            skip
+        }
+        if b == 39 {
+            // Raw string literal: only \' is unescaped; every other backslash,
+            // including `\\`, stays literal (the pinned compliance corpus).
+            i += 1
+            ^buf: [U8]{}
+            ^closed: false
+            loop i < n {
+                ch: (Int{bytes[i]})
+                if ch == 92 && i + 1 < n {
+                    if (Int{bytes[i + 1]}) == 39 {
+                        buf.push(bytes[i + 1])
+                        i += 2
+                        skip
+                    }
+                    buf.push(bytes[i])
+                    buf.push(bytes[i + 1])
+                    i += 2
+                    skip
+                }
+                if ch == 39 {
+                    i += 1
+                    closed = true
+                    break
+                }
+                buf.push(bytes[i])
+                i += 1
+            }
+            if !closed { return Err(jerr(.Syntax, start, "unterminated raw string literal")) }
+            text: String.from_bytes(buf) !! return Err(jerr(.Syntax, start, "invalid UTF-8 in raw string literal"))
+            out.push(Token{kind: T_RAW_STRING, text: text, num: 0, offset: start})
+            skip
+        }
+        if b == 96 {
+            // Backtick JSON literal: \` unescapes to `.
+            i += 1
+            ^buf: [U8]{}
+            ^closed: false
+            loop i < n {
+                ch: (Int{bytes[i]})
+                if ch == 92 && i + 1 < n && (Int{bytes[i + 1]}) == 96 {
+                    buf.push(U8{96})
+                    i += 2
+                    skip
+                }
+                if ch == 96 {
+                    i += 1
+                    closed = true
+                    break
+                }
+                buf.push(bytes[i])
+                i += 1
+            }
+            if !closed { return Err(jerr(.Syntax, start, "unterminated JSON literal")) }
+            text: String.from_bytes(buf) !! return Err(jerr(.Syntax, start, "invalid UTF-8 in JSON literal"))
+            out.push(Token{kind: T_LITERAL, text: text, num: 0, offset: start})
+            skip
+        }
+        if b == 46 {
+            out.push(Token{kind: T_DOT, text: ".", num: 0, offset: start})
+            i += 1
+            skip
+        }
+        if b == 42 {
+            out.push(Token{kind: T_STAR, text: "*", num: 0, offset: start})
+            i += 1
+            skip
+        }
+        if b == 124 {
+            if i + 1 < n && (Int{bytes[i + 1]}) == 124 {
+                out.push(Token{kind: T_OR, text: "||", num: 0, offset: start})
+                i += 2
+            } else {
+                out.push(Token{kind: T_PIPE, text: "|", num: 0, offset: start})
+                i += 1
+            }
+            skip
+        }
+        if b == 38 {
+            if i + 1 < n && (Int{bytes[i + 1]}) == 38 {
+                out.push(Token{kind: T_AND, text: "&&", num: 0, offset: start})
+                i += 2
+            } else {
+                out.push(Token{kind: T_EXPREF, text: "&", num: 0, offset: start})
+                i += 1
+            }
+            skip
+        }
+        if b == 33 {
+            if i + 1 < n && (Int{bytes[i + 1]}) == 61 {
+                out.push(Token{kind: T_NE, text: "!=", num: 0, offset: start})
+                i += 2
+            } else {
+                out.push(Token{kind: T_NOT, text: "!", num: 0, offset: start})
+                i += 1
+            }
+            skip
+        }
+        if b == 61 {
+            if i + 1 < n && (Int{bytes[i + 1]}) == 61 {
+                out.push(Token{kind: T_EQ, text: "==", num: 0, offset: start})
+                i += 2
+                skip
+            }
+            return Err(jerr(.Syntax, start, "unexpected `=`; did you mean `==`?"))
+        }
+        if b == 60 {
+            if i + 1 < n && (Int{bytes[i + 1]}) == 61 {
+                out.push(Token{kind: T_LE, text: "<=", num: 0, offset: start})
+                i += 2
+            } else {
+                out.push(Token{kind: T_LT, text: "<", num: 0, offset: start})
+                i += 1
+            }
+            skip
+        }
+        if b == 62 {
+            if i + 1 < n && (Int{bytes[i + 1]}) == 61 {
+                out.push(Token{kind: T_GE, text: ">=", num: 0, offset: start})
+                i += 2
+            } else {
+                out.push(Token{kind: T_GT, text: ">", num: 0, offset: start})
+                i += 1
+            }
+            skip
+        }
+        if b == 91 {
+            if i + 1 < n && (Int{bytes[i + 1]}) == 93 {
+                out.push(Token{kind: T_FLATTEN, text: "[]", num: 0, offset: start})
+                i += 2
+            } else if i + 1 < n && (Int{bytes[i + 1]}) == 63 {
+                out.push(Token{kind: T_FILTER, text: "[?", num: 0, offset: start})
+                i += 2
+            } else {
+                out.push(Token{kind: T_LBRACKET, text: "[", num: 0, offset: start})
+                i += 1
+            }
+            skip
+        }
+        if b == 93 {
+            out.push(Token{kind: T_RBRACKET, text: "]", num: 0, offset: start})
+            i += 1
+            skip
+        }
+        if b == 123 {
+            out.push(Token{kind: T_LBRACE, text: "{{", num: 0, offset: start})
+            i += 1
+            skip
+        }
+        if b == 125 {
+            out.push(Token{kind: T_RBRACE, text: "}}", num: 0, offset: start})
+            i += 1
+            skip
+        }
+        if b == 40 {
+            out.push(Token{kind: T_LPAREN, text: "(", num: 0, offset: start})
+            i += 1
+            skip
+        }
+        if b == 41 {
+            out.push(Token{kind: T_RPAREN, text: ")", num: 0, offset: start})
+            i += 1
+            skip
+        }
+        if b == 44 {
+            out.push(Token{kind: T_COMMA, text: ",", num: 0, offset: start})
+            i += 1
+            skip
+        }
+        if b == 58 {
+            out.push(Token{kind: T_COLON, text: ":", num: 0, offset: start})
+            i += 1
+            skip
+        }
+        if b == 64 {
+            out.push(Token{kind: T_CURRENT, text: "@", num: 0, offset: start})
+            i += 1
+            skip
+        }
+        return Err(jerr(.Syntax, start, "unexpected character in JMESPath expression"))
+    }
+    out.push(Token{kind: T_EOF, text: "", num: 0, offset: n})
+    Ok(out)
+}
+
+// --- Arena AST ---
+
+priv HashPair: struct {
+    key: String,
+    expr: Int,
+}
+
+priv ExprNode: enum {
+    Current,
+    Field(name: String),
+    Literal(value: Dyn),
+    Sub(left: Int, right: Int),
+    Index(index: Int),
+    IndexExpr(left: Int, index: Int),
+    Slice(start: Int?, stop: Int?, step: Int?),
+    Project(left: Int, right: Int),
+    ListWildcard(left: Int),
+    ObjectWildcard(left: Int),
+    Flatten(left: Int),
+    Filter(left: Int, cond: Int),
+    Pipe(left: Int, right: Int),
+    Or(left: Int, right: Int),
+    And(left: Int, right: Int),
+    Not(inner: Int),
+    Compare(op: Int, left: Int, right: Int),
+    MultiList(items: [Int]),
+    MultiHash(pairs: [HashPair]),
+    ExpRef(inner: Int),
+    FuncCall(name: String, args: [Int], offset: Int),
+}
+
+/// A compiled JMESPath expression. It holds no data and no search state, so one
+/// compiled value is reused across any number of searches.
+JMESPathExpr: struct {
+    nodes: [ExprNode],
+    root: Int,
+
+    /// Evaluates this compiled JMESPath expression against `data`. The search
+    /// is pure and fails with `ResourceLimit` once it passes a `limits` cap.
+    search: fn(self, data: Dyn, limits: JMESPathLimits{JMESPathLimits.safe()}) -[]> Dyn JMESPathError! {
+        ^budget: Budget{work: 0, nodes: 0, bytes: 0, limits: limits}
+        result: eval_node(self.nodes, self.root, data, ^budget)!
+        // The result is retained output: its nodes and text count too, and it
+        // holds no number without a finite value.
+        budget.output(result)!
+        Ok(result)
+    }
+}
+
+// What one search has spent against its `JMESPathLimits`. Each charge is
+// checked as it accrues, so a search stops within one step of a cap: a value
+// is built at most once past it (a doubling `[@, @]` at most twice the cap).
+priv Budget: struct {
+    work: Int,
+    nodes: Int,
+    bytes: Int,
+    limits: JMESPathLimits,
+
+    check: fn(self) JMESPathError! {
+        if self.work > self.limits.max_work {
+            return Err(jerr(.ResourceLimit, 0, "search exceeds the work limit ({self.limits.max_work} units)"))
+        }
+        if self.nodes > self.limits.max_nodes {
+            return Err(jerr(.ResourceLimit, 0, "search exceeds the node limit ({self.limits.max_nodes} nodes)"))
+        }
+        if self.bytes > self.limits.max_bytes {
+            return Err(jerr(.ResourceLimit, 0, "search exceeds the byte limit ({self.limits.max_bytes} bytes)"))
+        }
+        Ok()
+    }
+
+    // Evaluating an expression node or comparing two values.
+    step: fn(^self, units: Int) JMESPathError! {
+        self.work += units
+        self.check()!
+    }
+
+    // Walking or building `count` elements.
+    walk: fn(^self, count: Int) JMESPathError! {
+        self.work += count
+        self.nodes += count
+        self.check()!
+    }
+
+    // Copying or processing `count` text bytes.
+    text: fn(^self, count: Int) JMESPathError! {
+        self.work += 1 + count /% 16
+        self.bytes += count
+        self.check()!
+    }
+
+    // Copying or walking a whole value: its nodes and text bytes.
+    value: fn(^self, value: Dyn) JMESPathError! {
+        _: self.charge(value, false)!
+        Ok()
+    }
+
+    // The search's result, charged like `value` and refused when it holds an
+    // infinite or NaN Float: the result never carries an infinity. A number
+    // lexeme the search passed along unread comes back exactly.
+    output: fn(^self, value: Dyn) JMESPathError! {
+        finite: self.charge(value, true)!
+        if !finite {
+            at: nonfinite_at(value, false) ?? ""
+            place: if at == "" { "" } else { " at `{at}`" }
+            return Err(jerr(.InvalidValue, 0, "the result holds a number with no finite value{place}"))
+        }
+        Ok()
+    }
+
+    // Charges a whole value's nodes and text bytes; with `floats`, also says
+    // whether every Float in it is finite.
+    charge: fn(^self, value: Dyn, floats: Bool) -> Bool JMESPathError! {
+        node_room: if self.nodes >= self.limits.max_nodes { 0 } else { self.limits.max_nodes - self.nodes }
+        byte_room: if self.bytes >= self.limits.max_bytes { 0 } else { self.limits.max_bytes - self.bytes }
+        ^size: ValueSize{nodes: 0, bytes: 0, floats: floats, finite: true}
+        measure_value(value, ^size, node_room, byte_room)
+        self.work += size.nodes + size.bytes /% 16
+        self.nodes += size.nodes
+        self.bytes += size.bytes
+        self.check()!
+        Ok(size.finite)
+    }
+}
+
+priv ValueSize: struct {
+    nodes: Int,
+    bytes: Int,
+    // Whether to check Floats, and whether every one checked was finite.
+    floats: Bool,
+    finite: Bool,
+}
+
+// Adds the nodes and text bytes of `value` to `size`, stopping once either
+// passes its room, so measuring never outruns the budget it is charged to.
+priv measure_value: fn(value: Dyn, size: ^ValueSize, node_room: Int, byte_room: Int) {
+    if size.nodes > node_room || size.bytes > byte_room { return }
+    size.nodes += 1
+    if value == {
+        .Text(s) -> { size.bytes += s.count_bytes() }
+        .Array(items) -> {
+            loop item in items {
+                if size.nodes > node_room || size.bytes > byte_room { return }
+                measure_value(item, ^size, node_room, byte_room)
+            }
+        }
+        .Object(entries) -> {
+            loop entry in entries {
+                if size.nodes > node_room || size.bytes > byte_room { return }
+                size.bytes += entry.key.count_bytes()
+                measure_value(entry.value, ^size, node_room, byte_room)
+            }
+        }
+        .Bytes(b) -> { size.bytes += b.len() }
+        .Float(f) -> {
+            if size.floats && !math.is_finite(f) { size.finite = false }
+        }
+        .Null | .Bool(_) | .Int(_) | .Number(_) | .DateTime(_) -> {}
+    }
+}
+
+// Reads the entries of an input object, refusing one that repeats a name:
+// JMESPath objects have unique names and Jet does not pick a winner.
+priv unique_entries: fn(entries: [{key: String, value: Dyn}], budget: ^Budget, offset: Int) JMESPathError! {
+    budget.walk(entries.len())!
+    if entries.len() < 2 { return Ok() }
+    ^seen: [String:Bool]{}
+    loop entry in entries {
+        if seen.get(entry.key) ?? false {
+            return Err(jerr(.InvalidValue, offset, "input object repeats the name `{entry.key}`"))
+        }
+        seen[entry.key.copy()] = true
+    }
+    Ok()
+}
+
+priv Parser: struct {
+    toks: [Token],
+    pos: Int,
+    nodes: [ExprNode],
+    // The tree depth of each node in `nodes`, and the deepest so far.
+    depths: [Int],
+    tree_depth: Int,
+    // Open parse recursion (sub-expressions, projections), capped by
+    // `JMESPathLimits.max_nesting`.
+    depth: Int,
+    max_nesting: Int,
+
+    peek: fn(self) -> Token {
+        if self.pos < self.toks.len() { self.toks[self.pos].copy() } else { self.toks[self.toks.len() - 1].copy() }
+    }
+
+    peek_at: fn(self, delta: Int) -> Token {
+        idx: self.pos + delta
+        if idx < self.toks.len() { self.toks[idx].copy() } else { self.toks[self.toks.len() - 1].copy() }
+    }
+
+    advance: fn(^self) -> Token {
+        t: self.peek()
+        if self.pos + 1 < self.toks.len() { self.pos += 1 }
+        t
+    }
+
+    child_depth: fn(self, node: ExprNode) -> Int {
+        ^deepest: 0
+        if node == {
+            .Current | .Field(_) | .Literal(_) | .Index(_) | .Slice(_, _, _) -> {}
+            .Sub(left, right) | .Project(left, right) | .Pipe(left, right) | .Or(left, right) | .And(left, right) | .Filter(left, right) | .Compare(_, left, right) -> {
+                deepest = max_int(self.depths[left], self.depths[right])
+            }
+            .IndexExpr(left, _) | .ListWildcard(left) | .ObjectWildcard(left) | .Flatten(left) | .Not(left) | .ExpRef(left) -> {
+                deepest = self.depths[left]
+            }
+            .MultiList(items) -> {
+                loop item in items { deepest = max_int(deepest, self.depths[item]) }
+            }
+            .MultiHash(pairs) -> {
+                loop pair in pairs { deepest = max_int(deepest, self.depths[pair.expr]) }
+            }
+            .FuncCall(_, args, _) -> {
+                loop arg in args { deepest = max_int(deepest, self.depths[arg]) }
+            }
+        }
+        deepest
+    }
+
+    push_node: fn(^self, node: ^^ExprNode) -> Int {
+        id: self.nodes.len()
+        d: 1 + self.child_depth(node)
+        self.depths.push(d)
+        if d > self.tree_depth { self.tree_depth = d }
+        self.nodes.push(node)
+        id
+    }
+
+    enter: fn(^self) JMESPathError! {
+        self.depth += 1
+        if self.depth > self.max_nesting {
+            self.depth -= 1
+            return Err(jerr(.ResourceLimit, self.peek().offset, "expression nesting exceeds the limit ({self.max_nesting})"))
+        }
+        Ok()
+    }
+
+    leave: fn(^self) {
+        self.depth -= 1
+    }
+
+    expect: fn(^self, kind: Int, label: String) -> Token JMESPathError! {
+        t: self.peek()
+        if t.kind != kind { return Err(jerr(.Syntax, t.offset, "expected {label}")) }
+        Ok(self.advance())
+    }
+}
+
+priv lbp: fn(kind: Int) -> Int {
+    if kind == {
+        T_PIPE -> 1
+        T_OR -> 2
+        T_AND -> 3
+        T_EQ | T_NE | T_LT | T_LE | T_GT | T_GE -> 5
+        T_FLATTEN -> 9
+        T_DOT -> 40
+        T_LBRACKET | T_FILTER -> 50
+        else -> 0
+    }
+}
+
+priv is_projection_rhs_start: fn(kind: Int) -> Bool {
+    kind == T_DOT || kind == T_LBRACKET || kind == T_FILTER
+}
+
+priv parse_projection_rhs: fn(p: ^Parser, stop_bp: Int) -> Int JMESPathError! {
+    k: p.peek().kind
+    if !is_projection_rhs_start(k) { return Ok(p.push_node(ExprNode.Current)) }
+    // A projection's right side nests inside it, so a chain of projections
+    // counts against the nesting cap like nested brackets do.
+    p.enter()!
+    ^rhs: if k == T_DOT {
+        _: p.advance()
+        parse_after_dot(^p) !! {
+            p.leave()
+            return Err(err)
+        }
+    } else {
+        cur: p.push_node(ExprNode.Current)
+        parse_bracket_postfix(^p, cur) !! {
+            p.leave()
+            return Err(err)
+        }
+    }
+    loop lbp(p.peek().kind) > stop_bp {
+        rhs = parse_led(^p, rhs) !! {
+            p.leave()
+            return Err(err)
+        }
+    }
+    p.leave()
+    Ok(rhs)
+}
+
+priv parse_after_dot: fn(p: ^Parser) -> Int JMESPathError! {
+    t: p.peek()
+    if t.kind == T_IDENT && p.peek_at(1).kind == T_LPAREN {
+        // `foo[].to_string(@)`: a function call is a valid sub-expression rhs.
+        _: p.advance()
+        return parse_call(^p, t)!
+    }
+    if t.kind == T_IDENT || t.kind == T_QUOTED_IDENT {
+        _: p.advance()
+        return Ok(p.push_node(ExprNode.Field{name: t.text}))
+    }
+    if t.kind == T_STAR {
+        _: p.advance()
+        cur: p.push_node(ExprNode.Current)
+        wild: p.push_node(ExprNode.ObjectWildcard{left: cur})
+        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
+        return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
+    }
+    if t.kind == T_LBRACKET {
+        return parse_multiselect_list(^p)!
+    }
+    if t.kind == T_LBRACE {
+        return parse_multiselect_hash(^p)!
+    }
+    Err(jerr(.Syntax, t.offset, "expected identifier, `*`, `[`, or `{{` after `.`"))
+}
+
+priv parse_multiselect_list: fn(p: ^Parser) -> Int JMESPathError! {
+    _: p.expect(T_LBRACKET, "`[`") !! return Err(err)
+    if p.peek().kind == T_RBRACKET {
+        return Err(jerr(.Syntax, p.peek().offset, "multiselect list cannot be empty"))
+    }
+    ^items: [Int]{}
+    loop {
+        item: parse_expr(^p, 0) !! return Err(err)
+        items.push(item)
+        if p.peek().kind == T_COMMA {
+            _: p.advance()
+            skip
+        }
+        break
+    }
+    _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
+    Ok(p.push_node(ExprNode.MultiList{items: items}))
+}
+
+priv parse_multiselect_hash: fn(p: ^Parser) -> Int JMESPathError! {
+    _: p.expect(T_LBRACE, "`{{`") !! return Err(err)
+    if p.peek().kind == T_RBRACE {
+        return Err(jerr(.Syntax, p.peek().offset, "multiselect hash cannot be empty"))
+    }
+    ^pairs: [HashPair]{}
+    loop {
+        kt: p.peek()
+        if kt.kind != T_IDENT && kt.kind != T_QUOTED_IDENT {
+            return Err(jerr(.Syntax, kt.offset, "expected key identifier in multiselect hash"))
+        }
+        _: p.advance()
+        _: p.expect(T_COLON, "`:`") !! return Err(err)
+        val_expr: parse_expr(^p, 0) !! return Err(err)
+        pairs.push(HashPair{key: kt.text, expr: val_expr})
+        if p.peek().kind == T_COMMA {
+            _: p.advance()
+            skip
+        }
+        break
+    }
+    _: p.expect(T_RBRACE, "`}}`") !! return Err(err)
+    Ok(p.push_node(ExprNode.MultiHash{pairs: pairs}))
+}
+
+priv parse_slice_body: fn(p: ^Parser, first_num: Int?) -> Int JMESPathError! {
+    // Called right after the first `:` has been consumed.
+    ^stop: Int?{None}
+    if p.peek().kind == T_NUMBER {
+        stop = Val(p.advance().num)
+    }
+    ^step: Int?{None}
+    ^step_offset: 0
+    if p.peek().kind == T_COLON {
+        _: p.advance()
+        if p.peek().kind == T_NUMBER {
+            step_tok: p.advance()
+            step_offset = step_tok.offset
+            step = Val(step_tok.num)
+        }
+    }
+    // A malformed slice (a fourth part, a stray token) is a syntax error even
+    // when its step is 0, so the step is checked only once `]` closes it.
+    _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
+    if (step ?? 1) == 0 { return Err(jerr(.InvalidValue, step_offset, "slice step cannot be 0")) }
+    Ok(p.push_node(ExprNode.Slice{start: first_num.copy(), stop: stop, step: step}))
+}
+
+priv parse_bracket_postfix: fn(p: ^Parser, left: Int) -> Int JMESPathError! {
+    t: p.peek()
+    if t.kind == T_FLATTEN {
+        _: p.advance()
+        flat: p.push_node(ExprNode.Flatten{left: left})
+        rhs: parse_projection_rhs(^p, 9) !! return Err(err)
+        return Ok(p.push_node(ExprNode.Project{left: flat, right: rhs}))
+    }
+    if t.kind == T_FILTER {
+        _: p.advance()
+        cond: parse_expr(^p, 0) !! return Err(err)
+        _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
+        filt: p.push_node(ExprNode.Filter{left: left, cond: cond})
+        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
+        return Ok(p.push_node(ExprNode.Project{left: filt, right: rhs}))
+    }
+    _: p.expect(T_LBRACKET, "`[`") !! return Err(err)
+    nxt: p.peek()
+    if nxt.kind == T_STAR {
+        _: p.advance()
+        _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
+        wild: p.push_node(ExprNode.ListWildcard{left: left})
+        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
+        return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
+    }
+    if nxt.kind == T_COLON {
+        _: p.advance()
+        sl: parse_slice_body(^p, None) !! return Err(err)
+        sub: p.push_node(ExprNode.Sub{left: left, right: sl})
+        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
+        return Ok(p.push_node(ExprNode.Project{left: sub, right: rhs}))
+    }
+    if nxt.kind == T_NUMBER {
+        num: p.advance().num
+        if p.peek().kind == T_COLON {
+            _: p.advance()
+            sl: parse_slice_body(^p, Val(num)) !! return Err(err)
+            sub: p.push_node(ExprNode.Sub{left: left, right: sl})
+            rhs: parse_projection_rhs(^p, 10) !! return Err(err)
+            return Ok(p.push_node(ExprNode.Project{left: sub, right: rhs}))
+        }
+        _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
+        return Ok(p.push_node(ExprNode.IndexExpr{left: left, index: num}))
+    }
+    Err(jerr(.Syntax, nxt.offset, "expected index, slice, or `*` inside `[...]`"))
+}
+
+// The standard built-ins and their arity: `max_args` -1 is variadic. Unknown
+// names and wrong arity are rejected when the expression compiles, so a
+// reused compiled expression never fails for them at search time.
+priv FuncArity: struct {
+    min_args: Int,
+    max_args: Int,
+}
+
+priv func_arity: fn(name: String) -> FuncArity? {
+    if name == {
+        "abs" | "avg" | "ceil" | "floor" | "keys" | "length" | "max" | "min" | "reverse" | "sort" | "sum" | "to_array" | "to_string" | "to_number" | "type" | "values" -> Val(FuncArity{min_args: 1, max_args: 1})
+        "contains" | "ends_with" | "join" | "map" | "max_by" | "min_by" | "sort_by" | "starts_with" -> Val(FuncArity{min_args: 2, max_args: 2})
+        "merge" | "not_null" -> Val(FuncArity{min_args: 1, max_args: -1})
+        else -> None
+    }
+}
+
+// Parses `name(arg, ...)` once `name` has been consumed and `(` is next.
+priv parse_call: fn(p: ^Parser, name_tok: Token) -> Int JMESPathError! {
+    _: p.expect(T_LPAREN, "`(`") !! return Err(err)
+    ^args: [Int]{}
+    if p.peek().kind != T_RPAREN {
+        loop {
+            arg: parse_expr(^p, 0) !! return Err(err)
+            args.push(arg)
+            if p.peek().kind == T_COMMA {
+                _: p.advance()
+                skip
+            }
+            break
+        }
+    }
+    _: p.expect(T_RPAREN, "`)`") !! return Err(err)
+    name: name_tok.text
+    arity: func_arity(name) ?? return Err(jerr(.UnknownFunction, name_tok.offset, "unknown JMESPath function `{name}`"))
+    if args.len() < arity.min_args || (arity.max_args >= 0 && args.len() > arity.max_args) {
+        expected: if arity.max_args < 0 { "at least {arity.min_args}" } else { "{arity.min_args}" }
+        return Err(jerr(.InvalidArity, name_tok.offset, "`{name}` expects {expected} argument(s), got {args.len()}"))
+    }
+    Ok(p.push_node(ExprNode.FuncCall{name: name.copy(), args: args, offset: name_tok.offset}))
+}
+
+priv parse_nud: fn(p: ^Parser) -> Int JMESPathError! {
+    t: p.peek()
+    if t.kind == T_IDENT {
+        _: p.advance()
+        if p.peek().kind == T_LPAREN { return parse_call(^p, t)! }
+        return Ok(p.push_node(ExprNode.Field{name: t.text}))
+    }
+    if t.kind == T_QUOTED_IDENT {
+        _: p.advance()
+        return Ok(p.push_node(ExprNode.Field{name: t.text}))
+    }
+    if t.kind == T_RAW_STRING {
+        _: p.advance()
+        return Ok(p.push_node(ExprNode.Literal{value: Dyn.Text(t.text)}))
+    }
+    if t.kind == T_LITERAL {
+        _: p.advance()
+        parsed: json.parse(t.text) !! return Err(jerr(.Syntax, t.offset, "invalid JSON literal: {err.reason}"))
+        // A literal number no finite Float holds (`1e400`) would round to an
+        // infinity the moment it is read; refuse it where it is written.
+        if nonfinite_at(parsed, true) == .Val(at) {
+            place: if at == "" { "" } else { " at `{at}`" }
+            return Err(jerr(.InvalidValue, t.offset, "literal number{place} has no finite value"))
+        }
+        return Ok(p.push_node(ExprNode.Literal{value: parsed}))
+    }
+    if t.kind == T_CURRENT {
+        _: p.advance()
+        return Ok(p.push_node(ExprNode.Current))
+    }
+    if t.kind == T_STAR {
+        _: p.advance()
+        cur: p.push_node(ExprNode.Current)
+        wild: p.push_node(ExprNode.ObjectWildcard{left: cur})
+        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
+        return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
+    }
+    if t.kind == T_NOT {
+        _: p.advance()
+        inner: parse_expr(^p, 40) !! return Err(err)
+        return Ok(p.push_node(ExprNode.Not{inner: inner}))
+    }
+    if t.kind == T_EXPREF {
+        _: p.advance()
+        inner: parse_expr(^p, 1) !! return Err(err)
+        return Ok(p.push_node(ExprNode.ExpRef{inner: inner}))
+    }
+    if t.kind == T_LPAREN {
+        _: p.advance()
+        inner: parse_expr(^p, 0) !! return Err(err)
+        _: p.expect(T_RPAREN, "`)`") !! return Err(err)
+        return Ok(inner)
+    }
+    if t.kind == T_LBRACE {
+        return parse_multiselect_hash(^p)!
+    }
+    if t.kind == T_FLATTEN {
+        _: p.advance()
+        cur: p.push_node(ExprNode.Current)
+        flat: p.push_node(ExprNode.Flatten{left: cur})
+        rhs: parse_projection_rhs(^p, 9) !! return Err(err)
+        return Ok(p.push_node(ExprNode.Project{left: flat, right: rhs}))
+    }
+    if t.kind == T_FILTER {
+        _: p.advance()
+        cond: parse_expr(^p, 0) !! return Err(err)
+        _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
+        cur: p.push_node(ExprNode.Current)
+        filt: p.push_node(ExprNode.Filter{left: cur, cond: cond})
+        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
+        return Ok(p.push_node(ExprNode.Project{left: filt, right: rhs}))
+    }
+    if t.kind == T_LBRACKET {
+        // Distinguish [0], [*], [a:b:c] from multiselect list [expr, ...].
+        n1: p.peek_at(1).kind
+        n2: p.peek_at(2).kind
+        if n1 == T_STAR && n2 == T_RBRACKET {
+            _: p.advance()
+            _: p.advance()
+            _: p.advance()
+            cur: p.push_node(ExprNode.Current)
+            wild: p.push_node(ExprNode.ListWildcard{left: cur})
+            rhs: parse_projection_rhs(^p, 10) !! return Err(err)
+            return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
+        }
+        if n1 == T_COLON {
+            _: p.advance()
+            _: p.advance()
+            sl: parse_slice_body(^p, None) !! return Err(err)
+            rhs: parse_projection_rhs(^p, 10) !! return Err(err)
+            return Ok(p.push_node(ExprNode.Project{left: sl, right: rhs}))
+        }
+        if n1 == T_NUMBER && n2 == T_RBRACKET {
+            _: p.advance()
+            num: p.advance().num
+            _: p.advance()
+            return Ok(p.push_node(ExprNode.Index{index: num}))
+        }
+        if n1 == T_NUMBER && n2 == T_COLON {
+            _: p.advance()
+            num: p.advance().num
+            _: p.advance()
+            sl: parse_slice_body(^p, Val(num)) !! return Err(err)
+            rhs: parse_projection_rhs(^p, 10) !! return Err(err)
+            return Ok(p.push_node(ExprNode.Project{left: sl, right: rhs}))
+        }
+        return parse_multiselect_list(^p)!
+    }
+    Err(jerr(.Syntax, t.offset, "unexpected token `{t.text}`"))
+}
+
+priv parse_led: fn(p: ^Parser, left: Int) -> Int JMESPathError! {
+    t: p.peek()
+    if t.kind == T_DOT {
+        _: p.advance()
+        right: parse_after_dot(^p) !! return Err(err)
+        return Ok(p.push_node(ExprNode.Sub{left: left, right: right}))
+    }
+    if t.kind == T_LBRACKET || t.kind == T_FLATTEN || t.kind == T_FILTER {
+        return parse_bracket_postfix(^p, left)!
+    }
+    if t.kind == T_PIPE {
+        _: p.advance()
+        right: parse_expr(^p, 1) !! return Err(err)
+        return Ok(p.push_node(ExprNode.Pipe{left: left, right: right}))
+    }
+    if t.kind == T_OR {
+        _: p.advance()
+        right: parse_expr(^p, 2) !! return Err(err)
+        return Ok(p.push_node(ExprNode.Or{left: left, right: right}))
+    }
+    if t.kind == T_AND {
+        _: p.advance()
+        right: parse_expr(^p, 3) !! return Err(err)
+        return Ok(p.push_node(ExprNode.And{left: left, right: right}))
+    }
+    if t.kind == T_EQ || t.kind == T_NE || t.kind == T_LT || t.kind == T_LE || t.kind == T_GT || t.kind == T_GE {
+        op: p.advance().kind
+        right: parse_expr(^p, 5) !! return Err(err)
+        return Ok(p.push_node(ExprNode.Compare{op: op, left: left, right: right}))
+    }
+    Err(jerr(.Syntax, t.offset, "unexpected operator `{t.text}`"))
+}
+
+priv parse_expr: fn(p: ^Parser, min_bp: Int) -> Int JMESPathError! {
+    p.enter()!
+    ^left: parse_nud(^p) !! {
+        p.leave()
+        return Err(err)
+    }
+    loop lbp(p.peek().kind) > min_bp {
+        left = parse_led(^p, left) !! {
+            p.leave()
+            return Err(err)
+        }
+    }
+    p.leave()
+    Ok(left)
+}
+
+// The deepest expression tree a search walks. Left-associative chains
+// (`a.b.c`, `a | b | c`) deepen the tree without nesting the source, so this
+// fixed bound keeps evaluation recursion shallow for any expression the byte
+// cap admits.
+priv C_JMESPATH_MAX_TREE_DEPTH: 1024
+
+/// Compiles a JMESPath expression string into a reusable `JMESPathExpr`.
+/// Syntax, unknown functions, wrong arity and a zero slice step fail here, and
+/// an expression past `limits.max_expression_bytes` or `limits.max_nesting`
+/// is a `ResourceLimit` error.
+compile: fn(expression: String, limits: JMESPathLimits{JMESPathLimits.safe()}) -[]> JMESPathExpr JMESPathError! {
+    size: expression.count_bytes()
+    if size > limits.max_expression_bytes {
+        return Err(jerr(.ResourceLimit, 0, "expression is {size} bytes, over the limit ({limits.max_expression_bytes})"))
+    }
+    toks: lex_jmespath(expression) !! return Err(err)
+    if toks.len() <= 1 { return Err(jerr(.Syntax, 0, "empty JMESPath expression")) }
+    ^p: Parser{toks: toks, pos: 0, nodes: [ExprNode]{}, depths: [Int]{}, tree_depth: 0, depth: 0, max_nesting: limits.max_nesting}
+    root: parse_expr(^p, 0) !! return Err(err)
+    if p.peek().kind != T_EOF {
+        return Err(jerr(.Syntax, p.peek().offset, "unexpected trailing token `{p.peek().text}`"))
+    }
+    if p.tree_depth > C_JMESPATH_MAX_TREE_DEPTH {
+        return Err(jerr(.ResourceLimit, 0, "expression tree depth {p.tree_depth} is over the limit ({C_JMESPATH_MAX_TREE_DEPTH})"))
+    }
+    Ok(JMESPathExpr{nodes: p.nodes, root: root})
+}
+
+/// Compiles and evaluates `expression` against `data` under one `limits`.
+search: fn(expression: String, data: Dyn, limits: JMESPathLimits{JMESPathLimits.safe()}) -[]> Dyn JMESPathError! {
+    compiled: compile(expression, limits: limits) !! return Err(err)
+    compiled.search(data, limits: limits)!
+}
+
+priv max_int: fn(a: Int, b: Int) -> Int {
+    if a > b { a } else { b }
+}
+
+// --- Evaluation helpers ---
+
+priv is_truthy: fn(value: Dyn) -> Bool {
+    if value == {
+        .Null -> false
+        .Bool(b) -> b
+        .Text(s) -> s.len() > 0
+        .Array(items) -> items.len() > 0
+        .Object(entries) -> entries.len() > 0
+        .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) -> true
+    }
+}
+
+priv dyn_type_name: fn(value: Dyn) -> String {
+    if value == {
+        .Null -> "null"
+        .Bool(_) -> "boolean"
+        .Int(_) | .Float(_) | .Number(_) -> "number"
+        .Text(_) -> "string"
+        .Array(_) -> "array"
+        .Object(_) -> "object"
+        .Bytes(_) -> "string"
+        .DateTime(_) -> "string"
+    }
+}
+
+// A number's Float value. Only for numbers `checked_deep` or `number_of`
+// already admitted: a number no finite Float holds is refused there.
+priv as_float: fn(value: Dyn) -> Float? {
+    if value == {
+        .Int(n) -> Val(Float{n})
+        .Float(f) -> Val(f)
+        .Number(_) -> {
+            if value.decode<Float>() == {
+                .Ok(f) -> Val(f)
+                .Err(_) -> None
+            }
+        }
+        .Null | .Bool(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> None
+    }
+}
+
+// Whether a number has a finite Float value; true for any other value.
+priv finite_number: fn(value: Dyn) -> Bool {
+    if value == {
+        .Float(f) -> math.is_finite(f)
+        .Number(_) -> {
+            if value.decode<Float>() == .Ok(f) { math.is_finite(f) } else { false }
+        }
+        .Null | .Bool(_) | .Int(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> true
+    }
+}
+
+// The JSON Pointer, from `value`, of its first number with no finite Float
+// value, counting number lexemes only with `lexemes`; None when there is
+// none.
+priv nonfinite_at: fn(value: Dyn, lexemes: Bool) -> String? {
+    if value == {
+        .Array(items) -> {
+            loop (index, item) in items {
+                if nonfinite_at(item, lexemes) == .Val(inner) { return Val("/{index}{inner}") }
+            }
+            None
+        }
+        .Object(entries) -> {
+            loop entry in entries {
+                if nonfinite_at(entry.value, lexemes) == .Val(inner) { return Val("/{pointer_token(entry.key)}{inner}") }
+            }
+            None
+        }
+        .Float(_) -> {
+            if finite_number(value) { None } else { Val("") }
+        }
+        .Number(_) -> {
+            if !lexemes || finite_number(value) { None } else { Val("") }
+        }
+        .Null | .Bool(_) | .Int(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> None
+    }
+}
+
+// Reads a number as a Float: None for a value that is not a number, and an
+// `InvalidValue` error for a number no finite Float holds (an infinity, a
+// NaN, a lexeme such as `1e400`), which is never rounded to an infinity.
+priv number_of: fn(value: Dyn, offset: Int) -> Float? JMESPathError! {
+    if value == {
+        .Int(n) -> return Ok(Val(Float{n}))
+        .Float(f) -> {
+            if math.is_finite(f) { return Ok(Val(f)) }
+            return Err(jerr(.InvalidValue, offset, "number {f} is not finite"))
+        }
+        .Number(text) -> {
+            if value.decode<Float>() == .Ok(f) {
+                if math.is_finite(f) { return Ok(Val(f)) }
+            }
+            return Err(jerr(.InvalidValue, offset, "number `{text}` has no finite value"))
+        }
+        .Null | .Bool(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return Ok(None)
+    }
+}
+
+priv is_text: fn(value: Dyn) -> Bool {
+    if value == .Text(_) { true } else { false }
+}
+
+// Whether a value is a JSON number; reading it may still refuse it.
+priv is_number: fn(value: Dyn) -> Bool {
+    if value == {
+        .Int(_) | .Float(_) | .Number(_) -> true
+        .Null | .Bool(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> false
+    }
+}
+
+// An arithmetic result: an Int when integral and within 2^53, else a Float;
+// a nonfinite result is refused rather than rounded or clamped.
+priv number_dyn: fn(f: Float, name: String, offset: Int) -> Dyn JMESPathError! {
+    if !math.is_finite(f) {
+        return Err(jerr(.InvalidValue, offset, "`{name}` result is not a finite number"))
+    }
+    if math.floor(f) == f && f >= (Float{-9007199254740992}) && f <= (Float{9007199254740992}) {
+        return Ok(Dyn.Int(Int{f}))
+    }
+    Ok(Dyn.Float(f))
+}
+
+// Refuses `value` when it or any object inside it repeats a name, or when a
+// number inside it has no finite value, so an equality or membership test
+// never compares a value with two meanings or a rounded number. The error's
+// path is the offending value's, from `value`.
+priv checked_deep: fn(value: Dyn, budget: ^Budget, offset: Int) JMESPathError! {
+    if value == {
+        .Array(items) -> {
+            loop (index, item) in items {
+                checked_deep(item, ^budget, offset) !! return Err(under_index(err, index))
+            }
+        }
+        .Object(entries) -> {
+            unique_entries(entries, ^budget, offset)!
+            loop entry in entries {
+                checked_deep(entry.value, ^budget, offset) !! return Err(under_key(err, entry.key))
+            }
+        }
+        .Int(_) | .Float(_) | .Number(_) -> {
+            _: number_of(value, offset)!
+        }
+        .Null | .Bool(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> {}
+    }
+    Ok()
+}
+
+priv dyn_equal: fn(a: Dyn, b: Dyn) -> Bool {
+    if as_float(a) == .Val(fa) && as_float(b) == .Val(fb) {
+        return fa == fb
+    }
+    if a == {
+        .Null -> b == .Null
+        .Bool(ba) -> {
+            if b == .Bool(bb) { ba == bb } else { false }
+        }
+        .Text(sa) -> {
+            if b == .Text(sb) { sa == sb } else { false }
+        }
+        .Array(la) -> {
+            if b == .Array(lb) {
+                if la.len() != lb.len() { return false }
+                loop i in 0..<la.len() {
+                    if !dyn_equal(la[i], lb[i]) { return false }
+                }
+                return true
+            }
+            false
+        }
+        .Object(ea) -> {
+            if b == .Object(eb) {
+                if ea.len() != eb.len() { return false }
+                loop pa in ea {
+                    ^found: false
+                    loop pb in eb {
+                        if pb.key == pa.key {
+                            if !dyn_equal(pa.value, pb.value) { return false }
+                            found = true
+                            break
+                        }
+                    }
+                    if !found { return false }
+                }
+                return true
+            }
+            false
+        }
+        .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) -> a == b
+    }
+}
+
+priv str_less: fn(a: String, b: String) -> Bool {
+    ba: a.bytes()
+    bb: b.bytes()
+    limit: if ba.len() < bb.len() { ba.len() } else { bb.len() }
+    loop i in 0..<limit {
+        if ba[i] != bb[i] { return ba[i] < bb[i] }
+    }
+    ba.len() < bb.len()
+}
+
+priv slice_array: fn(items: [Dyn], start_opt: Int?, stop_opt: Int?, step_opt: Int?) -> [Dyn] {
+    len: items.len()
+    step: step_opt.copy() ?? 1
+    start: if start_opt == .Val(s) {
+        ^v: if s < 0 { len + s } else { s }
+        if step > 0 {
+            if v < 0 { v = 0 }
+            if v > len { v = len }
+        } else {
+            if v < -1 { v = -1 }
+            if v >= len { v = len - 1 }
+        }
+        v
+    } else {
+        if step > 0 { 0 } else { len - 1 }
+    }
+    stop: if stop_opt == .Val(s) {
+        ^v: if s < 0 { len + s } else { s }
+        if step > 0 {
+            if v < 0 { v = 0 }
+            if v > len { v = len }
+        } else {
+            if v < -1 { v = -1 }
+            if v >= len { v = len - 1 }
+        }
+        v
+    } else {
+        if step > 0 { len } else { -1 }
+    }
+    ^out: [Dyn]{}
+    ^i: start
+    if step > 0 {
+        loop i < stop {
+            out.push(items[i].copy())
+            i += step
+        }
+    } else {
+        loop i > stop {
+            out.push(items[i].copy())
+            i += step
+        }
+    }
+    out
+}
+
+priv eval_index: fn(value: Dyn, index: Int) -> Dyn {
+    if value == .Array(items) {
+        idx: if index < 0 { items.len() + index } else { index }
+        if idx >= 0 && idx < items.len() { return items[idx].copy() }
+    }
+    Dyn.Null
+}
+
+priv eval_field: fn(value: Dyn, name: String, budget: ^Budget) -> Dyn JMESPathError! {
+    if value == .Object(entries) {
+        unique_entries(entries, ^budget, 0)!
+        loop entry in entries {
+            if entry.key == name { return Ok(entry.value.copy()) }
+        }
+    }
+    Ok(Dyn.Null)
+}
+
+priv eval_node: fn(nodes: [ExprNode], id: Int, data: Dyn, budget: ^Budget) -> Dyn JMESPathError! {
+    budget.step(1)!
+    node: nodes[id]
+    if node == {
+        .Current -> Ok(data.copy())
+        .Field(name) -> eval_field(data, name, ^budget)
+        .Literal(value) -> Ok(value.copy())
+        .Index(index) -> Ok(eval_index(data, index))
+        .IndexExpr(left, index) -> {
+            lv: eval_node(nodes, left, data, ^budget) !! return Err(err)
+            Ok(eval_index(lv, index))
+        }
+        .Slice(start, stop, step) -> {
+            if data == .Array(items) {
+                sliced: slice_array(items, start, stop, step)
+                budget.walk(sliced.len())!
+                return Ok(Dyn.Array(sliced))
+            }
+            Ok(Dyn.Null)
+        }
+        .Sub(left, right) -> {
+            lv: eval_node(nodes, left, data, ^budget) !! return Err(err)
+            if lv == .Null { return Ok(Dyn.Null) }
+            rv: eval_node(nodes, right, lv, ^budget) !! return Err(under_node(err, nodes, left))
+            Ok(rv)
+        }
+        .ListWildcard(left) -> {
+            lv: eval_node(nodes, left, data, ^budget) !! return Err(err)
+            if lv == .Array(_) { return Ok(lv) }
+            Ok(Dyn.Null)
+        }
+        .ObjectWildcard(left) -> {
+            lv: eval_node(nodes, left, data, ^budget) !! return Err(err)
+            if lv == .Object(entries) {
+                unique_entries(entries, ^budget, 0) !! return Err(under_node(err, nodes, left))
+                ^vals: [Dyn]{}
+                loop entry in entries { vals.push(entry.value.copy()) }
+                return Ok(Dyn.Array(vals))
+            }
+            Ok(Dyn.Null)
+        }
+        .Flatten(left) -> {
+            lv: eval_node(nodes, left, data, ^budget) !! return Err(err)
+            if lv == .Array(items) {
+                budget.walk(items.len())!
+                ^flat: [Dyn]{}
+                loop item in items {
+                    if item == .Array(sub) {
+                        loop s in sub { flat.push(s.copy()) }
+                    } else {
+                        flat.push(item.copy())
+                    }
+                }
+                return Ok(Dyn.Array(flat))
+            }
+            Ok(Dyn.Null)
+        }
+        .Filter(left, cond) -> {
+            lv: eval_node(nodes, left, data, ^budget) !! return Err(err)
+            if lv == .Array(items) {
+                budget.walk(items.len())!
+                ^kept: [Dyn]{}
+                loop (index, item) in items {
+                    cv: eval_node(nodes, cond, item, ^budget) !! return Err(under_node(under_index(err, index), nodes, left))
+                    if is_truthy(cv) { kept.push(item.copy()) }
+                }
+                return Ok(Dyn.Array(kept))
+            }
+            Ok(Dyn.Null)
+        }
+        .Project(left, right) -> {
+            if nodes[left] == .ObjectWildcard(inner) { return project_object(nodes, inner, right, data, ^budget)! }
+            if nodes[left] == .Flatten(inner) { return project_flat(nodes, inner, right, data, ^budget)! }
+            lv: eval_node(nodes, left, data, ^budget) !! return Err(err)
+            if lv == .Array(items) {
+                budget.walk(items.len())!
+                ^out: [Dyn]{}
+                loop (index, item) in items {
+                    rv: eval_node(nodes, right, item, ^budget) !! return Err(under_node(under_index(err, index), nodes, left))
+                    if rv != .Null { out.push(rv) }
+                }
+                return Ok(Dyn.Array(out))
+            }
+            Ok(Dyn.Null)
+        }
+        .Pipe(left, right) -> {
+            lv: eval_node(nodes, left, data, ^budget) !! return Err(err)
+            rv: eval_node(nodes, right, lv, ^budget) !! return Err(under_node(err, nodes, left))
+            Ok(rv)
+        }
+        .Or(left, right) -> {
+            lv: eval_node(nodes, left, data, ^budget) !! return Err(err)
+            if is_truthy(lv) { return Ok(lv) }
+            eval_node(nodes, right, data, ^budget)
+        }
+        .And(left, right) -> {
+            lv: eval_node(nodes, left, data, ^budget) !! return Err(err)
+            if !is_truthy(lv) { return Ok(lv) }
+            eval_node(nodes, right, data, ^budget)
+        }
+        .Not(inner) -> {
+            v: eval_node(nodes, inner, data, ^budget) !! return Err(err)
+            Ok(Dyn.Bool(!is_truthy(v)))
+        }
+        .Compare(op, left, right) -> {
+            lv: eval_node(nodes, left, data, ^budget) !! return Err(err)
+            rv: eval_node(nodes, right, data, ^budget) !! return Err(err)
+            if op == T_EQ || op == T_NE {
+                budget.value(lv)!
+                budget.value(rv)!
+                checked_deep(lv, ^budget, 0) !! return Err(under_node(err, nodes, left))
+                checked_deep(rv, ^budget, 0) !! return Err(under_node(err, nodes, right))
+                same: dyn_equal(lv, rv)
+                return Ok(Dyn.Bool(if op == T_EQ { same } else { !same }))
+            }
+            na: number_of(lv, 0) !! return Err(under_node(err, nodes, left))
+            fa: na ?? return Ok(Dyn.Null)
+            nb: number_of(rv, 0) !! return Err(under_node(err, nodes, right))
+            fb: nb ?? return Ok(Dyn.Null)
+            res: if op == {
+                T_LT -> fa < fb
+                T_LE -> fa <= fb
+                T_GT -> fa > fb
+                else -> fa >= fb
+            }
+            Ok(Dyn.Bool(res))
+        }
+        .MultiList(items) -> {
+            ^out: [Dyn]{}
+            loop item in items {
+                v: eval_node(nodes, item, data, ^budget) !! return Err(err)
+                budget.value(v)!
+                out.push(v)
+            }
+            Ok(Dyn.Array(out))
+        }
+        .MultiHash(pairs) -> {
+            ^entries: [{key: String, value: Dyn}]{}
+            loop pair in pairs {
+                v: eval_node(nodes, pair.expr, data, ^budget) !! return Err(err)
+                budget.value(v)!
+                ^replaced: false
+                loop i in 0..<entries.len() {
+                    if entries[i].key == pair.key {
+                        entries[i] = {key: pair.key.copy(), value: v.copy()}
+                        replaced = true
+                        break
+                    }
+                }
+                if !replaced { entries.push({key: pair.key.copy(), value: v}) }
+            }
+            Ok(Dyn.Object(entries))
+        }
+        .ExpRef(_) -> Err(jerr(.InvalidType, 0, "expression reference can only be passed to a function"))
+        .FuncCall(name, args, offset) -> eval_func(nodes, name, args, offset, data, ^budget)
+    }
+}
+
+// `left.*` projected through `right`. Charges what evaluating the wildcard
+// node and then projecting its array would, but reads each member in place
+// so an error names the member it came from.
+priv project_object: fn(nodes: [ExprNode], inner: Int, right: Int, data: Dyn, budget: ^Budget) -> Dyn JMESPathError! {
+    budget.step(1)!
+    ov: eval_node(nodes, inner, data, ^budget) !! return Err(err)
+    if ov == .Object(entries) {
+        unique_entries(entries, ^budget, 0) !! return Err(under_node(err, nodes, inner))
+        budget.walk(entries.len())!
+        ^out: [Dyn]{}
+        loop entry in entries {
+            rv: eval_node(nodes, right, entry.value, ^budget) !! return Err(under_node(under_key(err, entry.key), nodes, inner))
+            if rv != .Null { out.push(rv) }
+        }
+        return Ok(Dyn.Array(out))
+    }
+    Ok(Dyn.Null)
+}
+
+// `left[]` projected through `right`. Charges what evaluating the flatten
+// node and then projecting its array would, but reads each element in place
+// so an error names the element it came from.
+priv project_flat: fn(nodes: [ExprNode], inner: Int, right: Int, data: Dyn, budget: ^Budget) -> Dyn JMESPathError! {
+    budget.step(1)!
+    lv: eval_node(nodes, inner, data, ^budget) !! return Err(err)
+    if lv == .Array(items) {
+        budget.walk(items.len())!
+        ^count: 0
+        loop item in items {
+            if item == .Array(sub) { count += sub.len() } else { count += 1 }
+        }
+        budget.walk(count)!
+        ^out: [Dyn]{}
+        loop (index, item) in items {
+            if item == .Array(sub) {
+                loop (at, element) in sub {
+                    rv: eval_node(nodes, right, element, ^budget) !! return Err(under_node(under_index(under_index(err, at), index), nodes, inner))
+                    if rv != .Null { out.push(rv) }
+                }
+            } else {
+                rv: eval_node(nodes, right, item, ^budget) !! return Err(under_node(under_index(err, index), nodes, inner))
+                if rv != .Null { out.push(rv) }
+            }
+        }
+        return Ok(Dyn.Array(out))
+    }
+    Ok(Dyn.Null)
+}
+
+// --- 26 Standard JMESPath Built-in Functions ---
+
+priv check_arity: fn(name: String, args: [Int], expected: Int, offset: Int) JMESPathError! {
+    if args.len() != expected {
+        return Err(jerr(.InvalidArity, offset, "`{name}` expects {expected} argument(s), got {args.len()}"))
+    }
+    Ok()
+}
+
+priv check_min_arity: fn(name: String, args: [Int], min_args: Int, offset: Int) JMESPathError! {
+    if args.len() < min_args {
+        return Err(jerr(.InvalidArity, offset, "`{name}` expects at least {min_args} argument(s), got {args.len()}"))
+    }
+    Ok()
+}
+
+priv expect_expref: fn(nodes: [ExprNode], id: Int, name: String, offset: Int) -> Int JMESPathError! {
+    if nodes[id] == .ExpRef(inner) { return Ok(inner) }
+    Err(jerr(.InvalidType, offset, "`{name}` expects an expression reference (&expr)"))
+}
+
+priv expect_number_val: fn(v: Dyn, name: String, offset: Int) -> Float JMESPathError! {
+    found: number_of(v, offset)!
+    if found == .Val(f) { return Ok(f) }
+    Err(jerr(.InvalidType, offset, "`{name}` expects a number, got {dyn_type_name(v)}"))
+}
+
+priv expect_string_val: fn(v: Dyn, name: String, offset: Int) -> String JMESPathError! {
+    if v == .Text(s) { return Ok(s.copy()) }
+    Err(jerr(.InvalidType, offset, "`{name}` expects a string, got {dyn_type_name(v)}"))
+}
+
+priv expect_array_val: fn(v: Dyn, name: String, offset: Int) -> [Dyn] JMESPathError! {
+    if v == .Array(items) { return Ok(items.copy()) }
+    Err(jerr(.InvalidType, offset, "`{name}` expects an array, got {dyn_type_name(v)}"))
+}
+
+priv expect_object_val: fn(v: Dyn, name: String, offset: Int, budget: ^Budget) -> [{key: String, value: Dyn}] JMESPathError! {
+    if v == .Object(entries) {
+        unique_entries(entries, ^budget, offset)!
+        return Ok(entries.copy())
+    }
+    Err(jerr(.InvalidType, offset, "`{name}` expects an object, got {dyn_type_name(v)}"))
+}
+
+priv scalar_chars: fn(s: String) -> [String] {
+    bytes: s.bytes()
+    ^out: [String]{}
+    ^i: 0
+    loop i < bytes.len() {
+        b: (Int{bytes[i]})
+        w: if b < 128 { 1 } else if b < 224 { 2 } else if b < 240 { 3 } else { 4 }
+        end: if i + w <= bytes.len() { i + w } else { bytes.len() }
+        out.push(String.from_bytes(bytes[i..<end]) !! panic("core.data.jmespath.scalar_chars: Core-built text is not UTF-8: {err:Debug}"))
+        i = end
+    }
+    out
+}
+
+priv compare_homog: fn(a: Dyn, b: Dyn, expect_num: Bool, name: String, offset: Int, budget: ^Budget) -> Int JMESPathError! {
+    budget.step(1)!
+    if expect_num {
+        fa: expect_number_val(a, name, offset) !! return Err(err)
+        fb: expect_number_val(b, name, offset) !! return Err(err)
+        return Ok(if fa < fb { -1 } else if fa > fb { 1 } else { 0 })
+    }
+    sa: expect_string_val(a, name, offset) !! return Err(err)
+    sb: expect_string_val(b, name, offset) !! return Err(err)
+    Ok(if str_less(sa, sb) { -1 } else if sa == sb { 0 } else { 1 })
+}
+
+priv eval_func: fn(nodes: [ExprNode], name: String, args: [Int], offset: Int, data: Dyn, budget: ^Budget) -> Dyn JMESPathError! {
+    // 1. abs(number)
+    if name == "abs" {
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data, ^budget) !! return Err(err)
+        f: expect_number_val(v, name, offset) !! return Err(under_node(err, nodes, args[0]))
+        return number_dyn(if f < 0.0 { -f } else { f }, name, offset)!
+    }
+    // 2. avg(array[number])
+    if name == "avg" {
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data, ^budget) !! return Err(err)
+        items: expect_array_val(v, name, offset) !! return Err(under_node(err, nodes, args[0]))
+        budget.walk(items.len())!
+        if items.len() == 0 { return Ok(Dyn.Null) }
+        ^total: 0.0
+        loop (index, item) in items {
+            total += expect_number_val(item, name, offset) !! return Err(under_node(under_index(err, index), nodes, args[0]))
+        }
+        return number_dyn(total / (Float{items.len()}), name, offset)!
+    }
+    // 3. contains(subject, search)
+    if name == "contains" {
+        check_arity(name, args, 2, offset) !! return Err(err)
+        subj: eval_node(nodes, args[0], data, ^budget) !! return Err(err)
+        needle: eval_node(nodes, args[1], data, ^budget) !! return Err(err)
+        if subj == .Text(s) {
+            if needle == .Text(sub) { return Ok(Dyn.Bool(s.contains(sub))) }
+            return Ok(Dyn.Bool(false))
+        }
+        if subj == .Array(items) {
+            budget.value(subj)!
+            checked_deep(subj, ^budget, offset) !! return Err(under_node(err, nodes, args[0]))
+            checked_deep(needle, ^budget, offset) !! return Err(under_node(err, nodes, args[1]))
+            loop item in items {
+                if dyn_equal(item, needle) { return Ok(Dyn.Bool(true)) }
+            }
+            return Ok(Dyn.Bool(false))
+        }
+        return Err(under_node(jerr(.InvalidType, offset, "`contains` expects a string or array subject"), nodes, args[0]))
+    }
+    // 4. ceil(number)
+    if name == "ceil" {
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data, ^budget) !! return Err(err)
+        f: expect_number_val(v, name, offset) !! return Err(under_node(err, nodes, args[0]))
+        return number_dyn(math.ceil(f), name, offset)!
+    }
+    // 5. ends_with(subject, suffix)
+    if name == "ends_with" {
+        check_arity(name, args, 2, offset) !! return Err(err)
+        s: expect_string_val(eval_node(nodes, args[0], data, ^budget) !! return Err(err), name, offset) !! return Err(under_node(err, nodes, args[0]))
+        suf: expect_string_val(eval_node(nodes, args[1], data, ^budget) !! return Err(err), name, offset) !! return Err(under_node(err, nodes, args[1]))
+        return Ok(Dyn.Bool(s.ends_with(suf)))
+    }
+    // 6. floor(number)
+    if name == "floor" {
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data, ^budget) !! return Err(err)
+        f: expect_number_val(v, name, offset) !! return Err(under_node(err, nodes, args[0]))
+        return number_dyn(math.floor(f), name, offset)!
+    }
+    // 7. join(glue, list)
+    if name == "join" {
+        check_arity(name, args, 2, offset) !! return Err(err)
+        glue: expect_string_val(eval_node(nodes, args[0], data, ^budget) !! return Err(err), name, offset) !! return Err(under_node(err, nodes, args[0]))
+        items: expect_array_val(eval_node(nodes, args[1], data, ^budget) !! return Err(err), name, offset) !! return Err(under_node(err, nodes, args[1]))
+        budget.walk(items.len())!
+        ^parts: [String]{}
+        loop (index, item) in items {
+            parts.push(expect_string_val(item, name, offset) !! return Err(under_node(under_index(err, index), nodes, args[1])))
+        }
+        return Ok(Dyn.Text(parts.join(glue)))
+    }
+    // 8. keys(object)
+    if name == "keys" {
+        check_arity(name, args, 1, offset) !! return Err(err)
+        entries: expect_object_val(eval_node(nodes, args[0], data, ^budget) !! return Err(err), name, offset, ^budget) !! return Err(under_node(err, nodes, args[0]))
+        budget.walk(entries.len())!
+        ^out: [Dyn]{}
+        loop entry in entries { out.push(Dyn.Text(entry.key.copy())) }
+        return Ok(Dyn.Array(out))
+    }
+    // 9. length(subject)
+    if name == "length" {
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data, ^budget) !! return Err(err)
+        if v == {
+            .Text(s) -> {
+                budget.text(s.count_bytes())!
+                return Ok(Dyn.Int(scalar_chars(s).len()))
+            }
+            .Array(items) -> return Ok(Dyn.Int(items.len()))
+            .Object(entries) -> {
+                unique_entries(entries, ^budget, offset) !! return Err(under_node(err, nodes, args[0]))
+                return Ok(Dyn.Int(entries.len()))
+            }
+            .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) -> {
+                return Err(under_node(jerr(.InvalidType, offset, "`length` expects a string, array, or object"), nodes, args[0]))
+            }
+        }
+    }
+    // 10. map(&expr, elements)
+    if name == "map" {
+        check_arity(name, args, 2, offset) !! return Err(err)
+        inner: expect_expref(nodes, args[0], name, offset) !! return Err(err)
+        items: expect_array_val(eval_node(nodes, args[1], data, ^budget) !! return Err(err), name, offset) !! return Err(under_node(err, nodes, args[1]))
+        budget.walk(items.len())!
+        ^out: [Dyn]{}
+        loop (index, item) in items {
+            out.push(eval_node(nodes, inner, item, ^budget) !! return Err(under_node(under_index(err, index), nodes, args[1])))
+        }
+        return Ok(Dyn.Array(out))
+    }
+    // 11. max(collection) & 14. min(collection)
+    if name == "max" || name == "min" {
+        check_arity(name, args, 1, offset) !! return Err(err)
+        items: expect_array_val(eval_node(nodes, args[0], data, ^budget) !! return Err(err), name, offset) !! return Err(under_node(err, nodes, args[0]))
+        if items.len() == 0 { return Ok(Dyn.Null) }
+        first_is_num: is_number(items[0])
+        if !first_is_num && !is_text(items[0]) {
+            return Err(under_node(under_index(jerr(.InvalidType, offset, "`{name}` expects an array of numbers or strings"), 0), nodes, args[0]))
+        }
+        if first_is_num {
+            _: expect_number_val(items[0], name, offset) !! return Err(under_node(under_index(err, 0), nodes, args[0]))
+        }
+        ^best: items[0].copy()
+        loop i in 1..<items.len() {
+            cmp: compare_homog(items[i], best, first_is_num, name, offset, ^budget) !! return Err(under_node(under_index(err, i), nodes, args[0]))
+            if (name == "max" && cmp > 0) || (name == "min" && cmp < 0) {
+                best = items[i].copy()
+            }
+        }
+        return Ok(best)
+    }
+    // 12. max_by(elements, &expr) & 15. min_by(elements, &expr)
+    if name == "max_by" || name == "min_by" {
+        check_arity(name, args, 2, offset) !! return Err(err)
+        items: expect_array_val(eval_node(nodes, args[0], data, ^budget) !! return Err(err), name, offset) !! return Err(under_node(err, nodes, args[0]))
+        inner: expect_expref(nodes, args[1], name, offset) !! return Err(err)
+        if items.len() == 0 { return Ok(Dyn.Null) }
+        ^best_item: items[0].copy()
+        ^best_key: eval_node(nodes, inner, items[0], ^budget) !! return Err(under_node(under_index(err, 0), nodes, args[0]))
+        first_is_num: is_number(best_key)
+        if !first_is_num && !is_text(best_key) {
+            return Err(under_node(under_index(jerr(.InvalidType, offset, "`{name}` key expression must produce a number or string"), 0), nodes, args[0]))
+        }
+        if first_is_num {
+            _: expect_number_val(best_key, name, offset) !! return Err(under_node(under_index(err, 0), nodes, args[0]))
+        }
+        loop i in 1..<items.len() {
+            key_i: eval_node(nodes, inner, items[i], ^budget) !! return Err(under_node(under_index(err, i), nodes, args[0]))
+            cmp: compare_homog(key_i, best_key, first_is_num, name, offset, ^budget) !! return Err(under_node(under_index(err, i), nodes, args[0]))
+            if (name == "max_by" && cmp > 0) || (name == "min_by" && cmp < 0) {
+                best_key = key_i
+                best_item = items[i].copy()
+            }
+        }
+        return Ok(best_item)
+    }
+    // 13. merge(*objects)
+    if name == "merge" {
+        check_min_arity(name, args, 1, offset) !! return Err(err)
+        ^out: [{key: String, value: Dyn}]{}
+        loop arg in args {
+            entries: expect_object_val(eval_node(nodes, arg, data, ^budget) !! return Err(err), name, offset, ^budget) !! return Err(under_node(err, nodes, arg))
+            loop entry in entries {
+                budget.step(1 + out.len())!
+                ^replaced: false
+                loop j in 0..<out.len() {
+                    if out[j].key == entry.key {
+                        out[j].value = entry.value.copy()
+                        replaced = true
+                        break
+                    }
+                }
+                if !replaced { out.push({key: entry.key.copy(), value: entry.value.copy()}) }
+            }
+        }
+        return Ok(Dyn.Object(out))
+    }
+    //% 16. not_null(*args)
+    if name == "not_null" {
+        check_min_arity(name, args, 1, offset) !! return Err(err)
+        loop arg in args {
+            v: eval_node(nodes, arg, data, ^budget) !! return Err(err)
+            if v != .Null { return Ok(v) }
+        }
+        return Ok(Dyn.Null)
+    }
+    // 17. reverse(argument)
+    if name == "reverse" {
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data, ^budget) !! return Err(err)
+        if v == .Text(s) {
+            budget.text(s.count_bytes())!
+            chars: scalar_chars(s)
+            ^rev: [String]{}
+            ^i: chars.len()
+            loop i > 0 {
+                i -= 1
+                rev.push(chars[i].copy())
+            }
+            return Ok(Dyn.Text(rev.join("")))
+        }
+        if v == .Array(items) {
+            budget.walk(items.len())!
+            ^rev: [Dyn]{}
+            ^i: items.len()
+            loop i > 0 {
+                i -= 1
+                rev.push(items[i].copy())
+            }
+            return Ok(Dyn.Array(rev))
+        }
+        return Err(under_node(jerr(.InvalidType, offset, "`reverse` expects a string or array"), nodes, args[0]))
+    }
+    // 18. sort(list)
+    if name == "sort" {
+        check_arity(name, args, 1, offset) !! return Err(err)
+        items: expect_array_val(eval_node(nodes, args[0], data, ^budget) !! return Err(err), name, offset) !! return Err(under_node(err, nodes, args[0]))
+        if items.len() == 0 { return Ok(Dyn.Array([Dyn]{})) }
+        first_is_num: is_number(items[0])
+        if !first_is_num && !is_text(items[0]) {
+            return Err(under_node(under_index(jerr(.InvalidType, offset, "`sort` expects an array of numbers or strings"), 0), nodes, args[0]))
+        }
+        ^sorted: [Dyn]{}
+        loop (index, item) in items {
+            // Validate every element's type and stable-insert.
+            _: compare_homog(item, items[0], first_is_num, name, offset, ^budget) !! return Err(under_node(under_index(err, index), nodes, args[0]))
+            sorted.push(item.copy())
+            ^j: sorted.len() - 1
+            loop j > 0 {
+                cmp: compare_homog(sorted[j], sorted[j - 1], first_is_num, name, offset, ^budget) !! return Err(err)
+                if cmp < 0 {
+                    tmp: sorted[j - 1].copy()
+                    sorted[j - 1] = sorted[j].copy()
+                    sorted[j] = tmp
+                    j -= 1
+                } else { break }
+            }
+        }
+        return Ok(Dyn.Array(sorted))
+    }
+    // 19. sort_by(elements, &expr)
+    if name == "sort_by" {
+        check_arity(name, args, 2, offset) !! return Err(err)
+        items: expect_array_val(eval_node(nodes, args[0], data, ^budget) !! return Err(err), name, offset) !! return Err(under_node(err, nodes, args[0]))
+        inner: expect_expref(nodes, args[1], name, offset) !! return Err(err)
+        if items.len() == 0 { return Ok(Dyn.Array([Dyn]{})) }
+        ^keys: [Dyn]{}
+        loop (index, item) in items {
+            keys.push(eval_node(nodes, inner, item, ^budget) !! return Err(under_node(under_index(err, index), nodes, args[0])))
+        }
+        first_is_num: is_number(keys[0])
+        if !first_is_num && !is_text(keys[0]) {
+            return Err(under_node(under_index(jerr(.InvalidType, offset, "`sort_by` key expression must produce a number or string"), 0), nodes, args[0]))
+        }
+        ^sorted_items: [Dyn]{}
+        ^sorted_keys: [Dyn]{}
+        loop i in 0..<items.len() {
+            _: compare_homog(keys[i], keys[0], first_is_num, name, offset, ^budget) !! return Err(under_node(under_index(err, i), nodes, args[0]))
+            sorted_items.push(items[i].copy())
+            sorted_keys.push(keys[i].copy())
+            ^j: sorted_items.len() - 1
+            loop j > 0 {
+                cmp: compare_homog(sorted_keys[j], sorted_keys[j - 1], first_is_num, name, offset, ^budget) !! return Err(err)
+                if cmp < 0 {
+                    tk: sorted_keys[j - 1].copy()
+                    sorted_keys[j - 1] = sorted_keys[j].copy()
+                    sorted_keys[j] = tk
+                    ti: sorted_items[j - 1].copy()
+                    sorted_items[j - 1] = sorted_items[j].copy()
+                    sorted_items[j] = ti
+                    j -= 1
+                } else { break }
+            }
+        }
+        return Ok(Dyn.Array(sorted_items))
+    }
+    // 20. starts_with(subject, prefix)
+    if name == "starts_with" {
+        check_arity(name, args, 2, offset) !! return Err(err)
+        s: expect_string_val(eval_node(nodes, args[0], data, ^budget) !! return Err(err), name, offset) !! return Err(under_node(err, nodes, args[0]))
+        pre: expect_string_val(eval_node(nodes, args[1], data, ^budget) !! return Err(err), name, offset) !! return Err(under_node(err, nodes, args[1]))
+        return Ok(Dyn.Bool(s.starts_with(pre)))
+    }
+    // 21. sum(list)
+    if name == "sum" {
+        check_arity(name, args, 1, offset) !! return Err(err)
+        items: expect_array_val(eval_node(nodes, args[0], data, ^budget) !! return Err(err), name, offset) !! return Err(under_node(err, nodes, args[0]))
+        budget.walk(items.len())!
+        ^total: 0.0
+        loop (index, item) in items {
+            total += expect_number_val(item, name, offset) !! return Err(under_node(under_index(err, index), nodes, args[0]))
+        }
+        return number_dyn(total, name, offset)!
+    }
+    // 22. to_array(arg)
+    if name == "to_array" {
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data, ^budget) !! return Err(err)
+        if v == .Array(_) { return Ok(v) }
+        return Ok(Dyn.Array([Dyn]{v}))
+    }
+    // 23. to_string(arg)
+    if name == "to_string" {
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data, ^budget) !! return Err(err)
+        if v == .Text(_) { return Ok(v) }
+        budget.value(v)!
+        encoded: json.to_string(v) !! return Err(under_node(jerr(.InvalidValue, offset, "cannot convert value to string"), nodes, args[0]))
+        return Ok(Dyn.Text(encoded))
+    }
+    // 24. to_number(arg)
+    if name == "to_number" {
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data, ^budget) !! return Err(err)
+        if is_number(v) {
+            _: number_of(v, offset) !! return Err(under_node(err, nodes, args[0]))
+            return Ok(v)
+        }
+        if v == .Text(s) {
+            if Int.parse(s) == .Ok(n) { return Ok(Dyn.Int(n)) }
+            if Float.parse(s) == .Ok(f) {
+                if math.is_finite(f) { return Ok(Dyn.Float(f)) }
+            }
+            // A JSON number no finite Float holds (`1e400`) is refused, never
+            // rounded to an infinity; other text is not a number.
+            if json.parse(s) == .Ok(parsed) {
+                if parsed == .Number(_) && !finite_number(parsed) {
+                    return Err(under_node(jerr(.InvalidValue, offset, "`to_number` of `{s}` has no finite value"), nodes, args[0]))
+                }
+            }
+            return Ok(Dyn.Null)
+        }
+        return Ok(Dyn.Null)
+    }
+    // 25. type(subject)
+    if name == "type" {
+        check_arity(name, args, 1, offset) !! return Err(err)
+        v: eval_node(nodes, args[0], data, ^budget) !! return Err(err)
+        return Ok(Dyn.Text(dyn_type_name(v)))
+    }
+    // 26. values(object)
+    if name == "values" {
+        check_arity(name, args, 1, offset) !! return Err(err)
+        entries: expect_object_val(eval_node(nodes, args[0], data, ^budget) !! return Err(err), name, offset, ^budget) !! return Err(under_node(err, nodes, args[0]))
+        budget.walk(entries.len())!
+        ^out: [Dyn]{}
+        loop entry in entries { out.push(entry.value.copy()) }
+        return Ok(Dyn.Array(out))
+    }
+    Err(jerr(.UnknownFunction, offset, "unknown JMESPath function `{name}`"))
+}
+
+// --- Compliance Tests (Expressions + All 26 Standard Built-in Functions) ---
+
+priv qjson: fn(expr: String, doc_json: String) -> String {
+    doc: json.parse(doc_json) !! panic("bad test JSON")
+    res: search(expr, doc) !! panic("query `{expr}` failed: {err:Debug}")
+    json.to_string(res) !! panic("encode failed")
+}
+
+#Test("JMESPath basic selectors, indexing, slicing, projections, filters, and pipes") {
+    doc: "{{\"a\":{{\"b\":{{\"c\":\"ok\"}}}},\"nums\":[0,1,2,3,4,5],\"nested\":[[1,2],[3],[4,5]],\"people\":[{{\"name\":\"Ada\",\"age\":36}},{{\"name\":\"Bob\",\"age\":20}},{{\"name\":\"Cid\",\"age\":42}}]}}"
+    assert_eq(qjson("a.b.c", doc), "\"ok\"")
+    assert_eq(qjson("a.\"b\".c", doc), "\"ok\"")
+    assert_eq(qjson("nums[0]", doc), "0")
+    assert_eq(qjson("nums[-1]", doc), "5")
+    assert_eq(qjson("nums[1:4]", doc), "[1,2,3]")
+    assert_eq(qjson("nums[::2]", doc), "[0,2,4]")
+    assert_eq(qjson("nums[::-1]", doc), "[5,4,3,2,1,0]")
+    assert_eq(qjson("nested[]", doc), "[1,2,3,4,5]")
+    assert_eq(qjson("people[*].name", doc), "[\"Ada\",\"Bob\",\"Cid\"]")
+    assert_eq(qjson("people[*].name | [1]", doc), "\"Bob\"")
+    assert_eq(qjson("people[?age > `30`].name", doc), "[\"Ada\",\"Cid\"]")
+    assert_eq(qjson("people[?age >= `36` && name != 'Cid'].[name, age]", doc), "[[\"Ada\",36]]")
+    assert_eq(qjson("{{first: people[0].name, count: length(people)}}", doc), "{{\"first\":\"Ada\",\"count\":3}}")
+    assert_eq(qjson("missing || 'fallback'", doc), "\"fallback\"")
+    assert_eq(qjson("!`false` && !`null` && !'' && !`[]` && !`{{}}` && !!`0`", doc), "true")
+}
+
+#Test("JMESPath implements all 26 standard built-in functions") {
+    doc: "{{\"nums\":[3,-1,4,1,5],\"strs\":[\"b\",\"a\",\"c\"],\"obj\":{{\"k1\":1,\"k2\":2}},\"items\":[{{\"n\":\"b\",\"v\":2}},{{\"n\":\"a\",\"v\":1}},{{\"n\":\"c\",\"v\":3}}]}}"
+    // 1. abs
+    assert_eq(qjson("abs(`-7`)", doc), "7")
+    // 2. avg
+    assert_eq(qjson("avg(`[10, 20, 30]`)", doc), "20")
+    assert_eq(qjson("avg(`[]`)", doc), "null")
+    // 3. contains
+    assert_eq(qjson("contains(strs, 'a')", doc), "true")
+    assert_eq(qjson("contains('foobar', 'oba')", doc), "true")
+    assert_eq(qjson("contains('foobar', `1`)", doc), "false")
+    // 4. ceil
+    assert_eq(qjson("ceil(`1.2`)", doc), "2")
+    // 5. ends_with
+    assert_eq(qjson("ends_with('foobar', 'bar')", doc), "true")
+    assert_eq(qjson("ends_with('foobar', 'foo')", doc), "false")
+    // 6. floor
+    assert_eq(qjson("floor(`1.9`)", doc), "1")
+    // 7. join
+    assert_eq(qjson("join(', ', strs)", doc), "\"b, a, c\"")
+    // 8. keys
+    assert_eq(qjson("keys(obj)", doc), "[\"k1\",\"k2\"]")
+    // 9. length
+    assert_eq(qjson("length('héllo')", doc), "5")
+    assert_eq(qjson("length(nums)", doc), "5")
+    assert_eq(qjson("length(obj)", doc), "2")
+    // 10. map
+    assert_eq(qjson("map(&n, items)", doc), "[\"b\",\"a\",\"c\"]")
+    // 11. max
+    assert_eq(qjson("max(nums)", doc), "5")
+    assert_eq(qjson("max(strs)", doc), "\"c\"")
+    // 12. max_by
+    assert_eq(qjson("max_by(items, &v).n", doc), "\"c\"")
+    // 13. merge
+    assert_eq(qjson("merge(`{{\"a\":1,\"b\":2}}`, `{{\"b\":9,\"c\":3}}`)", doc), "{{\"a\":1,\"b\":9,\"c\":3}}")
+    // 14. min
+    assert_eq(qjson("min(nums)", doc), "-1")
+    assert_eq(qjson("min(strs)", doc), "\"a\"")
+    // 15. min_by
+    assert_eq(qjson("min_by(items, &v).n", doc), "\"a\"")
+    //% 16. not_null
+    assert_eq(qjson("not_null(`null`, missing, 'hit', 'later')", doc), "\"hit\"")
+    assert_eq(qjson("not_null(`null`, missing)", doc), "null")
+    // 17. reverse
+    assert_eq(qjson("reverse('héllo')", doc), "\"olléh\"")
+    assert_eq(qjson("reverse(`[1, 2, 3]`)", doc), "[3,2,1]")
+    // 18. sort
+    assert_eq(qjson("sort(nums)", doc), "[-1,1,3,4,5]")
+    assert_eq(qjson("sort(strs)", doc), "[\"a\",\"b\",\"c\"]")
+    // 19. sort_by
+    assert_eq(qjson("sort_by(items, &v)[*].n", doc), "[\"a\",\"b\",\"c\"]")
+    assert_eq(qjson("sort_by(items, &n)[*].v", doc), "[1,2,3]")
+    // 20. starts_with
+    assert_eq(qjson("starts_with('foobar', 'foo')", doc), "true")
+    assert_eq(qjson("starts_with('foobar', 'bar')", doc), "false")
+    // 21. sum
+    assert_eq(qjson("sum(nums)", doc), "12")
+    assert_eq(qjson("sum(`[]`)", doc), "0")
+    // 22. to_array
+    assert_eq(qjson("to_array(`1`)", doc), "[1]")
+    assert_eq(qjson("to_array(`[1, 2]`)", doc), "[1,2]")
+    // 23. to_string
+    assert_eq(qjson("to_string('hi')", doc), "\"hi\"")
+    assert_eq(qjson("to_string(`42`)", doc), "\"42\"")
+    // 24. to_number
+    assert_eq(qjson("to_number('42')", doc), "42")
+    assert_eq(qjson("to_number('nope')", doc), "null")
+    assert_eq(qjson("to_number(`true`)", doc), "null")
+    // 25. type
+    assert_eq(qjson("type(`42`)", doc), "\"number\"")
+    assert_eq(qjson("type('a')", doc), "\"string\"")
+    assert_eq(qjson("type(`true`)", doc), "\"boolean\"")
+    assert_eq(qjson("type(`[]`)", doc), "\"array\"")
+    assert_eq(qjson("type(`{{}}`)", doc), "\"object\"")
+    assert_eq(qjson("type(`null`)", doc), "\"null\"")
+    // 26. values
+    assert_eq(qjson("values(obj)", doc), "[1,2]")
+}
+
+#Test("JMESPath reports typed syntax, arity, type, value, and unknown-function errors") {
+    doc: json.parse("{{\"a\":1}}") !! panic("doc")
+    if compile("") == .Err(e) { assert_eq(e.kind, JMESPathErrorKind.Syntax) } else { panic("empty must fail") }
+    if compile("[::0]") == .Err(e) { assert_eq(e.kind, JMESPathErrorKind.InvalidValue) } else { panic("step 0 must fail") }
+    if search("nope(@)", doc) == .Err(e) { assert_eq(e.kind, JMESPathErrorKind.UnknownFunction) } else { panic("unknown fn must fail") }
+    if search("abs(`1`, `2`)", doc) == .Err(e) { assert_eq(e.kind, JMESPathErrorKind.InvalidArity) } else { panic("arity must fail") }
+    if search("abs('x')", doc) == .Err(e) { assert_eq(e.kind, JMESPathErrorKind.InvalidType) } else { panic("type must fail") }
+    if search("sort(`[1, \"a\"]`)", doc) == .Err(e) { assert_eq(e.kind, JMESPathErrorKind.InvalidType) } else { panic("heterogeneous sort must fail") }
+    if search("max(`[1, \"a\"]`)", doc) == .Err(e) { assert_eq(e.kind, JMESPathErrorKind.InvalidType) } else { panic("heterogeneous max must fail") }
+    if search("merge()", doc) == .Err(e) { assert_eq(e.kind, JMESPathErrorKind.InvalidArity) } else { panic("merge() must fail") }
+    if search("not_null()", doc) == .Err(e) { assert_eq(e.kind, JMESPathErrorKind.InvalidArity) } else { panic("not_null() must fail") }
+    // Unknown names and wrong arity fail at compile, even on a branch a search
+    // would never reach; a zero step is checked only in a well-formed slice.
+    if compile("missing.nope(@)") == .Err(e) { assert_eq(e.kind, JMESPathErrorKind.UnknownFunction) } else { panic("unreached unknown fn must fail to compile") }
+    if compile("missing || length(@, @)") == .Err(e) { assert_eq(e.kind, JMESPathErrorKind.InvalidArity) } else { panic("unreached arity must fail to compile") }
+    if compile("foo[8:2:0:1]") == .Err(e) { assert_eq(e.kind, JMESPathErrorKind.Syntax) } else { panic("four-part slice must fail") }
+    if compile("foo[8:2:0]") == .Err(e) { assert_eq(e.kind, JMESPathErrorKind.InvalidValue) } else { panic("zero step must fail") }
+}
+
+#Test("JMESPath compliance edge cases: object wildcards, nested projections, root ops, raw escapes, map nulls") {
+    obj_doc: "{{\"ops\":{{\"a\":{{\"n\":1}},\"b\":{{\"n\":2}}}},\"grid\":[[{{\"v\":1}},{{\"v\":2}}],[{{\"v\":3}}]],\"arr\":[{{\"a\":1}},{{}},{{\"a\":3}}]}}"
+    assert_eq(qjson("ops.*.n", obj_doc), "[1,2]")
+    assert_eq(qjson("ops.*.n | [0]", obj_doc), "1")
+    assert_eq(qjson("grid[*][*].v", obj_doc), "[[1,2],[3]]")
+    assert_eq(qjson("grid[][*].v", obj_doc), "[]")
+    assert_eq(qjson("grid[].v", obj_doc), "[1,2,3]")
+    assert_eq(qjson("[][]", "[[[1,2]],[[3]]]"), "[1,2,3]")
+    // Projections drop nulls while map(&expr, arr) preserves nulls.
+    assert_eq(qjson("arr[*].a", obj_doc), "[1,3]")
+    assert_eq(qjson("map(&a, arr)", obj_doc), "[1,null,3]")
+    assert_eq(qjson("map(&a || `0`, arr)", obj_doc), "[1,0,3]")
+    // Root indexing, slicing, flattening, and filtering on a top-level array.
+    root_arr: "[{{\"x\":1}},{{\"x\":5}},{{\"x\":3}}]"
+    assert_eq(qjson("[1].x", root_arr), "5")
+    assert_eq(qjson("[0:2].x", root_arr), "[1,5]")
+    assert_eq(qjson("[?x > `2`].x", root_arr), "[5,3]")
+    // Raw string escape rules: only \' unescapes; `\\` and other backslashes stay literal.
+    assert_eq(qjson("'a\\'b\\\\c\\n'", obj_doc), "\"a'b\\\\\\\\c\\\\n\"")
+    assert_eq(qjson("'\\\\'", obj_doc), "\"\\\\\\\\\"")
+    // Non-numeric relational comparison yields null; numeric int/float equality holds.
+    assert_eq(qjson("`1` < 'a'", obj_doc), "null")
+    assert_eq(qjson("`1` == `1.0`", obj_doc), "true")
+    // Negative float math and to_number float parsing.
+    assert_eq(qjson("abs(`-3.5`)", obj_doc), "3.5")
+    assert_eq(qjson("ceil(`-1.2`)", obj_doc), "-1")
+    assert_eq(qjson("floor(`-1.2`)", obj_doc), "-2")
+    assert_eq(qjson("to_number('-3.5')", obj_doc), "-3.5")
+}
+
+#Test("JMESPath compiled expressions are reusable, deduplicate hash keys, handle mixed numbers, and bound nesting") {
+    compiled: compile("items[?active].name | sort(@)") !! panic("compile")
+    d1: json.parse("{{\"items\":[{{\"name\":\"zoe\",\"active\":true}},{{\"name\":\"ada\",\"active\":true}},{{\"name\":\"bob\",\"active\":false}}]}}") !! panic("d1")
+    d2: json.parse("{{\"items\":[{{\"name\":\"cid\",\"active\":true}},{{\"name\":\"kai\",\"active\":false}}]}}") !! panic("d2")
+    assert_eq(json.to_string(compiled.search(d1) !! panic("r1")) !! panic("s1"), "[\"ada\",\"zoe\"]")
+    assert_eq(json.to_string(compiled.search(d2) !! panic("r2")) !! panic("s2"), "[\"cid\"]")
+
+    doc: "{{\"a\":1,\"b\":2,\"c\":3}}"
+    assert_eq(qjson("{{k: a, k: c, m: b}}", doc), "{{\"k\":3,\"m\":2}}")
+    assert_eq(qjson("sum(`[1, 2.5]`)", doc), "3.5")
+    assert_eq(qjson("sort(`[2, 1.5, 1]`)", doc), "[1,1.5,2]")
+    assert_eq(qjson("max(`[1, 2.5, 2]`)", doc), "2.5")
+    assert_eq(qjson("min(`[1.5, 1, 2]`)", doc), "1")
+
+    open: "(".repeat(140)
+    close: ")".repeat(140)
+    deep: "{open}a{close}"
+    if compile(deep) == .Err(e) {
+        assert_eq(e.kind, JMESPathErrorKind.ResourceLimit)
+    } else {
+        panic("over-deep expression must fail")
+    }
+}
+
+#Test("JMESPath calls functions after a dot and bounds the work one search spends") {
+    doc: "{{\"nums\":[-1,3,4],\"strs\":[\"1\",\"2.5\"],\"rows\":[{{\"a\":\"x\",\"b\":\"y\"}},{{\"b\":\"z\"}}]}}"
+    assert_eq(qjson("nums[].to_string(@)", doc), "[\"-1\",\"3\",\"4\"]")
+    assert_eq(qjson("sum(strs[].to_number(@))", doc), "3.5")
+    assert_eq(qjson("rows[].not_null(a, b)", doc), "[\"x\",\"z\"]")
+
+    // Each `[@, @]` step doubles the result: the search stops at a resource
+    // limit instead of building 2^60 copies.
+    ^steps: [String]{}
+    loop _ in 0..<60 { steps.push("[@, @]") }
+    doubling: compile(steps.join(" | ")) !! panic("doubling compiles")
+    data: json.parse("[1,2,3,4,5,6,7,8]") !! panic("data")
+    if doubling.search(data) == {
+        .Err(e) -> {
+            assert_eq(e.kind, JMESPathErrorKind.ResourceLimit)
+            assert(e.reason.contains("limit"))
+        }
+        .Ok(_) -> panic("doubling search must hit a resource limit")
+    }
+    // The budget is per search: the same compiled value still answers a small query.
+    small: compile("[@, @] | length(@)") !! panic("small compiles")
+    assert_eq(json.to_string(small.search(data) !! panic("small search")) !! panic("render"), "2")
+    assert_eq(json.to_string(small.search(data) !! panic("small again")) !! panic("render again"), "2")
+}
+
+#Test("JMESPath limits are caller-set, input names are unique, and arithmetic stays finite") {
+    data: json.parse("[1,2,3,4,5,6,7,8]") !! panic("data")
+    safe: JMESPathLimits.safe()
+    assert_eq(safe.max_work, 10000000)
+    assert_eq(safe.max_nodes, 1000000)
+    assert_eq(safe.max_bytes, 16777216)
+    // A tighter work cap stops a sort the default admits.
+    tight: JMESPathLimits{max_expression_bytes: 64, max_nesting: 4, max_nodes: 1000, max_bytes: 1000, max_work: 20}
+    if search("sort(@)", data) == .Err(_) { panic("default limits admit the sort") }
+    if search("sort(@)", data, limits: tight) == {
+        .Err(e) -> {
+            assert_eq(e.kind, JMESPathErrorKind.ResourceLimit)
+            assert(e.reason.contains("work limit"))
+        }
+        .Ok(_) -> panic("tight work limit must stop the sort")
+    }
+    // The text byte cap counts copied strings.
+    if search("join('', [@, @, @])", Dyn.Text("x".repeat(400)), limits: tight) == {
+        .Err(e) -> assert_eq(e.kind, JMESPathErrorKind.ResourceLimit)
+        .Ok(_) -> panic("tight byte limit must stop the join")
+    }
+    // Compile caps: expression bytes and nesting.
+    if compile("a".repeat(65), limits: tight) == .Err(e) { assert_eq(e.kind, JMESPathErrorKind.ResourceLimit) } else { panic("long expression must fail") }
+    if compile("((((((a))))))", limits: tight) == .Err(e) { assert_eq(e.kind, JMESPathErrorKind.ResourceLimit) } else { panic("deep nesting must fail") }
+    // A long left-associative chain deepens the tree without nesting the source.
+    ^chain: [String]{}
+    loop _ in 0..<1100 { chain.push("a") }
+    if compile(chain.join(".")) == .Err(e) { assert_eq(e.kind, JMESPathErrorKind.ResourceLimit) } else { panic("over-deep tree must fail") }
+
+    // An input object that repeats a name is refused, never resolved to one value.
+    dup: Dyn.Object([{key: "a", value: Dyn.Int(1)}, {key: "a", value: Dyn.Int(2)}])
+    holder: Dyn.Object([{key: "o", value: dup}])
+    loop expression in ["a", "*", "keys(@)", "values(@)", "length(@)", "merge(@)", "@ == @", "contains([@], o)"] {
+        input: if expression == "contains([@], o)" { holder.copy() } else { dup.copy() }
+        if search(expression, input) == {
+            .Err(e) -> {
+                assert_eq(e.kind, JMESPathErrorKind.InvalidValue)
+                assert(e.reason.contains("repeats the name `a`"))
+            }
+            .Ok(_) -> panic("`{expression}` must refuse a repeated name")
+        }
+    }
+    // Indexing past such an object, without reading its names, is fine.
+    assert_eq(json.to_string(search("[1]", Dyn.Array([dup, Dyn.Int(7)])) !! panic("index")) !! panic("render"), "7")
+
+    // A nonfinite arithmetic result is an error, not an infinity.
+    big: json.parse("[1e308,1e308]") !! panic("big")
+    if search("sum(@)", big) == {
+        .Err(e) -> {
+            assert_eq(e.kind, JMESPathErrorKind.InvalidValue)
+            assert(e.reason.contains("finite"))
+        }
+        .Ok(_) -> panic("overflowing sum must fail")
+    }
+}
+
+// The search error for `expression` on `data`; panics when the search succeeds.
+priv search_error: fn(expression: String, data: Dyn) -> JMESPathError {
+    if search(expression, data) == {
+        .Err(e) -> e
+        .Ok(_) -> panic("`{expression}` must fail")
+    }
+}
+
+#Test("JMESPath errors name the input value they failed on") {
+    doc: json.parse("{{\"items\":[{{\"v\":-1}},{{\"v\":2}},{{\"v\":\"x\"}}],\"m\":{{\"a/b\":{{\"v\":\"y\"}}}},\"xs\":[3,\"a\"],\"grid\":[[1],[2,\"z\"]]}}") !! panic("doc")
+    // A function argument read in place inside a projection.
+    bad_item: search_error("items[*].abs(v)", doc)
+    assert_eq(bad_item.kind, JMESPathErrorKind.InvalidType)
+    assert_eq(bad_item.path, "/items/2/v")
+    assert(bad_item.display().contains("data `/items/2/v`"))
+    // Object wildcard members are named by escaped key.
+    assert_eq(search_error("m.*.abs(v)", doc).path, "/m/a~1b/v")
+    // An element of an array a function reads.
+    assert_eq(search_error("sort(xs)", doc).path, "/xs/1")
+    assert_eq(search_error("sum(items[2].v | [@])", doc).path, "")
+    assert_eq(search_error("grid[].abs(@)", doc).path, "/grid/1/1")
+    // A value the search built has no input location: the path stops at the
+    // node the search stood on.
+    assert_eq(search_error("items | [0] | sort(`[1, \"a\"]`)", doc).path, "/items/0")
+    // A repeated name found deep inside a projection.
+    dup: Dyn.Object([{key: "a", value: Dyn.Int(1)}, {key: "a", value: Dyn.Int(2)}])
+    rows: Dyn.Object([{key: "rows", value: Dyn.Array([Dyn.Object([{key: "a", value: Dyn.Int(0)}]), dup])}])
+    repeated: search_error("rows[*].a", rows)
+    assert_eq(repeated.kind, JMESPathErrorKind.InvalidValue)
+    assert_eq(repeated.path, "/rows/1")
+    // Compile errors have no data path.
+    if compile("abs(") == .Err(e) { assert_eq(e.path, "") } else { panic("syntax error") }
+}
+
+#Test("JMESPath refuses numbers that have no finite value instead of rounding them") {
+    doc: json.parse("{{\"big\":[1,1e400],\"keep\":[1e400],\"text\":\"1e400\"}}") !! panic("doc")
+    // A literal is refused where it is written.
+    if compile("`1e400`") == .Err(e) {
+        assert_eq(e.kind, JMESPathErrorKind.InvalidValue)
+        assert_eq(e.offset, 0)
+    } else {
+        panic("an infinite literal must not compile")
+    }
+    if compile("a == `[1, 1e400]`") == .Err(e) {
+        assert_eq(e.kind, JMESPathErrorKind.InvalidValue)
+        assert(e.reason.contains("at `/1`"))
+    } else {
+        panic("an infinite literal element must not compile")
+    }
+    // Input lexemes are refused wherever they are read as numbers.
+    summed: search_error("sum(big)", doc)
+    assert_eq(summed.kind, JMESPathErrorKind.InvalidValue)
+    assert_eq(summed.path, "/big/1")
+    assert(summed.reason.contains("1e400"))
+    assert_eq(search_error("keep[0] > `1`", doc).path, "/keep/0")
+    assert_eq(search_error("big == big", doc).path, "/big/1")
+    assert_eq(search_error("contains(big, `1`)", doc).path, "/big/1")
+    assert_eq(search_error("to_number(keep[0])", doc).path, "/keep/0")
+    assert_eq(search_error("max(keep)", doc).path, "/keep/0")
+    // `to_number` refuses a JSON number text it cannot hold.
+    converted: search_error("to_number(text)", doc)
+    assert_eq(converted.kind, JMESPathErrorKind.InvalidValue)
+    assert_eq(converted.path, "/text")
+    // A lexeme passed along unread comes back exactly.
+    assert_eq(qjson("keep", "{{\"keep\":[1e400]}}"), "[1e400]")
+    // A caller-built infinite Float is refused in the result.
+    infinite: search_error("@", Dyn.Array([Dyn.Int(1), Dyn.Float(math.INFINITY)]))
+    assert_eq(infinite.kind, JMESPathErrorKind.InvalidValue)
+    assert(infinite.reason.contains("at `/1`"))
+}

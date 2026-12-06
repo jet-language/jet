@@ -21,13 +21,13 @@ Counter: struct {
             Ok(block)
         }
 
-        release: fn(^self, block: ^^mem.Block) Never! {
+        release: fn(^self, block: ^^mem.Block) {
             self.given += 1
             self.kept.push(block)
         }
 
-        resize: fn(^self, block: ^mem.Block, new_size: Int) -> Bool Never! {
-            if new_size <= 0 || new_size >= block.size() -> return false
+        resize: fn(^self, block: ^mem.Block, new_size: Int) -> Bool {
+            if new_size <= 0 || new_size >= block.size() { return false }
             self.kept.push(block.split(new_size))
             true
         }
@@ -35,16 +35,24 @@ Counter: struct {
 }
 
 run: fn() {
-    region: mem.Region.reserve(1 << 20) ?? panic("reserve")
+    region: mem.Region.reserve(1 << 20) !! panic("reserve")
     ^counter: Counter{region: region, kept: [mem.Block]{}, taken: 0, given: 0}
     ^count: 0
     #Context(allocator: counter) {
         ^squares: [Int]{}
-        loop i in 0..<100 -> squares.push(i * i)
+        loop i in 0..<100 { squares.push(i * i) }
         count = squares.len()
         print("{count} squares, the last {squares[count - 1]}")
     }
     print("served by the allocator: {counter.taken > 0}")
+    // Text built up from empty inside the block comes from `a` too.
+    lists_taken: counter.taken
+    #Context(allocator: counter) {
+        ^names: ""
+        loop i in 0..<20 { names += "name {i}, " }
+        print("{names.count_bytes()} bytes of names")
+    }
+    print("text served by the allocator: {counter.taken > lists_taken}")
     print("all given back: {counter.taken == counter.given}")
     #Unsafe("the counter's kept blocks were claimed from its region, which unmaps them all") {
         consume(counter)

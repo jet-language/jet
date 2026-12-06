@@ -1,0 +1,30 @@
+// A host lends restricted code an Authority narrowed to one folder. The
+// restricted code derives one opaque file scope from it and uses the familiar
+// file methods on it; every path is below the lent folder, and nothing above
+// it, beside it or behind a link is reachable.
+use fs: core.files
+
+index: fn(lent: Authority) {
+    files: fs.scope(lent)
+    text: files.read("today.txt") !! "refused"
+    print("read: {text}")
+    info: files.stat("today.txt") !! return
+    print("stat: file={info.is_file}")
+    link: files.stat("leak.txt") !! return
+    print("stat leak.txt: link={link.is_symlink}")
+    entries: files.list(".") !! return
+    print("list: {[loop entry in entries { entry.name }]}")
+    loop path in [String]{"leak.txt", "../readme.txt", "../../secret.txt", "/etc/hostname"} {
+        refused: files.read(path) == .Err(_)
+        print("{path}: refused={refused}")
+    }
+    refused_list: files.list("..") == .Err(_)
+    print("list ..: refused={refused_list}")
+}
+
+run: fn() {
+    host: Authority.from_rights(["FS.Read(\"docs\")", "Net.Read(\"Example.COM.\")"])
+    // Folder and host narrowing: each right is one the host holds.
+    _: host.with("Net.Read(\"example.com\")")
+    index(host.with("FS.Read(\"docs/notes\")"))
+}

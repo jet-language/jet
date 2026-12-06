@@ -1,0 +1,34 @@
+package: {
+    name: "pure_json_decode"
+    version: "0.1.0"
+    authority: { deny: [Time, IO] }
+}
+
+use {
+    encoding: core.encoding
+    json: core.encoding.json
+}
+
+decode_pure: fn(text: String) -[]> Dyn EncodingError! { json.decode(text)! }
+
+decode_bounded_pure: fn(text: String, limits: encoding.EncodingLimits) -[]> Dyn EncodingError! {
+    json.decode(text, limits: limits)!
+}
+
+run: fn() -[]> {
+    tree: decode_pure("{{\"a\":1.50,\"b\":\"42\",\"c\":true}}") !! panic("valid JSON failed")
+    rendered: json.to_string(tree) !! panic("render failed")
+    assert_eq(rendered, "{{\"a\":1.50,\"b\":\"42\",\"c\":true}}")
+    scalars: decode_pure("{{\"port\":\"8080\",\"enabled\":\"true\",\"x\":[\"false\",\"Infinity\",\"2\",2,true]}}") !! panic("scalar strings failed")
+    assert_eq(json.to_string(scalars) !! panic("render scalars"), "{{\"port\":\"8080\",\"enabled\":\"true\",\"x\":[\"false\",\"Infinity\",\"2\",2,true]}}")
+    if decode_pure("{{\"a\":1,\"a\":2}}") == {
+        .Ok(_) -> { panic("duplicate key accepted") }
+        .Err(error) -> assert(error.reason.contains("duplicate object key"))
+    }
+    ^tight: encoding.EncodingLimits.safe()
+    tight.max_total_bytes = Val(4)
+    if decode_bounded_pure("[1,2,3]", tight) == {
+        .Ok(_) -> { panic("oversized input accepted") }
+        .Err(error) -> assert_eq(error.kind, encoding.EncodingErrorKind.Limit)
+    }
+}

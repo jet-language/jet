@@ -1,0 +1,1165 @@
+package: {
+    name: "core.encoding.bson"
+    version: "0.0.1"
+    edition: "2026"
+    description: "BSON 1.1 documents as one strict profile over Dyn and Codable."
+    license: "MIT"
+    outputs: {
+        bson: .Library{ entry: bson }
+    }
+}
+
+// core.encoding.bson — BSON 1.1 documents, one strict profile.
+//
+// `parse` reads one BSON document into a `Dyn` Object, `decode<T>` reads it
+// into a `Codable` type, and `encode` writes a value's document. The profile:
+// - The input is exactly one document: its declared length is the input's
+//   length, so trailing bytes and short input are both errors. Every declared
+//   length (document, string, binary, scoped code) is checked against the
+//   bytes that remain before anything is kept, and every document and string
+//   ends with its NUL.
+// - int32 and int64 read as Int; the writer picks int32 when the value fits
+//   and int64 otherwise, and an Int beyond int64 is `Unsupported`. A typed
+//   target checks its own bounds (`U8`, `I32`, ...).
+// - double is Float, string is UTF-8 Text, an embedded document is an
+//   Object, an array is an Array whose keys must be `0`, `1`, ... in order,
+//   Bool is one byte 0 or 1, and null is Null.
+// - A UTC datetime is `Dyn.DateTime` at `+00:00` (a `ZonedDateTime` target);
+//   the writer needs a UTC offset and a whole millisecond.
+// - Binary subtype 0 is `Dyn.Bytes` (a `[U8]` target). Other wire values keep
+//   their identity only through this module's types: `Binary` (any subtype),
+//   `ObjectID`, `Timestamp`, `BSONRegex`, `JavaScript`, `JavaScriptScope<T>` and
+//   `Decimal128`. `decode<T>` and `encode` carry them; `parse` has no `Dyn`
+//   category for them and reports `Unsupported` instead of dropping them.
+// - JavaScript is inert text: nothing here evaluates it.
+// - MinKey, MaxKey, undefined, DBPointer and Symbol are deprecated or
+//   database-internal: each is bounds-checked, then `Unsupported`.
+// - A repeated key in one document is an error, as is a key or regex part
+//   holding a NUL, an unknown element type, a reserved binary subtype, a
+//   subtype payload of the wrong shape, and regex options that are not drawn
+//   from `ilmsux` in alphabetical order.
+// - `EncodingLimits` bounds the input (`max_total_bytes`), nesting
+//   (`max_depth`), every key, string and binary payload (`max_item_bytes`)
+//   and the output.
+
+use {
+    core.encoding.[Dyn, EncodingError, EncodingErrorKind, EncodingFormat, EncodingLimits]
+    time: core.time
+    math: core.math
+}
+
+// The key that opens a typed BSON value's carrier object: the one shape
+// `encode` turns back into its wire element. A document whose first key is
+// this one is rejected on both sides, so no ordinary document reads as one.
+priv CARRIER: "$bson"
+
+priv INT32_MIN: -2147483648
+priv INT32_MAX: 2147483647
+priv INT64_MIN: -9223372036854775808
+priv INT64_MAX: 9223372036854775807
+priv U32_MAX: 4294967295
+
+/// A BSON binary value: its subtype and payload. Subtype 0 is the generic
+/// payload a `[U8]` also writes; subtype 2 is the legacy form whose payload
+/// the wire repeats the length of; subtypes 3 and 4 (UUID) and 5 (MD5) hold
+/// 16 bytes; subtype 9 is a vector; 6 to 8 and 128 to 255 are kept as they
+/// are; 10 to 127 are reserved and rejected.
+#Equatable
+Binary: struct {
+    subtype: U8,
+    bytes: [U8],
+
+    impl Encode {
+        /// ```jet
+        /// "{Binary{subtype: U8{4}, bytes: [U8]{1, 2}}.encode():Debug}".contains("binary") // => true
+        /// ```
+        encode: fn(self) -> Dyn {
+            carrier("binary", [{key: String, value: Dyn}]{{key: "subtype", value: Dyn.Int(Int{self.subtype})}, {key: "bytes", value: Dyn.Bytes(self.bytes.copy())}})
+        }
+    }
+
+    /// A Binary reads a typed BSON binary value of any subtype, or plain
+    /// bytes as subtype 0.
+    impl Decode {
+        /// ```jet
+        /// (Dyn.Bytes([U8]{7}).decode<Binary>() !! Binary{subtype: U8{9}, bytes: [U8]{}}).subtype // => 0
+        /// Dyn.Text("x").decode<Binary>() == .Err(_) // => true
+        /// ```
+        decode: fn(tree: Dyn) -> Binary [FieldError]! {
+            if tree == .Bytes(bytes) { return Ok(Binary{subtype: U8{0}, bytes: bytes.copy()}) }
+            fields: carrier_of(tree, "binary", ["subtype", "bytes"]) ?? return Err(expected("a BSON Binary", tree))
+            subtype: carrier_int(fields[1].value, 0, 255) ?? return Err(expected("a BSON Binary subtype", fields[1].value))
+            bytes: carrier_bytes(fields[2].value) ?? return Err(expected("BSON Binary bytes", fields[2].value))
+            if binary_shape(subtype, bytes) == Val(reason) { return Err([FieldError{path: "", reason: reason}]) }
+            Ok(Binary{subtype: U8{subtype}, bytes: bytes})
+        }
+    }
+}
+
+/// A BSON ObjectID: exactly 12 bytes.
+#Equatable
+ObjectID: struct {
+    bytes: [U8],
+
+    impl Encode {
+        /// ```jet
+        /// "{ObjectID{bytes: [U8]{}}.encode():Debug}".contains("object_id") // => true
+        /// ```
+        encode: fn(self) -> Dyn {
+            carrier("object_id", [{key: String, value: Dyn}]{{key: "bytes", value: Dyn.Bytes(self.bytes.copy())}})
+        }
+    }
+
+    impl Decode {
+        /// ```jet
+        /// Dyn.Bytes([U8]{1}).decode<ObjectID>() == .Err(_) // => true
+        /// ```
+        decode: fn(tree: Dyn) -> ObjectID [FieldError]! {
+            fields: carrier_of(tree, "object_id", ["bytes"]) ?? return Err(expected("a BSON ObjectID", tree))
+            bytes: carrier_bytes(fields[1].value) ?? return Err(expected("BSON ObjectID bytes", fields[1].value))
+            if bytes.len() != 12 { return Err([FieldError{path: "", reason: "a BSON ObjectID is 12 bytes, not {bytes.len()}"}]) }
+            Ok(ObjectID{bytes: bytes})
+        }
+    }
+}
+
+/// A BSON timestamp: the replication clock's seconds and increment.
+#Equatable
+Timestamp: struct {
+    seconds: U32,
+    increment: U32,
+
+    impl Encode {
+        /// ```jet
+        /// "{Timestamp{seconds: U32{1}, increment: U32{2}}.encode():Debug}".contains("timestamp") // => true
+        /// ```
+        encode: fn(self) -> Dyn {
+            carrier("timestamp", [{key: String, value: Dyn}]{{key: "seconds", value: Dyn.Int(Int{self.seconds})}, {key: "increment", value: Dyn.Int(Int{self.increment})}})
+        }
+    }
+
+    impl Decode {
+        /// ```jet
+        /// Dyn.Int(1).decode<Timestamp>() == .Err(_) // => true
+        /// ```
+        decode: fn(tree: Dyn) -> Timestamp [FieldError]! {
+            fields: carrier_of(tree, "timestamp", ["seconds", "increment"]) ?? return Err(expected("a BSON Timestamp", tree))
+            seconds: carrier_int(fields[1].value, 0, U32_MAX) ?? return Err(expected("BSON Timestamp seconds", fields[1].value))
+            increment: carrier_int(fields[2].value, 0, U32_MAX) ?? return Err(expected("a BSON Timestamp increment", fields[2].value))
+            Ok(Timestamp{seconds: U32{seconds}, increment: U32{increment}})
+        }
+    }
+}
+
+/// A BSON regular expression: its pattern and its options, drawn from
+/// `ilmsux` in alphabetical order. Neither holds a NUL; nothing here runs it.
+/// (`core.regex` owns the bare name `Regex`.)
+#Equatable
+BSONRegex: struct {
+    pattern: String,
+    options: String,
+
+    impl Encode {
+        /// ```jet
+        /// "{BSONRegex{pattern: "^a", options: "i"}.encode():Debug}".contains("regex") // => true
+        /// ```
+        encode: fn(self) -> Dyn {
+            carrier("regex", [{key: String, value: Dyn}]{{key: "pattern", value: Dyn.Text(self.pattern.copy())}, {key: "options", value: Dyn.Text(self.options.copy())}})
+        }
+    }
+
+    impl Decode {
+        /// ```jet
+        /// Dyn.Text("^a").decode<BSONRegex>() == .Err(_) // => true
+        /// ```
+        decode: fn(tree: Dyn) -> BSONRegex [FieldError]! {
+            fields: carrier_of(tree, "regex", ["pattern", "options"]) ?? return Err(expected("a BSONRegex", tree))
+            pattern: carrier_text(fields[1].value) ?? return Err(expected("a BSONRegex pattern", fields[1].value))
+            options: carrier_text(fields[2].value) ?? return Err(expected("BSONRegex options", fields[2].value))
+            if regex_problem(pattern, options) == Val(reason) { return Err([FieldError{path: "", reason: reason}]) }
+            Ok(BSONRegex{pattern: pattern, options: options})
+        }
+    }
+}
+
+/// BSON JavaScript code: inert source text, never evaluated.
+#Equatable
+JavaScript: struct {
+    source: String,
+
+    impl Encode {
+        /// ```jet
+        /// "{JavaScript{source: "f()"}.encode():Debug}".contains("javascript") // => true
+        /// ```
+        encode: fn(self) -> Dyn {
+            carrier("javascript", [{key: String, value: Dyn}]{{key: "source", value: Dyn.Text(self.source.copy())}})
+        }
+    }
+
+    impl Decode {
+        /// ```jet
+        /// Dyn.Text("f()").decode<JavaScript>() == .Err(_) // => true
+        /// ```
+        decode: fn(tree: Dyn) -> JavaScript [FieldError]! {
+            fields: carrier_of(tree, "javascript", ["source"]) ?? return Err(expected("BSON JavaScript", tree))
+            source: carrier_text(fields[1].value) ?? return Err(expected("BSON JavaScript source", fields[1].value))
+            Ok(JavaScript{source: source})
+        }
+    }
+}
+
+/// BSON JavaScript code with a scope document: inert source text, never
+/// evaluated, and the scope as a `T` record or map.
+JavaScriptScope: struct<T: [Encode, Decode]> {
+    source: String,
+    scope: T,
+
+    impl Encode {
+        encode: fn(self) -> Dyn {
+            carrier("javascript_scope", [{key: String, value: Dyn}]{{key: "source", value: Dyn.Text(self.source.copy())}, {key: "scope", value: self.scope.encode()}})
+        }
+    }
+
+    impl Decode {
+        decode: fn(tree: Dyn) -> JavaScriptScope<T> [FieldError]! {
+            fields: carrier_of(tree, "javascript_scope", ["source", "scope"]) ?? return Err(expected("scoped BSON JavaScript", tree))
+            source: carrier_text(fields[1].value) ?? return Err(expected("scoped BSON JavaScript source", fields[1].value))
+            scope: fields[2].value.decode<T>() !! return Err(err)
+            Ok(JavaScriptScope<T>{source: source, scope: scope})
+        }
+    }
+}
+
+/// A BSON decimal128: the exact 16-byte IEEE 754-2008 payload, little-endian
+/// as on the wire.
+#Equatable
+Decimal128: struct {
+    bytes: [U8],
+
+    impl Encode {
+        /// ```jet
+        /// "{Decimal128{bytes: [U8]{}}.encode():Debug}".contains("decimal128") // => true
+        /// ```
+        encode: fn(self) -> Dyn {
+            carrier("decimal128", [{key: String, value: Dyn}]{{key: "bytes", value: Dyn.Bytes(self.bytes.copy())}})
+        }
+    }
+
+    impl Decode {
+        /// ```jet
+        /// Dyn.Bytes([U8]{1}).decode<Decimal128>() == .Err(_) // => true
+        /// ```
+        decode: fn(tree: Dyn) -> Decimal128 [FieldError]! {
+            fields: carrier_of(tree, "decimal128", ["bytes"]) ?? return Err(expected("a BSON Decimal128", tree))
+            bytes: carrier_bytes(fields[1].value) ?? return Err(expected("BSON Decimal128 bytes", fields[1].value))
+            if bytes.len() != 16 { return Err([FieldError{path: "", reason: "a BSON Decimal128 is 16 bytes, not {bytes.len()}"}]) }
+            Ok(Decimal128{bytes: bytes})
+        }
+    }
+}
+
+/// One BSON document as a `Dyn` Object.
+///
+/// ```jet
+/// tree: parse([U8]{16, 0, 0, 0, 16, 99, 111, 117, 110, 116, 0, 2, 0, 0, 0, 0}) !! panic("{err}")
+/// tree == Dyn.Object([{key: String, value: Dyn}]{{key: "count", value: Dyn.Int(2)}}) // => true
+/// parse([U8]{5, 0, 0, 0, 0, 0}) == .Err(_) // => true
+/// ```
+parse: fn(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}) -> Dyn EncodingError! {
+    read_root(bytes, false, limits)!
+}
+
+/// One BSON document as a `T`, with this module's types keeping ObjectID,
+/// Binary, Timestamp, BSONRegex, JavaScript and Decimal128 values.
+///
+/// ```jet
+/// counts: decode<[String: Int]>([U8]{16, 0, 0, 0, 16, 99, 111, 117, 110, 116, 0, 2, 0, 0, 0, 0}) !! panic("decode")
+/// counts["count"] // => 2
+/// ```
+decode: fn<T: Decode>(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}) -> T [FieldError]! {
+    tree: read_root(bytes, true, limits) !! return Err([FieldError]{FieldError{path: err.path, reason: "{err.kind:Debug}: {err.reason}"}})
+    value: tree.decode<T>() !! return Err(err)
+    Ok(value)
+}
+
+/// The BSON document of `value`, which must encode as an Object.
+///
+/// ```jet
+/// (encode(["count": 2]) !! [U8]{}) == [U8]{16, 0, 0, 0, 16, 99, 111, 117, 110, 116, 0, 2, 0, 0, 0, 0} // => true
+/// encode(3) == .Err(_) // => true
+/// ```
+encode: fn<T: Encode>(value: T, limits: EncodingLimits{EncodingLimits.safe()}) -> [U8] EncodingError! {
+    tree: value.encode()
+    if !is_document(tree) {
+        return Err(bson_error(.Unsupported, 0, "$", "a BSON root is a document, not {category(tree)}"))
+    }
+    ^writer: BSONWriter{out: [U8]{}, limits: limits.copy()}
+    writer.document(tree, "$", 1) !! return Err(err)
+    Ok(writer.out)
+}
+
+priv bson_error: fn(kind: EncodingErrorKind, offset: Int, path: String, reason: String) -> EncodingError {
+    EncodingError{format: .BSON, kind: kind, byte_offset: offset, line: None, column: None, path: path.copy(), reason: reason.copy(), cause: None}
+}
+
+priv expected: fn(what: String, tree: Dyn) -> [FieldError] {
+    [FieldError{path: "", reason: "expected {what}, found {category(tree)}"}]
+}
+
+priv category: fn(tree: Dyn) -> String {
+    if tree == {
+        .Null -> "null"
+        .Bool(_) -> "a Bool"
+        .Int(_) -> "an Int"
+        .Float(_) -> "a Float"
+        .Number(_) -> "a Number"
+        .Text(_) -> "Text"
+        .Bytes(_) -> "Bytes"
+        .DateTime(_) -> "a DateTime"
+        .Array(_) -> "an Array"
+        .Object(_) -> if carrier_kind(tree) == Val(kind) { "a BSON {kind}" } else { "an Object" }
+    }
+}
+
+// A typed value's carrier: the CARRIER key naming `kind`, then `fields`.
+priv carrier: fn(kind: String, fields: [{key: String, value: Dyn}]) -> Dyn {
+    ^entries: [{key: String, value: Dyn}]{{key: CARRIER, value: Dyn.Text(kind.copy())}}
+    loop field in fields { entries.push({key: field.key.copy(), value: field.value.copy()}) }
+    Dyn.Object(entries)
+}
+
+// Whether `tree` is an Object that is not a typed value's carrier.
+priv is_document: fn(tree: Dyn) -> Bool {
+    if tree == .Object(_) { return carrier_kind(tree) == None }
+    false
+}
+
+// The kind a carrier names, if `tree` opens with the CARRIER key.
+priv carrier_kind: fn(tree: Dyn) -> String? {
+    if tree == .Object(entries) {
+        if entries.len() > 0 && entries[0].key == CARRIER {
+            if entries[0].value == .Text(kind) { return Val(kind.copy()) }
+            return Val("carrier")
+        }
+    }
+    None
+}
+
+// The entries of a `kind` carrier whose remaining keys are exactly `names`.
+priv carrier_of: fn(tree: Dyn, kind: String, names: [String]) -> [{key: String, value: Dyn}]? {
+    if carrier_kind(tree) != Val(kind) { return None }
+    if tree == .Object(entries) {
+        if entries.len() != names.len() + 1 { return None }
+        loop i in 0..<names.len() {
+            if entries[i + 1].key != names[i] { return None }
+        }
+        return Val(entries.copy())
+    }
+    None
+}
+
+priv carrier_int: fn(value: Dyn, low: Int, high: Int) -> Int? {
+    if value == .Int(n) {
+        if n >= low && n <= high { return Val(n) }
+    }
+    None
+}
+
+priv carrier_text: fn(value: Dyn) -> String? {
+    if value == .Text(text) { return Val(text.copy()) }
+    None
+}
+
+priv carrier_bytes: fn(value: Dyn) -> [U8]? {
+    if value == .Bytes(bytes) { return Val(bytes.copy()) }
+    None
+}
+
+// Why `bytes` is not a valid payload of binary `subtype`, if it is not.
+priv binary_shape: fn(subtype: Int, bytes: [U8]) -> String? {
+    if subtype >= 10 && subtype <= 127 { return Val("binary subtype {subtype} is reserved") }
+    if (subtype == 3 || subtype == 4 || subtype == 5) && bytes.len() != 16 {
+        return Val("binary subtype {subtype} holds 16 bytes, not {bytes.len()}")
+    }
+    if subtype == 9 {
+        if bytes.len() < 2 { return Val("a binary vector needs its dtype and padding bytes") }
+        dtype: Int{bytes[0]}
+        padding: Int{bytes[1]}
+        if dtype == 3 || dtype == 39 {
+            if padding != 0 { return Val("a binary vector of dtype {dtype} has padding 0, not {padding}") }
+            if dtype == 39 && (bytes.len() - 2) % 4 != 0 { return Val("a float32 binary vector holds whole 4-byte elements") }
+        } else if dtype == 16 {
+            if padding > 7 { return Val("a packed-bit binary vector pads 0 to 7 bits, not {padding}") }
+            if bytes.len() == 2 && padding != 0 { return Val("an empty packed-bit binary vector has padding 0") }
+            if bytes.len() > 2 && (Int{bytes[bytes.len() - 1]}) & ((1 << padding) - 1) != 0 {
+                return Val("a packed-bit binary vector's padding bits are 0")
+            }
+        } else {
+            return Val("binary vector dtype {dtype} is not int8 (3), float32 (39) or packed bit (16)")
+        }
+    }
+    None
+}
+
+// Why a regex with this pattern and these options cannot be BSON, if not.
+priv regex_problem: fn(pattern: String, options: String) -> String? {
+    loop b in pattern.bytes() {
+        if b == (U8{0}) { return Val("a BSON regex pattern holds no NUL") }
+    }
+    ^previous: 0
+    loop b in options.bytes() {
+        flag: Int{b}
+        if flag != 105 && flag != 108 && flag != 109 && flag != 115 && flag != 117 && flag != 120 {
+            return Val("BSON regex options are drawn from ilmsux, not {options}")
+        }
+        if flag <= previous { return Val("BSON regex options are in alphabetical order without repeats, not {options}") }
+        previous = flag
+    }
+    None
+}
+
+priv slice: fn(bytes: [U8], start: Int, end: Int) -> [U8] {
+    ^out: [U8]{}
+    loop i in start..<end { out.push(bytes[i]) }
+    out
+}
+
+// The one reader behind `parse` (`typed` false) and `decode` (`typed` true).
+priv read_root: fn(bytes: [U8], typed: Bool, limits: EncodingLimits) -> Dyn EncodingError! {
+    if limits.max_total_bytes == Val(total) && bytes.len() > total {
+        return Err(bson_error(.Limit, total, "$", "max_total_bytes {total} exceeded by {bytes.len()} input bytes"))
+    }
+    if bytes.len() < 4 {
+        return Err(bson_error(.Truncated, bytes.len(), "$", "a BSON document starts with its 4-byte length"))
+    }
+    ^reader: BSONReader{bytes: bytes.copy(), at: 0, typed: typed, limits: limits.copy()}
+    declared: reader.peek_i32()
+    if declared >= 5 && declared < reader.bytes.len() {
+        return Err(bson_error(.Syntax, declared, "$", "trailing bytes after the {declared}-byte document"))
+    }
+    tree: reader.document(reader.bytes.len(), "$", 1, false) !! return Err(err)
+    Ok(tree)
+}
+
+priv BSONReader: struct {
+    bytes: [U8],
+    at: Int,
+    // Whether module types carry values `Dyn` has no category for.
+    typed: Bool,
+    limits: EncodingLimits,
+
+    fail: fn(self, kind: EncodingErrorKind, path: String, reason: String) -> EncodingError {
+        bson_error(kind, self.at, path, reason)
+    }
+
+    // `count` more bytes before `end`, the enclosing value's bound.
+    need: fn(self, count: Int, end: Int, path: String) EncodingError! {
+        if count > end - self.at {
+            return Err(self.fail(.Truncated, path, "the value needs {count} bytes but its document has {end - self.at} left"))
+        }
+    }
+
+    // `count` payload bytes within `max_item_bytes`.
+    item: fn(self, count: Int, path: String) EncodingError! {
+        if count > self.limits.max_item_bytes {
+            return Err(self.fail(.Limit, path, "max_item_bytes {self.limits.max_item_bytes} exceeded by a {count}-byte value"))
+        }
+    }
+
+    byte: fn(^self) -> Int {
+        value: Int{self.bytes[self.at]}
+        self.at += 1
+        value
+    }
+
+    peek_i32: fn(self) -> Int {
+        raw: (Int{self.bytes[self.at]}) | ((Int{self.bytes[self.at + 1]}) << 8) | ((Int{self.bytes[self.at + 2]}) << 16) | ((Int{self.bytes[self.at + 3]}) << 24)
+        if raw > INT32_MAX { raw - 4294967296 } else { raw }
+    }
+
+    i32: fn(^self) -> Int {
+        value: self.peek_i32()
+        self.at += 4
+        value
+    }
+
+    u64: fn(^self) -> Int {
+        ^value: 0
+        loop i in 0..<8 { value = value | ((Int{self.bytes[self.at + i]}) << (8 * i)) }
+        self.at += 8
+        value
+    }
+
+    i64: fn(^self) -> Int {
+        raw: self.u64()
+        if raw > INT64_MAX { raw - 18446744073709551616 } else { raw }
+    }
+
+    take: fn(^self, count: Int) -> [U8] {
+        out: slice(self.bytes, self.at, self.at + count)
+        self.at += count
+        out
+    }
+
+    utf8: fn(self, raw: [U8], start: Int, path: String, what: String) -> String EncodingError! {
+        text: String.from_bytes(raw) !! return Err(bson_error(.Syntax, start, path, "{what} is not valid UTF-8"))
+        Ok(text)
+    }
+
+    // A NUL-terminated key or regex part ending before `end`.
+    cstring: fn(^self, end: Int, path: String, what: String) -> String EncodingError! {
+        start: self.at
+        ^stop: start
+        loop stop < end && self.bytes[stop] != (U8{0}) { stop += 1 }
+        if stop >= end {
+            return Err(self.fail(.Truncated, path, "{what} has no NUL terminator before its document ends"))
+        }
+        self.item(stop - start, path) !! return Err(err)
+        raw: self.take(stop - start)
+        self.at += 1
+        text: self.utf8(raw, start, path, what) !! return Err(err)
+        Ok(text)
+    }
+
+    // A length-prefixed string ending before `end`.
+    string: fn(^self, end: Int, path: String) -> String EncodingError! {
+        self.need(4, end, path) !! return Err(err)
+        size: self.i32()
+        if size < 1 {
+            return Err(bson_error(.Syntax, self.at - 4, path, "a string length is at least 1 (its NUL), not {size}"))
+        }
+        self.need(size, end, path) !! return Err(err)
+        self.item(size - 1, path) !! return Err(err)
+        start: self.at
+        raw: self.take(size - 1)
+        if self.byte() != 0 {
+            return Err(bson_error(.Syntax, self.at - 1, path, "a string does not end with its NUL"))
+        }
+        text: self.utf8(raw, start, path, "a string") !! return Err(err)
+        Ok(text)
+    }
+
+    // A document or array at `at` ending at or before `end`.
+    document: fn(^self, end: Int, path: String, depth: Int, array: Bool) -> Dyn EncodingError! {
+        if depth > self.limits.max_depth {
+            return Err(self.fail(.Limit, path, "max_depth {self.limits.max_depth} exceeded"))
+        }
+        start: self.at
+        self.need(4, end, path) !! return Err(err)
+        size: self.i32()
+        if size < 5 {
+            return Err(bson_error(.Syntax, start, path, "a document length is at least 5, not {size}"))
+        }
+        if size > end - start {
+            return Err(bson_error(.Truncated, start, path, "the document declares {size} bytes but {end - start} remain"))
+        }
+        close: start + size - 1
+        if self.bytes[close] != (U8{0}) {
+            return Err(bson_error(.Syntax, close, path, "the document does not end with its NUL"))
+        }
+        ^entries: [{key: String, value: Dyn}]{}
+        ^items: [Dyn]{}
+        ^seen: [String: Bool]{}
+        loop self.at < close {
+            element_at: self.at
+            kind: self.byte()
+            key: self.cstring(close, path, "a key") !! return Err(err)
+            if array {
+                if key != "{items.len()}" {
+                    return Err(bson_error(.Syntax, element_at, path, "array key {key} is not index {items.len()}"))
+                }
+                value: self.element(kind, element_at, close, "{path}[{items.len()}]", depth) !! return Err(err)
+                items.push(value)
+            } else {
+                child: "{path}.{key}"
+                if seen.get(key) != None {
+                    return Err(bson_error(.Syntax, element_at, child, "the key {key} is repeated in one document"))
+                }
+                if entries.len() == 0 && key == CARRIER {
+                    return Err(bson_error(.Unsupported, element_at, child, "the first key {CARRIER} is reserved for typed BSON values"))
+                }
+                value: self.element(kind, element_at, close, child, depth) !! return Err(err)
+                seen[key.copy()] = true
+                entries.push({key: key, value: value})
+            }
+        }
+        self.at = close + 1
+        if array { Ok(Dyn.Array(items)) } else { Ok(Dyn.Object(entries)) }
+    }
+
+    // The value of a `kind` element, after its key, ending before `end`.
+    element: fn(^self, kind: Int, element_at: Int, end: Int, path: String, depth: Int) -> Dyn EncodingError! {
+        if kind == 1 {
+            self.need(8, end, path) !! return Err(err)
+            return Ok(Dyn.Float(math.from_bits(self.i64())))
+        }
+        if kind == 2 {
+            text: self.string(end, path) !! return Err(err)
+            return Ok(Dyn.Text(text))
+        }
+        if kind == 3 || kind == 4 {
+            tree: self.document(end, path, depth + 1, kind == 4) !! return Err(err)
+            return Ok(tree)
+        }
+        if kind == 5 {
+            self.need(5, end, path) !! return Err(err)
+            size: self.i32()
+            subtype: self.byte()
+            if size < 0 {
+                return Err(bson_error(.Syntax, element_at, path, "a binary length is not negative, {size}"))
+            }
+            self.need(size, end, path) !! return Err(err)
+            self.item(size, path) !! return Err(err)
+            ^payload: self.take(size)
+            if subtype == 2 {
+                if payload.len() < 4 {
+                    return Err(bson_error(.Syntax, element_at, path, "a subtype 2 binary repeats its 4-byte length"))
+                }
+                inner: (Int{payload[0]}) | ((Int{payload[1]}) << 8) | ((Int{payload[2]}) << 16) | ((Int{payload[3]}) << 24)
+                if inner != payload.len() - 4 {
+                    return Err(bson_error(.Syntax, element_at, path, "a subtype 2 binary repeats length {payload.len() - 4}, not {inner}"))
+                }
+                payload = slice(payload, 4, payload.len())
+            }
+            if binary_shape(subtype, payload) == Val(reason) {
+                return Err(bson_error(if subtype >= 10 && subtype <= 127 { .Unsupported } else { .Syntax }, element_at, path, reason))
+            }
+            if subtype == 0 { return Ok(Dyn.Bytes(payload)) }
+            if !self.typed {
+                return Err(self.untyped(element_at, path, "a subtype {subtype} binary", "Binary"))
+            }
+            return Ok(Binary{subtype: U8{subtype}, bytes: payload}.encode())
+        }
+        if kind == 6 {
+            return Err(bson_error(.Unsupported, element_at, path, "undefined is deprecated BSON with no Jet value"))
+        }
+        if kind == 7 {
+            self.need(12, end, path) !! return Err(err)
+            bytes: self.take(12)
+            if !self.typed { return Err(self.untyped(element_at, path, "an ObjectID", "ObjectID")) }
+            return Ok(ObjectID{bytes: bytes}.encode())
+        }
+        if kind == 8 {
+            self.need(1, end, path) !! return Err(err)
+            flag: self.byte()
+            if flag > 1 {
+                return Err(bson_error(.Syntax, self.at - 1, path, "a boolean byte is 0 or 1, not {flag}"))
+            }
+            return Ok(Dyn.Bool(flag == 1))
+        }
+        if kind == 9 {
+            self.need(8, end, path) !! return Err(err)
+            ms: self.i64()
+            instant: time.from_unix_ms(ms)
+            if instant.to_unix_ms() != ms {
+                return Err(bson_error(.Unsupported, element_at, path, "the datetime {ms} ms is outside the Jet DateTime range"))
+            }
+            return Ok(Dyn.DateTime(time.zoned(instant, time.utc())))
+        }
+        if kind == 10 { return Ok(Dyn.Null) }
+        if kind == 11 {
+            pattern: self.cstring(end, path, "a regex pattern") !! return Err(err)
+            options: self.cstring(end, path, "regex options") !! return Err(err)
+            if regex_problem(pattern, options) == Val(reason) {
+                return Err(bson_error(.Syntax, element_at, path, reason))
+            }
+            if !self.typed { return Err(self.untyped(element_at, path, "a regex", "BSONRegex")) }
+            return Ok(BSONRegex{pattern: pattern, options: options}.encode())
+        }
+        if kind == 12 {
+            self.string(end, path) !! return Err(err)
+            self.need(12, end, path) !! return Err(err)
+            self.at += 12
+            return Err(bson_error(.Unsupported, element_at, path, "DBPointer is deprecated BSON with no Jet value"))
+        }
+        if kind == 13 {
+            source: self.string(end, path) !! return Err(err)
+            if !self.typed { return Err(self.untyped(element_at, path, "JavaScript code", "JavaScript")) }
+            return Ok(JavaScript{source: source}.encode())
+        }
+        if kind == 14 {
+            self.string(end, path) !! return Err(err)
+            return Err(bson_error(.Unsupported, element_at, path, "Symbol is deprecated BSON with no Jet value"))
+        }
+        if kind == 15 {
+            start: self.at
+            self.need(4, end, path) !! return Err(err)
+            total: self.i32()
+            if total < 14 {
+                return Err(bson_error(.Syntax, start, path, "scoped code is at least 14 bytes, not {total}"))
+            }
+            self.need(total - 4, end, path) !! return Err(err)
+            stop: start + total
+            source: self.string(stop, path) !! return Err(err)
+            scope: self.document(stop, "{path}.scope", depth + 1, false) !! return Err(err)
+            if self.at != stop {
+                return Err(bson_error(.Syntax, start, path, "scoped code declares {total} bytes but holds {self.at - start}"))
+            }
+            if !self.typed { return Err(self.untyped(element_at, path, "scoped JavaScript code", "JavaScriptScope")) }
+            return Ok(carrier("javascript_scope", [{key: String, value: Dyn}]{{key: "source", value: Dyn.Text(source)}, {key: "scope", value: scope}}))
+        }
+        if kind == 16 {
+            self.need(4, end, path) !! return Err(err)
+            return Ok(Dyn.Int(self.i32()))
+        }
+        if kind == 17 {
+            self.need(8, end, path) !! return Err(err)
+            raw: self.u64()
+            if !self.typed { return Err(self.untyped(element_at, path, "a timestamp", "Timestamp")) }
+            return Ok(Timestamp{seconds: U32{raw >> 32}, increment: U32{raw & U32_MAX}}.encode())
+        }
+        if kind == 18 {
+            self.need(8, end, path) !! return Err(err)
+            return Ok(Dyn.Int(self.i64()))
+        }
+        if kind == 19 {
+            self.need(16, end, path) !! return Err(err)
+            bytes: self.take(16)
+            if !self.typed { return Err(self.untyped(element_at, path, "a decimal128", "Decimal128")) }
+            return Ok(Decimal128{bytes: bytes}.encode())
+        }
+        if kind == 255 || kind == 127 {
+            return Err(bson_error(.Unsupported, element_at, path, "{if kind == 255 { "MinKey" } else { "MaxKey" }} is a database sort sentinel with no Jet value"))
+        }
+        Err(bson_error(.Syntax, element_at, path, "unknown BSON element type {kind}"))
+    }
+
+    untyped: fn(self, at: Int, path: String, what: String, name: String) -> EncodingError {
+        bson_error(.Unsupported, at, path, "{what} has no Dyn category; decode it into bson.{name}")
+    }
+}
+
+priv BSONWriter: struct {
+    out: [U8],
+    limits: EncodingLimits,
+
+    fail: fn(self, kind: EncodingErrorKind, path: String, reason: String) -> EncodingError {
+        bson_error(kind, self.out.len(), path, reason)
+    }
+
+    le: fn(^self, value: Int, width: Int) {
+        raw: if value < 0 { value + (1 << (8 * width)) } else { value }
+        loop i in 0..<width { self.out.push(U8{(raw >> (8 * i)) & 255}) }
+    }
+
+    // Overwrites the 4-byte length at `start` with the bytes written since.
+    close: fn(^self, start: Int, path: String) EncodingError! {
+        size: self.out.len() - start
+        if size > INT32_MAX {
+            return Err(bson_error(.Limit, start, path, "a BSON document is at most {INT32_MAX} bytes, not {size}"))
+        }
+        if self.limits.max_total_bytes == Val(total) && self.out.len() > total {
+            return Err(bson_error(.Limit, start, path, "max_total_bytes {total} exceeded by the BSON output"))
+        }
+        loop i in 0..<4 { self.out[start + i] = U8{(size >> (8 * i)) & 255} }
+    }
+
+    cstring: fn(^self, text: String, path: String, what: String) EncodingError! {
+        loop b in text.bytes() {
+            if b == (U8{0}) { return Err(self.fail(.Unsupported, path, "{what} holds a NUL, which BSON cannot write")) }
+        }
+        loop b in text.bytes() { self.out.push(b) }
+        self.out.push(U8{0})
+    }
+
+    string: fn(^self, text: String) {
+        bytes: text.bytes()
+        self.le(bytes.len() + 1, 4)
+        loop b in bytes { self.out.push(b) }
+        self.out.push(U8{0})
+    }
+
+    // An Object (`tree`) or Array as a length-prefixed document.
+    document: fn(^self, tree: Dyn, path: String, depth: Int) EncodingError! {
+        if depth > self.limits.max_depth {
+            return Err(self.fail(.Limit, path, "max_depth {self.limits.max_depth} exceeded"))
+        }
+        start: self.out.len()
+        self.le(0, 4)
+        if tree == {
+            .Array(items) -> {
+                loop i in 0..<items.len() {
+                    self.element("{i}", items[i], "{path}[{i}]", depth) !! return Err(err)
+                }
+            }
+            .Object(entries) -> {
+                ^seen: [String: Bool]{}
+                loop entry in entries {
+                    child: "{path}.{entry.key}"
+                    if seen.get(entry.key) != None {
+                        return Err(self.fail(.Unsupported, child, "the key {entry.key} is repeated in one object"))
+                    }
+                    seen[entry.key.copy()] = true
+                    self.element(entry.key, entry.value, child, depth) !! return Err(err)
+                }
+            }
+            .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> {
+                return Err(self.fail(.Unsupported, path, "a BSON document is an Object or Array, not {category(tree)}"))
+            }
+        }
+        self.out.push(U8{0})
+        self.close(start, path) !! return Err(err)
+    }
+
+    // One element: its type byte, its key and its value.
+    element: fn(^self, key: String, value: Dyn, path: String, depth: Int) EncodingError! {
+        type_at: self.out.len()
+        self.out.push(U8{0})
+        self.cstring(key, path, "the key") !! return Err(err)
+        kind: if value == {
+            .Null -> 10
+            .Bool(flag) -> {
+                self.out.push(U8{if flag { 1 } else { 0 }})
+                8
+            }
+            .Int(n) -> {
+                if n >= INT32_MIN && n <= INT32_MAX {
+                    self.le(n, 4)
+                    16
+                } else if n >= INT64_MIN && n <= INT64_MAX {
+                    self.le(n, 8)
+                    18
+                } else {
+                    return Err(self.fail(.Unsupported, path, "the Int {n} is outside BSON int64"))
+                }
+            }
+            .Float(f) -> {
+                self.le(math.to_bits(f), 8)
+                1
+            }
+            .Number(text) -> return Err(self.fail(.Unsupported, path, "the Number {text} has no BSON category; write an Int, a Float or a bson.Decimal128"))
+            .Text(text) -> {
+                self.string(text)
+                2
+            }
+            .Bytes(bytes) -> {
+                self.binary(0, bytes)
+                5
+            }
+            .DateTime(at) -> {
+                if at.offset_seconds() != 0 {
+                    return Err(self.fail(.Unsupported, path, "a BSON datetime is UTC, not at offset {at.offset_seconds()} s"))
+                }
+                instant: at.to_datetime()
+                if instant.nanosecond() % 1000000 != 0 {
+                    return Err(self.fail(.Unsupported, path, "a BSON datetime is whole milliseconds"))
+                }
+                self.le(instant.to_unix_ms(), 8)
+                9
+            }
+            .Array(_) -> {
+                self.document(value, path, depth + 1) !! return Err(err)
+                4
+            }
+            .Object(_) -> {
+                if carrier_kind(value) == Val(name) {
+                    self.typed(name, value, path, depth) !! return Err(err)
+                } else {
+                    self.document(value, path, depth + 1) !! return Err(err)
+                    3
+                }
+            }
+        }
+        self.out[type_at] = U8{kind}
+    }
+
+    binary: fn(^self, subtype: Int, bytes: [U8]) {
+        if subtype == 2 {
+            self.le(bytes.len() + 4, 4)
+            self.out.push(U8{2})
+            self.le(bytes.len(), 4)
+        } else {
+            self.le(bytes.len(), 4)
+            self.out.push(U8{subtype})
+        }
+        loop b in bytes { self.out.push(b) }
+    }
+
+    // The value of a typed carrier `name`, answering its element type.
+    typed: fn(^self, name: String, value: Dyn, path: String, depth: Int) -> Int EncodingError! {
+        malformed: self.fail(.Unsupported, path, "a malformed {CARRIER} {name} value")
+        if name == "object_id" {
+            id: value.decode<ObjectID>() !! return Err(malformed)
+            loop b in id.bytes { self.out.push(b) }
+            return Ok(7)
+        }
+        if name == "binary" {
+            binary: value.decode<Binary>() !! return Err(self.fail(.Unsupported, path, "a malformed {CARRIER} binary value: {err[0].reason}"))
+            self.item(binary.bytes.len(), path) !! return Err(err)
+            self.binary(Int{binary.subtype}, binary.bytes)
+            return Ok(5)
+        }
+        if name == "timestamp" {
+            stamp: value.decode<Timestamp>() !! return Err(malformed)
+            self.le((Int{stamp.seconds} << 32) | Int{stamp.increment}, 8)
+            return Ok(17)
+        }
+        if name == "regex" {
+            regex: value.decode<BSONRegex>() !! return Err(self.fail(.Unsupported, path, "a malformed {CARRIER} regex value: {err[0].reason}"))
+            self.cstring(regex.pattern, path, "the regex pattern") !! return Err(err)
+            self.cstring(regex.options, path, "the regex options") !! return Err(err)
+            return Ok(11)
+        }
+        if name == "javascript" {
+            code: value.decode<JavaScript>() !! return Err(malformed)
+            self.string(code.source)
+            return Ok(13)
+        }
+        if name == "javascript_scope" {
+            fields: carrier_of(value, "javascript_scope", ["source", "scope"]) ?? return Err(malformed)
+            source: carrier_text(fields[1].value) ?? return Err(malformed)
+            if !is_document(fields[2].value) {
+                return Err(self.fail(.Unsupported, path, "a JavaScript scope is a document, not {category(fields[2].value)}"))
+            }
+            start: self.out.len()
+            self.le(0, 4)
+            self.string(source)
+            self.document(fields[2].value, "{path}.scope", depth + 1) !! return Err(err)
+            self.close(start, path) !! return Err(err)
+            return Ok(15)
+        }
+        if name == "decimal128" {
+            decimal: value.decode<Decimal128>() !! return Err(malformed)
+            loop b in decimal.bytes { self.out.push(b) }
+            return Ok(19)
+        }
+        Err(malformed)
+    }
+
+    item: fn(self, count: Int, path: String) EncodingError! {
+        if count > self.limits.max_item_bytes {
+            return Err(self.fail(.Limit, path, "max_item_bytes {self.limits.max_item_bytes} exceeded by a {count}-byte value"))
+        }
+    }
+}
+
+// Test helpers: a document around `body`, and the error reading `bytes`.
+priv bson_doc: fn(body: [U8]) -> [U8] {
+    size: body.len() + 5
+    ^out: [U8]{U8{size & 255}, U8{(size >> 8) & 255}, U8{(size >> 16) & 255}, U8{(size >> 24) & 255}}
+    loop b in body { out.push(b) }
+    out.push(U8{0})
+    out
+}
+
+priv bson_failure: fn(bytes: [U8], limits: EncodingLimits) -> EncodingError {
+    if read_root(bytes, true, limits) == {
+        .Ok(tree) -> panic("expected a BSON error, read {tree:Debug}")
+        .Err(failure) -> failure
+    }
+}
+
+#Codable
+priv BSONNative: struct {
+    id: ObjectID,
+    blob: Binary,
+    legacy: Binary,
+    uuid: Binary,
+    raw: [U8],
+    at: time.ZonedDateTime,
+    stamp: Timestamp,
+    pattern: BSONRegex,
+    code: JavaScript,
+    scoped: JavaScriptScope<[String: Int]>,
+    price: Decimal128,
+    small: Int,
+    big: Int,
+    ratio: Float,
+    flag: Bool,
+    missing: Int?,
+    list: [Int],
+}
+
+#Codable
+priv BSONCount: struct {
+    count: I32,
+}
+
+#Test("BSON keeps the count fixture and the 12 ObjectID bytes") {
+    count: [U8]{16, 0, 0, 0, 16, 99, 111, 117, 110, 116, 0, 2, 0, 0, 0, 0}
+    assert_eq((decode<BSONCount>(count) !! panic("count")).count, I32{2})
+    assert_eq(encode(BSONCount{count: I32{2}}) !! panic("{err}"), count)
+    native: [U8]{22, 0, 0, 0, 7, 95, 105, 100, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0}
+    ids: decode<[String: ObjectID]>(native) !! panic("ids")
+    assert_eq(ids["_id"].bytes, [U8]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
+    assert_eq(encode(ids) !! panic("{err}"), native)
+}
+
+#Test("BSON typed values round-trip with their wire types, subtypes and payloads") {
+    decimal_one: [U8]{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 48}
+    value: BSONNative{
+        id: ObjectID{bytes: [U8]{101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112}},
+        blob: Binary{subtype: U8{128}, bytes: [U8]{1, 2, 3}},
+        legacy: Binary{subtype: U8{2}, bytes: [U8]{9, 8}},
+        uuid: Binary{subtype: U8{4}, bytes: [U8]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}},
+        raw: [U8]{0, 255},
+        at: time.zoned(time.from_unix_ms(1710510330250), time.utc()),
+        stamp: Timestamp{seconds: U32{4294967295}, increment: U32{7}},
+        pattern: BSONRegex{pattern: "^a.*b$", options: "imx"},
+        code: JavaScript{source: "while (true) {{}}"},
+        scoped: JavaScriptScope<[String: Int]>{source: "x + 1", scope: ["x": 41]},
+        price: Decimal128{bytes: decimal_one.copy()},
+        small: -2147483648,
+        big: 9223372036854775807,
+        ratio: -0.5,
+        flag: true,
+        missing: None,
+        list: [Int]{3, 2147483648},
+    }
+    bytes: encode(value) !! panic("{err}")
+    back: decode<BSONNative>(bytes) !! panic("{err:Debug}")
+    assert_eq(back.id, value.id)
+    assert_eq(back.blob, value.blob)
+    assert_eq(back.legacy, value.legacy)
+    assert_eq(back.uuid, value.uuid)
+    assert_eq(back.raw, value.raw)
+    assert_eq(back.at.to_datetime().to_unix_ms(), 1710510330250)
+    assert_eq(back.stamp, value.stamp)
+    assert_eq(back.pattern, value.pattern)
+    assert_eq(back.code.source, "while (true) {{}}")
+    assert_eq(back.scoped.source, "x + 1")
+    assert_eq(back.scoped.scope["x"], 41)
+    assert_eq(back.price.bytes, decimal_one)
+    assert_eq(back.small, -2147483648)
+    assert_eq(back.big, 9223372036854775807)
+    assert_eq(back.ratio, -0.5)
+    assert(back.flag)
+    assert_eq(back.missing, None)
+    assert_eq(back.list, [Int]{3, 2147483648})
+    assert_eq(encode(back) !! panic("{err}"), bytes)
+    // Each typed value's exact wire element.
+    assert_eq(encode(["t": Timestamp{seconds: U32{1}, increment: U32{2}}]) !! panic("{err}"), bson_doc([U8]{17, 116, 0, 2, 0, 0, 0, 1, 0, 0, 0}))
+    assert_eq(encode(["r": BSONRegex{pattern: "a", options: "i"}]) !! panic("{err}"), bson_doc([U8]{11, 114, 0, 97, 0, 105, 0}))
+    assert_eq(encode(["j": JavaScriptScope<[String: Int]>{source: "f", scope: ["x": 1]}]) !! panic("{err}"), bson_doc([U8]{15, 106, 0, 22, 0, 0, 0, 2, 0, 0, 0, 102, 0, 12, 0, 0, 0, 16, 120, 0, 1, 0, 0, 0, 0}))
+    assert_eq(encode(["l": Binary{subtype: U8{2}, bytes: [U8]{9}}]) !! panic("{err}"), bson_doc([U8]{5, 108, 0, 5, 0, 0, 0, 2, 1, 0, 0, 0, 9}))
+    assert_eq(encode(["w": time.zoned(time.from_unix_ms(1), time.utc())]) !! panic("{err}"), bson_doc([U8]{9, 119, 0, 1, 0, 0, 0, 0, 0, 0, 0}))
+    assert_eq(encode(["i": 2147483648]) !! panic("{err}"), bson_doc([U8]{18, 105, 0, 0, 0, 0, 128, 0, 0, 0, 0}))
+    assert_eq(encode(["d": Decimal128{bytes: decimal_one.copy()}]) !! panic("{err}"), bson_doc([U8]{19, 100, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 48}))
+}
+
+#Test("BSON parse keeps the Dyn categories and refuses typed-only values as Unsupported") {
+    tree: parse(encode(["n": Dyn.Int(1), "big": Dyn.Int(4294967296), "s": Dyn.Text("é"), "b": Dyn.Bytes([U8]{1}), "z": Dyn.Null, "a": Dyn.Array([Dyn]{Dyn.Bool(false), Dyn.Float(1.5)}), "o": Dyn.Object([{key: String, value: Dyn}]{{key: "k", value: Dyn.Int(-1)}})]) !! panic("{err}")) !! panic("{err}")
+    assert_eq("{tree:Debug}", "Object([(key,value) {{ key: \"a\", value: Array([Bool(false), Float(1.5)]) }}, (key,value) {{ key: \"b\", value: Bytes([1]) }}, (key,value) {{ key: \"big\", value: Int(4294967296) }}, (key,value) {{ key: \"n\", value: Int(1) }}, (key,value) {{ key: \"o\", value: Object([(key,value) {{ key: \"k\", value: Int(-1) }}]) }}, (key,value) {{ key: \"s\", value: Text(\"é\") }}, (key,value) {{ key: \"z\", value: Null }}])")
+    typed_only: [{bytes: [U8], what: String, name: String}]{
+        {bytes: bson_doc([U8]{7, 120, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}), what: "an ObjectID", name: "ObjectID"},
+        {bytes: bson_doc([U8]{5, 120, 0, 1, 0, 0, 0, 128, 7}), what: "a subtype 128 binary", name: "Binary"},
+        {bytes: bson_doc([U8]{17, 120, 0, 1, 0, 0, 0, 2, 0, 0, 0}), what: "a timestamp", name: "Timestamp"},
+        {bytes: bson_doc([U8]{11, 120, 0, 97, 0, 105, 0}), what: "a regex", name: "BSONRegex"},
+        {bytes: bson_doc([U8]{13, 120, 0, 2, 0, 0, 0, 102, 0}), what: "JavaScript code", name: "JavaScript"},
+        {bytes: bson_doc([U8]{15, 120, 0, 15, 0, 0, 0, 2, 0, 0, 0, 102, 0, 5, 0, 0, 0, 0}), what: "scoped JavaScript code", name: "JavaScriptScope"},
+        {bytes: bson_doc([U8]{19, 120, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 48}), what: "a decimal128", name: "Decimal128"},
+    }
+    loop case in typed_only {
+        failure: parse(case.bytes) == .Err(_)
+        assert(failure)
+        if parse(case.bytes) == .Err(error) {
+            assert_eq(error.format, EncodingFormat.BSON)
+            assert_eq(error.kind, EncodingErrorKind.Unsupported)
+            assert_eq(error.byte_offset, 4)
+            assert_eq(error.path, "$.x")
+            assert_eq(error.reason, "{case.what} has no Dyn category; decode it into bson.{case.name}")
+        }
+        assert(read_root(case.bytes, true, EncodingLimits.safe()) == .Ok(_))
+    }
+}
+
+#Test("BSON rejects malformed documents and deprecated categories at their element, after bounds checks") {
+    cases: [{bytes: [U8], want: String}]{
+        {bytes: [U8]{}, want: "Truncated @0 $: a BSON document starts with its 4-byte length"},
+        {bytes: [U8]{4, 0, 0, 0}, want: "Syntax @0 $: a document length is at least 5, not 4"},
+        {bytes: [U8]{6, 0, 0, 0, 0}, want: "Truncated @0 $: the document declares 6 bytes but 5 remain"},
+        {bytes: [U8]{5, 0, 0, 0, 0, 0}, want: "Syntax @5 $: trailing bytes after the 5-byte document"},
+        {bytes: [U8]{5, 0, 0, 0, 1}, want: "Syntax @4 $: the document does not end with its NUL"},
+        {bytes: [U8]{7, 0, 0, 0, 10, 97, 0}, want: "Truncated @5 $: a key has no NUL terminator before its document ends"},
+        {bytes: bson_doc([U8]{32, 120, 0}), want: "Syntax @4 $.x: unknown BSON element type 32"},
+        {bytes: bson_doc([U8]{8, 120, 0, 2}), want: "Syntax @7 $.x: a boolean byte is 0 or 1, not 2"},
+        {bytes: bson_doc([U8]{10, 97, 0, 10, 97, 0}), want: "Syntax @7 $.a: the key a is repeated in one document"},
+        {bytes: bson_doc([U8]{4, 97, 0, 8, 0, 0, 0, 10, 49, 0, 0}), want: "Syntax @11 $.a: array key 1 is not index 0"},
+        {bytes: bson_doc([U8]{3, 120, 0, 9, 0, 0, 0, 0}), want: "Truncated @7 $.x: the document declares 9 bytes but 5 remain"},
+        {bytes: bson_doc([U8]{10, 36, 98, 115, 111, 110, 0}), want: "Unsupported @4 $.$bson: the first key $bson is reserved for typed BSON values"},
+        {bytes: bson_doc([U8]{2, 120, 0, 2, 0, 0, 0, 255, 0}), want: "Syntax @11 $.x: a string is not valid UTF-8"},
+        {bytes: bson_doc([U8]{2, 120, 0, 0, 0, 0, 0}), want: "Syntax @7 $.x: a string length is at least 1 (its NUL), not 0"},
+        {bytes: bson_doc([U8]{2, 120, 0, 9, 0, 0, 0, 97, 0}), want: "Truncated @11 $.x: the value needs 9 bytes but its document has 2 left"},
+        {bytes: bson_doc([U8]{2, 120, 0, 2, 0, 0, 0, 97, 98}), want: "Syntax @12 $.x: a string does not end with its NUL"},
+        {bytes: bson_doc([U8]{5, 120, 0, 255, 255, 255, 255, 0}), want: "Syntax @4 $.x: a binary length is not negative, -1"},
+        {bytes: bson_doc([U8]{5, 120, 0, 0, 0, 0, 0, 10}), want: "Unsupported @4 $.x: binary subtype 10 is reserved"},
+        {bytes: bson_doc([U8]{5, 120, 0, 1, 0, 0, 0, 4, 7}), want: "Syntax @4 $.x: binary subtype 4 holds 16 bytes, not 1"},
+        {bytes: bson_doc([U8]{5, 120, 0, 5, 0, 0, 0, 2, 2, 0, 0, 0, 9}), want: "Syntax @4 $.x: a subtype 2 binary repeats length 1, not 2"},
+        {bytes: bson_doc([U8]{5, 120, 0, 2, 0, 0, 0, 9, 1, 0}), want: "Syntax @4 $.x: binary vector dtype 1 is not int8 (3), float32 (39) or packed bit (16)"},
+        {bytes: bson_doc([U8]{5, 120, 0, 3, 0, 0, 0, 9, 16, 1, 1}), want: "Syntax @4 $.x: a packed-bit binary vector's padding bits are 0"},
+        {bytes: bson_doc([U8]{11, 120, 0, 97, 0, 109, 105, 0}), want: "Syntax @4 $.x: BSON regex options are in alphabetical order without repeats, not mi"},
+        {bytes: bson_doc([U8]{11, 120, 0, 97, 0, 103, 0}), want: "Syntax @4 $.x: BSON regex options are drawn from ilmsux, not g"},
+        {bytes: bson_doc([U8]{15, 120, 0, 16, 0, 0, 0, 2, 0, 0, 0, 102, 0, 5, 0, 0, 0, 0, 0}), want: "Syntax @7 $.x: scoped code declares 16 bytes but holds 15"},
+        {bytes: bson_doc([U8]{15, 120, 0, 13, 0, 0, 0, 2, 0, 0, 0, 102, 0, 5, 0, 0, 0, 0}), want: "Syntax @7 $.x: scoped code is at least 14 bytes, not 13"},
+        {bytes: bson_doc([U8]{6, 120, 0}), want: "Unsupported @4 $.x: undefined is deprecated BSON with no Jet value"},
+        {bytes: bson_doc([U8]{12, 120, 0, 2, 0, 0, 0, 97, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}), want: "Unsupported @4 $.x: DBPointer is deprecated BSON with no Jet value"},
+        {bytes: bson_doc([U8]{12, 120, 0, 2, 0, 0, 0, 97, 0, 0, 1, 2}), want: "Truncated @13 $.x: the value needs 12 bytes but its document has 3 left"},
+        {bytes: bson_doc([U8]{14, 120, 0, 2, 0, 0, 0, 97, 0}), want: "Unsupported @4 $.x: Symbol is deprecated BSON with no Jet value"},
+        {bytes: bson_doc([U8]{255, 120, 0}), want: "Unsupported @4 $.x: MinKey is a database sort sentinel with no Jet value"},
+        {bytes: bson_doc([U8]{127, 120, 0}), want: "Unsupported @4 $.x: MaxKey is a database sort sentinel with no Jet value"},
+    }
+    ^got: [String]{}
+    ^want: [String]{}
+    loop case in cases {
+        failure: bson_failure(case.bytes, EncodingLimits.safe())
+        assert_eq(failure.format, EncodingFormat.BSON)
+        got.push("{failure.kind:Debug} @{failure.byte_offset} {failure.path}: {failure.reason}")
+        want.push(case.want.copy())
+    }
+    assert_eq(got, want)
+}
+
+#Test("BSON charges input, nesting and each value to the limits") {
+    ^total: EncodingLimits.safe()
+    total.max_total_bytes = Val(15)
+    ^depth: EncodingLimits.safe()
+    depth.max_depth = 2
+    ^item: EncodingLimits.safe()
+    item.max_item_bytes = 2
+    nested: bson_doc([U8]{3, 97, 0, 13, 0, 0, 0, 3, 98, 0, 5, 0, 0, 0, 0, 0})
+    text: bson_doc([U8]{2, 120, 0, 4, 0, 0, 0, 97, 98, 99, 0})
+    got: [String]{
+        "{bson_failure(nested, total).kind:Debug} {bson_failure(nested, total).reason}",
+        "{bson_failure(nested, depth).kind:Debug} {bson_failure(nested, depth).path}",
+        "{bson_failure(text, item).kind:Debug} {bson_failure(text, item).path}",
+    }
+    assert_eq(got, [String]{"Limit max_total_bytes 15 exceeded by 21 input bytes", "Limit $.a.b", "Limit $.x"})
+    assert(parse(nested, EncodingLimits.safe()) == .Ok(_))
+    assert(encode(["a": ["b": ["c": 1]]], depth) == .Err(_))
+}
+
+#Test("BSON encode refuses what BSON cannot hold as Unsupported") {
+    nul: String.from_bytes([U8]{97, 0, 98}) !! panic("nul")
+    plus_one: time.ZonedDateTime.decode(Dyn.Text("2024-03-15T14:45:30+01:00")) !! panic("offset")
+    cases: [{result: [U8] EncodingError!, want: String}]{
+        {result: encode(3), want: "Unsupported $: a BSON root is a document, not an Int"},
+        {result: encode(Dyn.Array([Dyn]{})), want: "Unsupported $: a BSON root is a document, not an Array"},
+        {result: encode(["n": 9223372036854775808]), want: "Unsupported $.n: the Int 9223372036854775808 is outside BSON int64"},
+        {result: encode(["t": plus_one]), want: "Unsupported $.t: a BSON datetime is UTC, not at offset 3600 s"},
+        {result: encode(["t": time.zoned(time.from_unix_nanoseconds(1), time.utc())]), want: "Unsupported $.t: a BSON datetime is whole milliseconds"},
+        {result: encode([nul.copy(): 1]), want: "Unsupported $.{nul}: the key holds a NUL, which BSON cannot write"},
+        {result: encode(["id": ObjectID{bytes: [U8]{1, 2, 3}}]), want: "Unsupported $.id: a malformed $bson object_id value"},
+        {result: encode(["r": BSONRegex{pattern: "a", options: "xi"}]), want: "Unsupported $.r: a malformed $bson regex value: BSON regex options are in alphabetical order without repeats, not xi"},
+        {result: encode(["u": Binary{subtype: U8{4}, bytes: [U8]{1}}]), want: "Unsupported $.u: a malformed $bson binary value: binary subtype 4 holds 16 bytes, not 1"},
+        {result: encode(["f": Dyn.Object([{key: String, value: Dyn}]{{key: "$bson", value: Dyn.Text("nope")}})]), want: "Unsupported $.f: a malformed $bson nope value"},
+        {result: encode(Dyn.Object([{key: String, value: Dyn}]{{key: "k", value: Dyn.Null}, {key: "k", value: Dyn.Null}})), want: "Unsupported $.k: the key k is repeated in one object"},
+    }
+    ^got: [String]{}
+    ^want: [String]{}
+    loop case in cases {
+        if case.result == .Err(failure) {
+            got.push("{failure.kind:Debug} {failure.path}: {failure.reason}")
+        } else {
+            got.push("ok")
+        }
+        want.push(case.want.copy())
+    }
+    assert_eq(got, want)
+}
+
+#Test("BSON JavaScript stays inert source text through decode and encode") {
+    bytes: bson_doc([U8]{13, 106, 0, 11, 0, 0, 0, 112, 97, 110, 105, 99, 40, 34, 120, 34, 41, 0})
+    code: decode<[String: JavaScript]>(bytes) !! panic("{err:Debug}")
+    assert_eq(code["j"].source, "panic(\"x\")")
+    assert_eq(encode(code) !! panic("{err}"), bytes)
+}

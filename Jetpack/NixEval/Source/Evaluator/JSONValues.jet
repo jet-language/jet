@@ -13,14 +13,14 @@ impl NixEvaluator {
         }
         if value == {
             .Null -> return Ok("null")
-            .Bool(flag) -> return Ok(if flag -> "true" else -> "false")
+            .Bool(flag) -> return Ok(if flag { "true" } else { "false" })
             .Integer(number) -> return Ok(nixeval_json_integer_text(number))
             .Str(text) | .Path(text) | .Package(text) | .Contextual(text, _) -> return Ok(nixeval_json_quote(text))
             .List(items) -> {
                 ^parts: [String]{}
                 loop item in items {
-                    forced: self.force(item)
-                    parts.push(self.encode_json(forced, depth + 1))
+                    forced: self.force(item)!
+                    parts.push(self.encode_json(forced, depth + 1)!)
                 }
                 joined: parts.join(",")
                 return Ok("[{joined}]")
@@ -28,8 +28,8 @@ impl NixEvaluator {
             .AttrSet(fields) -> {
                 ^parts: [String]{}
                 loop name in nixeval_sorted(fields.keys().to_list()) {
-                    forced: self.force(fields[name])
-                    encoded: self.encode_json(forced, depth + 1)
+                    forced: self.force(fields[name])!
+                    encoded: self.encode_json(forced, depth + 1)!
                     parts.push("{nixeval_json_quote(name)}:{encoded}")
                 }
                 joined: parts.join(",")
@@ -47,12 +47,12 @@ impl NixEvaluator {
         if document.node(index) == {
             .Null -> NixEvalValue.Null
             .Bool(flag) -> NixEvalValue.Bool(flag)
-            .Num(number) -> NixEvalValue.Integer(nixeval_json_integer(number))
+            .Num(number) -> NixEvalValue.Integer(nixeval_json_integer(number)!)
             .Str(text) -> NixEvalValue.Str(text)
             .Array(items) -> {
                 ^values: [Int]{}
                 loop item in items {
-                    converted: self.json_to_value(document, item, depth + 1)
+                    converted: self.json_to_value(document, item, depth + 1)!
                     values.push(self.value_thunk(converted))
                 }
                 NixEvalValue.List(values)
@@ -60,7 +60,7 @@ impl NixEvaluator {
             .Object(members) -> {
                 ^fields: [String:Int]{}
                 loop entry in members {
-                    converted: self.json_to_value(document, entry.value, depth + 1)
+                    converted: self.json_to_value(document, entry.value, depth + 1)!
                     fields[entry.key] = self.value_thunk(converted)
                 }
                 NixEvalValue.AttrSet(fields)
@@ -76,42 +76,42 @@ nixeval_json_integer: fn(number: NixEvalJSONNumber) -> Int NixEvalError! {
     if integer < -NIXEVAL_JSON_INTEGER_BOUND || integer > NIXEVAL_JSON_INTEGER_BOUND {
         return Err(NixEvalError.Unsupported("fromJSON only supports Nix integer JSON numbers"))
     }
-    if integer == NIXEVAL_JSON_INTEGER_BOUND -> return Ok(integer - 1)
+    if integer == NIXEVAL_JSON_INTEGER_BOUND { return Ok(integer - 1) }
     Ok(integer)
 }
 
 // Decimal text of the binary64 rounding of an integer.
-nixeval_json_integer_text: fn(value: Int) -> String Never! {
+nixeval_json_integer_text: fn(value: Int) -> String {
     number: NixEvalJSONNumber.from_int(value)
     "{number.integer() ?? 0}"
 }
 
-nixeval_json_quote: fn(text: String) -> String Never! {
+nixeval_json_quote: fn(text: String) -> String {
     ^out: [U8]{}
-    nixeval_push_byte(out, 34)
-    hex: "0123456789abcdef".bytes()
+    nixeval_push_byte(^out, 34)
+    hex_here: "0123456789abcdef".bytes()
     loop byte in text.bytes() {
         value: Int{byte}
         if value == {
-            34 -> nixeval_push_text(out, "\\\"")
-            92 -> nixeval_push_text(out, "\\\\")
-            10 -> nixeval_push_text(out, "\\n")
-            13 -> nixeval_push_text(out, "\\r")
-            9 -> nixeval_push_text(out, "\\t")
-            8 -> nixeval_push_text(out, "\\b")
-            12 -> nixeval_push_text(out, "\\f")
+            34 -> nixeval_push_text(^out, "\\\"")
+            92 -> nixeval_push_text(^out, "\\\\")
+            10 -> nixeval_push_text(^out, "\\n")
+            13 -> nixeval_push_text(^out, "\\r")
+            9 -> nixeval_push_text(^out, "\\t")
+            8 -> nixeval_push_text(^out, "\\b")
+            12 -> nixeval_push_text(^out, "\\f")
             else -> {
                 if {
                     value < 32 -> {
-                        nixeval_push_text(out, "\\u00")
-                        out.push(hex[value /% 16])
-                        out.push(hex[value % 16])
+                        nixeval_push_text(^out, "\\u00")
+                        out.push(hex_here[value /% 16])
+                        out.push(hex_here[value % 16])
                     }
                     else -> out.push(byte)
                 }
             }
         }
     }
-    nixeval_push_byte(out, 34)
-    String.from_bytes(out) ?? text
+    nixeval_push_byte(^out, 34)
+    String.from_bytes(out) !! text.copy()
 }

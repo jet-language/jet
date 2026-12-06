@@ -1,0 +1,452 @@
+// Complete in-place TypeID remapping over BodyTree, FnBody, and checked
+// declaration rows after a worker-local InternerDelta merges into a module
+// delta or the compilation's Interner (interner_merge_delta / delta_merge_delta).
+
+body_remap_type_id_list: fn(items: ^[TypeID], remap: InternerRemap) {
+    loop i in 0..<items.len() {
+        items[i] = type_id_remap(items[i], remap)
+    }
+}
+
+body_remap_local: fn(local: ^TLocal, remap: InternerRemap) {
+    local.ty = type_id_remap(local.ty, remap)
+    local.persist_ty = type_id_remap(local.persist_ty, remap)
+    if local.string_bytes_source.in_place() == .Val(src) {
+        body_remap_local(^src, remap)
+    }
+}
+
+body_remap_capture: fn(capture: ^TCapture, remap: InternerRemap) {
+    body_remap_local(^capture.local, remap)
+    capture.ty = type_id_remap(capture.ty, remap)
+}
+
+body_remap_field_ref: fn(field: ^TFieldRef, remap: InternerRemap) {
+    field.ty = type_id_remap(field.ty, remap)
+}
+
+body_remap_call_args: fn(args: ^[BodyCallArg], remap: InternerRemap) {
+    loop i in 0..<args.len() {
+        if args[i].fn_coerce.in_place() == .Val(coerce) {
+            coerce.ty = type_id_remap(coerce.ty, remap)
+        }
+        args[i].widen_to_union = type_id_remap(args[i].widen_to_union, remap)
+        args[i].box_as_trait = type_id_remap(args[i].box_as_trait, remap)
+    }
+}
+
+body_remap_try_convert: fn(conv: ^TTryConvert, remap: InternerRemap) {
+    if conv.in_place() == {
+        .Typed(_, source, target) -> {
+            source = type_id_remap(source, remap)
+            target = type_id_remap(target, remap)
+        }
+        .TypedIntoUnion(_, source, target, _, _) -> {
+            source = type_id_remap(source, remap)
+            target = type_id_remap(target, remap)
+        }
+        .NoConversion | .Never | .DefaultErr | .WidenUnion(_, _) | .RewidenUnion(_) -> {}
+    }
+}
+
+body_remap_failure_carrier: fn(carrier: ^TFailureCarrier, remap: InternerRemap) {
+    if carrier.in_place() == {
+        .Result(success, error) -> {
+            success = type_id_remap(success, remap)
+            error = type_id_remap(error, remap)
+        }
+        .Optional(value) -> { value = type_id_remap(value, remap) }
+        .Diverges(value) -> { value = type_id_remap(value, remap) }
+        .Infallible -> {}
+    }
+}
+
+body_remap_lambda: fn(lambda: ^BodyLambda, remap: InternerRemap) {
+    body_remap_failure_carrier(^lambda.failure_carrier, remap)
+    body_remap_type_id_list(^lambda.param_types, remap)
+    lambda.ret = type_id_remap(lambda.ret, remap)
+    loop i in 0..<lambda.captures.len() {
+        body_remap_capture(^lambda.captures[i], remap)
+    }
+}
+
+body_remap_pattern_shape: fn(shape: ^BodyPatternShape, remap: InternerRemap) {
+    if shape.in_place() == {
+        .Variant(_, bindings, _, _) -> {
+            loop i in 0..<bindings.len() { body_remap_pattern_binding(^bindings[i], remap) }
+        }
+        .Present(_, _, inner, _) -> {
+            if inner.in_place() == .Val(nested) { body_remap_pattern_shape(^nested.shape, remap) }
+        }
+        .Ok(_, _, inner, _) -> {
+            if inner.in_place() == .Val(nested) { body_remap_pattern_shape(^nested.shape, remap) }
+        }
+        .Err(_, _, inner, _) -> {
+            if inner.in_place() == .Val(nested) { body_remap_pattern_shape(^nested.shape, remap) }
+        }
+        .Or(alternatives, _) -> {
+            loop i in 0..<alternatives.len() { body_remap_pattern_shape(^alternatives[i], remap) }
+        }
+        .Struct(fields, _) -> {
+            loop i in 0..<fields.len() {
+                if fields[i].in_place() == .Nested(_, nested, _) {
+                    body_remap_pattern_shape(^nested.shape, remap)
+                }
+            }
+        }
+        .List(items, _, _) -> {
+            loop i in 0..<items.len() { body_remap_pattern_binding(^items[i], remap) }
+        }
+        .Map(entries, _, _) -> {
+            loop i in 0..<entries.len() { body_remap_pattern_binding(^entries[i].slot, remap) }
+        }
+        .Text(parts, _) -> {
+            loop i in 0..<parts.len() {
+                if parts[i].in_place() == .Hole(_, ty, _) { ty = type_id_remap(ty, remap) }
+            }
+        }
+        .Binary(parts, _) -> {
+            loop i in 0..<parts.len() {
+                if parts[i].in_place() == {
+                    .Bits(_, _, _, ty, _) -> { ty = type_id_remap(ty, remap) }
+                    .Rest(_, ty, _) -> { ty = type_id_remap(ty, remap) }
+                    .Literal(_) -> {}
+                }
+            }
+        }
+        .Absent(_) | .Range(_, _, _) -> {}
+    }
+}
+
+body_remap_pattern_binding: fn(binding: ^BodyPatternBinding, remap: InternerRemap) {
+    if binding.in_place() == .Nested(nested) {
+        body_remap_pattern_shape(^nested.shape, remap)
+    }
+}
+
+body_remap_pattern: fn(pattern: ^BodyPattern, remap: InternerRemap) {
+    body_remap_pattern_shape(^pattern.shape, remap)
+    loop i in 0..<pattern.bindings.len() {
+        pattern.bindings[i].ty = type_id_remap(pattern.bindings[i].ty, remap)
+    }
+}
+
+body_remap_if_cond: fn(cond: ^BodyIfCond, remap: InternerRemap) {
+    if cond.in_place() == {
+        .And(left, right) -> {
+            body_remap_if_cond(^left, remap)
+            body_remap_if_cond(^right, remap)
+        }
+        .IfLet(pattern, _) -> { body_remap_pattern(^pattern, remap) }
+        .Plain(_) -> {}
+    }
+}
+
+body_remap_host_call: fn(call: ^BodyHostCall, remap: InternerRemap) {
+    if call.in_place() == {
+        .NumericBounds(ty, _) -> {
+            ty = type_id_remap(ty, remap)
+        }
+        .EffectCall(_, _, _, _, _, type_args, args) -> {
+            body_remap_type_id_list(^type_args, remap)
+            body_remap_call_args(^args, remap)
+        }
+        .Method(_, _, _) | .OptionProbe(_, _) | .TupleIndex(_, _) | .SwitchSubjectValue | .YieldSend(_) | .ComptimeInput(_, _, _) | .MemoStats(_, _) | .ContextRead(_) | .ContextGet(_, _, _) | .DebugTrace(_) -> {}
+    }
+}
+
+body_remap_builtin_op: fn(op: ^TBuiltinOp, remap: InternerRemap) {
+    if op.in_place() == .Zip(_, _, _, _, _, field_types) {
+        body_remap_type_id_list(^field_types, remap)
+    } else if op.in_place() == .OptionZip(elem_ty) {
+        elem_ty = type_id_remap(elem_ty, remap)
+    }
+}
+
+body_remap_handle_op: fn(op: ^BodyHandleOp, remap: InternerRemap) {
+    if op.in_place() == .DynDecode(ty, _) {
+        ty = type_id_remap(ty, remap)
+    } else if op.in_place() == .CursorTakePattern(parts, canonical) {
+        if remap.names.len() > 0 {
+            base: remap.marks.names
+            loop i in 0..<parts.len() {
+                if parts[i].in_place() == {
+                    .Lit(text) -> { text = ast_remap_name(text, base, remap.names) }
+                    .Hole(name, _, _) -> { name = ast_remap_name(name, base, remap.names) }
+                }
+            }
+        }
+        loop i in 0..<canonical.len() { canonical[i].ty = type_id_remap(canonical[i].ty, remap) }
+    } else if op.in_place() == .ReaderTakePattern(parts, canonical) {
+        if remap.names.len() > 0 {
+            base: remap.marks.names
+            loop i in 0..<parts.len() {
+                if parts[i].in_place() == .Hole(name, _, _) {
+                    name = ast_remap_name(name, base, remap.names)
+                }
+            }
+        }
+        loop i in 0..<canonical.len() { canonical[i].ty = type_id_remap(canonical[i].ty, remap) }
+    }
+}
+
+body_remap_core_closure: fn(kind: ^BodyCoreClosureKind, remap: InternerRemap) {
+    if kind.in_place() == {
+        .Spawn(_, _, _, executable) -> { body_remap_lambda(^executable, remap) }
+        .UIClickSlot(executable) -> { body_remap_lambda(^executable, remap) }
+        .UIDropSlot(executable) -> { body_remap_lambda(^executable, remap) }
+        .ReactiveDerived(executable) -> { body_remap_lambda(^executable, remap) }
+        .ReactiveEffect(executable) -> { body_remap_lambda(^executable, remap) }
+        .UIReactiveRender(executable) -> { body_remap_lambda(^executable, remap) }
+    }
+}
+
+body_remap_fn_value: fn(kind: ^BodyFnValueKind, remap: InternerRemap) {
+    if kind.in_place() == {
+        .NamedFn(_, lambda) -> {
+            if lambda.in_place() == .Val(lam) { body_remap_lambda(^lam, remap) }
+        }
+        .Call(_, args) -> { body_remap_call_args(^args, remap) }
+        .Send(_) -> {}
+    }
+}
+
+body_remap_node_kind: fn(kind: ^NodeKind, remap: InternerRemap) {
+    if kind.in_place() == {
+        .Local(local) -> { body_remap_local(^local, remap) }
+        .CtLit(value) -> { comptime_value_remap_types(^value, remap) }
+        .TraitConst(owner, _, _) -> { owner = type_id_remap(owner, remap) }
+        .NumberParam(param) -> { param = type_id_remap(param, remap) }
+        .Call(_, type_args, args) -> {
+            body_remap_type_id_list(^type_args, remap)
+            body_remap_call_args(^args, remap)
+        }
+        .IndirectCall(_, type_args, args, signature) -> {
+            body_remap_type_id_list(^type_args, remap)
+            body_remap_call_args(^args, remap)
+            signature = type_id_remap(signature, remap)
+        }
+        .MethodCall(_, _, type_args, args) -> {
+            body_remap_type_id_list(^type_args, remap)
+            body_remap_call_args(^args, remap)
+        }
+        .TraitBox(_, target) -> { target = type_id_remap(target, remap) }
+        .Field(_, field) -> { body_remap_field_ref(^field, remap) }
+        .StructLit(fields) -> {
+            loop i in 0..<fields.len() { body_remap_field_ref(^fields[i].field, remap) }
+        }
+        .List(_, trait_coercion) -> { trait_coercion = type_id_remap(trait_coercion, remap) }
+        .Try(_, conversion, failure) -> {
+            body_remap_try_convert(^conversion, remap)
+            body_remap_failure_carrier(^failure, remap)
+        }
+        .TryWithContext(_, _, convert, _, _, _) -> { body_remap_try_convert(^convert, remap) }
+        .Lambda(value) -> { body_remap_lambda(^value, remap) }
+        .RawAddressOf(place) -> {
+            if place.in_place() == .Local(local) { body_remap_local(^local, remap) }
+        }
+        .PtrFromAddr(_, element) -> { element = type_id_remap(element, remap) }
+        .SharedGuardMap(_, path, _) -> {
+            loop i in 0..<path.len() { body_remap_field_ref(^path[i], remap) }
+        }
+        .SharedGuardSplit(_, first, second, _) -> {
+            loop i in 0..<first.len() { body_remap_field_ref(^first[i], remap) }
+            loop i in 0..<second.len() { body_remap_field_ref(^second[i], remap) }
+        }
+        .SharedGuardWait(_, _, predicate) -> { body_remap_lambda(^predicate, remap) }
+        .HostCall(call) -> { body_remap_host_call(^call, remap) }
+        .AllocNew(_, args) -> { body_remap_call_args(^args, remap) }
+        .StaticCall(owner, owner_type, _, type_args, args) -> {
+            if owner.in_place() == .Prelude(_, _, generics) {
+                loop i in 0..<generics.len() {
+                    if generics[i].in_place() == .Jet(ty) { ty = type_id_remap(ty, remap) }
+                }
+            }
+            owner_type = type_id_remap(owner_type, remap)
+            body_remap_type_id_list(^type_args, remap)
+            body_remap_call_args(^args, remap)
+        }
+        .BuiltinMethod(_, operation, _) -> { body_remap_builtin_op(^operation, remap) }
+        .IfExpr(cond, _, _, _, _) -> { body_remap_if_cond(^cond, remap) }
+        .OrFallback(_, _, ambient_err) -> {
+            if ambient_err.in_place() == .Val(local) { body_remap_local(^local, remap) }
+        }
+        .OptMethodCall(_, binding, _, _) -> { body_remap_local(^binding, remap) }
+        .PatternMatches(_, pattern) -> { body_remap_pattern(^pattern, remap) }
+        .HandleMethod(_, operation, _) -> { body_remap_handle_op(^operation, remap) }
+        .CoreClosureCall(ckind) -> { body_remap_core_closure(^ckind, remap) }
+        .FnValue(fkind) -> { body_remap_fn_value(^fkind, remap) }
+        .TypeTest(subject, target) -> {
+            subject = type_id_remap(subject, remap)
+            target = type_id_remap(target, remap)
+        }
+        .TypePath(ty) -> { ty = type_id_remap(ty, remap) }
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .ConstRef(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .Map(_) | .EnumCtor(_, _, _) | .Borrow(_, _) | .Deref(_) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .ConditionNotify(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) -> {}
+    }
+}
+
+body_remap_stmt_kind: fn(stmt: ^StmtKind, remap: InternerRemap) {
+    if stmt.in_place() == {
+        .ContractScope(_, _, _, result, _) -> {
+            result.carrier_ty = type_id_remap(result.carrier_ty, remap)
+            result.binding_ty = type_id_remap(result.binding_ty, remap)
+            body_remap_local(^result.carrier_local, remap)
+            body_remap_local(^result.binding_local, remap)
+        }
+        .Let(local, let_ty, _, _) -> {
+            body_remap_local(^local, remap)
+            if let_ty.in_place() == .Annotated(ty, _) { ty = type_id_remap(ty, remap) }
+        }
+        .RefutableBind(pattern, _, _, _) -> { body_remap_pattern(^pattern, remap) }
+        .TupleDestructure(temp, _, _, binds, _) -> {
+            body_remap_local(^temp, remap)
+            loop i in 0..<binds.len() { body_remap_local(^binds[i].local, remap) }
+        }
+        .StructDestructure(temp, _, _, binds, _) -> {
+            body_remap_local(^temp, remap)
+            loop i in 0..<binds.len() { body_remap_local(^binds[i].local, remap) }
+        }
+        .ListDestructure(temp, _, _, _, elements, _) -> {
+            body_remap_local(^temp, remap)
+            loop i in 0..<elements.len() { body_remap_local(^elements[i], remap) }
+        }
+        .Assign(place, _, _, _, _) -> {
+            if place.in_place() == .Local(local) { body_remap_local(^local, remap) }
+        }
+        .ForRange(_, local, _, _, _, _, _, _, _) -> { body_remap_local(^local, remap) }
+        .Range(_, variable, _, _, _, _, _, _, _, _) -> { body_remap_local(^variable, remap) }
+        .TaskGroup(group, _, _, _) -> { body_remap_local(^group, remap) }
+        .If(condition, _, _, _, _) -> { body_remap_if_cond(^condition, remap) }
+        .Match(_, arms, _, _) -> {
+            loop i in 0..<arms.len() { body_remap_pattern(^arms[i].pattern, remap) }
+        }
+        .EnumMatch(_, arms, _, _, _) -> {
+            loop i in 0..<arms.len() { body_remap_pattern(^arms[i].pattern, remap) }
+        }
+        .ForIn(_, variable, variable_two, _, _, _, method_kind, _, _, _, _, _) -> {
+            body_remap_local(^variable, remap)
+            if variable_two.in_place() == .Val(v2) { body_remap_local(^v2, remap) }
+            if method_kind.in_place() == .Val(mk) {
+                if mk.in_place() == .Iterable(_, _, _, _, item_type, failure) {
+                    item_type = type_id_remap(item_type, remap)
+                    body_remap_try_convert(^failure, remap)
+                }
+            }
+        }
+        .Reactive(executable, _) -> { body_remap_lambda(^executable, remap) }
+        .Layout(handle, _, _, _) -> { body_remap_local(^handle, remap) }
+        .ContextBlock(guards, _, _) -> {
+            loop i in 0..<guards.len() {
+                guards[i].concrete_type = type_id_remap(guards[i].concrete_type, remap)
+            }
+        }
+        .Transact(snapshots, stm, _, _) -> {
+            loop i in 0..<snapshots.len() {
+                body_remap_local(^snapshots[i].local, remap)
+            }
+            if stm.in_place() == .Val(s) { body_remap_local(^s, remap) }
+        }
+        .Defer(spec, _, _) -> {
+            loop i in 0..<spec.handovers.len() {
+                body_remap_local(^spec.handovers[i].local, remap)
+                spec.handovers[i].ty = type_id_remap(spec.handovers[i].ty, remap)
+            }
+        }
+        .Contract(_) | .CountedLoop(_, _, _, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .RangeSwitch(_, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Region(_, _) | .Live(_, _) | .Shield(_, _) | .ScopeMember(_, _, _) -> {}
+    }
+}
+
+body_tree_remap_nodes_and_stmts: fn(tree: ^BodyTree, remap: InternerRemap) {
+    loop i in 0..<tree.nodes.len() {
+        body_remap_node_kind(^tree.nodes[i].kind, remap)
+    }
+    loop i in 0..<tree.stmts.len() {
+        body_remap_stmt_kind(^tree.stmts[i], remap)
+    }
+}
+
+fn_body_remap_types: fn(body: ^FnBody, remap: InternerRemap) {
+    if remap.types.len() == 0 && remap.names.len() == 0 {
+        return
+    }
+    if remap.types.len() > 0 {
+        body_remap_failure_carrier(^body.failure_carrier, remap)
+        body.ret = type_id_remap(body.ret, remap)
+        loop i in 0..<body.params.len() {
+            body.params[i].ty = type_id_remap(body.params[i].ty, remap)
+            body_remap_local(^body.params[i].local, remap)
+        }
+        loop i in 0..<body.web_param_reconstructions.len() {
+            body_remap_local(^body.web_param_reconstructions[i].local, remap)
+            body.web_param_reconstructions[i].ty = type_id_remap(body.web_param_reconstructions[i].ty, remap)
+            loop j in 0..<body.web_param_reconstructions[i].fields.len() {
+                body.web_param_reconstructions[i].fields[j].ty = type_id_remap(body.web_param_reconstructions[i].fields[j].ty, remap)
+            }
+        }
+        loop i in 0..<body.origin_facts.len() {
+            comptime_value_remap_types(^body.origin_facts[i].value, remap)
+        }
+        if body.kind.in_place() == {
+            .Method(_, owner_type) -> { owner_type = type_id_remap(owner_type, remap) }
+            .TraitMethod(_, _, owner_type, _, _) -> { owner_type = type_id_remap(owner_type, remap) }
+            .TopLevel -> {}
+        }
+    }
+    body_tree_remap_types(^body.tree, remap)
+}
+
+t_type_def_remap_types: fn(def: ^TTypeDef, remap: InternerRemap) {
+    if remap.types.len() == 0 { return }
+    loop i in 0..<def.enum_fields.len() {
+        def.enum_fields[i].ty = type_id_remap(def.enum_fields[i].ty, remap)
+    }
+    if def.kind.in_place() == {
+        .Struct(fields, _) -> {
+            loop i in 0..<fields.len() { fields[i].ty = type_id_remap(fields[i].ty, remap) }
+        }
+        .Enum(variants, _) -> {
+            loop i in 0..<variants.len() {
+                if variants[i].payload.in_place() == {
+                    .Single(value) -> { value = type_id_remap(value, remap) }
+                    .Named(fields) -> {
+                        loop j in 0..<fields.len() { fields[j].ty = type_id_remap(fields[j].ty, remap) }
+                    }
+                    .Unit -> {}
+                }
+            }
+        }
+        .Distinct(base, _) -> { base = type_id_remap(base, remap) }
+        .Alias(target) -> { target = type_id_remap(target, remap) }
+        .UnitFamily(_, _) -> {}
+    }
+}
+
+t_trait_def_remap_types: fn(def: ^TTraitDef, remap: InternerRemap) {
+    if remap.types.len() == 0 { return }
+    loop i in 0..<def.methods.len() {
+        loop j in 0..<def.methods[i].params.len() {
+            def.methods[i].params[j].ty = type_id_remap(def.methods[i].params[j].ty, remap)
+        }
+        def.methods[i].declared_return = type_id_remap(def.methods[i].declared_return, remap)
+        def.methods[i].return_type = type_id_remap(def.methods[i].return_type, remap)
+    }
+}
+
+t_impl_def_remap_types: fn(def: ^TImplDef, remap: InternerRemap) {
+    if remap.types.len() == 0 { return }
+    def.self_type = type_id_remap(def.self_type, remap)
+    def.operator_rhs = type_id_remap(def.operator_rhs, remap)
+    loop i in 0..<def.associated_types.len() {
+        def.associated_types[i].ty = type_id_remap(def.associated_types[i].ty, remap)
+    }
+    loop i in 0..<def.constants.len() {
+        def.constants[i].ty = type_id_remap(def.constants[i].ty, remap)
+        comptime_value_remap_types(^def.constants[i].value, remap)
+    }
+}
+
+t_constant_def_remap_types: fn(def: ^TConstantDef, remap: InternerRemap) {
+    if remap.types.len() == 0 { return }
+    def.ty = type_id_remap(def.ty, remap)
+    comptime_value_remap_types(^def.value, remap)
+}

@@ -70,8 +70,9 @@ use {
 
 ENTRY_PACKAGE: "Compiler/JetCLI"
 
-// The workspace files `jet build Compiler` reads beside the packages.
-WORKSPACE_FILES: [String]{"Compiler/package.jet", "Compiler/build.jet"}
+// The workspace files `jet build Compiler` reads beside the packages,
+// including the Jetpack sources the compiler embeds through `toolchain:`.
+WORKSPACE_FILES: [String]{"Compiler/package.jet", "Compiler/build.jet", "Jetpack/CLI/Source/Hosts/PackageDependencyHost.jet", "Jetpack/PackageModel/Source/Manifest/PackageFacts.jet"}
 
 SKIPPED_NAMES: [String]{"target", "build", "node_modules", "bin"}
 
@@ -105,15 +106,15 @@ UnitFile: struct {
 
 run: fn() {
     args: process.args()
-    ^root: files.cwd() ?? "."
+    ^root: files.cwd() !! "."
     ^at: 0
     if args.len() >= 2 && args[0] == "--root" {
-        root = args[1]
+        root = args[1].copy()
         at = 2
     }
-    if at >= args.len() -> usage()
+    if at >= args.len() { usage() }
     rest: args[(at + 1)..<args.len()]
-    command(root, args[at], rest) ?? process.fail(1, "CompilerPackages: {err.message}")
+    command(root, args[at], rest) !! process.fail(1, "CompilerPackages: {err.message}")
 }
 
 usage: fn() -[Exec, IO]> Never {
@@ -124,58 +125,58 @@ command: fn(root: String, name: String, args: [String]) -[Env, Exec, FS, IO, Tim
     ^out: term.stdout()
     if name == {
         "packages" -> {
-            loop found in compiler_packages(root, one_entry(args)) {
+            loop found in compiler_packages(root, one_entry(args))! {
                 print("{found.name}\t{found.directory}")
             }
         }
         "sources" -> {
-            loop package in compiler_sources(root, compiler_packages(root, one_entry(args))) {
-                loop path in package.files -> print("{package.name}\t{package.directory}\t{path}")
+            loop package in compiler_sources(root, compiler_packages(root, one_entry(args))!)! {
+                loop path in package.files { print("{package.name}\t{package.directory}\t{path}") }
             }
         }
         "roots" -> {
             no_arguments(args)
-            loop path in compiler_input_roots(compiler_packages(root, ENTRY_PACKAGE)) -> print(path)
+            loop path in compiler_input_roots(compiler_packages(root, ENTRY_PACKAGE)!) { print(path) }
         }
         "inputs" -> {
             no_arguments(args)
-            loop path in compiler_inputs(root, compiler_input_roots(compiler_packages(root, ENTRY_PACKAGE))) {
+            loop path in compiler_inputs(root, compiler_input_roots(compiler_packages(root, ENTRY_PACKAGE)!))! {
                 print(path)
             }
         }
         "select" -> {
-            roots: compiler_input_roots(compiler_packages(root, ENTRY_PACKAGE))
+            roots: compiler_input_roots(compiler_packages(root, ENTRY_PACKAGE)!)
             loop path in args {
-                if is_compiler_input(root, path, roots) -> print(path)
+                if is_compiler_input(root, path, roots) { print(path) }
             }
         }
         "identity" -> {
             no_arguments(args)
-            print(compiler_source_identity(root))
+            print(compiler_source_identity(root)!)
         }
         "unblock" -> {
             ^texts: [String]{}
             if {
                 args.len() == 1 && args[0] == "-" -> {
-                    texts = framed_texts(term.read_all_input() ?? return Err(PackagesError{message: "stdin: {err}"}))
+                    texts = framed_texts(term.read_all_input() !! return Err(PackagesError{message: "stdin: {err:Debug}"}))!
                 }
                 else -> {
                     loop path in args {
-                        texts.push(files.read(files.join(root, path)) ?? return Err(PackagesError{message: "`{path}` cannot be read: {err}"}))
+                        texts.push(files.read(files.join(root, path)) !! return Err(PackagesError{message: "`{path}` cannot be read: {err:Debug}"}))
                     }
                 }
             }
             loop text in texts {
                 ^bytes: unblock_uses(text).bytes()
                 bytes.push(U8{0})
-                out.write_bytes(bytes) ?? return Err(PackagesError{message: "stdout: {err}"})
+                out.write_bytes(bytes) !! return Err(PackagesError{message: "stdout: {err:Debug}"})
             }
         }
         "unit" -> {
-            out.write(compiler_fixture_unit(root, entries(args))) ?? return Err(PackagesError{message: "stdout: {err}"})
+            out.write(compiler_fixture_unit(root, entries(args))!) !! return Err(PackagesError{message: "stdout: {err:Debug}"})
         }
         "unit-inputs" -> {
-            loop input in compiler_fixture_inputs(root, entries(args)) {
+            loop input in compiler_fixture_inputs(root, entries(args))! {
                 print("{input.path}\t{input.text}")
             }
         }
@@ -186,7 +187,7 @@ command: fn(root: String, name: String, args: [String]) -[Env, Exec, FS, IO, Tim
 
 // The texts of `input`, each followed by a NUL byte.
 framed_texts: fn(input: String) -> [String] PackagesError! {
-    nul: String.from_bytes([U8]{U8{0}}) ?? ""
+    nul: String.from_bytes([U8]{U8{0}}) !! panic("NUL is ASCII")
     if input != "" && !input.ends_with(nul) {
         return Err(PackagesError{message: "stdin: the last text is not followed by a NUL byte"})
     }
@@ -195,24 +196,24 @@ framed_texts: fn(input: String) -> [String] PackagesError! {
     texts
 }
 
-one_entry: fn(args: [String]) -[Exec, IO]> String Never! {
-    if args.len() > 1 -> usage()
-    if args.len() == 1 -> args[0] else -> ENTRY_PACKAGE
+one_entry: fn(args: [String]) -[Exec, IO]> String {
+    if args.len() > 1 { usage() }
+    if args.len() == 1 { args[0].copy() } else { ENTRY_PACKAGE }
 }
 
-entries: fn(args: [String]) -> [String] Never! {
-    if args.len() == 0 -> [String]{ENTRY_PACKAGE} else -> args
+entries: fn(args: [String]) -> [String] {
+    if args.len() == 0 { [String]{ENTRY_PACKAGE} } else { args.copy() }
 }
 
 no_arguments: fn(args: [String]) -[Exec, IO]> {
-    if args.len() > 0 -> usage()
+    if args.len() > 0 { usage() }
 }
 
 // --- packages -------------------------------------------------------------------
 
-is_project: fn(directory: String) -[FS]> Bool Never! {
+is_project: fn(directory: String) -[FS]> Bool {
     loop marker in PROJECT_MARKERS {
-        if files.exists(files.join(directory, marker)) -> return true
+        if files.exists(files.join(directory, marker)) { return true }
     }
     false
 }
@@ -222,53 +223,53 @@ is_project: fn(directory: String) -[FS]> Bool Never! {
 // filter.
 package_tree: fn(repo: String, directory: String) -[FS]> [String] PackagesError! {
     ^found: [String]{}
-    walk_tree(repo, directory, found)
+    walk_tree(repo, directory, ^found)!
     found
 }
 
 walk_tree: fn(repo: String, directory: String, found: ^[String]) -[FS]> PackagesError! {
-    listed: files.list_dir(files.join(repo, directory)) ?? return Err(PackagesError{message: "`{directory}` cannot be listed: {err}"})
+    listed: files.list_dir(files.join(repo, directory)) !! return Err(PackagesError{message: "`{directory}` cannot be listed: {err:Debug}"})
     ^names: [String]{}
-    loop entry in listed -> names.push(entry.name)
+    loop entry in listed { names.push(entry.name) }
     names.sort()
     loop name in names {
-        if name.starts_with(".") || SKIPPED_NAMES.contains(name) -> next
+        if name.starts_with(".") || SKIPPED_NAMES.contains(name) { skip }
         child: "{directory}/{name}"
         path: files.join(repo, child)
-        if files.is_symlink(path) -> next
+        if files.is_symlink(path) { skip }
         if files.is_dir(path) {
-            if !is_project(path) -> walk_tree(repo, child, found)
-            next
+            if !is_project(path) { walk_tree(repo, child, ^found)! }
+            skip
         }
-        if files.is_file(path) -> found.push(child)
+        if files.is_file(path) { found.push(child) }
     }
     Ok()
 }
 
 // The value of the first `KEY: "VALUE"` line of `text`, "" when there is none.
-quoted_line: fn(text: String, key: String) -> String Never! {
+quoted_line: fn(text: String, key: String) -> String {
     loop line in text.lines() {
-        if !line.starts_with("{key}:") -> next
+        if !line.starts_with("{key}:") { skip }
         rest: line.removeprefix("{key}:").trim()
-        if !rest.starts_with("\"") -> next
+        if !rest.starts_with("\"") { skip }
         value: rest.removeprefix("\"").partition("\"")
-        if value.sep != "" && value.head != "" -> return value.head
+        if value.sep != "" && value.head != "" { return value.head }
     }
     ""
 }
 
 // The relative paths of a package.jet's `deps: { ... }` block: each row
 // `name: ./Dir` or `name: ../Dir` (a registry version is no path).
-manifest_deps: fn(text: String) -> [String] Never! {
+manifest_deps: fn(text: String) -> [String] {
     ^rows: [String]{}
     ^inside: false
     ^closed: false
     loop line in text.lines() {
         ^current: line.copy()
         if !inside {
-            if !line.starts_with("deps:") -> next
+            if !line.starts_with("deps:") { skip }
             rest: line.removeprefix("deps:").trim()
-            if !rest.starts_with("{{") -> next
+            if !rest.starts_with("{{") { skip }
             inside = true
             current = rest.removeprefix("{{")
         }
@@ -280,61 +281,61 @@ manifest_deps: fn(text: String) -> [String] Never! {
         }
     }
     ^paths: [String]{}
-    if !closed -> return paths
+    if !closed { return paths }
     loop row in rows {
         path: dep_path(row)
-        if path != "" -> paths.push(path)
+        if path != "" { paths.push(path) }
     }
     paths
 }
 
 // The path of one `deps` row, "" when the row names no path.
-dep_path: fn(row: String) -> String Never! {
+dep_path: fn(row: String) -> String {
     line: row.trim()
-    entry: if line.ends_with(",") -> line.removesuffix(",").trim() else -> line
+    entry: if line.ends_with(",") { line.removesuffix(",").trim() } else { line.copy() }
     parts: entry.partition(":")
-    if parts.sep == "" || !is_word(parts.head) -> return ""
+    if parts.sep == "" || !is_word(parts.head) { return "" }
     value: parts.tail.trim()
-    if value == "." || value == ".." -> return value
-    if !value.starts_with("./") && !value.starts_with("../") -> return ""
-    if value.contains(",") || value.contains(" ") || value.contains("\t") -> return ""
+    if value == "." || value == ".." { return value }
+    if !value.starts_with("./") && !value.starts_with("../") { return "" }
+    if value.contains(",") || value.contains(" ") || value.contains("\t") { return "" }
     value
 }
 
-is_word: fn(text: String) -> Bool Never! {
-    if text == "" -> return false
+is_word: fn(text: String) -> Bool {
+    if text == "" { return false }
     loop byte in text.bytes() {
-        if !is_ident_byte(byte) -> return false
+        if !is_ident_byte(byte) { return false }
     }
     true
 }
 
-is_ident_start: fn(byte: U8) -> Bool Never! {
+is_ident_start: fn(byte: U8) -> Bool {
     code: Int{byte}
     (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95
 }
 
-is_ident_byte: fn(byte: U8) -> Bool Never! {
+is_ident_byte: fn(byte: U8) -> Bool {
     code: Int{byte}
     is_ident_start(byte) || (code >= 48 && code <= 57)
 }
 
 // `path` joined to `directory` and normalized; "" when a `..` climbs above
 // the start. An absolute `path` stands alone.
-normalize_join: fn(directory: String, path: String) -> String Never! {
-    whole: if path.starts_with("/") -> path else -> "{directory}/{path}"
+normalize_join: fn(directory: String, path: String) -> String {
+    whole: if path.starts_with("/") { path.copy() } else { "{directory}/{path}" }
     ^parts: [String]{}
     loop part in whole.split("/") {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." { skip }
         if part == ".." {
-            if parts.len() == 0 -> return ""
+            if parts.len() == 0 { return "" }
             ^_: parts.pop()
-            next
+            skip
         }
         parts.push(part)
     }
     joined: parts.join("/")
-    if whole.starts_with("/") -> "/{joined}" else -> joined
+    if whole.starts_with("/") { "/{joined}" } else { joined }
 }
 
 // The packages `entry` (a repo-relative package directory) depends on, itself
@@ -343,16 +344,16 @@ normalize_join: fn(directory: String, path: String) -> String Never! {
 compiler_packages: fn(repo: String, entry: String) -[FS]> [Package] PackagesError! {
     ^packages: [Package]{}
     ^visiting: [String]{}
-    visit_package(repo, normalize_join(".", entry), packages, visiting)
+    visit_package(repo, normalize_join(".", entry), ^packages, ^visiting)!
     packages
 }
 
 visit_package: fn(repo: String, directory: String, packages: ^[Package], visiting: ^[String]) -[FS]> PackagesError! {
-    manifest: files.read(files.join(repo, "{directory}/package.jet")) ?? return Err(PackagesError{message: "{directory}/package.jet cannot be read: {err}"})
+    manifest: files.read(files.join(repo, "{directory}/package.jet")) !! return Err(PackagesError{message: "{directory}/package.jet cannot be read: {err:Debug}"})
     name: quoted_line(manifest, "name")
-    if name == "" -> return Err(PackagesError{message: "{directory}/package.jet names no package"})
+    if name == "" { return Err(PackagesError{message: "{directory}/package.jet names no package"}) }
     loop known in packages {
-        if known.name == name -> return Ok()
+        if known.name == name { return Ok() }
     }
     if visiting.contains(name) {
         return Err(PackagesError{message: "package dependency cycle through {name}"})
@@ -363,9 +364,9 @@ visit_package: fn(repo: String, directory: String, packages: ^[Package], visitin
         if target == "" {
             return Err(PackagesError{message: "{directory}/package.jet names a dependency outside the repository: {path}"})
         }
-        visit_package(repo, target, packages, visiting)
+        visit_package(repo, target, ^packages, ^visiting)!
     }
-    packages.push(Package{name: name, directory: directory})
+    packages.push(Package{name: name, directory: directory.copy()})
     Ok()
 }
 
@@ -375,24 +376,24 @@ compiler_sources: fn(repo: String, packages: [Package]) -[FS]> [Sources] Package
     ^out: [Sources]{}
     loop package in packages {
         ^members: [String]{}
-        loop path in package_tree(repo, package.directory) {
+        loop path in package_tree(repo, package.directory)! {
             base: path.rpartition("/").tail
-            if !base.ends_with(".jet") || RESERVED_SOURCE_NAMES.contains(base) -> next
-            bytes: files.read_bytes(files.join(repo, path)) ?? return Err(PackagesError{message: "`{path}` cannot be read: {err}"})
+            if !base.ends_with(".jet") || RESERVED_SOURCE_NAMES.contains(base) { skip }
+            bytes: files.read_bytes(files.join(repo, path)) !! return Err(PackagesError{message: "`{path}` cannot be read: {err:Debug}"})
             if bytes.len() >= 3 && bytes[0] == (U8{35}) && bytes[1] == (U8{33}) && bytes[2] == (U8{47}) {
-                next
+                skip
             }
             members.push(path)
         }
-        out.push(Sources{name: package.name, directory: package.directory, files: members})
+        out.push(Sources{name: package.name.copy(), directory: package.directory.copy(), files: members})
     }
     out
 }
 
-compiler_input_roots: fn(packages: [Package]) -> [String] Never! {
+compiler_input_roots: fn(packages: [Package]) -> [String] {
     ^roots: [String]{}
-    loop path in WORKSPACE_FILES -> roots.push(path)
-    loop found in packages -> roots.push(found.directory)
+    loop path in WORKSPACE_FILES { roots.push(path) }
+    loop found in packages { roots.push(found.directory.copy()) }
     roots.push("Core")
     roots
 }
@@ -401,17 +402,17 @@ compiler_inputs: fn(repo: String, roots: [String]) -[FS]> [String] PackagesError
     ^found: [String]{}
     loop path in roots {
         whole: files.join(repo, path)
-        if !files.exists(whole) -> next
+        if !files.exists(whole) { skip }
         if files.is_file(whole) {
             found.push(path.copy())  // copy: `roots` keeps its rows
-            next
+            skip
         }
-        found.extend(package_tree(repo, path))
+        found.extend(package_tree(repo, path)!)
     }
     found.sort()
     ^unique: [String]{}
     loop path in found {
-        if unique.len() > 0 && unique[unique.len() - 1] == path -> next
+        if unique.len() > 0 && unique[unique.len() - 1] == path { skip }
         unique.push(path)
     }
     unique
@@ -419,23 +420,23 @@ compiler_inputs: fn(repo: String, roots: [String]) -[FS]> [String] PackagesError
 
 // Whether the repo-relative `path` (which may no longer exist) is a compiler
 // input under `roots`: the same exclusions as the walk, judged on the path.
-is_compiler_input: fn(repo: String, path: String, roots: [String]) -[FS]> Bool Never! {
+is_compiler_input: fn(repo: String, path: String, roots: [String]) -[FS]> Bool {
     loop input in roots {
-        if path == input -> return true
-        if !path.starts_with("{input}/") -> next
+        if path == input { return true }
+        if !path.starts_with("{input}/") { skip }
         parts: path.removeprefix("{input}/").split("/").to_list()
         ^skipped: false
         loop part in parts {
-            if part.starts_with(".") || SKIPPED_NAMES.contains(part) -> skipped = true
+            if part.starts_with(".") || SKIPPED_NAMES.contains(part) { skipped = true }
         }
-        if skipped -> next
+        if skipped { skip }
         ^directory: files.join(repo, input)
         ^project: false
         loop at in 0..<(parts.len() - 1) {
             directory = files.join(directory, parts[at])
-            if is_project(directory) -> project = true
+            if is_project(directory) { project = true }
         }
-        if !project -> return true
+        if !project { return true }
     }
     false
 }
@@ -447,31 +448,31 @@ push_u64: fn(out: ^[U8], value: Int) {
         digits.push(checked(U8{rest % 256}) ?? U8{0})
         rest /%= 256
     }
-    loop at in 0..<8 -> out.push(digits[7 - at])
+    loop at in 0..<8 { out.push(digits[7 - at]) }
 }
 
 // The compiler's source identity of `repo`:
 // `<binary>@<version>#<sha256>` over the domain, a NUL, then each input in
 // byte order as its path and its bytes, each after its 8-byte big-endian length.
 compiler_source_identity: fn(repo: String) -[FS]> String PackagesError! {
-    inputs: compiler_inputs(repo, compiler_input_roots(compiler_packages(repo, ENTRY_PACKAGE)))
+    inputs: compiler_inputs(repo, compiler_input_roots(compiler_packages(repo, ENTRY_PACKAGE)!))!
     ^message: [U8]{}
     message.extend(SOURCE_DOMAIN.bytes())
     message.push(U8{0})
     loop path in inputs {
-        bytes: files.read_bytes(files.join(repo, path)) ?? return Err(PackagesError{message: "`{path}` cannot be read: {err}"})
+        bytes: files.read_bytes(files.join(repo, path)) !! return Err(PackagesError{message: "`{path}` cannot be read: {err:Debug}"})
         key: path.bytes()
-        push_u64(message, key.len())
+        push_u64(^message, key.len())
         message.extend(key)
-        push_u64(message, bytes.len())
+        push_u64(^message, bytes.len())
         message.extend(bytes)
     }
     registry: "Compiler/JetCLI/Source/CLI/Registry.jet"
     manifest: "Jetpack/PackageModel/Source/Manifest/Manifest.jet"
-    binary: quoted_line(files.read(files.join(repo, registry)) ?? "", "JET_CLI_BINARY")
-    version: quoted_line(files.read(files.join(repo, manifest)) ?? "", "JET_VERSION")
-    if binary == "" -> return Err(PackagesError{message: "{registry} declares no JET_CLI_BINARY"})
-    if version == "" -> return Err(PackagesError{message: "{manifest} declares no JET_VERSION"})
+    binary: quoted_line(files.read(files.join(repo, registry)) !! "", "JET_CLI_BINARY")
+    version: quoted_line(files.read(files.join(repo, manifest)) !! "", "JET_VERSION")
+    if binary == "" { return Err(PackagesError{message: "{registry} declares no JET_CLI_BINARY"}) }
+    if version == "" { return Err(PackagesError{message: "{manifest} declares no JET_VERSION"}) }
     "{binary}@{version}#{crypto.sha256(message).hex()}"
 }
 
@@ -479,15 +480,15 @@ compiler_source_identity: fn(repo: String) -[FS]> String PackagesError! {
 
 // The packages of every ENTRY and their dependencies, each once, in the
 // order they are first reached.
-entry_packages: fn(repo: String, entries: [String]) -[FS]> [Package] PackagesError! {
+entry_packages: fn(repo: String, entry_paths: [String]) -[FS]> [Package] PackagesError! {
     ^out: [Package]{}
-    loop entry in entries {
-        loop found in compiler_packages(repo, entry) {
+    loop entry in entry_paths {
+        loop found in compiler_packages(repo, entry)! {
             ^known: false
             loop have in out {
-                if have.name == found.name -> known = true
+                if have.name == found.name { known = true }
             }
-            if !known -> out.push(found)
+            if !known { out.push(found) }
         }
     }
     out
@@ -497,28 +498,28 @@ entry_packages: fn(repo: String, entries: [String]) -[FS]> [Package] PackagesErr
 // root `run.jet`.
 fixture_files: fn(repo: String, packages: [Package]) -[FS]> [String] PackagesError! {
     ^out: [String]{}
-    loop package in compiler_sources(repo, packages) {
+    loop package in compiler_sources(repo, packages)! {
         entry: "{package.directory}/run.jet"
         loop path in package.files {
-            if path != entry -> out.push(path)
+            if path != entry { out.push(path) }
         }
     }
     out
 }
 
-compiler_fixture_unit: fn(repo: String, entries: [String]) -[FS]> String PackagesError! {
-    packages: entry_packages(repo, entries)
+compiler_fixture_unit: fn(repo: String, entry_paths: [String]) -[FS]> String PackagesError! {
+    packages: entry_packages(repo, entry_paths)!
     ^names: [String]{}
-    loop found in compiler_packages(repo, ENTRY_PACKAGE) -> names.push(found.name)
+    loop found in compiler_packages(repo, ENTRY_PACKAGE)! { names.push(found.name) }
     loop found in packages {
-        if !names.contains(found.name) -> names.push(found.name)
+        if !names.contains(found.name) { names.push(found.name) }
     }
     ^units: [UnitFile]{}
-    loop path in fixture_files(repo, packages) {
-        text: files.read(files.join(repo, path)) ?? return Err(PackagesError{message: "`{path}` cannot be read: {err}"})
+    loop path in fixture_files(repo, packages)! {
+        text: files.read(files.join(repo, path)) !! return Err(PackagesError{message: "`{path}` cannot be read: {err:Debug}"})
         units.push(UnitFile{path: path, text: text})
     }
-    fixture_unit(units, names)
+    fixture_unit(units, names)!
 }
 
 // `units` joined into one namespace, blanking `use` lines of the packages
@@ -534,11 +535,11 @@ fixture_unit: fn(units: [UnitFile], names: [String]) -> String PackagesError! {
     ^out: [U8]{}
     loop unit in units {
         packages_blanked: blank_package_imports(unblock_uses(unit.text), names)
-        members_kept: blank_repeated_members(packages_blanked, seen_members)
-        text: blank_repeated_imports(members_kept, seen_imports)
+        members_kept: blank_repeated_members(packages_blanked, ^seen_members)
+        text: blank_repeated_imports(members_kept, ^seen_imports)
         loop line in text.split("\n") {
             name: declared_name(line)
-            if name == "" -> next
+            if name == "" { skip }
             slot: owner_at.get(name) ?? -1
             if {
                 slot >= 0 -> owner_paths[slot].push(unit.path.copy())  // copy: every name of the file records it
@@ -550,7 +551,7 @@ fixture_unit: fn(units: [UnitFile], names: [String]) -> String PackagesError! {
             }
         }
         out.extend(text.bytes())
-        if !text.ends_with("\n") -> out.push(U8{10})
+        if !text.ends_with("\n") { out.push(U8{10}) }
     }
     ^clashes: [String]{}
     loop at in 0..<owner_names.len() {
@@ -561,15 +562,15 @@ fixture_unit: fn(units: [UnitFile], names: [String]) -> String PackagesError! {
     if clashes.len() > 0 {
         return Err(PackagesError{message: "fixture unit: {clashes.len()} top-level name(s) declared in more than one file:\n{clashes.join("\n")}"})
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! panic("fixture_unit: joined UTF-8 sources stay UTF-8")
 }
 
 // The name a line declares at the top level (`name: ` at its start), "" when
 // it declares none.
-declared_name: fn(line: String) -> String Never! { ident_colon(line.bytes(), 0) }
+declared_name: fn(line: String) -> String { ident_colon(line.bytes(), 0) }
 
 // The identifier at `at` of `raw` when `: ` follows it, else "".
-ident_colon: fn(raw: [U8], at: Int) -> String Never! {
+ident_colon: fn(raw: [U8], at: Int) -> String {
     end: ident_end(raw, at)
     if end == at || end + 1 >= raw.len() || raw[end] != (U8{58}) || raw[end + 1] != (U8{32}) {
         return ""
@@ -578,52 +579,52 @@ ident_colon: fn(raw: [U8], at: Int) -> String Never! {
 }
 
 // The end of the identifier starting at `at` of `raw` (`at` when none does).
-ident_end: fn(raw: [U8], at: Int) -> Int Never! {
-    if at >= raw.len() || !is_ident_start(raw[at]) -> return at
+ident_end: fn(raw: [U8], at: Int) -> Int {
+    if at >= raw.len() || !is_ident_start(raw[at]) { return at }
     ^end: at + 1
-    loop end < raw.len() && is_ident_byte(raw[end]) -> end += 1
+    loop end < raw.len() && is_ident_byte(raw[end]) { end += 1 }
     end
 }
 
-text_of: fn(raw: [U8], start: Int, end: Int) -> String Never! {
-    if start >= end -> return ""
-    String.from_bytes(raw.slice(start, end)) ?? ""
+text_of: fn(raw: [U8], start: Int, end: Int) -> String {
+    if start >= end { return "" }
+    String.from_bytes(raw.slice(start, end)) !! panic("text_of: slice {start}..<{end} splits a UTF-8 sequence")
 }
 
-starts_at: fn(raw: [U8], at: Int, prefix: String) -> Bool Never! {
+starts_at: fn(raw: [U8], at: Int, prefix: String) -> Bool {
     want: prefix.bytes()
-    if at + want.len() > raw.len() -> return false
+    if at + want.len() > raw.len() { return false }
     loop k in 0..<want.len() {
-        if raw[at + k] != want[k] -> return false
+        if raw[at + k] != want[k] { return false }
     }
     true
 }
 
 // The offset of the first `byte` of `raw` at or after `from`, -1 when none.
-find_byte: fn(raw: [U8], from: Int, byte: U8) -> Int Never! {
+find_byte: fn(raw: [U8], from: Int, byte: U8) -> Int {
     ^at: from
     loop at < raw.len() {
-        if raw[at] == byte -> return at
+        if raw[at] == byte { return at }
         at += 1
     }
     -1
 }
 
 // The offset after the line holding `at` (after its newline), or the end.
-next_line: fn(raw: [U8], at: Int) -> Int Never! {
+next_line: fn(raw: [U8], at: Int) -> Int {
     newline: find_byte(raw, at, U8{10})
-    if newline < 0 -> raw.len() else -> newline + 1
+    if newline < 0 { raw.len() } else { newline + 1 }
 }
 
 // `text` with every character but a newline turned to spaces, one space per
 // UTF-16 unit, as the node tooling's fixture units blanked them.
-blank: fn(text: String) -> String Never! {
+blank: fn(text: String) -> String {
     ^out: [U8]{}
-    blank_into(out, text.bytes(), 0, text.bytes().len())
-    String.from_bytes(out) ?? ""
+    blank_into(^out, text.bytes(), 0, text.bytes().len())
+    String.from_bytes(out) !! panic("blank: spaces and newlines are UTF-8")
 }
 
-blank_into: fn(out: ^[U8], raw: [U8], start: Int, end: Int) Never! {
+blank_into: fn(out: ^[U8], raw: [U8], start: Int, end: Int) {
     loop at in start..<end {
         code: Int{raw[at]}
         if {
@@ -637,44 +638,44 @@ blank_into: fn(out: ^[U8], raw: [U8], start: Int, end: Int) Never! {
     }
 }
 
-copy_into: fn(out: ^[U8], raw: [U8], start: Int, end: Int) Never! {
-    loop at in start..<end -> out.push(raw[at])
+copy_into: fn(out: ^[U8], raw: [U8], start: Int, end: Int) {
+    loop at in start..<end { out.push(raw[at]) }
 }
 
 // The end of a package import starting at line start `at`: `use NAME.[…]`
 // through its `]`, or `use NAME.member` with only blanks after it up to the
 // end of its line. -1 when the line starts no package import.
-package_import_end: fn(raw: [U8], at: Int, names: [String]) -> Int Never! {
-    if !starts_at(raw, at, "use ") -> return -1
+package_import_end: fn(raw: [U8], at: Int, names: [String]) -> Int {
+    if !starts_at(raw, at, "use ") { return -1 }
     loop name in names {
-        if !starts_at(raw, at + 4, "{name}.") -> next
+        if !starts_at(raw, at + 4, "{name}.") { skip }
         after: at + 4 + name.bytes().len() + 1
         if after < raw.len() && raw[after] == (U8{91}) {
             close: find_byte(raw, after + 1, U8{93})
-            return if close < 0 -> -1 else -> close + 1
+            return if close < 0 { -1 } else { close + 1 }
         }
         ^end: ident_end(raw, after)
-        if end == after -> return -1
-        loop end < raw.len() && (raw[end] == (U8{32}) || raw[end] == (U8{9})) -> end += 1
-        if end < raw.len() && raw[end] != (U8{10}) -> return -1
+        if end == after { return -1 }
+        loop end < raw.len() && (raw[end] == (U8{32}) || raw[end] == (U8{9})) { end += 1 }
+        if end < raw.len() && raw[end] != (U8{10}) { return -1 }
         return end
     }
     -1
 }
 
-blank_package_imports: fn(text: String, names: [String]) -> String Never! {
+blank_package_imports: fn(text: String, names: [String]) -> String {
     raw: text.bytes()
     ^out: [U8]{}
     ^at: 0
     loop at < raw.len() {
         end: package_import_end(raw, at, names)
-        start: if end >= 0 -> end else -> at
-        if end >= 0 -> blank_into(out, raw, at, end)
+        start: if end >= 0 { end } else { at }
+        if end >= 0 { blank_into(^out, raw, at, end) }
         stop: next_line(raw, start)
-        copy_into(out, raw, start, stop)
+        copy_into(^out, raw, start, stop)
         at = stop
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! panic("blank_package_imports: blanking whole lines keeps UTF-8 valid")
 }
 
 // A grouped Core import at line start `at`: `use core(.member)*.[…]`, with the
@@ -686,21 +687,21 @@ CoreGroup: struct {
     end: Int,
 }
 
-core_group: fn(raw: [U8], at: Int) -> CoreGroup? Never! {
-    if !starts_at(raw, at, "use core") -> return None
+core_group: fn(raw: [U8], at: Int) -> CoreGroup? {
+    if !starts_at(raw, at, "use core") { return None }
     ^cursor: at + 8
     loop cursor + 1 < raw.len() && raw[cursor] == (U8{46}) && is_ident_start(raw[cursor + 1]) {
         cursor = ident_end(raw, cursor + 1)
     }
-    if !starts_at(raw, cursor, ".[") -> return None
+    if !starts_at(raw, cursor, ".[") { return None }
     close: find_byte(raw, cursor + 2, U8{93})
-    if close < 0 -> return None
+    if close < 0 { return None }
     Val(CoreGroup{module_end: cursor, open: cursor + 1, end: close + 1})
 }
 
 // A repeated member of a grouped Core import is blanked, keeping every
 // surviving token at its offset; forms this does not recognize stay as written.
-blank_repeated_members: fn(text: String, seen: ^[String:Bool]) -> String Never! {
+blank_repeated_members: fn(text: String, seen: ^[String:Bool]) -> String {
     raw: text.bytes()
     ^out: [U8]{}
     ^at: 0
@@ -710,26 +711,26 @@ blank_repeated_members: fn(text: String, seen: ^[String:Bool]) -> String Never! 
             path: text_of(raw, at + 4, group.module_end)
             whole: text_of(raw, at, group.end)
             members: text_of(raw, group.open + 1, group.end - 1)
-            out.extend(member_imports(whole, path, members, seen).bytes())
+            out.extend(member_imports(whole, path, members, ^seen).bytes())
             start = group.end
         }
         stop: next_line(raw, start)
-        copy_into(out, raw, start, stop)
+        copy_into(^out, raw, start, stop)
         at = stop
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! panic("blank_repeated_members: rewriting whole imports keeps UTF-8 valid")
 }
 
-member_imports: fn(whole: String, path: String, members: String, seen: ^[String:Bool]) -> String Never! {
+member_imports: fn(whole: String, path: String, members: String, seen: ^[String:Bool]) -> String {
     parts: members.split(",").to_list()
     ^bindings: [String]{}
     loop part in parts {
         name: part.trim().copy()
         if name == "" {
             bindings.push("")
-            next
+            skip
         }
-        if ident_end(name.bytes(), 0) != name.bytes().len() -> return whole.copy()  // copy: an unrecognized form stays as written
+        if ident_end(name.bytes(), 0) != name.bytes().len() { return whole.copy() }  // copy: an unrecognized form stays as written
         bindings.push(name)
     }
     ^removed: false
@@ -737,26 +738,26 @@ member_imports: fn(whole: String, path: String, members: String, seen: ^[String:
     loop binding in bindings {
         if binding == "" {
             kept.push(false)
-            next
+            skip
         }
         key: "{path}.{binding}"
         if seen.get(key) ?? false {
             removed = true
             kept.push(false)
-            next
+            skip
         }
         seen[key] = true
         kept.push(true)
     }
-    if !removed -> return whole.copy()  // copy: nothing repeated, the import stays as written
+    if !removed { return whole.copy() }  // copy: nothing repeated, the import stays as written
     ^last: -1
     loop index in 0..<kept.len() {
-        if kept[index] -> last = index
+        if kept[index] { last = index }
     }
-    if last < 0 -> return blank(whole)
+    if last < 0 { return blank(whole) }
     ^rewritten: ""
     loop index in 0..<parts.len() {
-        piece: if kept[index] -> parts[index] else -> blank(parts[index])
+        piece: if kept[index] { parts[index].copy() } else { blank(parts[index]) }
         separator: if {
             index == parts.len() - 1 -> ""
             kept[index] && index < last -> ","
@@ -768,12 +769,12 @@ member_imports: fn(whole: String, path: String, members: String, seen: ^[String:
 }
 
 // A single-line Core import: `use core.x` or `use alias: core.x`, with no `[`.
-is_core_import_line: fn(line: String) -> Bool Never! { is_core_use(line) && !line.contains("[") }
+is_core_import_line: fn(line: String) -> Bool { is_core_use(line) && !line.contains("[") }
 
 // A `use core.x` or `use alias: core.x` line, member list or not.
-is_core_use: fn(line: String) -> Bool Never! {
+is_core_use: fn(line: String) -> Bool {
     raw: line.bytes()
-    if !starts_at(raw, 0, "use ") -> return false
+    if !starts_at(raw, 0, "use ") { return false }
     ^at: 4
     alias: ident_end(raw, 4)
     if alias > 4 && starts_at(raw, alias, ": ") && starts_at(raw, alias + 2, "core.") {
@@ -783,16 +784,16 @@ is_core_use: fn(line: String) -> Bool Never! {
 }
 
 // A Core import line repeated from an earlier file (or line) is blanked.
-blank_repeated_imports: fn(text: String, seen: ^[String:Bool]) -> String Never! {
+blank_repeated_imports: fn(text: String, seen: ^[String:Bool]) -> String {
     ^lines: [String]{}
     loop line in text.split("\n") {
         if is_core_import_line(line) {
             key: line.trim_end()
             if seen.get(key) ?? false {
                 lines.push(blank(line))
-                next
+                skip
             }
-            seen[key] = true
+            seen[key.copy()] = true
         }
         lines.push(line)
     }
@@ -800,22 +801,22 @@ blank_repeated_imports: fn(text: String, seen: ^[String:Bool]) -> String Never! 
 }
 
 // The comptime inputs of the fixture unit of `entries`.
-compiler_fixture_inputs: fn(repo: String, entries: [String]) -[Env, FS]> [UnitFile] PackagesError! {
-    root: normalize_join(".", files.absolute(repo) ?? repo)
-    packages: entry_packages(repo, entries)
+compiler_fixture_inputs: fn(repo: String, entry_paths: [String]) -[Env, FS]> [UnitFile] PackagesError! {
+    root: normalize_join(".", files.absolute(repo) !! repo)
+    packages: entry_packages(repo, entry_paths)!
     ^inputs: [UnitFile]{}
     ^at: [String:Int]{}
     ^clashes: [String]{}
-    loop path in fixture_files(repo, packages) {
-        text: files.read(files.join(repo, path)) ?? return Err(PackagesError{message: "`{path}` cannot be read: {err}"})
+    loop path in fixture_files(repo, packages)! {
+        text: files.read(files.join(repo, path)) !! return Err(PackagesError{message: "`{path}` cannot be read: {err:Debug}"})
         loop literal in embed_literals(text) {
             target: normalize_join("{root}/{path.rpartition("/").head}", literal)
-            if target == "" || !files.exists(target) -> next
+            if target == "" || !files.exists(target) { skip }
             slot: at.get(literal) ?? -1
             if slot < 0 {
                 at[literal] = inputs.len()
                 inputs.push(UnitFile{path: literal, text: target})
-                next
+                skip
             }
             known: inputs[slot].text
             if known != target {
@@ -832,17 +833,17 @@ compiler_fixture_inputs: fn(repo: String, entries: [String]) -[Env, FS]> [UnitFi
 
 // Each literal of `embed_file("…")` or `embed_bytes("…")` in `text` (a
 // whole-word call; a literal holding `\`, `{` or `}` is no path).
-embed_literals: fn(text: String) -> [String] Never! {
+embed_literals: fn(text: String) -> [String] {
     raw: text.bytes()
     ^out: [String]{}
     ^at: 0
     loop at < raw.len() {
         ^open: -1
-        if starts_at(raw, at, "embed_file(\"") -> open = at + 12
-        if starts_at(raw, at, "embed_bytes(\"") -> open = at + 13
+        if starts_at(raw, at, "embed_file(\"") { open = at + 12 }
+        if starts_at(raw, at, "embed_bytes(\"") { open = at + 13 }
         if open < 0 || (at > 0 && is_ident_byte(raw[at - 1])) {
             at += 1
-            next
+            skip
         }
         ^end: open
         loop end < raw.len() && raw[end] != (U8{34}) && raw[end] != (U8{92}) && raw[end] != (U8{123}) && raw[end] != (U8{125}) {
@@ -851,7 +852,7 @@ embed_literals: fn(text: String) -> [String] Never! {
         if end > open && starts_at(raw, end, "\")") {
             out.push(text_of(raw, open, end))
             at = end + 2
-            next
+            skip
         }
         at += 1
     }
@@ -860,7 +861,7 @@ embed_literals: fn(text: String) -> [String] Never! {
 
 // --- use blocks ---------------------------------------------------------------
 
-is_space: fn(b: U8) -> Bool Never! {
+is_space: fn(b: U8) -> Bool {
     b == (U8{32}) || b == (U8{9}) || b == (U8{10}) || b == (U8{13}) || b == (U8{11}) || b == (U8{12})
 }
 
@@ -868,7 +869,7 @@ is_space: fn(b: U8) -> Bool Never! {
 // every line and byte offset: `use {` and its `}` turn to spaces and each
 // row's last four columns of indentation become `use `. Line-based import
 // scans then see the single-line form.
-unblock_uses: fn(text: String) -> String Never! {
+unblock_uses: fn(text: String) -> String {
     ^lines: text.split("\n").to_list()
     ^indent: ""
     ^open: false
@@ -877,30 +878,30 @@ unblock_uses: fn(text: String) -> String Never! {
         line: lines[at]
         if !open {
             trimmed: line.trim_start()
-            lead: line.removesuffix(trimmed)
+            lead: line.removesuffix(trimmed.copy())
             if lead.bytes().all(fn(b) { is_space(b) }) && trimmed.starts_with("use {{") && trimmed.removeprefix("use {{").trim() == "" {
                 indent = lead
                 open = true
                 lines[at] = blank(line)
             }
-            next
+            skip
         }
         closer: "{indent}}}"
         if depth == 0 && line.trim_end() == closer {
             open = false
             lines[at] = blank(line)
-            next
+            skip
         }
         row: "{indent}    "
         if depth == 0 && line.starts_with(row) {
             rest: line.removeprefix(row)
-            first: if rest.count_bytes() > 0 -> rest.bytes()[0] else -> U8{0}
-            if is_ident_start(first) || first == (U8{34}) -> lines[at] = "{indent}use {rest}"
+            first: if rest.count_bytes() > 0 { rest.bytes()[0] } else { U8{0} }
+            if is_ident_start(first) || first == (U8{34}) { lines[at] = "{indent}use {rest}" }
         }
         code: line.partition("//").head
         loop b in code.bytes() {
-            if b == (U8{91}) -> depth += 1
-            if b == (U8{93}) -> depth -= 1
+            if b == (U8{91}) { depth += 1 }
+            if b == (U8{93}) { depth -= 1 }
         }
     }
     lines.join("\n")
@@ -927,7 +928,7 @@ unblock_uses: fn(text: String) -> String Never! {
         UnitFile{path: "Compiler/JetFoundation/Source/More.jet", text: "use {{\n    core.text.[Rune, Glyph]\n    files: core.files\n}}\nmore: fn() {{}}\n"},
         UnitFile{path: "Compiler/JetCLI/Source/Cli.jet", text: "use jet_foundation.[found]\nuse jet_foundation.Row  \nuse files: core.files\ncli: fn() {{ found() }}\n"},
     }
-    unit: fixture_unit(units, [String]{"jet_foundation", "jet_cli"}) ?? panic("the unit was refused: {err.message}")
+    unit: fixture_unit(units, [String]{"jet_foundation", "jet_cli"}) !! panic("the unit was refused: {err.message}")
     assert(!unit.contains("use jet_foundation"))
     assert_eq(unit.split("use files: core.files").to_list().len(), 2)
     assert(unit.contains("use core.text.[Text, Rune]"))
@@ -960,7 +961,7 @@ unblock_uses: fn(text: String) -> String Never! {
 }
 
 #Test("the source identity hashes every compiler input and skips nested projects") {
-    repo: files.mkdtemp("packages-identity") ?? panic("a temporary directory cannot be made: {err}")
+    repo: files.mkdtemp("packages-identity") !! panic("a temporary directory cannot be made: {err:Debug}")
     fixture: [String]{
         "Compiler/package.jet",
         "workspace\n",
@@ -979,19 +980,19 @@ unblock_uses: fn(text: String) -> String Never! {
     }
     loop at in 0..<(fixture.len() /% 2) {
         path: files.join(repo, fixture[2 * at])
-        files.create_dir_all(files.dirname(path)) ?? panic("{path}: {err}")
-        files.write(path, fixture[2 * at + 1]) ?? panic("{path}: {err}")
+        files.create_dir_all(files.dirname(path)) !! panic("{path}: {err:Debug}")
+        files.write(path, fixture[2 * at + 1]) !! panic("{path}: {err:Debug}")
     }
-    packages: compiler_packages(repo, ENTRY_PACKAGE) ?? panic(err.message)
+    packages: compiler_packages(repo, ENTRY_PACKAGE) !! panic(err.message)
     roots: compiler_input_roots(packages)
-    assert_eq(roots.join(","), "Compiler/package.jet,Compiler/build.jet,Compiler/JetLexer,Compiler/JetCLI,Core")
+    assert_eq(roots.join(","), "Compiler/package.jet,Compiler/build.jet,Jetpack/CLI/Source/Hosts/PackageDependencyHost.jet,Jetpack/PackageModel/Source/Manifest/PackageFacts.jet,Compiler/JetLexer,Compiler/JetCLI,Core")
     assert(is_compiler_input(repo, "Compiler/JetLexer/package.jet", roots))
     assert(!is_compiler_input(repo, "Compiler/JetLexer/Fixture/package.jet", roots))
     assert(!is_compiler_input(repo, "Compiler/JetCLI/build/x.jet", roots))
     assert(!is_compiler_input(repo, "Tools/Agent/Land.jet", roots))
     // The tree's identity: the version names no compiler input, so only its prefix follows it.
-    assert_eq(compiler_source_identity(repo) ?? panic(err.message), "jet@a0.0.43#279f8e70cba754d961303c99ddc59203a72c4255815cb9c181cfa34779113217")
-    files.remove_all(repo) ?? ()
+    assert_eq(compiler_source_identity(repo) !! panic(err.message), "jet@a0.0.43#279f8e70cba754d961303c99ddc59203a72c4255815cb9c181cfa34779113217")
+    files.remove_all(repo) !! ()
 }
 
 #Test("comptime inputs are whole-word embed calls of plain literals") {

@@ -35,9 +35,9 @@ CS_ALLOWED: [CommentSpellingRow]{
     CommentSpellingRow{path: "Compiler/JetDevServer/Source/EditorHost.jet", count: 1, reason: "URL path check"},
     CommentSpellingRow{path: "Compiler/JetDevServer/Source/WatchService.jet", count: 1, reason: "protocol-relative URL in served HTML"},
     CommentSpellingRow{path: "Compiler/JetDevServer/Source/WebErrorPage.jet", count: 2, reason: "source id and link path checks"},
-    CommentSpellingRow{path: "Compiler/JetRuntime/Source/CompilerNeededURL.jet", count: 1, reason: "URL authority separator"},
-    CommentSpellingRow{path: "Compiler/JetTestKit/Source/UI.jet", count: 4, reason: "jet_testkit has no package deps, so it cannot import jet_foundation"},
+    CommentSpellingRow{path: "Compiler/JetTestKit/Source/UI.jet", count: 4, reason: "jet_testkit depends only on jet_environment_names, so it cannot import jet_foundation"},
     CommentSpellingRow{path: "Compiler/Toolchain/RuntimePack.jet", count: 2, reason: "standalone script; it imports no package"},
+    CommentSpellingRow{path: "Core/App/App.jet", count: 1, reason: "URL authority separator in an app link"},
     CommentSpellingRow{path: "Core/Files/Files.jet", count: 1, reason: "path normalization test"},
     CommentSpellingRow{path: "Core/HTTP/Client.jet", count: 1, reason: "protocol-relative redirect URL"},
     CommentSpellingRow{path: "Core/Net/URL.jet", count: 1, reason: "URL authority separator"},
@@ -56,16 +56,16 @@ CS_ALLOWED: [CommentSpellingRow]{
     CommentSpellingRow{path: "Tools/Agent/CompilerPackages.jet", count: 1, reason: "standalone script; it imports no package"},
     CommentSpellingRow{path: "Tools/Agent/CompilerRegistries.jet", count: 6, reason: "standalone script; it imports no package"},
     CommentSpellingRow{path: "Tools/Agent/CoreCoverage.jet", count: 6, reason: "standalone script; it imports no package"},
+    CommentSpellingRow{path: "Tools/Agent/CoreRows.jet", count: 6, reason: "standalone script; it imports no package"},
     CommentSpellingRow{path: "Tools/Agent/CoreSourceRows.jet", count: 1, reason: "standalone script; it imports no package"},
     CommentSpellingRow{path: "Tools/Agent/CoreSurfaceLedger.jet", count: 1, reason: "standalone script; it imports no package"},
-    CommentSpellingRow{path: "Tools/Agent/DiagnosticRows.jet", count: 2, reason: "standalone script; it imports no package"},
     CommentSpellingRow{path: "Tools/Agent/FmtCorpus.jet", count: 1, reason: "standalone script; it imports no package"},
     CommentSpellingRow{path: "Tools/Agent/JetpackSyntax.jet", count: 1, reason: "standalone script; it imports no package"},
+    CommentSpellingRow{path: "Tools/Agent/Land.jet", count: 2, reason: "the header openers of the generated files it reads, Jet, C, shell and HTML alike; standalone script, it imports no package"},
     CommentSpellingRow{path: "Tools/Agent/LaneCheck.jet", count: 1, reason: "standalone script; it imports no package"},
     CommentSpellingRow{path: "Tools/Agent/OwnedTraitRows.jet", count: 2, reason: "standalone script; it imports no package"},
     CommentSpellingRow{path: "Tools/Agent/RuntimeCCensus.jet", count: 1, reason: "the ar archive long-name member"},
     CommentSpellingRow{path: "Tools/Agent/RustEraRatchet.jet", count: 1, reason: "standalone script; it imports no package"},
-    CommentSpellingRow{path: "Tools/Agent/RustEraSweep.jet", count: 2, reason: "standalone script; it imports no package"},
     CommentSpellingRow{path: "Tools/Agent/ScriptPairing.jet", count: 1, reason: "JavaScript comments in .mjs sources"},
     CommentSpellingRow{path: "Tools/Gauntlet/Kit/Source/Stage.jet", count: 2, reason: "comments in the corpus languages' sources, counted per language"},
     CommentSpellingRow{path: "Tools/JetpackInfra/StageIndexCache.jet", count: 2, reason: "URL authority separator"},
@@ -74,54 +74,54 @@ CS_ALLOWED: [CommentSpellingRow]{
 }
 
 // Whether the text of one string literal spells a comment.
-cs_spells_comment: fn(text: String) -> Bool Never! { CS_SPELLINGS.contains(text) }
+cs_spells_comment: fn(text: String) -> Bool { CS_SPELLINGS.contains(text) }
 
 // The string literals of `line` that spell a comment. A `//` outside a string
 // ends the code of the line.
-cs_line_count: fn(line: String) -> Int Never! {
+cs_line_count: fn(line: String) -> Int {
     bytes: line.bytes()
     ^count: 0
     ^at: 0
     loop at < bytes.len() {
         code: Int{bytes[at]}
-        if code == 47 && at + 1 < bytes.len() && (Int{bytes[at + 1]}) == 47 -> break
+        if code == 47 && at + 1 < bytes.len() && (Int{bytes[at + 1]}) == 47 { break }
         if code != 34 {
             at += 1
-            next
+            skip
         }
         start: at + 1
         at = start
         loop at < bytes.len() && (Int{bytes[at]}) != 34 {
-            at += if (Int{bytes[at]}) == 92 -> 2 else -> 1
+            at += if (Int{bytes[at]}) == 92 { 2 } else { 1 }
         }
-        end: if at < bytes.len() -> at else -> bytes.len()
-        if cs_spells_comment(String.from_bytes(bytes[start..<end]) ?? "") -> count += 1
+        end: if at < bytes.len() { at } else { bytes.len() }
+        if cs_spells_comment(String.from_bytes(bytes[start..<end]) !! "") { count += 1 }
         at += 1
     }
     count
 }
 
-cs_count: fn(source: String) -> Int Never! {
+cs_count: fn(source: String) -> Int {
     ^count: 0
-    loop line in source.lines() -> count += cs_line_count(line)
+    loop line in source.lines() { count += cs_line_count(line) }
     count
 }
 
 cs_walk: fn(path: String, out: ^[String]) {
     if !cs_files.is_dir(path) {
-        if path.ends_with(".jet") -> out.push(path.copy())
+        if path.ends_with(".jet") { out.push(path.copy()) }
         return
     }
-    loop child in (cs_files.list_dir(path) ?? panic("list {path}: {err}")) {
-        if !CS_SKIPPED.contains(child.name) -> cs_walk(child.path, out)
+    loop child in (cs_files.list_dir(path) !! panic("list {path}: {err}")) {
+        if !CS_SKIPPED.contains(child.name) { cs_walk(child.path, ^out) }
     }
 }
 
 // The census against the closed list: one line per file whose count differs.
-cs_findings: fn(found: [String:Int]) -> [String] Never! {
+cs_findings: fn(found: [String:Int]) -> [String] {
     ^findings: [String]{}
     ^allowed: [String:Int]{}
-    loop row in CS_ALLOWED -> allowed[row.path] = row.count
+    loop row in CS_ALLOWED { allowed[row.path] = row.count }
     loop path in found.keys() {
         count: found[path]
         if allowed.get(path) == .Val(expected) {
@@ -144,17 +144,17 @@ cs_findings: fn(found: [String:Int]) -> [String] Never! {
 #Test("comment spellings come from the syntax registry") {
     guards_enter_root()
     ^sources: [String]{}
-    loop root in CS_ROOTS -> cs_walk(root, sources)
+    loop root in CS_ROOTS { cs_walk(root, ^sources) }
     assert(sources.len() > 1000, "the census found only {sources.len()} Jet sources")
     ^found: [String:Int]{}
     loop path in sources {
         ^registry: false
         loop prefix in CS_REGISTRY {
-            if path.starts_with(prefix) -> registry = true
+            if path.starts_with(prefix) { registry = true }
         }
-        if registry -> next
-        count: cs_count(cs_files.read(path) ?? panic("read {path}: {err}"))
-        if count > 0 -> found[path] = count
+        if registry { skip }
+        count: cs_count(cs_files.read(path) !! panic("read {path}: {err}"))
+        if count > 0 { found[path] = count }
     }
     assert_eq(cs_findings(found).join("\n"), "")
 }

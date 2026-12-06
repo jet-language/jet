@@ -1,0 +1,75 @@
+// Unicode identifier lexing: UAX #31 + Mathematical Compatibility Notation +
+// Default-Ignorable Exclusion + NFC identifier interning (strings/comments raw).
+use {
+    jet_foundation.[name_text]
+    jet_lexer.[TOKEN_IDENT, TOKEN_STRING, lex]
+}
+
+#Test("unicode_identifiers_normalize_to_nfc_while_keeping_spans_and_raw_strings") {
+    nfd_name: "café"
+    nfc_name: "café"
+    // Verify input bytes actually differ (6 bytes vs 5 bytes).
+    assert_eq(nfd_name.bytes().len(), 6)
+    assert_eq(nfc_name.bytes().len(), 5)
+
+    source: "{nfd_name}: \"{nfd_name}\"\n{nfc_name}: 1\n"
+    lexed: lex(source.bytes())
+    assert(lexed.diagnostics.is_empty(), "NFD and NFC identifiers lex cleanly")
+
+    ^ident_names: [String]{}
+    ^ident_lens: [Int]{}
+    ^string_text: ""
+    loop token in lexed.tokens {
+        if token.kind == TOKEN_IDENT {
+            ident_names.push(name_text(lexed.tables.names, token.text))
+            ident_lens.push(token.span.end - token.span.start)
+        }
+        if token.kind == TOKEN_STRING && token.literal >= 0 {
+            lit: lexed.tables.literals[token.literal]
+            if lit.string_parts.len() > 0 {
+                string_text = name_text(lexed.tables.names, lit.string_parts[0].text)
+            }
+        }
+    }
+    assert_eq(ident_names.len(), 2)
+    assert_eq(ident_names[0], nfc_name)
+    assert_eq(ident_names[1], nfc_name)
+    // Original source byte spans are preserved (6 bytes for NFD, 5 bytes for NFC).
+    assert_eq(ident_lens[0], 6)
+    assert_eq(ident_lens[1], 5)
+    // String literal keeps its raw NFD bytes untouched.
+    assert_eq(string_text, nfd_name)
+    assert_eq(string_text.bytes().len(), 6)
+}
+
+#Test("unicode_identifiers_accept_devanagari_and_math_and_reject_default_ignorables") {
+    // Accepted: Hindi/Devanagari with combining marks, math starts & continues.
+    accepted: lex("नमस्ते: 1\nप्रकार: 2\nv₀: 3\nx²: 4\n∂f: 5\n∇: 6\n∞: 7\n".bytes())
+    assert(accepted.diagnostics.is_empty(), "Devanagari and math profile identifiers lex cleanly")
+    ^names: [String]{}
+    loop token in accepted.tokens {
+        if token.kind == TOKEN_IDENT { names.push(name_text(accepted.tables.names, token.text)) }
+    }
+    assert_eq(names.len(), 7)
+    assert_eq(names[0], "नमस्ते")
+    assert_eq(names[1], "प्रकार")
+    assert_eq(names[2], "v₀")
+    assert_eq(names[3], "x²")
+    assert_eq(names[4], "∂f")
+    assert_eq(names[5], "∇")
+    assert_eq(names[6], "∞")
+
+    // Rejected: U+3164 (Hangul filler), U+034F (CGJ), U+200D (ZWJ), U+FE0F (VS16), U+24D0 (circled a).
+    rejected_inputs: [String]{
+        "ㅤ: 1\n",
+        "a͏b: 1\n",
+        "a‍b: 1\n",
+        "a️b: 1\n",
+        "ⓐ: 1\n",
+    }
+    loop sample in rejected_inputs {
+        bad: lex(sample.bytes())
+        assert(bad.diagnostics.len() > 0, "invisible or circled scalar must emit lexer diagnostic")
+        assert_eq(bad.diagnostics[0].code, "E0001")
+    }
+}

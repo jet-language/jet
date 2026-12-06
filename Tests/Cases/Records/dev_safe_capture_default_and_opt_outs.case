@@ -1,0 +1,48 @@
+# `jet dev` captures safe clock-only replays by default (including `--no-watch`),
+# honors explicit opt-outs (`--no-capture`, `--release`, `JET_DEV_CAPTURE=off`),
+# and records skipped-capture reasons without blocking execution.
+write: package.jet = "name: \"dev_capture_opts\"\nversion: \"0.1.0\"\n"
+write: clock.jet = "use time: core.time\n\nrun: fn() {\n    _t: time.now()\n}\n"
+
+# Default safe clock capture on `jet dev --no-watch`.
+step default_capture: jet dev --no-watch clock.jet
+exit: 0
+file: .jet/records/index.jsonl is-file
+file: .jet/records/index.jsonl ~ "\"kind\":\"replay\"" # verify indexed dev replay row
+file: .jet/records/index.jsonl ~ "\"capture\":\"safe\"" # verify safe capture mode
+file: .jet/records/dev-capture.jsonl is-file
+file: .jet/records/dev-capture.jsonl ~ "\"status\":\"captured\"" # verify captured log row
+capture: replay_path = text file.after_first("\"path\":\"").split("\"", 0) .jet/records/index.jsonl
+file: {cap:replay_path} is-file
+file: {cap:replay_path} ~ "\"mode\":\"safe\"" # verify safe mode in replay header
+file: {cap:replay_path} ~ "\"roots\":[\"Time\"]" # verify clock-only root in replay header
+
+# Explicit opt-out: `--no-capture`.
+step opt_out_flag: jet dev --no-watch --no-capture clock.jet
+exit: 0
+file: .jet/records/dev-capture.jsonl ~ "\"reason\":\"flag_no_capture\"" # verify --no-capture skip reason
+
+# Explicit opt-out: `--release`.
+step opt_out_release: jet dev --no-watch --release clock.jet
+exit: 0
+file: .jet/records/dev-capture.jsonl ~ "\"reason\":\"release_profile\"" # verify --release skip reason
+
+# Explicit opt-out: `JET_DEV_CAPTURE=off`.
+step opt_out_env: jet dev --no-watch clock.jet
+env: JET_DEV_CAPTURE=off
+exit: 0
+file: .jet/records/dev-capture.jsonl ~ "\"reason\":\"env_opt_out\"" # verify env opt-out skip reason
+
+# Non-blocking skip when program reaches sensitive Rand authority.
+remove: clock.jet
+write: rand_prog.jet = "use random: core.crypto.random\n\nrun: fn() {\n    b: random.bytes(4) !! panic(\"rng\")\n    if b.len() != 4 { panic(\"len\") }\n}\n"
+step skip_sensitive: jet dev --no-watch rand_prog.jet
+exit: 0
+file: .jet/records/dev-capture.jsonl ~ "\"reason\":\"sensitive_effect\"" # verify sensitive effect skip reason
+
+# Non-blocking skip when program reaches unsupported Time.sleep authority.
+remove: rand_prog.jet
+write: sleep_prog.jet = "use time: core.time\n\nrun: fn() {\n    time.sleep(1ms)\n}\n"
+step skip_unsupported: jet dev --no-watch sleep_prog.jet
+exit: 0
+file: .jet/records/dev-capture.jsonl ~ "\"reason\":\"unsupported_effect\"" # verify unsupported effect skip reason

@@ -16,28 +16,36 @@ text_test_word: fn(word: I64, len: I64) -> I64 {
 }
 
 text_test_piece: fn(state: I64, expected: I64) {
-    slot: jet_rt_alloc(I64{8}, I64{8})
+    slot: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
     text_test_require(text_iter_pull(state, slot))
-    value: rt_text_word(slot)
-    text_test_require(jet_rt_string_eq(value, expected))
-    jet_rt_string_drop(value)
-    jet_rt_free(slot, I64{8}, I64{8})
+    text_test_require(jet_rt_string_eq(slot, expected))
+    jet_rt_string_drop(slot)
+    jet_rt_free(slot, RT_TEXT_VALUE_BYTES, I64{8})
 }
 
 // True once the split iterator is exhausted: a pull stores nothing.
 text_test_done: fn(state: I64) -> Bool {
-    slot: jet_rt_alloc(I64{8}, I64{8})
+    slot: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
     pulled: text_iter_pull(state, slot)
-    jet_rt_free(slot, I64{8}, I64{8})
+    jet_rt_free(slot, RT_TEXT_VALUE_BYTES, I64{8})
     !pulled
 }
 
+// A fresh 24-byte cell an `_into` entry writes its String value to.
+text_test_cell: fn() -> I64 { jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8}) }
+
+// Drops the String value in `cell` and frees the cell.
+text_test_cell_free: fn(cell: I64) {
+    jet_rt_string_drop(cell)
+    jet_rt_free(cell, RT_TEXT_VALUE_BYTES, I64{8})
+}
+
 text_test_find_reference: fn(data: I64, len: I64, pattern: I64, n: I64, start: I64, last: Bool) -> I64 {
-    if n > len - start -> return I64{-1}
-    ^at: if last -> len - n else -> start
+    if n > len - start { return I64{-1} }
+    ^at: if last { len - n } else { start }
     loop at >= start && at <= len - n {
-        if rt_text_equal_bytes(data + at, pattern, n) -> return at
-        if last -> at -= I64{1} else { at += I64{1} }
+        if rt_text_equal_bytes(data + at, pattern, n) { return at }
+        if last { at -= I64{1} } else { at += I64{1} }
     }
     I64{-1}
 }
@@ -98,7 +106,7 @@ text_test_concat: fn() {
     ^case: I64{0}
     loop case < (I64{7}) {
         left: jet_rt_string_builder_new()
-        right: if (case == I64{5}) -> left else -> jet_rt_string_builder_new()
+        right: if (case == I64{5}) { left } else { jet_rt_string_builder_new() }
         if (case == I64{0} || case == I64{3} || case == I64{5}) {
             rt_text_push_word(left, I64{6513249}, I64{3})
         }
@@ -115,16 +123,16 @@ text_test_concat: fn() {
         left_len: rt_text_len(left)
         right_len: rt_text_len(right)
         len: left_len + right_len
-        joined: jet_rt_string_concat(left, right)
+        joined: rt_string_concat(left, right)
         text_test_require(joined != left && joined != right)
-        text_test_require(rt_text_len(joined) == len && rt_text_word(joined + I64{16}) == (if (len <= RT_TEXT_INLINE) -> RT_TEXT_INLINE else -> len))
+        text_test_require(rt_text_len(joined) == len && rt_text_word(joined + I64{16}) == (if (len <= RT_TEXT_INLINE) { RT_TEXT_INLINE } else { len }))
         data: rt_text_data(joined)
         // A result that fits the block keeps its bytes inline: one allocation.
         text_test_require(rt_text_inline(joined, data) == (len <= RT_TEXT_INLINE))
         text_test_require(data != rt_text_data(left) && data != rt_text_data(right))
         at = I64{0}
         loop at < len {
-            expected: if (at < left_len) -> rt_text_byte(rt_text_data(left) + at) else -> rt_text_byte(rt_text_data(right) + at - left_len)
+            expected: if (at < left_len) { rt_text_byte(rt_text_data(left) + at) } else { rt_text_byte(rt_text_data(right) + at - left_len) }
             text_test_require(rt_text_byte(data + at) == expected)
             at += I64{1}
         }
@@ -132,7 +140,7 @@ text_test_concat: fn() {
         if (case != I64{5}) { jet_rt_string_drop(right) }
         // Inputs can die before the independent result's bytes are inspected.
         if (len != I64{0}) {
-            text_test_require(rt_text_byte(data) == (if (case == I64{1}) -> I64{195} else if (case == I64{2}) -> I64{120} else -> I64{97}))
+            text_test_require(rt_text_byte(data) == (if (case == I64{1}) { I64{195} } else if (case == I64{2}) { I64{120} } else { I64{97} }))
         }
         jet_rt_string_drop(joined)
         width = I64{32}
@@ -153,8 +161,11 @@ text_test_routes: fn() {
     rt_text_push_scalar(unicode, I64{65})
     rt_text_push_scalar(unicode, I64{233})
     rt_text_push_scalar(unicode, I64{128512})
-    copied: jet_string_copy(unicode)
-    text_test_require(copied == unicode && jet_rt_string_eq(copied, unicode))
+    // The String-value routes take a value: one of the built text.
+    unicode_value: rt_text_cell(rt_text_owner_copy(unicode))
+    copied: text_test_cell()
+    jet_string_copy_into(copied, unicode_value)
+    text_test_require(rt_text_tag_inline(rt_text_tag(copied)) && jet_rt_string_eq(copied, unicode))
     text_test_require(jet_int_owned_to_i64(jet_string_count_bytes(unicode)) == I64{7})
     slot: jet_rt_alloc(I64{8}, I64{8})
     text_test_require(jet_string_chars(unicode, slot) == I64{3})
@@ -171,22 +182,22 @@ text_test_routes: fn() {
     rt_text_push_scalar(lines, I64{13})
     text_test_require(jet_string_lines(lines, slot) == I64{3})
     column2: rt_text_word(slot)
-    first: rt_text_word(column2)
-    second: rt_text_word(column2 + I64{8})
-    last: rt_text_word(column2 + I64{16})
+    first: column2
+    second: column2 + I64{24}
+    last: column2 + I64{48}
     text_test_require(jet_string_is_empty(first) && jet_rt_string_eq(second, unicode))
     text_test_require(rt_text_len(last) == I64{1} && rt_text_byte(rt_text_data(last)) == I64{13})
     jet_rt_string_drop(first)
     jet_rt_string_drop(second)
     jet_rt_string_drop(last)
-    jet_rt_free(column2, I64{24}, I64{8})
+    jet_rt_free(column2, I64{72}, I64{8})
     text_test_require(jet_string_lines(empty, slot) == I64{0} && rt_text_word(slot) == I64{0})
     newline: text_test_word(I64{10}, I64{1})
     text_test_require(jet_string_lines(newline, slot) == I64{1})
     column3: rt_text_word(slot)
-    text_test_require(jet_string_is_empty(rt_text_word(column3)))
-    jet_rt_string_drop(rt_text_word(column3))
-    jet_rt_free(column3, I64{8}, I64{8})
+    text_test_require(jet_string_is_empty(column3))
+    jet_rt_string_drop(column3)
+    jet_rt_free(column3, I64{24}, I64{8})
     // words: runs of White_Space (here a space, a tab and U+3000) separate
     // the fields; no field is empty.
     spaced: jet_rt_string_builder_new()
@@ -198,68 +209,672 @@ text_test_routes: fn() {
     rt_text_push_scalar(spaced, I64{32})
     text_test_require(jet_string_words(spaced, slot) == I64{2})
     column4: rt_text_word(slot)
-    word_a: rt_text_word(column4)
-    word_b: rt_text_word(column4 + I64{8})
+    word_a: column4
+    word_b: column4 + I64{24}
     text_test_require(rt_text_len(word_a) == I64{1} && rt_text_byte(rt_text_data(word_a)) == I64{97} && jet_rt_string_eq(word_b, unicode))
     jet_rt_string_drop(word_a)
     jet_rt_string_drop(word_b)
-    jet_rt_free(column4, I64{16}, I64{8})
+    jet_rt_free(column4, I64{48}, I64{8})
     text_test_require(jet_string_words(empty, slot) == I64{0} && rt_text_word(slot) == I64{0})
-    repeated: jet_string_repeat(unicode, jet_int_owned_from_i64(I64{3}))
+    repeated: text_test_cell()
+    jet_string_repeat_into(repeated, unicode, jet_int_owned_from_i64(I64{3}))
     text_test_require(rt_text_len(repeated) == I64{21} && jet_char_len(repeated) == I64{9})
     text_test_require(rt_text_equal_bytes(rt_text_data(repeated) + I64{14}, rt_text_data(unicode), I64{7}))
-    negative: jet_string_repeat(unicode, jet_int_owned_from_i64(I64{-1}))
+    negative: text_test_cell()
+    jet_string_repeat_into(negative, unicode, jet_int_owned_from_i64(I64{-1}))
     huge: jet_int_owned_from_i64(I64{9223372036854775807})
-    huge_empty: jet_string_repeat(empty, huge)
+    huge_empty: text_test_cell()
+    jet_string_repeat_into(huge_empty, empty, huge)
     int_discard(huge)
     text_test_require(jet_string_is_empty(negative) && jet_string_is_empty(huge_empty))
     ascii: text_test_word(I64{65}, I64{1})
-    changed: jet_string_replace(unicode, ascii, empty)
+    changed: text_test_cell()
+    jet_string_replace_into(changed, unicode_value, ascii, empty)
     text_test_require(jet_char_len(changed) == I64{2} && rt_text_decode(rt_text_data(changed)) == I64{233})
-    inserted: jet_string_replace(unicode, empty, ascii)
+    inserted: text_test_cell()
+    jet_string_replace_into(inserted, unicode_value, empty, ascii)
     text_test_require(jet_char_len(inserted) == I64{7} && rt_text_len(inserted) == I64{11})
-    unchanged: jet_string_replace(unicode, newline, ascii)
-    text_test_require(unchanged == unicode && jet_rt_string_eq(unchanged, unicode))
-    lower: jet_text_ascii_lower(unicode)
-    upper: jet_text_ascii_upper(lower)
+    unchanged: text_test_cell()
+    jet_string_replace_into(unchanged, unicode_value, newline, ascii)
+    text_test_require(jet_rt_string_eq(unchanged, unicode))
+    lower: text_test_cell()
+    jet_text_ascii_lower_into(lower, unicode)
+    upper: text_test_cell()
+    jet_text_ascii_upper_into(upper, lower)
     text_test_require(rt_text_byte(rt_text_data(lower)) == I64{97} && jet_rt_string_eq(upper, unicode))
     text_test_require(rt_text_equal_bytes(rt_text_data(lower) + I64{1}, rt_text_data(unicode) + I64{1}, I64{6}))
-    sliced: jet_string_slice_builtin(unicode, jet_int_owned_from_i64(I64{1}), jet_int_owned_from_i64(I64{3}))
-    located: jet_string_slice(unicode, jet_int_owned_from_i64(I64{1}), jet_int_owned_from_i64(I64{3}), empty, jet_int_owned_from_i64(I64{0}))
-    exhausted: jet_string_slice_builtin(unicode, jet_int_owned_from_i64(I64{3}), jet_int_owned_from_i64(I64{3}))
+    sliced: text_test_cell()
+    jet_string_slice_builtin_into(sliced, unicode, jet_int_owned_from_i64(I64{1}), jet_int_owned_from_i64(I64{3}))
+    located: text_test_cell()
+    jet_string_slice_into(located, unicode, jet_int_owned_from_i64(I64{1}), jet_int_owned_from_i64(I64{3}), empty, jet_int_owned_from_i64(I64{0}))
+    exhausted: text_test_cell()
+    jet_string_slice_builtin_into(exhausted, unicode, jet_int_owned_from_i64(I64{3}), jet_int_owned_from_i64(I64{3}))
     text_test_require(jet_rt_string_eq(sliced, changed) && jet_rt_string_eq(located, sliced) && jet_string_is_empty(exhausted))
-    jet_rt_string_drop(exhausted)
-    jet_rt_string_drop(located)
-    jet_rt_string_drop(sliced)
-    jet_rt_string_drop(upper)
-    jet_rt_string_drop(lower)
-    jet_rt_string_drop(unchanged)
-    jet_rt_string_drop(inserted)
-    jet_rt_string_drop(changed)
+    text_test_cell_free(exhausted)
+    text_test_cell_free(located)
+    text_test_cell_free(sliced)
+    text_test_cell_free(upper)
+    text_test_cell_free(lower)
+    text_test_cell_free(unchanged)
+    text_test_cell_free(inserted)
+    text_test_cell_free(changed)
     jet_rt_string_drop(ascii)
-    jet_rt_string_drop(huge_empty)
-    jet_rt_string_drop(negative)
-    jet_rt_string_drop(repeated)
+    text_test_cell_free(huge_empty)
+    text_test_cell_free(negative)
+    text_test_cell_free(repeated)
     jet_rt_string_drop(newline)
     jet_rt_string_drop(lines)
     jet_rt_free(slot, I64{8}, I64{8})
-    jet_rt_string_drop(copied)
+    text_test_cell_free(copied)
+    rt_text_cell_free(unicode_value)
     jet_rt_string_drop(unicode)
     jet_rt_string_drop(empty)
+}
+
+text_test_range: fn(start: I64, end: I64, exclusive: Bool) -> I64 {
+    jet_rt_record_new_jet_range(jet_int_owned_from_i64(start), jet_int_owned_from_i64(end), if exclusive { U8{1} } else { U8{0} })
+}
+
+// The runtime's C strlen and memchr (RawWords.jet) and the C-string pack's
+// NUL scan (rt_text_c_clean) against what a byte loop gives: every length
+// below 160 at every offset of a 32-byte block, with the terminator, the
+// match and the range's end at the last byte before a page that is not
+// mapped, so a scan that read past its aligned block would fault.
+text_test_c_scans: fn() {
+    mapping: alloc_map_try(I64{8192})
+    text_test_require(mapping != I64{0})
+    page_end: mapping + I64{4096}
+    alloc_guard(page_end, I64{4096})
+    ^len: I64{0}
+    loop len < (I64{160}) {
+        ^tail: I64{0}
+        loop tail < (I64{32}) {
+            // `len` bytes of 'a', a NUL, then `tail` bytes of 'b' up to the
+            // unmapped page; a byte of 'b' before the range.
+            start: page_end - tail - len - I64{1}
+            rt_text_put(start - I64{1}, I64{98})
+            ^at: I64{0}
+            loop at < len {
+                rt_text_put(start + at, I64{97})
+                at += I64{1}
+            }
+            rt_text_put(start + len, I64{0})
+            at = I64{0}
+            loop at < tail {
+                rt_text_put(start + len + I64{1} + at, I64{98})
+                at += I64{1}
+            }
+            span: len + I64{1} + tail
+            text_test_require(strlen(start) == len)
+            text_test_require(memchr(start, I64{0}, span) == start + len)
+            text_test_require(memchr(start, I64{256}, span) == start + len)
+            text_test_require(memchr(start, I64{0}, len) == I64{0})
+            text_test_require(memchr(start, I64{98}, span) == if (tail > I64{0}) { start + len + I64{1} } else { I64{0} })
+            text_test_require(memchr(start, I64{97}, span) == if (len > I64{0}) { start } else { I64{0} })
+            text_test_require(rt_text_c_clean(start, len) && !rt_text_c_clean(start, len + I64{1}))
+            text_test_require(rt_text_c_clean(start + len + I64{1}, tail))
+            tail += I64{1}
+        }
+        len += I64{1}
+    }
+    alloc_unmap(mapping, I64{8192})
+}
+
+// byte_slice cuts and view clones over a root longer than RT_TEXT_INLINE:
+// a long cut on scalar boundaries is an owned copy of its bytes, a long
+// view's clone an owned copy too, a short view inline, and a cut inside a
+// scalar decodes its broken bytes in place as U+FFFD.
+text_test_byte_slice: fn() {
+    // "é" then 80 "a": 82 bytes.
+    root: jet_rt_string_builder_new()
+    rt_text_push_scalar(root, I64{233})
+    ^at: I64{0}
+    loop at < (I64{80}) {
+        rt_text_push_scalar(root, I64{97})
+        at += I64{1}
+    }
+    data: rt_text_data(root)
+    whole: text_test_range(I64{0}, I64{81}, false)
+    same: text_test_cell()
+    jet_string_byte_slice_into(same, root, whole)
+    text_test_require(rt_text_tag_owned(rt_text_tag(same)) && rt_text_owner(rt_text_tag(same)) != root)
+    text_test_require(rt_text_data(same) != data && rt_text_len(same) == I64{82} && rt_text_decode(rt_text_data(same)) == I64{233})
+    long: text_test_range(I64{2}, I64{82}, true)
+    cut: text_test_cell()
+    jet_string_byte_slice_into(cut, root, long)
+    text_test_require(rt_text_tag_owned(rt_text_tag(cut)) && rt_text_owner(rt_text_tag(cut)) != root)
+    text_test_require(rt_text_data(cut) != data + I64{2} && rt_text_len(cut) == I64{80} && rt_text_byte(rt_text_data(cut)) == I64{97})
+    // Byte 1 is the second byte of "é": U+FFFD, then "aaa".
+    broken: text_test_range(I64{1}, I64{4}, false)
+    lossy: text_test_cell()
+    jet_string_byte_slice_into(lossy, root, broken)
+    text_test_require(rt_text_len(lossy) == I64{6} && rt_text_decode(rt_text_data(lossy)) == I64{65533} && rt_text_byte(rt_text_data(lossy) + I64{3}) == I64{97})
+    reversed: text_test_range(I64{9}, I64{3}, false)
+    clamped: text_test_range(I64{-5}, I64{1}, false)
+    none: text_test_cell()
+    jet_string_byte_slice_into(none, root, reversed)
+    first: text_test_cell()
+    jet_string_byte_slice_into(first, root, clamped)
+    text_test_require(jet_string_is_empty(none) && rt_text_len(first) == I64{2} && rt_text_decode(rt_text_data(first)) == I64{233})
+    // A view of the cut names the cut's owner; its clone copies the bytes.
+    cell: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_text_trim_frame_into(cell, cut)
+    cut_owner: rt_text_owner(rt_text_tag(cut))
+    text_test_require(rt_text_tag(cell) == (RT_TEXT_VALUE_VIEW | cut_owner) && rt_text_data(cell) == rt_text_data(cut))
+    owned: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_string_clone_into(owned, cell)
+    text_test_require(rt_text_tag_owned(rt_text_tag(owned)) && rt_text_owner(rt_text_tag(owned)) != cut_owner && rt_text_data(owned) != rt_text_data(cut))
+    short_cell: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_text_trim_frame_into(short_cell, first)
+    text_test_require(rt_text_tag_inline(rt_text_tag(short_cell)) && jet_rt_string_eq(short_cell, first))
+    // A view's drop frees nothing; the clone keeps its own bytes.
+    jet_rt_string_drop(cell)
+    jet_rt_string_drop(short_cell)
+    text_test_cell_free(same)
+    jet_rt_string_drop(root)
+    text_test_cell_free(cut)
+    text_test_require(rt_text_len(owned) == I64{80} && rt_text_byte(rt_text_data(owned) + I64{79}) == I64{97})
+    jet_rt_string_drop(owned)
+    jet_rt_free(cell, RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_free(owned, RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_free(short_cell, RT_TEXT_VALUE_BYTES, I64{8})
+    text_test_cell_free(first)
+    text_test_cell_free(none)
+    text_test_cell_free(lossy)
+    jet_rt_handle_drop_jet_range(clamped)
+    jet_rt_handle_drop_jet_range(reversed)
+    jet_rt_handle_drop_jet_range(broken)
+    jet_rt_handle_drop_jet_range(long)
+    jet_rt_handle_drop_jet_range(whole)
+}
+
+// `count` copies of the ASCII byte `byte`, a fresh heap text.
+text_test_run: fn(count: I64, byte: I64) -> I64 {
+    value: jet_rt_string_builder_new()
+    ^at: I64{0}
+    loop at < count {
+        rt_text_push_scalar(value, byte)
+        at += I64{1}
+    }
+    value
+}
+
+text_test_snapshot: fn(snapshot: I64) {
+    ^width: I64{32}
+    ^at: I64{0}
+    loop at < (I64{8}) {
+        rt_text_store(snapshot + at * I64{8}, text_test_live(width))
+        width *= I64{2}
+        at += I64{1}
+    }
+}
+
+text_test_unchanged: fn(snapshot: I64) -> Bool {
+    ^width: I64{32}
+    ^at: I64{0}
+    loop at < (I64{8}) {
+        if (text_test_live(width) != rt_text_word(snapshot + at * I64{8})) { return false }
+        width *= I64{2}
+        at += I64{1}
+    }
+    true
+}
+
+// Layout A values (audit §10.6) beside the handles: each settle form, holds
+// and lends, clones, the `_into` twins and value columns, both readers on
+// every form, and no block left behind.
+text_test_values: fn() {
+    snapshot: jet_rt_alloc(I64{64}, I64{8})
+    text_test_snapshot(snapshot)
+    cells: jet_rt_alloc(I64{96}, I64{8})
+    first: cells
+    second: cells + I64{24}
+    third: cells + I64{48}
+    fourth: cells + I64{72}
+    // Inline: a short heap text's bytes move into the value; its block goes.
+    abc: text_test_word(I64{6513249}, I64{3})
+    rt_text_settle(first, abc)
+    text_test_require(rt_text_tag_inline(rt_text_tag(first)))
+    text_test_require(rt_text_data(first) == first && rt_text_len(first) == I64{3} && rt_text_byte(first + I64{2}) == I64{99})
+    // Byte 23 is the tag: 0xC0 | length.
+    text_test_require(rt_text_byte(first + I64{23}) == I64{195} && jet_char_len(first) == I64{3})
+    jet_rt_string_clone_into(second, first)
+    text_test_require(rt_text_word(second) == rt_text_word(first) && rt_text_tag(second) == rt_text_tag(first) && jet_rt_string_eq(second, first))
+    jet_rt_string_drop(second)
+    // The twins: concat and append join short texts inline, in place.
+    jet_rt_string_concat_into(second, first, first)
+    text_test_require(rt_text_tag_inline(rt_text_tag(second)) && rt_text_len(second) == I64{6} && rt_text_byte(second + I64{3}) == I64{97})
+    text_test_require(jet_rt_string_append_into(second, second, first))
+    text_test_require(rt_text_tag_inline(rt_text_tag(second)) && rt_text_len(second) == I64{9} && rt_text_byte(second + I64{8}) == I64{99})
+    jet_rt_i64_to_string_into(third, I64{-1234567890123})
+    text_test_require(rt_text_tag_inline(rt_text_tag(third)) && rt_text_len(third) == I64{14} && rt_text_byte(third) == I64{45} && rt_text_byte(third + I64{13}) == I64{51})
+    // Owned: a long text's value holds its handle, which it lends whole.
+    long: text_test_run(I64{40}, I64{97})
+    data: rt_text_data(long)
+    rt_text_settle(first, long)
+    text_test_require(rt_text_tag(first) == (RT_TEXT_VALUE_OWNED | long))
+    text_test_require(rt_text_data(first) == data && rt_text_len(first) == I64{40} && jet_char_len(first) == I64{40})
+    lent: rt_text_lend(first)
+    text_test_require(lent.handle == long && !lent.boxed)
+    // A window owns a copy of its bytes (28 of them: a compact text), never
+    // the root's buffer; a short one is inline.
+    rt_text_slice_into(second, first, I64{2}, I64{30})
+    text_test_require(rt_text_tag_compact_owned(rt_text_tag(second)) && rt_text_len(second) == I64{28} && rt_text_byte(rt_text_data(second)) == I64{97})
+    text_test_require(rt_text_data(second) != data + I64{2} && jet_char_len(second) == I64{28})
+    boxed: rt_text_lend(second)
+    text_test_require(boxed.boxed && boxed.handle != long && rt_text_len(boxed.handle) == I64{28})
+    jet_rt_string_drop(boxed.handle)
+    jet_rt_string_clone_into(fourth, second)
+    text_test_require(rt_text_tag_compact_owned(rt_text_tag(fourth)) && rt_text_owner(rt_text_tag(fourth)) != rt_text_owner(rt_text_tag(second)) && jet_rt_string_eq(fourth, second))
+    jet_rt_string_drop(fourth)
+    jet_rt_string_drop(second)
+    rt_text_slice_into(second, first, I64{1}, I64{4})
+    text_test_require(rt_text_tag_inline(rt_text_tag(second)) && rt_text_len(second) == I64{3} && rt_text_byte(second) == I64{97})
+    // An owned place appends in its owner's buffer.
+    text_test_require(jet_rt_string_append_into(first, first, third))
+    text_test_require(rt_text_len(first) == I64{54} && rt_text_byte(rt_text_data(first) + I64{40}) == I64{45} && rt_text_tag_owned(rt_text_tag(first)))
+    // A view of an owned value borrows its owner; its clone copies the bytes.
+    jet_rt_text_trim_frame_into(second, first)
+    text_test_require(rt_text_tag(second) == (RT_TEXT_VALUE_VIEW | rt_text_owner(rt_text_tag(first))) && jet_rt_string_eq(second, first))
+    jet_rt_string_clone_into(fourth, second)
+    text_test_require(rt_text_tag_owned(rt_text_tag(fourth)) && rt_text_owner(rt_text_tag(fourth)) != rt_text_owner(rt_text_tag(first)) && jet_rt_string_eq(fourth, first))
+    jet_rt_string_drop(fourth)
+    // A C caller's static handle (cap 0) settles as a view of owner 0, its
+    // own clone.
+    raw: jet_rt_alloc(I64{30}, I64{1})
+    ^at: I64{0}
+    loop at < (I64{30}) {
+        rt_text_put(raw + at, I64{98})
+        at += I64{1}
+    }
+    fixed: jet_rt_alloc(I64{24}, I64{8})
+    rt_text_store(fixed, raw)
+    rt_text_store(fixed + I64{8}, I64{30})
+    rt_text_store(fixed + I64{16}, I64{0})
+    rt_text_settle(second, fixed)
+    text_test_require(rt_text_tag(second) == RT_TEXT_VALUE_VIEW && rt_text_data(second) == raw && rt_text_len(second) == I64{30})
+    // That cap-0 cell is itself a static value: its clone copies it as is.
+    jet_rt_string_clone_into(fourth, fixed)
+    text_test_require(rt_text_tag(fourth) == I64{0} && rt_text_data(fourth) == raw && rt_text_len(fourth) == I64{30})
+    jet_rt_string_clone_into(fourth, second)
+    text_test_require(rt_text_tag(fourth) == RT_TEXT_VALUE_VIEW && rt_text_data(fourth) == raw)
+    jet_rt_string_drop(fourth)
+    jet_rt_string_drop(second)
+    // A literal is that static value already, in rodata: settled, copied or
+    // finished as a builder's text, it stays itself.
+    literal: rt_static_text("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+    text_test_require(rt_text_tag(literal) == RT_TEXT_VALUE_VIEW && rt_text_owner_copy(literal) == literal && rt_text_len(literal) == I64{30})
+    rt_text_settle(second, literal)
+    text_test_require(rt_text_tag(second) == RT_TEXT_VALUE_VIEW && rt_text_data(second) == rt_text_data(literal))
+    jet_rt_string_drop(second)
+    jet_rt_string_builder_finish_into(second, literal)
+    text_test_require(rt_text_tag(second) == RT_TEXT_VALUE_VIEW && rt_text_data(second) == rt_text_data(literal) && rt_text_len(second) == I64{30})
+    jet_rt_string_drop(second)
+    // A column of 24-byte values: lines, and a split iterator's items.
+    lines: jet_rt_string_builder_new()
+    rt_text_settle(fourth, text_test_word(I64{6513249}, I64{3}))
+    jet_rt_string_builder_push(lines, fourth)
+    rt_text_push_scalar(lines, I64{10})
+    jet_rt_string_builder_push(lines, first)
+    slot: jet_rt_alloc(I64{8}, I64{8})
+    text_test_require(jet_string_lines(lines, slot) == I64{2})
+    column: rt_text_word(slot)
+    text_test_require(rt_text_tag_inline(rt_text_tag(column)) && jet_rt_string_eq(column, fourth))
+    text_test_require(rt_text_tag_owned(rt_text_tag(column + I64{24})) && jet_rt_string_eq(column + I64{24}, first))
+    jet_rt_string_drop(column)
+    jet_rt_string_drop(column + I64{24})
+    jet_rt_free(column, I64{48}, I64{8})
+    jet_rt_free(slot, I64{8}, I64{8})
+    newline: text_test_word(I64{10}, I64{1})
+    lines_value: rt_text_cell(rt_text_owner_copy(lines))
+    newline_value: rt_text_cell(rt_text_owner_copy(newline))
+    state: text_iter_state(lines_value, newline_value)
+    rt_text_cell_free(newline_value)
+    rt_text_cell_free(lines_value)
+    text_test_require(text_iter_pull(state, second) && jet_rt_string_eq(second, fourth))
+    jet_rt_string_drop(second)
+    text_test_require(text_iter_pull(state, second) && jet_rt_string_eq(second, first) && rt_text_tag_owned(rt_text_tag(second)))
+    jet_rt_string_drop(second)
+    text_test_require(!text_iter_pull(state, second))
+    text_iter_drop(state)
+    jet_rt_string_drop(newline)
+    jet_rt_string_drop(lines)
+    jet_rt_string_drop(fourth)
+    jet_rt_string_drop(fixed)
+    jet_rt_free(fixed, I64{24}, I64{8})
+    jet_rt_free(raw, I64{30}, I64{1})
+    jet_rt_string_drop(third)
+    jet_rt_string_drop(first)
+    jet_rt_free(cells, I64{96}, I64{8})
+    text_test_require(text_test_unchanged(snapshot))
+    jet_rt_free(snapshot, I64{64}, I64{8})
+}
+
+// The bytes the owner value `value` keeps alive: a compact text's block, or
+// its owner's buffer.
+text_test_kept: fn(value: I64) -> I64 {
+    tag: rt_text_tag(value)
+    if rt_text_tag_compact(tag) { return RT_TEXT_COMPACT_BYTES }
+    rt_text_buffer_size(rt_text_owner(tag))
+}
+
+// A slice owns a copy of its bytes, so a small slice that outlives a large
+// text keeps only a buffer of its own size, and a wide slice keeps a buffer
+// of its own too (audit 2026-11-29 §4's bound holds for every value).
+text_test_retention: fn() {
+    snapshot: jet_rt_alloc(I64{64}, I64{8})
+    text_test_snapshot(snapshot)
+    cells: jet_rt_alloc(I64{72}, I64{8})
+    big: cells
+    small: cells + I64{24}
+    wide: cells + I64{48}
+    rt_text_settle(big, text_test_run(I64{65536}, I64{97}))
+    root: rt_text_owner(rt_text_tag(big))
+    text_test_require(rt_text_buffer_size(root) >= I64{65536})
+    // 40 bytes: the slice copies them into a compact text.
+    rt_text_slice_into(small, big, I64{100}, I64{140})
+    text_test_require(rt_text_tag_compact_owned(rt_text_tag(small)) && rt_text_len(small) == I64{40})
+    text_test_require(text_test_kept(small) <= I64{4} * rt_text_len(small))
+    // Half the text: the slice copies it too, into a buffer its own size.
+    rt_text_slice_into(wide, big, I64{0}, I64{32768})
+    text_test_require(rt_text_owner(rt_text_tag(wide)) != root && rt_text_data(wide) != rt_text_data(big))
+    text_test_require(rt_text_buffer_size(rt_text_owner(rt_text_tag(wide))) <= I64{4} * rt_text_len(wide))
+    // The large holders go; the small slice alone keeps its own buffer.
+    jet_rt_string_drop(big)
+    jet_rt_string_drop(wide)
+    text_test_require(text_test_kept(small) <= I64{4} * rt_text_len(small) && rt_text_byte(rt_text_data(small)) == I64{97})
+    jet_rt_string_drop(small)
+    jet_rt_free(cells, I64{72}, I64{8})
+    text_test_require(text_test_unchanged(snapshot))
+    jet_rt_free(snapshot, I64{64}, I64{8})
+}
+
+// The slack bound at its boundary: a buffer of exactly 4 x the text stays,
+// and one to three bytes more moves into a fitted owner (no rounding of
+// `buffer / 4`), for a settle (rt_text_settle) and for a settle whose holder
+// asked for room (String.with_capacity, reserve: the asked room counts as
+// text). A slice copies whatever its source's buffer. rt_text_within_four
+// never overflows.
+text_test_retention_boundary: fn() {
+    text_test_require(rt_text_within_four(I64{160}, I64{40}))
+    text_test_require(!rt_text_within_four(I64{161}, I64{40}) && !rt_text_within_four(I64{162}, I64{40}) && !rt_text_within_four(I64{163}, I64{40}))
+    text_test_require(rt_text_within_four(I64{9223372036854775807}, I64{2305843009213693952}))
+    text_test_require(!rt_text_within_four(I64{9223372036854775807}, I64{2305843009213693951}))
+    snapshot: jet_rt_alloc(I64{64}, I64{8})
+    text_test_snapshot(snapshot)
+    cells: jet_rt_alloc(I64{48}, I64{8})
+    source: cells
+    out: cells + I64{24}
+    ^extra: I64{0}
+    loop extra < (I64{4}) {
+        // A slice of 40 bytes from a source whose buffer is 160 + extra.
+        held: rt_text_builder_with_capacity(I64{160} + extra)
+        ^at: I64{0}
+        loop at < (I64{160}) + extra {
+            rt_text_push_scalar(held, I64{97})
+            at += I64{1}
+        }
+        text_test_require(rt_text_buffer_size(held) == I64{160} + extra)
+        rt_text_settle(source, held)
+        root: rt_text_owner(rt_text_tag(source))
+        rt_text_slice_into(out, source, I64{10}, I64{50})
+        text_test_require(rt_text_tag_compact_owned(rt_text_tag(out)) && rt_text_owner(rt_text_tag(out)) != root)
+        text_test_require(text_test_kept(out) <= I64{160})
+        jet_rt_string_drop(out)
+        jet_rt_string_drop(source)
+        // A settle of 40 bytes in a buffer of 160 + extra.
+        own: rt_text_builder_with_capacity(I64{160} + extra)
+        at = I64{0}
+        loop at < (I64{40}) {
+            rt_text_push_scalar(own, I64{98})
+            at += I64{1}
+        }
+        rt_text_settle(out, own)
+        text_test_require((rt_text_owner(rt_text_tag(out)) == own) == (extra == I64{0}))
+        text_test_require(text_test_kept(out) <= I64{160} && rt_text_len(out) == I64{40})
+        jet_rt_string_drop(out)
+        // 30 bytes whose sole holder asked for 40 bytes of room.
+        asked: rt_text_builder_with_capacity(I64{160} + extra)
+        at = I64{0}
+        loop at < (I64{30}) {
+            rt_text_push_scalar(asked, I64{99})
+            at += I64{1}
+        }
+        rt_text_request(asked, I64{40})
+        rt_text_settle(out, asked)
+        text_test_require((rt_text_owner(rt_text_tag(out)) == asked) == (extra == I64{0}))
+        text_test_require(text_test_kept(out) <= I64{160} && rt_text_len(out) == I64{30})
+        jet_rt_string_drop(out)
+        extra += I64{1}
+    }
+    jet_rt_free(cells, I64{48}, I64{8})
+    text_test_require(text_test_unchanged(snapshot))
+    jet_rt_free(snapshot, I64{64}, I64{8})
+}
+
+// A C call lends a whole owned text's own bytes and marks its owner
+// RT_TEXT_C_READY (the IR's no-call test): the terminator stays past the
+// call, so a copy appends in its own buffer and the 0 stays; counting keeps
+// the mark; the owner's append in place clears it.
+text_test_c_ready: fn() {
+    snapshot: jet_rt_alloc(I64{64}, I64{8})
+    text_test_snapshot(snapshot)
+    cells: jet_rt_alloc(I64{72}, I64{8})
+    first: cells
+    second: cells + I64{24}
+    third: cells + I64{48}
+    rt_text_settle(first, text_test_run(I64{40}, I64{97}))
+    rt_text_settle(third, text_test_word(I64{6513249}, I64{3}))
+    owner: rt_text_owner(rt_text_tag(first))
+    data: rt_text_data(first)
+    text_test_require(rt_text_tag_owned(rt_text_tag(first)) && (rt_text_word(owner + I64{24}) & RT_TEXT_C_READY) == I64{0})
+    packed: jet_rt_c_string_pack(first)
+    text_test_require(packed == data && rt_text_byte(data + I64{40}) == I64{0})
+    text_test_require((rt_text_word(owner + I64{24}) & RT_TEXT_C_READY) != I64{0} && rt_text_word(owner + I64{32}) == data + I64{41})
+    jet_rt_c_string_free(first, packed)
+    text_test_require(rt_text_word(owner + I64{32}) == data + I64{41})
+    text_test_require(jet_char_len(first) == I64{40} && (rt_text_word(owner + I64{24}) & RT_TEXT_C_READY) != I64{0})
+    jet_rt_string_clone_into(second, first)
+    text_test_require(rt_text_owner(rt_text_tag(second)) != owner && rt_text_data(second) != data && jet_rt_string_eq(second, first))
+    text_test_require(jet_rt_string_append_into(second, second, third))
+    text_test_require(rt_text_owner(rt_text_tag(second)) != owner && rt_text_len(second) == I64{43} && rt_text_byte(data + I64{40}) == I64{0})
+    jet_rt_string_drop(second)
+    text_test_require(jet_rt_string_append_into(first, first, third))
+    text_test_require(rt_text_owner(rt_text_tag(first)) == owner && rt_text_len(first) == I64{43} && rt_text_byte(data + I64{40}) == I64{97})
+    text_test_require((rt_text_word(owner + I64{24}) & RT_TEXT_C_READY) == I64{0})
+    jet_rt_string_drop(third)
+    jet_rt_string_drop(first)
+    jet_rt_free(cells, I64{72}, I64{8})
+    text_test_require(text_test_unchanged(snapshot))
+    jet_rt_free(snapshot, I64{64}, I64{8})
+}
+
+// A compact text (RT_TEXT_COMPACT): a kept copy of 24 to 40 bytes is one
+// block with no header, owned by one value. Its clone and every owned
+// window copy; a view and a kept trim name it, and a view's clone copies; a
+// lend boxes a copy; a move keeps it; an append and a clear free it;
+// nothing is left behind.
+text_test_compact: fn() {
+    snapshot: jet_rt_alloc(I64{64}, I64{8})
+    text_test_snapshot(snapshot)
+    cells: jet_rt_alloc(I64{120}, I64{8})
+    big: cells
+    kept: cells + I64{24}
+    other: cells + I64{48}
+    view: cells + I64{72}
+    short: cells + I64{96}
+    rt_text_settle(big, text_test_run(I64{4096}, I64{97}))
+    rt_text_slice_into(kept, big, I64{8}, I64{48})
+    tag: rt_text_tag(kept)
+    payload: rt_text_owner(tag)
+    text_test_require(rt_text_tag_compact_owned(tag) && !rt_text_tag_owned(tag) && rt_text_data(kept) == payload && rt_text_len(kept) == I64{40})
+    text_test_require(jet_char_len(kept) == I64{40})
+    text_test_require(rt_text_root(kept, tag) == (payload | RT_TEXT_COMPACT))
+    jet_rt_string_drop(big)
+    text_test_require(rt_text_byte(payload + I64{39}) == I64{97})
+    jet_rt_string_clone_into(other, kept)
+    text_test_require(rt_text_tag_compact_owned(rt_text_tag(other)) && rt_text_owner(rt_text_tag(other)) != payload && jet_rt_string_eq(other, kept))
+    jet_rt_string_drop(other)
+    // A 30-byte window copies into its own compact text; 10 are inline.
+    rt_text_slice_into(other, kept, I64{5}, I64{35})
+    text_test_require(rt_text_tag_compact_owned(rt_text_tag(other)) && rt_text_owner(rt_text_tag(other)) != payload && rt_text_len(other) == I64{30})
+    jet_rt_string_drop(other)
+    rt_text_slice_into(short, kept, I64{0}, I64{10})
+    text_test_require(rt_text_tag_inline(rt_text_tag(short)) && rt_text_len(short) == I64{10})
+    // A view borrows it; the view's clone copies it.
+    rt_text_view_into(view, kept, I64{0}, I64{40})
+    text_test_require(rt_text_tag(view) == (RT_TEXT_VALUE_VIEW | RT_TEXT_COMPACT | payload))
+    jet_rt_string_clone_into(other, view)
+    text_test_require(rt_text_tag_compact_owned(rt_text_tag(other)) && rt_text_owner(rt_text_tag(other)) != payload && jet_rt_string_eq(other, kept))
+    jet_rt_string_drop(other)
+    jet_rt_string_drop(view)
+    // A trim kept as a view borrows it too, and frees nothing.
+    jet_rt_text_trim_frame_into(view, kept)
+    text_test_require(rt_text_tag(view) == (RT_TEXT_VALUE_VIEW | RT_TEXT_COMPACT | payload) && rt_text_len(view) == I64{40})
+    jet_rt_string_drop(view)
+    text_test_require(rt_text_byte(payload + I64{39}) == I64{97})
+    // A lend boxes a copy: it is no handle.
+    lent: rt_text_lend(kept)
+    text_test_require(lent.boxed && jet_rt_string_eq(lent.handle, kept))
+    jet_rt_string_drop(lent.handle)
+    // A move keeps it; an append grows into a fresh owner and frees it.
+    jet_rt_string_move_into(other, kept)
+    text_test_require(rt_text_tag(other) == tag && rt_text_data(other) == payload)
+    jet_rt_string_clone_into(kept, other)
+    text_test_require(rt_text_owner(rt_text_tag(kept)) != payload)
+    text_test_require(jet_rt_string_append_into(other, other, short))
+    text_test_require(rt_text_tag_owned(rt_text_tag(other)) && rt_text_len(other) == I64{50})
+    jet_rt_string_drop(other)
+    // A clear frees it.
+    jet_rt_string_clone_into(other, kept)
+    jet_rt_string_clear_into(other, other)
+    text_test_require(rt_text_tag_inline(rt_text_tag(other)) && rt_text_len(other) == I64{0} && rt_text_len(kept) == I64{40})
+    jet_rt_string_drop(kept)
+    jet_rt_free(cells, I64{120}, I64{8})
+    text_test_require(text_test_unchanged(snapshot))
+    jet_rt_free(snapshot, I64{64}, I64{8})
+}
+
+// `units` copies of "abé" (4 bytes, 3 scalars), a fresh heap text.
+text_test_mixed: fn(units: I64) -> I64 {
+    value: jet_rt_string_builder_new()
+    ^at: I64{0}
+    loop at < units {
+        rt_text_push_scalar(value, I64{97})
+        rt_text_push_scalar(value, I64{98})
+        rt_text_push_scalar(value, I64{233})
+        at += I64{1}
+    }
+    value
+}
+
+// Whether the slice of `value` from scalar `start` to `end` (exclusive for
+// a nonzero `exclusive`) is the bytes a walk from its start finds.
+text_test_rank_slice: fn(value: I64, start: I64, end: I64, exclusive: U8) -> Bool {
+    bytes: rt_text_data(value)
+    len: rt_text_len(value)
+    first: rt_text_skip(bytes, len, I64{0}, start)
+    ^past: rt_text_skip(bytes, len, I64{0}, end)
+    if (exclusive == U8{0}) { past += rt_text_width(bytes + past) }
+    expect: text_test_cell()
+    got: text_test_cell()
+    rt_text_slice_into(expect, value, first, past)
+    ran: rt_text_slice_range(value, start, end, exclusive, I64{0}, I64{0}, I64{0}, true, got) == I64{1}
+    same: ran && jet_rt_string_eq(got, expect)
+    text_test_cell_free(got)
+    text_test_cell_free(expect)
+    same
+}
+
+// The scalar rank table (audit 2026-11-29 §5): a long range counts and finds
+// positions from its buffer's one table, which every view of the owner
+// reads, and which the owner's write and its drop free.
+text_test_rank: fn() {
+    snapshot: jet_rt_alloc(I64{64}, I64{8})
+    text_test_snapshot(snapshot)
+    cells: jet_rt_alloc(I64{72}, I64{8})
+    big: cells
+    window: cells + I64{24}
+    piece: cells + I64{48}
+    rt_text_settle(big, text_test_mixed(I64{5000}))
+    root: rt_text_owner(rt_text_tag(big))
+    text_test_require(rt_text_word(root + I64{64}) == I64{0})
+    text_test_require(jet_char_len(big) == I64{15000})
+    table: rt_text_word(root + I64{64})
+    text_test_require(table != I64{0} && rt_text_word(table) == rt_text_data(big))
+    // A view counts from the same table.
+    rt_text_view_into(window, big, I64{6002}, I64{18000})
+    text_test_require(jet_char_len(window) == rt_text_scalars(rt_text_data(window), I64{11998}))
+    text_test_require(rt_text_owner(rt_text_tag(window)) == root && rt_text_word(root + I64{64}) == table)
+    text_test_require(text_test_rank_slice(window, I64{4000}, I64{7000}, U8{1}))
+    text_test_require(text_test_rank_slice(window, I64{3}, jet_char_len(window) - I64{1}, U8{0}))
+    jet_rt_string_drop(window)
+    // A prepend with no front room grows into a fresh owner with room.
+    rt_text_settle(piece, text_test_mixed(I64{1500}))
+    text_test_require(jet_rt_string_prepend_into(big, big, piece))
+    front: rt_text_owner(rt_text_tag(big))
+    text_test_require(rt_text_word(front + I64{64}) == I64{0} && jet_char_len(big) == I64{19500})
+    // A prepend into that front room claims it in place and drops the
+    // table; the next count builds one again.
+    text_test_require(jet_rt_string_prepend_into(big, big, piece))
+    text_test_require(rt_text_owner(rt_text_tag(big)) == front && rt_text_word(front + I64{64}) == I64{0})
+    text_test_require(jet_char_len(big) == I64{24000} && jet_char_len(big) == rt_text_scalars(rt_text_data(big), rt_text_len(big)))
+    text_test_require(text_test_rank_slice(big, I64{100}, I64{6000}, U8{1}))
+    text_test_require(text_test_rank_slice(big, I64{4400}, I64{23999}, U8{0}))
+    // The owner's write drops the table.
+    text_test_require(jet_rt_string_append_into(big, big, piece))
+    text_test_require(rt_text_word(rt_text_owner(rt_text_tag(big)) + I64{64}) == I64{0} && jet_char_len(big) == I64{28500})
+    jet_rt_string_drop(big)
+    jet_rt_string_drop(piece)
+    jet_rt_free(cells, I64{72}, I64{8})
+    text_test_require(text_test_unchanged(snapshot))
+    jet_rt_free(snapshot, I64{64}, I64{8})
+}
+
+// `s.push_byte(b)` appends an ASCII byte as itself and any other byte as
+// U+FFFD, in the value's own words while the text fits there and in a
+// buffer past that; `s.clear()` empties the place.
+text_test_push_byte: fn() {
+    cell: text_test_cell()
+    rt_text_put_inline(cell, I64{0}, I64{0})
+    text_test_require(jet_rt_string_push_byte_into(cell, cell, I64{97}, I64{0}, I64{0}, I64{0}))
+    text_test_require(jet_rt_string_push_byte_into(cell, cell, I64{200}, I64{0}, I64{0}, I64{0}))
+    text_test_require(rt_text_tag_inline(rt_text_tag(cell)) && rt_text_len(cell) == I64{4} && jet_char_len(cell) == I64{2})
+    data: rt_text_data(cell)
+    text_test_require(rt_text_byte(data) == I64{97} && rt_text_byte(data + I64{1}) == I64{239} && rt_text_byte(data + I64{2}) == I64{191} && rt_text_byte(data + I64{3}) == I64{189})
+    ^at: I64{0}
+    loop at < (I64{30}) {
+        text_test_require(jet_rt_string_push_byte_into(cell, cell, I64{98}, I64{0}, I64{0}, I64{0}))
+        at += I64{1}
+    }
+    text_test_require(!rt_text_tag_inline(rt_text_tag(cell)) && rt_text_len(cell) == I64{34} && jet_char_len(cell) == I64{32})
+    text_test_require(rt_text_byte(rt_text_data(cell) + I64{33}) == I64{98})
+    text_test_require(jet_rt_string_clear_edit_into(cell, cell, I64{0}, I64{0}, I64{0}))
+    text_test_require(rt_text_len(cell) == I64{0})
+    text_test_cell_free(cell)
 }
 
 text_tests: fn() {
     jet_rt_alloc_init()
     text_test_concat()
+    text_test_values()
+    text_test_retention()
+    text_test_retention_boundary()
     text_test_search()
+    text_test_rank()
     text_test_routes()
+    text_test_byte_slice()
+    text_test_c_scans()
+    text_test_c_ready()
+    text_test_compact()
+    text_test_push_byte()
     empty: jet_rt_string_builder_new()
     text_test_require(rt_text_inline(empty, rt_text_data(empty)) && rt_text_word(empty + I64{16}) == RT_TEXT_INLINE)
     text_test_require(jet_string_is_empty(empty) && jet_char_len(empty) == I64{0})
     word: text_test_word(I64{6513249}, I64{3})  // abc
-    // A clone shares the counted text; an equal word built apart owns its own.
-    clone: jet_rt_string_clone(word)
-    text_test_require(clone == word)
+    // A clone copies the text; an equal word built apart owns its own too.
+    clone: rt_text_owner_copy(word)
+    text_test_require(clone != word && jet_rt_string_eq(clone, word))
     jet_rt_string_drop(clone)
     alias: text_test_word(I64{6513249}, I64{3})  // abc
     text_test_require(word != alias && rt_text_data(word) != rt_text_data(alias))
@@ -268,12 +883,15 @@ text_tests: fn() {
     text_test_require(jet_string_contains(word, suffix) && jet_string_ends_with(word, suffix))
     text_test_require(!jet_string_starts_with(word, suffix) && jet_string_starts_with(word, empty) && jet_string_ends_with(word, empty))
     text_test_require(jet_rt_string_compare(word, suffix) == I64{-1} && jet_rt_string_compare(suffix, word) == I64{1})
-    after: jet_string_after(word, suffix)
-    before: jet_string_before(word, suffix)
+    after: text_test_cell()
+    jet_string_after_into(after, word, suffix)
+    before: text_test_cell()
+    jet_string_before_into(before, word, suffix)
     text_test_require(jet_string_is_empty(after) && rt_text_len(before) == I64{1} && rt_text_byte(rt_text_data(before)) == I64{97})
     miss: text_test_word(I64{122}, I64{1})
-    unchanged: jet_string_after(word, miss)
-    text_test_require(jet_rt_string_eq(unchanged, word) && unchanged != word)
+    unchanged: text_test_cell()
+    jet_string_after_into(unchanged, word, miss)
+    text_test_require(jet_rt_string_eq(unchanged, word) && rt_text_tag_inline(rt_text_tag(unchanged)))
     // Self-alias append must work both with and without buffer relocation.
     jet_rt_string_builder_push(alias, alias)
     jet_rt_string_builder_push(alias, alias)
@@ -290,31 +908,39 @@ text_tests: fn() {
     rt_text_push_scalar(unicode, I64{8364})
     rt_text_push_scalar(unicode, I64{128512})
     text_test_require(jet_char_len(unicode) == I64{4} && rt_text_len(unicode) == I64{10})
-    packed: jet_rt_c_string_pack(unicode)
+    unicode_value: rt_text_cell(rt_text_owner_copy(unicode))
+    packed: jet_rt_c_string_pack(unicode_value)
     text_test_require(packed != I64{0} && rt_text_byte(packed + I64{10}) == I64{0})
-    unpacked: jet_rt_c_string_unpack(packed)
-    unpacked_suffix: jet_rt_c_string_unpack(packed + I64{1})
+    unpacked: text_test_cell()
+    jet_rt_c_string_unpack_into(unpacked, packed)
+    unpacked_suffix: text_test_cell()
+    jet_rt_c_string_unpack_into(unpacked_suffix, packed + I64{1})
     expected_suffix: rt_text_slice(unicode, I64{1}, I64{10})
-    jet_rt_c_string_free(packed, I64{11})
+    jet_rt_c_string_free(unicode_value, packed)
+    rt_text_cell_free(unicode_value)
     text_test_require(jet_rt_string_eq(unpacked, unicode))
     text_test_require(jet_rt_string_eq(unpacked_suffix, expected_suffix))
-    jet_rt_string_drop(unpacked)
-    jet_rt_string_drop(unpacked_suffix)
+    text_test_cell_free(unpacked)
+    text_test_cell_free(unpacked_suffix)
     jet_rt_string_drop(expected_suffix)
-    packed_empty: jet_rt_c_string_pack(empty)
+    empty_value: rt_text_cell(rt_text_owner_copy(empty))
+    packed_empty: jet_rt_c_string_pack(empty_value)
     text_test_require(packed_empty != I64{0} && rt_text_byte(packed_empty) == I64{0})
-    unpacked_empty: jet_rt_c_string_unpack(packed_empty)
-    jet_rt_c_string_free(packed_empty, I64{1})
-    text_test_require(rt_text_len(unpacked_empty) == I64{0} && rt_text_inline(unpacked_empty, rt_text_data(unpacked_empty)))
-    jet_rt_string_drop(unpacked_empty)
-    sliced: jet_rt_string_slice_range(unicode, I64{1}, I64{3}, U8{1}, I64{1}, I64{0}, I64{0})
+    unpacked_empty: text_test_cell()
+    jet_rt_c_string_unpack_into(unpacked_empty, packed_empty)
+    jet_rt_c_string_free(empty_value, packed_empty)
+    text_test_require(rt_text_len(unpacked_empty) == I64{0} && rt_text_tag_inline(rt_text_tag(unpacked_empty)))
+    text_test_cell_free(unpacked_empty)
+    sliced: text_test_cell()
+    text_test_require(jet_rt_string_slice_range_into(sliced, unicode, I64{1}, I64{3}, U8{1}, I64{1}, I64{0}, I64{0}) == I64{1})
     text_test_require(jet_char_len(sliced) == I64{2} && rt_text_len(sliced) == I64{5})
     text_test_require(rt_text_decode(rt_text_data(sliced)) == I64{233} && rt_text_decode(rt_text_data(sliced) + I64{2}) == I64{8364})
     padded: jet_rt_string_builder_new()
     rt_text_push_scalar(padded, I64{8195})
     jet_rt_string_builder_push(padded, unicode)
     rt_text_push_scalar(padded, I64{160})
-    trimmed: rt_text_trim(padded)
+    trimmed: text_test_cell()
+    jet_unicode_trim_into(trimmed, padded)
     text_test_require(jet_rt_string_eq(trimmed, unicode))
     raw: jet_rt_alloc(I64{5}, I64{1})
     rt_text_put(raw, I64{240})
@@ -322,14 +948,14 @@ text_tests: fn() {
     rt_text_put(raw + I64{2}, I64{65})
     rt_text_put(raw + I64{3}, I64{226})
     rt_text_put(raw + I64{4}, I64{130})
-    lossy: jet_rt_string_from_static(raw, I64{5})
+    lossy: rt_text_lossy(raw, I64{5})
     text_test_require(jet_char_len(lossy) == I64{3} && rt_text_len(lossy) == I64{7})
     text_test_require(rt_text_decode(rt_text_data(lossy)) == I64{65533})
     text_test_require(rt_text_byte(rt_text_data(lossy) + I64{3}) == I64{65})
     text_test_require(rt_text_decode(rt_text_data(lossy) + I64{4}) == I64{65533})
     jet_rt_free(raw, I64{5}, I64{1})
     // Empty delimiter: leading empty, each scalar, trailing empty, then None.
-    state: text_iter_state(sliced, empty)
+    state: text_iter_state(sliced, empty_value)
     text_test_piece(state, empty)
     scalar: jet_rt_string_builder_new()
     rt_text_push_scalar(scalar, I64{233})
@@ -342,7 +968,11 @@ text_tests: fn() {
     text_test_require(text_test_done(state) && text_test_done(state))
     text_iter_drop(state)
     // Nonempty delimiter: trailing empty is preserved and source is cloned.
-    state2: text_iter_state(word, suffix)
+    word_value: rt_text_cell(rt_text_owner_copy(word))
+    suffix_value: rt_text_cell(rt_text_owner_copy(suffix))
+    state2: text_iter_state(word_value, suffix_value)
+    rt_text_cell_free(suffix_value)
+    rt_text_cell_free(word_value)
     jet_rt_string_drop(word)
     text_test_piece(state2, before)
     text_test_piece(state2, empty)
@@ -350,16 +980,17 @@ text_tests: fn() {
     text_iter_drop(state2)
     jet_rt_string_drop(euro)
     jet_rt_string_drop(lossy)
-    jet_rt_string_drop(trimmed)
+    text_test_cell_free(trimmed)
     jet_rt_string_drop(padded)
-    jet_rt_string_drop(sliced)
+    text_test_cell_free(sliced)
     jet_rt_string_drop(unicode)
-    jet_rt_string_drop(unchanged)
+    text_test_cell_free(unchanged)
     jet_rt_string_drop(miss)
-    jet_rt_string_drop(before)
-    jet_rt_string_drop(after)
+    text_test_cell_free(before)
+    text_test_cell_free(after)
     jet_rt_string_drop(suffix)
     jet_rt_string_drop(alias)
+    rt_text_cell_free(empty_value)
     jet_rt_string_drop(empty)
     jet_rt_string_drop(I64{0})
 }
@@ -369,7 +1000,7 @@ text_c_string_nul_stop: fn() {
     value: jet_rt_string_builder_new()
     rt_text_push_scalar(value, I64{65})
     rt_text_push_scalar(value, I64{0})
-    _packed: jet_rt_c_string_pack(value)
+    _packed: jet_rt_c_string_pack(rt_text_cell(value))
 }
 
 text_c_string_invalid_stop: fn() {
@@ -377,12 +1008,14 @@ text_c_string_invalid_stop: fn() {
     ptr: jet_rt_alloc(I64{2}, I64{1})
     rt_text_put(ptr, I64{240})
     rt_text_put(ptr + I64{1}, I64{0})
-    _unpacked: jet_rt_c_string_unpack(ptr)
+    unpacked: text_test_cell()
+    jet_rt_c_string_unpack_into(unpacked, ptr)
 }
 
 text_c_string_null_stop: fn() {
     jet_rt_alloc_init()
-    _unpacked: jet_rt_c_string_unpack(I64{0})
+    unpacked: text_test_cell()
+    jet_rt_c_string_unpack_into(unpacked, I64{0})
 }
 
 text_concat_capacity_stop: fn() {
@@ -397,5 +1030,5 @@ text_concat_capacity_stop: fn() {
     rt_text_store(right, I64{1})
     rt_text_store(right + I64{8}, I64{1})
     rt_text_store(right + I64{16}, I64{1})
-    _joined: jet_rt_string_concat(left, right)
+    _joined: rt_string_concat(left, right)
 }

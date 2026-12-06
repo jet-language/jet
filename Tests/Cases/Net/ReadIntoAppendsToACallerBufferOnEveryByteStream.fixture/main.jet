@@ -1,0 +1,181 @@
+// `read_into(buffer, limit)` on every byte stream Core owns: a TCP stream
+// (with and without a deadline), a Unix stream, a TLS stream and a file
+// reader. Each call appends at most `limit` bytes after what the caller's
+// buffer already holds and returns the count, 0 at the end of the stream;
+// a limit below 1 is invalid input, and a deadline that runs out is a
+// timeout. A file reader still meets the Prelude `Reader` trait.
+use {
+    files: core.files
+    net: core.net
+    server: core.http.server
+    tls: core.net.tls
+    web: core.web
+}
+
+net_kind: fn(error: NetError) -> String {
+    if error == {
+        .InvalidInput(_) -> "InvalidInput"
+        .Timeout(_) -> "Timeout"
+        .Closed(_) -> "Closed"
+        .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .ConnectionReset(_) | .NotConnected(_) | .Canceled(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> "other"
+    }
+}
+
+io_kind: fn(error: IOError) -> String {
+    if error == {
+        .InvalidInput(_) -> "InvalidInput"
+        .TimedOut(_) -> "TimedOut"
+        .Closed(_) -> "Closed"
+        .NotFound(_) | .PermissionDenied(_) | .Canceled(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> "other"
+    }
+}
+
+text: fn(bytes: [U8]) -> String { String.from_bytes(bytes) !! "<not UTF-8>" }
+
+// Reads to the end in `limit`-byte steps through the trait alone.
+drain: fn<R: Reader>(reader: ^R, buffer: ^[U8], limit: Int) -> Int IOError! {
+    ^total: 0
+    loop {
+        count: reader.read_into(^buffer, limit)!
+        if count == 0 { break }
+        if count > limit { panic("a trait read_into took more than its limit") }
+        total += count
+    }
+    Ok(total)
+}
+
+tcp_part: fn() {
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("tcp listen")
+    addr: listener.local_addr() !! panic("tcp address")
+    peer: task {
+        sent: listener.accept() !! panic("tcp accept")
+        sent.write("0123456789") !! panic("tcp write")
+        sent.shutdown(.Write) !! panic("tcp shutdown")
+        held: listener.accept() !! panic("tcp accept quiet")
+        // Hold the quiet stream open until the client's deadline has run out.
+        _: held.read_bytes(1, deadline: 5s) !! panic("quiet read")
+    }
+    stream: net.tcp_connect(addr) !! panic("tcp connect")
+    ^buffer: "ab".bytes()
+    if stream.read_into(^buffer, 0) == {
+        .Ok(_) -> { print("tcp limit 0: accepted") }
+        .Err(error) -> print("tcp limit 0: {net_kind(error)}")
+    }
+    if stream.read_into(^buffer, -1, deadline: 1s) == {
+        .Ok(_) -> { print("tcp limit -1: accepted") }
+        .Err(error) -> print("tcp limit -1: {net_kind(error)}")
+    }
+    ^total: 0
+    ^bounded: true
+    ^plain: true
+    loop {
+        count: if plain {
+            stream.read_into(^buffer, 4) !! panic("tcp read_into")
+        } else {
+            stream.read_into(^buffer, 4, deadline: 5s) !! panic("tcp read_into deadline")
+        }
+        plain = !plain
+        if count == 0 { break }
+        if count > 4 { bounded = false }
+        total += count
+    }
+    print("tcp: {total} bytes, bounded {bounded}, buffer {text(buffer)}")
+    again: stream.read_into(^buffer, 4, deadline: 1s) !! panic("tcp read_into after end")
+    print("tcp after end: {again}, buffer {buffer.len()} bytes")
+
+    quiet: net.tcp_connect(addr) !! panic("tcp connect quiet")
+    ^empty: [U8]{}
+    if quiet.read_into(^empty, 8, deadline: 50ms) == {
+        .Ok(count) -> { print("tcp deadline: read {count}") }
+        .Err(error) -> print("tcp deadline: {net_kind(error)}, buffer {empty.len()} bytes")
+    }
+    quiet.shutdown(.Both) !! panic("tcp quiet shutdown")
+    peer.join() !! panic("tcp peer")
+}
+
+unix_part: fn() {
+    path: "read-into.sock"
+    listener: net.unix_listen(path) !! panic("unix listen")
+    peer: task {
+        ^sent: net.unix_accept(listener) !! panic("unix accept")
+        sent.write_bytes("unix-bytes".bytes(), deadline: 5s) !! panic("unix write")
+        sent.shutdown(.Write) !! panic("unix shutdown")
+        _: sent.read_bytes(1, deadline: 5s) !! panic("unix wait")
+    }
+    stream: net.unix_connect(path, deadline: 5s) !! panic("unix connect")
+    ^buffer: "u:".bytes()
+    if stream.read_into(^buffer, 0, deadline: 1s) == {
+        .Ok(_) -> { print("unix limit 0: accepted") }
+        .Err(error) -> print("unix limit 0: {net_kind(error)}")
+    }
+    ^total: 0
+    ^bounded: true
+    loop {
+        count: stream.read_into(^buffer, 3, deadline: 5s) !! panic("unix read_into")
+        if count == 0 { break }
+        if count > 3 { bounded = false }
+        total += count
+    }
+    print("unix: {total} bytes, bounded {bounded}, buffer {text(buffer)}")
+    stream.write_bytes("x".bytes(), deadline: 5s) !! panic("unix release peer")
+    peer.join() !! panic("unix peer")
+}
+
+tls_part: fn() {
+    ca: files.read("ca.pem") !! panic("CA fixture")
+    cert: files.read("server.cert.pem") !! panic("server certificate fixture")
+    key: files.read("server.key.pem") !! panic("server key fixture")
+    mux: web.app()
+    mux.get("/", fn(_request: HTTPRequest) { Ok(server.response(200, "read-into-over-tls")) })
+    listener: mux.bind("127.0.0.1:0", tls: server.tls(cert, key)) !! panic("bind TLS server")
+    addr: listener.local_addr() !! panic("TLS server address")
+    serving: task { listener.serve() !! panic("serve TLS") }
+    roots: tls.RootCertificates.from_pem(ca.bytes()) !! panic("CA roots")
+    config: tls.ClientConfig.default().with_trust(.CustomOnly(roots)) !! panic("trust policy")
+    tcp: net.tcp_connect(addr) !! panic("TLS connect")
+    secure: tls.client(tcp, server_name: "localhost", config: config, deadline: 10s) !! panic("TLS handshake")
+    crlf: "\r\n"
+    secure.write_bytes("GET / HTTP/1.1{crlf}Host: localhost{crlf}Connection: close{crlf}{crlf}".bytes(), deadline: 10s) !! panic("TLS request")
+    ^buffer: "t:".bytes()
+    if secure.read_into(^buffer, 0, deadline: 1s) == {
+        .Ok(_) -> { print("tls limit 0: accepted") }
+        .Err(error) -> print("tls limit 0: {io_kind(error)}")
+    }
+    ^total: 0
+    ^bounded: true
+    loop {
+        count: secure.read_into(^buffer, 7, deadline: 10s) !! panic("TLS read_into")
+        if count == 0 { break }
+        if count > 7 { bounded = false }
+        total += count
+    }
+    reply: text(buffer)
+    print("tls: bounded {bounded}, prefix kept {reply.starts_with("t:HTTP/1.1 200")}, body {reply.ends_with("read-into-over-tls")}, count matches {total == buffer.len() - 2}")
+    secure.finish() !! panic("TLS finish")
+    _: listener.shutdown(100ms) !! panic("TLS server shutdown")
+    _: serving.join() !! panic("TLS server join")
+}
+
+file_part: fn() {
+    path: "read-into.txt"
+    files.write(path, "file-read-into") !! panic("file write")
+    ^reader: files.open(path) !! panic("file open")
+    ^buffer: "f:".bytes()
+    if reader.read_into(^buffer, 0) == {
+        .Ok(_) -> { print("file limit 0: accepted") }
+        .Err(error) -> print("file limit 0: {io_kind(error)}")
+    }
+    first: reader.read_into(^buffer, 4) !! panic("file read_into")
+    print("file first: {first}, buffer {text(buffer)}")
+    rest: drain(^reader, ^buffer, 5) !! panic("file drain")
+    print("file rest: {rest}, buffer {text(buffer)}")
+    again: reader.read_into(^buffer, 5) !! panic("file read_into after end")
+    print("file after end: {again}")
+}
+
+run: fn() {
+    tcp_part()
+    unix_part()
+    tls_part()
+    file_part()
+}

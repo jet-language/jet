@@ -5,7 +5,7 @@
 // answered, and shutdown reports every connection completed and none canceled.
 package: {
     name: "handler_task_failure"
-    authority: { allow: [FS.Read, IO, Net, Time, Time.Wait] }
+    authority: { allow: [FS.Read, IO, Net, Rand, Time] }
 }
 
 use {
@@ -19,34 +19,34 @@ crlf: fn() -> String { "\r\n" }
 
 // The status code and the body of one request on its own connection.
 query: fn(addr: String, path: String) -> String {
-    client: net.tcp_connect(addr) ?? return "connect failed"
-    client.write_bytes("GET {path} HTTP/1.1{crlf()}Host: local{crlf()}Connection: close{crlf()}{crlf()}".bytes()) ?? return "write failed"
+    client: net.tcp_connect(addr) !! return "connect failed"
+    client.write_bytes("GET {path} HTTP/1.1{crlf()}Host: local{crlf()}Connection: close{crlf()}{crlf()}".bytes()) !! return "write failed"
     ^parts: [String]{}
     loop {
-        part: client.read(8192) ?? break
-        if part == "" -> break
+        part: client.read(8192) !! break
+        if part == "" { break }
         parts.push(part)
     }
     text: parts.join("")
-    if text == "" -> return "no reply"
+    if text == "" { return "no reply" }
     status: text.split(" ").to_list()
     body: text.split("{crlf()}{crlf()}").to_list()
     "{status[1]} {body[body.len() - 1]}"
 }
 
-nap: fn() -> Int Never! {
+nap: fn() -> Int {
     time.sleep(300ms)
     300
 }
 
 answer: fn(outcome: Int TaskFailure!) -> HTTPResponse HTTPError! {
     if outcome == {
-        .Ok(ms) -> return Ok(http_server.response(200, "slept {ms}"))
+        .Ok(ms) -> Ok(http_server.response(200, "slept {ms}"))
         .Err(error) -> {
             if error == {
-                .DeadlineBlown -> return Ok(http_server.response(504, "worker deadline"))
-                .Canceled -> return Ok(http_server.response(503, "worker canceled"))
-                .Panicked(reason) -> return Ok(http_server.response(500, "worker panicked: {reason}"))
+                .DeadlineBlown -> Ok(http_server.response(504, "worker deadline"))
+                .Canceled -> Ok(http_server.response(503, "worker canceled"))
+                .Panicked(reason) -> Ok(http_server.response(500, "worker panicked: {reason}"))
             }
         }
     }
@@ -59,16 +59,16 @@ spawn_worker: fn() -> Task<Int> {
     task nap()
 }
 
-broken: fn() -> Int Never! { panic("worker broke") }
+broken: fn() -> Int { panic("worker broke") }
 
 deadline_handler: fn(_req: HTTPRequest) -> HTTPResponse HTTPError! {
     worker: spawn_worker()
-    answer(worker.join())
+    answer(worker.join())!
 }
 
 panic_handler: fn(_req: HTTPRequest) -> HTTPResponse HTTPError! {
     worker: task broken()
-    answer(worker.join())
+    answer(worker.join())!
 }
 
 run: fn() (HTTPError | RangeError | TaskFailure)! {
@@ -76,14 +76,14 @@ run: fn() (HTTPError | RangeError | TaskFailure)! {
         .get("/", fn(_req: HTTPRequest) { Ok(http_server.response(200, "ok")) })
         .get("/deadline", deadline_handler)
         .get("/panic", panic_handler)
-    server: app.bind("127.0.0.1:0") ?? panic("bind")
-    addr: server.local_addr() ?? panic("address")
-    serving: task { server.serve() ?? panic("serve") }
+    server: app.bind("127.0.0.1:0") !! panic("bind")
+    addr: server.local_addr() !! panic("address")
+    serving: task { server.serve() !! panic("serve") }
     print("deadline: {query(addr, "/deadline")}")
     print("next: {query(addr, "/")}")
     print("panic: {query(addr, "/panic")}")
     print("next: {query(addr, "/")}")
-    report: server.shutdown(100ms) ?? panic("shutdown")
-    serving.join() ?? panic("serve task")
+    report: server.shutdown(100ms) !! panic("shutdown")
+    serving.join() !! panic("serve task")
     print("accepted {report.accepted}, completed {report.completed}, canceled {report.canceled}")
 }

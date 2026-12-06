@@ -1,8 +1,6 @@
 # `run: fn() { print("hello") }` by hand, with every feature Jet's release
 # hello keeps, each written as an expert would:
-# - host startup: the start stack's argc, argv and envp kept (r12), and the
-#   test-read recorder armed: JET_TEST_READS_PATH=<path> opens <path>
-#   O_WRONLY|O_APPEND|O_CLOEXEC (descriptor in r13, negative when off);
+# - host startup: the start stack's argc, argv and envp kept (r12);
 # - checked allocation: the allocator's 12 KiB state mapped at start (r14);
 #   a refused map is "memory allocation of N bytes failed" on fd 2, then
 #   abort (SIGABRT unblocked and raised, SIG_DFL and raised again, exit 127);
@@ -43,25 +41,6 @@
     .text
 _start:
     mov r12, rsp
-    # The test-read recorder: the first JET_TEST_READS_PATH= in envp.
-    mov eax, [r12]
-    lea rbx, [r12 + rax * 8 + 16]
-    or r13, -1
-1:  mov rdi, [rbx]
-    add rbx, 8
-    test rdi, rdi
-    jz 2f
-    lea rsi, [rip + reads_key]
-    push offset reads_key_len
-    pop rcx
-    repe cmpsb
-    jne 1b
-    mov esi, 0x80401
-    push 2
-    pop rax
-    syscall
-    mov r13, rax
-2:
     # The allocator's state, checked.
     mov esi, STATE_SIZE
     call map
@@ -445,8 +424,6 @@ build_id:
     .byte 0x9f, 0x2c, 0x41, 0xd0, 0x7a, 0x3b, 0xe9, 0x15, 0x0c, 0x6d
     .byte 0x1f, 0x2e, 0x3d, 0x4c, 0x5b, 0x6a, 0x79, 0x88, 0x97, 0xa6
 msg:   .ascii "hello\n"
-reads_key: .ascii "JET_TEST_READS_PATH="
-    .set reads_key_len, . - reads_key
 oom_pre: .ascii "memory allocation of "
     .set oom_pre_len, . - oom_pre
 oom_post: .ascii " bytes failed\n"

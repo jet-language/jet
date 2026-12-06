@@ -1,0 +1,62 @@
+package: {
+    name: "effect_bundles"
+    authority: { allow: [FS.Read, IO] }
+}
+
+// A named effect bundle is a library effect: `Assets` implements `Effect`,
+// and the `#FX(…)` above it lists what a row naming `Assets` may do, here
+// reading only below this folder (a scoped effect) and printing. Adding a
+// leaf to the bundle edits this one line; every `-[Assets]>` caller keeps
+// its row.
+#FX(FS.Read("./"), IO)
+Assets: struct {
+    impl Effect {}
+}
+
+use files: core.files
+
+// A name known only at run time still reads inside the scope: the
+// interpolated path `./{name}` needs `FS.Read("./")`, which `Assets` lists.
+lines_of: fn(name: String) -[Assets]> Int {
+    print("reading {name}")
+    (files.read("./{name}") !! panic("cannot read {name}")).split("\n").to_list().len()
+}
+
+source_lines: fn() -[Assets]> Int { lines_of("EffectBundles.jet") }
+
+golden_lines: fn() -[Assets]> Int { lines_of("EffectBundles.out") }
+
+// A caller that names the bundle may call every function whose row names it.
+total: fn() -[Assets]> Int { source_lines() + golden_lines() }
+
+// A callback's type may name the bundle too: `read` may do what `Assets`
+// lists, so `larger` names `Assets` as well.
+larger: fn(read: fn() -[Assets]> Int Err!, other: Int) -[Assets]> Int Err! {
+    mine: read()!
+    if mine > other { mine } else { other }
+}
+
+// An unrowed callback parameter passes its effects through to each caller: a
+// pure caller that hands it a pure lambda stays pure, and a caller that
+// hands it a printing lambda pays `IO` itself.
+sum_by: fn(xs: [Int], each: fn(Int) -> Int Err!) -[]> Int Err! {
+    ^sum: 0
+    loop x in xs { sum = sum + each(x)! }
+    sum
+}
+
+doubled_sum: fn(xs: [Int]) -[]> Int Err! { sum_by(xs, fn(x) { x * 2 })! }
+
+loud_sum: fn(xs: [Int]) -[IO]> Int Err! {
+    sum_by(xs, fn(x) {
+        print("adding {x}")
+        x
+    })!
+}
+
+run: fn() {
+    print("more than twenty lines: {total() > 20}")
+    print("larger: {larger(fn() { lines_of("EffectBundles.out") }, 2)! >= 3}")
+    print("doubled: {doubled_sum([1, 2, 3])!}")
+    print("loud: {loud_sum([4, 5])!}")
+}

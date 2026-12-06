@@ -7,37 +7,121 @@ use {
     parser: __core_encoding_cbor_parse
     codec: __core_encoding_cbor_stream
     typed_errors.[typed_parse_error]
+    core.prelude.[Transient]
 }
 
+/// The events of one CBOR item, pulled from a byte source (`reader`).
+///
+/// ```jet
+/// dir: core.testing.temp_dir("cbor-reader-type")
+/// core.files.write_bytes("{dir}/in.cbor", [U8]{245}) !! panic("{err}")
+/// ^source: reader(core.files.open("{dir}/in.cbor") !! panic("{err}")) !! panic("{err}")
+/// first: source.next() !! panic("{err}")
+/// first == .Val(.Bool(true)) // => true
+/// ```
 CBORReader: struct<R: Reader> {
     input: codec.CBORPull<R>,
 
-    next: fn(^self) -[IO, Time.Wait]> DataEvent? EncodingError! { self.input.next() }
+    /// The next event, or None once the item has ended.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("cbor-next")
+    /// core.files.write_bytes("{dir}/in.cbor", [U8]{129, 246}) !! panic("{err}")
+    /// ^source: reader(core.files.open("{dir}/in.cbor") !! panic("{err}")) !! panic("{err}")
+    /// open: source.next() !! panic("{err}")
+    /// item: source.next() !! panic("{err}")
+    /// close: source.next() !! panic("{err}")
+    /// end: source.next() !! panic("{err}")
+    /// open == .Val(.ArrayStart) && item == .Val(.Null) // => true
+    /// close == .Val(.ArrayEnd) && end == .None // => true
+    /// ```
+    next: fn(^self) -[IO, Time.Wait]> DataEvent? EncodingError! { self.input.next()! }
 }
 
 // A bounded CBOR event writer to any byte sink: a FileWriter, a socket, or a
 // program's own `Writer` type.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("cbor-writer-type")
+/// ^sink: writer(core.files.create("{dir}/out.cbor") !! panic("{err}")) !! panic("{err}")
+/// sink.write(DataEvent.Int(-1)) !! panic("{err}")
+/// sink.finish() !! panic("{err}")
+/// (core.files.read_bytes("{dir}/out.cbor") !! [U8]{}) == [U8]{32} // => true
+/// ```
 CBORWriter: struct<W: Writer> {
     output: codec.CBORPush<W>,
 
+    /// Writes one event; a structural mistake or a limit is a sticky error.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("cbor-write")
+    /// ^sink: writer(core.files.create("{dir}/out.cbor") !! panic("{err}")) !! panic("{err}")
+    /// sink.write(DataEvent.ArrayStart) !! panic("{err}")
+    /// sink.write(DataEvent.Int(1)) !! panic("{err}")
+    /// sink.write(DataEvent.Text("a")) !! panic("{err}")
+    /// sink.write(DataEvent.ArrayEnd) !! panic("{err}")
+    /// sink.finish() !! panic("{err}")
+    /// core.files.read_bytes("{dir}/out.cbor") !! [U8]{} // => [130, 1, 97, 97]
+    /// ```
     write: fn(^self, event: ^^DataEvent) -[IO, Time.Wait]> EncodingError! {
-        self.output.write(event)
+        self.output.write(event)!
     }
 
-    flush: fn(^self) -[IO, Time.Wait]> EncodingError! { self.output.flush() }
+    /// Pushes buffered bytes to the sink without ending the stream.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("cbor-flush")
+    /// ^sink: writer(core.files.create("{dir}/out.cbor") !! panic("{err}")) !! panic("{err}")
+    /// sink.write(DataEvent.Null) !! panic("{err}")
+    /// sink.flush() !! panic("{err}")
+    /// flushed: core.files.read_bytes("{dir}/out.cbor") !! [U8]{}
+    /// sink.finish() !! panic("{err}")
+    /// flushed == [U8]{246} // => true
+    /// ```
+    flush: fn(^self) -[IO, Time.Wait]> EncodingError! { self.output.flush()! }
 
-    finish: fn(^self) -[IO, Time.Wait]> EncodingError! { self.output.finish() }
+    /// Ends the stream; a write after it is an error.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("cbor-finish")
+    /// ^sink: writer(core.files.create("{dir}/out.cbor") !! panic("{err}")) !! panic("{err}")
+    /// sink.write(DataEvent.Null) !! panic("{err}")
+    /// sink.finish() !! panic("{err}")
+    /// again_failed: if sink.write(DataEvent.Null) == {
+    ///     .Ok(_) -> false
+    ///     .Err(_) -> true
+    /// }
+    /// again_failed // => true
+    /// ```
+    finish: fn(^self) -[IO, Time.Wait]> EncodingError! { self.output.finish()! }
 }
 
 // A bounded CBOR event stream over any byte source: a FileReader, a socket,
 // or a program's own `Reader` type.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("cbor-reader")
+/// core.files.write_bytes("{dir}/in.cbor", [U8]{97, 104}) !! panic("{err}")
+/// ^source: reader(core.files.open("{dir}/in.cbor") !! panic("{err}")) !! panic("{err}")
+/// first: source.next() !! panic("{err}")
+/// first == .Val(.Text("h")) // => true
+/// ```
 reader: fn<R: Reader>(input: ^^R, limits: EncodingLimits{EncodingLimits.safe()}) -> CBORReader<R> EncodingError! {
-    source: codec.reader<R>(input, limits) ?? return Err(err)
+    source: codec.reader<R>(input, limits) !! return Err(err)
     Ok(CBORReader<R>{input: source.move()})
 }
 
+/// A bounded CBOR event writer over a consumed byte sink.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("cbor-writer")
+/// ^sink: writer(core.files.create("{dir}/out.cbor") !! panic("{err}")) !! panic("{err}")
+/// sink.write(DataEvent.Text("hi")) !! panic("{err}")
+/// sink.finish() !! panic("{err}")
+/// (core.files.read_bytes("{dir}/out.cbor") !! [U8]{}) == [U8]{98, 104, 105} // => true
+/// ```
 writer: fn<W: Writer>(output: ^^W, limits: EncodingLimits{EncodingLimits.safe()}) -> CBORWriter<W> EncodingError! {
-    target: codec.writer<W>(output, limits) ?? return Err(err)
+    target: codec.writer<W>(output, limits) !! return Err(err)
     Ok(CBORWriter<W>{output: target.move()})
 }
 
@@ -48,7 +132,15 @@ CBOROptions: struct {
     max_bytes: Int,
     require_canonical: Bool,
 
-    safe: fn() -> CBOROptions Never! {
+    /// The default whole-value parse bounds: depth 256, one million items, 1
+    /// GiB, canonical form not required.
+    ///
+    /// ```jet
+    /// options: CBOROptions.safe()
+    /// options.max_depth // => 256
+    /// options.require_canonical // => false
+    /// ```
+    safe: fn() -> CBOROptions {
         CBOROptions{max_depth: 256, max_items: 1000000, max_bytes: 1073741824, require_canonical: false}
     }
 }
@@ -64,6 +156,14 @@ CBORErrorKind: enum {
     NonCanonical,
 }
 
+/// A CBOR parse or encode failure: its kind, the byte offset and value path
+/// where it happened, and the reason.
+///
+/// ```jet
+/// error: CBORError{kind: .Syntax, byte_offset: 3, path: "$[0]", reason: "bad"}
+/// "{error}" // => Invalid CBOR syntax.
+/// "{error:Debug}" // => CBOR Syntax at byte 3, path $[0]: bad
+/// ```
 #[Error, Equatable]
 CBORError: struct {
     kind: CBORErrorKind,
@@ -72,14 +172,51 @@ CBORError: struct {
     reason: String,
 
     impl Display {
-        display: fn(self) -> String { self.display_text() }
+        /// One fixed sentence per kind.
+        ///
+        /// ```jet
+        /// CBORError{kind: .TrailingData, byte_offset: 1, path: "", reason: "x"}.display() // => Unexpected trailing CBOR data.
+        /// ```
+        display: fn(self) -> String {
+            if self.kind == {
+                .Syntax -> "Invalid CBOR syntax."
+                .Truncated -> "Incomplete CBOR data."
+                .Unsupported -> "Unsupported CBOR feature."
+                .Limit -> "CBOR input exceeded size or depth limit."
+                .TypeMismatch -> "Unexpected CBOR value type."
+                .TrailingData -> "Unexpected trailing CBOR data."
+                .NonCanonical -> "Non-canonical CBOR encoding."
+            }
+        }
     }
 
     impl Debug {
-        debug: fn(^^self) -> String { self.display_text() }
+        /// `display_text`.
+        ///
+        /// ```jet
+        /// CBORError{kind: .Limit, byte_offset: 0, path: "", reason: "too deep"}.debug() // => CBOR Limit at byte 0: too deep
+        /// ```
+        debug: fn(self) -> String { self.display_text() }
     }
 
-    kind_name: fn(self) -> String Never! {
+    // The same bytes fail the same way, and a limit is a resource stop.
+    impl Transient {
+        /// ```jet
+        /// CBORError{kind: .Truncated, byte_offset: 0, path: "", reason: ""}.transient() // => false
+        /// ```
+        transient: fn(self) -[]> Bool {
+            if self.kind == {
+                .Syntax | .Truncated | .Unsupported | .Limit | .TypeMismatch | .TrailingData | .NonCanonical -> false
+            }
+        }
+    }
+
+    /// The kind's name.
+    ///
+    /// ```jet
+    /// CBORError{kind: .NonCanonical, byte_offset: 0, path: "", reason: ""}.kind_name() // => NonCanonical
+    /// ```
+    kind_name: fn(self) -> String {
         if self.kind == {
             .Syntax -> "Syntax"
             .Truncated -> "Truncated"
@@ -91,38 +228,64 @@ CBORError: struct {
         }
     }
 
-    display_text: fn(self) -> String Never! {
+    /// The kind, byte offset, path (when set) and reason as one line.
+    ///
+    /// ```jet
+    /// CBORError{kind: .TypeMismatch, byte_offset: 9, path: "$.id", reason: "want Int"}.display_text() // => CBOR TypeMismatch at byte 9, path $.id: want Int
+    /// CBORError{kind: .Syntax, byte_offset: 0, path: "", reason: "bad"}.display_text() // => CBOR Syntax at byte 0: bad
+    /// ```
+    display_text: fn(self) -> String {
         ^out: "CBOR {self.kind_name()} at byte {self.byte_offset}"
-        if self.path != "" -> out = "{out}, path {self.path}"
+        if self.path != "" { out = "{out}, path {self.path}" }
         "{out}: {self.reason}"
     }
 }
 
-to_bytes: fn<T: Encode>(value: T) -> [U8] CBORError! { encode(value.encode(), false) }
-
-to_bytes_canonical: fn<T: Encode>(value: T) -> [U8] CBORError! { encode(value.encode(), true) }
-
-unsupported: fn(path: String, reason: String) -> CBORError Never! {
-    CBORError{kind: .Unsupported, byte_offset: 0, path: path, reason: reason}
+#Test("CBORError is never transient") {
+    loop kind in [CBORErrorKind]{.Syntax, .Truncated, .Unsupported, .Limit, .TypeMismatch, .TrailingData, .NonCanonical} {
+        assert(!CBORError{kind: kind, byte_offset: 0, path: "", reason: "bad"}.transient())
+    }
 }
 
-validate: fn(value: Dyn, path: String) CBORError! {
+/// The preferred-form CBOR bytes of `value`'s encoding: map keys in
+/// insertion order, floats in the narrowest exact width.
+///
+/// ```jet
+/// (to_bytes(Dyn.Int(256)) !! [U8]{}) == [U8]{25, 1, 0} // => true
+/// (to_bytes(Dyn.Float(Float{1.5})) !! [U8]{}) == [U8]{249, 62, 0} // => true
+/// (to_bytes(Dyn{[String: Dyn]{"bb": 1, "a": 2}}) !! [U8]{}) == [U8]{162, 98, 98, 98, 1, 97, 97, 2} // => true
+/// ```
+to_bytes: fn<T: Encode>(value: T) -> [U8] CBORError! { encode(value.encode(), false)! }
+
+/// The RFC 8949 deterministic CBOR bytes of `value`'s encoding: map keys
+/// sorted shortest first, then bytewise.
+///
+/// ```jet
+/// (to_bytes_canonical(Dyn{[String: Dyn]{"bb": 1, "a": 2}}) !! [U8]{}) == [U8]{162, 97, 97, 2, 98, 98, 98, 1} // => true
+/// ```
+to_bytes_canonical: fn<T: Encode>(value: T) -> [U8] CBORError! { encode(value.encode(), true)! }
+
+priv unsupported: fn(path: String, reason: String) -> CBORError {
+    CBORError{kind: .Unsupported, byte_offset: 0, path: path.copy(), reason: reason.copy()}
+}
+
+priv validate: fn(value: Dyn, path: String) CBORError! {
     #Unsafe("inspect private typed carriers without changing public Dyn variants") {
         if value == {
             .Number(_) -> {
                 if value.decode<Int>() == .Err(_) {
-                    number: value.decode<Float>() ?? return Err(unsupported(path, "number {value} is outside the CBOR Int and float64 range"))
+                    number: value.decode<Float>() !! return Err(unsupported(path, "number {value} is outside the CBOR Int and float64 range"))
                     if !math.is_finite(number) {
                         return Err(unsupported(path, "number {value} is outside the CBOR Int and float64 range"))
                     }
                 }
             }
             .Array(items) -> {
-                loop i in 0..<items.len() -> validate(items[i], "{path}[{i}]") ?? return Err(err)
+                loop i in 0..<items.len() { validate(items[i], "{path}[{i}]") !! return Err(err) }
             }
             .Object(_) -> {
                 loop entry in stream.object_entries(value) {
-                    validate(entry.value, "{path}[{entry.key:Debug}]") ?? return Err(err)
+                    validate(entry.value, "{path}[{entry.key:Debug}]") !! return Err(err)
                 }
             }
             .Null | .Bool(_) | .Int(_) | .Float(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> {}
@@ -130,94 +293,101 @@ validate: fn(value: Dyn, path: String) CBORError! {
     }
 }
 
+/// The CBOR bytes of `value`, deterministic when `canonical`; a number
+/// outside the CBOR Int and float64 range is `Unsupported`.
+///
+/// ```jet
+/// (encode(Dyn.Array([Dyn]{Dyn.Null, Dyn.Bool(false)}), false) !! [U8]{}) == [U8]{130, 246, 244} // => true
+/// (encode(Dyn.Bytes([U8]{7}), true) !! [U8]{}) == [U8]{65, 7} // => true
+/// ```
 encode: fn(value: Dyn, canonical: Bool) -> [U8] CBORError! {
-    validate(value, "$") ?? return Err(err)
+    validate(value, "$") !! return Err(err)
     ^out: [U8]{}
-    encode_value(value, out, canonical) ?? return Err(err)
+    encode_value(value, ^out, canonical) !! return Err(err)
     Ok(out)
 }
 
-append_uint: fn(out: ^[U8], value: Int, width: Int) Never! {
-    loop i in 0..<width -> out.push(U8{(value >> ((width - i - 1) * 8)) & 255})
+priv append_uint: fn(out: ^[U8], value: Int, width: Int) {
+    loop i in 0..<width { out.push(U8{(value >> ((width - i - 1) * 8)) & 255}) }
 }
 
-append_length: fn(out: ^[U8], major: Int, value: Int) Never! {
-    if value < 24 -> out.push(U8{(major << 5) | value}) else {
-        width: if value <= 255 -> 1 else if value <= 65535 -> 2 else if value <= 4294967295 -> 4 else -> 8
-        additional: if width == 1 -> 24 else if width == 2 -> 25 else if width == 4 -> 26 else -> 27
+priv append_length: fn(out: ^[U8], major: Int, value: Int) {
+    if value < 24 { out.push(U8{(major << 5) | value}) } else {
+        width: if value <= 255 { 1 } else if value <= 65535 { 2 } else if value <= 4294967295 { 4 } else { 8 }
+        additional: if width == 1 { 24 } else if width == 2 { 25 } else if width == 4 { 26 } else { 27 }
         out.push(U8{(major << 5) | additional})
-        append_uint(out, value, width)
+        append_uint(^out, value, width)
     }
 }
 
-append_float: fn(out: ^[U8], value: Float) Never! {
+priv append_float: fn(out: ^[U8], value: Float) {
     bits: math.to_bits(value)
     if parser.narrow_bits(bits, 5, 10) == .Val(half) {
         out.push(U8{249})
-        append_uint(out, half, 2)
+        append_uint(^out, half, 2)
     } else if parser.narrow_bits(bits, 8, 23) == .Val(single) {
         out.push(U8{250})
-        append_uint(out, single, 4)
+        append_uint(^out, single, 4)
     } else {
         out.push(U8{251})
-        append_uint(out, bits, 8)
+        append_uint(^out, bits, 8)
     }
 }
 
-key_before: fn(left: String, right: String) -> Bool Never! {
+priv key_before: fn(left: String, right: String) -> Bool {
     a: left.bytes()
     b: right.bytes()
-    if a.len() != b.len() -> return a.len() < b.len()
+    if a.len() != b.len() { return a.len() < b.len() }
     loop i in 0..<a.len() {
-        if a[i] != b[i] -> return a[i] < b[i]
+        if a[i] != b[i] { return a[i] < b[i] }
     }
     false
 }
 
-encode_value: fn(value: Dyn, out: ^[U8], canonical: Bool) CBORError! {
+priv encode_value: fn(value: Dyn, out: ^[U8], canonical: Bool) CBORError! {
     #Unsafe("validated private carriers retain byte strings for typed Encode") {
         if value == {
             .Null -> { out.push(U8{246}) }
-            .Bool(b) -> { out.push(if b -> U8{245} else -> U8{244}) }
+            .Bool(b) -> { out.push(if b { U8{245} } else { U8{244} }) }
             // An Int past major types 0 and 1 is a bignum: tag 2 or 3 over
             // its big-endian magnitude (parser.bignum_bytes).
             .Int(n) -> {
                 if parser.integer_fits(n) {
-                    if n >= 0 -> append_length(out, 0, n) else -> append_length(out, 1, -(n + 1))
+                    if n >= 0 { append_length(^out, 0, n) } else { append_length(^out, 1, -(n + 1)) }
                 } else {
                     out.push(parser.bignum_head(n))
                     magnitude: parser.bignum_bytes(parser.bignum_magnitude(n))
-                    append_length(out, 2, magnitude.len())
-                    loop byte in magnitude -> out.push(byte)
+                    append_length(^out, 2, magnitude.len())
+                    loop byte in magnitude { out.push(byte) }
                 }
             }
-            .Float(n) -> { append_float(out, n) }
+            .Float(n) -> { append_float(^out, n) }
             // A validated Number lexeme is its exact Int when integral, else its float64.
             .Number(_) -> {
                 if value.decode<Int>() == {
-                    .Ok(n) -> { encode_value(Dyn.Int(n), out, canonical) ?? return Err(err) }
+                    .Ok(n) -> { encode_value(Dyn.Int(n), ^out, canonical) !! return Err(err) }
                     .Err(_) -> {
-                        append_float(out, value.decode<Float>() ?? return Err(unsupported("$", "number {value} is outside the CBOR Int and float64 range")))
+                        append_float(^out, value.decode<Float>() !! return Err(unsupported("$", "number {value} is outside the CBOR Int and float64 range")))
                     }
                 }
             }
             .Text(text) -> {
                 bytes: text.bytes()
-                append_length(out, 3, bytes.len())
-                loop byte in bytes -> out.push(byte)
+                append_length(^out, 3, bytes.len())
+                loop byte in bytes { out.push(byte) }
             }
             .Bytes(bytes) -> {
-                append_length(out, 2, bytes.len())
-                loop byte in bytes -> out.push(byte)
+                append_length(^out, 2, bytes.len())
+                loop byte in bytes { out.push(byte) }
             }
             // DateTime is tag 0 over its RFC 3339 text.
             .DateTime(_) -> {
                 out.push(U8{192})
-                encode_value(Dyn.Text(value.to_text() ?? ""), out, canonical) ?? return Err(err)
+                encode_value(Dyn.Text(value.to_text() ?? ""), ^out, canonical) !! return Err(err)
             }
             .Array(items) -> {
-                append_length(out, 4, items.len())
-                loop item in items -> encode_value(item, out, canonical) ?? return Err(err)
+                append_length(^out, 4, items.len())
+                loop item in items { encode_value(item, ^out, canonical) !! return Err(err) }
             }
             .Object(_) -> {
                 entries: stream.object_entries(value)
@@ -228,7 +398,7 @@ encode_value: fn(value: Dyn, out: ^[U8], canonical: Bool) CBORError! {
                         }
                     }
                 }
-                append_length(out, 5, entries.len())
+                append_length(^out, 5, entries.len())
                 if canonical {
                     ^order: [Int]{}
                     loop i in 0..<entries.len() {
@@ -244,13 +414,13 @@ encode_value: fn(value: Dyn, out: ^[U8], canonical: Bool) CBORError! {
                         }
                     }
                     loop i in order {
-                        encode_value(Dyn.Text(entries[i].key), out, canonical) ?? return Err(err)
-                        encode_value(entries[i].value, out, canonical) ?? return Err(err)
+                        encode_value(Dyn.Text(entries[i].key), ^out, canonical) !! return Err(err)
+                        encode_value(entries[i].value, ^out, canonical) !! return Err(err)
                     }
                 } else {
                     loop entry in entries {
-                        encode_value(Dyn.Text(entry.key), out, canonical) ?? return Err(err)
-                        encode_value(entry.value, out, canonical) ?? return Err(err)
+                        encode_value(Dyn.Text(entry.key), ^out, canonical) !! return Err(err)
+                        encode_value(entry.value, ^out, canonical) !! return Err(err)
                     }
                 }
             }
@@ -259,47 +429,59 @@ encode_value: fn(value: Dyn, out: ^[U8], canonical: Bool) CBORError! {
 }
 
 #Test("CBOR preferred float widths and integer encoding") {
-    assert_eq(to_bytes(Dyn.Null) ?? panic("null encodes"), [U8]{246})
-    assert_eq(to_bytes(Dyn.Int(-1)) ?? panic("-1 encodes"), [U8]{32})
-    assert_eq(to_bytes(Dyn.Int(256)) ?? panic("256 encodes"), [U8]{25, 1, 0})
-    assert_eq(to_bytes(Dyn.Float(Float{1.5})) ?? panic("1.5 encodes"), [U8]{249, 62, 0})
+    assert_eq(to_bytes(Dyn.Null) !! panic("null encodes"), [U8]{246})
+    assert_eq(to_bytes(Dyn.Int(-1)) !! panic("-1 encodes"), [U8]{32})
+    assert_eq(to_bytes(Dyn.Int(256)) !! panic("256 encodes"), [U8]{25, 1, 0})
+    assert_eq(to_bytes(Dyn.Float(Float{1.5})) !! panic("1.5 encodes"), [U8]{249, 62, 0})
     assert_eq(parser.narrow_bits(4607182418800017408, 5, 10), Val(15360))
 }
 
+/// The `Dyn` tree of one CBOR item under `options`; trailing bytes after it
+/// are a `TrailingData` error.
+///
+/// ```jet
+/// (parse([U8]{130, 1, 97, 97}) !! Dyn.Null) == Dyn.Array([Dyn]{Dyn.Int(1), Dyn.Text("a")}) // => true
+/// (parse([U8]{249, 62, 0}) !! Dyn.Null) == Dyn.Float(Float{1.5}) // => true
+/// kind: if parse([U8]{1, 2}) == {
+///     .Ok(_) -> "parsed"
+///     .Err(error) -> error.kind_name()
+/// }
+/// kind // => TrailingData
+/// ```
 parse: fn(bytes: [U8], options: CBOROptions{CBOROptions{max_depth: 256, max_items: 1000000, max_bytes: 1073741824, require_canonical: false}}) -> Dyn CBORError! {
-    parser.parse(bytes, options)
+    parser.parse(bytes, options)!
 }
 
 /// CBOR as a `Format`: read as `parse` reads it, written in preferred
 /// (not canonical) form.
 ///
 /// ```jet
-/// bytes: Codec.write(Dyn.Array([Dyn]{Dyn.Int(1), Dyn.Text("a")})) ?? panic("{err}")
+/// bytes: Codec.write(Dyn.Array([Dyn]{Dyn.Int(1), Dyn.Text("a")})) !! panic("{err}")
 /// bytes == [U8]{130, 1, 97, 97} // => true
-/// back: Codec.read(bytes) ?? panic("{err}")
-/// (Codec.write(back) ?? panic("{err}")) == bytes // => true
+/// back: Codec.read(bytes) !! panic("{err}")
+/// (Codec.write(back) !! panic("{err}")) == bytes // => true
 /// ```
 Codec: struct {
     impl Format {
         name: "cbor",
 
         read: fn(bytes: [U8]) -> Dyn FormatError! {
-            tree: parse(bytes) ?? return Err(FormatError{format: "cbor", reason: err.display_text()})
+            tree: parse(bytes) !! return Err(FormatError{format: "cbor", reason: err.display_text()})
             Ok(tree)
         }
 
         write: fn(tree: Dyn) -> [U8] FormatError! {
-            bytes: encode(tree, false) ?? return Err(FormatError{format: "cbor", reason: err.display_text()})
+            bytes: encode(tree, false) !! return Err(FormatError{format: "cbor", reason: err.display_text()})
             Ok(bytes)
         }
     }
 }
 
 #Test("the CBOR format writes a tree and reads it back") {
-    bytes: Codec.write(Dyn.Array([Dyn]{Dyn.Int(1), Dyn.Text("a")})) ?? panic("write")
+    bytes: Codec.write(Dyn.Array([Dyn]{Dyn.Int(1), Dyn.Text("a")})) !! panic("write")
     assert_eq(bytes, [U8]{130, 1, 97, 97})
-    back: Codec.read(bytes) ?? panic("read")
-    assert_eq(Codec.write(back) ?? panic("rewrite"), bytes)
+    back: Codec.read(bytes) !! panic("read")
+    assert_eq(Codec.write(back) !! panic("rewrite"), bytes)
     if Codec.read([U8]{}) == {
         .Ok(_) -> { panic("no bytes read as CBOR") }
         .Err(failure) -> assert_eq(failure.format, "cbor")
@@ -311,45 +493,124 @@ Codec: struct {
 // decoder spells paths (`$["id"]` reads `["id"]`). The parameter is not
 // spelled `T`: explicit-argument inference binds by name, so a generic
 // caller's `decode<[T]>` would read as `^T: [T]`.
+///
+/// ```jet
+/// (decode<[Int]>([U8]{130, 1, 2}) !! [Int]{}) == [Int]{1, 2} // => true
+/// decode<String>([U8]{1}) == .Err(_) // => true
+/// ```
 decode: fn<Target: Decode>(bytes: [U8], options: CBOROptions{CBOROptions.safe()}) -> Target [FieldError]! {
-    tree: parser.parse(bytes, options) ?? return Err([FieldError]{typed_parse_error(err)})
-    value: tree.decode<Target>() ?? return Err(err)
+    tree: parser.parse(bytes, options) !! return Err([FieldError]{typed_parse_error(err)})
+    value: tree.decode<Target>() !! return Err(err)
     Ok(value)
 }
 
 // The parse failure behind `decode<T>`, as one FieldError: not part of the
 // cbor surface.
 priv typed_errors: module {
-    typed_parse_error: fn(error: CBORError) -> FieldError Never! {
+    typed_parse_error: fn(error: CBORError) -> FieldError {
         FieldError{path: error.path.removeprefix("$"), reason: "CBOR {error.kind_name()} at byte {error.byte_offset}: {error.reason}"}
     }
 }
 
 #Test("CBOR whole-value parser preserves limits and indefinite forms") {
-    assert((parse([U8]{24, 24}) ?? panic("one-byte uint parses")) == Dyn.Int(24))
-    assert((parse([U8]{159, 1, 2, 255}) ?? panic("indefinite array parses")) == Dyn.Array([Dyn]{Dyn.Int(1), Dyn.Int(2)}))
-    assert((parse([U8]{249, 62, 0}) ?? panic("half float parses")) == Dyn.Float(Float{1.5}))
-    assert((parse([U8]{65, 0}) ?? panic("byte string parses")) == Dyn.Bytes([U8]{0}))
-    if parse([U8]{1, 2}) == .Err(error) -> assert(error.kind == .TrailingData) else {
+    assert((parse([U8]{24, 24}) !! panic("one-byte uint parses")) == Dyn.Int(24))
+    assert((parse([U8]{159, 1, 2, 255}) !! panic("indefinite array parses")) == Dyn.Array([Dyn]{Dyn.Int(1), Dyn.Int(2)}))
+    assert((parse([U8]{249, 62, 0}) !! panic("half float parses")) == Dyn.Float(Float{1.5}))
+    assert((parse([U8]{65, 0}) !! panic("byte string parses")) == Dyn.Bytes([U8]{0}))
+    if parse([U8]{1, 2}) == .Err(error) { assert(error.kind == .TrailingData) } else {
         panic("trailing root accepted")
     }
 }
 
 #Test("CBOR major types 0 and 1 stay exact Ints out to 2^64-1 and -2^64, and wide Int trees compare equal") {
     // #4362: 2^63 and 2^64-1 decode exactly into the one `Dyn.Int` case.
-    assert((parse([U8]{27, 128, 0, 0, 0, 0, 0, 0, 0}) ?? panic("2^63 parses")) == Dyn.Int(9223372036854775808))
-    assert((parse([U8]{27, 255, 255, 255, 255, 255, 255, 255, 255}) ?? panic("2^64-1 parses")) == Dyn.Int(18446744073709551615))
-    assert((parse([U8]{59, 255, 255, 255, 255, 255, 255, 255, 255}) ?? panic("-2^64 parses")) == Dyn.Int(-18446744073709551616))
-    assert_eq(to_bytes(Dyn.Int(-18446744073709551616)) ?? panic("-2^64 encodes"), [U8]{59, 255, 255, 255, 255, 255, 255, 255, 255})
+    assert((parse([U8]{27, 128, 0, 0, 0, 0, 0, 0, 0}) !! panic("2^63 parses")) == Dyn.Int(9223372036854775808))
+    assert((parse([U8]{27, 255, 255, 255, 255, 255, 255, 255, 255}) !! panic("2^64-1 parses")) == Dyn.Int(18446744073709551615))
+    assert((parse([U8]{59, 255, 255, 255, 255, 255, 255, 255, 255}) !! panic("-2^64 parses")) == Dyn.Int(-18446744073709551616))
+    assert_eq(to_bytes(Dyn.Int(-18446744073709551616)) !! panic("-2^64 encodes"), [U8]{59, 255, 255, 255, 255, 255, 255, 255, 255})
     // A wider Int is a bignum, tag 2 or tag 3 over its big-endian magnitude.
-    assert_eq(to_bytes(Dyn.Int(18446744073709551616)) ?? panic("2^64 encodes"), [U8]{194, 73, 1, 0, 0, 0, 0, 0, 0, 0, 0})
-    assert_eq(to_bytes(Dyn.Int(-18446744073709551617)) ?? panic("-2^64-1 encodes"), [U8]{195, 73, 1, 0, 0, 0, 0, 0, 0, 0, 0})
-    assert((parse([U8]{194, 73, 1, 0, 0, 0, 0, 0, 0, 0, 0}) ?? panic("tag 2 bignum parses")) == Dyn.Int(18446744073709551616))
-    assert((parse([U8]{195, 73, 1, 0, 0, 0, 0, 0, 0, 0, 0}) ?? panic("tag 3 bignum parses")) == Dyn.Int(-18446744073709551617))
+    assert_eq(to_bytes(Dyn.Int(18446744073709551616)) !! panic("2^64 encodes"), [U8]{194, 73, 1, 0, 0, 0, 0, 0, 0, 0, 0})
+    assert_eq(to_bytes(Dyn.Int(-18446744073709551617)) !! panic("-2^64-1 encodes"), [U8]{195, 73, 1, 0, 0, 0, 0, 0, 0, 0, 0})
+    assert((parse([U8]{194, 73, 1, 0, 0, 0, 0, 0, 0, 0, 0}) !! panic("tag 2 bignum parses")) == Dyn.Int(18446744073709551616))
+    assert((parse([U8]{195, 73, 1, 0, 0, 0, 0, 0, 0, 0, 0}) !! panic("tag 3 bignum parses")) == Dyn.Int(-18446744073709551617))
     // Two separately built 2^128+1 trees are equal; a neighbor is not.
     wide: 340282366920938463463374607431768211457
     left: Dyn.Array([Dyn]{Dyn.Int(wide)})
     right: Dyn.Array([Dyn]{Dyn.Int(340282366920938463463374607431768211456 + 1)})
     assert(left == right)
     assert(left != Dyn.Array([Dyn]{Dyn.Int(wide - 1)}))
+}
+
+#Test("CBOR byte strings decode to Dyn.Bytes and sharing tags 28 and 29 are refused") {
+    // Definite and indefinite byte strings decode directly to Dyn.Bytes.
+    definite: parse([U8]{67, 10, 20, 30}) !! panic("definite bstr")
+    assert(definite == Dyn.Bytes([U8]{10, 20, 30}))
+    assert_eq(to_bytes(definite) !! panic("bstr encode"), [U8]{67, 10, 20, 30})
+    indefinite: parse([U8]{95, 65, 10, 66, 20, 30, 255}) !! panic("indefinite bstr")
+    assert(indefinite == Dyn.Bytes([U8]{10, 20, 30}))
+    // Tag 28 (value sharing) and tag 29 (sharedref) fail closed as Unsupported.
+    if parse([U8]{216, 28, 1}) == {
+        .Ok(_) -> { panic("CBOR tag 28 must be refused") }
+        .Err(error) -> {
+            assert_eq(error.kind, CBORErrorKind.Unsupported)
+            assert_eq(error.reason, "CBOR value-sharing tag 28 is refused")
+        }
+    }
+    if parse([U8]{216, 29, 0}) == {
+        .Ok(_) -> { panic("CBOR tag 29 must be refused") }
+        .Err(error) -> {
+            assert_eq(error.kind, CBORErrorKind.Unsupported)
+            assert_eq(error.reason, "CBOR value-sharing tag 29 is refused")
+        }
+    }
+}
+
+priv CBORTestBytesReader: struct {
+    data: [U8],
+    pos: Int,
+
+    impl Reader {
+        read_bytes: fn(^self, limit: Int) -[IO, Time.Wait]> [U8] IOError! {
+            if limit <= 0 || self.pos >= self.data.len() { return Ok([U8]{}) }
+            stop: if self.pos + limit < self.data.len() { self.pos + limit } else { self.data.len() }
+            ^out: [U8]{}
+            loop i in self.pos..<stop { out.push(self.data[i]) }
+            self.pos = stop
+            Ok(out)
+        }
+
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -[IO, Time.Wait]> Int IOError! {
+            if limit <= 0 || self.pos >= self.data.len() { return Ok(0) }
+            stop: if self.pos + limit < self.data.len() { self.pos + limit } else { self.data.len() }
+            loop i in self.pos..<stop { buffer.push(self.data[i]) }
+            count: stop - self.pos
+            self.pos = stop
+            Ok(count)
+        }
+    }
+}
+
+#Test("CBOR streaming reader refuses value-sharing tags 28 and 29") {
+    ^r28: reader<CBORTestBytesReader>(CBORTestBytesReader{data: [U8]{216, 28, 1}, pos: 0}) !! {
+        assert(false)
+        return
+    }
+    if r28.next() == {
+        .Ok(_) -> assert(false)
+        .Err(error) -> {
+            assert(error.kind == .Unsupported)
+            assert_eq(error.reason, "CBOR value-sharing tag 28 is refused")
+        }
+    }
+    ^r29: reader<CBORTestBytesReader>(CBORTestBytesReader{data: [U8]{216, 29, 0}, pos: 0}) !! {
+        assert(false)
+        return
+    }
+    if r29.next() == {
+        .Ok(_) -> assert(false)
+        .Err(error) -> {
+            assert(error.kind == .Unsupported)
+            assert_eq(error.reason, "CBOR value-sharing tag 29 is refused")
+        }
+    }
 }

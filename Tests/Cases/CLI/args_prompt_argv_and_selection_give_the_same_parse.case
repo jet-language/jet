@@ -1,0 +1,39 @@
+# One command fixture driven once through argv and once through guided
+# selection on a real terminal gives the same parse, the same result and the
+# same refusal for a bad value: the selection's answers are argv words for
+# the one parser, and the command body runs only after the entry dispatches.
+requires: os:unix
+fixture: Fixtures/GuidedInput
+env: NO_COLOR=1
+normalize: replace "\r" ""
+step: jet run -A -O0 main.jet -- rollback 7
+unset: CI
+exit: 0
+stdout: = "rollback release=7 region=eu\n"
+stderr: empty
+step: jet run -A -O0 main.jet -- rollback x
+unset: CI
+exit: 2
+stdout: empty
+stderr: ~ "`--release` expects an Int, got `x`" # argv's refusal
+step: jet build -O2 main.jet
+unset: CI
+exit: 0
+step: {work}/.jet/build/main rollback 7
+unset: CI
+exit: 0
+stdout: = "rollback release=7 region=eu\n"
+step: {work}/.jet/build/main
+unset: CI
+pty: true
+pty-send: "2\r" after 400ms
+pty-send: "\r" after 200ms
+pty-send: "x\r" after 200ms
+pty-send: "7\r" after 200ms
+exit: 0
+stdout: ~ "main: choose a command\n[1/1] command\n  1) ship\n  2) rollback\nchoose 1-2: " # the command page
+stdout: ~ "[1/1] region (deployment region) [eu]: " # the root's own inputs
+stdout: ~ "main rollback\n[1/1] release: " # the chosen command's inputs
+stdout: ~ "error: `--release` expects an Int, got `x`" # the same refusal, asked again
+stdout: ~ "next time: main rollback --release=7" # the run prints the argv that skips the prompt next time
+stdout: ~ "rollback release=7 region=eu" # the same result as argv

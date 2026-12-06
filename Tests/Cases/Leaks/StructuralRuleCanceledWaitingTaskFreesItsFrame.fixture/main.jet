@@ -1,0 +1,31 @@
+// A task parked on a receive that never comes, canceled and joined, 300
+// times. The cancel unwinds the task at its wait, which drops the owned
+// text its frame holds and whatever the wait itself took.
+use core.perf
+use time: core.time
+
+waiter: fn(round: Int, rx: Receiver<String>) -> Int {
+    held: "waiter {round} holds a text too long to sit inline"
+    got: rx.receive() !! "closed"
+    held.len() + got.len()
+}
+
+cancel_waiter: fn(round: Int) -> Int {
+    { sender: tx, receiver: rx }: channel<String>(capacity: 1)
+    parked: task waiter(round, rx)
+    time.sleep(1ms)
+    parked.cancel()
+    result: if parked.join() == {
+        .Ok(n) -> n
+        .Err(_) -> 0
+    }
+    tx.close()
+    result
+}
+
+run: fn() {
+    ^joined: 0
+    loop round in 0..<300 { joined += cancel_waiter(round) }
+    perf.heap_mark("done")
+    print("joined {joined}")
+}

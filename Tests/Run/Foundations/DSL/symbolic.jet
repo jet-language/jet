@@ -18,14 +18,14 @@ zero: fn() -> Expr { return atom(Node.Const(Float{0.0})) }
 one: fn() -> Expr { return atom(Node.Const(Float{1.0})) }
 
 emit_operator: fn(operator: String, code: ^[Node]) {
-    if operator == "+" -> code.push(Node.Add) else if operator == "-" -> code.push(Node.Sub) else if operator == "*" {
+    if operator == "+" { code.push(Node.Add) } else if operator == "-" { code.push(Node.Sub) } else if operator == "*" {
         code.push(Node.Mul)
     } else if operator == "neg" { code.push(Node.Neg) }
 }
 
 precedence: fn(operator: String) -> Int {
-    if operator == "neg" -> return 3
-    if operator == "*" -> return 2
+    if operator == "neg" { return 3 }
+    if operator == "*" { return 2 }
     return 1
 }
 
@@ -36,36 +36,36 @@ drain_operators: fn(
 ) {
     loop operators.len() > 0 {
         top: operators[operators.len() - 1]
-        if top == "(" || precedence(top) < precedence(operator) -> break
+        if top == "(" || precedence(top) < precedence(operator) { break }
         popped: operators.pop() ?? ""
-        emit_operator(popped, code)
+        emit_operator(popped, ^code)
     }
 }
 
 parse: fn(source: String) -> Expr? {
     tokens: source.trim().split(" ").to_list()
-    if tokens.len() == 0 -> return None
+    if tokens.len() == 0 { return None }
 
     ^code: [Node]{}
     ^operators: [String]{}
     ^expect_value: true
     loop token in tokens {
-        if token == "" -> next
+        if token == "" { skip }
 
         if Int.parse(token) == .Ok(value) {
-            if !expect_value -> return None
+            if !expect_value { return None }
             code.push(Node.Const(Float.from_int(value)))
             expect_value = false
         } else if token == "x" || token == "y" {
-            if !expect_value -> return None
+            if !expect_value { return None }
             code.push(Node.Var(token))
             expect_value = false
         } else if token == "(" {
-            if !expect_value -> return None
+            if !expect_value { return None }
             operators.push(token)
             expect_value = true
         } else if token == ")" {
-            if expect_value -> return None
+            if expect_value { return None }
             ^found_open: false
             loop operators.len() > 0 {
                 popped: operators.pop() ?? return None
@@ -73,35 +73,35 @@ parse: fn(source: String) -> Expr? {
                     found_open = true
                     break
                 }
-                emit_operator(popped, code)
+                emit_operator(popped, ^code)
             }
-            if !found_open -> return None
+            if !found_open { return None }
             expect_value = false
         } else if token == "+" || token == "-" || token == "*" {
             if expect_value {
-                if token != "-" -> return None
-                drain_operators("neg", operators, code)
+                if token != "-" { return None }
+                drain_operators("neg", ^operators, ^code)
                 operators.push("neg")
             } else {
-                drain_operators(token, operators, code)
+                drain_operators(token, ^operators, ^code)
                 operators.push(token)
             }
             expect_value = true
         } else { return None }
     }
-    if expect_value -> return None
+    if expect_value { return None }
 
     loop operators.len() > 0 {
         popped: operators.pop() ?? return None
-        if popped == "(" -> return None
-        emit_operator(popped, code)
+        if popped == "(" { return None }
+        emit_operator(popped, ^code)
     }
     return Val(Expr{code: code})
 }
 
 constant_value: fn(expr: Expr) -> Float? {
-    if expr.code.len() != 1 -> return None
-    if expr.code[0] == .Const(value) -> return Val(value)
+    if expr.code.len() != 1 { return None }
+    if expr.code[0] == .Const(value) { return Val(value) }
     return None
 }
 
@@ -141,11 +141,11 @@ simplify: fn(expr: Expr) -> Expr {
     loop token in expr.code {
         if token == {
             .Const(value) -> { stack.push(atom(Node.Const(value))) }
-            .Var(name) -> { stack.push(atom(Node.Var(name))) }
+            .Var(name) -> { stack.push(atom(Node.Var(name.copy()))) }
             .Neg -> {
                 value: stack.pop() ?? zero()
                 reduced: simplify(value)
-                if is_zero(reduced.copy()) -> stack.push(zero()) else if constant_value(reduced.copy()) == .Val(number) {
+                if is_zero(reduced.copy()) { stack.push(zero()) } else if constant_value(reduced.copy()) == .Val(number) {
                     stack.push(atom(Node.Const(Float{0.0} - number)))
                 } else { stack.push(negate(reduced)) }
             }
@@ -154,7 +154,7 @@ simplify: fn(expr: Expr) -> Expr {
                 left: stack.pop() ?? zero()
                 left_reduced: simplify(left)
                 right_reduced: simplify(right)
-                if is_zero(left_reduced.copy()) -> stack.push(right_reduced) else if is_zero(right_reduced.copy()) {
+                if is_zero(left_reduced.copy()) { stack.push(right_reduced) } else if is_zero(right_reduced.copy()) {
                     stack.push(left_reduced)
                 } else if constant_value(left_reduced.copy()) == .Val(left_value) && constant_value(right_reduced.copy()) == .Val(right_value) {
                     stack.push(atom(Node.Const(left_value + right_value)))
@@ -165,7 +165,7 @@ simplify: fn(expr: Expr) -> Expr {
                 left: stack.pop() ?? zero()
                 left_reduced: simplify(left)
                 right_reduced: simplify(right)
-                if is_zero(right_reduced.copy()) -> stack.push(left_reduced) else if is_zero(left_reduced.copy()) {
+                if is_zero(right_reduced.copy()) { stack.push(left_reduced) } else if is_zero(left_reduced.copy()) {
                     stack.push(negate(right_reduced))
                 } else if constant_value(left_reduced.copy()) == .Val(left_value) && constant_value(right_reduced.copy()) == .Val(right_value) {
                     stack.push(atom(Node.Const(left_value - right_value)))
@@ -200,7 +200,7 @@ differentiate: fn(expr: Expr, variable: String) -> Expr {
             }
             .Var(name) -> {
                 expressions.push(atom(Node.Var(name.copy())))
-                if name == variable -> derivatives.push(one()) else -> derivatives.push(zero())
+                if name == variable { derivatives.push(one()) } else { derivatives.push(zero()) }
             }
             .Neg -> {
                 value: expressions.pop() ?? zero()
@@ -272,7 +272,7 @@ evaluate: fn(expr: Expr, environment: [String:Float]) -> Float? {
             }
         }
     }
-    if stack.len() != 1 -> return None
+    if stack.len() != 1 { return None }
     return Val(stack.pop() ?? 0.0)
 }
 

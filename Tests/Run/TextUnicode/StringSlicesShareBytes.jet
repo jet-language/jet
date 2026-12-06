@@ -1,0 +1,96 @@
+// `trim`, `before`, `after` and a line of `lines()` give a plain String, and a
+// function returns one, or a piece of its parameter, as `-> String` with no
+// view type and no `from` clause. A String has one owner: a piece handed
+// back or kept in a list is its own copy of the bytes (`copied`), and a
+// piece of up to 23 bytes is held inside the String itself (`inline`). A
+// piece of a text bound to a local name, changeable or not, is a view of
+// that text's bytes whatever its size while it stays in its function: no
+// byte is copied, and a call that reads it as a parameter reads the view
+// itself (`line handed on`). Each probe prints where the result's first
+// byte lies inside its source (`at N`), read from the String's storage
+// words under #Unsafe.
+use mem: core.mem
+
+word: fn(at: I64) -> I64 {
+    ^seen: I64{0}
+    #Unsafe("reads a storage word of a String the caller holds") {
+        seen = mem.volatile_read(mem.Ptr<I64>.from_addr(Int{at}))
+    }
+    seen
+}
+
+// Where the bytes of the String stored at `cell` lie: inline, at an offset
+// inside `whole`, or copied.
+place_at: fn(cell: I64, whole: String) -> String {
+    tag: word(cell + I64{16})
+    if ((tag >> I64{56}) & I64{255}) >= I64{192} { return "inline" }
+    at: word(cell) - word(I64{mem.address_of(whole)})
+    if at < I64{0} || at > I64{whole.count_bytes()} { return "copied" }
+    "at {at}"
+}
+
+place: fn(part: String, whole: String) -> String { place_at(I64{mem.address_of(part)}, whole) }
+
+first_line: fn(text: String) -> String {
+    loop line in text.lines() { return line }
+    ""
+}
+
+last_line: fn(text: String) -> String {
+    ^last: ""
+    loop line in text.lines() { last = line }
+    last
+}
+
+value_of: fn(row: String) -> String { row.after("=") }
+
+head_of: fn(row: String) -> String { row.before(";name3") }
+
+tidy: fn(row: String) -> String { row.trim() }
+
+field: fn(row: String, key: String) -> String { row.after("{key}=").before(";").trim() }
+
+longer: fn(left: String, right: String) -> String {
+    if left.count_bytes() >= right.count_bytes() { left.copy() } else { right.copy() }
+}
+
+// A long text built at run time from `seed` (a text the compiler cannot fold
+// into a constant, whose bytes would be immortal and so always shared).
+build_long: fn(seed: String) -> String {
+    ^text: ""
+    loop at in 0..<64 { text += "line {at} of a long text with {seed}\n" }
+    text
+}
+
+run: fn() {
+    ^row: "   "
+    loop at in 0..<4 { row += "name{at}=value number {at};" }
+    row += "   "
+    doc: "{row}\n{row}\n"
+    print("row: {row.count_bytes()} bytes; doc: {doc.count_bytes()} bytes")
+
+    print("return line: {place(first_line(doc), doc)}, last line: {place(last_line(doc), doc)}")
+    print("return after: {place(value_of(row), row)}")
+    print("return before: {place(head_of(row), row)}")
+    print("return trim: {place(tidy(row), row)}")
+    print("return a parameter: {place(longer(row, "short"), row)}")
+    record: "  name = {value_of(row).before(";")} and a longer tail ;rest"
+    print("return chain: [{field(record, "name ")}] {place(field(record, "name "), record)}")
+
+    trimmed: row.trim()
+    after: row.after("name2=")
+    before: row.before(";name3")
+    print("local trim: {place_at(I64{mem.address_of(trimmed)}, row)}, after: {place_at(I64{mem.address_of(after)}, row)}, before: {place_at(I64{mem.address_of(before)}, row)}")
+
+    ^kept: [String]{}
+    loop line in doc.lines() { kept.push(line.trim()) }
+    print("kept trimmed lines: {kept.len()}, {place(kept[0], doc)} and {place(kept[1], doc)}")
+    print("short: [{"   tiny   ".trim()}] {place("   tiny   ".trim(), "   tiny   ")}, [{field(row, "name1")}] {place(field(row, "name1"), row)}")
+
+    long_text: build_long(row.before("="))
+    near: long_text.before("\n")
+    print("long text: {long_text.count_bytes()} bytes, first line {near.count_bytes()} bytes")
+    print("local line: {place_at(I64{mem.address_of(near)}, long_text)}")
+    print("returned line: {place(first_line(long_text), long_text)}")
+    print("line handed on: {place(near, long_text)}")
+}

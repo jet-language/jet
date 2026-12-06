@@ -30,7 +30,7 @@ traced_key: fn(n: Int) -> Int {
 
 failing_key: fn(n: Int) -> Int KeyError! {
     print("  try-key({n})")
-    if n == 30 -> return Err(KeyError{message: "no key for {n}"})
+    if n == 30 { return Err(KeyError{message: "no key for {n}"}) }
     Ok(n)
 }
 
@@ -53,18 +53,18 @@ OwnedNamedKey: struct {
 
 tuple_key: fn(j: Job) -> {team: Int, cost: Int} KeyError! { Ok({team: j.team, cost: j.cost}) }
 
-named_key: fn(j: Job) -> NamedKey KeyError! { Ok(NamedKey{team: j.team, label: j.name}) }
+named_key: fn(j: Job) -> NamedKey KeyError! { Ok(NamedKey{team: j.team, label: j.name.copy()}) }
 
 named_key_failure: fn(j: Job, calls: ^Int) -> OwnedNamedKey KeyError! {
     calls += 1
-    if j.name == "c" -> return Err(KeyError{message: "named key refused c"})
+    if j.name == "c" { return Err(KeyError{message: "named key refused c"}) }
     Ok(OwnedNamedKey{team: j.team, label: "label-{j.name}"})
 }
 
 large_rows: fn(count: Int, equal: Bool) -> [Job] {
     ^rows: [Job]{}
     loop index in 0..<count {
-        ^row: Job{name: "job-{index}", team: if equal -> 0 else -> (count - index - 1) % 17, cost: index}
+        row: Job{name: "job-{index}", team: if equal { 0 } else { (count - index - 1) % 17 }, cost: index}
         rows.push(row)
     }
     rows.move()
@@ -81,21 +81,21 @@ large_compare: fn(a: Job, b: Job, calls: ^Int) -> Ordering {
 }
 
 large_stable: fn(rows: [Job], count: Int, equal: Bool) -> Bool {
-    if rows.len() != count -> return false
+    if rows.len() != count { return false }
     ^seen: [Bool]{}
-    loop _ in 0..<count -> seen.push(false)
+    loop _ in 0..<count { seen.push(false) }
     ^previous_team: -1
     ^previous_cost: -1
     loop index in 0..<rows.len() {
         team: rows[index].team
         cost: rows[index].cost
-        if cost < 0 || cost >= count -> return false
-        if seen[cost] -> return false
+        if cost < 0 || cost >= count { return false }
+        if seen[cost] { return false }
         seen[cost] = true
-        expected_team: if equal -> 0 else -> (count - cost - 1) % 17
-        if team != expected_team -> return false
-        if team < previous_team || (team == previous_team && cost <= previous_cost) -> return false
-        if rows[index].name != "job-{cost}" -> return false
+        expected_team: if equal { 0 } else { (count - cost - 1) % 17 }
+        if team != expected_team { return false }
+        if team < previous_team || (team == previous_team && cost <= previous_cost) { return false }
+        if rows[index].name != "job-{cost}" { return false }
         previous_team = team
         previous_cost = cost
     }
@@ -104,7 +104,7 @@ large_stable: fn(rows: [Job], count: Int, equal: Bool) -> Bool {
 
 run: fn() {
     // (a) stable order: equal keys keep their input order.
-    ^jobs: [Job]{
+    jobs: [Job]{
         {name: "a", team: 2, cost: 5},
         {name: "b", team: 1, cost: 9},
         {name: "c", team: 2, cost: 1},
@@ -126,7 +126,7 @@ run: fn() {
     // requested and the list is not reordered.
     ^pending: [50, 40, 30, 20, 10]
     print("fallible sort calls:")
-    pending.sort_by(fn(n: Int) { failing_key(n) }) ?? {
+    pending.sort_by(fn(n: Int) { failing_key(n)! }) !! {
         print("sort failed: {err.message}")
         unit()
     }
@@ -135,7 +135,7 @@ run: fn() {
     // (d) descending team, ascending cost, one comparator; ties stay stable
     // (a and e share team 2 and cost 5 and keep input order).
     ^ranked: jobs.copy()
-    ranked.sort_by(fn(a: Job, b: Job) { if a.team == b.team -> a.cost <=> b.cost else -> b.team <=> a.team })
+    ranked.sort_by(fn(a: Job, b: Job) { if a.team == b.team { a.cost <=> b.cost } else { b.team <=> a.team } })
     print("team desc, cost asc: {show(ranked)}")
     ^desc: jobs.copy()
     desc.sort_by_desc(fn(j: Job) { j.team })
@@ -155,13 +155,13 @@ run: fn() {
     tuples.sort_by(fn(j: Job) { {team: j.team, cost: j.cost} })
     print("tuple key: {show(tuples)}")
     ^try_tuples: jobs.copy()
-    try_tuples.sort_by(fn(j: Job) { tuple_key(j) }) ?? panic("tuple key")
+    try_tuples.sort_by(fn(j: Job) { tuple_key(j)! }) !! panic("tuple key")
     print("fallible tuple key: {show(try_tuples)}")
     ^named: jobs.copy()
-    named.sort_by(fn(j: Job) { NamedKey{team: j.team, label: j.name} })
+    named.sort_by(fn(j: Job) { NamedKey{team: j.team, label: j.name.copy()} })
     print("named key: {show(named)}")
     ^try_named: jobs.copy()
-    try_named.sort_by(fn(j: Job) { named_key(j) }) ?? panic("named key")
+    try_named.sort_by(fn(j: Job) { named_key(j)! }) !! panic("named key")
     print("fallible named key: {show(try_named)}")
     // Normal key retirement follows sorted key order; an Err retires only
     // the initialized prefix in input order.
@@ -170,7 +170,7 @@ run: fn() {
     print("owning key close order: {show(closed)}")
     ^partial: jobs.copy()
     ^partial_calls: 0
-    partial.sort_by(fn(j: Job) { named_key_failure(j, partial_calls) }) ?? {
+    partial.sort_by(fn(^partial_calls, j: Job) { named_key_failure(j, ^partial_calls)! }) !! {
         print("named failure: {err.message}")
         unit()
     }
@@ -188,12 +188,12 @@ run: fn() {
     // sort exceeds the comparison bound; timing is deliberately not tested.
     ^large: large_rows(4097, false)
     ^key_calls: 0
-    large.sort_by(fn(j: Job) { large_key(j, key_calls) })
+    large.sort_by(fn(^key_calls, j: Job) { large_key(j, ^key_calls) })
     assert(large_stable(large, 4097, false) && key_calls == 4097)
     print("large keyed stable: {large_stable(large, 4097, false)} calls={key_calls}")
     ^compared: large_rows(4097, false)
     ^comparisons: 0
-    compared.sort_by(fn(a: Job, b: Job) { large_compare(a, b, comparisons) })
+    compared.sort_by(fn(^comparisons, a: Job, b: Job) { large_compare(a, b, ^comparisons) })
     assert(large_stable(compared, 4097, false) && comparisons <= 4097 * 13)
     print("large comparator stable: {large_stable(compared, 4097, false)} bounded={comparisons <= 4097 * 13}")
     ^equal: large_rows(2048, true)

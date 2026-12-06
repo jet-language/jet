@@ -1,4 +1,4 @@
-// The checked-body codecs (JetFoundation Facts/BodyCodec.jet and
+// The checked-body codecs (JetCodec BodyCodec.jet and
 // BodyCodecRows.jet, JetSema BodyPacketCodec.jet): every checked body of a
 // program, and every packet built from its checked modules, reads back from
 // the bytes its put wrote as it was, and writes the same bytes again; a read
@@ -11,6 +11,7 @@ use {
         SEMA_CORE_BODIES_HEADER,
         SEMA_CORE_BODIES_OFFSET_BYTES,
         SemaBodyJob,
+        SemaBodyJobKind,
         SemaBuildFacts,
         SemaCallSiteFact,
         SemaComptimeBodySource,
@@ -18,6 +19,7 @@ use {
         SemaComptimeItemValue,
         SemaComptimeRequest,
         SemaCopyEvent,
+        SemaCoreBodiesCache,
         SemaCoreBody,
         SemaCoreBodyRecord,
         SemaCoreCaptures,
@@ -35,9 +37,9 @@ use {
         SemaRegistrationModuleInput,
         SemaRegistrationPackagePolicy,
         SemaSourceOrigin,
-        SemaGraphResult,
         SemaFinalized,
         SemaSourceSegment,
+        SemaUnitConversion,
         body_codec_get_semaparallelbody,
         body_codec_put_semaparallelbody,
         sema_core_body_ahead_take,
@@ -57,13 +59,24 @@ use {
         sema_finalize_graph,
         sema_graph_trail_init,
         sema_has_error_since,
-        sema_host_hook_access,
         sema_registration_prepare_graph,
     ]
     jet_parser.[parse_source]
-    jet_driver.[jet_driver_canonical_effect_module]
-    jet_foundation.[
+    jet_driver.[jet_driver_canonical_effect_module, jet_driver_remap_parsed_program]
+    jet_codec.[
         BodyCodecIn,
+        body_codec_get_count,
+        body_codec_get_list_type,
+        body_codec_get_fnbody,
+        body_codec_get_tcomptimevalue,
+        body_codec_get_string,
+        body_codec_out,
+        body_codec_put_count,
+        body_codec_put_fnbody,
+        body_codec_put_tcomptimevalue,
+        body_codec_put_string,
+    ]
+    jet_foundation.[
         CompilerThreads,
         DeclID,
         DeclRow,
@@ -79,18 +92,9 @@ use {
         TComptimeValue,
         TFuncKind,
         TGenericParam,
-        Type,
+        TYPE_ID_INT,
         TypeID,
-        body_codec_get_count,
-        body_codec_get_list_type,
-        body_codec_get_fnbody,
-        body_codec_get_tcomptimevalue,
-        body_codec_get_string,
-        body_codec_out,
-        body_codec_put_count,
-        body_codec_put_fnbody,
-        body_codec_put_tcomptimevalue,
-        body_codec_put_string,
+        interner,
         compiler_threads_single,
         comptime_type_id_row,
         effect_vocabulary_module,
@@ -100,6 +104,7 @@ use {
         name_count,
         name_find,
         name_table_sized,
+        name_table_compilation,
         type_syntax,
     ]
 }
@@ -129,7 +134,7 @@ body_codec_source: fn() -> String {
         "",
         "first_even: fn(values: [Int]) -> Int? {{",
         "    loop value in values {{",
-        "        if value % 2 == 0 -> return Val(value)",
+        "        if value % 2 == 0 {{ return Val(value) }}",
         "    }}",
         "    None",
         "}}",
@@ -141,7 +146,7 @@ body_codec_source: fn() -> String {
         "totals: fn(points: [Point]) -> [String:Int] {{",
         "    ^sums: [String:Int]{{}}",
         "    loop point in points {{",
-        "        key: if point.x > point.y -> \"x\" else -> \"y\"",
+        "        key: if point.x > point.y {{ \"x\" }} else {{ \"y\" }}",
         "        sums[key] = (sums.get(key) ?? 0) + point.x + point.y",
         "    }}",
         "    sums",
@@ -149,7 +154,7 @@ body_codec_source: fn() -> String {
         "",
         "apply: fn(values: [Int], f: fn(Int) -> Int) -> Int {{",
         "    ^total: 0",
-        "    loop value in values -> total += f(value)",
+        "    loop value in values {{ total += f(value) }}",
         "    total",
         "}}",
         "",
@@ -157,7 +162,7 @@ body_codec_source: fn() -> String {
         "    points: [Point]{{Point{{x: 1, y: 2}}, Point{{x: 4, y: 3}}}}",
         "    shapes: [Shape]{{Shape.Circle{{radius: 1.5}}, Shape.Rect{{width: 2, height: 3}}, Shape.Empty}}",
         "    ^sum: 0.0",
-        "    loop shape in shapes -> sum += area(shape)",
+        "    loop shape in shapes {{ sum += area(shape) }}",
         "    even: first_even([Int]{{1, 3, 4}}) ?? 0",
         "    words: pair(\"a\", \"b\")",
         "    offset: 7",
@@ -179,25 +184,26 @@ body_codec_source: fn() -> String {
 // so the compiler-owned nominals registration puts in the entry live there.
 // The result keeps its registration graph, whose interner names the types
 // of its function checks.
-body_codec_check: fn(failures: ^[String], package: String, hooks: Shared<SemaRegistrationHostHooks>, core: Bool{false}, extra: String{""}, own_entry: Bool{false}) -> SemaGraphResult? Err! {
-    ^finalized: body_codec_finalized(failures, package, hooks, core, extra, own_entry) ?? return None
-    Val(finalized.result.move())
+body_codec_check: fn(failures: ^[String], package: String, hooks: SemaRegistrationHostHooks, core: Bool{false}, extra: String{""}, own_entry: Bool{false}) -> SemaFinalized? Err! {
+    ^core_cache: SemaCoreBodiesCache{}
+    body_codec_finalized(^failures, package, hooks, ^core_cache, core, extra, own_entry)!
 }
 
 // body_codec_check with the registration graph its finalization checked
 // against.
-body_codec_finalized: fn(failures: ^[String], package: String, hooks: Shared<SemaRegistrationHostHooks>, core: Bool, extra: String, own_entry: Bool) -> SemaFinalized? Err! {
+body_codec_finalized: fn(failures: ^[String], package: String, hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, core: Bool, extra: String, own_entry: Bool) -> SemaFinalized? Err! {
     threads: compiler_threads_single()
-    loading: hooks.guard_read().value.core_bodies != None
-    ^stage: body_codec_declared(failures, package, core, loading, extra, own_entry) ?? return None
-    ^declared: stage.graph.move()
+    loading: hooks.core_bodies != None
+    ^type_delta: [InternerDelta]{}
+    ^stage: (body_codec_declared(^type_delta, ^failures, package, core, loading, extra, own_entry) !! None) ?? return None
+    declared: stage.graph.move()
     stage.graph = None
-    ^graph: declared.move() ?? {
+    graph: declared.move() ?? {
         failures.push("the declaration pass lost its registration graph")
         return None
     }
     ^trail: sema_graph_trail_init()
-    ^checked: sema_finalize_graph(graph, trail, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, threads, true, None)
+    checked: sema_finalize_graph(^type_delta, graph, ^trail, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, ^core_cache, threads, true, None)!
     if !checked.result.complete {
         failures.push("checking failed {checked.result.diagnostics:Debug}")
         return None
@@ -207,73 +213,78 @@ body_codec_finalized: fn(failures: ^[String], package: String, hooks: Shared<Sem
 
 // The declaration stage of body_codec_check, its graph in it: `loading` as
 // when the host hooks hold a bodies file.
-body_codec_declared: fn(failures: ^[String], package: String, core: Bool, loading: Bool, extra: String, own_entry: Bool{false}) -> SemaComptimeDeclarationStage? Err! {
+body_codec_declared: fn(type_delta: ^[InternerDelta], failures: ^[String], package: String, core: Bool, loading: Bool, extra: String, own_entry: Bool{false}) -> SemaComptimeDeclarationStage? Err! {
     source: "{body_codec_source()}{extra}"
     threads: compiler_threads_single()
-    ^parsed: parse_source(source.bytes())
+    parsed: parse_source(source.bytes())
     if sema_has_error_since(parsed.diagnostics, 0) {
         failures.push("source parsing failed: {parsed.diagnostics:Debug}")
         return None
     }
+    // Each source's words join the compilation's names, as the loader merges
+    // each source's.
+    ^names: name_table_compilation()
+    program: jet_driver_remap_parsed_program(^names, parsed.names, parsed.program.move())
     ^table: module_table()
-    main_id: module_intern(table, if core -> "<corelib>/body-codec" else -> "body-codec.main")
-    canonical: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), table) ?? {
+    main_id: module_intern(^table, if core { "<corelib>/body-codec" } else { "body-codec.main" })
+    canonical: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? {
         failures.push("canonical effect module declares no effects")
         return None
     }
     canonical_id: canonical.module_identity
     facts: SemaBuildFacts{package_name: "body-codec", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
     segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: "main.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-    input: SemaRegistrationModuleInput{package_identity: package, module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: parsed.program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source}
+    input: SemaRegistrationModuleInput{package_identity: package.copy(), module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source}
     ^inputs: [SemaRegistrationModuleInput]{input, canonical}
     ^entry_id: main_id
     if own_entry {
         entry_source: "start: fn() {{}}\n"
-        ^entry_parsed: parse_source(entry_source.bytes())
-        entry_id = module_intern(table, "body-codec.entry")
+        entry_parsed: parse_source(entry_source.bytes())
+        entry_program: jet_driver_remap_parsed_program(^names, entry_parsed.names, entry_parsed.program.move())
+        entry_id = module_intern(^table, "body-codec.entry")
         entry_segment: SemaSourceSegment{generated: Span{start: 0, end: entry_source.len()}, source_file: "entry.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-        inputs.push(SemaRegistrationModuleInput{package_identity: package, module_identity: entry_id, module_name: "entry", core_source_alias: "", module_path: "entry.jet", source_file: "entry.jet", source_segments: [SemaSourceSegment]{entry_segment}, source_origin: SemaSourceOrigin.Snapshot, program: entry_parsed.program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: entry_source})
+        inputs.push(SemaRegistrationModuleInput{package_identity: package.copy(), module_identity: entry_id, module_name: "entry", core_source_alias: "", module_path: "entry.jet", source_file: "entry.jet", source_segments: [SemaSourceSegment]{entry_segment}, source_origin: SemaSourceOrigin.Snapshot, program: entry_program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: entry_source})
     }
-    ^graph: sema_registration_prepare_graph(inputs, [SemaRegistrationImportEdge]{}, package, entry_id, canonical_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads) ?? {
-        failures.push("registration failed: {err}")
+    ^graph: sema_registration_prepare_graph(inputs, [SemaRegistrationImportEdge]{}, package, entry_id, canonical_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads, compilation_names: Val(names.move())) !! {
+        failures.push("registration failed: {err:Debug}")
         return None
     }
     graph.core_seal = (package == JET_CANONICAL_EFFECT_PACKAGE_IDENTITY || core) && !loading
     // Declaration checking loans the graph to its stage, which returns it.
-    Val(sema_collect_comptime_declarations(graph, [SemaRegistrationPackagePolicy]{}, threads, None))
+    Val(sema_collect_comptime_declarations(^type_delta, graph, [SemaRegistrationPackagePolicy]{}, threads, None)!)
 }
 
 // The checked modules of body_codec_source(), with the canonical effect
 // module's.
 body_codec_modules: fn(failures: ^[String]) -> [SemaGraphModuleResult] {
-    ^checked: body_codec_check(failures, "body-codec", body_codec_hooks()) ?? return [SemaGraphModuleResult]{}
-    checked.modules.move()
+    checked: (body_codec_check(^failures, "body-codec", body_codec_hooks()) !! None) ?? return [SemaGraphModuleResult]{}
+    checked.result.modules.move()
 }
 
 // Host hooks with no callbacks and no bodies file.
-body_codec_hooks: fn() -> Shared<SemaRegistrationHostHooks> {
-    Shared{SemaRegistrationHostHooks{numeric_unit_conversion_exact: None}}
+body_codec_hooks: fn() -> SemaRegistrationHostHooks {
+    SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
 }
 
 // The checked functions of body_codec_source(), every module's.
 body_codec_functions: fn(failures: ^[String]) -> [FnBody] {
     ^functions: [FnBody]{}
-    loop module_row in body_codec_modules(failures) {
-        loop function in module_row.functions.move() -> functions.push(function.move())
+    loop module_row in body_codec_modules(^failures) {
+        loop function in module_row.functions.move() { functions.push(^^function) }
     }
     functions
 }
 
 // A method input with a value in every field.
 body_codec_method_input: fn() -> SemaMethodInput {
-    SemaMethodInput{job: SemaBodyJob.NominalMethod{ordinal: 1, nominal_index: 0, method_index: 2}, memory_position: Val(3), diagnostics: [Diagnostic]{}, generic_params: [TGenericParam]{}, normalized_owner_type: Type.Int, function_kind: TFuncKind.TopLevel, memory_found: true, memory_complete: true, owner_generic_complete: true}
+    SemaMethodInput{job: SemaBodyJob{kind: SemaBodyJobKind.NominalMethod, ordinal: 1, owner: 0, method_index: 2}, memory_position: Val(3), diagnostics: [Diagnostic]{}, generic_params: [TGenericParam]{}, normalized_owner_type: TYPE_ID_INT, function_kind: TFuncKind.TopLevel, memory_found: true, memory_complete: true, owner_generic_complete: true}
 }
 
 // One packet per checked function of body_codec_source(), with its compute
 // and failure facts; the first also carries a method input.
 body_codec_packets: fn(failures: ^[String]) -> [SemaParallelBody] {
     ^packets: [SemaParallelBody]{}
-    loop module_row in body_codec_modules(failures) {
+    loop module_row in body_codec_modules(^failures) {
         ^row: module_row.move()
         // The module's facts go with its last function; each move is refilled
         // empty, so the rest of its packets hold empty lists.
@@ -281,7 +292,7 @@ body_codec_packets: fn(failures: ^[String]) -> [SemaParallelBody] {
             function: row.functions.pop() ?? break
             compute: row.compute_facts.pop() ?? break
             result: SemaFunctionResult{value: Val(function.move()), complete: row.complete, exact_int_reachable: row.exact_int_reachable, copy_events: row.copy_events.move(), comptime_body_sources: row.comptime_body_sources.move(), compute_facts: compute.move(), failure: row.failure_facts.pop(), incomplete_reasons: row.incomplete_reasons.move()}
-            packets.push(SemaParallelBody{job_index: packets.len(), checked: Val(result.move()), diagnostics: row.diagnostics.move(), call_facts: row.call_facts.move(), comptime_requests: row.comptime_requests.move(), name_references: row.name_references.move(), method_input: if packets.len() == 0 -> Val(body_codec_method_input()) else -> None, wanted_hooks: false, memory_position: Val(packets.len()), memory_known: true})
+            packets.push(SemaParallelBody{job_index: packets.len(), checked: Val(result.move()), diagnostics: row.diagnostics.move(), call_facts: row.call_facts.move(), comptime_requests: row.comptime_requests.move(), name_references: row.name_references.move(), method_input: if packets.len() == 0 { Val(body_codec_method_input()) } else { None }, memory_position: Val(packets.len()), memory_known: true})
             row.copy_events = [SemaCopyEvent]{}
             row.comptime_body_sources = [SemaComptimeBodySource]{}
             row.incomplete_reasons = [String]{}
@@ -296,22 +307,22 @@ body_codec_packets: fn(failures: ^[String]) -> [SemaParallelBody] {
 
 #Test("a checked body reads back from its bytes as it was") {
     ^failures: [String]{}
-    functions: body_codec_functions(failures)
-    if functions.len() < 8 -> failures.push("only {functions.len()} functions were checked")
+    functions: body_codec_functions(^failures)
+    if functions.len() < 8 { failures.push("only {functions.len()} functions were checked") }
     loop function in functions {
         ^out: body_codec_out()
-        body_codec_put_fnbody(out, function)
+        body_codec_put_fnbody(^out, function)
         ^input: BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: out.symbols.move(), decls: out.decls.move(), modules: out.modules.move(), types: out.types.move()}
-        read: body_codec_get_fnbody(out.bytes, input)
+        read: body_codec_get_fnbody(out.bytes, ^input)
         if input.failed || input.at != input.end {
             failures.push("{function.key}: the read failed at byte {input.at} of {input.end}")
-            next
+            skip
         }
         if "{read:Debug}" != "{function:Debug}" {
             failures.push("{function.key}: the body read back differs")
         }
         ^again: body_codec_out()
-        body_codec_put_fnbody(again, read)
+        body_codec_put_fnbody(^again, read)
         if again.bytes != out.bytes {
             failures.push("{function.key}: the body read back writes other bytes")
         }
@@ -321,10 +332,10 @@ body_codec_packets: fn(failures: ^[String]) -> [SemaParallelBody] {
     }
 }
 
-// A TypeId whose handle names `handle`, of the compile's own table.
+// A Type whose handle names `handle`, of the compile's own table.
 body_codec_type_id: fn(handle: Int) -> TComptimeValue {
     TComptimeValue.Struct{
-        type_name: "TypeId",
+        type_name: "Type",
         fields: [TComptimeField]{
             TComptimeField{name: "identity", value: TComptimeValue.String{value: "geo.Point"}},
             TComptimeField{name: "handle", value: TComptimeValue.Int{value: handle}},
@@ -333,35 +344,43 @@ body_codec_type_id: fn(handle: Int) -> TComptimeValue {
     }
 }
 
-#Test("a TypeId's handle is written as a type and reads back as the reader's row of it") {
+#Test("a Type's handle is written as a type and reads back as the reader's row of it") {
     ^out: body_codec_out()
-    body_codec_put_tcomptimevalue(out, body_codec_type_id(40))
-    listed: if out.types.len() == 1 -> Int{out.types[0].id} else -> -1
-    if listed != 40 -> panic("the handle was not listed as a type: {out.types:Debug}")
+    body_codec_put_tcomptimevalue(^out, body_codec_type_id(40))
+    listed: if out.types.len() == 1 { Int{out.types[0].id} } else { -1 }
+    if listed != 40 { panic("the handle was not listed as a type: {out.types:Debug}") }
     ^input: BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}, types: [TypeID]{TypeID{id: U32{7}}}}
-    read: body_codec_get_tcomptimevalue(out.bytes, input)
-    if input.failed || input.at != input.end -> panic("the TypeId did not read back")
-    row: comptime_type_id_row(read) ?? panic("the TypeId read back names no row")
+    read: body_codec_get_tcomptimevalue(out.bytes, ^input)
+    if input.failed || input.at != input.end { panic("the Type did not read back") }
+    row: comptime_type_id_row(read) ?? panic("the Type read back names no row")
     read_row: Int{row.id}
-    if read_row != 7 -> panic("the TypeId read back names row {read_row}, not the reader's row 7")
+    if read_row != 7 { panic("the Type read back names row {read_row}, not the reader's row 7") }
     ^unheld: body_codec_out()
-    body_codec_put_tcomptimevalue(unheld, body_codec_type_id(0))
-    if unheld.types.len() != 0 -> panic("a TypeId with no handle listed a type")
+    body_codec_put_tcomptimevalue(^unheld, body_codec_type_id(0))
+    if unheld.types.len() != 0 { panic("a Type with no handle listed a type") }
+}
+
+#Test("a Type writes the same bytes whatever row its writer gave it") {
+    ^first: body_codec_out()
+    body_codec_put_tcomptimevalue(^first, body_codec_type_id(40))
+    ^second: body_codec_out()
+    body_codec_put_tcomptimevalue(^second, body_codec_type_id(41))
+    if first.bytes != second.bytes { panic("the Type's bytes hold its writer's row: {first.bytes:Debug} and {second.bytes:Debug}") }
 }
 
 #Test("a checked body read cut short fails and ends") {
     ^failures: [String]{}
-    functions: body_codec_functions(failures)
+    functions: body_codec_functions(^failures)
     loop function in functions {
         ^whole: body_codec_out()
-        body_codec_put_fnbody(whole, function)
+        body_codec_put_fnbody(^whole, function)
         size: whole.bytes.len()
         cuts: [Int]{0, 1, size /% 2, size - 1}
         loop cut in cuts {
             ^out: body_codec_out()
-            body_codec_put_fnbody(out, function)
+            body_codec_put_fnbody(^out, function)
             ^input: BodyCodecIn{at: 0, end: cut, failed: false, symbols: out.symbols.move(), decls: out.decls.move(), modules: out.modules.move(), types: out.types.move()}
-            body_codec_get_fnbody(out.bytes, input)
+            body_codec_get_fnbody(out.bytes, ^input)
             if !input.failed {
                 failures.push("{function.key}: a read of {cut} of {size} bytes did not fail")
             }
@@ -374,22 +393,22 @@ body_codec_type_id: fn(handle: Int) -> TComptimeValue {
 
 #Test("a checked body packet reads back from its bytes as it was") {
     ^failures: [String]{}
-    packets: body_codec_packets(failures)
-    if packets.len() < 8 -> failures.push("only {packets.len()} packets were built")
+    packets: body_codec_packets(^failures)
+    if packets.len() < 8 { failures.push("only {packets.len()} packets were built") }
     loop packet in packets {
         ^out: body_codec_out()
-        body_codec_put_semaparallelbody(out, packet)
+        body_codec_put_semaparallelbody(^out, packet)
         ^input: BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: out.symbols.move(), decls: out.decls.move(), modules: out.modules.move(), types: out.types.move()}
-        read: body_codec_get_semaparallelbody(out.bytes, input)
+        read: body_codec_get_semaparallelbody(out.bytes, ^input)
         if input.failed || input.at != input.end {
             failures.push("packet {packet.job_index}: the read failed at byte {input.at} of {input.end}")
-            next
+            skip
         }
         if "{read:Debug}" != "{packet:Debug}" {
             failures.push("packet {packet.job_index}: the packet read back differs")
         }
         ^again: body_codec_out()
-        body_codec_put_semaparallelbody(again, read)
+        body_codec_put_semaparallelbody(^again, read)
         if again.bytes != out.bytes {
             failures.push("packet {packet.job_index}: the packet read back writes other bytes")
         }
@@ -403,12 +422,12 @@ body_codec_type_id: fn(handle: Int) -> TComptimeValue {
 // packet names each by its position (BodyCodecOut.indexed).
 #Test("a checked body packet whose strings are listed apart reads back as it was") {
     ^failures: [String]{}
-    packets: body_codec_packets(failures)
-    if packets.len() < 8 -> failures.push("only {packets.len()} packets were built")
+    packets: body_codec_packets(^failures)
+    if packets.len() < 8 { failures.push("only {packets.len()} packets were built") }
     loop packet in packets {
         ^out: body_codec_out()
         out.indexed = true
-        body_codec_put_semaparallelbody(out, packet)
+        body_codec_put_semaparallelbody(^out, packet)
         ^listed: [String:Bool]{}
         loop text in out.strings {
             if listed.has_key(text) {
@@ -417,23 +436,23 @@ body_codec_type_id: fn(handle: Int) -> TComptimeValue {
             listed[text] = true
         }
         ^input: BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: out.symbols.move(), decls: out.decls.move(), modules: out.modules.move(), indexed: true, strings: out.strings.move(), types: out.types.move()}
-        read: body_codec_get_semaparallelbody(out.bytes, input)
+        read: body_codec_get_semaparallelbody(out.bytes, ^input)
         if input.failed || input.at != input.end {
             failures.push("packet {packet.job_index}: the read failed at byte {input.at} of {input.end}")
-            next
+            skip
         }
         if "{read:Debug}" != "{packet:Debug}" {
             failures.push("packet {packet.job_index}: the packet read back differs")
         }
         ^again: body_codec_out()
         again.indexed = true
-        body_codec_put_semaparallelbody(again, read)
+        body_codec_put_semaparallelbody(^again, read)
         if again.bytes != out.bytes || again.strings != input.strings {
             failures.push("packet {packet.job_index}: the packet read back writes other bytes or strings")
         }
         // A position past the list fails the read.
         ^short: BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: input.symbols.move(), decls: input.decls.move(), modules: input.modules.move(), indexed: true, types: input.types.move()}
-        body_codec_get_semaparallelbody(out.bytes, short)
+        body_codec_get_semaparallelbody(out.bytes, ^short)
         if listed.len() > 0 && !short.failed {
             failures.push("packet {packet.job_index}: a read without its strings did not fail")
         }
@@ -445,17 +464,17 @@ body_codec_type_id: fn(handle: Int) -> TComptimeValue {
 
 #Test("a checked body packet read cut short fails and ends") {
     ^failures: [String]{}
-    packets: body_codec_packets(failures)
+    packets: body_codec_packets(^failures)
     loop packet in packets {
         ^whole: body_codec_out()
-        body_codec_put_semaparallelbody(whole, packet)
+        body_codec_put_semaparallelbody(^whole, packet)
         size: whole.bytes.len()
         cuts: [Int]{0, 1, size /% 2, size - 1}
         loop cut in cuts {
             ^out: body_codec_out()
-            body_codec_put_semaparallelbody(out, packet)
+            body_codec_put_semaparallelbody(^out, packet)
             ^input: BodyCodecIn{at: 0, end: cut, failed: false, symbols: out.symbols.move(), decls: out.decls.move(), modules: out.modules.move(), types: out.types.move()}
-            body_codec_get_semaparallelbody(out.bytes, input)
+            body_codec_get_semaparallelbody(out.bytes, ^input)
             if !input.failed {
                 failures.push("packet {packet.job_index}: a read of {cut} of {size} bytes did not fail")
             }
@@ -468,18 +487,18 @@ body_codec_type_id: fn(handle: Int) -> TComptimeValue {
 
 #Test("the Core library's check writes each Prelude function check as a packet that reads back") {
     ^failures: [String]{}
-    ^checked: body_codec_check(failures, JET_CANONICAL_EFFECT_PACKAGE_IDENTITY, body_codec_hooks()) ?? panic("BodyCodec could not check the Prelude module:\n{failures.join("\n")}")
+    checked: (body_codec_check(^failures, JET_CANONICAL_EFFECT_PACKAGE_IDENTITY, body_codec_hooks()) !! None) ?? panic("BodyCodec could not check the Prelude module:\n{failures.join("\n")}")
     ^keys: [String:Bool]{}
-    loop module_row in checked.modules {
-        if module_row.package_identity != JET_CANONICAL_EFFECT_PACKAGE_IDENTITY -> next
-        loop function in module_row.functions -> keys["{function.key}"] = true
+    loop module_row in checked.result.modules {
+        if module_row.package_identity != JET_CANONICAL_EFFECT_PACKAGE_IDENTITY { skip }
+        loop function in module_row.functions { keys["{function.key}"] = true }
     }
-    bodies: sema_core_bodies_read(body_codec_file(checked.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
+    bodies: sema_core_bodies_read(body_codec_file(checked.graph.interner, checked.result.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
     if sema_core_bodies_problem(bodies.bytes) == .Val(problem) {
         failures.push("the bodies file does not read back whole: {problem}")
     }
     count: bodies.head.count
-    if count < 6 -> failures.push("only {count} function checks were captured")
+    if count < 6 { failures.push("only {count} function checks were captured") }
     if count != keys.len() {
         failures.push("{keys.len()} Prelude functions were checked and {count} captured")
     }
@@ -489,23 +508,23 @@ body_codec_type_id: fn(handle: Int) -> TComptimeValue {
     stand: DeclID{row: stand_rows.add(DeclRow{symbol: SymbolID{id: U32{0}}, kind: SymbolKind.Function})}
     loop position in 0..<count {
         ^key_input: sema_core_bodies_record(bodies.bytes, sema_core_bodies_key_at(bodies.bytes, bodies.head, position))
-        key: body_codec_get_string(bodies.bytes, key_input)
+        key: body_codec_get_string(bodies.bytes, ^key_input)
         ^record: sema_core_bodies_record(bodies.bytes, sema_core_bodies_offset(bodies.bytes, bodies.head, position))
-        symbols: sema_core_bodies_keys(bodies.bytes, record)
-        decls: sema_core_bodies_keys(bodies.bytes, record)
-        modules: sema_core_bodies_keys(bodies.bytes, record)
-        strings: sema_core_bodies_keys(bodies.bytes, record)
-        types: body_codec_get_list_type(bodies.bytes, record)
-        size: body_codec_get_count(bodies.bytes, record, 1)
+        symbols: sema_core_bodies_keys(bodies.bytes, ^record)
+        decls: sema_core_bodies_keys(bodies.bytes, ^record)
+        modules: sema_core_bodies_keys(bodies.bytes, ^record)
+        strings: sema_core_bodies_keys(bodies.bytes, ^record)
+        types: body_codec_get_list_type(bodies.bytes, ^record)
+        size: body_codec_get_count(bodies.bytes, ^record, 1)
         end: record.at + size
         if keys.get(key) == None {
             failures.push("{key}: captured, but no checked Prelude function has its key")
         }
-        ^input: BodyCodecIn{at: record.at, end: end, failed: false, symbols: (loop _ in symbols -> SymbolID{id: U32{1}}), decls: (loop _ in decls -> DeclID{row: stand.row}), modules: (loop _ in modules -> ModuleID{id: U32{1}}), indexed: true, strings: strings.move(), types: (loop _ in types -> TypeID{id: U32{1}})}
-        packet: body_codec_get_semaparallelbody(bodies.bytes, input)
+        ^input: BodyCodecIn{at: record.at, end: end, failed: false, symbols: ([loop _ in symbols { SymbolID{id: U32{1}} }]), decls: ([loop _ in decls { DeclID{row: stand.row} }]), modules: ([loop _ in modules { ModuleID{id: U32{1}} }]), indexed: true, strings: strings.move(), types: ([loop _ in types { TypeID{id: U32{1}} }])}
+        packet: body_codec_get_semaparallelbody(bodies.bytes, ^input)
         if input.failed || input.at != end {
             failures.push("{key}: the packet read failed at byte {input.at} of {end}")
-            next
+            skip
         }
         if packet.checked == .Val(result) {
             if result.value == .Val(function) {
@@ -527,18 +546,18 @@ body_codec_type_id: fn(handle: Int) -> TComptimeValue {
 // A Core demand wave can check a function the body pass checked before;
 // the file holds one record of it, the later capture's.
 #Test("a Core bodies file keeps the last capture of a function checked twice") {
-    ^captures: [SemaCoreBody]{
+    captures: [SemaCoreBody]{
         SemaCoreBody{key: "core.b", bytes: [U8]{U8{1}}, symbols: [String]{}, decls: [String]{}, modules: [String]{}, strings: [String]{}},
         SemaCoreBody{key: "core.a", bytes: [U8]{U8{2}}, symbols: [String]{}, decls: [String]{}, modules: [String]{}, strings: [String]{}},
         SemaCoreBody{key: "core.b", bytes: [U8]{U8{3}, U8{4}}, symbols: [String]{"core.a"}, decls: [String]{}, modules: [String]{}, strings: [String]{"core.b"}},
     }
-    ^file: sema_core_bodies_bytes(captures.move(), "context")
+    file: sema_core_bodies_bytes(interner(), [InternerDelta]{}, ^^captures, "context")
     if sema_core_bodies_problem(file) == .Val(problem) {
         panic("BodyCodec: the bodies file does not read back whole: {problem}")
     }
-    bodies: sema_core_bodies_read(file.move())
+    bodies: sema_core_bodies_read(^^file)
     if bodies == .Val(read) {
-        if read.head.count != 2 -> panic("BodyCodec: {read.head.count} records of 2 functions")
+        if read.head.count != 2 { panic("BodyCodec: {read.head.count} records of 2 functions") }
     } else { panic("BodyCodec: the bodies file does not read back") }
     if sema_core_bodies_position(bodies, "core.a") != Val(0) {
         panic("BodyCodec: `core.a` is not the first record")
@@ -549,32 +568,32 @@ body_codec_type_id: fn(handle: Int) -> TComptimeValue {
     }
     if bodies == .Val(read) {
         ^record: sema_core_bodies_record(read.bytes, sema_core_bodies_offset(read.bytes, read.head, position))
-        symbols: sema_core_bodies_keys(read.bytes, record)
-        _: sema_core_bodies_keys(read.bytes, record)
-        _: sema_core_bodies_keys(read.bytes, record)
-        strings: sema_core_bodies_keys(read.bytes, record)
-        _: body_codec_get_list_type(read.bytes, record)
-        size: body_codec_get_count(read.bytes, record, 1)
+        symbols: sema_core_bodies_keys(read.bytes, ^record)
+        _: sema_core_bodies_keys(read.bytes, ^record)
+        _: sema_core_bodies_keys(read.bytes, ^record)
+        strings: sema_core_bodies_keys(read.bytes, ^record)
+        _: body_codec_get_list_type(read.bytes, ^record)
+        size: body_codec_get_count(read.bytes, ^record, 1)
         last: symbols == ([String]{"core.a"}) && strings == ([String]{"core.b"}) && size == 2 && read.bytes[record.at] == U8{3}
-        if !last -> panic("BodyCodec: the record of `core.b` is not its last capture")
+        if !last { panic("BodyCodec: the record of `core.b` is not its last capture") }
     }
 }
 
 #Test("a Core bodies file with two records of one function does not read back whole") {
     ^out: body_codec_out()
-    body_codec_put_string(out, SEMA_CORE_BODIES_HEADER)
-    body_codec_put_string(out, "context")
-    body_codec_put_count(out, 2)
+    body_codec_put_string(^out, SEMA_CORE_BODIES_HEADER)
+    body_codec_put_string(^out, "context")
+    body_codec_put_count(^out, 2)
     table: out.bytes.len()
-    loop _ in 0..<2 * SEMA_CORE_BODIES_ENTRY_BYTES -> out.bytes.push(U8{0})
+    loop _ in 0..<2 * SEMA_CORE_BODIES_ENTRY_BYTES { out.bytes.push(U8{0}) }
     loop entry in 0..<2 {
         out.bytes[table + entry * SEMA_CORE_BODIES_ENTRY_BYTES] = U8{out.bytes.len()}
-        body_codec_put_string(out, "core.a")
+        body_codec_put_string(^out, "core.a")
     }
     loop entry in 0..<2 {
         out.bytes[table + entry * SEMA_CORE_BODIES_ENTRY_BYTES + SEMA_CORE_BODIES_OFFSET_BYTES] = U8{out.bytes.len()}
-        loop _ in 0..<4 -> body_codec_put_count(out, 0)
-        body_codec_put_count(out, 1)
+        loop _ in 0..<4 { body_codec_put_count(^out, 0) }
+        body_codec_put_count(^out, 1)
         out.bytes.push(U8{entry})
     }
     if sema_core_bodies_problem(out.bytes) == {
@@ -593,13 +612,13 @@ body_codec_type_id: fn(handle: Int) -> TComptimeValue {
 #Test("the strings of packets read with one pool are interned once") {
     ^out: body_codec_out()
     loop _ in 0..<2 {
-        body_codec_put_string(out, "param")
-        body_codec_put_string(out, "local")
+        body_codec_put_string(^out, "param")
+        body_codec_put_string(^out, "local")
     }
     ^spellings: name_table_sized(2)
     loop _ in 0..<2 {
         ^input: BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}, spellings: spellings.move()}
-        texts: loop _ in 0..<4 -> body_codec_get_string(out.bytes, input)
+        texts: [loop _ in 0..<4 { body_codec_get_string(out.bytes, ^input) }]
         spellings = input.spellings.move()
         if input.failed || texts != ([String]{"param", "local", "param", "local"}) {
             panic("BodyCodec: the strings read back as {texts}")
@@ -636,12 +655,12 @@ body_codec_type_id: fn(handle: Int) -> TComptimeValue {
 #Test("a Core function check that names a compiler-owned nominal loads in a compile with another entry") {
     ranked: "\nrank: fn(order: Ordering) -> Int {{\n    if order == {{\n        .Less -> 0\n        .Equal -> 1\n        .Greater -> 2\n    }}\n}}\n"
     ^failures: [String]{}
-    ^captured: body_codec_check(failures, "core", body_codec_hooks(), true, ranked) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
-    ^bodies: sema_core_bodies_read(body_codec_file(captured.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
-    hooks: Shared{SemaRegistrationHostHooks{numeric_unit_conversion_exact: None, core_bodies: Val(bodies)}}
-    ^_: body_codec_check(failures, "core", hooks, true, ranked, own_entry: true) ?? panic("BodyCodec could not load module `main`:\n{failures.join("\n")}")
-    permit: hooks.guard_read()
-    if name_find(sema_core_bodies_loaded_keys(permit.value.core_bodies, permit.value.core_bodies_loaded), "function:<corelib>/body-codec.rank") == None {
+    captured: (body_codec_check(^failures, "core", body_codec_hooks(), true, ranked) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
+    bodies: sema_core_bodies_read(body_codec_file(captured.graph.interner, captured.result.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
+    hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable, core_bodies: Val(bodies)}
+    ^core_cache: SemaCoreBodiesCache{}
+    ^_: body_codec_finalized(^failures, "core", hooks, ^core_cache, true, ranked, true) !! panic("BodyCodec could not load module `main`:\n{failures.join("\n")}")
+    if name_find(sema_core_bodies_loaded_keys(hooks.core_bodies, core_cache.loaded), "function:<corelib>/body-codec.rank") == None {
         panic("BodyCodec: `rank`, which names `Ordering`, was checked from text in a compile with another entry")
     }
 }
@@ -658,7 +677,7 @@ BodyCodecRecords: struct {
             if at == self.refused || at < 0 || size < 0 || at + size > self.bytes.len() {
                 return None
             }
-            record: loop index in at..<at + size -> self.bytes[index]
+            record: [loop index in at..<at + size { self.bytes[index] }]
             Val(record)
         }
     }
@@ -670,14 +689,14 @@ BodyCodecRecords: struct {
 #Test("the Core library's check refuses a debug trace that a build would") {
     traced: "\ntraced: fn() -> Int {{\n    debug(1)\n}}\n"
     ^failures: [String]{}
-    if body_codec_check(failures, "core", body_codec_hooks(), true, traced) == .Val(_) {
+    if body_codec_check(^failures, "core", body_codec_hooks(), true, traced)! == .Val(_) {
         panic("BodyCodec: the Core library's check took a Core module's debug trace")
     }
     if !failures.join("\n").contains("E3405") {
         panic("BodyCodec: the Core library's check did not refuse the debug trace:\n{failures.join("\n")}")
     }
     ^program_failures: [String]{}
-    ^_: body_codec_check(program_failures, "body-codec", body_codec_hooks(), false, traced)
+    ^_: body_codec_check(^program_failures, "body-codec", body_codec_hooks(), false, traced)!
     if program_failures.join("\n").contains("E3405") {
         panic("BodyCodec: a program's check outside a build refused its debug trace")
     }
@@ -685,23 +704,22 @@ BodyCodecRecords: struct {
 
 // The bodies file of a check's captures, as the Core library writes it
 // (JetCLI CoreLibrary.jet jet_cli_core_bodies_file).
-body_codec_file: fn(captures: ^^SemaCoreCaptures) -> [U8] {
-    ^held: captures.move()
-    sema_core_bodies_bytes(held.bodies.move(), held.context)
+body_codec_file: fn(type_table: Interner, captures: ^^SemaCoreCaptures) -> [U8] {
+    held: captures.move()
+    sema_core_bodies_bytes(type_table, [InternerDelta]{}, held.bodies.move(), held.context)
 }
 
-// `text` (a Debug rendering) with each `TypeID { id: N }` spelled as the
-// type `interner` holds at N.
-body_codec_types_spelled: fn(text: String, interner: Interner) -> String {
-    parts: text.split("TypeID {{ id: ").to_list()
+// `rendering` (a Debug text) with each `TypeID { id: N }` spelled as the
+// type `types` holds at N.
+body_codec_types_spelled: fn(rendering: String, types: Interner) -> String {
+    parts: rendering.split("TypeID {{ id: ").to_list()
     ^spelled: ""
-    spelled += parts[0]
+    spelled += parts[0].copy()
     loop index in 1..<parts.len() {
         part: parts[index]
-        close: part.find(" }}")
-        if close < 0 -> panic("BodyCodec: a TypeID rendering with no close")
-        id: Int.parse(part.slice(0..<close)) ?? panic("BodyCodec: a TypeID rendering with no number")
-        spelled += "{type_syntax(interner, TypeID{id: U32{id}}):Debug}"
+        close: part.find(" }}") ?? panic("BodyCodec: a TypeID rendering with no close")
+        id: Int.parse(part.slice(0..<close)) !! panic("BodyCodec: a TypeID rendering with no number")
+        spelled += "{type_syntax(types, TypeID{id: U32{id}}):Debug}"
         spelled += part.slice(close + 2..<part.len())
     }
     spelled
@@ -719,9 +737,10 @@ body_codec_types_spelled: fn(text: String, interner: Interner) -> String {
 // record is the compile's one census row (sema_core_bodies_unread).
 body_codec_load: fn(package: String, core: Bool, through_file: Bool{false}, refused: Bool{false}) {
     ^failures: [String]{}
-    ^captured_run: body_codec_finalized(failures, package, body_codec_hooks(), core, "", false) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
-    ^captured: captured_run.result.move()
-    ^bodies: sema_core_bodies_read(body_codec_file(captured.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
+    ^capture_cache: SemaCoreBodiesCache{}
+    captured_run: (body_codec_finalized(^failures, package, body_codec_hooks(), ^capture_cache, core, "", false) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
+    captured: captured_run.result.move()
+    ^bodies: sema_core_bodies_read(body_codec_file(captured_run.graph.interner, captured.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
     count: bodies.head.count
     ^refused_at: -1
     ^refused_key: ""
@@ -736,35 +755,34 @@ body_codec_load: fn(package: String, core: Bool, through_file: Bool{false}, refu
                 break
             }
         }
-        if refused_at < 0 -> panic("BodyCodec: the bodies file holds no function record")
+        if refused_at < 0 { panic("BodyCodec: the bodies file holds no function record") }
     }
     ^file: [U8]{}
     if through_file {
-        ^again: body_codec_check(failures, package, body_codec_hooks(), core) ?? panic("BodyCodec could not check module `main` again:\n{failures.join("\n")}")
-        file = body_codec_file(again.core_bodies.move())
+        again: (body_codec_check(^failures, package, body_codec_hooks(), core) !! None) ?? panic("BodyCodec could not check module `main` again:\n{failures.join("\n")}")
+        file = body_codec_file(again.graph.interner, again.result.core_bodies.move())
         loop index in sema_core_bodies_offset(bodies.bytes, bodies.head, 0)..<bodies.bytes.len() {
             bodies.bytes[index] = U8{0}
         }
     }
-    hooks: Shared{SemaRegistrationHostHooks{numeric_unit_conversion_exact: None, core_bodies: Val(bodies)}}
+    ^hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable, core_bodies: Val(bodies)}
     if through_file {
-        edit: hooks.guard_edit()
-        edit.value.core_bodies_records = Val(BodyCodecRecords{bytes: file.move(), refused: refused_at})
+        hooks.core_bodies_records = Val(BodyCodecRecords{bytes: file.move(), refused: refused_at})
     }
-    ^loaded_run: body_codec_finalized(failures, package, hooks, core, "", false) ?? panic("BodyCodec could not load module `main`:\n{failures.join("\n")}")
-    ^loaded: loaded_run.result.move()
-    census: sema_core_bodies_unread(loaded_run.graph, sema_host_hook_access(hooks))
-    expected_census: if refused -> [String]{"record {refused_position} of the Core bodies file does not read from the host's file"} else -> [String]{}
+    ^load_cache: SemaCoreBodiesCache{}
+    loaded_run: (body_codec_finalized(^failures, package, hooks, ^load_cache, core, "", false) !! None) ?? panic("BodyCodec could not load module `main`:\n{failures.join("\n")}")
+    loaded: loaded_run.result.move()
+    census: sema_core_bodies_unread(loaded_run.graph, load_cache)
+    expected_census: if refused { [String]{"record {refused_position} of the Core bodies file does not read from the host's file"} } else { [String]{} }
     if census != expected_census {
         failures.push("the census of records that do not read is {census:Debug}")
     }
-    permit: hooks.guard_read()
     ^loaded_count: 0
-    loaded_keys: sema_core_bodies_loaded_keys(permit.value.core_bodies, permit.value.core_bodies_loaded)
-    loop marked in permit.value.core_bodies_loaded {
-        if marked -> loaded_count += 1
+    loaded_keys: sema_core_bodies_loaded_keys(hooks.core_bodies, load_cache.loaded)
+    loop marked in load_cache.loaded {
+        if marked { loaded_count += 1 }
     }
-    expected_count: if refused -> count - 1 else -> count
+    expected_count: if refused { count - 1 } else { count }
     if count < 6 || loaded_count != expected_count {
         failures.push("{count} function checks were captured and {loaded_count} loaded")
     }
@@ -778,34 +796,34 @@ body_codec_load: fn(package: String, core: Bool, through_file: Bool{false}, refu
     // by the types their ids name, not by the ids.
     text_graph: captured_run.graph
     loaded_graph: loaded_run.graph
-    loop (position, text) in captured.modules {
-        if position >= loaded.modules.len() -> break
+    loop (position, text_module) in captured.modules {
+        if position >= loaded.modules.len() { break }
         row: loaded.modules[position]
-        name: text.module_name
-        loop function in text.functions {
+        name: text_module.module_name
+        loop function in text_module.functions {
             if function.key != refused_key && name_find(loaded_keys, function.key) == None {
                 failures.push("{function.key}: checked from text, not loaded")
             }
         }
-        if body_codec_types_spelled("{row.functions:Debug}", loaded_graph.interner) != body_codec_types_spelled("{text.functions:Debug}", text_graph.interner) {
+        if body_codec_types_spelled("{row.functions:Debug}", loaded_graph.interner) != body_codec_types_spelled("{text_module.functions:Debug}", text_graph.interner) {
             failures.push("{name}: the loaded functions differ from the checked ones")
         }
-        if "{row.diagnostics:Debug}" != "{text.diagnostics:Debug}" {
+        if "{row.diagnostics:Debug}" != "{text_module.diagnostics:Debug}" {
             failures.push("{name}: the loaded diagnostics differ from the checked ones")
         }
-        if "{row.call_facts:Debug}" != "{text.call_facts:Debug}" {
+        if "{row.call_facts:Debug}" != "{text_module.call_facts:Debug}" {
             failures.push("{name}: the loaded call facts differ from the checked ones")
         }
-        if "{row.comptime_requests:Debug}" != "{text.comptime_requests:Debug}" {
+        if "{row.comptime_requests:Debug}" != "{text_module.comptime_requests:Debug}" {
             failures.push("{name}: the loaded comptime requests differ from the checked ones")
         }
-        if "{row.name_references:Debug}" != "{text.name_references:Debug}" {
+        if "{row.name_references:Debug}" != "{text_module.name_references:Debug}" {
             failures.push("{name}: the loaded name references differ from the checked ones")
         }
-        if "{row.compute_facts:Debug}" != "{text.compute_facts:Debug}" {
+        if "{row.compute_facts:Debug}" != "{text_module.compute_facts:Debug}" {
             failures.push("{name}: the loaded compute facts differ from the checked ones")
         }
-        if "{row.failure_facts:Debug}" != "{text.failure_facts:Debug}" {
+        if "{row.failure_facts:Debug}" != "{text_module.failure_facts:Debug}" {
             failures.push("{name}: the loaded failure facts differ from the checked ones")
         }
     }
@@ -823,7 +841,7 @@ body_codec_load: fn(package: String, core: Bool, through_file: Bool{false}, refu
 body_codec_runs: fn(copies: Int) -> String {
     body: (body_codec_source().cut_last("\nrun: fn() {{") ?? panic("BodyCodec: the source has no `run`")).after
     ^runs: [String]{}
-    loop index in 0..<copies -> runs.push("\n\nrun_{index}: fn() {{{body}")
+    loop index in 0..<copies { runs.push("\n\nrun_{index}: fn() {{{body}") }
     runs.join("")
 }
 
@@ -841,11 +859,12 @@ BODY_CODEC_AHEAD_RUNS: 160
 #Test("Core function checks read ahead on compiler threads are the checks a load reads") {
     ^failures: [String]{}
     extra: body_codec_runs(BODY_CODEC_AHEAD_RUNS)
-    ^captured: body_codec_check(failures, "core", body_codec_hooks(), true, extra) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
-    ^bodies: sema_core_bodies_read(body_codec_file(captured.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
-    ^stage: body_codec_declared(failures, "core", true, true, extra) ?? panic("BodyCodec could not declare module `main`:\n{failures.join("\n")}")
-    ^declared: stage.graph.move()
-    ^graph: declared.move() ?? panic("BodyCodec: the declaration pass lost its registration graph")
+    captured: (body_codec_check(^failures, "core", body_codec_hooks(), true, extra) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
+    bodies: sema_core_bodies_read(body_codec_file(captured.graph.interner, captured.result.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
+    ^type_delta: [InternerDelta]{}
+    stage: (body_codec_declared(^type_delta, ^failures, "core", true, true, extra) !! None) ?? panic("BodyCodec could not declare module `main`:\n{failures.join("\n")}")
+    declared: stage.graph.move()
+    graph: declared.move() ?? panic("BodyCodec: the declaration pass lost its registration graph")
     count: bodies.head.count
     if count < 6 + BODY_CODEC_AHEAD_RUNS {
         panic("BodyCodec: only {count} function checks were captured")
@@ -854,12 +873,11 @@ BODY_CODEC_AHEAD_RUNS: 160
     ^unread: [String]{}
     ^loads: [String]{}
     ^total: 0
-    ^type_delta: [InternerDelta]{}
     loop position in 0..<count {
         at: sema_core_bodies_offset(bodies.bytes, bodies.head, position)
-        end: if position + 1 < count -> sema_core_bodies_offset(bodies.bytes, bodies.head, position + 1) else -> bodies.bytes.len()
+        end: if position + 1 < count { sema_core_bodies_offset(bodies.bytes, bodies.head, position + 1) } else { bodies.bytes.len() }
         // A record whose keys this graph does not resolve loads at no time.
-        load: sema_core_body_decode(bodies.bytes, at, graph, position, shared, type_delta, unread)
+        load: sema_core_body_decode(bodies.bytes, at, graph, position, ^shared, ^type_delta, ^unread)
         if load == .Val(packet) {
             total += end - at
             loads.push("{packet:Debug}")
@@ -875,15 +893,15 @@ BODY_CODEC_AHEAD_RUNS: 160
     // record's bytes blanked, so a record sliced from it would not load.
     first: sema_core_bodies_offset(bodies.bytes, bodies.head, 0)
     ^blank: bodies.bytes.slice(0, first)
-    loop _ in first..<bodies.bytes.len() -> blank.push(U8{0})
-    ^lent: SemaRegistrationHostHooks{numeric_unit_conversion_exact: None}
+    loop _ in first..<bodies.bytes.len() { blank.push(U8{0}) }
+    ^lent: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
     lent.core_bodies = Val(bodies.move())
-    body_codec_ahead(failures, graph, lent, loads, total, "from the lent file")
+    body_codec_ahead(^failures, graph, lent, loads, total, "from the lent file")!
     file: lent.core_bodies.move() ?? panic("BodyCodec: the read-ahead lost its lent file")
-    ^host: SemaRegistrationHostHooks{numeric_unit_conversion_exact: None}
-    host.core_bodies = Val(sema_core_bodies_read(blank.move()) ?? panic("BodyCodec: the blanked bodies file does not read back"))
+    ^host: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
+    host.core_bodies = Val(sema_core_bodies_read(^^blank) ?? panic("BodyCodec: the blanked bodies file does not read back"))
     host.core_bodies_records = Val(BodyCodecRecords{bytes: file.bytes.move()})
-    body_codec_ahead(failures, graph, host, loads, total, "through the host")
+    body_codec_ahead(^failures, graph, host, loads, total, "through the host")!
     if failures.len() > 0 {
         panic("BodyCodec collected {failures.len()} failures:\n{failures.join("\n")}")
     }
@@ -895,24 +913,26 @@ BODY_CODEC_AHEAD_RUNS: 160
 // turn on the pass's thread.
 #Test("Core function checks holding fewer bytes than a read-ahead thread is worth are not read ahead") {
     ^failures: [String]{}
-    ^captured: body_codec_check(failures, "core", body_codec_hooks(), true) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
-    ^bodies: sema_core_bodies_read(body_codec_file(captured.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
-    ^stage: body_codec_declared(failures, "core", true, true, "") ?? panic("BodyCodec could not declare module `main`:\n{failures.join("\n")}")
-    ^declared: stage.graph.move()
-    ^graph: declared.move() ?? panic("BodyCodec: the declaration pass lost its registration graph")
+    captured: (body_codec_check(^failures, "core", body_codec_hooks(), true) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
+    bodies: sema_core_bodies_read(body_codec_file(captured.graph.interner, captured.result.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
+    ^type_delta: [InternerDelta]{}
+    stage: (body_codec_declared(^type_delta, ^failures, "core", true, true, "") !! None) ?? panic("BodyCodec could not declare module `main`:\n{failures.join("\n")}")
+    declared: stage.graph.move()
+    graph: declared.move() ?? panic("BodyCodec: the declaration pass lost its registration graph")
     total: bodies.bytes.len() - sema_core_bodies_offset(bodies.bytes, bodies.head, 0)
     if total >= SEMA_CORE_BODIES_AHEAD_BYTES_PER_THREAD {
         panic("BodyCodec: the records hold {total} bytes, not fewer than one read-ahead thread is worth ({SEMA_CORE_BODIES_AHEAD_BYTES_PER_THREAD})")
     }
-    ^hooks: SemaRegistrationHostHooks{numeric_unit_conversion_exact: None}
+    ^hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
     hooks.core_bodies = Val(bodies.move())
-    ^found: body_codec_records(hooks)
-    sema_core_bodies_ahead_load(graph, hooks, found.move(), CompilerThreads{cap: None, cores: 4, memory_available: None})
-    loop (position, row) in hooks.core_bodies_ahead {
-        if row != None -> failures.push("record {position} was read ahead")
+    ^cache: SemaCoreBodiesCache{}
+    found: body_codec_records(hooks)
+    sema_core_bodies_ahead_load(graph, hooks, ^cache, ^^found, CompilerThreads{cap: None, cores: 4, memory_available: None})!
+    loop (position, row) in cache.ahead {
+        if row != None { failures.push("record {position} was read ahead") }
     }
-    if hooks.core_bodies_read != 0 {
-        failures.push("the read-ahead counted {hooks.core_bodies_read} bytes read")
+    if cache.read != 0 {
+        failures.push("the read-ahead counted {cache.read} bytes read")
     }
     if failures.len() > 0 {
         panic("BodyCodec collected {failures.len()} failures:\n{failures.join("\n")}")
@@ -926,7 +946,7 @@ body_codec_records: fn(hooks: SemaRegistrationHostHooks) -> [SemaCoreBodyRecord]
     if hooks.core_bodies == .Val(bodies) {
         loop position in 0..<bodies.head.count {
             at: sema_core_bodies_offset(bodies.bytes, bodies.head, position)
-            end: if position + 1 < bodies.head.count -> sema_core_bodies_offset(bodies.bytes, bodies.head, position + 1) else -> bodies.bytes.len()
+            end: if position + 1 < bodies.head.count { sema_core_bodies_offset(bodies.bytes, bodies.head, position + 1) } else { bodies.bytes.len() }
             found.push(SemaCoreBodyRecord{owner: SymbolID{id: U32{position}}, position: position, at: at, size: end - at})
         }
     }
@@ -939,43 +959,44 @@ body_codec_records: fn(hooks: SemaRegistrationHostHooks) -> [SemaCoreBodyRecord]
 // (BodyCodecRecords) when `hooks` has one. Then takes each as a module
 // pass's load would: each packet is `loads[position]`, the one a load reads
 // ("" where none loads), and the takes count `total` bytes read.
-body_codec_ahead: fn(failures: ^[String], graph: SemaRegistrationGraph, hooks: ^SemaRegistrationHostHooks, loads: [String], total: Int, mode: String) {
-    ^found: body_codec_records(hooks)
+body_codec_ahead: fn(failures: ^[String], graph: SemaRegistrationGraph, hooks: SemaRegistrationHostHooks, loads: [String], total: Int, mode: String) Err! {
+    found: body_codec_records(hooks)
     count: found.len()
-    sema_core_bodies_ahead_load(graph, hooks, found.move(), CompilerThreads{cap: None, cores: 4, memory_available: None})
+    ^cache: SemaCoreBodiesCache{}
+    sema_core_bodies_ahead_load(graph, hooks, ^cache, ^^found, CompilerThreads{cap: None, cores: 4, memory_available: None})!
     ^ahead: 0
     ^type_delta: [InternerDelta]{}
     loop position in 0..<count {
-        read_ahead: hooks.core_bodies_ahead.has_key(U32{position})
+        read_ahead: cache.ahead.has_key(U32{position})
         if loads[position] == "" {
             if read_ahead {
                 failures.push("{mode}: record {position} was read ahead but does not load")
             }
-            next
+            skip
         }
         if !read_ahead {
             failures.push("{mode}: record {position} loads but was not read ahead")
-            next
+            skip
         }
         ahead += 1
-        ^taken: sema_core_body_ahead_take(hooks, SymbolID{id: U32{position}}, type_delta) ?? {
+        taken: sema_core_body_ahead_take(^cache, SymbolID{id: U32{position}}, ^type_delta) ?? {
             failures.push("{mode}: record {position} was not taken")
-            next
+            skip
         }
         if "{taken:Debug}" != loads[position] {
             failures.push("{mode}: record {position}: the packet read ahead differs from the one a load reads")
         }
-        if !hooks.core_bodies_loaded[position] {
+        if !cache.loaded[position] {
             failures.push("{mode}: record {position} was taken but not marked loaded")
         }
     }
-    if ahead < 6 -> failures.push("{mode}: only {ahead} of {count} records were read ahead")
+    if ahead < 6 { failures.push("{mode}: only {ahead} of {count} records were read ahead") }
     ^left: 0
-    loop (_, row) in hooks.core_bodies_ahead {
-        if row != None -> left += 1
+    loop (_, row) in cache.ahead {
+        if row != None { left += 1 }
     }
-    if left != 0 -> failures.push("{mode}: {left} packets read ahead were not taken")
-    if hooks.core_bodies_read != total {
-        failures.push("{mode}: the takes counted {hooks.core_bodies_read} bytes read, not {total}")
+    if left != 0 { failures.push("{mode}: {left} packets read ahead were not taken") }
+    if cache.read != total {
+        failures.push("{mode}: the takes counted {cache.read} bytes read, not {total}")
     }
 }

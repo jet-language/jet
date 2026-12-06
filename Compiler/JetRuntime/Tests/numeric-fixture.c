@@ -7,8 +7,9 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "JetStringValue.h"
 
-extern double jet_numeric_checked_widen_at(int64_t, bool, bool, int64_t, int64_t);
+extern double jet_numeric_checked_widen_at(int64_t, bool, bool, JetString *, int64_t);
 extern int64_t jet_rt_string_from_static(int64_t, int64_t);
 extern void jet_rt_string_drop(int64_t);
 
@@ -21,7 +22,7 @@ static void rejected(uint64_t raw, bool sign, bool f32, int64_t file) {
         assert(close(output[0]) == 0);
         assert(dup2(output[1], STDERR_FILENO) == STDERR_FILENO);
         assert(close(output[1]) == 0);
-        (void)jet_numeric_checked_widen_at((int64_t)raw, sign, f32, file, 27);
+        (void)jet_numeric_checked_widen_at((int64_t)raw, sign, f32, JET_STRING_ARG(file), 27);
         _exit(99);
     }
     assert(close(output[1]) == 0);
@@ -50,19 +51,19 @@ int main(void) {
         uint64_t boundary = UINT64_C(1) << (f32 ? 24 : 53);
         for (unsigned signedness = 0; signedness < 2; ++signedness) {
             bool sign = signedness != 0;
-            assert(jet_numeric_checked_widen_at((int64_t)(boundary - 1), sign, f32, file, 27) == (double)(boundary - 1));
-            assert(jet_numeric_checked_widen_at((int64_t)boundary, sign, f32, file, 27) == (double)boundary);
-            assert(jet_numeric_checked_widen_at((int64_t)(boundary + 2), sign, f32, file, 27) == (double)(boundary + 2));
+            assert(jet_numeric_checked_widen_at((int64_t)(boundary - 1), sign, f32, JET_STRING_ARG(file), 27) == (double)(boundary - 1));
+            assert(jet_numeric_checked_widen_at((int64_t)boundary, sign, f32, JET_STRING_ARG(file), 27) == (double)boundary);
+            assert(jet_numeric_checked_widen_at((int64_t)(boundary + 2), sign, f32, JET_STRING_ARG(file), 27) == (double)(boundary + 2));
             rejected(boundary + 1, sign, f32, file);
             if (sign) {
-                assert(jet_numeric_checked_widen_at(-(int64_t)(boundary - 1), true, f32, file, 27) == -(double)(boundary - 1));
-                assert(jet_numeric_checked_widen_at(-(int64_t)boundary, true, f32, file, 27) == -(double)boundary);
+                assert(jet_numeric_checked_widen_at(-(int64_t)(boundary - 1), true, f32, JET_STRING_ARG(file), 27) == -(double)(boundary - 1));
+                assert(jet_numeric_checked_widen_at(-(int64_t)boundary, true, f32, JET_STRING_ARG(file), 27) == -(double)boundary);
                 rejected((uint64_t)(-(int64_t)(boundary + 1)), true, f32, file);
             }
         }
     }
-    assert(jet_numeric_checked_widen_at(INT64_MIN, true, false, file, 27) == -9223372036854775808.0);
-    assert(jet_numeric_checked_widen_at(INT64_MIN, false, false, file, 27) == 9223372036854775808.0);
+    assert(jet_numeric_checked_widen_at(INT64_MIN, true, false, JET_STRING_ARG(file), 27) == -9223372036854775808.0);
+    assert(jet_numeric_checked_widen_at(INT64_MIN, false, false, JET_STRING_ARG(file), 27) == 9223372036854775808.0);
     rejected(UINT64_MAX, false, false, file);
     jet_rt_string_drop(file);
     puts("CHECK OK — native widening: signed/unsigned precision24/53 boundaries, file:line rejection, full-width signs");

@@ -1,0 +1,514 @@
+// core.package: the checked values a package's `package.jet` metadata states.
+//
+// A package's `license:` is an SPDX license expression (SPDX specification
+// 2.3, Annex D), checked against the SPDX License List rows in
+// SpdxCatalog.jet. `LicenseExpr.parse` is the one reader and `to_string` the
+// one writer that manifest facts, publication and package policy share.
+// - The operators `AND`, `OR` and `WITH` are upper case, and `+` follows its
+//   license id with no gap. `+` binds tighter than `WITH`, `WITH` than `AND`,
+//   and `AND` than `OR`; parentheses group.
+// - License and exception ids match the list ignoring case and keep the
+//   list's spelling. A deprecated id stays readable and reports
+//   `is_deprecated()`.
+// - `NONE` and `NOASSERTION` state no license; they are refused, and a
+//   package with no license leaves `license:` out.
+// - A license the list lacks is `LicenseRef-<id>`, or
+//   `DocumentRef-<id>:LicenseRef-<id>`, where each `<id>` is ASCII letters,
+//   digits, `.` and `-`. It is kept whole, never looked up anywhere, and takes
+//   no `+`.
+// - A value built by hand is checked by `check()`, which every consumer
+//   calls: `+` only on a listed license, `WITH` only on one license, `AND`
+//   and `OR` with two or more operands.
+use {
+    spdx_catalog: __core_package_spdx_catalog
+}
+
+// Why a license expression or one of its ids was refused.
+#Error
+LicenseError: enum {
+    Empty,
+    Syntax(String),
+    UnknownLicense(String),
+    UnknownException(String),
+    NoLicense(String),
+    MalformedCustom(String),
+    CustomOrLater(String),
+    CompoundWith,
+    TooFewOperands(String),
+
+    impl Display {
+        display: fn(self) -> String { license_error_text(self) }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { license_error_text(self) }
+    }
+}
+
+// The text holds no id.
+// The expression is not well formed; the payload says where.
+// A license id the SPDX License List does not hold.
+// An exception id the SPDX License List does not hold.
+// `NONE` or `NOASSERTION`, which state no license.
+// A `LicenseRef-`/`DocumentRef-` id outside the reference grammar.
+// `+` on a custom license.
+// `WITH` on a parenthesized or compound expression.
+// `AND` or `OR` with fewer than two operands.
+
+// The SPDX License List version the ids are checked against, such as
+// `3.29.0`.
+spdx_list_version: fn() -> String { spdx_catalog.SPDX_LIST_VERSION }
+
+// Every license id of the list in its canonical spelling, deprecated ones
+// included. Allocates one list per call.
+spdx_license_ids: fn() -> [String] { spdx_catalog.SPDX_LICENSE_IDS }
+
+// Every exception id of the list in its canonical spelling, deprecated ones
+// included. Allocates one list per call.
+spdx_exception_ids: fn() -> [String] { spdx_catalog.SPDX_EXCEPTION_IDS }
+
+// One license id of the SPDX License List, in the list's spelling.
+SpdxID: struct {
+    priv id: String,
+
+    // The listed license `text` names, matched ignoring case.
+    parse: fn(text: String) -> SpdxID LicenseError! {
+        if license_fold_eq(text, "NONE") || license_fold_eq(text, "NOASSERTION") {
+            return Err(LicenseError.NoLicense(text.copy()))
+        }
+        found: license_catalog_find(spdx_catalog.SPDX_LICENSE_IDS, text) ?? return Err(LicenseError.UnknownLicense(text.copy()))
+        Ok(SpdxID{id: found})
+    }
+
+    // The canonical spelling, such as `Apache-2.0`.
+    to_string: fn(self) -> String { self.id.copy() }
+
+    // Whether the list marks the id deprecated.
+    is_deprecated: fn(self) -> Bool { license_catalog_find(spdx_catalog.SPDX_DEPRECATED_LICENSE_IDS, self.id) != None }
+}
+
+// One license exception id of the SPDX License List, in the list's spelling.
+ExceptionID: struct {
+    priv id: String,
+
+    // The listed exception `text` names, matched ignoring case.
+    parse: fn(text: String) -> ExceptionID LicenseError! {
+        found: license_catalog_find(spdx_catalog.SPDX_EXCEPTION_IDS, text) ?? return Err(LicenseError.UnknownException(text.copy()))
+        Ok(ExceptionID{id: found})
+    }
+
+    // The canonical spelling, such as `LLVM-exception`.
+    to_string: fn(self) -> String { self.id.copy() }
+
+    // Whether the list marks the id deprecated.
+    is_deprecated: fn(self) -> Bool { license_catalog_find(spdx_catalog.SPDX_DEPRECATED_EXCEPTION_IDS, self.id) != None }
+}
+
+// One license: a listed SPDX license, or a custom `LicenseRef-` reference
+// kept exactly as written.
+License: enum {
+    Spdx(SpdxID),
+    Custom(String),
+
+    // The one license `text` names: a listed id, matched ignoring case, or
+    // a custom reference.
+    parse: fn(text: String) -> License LicenseError! {
+        if license_is_custom_spelling(text) {
+            if !license_custom_valid(text) { return Err(LicenseError.MalformedCustom(text.copy())) }
+            return Ok(License.Custom(text.copy()))
+        }
+        Ok(License.Spdx(SpdxID.parse(text)!))
+    }
+
+    // Refuse a value no parse could produce: an unlisted id or a malformed
+    // custom reference.
+    check: fn(self) LicenseError! {
+        if self == {
+            .Spdx(id) -> {
+                _: SpdxID.parse(id.id)!
+            }
+            .Custom(text) -> {
+                if !license_custom_valid(text) { return Err(LicenseError.MalformedCustom(text.copy())) }
+            }
+        }
+    }
+
+    // The canonical spelling: the list's spelling of a listed id, or the
+    // custom reference as written.
+    to_string: fn(self) -> String {
+        if self == {
+            .Spdx(id) -> id.to_string()
+            .Custom(text) -> text
+        }
+    }
+}
+
+// A checked SPDX license expression.
+// - `One(license)`: that license.
+// - `OrLater(license)`: `license+`, that version or any later one; listed
+//   licenses only.
+// - `With(base, exception)`: `base WITH exception`, where `base` is `One` or
+//   `OrLater`.
+// - `And(operands)`: every operand applies; two or more operands.
+// - `Or(operands)`: a choice among the operands; two or more operands.
+LicenseExpr: enum {
+    One(License),
+    OrLater(License),
+    With(base: LicenseExpr, exception: ExceptionID),
+    And([LicenseExpr]),
+    Or([LicenseExpr]),
+
+    // The expression `text` spells. Operands of a repeated `AND` or `OR`,
+    // parenthesized or not, collect into one `And` or `Or`.
+    parse: fn(text: String) -> LicenseExpr LicenseError! {
+        tokens: license_tokens(text)!
+        if tokens.len() == 0 { return Err(LicenseError.Empty) }
+        ^parser: LicenseParser{tokens: tokens, index: 0}
+        expr: license_parse_or(^parser)!
+        if parser.index < parser.tokens.len() {
+            word: parser.tokens[parser.index]
+            if word == ")" { return Err(LicenseError.Syntax("a `)` has no matching `(`")) }
+            if word.starts_with("+") { return Err(LicenseError.Syntax("`+` follows its license id with no space between them")) }
+            if license_operator_spelling(word) == .Val(operator) {
+                return Err(LicenseError.Syntax("SPDX operators are upper case: write `{operator}`, not `{word}`"))
+            }
+            return Err(LicenseError.Syntax("expected `AND`, `OR`, or `WITH` before `{word}`"))
+        }
+        Ok(expr)
+    }
+
+    // Refuse a value no parse could produce: `+` on a custom license, `WITH`
+    // on a compound base, `AND`/`OR` with fewer than two operands, or an
+    // unlisted id or malformed reference anywhere inside.
+    check: fn(self) LicenseError! {
+        if self == {
+            .One(license) -> license.check()!
+            .OrLater(license) -> {
+                if license == .Custom(text) { return Err(LicenseError.CustomOrLater("{text}+")) }
+                license.check()!
+            }
+            .With(base, exception) -> {
+                if base == {
+                    .One(_) | .OrLater(_) -> base.check()!
+                    .With(_, _) | .And(_) | .Or(_) -> return Err(LicenseError.CompoundWith)
+                }
+                _: ExceptionID.parse(exception.id)!
+            }
+            .And(operands) -> license_check_operands("AND", operands)!
+            .Or(operands) -> license_check_operands("OR", operands)!
+        }
+    }
+
+    // The canonical spelling: listed ids in the list's spelling, single
+    // spaces around operators, and parentheses only where precedence needs
+    // them.
+    to_string: fn(self) -> String {
+        if self == {
+            .One(license) -> license.to_string()
+            .OrLater(license) -> "{license.to_string()}+"
+            .With(base, exception) -> {
+                grouped: if base == {
+                    .One(_) | .OrLater(_) -> false
+                    .With(_, _) | .And(_) | .Or(_) -> true
+                }
+                text: base.to_string()
+                if grouped { "({text}) WITH {exception.to_string()}" } else { "{text} WITH {exception.to_string()}" }
+            }
+            .And(operands) -> license_join(operands, " AND ", false)
+            .Or(operands) -> license_join(operands, " OR ", true)
+        }
+    }
+
+    // Every license and exception the expression names, sorted, each once:
+    // the canonical spelling of each license, `id+` for an or-later one, and
+    // each exception id. Every `OR` branch counts, so a policy that allows
+    // each identity allows the expression whichever branch a user takes.
+    identities: fn(self) -> [String] {
+        ^found: [String]{}
+        license_collect(self, ^found)
+        found.sort()
+        ^unique: [String]{}
+        loop identity in found {
+            if unique.len() == 0 || unique[unique.len() - 1] != identity { unique.push(identity) }
+        }
+        unique
+    }
+}
+
+priv LicenseParser: struct {
+    tokens: [String],
+    index: Int,
+}
+
+priv license_error_text: fn(error: LicenseError) -> String {
+    if error == {
+        .Empty -> "the license expression is empty; leave `license:` out when the package states no license"
+        .Syntax(detail) -> detail
+        .UnknownLicense(id) -> "`{id}` is not a license id of SPDX License List {spdx_catalog.SPDX_LIST_VERSION}; name a listed license, or a license of your own as `LicenseRef-<id>`"
+        .UnknownException(id) -> "`{id}` is not an exception id of SPDX License List {spdx_catalog.SPDX_LIST_VERSION}"
+        .NoLicense(id) -> "`{id}` states no license; name the license, or leave `license:` out"
+        .MalformedCustom(text) -> "`{text}` is not a custom license reference; write `LicenseRef-<id>` or `DocumentRef-<id>:LicenseRef-<id>`, where each `<id>` is ASCII letters, digits, `.` and `-`"
+        .CustomOrLater(text) -> "`{text}` puts `+` on a custom license; `+` applies only to licenses of the SPDX License List"
+        .CompoundWith -> "`WITH` applies an exception to one license, not to a parenthesized or compound expression"
+        .TooFewOperands(operator) -> "`{operator}` needs two or more operands"
+    }
+}
+
+priv license_check_operands: fn(operator: String, operands: [LicenseExpr]) LicenseError! {
+    if operands.len() < 2 { return Err(LicenseError.TooFewOperands(operator.copy())) }
+    loop operand in operands { operand.check()! }
+}
+
+priv license_join: fn(operands: [LicenseExpr], separator: String, in_or: Bool) -> String {
+    ^parts: [String]{}
+    loop operand in operands {
+        text: operand.to_string()
+        grouped: if operand == {
+            .One(_) | .OrLater(_) | .With(_, _) -> false
+            .And(_) -> !in_or
+            .Or(_) -> true
+        }
+        parts.push(if grouped { "({text})" } else { text })
+    }
+    parts.join(separator)
+}
+
+priv license_collect: fn(expr: LicenseExpr, found: ^[String]) {
+    if expr == {
+        .One(license) -> found.push(license.to_string())
+        .OrLater(license) -> found.push("{license.to_string()}+")
+        .With(base, exception) -> {
+            license_collect(base, ^found)
+            found.push(exception.to_string())
+        }
+        .And(operands) | .Or(operands) -> {
+            loop operand in operands { license_collect(operand, ^found) }
+        }
+    }
+}
+
+// Words split at ASCII whitespace; `(` and `)` are words of their own.
+priv license_tokens: fn(text: String) -> [String] LicenseError! {
+    ^tokens: [String]{}
+    ^word: [U8]{}
+    loop b in text.bytes() {
+        n: Int{b}
+        if n == 32 || n == 9 || n == 10 || n == 13 || n == 40 || n == 41 {
+            if word.len() > 0 {
+                tokens.push(license_text(word))
+                word = [U8]{}
+            }
+            if n == 40 { tokens.push("(") }
+            if n == 41 { tokens.push(")") }
+            skip
+        }
+        if !license_word_byte(n) {
+            return Err(LicenseError.Syntax("`{text}` holds a character no license expression uses; ids are ASCII letters, digits, `.`, `-`, `+` and `:`"))
+        }
+        word.push(b)
+    }
+    if word.len() > 0 { tokens.push(license_text(word)) }
+    Ok(tokens)
+}
+
+priv license_word_byte: fn(n: Int) -> Bool {
+    (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || (n >= 48 && n <= 57) || n == 45 || n == 46 || n == 43 || n == 58
+}
+
+priv license_text: fn(raw: [U8]) -> String {
+    String.from_bytes(raw) !! panic("core.package.license_text: ASCII bytes are not UTF-8: {err:Debug}")
+}
+
+priv license_take: fn(parser: ^LicenseParser, word: String) -> Bool {
+    if parser.index < parser.tokens.len() && parser.tokens[parser.index] == word {
+        parser.index += 1
+        return true
+    }
+    false
+}
+
+priv license_next: fn(parser: ^LicenseParser) -> String? {
+    if parser.index >= parser.tokens.len() { return None }
+    parser.index += 1
+    Val(parser.tokens[parser.index - 1].copy())
+}
+
+priv license_parse_or: fn(parser: ^LicenseParser) -> LicenseExpr LicenseError! {
+    first: license_parse_and(^parser)!
+    if !license_take(^parser, "OR") { return Ok(first) }
+    ^operands: [LicenseExpr]{}
+    license_push_operand(^operands, first, true)
+    loop {
+        license_push_operand(^operands, license_parse_and(^parser)!, true)
+        if !license_take(^parser, "OR") { break }
+    }
+    Ok(LicenseExpr.Or(operands))
+}
+
+priv license_parse_and: fn(parser: ^LicenseParser) -> LicenseExpr LicenseError! {
+    first: license_parse_with(^parser)!
+    if !license_take(^parser, "AND") { return Ok(first) }
+    ^operands: [LicenseExpr]{}
+    license_push_operand(^operands, first, false)
+    loop {
+        license_push_operand(^operands, license_parse_with(^parser)!, false)
+        if !license_take(^parser, "AND") { break }
+    }
+    Ok(LicenseExpr.And(operands))
+}
+
+// Push one operand of an `OR` (`or` true) or `AND` chain, collecting the
+// operands of a nested chain of the same operator.
+priv license_push_operand: fn(operands: ^[LicenseExpr], operand: LicenseExpr, or: Bool) {
+    if operand == {
+        .Or(inner) -> {
+            if or {
+                loop item in inner { operands.push(item.copy()) }
+                return
+            }
+        }
+        .And(inner) -> {
+            if !or {
+                loop item in inner { operands.push(item.copy()) }
+                return
+            }
+        }
+        .One(_) | .OrLater(_) | .With(_, _) -> {}
+    }
+    operands.push(operand.copy())
+}
+
+priv license_parse_with: fn(parser: ^LicenseParser) -> LicenseExpr LicenseError! {
+    grouped: parser.index < parser.tokens.len() && parser.tokens[parser.index] == "("
+    base: license_parse_primary(^parser)!
+    if !license_take(^parser, "WITH") { return Ok(base) }
+    if grouped { return Err(LicenseError.CompoundWith) }
+    word: license_next(^parser) ?? return Err(LicenseError.Syntax("`WITH` needs an exception id after it"))
+    if word == "(" || word == ")" || word == "AND" || word == "OR" || word == "WITH" {
+        return Err(LicenseError.Syntax("`WITH` needs an exception id after it, not `{word}`"))
+    }
+    exception: ExceptionID.parse(word)!
+    if parser.index < parser.tokens.len() && parser.tokens[parser.index] == "WITH" {
+        return Err(LicenseError.Syntax("one license takes one `WITH` exception"))
+    }
+    Ok(LicenseExpr.With{base: base, exception: exception})
+}
+
+priv license_parse_primary: fn(parser: ^LicenseParser) -> LicenseExpr LicenseError! {
+    word: license_next(^parser) ?? return Err(LicenseError.Syntax("the expression ends where a license id belongs"))
+    if word == "(" {
+        inner: license_parse_or(^parser)!
+        if !license_take(^parser, ")") { return Err(LicenseError.Syntax("a `(` has no matching `)`")) }
+        return Ok(inner)
+    }
+    if word == ")" || word == "AND" || word == "OR" || word == "WITH" {
+        return Err(LicenseError.Syntax("`{word}` appears where a license id belongs"))
+    }
+    license_simple(word)!
+}
+
+// One license word: `id`, `id+`, or a custom reference.
+priv license_simple: fn(word: String) -> LicenseExpr LicenseError! {
+    if license_operator_spelling(word) == .Val(operator) {
+        return Err(LicenseError.Syntax("SPDX operators are upper case: write `{operator}`, not `{word}`"))
+    }
+    raw: word.bytes()
+    if (Int{raw[0]}) == 43 { return Err(LicenseError.Syntax("`+` follows its license id with no space between them")) }
+    or_later: (Int{raw[raw.len() - 1]}) == 43
+    body: if or_later { license_text(raw[0..<(raw.len() - 1)]) } else { word.copy() }
+    if license_is_custom_spelling(body) {
+        if !license_custom_valid(body) { return Err(LicenseError.MalformedCustom(word.copy())) }
+        if or_later { return Err(LicenseError.CustomOrLater(word.copy())) }
+        return Ok(LicenseExpr.One(License.Custom(body)))
+    }
+    license: License.Spdx(SpdxID.parse(body)!)
+    if or_later { return Ok(LicenseExpr.OrLater(license)) }
+    Ok(LicenseExpr.One(license))
+}
+
+// The upper-case operator a word spells in another case.
+priv license_operator_spelling: fn(word: String) -> String? {
+    loop operator in [String]{"AND", "OR", "WITH"} {
+        if license_fold_eq(word, operator) { return Val(operator) }
+    }
+    None
+}
+
+// Whether a word is meant as a custom reference: it starts `LicenseRef-` or
+// `DocumentRef-` in any case, or holds `:`.
+priv license_is_custom_spelling: fn(text: String) -> Bool {
+    raw: text.bytes()
+    if license_fold_prefix(raw, 0, "licenseref-") || license_fold_prefix(raw, 0, "documentref-") { return true }
+    loop b in raw {
+        if (Int{b}) == 58 { return true }
+    }
+    false
+}
+
+// `LicenseRef-<id>` or `DocumentRef-<id>:LicenseRef-<id>`, prefixes in
+// exactly that case.
+priv license_custom_valid: fn(text: String) -> Bool {
+    raw: text.bytes()
+    ^start: 0
+    if license_exact_prefix(raw, 0, "DocumentRef-") {
+        ^colon: -1
+        loop index in 0..<raw.len() {
+            if (Int{raw[index]}) == 58 {
+                colon = index
+                break
+            }
+        }
+        if colon < 0 || !license_idstring(raw, 12, colon) { return false }
+        start = colon + 1
+    }
+    if !license_exact_prefix(raw, start, "LicenseRef-") { return false }
+    license_idstring(raw, start + 11, raw.len())
+}
+
+priv license_idstring: fn(raw: [U8], start: Int, end: Int) -> Bool {
+    if end <= start { return false }
+    loop index in start..<end {
+        n: Int{raw[index]}
+        if !((n >= 65 && n <= 90) || (n >= 97 && n <= 122) || (n >= 48 && n <= 57) || n == 45 || n == 46) {
+            return false
+        }
+    }
+    true
+}
+
+priv license_exact_prefix: fn(raw: [U8], start: Int, prefix: String) -> Bool {
+    want: prefix.bytes()
+    if start + want.len() > raw.len() { return false }
+    loop index in 0..<want.len() {
+        if raw[start + index] != want[index] { return false }
+    }
+    true
+}
+
+priv license_fold_prefix: fn(raw: [U8], start: Int, prefix: String) -> Bool {
+    want: prefix.bytes()
+    if start + want.len() > raw.len() { return false }
+    loop index in 0..<want.len() {
+        if license_fold_byte(raw[start + index]) != license_fold_byte(want[index]) { return false }
+    }
+    true
+}
+
+priv license_catalog_find: fn(ids: [String], text: String) -> String? {
+    loop id in ids {
+        if license_fold_eq(id, text) { return Val(id.copy()) }
+    }
+    None
+}
+
+priv license_fold_eq: fn(left: String, right: String) -> Bool {
+    a: left.bytes()
+    b: right.bytes()
+    if a.len() != b.len() { return false }
+    license_fold_prefix(a, 0, right)
+}
+
+priv license_fold_byte: fn(b: U8) -> Int {
+    n: Int{b}
+    if n >= 65 && n <= 90 { n + 32 } else { n }
+}

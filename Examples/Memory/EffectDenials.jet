@@ -1,4 +1,32 @@
-// Memory floors are effect denials. Sema
-// checks allocation events in every reachable Jet body and rejects an
-// incompatible call path.
-run: fn() -[!Mem.Alloc]> { print("allocation-free") }
+// Memory floors are effect denials. Sema checks the memory events of every
+// reachable Jet body against each denial and rejects an incompatible call
+// path (E0921), the same on every tier.
+//   - `!Mem.Alloc`: nothing on any call path allocates.
+//   - `!Mem.Rc`: allocating is allowed, reference counting is not.
+//   - `!Mem.Alloc(above: N)`: every call path together reserves at most N
+//     bytes; an arena's literal capacity is the bytes it reserves.
+// A public function's denials and bounds are part of its API row, and
+// `jet inspect expand --facts memory` lists each one with its proof.
+use mem: core.mem
+
+sum_to: fn(limit: Int) -[!Mem.Alloc]> Int {
+    ^total: 0
+    loop index in 0..<limit { total += index }
+    total
+}
+
+label: fn(count: Int) -[!Mem.Rc]> String { "{count} items" }
+
+reserve: fn() -[!Mem.Alloc(above: 64)]> Int {
+    arena: mem.Arena.new(capacity: 32)
+    stored: arena.alloc(7)
+    doubled: stored * 2
+    close(arena)
+    doubled
+}
+
+run: fn() {
+    print("no_alloc: {sum_to(5)}")
+    print("zero_rc: {label(3)}")
+    print("arena_bounded: {reserve()}")
+}

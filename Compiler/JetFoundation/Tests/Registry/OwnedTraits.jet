@@ -3,7 +3,7 @@
 // or syntax constant keeps a second list of them.
 use {
     owned_traits_files: core.files
-    jet_foundation.[OWNED_OPERATOR_ROLES, OWNED_ROLE_INDEX, OWNED_ROLE_INDEX_MUT, OWNED_TRAITS, owned_operator_role, owned_role_method, owned_role_operator, owned_trait, owned_trait_auto_derive_marker, owned_trait_bundle, owned_trait_codec, owned_trait_codec_marker, owned_trait_codec_names, owned_trait_commutative, owned_trait_family, owned_trait_for_role, owned_trait_implies, owned_trait_literal, owned_trait_requirers, owned_trait_requires_listed, owned_trait_structural_names, registration_marker_rules]
+    jet_foundation.[OWNED_OPERATOR_ROLES, OWNED_ROLE_INDEX, OWNED_ROLE_INDEX_MUT, OWNED_ROLE_VALIDATE, OWNED_TRAITS, owned_operator_role, owned_role_method, owned_role_operator, owned_trait, owned_trait_auto_derive_marker, owned_trait_bundle, owned_trait_codec, owned_trait_codec_marker, owned_trait_codec_names, owned_trait_commutative, owned_trait_family, owned_trait_for_role, owned_trait_implies, owned_trait_literal, owned_trait_requirers, owned_trait_requires_listed, owned_trait_structural_names, registration_marker_rules]
 }
 
 // The one file that may list the owned trait names.
@@ -13,18 +13,18 @@ OWNED_TRAITS_ROWS: "Compiler/JetFoundation/Source/Registry/OwnedTraitRows.jet"
 OWNED_TRAITS_SYNTAX: "Compiler/JetFoundation/Data/Syntax"
 
 // A name the table answers for: a trait, or a derive family marker.
-owned_traits_known: fn(name: String) -> Bool Never! {
+owned_traits_known: fn(name: String) -> Bool {
     owned_trait(name) != None || owned_trait_family(name).len() > 0
 }
 
 // The owned trait and family names one source line quotes, in order, each once.
-owned_traits_quoted: fn(line: String) -> [String] Never! {
+owned_traits_quoted: fn(line: String) -> [String] {
     ^found: [String]{}
     parts: line.split("\"").to_list()
     loop index in 0..<parts.len() {
-        if index % 2 == 0 -> next
+        if index % 2 == 0 { skip }
         if owned_traits_known(parts[index]) && !found.contains(parts[index]) {
-            found.push(parts[index])
+            found.push(parts[index].copy())
         }
     }
     found
@@ -37,7 +37,7 @@ owned_traits_quoted: fn(line: String) -> [String] Never! {
     ^roles: [String]{}
     loop owned in OWNED_TRAITS {
         ^hooked: false
-        if names.contains(owned.name) -> violations.push("`{owned.name}` has two rows")
+        if names.contains(owned.name) { violations.push("`{owned.name}` has two rows") }
         names.push(owned.name)
         if owned.role != "" {
             if roles.contains(owned.role) {
@@ -73,7 +73,7 @@ owned_traits_quoted: fn(line: String) -> [String] Never! {
                     violations.push("`{owned.name}` shares the associated types of `{other}`, which has no row")
                 }
             }
-            .Codec(_) | .Literal(_) | .Conversion(_) | .CheckedText | .Derived -> {}
+            .Codec(_) | .Literal(_) | .Conversion(_) | .DSL | .Derived -> {}
         }
         if !hooked && owned_role_operator(owned.role) != None {
             violations.push("`{owned.name}` fills an operator role and has no hook")
@@ -91,7 +91,7 @@ owned_traits_quoted: fn(line: String) -> [String] Never! {
     ^violations: [String]{}
     loop row in OWNED_OPERATOR_ROLES {
         if owned_trait_for_role(row.role) == .Val(owned) && owned.contract == .Operator(_, _) {
-            next
+            skip
         }
         violations.push("`{row.symbol}` reads the role `{row.role}`, which no operator trait fills")
     }
@@ -107,12 +107,13 @@ owned_traits_quoted: fn(line: String) -> [String] Never! {
     assert_eq(owned_role_operator("Compare"), Val("<=>"))
     assert_eq(owned_role_method(OWNED_ROLE_INDEX), Val("get"))
     assert_eq(owned_role_method(OWNED_ROLE_INDEX_MUT), Val("set"))
+    assert_eq(owned_role_method(OWNED_ROLE_VALIDATE), Val("validate"))
 }
 
 #Test("the table answers the marker and contract questions its readers ask") {
     assert(owned_trait_auto_derive_marker("Codable"))
     assert(owned_trait_auto_derive_marker("Debug"))
-    assert(!owned_trait_auto_derive_marker("Display"))
+    assert(owned_trait_auto_derive_marker("Display"))
     assert_eq(owned_trait_family("Codable").join(" "), "Encode Decode")
     assert(!owned_trait_auto_derive_marker("Encode"))
     assert(owned_trait_bundle("Numeric"))
@@ -125,6 +126,7 @@ owned_traits_quoted: fn(line: String) -> [String] Never! {
     assert_eq(owned_trait_codec_names().join(" "), "Encode Decode")
     assert_eq(owned_trait_structural_names().join(" "), "Equatable Comparable")
     assert(owned_trait_literal("Literal.Float"))
+    assert(owned_trait_literal("Literal.Text"))
     assert(!owned_trait_literal("Add"))
     assert(owned_trait_commutative("Mul"))
     assert(!owned_trait_commutative("Sub"))
@@ -139,13 +141,13 @@ owned_traits_quoted: fn(line: String) -> [String] Never! {
 #Test("no compiler source lists the owned trait names outside OWNED_TRAITS") {
     ^violations: [String]{}
     loop item in owned_traits_files.walk("Compiler", None) {
-        entry: item ?? panic("walk Compiler: {err}")
-        if entry.is_dir || !entry.path.ends_with(".jet") -> next
-        if !entry.path.contains("/Source/") && !entry.path.contains("/Data/") -> next
-        if entry.path.ends_with(OWNED_TRAITS_ROWS) -> next
-        source: owned_traits_files.read(entry.path) ?? panic("read {entry.path}: {err}")
+        entry: item !! panic("walk Compiler: {err:Debug}")
+        if entry.is_dir || !entry.path.ends_with(".jet") { skip }
+        if !entry.path.contains("/Source/") && !entry.path.contains("/Data/") { skip }
+        if entry.path.ends_with(OWNED_TRAITS_ROWS) { skip }
+        source: owned_traits_files.read(entry.path) !! panic("read {entry.path}: {err:Debug}")
         loop (index, line) in source.split("\n").to_list() {
-            if line.trim_start().starts_with("//") -> next
+            if line.trim_start().starts_with("//") { skip }
             quoted: owned_traits_quoted(line)
             if quoted.len() >= 3 {
                 violations.push("{entry.path}:{index + 1} lists {quoted.join(" ")}; ask OWNED_TRAITS instead")
@@ -157,22 +159,21 @@ owned_traits_quoted: fn(line: String) -> [String] Never! {
 
 // A syntax constant spelled as an owned trait is a second home for it. A
 // marker constant may share a trait's spelling only when the marker is not one
-// of the table's derive or bundle markers (`#Close(close)` is the foreign
-// handle's Close, not a derive).
+// of the table's derive or bundle markers.
 #Test("no syntax constant spells an owned trait or its markers") {
     ^violations: [String]{}
     loop item in owned_traits_files.walk(OWNED_TRAITS_SYNTAX, None) {
-        entry: item ?? panic("walk {OWNED_TRAITS_SYNTAX}: {err}")
-        if entry.is_dir || !entry.path.ends_with(".jet") -> next
-        source: owned_traits_files.read(entry.path) ?? panic("read {entry.path}: {err}")
+        entry: item !! panic("walk {OWNED_TRAITS_SYNTAX}: {err:Debug}")
+        if entry.is_dir || !entry.path.ends_with(".jet") { skip }
+        source: owned_traits_files.read(entry.path) !! panic("read {entry.path}: {err:Debug}")
         loop (index, line) in source.split("\n").to_list() {
             parts: line.split(": \"").to_list()
-            if parts.len() < 2 || parts[0].contains(" ") || parts[0] == "" -> next
-            value: parts[1].split("\"").to_list()[0]
-            if !owned_traits_known(value) -> next
+            if parts.len() < 2 || parts[0].contains(" ") || parts[0] == "" { skip }
+            value: parts[1].split("\"").to_list()[0].copy()
+            if !owned_traits_known(value) { skip }
             marker: parts[0].starts_with("MARKER_")
             if marker && !owned_trait_auto_derive_marker(value) && !owned_trait_bundle(value) {
-                next
+                skip
             }
             violations.push("{entry.path}:{index + 1} spells `{value}` as {parts[0]}; OWNED_TRAITS owns it")
         }
@@ -184,38 +185,38 @@ owned_traits_quoted: fn(line: String) -> [String] Never! {
 OWNED_TRAITS_DECLARING: [String]{"Compiler/Prelude", "Core"}
 
 // The name a source line declares as a trait (`Name: trait {`), else None.
-owned_traits_declared: fn(line: String) -> String? Never! {
+owned_traits_declared: fn(line: String) -> String? {
     trimmed: line.trim_start()
-    declaration: if trimmed.starts_with("pub ") -> trimmed.slice(4, trimmed.len()) else -> trimmed
+    declaration: if trimmed.starts_with("pub ") { trimmed.slice(4, trimmed.len()).copy() } else { trimmed.copy() }
     at: declaration.index_of(": trait") ?? return None
     name: declaration.slice(0, at)
     rest: declaration.slice(at + 7, declaration.len())
-    if name == "" || name.contains(" ") || (rest != "" && !rest.starts_with(" ")) -> return None
+    if name == "" || name.contains(" ") || (rest != "" && !rest.starts_with(" ")) { return None }
     Val(name)
 }
 
 // No marker shares a name with a trait. A Prelude marker spelled as a trait
 // applies that trait: it derives it (`#Comparable`), re-exposes it on a
-// distinct type (`#Numeric`), or is `#Close(close)`, which gives a foreign
-// handle its Close. Any other marker of a Prelude or Core trait's name fails.
+// distinct type (`#Numeric`). Any other marker of a Prelude or Core trait's
+// name fails.
 #Test("no marker shares a name with a trait it does not apply") {
     ^traits: [String]{}
     loop root in OWNED_TRAITS_DECLARING {
         loop item in owned_traits_files.walk(root, None) {
-            entry: item ?? panic("walk {root}: {err}")
-            if entry.is_dir || !entry.path.ends_with(".jet") -> next
-            source: owned_traits_files.read(entry.path) ?? panic("read {entry.path}: {err}")
+            entry: item !! panic("walk {root}: {err:Debug}")
+            if entry.is_dir || !entry.path.ends_with(".jet") { skip }
+            source: owned_traits_files.read(entry.path) !! panic("read {entry.path}: {err:Debug}")
             loop line in source.split("\n") {
-                name: owned_traits_declared(line) ?? next
-                if !traits.contains(name) -> traits.push(name)
+                name: owned_traits_declared(line) ?? skip
+                if !traits.contains(name) { traits.push(name) }
             }
         }
     }
     ^violations: [String]{}
     loop rule in registration_marker_rules() {
-        if !traits.contains(rule.name) -> next
-        if owned_trait(rule.name) != None && (owned_trait_auto_derive_marker(rule.name) || owned_trait_bundle(rule.name) || rule.name == "Close") {
-            next
+        if !traits.contains(rule.name) { skip }
+        if owned_trait(rule.name) != None && (owned_trait_auto_derive_marker(rule.name) || owned_trait_bundle(rule.name)) {
+            skip
         }
         violations.push("`#{rule.name}` shares its name with the trait `{rule.name}`")
     }

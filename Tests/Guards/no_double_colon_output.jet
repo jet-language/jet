@@ -41,7 +41,7 @@ DC_SOURCE_ALLOWED: [DCSourceRow]{
 }
 
 dc_byte: fn(bytes: [U8], at: Int) -> Int {
-    if at < 0 || at >= bytes.len() -> return 32
+    if at < 0 || at >= bytes.len() { return 32 }
     Int{bytes[at]}
 }
 
@@ -55,24 +55,24 @@ dc_hex: fn(byte: Int) -> Bool {
 
 dc_text: fn(bytes: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
-    loop at in start..<end -> out.push(bytes[at])
-    String.from_bytes(out) ?? ""
+    loop at in start..<end { out.push(bytes[at]) }
+    String.from_bytes(out) !! ""
 }
 
 // Whether bytes `start..<end` are one IPv6 group: one to four hex digits.
 dc_group: fn(bytes: [U8], start: Int, end: Int) -> Bool {
-    if end - start > 4 -> return false
+    if end - start > 4 { return false }
     loop at in start..<end {
-        if !dc_hex(dc_byte(bytes, at)) -> return false
+        if !dc_hex(dc_byte(bytes, at)) { return false }
     }
     true
 }
 
 dc_digits: fn(bytes: [U8], start: Int, end: Int) -> Bool {
-    if end == start -> return false
+    if end == start { return false }
     loop at in start..<end {
         byte: dc_byte(bytes, at)
-        if byte < 48 || byte > 57 -> return false
+        if byte < 48 || byte > 57 { return false }
     }
     true
 }
@@ -82,24 +82,24 @@ dc_digits: fn(bytes: [U8], start: Int, end: Int) -> Bool {
 // PowerShell static call (`[Type]::new`), or a Rust path (`std::cmp::max`).
 // A case writes a newline as `\n`; its letter starts no word.
 dc_foreign: fn(bytes: [U8], at: Int) -> Bool {
-    if dc_byte(bytes, at - 1) == 93 -> return true
+    if dc_byte(bytes, at - 1) == 93 { return true }
     ^start: at
     loop start > 0 && dc_word(dc_byte(bytes, start - 1)) && dc_byte(bytes, start - 2) != 92 {
         start -= 1
     }
     ^end: at + 2
-    loop end < bytes.len() && dc_word(dc_byte(bytes, end)) -> end += 1
+    loop end < bytes.len() && dc_word(dc_byte(bytes, end)) { end += 1 }
     if (start < at || end > at + 2) && dc_group(bytes, start, at) && dc_group(bytes, at + 2, end) {
         elided: start == at || end == at + 2
         neighbors: dc_byte(bytes, start - 1) == 58 || dc_byte(bytes, end) == 58 || dc_byte(bytes, end) == 37
-        if elided || neighbors || dc_digits(bytes, at + 2, end) -> return true
+        if elided || neighbors || dc_digits(bytes, at + 2, end) { return true }
     }
     ^root: start
     loop root > 0 && (dc_word(dc_byte(bytes, root - 1)) || dc_byte(bytes, root - 1) == 58) {
         root -= 1
     }
     ^first: root
-    loop first < at && dc_byte(bytes, first) != 58 -> first += 1
+    loop first < at && dc_byte(bytes, first) != 58 { first += 1 }
     DC_RUST_ROOTS.contains(dc_text(bytes, root, first))
 }
 
@@ -107,22 +107,22 @@ dc_foreign: fn(bytes: [U8], at: Int) -> Bool {
 dc_spells: fn(text: String) -> Bool {
     trimmed: text.trim()
     loop command in DC_WORKFLOW_COMMANDS {
-        if trimmed.starts_with(command) -> return false
+        if trimmed.starts_with(command) { return false }
     }
     bytes: text.bytes()
     ^at: 0
     loop at + 1 < bytes.len() {
         if dc_byte(bytes, at) != 58 || dc_byte(bytes, at + 1) != 58 {
             at += 1
-            next
+            skip
         }
         // In a run of three colons (`host:::1`), the first ends a label and
         // the last two are the pair to judge.
         if dc_byte(bytes, at + 2) == 58 {
             at += 1
-            next
+            skip
         }
-        if !dc_foreign(bytes, at) -> return true
+        if !dc_foreign(bytes, at) { return true }
         at += 2
     }
     false
@@ -135,18 +135,18 @@ dc_spells: fn(text: String) -> Bool {
 dc_case_expected: fn(line: String) -> String? {
     ^keyed: false
     loop key in DC_CASE_EXPECTATIONS {
-        if line.starts_with(key) -> keyed = true
+        if line.starts_with(key) { keyed = true }
     }
-    if !keyed || line.contains("!~") -> return None
+    if !keyed || line.contains("!~") { return None }
     quoted: line.partition("\"")
-    if quoted.sep == "" -> return Val(line.partition(" # ").head)
+    if quoted.sep == "" { return Val(line.partition(" # ").head) }
     body: quoted.tail.bytes()
     ^close: 0
     loop close < body.len() && dc_byte(body, close) != 34 {
-        if dc_byte(body, close) == 92 -> close += 1
+        if dc_byte(body, close) == 92 { close += 1 }
         close += 1
     }
-    if close >= body.len() -> return Val(line.partition(" # ").head)
+    if close >= body.len() { return Val(line.partition(" # ").head) }
     Val(dc_text(body, 0, close))
 }
 
@@ -170,9 +170,9 @@ dc_output_findings: fn(path: String, text: String, findings: ^[String]) {
         return
     }
     loop (index, line) in text.lines() {
-        expected: if golden -> Val(line.copy()) else -> dc_case_expected(line)
+        expected: if golden { Val(line.copy()) } else { dc_case_expected(line) }
         if expected == .Val(spelled) {
-            if dc_spells(spelled) -> findings.push("{path}:{index + 1}: {line.trim()}")
+            if dc_spells(spelled) { findings.push("{path}:{index + 1}: {line.trim()}") }
         }
     }
 }
@@ -181,7 +181,7 @@ dc_output_findings: fn(path: String, text: String, findings: ^[String]) {
 dc_source_count: fn(source: String) -> Int {
     ^count: 0
     loop line in source.lines() {
-        if line.contains("::") && !line.trim().starts_with("//") -> count += 1
+        if line.contains("::") && !line.trim().starts_with("//") { count += 1 }
     }
     count
 }
@@ -191,7 +191,7 @@ dc_source_count: fn(source: String) -> Int {
 dc_source_findings: fn(found: [String:Int]) -> [String] {
     ^findings: [String]{}
     ^allowed: [String:Int]{}
-    loop row in DC_SOURCE_ALLOWED -> allowed[row.path] = row.count
+    loop row in DC_SOURCE_ALLOWED { allowed[row.path] = row.count }
     loop path in found.keys() {
         count: found[path]
         if allowed.get(path) == .Val(expected) {
@@ -217,12 +217,12 @@ dc_source_findings: fn(found: [String:Int]) -> [String] {
     ^scanned: 0
     loop root in DC_OUTPUT_ROOTS {
         loop path in s2_syntax_paths(root) {
-            if !dc_golden(path) && !path.ends_with(".case") -> next
+            if !dc_golden(path) && !path.ends_with(".case") { skip }
             scanned += 1
-            bytes: dc_files.read_bytes(path) ?? panic("read {path}: {err}")
+            bytes: dc_files.read_bytes(path) !! panic("read {path}: {err}")
             // A binary golden, such as an encoded CBOR stream, prints no Jet path.
-            text: String.from_bytes(bytes) ?? next
-            dc_output_findings(path, text, findings)
+            text: String.from_bytes(bytes) !! skip
+            dc_output_findings(path, text, ^findings)
         }
     }
     assert(scanned > 1000, "the scan found only {scanned} goldens and cases")
@@ -234,9 +234,9 @@ dc_source_findings: fn(found: [String:Int]) -> [String] {
     ^found: [String:Int]{}
     loop root in DC_SOURCE_ROOTS {
         loop path in s2_syntax_paths(root) {
-            if !path.ends_with(".jet") -> next
-            count: dc_source_count(dc_files.read(path) ?? panic("read {path}: {err}"))
-            if count > 0 -> found[path] = count
+            if !path.ends_with(".jet") { skip }
+            count: dc_source_count(dc_files.read(path) !! panic("read {path}: {err}"))
+            if count > 0 { found[path] = count }
         }
     }
     assert_eq(dc_source_findings(found).join("\n"), "")

@@ -27,8 +27,8 @@ publication_verify_index_entry: fn(all: [PublicationIndexEntry], entry: Publicat
     // Do not manufacture a pin from the candidate: all is every recorded line,
     // including yanks, and the first nonempty key establishes release authority.
     pin: publication_pinned_public_key(all) ?? return Err(PublicationDiagnosticError{diagnostic: publication_e1246(entry.name, entry.version)})
-    verification_key: if takeover -> entry.public_key.trim() else -> pin
-    if !publication_verify(verification_key, entry.content_hash, entry.signature) {
+    verification_key: if takeover { entry.public_key.trim() } else { pin }
+    if !publication_verify(verification_key, entry.content_hash, entry.signature)! {
         return Err(PublicationDiagnosticError{diagnostic: publication_e1246(entry.name, entry.version)})
     }
     Ok([String]{})
@@ -39,13 +39,13 @@ publication_verify_index_entry: fn(all: [PublicationIndexEntry], entry: Publicat
 // JP-PUB-REG-TRUST-CACHE seams (#4262/#3593/#3594), not a checkout here.
 // Closure: DNS=Net, git=Exec, lock sleep=Time.Wait, suffix=Time/Env,
 // descriptor-relative clone installation=FS; TUF also uses FS/Env/Time.
-publication_resolve_and_verify_all: fn(registry: PublicationRegistryConfig, name: String) -[FS, Env, Time, Time.Wait, Exec, Net]> PublicationVerifiedEntries PublicationDiagnosticError! {
-    repo: publication_ensure_index_clone(registry)
-    all: publication_verify_registry_package(repo, registry.name, name)
+publication_resolve_and_verify_all: fn(registry: PublicationRegistryConfig, name: String) -[FS, Env, Time, Time.Wait, Exec, Net, State]> PublicationVerifiedEntries PublicationDiagnosticError! {
+    repo: publication_ensure_index_clone(registry)!
+    all: publication_verify_registry_package(repo, registry.name, name)!
     ^warnings: [String]{}
     loop entry in all {
-        publication_verify_entry_tier(entry)
-        retained: publication_verify_index_entry(all, entry, registry.require_signed || entry.tier == .Community, registry.name)
+        publication_verify_entry_tier(entry)!
+        retained: publication_verify_index_entry(all, entry, registry.require_signed || entry.tier == .Community, registry.name)!
         warnings.extend(retained)
     }
     Ok(PublicationVerifiedEntries{entries: all, warnings: warnings})
@@ -53,11 +53,11 @@ publication_resolve_and_verify_all: fn(registry: PublicationRegistryConfig, name
 
 // Filter only AFTER all recorded entries have passed TUF, tier and signature
 // verification. A yank never invalidates an exact lock.
-publication_resolve_and_verify: fn(registry: PublicationRegistryConfig, name: String) -[FS, Env, Time, Time.Wait, Exec, Net]> PublicationVerifiedEntries PublicationDiagnosticError! {
-    verified: publication_resolve_and_verify_all(registry, name)
+publication_resolve_and_verify: fn(registry: PublicationRegistryConfig, name: String) -[FS, Env, Time, Time.Wait, Exec, Net, State]> PublicationVerifiedEntries PublicationDiagnosticError! {
+    verified: publication_resolve_and_verify_all(registry, name)!
     ^live: [PublicationIndexEntry]{}
     loop entry in verified.entries {
-        if !entry.yanked -> live.push(entry)
+        if !entry.yanked { live.push(entry) }
     }
     Ok(PublicationVerifiedEntries{entries: live, warnings: verified.warnings})
 }
@@ -70,7 +70,7 @@ publication_verify_entry_tier: fn(entry: PublicationIndexEntry) PublicationDiagn
     }
 }
 
-publication_e1246: fn(name: String, version: String) -> Diagnostic Never! {
+publication_e1246: fn(name: String, version: String) -> Diagnostic {
     diagnostic_from_registry(
         "E1246",
         None,
@@ -80,7 +80,7 @@ publication_e1246: fn(name: String, version: String) -> Diagnostic Never! {
     )
 }
 
-publication_e1247: fn(registry: String, name: String, version: String) -> Diagnostic Never! {
+publication_e1247: fn(registry: String, name: String, version: String) -> Diagnostic {
     diagnostic_from_registry(
         "E1247",
         None,
@@ -90,7 +90,7 @@ publication_e1247: fn(registry: String, name: String, version: String) -> Diagno
     )
 }
 
-publication_e1234: fn(name: String, version: String) -> Diagnostic Never! {
+publication_e1234: fn(name: String, version: String) -> Diagnostic {
     diagnostic_from_registry(
         "E1234",
         None,
@@ -103,7 +103,7 @@ publication_e1234: fn(name: String, version: String) -> Diagnostic Never! {
 // RegistryTransport supplies publication_redact_registry_url to this unit.
 // Never expose git's raw detail; credentials have one canonical redactor.
 
-publication_e1235: fn(url: String, detail: String) -> Diagnostic Never! {
+publication_e1235: fn(url: String, detail: String) -> Diagnostic {
     safe_url: publication_redact_registry_url(url)
     diagnostic_from_registry(
         "E1235",

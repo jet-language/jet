@@ -29,7 +29,7 @@ NixDerivationStore: struct {
             }
         }
 
-        hashes: if drv.is_fixed() -> nix_fixed_modulo_hashes(drv) else -> self.input_modulo_hashes(drv, mask_outputs)
+        hashes: if drv.is_fixed() { nix_fixed_modulo_hashes(drv)! } else { self.input_modulo_hashes(drv, mask_outputs)! }
         self.memo[key] = hashes.copy()
         Ok(hashes)
     }
@@ -39,44 +39,44 @@ NixDerivationStore: struct {
     input_modulo_hashes: fn(^self, drv: NixDerivation, mask_outputs: Bool) -> [String:[U8]] NixError! {
         ^inputs: [String:[String]]{}
         loop input in drv.input_drvs {
-            child: self.read(input.path)
-            child_hashes: self.hash_modulo(input.path, child, false)
+            child: self.read(input.path)!
+            child_hashes: self.hash_modulo(input.path, child, false)!
             loop output_name in input.outputs {
                 digest: child_hashes.get(output_name) ?? return Err(NixError.DrvPath("no hash for output `{output_name}` of `{input.path}`"))
-                hex: nix_hex(digest)
-                ^names: inputs.get(hex) ?? [String]{}
+                hex_here: nix_hex(digest)
+                ^names: inputs.get(hex_here) ?? [String]{}
                 names.push(output_name.copy())
-                inputs[hex] = nixeval_sorted_unique(names)
+                inputs[hex_here] = nixeval_sorted_unique(names)
             }
         }
         digest: nix_sha256_digest(drv.unparse(mask_outputs, Val(inputs)).bytes())
         ^hashes: [String:[U8]]{}
-        loop name in drv.output_names() -> hashes[name] = digest.copy()
+        loop name in drv.output_names() { hashes[name] = digest.copy() }
         Ok(hashes)
     }
 
     // Recompute every output path of `drv` at `drv_path`; a mismatch with the
     // embedded path is a divergence.
     verify_output_paths: fn(^self, store_dir: String, drv_path: String, drv: NixDerivation) NixError! {
-        drv_name: nix_drv_name_from_path(drv_path)
+        drv_name: nix_drv_name_from_path(drv_path)!
         if drv.is_fixed() {
             loop name in drv.output_names() {
                 output: drv.outputs[name]
                 expected: nix_make_fixed_output_path(store_dir, nix_output_path_name(drv_name, name), output.method_algo, output.hash_hex)
                 if expected != output.path {
-                    return Err(NixError.Divergence{what: "fixed-output `{name}`", expected: expected, actual: output.path})
+                    return Err(NixError.Divergence{what: "fixed-output `{name}`", expected: expected, actual: output.path.copy()})
                 }
             }
             return
         }
-        hashes: self.hash_modulo(drv_path, drv, true)
+        hashes: self.hash_modulo(drv_path, drv, true)!
         loop name in drv.output_names() {
             output: drv.outputs[name]
             if hashes.get(name) == {
                 .Val(digest) -> {
                     expected: nix_make_output_path(store_dir, name, digest, drv_name)
                     if expected != output.path {
-                        return Err(NixError.Divergence{what: "input-addressed output `{name}`", expected: expected, actual: output.path})
+                        return Err(NixError.Divergence{what: "input-addressed output `{name}`", expected: expected, actual: output.path.copy()})
                     }
                 }
                 .None -> return Err(NixError.DrvPath("missing modulo hash for output `{name}`"))
@@ -86,8 +86,8 @@ NixDerivationStore: struct {
 }
 
 // A store over `derivations` with an empty modulo memo.
-nix_derivation_store: fn(derivations: [String:NixDerivation]) -> NixDerivationStore Never! {
-    NixDerivationStore{derivations: derivations, memo: [String:[String:[U8]]]{}}
+nix_derivation_store: fn(derivations: [String:NixDerivation]) -> NixDerivationStore {
+    NixDerivationStore{derivations: derivations.copy(), memo: [String:[String:[U8]]]{}}
 }
 
 // A fixed-output derivation's digests: every output must be fixed and hashes
@@ -107,9 +107,9 @@ nix_fixed_modulo_hashes: fn(drv: NixDerivation) -> [String:[U8]] NixError! {
 // Recompute the derivation's own store path (text method); fail closed on a
 // mismatch.
 nix_verify_drv_path: fn(store_dir: String, drv_path: String, aterm: [U8], drv: NixDerivation) NixError! {
-    expected: nix_make_text_path(store_dir, nix_store_path_name(drv_path), aterm, drv.references_for_drv_path())
+    expected: nix_make_text_path(store_dir, nix_store_path_name(drv_path)!, aterm, drv.references_for_drv_path())
     if expected != drv_path {
-        return Err(NixError.Divergence{what: "drvPath", expected: expected, actual: drv_path})
+        return Err(NixError.Divergence{what: "drvPath", expected: expected, actual: drv_path.copy()})
     }
 }
 
@@ -122,10 +122,10 @@ nix_verify_aterm_roundtrip: fn(aterm: String, drv: NixDerivation) NixError! {
     }
 }
 
-nix_leading_scalars: fn(text: String, limit: Int) -> String Never! {
+nix_leading_scalars: fn(text: String, limit: Int) -> String {
     ^out: [String]{}
     loop scalar in text.chars() {
-        if out.len() == limit -> break
+        if out.len() == limit { break }
         out.push("{scalar}")
     }
     out.join("")

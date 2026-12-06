@@ -90,7 +90,7 @@ WordUnit: struct {
 
 // WB4: Extend, Format and ZWJ attach to the preceding unit unless it is CR,
 // LF or Newline.
-word_reduce: fn(raw: [U8]) -> [WordUnit] Never! {
+word_reduce: fn(raw: [U8]) -> [WordUnit] {
     word_asset: text_word_break.UNICODE_WORD_BREAK
     ^units: [WordUnit]{}
     ^at: 0
@@ -104,7 +104,7 @@ word_reduce: fn(raw: [U8]) -> [WordUnit] Never! {
             if !is_word_newline(base) {
                 first: units[count - 1].first
                 units[count - 1] = WordUnit{class: base, first: first, last: class, end: at}
-                next
+                skip
             }
         }
         units.push(WordUnit{class: class, first: cp, last: class, end: at})
@@ -125,41 +125,41 @@ is_midnum_q: fn(class: Int) -> Bool {
 is_word_newline: fn(class: Int) -> Bool { class == WB_NEWLINE || class == WB_CR || class == WB_LF }
 
 // WB3-WB13b and WB999 between units i, i+1.
-word_break_at: fn(units: [WordUnit], i: Int, pictographic: [U8]) -> Bool Never! {
+word_break_at: fn(units: [WordUnit], i: Int, pictographic: [U8]) -> Bool {
     pc: units[i].class
     cc: units[i + 1].class
     n: units.len()
-    if pc == WB_CR && cc == WB_LF -> return false  // WB3
-    if is_word_newline(pc) -> return true  // WB3a
-    if is_word_newline(cc) -> return true  // WB3b
+    if pc == WB_CR && cc == WB_LF { return false }  // WB3
+    if is_word_newline(pc) { return true }  // WB3a
+    if is_word_newline(cc) { return true }  // WB3b
     if units[i].last == WB_ZWJ && text_asset.asset_contains(pictographic, units[i + 1].first) {
         return false  // WB3c
     }
-    if pc == WB_WSEGSPACE && cc == WB_WSEGSPACE && units[i].last == WB_WSEGSPACE -> return false  // WB3d
-    if is_ahletter(pc) && is_ahletter(cc) -> return false  // WB5
+    if pc == WB_WSEGSPACE && cc == WB_WSEGSPACE && units[i].last == WB_WSEGSPACE { return false }  // WB3d
+    if is_ahletter(pc) && is_ahletter(cc) { return false }  // WB5
     if is_ahletter(pc) && is_midletter_q(cc) && i + 2 < n && is_ahletter(units[i + 2].class) {
         return false  // WB6
     }
     if is_ahletter(cc) && is_midletter_q(pc) && i >= 1 && is_ahletter(units[i - 1].class) {
         return false  // WB7
     }
-    if pc == WB_HEBREW && cc == WB_SINGLEQUOTE -> return false  // WB7a
+    if pc == WB_HEBREW && cc == WB_SINGLEQUOTE { return false }  // WB7a
     if pc == WB_HEBREW && cc == WB_DOUBLEQUOTE && i + 2 < n && units[i + 2].class == WB_HEBREW {
         return false  // WB7b
     }
     if pc == WB_DOUBLEQUOTE && cc == WB_HEBREW && i >= 1 && units[i - 1].class == WB_HEBREW {
         return false  // WB7c
     }
-    if pc == WB_NUMERIC && cc == WB_NUMERIC -> return false  // WB8
-    if is_ahletter(pc) && cc == WB_NUMERIC -> return false  // WB9
-    if pc == WB_NUMERIC && is_ahletter(cc) -> return false  // WB10
+    if pc == WB_NUMERIC && cc == WB_NUMERIC { return false }  // WB8
+    if is_ahletter(pc) && cc == WB_NUMERIC { return false }  // WB9
+    if pc == WB_NUMERIC && is_ahletter(cc) { return false }  // WB10
     if cc == WB_NUMERIC && is_midnum_q(pc) && i >= 1 && units[i - 1].class == WB_NUMERIC {
         return false  // WB11
     }
     if pc == WB_NUMERIC && is_midnum_q(cc) && i + 2 < n && units[i + 2].class == WB_NUMERIC {
         return false  // WB12
     }
-    if pc == WB_KATAKANA && cc == WB_KATAKANA -> return false  // WB13
+    if pc == WB_KATAKANA && cc == WB_KATAKANA { return false }  // WB13
     if (is_ahletter(pc) || pc == WB_NUMERIC || pc == WB_KATAKANA || pc == WB_EXTENDNUMLET) && cc == WB_EXTENDNUMLET {
         return false  // WB13a
     }
@@ -171,19 +171,19 @@ word_break_at: fn(units: [WordUnit], i: Int, pictographic: [U8]) -> Bool Never! 
 
 // The word boundary pass: WB15/WB16 regional indicator parity, otherwise
 // word_break_at. Returns each segment's end byte.
-word_boundaries: fn(raw: [U8]) -> [Int] Never! {
+word_boundaries: fn(raw: [U8]) -> [Int] {
     ^out: [Int]{}
-    if raw.len() == 0 -> return out
+    if raw.len() == 0 { return out }
     units: word_reduce(raw)
     pictographic: text_pictographic.UNICODE_EXTENDED_PICTOGRAPHIC
     n: units.len()
     ^ri_run: 0
     loop i in 0..<n {
         class: units[i].class
-        ri_run = if class == WB_RI -> ri_run + 1 else -> 0
+        ri_run = if class == WB_RI { ri_run + 1 } else { 0 }
         if i + 1 < n {
-            split: if class == WB_RI && units[i + 1].class == WB_RI -> ri_run % 2 == 0 else -> word_break_at(units, i, pictographic)
-            if split -> out.push(units[i].end)
+            split: if class == WB_RI && units[i + 1].class == WB_RI { ri_run % 2 == 0 } else { word_break_at(units, i, pictographic) }
+            if split { out.push(units[i].end) }
         }
     }
     out.push(raw.len())
@@ -191,14 +191,14 @@ word_boundaries: fn(raw: [U8]) -> [Int] Never! {
 }
 
 // Owned copy of one segment's validated UTF-8 byte range.
-owned_segment: fn(raw: [U8], start: Int, end: Int) -> String Never! {
+owned_segment: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
-    loop at in start..<end -> out.push(raw[at])
+    loop at in start..<end { out.push(raw[at]) }
     String.from_bytes(out) ?? panic("Unicode segment split a UTF-8 scalar")
 }
 
 // Every UAX #29 word segment, owned.
-word_segments: fn(text: String) -> [String] Never! {
+word_segments: fn(text: String) -> [String] {
     raw: text_string.utf8_bytes(text)
     ^out: [String]{}
     ^start: 0
@@ -211,7 +211,7 @@ word_segments: fn(text: String) -> [String] Never! {
 
 // Keep segments containing an Alphabetic or Numeric (Nd/Nl/No) scalar; other
 // segments are rejected before materializing.
-words: fn(text: String) -> [String] Never! {
+words: fn(text: String) -> [String] {
     raw: text_string.utf8_bytes(text)
     alphabetic: text_alphabetic.UNICODE_ALPHABETIC
     numeric: text_numeric.UNICODE_NUMERIC
@@ -242,35 +242,35 @@ SentenceUnit: struct {
 
 // Sentence breaks (SB3-SB11). SB998/SB999 do not break; SB11 places the break
 // after ATerm/STerm Close* Sp* unless SB8/SB8a/SB9/SB10.
-sentence_breaks: fn(units: [SentenceUnit]) -> [Bool] Never! {
+sentence_breaks: fn(units: [SentenceUnit]) -> [Bool] {
     n: units.len()
     ^breaks: [Bool]{}
-    loop _ in 1..<n -> breaks.push(false)
+    loop _ in 1..<n { breaks.push(false) }
     ^i: 0
     loop i + 1 < n {
         current: units[i].class
         if current == SB_CR && units[i + 1].class == SB_LF {
             i += 1  // SB3
-            next
+            skip
         }
         if is_sentence_para(current) {
             breaks[i] = true  // SB4
             i += 1
-            next
+            skip
         }
         if current == SB_ATERM || current == SB_STERM {
             if current == SB_ATERM && units[i + 1].class == SB_NUMERIC {
                 i += 1  // SB6
-                next
+                skip
             }
             if current == SB_ATERM && i > 0 && (units[i - 1].class == SB_UPPER || units[i - 1].class == SB_LOWER) && units[i + 1].class == SB_UPPER {
                 i += 1  // SB7
-                next
+                skip
             }
             ^j: i + 1
-            loop j < n && units[j].class == SB_CLOSE -> j += 1
+            loop j < n && units[j].class == SB_CLOSE { j += 1 }
             close_end: j
-            loop j < n && units[j].class == SB_SP -> j += 1
+            loop j < n && units[j].class == SB_SP { j += 1 }
             sp_end: j
             sb9: close_end < n && is_sentence_para(units[close_end].class)
             sb10: sp_end < n && (units[sp_end].class == SB_SP || is_sentence_para(units[sp_end].class))
@@ -279,8 +279,8 @@ sentence_breaks: fn(units: [SentenceUnit]) -> [Bool] Never! {
             if !(sb9 || sb10 || sb8a || sb8) && sp_end > 0 && sp_end - 1 < breaks.len() {
                 breaks[sp_end - 1] = true  // SB11
             }
-            i = if sp_end > i -> sp_end else -> i + 1
-            next
+            i = if sp_end > i { sp_end } else { i + 1 }
+            skip
         }
         i += 1
     }
@@ -289,11 +289,11 @@ sentence_breaks: fn(units: [SentenceUnit]) -> [Bool] Never! {
 
 // SB8 lookahead: ATerm Close* Sp* × (¬(OLetter|Upper|
 // Lower|ParaSep|SATerm))* Lower.
-sentence_lower_follows: fn(units: [SentenceUnit], from: Int) -> Bool Never! {
+sentence_lower_follows: fn(units: [SentenceUnit], from: Int) -> Bool {
     ^k: from
     loop k < units.len() {
         class: units[k].class
-        if class == SB_LOWER -> return true
+        if class == SB_LOWER { return true }
         if class == SB_OLETTER || class == SB_UPPER || is_sentence_para(class) || class == SB_STERM || class == SB_ATERM {
             return false
         }
@@ -304,9 +304,9 @@ sentence_lower_follows: fn(units: [SentenceUnit], from: Int) -> Bool Never! {
 
 // The sentence boundary pass. Extend and Format attach to the preceding unit
 // unless it is CR, LF or Sep (SB5).
-sentence_boundaries: fn(raw: [U8]) -> [Int] Never! {
+sentence_boundaries: fn(raw: [U8]) -> [Int] {
     ^out: [Int]{}
-    if raw.len() == 0 -> return out
+    if raw.len() == 0 { return out }
     sentence_asset: text_sentence_break.UNICODE_SENTENCE_BREAK
     ^units: [SentenceUnit]{}
     ^at: 0
@@ -318,21 +318,21 @@ sentence_boundaries: fn(raw: [U8]) -> [Int] Never! {
             base: units[count - 1].class
             if !is_sentence_para(base) {
                 units[count - 1] = SentenceUnit{class: base, end: at}
-                next
+                skip
             }
         }
         units.push(SentenceUnit{class: class, end: at})
     }
     breaks: sentence_breaks(units)
     loop i in 0..<breaks.len() {
-        if breaks[i] -> out.push(units[i].end)
+        if breaks[i] { out.push(units[i].end) }
     }
     out.push(raw.len())
     out
 }
 
 // Every UAX #29 sentence segment, owned.
-sentence_segments: fn(text: String) -> [String] Never! {
+sentence_segments: fn(text: String) -> [String] {
     raw: text_string.utf8_bytes(text)
     ^out: [String]{}
     ^start: 0
@@ -345,14 +345,14 @@ sentence_segments: fn(text: String) -> [String] Never! {
 
 // Pinned White_Space trim of each segment; segments that trim to empty are
 // dropped.
-sentences: fn(text: String) -> [String] Never! {
+sentences: fn(text: String) -> [String] {
     raw: text_string.utf8_bytes(text)
     ^out: [String]{}
     ^start: 0
     loop end in sentence_boundaries(raw) {
         ^segment: owned_segment(raw, start, end)
         ^trimmed: text_string.trim(segment)  // #4303: slice view flows into String list
-        if trimmed != "" -> out.push(trimmed)
+        if trimmed != "" { out.push(trimmed) }
         start = end
     }
     out

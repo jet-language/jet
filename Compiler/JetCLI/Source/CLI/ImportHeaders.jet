@@ -34,15 +34,15 @@ JetCLIImportTextError: struct {
     message: String,
 }
 
-jet_cli_import_text_error: fn(message: String) -> JetCLIImportTextError Never! {
-    JetCLIImportTextError{message: message}
+jet_cli_import_text_error: fn(message: String) -> JetCLIImportTextError {
+    JetCLIImportTextError{message: message.copy()}
 }
 
-jet_cli_import_foreign_comment_line: fn(line: String) -> Bool Never! {
+jet_cli_import_foreign_comment_line: fn(line: String) -> Bool {
     if line.starts_with("//") || line.starts_with("*") || line.starts_with("<!--") || line.starts_with("*/") {
         return true
     }
-    if !line.starts_with("/*") -> return false
+    if !line.starts_with("/*") { return false }
     end: jet_cli_import_find_bytes(line.bytes(), "*/", false)
     if end == .Val(at) {
         return jet_cli_import_byte_slice(line.bytes(), at + 2, line.bytes().len()).trim() == ""
@@ -50,12 +50,12 @@ jet_cli_import_foreign_comment_line: fn(line: String) -> Bool Never! {
     true
 }
 
-jet_cli_import_foreign_function_candidate: fn(language: String, line: String) -> Bool Never! {
+jet_cli_import_foreign_function_candidate: fn(language: String, line: String) -> Bool {
     if language == "java" || language == "csharp" {
-        if !line.contains("(") -> return false
+        if !line.contains("(") { return false }
         excluded: [String]{"if ", "if(", "for ", "for(", "while ", "while(", "switch ", "switch(", "catch ", "catch("}
         loop prefix in excluded {
-            if line.starts_with(prefix) -> return false
+            if line.starts_with(prefix) { return false }
         }
         return true
     }
@@ -105,7 +105,7 @@ jet_cli_import_parse_foreign_header: fn(language: String, line: String) -> JetCL
                 return Err(jet_cli_import_text_error("method modifiers or exception contracts need an explicit migration adapter"))
             }
             // A saturating minus 2 selects token zero even for a one-token prefix.
-            result_text = tokens[if tokens.len() >= 2 -> tokens.len() - 2 else -> 0].copy()
+            result_text = tokens[if tokens.len() >= 2 { tokens.len() - 2 } else { 0 }].copy()
             require_static = true
         }
         else -> {
@@ -202,8 +202,8 @@ jet_cli_import_parse_foreign_header: fn(language: String, line: String) -> JetCL
     if prefix.contains("<") || prefix.contains(">") {
         return Err(jet_cli_import_text_error("generic functions need an explicit migration adapter"))
     }
-    params: jet_cli_import_parse_foreign_params(language, jet_cli_import_byte_slice(bytes, open + 1, close))
-    result: if result_text.is_empty() -> "()" else -> jet_cli_import_map_foreign_type(language, result_text)
+    params: jet_cli_import_parse_foreign_params(language, jet_cli_import_byte_slice(bytes, open + 1, close))!
+    result: if result_text.is_empty() { "()" } else { jet_cli_import_map_foreign_type(language, result_text)! }
     ^expression_body: String?{None}
     if {
         arrow -> {
@@ -224,13 +224,13 @@ jet_cli_import_parse_foreign_header: fn(language: String, line: String) -> JetCL
     if expression_body == None && !suffix.contains("{{") {
         return Err(jet_cli_import_text_error("function declaration needs a body"))
     }
-    if name == "main" && params.is_empty() && result == "()" -> name = "run"
+    if name == "main" && params.is_empty() && result == "()" { name = "run" }
     Ok(JetCLIImportForeignHeader{function: JetCLIImportFunction{name: name, params: params, result: result, body: []}, expression_body: expression_body})
 }
 
 jet_cli_import_parse_foreign_params: fn(language: String, raw: String) -> [{name: String, ty: String}] JetCLIImportTextError! {
-    if raw.trim().is_empty() -> return Ok([])
-    if language == "go" -> return Ok(jet_cli_import_parse_go_params(raw))
+    if raw.trim().is_empty() { return Ok([]) }
+    if language == "go" { return Ok(jet_cli_import_parse_go_params(raw)!) }
     ^output: [{name: String, ty: String}]{}
     loop raw_part in jet_cli_import_split_commas(raw) {
         part: jet_cli_import_trimmed_slice(raw_part.bytes(), 0, raw_part.bytes().len())
@@ -245,7 +245,7 @@ jet_cli_import_parse_foreign_params: fn(language: String, raw: String) -> [{name
                     return Err(jet_cli_import_text_error("parameter `{name}` is not a safe Jet identifier"))
                 }
                 ty: jet_cli_import_trimmed_slice(part.bytes(), colon + 1, part.bytes().len())
-                output.push({name: name, ty: jet_cli_import_map_foreign_type(language, ty)})
+                output.push({name: name, ty: jet_cli_import_map_foreign_type(language, ty)!})
             }
             else -> {
                 if {
@@ -270,7 +270,7 @@ jet_cli_import_parse_foreign_params: fn(language: String, raw: String) -> [{name
                         if unsafe_parameter {
                             return Err(jet_cli_import_text_error("parameter `{name}` has no safe scalar mapping"))
                         }
-                        output.push({name: name, ty: jet_cli_import_map_foreign_type(language, tokens[tokens.len() - 2])})
+                        output.push({name: name, ty: jet_cli_import_map_foreign_type(language, tokens[tokens.len() - 2])!})
                     }
                 }
             }
@@ -295,7 +295,7 @@ jet_cli_import_parse_go_params: fn(raw: String) -> [{name: String, ty: String}] 
                 if tokens.len() != 2 || !jet_cli_import_identifier(tokens[0]) {
                     return Err(jet_cli_import_text_error("Go parameters must use one or more names followed by one scalar type"))
                 }
-                mapped: jet_cli_import_map_foreign_type("go", tokens[1])
+                mapped: jet_cli_import_map_foreign_type("go", tokens[1])!
                 pending.push(tokens[0].copy())
                 loop name in pending.move() {
                     if names.has_key(name) {
@@ -320,42 +320,42 @@ jet_cli_import_map_foreign_type: fn(language: String, raw: String) -> String Jet
     if ty.starts_with("java.lang.") {
         ty = jet_cli_import_byte_slice(ty.bytes(), 10, ty.bytes().len())
     }
-    if ty.starts_with("System.") -> ty = jet_cli_import_byte_slice(ty.bytes(), 7, ty.bytes().len())
+    if ty.starts_with("System.") { ty = jet_cli_import_byte_slice(ty.bytes(), 7, ty.bytes().len()) }
     if ty.contains("[") || ty.contains("*") || ty.contains("&") {
         return Err(jet_cli_import_text_error("foreign type `{raw}` is outside the scalar importer subset"))
     }
-    if language == "js" -> return Ok("__js__")
+    if language == "js" { return Ok("__js__") }
     if language == "java" {
-        if ty == "byte" || ty == "short" || ty == "int" || ty == "long" -> return Ok("Int")
-        if ty == "float" || ty == "double" -> return Ok("Float")
-        if ty == "boolean" -> return Ok("Bool")
-        if ty == "String" -> return Ok("String")
-        if ty == "void" -> return Ok("()")
+        if ty == "byte" || ty == "short" || ty == "int" || ty == "long" { return Ok("Int") }
+        if ty == "float" || ty == "double" { return Ok("Float") }
+        if ty == "boolean" { return Ok("Bool") }
+        if ty == "String" { return Ok("String") }
+        if ty == "void" { return Ok("()") }
         return Err(jet_cli_import_text_error("Java type `{raw}` has no proven Jet mapping"))
     }
     if language == "csharp" {
         if ty == "byte" || ty == "short" || ty == "int" || ty == "long" || ty == "Int32" || ty == "Int64" {
             return Ok("Int")
         }
-        if ty == "float" || ty == "double" || ty == "Single" || ty == "Double" -> return Ok("Float")
-        if ty == "bool" || ty == "Boolean" -> return Ok("Bool")
-        if ty == "string" || ty == "String" -> return Ok("String")
-        if ty == "void" -> return Ok("()")
+        if ty == "float" || ty == "double" || ty == "Single" || ty == "Double" { return Ok("Float") }
+        if ty == "bool" || ty == "Boolean" { return Ok("Bool") }
+        if ty == "string" || ty == "String" { return Ok("String") }
+        if ty == "void" { return Ok("()") }
         return Err(jet_cli_import_text_error("C# type `{raw}` has no proven Jet mapping"))
     }
     if language == "ts" {
-        if ty == "number" -> return Ok("Float")
-        if ty == "boolean" -> return Ok("Bool")
-        if ty == "string" -> return Ok("String")
-        if ty == "void" -> return Ok("()")
+        if ty == "number" { return Ok("Float") }
+        if ty == "boolean" { return Ok("Bool") }
+        if ty == "string" { return Ok("String") }
+        if ty == "void" { return Ok("()") }
         return Err(jet_cli_import_text_error("TypeScript type `{raw}` has no proven Jet mapping"))
     }
     if language == "go" {
         integers: [String]{"int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64"}
-        if integers.contains(ty) -> return Ok("Int")
-        if ty == "float32" || ty == "float64" -> return Ok("Float")
-        if ty == "bool" -> return Ok("Bool")
-        if ty == "string" -> return Ok("String")
+        if integers.contains(ty) { return Ok("Int") }
+        if ty == "float32" || ty == "float64" { return Ok("Float") }
+        if ty == "bool" { return Ok("Bool") }
+        if ty == "string" { return Ok("String") }
         return Err(jet_cli_import_text_error("Go type `{raw}` has no proven Jet mapping"))
     }
     Err(jet_cli_import_text_error("no scalar type mapping for {language}"))

@@ -1,0 +1,132 @@
+// A Result's payload is written in place through a write window (`if
+// place.in_place() == .Ok(payload)`), as an Option's `.Val(payload)` is: the
+// edit lands in the owner's storage and shows after the `if`. A window on an
+// Err leaves the value as it was and never runs the Ok arm: `next` and `note`
+// count the right-hand sides evaluated. Each place kind is covered: a local,
+// a write parameter, a list element and a record field; the value a local was
+// copied from keeps its own payload. An Err payload is written the same way.
+// An allocator view Result (`try_alloc`, whose Ok is a view of the
+// allocator's storage) takes the same window: an Ok edit lands in that
+// storage, so the arena closes the edited value, once.
+
+use core.mem
+
+Payload: struct {
+    f: Int,
+}
+
+Tracked: struct {
+    label: String,
+    n: Int,
+
+    impl Close {
+        close: fn(^^self) -[IO]> { print("drop {self.label} {self.n}") }
+    }
+}
+
+Wide: struct {
+    a: Int,
+    b: Int,
+    c: Int,
+}
+
+Holder: struct {
+    label: String,
+    got: Payload Err!,
+}
+
+next: fn(calls: ^Int, value: Int) -> Int {
+    calls += 1
+    value
+}
+
+note: fn(calls: ^Int, text: ^^String) -> String {
+    calls += 1
+    text
+}
+
+show: fn(r: Payload Err!) -> String {
+    if r == {
+        .Ok(p) -> "Ok({p.f})"
+        .Err(e) -> "Err({e.message})"
+    }
+}
+
+// Writes through the write parameter's own window.
+edit: fn(got: ^Payload Err!, calls: ^Int, value: Int) {
+    if got.in_place() == .Ok(p) { p.f = next(^calls, value) }
+}
+
+// View Results made inside an `#Context(allocator:)` block: an Arena's
+// `try_alloc` of a struct, `context.scratch`'s of an Int, and a Fixed too
+// small for its value, which answers Err.
+view_results: fn(calls: ^Int) {
+    arena: mem.Arena.new()
+    fixed: mem.Fixed.new(size: 8)
+    #Context(allocator: arena) {
+        ^viewed: (Tracked AllocError!){arena.try_alloc(Tracked{label: "view", n: 1})}
+        if viewed.in_place() == .Ok(p) { p.n = next(^calls, 5) }
+        if viewed.in_place() == .Err(e) { e.requested_bytes = next(^calls, 77) }
+        if viewed == .Ok(p) { print("view ok: {p.label} {p.n} calls {calls}") }
+        ^scratch: (Int AllocError!){context.scratch.try_alloc(40)}
+        if scratch.in_place() == .Ok(n) { n = next(^calls, 42) }
+        if scratch == .Ok(n) { print("scratch ok: {n} calls {calls}") }
+        ^refused: (Wide AllocError!){fixed.try_alloc(Wide{a: 1, b: 2, c: 3})}
+        if refused.in_place() == .Ok(w) { w.a = next(^calls, 99) }
+        if refused.in_place() == .Err(e) { e.requested_bytes = next(^calls, 1000) }
+        if refused == {
+            .Ok(w) -> print("view err: Ok {w.a} {w.b} {w.c}")
+            .Err(e) -> print("view err: Err {e.requested_bytes} calls {calls}")
+        }
+    }
+    print("close arena")
+    close(arena)
+    close(fixed)
+}
+
+run: fn() {
+    ^calls: 0
+
+    // A local; the value it was copied from keeps its own payload.
+    original: (Payload Err!){Ok(Payload{f: 1})}
+    ^local: (Payload Err!){original.copy()}
+    if local.in_place() == .Ok(p) { p.f = next(^calls, 2) }
+    print("local: {show(original)} / {show(local)} calls {calls}")
+
+    // An Err local is left as it was; the Ok arm's right-hand side never runs.
+    ^failed: (Payload Err!){Err(Err("no payload"))}
+    if failed.in_place() == .Ok(p) { p.f = next(^calls, 99) }
+    print("err local: {show(failed)} calls {calls}")
+
+    // A write parameter.
+    ^param: (Payload Err!){original.copy()}
+    edit(^param, ^calls, 3)
+    ^param_err: failed
+    edit(^param_err, ^calls, 98)
+    print("param: {show(original)} / {show(param)} / {show(param_err)} calls {calls}")
+
+    // List elements, directly and through a write parameter.
+    ^list: [Payload Err!]{Ok(Payload{f: 10}), Err(Err("bad")), Ok(Payload{f: 20})}
+    if list[0].in_place() == .Ok(p) { p.f = next(^calls, p.f + 1) }
+    if list[1].in_place() == .Ok(p) { p.f = next(^calls, 97) }
+    edit(^list[2], ^calls, 21)
+    edit(^list[1], ^calls, 96)
+    print("list: {show(list[0])} {show(list[1])} {show(list[2])} calls {calls}")
+
+    // Record fields, directly and through a write parameter.
+    ^holder: Holder{label: "ok", got: Ok(Payload{f: 5})}
+    ^bad: Holder{label: "err", got: Err(Err("held"))}
+    if holder.got.in_place() == .Ok(p) { p.f = next(^calls, 6) }
+    if bad.got.in_place() == .Ok(p) { p.f = next(^calls, 95) }
+    edit(^bad.got, ^calls, 94)
+    print("field: {holder.label} {show(holder.got)} {bad.label} {show(bad.got)} calls {calls}")
+
+    // An Err payload is written in place the same way; an Ok value skips it.
+    ^reworded: (Payload Err!){Err(Err("first"))}
+    if reworded.in_place() == .Err(e) { e.message = note(^calls, "second") }
+    if list[0].in_place() == .Err(e) { e.message = note(^calls, "never") }
+    print("err payload: {show(reworded)} {show(list[0])} calls {calls}")
+
+    view_results(^calls)
+    print("end: calls {calls}")
+}

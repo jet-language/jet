@@ -1,0 +1,91 @@
+// Each kind of ambient state has one owner. The process default is the
+// owner outside any world; inside `testing.world` the world owns its own
+// random stream, environment overlay, browser local and session storage and
+// auth session store, and the tasks it starts inherit them. Two independent
+// worlds never see each other's state, and neither clears nor uses the
+// process default: after both, the process stream, environment, storage and
+// users are exactly what the process left. The test's fault schedule is the
+// fault state's one owner: a world's draws, its task's included, never
+// consume it, and the world never clears it.
+use {
+    auth: core.auth
+    entropy: core.crypto.random
+    env: core.sys
+    local: core.browser.storage.local
+    random: core.math.random
+    session: core.browser.storage.session
+    testing: core.testing
+}
+
+peek: fn(name: String) -[Env]> String { env.get(name) ?? "missing" }
+
+registered: fn(user: String) -[DB, State]> Bool {
+    auth.register_user(user, "password-hash") !! return false
+    true
+}
+
+state: fn() -[Browser, DB, Env, State]> String {
+    theme: local.get_or("theme", "missing")
+    tab: session.get_or("tab", "missing")
+    user: if registered("probe@example.com") { "free" } else { "taken" }
+    "env={peek("JET_OWNER_KIND")} local={theme} session={tab} probe={user}"
+}
+
+inside_world: fn(label: String) -[Browser, DB, Env, IO, Rand, State]> {
+    print("{label} start: {state()}")
+    env.set("JET_OWNER_KIND", label)
+    local.set("theme", label)
+    session.set("tab", label)
+    random.seed(11)
+    draw: random.int(0, 1000000)
+    child: task state() !! return
+    seen: child.join() !! return
+    print("{label} child: {seen}")
+    print("{label} draw: {draw}")
+}
+
+run: fn() {
+    env.set("JET_OWNER_KIND", "process")
+    local.set("theme", "process")
+    session.set("tab", "process")
+    random.seed(7)
+    first: random.int(0, 1000000)
+    second: random.int(0, 1000000)
+    random.seed(7)
+    again: random.int(0, 1000000)
+    print("process start: {state()} first repeats: {first == again}")
+    testing.world(
+        fn(world) { inside_world("left") },
+    )
+    testing.world(
+        fn(world) { inside_world("right") },
+    )
+    next: random.int(0, 1000000)
+    print("process stream kept: {next == second}")
+    print("process end: {state()}")
+}
+
+world_draw: fn() -[Rand]> Int { random.int(0, 1000000) }
+
+// The schedule fails each entropy draw the clean run reaches, one rerun per
+// draw. The world and its task draw from the world's own stream, never a
+// checkpoint, so the draw after the world is Rand call 2; the rerun that
+// fails it stops here, which a world that cleared the schedule would hide.
+#Test(faults: [Rand]) the_world_leaves_the_fault_schedule_to_its_owner: fn() {
+    if entropy.bytes(8) == {
+        .Ok(_) -> print("before world: drawn")
+        .Err(_) -> print("before world: fault")
+    }
+    testing.world(
+        fn(world) {
+            random.seed(11)
+            child: task world_draw() !! return
+            drawn: child.join() !! return
+            print("world task draw: {drawn}")
+        },
+    )
+    if entropy.bytes(8) == {
+        .Ok(_) -> print("after world: drawn")
+        .Err(_) -> panic("after-world entropy fault reached its owner")
+    }
+}

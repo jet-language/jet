@@ -50,7 +50,7 @@ TestComparison: struct {
     universal_proof: Bool,
 }
 
-assert_equal: fn(comparison: TestComparison) -> Bool Never! {
+assert_equal: fn(comparison: TestComparison) -> Bool {
     // The typed provider also requires recorded samples; the source twin can
     // validate only the scalar proof fields exposed by the declaration.
     comparison.status == "matched" && !comparison.universal_proof && comparison.first_difference < 0
@@ -60,7 +60,7 @@ assert_equal: fn(comparison: TestComparison) -> Bool Never! {
 /// comparison passes up; two callbacks that cannot fail make it `Never`.
 compare: fn<E>(cases: [Dyn], reference: fn(Dyn) -> Dyn E!, candidate: fn(Dyn) -> Dyn E!, relation: String) -> TestComparison E! {
     ^normalized: relation
-    if normalized.len() == 0 -> normalized = "typed_equality"
+    if normalized.len() == 0 { normalized = "typed_equality" }
     if normalized == "ordered_effects" || normalized == "typed_failure" {
         return terminal_comparison(normalized, "relation requires recorded observations")
     }
@@ -74,22 +74,22 @@ compare: fn<E>(cases: [Dyn], reference: fn(Dyn) -> Dyn E!, candidate: fn(Dyn) ->
     ^first_difference: -1
     loop i in 0..<cases.len() {
         input: cases[i]
-        expected: reference(input)
-        actual: candidate(input)
+        expected: reference(input)!
+        actual: candidate(input)!
         inputs.push(input.copy())
         reference_values.push(expected.copy())
         candidate_values.push(actual.copy())
         case_ids.push("case-{i}")
-        if first_difference < 0 && !expected.equal_unordered(actual) -> first_difference = i
+        if first_difference < 0 && !expected.equal_unordered(actual) { first_difference = i }
     }
-    ^status: "matched"
+    ^outcome: "matched"
     ^reason: "comparison matched all cases"
     if first_difference >= 0 {
-        status = "mismatch"
+        outcome = "mismatch"
         reason = "reference and candidate differ at case-{first_difference}"
     }
     TestComparison{
-        status: status,
+        status: outcome,
         relation: normalized,
         source: "core.testing",
         tool: "jet",
@@ -105,10 +105,10 @@ compare: fn<E>(cases: [Dyn], reference: fn(Dyn) -> Dyn E!, candidate: fn(Dyn) ->
     }
 }
 
-terminal_comparison: fn(relation: String, reason: String) -> TestComparison {
+priv terminal_comparison: fn(relation: String, reason: String) -> TestComparison {
     TestComparison{
         status: "unavailable",
-        relation: relation,
+        relation: relation.copy(),
         source: "core.testing",
         tool: "jet",
         target: "embedded-prelude",
@@ -118,15 +118,15 @@ terminal_comparison: fn(relation: String, reason: String) -> TestComparison {
         reference: [Dyn]{},
         candidate: [Dyn]{},
         first_difference: -1,
-        reason: reason,
+        reason: reason.copy(),
         universal_proof: false,
     }
 }
 
 /// Compare or create a snapshot. Updating observes JET_UPDATE_SNAPSHOTS,
 /// so the environment read is part of the declared effect row. A mismatch
-/// records `snapshot differs` with the same bounded unified diff as `golden`.
-snap: fn(name: String, value: String) -[FS, Env]> Bool Never! {
+/// records `snapshot differs` with the same full unified diff as `golden`.
+snap: fn(name: String, value: String) -[FS, Env]> Bool {
     path: "__snapshots__/{snapshot_name(name)}.snap"
     update: (sys.get("JET_UPDATE_SNAPSHOTS") ?? "") == "1"
     if update || !files.is_file(path) {
@@ -160,7 +160,7 @@ snap: fn(name: String, value: String) -[FS, Env]> Bool Never! {
 /// Compare `value` with the golden file `name`. Under `-u`
 /// (JET_UPDATE_SNAPSHOTS=1, the same switch as `snap`) a missing or differing
 /// golden file is written, parent directories included, and the check passes.
-golden: fn(name: String, value: String) -[FS, Env]> Bool Never! {
+golden: fn(name: String, value: String) -[FS, Env]> Bool {
     read: world_rt.evidence_read(name)
     if read.ok && read.text == value {
         world_rt.clear_failure()
@@ -185,7 +185,7 @@ golden: fn(name: String, value: String) -[FS, Env]> Bool Never! {
         return true
     }
     if !read.ok {
-        reason: if read.missing -> "golden file is missing: {name}" else -> "golden file cannot be read: {name}"
+        reason: if read.missing { "golden file is missing: {name}" } else { "golden file cannot be read: {name}" }
         world_rt.record_failure(reason, "path: {name}")
         return false
     }
@@ -194,13 +194,13 @@ golden: fn(name: String, value: String) -[FS, Env]> Bool Never! {
     false
 }
 
-fixture: fn(name: String) -[FS]> String Never! {
+fixture: fn(name: String) -[FS]> String {
     read: world_rt.evidence_read(name)
     if read.ok {
         world_rt.clear_failure()
         return read.text
     }
-    reason: if read.missing -> "fixture is missing: {name}" else -> "fixture cannot be read: {name}"
+    reason: if read.missing { "fixture is missing: {name}" } else { "fixture cannot be read: {name}" }
     world_rt.record_failure(reason, "path: {name}")
     ""
 }
@@ -209,9 +209,9 @@ fixture: fn(name: String) -[FS]> String Never! {
 /// joins the test's output and the test reports skipped, as a first
 /// `.skip { }` member makes it. The test body goes on (return after it).
 /// Outside a running test nothing happens.
-skip: fn(reason: String) Never! { world_rt.skip("skipped: {reason}") }
+skip: fn(reason: String) { world_rt.skip("skipped: {reason}") }
 
-temp_dir: fn(prefix: String) -[FS]> String Never! {
+temp_dir: fn(prefix: String) -[FS]> String {
     facts: world_rt.temp_facts()
     safe: testing_ascii_name(prefix, false)
     thread: testing_ascii_name(facts.thread, true)
@@ -224,21 +224,21 @@ temp_dir: fn(prefix: String) -[FS]> String Never! {
         panic(testing_temp_error("remove_temp_dir", path, removed.cause))
     }
     created: world_rt.temp_create(location.path)
-    if !created.ok -> panic(testing_temp_error("create_temp_dir", path, created.cause))
-    path
+    if !created.ok { panic(testing_temp_error("create_temp_dir", path, created.cause)) }
+    path.copy()
 }
 
 /// Read each readable regular file in a directory, ordered by its full path.
 /// The parameter retains the historical spelling `glob`; it names a directory.
-corpus: fn(glob: String) -[FS]> [String] Never! {
-    entries: files.list_dir(glob) ?? return [String]{}
+corpus: fn(glob: String) -[FS]> [String] {
+    entries: files.list_dir(glob) !! return [String]{}
     ^paths: [String]{}
-    loop entry in entries -> paths.push(entry.path)
+    loop entry in entries { paths.push(entry.path) }
     paths.sort()
     ^values: [String]{}
     loop path in paths {
-        if !files.is_file(path) -> next
-        value: files.read(path) ?? next
+        if !files.is_file(path) { skip }
+        value: files.read(path) !! skip
         values.push(value)
     }
     values
@@ -255,37 +255,40 @@ CorpusEntry: struct {
 /// The regular files below `root`, at any depth, whose names end in `suffix`,
 /// ordered by id. Names starting with `.` are skipped, folders included; an
 /// absent or unreadable root or folder has no entries.
-corpus_entries: fn(root: String, suffix: String) -[FS]> [CorpusEntry] Never! {
+corpus_entries: fn(root: String, suffix: String) -[FS]> [CorpusEntry] {
     ^entries: [CorpusEntry]{}
-    testing_corpus_walk(root, "", suffix, entries)
+    testing_corpus_walk(root, "", suffix, ^entries)
     entries.sort_by(fn(left: CorpusEntry, right: CorpusEntry) { left.id <=> right.id })
     entries
 }
 
-testing_corpus_walk: fn(directory: String, prefix: String, suffix: String, entries: ^[CorpusEntry]) -[FS]> {
-    children: files.list_dir(directory) ?? return
+priv testing_corpus_walk: fn(directory: String, prefix: String, suffix: String, entries: ^[CorpusEntry]) -[FS]> {
+    children: files.list_dir(directory) !! return
     loop child in children {
-        if child.name.starts_with(".") -> next
-        relative: if prefix == "" -> child.name.copy() else -> "{prefix}/{child.name}"
+        if child.name.starts_with(".") { skip }
+        relative: if prefix == "" { child.name.copy() } else { "{prefix}/{child.name}" }
         if child.is_dir {
-            testing_corpus_walk(child.path, relative, suffix, entries)
-            next
+            testing_corpus_walk(child.path, relative, suffix, ^entries)
+            skip
         }
-        if !relative.ends_with(suffix) || !files.is_file(child.path) -> next
+        if !relative.ends_with(suffix) || !files.is_file(child.path) { skip }
         bytes: relative.bytes()
-        id: String.from_bytes(bytes[0..<(bytes.len() - suffix.count_bytes())]) ?? relative.copy()
+        id: String.from_bytes(bytes[0..<(bytes.len() - suffix.count_bytes())]) !! relative.copy()
         entries.push(CorpusEntry{id: id, path: child.path.copy()})
     }
 }
 
 /// The test-facing spelling of the deterministic Prelude `Clock` built by `Clock.new`.
-fake_clock: fn(unix_ms: Int) -> Clock Never! { Clock.new(unix_ms) }
+/// Use `core.effects.SteppingClock` / `core.effects.FixedClock` / `core.effects.WorldClock`
+/// to install a deterministic `#Effect` provider in `#Context(Clock: ...)`.
+fake_clock: fn(unix_ms: Int) -> Clock { Clock.new(unix_ms) }
 
 /// A caller-owned deterministic RNG seeded by the ordinary source constructor.
-fake_rng: fn(seed: Int) -> random.RNG Never! { random.rng(seed) }
+/// Pair with `core.effects.SeededRandom.new(seed)` in `#Context(Random: ...)`.
+fake_rng: fn(seed: Int) -> random.RNG { random.rng(seed) }
 
 /// Deterministic fake data uses the same source SplitMix64 stream as RNG.
-fake_data: fn(seed: Int) -> Fake Never! {
+fake_data: fn(seed: Int) -> Fake {
     Fake{state: U64{Int{I64{seed}} & 18446744073709551615}, locale_code: 0}
 }
 
@@ -295,7 +298,7 @@ Fake: struct {
 
     impl Display {
         display: fn(self) -> String {
-            language: if self.locale_code == 1 -> "de" else -> "en"
+            language: if self.locale_code == 1 { "de" } else { "en" }
             "Fake {{ locale: {language} }}"
         }
     }
@@ -304,39 +307,39 @@ Fake: struct {
         debug: fn(^^self) -> String { "Fake {{ state: {self.state}, locale: {self.locale_code} }}" }
     }
 
-    locale: fn(self, locale: String) -> Fake Never! {
-        code: if locale == "en" -> 0 else if locale == "de" -> 1 else -> panic("unsupported fake-data locale `{locale}`; supported locales: en, de")
+    locale: fn(self, locale: String) -> Fake {
+        code: if locale == "en" { 0 } else if locale == "de" { 1 } else { panic("unsupported fake-data locale `{locale}`; supported locales: en, de") }
         Fake{state: self.state ~ wrapping(U64{code} * U64{15111065706836454659}), locale_code: code}
     }
 
-    name: fn(^self) -> String Never! {
-        first: fake_first(self.state, self.locale_code)
-        last: fake_last(self.state, self.locale_code)
+    name: fn(^self) -> String {
+        first: fake_first(^self.state, self.locale_code)
+        last: fake_last(^self.state, self.locale_code)
         "{first} {last}"
     }
 
-    email: fn(^self) -> String Never! {
-        first: core.text.parse.lower(fake_first(self.state, self.locale_code))
-        last: core.text.parse.lower(fake_last(self.state, self.locale_code))
-        host: fake_host(self.state, self.locale_code)
+    email: fn(^self) -> String {
+        first: core.text.parse.lower(fake_first(^self.state, self.locale_code))
+        last: core.text.parse.lower(fake_last(^self.state, self.locale_code))
+        host: fake_host(^self.state, self.locale_code)
         "{first}.{last}@{host}"
     }
 
-    host: fn(^self) -> String Never! {
-        name: fake_host(self.state, self.locale_code)
+    host: fn(^self) -> String {
+        name: fake_host(^self.state, self.locale_code)
         "www.{name}"
     }
 
-    address: fn(^self) -> String Never! {
-        number: core.math.random.__seeded_int(self.state, 1, 999) ?? panic("fake address has a valid range")
-        street: fake_street(self.state, self.locale_code)
-        city: fake_city(self.state, self.locale_code)
+    address: fn(^self) -> String {
+        number: core.math.random.__seeded_int(^self.state, 1, 999) ?? panic("fake address has a valid range")
+        street: fake_street(^self.state, self.locale_code)
+        city: fake_city(^self.state, self.locale_code)
         "{number} {street}, {city}"
     }
 }
 
 // The words a `Fake` draws from for one locale.
-FakeLocale: struct {
+priv FakeLocale: struct {
     first: [String],
     last: [String],
     hosts: [String],
@@ -345,7 +348,7 @@ FakeLocale: struct {
 }
 
 // One row per locale: `locale_code` 1 is German, any other English.
-FAKE_LOCALES: [FakeLocale]{
+priv FAKE_LOCALES: [FakeLocale]{
     FakeLocale{
         first: [String]{"Alice", "Bob", "Clara", "Diego"},
         last: [String]{"Smith", "Jones", "Taylor", "Brown"},
@@ -362,35 +365,35 @@ FAKE_LOCALES: [FakeLocale]{
     },
 }
 
-fake_index: fn(state: ^U64, count: Int) -> Int Never! {
-    core.math.random.__seeded_int(state, 0, count - 1) ?? panic("fake tables are nonempty")
+priv fake_index: fn(state: ^U64, count: Int) -> Int {
+    core.math.random.__seeded_int(^state, 0, count - 1) ?? panic("fake tables are nonempty")
 }
 
-fake_row: fn(locale: Int) -> Int Never! { if locale == 1 -> 1 else -> 0 }
+priv fake_row: fn(locale: Int) -> Int { if locale == 1 { 1 } else { 0 } }
 
-fake_first: fn(state: ^U64, locale: Int) -> String Never! {
-    index: fake_index(state, 4)
-    FAKE_LOCALES[fake_row(locale)].first[index]
+priv fake_first: fn(state: ^U64, locale: Int) -> String {
+    index: fake_index(^state, 4)
+    FAKE_LOCALES[fake_row(locale)].first[index].copy()
 }
 
-fake_last: fn(state: ^U64, locale: Int) -> String Never! {
-    index: fake_index(state, 4)
-    FAKE_LOCALES[fake_row(locale)].last[index]
+priv fake_last: fn(state: ^U64, locale: Int) -> String {
+    index: fake_index(^state, 4)
+    FAKE_LOCALES[fake_row(locale)].last[index].copy()
 }
 
-fake_host: fn(state: ^U64, locale: Int) -> String Never! {
-    index: fake_index(state, 3)
-    FAKE_LOCALES[fake_row(locale)].hosts[index]
+priv fake_host: fn(state: ^U64, locale: Int) -> String {
+    index: fake_index(^state, 3)
+    FAKE_LOCALES[fake_row(locale)].hosts[index].copy()
 }
 
-fake_street: fn(state: ^U64, locale: Int) -> String Never! {
-    index: fake_index(state, 4)
-    FAKE_LOCALES[fake_row(locale)].streets[index]
+priv fake_street: fn(state: ^U64, locale: Int) -> String {
+    index: fake_index(^state, 4)
+    FAKE_LOCALES[fake_row(locale)].streets[index].copy()
 }
 
-fake_city: fn(state: ^U64, locale: Int) -> String Never! {
-    index: fake_index(state, 4)
-    FAKE_LOCALES[fake_row(locale)].cities[index]
+priv fake_city: fn(state: ^U64, locale: Int) -> String {
+    index: fake_index(^state, 4)
+    FAKE_LOCALES[fake_row(locale)].cities[index].copy()
 }
 
 #Test("Fake English draw order matches the shipped seed 42 corpus") {
@@ -423,7 +426,7 @@ fake_city: fn(state: ^U64, locale: Int) -> String Never! {
 }
 
 /// The Prelude `Test` carrying the current harness iteration and result.
-test_suite: fn() -> Test Never! { world_rt.suite_snapshot() }
+test_suite: fn() -> Test { world_rt.suite_snapshot() }
 
 /// A code suite's row sink. `t.suite("perf", perf_rows)` in
 /// `test: fn(t: Test)` hands one to `perf_rows` when a `jet test --profile` run
@@ -439,31 +442,31 @@ TestRows: struct {
 
     /// Whether this run reports the row `id`: it has no filter, or `id`
     /// contains it. A suite asks before it does a row's work.
-    selects: fn(self, id: String) -> Bool Never! { self.filter == "" || id.contains(self.filter) }
+    selects: fn(self, id: String) -> Bool { self.filter == "" || id.contains(self.filter) }
 
     /// Record the row `id` as passing.
-    pass: fn(self, id: String) -[FS.Write]> {
-        if self.selects(id) -> suite_row_write(self, id, "passed", "")
+    pass: fn(self, id: String) -[FS.Add]> {
+        if self.selects(id) { suite_row_write(self, id, "passed", "") }
     }
 
     /// Record the row `id` as failing, with what went wrong.
-    fail: fn(self, id: String, detail: String) -[FS.Write]> {
+    fail: fn(self, id: String, detail: String) -[FS.Add]> {
         suite_row_write(self, id, "failed", detail)
     }
 
     /// Record the row `id` as skipped, with why.
-    skip: fn(self, id: String, reason: String) -[FS.Write]> {
-        if self.selects(id) -> suite_row_write(self, id, "skipped", reason)
+    skip: fn(self, id: String, reason: String) -[FS.Add]> {
+        if self.selects(id) { suite_row_write(self, id, "skipped", reason) }
     }
 }
 
 // One row line: `id<TAB>state<TAB>detail`, each field kept to one column.
-suite_row_write: fn(rows: TestRows, id: String, state: String, detail: String) -[FS.Write]> {
+priv suite_row_write: fn(rows: TestRows, id: String, state: String, detail: String) -[FS.Add]> {
     line: "{suite_row_field(id)}\t{state}\t{suite_row_field(detail)}\n"
-    files.append_all(rows.path, line) ?? panic("the `{rows.suite}` suite can't record its row `{id}` in {rows.path}: {err}")
+    files.append_all(rows.path, line) !! panic("the `{rows.suite}` suite can't record its row `{id}` in {rows.path}: {err:Debug}")
 }
 
-suite_row_field: fn(text: String) -> String Never! {
+priv suite_row_field: fn(text: String) -> String {
     text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
 }
 
@@ -473,11 +476,11 @@ suite_row_field: fn(text: String) -> String Never! {
     assert(rows.selects("size hello"))
     assert(!rows.selects("slow"))
     assert(TestRows{suite: "sizes", path: "{root}/all"}.selects("slow"))
-    rows.pass("size hello")
-    rows.pass("size world")
-    rows.skip("slow", "needs a release build")
-    rows.fail("suite env", "JET unset")
-    assert_eq(files.read("{root}/rows") ?? panic("suite rows: {err}"), "size hello\tpassed\t\nsuite env\tfailed\tJET unset\n")
+    rows.pass("size hello")!
+    rows.pass("size world")!
+    rows.skip("slow", "needs a release build")!
+    rows.fail("suite env", "JET unset")!
+    assert_eq(files.read("{root}/rows") !! panic("suite rows: {err:Debug}"), "size hello\tpassed\t\nsuite env\tfailed\tJET unset\n")
 }
 
 /// The Prelude `Test` that test.jet's `test: fn(t: Test)` receives: `jet test`
@@ -522,7 +525,8 @@ suite_row_field: fn(text: String) -> String Never! {
 /// t.seed(7)
 /// t.corpus("corpus")
 /// // Browser tests.
-/// t.browser("chromium")
+/// t.browser()
+/// t.browser_engines(["chromium"])
 /// t.browser_retries(2)
 /// t.browser_reporter("json")
 /// t.browser_ui(false)
@@ -545,7 +549,7 @@ impl Test {
             return
         }
         path: sys.get("JET_TEST_SUITE_ROWS") ?? panic("the `{name}` suite runs without JET_TEST_SUITE_ROWS")
-        body(TestRows{suite: name, path: path, filter: sys.get("JET_TEST_SUITE_FILTER") ?? ""})
+        body(TestRows{suite: name.copy(), path: path, filter: sys.get("JET_TEST_SUITE_FILTER") ?? ""})
     }
 
     // The `jet test` settings (JetFoundation Registry/TestSettings.jet
@@ -592,6 +596,9 @@ impl Test {
 
     /// Prints the selected tests after filter and shard, and runs nothing.
     list: fn(self, on: Bool{true}) { test_setting(self, "list", "{on}") }
+
+    /// Passes a run whose filter selects no test instead of failing it.
+    allow_empty: fn(self, on: Bool{true}) { test_setting(self, "allow_empty", "{on}") }
 
     /// Runs only the tests and corpus rows the file at `path` names.
     cases: fn(self, path: String) { test_setting(self, "cases", path) }
@@ -646,8 +653,11 @@ impl Test {
     /// Records the named replay `name`.
     record: fn(self, name: String) { test_setting(self, "record", name) }
 
-    /// Selects the browser engines for tests.
-    browser: fn(self, engines: String) { test_setting(self, "browser", engines) }
+    /// Runs the browser tests (they run unless this is turned off).
+    browser: fn(self, on: Bool{true}) { test_setting(self, "browser", "{on}") }
+
+    /// Selects the browser engines the browser tests open.
+    browser_engines: fn(self, engines: [String]) { test_setting(self, "browser_engines", engines.join(",")) }
 
     /// Retries each browser attempt up to `count` times, at most five.
     browser_retries: fn(self, count: Int) { test_setting(self, "browser_retries", "{count}") }
@@ -671,9 +681,9 @@ priv test_setting: fn(suite: Test, name: String, value: String) {
     world_rt.suite_setting(suite, "JET_TEST_PLAN", "{name}\t{value}\n")
 }
 
-// `jet test --profile` lists a package's code suites by reading each
-// `t.suite("name", …)` name from test.jet's tokens, so a suite name the
-// build can't read is refused (E0635).
+/// `jet test --profile` lists a package's code suites by reading each
+/// `t.suite("name", …)` name from test.jet's tokens, so a suite name the
+/// build can't read is refused (E0635).
 priv SuiteNameWritten: struct {
     impl Marker {
         sites: [.Method],
@@ -725,9 +735,9 @@ EventID: struct {
 HistoryRNG: struct {
     __state: Shared<HistoryRNGState>,
 
-    next_u64: fn(self) -> Int Never! { history_rng_next(self) }
+    next_u64: fn(self) -> Int { history_rng_next(self) }
 
-    below: fn(self, bound: Int) -> Int Never! { history_rng_below(self, bound) }
+    below: fn(self, bound: Int) -> Int { history_rng_below(self, bound) }
 }
 
 priv HistoryRNGState: struct {
@@ -735,19 +745,19 @@ priv HistoryRNGState: struct {
 }
 
 // A generator seeded by the low 64 bits of a non-negative seed.
-priv history_rng_new: fn(seed: Int) -> HistoryRNG Never! {
+priv history_rng_new: fn(seed: Int) -> HistoryRNG {
     HistoryRNG{__state: Shared{HistoryRNGState{word: checked(U64{seed % 18446744073709551616}) ?? U64{0}}}}
 }
 
-priv history_rng_draw: fn(rng: HistoryRNG) -> U64 Never! {
+priv history_rng_draw: fn(rng: HistoryRNG) -> U64 {
     ^guard: rng.__state.guard_edit()
-    core.math.random.seeded_next(guard.value.word)
+    core.math.random.seeded_next(^guard.value.word)
 }
 
-priv history_rng_next: fn(rng: HistoryRNG) -> Int Never! { Int{history_rng_draw(rng)} }
+priv history_rng_next: fn(rng: HistoryRNG) -> Int { Int{history_rng_draw(rng)} }
 
-priv history_rng_below: fn(rng: HistoryRNG, bound: Int) -> Int Never! {
-    if bound <= 0 -> return 0
+priv history_rng_below: fn(rng: HistoryRNG, bound: Int) -> Int {
+    if bound <= 0 { return 0 }
     limit: checked(U64{bound}) ?? return history_rng_next(rng)
     Int{history_rng_draw(rng) % limit}
 }
@@ -838,7 +848,7 @@ HistoryDistribution: struct {
 // case draws only from the HistoryRNG, so every target that runs the
 // campaign runs them.
 HistoryStrategy: struct<Command> {
-    generate: fn(HistoryRNG, Int, Int) -[]> TypedHistoryCase<Command>?,
+    generate: fn(HistoryRNG, Int, Int) -[State.Replace]> TypedHistoryCase<Command>?,
     rebuild: fn(HistoryCase) -[]> TypedHistoryCase<Command>?,
     valid: fn(TypedHistoryCase<Command>) -[]> Bool,
     bounds: HistoryBounds,
@@ -856,58 +866,58 @@ histories: fn<T>(
     seed: Int,
     cases: Int,
     strategy: HistoryStrategy<T>?{None},
-    model: ^^fn([T]) -> Dyn,
-    actual: ^^fn([T]) -> Dyn,
-    observe: ^^fn(Dyn) -> Dyn,
+    model: ^^fn([T]) -> Dyn Err!,
+    actual: ^^fn([T]) -> Dyn Err!,
+    observe: ^^fn(Dyn) -> Dyn Err!,
     __command_type: String{""},
     __source: String{""},
     __tool: String{""},
     __target: String{""},
     __unsupported: String{""},
     __variants: [String],
-    __make: [fn(Int, [Int], [Bool], [String]) -[]> T Never!],
+    __make: [fn(Int, [Int], [Bool], [String]) -[]> T],
 ) -> TestComparison Err! {
-    if seed < 0 -> return Err(testing_history_err("history seed is invalid"))
-    if cases < 0 -> return Err(testing_history_err("history case bound is invalid"))
+    if seed < 0 { return Err(testing_history_err("history seed is invalid")) }
+    if cases < 0 { return Err(testing_history_err("history case bound is invalid")) }
     if __source == "" || __tool == "" || __target == "" {
         return Ok(testing_history_terminal(seed, "", "", "", "unavailable", "history provenance is unavailable"))
     }
     if strategy == .Val(explicit) {
-        return testing_history_campaign<T>(seed, cases, explicit, model, actual, observe, __command_type, __source, __tool, __target)
+        return testing_history_campaign<T>(seed, cases, explicit, model, actual, observe, __command_type, __source, __tool, __target)!
     }
     if __unsupported != "" || __make.len() != 1 || __variants.len() == 0 {
-        reason: if __unsupported != "" -> __unsupported else -> "core.testing.histories command type `{__command_type}` has no checked enum schema"
+        reason: if __unsupported != "" { __unsupported.copy() } else { "core.testing.histories command type `{__command_type}` has no checked enum schema" }
         return Ok(testing_history_terminal(seed, __source, __tool, __target, "unsupported", reason))
     }
-    derived: testing_history_derived<T>(__command_type.copy(), __variants, __make[0])
-    testing_history_campaign<T>(seed, cases, derived, model, actual, observe, __command_type, __source, __tool, __target)
+    derived: testing_history_derived<T>(__command_type.copy(), __variants, __make[0].copy())
+    testing_history_campaign<T>(seed, cases, derived, model, actual, observe, __command_type, __source, __tool, __target)!
 }
 
-testing_history_err: fn(message: String) -> Err Never! {
-    Err{message: message, code: None, cause: None}
+priv testing_history_err: fn(message: String) -> Err {
+    Err{message: message.copy(), code: None, cause: None}
 }
 
-testing_history_terminal: fn(seed: Int, source: String, tool: String, target: String, status: String, reason: String) -> TestComparison Never! {
+priv testing_history_terminal: fn(seed: Int, source: String, tool: String, target: String, outcome: String, reason: String) -> TestComparison {
     TestComparison{
-        status: status,
+        status: outcome.copy(),
         relation: "typed_equality",
-        source: source,
-        tool: tool,
-        target: target,
+        source: source.copy(),
+        tool: tool.copy(),
+        target: target.copy(),
         seed: Val(seed),
         case_ids: [String]{},
         inputs: [Dyn]{},
         reference: [Dyn]{},
         candidate: [Dyn]{},
         first_difference: -1,
-        reason: reason,
+        reason: reason.copy(),
         universal_proof: false,
     }
 }
 
 // The observation of one case: the raw JSON of the four observed values
 // and the status of their typed-equality comparison.
-TestingHistorySample: struct {
+priv TestingHistorySample: struct {
     case_id: String,
     input_id: String,
     seed: Int,
@@ -917,7 +927,7 @@ TestingHistorySample: struct {
     candidate_replay: String,
 }
 
-TestingHistoryObservation: struct {
+priv TestingHistoryObservation: struct {
     status: String,
     reason: String,
     sample: TestingHistorySample?,
@@ -926,8 +936,8 @@ TestingHistoryObservation: struct {
     candidate: Dyn,
 }
 
-testing_history_config_error: fn(cases: Int, bounds: HistoryBounds, distributions: [HistoryDistribution], command_type: String) -> String Never! {
-    if cases < 1 || cases > 100000 -> return "cases must be between 1 and the history limit"
+priv testing_history_config_error: fn(cases: Int, bounds: HistoryBounds, distributions: [HistoryDistribution], command_type: String) -> String {
+    if cases < 1 || cases > 100000 { return "cases must be between 1 and the history limit" }
     if bounds.max_steps < 1 || bounds.max_steps > 4096 {
         return "max_steps must be between 1 and the history limit"
     }
@@ -937,12 +947,12 @@ testing_history_config_error: fn(cases: Int, bounds: HistoryBounds, distribution
     if bounds.max_shrink_attempts < 1 || bounds.max_shrink_attempts > 1000000 {
         return "max_shrink_attempts must be between 1 and the history limit"
     }
-    if bounds.max_discarded_cases < 0 -> return "max_discarded_cases must not be negative"
-    if bounds.max_discarded_cases > 100000 -> return "max_discarded_cases exceeds the history limit"
+    if bounds.max_discarded_cases < 0 { return "max_discarded_cases must not be negative" }
+    if bounds.max_discarded_cases > 100000 { return "max_discarded_cases exceeds the history limit" }
     if command_type == "" || command_type.len() > 4096 {
         return "command type must be non-empty and bounded"
     }
-    if distributions.len() > 256 -> return "distribution count exceeds the history limit"
+    if distributions.len() > 256 { return "distribution count exceeds the history limit" }
     loop index in 0..<distributions.len() {
         operation: distributions[index].operation
         if operation == "" || operation.len() > 4096 || distributions[index].weight <= 0 {
@@ -952,13 +962,13 @@ testing_history_config_error: fn(cases: Int, bounds: HistoryBounds, distribution
     ""
 }
 
-testing_history_campaign: fn<T>(
+priv testing_history_campaign: fn<T>(
     seed: Int,
     cases: Int,
     strategy: HistoryStrategy<T>,
-    model: fn([T]) -> Dyn,
-    actual: fn([T]) -> Dyn,
-    observe: fn(Dyn) -> Dyn,
+    model: fn([T]) -> Dyn Err!,
+    actual: fn([T]) -> Dyn Err!,
+    observe: fn(Dyn) -> Dyn Err!,
     command_type: String,
     source: String,
     tool: String,
@@ -966,7 +976,7 @@ testing_history_campaign: fn<T>(
 ) -> TestComparison Err! {
     bounds: strategy.bounds
     config: testing_history_config_error(cases, bounds, strategy.distributions, command_type)
-    if config != "" -> return Err(testing_history_err("invalid history config: {config}"))
+    if config != "" { return Err(testing_history_err("invalid history config: {config}")) }
     generate: strategy.generate
     rng: history_rng_new(seed)
     ^discarded: 0
@@ -988,15 +998,15 @@ testing_history_campaign: fn<T>(
             if discarded > bounds.max_discarded_cases {
                 return Err(testing_history_err("invalid history config: discarded cases exceeded the configured bound"))
             }
-            next
+            skip
         }
         explored += 1
-        observation: testing_history_observe<T>(case, strategy, model, actual, observe)
+        observation: testing_history_observe<T>(case, strategy, model, actual, observe)!
         if observation.status == "contaminated" {
             return Err(testing_history_err("invalid history oracle: {observation.reason}"))
         }
         if observation.status == "mismatch" {
-            shrunk: testing_history_shrink<T>(case, observation, bounds, strategy, model, actual, observe)
+            shrunk: testing_history_shrink<T>(case, observation, bounds, strategy, model, actual, observe)!
             return Err(testing_history_failure(shrunk, discarded, cases, bounds, strategy.distributions, command_type, source, tool, target))
         }
         if observation.status != "matched" {
@@ -1004,35 +1014,35 @@ testing_history_campaign: fn<T>(
             if discarded > bounds.max_discarded_cases {
                 return Err(testing_history_err("invalid history config: discarded cases exceeded the configured bound"))
             }
-            next
+            skip
         }
-        if observation.sample == .Val(sample) -> samples.push(sample.copy())
+        if observation.sample == .Val(sample) { samples.push(sample.copy()) }
         inputs.push(observation.input.copy())
         reference_values.push(observation.reference.copy())
         candidate_values.push(observation.candidate.copy())
     }
-    ^status: "matched"
+    ^outcome: "matched"
     ^reason: "{samples.len()} observed case(s) matched under typed_equality"
     if samples.len() == 0 {
-        status = "empty"
-        reason = if discarded > 0 -> "all comparison cases were discarded" else -> "comparison corpus is empty"
+        outcome = "empty"
+        reason = if discarded > 0 { "all comparison cases were discarded" } else { "comparison corpus is empty" }
     } else if discarded > 0 {
-        status = "invalid_oracle"
+        outcome = "invalid_oracle"
         reason = "comparison discarded cases and cannot claim equality"
     }
     if explored == 0 {
-        status = "unavailable"
+        outcome = "unavailable"
         reason = "no history case produced an observation"
     }
     ^case_ids: [String]{}
-    loop sample in samples -> case_ids.push(sample.case_id.copy())
+    loop sample in samples { case_ids.push(sample.case_id.copy()) }
     Ok(
         TestComparison{
-            status: status,
+            status: outcome,
             relation: "typed_equality",
-            source: source,
-            tool: tool,
-            target: target,
+            source: source.copy(),
+            tool: tool.copy(),
+            target: target.copy(),
             seed: Val(seed),
             case_ids: case_ids,
             inputs: inputs,
@@ -1047,61 +1057,61 @@ testing_history_campaign: fn<T>(
 
 // A case the campaign may observe: structurally valid, inside the bounds,
 // rebuildable, and accepted by the strategy's `valid`.
-testing_history_admits: fn<T>(case: HistoryCase, bounds: HistoryBounds, strategy: HistoryStrategy<T>) -> Bool {
-    if testing_history_case_error(case) != "" -> return false
-    if !testing_history_within_bounds(case, bounds) -> return false
+priv testing_history_admits: fn<T>(case: HistoryCase, bounds: HistoryBounds, strategy: HistoryStrategy<T>) -> Bool {
+    if testing_history_case_error(case) != "" { return false }
+    if !testing_history_within_bounds(case, bounds) { return false }
     rebuild: strategy.rebuild
     valid: strategy.valid
     typed: rebuild(case.copy()) ?? return false
     valid(typed)
 }
 
-testing_history_within_bounds: fn(case: HistoryCase, bounds: HistoryBounds) -> Bool Never! {
-    if case.operations.len() > bounds.max_steps -> return false
+priv testing_history_within_bounds: fn(case: HistoryCase, bounds: HistoryBounds) -> Bool {
+    if case.operations.len() > bounds.max_steps { return false }
     ^created: [Int:Bool]{}
     loop operation in case.operations {
-        loop handle in operation.creates -> created[handle.value] = true
+        loop handle in operation.creates { created[handle.value] = true }
     }
     created.len() <= bounds.max_resources
 }
 
 // Observe one case: the model and the candidate each run, are observed, and
 // run again so that an observation changing on replay is contamination.
-testing_history_observe: fn<T>(case: HistoryCase, strategy: HistoryStrategy<T>, model: fn([T]) -> Dyn, actual: fn([T]) -> Dyn, observe: fn(Dyn) -> Dyn) -> TestingHistoryObservation {
+priv testing_history_observe: fn<T>(case: HistoryCase, strategy: HistoryStrategy<T>, model: fn([T]) -> Dyn Err!, actual: fn([T]) -> Dyn Err!, observe: fn(Dyn) -> Dyn Err!) -> TestingHistoryObservation Err! {
     rebuild: strategy.rebuild
-    input: json.parse(testing_history_case_json(case)) ?? Dyn.Null
+    input: json.parse(testing_history_case_json(case)) !! Dyn.Null
     typed: rebuild(case.copy()) ?? return TestingHistoryObservation{status: "unavailable", reason: "history strategy could not rebuild a typed operation", sample: None, input: input, reference: Dyn.Null, candidate: Dyn.Null}
-    reference_value: model(typed.commands.copy())
-    candidate_value: actual(typed.commands.copy())
-    reference_observed: observe(reference_value.copy())
-    candidate_observed: observe(candidate_value.copy())
-    reference_replay: observe(model(typed.commands.copy()))
-    candidate_replay: observe(actual(typed.commands.copy()))
+    reference_value: model(typed.commands.copy())!
+    candidate_value: actual(typed.commands.copy())!
+    reference_observed: observe(reference_value.copy())!
+    candidate_observed: observe(candidate_value.copy())!
+    reference_replay: observe(model(typed.commands.copy())!)!
+    candidate_replay: observe(actual(typed.commands.copy())!)!
     sample: TestingHistorySample{
         case_id: case.case_id.copy(),
         input_id: crypto.sha256(testing_history_case_json(case)).hex(),
         seed: case.seed,
-        reference: json.dumps(reference_observed) ?? "null",
-        candidate: json.dumps(candidate_observed) ?? "null",
-        reference_replay: json.dumps(reference_replay) ?? "null",
-        candidate_replay: json.dumps(candidate_replay) ?? "null",
+        reference: json.dumps(reference_observed) !! "null",
+        candidate: json.dumps(candidate_observed) !! "null",
+        reference_replay: json.dumps(reference_replay) !! "null",
+        candidate_replay: json.dumps(candidate_replay) !! "null",
     }
-    ^status: "matched"
+    ^outcome: "matched"
     ^reason: "1 observed case(s) matched under typed_equality"
     if sample.reference != sample.reference_replay {
-        status = "contaminated"
+        outcome = "contaminated"
         reason = "reference observation changed on replay for case `{case.case_id}`"
     } else if sample.candidate != sample.candidate_replay {
-        status = "contaminated"
+        outcome = "contaminated"
         reason = "candidate observation changed on replay for case `{case.case_id}`"
     } else if !reference_observed.equal_unordered(candidate_observed) {
-        status = "mismatch"
+        outcome = "mismatch"
         reason = "first differing observation is case `{case.case_id}`"
     }
-    TestingHistoryObservation{status: status, reason: reason, sample: Val(sample), input: input, reference: reference_value, candidate: candidate_value}
+    TestingHistoryObservation{status: outcome, reason: reason, sample: Val(sample), input: input, reference: reference_value, candidate: candidate_value}
 }
 
-TestingHistoryShrunk: struct {
+priv TestingHistoryShrunk: struct {
     case: HistoryCase,
     observation: TestingHistoryObservation,
 }
@@ -1109,26 +1119,26 @@ TestingHistoryShrunk: struct {
 // Shrink a failing case: first drop one operation (with everything that
 // depends on it), then shrink one argument; a candidate is kept while it
 // still mismatches. `max_shrink_attempts` bounds the candidates tried.
-testing_history_shrink: fn<T>(
+priv testing_history_shrink: fn<T>(
     original: HistoryCase,
     first: TestingHistoryObservation,
     bounds: HistoryBounds,
     strategy: HistoryStrategy<T>,
-    model: fn([T]) -> Dyn,
-    actual: fn([T]) -> Dyn,
-    observe: fn(Dyn) -> Dyn,
-) -> TestingHistoryShrunk {
+    model: fn([T]) -> Dyn Err!,
+    actual: fn([T]) -> Dyn Err!,
+    observe: fn(Dyn) -> Dyn Err!,
+) -> TestingHistoryShrunk Err! {
     ^current: original.copy()
     ^current_observation: first.copy()
     ^attempts: 0
     loop {
         ^changed: false
         loop index in 0..<current.operations.len() {
-            if attempts >= bounds.max_shrink_attempts -> break
-            candidate: testing_history_without(current, index) ?? next
+            if attempts >= bounds.max_shrink_attempts { break }
+            candidate: testing_history_without(current, index) ?? skip
             attempts += 1
-            if !testing_history_admits<T>(candidate, bounds, strategy) -> next
-            observation: testing_history_observe<T>(candidate, strategy, model, actual, observe)
+            if !testing_history_admits<T>(candidate, bounds, strategy) { skip }
+            observation: testing_history_observe<T>(candidate, strategy, model, actual, observe)!
             if observation.status == "mismatch" {
                 current = candidate.copy()
                 current_observation = observation.copy()
@@ -1136,12 +1146,12 @@ testing_history_shrink: fn<T>(
                 break
             }
         }
-        if changed -> next
+        if changed { skip }
         ^exhausted: false
         loop operation_index in 0..<current.operations.len() {
-            if changed || exhausted -> break
+            if changed || exhausted { break }
             loop argument_index in 0..<current.operations[operation_index].arguments.len() {
-                if changed || exhausted -> break
+                if changed || exhausted { break }
                 loop value in testing_history_value_shrinks(current.operations[operation_index].arguments[argument_index]) {
                     if attempts >= bounds.max_shrink_attempts {
                         exhausted = true
@@ -1149,8 +1159,8 @@ testing_history_shrink: fn<T>(
                     }
                     candidate: testing_history_with_argument(current, operation_index, argument_index, value)
                     attempts += 1
-                    if !testing_history_admits<T>(candidate, bounds, strategy) -> next
-                    observation: testing_history_observe<T>(candidate, strategy, model, actual, observe)
+                    if !testing_history_admits<T>(candidate, bounds, strategy) { skip }
+                    observation: testing_history_observe<T>(candidate, strategy, model, actual, observe)!
                     if observation.status == "mismatch" {
                         current = candidate.copy()
                         current_observation = observation.copy()
@@ -1160,28 +1170,28 @@ testing_history_shrink: fn<T>(
                 }
             }
         }
-        if !changed -> break
+        if !changed { break }
     }
     TestingHistoryShrunk{case: current, observation: current_observation}
 }
 
-testing_history_value_shrinks: fn(value: HistoryValue) -> [HistoryValue] Never! {
+priv testing_history_value_shrinks: fn(value: HistoryValue) -> [HistoryValue] {
     ^values: [HistoryValue]{}
     if value == {
         .Integer(number) -> {
             values.push(HistoryValue.Integer(0))
-            half: if number < 0 -> 0 - ((0 - number) /% 2) else -> number /% 2
-            if number != 0 && half != 0 -> values.push(HistoryValue.Integer(half))
+            half: if number < 0 { 0 - ((0 - number) /% 2) } else { number /% 2 }
+            if number != 0 && half != 0 { values.push(HistoryValue.Integer(half)) }
         }
         .Boolean(flag) -> {
-            if flag -> values.push(HistoryValue.Boolean(false))
+            if flag { values.push(HistoryValue.Boolean(false)) }
         }
         .Text(text) -> {
             if text != "" {
                 values.push(HistoryValue.Text(""))
                 characters: text.chars()
                 ^half: ""
-                loop index in 0..<(characters.len() /% 2) -> half = "{half}{characters[index]}"
+                loop index in 0..<(characters.len() /% 2) { half = "{half}{characters[index]}" }
                 values.push(HistoryValue.Text(half))
             }
         }
@@ -1190,14 +1200,14 @@ testing_history_value_shrinks: fn(value: HistoryValue) -> [HistoryValue] Never! 
     values
 }
 
-testing_history_with_argument: fn(case: HistoryCase, operation_index: Int, argument_index: Int, value: HistoryValue) -> HistoryCase Never! {
+priv testing_history_with_argument: fn(case: HistoryCase, operation_index: Int, argument_index: Int, value: HistoryValue) -> HistoryCase {
     ^operations: [HistoryOperation]{}
     loop index in 0..<case.operations.len() {
         ^operation: case.operations[index].copy()
         if index == operation_index {
             ^arguments: [HistoryValue]{}
             loop position in 0..<operation.arguments.len() {
-                arguments.push(if position == argument_index -> value.copy() else -> operation.arguments[position].copy())
+                arguments.push(if position == argument_index { value.copy() } else { operation.arguments[position].copy() })
             }
             operation.arguments = arguments
         }
@@ -1209,9 +1219,9 @@ testing_history_with_argument: fn(case: HistoryCase, operation_index: Int, argum
 // Remove operation `index` and, transitively, every operation that depends on
 // a removed one or touches a handle a removed one created; the survivors are
 // renumbered and their dependencies and schedule entries remapped.
-testing_history_without: fn(case: HistoryCase, index: Int) -> HistoryCase? Never! {
+priv testing_history_without: fn(case: HistoryCase, index: Int) -> HistoryCase? {
     count: case.operations.len()
-    if count <= 1 || index < 0 || index >= count -> return None
+    if count <= 1 || index < 0 || index >= count { return None }
     ^removed: [Int:Bool]{}
     removed[index] = true
     ^changed: true
@@ -1219,33 +1229,33 @@ testing_history_without: fn(case: HistoryCase, index: Int) -> HistoryCase? Never
         changed = false
         ^handles: [Int:Bool]{}
         loop position in 0..<count {
-            if removed.get(position) == None -> next
-            loop handle in case.operations[position].creates -> handles[handle.value] = true
+            if removed.get(position) == None { skip }
+            loop handle in case.operations[position].creates { handles[handle.value] = true }
         }
         loop position in 0..<count {
-            if removed.get(position) != None -> next
+            if removed.get(position) != None { skip }
             if testing_history_cascades(case.operations[position], removed, handles) {
                 removed[position] = true
                 changed = true
             }
         }
     }
-    if removed.len() >= count -> return None
+    if removed.len() >= count { return None }
     ^remap: [Int:Int]{}
     ^kept: 0
     loop position in 0..<count {
-        if removed.get(position) != None -> next
+        if removed.get(position) != None { skip }
         remap[case.operations[position].index] = kept
         kept += 1
     }
     ^operations: [HistoryOperation]{}
     loop position in 0..<count {
-        if removed.get(position) != None -> next
+        if removed.get(position) != None { skip }
         ^operation: case.operations[position].copy()
         ^depends: [Int]{}
         loop dependency in operation.depends_on {
             found: remap.get(dependency)
-            if found == .Val(mapped) -> depends.push(mapped)
+            if found == .Val(mapped) { depends.push(mapped) }
         }
         operation.index = remap.get(operation.index) ?? 0
         operation.depends_on = depends
@@ -1253,7 +1263,7 @@ testing_history_without: fn(case: HistoryCase, index: Int) -> HistoryCase? Never
     }
     ^schedule: [HistoryScheduleChoice]{}
     loop choice in case.schedule {
-        mapped: remap.get(choice.operation) ?? next
+        mapped: remap.get(choice.operation) ?? skip
         ^entry: choice.copy()
         entry.operation = mapped
         schedule.push(entry)
@@ -1261,27 +1271,27 @@ testing_history_without: fn(case: HistoryCase, index: Int) -> HistoryCase? Never
     Val(HistoryCase{case_id: case.case_id.copy(), seed: case.seed, operations: operations, schedule: schedule})
 }
 
-testing_history_cascades: fn(operation: HistoryOperation, removed: [Int:Bool], handles: [Int:Bool]) -> Bool Never! {
+priv testing_history_cascades: fn(operation: HistoryOperation, removed: [Int:Bool], handles: [Int:Bool]) -> Bool {
     loop dependency in operation.depends_on {
-        if removed.get(dependency) != None -> return true
+        if removed.get(dependency) != None { return true }
     }
     loop handle in operation.creates {
-        if handles.get(handle.value) != None -> return true
+        if handles.get(handle.value) != None { return true }
     }
     loop handle in operation.consumes {
-        if handles.get(handle.value) != None -> return true
+        if handles.get(handle.value) != None { return true }
     }
     loop argument in operation.arguments {
-        if argument == .Handle(handle) && handles.get(handle.value) != None -> return true
+        if argument == .Handle(handle) && handles.get(handle.value) != None { return true }
     }
     loop precondition in operation.preconditions {
-        handle: testing_history_precondition_handle(precondition) ?? next
-        if handles.get(handle) != None -> return true
+        handle: testing_history_precondition_handle(precondition) ?? skip
+        if handles.get(handle) != None { return true }
     }
     false
 }
 
-testing_history_precondition_handle: fn(precondition: HistoryPrecondition) -> Int? Never! {
+priv testing_history_precondition_handle: fn(precondition: HistoryPrecondition) -> Int? {
     if precondition == {
         .HandleLive(handle) -> Val(handle.value)
         .HandleState(handle, _) -> Val(handle.value)
@@ -1294,12 +1304,12 @@ testing_history_precondition_handle: fn(precondition: HistoryPrecondition) -> In
 // operations, satisfied preconditions, handles created once and consumed
 // while live, and schedule choices that match their operation. Returns "" for
 // a valid case.
-testing_history_case_error: fn(case: HistoryCase) -> String Never! {
+priv testing_history_case_error: fn(case: HistoryCase) -> String {
     if case.case_id == "" || case.case_id.len() > 4096 {
         return "case identity must be non-empty and bounded"
     }
-    if case.operations.len() == 0 -> return "case must contain at least one operation"
-    if case.operations.len() > 4096 -> return "operation count exceeds the history bound"
+    if case.operations.len() == 0 { return "case must contain at least one operation" }
+    if case.operations.len() > 4096 { return "operation count exceeds the history bound" }
     ^live: [Int:Bool]{}
     ^known: [Int:Bool]{}
     ^completed: [Int:Bool]{}
@@ -1317,7 +1327,7 @@ testing_history_case_error: fn(case: HistoryCase) -> String Never! {
         }
         loop argument in operation.arguments {
             failure: testing_history_argument_error(position, argument, live)
-            if failure != "" -> return failure
+            if failure != "" { return failure }
         }
         ^dependencies: [Int:Bool]{}
         loop dependency in operation.depends_on {
@@ -1328,7 +1338,7 @@ testing_history_case_error: fn(case: HistoryCase) -> String Never! {
         }
         loop precondition in operation.preconditions {
             failure: testing_history_precondition_error(position, precondition, live, completed, events)
-            if failure != "" -> return failure
+            if failure != "" { return failure }
         }
         ^creates: [Int:Bool]{}
         loop handle in operation.creates {
@@ -1360,10 +1370,10 @@ testing_history_case_error: fn(case: HistoryCase) -> String Never! {
             known[handle.value] = true
             live[handle.value] = true
         }
-        if operation.task == .Val(task_id) -> completed[task_id.value] = true
-        if operation.event == .Val(event) -> events[event.value] = true
+        if operation.task == .Val(task_id) { completed[task_id.value] = true }
+        if operation.event == .Val(event) { events[event.value] = true }
     }
-    if known.len() > 4096 -> return "resource count exceeds the history bound"
+    if known.len() > 4096 { return "resource count exceeds the history bound" }
     loop choice in case.schedule {
         if choice.operation < 0 || choice.operation >= case.operations.len() {
             return "schedule references missing operation {choice.operation}"
@@ -1382,10 +1392,10 @@ testing_history_case_error: fn(case: HistoryCase) -> String Never! {
     ""
 }
 
-testing_history_argument_error: fn(position: Int, argument: HistoryValue, live: [Int:Bool]) -> String Never! {
+priv testing_history_argument_error: fn(position: Int, argument: HistoryValue, live: [Int:Bool]) -> String {
     if argument == {
         .Text(text) -> {
-            if text.len() > 4096 -> return "operation {position} has an oversized argument"
+            if text.len() > 4096 { return "operation {position} has an oversized argument" }
         }
         .Redacted(label) -> {
             if label == "" || label.len() > 4096 {
@@ -1402,7 +1412,7 @@ testing_history_argument_error: fn(position: Int, argument: HistoryValue, live: 
     ""
 }
 
-testing_history_precondition_error: fn(position: Int, precondition: HistoryPrecondition, live: [Int:Bool], completed: [Int:Bool], events: [Int:Bool]) -> String Never! {
+priv testing_history_precondition_error: fn(position: Int, precondition: HistoryPrecondition, live: [Int:Bool], completed: [Int:Bool], events: [Int:Bool]) -> String {
     if precondition == {
         .HandleLive(handle) -> {
             if live.get(handle.value) == None {
@@ -1431,21 +1441,21 @@ testing_history_precondition_error: fn(position: Int, precondition: HistoryPreco
     ""
 }
 
-testing_history_quote: fn(text: String) -> String Never! {
-    json.dumps(Dyn.Text(text.copy())) ?? "\"\""
+priv testing_history_quote: fn(text: String) -> String {
+    json.dumps(Dyn.Text(text.copy())) !! "\"\""
 }
 
-testing_history_value_json: fn(value: HistoryValue) -> String Never! {
+priv testing_history_value_json: fn(value: HistoryValue) -> String {
     if value == {
         .Integer(number) -> "{number}"
-        .Boolean(flag) -> if flag -> "true" else -> "false"
+        .Boolean(flag) -> if flag { "true" } else { "false" }
         .Text(text) -> testing_history_quote(text)
         .Handle(handle) -> "{handle.value}"
         .Redacted(label) -> "{{\"redacted\":{testing_history_quote(label)}}}"
     }
 }
 
-testing_history_precondition_json: fn(precondition: HistoryPrecondition) -> String Never! {
+priv testing_history_precondition_json: fn(precondition: HistoryPrecondition) -> String {
     if precondition == {
         .HandleLive(handle) -> "{{\"kind\":\"handle_live\",\"handle\":{handle.value}}}"
         .HandleState(handle, state) -> "{{\"handle\":{handle.value},\"kind\":\"handle_state\",\"state\":{testing_history_quote(state)}}}"
@@ -1454,62 +1464,62 @@ testing_history_precondition_json: fn(precondition: HistoryPrecondition) -> Stri
     }
 }
 
-testing_history_operation_json: fn(operation: HistoryOperation) -> String Never! {
+priv testing_history_operation_json: fn(operation: HistoryOperation) -> String {
     ^arguments: [String]{}
-    loop value in operation.arguments -> arguments.push(testing_history_value_json(value))
+    loop value in operation.arguments { arguments.push(testing_history_value_json(value)) }
     ^creates: [String]{}
-    loop handle in operation.creates -> creates.push("{handle.value}")
+    loop handle in operation.creates { creates.push("{handle.value}") }
     ^consumes: [String]{}
-    loop handle in operation.consumes -> consumes.push("{handle.value}")
+    loop handle in operation.consumes { consumes.push("{handle.value}") }
     ^preconditions: [String]{}
     loop precondition in operation.preconditions {
         preconditions.push(testing_history_precondition_json(precondition))
     }
     ^dependencies: [String]{}
-    loop dependency in operation.depends_on -> dependencies.push("{dependency}")
-    event_json: if operation.event == .Val(event_id) -> "{event_id.value}" else -> "null"
-    task_json: if operation.task == .Val(task_id) -> "{task_id.value}" else -> "null"
+    loop dependency in operation.depends_on { dependencies.push("{dependency}") }
+    event_json: if operation.event == .Val(event_id) { "{event_id.value}" } else { "null" }
+    task_json: if operation.task == .Val(task_id) { "{task_id.value}" } else { "null" }
     "{{\"arguments\":[{arguments.join(",")}],\"consumes\":[{consumes.join(",")}],\"creates\":[{creates.join(",")}],\"dependsOn\":[{dependencies.join(",")}],\"event\":{event_json},\"index\":{operation.index},\"name\":{testing_history_quote(operation.name)},\"preconditions\":[{preconditions.join(",")}],\"task\":{task_json}}}"
 }
 
-testing_history_schedule_json: fn(choice: HistoryScheduleChoice) -> String Never! {
-    event_json: if choice.event == .Val(event_id) -> "{event_id.value}" else -> "null"
-    task_json: if choice.task == .Val(task_id) -> "{task_id.value}" else -> "null"
+priv testing_history_schedule_json: fn(choice: HistoryScheduleChoice) -> String {
+    event_json: if choice.event == .Val(event_id) { "{event_id.value}" } else { "null" }
+    task_json: if choice.task == .Val(task_id) { "{task_id.value}" } else { "null" }
     "{{\"choice\":{testing_history_quote(choice.choice)},\"event\":{event_json},\"operation\":{choice.operation},\"task\":{task_json}}}"
 }
 
-testing_history_operations_json: fn(case: HistoryCase) -> String Never! {
+priv testing_history_operations_json: fn(case: HistoryCase) -> String {
     ^rows: [String]{}
-    loop operation in case.operations -> rows.push(testing_history_operation_json(operation))
+    loop operation in case.operations { rows.push(testing_history_operation_json(operation)) }
     rows.join(",")
 }
 
-testing_history_schedules_json: fn(case: HistoryCase) -> String Never! {
+priv testing_history_schedules_json: fn(case: HistoryCase) -> String {
     ^rows: [String]{}
-    loop choice in case.schedule -> rows.push(testing_history_schedule_json(choice))
+    loop choice in case.schedule { rows.push(testing_history_schedule_json(choice)) }
     rows.join(",")
 }
 
 // The canonical case JSON: the callback input and, hashed, the input identity.
-testing_history_case_json: fn(case: HistoryCase) -> String Never! {
+priv testing_history_case_json: fn(case: HistoryCase) -> String {
     "{{\"caseId\":{testing_history_quote(case.case_id)},\"operations\":[{testing_history_operations_json(case)}],\"schedule\":[{testing_history_schedules_json(case)}],\"seed\":{case.seed}}}"
 }
 
-testing_history_identity_json: fn(sample: TestingHistorySample, source: String, tool: String, target: String) -> String Never! {
+priv testing_history_identity_json: fn(sample: TestingHistorySample, source: String, tool: String, target: String) -> String {
     "{{\"caseId\":{testing_history_quote(sample.case_id)},\"inputId\":{testing_history_quote(sample.input_id)},\"seed\":{sample.seed},\"source\":{testing_history_quote(source)},\"target\":{testing_history_quote(target)},\"tool\":{testing_history_quote(tool)}}}"
 }
 
-testing_history_observation_json: fn(raw: String) -> String Never! {
+priv testing_history_observation_json: fn(raw: String) -> String {
     "{{\"cleanup\":[],\"mutation\":null,\"orderedEffects\":[],\"raw\":{testing_history_quote(raw)},\"typedFailure\":null}}"
 }
 
-testing_history_sample_json: fn(sample: TestingHistorySample, source: String, tool: String, target: String) -> String Never! {
+priv testing_history_sample_json: fn(sample: TestingHistorySample, source: String, tool: String, target: String) -> String {
     "{{\"candidate\":{testing_history_observation_json(sample.candidate)},\"candidateReplay\":{testing_history_observation_json(sample.candidate_replay)},\"identity\":{testing_history_identity_json(sample, source, tool, target)},\"reference\":{testing_history_observation_json(sample.reference)},\"referenceReplay\":{testing_history_observation_json(sample.reference_replay)}}}"
 }
 
 // Operations after the first that carry neither a dependency nor a
 // precondition: legal, but reported so a case count cannot hide them.
-testing_history_vacuous: fn(case: HistoryCase) -> Int Never! {
+priv testing_history_vacuous: fn(case: HistoryCase) -> Int {
     ^count: 0
     loop position in 1..<case.operations.len() {
         if case.operations[position].preconditions.len() == 0 && case.operations[position].depends_on.len() == 0 {
@@ -1522,7 +1532,7 @@ testing_history_vacuous: fn(case: HistoryCase) -> Int Never! {
 // The failure of a campaign: a one-line summary naming the reduced case and
 // its operations, caused by an Err that carries the replayable artifact JSON.
 // The artifact id is the SHA-256 of the artifact payload.
-testing_history_failure: fn(shrunk: TestingHistoryShrunk, discarded: Int, cases: Int, bounds: HistoryBounds, distributions: [HistoryDistribution], command_type: String, source: String, tool: String, target: String) -> Err Never! {
+priv testing_history_failure: fn(shrunk: TestingHistoryShrunk, discarded: Int, cases: Int, bounds: HistoryBounds, distributions: [HistoryDistribution], command_type: String, source: String, tool: String, target: String) -> Err {
     case: shrunk.case
     sample: shrunk.observation.sample ?? return testing_history_err("history mismatch in case `{case.case_id}`")
     samples: testing_history_sample_json(sample, source, tool, target)
@@ -1536,15 +1546,15 @@ testing_history_failure: fn(shrunk: TestingHistoryShrunk, discarded: Int, cases:
     body: "\"bounds\":{{\"maxDiscardedCases\":{bounds.max_discarded_cases},\"maxResources\":{bounds.max_resources},\"maxSteps\":{bounds.max_steps},\"maxShrinkAttempts\":{bounds.max_shrink_attempts}}},\"case\":{testing_history_quote(case.case_id)},\"cases\":{cases},\"commandType\":{testing_history_quote(command_type)},\"comparison\":{comparison},\"discardedCases\":{discarded},\"distributions\":[{rows.join(",")}],\"identity\":{identity},\"operations\":[{testing_history_operations_json(case)}],\"oracle\":{oracle},\"schedule\":[{testing_history_schedules_json(case)}],\"schema\":\"jet.testing.history\",\"seed\":{case.seed},\"vacuousPreconditions\":{testing_history_vacuous(case)},\"version\":1}}"
     artifact_id: crypto.sha256("{{{body}").hex()
     ^names: [String]{}
-    loop operation in case.operations -> names.push(operation.name.copy())
+    loop operation in case.operations { names.push(operation.name.copy()) }
     artifact: Err{message: "history-artifact {{\"artifactId\":{testing_history_quote(artifact_id)},{body}", code: None, cause: None}
     Err{message: "history mismatch in case `{case.case_id}`: {names.join(" -> ")}", code: None, cause: Val(artifact)}
 }
 
 // The `artifactId` of a campaign failure: the 64 hex digits that open its
 // cause, `history-artifact {"artifactId":"<id>",...`.
-testing_history_artifact_id: fn(failure: Err) -> String Never! {
-    if failure.cause == .Val(cause) -> return cause.message.slice(32, 96)
+priv testing_history_artifact_id: fn(failure: Err) -> String {
+    if failure.cause == .Val(cause) { return cause.message.slice(32, 96) }
     ""
 }
 
@@ -1568,14 +1578,14 @@ testing_history_artifact_id: fn(failure: Err) -> String Never! {
 // followed by one `:i`, `:b` or `:s` per payload field; `make` builds the
 // command from the row position and the payload values grouped by kind.
 // Every variant has weight 1.
-testing_history_derived: fn<T>(command_type: ^^String, variants: [String], make: ^^fn(Int, [Int], [Bool], [String]) -[]> T Never!) -> HistoryStrategy<T> {
+priv testing_history_derived: fn<T>(command_type: ^^String, variants: [String], make: ^^fn(Int, [Int], [Bool], [String]) -[]> T) -> HistoryStrategy<T> {
     ^names: [String]{}
     ^kinds: [[String]]{}
     ^distributions: [HistoryDistribution]{}
     loop row in variants {
         parts: row.split(":").to_list()
         ^fields: [String]{}
-        loop position in 1..<parts.len() -> fields.push(parts[position].copy())
+        loop position in 1..<parts.len() { fields.push(parts[position].copy()) }
         names.push(parts[0].copy())
         kinds.push(fields)
         distributions.push(HistoryDistribution{operation: parts[0].copy(), weight: 1})
@@ -1603,17 +1613,17 @@ testing_history_derived: fn<T>(command_type: ^^String, variants: [String], make:
 // a uniformly chosen variant whose payload draws Int as -8 + below(17), Bool
 // as below(2) != 0 and String as "history-{below(17)}". Every operation after
 // the first depends on its predecessor.
-testing_history_derived_generate: fn<T>(rng: HistoryRNG, case_index: Int, max_steps: Int, command_type: String, names: [String], kinds: [[String]], make: fn(Int, [Int], [Bool], [String]) -[]> T Never!) -> TypedHistoryCase<T>? {
-    if max_steps <= 0 || names.len() == 0 -> return None
+priv testing_history_derived_generate: fn<T>(rng: HistoryRNG, case_index: Int, max_steps: Int, command_type: String, names: [String], kinds: [[String]], make: fn(Int, [Int], [Bool], [String]) -[]> T) -> TypedHistoryCase<T>? {
+    if max_steps <= 0 || names.len() == 0 { return None }
     case_seed: history_rng_next(rng)
     local: history_rng_new(case_seed)
-    step_count: 1 + history_rng_below(local, if max_steps < 8 -> max_steps else -> 8)
+    step_count: 1 + history_rng_below(local, if max_steps < 8 { max_steps } else { 8 })
     ^operations: [HistoryOperation]{}
     loop index in 0..<step_count {
         choice: history_rng_below(local, names.len())
         ^arguments: [HistoryValue]{}
         loop kind in kinds[choice] {
-            if kind == "i" -> arguments.push(HistoryValue.Integer(history_rng_below(local, 17) - 8)) else if kind == "b" {
+            if kind == "i" { arguments.push(HistoryValue.Integer(history_rng_below(local, 17) - 8)) } else if kind == "b" {
                 arguments.push(HistoryValue.Boolean(history_rng_below(local, 2) != 0))
             } else { arguments.push(HistoryValue.Text("history-{history_rng_below(local, 17)}")) }
         }
@@ -1642,7 +1652,7 @@ testing_history_derived_generate: fn<T>(rng: HistoryRNG, case_index: Int, max_st
     testing_history_derived_rebuild<T>(case, names, kinds, make)
 }
 
-testing_history_derived_rebuild: fn<T>(case: HistoryCase, names: [String], kinds: [[String]], make: fn(Int, [Int], [Bool], [String]) -[]> T Never!) -> TypedHistoryCase<T>? {
+priv testing_history_derived_rebuild: fn<T>(case: HistoryCase, names: [String], kinds: [[String]], make: fn(Int, [Int], [Bool], [String]) -[]> T) -> TypedHistoryCase<T>? {
     ^commands: [T]{}
     loop operation in case.operations {
         ^choice: -1
@@ -1662,13 +1672,13 @@ testing_history_derived_rebuild: fn<T>(case: HistoryCase, names: [String], kinds
             kind: kinds[choice][position]
             if operation.arguments[position] == {
                 .Integer(number) -> {
-                    if kind == "i" -> ints.push(number) else -> return None
+                    if kind == "i" { ints.push(number) } else { return None }
                 }
                 .Boolean(flag) -> {
-                    if kind == "b" -> bools.push(flag) else -> return None
+                    if kind == "b" { bools.push(flag) } else { return None }
                 }
                 .Text(text) -> {
-                    if kind == "s" -> texts.push(text.copy()) else -> return None
+                    if kind == "s" { texts.push(text.copy()) } else { return None }
                 }
                 .Handle(_) | .Redacted(_) -> return None
             }
@@ -1701,9 +1711,9 @@ DeterministicWorld: struct {
 
 /// Runs `body` once in a fresh deterministic world; returns when the world's
 /// tasks are idle.
-world: fn(body: fn(DeterministicWorld)) Never! { world_rt.world(body) }
+world: fn(body: fn(DeterministicWorld)) { world_rt.world(body) }
 
-status: fn(comparison: TestComparison) -> String Never! { comparison.status }
+status: fn(comparison: TestComparison) -> String { comparison.status.copy() }
 
 #Test("corpus reports an absent directory as an empty collection") {
     assert_eq(corpus("__jet_absent_corpus__/missing").len(), 0)
@@ -1712,31 +1722,31 @@ status: fn(comparison: TestComparison) -> String Never! { comparison.status }
 #Test("corpus entries walk every depth in id order and skip hidden names") {
     root: temp_dir("corpus-entries")
     loop folder in ["b", "a/deep", ".hidden"] {
-        files.create_dir_all("{root}/{folder}") ?? panic("corpus folder: {err}")
+        files.create_dir_all("{root}/{folder}") !! panic("corpus folder: {err:Debug}")
     }
     loop file in
         ["b/two.jet", "a/deep/one.jet", "a/zero.jet", "top.jet", "a/notes.txt", ".skip.jet", ".hidden/three.jet"] {
-        files.write("{root}/{file}", file) ?? panic("corpus file: {err}")
+        files.write("{root}/{file}", file) !! panic("corpus file: {err:Debug}")
     }
     entries: corpus_entries(root, ".jet")
     ^ids: [String]{}
-    loop entry in entries -> ids.push(entry.id.copy())
+    loop entry in entries { ids.push(entry.id.copy()) }
     assert_eq(ids, ["a/deep/one", "a/zero", "b/two", "top"])
-    assert_eq(files.read(entries[0].path) ?? "", "a/deep/one.jet")
+    assert_eq(files.read(entries[0].path) !! panic("core.testing.testing test: {err:Debug}"), "a/deep/one.jet")
     assert_eq(corpus_entries("{root}/absent", ".jet").len(), 0)
 }
 
 #Test("fixture reads a file's text back, and temp_dir empties the directory it names again") {
     root: temp_dir("fixture-evidence")
     path: "{root}/evidence.txt"
-    files.write(path, "evidence text") ?? panic("fixture file: {err}")
+    files.write(path, "evidence text") !! panic("fixture file: {err:Debug}")
     assert_eq(fixture(path), "evidence text")
     assert_eq(temp_dir("fixture-evidence"), root)
     assert(files.is_dir(root))
     assert(!files.exists(path))
 }
 
-snapshot_name: fn(name: String) -> String Never! {
+priv snapshot_name: fn(name: String) -> String {
     ^out: [U8]{}
     loop byte in name.bytes() {
         c: Int{byte}
@@ -1747,8 +1757,8 @@ snapshot_name: fn(name: String) -> String Never! {
             out.push(U8{95})
         }
     }
-    if out.len() == 0 -> return "case"
-    String.from_bytes(out) ?? panic("snapshot names contain only ASCII")
+    if out.len() == 0 { return "case" }
+    String.from_bytes(out) !! panic("snapshot names contain only ASCII")
 }
 
 #Test("Snapshot names replace each non-ASCII scalar exactly once") {
@@ -1759,168 +1769,130 @@ snapshot_name: fn(name: String) -> String Never! {
 
 // The byte at `index` of `text`; an index outside its bytes stops the run.
 // UTF-8 boundary choices are made here, not in a host-side diff algorithm.
-testing_byte: fn(text: String, index: Int) -> Int Never! { Int{rt.string_byte(text, U64{index})} }
+priv testing_byte: fn(text: String, index: Int) -> Int { Int{rt.string_byte(text, index)} }
 
-testing_boundary: fn(text: String, end: Int) -> Int Never! {
-    ^position: end
-    length: text.count_bytes()
-    loop position > 0 && position < length {
-        byte: testing_byte(text, position)
-        if byte < 128 || byte >= 192 -> break
-        position -= 1
-    }
-    position
-}
-
-testing_window: fn(text: String, start: Int, end: Int) -> String Never! {
+priv testing_window: fn(text: String, start: Int, end: Int) -> String {
     world_rt.text_window(text, U64{start}, U64{end})
 }
 
-testing_owned_text: fn(bytes: ^^[U8]) -> String Never! {
+priv testing_owned_text: fn(bytes: ^^[U8]) -> String {
     #Unsafe("all appended bytes came from complete UTF-8 strings or ASCII") {
         return rt.bytes_into_text(bytes)
     }
 }
 
-TestingDiffLines: struct {
-    lines: [String],
-    truncated: Bool,
-}
-
-testing_diff_lines: fn(text: String) -> TestingDiffLines Never! {
+// Every line of `text`, each with its own newline. No line or byte cap: a
+// failing comparison always shows the whole of both sides.
+priv testing_diff_lines: fn(text: String) -> [String] {
     length: text.count_bytes()
-    end: testing_boundary(text, if length > 65536 -> 65536 else -> length)
     ^lines: [String]{}
     ^start: 0
-    ^cursor: 0
-    loop cursor < end && lines.len() < 256 {
-        byte: testing_byte(text, cursor)
-        cursor += 1
-        if byte == 10 {
-            lines.push(testing_window(text, start, cursor))
-            start = cursor
+    loop cursor in 0..<length {
+        if testing_byte(text, cursor) == 10 {
+            lines.push(testing_window(text, start, cursor + 1))
+            start = cursor + 1
         }
     }
-    if start < cursor && lines.len() < 256 -> lines.push(testing_window(text, start, cursor))
-    TestingDiffLines{lines: lines.move(), truncated: end < length || cursor < end}
+    if start < length { lines.push(testing_window(text, start, length)) }
+    lines
 }
 
-TestingDiffOutput: struct {
-    bytes: [U8],
-    truncated: Bool,
+// The largest LCS table the changed middle of a diff uses. A larger middle
+// prints as every removed line, then every added line: still the whole of
+// both sides, never truncated.
+priv TESTING_DIFF_LCS_CELLS: 4194304
+
+// One diff body row: its marker, the line, and the line's newline.
+priv testing_diff_row: fn(marker: String, line: String) -> String {
+    if line.ends_with("\n") { return "{marker}{line}" }
+    "{marker}{line}\n"
 }
 
-testing_append_bytes: fn(output: ^[U8], text: String, end: Int) Never! {
-    loop index in 0..<end -> output.push(U8{testing_byte(text, index)})
-}
-
-testing_diff_push: fn(output: ^TestingDiffOutput, text: String) Never! {
-    if output.truncated {
-        return
-    }
-    length: text.count_bytes()
-    available: 32768 - output.bytes.len()
-    if length <= available {
-        testing_append_bytes(output.bytes, text, length)
-        return
-    }
-    marker: "\n... diff output truncated ...\n"
-    marker_length: marker.count_bytes()
-    if available >= marker_length {
-        end: testing_boundary(text, available - marker_length)
-        testing_append_bytes(output.bytes, text, end)
-        testing_append_bytes(output.bytes, marker, marker_length)
-    } else if available > 0 { testing_append_bytes(output.bytes, marker, available) }
-    output.truncated = true
-}
-
-testing_diff_line: fn(output: ^TestingDiffOutput, marker: String, line: String) Never! {
-    if output.truncated {
-        return
-    }
-    line_length: line.count_bytes()
-    newline: !line.ends_with("\n")
-    length: 1 + line_length + if newline -> 1 else -> 0
-    available: 32768 - output.bytes.len()
-    if length <= available {
-        testing_append_bytes(output.bytes, marker, 1)
-        testing_append_bytes(output.bytes, line, line_length)
-        if newline -> testing_append_bytes(output.bytes, "\n", 1)
-        return
-    }
-    truncated_marker: "\n... diff output truncated ...\n"
-    marker_length: truncated_marker.count_bytes()
-    if available >= marker_length {
-        budget: available - marker_length
-        if budget > 0 {
-            testing_append_bytes(output.bytes, marker, 1)
-            end: testing_boundary(line, budget - 1)
-            testing_append_bytes(output.bytes, line, end)
-        }
-        testing_append_bytes(output.bytes, truncated_marker, marker_length)
-    } else if available > 0 { testing_append_bytes(output.bytes, truncated_marker, available) }
-    output.truncated = true
-}
-
-testing_unified_diff: fn(path: String, expected: String, actual: String) -> String Never! {
+// A unified diff of every line of `expected` against every line of `actual`.
+// The common leading and trailing lines are context; the changed middle is
+// aligned by its longest common subsequence, a removal before an insertion
+// on ties. `max_body_lines` (0: none) is the caller's explicit row cap.
+unified_diff: fn(expected_header: String, actual_header: String, expected: String, actual: String, max_body_lines: Int{0}) -> String {
     before: testing_diff_lines(expected)
     after: testing_diff_lines(actual)
-    rows: before.lines.len() + 1
-    cols: after.lines.len() + 1
+    ^prefix: 0
+    loop prefix < before.len() && prefix < after.len() && before[prefix] == after[prefix] {
+        prefix += 1
+    }
+    ^suffix: 0
+    loop suffix < before.len() - prefix && suffix < after.len() - prefix && before[before.len() - 1 - suffix] == after[after.len() - 1 - suffix] {
+        suffix += 1
+    }
+    before_end: before.len() - suffix
+    after_end: after.len() - suffix
+    rows: before_end - prefix + 1
+    cols: after_end - prefix + 1
+    aligned: rows * cols <= TESTING_DIFF_LCS_CELLS
     ^lcs: [Int]{}
-    loop _ in 0..<(rows * cols) -> lcs.push(0)
-    ^row: before.lines.len() - 1
-    loop row >= 0 {
-        ^col: after.lines.len() - 1
-        loop col >= 0 {
-            index: row * cols + col
-            if before.lines[row] == after.lines[col] {
-                lcs[index] = 1 + lcs[(row + 1) * cols + col + 1]
-            } else {
-                down: lcs[(row + 1) * cols + col]
-                right: lcs[row * cols + col + 1]
-                lcs[index] = if down > right -> down else -> right
+    if aligned {
+        loop _ in 0..<(rows * cols) { lcs.push(0) }
+        ^row: rows - 2
+        loop row >= 0 {
+            ^col: cols - 2
+            loop col >= 0 {
+                index: row * cols + col
+                if before[prefix + row] == after[prefix + col] {
+                    lcs[index] = 1 + lcs[(row + 1) * cols + col + 1]
+                } else {
+                    down: lcs[(row + 1) * cols + col]
+                    right: lcs[row * cols + col + 1]
+                    lcs[index] = if down > right { down } else { right }
+                }
+                col -= 1
             }
-            col -= 1
-        }
-        row -= 1
-    }
-    ^output: TestingDiffOutput{bytes: [U8]{}, truncated: false}
-    testing_diff_push(output, "--- expected {path}\n+++ actual {path}\n")
-    if before.truncated -> testing_diff_push(output, "# expected input truncated\n")
-    if after.truncated -> testing_diff_push(output, "# actual input truncated\n")
-    testing_diff_push(output, "@@ -1,{before.lines.len()} +1,{after.lines.len()} @@\n")
-    row = 0
-    ^col: 0
-    loop row < before.lines.len() || col < after.lines.len() {
-        if row < before.lines.len() && col < after.lines.len() && before.lines[row] == after.lines[col] {
-            testing_diff_line(output, " ", before.lines[row])
-            row += 1
-            col += 1
-        } else if col < after.lines.len() && (row == before.lines.len() || lcs[row * cols + col + 1] > lcs[(row + 1) * cols + col]) {
-            testing_diff_line(output, "+", after.lines[col])
-            col += 1
-        } else if row < before.lines.len() {
-            testing_diff_line(output, "-", before.lines[row])
-            row += 1
+            row -= 1
         }
     }
-    testing_owned_text(output.bytes.move())
+    ^body: [String]{}
+    loop index in 0..<prefix { body.push(testing_diff_row(" ", before[index])) }
+    ^row: prefix
+    ^col: prefix
+    loop row < before_end || col < after_end {
+        if {
+            row < before_end && col < after_end && before[row] == after[col] -> {
+                body.push(testing_diff_row(" ", before[row]))
+                row += 1
+                col += 1
+            }
+            col < after_end && (row == before_end || (aligned && lcs[(row - prefix) * cols + col - prefix + 1] > lcs[(row - prefix + 1) * cols + col - prefix])) -> {
+                body.push(testing_diff_row("+", after[col]))
+                col += 1
+            }
+            else -> {
+                body.push(testing_diff_row("-", before[row]))
+                row += 1
+            }
+        }
+    }
+    loop index in before_end..<before.len() { body.push(testing_diff_row(" ", before[index])) }
+    ^parts: [String]{"--- {expected_header}\n+++ {actual_header}\n@@ -1,{before.len()} +1,{after.len()} @@\n"}
+    shown: if max_body_lines > 0 && max_body_lines < body.len() { max_body_lines } else { body.len() }
+    loop index in 0..<shown { parts.push(body[index].copy()) }
+    parts.join("")
 }
 
-testing_ascii_name: fn(text: String, thread: Bool) -> String Never! {
+priv testing_unified_diff: fn(path: String, expected: String, actual: String) -> String {
+    unified_diff("expected {path}", "actual {path}", expected, actual)
+}
+
+priv testing_ascii_name: fn(text: String, thread: Bool) -> String {
     ^bytes: [U8]{}
     loop index in 0..<text.count_bytes() {
         byte: testing_byte(text, index)
         alnum: (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57)
-        if alnum || (!thread && (byte == 95 || byte == 45)) -> bytes.push(U8{byte}) else if !thread && (byte < 128 || byte >= 192) {
+        if alnum || (!thread && (byte == 95 || byte == 45)) { bytes.push(U8{byte}) } else if !thread && (byte < 128 || byte >= 192) {
             bytes.push(U8{95})
         }
     }
     testing_owned_text(bytes)
 }
 
-testing_temp_error: fn(operation: String, path: String, cause: String) -> String Never! {
+priv testing_temp_error: fn(operation: String, path: String, cause: String) -> String {
     "test evidence {operation} failed for {path}: {cause}"
 }
 
@@ -1933,6 +1905,18 @@ testing_temp_error: fn(operation: String, path: String, cause: String) -> String
         testing_unified_diff("empty", "", ""),
         "--- expected empty\n+++ actual empty\n@@ -1,0 +1,0 @@\n",
     )
+    capped: unified_diff("expected/snapshot", "actual", "x\n".repeat(100), "y\n".repeat(100), max_body_lines: 37)
+    assert(capped.starts_with("--- expected/snapshot\n+++ actual\n"))
+    assert(capped.split("\n").len() <= 41)
+}
+
+#Test("golden diff shows every line of long inputs, never a truncation marker") {
+    expected: "{"same\n".repeat(300)}old {"x".repeat(70000)}\n{"tail\n".repeat(300)}"
+    actual: "{"same\n".repeat(300)}new {"y".repeat(70000)}\n{"tail\n".repeat(300)}"
+    diff: testing_unified_diff("long", expected, actual)
+    assert(!diff.contains("truncated"))
+    assert(diff.contains("-old {"x".repeat(70000)}\n+new {"y".repeat(70000)}\n"))
+    assert_eq(diff.split("\n").len(), 3 + 601 + 1 + 1)
 }
 
 #Test("temporary names sanitize each Unicode scalar, not each UTF-8 byte") {

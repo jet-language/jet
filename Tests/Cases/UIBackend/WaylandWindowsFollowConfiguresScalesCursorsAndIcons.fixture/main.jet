@@ -157,42 +157,42 @@ fake_put: fn(out: ^[U8], value: Int) {
 
 fake_words: fn(values: [Int]) -> [U8] {
     ^out: [U8]{}
-    loop value in values -> fake_put(out, value)
+    loop value in values { fake_put(^out, value) }
     out
 }
 
 fake_text: fn(text: String) -> [U8] {
     ^out: [U8]{}
     bytes: text.bytes()
-    fake_put(out, bytes.len() + 1)
-    loop b in bytes -> out.push(b)
+    fake_put(^out, bytes.len() + 1)
+    loop b in bytes { out.push(b) }
     out.push(U8{0})
-    loop out.len() %% 4 != 0 -> out.push(U8{0})
+    loop out.len() %% 4 != 0 { out.push(U8{0}) }
     out
 }
 
 fake_u32: fn(bytes: [U8], at: Int) -> Int {
-    if at + 4 > bytes.len() -> return 0
+    if at + 4 > bytes.len() { return 0 }
     Int{bytes[at]} + (Int{bytes[at + 1]} << 8) + (Int{bytes[at + 2]} << 16) + (Int{bytes[at + 3]} << 24)
 }
 
 fake_string: fn(bytes: [U8], at: Int) -> String {
     length: fake_u32(bytes, at)
-    if length <= 1 || at + 4 + length > bytes.len() -> return ""
-    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) ?? ""
+    if length <= 1 || at + 4 + length > bytes.len() { return "" }
+    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) !! ""
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
-    fake_put(f.out, object)
-    fake_put(f.out, ((args.len() + 8) << 16) + opcode)
-    loop b in args -> f.out.push(b)
+    fake_put(^f.out, object)
+    fake_put(^f.out, ((args.len() + 8) << 16) + opcode)
+    loop b in args { f.out.push(b) }
 }
 
 fake_flush: fn(f: ^Fake) -[Net, Time]> {
     if f.out.len() == 0 {
         return
     }
-    net.unix_send(f.stream, f.out, [sys.Fd]{}) ?? {
+    net.unix_send(^f.stream, f.out, [sys.Fd]{}) !! {
         f.failures.push("send failed: {err}")
         return
     }
@@ -200,13 +200,13 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
 }
 
 fake_fail: fn(f: ^Fake, message: String) {
-    if f.failures.len() < 8 -> f.failures.push("step {f.step}: {message}")
+    if f.failures.len() < 8 { f.failures.push("step {f.step}: {message}") }
 }
 
 // Pixels for `logical` units at `scale120`: rounded half away from zero.
 fake_pixels: fn(logical: Int, scale120: Int) -> Int {
     p: (logical * scale120 + 60) /% 120
-    if p < 1 -> 1 else -> p
+    if p < 1 { 1 } else { p }
 }
 
 fake_globals: fn(mode: FakeMode) -> [String] {
@@ -223,8 +223,8 @@ fake_globals: fn(mode: FakeMode) -> [String] {
 fake_fractional: fn(mode: FakeMode) -> Bool { mode == .Fractional || mode == .Resize }
 
 fake_version: fn(mode: FakeMode, interface: String) -> Int {
-    if interface == "wl_compositor" -> return if mode == .Outputs -> 4 else -> 6
-    if interface == "wl_output" -> return 2
+    if interface == "wl_compositor" { return if mode == .Outputs { 4 } else { 6 } }
+    if interface == "wl_output" { return 2 }
     1
 }
 
@@ -233,16 +233,16 @@ fake_announce: fn(f: ^Fake, scale120: Int) {
     f.scale120 = scale120
     if fake_fractional(f.mode) && f.fractional != 0 {
         id: f.fractional
-        fake_event(f, id, 0, fake_words([Int]{scale120}))
+        fake_event(^f, id, 0, fake_words([Int]{scale120}))
     }
     if f.mode == .Preferred && f.surface != 0 {
         id: f.surface
-        fake_event(f, id, 2, fake_words([Int]{scale120 /% 120}))
+        fake_event(^f, id, 2, fake_words([Int]{scale120 /% 120}))
     }
     if f.mode == .Outputs && f.output != 0 {
         id: f.output
-        fake_event(f, id, 3, fake_words([Int]{scale120 /% 120}))
-        fake_event(f, id, 2, [U8]{})
+        fake_event(^f, id, 3, fake_words([Int]{scale120 /% 120}))
+        fake_event(^f, id, 2, [U8]{})
     }
 }
 
@@ -257,11 +257,11 @@ fake_configure: fn(f: ^Fake, width: Int, height: Int, resizing: Bool) {
     ^args: fake_words([Int]{width, height})
     // states: [resizing (3)] or none.
     if resizing {
-        fake_put(args, 4)
-        fake_put(args, 3)
-    } else { fake_put(args, 0) }
-    fake_event(f, toplevel, 0, args)
-    fake_event(f, xdg_surface, 0, fake_words([Int]{serial}))
+        fake_put(^args, 4)
+        fake_put(^args, 3)
+    } else { fake_put(^args, 0) }
+    fake_event(^f, toplevel, 0, args)
+    fake_event(^f, xdg_surface, 0, fake_words([Int]{serial}))
 }
 
 // Starts step `f.step`: its scale, then its configure, or the first of the
@@ -270,7 +270,7 @@ fake_begin: fn(f: ^Fake) {
     step: f.steps[f.step].copy()
     f.reached = false
     f.settled = 0
-    if step.scale120 != f.scale120 -> fake_announce(f, step.scale120)
+    if step.scale120 != f.scale120 { fake_announce(^f, step.scale120) }
     if step.edge != "" {
         from_w: f.logical_w
         from_h: f.logical_h
@@ -280,10 +280,10 @@ fake_begin: fn(f: ^Fake) {
             f.drag.push(FakeSize{width: from_w + (step.width - from_w) * k /% 6, height: from_h + (step.height - from_h) * k /% 6, resizing: true})
         }
         f.drag.push(FakeSize{width: step.width, height: step.height, resizing: false})
-        fake_drag(f, 1)
+        fake_drag(^f, 1)
         return
     }
-    if step.configure -> fake_configure(f, step.width, step.height, false)
+    if step.configure { fake_configure(^f, step.width, step.height, false) }
 }
 
 // Configures the next `count` sizes of the interactive resize.
@@ -292,7 +292,7 @@ fake_drag: fn(f: ^Fake, count: Int) {
     loop sent < count && f.drag.len() > 0 {
         size: f.drag[0].copy()
         f.drag = f.drag[1..<f.drag.len()].copy()
-        fake_configure(f, size.width, size.height, size.resizing)
+        fake_configure(^f, size.width, size.height, size.resizing)
         f.drag_configures += 1
         sent += 1
     }
@@ -300,7 +300,7 @@ fake_drag: fn(f: ^Fake, count: Int) {
 
 fake_buffer: fn(f: Fake, id: Int) -> FakeBuffer? {
     loop buffer in f.buffers {
-        if buffer.id == id -> return Val(buffer.copy())
+        if buffer.id == id { return Val(buffer.copy()) }
     }
     None
 }
@@ -314,11 +314,11 @@ fake_commit: fn(f: ^Fake) {
         previous: f.current
         f.current = f.attached
         f.attached = 0
-        if previous != 0 && previous != f.current -> fake_event(f, previous, 0, [U8]{})
+        if previous != 0 && previous != f.current { fake_event(^f, previous, 0, [U8]{}) }
     }
     callbacks: f.callbacks.copy()
     f.callbacks = [Int]{}
-    loop id in callbacks -> fake_event(f, id, 0, fake_words([Int]{f.commits}))
+    loop id in callbacks { fake_event(^f, id, 0, fake_words([Int]{f.commits})) }
     // An output's scale reaches a window only once its surface is on that
     // output: until this commit's enter, the window rightly draws at 1.
     on_output: f.mode != .Outputs || f.entered
@@ -326,26 +326,26 @@ fake_commit: fn(f: ^Fake) {
         f.entered = true
         surface: f.surface
         output: f.output
-        fake_event(f, surface, 0, fake_words([Int]{output}))
+        fake_event(^f, surface, 0, fake_words([Int]{output}))
     }
     step: f.steps[f.step].copy()
     if acked >= 0 {
         // Acking a configure answers it and every older one.
         ^index: -1
         loop k in 0..<f.configures.len() {
-            if f.configures[k].serial == acked -> index = k
+            if f.configures[k].serial == acked { index = k }
         }
-        if index < 0 -> fake_fail(f, "acked serial {acked}, which no unacked configure carries") else {
+        if index < 0 { fake_fail(^f, "acked serial {acked}, which no unacked configure carries") } else {
             configure: f.configures[index].copy()
-            if configure.width > 0 -> f.logical_w = configure.width
-            if configure.height > 0 -> f.logical_h = configure.height
+            if configure.width > 0 { f.logical_w = configure.width }
+            if configure.height > 0 { f.logical_h = configure.height }
             f.configures = f.configures[(index + 1)..<f.configures.len()].copy()
             f.acked_any = true
         }
         f.pending_ack = f.configures.len() > 0
     }
     buffer: fake_buffer(f, f.current) ?? return
-    scale120: if on_output -> f.scale120 else -> 120
+    scale120: if on_output { f.scale120 } else { 120 }
     want_w: fake_pixels(f.logical_w, scale120)
     want_h: fake_pixels(f.logical_h, scale120)
     matches: buffer.width == want_w && buffer.height == want_h
@@ -356,43 +356,43 @@ fake_commit: fn(f: ^Fake) {
         mapped = buffer.width == f.logical_w * f.buffer_scale && buffer.height == f.logical_h * f.buffer_scale
     }
     if acked >= 0 && !matches {
-        fake_fail(f, "ack {acked} committed with a {buffer.width}x{buffer.height} buffer, not {want_w}x{want_h}")
+        fake_fail(^f, "ack {acked} committed with a {buffer.width}x{buffer.height} buffer, not {want_w}x{want_h}")
     }
     if f.reached && !matches {
-        fake_fail(f, "a {buffer.width}x{buffer.height} buffer after {want_w}x{want_h} was shown")
+        fake_fail(^f, "a {buffer.width}x{buffer.height} buffer after {want_w}x{want_h} was shown")
     }
     if matches && !mapped {
-        fake_fail(f, "buffer {buffer.width}x{buffer.height} maps to {f.destination_w}x{f.destination_h} (buffer scale {f.buffer_scale}), not {f.logical_w}x{f.logical_h}")
+        fake_fail(^f, "buffer {buffer.width}x{buffer.height} maps to {f.destination_w}x{f.destination_h} (buffer scale {f.buffer_scale}), not {f.logical_w}x{f.logical_h}")
     }
     // The scale never changes in a resize, so every commit after the first
     // ack shows the acked size: a buffer of a size not yet acked would move
     // a window resized by its top or left edge.
     if f.mode == .Resize && f.acked_any && acked < 0 && !(matches && mapped) {
-        fake_fail(f, "a {buffer.width}x{buffer.height} buffer on {f.destination_w}x{f.destination_h} committed without an ack while {f.logical_w}x{f.logical_h} is acked")
+        fake_fail(^f, "a {buffer.width}x{buffer.height} buffer on {f.destination_w}x{f.destination_h} committed without an ack while {f.logical_w}x{f.logical_h} is acked")
     }
     // The interactive resize moves on with every frame the window commits,
     // two configures at a time, whether or not it has caught up.
-    if f.drag.len() > 0 -> fake_drag(f, 2)
+    if f.drag.len() > 0 { fake_drag(^f, 2) }
     if matches && mapped && !f.pending_ack && on_output && f.drag.len() == 0 {
         if !f.reached {
             f.reached = true
-            via: if step.edge != "" -> "{step.edge} edge, {f.drag_configures} configures: " else -> ""
+            via: if step.edge != "" { "{step.edge} edge, {f.drag_configures} configures: " } else { "" }
             f.report.push("{via}{f.logical_w}x{f.logical_h} at {f.scale120}/120: {buffer.width}x{buffer.height} pixels")
-            if f.pointer != 0 && f.enters == 0 -> fake_enter(f)
+            if f.pointer != 0 && f.enters == 0 { fake_enter(^f) }
         }
         f.settled += 1
     }
     if f.reached && f.settled >= 3 && !f.closing {
         if f.step + 1 < f.steps.len() {
             f.step += 1
-            fake_begin(f)
+            fake_begin(^f)
         } else if f.pointer == 0 || f.cursor_done || f.settled >= 60 {
             if f.pointer != 0 && !f.cursor_done {
-                fake_fail(f, "the cursor was not set again at the second enter")
+                fake_fail(^f, "the cursor was not set again at the second enter")
             }
             f.closing = true
             toplevel: f.toplevel
-            fake_event(f, toplevel, 1, [U8]{})
+            fake_event(^f, toplevel, 1, [U8]{})
         }
     }
 }
@@ -404,28 +404,28 @@ fake_enter: fn(f: ^Fake) {
     pointer: f.pointer
     serial: f.enter_serial
     surface: f.surface
-    fake_event(f, pointer, 0, fake_words([Int]{serial, surface, 2560, 2560}))
+    fake_event(^f, pointer, 0, fake_words([Int]{serial, surface, 2560, 2560}))
 }
 
 // A cursor request at `serial`: `shape` 0 hides it. After the first hide
 // the pointer leaves and enters again, and the window must set it again.
 fake_cursor: fn(f: ^Fake, serial: Int, shape: Int) {
-    shown: if shape == 0 -> "hidden" else -> "shape {shape}"
+    shown: if shape == 0 { "hidden" } else { "shape {shape}" }
     f.report.push("cursor {shown} at enter {f.enters}")
     if serial != f.enter_serial {
-        fake_fail(f, "cursor set at serial {serial}, the latest enter is {f.enter_serial}")
+        fake_fail(^f, "cursor set at serial {serial}, the latest enter is {f.enter_serial}")
     }
     if shape == 0 && f.enters == 1 {
         pointer: f.pointer
         surface: f.surface
-        fake_event(f, pointer, 1, fake_words([Int]{serial, surface}))
-        fake_enter(f)
+        fake_event(^f, pointer, 1, fake_words([Int]{serial, surface}))
+        fake_enter(^f)
     } else if shape == 0 && f.enters == 2 { f.cursor_done = true }
 }
 
 fake_pool: fn(f: Fake, object: Int) -> Int {
     loop index in 0..<f.pools.len() {
-        if f.pools[index] == object -> return index
+        if f.pools[index] == object { return index }
     }
     -1
 }
@@ -436,22 +436,22 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         registry: f.registry
         if f.mode == .DisplayError {
             ^args: fake_words([Int]{registry, 3})
-            loop b in fake_text("no globals for you") -> args.push(b)
-            fake_event(f, 1, 0, args)
+            loop b in fake_text("no globals for you") { args.push(b) }
+            fake_event(^f, 1, 0, args)
             return
         }
         ^names: 0
         loop interface in f.globals.copy() {
             names += 1
             ^args: fake_words([Int]{names})
-            loop b in fake_text(interface) -> args.push(b)
-            fake_put(args, fake_version(f.mode, interface))
-            fake_event(f, registry, 0, args)
+            loop b in fake_text(interface) { args.push(b) }
+            fake_put(^args, fake_version(f.mode, interface))
+            fake_event(^f, registry, 0, args)
         }
         return
     }
     if object == 1 && opcode == 0 {
-        fake_event(f, fake_u32(body, 0), 0, fake_words([Int]{0}))
+        fake_event(^f, fake_u32(body, 0), 0, fake_words([Int]{0}))
         return
     }
     if object == f.registry && opcode == 0 {
@@ -460,33 +460,33 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         length: fake_u32(body, 4)
         id: fake_u32(body, 8 + ((length + 3) /% 4) * 4 + 4)
         if name < 1 || name > f.globals.len() || f.globals[name - 1] != interface {
-            fake_fail(f, "bound global {name} as {interface}")
+            fake_fail(^f, "bound global {name} as {interface}")
         }
-        if interface == "wl_compositor" -> f.compositor = id
+        if interface == "wl_compositor" { f.compositor = id }
         if interface == "wl_shm" {
             f.shm = id
-            fake_event(f, id, 0, fake_words([Int]{1}))
+            fake_event(^f, id, 0, fake_words([Int]{1}))
         }
-        if interface == "xdg_wm_base" -> f.wm_base = id
-        if interface == "wp_fractional_scale_manager_v1" -> f.fractional_manager = id
-        if interface == "wp_viewporter" -> f.viewporter = id
-        if interface == "wp_cursor_shape_manager_v1" -> f.cursor_manager = id
+        if interface == "xdg_wm_base" { f.wm_base = id }
+        if interface == "wp_fractional_scale_manager_v1" { f.fractional_manager = id }
+        if interface == "wp_viewporter" { f.viewporter = id }
+        if interface == "wp_cursor_shape_manager_v1" { f.cursor_manager = id }
         if interface == "xdg_toplevel_icon_manager_v1" {
             f.icon_manager = id
             // icon_size 32, done.
-            fake_event(f, id, 0, fake_words([Int]{32}))
-            fake_event(f, id, 1, [U8]{})
+            fake_event(^f, id, 0, fake_words([Int]{32}))
+            fake_event(^f, id, 1, [U8]{})
         }
         if interface == "wl_seat" {
             f.seat = id
             // capabilities: a pointer.
-            fake_event(f, id, 0, fake_words([Int]{1}))
+            fake_event(^f, id, 0, fake_words([Int]{1}))
         }
         if interface == "wl_output" {
             f.output = id
-            fake_event(f, id, 1, fake_words([Int]{3, 1920, 1080, 60000}))
-            fake_event(f, id, 3, fake_words([Int]{1}))
-            fake_event(f, id, 2, [U8]{})
+            fake_event(^f, id, 1, fake_words([Int]{3, 1920, 1080, 60000}))
+            fake_event(^f, id, 3, fake_words([Int]{1}))
+            fake_event(^f, id, 2, [U8]{})
         }
         return
     }
@@ -510,12 +510,12 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         return
     }
     if object == f.xdg_surface {
-        if opcode == 1 -> f.toplevel = fake_u32(body, 0)
-        if opcode == 4 -> f.acked = fake_u32(body, 0)
+        if opcode == 1 { f.toplevel = fake_u32(body, 0) }
+        if opcode == 4 { f.acked = fake_u32(body, 0) }
         return
     }
     if object == f.toplevel && opcode == 3 {
-        if f.mode == .Fractional -> f.report.push("app_id {fake_string(body, 0)}")
+        if f.mode == .Fractional { f.report.push("app_id {fake_string(body, 0)}") }
         return
     }
     if object == f.icon_manager && opcode == 1 {
@@ -526,38 +526,38 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         return
     }
     if f.icon != 0 && object == f.icon {
-        if opcode == 1 -> f.icon_name = fake_string(body, 0)
+        if opcode == 1 { f.icon_name = fake_string(body, 0) }
         if opcode == 2 {
             buffer: fake_buffer(f, fake_u32(body, 0)) ?? {
-                fake_fail(f, "an icon buffer that is no wl_buffer")
+                fake_fail(^f, "an icon buffer that is no wl_buffer")
                 return
             }
             if buffer.width != buffer.height || buffer.format != 0 {
-                fake_fail(f, "icon buffer {buffer.width}x{buffer.height} in format {buffer.format}, not square ARGB8888")
+                fake_fail(^f, "icon buffer {buffer.width}x{buffer.height} in format {buffer.format}, not square ARGB8888")
             }
             f.icon_sides.push(buffer.width)
             if buffer.pool >= f.fds.len() {
-                fake_fail(f, "icon pool {buffer.pool} came without its descriptor")
+                fake_fail(^f, "icon pool {buffer.pool} came without its descriptor")
                 return
             }
-            at: Int(0..9223372036854775807).from_int(buffer.offset) ?? {
-                fake_fail(f, "icon buffer {buffer.id} starts before its pool")
+            at: Int(0..9223372036854775807).from_int(buffer.offset) !! {
+                fake_fail(^f, "icon buffer {buffer.id} starts before its pool")
                 return
             }
-            first: f.fds[buffer.pool].read_at(at, 4) ?? {
-                fake_fail(f, "reading the icon pool failed: {err}")
+            first: f.fds[buffer.pool].read_at(at, 4) !! {
+                fake_fail(^f, "reading the icon pool failed: {err}")
                 return
             }
             f.icon_first.push("{first}")
         }
-        if opcode == 0 -> f.icon = 0
+        if opcode == 0 { f.icon = 0 }
         return
     }
     if object == f.icon_manager && opcode == 2 {
         if fake_u32(body, 0) != f.toplevel {
-            fake_fail(f, "an icon for object {fake_u32(body, 0)}, not the toplevel")
+            fake_fail(^f, "an icon for object {fake_u32(body, 0)}, not the toplevel")
         }
-        if fake_u32(body, 4) == 0 -> f.report.push("icon unset") else {
+        if fake_u32(body, 4) == 0 { f.report.push("icon unset") } else {
             f.report.push("icon {f.icon_name} with sides {f.icon_sides}, first pixels {f.icon_first}")
         }
         return
@@ -582,37 +582,37 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
     if object == f.cursor_manager && opcode == 1 {
         f.cursor_device = fake_u32(body, 0)
         if fake_u32(body, 4) != f.pointer {
-            fake_fail(f, "a cursor-shape device for object {fake_u32(body, 4)}, not the pointer {f.pointer}")
+            fake_fail(^f, "a cursor-shape device for object {fake_u32(body, 4)}, not the pointer {f.pointer}")
         }
         return
     }
     if object == f.cursor_device && opcode == 1 {
-        fake_cursor(f, fake_u32(body, 0), fake_u32(body, 4))
+        fake_cursor(^f, fake_u32(body, 0), fake_u32(body, 4))
         return
     }
     if object == f.pointer && opcode == 0 {
-        if fake_u32(body, 4) != 0 -> fake_fail(f, "set_cursor with a surface")
-        fake_cursor(f, fake_u32(body, 0), 0)
+        if fake_u32(body, 4) != 0 { fake_fail(^f, "set_cursor with a surface") }
+        fake_cursor(^f, fake_u32(body, 0), 0)
         return
     }
     if object == f.surface {
-        if opcode == 1 -> f.attached = fake_u32(body, 0)
-        if opcode == 3 -> f.callbacks.push(fake_u32(body, 0))
-        if opcode == 8 -> f.buffer_scale = fake_u32(body, 0)
+        if opcode == 1 { f.attached = fake_u32(body, 0) }
+        if opcode == 3 { f.callbacks.push(fake_u32(body, 0)) }
+        if opcode == 8 { f.buffer_scale = fake_u32(body, 0) }
         if opcode == 6 {
             first: f.commits == 0
             if first && f.mode == .ShortEvent {
                 toplevel: f.toplevel
-                fake_event(f, toplevel, 0, fake_words([Int]{640}))
+                fake_event(^f, toplevel, 0, fake_words([Int]{640}))
                 return
             }
             if first {
                 // The initial commit: the first step's scale, then its configure.
                 f.commits += 1
-                fake_begin(f)
+                fake_begin(^f)
                 return
             }
-            fake_commit(f)
+            fake_commit(^f)
         }
         return
     }
@@ -626,21 +626,21 @@ fake_dispatch: fn(f: ^Fake) -[Env]> {
         word: fake_u32(f.inbox, at + 4)
         size: word >> 16
         if size < 8 {
-            fake_fail(f, "malformed request header")
+            fake_fail(^f, "malformed request header")
             f.inbox = [U8]{}
             return
         }
-        if f.inbox.len() - at < size -> break
+        if f.inbox.len() - at < size { break }
         body: f.inbox[(at + 8)..<(at + size)].copy()
-        fake_request(f, object, word & 65535, body)
+        fake_request(^f, object, word & 65535, body)
         at += size
     }
-    if at > 0 -> f.inbox = f.inbox[at..<f.inbox.len()].copy()
+    if at > 0 { f.inbox = f.inbox[at..<f.inbox.len()].copy() }
 }
 
 // Accepts one window and serves it until it disconnects.
 fake_serve: fn(listener: net.UnixListener, mode: FakeMode, steps: [FakeStep]) -[Env, Net, Time, IO]> Fake {
-    stream: net.unix_accept(listener) ?? panic("accept: {err}")
+    stream: net.unix_accept(listener) !! panic("accept: {err}")
     ^f: Fake{
         stream: stream,
         mode: mode,
@@ -676,7 +676,7 @@ fake_serve: fn(listener: net.UnixListener, mode: FakeMode, steps: [FakeStep]) -[
         destination_h: 0,
         buffer_scale: 1,
         entered: false,
-        steps: steps,
+        steps: steps.copy(),
         step: 0,
         serial: 0,
         configures: [FakeConfigure]{},
@@ -702,32 +702,32 @@ fake_serve: fn(listener: net.UnixListener, mode: FakeMode, steps: [FakeStep]) -[
     }
     ^idle: 0
     loop idle < 40 {
-        ready: net.unix_wait(f.stream, 50000000) ?? {
+        ready: net.unix_wait(^f.stream, 50000000) !! {
             f.failures.push("wait failed: {err}")
             return f
         }
         if !ready {
             idle += 1
-            next
+            skip
         }
         idle = 0
-        message: net.unix_receive(f.stream, 65536) ?? {
+        message: net.unix_receive(^f.stream, 65536) !! {
             f.failures.push("receive failed: {err}")
             return f
         }
-        if message.bytes.len() == 0 -> return f
-        loop fd in message.fds.move() -> f.fds.push(fd)
-        loop b in message.bytes -> f.inbox.push(b)
-        fake_dispatch(f)
-        fake_flush(f)
+        if message.bytes.len() == 0 { return f }
+        loop fd in message.fds.move() { f.fds.push(fd) }
+        loop b in message.bytes { f.inbox.push(b) }
+        fake_dispatch(^f)
+        fake_flush(^f)
     }
     f.failures.push("the window went quiet")
     f
 }
 
 // A window that presents a frame of its current size until `.Close`.
-client: fn(label: String) -[Env, IO, Net, Time]> {
-    window: ui.open(width: 300, height: 200, title: "configure test") ?? {
+client: fn(label: String) -[Env, IO, Net, Time, State.Replace]> {
+    window: ui.open(width: 300, height: 200, title: "configure test") !! {
         print("{label}: open failed: {err}")
         return
     }
@@ -735,22 +735,22 @@ client: fn(label: String) -[Env, IO, Net, Time]> {
     ^resizes: 0
     // A text cursor from the start; hidden once the pointer arrives.
     window.set_cursor(.Text)
-    if label == "fractional" -> identity(window)
+    if label == "fractional" { identity(window) }
     ^hidden: false
     // Every scale the frames carried, in order, once each time it changes.
     ^scales: [Float]{}
     loop frame in window.frames() {
-        if scales.len() == 0 || scales[scales.len() - 1] != frame.scale -> scales.push(frame.scale)
+        if scales.len() == 0 || scales[scales.len() - 1] != frame.scale { scales.push(frame.scale) }
         ^closed: false
         loop event in frame.events() {
-            if event == .Close -> closed = true
-            if event == .Resize(_, _) -> resizes += 1
+            if event == .Close { closed = true }
+            if event == .Resize(_, _) { resizes += 1 }
             if event == .PointerMove(_, _) && !hidden {
                 window.set_cursor(.Hidden)
                 hidden = true
             }
         }
-        if closed -> break
+        if closed { break }
         ^pixels: [U8]{}
         ^count: frame.width * frame.height
         loop count > 0 {
@@ -761,7 +761,7 @@ client: fn(label: String) -[Env, IO, Net, Time]> {
             pixels.push(U8{255})
             count -= 1
         }
-        frame.present(pixels) ?? {
+        frame.present(pixels) !! {
             print("{label}: present failed: {err}")
             return
         }
@@ -771,22 +771,22 @@ client: fn(label: String) -[Env, IO, Net, Time]> {
         print("{label}: failed: {failure}")
         return
     }
-    print("{label}: closed at {window.width()}x{window.height()} pixels, scale {window.scale()}, cursor {window.cursor()}, resized {if resizes > 0 -> "yes" else -> "no"}")
+    print("{label}: closed at {window.width()}x{window.height()} pixels, scale {window.scale()}, cursor {window.cursor()}, resized {if resizes > 0 { "yes" } else { "no" }}")
     print("  frame scales {scales}")
 }
 
 // The window's identity: its own app_id and an icon of two sizes; an empty
 // app_id and a short or oversized image are refused before they reach the
 // display.
-identity: fn(window: ui.Window) -[Env, IO]> {
-    if window.set_app_id("") == .Err(error) -> print("empty app_id: {error}")
-    window.set_app_id("dev.jet.fakewl") ?? print("set_app_id failed: {err}")
+identity: fn(window: ui.Window) -[Env, IO, State.Replace]> {
+    if window.set_app_id("") == .Err(error) { print("empty app_id: {error}") }
+    window.set_app_id("dev.jet.fakewl") !! print("set_app_id failed: {err}")
     short: ui.UIIcon{name: "jet", images: [ui.UIIconImage]{ui.UIIconImage{side: 16, pixels: icon_pixels(15)}}}
-    if window.set_icon(short) == .Err(error) -> print("short icon: {error}")
+    if window.set_icon(short) == .Err(error) { print("short icon: {error}") }
     huge: ui.UIIcon{name: "jet", images: [ui.UIIconImage]{ui.UIIconImage{side: 1025, pixels: [U8]{}}}}
-    if window.set_icon(huge) == .Err(error) -> print("huge icon: {error}")
+    if window.set_icon(huge) == .Err(error) { print("huge icon: {error}") }
     icon: ui.UIIcon{name: "jet", images: [ui.UIIconImage]{ui.UIIconImage{side: 16, pixels: icon_pixels(16)}, ui.UIIconImage{side: 32, pixels: icon_pixels(32)}}}
-    window.set_icon(icon) ?? print("set_icon failed: {err}")
+    window.set_icon(icon) !! print("set_icon failed: {err}")
 }
 
 // A `side` x `side` half-transparent icon in straight-alpha RGBA: R, G, B,
@@ -851,7 +851,7 @@ scale_step: fn(scale120: Int) -> FakeStep {
 
 // An interactive resize from `edge` to `width` x `height` at 180/120.
 edge_step: fn(edge: String, width: Int, height: Int) -> FakeStep {
-    FakeStep{configure: true, width: width, height: height, scale120: 180, edge: edge}
+    FakeStep{configure: true, width: width, height: height, scale120: 180, edge: edge.copy()}
 }
 
 mode_name: fn(mode: FakeMode) -> String {
@@ -871,7 +871,7 @@ run: fn() {
         print("WAYLAND_DISPLAY must be an absolute socket path")
         return
     }
-    listener: net.unix_listen(path) ?? {
+    listener: net.unix_listen(path) !! {
         print("listen failed: {err}")
         return
     }
@@ -879,8 +879,8 @@ run: fn() {
     loop mode in modes {
         server: task { fake_serve(listener, mode, steps_for(mode)) }
         client(mode_name(mode))
-        f: server.join() ?? panic("compositor task failed")
-        loop line in f.report -> print("  {line}")
-        loop failure in f.failures -> print("  FAIL {failure}")
+        f: server.join() !! panic("compositor task failed")
+        loop line in f.report { print("  {line}") }
+        loop failure in f.failures { print("  FAIL {failure}") }
     }
 }

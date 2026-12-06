@@ -1,7 +1,7 @@
 package: {
     name: "serde_json_selective"
     version: "0.1.0"
-    authority: { allow: [FS, FS.Read, IO, Mem.Alloc, Time.Wait] }
+    authority: { allow: [FS, FS.Read, IO] }
 }
 
 // #3280: full versus selective JSON decoding, side by side, on one document
@@ -37,7 +37,7 @@ Labeled: struct {
 // The decoded text is owned: the source string ends with this call.
 owned_projection: fn() -> Labeled {
     source: "{{\"a\":7,\"label\":\"kept\",\"skipped\":[1,2,3]}}"
-    json.decode<Labeled>(source) ?? panic("decode labeled")
+    json.decode<Labeled>(source) !! panic("decode labeled")
 }
 
 kind_name: fn(kind: encoding.EncodingErrorKind) -> String {
@@ -54,13 +54,13 @@ kind_name: fn(kind: encoding.EncodingErrorKind) -> String {
 // The document: field `a`, then 19 skipped fields; `tail` replaces the last.
 document: fn(tail: String, after: String) -> String {
     ^fields: [String]{"\"a\":1"}
-    loop index in 1..<19 -> fields.push("\"f{index}\":[{index},{{\"k\":\"v{index}\"}}]")
+    loop index in 1..<19 { fields.push("\"f{index}\":[{index},{{\"k\":\"v{index}\"}}]") }
     fields.push(tail.copy())
     "{{{fields.join(",")}}}{after}"
 }
 
 full: fn(label: String, text: String) -> Int? {
-    tree: json.parse(text) ?? {
+    tree: json.parse(text) !! {
         line: err.line ?? 0
         print("{label} full: {kind_name(err.kind)} at line {line} byte {err.byte_offset}: {err.reason}")
         return Val(line)
@@ -70,8 +70,8 @@ full: fn(label: String, text: String) -> Int? {
 }
 
 projected: fn(label: String, text: String, full_line: Int?) {
-    value: json.decode<Small>(text) ?? {
-        same: if full_line == .Val(line) -> err.len() == 1 && err[0].reason.starts_with("invalid JSON (line {line}):") else -> false
+    value: json.decode<Small>(text) !! {
+        same: if full_line == .Val(line) { err.len() == 1 && err[0].reason.starts_with("invalid JSON (line {line}):") } else { false }
         print("{label} projected: rejected {err}; same line as full: {same}")
         return
     }
@@ -79,10 +79,10 @@ projected: fn(label: String, text: String, full_line: Int?) {
 }
 
 first_key: fn(label: String, path: Path) (EncodingError | IOError)! {
-    input: files.open(path) ?? return Err(err)
-    ^events: json.reader(input) ?? return Err(err)
-    _start: events.next() ?? return Ok()
-    key: events.next() ?? return Ok()
+    input: files.open(path) !! return Err(err)
+    ^events: json.reader(input) !! return Err(err)
+    _start: (events.next() !! None) ?? return Ok()
+    key: (events.next() !! None) ?? return Ok()
     if key == {
         .Key(name) -> print("{label} reader: stopped after first key `{name}`; the rest is unread")
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .ArrayStart | .ArrayEnd | .ObjectStart | .ObjectEnd -> {
@@ -93,8 +93,8 @@ first_key: fn(label: String, path: Path) (EncodingError | IOError)! {
 }
 
 drained: fn(label: String, path: Path) (EncodingError | IOError)! {
-    input: files.open(path) ?? return Err(err)
-    ^events: json.reader(input) ?? return Err(err)
+    input: files.open(path) !! return Err(err)
+    ^events: json.reader(input) !! return Err(err)
     ^count: 0
     loop {
         if events.next() == {
@@ -126,11 +126,11 @@ run: fn() (EncodingError | IOError)! {
     loop case in cases {
         full_line: full(case.label, case.text)
         projected(case.label, case.text, full_line)
-        files.write(path.to_string(), case.text) ?? return
-        first_key(case.label, path) ?? return
-        drained(case.label, path) ?? return
+        files.write(path.to_string(), case.text) !! return
+        first_key(case.label, path) !! return
+        drained(case.label, path) !! return
     }
-    files.remove(path) ?? return
+    files.remove(path) !! return
     kept: owned_projection()
     print("owned projection after its source ended: a={kept.a} label={kept.label}")
 }

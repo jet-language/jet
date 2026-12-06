@@ -1,6 +1,6 @@
 // Typed, bounded projections of recorded local development-service failures.
 // HTML and JSON render the same facts; no terminal output is parsed.
-use jet_foundation.[DIAGNOSTIC_LINT, Diagnostic, DiagnosticFixApplicability, DiagnosticFixSafety, DiagnosticMoment, JetErrorContextFrame, JetErrorJourneyFrame, JetErrorReport, Span, TextEdit, foundation_json_quote, jettrace_has_control, sha256_hex]
+use jet_foundation.[DIAGNOSTIC_LINT, Diagnostic, DiagnosticFixApplicability, JetErrorContextFrame, JetErrorJourneyFrame, JetErrorReport, Span, TextEdit, foundation_json_quote, jettrace_has_control, sha256_hex]
 
 WEB_ERROR_PAGE_SCHEMA: String{"jet.dev.error/v1"}
 
@@ -110,22 +110,22 @@ WebErrorPageIdentity: struct {
 
     new: fn(request_id: String, session_id: String, source_id: String, build_id: String, revision: String) -> WebErrorPageIdentity WebErrorPageError! {
         identity: WebErrorPageIdentity{
-            request_id: normalize_identity(request_id, "request id"),
-            session_id: normalize_identity(session_id, "session id"),
-            source_id: normalize_source_identity(source_id),
-            build_id: normalize_identity(build_id, "build id"),
-            revision: normalize_identity(revision, "revision"),
+            request_id: normalize_identity(request_id, "request id")!,
+            session_id: normalize_identity(session_id, "session id")!,
+            source_id: normalize_source_identity(source_id)!,
+            build_id: normalize_identity(build_id, "build id")!,
+            revision: normalize_identity(revision, "revision")!,
         }
-        identity.validate()
+        identity.validate()!
         identity
     }
 
     validate: fn(self) WebErrorPageError! {
-        validate_identity(self.request_id, "request id")
-        validate_identity(self.session_id, "session id")
-        validate_source_identity(self.source_id)
-        validate_identity(self.build_id, "build id")
-        validate_identity(self.revision, "revision")
+        validate_identity(self.request_id, "request id")!
+        validate_identity(self.session_id, "session id")!
+        validate_source_identity(self.source_id)!
+        validate_identity(self.build_id, "build id")!
+        validate_identity(self.revision, "revision")!
     }
 
     json: fn(self) -> String {
@@ -147,12 +147,12 @@ WebErrorSpan: struct {
 
     new: fn(start: Int, end: Int) -> WebErrorSpan WebErrorPageError! {
         span: WebErrorSpan{start: start, end: end}
-        span.validate()
+        span.validate()!
         span
     }
 
     from_span: fn(span: Span) -> WebErrorSpan WebErrorPageError! {
-        WebErrorSpan.new(span.start, span.end)
+        WebErrorSpan.new(span.start, span.end)!
     }
 
     validate: fn(self) WebErrorPageError! {
@@ -175,23 +175,23 @@ WebErrorSourceExcerpt: struct {
     excerpt: String?,
 
     new: fn(source_id: String, label: String, start: Int, end: Int, excerpt: String?) -> WebErrorSourceExcerpt WebErrorPageError! {
-        WebErrorSourceExcerpt.with_parts(source_id, label, Val(WebErrorSpan.new(start, end)), None, None, excerpt)
+        WebErrorSourceExcerpt.with_parts(source_id, label, Val(WebErrorSpan.new(start, end)!), None, None, excerpt)!
     }
 
     without_span: fn(source_id: String, label: String, excerpt: String?) -> WebErrorSourceExcerpt WebErrorPageError! {
-        WebErrorSourceExcerpt.with_parts(source_id, label, None, None, None, excerpt)
+        WebErrorSourceExcerpt.with_parts(source_id, label, None, None, None, excerpt)!
     }
 
     with_parts: fn(source_id: String, label: String, span: WebErrorSpan?, line: Int?, column: Int?, excerpt: String?) -> WebErrorSourceExcerpt WebErrorPageError! {
         item: WebErrorSourceExcerpt{
-            source_id: normalize_source_identity(source_id),
-            label: normalize_identity(label, "source label"),
-            span: span,
-            line: line,
-            column: column,
-            excerpt: normalize_optional_text(excerpt, "source excerpt", MAX_WEB_ERROR_SOURCE_BYTES),
+            source_id: normalize_source_identity(source_id)!,
+            label: normalize_identity(label, "source label")!,
+            span: span.copy(),
+            line: line.copy(),
+            column: column.copy(),
+            excerpt: normalize_optional_text(excerpt, "source excerpt", MAX_WEB_ERROR_SOURCE_BYTES)!,
         }
-        item.validate()
+        item.validate()!
         item
     }
 
@@ -200,26 +200,26 @@ WebErrorSourceExcerpt: struct {
             return Err(WebErrorPageError.InvalidSpan)
         }
         ^located: self
-        located.line = line
-        located.column = column
+        located.line = line.copy()
+        located.column = column.copy()
         located
     }
 
     validate: fn(self) WebErrorPageError! {
-        validate_source_identity(self.source_id)
-        validate_identity(self.label, "source label")
-        if self.span == .Val(span) -> span.validate()
+        validate_source_identity(self.source_id)!
+        validate_identity(self.label, "source label")!
+        if self.span == .Val(span) { span.validate()! }
         if !web_error_position_valid(self.line) || !web_error_position_valid(self.column) {
             return Err(WebErrorPageError.InvalidSpan)
         }
-        validate_optional_text(self.excerpt, "source excerpt", MAX_WEB_ERROR_SOURCE_BYTES)
+        validate_optional_text(self.excerpt, "source excerpt", MAX_WEB_ERROR_SOURCE_BYTES)!
     }
 
     json: fn(self) -> String {
         ^fields: [String]{"\"source_id\":{foundation_json_quote(self.source_id)}", "\"label\":{foundation_json_quote(self.label)}"}
-        if self.span == .Val(span) -> fields.push("\"span\":{span.json()}")
-        if self.line == .Val(line) -> fields.push("\"line\":{line}")
-        if self.column == .Val(column) -> fields.push("\"column\":{column}")
+        if self.span == .Val(span) { fields.push("\"span\":{span.json()}") }
+        if self.line == .Val(line) { fields.push("\"line\":{line}") }
+        if self.column == .Val(column) { fields.push("\"column\":{column}") }
         if self.excerpt == .Val(excerpt) {
             fields.push("\"excerpt\":{foundation_json_quote(excerpt)}")
         }
@@ -236,15 +236,15 @@ WebErrorActionLink: struct {
     href: String,
 
     new: fn(label: String, href: String) -> WebErrorActionLink WebErrorPageError! {
-        validate_href(href)
-        link: WebErrorActionLink{label: normalize_identity(label, "action label"), href: href}
-        link.validate()
+        validate_href(href)!
+        link: WebErrorActionLink{label: normalize_identity(label, "action label")!, href: href.copy()}
+        link.validate()!
         link
     }
 
     validate: fn(self) WebErrorPageError! {
-        validate_identity(self.label, "action label")
-        validate_href(self.href)
+        validate_identity(self.label, "action label")!
+        validate_href(self.href)!
     }
 
     json: fn(self) -> String {
@@ -260,22 +260,22 @@ WebErrorEdit: struct {
     safety: String?,
 
     new: fn(source_id: String, span: WebErrorSpan, new_text: String, applicability: String?, safety: String?) -> WebErrorEdit WebErrorPageError! {
-        ^edit: WebErrorEdit{source_id: normalize_source_identity(source_id), span: span, new_text: normalize_text(new_text, "fix edit", MAX_WEB_ERROR_TEXT_BYTES), applicability: None, safety: None}
+        ^edit_value: WebErrorEdit{source_id: normalize_source_identity(source_id)!, span: span, new_text: normalize_text(new_text, "fix edit", MAX_WEB_ERROR_TEXT_BYTES)!, applicability: None, safety: None}
         if applicability == .Val(value) {
-            edit.applicability = Val(normalize_identity(value, "fix applicability"))
+            edit_value.applicability = Val(normalize_identity(value, "fix applicability")!)
         }
-        if safety == .Val(value) -> edit.safety = Val(normalize_identity(value, "fix safety"))
-        edit.validate()
-        edit
+        if safety == .Val(value) { edit_value.safety = Val(normalize_identity(value, "fix safety")!) }
+        edit_value.validate()!
+        edit_value
     }
 
-    from_diagnostic: fn(source_id: String, edit: TextEdit, applicability: String?, safety: String?) -> WebErrorEdit WebErrorPageError! {
-        WebErrorEdit.new(source_id, WebErrorSpan.from_span(edit.span), edit.new_text, applicability, safety)
+    from_diagnostic: fn(source_id: String, edit_value: TextEdit, applicability: String?, safety: String?) -> WebErrorEdit WebErrorPageError! {
+        WebErrorEdit.new(source_id, WebErrorSpan.from_span(edit_value.span)!, edit_value.new_text, applicability, safety)!
     }
 
     validate: fn(self) WebErrorPageError! {
-        validate_source_identity(self.source_id)
-        self.span.validate()
+        validate_source_identity(self.source_id)!
+        self.span.validate()!
         if self.new_text.bytes().len() > MAX_WEB_ERROR_TEXT_BYTES {
             return Err(WebErrorPageError.TextTooLarge{field: "fix edit"})
         }
@@ -285,8 +285,8 @@ WebErrorEdit: struct {
         if contains_sensitive_marker(self.new_text) {
             return Err(WebErrorPageError.UnsafeContent{field: "fix edit"})
         }
-        if self.applicability == .Val(value) -> validate_identity(value, "fix applicability")
-        if self.safety == .Val(value) -> validate_identity(value, "fix safety")
+        if self.applicability == .Val(value) { validate_identity(value, "fix applicability")! }
+        if self.safety == .Val(value) { validate_identity(value, "fix safety")! }
     }
 
     json: fn(self) -> String {
@@ -294,7 +294,7 @@ WebErrorEdit: struct {
         if self.applicability == .Val(value) {
             fields.push("\"applicability\":{foundation_json_quote(value)}")
         }
-        if self.safety == .Val(value) -> fields.push("\"safety\":{foundation_json_quote(value)}")
+        if self.safety == .Val(value) { fields.push("\"safety\":{foundation_json_quote(value)}") }
         "{{{fields.join(",")}}}"
     }
 
@@ -308,18 +308,18 @@ WebErrorInternalFact: struct {
     message: String,
 
     new: fn(code: String, message: String) -> WebErrorInternalFact WebErrorPageError! {
-        validate_code(code)
-        fact: WebErrorInternalFact{code: code, message: normalize_required_text(message, "internal error message", MAX_WEB_ERROR_TEXT_BYTES)}
-        fact.validate()
+        validate_code(code)!
+        fact: WebErrorInternalFact{code: code.copy(), message: normalize_required_text(message, "internal error message", MAX_WEB_ERROR_TEXT_BYTES)!}
+        fact.validate()!
         fact
     }
 
     validate: fn(self) WebErrorPageError! {
-        validate_code(self.code)
+        validate_code(self.code)!
         if self.message == "" {
             return Err(WebErrorPageError.EmptyField{field: "internal error message"})
         }
-        validate_optional_text(Val(self.message), "internal error message", MAX_WEB_ERROR_TEXT_BYTES)
+        validate_optional_text(Val(self.message), "internal error message", MAX_WEB_ERROR_TEXT_BYTES)!
     }
 
     json: fn(self) -> String {
@@ -348,43 +348,43 @@ WebErrorDiagnosticFact: struct {
     span: WebErrorSpan?,
 
     new: fn(code: String, what: String, why: String, fix: String) -> WebErrorDiagnosticFact WebErrorPageError! {
-        validate_code(code)
+        validate_code(code)!
         fact: WebErrorDiagnosticFact{
-            code: Val(code),
-            what: Val(normalize_required_text(what, "diagnostic what", MAX_WEB_ERROR_TEXT_BYTES)),
-            why: Val(normalize_required_text(why, "diagnostic why", MAX_WEB_ERROR_TEXT_BYTES)),
-            fix: Val(normalize_required_text(fix, "diagnostic fix", MAX_WEB_ERROR_TEXT_BYTES)),
+            code: Val(code.copy()),
+            what: Val(normalize_required_text(what, "diagnostic what", MAX_WEB_ERROR_TEXT_BYTES)!),
+            why: Val(normalize_required_text(why, "diagnostic why", MAX_WEB_ERROR_TEXT_BYTES)!),
+            fix: Val(normalize_required_text(fix, "diagnostic fix", MAX_WEB_ERROR_TEXT_BYTES)!),
             severity: None,
             moment: None,
             typed_identity: None,
             span: None,
         }
-        fact.validate()
+        fact.validate()!
         fact
     }
 
     from_diagnostic: fn(diagnostic: Diagnostic) -> WebErrorDiagnosticFact WebErrorPageError! {
-        validate_code(diagnostic.code)
+        validate_code(diagnostic.code)!
         ^span: WebErrorSpan?{None}
-        if diagnostic.span == .Val(value) -> span = Val(WebErrorSpan.from_span(value))
+        if diagnostic.span == .Val(value) { span = Val(WebErrorSpan.from_span(value)!) }
         fact: WebErrorDiagnosticFact{
-            code: Val(diagnostic.code),
-            what: Val(normalize_required_text(diagnostic.what, "diagnostic what", MAX_WEB_ERROR_TEXT_BYTES)),
-            why: normalize_optional_text(Val(diagnostic.why), "diagnostic why", MAX_WEB_ERROR_TEXT_BYTES),
-            fix: normalize_optional_text(Val(diagnostic.fix), "diagnostic fix", MAX_WEB_ERROR_TEXT_BYTES),
-            severity: Val(if diagnostic.severity == DIAGNOSTIC_LINT -> "lint" else -> "error"),
+            code: Val(diagnostic.code.copy()),
+            what: Val(normalize_required_text(diagnostic.what, "diagnostic what", MAX_WEB_ERROR_TEXT_BYTES)!),
+            why: normalize_optional_text(Val(diagnostic.why), "diagnostic why", MAX_WEB_ERROR_TEXT_BYTES)!,
+            fix: normalize_optional_text(Val(diagnostic.fix), "diagnostic fix", MAX_WEB_ERROR_TEXT_BYTES)!,
+            severity: Val(if diagnostic.severity == DIAGNOSTIC_LINT { "lint" } else { "error" }),
             moment: Val(web_error_moment_name(diagnostic.moment)),
             typed_identity: None,
             span: span,
         }
-        fact.validate()
+        fact.validate()!
         fact
     }
 
     from_report: fn(report: JetErrorReport) -> WebErrorDiagnosticFact WebErrorPageError! {
         ^fact: WebErrorDiagnosticFact{
             code: None,
-            what: Val(normalize_required_text(report.message, "diagnostic what", MAX_WEB_ERROR_TEXT_BYTES)),
+            what: Val(normalize_required_text(report.message, "diagnostic what", MAX_WEB_ERROR_TEXT_BYTES)!),
             why: None,
             fix: None,
             severity: None,
@@ -393,73 +393,73 @@ WebErrorDiagnosticFact: struct {
             span: None,
         }
         if report.code == .Val(code) {
-            validate_code(code)
-            fact.code = Val(code)
+            validate_code(code)!
+            fact.code = Val(code.copy())
         }
         if report.typed_identity == .Val(identity) {
-            fact.typed_identity = Val(normalize_identity(identity, "typed error identity"))
+            fact.typed_identity = Val(normalize_identity(identity, "typed error identity")!)
         }
         if report.details == .Val(details) {
             if details.source_span == .Val(source_span) {
-                fact.span = Val(WebErrorSpan.new(source_span.start, source_span.end))
+                fact.span = Val(WebErrorSpan.new(source_span.start, source_span.end)!)
             }
         }
-        fact.validate()
+        fact.validate()!
         fact
     }
 
     from_dev_status: fn(facts: WebErrorDevStatusFacts) -> WebErrorDiagnosticFact WebErrorPageError! {
-        ^fact: WebErrorDiagnosticFact{code: None, what: Val(normalize_required_text(facts.diagnostic, "diagnostic what", MAX_WEB_ERROR_TEXT_BYTES)), why: None, fix: None, severity: None, moment: None, typed_identity: None, span: None}
+        ^fact: WebErrorDiagnosticFact{code: None, what: Val(normalize_required_text(facts.diagnostic, "diagnostic what", MAX_WEB_ERROR_TEXT_BYTES)!), why: None, fix: None, severity: None, moment: None, typed_identity: None, span: None}
         if facts.code != "" {
-            validate_code(facts.code)
-            fact.code = Val(facts.code)
+            validate_code(facts.code)!
+            fact.code = Val(facts.code.copy())
         }
-        fact.validate()
+        fact.validate()!
         fact
     }
 
-    internal_placeholder: fn() -> WebErrorDiagnosticFact Never! {
+    internal_placeholder: fn() -> WebErrorDiagnosticFact {
         WebErrorDiagnosticFact{code: None, what: Val("Internal development-service failure"), why: None, fix: None, severity: None, moment: None, typed_identity: None, span: None}
     }
 
     with_span: fn(self, span: WebErrorSpan?) -> WebErrorDiagnosticFact WebErrorPageError! {
-        if span == .Val(value) -> value.validate()
+        if span == .Val(value) { value.validate()! }
         ^updated: self
-        updated.span = span
-        updated.validate()
+        updated.span = span.copy()
+        updated.validate()!
         updated
     }
 
     validate: fn(self) WebErrorPageError! {
-        if self.code == .Val(code) -> validate_code(code)
-        if self.what == None -> return Err(WebErrorPageError.EmptyField{field: "diagnostic what"})
-        validate_optional_text(self.what, "diagnostic what", MAX_WEB_ERROR_TEXT_BYTES)
-        validate_optional_text(self.why, "diagnostic why", MAX_WEB_ERROR_TEXT_BYTES)
-        validate_optional_text(self.fix, "diagnostic fix", MAX_WEB_ERROR_TEXT_BYTES)
-        if self.severity == .Val(value) -> validate_identity(value, "diagnostic severity")
-        if self.moment == .Val(value) -> validate_identity(value, "diagnostic moment")
-        if self.typed_identity == .Val(value) -> validate_identity(value, "typed error identity")
-        if self.span == .Val(span) -> span.validate()
+        if self.code == .Val(code) { validate_code(code)! }
+        if self.what == None { return Err(WebErrorPageError.EmptyField{field: "diagnostic what"}) }
+        validate_optional_text(self.what, "diagnostic what", MAX_WEB_ERROR_TEXT_BYTES)!
+        validate_optional_text(self.why, "diagnostic why", MAX_WEB_ERROR_TEXT_BYTES)!
+        validate_optional_text(self.fix, "diagnostic fix", MAX_WEB_ERROR_TEXT_BYTES)!
+        if self.severity == .Val(value) { validate_identity(value, "diagnostic severity")! }
+        if self.moment == .Val(value) { validate_identity(value, "diagnostic moment")! }
+        if self.typed_identity == .Val(value) { validate_identity(value, "typed error identity")! }
+        if self.span == .Val(span) { span.validate()! }
     }
 
     json: fn(self) -> String { self.json_with_edits([WebErrorEdit]{}) }
 
     json_with_edits: fn(self, edits: [WebErrorEdit]) -> String {
         ^fields: [String]{}
-        if self.code == .Val(value) -> fields.push("\"code\":{foundation_json_quote(value)}")
-        if self.what == .Val(value) -> fields.push("\"what\":{foundation_json_quote(value)}")
-        if self.why == .Val(value) -> fields.push("\"why\":{foundation_json_quote(value)}")
-        if self.fix == .Val(value) -> fields.push("\"fix\":{foundation_json_quote(value)}")
+        if self.code == .Val(value) { fields.push("\"code\":{foundation_json_quote(value)}") }
+        if self.what == .Val(value) { fields.push("\"what\":{foundation_json_quote(value)}") }
+        if self.why == .Val(value) { fields.push("\"why\":{foundation_json_quote(value)}") }
+        if self.fix == .Val(value) { fields.push("\"fix\":{foundation_json_quote(value)}") }
         if self.severity == .Val(value) {
             fields.push("\"severity\":{foundation_json_quote(value)}")
         }
-        if self.moment == .Val(value) -> fields.push("\"moment\":{foundation_json_quote(value)}")
+        if self.moment == .Val(value) { fields.push("\"moment\":{foundation_json_quote(value)}") }
         if self.typed_identity == .Val(value) {
             fields.push("\"typed_identity\":{foundation_json_quote(value)}")
         }
-        if self.span == .Val(span) -> fields.push("\"span\":{span.json()}")
+        if self.span == .Val(span) { fields.push("\"span\":{span.json()}") }
         if edits.len() > 0 {
-            rendered: loop edit in edits -> edit.json()
+            rendered: [loop edit in edits { edit.json() }]
             fields.push("\"fix_edits\":[{rendered.join(",")}]")
         }
         "{{{fields.join(",")}}}"
@@ -491,39 +491,39 @@ WebErrorPage: struct {
     failure_id: String,
 
     new: fn(identity: WebErrorPageIdentity, diagnostic: WebErrorDiagnosticFact, source_excerpts: [WebErrorSourceExcerpt], related_cause: WebErrorDiagnosticFact?, action_links: [WebErrorActionLink]) -> WebErrorPage WebErrorPageError! {
-        WebErrorPage.new_with_status(500, identity, diagnostic, source_excerpts, related_cause, action_links)
+        WebErrorPage.new_with_status(500, identity, diagnostic, source_excerpts, related_cause, action_links)!
     }
 
     new_with_status: fn(status: Int, identity: WebErrorPageIdentity, diagnostic: WebErrorDiagnosticFact, source_excerpts: [WebErrorSourceExcerpt], related_cause: WebErrorDiagnosticFact?, action_links: [WebErrorActionLink]) -> WebErrorPage WebErrorPageError! {
-        validate_status(status)
-        identity.validate()
-        diagnostic.validate()
-        if related_cause == .Val(cause) -> cause.validate()
+        validate_status(status)!
+        identity.validate()!
+        diagnostic.validate()!
+        if related_cause == .Val(cause) { cause.validate()! }
         if source_excerpts.len() > MAX_WEB_ERROR_SOURCE_EXCERPTS {
             return Err(WebErrorPageError.TooManyItems{field: "source excerpts"})
         }
         if action_links.len() > MAX_WEB_ERROR_ACTION_LINKS {
             return Err(WebErrorPageError.TooManyItems{field: "action links"})
         }
-        loop excerpt in source_excerpts -> excerpt.validate()
-        loop link in action_links -> link.validate()
+        loop excerpt in source_excerpts { excerpt.validate()! }
+        loop link in action_links { link.validate()! }
         ^excerpts: source_excerpts
         excerpts.sort_by(source_excerpt_order)
         ^links: action_links
         links.sort_by(action_link_order)
-        ^page: WebErrorPage{identity: identity, diagnostic: diagnostic, internal: None, edits: [WebErrorEdit]{}, source_excerpts: excerpts, related_cause: related_cause, action_links: links, status: status, failure_id: ""}
-        page.validate_size()
+        ^page: WebErrorPage{identity: identity.copy(), diagnostic: diagnostic.copy(), internal: None, edits: [WebErrorEdit]{}, source_excerpts: excerpts, related_cause: related_cause.copy(), action_links: links, status: status, failure_id: ""}
+        page.validate_size()!
         page.failure_id = page.compute_failure_id()
         page
     }
 
     from_report: fn(identity: WebErrorPageIdentity, report: JetErrorReport, action_links: [WebErrorActionLink]) -> WebErrorPage WebErrorPageError! {
-        diagnostic: WebErrorDiagnosticFact.from_report(report)
+        diagnostic: WebErrorDiagnosticFact.from_report(report)!
         ^related_cause: WebErrorDiagnosticFact?{None}
         if report.causes.len() > 0 {
-            related_cause = Val(WebErrorDiagnosticFact.from_report(report.causes[0]))
+            related_cause = Val(WebErrorDiagnosticFact.from_report(report.causes[0])!)
         }
-        WebErrorPage.new(identity, diagnostic, report_source_excerpts(report), related_cause, action_links)
+        WebErrorPage.new(identity, diagnostic, report_source_excerpts(report)!, related_cause, action_links)!
     }
 
     from_diagnostic: fn(identity: WebErrorPageIdentity, diagnostic: Diagnostic, source_excerpts: [WebErrorSourceExcerpt], action_links: [WebErrorActionLink]) -> WebErrorPage WebErrorPageError! {
@@ -532,63 +532,63 @@ WebErrorPage: struct {
             applicability = Val(web_error_applicability_name(value))
         }
         ^safety: String?{None}
-        if diagnostic.safety == .Val(value) -> safety = Val(web_error_safety_name(value))
+        if diagnostic.safety == .Val(value) { safety = Val(web_error_safety_name(value)) }
         // The diagnostic's primary edit, its canonical fix_edits, then its structured suggestions.
         ^edits: [WebErrorEdit]{}
         if diagnostic.edit == .Val(edit) {
-            edits.push(WebErrorEdit.from_diagnostic(identity.source_id, edit, applicability, safety))
+            edits.push(WebErrorEdit.from_diagnostic(identity.source_id, edit, applicability, safety)!)
         }
         loop other in diagnostic.fix_edits {
             if diagnostic.edit == .Val(primary) && primary.span == other.span && primary.new_text == other.new_text && primary.path == other.path {
-                next
+                skip
             }
-            edits.push(WebErrorEdit.from_diagnostic(identity.source_id, other, applicability, safety))
+            edits.push(WebErrorEdit.from_diagnostic(identity.source_id, other, applicability, safety)!)
         }
         if diagnostic.structured == .Val(.SuggestedEdits(suggested)) {
             loop edit in suggested {
-                edits.push(WebErrorEdit.from_diagnostic(identity.source_id, edit, applicability, safety))
+                edits.push(WebErrorEdit.from_diagnostic(identity.source_id, edit, applicability, safety)!)
             }
         }
-        page: WebErrorPage.new(identity, WebErrorDiagnosticFact.from_diagnostic(diagnostic), source_excerpts, None, action_links)
-        page.with_edits(edits)
+        page: WebErrorPage.new(identity, WebErrorDiagnosticFact.from_diagnostic(diagnostic)!, source_excerpts, None, action_links)!
+        page.with_edits(edits)!
     }
 
     from_internal: fn(identity: WebErrorPageIdentity, code: String, message: String, action_links: [WebErrorActionLink]) -> WebErrorPage WebErrorPageError! {
-        internal: WebErrorInternalFact.new(code, message)
-        ^page: WebErrorPage.new(identity, WebErrorDiagnosticFact.internal_placeholder(), [WebErrorSourceExcerpt]{}, None, action_links)
+        internal: WebErrorInternalFact.new(code, message)!
+        ^page: WebErrorPage.new(identity, WebErrorDiagnosticFact.internal_placeholder(), [WebErrorSourceExcerpt]{}, None, action_links)!
         page.internal = Val(internal)
         page.failure_id = page.compute_failure_id()
-        page.validate_size()
+        page.validate_size()!
         page
     }
 
     from_dev_status: fn(identity: WebErrorPageIdentity, facts: WebErrorDevStatusFacts, action_links: [WebErrorActionLink]) -> WebErrorPage? WebErrorPageError! {
-        if !facts.is_error() -> return None
+        if !facts.is_error() { return None }
         if facts.is_internal_failure() {
-            return Val(WebErrorPage.from_internal(identity, facts.code, facts.diagnostic, action_links))
+            return Val(WebErrorPage.from_internal(identity, facts.code, facts.diagnostic, action_links)!)
         }
-        Val(WebErrorPage.new(identity, WebErrorDiagnosticFact.from_dev_status(facts), [WebErrorSourceExcerpt]{}, None, action_links))
+        Val(WebErrorPage.new(identity, WebErrorDiagnosticFact.from_dev_status(facts)!, [WebErrorSourceExcerpt]{}, None, action_links)!)
     }
 
     with_edits: fn(self, edits: [WebErrorEdit]) -> WebErrorPage WebErrorPageError! {
         if edits.len() > MAX_WEB_ERROR_EDITS {
             return Err(WebErrorPageError.TooManyItems{field: "fix edits"})
         }
-        loop edit in edits -> edit.validate()
+        loop edit_value in edits { edit_value.validate()! }
         ^page: self
-        page.edits = edits
+        page.edits = edits.copy()
         page.edits.sort_by(web_error_edit_order)
         page.failure_id = page.compute_failure_id()
-        page.validate_size()
+        page.validate_size()!
         page
     }
 
     with_status: fn(self, status: Int) -> WebErrorPage WebErrorPageError! {
-        validate_status(status)
+        validate_status(status)!
         ^page: self
         page.status = status
         page.failure_id = page.compute_failure_id()
-        page.validate_size()
+        page.validate_size()!
         page
     }
 
@@ -596,23 +596,23 @@ WebErrorPage: struct {
         if source_excerpts.len() > MAX_WEB_ERROR_SOURCE_EXCERPTS {
             return Err(WebErrorPageError.TooManyItems{field: "source excerpts"})
         }
-        loop excerpt in source_excerpts -> excerpt.validate()
+        loop excerpt in source_excerpts { excerpt.validate()! }
         ^page: self
-        page.source_excerpts = source_excerpts
+        page.source_excerpts = source_excerpts.copy()
         page.source_excerpts.sort_by(source_excerpt_order)
         page.failure_id = page.compute_failure_id()
-        page.validate_size()
+        page.validate_size()!
         page
     }
 
     is_internal: fn(self) -> Bool { self.internal != None }
 
     validate: fn(self) WebErrorPageError! {
-        validate_status(self.status)
-        self.identity.validate()
-        self.diagnostic.validate()
-        if self.internal == .Val(internal) -> internal.validate()
-        if self.related_cause == .Val(cause) -> cause.validate()
+        validate_status(self.status)!
+        self.identity.validate()!
+        self.diagnostic.validate()!
+        if self.internal == .Val(internal) { internal.validate()! }
+        if self.related_cause == .Val(cause) { cause.validate()! }
         if self.source_excerpts.len() > MAX_WEB_ERROR_SOURCE_EXCERPTS {
             return Err(WebErrorPageError.TooManyItems{field: "source excerpts"})
         }
@@ -622,17 +622,17 @@ WebErrorPage: struct {
         if self.action_links.len() > MAX_WEB_ERROR_ACTION_LINKS {
             return Err(WebErrorPageError.TooManyItems{field: "action links"})
         }
-        loop edit in self.edits -> edit.validate()
-        loop excerpt in self.source_excerpts -> excerpt.validate()
-        loop link in self.action_links -> link.validate()
-        self.validate_size()
+        loop edit_value in self.edits { edit_value.validate()! }
+        loop excerpt in self.source_excerpts { excerpt.validate()! }
+        loop link in self.action_links { link.validate()! }
+        self.validate_size()!
     }
 
     project: fn(self, accept: String, capabilities: WebErrorCapabilities) -> WebErrorProjection WebErrorPageError! {
         if accept.bytes().len() > MAX_WEB_ERROR_ACCEPT_BYTES || jettrace_has_control(accept) {
             return Err(WebErrorPageError.InvalidAccept)
         }
-        self.validate()
+        self.validate()!
         // GATE #4483: the capability's release flag is the release boundary;
         // the porting host's debug assertions are never consulted.
         facts: WebErrorFacts.from_page(self, capabilities.permits_local_details())
@@ -645,7 +645,7 @@ WebErrorPage: struct {
         if body.bytes().len() > MAX_WEB_ERROR_OUTPUT_BYTES {
             return Err(WebErrorPageError.OutputTooLarge)
         }
-        WebErrorProjection{status: self.status, content_type: content_type, body: body, fact_digest: fact_digest, failure_id: self.failure_id, redacted: facts.redacted}
+        WebErrorProjection{status: self.status, content_type: content_type, body: body, fact_digest: fact_digest, failure_id: self.failure_id.copy(), redacted: facts.redacted}
     }
 
     validate_size: fn(self) WebErrorPageError! {
@@ -653,16 +653,16 @@ WebErrorPage: struct {
         if self.internal == .Val(internal) {
             bytes += internal.code.bytes().len() + internal.message.bytes().len()
         }
-        loop edit in self.edits -> bytes += edit.byte_count()
-        if self.related_cause == .Val(cause) -> bytes += cause.byte_count()
-        loop excerpt in self.source_excerpts -> bytes += excerpt.byte_count()
+        loop edit_value in self.edits { bytes += edit_value.byte_count() }
+        if self.related_cause == .Val(cause) { bytes += cause.byte_count() }
+        loop excerpt in self.source_excerpts { bytes += excerpt.byte_count() }
         loop link in self.action_links {
             bytes += link.label.bytes().len() + link.href.bytes().len()
         }
-        if bytes > MAX_WEB_ERROR_INPUT_BYTES -> return Err(WebErrorPageError.InputTooLarge)
+        if bytes > MAX_WEB_ERROR_INPUT_BYTES { return Err(WebErrorPageError.InputTooLarge) }
     }
 
-    compute_failure_id: fn(self) -> String Never! {
+    compute_failure_id: fn(self) -> String {
         "fail-{sha256_hex(WebErrorFacts.from_page(self, true).canonical_json())}"
     }
 }
@@ -679,51 +679,54 @@ WebErrorFacts: struct {
     action_links: [WebErrorActionLink],
     redacted: Bool,
 
-    from_page: fn(page: WebErrorPage, local: Bool) -> WebErrorFacts Never! {
-        ^diagnostic: page.diagnostic
-        ^internal: page.internal
+    from_page: fn(page: WebErrorPage, local: Bool) -> WebErrorFacts {
+        ^diagnostic: page.diagnostic.copy()
+        ^internal: page.internal.copy()
         if !local {
             diagnostic.why = None
             diagnostic.fix = None
             diagnostic.typed_identity = None
             diagnostic.span = None
             if page.internal == .Val(value) {
-                internal = Val(WebErrorInternalFact{code: value.code, message: WEB_ERROR_REDACTED})
+                internal = Val(WebErrorInternalFact{code: value.code.copy(), message: WEB_ERROR_REDACTED})
             }
         }
         WebErrorFacts{
             status: page.status,
-            failure_id: page.failure_id,
+            failure_id: page.failure_id.copy(),
             identity: page.identity.redacted(),
             diagnostic: diagnostic,
             internal: internal,
-            edits: if local -> page.edits else -> [WebErrorEdit]{},
-            source_excerpts: if local -> page.source_excerpts else -> [WebErrorSourceExcerpt]{},
-            related_cause: if local -> page.related_cause else -> None,
-            action_links: if local -> page.action_links else -> [WebErrorActionLink]{},
+            edits: if local { page.edits.copy() } else { [WebErrorEdit]{} },
+            source_excerpts: if local { page.source_excerpts.copy() } else { [WebErrorSourceExcerpt]{} },
+            related_cause: if local { page.related_cause.copy() } else { None },
+            action_links: if local { page.action_links.copy() } else { [WebErrorActionLink]{} },
             redacted: !local,
         }
     }
 
-    canonical_json: fn(self) -> String Never! { self.json(false) }
+    canonical_json: fn(self) -> String { self.json(false) }
 
-    render_json: fn(self) -> String Never! { self.json(true) }
+    render_json: fn(self) -> String { self.json(true) }
 
-    json: fn(self, include_failure_id: Bool) -> String Never! {
-        excerpts: loop excerpt in self.source_excerpts -> excerpt.json()
-        links: loop link in self.action_links -> link.json()
+    json: fn(self, include_failure_id: Bool) -> String {
+        excerpts: [loop excerpt in self.source_excerpts { excerpt.json() }]
+        links: [loop link in self.action_links { link.json() }]
         ^fields: [String]{"\"schema\":{foundation_json_quote(WEB_ERROR_PAGE_SCHEMA)}", "\"status\":{self.status}"}
         if include_failure_id {
             fields.push("\"failure_id\":{foundation_json_quote(self.failure_id)}")
         }
-        kind: if self.internal != None -> "internal" else -> "diagnostic"
+        kind: if self.internal != None { "internal" } else { "diagnostic" }
         fields.push("\"kind\":{foundation_json_quote(kind)}")
-        fields.push("\"redacted\":{if self.redacted -> "true" else -> "false"}")
+        fields.push("\"redacted\":{if self.redacted { "true" } else { "false" }}")
         fields.push("\"identity\":{self.identity.json()}")
-        if self.internal == .Val(internal) {
-            fields.push("\"internal\":{internal.json()}")
-            fields.push("\"diagnostic\":null")
-        } else { fields.push("\"diagnostic\":{self.diagnostic.json_with_edits(self.edits)}") }
+        if {
+            self.internal == .Val(internal) -> {
+                fields.push("\"internal\":{internal.json()}")
+                fields.push("\"diagnostic\":null")
+            }
+            else -> { fields.push("\"diagnostic\":{self.diagnostic.json_with_edits(self.edits)}") }
+        }
         cause: if self.related_cause == {
             .Val(value) -> value.json()
             .None -> "null"
@@ -737,7 +740,7 @@ WebErrorFacts: struct {
     render_html: fn(self) -> String {
         ^html: "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\"><title>Jet development error</title><style>body{{font:16px system-ui,sans-serif;max-width:58rem;margin:2rem auto;padding:0 1rem;color:#202124}}main{{border:1px solid #d0d7de;border-radius:.5rem;padding:1.5rem}}h1{{font-size:1.5rem;margin:.25rem 0 1rem}}h2{{font-size:1rem;margin:1.5rem 0 .5rem}}dl{{display:grid;grid-template-columns:max-content 1fr;gap:.35rem .9rem}}dt{{font-weight:600}}dd{{margin:0;overflow-wrap:anywhere}}pre{{background:#f6f8fa;padding:.75rem;overflow:auto;white-space:pre-wrap}}a{{display:inline-block;margin:.25rem .5rem .25rem 0}}code{{font-family:ui-monospace,monospace}}.muted{{color:#57606a}}.redacted{{background:#fff8c5;padding:.75rem}}</style></head><body><main data-schema=\"jet.dev.error/v1\">"
         html = "{html}<p class=\"muted\">Jet local development error</p><h1>"
-        if self.diagnostic.what == .Val(value) -> html = "{html}{browser_web_html_escape(value)}"
+        if self.diagnostic.what == .Val(value) { html = "{html}{browser_web_html_escape(value)}" }
         code: if self.diagnostic.code == {
             .Val(value) -> browser_web_html_escape(value)
             .None -> "diagnostic code unavailable"
@@ -746,10 +749,10 @@ WebErrorFacts: struct {
         html = "{html}</h1><p><code>{code}</code> · HTTP {self.status} · <code data-failure-id=\"{failure_id}\">{failure_id}</code></p><h2>Request identity</h2><dl>"
         html = "{html}{html_pair("request id", self.identity.request_id)}{html_pair("session id", self.identity.session_id)}{html_pair("source id", self.identity.source_id)}{html_pair("build id", self.identity.build_id)}{html_pair("revision", self.identity.revision)}"
         html = "{html}</dl><h2>Diagnostic</h2><dl>"
-        if self.diagnostic.why == .Val(value) -> html = "{html}{html_pair("why", value)}"
-        if self.diagnostic.fix == .Val(value) -> html = "{html}{html_pair("fix", value)}"
-        if self.diagnostic.moment == .Val(value) -> html = "{html}{html_pair("moment", value)}"
-        if self.diagnostic.severity == .Val(value) -> html = "{html}{html_pair("severity", value)}"
+        if self.diagnostic.why == .Val(value) { html = "{html}{html_pair("why", value)}" }
+        if self.diagnostic.fix == .Val(value) { html = "{html}{html_pair("fix", value)}" }
+        if self.diagnostic.moment == .Val(value) { html = "{html}{html_pair("moment", value)}" }
+        if self.diagnostic.severity == .Val(value) { html = "{html}{html_pair("severity", value)}" }
         if self.diagnostic.typed_identity == .Val(value) {
             html = "{html}{html_pair("typed identity", value)}"
         }
@@ -757,24 +760,27 @@ WebErrorFacts: struct {
             html = "{html}{html_pair("span", "{span.start}..{span.end}")}"
         }
         html = "{html}</dl>"
-        if self.redacted {
-            html = "{html}<p class=\"redacted\">Local source, cause, and action details are unavailable outside a local development capability.</p>"
-        } else {
-            html = "{html}{render_source_html(self.source_excerpts)}"
-            if self.related_cause == .Val(cause) {
-                html = "{html}<h2>Related cause</h2><dl>"
-                if cause.code == .Val(value) -> html = "{html}{html_pair("code", value)}"
-                if cause.what == .Val(value) -> html = "{html}{html_pair("what", value)}"
-                if cause.why == .Val(value) -> html = "{html}{html_pair("why", value)}"
-                if cause.fix == .Val(value) -> html = "{html}{html_pair("fix", value)}"
-                html = "{html}</dl>"
+        if {
+            self.redacted -> {
+                html = "{html}<p class=\"redacted\">Local source, cause, and action details are unavailable outside a local development capability.</p>"
             }
-            if self.action_links.len() > 0 {
-                html = "{html}<h2>Actions</h2><p>"
-                loop link in self.action_links {
-                    html = "{html}<a rel=\"noreferrer\" href=\"{browser_web_html_escape(link.href)}\">{browser_web_html_escape(link.label)}</a>"
+            else -> {
+                html = "{html}{render_source_html(self.source_excerpts)}"
+                if self.related_cause == .Val(cause) {
+                    html = "{html}<h2>Related cause</h2><dl>"
+                    if cause.code == .Val(value) { html = "{html}{html_pair("code", value)}" }
+                    if cause.what == .Val(value) { html = "{html}{html_pair("what", value)}" }
+                    if cause.why == .Val(value) { html = "{html}{html_pair("why", value)}" }
+                    if cause.fix == .Val(value) { html = "{html}{html_pair("fix", value)}" }
+                    html = "{html}</dl>"
                 }
-                html = "{html}</p>"
+                if self.action_links.len() > 0 {
+                    html = "{html}<h2>Actions</h2><p>"
+                    loop link in self.action_links {
+                        html = "{html}<a rel=\"noreferrer\" href=\"{browser_web_html_escape(link.href)}\">{browser_web_html_escape(link.label)}</a>"
+                    }
+                    html = "{html}</p>"
+                }
             }
         }
         "{html}</main></body></html>"
@@ -783,22 +789,22 @@ WebErrorFacts: struct {
 
 report_source_excerpts: fn(report: JetErrorReport) -> [WebErrorSourceExcerpt] WebErrorPageError! {
     ^excerpts: [WebErrorSourceExcerpt]{}
-    if report.origin == .Val(origin) -> excerpts.push(source_excerpt_from_journey(origin))
-    loop frame in report.source_journey -> excerpts.push(source_excerpt_from_journey(frame))
-    loop frame in report.context_frames -> excerpts.push(source_excerpt_from_context(frame))
+    if report.origin == .Val(origin) { excerpts.push(source_excerpt_from_journey(origin)!) }
+    loop frame in report.source_journey { excerpts.push(source_excerpt_from_journey(frame)!) }
+    loop frame in report.context_frames { excerpts.push(source_excerpt_from_context(frame)!) }
     excerpts
 }
 
 source_excerpt_from_journey: fn(frame: JetErrorJourneyFrame) -> WebErrorSourceExcerpt WebErrorPageError! {
-    excerpt: if frame.note == "" -> String?{None} else -> Val(frame.note)
-    line: if frame.line > 0 -> Int?{Val(frame.line)} else -> None
-    column: if frame.column > 0 -> Int?{Val(frame.column)} else -> None
-    WebErrorSourceExcerpt.without_span(frame.file, frame.fn_name, excerpt).with_location(line, column)
+    excerpt: if frame.note == "" { String?{None} } else { Val(frame.note.copy()) }
+    line: if frame.line > 0 { Int?{Val(frame.line)} } else { None }
+    column: if frame.column > 0 { Int?{Val(frame.column)} } else { None }
+    WebErrorSourceExcerpt.without_span(frame.file, frame.fn_name, excerpt)!.with_location(line, column)!
 }
 
 source_excerpt_from_context: fn(frame: JetErrorContextFrame) -> WebErrorSourceExcerpt WebErrorPageError! {
-    line: if frame.line > 0 -> Int?{Val(frame.line)} else -> None
-    WebErrorSourceExcerpt.without_span(frame.file, "context", Val(frame.text)).with_location(line, None)
+    line: if frame.line > 0 { Int?{Val(frame.line)} } else { None }
+    WebErrorSourceExcerpt.without_span(frame.file, "context", Val(frame.text))!.with_location(line, None)!
 }
 
 web_error_applicability_name: fn(applicability: DiagnosticFixApplicability) -> String {
@@ -828,74 +834,74 @@ web_error_moment_name: fn(moment: DiagnosticMoment) -> String {
 }
 
 web_error_position_valid: fn(position: Int?) -> Bool {
-    if position == .Val(value) -> return value > 0
+    if position == .Val(value) { return value > 0 }
     true
 }
 
 web_error_optional_bytes: fn(value: String?) -> Int {
-    if value == .Val(text) -> return text.bytes().len()
+    if value == .Val(text) { return text.bytes().len() }
     0
 }
 
 normalize_identity: fn(value: String, field: String) -> String WebErrorPageError! {
-    validate_identity(value, field)
+    validate_identity(value, field)!
     redact_identity(value)
 }
 
 normalize_source_identity: fn(value: String) -> String WebErrorPageError! {
-    validate_source_identity(value)
+    validate_source_identity(value)!
     redact_identity(value)
 }
 
 redact_identity: fn(value: String) -> String {
-    if contains_sensitive_marker(value) -> return WEB_ERROR_REDACTED
+    if contains_sensitive_marker(value) { return WEB_ERROR_REDACTED }
     value.copy()
 }
 
 validate_identity: fn(value: String, field: String) WebErrorPageError! {
-    if value == "" -> return Err(WebErrorPageError.EmptyField{field: field})
+    if value == "" { return Err(WebErrorPageError.EmptyField{field: field.copy()}) }
     if value.bytes().len() > MAX_WEB_ERROR_ID_BYTES {
-        return Err(WebErrorPageError.TextTooLarge{field: field})
+        return Err(WebErrorPageError.TextTooLarge{field: field.copy()})
     }
-    if jettrace_has_control(value) -> return Err(WebErrorPageError.ControlCharacter{field: field})
+    if jettrace_has_control(value) { return Err(WebErrorPageError.ControlCharacter{field: field.copy()}) }
     loop byte in value.bytes() {
         code: Int{byte}
         // Whitespace, `<`, `>`, `"`, `'`, `` ` `` and `\` never name an identity.
         if code == 32 || code == 60 || code == 62 || code == 34 || code == 39 || code == 96 || code == 92 {
-            return Err(WebErrorPageError.InvalidIdentity{field: field})
+            return Err(WebErrorPageError.InvalidIdentity{field: field.copy()})
         }
     }
 }
 
 validate_source_identity: fn(value: String) WebErrorPageError! {
-    validate_identity(value, "source id")
-    if value.starts_with("//") -> return Err(WebErrorPageError.InvalidIdentity{field: "source id"})
+    validate_identity(value, "source id")!
+    if value.starts_with("//") { return Err(WebErrorPageError.InvalidIdentity{field: "source id"}) }
     loop part in value.split("/") {
-        if part == ".." -> return Err(WebErrorPageError.InvalidIdentity{field: "source id"})
+        if part == ".." { return Err(WebErrorPageError.InvalidIdentity{field: "source id"}) }
     }
 }
 
-validate_code: fn(value: String) WebErrorPageError! { validate_identity(value, "diagnostic code") }
+validate_code: fn(value: String) WebErrorPageError! { validate_identity(value, "diagnostic code")! }
 
 normalize_required_text: fn(value: String, field: String, limit: Int) -> String WebErrorPageError! {
-    if value == "" -> return Err(WebErrorPageError.EmptyField{field: field})
-    normalized: normalize_text(value, field, limit)
-    if contains_sensitive_marker(normalized) -> return WEB_ERROR_REDACTED
+    if value == "" { return Err(WebErrorPageError.EmptyField{field: field.copy()}) }
+    normalized: normalize_text(value, field, limit)!
+    if contains_sensitive_marker(normalized) { return WEB_ERROR_REDACTED }
     normalized
 }
 
 normalize_optional_text: fn(value: String?, field: String, limit: Int) -> String? WebErrorPageError! {
-    text: value ?? return None
-    if text == "" -> return None
-    normalized: normalize_text(text, field, limit)
-    if contains_sensitive_marker(normalized) -> return None
+    text: value.copy() ?? return None
+    if text == "" { return None }
+    normalized: normalize_text(text, field, limit)!
+    if contains_sensitive_marker(normalized) { return None }
     Val(normalized)
 }
 
 // Controls other than tab, newline and carriage return become U+FFFD.
 normalize_text: fn(value: String, field: String, limit: Int) -> String WebErrorPageError! {
     bytes: value.bytes()
-    if bytes.len() > limit -> return Err(WebErrorPageError.TextTooLarge{field: field})
+    if bytes.len() > limit { return Err(WebErrorPageError.TextTooLarge{field: field.copy()}) }
     ^out: [U8]{}
     ^index: 0
     loop index < bytes.len() {
@@ -905,15 +911,18 @@ normalize_text: fn(value: String, field: String, limit: Int) -> String WebErrorP
             if continuation >= 128 && continuation <= 159 {
                 out.extend(WEB_ERROR_REPLACEMENT_BYTES)
                 index += 2
-                next
+                skip
             }
         }
-        if (code <= 31 && code != 9 && code != 10 && code != 13) || code == 127 {
-            out.extend(WEB_ERROR_REPLACEMENT_BYTES)
-        } else { out.push(bytes[index]) }
+        if {
+            (code <= 31 && code != 9 && code != 10 && code != 13) || code == 127 -> {
+                out.extend(WEB_ERROR_REPLACEMENT_BYTES)
+            }
+            else -> { out.push(bytes[index]) }
+        }
         index += 1
     }
-    String.from_bytes(out) ?? value
+    String.from_bytes(out) !! value.copy()
 }
 
 // A control character other than tab, newline or carriage return.
@@ -921,23 +930,23 @@ web_error_has_disallowed_control: fn(value: String) -> Bool {
     bytes: value.bytes()
     loop index in 0..<bytes.len() {
         code: Int{bytes[index]}
-        if (code <= 31 && code != 9 && code != 10 && code != 13) || code == 127 -> return true
+        if (code <= 31 && code != 9 && code != 10 && code != 13) || code == 127 { return true }
         if code == 194 && index + 1 < bytes.len() {
             continuation: Int{bytes[index + 1]}
-            if continuation >= 128 && continuation <= 159 -> return true
+            if continuation >= 128 && continuation <= 159 { return true }
         }
     }
     false
 }
 
 validate_optional_text: fn(value: String?, field: String, limit: Int) WebErrorPageError! {
-    text: value ?? return Ok()
-    if text == "" -> return Err(WebErrorPageError.EmptyField{field: field})
-    if text.bytes().len() > limit -> return Err(WebErrorPageError.TextTooLarge{field: field})
+    text: value.copy() ?? return Ok()
+    if text == "" { return Err(WebErrorPageError.EmptyField{field: field.copy()}) }
+    if text.bytes().len() > limit { return Err(WebErrorPageError.TextTooLarge{field: field.copy()}) }
     if web_error_has_disallowed_control(text) {
-        return Err(WebErrorPageError.ControlCharacter{field: field})
+        return Err(WebErrorPageError.ControlCharacter{field: field.copy()})
     }
-    if contains_sensitive_marker(text) -> return Err(WebErrorPageError.UnsafeContent{field: field})
+    if contains_sensitive_marker(text) { return Err(WebErrorPageError.UnsafeContent{field: field.copy()}) }
 }
 
 contains_sensitive_marker: fn(value: String) -> Bool {
@@ -946,7 +955,7 @@ contains_sensitive_marker: fn(value: String) -> Bool {
 }
 
 validate_href: fn(value: String) WebErrorPageError! {
-    if value == "" -> return Err(WebErrorPageError.EmptyField{field: "action href"})
+    if value == "" { return Err(WebErrorPageError.EmptyField{field: "action href"}) }
     if value.bytes().len() > MAX_WEB_ERROR_LINK_BYTES {
         return Err(WebErrorPageError.TextTooLarge{field: "action href"})
     }
@@ -955,17 +964,17 @@ validate_href: fn(value: String) WebErrorPageError! {
     }
     lower: value.to_ascii_lower()
     allowed: (value.starts_with("/") && !value.starts_with("//")) || lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("jet://")
-    if !allowed -> return Err(WebErrorPageError.InvalidLink)
+    if !allowed { return Err(WebErrorPageError.InvalidLink) }
 }
 
 validate_status: fn(status: Int) WebErrorPageError! {
-    if status < 400 || status > 599 -> return Err(WebErrorPageError.InvalidStatus)
+    if status < 400 || status > 599 { return Err(WebErrorPageError.InvalidStatus) }
 }
 
 // Absent values sort first, as the original Option ordering did.
-web_error_optional_text_order: fn(left: String?, right: String?) -> Ordering Never! {
+web_error_optional_text_order: fn(left: String?, right: String?) -> Ordering {
     if left == {
-        .None -> if right == .None -> Ordering.Equal else -> Ordering.Less
+        .None -> if right == .None { Ordering.Equal } else { Ordering.Less }
         .Val(left_text) -> if right == {
             .None -> Ordering.Greater
             .Val(right_text) -> left_text <=> right_text
@@ -973,17 +982,17 @@ web_error_optional_text_order: fn(left: String?, right: String?) -> Ordering Nev
     }
 }
 
-web_error_optional_int: fn(value: Int?) -> Int Never! { value ?? -1 }
+web_error_optional_int: fn(value: Int?) -> Int { value.copy() ?? -1 }
 
-web_error_span_start: fn(span: WebErrorSpan?) -> Int Never! {
-    if span == .Val(value) -> value.start else -> -1
+web_error_span_start: fn(span: WebErrorSpan?) -> Int {
+    if span == .Val(value) { value.start } else { -1 }
 }
 
-web_error_span_end: fn(span: WebErrorSpan?) -> Int Never! {
-    if span == .Val(value) -> value.end else -> -1
+web_error_span_end: fn(span: WebErrorSpan?) -> Int {
+    if span == .Val(value) { value.end } else { -1 }
 }
 
-source_excerpt_order: fn(left: WebErrorSourceExcerpt, right: WebErrorSourceExcerpt) -> Ordering Never! {
+source_excerpt_order: fn(left: WebErrorSourceExcerpt, right: WebErrorSourceExcerpt) -> Ordering {
     (left.source_id <=> right.source_id)
         .then(left.label <=> right.label)
         .then(web_error_span_start(left.span) <=> web_error_span_start(right.span))
@@ -993,11 +1002,11 @@ source_excerpt_order: fn(left: WebErrorSourceExcerpt, right: WebErrorSourceExcer
         .then(web_error_optional_text_order(left.excerpt, right.excerpt))
 }
 
-action_link_order: fn(left: WebErrorActionLink, right: WebErrorActionLink) -> Ordering Never! {
+action_link_order: fn(left: WebErrorActionLink, right: WebErrorActionLink) -> Ordering {
     (left.label <=> right.label).then(left.href <=> right.href)
 }
 
-web_error_edit_order: fn(left: WebErrorEdit, right: WebErrorEdit) -> Ordering Never! {
+web_error_edit_order: fn(left: WebErrorEdit, right: WebErrorEdit) -> Ordering {
     (left.source_id <=> right.source_id)
         .then(left.span.start <=> right.span.start)
         .then(left.span.end <=> right.span.end)
@@ -1011,15 +1020,15 @@ html_pair: fn(label: String, value: String) -> String {
 }
 
 render_source_html: fn(excerpts: [WebErrorSourceExcerpt]) -> String {
-    if excerpts.len() == 0 -> return ""
+    if excerpts.len() == 0 { return "" }
     ^html: "<h2>Source</h2>"
     loop excerpt in excerpts {
         html = "{html}<section><h3>{browser_web_html_escape(excerpt.label)}</h3><p><code>{browser_web_html_escape(excerpt.source_id)}"
         if excerpt.line == .Val(line) {
             html = "{html}:{line}"
-            if excerpt.column == .Val(column) -> html = "{html}:{column}"
+            if excerpt.column == .Val(column) { html = "{html}:{column}" }
         }
-        if excerpt.span == .Val(span) -> html = "{html} bytes {span.start}..{span.end}"
+        if excerpt.span == .Val(span) { html = "{html} bytes {span.start}..{span.end}" }
         html = "{html}</code></p>"
         if excerpt.excerpt == .Val(text) {
             html = "{html}<pre>{browser_web_html_escape(text)}</pre>"
@@ -1034,7 +1043,7 @@ render_source_html: fn(excerpts: [WebErrorSourceExcerpt]) -> String {
 WebErrorAcceptCandidate: struct { quality: Int, specificity: Int, index: Int }
 
 accept_candidate_better: fn(candidate: WebErrorAcceptCandidate, current: WebErrorAcceptCandidate?) -> Bool {
-    existing: current ?? return true
+    existing: current.copy() ?? return true
     candidate.specificity > existing.specificity || (candidate.specificity == existing.specificity && candidate.index < existing.index)
 }
 
@@ -1046,22 +1055,22 @@ negotiate_content_type: fn(accept: String) -> WebErrorContentType {
     loop index in 0..<items.len() {
         pieces: items[index].split(";").to_list()
         media: pieces[0].trim().to_ascii_lower()
-        if media == "" -> next
+        if media == "" { skip }
         ^quality: 1000
         ^valid: true
         loop position in 1..<pieces.len() {
             parts: pieces[position].trim().split("=").to_list()
-            if parts.len() < 2 -> next
+            if parts.len() < 2 { skip }
             if parts[0].trim().to_ascii_lower() == "q" {
-                ^rest: parts[1]
-                loop extra in 2..<parts.len() -> rest = "{rest}={parts[extra]}"
+                ^rest: parts[1].copy()
+                loop extra in 2..<parts.len() { rest = "{rest}={parts[extra]}" }
                 if parse_quality(rest.trim()) == {
                     .Val(value) -> { quality = value }
                     .None -> valid = false
                 }
             }
         }
-        if !valid -> next
+        if !valid { skip }
         ^specificity: 0
         ^target: WebErrorContentType?{None}
         if {
@@ -1082,19 +1091,19 @@ negotiate_content_type: fn(accept: String) -> WebErrorContentType {
                 specificity = 1
             }
             media == "*/*" || media == "*" -> {}
-            else -> next
+            else -> skip
         }
         candidate: WebErrorAcceptCandidate{quality: quality, specificity: specificity, index: index}
         if target == {
             .Val(.HTML) -> {
-                if accept_candidate_better(candidate, html) -> html = Val(candidate)
+                if accept_candidate_better(candidate, html) { html = Val(candidate) }
             }
             .Val(.JSON) -> {
-                if accept_candidate_better(candidate, json) -> json = Val(candidate)
+                if accept_candidate_better(candidate, json) { json = Val(candidate) }
             }
             .None -> {
-                if accept_candidate_better(candidate, html) -> html = Val(candidate)
-                if accept_candidate_better(candidate, json) -> json = Val(candidate)
+                if accept_candidate_better(candidate, html) { html = Val(candidate) }
+                if accept_candidate_better(candidate, json) { json = Val(candidate) }
             }
         }
     }
@@ -1107,25 +1116,25 @@ negotiate_content_type: fn(accept: String) -> WebErrorContentType {
 }
 
 parse_quality: fn(value: String) -> Int? {
-    if value == "0" -> return Val(0)
-    if value == "1" -> return Val(1000)
+    if value == "0" { return Val(0) }
+    if value == "1" { return Val(1000) }
     parts: value.split(".").to_list()
-    if parts.len() != 2 -> return None
+    if parts.len() != 2 { return None }
     whole: parts[0]
     fraction: parts[1]
-    if whole != "0" && whole != "1" -> return None
+    if whole != "0" && whole != "1" { return None }
     digits: fraction.bytes()
-    if digits.len() == 0 || digits.len() > 3 -> return None
+    if digits.len() == 0 || digits.len() > 3 { return None }
     ^fractional: 0
     loop position in 0..<3 {
         ^digit: 0
         if position < digits.len() {
             code: Int{digits[position]}
-            if code < 48 || code > 57 -> return None
+            if code < 48 || code > 57 { return None }
             digit = code - 48
         }
         fractional = fractional * 10 + digit
     }
-    if whole == "1" -> return if fractional == 0 -> Val(1000) else -> None
+    if whole == "1" { return if fractional == 0 { Val(1000) } else { None } }
     Val(fractional)
 }

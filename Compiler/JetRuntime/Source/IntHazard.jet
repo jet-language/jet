@@ -31,7 +31,7 @@ INT_HAZARD_TCB_RECORD: I64{736}
     loop {
         head: sync_load(int_hazard_root)
         sync_store(wrapping(record + I64{8}), head)
-        if sync_cas(int_hazard_root, head, record) == head -> break
+        if sync_cas(int_hazard_root, head, record) == head { break }
     }
     sync_store(wrapping(base + INT_HAZARD_TCB_RECORD), record)
     record
@@ -53,7 +53,7 @@ int_hazard_lend: fn(from: I64, to: I64) {
 int_hazard_contains: fn(node: I64) -> Bool {
     ^record: sync_load(int_hazard_root)
     loop record != (I64{0}) {
-        if sync_load(record) == node -> return true
+        if sync_load(record) == node { return true }
         record = sync_load(wrapping(record + I64{8}))
     }
     false
@@ -74,7 +74,7 @@ int_hazard_push_retired: fn(node: I64) {
     ^cursor: sync_swap(wrapping(int_hazard_root + I64{8}), I64{0})
     loop cursor != (I64{0}) {
         next_node: int_load(wrapping(cursor + I64{8}))
-        if int_hazard_contains(cursor) -> int_hazard_push_retired(cursor) else {
+        if int_hazard_contains(cursor) { int_hazard_push_retired(cursor) } else {
             int_free_node(cursor)
         }
         cursor = next_node
@@ -90,7 +90,7 @@ int_hazard_push_retired: fn(node: I64) {
 #Export(c) jet_rt_int_retire_zero: fn(node: I64) {
     // refs already0 and the publication owner has been removed. A reader
     // publishing after this scan MUST revalidate before any node dereference.
-    if int_hazard_contains(node) -> int_hazard_push_retired(node) else -> int_free_node(node)
+    if int_hazard_contains(node) { int_hazard_push_retired(node) } else { int_free_node(node) }
     if (sync_load(wrapping(int_hazard_root + I64{8})) != I64{0}) { jet_rt_int_hazard_reclaim() }
 }
 
@@ -101,7 +101,7 @@ int_hazard_push_retired: fn(node: I64) {
         if (refs < I64{0} || refs == I64{9223372036854775807}) {
             jet_rt_unreachable(I64{0}, I64{0})
         }
-        if sync_cas(node, refs, refs + I64{1}) == refs -> return true
+        if sync_cas(node, refs, refs + I64{1}) == refs { return true }
     }
 }
 
@@ -117,7 +117,7 @@ int_hazard_clone: fn(place: I64, initial: I64, callback: I64, context: I64) -> I
     ^record: I64{0}
     loop {
         current: int_hazard_reload(place, callback, context)
-        if current != raw -> raw = current
+        if current != raw { raw = current }
         if int_inline(raw) {
             if (record != I64{0}) { jet_rt_int_hazard_clear(record) }
             return raw
@@ -128,12 +128,12 @@ int_hazard_clone: fn(place: I64, initial: I64, callback: I64, context: I64) -> I
         if validated != raw {
             raw = validated
             jet_rt_int_hazard_clear(record)
-            next
+            skip
         }
         if !jet_rt_int_hazard_try_retain(int_node(raw)) {
             raw = int_hazard_reload(place, callback, context)
             jet_rt_int_hazard_clear(record)
-            next
+            skip
         }
         jet_rt_int_hazard_clear(record)
         return raw

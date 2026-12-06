@@ -1,4 +1,4 @@
-// `jet perf run --lens=topdown`: why each hot line and
+// `jet perf run --lens topdown`: why each hot line and
 // function is slow on the CPU, by the top-down method. Each cycle's issue
 // slots are retiring (useful work), bad speculation (work thrown away),
 // front-end bound (no instruction to issue) or back-end bound (waiting on
@@ -90,9 +90,9 @@ JetCLIPerfTopdownRow: struct {
 // function, to the events' samples in `sampled`. Unavailable, with the
 // reason, on a CPU the lens has no formulas for, under a hypervisor, and
 // where the kernel refused an event. The file is removed once read.
-jet_cli_perf_topdown_section: fn(samples: String, sampled: JetCLIPerfSamples?, source: String) -[FS]> TraceReceiptSection Never! {
+jet_cli_perf_topdown_section: fn(samples: String, sampled: JetCLIPerfSamples?, source: String) -[FS]> TraceReceiptSection {
     path: "{samples}.topdown"
-    words: perf_files.read_bytes(path) ?? [U8]{}
+    words: perf_files.read_bytes(path) !! [U8]{}
     perf_files.remove(path).drop("the session reads its topdown events once")
     ^cores: [CanonicalJSON]{}
     ^cpu: CanonicalJSON.Null
@@ -105,8 +105,8 @@ jet_cli_perf_topdown_section: fn(samples: String, sampled: JetCLIPerfSamples?, s
         hypervisor: link_debug_addr(words, 24) != 0
         count: link_debug_addr(words, 32)
         base: (signature >> 8) & 15
-        family: if base == 15 -> base + ((signature >> 20) & 255) else -> base
-        model: ((signature >> 4) & 15) | (if base == 6 || base == 15 -> ((signature >> 16) & 15) << 4 else -> 0)
+        family: if base == 15 { base + ((signature >> 20) & 255) } else { base }
+        model: ((signature >> 4) & 15) | (if base == 6 || base == 15 { ((signature >> 16) & 15) << 4 } else { 0 })
         maker: if vendor == {
             1 -> "AMD"
             2 -> "Intel"
@@ -118,24 +118,24 @@ jet_cli_perf_topdown_section: fn(samples: String, sampled: JetCLIPerfSamples?, s
                 {key: "family", value: CanonicalJSON.Integer("{family}")},
                 {key: "hypervisor", value: CanonicalJSON.Bool(hypervisor)},
                 {key: "model", value: CanonicalJSON.Integer("{model}")},
-                {key: "name", value: if name == "" -> CanonicalJSON.Null else -> CanonicalJSON.String(name)},
-                {key: "vendor", value: CanonicalJSON.String(maker)},
+                {key: "name", value: if name == "" { CanonicalJSON.Null } else { CanonicalJSON.String(name.copy()) }},
+                {key: "vendor", value: CanonicalJSON.String(maker.copy())},
             },
         )
         if {
             set == 0 -> {
-                reason = if hypervisor -> "the CPU runs under a hypervisor, whose counters are not the hardware's top-down events" else -> "no top-down formulas for this CPU ({maker} family {family} model {model}): the lens has them for AMD Zen 4 and Zen 5 and Intel Golden Cove and Gracemont cores"
+                reason = if hypervisor { "the CPU runs under a hypervisor, whose counters are not the hardware's top-down events" } else { "no top-down formulas for this CPU ({maker} family {family} model {model}): the lens has them for AMD Zen 4 and Zen 5 and Intel Golden Cove and Gracemont cores" }
             }
             else -> {
                 reason = "per line and function, each event's samples at its period, scaled by the time it ran over the time it was enabled; the run's split from its exact counts. A row with fewer than {JET_CLI_PERF_TOPDOWN_FLOOR} samples of slots is low confidence. Only the program's starting thread is counted"
                 ^refused: ""
                 loop core in jet_cli_perf_topdown_cores(set, name) {
                     built: jet_cli_perf_topdown_core(core, words, count, sampled)
-                    if built.reason == "" -> status = "captured"
-                    if built.reason != "" && refused == "" -> refused = built.reason.move()
+                    if built.reason == "" { status = "captured" }
+                    if built.reason != "" && refused == "" { refused = built.reason.move() }
                     cores.push(built.value.move())
                 }
-                if status != "captured" -> reason = refused
+                if status != "captured" { reason = refused }
             }
         }
     }
@@ -143,7 +143,7 @@ jet_cli_perf_topdown_section: fn(samples: String, sampled: JetCLIPerfSamples?, s
         [CanonicalJSONField]{
             {key: "cores", value: CanonicalJSON.Array(cores)},
             {key: "cpu", value: cpu},
-            {key: "path", value: CanonicalJSON.String(source)},
+            {key: "path", value: CanonicalJSON.String(source.copy())},
             {key: "reason", value: CanonicalJSON.String(reason)},
             {key: "sample_floor", value: CanonicalJSON.Integer("{JET_CLI_PERF_TOPDOWN_FLOOR}")},
             {key: "status", value: CanonicalJSON.String(status)},
@@ -162,45 +162,45 @@ JetCLIPerfTopdownBuilt: struct {
 }
 
 // The core types of formulas `set` on the CPU named `name`.
-jet_cli_perf_topdown_cores: fn(set: Int, name: String) -> [JetCLIPerfTopdownCore] Never! {
+jet_cli_perf_topdown_cores: fn(set: Int, name: String) -> [JetCLIPerfTopdownCore] {
     if set == JET_CLI_PERF_TOPDOWN_HYBRID {
         return [JetCLIPerfTopdownCore]{{table: JET_CLI_PERF_TOPDOWN_GOLDEN_COVE, first: 0, label: "{name} P-cores"}, {table: JET_CLI_PERF_TOPDOWN_GRACEMONT, first: 9, label: "{name} E-cores"}}
     }
-    [JetCLIPerfTopdownCore]{{table: set, first: 0, label: name}}
+    [JetCLIPerfTopdownCore]{{table: set, first: 0, label: name.copy()}}
 }
 
 // The CPU's name by the formulas the runtime picked and its model.
-jet_cli_perf_topdown_cpu_name: fn(set: Int, model: Int) -> String Never! {
-    if set == JET_CLI_PERF_TOPDOWN_ZEN4 -> return "AMD Zen 4"
-    if set == JET_CLI_PERF_TOPDOWN_ZEN5 -> return "AMD Zen 5"
+jet_cli_perf_topdown_cpu_name: fn(set: Int, model: Int) -> String {
+    if set == JET_CLI_PERF_TOPDOWN_ZEN4 { return "AMD Zen 4" }
+    if set == JET_CLI_PERF_TOPDOWN_ZEN5 { return "AMD Zen 5" }
     if set == JET_CLI_PERF_TOPDOWN_GOLDEN_COVE {
-        return if model == 143 -> "Intel Sapphire Rapids" else -> "Intel Emerald Rapids"
+        return if model == 143 { "Intel Sapphire Rapids" } else { "Intel Emerald Rapids" }
     }
     if set == JET_CLI_PERF_TOPDOWN_HYBRID {
-        return if model == 151 || model == 154 -> "Intel Alder Lake" else -> "Intel Raptor Lake"
+        return if model == 151 || model == 154 { "Intel Alder Lake" } else { "Intel Raptor Lake" }
     }
-    if set == JET_CLI_PERF_TOPDOWN_GRACEMONT -> return "Intel Alder Lake-N"
+    if set == JET_CLI_PERF_TOPDOWN_GRACEMONT { return "Intel Alder Lake-N" }
     ""
 }
 
 // The key of a table's core type in the section.
-jet_cli_perf_topdown_core_name: fn(table: Int) -> String Never! {
-    if table == JET_CLI_PERF_TOPDOWN_ZEN4 -> return "zen4"
-    if table == JET_CLI_PERF_TOPDOWN_ZEN5 -> return "zen5"
-    if table == JET_CLI_PERF_TOPDOWN_GOLDEN_COVE -> return "golden_cove"
+jet_cli_perf_topdown_core_name: fn(table: Int) -> String {
+    if table == JET_CLI_PERF_TOPDOWN_ZEN4 { return "zen4" }
+    if table == JET_CLI_PERF_TOPDOWN_ZEN5 { return "zen5" }
+    if table == JET_CLI_PERF_TOPDOWN_GOLDEN_COVE { return "golden_cove" }
     "gracemont"
 }
 
 // The issue slots each cycle has: the dispatch width the formulas assume.
-jet_cli_perf_topdown_width: fn(table: Int) -> Int Never! {
-    if table == JET_CLI_PERF_TOPDOWN_ZEN5 -> return 8
-    if table == JET_CLI_PERF_TOPDOWN_GRACEMONT -> return 5
+jet_cli_perf_topdown_width: fn(table: Int) -> Int {
+    if table == JET_CLI_PERF_TOPDOWN_ZEN5 { return 8 }
+    if table == JET_CLI_PERF_TOPDOWN_GRACEMONT { return 5 }
     6
 }
 
 // The events of `table`, in the order the runtime opens them
 // (PerfSamples.jet perf_topdown_config), as perf names them.
-jet_cli_perf_topdown_events: fn(table: Int) -> [String] Never! {
+jet_cli_perf_topdown_events: fn(table: Int) -> [String] {
     if table == JET_CLI_PERF_TOPDOWN_GOLDEN_COVE {
         return [String]{"topdown.slots_p", "idq_bubbles.core", "topdown.bad_spec_slots", "topdown.backend_bound_slots", "uops_retired.slots", "idq_bubbles.cycles_0_uops_deliv.core", "topdown.br_mispredict_slots", "topdown.memory_bound_slots", "uops_retired.heavy"}
     }
@@ -211,19 +211,19 @@ jet_cli_perf_topdown_events: fn(table: Int) -> [String] Never! {
 }
 
 // The formulas of `table` over its events, the ones the split applies.
-jet_cli_perf_topdown_formulas: fn(table: Int) -> CanonicalJSON Never! {
+jet_cli_perf_topdown_formulas: fn(table: Int) -> CanonicalJSON {
     width: jet_cli_perf_topdown_width(table)
     texts: if table == {
         JET_CLI_PERF_TOPDOWN_GOLDEN_COVE -> [String]{"topdown.backend_bound_slots / slots", "topdown.bad_spec_slots / slots", "topdown.br_mispredict_slots / slots", "backend_bound - memory_bound", "frontend_bound - frontend_latency", "idq_bubbles.core / slots", "{width} * idq_bubbles.cycles_0_uops_deliv.core / slots", "uops_retired.heavy / slots", "retiring - heavy_operations", "bad_speculation - branch_mispredicts", "topdown.memory_bound_slots / slots", "uops_retired.slots / slots", "topdown.slots_p", ""}
         JET_CLI_PERF_TOPDOWN_GRACEMONT -> [String]{"topdown_be_bound.all / slots", "topdown_bad_speculation.all / slots", "topdown_bad_speculation.mispredict / slots", "topdown_be_bound.alloc_restrictions / slots", "frontend_bound - frontend_latency", "topdown_fe_bound.all / slots", "topdown_fe_bound.frontend_latency / slots", "uops_retired.ms / slots", "retiring - heavy_operations", "bad_speculation - branch_mispredicts", "backend_bound - core_bound", "topdown_retiring.all / slots", "{width} * cpu_clk_unhalted.core_p", ""}
         else -> [String]{"de_no_dispatch_per_slot.backend_stalls / slots", "(de_src_op_disp.all - ex_ret_ops) / slots", "bad_speculation * ex_ret_brn_misp / (ex_ret_brn_misp + resyncs_or_nc_redirects)", "backend_bound - memory_bound", "frontend_bound - frontend_latency", "de_no_dispatch_per_slot.no_ops_from_frontend / slots", "{width} * de_no_dispatch_per_slot.no_ops_from_frontend:cmask={width} / slots", "ex_ret_ucode_ops / slots", "retiring - heavy_operations", "bad_speculation - branch_mispredicts", "backend_bound * ex_no_retire.load_not_complete / ex_no_retire.not_complete", "ex_ret_ops / slots", "{width} * ls_not_halted_cyc", "de_no_dispatch_per_slot.smt_contention / slots"}
     }
-    fields: loop (index, text) in texts.move() -> CanonicalJSONField{key: jet_cli_perf_topdown_formula_key(index), value: if text == "" -> CanonicalJSON.Null else -> CanonicalJSON.String(text)}
+    fields: [loop (index, text) in texts.move() { CanonicalJSONField{key: jet_cli_perf_topdown_formula_key(index), value: if text == "" { CanonicalJSON.Null } else { CanonicalJSON.String(text) }} }]
     CanonicalJSON.Object(fields)
 }
 
 // The key of formula `index` (jet_cli_perf_topdown_formulas), in key order.
-jet_cli_perf_topdown_formula_key: fn(index: Int) -> String Never! {
+jet_cli_perf_topdown_formula_key: fn(index: Int) -> String {
     if index == {
         0 -> "backend_bound"
         1 -> "bad_speculation"
@@ -243,31 +243,31 @@ jet_cli_perf_topdown_formula_key: fn(index: Int) -> String Never! {
 }
 
 // `part` of `whole` in hundredths of a percent, from 0 to 10000.
-jet_cli_perf_topdown_share: fn(part: Int, whole: Int) -> Int Never! {
-    if whole <= 0 || part <= 0 -> return 0
+jet_cli_perf_topdown_share: fn(part: Int, whole: Int) -> Int {
+    if whole <= 0 || part <= 0 { return 0 }
     share: part * 10000 /% whole
-    if share > 10000 -> 10000 else -> share
+    if share > 10000 { 10000 } else { share }
 }
 
-jet_cli_perf_topdown_least: fn(left: Int, right: Int) -> Int Never! {
-    if left < right -> left else -> right
+jet_cli_perf_topdown_least: fn(left: Int, right: Int) -> Int {
+    if left < right { left } else { right }
 }
 
 // The top-down split of `table`'s event counts `events`, each entry at its
 // JET_CLI_PERF_TOPDOWN_* index in hundredths of a percent of the slots,
 // smt contention -1 where the table has none, and the slots last; None
 // when the counts hold no slot.
-jet_cli_perf_topdown_split: fn(table: Int, events: [Int]) -> [Int]? Never! {
+jet_cli_perf_topdown_split: fn(table: Int, events: [Int]) -> [Int]? {
     width: jet_cli_perf_topdown_width(table)
     zen: table == JET_CLI_PERF_TOPDOWN_ZEN4 || table == JET_CLI_PERF_TOPDOWN_ZEN5
     cove: table == JET_CLI_PERF_TOPDOWN_GOLDEN_COVE
-    slots: if cove -> events[0] else -> width * events[0]
-    if slots <= 0 -> return None
+    slots: if cove { events[0] } else { width * events[0] }
+    if slots <= 0 { return None }
     frontend: jet_cli_perf_topdown_share(events[1], slots)
-    backend: jet_cli_perf_topdown_share(if zen -> events[2] else -> events[3], slots)
-    bad: jet_cli_perf_topdown_share(if zen -> events[4] - events[5] else -> events[2], slots)
-    retiring: jet_cli_perf_topdown_share(if zen -> events[5] else -> events[4], slots)
-    smt: if zen -> jet_cli_perf_topdown_share(events[3], slots) else -> -1
+    backend: jet_cli_perf_topdown_share(if zen { events[2] } else { events[3] }, slots)
+    bad: jet_cli_perf_topdown_share(if zen { events[4] - events[5] } else { events[2] }, slots)
+    retiring: jet_cli_perf_topdown_share(if zen { events[5] } else { events[4] }, slots)
+    smt: if zen { jet_cli_perf_topdown_share(events[3], slots) } else { -1 }
     stalled: if {
         zen -> width * events[6]
         cove -> width * events[5]
@@ -275,17 +275,17 @@ jet_cli_perf_topdown_split: fn(table: Int, events: [Int]) -> [Int]? Never! {
     }
     latency: jet_cli_perf_topdown_least(jet_cli_perf_topdown_share(stalled, slots), frontend)
     restarts: events[7] + events[8]
-    mispredicts: if zen -> (if restarts > 0 -> bad * events[7] /% restarts else -> 0) else -> jet_cli_perf_topdown_least(jet_cli_perf_topdown_share(events[6], slots), bad)
-    waits: if zen -> (if events[10] > 0 -> jet_cli_perf_topdown_least(backend * events[9] /% events[10], backend) else -> 0) else -> jet_cli_perf_topdown_least(jet_cli_perf_topdown_share(events[7], slots), backend)
+    mispredicts: if zen { (if restarts > 0 { bad * events[7] /% restarts } else { 0 }) } else { jet_cli_perf_topdown_least(jet_cli_perf_topdown_share(events[6], slots), bad) }
+    waits: if zen { (if events[10] > 0 { jet_cli_perf_topdown_least(backend * events[9] /% events[10], backend) } else { 0 }) } else { jet_cli_perf_topdown_least(jet_cli_perf_topdown_share(events[7], slots), backend) }
     // Gracemont's event is the core-bound part, the allocation
     // restrictions; the rest of its back end waits on resources.
-    memory: if zen || cove -> waits else -> backend - waits
-    heavy: jet_cli_perf_topdown_least(jet_cli_perf_topdown_share(if zen -> events[11] else -> events[8], slots), retiring)
+    memory: if zen || cove { waits } else { backend - waits }
+    heavy: jet_cli_perf_topdown_least(jet_cli_perf_topdown_share(if zen { events[11] } else { events[8] }, slots), retiring)
     Val([Int]{retiring, bad, frontend, backend, smt, retiring - heavy, heavy, mispredicts, bad - mispredicts, latency, frontend - latency, memory, backend - memory, slots})
 }
 
 // The split's fields and `extra`'s, sorted by key.
-jet_cli_perf_topdown_split_fields: fn(split: [Int], extra: ^^[CanonicalJSONField]) -> CanonicalJSON Never! {
+jet_cli_perf_topdown_split_fields: fn(split: [Int], extra: ^^[CanonicalJSONField]) -> CanonicalJSON {
     ^fields: [CanonicalJSONField]{
         {key: "backend_bound", value: CanonicalJSON.Integer("{split[JET_CLI_PERF_TOPDOWN_BACKEND]}")},
         {key: "bad_speculation", value: CanonicalJSON.Integer("{split[JET_CLI_PERF_TOPDOWN_BAD]}")},
@@ -299,9 +299,9 @@ jet_cli_perf_topdown_split_fields: fn(split: [Int], extra: ^^[CanonicalJSONField
         {key: "machine_clears", value: CanonicalJSON.Integer("{split[JET_CLI_PERF_TOPDOWN_CLEARS]}")},
         {key: "memory_bound", value: CanonicalJSON.Integer("{split[JET_CLI_PERF_TOPDOWN_MEMORY]}")},
         {key: "retiring", value: CanonicalJSON.Integer("{split[JET_CLI_PERF_TOPDOWN_RETIRING]}")},
-        {key: "smt_contention", value: if split[JET_CLI_PERF_TOPDOWN_SMT] < 0 -> CanonicalJSON.Null else -> CanonicalJSON.Integer("{split[JET_CLI_PERF_TOPDOWN_SMT]}")},
+        {key: "smt_contention", value: if split[JET_CLI_PERF_TOPDOWN_SMT] < 0 { CanonicalJSON.Null } else { CanonicalJSON.Integer("{split[JET_CLI_PERF_TOPDOWN_SMT]}") }},
     }
-    loop field in extra.move() -> fields.push(field)
+    loop field in extra.move() { fields.push(field) }
     fields.sort_by(fn(left: CanonicalJSONField, right: CanonicalJSONField) { left.key <=> right.key })
     CanonicalJSON.Object(fields)
 }
@@ -309,7 +309,7 @@ jet_cli_perf_topdown_split_fields: fn(split: [Int], extra: ^^[CanonicalJSONField
 // One core type's object: its events as opened and counted, its formulas,
 // the run's split and its lines' and functions', the most slots first, each
 // with its share of the run's slots (`time`).
-jet_cli_perf_topdown_core: fn(core: JetCLIPerfTopdownCore, words: [U8], count: Int, sampled: JetCLIPerfSamples?) -> JetCLIPerfTopdownBuilt Never! {
+jet_cli_perf_topdown_core: fn(core: JetCLIPerfTopdownCore, words: [U8], count: Int, sampled: JetCLIPerfSamples?) -> JetCLIPerfTopdownBuilt {
     names: jet_cli_perf_topdown_events(core.table)
     listed: names.len()
     counted: 40 + count * 32 + count * 24 <= words.len()
@@ -321,8 +321,8 @@ jet_cli_perf_topdown_core: fn(core: JetCLIPerfTopdownCore, words: [U8], count: I
     loop (index, name) in names.move() {
         at: 40 + (core.first + index) * 32
         if at + 32 > words.len() {
-            if refused == "" -> refused = "the program listed no {name} event"
-            next
+            if refused == "" { refused = "the program listed no {name} event" }
+            skip
         }
         pmu: link_debug_addr(words, at)
         config: link_debug_addr(words, at + 8)
@@ -332,13 +332,13 @@ jet_cli_perf_topdown_core: fn(core: JetCLIPerfTopdownCore, words: [U8], count: I
             refused = "the kernel refused {name} (errno {errno})"
         }
         tally: 40 + count * 32 + (core.first + index) * 24
-        value: if counted -> link_debug_addr(words, tally) else -> 0
-        enabled: if counted -> link_debug_addr(words, tally + 8) else -> 0
-        running: if counted -> link_debug_addr(words, tally + 16) else -> 0
+        value: if counted { link_debug_addr(words, tally) } else { 0 }
+        enabled: if counted { link_debug_addr(words, tally + 8) } else { 0 }
+        running: if counted { link_debug_addr(words, tally + 16) } else { 0 }
         // Multiplexed with others, an event counts only while it runs:
         // its count scales by the time it was enabled over that time, in
         // thousandths.
-        scale: if running > 0 -> enabled * 1000 /% running else -> 0
+        scale: if running > 0 { enabled * 1000 /% running } else { 0 }
         ^taken: 0
         if sampled == .Val(found) {
             loop line in found.lines {
@@ -354,13 +354,13 @@ jet_cli_perf_topdown_core: fn(core: JetCLIPerfTopdownCore, words: [U8], count: I
             CanonicalJSON.Object(
                 [CanonicalJSONField]{
                     {key: "config", value: CanonicalJSON.Integer("{config}")},
-                    {key: "count", value: if counted && errno == 0 -> CanonicalJSON.Integer("{value}") else -> CanonicalJSON.Null},
-                    {key: "enabled_ns", value: if counted && errno == 0 -> CanonicalJSON.Integer("{enabled}") else -> CanonicalJSON.Null},
-                    {key: "errno", value: if errno == 0 -> CanonicalJSON.Null else -> CanonicalJSON.Integer("{errno}")},
+                    {key: "count", value: if counted && errno == 0 { CanonicalJSON.Integer("{value}") } else { CanonicalJSON.Null }},
+                    {key: "enabled_ns", value: if counted && errno == 0 { CanonicalJSON.Integer("{enabled}") } else { CanonicalJSON.Null }},
+                    {key: "errno", value: if errno == 0 { CanonicalJSON.Null } else { CanonicalJSON.Integer("{errno}") }},
                     {key: "name", value: CanonicalJSON.String(name)},
-                    {key: "period", value: if period > 0 -> CanonicalJSON.Integer("{period}") else -> CanonicalJSON.Null},
+                    {key: "period", value: if period > 0 { CanonicalJSON.Integer("{period}") } else { CanonicalJSON.Null }},
                     {key: "pmu_type", value: CanonicalJSON.Integer("{pmu}")},
-                    {key: "running_ns", value: if counted && errno == 0 -> CanonicalJSON.Integer("{running}") else -> CanonicalJSON.Null},
+                    {key: "running_ns", value: if counted && errno == 0 { CanonicalJSON.Integer("{running}") } else { CanonicalJSON.Null }},
                     {key: "samples", value: CanonicalJSON.Integer("{taken}")},
                 },
             ),
@@ -369,8 +369,8 @@ jet_cli_perf_topdown_core: fn(core: JetCLIPerfTopdownCore, words: [U8], count: I
     if refused == "" && !counted {
         refused = "the program ended before its counts were read, as a killed program does"
     }
-    run: if refused == "" -> jet_cli_perf_topdown_split(core.table, totals) else -> None
-    if refused == "" && run == None -> refused = "the program's thread never ran on these cores"
+    run: if refused == "" { jet_cli_perf_topdown_split(core.table, totals) } else { None }
+    if refused == "" && run == None { refused = "the program's thread never ran on these cores" }
     captured: refused == ""
     ^lines: [CanonicalJSON]{}
     ^functions: [CanonicalJSON]{}
@@ -380,18 +380,18 @@ jet_cli_perf_topdown_core: fn(core: JetCLIPerfTopdownCore, words: [U8], count: I
         ^rows: [JetCLIPerfTopdownRow]{}
         if sampled == .Val(found) {
             loop line in found.lines {
-                if !line.own -> next
+                if !line.own { skip }
                 ^estimates: [Int]{}
                 ^held: false
                 loop index in 0..<listed {
                     at: core.first + index
-                    taken: if at < line.topdown.len() -> line.topdown[at] else -> 0
-                    if taken > 0 -> held = true
+                    taken: if at < line.topdown.len() { line.topdown[at] } else { 0 }
+                    if taken > 0 { held = true }
                     estimates.push(taken * periods[index] * scales[index] /% 1000)
                 }
-                if !held -> next
+                if !held { skip }
                 first: core.first
-                samples: if first < line.topdown.len() -> line.topdown[first] else -> 0
+                samples: if first < line.topdown.len() { line.topdown[first] } else { 0 }
                 rows.push(JetCLIPerfTopdownRow{function: line.name.copy(), line: line.line, events: estimates, samples: samples})  // copy: the samples keep their lines.
             }
         }
@@ -406,7 +406,7 @@ jet_cli_perf_topdown_core: fn(core: JetCLIPerfTopdownCore, words: [U8], count: I
             }
             if found < 0 {
                 found = grouped.len()
-                grouped.push(JetCLIPerfTopdownRow{function: row.function.copy(), line: 0, events: loop _ in row.events -> 0, samples: 0})  // copy: the line's row keeps its function.
+                grouped.push(JetCLIPerfTopdownRow{function: row.function.copy(), line: 0, events: [loop _ in row.events { 0 }], samples: 0})  // copy: the line's row keeps its function.
             }
             loop (index, estimate) in row.events {
                 grouped[found].events[index] = grouped[found].events[index] + estimate
@@ -424,10 +424,10 @@ jet_cli_perf_topdown_core: fn(core: JetCLIPerfTopdownCore, words: [U8], count: I
             {key: "functions", value: CanonicalJSON.Array(functions)},
             {key: "label", value: CanonicalJSON.String(core.label.copy())},  // copy: the caller keeps its core.
             {key: "lines", value: CanonicalJSON.Array(lines)},
-            {key: "reason", value: if captured -> CanonicalJSON.Null else -> CanonicalJSON.String(refused.copy())},  // copy: the section takes the reason too.
+            {key: "reason", value: if captured { CanonicalJSON.Null } else { CanonicalJSON.String(refused.copy()) }},  // copy: the section takes the reason too.
             {key: "run", value: run_value},
             {key: "slot_width", value: CanonicalJSON.Integer("{jet_cli_perf_topdown_width(core.table)}")},
-            {key: "status", value: CanonicalJSON.String(if captured -> "captured" else -> "unavailable")},
+            {key: "status", value: CanonicalJSON.String(if captured { "captured" } else { "unavailable" })},
         },
     )
     JetCLIPerfTopdownBuilt{reason: refused, value: value}
@@ -437,7 +437,7 @@ jet_cli_perf_topdown_core: fn(core: JetCLIPerfTopdownCore, words: [U8], count: I
 // each one's split of its estimated events, its share of the run's
 // `slots`, the samples of its slots event and whether those are too few;
 // with its line for a line's row.
-jet_cli_perf_topdown_rows: fn(table: Int, rows: [JetCLIPerfTopdownRow], slots: Int) -> [CanonicalJSON] Never! {
+jet_cli_perf_topdown_rows: fn(table: Int, rows: [JetCLIPerfTopdownRow], slots: Int) -> [CanonicalJSON] {
     ^splits: [[Int]]{}
     ^kept: [Int]{}
     loop (index, row) in rows {
@@ -446,11 +446,11 @@ jet_cli_perf_topdown_rows: fn(table: Int, rows: [JetCLIPerfTopdownRow], slots: I
             kept.push(index)
         }
     }
-    ^order: loop index in 0..<kept.len() -> index
+    ^order: [loop index in 0..<kept.len() { index }]
     order.sort_by(fn(left: Int, right: Int) { (splits[right][JET_CLI_PERF_TOPDOWN_SLOTS] <=> splits[left][JET_CLI_PERF_TOPDOWN_SLOTS]).then(rows[kept[left]].function <=> rows[kept[right]].function).then(rows[kept[left]].line <=> rows[kept[right]].line) })
     ^out: [CanonicalJSON]{}
     loop at in order {
-        if out.len() >= JET_CLI_PERF_TOPDOWN_ROWS -> break
+        if out.len() >= JET_CLI_PERF_TOPDOWN_ROWS { break }
         held: kept[at]
         ^extra: [CanonicalJSONField]{
             {key: "function", value: CanonicalJSON.String(rows[held].function.copy())},  // copy: the caller keeps its rows.
@@ -461,7 +461,7 @@ jet_cli_perf_topdown_rows: fn(table: Int, rows: [JetCLIPerfTopdownRow], slots: I
         if rows[held].line > 0 {
             extra.push(CanonicalJSONField{key: "line", value: CanonicalJSON.Integer("{rows[held].line}")})
         }
-        out.push(jet_cli_perf_topdown_split_fields(splits[at], extra.move()))
+        out.push(jet_cli_perf_topdown_split_fields(splits[at], ^^extra))
     }
     out
 }
@@ -471,46 +471,46 @@ jet_cli_perf_topdown_rows: fn(table: Int, rows: [JetCLIPerfTopdownRow], slots: I
 // first, at level 1 (`Why hot lines are slow (<CPU>, level 1)`), then those
 // lines at level 2, a row with too few samples marked `~`; or `topdown
 // unavailable: <reason>`. Empty for a trace without the section.
-jet_cli_perf_topdown_lines: fn(trace: CanonicalJSON) -> [String] Never! {
-    items: jet_cli_perf_rows(trace, "receipt_sections") ?? return [String]{}
+jet_cli_perf_topdown_lines: fn(trace: CanonicalJSON) -> [String] {
+    items: jet_cli_perf_rows(trace, "receipt_sections") !! return [String]{}
     ^out: [String]{}
     loop item in items {
-        section: trace_receipt_section_from_json(item) ?? next
-        if section.name != "topdown" -> next
+        section: trace_receipt_section_from_json(item) !! skip
+        if section.name != "topdown" { skip }
         status: jet_cli_perf_member_text(section.value, "status") ?? ""
         if status != "captured" {
             out.push("topdown unavailable: {jet_cli_perf_member_text(section.value, "reason") ?? "the trace names no reason"}")
-            next
+            skip
         }
         path: jet_cli_perf_member_text(section.value, "path") ?? ""
         file: perf_files.basename(path)
-        fields: jettrace_object_view(section.value, "receipt topdown") ?? next
-        at: jet_cli_perf_key(fields, "cores") ?? next
-        cores: jettrace_array(fields[at].value, "receipt topdown.cores") ?? next
+        fields: jettrace_object_view(section.value, "receipt topdown") !! skip
+        at: jet_cli_perf_key(fields, "cores") ?? skip
+        cores: jettrace_array(fields[at].value, "receipt topdown.cores") !! skip
         ^low: false
         loop core in cores {
             label: jet_cli_perf_member_text(core, "label") ?? "this CPU"
             if (jet_cli_perf_member_text(core, "status") ?? "") != "captured" {
                 out.push("topdown on {label} unavailable: {jet_cli_perf_member_text(core, "reason") ?? "the trace names no reason"}")
-                next
+                skip
             }
-            members: jettrace_object_view(core, "receipt topdown core") ?? next
+            members: jettrace_object_view(core, "receipt topdown core") !! skip
             loop (heading, key) in ([String]{"functions", "lines"}) {
-                slot: jet_cli_perf_key(members, key) ?? next
-                rows: jettrace_array(members[slot].value, "receipt topdown core.{key}") ?? next
+                slot: jet_cli_perf_key(members, key) ?? skip
+                rows: jettrace_array(members[slot].value, "receipt topdown core.{key}") !! skip
                 out.push("Why hot {key} are slow ({label}, level 1)")
-                out.push("  {jet_cli_pad(if heading == 0 -> "function" else -> "line", 24)}{jet_cli_perf_topdown_cells([String]{"time", "retiring", "bad spec", "front end", "back end"})}")
+                out.push("  {jet_cli_pad(if heading == 0 { "function" } else { "line" }, 24)}{jet_cli_perf_topdown_cells([String]{"time", "retiring", "bad spec", "front end", "back end"})}")
                 loop (index, row) in rows {
-                    if index >= JET_CLI_PERF_TOPDOWN_SHOWN -> break
+                    if index >= JET_CLI_PERF_TOPDOWN_SHOWN { break }
                     name: jet_cli_perf_topdown_row_name(row, file)
-                    if name.ends_with("~") -> low = true
+                    if name.ends_with("~") { low = true }
                     out.push("  {jet_cli_pad(name, 24)}{jet_cli_perf_topdown_cells(jet_cli_perf_topdown_percents(row, [String]{"time", "retiring", "bad_speculation", "frontend_bound", "backend_bound"}))}")
                 }
                 if heading == 1 {
                     out.push("Level 2 of those lines ({label})")
                     out.push("  {jet_cli_pad("line", 24)}{jet_cli_perf_topdown_cells([String]{"light", "heavy", "mispredict", "clears", "fe latency", "fe bandwidth", "memory", "core"})}")
                     loop (index, row) in rows {
-                        if index >= JET_CLI_PERF_TOPDOWN_SHOWN -> break
+                        if index >= JET_CLI_PERF_TOPDOWN_SHOWN { break }
                         out.push("  {jet_cli_pad(jet_cli_perf_topdown_row_name(row, file), 24)}{jet_cli_perf_topdown_cells(jet_cli_perf_topdown_percents(row, [String]{"light_operations", "heavy_operations", "branch_mispredicts", "machine_clears", "frontend_latency", "frontend_bandwidth", "memory_bound", "core_bound"}))}")
                     }
                 }
@@ -525,25 +525,25 @@ jet_cli_perf_topdown_lines: fn(trace: CanonicalJSON) -> [String] Never! {
 
 // A row's name: `<file>:<line>` for a line's, else its function; `~`
 // after it when its samples are too few.
-jet_cli_perf_topdown_row_name: fn(row: CanonicalJSON, file: String) -> String Never! {
+jet_cli_perf_topdown_row_name: fn(row: CanonicalJSON, file: String) -> String {
     line: jet_cli_perf_member_number(row, "line") ?? 0
-    name: if line > 0 -> "{file}:{line}" else -> jet_cli_perf_member_text(row, "function") ?? ""
-    fields: jettrace_object_view(row, "receipt topdown row") ?? return name
+    name: if line > 0 { "{file}:{line}" } else { jet_cli_perf_member_text(row, "function") ?? "" }
+    fields: jettrace_object_view(row, "receipt topdown row") !! return name
     at: jet_cli_perf_key(fields, "low_confidence") ?? return name
-    if fields[at].value == .Bool(true) -> return "{name}~"
+    if fields[at].value == .Bool(true) { return "{name}~" }
     name
 }
 
 // The row's `keys`, each a whole percent of its hundredths.
-jet_cli_perf_topdown_percents: fn(row: CanonicalJSON, keys: [String]) -> [String] Never! {
-    loop key in keys -> "{((jet_cli_perf_member_number(row, key) ?? 0) + 50) /% 100}%"
+jet_cli_perf_topdown_percents: fn(row: CanonicalJSON, keys: [String]) -> [String] {
+    [loop key in keys { "{((jet_cli_perf_member_number(row, key) ?? 0) + 50) /% 100}%" }]
 }
 
 // `cells`, each right-aligned in 13 characters.
-jet_cli_perf_topdown_cells: fn(cells: [String]) -> String Never! {
+jet_cli_perf_topdown_cells: fn(cells: [String]) -> String {
     ^out: ""
     loop cell in cells {
-        pad: if cell.len() < 13 -> 13 - cell.len() else -> 0
+        pad: if cell.len() < 13 { 13 - cell.len() } else { 0 }
         out = "{out}{" ".repeat(pad)}{cell}"
     }
     out

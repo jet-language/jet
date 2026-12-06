@@ -31,7 +31,7 @@ store_recover_certification_staging_unlocked: fn(roots: HangarRoots) -[FS, Env]>
     info: if files.stat(parent) == {
         .Ok(found) -> found
         .Err(error) -> {
-            if store_io_is_not_found(error) -> return Ok(0)
+            if store_io_is_not_found(error) { return Ok(0) }
             return Err(StoreError.IO(error))
         }
     }
@@ -39,13 +39,13 @@ store_recover_certification_staging_unlocked: fn(roots: HangarRoots) -[FS, Env]>
         return Err(store_repro_invalid("reproducibility staging is not a real directory"))
     }
     ^swept: 0
-    loop entry in files.list_dir(parent) {
-        child: files.stat(entry.path)
+    loop entry in files.list_dir(parent)! {
+        child: files.stat(entry.path)!
         if child.is_symlink || !child.is_dir {
             return Err(store_repro_invalid("reproducibility staging contains a non-directory"))
         }
-        store_make_tree_writable_for_removal(entry.path)
-        files.remove_all(entry.path)
+        store_make_tree_writable_for_removal(entry.path)!
+        files.remove_all(entry.path)!
         swept += 1
     }
     Ok(swept)
@@ -56,35 +56,35 @@ RootWorkspace: struct {
     path: String,
     roots: HangarRoots,
 
-    new: fn(roots: HangarRoots, side: String, attempt: Int) -[FS, Env]> RootWorkspace StoreError! {
+    new: fn(roots: HangarRoots, side: String, attempt: Int) -[FS, Env, State]> RootWorkspace StoreError! {
         hangar: roots.hangar_dir()
-        store_ensure_real_directory(hangar, "Hangar root")
+        store_ensure_real_directory(hangar, "Hangar root")!
         parent: files.join(hangar, STORE_REPRO_CERTIFICATION_STAGE_DIR)
-        store_ensure_real_directory(parent, "reproducibility staging")
+        store_ensure_real_directory(parent, "reproducibility staging")!
         ^path: ""
         loop {
             sequence: process_sequence_take(STORE_REPRO_CERTIFICATION_SEQUENCE)
             candidate: files.join(parent, "{sys.pid()}-{side}-{attempt}-{sequence}")
-            files.create_dir_all(candidate) ?? {
-                if store_io_is_already_exists(err) -> next
+            files.create_dir_all(candidate) !! {
+                if store_io_is_already_exists(err) { skip }
                 return Err(StoreError.IO(err))
             }
             path = candidate
             break
         }
         independent: HangarRoots.at(path)
-        store_ensure_real_directory(independent.hangar_dir(), "independent Hangar root") ?? {
+        store_ensure_real_directory(independent.hangar_dir(), "independent Hangar root") !! {
             failure: err
             store_make_tree_writable_for_removal(path).drop("the abandoned workspace is removed best-effort")
             files.remove_all(path).drop("the abandoned workspace is removed best-effort")
             return Err(failure)
         }
-        store_repro_copy_nix_cache_configuration(independent, roots)
+        store_repro_copy_nix_cache_configuration(independent, roots)!
         Ok(RootWorkspace{path: path, roots: independent})
     }
 
     // Remove the private root.
-    remove: fn(self) -[FS]> Never! {
+    remove: fn(self) -[FS]> {
         if !files.lexists(self.path) {
             return
         }
@@ -100,7 +100,7 @@ store_repro_copy_nix_cache_configuration: fn(target: HangarRoots, source: Hangar
         info: if files.stat(source_path) == {
             .Ok(found) -> found
             .Err(error) -> {
-                if store_io_is_not_found(error) -> next
+                if store_io_is_not_found(error) { skip }
                 return Err(StoreError.IO(error))
             }
         }
@@ -108,8 +108,8 @@ store_repro_copy_nix_cache_configuration: fn(target: HangarRoots, source: Hangar
             return Err(store_repro_invalid("Nix cache configuration `{source_path}` is not a regular file"))
         }
         destination: files.join(target.root, relative)
-        files.create_dir_all(files.dirname(destination))
-        files.write_bytes(destination, files.read_bytes(source_path))
+        files.create_dir_all(files.dirname(destination))!
+        files.write_bytes(destination, files.read_bytes(source_path)!)!
     }
 }
 
@@ -122,24 +122,24 @@ PreparedRealization: struct {
     attestation: String?,
     priv workspaces: [RootWorkspace],
 
-    release: fn(self) -[FS]> Never! {
-        loop workspace in self.workspaces -> workspace.remove()
+    release: fn(self) -[FS]> {
+        loop workspace in self.workspaces { workspace.remove() }
     }
 }
 
 // Build through the real provider boundary without consulting a shared
 // cache. This is also the seam the normal realization path uses when a
 // writable shared cache would otherwise receive the result.
-store_realize_uncached: fn(verification: StoreVerification, roots: HangarRoots, ctx: ProviderCtx, request: RealizeRequest) -[IO, FS, Net, Env, Rand, Exec, Time, Time.Wait]> Realized RealizeError! {
+store_realize_uncached: fn(verification: StoreVerification, roots: HangarRoots, ctx: ProviderCtx, request: RealizeRequest) -[IO, FS, Net, Env, Rand, Exec, Time, Time.Wait, State]> Realized RealizeError! {
     if request == {
         .Package(spec, table) -> {
-            realized: provider_realize(verification, spec, table, ctx) ?? return Err(RealizeError.Provider(err))
+            realized: provider_realize(verification, spec, table, ctx) !! return Err(RealizeError.Provider(err))
             Ok(realized)
         }
         .Adapter(plan, table, expectation) -> {
-            tools: store_realize_adapter_tools(verification, roots, ctx, plan, table)
-            ^realized: provider_realize_adapter(plan, ctx, expectation, tools.tools, table) ?? return Err(RealizeError.Provider(err))
-            store_bind_adapter_hook_identity(realized, plan, table, expectation, ctx) ?? return Err(RealizeError.Store(err))
+            tools: store_realize_adapter_tools(verification, roots, ctx, plan, table)!
+            ^realized: provider_realize_adapter(plan, ctx, expectation, tools.tools, table) !! return Err(RealizeError.Provider(err))
+            store_bind_adapter_hook_identity(^realized, plan, table, expectation, ctx) !! return Err(RealizeError.Store(err))
             Ok(realized)
         }
     }
@@ -148,20 +148,20 @@ store_realize_uncached: fn(verification: StoreVerification, roots: HangarRoots, 
 // The caller's context rooted at one private Hangar. Indexed Nix admission
 // stays the durable substitution boundary: `nix_roots` still publishes the
 // complete Nix closure into the caller's Hangar.
-store_repro_workspace_ctx: fn(ctx: ProviderCtx, store_dir: String) -> ProviderCtx Never! {
+store_repro_workspace_ctx: fn(ctx: ProviderCtx, store_dir: String) -> ProviderCtx {
     ^workspace_ctx: ctx
-    workspace_ctx.store_dir = store_dir
+    workspace_ctx.store_dir = store_dir.copy()
     workspace_ctx
 }
 
 // Build one or two fresh roots. A non-source provider result is returned once
 // for the ordinary path; the explicit certification API rejects it.
-store_build_for_cache: fn(verification: StoreVerification, roots: HangarRoots, ctx: ProviderCtx, request: RealizeRequest, options: IndependentRootOptions, require_built: Bool) -[IO, FS, Net, Env, Rand, Exec, Time, Time.Wait]> PreparedRealization RealizeError! {
+store_build_for_cache: fn(verification: StoreVerification, roots: HangarRoots, ctx: ProviderCtx, request: RealizeRequest, options: IndependentRootOptions, require_built: Bool) -[IO, FS, Net, Env, Rand, Exec, Time, Time.Wait, State]> PreparedRealization RealizeError! {
     attempts: options.retries + 1
     loop attempt in 0..<attempts {
         final_attempt: attempt + 1 >= attempts
-        store_repro_check_canceled(options)
-        left_workspace: RootWorkspace.new(roots, "left", attempt) ?? return Err(RealizeError.Store(err))
+        store_repro_check_canceled(options)!
+        left_workspace: RootWorkspace.new(roots, "left", attempt) !! return Err(RealizeError.Store(err))
         left: if store_realize_uncached(verification, left_workspace.roots, store_repro_workspace_ctx(ctx, left_workspace.roots.hangar_dir()), request) == {
             .Ok(value) -> value
             .Err(error) -> {
@@ -169,7 +169,7 @@ store_build_for_cache: fn(verification: StoreVerification, roots: HangarRoots, c
                     recipe_promote_failed_attempt(left_workspace.roots.hangar_dir(), roots.hangar_dir(), store_repro_request_package(request)).drop("failed-attempt evidence is best-effort")
                 }
                 left_workspace.remove()
-                if !final_attempt -> next
+                if !final_attempt { skip }
                 return Err(error)
             }
         }
@@ -181,8 +181,8 @@ store_build_for_cache: fn(verification: StoreVerification, roots: HangarRoots, c
             return Ok(PreparedRealization{realized: left, action_key: None, attestation: None, workspaces: [RootWorkspace]{left_workspace}})
         }
 
-        store_repro_check_canceled(options)
-        right_workspace: RootWorkspace.new(roots, "right", attempt) ?? {
+        store_repro_check_canceled(options)!
+        right_workspace: RootWorkspace.new(roots, "right", attempt) !! {
             failure: err
             left_workspace.remove()
             return Err(RealizeError.Store(failure))
@@ -195,7 +195,7 @@ store_build_for_cache: fn(verification: StoreVerification, roots: HangarRoots, c
                 }
                 left_workspace.remove()
                 right_workspace.remove()
-                if !final_attempt -> next
+                if !final_attempt { skip }
                 return Err(error)
             }
         }
@@ -211,14 +211,14 @@ store_build_for_cache: fn(verification: StoreVerification, roots: HangarRoots, c
             if !final_attempt {
                 left_workspace.remove()
                 right_workspace.remove()
-                next
+                skip
             }
             reported: store_repro_report_independent_difference(roots, comparison, difference)
             left_workspace.remove()
             right_workspace.remove()
             return Err(RealizeError.Store(reported))
         }
-        store_repro_check_canceled(options)
+        store_repro_check_canceled(options)!
         attestation: store_repro_independent_attestation(comparison.left_action, left.envelope.output_hash)
         return Ok(PreparedRealization{realized: left, action_key: Val(comparison.left_action), attestation: Val(attestation), workspaces: [RootWorkspace]{left_workspace, right_workspace}})
     }
@@ -235,33 +235,33 @@ IndependentComparison: struct {
     difference: FirstDifference?,
 }
 
-store_repro_compare_independent: fn(verification: StoreVerification, left_workspace: RootWorkspace, left: Realized, right_workspace: RootWorkspace, right: Realized) -[FS, Env]> IndependentComparison StoreError! {
-    left_entry: store_repro_entry_from_realized(verification, left_workspace.roots, left)
-    right_entry: store_repro_entry_from_realized(verification, right_workspace.roots, right)
+store_repro_compare_independent: fn(verification: StoreVerification, left_workspace: RootWorkspace, left: Realized, right_workspace: RootWorkspace, right: Realized) -[FS, Env, State]> IndependentComparison StoreError! {
+    left_entry: store_repro_entry_from_realized(verification, left_workspace.roots, left)!
+    right_entry: store_repro_entry_from_realized(verification, right_workspace.roots, right)!
     left_action: store_entry_action_key(left_entry)
     right_action: store_entry_action_key(right_entry)
-    difference: if left_action != right_action -> Val(FirstDifference{path: ".", kind: .ActionIdentity, left: left_action, right: right_action}) else -> store_repro_compare_entries(verification, left_workspace.roots, left_entry, right_workspace.roots, right_entry)
+    difference: if left_action != right_action { Val(FirstDifference{path: ".", kind: .ActionIdentity, left: left_action.copy(), right: right_action.copy()}) } else { store_repro_compare_entries(verification, left_workspace.roots, left_entry, right_workspace.roots, right_entry)! }
     Ok(IndependentComparison{left_entry: left_entry, right_entry: right_entry, left_action: left_action, right_action: right_action, difference: difference})
 }
 
 // Persist the durable evidence for a final disagreement and return the
 // unreproducible-action failure that names it (or the failure to persist it).
-store_repro_report_independent_difference: fn(roots: HangarRoots, comparison: IndependentComparison, difference: FirstDifference) -[FS, Env]> StoreError Never! {
+store_repro_report_independent_difference: fn(roots: HangarRoots, comparison: IndependentComparison, difference: FirstDifference) -[FS, Env, State]> StoreError {
     if store_repro_independent_report(roots, comparison, difference) == {
         .Ok(reported) -> reported
         .Err(failed) -> failed
     }
 }
 
-store_repro_independent_report: fn(roots: HangarRoots, comparison: IndependentComparison, difference: FirstDifference) -[FS, Env]> StoreError StoreError! {
-    left_producer: store_repro_decode_producer(comparison.left_entry)
-    right_producer: store_repro_decode_producer(comparison.right_entry)
+store_repro_independent_report: fn(roots: HangarRoots, comparison: IndependentComparison, difference: FirstDifference) -[FS, Env, State]> StoreError StoreError! {
+    left_producer: store_repro_decode_producer(comparison.left_entry)!
+    right_producer: store_repro_decode_producer(comparison.right_entry)!
     report: store_repro_report_json(comparison.left_action, comparison.left_action, comparison.right_action, comparison.left_entry, comparison.right_entry, left_producer, right_producer, difference)
-    report_path: store_repro_persist_report(roots, comparison.left_action, report)
+    report_path: store_repro_persist_report(roots, comparison.left_action, report)!
     Ok(store_repro_unreproducible_error(comparison.left_action, "conflicting independent roots at `{difference.path}`; report `{report_path}`"))
 }
 
-store_repro_request_package: fn(request: RealizeRequest) -> String Never! {
+store_repro_request_package: fn(request: RealizeRequest) -> String {
     if request == {
         .Package(spec, _) -> spec.package
         .Adapter(plan, _, _) -> plan.name
@@ -275,27 +275,27 @@ store_repro_check_canceled: fn(options: IndependentRootOptions) -[FS]> RealizeEr
     }
 }
 
-store_repro_independent_attestation: fn(action_key: String, output_hash: String) -> String Never! {
+store_repro_independent_attestation: fn(action_key: String, output_hash: String) -> String {
     input: "jet-independent-cert-v1\n{action_key}\n{output_hash}\n"
     "{STORE_REPRO_INDEPENDENT_PREFIX}sha256-{crypto.sha256(input.bytes()).hex()}"
 }
 
 // Check one independent build's output and identity, and build the Hangar
 // entry it would register as.
-store_repro_entry_from_realized: fn(verification: StoreVerification, roots: HangarRoots, realized: Realized) -[FS, Env]> StoreEntry StoreError! {
+store_repro_entry_from_realized: fn(verification: StoreVerification, roots: HangarRoots, realized: Realized) -[FS, Env, State]> StoreEntry StoreError! {
     if realized.source_state != SourceState.Built {
         return Err(store_repro_invalid("independent root result was not built from source"))
     }
     hangar: roots.hangar_dir()
-    canonical_hangar: files.canonicalize(hangar) ?? hangar
-    canonical_out: files.canonicalize(realized.out) ?? return Err(store_repro_invalid("independent root output is unavailable: {err}"))
+    canonical_hangar: files.canonicalize(hangar) !! hangar
+    canonical_out: files.canonicalize(realized.out) !! return Err(store_repro_invalid("independent root output is unavailable: {err:Debug}"))
     if !store_path_starts_with(canonical_out, canonical_hangar) {
         return Err(store_repro_invalid("independent root result points outside its private Hangar"))
     }
-    projections: [{label: String, path: String}]{{label: "out", path: realized.out}, {label: "bin", path: realized.bin}, {label: "rlib", path: realized.rlib}}
+    projections: [{label: String, path: String}]{{label: "out", path: realized.out.copy()}, {label: "bin", path: realized.bin.copy()}, {label: "rlib", path: realized.rlib.copy()}}
     loop projection in projections {
-        if projection.path == "" -> next
-        canonical: files.canonicalize(projection.path) ?? return Err(store_repro_invalid("independent root `{projection.label}` output is unavailable: {err}"))
+        if projection.path == "" { skip }
+        canonical: files.canonicalize(projection.path) !! return Err(store_repro_invalid("independent root `{projection.label}` output is unavailable: {err:Debug}"))
         if !store_path_starts_with(canonical, canonical_out) {
             return Err(store_repro_invalid("independent root `{projection.label}` output escapes the primary output"))
         }
@@ -304,21 +304,21 @@ store_repro_entry_from_realized: fn(verification: StoreVerification, roots: Hang
     if realized.envelope.output_hash == "" || realized.reference.trim() == "" || realized.envelope.provenance.trim() == "" || identity.source_fingerprint == "" || identity.recipe_fingerprint == "" || identity.policy_fingerprint == "" || identity.platform == "" || realized.envelope.platform != identity.platform {
         return Err(store_repro_invalid("independent root result has incomplete or mismatched build identity"))
     }
-    ^producer: realized.producer
+    ^producer: realized.producer.copy()
     producer.bind_cache_provenance(realized.reference, realized.envelope.output_hash, identity, realized.references)
-    provider_refresh_provider_facts(producer, realized.reference) ?? return Err(StoreError.Other("{err}"))
-    producer = ProducerRecord.decode(producer.encode())
+    provider_refresh_provider_facts(^producer, realized.reference) !! return Err(StoreError.Other("{err:Debug}"))
+    producer = ProducerRecord.decode(producer.encode())!
     probe: StoreEntry{
         id: "",
-        name: realized.name,
-        version: realized.version,
-        reference: realized.reference,
-        out: realized.out,
-        bin: realized.bin,
-        rlib: realized.rlib,
-        envelope: realized.envelope,
-        cache_identity: identity,
-        references: realized.references,
+        name: realized.name.copy(),
+        version: realized.version.copy(),
+        reference: realized.reference.copy(),
+        out: realized.out.copy(),
+        bin: realized.bin.copy(),
+        rlib: realized.rlib.copy(),
+        envelope: realized.envelope.copy(),
+        cache_identity: identity.copy(),
+        references: realized.references.copy(),
         named_outputs: [String:String]{},
         platform_artifact_kind: "",
         producer_record: producer.encode(),
@@ -326,7 +326,7 @@ store_repro_entry_from_realized: fn(verification: StoreVerification, roots: Hang
         realized_at: 0,
         last_used_at: 0,
     }
-    actual: store_try_entry_output_hash(verification, roots, probe)
+    actual: store_try_entry_output_hash(verification, roots, probe)!
     if actual != realized.envelope.output_hash {
         return Err(store_repro_invalid("independent root output re-hashed as `{actual}`, expected `{realized.envelope.output_hash}`"))
     }
@@ -335,28 +335,28 @@ store_repro_entry_from_realized: fn(verification: StoreVerification, roots: Hang
     names.sort()
     loop name in names {
         path: realized.named_outputs[name]
-        canonical: files.canonicalize(path)
+        canonical: files.canonicalize(path)!
         if !store_path_starts_with(canonical, canonical_out) {
             return Err(store_repro_invalid("independent named output `{name}` escapes the primary output"))
         }
         if name == "out" && canonical != canonical_out {
             return Err(store_repro_invalid("independent named output `out` disagrees with the primary output"))
         }
-        named_outputs[name] = if name == "out" -> realized.envelope.output_hash else -> pkg_try_output_hash_of_in_hangar(path, canonical_hangar, false)
+        named_outputs[name] = if name == "out" { realized.envelope.output_hash.copy() } else { pkg_try_output_hash_of_in_hangar(path, canonical_hangar, false)! }
     }
-    id: if producer.provider == "nix" -> store_content_addressed_entry_id(realized.name, realized.version, realized.reference, realized.envelope.output_hash) else -> store_entry_id(realized.name, realized.version, realized.reference, realized.out)
+    id: if producer.provider == "nix" { store_content_addressed_entry_id(realized.name, realized.version, realized.reference, realized.envelope.output_hash) } else { store_entry_id(realized.name, realized.version, realized.reference, realized.out) }
     Ok(
         StoreEntry{
             id: id,
-            name: realized.name,
-            version: realized.version,
-            reference: realized.reference,
-            out: realized.out,
-            bin: realized.bin,
-            rlib: realized.rlib,
-            envelope: realized.envelope,
-            cache_identity: identity,
-            references: realized.references,
+            name: realized.name.copy(),
+            version: realized.version.copy(),
+            reference: realized.reference.copy(),
+            out: realized.out.copy(),
+            bin: realized.bin.copy(),
+            rlib: realized.rlib.copy(),
+            envelope: realized.envelope.copy(),
+            cache_identity: identity.copy(),
+            references: realized.references.copy(),
             named_outputs: named_outputs,
             platform_artifact_kind: "",
             producer_record: producer.encode(),
@@ -369,23 +369,23 @@ store_repro_entry_from_realized: fn(verification: StoreVerification, roots: Hang
 
 // Certify one closure batch against one snapshot of the existing projection.
 // Batch registration must not re-read every existing record per candidate.
-store_certify_registrations_unlocked: fn(verification: StoreVerification, roots: HangarRoots, entries: [StoreEntry]) -[FS, Env]> StoreError! {
-    existing: store_list_unlocked(roots)
+store_certify_registrations_unlocked: fn(verification: StoreVerification, roots: HangarRoots, entries: [StoreEntry]) -[FS, Env, State]> StoreError! {
+    existing: store_list_unlocked(roots)!
     loop entry in entries {
-        store_repro_certify_registration(verification, roots, entry, entries, None, existing)
+        store_repro_certify_registration(verification, roots, entry, entries, None, existing)!
     }
 }
 
-store_certify_registration_unlocked_with_fresh_agreement: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, additional: [StoreEntry], action_key: String) -[FS, Env]> StoreError! {
-    existing: store_list_unlocked(roots)
-    store_repro_certify_registration(verification, roots, entry, additional, Val(action_key), existing)
+store_certify_registration_unlocked_with_fresh_agreement: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, additional: [StoreEntry], action_key: String) -[FS, Env, State]> StoreError! {
+    existing: store_list_unlocked(roots)!
+    store_repro_certify_registration(verification, roots, entry, additional, Val(action_key), existing)!
 }
 
-store_repro_certify_registration: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, additional: [StoreEntry], fresh_action_key: String?, existing: [StoreEntry]) -[FS, Env]> StoreError! {
+store_repro_certify_registration: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, additional: [StoreEntry], fresh_action_key: String?, existing: [StoreEntry]) -[FS, Env, State]> StoreError! {
     action_key: store_entry_action_key(entry)
-    producer: store_repro_decode_producer(entry)
+    producer: store_repro_decode_producer(entry)!
     fresh_agreement: fresh_action_key == Val((action_key)) && (producer.facts.get("cache.reproducibility") ?? "").starts_with(STORE_REPRO_INDEPENDENT_PREFIX)
-    if store_reproducibility_blocked(roots, action_key) && !fresh_agreement {
+    if store_reproducibility_blocked(roots, action_key)! && !fresh_agreement {
         return Err(store_repro_unreproducible_error(action_key, "this action already has durable unreproducible evidence"))
     }
     ^candidates: [String:StoreEntry]{}
@@ -398,17 +398,17 @@ store_repro_certify_registration: fn(verification: StoreVerification, roots: Han
     ids.sort()
     loop id in ids {
         candidate: candidates[id]
-        candidate_producer: store_repro_decode_producer(candidate)
-        store_repro_verify_existing_output(verification, roots, candidate)
+        candidate_producer: store_repro_decode_producer(candidate)!
+        store_repro_verify_existing_output(verification, roots, candidate)!
         entry_first: store_repro_sorts_first(entry, candidate)
-        left: if entry_first -> entry else -> candidate
-        right: if entry_first -> candidate else -> entry
-        left_producer: if entry_first -> producer else -> candidate_producer
-        right_producer: if entry_first -> candidate_producer else -> producer
-        if store_repro_compare_registration_entries(verification, roots, left, right, left_producer, right_producer) == {
+        left: if entry_first { entry.copy() } else { candidate.copy() }
+        right: if entry_first { candidate.copy() } else { entry.copy() }
+        left_producer: if entry_first { producer.copy() } else { candidate_producer.copy() }
+        right_producer: if entry_first { candidate_producer } else { producer.copy() }
+        if store_repro_compare_registration_entries(verification, roots, left, right, left_producer, right_producer)! == {
             .Val(difference) -> {
                 report: store_repro_report_json(action_key, action_key, action_key, left, right, left_producer, right_producer, difference)
-                report_path: store_repro_persist_report(roots, action_key, report)
+                report_path: store_repro_persist_report(roots, action_key, report)!
                 return Err(store_repro_unreproducible_error(action_key, "conflicting bytes or provenance at `{difference.path}`; report `{report_path}`"))
             }
             .None -> {}
@@ -420,18 +420,18 @@ store_repro_certify_registration: fn(verification: StoreVerification, roots: Han
 // one derivation action. Compare only the shared output names here; the
 // closure graph performs the complete disjoint-output merge after
 // certification, so valid `out` + `dev` records are not rejected early.
-store_repro_compare_registration_entries: fn(verification: StoreVerification, left_roots: HangarRoots, left: StoreEntry, right: StoreEntry, left_producer: ProducerRecord, right_producer: ProducerRecord) -[FS, Env]> FirstDifference? StoreError! {
+store_repro_compare_registration_entries: fn(verification: StoreVerification, left_roots: HangarRoots, left: StoreEntry, right: StoreEntry, left_producer: ProducerRecord, right_producer: ProducerRecord) -[FS, Env, State]> FirstDifference? StoreError! {
     if left_producer.provider != "nix" || right_producer.provider != "nix" {
-        return store_repro_compare_entries(verification, left_roots, left, left_roots, right)
+        return store_repro_compare_entries(verification, left_roots, left, left_roots, right)!
     }
     if left.references != right.references {
         return Ok(Val(FirstDifference{path: "references", kind: .References, left: store_repro_debug_list(left.references), right: store_repro_debug_list(right.references)}))
     }
     checks: [{kind: DifferenceKind, left: String, right: String}]{
-        {kind: .RecipeFingerprint, left: left.cache_identity.recipe_fingerprint, right: right.cache_identity.recipe_fingerprint},
-        {kind: .PolicyFingerprint, left: left.cache_identity.policy_fingerprint, right: right.cache_identity.policy_fingerprint},
-        {kind: .Platform, left: left.cache_identity.platform, right: right.cache_identity.platform},
-        {kind: .PlatformArtifactKind, left: left.platform_artifact_kind, right: right.platform_artifact_kind},
+        {kind: .RecipeFingerprint, left: left.cache_identity.recipe_fingerprint.copy(), right: right.cache_identity.recipe_fingerprint.copy()},
+        {kind: .PolicyFingerprint, left: left.cache_identity.policy_fingerprint.copy(), right: right.cache_identity.policy_fingerprint.copy()},
+        {kind: .Platform, left: left.cache_identity.platform.copy(), right: right.cache_identity.platform.copy()},
+        {kind: .PlatformArtifactKind, left: left.platform_artifact_kind.copy(), right: right.platform_artifact_kind.copy()},
     }
     loop check in checks {
         if check.left != check.right {
@@ -442,12 +442,12 @@ store_repro_compare_registration_entries: fn(verification: StoreVerification, le
     right_outputs: store_repro_nix_action_outputs(right, right_producer)
     ^names: left_outputs.keys().to_list()
     loop name in right_outputs.keys() {
-        if !left_outputs.has_key(name) -> names.push(name)
+        if !left_outputs.has_key(name) { names.push(name) }
     }
     names.sort()
     loop name in names {
-        left_output: left_outputs.get(name) ?? next
-        right_output: right_outputs.get(name) ?? next
+        left_output: left_outputs.get(name) ?? skip
+        right_output: right_outputs.get(name) ?? skip
         if left_output.digest != right_output.digest {
             return Ok(Val(FirstDifference{path: "output/{name}", kind: .NamedOutput, left: left_output.digest, right: right_output.digest}))
         }
@@ -464,9 +464,9 @@ store_repro_compare_registration_entries: fn(verification: StoreVerification, le
 }
 
 // `["a", "b"]`.
-store_repro_debug_list: fn(values: [String]) -> String Never! {
+store_repro_debug_list: fn(values: [String]) -> String {
     ^quoted: [String]{}
-    loop value in values -> quoted.push(json.to_string(Dyn.Text(value.copy())) ?? "\"{value}\"")
+    loop value in values { quoted.push(json.to_string(Dyn.Text(value.copy())) !! "\"{value}\"") }
     "[{quoted.join(", ")}]"
 }
 
@@ -476,19 +476,19 @@ NixActionOutput: struct {
 }
 
 // `nix.output.<name>` producer facts paired with their recorded digests.
-store_repro_nix_action_outputs: fn(entry: StoreEntry, producer: ProducerRecord) -> [String:NixActionOutput] Never! {
+store_repro_nix_action_outputs: fn(entry: StoreEntry, producer: ProducerRecord) -> [String:NixActionOutput] {
     ^outputs: [String:NixActionOutput]{}
     loop fact in producer.facts {
-        if !fact.key.starts_with("nix.output.") -> next
+        if !fact.key.starts_with("nix.output.") { skip }
         name: fact.key.removeprefix("nix.output.")
         digest: if entry.named_outputs.get(name) == {
             .Val(digest) -> digest
             .None -> {
-                if name != "out" -> next
-                entry.envelope.output_hash
+                if name != "out" { skip }
+                entry.envelope.output_hash.copy()
             }
         }
-        outputs[name] = NixActionOutput{digest: digest, path: fact.value}
+        outputs[name] = NixActionOutput{digest: digest, path: fact.value.copy()}
     }
     outputs
 }
@@ -496,11 +496,11 @@ store_repro_nix_action_outputs: fn(entry: StoreEntry, producer: ProducerRecord) 
 // A durable report blocks trusted cache use for the action until a fresh,
 // independently agreeing certification has replaced the action explicitly.
 store_reproducibility_blocked: fn(roots: HangarRoots, action_key: String) -[FS]> Bool StoreError! {
-    directory: store_repro_report_directory(roots, false) ?? return Ok(false)
+    directory: (store_repro_report_directory(roots, false) !! None) ?? return Ok(false)
     info: if files.stat(store_repro_report_path(directory, action_key)) == {
         .Ok(found) -> found
         .Err(error) -> {
-            if store_io_is_not_found(error) -> return Ok(false)
+            if store_io_is_not_found(error) { return Ok(false) }
             return Err(StoreError.IO(error))
         }
     }
@@ -513,12 +513,12 @@ store_reproducibility_blocked: fn(roots: HangarRoots, action_key: String) -[FS]>
 // Clear divergence evidence only after the complete promotion boundary has
 // succeeded, so a killed worker or later publication failure stays fail-closed.
 store_clear_reproducibility_report: fn(roots: HangarRoots, action_key: String) -[FS, Env, Time]> StoreError! {
-    _hangar_lock: env_runtime_lock(roots.root, "hangar")
-    store_repro_remove_report(roots, action_key)
+    _hangar_lock: env_runtime_lock(roots.root, "hangar")!
+    store_repro_remove_report(roots, action_key)!
 }
 
 store_repro_remove_report: fn(roots: HangarRoots, action_key: String) -[FS]> StoreError! {
-    directory: store_repro_report_directory(roots, false) ?? return
+    directory: (store_repro_report_directory(roots, false) !! None) ?? return
     path: store_repro_report_path(directory, action_key)
     info: if files.stat(path) == {
         .Ok(found) -> found
@@ -532,11 +532,11 @@ store_repro_remove_report: fn(roots: HangarRoots, action_key: String) -[FS]> Sto
     if info.is_symlink || !info.is_file {
         return Err(store_repro_invalid("reproducibility evidence is not a regular file"))
     }
-    files.remove(path)
-    store_sync_store_directory(directory)
+    files.remove(path)!
+    store_sync_store_directory(directory)!
 }
 
-store_repro_report_json: fn(action_key: String, left_action_key: String, right_action_key: String, left: StoreEntry, right: StoreEntry, left_producer: ProducerRecord, right_producer: ProducerRecord, difference: FirstDifference) -> String Never! {
+store_repro_report_json: fn(action_key: String, left_action_key: String, right_action_key: String, left: StoreEntry, right: StoreEntry, left_producer: ProducerRecord, right_producer: ProducerRecord, difference: FirstDifference) -> String {
     report: Dyn.Object(
         [String:Dyn]{
             "action_key": Dyn.Text(action_key.copy()),
@@ -566,10 +566,10 @@ store_repro_report_json: fn(action_key: String, left_action_key: String, right_a
             "status": Dyn.Text(STORE_REPRO_REPORT_STATUS),
         },
     )
-    "{json.canonical(report) ?? panic("value is not canonical JSON")}\n"
+    "{json.canonical(report) !! panic("value is not canonical JSON")}\n"
 }
 
-store_repro_side_json: fn(entry: StoreEntry, producer: ProducerRecord, action_key: String) -> Dyn Never! {
+store_repro_side_json: fn(entry: StoreEntry, producer: ProducerRecord, action_key: String) -> Dyn {
     Dyn.Object(
         [String:Dyn]{
             "action_key": Dyn.Text(action_key.copy()),
@@ -587,19 +587,19 @@ store_repro_side_json: fn(entry: StoreEntry, producer: ProducerRecord, action_ke
     )
 }
 
-store_repro_report_entry_id: fn(entry: StoreEntry, action_key: String) -> String Never! {
+store_repro_report_entry_id: fn(entry: StoreEntry, action_key: String) -> String {
     ^identity: "jet-reproducibility-candidate-v1".bytes()
     identity.push(U8{0})
-    store_nix_push_field(identity, action_key)
-    store_nix_push_field(identity, entry.envelope.output_hash)
+    store_nix_push_field(^identity, action_key)
+    store_nix_push_field(^identity, entry.envelope.output_hash)
     "sha256-{crypto.sha256(identity).hex()}"
 }
 
-store_repro_persist_report: fn(roots: HangarRoots, action_key: String, report: String) -[FS, Env]> String StoreError! {
-    directory: store_repro_report_directory(roots, true) ?? return Err(store_repro_invalid("cannot create the private reproducibility evidence directory"))
+store_repro_persist_report: fn(roots: HangarRoots, action_key: String, report: String) -[FS, Env, State]> String StoreError! {
+    directory: (store_repro_report_directory(roots, true) !! None) ?? return Err(store_repro_invalid("cannot create the private reproducibility evidence directory"))
     destination: store_repro_report_path(directory, action_key)
     if files.lexists(destination) {
-        info: files.stat(destination)
+        info: files.stat(destination)!
         if info.is_symlink || !info.is_file {
             return Err(store_repro_invalid("reproducibility evidence path is not a regular file"))
         }
@@ -607,7 +607,7 @@ store_repro_persist_report: fn(roots: HangarRoots, action_key: String, report: S
     }
     sequence: process_sequence_take(STORE_REPRO_REPORT_SEQUENCE)
     partial: files.join(directory, ".{store_repro_report_file_stem(action_key)}-partial-{sys.pid()}-{sequence}")
-    store_repro_publish_report(directory, partial, destination, report) ?? {
+    store_repro_publish_report(directory, partial, destination, report) !! {
         failure: err
         files.remove(partial).drop("the unpublished partial is scratch")
         return Err(failure)
@@ -616,13 +616,13 @@ store_repro_persist_report: fn(roots: HangarRoots, action_key: String, report: S
 }
 
 store_repro_publish_report: fn(directory: String, partial: String, destination: String, report: String) -[FS]> StoreError! {
-    ^output: files.create(partial, if_exists: .Refuse)
-    output.write_bytes(report.bytes())
-    output.fsync()
-    files.set_mode(partial, 0o600)
-    files.hard_link(partial, destination)
-    files.remove(partial)
-    store_sync_store_node(directory, true)
+    ^output: files.create_new(partial)!
+    output.write_bytes(report.bytes())!
+    output.fsync()!
+    files.set_mode(partial, 0o600)!
+    files.hard_link(partial, destination)!
+    files.remove(partial)!
+    store_sync_store_node(directory, true)!
 }
 
 // `<root>/private/unreproducible`, created (mode 0700) only when `create`.
@@ -631,7 +631,7 @@ store_repro_report_directory: fn(roots: HangarRoots, create: Bool) -[FS]> String
     root_info: if files.stat(root) == {
         .Ok(found) -> found
         .Err(error) -> {
-            if store_io_is_not_found(error) && !create -> return Ok(None)
+            if store_io_is_not_found(error) && !create { return Ok(None) }
             return Err(StoreError.IO(error))
         }
     }
@@ -639,12 +639,12 @@ store_repro_report_directory: fn(roots: HangarRoots, create: Bool) -[FS]> String
         return Err(store_repro_invalid("Jetpack root is not a real directory"))
     }
     private_dir: files.join(root, "private")
-    store_repro_ensure_directory(private_dir, create)
-    if !store_repro_private_present(private_dir, create) -> return Ok(None)
+    store_repro_ensure_directory(private_dir, create)!
+    if !store_repro_private_present(private_dir, create)! { return Ok(None) }
     directory: files.join(private_dir, STORE_REPRO_REPORT_DIR)
-    store_repro_ensure_directory(directory, create)
-    if !store_repro_private_present(directory, create) -> return Ok(None)
-    files.set_mode(directory, 0o700)
+    store_repro_ensure_directory(directory, create)!
+    if !store_repro_private_present(directory, create)! { return Ok(None) }
+    files.set_mode(directory, 0o700)!
     Ok(Val(directory))
 }
 
@@ -652,8 +652,8 @@ store_repro_ensure_directory: fn(path: String, create: Bool) -[FS]> StoreError! 
     info: if files.stat(path) == {
         .Ok(found) -> found
         .Err(error) -> {
-            if !store_io_is_not_found(error) -> return Err(StoreError.IO(error))
-            if create -> files.create_dir_all(path)
+            if !store_io_is_not_found(error) { return Err(StoreError.IO(error)) }
+            if create { files.create_dir_all(path)! }
             return
         }
     }
@@ -666,7 +666,7 @@ store_repro_private_present: fn(path: String, create: Bool) -[FS]> Bool StoreErr
     info: if files.stat(path) == {
         .Ok(found) -> found
         .Err(error) -> {
-            if store_io_is_not_found(error) && !create -> return Ok(false)
+            if store_io_is_not_found(error) && !create { return Ok(false) }
             return Err(StoreError.IO(error))
         }
     }
@@ -676,28 +676,28 @@ store_repro_private_present: fn(path: String, create: Bool) -[FS]> Bool StoreErr
     Ok(true)
 }
 
-store_repro_report_path: fn(directory: String, action_key: String) -> String Never! {
+store_repro_report_path: fn(directory: String, action_key: String) -> String {
     files.join(directory, "{store_repro_report_file_stem(action_key)}.json")
 }
 
 // A path-safe evidence file stem: a canonical `sha256-<64 hex>` action key as
 // is, anything else hashed into that shape.
-store_repro_report_file_stem: fn(action_key: String) -> String Never! {
+store_repro_report_file_stem: fn(action_key: String) -> String {
     raw: action_key.bytes()
     ^valid: raw.len() == 71 && action_key.starts_with("sha256-")
     if valid {
         loop index in 7..<71 {
             code: Int{raw[index]}
             is_hex: (code >= 48 && code <= 57) || (code >= 97 && code <= 102) || (code >= 65 && code <= 70)
-            if !is_hex -> valid = false
+            if !is_hex { valid = false }
         }
     }
-    if valid -> return action_key.copy()
+    if valid { return action_key.copy() }
     "sha256-{crypto.sha256(raw).hex()}"
 }
 
-store_repro_verify_existing_output: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -[FS, Env]> StoreError! {
-    actual: store_try_entry_output_hash(verification, roots, entry)
+store_repro_verify_existing_output: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -[FS, Env, State]> StoreError! {
+    actual: store_try_entry_output_hash(verification, roots, entry)!
     if actual != entry.envelope.output_hash {
         return Err(store_repro_invalid("existing action output `{entry.id}` is corrupt: expected `{entry.envelope.output_hash}`, got `{actual}`"))
     }
@@ -711,13 +711,13 @@ store_repro_decode_producer: fn(entry: StoreEntry) -> ProducerRecord StoreError!
 }
 
 // `(output_hash, id)` tuple order.
-store_repro_sorts_first: fn(left: StoreEntry, right: StoreEntry) -> Bool Never! {
+store_repro_sorts_first: fn(left: StoreEntry, right: StoreEntry) -> Bool {
     if left.envelope.output_hash != right.envelope.output_hash {
         return left.envelope.output_hash < right.envelope.output_hash
     }
     left.id <= right.id
 }
 
-store_repro_unreproducible_error: fn(action_key: String, detail: String) -> StoreError Never! {
+store_repro_unreproducible_error: fn(action_key: String, detail: String) -> StoreError {
     StoreError.InvalidData("unreproducible action `{action_key}`: {detail}")
 }

@@ -7,7 +7,7 @@
 // value of its own, which outlives the call's box.
 package: {
     name: "union_argument_is_lent_not_copied"
-    authority: { allow: [FS, FS.Read, FS.Write, IO] }
+    authority: { allow: [FS, FS.Add, FS.Read, FS.Replace, IO] }
 }
 
 use files: core.files
@@ -33,11 +33,11 @@ measure: fn(value: Int | String) -> Int {
 hold: fn(value: Int | String) -> Int | String { value.copy() }
 
 status_kb: fn(field: String) -[FS.Read]> Int {
-    status: files.read("/proc/self/status") ?? panic("read /proc/self/status")
+    status: files.read("/proc/self/status") !! panic("read /proc/self/status")
     loop line in status.split("\n") {
-        if !line.starts_with(field) -> next
+        if !line.starts_with(field) { skip }
         loop part in line.slice(field.len(), line.len()).trim().split(" ") {
-            if part.len() > 0 -> return Int.parse(part.copy()) ?? panic("{field} field")
+            if part.len() > 0 { return Int.parse(part.copy()) !! panic("{field} field") }
         }
     }
     panic("no {field} line")
@@ -47,19 +47,19 @@ status_kb: fn(field: String) -[FS.Read]> Int {
 own_number: fn(name: String) -[FS.Read]> Int {
     loop number in 3..<256 {
         if files.read_link("/proc/self/fd/{number}") == .Ok(target) {
-            if target.ends_with("/{name}") -> return number
+            if target.ends_with("/{name}") { return number }
         }
     }
     -1
 }
 
 run: fn() {
-    scratch: files.temp_dir("union-lend")
+    scratch: files.temp_dir("union-lend")!
     held_path: files.join(scratch.path, "held")
-    files.create_dir_all(held_path)
-    files.write(files.join(scratch.path, "input.txt"), "reader line\n")
-    directory: files.open_directory(held_path)
-    reader: files.open(files.join(scratch.path, "input.txt"))
+    files.create_dir_all(held_path)!
+    files.write(files.join(scratch.path, "input.txt"), "reader line\n")!
+    directory: files.open_directory(held_path)!
+    reader: files.open(files.join(scratch.path, "input.txt"))!
     open_at: own_number("held")
     print("first: {kind(directory)}, second: {kind(directory)}, reader: {kind(reader)}")
     print("directory open after both calls: {open_at >= 0 && own_number("held") == open_at}")

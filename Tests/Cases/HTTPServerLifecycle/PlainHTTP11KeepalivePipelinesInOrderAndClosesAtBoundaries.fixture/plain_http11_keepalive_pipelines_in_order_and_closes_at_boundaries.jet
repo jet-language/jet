@@ -17,13 +17,13 @@ use {
 s6_pipeline_crlf: fn() -> String { "\r\n" }
 
 s6_pipeline_exchange: fn(addr: String, request: String) -> String {
-    ^stream: net.tcp_connect(addr) ?? panic("connect")
-    stream.write_bytes(request.bytes()) ?? panic("request write")
-    net.tcp_shutdown(stream, NetShutdown.Write) ?? panic("finish request write")
+    stream: net.tcp_connect(addr) !! panic("connect")
+    stream.write_bytes(request.bytes()) !! panic("request write")
+    net.tcp_shutdown(stream, NetShutdown.Write) !! panic("finish request write")
     ^parts: [String]{}
     loop {
-        part: stream.read(8192) ?? panic("response read")
-        if part == "" -> break
+        part: stream.read(8192) !! panic("response read")
+        if part == "" { break }
         parts.push(part)
     }
     parts.join("")
@@ -31,12 +31,12 @@ s6_pipeline_exchange: fn(addr: String, request: String) -> String {
 
 #Test("pipelined requests get one response and the connection closes") {
     mux: web.app()
-    mux.post("/one", fn(req: HTTPRequest) { Ok(server.response(200, req.body().text(1024 * 1024) ?? panic("body"))) })
+    mux.post("/one", fn(req: HTTPRequest) { Ok(server.response(200, req.body().text(1024 * 1024) !! panic("body"))) })
     mux.get("/two", fn(_req: HTTPRequest) { Ok(server.response(200, "two")) })
     mux.get("/empty", fn(_req: HTTPRequest) { Ok(server.response(204, "forbidden")) })
-    bound: mux.bind("127.0.0.1:0") ?? panic("bind")
-    addr: bound.local_addr() ?? panic("address")
-    serving: task { bound.serve() ?? panic("server") }
+    bound: mux.bind("127.0.0.1:0") !! panic("bind")
+    addr: bound.local_addr() !! panic("address")
+    serving: task { bound.serve() !! panic("server") }
     crlf: s6_pipeline_crlf()
     pipelined: s6_pipeline_exchange(addr, "POST /one HTTP/1.1{crlf}Host: local{crlf}Content-Length: 3{crlf}{crlf}oneGET /two HTTP/1.1{crlf}Host: local{crlf}Connection: close{crlf}{crlf}")
     assert(pipelined.count("HTTP/1.1 200 OK") == 1, pipelined)
@@ -67,18 +67,18 @@ s6_pipeline_exchange: fn(addr: String, request: String) -> String {
         assert(!invalid.contains("200 OK"), "unsupported version persisted: {invalid}")
         assert(invalid.ends_with("Connection: close{crlf}{crlf}"), invalid)
     }
-    bound.shutdown(30s) ?? panic("shutdown")
-    serving.join() ?? panic("server join")
+    bound.shutdown(30s) !! panic("shutdown")
+    serving.join() !! panic("server join")
 }
 
 // Reads one response to the end the server's side ends it with.
 s6_response: fn(addr: String, request: String) -> TCPStream {
-    stream: net.tcp_connect(addr) ?? panic("connect")
-    stream.write_bytes(request.bytes()) ?? panic("request write")
+    stream: net.tcp_connect(addr) !! panic("connect")
+    stream.write_bytes(request.bytes()) !! panic("request write")
     ^response: ""
     loop {
-        part: stream.read(8192) ?? panic("response read")
-        if part == "" -> break
+        part: stream.read(8192) !! panic("response read")
+        if part == "" { break }
         response = "{response}{part}"
     }
     assert(response.starts_with("HTTP/1.1 200 OK") && response.ends_with("two"), response)
@@ -94,10 +94,10 @@ s6_send_until_cut: fn(stream: TCPStream, chunk: [U8], pause: Duration) -> Int {
             .Ok(_) -> false
             .Err(_) -> true
         }
-        if failed -> break
+        if failed { break }
         sent += chunk.len()
         assert(time.elapsed(clock).ns < 30000000000, "the server still reads after 30 s")
-        if pause.ns > 0 -> time.sleep(pause)
+        if pause.ns > 0 { time.sleep(pause) }
     }
     sent
 }
@@ -108,9 +108,9 @@ s6_send_until_cut: fn(stream: TCPStream, chunk: [U8], pause: Duration) -> Int {
 #Test("a client that never stops sending is cut off by the linger bounds") {
     mux: web.app()
     mux.get("/two", fn(_req: HTTPRequest) { Ok(server.response(200, "two")) })
-    bound: mux.bind("127.0.0.1:0") ?? panic("bind")
-    addr: bound.local_addr() ?? panic("address")
-    serving: task { bound.serve() ?? panic("server") }
+    bound: mux.bind("127.0.0.1:0") !! panic("bind")
+    addr: bound.local_addr() !! panic("address")
+    serving: task { bound.serve() !! panic("server") }
     crlf: s6_pipeline_crlf()
     request: "GET /two HTTP/1.1{crlf}Host: local{crlf}{crlf}"
     // A byte every 20 ms never reaches the byte bound: the server keeps
@@ -124,9 +124,9 @@ s6_send_until_cut: fn(stream: TCPStream, chunk: [U8], pause: Duration) -> Int {
     // would, so far less than a second of loopback writes gets through.
     fast: s6_response(addr, request)
     ^chunk: [U8]{}
-    loop _ in 0..<65536 -> chunk.push(120)
+    loop _ in 0..<65536 { chunk.push(120) }
     sent: s6_send_until_cut(fast, chunk, 0ms)
     assert(sent < 64 * 1024 * 1024, "the server read {sent} bytes past its byte bound")
-    bound.shutdown(30s) ?? panic("shutdown")
-    serving.join() ?? panic("server join")
+    bound.shutdown(30s) !! panic("shutdown")
+    serving.join() !! panic("server join")
 }

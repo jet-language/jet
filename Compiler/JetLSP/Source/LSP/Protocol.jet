@@ -15,11 +15,11 @@ LSPRPCError: struct {
 
 // A member of a JSON object; None when absent or when `value` is not an
 // object.
-lsp_member: fn(value: Dyn, key: String) -> Dyn? Never! {
+lsp_member: fn(value: Dyn, key: String) -> Dyn? {
     if value == {
         .Object(fields) -> {
             loop entry in fields {
-                if entry.key == key -> return Val(entry.value.copy())
+                if entry.key == key { return Val(entry.value.copy()) }
             }
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> {}
@@ -27,27 +27,27 @@ lsp_member: fn(value: Dyn, key: String) -> Dyn? Never! {
     None
 }
 
-lsp_text_member: fn(value: Dyn, key: String) -> String? Never! {
-    if (lsp_member(value, key) ?? return None) == .Text(text) -> return Val(text)
+lsp_text_member: fn(value: Dyn, key: String) -> String? {
+    if (lsp_member(value, key) ?? return None) == .Text(text) { return Val(text) }
     None
 }
 
-lsp_bool_member: fn(value: Dyn, key: String) -> Bool Never! {
-    if (lsp_member(value, key) ?? return false) == .Bool(flag) -> return flag
+lsp_bool_member: fn(value: Dyn, key: String) -> Bool {
+    if (lsp_member(value, key) ?? return false) == .Bool(flag) { return flag }
     false
 }
 
 // The member of a request's params.
-lsp_param: fn(params: Dyn?, key: String) -> Dyn? Never! { lsp_member(params ?? return None, key) }
+lsp_param: fn(params: Dyn?, key: String) -> Dyn? { lsp_member(params ?? return None, key) }
 
-lsp_is_object: fn(value: Dyn) -> Bool Never! {
+lsp_is_object: fn(value: Dyn) -> Bool {
     if value == {
         .Object(_) -> true
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> false
     }
 }
 
-lsp_invalid_request: fn() -> LSPRPCError Never! {
+lsp_invalid_request: fn() -> LSPRPCError {
     LSPRPCError{code: -32600, message: "Invalid Request"}
 }
 
@@ -57,15 +57,15 @@ lsp_invalid_request: fn() -> LSPRPCError Never! {
 // request that takes none (`shutdown`) is often sent that way.
 lsp_parse_rpc_message: fn(body: String) -> Dyn LSPRPCError! {
     message: foundation_parse_protocol_json_with_limit(body, LSP_MAX_MESSAGE_BYTES) ?? return Err(LSPRPCError{code: -32700, message: "Parse error"})
-    if !lsp_is_object(message) -> return Err(lsp_invalid_request())
-    if lsp_text_member(message, "jsonrpc") != Val("2.0") -> return Err(lsp_invalid_request())
-    if lsp_text_member(message, "method") == None -> return Err(lsp_invalid_request())
+    if !lsp_is_object(message) { return Err(lsp_invalid_request()) }
+    if lsp_text_member(message, "jsonrpc") != Val("2.0") { return Err(lsp_invalid_request()) }
+    if lsp_text_member(message, "method") == None { return Err(lsp_invalid_request()) }
     if lsp_member(message, "id") == .Val(id) {
         valid: if id == {
             .Null | .Text(_) -> true
             .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> foundation_json_integer(id) != None
         }
-        if !valid -> return Err(lsp_invalid_request())
+        if !valid { return Err(lsp_invalid_request()) }
     }
     if lsp_member(message, "params") == .Val(params) {
         if params == {
@@ -80,24 +80,24 @@ lsp_parse_rpc_message: fn(body: String) -> Dyn LSPRPCError! {
 
 // The id of a message refused as invalid, when it is a readable string or
 // integer, so the refusal reaches the request that caused it; else null.
-lsp_refused_id: fn(body: String) -> Dyn Never! {
+lsp_refused_id: fn(body: String) -> Dyn {
     message: foundation_parse_protocol_json_with_limit(body, LSP_MAX_MESSAGE_BYTES) ?? return Dyn.Null
     id: lsp_member(message, "id") ?? return Dyn.Null
-    if id == .Text(_) || foundation_json_integer(id) != None -> return id
+    if id == .Text(_) || foundation_json_integer(id) != None { return id }
     Dyn.Null
 }
 
-lsp_serialize_id: fn(id: Dyn) -> String Never! {
-    if id == .Text(text) -> return foundation_json_quote(text)
-    if foundation_json_integer(id) == .Val(number) -> return "{number}"
+lsp_serialize_id: fn(id: Dyn) -> String {
+    if id == .Text(text) { return foundation_json_quote(text) }
+    if foundation_json_integer(id) == .Val(number) { return "{number}" }
     "null"
 }
 
-lsp_response: fn(id: Dyn, result_json: String) -> String Never! {
+lsp_response: fn(id: Dyn, result_json: String) -> String {
     "{{\"jsonrpc\":\"2.0\",\"id\":{lsp_serialize_id(id)},\"result\":{result_json}}}"
 }
 
-lsp_error_response: fn(id: Dyn, code: Int, message: String) -> String Never! {
+lsp_error_response: fn(id: Dyn, code: Int, message: String) -> String {
     "{{\"jsonrpc\":\"2.0\",\"id\":{lsp_serialize_id(id)},\"error\":{{\"code\":{code},\"message\":{foundation_json_quote(message)}}}}}"
 }
 
@@ -105,6 +105,6 @@ lsp_error_response: fn(id: Dyn, code: Int, message: String) -> String Never! {
 // messages.
 lsp_write_log: fn(message: String) -[IO, Time.Wait]> IOError! {
     ^stderr: lsp_protocol_term.stderr()
-    stderr.write_line("[jet-lsp] {message}") ?? return Err(err)
-    stderr.flush() ?? return Err(err)
+    stderr.write_line("[jet-lsp] {message}") !! return Err(err)
+    stderr.flush() !! return Err(err)
 }

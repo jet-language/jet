@@ -27,38 +27,38 @@ CoreTextTrace: struct {
     timed: Bool,
 
     impl CompilerTraceSink {
-        begin: fn(self, name: String, detail: String, index: Int, total: Int) -[FS, Time]> Never! {}
+        begin: fn(self, name: String, detail: String, index: Int, total: Int) -[FS, Time]> {}
 
-        begin_item: fn(self, name: String, file: String, item: String) -[FS, Time]> Never! {}
+        begin_item: fn(self, name: String, file: String, item: String) -[FS, Time]> {}
 
-        end: fn(self, name: String, items: Int) -[FS, Time]> Never! {}
+        end: fn(self, name: String, items: Int) -[FS, Time]> {}
 
-        progress: fn(self, name: String, done: Int, total: Int) -[FS, Time]> Never! {
+        progress: fn(self, name: String, done: Int, total: Int) -[FS, Time]> {
             if name.starts_with("counters.") {
-                text_files.append_all(self.path, "{name} = {done}\n") ?? panic("cannot write the trace: {err}")
+                text_files.append_all(self.path, "{name} = {done}\n") !! panic("cannot write the trace: {err:Debug}")
             }
         }
 
-        functions: fn(self) -[]> Bool Never! { self.timed }
+        functions: fn(self) -[]> Bool { self.timed }
 
-        cpu_ns: fn(self) -[Time]> Int Never! { 0 }
+        cpu_ns: fn(self) -[Time]> Int { 0 }
     }
 }
 
-core_text_sink: fn(trace: ^^CoreTextTrace) -> CompilerTraceSink Never! { trace.move() }
+core_text_sink: fn(trace: ^^CoreTextTrace) -> CompilerTraceSink { trace.move() }
 
 // The counters named `prefix`… that a Check compile of `source` traces, one
 // `name = value` line each, under a per-function trace when `timed`.
-core_text_counters: fn(source: String, timed: Bool, prefix: String) -> [String] {
+core_text_counters: fn(source: String, timed: Bool, prefix: String) -> [String] Err! {
     path: text_files.join(text_sys.temp_dir(), "jet-core-text-{text_process.current_pid()}.trace")
-    text_files.write(path, "") ?? panic("cannot start the trace: {err}")
+    text_files.write(path, "") !! panic("cannot start the trace: {err:Debug}")
     snapshot: JetDriverAuthorizedSourceSnapshot{
         roots: [JetDriverAuthorizedSourceRoot]{
             JetDriverAuthorizedSourceRoot{
                 canonical_path: "/core-text",
                 identity: "core-text-root",
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/core-text/main.jet", relative_path: "main.jet", identity: "core-text-file", source: source}},
+                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: "/core-text/main.jet", relative_path: "main.jet", identity: "core-text-file", source: source.copy()}},
                 foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
             },
         },
@@ -68,17 +68,17 @@ core_text_counters: fn(source: String, timed: Bool, prefix: String) -> [String] 
     ^core_rows: jet_cli_builtin_core_rows()
     core_rows.extend(jet_driver_runtime_interface_sources())
     ^request: jet_cli_driver_request(snapshot, core_rows, Val(1), JetDriverCompileMode.Check)
-    request.trace_sink = Val(core_text_sink(CoreTextTrace{path: path, timed: timed}))
+    request.trace_sink = Val(core_text_sink(CoreTextTrace{path: path.copy(), timed: timed}))
     request.host_facts.compiler_identity = Val("jet@{JET_VERSION}#core-text")
-    result: jet_driver_compile(request)
-    trace: text_files.read(path) ?? panic("cannot read the trace: {err}")
-    text_files.remove(path) ?? panic("cannot remove the trace: {err}")
+    result: jet_driver_compile(request)!
+    trace: text_files.read(path) !! panic("cannot read the trace: {err:Debug}")
+    text_files.remove(path) !! panic("cannot remove the trace: {err:Debug}")
     ^problems: [String]{}
-    loop diagnostic in result.diagnostics -> problems.push("{diagnostic.code} {diagnostic.what}")
+    loop diagnostic in result.diagnostics { problems.push("{diagnostic.code} {diagnostic.what}") }
     assert(result.complete && result.internal_problem == None && !jet_driver_has_errors(result.diagnostics), "the program did not compile: {result.internal_problem:Debug} {problems:Debug}")
     ^lines: [String]{}
     loop line in trace.split("\n") {
-        if line.starts_with(prefix) -> lines.push(line)
+        if line.starts_with(prefix) { lines.push(line) }
     }
     lines
 }
@@ -88,9 +88,9 @@ core_text_value: fn(lines: [String], name: String) -> Int {
     ^found: Int?{None}
     loop line in lines {
         parts: line.split(" = ").to_list()
-        if parts[0] != name -> next
+        if parts[0] != name { skip }
         assert(found == None, "`{name}` is traced more than once:\n{lines.join("\n")}")
-        found = Val(Int.parse(parts[1]) ?? panic("`{name}` has no count: {line}"))
+        found = Val(Int.parse(parts[1]) !! panic("`{name}` has no count: {line}"))
     }
     found ?? panic("`{name}` is not traced:\n{lines.join("\n")}")
 }
@@ -100,7 +100,7 @@ CORE_TEXT_KINDS: [String]{"demand", "generated", "generic", "impl", "prelude", "
 LCM_SOURCE: "use {{ text_math: core.math }}\n\nrun: fn() {{\n    print(text_math.lcm(4, 6))\n    print(max(1, 2))\n}}\n"
 
 #Test("a traced compile counts the Core bodies it checks from text, by kind") {
-    named: core_text_counters(LCM_SOURCE, false, "counters.core.bodies_from_text")
+    named: core_text_counters(LCM_SOURCE, false, "counters.core.bodies_from_text")!
     assert(named.len() == CORE_TEXT_KINDS.len() + 1, "one total and one count per kind:\n{named.join("\n")}")
     ^total: 0
     loop kind in CORE_TEXT_KINDS {
@@ -110,14 +110,14 @@ LCM_SOURCE: "use {{ text_math: core.math }}\n\nrun: fn() {{\n    print(text_math
     // `lcm` and the `gcd` it calls wait for demand; `max` is a Prelude body.
     assert(core_text_value(named, "counters.core.bodies_from_text.demand") >= 2, "`lcm` and `gcd` were not checked on demand:\n{named.join("\n")}")
     assert(core_text_value(named, "counters.core.bodies_from_text.prelude") >= 1, "`max` was not counted as a Prelude body:\n{named.join("\n")}")
-    plain: core_text_counters("run: fn() {{\n    print(\"hi\")\n}}\n", false, "counters.core.bodies_from_text")
+    plain: core_text_counters("run: fn() {{\n    print(\"hi\")\n}}\n", false, "counters.core.bodies_from_text")!
     assert(core_text_value(plain, "counters.core.bodies_from_text.demand") == 0, "a program that names no Core function demanded a Core body:\n{plain.join("\n")}")
 }
 
 #Test("a per-function trace counts the timed Core bodies by how each got its check") {
-    untimed: core_text_counters(LCM_SOURCE, false, "counters.core.timed.")
+    untimed: core_text_counters(LCM_SOURCE, false, "counters.core.timed.")!
     assert(untimed.len() == 0, "a trace that is not per function times no Core body:\n{untimed.join("\n")}")
-    timed: core_text_counters(LCM_SOURCE, true, "counters.core.timed.")
+    timed: core_text_counters(LCM_SOURCE, true, "counters.core.timed.")!
     assert(timed.len() == 4, "the loaded and the checked bodies, each with its time:\n{timed.join("\n")}")
     // This compile has no bodies file, so `lcm` and `gcd` are checked from text.
     assert(core_text_value(timed, "counters.core.timed.load_bodies") == 0, "a compile without a bodies file loaded a Core body:\n{timed.join("\n")}")

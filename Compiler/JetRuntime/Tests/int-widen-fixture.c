@@ -10,8 +10,9 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "JetStringValue.h"
 
-extern double jet_int_checked_widen(int64_t, bool, int64_t, int64_t);
+extern double jet_int_checked_widen(int64_t, bool, JetString *, int64_t);
 typedef struct {
     uint64_t refs, retired_next, negative;
     uint32_t *limbs;
@@ -48,7 +49,7 @@ static int64_t boxed(IntNode *node, uint32_t limbs[40], uint64_t mantissa,
 
 static void accepted(int64_t raw, bool f32, double expected) {
     union { double value; uint64_t bits; } actual = {
-        .value = jet_int_checked_widen(raw, f32, (int64_t)(intptr_t)file_words, 27)
+        .value = jet_int_checked_widen(raw, f32, JET_STRING_ARG((int64_t)(intptr_t)file_words), 27)
     }, wanted = {.value = expected};
     assert(actual.bits == wanted.bits); /* Includes canonical positive zero. */
 }
@@ -62,7 +63,7 @@ static void rejected(int64_t raw, bool f32, int64_t line, const char *location) 
         assert(close(output[0]) == 0);
         assert(dup2(output[1], STDERR_FILENO) == STDERR_FILENO);
         assert(close(output[1]) == 0);
-        (void)jet_int_checked_widen(raw, f32, (int64_t)(intptr_t)file_words, line);
+        (void)jet_int_checked_widen(raw, f32, JET_STRING_ARG((int64_t)(intptr_t)file_words), line);
         _exit(99);
     }
     assert(close(output[1]) == 0);

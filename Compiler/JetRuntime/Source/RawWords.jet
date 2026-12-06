@@ -31,6 +31,11 @@ priv rt_text_put: fn(address: I64, value: I64) {
     }
 }
 
+#Unsafe("address is a valid aligned pointer to T owned or synchronized by the caller")
+priv rt_ptr: fn<T>(address: I64) -> *T {
+    Ptr<T>.from_addr(address)
+}
+
 // memmove for native lowering: moves `count` bytes from `source` to `target`;
 // the ranges may overlap. List growth, Map insertion and Map removal move
 // their entries with one call instead of a per-element IR loop. Up to 128
@@ -116,16 +121,16 @@ RT_FILL_CHUNK: I64{16384}
             }
             return
         }
-        ^filled: if (period < total) -> period else -> total
+        ^filled: if (period < total) { period } else { total }
         os_copy_ascending_i64(target, source, filled)
         loop filled < total && filled < RT_FILL_CHUNK {
-            moved: if (filled < total - filled) -> filled else -> total - filled
+            moved: if (filled < total - filled) { filled } else { total - filled }
             os_copy_ascending_i64(wrapping(target + filled), target, moved)
             filled += moved
         }
         chunk: filled
         loop filled < total {
-            moved: if (chunk < total - filled) -> chunk else -> total - filled
+            moved: if (chunk < total - filled) { chunk } else { total - filled }
             os_copy_ascending_i64(wrapping(target + filled), target, moved)
             filled += moved
         }
@@ -184,6 +189,68 @@ RT_FILL_STRING_FROM: I64{2048}
 #Export(c) memset: fn(target: I64, value: I64, count: I64) -> I64 {
     jet_rt_mem_fill_bytes(target, value, count)
     target
+}
+
+// The length of the NUL-terminated string at `text`, 32 bytes a step
+// (os_zero_mask_32_i64): the first step reads the 32-aligned block holding
+// `text` and drops the lanes before it. An aligned block never crosses a
+// page, so no step reads a page the string does not reach.
+#Export(c) strlen: fn(text: I64) -> I64 {
+    #Unsafe("C hands a NUL-terminated string at text; each 32-aligned block up to its terminator shares a page with one of its bytes") {
+        ^block: text & I64{-32}
+        ^mask: os_zero_mask_32_i64(block) >> (text & I64{31})
+        if (mask != I64{0}) { return rt_low_bit(mask) }
+        loop {
+            block = wrapping(block + I64{32})
+            mask = os_zero_mask_32_i64(block)
+            if (mask != I64{0}) { return wrapping(wrapping(block - text) + rt_low_bit(mask)) }
+        }
+    }
+    I64{0}
+}
+
+// Whether the `len` bytes at `data_value` hold no NUL byte, 32 bytes a step
+// as strlen goes (Text.jet jet_rt_c_string_pack's scan): each step reads the
+// 32-aligned block holding its first byte and keeps the lanes of the range.
+rt_text_c_clean: fn(data_value: I64, len: I64) -> Bool {
+    if (len <= I64{0}) { return true }
+    #Unsafe("each 32-aligned block read holds a byte of the len readable bytes at data_value, and an aligned block never crosses a page") {
+        ^block: data_value & I64{-32}
+        ^offset: data_value & I64{31}
+        ^left: len
+        loop {
+            lanes: I64{32} - offset
+            width: if (left < lanes) { left } else { lanes }
+            mask: (os_zero_mask_32_i64(block) >> offset) & wrapping((I64{1} << width) - I64{1})
+            if (mask != I64{0}) { return false }
+            left -= width
+            if (left <= I64{0}) { return true }
+            block = wrapping(block + I64{32})
+            offset = I64{0}
+        }
+    }
+    true
+}
+
+// The first of `count` bytes at `source` equal to the low byte of `value`,
+// or 0 for none: the word-at-a-time search of the runtime's text
+// (Text.jet rt_text_find_byte), which reads no byte past `count`.
+#Export(c) memchr: fn(source: I64, value: I64, count: I64) -> I64 {
+    if (count <= I64{0}) { return I64{0} }
+    found: rt_text_find_byte(source, count, value & I64{255}, I64{0}, false)
+    if (found < I64{0}) { I64{0} } else { wrapping(source + found) }
+}
+
+// The index of the lowest set bit of nonzero `mask` below bit 32: the count
+// of the ones below it, (mask & -mask) - 1, summed two bits, four, then eight
+// at a time and the four byte sums gathered by one multiply. No branch: where
+// a string's terminator falls in its block is no pattern a branch predicts.
+rt_low_bit: fn(mask: I64) -> I64 {
+    ^rest: wrapping((mask & wrapping(I64{0} - mask)) - I64{1})
+    rest = wrapping(rest - ((rest >> I64{1}) & I64{1431655765}))
+    rest = wrapping((rest & I64{858993459}) + ((rest >> I64{2}) & I64{858993459}))
+    rest = wrapping(rest + (rest >> I64{4})) & I64{252645135}
+    (wrapping(rest * I64{16843009}) >> I64{24}) & I64{255}
 }
 
 // The first differing byte of the two ranges, as unsigned bytes: below zero

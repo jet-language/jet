@@ -1,10 +1,10 @@
 // The Core enum leaves for `core_enum_cases`, in Core.rows module declaration
-// order: each `Name:plain(A|B)` list, which Tools/Agent/CoreEnumCases.jet
+// order: each `Name:plain(A|B)` list, which Tools/Agent/CoreRows.jet
 // writes from the enum a Core source declares (its `--check` fails a stale
 // list). The first row naming a type is its canonical case list, and every
 // module that exports the leaf must declare the same cases (the build stops
 // otherwise). A generic leaf is not an enum row.
-CORE_ENUM_CASE_ROWS: #run core_enum_case_rows(CORE_DECLARATIONS)
+CORE_ENUM_CASE_ROWS: #run core_enum_case_rows(CORE_DECLARATIONS)!
 
 // Each CORE_ENUM_CASE_ROWS row's case payloads, at the same index: one
 // payload slot list per case (empty for a unit case) when its Core.rows list
@@ -13,7 +13,8 @@ CORE_ENUM_CASE_ROWS: #run core_enum_case_rows(CORE_DECLARATIONS)
 // loading its module (a bare `Key`) checks and lays out its cases from these.
 CORE_ENUM_CASE_PAYLOADS: #run core_enum_case_payloads(CORE_DECLARATIONS)
 
-// Source-owned Core nominals (`source_module … types { … }`) in Core.rows order.
+// Source-owned Core nominals (`source_module … types { … }`) in Core.rows order,
+// then core.collections' `Bits` (core_source_owned_types).
 CORE_SOURCE_OWNED_TYPES: #run core_source_owned_types(CORE_DECLARATIONS)
 
 // One Core module a builtin record's layout needs loaded. A builtin record
@@ -39,26 +40,36 @@ CORE_RECORD_SOURCE_DEMANDS: #run core_record_source_demands(CORE_DECLARATIONS, C
 
 core_enum_case_rows: fn(declared: CoreDeclarations) -> [CoreModuleTypeExport] {
     ^rows: [CoreModuleTypeExport]{}
-    ^seen: [String:String]{}
+    // Each enum leaf's id in `seen` binds its first variants in `variant_sets`.
+    ^seen: name_column_table()
+    ^seen_rows: name_column()
+    ^variant_sets: [String]{}
     loop entry in declared.modules {
         loop leaf in entry.types {
-            if leaf.generic_arity > 0 || leaf.variants.len() == 0 -> next
+            if leaf.generic_arity > 0 || leaf.variants.len() == 0 { skip }
             variants: leaf.variants.join("|")
-            if seen.get(leaf.name) == .Val(earlier) && earlier != variants {
-                build_time_refused("{CORE_DECLARATIONS_CORE_PATH}:{entry.line}: Core enum leaf {leaf.name} has different variants in {entry.name}")
+            if name_column_get(seen, seen_rows, leaf.name) == {
+                .Val(earlier) -> {
+                    if variant_sets[earlier] != variants {
+                        build_time_refused("{CORE_DECLARATIONS_CORE_PATH}:{entry.line}: Core enum leaf {leaf.name} has different variants in {entry.name}")
+                    }
+                }
+                .None -> {
+                    name_column_set(^seen, ^seen_rows, leaf.name, variant_sets.len())
+                    variant_sets.push(variants)
+                }
             }
-            seen[leaf.name] = variants
             rows.push(CoreModuleTypeExport{name: leaf.name.copy(), kind: CoreLeafKind.Enum{variants: leaf.variants.copy()}})
         }
     }
     rows
 }
 
-core_enum_case_payloads: fn(declared: CoreDeclarations) -> [[[Type]]] Never! {
+core_enum_case_payloads: fn(declared: CoreDeclarations) -> [[[Type]]] {
     ^rows: [[[Type]]]{}
     loop entry in declared.modules {
         loop leaf in entry.types {
-            if leaf.generic_arity > 0 || leaf.variants.len() == 0 -> next
+            if leaf.generic_arity > 0 || leaf.variants.len() == 0 { skip }
             carried: loop payload in leaf.payloads {
                 if payload != "" {
                     break true
@@ -66,9 +77,9 @@ core_enum_case_payloads: fn(declared: CoreDeclarations) -> [[[Type]]] Never! {
             } ?? false
             if !carried {
                 rows.push([[Type]]{})
-                next
+                skip
             }
-            rows.push(loop payload in leaf.payloads -> if payload == "" -> [Type]{} else -> [Type]{core_enum_payload_type(payload)})
+            rows.push([loop payload in leaf.payloads { if payload == "" { [Type]{} } else { [Type]{core_enum_payload_type(payload)} } }])
         }
     }
     rows
@@ -77,7 +88,7 @@ core_enum_case_payloads: fn(declared: CoreDeclarations) -> [[[Type]]] Never! {
 // The type of a Core.rows case payload: a name, a list `[T]` or an option
 // `T?` of them, the only payloads core_decl_payload_text admits. `U8` and
 // `I64` name the fixed-width integers.
-core_enum_payload_type: fn(text: String) -> Type Never! {
+core_enum_payload_type: fn(text: String) -> Type {
     bytes: text.bytes()
     count: bytes.len()
     if count > 1 && text.ends_with("?") {
@@ -100,87 +111,106 @@ core_enum_payload_type: fn(text: String) -> Type Never! {
         ^bits: 0
         loop byte in bytes.slice(1, count) {
             code: Int{byte}
-            if code < 48 || code > 57 -> return Type.Named{name: text}
+            if code < 48 || code > 57 { return Type.Named{name: text.copy()} }
             bits = bits * 10 + code - 48
         }
         return Type.IntN{signed: first == 73, bits: bits}
     }
-    Type.Named{name: text}
+    Type.Named{name: text.copy()}
 }
 
-core_source_owned_types: fn(declared: CoreDeclarations) -> [CoreSourceOwnedType] Never! {
+core_source_owned_types: fn(declared: CoreDeclarations) -> [CoreSourceOwnedType] {
     ^rows: [CoreSourceOwnedType]{}
     loop source in declared.source_rows {
         loop owned in source.owned_types {
             rows.push(CoreSourceOwnedType{path: source.path.copy(), name: owned.copy()})
         }
     }
+    // core.collections declares `Bits` before Core.rows lists it among the
+    // module's types: the compiler that checks and builds that source admits
+    // the declaration (sema_registration_reserved_type_rule) and treats it as
+    // the Jet declaration it is. The builtin `Bits` stays what a bare `Bits`
+    // names until the bare-name rows say otherwise; the Core one is keyed
+    // `<corelib>/core.collections.Bits`, so neither takes the other's rows.
+    rows.push(CoreSourceOwnedType{path: "Core/Collections/Collections.jet", name: "Bits"})
     rows
 }
 
-core_record_source_demands: fn(declared: CoreDeclarations, rows: [CoreRecordFieldRow]) -> [CoreRecordSourceDemand] Never! {
+core_record_source_demands: fn(declared: CoreDeclarations, rows: [CoreRecordFieldRow]) -> [CoreRecordSourceDemand] {
     // Each Core type's declaring module: the source module that owns it, else
-    // the first module line that exports it. An enum maps to "".
-    ^modules: [String:String]{}
+    // the first module line that exports it. A type's id in `types` binds its
+    // module's row in `modules`, an enum's -1.
+    ^types: name_column_table()
+    ^type_rows: name_column()
+    ^modules: [String]{}
     loop source in declared.source_rows {
         loop owned in source.owned_types {
-            if modules.get(owned) == None -> modules[owned] = source.module_name.copy()
+            if name_column_value(types, type_rows, owned) == None {
+                name_column_set(^types, ^type_rows, owned, modules.len())
+                modules.push(source.module_name.copy())
+            }
         }
     }
     loop entry in declared.modules {
         loop leaf in entry.types {
             if {
-                leaf.generic_arity == 0 && leaf.variants.len() > 0 -> modules[leaf.name] = ""
-                modules.get(leaf.name) == None -> { modules[leaf.name] = entry.name.copy() }
+                leaf.generic_arity == 0 && leaf.variants.len() > 0 -> { name_column_set(^types, ^type_rows, leaf.name, -1) }
+                name_column_value(types, type_rows, leaf.name) == None -> {
+                    name_column_set(^types, ^type_rows, leaf.name, modules.len())
+                    modules.push(entry.name.copy())
+                }
             }
         }
     }
     ^demands: [CoreRecordSourceDemand]{}
-    ^seen: [String:Bool]{}
+    ^seen: name_column_table()
+    ^seen_rows: name_column()
     loop row in rows {
-        owner_module: modules.get(row.owner) ?? ""
+        owner_module: if name_column_get(types, type_rows, row.owner) == .Val(at) { modules[at].copy() } else { "" }
         ^names: [String]{}
-        core_record_layout_names(row.ty, names)
-        loop name in names {
-            module_name: modules.get(name) ?? ""
+        core_record_layout_names(row.ty, ^names)
+        loop name in names.move() {
+            module_name: if name_column_get(types, type_rows, name) == .Val(at) { modules[at].copy() } else { "" }
             key: "{owner_module} {name}"
-            if module_name == "" || module_name == owner_module || seen.get(key) != None -> next
-            seen[key] = true
-            demands.push(CoreRecordSourceDemand{owner_module: owner_module.copy(), type_name: name.copy(), module_name: module_name})
+            if module_name == "" || module_name == owner_module || name_column_get(seen, seen_rows, key) != None { skip }
+            name_column_set(^seen, ^seen_rows, key, 0)
+            // copy: `modules` keeps each type's module for the rows after this one.
+            demands.push(CoreRecordSourceDemand{owner_module: owner_module.copy(), type_name: name.move(), module_name: module_name.copy()})
         }
     }
     demands
 }
 
 // The nominal names a value of `ty` holds in its layout.
-core_record_layout_names: fn(ty: Type, names: ^[String]) Never! {
+core_record_layout_names: fn(ty: Type, names: ^[String]) {
     if ty == {
+        .Never -> { names.push("Never") }
         .Named(name) -> { names.push(name.copy()) }
         .Apply(name, args) -> {
             names.push(name.copy())
-            loop arg in args -> core_record_layout_names(arg, names)
+            loop arg in args { core_record_layout_names(arg, ^names) }
         }
-        .List(element) -> { core_record_layout_names(element, names) }
+        .List(element) -> { core_record_layout_names(element, ^names) }
         .Map(key, _, value) -> {
-            core_record_layout_names(key, names)
-            core_record_layout_names(value, names)
+            core_record_layout_names(key, ^names)
+            core_record_layout_names(value, ^names)
         }
-        .Shared(inner) -> { core_record_layout_names(inner, names) }
-        .Option(inner) -> { core_record_layout_names(inner, names) }
+        .Shared(inner) -> { core_record_layout_names(inner, ^names) }
+        .Option(inner) -> { core_record_layout_names(inner, ^names) }
         .Result(ok, err) -> {
-            core_record_layout_names(ok, names)
-            core_record_layout_names(err, names)
+            core_record_layout_names(ok, ^names)
+            core_record_layout_names(err, ^names)
         }
         .Tuple(fields) -> {
-            loop field in fields -> core_record_layout_names(field.ty, names)
+            loop field in fields { core_record_layout_names(field.ty, ^names) }
         }
-        .FixedList(elem, _) -> { core_record_layout_names(elem, names) }
-        .InlineRange(base, _, _) -> core_record_layout_names(base, names)
-        .Tagged(_, inner) | .Case(_, inner) -> { core_record_layout_names(inner, names) }
+        .FixedList(elem, _) -> { core_record_layout_names(elem, ^names) }
+        .InlineRange(base, _, _) -> core_record_layout_names(base, ^names)
+        .Tagged(_, inner) | .Case(_, inner) -> { core_record_layout_names(inner, ^names) }
         .Union(members) -> {
-            loop member in members -> core_record_layout_names(member, names)
+            loop member in members { core_record_layout_names(member, ^names) }
         }
-        .Quantity(base, _) -> core_record_layout_names(base, names)
+        .Quantity(base, _) -> core_record_layout_names(base, ^names)
         .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
     }
 }

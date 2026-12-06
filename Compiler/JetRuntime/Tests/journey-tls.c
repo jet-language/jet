@@ -7,21 +7,22 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "JetStringValue.h"
 typedef intptr_t W;
 typedef struct { char *data; W length, capacity, cache; } Text;
 _Static_assert(sizeof(Text)==32,"Text body: data, length, capacity, cache");
 typedef struct { W length, capacity; void *data; } List;
-typedef struct { Text *function, *file; W line,column; Text *note; W count; Text *source; } Hop;
+typedef struct { JetString function, file, note, source; W line,column,count; } Hop;
 typedef struct { Hop *origin; List hops; } Journey;
-typedef struct Err { Text *message,*code; struct Err *cause; Text *identity; List context,conversions; void *details; } Err;
+typedef struct Err Err;
 extern char **environ;
 extern void jet_rt_host_arguments(W,W,W);
 extern Text *jet_rt_string_from_static(const char *,W);
 extern void jet_rt_string_drop(Text *);
-extern Err *jet_err_from_message(Text *);
+extern Err *jet_err_from_message(JetString *);
 extern void jet_rt_handle_drop_jet_err(Err *);
-extern void jet_journey_origin(Text *,W,W,Text *,Text *);
-extern void jet_journey_frame_text(Text *,W,W,Text *,Text *,Text *);
+extern void jet_journey_origin(JetString *,W,W,JetString *,JetString *);
+extern void jet_journey_frame_text(JetString *,W,W,JetString *,JetString *,JetString *);
 extern void jet_journey_reset(void);
 extern Journey *jet_journey_take_hops(void);
 extern void jet_journey_adopt(Journey *);
@@ -36,8 +37,8 @@ extern void jet_rt_thread_detach(void);
 extern void jet_rt_program_allocator_configure(W,W);
 extern void jet_rt_program_allocator_restore(W,W);
 extern W jet_rt_program_allocator_fact(W);
-extern W jet_rt_logical_env_set(Text *,Text *);
-extern W jet_rt_logical_env_unset(Text *);
+extern W jet_rt_logical_env_set(JetString *,JetString *);
+extern W jet_rt_logical_env_unset(JetString *);
 extern bool fixture_journey_auto_color_raw(bool);
 extern W fixture_journey_columns_raw(bool);
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(W)strlen(s)); }
@@ -48,7 +49,7 @@ static void equal(Text *value,const char *expected) {
 }
 static void plant(const char *path,const char *name,W line) {
     Text *file=text(path),*function=text(name),*source=text("");
-    jet_journey_origin(file,line,3,function,source);
+    jet_journey_origin(JET_STRING_ARG(file),line,3,JET_STRING_ARG(function),JET_STRING_ARG(source));
     jet_rt_string_drop(file); jet_rt_string_drop(function); jet_rt_string_drop(source);
 }
 static void *worker(void *keep) {
@@ -75,7 +76,7 @@ static void entry(unsigned kind,int wire,const char *expected) {
         Text *message=text("failed\n\n");
         if (kind==2) jet_rt_entry_error_exit(message);
         else {
-            Err *error=jet_err_from_message(message); jet_rt_string_drop(message);
+            Err *error=jet_err_from_message(JET_STRING_ARG(message)); jet_rt_string_drop(message);
             if (kind==0) jet_entry_error_exit_jet(error); else jet_rt_entry_error_exit_err(error);
         }
         _exit(99); // a returned entry exit is an implementation failure
@@ -89,28 +90,28 @@ static void entry(unsigned kind,int wire,const char *expected) {
 }
 static void live_environment(void) {
     Text *no=text("NO_COLOR"),*force=text("FORCE_COLOR"),*columns=text("COLUMNS"),*empty=text("");
-    jet_rt_logical_env_unset(no);
-    assert(!jet_rt_logical_env_set(force,empty));
+    jet_rt_logical_env_unset(JET_STRING_ARG(no));
+    assert(!jet_rt_logical_env_set(JET_STRING_ARG(force),JET_STRING_ARG(empty)));
     assert(fixture_journey_auto_color_raw(false));
     char invalid[]={ (char)0xff }; Text os_bytes={invalid,1,0,0};
-    assert(!jet_rt_logical_env_set(no,&os_bytes));
+    assert(!jet_rt_logical_env_set(JET_STRING_ARG(no),JET_STRING_ARG(&os_bytes)));
     assert(!fixture_journey_auto_color_raw(false));
-    assert(jet_rt_logical_env_unset(no)==1);
+    assert(jet_rt_logical_env_unset(JET_STRING_ARG(no))==1);
     assert(fixture_journey_auto_color_raw(false));
-    assert(!jet_rt_logical_env_set(no,empty));
+    assert(!jet_rt_logical_env_set(JET_STRING_ARG(no),JET_STRING_ARG(empty)));
     assert(!fixture_journey_auto_color_raw(true));
-    assert(jet_rt_logical_env_unset(force)==1);
+    assert(jet_rt_logical_env_unset(JET_STRING_ARG(force))==1);
     Text *width=text("  +120  ");
-    assert(!jet_rt_logical_env_set(columns,width));
+    assert(!jet_rt_logical_env_set(JET_STRING_ARG(columns),JET_STRING_ARG(width)));
     assert(fixture_journey_columns_raw(true)==120 && !fixture_journey_columns_raw(false));
     jet_rt_string_drop(width); width=text("18446744073709551615");
-    assert(!jet_rt_logical_env_set(columns,width));
+    assert(!jet_rt_logical_env_set(JET_STRING_ARG(columns),JET_STRING_ARG(width)));
     assert(fixture_journey_columns_raw(true)==INTPTR_MAX);
     jet_rt_string_drop(width); width=text("18446744073709551616");
-    assert(!jet_rt_logical_env_set(columns,width));
+    assert(!jet_rt_logical_env_set(JET_STRING_ARG(columns),JET_STRING_ARG(width)));
     assert(fixture_journey_columns_raw(true)==80);
     jet_rt_string_drop(width); width=text("184467440737095516150");
-    assert(!jet_rt_logical_env_set(columns,width));
+    assert(!jet_rt_logical_env_set(JET_STRING_ARG(columns),JET_STRING_ARG(width)));
     assert(fixture_journey_columns_raw(true)==80);
     jet_rt_string_drop(width);
     jet_rt_string_drop(no); jet_rt_string_drop(force); jet_rt_string_drop(columns); jet_rt_string_drop(empty);
@@ -122,7 +123,7 @@ int main(int argc,char **argv) {
     // its first use copies the process environment and keeps it.
     plant("warm.jet","warm",1); jet_rt_native_journey_drop(jet_journey_take_hops());
     join_worker((void *)1);
-    Text *unset=text("JET_JOURNEY_WARM"); jet_rt_logical_env_unset(unset); jet_rt_string_drop(unset);
+    Text *unset=text("JET_JOURNEY_WARM"); jet_rt_logical_env_unset(JET_STRING_ARG(unset)); jet_rt_string_drop(unset);
     W cap=jet_rt_program_allocator_fact(4),mode=jet_rt_program_allocator_fact(5);
     jet_rt_program_allocator_configure(1,0);
     W baseline=jet_rt_program_allocator_fact(2);
@@ -133,7 +134,7 @@ int main(int argc,char **argv) {
     plant("discard.jet","discard",1);
     jet_journey_adopt(parent); // TAKES carry and discards handled origin
     Text *root=text("failed\n\n");
-    Err *rooted=jet_err_from_message(root); jet_rt_string_drop(root);
+    Err *rooted=jet_err_from_message(JET_STRING_ARG(root)); jet_rt_string_drop(root);
     equal(jet_error_report(rooted),"Error: failed\n  failed here: parent (parent.jet:4)\n");
     jet_rt_handle_drop_jet_err(rooted);
     assert(!jet_journey_take_hops());

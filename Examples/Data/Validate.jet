@@ -1,47 +1,91 @@
-// Accumulated validation: a `validate { }` section
-// declares rules beside the fields it checks — the struct stays the one
-// schema (I8). Every failing `check` accumulates into `[FieldError]` instead
-// of stopping at the first one, so a form can show every problem at once.
-// The generated decode runs the same rules on the value it decodes.
+// Accumulated validation: `impl Signup.Validate` gives the struct its own
+// checks, written with the Core `FieldChecks` builder. Every failing `check`
+// accumulates into one `ValidationError` instead of stopping at the first
+// one, so a form can show every problem at once. `at: .field` is a
+// `KeyPath`, so a misspelled field is a build error, and `at:
+// .ship_to.country` locates a nested field by the same dotted path decode
+// reports for it. The same builder checks a value against outside context,
+// and the generated decode runs the struct's checks on the value it decodes.
 use core.encoding.json
 
 Signup: struct {
     email: String,
     password: String,
 
-    validate {
-        check(email.len() > 0, at: email, "email required")
-        check(password.len() >= 12, at: password, "needs at least 12 characters")
-        check(password != email, at: password, "password can't be the email")
-    }
-}
-
-report: fn(label: String, signup: Signup) {
-    if Signup.validate(signup) == {
-        .Ok(v) -> { print("{label}: ok ({v.email})") }
-        .Err(errs) -> {
-            print("{label}: {errs.len()} problem(s)")
-            loop e in errs -> print("  {e.path}: {e.reason}")
-            return
+    impl Validate {
+        validate: fn(self) ValidationError! {
+            FieldChecks.over(self)
+                .check(self.email.len() > 0, at: .email, reason: "email required")
+                .check(self.password.len() >= 12, at: .password, reason: "needs at least 12 characters")
+                .check(self.password != self.email, at: .password, reason: "password can't be the email")
+                .finish()!
         }
     }
 }
 
+Address: struct {
+    city: String,
+    country: String,
+}
+
+Order: struct {
+    id: Int,
+    ship_to: Address,
+
+    impl Validate {
+        validate: fn(self) ValidationError! {
+            FieldChecks.over(self)
+                .check(self.id > 0, at: .id, reason: "id must be positive")
+                .check(self.ship_to.country.len() == 2, at: .ship_to.country, reason: "use a two-letter country code")
+                .finish()!
+        }
+    }
+}
+
+report_order: fn(label: String, order: Order) {
+    if order.validate() == .Err(invalid) {
+        print("{label}: {invalid.fields.len()} problem(s)")
+        loop e in invalid.fields { print("  {e.path}: {e.reason}") }
+        return
+    }
+    print("{label}: ok ({order.ship_to.city})")
+}
+
+decode_order: fn(label: String, text: String) {
+    order: json.decode<Order>(text) !! {
+        print("{label}: {err.len()} problem(s)")
+        loop e in err { print("  {e.path}: {e.reason}") }
+        return
+    }
+    print("{label}: ok ({order.ship_to.city})")
+}
+
+report: fn(label: String, signup: Signup) {
+    if signup.validate() == .Err(invalid) {
+        print("{label}: {invalid.fields.len()} problem(s)")
+        loop e in invalid.fields { print("  {e.path}: {e.reason}") }
+        return
+    }
+    print("{label}: ok ({signup.email})")
+}
+
 report_over: fn(label: String, signup: Signup, allow_short: Bool) {
-    if Validate.over(signup).check(signup.email.len() > 0, at: email, "email required").check(allow_short || signup.password.len() >= 12, at: password, "needs at least 12 characters").finish() == {
+    checks: FieldChecks.over(signup)
+        .check(signup.email.len() > 0, at: .email, reason: "email required")
+        .check(allow_short || signup.password.len() >= 12, at: .password, reason: "needs at least 12 characters")
+    if checks.finish() == {
         .Ok(v) -> { print("{label}: ok ({v.email})") }
-        .Err(errs) -> {
-            print("{label}: {errs.len()} problem(s)")
-            loop e in errs -> print("  {e.path}: {e.reason}")
-            return
+        .Err(invalid) -> {
+            print("{label}: {invalid.fields.len()} problem(s)")
+            loop e in invalid.fields { print("  {e.path}: {e.reason}") }
         }
     }
 }
 
 decode: fn(label: String, text: String) {
-    signup: json.decode<Signup>(text) ?? {
+    signup: json.decode<Signup>(text) !! {
         print("{label}: {err.len()} problem(s)")
-        loop e in err -> print("  {e.path}: {e.reason}")
+        loop e in err { print("  {e.path}: {e.reason}") }
         return
     }
     print("{label}: ok ({signup.email})")
@@ -55,4 +99,7 @@ run: fn() {
     report_over("over-context", Signup{email: "a@b.com", password: "short"}, true)
     decode("decode-same", "{{\"email\":\"a@b.com\",\"password\":\"a@b.com\"}}")
     decode("decode-good", "{{\"email\":\"a@b.com\",\"password\":\"supersecretpw\"}}")
+    report_order("order", Order{id: 0, ship_to: Address{city: "Paris", country: "France"}})
+    report_order("order-good", Order{id: 7, ship_to: Address{city: "Paris", country: "FR"}})
+    decode_order("decode-order", "{{\"id\":7,\"ship_to\":{{\"city\":\"Paris\",\"country\":\"France\"}}}}")
 }

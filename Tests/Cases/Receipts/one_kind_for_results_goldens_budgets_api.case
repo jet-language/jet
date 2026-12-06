@@ -1,0 +1,105 @@
+# Test results, golden results, budget results and API snapshots are receipts of one kind.
+# `jet test` over a profile with a golden suite, `jet budget check` and `jet registry publish`
+# each record, unasked, one receipt in the one receipt shape (`jet-receipt-v3`: act, locked
+# closure, content-addressed inputs, witness, outcome), and each act's result is a typed
+# section of that receipt (`test` and `golden`, `budget`, `api`) that `jet status` reads back
+# through the one receipt reader.
+fixture: OneKindForResultsGoldensBudgetsAPI.fixture
+requires: tool:git
+env: NO_COLOR=1
+
+# Test results and golden results: one receipt, two sections.
+step tests: jet test --profile full --capture all
+cwd: {work}/app
+exit: 0
+stdout: ~ "PASS\ttests/golden/greet.jet" # the golden corpus ran
+entries: app/.jet/receipts/objects kind file = 1
+capture: tests = first-entry app/.jet/receipts/objects
+file: {cap:tests} ^= "jet-receipt-v3" # the test act's receipt has the one shape
+step: jet status package.jet --json
+cwd: {work}/app
+exit: 0
+json: stdout doc $.claims #= 1
+json: stdout doc $.claims[0].claim = "test"
+json: stdout doc $.claims[0].state = "proven"
+json: stdout doc $.claims[0].sections.test.outcome = "passed"
+json: stdout doc $.claims[0].sections.test.profile = "full"
+json: stdout doc $.claims[0].sections.golden.outcome = "passed"
+json: stdout doc $.claims[0].sections.golden.profile = "full"
+
+# Budget results: the same receipt kind, a `budget` section.
+step budget: jet budget check --json
+cwd: {work}/budget
+exit: 0
+stdout: ~ "\"budget_id\":\"package:effects\"" # the budget was measured
+entries: budget/.jet/receipts/objects kind file = 1
+capture: budget = first-entry budget/.jet/receipts/objects
+file: {cap:budget} ^= "jet-receipt-v3" # the budget act's receipt has the one shape
+step: jet status package.jet --json
+cwd: {work}/budget
+exit: 0
+json: stdout doc $.claims #= 1
+json: stdout doc $.claims[0].claim = "budget"
+json: stdout doc $.claims[0].state = "proven"
+json: stdout doc $.claims[0].sections.budget.outcome = "passed"
+
+# API snapshots: the same receipt kind, an `api` section holding the snapshot publish wrote.
+step: git init --bare {work}/registry.git
+exit: 0
+step: git init -b main
+cwd: {work}/proj
+exit: 0
+step: git config user.email test@jet.test
+cwd: {work}/proj
+exit: 0
+step: git config user.name "Jet Test"
+cwd: {work}/proj
+exit: 0
+step: git add .
+cwd: {work}/proj
+exit: 0
+step: git commit -m init
+cwd: {work}/proj
+exit: 0
+step: git --git-dir {work}/registry.git symbolic-ref HEAD refs/heads/main
+exit: 0
+step: git clone file://{work}/registry.git {work}/review
+exit: 0
+mkdir: review/reviews/plainkit
+copy: reviews/plainkit/1.0.0.review review/reviews/plainkit/1.0.0.review
+step: git config user.email test@jet.test
+cwd: {work}/review
+exit: 0
+step: git config user.name "Jet Test"
+cwd: {work}/review
+exit: 0
+step: git add .
+cwd: {work}/review
+exit: 0
+step: git commit -m "approve core package"
+cwd: {work}/review
+exit: 0
+step: git push origin HEAD:main
+cwd: {work}/review
+exit: 0
+remove: review
+mkdir: store
+step api: jet registry publish --no-sign
+cwd: {work}/proj
+env: JET_REGISTRY_URL=file://{work}/registry.git
+env: JET_REGISTRY_CACHE_DIR={work}/cache
+env: JET_PACKAGE_STORE_DIR={work}/store
+env: JET_KEYS_DIR={work}/keys
+exit: 0
+file: proj/.jet/cache/api/plainkit.api is-file
+entries: proj/.jet/receipts/objects kind file = 1
+capture: api = first-entry proj/.jet/receipts/objects
+file: {cap:api} ^= "jet-receipt-v3" # the publish act's receipt has the one shape
+step: jet status package.jet --json
+cwd: {work}/proj
+exit: 0
+json: stdout doc $.claims #= 1
+json: stdout doc $.claims[0].claim = "publish"
+json: stdout doc $.claims[0].state = "proven"
+json: stdout doc $.claims[0].sections.api.outcome = "passed"
+stdout: ~ "package = plainkit" # the api section holds the API snapshot publish wrote

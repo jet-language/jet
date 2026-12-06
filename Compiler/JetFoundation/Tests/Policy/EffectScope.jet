@@ -10,6 +10,7 @@ use jet_foundation.[
     effect_scope_of_argument,
     effect_scope_published_effect,
     effect_scope_read_paths,
+    effect_scope_write_paths,
     effect_scope_split,
     effect_value_base,
     effect_value_fields,
@@ -50,13 +51,15 @@ COVERS_TABLE: [String]{
     "FS > FS.Read(\"a.txt\"): true",
     "FS.Read > FS.Read(\"a.txt\"): true",
     "FS.Read(\"assets/\") > FS.Read: false",
-    "FS.Read(\"assets/\") > FS.Write(\"assets/a\"): false",
+    "FS.Read(\"assets/\") > FS.Replace(\"assets/a\"): false",
     "FS(\"assets/\") > FS.Read(\"assets/a\"): true",
     "FS.Read > FS.ReadExtra: false",
-    "FS.Write(\".jet/build\") > fs.Write(\".jet/build\"): false",
-    "fs.Write > FS.Write(\".jet/build\"): false",
-    "FS.Write(\".jet/build\") >  FS.Write(\".jet/build\"): false",
-    "FS.Write > FS.Write(\".jet/build\") : false",
+    "FS(\".jet/build\") > fs(\".jet/build\"): false",
+    "fs.Replace > FS.Replace(\".jet/build\"): false",
+    "FS(\".jet/build\") >  FS(\".jet/build\"): false",
+    "FS.Add > FS.Add(\".jet/build\") : false",
+    "FS.Add > FS.Replace(\"out/a\"): false",
+    "FS(\".jet/build\") > FS.Add(\".jet/build/a.o\"): true",
 }
 
 #Test("rows, holds and the runtime answer the covers table alike") {
@@ -95,7 +98,20 @@ COVERS_TABLE: [String]{
     assert_eq(effect_scope_read_paths([String]{"IO", "FS.Read(\"data/\")", "FS.Read(\"a.txt\")", "FS.Read(\"data/\")"}), [String]{"data/", "a.txt"})
     assert_eq(effect_scope_read_paths([String]{"FS.Read(\"data/\")", "FS"}).len(), 0)
     assert_eq(effect_scope_read_paths([String]{"FS.Read", "FS.Read(\"data/\")"}).len(), 0)
-    assert_eq(effect_scope_read_paths([String]{"FS.Write(\"out/\")", "Net(\"api.example.com\")", "IO"}).len(), 0)
+    assert_eq(effect_scope_read_paths([String]{"FS.Replace(\"out/\")", "Net(\"api.example.com\")", "IO"}).len(), 0)
+}
+
+#Test("scoped write grants confine writes to their paths unless a bare grant writes everywhere") {
+    assert_eq(effect_scope_write_paths([String]{"FS.Add(\"out/\")", "FS.Replace(\"out/\")", "FS(\".jet/build\")", "FS.Read(\"data/\")"}), [String]{"out/", ".jet/build"})
+    assert_eq(effect_scope_write_paths([String]{"FS.Add(\"out/\")", "FS.Replace"}).len(), 0)
+    assert_eq(effect_scope_write_paths([String]{"FS.Replace(\"out/\")", "FS"}).len(), 0)
+    assert_eq(effect_scope_write_paths([String]{"FS.Read", "Net"}).len(), 0)
+}
+
+#Test("scoped write grants keep each path once in order") {
+    assert_eq(effect_scope_write_paths([String]{"IO", "FS.Replace(\"out/\")", "FS.Add(\"log.txt\")", "FS.Replace(\"out/\")"}), [String]{"out/", "log.txt"})
+    assert_eq(effect_scope_write_paths([String]{"FS.Add", "FS.Add(\"out/\")"}).len(), 0)
+    assert_eq(effect_scope_write_paths([String]{"FS.Read(\"data/\")", "FS.Read", "IO"}).len(), 0)
 }
 
 #Test("a path scope covers by whole components after normalization") {
@@ -124,7 +140,7 @@ COVERS_TABLE: [String]{
     assert(effect_scope_covers("FS", "FS.Read(\"a.txt\")"), "a root covers a scoped leaf")
     assert(effect_scope_covers("FS.Read", "FS.Read(\"a.txt\")"), "a leaf covers its scoped instances")
     assert(!effect_scope_covers("FS.Read(\"assets/\")", "FS.Read"), "a scope never covers a run-time path")
-    assert(!effect_scope_covers("FS.Read(\"assets/\")", "FS.Write(\"assets/a\")"), "a scope covers only its own effect")
+    assert(!effect_scope_covers("FS.Read(\"assets/\")", "FS.Replace(\"assets/a\")"), "a scope covers only its own effect")
     assert(effect_scope_covers("FS(\"assets/\")", "FS.Read(\"assets/a\")"), "a scoped root covers its scoped leaves")
     assert(!effect_scope_covers("FS.Read", "FS.ReadExtra"), "leaves split at dots")
     assert(sema_effect_covers("FS", "FS.Read"), "effect rows use the same rule")
@@ -134,10 +150,11 @@ COVERS_TABLE: [String]{
 
 #Test("a publisher's constant argument names its scope") {
     assert_eq(effect_scope_published_effect("fn:<corelib>/core.files.read", true, [String]{"FS.Read"}) ?? "", "FS.Read")
-    assert_eq(effect_scope_published_effect("fn:<corelib>/core.files.write_bytes", true, [String]{"FS.Write"}) ?? "", "FS.Write")
+    assert_eq(effect_scope_published_effect("fn:<corelib>/core.files.write_bytes", true, [String]{"FS.Replace"}) ?? "", "FS.Replace")
     assert_eq(effect_scope_published_effect("fn:<corelib>/core.http.get", false, [String]{}) ?? "", "Net")
+    assert_eq(effect_scope_published_effect("fn:<corelib>/core.http.get", false, [String]{"Net.Read", "Time.Wait"}) ?? "", "Net.Read")
     assert(effect_scope_published_effect("fn:<corelib>/core.files:FileReader:read", true, [String]{"FS.Read"}) == None, "a method publishes nothing")
-    assert(effect_scope_published_effect("fn:<corelib>/core.files.rename", false, [String]{"FS.Write"}) == None, "a first parameter that isn't the path publishes nothing")
+    assert(effect_scope_published_effect("fn:<corelib>/core.files.rename", false, [String]{"FS.Replace"}) == None, "a first parameter that isn't the path publishes nothing")
     assert(effect_scope_published_effect("fn:<corelib>/core.files.remove_all", true, [String]{"FS"}) == None, "a bare root publishes nothing")
     assert(effect_scope_published_effect("fn:<corelib>/core.files.absolute", true, [String]{"FS", "Env"}) == None, "a row of two effects publishes nothing")
     assert(effect_scope_published_effect("fn:app.read", true, [String]{"FS.Read"}) == None, "only core.files publishes a path")
@@ -156,7 +173,7 @@ COVERS_TABLE: [String]{
     assert(!effect_value_is_valued("Bucket"), "the bare type names every value")
     assert_eq(effect_value_base(entry), "Bucket")
     assert_eq(effect_value_base("Bucket"), "Bucket")
-    fields: loop field in effect_value_fields(entry) -> "{field.name}={field.value}"
+    fields: [loop field in effect_value_fields(entry) { "{field.name}={field.value}" }]
     assert_eq(fields, [String]{`name="a, b: c"`, "size=-2", "open=true"})
     assert_eq(effect_value_fields("Bucket").len(), 0)
 }

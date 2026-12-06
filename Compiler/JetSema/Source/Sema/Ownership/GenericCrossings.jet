@@ -11,12 +11,17 @@ use jet_foundation.[
     Diagnostic,
     NameTable,
     Span,
-    Type,
     name_find,
     name_index,
     name_intern,
     name_table_sized,
     type_name,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    types_syntax,
+    types_view,
 ]
 
 // A crossing one of the checked function's type parameters reaches.
@@ -35,15 +40,24 @@ SemaGenericCrossing: struct {
 
 // One settled type argument of a generic call, with what it meets crossing:
 // given away, kept by its owner, and at a boundary that refuses every
-// function value. `reaches` are the caller's own type parameters it holds.
+// function value. `shown` is the type as the call's own module writes it,
+// spelled where the call is checked. `reaches` are the caller's own type
+// parameters it holds.
+// `holds_resource` answers the callee's implicit copy and move sites, and
+// `copy_why` (why the argument can't be copied, None when it can) the
+// callee's written copies, which a generic caller passes on to each of its
+// own type parameters in `copy_reaches` (GenericDuties.jet).
 SemaGenericCallArgument: struct {
     param: String,
-    ty: Type,
+    shown: String,
     given: SemaSendabilityProblem?,
     kept: SemaSendabilityProblem?,
     strict: SemaSendabilityProblem?,
     cloneable: Bool,
+    holds_resource: Bool,
     reaches: [SemaCrossingGenericReach],
+    copy_why: String?,
+    copy_reaches: [SemaCrossingGenericReach],
 }
 
 SemaGenericCall: struct {
@@ -58,14 +72,14 @@ SemaGenericCrossingReport: struct {
     diagnostic: Diagnostic,
 }
 
-sema_generic_crossing_same: fn(left: SemaGenericCrossing, right: SemaGenericCrossing) -> Bool Never! {
+sema_generic_crossing_same: fn(left: SemaGenericCrossing, right: SemaGenericCrossing) -> Bool {
     left.param == right.param && left.crossing == right.crossing && left.whole == right.whole && left.moved == right.moved && left.captured == right.captured
 }
 
 // Adds `crossing` unless `crossings` holds it; true when it was new.
-sema_generic_crossing_add: fn(crossings: ^[SemaGenericCrossing], crossing: ^^SemaGenericCrossing) -> Bool Never! {
+sema_generic_crossing_add: fn(crossings: ^[SemaGenericCrossing], crossing: ^^SemaGenericCrossing) -> Bool {
     loop existing in crossings {
-        if sema_generic_crossing_same(existing, crossing) -> return false
+        if sema_generic_crossing_same(existing, crossing) { return false }
     }
     crossings.push(crossing)
     true
@@ -73,52 +87,78 @@ sema_generic_crossing_add: fn(crossings: ^[SemaGenericCrossing], crossing: ^^Sem
 
 // A crossing site in a generic body: `ty` crosses `crossing`, and the site
 // either gives the value away (`moved`) or captures it (`captured`).
-sema_generic_crossing_note: fn(ty: Type, crossing: SemaSendCrossing, moved: Bool, captured: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext) {
+sema_generic_crossing_note: fn(type_delta: [InternerDelta], ty: TypeID, crossing: SemaSendCrossing, moved: Bool, captured: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext) {
     if context.generic_params.len() == 0 {
         return
     }
-    reaches: sema_ownership_crossing_generic_reach(ty, crossing, environment, program, context)
+    reaches: sema_ownership_crossing_generic_reach(type_delta, ty, crossing, environment, program, context)
     loop reach in reaches.move() {
-        ^_: sema_generic_crossing_add(context.generic_crossings, SemaGenericCrossing{param: reach.param, crossing: crossing, whole: reach.whole, moved: moved, captured: captured})
+        ^_: sema_generic_crossing_add(^context.generic_crossings, SemaGenericCrossing{param: reach.param, crossing: crossing, whole: reach.whole, moved: moved, captured: captured})
     }
 }
 
 // A scalar argument crosses everywhere and holds no type parameter.
-sema_generic_crossing_plain: fn(ty: Type) -> Bool Never! {
-    if ty == {
+sema_generic_crossing_plain: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .InlineRange(_, _, _) | .Quantity(_, _) | .Measure(_) -> true
-        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) -> false
+        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) -> false
     }
 }
 
 // A call to generic function `callee` whose type arguments are settled.
-sema_generic_call_note: fn(callee: String, name: String, substitutions: [SemaInferenceBinding], span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext) {
-    arguments: loop binding in substitutions -> {
-        if sema_generic_crossing_plain(binding.ty) -> next
-        given: sema_ownership_crossing_body_problem(binding.ty, SemaSendCrossing.TaskCapture, true, environment, program, context)
-        kept: sema_ownership_crossing_body_problem(binding.ty, SemaSendCrossing.TaskCapture, false, environment, program, context)
-        strict: sema_ownership_crossing_body_problem(binding.ty, SemaSendCrossing.ParallelWorker, true, environment, program, context)
-        reaches: sema_ownership_crossing_generic_reach(binding.ty, SemaSendCrossing.TaskCapture, environment, program, context)
-        if given == None && kept == None && strict == None && reaches.len() == 0 -> next
-        cloneable: sema_copy_classify(binding.ty, SemaCopyIntent.Clone, environment, program, context.generic_params, false).cloneable
-        SemaGenericCallArgument{param: binding.name.copy(), ty: binding.ty.copy(), given: given, kept: kept, strict: strict, cloneable: cloneable, reaches: reaches}
-    }
+sema_generic_call_note: fn(type_delta: ^[InternerDelta], callee: String, name: String, substitutions: [SemaInferenceBinding], span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext) {
+    arguments: [loop binding in substitutions {
+        if sema_generic_crossing_plain(program.registration_graph.interner, type_delta, binding.ty) { skip }
+        given: sema_ownership_crossing_body_problem(type_delta, binding.ty, SemaSendCrossing.TaskCapture, true, environment, program, ^context)
+        kept: sema_ownership_crossing_body_problem(type_delta, binding.ty, SemaSendCrossing.TaskCapture, false, environment, program, ^context)
+        strict: sema_ownership_crossing_body_problem(type_delta, binding.ty, SemaSendCrossing.ParallelWorker, true, environment, program, ^context)
+        reaches: sema_ownership_crossing_generic_reach(type_delta, binding.ty, SemaSendCrossing.TaskCapture, environment, program, context)
+        facts: sema_copy_classify(^type_delta, binding.ty, SemaCopyIntent.Clone, environment, program, context.generic_params, false)
+        holds_resource: facts.complete && facts.holds_resource
+        ^copy_why: String?{None}
+        if facts.complete && !facts.accepted {
+            if sema_copy_refusal(^type_delta, facts, span, environment, program) == .Val(refusal) { copy_why = Val(refusal.why.copy()) }
+        }
+        copy_reaches: sema_copy_generic_reach(^type_delta, binding.ty, environment, program, context.generic_params)
+        if given == None && kept == None && strict == None && reaches.len() == 0 && !holds_resource && copy_why == None && copy_reaches.len() == 0 { skip }
+        SemaGenericCallArgument{param: binding.name.copy(), shown: type_name(types_syntax(program.registration_graph.interner, type_delta, binding.ty)), given: given, kept: kept, strict: strict, cloneable: facts.cloneable, holds_resource: holds_resource, reaches: reaches, copy_why: copy_why, copy_reaches: copy_reaches}
+    }]
     if arguments.len() == 0 {
         return
     }
-    context.generic_calls.push(SemaGenericCall{callee: callee, name: name, span: span, arguments: arguments})
+    context.generic_calls.push(SemaGenericCall{callee: callee.copy(), name: name.copy(), span: span, arguments: arguments})
+}
+
+// The substitutions of a method call: the method's own type arguments, then
+// each type argument of its receiver's generic struct or enum, which the
+// type's own methods read under the type's parameter names
+// (`Box<Ticket>.dup()` settles `T` as `Ticket`).
+sema_generic_receiver_substitutions: fn(type_delta: ^[InternerDelta], receiver: TypeID, own: [SemaInferenceBinding], environment: SemaScopeEnvironment, program: SemaProgramTables) -> [SemaInferenceBinding] {
+    ^substitutions: own.copy()
+    graph: program.registration_graph
+    if !(types_view(graph.interner, type_delta, receiver) == .Apply(_, _)) { return substitutions }
+    row: sema_copy_fork_row_at(^type_delta, receiver, graph, sema_type_module_row(graph, environment.module_identity)) ?? return substitutions
+    bound: sema_copy_generic_bindings(graph.interner, type_delta, graph.modules[row.module_index].nominals[row.row], receiver)
+    loop binding in bound.bindings {
+        ^named: false
+        loop existing in substitutions {
+            if existing.name == binding.name { named = true }
+        }
+        if !named { substitutions.push(binding.copy()) }
+    }
+    substitutions
 }
 
 // What `argument` meets at `crossing` in its callee.
 sema_generic_crossing_problem: fn(crossing: SemaGenericCrossing, argument: SemaGenericCallArgument) -> SemaSendabilityProblem? {
-    if sema_ownership_crossing_strict_callable(crossing.crossing) -> return argument.strict
+    if sema_ownership_crossing_strict_callable(crossing.crossing) { return argument.strict.copy() }
     if !crossing.whole || crossing.moved || (crossing.captured && !argument.cloneable) {
-        return argument.given
+        return argument.given.copy()
     }
-    argument.kept
+    argument.kept.copy()
 }
 
-sema_generic_crossing_boundary: fn(crossing: SemaSendCrossing) -> String Never! {
+sema_generic_crossing_boundary: fn(crossing: SemaSendCrossing) -> String {
     if crossing == {
         .TaskCapture -> "into a task"
         .TaskResult -> "out of a task"
@@ -134,15 +174,15 @@ sema_generic_crossing_boundary: fn(crossing: SemaSendCrossing) -> String Never! 
 
 sema_generic_crossing_diagnostic: fn(call: SemaGenericCall, argument: SemaGenericCallArgument, crossing: SemaGenericCrossing, problem: SemaSendabilityProblem) -> Diagnostic {
     boundary: sema_generic_crossing_boundary(crossing.crossing)
-    ^reason: if crossing.crossing == SemaSendCrossing.ParallelWorker || crossing.crossing == SemaSendCrossing.Kernel -> "this concurrent boundary moves owned values between workers" else -> "tasks and channels move owned values between threads"
-    ^fix: if problem.kind == {
+    reason: if crossing.crossing == SemaSendCrossing.ParallelWorker || crossing.crossing == SemaSendCrossing.Kernel { "this concurrent boundary moves owned values between workers" } else { "tasks and channels move owned values between threads" }
+    fix: if problem.kind == {
         .ClosureNeedsTake -> "have `{call.name}` give the closure away with `.move()` where it moves `{argument.param}` {boundary}, or pass plain owned data"
         .ClosureCaptures | .CallableValue | .TraitValue(_) | .ThreadConfined(_) | .DeclaredLocal(_) | .LocalReactive(_) | .ViewBorrow | .SharedMutation | .UnknownType(_) -> "call `{call.name}` with plain owned data, or share state through `Shared<T>`"
     }
     sema_error(
         "E1102",
         call.span,
-        "`{call.name}` moves its `{argument.param}` {boundary}, and here `{argument.param}` is `{type_name(argument.ty)}`, which isn't sendable",
+        "`{call.name}` moves its `{argument.param}` {boundary}, and here `{argument.param}` is `{argument.shown}`, which isn't sendable",
         "{sema_ownership_crossing_describe(problem)}; {reason}",
         fix,
     )
@@ -159,15 +199,15 @@ sema_generic_crossings_validate: fn(modules: [SemaGraphModuleResult]) -> [SemaGe
     ^has_calls: false
     loop module_row in modules {
         loop facts in module_row.compute_facts {
-            if facts.generic_calls.len() > 0 -> has_calls = true
-            if facts.generic_crossings.len() == 0 -> next
-            id: sema_generic_crossings_slot(keys, crossings, facts.function_key)
+            if facts.generic_calls.len() > 0 { has_calls = true }
+            if facts.generic_crossings.len() == 0 { skip }
+            id: sema_generic_crossings_slot(^keys, ^crossings, facts.function_key)
             loop crossing in facts.generic_crossings {
-                ^_: sema_generic_crossing_add(crossings[id], crossing.copy())
+                ^_: sema_generic_crossing_add(^crossings[id], crossing.copy())
             }
         }
     }
-    if !has_calls || crossings.len() == 1 -> return reports
+    if !has_calls || crossings.len() == 1 { return reports }
     // A generic caller inherits each crossing it passes one of its own type
     // parameters to, until no crossing is new.
     ^changed: true
@@ -177,20 +217,20 @@ sema_generic_crossings_validate: fn(modules: [SemaGraphModuleResult]) -> [SemaGe
             loop facts in module_row.compute_facts {
                 loop call in facts.generic_calls {
                     callee: sema_generic_crossings_id(keys, call.callee)
-                    if callee == 0 -> next
+                    if callee == 0 { skip }
                     ^pending_adds: [SemaGenericCrossing]{}
                     loop crossing in crossings[callee] {
                         loop argument in call.arguments {
-                            if argument.param != crossing.param -> next
+                            if argument.param != crossing.param { skip }
                             loop reach in argument.reaches {
                                 pending_adds.push(SemaGenericCrossing{param: reach.param.copy(), crossing: crossing.crossing, whole: crossing.whole && reach.whole, moved: crossing.moved, captured: crossing.captured})
                             }
                         }
                     }
-                    if pending_adds.len() == 0 -> next
-                    caller: sema_generic_crossings_slot(keys, crossings, facts.function_key)
+                    if pending_adds.len() == 0 { skip }
+                    caller: sema_generic_crossings_slot(^keys, ^crossings, facts.function_key)
                     loop inherited in pending_adds.move() {
-                        if sema_generic_crossing_add(crossings[caller], inherited) {
+                        if sema_generic_crossing_add(^crossings[caller], inherited) {
                             changed = true
                         }
                     }
@@ -202,11 +242,11 @@ sema_generic_crossings_validate: fn(modules: [SemaGraphModuleResult]) -> [SemaGe
         loop facts in module_row.compute_facts {
             loop call in facts.generic_calls {
                 callee: sema_generic_crossings_id(keys, call.callee)
-                if callee == 0 -> next
+                if callee == 0 { skip }
                 loop argument in call.arguments {
                     loop crossing in crossings[callee] {
-                        if argument.param != crossing.param -> next
-                        problem: sema_generic_crossing_problem(crossing, argument) ?? next
+                        if argument.param != crossing.param { skip }
+                        problem: sema_generic_crossing_problem(crossing, argument) ?? skip
                         reports.push(SemaGenericCrossingReport{module_index: module_index, diagnostic: sema_generic_crossing_diagnostic(call, argument, crossing, problem)})
                         break
                     }
@@ -218,14 +258,14 @@ sema_generic_crossings_validate: fn(modules: [SemaGraphModuleResult]) -> [SemaGe
 }
 
 // The id of function key `key` in `keys`, 0 when it has no crossing.
-sema_generic_crossings_id: fn(keys: NameTable, key: String) -> Int Never! {
+sema_generic_crossings_id: fn(keys: NameTable, key: String) -> Int {
     found: name_find(keys, key) ?? return 0
     name_index(found)
 }
 
 // The id of function key `key`, interned with an empty crossing row when new.
-sema_generic_crossings_slot: fn(keys: ^NameTable, crossings: ^[[SemaGenericCrossing]], key: String) -> Int Never! {
-    id: name_index(name_intern(keys, key))
-    if id == crossings.len() -> crossings.push([SemaGenericCrossing]{})
+sema_generic_crossings_slot: fn(keys: ^NameTable, crossings: ^[[SemaGenericCrossing]], key: String) -> Int {
+    id: name_index(name_intern(^keys, key))
+    if id == crossings.len() { crossings.push([SemaGenericCrossing]{}) }
     id
 }

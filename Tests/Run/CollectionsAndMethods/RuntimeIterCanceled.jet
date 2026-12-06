@@ -1,15 +1,15 @@
 // A stopped native map pull must not become a successful short collection.
 package: {
     name: "runtime_iter_canceled"
-    authority: { allow: [IO, Mem.Alloc, Time.Wait] }
+    authority: { allow: [IO] }
 }
 
 mapped_worker: fn(started: Sender<Int>, blocked: Receiver<Int>) -> [Int] {
     [1, 2, 3].lazy().map(
         fn(n) {
             if n == 2 {
-                started.send(1) ?? panic("start channel closed")
-                blocked.receive() ?? panic("blocking channel closed")
+                started.send(1) !! panic("start channel closed")
+                blocked.receive() !! panic("blocking channel closed")
             }
             n * 10
         },
@@ -21,14 +21,14 @@ looped_worker: fn(started: Sender<Int>, blocked: Receiver<Int>) -> Int {
     values: [1, 2, 3].lazy().map(
         fn(n) {
             if n == 2 {
-                started.send(1) ?? panic("start channel closed")
-                blocked.receive() ?? panic("blocking channel closed")
+                started.send(1) !! panic("start channel closed")
+                blocked.receive() !! panic("blocking channel closed")
             }
             n * 10
         },
     )
     ^total: 0
-    loop n in values -> total += n
+    loop n in values { total += n }
     total
 }
 
@@ -37,8 +37,8 @@ family_worker: fn(family: Int, started: Sender<Int>, blocked: Receiver<Int>) -> 
         return [1, 2, 3, 5].lazy().chunk_while(
             fn(a: Int, b: Int) {
                 if b == 3 {
-                    started.send(1) ?? panic("start channel closed")
-                    blocked.receive() ?? panic("blocking channel closed")
+                    started.send(1) !! panic("start channel closed")
+                    blocked.receive() !! panic("blocking channel closed")
                 }
                 b == a + 1
             },
@@ -46,18 +46,18 @@ family_worker: fn(family: Int, started: Sender<Int>, blocked: Receiver<Int>) -> 
             .to_list().len() > 0
     }
     stop: fn(n: Int) -> Int {
-        if n == (if family == 0 -> 1 else -> 2) {
-            started.send(1) ?? panic("start channel closed")
-            blocked.receive() ?? panic("blocking channel closed")
+        if n == (if family == 0 { 1 } else { 2 }) {
+            started.send(1) !! panic("start channel closed")
+            blocked.receive() !! panic("blocking channel closed")
         }
         n
     }
-    if family == 6 -> return [1, 2, 3].lazy().dedup_by(stop).to_list().len() > 0
-    if family == 14 -> return [1, 2, 3].map(stop).len() > 0
+    if family == 6 { return [1, 2, 3].lazy().dedup_by(stop).to_list().len() > 0 }
+    if family == 14 { return [1, 2, 3].map(stop).len() > 0 }
     values: [1, 2, 3].lazy().map(stop)
     if family == {
         0 -> {
-            loop n in values -> assert(n > 0)
+            loop n in values { assert(n > 0) }
         }
         1 -> return values.repeat(2).to_list().len() > 0
         2 -> return values.cycle(5).to_list().len() > 0
@@ -79,7 +79,7 @@ run: fn() {
     { sender: start_tx, receiver: start_rx }: channel<Int>(capacity: 1)
     { sender: block_tx, receiver: block_rx }: channel<Int>(capacity: 1)
     worker: task mapped_worker(start_tx, block_rx)
-    start_rx.receive() ?? panic("worker did not reach map callback")
+    start_rx.receive() !! panic("worker did not reach map callback")
     worker.cancel()
     if worker.join() == {
         .Ok(short_result) -> { panic("canceled map returned short success: {short_result}") }
@@ -96,7 +96,7 @@ run: fn() {
     { sender: loop_start_tx, receiver: loop_start_rx }: channel<Int>(capacity: 1)
     { sender: loop_block_tx, receiver: loop_block_rx }: channel<Int>(capacity: 1)
     loop_worker: task looped_worker(loop_start_tx, loop_block_rx)
-    loop_start_rx.receive() ?? panic("loop did not reach map callback")
+    loop_start_rx.receive() !! panic("loop did not reach map callback")
     loop_worker.cancel()
     if loop_worker.join() == {
         .Ok(short_result) -> { panic("canceled loop returned short success: {short_result}") }
@@ -113,7 +113,7 @@ run: fn() {
         { sender: family_start_tx, receiver: family_start_rx }: channel<Int>(capacity: 1)
         { sender: family_block_tx, receiver: family_block_rx }: channel<Int>(capacity: 1)
         family_task: task family_worker(family, family_start_tx, family_block_rx)
-        family_start_rx.receive() ?? panic("family did not reach callback")
+        family_start_rx.receive() !! panic("family did not reach callback")
         family_task.cancel()
         if family_task.join() == {
             .Ok(result) -> { panic("canceled family {family} returned success: {result}") }

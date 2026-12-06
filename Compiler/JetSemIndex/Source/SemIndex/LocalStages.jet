@@ -10,9 +10,11 @@
 use {
     jet_driver.[JetDriverDocModule]
     jet_foundation.[
+        NameLedger,
         BodyTree,
         FnBody,
         Interner,
+        InternerDelta,
         Span,
         TComptimeValue,
         TLocal,
@@ -24,6 +26,7 @@ use {
         body_node,
         symbol_key,
         type_name,
+        type_syntax,
     ]
     jet_sema.[
         SemaComptimeItemValue,
@@ -40,18 +43,18 @@ SEMINDEX_LOCAL_STAGE_VALUE_LIMIT: 120
 // rows of the indexed functions (semindex_summaries), `by_raw_key` their
 // rows by raw key (semindex_local_stage_rows); `interner` names the TypeIDs
 // of the bodies.
-semindex_local_stages: fn(doc_module: JetDriverDocModule, summaries: [SemSummary], by_raw_key: [String:Int], interner: Interner) -> [String:SemLocalStage] Never! {
+semindex_local_stages: fn(doc_module: JetDriverDocModule, summaries: [SemSummary], by_raw_key: [String:Int], interner: Interner, name_ledger: NameLedger?{None}) -> [String:SemLocalStage] {
     // The module's call facts by caller key.
     ^callers: semindex_groups()
-    loop (row, fact) in doc_module.call_facts -> semindex_group_add(callers, fact.caller_key, row)
+    loop (row, fact) in doc_module.call_facts { semindex_group_add(^callers, fact.caller_key, row) }
     ^stages: [String:SemLocalStage]{}
     loop function in doc_module.functions {
-        if function.synthetic -> next
+        if function.synthetic { skip }
         // Source order: a local reads the stage of the locals before it.
         ^lets: [Int]{}
         loop (row, statement) in function.tree.stmts {
-            if statement == .Let(local, _, _, _, _, _) {
-                if !local.mutable && !local.generated -> lets.push(row)
+            if statement == .Let(local, _, _, _) {
+                if !local.mutable && !local.generated { lets.push(row) }
             }
         }
         loop index in 1..<lets.len() {
@@ -65,11 +68,11 @@ semindex_local_stages: fn(doc_module: JetDriverDocModule, summaries: [SemSummary
             lets[position] = value
         }
         loop row in lets {
-            if function.tree.stmts[row] == .Let(local, _, init, _, _, _) {
+            if function.tree.stmts[row] == .Let(local, _, init, _) {
                 key: semindex_local_type_key(local.name, local.span)
                 // A generic body's instances share spans and keep the first.
-                if stages.get(key) != None -> next
-                stage: semindex_local_stage(function, local, init, stages, summaries, by_raw_key, callers, doc_module, interner) ?? next
+                if stages.get(key) != None { skip }
+                stage: semindex_local_stage(function, local, init, stages, summaries, by_raw_key, callers, doc_module, interner, name_ledger) ?? skip
                 stages[key] = stage
             }
         }
@@ -78,40 +81,39 @@ semindex_local_stages: fn(doc_module: JetDriverDocModule, summaries: [SemSummary
 }
 
 // Each summary's first row by raw key.
-semindex_local_stage_rows: fn(summaries: [SemSummary]) -> [String:Int] Never! {
+semindex_local_stage_rows: fn(summaries: [SemSummary]) -> [String:Int] {
     ^by_raw_key: [String:Int]{}
     loop (row, summary) in summaries {
-        if by_raw_key.get(summary.raw_key) == None -> ^_: by_raw_key.add(summary.raw_key, row)
+        if by_raw_key.get(summary.raw_key) == None { ^_: by_raw_key.add(summary.raw_key.copy(), row) }
     }
     by_raw_key
 }
 
 // The stage as hover prose.
-semindex_local_stage_text: fn(stage: SemLocalStage) -> String Never! {
+semindex_local_stage_text: fn(stage: SemLocalStage) -> String {
     if stage == {
-        .Build(value) -> if value == "" -> "Computed while compiling." else -> "Computed while compiling: `{value}`."
+        .Build(value) -> if value == "" { "Computed while compiling." } else { "Computed while compiling: `{value}`." }
         .Run(reason) -> "Computed at run time: {reason}."
     }
 }
 
-semindex_local_stage_start: fn(tree: BodyTree, row: Int) -> Int Never! {
-    if tree.stmts[row] == .Let(local, _, _, _, _, _) -> return local.span.start
+semindex_local_stage_start: fn(tree: BodyTree, row: Int) -> Int {
+    if tree.stmts[row] == .Let(local, _, _, _) { return local.span.start }
     0
 }
 
-semindex_local_stage: fn(function: FnBody, local: TLocal, init: Int, stages: [String:SemLocalStage], summaries: [SemSummary], by_raw_key: [String:Int], callers: SemGroups, doc_module: JetDriverDocModule, interner: Interner) -> SemLocalStage? Never! {
+semindex_local_stage: fn(function: FnBody, local: TLocal, init: Int, stages: [String:SemLocalStage], summaries: [SemSummary], by_raw_key: [String:Int], callers: SemGroups, doc_module: JetDriverDocModule, interner: Interner, name_ledger: NameLedger?{None}) -> SemLocalStage? {
     ^folded: TComptimeValue?{None}
-    if doc_module.name_ledger == .Val(storage) {
-        permit: storage.guard_read()
-        folded = sema_comptime_fold(interner, function.tree, init, [SemaComptimeItemValue]{}, permit.value.symbols)
+    if name_ledger == .Val(ledger) {
+        folded = sema_comptime_fold(interner, function.tree, init, [SemaComptimeItemValue]{}, ledger.symbols)
     }
     if folded == .Val(value) {
         ^shown: ""
         // The source-like spelling: a string or character shows quoted.
-        if sema_user_template_ct_value(value) == .Val(checked) {
+        if sema_user_template_ct_value(interner, [InternerDelta]{}, value) == .Val(checked) {
             shown = ast_comptime_value_debug(checked)
         }
-        if shown.len() > SEMINDEX_LOCAL_STAGE_VALUE_LIMIT -> shown = ""
+        if shown.len() > SEMINDEX_LOCAL_STAGE_VALUE_LIMIT { shown = "" }
         return Val(SemLocalStage.Build{value: shown})
     }
     span: body_node(function.tree, init).span
@@ -132,7 +134,7 @@ semindex_local_stage: fn(function: FnBody, local: TLocal, init: Int, stages: [St
             if !value.generated && !inner && (read == None || node.span.start < read_at) {
                 ^compiled: false
                 if stages.get(semindex_local_type_key(value.name, value.span)) == .Val(known) {
-                    if known == .Build(_) -> compiled = true
+                    if known == .Build(_) { compiled = true }
                 }
                 if !compiled {
                     read = Val(value.name)
@@ -140,22 +142,23 @@ semindex_local_stage: fn(function: FnBody, local: TLocal, init: Int, stages: [St
                 }
             }
         }
-        if node.kind == .Print(_) -> printed = true
-        body_each_expr_child(function.tree, node, fn(child: Int) { pending.push(child) })
+        if node.kind == .Print(_) { printed = true }
+        body_each_expr_child(function.tree, node, fn(^pending, child: Int) { pending.push(child) })
     }
     if read == .Val(name) {
         return Val(SemLocalStage.Run{reason: "it reads `{name}`, which only the running program knows"})
     }
-    if printed -> return Val(SemLocalStage.Run{reason: "it prints text"})
-    if semindex_local_stage_effect(function, span, summaries, by_raw_key, callers, doc_module) == .Val(reason) {
+    if printed { return Val(SemLocalStage.Run{reason: "it prints text"}) }
+    if semindex_local_stage_effect(function, span, summaries, by_raw_key, callers, doc_module, name_ledger) == .Val(reason) {
         return Val(SemLocalStage.Run{reason: reason})
     }
-    if semindex_local_stage_unstorable(local.ty) {
-        return Val(SemLocalStage.Run{reason: "it holds a `{type_name(local.ty)}`, which a build can't keep"})
+    local_ty: type_syntax(interner, local.ty)
+    if semindex_local_stage_unstorable(local_ty) {
+        return Val(SemLocalStage.Run{reason: "it holds a `{type_name(local_ty)}`, which a build can't keep"})
     }
     // Compiling tried it and left it to run time (a stop, running out of
     // steps, or code the compile-time evaluator can't run).
-    if local.run_time_reason == .Val(reason) -> return Val(SemLocalStage.Run{reason: reason})
+    if local.run_time_reason == .Val(reason) { return Val(SemLocalStage.Run{reason: reason.copy()}) }
     None
 }
 
@@ -163,20 +166,19 @@ semindex_local_stage: fn(function: FnBody, local: TLocal, init: Int, stages: [St
 // solved effect of an indexed callee, or the written row of a callee outside
 // the indexed modules, that is not deny-only (a stop, memory, or waiting on
 // the program's own work). `callers` groups the module's call facts by caller.
-semindex_local_stage_effect: fn(function: FnBody, span: Span, summaries: [SemSummary], by_raw_key: [String:Int], callers: SemGroups, doc_module: JetDriverDocModule) -> String? Never! {
+semindex_local_stage_effect: fn(function: FnBody, span: Span, summaries: [SemSummary], by_raw_key: [String:Int], callers: SemGroups, doc_module: JetDriverDocModule, name_ledger: NameLedger?{None}) -> String? {
     group: semindex_group(callers, function.key)
-    if group < 0 -> return None
+    if group < 0 { return None }
     ^found: String?{None}
     ^found_at: 0
-    storage: doc_module.name_ledger ?? return None
-    permit: storage.guard_read()
+    ledger: name_ledger.copy() ?? return None
     loop fact_row in callers.groups[group] {
         fact: doc_module.call_facts[fact_row]
-        if !semindex_local_stage_within(fact.span, span) -> next
-        if found != None && fact.span.start >= found_at -> next
-        callee_id: fact.callee ?? next
+        if !semindex_local_stage_within(fact.span, span) { skip }
+        if found != None && fact.span.start >= found_at { skip }
+        callee_id: fact.callee ?? skip
         // The fact's caller is `function`, so a local callee is one of its own.
-        target: symbol_key(permit.value.symbols, function.tree.symbols, callee_id)
+        target: symbol_key(ledger.symbols, function.tree.symbols, callee_id)
         indexed: by_raw_key.get(target)
         ^first_effect: String?{None}
         if {
@@ -193,7 +195,7 @@ semindex_local_stage_effect: fn(function: FnBody, span: Span, summaries: [SemSum
                     if !authority_is_deny_only(entry.name) {
                         // An indexed callee is named by its summary's local key, any
                         // other by its key cut at Core's modules (semindex_function_key).
-                        callee_label: if semindex_function_key(target, [String:String]{}) == .Val(key) -> key.local else -> target
+                        callee_label: if semindex_function_key(target, [String:String]{}) == .Val(key) { key.local } else { target }
                         first_effect = Val(semindex_local_stage_call(callee_label, entry.name))
                         break
                     }
@@ -209,22 +211,22 @@ semindex_local_stage_effect: fn(function: FnBody, span: Span, summaries: [SemSum
 }
 
 // Why a stage is not local: it calls `callee`, whose `effect_name` reaches out.
-semindex_local_stage_call: fn(callee: String, effect_name: String) -> String Never! {
+semindex_local_stage_call: fn(callee: String, effect_name: String) -> String {
     "it calls `{callee}`, which {authority_effect_action(effect_name)}"
 }
 
 // A value a build can't hand to the running program: a function, a shared
 // cell, a trait object, or a collection or option of one.
-semindex_local_stage_unstorable: fn(ty: Type) -> Bool Never! {
-    if ty == .Fn(_, _, _, _, _, _) -> return true
-    if ty == .Shared(_) -> return true
-    if ty == .TraitObject(_) -> return true
-    if ty == .List(element) -> return semindex_local_stage_unstorable(element)
-    if ty == .Option(inner) -> return semindex_local_stage_unstorable(inner)
-    if ty == .Map(_, _, value) -> return semindex_local_stage_unstorable(value)
+semindex_local_stage_unstorable: fn(ty: Type) -> Bool {
+    if ty == .Fn(_, _, _, _, _, _) { return true }
+    if ty == .Shared(_) { return true }
+    if ty == .TraitObject(_) { return true }
+    if ty == .List(element) { return semindex_local_stage_unstorable(element) }
+    if ty == .Option(inner) { return semindex_local_stage_unstorable(inner) }
+    if ty == .Map(_, _, value) { return semindex_local_stage_unstorable(value) }
     false
 }
 
-semindex_local_stage_within: fn(inner: Span, outer: Span) -> Bool Never! {
+semindex_local_stage_within: fn(inner: Span, outer: Span) -> Bool {
     inner.start >= outer.start && inner.end <= outer.end
 }

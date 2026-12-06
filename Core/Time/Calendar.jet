@@ -20,15 +20,28 @@ SATURDAY: 5
 SUNDAY: 6
 
 // `/%` already rounds toward negative infinity.
-floor_div: fn(a: Int, b: Int) -> Int { a /% b }
+priv floor_div: fn(a: Int, b: Int) -> Int { a /% b }
 
-isleap: fn(year: Int) -> Bool Never! { time.is_leap_year(year) }
+/// Whether `year` is a Gregorian leap year.
+///
+/// ```jet
+/// isleap(2024) // => true
+/// isleap(1900) // => false
+/// ```
+isleap: fn(year: Int) -> Bool { time.is_leap_year(year) }
 
-leapdays: fn(y1: Int, y2: Int) -> Int Never! {
+/// How many leap years lie from `y1` up to but not including `y2`; the
+/// bounds may come in either order.
+///
+/// ```jet
+/// leapdays(2000, 2025) // => 7
+/// leapdays(2025, 2000) // => 7
+/// ```
+leapdays: fn(y1: Int, y2: Int) -> Int {
     ^a: y1
     ^b: y2
     if b < a {
-        ^t: a
+        t: a
         a = b
         b = t
     }
@@ -38,51 +51,77 @@ leapdays: fn(y1: Int, y2: Int) -> Int Never! {
     by4 - by100 + by400
 }
 
-leap_multiple_count: fn(start: Int, end: Int, divisor: Int) -> Int {
+priv leap_multiple_count: fn(start: Int, end: Int, divisor: Int) -> Int {
     floor_before(end, divisor) - floor_before(start, divisor)
 }
 
-floor_before: fn(value: Int, divisor: Int) -> Int {
+priv floor_before: fn(value: Int, divisor: Int) -> Int {
     // `value - 1` is not representable at Int's lower bound.  floor_div
     // already accounts for the negative remainder; only an exact multiple
     // needs one additional step for the exclusive upper bound.
     if value == -9223372036854775808 {
         q: floor_div(value, divisor)
-        if value %% divisor == 0 -> return q - 1
+        if value %% divisor == 0 { return q - 1 }
         return q
     }
     floor_div(value - 1, divisor)
 }
 
-weekday: fn(year: Int, month: Int, day: Int) -> Int Never! {
+/// The day of the week, `MONDAY` (0) through `SUNDAY` (6).
+///
+/// ```jet
+/// weekday(2024, 1, 1) // => 0
+/// weekday(2000, 1, 1) // => 5
+/// ```
+weekday: fn(year: Int, month: Int, day: Int) -> Int {
     // Sakamoto: 0 = Sunday. Convert to Monday = 0.
     ^y: year
     ^m: month
-    if m < 1 -> m = 1
-    if m > 12 -> m = 12
+    if m < 1 { m = 1 }
+    if m > 12 { m = 12 }
     t: [Int]{0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4}
-    if month < 3 -> y -= 1
+    if month < 3 { y -= 1 }
     ^sun0: (y + floor_div(y, 4) - floor_div(y, 100) + floor_div(y, 400) + t[m - 1] + day) %% 7
-    if sun0 < 0 -> sun0 += 7
+    if sun0 < 0 { sun0 += 7 }
     (sun0 + 6) %% 7
 }
 
-monthrange: fn(year: Int, month: Int) -> {days: Int, weekday: Int} Never! {
+/// The month's day count and the weekday of its first day.
+///
+/// ```jet
+/// range: monthrange(2024, 2)
+/// range.days // => 29
+/// range.weekday // => 3
+/// ```
+monthrange: fn(year: Int, month: Int) -> {days: Int, weekday: Int} {
     days: time.days_in_month(year, month)
     {days: days, weekday: weekday(year, month, 1)}
 }
 
-monthcalendar: fn(year: Int, month: Int) -> [[Int]] Never! { monthcalendar_start(year, month, 0) }
+/// The month as Monday-first weeks of 7 days, 0 outside the month.
+///
+/// ```jet
+/// weeks: monthcalendar(2024, 2)
+/// weeks.len() // => 5
+/// weeks[0] == [Int]{0, 0, 0, 1, 2, 3, 4} // => true
+/// weeks[4] == [Int]{26, 27, 28, 29, 0, 0, 0} // => true
+/// ```
+monthcalendar: fn(year: Int, month: Int) -> [[Int]] { monthcalendar_start(year, month, 0) }
 
-monthcalendar_start: fn(year: Int, month: Int, firstweekday: Int) -> [[Int]] Never! {
+/// `monthcalendar` with weeks starting on `firstweekday` (0 Monday, 6 Sunday).
+///
+/// ```jet
+/// monthcalendar_start(2024, 2, 6)[0] == [Int]{0, 0, 0, 0, 1, 2, 3} // => true
+/// ```
+monthcalendar_start: fn(year: Int, month: Int, firstweekday: Int) -> [[Int]] {
     range: monthrange(year, month)
     ^first: firstweekday %% 7
-    if first < 0 -> first += 7
+    if first < 0 { first += 7 }
     ^start: (range.weekday - first) %% 7
-    if start < 0 -> start += 7
+    if start < 0 { start += 7 }
     ^weeks: [[Int]]{}
     ^week: [Int]{}
-    loop _ in 0..<start -> week.push(0)
+    loop _ in 0..<start { week.push(0) }
     ^d: 1
     loop d <= range.days {
         week.push(d)
@@ -93,13 +132,19 @@ monthcalendar_start: fn(year: Int, month: Int, firstweekday: Int) -> [[Int]] Nev
         d += 1
     }
     if week.len() > 0 {
-        loop week.len() < 7 -> week.push(0)
+        loop week.len() < 7 { week.push(0) }
         weeks.push(week)
     }
     weeks
 }
 
-yearcalendar: fn(year: Int) -> [[[Int]]] Never! {
+/// `monthcalendar` of each month, January first.
+///
+/// ```jet
+/// yearcalendar(2024).len() // => 12
+/// yearcalendar(2024)[1] == monthcalendar(2024, 2) // => true
+/// ```
+yearcalendar: fn(year: Int) -> [[[Int]]] {
     ^months: [[[Int]]]{}
     ^m: 1
     loop m <= 12 {
@@ -109,10 +154,16 @@ yearcalendar: fn(year: Int) -> [[[Int]]] Never! {
     months
 }
 
-day_name: fn(weekday: Int) -> String Never! {
-    ^i: weekday
-    if i < 0 -> i = 0
-    if i > 6 -> i = 6
+/// The English name of a weekday (0 Monday); out-of-range days clamp.
+///
+/// ```jet
+/// day_name(0) // => Monday
+/// day_name(6) // => Sunday
+/// ```
+day_name: fn(weekday day: Int) -> String {
+    ^i: day
+    if i < 0 { i = 0 }
+    if i > 6 { i = 6 }
     if i == {
         0 -> "Monday"
         1 -> "Tuesday"
@@ -124,10 +175,15 @@ day_name: fn(weekday: Int) -> String Never! {
     }
 }
 
-day_abbr: fn(weekday: Int) -> String Never! {
-    ^i: weekday
-    if i < 0 -> i = 0
-    if i > 6 -> i = 6
+/// The three-letter English name of a weekday (0 Monday).
+///
+/// ```jet
+/// day_abbr(2) // => Wed
+/// ```
+day_abbr: fn(weekday day: Int) -> String {
+    ^i: day
+    if i < 0 { i = 0 }
+    if i > 6 { i = 6 }
     if i == {
         0 -> "Mon"
         1 -> "Tue"
@@ -139,10 +195,16 @@ day_abbr: fn(weekday: Int) -> String Never! {
     }
 }
 
-month_name: fn(month: Int) -> String Never! {
+/// The English name of `month` (1 January); out-of-range months clamp.
+///
+/// ```jet
+/// month_name(2) // => February
+/// month_name(13) // => December
+/// ```
+month_name: fn(month: Int) -> String {
     ^i: month
-    if i < 1 -> i = 1
-    if i > 12 -> i = 12
+    if i < 1 { i = 1 }
+    if i > 12 { i = 12 }
     if i == {
         1 -> "January"
         2 -> "February"
@@ -159,10 +221,15 @@ month_name: fn(month: Int) -> String Never! {
     }
 }
 
-month_abbr: fn(month: Int) -> String Never! {
+/// The three-letter English name of `month` (1 January).
+///
+/// ```jet
+/// month_abbr(9) // => Sep
+/// ```
+month_abbr: fn(month: Int) -> String {
     ^i: month
-    if i < 1 -> i = 1
-    if i > 12 -> i = 12
+    if i < 1 { i = 1 }
+    if i > 12 { i = 12 }
     if i == {
         1 -> "Jan"
         2 -> "Feb"
@@ -179,11 +246,18 @@ month_abbr: fn(month: Int) -> String Never! {
     }
 }
 
-weekheader: fn(width: Int, firstweekday: Int) -> [String] Never! {
+/// The seven weekday abbreviations from `firstweekday`, each cut or padded
+/// to `width` (at least 1).
+///
+/// ```jet
+/// weekheader(2, 0) == [String]{"Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"} // => true
+/// weekheader(3, 6)[0] // => Sun
+/// ```
+weekheader: fn(width: Int, firstweekday: Int) -> [String] {
     ^w: width
-    if w < 1 -> w = 1
+    if w < 1 { w = 1 }
     ^first: firstweekday %% 7
-    if first < 0 -> first += 7
+    if first < 0 { first += 7 }
     ^out: [String]{}
     ^i: 0
     loop i < 7 {
@@ -194,22 +268,38 @@ weekheader: fn(width: Int, firstweekday: Int) -> [String] Never! {
     out
 }
 
-formatmonth: fn(year: Int, month: Int, width: Int) -> String Never! {
+/// The month as text: a centered title, a weekday header, then one line per
+/// week with days right-aligned in `width` columns (at least 2).
+///
+/// ```jet
+/// text: formatmonth(2024, 2, 2)
+/// text.starts_with("   February 2024") // => true
+/// text.contains("\nMo Tu We Th Fr Sa Su\n          1  2  3  4\n") // => true
+/// ```
+formatmonth: fn(year: Int, month: Int, width: Int) -> String {
     ^w: width
-    if w < 2 -> w = 2
+    if w < 2 { w = 2 }
     title: "{month_name(month)} {year}"
     ^out: "{center(title, w * 7 + 6)}\n{join_row(weekheader(w, 0), w)}\n"
     loop week in monthcalendar(year, month) {
         ^row: [String]{}
         loop d in week {
-            if d == 0 -> row.push(pad("", w)) else -> row.push(pad("{d}", w))
+            if d == 0 { row.push(pad("", w)) } else { row.push(pad("{d}", w)) }
         }
         out = "{out}{join_row(row, w)}\n"
     }
     out
 }
 
-formatyear: fn(year: Int) -> String Never! {
+/// Each month of `year` as `formatmonth` text at width 3, a blank line after
+/// each.
+///
+/// ```jet
+/// text: formatyear(2024)
+/// text.starts_with(formatmonth(2024, 1, 3)) // => true
+/// text.contains("December 2024") // => true
+/// ```
+formatyear: fn(year: Int) -> String {
     ^out: ""
     ^m: 1
     loop m <= 12 {
@@ -219,13 +309,20 @@ formatyear: fn(year: Int) -> String Never! {
     out
 }
 
-timegm: fn(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Int Never! {
+/// Seconds since the Unix epoch of a UTC date and time; out-of-range fields
+/// clamp and 23:59:60 counts one second past 23:59:59.
+///
+/// ```jet
+/// timegm(1970, 1, 1, 0, 0, 0) // => 0
+/// timegm(2000, 1, 1, 0, 0, 0) // => 946684800
+/// ```
+timegm: fn(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Int {
     m: constrain(month, 1, 12)
     d: constrain(day, 1, time.days_in_month(year, m))
     y: year - 1
     offsets: [Int]{0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334}
     ^days: 365 * y + floor_div(y, 4) - floor_div(y, 100) + floor_div(y, 400) + offsets[m - 1] + d - 1
-    if m > 2 && isleap(year) -> days += 1
+    if m > 2 && isleap(year) { days += 1 }
     // 719162 is the civil day number of 1970-01-01. The epoch carrier
     // saturates the day product before adding the constrained time of day.
     base: constrain((days - 719162) * 86400, -9223372036854775808, 9223372036854775807)
@@ -237,21 +334,21 @@ timegm: fn(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int)
     timestamp
 }
 
-clip: fn(text: String, width: Int) -> String {
+priv clip: fn(text: String, width: Int) -> String {
     raw: text.bytes()
-    if raw.len() <= width -> return pad_end(text, width)
+    if raw.len() <= width { return pad_end(text, width) }
     ^out: [U8]{}
     ^i: 0
     loop i < width {
         out.push(raw[i])
         i += 1
     }
-    String.from_bytes(out) ?? text.copy()
+    String.from_bytes(out) !! text.copy()
 }
 
-pad: fn(text: String, width: Int) -> String {
+priv pad: fn(text: String, width: Int) -> String {
     raw: text.bytes()
-    if raw.len() >= width -> return text.copy()
+    if raw.len() >= width { return text.copy() }
     ^out: text
     ^n: width - raw.len()
     loop n > 0 {
@@ -261,9 +358,9 @@ pad: fn(text: String, width: Int) -> String {
     out
 }
 
-center: fn(text: String, width: Int) -> String {
+priv center: fn(text: String, width: Int) -> String {
     raw: text.bytes()
-    if raw.len() >= width -> return clip(text, width)
+    if raw.len() >= width { return clip(text, width) }
     ^left: (width - raw.len()) /% 2
     ^right: width - raw.len() - left
     ^out: ""
@@ -279,25 +376,25 @@ center: fn(text: String, width: Int) -> String {
     out
 }
 
-join_row: fn(cells: [String], width: Int) -> String {
+priv join_row: fn(cells: [String], width: Int) -> String {
     _: width
     ^out: ""
     ^i: 0
     loop i < cells.len() {
-        if i > 0 -> out = "{out} "
+        if i > 0 { out = "{out} " }
         out = "{out}{cells[i]}"
         i += 1
     }
     out
 }
 
-constrain: fn(value: Int, low: Int, high: Int) -> Int Never! {
-    if value < low -> return low
-    if value > high -> return high
+priv constrain: fn(value: Int, low: Int, high: Int) -> Int {
+    if value < low { return low }
+    if value > high { return high }
     value
 }
 
-pad_end: fn(text: String, width: Int) -> String Never! {
+priv pad_end: fn(text: String, width: Int) -> String {
     ^out: text
     ^n: width - text.bytes().len()
     loop n > 0 {

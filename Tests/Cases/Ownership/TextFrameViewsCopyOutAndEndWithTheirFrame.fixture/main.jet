@@ -1,7 +1,7 @@
 // Text pieces built as frame views: every use that hands a piece on
 // copies its bytes out, so the copy outlives the frame (returned, stored in
 // a struct, a List of pairs, a map kept by the caller, appended to as a var),
-// and a piece's end drops nothing (scope end, `next`, `break`, `return` and a
+// and a piece's end drops nothing (scope end, `skip`, `break`, `return` and a
 // panic-free early exit). Many small pieces of big lines are kept as small
 // copies, not as windows that pin the lines.
 
@@ -18,7 +18,7 @@ level_of: fn(line: String) -> String {
 
 // Pieces stored in a struct the caller keeps.
 entry_of: fn(line: String) -> Entry {
-    pair: line.split_once(" ") ?? return Entry{level: "", rest: line}
+    pair: line.split_once(" ") ?? return Entry{level: "", rest: line.copy()}
     tail: pair.after.trim()
     Entry{level: pair.before, rest: tail}
 }
@@ -27,7 +27,7 @@ entry_of: fn(line: String) -> Entry {
 pairs_of: fn(text: String) -> [{before: String, after: String}] {
     ^kept: [{before: String, after: String}]{}
     loop line in text.lines() {
-        pair: line.cut_last(".") ?? next
+        pair: line.cut_last(".") ?? skip
         kept.push(pair)
     }
     kept
@@ -37,9 +37,9 @@ pairs_of: fn(text: String) -> [{before: String, after: String}] {
 tally: fn(text: String) -> [String:Int] {
     ^counts: [String:Int]{}
     loop line in text.lines() {
-        pair: line.split_once("=") ?? next
+        pair: line.split_once("=") ?? skip
         key: pair.before.trim()
-        if key == "stop" -> break
+        if key == "stop" { break }
         value: pair.after.trim()
         counts[key] = (counts.get(key) ?? 0) + value.len()
     }
@@ -60,9 +60,9 @@ grown: fn(line: String) {
 first_long: fn(lines: [String], width: Int) -> String {
     loop line in lines {
         head: line.before(";")
-        if head.len() < width -> next
+        if head.len() < width { skip }
         tail: line.after(";")
-        if tail == "" -> return "empty tail after {head}"
+        if tail == "" { return "empty tail after {head}" }
         return "{head}|{tail}"
     }
     "none"
@@ -74,7 +74,7 @@ keep_heads: fn(rows: Int) -> [String] {
     ^heads: [String]{}
     loop index in 0..<rows {
         line: "k{index} {pad}"
-        pair: line.split_once(" ") ?? next
+        pair: line.split_once(" ") ?? skip
         heads.push(pair.before)
     }
     heads
@@ -108,7 +108,7 @@ dropped_early: fn() {
 map_of_views: fn(lines: [String]) -> [String:String] {
     ^kept: [String:String]{}
     loop line in lines {
-        pair: line.split_once("=") ?? next
+        pair: line.split_once("=") ?? skip
         name: pair.before.trim()
         kept[name] = pair.after.trim()
     }
@@ -120,7 +120,7 @@ run: fn() {
     entry: entry_of("INFO   started  ")
     print("entry [{entry.level}] [{entry.rest}]")
     pairs: pairs_of("a.txt\nnoext\nb.tar.gz\n.hidden")
-    loop pair in pairs -> print("pair [{pair.before}] [{pair.after}]")
+    loop pair in pairs { print("pair [{pair.before}] [{pair.after}]") }
     counts: tally("a = 1\nb=22\n a=333\nnone\nstop = 0\nc = 4\n")
     print("tally a {counts.get("a") ?? 0} b {counts.get("b") ?? 0} c {counts.get("c") ?? 0} keys {counts.len()}")
     grown("left:right")
@@ -130,12 +130,12 @@ run: fn() {
     print("first {first_long(["x;y"], 3)}")
     heads: keep_heads(20000)
     ^total: 0
-    loop head in heads -> total += head.len()
+    loop head in heads { total += head.len() }
     print("heads {heads.len()} bytes {total} [{heads[0]}] [{heads[19999]}]")
     appended_after_split()
     dropped_early()
     ^lines: [String]{}
-    loop index in 0..<4 -> lines.push("key{index % 3} = value {index} {"y".repeat(100)}")
+    loop index in 0..<4 { lines.push("key{index % 3} = value {index} {"y".repeat(100)}") }
     lines.push("no equals here")
     views: map_of_views(lines)
     lines = [String]{}

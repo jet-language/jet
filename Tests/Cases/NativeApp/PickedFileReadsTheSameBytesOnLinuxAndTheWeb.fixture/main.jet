@@ -11,7 +11,7 @@ use {
     logic
 }
 
-run: fn() -[DB.Read, Env, FS.Read, IO, Net, Time]> {
+run: fn() -[DB.Read, Env, FS.Read, IO, Net, Time, Rand, State]> {
     _: app.new("Crewboard").api<logic.Crew>("/api").mount(logic.demo_crew())
     crew: app.remote(logic.demo_crew())
     picked: app.open_file(types: [app.FileType]{app.FileType.CSV})
@@ -21,14 +21,14 @@ run: fn() -[DB.Read, Env, FS.Read, IO, Net, Time]> {
         return
     }
     print("picked: none")
-    loop notice in app.notices() -> print("notice: {notice.text}")
+    loop notice in app.notices() { print("notice: {notice.text}") }
 }
 
 show: fn(file: app.PickedFile) -[FS.Read, IO, Time]> {
     print("picked: {file.name}, {file.bytes} bytes, {media_name(file.media)}")
-    whole: file.read() ?? return print("unreadable: {err}")
-    text: file.text() ?? return print("not text: {err}")
-    parts: streamed(file) ?? return print("unstreamable: {err}")
+    whole: file.read() !! return print("unreadable: {err}")
+    text: file.text() !! return print("not text: {err}")
+    parts: streamed(file) !! return print("unstreamable: {err}")
     print("whole, text and stream agree: {whole == text.bytes() && whole == parts && whole.len() == file.bytes}")
 }
 
@@ -45,17 +45,17 @@ media_name: fn(media: app.Media?) -> String {
 // The file's bytes read through its stream, a few at a time, each part
 // appended to one buffer.
 streamed: fn(file: app.PickedFile) -[FS.Read, Time.Wait]> [U8] IOError! {
-    ^stream: file.stream() ?? return Err(err)
+    ^stream: file.stream() !! return Err(err)
     ^out: [U8]{}
     loop {
-        count: stream.read_into(out, 7) ?? return Err(err)
-        if count == 0 -> break
+        count: stream.read_into(^out, 7) !! return Err(err)
+        if count == 0 { break }
     }
     Ok(out)
 }
 
 // Ann imports the file into Spring fair, then her projects count its tasks.
-imported: fn(crew: app.Remote<logic.Crew>, file: app.PickedFile) -[DB.Read, FS.Read, Net, Time]> String Never! {
+imported: fn(crew: app.Remote<logic.Crew>, file: app.PickedFile) -[DB.Read, FS.Read, Net, Time, Rand, Env.Read, State]> String {
     app.as_caller(
         auth.AccountID.from_string("ann"),
         fn() {
@@ -66,7 +66,7 @@ imported: fn(crew: app.Remote<logic.Crew>, file: app.PickedFile) -[DB.Read, FS.R
             if crew.my_projects() == {
                 .Ok(cards) -> {
                     ^lines: [String]{added}
-                    loop card in cards -> lines.push("{card.name}: {card.open_tasks} open")
+                    loop card in cards { lines.push("{card.name}: {card.open_tasks} open") }
                     lines.join("\n")
                 }
                 .Err(_) -> "{added}\nno projects"

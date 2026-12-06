@@ -6,7 +6,7 @@
 // is. The edits apply to the documents as they are before the rename.
 use {
     core.encoding.[Dyn]
-    jet_foundation.[ImportDecl, Span, foundation_byte_text, foundation_json_quote]
+    jet_foundation.[NameTable, ast_name_text, ImportDecl, Span, foundation_byte_text, foundation_json_quote]
     jet_parser.[parse_source]
     jet_driver.[JetDriverSourceDocument, jet_driver_file_import_path]
     jet_pkg_model.[pkg_mask_inline_package_source]
@@ -24,27 +24,28 @@ LSPFileRename: struct {
 lsp_will_rename_files_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
     ^renames: [LSPFileRename]{}
     loop row in lsp_member_rows(params ?? Dyn.Null, "files") {
-        from: lsp_text_member(row, "oldUri") ?? next
-        to: lsp_text_member(row, "newUri") ?? next
+        from: lsp_text_member(row, "oldUri") ?? skip
+        to: lsp_text_member(row, "newUri") ?? skip
         renames.push(LSPFileRename{from: lsp_folder_path(from), to: lsp_folder_path(to)})
     }
     ^files: [String]{}
     loop source in lsp_rename_sources(server) {
         own: lsp_rename_row(renames, source.path)
-        if own == None && !lsp_may_name_renamed(source.source, renames) -> next
+        if own == None && !lsp_may_name_renamed(source.source, renames) { skip }
         ^edits: [String]{}
-        loop import in lsp_source_imports(source.source) {
+        parsed_imports: lsp_source_imports(source.source)
+        loop import in parsed_imports.imports {
             if import.kind == .File(written, span) {
-                new_text: lsp_file_import_text(source, import, written, span, renames, own) ?? next
+                new_text: lsp_file_import_text(parsed_imports.names, source, import, ast_name_text(parsed_imports.names, written), span, renames, own) ?? skip
                 edits.push("{{\"range\":{lsp_range_json(lsp_byte_span_to_range(source.source, span))},\"newText\":{foundation_json_quote(new_text)}}}")
             }
         }
-        if edits.len() == 0 -> next
+        if edits.len() == 0 { skip }
         uri: foundation_json_quote(lsp_path_to_uri(source.path))
-        files.push(if server.document_changes -> "{{\"textDocument\":{{\"uri\":{uri},\"version\":{lsp_open_version(server, source.path)}}},\"edits\":[{edits.join(",")}]}}" else -> "{uri}:[{edits.join(",")}]")
+        files.push(if server.document_changes { "{{\"textDocument\":{{\"uri\":{uri},\"version\":{lsp_open_version(server, source.path)}}},\"edits\":[{edits.join(",")}]}}" } else { "{uri}:[{edits.join(",")}]" })
     }
-    if files.len() == 0 -> return lsp_response(id, "null")
-    edit: if server.document_changes -> "\"documentChanges\":[{files.join(",")}]" else -> "\"changes\":{{{files.join(",")}}}"
+    if files.len() == 0 { return lsp_response(id, "null") }
+    edit: if server.document_changes { "\"documentChanges\":[{files.join(",")}]" } else { "\"changes\":{{{files.join(",")}}}" }
     lsp_response(id, "{{{edit}}}")
 }
 
@@ -55,13 +56,13 @@ lsp_rename_sources: fn(server: LSPServer) -> [JetDriverSourceDocument] {
     loop root in server.workspace_roots {
         saved: server.checker.sources(root)
         loop file in saved.move() {
-            if lsp_path_open(server, file.path) -> next
+            if lsp_path_open(server, file.path) { skip }
             seen: loop source in sources {
                 if source.path == file.path {
                     break true
                 }
             } ?? false
-            if !seen -> sources.push(file)
+            if !seen { sources.push(file) }
         }
     }
     sources
@@ -69,103 +70,104 @@ lsp_rename_sources: fn(server: LSPServer) -> [JetDriverSourceDocument] {
 
 // The row of the rename that moves `path`: the one renaming it or a folder
 // above it.
-lsp_rename_row: fn(renames: [LSPFileRename], path: String) -> Int? Never! {
+lsp_rename_row: fn(renames: [LSPFileRename], path: String) -> Int? {
     loop (row, rename) in renames {
-        if path == rename.from || lsp_path_below(path, rename.from) -> return Val(row)
+        if path == rename.from || lsp_path_below(path, rename.from) { return Val(row) }
     }
     None
 }
 
 // Where `path`, below the folder `rename` moves, is after it.
-lsp_moved_path: fn(rename: LSPFileRename, path: String) -> String Never! {
+lsp_moved_path: fn(rename: LSPFileRename, path: String) -> String {
     "{rename.to}{path.removeprefix(rename.from)}"
 }
 
 // A file that names a renamed file or folder in an import writes its last
 // segment, so a file that writes none of them is skipped unparsed.
-lsp_may_name_renamed: fn(text: String, renames: [LSPFileRename]) -> Bool Never! {
+lsp_may_name_renamed: fn(text: String, renames: [LSPFileRename]) -> Bool {
     loop rename in renames {
-        if text.contains(lsp_file_stem(rename.from)) -> return true
+        if text.contains(lsp_file_stem(rename.from)) { return true }
     }
     false
 }
 
 // The imports `text` declares; an inline package block is masked first, as
 // the loader does, keeping every byte offset.
-lsp_source_imports: fn(text: String) -> [ImportDecl] Never! {
+lsp_source_imports: fn(text: String) -> {names: NameTable, imports: [ImportDecl]} {
     if pkg_mask_inline_package_source(text) == .Ok(masked) {
         if masked.block != None {
             parsed: parse_source(masked.source.bytes())
-            return parsed.program.imports.move()
+            return {names: parsed.names, imports: parsed.program.imports.move()}
         }
     }
     parsed: parse_source(text.bytes())
-    parsed.program.imports.move()
+    {names: parsed.names, imports: parsed.program.imports.move()}
 }
 
 // The text that replaces the path literal at `span` of a file import, or
 // None when the import keeps naming its file. Only a plain string literal is
 // rewritten. `own` is the row of the rename that moves the importing file.
-lsp_file_import_text: fn(source: JetDriverSourceDocument, import: ImportDecl, written: String, span: Span, renames: [LSPFileRename], own: Int?) -> String? Never! {
+lsp_file_import_text: fn(ast_names: NameTable, source: JetDriverSourceDocument, import: ImportDecl, written: String, span: Span, renames: [LSPFileRename], own: Int?) -> String? {
     bytes: source.source.bytes()
     if span.end > bytes.len() || foundation_byte_text(bytes, span.start, span.end) != "\"{written}\"" {
         return None
     }
     target: lsp_file_import_target(source.path, written) ?? return None
     moved: lsp_rename_row(renames, target)
-    if own == None && moved == None -> return None
+    if own == None && moved == None { return None }
     if moved == .Val(row) {
         if target == renames[row].from {
-            return lsp_file_import_from(import, written, span, renames, own, source.path, renames[row].to)
+            return lsp_file_import_from(ast_names, import, written, span, renames, own, source.path, renames[row].to)
         }
-        return lsp_file_import_from(import, written, span, renames, own, source.path, lsp_moved_path(renames[row], target))
+        return lsp_file_import_from(ast_names, import, written, span, renames, own, source.path, lsp_moved_path(renames[row], target))
     }
-    lsp_file_import_from(import, written, span, renames, own, source.path, target)
+    lsp_file_import_from(ast_names, import, written, span, renames, own, source.path, target)
 }
 
 // The import text naming the file `to` from the importing file at `path`,
 // or from where the rename at row `own` moves that file.
-lsp_file_import_from: fn(import: ImportDecl, written: String, span: Span, renames: [LSPFileRename], own: Int?, path: String, to: String) -> String? Never! {
+lsp_file_import_from: fn(ast_names: NameTable, import: ImportDecl, written: String, span: Span, renames: [LSPFileRename], own: Int?, path: String, to: String) -> String? {
     if own == .Val(row) {
         if path == renames[row].from {
-            return lsp_file_import_path(import, written, span, renames[row].to, to)
+            return lsp_file_import_path(ast_names, import, written, span, renames[row].to, to)
         }
-        return lsp_file_import_path(import, written, span, lsp_moved_path(renames[row], path), to)
+        return lsp_file_import_path(ast_names, import, written, span, lsp_moved_path(renames[row], path), to)
     }
-    lsp_file_import_path(import, written, span, path, to)
+    lsp_file_import_path(ast_names, import, written, span, path, to)
 }
 
 // The import text naming the file `to` from a file at `from`. A name the
 // import took from its path keeps its spelling, written as the import's alias
 // when the new path would name it otherwise. A file that moves out of `.jet`
 // is no longer imported, and is left to the user.
-lsp_file_import_path: fn(import: ImportDecl, written: String, span: Span, from: String, to: String) -> String? Never! {
-    if !to.ends_with(".jet") -> return None
+lsp_file_import_path: fn(ast_names: NameTable, import: ImportDecl, written: String, span: Span, from: String, to: String) -> String? {
+    if !to.ends_with(".jet") { return None }
     ^path: lsp_relative_import(from, to, extension: written.ends_with(".jet"))
-    if written.starts_with("./") && !path.starts_with("../") -> path = "./{path}"
+    if written.starts_with("./") && !path.starts_with("../") { path = "./{path}" }
     if path == written || path.contains("\"") || path.contains("\\") || path.contains("{") || path.contains("}") {
         return None
     }
+    alias_text: ast_name_text(ast_names, import.alias)
     implicit: import.alias_span.start == span.start && import.alias_span.end == span.end
-    if implicit && !lsp_import_basename_is(path, import.alias) && lsp_valid_identifier(import.alias) {
-        return Val("{import.alias}: \"{path}\"")
+    if implicit && !lsp_import_basename_is(path, alias_text) && lsp_valid_identifier(alias_text) {
+        return Val("{alias_text}: \"{path}\"")
     }
     Val("\"{path}\"")
 }
 
 // The file a file import names from `importer`, as the loader resolves it:
 // beside the importer, with `.jet` in place of any extension.
-lsp_file_import_target: fn(importer: String, written: String) -> String? Never! {
+lsp_file_import_target: fn(importer: String, written: String) -> String? {
     resolved: jet_driver_file_import_path(importer, written)
-    if !resolved.valid -> return None
-    if importer.starts_with("/") -> return Val("/{resolved.path}")
+    if !resolved.valid { return None }
+    if importer.starts_with("/") { return Val("/{resolved.path}") }
     Val(resolved.path)
 }
 
 // The path that names the file `to` from a file at `from`. It ends without
 // `.jet` unless `extension` asks for it or the file's stem holds a dot, which
 // the loader would read as an extension.
-lsp_relative_import: fn(from: String, to: String, extension: Bool{false}) -> String Never! {
+lsp_relative_import: fn(from: String, to: String, extension: Bool{false}) -> String {
     from_parts: from.split("/").to_list()
     to_parts: to.split("/").to_list()
     ^common: 0
@@ -179,24 +181,24 @@ lsp_relative_import: fn(from: String, to: String, extension: Bool{false}) -> Str
         ups -= 1
     }
     loop (index, part) in to_parts.move() {
-        if index >= common -> parts.push(part)
+        if index >= common { parts.push(part) }
     }
     joined: parts.join("/")
     stem: lsp_file_stem(to)
-    if extension || stem.contains(".") -> return joined
+    if extension || stem.contains(".") { return joined }
     joined.removesuffix(".jet")
 }
 
 // Whether a file import of `path` that writes no alias binds `name`: its
 // path's last segment is `name`.
-lsp_import_basename_is: fn(path: String, name: String) -> Bool Never! {
+lsp_import_basename_is: fn(path: String, name: String) -> Bool {
     path == name || path.ends_with("/{name}")
 }
 
 // An open document's version, or null for a file no editor holds.
-lsp_open_version: fn(server: LSPServer, path: String) -> String Never! {
+lsp_open_version: fn(server: LSPServer, path: String) -> String {
     loop (_, doc) in server.diagnostic_state.docs {
-        if lsp_source_paths_equal(doc.path, path) -> return "{doc.version}"
+        if lsp_source_paths_equal(doc.path, path) { return "{doc.version}" }
     }
     "null"
 }

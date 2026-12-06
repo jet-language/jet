@@ -14,29 +14,29 @@ use {
 env_battery_materialize_package: fn(store_dir: String, slug: String) -[FS, Env, Rand]> String ProviderReason! {
     ^package: BatteryPackage?{None}
     loop candidate in env_battery_packages() {
-        if package == None && candidate.slug == slug -> package = Val(candidate)
+        if package == None && candidate.slug == slug { package = Val(candidate) }
     }
     found: package ?? return Err(ProviderReason{message: "unknown first-party battery package `{slug}`"})
     key: env_battery_source_key(found)
     parent: files.dirname(store_dir)
-    source_root: files.join(files.join(if parent == "" -> store_dir else -> parent, "sources"), BATTERIES_SOURCE_NAME)
-    env_battery_ensure_real_directory(source_root)
+    source_root: files.join(files.join(if parent == "" { store_dir } else { parent }, "sources"), BATTERIES_SOURCE_NAME)
+    env_battery_ensure_real_directory(source_root)!
     destination: files.join(source_root, "{found.slug}-{key}")
     if files.stat(destination) == {
         .Ok(info) -> {
             if info.is_symlink || !info.is_dir {
                 return Err(ProviderReason{message: "embedded battery cache entry is not a real directory: {destination}"})
             }
-            env_battery_verify_package_tree(destination, found)
+            env_battery_verify_package_tree(destination, found)!
             return Ok(destination)
         }
         .Err(error) -> {
             if !store_io_is_not_found(error) {
-                return Err(ProviderReason{message: "could not inspect embedded battery cache {destination}: {error}"})
+                return Err(ProviderReason{message: "could not inspect embedded battery cache {destination}: {error:Debug}"})
             }
         }
     }
-    staging: provider_exclusive_temp_dir(source_root, "battery-source") ?? return Err(ProviderReason{message: "could not create embedded battery staging directory: {err}"})
+    staging: provider_exclusive_temp_dir(source_root, "battery-source") !! return Err(ProviderReason{message: "could not create embedded battery staging directory: {err:Debug}"})
     if env_battery_write_package_tree(staging, found) == {
         .Ok(_) -> {}
         .Err(error) -> {
@@ -51,31 +51,31 @@ env_battery_materialize_package: fn(store_dir: String, slug: String) -[FS, Env, 
             // A concurrent materialization published the same content key
             // first; its tree must still verify.
             if store_io_is_already_exists(error) {
-                env_battery_verify_package_tree(destination, found)
+                env_battery_verify_package_tree(destination, found)!
                 return Ok(destination)
             }
-            Err(ProviderReason{message: "could not publish embedded battery source {destination}: {error}"})
+            Err(ProviderReason{message: "could not publish embedded battery source {destination}: {error:Debug}"})
         }
     }
 }
 
 // The content key of a bundled package: slug, then each file's path, mode,
 // and bytes, length-framed.
-env_battery_source_key: fn(package: BatteryPackage) -> String Never! {
+env_battery_source_key: fn(package: BatteryPackage) -> String {
     ^identity: [U8]{}
-    loop byte in "jet-batteries-source-v1".bytes() -> identity.push(byte)
-    env_battery_append_bytes(identity, package.slug.bytes())
+    loop byte in "jet-batteries-source-v1".bytes() { identity.push(byte) }
+    env_battery_append_bytes(^identity, package.slug.bytes())
     loop file in package.files {
-        env_battery_append_bytes(identity, file.path.bytes())
-        provider_push_be(identity, file.mode, 4)
-        env_battery_append_bytes(identity, file.bytes)
+        env_battery_append_bytes(^identity, file.path.bytes())
+        provider_push_be(^identity, file.mode, 4)
+        env_battery_append_bytes(^identity, file.bytes)
     }
     pkg_sha256_hex(identity)
 }
 
-env_battery_append_bytes: fn(target: ^[U8], bytes: [U8]) Never! {
-    provider_push_be(target, bytes.len(), 8)
-    loop byte in bytes -> target.push(byte)
+env_battery_append_bytes: fn(target: ^[U8], bytes: [U8]) {
+    provider_push_be(^target, bytes.len(), 8)
+    loop byte in bytes { target.push(byte) }
 }
 
 // `path` is a real directory, created when missing.
@@ -89,12 +89,12 @@ env_battery_ensure_real_directory: fn(path: String) -[FS]> ProviderReason! {
         }
         .Err(error) -> {
             if !store_io_is_not_found(error) {
-                return Err(ProviderReason{message: "could not inspect embedded battery cache path {path}: {error}"})
+                return Err(ProviderReason{message: "could not inspect embedded battery cache path {path}: {error:Debug}"})
             }
         }
     }
-    files.create_dir_all(path) ?? return Err(ProviderReason{message: "could not create embedded battery cache directory {path}: {err}"})
-    info: files.stat(path) ?? return Err(ProviderReason{message: "could not inspect embedded battery cache directory {path}: {err}"})
+    files.create_dir_all(path) !! return Err(ProviderReason{message: "could not create embedded battery cache directory {path}: {err:Debug}"})
+    info: files.stat(path) !! return Err(ProviderReason{message: "could not inspect embedded battery cache directory {path}: {err:Debug}"})
     if info.is_symlink || !info.is_dir {
         return Err(ProviderReason{message: "embedded battery cache path is not a real directory: {path}"})
     }
@@ -102,16 +102,16 @@ env_battery_ensure_real_directory: fn(path: String) -[FS]> ProviderReason! {
 
 env_battery_write_package_tree: fn(root: String, package: BatteryPackage) -[FS, Env]> ProviderReason! {
     loop file in package.files {
-        relative: env_battery_safe_relative_path(file.path)
+        relative: env_battery_safe_relative_path(file.path)!
         destination: files.join(root, relative)
         parent: files.dirname(destination)
         if parent == "" {
             return Err(ProviderReason{message: "embedded battery file has no parent directory: {file.path}"})
         }
-        env_battery_ensure_real_directory(parent)
-        files.write_bytes(destination, file.bytes) ?? return Err(ProviderReason{message: "could not write embedded battery file {destination}: {err}"})
+        env_battery_ensure_real_directory(parent)!
+        files.write_bytes(destination, file.bytes) !! return Err(ProviderReason{message: "could not write embedded battery file {destination}: {err:Debug}"})
         if !sys.is_windows() {
-            files.set_mode(destination, file.mode) ?? return Err(ProviderReason{message: "could not set embedded battery file mode: {err}"})
+            files.set_mode(destination, file.mode) !! return Err(ProviderReason{message: "could not set embedded battery file mode: {err:Debug}"})
         }
     }
 }
@@ -120,23 +120,23 @@ env_battery_write_package_tree: fn(root: String, package: BatteryPackage) -[FS, 
 // and nothing else.
 env_battery_verify_package_tree: fn(root: String, package: BatteryPackage) -[FS, Env]> ProviderReason! {
     ^seen: [String]{}
-    env_battery_verify_directory(root, "", package, seen)
+    env_battery_verify_directory(root, "", package, ^seen)!
     if seen.len() != package.files.len() {
         return Err(ProviderReason{message: "embedded battery cache is missing files for `{package.slug}`"})
     }
 }
 
 env_battery_verify_directory: fn(directory: String, relative: String, package: BatteryPackage, seen: ^[String]) -[FS, Env]> ProviderReason! {
-    entries: files.list_dir(directory) ?? return Err(ProviderReason{message: "could not read embedded battery cache {directory}: {err}"})
+    entries: files.list_dir(directory) !! return Err(ProviderReason{message: "could not read embedded battery cache {directory}: {err:Debug}"})
     loop entry in entries {
-        info: files.stat(entry.path) ?? return Err(ProviderReason{message: "could not inspect embedded battery cache entry {entry.path}: {err}"})
+        info: files.stat(entry.path) !! return Err(ProviderReason{message: "could not inspect embedded battery cache entry {entry.path}: {err:Debug}"})
         if info.is_symlink {
             return Err(ProviderReason{message: "embedded battery cache contains a symlink: {entry.path}"})
         }
-        next_relative: if relative == "" -> entry.name else -> "{relative}/{entry.name}"
+        next_relative: if relative == "" { entry.name } else { "{relative}/{entry.name}" }
         if info.is_dir {
-            env_battery_verify_directory(entry.path, next_relative, package, seen)
-            next
+            env_battery_verify_directory(entry.path, next_relative, package, ^seen)!
+            skip
         }
         if !info.is_file {
             return Err(ProviderReason{message: "embedded battery cache contains a non-file: {entry.path}"})
@@ -144,18 +144,18 @@ env_battery_verify_directory: fn(directory: String, relative: String, package: B
         relative_name: next_relative.replace("\\", "/")
         ^expected: BatteryFile?{None}
         loop file in package.files {
-            if expected == None && file.path == relative_name -> expected = Val(file)
+            if expected == None && file.path == relative_name { expected = Val(file.copy()) }
         }
         file: expected ?? return Err(ProviderReason{message: "embedded battery cache contains an unexpected file: {entry.path}"})
-        bytes: files.read_bytes(entry.path) ?? return Err(ProviderReason{message: "could not read embedded battery cache file {entry.path}: {err}"})
+        bytes: files.read_bytes(entry.path) !! return Err(ProviderReason{message: "could not read embedded battery cache file {entry.path}: {err:Debug}"})
         if bytes != file.bytes {
             return Err(ProviderReason{message: "embedded battery cache bytes do not match bundled `{file.path}`"})
         }
-        mode: if sys.is_windows() -> BATTERIES_FILE_MODE else -> (info.mode) & 0o7777
+        mode: if sys.is_windows() { BATTERIES_FILE_MODE } else { (info.mode) & 0o7777 }
         if mode != file.mode {
             return Err(ProviderReason{message: "embedded battery cache mode does not match bundled `{file.path}`"})
         }
-        if !seen.contains(relative_name) -> seen.push(relative_name)
+        if !seen.contains(relative_name) { seen.push(relative_name) }
     }
 }
 

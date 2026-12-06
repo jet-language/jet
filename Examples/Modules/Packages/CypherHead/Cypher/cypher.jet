@@ -1,24 +1,7 @@
-// A graph-query head a package declares with the same CheckedText shape as
-// Core's SQL: each hole stays a value (`Param`), `build` numbers it `$1`,
-// `$2`, … in the query text, and `check` rejects unbalanced brackets before
-// the program runs.
-
-// A refused query reports under the checked text rejection's code, with the
-// package's reason as its Why.
-#Error
-CypherError: struct {
-    reason: String,
-
-    impl Diagnostic {
-        code: "E2712",
-
-        what: fn(self) -> String { "this checked text type rejected its body" }
-
-        why: fn(self) -> String { "{self.reason}" }
-
-        fix: fn(self) -> String { "fix the body so it satisfies the type's declared text grammar" }
-    }
-}
+// A graph-query head a package declares with the same `DSL` trait as Core's
+// SQL: each hole stays a value (`Param`), `build` numbers it `$1`, `$2`, …
+// in the query text, and `parse` rejects unbalanced brackets before the
+// program runs, at the bracket, with the package's reason as its Why.
 
 Param: enum {
     Number(Int),
@@ -29,28 +12,33 @@ Cypher: struct {
     text: String,
     params: [Param],
 
-    impl CheckedText {
-        Error: CypherError,
+    impl DSL {
         Hole: Param,
 
-        check: fn(parts: [String]) -[]> Checked<[String], TextSlot> CypherError! {
-            ^depth: 0
-            loop part in parts {
-                loop byte in part.bytes() {
-                    if byte == (U8{40}) || byte == (U8{91}) -> depth += 1
-                    if byte == (U8{41}) || byte == (U8{93}) {
-                        if depth == 0 {
-                            return Err(CypherError{reason: "a Cypher query closes a bracket it never opened"})
-                        }
-                        depth -= 1
+        parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> {
+            split: DSLSpan.split_holes(raw, false, false, false, false)
+            ^errors: [DSLError]{}
+            ^opens: [Int]{}
+            ^in_hole: 0
+            loop (offset, byte) in raw.bytes() {
+                if byte == (U8{123}) { in_hole += 1 }
+                if byte == (U8{125}) { in_hole -= 1 }
+                if in_hole > 0 { skip }
+                if byte == (U8{40}) || byte == (U8{91}) { opens.push(offset) }
+                if byte == (U8{41}) || byte == (U8{93}) {
+                    if opens.pop() == None {
+                        errors.push(DSLError{span: DSLSpan{start: offset, end: offset + 1}, message: "this Cypher type rejected its body", why: "a Cypher query closes a bracket it never opened", fix: "remove the bracket or open it first"})
                     }
                 }
             }
-            if depth != 0 -> return Err(CypherError{reason: "a Cypher query leaves a bracket open"})
-            Ok(Checked{shape: parts.copy(), slots: loop _ in 1..<parts.len() -> TextSlot.Text})
+            loop open in opens {
+                errors.push(DSLError{span: DSLSpan{start: open, end: open + 1}, message: "this Cypher type rejected its body", why: "a Cypher query leaves a bracket open", fix: "close the bracket"})
+            }
+            holes: [loop hspan in split.hole_spans { DSLHoleSpec{span: hspan, slot: DSLSlot.Text} }]
+            DSLParseResult{shape: Val(split.parts), holes: holes, tokens: [DSLToken]{}, errors: errors}
         }
 
-        encode_hole: fn<T: Printable>(value: T, _slot: TextSlot) -[]> Param {
+        encode_hole: fn<T: Display>(value: T, _slot: DSLSlot) -[]> Param {
             if T == {
                 Int -> Param.Number(value)
                 else -> Param.Word("{value}")
@@ -59,7 +47,7 @@ Cypher: struct {
 
         build: fn(shape: [String], holes: [Param]) -[]> Cypher {
             ^text: shape[0].copy()
-            loop index in 0..<holes.len() -> text = "{text}${index + 1}{shape[index + 1]}"
+            loop index in 0..<holes.len() { text = "{text}${index + 1}{shape[index + 1]}" }
             Cypher{text: text, params: holes.copy()}
         }
     }

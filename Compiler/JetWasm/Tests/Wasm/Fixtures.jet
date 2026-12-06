@@ -3,16 +3,32 @@ use {
     sys: core.sys
 }
 
-// A repository fixture, read through the toolchain root every test run sets.
-fixture: fn(path: String) -[FS.Read, Env]> [U8] {
-    root: sys.get("JET_TOOLCHAIN_ROOT") ?? panic("JET_TOOLCHAIN_ROOT is not set")
-    files.read_bytes("{root}/{path}") ?? panic("fixture {path}: {err}")
+// The checkout the fixtures live in: JET_TOOLCHAIN_ROOT when the run names
+// one, else the nearest directory at or above the working directory that
+// holds `Core/` and `Compiler/Prelude/`.
+fixture_root: fn() -[FS, FS.Read, Env]> String {
+    if sys.get("JET_TOOLCHAIN_ROOT") == .Val(root) && root != "" { return root }
+    ^dir: files.cwd() !! panic("cwd: {err:Debug}")
+    loop {
+        if files.exists(files.join(dir, "Compiler/Prelude")) && files.exists(files.join(dir, "Core")) {
+            return dir
+        }
+        parent: files.dirname(dir)
+        if parent == dir { panic("the tests run outside a Jet checkout") }
+        dir = parent
+    }
 }
 
-mathkit: fn() -[FS.Read, Env]> [U8] {
+// A repository fixture, read from the checkout the tests run in.
+fixture: fn(path: String) -[FS, FS.Read, Env]> [U8] {
+    root: fixture_root()
+    files.read_bytes("{root}/{path}") !! panic("fixture {path}: {err:Debug}")
+}
+
+mathkit: fn() -[FS, FS.Read, Env]> [U8] {
     fixture("Examples/Modules/Packages/SandboxMathKit/mathkit.wasm")
 }
 
-extension: fn(name: String) -[FS.Read, Env]> [U8] {
+extension: fn(name: String) -[FS, FS.Read, Env]> [U8] {
     fixture("Tests/Fixtures/CompilerExtension/{name}.wasm")
 }

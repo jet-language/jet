@@ -1,0 +1,254 @@
+// Written collection and struct heads: static calls on a list type, list
+// literals, and the repeated-head and struct-head lints.
+use jet_foundation.[
+    ASTTables,
+    AST_NODE_GENERATED,
+    AccessConvention,
+    Binding,
+    Call,
+    CallArg,
+    Diagnostic,
+    ExprNode,
+    Interner,
+    InternerDelta,
+    Marker,
+    NameTable,
+    Span,
+    StmtNode,
+    SymbolKind,
+    TextEdit,
+    Type,
+    TypeID,
+    ast_add_expr_ident,
+    ast_add_expr_typed_lit,
+    ast_add_stmt_val,
+    ast_over_expr_kind,
+    ast_over_expr_span,
+    ast_over_expr_struct_lit,
+    ast_over_expr_typed_lit,
+    ast_over_name_text,
+    diagnostic_with_edit,
+    foundation_named_type,
+    interner,
+    name_empty,
+    type_is_none,
+    type_name,
+    type_none,
+    type_syntax,
+    type_view,
+    types_intern_syntax,
+    types_syntax,
+    types_view,
+]
+
+// A static call on a written list type. `[T#N].filled(value)` is N copies of
+// one value: it is the hand-written form `v: T = value` then `[T#N]{v, …, v}`
+// in a frame of its own, so the value is checked against `T` and evaluated
+// once, every slot but the last shares it and the last takes it. A copy that
+// `T` refuses is refused there (E0211). Any other static is E0311.
+sema_expr_check_list_type_static: fn(type_delta: ^[InternerDelta], tables: ASTTables, written: TypeID, method: String, method_span: Span, args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    if types_view(program.registration_graph.interner, type_delta, written) == .FixedList(element, _) && method == "filled" {
+        if args.len() != 1 {
+            check.diagnostics.push(sema_error("E0104", method_span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, written))}.filled` expects 1 argument, got {args.len()}", "`filled` takes the one value every slot holds; the length is the type's `#N`", "Call `.filled(value)` with one value."))
+            return None
+        }
+        length: sema_loop_fixed_length(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, written, environment, program)) ?? {
+            check.diagnostics.push(sema_error("E0311", method_span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, written))}.filled` needs a known length", "`filled` writes one copy of the value per slot, so the length must be a number when the program is built", "write the length as a number, as in `[{type_name(types_syntax(program.registration_graph.interner, type_delta, element))}#3].filled(value)`"))
+            return None
+        }
+        span: Span{start: method_span.start, end: args[0].span.end}
+        name: "__jet_filled_{method_span.start}"
+        // copy: the literal holds its own `args[0].expr`; the caller keeps `args`.
+        interned_name_51_0: sema_intern_name(program, ^check.context, name)
+        binding: ast_add_stmt_val(^check.tables_own, Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: interned_name_51_0, name_span: method_span, sigil_span: None, pattern: None, ty: Val(types_syntax(program.registration_graph.interner, type_delta, element)), ty_span: Val(method_span), init: args[0].expr.copy(), is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
+        // copy: each slot's `ast_add_expr_ident` stores its own `name`; the binding above holds `name` too.
+        slots: [loop _ in 0..<length { ast_add_expr_ident(^check.tables_own, interned_name_51_0, method_span, AST_NODE_GENERATED) }]
+        // copy: the result owns its `written`; the caller keeps `written`.
+        filled: ast_add_expr_typed_lit(^check.tables_own, if type_is_none(written) { None } else { Val(types_syntax(program.registration_graph.interner, type_delta, written)) }, TypedLitBody.Elements{elements: slots}, span, AST_NODE_GENERATED)
+        return_type: check.scopes.return_type
+        mark: sema_scope_mark(^check.scopes)
+        sema_scope_enter(^check.scopes, ^check.state, "filled@{method_span.start}")
+        checked_binding: sema_check_statements(^type_delta, tables, [StmtNode]{binding}, return_type, program, environment, ^check, check.scopes.loop_depth)
+        if !checked_binding.complete {
+            sema_scope_leave(^check.scopes, ^check.state)
+            return None
+        }
+        value: sema_check_expression(^type_delta, tables, filled, expected, program, environment, ^check) ?? {
+            sema_scope_leave(^check.scopes, ^check.state)
+            return None
+        }
+        sema_linear_leave_scope(^check)
+        sema_scope_rollback(^check.scopes, mark)
+        ^body: checked_binding.value
+        body.push(TStmt.ExprStmt{value: value.copy(), span: span})
+        return Val(sema_tree_node(program.registration_graph.interner, type_delta, value.ty, TExprKind.InlineBlock{body: body}, span))
+    }
+    check.diagnostics.push(sema_expr_list_type_static_error(program.registration_graph.interner, type_delta, written, method, method_span))
+    None
+}
+
+// E0311 for a static named through a list type, which has none but the
+// fixed array's `filled`. The fix names the list literal and `[T#N].filled`.
+sema_expr_list_type_static_error: fn(type_table: Interner, type_delta: [InternerDelta], written: TypeID, method: String, method_span: Span) -> Diagnostic {
+    shown: type_name(types_syntax(type_table, type_delta, written))
+    fixed: types_view(type_table, type_delta, written) == .FixedList(_, _)
+    why: if fixed { "`{shown}` before `.` is a fixed-array type, whose one static is `filled`" } else { "`{shown}` before `.` is a list type, and a list type has no static methods; list statics belong to `List`" }
+    fix: if {
+        fixed -> "write `{shown}.filled(value)` for a copy of one value in every slot, or the literal `{shown}{{…}}` for a fixed array of values"
+        method == "filled" -> {
+            element: if types_view(type_table, type_delta, written) == {
+                .List(inner) | .FixedList(inner, _) -> type_name(types_syntax(type_table, type_delta, inner))
+                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_name(types_syntax(type_table, type_delta, written))
+            }
+            "write the list literal `[{element}]{{…}}` for a list of values, or `[{element}#N].filled(value)` for a fixed array of N copies of one value"
+        }
+        else -> "write `List.try_with_capacity(n) ?? …` where `{shown}` is the expected type, for an empty list with room for n items, or `{shown}{{…}}` for a list of values"
+    }
+    sema_error("E0311", method_span, "`{shown}` has no `{method}`", why, fix)
+}
+
+// Whether `name`, written alone inside `[…]` before `.`, spells a type: a
+// type binding in scope or a primitive. A value binding of that name keeps
+// the ordinary one-element list literal.
+sema_expr_names_list_element_type: fn(name: String, scopes: SemaScopeTable) -> Bool {
+    if sema_scope_resolve_index(scopes, name) == .Val(index) {
+        return scopes.bindings[index].symbol.kind == SymbolKind.Type
+    }
+    foundation_named_type(name) != (Type.Named{name: name.copy()})
+}
+
+// Whether the plain call `receiver.method(args)` resolves to a method that
+// writes its receiver. The call is checked as a probe: scopes, context and
+// ownership state roll back and its diagnostics are dropped.
+sema_expr_shared_place_call_writes: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, owner_type_args: [TypeID], type_args: [TypeID], args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    scope_mark: sema_scope_mark(^check.scopes)
+    context_mark: sema_check_context_mark(^check.context)
+    fork: sema_ownership_fork(^check.state)
+    ^probe_diagnostics: [Diagnostic]{}
+    unmarked: sema_receiver_mark_begin(tables, check.tables_own, ^check.state, receiver)
+    sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
+    ^_: sema_expr_check_method_call(^type_delta, tables, unmarked, method, method_span, owner_type_args, type_args, args, type_none(), program, environment, ^check)
+    sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
+    writes: if check.state.receiver_frames.pop() == .Val(frame) { frame.convention == (Val(AccessConvention.Write)) } else { false }
+    sema_ownership_fork_rollback(^check.state, fork)
+    sema_ownership_fork_close(^check.state, fork)
+    sema_check_context_rollback(^check.context, ^^context_mark)
+    sema_scope_rollback(^check.scopes, scope_mark)
+    writes
+}
+
+sema_expr_check_list_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables, elements: [ExprNode], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    expanded: sema_expression_list_member_spreads(tables, elements, ^check)
+    checked: sema_expression_list(^type_delta, tables, expanded, span, expected, program, environment, ^check)
+    if checked != None && sema_expr_repeated_list_head(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, elements) == .Val(head) && !head.starts_with("__jet_grammar_") {
+        lint: sema_lint("L0523", span, "this list repeats `{head}` on every element", "a typed list head states the shared element type once and leaves each record body focused on its fields", "write `[{head}]{{{{…}}, {{…}}}}` and remove the repeated element heads")
+        // A fixed-length list keeps its literal: `[T]{…}` builds a growable one.
+        ^fixed: false
+        if !type_is_none(expected) {
+            ty: TypeID{id: expected.id}
+            if types_view(program.registration_graph.interner, type_delta, ty) == .FixedList(_, _) { fixed = true }
+        }
+        ^edit: TextEdit?{None}
+        if !fixed { edit = sema_expr_repeated_list_head_edit(tables, elements, span, head, program, environment, check) }
+        if edit == .Val(rewrite) { check.diagnostics.push(diagnostic_with_edit(lint, rewrite)) } else {
+            check.diagnostics.push(lint)
+        }
+    }
+    checked
+}
+
+// The L0523 rewrite of the list literal at `span`: `[Head]{` in place of `[`,
+// each element's head deleted, `}` in place of `]`; everything else, comments
+// and layout included, stays as written. A head written with anything but
+// blanks before its `{` (a comment, say) gets no edit.
+sema_expr_repeated_list_head_edit: fn(tables: ASTTables, elements: [ExprNode], span: Span, head: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return None
+    raw: graph.modules[caller].source_bytes
+    if span.start < 0 || span.end > raw.len() || span.end - span.start < 2 { return None }
+    if raw[span.start] != 91 || raw[span.end - 1] != 93 { return None }
+    width: head.bytes().len()
+    ^out: "[{head}]{{"
+    ^at: span.start + 1
+    loop element in elements {
+        from: ast_over_expr_span(tables, check.tables_own, element).start
+        ^brace: if from > at { from } else { at }
+        loop brace < span.end && raw[brace] != 123 { brace += 1 }
+        if brace >= span.end { return None }
+        // The head ends at the last non-blank byte before the body's `{`.
+        ^head_end: brace
+        loop head_end > at && (raw[head_end - 1] == 32 || raw[head_end - 1] == 9 || raw[head_end - 1] == 10 || raw[head_end - 1] == 13) {
+            head_end -= 1
+        }
+        head_start: head_end - width
+        if head_start < at { return None }
+        written: String.from_bytes(raw[head_start..<head_end]) !! return None
+        if written != head { return None }
+        if head_start > at {
+            before: Int{raw[head_start - 1]}
+            if (before >= 48 && before <= 57) || (before >= 65 && before <= 90) || (before >= 97 && before <= 122) || before == 95 || before == 46 {
+                return None
+            }
+        }
+        kept: String.from_bytes(raw[at..<head_start]) !! return None
+        out = "{out}{kept}"
+        at = brace
+    }
+    rest: String.from_bytes(raw[at..<(span.end - 1)]) !! return None
+    Val(TextEdit{span: span, new_text: "{out}{rest}}}"})
+}
+
+// L0523 (repeated_struct_list_edit): two or more elements that each spell the
+// same struct head (`[Point{…}, Point{…}]`, parsed as typed literals with field
+// bodies, or `alias.Type{…}`). The head named in the message is the written
+// one.
+sema_expr_repeated_list_head: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, elements: [ExprNode]) -> String? {
+    if elements.len() < 2 { return None }
+    ^head: ""
+    loop element in elements {
+        written: sema_expr_struct_literal_head(type_table, ^type_delta, ast_names, tables, own, element) ?? return None
+        if head == "" { head = written } else if head != written { return None }
+    }
+    Val(head)
+}
+
+// The written head of a struct literal element with a field body.
+sema_expr_struct_literal_head: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, element: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, element) == {
+        .StructLit -> {
+            struct_lit_view: ast_over_expr_struct_lit(tables, own, element)
+            type_name: struct_lit_view.type_name
+            type_args: struct_lit_view.type_args
+            import_ns: struct_lit_view.import_ns
+            as_trait: struct_lit_view.as_trait
+            inferred: struct_lit_view.inferred
+            if inferred || as_trait != name_empty() { return None }
+            ^local_delta: type_delta.copy()
+            type_arg_ids: [loop arg in type_args { types_intern_syntax(type_table, ^local_delta, arg) }]
+            Val(sema_expr_struct_head_text(type_table, local_delta, ast_over_name_text(ast_names, own, type_name), type_arg_ids, (if import_ns != name_empty() { Val(ast_over_name_text(ast_names, own, import_ns)) } else { None })))
+        }
+        .TypedLit -> {
+            typed_lit_view: ast_over_expr_typed_lit(tables, own, element)
+            head: typed_lit_view.head
+            body: typed_lit_view.body
+            if body == {
+                .Fields(_) -> {}
+                .Elements(_) | .Entries(_) | .Value(_) | .ByteText(_) | .Empty -> return None
+            }
+            if head == .Val(ty) {
+                if ty == {
+                    .Named(_) | .Never | .Apply(_, _) -> return Val(type_name(ty))
+                    .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
+                }
+            }
+            None
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
+    }
+}
+
+sema_expr_struct_head_text: fn(type_table: Interner, type_delta: [InternerDelta], head_name: String, type_args: [TypeID], import_ns: String?) -> String {
+    text: if import_ns == .Val(namespace) { "{namespace}.{head_name}" } else { head_name.copy() }
+    if type_args.len() == 0 { return text }
+    "{text}<{([loop arg in type_args { type_name(types_syntax(type_table, type_delta, arg)) }]).join(", ")}>"
+}

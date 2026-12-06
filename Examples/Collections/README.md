@@ -10,9 +10,11 @@ Run a lesson from the repository root, for example `jet run Examples/Collections
 - [DynamicArrayView](DynamicArrayView.jet) — A bare range place is a checked read window, `^place` is an exclusive write window, and `place.copy()` makes independent owned storage.
 - [FixedArrays](FixedArrays.jet)
 - [FnDispatchMap](FnDispatchMap.jet)
+- [GroupBy](GroupBy.jet) — `xs.group_by(key)` puts every item in the group of its key: a Map from key to the items with that key, in their source order.
 - [IndexedMutation](IndexedMutation.jet)
 - [IndexHook](IndexHook.jet)
 - [IndexOfByValue](IndexOfByValue.jet) — `index_of(item)` on a list or a view returns the position of the first item equal to `item`, or None.
+- [IterDemand](IterDemand.jet) — Every lazy consumer pulls only up to its semantic stop.
 - [KeyedPriorityQueue](KeyedPriorityQueue.jet) — `PriorityQueue.by(key)` pops the item with the smallest key first and `by_desc(key)` the one with the largest; items with equal keys pop in the order they went in.
 - [KeyedRank](KeyedRank.jet) — `Rank.by(key)` keeps the item with the smallest key first and `by_desc(key)` the one with the largest; items with equal keys stay in the order they went in, and set operations keep the receiver's order.
 - [ListBounds](ListBounds.jet)
@@ -30,6 +32,9 @@ Run a lesson from the repository root, for example `jet run Examples/Collections
 - [MemberSpread](MemberSpread.jet) — Member spread expands a shared prefix into field reads.
 - [NamedTupleOrder](NamedTupleOrder.jet) — Named tuples order member by member in written order.
 - [OperationContract](OperationContract.jet) — Each collection operation follows its checked row in the operation contract (Docs/Spec/Reference/core-library.md).
+- [OptionalGet](OptionalGet.jet) — `c.get(key)` is the one optional lookup on lists, maps, views and `Slots`; `c.get(key)?.field = value` writes only where the lookup finds the element.
+- [PoolCopies](PoolCopies.jet) — A copy of a `Slots<T>` store is a store of its own: IDs made before the copy work in both, IDs made after it only where they were made.
+- [PoolHandles](PoolHandles.jet) — A `Slots<T>` store's `ID<T>`s go stale on removal and never reach another store's values; `has` asks first.
 - [PopTable](PopTable.jet) — Pop removes and returns from each collection.
 - [Queue](Queue.jet) — Queue<T> — ring-buffer double-ended queue.
 - [ReceiverMethodSurface](ReceiverMethodSurface.jet) — Map, Set, List, View and Iter receiver methods from the canonical collection table.

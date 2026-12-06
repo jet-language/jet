@@ -1,0 +1,614 @@
+// Binary operators of typed domains: precise numbers, endian integers, math
+// and geometry types, durations and times, and distinct types.
+use {
+    math: core.math
+    jet_foundation.[
+        NAME_GET,
+        NAME_NEW,
+        BodyHandleOp,
+        AST_NODE_GENERATED,
+        AccessConvention,
+        MARKER_NUMERIC,
+        MODULE_CORE_PREFIX,
+        BinOp,
+        CallArg,
+        Diagnostic,
+        Span,
+        TIntegerBounds,
+        TUnaryOp,
+        Type,
+        AST_EMPTY_CALL_ARG_FLAGS,
+        core_identity_module,
+        core_precise_implements,
+        core_precise_yields,
+        core_source_owns_type,
+        type_identity_equal,
+        type_name,
+        type_written_head,
+        ExprNode,
+        ASTTables,
+        ast_add_expr_binary,
+        ast_add_expr_ident,
+        ast_add_expr_method_call,
+        ast_add_expr_typed_lit,
+        TYPE_ID_BOOL,
+        TYPE_ID_FLOAT,
+        TYPE_ID_INT,
+        TypeID,
+        Interner,
+        InternerDelta,
+        interner,
+        type_is_none,
+        type_none,
+        type_view,
+        TypeView,
+        types_make,
+        TYPE_ID_FLOAT32,
+        types_intern_syntax,
+        types_syntax,
+        types_view,
+        type_or,
+    ]
+}
+
+sema_expr_precise_error: fn(type_table: Interner, type_delta: [InternerDelta], op: BinOp, lhs: TypeID, rhs: TypeID, span: Span, diagnostics: ^[Diagnostic]) {
+    diagnostics.push(sema_error("E0133", span, "`{sema_expr_binary_name(op)}` isn't defined between `{type_name(types_syntax(type_table, type_delta, lhs))}` and `{type_name(types_syntax(type_table, type_delta, rhs))}`", "`Decimal` supports `+`, `-`, `*`, `/` (giving a `Fraction`), and `==`/`!=`; `Fraction` and `Complex` support only their declared exact operations", "use a named exact constructor or make both operands the same precise type"))
+}
+
+sema_expr_precise_orders_by_compare: fn(type_table: Interner, type_delta: [InternerDelta], op: BinOp, lhs: TypeID, rhs: TypeID) -> Bool {
+    if op != BinOp.Compare && op != BinOp.Lt && op != BinOp.Le && op != BinOp.Gt && op != BinOp.Ge {
+        return false
+    }
+    name: sema_expr_precise_name(type_table, type_delta, lhs) ?? return false
+    if sema_expr_precise_name(type_table, type_delta, rhs) != (Val(name)) { return false }
+    core_precise_implements(name, "Comparable")
+}
+
+sema_expr_check_precise_binary: fn(type_table: Interner, type_delta: ^[InternerDelta], op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, check: ^SemaBodyCheck) -> TExpr? {
+    left_name: sema_expr_precise_name(type_table, type_delta, lhs.ty)
+    right_name: sema_expr_precise_name(type_table, type_delta, rhs.ty)
+    if left_name == None && right_name == None { return None }
+    ^left: lhs
+    ^right: rhs
+    ^lname: left_name
+    ^rname: right_name
+    if {
+        lname == (Val("Quaternion")) && (rname == (Val("Complex")) || (rname == None && sema_expr_is_numeric(type_table, type_delta, rhs.ty))) -> {
+            right = sema_expr_precise_quaternion(type_table, ^type_delta, rhs, span, line, ^check) ?? return None
+            rname = Val("Quaternion")
+        }
+        rname == (Val("Quaternion")) && (lname == (Val("Complex")) || (lname == None && sema_expr_is_numeric(type_table, type_delta, lhs.ty))) -> {
+            left = sema_expr_precise_quaternion(type_table, ^type_delta, lhs, span, line, ^check) ?? return None
+            lname = Val("Quaternion")
+        }
+        lname == (Val("Complex")) && rname == None && sema_expr_is_numeric(type_table, type_delta, rhs.ty) -> {
+            right = sema_expr_precise_complex(type_table, ^type_delta, rhs, span, line, ^check) ?? return None
+            rname = Val("Complex")
+        }
+        rname == (Val("Complex")) && lname == None && sema_expr_is_numeric(type_table, type_delta, lhs.ty) -> {
+            left = sema_expr_precise_complex(type_table, ^type_delta, lhs, span, line, ^check) ?? return None
+            lname = Val("Complex")
+        }
+        lname != None && rname == None && lname != (Val("Complex")) && lname != (Val("Quaternion")) -> {
+            if sema_expr_integer_literal_value(rhs) != None {
+                right = sema_expr_precise_integer(type_table, ^type_delta, rhs, lname ?? "", span) ?? {
+                    sema_expr_precise_error(type_table, type_delta, op, lhs.ty, rhs.ty, span, ^check.diagnostics)
+                    return None
+                }
+                rname = lname.copy()
+            }
+        }
+        rname != None && lname == None && rname != (Val("Complex")) && rname != (Val("Quaternion")) -> {
+            if sema_expr_integer_literal_value(lhs) != None {
+                left = sema_expr_precise_integer(type_table, ^type_delta, lhs, rname ?? "", span) ?? {
+                    sema_expr_precise_error(type_table, type_delta, op, lhs.ty, rhs.ty, span, ^check.diagnostics)
+                    return None
+                }
+                lname = rname.copy()
+            }
+        }
+    }
+    // An exact Int crosses into Decimal without loss, so it meets a Decimal as
+    // a Decimal of the same value (`qty * price`).
+    if lname == (Val("Decimal")) && rname == None && rhs.ty == TYPE_ID_INT {
+        right = sema_expr_decimal_from_int(type_table, ^type_delta, rhs, span)
+        rname = Val("Decimal")
+    }
+    if rname == (Val("Decimal")) && lname == None && lhs.ty == TYPE_ID_INT {
+        left = sema_expr_decimal_from_int(type_table, ^type_delta, lhs, span)
+        lname = Val("Decimal")
+    }
+    if (lname == (Val("Decimal")) && (rhs.ty == TYPE_ID_FLOAT || rhs.ty == TYPE_ID_FLOAT32)) || (rname == (Val("Decimal")) && (lhs.ty == TYPE_ID_FLOAT || lhs.ty == TYPE_ID_FLOAT32)) {
+        check.diagnostics.push(sema_error("E0131", span, "`Float` and `Decimal` can't be mixed — got `{sema_type_show(type_table, type_delta, lhs.ty)}` and `{sema_type_show(type_table, type_delta, rhs.ty)}`", "precise numeric types never mix with fixed-width integers or floats without an explicit constructor", "use `Decimal{{…}}` for exact money arithmetic; `Float` is for approximate science"))
+        return None
+    }
+    if lname == None || rname == None || lname != rname {
+        sema_expr_precise_error(type_table, type_delta, op, lhs.ty, rhs.ty, span, ^check.diagnostics)
+        return None
+    }
+    precise_name: lname ?? return None
+    ^method: String?{None}
+    ^result_ty: types_make(type_table, ^type_delta, TypeView.Named{name: precise_name.copy()})
+    if op == BinOp.Add { method = Val("add") }
+    if op == BinOp.Sub { method = Val("sub") }
+    if op == BinOp.Mul { method = Val("mul") }
+    if op == BinOp.Div {
+        method = Val("div")
+        // A precise quotient is the type its declared Div yields: Decimal's
+        // is a Fraction (`__decimal_div`), as a repeating quotient has no
+        // Decimal.
+        result_ty = types_make(type_table, ^type_delta, TypeView.Named{name: core_precise_yields(precise_name, "Div")})
+    }
+    if op == BinOp.Eq || op == BinOp.Ne {
+        if !core_precise_implements(precise_name, "Equatable") {
+            sema_expr_precise_error(type_table, type_delta, op, lhs.ty, rhs.ty, span, ^check.diagnostics)
+            return None
+        }
+        method = Val("equal")
+        result_ty = TYPE_ID_BOOL
+    }
+    operation: method ?? {
+        sema_expr_precise_error(type_table, type_delta, op, lhs.ty, rhs.ty, span, ^check.diagnostics)
+        return None
+    }
+    value: sema_tree_node(type_table, type_delta, result_ty, TExprKind.PreciseBuiltin{type_name: precise_name, function: operation, args: [TExpr]{left, right}}, span)
+    if op == BinOp.Ne {
+        return Val(sema_tree_node(type_table, type_delta, TYPE_ID_BOOL, TExprKind.Unary{op: TUnaryOp.Not, operand: value}, span))
+    }
+    Val(value)
+}
+
+SemaEndianBinaryResult: struct {
+    handled: Bool,
+    value: TExpr?,
+}
+
+// Fixed-endian numeric types (`U16be`..`F64le`) compute as ordinary numbers:
+// same-type `+`/`-`/`*`/`/` and comparisons run their trait impls; integer
+// bitwise/shift/remainder/floor-div ops and mixed endian-with-literal ops
+// unwrap via `.get()`, evaluate on the native scalar, and re-encode via `.new()`.
+sema_expr_endian_binary: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, lhs: TExpr, rhs: TExpr, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaEndianBinaryResult {
+    left_endian: sema_expression_endian_leaf(program.registration_graph.interner, type_delta, lhs.ty)
+    right_endian: sema_expression_endian_leaf(program.registration_graph.interner, type_delta, rhs.ty)
+    if left_endian == None && right_endian == None {
+        return SemaEndianBinaryResult{handled: false, value: None}
+    }
+    is_comparison: op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Le || op == BinOp.Gt || op == BinOp.Ge || op == BinOp.Compare
+    is_int_only_op: op == BinOp.FloorDiv || op == BinOp.Mod || op == BinOp.Rem || op == BinOp.BitAnd || op == BinOp.BitOr || op == BinOp.BitXor || op == BinOp.Shl || op == BinOp.Shr
+    is_arith_op: op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div
+    if !is_comparison && !is_int_only_op && !is_arith_op {
+        return SemaEndianBinaryResult{handled: false, value: None}
+    }
+    // Same endian type on both sides: trait impls handle +, -, *, / and comparisons.
+    if left_endian == right_endian {
+        leaf: left_endian ?? return SemaEndianBinaryResult{handled: false, value: None}
+        if !is_int_only_op || leaf.starts_with("F") {
+            return SemaEndianBinaryResult{handled: false, value: None}
+        }
+        left_get: ast_add_expr_method_call(^check.tables_own, left, NAME_GET, span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+        right_get: ast_add_expr_method_call(^check.tables_own, right, NAME_GET, span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+        combined: ast_add_expr_binary(^check.tables_own, op, left_get, right_get, span, AST_NODE_GENERATED)
+        call_arg: CallArg{convention: AccessConvention.Read, expr: combined, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+        interned_name_177_0: sema_intern_name(program, ^check.context, leaf)
+        carrier: ast_add_expr_ident(^check.tables_own, interned_name_177_0, span, AST_NODE_GENERATED)
+        wrapped: ast_add_expr_method_call(^check.tables_own, carrier, NAME_NEW, span, [Type]{}, [Type]{}, [CallArg]{call_arg}, AST_NODE_GENERATED)
+        return SemaEndianBinaryResult{handled: true, value: sema_check_expression(^type_delta, tables, wrapped, expected, program, environment, ^check)}
+    }
+    // One side is an endian type and the other is a compatible literal (or shift count).
+    if left_endian != None && right_endian != None {
+        return SemaEndianBinaryResult{handled: false, value: None}
+    }
+    ^leaf: ""
+    ^left_native: left
+    ^right_native: right
+    if left_endian == .Val(left_leaf) {
+        leaf = left_leaf
+        native_ty: sema_expression_numeric_carrier_scalar(leaf)
+        if type_is_none(native_ty) { return SemaEndianBinaryResult{handled: false, value: None} }
+        is_float: leaf.starts_with("F")
+        if is_float && is_int_only_op {
+            return SemaEndianBinaryResult{handled: false, value: None}
+        }
+        left_native = ast_add_expr_method_call(^check.tables_own, left, NAME_GET, span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+        if !is_float && (op == BinOp.Shl || op == BinOp.Shr) && sema_expr_is_integer(program.registration_graph.interner, type_delta, rhs.ty) {
+            right_native = right
+        } else if !is_float && sema_expr_integer_literal_value(rhs) != None {
+            right_native = ast_add_expr_typed_lit(^check.tables_own, if type_is_none(native_ty) { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, native_ty)) }, TypedLitBody.Value{value: right}, span, AST_NODE_GENERATED)
+        } else if is_float && (sema_dyn_float_literal_value(tables, check.tables_own, right) != None || rhs.ty == native_ty) {
+            right_native = ast_add_expr_typed_lit(^check.tables_own, if type_is_none(native_ty) { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, native_ty)) }, TypedLitBody.Value{value: right}, span, AST_NODE_GENERATED)
+        } else {
+            return SemaEndianBinaryResult{handled: false, value: None}
+        }
+    } else if right_endian == .Val(right_leaf) {
+        leaf = right_leaf
+        native_ty: sema_expression_numeric_carrier_scalar(leaf)
+        if type_is_none(native_ty) { return SemaEndianBinaryResult{handled: false, value: None} }
+        is_float: leaf.starts_with("F")
+        if is_float && is_int_only_op {
+            return SemaEndianBinaryResult{handled: false, value: None}
+        }
+        right_native = ast_add_expr_method_call(^check.tables_own, right, NAME_GET, span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+        if !is_float && sema_expr_integer_literal_value(lhs) != None {
+            left_native = ast_add_expr_typed_lit(^check.tables_own, if type_is_none(native_ty) { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, native_ty)) }, TypedLitBody.Value{value: left}, span, AST_NODE_GENERATED)
+        } else if is_float && (sema_dyn_float_literal_value(tables, check.tables_own, left) != None || lhs.ty == native_ty) {
+            left_native = ast_add_expr_typed_lit(^check.tables_own, if type_is_none(native_ty) { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, native_ty)) }, TypedLitBody.Value{value: left}, span, AST_NODE_GENERATED)
+        } else {
+            return SemaEndianBinaryResult{handled: false, value: None}
+        }
+    } else {
+        return SemaEndianBinaryResult{handled: false, value: None}
+    }
+    combined: ast_add_expr_binary(^check.tables_own, op, left_native, right_native, span, AST_NODE_GENERATED)
+    if is_comparison {
+        return SemaEndianBinaryResult{handled: true, value: sema_check_expression(^type_delta, tables, combined, expected, program, environment, ^check)}
+    }
+    call_arg: CallArg{convention: AccessConvention.Read, expr: combined, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    interned_name_234_0: sema_intern_name(program, ^check.context, leaf)
+    carrier: ast_add_expr_ident(^check.tables_own, interned_name_234_0, span, AST_NODE_GENERATED)
+    wrapped: ast_add_expr_method_call(^check.tables_own, carrier, NAME_NEW, span, [Type]{}, [Type]{}, [CallArg]{call_arg}, AST_NODE_GENERATED)
+    SemaEndianBinaryResult{handled: true, value: sema_check_expression(^type_delta, tables, wrapped, expected, program, environment, ^check)}
+}
+
+sema_expr_is_math_type_name: fn(name: String) -> Bool {
+    if name == "Vec2" || name == "Vec3" || name == "Vec4" || name == "Mat3" || name == "Mat4" {
+        return true
+    }
+    if name == "F32x4" || name == "F64x4" || name == "I32x4" || name == "U32x4" || name == "I64x4" || name == "U64x4" {
+        return true
+    }
+    if name == "F64x2" || name == "I64x2" || name == "U64x2" { return true }
+    if name == "F32x8" || name == "I16x8" || name == "U16x8" || name == "I32x8" || name == "U32x8" {
+        return true
+    }
+    if name == "I8x16" || name == "U8x16" || name == "I16x16" || name == "U16x16" { return true }
+    name == "I8x32" || name == "U8x32"
+}
+
+// The math type a value of `ty` is: its bare name (`Vec3`), also when the
+// type carries the Core declaration's canonical identity
+// (`<corelib>/core.math.Vec3`), as an operator hook's return does.
+sema_expr_math_leaf_name: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
+    name: sema_expr_type_base_name(type_table, type_delta, ty) ?? return None
+    if sema_expr_is_math_type_name(name) { return Val(name) }
+    if !name.starts_with("<corelib>/") { return None }
+    parts: name.split(".").to_list()
+    leaf: parts[parts.len() - 1]
+    if sema_expr_is_math_type_name(leaf) { return Val(leaf.copy()) }
+    None
+}
+
+sema_expr_math_scalar_operand: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if ty == TYPE_ID_INT || ty == TYPE_ID_FLOAT || ty == TYPE_ID_FLOAT32 { return true }
+    if types_view(type_table, type_delta, ty) == .IntN(_, _) { return true }
+    if types_view(type_table, type_delta, ty) == .InlineRange(_, _, _) { return true }
+    if types_view(type_table, type_delta, ty) == TypeView.Named{name: SEMA_CORE_DECIMAL} || types_view(type_table, type_delta, ty) == TypeView.Named{name: SEMA_CORE_FRACTION} || types_view(type_table, type_delta, ty) == TypeView.Named{name: SEMA_CORE_F64} {
+        return true
+    }
+    false
+}
+
+sema_expr_math_result: fn(type_table: Interner, type_delta: ^[InternerDelta], op: BinOp, left_name: String, right_name: String) -> TypeID {
+    same: left_name == right_name
+    if op == BinOp.Add || op == BinOp.Sub {
+        if same && sema_expr_is_math_type_name(left_name) { return types_make(type_table, ^type_delta, TypeView.Named{name: left_name.copy()}) }
+        return type_none()
+    }
+    if op == BinOp.Mul {
+        if same && sema_expr_is_math_type_name(left_name) { return types_make(type_table, ^type_delta, TypeView.Named{name: left_name.copy()}) }
+        if left_name == "Mat3" && right_name == "Vec3" { return types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_VEC3}) }
+        if left_name == "Mat4" && right_name == "Vec4" { return types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_VEC4}) }
+        return type_none()
+    }
+    if op == BinOp.Div && same && (left_name == "F32x4" || left_name == "F64x4" || left_name == "I32x4" || left_name == "U32x4" || left_name == "I64x4" || left_name == "U64x4" || left_name == "F64x2" || left_name == "I64x2" || left_name == "U64x2" || left_name == "F32x8" || left_name == "I16x8" || left_name == "U16x8" || left_name == "I32x8" || left_name == "U32x8" || left_name == "I8x16" || left_name == "U8x16" || left_name == "I16x16" || left_name == "U16x16" || left_name == "I8x32" || left_name == "U8x32") {
+        return types_make(type_table, ^type_delta, TypeView.Named{name: left_name.copy()})
+    }
+    if (op == BinOp.Eq || op == BinOp.Ne) && same && sema_expr_is_math_type_name(left_name) {
+        return TYPE_ID_BOOL
+    }
+    type_none()
+}
+
+sema_expr_math_scalar_result: fn(type_table: Interner, type_delta: ^[InternerDelta], op: BinOp, math_name: String, scalar: TypeID) -> TypeID {
+    if (op != BinOp.Mul && op != BinOp.Div) || !sema_expr_is_math_type_name(math_name) || !sema_expr_math_scalar_operand(type_table, type_delta, scalar) {
+        return type_none()
+    }
+    types_make(type_table, ^type_delta, TypeView.Named{name: math_name.copy()})
+}
+
+sema_expr_math_scalar_to_float: fn(type_table: Interner, type_delta: [InternerDelta], value: TExpr, span: Span, line: Int, diagnostics: ^[Diagnostic]) -> TExpr? {
+    if value.ty == TYPE_ID_FLOAT || value.ty == TYPE_ID_FLOAT32 || types_view(type_table, type_delta, value.ty) == TypeView.Named{name: SEMA_CORE_F64} {
+        return Val(value)
+    }
+    if types_view(type_table, type_delta, value.ty) == TypeView.Named{name: SEMA_CORE_DECIMAL} || types_view(type_table, type_delta, value.ty) == TypeView.Named{name: SEMA_CORE_FRACTION} {
+        return Val(sema_tree_node(type_table, type_delta, TYPE_ID_FLOAT, TExprKind.PreciseBuiltin{type_name: type_name(types_syntax(type_table, type_delta, value.ty)), function: "to_float", args: [TExpr]{value}}, span))
+    }
+    sema_expr_numeric_literal_conversion(type_table, type_delta, value, TYPE_ID_FLOAT, span, line, ^diagnostics)
+}
+
+sema_expr_check_math_binary: fn(type_table: Interner, type_delta: ^[InternerDelta], op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, diagnostics: ^[Diagnostic]) -> TExpr? {
+    left_name: sema_expr_type_base_name(type_table, type_delta, lhs.ty)
+    right_name: sema_expr_type_base_name(type_table, type_delta, rhs.ty)
+    left_math: left_name != None && sema_expr_is_math_type_name(left_name ?? "")
+    right_math: right_name != None && sema_expr_is_math_type_name(right_name ?? "")
+    if !left_math && !right_math { return None }
+    if left_math && right_math {
+        result: sema_expr_math_result(type_table, ^type_delta, op, left_name ?? "", right_name ?? "")
+        if type_is_none(result) { return None }
+        ^function: sema_expr_binary_name(op)
+        if op == BinOp.Add { function = "add" }
+        if op == BinOp.Sub { function = "sub" }
+        if op == BinOp.Mul {
+            function = if left_name != right_name { "transform" } else if left_name == (Val("Vec3")) { "hadamard_mul" } else if left_name == (Val("Mat3")) || left_name == (Val("Mat4")) { "matmul" } else { "mul" }
+        }
+        if op == BinOp.Div { function = "div" }
+        if op == BinOp.Eq { function = "equal" }
+        if op == BinOp.Ne { function = "equal" }
+        value: sema_tree_node(type_table, type_delta, result, TExprKind.MathBuiltin{type_name: left_name ?? "", function: function, args: [TExpr]{lhs, rhs}}, span)
+        if op == BinOp.Ne {
+            return Val(sema_tree_node(type_table, type_delta, TYPE_ID_BOOL, TExprKind.Unary{op: TUnaryOp.Not, operand: value}, span))
+        }
+        return Val(value)
+    }
+    if left_math {
+        scalar_result: sema_expr_math_scalar_result(type_table, ^type_delta, op, left_name ?? "", rhs.ty)
+        if type_is_none(scalar_result) { return None }
+        scalar: sema_expr_math_scalar_to_float(type_table, type_delta, rhs, span, line, ^diagnostics) ?? return None
+        function: if op == BinOp.Mul { "mul" } else { "div" }
+        return Val(sema_tree_node(type_table, type_delta, scalar_result, TExprKind.MathBuiltin{type_name: left_name ?? "", function: function, args: [TExpr]{lhs, scalar}}, span))
+    }
+    scalar_result: sema_expr_math_scalar_result(type_table, ^type_delta, op, right_name ?? "", lhs.ty)
+    if type_is_none(scalar_result) { return None }
+    scalar: sema_expr_math_scalar_to_float(type_table, type_delta, lhs, span, line, ^diagnostics) ?? return None
+    right_name_value: right_name ?? ""
+    function: if op == BinOp.Mul { "mul_{right_name_value}" } else { "div_{right_name_value}" }
+    Val(sema_tree_node(type_table, type_delta, scalar_result, TExprKind.MathBuiltin{type_name: "Float", function: function, args: [TExpr]{scalar, rhs}}, span))
+}
+
+// Whether `name` is the geometry nominal `leaf`: a Core geometry nominal by
+// its leaf (`core.math.ScreenPoint` is `ScreenPoint`), any other name as
+// written.
+sema_geometry_nominal_is: fn(name: String, leaf: String) -> Bool {
+    if core_source_owns_type(name) && core_identity_module(name) == (Val("core.math")) && name.ends_with(".{leaf}") {
+        return true
+    }
+    name == leaf
+}
+
+#Test("Geometry declaration identity matches only source-owned Core nominals") {
+    owner: "{MODULE_CORE_PREFIX}core.math.ScreenPoint"
+    assert(sema_geometry_nominal_is(owner, "ScreenPoint"))
+    assert(!sema_geometry_nominal_is("user.ScreenPoint", "ScreenPoint"))
+    assert(sema_geometry_nominal_is("user.ScreenPoint", "user.ScreenPoint"))
+}
+
+sema_expr_geometry_is_point: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
+        .Never -> return sema_geometry_nominal_is("Never", "ScreenPoint") || sema_geometry_nominal_is("Never", "WorldPoint") || sema_geometry_nominal_is("Never", "ViewPoint") || sema_geometry_nominal_is("Never", "CameraPoint") || sema_geometry_nominal_is("Never", "DevicePoint")
+        .Named(name) -> return sema_geometry_nominal_is(name, "ScreenPoint") || sema_geometry_nominal_is(name, "WorldPoint") || sema_geometry_nominal_is(name, "ViewPoint") || sema_geometry_nominal_is(name, "CameraPoint") || sema_geometry_nominal_is(name, "DevicePoint")
+        .Apply(name, args) -> return sema_geometry_nominal_is(name, "Point2") && args.len() == 2
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+sema_expr_geometry_is_delta: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    if types_view(type_table, type_delta, ty) == {
+        .Never -> return sema_geometry_nominal_is("Never", "ScreenDelta") || sema_geometry_nominal_is("Never", "WorldDelta") || sema_geometry_nominal_is("Never", "ViewDelta") || sema_geometry_nominal_is("Never", "CameraDelta") || sema_geometry_nominal_is("Never", "DeviceDelta")
+        .Named(name) -> return sema_geometry_nominal_is(name, "ScreenDelta") || sema_geometry_nominal_is(name, "WorldDelta") || sema_geometry_nominal_is(name, "ViewDelta") || sema_geometry_nominal_is(name, "CameraDelta") || sema_geometry_nominal_is(name, "DeviceDelta")
+        .Apply(name, args) -> return sema_geometry_nominal_is(name, "Delta2") && args.len() == 2
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+sema_expr_geometry_space: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID) -> TypeID {
+    if types_view(type_table, type_delta, ty) == {
+        .Named(_) | .Never -> {
+            name: type_written_head(types_syntax(type_table, type_delta, ty))
+            if sema_geometry_nominal_is(name, "ScreenPoint") || sema_geometry_nominal_is(name, "ScreenDelta") {
+                return types_make(type_table, ^type_delta, TypeView.Named{name: "Screen"})
+            }
+            if sema_geometry_nominal_is(name, "WorldPoint") || sema_geometry_nominal_is(name, "WorldDelta") {
+                return types_make(type_table, ^type_delta, TypeView.Named{name: "World"})
+            }
+            if sema_geometry_nominal_is(name, "ViewPoint") || sema_geometry_nominal_is(name, "ViewDelta") {
+                return types_make(type_table, ^type_delta, TypeView.Named{name: "View"})
+            }
+            if sema_geometry_nominal_is(name, "CameraPoint") || sema_geometry_nominal_is(name, "CameraDelta") {
+                return types_make(type_table, ^type_delta, TypeView.Named{name: "Camera"})
+            }
+            if sema_geometry_nominal_is(name, "DevicePoint") || sema_geometry_nominal_is(name, "DeviceDelta") {
+                return types_make(type_table, ^type_delta, TypeView.Named{name: "Device"})
+            }
+        }
+        .Apply(name, args) -> {
+            if (sema_geometry_nominal_is(name, "Point2") || sema_geometry_nominal_is(name, "Delta2")) && args.len() == 2 {
+                return args[1]
+            }
+        }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+    }
+    type_none()
+}
+
+sema_expr_geometry_diagnostic: fn(type_table: Interner, type_delta: ^[InternerDelta], op: BinOp, lhs: TypeID, rhs: TypeID, span: Span, diagnostics: ^[Diagnostic]) {
+    ^expected: type_name(types_syntax(type_table, type_delta, type_or(sema_expr_geometry_space(type_table, ^type_delta, lhs), lhs)))
+    ^actual: type_name(types_syntax(type_table, type_delta, type_or(sema_expr_geometry_space(type_table, ^type_delta, rhs), rhs)))
+    if sema_expr_geometry_is_point(type_table, type_delta, lhs) && sema_expr_geometry_is_point(type_table, type_delta, rhs) {
+        expected = "a displacement in {expected}"
+        actual = "a point in {actual}"
+    }
+    diagnostics.push(sema_error("E2520", span, "`{sema_expr_binary_name(op)}` needs `{expected}` space, got `{actual}`.", "Coordinate-space tags are ordinary type facts; combining different spaces would make a numerically valid result mean the wrong thing.", "Use a `{expected}` point or displacement, or convert it with a checked transform."))
+}
+
+// Core declares every point and displacement operator (`impl Add`,
+// `impl Sub`), and the operator hooks take each pair it declares before this
+// runs. A point or displacement pair that reaches here has no hook: `==` and
+// `!=` between two points or two displacements of one space compare them,
+// and anything else names the coordinate spaces (E2520).
+sema_expr_check_geometry_binary: fn(type_table: Interner, type_delta: ^[InternerDelta], op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, diagnostics: ^[Diagnostic]) -> TExpr? {
+    left_point: sema_expr_geometry_is_point(type_table, type_delta, lhs.ty)
+    right_point: sema_expr_geometry_is_point(type_table, type_delta, rhs.ty)
+    left_delta: sema_expr_geometry_is_delta(type_table, type_delta, lhs.ty)
+    right_delta: sema_expr_geometry_is_delta(type_table, type_delta, rhs.ty)
+    if !left_point && !left_delta && !right_point && !right_delta { return None }
+    same_kind: (left_point && right_point) || (left_delta && right_delta)
+    same_space: type_identity_equal(types_syntax(type_table, type_delta, type_or(sema_expr_geometry_space(type_table, ^type_delta, lhs.ty), lhs.ty)), types_syntax(type_table, type_delta, type_or(sema_expr_geometry_space(type_table, ^type_delta, rhs.ty), rhs.ty)))
+    if (op == BinOp.Eq || op == BinOp.Ne) && same_kind && same_space {
+        test_op: if op == BinOp.Ne { BinOp.Ne } else { BinOp.Eq }
+        return Val(sema_tree_node(type_table, type_delta, TYPE_ID_BOOL, TExprKind.Binary{op: test_op, overflow: false, line: line, lhs: lhs.copy(), rhs: rhs.copy()}, span))
+    }
+    sema_expr_geometry_diagnostic(type_table, ^type_delta, op, lhs.ty, rhs.ty, span, ^diagnostics)
+    None
+}
+
+sema_expr_check_duration_binary: fn(type_table: Interner, type_delta: ^[InternerDelta], op: BinOp, lhs: TExpr, rhs: TExpr, span: Span) -> TExpr? {
+    if types_view(type_table, type_delta, lhs.ty) == TypeView.Named{name: SEMA_CORE_DURATION} && rhs.ty == TYPE_ID_INT && (op == BinOp.Mul || op == BinOp.Div) {
+        ^operation: BodyHandleOp.DurationScale
+        if op == BinOp.Div { operation = BodyHandleOp.DurationDivide }
+        return Val(sema_tree_node(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_DURATION}), TExprKind.HandleMethod{receiver: lhs.copy(), operation: operation, args: [TExpr]{rhs}}, span))
+    }
+    if lhs.ty == TYPE_ID_INT && types_view(type_table, type_delta, rhs.ty) == TypeView.Named{name: SEMA_CORE_DURATION} && op == BinOp.Mul {
+        return Val(sema_tree_node(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_DURATION}), TExprKind.HandleMethod{receiver: rhs.copy(), operation: BodyHandleOp.DurationScale, args: [TExpr]{lhs}}, span))
+    }
+    None
+}
+
+sema_expr_check_time_binary: fn(type_table: Interner, type_delta: ^[InternerDelta], op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int) -> TExpr? {
+    if types_view(type_table, type_delta, lhs.ty) != TypeView.Named{name: SEMA_CORE_DURATION} && types_view(type_table, type_delta, lhs.ty) != TypeView.Named{name: SEMA_CORE_INSTANT} {
+        return None
+    }
+    if types_view(type_table, type_delta, rhs.ty) != TypeView.Named{name: SEMA_CORE_DURATION} && types_view(type_table, type_delta, rhs.ty) != TypeView.Named{name: SEMA_CORE_INSTANT} {
+        return None
+    }
+    if op == BinOp.Eq || op == BinOp.Ne || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge || op == BinOp.Compare {
+        if lhs.ty != rhs.ty { return None }
+        result_ty: if op == BinOp.Compare { types_make(type_table, ^type_delta, TypeView.Named{name: "Ordering"}) } else { TYPE_ID_BOOL }
+        return Val(sema_tree_node(type_table, type_delta, result_ty, TExprKind.Binary{op: op, overflow: false, line: line, lhs: lhs.copy(), rhs: rhs.copy()}, span))
+    }
+    ^result: Type?{None}
+    if {
+        types_view(type_table, type_delta, lhs.ty) == TypeView.Named{name: SEMA_CORE_DURATION} && types_view(type_table, type_delta, rhs.ty) == TypeView.Named{name: SEMA_CORE_DURATION} -> {
+            if op == BinOp.Add || op == BinOp.Sub { result = Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_DURATION}))) }
+        }
+        types_view(type_table, type_delta, lhs.ty) == TypeView.Named{name: SEMA_CORE_INSTANT} && types_view(type_table, type_delta, rhs.ty) == TypeView.Named{name: SEMA_CORE_INSTANT} -> {
+            if op == BinOp.Sub { result = Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_DURATION}))) }
+        }
+        (types_view(type_table, type_delta, lhs.ty) == TypeView.Named{name: SEMA_CORE_INSTANT} && types_view(type_table, type_delta, rhs.ty) == TypeView.Named{name: SEMA_CORE_DURATION}) || (types_view(type_table, type_delta, lhs.ty) == TypeView.Named{name: SEMA_CORE_DURATION} && types_view(type_table, type_delta, rhs.ty) == TypeView.Named{name: SEMA_CORE_INSTANT}) -> {
+            if op == BinOp.Add { result = Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_INSTANT}))) }
+            if types_view(type_table, type_delta, lhs.ty) == TypeView.Named{name: SEMA_CORE_INSTANT} && op == BinOp.Sub {
+                result = Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_INSTANT})))
+            }
+        }
+    }
+    result_ty: result ?? return None
+    Val(sema_tree_node(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, result_ty), TExprKind.Binary{op: op, overflow: false, line: line, lhs: lhs.copy(), rhs: rhs.copy()}, span))
+}
+
+SemaExprDistinctFacts: struct {
+    name: String,
+    // The declaration's symbol key: one distinct type under any spelling
+    // (`Severity`, `module.Severity`).
+    key: String,
+    base: TypeID,
+    numeric: Bool,
+    range: TIntegerBounds?,
+}
+
+sema_expr_distinct_same: fn(lhs: TypeID, rhs: TypeID, left_facts: SemaExprDistinctFacts?, right_facts: SemaExprDistinctFacts?) -> Bool {
+    if lhs == rhs { return true }
+    if left_facts == .Val(left) {
+        if right_facts == .Val(right) { return left.key == right.key }
+    }
+    false
+}
+
+// A quantity unit type's declared base: `.raw()` extracts its unchanged
+// magnitude.
+sema_expr_quantity_raw_base: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TypeID {
+    if types_view(program.registration_graph.interner, type_delta, ty) == .Quantity(base, _) { return base }
+    if sema_expr_unit_fact(type_delta, ty, environment, program) != None {
+        return TYPE_ID_FLOAT
+    }
+    name: if types_view(program.registration_graph.interner, type_delta, ty) == {
+        .Never -> "Never"
+        .Named(value) -> value
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
+            return type_none()
+        }
+    }
+    owner: sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, name) ?? return type_none()
+    definition_value: sema_scope_declaration_distinct(program, environment, check, owner.id) ?? return type_none()
+    if definition_value.quantity == None { return type_none() }
+    graph: program.registration_graph
+    base_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, definition_value.base)
+    sema_type_resolve_declared(^type_delta, graph, base_id, owner.module_identity)
+}
+
+sema_expr_distinct_facts: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaExprDistinctFacts? {
+    sema_expr_declared_distinct_facts(^type_delta, ty, false, program, environment, ^check)
+}
+
+// A `#UnitFamily` member is a distinct type with a quantity facet: it owns the
+// same base conversion (`Meter.from_float`), while its arithmetic is the unit
+// algebra's, so only the conversion admits it.
+sema_expr_declared_distinct_facts: fn(type_delta: ^[InternerDelta], ty: TypeID, admit_quantity: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaExprDistinctFacts? {
+    ^name: ""
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
+        .Never -> name = "Never"
+        .Named(value) -> name = value
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
+    }
+    owner: sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, name) ?? return None
+    definition_value: sema_scope_declaration_distinct(program, environment, check, owner.id) ?? return None
+    if definition_value.quantity != None && !admit_quantity { return None }
+    // Imported projections retain nominal bases from the declaring module.
+    ^base: definition_value.base
+    graph: program.registration_graph
+    base_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, base)
+    base = types_syntax(program.registration_graph.interner, type_delta, sema_type_resolve_declared(^type_delta, graph, base_id, owner.module_identity))
+    ^numeric: false
+    loop marker in definition_value.derives {
+        if sema_name_text(program, check.context, marker.name) == MARKER_NUMERIC { numeric = true }
+    }
+    ^range: TIntegerBounds?{None}
+    if definition_value.range != None {
+        value: definition_value.range ?? return None
+        range = Val(TIntegerBounds{lo: value.lo, hi: value.hi})
+    }
+    Val(SemaExprDistinctFacts{name: name, key: sema_program_symbol_key(program, owner.id), base: types_intern_syntax(program.registration_graph.interner, ^type_delta, base), numeric: numeric, range: range})
+}
+
+sema_expr_check_distinct_binary: fn(type_table: Interner, type_delta: [InternerDelta], op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, left_facts: SemaExprDistinctFacts?, right_facts: SemaExprDistinctFacts?, check: ^SemaBodyCheck) -> TExpr? {
+    if left_facts == None && right_facts == None { return None }
+    arithmetic: op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div || op == BinOp.FloorDiv || op == BinOp.Mod || op == BinOp.Rem || op == BinOp.BitAnd || op == BinOp.BitOr || op == BinOp.BitXor || op == BinOp.Shl || op == BinOp.Shr
+    if arithmetic {
+        distinct: if left_facts != None { left_facts.copy() } else { right_facts.copy() ?? return None }
+        if !distinct.numeric {
+            check.diagnostics.push(sema_error("E0127", span, "`{sema_expr_binary_name(op)}` is not available on `{distinct.name}`", "`{distinct.name}` is a distinct type but isn't marked `#Numeric`, so it doesn't inherit arithmetic operators — only `==` is available", "add `#Numeric` before the declaration if this is a quantity, or use `.raw()` to work on the underlying value"))
+            return None
+        }
+        if !sema_expr_distinct_same(lhs.ty, rhs.ty, left_facts, right_facts) {
+            check.diagnostics.push(sema_error("E0127", span, "`{sema_expr_binary_name(op)}` is not available between `{type_name(types_syntax(type_table, type_delta, lhs.ty))}` and `{type_name(types_syntax(type_table, type_delta, rhs.ty))}`", "`#Numeric` distinct types only support arithmetic between the same type", "both sides must be `{distinct.name}`"))
+            return None
+        }
+        ^effective_lhs: lhs
+        ^effective_rhs: rhs
+        ^result_ty: lhs.ty
+        if distinct.range != None {
+            ^_: sema_scope_require_knowledge_gate(^check, SemaKnowledgePlane.Range, SemaKnowledgeGate.BoundedArithmetic, span)
+            base: distinct.base
+            effective_lhs = sema_tree_node(type_table, type_delta, base, TExprKind.DistinctRaw{value: lhs.copy()}, span)
+            effective_rhs = sema_tree_node(type_table, type_delta, base, TExprKind.DistinctRaw{value: rhs.copy()}, span)
+            result_ty = base
+        }
+        return Val(sema_tree_node(type_table, type_delta, result_ty, TExprKind.Binary{op: op, overflow: false, line: line, lhs: effective_lhs, rhs: effective_rhs}, span))
+    }
+    if op == BinOp.Eq || op == BinOp.Ne {
+        if !sema_expr_distinct_same(lhs.ty, rhs.ty, left_facts, right_facts) {
+            distinct: if left_facts != None { left_facts.copy() } else { right_facts.copy() ?? return None }
+            check.diagnostics.push(sema_error("E0753", span, "a `{type_name(types_syntax(type_table, type_delta, lhs.ty))}` can't be compared with a `{type_name(types_syntax(type_table, type_delta, rhs.ty))}`", "`{distinct.name}` is a distinct type; it only compares equal to another `{distinct.name}`", "use `.raw()` to compare the underlying values, or construct a `{distinct.name}`"))
+            return None
+        }
+        return Val(sema_tree_node(type_table, type_delta, TYPE_ID_BOOL, TExprKind.Binary{op: op, overflow: false, line: line, lhs: lhs.copy(), rhs: rhs.copy()}, span))
+    }
+    None
+}

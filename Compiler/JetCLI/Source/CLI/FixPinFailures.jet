@@ -1,15 +1,16 @@
 // `jet fix --pin-failures`: each function whose failure contract the checker
-// infers is written with that contract, so the inferred set becomes the
-// written one. A function that cannot fail gets `Never!`; one that can gets
-// its failure type, `Err!`, a union such as `(ParseError | Err)!`, or the
-// `#Error enum` the checker minted from its `Err(.Case(…))` cases, which is
-// written right after the declaration that holds the function. Only the
-// unannotated top-level functions and inherent methods the inference reads
-// are pinned; a written contract stays as written.
+// infers, one whose body writes `Err!`, is written with that contract, so
+// the inferred set becomes the written one. A function that cannot fail
+// loses its `Err!`; one that can gets its failure type in the `Err!`'s
+// place, a union such as `(ParseError | Err)!`, or the `#Error enum` the
+// checker minted from its `Err(.Case(…))` cases, which is written right after
+// the declaration that holds the function. Only the top-level functions and
+// inherent methods the inference reads are pinned; a named contract stays as
+// written.
 use {
     jet_driver.[JetDriverCompileMode, JetDriverDocModule, JetDriverVerbOutput, jet_driver_apply_edits, JET_DRIVER_EXIT_USER_ERROR]
-    jet_foundation.[EnumDef, Func, Span, TextEdit, TFailureCarrier, Type, VariantPayload, ast_program, type_unqualified_nominals]
-    jet_lexer.[lex, Token, TOKEN_LBRACE, TOKEN_LBRACKET, TOKEN_LPAREN, TOKEN_RBRACKET, TOKEN_RPAREN]
+    jet_foundation.[Interner, InternerDelta, interner, type_syntax, EnumDef, Func, Span, TextEdit, TFailureCarrier, Type, VariantPayload, ast_program, type_unqualified_nominals, NameTable, ast_name_text, name_empty, name_table_compilation]
+    jet_lexer.[lex, Token, TOKEN_BANG]
     jet_parser.[jfmt_fmt_error_contract, jfmt_fmt_type, jfmt_new, jfmt_out_text, parse_source]
     jet_sema.[sema_failure_inference_candidate]
     jet_semindex.[semindex_function_key]
@@ -25,12 +26,13 @@ JetCLIFixPinned: enum {
 // local name (`find`, `Shape.area`), and each enum the checker added to the
 // file's module.
 JetCLIPinFacts: struct {
+    ast_names: NameTable{name_table_compilation()},
     carriers: [String:TFailureCarrier],
     minted: [String:EnumDef],
 }
 
-jet_cli_fix_pin_failures: fn(file: String, before: String, color: Bool) -> JetCLIFixPinned {
-    if jet_cli_compile_file(file, false, None, JetDriverCompileMode.Doc) == {
+jet_cli_fix_pin_failures: fn(file: String, before: String, color: Bool) -> JetCLIFixPinned Err! {
+    if jet_cli_compile_file(file, false, None, JetDriverCompileMode.Doc)! == {
         .Refused(refusal) -> JetCLIFixPinned.Refused{output: refusal}
         .Compiled(result, _) -> {
             if jet_cli_errors(result.diagnostics).len() > 0 {
@@ -39,46 +41,49 @@ jet_cli_fix_pin_failures: fn(file: String, before: String, color: Bool) -> JetCL
             if result.internal_problem == .Val(problem) {
                 return JetCLIFixPinned.Refused{output: jet_cli_ice(problem)}
             }
-            facts: jet_cli_pin_facts(result.doc_modules, jet_cli_sem_normalize(file))
-            JetCLIFixPinned.Pinned{applied: jet_cli_pin_apply(before, facts)}
+            facts: jet_cli_pin_facts(result.doc_modules.move(), jet_cli_sem_normalize(file))
+            applied: if result.doc_interner == .Val(it) { jet_cli_pin_apply(before, facts, it) } else { jet_cli_pin_apply(before, facts, interner()) }
+            JetCLIFixPinned.Pinned{applied: applied}
         }
     }
 }
 
-jet_cli_pin_facts: fn(modules: [JetDriverDocModule], entry: String) -> JetCLIPinFacts {
+jet_cli_pin_facts: fn(owned_modules: ^^[JetDriverDocModule], entry: String) -> JetCLIPinFacts {
+    modules: owned_modules.move()
     ^facts: JetCLIPinFacts{carriers: [String:TFailureCarrier]{}, minted: [String:EnumDef]{}}
     ^identities: [String:String]{}
-    loop doc_module in modules -> identities[doc_module.module_identity] = ""
-    loop doc_module in modules {
-        if jet_cli_sem_normalize(doc_module.physical_path) != entry -> next
-        loop function in doc_module.functions {
-            if function.synthetic -> next
-            key: semindex_function_key(function.key, identities) ?? next
+    loop doc_module in modules { identities[doc_module.module_identity] = "" }
+    loop doc_module in modules.move() {
+        if jet_cli_sem_normalize(doc_module.physical_path) != entry { skip }
+        dm: doc_module
+        loop function in dm.functions {
+            if function.synthetic { skip }
+            key: semindex_function_key(function.key, identities) ?? skip
             facts.carriers[key.local] = function.failure_carrier
         }
-        loop item in doc_module.items {
-            if item == .Enum(definition) -> facts.minted[definition.name] = definition
+        loop item in dm.items {
+            if item == .Enum(definition) { facts.minted[ast_name_text(dm.ast_names, definition.name)] = definition }
         }
+        facts.ast_names = dm.ast_names.move()
     }
     facts
 }
 
-// The pins of `before`: one contract after each pinned function's return
-// type (or before its body when it writes none), and each minted enum it
-// fails with after the top-level declaration holding it. `None` when
-// nothing is pinned.
-jet_cli_pin_apply: fn(before: String, facts: JetCLIPinFacts) -> JetCLIFixApply? {
+// The pins of `before`: each pinned function's `Err!` replaced by its
+// contract, and each minted enum it fails with after the top-level
+// declaration holding it. `None` when nothing is pinned.
+jet_cli_pin_apply: fn(before: String, facts: JetCLIPinFacts, type_table: Interner) -> JetCLIFixApply? {
     parsed: parse_source(before.bytes())
-    if jet_cli_errors(parsed.diagnostics).len() > 0 -> return None
+    if jet_cli_errors(parsed.diagnostics).len() > 0 { return None }
     tokens: lex(before.bytes()).tokens
     // The types the file declares; a minted enum is written only when the
     // file has no declaration of that name.
     ^declared: [String:Bool]{}
     loop item in parsed.program.items {
         if item == {
-            .Struct(value) -> { declared[value.name] = true }
-            .Enum(value) -> declared[value.name] = true
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(value) -> { declared[ast_name_text(parsed.names, value.name)] = true }
+            .Enum(value) -> declared[ast_name_text(parsed.names, value.name)] = true
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     ^edits: [TextEdit]{}
@@ -87,69 +92,85 @@ jet_cli_pin_apply: fn(before: String, facts: JetCLIPinFacts) -> JetCLIFixApply? 
     loop item in parsed.program.items {
         if item == {
             .Func(function) -> {
-                jet_cli_pin_function(function, function.name, function.span.end, tokens, facts, declared, edits, tails)
+                jet_cli_pin_function(type_table, function, ast_name_text(parsed.names, function.name), function.span.end, tokens, facts, ^declared, ^edits, ^tails)
             }
             .Struct(value) -> {
+                owner_name: ast_name_text(parsed.names, value.name)
                 loop method in value.methods {
-                    jet_cli_pin_function(method, "{value.name}.{method.name}", value.span.end, tokens, facts, declared, edits, tails)
+                    jet_cli_pin_function(type_table, method, "{owner_name}.{ast_name_text(parsed.names, method.name)}", value.span.end, tokens, facts, ^declared, ^edits, ^tails)
                 }
             }
             .Enum(value) -> {
+                owner_name: ast_name_text(parsed.names, value.name)
                 loop method in value.methods {
-                    jet_cli_pin_function(method, "{value.name}.{method.name}", value.span.end, tokens, facts, declared, edits, tails)
+                    jet_cli_pin_function(type_table, method, "{owner_name}.{ast_name_text(parsed.names, method.name)}", value.span.end, tokens, facts, ^declared, ^edits, ^tails)
                 }
             }
             .Impl(block) -> {
                 // A trait method's contract is the trait's.
-                if block.trait_name != None -> next
+                if block.trait_name != name_empty() { skip }
+                owner_name: ast_name_text(parsed.names, block.type_name)
                 loop method in block.methods {
-                    jet_cli_pin_function(method, "{block.type_name}.{method.name}", block.span.end, tokens, facts, declared, edits, tails)
+                    jet_cli_pin_function(type_table, method, "{owner_name}.{ast_name_text(parsed.names, method.name)}", block.span.end, tokens, facts, ^declared, ^edits, ^tails)
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
-    if edits.len() == 0 -> return None
+    if edits.len() == 0 { return None }
     applied: edits.len()
-    loop tail in tails -> edits.push(tail)
-    text: jet_driver_apply_edits(before, edits) ?? return None
+    loop tail in tails { edits.push(tail) }
+    text: jet_driver_apply_edits(before, edits) !! return None
     Val(JetCLIFixApply{source: text, applied: applied, deferred: 0})
 }
 
 // Pin `function`, named `local` among the checked functions, whose
 // top-level declaration ends at `end`.
-jet_cli_pin_function: fn(function: Func, local: String, end: Int, tokens: [Token], facts: JetCLIPinFacts, declared: ^[String:Bool], edits: ^[TextEdit], tails: ^[TextEdit]) {
-    if !sema_failure_inference_candidate(function) {
+jet_cli_pin_function: fn(type_table: Interner, function: Func, local: String, end: Int, tokens: [Token], facts: JetCLIPinFacts, declared: ^[String:Bool], edits: ^[TextEdit], tails: ^[TextEdit]) {
+    ^td: [InternerDelta]{}
+    if !sema_failure_inference_candidate(type_table, ^td, function) {
         return
     }
     carrier: facts.carriers.get(local) ?? return
     // The checked carrier names each nominal by its `module.` key; the
     // contract and the minted enum's lookup read the name as written.
     error: if carrier == {
-        .Infallible -> Type.Named{name: "Never"}
-        .Result(_, failure) -> type_unqualified_nominals(failure)
+        .Infallible -> Type.Never
+        .Result(_, failure) -> type_unqualified_nominals(type_syntax(type_table, failure))
         .Optional(_) | .Diverges(_) -> {
             return
         }
     }
-    contract: jet_cli_pin_contract_text(error)
-    if function.return_type_span == {
-        .Val(written) -> {
-            edits.push(TextEdit{span: Span{start: written.end, end: written.end}, new_text: " {contract}"})
+    // `Err!` ends the written return; one that can't fail drops it with the
+    // space before it.
+    mark: function.return_type_span ?? return
+    ^before_err: -1
+    ^previous_start: -1
+    ^previous_end: -1
+    ^found: false
+    loop token in tokens {
+        if !jet_cli_fix_meaningful(token) { skip }
+        if token.kind == TOKEN_BANG && token.span.end == mark.end {
+            found = true
+            break
         }
-        None -> {
-            open: jet_cli_pin_body_open(tokens, function)
-            if open < 0 {
-                return
-            }
-            edits.push(TextEdit{span: Span{start: open, end: open}, new_text: "{contract} "})
-        }
+        before_err = previous_end
+        previous_start = token.span.start
+        previous_end = token.span.end
     }
+    err_start: previous_start
+    if !found || err_start < 0 || before_err < 0 { return }
+    if error == (Type.Never) {
+        edits.push(TextEdit{span: Span{start: before_err, end: mark.end}, new_text: ""})
+        return
+    }
+    edits.push(TextEdit{span: Span{start: err_start, end: mark.end}, new_text: jet_cli_pin_contract_text(error)})
     if error == {
-        .Named(name) -> { jet_cli_pin_mint(name, end, facts, declared, tails) }
+        .Never -> { jet_cli_pin_mint("Never", end, facts, ^declared, ^tails) }
+        .Named(name) -> { jet_cli_pin_mint(name, end, facts, ^declared, ^tails) }
         .Union(members) -> {
             loop member in members {
-                if member == .Named(name) -> jet_cli_pin_mint(name, end, facts, declared, tails)
+                if member == .Named(name) { jet_cli_pin_mint(name, end, facts, ^declared, ^tails) }
             }
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
@@ -163,66 +184,46 @@ jet_cli_pin_mint: fn(name: String, end: Int, facts: JetCLIPinFacts, declared: ^[
         return
     }
     definition: facts.minted.get(name) ?? return
-    text: "\n\n{jet_cli_pin_enum_text(definition)}"
-    declared[definition.name] = true
+    text: "\n\n{jet_cli_pin_enum_text(facts.ast_names, definition)}"
+    declared[ast_name_text(facts.ast_names, definition.name)] = true
     merged: loop index in 0..<tails.len() {
         if tails[index].span.start == end {
             tails[index].new_text = "{tails[index].new_text}{text}"
             break true
         }
     } ?? false
-    if !merged -> tails.push(TextEdit{span: Span{start: end, end: end}, new_text: text})
+    if !merged { tails.push(TextEdit{span: Span{start: end, end: end}, new_text: text}) }
 }
 
-// Where `function`'s body opens: the first `{` after its parameter list
-// outside parentheses and brackets, or -1.
-jet_cli_pin_body_open: fn(tokens: [Token], function: Func) -> Int Never! {
-    ^depth: 0
-    ^closed: false
-    loop token in tokens {
-        if token.span.start < function.name_span.end || !jet_cli_fix_meaningful(token) -> next
-        if token.span.start >= function.span.end -> return -1
-        if {
-            token.kind == TOKEN_LPAREN || token.kind == TOKEN_LBRACKET -> depth += 1
-            token.kind == TOKEN_RPAREN || token.kind == TOKEN_RBRACKET -> {
-                depth -= 1
-                if depth == 0 -> closed = true
-            }
-            closed && depth == 0 && token.kind == TOKEN_LBRACE -> return token.span.start
-        }
-    }
-    -1
-}
-
-// `error` as a written contract: `Never!`, `ParseError!`, `(ParseError | Err)!`.
+// `error` as a written contract: `ParseError!`, `(ParseError | Err)!`.
 jet_cli_pin_contract_text: fn(error: Type) -> String {
-    ^formatter: jfmt_new(ast_program(), "", [Token]{}, false)
-    jfmt_fmt_error_contract(formatter, error)
+    ^formatter: jfmt_new(name_table_compilation(), ast_program(), "", [Token]{}, false)
+    jfmt_fmt_error_contract(^formatter, error)
     jfmt_out_text(formatter)
 }
 
 // A minted enum as its declaration: `#Error`, then one case per line.
-jet_cli_pin_enum_text: fn(definition: EnumDef) -> String {
-    ^text: "#Error\n{definition.name}: enum {{\n"
+jet_cli_pin_enum_text: fn(ast_names: NameTable, definition: EnumDef) -> String {
+    ^text: "#Error\n{ast_name_text(ast_names, definition.name)}: enum {{\n"
     loop variant in definition.variants {
-        text = "{text}    {variant.name}{jet_cli_pin_payload_text(variant.payload)},\n"
+        text = "{text}    {ast_name_text(ast_names, variant.name)}{jet_cli_pin_payload_text(ast_names, variant.payload)},\n"
     }
     "{text}}}"
 }
 
-jet_cli_pin_payload_text: fn(payload: VariantPayload) -> String {
+jet_cli_pin_payload_text: fn(ast_names: NameTable, payload: VariantPayload) -> String {
     if payload == {
         .Unit -> ""
         .Single(ty, _) -> "({jet_cli_pin_type_text(ty)})"
         .Named(fields) -> {
-            written: loop field in fields -> "{field.name}: {jet_cli_pin_type_text(field.ty)}"
+            written: [loop field in fields { "{ast_name_text(ast_names, field.name)}: {jet_cli_pin_type_text(field.ty)}" }]
             "({written.join(", ")})"
         }
     }
 }
 
 jet_cli_pin_type_text: fn(ty: Type) -> String {
-    ^formatter: jfmt_new(ast_program(), "", [Token]{}, false)
-    jfmt_fmt_type(formatter, type_unqualified_nominals(ty))
+    ^formatter: jfmt_new(name_table_compilation(), ast_program(), "", [Token]{}, false)
+    jfmt_fmt_type(^formatter, type_unqualified_nominals(ty))
     jfmt_out_text(formatter)
 }

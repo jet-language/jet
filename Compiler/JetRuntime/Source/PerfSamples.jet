@@ -656,7 +656,7 @@ perf_samples_start: fn() {
     }
     path: rt_env_get(env_name_jet_perf_samples())
     flight: path == I64{0}
-    lenses: if (flight) -> PERF_LENS_CPU else -> perf_samples_lenses()
+    lenses: if (flight) { PERF_LENS_CPU } else { perf_samples_lenses() }
     ^fd: I64{-1}
     ^counters: I64{-1}
     ^topdown: I64{-1}
@@ -687,7 +687,7 @@ perf_samples_start: fn() {
     if (fd < I64{0}) {
         return
     }
-    interval: if (flight) -> PERF_FLIGHT_INTERVAL_US else -> PERF_SAMPLES_INTERVAL_US
+    interval_value: if (flight) { PERF_FLIGHT_INTERVAL_US } else { PERF_SAMPLES_INTERVAL_US }
     image: alloc_check_image()
     bias: alloc_check_bias(image)
     low: perf_samples_code_edge(image, false)
@@ -706,8 +706,8 @@ perf_samples_start: fn() {
     }
     slots: alloc_map_try(wrapping(PERF_SAMPLES_SLOTS * perf_samples_slot_bytes()))
     sides: alloc_map_try(wrapping(wrapping(PERF_SAMPLES_SLOTS + I64{1}) * perf_samples_side_bytes()))
-    causal: if ((lenses & PERF_LENS_CAUSAL) != I64{0}) -> perf_causal_open(image) else -> I64{0}
-    timers: if (flight) -> alloc_map_try(PERF_SAMPLES_TIMER_PAGE) else -> I64{0}
+    causal: if ((lenses & PERF_LENS_CAUSAL) != I64{0}) { perf_causal_open(image) } else { I64{0} }
+    timers: if (flight) { alloc_map_try(PERF_SAMPLES_TIMER_PAGE) } else { I64{0} }
     #Unsafe("the observation start runs before the timer whose handler reads these is armed") {
         perf_causal_state = causal
         perf_samples_bias = bias
@@ -717,9 +717,9 @@ perf_samples_start: fn() {
         perf_samples_buffer = buffer
         perf_samples_slots = slots
         perf_samples_sides = sides
-        perf_samples_buffered = if (flight || sides == I64{0}) -> I64{0} else -> I64{1}
+        perf_samples_buffered = if (flight || sides == I64{0}) { I64{0} } else { I64{1} }
         perf_samples_lens_mask = lenses
-        perf_samples_interval_us = interval
+        perf_samples_interval_us = interval_value
         perf_samples_timers = timers
     }
     ^status: perf_samples_handle(PERF_SAMPLES_SIGNAL)
@@ -762,7 +762,7 @@ perf_samples_start: fn() {
     perf_system_start(threads, calls)
     // A flight recorder of a checked image (`jet run --observe
     // --checked-alloc`) keeps the live list too, which `jet perf attach
-    // --lens=alloc` snapshots (perf_flight_heap); only the alloc lens has
+    // --lens alloc` snapshots (perf_flight_heap); only the alloc lens has
     // its takes count their allocations as well.
     counting: (lenses & PERF_LENS_ALLOC) != I64{0}
     if ((flight || counting) && alloc_check_track_start() && counting) { perf_samples_alloc_open() }
@@ -831,7 +831,7 @@ perf_samples_read: fn(clock: I64) -> I64 {
 // clocks or pause in the handler, never overwrites a read half done.
 perf_samples_now: fn(handler: Bool, clock: I64) -> I64 {
     if (handler) { return perf_samples_read(clock) }
-    if (clock == I64{3}) -> sync_thread_cpu_ns() else -> sync_now_ns()
+    if (clock == I64{3}) { sync_thread_cpu_ns() } else { sync_now_ns() }
 }
 
 // Add this thread's CPU time since `began` (perf_samples_now) to the time
@@ -887,8 +887,8 @@ perf_samples_timer_start: fn(sampling: Bool) -> I64 {
         // change moved it meanwhile.
         spec: wrapping(scratch + I64{72})
         ^armed: I64{0}
-        loop status >= (I64{0}) && armed != (if (sampling) -> perf_samples_interval_us else -> PERF_PRECISE_DRAIN_US) {
-            armed = if (sampling) -> perf_samples_interval_us else -> PERF_PRECISE_DRAIN_US
+        loop status >= (I64{0}) && armed != (if (sampling) { perf_samples_interval_us } else { PERF_PRECISE_DRAIN_US }) {
+            armed = if (sampling) { perf_samples_interval_us } else { PERF_PRECISE_DRAIN_US }
             rt_text_store(wrapping(spec + I64{8}), wrapping(armed * I64{1000}))
             rt_text_store(wrapping(spec + I64{24}), wrapping(armed * I64{1000}))
             status = os_timer_settime_i64(id, I64{0}, spec, I64{0})
@@ -900,7 +900,7 @@ perf_samples_timer_start: fn(sampling: Bool) -> I64 {
         }
     }
     jet_rt_free(scratch, I64{104}, I64{8})
-    if (status < I64{0}) -> status else -> id
+    if (status < I64{0}) { status } else { id }
 }
 
 // End this thread's sampler (perf_samples_thread_start, `sampler`) as the
@@ -1009,7 +1009,7 @@ perf_samples_rate: fn(interval_us: I64) {
 // first row. Without both files or the table's pages the run keeps no
 // table, and the files are closed.
 perf_system_start: fn(threads: I64, calls: I64) {
-    table: if (threads >= I64{0} && calls >= I64{0}) -> alloc_map_try(perf_system_bytes()) else -> I64{0}
+    table: if (threads >= I64{0} && calls >= I64{0}) { alloc_map_try(perf_system_bytes()) } else { I64{0} }
     if (table == I64{0}) {
         if (threads >= I64{0}) { ^_: observe_syscall(I64{3}, threads, I64{0}, I64{0}, I64{0}) }
         if (calls >= I64{0}) { ^_: observe_syscall(I64{3}, calls, I64{0}, I64{0}, I64{0}) }
@@ -1019,7 +1019,7 @@ perf_system_start: fn(threads: I64, calls: I64) {
     main: perf_threads_claim(table)
     // RLIMIT_STACK's soft limit, 0 for none.
     soft: thread_rlimit_soft(I64{3})
-    rt_text_store(wrapping(main + I64{16}), if (soft < I64{0}) -> I64{0} else -> soft)
+    rt_text_store(wrapping(main + I64{16}), if (soft < I64{0}) { I64{0} } else { soft })
     rt_text_store(wrapping(main + I64{24}), time_host_monotonic_i64())
     rt_text_store(main, perf_own_tid())
     #Unsafe("set once, before the table is published; a host call or spawn that reads perf_system 0 keeps no row") {
@@ -1045,7 +1045,7 @@ perf_system_pid: fn() -> I64 { observe_syscall(I64{39}, I64{0}, I64{0}, I64{0}, 
 // The next thread row of `table` (perf_system), 0 once every row is taken.
 perf_threads_claim: fn(table: I64) -> I64 {
     index: sync_add(wrapping(table + I64{8}), I64{1})
-    if (index >= PERF_THREADS_ROWS) -> I64{0} else -> wrapping(wrapping(table + I64{24}) + wrapping(index * wrapping(PERF_THREADS_ROW_WORDS * I64{8})))
+    if (index >= PERF_THREADS_ROWS) { I64{0} } else { wrapping(wrapping(table + I64{24}) + wrapping(index * wrapping(PERF_THREADS_ROW_WORDS * I64{8}))) }
 }
 
 // The row of a thread Thread.jet thread_spawn starts to run `entry`, under
@@ -1188,7 +1188,7 @@ perf_system_exit: fn() {
     alloc_check_own_enter()
     now: time_host_monotonic_i64()
     claimed: sync_load(wrapping(table + I64{8}))
-    kept: if (claimed > PERF_THREADS_ROWS) -> PERF_THREADS_ROWS else -> claimed
+    kept: if (claimed > PERF_THREADS_ROWS) { PERF_THREADS_ROWS } else { claimed }
     row_bytes: wrapping(PERF_THREADS_ROW_WORDS * I64{8})
     size: wrapping(I64{16} + wrapping(kept * row_bytes))
     out: jet_rt_alloc(size, I64{8})
@@ -1261,7 +1261,7 @@ perf_own_write: fn(fd: I64, bytes: I64, length: I64) -> I64 {
     ^at: I64{0}
     loop at < length {
         count: observe_syscall(I64{1}, fd, wrapping(bytes + at), wrapping(length - at), I64{0})
-        if (count == I64{-4}) { next }
+        if (count == I64{-4}) { skip }
         if (count < I64{0}) { return count }
         if (count == I64{0}) { return HOST_WRITE_ZERO }
         at = wrapping(at + count)
@@ -1300,12 +1300,12 @@ perf_precise_choose: fn(file: I64, timer: Bool) -> I64 {
     ^task: I64{0}
     paranoid: perf_samples_sysctl(rt_static_text("/proc/sys/kernel/perf_event_paranoid"))
     ^handle: I64{-1}
-    rings: if (timer) -> I64{0} else -> alloc_map_try(PERF_PRECISE_TABLE_BYTES)
+    rings: if (timer) { I64{0} } else { alloc_map_try(PERF_PRECISE_TABLE_BYTES) }
     if (rings != I64{0}) {
         max: perf_samples_sysctl(rt_static_text("/proc/sys/kernel/perf_event_max_stack"))
         #Unsafe("the table and the depth are set before the first sampler is armed, so no handler reads them before") {
             perf_precise_rings = rings
-            perf_precise_depth = if (max == PERF_PARANOID_NONE) -> PERF_PRECISE_MAX_STACK else -> max
+            perf_precise_depth = if (max == PERF_PARANOID_NONE) { PERF_PRECISE_MAX_STACK } else { max }
         }
         if (paranoid <= I64{1}) {
             cycles: perf_precise_cycles()
@@ -1346,7 +1346,7 @@ perf_precise_choose: fn(file: I64, timer: Bool) -> I64 {
     }
     if (file >= I64{0}) {
         precise: perf_precise_source == PERF_PC_IBS_OP || perf_precise_source == PERF_PC_PEBS
-        period: if (precise) -> perf_precise_period else -> wrapping(perf_samples_interval_us * I64{1000})
+        period: if (precise) { perf_precise_period } else { wrapping(perf_samples_interval_us * I64{1000}) }
         #Unsafe("eight writes of a stack-local word, which the kernel copies before each call returns") {
             ^_: os_write_word_i64(file, perf_precise_source, I64{8})
             ^_: os_write_word_i64(file, ibs, I64{8})
@@ -1354,7 +1354,7 @@ perf_precise_choose: fn(file: I64, timer: Bool) -> I64 {
             ^_: os_write_word_i64(file, task, I64{8})
             ^_: os_write_word_i64(file, paranoid, I64{8})
             ^_: os_write_word_i64(file, period, I64{8})
-            ^_: os_write_word_i64(file, if (timer) -> I64{1} else -> I64{0}, I64{8})
+            ^_: os_write_word_i64(file, if (timer) { I64{1} } else { I64{0} }, I64{8})
             ^_: os_write_word_i64(file, perf_precise_depth, I64{8})
         }
         ^_: observe_syscall(I64{3}, file, I64{0}, I64{0}, I64{0})
@@ -1375,7 +1375,7 @@ perf_samples_sysctl: fn(path: I64) -> I64 {
     count: observe_syscall(I64{0}, fd, scratch, I64{16}, I64{0})
     ^_: observe_syscall(I64{3}, fd, I64{0}, I64{0}, I64{0})
     negative: count > I64{0} && rt_text_byte(scratch) == I64{45}
-    ^at: if (negative) -> I64{1} else -> I64{0}
+    ^at: if (negative) { I64{1} } else { I64{0} }
     first: at
     ^value: I64{0}
     loop at < count {
@@ -1386,7 +1386,7 @@ perf_samples_sysctl: fn(path: I64) -> I64 {
     }
     jet_rt_free(scratch, I64{16}, I64{8})
     if (at == first) { return PERF_PARANOID_NONE }
-    if (negative) -> wrapping(I64{0} - value) else -> value
+    if (negative) { wrapping(I64{0} - value) } else { value }
 }
 
 // The CPU cycles this thread runs in perf_samples_interval_us of its CPU
@@ -1426,7 +1426,7 @@ perf_precise_cycles: fn() -> I64 {
     jet_rt_free(attr, I64{72}, I64{8})
     if (read != I64{16} || ran <= I64{0} || count <= I64{0}) { return I64{-5} }
     cycles: wrapping(count * goal) / ran
-    if (cycles < I64{16}) -> I64{16} else -> cycles & I64{-16}
+    if (cycles < I64{16}) { I64{16} } else { cycles & I64{-16} }
 }
 
 // Arm this thread's sampler of `source` (perf_precise_open) at its period:
@@ -1437,7 +1437,7 @@ perf_precise_cycles: fn() -> I64 {
 // kernel refused, ENOENT where there is no `ibs_op` PMU.
 perf_precise_arm: fn(source: I64) -> I64 {
     attr: jet_rt_alloc(I64{96}, I64{8})
-    period: if (source == PERF_PC_TASK_CLOCK) -> wrapping(perf_samples_interval_us * I64{1000}) else -> perf_precise_period
+    period: if (source == PERF_PC_TASK_CLOCK) { wrapping(perf_samples_interval_us * I64{1000}) } else { perf_precise_period }
     ^fd: perf_precise_open(attr, source, period)
     if (fd >= I64{0}) { fd = perf_precise_attach(fd) }
     jet_rt_free(attr, I64{96}, I64{8})
@@ -1461,7 +1461,7 @@ perf_precise_arm: fn(source: I64) -> I64 {
 // the negated errno of the call the kernel refused.
 perf_precise_open: fn(attr: I64, source: I64, period: I64) -> I64 {
     thread_zero(attr, I64{96})
-    ^kind: if (source == PERF_PC_TASK_CLOCK) -> I64{1} else -> I64{0}
+    ^kind: if (source == PERF_PC_TASK_CLOCK) { I64{1} } else { I64{0} }
     if (source == PERF_PC_IBS_OP) {
         kind = perf_topdown_pmu(rt_static_text("/sys/bus/event_source/devices/ibs_op/type"), attr)
     }
@@ -1478,11 +1478,11 @@ perf_precise_open: fn(attr: I64, source: I64, period: I64) -> I64 {
     // (perf_precise_attach), so its wakeups go unset.
     clock: source == PERF_PC_TASK_CLOCK
     rt_text_store(attr, kind | (I64{96} << I64{32}))
-    rt_text_store(wrapping(attr + I64{8}), if (clock) -> I64{1} else -> I64{0})
+    rt_text_store(wrapping(attr + I64{8}), if (clock) { I64{1} } else { I64{0} })
     rt_text_store(wrapping(attr + I64{16}), period)
     rt_text_store(wrapping(attr + I64{24}), I64{12341})
-    rt_text_store(wrapping(attr + I64{40}), if (source == PERF_PC_PEBS) -> I64{35717217} else -> I64{35651681})
-    rt_text_store(wrapping(attr + I64{64}), if (source == PERF_PC_IBS_OP) -> I64{1} else -> I64{0})
+    rt_text_store(wrapping(attr + I64{40}), if (source == PERF_PC_PEBS) { I64{35717217} } else { I64{35651681} })
+    rt_text_store(wrapping(attr + I64{64}), if (source == PERF_PC_IBS_OP) { I64{1} } else { I64{0} })
     rt_text_store(wrapping(attr + I64{80}), I64{448})
     rt_text_store(wrapping(attr + I64{88}), PERF_PRECISE_STACK | (I64{1} << I64{32}))
     return os_perf_event_open_i64(attr, I64{0}, I64{-1}, I64{-1}, I64{8})
@@ -1502,7 +1502,7 @@ perf_precise_attach: fn(fd: I64) -> I64 {
         return I64{-24}
     }
     ring: alloc_map_shared(perf_precise_ring_bytes(), fd)
-    ^result: if (ring < I64{0}) -> ring else -> I64{0}
+    ^result: if (ring < I64{0}) { ring } else { I64{0} }
     if (result >= I64{0}) {
         // The first store to a perf ring's first page takes a write fault
         // that the kernel abandons, and retries from user mode, whenever a
@@ -1521,7 +1521,7 @@ perf_precise_attach: fn(fd: I64) -> I64 {
         if (timer >= I64{0}) {
             sync_store(wrapping(ring + PERF_PRECISE_TIMER), wrapping(timer + I64{1}))
         }
-        result = if (timer < I64{0}) -> timer else -> I64{0}
+        result = if (timer < I64{0}) { timer } else { I64{0} }
     }
     if (result >= I64{0}) { result = observe_syscall(I64{16}, fd, I64{9216}, I64{0}, I64{0}) }
     if (result < I64{0}) {
@@ -1673,18 +1673,18 @@ perf_precise_cost: fn(source: I64, fd: I64) {
     // openat(AT_FDCWD, name, O_RDONLY|O_CLOEXEC)
     rt_text_store(wrapping(scratch + I64{112}), observe_syscall(I64{257}, I64{-100}, name, I64{524288}, I64{0}))
     jet_rt_free(name, wrapping(rt_text_len(path) + I64{1}), I64{1})
-    period: if (source == PERF_PC_TASK_CLOCK) -> PERF_PRECISE_COST_NS else -> (perf_precise_period / I64{12}) & I64{-16}
-    timer: perf_precise_open(scratch, source, if (period < I64{16}) -> I64{16} else -> period)
-    ring: if (timer < I64{0}) -> I64{-1} else -> alloc_map_shared(perf_precise_ring_bytes(), timer)
+    period: if (source == PERF_PC_TASK_CLOCK) { PERF_PRECISE_COST_NS } else { (perf_precise_period / I64{12}) & I64{-16} }
+    timer: perf_precise_open(scratch, source, if (period < I64{16}) { I64{16} } else { period })
+    ring: if (timer < I64{0}) { I64{-1} } else { alloc_map_shared(perf_precise_ring_bytes(), timer) }
     if (ring >= I64{0}) {
         sync_store(wrapping(ring + I64{1032}), I64{0})
         shallow: perf_precise_cost_at(timer, ring, scratch, I64{0}, I64{0}, PERF_PRECISE_ROUNDS, false)
         frames: rt_text_word(wrapping(scratch + I64{104}))
         deep: perf_precise_cost_at(timer, ring, scratch, PERF_PRECISE_DEEP, I64{0}, PERF_PRECISE_ROUNDS, false)
         more: wrapping(rt_text_word(wrapping(scratch + I64{104})) - frames)
-        each: if (more >= PERF_PRECISE_DEEP / I64{2} && deep > shallow) -> wrapping(deep - shallow) / more else -> I64{0}
+        each: if (more >= PERF_PRECISE_DEEP / I64{2} && deep > shallow) { wrapping(deep - shallow) / more } else { I64{0} }
         base: wrapping(shallow - wrapping(each * frames))
-        cost: if (base < I64{0}) -> I64{0} else -> base
+        cost: if (base < I64{0}) { I64{0} } else { base }
         rings: perf_precise_rings
         sync_store(wrapping(rings + PERF_PRECISE_FRAME_PS), each)
         sync_store(wrapping(rings + PERF_PRECISE_COST_PS), cost)
@@ -1722,7 +1722,7 @@ perf_precise_cost: fn(source: I64, fd: I64) {
 // PERF_PRECISE_RECAL drains, which the handler's charge counts.
 perf_precise_recalibrate: fn(ring: I64) {
     rings: perf_precise_rings
-    state: if (rings == I64{0}) -> I64{0} else -> sync_load(wrapping(rings + PERF_PRECISE_COST_STATE))
+    state: if (rings == I64{0}) { I64{0} } else { sync_load(wrapping(rings + PERF_PRECISE_COST_STATE)) }
     if (state == I64{0}) {
         return
     }
@@ -1731,7 +1731,7 @@ perf_precise_recalibrate: fn(ring: I64) {
         return
     }
     drains: wrapping(rt_text_word(wrapping(state + PERF_PRECISE_COST_DRAINS)) + I64{1})
-    rt_text_store(wrapping(state + PERF_PRECISE_COST_DRAINS), if (drains < PERF_PRECISE_RECAL) -> drains else -> I64{0})
+    rt_text_store(wrapping(state + PERF_PRECISE_COST_DRAINS), if (drains < PERF_PRECISE_RECAL) { drains } else { I64{0} })
     if (drains < PERF_PRECISE_RECAL) {
         return
     }
@@ -1747,7 +1747,7 @@ perf_precise_recalibrate: fn(ring: I64) {
     last: wrapping(state + PERF_PRECISE_COST_LAST)
     rt_text_store(wrapping(last + wrapping((timed % PERF_PRECISE_KEPT) * I64{8})), base)
     cost: perf_precise_median(last, wrapping(state + PERF_PRECISE_COST_SORT), PERF_PRECISE_KEPT)
-    sync_store(wrapping(rings + PERF_PRECISE_COST_PS), if (cost < I64{0}) -> I64{0} else -> cost)
+    sync_store(wrapping(rings + PERF_PRECISE_COST_PS), if (cost < I64{0}) { I64{0} } else { cost })
 }
 
 // The drains of the start thread's ring between the drain timer's timings
@@ -1802,7 +1802,7 @@ perf_precise_present_ns: fn(scratch: I64, handler: Bool) -> I64 {
     read: observe_syscall(I64{17}, stat, text, PERF_PRECISE_STAT_TEXT, I64{0})
     if (read <= I64{0}) { return now }
     ^at: I64{0}
-    loop at < read && rt_text_byte(wrapping(text + at)) != (I64{32}) -> at = wrapping(at + I64{1})
+    loop at < read && rt_text_byte(wrapping(text + at)) != (I64{32}) { at = wrapping(at + I64{1}) }
     at = wrapping(at + I64{1})
     ^waited: I64{0}
     loop at < read {
@@ -1889,8 +1889,8 @@ perf_precise_cost_at: fn(timer: I64, ring: I64, scratch: I64, depth: I64, first:
         pair = wrapping(pair + I64{1})
     }
     rt_text_store(wrapping(scratch + I64{96}), samples)
-    rt_text_store(wrapping(scratch + I64{104}), if (samples == I64{0}) -> I64{0} else -> entries / samples)
-    if (kept == I64{0}) -> I64{0} else -> perf_precise_median(sort, sort, kept)
+    rt_text_store(wrapping(scratch + I64{104}), if (samples == I64{0}) { I64{0} } else { entries / samples })
+    if (kept == I64{0}) { I64{0} } else { perf_precise_median(sort, sort, kept) }
 }
 
 // The median of the `count` words at `words`, sorted into the `count`
@@ -1933,17 +1933,17 @@ perf_precise_spin: fn(seed: I64) -> I64 {
 // `scratch` at 96 (samples) and 104 (their callchain entries), and free
 // them for the kernel.
 perf_precise_ring_count: fn(ring: I64, scratch: I64) {
-    data: wrapping(ring + PERF_PRECISE_PAGE)
+    data_value: wrapping(ring + PERF_PRECISE_PAGE)
     mask: wrapping(wrapping(PERF_PRECISE_PAGES * PERF_PRECISE_PAGE) - I64{1})
     filled: sync_load(wrapping(ring + I64{1024}))
     ^tail: rt_text_word(wrapping(ring + I64{1032}))
     loop tail < filled {
-        header: rt_text_word(wrapping(data + (tail & mask)))
+        header: rt_text_word(wrapping(data_value + (tail & mask)))
         size: (header >> I64{48}) & I64{65535}
         if (size == I64{0}) { break }
         if ((header & I64{4294967295}) == I64{9}) {
             rt_text_store(wrapping(scratch + I64{96}), wrapping(rt_text_word(wrapping(scratch + I64{96})) + I64{1}))
-            rt_text_store(wrapping(scratch + I64{104}), wrapping(rt_text_word(wrapping(scratch + I64{104})) + rt_text_word(wrapping(data + (wrapping(tail + PERF_PRECISE_ENTRIES) & mask)))))
+            rt_text_store(wrapping(scratch + I64{104}), wrapping(rt_text_word(wrapping(scratch + I64{104})) + rt_text_word(wrapping(data_value + (wrapping(tail + PERF_PRECISE_ENTRIES) & mask)))))
         }
         tail = wrapping(tail + size)
     }
@@ -1960,7 +1960,7 @@ perf_precise_ring: fn(info: I64) -> I64 {
         return I64{-1}
     }
     ring: sync_load(wrapping(thread_base() + PERF_SAMPLES_TCB_RING))
-    if (ring == I64{0}) -> I64{-1} else -> ring
+    if (ring == I64{0}) { I64{-1} } else { ring }
 }
 
 // Write a timer's sample: `pc`, once for each of its `periods`, the
@@ -2003,7 +2003,7 @@ perf_samples_ring_drain: fn(ring: I64, tcb: I64) {
     }
     buffer: perf_samples_buffer
     task: perf_samples_task_of(tcb)
-    data: wrapping(ring + PERF_PRECISE_PAGE)
+    data_value: wrapping(ring + PERF_PRECISE_PAGE)
     ^slot: I64{0}
     ^samples: I64{0}
     ^entries: I64{0}
@@ -2014,7 +2014,7 @@ perf_samples_ring_drain: fn(ring: I64, tcb: I64) {
     loop tail != filled {
         if (slot == I64{0} && buffer != I64{0}) { slot = perf_samples_claim(buffer) }
         loop tail < filled {
-            header: perf_samples_ring_word(data, tail)
+            header: perf_samples_ring_word(data_value, tail)
             size: (header >> I64{48}) & I64{65535}
             if (size == I64{0}) {
                 tail = filled
@@ -2022,17 +2022,17 @@ perf_samples_ring_drain: fn(ring: I64, tcb: I64) {
             }
             kind: header & I64{4294967295}
             if (kind == I64{9}) {
-                chain: perf_samples_ring_sample(fd, buffer, slot, data, tail, task)
+                chain: perf_samples_ring_sample(fd, buffer, slot, data_value, tail, task)
                 samples = wrapping(samples + I64{1})
                 entries = wrapping(entries + chain)
                 if (wrapping(chain - I64{1}) >= perf_precise_depth) { cut = wrapping(cut + I64{1}) }
             } else if (kind == I64{2}) {
-                count: perf_samples_ring_word(data, wrapping(tail + I64{16}))
+                count: perf_samples_ring_word(data_value, wrapping(tail + I64{16}))
                 dropped = wrapping(dropped + count)
                 lost: perf_samples_lost_word()
                 if (lost != I64{0}) { ^_: sync_add(lost, count) }
             } else if (kind == I64{5} || kind == I64{6}) {
-                perf_samples_ring_throttle(fd, data, tail, kind == I64{5})
+                perf_samples_ring_throttle(fd, data_value, tail, kind == I64{5})
             }
             tail = wrapping(tail + size)
         }
@@ -2056,8 +2056,8 @@ perf_samples_ring_drain: fn(ring: I64, tcb: I64) {
 // The word of a sampler's ring at `at` past `data`, its samples, which
 // wrap at PERF_PRECISE_PAGES; each of a record's words is 8-aligned, so
 // none straddles the wrap.
-perf_samples_ring_word: fn(data: I64, at: I64) -> I64 {
-    rt_text_word(wrapping(data + (at & wrapping(wrapping(PERF_PRECISE_PAGES * PERF_PRECISE_PAGE) - I64{1}))))
+perf_samples_ring_word: fn(data_value: I64, at: I64) -> I64 {
+    rt_text_word(wrapping(data_value + (at & wrapping(wrapping(PERF_PRECISE_PAGES * PERF_PRECISE_PAGE) - I64{1}))))
 }
 
 // The address of tally `index` of the record buffer `buffer`: its words
@@ -2093,24 +2093,24 @@ perf_samples_tally: fn(buffer: I64, index: I64) -> I64 {
 // where `slot` is 0 it holds that pointer and those words alone, built in
 // the ring's control page (PERF_PRECISE_ALONE). The callchain's entry
 // count, which the drain tallies.
-perf_samples_ring_sample: fn(fd: I64, buffer: I64, slot: I64, data: I64, at: I64, task: I64) -> I64 {
+perf_samples_ring_sample: fn(fd: I64, buffer: I64, slot: I64, data_value: I64, at: I64, task: I64) -> I64 {
     bias: perf_samples_bias
-    precise: wrapping(perf_samples_ring_word(data, wrapping(at + I64{8})) - bias)
-    entries: perf_samples_ring_word(data, wrapping(at + PERF_PRECISE_ENTRIES))
+    precise: wrapping(perf_samples_ring_word(data_value, wrapping(at + I64{8})) - bias)
+    entries: perf_samples_ring_word(data_value, wrapping(at + PERF_PRECISE_ENTRIES))
     if (slot == I64{0}) {
-        alone: wrapping(wrapping(data - PERF_PRECISE_PAGE) + PERF_PRECISE_ALONE)
-        perf_samples_ring_timed(data, at, task, wrapping(alone + I64{8}))
+        alone: wrapping(wrapping(data_value - PERF_PRECISE_PAGE) + PERF_PRECISE_ALONE)
+        perf_samples_ring_timed(data_value, at, task, wrapping(alone + I64{8}))
         perf_samples_put_one(fd, I64{0}, alone, wrapping(I64{1} + PERF_SAMPLES_TIMED) << PERF_SAMPLES_ADDRESS_BITS, precise)
         return entries
     }
     chain: wrapping(at + wrapping(PERF_PRECISE_ENTRIES + I64{8}))
     regs: wrapping(chain + wrapping(entries * I64{8}))
-    abi: perf_samples_ring_word(data, regs)
-    pc: if (abi == I64{0}) -> precise else -> wrapping(perf_samples_ring_word(data, wrapping(regs + I64{24})) - bias)
+    abi: perf_samples_ring_word(data_value, regs)
+    pc: if (abi == I64{0}) { precise } else { wrapping(perf_samples_ring_word(data_value, wrapping(regs + I64{24})) - bias) }
     room: wrapping(PERF_SAMPLES_DEPTH - PERF_SAMPLES_TIMED)
     ^count: I64{2}
     side: perf_samples_side(slot, buffer)
-    rows: if (side == I64{0}) -> I64{0} else -> perf_samples_side_rows(side)
+    rows: if (side == I64{0}) { I64{0} } else { perf_samples_side_rows(side) }
     rules: perf_samples_scratch(slot, buffer)
     // The record is built where the side writes it out from while records
     // are buffered (perf_samples_out), so it is copied once, else in the
@@ -2118,18 +2118,18 @@ perf_samples_ring_sample: fn(fd: I64, buffer: I64, slot: I64, data: I64, at: I64
     // first, the kernel's callchain, two walks each of at most a word per
     // word of the stack's copy, and its time and task.
     out: perf_samples_out(fd, side, wrapping(wrapping(entries + PERF_SAMPLES_TIMED) + wrapping(I64{2} + wrapping(PERF_PRECISE_STACK / I64{4}))))
-    base: if (out == I64{0}) -> slot else -> wrapping(out - I64{16})
+    base: if (out == I64{0}) { slot } else { wrapping(out - I64{16}) }
     // The call site a handler's return into the restorer reads as.
     restorer: wrapping(wrapping(rt_process_signal_restore_address() - I64{1}) - bias)
     if (abi != I64{0} && perf_samples_in_code(pc)) {
-        bp: perf_samples_ring_word(data, wrapping(regs + I64{8}))
-        stack: perf_samples_ring_word(data, wrapping(regs + I64{16}))
+        bp: perf_samples_ring_word(data_value, wrapping(regs + I64{8}))
+        stack: perf_samples_ring_word(data_value, wrapping(regs + I64{16}))
         // The copy's size word, its bytes, then how many of them the
         // kernel copied.
         sized: wrapping(regs + I64{32})
-        size: perf_samples_ring_word(data, sized)
+        size: perf_samples_ring_word(data_value, sized)
         bytes: wrapping(sized + I64{8})
-        copied: if (size == I64{0}) -> I64{0} else -> perf_samples_ring_word(data, wrapping(bytes + size))
+        copied: if (size == I64{0}) { I64{0} } else { perf_samples_ring_word(data_value, wrapping(bytes + size)) }
         ^frame: bp
         ^sp: stack
         ^address: pc
@@ -2147,12 +2147,12 @@ perf_samples_ring_sample: fn(fd: I64, buffer: I64, slot: I64, data: I64, at: I64
             rule: rt_text_word(wrapping(row + PERF_CFI_RBP_RULE))
             if {
                 (rule == PERF_CFI_SAVED) -> {
-                    frame = perf_samples_ring_stack(data, bytes, copied, stack, wrapping(cfa + rt_text_word(wrapping(row + PERF_CFI_RBP_OFFSET))))
+                    frame = perf_samples_ring_stack(data_value, bytes, copied, stack, wrapping(cfa + rt_text_word(wrapping(row + PERF_CFI_RBP_OFFSET))))
                 }
                 (rule == PERF_CFI_UNKNOWN) -> frame = I64{0}
                 else -> {}
             }
-            site: wrapping(wrapping(perf_samples_ring_stack(data, bytes, copied, stack, wrapping(cfa + rt_text_word(wrapping(row + PERF_CFI_RA_OFFSET)))) - I64{1}) - bias)
+            site: wrapping(wrapping(perf_samples_ring_stack(data_value, bytes, copied, stack, wrapping(cfa + rt_text_word(wrapping(row + PERF_CFI_RA_OFFSET)))) - I64{1}) - bias)
             if (!perf_samples_in_code(site) || site == restorer) {
                 frame = I64{0}
                 break
@@ -2162,10 +2162,10 @@ perf_samples_ring_sample: fn(fd: I64, buffer: I64, slot: I64, data: I64, at: I64
             sp = cfa
             address = site
         }
-        if (frame == bp && frame >= sp && perf_samples_ring_word(data, chain) == PERF_PRECISE_CONTEXT_USER) {
+        if (frame == bp && frame >= sp && perf_samples_ring_word(data_value, chain) == PERF_PRECISE_CONTEXT_USER) {
             ^index: I64{2}
             loop index < entries && count < room {
-                site: wrapping(wrapping(perf_samples_ring_word(data, wrapping(chain + wrapping(index * I64{8}))) - I64{1}) - bias)
+                site: wrapping(wrapping(perf_samples_ring_word(data_value, wrapping(chain + wrapping(index * I64{8}))) - I64{1}) - bias)
                 if (!perf_samples_in_code(site) || site == restorer) { break }
                 rt_text_store(wrapping(base + wrapping(wrapping(count + I64{1}) * I64{8})), site)
                 count = wrapping(count + I64{1})
@@ -2174,16 +2174,16 @@ perf_samples_ring_sample: fn(fd: I64, buffer: I64, slot: I64, data: I64, at: I64
         } else {
             loop frame != (I64{0}) && count < room {
                 if (frame < sp || frame & I64{7} != I64{0}) { break }
-                site: wrapping(wrapping(perf_samples_ring_stack(data, bytes, copied, stack, wrapping(frame + I64{8})) - I64{1}) - bias)
+                site: wrapping(wrapping(perf_samples_ring_stack(data_value, bytes, copied, stack, wrapping(frame + I64{8})) - I64{1}) - bias)
                 if (!perf_samples_in_code(site) || site == restorer) { break }
                 rt_text_store(wrapping(base + wrapping(wrapping(count + I64{1}) * I64{8})), site)
                 count = wrapping(count + I64{1})
-                caller: perf_samples_ring_stack(data, bytes, copied, stack, frame)
-                frame = if (caller > frame) -> caller else -> I64{0}
+                caller: perf_samples_ring_stack(data_value, bytes, copied, stack, frame)
+                frame = if (caller > frame) { caller } else { I64{0} }
             }
         }
     }
-    perf_samples_ring_timed(data, at, task, wrapping(base + wrapping(wrapping(count + I64{1}) * I64{8})))
+    perf_samples_ring_timed(data_value, at, task, wrapping(base + wrapping(wrapping(count + I64{1}) * I64{8})))
     count = wrapping(count + PERF_SAMPLES_TIMED)
     perf_samples_put_precise(fd, side, rules, wrapping(base + I64{8}), count << PERF_SAMPLES_ADDRESS_BITS, pc, precise)
     entries
@@ -2196,19 +2196,19 @@ perf_samples_ring_sample: fn(fd: I64, buffer: I64, slot: I64, data: I64, at: I64
 // count word, the ring's sampler's serial (PERF_PRECISE_SERIAL) above the
 // low PERF_SAMPLES_ADDRESS_BITS of its event's count as the kernel took the
 // sample (PERF_PRECISE_READ).
-perf_samples_ring_timed: fn(data: I64, at: I64, task: I64, words: I64) {
-    rt_text_store(words, perf_samples_since_epoch(perf_samples_ring_word(data, wrapping(at + I64{16}))))
+perf_samples_ring_timed: fn(data_value: I64, at: I64, task: I64, words: I64) {
+    rt_text_store(words, perf_samples_since_epoch(perf_samples_ring_word(data_value, wrapping(at + I64{16}))))
     rt_text_store(wrapping(words + I64{8}), task)
-    serial: rt_text_word(wrapping(wrapping(data - PERF_PRECISE_PAGE) + PERF_PRECISE_SERIAL))
-    count: perf_samples_ring_word(data, wrapping(at + PERF_PRECISE_READ))
+    serial: rt_text_word(wrapping(wrapping(data_value - PERF_PRECISE_PAGE) + PERF_PRECISE_SERIAL))
+    count: perf_samples_ring_word(data_value, wrapping(at + PERF_PRECISE_READ))
     rt_text_store(wrapping(words + I64{16}), (serial << PERF_SAMPLES_ADDRESS_BITS) | (count & PERF_SAMPLES_ADDRESS_MASK))
 }
 
 // A monotonic time `time` from the process epoch (time_host_epoch_ns), -1
 // before the epoch is known.
-perf_samples_since_epoch: fn(time: I64) -> I64 {
+perf_samples_since_epoch: fn(time_value: I64) -> I64 {
     epoch: time_host_epoch_ns(perf_zone_clock)
-    if (epoch == I64{0}) -> I64{-1} else -> wrapping(time - epoch)
+    if (epoch == I64{0}) { I64{-1} } else { wrapping(time_value - epoch) }
 }
 
 // Write the throttle record (PERF_SAMPLES_THROTTLED) of the kernel's
@@ -2217,24 +2217,24 @@ perf_samples_since_epoch: fn(time: I64) -> I64 {
 // serial, the record's time (at 8: its sampler was opened without
 // sample_id_all, so the record is its header, time, id and stream id) from
 // the epoch, and whether it throttles (PERF_RECORD_THROTTLE, `on`).
-perf_samples_ring_throttle: fn(fd: I64, data: I64, at: I64, on: Bool) {
-    control: wrapping(data - PERF_PRECISE_PAGE)
+perf_samples_ring_throttle: fn(fd: I64, data_value: I64, at: I64, on: Bool) {
+    control: wrapping(data_value - PERF_PRECISE_PAGE)
     record: wrapping(control + PERF_PRECISE_THROTTLE)
     rt_text_store(record, (PERF_SAMPLES_THROTTLED_WORDS << PERF_SAMPLES_ADDRESS_BITS) | (PERF_SAMPLES_CLOCK << PERF_SAMPLES_KIND_BITS) | PERF_SAMPLES_THROTTLED)
     rt_text_store(wrapping(record + I64{8}), rt_text_word(wrapping(control + PERF_PRECISE_SERIAL)))
-    rt_text_store(wrapping(record + I64{16}), perf_samples_since_epoch(perf_samples_ring_word(data, wrapping(at + I64{8}))))
-    rt_text_store(wrapping(record + I64{24}), if on -> I64{1} else -> I64{0})
+    rt_text_store(wrapping(record + I64{16}), perf_samples_since_epoch(perf_samples_ring_word(data_value, wrapping(at + I64{8}))))
+    rt_text_store(wrapping(record + I64{24}), if on { I64{1} } else { I64{0} })
     perf_samples_send(fd, record, wrapping(PERF_SAMPLES_THROTTLED_WORDS * I64{8}))
 }
 
 // The word at `address` of the stack a sample copied: `copied` bytes from
 // rsp `stack`, at `bytes` past `data` in its ring; 0 outside them.
-perf_samples_ring_stack: fn(data: I64, bytes: I64, copied: I64, stack: I64, address: I64) -> I64 {
+perf_samples_ring_stack: fn(data_value: I64, bytes: I64, copied: I64, stack: I64, address: I64) -> I64 {
     offset: wrapping(address - stack)
     if (offset < I64{0} || offset & I64{7} != I64{0} || wrapping(offset + I64{8}) > copied) {
         return I64{0}
     }
-    perf_samples_ring_word(data, wrapping(bytes + offset))
+    perf_samples_ring_word(data_value, wrapping(bytes + offset))
 }
 
 // The task a CPU-time sample taken while the TCB `tcb` ran is charged to:
@@ -2244,7 +2244,7 @@ perf_samples_ring_stack: fn(data: I64, bytes: I64, copied: I64, stack: I64, addr
 perf_samples_task_of: fn(tcb: I64) -> I64 {
     if (tcb == I64{0} || sync_load(wrapping(tcb + I64{16})) == I64{0}) { return I64{0} }
     id: perf_flight_task(tcb, false)
-    if (id == I64{0}) -> I64{1} else -> id
+    if (id == I64{0}) { I64{1} } else { id }
 }
 
 // Drain the ring of the sampler the TCB `tcb` holds (PERF_SAMPLES_TCB_RING)
@@ -2309,7 +2309,7 @@ perf_samples_put_precise: fn(fd: I64, side: I64, scratch: I64, record: I64, head
         perf_samples_put_one(fd, side, I64{0}, head, precise)
         return
     }
-    trailer: if ((head >> PERF_SAMPLES_KIND_BITS) == I64{0}) -> PERF_SAMPLES_TIMED else -> I64{0}
+    trailer: if ((head >> PERF_SAMPLES_KIND_BITS) == I64{0}) { PERF_SAMPLES_TIMED } else { I64{0} }
     count: wrapping(((head >> PERF_SAMPLES_ADDRESS_BITS) & I64{2047}) - trailer)
     rt_text_store(wrapping(record + I64{8}), pc)
     // The sampled function's range: its rule row's when the side caches
@@ -2403,7 +2403,7 @@ perf_samples_send: fn(fd: I64, record: I64, bytes: I64) {
 // write (perf_samples_send); 0 when the start could not map the buffer.
 perf_samples_lost_word: fn() -> I64 {
     buffer: perf_samples_buffer
-    if (buffer == I64{0}) -> I64{0} else -> wrapping(buffer + wrapping(wrapping(wrapping(PERF_SAMPLES_DEPTH + I64{3}) + PERF_COUNTERS_SLOTS) * I64{8}))
+    if (buffer == I64{0}) { I64{0} } else { wrapping(buffer + wrapping(wrapping(wrapping(PERF_SAMPLES_DEPTH + I64{3}) + PERF_COUNTERS_SLOTS) * I64{8})) }
 }
 
 perf_samples_lost_add: fn() {
@@ -2414,7 +2414,7 @@ perf_samples_lost_add: fn() {
 // How many records the program made and could not write so far.
 perf_samples_lost: fn() -> I64 {
     word: perf_samples_lost_word()
-    if (word == I64{0}) -> I64{0} else -> sync_load(word)
+    if (word == I64{0}) { I64{0} } else { sync_load(word) }
 }
 
 // Appends the `bytes` of the record at `record` to the records `side`
@@ -2549,7 +2549,7 @@ perf_samples_side_bytes: fn() -> I64 {
 perf_samples_side: fn(slot: I64, buffer: I64) -> I64 {
     sides: perf_samples_sides
     if (sides == I64{0}) { return I64{0} }
-    index: if (slot == buffer) -> I64{0} else -> wrapping(wrapping(wrapping(slot - perf_samples_slots) / perf_samples_slot_bytes()) + I64{1})
+    index: if (slot == buffer) { I64{0} } else { wrapping(wrapping(wrapping(slot - perf_samples_slots) / perf_samples_slot_bytes()) + I64{1}) }
     wrapping(sides + wrapping(index * perf_samples_side_bytes()))
 }
 
@@ -2583,7 +2583,7 @@ perf_samples_flush: fn(fd: I64) {
     slots: perf_samples_slots
     ^index: I64{0}
     loop index <= PERF_SAMPLES_SLOTS {
-        busy: if (index == I64{0}) -> buffer else if (slots == I64{0}) -> I64{0} else -> wrapping(slots + wrapping(wrapping(index - I64{1}) * perf_samples_slot_bytes()))
+        busy: if (index == I64{0}) { buffer } else if (slots == I64{0}) { I64{0} } else { wrapping(slots + wrapping(wrapping(index - I64{1}) * perf_samples_slot_bytes())) }
         if (busy != I64{0}) {
             // sched_yield while a handler holds it.
             loop sync_cas(busy, I64{0}, I64{1}) != (I64{0}) {
@@ -2612,7 +2612,7 @@ perf_samples_cpu_clock_ns: fn(clock: I64) -> I64 {
     alloc_check_own_leave()
     ^status: I64{-1}
     status = os_clock_gettime_i64(clock, scratch)
-    ns: if (status == I64{0}) -> wrapping(wrapping(rt_text_word(scratch) * I64{1000000000}) + rt_text_word(wrapping(scratch + I64{8}))) else -> I64{0}
+    ns: if (status == I64{0}) { wrapping(wrapping(rt_text_word(scratch) * I64{1000000000}) + rt_text_word(wrapping(scratch + I64{8}))) } else { I64{0} }
     jet_rt_free(scratch, I64{16}, I64{8})
     ns
 }
@@ -2680,7 +2680,7 @@ perf_samples_exit: fn() {
 }
 
 // core.perf.heap_mark(name): the heap snapshot named by the borrowed text
-// `name` under `jet perf run --lens=alloc`, nothing otherwise.
+// `name` under `jet perf run --lens alloc`, nothing otherwise.
 #Export(c) jet_perf_heap_mark: fn(name: I64) { perf_samples_heap(name) }
 
 // What a row of the spans file (perf_spans_fd) is, in the high half of its
@@ -2911,14 +2911,14 @@ perf_zone_tables_turn: fn() {
     lock: perf_zone_lock
     sync_thread_lock(lock)
     now_on: perf_zones_on != I64{0}
-    want: if (now_on) -> PERF_ZONE_SITE_ON else -> PERF_ZONE_SITE_OFF
+    want: if (now_on) { PERF_ZONE_SITE_ON } else { PERF_ZONE_SITE_OFF }
     ^patched: true
     image: perf_zone_image_table()
     if (image != I64{0}) { patched = perf_zone_table_patch(image, want) }
     first: perf_zone_table_first
     if (first != I64{0} && patched) { patched = perf_zone_table_patch(first, want) }
     tables: perf_zone_tables
-    count: if (tables == I64{0}) -> I64{0} else -> sync_load(tables)
+    count: if (tables == I64{0}) { I64{0} } else { sync_load(tables) }
     ^index: I64{0}
     loop index < count && patched {
         patched = perf_zone_table_patch(sync_load(wrapping(wrapping(tables + I64{8}) + index * I64{8})), want)
@@ -2949,7 +2949,7 @@ perf_zone_image_table: fn() -> I64 {
 // both are refused.
 perf_zone_table_patch: fn(table: I64, want: I64) -> Bool {
     ^page: I64{0}
-    ^mem: I64{-1}
+    ^mem_value: I64{-1}
     ^refused: false
     sites: rt_text_word(table)
     ^at: I64{0}
@@ -2959,24 +2959,24 @@ perf_zone_table_patch: fn(table: I64, want: I64) -> Bool {
         rel: wrapping(((entry & I64{4294967295}) ~ I64{2147483648}) - I64{2147483648})
         site: wrapping(wrapping(wrapping(field + I64{4}) + rel) + ((entry >> I64{32}) & I64{4294967295}))
         if (rt_text_byte(site) != want) {
-            if (mem < I64{0}) {
+            if (mem_value < I64{0}) {
                 target: site & I64{-4096}
                 if (target != page) {
                     if (page != I64{0}) { ^_: perf_zone_protect(page, I64{5}) }
                     page = I64{0}
                     if (perf_zone_protect(target, I64{7})) { page = target } else {
-                        mem = perf_zone_mem_open()
-                        refused = mem < I64{0}
+                        mem_value = perf_zone_mem_open()
+                        refused = mem_value < I64{0}
                     }
                 }
             }
-            if (!refused && mem < I64{0}) { rt_text_put(site, want) }
-            if (!refused && mem >= I64{0}) { refused = !perf_zone_mem_put(mem, site, want) }
+            if (!refused && mem_value < I64{0}) { rt_text_put(site, want) }
+            if (!refused && mem_value >= I64{0}) { refused = !perf_zone_mem_put(mem_value, site, want) }
         }
         at += I64{1}
     }
     if (page != I64{0}) { ^_: perf_zone_protect(page, I64{5}) }
-    if (mem >= I64{0}) { ^_: observe_syscall(I64{3}, mem, I64{0}, I64{0}, I64{0}) }
+    if (mem_value >= I64{0}) { ^_: observe_syscall(I64{3}, mem_value, I64{0}, I64{0}, I64{0}) }
     !refused
 }
 
@@ -2998,10 +2998,10 @@ perf_zone_mem_open: fn() -> I64 {
 
 // Writes byte `value` at `address` through /proc/self/mem (`mem`), which
 // writes a read-only code page too; false when refused.
-perf_zone_mem_put: fn(mem: I64, address: I64, value: I64) -> Bool {
+perf_zone_mem_put: fn(mem_value: I64, address: I64, value: I64) -> Bool {
     scratch: wrapping(thread_base() + I64{232})
     rt_text_put(scratch, value)
-    return os_pwrite64_i64(mem, scratch, I64{1}, address) == I64{1}
+    return os_pwrite64_i64(mem_value, scratch, I64{1}, address) == I64{1}
 }
 
 // Zones were asked for but their sites stay skipped: the system refuses to
@@ -3123,14 +3123,14 @@ perf_zone_scale: fn() -> I64 {
 perf_zone_ns: fn(edge: I64, scale: I64) -> I64 {
     if (perf_zone_tsc == I64{0}) { return edge }
     since: wrapping(edge - perf_zone_tsc_base)
-    span: if (since < I64{0}) -> wrapping(I64{0} - since) else -> since
+    span: if (since < I64{0}) { wrapping(I64{0} - since) } else { since }
     // span * scale >> 30 in two halves: the high word's product shifted up,
     // the low word's down.
     high: wrapping(wrapping((span >> I64{32}) * scale) * I64{4})
     low: wrapping((span & I64{4294967295}) * scale) >> I64{30}
     scaled: wrapping(high + low)
-    now: if (since < I64{0}) -> wrapping(perf_zone_ns_base - scaled) else -> wrapping(perf_zone_ns_base + scaled)
-    if (now < I64{0}) -> I64{0} else -> now
+    now: if (since < I64{0}) { wrapping(perf_zone_ns_base - scaled) } else { wrapping(perf_zone_ns_base + scaled) }
+    if (now < I64{0}) { I64{0} } else { now }
 }
 
 // Now on the monotonic clock of the run's timeline (HostTime.jet
@@ -3144,7 +3144,7 @@ perf_zone_now: fn() -> I64 {
     epoch: time_host_epoch_ns(perf_zone_clock)
     if (epoch == I64{0}) { return time_host_monotonic_i64_at(perf_zone_clock) }
     now: wrapping(sync_now_ns() - epoch)
-    if (now < I64{0}) -> I64{0} else -> now
+    if (now < I64{0}) { I64{0} } else { now }
 }
 
 // The observed task this thread runs (Observe.jet observe_current_task),
@@ -3152,7 +3152,7 @@ perf_zone_now: fn() -> I64 {
 // (perf_zone_task_key): 1 outside every task.
 perf_zone_task: fn() -> I64 {
     current: jet_rt_tls_get(perf_zone_task_key)
-    if (current == I64{0}) -> I64{1} else -> current
+    if (current == I64{0}) { I64{1} } else { current }
 }
 
 // The close of the zone named by the borrowed text `name` that opened at
@@ -3196,20 +3196,14 @@ perf_zones_close_open: fn() {
     if (perf_zones_on == I64{0} && perf_spans_fd < I64{0}) {
         return
     }
-    out: jet_rt_alloc(I64{16}, I64{8})
+    out: jet_rt_alloc(I64{32}, I64{8})
     if (perf_zones_on != I64{0}) {
         loop {
-            rt_text_store(out, I64{0})
-            rt_text_store(wrapping(out + I64{8}), I64{0})
-            if !context_frame_pop_match(CONTEXT_FRAME_KIND_PERF_ZONE, I64{0}, out, wrapping(out + I64{8}), I64{0}) {
+            if !context_frame_pop_match(CONTEXT_FRAME_KIND_PERF_ZONE, I64{0}, out, wrapping(out + I64{24}), I64{0}) {
                 break
             }
-            name: rt_text_word(out)
-            start: rt_text_word(wrapping(out + I64{8}))
-            if (name != I64{0}) {
-                perf_zone_ring_put(start, perf_zone_edge(), name)
-                jet_rt_string_drop(name)
-            }
+            perf_zone_ring_put(rt_text_word(wrapping(out + I64{24})), perf_zone_edge(), out)
+            jet_rt_string_drop(out)
         }
     }
     loop {
@@ -3225,7 +3219,7 @@ perf_zones_close_open: fn() {
         }
         if (path != I64{0}) { jet_rt_string_drop(path) }
     }
-    jet_rt_free(out, I64{16}, I64{8})
+    jet_rt_free(out, I64{32}, I64{8})
 }
 
 // The zone's record in this thread's ring: plain stores, then one store of
@@ -3243,25 +3237,25 @@ perf_zone_ring_put: fn(start: I64, end: I64, name: I64) {
         perf_zone_row(PERF_ZONE_ZONE, perf_zone_ns(start, scale), perf_zone_ns(end, scale), name)
         return
     }
-    task: if (scheduler_control_current() == I64{0}) -> I64{0} else -> perf_zone_task()
+    task: if (scheduler_control_current() == I64{0}) { I64{0} } else { perf_zone_task() }
     line: perf_live_line(ring)
     if (line != I64{0} && perf_live_put(ring, line, PERF_ZONE_ZONE, start, end, task, rt_text_data(name), length)) {
         return
     }
     ^head: sync_load(ring)
     room: wrapping(PERF_ZONE_RING_BYTES - (head & PERF_ZONE_RING_MASK))
-    taken: if (room < size) -> wrapping(room + size) else -> size
+    taken: if (room < size) { wrapping(room + size) } else { size }
     if (wrapping(wrapping(head + taken) - sync_load(wrapping(ring + PERF_ZONE_RING_TAIL))) > PERF_ZONE_RING_BYTES) {
         perf_zone_ring_spill(ring)
     }
-    data: wrapping(ring + PERF_ZONE_RING_AT)
+    data_value: wrapping(ring + PERF_ZONE_RING_AT)
     if (room < size) {
         if (room >= I64{32}) {
-            rt_text_store(wrapping(wrapping(data + (head & PERF_ZONE_RING_MASK)) + I64{24}), PERF_ZONE_RING_SKIP << I64{32})
+            rt_text_store(wrapping(wrapping(data_value + (head & PERF_ZONE_RING_MASK)) + I64{24}), PERF_ZONE_RING_SKIP << I64{32})
         }
         head = wrapping(head + room)
     }
-    perf_zone_row_store(wrapping(data + (head & PERF_ZONE_RING_MASK)), PERF_ZONE_ZONE, start, end, task, rt_text_data(name), length)
+    perf_zone_row_store(wrapping(data_value + (head & PERF_ZONE_RING_MASK)), PERF_ZONE_ZONE, start, end, task, rt_text_data(name), length)
     sync_store(ring, wrapping(head + size))
 }
 
@@ -3334,16 +3328,16 @@ perf_zone_rings_drain: fn(buffer: I64) {
 perf_zone_ring_drain: fn(buffer: I64, ring: I64, scale: I64) {
     head: sync_load(ring)
     ^tail: sync_load(wrapping(ring + PERF_ZONE_RING_TAIL))
-    data: wrapping(ring + PERF_ZONE_RING_AT)
+    data_value: wrapping(ring + PERF_ZONE_RING_AT)
     loop tail != head {
         at: tail & PERF_ZONE_RING_MASK
         room: wrapping(PERF_ZONE_RING_BYTES - at)
-        record: wrapping(data + at)
-        shape: if (room < I64{32}) -> PERF_ZONE_RING_SKIP << I64{32} else -> rt_text_word(wrapping(record + I64{24}))
+        record: wrapping(data_value + at)
+        shape: if (room < I64{32}) { PERF_ZONE_RING_SKIP << I64{32} } else { rt_text_word(wrapping(record + I64{24})) }
         kind: shape >> I64{32}
         if (kind == PERF_ZONE_RING_SKIP) {
             tail = wrapping(tail + room)
-            next
+            skip
         }
         length: shape & I64{4294967295}
         start: perf_zone_ns(rt_text_word(record), scale)
@@ -3402,10 +3396,10 @@ perf_zone_row: fn(kind: I64, start: I64, end: I64, name: I64) {
         return
     }
     length: rt_text_len(name)
-    task: if (scheduler_control_current() == I64{0}) -> I64{0} else -> perf_zone_task()
+    task: if (scheduler_control_current() == I64{0}) { I64{0} } else { perf_zone_task() }
     if (kind != PERF_ZONE_ZONE && kind <= PERF_ZONE_PLOT && perf_live_on()) {
         ring: sync_load(wrapping(thread_base() + PERF_ZONE_TCB_RING))
-        line: if (ring == I64{0}) -> I64{0} else -> perf_live_line(ring)
+        line: if (ring == I64{0}) { I64{0} } else { perf_live_line(ring) }
         if (line != I64{0} && perf_live_put(ring, line, kind, start, end, task, rt_text_data(name), length)) {
             return
         }
@@ -3418,7 +3412,7 @@ perf_zone_row: fn(kind: I64, start: I64, end: I64, name: I64) {
 // One row into the spans buffer `buffer`, whose lock the caller holds, its
 // name the `length` bytes at `data`: the rows it holds are written out
 // first when it has no room for the row.
-perf_spans_put: fn(buffer: I64, kind: I64, start: I64, end: I64, task: I64, data: I64, length: I64) {
+perf_spans_put: fn(buffer: I64, kind: I64, start: I64, end: I64, task: I64, data_value: I64, length: I64) {
     size: I64{32} + length
     ^used: rt_text_word(wrapping(buffer + I64{8}))
     if (size > PERF_SPANS_BUFFER_BYTES || used + size > PERF_SPANS_BUFFER_BYTES) {
@@ -3427,22 +3421,22 @@ perf_spans_put: fn(buffer: I64, kind: I64, start: I64, end: I64, task: I64, data
     }
     if (size > PERF_SPANS_BUFFER_BYTES) {
         row: jet_rt_alloc(size, I64{8})
-        perf_zone_row_store(row, kind, start, end, task, data, length)
+        perf_zone_row_store(row, kind, start, end, task, data_value, length)
         perf_spans_write(buffer, row, size)
         jet_rt_free(row, size, I64{8})
     } else {
-        perf_zone_row_store(wrapping(wrapping(buffer + PERF_SPANS_HEADER_BYTES) + used), kind, start, end, task, data, length)
+        perf_zone_row_store(wrapping(wrapping(buffer + PERF_SPANS_HEADER_BYTES) + used), kind, start, end, task, data_value, length)
         used += size
     }
     rt_text_store(wrapping(buffer + I64{8}), used)
 }
 
-perf_zone_row_store: fn(row: I64, kind: I64, start: I64, end: I64, task: I64, data: I64, length: I64) {
+perf_zone_row_store: fn(row: I64, kind: I64, start: I64, end: I64, task: I64, data_value: I64, length: I64) {
     rt_text_store(row, start)
     rt_text_store(wrapping(row + I64{8}), end)
     rt_text_store(wrapping(row + I64{16}), task)
     rt_text_store(wrapping(row + I64{24}), length | (kind << I64{32}))
-    coll_copy(data, wrapping(row + I64{32}), length)
+    coll_copy(data_value, wrapping(row + I64{32}), length)
 }
 
 // The spans buffer's bytes for rows, and its header: the lock word, the
@@ -3586,7 +3580,7 @@ perf_samples_heap_take: fn(fd: I64, name: I64, frame: I64) -> I64 {
     alloc_check_track_release()
     if (pid > I64{0}) {
         ^reaped: I64{-4}
-        loop reaped == (I64{-4}) -> reaped = observe_syscall(I64{61}, pid, I64{0}, I64{0}, I64{0})
+        loop reaped == (I64{-4}) { reaped = observe_syscall(I64{61}, pid, I64{0}, I64{0}, I64{0}) }
     }
     held
 }
@@ -3652,7 +3646,7 @@ perf_samples_heap_write: fn(fd: I64, number: I64, name: I64, frame: I64) {
         }
     }
     full: rt_text_len(name)
-    length: if (full > PERF_SAMPLES_HEAP_NAME) -> PERF_SAMPLES_HEAP_NAME else -> full
+    length: if (full > PERF_SAMPLES_HEAP_NAME) { PERF_SAMPLES_HEAP_NAME } else { full }
     words: wrapping(I64{4} + wrapping(wrapping(length + I64{7}) / I64{8}))
     rt_text_store(wrapping(out + wrapping(wrapping(words - I64{1}) * I64{8})), I64{0})
     rt_text_store(out, (number & PERF_SAMPLES_ADDRESS_MASK) | (words << PERF_SAMPLES_ADDRESS_BITS) | (PERF_SAMPLES_HEAP_MARK << PERF_SAMPLES_KIND_BITS))
@@ -3939,7 +3933,7 @@ perf_samples_heap_find: fn(sorted: I64, count: I64, value: I64) -> I64 {
     if (low == I64{0}) { return I64{0} }
     entry: wrapping(sorted + wrapping(wrapping(low - I64{1}) * I64{16}))
     start: rt_text_word(entry)
-    if (value < wrapping(start + rt_text_word(wrapping(entry + I64{8})))) -> start else -> I64{0}
+    if (value < wrapping(start + rt_text_word(wrapping(entry + I64{8})))) { start } else { I64{0} }
 }
 
 // Sort the `count` two-word entries of `sorted` by their first word, in
@@ -4079,7 +4073,7 @@ perf_samples_alloc_open: fn() {
 // (Alloc.jet jet_rt_alloc_check_take), before it waits for the quarantine
 // lock; 0 when the lens counts nothing.
 perf_samples_alloc_began: fn() -> I64 {
-    if (perf_alloc_state == I64{0}) -> I64{0} else -> sync_now_ns()
+    if (perf_alloc_state == I64{0}) { I64{0} } else { sync_now_ns() }
 }
 
 // Count a tracking take's allocation of `size` bytes at its allocating
@@ -4145,7 +4139,7 @@ perf_samples_alloc_write: fn(fd: I64, totals: I64) {
     ^used: I64{0}
     ^index: I64{0}
     // No buffer, no record.
-    limit: if (out == I64{0}) -> I64{0} else -> capacity
+    limit: if (out == I64{0}) { I64{0} } else { capacity }
     loop index < limit {
         group: wrapping(table + wrapping(index * group_bytes))
         count: rt_text_word(group)
@@ -4206,16 +4200,15 @@ perf_samples_claim: fn(buffer: I64) -> I64 {
 // call frame information was not read.
 perf_samples_scratch: fn(slot: I64, buffer: I64) -> I64 {
     if (perf_cfi_scratch == I64{0}) { return I64{0} }
-    if (slot == buffer) -> perf_cfi_scratch else -> wrapping(slot + wrapping(wrapping(PERF_SAMPLES_DEPTH + I64{1}) * I64{8}))
+    if (slot == buffer) { perf_cfi_scratch } else { wrapping(slot + wrapping(wrapping(PERF_SAMPLES_DEPTH + I64{1}) * I64{8})) }
 }
 
 // The file `<samples><suffix>`, opened to append to as the samples file is,
 // or -1 when it cannot be.
 perf_samples_open_beside: fn(samples: I64, suffix: I64) -> I64 {
-    builder: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(builder, samples)
-    jet_rt_string_builder_push(builder, suffix)
-    path: jet_rt_string_builder_finish(builder)
+    path: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(path, samples)
+    jet_rt_string_builder_push(path, suffix)
     name: fd_c_path(path)
     fd: observe_syscall(I64{2}, name, PERF_SAMPLES_OPEN, I64{384}, I64{0})
     fd_c_path_drop(name, path)
@@ -4304,13 +4297,13 @@ perf_samples_wait: fn(slot: I64, name: I64, object: I64, start: I64) {
         return
     }
     end: time_host_monotonic_i64()
-    full: if (name == I64{0}) -> I64{0} else -> rt_text_len(name)
-    length: if (full > PERF_SAMPLES_WAIT_NAME) -> PERF_SAMPLES_WAIT_NAME else -> full
+    full: if (name == I64{0}) { I64{0} } else { rt_text_len(name) }
+    length: if (full > PERF_SAMPLES_WAIT_NAME) { PERF_SAMPLES_WAIT_NAME } else { full }
     // A socket's two addresses, the socket's own at `ends` and its peer's
     // 128 bytes on.
-    ends: if ((object >> PERF_SAMPLES_ADDRESS_BITS) == PERF_SAMPLES_OBJECT_SOCKET) -> jet_rt_alloc(I64{256}, I64{8}) else -> I64{0}
-    own: if (ends == I64{0}) -> I64{0} else -> perf_samples_sockaddr(object & PERF_SAMPLES_ADDRESS_MASK, false, ends)
-    peer: if (ends == I64{0}) -> I64{0} else -> perf_samples_sockaddr(object & PERF_SAMPLES_ADDRESS_MASK, true, wrapping(ends + I64{128}))
+    ends: if ((object >> PERF_SAMPLES_ADDRESS_BITS) == PERF_SAMPLES_OBJECT_SOCKET) { jet_rt_alloc(I64{256}, I64{8}) } else { I64{0} }
+    own: if (ends == I64{0}) { I64{0} } else { perf_samples_sockaddr(object & PERF_SAMPLES_ADDRESS_MASK, false, ends) }
+    peer: if (ends == I64{0}) { I64{0} } else { perf_samples_sockaddr(object & PERF_SAMPLES_ADDRESS_MASK, true, wrapping(ends + I64{128})) }
     text_words: wrapping(wrapping(wrapping(length + own) + peer) + I64{7}) >> I64{3}
     head: wrapping(I64{6} + text_words)
     size: wrapping(wrapping(head + PERF_SAMPLES_STACK_DEPTH) * I64{8})
@@ -4344,9 +4337,9 @@ perf_samples_wait: fn(slot: I64, name: I64, object: I64, start: I64) {
 perf_samples_sockaddr: fn(descriptor: I64, peer: Bool, into: I64) -> I64 {
     size: wrapping(into + I64{112})
     net_store_uint(size, I64{4}, I64{110})
-    named: observe_syscall(if peer -> I64{52} else -> I64{51}, descriptor, into, size, I64{0}) == I64{0}
-    length: if named -> net_load_uint(size, I64{4}) else -> I64{0}
-    if (length > I64{110}) -> I64{110} else -> length
+    named: observe_syscall(if peer { I64{52} } else { I64{51} }, descriptor, into, size, I64{0}) == I64{0}
+    length: if named { net_load_uint(size, I64{4}) } else { I64{0} }
+    if (length > I64{110}) { I64{110} } else { length }
 }
 
 // The record of a wake of `slot` at `at` on the monotonic clock, read
@@ -4367,10 +4360,10 @@ perf_samples_wake: fn(slot: I64, at: I64, waker: I64) {
     rt_text_store(wrapping(record + I64{8}), slot)
     rt_text_store(wrapping(record + I64{16}), at)
     current: waker < I64{0}
-    words: if current -> wrapping(perf_samples_stack(wrapping(record + I64{24})) + I64{3}) else -> I64{3}
+    words: if current { wrapping(perf_samples_stack(wrapping(record + I64{24})) + I64{3}) } else { I64{3} }
     ^id: waker
     if current {
-        id = if (scheduler_control_current() == I64{0}) -> I64{0} else -> observe_current_task()
+        id = if (scheduler_control_current() == I64{0}) { I64{0} } else { observe_current_task() }
     }
     rt_text_store(record, (id & PERF_SAMPLES_ADDRESS_MASK) | (words << PERF_SAMPLES_ADDRESS_BITS) | (PERF_SAMPLES_WAKE << PERF_SAMPLES_KIND_BITS))
     perf_samples_send(fd, record, wrapping(words * I64{8}))
@@ -4381,7 +4374,7 @@ perf_samples_wake: fn(slot: I64, at: I64, waker: I64) {
 // start could not map the buffer.
 perf_samples_lock_count: fn() -> I64 {
     buffer: perf_samples_buffer
-    if (buffer == I64{0}) -> I64{0} else -> wrapping(buffer + wrapping(wrapping(wrapping(PERF_SAMPLES_DEPTH + I64{2}) + PERF_COUNTERS_SLOTS) * I64{8}))
+    if (buffer == I64{0}) { I64{0} } else { wrapping(buffer + wrapping(wrapping(wrapping(PERF_SAMPLES_DEPTH + I64{2}) + PERF_COUNTERS_SLOTS) * I64{8})) }
 }
 
 // Under `jet perf run`, a task about to block on a Shared value's lock,
@@ -4423,7 +4416,7 @@ perf_samples_lock_release: fn() -> I64 {
 // or network transfer an I/O leaf is about to make, for its
 // perf_samples_io; else 0, and the leaf records nothing.
 perf_samples_io_start: fn() -> I64 {
-    if (perf_samples_fd < I64{0}) -> I64{0} else -> time_host_monotonic_i64()
+    if (perf_samples_fd < I64{0}) { I64{0} } else { time_host_monotonic_i64() }
 }
 
 // The record of one file or network transfer from `start`
@@ -4471,7 +4464,7 @@ perf_samples_io: fn(start: I64, operation: I64, result: I64, class: I64, target:
         }
     }
     words: wrapping(head + perf_samples_stack(wrapping(record + wrapping(head * I64{8}))))
-    id: if (scheduler_control_current() == I64{0}) -> I64{0} else -> observe_current_task()
+    id: if (scheduler_control_current() == I64{0}) { I64{0} } else { observe_current_task() }
     rt_text_store(record, (id & PERF_SAMPLES_ADDRESS_MASK) | (words << PERF_SAMPLES_ADDRESS_BITS) | (PERF_SAMPLES_IO << PERF_SAMPLES_KIND_BITS))
     perf_samples_send(fd, record, wrapping(words * I64{8}))
     jet_rt_free(record, size, I64{8})
@@ -4520,15 +4513,15 @@ perf_samples_lenses: fn() -> I64 {
     value: rt_env_get(env_name_jet_perf_lenses())
     if (value == I64{0}) { return PERF_LENS_CPU }
     len: rt_text_len(value)
-    data: rt_text_data(value)
+    data_value: rt_text_data(value)
     ^lenses: I64{0}
     ^start: I64{0}
     loop start <= len {
         ^end: start
-        loop end < len && rt_text_byte(wrapping(data + end)) != (I64{44}) {
+        loop end < len && rt_text_byte(wrapping(data_value + end)) != (I64{44}) {
             end = wrapping(end + I64{1})
         }
-        lenses = lenses | perf_samples_lens(wrapping(data + start), wrapping(end - start))
+        lenses = lenses | perf_samples_lens(wrapping(data_value + start), wrapping(end - start))
         start = wrapping(end + I64{1})
     }
     jet_rt_string_drop(value)
@@ -4801,8 +4794,8 @@ perf_topdown_vendor: fn() -> I64 {
 perf_topdown_set: fn(vendor: I64, signature: I64, hypervisor: Bool) -> I64 {
     if (hypervisor) { return I64{0} }
     base: (signature >> I64{8}) & I64{15}
-    family: if (base == I64{15}) -> wrapping(base + ((signature >> I64{20}) & I64{255})) else -> base
-    extended: if (base == I64{6} || base == I64{15}) -> ((signature >> I64{16}) & I64{15}) << I64{4} else -> I64{0}
+    family: if (base == I64{15}) { wrapping(base + ((signature >> I64{20}) & I64{255})) } else { base }
+    extended: if (base == I64{6} || base == I64{15}) { ((signature >> I64{16}) & I64{15}) << I64{4} } else { I64{0} }
     model: ((signature >> I64{4}) & I64{15}) | extended
     if (vendor == PERF_TOPDOWN_AMD && family == I64{25}) {
         if ((model >= I64{16} && model < I64{32}) || (model >= I64{96} && model < I64{128}) || (model >= I64{160} && model < I64{176})) {
@@ -4837,7 +4830,7 @@ perf_topdown_events: fn(set: I64) -> I64 {
 // PERF_TOPDOWN_GOLDEN_COVE or PERF_TOPDOWN_GRACEMONT.
 perf_topdown_table: fn(set: I64, index: I64) -> I64 {
     if (set == PERF_TOPDOWN_HYBRID) {
-        return if (index < PERF_TOPDOWN_CORE_EVENTS) -> PERF_TOPDOWN_GOLDEN_COVE else -> PERF_TOPDOWN_GRACEMONT
+        return if (index < PERF_TOPDOWN_CORE_EVENTS) { PERF_TOPDOWN_GOLDEN_COVE } else { PERF_TOPDOWN_GRACEMONT }
     }
     set
 }
@@ -4893,7 +4886,7 @@ perf_topdown_config: fn(table: I64, row: I64) -> I64 {
     if (row == I64{4}) { return I64{1962} }
     if (row == I64{5}) { return I64{193} }
     if (row == I64{6}) {
-        return if (table == PERF_TOPDOWN_ZEN5) -> I64{4429185440} else -> I64{4395631008}
+        return if (table == PERF_TOPDOWN_ZEN5) { I64{4429185440} } else { I64{4395631008} }
     }
     if (row == I64{7}) { return I64{195} }
     if (row == I64{8}) { return I64{150} }
@@ -4917,7 +4910,7 @@ perf_topdown_period: fn(table: I64, row: I64) -> I64 {
     }
     if (row == I64{0} && table == PERF_TOPDOWN_GRACEMONT) { return I64{1000003} }
     if (row < I64{5}) {
-        return if (table == PERF_TOPDOWN_GRACEMONT) -> I64{5000011} else -> I64{6000011}
+        return if (table == PERF_TOPDOWN_GRACEMONT) { I64{5000011} } else { I64{6000011} }
     }
     if (row == I64{6} || row == I64{8}) { return I64{20011} }
     I64{200003}
@@ -4972,7 +4965,7 @@ perf_topdown_start: fn(buffer: I64, file: I64) {
         ^_: os_write_word_i64(file, set, I64{8})
         ^_: os_write_word_i64(file, vendor, I64{8})
         ^_: os_write_word_i64(file, signature, I64{8})
-        ^_: os_write_word_i64(file, if (hypervisor) -> I64{1} else -> I64{0}, I64{8})
+        ^_: os_write_word_i64(file, if (hypervisor) { I64{1} } else { I64{0} }, I64{8})
         ^_: os_write_word_i64(file, count, I64{8})
     }
     ^status: I64{-12}
@@ -4994,10 +4987,10 @@ perf_topdown_start: fn(buffer: I64, file: I64) {
     ^index: I64{0}
     loop index < count {
         table: perf_topdown_table(set, index)
-        row: if (set == PERF_TOPDOWN_HYBRID && index >= PERF_TOPDOWN_CORE_EVENTS) -> wrapping(index - PERF_TOPDOWN_CORE_EVENTS) else -> index
+        row: if (set == PERF_TOPDOWN_HYBRID && index >= PERF_TOPDOWN_CORE_EVENTS) { wrapping(index - PERF_TOPDOWN_CORE_EVENTS) } else { index }
         ^kind: I64{4}
         if (set == PERF_TOPDOWN_HYBRID) {
-            kind = if (table == PERF_TOPDOWN_GRACEMONT) -> little else -> big
+            kind = if (table == PERF_TOPDOWN_GRACEMONT) { little } else { big }
         }
         config: perf_topdown_config(table, row)
         period: perf_topdown_period(table, row)
@@ -5006,13 +4999,13 @@ perf_topdown_start: fn(buffer: I64, file: I64) {
         if (result >= I64{0}) {
             // read_format TOTAL_TIME_ENABLED | TOTAL_TIME_RUNNING.
             fd: perf_counter_event_open(attr, kind, config, period, I64{3})
-            result = if (fd < I64{0}) -> fd else -> perf_counter_attach(buffer, wrapping(PERF_COUNTERS_COUNT + index), fd, tid)
+            result = if (fd < I64{0}) { fd } else { perf_counter_attach(buffer, wrapping(PERF_COUNTERS_COUNT + index), fd, tid) }
         }
         #Unsafe("four writes of a stack-local word, which the kernel copies before each call returns") {
-            ^_: os_write_word_i64(file, if (kind < I64{0}) -> I64{0} else -> kind, I64{8})
+            ^_: os_write_word_i64(file, if (kind < I64{0}) { I64{0} } else { kind }, I64{8})
             ^_: os_write_word_i64(file, config, I64{8})
-            ^_: os_write_word_i64(file, if (result < I64{0}) -> I64{0} else -> period, I64{8})
-            ^_: os_write_word_i64(file, if (result < I64{0}) -> wrapping(I64{0} - result) else -> I64{0}, I64{8})
+            ^_: os_write_word_i64(file, if (result < I64{0}) { I64{0} } else { period }, I64{8})
+            ^_: os_write_word_i64(file, if (result < I64{0}) { wrapping(I64{0} - result) } else { I64{0} }, I64{8})
         }
         index = wrapping(index + I64{1})
     }
@@ -5037,8 +5030,8 @@ perf_topdown_exit: fn() {
     values: jet_rt_alloc(I64{24}, I64{8})
     ^index: I64{0}
     loop index < perf_topdown_count {
-        fd: if (buffer == I64{0}) -> I64{-1} else -> rt_text_word(wrapping(perf_counters_table(buffer) + wrapping(wrapping(PERF_COUNTERS_COUNT + index) * I64{8})))
-        read: if (fd < I64{0}) -> I64{0} else -> observe_syscall(I64{0}, fd, values, I64{24}, I64{0})
+        fd: if (buffer == I64{0}) { I64{-1} } else { rt_text_word(wrapping(perf_counters_table(buffer) + wrapping(wrapping(PERF_COUNTERS_COUNT + index) * I64{8}))) }
+        read: if (fd < I64{0}) { I64{0} } else { observe_syscall(I64{0}, fd, values, I64{24}, I64{0}) }
         if (read != I64{24}) {
             rt_text_store(values, I64{0})
             rt_text_store(wrapping(values + I64{8}), I64{0})
@@ -5220,8 +5213,8 @@ perf_cfi_leb: fn(scratch: I64, signed: Bool) -> I64 {
 
 // The bytes a pointer in `encoding` takes: its low four bits; 0 for a
 // format the unwinder does not read.
-perf_cfi_pointer_size: fn(encoding: I64) -> I64 {
-    format: encoding & I64{15}
+perf_cfi_pointer_size: fn(encoding_value: I64) -> I64 {
+    format: encoding_value & I64{15}
     if {
         (format == I64{0} || format == I64{4} || format == I64{12}) -> I64{8}
         (format == I64{3} || format == I64{11}) -> I64{4}
@@ -5234,11 +5227,11 @@ perf_cfi_pointer_size: fn(encoding: I64) -> I64 {
 // or relative to its own field, whose link-time address is `address` plus
 // its distance from `bytes`, the section's first byte in the mapping.
 // PERF_CFI_BAD for an encoding the unwinder does not read.
-perf_cfi_pointer: fn(scratch: I64, encoding: I64, bytes: I64, address: I64) -> I64 {
+perf_cfi_pointer: fn(scratch: I64, encoding_value: I64, bytes: I64, address: I64) -> I64 {
     at: rt_text_word(scratch)
-    size: perf_cfi_pointer_size(encoding)
+    size: perf_cfi_pointer_size(encoding_value)
     if (size == I64{0}) { return PERF_CFI_BAD }
-    format: encoding & I64{15}
+    format: encoding_value & I64{15}
     ^value: if {
         (size == I64{8}) -> perf_cfi_u64(at)
         (size == I64{4}) -> perf_cfi_u32(at)
@@ -5247,7 +5240,7 @@ perf_cfi_pointer: fn(scratch: I64, encoding: I64, bytes: I64, address: I64) -> I
     if (format == I64{11} && value >= I64{2147483648}) { value = wrapping(value - I64{4294967296}) }
     if (format == I64{10} && value >= I64{32768}) { value = wrapping(value - I64{65536}) }
     rt_text_store(scratch, wrapping(at + size))
-    application: encoding & I64{112}
+    application: encoding_value & I64{112}
     if (application == I64{16}) {
         return wrapping(value + wrapping(address + wrapping(at - bytes)))
     }
@@ -5324,7 +5317,7 @@ perf_cfi_run: fn(scratch: I64, end: I64, location: I64, target: I64) -> Bool {
                 register: perf_cfi_leb(scratch, false)
                 factored: perf_cfi_leb(scratch, op == I64{17})
                 offset: wrapping(factored * data_align)
-                perf_cfi_set(scratch, register, PERF_CFI_SAVED, if (op == I64{47}) -> wrapping(I64{0} - offset) else -> offset)
+                perf_cfi_set(scratch, register, PERF_CFI_SAVED, if (op == I64{47}) { wrapping(I64{0} - offset) } else { offset })
             }
             (op == I64{6}) -> perf_cfi_restore(scratch, perf_cfi_leb(scratch, false))
             (op == I64{7} || op == I64{9} || op == I64{20} || op == I64{21}) -> {
@@ -5349,7 +5342,7 @@ perf_cfi_run: fn(scratch: I64, end: I64, location: I64, target: I64) -> Bool {
             }
             (op == I64{12} || op == I64{18}) -> {
                 rt_text_store(wrapping(scratch + PERF_CFI_CFA_REG), perf_cfi_leb(scratch, false))
-                offset: if (op == I64{18}) -> wrapping(perf_cfi_leb(scratch, true) * data_align) else -> perf_cfi_leb(scratch, false)
+                offset: if (op == I64{18}) { wrapping(perf_cfi_leb(scratch, true) * data_align) } else { perf_cfi_leb(scratch, false) }
                 rt_text_store(wrapping(scratch + PERF_CFI_CFA_OFFSET), offset)
             }
             (op == I64{13}) -> rt_text_store(wrapping(scratch + PERF_CFI_CFA_REG), perf_cfi_leb(scratch, false))
@@ -5392,15 +5385,15 @@ perf_cfi_cie: fn(scratch: I64, cie: I64) -> Bool {
     version: rt_text_byte(wrapping(cie + I64{8}))
     augmentation: wrapping(cie + I64{9})
     ^at: augmentation
-    loop rt_text_byte(at) != (I64{0}) -> at = wrapping(at + I64{1})
+    loop rt_text_byte(at) != (I64{0}) { at = wrapping(at + I64{1}) }
     rt_text_store(scratch, wrapping(at + I64{1}))
     augmented: rt_text_byte(augmentation) == I64{122}
     if (rt_text_byte(augmentation) != I64{0} && !augmented) { return false }
     rt_text_store(wrapping(scratch + PERF_CFI_CODE_ALIGN), perf_cfi_leb(scratch, false))
     rt_text_store(wrapping(scratch + PERF_CFI_DATA_ALIGN), perf_cfi_leb(scratch, true))
-    column: if (version == I64{1}) -> perf_cfi_byte(scratch) else -> perf_cfi_leb(scratch, false)
+    column: if (version == I64{1}) { perf_cfi_byte(scratch) } else { perf_cfi_leb(scratch, false) }
     rt_text_store(wrapping(scratch + PERF_CFI_RA_COLUMN), column)
-    ^encoding: I64{0}
+    ^encoding_value: I64{0}
     if (augmented) {
         size: perf_cfi_leb(scratch, false)
         data: rt_text_word(scratch)
@@ -5412,7 +5405,7 @@ perf_cfi_cie: fn(scratch: I64, cie: I64) -> Bool {
             // the LSDA encoding; 'S' and 'B' carry no data.
             if {
                 (kind == I64{82}) -> {
-                    encoding = rt_text_byte(field)
+                    encoding_value = rt_text_byte(field)
                     field = wrapping(field + I64{1})
                 }
                 (kind == I64{80}) -> {
@@ -5428,8 +5421,8 @@ perf_cfi_cie: fn(scratch: I64, cie: I64) -> Bool {
         }
         rt_text_store(scratch, wrapping(data + size))
     }
-    rt_text_store(wrapping(scratch + PERF_CFI_ENCODING), encoding)
-    rt_text_store(wrapping(scratch + PERF_CFI_AUGMENTED), if (augmented) -> I64{1} else -> I64{0})
+    rt_text_store(wrapping(scratch + PERF_CFI_ENCODING), encoding_value)
+    rt_text_store(wrapping(scratch + PERF_CFI_AUGMENTED), if (augmented) { I64{1} } else { I64{0} })
     // Until the instructions say otherwise: no CFA, rbp unchanged, the
     // return address unknown.
     rt_text_store(wrapping(scratch + PERF_CFI_CFA_REG), I64{-1})
@@ -5485,7 +5478,7 @@ perf_cfi_find: fn(address: I64) -> I64 {
     }
     if (low == I64{0}) { return I64{0} }
     entry: wrapping(table + wrapping(wrapping(low - I64{1}) * I64{24}))
-    if (address < rt_text_word(wrapping(entry + I64{8}))) -> entry else -> I64{0}
+    if (address < rt_text_word(wrapping(entry + I64{8}))) { entry } else { I64{0} }
 }
 
 // The rule row of link-time address `address` in `rows`, a side's
@@ -5515,7 +5508,7 @@ perf_cfi_cached: fn(rows: I64, scratch: I64, address: I64) -> I64 {
     rt_text_store(wrapping(row + I64{16}), end)
     ^at: I64{0}
     loop at < PERF_CFI_ROW_BYTES {
-        word: if (ruled) -> rt_text_word(wrapping(wrapping(scratch + PERF_CFI_ROW) + at)) else -> I64{-1}
+        word: if (ruled) { rt_text_word(wrapping(wrapping(scratch + PERF_CFI_ROW) + at)) } else { I64{-1} }
         rt_text_store(wrapping(wrapping(row + PERF_CFI_CACHED) + at), word)
         at = wrapping(at + I64{8})
     }
@@ -5703,11 +5696,11 @@ perf_cfi_sort: fn(table: I64, count: I64) {
         if (counter < I64{0}) { return I64{0} }
     }
     topdown: counter >= PERF_COUNTERS_COUNT
-    kind: if (topdown) -> PERF_SAMPLES_TOPDOWN << PERF_SAMPLES_KIND_BITS else -> wrapping(counter + I64{1}) << PERF_SAMPLES_KIND_BITS
+    kind: if (topdown) { PERF_SAMPLES_TOPDOWN << PERF_SAMPLES_KIND_BITS } else { wrapping(counter + I64{1}) << PERF_SAMPLES_KIND_BITS }
     bias: perf_samples_bias
     pc: wrapping(rt_text_word(wrapping(context + I64{168})) - bias)
     if (topdown) {
-        own: if (perf_samples_in_code(pc)) -> wrapping(wrapping(pc - perf_samples_code_low) + I64{1}) else -> I64{0}
+        own: if (perf_samples_in_code(pc)) { wrapping(wrapping(pc - perf_samples_code_low) + I64{1}) } else { I64{0} }
         word: own | (wrapping(counter - PERF_COUNTERS_COUNT) << PERF_TOPDOWN_EVENT_BITS) | (I64{1} << PERF_SAMPLES_ADDRESS_BITS) | kind
         #Unsafe("one write of a stack-local word, which the kernel copies before the call returns") {
             ^_: os_write_word_i64(fd, word, I64{8})
@@ -5719,7 +5712,7 @@ perf_cfi_sort: fn(table: I64, count: I64) {
     // Under a perf event, the signal is its ring's (perf_precise_ring),
     // whose drain on the thread that started sampling now and then times
     // the kernel's cost per sample again (perf_precise_recalibrate).
-    ring: if (signal == PERF_SAMPLES_SIGNAL) -> perf_precise_ring(info) else -> I64{0}
+    ring: if (signal == PERF_SAMPLES_SIGNAL) { perf_precise_ring(info) } else { I64{0} }
     if (ring > I64{0}) {
         perf_samples_ring_drain(ring, thread_base())
         perf_precise_recalibrate(ring)
@@ -5734,13 +5727,13 @@ perf_cfi_sort: fn(table: I64, count: I64) {
     // CPU-time sample's record still takes its time and task. The causal
     // lens drops the periods its pauses spent (perf_causal_tick).
     raw: perf_samples_periods(signal, info)
-    periods: if (signal == PERF_SAMPLES_SIGNAL) -> perf_causal_tick(pc, raw) else -> raw
+    periods: if (signal == PERF_SAMPLES_SIGNAL) { perf_causal_tick(pc, raw) } else { raw }
     if (periods == I64{0}) {
         perf_samples_charge(buffer, spent, true)
         return I64{0}
     }
     walked: perf_samples_in_code(pc)
-    slot: if (buffer == I64{0}) -> I64{0} else -> perf_samples_claim(buffer)
+    slot: if (buffer == I64{0}) { I64{0} } else { perf_samples_claim(buffer) }
     if (slot == I64{0}) {
         perf_samples_put(fd, I64{0}, I64{0}, (I64{1} << PERF_SAMPLES_ADDRESS_BITS) | kind, pc, periods)
         perf_counter_rearm(buffer, counter)
@@ -5749,16 +5742,16 @@ perf_cfi_sort: fn(table: I64, count: I64) {
     }
     // A CPU-time sample's record ends in PERF_SAMPLES_TIMED words.
     timed: kind == I64{0}
-    room: if (timed) -> wrapping(PERF_SAMPLES_DEPTH - PERF_SAMPLES_TIMED) else -> PERF_SAMPLES_DEPTH
+    room: if (timed) { wrapping(PERF_SAMPLES_DEPTH - PERF_SAMPLES_TIMED) } else { PERF_SAMPLES_DEPTH }
     ^count: I64{1}
     stack: rt_text_word(wrapping(context + I64{160}))
-    ^frame: if (walked) -> rt_text_word(wrapping(context + I64{120})) else -> I64{0}
+    ^frame: if (walked) { rt_text_word(wrapping(context + I64{120})) } else { I64{0} }
     // The buffer's side keeps the records not yet written and the rule
     // rows its walks met (perf_samples_side, perf_cfi_rules).
     side: perf_samples_side(slot, buffer)
-    rows: if (side == I64{0}) -> I64{0} else -> perf_samples_side_rows(side)
+    rows: if (side == I64{0}) { I64{0} } else { perf_samples_side_rows(side) }
     rules: perf_samples_scratch(slot, buffer)
-    scratch: if (walked) -> rules else -> I64{0}
+    scratch: if (walked) { rules } else { I64{0} }
     ^sp: stack
     ^address: pc
     loop scratch != (I64{0}) && count < room {
@@ -5814,7 +5807,7 @@ perf_cfi_sort: fn(table: I64, count: I64) {
         // (perf_zone_clock), 0 while they are off, so the handler keeps no
         // time init hook in an image whose zones never turn on.
         epoch: time_host_epoch_ns(perf_zone_clock)
-        rt_text_store(wrapping(slot + wrapping(wrapping(count + I64{1}) * I64{8})), if (epoch == I64{0}) -> I64{-1} else -> wrapping(began - epoch))
+        rt_text_store(wrapping(slot + wrapping(wrapping(count + I64{1}) * I64{8})), if (epoch == I64{0}) { I64{-1} } else { wrapping(began - epoch) })
         rt_text_store(wrapping(slot + wrapping(wrapping(count + I64{2}) * I64{8})), perf_samples_task_of(thread_base()))
         // No perf event took it, so it has no count (PERF_SAMPLES_TIMED).
         rt_text_store(wrapping(slot + wrapping(wrapping(count + I64{3}) * I64{8})), I64{0})
@@ -5929,13 +5922,13 @@ perf_flight_window_open: fn(path: I64) {
     }
     #Unsafe("only the observation writer opens a window, under the flight recorder's lock; a handler reads the descriptor once, and the buffering only while it holds its buffer (perf_samples_flush)") {
         perf_flight_socket = perf_samples_fd
-        perf_samples_buffered = if (perf_samples_sides == I64{0}) -> I64{0} else -> I64{1}
+        perf_samples_buffered = if (perf_samples_sides == I64{0}) { I64{0} } else { I64{1} }
         perf_samples_fd = fd
     }
     perf_samples_rate(PERF_SAMPLES_INTERVAL_US)
     buffer: perf_samples_buffer
     cpu: perf_samples_process_cpu_ns()
-    handled: if (buffer == I64{0}) -> I64{0} else -> sync_load(perf_samples_tally(buffer, I64{0}))
+    handled: if (buffer == I64{0}) { I64{0} } else { sync_load(perf_samples_tally(buffer, I64{0})) }
     lost: perf_samples_lost()
     opened: perf_zone_now()
     #Unsafe("only the observation writer opens a window, under the flight recorder's lock") {
@@ -5967,7 +5960,7 @@ perf_flight_window_close: fn() {
     end: perf_zone_now()
     cpu: perf_samples_process_cpu_ns()
     buffer: perf_samples_buffer
-    handled: if (buffer == I64{0}) -> I64{0} else -> sync_load(perf_samples_tally(buffer, I64{0}))
+    handled: if (buffer == I64{0}) { I64{0} } else { sync_load(perf_samples_tally(buffer, I64{0})) }
     lost: perf_samples_lost()
     perf_samples_rate(PERF_FLIGHT_INTERVAL_US)
     #Unsafe("only the observation writer and the exit close a window, under the flight recorder's lock; a handler reads the descriptor once") {
@@ -6286,7 +6279,7 @@ perf_flight_drain: fn(state: I64) {
     loop {
         ^count: I64{0}
         count = os_read_i64(read, buffer, PERF_FLIGHT_RECEIVE)
-        if (count == I64{-4}) { next }
+        if (count == I64{-4}) { skip }
         if (count <= I64{0}) {
             return
         }
@@ -6309,7 +6302,7 @@ perf_flight_keep: fn(state: I64, record: I64, bytes: I64) {
         ^gone: I64{0}
         loop gone < used && wrapping(used - gone) > (PERF_FLIGHT_RING / I64{2}) {
             words: (rt_text_word(wrapping(ring + gone)) >> PERF_SAMPLES_ADDRESS_BITS) & PERF_SAMPLES_HEAP_RECORD
-            gone = if (words == I64{0}) -> used else -> wrapping(gone + wrapping(words * I64{8}))
+            gone = if (words == I64{0}) { used } else { wrapping(gone + wrapping(words * I64{8})) }
         }
         if (gone > used) { gone = used }
         kept = wrapping(used - gone)
@@ -6327,21 +6320,20 @@ perf_flight_keep: fn(state: I64, record: I64, bytes: I64) {
 
 // `<home>/jet-flight-<pid>.samples`, a fresh text.
 perf_flight_path: fn(directory: I64) -> I64 {
-    builder: jet_rt_string_builder_new()
-    observe_append_directory(builder, directory)
-    jet_rt_string_builder_push(builder, rt_static_text("jet-flight-"))
-    observe_decimal_unsigned(builder, observe_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}))
-    jet_rt_string_builder_push(builder, rt_static_text(".samples"))
-    jet_rt_string_builder_finish(builder)
+    path: jet_rt_string_builder_new()
+    observe_append_directory(path, directory)
+    jet_rt_string_builder_push(path, rt_static_text("jet-flight-"))
+    observe_decimal_unsigned(path, observe_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}))
+    jet_rt_string_builder_push(path, rt_static_text(".samples"))
+    path
 }
 
 // Write the `length` bytes at `bytes` to the file `path` names, staged
 // beside it and renamed over it, owner-only; whether it was.
 perf_flight_file: fn(path: I64, bytes: I64, length: I64) -> Bool {
-    builder: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(builder, path)
-    jet_rt_string_builder_push(builder, rt_static_text(".stage"))
-    staged: jet_rt_string_builder_finish(builder)
+    staged: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(staged, path)
+    jet_rt_string_builder_push(staged, rt_static_text(".stage"))
     name: observe_cstring(staged)
     ^done: false
     // O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, mode 0600.
@@ -6370,10 +6362,10 @@ perf_flight_unlink: fn(path: I64) {
 
 // `path` with `suffix` after it, a fresh text.
 perf_flight_beside: fn(path: I64, suffix: I64) -> I64 {
-    builder: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(builder, path)
-    jet_rt_string_builder_push(builder, suffix)
-    jet_rt_string_builder_finish(builder)
+    beside: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(beside, path)
+    jet_rt_string_builder_push(beside, suffix)
+    beside
 }
 
 // The flight recorder's own directory, apart from the temporary directory
@@ -6384,19 +6376,18 @@ perf_flight_beside: fn(path: I64, suffix: I64) -> I64 {
 // others), and then nothing is published there and no request is read
 // from it.
 perf_flight_home: fn(temp: I64) -> I64 {
-    builder: jet_rt_string_builder_new()
-    runtime: jet_rt_logical_env_get(rt_static_text("XDG_RUNTIME_DIR"))
+    home: jet_rt_string_builder_new()
+    runtime: rt_logical_env_get(rt_static_text("XDG_RUNTIME_DIR"))
     if (runtime != I64{0} && rt_text_len(runtime) > I64{0} && trap_byte(rt_text_data(runtime)) == I64{47}) {
-        observe_append_directory(builder, runtime)
-        jet_rt_string_builder_push(builder, rt_static_text("jet"))
+        observe_append_directory(home, runtime)
+        jet_rt_string_builder_push(home, rt_static_text("jet"))
     } else {
-        observe_append_directory(builder, temp)
-        jet_rt_string_builder_push(builder, rt_static_text("jet-"))
+        observe_append_directory(home, temp)
+        jet_rt_string_builder_push(home, rt_static_text("jet-"))
         // geteuid
-        observe_decimal_unsigned(builder, observe_syscall(I64{107}, I64{0}, I64{0}, I64{0}, I64{0}))
+        observe_decimal_unsigned(home, observe_syscall(I64{107}, I64{0}, I64{0}, I64{0}, I64{0}))
     }
     if (runtime != I64{0}) { jet_rt_string_drop(runtime) }
-    home: jet_rt_string_builder_finish(builder)
     name: observe_cstring(home)
     // mkdir(name, 0700); one already there is checked as a new one is.
     ^_: observe_syscall(I64{83}, name, I64{448}, I64{0}, I64{0})
@@ -6419,15 +6410,15 @@ perf_flight_owned_at: fn(directory: I64, name: I64, kind: I64) -> I64 {
     facts: jet_rt_alloc(I64{144}, I64{8})
     // lstat, or newfstatat with AT_SYMLINK_NOFOLLOW in an open directory:
     // st_mode, then st_uid, at byte 24; st_mtim at byte 88.
-    found: (if (directory == I64{-100}) -> observe_syscall(I64{6}, name, facts, I64{0}, I64{0}) else -> observe_syscall(I64{262}, directory, name, facts, I64{256})) == I64{0}
-    word: if (found) -> rt_text_word(wrapping(facts + I64{24})) else -> I64{0}
+    found: (if (directory == I64{-100}) { observe_syscall(I64{6}, name, facts, I64{0}, I64{0}) } else { observe_syscall(I64{262}, directory, name, facts, I64{256}) }) == I64{0}
+    word: if (found) { rt_text_word(wrapping(facts + I64{24})) } else { I64{0} }
     modified: wrapping(wrapping(rt_text_word(wrapping(facts + I64{88})) * I64{1000000000}) + rt_text_word(wrapping(facts + I64{96})))
     jet_rt_free(facts, I64{144}, I64{8})
     mode: word & I64{65535}
     // geteuid
     owner: observe_syscall(I64{107}, I64{0}, I64{0}, I64{0}, I64{0})
     owned: (mode & I64{61440}) == kind && ((word >> I64{32}) & I64{4294967295}) == owner && (kind != I64{16384} || (mode & I64{63}) == I64{0})
-    if (owned) -> modified else -> I64{-1}
+    if (owned) { modified } else { I64{-1} }
 }
 
 // At each of the observation writer's publications: drain the socket into
@@ -6532,12 +6523,11 @@ perf_flight_leased: fn(home: I64) -> Bool {
     directory: observe_syscall(I64{257}, I64{-100}, named, I64{589824}, I64{0})
     jet_rt_free(named, wrapping(rt_text_len(home) + I64{1}), I64{1})
     if (directory < I64{0}) { return false }
-    builder: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(builder, rt_static_text("jet-flight-"))
+    prefix: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(prefix, rt_static_text("jet-flight-"))
     // getpid
-    observe_decimal_unsigned(builder, observe_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}))
-    jet_rt_string_builder_push(builder, rt_static_text(".samples.zones."))
-    prefix: jet_rt_string_builder_finish(builder)
+    observe_decimal_unsigned(prefix, observe_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}))
+    jet_rt_string_builder_push(prefix, rt_static_text(".samples.zones."))
     length: rt_text_len(prefix)
     scratch: jet_rt_alloc(PERF_FLIGHT_LEASES_BYTES, I64{8})
     now: perf_flight_realtime()
@@ -6784,7 +6774,7 @@ perf_live_put: fn(ring: I64, line: I64, kind: I64, start: I64, end: I64, task: I
     records: sync_load(wrapping(ring + PERF_LIVE_RING_DATA))
     ^head: sync_load(line)
     room: wrapping(PERF_LIVE_ZONES - (head & PERF_LIVE_ZONES_MASK))
-    taken: if (room < size) -> wrapping(room + size) else -> size
+    taken: if (room < size) { wrapping(room + size) } else { size }
     ^tail: sync_load(wrapping(line + PERF_LIVE_LINE_TAIL))
     if (wrapping(wrapping(head + taken) - tail) > PERF_LIVE_ZONES) {
         loop wrapping(wrapping(head + taken) - tail) > PERF_LIVE_ZONES {
@@ -6823,7 +6813,7 @@ perf_live_record_bytes: fn(records: I64, at: I64) -> I64 {
     shape: rt_text_word(wrapping(wrapping(records + offset) + I64{24}))
     if ((shape >> I64{32}) == PERF_ZONE_RING_SKIP) { return room }
     size: wrapping(PERF_LIVE_RECORD + (wrapping((shape & I64{4294967295}) + I64{7}) & I64{-8}))
-    if (size > room) -> room else -> size
+    if (size > room) { room } else { size }
 }
 
 // At each turn and as the window closes: the records of every claimed
@@ -6876,19 +6866,19 @@ perf_live_slot_drain: fn(buffer: I64, line: I64, records: I64, scratch: I64, sca
         tail: sync_load(wrapping(line + PERF_LIVE_LINE_TAIL))
         if (at < tail) {
             at = tail
-            next
+            skip
         }
         offset: at & PERF_LIVE_ZONES_MASK
         room: wrapping(PERF_LIVE_ZONES - offset)
         if (room < I64{32}) {
             at = wrapping(at + room)
-            next
+            skip
         }
         shape: sync_load(wrapping(wrapping(records + offset) + I64{24}))
         kind: shape >> I64{32}
         if (kind == PERF_ZONE_RING_SKIP) {
             at = wrapping(at + room)
-            next
+            skip
         }
         length: shape & I64{4294967295}
         size: wrapping(PERF_LIVE_RECORD + (wrapping(length + I64{7}) & I64{-8}))
@@ -6898,7 +6888,7 @@ perf_live_slot_drain: fn(buffer: I64, line: I64, records: I64, scratch: I64, sca
         }
         rt_text_bytes_copy(scratch, wrapping(records + offset), size)
         // Overwritten while it was copied: the tail moved past it.
-        if (sync_load(wrapping(line + PERF_LIVE_LINE_TAIL)) > at) { next }
+        if (sync_load(wrapping(line + PERF_LIVE_LINE_TAIL)) > at) { skip }
         sequence: rt_text_word(wrapping(scratch + I64{32}))
         if (sequence > expected) { lost = wrapping(lost + wrapping(sequence - expected)) }
         expected = wrapping(sequence + I64{1})
@@ -6935,11 +6925,10 @@ perf_live_path: fn(path: I64) -> I64 {
     beside: perf_live_memory(ring)
     jet_rt_free(ring, wrapping(rt_text_len(path) + I64{1}), I64{1})
     if (beside) { return perf_flight_beside(path, rt_static_text(".live")) }
-    builder: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(builder, rt_static_text("/dev/shm/jet-"))
+    directory: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(directory, rt_static_text("/dev/shm/jet-"))
     // geteuid
-    observe_decimal_unsigned(builder, observe_syscall(I64{107}, I64{0}, I64{0}, I64{0}, I64{0}))
-    directory: jet_rt_string_builder_finish(builder)
+    observe_decimal_unsigned(directory, observe_syscall(I64{107}, I64{0}, I64{0}, I64{0}, I64{0}))
     name: observe_cstring(directory)
     // mkdir(name, 0700); one already there is checked as a new one is.
     ^_: observe_syscall(I64{83}, name, I64{448}, I64{0}, I64{0})
@@ -7002,7 +6991,7 @@ perf_live_open: fn(path: I64) {
     fd: observe_syscall(I64{257}, I64{-100}, name, I64{655938}, I64{384})
     windows: wrapping(sync_load(wrapping(state + PERF_LIVE_WINDOWS)) + I64{1})
     which: windows & I64{1}
-    region: if (fd < I64{0}) -> I64{0} else -> perf_live_region(state, which)
+    region: if (fd < I64{0}) { I64{0} } else { perf_live_region(state, which) }
     ^mapped: I64{-1}
     // ftruncate to the whole layout, its slots sparse, then fallocate of
     // the header and lines.
@@ -7110,7 +7099,7 @@ perf_live_close: fn(end: I64) {
     sync_thread_unlock(state)
 }
 
-// `jet perf attach --lens=alloc` asks a flight-recorded run for a heap
+// `jet perf attach --lens alloc` asks a flight-recorded run for a heap
 // snapshot by leaving `<ring>.heap-request`, a file this user owns
 // (perf_flight_owned_at), beside the published ring
 // `path`. The publication that finds it answers in `<ring>.heap`, staged
@@ -7131,7 +7120,7 @@ perf_flight_heap: fn(path: I64) {
         file: observe_cstring(staged)
         word: jet_rt_alloc(I64{8}, I64{8})
         tracked: alloc_check_track_on()
-        rt_text_store(word, if (tracked) -> I64{0} else -> I64{-1})
+        rt_text_store(word, if (tracked) { I64{0} } else { I64{-1} })
         // O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, mode 0600.
         fd: observe_syscall(I64{257}, I64{-100}, file, I64{524865}, I64{384})
         if (fd >= I64{0}) {
@@ -7203,14 +7192,14 @@ perf_flight_ring: fn(state: I64, path: I64, last: Bool) {
         }
         return
     }
-    from: if (published < I64{0}) -> I64{0} else -> published
+    from: if (published < I64{0}) { I64{0} } else { published }
     ^written: perf_flight_pwrite(fd, wrapping(ring + from), wrapping(used - from), from)
     // ftruncate: the whole ring written over a longer file's bytes.
     if (written && published < I64{0}) {
         written = observe_syscall(I64{77}, fd, used, I64{0}, I64{0}) == I64{0}
     }
     ^_: observe_syscall(I64{3}, fd, I64{0}, I64{0}, I64{0})
-    rt_text_store(wrapping(state + PERF_FLIGHT_PUBLISHED), if (written) -> used else -> I64{-1})
+    rt_text_store(wrapping(state + PERF_FLIGHT_PUBLISHED), if (written) { used } else { I64{-1} })
 }
 
 // Write the `length` bytes at `bytes` to `fd` from its byte `offset`
@@ -7219,7 +7208,7 @@ perf_flight_pwrite: fn(fd: I64, bytes: I64, length: I64, offset: I64) -> Bool {
     ^at: I64{0}
     loop at < length {
         count: observe_syscall(I64{18}, fd, wrapping(bytes + at), wrapping(length - at), wrapping(offset + at))
-        if (count == I64{-4}) { next }
+        if (count == I64{-4}) { skip }
         if (count <= I64{0}) { return false }
         at = wrapping(at + count)
     }
@@ -7305,7 +7294,7 @@ perf_flight_hex_digits: fn(at: I64, value: I64) -> I64 {
     ^index: I64{0}
     loop index < PERF_FLIGHT_BUILD_DIGITS {
         digit: (value >> wrapping(I64{60} - wrapping(index * I64{4}))) & I64{15}
-        rt_text_put(wrapping(at + index), if (digit < I64{10}) -> wrapping(I64{48} + digit) else -> wrapping(I64{87} + digit))
+        rt_text_put(wrapping(at + index), if (digit < I64{10}) { wrapping(I64{48} + digit) } else { wrapping(I64{87} + digit) })
         index = wrapping(index + I64{1})
     }
     wrapping(at + PERF_FLIGHT_BUILD_DIGITS)
@@ -7386,13 +7375,13 @@ perf_flight_dump: fn(fault: I64) {
     // What the captured threads and the held tasks (perf_flight_await) wait
     // on: PERF_FLIGHT_RELEASED once the dump is written or can't be.
     release: wrapping(text + PERF_FLIGHT_RELEASE_AT)
-    process: perf_flight_syscall(I64{39}, I64{0}, I64{0}, I64{0})
+    process_value: perf_flight_syscall(I64{39}, I64{0}, I64{0}, I64{0})
     me: perf_own_tid()
     sync_store(wrapping(text + PERF_FLIGHT_SELF_AT), me)
     if (fault != I64{0}) { perf_flight_context(stop, fault) } else if (perf_samples_handle(PERF_FLIGHT_CAPTURE_SIGNAL) >= I64{0}) {
         // tgkill of this thread, whose handler copies the registers it
         // interrupts into the text page and returns.
-        ^_: perf_flight_syscall(I64{234}, process, me, PERF_FLIGHT_CAPTURE_SIGNAL)
+        ^_: perf_flight_syscall(I64{234}, process_value, me, PERF_FLIGHT_CAPTURE_SIGNAL)
     }
     if (rt_text_word(wrapping(stop + I64{16})) == I64{0} && frame != I64{0}) {
         rt_text_store(wrapping(stop + I64{16}), rt_text_word(wrapping(frame + I64{8})))
@@ -7418,7 +7407,7 @@ perf_flight_dump: fn(fault: I64) {
     build: rt_text_word(wrapping(words + I64{88}))
     rt_text_store(words, PERF_FLIGHT_MAGIC)
     rt_text_store(wrapping(words + I64{8}), PERF_FLIGHT_VERSION)
-    rt_text_store(wrapping(words + I64{16}), process)
+    rt_text_store(wrapping(words + I64{16}), process_value)
     // perf_flight_time read the clock into the words at 128.
     rt_text_store(wrapping(words + I64{24}), rt_text_word(wrapping(words + I64{128})))
     rt_text_store(wrapping(words + I64{32}), perf_samples_bias)
@@ -7491,11 +7480,11 @@ perf_flight_frames: fn(fd: I64, state: I64, words: I64, zeros: I64) -> Bool {
         }
         text: rt_text_word(wrapping(ptrs + i * I64{8}))
         len: rt_text_len(text)
-        data: rt_text_data(text)
+        data_value: rt_text_data(text)
         room: wrapping(limit - used)
-        chunk: if (len > room) -> room else -> len
+        chunk: if (len > room) { room } else { len }
         if (chunk > I64{0}) {
-            rt_text_bytes_copy(wrapping(buf + used), data, chunk)
+            rt_text_bytes_copy(wrapping(buf + used), data_value, chunk)
             used = wrapping(used + chunk)
         }
         if (used >= limit) { break }
@@ -7544,10 +7533,10 @@ perf_flight_tasks: fn(fd: I64, state: I64, words: I64, zeros: I64) -> Bool {
     answered: wrapping(text + PERF_FLIGHT_ANSWERED_AT)
     release: wrapping(text + PERF_FLIGHT_RELEASE_AT)
     thread_zero(scratch, wrapping(wrapping(PERF_FLIGHT_TASKS_MAX * PERF_FLIGHT_TASK_WORDS) * I64{8}))
-    process: perf_flight_syscall(I64{39}, I64{0}, I64{0}, I64{0})
+    process_value: perf_flight_syscall(I64{39}, I64{0}, I64{0}, I64{0})
     me: perf_own_tid()
     stop: wrapping(text + PERF_FLIGHT_STOP_AT)
-    first: perf_flight_row(state, I64{0}, perf_flight_task(thread_base(), me == process), PERF_FLIGHT_TASK_STOPPED, rt_text_word(wrapping(stop + I64{16})), rt_text_word(wrapping(stop + I64{24})), rt_text_word(wrapping(stop + I64{32})), me)
+    first: perf_flight_row(state, I64{0}, perf_flight_task(thread_base(), me == process_value), PERF_FLIGHT_TASK_STOPPED, rt_text_word(wrapping(stop + I64{16})), rt_text_word(wrapping(stop + I64{24})), rt_text_word(wrapping(stop + I64{32})), me)
     ^word: I64{6}
     loop word < PERF_FLIGHT_TASK_WORDS {
         rt_text_store(wrapping(first + wrapping(word * I64{8})), rt_text_word(wrapping(stop + wrapping(word * I64{8}))))
@@ -7572,13 +7561,13 @@ perf_flight_tasks: fn(fd: I64, state: I64, words: I64, zeros: I64) -> Bool {
             // A fiber's row is [tcb, tcb].
             if (tid == tcb) {
                 perf_flight_fiber(state, tcb)
-                next
+                skip
             }
-            if (tid == me) { next }
+            if (tid == me) { skip }
             if (status == I64{1}) { status = perf_samples_handle(PERF_FLIGHT_CAPTURE_SIGNAL) }
-            if (status < I64{0}) { next }
+            if (status < I64{0}) { skip }
             // tgkill of a live registered thread of this process.
-            if (perf_flight_syscall(I64{234}, process, tid, PERF_FLIGHT_CAPTURE_SIGNAL) == I64{0}) {
+            if (perf_flight_syscall(I64{234}, process_value, tid, PERF_FLIGHT_CAPTURE_SIGNAL) == I64{0}) {
                 sent = wrapping(sent + I64{1})
             }
         }
@@ -7590,7 +7579,7 @@ perf_flight_tasks: fn(fd: I64, state: I64, words: I64, zeros: I64) -> Bool {
     }
     sync_store(release, PERF_FLIGHT_CLOSED)
     claimed: sync_load(wrapping(state + PERF_FLIGHT_CLAIMED))
-    rows: if (claimed > PERF_FLIGHT_TASKS_MAX) -> PERF_FLIGHT_TASKS_MAX else -> claimed
+    rows: if (claimed > PERF_FLIGHT_TASKS_MAX) { PERF_FLIGHT_TASKS_MAX } else { claimed }
     perf_flight_section(fd, state, words, zeros, PERF_FLIGHT_SECTION_TASKS, I64{0}, scratch, wrapping(wrapping(rows * PERF_FLIGHT_TASK_WORDS) * I64{8}))
 }
 
@@ -7690,9 +7679,9 @@ perf_flight_capture: fn(context: I64) {
 // every task is 0.
 perf_flight_task: fn(tcb: I64, main: Bool) -> I64 {
     key: observe_task_key
-    table: if (tcb == I64{0}) -> I64{0} else -> sync_load(wrapping(tcb + I64{208}))
-    id: if (table == I64{0} || key <= I64{0} || key > sync_load(table)) -> I64{0} else -> sync_load(wrapping(sync_load(wrapping(table + I64{16})) + wrapping(wrapping(key - I64{1}) * I64{8})))
-    if (id == I64{0} && main) -> I64{1} else -> id
+    table: if (tcb == I64{0}) { I64{0} } else { sync_load(wrapping(tcb + I64{208})) }
+    id: if (table == I64{0} || key <= I64{0} || key > sync_load(table)) { I64{0} } else { sync_load(wrapping(sync_load(wrapping(table + I64{16})) + wrapping(wrapping(key - I64{1}) * I64{8}))) }
+    if (id == I64{0} && main) { I64{1} } else { id }
 }
 
 // Row `index` of the dump's tasks in the state's scratch; its address.
@@ -7737,7 +7726,7 @@ perf_flight_bytes: fn(fd: I64, zeros: I64, address: I64, length: I64) -> Bool {
     ^at: I64{0}
     loop at < length {
         count: perf_flight_syscall(I64{1}, fd, wrapping(address + at), wrapping(length - at))
-        if (count == I64{-4}) { next }
+        if (count == I64{-4}) { skip }
         if (count == I64{-14}) {
             // EFAULT: zeros up to the next PERF_FLIGHT_ZEROS boundary.
             offset: wrapping(address + at) & wrapping(PERF_FLIGHT_ZEROS - I64{1})
@@ -7745,7 +7734,7 @@ perf_flight_bytes: fn(fd: I64, zeros: I64, address: I64, length: I64) -> Bool {
             if (gap > wrapping(length - at)) { gap = wrapping(length - at) }
             if (perf_flight_syscall(I64{1}, fd, zeros, gap) != gap) { return false }
             at = wrapping(at + gap)
-            next
+            skip
         }
         if (count <= I64{0}) { return false }
         at = wrapping(at + count)
@@ -7784,11 +7773,11 @@ perf_flight_redacted: fn(fd: I64, state: I64, zeros: I64, address: I64, length: 
     ^at: I64{0}
     loop at < length {
         left: wrapping(length - at)
-        window: if (left < PERF_FLIGHT_COPY) -> left else -> PERF_FLIGHT_COPY
+        window: if (left < PERF_FLIGHT_COPY) { left } else { PERF_FLIGHT_COPY }
         perf_flight_read(state, staged, wrapping(address + at), window)
         ^step: window
         if (width != I64{0}) {
-            until: if (reach > at) -> wrapping(reach - at) else -> I64{0}
+            until: if (reach > at) { wrapping(reach - at) } else { I64{0} }
             reach = wrapping(at + secret_redact(table, staged, window, wrapping(address + at), until))
             if (window < left) { step = wrapping(window - wrapping(width - I64{1})) }
         }
@@ -7804,18 +7793,18 @@ perf_flight_redacted: fn(fd: I64, state: I64, zeros: I64, address: I64, length: 
 // a page the kernel cannot read copies as zeros instead of faulting.
 perf_flight_read: fn(state: I64, into: I64, address: I64, length: I64) {
     vectors: wrapping(state + PERF_FLIGHT_VECTORS_AT)
-    process: perf_flight_syscall(I64{39}, I64{0}, I64{0}, I64{0})
+    process_value: perf_flight_syscall(I64{39}, I64{0}, I64{0}, I64{0})
     ^at: I64{0}
     loop at < length {
         rt_text_store(vectors, wrapping(into + at))
         rt_text_store(wrapping(vectors + I64{8}), wrapping(length - at))
         rt_text_store(wrapping(vectors + I64{16}), wrapping(address + at))
         rt_text_store(wrapping(vectors + I64{24}), wrapping(length - at))
-        count: perf_flight_readv(process, vectors)
-        if (count == I64{-4}) { next }
+        count: perf_flight_readv(process_value, vectors)
+        if (count == I64{-4}) { skip }
         if (count > I64{0}) {
             at = wrapping(at + count)
-            next
+            skip
         }
         ^gap: wrapping(I64{4096} - (wrapping(address + at) & I64{4095}))
         if (gap > wrapping(length - at)) { gap = wrapping(length - at) }
@@ -7829,8 +7818,8 @@ perf_flight_read: fn(state: I64, into: I64, address: I64, length: I64) {
 
 // process_vm_readv of this process: the one local and one remote vector at
 // `vectors`.
-perf_flight_readv: fn(process: I64, vectors: I64) -> I64 {
-    return os_process_vm_readv_i64(process, vectors, I64{1}, wrapping(vectors + I64{16}), I64{1}, I64{0})
+perf_flight_readv: fn(process_value: I64, vectors: I64) -> I64 {
+    return os_process_vm_readv_i64(process_value, vectors, I64{1}, wrapping(vectors + I64{16}), I64{1}, I64{0})
 }
 
 // The digit value of hexadecimal byte `byte`, or -1.
@@ -7876,7 +7865,7 @@ perf_flight_reach: fn(fd: I64, state: I64, words: I64, zeros: I64) -> Bool {
     perf_flight_spans(state, words)
     // The task rows perf_flight_tasks left in the scratch.
     claimed: sync_load(wrapping(state + PERF_FLIGHT_CLAIMED))
-    rows: if (claimed > PERF_FLIGHT_TASKS_MAX) -> PERF_FLIGHT_TASKS_MAX else -> claimed
+    rows: if (claimed > PERF_FLIGHT_TASKS_MAX) { PERF_FLIGHT_TASKS_MAX } else { claimed }
     scratch: wrapping(state + PERF_FLIGHT_SCRATCH_AT)
     ^index: I64{0}
     loop index < rows {
@@ -7929,7 +7918,7 @@ perf_flight_spans: fn(state: I64, words: I64) {
     ^length: I64{0}
     loop length < PERF_FLIGHT_COPY {
         count: perf_flight_syscall(I64{0}, maps, wrapping(text + length), wrapping(PERF_FLIGHT_COPY - length))
-        if (count == I64{-4}) { next }
+        if (count == I64{-4}) { skip }
         if (count <= I64{0}) { break }
         length = wrapping(length + count)
     }
@@ -7969,11 +7958,11 @@ perf_flight_span: fn(state: I64, address: I64) -> I64 {
         row: wrapping(spans + wrapping(middle * I64{16}))
         if (address < rt_text_word(row)) {
             high = middle
-            next
+            skip
         }
         if (address >= rt_text_word(wrapping(row + I64{8}))) {
             low = wrapping(middle + I64{1})
-            next
+            skip
         }
         return middle
     }
@@ -8000,7 +7989,7 @@ perf_flight_stack: fn(state: I64, rsp: I64, rbp: I64) {
     }
     low: perf_flight_span_bound(state, span, false)
     ^holder: span
-    ^start: if (wrapping(rsp - I64{128}) < low) -> low else -> wrapping(rsp - I64{128})
+    ^start: if (wrapping(rsp - I64{128}) < low) { low } else { wrapping(rsp - I64{128}) }
     ^top: I64{0}
     read: wrapping(wrapping(state + PERF_FLIGHT_WALK_AT) + I64{56})
     ^frame: rbp
@@ -8038,7 +8027,7 @@ perf_flight_stack_run: fn(state: I64, span: I64, start: I64, top: I64) {
     past: wrapping(top + I64{8})
     page: past & PERF_FLIGHT_PAGE_MASK
     end: wrapping(page + I64{8192})
-    perf_flight_take(state, start, if (end < high) -> end else -> high)
+    perf_flight_take(state, start, if (end < high) { end } else { high })
 }
 
 // The image's writable segments at their load addresses: the globals.
@@ -8096,7 +8085,7 @@ perf_flight_follow: fn(state: I64, value: I64) {
         return
     }
     high: perf_flight_span_bound(state, span, true)
-    ^end: if (wrapping(page + I64{4096}) < high) -> wrapping(page + I64{4096}) else -> high
+    ^end: if (wrapping(page + I64{4096}) < high) { wrapping(page + I64{4096}) } else { high }
     // A large block: [mapping base][mapping bytes] just before its payload.
     if ((value & I64{7}) == I64{0} && wrapping(value - page) >= I64{16}) {
         read: wrapping(walk + I64{56})
@@ -8124,7 +8113,7 @@ perf_flight_take: fn(state: I64, start: I64, end: I64) {
         loop run < end {
             if (!perf_flight_hold(state, run & PERF_FLIGHT_PAGE_MASK)) { break }
             next_page: wrapping((run & PERF_FLIGHT_PAGE_MASK) + I64{4096})
-            run = if (next_page < end) -> next_page else -> end
+            run = if (next_page < end) { next_page } else { end }
         }
         if (run > at) {
             tail: rt_text_word(wrapping(walk + I64{16}))
@@ -8133,7 +8122,7 @@ perf_flight_take: fn(state: I64, start: I64, end: I64) {
             rt_text_store(wrapping(entry + I64{8}), wrapping(run - at))
             rt_text_store(wrapping(walk + I64{16}), wrapping(tail + I64{1}))
             at = run
-            next
+            skip
         }
         seen: perf_flight_seen(state, at & PERF_FLIGHT_PAGE_MASK)
         // A page cut off already was cut with the rest of its range.
@@ -8142,8 +8131,8 @@ perf_flight_take: fn(state: I64, start: I64, end: I64) {
         }
         if (seen == I64{1}) {
             next_page: wrapping((at & PERF_FLIGHT_PAGE_MASK) + I64{4096})
-            at = if (next_page < end) -> next_page else -> end
-            next
+            at = if (next_page < end) { next_page } else { end }
+            skip
         }
         perf_flight_cut(state, at, end)
         return
@@ -8225,7 +8214,7 @@ perf_flight_text: fn(at: I64, value: I64) -> I64 {
 // The bytes of the NUL-terminated name at `at`.
 perf_flight_length: fn(at: I64) -> I64 {
     ^count: I64{0}
-    loop rt_text_byte(wrapping(at + count)) != (I64{0}) -> count = wrapping(count + I64{1})
+    loop rt_text_byte(wrapping(at + count)) != (I64{0}) { count = wrapping(count + I64{1}) }
     count
 }
 
@@ -8288,8 +8277,8 @@ perf_flight_time: fn(at: I64, words: I64) -> I64 {
     of_year: of_era - (I64{365} * year_of_era + year_of_era / I64{4} - year_of_era / I64{100})
     shifted_month: (I64{5} * of_year + I64{2}) / I64{153}
     day: of_year - (I64{153} * shifted_month + I64{2}) / I64{5} + I64{1}
-    month: if (shifted_month < I64{10}) -> shifted_month + I64{3} else -> shifted_month - I64{9}
-    year: year_of_era + era * I64{400} + (if (month <= I64{2}) -> I64{1} else -> I64{0})
+    month: if (shifted_month < I64{10}) { shifted_month + I64{3} } else { shifted_month - I64{9} }
+    year: year_of_era + era * I64{400} + (if (month <= I64{2}) { I64{1} } else { I64{0} })
     ^cursor: perf_flight_digits(at, year, I64{4})
     rt_text_put(cursor, I64{45})
     cursor = perf_flight_digits(wrapping(cursor + I64{1}), month, I64{2})
@@ -8323,7 +8312,7 @@ perf_flight_dump_open: fn(state: I64, text: I64, words: I64) -> I64 {
         ^end: stamp
         if (attempt > I64{0}) {
             rt_text_put(end, I64{126})
-            end = perf_flight_digits(wrapping(end + I64{1}), attempt, if (attempt < I64{10}) -> I64{1} else -> I64{2})
+            end = perf_flight_digits(wrapping(end + I64{1}), attempt, if (attempt < I64{10}) { I64{1} } else { I64{2} })
         }
         ^_: perf_flight_text(end, rt_static_text(".jetdump"))
         // O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC, mode 0600.
@@ -8494,7 +8483,7 @@ perf_flight_images: fn(state: I64, text: I64, directory: I64) {
     }
 }
 
-// The causal lens (`jet perf run --lens=causal`): Coz's virtual speedup
+// The causal lens (`jet perf run --lens causal`): Coz's virtual speedup
 // experiments, run by the CPU-time samples' handler (perf_causal_tick).
 // Each experiment lasts PERF_CAUSAL_EXPERIMENT_NS of wall time. One in two
 // is a baseline; the others take the source line of the sample that starts
@@ -8778,7 +8767,7 @@ perf_causal_tick: fn(pc: I64, periods: I64) -> I64 {
         // sample also stands for the periods the pause spent.
         owed: sync_load(spun) / period
         if (owed > I64{0}) {
-            dropped: if (owed < periods) -> owed else -> periods
+            dropped: if (owed < periods) { owed } else { periods }
             ^_: sync_add(spun, wrapping(I64{0} - wrapping(period * dropped)))
             kept = wrapping(periods - dropped)
             // A sample that keeps none came of the pause's CPU time alone:
@@ -8923,11 +8912,11 @@ perf_causal_task_start: fn(task: I64, body: I64) -> I64 {
         perf_causal_hold(thread, outer, now)
     }
     gap: wrapping(now - idle_from)
-    cell: if (idle_from == I64{0} || running != I64{0} || gap < I64{0}) -> I64{0} else -> perf_causal_idle_cell(state, body, gap)
+    cell: if (idle_from == I64{0} || running != I64{0} || gap < I64{0}) { I64{0} } else { perf_causal_idle_cell(state, body, gap) }
     rt_text_store(wrapping(thread + PERF_CAUSAL_THREAD_TASK), task)
     rt_text_store(wrapping(thread + PERF_CAUSAL_THREAD_TASK_FROM), now)
     rt_text_store(wrapping(thread + PERF_CAUSAL_THREAD_TASK_DELAY), delay)
-    rt_text_store(wrapping(thread + PERF_CAUSAL_THREAD_GAP), if (idle_from == I64{0} || running != I64{0} || gap < I64{0}) -> I64{-1} else -> gap)
+    rt_text_store(wrapping(thread + PERF_CAUSAL_THREAD_GAP), if (idle_from == I64{0} || running != I64{0} || gap < I64{0}) { I64{-1} } else { gap })
     rt_text_store(wrapping(thread + PERF_CAUSAL_THREAD_CELL), cell)
     rt_text_store(wrapping(thread + PERF_CAUSAL_THREAD_TASK_BODY), body)
     rt_text_store(wrapping(thread + PERF_CAUSAL_THREAD_TASK_ORDINAL), sync_load(wrapping(state + PERF_CAUSAL_ORDINAL)))
@@ -8941,7 +8930,7 @@ perf_causal_task_start: fn(task: I64, body: I64) -> I64 {
 
 perf_causal_task_end: fn(task: I64, outer: I64) {
     state: perf_causal_state
-    thread: if (state == I64{0}) -> I64{0} else -> perf_causal_thread(state)
+    thread: if (state == I64{0}) { I64{0} } else { perf_causal_thread(state) }
     if (thread == I64{0}) {
         if (outer != I64{0}) { jet_rt_free(outer, PERF_CAUSAL_HOLD_BYTES, I64{8}) }
         return
@@ -9125,7 +9114,7 @@ perf_causal_rows_write: fn(fd: I64) {
     if (rows == I64{0}) {
         return
     }
-    count: if (claimed > PERF_CAUSAL_ROWS_MAX) -> PERF_CAUSAL_ROWS_MAX else -> claimed
+    count: if (claimed > PERF_CAUSAL_ROWS_MAX) { PERF_CAUSAL_ROWS_MAX } else { claimed }
     bytes: wrapping(PERF_CAUSAL_ROW_WORDS * I64{8})
     ^from: I64{0}
     ^index: I64{0}
@@ -9315,7 +9304,7 @@ perf_causal_pay: fn(thread: I64, local: I64, delay: I64, handler: Bool) {
         paid = wrapping(local + perf_causal_pause(thread, wrapping(delay - local), handler))
     }
     // A pause cut at PERF_CAUSAL_PAUSE_MAX_NS forgives the rest.
-    rt_text_store(wrapping(thread + I64{8}), if (paid < delay) -> delay else -> paid)
+    rt_text_store(wrapping(thread + I64{8}), if (paid < delay) { delay } else { paid })
 }
 
 // Pay at a task's end until this thread owes nothing, from the global delay
@@ -9357,14 +9346,14 @@ perf_causal_settle: fn(state: I64, thread: I64, delay: I64) {
 // timing of the task it ran in (perf_causal_row). Its clocks are the
 // handler's when `handler` (perf_samples_now).
 perf_causal_pause: fn(thread: I64, ns: I64, handler: Bool) -> I64 {
-    wait: if (ns > PERF_CAUSAL_PAUSE_MAX_NS) -> PERF_CAUSAL_PAUSE_MAX_NS else -> ns
+    wait: if (ns > PERF_CAUSAL_PAUSE_MAX_NS) { PERF_CAUSAL_PAUSE_MAX_NS } else { ns }
     pausing: wrapping(thread + PERF_CAUSAL_THREAD_PAUSING)
     sync_store(pausing, I64{1})
     began: perf_samples_now(handler, I64{1})
     cpu: perf_samples_now(handler, I64{3})
     deadline: wrapping(began + wait)
     ^now: began
-    loop now < deadline -> now = perf_samples_now(handler, I64{1})
+    loop now < deadline { now = perf_samples_now(handler, I64{1}) }
     spent: wrapping(perf_samples_now(handler, I64{3}) - cpu)
     ^_: sync_add(wrapping(thread + PERF_CAUSAL_THREAD_SPUN), spent)
     sync_store(pausing, I64{0})
@@ -9413,10 +9402,10 @@ perf_causal_schedstat: fn(state: I64, out: I64) {
         entry: wrapping(wrapping(state + PERF_CAUSAL_THREAD_AT) + wrapping(index * PERF_CAUSAL_THREAD_BYTES))
         index = wrapping(index + I64{1})
         tid: sync_load(entry)
-        if (tid == I64{0}) { next }
+        if (tid == I64{0}) { skip }
         scheduler_task_path(tid, rt_static_text("schedstat"), buffer)
         got: perf_own_read_path(buffer)
-        if (got <= I64{0}) { next }
+        if (got <= I64{0}) { skip }
         ran: perf_causal_field(buffer, got, I64{0})
         waited: perf_causal_field(buffer, got, I64{1})
         last_run: wrapping(entry + PERF_CAUSAL_THREAD_RUN)
@@ -9510,9 +9499,9 @@ perf_causal_next: fn(state: I64, pc: I64, now: I64) {
         point: wrapping(wrapping(state + PERF_CAUSAL_POINT_AT) + wrapping(index * PERF_CAUSAL_POINT_BYTES))
         first: sync_load(wrapping(point + I64{8}))
         out: wrapping(wrapping(record + I64{72}) + wrapping(index * I64{8}))
-        rt_text_store(out, if (first == I64{0}) -> I64{0} else -> sync_load(wrapping(point + I64{40})))
-        rt_text_store(wrapping(out + column), if (first == I64{0}) -> I64{0} else -> wrapping(sync_load(wrapping(point + I64{16})) - first))
-        rt_text_store(wrapping(wrapping(out + column) + column), if (first == I64{0}) -> I64{0} else -> wrapping(sync_load(wrapping(point + I64{32})) - sync_load(wrapping(point + I64{24}))))
+        rt_text_store(out, if (first == I64{0}) { I64{0} } else { sync_load(wrapping(point + I64{40})) })
+        rt_text_store(wrapping(out + column), if (first == I64{0}) { I64{0} } else { wrapping(sync_load(wrapping(point + I64{16})) - first) })
+        rt_text_store(wrapping(wrapping(out + column) + column), if (first == I64{0}) { I64{0} } else { wrapping(sync_load(wrapping(point + I64{32})) - sync_load(wrapping(point + I64{24}))) })
         sync_store(wrapping(point + I64{8}), I64{0})
         sync_store(wrapping(point + I64{40}), I64{0})
         index = wrapping(index + I64{1})
@@ -9520,15 +9509,15 @@ perf_causal_next: fn(state: I64, pc: I64, now: I64) {
     fd: perf_samples_fd
     if (fd >= I64{0}) { ^_: perf_own_write(fd, record, wrapping(words * I64{8})) }
     sync_store(wrapping(state + PERF_CAUSAL_RANGE_COUNT), I64{0})
-    ^random: rt_text_word(wrapping(state + PERF_CAUSAL_RANDOM))
-    random = random ~ (random << I64{13})
-    random = random ~ ((random >> I64{7}) & I64{144115188075855871})
-    random = random ~ (random << I64{17})
-    rt_text_store(wrapping(state + PERF_CAUSAL_RANDOM), random)
+    ^random_value: rt_text_word(wrapping(state + PERF_CAUSAL_RANDOM))
+    random_value = random_value ~ (random_value << I64{13})
+    random_value = random_value ~ ((random_value >> I64{7}) & I64{144115188075855871})
+    random_value = random_value ~ (random_value << I64{17})
+    rt_text_store(wrapping(state + PERF_CAUSAL_RANDOM), random_value)
     ^count: I64{0}
-    if (random & I64{1} != I64{0}) { count = perf_causal_line(state, pc) }
-    rt_text_store(wrapping(state + PERF_CAUSAL_TARGET), if (count > I64{0}) -> pc else -> I64{0})
-    sync_store(wrapping(state + PERF_CAUSAL_SPEED), if (count > I64{0}) -> PERF_CAUSAL_SPEEDUP else -> I64{0})
+    if (random_value & I64{1} != I64{0}) { count = perf_causal_line(state, pc) }
+    rt_text_store(wrapping(state + PERF_CAUSAL_TARGET), if (count > I64{0}) { pc } else { I64{0} })
+    sync_store(wrapping(state + PERF_CAUSAL_SPEED), if (count > I64{0}) { PERF_CAUSAL_SPEEDUP } else { I64{0} })
     rt_text_store(wrapping(state + PERF_CAUSAL_DELAY_START), sync_load(wrapping(state + PERF_CAUSAL_DELAY)))
     rt_text_store(wrapping(state + PERF_CAUSAL_START), perf_samples_clock())
     sync_store(wrapping(state + PERF_CAUSAL_RANGE_COUNT), count)
@@ -9597,7 +9586,7 @@ perf_causal_ranges: fn(state: I64, rows: I64, rows_end: I64, low: I64, high: I64
         if (call) { at = trace_leb_end(at) }
         current = wrapping(current + trace_sleb(at))
         at = trace_leb_end(at)
-        if (call) { next }
+        if (call) { skip }
         if (previous >= I64{0} && previous_line == line && address > previous && count < PERF_CAUSAL_RANGES) {
             perf_causal_range(state, count, previous, address)
             count = wrapping(count + I64{1})
@@ -9626,12 +9615,12 @@ perf_causal_progress: fn(name: I64) {
     if (state == I64{0}) {
         return
     }
-    data: rt_text_data(name)
+    data_value: rt_text_data(name)
     length: rt_text_len(name)
     ^hash: I64{-3750763034362895579}
     ^index: I64{0}
     loop index < length {
-        hash = wrapping((hash ~ rt_text_byte(wrapping(data + index))) * I64{1099511628211})
+        hash = wrapping((hash ~ rt_text_byte(wrapping(data_value + index))) * I64{1099511628211})
         index = wrapping(index + I64{1})
     }
     hash = hash | I64{1}
@@ -9645,7 +9634,7 @@ perf_causal_progress: fn(name: I64) {
             return
         }
         if (held == I64{0} && sync_cas(point, I64{0}, hash) == I64{0}) {
-            perf_causal_name(slot, data, length)
+            perf_causal_name(slot, data_value, length)
             perf_causal_pass(state, point)
             return
         }
@@ -9669,12 +9658,12 @@ perf_causal_pass: fn(state: I64, point: I64) {
 
 // The record naming progress point slot `slot`: the `length` bytes at
 // `data`, cut to 256.
-perf_causal_name: fn(slot: I64, data: I64, length: I64) {
+perf_causal_name: fn(slot: I64, data_value: I64, length: I64) {
     fd: perf_samples_fd
     if (fd < I64{0}) {
         return
     }
-    kept: if (length > I64{256}) -> I64{256} else -> length
+    kept: if (length > I64{256}) { I64{256} } else { length }
     words: wrapping(I64{3} + (wrapping(kept + I64{7}) >> I64{3}))
     bytes: wrapping(words * I64{8})
     record: jet_rt_alloc(bytes, I64{8})
@@ -9682,7 +9671,7 @@ perf_causal_name: fn(slot: I64, data: I64, length: I64) {
     rt_text_store(record, (PERF_SAMPLES_CAUSAL << PERF_SAMPLES_KIND_BITS) | (words << PERF_SAMPLES_ADDRESS_BITS) | I64{1})
     rt_text_store(wrapping(record + I64{8}), slot)
     rt_text_store(wrapping(record + I64{16}), kept)
-    rt_text_bytes_copy(wrapping(record + I64{24}), data, kept)
+    rt_text_bytes_copy(wrapping(record + I64{24}), data_value, kept)
     ^_: perf_own_write(fd, record, bytes)
     jet_rt_free(record, bytes, I64{8})
 }

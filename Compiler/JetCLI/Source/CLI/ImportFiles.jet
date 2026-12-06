@@ -13,16 +13,16 @@ JetCLIImportRenderedFunction: struct {
     text: String,
 }
 
-jet_cli_import_gap: fn(what: String, why: String, fix: String, source: String, target: String, line: Int) -> JetCLIImportTodo Never! {
-    JetCLIImportTodo{what: what, why: why, fix: fix, source: "{source}:{line}", target: target, status: "omitted-reported"}
+jet_cli_import_gap: fn(what: String, why: String, fix: String, source: String, target: String, line: Int) -> JetCLIImportTodo {
+    JetCLIImportTodo{what: what.copy(), why: why.copy(), fix: fix.copy(), source: "{source}:{line}", target: target.copy(), status: "omitted-reported"}
 }
 
-jet_cli_import_files_append: fn(output: ^[U8], text: String) Never! {
-    loop byte in text.bytes() -> output.push(byte)
+jet_cli_import_files_append: fn(output: ^[U8], text: String) {
+    loop byte in text.bytes() { output.push(byte) }
 }
 
 // Python annotated functions only.
-jet_cli_import_translate_file: fn(raw: String, source: String, target: String) -> JetCLIImportTranslation Never! {
+jet_cli_import_translate_file: fn(raw: String, source: String, target: String) -> JetCLIImportTranslation {
     lines: raw.lines()
     ^rendered: [String]{}
     ^todos: [JetCLIImportTodo]{}
@@ -34,18 +34,18 @@ jet_cli_import_translate_file: fn(raw: String, source: String, target: String) -
         trimmed: line.trim().copy()
         if trimmed.is_empty() || trimmed.starts_with("#") {
             at += 1
-            next
+            skip
         }
         if jet_cli_import_indentation(line) != 0 || !trimmed.starts_with("def ") {
             todos.push(jet_cli_import_gap("unsupported Python top-level construct '{jet_cli_import_shorten(trimmed)}'", "first Python importer translates annotated functions only", "port construct into ordinary Jet; no source was silently emitted", source, target, at + 1))
             at += 1
-            next
+            skip
         }
         header_line: at + 1
         at += 1
         ^body: [JetCLIImportBodyLine]{}
         loop at < lines.len() {
-            if !lines[at].trim().is_empty() && jet_cli_import_indentation(lines[at]) == 0 -> break
+            if !lines[at].trim().is_empty() && jet_cli_import_indentation(lines[at]) == 0 { break }
             if !lines[at].trim().is_empty() {
                 body.push(JetCLIImportBodyLine{line: at + 1, text: lines[at].copy()})
             }
@@ -76,58 +76,58 @@ jet_cli_import_translate_file: fn(raw: String, source: String, target: String) -
         }
     }
     ^output: [U8]{}
-    jet_cli_import_files_append(output, jet_cli_import_header("py"))
+    jet_cli_import_files_append(^output, jet_cli_import_header("py"))
     loop index in 0..<rendered.len() {
-        if index > 0 -> output.push(U8{10})
-        jet_cli_import_files_append(output, rendered[index])
+        if index > 0 { output.push(U8{10}) }
+        jet_cli_import_files_append(^output, rendered[index])
     }
     if functions == 0 {
-        jet_cli_import_files_append(output, "// No construct was safe to translate. See import-report.json.\n")
+        jet_cli_import_files_append(^output, "// No construct was safe to translate. See import-report.json.\n")
     }
-    JetCLIImportTranslation{source: String.from_bytes(output) ?? panic("Python translation UTF-8"), todos: todos, functions: functions, tests: tests}
+    JetCLIImportTranslation{source: String.from_bytes(output) !! panic("Python translation UTF-8"), todos: todos, functions: functions, tests: tests}
 }
 
-jet_cli_import_translate_pascal_file: fn(raw: String, source: String, target: String) -> JetCLIImportTranslation Never! {
+jet_cli_import_translate_pascal_file: fn(raw: String, source: String, target: String) -> JetCLIImportTranslation {
     ^output: [U8]{}
-    jet_cli_import_files_append(output, jet_cli_import_binder_header("pascal"))
-    jet_cli_import_files_append(output, "// Source: {source}\n")
+    jet_cli_import_files_append(^output, jet_cli_import_binder_header("pascal"))
+    jet_cli_import_files_append(^output, "// Source: {source}\n")
     todo: if {
         jet_cli_import_pascal_library_name(raw) == .Val(library) -> {
-            jet_cli_import_files_append(output, "use {library}: pascal.{library}\n\n// Binder stub: use {library}: pascal.{library}\n// TODO Jet.SourceImportTodo: Pascal library `{library}` remains an FFI source.\n")
+            jet_cli_import_files_append(^output, "use {library}: pascal.{library}\n\n// Binder stub: use {library}: pascal.{library}\n// TODO Jet.SourceImportTodo: Pascal library `{library}` remains an FFI source.\n")
             jet_cli_import_gap("Pascal library `{library}` was not translated", "Object Pascal bodies, classes, and runtime ownership have no proven source-to-Jet mapping; the original source remains authoritative", "run `jet inspect bind pascal {source} --pkg {library}` for call-in-place bindings, then port unsupported bodies explicitly", source, target, 1)
         }
         else -> {
-            jet_cli_import_files_append(output, "// TODO Jet.SourceImportTodo: Pascal source has no recognizable library declaration.\n")
+            jet_cli_import_files_append(^output, "// TODO Jet.SourceImportTodo: Pascal source has no recognizable library declaration.\n")
             jet_cli_import_gap("Pascal source has no recognizable library declaration", "the importer cannot establish a library boundary or ABI contract", "add a Pascal `library` declaration or use a hand-written Jet FFI overlay; no source was silently emitted", source, target, 1)
         }
     }
-    jet_cli_import_files_append(output, "// The Pascal source remains the canonical source of truth.\n")
-    JetCLIImportTranslation{source: String.from_bytes(output) ?? panic("Pascal preparation UTF-8"), todos: [todo], functions: 0, tests: 0}
+    jet_cli_import_files_append(^output, "// The Pascal source remains the canonical source of truth.\n")
+    JetCLIImportTranslation{source: String.from_bytes(output) !! panic("Pascal preparation UTF-8"), todos: [todo], functions: 0, tests: 0}
 }
 
-jet_cli_import_translate_ada_file: fn(raw: String, source: String, target: String) -> JetCLIImportTranslation Never! {
+jet_cli_import_translate_ada_file: fn(raw: String, source: String, target: String) -> JetCLIImportTranslation {
     ^output: [U8]{}
-    jet_cli_import_files_append(output, jet_cli_import_binder_header("ada"))
-    jet_cli_import_files_append(output, "// Source: {source}\n")
+    jet_cli_import_files_append(^output, jet_cli_import_binder_header("ada"))
+    jet_cli_import_files_append(^output, "// Source: {source}\n")
     todo: if {
         jet_cli_import_ada_package_name(raw) == .Val(package) -> {
-            jet_cli_import_files_append(output, "use {package}: ada.{package}\n\n// Binder stub: use {package}: ada.{package}\n// TODO Jet.SourceImportTodo: Ada package `{package}` remains an FFI source.\n")
+            jet_cli_import_files_append(^output, "use {package}: ada.{package}\n\n// Binder stub: use {package}: ada.{package}\n// TODO Jet.SourceImportTodo: Ada package `{package}` remains an FFI source.\n")
             jet_cli_import_gap("Ada package `{package}` was not translated", "Ada bodies, range checks, exceptions, tasking, and representation clauses have no proven source-to-Jet mapping; the original package spec and body remain authoritative", "run `jet inspect bind ada {source} --pkg {package}` for call-in-place bindings, then port unsupported bodies explicitly", source, target, 1)
         }
         else -> {
-            jet_cli_import_files_append(output, "// TODO Jet.SourceImportTodo: Ada source has no recognizable package declaration.\n")
+            jet_cli_import_files_append(^output, "// TODO Jet.SourceImportTodo: Ada source has no recognizable package declaration.\n")
             jet_cli_import_gap("Ada source has no recognizable package declaration", "the importer cannot establish a library boundary or ABI contract", "add a top-level Ada `package` declaration or use a hand-written Jet FFI overlay; no source was silently emitted", source, target, 1)
         }
     }
-    jet_cli_import_files_append(output, "// The Ada source remains the canonical source of truth.\n")
-    JetCLIImportTranslation{source: String.from_bytes(output) ?? panic("Ada preparation UTF-8"), todos: [todo], functions: 0, tests: 0}
+    jet_cli_import_files_append(^output, "// The Ada source remains the canonical source of truth.\n")
+    JetCLIImportTranslation{source: String.from_bytes(output) !! panic("Ada preparation UTF-8"), todos: [todo], functions: 0, tests: 0}
 }
 
 // Java/C#/TS/JS/Go scalar orchestration.
-jet_cli_import_translate_enterprise_file: fn(language: String, raw: String, source: String, target: String) -> JetCLIImportTranslation Never! {
+jet_cli_import_translate_enterprise_file: fn(language: String, raw: String, source: String, target: String) -> JetCLIImportTranslation {
     ^output: [U8]{}
-    jet_cli_import_files_append(output, jet_cli_import_header(language))
-    jet_cli_import_files_append(output, "// Source: {source}\n// Provenance: generated spans remain tied to the source file.\n")
+    jet_cli_import_files_append(^output, jet_cli_import_header(language))
+    jet_cli_import_files_append(^output, "// Source: {source}\n// Provenance: generated spans remain tied to the source file.\n")
     lines: raw.lines()
     ^rendered: [JetCLIImportRenderedFunction?]{}
     ^todos: [JetCLIImportTodo]{}
@@ -142,18 +142,18 @@ jet_cli_import_translate_enterprise_file: fn(language: String, raw: String, sour
         trimmed: lines[at].trim().copy()
         if trimmed.is_empty() || jet_cli_import_foreign_comment_line(trimmed) {
             at += 1
-            next
+            skip
         }
         if jet_cli_import_foreign_ignored_line(language, trimmed) {
             at += 1
-            next
+            skip
         }
         if jet_cli_import_foreign_import_line(language, trimmed) {
             if !jet_cli_import_foreign_supported_import(language, trimmed) {
                 todos.push(jet_cli_import_gap("unsupported {language} dependency declaration", "the importer does not execute or infer foreign dependency behavior", "bind the dependency with `jet inspect bind {language}` or port it explicitly before rerunning import", source, target, at + 1))
             }
             at += 1
-            next
+            skip
         }
         ^signature: trimmed.copy()
         ^open_line: at
@@ -182,7 +182,7 @@ jet_cli_import_translate_enterprise_file: fn(language: String, raw: String, sour
                                 .Err(error) -> {
                                     todos.push(jet_cli_import_gap("malformed {language} function at line {at + 1}", error.message, "repair the source function and rerun import; the original source was preserved", source, target, at + 1))
                                     at += 1
-                                    next
+                                    skip
                                 }
                             }
                         }
@@ -190,10 +190,10 @@ jet_cli_import_translate_enterprise_file: fn(language: String, raw: String, sour
                     header.function.body = body
                     if language == "js" {
                         docs: jet_cli_import_javascript_doc_types(lines, at)
-                        if jet_cli_import_infer_javascript_types(header.function, docs) == .Err(error) {
+                        if jet_cli_import_infer_javascript_types(^header.function, docs) == .Err(error) {
                             todos.push(jet_cli_import_gap("JavaScript function `{header.function.name}` was not translated", error.message, "add a supported scalar JSDoc type or port the function explicitly", source, target, at + 1))
                             at = end_line + 1
-                            next
+                            skip
                         }
                     }
                     function_name: header.function.name
@@ -202,18 +202,18 @@ jet_cli_import_translate_enterprise_file: fn(language: String, raw: String, sour
                         if rendered_by_name.remove(canonical_name) == .Val(index) {
                             if rendered[index] == .Val(prior) {
                                 functions -= 1
-                                if prior.carried_test -> tests -= 1
+                                if prior.carried_test { tests -= 1 }
                             }
                             rendered[index] = None
                         }
                         todos.push(jet_cli_import_gap("ambiguous overloaded {language} function `{function_name}`", "multiple source functions would share one Jet name and call shape", "rename or manually port the overloads behind one explicit Jet API", source, target, at + 1))
                         at = end_line + 1
-                        next
+                        skip
                     }
                     names[canonical_name.copy()] = true
                     ^float_context: header.function.result == "Float"
                     loop param in header.function.params {
-                        if param.ty == "Float" -> float_context = true
+                        if param.ty == "Float" { float_context = true }
                     }
                     if jet_cli_import_translate_foreign_body(language, header.function, float_literals || float_context, is_expression_body) == {
                         .Ok(converted) -> {
@@ -233,7 +233,7 @@ jet_cli_import_translate_enterprise_file: fn(language: String, raw: String, sour
                         }
                     }
                     at = end_line + 1
-                    next
+                    skip
                 }
                 .Err(error) -> {
                     ^end_line: at
@@ -244,13 +244,13 @@ jet_cli_import_translate_enterprise_file: fn(language: String, raw: String, sour
                     }
                     todos.push(jet_cli_import_gap("unsupported {language} function declaration", error.message, "use the supported scalar function subset or port the declaration explicitly", source, target, at + 1))
                     at = end_line + 1
-                    next
+                    skip
                 }
             }
         }
         if jet_cli_import_foreign_structural_line(trimmed) {
             at += 1
-            next
+            skip
         }
         todos.push(jet_cli_import_gap("unsupported {language} top-level construct `{jet_cli_import_shorten(trimmed)}`", "the importer only emits proven scalar functions and does not model foreign runtime state", "port the construct into ordinary Jet or keep it behind the language binder", source, target, at + 1))
         at += 1
@@ -258,9 +258,9 @@ jet_cli_import_translate_enterprise_file: fn(language: String, raw: String, sour
     if functions == 0 {
         if jet_cli_import_enterprise_unit_name(language, raw, source) == .Val(unit) {
             root: jet_cli_import_foreign_binder_root(language)
-            jet_cli_import_files_append(output, "use {unit}: {root}.{unit}\n\n// Binder fallback: use {unit}: {root}.{unit}\n")
+            jet_cli_import_files_append(^output, "use {unit}: {root}.{unit}\n\n// Binder fallback: use {unit}: {root}.{unit}\n")
         }
-        jet_cli_import_files_append(output, "// No construct was safe to translate. See import-report.json.\n")
+        jet_cli_import_files_append(^output, "// No construct was safe to translate. See import-report.json.\n")
     }
     ^first: true
     loop row in rendered {
@@ -269,9 +269,9 @@ jet_cli_import_translate_enterprise_file: fn(language: String, raw: String, sour
                 output.push(U8{10})
                 first = false
             }
-            jet_cli_import_files_append(output, item.text)
+            jet_cli_import_files_append(^output, item.text)
         }
     }
-    jet_cli_import_files_append(output, "\n// The {language} source remains the canonical source of truth until every TODO is resolved.\n")
-    JetCLIImportTranslation{source: String.from_bytes(output) ?? panic("enterprise translation UTF-8"), todos: todos, functions: functions, tests: tests}
+    jet_cli_import_files_append(^output, "\n// The {language} source remains the canonical source of truth until every TODO is resolved.\n")
+    JetCLIImportTranslation{source: String.from_bytes(output) !! panic("enterprise translation UTF-8"), todos: todos, functions: functions, tests: tests}
 }

@@ -1,0 +1,1168 @@
+// core.grammar expand: emits the types, parser, sink/check walks, and printer
+// for a `Grammar` declaration through `ExpandItems`.
+//
+// Each parser rule gets a struct (single alternative) or enum (multiple
+// alternatives) with `parse`, `print`, `print_into`, `parse_into` and, when
+// the grammar defines holes, `parse_parts` and `check_parts`. Numbered
+// `#Layout(U32)` enums `<Start>Rule` and `<Start>Token` (and `<Start>Slot`
+// when holes exist) accompany them. Runtime tables (`GrammarScanner` and
+// `GrammarPrinter`) are returned out-of-band via `expand_grammar_data` and
+// read from `__jet_expand_data_<Start>`, never serialized as AST literals.
+use {
+    core.prelude.[ExpandItemsResult]
+    core.grammar.plan.[
+        GrammarCase,
+        GrammarData,
+        GrammarField,
+        GrammarFieldKind,
+        GrammarNodeKind,
+        GrammarOperatorKind,
+        GrammarOperatorRule,
+        GrammarPlan,
+        GrammarShape,
+    ]
+    core.grammar.runtime.[grammar_scanner]
+}
+
+priv GrammarGen: struct {
+    start: String,
+    types: [String],
+    closing_of: [Int],
+}
+
+priv GrammarWalkMode: struct {
+    check: Bool,
+    refuse_node: Int,
+}
+
+priv GrammarPrintScope: struct {
+    in_struct: Bool,
+}
+
+priv GrammarPrintPlace: struct {
+    level: String,
+    follow: String,
+}
+
+/// Builds the precomputed scanner and printer tables for a `Grammar` binding.
+expand_grammar_data: fn(plan: GrammarPlan) -[]> GrammarData {
+    GrammarData{scanner: grammar_scanner(plan), printer: plan.printer.copy()}
+}
+
+/// Emits the Jet source items for a `Grammar` binding named `name`, or returns
+/// a start-rule diagnostic (`E2718`) when `name` matches no parser rule's type.
+expand_grammar_items: fn(plan: GrammarPlan, name: String) -[]> ExpandItemsResult {
+    if plan.shapes.len() > 0 {
+        ^matched: false
+        loop shape in plan.shapes {
+            if shape.name == name {
+                matched = true
+                break
+            }
+        }
+        if !matched {
+            example: plan.shapes[0]
+            rule: if example.rule < plan.tree.rules.len() { "`{plan.tree.rules[example.rule].name}`" } else { "its rule" }
+            err: DSLError{
+                span: DSLSpan{start: 0, end: 0},
+                message: "`{name}` names no rule of its grammar",
+                why: "The binding's name picks the rule a parse starts from: the rule whose name in PascalCase it is",
+                fix: "Name the binding for the rule a parse starts from, as `{example.name}` names {rule}",
+                code: "E2718",
+            }
+            return ExpandItemsResult{source: "", errors: [DSLError]{err}}
+        }
+    }
+    ^rule_types: [String]{}
+    loop _ in plan.tree.rules { rule_types.push("") }
+    loop shape in plan.shapes {
+        loop rule_types.len() <= shape.rule { rule_types.push("") }
+        rule_types[shape.rule] = "{shape.name}"
+    }
+    ^closing_of: [Int]{}
+    loop _ in plan.tree.nodes { closing_of.push(-1) }
+    loop node in plan.tree.nodes {
+        if node.kind != .Alt { skip }
+        loop k in 0..<node.children.len() {
+            if k + 1 < node.children.len() {
+                closing_of[node.children[k]] = grammar_walk_token_of(plan, node.children[k + 1])
+            }
+        }
+    }
+    gen: GrammarGen{start: name.copy(), types: rule_types, closing_of: closing_of}
+    parses: plan.tree.rules.len() > 0
+    holes: grammar_has_holes(plan)
+    ^out: [String]{}
+    loop shape in plan.shapes {
+        emit_shape_item(gen, plan, shape, parses, holes, ^out)
+    }
+    out.push("#Layout(U32)")
+    out.push("{gen.start}Rule: enum {{")
+    loop shape in plan.shapes {
+        out.push("    {shape.name} = {shape.rule},")
+    }
+    out.push("}}")
+    out.push("#Layout(U32)")
+    out.push("{gen.start}Token: enum {{")
+    loop (kind, kind_name) in plan.kind_names {
+        out.push("    {kind_name} = {kind},")
+    }
+    out.push("}}")
+    if holes {
+        out.push("{gen.start}Slot: enum {{")
+        loop (kind, tok) in plan.tokens {
+            if tok.hole != "" {
+                out.push("    {grammar_slot_name(plan, kind)},")
+            }
+        }
+        out.push("}}")
+    }
+    if parses && plan.shapes.len() > 0 {
+        loop shape in plan.shapes {
+            emit_parse_functions(gen, plan, shape, ^out)
+        }
+        loop shape in plan.shapes {
+            emit_print_functions(gen, plan, shape, ^out)
+        }
+        into_mode: GrammarWalkMode{check: false, refuse_node: -1}
+        loop shape in plan.shapes {
+            emit_walk_functions(gen, plan, into_mode, shape, ^out)
+        }
+        if holes {
+            check_mode: GrammarWalkMode{check: true, refuse_node: -1}
+            loop shape in plan.shapes {
+                emit_walk_functions(gen, plan, check_mode, shape, ^out)
+            }
+        }
+    }
+    ExpandItemsResult{source: out.join("\n"), errors: [DSLError]{}}
+}
+
+// ---------------------------------------------------------------------------
+// Naming and shared helpers.
+
+priv grammar_data_const: fn(gen: GrammarGen) -> String {
+    "__jet_expand_data_{gen.start}"
+}
+
+priv grammar_parse_fn: fn(gen: GrammarGen, plan: GrammarPlan, rule: Int) -> String {
+    "__jet_grammar_{gen.start}_{plan.tree.rules[rule].name}"
+}
+
+priv grammar_parse_level_fn: fn(gen: GrammarGen, plan: GrammarPlan, rule: Int) -> String {
+    "__jet_grammar_{gen.start}_{plan.tree.rules[rule].name}_at"
+}
+
+priv grammar_print_fn: fn(gen: GrammarGen, plan: GrammarPlan, rule: Int) -> String {
+    "__jet_grammar_{gen.start}_{plan.tree.rules[rule].name}_print"
+}
+
+priv grammar_print_level_fn: fn(gen: GrammarGen, plan: GrammarPlan, rule: Int) -> String {
+    "__jet_grammar_{gen.start}_{plan.tree.rules[rule].name}_print_at"
+}
+
+priv grammar_walk_fn: fn(gen: GrammarGen, plan: GrammarPlan, walk: GrammarWalkMode, rule: Int) -> String {
+    if walk.check { return "__jet_grammar_{gen.start}_{plan.tree.rules[rule].name}_check" }
+    "__jet_grammar_{gen.start}_{plan.tree.rules[rule].name}_into"
+}
+
+priv grammar_walk_level_fn: fn(gen: GrammarGen, plan: GrammarPlan, walk: GrammarWalkMode, rule: Int) -> String {
+    "{grammar_walk_fn(gen, plan, walk, rule)}_at"
+}
+
+priv grammar_slot_type: fn(gen: GrammarGen) -> String {
+    "{gen.start}Slot"
+}
+
+priv grammar_slot_name: fn(plan: GrammarPlan, kind: Int) -> String {
+    name: plan.kind_names[kind]
+    if name.starts_with("Hole") && name.len() > 4 { return name.slice(4, name.len()) }
+    "{name}"
+}
+
+priv grammar_has_holes: fn(plan: GrammarPlan) -> Bool {
+    loop tok in plan.tokens {
+        if tok.hole != "" { return true }
+    }
+    false
+}
+
+priv grammar_field_local: fn(field: GrammarField) -> String {
+    "__jet_field_{field.name}"
+}
+
+priv grammar_print_index: fn(field: GrammarField) -> String {
+    "__jet_index_{field.name}"
+}
+
+priv grammar_field_type: fn(field: GrammarField, rule_types: [String]) -> String {
+    held: if field.kind == {
+        .Text -> "String"
+        .Flag -> "Bool"
+        .Rule -> rule_types[field.rule].copy()
+    }
+    if field.list { return "[{held}]" }
+    if field.optional { return "{held}?" }
+    "{held}"
+}
+
+priv grammar_field_at: fn(fields: [GrammarField], n: Int) -> Int {
+    loop (f, field) in fields {
+        loop node in field.nodes {
+            if node == n { return f }
+        }
+    }
+    -1
+}
+
+priv grammar_case_of: fn(shape: GrammarShape, alt: Int) -> Int {
+    loop (i, case) in shape.cases {
+        if case.alt == alt { return i }
+    }
+    -1
+}
+
+priv grammar_operator_index: fn(plan: GrammarPlan, rule: Int) -> Int {
+    loop (o, op_rule) in plan.operators {
+        if op_rule.rule == rule { return o }
+    }
+    -1
+}
+
+priv grammar_print_operator_index: fn(op_rule: GrammarOperatorRule, alt: Int) -> Int {
+    loop (i, op) in op_rule.operators {
+        if op.alt == alt { return i }
+    }
+    -1
+}
+
+// ---------------------------------------------------------------------------
+// Shape items and public methods.
+
+priv emit_shape_item: fn(gen: GrammarGen, plan: GrammarPlan, shape: GrammarShape, parses: Bool, holes: Bool, out: ^[String]) {
+    if shape.is_enum {
+        out.push("{shape.name}: enum {{")
+        loop case in shape.cases {
+            if case.wraps >= 0 {
+                out.push("    {case.name}({gen.types[case.wraps]}),")
+            } else if case.fields.len() > 0 {
+                ^parts: [String]{}
+                loop field in case.fields {
+                    parts.push("{field.name}: {grammar_field_type(field, gen.types)}")
+                }
+                out.push("    {case.name} {{ {parts.join(", ")} }},")
+            } else {
+                out.push("    {case.name},")
+            }
+        }
+    } else {
+        out.push("{shape.name}: struct {{")
+        loop field in shape.fields {
+            out.push("    {field.name}: {grammar_field_type(field, gen.types)},")
+        }
+    }
+    if parses {
+        emit_shape_methods(gen, plan, shape, holes, ^out)
+    }
+    out.push("}}")
+}
+
+priv emit_shape_methods: fn(gen: GrammarGen, plan: GrammarPlan, shape: GrammarShape, holes: Bool, out: ^[String]) {
+    data: grammar_data_const(gen)
+    pfn: grammar_parse_fn(gen, plan, shape.rule)
+    prfn: grammar_print_fn(gen, plan, shape.rule)
+    into_fn: grammar_walk_fn(gen, plan, GrammarWalkMode{check: false, refuse_node: -1}, shape.rule)
+    // parse
+    out.push("    parse: fn(text: String) -> {shape.name} GrammarError! {{")
+    out.push("        ^__jet_cursor: cursor_of(text)")
+    out.push("        __jet_value: {pfn}(^__jet_cursor, {data}.scanner)")
+    out.push("        if !parse_end(^__jet_cursor, {data}.scanner) {{ return Err(parse_error(__jet_cursor)) }}")
+    out.push("        return Ok(__jet_value.move() ?? return Err(parse_error(__jet_cursor)))")
+    out.push("    }}")
+    // print
+    out.push("    print: fn(self) -> String GrammarError! {{")
+    out.push("        ^__jet_out: [U8]{{}}")
+    out.push("        ^__jet_pen: pen_of(__jet_out)")
+    out.push("        if !{prfn}(self, ^__jet_out, ^__jet_pen, {data}.scanner, {data}.printer) {{ return Err(print_error(^__jet_out, __jet_pen)) }}")
+    out.push("        return Ok(print_result(__jet_out))")
+    out.push("    }}")
+    // print_into
+    out.push("    print_into: fn(self, out: ^[U8]) GrammarError! {{")
+    out.push("        ^__jet_pen: pen_of(out)")
+    out.push("        if !{prfn}(self, ^out, ^__jet_pen, {data}.scanner, {data}.printer) {{ return Err(print_error(^out, __jet_pen)) }}")
+    out.push("        return Ok()")
+    out.push("    }}")
+    // parse_into
+    out.push("    parse_into: fn<__JetSink: GrammarSink>(text: String, sink: ^__JetSink) -> Int GrammarError! {{")
+    out.push("        ^__jet_cursor: cursor_of(text)")
+    out.push("        if !{into_fn}(^__jet_cursor, {data}.scanner, ^sink) {{ return Err(parse_error(__jet_cursor)) }}")
+    out.push("        return into_result(__jet_cursor)!")
+    out.push("    }}")
+    if holes {
+        check_fn: grammar_walk_fn(gen, plan, GrammarWalkMode{check: true, refuse_node: -1}, shape.rule)
+        slot_ty: grammar_slot_type(gen)
+        // parse_parts
+        out.push("    parse_parts: fn(parts: [String]) -> {shape.name} GrammarError! {{")
+        out.push("        ^__jet_cursor: cursor_of_parts(parts)")
+        out.push("        __jet_value: {pfn}(^__jet_cursor, {data}.scanner)")
+        out.push("        if !parse_end(^__jet_cursor, {data}.scanner) {{ return Err(parse_error(__jet_cursor)) }}")
+        out.push("        return Ok(__jet_value.move() ?? return Err(parse_error(__jet_cursor)))")
+        out.push("    }}")
+        // check_parts
+        out.push("    check_parts: fn(parts: [String]) -> DSLParseResult<[String], {slot_ty}> Never! {{")
+        out.push("        ^__jet_cursor: cursor_of_parts(parts)")
+        out.push("        ^__jet_slots: [DSLHoleSpec<{slot_ty}>]{{}}")
+        out.push("        __jet_ran: {check_fn}(^__jet_cursor, {data}.scanner, ^__jet_slots)")
+        out.push("        __jet_errors: check_dsl_errors(^__jet_cursor, {data}.scanner, __jet_ran)")
+        out.push("        __jet_shape: check_shape(parts, __jet_errors)")
+        out.push("        __jet_tokens: [DSLToken]{{}}")
+        out.push("        return DSLParseResult<[String], {slot_ty}>{{shape: __jet_shape.move(), holes: __jet_slots.move(), tokens: __jet_tokens.move(), errors: __jet_errors.move()}}")
+        out.push("    }}")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parser functions.
+
+priv emit_parse_locals: fn(gen: GrammarGen, fields: [GrammarField], out: ^[String]) {
+    loop field in fields {
+        local: grammar_field_local(field)
+        ty: grammar_field_type(field, gen.types)
+        if {
+            field.list -> out.push("    ^{local}: {ty}{{}}")
+            field.kind == .Flag -> out.push("    ^{local}: {ty}{{false}}")
+            field.optional -> out.push("    ^{local}: {ty}{{None}}")
+            field.kind == .Rule -> out.push("    ^{local}: {ty}?{{None}}")
+            else -> out.push("    ^{local}: {ty}{{\"\"}}")
+        }
+    }
+}
+
+priv emit_parse_store: fn(field: GrammarField, value: String, out: ^[String]) {
+    local: grammar_field_local(field)
+    if field.list {
+        out.push("    {local}.push({value})")
+        return
+    }
+    if field.optional || field.kind == .Rule {
+        out.push("    {local} = Val({value})")
+        return
+    }
+    out.push("    {local} = {value}")
+}
+
+priv grammar_parse_field_value: fn(field: GrammarField) -> String {
+    local: grammar_field_local(field)
+    if field.kind == .Flag { return local }
+    if field.kind == .Rule && !field.list && !field.optional {
+        return "({local}.move() ?? return None)"
+    }
+    "{local}.move()"
+}
+
+priv grammar_parse_struct_expr: fn(type_name: String, fields: [GrammarField]) -> String {
+    ^parts: [String]{}
+    loop field in fields {
+        parts.push("{field.name}: {grammar_parse_field_value(field)}")
+    }
+    "{type_name}{{{parts.join(", ")}}}"
+}
+
+priv grammar_parse_case_expr: fn(type_name: String, case: GrammarCase) -> String {
+    if case.fields.len() == 0 { return "{type_name}.{case.name}" }
+    ^parts: [String]{}
+    loop field in case.fields {
+        parts.push("{field.name}: {grammar_parse_field_value(field)}")
+    }
+    "{type_name}.{case.name}{{{parts.join(", ")}}}"
+}
+
+priv emit_parse_finish: fn(value: String, into_left: Bool, out: ^[String]) {
+    if into_left {
+        out.push("    __jet_left = Val({value})")
+        return
+    }
+    out.push("    cursor_leave(^__jet_cursor)")
+    out.push("    return Val({value})")
+}
+
+priv emit_parse_token: fn(fields: [GrammarField], field: Int, kind: Int, out: ^[String]) {
+    if field >= 0 && fields[field].kind == .Text {
+        emit_parse_store(fields[field], "(parse_text(^__jet_cursor, __jet_scanner, {kind}) ?? return None)", ^out)
+        return
+    }
+    out.push("    if !parse_token(^__jet_cursor, __jet_scanner, {kind}) {{ return None }}")
+    if field >= 0 {
+        emit_parse_store(fields[field], "true", ^out)
+    }
+}
+
+priv emit_parse_element: fn(gen: GrammarGen, plan: GrammarPlan, fields: [GrammarField], n: Int, inherited: Int, out: ^[String]) {
+    node: plan.tree.nodes[n]
+    ^field: grammar_field_at(fields, n)
+    if field < 0 { field = inherited }
+    branch: "__jet_branch_{n}"
+    if node.kind == {
+        .Alt -> loop child in node.children { emit_parse_element(gen, plan, fields, child, field, ^out) }
+        .Choice -> {
+            if node.children.len() == 1 {
+                emit_parse_element(gen, plan, fields, node.children[0], field, ^out)
+                return
+            }
+            out.push("    {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+            out.push("    if {{")
+            loop (i, alt) in node.children {
+                out.push("        {branch} == {i} -> {{")
+                emit_parse_element(gen, plan, fields, alt, field, ^out)
+                out.push("        }}")
+            }
+            out.push("        else -> {{ return None }}")
+            out.push("    }}")
+        }
+        .Optional -> {
+            out.push("    {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+            out.push("    if {branch} < 0 {{ return None }}")
+            out.push("    if {branch} == 0 {{")
+            emit_parse_element(gen, plan, fields, node.children[0], field, ^out)
+            out.push("    }}")
+        }
+        .Star -> {
+            out.push("    loop {{")
+            out.push("        {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+            out.push("        if {branch} < 0 {{ return None }}")
+            out.push("        if {branch} == 1 {{ break }}")
+            emit_parse_element(gen, plan, fields, node.children[0], field, ^out)
+            out.push("    }}")
+        }
+        .Plus -> {
+            out.push("    loop {{")
+            emit_parse_element(gen, plan, fields, node.children[0], field, ^out)
+            out.push("        {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+            out.push("        if {branch} < 0 {{ return None }}")
+            out.push("        if {branch} == 1 {{ break }}")
+            out.push("    }}")
+        }
+        .Ref -> {
+            if node.token >= 0 {
+                emit_parse_token(fields, field, node.token, ^out)
+                return
+            }
+            val_expr: "({grammar_parse_fn(gen, plan, node.rule)}(^__jet_cursor, __jet_scanner) ?? return None)"
+            if field >= 0 {
+                emit_parse_store(fields[field], val_expr, ^out)
+            } else {
+                out.push("    {val_expr}")
+            }
+        }
+        .Literal | .Hole | .End -> emit_parse_token(fields, field, node.token, ^out)
+        .Class | .Any -> {}
+    }
+}
+
+priv emit_parse_alt_elements: fn(gen: GrammarGen, plan: GrammarPlan, rule: Int, fields: [GrammarField], alt: Int, operands: [Int], from: Int, out: ^[String]) {
+    kids: plan.tree.nodes[alt].children
+    loop k in from..<kids.len() {
+        if k < operands.len() && operands[k] >= 0 {
+            val_expr: "({grammar_parse_level_fn(gen, plan, rule)}(^__jet_cursor, __jet_scanner, {operands[k]}) ?? return None)"
+            f: grammar_field_at(fields, kids[k])
+            if f >= 0 {
+                emit_parse_store(fields[f], val_expr, ^out)
+            } else {
+                out.push("    {val_expr}")
+            }
+            skip
+        }
+        emit_parse_element(gen, plan, fields, kids[k], -1, ^out)
+    }
+}
+
+priv emit_parse_case_body: fn(gen: GrammarGen, plan: GrammarPlan, rule: Int, case: GrammarCase, operands: [Int], from: Int, into_left: Bool, out: ^[String]) {
+    type_name: gen.types[rule]
+    if case.wraps >= 0 {
+        out.push("    __jet_wrapped: {grammar_parse_fn(gen, plan, case.wraps)}(^__jet_cursor, __jet_scanner) ?? return None")
+        emit_parse_finish("{type_name}.{case.name}(__jet_wrapped.move())", into_left, ^out)
+        return
+    }
+    emit_parse_locals(gen, case.fields, ^out)
+    if from > 0 {
+        lead: grammar_field_at(case.fields, plan.tree.nodes[case.alt].children[0])
+        if lead >= 0 {
+            emit_parse_store(case.fields[lead], "(__jet_left.move() ?? return None)", ^out)
+        }
+    }
+    emit_parse_alt_elements(gen, plan, rule, case.fields, case.alt, operands, from, ^out)
+    emit_parse_finish(grammar_parse_case_expr(type_name, case), into_left, ^out)
+}
+
+priv emit_parse_functions: fn(gen: GrammarGen, plan: GrammarPlan, shape: GrammarShape, out: ^[String]) {
+    r: shape.rule
+    ret_ty: "{gen.types[r]}?"
+    pfn: grammar_parse_fn(gen, plan, r)
+    op_idx: grammar_operator_index(plan, r)
+    if op_idx >= 0 && shape.is_enum {
+        lvl_fn: grammar_parse_level_fn(gen, plan, r)
+        out.push("priv {pfn}: fn(__jet_cursor: ^GrammarCursor, __jet_scanner: GrammarScanner) -> {ret_ty} {{")
+        out.push("    return {lvl_fn}(^__jet_cursor, __jet_scanner, 0)")
+        out.push("}}")
+        out.push("priv {lvl_fn}: fn(__jet_cursor: ^GrammarCursor, __jet_scanner: GrammarScanner, __jet_level: Int) -> {ret_ty} {{")
+        out.push("    if !cursor_enter(^__jet_cursor) {{ return None }}")
+        out.push("    ^__jet_left: {ret_ty}{{None}}")
+        op_rule: plan.operators[op_idx]
+        primary: plan.tree.nodes[op_rule.primary]
+        single_primary: primary.children.len() == 1
+        if !single_primary {
+            out.push("    __jet_branch: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[op_rule.primary]})")
+            out.push("    if {{")
+        }
+        loop (i, alt) in primary.children {
+            ^prefix: -1
+            loop (o, op) in op_rule.operators {
+                if op.alt == alt { prefix = o }
+            }
+            case_idx: grammar_case_of(shape, alt)
+            if !single_primary { out.push("        __jet_branch == {i} -> {{") }
+            if case_idx >= 0 {
+                if prefix >= 0 {
+                    emit_parse_case_body(gen, plan, r, shape.cases[case_idx], op_rule.operators[prefix].operands, 0, true, ^out)
+                } else {
+                    emit_parse_case_body(gen, plan, r, shape.cases[case_idx], [Int]{}, 0, true, ^out)
+                }
+            }
+            if !single_primary { out.push("        }}") }
+        }
+        if !single_primary {
+            out.push("        else -> {{ return None }}")
+            out.push("    }}")
+        }
+        out.push("    loop {{")
+        out.push("        __jet_more: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[op_rule.repeat]})")
+        out.push("        if __jet_more != 0 {{ break }}")
+        tails_node: plan.tree.nodes[op_rule.repeat].children[0]
+        tails: plan.tree.nodes[tails_node].children
+        single_tail: tails.len() == 1
+        if !single_tail {
+            out.push("        __jet_tail: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[tails_node]})")
+            out.push("        if {{")
+        }
+        loop (i, tail) in tails {
+            if !single_tail { out.push("            __jet_tail == {i} -> {{") }
+            loop op in op_rule.operators {
+                if op.tail != tail { skip }
+                out.push("            if {op.level} < __jet_level {{ break }}")
+                case_idx: grammar_case_of(shape, op.alt)
+                if case_idx >= 0 {
+                    emit_parse_case_body(gen, plan, r, shape.cases[case_idx], op.operands, 1, true, ^out)
+                }
+            }
+            if !single_tail { out.push("            }}") }
+        }
+        if !single_tail {
+            out.push("            else -> {{ return None }}")
+            out.push("        }}")
+        }
+        out.push("    }}")
+        out.push("    cursor_leave(^__jet_cursor)")
+        out.push("    return __jet_left.move()")
+        out.push("}}")
+        return
+    }
+    out.push("priv {pfn}: fn(__jet_cursor: ^GrammarCursor, __jet_scanner: GrammarScanner) -> {ret_ty} {{")
+    out.push("    if !cursor_enter(^__jet_cursor) {{ return None }}")
+    rule_body: plan.tree.rules[r].body
+    if shape.is_enum {
+        out.push("    __jet_branch: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[rule_body]})")
+        out.push("    if {{")
+        loop (i, alt) in plan.tree.nodes[rule_body].children {
+            out.push("        __jet_branch == {i} -> {{")
+            case_idx: grammar_case_of(shape, alt)
+            if case_idx >= 0 {
+                emit_parse_case_body(gen, plan, r, shape.cases[case_idx], [Int]{}, 0, false, ^out)
+            }
+            out.push("        }}")
+        }
+        out.push("        else -> {{ return None }}")
+        out.push("    }}")
+        out.push("    return None")
+    } else {
+        emit_parse_locals(gen, shape.fields, ^out)
+        emit_parse_element(gen, plan, shape.fields, rule_body, -1, ^out)
+        emit_parse_finish(grammar_parse_struct_expr(gen.types[r], shape.fields), false, ^out)
+    }
+    out.push("}}")
+}
+
+// ---------------------------------------------------------------------------
+// Printer functions.
+
+priv grammar_print_field_expr: fn(fields: [GrammarField], scope: GrammarPrintScope, f: Int) -> String {
+    field: fields[f]
+    if scope.in_struct { return "__jet_value.{field.name}" }
+    grammar_field_local(field)
+}
+
+priv grammar_print_kinds: fn(plan: GrammarPlan, n: Int, kinds: ^[Int]) {
+    node: plan.tree.nodes[n]
+    if node.token >= 0 {
+        kinds.push(node.token)
+        return
+    }
+    loop child in node.children { grammar_print_kinds(plan, child, ^kinds) }
+}
+
+priv grammar_print_fields_in: fn(plan: GrammarPlan, fields: [GrammarField], n: Int, found: ^[Int]) {
+    f: grammar_field_at(fields, n)
+    if f >= 0 && !found.contains(f) { found.push(f) }
+    loop child in plan.tree.nodes[n].children { grammar_print_fields_in(plan, fields, child, ^found) }
+}
+
+priv grammar_print_tests: fn(plan: GrammarPlan, fields: [GrammarField], scope: GrammarPrintScope, n: Int, lists_only: Bool) -> [String] {
+    ^found: [Int]{}
+    grammar_print_fields_in(plan, fields, n, ^found)
+    ^tests: [String]{}
+    loop f in found {
+        field: fields[f]
+        value: grammar_print_field_expr(fields, scope, f)
+        if {
+            field.list -> tests.push("{grammar_print_index(field)} < {value}.len()")
+            lists_only -> {}
+            field.kind == .Flag -> tests.push(value)
+            field.optional -> tests.push("{value} == .Val(_)")
+            else -> {}
+        }
+    }
+    tests
+}
+
+priv grammar_print_call_expr: fn(gen: GrammarGen, plan: GrammarPlan, rule: Int, value: String, place: GrammarPrintPlace?) -> String {
+    if grammar_operator_index(plan, rule) >= 0 {
+        if place == .Val(at) {
+            return "{grammar_print_level_fn(gen, plan, rule)}({value}, ^__jet_out, ^__jet_pen, __jet_scanner, __jet_printer, {at.level}, {at.follow})"
+        }
+    }
+    "{grammar_print_fn(gen, plan, rule)}({value}, ^__jet_out, ^__jet_pen, __jet_scanner, __jet_printer)"
+}
+
+priv emit_print_held: fn(gen: GrammarGen, plan: GrammarPlan, fields: [GrammarField], f: Int, n: Int, value: String, place: GrammarPrintPlace?, out: ^[String]) {
+    field: fields[f]
+    if field.kind == .Rule {
+        out.push("    if !{grammar_print_call_expr(gen, plan, field.rule, value, place)} {{ return false }}")
+        return
+    }
+    ^kinds: [Int]{}
+    grammar_print_kinds(plan, n, ^kinds)
+    if kinds.len() == 1 {
+        out.push("    if !print_text(^__jet_out, ^__jet_pen, __jet_scanner, __jet_printer, \"{field.name}\", {value}, {kinds[0]}) {{ return false }}")
+        return
+    }
+    ^nums: [String]{}
+    loop k in kinds { nums.push("{k}") }
+    out.push("    if !print_text_in(^__jet_out, ^__jet_pen, __jet_scanner, __jet_printer, \"{field.name}\", {value}, [Int]{{{nums.join(", ")}}}) {{ return false }}")
+}
+
+priv emit_print_field_at: fn(gen: GrammarGen, plan: GrammarPlan, fields: [GrammarField], scope: GrammarPrintScope, f: Int, n: Int, place: GrammarPrintPlace?, out: ^[String]) {
+    field: fields[f]
+    if field.kind == .Flag {
+        ^kinds: [Int]{}
+        grammar_print_kinds(plan, n, ^kinds)
+        loop kind in kinds {
+            out.push("    print_token(^__jet_out, ^__jet_pen, __jet_printer, {kind})")
+        }
+        return
+    }
+    if field.list {
+        index: grammar_print_index(field)
+        fexpr: grammar_print_field_expr(fields, scope, f)
+        out.push("    if {index} >= {fexpr}.len() {{ return print_missing(__jet_out, ^__jet_pen, \"{field.name}\") }}")
+        emit_print_held(gen, plan, fields, f, n, "{fexpr}[{index}]", place, ^out)
+        out.push("    {index} += 1")
+        return
+    }
+    if field.optional {
+        held: "__jet_held_{n}"
+        fexpr: grammar_print_field_expr(fields, scope, f)
+        out.push("    if {fexpr} == {{")
+        out.push("        .Val({held}) -> {{")
+        emit_print_held(gen, plan, fields, f, n, held, place, ^out)
+        out.push("        }}")
+        out.push("        .None -> {{ return print_missing(__jet_out, ^__jet_pen, \"{field.name}\") }}")
+        out.push("    }}")
+        return
+    }
+    emit_print_held(gen, plan, fields, f, n, grammar_print_field_expr(fields, scope, f), place, ^out)
+}
+
+priv emit_print_counters: fn(fields: [GrammarField], out: ^[String]) {
+    loop field in fields {
+        if field.list {
+            out.push("    ^{grammar_print_index(field)}: 0")
+        }
+    }
+}
+
+priv emit_print_done: fn(fields: [GrammarField], scope: GrammarPrintScope, out: ^[String]) {
+    loop (f, field) in fields {
+        if !field.list { skip }
+        fexpr: grammar_print_field_expr(fields, scope, f)
+        out.push("    if {grammar_print_index(field)} != {fexpr}.len() {{ return print_extra(__jet_out, ^__jet_pen, \"{field.name}\") }}")
+    }
+    out.push("    return true")
+}
+
+priv emit_print_element: fn(gen: GrammarGen, plan: GrammarPlan, fields: [GrammarField], scope: GrammarPrintScope, n: Int, out: ^[String]) {
+    node: plan.tree.nodes[n]
+    f: grammar_field_at(fields, n)
+    if f >= 0 {
+        emit_print_field_at(gen, plan, fields, scope, f, n, None, ^out)
+        return
+    }
+    if node.kind == {
+        .Alt -> loop child in node.children { emit_print_element(gen, plan, fields, scope, child, ^out) }
+        .Choice -> emit_print_choice(gen, plan, fields, scope, n, ^out)
+        .Optional -> {
+            tests: grammar_print_tests(plan, fields, scope, n, false)
+            if tests.len() == 0 { return }
+            out.push("    if {tests.join(" || ")} {{")
+            emit_print_element(gen, plan, fields, scope, node.children[0], ^out)
+            out.push("    }}")
+        }
+        .Star -> emit_print_repeat(gen, plan, fields, scope, n, ^out)
+        .Plus -> {
+            emit_print_element(gen, plan, fields, scope, node.children[0], ^out)
+            emit_print_repeat(gen, plan, fields, scope, n, ^out)
+        }
+        .Ref -> if node.token >= 0 { out.push("    print_token(^__jet_out, ^__jet_pen, __jet_printer, {node.token})") }
+        .Literal -> out.push("    print_token(^__jet_out, ^__jet_pen, __jet_printer, {node.token})")
+        .Class | .Any | .Hole | .End -> {}
+    }
+}
+
+priv emit_print_repeat: fn(gen: GrammarGen, plan: GrammarPlan, fields: [GrammarField], scope: GrammarPrintScope, n: Int, out: ^[String]) {
+    tests: grammar_print_tests(plan, fields, scope, n, true)
+    if tests.len() == 0 { return }
+    out.push("    loop {tests.join(" || ")} {{")
+    emit_print_element(gen, plan, fields, scope, plan.tree.nodes[n].children[0], ^out)
+    out.push("    }}")
+}
+
+priv emit_print_choice: fn(gen: GrammarGen, plan: GrammarPlan, fields: [GrammarField], scope: GrammarPrintScope, n: Int, out: ^[String]) {
+    alts: plan.tree.nodes[n].children
+    if alts.len() == 1 {
+        emit_print_element(gen, plan, fields, scope, alts[0], ^out)
+        return
+    }
+    ^conds: [String]{}
+    ^arm_alts: [Int]{}
+    ^otherwise_alt: -1
+    loop (i, alt) in alts {
+        tests: grammar_print_tests(plan, fields, scope, alt, false)
+        if tests.len() == 0 || i == alts.len() - 1 {
+            otherwise_alt = alt
+            break
+        }
+        conds.push(tests.join(" || "))
+        arm_alts.push(alt)
+    }
+    if arm_alts.len() == 0 {
+        if otherwise_alt >= 0 { emit_print_element(gen, plan, fields, scope, otherwise_alt, ^out) }
+        return
+    }
+    out.push("    if {{")
+    loop (i, alt) in arm_alts {
+        out.push("        {conds[i]} -> {{")
+        emit_print_element(gen, plan, fields, scope, alt, ^out)
+        out.push("        }}")
+    }
+    if otherwise_alt >= 0 {
+        out.push("        else -> {{")
+        emit_print_element(gen, plan, fields, scope, otherwise_alt, ^out)
+        out.push("        }}")
+    }
+    out.push("    }}")
+}
+
+priv grammar_print_place: fn(plan: GrammarPlan, op_rule_idx: Int, op_idx: Int, k: Int, count: Int, f: Int) -> GrammarPrintPlace? {
+    if f < 0 || op_rule_idx < 0 || op_idx < 0 { return None }
+    o: plan.operators[op_rule_idx].operators[op_idx]
+    if k == 0 && o.kind != .Prefix {
+        level: if o.right { o.level + 1 } else { o.level }
+        return Val(GrammarPrintPlace{level: "{level}", follow: "{o.level}"})
+    }
+    if k < o.operands.len() && o.operands[k] >= 0 {
+        follow: if k == count - 1 { "__jet_follow" } else { "-1" }
+        return Val(GrammarPrintPlace{level: "{o.operands[k]}", follow: follow})
+    }
+    None
+}
+
+priv emit_print_alt: fn(gen: GrammarGen, plan: GrammarPlan, fields: [GrammarField], scope: GrammarPrintScope, alt: Int, op_rule_idx: Int, op_idx: Int, out: ^[String]) {
+    kids: plan.tree.nodes[alt].children
+    loop (k, kid) in kids {
+        f: grammar_field_at(fields, kid)
+        place: grammar_print_place(plan, op_rule_idx, op_idx, k, kids.len(), f)
+        if place != None {
+            emit_print_field_at(gen, plan, fields, scope, f, kid, place, ^out)
+        } else {
+            emit_print_element(gen, plan, fields, scope, kid, ^out)
+        }
+    }
+}
+
+priv emit_print_case: fn(gen: GrammarGen, plan: GrammarPlan, case: GrammarCase, op_rule_idx: Int, op_idx: Int, out: ^[String]) {
+    if case.wraps >= 0 {
+        out.push("        return {grammar_print_call_expr(gen, plan, case.wraps, "__jet_wrapped", None)}")
+        return
+    }
+    scope: GrammarPrintScope{in_struct: false}
+    emit_print_counters(case.fields, ^out)
+    emit_print_alt(gen, plan, case.fields, scope, case.alt, op_rule_idx, op_idx, ^out)
+    emit_print_done(case.fields, scope, ^out)
+}
+
+priv grammar_print_case_pattern: fn(case: GrammarCase) -> String {
+    if case.wraps >= 0 { return ".{case.name}(__jet_wrapped)" }
+    if case.fields.len() == 0 { return ".{case.name}" }
+    ^bindings: [String]{}
+    loop field in case.fields { bindings.push(grammar_field_local(field)) }
+    ".{case.name}({bindings.join(", ")})"
+}
+
+priv emit_print_grouped: fn(gen: GrammarGen, plan: GrammarPlan, rule: Int, case: GrammarCase, out: ^[String]) {
+    group: if rule < plan.printer.groups.len() { plan.printer.groups[rule] } else { -1 }
+    if group < 0 {
+        out.push("            return print_ungrouped(__jet_out, ^__jet_pen, \"{case.name}\")")
+        return
+    }
+    kids: plan.tree.nodes[group].children
+    inner: GrammarPrintPlace{level: "0", follow: "-1"}
+    out.push("            print_token(^__jet_out, ^__jet_pen, __jet_printer, {plan.tree.nodes[kids[0]].token})")
+    out.push("            if !{grammar_print_call_expr(gen, plan, rule, "__jet_value", Val(inner))} {{ return false }}")
+    out.push("            print_token(^__jet_out, ^__jet_pen, __jet_printer, {plan.tree.nodes[kids[2]].token})")
+    out.push("            return true")
+}
+
+priv emit_print_functions: fn(gen: GrammarGen, plan: GrammarPlan, shape: GrammarShape, out: ^[String]) {
+    r: shape.rule
+    params: "__jet_value: {gen.types[r]}, __jet_out: ^[U8], __jet_pen: ^GrammarPen, __jet_scanner: GrammarScanner, __jet_printer: GrammarPrinter"
+    pfn: grammar_print_fn(gen, plan, r)
+    op_idx: grammar_operator_index(plan, r)
+    if op_idx >= 0 && shape.is_enum {
+        lvl_fn: grammar_print_level_fn(gen, plan, r)
+        out.push("priv {pfn}: fn({params}) -> Bool Never! {{")
+        out.push("    return {lvl_fn}(__jet_value, ^__jet_out, ^__jet_pen, __jet_scanner, __jet_printer, 0, -1)")
+        out.push("}}")
+        out.push("priv {lvl_fn}: fn({params}, __jet_level: Int, __jet_follow: Int) -> Bool Never! {{")
+        out.push("    if __jet_value == {{")
+        op_rule: plan.operators[op_idx]
+        loop case in shape.cases {
+            out.push("        {grammar_print_case_pattern(case)} -> {{")
+            case_op: grammar_print_operator_index(op_rule, case.alt)
+            if case_op >= 0 {
+                o: op_rule.operators[case_op]
+                if o.kind == .Prefix {
+                    out.push("            if {o.level} <= __jet_follow {{")
+                } else {
+                    out.push("            if {o.level} < __jet_level {{")
+                }
+                emit_print_grouped(gen, plan, r, case, ^out)
+                out.push("            }}")
+            }
+            emit_print_case(gen, plan, case, op_idx, case_op, ^out)
+            out.push("        }}")
+        }
+        out.push("    }}")
+        out.push("}}")
+        return
+    }
+    out.push("priv {pfn}: fn({params}) -> Bool Never! {{")
+    if shape.is_enum {
+        out.push("    if __jet_value == {{")
+        loop case in shape.cases {
+            out.push("        {grammar_print_case_pattern(case)} -> {{")
+            emit_print_case(gen, plan, case, -1, -1, ^out)
+            out.push("        }}")
+        }
+        out.push("    }}")
+    } else {
+        scope: GrammarPrintScope{in_struct: true}
+        emit_print_counters(shape.fields, ^out)
+        emit_print_element(gen, plan, shape.fields, scope, plan.tree.rules[r].body, ^out)
+        emit_print_done(shape.fields, scope, ^out)
+    }
+    out.push("}}")
+}
+
+// ---------------------------------------------------------------------------
+// Walk functions (sink and check).
+
+priv grammar_walk_refuse_stmt: fn(walk: GrammarWalkMode) -> String {
+    if walk.refuse_node < 0 { return "return false" }
+    "break(__jet_try_{walk.refuse_node})"
+}
+
+priv grammar_walk_token_of: fn(plan: GrammarPlan, n: Int) -> Int {
+    node: plan.tree.nodes[n]
+    one: node.kind == .Literal || node.kind == .End || (node.kind == .Ref && node.token >= 0)
+    if one { node.token } else { -1 }
+}
+
+priv grammar_walk_separator: fn(plan: GrammarPlan, repeat: Int) -> Int {
+    ^at: plan.tree.nodes[repeat].children[0]
+    loop {
+        node: plan.tree.nodes[at]
+        one_choice: node.kind == .Choice && node.children.len() == 1
+        if !one_choice && !(node.kind == .Alt && node.children.len() > 0) { break }
+        at = node.children[0]
+    }
+    grammar_walk_token_of(plan, at)
+}
+
+priv grammar_walk_stops: fn(gen: GrammarGen, plan: GrammarPlan, repeat: Int) -> [Int] {
+    ^stops: [Int]{}
+    separator: grammar_walk_separator(plan, repeat)
+    if separator >= 0 { stops.push(separator) }
+    closing: gen.closing_of[repeat]
+    if closing >= 0 && closing != separator { stops.push(closing) }
+    stops
+}
+
+priv grammar_walk_resync_stmt: fn(gen: GrammarGen, plan: GrammarPlan, repeat: Int) -> String {
+    ^parts: [String]{}
+    loop stop in grammar_walk_stops(gen, plan, repeat) { parts.push("{stop}") }
+    sep: grammar_walk_separator(plan, repeat)
+    "if !check_resync(^__jet_cursor, __jet_scanner, __jet_depth, [Int]{{{parts.join(", ")}}}, {sep}) {{ break }}"
+}
+
+priv emit_walk_token: fn(gen: GrammarGen, plan: GrammarPlan, walk: GrammarWalkMode, kind: Int, out: ^[String]) {
+    refuse: grammar_walk_refuse_stmt(walk)
+    if !walk.check {
+        out.push("    if !into_token(^__jet_cursor, __jet_scanner, {kind}, ^__jet_sink) {{ {refuse} }}")
+        return
+    }
+    out.push("    if !parse_token(^__jet_cursor, __jet_scanner, {kind}) {{ {refuse} }}")
+    if kind >= plan.tokens.len() || plan.tokens[kind].hole == "" { return }
+    slot_ty: grammar_slot_type(gen)
+    slot_name: grammar_slot_name(plan, kind)
+    out.push("    __jet_slots.push(DSLHoleSpec<{slot_ty}>{{span: check_hole_span(__jet_cursor), slot: {slot_ty}.{slot_name}}})")
+}
+
+priv emit_walk_repeat_resync: fn(gen: GrammarGen, plan: GrammarPlan, n: Int, out: ^[String]) {
+    node: plan.tree.nodes[n]
+    branch: "__jet_branch_{n}"
+    ok: "__jet_ok_{n}"
+    label: "__jet_try_{n}"
+    resync: grammar_walk_resync_stmt(gen, plan, n)
+    inner_walk: GrammarWalkMode{check: true, refuse_node: n}
+    out.push("    loop {{")
+    if node.kind == .Star {
+        out.push("        {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+        out.push("        if {branch} < 0 {{")
+        out.push("            {resync}")
+        out.push("            skip")
+        out.push("        }}")
+        out.push("        if {branch} == 1 {{ break }}")
+        out.push("        ^{ok}: false")
+        out.push("        {label}: loop {{")
+        emit_walk_element(gen, plan, inner_walk, node.children[0], ^out)
+        out.push("            {ok} = true")
+        out.push("            break")
+        out.push("        }}")
+        out.push("        if !{ok} {{ {resync} }}")
+    } else {
+        out.push("        ^{ok}: false")
+        out.push("        {label}: loop {{")
+        emit_walk_element(gen, plan, inner_walk, node.children[0], ^out)
+        out.push("            {ok} = true")
+        out.push("            break")
+        out.push("        }}")
+        out.push("        if !{ok} {{")
+        out.push("            {resync}")
+        out.push("            skip")
+        out.push("        }}")
+        out.push("        {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+        out.push("        if {branch} < 0 {{")
+        out.push("            {resync}")
+        out.push("            skip")
+        out.push("        }}")
+        out.push("        if {branch} == 1 {{ break }}")
+    }
+    out.push("    }}")
+}
+
+priv grammar_walk_call_args: fn(walk: GrammarWalkMode) -> String {
+    if walk.check { return "^__jet_cursor, __jet_scanner, ^__jet_slots" }
+    "^__jet_cursor, __jet_scanner, ^__jet_sink"
+}
+
+priv emit_walk_element: fn(gen: GrammarGen, plan: GrammarPlan, walk: GrammarWalkMode, n: Int, out: ^[String]) {
+    node: plan.tree.nodes[n]
+    branch: "__jet_branch_{n}"
+    refuse: grammar_walk_refuse_stmt(walk)
+    if node.kind == {
+        .Alt -> loop child in node.children { emit_walk_element(gen, plan, walk, child, ^out) }
+        .Choice -> {
+            if node.children.len() == 1 {
+                emit_walk_element(gen, plan, walk, node.children[0], ^out)
+                return
+            }
+            out.push("    {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+            out.push("    if {{")
+            loop (i, alt) in node.children {
+                out.push("        {branch} == {i} -> {{")
+                emit_walk_element(gen, plan, walk, alt, ^out)
+                out.push("        }}")
+            }
+            out.push("        else -> {{ {refuse} }}")
+            out.push("    }}")
+        }
+        .Optional -> {
+            out.push("    {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+            out.push("    if {branch} < 0 {{ {refuse} }}")
+            out.push("    if {branch} == 0 {{")
+            emit_walk_element(gen, plan, walk, node.children[0], ^out)
+            out.push("    }}")
+        }
+        .Star -> {
+            if walk.check && grammar_walk_stops(gen, plan, n).len() > 0 {
+                emit_walk_repeat_resync(gen, plan, n, ^out)
+                return
+            }
+            out.push("    loop {{")
+            out.push("        {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+            out.push("        if {branch} < 0 {{ {refuse} }}")
+            out.push("        if {branch} == 1 {{ break }}")
+            emit_walk_element(gen, plan, walk, node.children[0], ^out)
+            out.push("    }}")
+        }
+        .Plus -> {
+            if walk.check && grammar_walk_stops(gen, plan, n).len() > 0 {
+                emit_walk_repeat_resync(gen, plan, n, ^out)
+                return
+            }
+            out.push("    loop {{")
+            emit_walk_element(gen, plan, walk, node.children[0], ^out)
+            out.push("        {branch}: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[n]})")
+            out.push("        if {branch} < 0 {{ {refuse} }}")
+            out.push("        if {branch} == 1 {{ break }}")
+            out.push("    }}")
+        }
+        .Ref -> {
+            if node.token >= 0 {
+                emit_walk_token(gen, plan, walk, node.token, ^out)
+                return
+            }
+            out.push("    if !{grammar_walk_fn(gen, plan, walk, node.rule)}({grammar_walk_call_args(walk)}) {{ {refuse} }}")
+        }
+        .Literal | .Hole | .End -> emit_walk_token(gen, plan, walk, node.token, ^out)
+        .Class | .Any -> {}
+    }
+}
+
+priv emit_walk_alt: fn(gen: GrammarGen, plan: GrammarPlan, walk: GrammarWalkMode, rule: Int, alt: Int, operands: [Int], from: Int, out: ^[String]) {
+    kids: plan.tree.nodes[alt].children
+    refuse: grammar_walk_refuse_stmt(walk)
+    loop k in from..<kids.len() {
+        if k < operands.len() && operands[k] >= 0 {
+            out.push("    if !{grammar_walk_level_fn(gen, plan, walk, rule)}({grammar_walk_call_args(walk)}, {operands[k]}) {{ {refuse} }}")
+            skip
+        }
+        emit_walk_element(gen, plan, walk, kids[k], ^out)
+    }
+}
+
+priv emit_walk_header: fn(gen: GrammarGen, walk: GrammarWalkMode, fn_name: String, with_level: Bool, out: ^[String]) {
+    tp: if walk.check { "" } else { "<__JetSink: GrammarSink>" }
+    extra_param: if walk.check {
+        "__jet_slots: ^[DSLHoleSpec<{grammar_slot_type(gen)}>]"
+    } else {
+        "__jet_sink: ^__JetSink"
+    }
+    level_param: if with_level { ", __jet_level: Int" } else { "" }
+    out.push("priv {fn_name}: fn{tp}(__jet_cursor: ^GrammarCursor, __jet_scanner: GrammarScanner, {extra_param}{level_param}) -> Bool Never! {{")
+}
+
+priv emit_walk_enter: fn(walk: GrammarWalkMode, rule: Int, out: ^[String]) {
+    out.push("    if !cursor_enter(^__jet_cursor) {{ {grammar_walk_refuse_stmt(walk)} }}")
+    if walk.check {
+        out.push("    __jet_depth: cursor_depth(__jet_cursor)")
+    } else {
+        out.push("    __jet_sink.open({rule})")
+    }
+}
+
+priv emit_walk_finish: fn(walk: GrammarWalkMode, rule: Int, out: ^[String]) {
+    out.push("    cursor_leave(^__jet_cursor)")
+    if !walk.check {
+        out.push("    __jet_sink.close({rule})")
+    }
+    out.push("    return true")
+}
+
+priv emit_walk_functions: fn(gen: GrammarGen, plan: GrammarPlan, walk: GrammarWalkMode, shape: GrammarShape, out: ^[String]) {
+    r: shape.rule
+    wfn: grammar_walk_fn(gen, plan, walk, r)
+    op_idx: grammar_operator_index(plan, r)
+    if op_idx >= 0 && shape.is_enum {
+        lvl_fn: grammar_walk_level_fn(gen, plan, walk, r)
+        emit_walk_header(gen, walk, wfn, false, ^out)
+        out.push("    return {lvl_fn}({grammar_walk_call_args(walk)}, 0)")
+        out.push("}}")
+        emit_walk_header(gen, walk, lvl_fn, true, ^out)
+        emit_walk_enter(walk, r, ^out)
+        op_rule: plan.operators[op_idx]
+        primary: plan.tree.nodes[op_rule.primary]
+        single_primary: primary.children.len() == 1
+        if !single_primary {
+            out.push("    __jet_branch: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[op_rule.primary]})")
+            out.push("    if {{")
+        }
+        loop (i, alt) in primary.children {
+            ^prefix: -1
+            loop (o, op) in op_rule.operators {
+                if op.alt == alt { prefix = o }
+            }
+            if !single_primary { out.push("        __jet_branch == {i} -> {{") }
+            if prefix >= 0 {
+                emit_walk_alt(gen, plan, walk, r, alt, op_rule.operators[prefix].operands, 0, ^out)
+            } else {
+                emit_walk_alt(gen, plan, walk, r, alt, [Int]{}, 0, ^out)
+            }
+            if !single_primary { out.push("        }}") }
+        }
+        if !single_primary {
+            out.push("        else -> {{ {grammar_walk_refuse_stmt(walk)} }}")
+            out.push("    }}")
+        }
+        out.push("    loop {{")
+        out.push("        __jet_more: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[op_rule.repeat]})")
+        out.push("        if __jet_more != 0 {{ break }}")
+        tails_node: plan.tree.nodes[op_rule.repeat].children[0]
+        tails: plan.tree.nodes[tails_node].children
+        single_tail: tails.len() == 1
+        if !single_tail {
+            out.push("        __jet_tail: parse_decide(^__jet_cursor, __jet_scanner, {plan.decision_of[tails_node]})")
+            out.push("        if {{")
+        }
+        loop (i, tail) in tails {
+            if !single_tail { out.push("            __jet_tail == {i} -> {{") }
+            loop op in op_rule.operators {
+                if op.tail != tail { skip }
+                out.push("            if {op.level} < __jet_level {{ break }}")
+                emit_walk_alt(gen, plan, walk, r, op.alt, op.operands, 1, ^out)
+            }
+            if !single_tail { out.push("            }}") }
+        }
+        if !single_tail {
+            out.push("            else -> {{ {grammar_walk_refuse_stmt(walk)} }}")
+            out.push("        }}")
+        }
+        out.push("    }}")
+        emit_walk_finish(walk, r, ^out)
+        out.push("}}")
+        return
+    }
+    emit_walk_header(gen, walk, wfn, false, ^out)
+    emit_walk_enter(walk, r, ^out)
+    emit_walk_element(gen, plan, walk, plan.tree.rules[r].body, ^out)
+    emit_walk_finish(walk, r, ^out)
+    out.push("}}")
+}

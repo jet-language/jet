@@ -21,6 +21,8 @@
 // only the built module, so every tier that builds the executable from it
 // makes the same one.
 
+use jet_foundation.[name_count]
+
 // The runtime routes whose behavior doesn't depend on the process root:
 // output and formatting, memory, the numeric, bounds, require and panic
 // stops (Trap.jet: with no root the report goes straight to fd 2), the
@@ -29,16 +31,20 @@
 // scheduler is read only after it), the failed entry's exit
 // (JourneyTLS.jet), the fixed-timing host admission (HostTiming.jet: a CPUID
 // probe, then the failed entry's exit), the backtrace mode, the sentry's
-// release switch (Sentry.jet: a word of the sentry root runtime init
-// allocates) and the cleanup
+// release and hardened switches (Sentry.jet: words of the sentry root
+// runtime init allocates, and the hardened watch word) and the cleanup
 // scopes (with no root no stop is ever pending). The program's value
 // allocations and moves (Alloc.jet jet_rt_alloc_value, jet_rt_move_enter;
-// Text.jet jet_rt_string_builder_value, jet_rt_string_append_value,
-// jet_rt_string_serve, jet_rt_string_move) are memory too: a program with a
+// Text.jet jet_rt_string_builder_value, jet_rt_string_append_value_into,
+// jet_rt_string_reopen_value_into, jet_rt_string_serve_into, jet_rt_string_move_into) are
+// memory too: a program with a
 // `#Context(allocator:)` block has a root (jet_ctx_push_allocator and
 // jet_ctx_push_arena are not here), so with none no carrier serves or
 // moves. jet_rt_process_entry_return only marks the end of a rooted
 // process, so an owned main drops its calls.
+// A route's `_into` twin (a String value written in place) is root-free as
+// the route is, and so is the String value's byte order
+// (jet_rt_string_compare).
 // Int shifts are not here: jet_int_shl/shr read the scheduler on every call.
 // The checked Int-to-Float widening stops through the same report as the
 // numeric stop (Numeric.jet numeric_widen_stop), and to_bits is a bit copy.
@@ -56,7 +62,7 @@
 // jet_rt_main's startup does), the Int parse, the fixed-width check (its
 // stop is int_stop's), the overflow stop (Trap.jet: the panic message's
 // path), the UTF-8 decode, its error's message read (TextGlue.jet: a clone
-// of the stored message, as jet_rt_string_clone) and its error's drop, the
+// of the stored message, as jet_rt_string_clone_into) and its error's drop, the
 // terminal probes, the raw stdio write (Core term's stdio_write and eprint:
 // the same buffered stdout and stdout-then-fd-2 writes with or without a
 // root), the journey origin and the test-fault probe (Jet TLS, a fault
@@ -99,45 +105,27 @@ IR_ROOT_FREE_ROUTES: #run { [String]{
     "jet_rt_alloc_8",
     "jet_rt_alloc_value",
     "jet_rt_alloc_value_grow",
-    "jet_rt_assert_diagram",
+    "jet_rt_assert_diagram_into",
     "jet_rt_assert_diff_text",
     "jet_rt_block_inherit_zero",
     "jet_rt_block_release",
     "jet_rt_block_retain",
     "jet_rt_block_unique",
-    "jet_rt_bool_to_string",
+    "jet_rt_bool_to_string_into",
     "jet_rt_cleanup_enter",
     "jet_rt_cleanup_leave",
     "jet_rt_entry_error_exit",
     "jet_rt_entry_error_exit_err",
     "jet_rt_fault_backtrace",
     "jet_rt_fixed_shift_stop",
-    "jet_rt_float_to_string",
+    "jet_rt_float_to_string_into",
     "jet_rt_free",
     "jet_rt_free_8",
     "jet_rt_handle_drop_utf8_error",
-    "jet_rt_i64_to_string",
+    "jet_rt_i64_to_string_into",
     "jet_rt_int_clone",
     "jet_rt_int_drop",
-    "jet_rt_int_to_string",
-    "jet_rt_link_alloc_local",
-    "jet_rt_link_alloc_shared",
-    "jet_rt_link_data",
-    "jet_rt_link_free_local",
-    "jet_rt_link_free_shared",
-    "jet_rt_link_read_enter_local",
-    "jet_rt_link_read_enter_shared",
-    "jet_rt_link_read_leave_local",
-    "jet_rt_link_read_leave_shared",
-    "jet_rt_link_release_local",
-    "jet_rt_link_release_shared",
-    "jet_rt_link_retain_local",
-    "jet_rt_link_retain_shared",
-    "jet_rt_link_same",
-    "jet_rt_link_write_enter_local",
-    "jet_rt_link_write_enter_shared",
-    "jet_rt_link_write_leave_local",
-    "jet_rt_link_write_leave_shared",
+    "jet_rt_int_to_string_into",
     "jet_rt_list_bounds_stop",
     "jet_rt_mem_fill",
     "jet_rt_mem_fill_bytes",
@@ -151,13 +139,15 @@ IR_ROOT_FREE_ROUTES: #run { [String]{
     "jet_rt_panic_message",
     "jet_rt_panic_overflow",
     "jet_rt_process_entry_return",
-    "jet_rt_record_get_utf8_error_message",
+    "jet_rt_record_get_utf8_error_message_into",
     "jet_rt_require_stop",
+    "jet_rt_scratch_capacity",
+    "jet_rt_sentry_set_hardened",
     "jet_rt_sentry_set_release",
     "jet_rt_session_propagate",
-    "jet_rt_string_append",
-    "jet_rt_string_append_value",
-    "jet_rt_string_builder_finish",
+    "jet_rt_string_append_into",
+    "jet_rt_string_append_value_into",
+    "jet_rt_string_builder_finish_into",
     "jet_rt_string_builder_new",
     "jet_rt_string_builder_push",
     "jet_rt_string_builder_push_bool",
@@ -167,15 +157,22 @@ IR_ROOT_FREE_ROUTES: #run { [String]{
     "jet_rt_string_builder_push_static",
     "jet_rt_string_builder_push_u64",
     "jet_rt_string_builder_value",
-    "jet_rt_string_clear",
-    "jet_rt_string_clone",
+    "jet_rt_string_clear_into",
+    "jet_rt_string_clone_into",
+    "jet_rt_string_compare",
     "jet_rt_string_drop",
     "jet_rt_string_eq",
-    "jet_rt_string_from_static",
-    "jet_rt_string_move",
-    "jet_rt_string_serve",
+    "jet_rt_string_from_static_into",
+    "jet_rt_string_move_into",
+    "jet_rt_string_prepend_into",
+    "jet_rt_string_prepend_value_into",
+    "jet_rt_string_reopen_done_into",
+    "jet_rt_string_reopen_done_value_into",
+    "jet_rt_string_reopen_into",
+    "jet_rt_string_reopen_value_into",
+    "jet_rt_string_serve_into",
     "jet_rt_timing_admit",
-    "jet_rt_u64_to_string",
+    "jet_rt_u64_to_string_into",
     "jet_rt_unreachable",
     "jet_std_io_args",
     "jet_std_process_exit",
@@ -212,14 +209,14 @@ IR_ENTRY_QUIET_ROUTES: #run { [String]{
 // module order, that calls a route outside IR_ROOT_FREE_ROUTES or has a
 // stop point without its stop edge, else the first that cleans up on a
 // stop edge. Returns "" when the program can own its main.
-ir_entry_root_need: fn(m: IRModule) -> String Never! {
-    if m.entry < 0 -> return "the module has no program entry"
+ir_entry_root_need: fn(m: IRModule) -> String {
+    if m.entry < 0 { return "the module has no program entry" }
     // Per name of `m`, whether it is a root-free route.
     ^free: [Bool]{}
-    loop _ in 0..<m.names.len() -> free.push(false)
+    loop _ in 0..<name_count(m.names) { free.push(false) }
     loop route in IR_ROOT_FREE_ROUTES {
         row: ir_interned_name(m, route) ?? -1
-        if row >= 0 -> free[row] = true
+        if row >= 0 { free[row] = true }
     }
     poll: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -1
     trap: ir_keyed_function(m, IR_STOP_TRAP_KEY) ?? -1
@@ -228,25 +225,25 @@ ir_entry_root_need: fn(m: IRModule) -> String Never! {
     ^edges: [Int]{}
     ^seeds: [Int]{}
     loop (id, f) in m.functions {
-        if f.asm != None -> next
+        if f.asm { skip }
         loop at in 0..<f.op.len() {
             if f.op[at] == .CallRuntime {
                 if !free[f.a[at]] {
-                    return "`{f.name}` calls the runtime route `{m.names[f.a[at]]}`"
+                    return "`{ir_name(m, f.name)}` calls the runtime route `{ir_name_at(m, f.a[at])}`"
                 }
-                next
+                skip
             }
             if f.op[at] != .Call || f.a[at] < 0 || (f.a[at] != poll && f.a[at] != trap && f.a[at] != turn) {
-                next
+                skip
             }
             if at + 1 >= f.op.len() || f.op[at + 1] != .If || f.a[at + 1] != f.dst[at] || f.b[at + 1] >= 0 {
-                return "`{f.name}` has a stop point without its stop edge"
+                return "`{ir_name(m, f.name)}` has a stop point without its stop edge"
             }
             edges.push(id)
             edges.push(at + 2)
             edges.push(f.c[at + 1])
             loop k in (at + 2)..<f.c[at + 1] {
-                if f.op[k] == .Call && f.a[k] >= 0 -> seeds.push(f.a[k])
+                if f.op[k] == .Call && f.a[k] >= 0 { seeds.push(f.a[k]) }
             }
         }
     }
@@ -255,7 +252,7 @@ ir_entry_root_need: fn(m: IRModule) -> String Never! {
     loop edge < edges.len() {
         f: m.functions[edges[edge]]
         loop k in edges[edge + 1]..<edges[edge + 2] {
-            if !ir_entry_quiet(m, f, k, quiet) -> return "`{f.name}` cleans up on a stop edge"
+            if !ir_entry_quiet(m, f, k, quiet) { return "`{ir_name(m, f.name)}` cleans up on a stop edge" }
         }
         edge += 3
     }
@@ -282,14 +279,14 @@ IREntryQuiet: struct {
 // call, close or unreachable; a call of an IR_ENTRY_QUIET_ROUTES route; a
 // call of a function `quiet` marks; or a drop of a type that drops nothing
 // or whose drop routine `quiet` marks.
-ir_entry_quiet: fn(m: IRModule, f: IRFunction, at: Int, quiet: IREntryQuiet) -> Bool Never! {
+ir_entry_quiet: fn(m: IRModule, f: IRFunction, at: Int, quiet: IREntryQuiet) -> Bool {
     if f.op[at] == {
         .CallIndirect | .Close | .Unreachable -> false
         .Call -> f.a[at] >= 0 && f.a[at] < quiet.functions.len() && (quiet.functions[f.a[at]] || quiet.stops.contains(f.a[at]))
         .CallRuntime -> {
-            symbol: m.names[f.a[at]]
+            symbol: ir_name_at(m, f.a[at])
             loop route in IR_ENTRY_QUIET_ROUTES {
-                if route == symbol -> return true
+                if route == symbol { return true }
             }
             false
         }
@@ -297,7 +294,7 @@ ir_entry_quiet: fn(m: IRModule, f: IRFunction, at: Int, quiet: IREntryQuiet) -> 
             glue: quiet.glue[f.slot_type[f.a[at]]]
             glue == -1 || (glue >= 0 && quiet.functions[glue])
         }
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Sqrt | .IntBig | .StreamStore -> true
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Sqrt | .IntBig | .StreamStore -> true
     }
 }
 
@@ -309,32 +306,32 @@ ir_entry_quiet: fn(m: IRModule, f: IRFunction, at: Int, quiet: IREntryQuiet) -> 
 // They start quiet and lose it until nothing changes, so a recursive
 // type's routine, or a routine calling one outlined part of it (a buffer's
 // last-owner release), counts as quiet when its cycle does nothing else.
-ir_entry_quiet_functions: fn(m: IRModule, seeds: [Int]) -> IREntryQuiet Never! {
+ir_entry_quiet_functions: fn(m: IRModule, seeds: [Int]) -> IREntryQuiet {
     stops: [Int]{
         ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -1,
         ir_keyed_function(m, IR_STOP_TRAP_KEY) ?? -1,
         ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -1,
     }
     ^q: IREntryQuiet{glue: [Int]{}, functions: [Bool]{}, stops: stops}
-    loop _ in m.functions -> q.functions.push(false)
+    loop _ in m.functions { q.functions.push(false) }
     ^seen: q.functions.copy()
     ^work: seeds.copy()
     loop row in m.types {
-        id: if row.drop == "" || row.kind == .Int || row.kind == .String -> -1 else -> ir_keyed_function(m, row.drop) ?? -2
+        id: if row.drop.id == U32{0} || row.kind == .Int || ir_name(m, row.drop) == IR_TEXT_DROP { -1 } else { ir_named_function(m, row.drop) ?? -2 }
         q.glue.push(id)
-        if id >= 0 -> work.push(id)
+        if id >= 0 { work.push(id) }
     }
     ^members: [Int]{}
     loop work.len() > 0 {
         id: work.pop() ?? -1
-        if id < 0 || id >= m.functions.len() || seen[id] -> next
+        if id < 0 || id >= m.functions.len() || seen[id] { skip }
         seen[id] = true
         f: m.functions[id]
-        if f.asm != None -> next
+        if f.asm { skip }
         q.functions[id] = true
         members.push(id)
         loop at in 0..<f.op.len() {
-            if f.op[at] == .Call -> work.push(f.a[at])
+            if f.op[at] == .Call { work.push(f.a[at]) }
             if f.op[at] == .Drop && q.glue[f.slot_type[f.a[at]]] >= 0 {
                 work.push(q.glue[f.slot_type[f.a[at]]])
             }
@@ -344,7 +341,7 @@ ir_entry_quiet_functions: fn(m: IRModule, seeds: [Int]) -> IREntryQuiet Never! {
     loop changed {
         changed = false
         loop id in members {
-            if !q.functions[id] -> next
+            if !q.functions[id] { skip }
             f: m.functions[id]
             loop at in 0..<f.op.len() {
                 if !ir_entry_quiet(m, f, at, q) {
@@ -405,32 +402,32 @@ IR_OWNED_ATTACH_ROUTES: #run { [String]{
 // a rooted main's.
 // `owned_observe` is set when it calls jet_rt_observe_link (an observed
 // build, Build.jet ir_observe_link).
-ir_entry_own: fn(m: ^IRModule) -> String Never! {
+ir_entry_own: fn(m: ^IRModule) -> String {
     need: ir_entry_root_need(m)
-    if need != "" -> return need
+    if need != "" { return need }
     poll: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -1
     trap: ir_keyed_function(m, IR_STOP_TRAP_KEY) ?? -1
     turn: ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -1
     entry_return: ir_interned_name(m, "jet_rt_process_entry_return") ?? -1
     exit: ir_interned_name(m, "jet_std_process_exit") ?? -1
-    exit_owned: if exit >= 0 -> ir_intern_name(m, "jet_std_process_exit_owned") else -> -1
+    exit_owned: if exit >= 0 { ir_intern_name(^m, "jet_std_process_exit_owned") } else { -1 }
     ^redirect: [Int]{}
-    loop _ in 0..<m.names.len() -> redirect.push(-1)
-    if exit >= 0 -> redirect[exit] = exit_owned
+    loop _ in 0..<name_count(m.names) { redirect.push(-1) }
+    if exit >= 0 { redirect[exit] = exit_owned }
     cleanup: IRCleanupRoutes{enter: ir_interned_name(m, "jet_rt_cleanup_enter") ?? -1, leave: ir_interned_name(m, "jet_rt_cleanup_leave") ?? -1}
     ^attach: [Bool]{}
-    loop _ in 0..<m.names.len() -> attach.push(false)
+    loop _ in 0..<name_count(m.names) { attach.push(false) }
     loop route in IR_OWNED_ATTACH_ROUTES {
         row: ir_interned_name(m, route) ?? -1
-        if row >= 0 -> attach[row] = true
+        if row >= 0 { attach[row] = true }
     }
-    if exit >= 0 -> attach[exit_owned] = true
+    if exit >= 0 { attach[exit_owned] = true }
     loop id in 0..<m.functions.len() {
-        if m.functions[id].asm != None -> next
-        ir_entry_own_strip(m.functions[id], poll, trap, turn, entry_return, redirect, cleanup)
-        if m.functions[id].stack_check -> m.owned_attach = true
+        if m.functions[id].asm { skip }
+        ir_entry_own_strip(^m.functions[id], poll, trap, turn, entry_return, redirect, cleanup)
+        if m.functions[id].stack_check { m.owned_attach = true }
         loop (at, op) in m.functions[id].op {
-            if op == .CallRuntime && attach[m.functions[id].a[at]] -> m.owned_attach = true
+            if op == .CallRuntime && attach[m.functions[id].a[at]] { m.owned_attach = true }
         }
     }
     observe: ir_interned_name(m, "jet_rt_observe_link") ?? -1
@@ -441,11 +438,11 @@ ir_entry_own: fn(m: ^IRModule) -> String Never! {
 }
 
 // Whether a function of `m` calls the runtime route of name row `row`.
-ir_entry_calls: fn(m: IRModule, row: Int) -> Bool Never! {
+ir_entry_calls: fn(m: IRModule, row: Int) -> Bool {
     loop f in m.functions {
-        if f.asm != None -> next
+        if f.asm { skip }
         loop (at, op) in f.op {
-            if op == .CallRuntime && f.a[at] == row -> return true
+            if op == .CallRuntime && f.a[at] == row { return true }
         }
     }
     false
@@ -463,12 +460,12 @@ IRCleanupRoutes: struct {
 // cleanup scopes (an enter's saved word becomes the 0 it returns with no
 // control), and points each runtime call whose name row `redirect` maps
 // (-1: none) at the owned main's route.
-ir_entry_own_strip: fn(f: ^IRFunction, poll: Int, trap: Int, turn: Int, entry_return: Int, redirect: [Int], cleanup: IRCleanupRoutes) Never! {
+ir_entry_own_strip: fn(f: ^IRFunction, poll: Int, trap: Int, turn: Int, entry_return: Int, redirect: [Int], cleanup: IRCleanupRoutes) {
     ^removed: false
     ^at: 0
     loop at < f.op.len() {
         if f.op[at] == .CallRuntime && (f.a[at] == entry_return || f.a[at] == cleanup.leave || (f.a[at] == cleanup.enter && f.dst[at] < 0)) {
-            ir_opt_kill(f, at)
+            ir_opt_kill(^f, at)
             removed = true
         } else if f.op[at] == .CallRuntime && f.a[at] == cleanup.enter {
             f.op[at] = .Const
@@ -479,11 +476,11 @@ ir_entry_own_strip: fn(f: ^IRFunction, poll: Int, trap: Int, turn: Int, entry_re
             f.a[at] = redirect[f.a[at]]
         } else if f.op[at] == .Call && f.a[at] >= 0 && (f.a[at] == poll || f.a[at] == trap || f.a[at] == turn) {
             end: f.c[at + 1]
-            loop k in at..<(end + 1) -> ir_opt_kill(f, k)
+            loop k in at..<(end + 1) { ir_opt_kill(^f, k) }
             removed = true
             at = end
         }
         at += 1
     }
-    if removed -> ir_opt_compact(f)
+    if removed { ir_opt_compact(^f) }
 }

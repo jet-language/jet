@@ -15,10 +15,13 @@
 // unavailable.
 use {
     jet_foundation.[
+        symbol_key_leaf,
+    NAME_KW_NONE,
+        NameTable,
+        name_empty,
         AccessConvention,
         CallArg,
         CallLabel,
-        Expr,
         Span,
         Type,
         type_name,
@@ -26,6 +29,24 @@ use {
         sha256_hex,
         module_text,
         foundation_byte_text,
+        ASTTables,
+        ExprNode,
+        ast_stmt_expr,
+        ast_stmt_kind,
+        ast_over_expr_enum_lit,
+        ast_over_expr_kind,
+        TypeID,
+        Interner,
+        InternerDelta,
+        interner,
+        type_syntax,
+        type_view,
+        types_view,
+        types_syntax,
+        NAME_WELL_KNOWN_COUNT,
+        Name,
+        ast_copy_expr,
+        ast_tables_remap_names,
     ]
     jet_parser.[
         parse_generated_source,
@@ -38,17 +59,16 @@ SemaHistoriesDerived: struct {
     unsupported: String,
 }
 
-sema_call_histories_is_call: fn(target: SemaCallDirectTarget, check: SemaBodyCheck) -> Bool Never! {
-    target.symbol.name == "histories" && sema_call_core_module_is(check, "core.testing", target.symbol.module_identity)
+sema_call_histories_is_call: fn(target: SemaCallDirectTarget, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    target.symbol.name == "histories" && sema_call_core_module_is(program, environment, check, "core.testing", target.symbol.module_identity)
 }
 
 // The call's arguments followed by the hidden ones.
-sema_call_histories_args: fn(args: [CallArg], type_args: [Type], span: Span, check: SemaBodyCheck) -> [CallArg] Never! {
-    ^written: ""
-    if type_args.len() == 1 && type_args[0] == .Named(name) -> written = name.copy()
-    command_type: sema_serde_named_leaf(written)
-    graph: check.program.registration_graph
-    caller_index: sema_scope_caller_index(check.environment.*, graph)
+sema_call_histories_args: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], type_args: [TypeID], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [CallArg] {
+    written: if type_args.len() == 1 && types_view(program.registration_graph.interner, type_delta, type_args[0]) == .Named(name) { name.copy() } else { "" }
+    command_type: symbol_key_leaf(written)
+    graph: program.registration_graph
+    caller_index: sema_scope_caller_index(environment, graph)
     ^package_digest: ""
     ^tool: ""
     ^target: ""
@@ -58,28 +78,28 @@ sema_call_histories_args: fn(args: [CallArg], type_args: [Type], span: Span, che
     if graph.build_facts.compiler_identity != "" {
         tool = "typed-history-v1:{graph.build_facts.compiler_identity}"
     }
-    if graph.target_machine.triple != "" -> target = sha256_hex(graph.target_machine.triple)
+    if graph.target_machine.triple != "" { target = sha256_hex(graph.target_machine.triple) }
     roles: [String]{"actual", "model", "observe", "strategy"}
     ^identities: [String]{"", "", "", ""}
     ^has_strategy: false
     loop index in 0..<args.len() {
-        ^label: sema_call_devtools_label(args[index])
-        if label == "" -> label = sema_call_histories_position_label(index)
+        ^label: sema_call_devtools_label(program.registration_graph.interner.names, args[index])
+        if label == "" { label = sema_call_histories_position_label(index) }
         loop role in 0..<roles.len() {
             if roles[role] == label && caller_index == .Val(caller) {
                 identities[role] = foundation_byte_text(graph.modules[caller].source.bytes(), args[index].span.start, args[index].span.end)
             }
         }
-        if label == "strategy" && !sema_call_histories_is_none(args[index].expr) {
+        if label == "strategy" && !sema_call_histories_is_none(program.registration_graph.interner.names, tables, check.tables_own, args[index].expr) {
             has_strategy = true
         }
     }
-    if !has_strategy -> identities[3] = "derived:{command_type}"
+    if !has_strategy { identities[3] = "derived:{command_type}" }
     ^source: ""
     if package_digest != "" {
         ^frames: [String]{sema_call_histories_frame("jet.history.provenance.v1"), sema_call_histories_frame(package_digest)}
         loop role in 0..<roles.len() {
-            if identities[role] == "" -> next
+            if identities[role] == "" { skip }
             frames.push(sema_call_histories_frame(roles[role]))
             frames.push(sema_call_histories_frame(identities[role]))
         }
@@ -87,66 +107,95 @@ sema_call_histories_args: fn(args: [CallArg], type_args: [Type], span: Span, che
     }
     // copy: the rebuilt call owns its arguments; the source call keeps its own.
     ^call_args: args.copy()
-    call_args.push(sema_call_devtools_text_arg("__command_type", command_type, span))
-    call_args.push(sema_call_devtools_text_arg("__source", source, span))
-    call_args.push(sema_call_devtools_text_arg("__tool", tool, span))
-    call_args.push(sema_call_devtools_text_arg("__target", target, span))
-    if type_args.len() != 1 -> return call_args
+    call_args.push(sema_call_devtools_text_arg(program.registration_graph.interner.names, ^check.tables_own, ^check.context, "__command_type", command_type, span))
+    call_args.push(sema_call_devtools_text_arg(program.registration_graph.interner.names, ^check.tables_own, ^check.context, "__source", source, span))
+    call_args.push(sema_call_devtools_text_arg(program.registration_graph.interner.names, ^check.tables_own, ^check.context, "__tool", tool, span))
+    call_args.push(sema_call_devtools_text_arg(program.registration_graph.interner.names, ^check.tables_own, ^check.context, "__target", target, span))
+    if type_args.len() != 1 { return call_args }
     // Core's `__variants` and `__make` have no default: a default of the
     // generic `__make` type would not specialize. An explicit strategy, or a
     // command type with no derived strategy, passes both empty. A derived
     // constructor is pure, as Core's `__make` row says.
     ^variants_text: "[String]{{}}"
-    ^make_text: "[fn(Int, [Int], [Bool], [String]) -[]> {type_name(type_args[0])} Never!]{{}}"
+    ^make_text: "[fn(Int, [Int], [Bool], [String]) -[]> {type_name(types_syntax(program.registration_graph.interner, type_delta, type_args[0]))}]{{}}"
     if !has_strategy {
-        ^derived: sema_call_histories_derive(written, command_type, check)
+        derived: sema_call_histories_derive(^type_delta, written, command_type, program, environment, check)
         if derived.unsupported != "" {
-            call_args.push(sema_call_devtools_text_arg("__unsupported", derived.unsupported, span))
+            call_args.push(sema_call_devtools_text_arg(program.registration_graph.interner.names, ^check.tables_own, ^check.context, "__unsupported", derived.unsupported, span))
         } else {
-            rows: loop row in derived.variants -> "\"{row}\""
+            rows: [loop row in derived.variants { "\"{row}\"" }]
             variants_text = "[String]{{{rows.join(", ")}}}"
             make_text = derived.make.move()
         }
     }
-    variants: sema_call_histories_parse_expr(variants_text, span.start) ?? return call_args
-    make: sema_call_histories_parse_expr(make_text, span.start + 1) ?? return call_args
-    call_args.push(sema_call_histories_expr_arg("__variants", variants, span))
-    call_args.push(sema_call_histories_expr_arg("__make", make, span))
+    variants: sema_call_histories_parse_expr_in(program.registration_graph.interner.names, ^check, variants_text, span.start) ?? return call_args
+    make: sema_call_histories_parse_expr_in(program.registration_graph.interner.names, ^check, make_text, span.start + 1) ?? return call_args
+    call_args.push(sema_call_histories_expr_arg(program.registration_graph.interner.names, ^check.context, "__variants", variants, span))
+    call_args.push(sema_call_histories_expr_arg(program.registration_graph.interner.names, ^check.context, "__make", make, span))
     call_args
 }
 
 // `strategy: None` asks for the derived strategy, as an omitted strategy does.
-sema_call_histories_is_none: fn(expr: Expr) -> Bool Never! {
-    if expr == .EnumLit(type_name, variant, _, args, _, _, _) {
-        return type_name == "" && variant == "None" && args.len() == 0
+sema_call_histories_is_none: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == .EnumLit {
+        enum_lit_view: ast_over_expr_enum_lit(tables, own, expr)
+        type_name: enum_lit_view.type_name
+        variant: enum_lit_view.variant
+        args: enum_lit_view.args
+        return type_name == name_empty() && variant == NAME_KW_NONE && args.len() == 0
     }
     false
 }
 
-sema_call_histories_position_label: fn(index: Int) -> String Never! {
+sema_call_histories_position_label: fn(index: Int) -> String {
     labels: [String]{"seed", "cases", "strategy", "model", "actual", "observe"}
-    if index < labels.len() -> return labels[index]
+    if index < labels.len() { return labels[index].copy() }
     ""
 }
 
-sema_call_histories_frame: fn(value: String) -> String Never! { "{value.len()}:{value}" }
+sema_call_histories_frame: fn(value: String) -> String { "{value.len()}:{value}" }
 
 // The digest of every module source of the package, in load order.
-sema_call_histories_package_digest: fn(graph: SemaRegistrationGraph, package_identity: String) -> String Never! {
+sema_call_histories_package_digest: fn(graph: SemaRegistrationGraph, package_identity: String) -> String {
     ^frames: [String]{}
     loop index in 0..<graph.modules.len() {
         if graph.modules[index].package_identity != package_identity || graph.modules[index].source == "" {
-            next
+            skip
         }
         frames.push(sema_call_histories_frame(module_text(graph.module_table, graph.modules[index].module_identity)))
         frames.push(sema_call_histories_frame(graph.modules[index].source))
     }
-    if frames.len() == 0 -> return ""
+    if frames.len() == 0 { return "" }
     sha256_hex(frames.join(""))
 }
 
-sema_call_histories_expr_arg: fn(label: String, expr: Expr, span: Span) -> CallArg Never! {
-    CallArg{convention: AccessConvention.Read, expr: expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: Val(CallLabel{name: label, span: span}), spread: false}
+sema_call_histories_expr_arg: fn(ast_names: NameTable, context: ^SemaCheckContext, label: String, expr: ExprNode, span: Span) -> CallArg {
+    CallArg{convention: AccessConvention.Read, expr: expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: Val(CallLabel{name: sema_check_intern_name(ast_names, ^context, label), span: span}), spread: false}
+}
+
+sema_call_histories_parse_expr_in: fn(ast_names: NameTable, check: ^SemaBodyCheck, text: String, start: Int) -> ExprNode? {
+    ^bytes: [U8]{}
+    loop _ in 0..<start { bytes.push(32) }
+    loop byte in "__jet_history_value: fn() {{\n    {text}\n}}\n".bytes() { bytes.push(byte) }
+    ^parsed: parse_generated_source(bytes)
+    if parsed.diagnostics.len() > 0 || parsed.program.items.len() != 1 { return None }
+    if parsed.program.items.pop() == .Val(.Func(func_val)) {
+        ^function: func_val
+        if function.body.len() != 1 { return None }
+        if function.body.pop() == .Val(stmt) && ast_stmt_kind(parsed.program.tables, stmt) == .Expr {
+            expr: ast_stmt_expr(parsed.program.tables, stmt).expr
+            if parsed.names.texts.len() > NAME_WELL_KNOWN_COUNT {
+                ^remap: [Name]{}
+                loop idx in NAME_WELL_KNOWN_COUNT..<parsed.names.texts.len() {
+                    remap.push(sema_check_intern_name(ast_names, ^check.context, parsed.names.texts[idx]))
+                }
+                sema_sync_own_names(^check)
+                ast_tables_remap_names(^parsed.program.tables, NAME_WELL_KNOWN_COUNT, remap)
+            }
+            return Val(ast_copy_expr(parsed.program.tables, parsed.program.tables, expr, ^check.tables_own))
+        }
+    }
+    None
 }
 
 // The expression a one-statement function body holds. The text is compiler-
@@ -155,27 +204,28 @@ sema_call_histories_expr_arg: fn(label: String, expr: Expr, span: Span) -> CallA
 // padded to begin at `start`, a byte inside the call's name: no top-level
 // unit of the caller's file begins there, and the two generated arguments
 // take distinct starts, so every generated node id is unique in the file.
-sema_call_histories_parse_expr: fn(text: String, start: Int) -> Expr? Never! {
+sema_call_histories_parse_expr: fn(text: String, start: Int) -> ExprNode? {
     ^bytes: [U8]{}
-    loop _ in 0..<start -> bytes.push(32)
-    loop byte in "__jet_history_value: fn() {{\n    {text}\n}}\n".bytes() -> bytes.push(byte)
+    loop _ in 0..<start { bytes.push(32) }
+    loop byte in "__jet_history_value: fn() {{\n    {text}\n}}\n".bytes() { bytes.push(byte) }
     parsed: parse_generated_source(bytes)
-    if parsed.diagnostics.len() > 0 || parsed.program.items.len() != 1 -> return None
+    if parsed.diagnostics.len() > 0 || parsed.program.items.len() != 1 { return None }
     if parsed.program.items[0] == .Func(function) {
-        if function.body.len() != 1 -> return None
-        if function.body[0] == .Expr(expr) -> return Val(expr.copy())
+        if function.body.len() != 1 { return None }
+        // copy: the result owns its `expr`; the view it is read from is a borrowed node's.
+        if ast_stmt_kind(parsed.program.tables, function.body[0]) == .Expr { return Val(ast_stmt_expr(parsed.program.tables, function.body[0]).expr) }
     }
     None
 }
 
-sema_call_histories_unsupported: fn(reason: String) -> SemaHistoriesDerived Never! {
-    SemaHistoriesDerived{variants: [String]{}, make: "", unsupported: reason}
+sema_call_histories_unsupported: fn(reason: String) -> SemaHistoriesDerived {
+    SemaHistoriesDerived{variants: [String]{}, make: "", unsupported: reason.copy()}
 }
 
-priv sema_call_histories_push_field: fn(ty: Type, kinds: ^[String], values: ^[String], counts: ^[Int]) -> Bool Never! {
-    kind: sema_call_histories_kind(ty)
-    if kind < 0 -> return false
-    kinds.push([String]{"i", "b", "s"}[kind])
+priv sema_call_histories_push_field: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, kinds: ^[String], values: ^[String], counts: ^[Int]) -> Bool {
+    kind: sema_call_histories_kind(type_table, type_delta, ty)
+    if kind < 0 { return false }
+    kinds.push([String]{"i", "b", "s"}[kind].copy())
     values.push("{[String]{"__ints", "__bools", "__texts"}[kind]}[{counts[kind]}]")
     counts[kind] = counts[kind] + 1
     true
@@ -185,15 +235,15 @@ priv sema_call_histories_push_field: fn(ty: Type, kinds: ^[String], values: ^[St
 // `Bool` or `String` values: one `name:kinds` row per variant (its wire name,
 // then `i`, `b` or `s` per payload field) and the source of the lambda that
 // builds a command from a row position and its payload values.
-sema_call_histories_derive: fn(written: String, command_type: String, check: SemaBodyCheck) -> SemaHistoriesDerived Never! {
+sema_call_histories_derive: fn(type_delta: ^[InternerDelta], written: String, command_type: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaHistoriesDerived {
     no_schema: "core.testing.histories command type `{command_type}` has no checked enum schema"
-    if written == "" -> return sema_call_histories_unsupported(no_schema)
-    definition: sema_serde_type_definition(check.environment.*, check.program.*, written) ?? return sema_call_histories_unsupported(no_schema)
-    if definition.generic_params.len() > 0 -> return sema_call_histories_unsupported(no_schema)
-    if definition.kind == .Enum(variants, _) {
-        if variants.len() == 0 -> return sema_call_histories_unsupported(no_schema)
+    if written == "" { return sema_call_histories_unsupported(no_schema) }
+    row: sema_checked_type_row(^type_delta, environment, program, written) ?? return sema_call_histories_unsupported(no_schema)
+    if program.checked_types[row].generic_params.len() > 0 { return sema_call_histories_unsupported(no_schema) }
+    if program.checked_types[row].kind == .Enum(variants, _) {
+        if variants.len() == 0 { return sema_call_histories_unsupported(no_schema) }
         ^rows: [String]{}
-        arms: loop position in 0..<variants.len() -> {
+        arms: [loop position in 0..<variants.len() {
             variant: variants[position]
             unsupported: sema_call_histories_unsupported("core.testing.histories command type `{command_type}` has unsupported variant `{variant.name}`: no type-valid scalar generator/codec")
             if variant.wire_name == "" || variant.wire_name.contains(":") || variant.wire_name.contains("\"") || variant.wire_name.contains("\\") || variant.wire_name.contains("{") || variant.wire_name.contains("}") {
@@ -206,25 +256,25 @@ sema_call_histories_derive: fn(written: String, command_type: String, check: Sem
             if variant.payload == {
                 .Unit -> {}
                 .Single(ty) -> {
-                    if !sema_call_histories_push_field(ty, kinds, values, counts) -> return unsupported
+                    if !sema_call_histories_push_field(program.registration_graph.interner, type_delta, ty, ^kinds, ^values, ^counts) { return unsupported }
                     constructor = "{constructor}({values[0]})"
                 }
                 .Named(declared) -> {
                     ^labeled: [String]{}
                     loop field in declared {
-                        if !sema_call_histories_push_field(field.ty, kinds, values, counts) -> return unsupported
+                        if !sema_call_histories_push_field(program.registration_graph.interner, type_delta, field.ty, ^kinds, ^values, ^counts) { return unsupported }
                         labeled.push("{field.name}: {values[values.len() - 1]}")
                     }
                     constructor = "{constructor}{{{labeled.join(", ")}}}"
                 }
             }
-            rows.push(if kinds.len() == 0 -> variant.wire_name.copy() else -> "{variant.wire_name}:{kinds.join(":")}")
+            rows.push(if kinds.len() == 0 { variant.wire_name.copy() } else { "{variant.wire_name}:{kinds.join(":")}" })
             constructor
-        }
-        ^body: arms[arms.len() - 1]
+        }]
+        ^body: arms[arms.len() - 1].copy()
         if arms.len() > 1 {
             ^cases: [String]{}
-            loop index in 0..<(arms.len() - 1) -> cases.push("        {index} -> {arms[index]}\n")
+            loop index in 0..<(arms.len() - 1) { cases.push("        {index} -> {arms[index]}\n") }
             body = "if __variant == {{\n{cases.join("")}        else -> {arms[arms.len() - 1]}\n    }}"
         }
         return SemaHistoriesDerived{variants: rows, make: sema_call_histories_make_text(body), unsupported: ""}
@@ -234,7 +284,7 @@ sema_call_histories_derive: fn(written: String, command_type: String, check: Sem
 
 // The source of the derived `__make` list: one lambda that builds a command
 // from a row position and its payload values, `body` choosing the variant.
-sema_call_histories_make_text: fn(body: String) -> String Never! {
+sema_call_histories_make_text: fn(body: String) -> String {
     "[fn(__variant: Int, __ints: [Int], __bools: [Bool], __texts: [String]) {{\n    {body}\n}}]"
 }
 
@@ -246,12 +296,13 @@ sema_call_histories_make_text: fn(body: String) -> String Never! {
 
 // 0 for `Int`, 1 for `Bool`, 2 for `String`, -1 for a payload the derived
 // strategy cannot generate.
-sema_call_histories_kind: fn(ty: Type) -> Int Never! {
-    if ty == {
+sema_call_histories_kind: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Int {
+    if types_view(type_table, type_delta, ty) == {
         .Int -> 0
         .Bool -> 1
         .String -> 2
-        .Named(name) -> if name == "Int" -> 0 else if name == "Bool" -> 1 else if name == "String" -> 2 else -> -1
+        .Never -> -1
+        .Named(name) -> if name == "Int" { 0 } else if name == "Bool" { 1 } else if name == "String" { 2 } else { -1 }
         .Float | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> -1
     }
 }

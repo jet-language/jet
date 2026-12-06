@@ -1,0 +1,54 @@
+# Claim: a trusted script keeps the direct file calls, while restricted code
+# derives one opaque file scope from the Authority it is lent and reads,
+# describes and lists through it on every tier: only below the lent folder,
+# never above it or behind a link. Narrowing to a folder or host the
+# authority holds succeeds and any other is refused, the scope never hands
+# back or swaps its authority, and a derived Authority that would leave its
+# `#FX` block through a loop header or a loop step is E0711.
+fixture: DFilesScope1Contract.fixture
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+step link: sh -c "ln -s ../../secret.txt docs/notes/leak.txt"
+exit: 0
+step trusted: jet run trusted.jet
+exit: 0
+stdout: = "secret\n" # direct `files.read`, no Authority and no scope
+step restricted: jet run restricted.jet
+exit: 0
+stdout: = "read: today\nstat: file=true\nstat leak.txt: link=true\nlist: [leak.txt, today.txt]\nleak.txt: refused=true\n../readme.txt: refused=true\n../../secret.txt: refused=true\n/etc/hostname: refused=true\nlist ..: refused=true\n"
+step restricted_o1: jet run -O1 restricted.jet
+exit: 0 # assert_tiers_agree
+stdout: = "read: today\nstat: file=true\nstat leak.txt: link=true\nlist: [leak.txt, today.txt]\nleak.txt: refused=true\n../readme.txt: refused=true\n../../secret.txt: refused=true\n/etc/hostname: refused=true\nlist ..: refused=true\n" # assert_tiers_agree
+step restricted_o2: jet run -O2 restricted.jet
+exit: 0 # assert_tiers_agree
+stdout: = "read: today\nstat: file=true\nstat leak.txt: link=true\nlist: [leak.txt, today.txt]\nleak.txt: refused=true\n../readme.txt: refused=true\n../../secret.txt: refused=true\n/etc/hostname: refused=true\nlist ..: refused=true\n" # assert_tiers_agree
+step widen: jet run widen.jet
+exit: 70 # the lent folder can't widen to its parent
+stdout: = "lent\n" # nothing is read through the wider scope
+stderr: ~ "Stop: Jet.EffectWithoutAuthority: No held authority covers `FS.Read(\"docs\")`" # the runtime answers a parameter's `with`
+stderr: ~ "widen.jet:7" # the stop names the asking line
+step widen_o2: jet run -O2 widen.jet
+exit: 70
+stdout: = "lent\n"
+stderr: ~ "No held authority covers `FS.Read(\"docs\")`" # the same refusal on the optimized tier
+step widen_host: jet check widen_host.jet
+exit: 1 # an authority lent one host can't narrow to another
+stderr: ~ "Jet.EffectWithoutAuthority" # E0712 before anything runs
+stderr: ~ "`lent` doesn't hold `Net.Read(\"other.example\")`, so `with` can't narrow to it" # the refusal names the other host
+step opaque: jet check opaque.jet
+exit: 1 # the scope's authority is private to core.files
+stderr: ~ "opaque.jet:7:14" # reading the authority back is refused
+stderr: ~ "opaque.jet:8:21" # making a scope around another authority is refused
+stderr: ~ "`authority` is private to its module" # both are private-field refusals
+step escape_header: jet check escape_header.jet
+exit: 1
+stderr: ~ "Jet.AuthorityHandleEscapes" # the derived value leaves through the loop header
+stderr: ~ "escape_header.jet:6:" # at the header line
+step escape_step: jet check escape_step.jet
+exit: 1
+stderr: ~ "Jet.AuthorityHandleEscapes" # the derived value leaves through the loop stride
+stderr: ~ "escape_step.jet:12:" # at the stride line
+step escape_counted_step: jet check escape_counted_step.jet
+exit: 1
+stderr: ~ "Jet.AuthorityHandleEscapes" # the derived value leaves through the counted loop's step
+stderr: ~ "escape_counted_step.jet:11:" # at the counted loop's line

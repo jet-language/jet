@@ -7,10 +7,10 @@
 //     }
 //
 // The loop that fills the list may also be written on one line
-// (`loop param in params -> names.push(param.name)`), and its one push may sit
-// under one `if`, either `if cond -> names.push(v)` or a braced `if cond { … }`
+// (`loop param in params { names.push(param.name) }`), and its one push may sit
+// under one `if`, either `if cond { names.push(v) }` or a braced `if cond { … }`
 // holding only the push; the condition becomes the loop's guard
-// (`names: loop param in params if cond -> v`). A braced loop body whose last
+// (`names: [loop param in params if cond { v }]`). A braced loop body whose last
 // line is the push becomes the value body `loop … -> { … }`: its other lines
 // stay, the push becomes its value, and a `next` in it still omits the pass.
 // (A braced body without the arrow is a find loop, ended by `break value`.)
@@ -19,7 +19,7 @@
 // the list (no method that edits it, no assignment to it or into it, no `^`
 // borrow, no move), no part of the loop names the list or breaks out of it,
 // the pushed value needs no expected type (no `.Case`, no bare number), the
-// header, guard and value carry no control flow (`return`, `break`, `next`,
+// header, guard and value carry no control flow (`return`, `break`, `skip`,
 // `?`, `^`), the guard binds no pattern, the element type is neither an
 // option nor a union, which the collected value would not widen to, and the
 // loop header holds no braced literal and no guard of its own. A generated
@@ -37,13 +37,13 @@ use {
     term: core.term
 }
 
-DECLARATION: Regex{"^( *)\^([a-z_][A-Za-z0-9_]*): \[(.+)\](..)$"}
+DECLARATION: Regex{^( *)\^([a-z_][A-Za-z0-9_]*): \[(.+)\](..)$}
 
-LOOP_OPEN: Regex{"^( *)loop (.+) (.)$"}
+LOOP_OPEN: Regex{^( *)loop (.+) (.)$}
 
-STOPS: Regex{"(?:^|[^A-Za-z0-9_])(?:return|break|next)(?:$|[^A-Za-z0-9_])|\?|\^"}
+STOPS: Regex{(?:^|[^A-Za-z0-9_])(?:return|break|next)(?:$|[^A-Za-z0-9_])|\?|\^}
 
-PATTERN_TEST: Regex{"(?:==|!=) *\.?[A-Z][A-Za-z0-9_]*\("}
+PATTERN_TEST: Regex{(?:==|!=) *\.?[A-Z][A-Za-z0-9_]*\(}
 
 #Error
 SweepError: struct {
@@ -64,91 +64,91 @@ Site: struct {
 }
 
 // The text of `line` after `prefix`, when it starts so.
-after: fn(line: String, prefix: String) -> String? Never! {
-    if !line.starts_with(prefix) -> return None
+after: fn(line: String, prefix: String) -> String? {
+    if !line.starts_with(prefix) { return None }
     Val(line.partition(prefix).tail.copy())
 }
 
 // Whether `text` nests its parentheses, brackets and braces: no closer
 // before its opener and none left open.
-nested: fn(text: String) -> Bool Never! {
+nested: fn(text: String) -> Bool {
     ^depth: 0
     loop scalar in text.chars() {
         piece: "{scalar}"
-        if piece == "(" || piece == "[" || piece == "{{" -> depth += 1
+        if piece == "(" || piece == "[" || piece == "{{" { depth += 1 }
         if piece == ")" || piece == "]" || piece == "}}" {
             depth -= 1
-            if depth < 0 -> return false
+            if depth < 0 { return false }
         }
     }
     depth == 0
 }
 
 // Whether `text` names the list `name`.
-names_list: fn(text: String, name: String) -> Bool Never! {
-    word: regex.compile("(?:^|[^A-Za-z0-9_.]){name}(?:$|[^A-Za-z0-9_])") ?? return true
+names_list: fn(text: String, name: String) -> Bool {
+    word: regex.compile("(?:^|[^A-Za-z0-9_.]){name}(?:$|[^A-Za-z0-9_])") !! return true
     word.is_match(text)
 }
 
 // Whether a piece of a site (header, guard or value) stands alone in the
 // collecting loop: it nests, holds no arrow, never names the list and leaves
 // its loop pass only by finishing.
-plain_piece: fn(text: String, name: String) -> Bool Never! {
+plain_piece: fn(text: String, name: String) -> Bool {
     text != "" && nested(text) && !text.contains("->") && !names_list(text, name) && !STOPS.is_match(text)
 }
 
 // Whether the collected value can stand alone: it needs no expected type.
-plain_value: fn(value: String, name: String) -> Bool Never! {
-    if !plain_piece(value, name) || value.starts_with(".") -> return false
-    number: Regex{"^-?[0-9][0-9_]*$"}
+plain_value: fn(value: String, name: String) -> Bool {
+    if !plain_piece(value, name) || value.starts_with(".") { return false }
+    number: Regex{^-?[0-9][0-9_]*$}
     !number.is_match(value)
 }
 
 // Whether the condition can become the loop's guard: it binds no pattern.
-plain_guard: fn(guard: String, name: String) -> Bool Never! {
+plain_guard: fn(guard: String, name: String) -> Bool {
     plain_piece(guard, name) && !guard.contains("{{") && !PATTERN_TEST.is_match(guard)
 }
 
 // Whether the loop header can head the collecting loop: a source loop with
 // no braced literal and no guard of its own.
-plain_header: fn(header: String, name: String) -> Bool Never! {
+plain_header: fn(header: String, name: String) -> Bool {
     plain_piece(header, name) && header.contains(" in ") && !header.contains("{{") && !header.contains(" if ")
 }
 
 // Whether a line of the function after the loop changes `name`.
-mutates: fn(line: String, name: String) -> Bool Never! {
-    edits: regex.compile("(?:^|[^A-Za-z0-9_.])\\^?\\^{name}(?:$|[^A-Za-z0-9_])|(?:^|[^A-Za-z0-9_.]){name}(?:\\.(?:push|push_front|insert|remove|pop|pop_front|sort|sort_by|sort_by_key|clear|extend|append|reverse|truncate|swap|set|dedup|retain|drain|resize|move)\\(|(?:\\[[^\\]]*\\])?(?:\\.[A-Za-z_][A-Za-z0-9_]*)*\\s*(?:[-+*/%]|\\|\\||&&)?=(?:[^=]|$)|\\[[^\\]]*\\](?:\\.[A-Za-z_][A-Za-z0-9_]*)*\\.(?:push|push_front|insert|remove|pop|pop_front|sort|sort_by|sort_by_key|clear|extend|append|reverse|truncate|swap|set|dedup|retain|drain|resize)\\()") ?? return true
+mutates: fn(line: String, name: String) -> Bool {
+    edits: regex.compile("(?:^|[^A-Za-z0-9_.])\\^?\\^{name}(?:$|[^A-Za-z0-9_])|(?:^|[^A-Za-z0-9_.]){name}(?:\\.(?:push|push_front|insert|remove|pop|pop_front|sort|sort_by|sort_by_key|clear|extend|append|reverse|truncate|swap|set|dedup|retain|drain|resize|move)\\(|(?:\\[[^\\]]*\\])?(?:\\.[A-Za-z_][A-Za-z0-9_]*)*\\s*(?:[-+*/%]|\\|\\||&&)?=(?:[^=]|$)|\\[[^\\]]*\\](?:\\.[A-Za-z_][A-Za-z0-9_]*)*\\.(?:push|push_front|insert|remove|pop|pop_front|sort|sort_by|sort_by_key|clear|extend|append|reverse|truncate|swap|set|dedup|retain|drain|resize)\\()") !! return true
     edits.is_match(line)
 }
 
 // The one push of `name` that is all of `line`: its value.
-pushed_value: fn(line: String, prefix: String, name: String) -> String? Never! {
-    push: regex.compile("^{prefix}{name}\\.push\\((.*)\\)$") ?? return None
+pushed_value: fn(line: String, prefix: String, name: String) -> String? {
+    push: regex.compile("^{prefix}{name}\\.push\\((.*)\\)$") !! return None
     found: push.matches(line)
-    if found.len() != 1 -> return None
+    if found.len() != 1 { return None }
     Val(found[0].groups[0].copy())
 }
 
 // The loop after the declaration at `index` of `name`, when its passes do
 // nothing but push one value each: the site, short of the later-use check.
-loop_site: fn(lines: [String], index: Int, indent: String, name: String) -> Site? Never! {
+loop_site: fn(lines: [String], index: Int, indent: String, name: String) -> Site? {
     line: lines[index + 1]
-    arrow: regex.compile("^{indent}loop (.+) -> {name}\\.push\\((.*)\\)$") ?? return None
+    arrow: regex.compile("^{indent}loop (.+) -> {name}\\.push\\((.*)\\)$") !! return None
     one_line: arrow.matches(line)
     if one_line.len() == 1 {
         return Val(Site{index: index, span: 2, indent: indent.copy(), name: name.copy(), header: one_line[0].groups[0].copy(), guard: "", body: [String]{}, value: one_line[0].groups[1].copy()})
     }
     opened: LOOP_OPEN.matches(line)
-    if opened.len() != 1 || opened[0].groups[0] != indent || opened[0].groups[2] != "{{" -> return None
+    if opened.len() != 1 || opened[0].groups[0] != indent || opened[0].groups[2] != "{{" { return None }
     header: opened[0].groups[1].copy()
-    if index + 3 >= lines.len() -> return None
-    guarded: regex.compile("^{indent}    if (.+) -> {name}\\.push\\((.*)\\)$") ?? return None
+    if index + 3 >= lines.len() { return None }
+    guarded: regex.compile("^{indent}    if (.+) -> {name}\\.push\\((.*)\\)$") !! return None
     guard_arrow: guarded.matches(lines[index + 2])
     if guard_arrow.len() == 1 {
-        if lines[index + 3] != "{indent}}}" -> return None
+        if lines[index + 3] != "{indent}}}" { return None }
         return Val(Site{index: index, span: 4, indent: indent.copy(), name: name.copy(), header: header, guard: guard_arrow[0].groups[0].copy(), body: [String]{}, value: guard_arrow[0].groups[1].copy()})
     }
-    block: regex.compile("^{indent}    if (.+) \\{{$") ?? return None
+    block: regex.compile("^{indent}    if (.+) \\{{$") !! return None
     opened_guard: block.matches(lines[index + 2])
     if opened_guard.len() == 1 && index + 5 < lines.len() && lines[index + 4] == ("{indent}    }}") && lines[index + 5] == ("{indent}}}") {
         if pushed_value(lines[index + 3], "{indent}        ", name) == .Val(value) {
@@ -158,63 +158,63 @@ loop_site: fn(lines: [String], index: Int, indent: String, name: String) -> Site
     // A braced body whose last line is the push: the lines before it stay,
     // when none names the list or breaks out of the loop.
     ^close: index + 2
-    loop close < lines.len() && lines[close] != "{indent}}}" -> close += 1
-    if close >= lines.len() -> return None
+    loop close < lines.len() && lines[close] != "{indent}}}" { close += 1 }
+    if close >= lines.len() { return None }
     value: pushed_value(lines[close - 1], "{indent}    ", name) ?? return None
-    body: loop at in (index + 2)..<(close - 1) -> lines[at].copy()
-    breaks: Regex{"(?:^|[^A-Za-z0-9_])break(?:$|[^A-Za-z0-9_])"}
+    body: [loop at in (index + 2)..<(close - 1) { lines[at].copy() }]
+    breaks: Regex{(?:^|[^A-Za-z0-9_])break(?:$|[^A-Za-z0-9_])}
     loop text in body {
-        if text != "" && !text.starts_with("{indent}    ") -> return None
-        if names_list(text, name) || breaks.is_match(text) -> return None
+        if text != "" && !text.starts_with("{indent}    ") { return None }
+        if names_list(text, name) || breaks.is_match(text) { return None }
     }
     Val(Site{index: index, span: close - index + 1, indent: indent.copy(), name: name.copy(), header: header, guard: "", body: body, value: value})
 }
 
 // The site starting at line `index`, when the lines there have one of the
 // shapes and the rest of the function leaves the list alone.
-site_at: fn(lines: [String], index: Int) -> Site? Never! {
-    if index + 1 >= lines.len() -> return None
+site_at: fn(lines: [String], index: Int) -> Site? {
+    if index + 1 >= lines.len() { return None }
     found: DECLARATION.matches(lines[index])
-    if found.len() != 1 || found[0].groups[3] != "{{}}" -> return None
+    if found.len() != 1 || found[0].groups[3] != "{{}}" { return None }
     element: found[0].groups[2]
-    if element.contains("?") || element.contains("|") -> return None
+    if element.contains("?") || element.contains("|") { return None }
     site: loop_site(lines, index, found[0].groups[0], found[0].groups[1]) ?? return None
-    if !plain_header(site.header, site.name) || !plain_value(site.value, site.name) -> return None
-    if site.guard != "" && !plain_guard(site.guard, site.name) -> return None
+    if !plain_header(site.header, site.name) || !plain_value(site.value, site.name) { return None }
+    if site.guard != "" && !plain_guard(site.guard, site.name) { return None }
     loop rest in (index + site.span)..<lines.len() {
-        if lines[rest] == "}}" -> break
-        if mutates(lines[rest], site.name) -> return None
+        if lines[rest] == "}}" { break }
+        if mutates(lines[rest], site.name) { return None }
     }
     Val(site)
 }
 
 // Whether `source` is a generator's output, whose header says so; its
 // generator is changed instead.
-generated: fn(source: String) -> Bool Never! {
+generated: fn(source: String) -> Bool {
     ^head: 0
     loop line in source.split("\n") {
-        if line.contains("do not edit") -> return true
+        if line.contains("do not edit") { return true }
         head += 1
-        if head >= 12 -> break
+        if head >= 12 { break }
     }
     false
 }
 
 // The skip rows: `path<TAB>name<TAB>loop header`.
-skip_key: fn(path: String, site: Site) -> String Never! { "{path}\t{site.name}\t{site.header}" }
+skip_key: fn(path: String, site: Site) -> String { "{path}\t{site.name}\t{site.header}" }
 
 // The sites of `source` not named in `skips`.
-sites_in: fn(path: String, source: String, skips: [String:Bool]) -> [Site] Never! {
+sites_in: fn(path: String, source: String, skips: [String:Bool]) -> [Site] {
     lines: source.split("\n").to_list()
     ^sites: [Site]{}
     ^index: 0
     loop {
-        if index >= lines.len() -> break
+        if index >= lines.len() { break }
         if site_at(lines, index) == .Val(site) {
             if skips.get(skip_key(path, site)) == None {
                 index += site.span
                 sites.push(site.copy())
-                next
+                skip
             }
         }
         index += 1
@@ -223,28 +223,28 @@ sites_in: fn(path: String, source: String, skips: [String:Bool]) -> [Site] Never
 }
 
 // The collecting loop that replaces `site`, one line or its braced body.
-collected: fn(site: Site) -> String Never! {
+collected: fn(site: Site) -> String {
     if site.body.len() == 0 {
-        guard: if site.guard == "" -> "" else -> " if {site.guard}"
-        return "{site.indent}{site.name}: loop {site.header}{guard} -> {site.value}"
+        guard: if site.guard == "" { "" } else { " if {site.guard}" }
+        return "{site.indent}{site.name}: [loop {site.header}{guard} {{ {site.value} }}]"
     }
     body: site.body.join("\n")
     "{site.indent}{site.name}: loop {site.header} -> {{\n{body}\n{site.indent}    {site.value}\n{site.indent}}}"
 }
 
 // `source` with every site rewritten as its collecting loop.
-rewrite: fn(source: String, sites: [Site]) -> String Never! {
+rewrite: fn(source: String, sites: [Site]) -> String {
     lines: source.split("\n").to_list()
     ^out: [String]{}
     ^index: 0
     ^next_site: 0
     loop {
-        if index >= lines.len() -> break
+        if index >= lines.len() { break }
         if next_site < sites.len() && sites[next_site].index == index {
             out.push(collected(sites[next_site]))
             index += sites[next_site].span
             next_site += 1
-            next
+            skip
         }
         out.push(lines[index].copy())
         index += 1
@@ -254,42 +254,42 @@ rewrite: fn(source: String, sites: [Site]) -> String Never! {
 
 tracked_sources: fn(roots: [String]) -[Exec, IO, Time.Wait]> [String] SweepError! {
     ^argv: [String]{"git", "ls-files", "--"}
-    loop root in roots -> argv.push(root.copy())
-    receipt: process.cmd(argv).stdout(.Capture).stderr(.Capture).run() ?? return Err(SweepError{message: "cannot run git ls-files: {err}"})
+    loop root in roots { argv.push(root.copy()) }
+    receipt: process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! return Err(SweepError{message: "cannot run git ls-files: {err:Debug}"})
     if receipt.code != 0 {
         return Err(SweepError{message: "git ls-files failed ({receipt.code}): {receipt.errors}"})
     }
-    paths: loop path in receipt.output.split("\n") if path.ends_with(".jet") -> path.copy()
+    paths: [loop path in receipt.output.split("\n") if path.ends_with(".jet") { path.copy() }]
     Ok(paths)
 }
 
 read_skips: fn(path: String) -[FS]> [String:Bool] SweepError! {
     ^skips: [String:Bool]{}
-    if path == "" -> return Ok(skips)
-    text: files.read(path) ?? return Err(SweepError{message: "cannot read {path}: {err}"})
+    if path == "" { return Ok(skips) }
+    text: files.read(path) !! return Err(SweepError{message: "cannot read {path}: {err:Debug}"})
     loop line in text.split("\n") {
-        if line.trim() != "" -> skips[line.copy()] = true
+        if line.trim() != "" { skips[line.copy()] = true }
     }
     Ok(skips)
 }
 
 sweep_main: fn(write: Bool, skip_path: String, roots: [String]) -[Exec, FS, IO, Time.Wait]> Int SweepError! {
-    skips: read_skips(skip_path) ?? return Err(err)
+    skips: read_skips(skip_path) !! return Err(err)
     ^total: 0
     ^touched: 0
-    loop path in tracked_sources(roots) ?? return Err(err) {
-        source: files.read(path) ?? return Err(SweepError{message: "cannot read {path}: {err}"})
-        if generated(source) -> next
+    loop path in tracked_sources(roots) !! return Err(err) {
+        source: files.read(path) !! return Err(SweepError{message: "cannot read {path}: {err:Debug}"})
+        if generated(source) { skip }
         sites: sites_in(path, source, skips)
-        if sites.len() == 0 -> next
-        loop site in sites -> print("{path}:{site.index + 1}\t{site.name}\t{site.header}")
+        if sites.len() == 0 { skip }
+        loop site in sites { print("{path}:{site.index + 1}\t{site.name}\t{site.header}") }
         total += sites.len()
         touched += 1
         if write {
-            files.write(path, rewrite(source, sites)) ?? return Err(SweepError{message: "cannot write {path}: {err}"})
+            files.write(path, rewrite(source, sites)) !! return Err(SweepError{message: "cannot write {path}: {err:Debug}"})
         }
     }
-    verb: if write -> "rewrote" else -> "found"
+    verb: if write { "rewrote" } else { "found" }
     term.eprint("push-loop-sweep: {verb} {total} push loop(s) in {touched} file(s)")
     Ok(0)
 }
@@ -299,40 +299,40 @@ run: fn() {
     ^skip_path: ""
     ^roots: [String]{}
     loop arg in process.args() {
-        if arg == "--write" -> write = true else if after(arg, "--skip=") == .Val(path) {
+        if arg == "--write" { write = true } else if after(arg, "--skip=") == .Val(path) {
             skip_path = path
         } else if arg.starts_with("--") {
             process.fail(64, "usage: jet Tools/Agent/PushLoopSweep.jet [--write] [--skip=FILE] [PATH...]")
         } else { roots.push(arg.copy()) }
     }
-    if roots.len() == 0 -> roots.push("Compiler")
-    code: sweep_main(write, skip_path, roots) ?? process.fail(1, err.message)
-    if code != 0 -> process.exit(code)
+    if roots.len() == 0 { roots.push("Compiler") }
+    code: sweep_main(write, skip_path, roots) !! process.fail(1, err.message)
+    if code != 0 { process.exit(code) }
 }
 
 #Test("the four-line push loop becomes its collecting loop") {
     source: "f: fn(params: [Param]) -> [String] {{\n    ^names: [String]{{}}\n    loop param in params {{\n        names.push(param.name)\n    }}\n    names\n}}\n"
     sites: sites_in("a.jet", source, [String:Bool]{})
     assert_eq(sites.len(), 1)
-    assert_eq(rewrite(source, sites), "f: fn(params: [Param]) -> [String] {{\n    names: loop param in params -> param.name\n    names\n}}\n")
+    assert_eq(rewrite(source, sites), "f: fn(params: [Param]) -> [String] {{\n    names: [loop param in params {{ param.name }}]\n    names\n}}\n")
 }
 
 #Test("a one-line push loop becomes its collecting loop") {
-    source: "f: fn(params: [Param]) -> [String] {{\n    ^names: [String]{{}}\n    loop param in params -> names.push(param.name)\n    names\n}}\n"
+    source: "f: fn(params: [Param]) -> [String] {{\n    ^names: [String]{{}}\n    loop param in params {{ names.push(param.name) }}\n    names\n}}\n"
     sites: sites_in("a.jet", source, [String:Bool]{})
     assert_eq(sites.len(), 1)
-    assert_eq(rewrite(source, sites), "f: fn(params: [Param]) -> [String] {{\n    names: loop param in params -> param.name\n    names\n}}\n")
+    assert_eq(rewrite(source, sites), "f: fn(params: [Param]) -> [String] {{\n    names: [loop param in params {{ param.name }}]\n    names\n}}\n")
 }
 
 #Test("a push under one if becomes the loop's guard") {
-    arrow: "f: fn(params: [Param]) -> [String] {{\n    ^names: [String]{{}}\n    loop param in params {{\n        if param.used -> names.push(param.name)\n    }}\n    names\n}}\n"
+    arrow: "f: fn(params: [Param]) -> [String] {{\n    ^names: [String]{{}}\n    loop param in params {{\n        if param.used {{ names.push(param.name) }}\n    }}\n    names\n}}\n"
     arrow_sites: sites_in("a.jet", arrow, [String:Bool]{})
     assert_eq(arrow_sites.len(), 1)
-    assert_eq(rewrite(arrow, arrow_sites), "f: fn(params: [Param]) -> [String] {{\n    names: loop param in params if param.used -> param.name\n    names\n}}\n")
+    assert_eq(rewrite(arrow, arrow_sites), "f: fn(params: [Param]) -> [String] {{\n    names: [loop param in params if param.used {{ param.name }}]\n    names\n}}\n")
     braced: "f: fn(params: [Param]) -> [String] {{\n    ^names: [String]{{}}\n    loop param in params {{\n        if param.used && !param.hidden {{\n            names.push(param.name)\n        }}\n    }}\n    names\n}}\n"
     braced_sites: sites_in("a.jet", braced, [String:Bool]{})
     assert_eq(braced_sites.len(), 1)
-    assert_eq(rewrite(braced, braced_sites), "f: fn(params: [Param]) -> [String] {{\n    names: loop param in params if param.used && !param.hidden -> param.name\n    names\n}}\n")
+    assert_eq(rewrite(braced, braced_sites), "f: fn(params: [Param]) -> [String] {{\n    names: [loop param in params if param.used && !param.hidden {{ param.name }}]\n    names\n}}\n")
 }
 
 #Test("a list changed later, a value needing its type, or a stop is left alone") {
@@ -359,18 +359,18 @@ run: fn() {
     sites: sites_in("a.jet", source, [String:Bool]{})
     assert_eq(sites.len(), 1)
     assert_eq(rewrite(source, sites), "f: fn(params: [Param]) -> [String] {{\n    names: loop param in params -> {{\n        if param.hidden -> next\n        label: param.name.upper()\n        label\n    }}\n    names\n}}\n")
-    breaks: "f: fn(params: [Param]) -> [String] {{\n    ^names: [String]{{}}\n    loop param in params {{\n        if param.last -> break\n        names.push(param.name)\n    }}\n    names\n}}\n"
+    breaks: "f: fn(params: [Param]) -> [String] {{\n    ^names: [String]{{}}\n    loop param in params {{\n        if param.last {{ break }}\n        names.push(param.name)\n    }}\n    names\n}}\n"
     assert_eq(sites_in("a.jet", breaks, [String:Bool]{}).len(), 0)
     twice: "f: fn(params: [Param]) -> [String] {{\n    ^names: [String]{{}}\n    loop param in params {{\n        names.push(param.alias)\n        names.push(param.name)\n    }}\n    names\n}}\n"
     assert_eq(sites_in("a.jet", twice, [String:Bool]{}).len(), 0)
 }
 
 #Test("a guard that binds, reads the list or stops is left alone") {
-    binds: "f: fn() {{\n    ^names: [String]{{}}\n    loop p in ps {{\n        if p.alias == .Val(alias) -> names.push(alias)\n    }}\n}}\n"
+    binds: "f: fn() {{\n    ^names: [String]{{}}\n    loop p in ps {{\n        if p.alias == .Val(alias) {{ names.push(alias) }}\n    }}\n}}\n"
     assert_eq(sites_in("a.jet", binds, [String:Bool]{}).len(), 0)
-    reads: "f: fn() {{\n    ^names: [String]{{}}\n    loop p in ps {{\n        if !names.contains(p.name) -> names.push(p.name)\n    }}\n}}\n"
+    reads: "f: fn() {{\n    ^names: [String]{{}}\n    loop p in ps {{\n        if !names.contains(p.name) {{ names.push(p.name) }}\n    }}\n}}\n"
     assert_eq(sites_in("a.jet", reads, [String:Bool]{}).len(), 0)
-    otherwise: "f: fn() {{\n    ^names: [String]{{}}\n    loop p in ps {{\n        if p.used -> names.push(p.name) else -> other.push(p.name)\n    }}\n}}\n"
+    otherwise: "f: fn() {{\n    ^names: [String]{{}}\n    loop p in ps {{\n        if p.used {{ names.push(p.name) }} else {{ other.push(p.name) }}\n    }}\n}}\n"
     assert_eq(sites_in("a.jet", otherwise, [String:Bool]{}).len(), 0)
     guarded: "f: fn() {{\n    ^names: [String]{{}}\n    loop p in ps if p.used {{\n        names.push(p.name)\n    }}\n}}\n"
     assert_eq(sites_in("a.jet", guarded, [String:Bool]{}).len(), 0)

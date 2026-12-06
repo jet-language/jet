@@ -1,30 +1,31 @@
-# `jet inspect memory` compiles the program as `jet build` does and prints,
-# for each entry point, its worst-case stack and the deepest call chain that
-# needs it. Without the optimizer every call stays a call: direct calls give a
-# byte bound via run -> step -> leaf; a function that calls itself has no
-# bound and asks for #MaxDepth(n); a call through a function value has no
-# bound until its targets are sealed. Runtime frames are not counted, and the
-# report names the runtime symbols each entry reaches. JSON carries the same
-# rows under the `inspect.memory` status.
+# `jet inspect memory` compiles the program as `jet build` does and prints one
+# row per entry point with its worst-case stack, from the selected code's
+# frames along the deepest call chain. Without the optimizer every call stays
+# a call: direct calls give a byte bound via run -> step -> leaf; a function
+# that calls itself has no bound, and the note under the table asks for
+# #MaxDepth(n); a call through a function value counts as a call of every
+# function the program takes as a value, so it has a bound. Runtime frames
+# are not counted. JSON carries each row's exact bytes, its call chain and the
+# runtime symbols it reaches under the `inspect.memory` status.
 fixture: InspectMemoryReportsWorstCaseStackPerEntry.fixture
 env: NO_COLOR=1
 step direct: jet inspect memory -O0 direct.jet
 exit: 0
 stdout: ~ "Memory: scope=" # the report header
 stdout: ~ "level=O0" # -O0 is the build's level
-stdout: ~ "Entry run" # the program entry
-stdout: ~ " B via run -> step -> leaf" # bytes, then the deepest chain of direct calls
-stdout: !~ "Stack: unbounded" # every call is direct
+stdout: ~ "run  stack " # the program entry's row
+stdout: !~ "stack unbounded" # every call is direct
 step recursive: jet inspect memory -O0 recursive.jet
 exit: 0
-stdout: ~ "Entry run" # the program entry
-stdout: ~ "Stack: unbounded, recursion via run -> depth -> depth (add #MaxDepth(n))" # the cycle closes on depth
+stdout: ~ "run  stack unbounded" # the program entry's row
+stdout: ~ "run: stack unbounded, recursion via run -> depth -> depth (add #MaxDepth(n))" # the cycle closes on depth
 step default: jet inspect memory recursive.jet
 exit: 0
-stdout: ~ "Stack bound: unbounded, recursion through recursive.depth with no `#MaxDepth(n)` on its cycle" # sema's bound holds at every level; the optimizer may turn the self call into a loop
+stdout: ~ "level=O2" # the build's default level
+stdout: ~ "run: heap unbounded, recursion through recursive.depth via recursive.run -> recursive.depth" # sema's heap proof holds at every level; the optimizer may turn the self call into a loop
 step value: jet inspect memory -O0 through_value.jet
 exit: 0
-stdout: ~ "Stack: unbounded, a call through a function value via run -> apply (seal its targets)" # apply calls the value it is given
+stdout: !~ "stack unbounded" # apply calls the value it is given, which can only be a function the program takes as a value
 step recjson: jet inspect memory -O0 recursive.jet --json
 exit: 0
 json: stdout doc $.action = "inspect.memory"
@@ -36,3 +37,6 @@ step directjson: jet inspect memory -O0 direct.jet --json
 exit: 0
 json: stdout doc $.entries[0].unbounded = ""
 json: stdout doc $.entries[0].path[2] = "leaf"
+step valuejson: jet inspect memory -O0 through_value.jet --json
+exit: 0
+json: stdout doc $.entries[0].unbounded = "" # the sealed call has a bound

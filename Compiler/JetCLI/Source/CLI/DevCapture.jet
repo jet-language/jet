@@ -1,0 +1,206 @@
+// Default safe clock-only replay capture for `jet dev` (both watch loop and
+// `--no-watch`), with explicit opt-outs (`--no-capture`, `--release`,
+// `JET_DEV_CAPTURE=off`), bounded FIFO retention via `JET_RECORD_BUDGET_BYTES`,
+// and non-blocking skipped-capture logging in `.jet/records/dev-capture.jsonl`.
+use {
+    cli_files: core.files
+    cli_sys: core.sys
+    cli_time: core.time
+    dev_random: core.crypto.random
+    jet_driver.[JetDriverRecordLink]
+    jet_environment_names.[ENV_JET_DEV_CAPTURE]
+    jet_foundation.[BuildOptions, CanonicalJSONField, foundation_json_quote]
+    jet_pkg_model.[JET_VERSION]
+}
+
+JetCLIDevCaptureSession: struct {
+    active: Bool,
+    root: String,
+    entry: String,
+    target_inputs_sha256: String,
+    time_ms: Int,
+    identity_fields: [CanonicalJSONField],
+    site_id: String,
+    rand_site_id: String,
+    io_site_id: String,
+    net_site_id: String,
+    skip_reason: String,
+    skip_detail: String,
+}
+
+jet_cli_dev_capture_env_off: fn() -[Env]> Bool {
+    raw: cli_sys.get(ENV_JET_DEV_CAPTURE) ?? return false
+    norm: raw.trim().to_lower()
+    norm == "off" || norm == "0" || norm == "false" || norm == "no"
+}
+
+jet_cli_dev_capture_fallback_root: fn(file: String) -[FS]> String {
+    abs: cli_files.realpath(file) !! file.copy()
+    dir: jet_cli_parent(abs) ?? "."
+    jet_cli_manifest_root(dir) ?? dir
+}
+
+jet_cli_dev_capture_skipped: fn(root: String, entry: String, target_inputs_sha256: String, reason: String, detail: String) -> JetCLIDevCaptureSession {
+    JetCLIDevCaptureSession{
+        active: false,
+        root: "{root}",
+        entry: "{entry}",
+        target_inputs_sha256: "{target_inputs_sha256}",
+        time_ms: 0,
+        identity_fields: [CanonicalJSONField]{},
+        site_id: "",
+        rand_site_id: "",
+        io_site_id: "",
+        net_site_id: "",
+        skip_reason: "{reason}",
+        skip_detail: "{detail}",
+    }
+}
+
+// Evaluate whether a `jet dev` run captures a safe clock-only replay or skips
+// with a recorded reason. Never blocks execution of the user's program.
+jet_cli_dev_capture_begin: fn(file: String, authorized_files: [String], options: BuildOptions, no_capture: Bool) -[FS, Env, Time]> JetCLIDevCaptureSession {
+    fallback_root: jet_cli_dev_capture_fallback_root(file)
+    entry_abs: cli_files.realpath(file) !! file.copy()
+    fallback_entry: jet_cli_build_rel_path(fallback_root, entry_abs)
+    if no_capture {
+        return jet_cli_dev_capture_skipped(fallback_root, fallback_entry, "", "flag_no_capture", "disabled by --no-capture")
+    }
+    if options.profile == "release" || options.profile == "hardened" {
+        return jet_cli_dev_capture_skipped(fallback_root, fallback_entry, "", "release_profile", "disabled for `{options.profile}` profile")
+    }
+    if jet_cli_dev_capture_env_off() {
+        return jet_cli_dev_capture_skipped(fallback_root, fallback_entry, "", "env_opt_out", "disabled by JET_DEV_CAPTURE")
+    }
+    if options.record != "" {
+        return jet_cli_dev_capture_skipped(fallback_root, fallback_entry, "", "explicit_record", "explicit --record capture is active")
+    }
+    source: if authorized_files.len() > 0 {
+        jet_cli_replay_source_identity(file, authorized_files) !! return jet_cli_dev_capture_skipped(fallback_root, fallback_entry, "", "identity_unavailable", err.what)
+    } else {
+        jet_cli_replay_source_identity(file, [String]{"{file}"}) !! return jet_cli_dev_capture_skipped(fallback_root, fallback_entry, "", "identity_unavailable", err.what)
+    }
+    identity: source.identity
+    members: source.members
+    root: "{identity.authority_root}"
+    entry_rel: jet_cli_replay_entry(root, members)
+    target_hash: "{identity.input_sha256}"
+    sites: jet_cli_replay_sites(members)
+    if jet_cli_replay_capture_preflight(sites, false) == .Val(refusal) {
+        reason: if refusal.code == "E3627" { "sensitive_effect" } else { "unsupported_effect" }
+        return jet_cli_dev_capture_skipped(root, entry_rel, target_hash, reason, refusal.why)
+    }
+    if cli_time.unix_ns() < 0 {
+        return jet_cli_dev_capture_skipped(root, entry_rel, target_hash, "clock_unavailable", "system clock is before the Unix epoch")
+    }
+    site_id: jet_cli_replay_site_id(identity, members, sites)
+    rand_site_id: jet_cli_replay_rand_site_id(identity, members, sites)
+    io_site_id: jet_cli_replay_io_site_id(identity, members, sites)
+    net_site_id: jet_cli_replay_net_site_id(identity, members, sites)
+    identity_fields: jet_cli_replay_target_identity(identity, members, site_id)
+    time_ms: jet_cli_replay_clock_ms()
+    JetCLIDevCaptureSession{
+        active: true,
+        root: root,
+        entry: entry_rel,
+        target_inputs_sha256: target_hash,
+        time_ms: time_ms,
+        identity_fields: identity_fields,
+        site_id: site_id,
+        rand_site_id: rand_site_id,
+        io_site_id: io_site_id,
+        net_site_id: net_site_id,
+        skip_reason: "",
+        skip_detail: "",
+    }
+}
+
+// Append one bounded JSONL entry to `.jet/records/dev-capture.jsonl`.
+// Non-blocking: I/O failures never fail `jet dev`.
+jet_cli_dev_capture_log_append: fn(root: String, status: String, reason: String, detail: String, entry: String, target_inputs_sha256: String, artifact_id: String, path: String) -[FS, Env, Time.Wait]> {
+    held: JetCLIRootedDirectory.open_cache(root, [String]{".jet", "records"}, true) !! return
+    _owner: held.lock("dev capture log") !! return
+    existing_raw: if held.read("dev-capture.jsonl", 1048576) == {
+        .Val(raw) -> raw
+        .None -> [U8]{}
+        .Err(_) -> [U8]{}
+    }
+    // A capture log that is not UTF-8 is damaged: it restarts empty, as an unreadable one does above.
+    existing_text: String.from_bytes(existing_raw) !! ""
+    ^lines: [String]{}
+    loop line in existing_text.split("\n") {
+        if line.trim() != "" { lines.push(line) }
+    }
+    row: "{{\"artifact_id\":{foundation_json_quote(artifact_id)},\"detail\":{foundation_json_quote(detail)},\"entry\":{foundation_json_quote(entry)},\"path\":{foundation_json_quote(path)},\"reason\":{foundation_json_quote(reason)},\"status\":{foundation_json_quote(status)},\"target_inputs_sha256\":{foundation_json_quote(target_inputs_sha256)},\"version\":1}}"
+    lines.push(row)
+    start: if lines.len() > 256 { lines.len() - 256 } else { 0 }
+    ^out: ""
+    loop idx in start..<lines.len() {
+        out = "{out}{lines[idx]}\n"
+    }
+    held.replace("dev-capture.jsonl", out.bytes(), Val(0o600)) !! return
+}
+
+jet_cli_dev_capture_record_skip: fn(session: JetCLIDevCaptureSession) -[FS, Env, Time.Wait]> {
+    jet_cli_dev_capture_log_append(session.root, "skipped", session.skip_reason, session.skip_detail, session.entry, session.target_inputs_sha256, "", "")
+}
+
+// Finalize a safe clock-only replay from a `jet dev` run and index it as a
+// disposable safe record subject to FIFO retention under JET_RECORD_BUDGET_BYTES.
+jet_cli_dev_capture_finish: fn(session: ^^JetCLIDevCaptureSession, exit_code: Int) -[FS, Env, Time, Rand]> {
+    owned: session.move()
+    if !owned.active {
+        jet_cli_dev_capture_record_skip(owned)
+        return
+    }
+    clamped_status: if exit_code < 0 || exit_code > 255 { 1 } else { exit_code }
+    salt: dev_random.token_urlsafe(32) !! {
+        jet_cli_dev_capture_log_append(owned.root, "skipped", "entropy_unavailable", "the OS gave no randomness for the privacy salt", owned.entry, owned.target_inputs_sha256, "", "")
+        return
+    }
+    root: "{owned.root}"
+    entry: "{owned.entry}"
+    target_hash: "{owned.target_inputs_sha256}"
+    run: JetCLIReplayRun{
+        time_ms: owned.time_ms,
+        identity: owned.identity_fields,
+        site_id: "{owned.site_id}",
+        rand_site_id: "{owned.rand_site_id}",
+        io_site_id: "{owned.io_site_id}",
+        net_site_id: "{owned.net_site_id}",
+        sensitive: false,
+        roots: [String]{"Time"},
+        replayed: None,
+    }
+    bytes: jet_cli_replay_encode(run, [JetCLIReplayRead]{}, salt, clamped_status, [U8]{}, [String]{})
+    verified: jet_cli_replay_verify(bytes) !! {
+        jet_cli_dev_capture_log_append(root, "skipped", "verification_failed", err.why, entry, target_hash, "", "")
+        return
+    }
+    id: "{verified.artifact_id}"
+    name: "{jet_cli_replay_entry_stem(entry)}-{id.slice(0, 12)}.jetproof-replay"
+    jet_cli_replay_publish(root, [String]{".jet", "replays"}, name, bytes) !! {
+        jet_cli_dev_capture_log_append(root, "skipped", "publish_failed", err.why, entry, target_hash, "", "")
+        return
+    }
+    indexed_path: ".jet/replays/{name}"
+    budget: jet_cli_record_budget_bytes()
+    ^index: jet_cli_record_index_load(root, budget) !! {
+        jet_cli_record_index_remove_disposable(root, indexed_path).drop("cleanup unindexed replay")
+        jet_cli_dev_capture_log_append(root, "skipped", "index_unavailable", err.message, entry, target_hash, "", "")
+        return
+    }
+    record_id: JetCLIRecordIdentity{target_inputs_sha256: "{target_hash}", tool_version: JET_VERSION, engine: "jet-prove-v1"}
+    row: jet_cli_comparison_index_entry(index, record_id, "replay", id, indexed_path, bytes.len(), [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, false, capture: "safe") !! {
+        jet_cli_record_index_remove_disposable(root, indexed_path).drop("cleanup unindexed replay")
+        jet_cli_dev_capture_log_append(root, "skipped", "index_entry_invalid", err.message, entry, target_hash, "", "")
+        return
+    }
+    if jet_cli_record_index_publish_and_store(^index, root, row) == .Err(err) {
+        jet_cli_record_index_remove_disposable(root, indexed_path).drop("cleanup unindexed replay")
+        reason: if err.message.contains("budget") { "budget_exceeded" } else { "index_store_failed" }
+        jet_cli_dev_capture_log_append(root, "skipped", reason, err.message, entry, target_hash, "", "")
+        return
+    }
+    jet_cli_dev_capture_log_append(root, "captured", "safe_clock_default", "captured safe clock replay", entry, target_hash, id, indexed_path)
+}

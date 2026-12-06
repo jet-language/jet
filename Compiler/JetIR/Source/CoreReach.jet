@@ -8,6 +8,7 @@ use {
         BodyTree,
         CompilerThreads,
         CompilerTraceSink,
+        failure_into_err_node,
         FnBody,
         NodeKind,
         StmtKind,
@@ -21,16 +22,17 @@ use {
         compiler_take_rows,
         compiler_threads_admit,
         compiler_threads_joined,
-        compiler_threads_taken,
         compiler_threads_partition,
         compiler_transfer_rows,
         TTryConvert,
         foundation_byte_text,
+        TYPE_ID_FLOAT,
+        TYPE_ID_FLOAT32,
     ]
     jet_foundation.[DeclTable, Interner, ModuleID, NameTable, Span, SymbolTable, Type, TypeID, decl_table_find, decl_table_key, interner_empty, module_is_core, name_column, name_column_set_first, name_column_table, name_count, name_find, name_index, name_intern, name_table_sized, symbol_key, type_syntax]
 }
 
-ir_core_reach_is_top_level: fn(kind: TFuncKind) -> Bool Never! {
+ir_core_reach_is_top_level: fn(kind: TFuncKind) -> Bool {
     if kind == {
         .TopLevel -> true
         .Method(_, _) | .TraitMethod(_, _, _, _, _) -> false
@@ -43,51 +45,62 @@ ir_core_reach_is_top_level: fn(kind: TFuncKind) -> Bool Never! {
 // it through an owner-type lookup during instance lowering (`value.encode()`
 // inside `json.to_string<T>`, the TypedDecodeRead `read<T, …>`), never by a
 // key in a body, so a checked one is rooted.
-ir_core_reach_generated_codec: fn(function: FnBody) -> Bool Never! {
+ir_core_reach_generated_codec: fn(function: FnBody) -> Bool {
     function.synthetic && !ir_core_reach_is_top_level(function.kind) && (function.name == "encode" || function.name == "decode" || function.name == "__read" || function.name == "encode_stored" || function.name == "decode_stored")
+}
+
+// Whether a function is a compiler-generated method of a module outside
+// Core: a `#CLI` projection such as the `impl T.core.args.CLIDecode` method
+// or `merge`, or a derive. A trait call (`T.<method>()` in
+// core.args' `decode<T>`) names the trait's method, never this
+// implementation: the instance lowering selects it by owner type
+// (BuildTraits ir_method_key), so a checked one is rooted, as an authored
+// method is. Core's own generated methods stay pruned with its derives.
+ir_core_reach_generated_method: fn(function: FnBody) -> Bool {
+    function.synthetic && !module_is_core(function.module_identity) && !ir_core_reach_is_top_level(function.kind)
 }
 
 // A `#Context(print: …)` block roots the Core format trait implementations
 // print's styled Int and Float text calls (BuildTypes.jet
 // ir_print_style_impl_used): only a program that sets a style calls them.
-ir_print_style_keys: fn(functions: [FnBody], keys: ^[String]) Never! {
+ir_print_style_keys: fn(table: Interner, functions: [FnBody], keys: ^[String]) {
     loop function in functions {
-        if ir_print_style_impl_used(function) -> ir_core_reach_add(keys, function.key)
+        if ir_print_style_impl_used(table, function) { ir_core_reach_add(^keys, function.key) }
     }
 }
 
 // The jet_builtins roles (`RoleKind`) of Core's decode helpers, which Dyn
 // decode and `FieldError.under` call (BuildDyn.jet ir_dyn_decode,
-// ir_decode_under): a List, a `[T#N]`, a byte List, an Option, a
-// String-keyed Map, and a decode framed under a field. F32 and Dyn decode
+// ir_decode_under): a List, a `[T#N]`, a range Int, a byte List, an Option,
+// a String-keyed Map, and a decode framed under a field. F32 and Dyn decode
 // through their own impls in core.encoding.
-ir_codec_decode_roles: fn() -> [String] Never! {
-    [String]{"DecodeList", "DecodeFixedList", "DecodeBytes", "DecodeOption", "DecodeMap", "DecodeUnder"}
+ir_codec_decode_roles: fn() -> [String] {
+    [String]{"DecodeList", "DecodeFixedList", "DecodeRange", "DecodeBytes", "DecodeOption", "DecodeMap", "DecodeUnder"}
 }
 
 // Whether `role` is one of those helpers' roles: a role's name starts with
 // `Decode` exactly when it is a decode helper's.
-ir_codec_decode_role: fn(role: String) -> Bool Never! { role.starts_with("Decode") }
+ir_codec_decode_role: fn(role: String) -> Bool { role.starts_with("Decode") }
 
 // Whether `role` is a builder intrinsic's (Build.jet IR_CORE_INTRINSICS): a
 // role's name starts with `Inline` exactly when lowering builds each call of
 // its filler as the operation itself.
-ir_core_inline_role: fn(role: String) -> Bool Never! { role.starts_with("Inline") }
+ir_core_inline_role: fn(role: String) -> Bool { role.starts_with("Inline") }
 
 // A Core function that fills a jet_builtins role (FnBody.role): lowering
 // finds it by that role, with no keyed call in a kept caller's checked body.
 // A decode helper's role is one exception: only a decode site reaches it
 // (ir_core_reach_expr_keys). A builder intrinsic's is the other: its callers
 // name it by key, so it is kept as any function is, when a kept body names it.
-ir_core_role_target: fn(function: FnBody) -> Bool Never! {
+ir_core_role_target: fn(function: FnBody) -> Bool {
     function.role != "" && !ir_codec_decode_role(function.role) && !ir_core_inline_role(function.role) && module_is_core(function.module_identity)
 }
 
 // The jet_builtins role (`RoleKind`) of the Core function that reads one
 // line of a child's stream of owner type `owner` (ProcessStdoutStream /
 // ProcessStderrStream), or "".
-ir_process_line_role: fn(owner: String) -> String Never! {
-    if owner == "ProcessStdoutStream" -> "ProcessStdoutLine" else if owner == "ProcessStderrStream" -> "ProcessStderrLine" else -> ""
+ir_process_line_role: fn(owner: String) -> String {
+    if owner == "ProcessStdoutStream" { "ProcessStdoutLine" } else if owner == "ProcessStderrStream" { "ProcessStderrLine" } else { "" }
 }
 
 // Whether an authored inherent Core method named `name` is one lowering
@@ -102,7 +115,7 @@ ir_process_line_role: fn(owner: String) -> String Never! {
 // ir_render_debug_impl selects for `{value:Debug}`; unrooted, a Core type's
 // own `impl Debug` is pruned and the value renders in the derived struct
 // form instead.
-ir_core_method_lowered_by_owner: fn(name: String) -> Bool Never! {
+ir_core_method_lowered_by_owner: fn(name: String) -> Bool {
     name == "display" || name == "show" || name == "debug" || name == "compare" || name == "close" || name == "read_line" || name == "next" || ir_print_style_method(name)
 }
 
@@ -110,27 +123,27 @@ ir_core_method_lowered_by_owner: fn(name: String) -> Bool Never! {
 // selects by that read's target (BuildDyn.jet ir_decoding_read), with no
 // keyed call in a checked body. A compile that lowers checks each up front
 // under Core demand (driver jet_driver_core_lowering_roots).
-ir_decoding_reads: fn() -> [String] Never! {
+ir_decoding_reads: fn() -> [String] {
     [String]{"read_list", "read_option", "read_map", "read_int", "read_bool", "read_float", "read_string"}
 }
 
 // Whether method `name` of a Core nominal is one of those reads; `fills_read`
 // says whether the nominal holds the method filling TypedDecodeRead.
-ir_core_decoding_read: fn(fills_read: Bool, name: String) -> Bool Never! {
-    if !fills_read -> return false
+ir_core_decoding_read: fn(fills_read: Bool, name: String) -> Bool {
+    if !fills_read { return false }
     loop read in ir_decoding_reads() {
-        if read == name -> return true
+        if read == name { return true }
     }
     false
 }
 
-ir_core_reach_add: fn(keys: ^[String], key: String) Never! {
-    if key != "" -> keys.push(key.copy())
+ir_core_reach_add: fn(keys: ^[String], key: String) {
+    if key != "" { keys.push(key.copy()) }
 }
 
-ir_core_reach_lambda_keys: fn(interner: Interner, tree: BodyTree, value: BodyLambda, functions: [FnBody], keys: ^[String]) Never! {
+ir_core_reach_lambda_keys: fn(interner: Interner, tree: BodyTree, value: BodyLambda, functions: [FnBody], keys: ^[String]) {
     if value.executable == {
-        .Block(body) -> { ir_core_reach_stmt_keys(interner, tree, body, functions, keys) }
+        .Block(body) -> { ir_core_reach_stmt_keys(interner, tree, body, functions, ^keys) }
         .Expr(_) -> {}
     }
 }
@@ -141,164 +154,189 @@ ir_core_reach_lambda_keys: fn(interner: Interner, tree: BodyTree, value: BodyLam
 // FileReader or StdinHandle, or for a child's ProcessStdoutStream /
 // ProcessStderrStream the Core function that fills its line reader's role
 // (ir_process_line_role); "" when the program holds none.
-ir_line_reader_key: fn(functions: [FnBody], handle: Type) -> String Never! {
-    owner: ir_line_reader_owner(handle)
-    if owner == "" -> return ""
+ir_line_reader_key_for_owner: fn(table: Interner, functions: [FnBody], owner: String) -> String {
+    if owner == "" { return "" }
     role: ir_process_line_role(owner)
     loop function in functions {
         if role != "" {
             if function.role == role && module_is_core(function.module_identity) {
                 return function.key.copy()
             }
-            next
+            skip
         }
-        if function.name != "read_line" || !module_is_core(function.module_identity) -> next
+        if function.name != "read_line" || !module_is_core(function.module_identity) { skip }
         if function.kind == .Method(_, owner_type) {
-            if ir_line_reader_owner(owner_type) == owner -> return function.key.copy()
+            if ir_line_reader_owner(table, owner_type) == owner { return function.key.copy() }
         }
     }
     ""
 }
 
+ir_line_reader_key: fn(table: Interner, functions: [FnBody], handle: TypeID) -> String {
+    ir_line_reader_key_for_owner(table, functions, ir_line_reader_owner(table, handle))
+}
+
+ir_line_reader_key_in: fn(m: IRModule, p: IRProgram, handle: TypeID) -> String {
+    ir_line_reader_key_for_owner(p.interner, p.functions, ir_line_reader_owner_in(m, p, handle))
+}
+
 // The unqualified nominal name of `ty`, or "".
-ir_line_reader_owner: fn(ty: Type) -> String Never! {
-    name: ir_nominal_name(ir_untag(ty)) ?? return ""
+ir_line_reader_owner_leaf: fn(name: String) -> String {
     parts: name.split(".").to_list()
     parts[parts.len() - 1].copy()
 }
 
+ir_line_reader_owner: fn(table: Interner, ty: TypeID) -> String {
+    name: ir_interner_nominal_name(table, ir_interner_untag(table, ty)) ?? return ""
+    ir_line_reader_owner_leaf(name)
+}
+
+ir_line_reader_owner_in: fn(m: IRModule, p: IRProgram, ty: TypeID) -> String {
+    name: ir_nominal_name(m, p, ir_untag(m, p, ty)) ?? return ""
+    ir_line_reader_owner_leaf(name)
+}
+
 // The key of encoding reader `reader`'s Core `next` method, which a loop over
 // it calls each step (TForInMethod.EncodingReader), or "".
-ir_encoding_reader_next_key: fn(functions: [FnBody], reader: Type) -> String Never! {
-    owner: ir_line_reader_owner(reader)
-    if owner == "" -> return ""
+ir_encoding_reader_next_key_for_owner: fn(table: Interner, functions: [FnBody], owner: String) -> String {
+    if owner == "" { return "" }
     loop function in functions {
-        if function.name != "next" || !module_is_core(function.module_identity) -> next
+        if function.name != "next" || !module_is_core(function.module_identity) { skip }
         if function.kind == .Method(_, owner_type) {
-            if ir_line_reader_owner(owner_type) == owner -> return function.key.copy()
+            if ir_line_reader_owner(table, owner_type) == owner { return function.key.copy() }
         }
     }
     ""
+}
+
+ir_encoding_reader_next_key: fn(table: Interner, functions: [FnBody], reader: TypeID) -> String {
+    ir_encoding_reader_next_key_for_owner(table, functions, ir_line_reader_owner(table, reader))
+}
+
+ir_encoding_reader_next_key_in: fn(m: IRModule, p: IRProgram, reader: TypeID) -> String {
+    ir_encoding_reader_next_key_for_owner(p.interner, p.functions, ir_line_reader_owner_in(m, p, reader))
 }
 
 // A line or encoding reader loop has no keyed NodeKind.Call: it roots its
 // handle's line reader (ir_line_reader_key) or its reader's `next`
 // (ir_encoding_reader_next_key) from the checked function inventory, and the
 // ordinary reachability walk retains their dependencies.
-ir_core_reach_one_stmt_keys: fn(interner: Interner, tree: BodyTree, statement: Int, functions: [FnBody], keys: ^[String]) Never! {
+ir_core_reach_one_stmt_keys: fn(interner: Interner, tree: BodyTree, statement: Int, functions: [FnBody], keys: ^[String]) {
     if tree.stmts[statement] == {
         .ForIn(_, _, _, source, collection, _, method, _, _, _, body, _) -> {
             if method == .Val(kind) && (kind == .LinesFile || kind == .LinesStdin || kind == .LinesProcessStream) {
-                ir_core_reach_add(keys, ir_line_reader_key(functions, body_type(interner, tree, source)))
+                ir_core_reach_add(^keys, ir_line_reader_key(interner, functions, body_type(interner, tree, source)))
             }
             if method == .Val(kind) {
                 if kind == .EncodingReader(_) {
-                    ir_core_reach_add(keys, ir_encoding_reader_next_key(functions, body_type(interner, tree, collection)))
+                    ir_core_reach_add(^keys, ir_encoding_reader_next_key(interner, functions, body_type(interner, tree, collection)))
                 }
             }
-            ir_core_reach_stmt_keys(interner, tree, body, functions, keys)
+            ir_core_reach_stmt_keys(interner, tree, body, functions, ^keys)
         }
         .ContractScope(_, body, _, _, _) | .TaskGroup(_, _, body, _) | .Loop(_, body, _) | .While(_, _, body, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) -> {
-            ir_core_reach_stmt_keys(interner, tree, body, functions, keys)
+            ir_core_reach_stmt_keys(interner, tree, body, functions, ^keys)
         }
-        .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) | .UnsafeBlock(_, body, _) | .SentryPolicy(_, body, _) | .Layout(_, _, body, _) | .ScopeMember(_, body, _) | .Transact(_, _, _, body, _) | .Unsafe(_, body) -> {
-            ir_core_reach_stmt_keys(interner, tree, body, functions, keys)
+        .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(_, body, _) | .UnsafeBlock(_, body, _) | .Layout(_, _, body, _) | .ScopeMember(_, body, _) | .Transact(_, _, body, _) | .Unsafe(_, body) -> {
+            ir_core_reach_stmt_keys(interner, tree, body, functions, ^keys)
         }
         .ContextBlock(guards, body, _) -> {
             loop guard in guards {
-                if guard.field == "print" -> ir_print_style_keys(functions, keys)
+                if guard.field == "print" { ir_print_style_keys(interner, functions, ^keys) }
             }
-            ir_core_reach_stmt_keys(interner, tree, body, functions, keys)
+            ir_core_reach_stmt_keys(interner, tree, body, functions, ^keys)
         }
         .RefutableBind(_, _, body, _) -> {
-            ir_core_reach_stmt_keys(interner, tree, body, functions, keys)
+            ir_core_reach_stmt_keys(interner, tree, body, functions, ^keys)
         }
         .If(_, then_body, else_body, _, _) -> {
-            ir_core_reach_stmt_keys(interner, tree, then_body, functions, keys)
+            ir_core_reach_stmt_keys(interner, tree, then_body, functions, ^keys)
             if else_body == .Val(body) {
-                ir_core_reach_stmt_keys(interner, tree, body, functions, keys)
+                ir_core_reach_stmt_keys(interner, tree, body, functions, ^keys)
             }
         }
         .CountedLoop(_, init, _, step, _, body, _) -> {
-            ir_core_reach_one_stmt_keys(interner, tree, init, functions, keys)
+            ir_core_reach_one_stmt_keys(interner, tree, init, functions, ^keys)
             if step == .Val(value) {
-                ir_core_reach_one_stmt_keys(interner, tree, value, functions, keys)
+                ir_core_reach_one_stmt_keys(interner, tree, value, functions, ^keys)
             }
-            ir_core_reach_stmt_keys(interner, tree, body, functions, keys)
+            ir_core_reach_stmt_keys(interner, tree, body, functions, ^keys)
         }
         .Match(_, arms, _, _) -> {
-            loop arm in arms -> ir_core_reach_stmt_keys(interner, tree, arm.body, functions, keys)
+            loop arm in arms { ir_core_reach_stmt_keys(interner, tree, arm.body, functions, ^keys) }
         }
         .EnumMatch(_, arms, else_body, _, _) -> {
-            loop arm in arms -> ir_core_reach_stmt_keys(interner, tree, arm.body, functions, keys)
+            loop arm in arms { ir_core_reach_stmt_keys(interner, tree, arm.body, functions, ^keys) }
             if else_body == .Val(body) {
-                ir_core_reach_stmt_keys(interner, tree, body, functions, keys)
+                ir_core_reach_stmt_keys(interner, tree, body, functions, ^keys)
             }
         }
         .MixedSwitch(_, _, arms, else_body, _) -> {
-            loop arm in arms -> ir_core_reach_stmt_keys(interner, tree, arm.body, functions, keys)
+            loop arm in arms { ir_core_reach_stmt_keys(interner, tree, arm.body, functions, ^keys) }
             if else_body == .Val(body) {
-                ir_core_reach_stmt_keys(interner, tree, body, functions, keys)
+                ir_core_reach_stmt_keys(interner, tree, body, functions, ^keys)
             }
         }
         .RangeSwitch(_, arms, body, _) -> {
-            loop arm in arms -> ir_core_reach_stmt_keys(interner, tree, arm.body, functions, keys)
-            ir_core_reach_stmt_keys(interner, tree, body, functions, keys)
+            loop arm in arms { ir_core_reach_stmt_keys(interner, tree, arm.body, functions, ^keys) }
+            ir_core_reach_stmt_keys(interner, tree, body, functions, ^keys)
         }
-        .Reactive(value, _) -> { ir_core_reach_lambda_keys(interner, tree, value, functions, keys) }
-        .GCEdit(_, _, _, _, _, edited, _) -> {
-            ir_core_reach_one_stmt_keys(interner, tree, edited, functions, keys)
-        }
-        .Contract(_) | .Let(_, _, _, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> {}
+        .Reactive(value, _) -> { ir_core_reach_lambda_keys(interner, tree, value, functions, ^keys) }
+        .Contract(_) | .Let(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> {}
     }
 }
 
-ir_core_reach_stmt_keys: fn(interner: Interner, tree: BodyTree, statements: [Int], functions: [FnBody], keys: ^[String]) Never! {
+ir_core_reach_stmt_keys: fn(interner: Interner, tree: BodyTree, statements: [Int], functions: [FnBody], keys: ^[String]) {
     loop statement in statements {
-        ir_core_reach_one_stmt_keys(interner, tree, statement, functions, keys)
+        ir_core_reach_one_stmt_keys(interner, tree, statement, functions, ^keys)
     }
 }
 
 // The function keys one checked expression names directly; a direct call's
 // callee row (`decl_rows` by its DeclID row) goes straight to `targets`.
 // Children are walked by the caller.
-ir_core_reach_expr_keys: fn(interner: Interner, tree: BodyTree, expression: Int, functions: [FnBody], symbols: SymbolTable, keys: ^[String], source_keys: IRReachSources, decl_rows: [Int], targets: ^[Int]) Never! {
+ir_core_reach_expr_keys: fn(interner: Interner, tree: BodyTree, expression: Int, functions: [FnBody], symbols: SymbolTable, keys: ^[String], source_keys: IRReachSources, decl_rows: [Int], targets: ^[Int]) {
+    // A failure read as `Err` calls its conversion routine by key, with no
+    // call node, as a `!` does.
+    if failure_into_err_node(tree, tree.nodes[body_node_index(tree, expression)].kind) == .Val(read) {
+        ir_core_reach_add(^keys, read.key)
+    }
     if tree.nodes[body_node_index(tree, expression)].kind == {
         .Call(callee, _, args) -> {
             index: callee.row.index()
-            if index < decl_rows.len() && decl_rows[index] >= 0 -> targets.push(decl_rows[index])
+            if index < decl_rows.len() && decl_rows[index] >= 0 { targets.push(decl_rows[index]) }
             loop argument in args {
                 loop item in argument.template_items {
-                    ir_core_reach_add(keys, symbol_key(symbols, tree.symbols, item))
+                    ir_core_reach_add(^keys, symbol_key(symbols, tree.symbols, item))
                 }
             }
         }
         .MethodCall(_, method, _, args) -> {
-            ir_core_reach_add(keys, symbol_key(symbols, tree.symbols, method.symbol))
+            ir_core_reach_add(^keys, symbol_key(symbols, tree.symbols, method.symbol))
             loop argument in args {
                 loop item in argument.template_items {
-                    ir_core_reach_add(keys, symbol_key(symbols, tree.symbols, item))
+                    ir_core_reach_add(^keys, symbol_key(symbols, tree.symbols, item))
                 }
             }
         }
         .StaticCall(_, _, method, _, args) -> {
-            ir_core_reach_add(keys, symbol_key(symbols, tree.symbols, method.symbol))
+            ir_core_reach_add(^keys, symbol_key(symbols, tree.symbols, method.symbol))
             loop argument in args {
                 loop item in argument.template_items {
-                    ir_core_reach_add(keys, symbol_key(symbols, tree.symbols, item))
+                    ir_core_reach_add(^keys, symbol_key(symbols, tree.symbols, item))
                 }
             }
         }
         .Index(_, _, _, _, checked_call, _) -> {
             if checked_call == Val(symbol) {
-                ir_core_reach_add(keys, symbol_key(symbols, tree.symbols, symbol))
+                ir_core_reach_add(^keys, symbol_key(symbols, tree.symbols, symbol))
             }
         }
         // assert_eq's authored `equal`/`compare` hook (ir_require_eq_hook).
         .RequireStop(kind, _, _) -> {
             if kind == .RequireEq(_, _, hook) {
                 if hook == .Val(method) {
-                    ir_core_reach_add(keys, symbol_key(symbols, tree.symbols, method.symbol))
+                    ir_core_reach_add(^keys, symbol_key(symbols, tree.symbols, method.symbol))
                 }
             }
         }
@@ -313,7 +351,7 @@ ir_core_reach_expr_keys: fn(interner: Interner, tree: BodyTree, expression: Int,
             }
         }
         // A function named as a value checks as a constant reference.
-        .ConstRef(symbol) -> { ir_core_reach_add(keys, symbol_key(symbols, tree.symbols, symbol)) }
+        .ConstRef(symbol) -> { ir_core_reach_add(^keys, symbol_key(symbols, tree.symbols, symbol)) }
         // `tree.decode<T>()` of a container and `FieldError.under` call the
         // Core decode helper that fills their role; a helper's own
         // `decode<Item>` reaches the others, so a decode site roots them all.
@@ -322,30 +360,30 @@ ir_core_reach_expr_keys: fn(interner: Interner, tree: BodyTree, expression: Int,
         .HandleMethod(receiver, operation, _) -> {
             if operation == .DynDecode(_, _) {
                 loop role in ir_codec_decode_roles() {
-                    ir_core_reach_add(keys, ir_core_reach_source_key(source_keys, role) ?? "")
+                    ir_core_reach_add(^keys, ir_core_reach_source_key(source_keys, role) ?? "")
                 }
             }
             if operation == .LinesIter {
-                ir_core_reach_add(keys, ir_line_reader_key(functions, body_type(interner, tree, receiver)))
+                ir_core_reach_add(^keys, ir_line_reader_key(interner, functions, body_type(interner, tree, receiver)))
             }
         }
         .DecodeUnder(_, _) -> {
-            ir_core_reach_add(keys, ir_core_reach_source_key(source_keys, "DecodeUnder") ?? "")
+            ir_core_reach_add(^keys, ir_core_reach_source_key(source_keys, "DecodeUnder") ?? "")
         }
-        .InlineBlock(body) -> { ir_core_reach_stmt_keys(interner, tree, body, functions, keys) }
-        .Lambda(value) -> { ir_core_reach_lambda_keys(interner, tree, value, functions, keys) }
+        .InlineBlock(body) -> { ir_core_reach_stmt_keys(interner, tree, body, functions, ^keys) }
+        .Lambda(value) -> { ir_core_reach_lambda_keys(interner, tree, value, functions, ^keys) }
         .IfExpr(_, then_body, _, else_body, _) -> {
-            ir_core_reach_stmt_keys(interner, tree, then_body, functions, keys)
-            ir_core_reach_stmt_keys(interner, tree, else_body, functions, keys)
+            ir_core_reach_stmt_keys(interner, tree, then_body, functions, ^keys)
+            ir_core_reach_stmt_keys(interner, tree, else_body, functions, ^keys)
         }
         .GlobalShared(initializer, _) -> {
             index: initializer.row.index()
-            if index < decl_rows.len() && decl_rows[index] >= 0 -> targets.push(decl_rows[index])
+            if index < decl_rows.len() && decl_rows[index] >= 0 { targets.push(decl_rows[index]) }
         }
-        // A `?` calls its declared error conversion (`impl Source -> Target`)
+        // A `?` calls its declared error conversion (`impl Target.From(Source)`)
         // by key, with no call node.
-        .Try(_, conversion, _) -> { ir_named_conversion_key(conversion, keys) }
-        .TryWithContext(_, _, conversion, _, _, _) -> ir_named_conversion_key(conversion, keys)
+        .Try(_, conversion, _) -> { ir_named_conversion_key(conversion, ^keys) }
+        .TryWithContext(_, _, conversion, _, _, _) -> ir_named_conversion_key(conversion, ^keys)
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .IndirectCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .BuiltinMethod(_, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
 }
@@ -355,33 +393,33 @@ ir_core_reach_expr_keys: fn(interner: Interner, tree: BodyTree, expression: Int,
 // calls' callee rows go to `targets`. The expressions are walked from a
 // work list, so each node's visitor closure captures only the list (a
 // closure box per node is still allocated; it stays one word of capture).
-ir_core_reach_function_keys: fn(interner: Interner, function: FnBody, functions: [FnBody], symbols: SymbolTable, source_keys: IRReachSources, decl_rows: [Int], targets: ^[Int]) -> [String] Never! {
+ir_core_reach_function_keys: fn(interner: Interner, function: FnBody, functions: [FnBody], symbols: SymbolTable, source_keys: IRReachSources, decl_rows: [Int], targets: ^[Int]) -> [String] {
     ^keys: [String]{}
-    ir_core_reach_stmt_keys(interner, function.tree, function.body, functions, keys)
+    ir_core_reach_stmt_keys(interner, function.tree, function.body, functions, ^keys)
     ^pending: [Int]{}
     loop parameter in function.params {
-        if parameter.default == Val(value) -> pending.push(value)
+        if parameter.default == Val(value) { pending.push(value) }
     }
     loop statement in function.body {
-        ir_core_reach_statement_roots(function.tree, statement, pending)
+        ir_core_reach_statement_roots(function.tree, statement, ^pending)
     }
     loop pending.len() > 0 {
         expression: pending.pop() ?? break
-        ir_core_reach_expr_keys(interner, function.tree, expression, functions, symbols, keys, source_keys, decl_rows, targets)
-        ir_core_reach_expr_children(function.tree, expression, pending)
+        ir_core_reach_expr_keys(interner, function.tree, expression, functions, symbols, ^keys, source_keys, decl_rows, ^targets)
+        ir_core_reach_expr_children(function.tree, expression, ^pending)
     }
     keys
 }
 
 // The expressions directly under statement `statement` (and its nested
 // statements), appended to `pending`.
-ir_core_reach_statement_roots: fn(tree: BodyTree, statement: Int, pending: ^[Int]) Never! {
-    body_each_stmt_child(tree, tree.stmts[statement], fn(child: Int) { pending.push(child) })
+ir_core_reach_statement_roots: fn(tree: BodyTree, statement: Int, pending: ^[Int]) {
+    body_each_stmt_child(tree, tree.stmts[statement], fn(^pending, child: Int) { pending.push(child) })
 }
 
 // The child expressions of `expression`, appended to `pending`.
-ir_core_reach_expr_children: fn(tree: BodyTree, expression: Int, pending: ^[Int]) Never! {
-    body_each_expr_child(tree, tree.nodes[body_node_index(tree, expression)], fn(child: Int) { pending.push(child) })
+ir_core_reach_expr_children: fn(tree: BodyTree, expression: Int, pending: ^[Int]) {
+    body_each_expr_child(tree, tree.nodes[body_node_index(tree, expression)], fn(^pending, child: Int) { pending.push(child) })
 }
 
 // The jet_builtins roles whose Core functions a checked body and its root
@@ -391,129 +429,150 @@ ir_core_reach_expr_children: fn(tree: BodyTree, expression: Int, pending: ^[Int]
 // ir_unit_convert_checked), each once. A comptime closure holds only
 // explicitly called functions, so it adds these
 // (`jet_driver_comptime_function_closure`).
-ir_core_role_names: fn(interner: Interner, tree: BodyTree, roots: [Int], body: [Int]) -> [String] Never! {
+ir_core_role_names: fn(interner: Interner, tree: BodyTree, roots: [Int], body: [Int]) -> [String] {
     ^found: [String]{}
-    loop root in roots -> ir_core_role_tree(interner, tree, root, found)
+    loop root in roots { ir_core_role_tree(interner, tree, root, ^found) }
     loop statement in body {
-        body_each_stmt_child(tree, tree.stmts[statement], fn(child: Int) { ir_core_role_tree(interner, tree, child, found) })
+        body_each_stmt_child(tree, tree.stmts[statement], fn(^found, child: Int) { ir_core_role_tree(interner, tree, child, ^found) })
     }
     found
 }
 
 // The roles of one checked expression and every expression below it, read
 // in place (body_each_expr_child).
-ir_core_role_tree: fn(interner: Interner, tree: BodyTree, expression: Int, found: ^[String]) Never! {
-    ir_core_expr_roles(interner, tree, expression, found)
-    body_each_expr_child(tree, tree.nodes[body_node_index(tree, expression)], fn(child: Int) { ir_core_role_tree(interner, tree, child, found) })
+ir_core_role_tree: fn(interner: Interner, tree: BodyTree, expression: Int, found: ^[String]) {
+    ir_core_expr_roles(interner, tree, expression, ^found)
+    body_each_expr_child(tree, tree.nodes[body_node_index(tree, expression)], fn(^found, child: Int) { ir_core_role_tree(interner, tree, child, ^found) })
 }
 
 // Adds to `found` each jet_builtins role whose Core function checked
 // expression `expression` runs and `found` lacks.
-ir_core_expr_roles: fn(interner: Interner, tree: BodyTree, expression: Int, found: ^[String]) Never! {
+ir_core_expr_roles: fn(interner: Interner, tree: BodyTree, expression: Int, found: ^[String]) {
     idx: body_node_index(tree, expression)
     if tree.nodes[idx].kind == .UnitConvert(_, _, _, rounding, fallible, _, _, _) {
-        if fallible -> ir_core_add_role(found, Val(ir_unit_conversion_role(rounding != None)))
+        if fallible { ir_core_add_role(^found, Val(ir_unit_conversion_role(rounding != None))) }
         return
     }
     if tree.nodes[idx].kind == .PreciseBuiltin(owner, operation, _) {
         if owner == "Fraction" && operation == "quotient" {
-            return ir_core_add_role(found, ir_precise_source_role(owner, "from_parts"))
+            return ir_core_add_role(^found, ir_precise_source_role(owner, "from_parts"))
         }
         if owner == "Fraction" && operation == "div" {
-            ir_core_add_role(found, ir_precise_source_role(owner, "is_zero"))
+            ir_core_add_role(^found, ir_precise_source_role(owner, "is_zero"))
         }
-        return ir_core_add_role(found, ir_precise_source_role(owner, operation))
+        return ir_core_add_role(^found, ir_precise_source_role(owner, operation))
     }
     if tree.nodes[idx].kind == .MathBuiltin(owner, operation, _) {
-        return ir_core_add_role(found, ir_precise_source_role(owner, operation))
+        return ir_core_add_role(^found, ir_precise_source_role(owner, operation))
     }
     if tree.nodes[idx].kind == .Binary(op, _, _, _, _) {
         if op != .Pow {
             return
         }
-        bare: ir_untag(body_type(interner, tree, expression))
-        if bare == Type.Float {
-            return ir_core_add_role(found, ir_precise_source_role("Float", "pow"))
+        bare: ir_interner_untag(interner, body_type(interner, tree, expression))
+        if bare == TYPE_ID_FLOAT {
+            return ir_core_add_role(^found, ir_precise_source_role("Float", "pow"))
         }
-        if bare == Type.Float32 {
-            return ir_core_add_role(found, ir_precise_source_role("F32", "pow"))
+        if bare == TYPE_ID_FLOAT32 {
+            return ir_core_add_role(^found, ir_precise_source_role("F32", "pow"))
         }
     }
 }
 
-ir_core_add_role: fn(found: ^[String], role: ^^String?) Never! {
+ir_core_add_role: fn(found: ^[String], role: ^^String?) {
     name: role ?? return
-    if !found.contains(name) -> found.push(name)
+    if !found.contains(name) { found.push(name) }
 }
 
 // Functions an expression tree names that Sema records no call fact for: a
 // function named as a value (`probe: pkg_lua_render_probe`), a direct call
 // Sema rewrote to its Core source function (`math.sqrt(x)` checks as the
-// `core.math.sqrt` Core row, then calls core.math's source `sqrt`), and the
-// declared error conversion a `?` calls (`impl Source -> Target`). A
-// compile-time body queues each for lowering itself. Each key once, in tree order.
-ir_named_function_keys: fn(tree: BodyTree, roots: [Int], body: [Int], decls: DeclTable, symbols: SymbolTable) -> [String] Never! {
+// `core.math.sqrt` Core row, then calls core.math's source `sqrt`), the
+// declared error conversion a `?` or a read of a failure value as `Err`
+// calls (`impl Target.From(Source)`), and the `iter` and `next` a
+// `loop x in value` over an Iterable calls each step, with the conversion its
+// failing `next` routes through (ir_iterable_walk). A compile-time body
+// queues each for lowering itself. Each key once, in tree order.
+ir_named_function_keys: fn(tree: BodyTree, roots: [Int], body: [Int], decls: DeclTable, symbols: SymbolTable) -> [String] {
     ^keys: [String]{}
-    loop root in roots -> ir_named_function_tree(tree, root, keys, decls, symbols)
+    loop root in roots { ir_named_function_tree(tree, root, ^keys, decls, symbols) }
     loop statement in body {
-        body_each_stmt_child(tree, tree.stmts[statement], fn(child: Int) { ir_named_function_tree(tree, child, keys, decls, symbols) })
+        body_each_stmt_child(tree, tree.stmts[statement], fn(^keys, child: Int) { ir_named_function_tree(tree, child, ^keys, decls, symbols) })
+    }
+    // Statement kinds are not expression children, so the Iterable walks
+    // are read off every statement of the tree, nested ones included.
+    loop statement in tree.stmts {
+        if statement == .ForIn(_, _, _, _, _, _, method_kind, _, _, _, _, _) {
+            if method_kind == .Val(kind) {
+                if kind == .Iterable(_, _, iter_symbol, next_symbol, _, failure) {
+                    if !keys.contains(iter_symbol) { keys.push(iter_symbol.copy()) }
+                    if !keys.contains(next_symbol) { keys.push(next_symbol.copy()) }
+                    ir_named_conversion_key(failure, ^keys)
+                }
+            }
+        }
     }
     keys
 }
 
-ir_named_function_tree: fn(tree: BodyTree, expression: Int, keys: ^[String], decls: DeclTable, symbols: SymbolTable) Never! {
+ir_named_function_tree: fn(tree: BodyTree, expression: Int, keys: ^[String], decls: DeclTable, symbols: SymbolTable) {
     idx: body_node_index(tree, expression)
+    if failure_into_err_node(tree, tree.nodes[idx].kind) == .Val(read) {
+        if !keys.contains(read.key) { keys.push(read.key) }
+    }
     if tree.nodes[idx].kind == {
         .ConstRef(symbol) -> {
             key: symbol_key(symbols, tree.symbols, symbol)
-            if key.starts_with("function:") && !keys.contains(key) -> keys.push(key)
+            if key.starts_with("function:") && !keys.contains(key) { keys.push(key) }
         }
         .Call(callee, _, _) -> {
             key: decl_table_key(decls, symbols, callee)
-            if key.starts_with("function:") && !keys.contains(key) -> keys.push(key)
+            if key.starts_with("function:") && !keys.contains(key) { keys.push(key) }
         }
-        .Try(_, conversion, _) -> { ir_named_conversion_key(conversion, keys) }
-        .TryWithContext(_, _, conversion, _, _, _) -> ir_named_conversion_key(conversion, keys)
+        .Try(_, conversion, _) -> { ir_named_conversion_key(conversion, ^keys) }
+        .TryWithContext(_, _, conversion, _, _, _) -> ir_named_conversion_key(conversion, ^keys)
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
-    body_each_expr_child(tree, tree.nodes[idx], fn(child: Int) { ir_named_function_tree(tree, child, keys, decls, symbols) })
+    body_each_expr_child(tree, tree.nodes[idx], fn(^keys, child: Int) { ir_named_function_tree(tree, child, ^keys, decls, symbols) })
 }
 
-ir_named_conversion_key: fn(conversion: TTryConvert, keys: ^[String]) Never! {
+ir_named_conversion_key: fn(conversion: TTryConvert, keys: ^[String]) {
     key: if conversion == {
         .Typed(key, _, _) | .TypedIntoUnion(key, _, _, _, _) -> key
         .NoConversion | .Never | .DefaultErr | .WidenUnion(_, _) | .RewidenUnion(_) -> {
             return
         }
     }
-    if !keys.contains(key) -> keys.push(key.copy())
+    if !keys.contains(key) { keys.push(key.copy()) }
 }
 
 // A type whose Encode (`encode`) or Decode (`decode`) implementation a
 // checked body and its root expressions reach by owner type: every
-// `tree.decode<T>()` target decodes, every `value.encode()` receiver encodes,
-// and every type argument of a generic call does either (a codec such as
-// `cbor.to_bytes_canonical<T>` encodes its `T` inside the instance). Their
-// lowering calls the implementation by owner type and a container's Core
-// decode helper by its jet_builtins role (ir_dyn_decode, ir_serde_encode),
-// and Sema records no call fact for either, so a compile-time body queues
-// them itself (jet_driver_comptime_codec_refs).
+// `tree.decode<T>()` target decodes and every `value.encode()` receiver
+// encodes. Their lowering calls the implementation by owner type and a
+// container's Core decode helper by its jet_builtins role (ir_dyn_decode,
+// ir_serde_encode), and Sema records no call fact for either, so a
+// compile-time body queues them itself (jet_driver_comptime_codec_refs). A
+// generic call's type argument reaches a codec only through an
+// `Encode`/`Decode` bound of the callee's parameter, which Sema's
+// sema_comptime_bound_methods queues; an unbounded one (`reflect.of<T>`)
+// reaches none.
 IRComptimeCodecTarget: struct {
-    ty: Type,
+    ty: TypeID,
     encode: Bool,
     decode: Bool,
 }
 
-ir_comptime_codec_targets: fn(interner: Interner, tree: BodyTree, roots: [Int], body: [Int]) -> [IRComptimeCodecTarget] Never! {
+ir_comptime_codec_targets: fn(interner: Interner, tree: BodyTree, roots: [Int], body: [Int]) -> [IRComptimeCodecTarget] {
     ^targets: [IRComptimeCodecTarget]{}
-    loop root in roots -> ir_comptime_codec_tree(interner, tree, root, targets)
+    loop root in roots { ir_comptime_codec_tree(interner, tree, root, ^targets) }
     loop statement in body {
-        body_each_stmt_child(tree, tree.stmts[statement], fn(child: Int) { ir_comptime_codec_tree(interner, tree, child, targets) })
+        body_each_stmt_child(tree, tree.stmts[statement], fn(^targets, child: Int) { ir_comptime_codec_tree(interner, tree, child, ^targets) })
     }
     targets
 }
 
-ir_comptime_codec_tree: fn(interner: Interner, tree: BodyTree, expression: Int, targets: ^[IRComptimeCodecTarget]) Never! {
+ir_comptime_codec_tree: fn(interner: Interner, tree: BodyTree, expression: Int, targets: ^[IRComptimeCodecTarget]) {
     idx: body_node_index(tree, expression)
     if tree.nodes[idx].kind == {
         .HandleMethod(receiver, operation, _) -> {
@@ -522,64 +581,54 @@ ir_comptime_codec_tree: fn(interner: Interner, tree: BodyTree, expression: Int, 
             }
             if operation == .SerdeEncode(_) {
                 if checked_expr_type_id(tree.expr_types, receiver) == .Val(type_id) {
-                    targets.push(IRComptimeCodecTarget{ty: type_syntax(interner, type_id), encode: true, decode: false})
+                    targets.push(IRComptimeCodecTarget{ty: type_id, encode: true, decode: false})
                 }
             }
         }
-        .Call(_, type_args, _) -> {
-            loop arg in type_args {
-                targets.push(IRComptimeCodecTarget{ty: arg.copy(), encode: true, decode: true})
-            }
-        }
-        .MethodCall(_, _, type_args, _) -> {
-            loop arg in type_args {
-                targets.push(IRComptimeCodecTarget{ty: arg.copy(), encode: true, decode: true})
-            }
-        }
-        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+        .Call(_, _, _) | .MethodCall(_, _, _, _) | .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
-    body_each_expr_child(tree, tree.nodes[idx], fn(child: Int) { ir_comptime_codec_tree(interner, tree, child, targets) })
+    body_each_expr_child(tree, tree.nodes[idx], fn(^targets, child: Int) { ir_comptime_codec_tree(interner, tree, child, ^targets) })
 }
 
 // The type ids of every expression a checked body and its root expressions
 // hold, each once. A value of a Close type runs its owner's `close` when it
-// is closed or dropped, and a value of a Display or Printable type renders
+// is closed or dropped, and a value of a Display type renders
 // through its owner's `display` or `show`; lowering calls both by owner type
 // with no call fact, so a compile-time body queues those methods itself
 // (jet_driver_comptime_owner_refs).
-ir_comptime_expression_types: fn(tree: BodyTree, roots: [Int], body: [Int]) -> [TypeID] Never! {
+ir_comptime_expression_types: fn(tree: BodyTree, roots: [Int], body: [Int]) -> [TypeID] {
     ^seen: [U32:Bool]{}
     ^ids: [TypeID]{}
-    loop root in roots -> ir_comptime_expression_types_tree(tree, root, seen, ids)
+    loop root in roots { ir_comptime_expression_types_tree(tree, root, ^seen, ^ids) }
     loop statement in body {
-        body_each_stmt_child(tree, tree.stmts[statement], fn(child: Int) { ir_comptime_expression_types_tree(tree, child, seen, ids) })
+        body_each_stmt_child(tree, tree.stmts[statement], fn(^seen, ^ids, child: Int) { ir_comptime_expression_types_tree(tree, child, ^seen, ^ids) })
     }
     ids
 }
 
-ir_comptime_expression_types_tree: fn(tree: BodyTree, expression: Int, seen: ^[U32:Bool], ids: ^[TypeID]) Never! {
+ir_comptime_expression_types_tree: fn(tree: BodyTree, expression: Int, seen: ^[U32:Bool], ids: ^[TypeID]) {
     if checked_expr_type_id(tree.expr_types, expression) == .Val(type_id) {
         if !seen.has_key(type_id.id) {
             seen[type_id.id] = true
             ids.push(type_id)
         }
     }
-    body_each_expr_child(tree, tree.nodes[body_node_index(tree, expression)], fn(child: Int) { ir_comptime_expression_types_tree(tree, child, seen, ids) })
+    body_each_expr_child(tree, tree.nodes[body_node_index(tree, expression)], fn(^seen, ^ids, child: Int) { ir_comptime_expression_types_tree(tree, child, ^seen, ^ids) })
 }
 
 // Reachability precedes concrete instance lowering. A checked generic/operator
 // target keeps its declaration, without stripping the owner's own arguments.
-ir_core_reach_template_key: fn(key: String) -> String Never! {
+ir_core_reach_template_key: fn(key: String) -> String {
     bytes: key.bytes()
-    if bytes.len() == 0 || (Int{bytes[bytes.len() - 1]}) != 62 -> return key.copy()
+    if bytes.len() == 0 || (Int{bytes[bytes.len() - 1]}) != 62 { return key.copy() }
     ^depth: 0
     ^position: bytes.len() - 1
     loop position >= 0 {
         byte: Int{bytes[position]}
-        if byte == 62 -> depth += 1
+        if byte == 62 { depth += 1 }
         if byte == 60 {
             depth -= 1
-            if depth == 0 -> return foundation_byte_text(bytes, 0, position)
+            if depth == 0 { return foundation_byte_text(bytes, 0, position) }
         }
         position -= 1
     }
@@ -604,17 +653,20 @@ ir_core_reach_template_key: fn(key: String) -> String Never! {
 // `==`/`<` on its owner into a keyed method call). An unreached derive then
 // loses its impl row, so no impl is emitted for a runtime-backed Core carrier
 // (`Cursor` -> `JetCursor`, `URL`/`MIME` -> `jet_std`). A derived
-// Encode/Decode body is the exception: sema checks it only on demand, and
+// Encode/Decode body is one exception: sema checks it only on demand, and
 // lowering finds it by owner type (ir_core_reach_generated_codec), so it is
-// rooted.
+// rooted. A generated method outside Core (the `#CLI` `CLIDecode` impl) is
+// the other: a trait call names the trait's method, and lowering selects the
+// implementation by owner type (ir_core_reach_generated_method), so it is
+// rooted too.
 //
 // The bodies are read in waves on the threads `threads` admits
 // (ir_core_reach_root_targets): first the roots' bodies, nearly every kept
 // body, then the bodies of the rows the last wave reached first, until a
 // wave reaches no new row. Reachability is a closure, so the flags are the
-// same for any thread count. `functions` and `symbols` (the run's table, its
-// one row, which names the methods and constants a body reaches) leave for
-// the threads and come back unchanged. `decls` is the run's declaration
+// same for any thread count. The threads read `functions` and `symbols`
+// (the run's table, which names the methods and constants a body reaches)
+// and `interner` in place. `decls` is the run's declaration
 // table the direct calls name. A body that reads a constant whose landed
 // value holds named functions (`held`, `f: double` in a folded record)
 // reaches them, as it reaches a function it names as a value: the program
@@ -622,10 +674,10 @@ ir_core_reach_template_key: fn(key: String) -> String Never! {
 // traced compile the calling thread reports the rows read so far to
 // `trace_sink` as `lower` progress, of the candidate rows: a candidate no
 // kept body names is never read, so the count can end below the total.
-ir_reachable_core_rows: fn(functions: ^[FnBody], decls: DeclTable, symbols: ^[SymbolTable], interners: ^[Interner], candidates: ^^[Bool], core_module_identities: [ModuleID], rooted_keys: NameTable, held: ^^IRReachHeld, threads: CompilerThreads, trace_sink: CompilerTraceSink?) -> [Bool] {
-    if core_module_identities.len() == 0 -> return candidates
+ir_reachable_core_rows: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolTable, interner: Interner, candidates: ^^[Bool], core_module_identities: [ModuleID], rooted_keys: NameTable, held: ^^IRReachHeld, threads: CompilerThreads, trace_sink: CompilerTraceSink?) -> [Bool] Err! {
+    if core_module_identities.len() == 0 { return candidates }
     ^core_modules: [U32:Bool]{}
-    loop identity in core_module_identities -> core_modules[identity.id] = true
+    loop identity in core_module_identities { core_modules[identity.id] = true }
     // Each candidate key's first row (a hashed map: only looked up).
     ^by_key: IRFunctionRows{keys: name_column_table(), rows: name_column()}
     ^reachable: [Bool]{}
@@ -637,7 +689,7 @@ ir_reachable_core_rows: fn(functions: ^[FnBody], decls: DeclTable, symbols: ^[Sy
     // selector helpers by name and decode helpers by role.
     ^source_keys: IRReachSources{names: name_table_sized(64), keys: [String]{""}}
     // A declaration's first candidate row by DeclID row (-1: none).
-    ^decl_rows: (loop _ in 0..<decls.rows.len() -> -1)
+    ^decl_rows: ([loop _ in 0..<decls.rows.len() { -1 }])
     ^candidate_count: 0
     decl_workers: compiler_threads_admit(threads, functions.len(), functions.len(), 1024, 0, 0)
     if decl_workers <= 1 {
@@ -645,18 +697,18 @@ ir_reachable_core_rows: fn(functions: ^[FnBody], decls: DeclTable, symbols: ^[Sy
             sizes.push(function.source_span.end - function.source_span.start)
             if !candidates[index] {
                 reachable.push(false)
-                next
+                skip
             }
             candidate_count += 1
-            name_column_set_first(by_key.keys, by_key.rows, function.key, index)
-            if decl_table_find(decls, symbols[0], function.key) == .Val(id) {
-                if decl_rows[id.row.index()] < 0 -> decl_rows[id.row.index()] = index
+            name_column_set_first(^by_key.keys, ^by_key.rows, function.key, index)
+            if decl_table_find(decls, symbols, function.key) == .Val(id) {
+                if decl_rows[id.row.index()] < 0 { decl_rows[id.row.index()] = index }
             }
             core: module_is_core(function.module_identity)
             if core && ir_codec_decode_role(function.role) {
-                ir_core_reach_source_set(source_keys, function.role, function.key)
+                ir_core_reach_source_set(^source_keys, function.role, function.key)
             }
-            rooted: !core_modules.has_key(function.module_identity.id) || ir_core_reach_has(rooted_keys, function.key) || (!ir_core_reach_is_top_level(function.kind) && !function.synthetic) || ir_core_reach_generated_codec(function) || ir_core_role_target(function)
+            rooted: !core_modules.has_key(function.module_identity.id) || ir_core_reach_has(rooted_keys, function.key) || (!ir_core_reach_is_top_level(function.kind) && !function.synthetic) || ir_core_reach_generated_codec(function) || ir_core_reach_generated_method(function) || ir_core_role_target(function)
             reachable.push(rooted)
             if rooted {
                 roots.push(index)
@@ -665,21 +717,21 @@ ir_reachable_core_rows: fn(functions: ^[FnBody], decls: DeclTable, symbols: ^[Sy
         }
     } else {
         ^decl_parts: [IRCoreReachDeclPart]{}
-        task.group ir_core_reach_decl_init {
-            decl_task: task ir_core_reach_decl_parts(functions, decls, symbols[0], candidates, decl_workers)
+        ir_core_reach_decl_init: #Task(.Group) {
+            decl_task: #Task ir_core_reach_decl_parts(functions, decls, symbols, candidates, decl_workers)!
             loop (index, function) in functions {
                 sizes.push(function.source_span.end - function.source_span.start)
                 if !candidates[index] {
                     reachable.push(false)
-                    next
+                    skip
                 }
                 candidate_count += 1
-                name_column_set_first(by_key.keys, by_key.rows, function.key, index)
+                name_column_set_first(^by_key.keys, ^by_key.rows, function.key, index)
                 core: module_is_core(function.module_identity)
                 if core && ir_codec_decode_role(function.role) {
-                    ir_core_reach_source_set(source_keys, function.role, function.key)
+                    ir_core_reach_source_set(^source_keys, function.role, function.key)
                 }
-                rooted: !core_modules.has_key(function.module_identity.id) || ir_core_reach_has(rooted_keys, function.key) || (!ir_core_reach_is_top_level(function.kind) && !function.synthetic) || ir_core_reach_generated_codec(function) || ir_core_role_target(function)
+                rooted: !core_modules.has_key(function.module_identity.id) || ir_core_reach_has(rooted_keys, function.key) || (!ir_core_reach_is_top_level(function.kind) && !function.synthetic) || ir_core_reach_generated_codec(function) || ir_core_reach_generated_method(function) || ir_core_role_target(function)
                 reachable.push(rooted)
                 if rooted {
                     roots.push(index)
@@ -691,7 +743,7 @@ ir_reachable_core_rows: fn(functions: ^[FnBody], decls: DeclTable, symbols: ^[Sy
         loop part in decl_parts {
             loop i in 0..<part.decl_indices.len() {
                 d: part.decl_indices[i]
-                if decl_rows[d] < 0 -> decl_rows[d] = part.fn_rows[i]
+                if decl_rows[d] < 0 { decl_rows[d] = part.fn_rows[i] }
             }
         }
     }
@@ -699,30 +751,25 @@ ir_reachable_core_rows: fn(functions: ^[FnBody], decls: DeclTable, symbols: ^[Sy
     ^held_rows: [Int]{}
     loop key in held.functions {
         ^target: ir_function_rows_get(by_key, key)
-        if target == None -> target = ir_function_rows_get(by_key, ir_core_reach_template_key(key))
+        if target == None { target = ir_function_rows_get(by_key, ir_core_reach_template_key(key)) }
         held_rows.push(target ?? -1)
     }
-    slot: Shared{IRReachShared{functions: [[FnBody]]{compiler_take_rows<FnBody>(functions)}, symbols: compiler_take_rows<SymbolTable>(symbols), interners: compiler_take_rows<Interner>(interners), by_key: [IRFunctionRows]{by_key.move()}, source_keys: [IRReachSources]{source_keys.move()}, decl_rows: decl_rows.move(), held: [IRReachHeld]{held}, held_rows: held_rows.move()}}
+    inputs: IRReachInputs{by_key: by_key.move(), source_keys: source_keys.move(), decl_rows: decl_rows.move(), held: held, held_rows: held_rows.move()}
     ^read: 0
     loop {
         ^reached: [Int]{}
-        loop target in ir_core_reach_root_targets(slot, roots, weights, threads, IRReachProgress{read: read, total: candidate_count}, trace_sink) {
+        loop target in ir_core_reach_root_targets(functions, symbols, interner, inputs, roots, weights, threads, IRReachProgress{read: read, total: candidate_count}, trace_sink)! {
             if !reachable[target] {
                 reachable[target] = true
                 reached.push(target)
             }
         }
         read += roots.len()
-        if reached.len() == 0 -> break
-        weights = (loop row in reached -> sizes[row])
+        if reached.len() == 0 { break }
+        weights = ([loop row in reached { sizes[row] }])
         roots = reached.move()
     }
-    if trace_sink == .Val(sink) -> sink.progress("lower", read, candidate_count)
-    permit: slot.guard_edit()
-    ^back: compiler_threads_taken(permit.value.functions)
-    compiler_transfer_rows<FnBody>(functions, back)
-    compiler_transfer_rows<SymbolTable>(symbols, permit.value.symbols)
-    compiler_transfer_rows<Interner>(interners, permit.value.interners)
+    if trace_sink == .Val(sink) { sink.progress("lower", read, candidate_count) }
     reachable
 }
 
@@ -731,11 +778,11 @@ IRCoreReachDeclPart: struct {
     fn_rows: [Int],
 }
 
-ir_core_reach_decl_range: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolTable, candidates: [Bool], start: Int, end: Int) -> IRCoreReachDeclPart Never! {
+ir_core_reach_decl_range: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolTable, candidates: [Bool], start: Int, end: Int) -> IRCoreReachDeclPart {
     ^decl_indices: [Int]{}
     ^fn_rows: [Int]{}
     loop index in start..<end {
-        if !candidates[index] -> next
+        if !candidates[index] { skip }
         if decl_table_find(decls, symbols, functions[index].key) == .Val(id) {
             decl_indices.push(id.row.index())
             fn_rows.push(index)
@@ -744,22 +791,22 @@ ir_core_reach_decl_range: fn(functions: [FnBody], decls: DeclTable, symbols: Sym
     IRCoreReachDeclPart{decl_indices: decl_indices.move(), fn_rows: fn_rows.move()}
 }
 
-ir_core_reach_decl_threads: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolTable, candidates: [Bool], starts: [Int], ends: [Int], at: Int) -> [IRCoreReachDeclPart] {
-    if at >= starts.len() -> return [IRCoreReachDeclPart]{}
+ir_core_reach_decl_threads: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolTable, candidates: [Bool], starts: [Int], ends: [Int], at: Int) -> [IRCoreReachDeclPart] Err! {
+    if at >= starts.len() { return [IRCoreReachDeclPart]{} }
     if at + 1 == starts.len() {
         return [IRCoreReachDeclPart]{ir_core_reach_decl_range(functions, decls, symbols, candidates, starts[at], ends[at])}
     }
     ^out: [IRCoreReachDeclPart]{}
-    task.group ir_core_reach_decl_group {
-        head: task ir_core_reach_decl_range(functions, decls, symbols, candidates, starts[at], ends[at])
-        ^rest: ir_core_reach_decl_threads(functions, decls, symbols, candidates, starts, ends, at + 1)
+    ir_core_reach_decl_group: #Task(.Group) {
+        head: #Task ir_core_reach_decl_range(functions, decls, symbols, candidates, starts[at], ends[at])
+        ^rest: ir_core_reach_decl_threads(functions, decls, symbols, candidates, starts, ends, at + 1)!
         out.push(compiler_threads_joined(head))
-        compiler_transfer_rows<IRCoreReachDeclPart>(out, rest)
+        compiler_transfer_rows<IRCoreReachDeclPart>(^out, ^rest)
     }
     out
 }
 
-ir_core_reach_decl_parts: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolTable, candidates: [Bool], workers: Int) -> [IRCoreReachDeclPart] {
+ir_core_reach_decl_parts: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolTable, candidates: [Bool], workers: Int) -> [IRCoreReachDeclPart] Err! {
     count: functions.len()
     ^starts: [Int]{}
     ^ends: [Int]{}
@@ -771,7 +818,7 @@ ir_core_reach_decl_parts: fn(functions: [FnBody], decls: DeclTable, symbols: Sym
             ends.push(e)
         }
     }
-    ir_core_reach_decl_threads(functions, decls, symbols, candidates, starts, ends, 0)
+    ir_core_reach_decl_threads(functions, decls, symbols, candidates, starts, ends, 0)!
 }
 
 // The Core source helpers a lowering calls with no keyed call
@@ -785,10 +832,10 @@ IRReachSources: struct {
 
 // Records `key` as the function key of source helper `name`; a later
 // helper of the same name replaces it.
-ir_core_reach_source_set: fn(sources: ^IRReachSources, name: String, key: String) Never! {
-    id: name_index(name_intern(sources.names, name))
+ir_core_reach_source_set: fn(sources: ^IRReachSources, name: String, key: String) {
+    id: name_index(name_intern(^sources.names, name))
     if id < sources.keys.len() {
-        sources.keys[id] = key
+        sources.keys[id] = key.copy()
         return
     }
     // copy: the checked function keeps its key; the table holds its own.
@@ -796,16 +843,16 @@ ir_core_reach_source_set: fn(sources: ^IRReachSources, name: String, key: String
 }
 
 // The function key of source helper `name`, if a candidate defines it.
-ir_core_reach_source_key: fn(sources: IRReachSources, name: String) -> String? Never! {
+ir_core_reach_source_key: fn(sources: IRReachSources, name: String) -> String? {
     found: name_find(sources.names, name) ?? return None
     id: name_index(found)
-    if id == 0 -> return None
-    Val(sources.keys[id])
+    if id == 0 { return None }
+    Val(sources.keys[id].copy())
 }
 
 // Whether `table` holds `text` (id 0, the pre-interned empty name, is never
 // held).
-ir_core_reach_has: fn(table: NameTable, text: String) -> Bool Never! {
+ir_core_reach_has: fn(table: NameTable, text: String) -> Bool {
     found: name_find(table, text) ?? return false
     name_index(found) > 0
 }
@@ -823,17 +870,17 @@ IRReachHeld: struct {
 // Records that constant `key`'s landed value names the functions
 // `functions` interns, but the empty name. A value that names none records
 // nothing; a later record of the same constant replaces its functions.
-ir_reach_held_add: fn(held: ^IRReachHeld, key: String, functions: ^^NameTable) Never! {
+ir_reach_held_add: fn(held: ^IRReachHeld, key: String, functions: ^^NameTable) {
     if name_count(functions) <= 1 {
         return
     }
-    id: name_index(name_intern(held.constants, key))
+    id: name_index(name_intern(^held.constants, key))
     if id == 0 {
         return
     }
     start: held.functions.len()
     loop text in functions.texts.move() {
-        if text != "" -> held.functions.push(text)
+        if text != "" { held.functions.push(text) }
     }
     if id > held.starts.len() {
         held.starts.push(start)
@@ -846,24 +893,21 @@ ir_reach_held_add: fn(held: ^IRReachHeld, key: String, functions: ^^NameTable) N
 
 // The row of constant `key` in `held`'s starts and ends, -1 when its value
 // names no function.
-ir_reach_held_row: fn(held: IRReachHeld, key: String) -> Int Never! {
+ir_reach_held_row: fn(held: IRReachHeld, key: String) -> Int {
     found: name_find(held.constants, key) ?? return -1
     name_index(found) - 1
 }
 
-// What every reachability thread reads: the checked functions, the run's
-// symbol table, their rows by key, the by-name source helpers' keys and the
-// functions each constant's landed value holds, each the one row of its
-// list, the function rows by DeclID row, and the candidate row of each
-// held function (-1: none).
-IRReachShared: struct {
-    functions: [[FnBody]],
-    symbols: [SymbolTable],
-    interners: [Interner],
-    by_key: [IRFunctionRows],
-    source_keys: [IRReachSources],
+// What every reachability thread reads besides the checked functions, the
+// run's symbol table and its interner: the candidate rows by key, the
+// by-name source helpers' keys, the function rows by DeclID row, the
+// functions each constant's landed value holds, and the candidate row of
+// each held function (-1: none).
+IRReachInputs: struct {
+    by_key: IRFunctionRows,
+    source_keys: IRReachSources,
     decl_rows: [Int],
-    held: [IRReachHeld],
+    held: IRReachHeld,
     held_rows: [Int],
 }
 
@@ -894,40 +938,42 @@ IR_REACH_PROGRESS_STRIDE: 64
 // Every row the bodies of rows `rows` (one wave) name, read on the threads
 // `threads` admits for their source bytes (`weights`, one per row), in
 // consecutive parts each thread claims until none is left, joined in part
-// order.
-ir_core_reach_root_targets: fn(slot: Shared<IRReachShared>, rows: [Int], weights: [Int], threads: CompilerThreads, progress: IRReachProgress, trace_sink: CompilerTraceSink?) -> [Int] {
+// order. Every thread reads the functions, the symbol table, the interner
+// and `inputs` in place: nothing writes or moves them before the group
+// joins.
+ir_core_reach_root_targets: fn(functions: [FnBody], symbols: SymbolTable, interner: Interner, inputs: IRReachInputs, rows: [Int], weights: [Int], threads: CompilerThreads, progress: IRReachProgress, trace_sink: CompilerTraceSink?) -> [Int] Err! {
     ^total: 0
-    loop weight in weights -> total += weight
+    loop weight in weights { total += weight }
     workers: compiler_threads_admit(threads, weights.len(), total, IR_REACH_MIN_BYTES_PER_THREAD, 0, 0)
     ^count: workers * IR_REACH_PARTS_PER_THREAD
-    if count > weights.len() -> count = weights.len()
+    if count > weights.len() { count = weights.len() }
     if workers <= 1 || count <= 1 {
-        return ir_core_reach_part_targets(slot, rows, 0, weights.len(), progress, trace_sink)
+        return ir_core_reach_part_targets(functions, symbols, interner, inputs, rows, 0, weights.len(), progress, trace_sink)
     }
     bounds: compiler_threads_partition(weights, count)
     queue: IRPartQueue{next: 0}
     ^parts: [[Int]]{}
-    loop _ in 0..<count -> parts.push([Int]{})
-    ir_core_reach_claimers(slot, rows, bounds, queue, 0, workers, parts, progress, trace_sink)
+    loop _ in 0..<count { parts.push([Int]{}) }
+    ir_core_reach_claimers(functions, symbols, interner, inputs, rows, bounds, queue, 0, workers, ^parts, progress, trace_sink)!
     ^targets: [Int]{}
-    loop part in 0..<count -> targets.extend(compiler_take_rows<Int>(parts[part]))
+    loop part in 0..<count { targets.extend(compiler_take_rows<Int>(^parts[part])) }
     targets
 }
 
 // Runs claiming threads `from..<workers`, one task each and the last on this
 // thread, the one that reports `lower` progress to `trace_sink`, and moves
 // every part a thread returned into `parts`.
-ir_core_reach_claimers: fn(slot: Shared<IRReachShared>, rows: [Int], bounds: [Int], queue: IRPartQueue, from: Int, workers: Int, parts: ^[[Int]], progress: IRReachProgress, trace_sink: CompilerTraceSink?) {
+ir_core_reach_claimers: fn(functions: [FnBody], symbols: SymbolTable, interner: Interner, inputs: IRReachInputs, rows: [Int], bounds: [Int], queue: IRPartQueue, from: Int, workers: Int, parts: ^[[Int]], progress: IRReachProgress, trace_sink: CompilerTraceSink?) Err! {
     if from >= workers - 1 {
-        ^own: ir_core_reach_claimed(slot, rows, bounds, queue, progress, trace_sink)
-        ir_core_reach_place(own, parts)
+        ^own: ir_core_reach_claimed(functions, symbols, interner, inputs, rows, bounds, queue, progress, trace_sink)
+        ir_core_reach_place(^own, ^parts)
         return
     }
-    task.group core_reach_threads {
-        head: task ir_core_reach_claimed(slot, rows, bounds, queue, progress, None)
-        ir_core_reach_claimers(slot, rows, bounds, queue, from + 1, workers, parts, progress, trace_sink)
+    core_reach_threads: #Task(.Group) {
+        head: #Task ir_core_reach_claimed(functions, symbols, interner, inputs, rows, bounds, queue, progress, None)
+        ir_core_reach_claimers(functions, symbols, interner, inputs, rows, bounds, queue, from + 1, workers, ^parts, progress, trace_sink)!
         ^claimed: compiler_threads_joined(head)
-        ir_core_reach_place(claimed, parts)
+        ir_core_reach_place(^claimed, ^parts)
     }
 }
 
@@ -935,17 +981,17 @@ ir_core_reach_claimers: fn(slot: Shared<IRReachShared>, rows: [Int], bounds: [In
 ir_core_reach_place: fn(claimed: ^[IRReachPart], parts: ^[[Int]]) {
     loop claimed.len() > 0 {
         ^done: claimed.pop() ?? break
-        parts[done.part] = compiler_take_rows<Int>(done.targets)
+        parts[done.part] = compiler_take_rows<Int>(^done.targets)
     }
 }
 
 // One thread: the rows named by the parts it claims until none is left.
-ir_core_reach_claimed: fn(slot: Shared<IRReachShared>, rows: [Int], bounds: [Int], queue: IRPartQueue, progress: IRReachProgress, trace_sink: CompilerTraceSink?) -> [IRReachPart] {
+ir_core_reach_claimed: fn(functions: [FnBody], symbols: SymbolTable, interner: Interner, inputs: IRReachInputs, rows: [Int], bounds: [Int], queue: IRPartQueue, progress: IRReachProgress, trace_sink: CompilerTraceSink?) -> [IRReachPart] {
     ^claimed: [IRReachPart]{}
     loop {
         part: queue.next.add(1)
-        if part >= bounds.len() - 1 -> break
-        claimed.push(IRReachPart{part: part, targets: ir_core_reach_part_targets(slot, rows, bounds[part], bounds[part + 1], progress, trace_sink)})
+        if part >= bounds.len() - 1 { break }
+        claimed.push(IRReachPart{part: part, targets: ir_core_reach_part_targets(functions, symbols, interner, inputs, rows, bounds[part], bounds[part + 1], progress, trace_sink)})
     }
     claimed
 }
@@ -953,8 +999,7 @@ ir_core_reach_claimed: fn(slot: Shared<IRReachShared>, rows: [Int], bounds: [Int
 // The rows that rows `rows[first..<last]` name, in row order. Given the
 // trace sink, every IR_REACH_PROGRESS_STRIDE-th row reports the rows read
 // so far: the waves' before this one and this one's up to the row.
-ir_core_reach_part_targets: fn(slot: Shared<IRReachShared>, rows: [Int], first: Int, last: Int, progress: IRReachProgress, trace_sink: CompilerTraceSink?) -> [Int] {
-    inputs: slot.guard_read()
+ir_core_reach_part_targets: fn(functions: [FnBody], symbols: SymbolTable, interner: Interner, inputs: IRReachInputs, rows: [Int], first: Int, last: Int, progress: IRReachProgress, trace_sink: CompilerTraceSink?) -> [Int] {
     ^targets: [Int]{}
     loop position in first..<last {
         if position %% IR_REACH_PROGRESS_STRIDE == 0 {
@@ -962,8 +1007,7 @@ ir_core_reach_part_targets: fn(slot: Shared<IRReachShared>, rows: [Int], first: 
                 sink.progress("lower", progress.read + position, progress.total)
             }
         }
-        // Passed straight through: a local binding of the guarded rows would copy them.
-        ir_core_reach_row_targets(inputs.value.interners[0], inputs.value.functions[0], inputs.value.symbols[0], inputs.value.by_key[0], inputs.value.source_keys[0], inputs.value.decl_rows, inputs.value.held[0], inputs.value.held_rows, rows[position], targets)
+        ir_core_reach_row_targets(interner, functions, symbols, inputs.by_key, inputs.source_keys, inputs.decl_rows, inputs.held, inputs.held_rows, rows[position], ^targets)
     }
     targets
 }
@@ -972,15 +1016,15 @@ ir_core_reach_part_targets: fn(slot: Shared<IRReachShared>, rows: [Int], first: 
 // DeclID row; others by key, or by their generic declaration's key), and
 // the candidate rows (`held_rows`) of the functions held by each constant
 // it reads (`held`), appended to `targets`.
-ir_core_reach_row_targets: fn(interner: Interner, functions: [FnBody], symbols: SymbolTable, by_key: IRFunctionRows, source_keys: IRReachSources, decl_rows: [Int], held: IRReachHeld, held_rows: [Int], row: Int, targets: ^[Int]) Never! {
-    loop key in ir_core_reach_function_keys(interner, functions[row], functions, symbols, source_keys, decl_rows, targets) {
+ir_core_reach_row_targets: fn(interner: Interner, functions: [FnBody], symbols: SymbolTable, by_key: IRFunctionRows, source_keys: IRReachSources, decl_rows: [Int], held: IRReachHeld, held_rows: [Int], row: Int, targets: ^[Int]) {
+    loop key in ir_core_reach_function_keys(interner, functions[row], functions, symbols, source_keys, decl_rows, ^targets) {
         ^target: ir_function_rows_get(by_key, key)
-        if target == None -> target = ir_function_rows_get(by_key, ir_core_reach_template_key(key))
-        if target == .Val(found) -> targets.push(found)
+        if target == None { target = ir_function_rows_get(by_key, ir_core_reach_template_key(key)) }
+        if target == .Val(found) { targets.push(found) }
         constant: ir_reach_held_row(held, key)
-        if constant < 0 -> next
+        if constant < 0 { skip }
         loop index in held.starts[constant]..<held.ends[constant] {
-            if held_rows[index] >= 0 -> targets.push(held_rows[index])
+            if held_rows[index] >= 0 { targets.push(held_rows[index]) }
         }
     }
 }

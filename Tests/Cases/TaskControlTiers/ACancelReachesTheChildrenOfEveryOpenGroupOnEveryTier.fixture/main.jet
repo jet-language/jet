@@ -18,31 +18,31 @@ failure_label: fn(error: TaskFailure) -> String {
     }
 }
 
-grandchild: fn(started: Sender<Int>) {
-    started.send(1)
+grandchild: fn(started: Sender<Int>) Err! {
+    started.send(1)!
     time.sleep(5000ms)
     print("grandchild: finished its sleep")
 }
 
-child: fn(started: Sender<Int>) {
-    task.group inner {
-        task grandchild(started)
+child: fn(started: Sender<Int>) Err! {
+    inner: #Task(.Group) {
+        #Task grandchild(started)!
     }
     print("child: closed its group")
 }
 
-opener: fn(started: Sender<Int>) {
-    task.group outer {
-        task child(started)
+opener: fn(started: Sender<Int>) Err! {
+    outer: #Task(.Group) {
+        #Task child(started)!
     }
     print("opener: closed its group")
 }
 
-shielded_opener: fn(started: Sender<Int>) {
+shielded_opener: fn(started: Sender<Int>) Err! {
     #Shield {
-        task.group held {
-            task {
-                started.send(1)
+        held: #Task(.Group) {
+            #Task {
+                started.send(1)!
                 time.sleep(200ms)
                 print("shielded child: finished its sleep")
             }
@@ -54,8 +54,8 @@ shielded_opener: fn(started: Sender<Int>) {
 run: fn() {
     { sender: started, receiver: began }: channel<Int>()
     start: time.unix_ns()
-    worker: task opener(started)
-    ^_: began.receive() ?? panic("the grandchild never started")
+    worker: task opener(started)!
+    ^_: began.receive() !! panic("the grandchild never started")
     worker.cancel()
     if worker.join() == {
         .Err(error) -> { print("opener: {failure_label(error)}") }
@@ -64,8 +64,8 @@ run: fn() {
     print("opener stopped early: {(time.unix_ns() - start) /% 1_000_000 < 2500}")
 
     { sender: held_started, receiver: held_began }: channel<Int>()
-    held: task shielded_opener(held_started)
-    ^_: held_began.receive() ?? panic("the shielded child never started")
+    held: task shielded_opener(held_started)!
+    ^_: held_began.receive() !! panic("the shielded child never started")
     held.cancel()
     if held.join() == {
         .Err(error) -> { print("shielded opener: {failure_label(error)}") }

@@ -1,6 +1,6 @@
 // One package lint wall for every sema lint. Lint names and codes come from the
-// one typed diagnostic registry (DiagnosticRows.jet); no config surface owns a
-// second code/name table.
+// one typed diagnostic registry (Compiler/Prelude/Diagnostics.jet); no config
+// surface owns a second code/name table.
 use lint_unicode: core.text
 
 // Canonical package fields. Compiler-scoped names stay distinct from Jetpack
@@ -21,58 +21,51 @@ LintPolicyError: struct {
     name: String?,
 
     // The detail text.
-    message: fn(self) -> String Never! { self.detail }
+    message: fn(self) -> String { self.detail.copy() }
 }
 
-lint_policy_error: fn(detail: String) -> LintPolicyError Never! {
-    LintPolicyError{detail: detail, code: None, name: None}
+lint_policy_error: fn(detail: String) -> LintPolicyError {
+    LintPolicyError{detail: detail.copy(), code: None, name: None}
 }
 
-lint_policy_code_error: fn(detail: String, code: String, name: String?) -> LintPolicyError Never! {
-    LintPolicyError{detail: detail, code: Val(code), name: name}
+lint_policy_code_error: fn(detail: String, code: String, name: String?) -> LintPolicyError {
+    LintPolicyError{detail: detail.copy(), code: Val(code.copy()), name: name.copy()}
 }
 
-// Every current lint-severity row; a retired lint is never reported.
-lint_registered_lints: fn() -> [DiagnosticRegistryRow] Never! {
+// Every lint-severity row.
+lint_registered_lints: fn() -> [DiagnosticRegistryRow] {
     ^rows: [DiagnosticRegistryRow]{}
     loop row in DIAGNOSTIC_ROWS {
-        if row.severity == DIAGNOSTIC_LINT && row.status != DiagnosticRegistryStatus.Retired {
+        if row.severity == DIAGNOSTIC_LINT {
             rows.push(row)
         }
     }
     rows
 }
 
-lint_by_name: fn(name: String) -> DiagnosticRegistryRow? Never! {
+lint_by_name: fn(name: String) -> DiagnosticRegistryRow? {
     loop row in lint_registered_lints() {
-        if row.lint_name == .Val(lint_name) && lint_name == name -> return Val(row)
+        if row.lint_name == .Val(lint_name) && lint_name == name { return Val(row) }
     }
     None
 }
 
 // A lint name to its rendered diagnostic code.
-lint_code_for_name: fn(name: String) -> String? Never! {
+lint_code_for_name: fn(name: String) -> String? {
     row: lint_by_name(name) ?? return None
     Val(row.code)
 }
 
 // A rendered diagnostic code to its stable lint name.
-lint_name_for_code: fn(code: String) -> String? Never! {
+lint_name_for_code: fn(code: String) -> String? {
     row: diagnostic_registry_row(code) ?? return None
     row.lint_name
 }
 
-// The reserved auto-derive policy entry: the registered lint of that name.
-lint_auto_derive_name: fn() -> String Never! { "auto_derive" }
-
-#Test("the reserved auto-derive policy entry is a registered lint") {
-    assert(lint_by_name(lint_auto_derive_name()) != None)
-}
-
 // The registered refusal for a lint selector that used a rendered
 // diagnostic code: a package policy selector follows the name-only law.
-lint_selection_code_error: fn(value: String, surface: String, span: Span?) -> Diagnostic? Never! {
-    if !lint_is_diagnostic_code_shape(value) -> return None
+lint_selection_code_error: fn(value: String, surface: String, span: Span?) -> Diagnostic? {
+    if !lint_is_diagnostic_code_shape(value) { return None }
     name: lint_name_for_code(value)
     what: if name == {
         .Val(_) -> "`{value}` is a diagnostic code; {surface} takes lint names"
@@ -93,7 +86,7 @@ lint_parse_policy_lints: fn(body: String) -> [String]? LintPolicyError! {
         if entry.key != LINT_POLICY_FIELD_DENY {
             return Err(lint_policy_error("unknown `policy.lints` field `{entry.key}` — allowed: `{LINT_POLICY_FIELD_DENY}`"))
         }
-        deny = lint_parse_name_list(entry.value.trim())
+        deny = lint_parse_name_list(entry.value.trim())!
     }
     Ok(Val(deny))
 }
@@ -103,12 +96,12 @@ lint_parse_policy_lints: fn(body: String) -> [String]? LintPolicyError! {
 lint_parse_package_source: fn(source: String) -> [String]? LintPolicyError! {
     stripped: lint_strip_comments(source)
     body: lint_block_body(stripped, LINT_POLICY_BLOCK_POLICY) ?? return Ok(None)
-    lint_parse_policy_lints(body)
+    lint_parse_policy_lints(body)!
 }
 
 // `source` without `//` line comments outside string literals; each comment's
 // newline is kept.
-lint_strip_comments: fn(value: String) -> String Never! {
+lint_strip_comments: fn(value: String) -> String {
     raw: value.bytes()
     ^out: [U8]{}
     ^quoted: false
@@ -132,8 +125,8 @@ lint_strip_comments: fn(value: String) -> String Never! {
             }
             code == 47 && at + 1 < raw.len() && (Int{raw[at + 1]}) == 47 -> {
                 at += 2
-                loop at < raw.len() && (Int{raw[at]}) != 10 -> at += 1
-                if at < raw.len() -> out.push(raw[at])
+                loop at < raw.len() && (Int{raw[at]}) != 10 { at += 1 }
+                if at < raw.len() { out.push(raw[at]) }
             }
             else -> { out.push(raw[at]) }
         }
@@ -151,7 +144,7 @@ lint_parse_name_list: fn(value: String) -> [String] LintPolicyError! {
     ^names: [String]{}
     loop item in lint_top_level_commas(foundation_byte_text(text.bytes(), 1, text.bytes().len() - 1)) {
         entry: item.trim()
-        if entry == "" -> next
+        if entry.copy() == "" { skip }
         name: lint_unquote(entry.copy())
         if lint_code_for_name(name) == None {
             if lint_name_for_code(name) == .Val(canonical) {
@@ -167,31 +160,32 @@ lint_parse_name_list: fn(value: String) -> [String] LintPolicyError! {
     Ok(names)
 }
 
-// The names `policy.lints.deny` takes: lint_by_name finds only a named row.
-lint_known_policy_names: fn() -> String Never! {
+// The names `policy.lints.deny` takes: every named lint row (lint_by_name
+// finds only a named row).
+lint_known_policy_names: fn() -> String {
     ^names: [String]{}
     loop row in lint_registered_lints() {
-        if row.lint_name == .Val(name) -> names.push("`{name}`")
+        if row.lint_name == .Val(name) { names.push("`{name}`") }
     }
     names.join(", ")
 }
 
 // `E`, `L` or `W` and four ASCII digits.
-lint_is_diagnostic_code_shape: fn(value: String) -> Bool Never! {
+lint_is_diagnostic_code_shape: fn(value: String) -> Bool {
     raw: value.bytes()
-    if raw.len() != 5 -> return false
+    if raw.len() != 5 { return false }
     first: Int{raw[0]}
-    if first != 69 && first != 76 && first != 87 -> return false
+    if first != 69 && first != 76 && first != 87 { return false }
     loop index in 1..<5 {
         code: Int{raw[index]}
-        if code < 48 || code > 57 -> return false
+        if code < 48 || code > 57 { return false }
     }
     true
 }
 
 // The body of the first unquoted `key: {…}` (or `key: .{…}`) whose key is
 // not preceded by a word character.
-lint_block_body: fn(text: String, key: String) -> String? Never! {
+lint_block_body: fn(text: String, key: String) -> String? {
     raw: text.bytes()
     pattern: key.bytes()
     ^at: 0
@@ -208,19 +202,19 @@ lint_block_body: fn(text: String, key: String) -> String? Never! {
                 else -> {}
             }
             at += width
-            next
+            skip
         }
         if code == 34 {
             quoted = true
             at += width
-            next
+            skip
         }
         if lint_bytes_at(raw, at, pattern) && lint_preceded_ok(raw, at) {
             after: foundation_byte_text(raw, at + pattern.len(), raw.len()).trim_start()
             if after.starts_with(":") {
                 ^rest: after.removeprefix(":").trim_start()
-                if rest.starts_with(".") -> rest = rest.removeprefix(".").trim_start()
-                if rest.starts_with("{{") -> return Val(lint_balanced(rest.bytes()))
+                if rest.starts_with(".") { rest = rest.removeprefix(".").trim_start() }
+                if rest.starts_with("{{") { return Val(lint_balanced(rest.bytes())) }
             }
         }
         at += width
@@ -228,26 +222,26 @@ lint_block_body: fn(text: String, key: String) -> String? Never! {
     None
 }
 
-lint_bytes_at: fn(raw: [U8], at: Int, pattern: [U8]) -> Bool Never! {
-    if at + pattern.len() > raw.len() -> return false
+lint_bytes_at: fn(raw: [U8], at: Int, pattern: [U8]) -> Bool {
+    if at + pattern.len() > raw.len() { return false }
     loop offset in 0..<pattern.len() {
-        if raw[at + offset] != pattern[offset] -> return false
+        if raw[at + offset] != pattern[offset] { return false }
     }
     true
 }
 
 // No alphanumeric or `_` character immediately before the key.
-lint_preceded_ok: fn(raw: [U8], at: Int) -> Bool Never! {
-    if at == 0 -> return true
+lint_preceded_ok: fn(raw: [U8], at: Int) -> Bool {
+    if at == 0 { return true }
     ^start: at - 1
-    loop start > 0 && (Int{raw[start]}) >= 128 && (Int{raw[start]}) <= 191 -> start -= 1
+    loop start > 0 && (Int{raw[start]}) >= 128 && (Int{raw[start]}) <= 191 { start -= 1 }
     previous: foundation_byte_text(raw, start, at)
     previous != "_" && !lint_unicode.is_alphabetic(previous) && !lint_unicode.is_numeric(previous)
 }
 
 // `raw` starts at the opening brace; the text up to its matching close (or the
 // rest when unclosed).
-lint_balanced: fn(raw: [U8]) -> String Never! {
+lint_balanced: fn(raw: [U8]) -> String {
     ^depth: 1
     ^quoted: false
     ^escaped: false
@@ -267,7 +261,7 @@ lint_balanced: fn(raw: [U8]) -> String Never! {
             code == 123 -> { depth += 1 }
             code == 125 -> {
                 depth -= 1
-                if depth == 0 -> return foundation_byte_text(raw, 1, at)
+                if depth == 0 { return foundation_byte_text(raw, 1, at) }
             }
         }
         at += 1
@@ -276,7 +270,7 @@ lint_balanced: fn(raw: [U8]) -> String Never! {
 }
 
 // Split at depth-0 commas outside quotes; a blank tail is dropped.
-lint_top_level_commas: fn(body: String) -> [String] Never! {
+lint_top_level_commas: fn(body: String) -> [String] {
     raw: body.bytes()
     ^out: [String]{}
     ^depth: 0
@@ -292,7 +286,7 @@ lint_top_level_commas: fn(body: String) -> [String] Never! {
                 code == 34 -> quoted = false
                 else -> {}
             }
-            next
+            skip
         }
         if code == {
             34 -> quoted = true
@@ -308,24 +302,24 @@ lint_top_level_commas: fn(body: String) -> [String] Never! {
         }
     }
     tail: foundation_byte_text(raw, start, raw.len())
-    if tail.trim() != "" -> out.push(tail)
+    if tail.trim() != "" { out.push(tail) }
     out
 }
 
 // `key: value` pairs, trimmed.
-lint_key_value_entries: fn(body: String) -> [{key: String, value: String}] Never! {
+lint_key_value_entries: fn(body: String) -> [{key: String, value: String}] {
     ^out: [{key: String, value: String}]{}
     loop entry in lint_top_level_commas(body) {
-        parts: entry.trim().split_once(":") ?? next
+        parts: entry.trim().split_once(":") ?? skip
         out.push({key: parts.before.trim(), value: parts.after.trim()})
     }
     out
 }
 
-lint_unquote: fn(value: String) -> String Never! {
+lint_unquote: fn(value: String) -> String {
     text: value.trim()
     if text.bytes().len() >= 2 && text.starts_with("\"") && text.ends_with("\"") {
         return foundation_byte_text(text.bytes(), 1, text.bytes().len() - 1)
     }
-    text
+    text.copy()
 }

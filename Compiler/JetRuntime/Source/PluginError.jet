@@ -14,7 +14,7 @@ PLUGIN_ERROR_LIMIT: I64{16}
     result: jet_rt_alloc(PLUGIN_ERROR_BYTES, I64{8})
     dyn_store(wrapping(result + PLUGIN_ERROR_TAG), kind)
     dyn_store(wrapping(result + PLUGIN_ERROR_FAULT), jet_rt_handle_clone_plugin_fault(dyn_word(wrapping(value + PLUGIN_ERROR_FAULT))))
-    dyn_store(wrapping(result + PLUGIN_ERROR_LIMIT), if kind == PLUGIN_ERROR_BUDGET -> dyn_word(wrapping(value + PLUGIN_ERROR_LIMIT)) else -> I64{0})
+    dyn_store(wrapping(result + PLUGIN_ERROR_LIMIT), if kind == PLUGIN_ERROR_BUDGET { dyn_word(wrapping(value + PLUGIN_ERROR_LIMIT)) } else { I64{0} })
     result
 }
 
@@ -28,7 +28,7 @@ PLUGIN_ERROR_LIMIT: I64{16}
 
 #Export(c) jet_rt_handle_eq_plugin_error: fn(left: I64, right: I64) -> Bool {
     kind: dyn_word(wrapping(left + PLUGIN_ERROR_TAG))
-    if kind != dyn_word(wrapping(right + PLUGIN_ERROR_TAG)) -> return false
+    if kind != dyn_word(wrapping(right + PLUGIN_ERROR_TAG)) { return false }
     // Budget { limit, fault } has this order.
     if kind == PLUGIN_ERROR_BUDGET && dyn_word(wrapping(left + PLUGIN_ERROR_LIMIT)) != dyn_word(wrapping(right + PLUGIN_ERROR_LIMIT)) {
         return false
@@ -36,23 +36,23 @@ PLUGIN_ERROR_LIMIT: I64{16}
     jet_rt_handle_eq_plugin_fault(dyn_word(wrapping(left + PLUGIN_ERROR_FAULT)), dyn_word(wrapping(right + PLUGIN_ERROR_FAULT)))
 }
 
-#Export(c) jet_rt_handle_display_plugin_error: fn(value: I64) -> I64 {
+#Export(c) jet_rt_handle_display_plugin_error_into: fn(out: I64, value: I64) {
     fault: dyn_word(wrapping(value + PLUGIN_ERROR_FAULT))
-    jet_rt_string_clone(dyn_word(wrapping(fault + PLUGIN_FAULT_MESSAGE)))
+    jet_rt_string_clone_into(out, wrapping(fault + PLUGIN_FAULT_MESSAGE))
 }
 
-#Export(c) jet_rt_handle_show_plugin_error: fn(value: I64) -> I64 {
-    jet_rt_handle_display_plugin_error(value)
+#Export(c) jet_rt_handle_show_plugin_error_into: fn(out: I64, value: I64) {
+    jet_rt_handle_display_plugin_error_into(out, value)
 }
 
 plugin_frame_debug: fn(target: I64, frame: I64) {
     // "PluginFrame { function: "
     jet_rt_string_builder_push(target, rt_static_text("PluginFrame {{ function: "))
-    rt_text_push_rust_debug_str(target, dyn_word(wrapping(frame + PLUGIN_FRAME_FUNCTION)))
+    rt_text_push_rust_debug_str(target, wrapping(frame + PLUGIN_FRAME_FUNCTION))
     // ", component: "
     rt_text_push_word(target, I64{7957702681909469228}, I64{8})
     rt_text_push_word(target, I64{138419662437}, I64{5})
-    rt_text_push_rust_debug_str(target, dyn_word(wrapping(frame + PLUGIN_FRAME_COMPONENT)))
+    rt_text_push_rust_debug_str(target, wrapping(frame + PLUGIN_FRAME_COMPONENT))
     // ", offset: "
     rt_text_push_word(target, I64{8387236764689834028}, I64{8})
     rt_text_push_word(target, I64{8250}, I64{2})
@@ -63,21 +63,21 @@ plugin_frame_debug: fn(target: I64, frame: I64) {
 plugin_fault_debug: fn(target: I64, fault: I64) {
     // "PluginFault { export: "
     jet_rt_string_builder_push(target, rt_static_text("PluginFault {{ export: "))
-    rt_text_push_rust_debug_str(target, dyn_word(wrapping(fault + PLUGIN_FAULT_EXPORT)))
+    rt_text_push_rust_debug_str(target, wrapping(fault + PLUGIN_FAULT_EXPORT))
     // ", message: "
     rt_text_push_word(target, I64{7449362198107594796}, I64{8})
     rt_text_push_word(target, I64{2112101}, I64{3})
-    rt_text_push_rust_debug_str(target, dyn_word(wrapping(fault + PLUGIN_FAULT_MESSAGE)))
+    rt_text_push_rust_debug_str(target, wrapping(fault + PLUGIN_FAULT_MESSAGE))
     // ", frames: ["
     rt_text_push_word(target, I64{8315172552308039724}, I64{8})
     rt_text_push_word(target, I64{5972026}, I64{3})
     frames: dyn_word(wrapping(fault + PLUGIN_FAULT_FRAMES))
     length: dyn_word(wrapping(frames + DATA_SEQUENCE_LENGTH))
-    data: dyn_word(wrapping(frames + DATA_SEQUENCE_DATA))
+    data_value: dyn_word(wrapping(frames + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length {
         if (at != I64{0}) { rt_text_push_word(target, I64{8236}, I64{2}) }
-        plugin_frame_debug(target, wrapping(data + at * PLUGIN_FRAME_BYTES))
+        plugin_frame_debug(target, wrapping(data_value + at * PLUGIN_FRAME_BYTES))
         at += I64{1}
     }
     rt_text_push_word(target, I64{8200285}, I64{3})  // "] }"
@@ -93,7 +93,7 @@ plugin_limit_debug: fn(target: I64, limit: I64) {
     }
 }
 
-#Export(c) jet_rt_handle_debug_plugin_error: fn(value: I64) -> I64 {
+#Export(c) jet_rt_handle_debug_plugin_error_into: fn(out: I64, value: I64) {
     kind: dyn_word(wrapping(value + PLUGIN_ERROR_TAG))
     target: jet_rt_string_builder_new()
     if kind == PLUGIN_ERROR_BUDGET {
@@ -107,10 +107,10 @@ plugin_limit_debug: fn(target: I64, limit: I64) {
         rt_text_push_word(target, I64{11369385791743300}, I64{7})
     } else { rt_text_push_word(target, I64{11386969320219972}, I64{7}) }
     plugin_fault_debug(target, dyn_word(wrapping(value + PLUGIN_ERROR_FAULT)))
-    if kind == PLUGIN_ERROR_BUDGET -> rt_text_push_word(target, I64{32032}, I64{2}) else {
+    if kind == PLUGIN_ERROR_BUDGET { rt_text_push_word(target, I64{32032}, I64{2}) } else {
         rt_text_push_word(target, I64{41}, I64{1})
     }
-    target
+    jet_rt_string_builder_finish_into(out, target)
 }
 
 // Match getters (IR_RECORD_SCHEMAS PluginError): the tag, each variant's

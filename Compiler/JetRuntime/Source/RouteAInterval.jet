@@ -40,24 +40,24 @@ timer_meta: fn() -> I64 {
 // reserve_send + commit of the owned value in `slot`, whose element `meta`
 // describes, on the unbounded channel: refused, leaving the value with the
 // caller, once the channel is closed or has no receiver left.
-timer_send: fn(channel: I64, slot: I64, meta: I64) -> Bool {
-    sync_mutex_lock(channel)
-    if (sync_load(wrapping(channel + I64{88})) != I64{0} || sync_load(wrapping(channel + I64{128})) == I64{0}) {
-        channel_update(channel)
-        sync_mutex_unlock(channel)
+timer_send: fn(channel_value: I64, slot: I64, meta: I64) -> Bool {
+    sync_mutex_lock(channel_value)
+    if (sync_load(wrapping(channel_value + I64{88})) != I64{0} || sync_load(wrapping(channel_value + I64{128})) == I64{0}) {
+        channel_update(channel_value)
+        sync_mutex_unlock(channel_value)
         return false
     }
-    if (sync_load(wrapping(channel + I64{56})) == I64{0}) {
-        sync_store(wrapping(channel + I64{56}), coll_meta_copy(meta))
+    if (sync_load(wrapping(channel_value + I64{56})) == I64{0}) {
+        sync_store(wrapping(channel_value + I64{56}), coll_meta_copy(meta))
     }
-    length: sync_load(wrapping(channel + I64{16}))
-    channel_grow(channel, length + sync_load(wrapping(channel + I64{80})) + I64{1})
-    target: wrapping(sync_load(wrapping(channel + I64{32})) + ((sync_load(wrapping(channel + I64{40})) + length) % sync_load(wrapping(channel + I64{24}))) * coll_size(meta))
+    length: sync_load(wrapping(channel_value + I64{16}))
+    channel_grow(channel_value, length + sync_load(wrapping(channel_value + I64{80})) + I64{1})
+    target: wrapping(sync_load(wrapping(channel_value + I64{32})) + ((sync_load(wrapping(channel_value + I64{40})) + length) % sync_load(wrapping(channel_value + I64{24}))) * coll_size(meta))
     coll_copy(slot, target, coll_payload(meta))
-    sync_store(wrapping(channel + I64{16}), length + I64{1})
-    channel_wake_one(channel, false)
-    channel_update(channel)
-    sync_mutex_unlock(channel)
+    sync_store(wrapping(channel_value + I64{16}), length + I64{1})
+    channel_wake_one(channel_value, false)
+    channel_update(channel_value)
+    sync_mutex_unlock(channel_value)
     true
 }
 
@@ -67,34 +67,34 @@ timer_send: fn(channel: I64, slot: I64, meta: I64) -> Bool {
 // `worker` on a scheduler fiber, so it owns no OS thread of its own and
 // wakes immediately when the receiver is closed or dropped.
 timer_start: fn(kind: I64, delay: I64, value: I64, meta: I64, worker: I64) -> I64 {
-    channel: channel_new(I64{-1}, kind, delay)
-    sync_store(wrapping(channel + I64{120}), I64{1})
-    channel_retain(channel)
+    channel_value: channel_new(I64{-1}, kind, delay)
+    sync_store(wrapping(channel_value + I64{120}), I64{1})
+    channel_retain(channel_value)
     job: jet_rt_alloc(I64{40}, I64{8})
-    sync_store(job, channel)
+    sync_store(job, channel_value)
     sync_store(wrapping(job + I64{8}), delay)
     sync_store(wrapping(job + I64{16}), I64{0})
     sync_store(wrapping(job + I64{24}), value)
     sync_store(wrapping(job + I64{32}), meta)
     task_spawn_timer(worker, job)
-    channel
+    channel_value
 }
 
-timer_channel_open: fn(channel: I64) -> Bool {
-    sync_load(wrapping(channel + I64{88})) == I64{0} && sync_load(wrapping(channel + I64{128})) != I64{0}
+timer_channel_open: fn(channel_value: I64) -> Bool {
+    sync_load(wrapping(channel_value + I64{88})) == I64{0} && sync_load(wrapping(channel_value + I64{128})) != I64{0}
 }
 
 // Waits `delay_ms` milliseconds unless `channel` is closed, loses its last
 // receiver, or this producer task is canceled. Registering on the channel's
 // sendwait list lets `channel_close` (tasks.cancel) and `receiver_drop` wake
 // the parked fiber immediately instead of waiting out the full delay.
-timer_sleep: fn(channel: I64, delay_ms: I64) -> Bool {
+timer_sleep: fn(channel_value: I64, delay_ms: I64) -> Bool {
     duration_ns: deadline_ms_to_ns(delay_ms)
     if (duration_ns <= I64{0}) {
         if (jet_scheduler_native_propagate() != I64{0}) { return false }
-        sync_mutex_lock(channel)
-        alive: timer_channel_open(channel)
-        sync_mutex_unlock(channel)
+        sync_mutex_lock(channel_value)
+        alive: timer_channel_open(channel_value)
+        sync_mutex_unlock(channel_value)
         return alive
     }
     slot: sync_park_new()
@@ -103,39 +103,39 @@ timer_sleep: fn(channel: I64, delay_ms: I64) -> Bool {
     world: world_current()
     ^alive: false
     if (world != I64{0}) {
-        sync_mutex_lock(channel)
-        open: timer_channel_open(channel)
-        if open -> channel_wait_add(channel, node, true)
-        sync_mutex_unlock(channel)
+        sync_mutex_lock(channel_value)
+        open: timer_channel_open(channel_value)
+        if open { channel_wait_add(channel_value, node, true) }
+        sync_mutex_unlock(channel_value)
         if open {
             world_park(world, duration_ns, slot)
             status: scheduler_yield_policy(kind, slot, I64{-1}, false, I64{0})
-            sync_mutex_lock(channel)
-            channel_wait_remove(channel, node, true)
-            alive = status == I64{0} && timer_channel_open(channel)
-            sync_mutex_unlock(channel)
+            sync_mutex_lock(channel_value)
+            channel_wait_remove(channel_value, node, true)
+            alive = status == I64{0} && timer_channel_open(channel_value)
+            sync_mutex_unlock(channel_value)
         }
     } else {
         deadline: sync_deadline(duration_ns)
         loop {
-            sync_mutex_lock(channel)
-            open: timer_channel_open(channel)
-            if open -> channel_wait_add(channel, node, true)
-            sync_mutex_unlock(channel)
-            if !open -> break
+            sync_mutex_lock(channel_value)
+            open: timer_channel_open(channel_value)
+            if open { channel_wait_add(channel_value, node, true) }
+            sync_mutex_unlock(channel_value)
+            if !open { break }
             remaining: deadline - sync_now_ns()
             if (remaining <= I64{0}) {
-                sync_mutex_lock(channel)
-                channel_wait_remove(channel, node, true)
-                alive = timer_channel_open(channel)
-                sync_mutex_unlock(channel)
+                sync_mutex_lock(channel_value)
+                channel_wait_remove(channel_value, node, true)
+                alive = timer_channel_open(channel_value)
+                sync_mutex_unlock(channel_value)
                 break
             }
             status: scheduler_yield_policy(kind, slot, remaining, false, I64{0})
-            sync_mutex_lock(channel)
-            channel_wait_remove(channel, node, true)
-            still_open: timer_channel_open(channel)
-            sync_mutex_unlock(channel)
+            sync_mutex_lock(channel_value)
+            channel_wait_remove(channel_value, node, true)
+            still_open: timer_channel_open(channel_value)
+            sync_mutex_unlock(channel_value)
             if (status != I64{0} || !still_open) { break }
             if (sync_now_ns() >= deadline) {
                 alive = true
@@ -150,21 +150,21 @@ timer_sleep: fn(channel: I64, delay_ms: I64) -> Bool {
 }
 
 timer_worker_leave: fn(job: I64) {
-    channel: sync_load(job)
+    channel_value: sync_load(job)
     jet_rt_free(job, I64{40}, I64{8})
-    jet_rt_native_sender_drop(channel)
+    jet_rt_native_sender_drop(channel_value)
 }
 
 #Export(c) jet_rt_interval_worker: fn(job: I64) -> I64 {
-    channel: sync_load(job)
+    channel_value: sync_load(job)
     delay: sync_load(wrapping(job + I64{8}))
     meta: timer_meta()
     slot: jet_rt_alloc(I64{8}, I64{8})
     ^tick: I64{1}
     loop {
-        if !timer_sleep(channel, delay) -> break
+        if !timer_sleep(channel_value, delay) { break }
         sync_store(slot, jet_int_owned_from_i64(tick))
-        if !timer_send(channel, slot, meta) {
+        if !timer_send(channel_value, slot, meta) {
             jet_rt_int_drop(sync_load(slot))
             break
         }
@@ -177,11 +177,11 @@ timer_worker_leave: fn(job: I64) {
 }
 
 #Export(c) jet_rt_after_worker: fn(job: I64) -> I64 {
-    channel: sync_load(job)
+    channel_value: sync_load(job)
     delay: sync_load(wrapping(job + I64{8}))
     value: sync_load(wrapping(job + I64{24}))
     meta: sync_load(wrapping(job + I64{32}))
-    if (timer_sleep(channel, delay) && timer_send(channel, value, meta)) {
+    if (timer_sleep(channel_value, delay) && timer_send(channel_value, value, meta)) {
         jet_rt_free_8(value, coll_size(meta))
     } else { coll_slot_free(value, meta) }
     coll_meta_drop(meta)
@@ -192,7 +192,7 @@ timer_worker_leave: fn(job: I64) {
 #Export(c) interval: fn(ms: I64) -> I64 {
     native: jet_int_owned_to_i64(ms)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    delay: if (native < I64{1}) -> I64{1} else -> native
+    delay: if (native < I64{1}) { I64{1} } else { native }
     timer_start(I64{2}, delay, I64{0}, I64{0}, rt_interval_worker_address())
 }
 
@@ -211,14 +211,14 @@ timer_worker_leave: fn(job: I64) {
     value: coll_slot_new(owned_meta)
     coll_copy(slot, value, coll_payload(owned_meta))
     ms: native / I64{1000000}
-    timer_start(I64{1}, if (ms < I64{0}) -> I64{0} else -> ms, value, owned_meta, rt_after_worker_address())
+    timer_start(I64{1}, if (ms < I64{0}) { I64{0} } else { ms }, value, owned_meta, rt_after_worker_address())
 }
 
-#Export(c) jet_rt_handle_drop_jet_receiver_int: fn(channel: I64) {
-    jet_rt_native_receiver_drop(channel)
+#Export(c) jet_rt_handle_drop_jet_receiver_int: fn(channel_value: I64) {
+    jet_rt_native_receiver_drop(channel_value)
 }
 
 // A receiver copy shares the one queue: it retains the channel the drop releases.
-#Export(c) jet_rt_handle_clone_jet_receiver_int: fn(channel: I64) -> I64 {
-    jet_rt_native_receiver_clone(channel)
+#Export(c) jet_rt_handle_clone_jet_receiver_int: fn(channel_value: I64) -> I64 {
+    jet_rt_native_receiver_clone(channel_value)
 }

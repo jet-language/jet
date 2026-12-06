@@ -1,0 +1,55 @@
+# Bounded FIFO retention for `jet dev` safe capture measured across a multi-program
+# corpus under `JET_RECORD_BUDGET_BYTES`.
+write: package.jet = "name: \"dev_capture_corpus\"\nversion: \"0.1.0\"\n"
+
+# Each safe clock replay is ~1850 bytes; budget 4200 retains at most 2 replays
+# and evicts oldest entries in FIFO order from both the index and `.jet/replays/`.
+write: p1.jet = "use time: core.time\nrun: fn() { _t: time.now(); _v: 1 }\n"
+step run_p1: jet dev --no-watch p1.jet
+env: JET_RECORD_BUDGET_BYTES=4200
+exit: 0
+capture: path1 = text file.after_first("\"path\":\"").split("\"", 0) .jet/records/index.jsonl
+file: {cap:path1} is-file
+
+remove: p1.jet
+write: p2.jet = "use time: core.time\nrun: fn() { _t: time.now(); _v: 2 }\n"
+step run_p2: jet dev --no-watch p2.jet
+env: JET_RECORD_BUDGET_BYTES=4200
+exit: 0
+file: {cap:path1} is-file
+
+remove: p2.jet
+write: p3.jet = "use time: core.time\nrun: fn() { _t: time.now(); _v: 3 }\n"
+step run_p3: jet dev --no-watch p3.jet
+env: JET_RECORD_BUDGET_BYTES=4200
+exit: 0
+# p1 was evicted in FIFO order from both index and disk.
+file: {cap:path1} absent
+file: .jet/records/index.jsonl !~ "{cap:path1}" # verify p1 evicted from index
+
+remove: p3.jet
+write: p4.jet = "use time: core.time\nrun: fn() { _t: time.now(); _v: 4 }\n"
+step run_p4: jet dev --no-watch p4.jet
+env: JET_RECORD_BUDGET_BYTES=4200
+exit: 0
+file: .jet/records/index.jsonl ~ "p3-" # verify p3 retained
+file: .jet/records/index.jsonl ~ "p4-" # verify p4 retained
+file: .jet/records/index.jsonl !~ "p1-" # verify p1 evicted
+file: .jet/records/index.jsonl !~ "p2-" # verify p2 evicted
+
+# Effectful corpus member skips capture non-blockingly without disturbing retained safe replays.
+remove: p4.jet
+write: p5_rand.jet = "use random: core.crypto.random\nrun: fn() { b: random.bytes(2) !! panic(\"rng\"); if b.len() != 2 { panic(\"len\") } }\n"
+step run_p5: jet dev --no-watch p5_rand.jet
+env: JET_RECORD_BUDGET_BYTES=4200
+exit: 0
+file: .jet/records/dev-capture.jsonl ~ "\"reason\":\"sensitive_effect\"" # verify sensitive corpus member skip reason
+file: .jet/records/index.jsonl ~ "p4-" # verify retained safe replay unaffected
+
+# Budget too small for even one replay skips non-blockingly and records budget_exceeded.
+remove: p5_rand.jet
+write: p1.jet = "use time: core.time\nrun: fn() { _t: time.now(); _v: 1 }\n"
+step tiny_budget: jet dev --no-watch p1.jet
+env: JET_RECORD_BUDGET_BYTES=100
+exit: 0
+file: .jet/records/dev-capture.jsonl ~ "\"reason\":\"budget_exceeded\"" # verify budget exceeded skip reason

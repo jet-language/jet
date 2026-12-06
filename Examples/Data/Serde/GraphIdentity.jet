@@ -1,0 +1,100 @@
+// Graph identity and wire-safety contract:
+// 1. Graphs with shared or cyclic references serialize with explicit node IDs
+//    and round-trip losslessly across JSON and CBOR.
+// 2. Value encoding duplicates shared values by value instead of emitting wire
+//    back-references; YAML anchors/aliases (&a, *a) and CBOR sharing tags 28
+//    and 29 fail closed as Unsupported.
+// 3. Typed decode only instantiates statically declared enum variants and
+//    rejects unknown input-selected type tags with typed FieldError diagnostics.
+use {
+    core.encoding.json
+    core.encoding.yaml
+    core.encoding.cbor
+    core.encoding.[EncodingErrorKind]
+    core.encoding.cbor.[CBORErrorKind]
+}
+
+#Equatable
+GraphNode: struct {
+    id: Int,
+    label: String,
+    edges: [Int],
+}
+
+#Equatable
+Graph: struct {
+    nodes: [GraphNode],
+}
+
+#Equatable
+Pair: struct {
+    left: GraphNode,
+    right: GraphNode,
+}
+
+Payload: enum {
+    Text(String),
+    Count(Int),
+}
+
+run: fn() {
+    // 1. Explicit-ID cyclic + diamond graph round-trips through JSON and CBOR.
+    graph: Graph{
+        nodes: [GraphNode]{
+            GraphNode{id: 0, label: "root", edges: [Int]{1, 2}},
+            GraphNode{id: 1, label: "left", edges: [Int]{3, 0}},
+            GraphNode{id: 2, label: "right", edges: [Int]{3}},
+            GraphNode{id: 3, label: "sink", edges: [Int]{}},
+        },
+    }
+    encoded_json: json.to_string(graph) !! panic("json encode")
+    from_json: json.decode<Graph>(encoded_json) !! panic("json decode")
+    assert_eq(from_json, graph)
+
+    encoded_cbor: cbor.to_bytes(graph) !! panic("cbor encode")
+    from_cbor: cbor.decode<Graph>(encoded_cbor) !! panic("cbor decode")
+    assert_eq(from_cbor, graph)
+    print("graph_roundtrip: ok ({from_cbor.nodes.len()} nodes)")
+
+    // 2. Shared value encoded in two fields duplicates by value (no wire refs).
+    shared: GraphNode{id: 7, label: "shared", edges: [Int]{0}}
+    pair: Pair{left: shared.copy(), right: shared}
+    pair_json: json.to_string(pair) !! panic("pair json")
+    decoded_pair: json.decode<Pair>(pair_json) !! panic("pair decode")
+    assert_eq(decoded_pair.left, decoded_pair.right)
+    print("alias_duplication: {pair_json}")
+
+    // YAML anchors/aliases fail closed as Unsupported.
+    if yaml.parse("base: &b\n  id: 1\nref: *b\n") == {
+        .Ok(_) -> panic("yaml alias must be refused")
+        .Err(error) -> {
+            assert(error.kind == EncodingErrorKind.Unsupported)
+            print("yaml_alias: refused ({error.reason})")
+        }
+    }
+
+    // CBOR value-sharing tags 28 and 29 fail closed as Unsupported.
+    if cbor.parse([U8]{216, 28, 1}) == {
+        .Ok(_) -> panic("cbor tag 28 must be refused")
+        .Err(error) -> {
+            assert_eq(error.kind, CBORErrorKind.Unsupported)
+            print("cbor_tag_28: refused ({error.kind_name()})")
+        }
+    }
+    if cbor.parse([U8]{216, 29, 0}) == {
+        .Ok(_) -> panic("cbor tag 29 must be refused")
+        .Err(error) -> {
+            assert_eq(error.kind, CBORErrorKind.Unsupported)
+            print("cbor_tag_29: refused ({error.kind_name()})")
+        }
+    }
+
+    // 3. Input-selected arbitrary type tags are rejected during typed decode.
+    if json.decode<Payload>("{{\"UnknownType\":\"injected\"}}") == {
+        .Ok(_) -> panic("unknown input-selected type must be refused")
+        .Err(errors) -> {
+            assert(errors.len() > 0)
+            print("input_selected_type: refused ({errors[0].reason})")
+        }
+    }
+}

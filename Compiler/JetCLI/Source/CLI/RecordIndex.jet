@@ -4,6 +4,7 @@
 // pathname.
 use {
     jet_driver.[JetDriverRecordLink]
+    jet_environment_names.[ENV_JET_RECORD_BUDGET_BYTES]
     cli_files: core.files
     cli_process: core.process
     cli_sys: core.sys
@@ -14,6 +15,13 @@ JetCLIRecordIndex: struct {
     budget: U64,
 }
 
+jet_cli_record_budget_bytes: fn() -[Env]> U64 {
+    raw: cli_sys.get(ENV_JET_RECORD_BUDGET_BYTES) ?? return U64{268435456}
+    parsed: Int.parse(raw.trim()) !! return U64{268435456}
+    if parsed <= 0 || parsed > 268435456 { return U64{268435456} }
+    checked(U64{parsed}) ?? U64{268435456}
+}
+
 jet_cli_record_index_new: fn(budget: U64{268435456}) -> JetCLIRecordIndex JetCLIReadError! {
     if budget == 0 {
         return Err(jet_cli_read_error("record budget byte limit must be greater than zero"))
@@ -22,40 +30,40 @@ jet_cli_record_index_new: fn(budget: U64{268435456}) -> JetCLIRecordIndex JetCLI
 }
 
 jet_cli_record_index_from_bytes: fn(bytes: [U8], budget: U64{268435456}) -> JetCLIRecordIndex JetCLIReadError! {
-    ^index: jet_cli_record_index_new(budget)
-    index.entries = jet_cli_record_snapshot_parse(bytes, budget)
+    ^index: jet_cli_record_index_new(budget)!
+    index.entries = jet_cli_record_snapshot_parse(bytes, budget)!
     Ok(index)
 }
 
-jet_cli_record_index_query: fn(index: JetCLIRecordIndex, authenticated: Bool) -> [JetCLIRecordIndexEntry] Never! {
+jet_cli_record_index_query: fn(index: JetCLIRecordIndex, authenticated: Bool) -> [JetCLIRecordIndexEntry] {
     jet_cli_record_snapshot_query(index.entries, authenticated)
 }
 
-jet_cli_record_index_query_kind: fn(index: JetCLIRecordIndex, kind: String, authenticated: Bool) -> [JetCLIRecordIndexEntry] Never! {
+jet_cli_record_index_query_kind: fn(index: JetCLIRecordIndex, kind: String, authenticated: Bool) -> [JetCLIRecordIndexEntry] {
     ^rows: [JetCLIRecordIndexEntry]{}
     loop entry in jet_cli_record_index_query(index, authenticated) {
-        if entry.kind == kind -> rows.push(entry)
+        if entry.kind == kind { rows.push(entry) }
     }
     rows
 }
 
-jet_cli_record_index_find: fn(index: JetCLIRecordIndex, kind: String, artifact_id: String, authenticated: Bool) -> JetCLIRecordIndexEntry? Never! {
+jet_cli_record_index_find: fn(index: JetCLIRecordIndex, kind: String, artifact_id: String, authenticated: Bool) -> JetCLIRecordIndexEntry? {
     loop entry in jet_cli_record_index_query(index, authenticated) {
-        if entry.kind == kind && entry.artifact_id == artifact_id -> return Val(entry)
+        if entry.kind == kind && entry.artifact_id == artifact_id { return Val(entry) }
     }
     None
 }
 
 jet_cli_record_index_next_sequence: fn(index: JetCLIRecordIndex) -> U64 JetCLIReadError! {
-    jet_cli_record_next_sequence(index.entries)
+    jet_cli_record_next_sequence(index.entries)!
 }
 
-jet_cli_record_links_to: fn(entry: JetCLIRecordIndexEntry, target: JetCLIRecordIndexEntry) -> Bool Never! {
+jet_cli_record_links_to: fn(entry: JetCLIRecordIndexEntry, target: JetCLIRecordIndexEntry) -> Bool {
     loop link in entry.consumed {
-        if link.kind == target.kind && link.artifact_id == target.artifact_id -> return true
+        if link.kind == target.kind && link.artifact_id == target.artifact_id { return true }
     }
     loop link in entry.produced {
-        if link.kind == target.kind && link.artifact_id == target.artifact_id -> return true
+        if link.kind == target.kind && link.artifact_id == target.artifact_id { return true }
     }
     false
 }
@@ -67,7 +75,7 @@ jet_cli_record_index_evict: fn(entries: ^[JetCLIRecordIndexEntry], budget: U64) 
     loop {
         ^total: U64{0}
         loop entry in entries {
-            if !jet_cli_record_entry_is_disposable(entry) -> next
+            if !jet_cli_record_entry_is_disposable(entry) { skip }
             if entry.size > U64.MAX - total {
                 return Err(jet_cli_read_error("record budget byte count overflows"))
             }
@@ -77,24 +85,24 @@ jet_cli_record_index_evict: fn(entries: ^[JetCLIRecordIndexEntry], budget: U64) 
             return
         }
         ^visited: [Bool]{}
-        loop _ in 0..<entries.len() -> visited.push(false)
+        loop _ in 0..<entries.len() { visited.push(false) }
         ^selected: [Bool]{}
         ^selected_sequence: U64.MAX
         ^selected_id: ""
         loop start in 0..<entries.len() {
-            if visited[start] || !jet_cli_record_entry_is_disposable(entries[start]) -> next
+            if visited[start] || !jet_cli_record_entry_is_disposable(entries[start]) { skip }
             ^group: [Bool]{}
-            loop _ in 0..<entries.len() -> group.push(false)
+            loop _ in 0..<entries.len() { group.push(false) }
             group[start] = true
             visited[start] = true
             loop {
                 ^changed: false
                 loop candidate in 0..<entries.len() {
                     if group[candidate] || !jet_cli_record_entry_is_disposable(entries[candidate]) {
-                        next
+                        skip
                     }
                     loop member in 0..<entries.len() {
-                        if !group[member] -> next
+                        if !group[member] { skip }
                         if jet_cli_record_links_to(entries[member], entries[candidate]) || jet_cli_record_links_to(entries[candidate], entries[member]) {
                             group[candidate] = true
                             visited[candidate] = true
@@ -103,16 +111,16 @@ jet_cli_record_index_evict: fn(entries: ^[JetCLIRecordIndexEntry], budget: U64) 
                         }
                     }
                 }
-                if !changed -> break
+                if !changed { break }
             }
             ^referenced: false
             ^sequence: U64.MAX
             ^id: ""
             loop member in 0..<entries.len() {
-                if !group[member] -> next
+                if !group[member] { skip }
                 if entries[member].recorded_sequence < sequence || (entries[member].recorded_sequence == sequence && (id == "" || entries[member].artifact_id < id)) {
                     sequence = entries[member].recorded_sequence
-                    id = entries[member].artifact_id
+                    id = entries[member].artifact_id.copy()
                 }
                 loop outside in 0..<entries.len() {
                     if !group[outside] && jet_cli_record_links_to(entries[outside], entries[member]) {
@@ -131,28 +139,31 @@ jet_cli_record_index_evict: fn(entries: ^[JetCLIRecordIndexEntry], budget: U64) 
         }
         ^kept: [JetCLIRecordIndexEntry]{}
         loop position in 0..<entries.len() {
-            if !selected[position] -> kept.push(entries[position])
+            if !selected[position] { kept.push(entries[position].copy()) }
         }
         entries = kept.move()
     }
 }
 
-jet_cli_record_index_update: fn(index: ^JetCLIRecordIndex, entry: JetCLIRecordIndexEntry) JetCLIReadError! {
-    row: jet_cli_record_entry_normalize(entry)
+jet_cli_record_index_update: fn(index: ^JetCLIRecordIndex, entry: JetCLIRecordIndexEntry, authenticated: Bool{false}) JetCLIReadError! {
+    row: jet_cli_record_entry_normalize(entry)!
+    if row.capture == "sensitive" && !authenticated {
+        return Err(jet_cli_read_error("sensitive record `{row.kind}/{row.artifact_id}` requires authenticated admission"))
+    }
     loop existing in index.entries {
-        if existing.kind != row.kind || existing.artifact_id != row.artifact_id -> next
+        if existing.kind != row.kind || existing.artifact_id != row.artifact_id { skip }
         if existing == row {
             return
         }
         return Err(jet_cli_read_error("record `{row.kind}/{row.artifact_id}` conflicts with an existing identity"))
     }
-    ^candidate: index.entries
+    ^candidate: index.entries.copy()
     candidate.push(row.copy())
-    jet_cli_record_index_evict(candidate, index.budget)
-    jet_cli_record_snapshot_validate(candidate, index.budget)
+    jet_cli_record_index_evict(^candidate, index.budget)!
+    jet_cli_record_snapshot_validate(candidate, index.budget)!
     ^retained: false
     loop current in candidate {
-        if current.kind == row.kind && current.artifact_id == row.artifact_id -> retained = true
+        if current.kind == row.kind && current.artifact_id == row.artifact_id { retained = true }
     }
     if !retained {
         return Err(jet_cli_read_error("disposable record `{row.kind}/{row.artifact_id}` exceeds the byte budget and was not retained"))
@@ -160,13 +171,16 @@ jet_cli_record_index_update: fn(index: ^JetCLIRecordIndex, entry: JetCLIRecordIn
     index.entries = candidate.move()
 }
 
-jet_cli_record_index_replace: fn(index: ^JetCLIRecordIndex, entry: JetCLIRecordIndexEntry) JetCLIReadError! {
-    row: jet_cli_record_entry_normalize(entry)
-    ^candidate: index.entries
+jet_cli_record_index_replace: fn(index: ^JetCLIRecordIndex, entry: JetCLIRecordIndexEntry, authenticated: Bool{false}) JetCLIReadError! {
+    row: jet_cli_record_entry_normalize(entry)!
+    if row.capture == "sensitive" && !authenticated {
+        return Err(jet_cli_read_error("sensitive record `{row.kind}/{row.artifact_id}` requires authenticated admission"))
+    }
+    ^candidate: index.entries.copy()
     ^found: false
     loop position in 0..<candidate.len() {
         existing: candidate[position]
-        if existing.kind != row.kind || existing.artifact_id != row.artifact_id -> next
+        if existing.kind != row.kind || existing.artifact_id != row.artifact_id { skip }
         if existing.identity != row.identity {
             return Err(jet_cli_read_error("record `{row.kind}/{row.artifact_id}` conflicts with an existing identity"))
         }
@@ -177,11 +191,11 @@ jet_cli_record_index_replace: fn(index: ^JetCLIRecordIndex, entry: JetCLIRecordI
     if !found {
         return Err(jet_cli_read_error("record `{row.kind}/{row.artifact_id}` does not exist"))
     }
-    jet_cli_record_index_evict(candidate, index.budget)
-    jet_cli_record_snapshot_validate(candidate, index.budget)
+    jet_cli_record_index_evict(^candidate, index.budget)!
+    jet_cli_record_snapshot_validate(candidate, index.budget)!
     ^retained: false
     loop current in candidate {
-        if current.kind == row.kind && current.artifact_id == row.artifact_id -> retained = true
+        if current.kind == row.kind && current.artifact_id == row.artifact_id { retained = true }
     }
     if !retained {
         return Err(jet_cli_read_error("disposable record `{row.kind}/{row.artifact_id}` exceeds the byte budget and was not retained"))
@@ -190,11 +204,11 @@ jet_cli_record_index_replace: fn(index: ^JetCLIRecordIndex, entry: JetCLIRecordI
 }
 
 jet_cli_record_index_to_bytes: fn(index: JetCLIRecordIndex) -> [U8] JetCLIReadError! {
-    jet_cli_record_snapshot_validate(index.entries, index.budget)
+    jet_cli_record_snapshot_validate(index.entries, index.budget)!
     ^bytes: [U8]{}
     loop entry in index.entries {
-        line: jet_cli_record_index_to_jsonl(entry)
-        loop byte in line.bytes() -> bytes.push(byte)
+        line: jet_cli_record_index_to_jsonl(entry)!
+        loop byte in line.bytes() { bytes.push(byte) }
         bytes.push(U8{10})
         if bytes.len() > 268435456 {
             return Err(jet_cli_read_error("record index exceeds the 256 MiB limit"))
@@ -208,11 +222,22 @@ jet_cli_record_index_save_replay: fn(index: ^JetCLIRecordIndex, artifact_id: Str
     if saved.identity != identity {
         return Err(jet_cli_read_error("replay `{artifact_id}` conflicts with the current target identity"))
     }
-    saved.path = path
+    saved.path = "{path}"
     saved.size = size
     saved.saved = true
-    jet_cli_record_index_replace(index, saved)
+    is_sensitive: saved.capture == "sensitive"
+    jet_cli_record_index_replace(^index, saved, authenticated: is_sensitive)!
     Ok(saved)
+}
+
+jet_cli_record_index_unsave_replay: fn(index: ^JetCLIRecordIndex, artifact_id: String, path: String, size: U64) -> JetCLIRecordIndexEntry JetCLIReadError! {
+    ^unsaved: jet_cli_record_index_find(index, "replay", artifact_id, true) ?? return Err(jet_cli_read_error("replay `{artifact_id}` is not indexed"))
+    unsaved.path = "{path}"
+    unsaved.size = size
+    unsaved.saved = false
+    is_sensitive: unsaved.capture == "sensitive"
+    jet_cli_record_index_replace(^index, unsaved, authenticated: is_sensitive)!
+    Ok(unsaved)
 }
 
 // The persisted index is reloaded under the held directory lock before every
@@ -221,12 +246,12 @@ jet_cli_record_index_save_replay: fn(index: ^JetCLIRecordIndex, artifact_id: Str
 // an index that does not decode (a write a crash tore, or an empty file) is
 // absent, and the next store rebuilds it.
 jet_cli_record_index_load: fn(project_root: String, budget: U64{268435456}) -[FS, Time.Wait]> JetCLIRecordIndex JetCLIReadError! {
-    present: JetCLIRootedDirectory.present(project_root, [String]{".jet", "records"}) ?? return Err(err)
-    if !present -> return jet_cli_record_index_new(budget)
-    held: JetCLIRootedDirectory.open_cache(project_root, [String]{".jet", "records"}, false) ?? return Err(err)
+    present: JetCLIRootedDirectory.present(project_root, [String]{".jet", "records"}) !! return Err(err)
+    if !present { return jet_cli_record_index_new(budget)! }
+    held: JetCLIRootedDirectory.open_cache(project_root, [String]{".jet", "records"}, false) !! return Err(err)
     if held.read("index.jsonl", 268435456) == {
-        .Val(raw) -> jet_cli_record_index_decode(raw, budget)
-        .None -> jet_cli_record_index_new(budget)
+        .Val(raw) -> jet_cli_record_index_decode(raw, budget)!
+        .None -> jet_cli_record_index_new(budget)!
         .Err(error) -> {
             return Err(error)
         }
@@ -236,7 +261,7 @@ jet_cli_record_index_load: fn(project_root: String, budget: U64{268435456}) -[FS
 jet_cli_record_index_reload: fn(held: JetCLIRootedDirectory, fallback: JetCLIRecordIndex) -[FS, Time.Wait]> JetCLIRecordIndex JetCLIReadError! {
     if held.read("index.jsonl", 268435456) == {
         .Val(raw) -> jet_cli_record_index_decode(raw, fallback.budget)
-        .None -> Ok(fallback)
+        .None -> Ok(fallback.copy())
         .Err(error) -> {
             return Err(error)
         }
@@ -244,37 +269,39 @@ jet_cli_record_index_reload: fn(held: JetCLIRootedDirectory, fallback: JetCLIRec
 }
 
 jet_cli_record_index_decode: fn(raw: [U8], budget: U64) -> JetCLIRecordIndex JetCLIReadError! {
-    decoded: jet_cli_record_index_from_bytes(raw, budget) ?? return jet_cli_record_index_new(budget)
+    parse_limit: if budget > U64{268435456} { budget } else { U64{268435456} }
+    ^decoded: jet_cli_record_index_from_bytes(raw, parse_limit) !! return jet_cli_record_index_new(budget)!
+    decoded.budget = budget
     Ok(decoded)
 }
 
 jet_cli_record_index_remove_disposable: fn(project_root: String, path: String) -[FS]> JetCLIReadError! {
     ^parts: [String]{}
     loop part in path.split("/") {
-        if part == "" || part == "." -> next
+        if part == "" || part == "." { skip }
         parts.push(part)
     }
-    if parts.len() == 0 -> return Err(jet_cli_read_error("disposable artifact has no file name"))
+    if parts.len() == 0 { return Err(jet_cli_read_error("disposable artifact has no file name")) }
     name: parts.pop() ?? return Err(jet_cli_read_error("disposable artifact has no file name"))
-    present: JetCLIRootedDirectory.present(project_root, parts) ?? return Err(err)
+    present: JetCLIRootedDirectory.present(project_root, parts) !! return Err(err)
     if !present {
         return
     }
-    held: JetCLIRootedDirectory.open_cache(project_root, parts, false) ?? return Err(err)
-    _: held.remove(name) ?? return Err(err)
+    held: JetCLIRootedDirectory.open_cache(project_root, parts, false) !! return Err(err)
+    _: held.remove(name) !! return Err(err)
 }
 
 jet_cli_record_index_store_held: fn(index: JetCLIRecordIndex, held: JetCLIRootedDirectory, project_root: String, previous: [JetCLIRecordIndexEntry]) -[FS, Env, Time.Wait]> JetCLIReadError! {
-    bytes: jet_cli_record_index_to_bytes(index)
-    held.replace("index.jsonl", bytes, Val(0o600)) ?? return Err(err)
+    bytes: jet_cli_record_index_to_bytes(index)!
+    held.replace("index.jsonl", bytes, Val(0o600)) !! return Err(err)
     loop entry in previous {
-        if !jet_cli_record_entry_is_disposable(entry) -> next
+        if !jet_cli_record_entry_is_disposable(entry) { skip }
         retained: loop current in index.entries {
             if current.path == entry.path {
                 break true
             }
         } ?? false
-        if !retained -> jet_cli_record_index_remove_disposable(project_root, entry.path)
+        if !retained { jet_cli_record_index_remove_disposable(project_root, entry.path)! }
     }
 }
 
@@ -285,18 +312,34 @@ jet_cli_record_index_fresh_sequence: fn(index: JetCLIRecordIndex, entry: ^^JetCL
         if existing.kind == updated.kind && existing.artifact_id == updated.artifact_id {
             return Ok(updated)
         }
-        if existing.recorded_sequence > maximum -> maximum = existing.recorded_sequence
+        if existing.recorded_sequence > maximum { maximum = existing.recorded_sequence }
     }
     if updated.recorded_sequence <= maximum {
-        updated.recorded_sequence = jet_cli_record_index_next_sequence(index) ?? return Err(jet_cli_read_error("could not allocate record sequence: {err.message}"))
+        updated.recorded_sequence = jet_cli_record_index_next_sequence(index) !! return Err(jet_cli_read_error("could not allocate record sequence: {err.message}"))
     }
     Ok(updated)
 }
 
-jet_cli_record_index_publish_and_store: fn(index: ^JetCLIRecordIndex, project_root: String, entry: ^^JetCLIRecordIndexEntry, supersede: Bool{false}) -[FS, Env, Time]> JetCLIReadError! {
-    held: JetCLIRootedDirectory.open_cache(project_root, [String]{".jet", "records"}, true) ?? return Err(err)
-    owner: held.lock("record index") ?? return Err(err)
-    ^candidate: jet_cli_record_index_reload(held, index)
+jet_cli_record_index_authenticate_sensitive: fn(project_root: String, entry: JetCLIRecordIndexEntry, authenticated: Bool) -[FS]> JetCLIReadError! {
+    if entry.capture != "sensitive" {
+        return
+    }
+    if !authenticated {
+        return Err(jet_cli_read_error("sensitive record `{entry.kind}/{entry.artifact_id}` requires authenticated admission"))
+    }
+    if entry.kind == "replay" {
+        verified: jet_cli_replay_verify_file(project_root, entry.path, entry.artifact_id) !! return Err(jet_cli_read_error("sensitive replay `{entry.artifact_id}` failed artifact authentication: {err.why}"))
+        if verified.artifact_id != entry.artifact_id || !verified.sensitive {
+            return Err(jet_cli_read_error("sensitive replay `{entry.artifact_id}` does not match its authenticated artifact"))
+        }
+    }
+}
+
+jet_cli_record_index_publish_and_store: fn(index: ^JetCLIRecordIndex, project_root: String, entry: ^^JetCLIRecordIndexEntry, supersede: Bool{false}, authenticated: Bool{false}) -[FS, Env, Time]> JetCLIReadError! {
+    jet_cli_record_index_authenticate_sensitive(project_root, entry, authenticated)!
+    held: JetCLIRootedDirectory.open_cache(project_root, [String]{".jet", "records"}, true) !! return Err(err)
+    owner: held.lock("record index") !! return Err(err)
+    ^candidate: jet_cli_record_index_reload(held, index)!
     previous: candidate.entries
     if supersede {
         ^retained: [JetCLIRecordIndexEntry]{}
@@ -307,55 +350,78 @@ jet_cli_record_index_publish_and_store: fn(index: ^JetCLIRecordIndex, project_ro
         }
         candidate.entries = retained.move()
     }
-    fresh: jet_cli_record_index_fresh_sequence(candidate, entry)
-    jet_cli_record_index_update(candidate, fresh)
-    jet_cli_record_index_store_held(candidate, held, project_root, previous)
+    fresh: jet_cli_record_index_fresh_sequence(candidate, entry)!
+    jet_cli_record_index_update(^candidate, fresh, authenticated: authenticated)!
+    jet_cli_record_index_store_held(candidate, held, project_root, previous)!
     index = candidate.move()
 }
 
-jet_cli_record_index_upsert_many_and_store: fn(index: ^JetCLIRecordIndex, project_root: String, entries: ^^[JetCLIRecordIndexEntry]) -[FS, Env, Time]> JetCLIReadError! {
-    held: JetCLIRootedDirectory.open_cache(project_root, [String]{".jet", "records"}, true) ?? return Err(err)
-    owner: held.lock("record index") ?? return Err(err)
-    ^candidate: jet_cli_record_index_reload(held, index)
+jet_cli_record_index_upsert_many_and_store: fn(index: ^JetCLIRecordIndex, project_root: String, entries: ^^[JetCLIRecordIndexEntry], authenticated: Bool{false}) -[FS, Env, Time]> JetCLIReadError! {
+    held: JetCLIRootedDirectory.open_cache(project_root, [String]{".jet", "records"}, true) !! return Err(err)
+    owner: held.lock("record index") !! return Err(err)
+    ^candidate: jet_cli_record_index_reload(held, index)!
     previous: candidate.entries
     loop entry in entries.move() {
+        jet_cli_record_index_authenticate_sensitive(project_root, entry, authenticated)!
         if {
             jet_cli_record_index_find(candidate, entry.kind, entry.artifact_id, true) != None -> {
-                jet_cli_record_index_replace(candidate, entry)
+                jet_cli_record_index_replace(^candidate, entry, authenticated: authenticated)!
             }
             else -> {
-                fresh: jet_cli_record_index_fresh_sequence(candidate, entry)
-                jet_cli_record_index_update(candidate, fresh)
+                fresh: jet_cli_record_index_fresh_sequence(candidate, entry)!
+                jet_cli_record_index_update(^candidate, fresh, authenticated: authenticated)!
             }
         }
     }
-    jet_cli_record_index_store_held(candidate, held, project_root, previous)
+    jet_cli_record_index_store_held(candidate, held, project_root, previous)!
     index = candidate.move()
 }
 
-jet_cli_record_index_test_row: fn(run: Int) -> JetCLIRecordIndexEntry Never! {
+jet_cli_record_index_save_replay_and_store: fn(index: ^JetCLIRecordIndex, project_root: String, artifact_id: String, identity: JetCLIRecordIdentity, path: String, size: U64) -> JetCLIRecordIndexEntry JetCLIReadError! {
+    held: JetCLIRootedDirectory.open_cache(project_root, [String]{".jet", "records"}, true) !! return Err(err)
+    owner: held.lock("record index") !! return Err(err)
+    ^candidate: jet_cli_record_index_reload(held, index)!
+    previous: candidate.entries
+    saved: jet_cli_record_index_save_replay(^candidate, artifact_id, identity, path, size)!
+    jet_cli_record_index_store_held(candidate, held, project_root, previous)!
+    index = candidate.move()
+    Ok(saved)
+}
+
+jet_cli_record_index_unsave_replay_and_store: fn(index: ^JetCLIRecordIndex, project_root: String, artifact_id: String, path: String, size: U64) -> JetCLIRecordIndexEntry JetCLIReadError! {
+    held: JetCLIRootedDirectory.open_cache(project_root, [String]{".jet", "records"}, true) !! return Err(err)
+    owner: held.lock("record index") !! return Err(err)
+    ^candidate: jet_cli_record_index_reload(held, index)!
+    previous: candidate.entries
+    unsaved: jet_cli_record_index_unsave_replay(^candidate, artifact_id, path, size)!
+    jet_cli_record_index_store_held(candidate, held, project_root, previous)!
+    index = candidate.move()
+    Ok(unsaved)
+}
+
+jet_cli_record_index_test_row: fn(run: Int) -> JetCLIRecordIndexEntry {
     name: "test:cccccccccccccccc:{run}:{run * 1000}"
-    JetCLIRecordIndexEntry{identity: JetCLIRecordIdentity{target_inputs_sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", tool_version: "a0.0.1", engine: "jet-test"}, kind: "evidence", artifact_id: name, path: ".jet/evidence/{name}.json", recorded_sequence: checked(U64{run}) ?? panic("a test run number is non-negative"), size: U64{1103}, capture: "safe", saved: false, consumed: [JetDriverRecordLink]{}, produced: [JetDriverRecordLink]{}}
+    JetCLIRecordIndexEntry{identity: JetCLIRecordIdentity{target_inputs_sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", tool_version: "a0.0.1", engine: "jet-test"}, kind: "evidence", artifact_id: name.copy(), path: ".jet/evidence/{name}.json", recorded_sequence: checked(U64{run}) ?? panic("a test run number is non-negative"), size: U64{1103}, capture: "safe", saved: false, consumed: [JetDriverRecordLink]{}, produced: [JetDriverRecordLink]{}}
 }
 
 // Validation sorts its own copy of the rows; the caller's rows stay intact
 // (a named-function `sort_by` comparator freed them).
 #Test("record index validation leaves the caller's rows intact") {
     rows: [JetCLIRecordIndexEntry]{jet_cli_record_index_test_row(1), jet_cli_record_index_test_row(2)}
-    jet_cli_record_snapshot_validate(rows) ?? panic("validate: {err.message}")
-    jet_cli_record_snapshot_validate(rows) ?? panic("validate again: {err.message}")
+    jet_cli_record_snapshot_validate(rows) !! panic("validate: {err.message}")
+    jet_cli_record_snapshot_validate(rows) !! panic("validate again: {err.message}")
     assert_eq(rows[1].path, ".jet/evidence/test:cccccccccccccccc:2:2000.json")
 }
 
 // `jet test` history appends one unprotected evidence row per run to an
 // index a previous run stored.
 #Test("record index appends disposable rows to a restored index") {
-    ^index: jet_cli_record_index_new() ?? panic("index")
+    ^index: jet_cli_record_index_new() !! panic("index")
     loop run in 1..<4 {
-        fresh: jet_cli_record_index_fresh_sequence(index, jet_cli_record_index_test_row(run)) ?? panic("fresh sequence {run}")
-        jet_cli_record_index_update(index, fresh) ?? panic("append {run}")
-        bytes: jet_cli_record_index_to_bytes(index) ?? panic("store {run}")
-        index = jet_cli_record_index_from_bytes(bytes) ?? panic("reload {run}")
+        fresh: jet_cli_record_index_fresh_sequence(index, jet_cli_record_index_test_row(run)) !! panic("fresh sequence {run}")
+        jet_cli_record_index_update(^index, fresh) !! panic("append {run}")
+        bytes: jet_cli_record_index_to_bytes(index) !! panic("store {run}")
+        index = jet_cli_record_index_from_bytes(bytes) !! panic("reload {run}")
     }
     assert_eq(index.entries.len(), 3)
 }
@@ -363,20 +429,20 @@ jet_cli_record_index_test_row: fn(run: Int) -> JetCLIRecordIndexEntry Never! {
 #Test("record index publishes disposable rows into a stored index") {
     root: cli_files.join(cli_sys.temp_dir(), "jet-record-index-{cli_process.current_pid()}")
     cli_files.remove_all(root).drop("a stale test root may be absent")
-    cli_files.create_dir_all(root) ?? panic("create record test root")
+    cli_files.create_dir_all(root) !! panic("create record test root")
     loop run in 1..<4 {
-        ^index: jet_cli_record_index_load(root) ?? panic("load {run}: {err.message}")
-        jet_cli_record_index_publish_and_store(index, root, jet_cli_record_index_test_row(run)) ?? panic("publish {run}: {err.message}")
+        ^index: jet_cli_record_index_load(root) !! panic("load {run}: {err.message}")
+        jet_cli_record_index_publish_and_store(^index, root, jet_cli_record_index_test_row(run)) !! panic("publish {run}: {err.message}")
     }
-    stored: jet_cli_record_index_load(root) ?? panic("reload: {err.message}")
+    stored: jet_cli_record_index_load(root) !! panic("reload: {err.message}")
     assert_eq(stored.entries.len(), 3)
     // A cache index a crash tore reads as absent; the next store rebuilds it.
-    cli_files.write("{root}/.jet/records/index.jsonl", "{{\"capture\":\"sa") ?? panic("tear the index")
-    torn: jet_cli_record_index_load(root) ?? panic("torn load: {err.message}")
+    cli_files.write("{root}/.jet/records/index.jsonl", "{{\"capture\":\"sa") !! panic("tear the index")
+    torn: jet_cli_record_index_load(root) !! panic("torn load: {err.message}")
     assert_eq(torn.entries.len(), 0)
-    ^rebuilt: jet_cli_record_index_load(root) ?? panic("rebuild load: {err.message}")
-    jet_cli_record_index_publish_and_store(rebuilt, root, jet_cli_record_index_test_row(4)) ?? panic("rebuild: {err.message}")
-    restored: jet_cli_record_index_load(root) ?? panic("restored: {err.message}")
+    ^rebuilt: jet_cli_record_index_load(root) !! panic("rebuild load: {err.message}")
+    jet_cli_record_index_publish_and_store(^rebuilt, root, jet_cli_record_index_test_row(4)) !! panic("rebuild: {err.message}")
+    restored: jet_cli_record_index_load(root) !! panic("restored: {err.message}")
     cli_files.remove_all(root).drop("the test root is scratch")
     assert_eq(restored.entries.len(), 1)
 }

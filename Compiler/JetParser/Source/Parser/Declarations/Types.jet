@@ -8,6 +8,7 @@ use {
         DistinctDef,
         IntegerRange,
         Item,
+        KW_DISTINCT,
         MARKER_CODABLE,
         Marker,
         MarkerCallArg,
@@ -18,9 +19,15 @@ use {
         UnitFamilyMember,
         UnitRatio,
         UnitScaleProvenance,
-        codable_derives,
+        owned_trait_family_derives,
         owned_trait_bundle,
         owned_trait_family,
+        ast_expr_ident,
+        ast_expr_kind,
+        NAME_MARKER_CODABLE,
+        NAME_UNIT_FAMILY,
+        NAME_DECODE,
+        NAME_ENCODE,
     ]
     jet_lexer.[
         TOKEN_COLON,
@@ -47,8 +54,11 @@ use {
     ]
 }
 
-parser_distinct_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    parser_current_kind(state) == TOKEN_IDENT && parser_kind_at(state, 1) == TOKEN_COLON && parser_kind_at(state, 2) == TOKEN_IDENT && parser_value_at(state, 2) == "distinct"
+parser_distinct_ahead: fn(state: ^JetParserState) -> Bool {
+    if parser_current_kind(^state) != TOKEN_IDENT || parser_kind_at(^state, 1) != TOKEN_COLON || parser_kind_at(^state, 2) != TOKEN_IDENT {
+        return false
+    }
+    parser_value_at(^state, 2) == KW_DISTINCT
 }
 
 // Owner ruling (#6176): `Name: …` at file or module scope is classified by
@@ -58,17 +68,15 @@ parser_distinct_ahead: fn(state: ^JetParserState) -> Bool Never! {
 // parses as a constant binding and sema reclassifies it as an alias when the
 // path names a type (sema_alias_classify). `Name: distinct Base` is a
 // nominal type. There is no `alias` keyword. A `:` inside `<…>` is a bound.
-// A `state { … }` right-hand side takes the alias path so the alias reports
-// the ineligible state section (E0158).
 parser_type_alias_ahead_at: fn(state: ^JetParserState, offset: Int) -> Bool {
-    if parser_kind_at(state, offset) != TOKEN_IDENT -> return false
+    if parser_kind_at(^state, offset) != TOKEN_IDENT { return false }
     ^after: offset + 1
-    generic: parser_kind_at(state, after) == TOKEN_LT
+    generic: parser_kind_at(^state, after) == TOKEN_LT
     if generic {
         ^depth: 1
         after += 1
         loop depth > 0 {
-            if parser_kind_at(state, after) == {
+            if parser_kind_at(^state, after) == {
                 TOKEN_LT -> depth += 1
                 TOKEN_GT -> depth -= 1
                 TOKEN_SHR -> depth -= 2
@@ -77,66 +85,63 @@ parser_type_alias_ahead_at: fn(state: ^JetParserState, offset: Int) -> Bool {
             }
             after += 1
         }
-        if depth < 0 -> return false
+        if depth < 0 { return false }
     }
-    if parser_kind_at(state, after) != TOKEN_COLON -> return false
+    if parser_kind_at(^state, after) != TOKEN_COLON { return false }
     first: after + 1
-    if parser_kind_at(state, first) == TOKEN_IDENT && parser_value_at(state, first) == "distinct" {
+    if parser_kind_at(^state, first) == TOKEN_IDENT && parser_value_at(^state, first) == KW_DISTINCT {
         return false
     }
-    if generic -> return true
-    if parser_kind_at(state, first) == TOKEN_IDENT && parser_value_at(state, first) == "state" && parser_kind_at(state, first + 1) == TOKEN_LBRACE {
-        return true
-    }
+    if generic { return true }
     // `Bounds: {min: Int, max: Int}` names a record type; a record value
     // such as `Origin: {x: 0, y: 0}` stays a constant binding.
-    if parser_record_type_members_typed_at(state, first) {
-        return parser_type_only_rhs_at(state, first)
+    if parser_record_type_members_typed_at(^state, first) {
+        return parser_type_only_rhs_at(^state, first)
     }
-    if !parser_type_starts(parser_kind_at(state, first)) || parser_bare_path_rhs_at(state, first) || parser_parenthesized_value_path_at(state, first) {
+    if !parser_type_starts(parser_kind_at(^state, first)) || parser_bare_path_rhs_at(^state, first) || parser_parenthesized_value_path_at(^state, first) {
         return false
     }
-    parser_type_only_rhs_at(state, first)
+    parser_type_only_rhs_at(^state, first)
 }
 
 // `Name: path` whose right-hand side is a bare path: a constant binding until
 // sema reads what the path names (a type makes it an alias).
-parser_path_binding_ahead_at: fn(state: ^JetParserState, offset: Int) -> Bool Never! {
-    parser_kind_at(state, offset) == TOKEN_IDENT && parser_kind_at(state, offset + 1) == TOKEN_COLON && parser_bare_path_rhs_at(state, offset + 2)
+parser_path_binding_ahead_at: fn(state: ^JetParserState, offset: Int) -> Bool {
+    parser_kind_at(^state, offset) == TOKEN_IDENT && parser_kind_at(^state, offset + 1) == TOKEN_COLON && parser_bare_path_rhs_at(^state, offset + 2)
 }
 
 // `(a.b)` ending the item, each word of the path a value name: a re-export
 // target written in parentheses, which the constant parse refuses
 // (parser_parse_const), not a type.
 parser_parenthesized_value_path_at: fn(state: ^JetParserState, offset: Int) -[]> Bool {
-    if parser_kind_at(state, offset) != TOKEN_LPAREN -> return false
+    if parser_kind_at(^state, offset) != TOKEN_LPAREN { return false }
     ^at: offset + 1
     ^words: 0
     loop {
-        if parser_kind_at(state, at) != TOKEN_IDENT || !parser_reexport_value_word(parser_value_at(state, at)) {
+        if parser_kind_at(^state, at) != TOKEN_IDENT || !parser_reexport_value_word(parser_value_at(^state, at)) {
             return false
         }
         words += 1
         at += 1
-        if parser_kind_at(state, at) != TOKEN_DOT -> break
+        if parser_kind_at(^state, at) != TOKEN_DOT { break }
         at += 1
     }
-    words > 1 && parser_kind_at(state, at) == TOKEN_RPAREN && parser_alias_rhs_end(parser_kind_at(state, at + 1))
+    words > 1 && parser_kind_at(^state, at) == TOKEN_RPAREN && parser_alias_rhs_end(parser_kind_at(^state, at + 1))
 }
 
 // `IDENT (. IDENT)*` ending the item: a path that may name a type or a value.
-parser_bare_path_rhs_at: fn(state: ^JetParserState, offset: Int) -> Bool Never! {
+parser_bare_path_rhs_at: fn(state: ^JetParserState, offset: Int) -> Bool {
     ^at: offset
     loop {
-        if parser_kind_at(state, at) != TOKEN_IDENT -> return false
+        if parser_kind_at(^state, at) != TOKEN_IDENT { return false }
         at += 1
-        if parser_kind_at(state, at) != TOKEN_DOT -> break
+        if parser_kind_at(^state, at) != TOKEN_DOT { break }
         at += 1
     }
-    parser_alias_rhs_end(parser_kind_at(state, at))
+    parser_alias_rhs_end(parser_kind_at(^state, at))
 }
 
-parser_alias_rhs_end: fn(kind: Int) -> Bool Never! {
+parser_alias_rhs_end: fn(kind: Int) -> Bool {
     kind == TOKEN_SEMI || kind == TOKEN_EOF || kind == TOKEN_RBRACE
 }
 
@@ -149,34 +154,34 @@ parser_type_only_rhs_at: fn(state: ^JetParserState, offset: Int) -> Bool {
     saved_else_arms: state.else_arms.len()
     saved_type_gt: state.pending_type_gt
     saved_type_gt_span: Span{start: state.pending_type_gt_span.start, end: state.pending_type_gt_span.end}
-    loop _ in 0..<offset -> parser_bump(state)
-    parser_parse_type(state, 0)
-    whole: state.diagnostics.len() == saved_diagnostics && parser_alias_rhs_end(parser_current_kind(state))
-    parser_rewind(state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
+    loop _ in 0..<offset { parser_bump(^state) }
+    parser_parse_type(^state, 0)
+    whole: state.diagnostics.len() == saved_diagnostics && parser_alias_rhs_end(parser_current_kind(^state))
+    parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
     state.pending_type_gt = saved_type_gt
     state.pending_type_gt_span = saved_type_gt_span
     whole
 }
 
-parser_unit_family_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    parser_current_kind(state) == TOKEN_HASH && parser_kind_at(state, 1) == TOKEN_IDENT && parser_value_at(state, 1) == "UnitFamily" && parser_kind_at(state, 2) == TOKEN_LPAREN
+parser_unit_family_ahead: fn(state: ^JetParserState) -> Bool {
+    parser_current_kind(^state) == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value_at(^state, 1) == "UnitFamily" && parser_kind_at(^state, 2) == TOKEN_LPAREN
 }
 
 // The traits a distinct type's bundle markers re-expose from its base type.
 // `#Codable` codes the type as its base, in the directions its `only:` keeps.
-parser_distinct_marker_derives: fn(markers: [Marker]) -> [NamedSpan] Never! {
+parser_distinct_marker_derives: fn(state: JetParserState, tables: ASTTables, markers: [Marker]) -> [NamedSpan] {
     ^derives: [NamedSpan]{}
     loop marker in markers {
-        if marker.name == MARKER_CODABLE {
-            if marker.negated -> next
+        if marker.name == NAME_MARKER_CODABLE {
+            if marker.negated { skip }
             loop name in owned_trait_family(MARKER_CODABLE) {
-                if codable_derives(marker, name) {
-                    derives.push(NamedSpan{name: name, span: marker.name_span})
+                if owned_trait_family_derives(tables, tables, marker, name) {
+                    derives.push(NamedSpan{name: if name == "Encode" { NAME_ENCODE } else { NAME_DECODE }, span: marker.name_span})
                 }
             }
-            next
+            skip
         }
-        if owned_trait_bundle(marker.name) {
+        if owned_trait_bundle(parser_name_text(state, marker.name)) {
             derives.push(NamedSpan{name: marker.name, span: marker.name_span})
         }
     }
@@ -185,13 +190,11 @@ parser_distinct_marker_derives: fn(markers: [Marker]) -> [NamedSpan] Never! {
 
 parser_parse_distinct: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -> Item {
     start: modifiers.start_span
-    name: parser_expect_name(state, "as the distinct type name")
-    parser_expect(state, TOKEN_COLON, "`:` after a distinct type name")
-    keyword: parser_expect_name(state, "after `:` in a distinct declaration")
-    if parser_value(state, keyword) != "distinct" {
-        parser_add_error(state, keyword.span, "expected `distinct` in a distinct type declaration", "nominal declarations use `Name: distinct Base`", "write `Name: distinct Int`")
-    }
-    parsed: parser_parse_type(state, 0)
+    name: parser_expect_name(^state, "as the distinct type name")
+    parser_expect(^state, TOKEN_COLON, "`:` after a distinct type name")
+    // parser_distinct_ahead has seen the `distinct` keyword.
+    parser_bump(^state)
+    parsed: parser_parse_type(^state, 0)
     // The type grammar owns the `Int(lo..hi)` spelling of every type
     // position; a named distinct keeps that interval in its declaration, so
     // its base is never already an inline range.
@@ -202,28 +205,25 @@ parser_parse_distinct: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
             // copy: `inner` is a payload of `parsed`, which this arm does not consume.
             ParsedType{ty: inner.copy(), span: parsed.span}
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> parsed
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> parsed
     }
-    if range_value == None && parser_current_kind(state) == TOKEN_LPAREN {
-        open: parser_bump(state)
-        lower: parser_distinct_range_bound(state, "as the range's lower bound")
-        parser_expect(state, TOKEN_DOT_DOT, "between distinct range bounds")
-        upper: parser_distinct_range_bound(state, "as the range's upper bound")
-        close: parser_expect(state, TOKEN_RPAREN, "`)` after a distinct range")
+    if range_value == None && parser_current_kind(^state) == TOKEN_LPAREN {
+        open: parser_bump(^state)
+        lower: parser_distinct_range_bound(^state, "as the range's lower bound")
+        parser_expect(^state, TOKEN_DOT_DOT, "between distinct range bounds")
+        upper: parser_distinct_range_bound(^state, "as the range's upper bound")
+        close: parser_expect(^state, TOKEN_RPAREN, "`)` after a distinct range")
         if lower.value > upper.value {
-            parser_type_declaration_error(state, "E0137", parser_cover(lower.span, upper.span), "this distinct range is empty", "a range lower bound cannot be greater than its upper bound", "swap the two bounds")
+            parser_type_declaration_error(^state, "E0137", parser_cover(lower.span, upper.span), "this distinct range is empty", "a range lower bound cannot be greater than its upper bound", "swap the two bounds")
         }
         range_value = Val(IntegerRange{lo: lower.value, hi: upper.value, span: parser_cover(open.span, close.span)})
     }
     // The declaration ends at its last significant token; the statement
     // terminator is consumed but never widens the span.
-    end: if range_value == {
-        .Val(value) -> value.span
-        .None -> base.span
-    }
-    parser_expect(state, TOKEN_SEMI, "after a distinct type declaration")
+    end: if range_value == .Val(value) { value.span } else { base.span }
+    parser_expect(^state, TOKEN_SEMI, "after a distinct type declaration")
     markers: modifiers.markers
-    value: DistinctDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, type_markers: markers, derives: parser_distinct_marker_derives(markers), auto_derive_default: true, quantity: None, name: parser_value(state, name), name_span: name.span, base: base.ty, base_span: base.span, range: range_value.move(), span: parser_cover(start, end)}
+    value: DistinctDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, type_markers: markers.copy(), derives: parser_distinct_marker_derives(state, state.ast[0], markers), auto_derive_default: true, quantity: None, name: name.decoded, name_span: name.span, base: base.ty, base_span: base.span, range: range_value.move(), span: parser_cover(start, end)}
     Item.Distinct{value: value}
 }
 
@@ -233,49 +233,49 @@ DistinctRangeBound: struct {
 }
 
 parser_distinct_range_bound: fn(state: ^JetParserState, context: String) -> DistinctRangeBound {
-    token: parser_current(state)
+    token: parser_current(^state)
     if token.kind == TOKEN_MINUS {
-        parser_add_error(state, token.span, "expected a non-negative whole number {context}", "a range constraint's bounds are literal whole numbers", "write a plain integer, e.g. `0..10`")
-        parser_bump(state)
-        if parser_current_kind(state) == TOKEN_INT {
-            value: parser_bump(state)
+        parser_add_error(^state, token.span, "expected a non-negative whole number {context}", "a range constraint's bounds are literal whole numbers", "write a plain integer, e.g. `0..10`")
+        parser_bump(^state)
+        if parser_current_kind(^state) == TOKEN_INT {
+            value: parser_bump(^state)
             return DistinctRangeBound{value: 0, span: parser_cover(token.span, value.span)}
         }
         return DistinctRangeBound{value: 0, span: token.span}
     }
     if token.kind != TOKEN_INT {
         found: parser_describe_token(state, token)
-        parser_add_error(state, token.span, "expected a whole number {context}, found {found}", "a range constraint's bounds are literal whole numbers", "write a plain integer, e.g. `0..10`")
-        if token.kind != TOKEN_EOF -> parser_bump(state)
+        parser_add_error(^state, token.span, "expected a whole number {context}, found {found}", "a range constraint's bounds are literal whole numbers", "write a plain integer, e.g. `0..10`")
+        if token.kind != TOKEN_EOF { parser_bump(^state) }
         return DistinctRangeBound{value: 0, span: token.span}
     }
-    parser_bump(state)
+    parser_bump(^state)
     DistinctRangeBound{value: parser_integer(state, token) ?? 0, span: token.span}
 }
 
 parser_type_declaration_error: fn(state: ^JetParserState, code: String, span: Span, what: String, why: String, fix: String) {
-    parser_add_error_code(state, code, span, what, why, fix)
+    parser_add_error_code(^state, code, span, what, why, fix)
 }
 
 parser_parse_unit_family: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -> Item {
     marker: if {
-        parser_current_kind(state) == TOKEN_HASH -> parser_parse_marker(state)
+        parser_current_kind(^state) == TOKEN_HASH -> parser_parse_marker(^state)
         else -> {
             ^found: Marker?{None}
             loop candidate in modifiers.markers {
-                if candidate.name == "UnitFamily" {
-                    found = Val(candidate)
+                if parser_name_is(state, candidate.name, "UnitFamily") {
+                    found = Val(candidate.copy())
                     break
                 }
             }
-            found ?? Marker{name: "UnitFamily", negated: false, name_span: parser_current(state).span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: parser_current(state).span, ct: None}
+            found ?? Marker{name: NAME_UNIT_FAMILY, negated: false, name_span: parser_current(^state).span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: parser_current(^state).span, ct: None}
         }
     }
     // Arguments bind by label first (`base: meter, family: Length` keeps its
     // written order), then by position: family, dimension, base.
     ^family_index: 0
     loop index in 0..<marker.args.len() {
-        if parser_marker_label(marker, index) == "family" {
+        if parser_marker_label(state, marker, index) == "family" {
             family_index = index
             break
         }
@@ -285,45 +285,54 @@ parser_parse_unit_family: fn(state: ^JetParserState, modifiers: ParsedItemModifi
     ^family_span: marker.span
     if family_expr == {
         .Val(value) -> {
-            if value == {
-                .Ident(name, span, _) -> {
-                    family = name
+            if ast_expr_kind(state.ast[0], value) == {
+                .Ident -> {
+                    ident_view: ast_expr_ident(state.ast[0], value)
+                    name: ident_view.name.move()
+                    span: ident_view.span
+                    family = parser_name_text(state, name)
                     family_span = span
                 }
-                .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
+                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
             }
         }
         .None -> {}
     }
     if family == "" {
-        parser_type_declaration_error(state, "E0003", marker.span, "`UnitFamily` needs a family name", "the first UnitFamily argument names the nominal unit family", "write `#UnitFamily(Time)`")
+        parser_type_declaration_error(^state, "E0003", marker.span, "`UnitFamily` needs a family name", "the first UnitFamily argument names the nominal unit family", "write `#UnitFamily(Time)`")
     }
     ^dimension: UnitDimensionDecl?{None}
     ^base: NamedSpan?{None}
     loop index in 0..<marker.args.len() {
-        if index == family_index -> next
+        if index == family_index { skip }
         value: parser_marker_expression(marker, index)
-        label: parser_marker_label(marker, index)
+        label: parser_marker_label(state, marker, index)
         if {
             label == "base" -> {
                 if value == .Val(expr) {
-                    if expr == .Ident(name, span, _) {
+                    if ast_expr_kind(state.ast[0], expr) == .Ident {
+                        ident_view_2: ast_expr_ident(state.ast[0], expr)
+                        name: ident_view_2.name.move()
+                        span: ident_view_2.span
                         base = Val(NamedSpan{name: name, span: span})
                     }
                 }
             }
             label == "dimension" || (index == 1 && label == "") -> {
                 if value == .Val(expr) {
-                    if expr == {
-                        .Ident(name, span, _) -> {
+                    if ast_expr_kind(state.ast[0], expr) == {
+                        .Ident -> {
+                            ident_view: ast_expr_ident(state.ast[0], expr)
+                            name: ident_view.name.move()
+                            span: ident_view.span
                             if {
-                                name == "dimension" -> {
+                                parser_name_is(state, name, "dimension") -> {
                                     dimension = Val(UnitDimensionDecl.Base{span: span})
                                 }
                                 else -> { dimension = Val(UnitDimensionDecl.Derived{expr: expr}) }
                             }
                         }
-                        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
+                        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
                             dimension = Val(UnitDimensionDecl.Derived{expr: expr})
                         }
                     }
@@ -331,12 +340,15 @@ parser_parse_unit_family: fn(state: ^JetParserState, modifiers: ParsedItemModifi
             }
             index == 2 && label == "" && base == None -> {
                 if value == .Val(expr) {
-                    if expr == .Ident(name, span, _) {
+                    if ast_expr_kind(state.ast[0], expr) == .Ident {
+                        ident_view_2: ast_expr_ident(state.ast[0], expr)
+                        name: ident_view_2.name.move()
+                        span: ident_view_2.span
                         base = Val(NamedSpan{name: name, span: span})
                     }
                 }
             }
-            else -> parser_marker_shape_error(state, marker)
+            else -> parser_marker_shape_error(^state, marker)
         }
     }
     derived_without_base: if dimension == {
@@ -347,63 +359,63 @@ parser_parse_unit_family: fn(state: ^JetParserState, modifiers: ParsedItemModifi
         .None -> false
     }
     if derived_without_base {
-        parser_type_declaration_error(state, "E0003", family_span, "Derived dimension `{family}` has no canonical base", "Every derived dimension needs one member whose scale is exactly one", "Add `base: member_name` and keep that member's scale at 1 with offset 0")
+        parser_type_declaration_error(^state, "E0003", family_span, "Derived dimension `{family}` has no canonical base", "Every derived dimension needs one member whose scale is exactly one", "Add `base: member_name` and keep that member's scale at 1 with offset 0")
     }
-    parser_expect(state, TOKEN_LBRACE, "`{{` before unit-family members")
+    parser_expect(^state, TOKEN_LBRACE, "`{{` before unit-family members")
     ^members: [UnitFamilyMember]{}
     ^has_conversion: false
-    loop parser_current_kind(state) != TOKEN_RBRACE && parser_current_kind(state) != TOKEN_EOF {
-        parser_skip_semicolons(state)
-        if parser_current_kind(state) == TOKEN_RBRACE -> break
-        member: parser_expect_name(state, "as a unit-family member")
+    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {
+        parser_skip_semicolons(^state)
+        if parser_current_kind(^state) == TOKEN_RBRACE { break }
+        member: parser_expect_name(^state, "as a unit-family member")
         ^scale: UnitRatio{numerator: 1, denominator: 1}
         ^scale_provenance: UnitScaleProvenance.Rational
         ^offset: UnitRatio{numerator: 0, denominator: 1}
         ^saw_scale: false
         ^saw_offset: false
-        if parser_current_kind(state) == TOKEN_LPAREN {
-            parser_bump(state)
-            loop parser_current_kind(state) != TOKEN_RPAREN && parser_current_kind(state) != TOKEN_EOF {
-                field: parser_expect_name(state, "as unit conversion metadata")
-                parser_expect(state, TOKEN_COLON, "after unit conversion metadata")
+        if parser_current_kind(^state) == TOKEN_LPAREN {
+            parser_bump(^state)
+            loop parser_current_kind(^state) != TOKEN_RPAREN && parser_current_kind(^state) != TOKEN_EOF {
+                field: parser_expect_name(^state, "as unit conversion metadata")
+                parser_expect(^state, TOKEN_COLON, "after unit conversion metadata")
                 if parser_value(state, field) == {
                     "scale" -> {
                         if saw_scale {
-                            parser_type_declaration_error(state, "E0003", field.span, "Unit metadata `scale` appears twice", "Each conversion fact has one exact value", "Keep one `scale: ...` entry")
+                            parser_type_declaration_error(^state, "E0003", field.span, "Unit metadata `scale` appears twice", "Each conversion fact has one exact value", "Keep one `scale: ...` entry")
                         }
-                        parsed: parser_unit_scale(state)
+                        parsed: parser_unit_scale(^state)
                         scale = parsed.ratio
                         scale_provenance = parsed.provenance
                         saw_scale = true
                     }
                     "offset" -> {
                         if saw_offset {
-                            parser_type_declaration_error(state, "E0003", field.span, "Unit metadata `offset` appears twice", "Each conversion fact has one exact value", "Keep one `offset: ...` entry")
+                            parser_type_declaration_error(^state, "E0003", field.span, "Unit metadata `offset` appears twice", "Each conversion fact has one exact value", "Keep one `offset: ...` entry")
                         }
-                        offset = parser_unit_ratio(state)
+                        offset = parser_unit_ratio(^state)
                         saw_offset = true
                     }
                     else -> {
                         field_name: parser_value(state, field)
-                        parser_type_declaration_error(state, "E0003", field.span, "Unknown unit metadata `{field_name}`", "Unit members accept exact `scale` and `offset` facts", "Use `scale: numerator/denominator` or `offset: numerator/denominator`")
-                        parser_parse_expression(state, 1, 0)
+                        parser_type_declaration_error(^state, "E0003", field.span, "Unknown unit metadata `{field_name}`", "Unit members accept exact `scale` and `offset` facts", "Use `scale: numerator/denominator` or `offset: numerator/denominator`")
+                        parser_parse_expression(^state, 1, 0)
                     }
                 }
-                if parser_current_kind(state) == TOKEN_COMMA -> parser_bump(state) else -> break
+                if parser_current_kind(^state) == TOKEN_COMMA { parser_bump(^state) } else { break }
             }
-            parser_expect(state, TOKEN_RPAREN, "`)` after unit conversion metadata")
+            parser_expect(^state, TOKEN_RPAREN, "`)` after unit conversion metadata")
         }
         if scale.numerator == 0 {
             member_name: parser_value(state, member)
-            parser_type_declaration_error(state, "E0003", member.span, "Unit `{member_name}` has a zero scale", "A unit conversion must be invertible", "Use a nonzero exact ratio for `scale`")
+            parser_type_declaration_error(^state, "E0003", member.span, "Unit `{member_name}` has a zero scale", "A unit conversion must be invertible", "Use a nonzero exact ratio for `scale`")
         }
-        if saw_scale || saw_offset -> has_conversion = true
-        members.push(UnitFamilyMember{name: parser_value(state, member), name_span: member.span, scale: scale, scale_provenance: scale_provenance, offset: offset})
-        loop parser_current_kind(state) == TOKEN_COMMA || parser_current_kind(state) == TOKEN_SEMI {
-            parser_bump(state)
+        if saw_scale || saw_offset { has_conversion = true }
+        members.push(UnitFamilyMember{name: member.decoded, name_span: member.span, scale: scale, scale_provenance: scale_provenance, offset: offset})
+        loop parser_current_kind(^state) == TOKEN_COMMA || parser_current_kind(^state) == TOKEN_SEMI {
+            parser_bump(^state)
         }
     }
-    close: parser_expect(state, TOKEN_RBRACE, "`}}` after unit-family members")
+    close: parser_expect(^state, TOKEN_RBRACE, "`}}` after unit-family members")
     if base == None && !derived_without_base && (dimension != None || has_conversion) && members.len() > 0 {
         base = Val(NamedSpan{name: members[0].name, span: members[0].name_span})
     }
@@ -414,17 +426,19 @@ parser_parse_unit_family: fn(state: ^JetParserState, modifiers: ParsedItemModifi
                 if member.name == base_value.name {
                     found = true
                     if member.scale.numerator != member.scale.denominator || member.offset.numerator != 0 {
-                        parser_type_declaration_error(state, "E0003", member.name_span, "Base `{member.name}` changes its own scale or offset", "The canonical base always has scale 1 and offset 0", "Remove metadata from the base member")
+                        interp_name_454_0: parser_name_text(state, member.name)
+                        parser_type_declaration_error(^state, "E0003", member.name_span, "Base `{interp_name_454_0}` changes its own scale or offset", "The canonical base always has scale 1 and offset 0", "Remove metadata from the base member")
                     }
                 }
             }
             if !found {
-                parser_type_declaration_error(state, "E0003", base_value.span, "Base `{base_value.name}` is not a member of `{family}`", "The canonical base is one member of its closed unit family", "Add `{base_value.name}` to the family or name an existing member")
+                interp_name_459_0: parser_name_text(state, base_value.name)
+                parser_type_declaration_error(^state, "E0003", base_value.span, "Base `{interp_name_459_0}` is not a member of `{family}`", "The canonical base is one member of its closed unit family", "Add `{interp_name_459_0}` to the family or name an existing member")
             }
         }
         .None -> {}
     }
-    Item.UnitFamily{value: UnitFamilyDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, family: family, family_span: family_span, dimension: dimension, resolved_dimension: None, resolved_owner: None, base: base, members: members, span: parser_cover(marker.span, close.span)}}
+    Item.UnitFamily{value: UnitFamilyDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, family: parser_intern(^state, family), family_span: family_span, dimension: dimension, resolved_dimension: None, resolved_owner: None, base: base, members: members, span: parser_cover(marker.span, close.span)}}
 }
 
 ParsedUnitScale: struct {
@@ -433,46 +447,46 @@ ParsedUnitScale: struct {
 }
 
 parser_unit_scale: fn(state: ^JetParserState) -> ParsedUnitScale {
-    if parser_current_kind(state) == TOKEN_IDENT && parser_value_at(state, 0) == "pi" {
-        parser_bump(state)
-        parser_expect(state, TOKEN_SLASH, "`/` after `pi`")
-        denominator: parser_unit_integer(state, "as a symbolic pi denominator")
+    if parser_current_kind(^state) == TOKEN_IDENT && parser_value_at(^state, 0) == "pi" {
+        parser_bump(^state)
+        parser_expect(^state, TOKEN_SLASH, "`/` after `pi`")
+        denominator: parser_unit_integer(^state, "as a symbolic pi denominator")
         denominator_value: parser_unit_decimal_to_ratio(denominator.text).numerator
         if denominator_value == 0 {
-            parser_type_declaration_error(state, "E0003", denominator.span, "a symbolic scale denominator cannot be zero", "unit conversion factors must be invertible", "write a nonzero denominator")
+            parser_type_declaration_error(^state, "E0003", denominator.span, "a symbolic scale denominator cannot be zero", "unit conversion factors must be invertible", "write a nonzero denominator")
         }
         value: UnitRatio{numerator: 3141592653589793, denominator: 1000000000000000 * denominator_value}
         return ParsedUnitScale{ratio: value, provenance: UnitScaleProvenance.SymbolicPi{numerator: UnitRatio{numerator: 1, denominator: 1}, denominator: UnitRatio{numerator: denominator_value, denominator: 1}}}
     }
-    if parser_current_kind(state) == TOKEN_IDENT && (parser_value_at(state, 0) == "conventional" || parser_value_at(state, 0) == "measured") {
-        kind: parser_bump(state)
+    if parser_current_kind(^state) == TOKEN_IDENT && (parser_value_at(^state, 0) == "conventional" || parser_value_at(^state, 0) == "measured") {
+        kind: parser_bump(^state)
         measured: parser_value(state, kind) == "measured"
-        parser_expect(state, TOKEN_LPAREN, "`(` after scale provenance")
-        central: parser_unit_decimal(state, "as the scale value")
-        parser_expect(state, TOKEN_COMMA, "after a scale value")
-        label: parser_expect_name(state, "for scale provenance")
-        parser_expect(state, TOKEN_COLON, "after scale provenance label")
-        expected_label: if measured -> "uncertainty" else -> "source"
+        parser_expect(^state, TOKEN_LPAREN, "`(` after scale provenance")
+        central: parser_unit_decimal(^state, "as the scale value")
+        parser_expect(^state, TOKEN_COMMA, "after a scale value")
+        label: parser_expect_name(^state, "for scale provenance")
+        parser_expect(^state, TOKEN_COLON, "after scale provenance label")
+        expected_label: if measured { "uncertainty" } else { "source" }
         if parser_value(state, label) != expected_label {
-            parser_type_declaration_error(state, "E0003", label.span, "unexpected scale provenance label", "conventional scales name source and measured scales name uncertainty then source", "write `{expected_label}: ...`")
+            parser_type_declaration_error(^state, "E0003", label.span, "unexpected scale provenance label", "conventional scales name source and measured scales name uncertainty then source", "write `{expected_label}: ...`")
         }
         if measured {
-            uncertainty: parser_unit_decimal(state, "as a standard uncertainty")
-            parser_expect(state, TOKEN_COMMA, "after a standard uncertainty")
-            source_label: parser_expect_name(state, "for a measurement source")
-            parser_expect(state, TOKEN_COLON, "after a measurement source label")
+            uncertainty: parser_unit_decimal(^state, "as a standard uncertainty")
+            parser_expect(^state, TOKEN_COMMA, "after a standard uncertainty")
+            source_label: parser_expect_name(^state, "for a measurement source")
+            parser_expect(^state, TOKEN_COLON, "after a measurement source label")
             if parser_value(state, source_label) != "source" {
-                parser_type_declaration_error(state, "E0003", source_label.span, "expected a measurement source label", "measured scales name their provenance source explicitly", "write `source: \"...\"`")
+                parser_type_declaration_error(^state, "E0003", source_label.span, "expected a measurement source label", "measured scales name their provenance source explicitly", "write `source: \"...\"`")
             }
-            source: parser_unit_plain_string(state, "as a measurement source")
-            parser_expect(state, TOKEN_RPAREN, "`)` after measured scale provenance")
-            return ParsedUnitScale{ratio: parser_unit_decimal_ratio(central.text), provenance: UnitScaleProvenance.Measured{central_value: central.text, standard_uncertainty: uncertainty.text, source: source}}
+            source: parser_unit_plain_string(^state, "as a measurement source")
+            parser_expect(^state, TOKEN_RPAREN, "`)` after measured scale provenance")
+            return ParsedUnitScale{ratio: parser_unit_decimal_ratio(central.text), provenance: UnitScaleProvenance.Measured{central_value: parser_intern(^state, central.text), standard_uncertainty: parser_intern(^state, uncertainty.text), source: parser_intern(^state, source)}}
         }
-        source: parser_unit_plain_string(state, "as a convention source")
-        parser_expect(state, TOKEN_RPAREN, "`)` after conventional scale provenance")
-        return ParsedUnitScale{ratio: parser_unit_decimal_ratio(central.text), provenance: UnitScaleProvenance.Conventional{value: central.text, source: source}}
+        source: parser_unit_plain_string(^state, "as a convention source")
+        parser_expect(^state, TOKEN_RPAREN, "`)` after conventional scale provenance")
+        return ParsedUnitScale{ratio: parser_unit_decimal_ratio(central.text), provenance: UnitScaleProvenance.Conventional{value: parser_intern(^state, central.text), source: parser_intern(^state, source)}}
     }
-    ParsedUnitScale{ratio: parser_unit_ratio(state), provenance: UnitScaleProvenance.Rational}
+    ParsedUnitScale{ratio: parser_unit_ratio(^state), provenance: UnitScaleProvenance.Rational}
 }
 
 UnitText: struct {
@@ -482,66 +496,66 @@ UnitText: struct {
 
 parser_unit_decimal: fn(state: ^JetParserState, context: String) -> UnitText {
     ^sign: ""
-    start: parser_current(state).span
-    if parser_current_kind(state) == TOKEN_MINUS {
-        parser_bump(state)
+    start: parser_current(^state).span
+    if parser_current_kind(^state) == TOKEN_MINUS {
+        parser_bump(^state)
         sign = "-"
     }
-    token: parser_current(state)
+    token: parser_current(^state)
     if token.kind != TOKEN_INT && token.kind != TOKEN_FLOAT {
-        parser_add_error(state, token.span, "expected a decimal {context}", "unit conversion metadata is numeric", "write an integer or decimal literal")
-        if token.kind != TOKEN_EOF -> parser_bump(state)
+        parser_add_error(^state, token.span, "expected a decimal {context}", "unit conversion metadata is numeric", "write an integer or decimal literal")
+        if token.kind != TOKEN_EOF { parser_bump(^state) }
         return UnitText{text: "0", span: parser_cover(start, token.span)}
     }
-    parser_bump(state)
+    parser_bump(^state)
     UnitText{text: "{sign}{parser_text(state, token)}", span: parser_cover(start, token.span)}
 }
 
 parser_unit_integer: fn(state: ^JetParserState, context: String) -> UnitText {
     ^sign: ""
-    start: parser_current(state).span
-    if parser_current_kind(state) == TOKEN_MINUS {
-        parser_bump(state)
+    start: parser_current(^state).span
+    if parser_current_kind(^state) == TOKEN_MINUS {
+        parser_bump(^state)
         sign = "-"
     }
-    token: parser_current(state)
+    token: parser_current(^state)
     if token.kind != TOKEN_INT {
-        parser_add_error(state, token.span, "expected an exact integer {context}", "Unit conversion metadata uses exact integer ratios, not floating point", "Write an integer or `numerator/denominator`")
-        if token.kind != TOKEN_EOF -> parser_bump(state)
+        parser_add_error(^state, token.span, "expected an exact integer {context}", "Unit conversion metadata uses exact integer ratios, not floating point", "Write an integer or `numerator/denominator`")
+        if token.kind != TOKEN_EOF { parser_bump(^state) }
         return UnitText{text: "0", span: parser_cover(start, token.span)}
     }
-    parser_bump(state)
+    parser_bump(^state)
     UnitText{text: "{sign}{parser_text(state, token)}", span: parser_cover(start, token.span)}
 }
 
 parser_unit_ratio: fn(state: ^JetParserState) -> UnitRatio {
-    numerator: parser_unit_integer(state, "as conversion metadata")
+    numerator: parser_unit_integer(^state, "as conversion metadata")
     ^denominator: UnitText{text: "1", span: numerator.span}
-    if parser_current_kind(state) == TOKEN_SLASH {
-        parser_bump(state)
-        denominator = parser_unit_integer(state, "as a ratio denominator")
+    if parser_current_kind(^state) == TOKEN_SLASH {
+        parser_bump(^state)
+        denominator = parser_unit_integer(^state, "as a ratio denominator")
         if parser_unit_decimal_to_ratio(denominator.text).numerator == 0 {
-            parser_type_declaration_error(state, "E0003", denominator.span, "Invalid unit conversion ratio: rational denominator is zero", "Unit conversion metadata must be a finite exact ratio", "Use a nonzero integer denominator")
+            parser_type_declaration_error(^state, "E0003", denominator.span, "Invalid unit conversion ratio: rational denominator is zero", "Unit conversion metadata must be a finite exact ratio", "Use a nonzero integer denominator")
         }
     }
     parser_unit_ratio_from_text(numerator.text, denominator.text)
 }
 
 parser_unit_plain_string: fn(state: ^JetParserState, context: String) -> String {
-    token: parser_current(state)
+    token: parser_current(^state)
     if token.kind != TOKEN_STRING && token.kind != TOKEN_RAW_STRING {
-        parser_add_error(state, token.span, "expected a plain string {context}", "unit provenance sources are fixed text", "write a non-interpolated string")
-        if token.kind != TOKEN_EOF -> parser_bump(state)
+        parser_add_error(^state, token.span, "expected a plain string {context}", "unit provenance sources are fixed text", "write a non-interpolated string")
+        if token.kind != TOKEN_EOF { parser_bump(^state) }
         return ""
     }
-    ^_: parser_take_text(state, false)
+    ^_: parser_take_text(^state, false)
     if parser_interpolations(state, token) > 0 {
-        parser_add_error(state, token.span, "unit provenance strings cannot interpolate", "conversion provenance must be stable source text", "write a plain string")
+        parser_add_error(^state, token.span, "unit provenance strings cannot interpolate", "conversion provenance must be stable source text", "write a plain string")
     }
     parser_value(state, token)
 }
 
-parser_unit_ratio_from_text: fn(numerator_text: String, denominator_text: String) -> UnitRatio Never! {
+parser_unit_ratio_from_text: fn(numerator_text: String, denominator_text: String) -> UnitRatio {
     numerator: parser_unit_decimal_to_ratio(numerator_text)
     denominator: parser_unit_decimal_to_ratio(denominator_text)
     if denominator.numerator == 0 {
@@ -550,13 +564,13 @@ parser_unit_ratio_from_text: fn(numerator_text: String, denominator_text: String
     UnitRatio{numerator: numerator.numerator * denominator.denominator, denominator: numerator.denominator * denominator.numerator}
 }
 
-parser_unit_decimal_to_ratio: fn(text: String) -> UnitRatio Never! {
+parser_unit_decimal_to_ratio: fn(text: String) -> UnitRatio {
     clean: text.replace("_", "")
     bytes: clean.bytes()
     ^sign: 1
     ^index: 0
     if bytes.len() > 0 && (Int{bytes[0]} == 45 || Int{bytes[0]} == 43) {
-        if (Int{bytes[0]}) == 45 -> sign = -1
+        if (Int{bytes[0]}) == 45 { sign = -1 }
         index = 1
     }
     ^whole: 0
@@ -570,12 +584,12 @@ parser_unit_decimal_to_ratio: fn(text: String) -> UnitRatio Never! {
         if value == 101 || value == 69 {
             index += 1
             if index < bytes.len() && (Int{bytes[index]} == 45 || Int{bytes[index]} == 43) {
-                if (Int{bytes[index]}) == 45 -> exponent_sign = -1
+                if (Int{bytes[index]}) == 45 { exponent_sign = -1 }
                 index += 1
             }
             loop index < bytes.len() {
                 digit: Int{bytes[index]}
-                if digit >= 48 && digit <= 57 -> exponent = exponent * 10 + digit - 48
+                if digit >= 48 && digit <= 57 { exponent = exponent * 10 + digit - 48 }
                 index += 1
             }
             break
@@ -597,10 +611,10 @@ parser_unit_decimal_to_ratio: fn(text: String) -> UnitRatio Never! {
     ^denominator: (10).pow(fraction_digits)
     ^numerator: sign * (whole * denominator + fraction)
     power: exponent_sign * exponent
-    if power >= 0 -> numerator *= (10).pow(power) else -> denominator *= (10).pow(0 - power)
+    if power >= 0 { numerator *= (10).pow(power) } else { denominator *= (10).pow(0 - power) }
     UnitRatio{numerator: numerator, denominator: denominator}
 }
 
-parser_unit_decimal_ratio: fn(text: String) -> UnitRatio Never! {
+parser_unit_decimal_ratio: fn(text: String) -> UnitRatio {
     parser_unit_ratio_from_text(text, "1")
 }

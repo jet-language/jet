@@ -26,13 +26,28 @@ ECDSA_MAX_LEN: 139
 ECDSAError: enum {
     Ecp(ecp.EcpError),
     BadEncoding(asn1.ASN1Error),
+
+    impl Display {
+        display: fn(self) -> String { "Elliptic curve signature operation failed." }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .Ecp(e) -> "ecdsa ecp error: {e.debug()}"
+                .BadEncoding(e) -> "ecdsa bad encoding: {e.debug()}"
+            }
+        }
+    }
+
+    impl From(ecp.EcpError) {
+        from: fn(error: ecp.EcpError) -> ECDSAError { ECDSAError.Ecp(error.copy()) }
+    }
 }
 
 /// The curve arithmetic or the verification failed.
 /// The signature is not one DER SEQUENCE of two INTEGERs
 /// (MBEDTLS_ERR_ECP_BAD_INPUT_DATA plus the ASN.1 error).
-
-impl ecp.EcpError -> ECDSAError { ECDSAError.Ecp(self) }
 
 /// A signature (r, s).
 ECDSASignature: struct {
@@ -42,7 +57,7 @@ ECDSASignature: struct {
 
 /// Whether ECDSA works on curve `id`: every short Weierstrass curve, not
 /// Curve25519 or Curve448 (mbedtls_ecdsa_can_do).
-ecdsa_can_do: fn(id: ecp.GroupID) -> Bool Never! {
+ecdsa_can_do: fn(id: ecp.GroupID) -> Bool {
     if id == {
         .Curve25519 -> false
         .Curve448 -> false
@@ -55,26 +70,26 @@ ecdsa_can_do: fn(id: ecp.GroupID) -> Bool Never! {
 /// subtraction of N is chosen by mask, since x < 2^nbits < 2N.
 derive_mpi: fn(grp: ecp.EcpGroup, hash: [U8]) -> bn.Mpi ecp.EcpError! {
     n_size: (grp.nbits + 7) /% 8
-    use_size: if hash.len() > n_size -> n_size else -> hash.len()
-    ^x: bn.read_binary(cipher.bytes_of(hash, 0, use_size)) ?? return Err(.Mpi(err))
-    if use_size * 8 > grp.nbits -> bn.shift_r(x, use_size * 8 - grp.nbits)
+    use_size: if hash.len() > n_size { n_size } else { hash.len() }
+    ^x: bn.read_binary(cipher.bytes_of(hash, 0, use_size)) !! return Err(.Mpi(err))
+    if use_size * 8 > grp.nbits { bn.shift_r(^x, use_size * 8 - grp.nbits) }
     nl: grp.n.p.len()
-    ^xl: bn.limbs_of(x, nl)
-    ^out: bn.zeros(nl) ?? return Err(.Mpi(err))
-    borrow: bn.core_sub(out.p, xl, grp.n.p, nl)
-    bn.core_cond_assign(out.p, xl, nl, borrow)
+    xl: bn.limbs_of(x, nl)
+    ^out: bn.zeros(nl) !! return Err(.Mpi(err))
+    borrow: bn.core_sub(^out.p, xl, grp.n.p, nl)
+    bn.core_cond_assign(^out.p, xl, nl, borrow)
     Ok(out)
 }
 
 /// Whether a signature part (r or s) is not zero, read in constant time.
 /// The verdict is public: r and s are the signature's output, and a zero
 /// one only redraws the nonce (SEC1 4.1.3 steps 3 and 6).
-signature_part_nonzero: fn(x: bn.Mpi) -> Bool Never! {
+signature_part_nonzero: fn(x: bn.Mpi) -> Bool {
     bn.core_check_zero_ct(x.p, x.p.len()) == U64{1}
 }
 
 /// Whether grp is set up for ECDSA.
-usable_group: fn(grp: ecp.EcpGroup) -> Bool Never! { ecdsa_can_do(grp.id) && grp.n.p.len() != 0 }
+usable_group: fn(grp: ecp.EcpGroup) -> Bool { ecdsa_can_do(grp.id) && grp.n.p.len() != 0 }
 
 /// The signing loop (mbedtls_ecdsa_sign_restartable without a restart
 /// context): the nonce k from rng, the blinding of k G and the draw t from
@@ -85,58 +100,58 @@ usable_group: fn(grp: ecp.EcpGroup) -> Bool Never! { ecdsa_can_do(grp.id) && grp
 /// mbedtls, s = t (e + r d) / (k t) mod N, so neither the inverse nor a
 /// product ever sees k or e + r d unblinded.
 sign_core: fn<R: RNG, B: RNG>(grp: ecp.EcpGroup, d: bn.Mpi, hash: [U8], rng: ^R, blind: ^B, shared_rng: Bool{false}) -> ECDSASignature ecp.EcpError! {
-    if !usable_group(grp) -> return Err(.BadInput)
-    if !ecp.privkey_valid(grp, d) -> return Err(.InvalidKey)
+    if !usable_group(grp) { return Err(.BadInput) }
+    if !ecp.privkey_valid(grp, d) { return Err(.InvalidKey) }
     nl: grp.n.p.len()
     mm: bn.core_montmul_init(grp.n.p)
-    e: derive_mpi(grp, hash)
+    e: derive_mpi(grp, hash)!
     ^rr: bn.mpi()
-    bn.mont_r2(rr, grp.n) ?? return Err(.Mpi(err))
+    bn.mont_r2(^rr, grp.n) !! return Err(.Mpi(err))
     ^work: cipher.words(2 * nl + 1)
     ^dl: bn.limbs_of(d, nl)
     ^sign_tries: 0
     loop {
-        if sign_tries > 10 -> return Err(sign_failed(dl, work, .RandomFailed))
+        if sign_tries > 10 { return Err(sign_failed(^dl, ^work, .RandomFailed)) }
         sign_tries += 1
         // The attempt's outputs, allocated before any secret of it exists.
-        ^kt: bn.zeros(nl) ?? return Err(sign_failed(dl, work, .Mpi(err)))
-        ^s: bn.zeros(nl) ?? return Err(sign_failed(dl, work, .Mpi(err)))
+        ^kt: bn.zeros(nl) !! return Err(sign_failed(^dl, ^work, .Mpi(err)))
+        ^s: bn.zeros(nl) !! return Err(sign_failed(^dl, ^work, .Mpi(err)))
         // Steps 1-3: an ephemeral key pair (k, k G) and r = x(k G) mod N.
         ^key_tries: 0
         ^k: bn.mpi()
         ^r: bn.mpi()
         loop {
-            if key_tries > 10 -> return Err(sign_failed(dl, work, wiped(k.p, .RandomFailed)))
+            if key_tries > 10 { return Err(sign_failed(^dl, ^work, wiped(^k.p, .RandomFailed))) }
             key_tries += 1
             // A nonce whose r came out zero is wiped before the next draw.
-            cipher.wipe_words(k.p)
-            k = ecp.gen_privkey(grp, rng) ?? return Err(sign_failed(dl, work, err))
-            pt: nonce_point(grp, k, rng, blind, shared_rng) ?? return Err(sign_failed(dl, work, wiped(k.p, err)))
-            r = bn.mod_ct(pt.x, grp.n, rr) ?? return Err(sign_failed(dl, work, wiped(k.p, .Mpi(err))))
-            if signature_part_nonzero(r) -> break
+            cipher.wipe_words(^k.p)
+            k = ecp.gen_privkey(grp, ^rng) !! return Err(sign_failed(^dl, ^work, err))
+            pt: nonce_point(grp, k, ^rng, ^blind, shared_rng) !! return Err(sign_failed(^dl, ^work, wiped(^k.p, err)))
+            r = bn.mod_ct(pt.x, grp.n, ^rr) !! return Err(sign_failed(^dl, ^work, wiped(^k.p, .Mpi(err))))
+            if signature_part_nonzero(r) { break }
         }
         // Step 5: e from the hash, and the draw t that blinds the inverse.
         // Step 6: s = t (e + r d) / (k t) mod N.
-        ^t: blinding_draw(grp, rng, blind, shared_rng) ?? return Err(sign_failed(dl, work, wiped(k.p, err)))
+        ^t: blinding_draw(grp, ^rng, ^blind, shared_rng) !! return Err(sign_failed(^dl, ^work, wiped(^k.p, err)))
         ^tl: bn.limbs_of(t, nl)
         ^kl: bn.limbs_of(k, nl)
-        bn.core_mul_mod(kt.p, kl, tl, grp.n.p, nl, mm, rr.p, work)
-        ^inv: bn.gcd_modinv_odd(kt, grp.n, inverse: true) ?? return Err(sign_failed(dl, work, attempt_failed(k, kl, t, tl, kt, .Mpi(err))))
+        bn.core_mul_mod(^kt.p, kl, tl, grp.n.p, nl, mm, rr.p, ^work)
+        ^inv: bn.gcd_modinv_odd(kt, grp.n, inverse: true) !! return Err(sign_failed(^dl, ^work, attempt_failed(^k, ^kl, ^t, ^tl, ^kt, .Mpi(err))))
         ^rd: cipher.words(nl)
-        bn.core_mul_mod(rd, r.p, dl, grp.n.p, nl, mm, rr.p, work)
+        bn.core_mul_mod(^rd, r.p, dl, grp.n.p, nl, mm, rr.p, ^work)
         ^sum: cipher.words(nl)
-        bn.core_add_mod(sum, e.p, rd, grp.n.p, nl)
+        bn.core_add_mod(^sum, e.p, rd, grp.n.p, nl)
         ^sum_t: cipher.words(nl)
-        bn.core_mul_mod(sum_t, sum, tl, grp.n.p, nl, mm, rr.p, work)
-        bn.core_mul_mod(s.p, inv.i.p, sum_t, grp.n.p, nl, mm, rr.p, work)
-        cipher.wipe_words(rd)
-        cipher.wipe_words(sum)
-        cipher.wipe_words(sum_t)
-        cipher.wipe_words(inv.i.p)
-        wipe_attempt(k, kl, t, tl, kt)
+        bn.core_mul_mod(^sum_t, sum, tl, grp.n.p, nl, mm, rr.p, ^work)
+        bn.core_mul_mod(^s.p, inv.i.p, sum_t, grp.n.p, nl, mm, rr.p, ^work)
+        cipher.wipe_words(^rd)
+        cipher.wipe_words(^sum)
+        cipher.wipe_words(^sum_t)
+        cipher.wipe_words(^inv.i.p)
+        wipe_attempt(^k, ^kl, ^t, ^tl, ^kt)
         if signature_part_nonzero(s) {
-            cipher.wipe_words(dl)
-            cipher.wipe_words(work)
+            cipher.wipe_words(^dl)
+            cipher.wipe_words(^work)
             return Ok(ECDSASignature{r: r, s: s})
         }
     }
@@ -144,58 +159,58 @@ sign_core: fn<R: RNG, B: RNG>(grp: ecp.EcpGroup, d: bn.Mpi, hash: [U8], rng: ^R,
 
 /// k G, its randomization drawn from rng, or from blind unless `shared_rng`.
 nonce_point: fn<R: RNG, B: RNG>(grp: ecp.EcpGroup, k: bn.Mpi, rng: ^R, blind: ^B, shared_rng: Bool) -> ecp.Point ecp.EcpError! {
-    if shared_rng -> return ecp.ecp_mul(grp, k, grp.g, rng)
-    ecp.ecp_mul(grp, k, grp.g, blind)
+    if shared_rng { return ecp.ecp_mul(grp, k, grp.g, ^rng)! }
+    ecp.ecp_mul(grp, k, grp.g, ^blind)!
 }
 
 /// The draw t that blinds the inverse: from rng, or from blind unless
 /// `shared_rng`.
 blinding_draw: fn<R: RNG, B: RNG>(grp: ecp.EcpGroup, rng: ^R, blind: ^B, shared_rng: Bool) -> bn.Mpi ecp.EcpError! {
-    if shared_rng -> return ecp.gen_privkey(grp, rng)
-    ecp.gen_privkey(grp, blind)
+    if shared_rng { return ecp.gen_privkey(grp, ^rng)! }
+    ecp.gen_privkey(grp, ^blind)!
 }
 
 /// `err`, once the signing loop's private key limbs and Montgomery scratch
 /// are wiped: every return of sign_core leaves neither behind.
-sign_failed: fn(dl: ^[U64], work: ^[U64], err: ^^ecp.EcpError) -> ecp.EcpError Never! {
-    cipher.wipe_words(dl)
-    cipher.wipe_words(work)
-    err
+sign_failed: fn(dl: ^[U64], work: ^[U64], failure: ^^ecp.EcpError) -> ecp.EcpError {
+    cipher.wipe_words(^dl)
+    cipher.wipe_words(^work)
+    failure
 }
 
 /// `err`, once `w` is wiped.
-wiped: fn(w: ^[U64], err: ^^ecp.EcpError) -> ecp.EcpError Never! {
-    cipher.wipe_words(w)
-    err
+wiped: fn(w: ^[U64], failure: ^^ecp.EcpError) -> ecp.EcpError {
+    cipher.wipe_words(^w)
+    failure
 }
 
 /// Wipes a signing attempt's nonce, blinding and their product.
-wipe_attempt: fn(k: ^bn.Mpi, kl: ^[U64], t: ^bn.Mpi, tl: ^[U64], kt: ^bn.Mpi) Never! {
-    cipher.wipe_words(k.p)
-    cipher.wipe_words(kl)
-    cipher.wipe_words(t.p)
-    cipher.wipe_words(tl)
-    cipher.wipe_words(kt.p)
+wipe_attempt: fn(k: ^bn.Mpi, kl: ^[U64], t: ^bn.Mpi, tl: ^[U64], kt: ^bn.Mpi) {
+    cipher.wipe_words(^k.p)
+    cipher.wipe_words(^kl)
+    cipher.wipe_words(^t.p)
+    cipher.wipe_words(^tl)
+    cipher.wipe_words(^kt.p)
 }
 
 /// `err`, once a signing attempt's secrets are wiped (wipe_attempt).
-attempt_failed: fn(k: ^bn.Mpi, kl: ^[U64], t: ^bn.Mpi, tl: ^[U64], kt: ^bn.Mpi, err: ^^ecp.EcpError) -> ecp.EcpError Never! {
-    wipe_attempt(k, kl, t, tl, kt)
-    err
+attempt_failed: fn(k: ^bn.Mpi, kl: ^[U64], t: ^bn.Mpi, tl: ^[U64], kt: ^bn.Mpi, failure: ^^ecp.EcpError) -> ecp.EcpError {
+    wipe_attempt(^k, ^kl, ^t, ^tl, ^kt)
+    failure
 }
 
 /// Sign hash with private key d, drawing the nonce and the blinding from
 /// rng (mbedtls_ecdsa_sign).
 ecdsa_sign: fn<R: RNG>(grp: ecp.EcpGroup, d: bn.Mpi, hash: [U8], rng: ^R) -> ECDSASignature ecp.EcpError! {
     ^unused: ecp.NoRNG{}
-    sig: sign_core(grp, d, hash, rng, unused, shared_rng: true)
+    sig: sign_core(grp, d, hash, ^rng, ^unused, shared_rng: true)!
     Ok(sig)
 }
 
 /// Sign hash with the nonce from rng and the blinding from blind
 /// (mbedtls_ecdsa_sign_restartable with no restart context).
 ecdsa_sign_blinded: fn<R: RNG, B: RNG>(grp: ecp.EcpGroup, d: bn.Mpi, hash: [U8], rng: ^R, blind: ^B) -> ECDSASignature ecp.EcpError! {
-    sig: sign_core(grp, d, hash, rng, blind)
+    sig: sign_core(grp, d, hash, ^rng, ^blind)!
     Ok(sig)
 }
 
@@ -205,59 +220,59 @@ ecdsa_sign_det: fn<B: RNG>(grp: ecp.EcpGroup, d: bn.Mpi, hash: [U8], md: hashes.
     grp_len: (grp.nbits + 7) /% 8
     // HMAC_DRBG seeded with the private key and the reduced hash, built at
     // its final size so no growth leaves a copy of the key behind.
-    h: derive_mpi(grp, hash)
-    ^hb: bn.write_binary(h, grp_len) ?? return Err(.Mpi(err))
-    ^db: bn.write_binary(d, grp_len) ?? return Err(.Mpi(err))
+    h: derive_mpi(grp, hash)!
+    ^hb: bn.write_binary(h, grp_len) !! return Err(.Mpi(err))
+    ^db: bn.write_binary(d, grp_len) !! return Err(.Mpi(err))
     ^data: [U8]{}
-    cipher.reserve(data, db.len() + hb.len())
-    loop b in db -> data.push(b)
-    loop b in hb -> data.push(b)
-    core.crypto.wipe(db)
+    cipher.reserve(^data, db.len() + hb.len())
+    loop b in db { data.push(b) }
+    loop b in hb { data.push(b) }
+    core.crypto.wipe(^db)
     ^nonces: drbg.hmac_drbg_new(md)
-    drbg.hmac_drbg_seed_buf(nonces, data)
-    core.crypto.wipe(data)
-    core.crypto.wipe(hb)
-    sig: sign_core(grp, d, hash, nonces, blind)
+    drbg.hmac_drbg_seed_buf(^nonces, data)
+    core.crypto.wipe(^data)
+    core.crypto.wipe(^hb)
+    sig: sign_core(grp, d, hash, ^nonces, ^blind)!
     Ok(sig)
 }
 
 /// Check signature (r, s) of hash against public key q
 /// (mbedtls_ecdsa_verify): VerifyFailed when it does not hold.
 ecdsa_verify: fn(grp: ecp.EcpGroup, hash: [U8], q: ecp.Point, r: bn.Mpi, s: bn.Mpi) ecp.EcpError! {
-    if !usable_group(grp) -> return Err(.BadInput)
+    if !usable_group(grp) { return Err(.BadInput) }
     // Step 1: r and s in [1, N).
     if bn.cmp_int(r, 1) < 0 || bn.cmp_mpi(r, grp.n) >= 0 || bn.cmp_int(s, 1) < 0 || bn.cmp_mpi(s, grp.n) >= 0 {
         return Err(.VerifyFailed)
     }
     // Step 3: e. Step 4: u1 = e / s, u2 = r / s mod N.
-    e: derive_mpi(grp, hash)
-    inv: bn.gcd_modinv_odd(s, grp.n, inverse: true) ?? return Err(.Mpi(err))
-    t1: bn.mul_mpi(e, inv.i) ?? return Err(.Mpi(err))
-    u1: bn.mod_mpi(t1, grp.n) ?? return Err(.Mpi(err))
-    t2: bn.mul_mpi(r, inv.i) ?? return Err(.Mpi(err))
-    u2: bn.mod_mpi(t2, grp.n) ?? return Err(.Mpi(err))
+    e: derive_mpi(grp, hash)!
+    inv: bn.gcd_modinv_odd(s, grp.n, inverse: true) !! return Err(.Mpi(err))
+    t1: bn.mul_mpi(e, inv.i) !! return Err(.Mpi(err))
+    u1: bn.mod_mpi(t1, grp.n) !! return Err(.Mpi(err))
+    t2: bn.mul_mpi(r, inv.i) !! return Err(.Mpi(err))
+    u2: bn.mod_mpi(t2, grp.n) !! return Err(.Mpi(err))
     // Step 5: R = u1 G + u2 Q.
-    pt: ecp.ecp_muladd(grp, u1, grp.g, u2, q)
-    if ecp.is_zero(pt) -> return Err(.VerifyFailed)
+    pt: ecp.ecp_muladd(grp, u1, grp.g, u2, q)!
+    if ecp.is_zero(pt) { return Err(.VerifyFailed) }
     // Steps 6-8: v = x(R) mod N must be r.
-    v: bn.mod_mpi(pt.x, grp.n) ?? return Err(.Mpi(err))
-    if bn.cmp_mpi(v, r) != 0 -> return Err(.VerifyFailed)
+    v: bn.mod_mpi(pt.x, grp.n) !! return Err(.Mpi(err))
+    if bn.cmp_mpi(v, r) != 0 { return Err(.VerifyFailed) }
 }
 
 /// The DER encoding SEQUENCE { r INTEGER, s INTEGER } of a signature;
 /// BufferTooSmall past sig_size bytes (ecdsa_signature_to_asn1).
 ecdsa_signature_to_asn1: fn(sig: ECDSASignature, sig_size: Int) -> [U8] ECDSAError! {
-    der: der_signature(sig) ?? return Err(.BadEncoding(err))
-    if der.len() > sig_size -> return Err(.Ecp(.BufferTooSmall))
+    der: der_signature(sig) !! return Err(.BadEncoding(err))
+    if der.len() > sig_size { return Err(.Ecp(.BufferTooSmall)) }
     Ok(der)
 }
 
 der_signature: fn(sig: ECDSASignature) -> [U8] asn1.ASN1Error! {
     ^buf: cipher.zero_bytes(ECDSA_MAX_LEN)
     ^p: ECDSA_MAX_LEN
-    ^len: asn1.write_mpi(buf, p, 0, sig.s)
-    len += asn1.write_mpi(buf, p, 0, sig.r)
-    total: asn1.write_len_and_tag(buf, p, 0, len, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE)
+    ^len: asn1.write_mpi(^buf, ^p, 0, sig.s)!
+    len += asn1.write_mpi(^buf, ^p, 0, sig.r)!
+    total: asn1.write_len_and_tag(^buf, ^p, 0, len, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE)!
     Ok(cipher.bytes_of(buf, p, total))
 }
 
@@ -265,8 +280,8 @@ der_signature: fn(sig: ECDSASignature) -> [U8] asn1.ASN1Error! {
 /// blinding from rng, and encode the signature
 /// (mbedtls_ecdsa_write_signature).
 ecdsa_write_signature: fn<R: RNG>(key: ecp.Keypair, md: hashes.Md, hash: [U8], sig_size: Int, rng: ^R) -> [U8] ECDSAError! {
-    sig: ecdsa_sign_det(key.grp, key.d, hash, md, rng)
-    out: ecdsa_signature_to_asn1(sig, sig_size)
+    sig: ecdsa_sign_det(key.grp, key.d, hash, md, ^rng)!
+    out: ecdsa_signature_to_asn1(sig, sig_size)!
     Ok(out)
 }
 
@@ -276,26 +291,26 @@ ecdsa_write_signature: fn<R: RNG>(key: ecp.Keypair, md: hashes.Md, hash: [U8], s
 ecdsa_read_signature: fn(key: ecp.Keypair, hash: [U8], sig: [U8]) ECDSAError! {
     ^p: 0
     end: sig.len()
-    len: asn1.get_tag(sig, p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) ?? return Err(.BadEncoding(err))
-    if p + len != end -> return Err(.BadEncoding(.LengthMismatch))
-    r: asn1.get_mpi(sig, p, end) ?? return Err(.BadEncoding(err))
-    s: asn1.get_mpi(sig, p, end) ?? return Err(.BadEncoding(err))
-    ecdsa_verify(key.grp, hash, key.q, r, s)
-    if p != end -> return Err(.Ecp(.SigLenMismatch))
+    len: asn1.get_tag(sig, ^p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.BadEncoding(err))
+    if p + len != end { return Err(.BadEncoding(.LengthMismatch)) }
+    r: asn1.get_mpi(sig, ^p, end) !! return Err(.BadEncoding(err))
+    s: asn1.get_mpi(sig, ^p, end) !! return Err(.BadEncoding(err))
+    ecdsa_verify(key.grp, hash, key.q, r, s)!
+    if p != end { return Err(.Ecp(.SigLenMismatch)) }
 }
 
 #Test("RFC 6979 A.2.5 P-256 with SHA-256 signs \"sample\" to the published (r, s), which verifies") {
-    grp: ecp.group_load(.Secp256r1) ?? panic("load")
-    d: bn.read_string(16, "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721") ?? panic("d")
+    grp: ecp.group_load(.Secp256r1) !! panic("load")
+    d: bn.read_string(16, "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721") !! panic("d")
     hash: hashes.hash(.SHA256, "sample".bytes())
     ^blind: drbg.hmac_drbg_new(.SHA256)
     drbg.hmac_drbg_seed_buf(blind, "blinding".bytes())
-    sig: ecdsa_sign_det(grp, d, hash, .SHA256, blind) ?? panic("sign")
-    r: bn.read_string(16, "EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716") ?? panic("r")
-    s: bn.read_string(16, "F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8") ?? panic("s")
+    sig: ecdsa_sign_det(grp, d, hash, .SHA256, blind) !! panic("sign")
+    r: bn.read_string(16, "EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716") !! panic("r")
+    s: bn.read_string(16, "F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8") !! panic("s")
     assert(bn.cmp_mpi(sig.r, r) == 0 && bn.cmp_mpi(sig.s, s) == 0)
-    q: ecp.ecp_mul(grp, d, grp.g, blind) ?? panic("q")
-    ecdsa_verify(grp, hash, q, sig.r, sig.s) ?? panic("verify")
+    q: ecp.ecp_mul(grp, d, grp.g, blind) !! panic("q")
+    ecdsa_verify(grp, hash, q, sig.r, sig.s) !! panic("verify")
 }
 
 #Test("The comb never meets R = ±T before its last step over 3000 random scalars on four curves, against G and another point") {
@@ -304,19 +319,19 @@ ecdsa_read_signature: fn(key: ecp.Keypair, hash: [U8], sig: [U8]) ECDSAError! {
     curves: [ecp.GroupID]{ecp.GroupID.Secp192r1, ecp.GroupID.Secp256r1, ecp.GroupID.Bp256r1, ecp.GroupID.Secp384r1}
     ^meets: 0
     loop id in curves {
-        grp: ecp.group_load(id) ?? panic("load")
-        other: ecp.ecp_mul(grp, bn.from_int(7), grp.g, rng) ?? panic("7G")
+        grp: ecp.group_load(id) !! panic("load")
+        other: ecp.ecp_mul(grp, bn.from_int(7), grp.g, rng) !! panic("7G")
         loop i in 0..<750 {
-            m: bn.random(1, grp.n, rng) ?? panic("draw")
-            pt: if i % 3 == 0 -> ecp.point_copy(other) else -> ecp.point_copy(grp.g)
-            _: ecp.mul_comb_counted(grp, m, pt, rng, meets) ?? panic("mul")
+            m: bn.random(1, grp.n, rng) !! panic("draw")
+            pt: if i % 3 == 0 { ecp.point_copy(other) } else { ecp.point_copy(grp.g) }
+            _: ecp.mul_comb_counted(grp, m, pt, rng, meets) !! panic("mul")
         }
     }
     assert_eq(meets, 0)
 }
 
 #Test("The comb's complete last addition gives 2R for R = T, infinity for R = -T, and T for R at infinity") {
-    grp: ecp.group_load(.Secp256r1) ?? panic("load")
+    grp: ecp.group_load(.Secp256r1) !! panic("load")
     f: grp.f
     ^w: ecp.fe_work(f.n)
     ^t: ecp.fe_tmp(f.n)
@@ -350,17 +365,17 @@ FailingAfter: struct {
     inner: drbg.HMACDrbg,
 
     impl RNG {
-        fill: fn(^self, out: ^[U8]) -> Bool Never! {
-            if self.left == 0 -> return false
+        fill: fn(^self, out: ^[U8]) -> Bool {
+            if self.left == 0 { return false }
             self.left -= 1
-            self.inner.fill(out)
+            self.inner.fill(^out)
         }
     }
 }
 
 #Test("Signing returns an error when the generator fails at each of its draws, and signs once it has them all") {
-    grp: ecp.group_load(.Secp256r1) ?? panic("load")
-    d: bn.read_string(16, "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721") ?? panic("d")
+    grp: ecp.group_load(.Secp256r1) !! panic("load")
+    d: bn.read_string(16, "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721") !! panic("d")
     hash: hashes.hash(.SHA256, "sample".bytes())
     ^failures: 0
     ^left: 0
@@ -369,13 +384,13 @@ FailingAfter: struct {
         drbg.hmac_drbg_seed_buf(seed, "failing draws".bytes())
         ^rng: FailingAfter{left: left, inner: seed}
         if ecdsa_sign(grp, d, hash, rng) == .Ok(sig) {
-            q: ecp.ecp_mul(grp, d, grp.g, rng.inner) ?? panic("q")
-            ecdsa_verify(grp, hash, q, sig.r, sig.s) ?? panic("verify")
+            q: ecp.ecp_mul(grp, d, grp.g, rng.inner) !! panic("q")
+            ecdsa_verify(grp, hash, q, sig.r, sig.s) !! panic("verify")
             break
         }
         failures += 1
         left += 1
-        if left > 32 -> panic("signing never succeeded")
+        if left > 32 { panic("signing never succeeded") }
     }
     // The nonce k, the randomization of k G and the blinding draw t each
     // fail in turn before the first signature: the paths that return

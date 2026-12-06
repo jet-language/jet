@@ -6,19 +6,20 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length,capacity; } Text;
 typedef struct { int64_t index; double coefficient; } Term;
 typedef struct { Term terms[16]; int64_t count; double constant; int64_t present,id; } Expr;
 typedef struct { void *inner; int64_t index; } Handle;
-typedef struct { int64_t length,capacity; Text **data; } TextList;
+typedef struct { int64_t length,capacity; JetString *data; } TextList;
 _Static_assert(sizeof(Expr)==288 && sizeof(Handle)==16 && sizeof(TextList)==24,"native Layout ABI");
 extern void jet_rt_alloc_init(void),jet_rt_thread_init(void),jet_rt_thread_attach(void),jet_rt_thread_detach(void),jet_rt_layout_init(void),jet_rt_tls_reset_attempt(void);
 extern void jet_rt_free(void *,int64_t,int64_t);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
 extern Text *jet_rt_string_from_static(const void *,int64_t);
 extern void jet_rt_string_drop(Text *);
-extern Handle *jet_rt_layout_new(Text *),*jet_rt_layout_compare(Expr *,Expr *,int64_t),*jet_rt_layout_strength(Handle *,int64_t);
-extern Expr *jet_rt_layout_variable(Handle *,Text *,Text *),*jet_rt_layout_constant(double),*jet_rt_layout_add(Expr *,Expr *),*jet_rt_layout_sub(Expr *,Expr *);
+extern Handle *jet_rt_layout_new(const JetString *),*jet_rt_layout_compare(Expr *,Expr *,int64_t),*jet_rt_layout_strength(Handle *,int64_t);
+extern Expr *jet_rt_layout_variable(Handle *,const JetString *,const JetString *),*jet_rt_layout_constant(double),*jet_rt_layout_add(Expr *,Expr *),*jet_rt_layout_sub(Expr *,Expr *);
 extern void jet_rt_layout_suggest(Handle *,Expr *,double);
 extern double jet_rt_layout_value(Handle *,Expr *);
 extern bool jet_rt_layout_is_feasible(Handle *);
@@ -32,27 +33,34 @@ static unsigned watches,frees;
 // included (jet_rt_alloc_check_observe), before it reclaims the block.
 static void observe_free(void *p,int64_t bytes,int64_t align) {
     for(unsigned i=0;i<watches;++i) if(p==watched[i]) {
-        assert(bytes==152 && align==8); watched[i]=NULL; ++frees;
+        assert(bytes==168 && align==8); watched[i]=NULL; ++frees;
     }
 }
 static void watch(Handle *h) { assert(watches<128); watched[watches++]=h->inner; }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
+// A Layout named `s`: the producers take String values, here views of heap
+// texts the producer must retain before the witness drops them.
+static Handle *layout(const char *s) {
+    Text *t=text(s); JetString name=jet_string_of_handle(t);
+    Handle *h=jet_rt_layout_new(&name); jet_rt_string_drop(t); return h;
+}
 static Expr *variable(Handle *h,int index) {
     char name[32]; snprintf(name,sizeof name,"v%d",index);
-    Text *b=text(name),*a=text("width"); Expr *e=jet_rt_layout_variable(h,b,a);
+    Text *b=text(name),*a=text("width"); JetString box=jet_string_of_handle(b),anchor=jet_string_of_handle(a);
+    Expr *e=jet_rt_layout_variable(h,&box,&anchor);
     jet_rt_string_drop(b); jet_rt_string_drop(a); return e;
 }
 static void conflict(const char *name,Handle *h) {
     TextList *list=jet_rt_layout_conflict(h);
     printf("c %s %lld",name,(long long)list->length);
     for(int64_t i=0;i<list->length;++i) {
-        Text *t=list->data[i]; printf("|%.*s",(int)t->length,t->data); jet_rt_string_drop(t);
+        JetString *t=list->data+i; printf("|%.*s",(int)jet_string_len(t),(const char *)jet_string_data(t)); jet_rt_string_drop((Text *)(void *)t);
     }
-    putchar('\n'); if(list->capacity) jet_rt_free(list->data,list->capacity*8,8);
+    putchar('\n'); if(list->capacity) jet_rt_free(list->data,list->capacity*(int64_t)sizeof(JetString),8);
     jet_rt_free(list,24,8);
 }
 static void ownership(void) {
-    Text *name=text("ownership"); Handle *h=jet_rt_layout_new(name); jet_rt_string_drop(name); watch(h);
+    Handle *h=layout("ownership"); watch(h);
     Expr *x=variable(h,0),*again=variable(h,0),*ten=jet_rt_layout_constant(10);
     assert(x->count==1 && again->terms[0].index==x->terms[0].index && x->present==1);
     for(unsigned i=1;i<16;++i) assert(x->terms[i].index==0 && x->terms[i].coefficient==0);
@@ -74,7 +82,7 @@ static void ownership(void) {
     jet_rt_handle_drop_lin_expr(xc);
 }
 static void fatal(const char *mode) {
-    Text *name=text("fatal"); Handle *h=jet_rt_layout_new(name); jet_rt_string_drop(name);
+    Handle *h=layout("fatal");
     Expr *x=variable(h,0);
     if(!strcmp(mode,"overflow-add") || !strcmp(mode,"overflow-compare")) {
         Expr *sum=jet_rt_handle_clone_lin_expr(x);
@@ -95,8 +103,7 @@ static void multi_edit(void) {
     // order must still agree for these unique optima (not an arbitrary tie).
     double solved[2][4];
     for(int reversed=0;reversed<2;++reversed) {
-        Text *name=text("two-edits"); Handle *h=jet_rt_layout_new(name);
-        jet_rt_string_drop(name); watch(h);
+        Handle *h=layout("two-edits"); watch(h);
         Expr *x=variable(h,0),*y=variable(h,1);
         jet_rt_layout_suggest(h,reversed?y:x,reversed?7:3);
         jet_rt_layout_suggest(h,reversed?x:y,reversed?3:7);
@@ -131,7 +138,7 @@ int main(int argc,char **argv) {
         if(sscanf(line,"%31s",op)!=1) continue;
         if(!strcmp(op,"case")) {
             assert(!h); assert(sscanf(line,"%*s %63s",name)==1);
-            Text *n=text(name); h=jet_rt_layout_new(n); jet_rt_string_drop(n); watch(h);
+            h=layout(name); watch(h);
         } else if(!strcmp(op,"var")) { assert(sscanf(line,"%*s %d",&a)==1); e[a]=variable(h,a);
         } else if(!strcmp(op,"const")) { assert(sscanf(line,"%*s %d %lf",&a,&value)==2); e[a]=jet_rt_layout_constant(value);
         } else if(!strcmp(op,"add") || !strcmp(op,"sub")) {

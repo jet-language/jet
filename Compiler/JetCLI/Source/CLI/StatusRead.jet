@@ -14,10 +14,17 @@ use {
 #Error
 JetCLIReadError: struct {
     message: String,
+
+    // The run-receipt reader's refusals, at the CLI's read boundary.
+    impl From(JetDriverRunReceiptError) {
+        from: fn(error: JetDriverRunReceiptError) -> JetCLIReadError {
+            jet_cli_read_error(error.message)
+        }
+    }
 }
 
-jet_cli_read_error: fn(message: String) -> JetCLIReadError Never! {
-    JetCLIReadError{message: message}
+jet_cli_read_error: fn(message: String) -> JetCLIReadError {
+    JetCLIReadError{message: message.copy()}
 }
 
 // A command line its command can't run, with the code that names why: E2101
@@ -29,13 +36,8 @@ JetCLIUsageError: struct {
     message: String,
 }
 
-jet_cli_usage_error: fn(code: String, message: String) -> JetCLIUsageError Never! {
-    JetCLIUsageError{code: code, message: message}
-}
-
-// The run-receipt reader's refusals, at the CLI's read boundary.
-impl JetDriverRunReceiptError -> JetCLIReadError {
-    jet_cli_read_error(self.message)
+jet_cli_usage_error: fn(code: String, message: String) -> JetCLIUsageError {
+    JetCLIUsageError{code: code.copy(), message: message.copy()}
 }
 
 // A JSON text as a status tree (Jetpack Foundation `report_status_value_parse`).
@@ -67,11 +69,11 @@ jet_cli_status_from_tree: fn(tree: Dyn) -> JetCLIStatusValue JetCLIReadError! {
             }
             ^float_spelled: false
             loop byte in lexeme.bytes() {
-                if byte == (U8{46}) || byte == (U8{101}) || byte == (U8{69}) -> float_spelled = true
+                if byte == (U8{46}) || byte == (U8{101}) || byte == (U8{69}) { float_spelled = true }
             }
             // copy: `lexeme` is a payload view of read parameter `tree`; the status value owns its text.
-            if !float_spelled -> return Ok(JetCLIStatusValue.Float{text: lexeme.copy()})
-            number: Float.parse(lexeme) ?? return Err(jet_cli_read_error("status number `{lexeme}` is not a JSON number"))
+            if !float_spelled { return Ok(JetCLIStatusValue.Float{text: lexeme.copy()}) }
+            number: Float.parse(lexeme) !! return Err(jet_cli_read_error("status number `{lexeme}` is not a JSON number"))
             if !status_math.is_finite(number) {
                 return Err(jet_cli_read_error("status fields cannot contain non-finite numbers"))
             }
@@ -81,7 +83,7 @@ jet_cli_status_from_tree: fn(tree: Dyn) -> JetCLIStatusValue JetCLIReadError! {
         .Bytes(_) | .DateTime(_) -> jet_cli_status_text(tree.to_text() ?? panic("Bytes and DateTime always have a text form"))
         .Array(values) -> {
             ^items: [JetCLIStatusValue]{}
-            loop value in values -> items.push(jet_cli_status_from_tree(value))
+            loop value in values { items.push(jet_cli_status_from_tree(value)!) }
             jet_cli_status_array(items)
         }
         .Object(values) -> {
@@ -95,7 +97,7 @@ jet_cli_status_from_tree: fn(tree: Dyn) -> JetCLIStatusValue JetCLIReadError! {
                     return Err(jet_cli_read_error("duplicate status field `{entry.key}`"))
                 }
                 names[entry.key] = true
-                fields.push(jet_cli_status_field(entry.key, jet_cli_status_from_tree(entry.value)))
+                fields.push(jet_cli_status_field(entry.key, jet_cli_status_from_tree(entry.value)!))
             }
             jet_cli_status_object(fields)
         }
@@ -105,53 +107,53 @@ jet_cli_status_from_tree: fn(tree: Dyn) -> JetCLIStatusValue JetCLIReadError! {
 
 // StatusValue.parse always goes through the canonical Core JSON reader.
 jet_cli_status_value_parse: fn(text: String) -> JetCLIStatusValue JetCLIReadError! {
-    jet_cli_status_from_tree(jet_cli_status_tree_parse(text))
+    jet_cli_status_from_tree(jet_cli_status_tree_parse(text)!)!
 }
 
-jet_cli_status_get: fn(value: JetCLIStatusValue, name: String) -> JetCLIStatusValue? Never! {
+jet_cli_status_get: fn(value: JetCLIStatusValue, name: String) -> JetCLIStatusValue? {
     if value == .Object(fields) {
         loop field in fields {
-            if field.name == name -> return Val(field.value)
+            if field.name == name { return Val(field.value.copy()) }
         }
     }
     None
 }
 
-jet_cli_status_string: fn(value: JetCLIStatusValue?) -> String? Never! {
+jet_cli_status_string: fn(value: JetCLIStatusValue?) -> String? {
     if value == .Val(status) {
-        if status == .Text(text) -> return Val(text)
+        if status == .Text(text) { return Val(text.copy()) }
     }
     None
 }
 
-jet_cli_status_integer: fn(value: JetCLIStatusValue?) -> Int? Never! {
+jet_cli_status_integer: fn(value: JetCLIStatusValue?) -> Int? {
     if value == .Val(status) {
-        if status == .Integer(number) -> return Val(number)
+        if status == .Integer(number) { return Val(number) }
     }
     None
 }
 
-jet_cli_status_boolean: fn(value: JetCLIStatusValue?) -> Bool? Never! {
+jet_cli_status_boolean: fn(value: JetCLIStatusValue?) -> Bool? {
     if value == .Val(status) {
-        if status == .Bool(flag) -> return Val(flag)
+        if status == .Bool(flag) { return Val(flag) }
     }
     None
 }
 
-jet_cli_status_list: fn(value: JetCLIStatusValue?) -> [JetCLIStatusValue]? Never! {
+jet_cli_status_list: fn(value: JetCLIStatusValue?) -> [JetCLIStatusValue]? {
     if value == .Val(status) {
         // copy: `items` is a payload of read parameter `value`, which keeps the original; the returned Option owns this one
-        if status == .Array(items) -> return Val(items.copy())
+        if status == .Array(items) { return Val(items.copy()) }
     }
     None
 }
 
-jet_cli_status_is_object: fn(value: JetCLIStatusValue?) -> Bool Never! {
-    if value == .Val(.Object(_)) -> return true
+jet_cli_status_is_object: fn(value: JetCLIStatusValue?) -> Bool {
+    if value == .Val(.Object(_)) { return true }
     false
 }
 
-jet_cli_status_nested: fn(value: JetCLIStatusValue, field: String, name: String) -> JetCLIStatusValue? Never! {
+jet_cli_status_nested: fn(value: JetCLIStatusValue, field: String, name: String) -> JetCLIStatusValue? {
     child: jet_cli_status_get(value, field) ?? return None
     jet_cli_status_get(child, name)
 }

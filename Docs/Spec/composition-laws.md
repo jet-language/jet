@@ -31,7 +31,7 @@ interact, one of the forms is defective. The test matrix for each law is
 2. `if` and `loop` take their bodies only as `{ … }`. The `cond -> expr` body
    short form is removed from both. One spelling covers statement and value
    position: `x: if c { a } else { b }`.
-3. A block that ends in a diverging statement (`return`, `break`, `next`, a
+3. A block that ends in a diverging statement (`return`, `break`, `skip`, a
    `Never` call) has type `Never` (Law 2).
 
 **Live baseline.** The `->` body form is used throughout today's sources:
@@ -43,6 +43,11 @@ interact, one of the forms is defective. The test matrix for each law is
 `Spellings.jet:82` registers the yielding form
 `loop x in xs -> item / Head{loop x in xs -> item}`. `Spellings.jet:81` defines
 "value body" positions, including "an arm's arrow".
+
+**Status.** Points 1 and 2 are live: the parser reads a `->` body after an
+`if`, `else` or `loop` head only to report E0450, whose fix writes the
+braces. Arm tables, hole tables, type tables and the
+`else ->` arm inside them keep `->` (G1.1, G1.2), and so do signatures.
 
 **Adversarial gaps.**
 - **G1.1 (open owner question: scope of `->` removal).** `->` also has three other
@@ -73,9 +78,9 @@ interact, one of the forms is defective. The test matrix for each law is
 
    A bare loop in value position is not a collection. It is a `break`-valued loop
    (point 4).
-2. **Labels.** `outer: loop … { … }` names a loop. `break(outer)` and `next(outer)`
+2. **Labels.** `outer: loop … { … }` names a loop. `break(outer)` and `skip(outer)`
    target it.
-3. **Label vs value.** `break(ident)` with no space means "break the loop labelled
+3. **Label vs value.** `break(ident)` with no space means "break the loop labeled
    `ident`". `break (expr)` with a space, or `break expr`, means "break with this
    value". The lexer distinguishes the two by adjacency, the same rule already used
    for calls.
@@ -91,18 +96,23 @@ interact, one of the forms is defective. The test matrix for each law is
 - Bare value-position loops build a `List` today (`Spellings.jet:82`: "a bare one
   builds a List and ignores the expected type"). Point 1 reverses that. The
   `Head{loop …}` form becomes the only collecting form.
-- `Never` is not a variant of `Type`. The variant list at `Types.jet:1744` and the
-  exhaustive arms at `Types.jet:1872–1927` have no `.Never`. `Never` is spelled
-  `Type.Named{name: "Never"}` (see `Expressions/Control.jet:1385`) and is also used
-  as an error-contract head (`-> String Never!`, `Types.jet:1861`).
+- `Never` is a variant of `Type` (`Type.Never`, `Types.jet:35`), so every
+  exhaustive `Type` match names it. It is also used as an error-contract head
+  (`-> String Never!`). The lift exemption is `Expressions/Expected.jet:175`: a
+  `Never` value fits every slot and is never wrapped.
 - Loop labels are registered as snake-case names (`Spellings.jet:292`).
+- **Status.** Point 1's wrappers are live: `[loop x in xs { f(x) }]`,
+  `Set<T>{loop … { … }}` and `[K: V]{loop … { k: v }}` collect, a `->` loop
+  body is E0450 and the bare value-position collecting loop is gone.
 
 **Adversarial gaps.**
 - **G2.1.** A first-class `Never` needs a `Type.Never` variant. Adding it touches
   every exhaustive match over `Type`; `type_identity_equal` alone has about 20 arm
   lists. That migration cost is real but mechanical. While `Never` stays
   `Named("Never")`, a user type named `Never` in a module would alias it. That is a
-  soundness hole, and it must be a criterion.
+  soundness hole, and it must be a criterion. **Status.** Live: `Never` is a
+  reserved type name, so declaring a type or alias named `Never` is E0106
+  (`Tests/UI/never_reserved_struct.jet`, `Tests/UI/never_reserved_alias.jet`).
 - **G2.2.** `break(x)` vs `break (x)` is whitespace-sensitive. A formatter that
   normalizes spacing must never rewrite one into the other. `jet fmt` needs a
   round-trip test for both spellings, and E-diagnostics are needed for
@@ -129,9 +139,25 @@ interact, one of the forms is defective. The test matrix for each law is
      live afterward).
 
 **Live baseline.** `MarkerRules.jet:149` (`if ty == .Named(name) { … name … }`) and
-`:158`/`:161` show header binding. The `!`-guard flow and the `||` same-binding rule
-were not verified in this session. The build must add negative UI snapshots for
-each connective.
+`:158`/`:161` show header binding. Sema checks a binding test as a value in every
+non-condition position (binding, argument, field, return) as E0520
+([`Tests/UI/binding_test_not_condition`](../../Tests/UI/binding_test_not_condition.jet),
+[`Tests/UI/binding_test_argument`](../../Tests/UI/binding_test_argument.jet)).
+`||` whose sides bind different names is E0521
+([`Tests/UI/or_binding_mismatch`](../../Tests/UI/or_binding_mismatch.jet)).
+`||` whose sides bind the same names binds them in the true branch from the
+side that matched; the right side does not see the left side's names. Each
+name has one type on both sides, or the test is E0522
+([`Tests/UI/or_binding_type_mismatch`](../../Tests/UI/or_binding_type_mismatch.jet)).
+The true branch receives each name as a value carried out of the matched
+side, never a hidden copy: a name whose copy costs more than a move, bound
+from a place read in place, is ReadOnlyValueNotOwned, and a pattern can't
+write `.copy()`, so such a test splits into one `if` per side. `!p`
+binds nothing in its own branch, and its names hold in its `else` (value and
+statement `if`, including an `else if` arm), as `if p` with the branches
+exchanged. An exiting guard `if !(x == .Val(v)) { return/break/next/panic }`
+binds `v` to the end of the enclosing block, as `x == .Val(v) ?? { … }` does
+([`Examples/Basics/FlowBindingAlgebra`](../../Examples/Basics/FlowBindingAlgebra.jet)).
 
 **Adversarial gaps.**
 - **G3.1.** Name the scope of a guard binding for `if !p { return }` exactly:
@@ -139,6 +165,10 @@ each connective.
   block.
 - **G3.2.** If `||` with mismatched bindings gets a precise registered code, the
   code must be new, not a reuse (I4).
+- **G3.3.** A name both sides of `||` bind should be a read view of the
+  matched side's place, so a read-only subject binds any type without a copy.
+  Today the names travel in a generated owned `Val` carrier
+  (`sema_expression_or_binding_carrier`), which forces the split above.
 
 ## Law 4: Top-down expected-type propagation
 
@@ -176,7 +206,7 @@ The header lexer decides in three stages:
 
 **Adversarial gaps.**
 - **G5.1.** Stage 1 is adjacency-based, the same as Law 2.3. The build must prove
-  no false E0637 on the corpus sweep, and the formatter must never insert a space
+  no false literal opener on the corpus sweep, and the formatter must never insert a space
   between `Type` and `{`.
 - **G5.2.** `if x == Point {…}` (spaced, a unit-like named value followed by the
   body) must keep working under stage 2. This needs a snapshot.
@@ -185,13 +215,15 @@ The header lexer decides in three stages:
 
 **Rule.** Postfix operators bind tighter than every prefix and binary operator and
 chain left to right with no exceptions:
-- `?` propagates an `Option`/`Result` failure to the enclosing contract.
-- `?.` is an optional member or call.
-- `??` is a default. It is binary, at the lowest precedence of this group, with the
-  right side typed by Law 4.
-- `!` propagates an error.
+- `?` returns `None` early from an absent `Option` (the Optional rail).
+- `?.` is an optional member or call on a `T?`.
+- `??` is a default for an absent `T?`. It is binary, at the lowest precedence of
+  this group, with the right side typed by Law 4.
+- `!` propagates a `T E!` failure (the Fallible rail); `call()!.member` reads a
+  member of the success.
 - `!(ctx)` propagates with added context.
-- `!!` asserts success; failure is an explicit trap.
+- `!!` is a fallback for a failed `T E!`, binary like `??`. Each rail rejects the
+  other's marks (E0403).
 - Indexing `[i]`, calls `(…)`, and `.member` all chain the same way.
 
 **Pipes.** `a |> f(<>)` passes `a` into the `<>` hole. Without `<>`, `a |> f`
@@ -237,23 +269,39 @@ postfix-chain context, so `a |> f(<>)?.g()` chains.
 
 ## Law 8: Three-class lexically scoped jumps
 
-**Rule.** `return`, `break`, `next`, and `?`/`!` propagation are jumps. Each
+**Rule.** `return`, `break`, `skip`, and `?`/`!` propagation are jumps. Each
 enclosing construct falls into one of three classes:
 
 | Class | Constructs | Rule |
 |---|---|---|
-| Sealed | `defer { … }`, `#Defer`, `#Off`, `#On(.Deep)`, `#run { … }`, `#Pre(…)`, `#Post(…)` | No jump may leave the body. A jump that targets outside it is a build error. Propagation inside must be handled inside. |
-| Unwinding | `task.group`, `#Task`, `#Transact`, `#Context`, `#Frame` | Jumps may leave. Every exited scope runs its cleanup in LIFO order before control transfers. `#Transact` rolls back on any non-normal exit. |
+| Sealed | `#Defer`, `#Off`, `#On(.Deep)`, `#run { … }`, `#Pre(…)`, `#Post(…)` | No jump may leave the body. A jump that targets outside it is a build error. Propagation inside must be handled inside. |
+| Unwinding | `#Task`, `#Transact`, `#Context`, `#Frame` | Jumps may leave. Every exited scope runs its cleanup in LIFO order before control transfers. `#Transact` rolls back on any non-normal exit. |
 | Transparent | plain blocks, `if`, `loop`, arms, other marked blocks | Jumps pass through freely. |
 
 **Adversarial gaps.**
 - **G8.1.** `#run` is sealed because it runs at build time. A `return` there would
   return from a build-time evaluation into run-time code. State this as the reason.
-- **G8.2.** `#Task` and `task.group` unwinding must define what a `break` out of a
-  group does to sibling tasks. Recommended: cancel the siblings, join them, then
-  jump. This needs an O0/O1/O2 test with observable cleanup order.
+- **G8.2.** `#Task(.Group)` unwinding must define what a `break` out of a
+  group does to sibling tasks. Settled and live: failure cancels, ordinary exits
+  wait. A failure (`return Err(…)`, `!` propagation) or a stop leaving a group
+  cancels its unfinished children, joins them, then continues; a fallthrough,
+  `return`, `break` or `skip` (a labeled `break` across several groups too)
+  waits for them without canceling. A failure caught inside the group is an ok
+  exit, a group inside `#Transact` left by `return` waits, a failure crossing
+  nested groups cancels the inner group's children first, and `g.cancel()`
+  cancels every unfinished child of a named group. Spec "Structured
+  concurrency" states the rule; `Examples/Concurrency/GroupExits.jet` proves the
+  observable cleanup order on O0, O1 and O2.
 - **G8.3.** Every marked block in Law 9 must be assigned a class in the registry
   row, not in code, so that adding a new marker forces a classification.
+  **Status.** Live: `impl Marker` carries `jumps: MarkerJumps` (`.Sealed`,
+  `.Unwinding`, `.Transparent`), every Prelude marker with a `.Block` or
+  `.Statement` site writes it in `Compiler/Prelude/Markers.jet`, and the
+  compiler build refuses a row that leaves it out. The sealed check for
+  `#Off`, `#On`, `#Pre`, `#Post` and any other switched marker reads the row.
+  `#run { … }` and `#Task` are compiler forms, not registry rows, so their
+  class stays with the compiler (sealed for the first, unwinding for the
+  second). A package marker can't set `jumps` (E0936).
 
 ## Law 9: Uniform coverage
 

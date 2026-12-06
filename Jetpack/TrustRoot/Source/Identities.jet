@@ -32,7 +32,7 @@ TrustRootError: enum {
     CacheBuilderRevoked(builder: String),
     IO(detail: String),
 
-    message: fn(self) -> String Never! {
+    message: fn(self) -> String {
         if self == {
             .BootstrapPinMismatch(expected, actual) -> "trusted-root bootstrap pin mismatch: expected {expected}, got {actual}"
             .BootstrapMissing -> "trusted-root bootstrap pin is missing"
@@ -59,9 +59,11 @@ TrustRootError: enum {
             .IO(detail) -> detail
         }
     }
-}
 
-impl IOError -> TrustRootError { return TrustRootError.IO{detail: "{self}"} }
+    impl From(IOError) {
+        from: fn(error: IOError) -> TrustRootError { return TrustRootError.IO{detail: "{error}"} }
+    }
+}
 
 // Separate trust-domain identities.
 IdentityKind: enum {
@@ -70,7 +72,7 @@ IdentityKind: enum {
     CacheBuilder,
     RemoteExecutor,
 
-    label: fn(self) -> String Never! {
+    label: fn(self) -> String {
         if self == {
             .Publisher -> "publisher"
             .Registry -> "registry"
@@ -89,7 +91,7 @@ PublisherIdentity: enum {
     OfflineEd25519(public_key_hex: String, key_id: String),
     KMSHSM(key_uri: String, public_key_hex: String, key_id: String),
 
-    kind_label: fn(self) -> String Never! {
+    kind_label: fn(self) -> String {
         if self == {
             .Sigstore(_, _, _, _) -> "sigstore"
             .OfflineEd25519(_, _) -> "ed25519"
@@ -100,22 +102,22 @@ PublisherIdentity: enum {
     validate: fn(self) TrustRootError! {
         if self == {
             .Sigstore(identity, issuer, checkpoint_digest, bundle_digest) -> {
-                trust_root_require_nonempty("sigstore.identity", identity)
-                trust_root_require_nonempty("sigstore.issuer", issuer)
-                trust_root_require_sha256_hex("sigstore.checkpoint_digest", checkpoint_digest)
-                trust_root_require_sha256_hex("sigstore.bundle_digest", bundle_digest)
+                trust_root_require_nonempty("sigstore.identity", identity)!
+                trust_root_require_nonempty("sigstore.issuer", issuer)!
+                trust_root_require_sha256_hex("sigstore.checkpoint_digest", checkpoint_digest)!
+                trust_root_require_sha256_hex("sigstore.bundle_digest", bundle_digest)!
             }
             .OfflineEd25519(public_key_hex, key_id) -> {
-                trust_root_require_ed25519_pub_hex("ed25519.public_key_hex", public_key_hex)
-                trust_root_require_nonempty("ed25519.key_id", key_id)
+                trust_root_require_ed25519_pub_hex("ed25519.public_key_hex", public_key_hex)!
+                trust_root_require_nonempty("ed25519.key_id", key_id)!
             }
             .KMSHSM(key_uri, public_key_hex, key_id) -> {
-                trust_root_require_nonempty("kms.key_uri", key_uri)
+                trust_root_require_nonempty("kms.key_uri", key_uri)!
                 if !(key_uri.starts_with("kms:") || key_uri.starts_with("hsm:") || key_uri.starts_with("pkcs11:")) {
                     return Err(TrustRootError.InvalidPublisher{detail: "kms key URI must start with kms:, hsm:, or pkcs11: (got `{key_uri}`)"})
                 }
-                trust_root_require_ed25519_pub_hex("kms.public_key_hex", public_key_hex)
-                trust_root_require_nonempty("kms.key_id", key_id)
+                trust_root_require_ed25519_pub_hex("kms.public_key_hex", public_key_hex)!
+                trust_root_require_nonempty("kms.key_id", key_id)!
             }
         }
     }
@@ -127,28 +129,28 @@ BoundIdentity: struct {
     // The hybrid publisher proof; non-publisher identities must leave it absent.
     proof: PublisherIdentity?,
 
-    registry: fn(name: String) -> BoundIdentity Never! {
-        BoundIdentity{kind: IdentityKind.Registry, name: name, proof: None}
+    registry: fn(name: String) -> BoundIdentity {
+        BoundIdentity{kind: IdentityKind.Registry, name: name.copy(), proof: None}
     }
 
-    publisher: fn(name: String, proof: PublisherIdentity) -> BoundIdentity Never! {
-        BoundIdentity{kind: IdentityKind.Publisher, name: name, proof: Val(proof)}
+    publisher: fn(name: String, proof: PublisherIdentity) -> BoundIdentity {
+        BoundIdentity{kind: IdentityKind.Publisher, name: name.copy(), proof: Val(proof.copy())}
     }
 
-    cache_builder: fn(name: String) -> BoundIdentity Never! {
-        BoundIdentity{kind: IdentityKind.CacheBuilder, name: name, proof: None}
+    cache_builder: fn(name: String) -> BoundIdentity {
+        BoundIdentity{kind: IdentityKind.CacheBuilder, name: name.copy(), proof: None}
     }
 
-    remote_executor: fn(name: String) -> BoundIdentity Never! {
-        BoundIdentity{kind: IdentityKind.RemoteExecutor, name: name, proof: None}
+    remote_executor: fn(name: String) -> BoundIdentity {
+        BoundIdentity{kind: IdentityKind.RemoteExecutor, name: name.copy(), proof: None}
     }
 
     // Only publisher identities carry, and must carry, a hybrid proof.
     validate: fn(self) TrustRootError! {
-        trust_root_require_nonempty("identity.name", self.name)
+        trust_root_require_nonempty("identity.name", self.name)!
         if self.kind == IdentityKind.Publisher {
             proof: self.proof ?? return Err(TrustRootError.InvalidPublisher{detail: "publisher identity requires a hybrid proof"})
-            proof.validate()
+            proof.validate()!
             return
         }
         if self.proof != None {
@@ -176,13 +178,13 @@ trust_root_require_ed25519_pub_hex: fn(field: String, value: String) TrustRootEr
 }
 
 // Exactly 64 ASCII hex digits (either case).
-trust_root_is_hex64: fn(value: String) -> Bool Never! {
+trust_root_is_hex64: fn(value: String) -> Bool {
     raw: value.bytes()
-    if raw.len() != 64 -> return false
+    if raw.len() != 64 { return false }
     loop byte in raw {
         code: Int{byte}
-        hex: (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102)
-        if !hex -> return false
+        hex_here: (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102)
+        if !hex_here { return false }
     }
     true
 }

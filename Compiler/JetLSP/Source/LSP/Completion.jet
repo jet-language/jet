@@ -7,10 +7,11 @@
 // completes to the Jet method. In a marked block the `lsp.completion` hooks
 // of its marker's package come first.
 use {
+    textparse: core.text.parse
     core.encoding.[Dyn]
-    jet_foundation.[Binding, Expr, Func, Item, Span, Stmt, TOOL_STAGE_LSP_COMPLETION, Type, foundation_byte_text, foundation_json_quote, jet_error_json_encode_value, type_name]
-    jet_lexer.[Lexed, Token, TOKEN_DOT, TOKEN_IDENT, TOKEN_LBRACE, TOKEN_RBRACE, token_text]
-    jet_semindex.[SemDef, SemKind, SemSymbol, SemSymbolKind, semindex_symbol_imported_module]
+    jet_foundation.[ast_module_is_code, NameTable, ast_name_text, name_empty, ASTTables, AccessConvention, Binding, ExprNode, Func, Item, ParamZone, Span, StmtNode, SwitchArm, TOOL_STAGE_LSP_COMPLETION, Type, ast_expr_enum_lit, ast_expr_kind, ast_expr_struct_lit, ast_expr_typed_lit, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, foundation_byte_text, foundation_json_quote, jet_error_json_encode_value, type_name]
+    jet_lexer.[Lexed, Token, TOKEN_CARET, TOKEN_COLON, TOKEN_COMMA, TOKEN_DOT, TOKEN_IDENT, TOKEN_LBRACE, TOKEN_LPAREN, TOKEN_RBRACE, TOKEN_RPAREN, token_text]
+    jet_semindex.[SemDef, SemIndex, SemKind, SemSymbol, SemSymbolKind, semindex_symbol_imported_module]
     jet_sema.[SEMA_METHOD_IDIOMS, SemaMethodIdiom]
 }
 
@@ -18,7 +19,7 @@ use {
 // the editor asks again as the prefix grows.
 LSP_COMPLETION_LIMIT: 200
 
-lsp_completion_item_kind: fn(kind: SemSymbolKind) -> Int Never! {
+lsp_completion_item_kind: fn(kind: SemSymbolKind) -> Int {
     if kind == {
         .Module -> 9
         .Function -> 3
@@ -33,25 +34,25 @@ lsp_completion_item_kind: fn(kind: SemSymbolKind) -> Int Never! {
 // Documentation markdown for a semantic symbol. Builtin symbols include their
 // shared semantic summary, owning Core module, and example when present; source
 // declarations carry their doc comment summary.
-lsp_completion_symbol_doc: fn(symbol: SemSymbol) -> String Never! {
-    if symbol.summary == "" -> return ""
+lsp_completion_symbol_doc: fn(symbol: SemSymbol) -> String {
+    if symbol.summary == "" { return "" }
     if symbol.provenance == .Builtin(module_name) {
-        ^parts: [String]{symbol.summary}
-        if module_name != "" -> parts.push("Module: `{module_name}`")
+        ^parts: [String]{symbol.summary.copy()}
+        if module_name != "" { parts.push("Module: `{module_name}`") }
         if symbol.examples.len() > 0 && symbol.examples[0] != "" {
             parts.push("```jet\n{symbol.examples[0]}\n```")
         }
         return parts.join("\n\n")
     }
-    symbol.summary
+    symbol.summary.copy()
 }
 
 // A declaration's item names it in `data` when it has documentation, which
 // `completionItem/resolve` adds once the editor shows the item. Builtin symbols
 // also carry their shared semantic docs directly in the completion list.
-lsp_completion_item_json: fn(symbol: SemSymbol, uri: String) -> String Never! {
-    data: if symbol.summary == "" -> "" else -> ",\"data\":{{\"uri\":{foundation_json_quote(uri)},\"identity\":{foundation_json_quote(symbol.identity)}}}"
-    doc: if symbol.provenance == .Builtin(_) && symbol.summary != "" -> ",\"documentation\":{{\"kind\":\"markdown\",\"value\":{foundation_json_quote(lsp_completion_symbol_doc(symbol))}}}" else -> ""
+lsp_completion_item_json: fn(symbol: SemSymbol, uri: String) -> String {
+    data: if symbol.summary == "" { "" } else { ",\"data\":{{\"uri\":{foundation_json_quote(uri)},\"identity\":{foundation_json_quote(symbol.identity)}}}" }
+    doc: if symbol.provenance == .Builtin(_) && symbol.summary != "" { ",\"documentation\":{{\"kind\":\"markdown\",\"value\":{foundation_json_quote(lsp_completion_symbol_doc(symbol))}}}" } else { "" }
     "{{\"label\":{foundation_json_quote(symbol.name)},\"kind\":{lsp_completion_item_kind(symbol.kind)},\"detail\":{foundation_json_quote(symbol.signature)}{doc}{data}}}"
 }
 
@@ -60,7 +61,7 @@ lsp_completion_item_json: fn(symbol: SemSymbol, uri: String) -> String Never! {
 // none, or a declaration the document's check no longer holds, comes back
 // as it is.
 lsp_completion_resolve_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
-    item: params ?? return lsp_error_response(id, -32602, "completionItem/resolve needs a completion item")
+    item: params.copy() ?? return lsp_error_response(id, -32602, "completionItem/resolve needs a completion item")
     entries: if item == {
         .Object(fields) -> fields
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> {
@@ -70,7 +71,7 @@ lsp_completion_resolve_response: fn(server: LSPServer, params: Dyn?, id: Dyn) ->
     summary: lsp_completion_summary_json(server, lsp_member(item, "data") ?? Dyn.Null) ?? return lsp_response(id, jet_error_json_encode_value(item))
     ^rows: [String]{}
     loop entry in entries {
-        if entry.key == "documentation" -> next
+        if entry.key == "documentation" { skip }
         rows.push("{foundation_json_quote(entry.key)}:{jet_error_json_encode_value(entry.value)}")
     }
     rows.push("\"documentation\":{{\"kind\":\"markdown\",\"value\":{summary}}}")
@@ -86,7 +87,7 @@ lsp_completion_summary_json: fn(server: LSPServer, data: Dyn) -> String? {
     loop symbol in view.checked.symbols {
         if symbol.identity == identity {
             doc: lsp_completion_symbol_doc(symbol)
-            if doc == "" -> return None
+            if doc == "" { return None }
             return Val(foundation_json_quote(doc))
         }
     }
@@ -101,23 +102,23 @@ LSP_COMPLETION_BIND_SNIPPETS: [[String]]{
 
 // Whether a word at `start` begins a statement: only blanks precede it on its
 // line, and it is inside a block.
-lsp_completion_statement_start: fn(lexed: Lexed, bytes: [U8], start: Int) -> Bool Never! {
+lsp_completion_statement_start: fn(lexed: Lexed, bytes: [U8], start: Int) -> Bool {
     ^at: start
     loop at > 0 && bytes[at - 1] != (U8{10}) {
-        if bytes[at - 1] != (U8{32}) && bytes[at - 1] != (U8{9}) -> return false
+        if bytes[at - 1] != (U8{32}) && bytes[at - 1] != (U8{9}) { return false }
         at -= 1
     }
     ^depth: 0
     loop token in lexed.tokens {
-        if token.span.start >= start -> break
-        if token.kind == TOKEN_LBRACE -> depth += 1
-        if token.kind == TOKEN_RBRACE -> depth -= 1
+        if token.span.start >= start { break }
+        if token.kind == TOKEN_LBRACE { depth += 1 }
+        if token.kind == TOKEN_RBRACE { depth -= 1 }
     }
     depth > 0
 }
 
 // The completion kind of a top-level declaration, None for other kinds.
-lsp_completion_def_kind: fn(kind: SemKind) -> Int? Never! {
+lsp_completion_def_kind: fn(kind: SemKind) -> Int? {
     if kind == {
         .Function(_) -> Val(3)
         .Struct(_, _) -> Val(22)
@@ -131,11 +132,11 @@ lsp_completion_def_kind: fn(kind: SemKind) -> Int? Never! {
 
 // The module a saved file below `root` is imported as: `/w/app/store.jet`
 // below `/w` is `app.store`. "" for a file `root` does not hold.
-lsp_completion_module_name: fn(root: String, path: String) -> String Never! {
-    if !lsp_path_below(path, root) || !path.ends_with(".jet") -> return ""
+lsp_completion_module_name: fn(root: String, path: String) -> String {
+    if !lsp_path_below(path, root) || !path.ends_with(".jet") { return "" }
     bytes: path.bytes()
-    from: if root.ends_with("/") -> root.count_bytes() else -> root.count_bytes() + 1
-    if from >= bytes.len() - 4 -> return ""
+    from: if root.ends_with("/") { root.count_bytes() } else { root.count_bytes() + 1 }
+    if from >= bytes.len() - 4 { return "" }
     foundation_byte_text(bytes, from, bytes.len() - 4).split("/").to_list().join(".")
 }
 
@@ -147,7 +148,7 @@ lsp_completion_auto_imports: fn(server: LSPServer, view: LSPView, prefix: String
     ^root: String?{None}
     loop folder in server.workspace_roots {
         if lsp_path_below(view.doc.path, folder) {
-            root = Val(folder)
+            root = Val(folder.copy())
             break
         }
     }
@@ -155,26 +156,26 @@ lsp_completion_auto_imports: fn(server: LSPServer, view: LSPView, prefix: String
     saved: server.checker.sources(folder)
     loop source in saved.move() {
         if source.path == view.doc.path || lsp_checked_module_at(view.checked, source.path) != None {
-            next
+            skip
         }
-        if source.path.ends_with("/package.jet") || source.path.ends_with("/env.jet") -> next
+        if source.path.ends_with("/package.jet") || source.path.ends_with("/env.jet") { skip }
         module_name: lsp_completion_module_name(folder, source.path)
-        if module_name == "" -> next
+        if module_name == "" { skip }
         segments: module_name.split(".").to_list()
         alias: segments[segments.len() - 1]
         outline: lsp_saved_outline(source)
-        index: outline.index ?? next
+        index: outline.index ?? skip
         ^methods: [String:Bool]{}
-        loop member in index.members -> methods[member.identity] = true
+        loop member in index.members { methods[member.identity] = true }
         loop definition in index.definitions {
             def: definition.def
-            if !def.name.starts_with(prefix) || methods.has_key(def.identity) -> next
-            kind: lsp_completion_def_kind(def.kind) ?? next
-            if !lsp_source_spells(outline.modules[0].source, def.def_span, def.name) -> next
+            if !def.name.starts_with(prefix) || methods.has_key(def.identity) { skip }
+            kind: lsp_completion_def_kind(def.kind) ?? skip
+            if !lsp_source_spells(outline.modules[0].source, def.def_span, def.name) { skip }
             key: "{def.name}:{kind}:{module_name}"
-            if seen.has_key(key) -> next
+            if seen.has_key(key) { skip }
             seen[key] = true
-            if items.len() >= LSP_COMPLETION_LIMIT -> return true
+            if items.len() >= LSP_COMPLETION_LIMIT { return true }
             edit: "{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":0}}}},\"newText\":{foundation_json_quote("use {module_name}\n")}}}"
             items.push("{{\"label\":{foundation_json_quote(def.name)},\"kind\":{kind},\"detail\":{foundation_json_quote("use {module_name}")},\"insertText\":{foundation_json_quote("{alias}.{def.name}")},\"additionalTextEdits\":[{edit}]}}")
         }
@@ -183,16 +184,16 @@ lsp_completion_auto_imports: fn(server: LSPServer, view: LSPView, prefix: String
 }
 
 // A word the lexer reads: an identifier or a keyword.
-lsp_word_token: fn(token: Token) -> Bool Never! {
+lsp_word_token: fn(token: Token) -> Bool {
     token.kind == TOKEN_IDENT || lsp_keyword_token_kind(token.kind)
 }
 
 // Where completion's prefix starts: at the word token the cursor is inside
 // or just past, else at the cursor.
-lsp_completion_prefix_start: fn(lexed: Lexed, offset: Int) -> Int Never! {
+lsp_completion_prefix_start: fn(lexed: Lexed, offset: Int) -> Int {
     loop token in lexed.tokens {
-        if token.span.start >= offset -> break
-        if token.span.end >= offset && lsp_word_token(token) -> return token.span.start
+        if token.span.start >= offset { break }
+        if token.span.end >= offset && lsp_word_token(token) { return token.span.start }
     }
     offset
 }
@@ -205,15 +206,15 @@ LSPCompletionAfter: enum {
     Stray,
 }
 
-lsp_completion_after: fn(lexed: Lexed, start: Int) -> LSPCompletionAfter Never! {
+lsp_completion_after: fn(lexed: Lexed, start: Int) -> LSPCompletionAfter {
     ^dot: -1
     loop index in 0..<lexed.tokens.len() {
         token: lexed.tokens[index]
-        if token.span.end > start -> break
-        if token.span.end == start && token.kind == TOKEN_DOT -> dot = index
+        if token.span.end > start { break }
+        if token.span.end == start && token.kind == TOKEN_DOT { dot = index }
     }
-    if dot < 0 -> return LSPCompletionAfter.Plain
-    if dot == 0 -> return LSPCompletionAfter.Stray
+    if dot < 0 { return LSPCompletionAfter.Plain }
+    if dot == 0 { return LSPCompletionAfter.Stray }
     receiver: lexed.tokens[dot - 1]
     if receiver.span.end != lexed.tokens[dot].span.start || !lsp_word_token(receiver) {
         return LSPCompletionAfter.Stray
@@ -224,16 +225,16 @@ lsp_completion_after: fn(lexed: Lexed, start: Int) -> LSPCompletionAfter Never! 
 // The owner name a value of the type named `name` (type_name) has members
 // under: a list is `List`, a map `Map`, else the type's last path segment
 // without arguments.
-lsp_type_owner: fn(name: String) -> String Never! {
-    if name.starts_with("[") -> return if name.contains(":") -> "Map" else -> "List"
+lsp_type_owner: fn(name: String) -> String {
+    if name.starts_with("[") { return if name.contains(":") { "Map" } else { "List" } }
     // `find` counts bytes, so the head is cut from the bytes.
     ^cut: name.count_bytes()
-    angle: name.find("<")
-    if angle >= 0 -> cut = angle
-    question: name.find("?")
-    if question >= 0 && question < cut -> cut = question
+    if textparse.find(name, "<") == .Val(angle) { cut = angle }
+    if textparse.find(name, "?") == .Val(question) {
+        if question < cut { cut = question }
+    }
     parts: foundation_byte_text(name.bytes(), 0, cut).split(".").to_list()
-    parts[parts.len() - 1]
+    parts[parts.len() - 1].copy()
 }
 
 // What `receiver.` completes against.
@@ -248,101 +249,166 @@ LSPMemberScope: enum {
 // Infers the member owner of an initializer expression when keep-going trapped
 // the enclosing function before recording local types (e.g. `items: [1, 2, 3]`
 // followed by an incomplete `items.f`).
-lsp_expr_owner: fn(expr: Expr) -> String? Never! {
-    if expr == {
-        .ListLit(_, _, _) -> Val("List")
-        .MapLit(_, _, _) -> Val("Map")
-        .Str(_, _, _) -> Val("String")
-        .Int(_, _, _, _, _) -> Val("Int")
-        .Float(_, _, _, _, _) -> Val("Float")
-        .Bool(_, _, _) -> Val("Bool")
-        .Char(_, _, _) -> Val("Char")
-        .StructLit(name, _, _, _, _, _, _, _) -> Val(lsp_type_owner(name))
-        .TypedLit(head, body, _, _) -> {
-            if head == .Val(ty) -> return Val(lsp_type_owner(type_name(ty)))
-            if body == {
+lsp_expr_owner: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> String? {
+    if ast_expr_kind(tables, expr) == {
+        .ListLit -> Val("List")
+        .MapLit -> Val("Map")
+        .Str -> Val("String")
+        .Int -> Val("Int")
+        .Float -> Val("Float")
+        .Bool -> Val("Bool")
+        .Char -> Val("Char")
+        .StructLit -> Val(lsp_type_owner(ast_name_text(ast_names, ast_expr_struct_lit(tables, expr).type_name)))
+        .TypedLit -> {
+            typed_lit_view: ast_expr_typed_lit(tables, expr)
+            if typed_lit_view.head == .Val(ty) { return Val(lsp_type_owner(type_name(ty))) }
+            if typed_lit_view.body == {
                 .Elements(_) -> Val("List")
                 .Entries(_) -> Val("Map")
                 .Fields(_) | .Value(_) | .ByteText(_) | .Empty -> None
             }
         }
-        .EnumLit(name, _, _, _, _, _, _) -> if name != "" -> Val(lsp_type_owner(name)) else -> None
-        .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Unit(_, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) -> None
+        .EnumLit -> {
+            name: ast_expr_enum_lit(tables, expr).type_name
+            if name != name_empty() { Val(lsp_type_owner(ast_name_text(ast_names, name))) } else { None }
+        }
+        .StrMatchLit | .BinMatchLit | .Unit | .MemberSpread | .Spread | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> None
     }
 }
 
-lsp_binding_owner: fn(binding: Binding) -> String? Never! {
-    if binding.ty == .Val(written) -> return Val(lsp_type_owner(type_name(written)))
-    lsp_expr_owner(binding.init)
+lsp_binding_owner: fn(ast_names: NameTable, tables: ASTTables, binding: Binding) -> String? {
+    if binding.ty == .Val(written) { return Val(lsp_type_owner(type_name(written))) }
+    lsp_expr_owner(ast_names, tables, binding.init)
 }
 
-lsp_stmt_find_local_owner: fn(stmts: [Stmt], span: Span) -> String? Never! {
+lsp_stmt_find_local_owner: fn(ast_names: NameTable, tables: ASTTables, stmts: [StmtNode], span: Span) -> String? {
     loop stmt in stmts {
-        found: if stmt == {
-            .Val(binding) -> if binding.name_span.start == span.start && binding.name_span.end == span.end -> lsp_binding_owner(binding) else -> None
-            .While(_, body, _, _, _) | .For(_, _, _, _, body, _, _, _, _) | .Loop(body, _, _, _) | .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .Reactive(body, _) | .Shield(body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .ComptimeBlock(body, _, _) | .ContextBlock(_, body, _) | .Live(body, _) | .AssumeDet(_, _, body, _) | .Transact(_, _, body, _, _) | .ScopeMember(_, _, _, _, body, _, _, _) | .Defer(body, _) -> lsp_stmt_find_local_owner(body, span)
-            .CountedLoop(init, _, _, body, _, _, _) -> if init.name_span.start == span.start && init.name_span.end == span.end -> lsp_binding_owner(init) else -> lsp_stmt_find_local_owner(body, span)
-            .Switch(_, arms, else_body, _) | .ComptimeSwitch(_, arms, else_body, _) -> {
-                ^arm_owner: String?{None}
-                loop arm in arms {
-                    if lsp_stmt_find_local_owner(arm.body, span) == .Val(owner) {
-                        arm_owner = Val(owner)
-                        break
-                    }
-                }
+        found: if ast_stmt_kind(tables, stmt) == {
+            .Val -> {
+                binding: ast_stmt_val(tables, stmt).binding
+                if binding.name_span.start == span.start && binding.name_span.end == span.end { lsp_binding_owner(ast_names, tables, binding) } else { None }
+            }
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .While -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_while(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .For -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_for(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .Loop -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_loop(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .Unsafe -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_unsafe(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .Impure -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_impure(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .Reactive -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_reactive(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .Shield -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_shield(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .Switched -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_switched(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .Region -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_region(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .Policy -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_policy(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .TaskGroup -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_task_group(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .Layout -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_layout(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .AuthorityScope -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_authority_scope(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .ComptimeBlock -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_comptime_block(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .ContextBlock -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_context_block(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .Live -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_live(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .AssumeDet -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_assume_det(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .Transact -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_transact(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .ScopeMember -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_scope_member(tables, stmt).body.copy(), span)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            .Defer -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_defer(tables, stmt).body.copy(), span)
+            .CountedLoop -> {
+                counted_view: ast_stmt_counted_loop(tables, stmt)
+                init: counted_view.init
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                if init.name_span.start == span.start && init.name_span.end == span.end { lsp_binding_owner(ast_names, tables, init) } else { lsp_stmt_find_local_owner(ast_names, tables, counted_view.body.copy(), span) }
+            }
+            .Switch -> {
+                switch_view: ast_stmt_switch(tables, stmt)
+                lsp_switch_find_local_owner(ast_names, tables, switch_view.arms, switch_view.else_body, span)
+            }
+            .ComptimeSwitch -> {
+                switch_view: ast_stmt_comptime_switch(tables, stmt)
+                lsp_switch_find_local_owner(ast_names, tables, switch_view.arms, switch_view.else_body, span)
+            }
+            .ComptimeIf -> {
+                comptime_if_view: ast_stmt_comptime_if(tables, stmt)
                 if {
-                    arm_owner != None -> arm_owner
-                    else_body == .Val(body) -> lsp_stmt_find_local_owner(body, span)
+                    // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                    lsp_stmt_find_local_owner(ast_names, tables, comptime_if_view.then_body.copy(), span) == .Val(owner) -> Val(owner)
+                    // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                    comptime_if_view.else_body == .Val(body) -> lsp_stmt_find_local_owner(ast_names, tables, body.copy(), span)
                     else -> None
                 }
             }
-            .ComptimeIf(_, _, then_body, else_body, _, _) -> if {
-                lsp_stmt_find_local_owner(then_body, span) == .Val(owner) -> Val(owner)
-                else_body == .Val(body) -> lsp_stmt_find_local_owner(body, span)
-                else -> None
-            }
-            .Expr(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Yield(_, _) | .DeferClose(_, _) -> None
+            .Expr | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> None
         }
-        if found != None -> return found
+        if found != None { return found }
     }
     None
 }
 
-lsp_funcs_find_local_owner: fn(funcs: [Func], span: Span) -> String? Never! {
+// The owner a `switch` arm or its else body binds.
+lsp_switch_find_local_owner: fn(ast_names: NameTable, tables: ASTTables, arms: View<SwitchArm>, else_body: View<StmtNode>?, span: Span) -> String? {
+    loop arm in arms {
+        if lsp_stmt_find_local_owner(ast_names, tables, arm.body, span) == .Val(owner) { return Val(owner) }
+    }
+    // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+    if else_body == .Val(body) { return lsp_stmt_find_local_owner(ast_names, tables, body.copy(), span) }
+    None
+}
+
+lsp_funcs_find_local_owner: fn(ast_names: NameTable, tables: ASTTables, funcs: [Func], span: Span) -> String? {
     loop func in funcs {
-        if lsp_stmt_find_local_owner(func.body, span) == .Val(owner) -> return Val(owner)
+        if lsp_stmt_find_local_owner(ast_names, tables, func.body, span) == .Val(owner) { return Val(owner) }
     }
     None
 }
 
-lsp_items_find_local_owner: fn(items: [Item], span: Span) -> String? Never! {
+lsp_items_find_local_owner: fn(ast_names: NameTable, tables: ASTTables, items: [Item], span: Span) -> String? {
     loop item in items {
         found: if item == {
-            .Func(func) -> lsp_stmt_find_local_owner(func.body, span)
-            .Test(test_def) -> lsp_stmt_find_local_owner(test_def.body, span)
-            .Struct(struct_def) -> lsp_funcs_find_local_owner(struct_def.methods, span)
-            .Enum(enum_def) -> lsp_funcs_find_local_owner(enum_def.methods, span)
-            .Impl(impl_def) -> lsp_funcs_find_local_owner(impl_def.methods, span)
-            .CodeModule(code_mod) -> if code_mod.body == .Val(nested) -> lsp_items_find_local_owner(nested, span) else -> None
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+            .Func(func) -> lsp_stmt_find_local_owner(ast_names, tables, func.body, span)
+            .Test(test_def) -> lsp_stmt_find_local_owner(ast_names, tables, test_def.body, span)
+            .Struct(struct_def) -> lsp_funcs_find_local_owner(ast_names, tables, struct_def.methods, span)
+            .Enum(enum_def) -> lsp_funcs_find_local_owner(ast_names, tables, enum_def.methods, span)
+            .Impl(impl_def) -> lsp_funcs_find_local_owner(ast_names, tables, impl_def.methods, span)
+            .Module(code_mod) -> {
+                if {
+                    ast_module_is_code(code_mod) -> { if code_mod.body == .Val(nested) { lsp_items_find_local_owner(ast_names, tables, nested, span) } else { None } }
+                    else -> None
+                }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> None
         }
-        if found != None -> return found
+        if found != None { return found }
     }
     None
 }
 
-lsp_local_ast_owner: fn(view: LSPView, def: SemDef) -> String? Never! {
+lsp_local_ast_owner: fn(view: LSPView, def: SemDef) -> String? {
     module_index: lsp_module_index(view.checked, def.module_path) ?? return None
-    lsp_items_find_local_owner(view.checked.modules[module_index].items, def.def_span)
+    lsp_items_find_local_owner(view.checked.modules[module_index].ast_names, view.checked.modules[module_index].tables, view.checked.modules[module_index].items, def.def_span)
 }
 
-lsp_member_scope: fn(view: LSPView, receiver_end: Int) -> LSPMemberScope? Never! {
+lsp_member_scope: fn(view: LSPView, receiver_end: Int) -> LSPMemberScope? {
     index: view.checked.index ?? return None
     target: lsp_target_at(view, receiver_end) ?? return None
     def: lsp_definition_at(index, target) ?? return None
     if def.kind == {
         .Local(_, ty) -> {
-            owner: if ty == .Val(known) -> lsp_type_owner(type_name(known)) else -> (lsp_local_ast_owner(view, def) ?? return None)
+            owner: if ty == .Val(known) { lsp_type_owner(type_name(known)) } else { (lsp_local_ast_owner(view, def) ?? return None) }
             Val(LSPMemberScope.Owner{name: owner})
         }
         .Param(ty) -> Val(LSPMemberScope.Owner{name: lsp_type_owner(type_name(ty))})
@@ -358,7 +424,7 @@ lsp_member_scope: fn(view: LSPView, receiver_end: Int) -> LSPMemberScope? Never!
     }
 }
 
-lsp_member_candidate: fn(symbol: SemSymbol, scope: LSPMemberScope) -> Bool Never! {
+lsp_member_candidate: fn(symbol: SemSymbol, scope: LSPMemberScope) -> Bool {
     if scope == {
         .Owner(name) -> (symbol.owner ?? "") == name
         .Module(path) -> symbol.module_path == path && symbol.owner == None && symbol.lexical_scope == None && symbol.kind != SemSymbolKind.Local
@@ -368,13 +434,13 @@ lsp_member_candidate: fn(symbol: SemSymbol, scope: LSPMemberScope) -> Bool Never
 // A name is in scope in the document's module: its top-level declarations
 // and imports, the language's names, and each binding or parameter whose
 // scope holds the cursor after its declaration.
-lsp_scope_candidate: fn(symbol: SemSymbol, module_path: String?, offset: Int) -> Bool Never! {
-    if symbol.owner != None || symbol.kind == SemSymbolKind.Member -> return false
+lsp_scope_candidate: fn(symbol: SemSymbol, module_path: String?, offset: Int) -> Bool {
+    if symbol.owner != None || symbol.kind == SemSymbolKind.Member { return false }
     if symbol.provenance == {
         .Builtin(_) -> return true
         .Source(_) -> {}
     }
-    if (module_path ?? return false) != symbol.module_path -> return false
+    if (module_path ?? return false) != symbol.module_path { return false }
     if symbol.lexical_scope == .Val(scope) {
         return lsp_span_holds(scope.span, offset) && scope.declaration_offset <= offset
     }
@@ -387,15 +453,90 @@ lsp_scope_candidate: fn(symbol: SemSymbol, module_path: String?, offset: Int) ->
 // are the ones E0311's Fix names for the same receiver, so the editor and the
 // checker map a foreign word to one name. None when the row is for another
 // receiver, renames nothing, or names a method `owner` lacks.
-lsp_completion_foreign_item: fn(view: LSPView, owner: String, idiom: SemaMethodIdiom, range: String) -> String? Never! {
-    if idiom.receiver != owner || idiom.rename == "" -> return None
+lsp_completion_foreign_item: fn(view: LSPView, owner: String, idiom: SemaMethodIdiom, range: String) -> String? {
+    if idiom.receiver != owner || idiom.rename == "" { return None }
     loop symbol in view.checked.symbols {
-        if symbol.name != idiom.rename || (symbol.owner ?? "") != owner -> next
+        if symbol.name != idiom.rename || (symbol.owner ?? "") != owner { skip }
         name: foundation_json_quote(symbol.name)
         note: foundation_json_quote("`{idiom.foreign}` is `{idiom.rename}` in Jet: {idiom.note}.")
         return Val("{{\"label\":{name},\"kind\":{lsp_completion_item_kind(symbol.kind)},\"detail\":{foundation_json_quote(symbol.signature)},\"filterText\":{foundation_json_quote(idiom.foreign)},\"textEdit\":{{\"range\":{range},\"newText\":{name}}},\"documentation\":{{\"kind\":\"markdown\",\"value\":{note}}}}}")
     }
     None
+}
+
+// Whether `start` begins an unmarked argument in a call slot whose parameter
+// takes write access (`^T`), so completing a local or parameter inserts `^name`.
+lsp_completion_in_write_arg_slot: fn(view: LSPView, index: SemIndex, start: Int) -> Bool {
+    tokens: view.lexed.tokens
+    ^before: -1
+    loop i in 0..<tokens.len() {
+        if tokens[i].span.end <= start { before = i } else { break }
+    }
+    if before < 0 { return false }
+    if tokens[before].kind == TOKEN_CARET { return false }
+    ^label: String?{None}
+    ^scan: before
+    if tokens[scan].kind == TOKEN_COLON && scan > 0 && tokens[scan - 1].kind == TOKEN_IDENT {
+        label = Val(token_text(view.lexed.tables, tokens[scan - 1]))
+        scan -= 2
+    }
+    if scan < 0 { return false }
+    if tokens[scan].kind != TOKEN_LPAREN && tokens[scan].kind != TOKEN_COMMA { return false }
+    ^depth: 0
+    ^arg_index: 0
+    ^open_paren: -1
+    ^cursor: scan
+    loop cursor >= 0 {
+        kind: tokens[cursor].kind
+        if kind == TOKEN_RPAREN {
+            depth += 1
+        } else if kind == TOKEN_LPAREN {
+            if depth == 0 {
+                open_paren = cursor
+                break
+            }
+            depth -= 1
+        } else if kind == TOKEN_COMMA && depth == 0 {
+            arg_index += 1
+        }
+        cursor -= 1
+    }
+    if open_paren <= 0 || tokens[open_paren - 1].kind != TOKEN_IDENT { return false }
+    callable: lsp_call_callable(view, index, open_paren - 1) ?? return false
+    if label == .Val(wanted) {
+        loop param in callable.params {
+            if param.label == wanted { return param.access == AccessConvention.Write }
+        }
+        return false
+    }
+    ^bound: arg_index
+    if bound >= callable.params.len() {
+        if callable.params.len() == 0 || !callable.params[callable.params.len() - 1].variadic { return false }
+        bound = callable.params.len() - 1
+    }
+    param: callable.params[bound]
+    if param.zone == ParamZone.LabelOnly { return false }
+    param.access == AccessConvention.Write
+}
+
+lsp_completion_write_item_json: fn(symbol: SemSymbol, uri: String) -> String {
+    data: if symbol.summary == "" { "" } else { ",\"data\":{{\"uri\":{foundation_json_quote(uri)},\"identity\":{foundation_json_quote(symbol.identity)}}}" }
+    doc: if symbol.provenance == .Builtin(_) && symbol.summary != "" { ",\"documentation\":{{\"kind\":\"markdown\",\"value\":{foundation_json_quote(lsp_completion_symbol_doc(symbol))}}}" } else { "" }
+    marked: "^{symbol.name}"
+    "{{\"label\":{foundation_json_quote(marked)},\"filterText\":{foundation_json_quote(symbol.name)},\"insertText\":{foundation_json_quote(marked)},\"kind\":{lsp_completion_item_kind(symbol.kind)},\"detail\":{foundation_json_quote(symbol.signature)}{doc}{data}}}"
+}
+
+// Whether `symbol` names a `priv(toolchain)` module: completion never offers
+// one, whichever package the document belongs to.
+lsp_completion_toolchain_module: fn(view: LSPView, symbol: SemSymbol) -> Bool {
+    if symbol.kind != SemSymbolKind.Module { return false }
+    module_index: lsp_module_index(view.checked, symbol.module_path) ?? return false
+    loop item in view.checked.modules[module_index].items {
+        if item == .Module(code_module) && ast_module_is_code(code_module) {
+            if code_module.toolchain_span != None && ast_name_text(view.checked.modules[module_index].ast_names, code_module.name) == symbol.name { return true }
+        }
+    }
+    false
 }
 
 lsp_completion_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
@@ -426,45 +567,50 @@ lsp_completion_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String 
     // Inside a marked block, the `lsp.completion` hooks of its marker's
     // package answer first.
     loop row in server.stage_items(view, TOOL_STAGE_LSP_COMPLETION, at: offset) {
-        if !row.label.starts_with(prefix) || seen.has_key("{row.label}:1") -> next
+        if !row.label.starts_with(prefix) || seen.has_key("{row.label}:1") { skip }
         seen["{row.label}:1"] = true
         items.push("{{\"label\":{foundation_json_quote(row.label)},\"kind\":1,\"detail\":{foundation_json_quote(row.detail)}}}")
     }
     if member == None {
-        lsp_discovery_option_completions(server, view, start, prefix, seen, items)
+        lsp_discovery_option_completions(server, view, start, prefix, ^seen, ^items)
     }
     if member == None && lsp_completion_statement_start(view.lexed, bytes, start) {
         loop snippet in LSP_COMPLETION_BIND_SNIPPETS {
-            if !snippet[0].starts_with(prefix) -> next
+            if !snippet[0].starts_with(prefix) { skip }
             items.push("{{\"label\":{foundation_json_quote(snippet[0])},\"kind\":15,\"detail\":{foundation_json_quote(snippet[1])},\"insertText\":{foundation_json_quote(snippet[2])},\"insertTextFormat\":2}}")
         }
     }
+    write_slot: if member == None && view.checked.index == .Val(index) { lsp_completion_in_write_arg_slot(view, index, start) } else { false }
     loop symbol in view.checked.symbols {
-        if !symbol.name.starts_with(prefix) -> next
-        candidate: if member == .Val(scope) -> lsp_member_candidate(symbol, scope) else -> lsp_scope_candidate(symbol, view.module_path, offset)
-        if !candidate -> next
+        if !symbol.name.starts_with(prefix) { skip }
+        candidate: if member == .Val(scope) { lsp_member_candidate(symbol, scope) } else { lsp_scope_candidate(symbol, view.module_path, offset) }
+        if !candidate || lsp_completion_toolchain_module(view, symbol) { skip }
         key: "{symbol.name}:{lsp_completion_item_kind(symbol.kind)}"
-        if seen.has_key(key) -> next
+        if seen.has_key(key) { skip }
         seen[key] = true
         if items.len() >= LSP_COMPLETION_LIMIT {
             incomplete = true
             break
         }
-        items.push(lsp_completion_item_json(symbol, view.uri))
+        if write_slot && (symbol.kind == SemSymbolKind.Local || symbol.kind == SemSymbolKind.Parameter) {
+            items.push(lsp_completion_write_item_json(symbol, view.uri))
+        } else {
+            items.push(lsp_completion_item_json(symbol, view.uri))
+        }
     }
     // A foreign word completes only once a word is written, and only to a
     // method no item already offers.
     if member == .Val(scope) && scope == .Owner(owner) && prefix != "" && !incomplete {
         range: lsp_range_json(lsp_byte_span_to_range(view.doc.text, Span{start: start, end: offset}))
         loop idiom in SEMA_METHOD_IDIOMS {
-            if !idiom.foreign.starts_with(prefix) || seen.has_key("{idiom.rename}:2") -> next
-            item: lsp_completion_foreign_item(view, owner, idiom, range) ?? next
+            if !idiom.foreign.starts_with(prefix) || seen.has_key("{idiom.rename}:2") { skip }
+            item: lsp_completion_foreign_item(view, owner, idiom, range) ?? skip
             seen["{idiom.rename}:2"] = true
             items.push(item)
         }
     }
     if member == None && !incomplete {
-        incomplete = lsp_completion_auto_imports(server, view, prefix, seen, items)
+        incomplete = lsp_completion_auto_imports(server, view, prefix, ^seen, ^items)
     }
     lsp_response(id, "{{\"isIncomplete\":{incomplete},\"items\":[{items.join(",")}]}}")
 }

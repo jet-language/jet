@@ -10,7 +10,7 @@
 // behind, under any load or pool size.
 package: {
     name: "fiber_teardown"
-    authority: { allow: [Exec, FS, FS.Read, IO, Mem.Alloc, Time, Time.Wait] }
+    authority: { allow: [Exec, FS, FS.Read, IO, Time] }
 }
 
 use {
@@ -21,13 +21,13 @@ use {
 
 TASKS: 2000
 
-waiter: fn(rx: Receiver<Int>) -> Int { rx.receive() ?? -1 }
+waiter: fn(rx: Receiver<Int>) -> Int { rx.receive() !! -1 }
 
 threads: fn() -[FS]> Int {
-    text: files.read("/proc/self/status") ?? panic("read status")
+    text: files.read("/proc/self/status") !! panic("read status")
     loop line in text.lines() {
         if line.starts_with("Threads:") {
-            return Int.parse(line.remove_prefix("Threads:").trim()) ?? -1
+            return Int.parse(line.remove_prefix("Threads:").trim()) !! -1
         }
     }
     -1
@@ -37,7 +37,7 @@ threads: fn() -[FS]> Int {
 // every run.
 shuffled: fn(count: Int) -> [Int] {
     ^order: [Int]{}
-    loop i in 0..<count -> order.push(i)
+    loop i in 0..<count { order.push(i) }
     ^seed: 12345
     loop k in 0..<count {
         seed = (seed * 1103515245 + 12345) % 2147483648
@@ -65,7 +65,7 @@ run: fn() {
     ^late: [Task<Int>]{}
     order: shuffled(TASKS)
     loop k in 0..<TASKS {
-        senders[order[k]].send(order[k])
+        senders[order[k]].send(order[k])!
         if k % 5 == 0 {
             { sender: tx, receiver: rx }: channel<Int>(capacity: 1)
             late_senders.push(tx)
@@ -75,24 +75,24 @@ run: fn() {
     ^right: 0
     ^at: 0
     loop handle in parked {
-        got: handle.join() ?? -1
-        if got == at -> right += 1
+        got: handle.join() !! -1
+        if got == at { right += 1 }
         at += 1
     }
     late_count: late.len()
     late_order: shuffled(late_count)
-    loop k in 0..<late_count -> late_senders[late_order[k]].send(TASKS + late_order[k])
+    loop k in 0..<late_count { late_senders[late_order[k]].send(TASKS + late_order[k])! }
     ^late_right: 0
     at = 0
     loop handle in late {
-        got: handle.join() ?? -1
-        if got == TASKS + at -> late_right += 1
+        got: handle.join() !! -1
+        if got == TASKS + at { late_right += 1 }
         at += 1
     }
     quiesced: tasks.quiesce()
     after: threads()
     print("{right} of {TASKS} and {late_right} of {late_count} returned what they were sent")
-    if quiesced && after == before -> print("threads unchanged true") else {
+    if quiesced && after == before { print("threads unchanged true") } else {
         print("threads unchanged false: quiesced {quiesced}, {before} before, {after} after")
     }
 }

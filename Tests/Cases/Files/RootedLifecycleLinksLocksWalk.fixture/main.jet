@@ -1,0 +1,138 @@
+package: {
+    name: "main"
+    authority: { allow: [Env, FS, FS.Add, FS.Read, FS.Replace, IO] }
+}
+
+// Symbolic links met while opening and walking, lock contention, refusal and
+// release, and an ignore-aware walk. Every walk is read through the generic
+// `Iterable`/`Iterator` protocol: `loop` over a `Walk`, or its cursor's
+// `next`.
+use {
+    files: core.files
+    time: core.time
+}
+
+kind: fn(error: IOError) -> String {
+    if error == {
+        .InvalidInput(_) -> "InvalidInput"
+        .NotFound(_) -> "NotFound"
+        .PermissionDenied(_) -> "PermissionDenied"
+        .TimedOut(_) -> "TimedOut"
+        .Canceled(_) -> "Canceled"
+        .Closed(_) -> "Closed"
+        .Protocol(_) -> "Protocol"
+        .Other(_) -> "Other"
+        .ResourceLimit(_) -> "ResourceLimit"
+        .AlreadyExists(_) -> "AlreadyExists"
+        .Unsupported(_) -> "Unsupported"
+    }
+}
+
+show_walk: fn(label: String, walk: Walk) {
+    loop item in walk {
+        entry: item.copy() !! {
+            print("{label}: error {kind(err)}")
+            skip
+        }
+        print("{label}: {entry.relative} dir={entry.is_dir} depth={entry.depth}")
+    }
+}
+
+opened_text: fn(path: String, links: LinkPolicy) -> String {
+    ^reader: files.open(path, links: links) !! return kind(err)
+    line: reader.read_line() !! return kind(err)
+    "read {line ?? "<end>"}"
+}
+
+created_text: fn(path: String, links: LinkPolicy) -> String {
+    ^writer: files.create(path, links: links) !! return kind(err)
+    writer.write_all("rewritten".bytes()) !! return kind(err)
+    "created"
+}
+
+lock_outcome: fn(path: String) -> String {
+    if files.try_lock(path) == {
+        .Val(_) -> "acquired"
+        .None -> "contended"
+        .Err(error) -> kind(error)
+    }
+}
+
+// The owner drops at this function's exit, which releases the lock.
+hold_and_probe: fn(path: String) {
+    held: files.lock(path) !! panic("first lock")
+    print("lock held: {held.path == path}")
+    print("try_lock while held: {lock_outcome(path)}")
+    waited: if files.lock(path, timeout: Val(time.duration_ms(5))) == {
+        .Ok(_) -> "acquired"
+        .Err(error) -> kind(error)
+    }
+    print("bounded lock while held: {waited}")
+}
+
+run: fn() {
+    scratch: files.temp_dir("rooted-links") !! panic("temp dir")
+    base: scratch.path
+    root: files.join(base, "root")
+    outside: files.join(base, "outside")
+    files.create_dir_all(files.join(root, "real")) !! panic("mkdir real")
+    files.create_dir_all(outside) !! panic("mkdir outside")
+    files.write(files.join(root, "real/data.txt"), "data") !! panic("write data")
+    files.write(files.join(outside, "secret.txt"), "secret") !! panic("write secret")
+    files.symlink(outside, files.join(root, "dir_link")) !! panic("dir link")
+    files.symlink("real/data.txt", files.join(root, "file_link")) !! panic("file link")
+    files.symlink("nowhere", files.join(root, "dangling")) !! panic("dangling link")
+    files.symlink("loop", files.join(root, "loop")) !! panic("loop link")
+
+    // A walk lists links as entries and never enters or resolves them, so the
+    // outside tree, a dangling link, and a self-loop are all just names.
+    show_walk("walk", files.walk(root))
+    ^cursor: files.walk_files(root).iter()
+    ^stepped: [String]{}
+    loop cursor.next() == .Val(item) {
+        entry: item !! panic("walk_files")
+        stepped.push(entry.relative)
+    }
+    print("walk_files by next: {stepped}")
+
+    // Opening through links: followed by default, refused on request.
+    print("open file link: {opened_text(files.join(root, "file_link"), .Follow)}")
+    print("open file link refused: {opened_text(files.join(root, "file_link"), .Refuse)}")
+    print("open dangling: {opened_text(files.join(root, "dangling"), .Follow)}")
+    print("open self-loop: {opened_text(files.join(root, "loop"), .Follow)}")
+    print("create through link refused: {created_text(files.join(root, "file_link"), .Refuse)}")
+    print("target kept: {files.read(files.join(root, "real/data.txt")) !! "?"}")
+    print("canonical link target is inside: {Path.from(files.canonicalize(files.join(root, "file_link")) !! "?").is_within(Path.from(files.canonicalize(root) !! "?"))}")
+    print("canonical dir link is inside: {Path.from(files.canonicalize(files.join(root, "dir_link")) !! "?").is_within(Path.from(files.canonicalize(root) !! "?"))}")
+
+    // Locks: contention, a bounded wait, refused lock paths, and release.
+    lock_path: files.join(base, "store.lock")
+    hold_and_probe(lock_path)
+    print("try_lock after release: {lock_outcome(lock_path)}")
+    print("lock file kept: {files.exists(lock_path)}")
+    files.symlink(lock_path, files.join(base, "alias.lock")) !! panic("lock link")
+    print("lock through link: {lock_outcome(files.join(base, "alias.lock"))}")
+    print("lock on directory: {lock_outcome(root)}")
+    print("lock under missing dir: {lock_outcome(files.join(base, "missing/x.lock"))}")
+
+    // Ignore-aware walk: root and nested `.gitignore` rules, a directory-only
+    // pattern, a negation, and an anchored pattern; the rules files
+    // themselves are not yielded.
+    tree: files.join(base, "tree")
+    files.create_dir_all(files.join(tree, "build")) !! panic("mkdir build")
+    files.create_dir_all(files.join(tree, "sub/build")) !! panic("mkdir sub build")
+    files.write(files.join(tree, ".gitignore"), "*.log\n!keep.log\nbuild/\n/anchored.txt\n") !! panic("root rules")
+    files.write(files.join(tree, "sub/.gitignore"), "local.tmp\n") !! panic("sub rules")
+    files.write(files.join(tree, "main.txt"), "m") !! panic("main")
+    files.write(files.join(tree, "noise.log"), "n") !! panic("noise")
+    files.write(files.join(tree, "keep.log"), "k") !! panic("keep")
+    files.write(files.join(tree, "anchored.txt"), "a") !! panic("anchored")
+    files.write(files.join(tree, "build/out.o"), "o") !! panic("out")
+    files.write(files.join(tree, "sub/anchored.txt"), "a") !! panic("sub anchored")
+    files.write(files.join(tree, "sub/local.tmp"), "t") !! panic("local")
+    files.write(files.join(tree, "sub/deep.log"), "d") !! panic("deep log")
+    files.write(files.join(tree, "sub/build/inner.o"), "i") !! panic("inner")
+    files.write(files.join(tree, "build.txt"), "b") !! panic("build txt")
+    show_walk("ignore walk", files.walk(tree, ".gitignore"))
+    show_walk("skip walk", files.walk(tree, ".gitignore", skip: [String]{"sub"}))
+}

@@ -1,6 +1,6 @@
 package: {
     name: "interaction_provider"
-    authority: { allow: [IO, Time.Wait] }
+    authority: { allow: [IO] }
 }
 
 use term: core.term
@@ -24,7 +24,7 @@ ScriptProvider: struct {
     state: Shared<ScriptState>,
 
     impl term.Interaction {
-        ask: fn(self, prompt: String) -[IO, Time.Wait]> String IOError! {
+        ask: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> String IOError! {
             ^guard: self.state.guard_edit()
             guard.value.log.push("ask({prompt})")
             reply: guard.value.answers[guard.value.cursor].copy()
@@ -32,7 +32,7 @@ ScriptProvider: struct {
             Ok(reply)
         }
 
-        choose: fn(self, prompt: String, options: [String]) -[IO, Time.Wait]> String IOError! {
+        choose: fn(self, prompt: String, options: [String]) -[IO, Time.Wait, State.Replace]> String IOError! {
             ^guard: self.state.guard_edit()
             guard.value.log.push("choose({prompt}, [{options.join(", ")}])")
             reply: guard.value.answers[guard.value.cursor].copy()
@@ -40,13 +40,13 @@ ScriptProvider: struct {
             Ok(reply)
         }
 
-        confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool Never! {
+        confirm: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> Bool {
             ^guard: self.state.guard_edit()
             guard.value.log.push("confirm({prompt})")
             guard.value.confirm_reply
         }
 
-        secret: fn(self, prompt: String) -[IO, Time.Wait]> String IOError! {
+        secret: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> String IOError! {
             ^guard: self.state.guard_edit()
             guard.value.log.push("secret({prompt})")
             reply: guard.value.answers[guard.value.cursor].copy()
@@ -54,7 +54,7 @@ ScriptProvider: struct {
             Ok(reply)
         }
 
-        progress: fn(self, label: String) -[IO, Time.Wait]> IOError! {
+        progress: fn(self, label: String) -[IO, Time.Wait, State.Replace]> IOError! {
             ^guard: self.state.guard_edit()
             guard.value.log.push("progress({label})")
             Ok()
@@ -71,33 +71,33 @@ AgentProvider: struct {
     state: Shared<AgentState>,
 
     impl term.Interaction {
-        ask: fn(self, prompt: String) -[IO, Time.Wait]> String IOError! {
+        ask: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> String IOError! {
             ^guard: self.state.guard_edit()
             guard.value.tool_calls.push("{{\"tool\":\"interaction.ask\",\"prompt\":\"{prompt}\"}}")
             Ok((guard.value.replies.get(prompt) ?? "").copy())
         }
 
-        choose: fn(self, prompt: String, options: [String]) -[IO, Time.Wait]> String IOError! {
+        choose: fn(self, prompt: String, options: [String]) -[IO, Time.Wait, State.Replace]> String IOError! {
             ^guard: self.state.guard_edit()
             ^quoted: [String]{}
-            loop opt in options -> quoted.push("\"{opt}\"")
+            loop opt in options { quoted.push("\"{opt}\"") }
             guard.value.tool_calls.push("{{\"tool\":\"interaction.choose\",\"prompt\":\"{prompt}\",\"options\":[{quoted.join(",")}]}}")
             Ok((guard.value.replies.get(prompt) ?? options[0]).copy())
         }
 
-        confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool Never! {
+        confirm: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> Bool {
             ^guard: self.state.guard_edit()
             guard.value.tool_calls.push("{{\"tool\":\"interaction.confirm\",\"prompt\":\"{prompt}\"}}")
             (guard.value.replies.get(prompt) ?? "false") == "true"
         }
 
-        secret: fn(self, prompt: String) -[IO, Time.Wait]> String IOError! {
+        secret: fn(self, prompt: String) -[IO, Time.Wait, State.Replace]> String IOError! {
             ^guard: self.state.guard_edit()
             guard.value.tool_calls.push("{{\"tool\":\"interaction.secret\",\"prompt\":\"{prompt}\"}}")
             Ok((guard.value.replies.get(prompt) ?? "").copy())
         }
 
-        progress: fn(self, label: String) -[IO, Time.Wait]> IOError! {
+        progress: fn(self, label: String) -[IO, Time.Wait, State.Replace]> IOError! {
             ^guard: self.state.guard_edit()
             guard.value.tool_calls.push("{{\"tool\":\"interaction.progress\",\"label\":\"{label}\"}}")
             Ok()
@@ -105,24 +105,36 @@ AgentProvider: struct {
     }
 }
 
-run_release_flow: fn() -[IO, Time.Wait]> String IOError! {
-    service: term.ask("Service: ")
-    env: term.choose("Environment:", [String]{"staging", "prod"})
+// One guided field, as a program asks for a single value: the answer, or
+// None when nothing could ask (no terminal) or the answer was blank.
+guided_text: fn(label: String, help: String) -[IO, Time.Wait, Context.Read, State.Replace]> String? IOError! {
+    field: term.GuidedField{label: label.copy(), help: help.copy(), value: "", choices: [String]{}, toggle: false, secret: false, multiline: false}
+    end: term.guided_page("", [term.GuidedField]{field}, fn(at: Int, value: String) { "" }, fn(values: [String]) { term.GuidedIssue?{None} })!
+    if end == .Submit(values) {
+        if !values[0].is_empty() { return Ok(Val(values[0].copy())) }
+    }
+    Ok(None)
+}
+
+run_release_flow: fn() -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! {
+    service: term.ask("Service: ")!
+    env: term.choose("Environment:", [String]{"staging", "prod"})!
     ok: term.confirm("Ship {service} to {env}?")
-    token: term.secret("API token: ")
-    term.progress("Deploying {service} to {env}")
-    region: term.prompt_guided("region", "target region", [String]{}) ?? "unset"
+    token: term.secret("API token: ")!
+    term.progress("Deploying {service} to {env}")!
+    region: guided_text("region", "target region") !! "unset"
     Ok("{service}/{env}/confirmed={ok}/token_len={token.len()}/region={region}")
 }
 
-run: fn() -[IO, Time.Wait]> IOError! {
-    // 1. Default TerminalInteraction: non-TTY guided prompts return None.
+run: fn() -[IO, Time.Wait, Context.Read, State.Replace]> IOError! {
+    // 1. Default TerminalInteraction: with no terminal a guided page ends
+    // without asking.
     is_default: if context.interaction == {
         .TerminalInteraction(_) -> true
         else -> false
     }
     print("default_terminal={is_default}")
-    non_tty: term.prompt_guided("target", "target name", [String]{})
+    non_tty: guided_text("target", "target name")!
     print("default_non_tty_guided={non_tty == None}")
 
     // 2. Scripted provider: deterministic testing, nested shadow/restore, task inheritance.
@@ -141,16 +153,16 @@ run: fn() -[IO, Time.Wait]> IOError! {
     script: ScriptProvider{state: script_state.copy()}
     inner: ScriptProvider{state: inner_state.copy()}
     #Context(interaction: script) {
-        summary: run_release_flow()
+        summary: run_release_flow()!
         print("script_summary={summary}")
         #Context(interaction: inner) {
-            nested: term.ask("Inner: ")
+            nested: term.ask("Inner: ")!
             print("nested_answer={nested}")
         }
         worker: task {
-            term.ask("Worker: ") ?? ""
+            term.ask("Worker: ") !! panic("worker ask")
         }
-        print("worker_answer={worker.join() ?? ""}")
+        print("worker_answer={worker.join() !! panic("worker task failed")}")
     }
     loop entry in script_state.guard_read().value.log { print("script_event={entry}") }
 
@@ -167,7 +179,7 @@ run: fn() -[IO, Time.Wait]> IOError! {
     }}
     agent: AgentProvider{state: agent_state.copy()}
     #Context(interaction: agent) {
-        summary: run_release_flow()
+        summary: run_release_flow()!
         print("agent_summary={summary}")
     }
     loop call in agent_state.guard_read().value.tool_calls { print("agent_tool={call}") }

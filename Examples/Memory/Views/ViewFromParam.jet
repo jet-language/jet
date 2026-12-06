@@ -3,59 +3,78 @@
 use_window: fn(window: View<Int> from packet, packet: [Int]) { print(window[0]) }
 
 run: fn() {
-    ^packet: [9, 8, 7]
+    packet: [9, 8, 7]
     window: packet[0..1]
     use_window(window, packet)
-    view_from_callback_lesson()
+    view_from_callback_lesson()!
+    text_callback_lesson()
     view_from_slots_lesson()
-    view_from_trait_lesson()
+    view_from_trait_lesson()!
 }
 
 // function-type `from` names which callback args a returned
 // view may borrow. Inference stays the default; this spelling is opt-in.
 // Function types do not keep surface parameter names through fmt, so the
 // owner spelling is the parser's synthetic `_N` index (same as an unnamed param).
-first_field: fn(line: String, _noise: String) -> View<str> {
-    text: line.before(":")
-    return text
+// The callback passed in states the same contract with its own `from line`.
+first_window: fn(line: [Int], _noise: [Int]) -> View<Int> from line {
+    window: line[0..1]
+    return window
 }
 
-scan: fn(input: String, noise: String, pick: fn(String, String) -> View<str> from _0) -> View<str> from input {
-    return pick(input, noise)
+scan: fn(input: [Int], noise: [Int], pick: fn([Int], [Int]) -> View<Int> from _0) -> View<Int> from input {
+    return pick(input, noise)!
 }
 
 view_from_callback_lesson: fn() {
+    packet: [40, 41]
+    ^filler: [0]
+    chosen: scan(packet, filler, first_window)!
+    // `from _0` keeps filler free while chosen is live.
+    filler = [50]
+    print(chosen[0])
+    print(filler[0])
+}
+
+// Text has no view type: a callback that cuts a field out of its input
+// returns a plain `String`, so no argument stays tied to the result and the
+// callback type names no source.
+first_field: fn(line: String, _noise: String) -> String { line.before(":") }
+
+scan_text: fn(input: String, noise: String, pick: fn(String, String) -> String) -> String { pick(input, noise) }
+
+text_callback_lesson: fn() {
     packet: "alpha:beta"
     ^filler: "ignored"
-    chosen: scan(packet, filler, first_field)
-    // `from _0` keeps filler free while chosen is live.
+    chosen: scan_text(packet, filler, first_field)
+    // A String result keeps no argument live, so filler is free.
     filler = "still ok"
     print(chosen)
     print(filler)
 }
 
 // per-slot `from (field: sources)` on an aggregate result.
-Token: struct {
-    text: View<str>,
+Window: struct {
+    head: View<Int>,
 }
 
-from_primary: fn(primary: String, _fallback: String) -> Token from (text: primary | _fallback) {
-    text: primary.before(":")
-    return Token{text: text}
+from_primary: fn(primary: [Int], _fallback: [Int]) -> Window from (head: primary | _fallback) {
+    head: primary[0..1]
+    return Window{head: head}
 }
 
-from_fallback: fn(_primary: String, fallback: String) -> Token from (text: _primary | fallback) {
-    text: fallback.before(":")
-    return Token{text: text}
+from_fallback: fn(_primary: [Int], fallback: [Int]) -> Window from (head: _primary | fallback) {
+    head: fallback[0..1]
+    return Window{head: head}
 }
 
 view_from_slots_lesson: fn() {
-    main: "alpha:1"
-    spare: "beta:2"
+    main: [20, 21]
+    spare: [30, 31]
     a: from_primary(main, spare)
     b: from_fallback(main, spare)
-    print(a.text)
-    print(b.text)
+    print(a.head[0])
+    print(b.head[0])
 }
 
 // A trait method may declare `from self` so the owner
@@ -75,5 +94,5 @@ Packet: struct {
 
 view_from_trait_lesson: fn() {
     p: Packet{data: [9, 8, 7]}
-    print(p.head()[0])
+    print(p.head()![0])
 }

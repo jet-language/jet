@@ -1,0 +1,530 @@
+// Bounded, versioned checked local-obligation projection for the semantic
+// index, compiler facade, and LSP reasoning surface.
+//
+// Reads immutable `LocalObligationPoint` snapshots already captured during
+// `JetSema`'s existing ownership and reachability pass. Performs no second
+// ownership analysis, exposes no mutable compiler state, and never reports
+// observed runtime values.
+use {
+    jet_driver.[JetDriverDocModule]
+    jet_foundation.[
+        DiagnosticSourceText,
+        LOCAL_OBLIGATIONS_SCHEMA,
+        LOCAL_OBLIGATIONS_SCHEMA_VERSION,
+        LocalObligationActiveView,
+        Span,
+        diagnostic_source_line_index,
+        diagnostic_source_text,
+        foundation_json_quote,
+        sha256_hex,
+    ]
+}
+
+// One row of the finite 12-plane local-obligation availability matrix.
+SemObligationAvailabilityRow: struct {
+    plane: String,
+    status: String,
+    default_coverage: String,
+    summary: String,
+}
+
+// Finite availability matrix accounting for every local-obligation plane.
+// Separates facts already public, checker-established local-flow facts,
+// unsupported projections, and non-applicable planes; never exports raw
+// runtime values or conflates module/name liveness with statement points.
+SEMINDEX_LOCAL_OBLIGATION_AVAILABILITY_MATRIX: [SemObligationAvailabilityRow]{
+    SemObligationAvailabilityRow{plane: "binding", status: "public_now", default_coverage: "checked", summary: "Binding definition identity, source span, parameter flag, and mutable vs immutable declaration."},
+    SemObligationAvailabilityRow{plane: "type_and_narrowing", status: "public_now", default_coverage: "checked", summary: "Checked binding type from the scope table; branch narrowing beyond binding type is not synthesized here."},
+    SemObligationAvailabilityRow{plane: "initialization", status: "checker_established", default_coverage: "checked", summary: "Initialized, partly_initialized, or uninitialized state from SemaOwnershipState.uninit."},
+    SemObligationAvailabilityRow{plane: "frozen", status: "checker_established", default_coverage: "checked", summary: "Mutable, immutable, or frozen state from SemaOwnershipState.declarations."},
+    SemObligationAvailabilityRow{plane: "sendability", status: "unsupported", default_coverage: "unsupported", summary: "Crossing sendability proofs apply at task/actor boundaries rather than arbitrary statement points."},
+    SemObligationAvailabilityRow{plane: "origin", status: "unsupported", default_coverage: "unavailable", summary: "Origin tracking applies only to #Track bindings and is not established for ordinary locals."},
+    SemObligationAvailabilityRow{plane: "ownership", status: "checker_established", default_coverage: "checked", summary: "Available, moved, partly_moved (with moved_fields), or deferred_move from SemaOwnershipState.moved."},
+    SemObligationAvailabilityRow{plane: "read_views", status: "checker_established", default_coverage: "checked", summary: "Active and invalidated views/loans naming owner, carrier, access, and lexical vs last-use lifetime."},
+    SemObligationAvailabilityRow{plane: "reachability", status: "checker_established", default_coverage: "checked", summary: "Reachable vs unreachable statement point from the existing statement checker pass."},
+    SemObligationAvailabilityRow{plane: "typestate", status: "unsupported", default_coverage: "unsupported", summary: "Finite state-graph transitions are published at item level in state_graphs, not per-local statement points."},
+    SemObligationAvailabilityRow{plane: "comptime_constraints", status: "unsupported", default_coverage: "unsupported", summary: "Compile-time value constraints are not projected as local-flow point obligations."},
+    SemObligationAvailabilityRow{plane: "cleanup", status: "checker_established", default_coverage: "unsupported", summary: "Scope cleanup obligations where single-use or a deferred close applies; unsupported/non-applicable otherwise."},
+}
+
+SemLocalObligationView: struct {
+    carrier: String,
+    carrier_span: Span,
+    owner: String,
+    owner_span: Span,
+    access: String,
+    lexical: Bool,
+    invalidated: Bool,
+    invalidated_span: Span?,
+    invalidated_verb: String,
+}
+
+SemLocalObligation: struct {
+    schema: String,
+    schema_version: Int,
+    source_id: String,
+    source_sha256: String,
+    byte: Int,
+    edge: String,
+    line: Int,
+    column: Int,
+    method: String,
+    freshness: String,
+    definition_id: String,
+    binding_name: String,
+    definition_span: Span,
+    binding_mutable: Bool,
+    binding_parameter: Bool,
+    binding_type: String,
+    access_required: String,
+    access_available: Bool,
+    ownership_state: String,
+    moved_fields: [String],
+    moved_span: Span?,
+    moved_consumer: String,
+    active_views: [SemLocalObligationView],
+    initialization_state: String,
+    frozen_state: String,
+    cleanup_obligations: [String],
+    cleanup_supported: Bool,
+    reachability_state: String,
+    truncated: Bool,
+    runtime_execution: String,
+}
+
+SemLocalObligationsReport: struct {
+    schema: String,
+    schema_version: Int,
+    method: String,
+    freshness: String,
+    coverage: String,
+    reason: String,
+    truncated: Bool,
+    runtime_execution: String,
+    points: [SemLocalObligation],
+    source_digests: [String:String]{[String:String]{}},
+}
+
+semindex_local_obligations_unavailable: fn(reason: String) -> SemLocalObligationsReport {
+    SemLocalObligationsReport{
+        schema: LOCAL_OBLIGATIONS_SCHEMA,
+        schema_version: LOCAL_OBLIGATIONS_SCHEMA_VERSION,
+        method: "static_derivation",
+        freshness: "unavailable",
+        coverage: "unavailable",
+        reason: reason.copy(),
+        truncated: false,
+        runtime_execution: "not_observed",
+        points: [SemLocalObligation]{},
+        source_digests: [String:String]{},
+    }
+}
+
+SemLineCol: struct {
+    line: Int,
+    column: Int,
+}
+
+// The 1-based line and byte column of `offset` in an indexed source: a
+// binary search of its line starts, so a module's points read its text
+// indexed once, never a copy and scan of the whole text per point.
+semindex_lo_line_col: fn(text: DiagnosticSourceText, offset: Int) -> SemLineCol {
+    limit: if offset < 0 { 0 } else if offset > text.bytes.len() { text.bytes.len() } else { offset }
+    line: diagnostic_source_line_index(text, limit)
+    SemLineCol{line: line + 1, column: limit - text.line_starts[line] + 1}
+}
+
+semindex_lo_view_from_fact: fn(view: LocalObligationActiveView) -> SemLocalObligationView {
+    SemLocalObligationView{
+        carrier: "{view.carrier}",
+        carrier_span: view.carrier_span,
+        owner: "{view.owner}",
+        owner_span: view.owner_span,
+        access: "{view.access}",
+        lexical: view.lexical,
+        invalidated: view.invalidated,
+        invalidated_span: view.invalidated_span.copy(),
+        invalidated_verb: "{view.invalidated_verb}",
+    }
+}
+
+semindex_lo_view_clone: fn(view: SemLocalObligationView) -> SemLocalObligationView {
+    SemLocalObligationView{
+        carrier: "{view.carrier}",
+        carrier_span: view.carrier_span,
+        owner: "{view.owner}",
+        owner_span: view.owner_span,
+        access: "{view.access}",
+        lexical: view.lexical,
+        invalidated: view.invalidated,
+        invalidated_span: view.invalidated_span.copy(),
+        invalidated_verb: "{view.invalidated_verb}",
+    }
+}
+
+semindex_lo_digests_clone: fn(digests: [String:String]) -> [String:String] {
+    ^out: [String:String]{}
+    loop (key, value) in digests {
+        out["{key}"] = "{value}"
+    }
+    out
+}
+
+semindex_lo_point_with_freshness: fn(point: SemLocalObligation, freshness: String) -> SemLocalObligation {
+    moved_fields: [loop field in point.moved_fields { "{field}" }]
+    active_views: [loop view in point.active_views { semindex_lo_view_clone(view) }]
+    cleanup_obligations: [loop duty in point.cleanup_obligations { "{duty}" }]
+    SemLocalObligation{
+        schema: "{point.schema}",
+        schema_version: point.schema_version,
+        source_id: "{point.source_id}",
+        source_sha256: "{point.source_sha256}",
+        byte: point.byte,
+        edge: "{point.edge}",
+        line: point.line,
+        column: point.column,
+        method: "{point.method}",
+        freshness: "{freshness}",
+        definition_id: "{point.definition_id}",
+        binding_name: "{point.binding_name}",
+        definition_span: point.definition_span,
+        binding_mutable: point.binding_mutable,
+        binding_parameter: point.binding_parameter,
+        binding_type: "{point.binding_type}",
+        access_required: "{point.access_required}",
+        access_available: point.access_available,
+        ownership_state: "{point.ownership_state}",
+        moved_fields: moved_fields,
+        moved_span: point.moved_span.copy(),
+        moved_consumer: "{point.moved_consumer}",
+        active_views: active_views,
+        initialization_state: "{point.initialization_state}",
+        frozen_state: "{point.frozen_state}",
+        cleanup_obligations: cleanup_obligations,
+        cleanup_supported: point.cleanup_supported,
+        reachability_state: "{point.reachability_state}",
+        truncated: point.truncated,
+        runtime_execution: "{point.runtime_execution}",
+    }
+}
+
+semindex_local_obligations_build: fn(modules: [JetDriverDocModule]) -> SemLocalObligationsReport {
+    ^points: [SemLocalObligation]{}
+    ^digests: [String:String]{}
+    ^any_truncated: false
+    loop doc_module in modules {
+        source_sha: sha256_hex(doc_module.source)
+        digests["{doc_module.path}"] = "{source_sha}"
+        text: diagnostic_source_text(doc_module.source)
+        loop function in doc_module.functions {
+            if function.local_obligations_truncated { any_truncated = true }
+            loop fact in function.local_obligations {
+                pos: semindex_lo_line_col(text, fact.span.start)
+                line: pos.line
+                col: pos.column
+                definition_id: "binding:{function.key}:{fact.binding_name}@{fact.binding_span.start}"
+                moved_fields: [loop field in fact.moved_fields { "{field}" }]
+                active_views: [loop view in fact.active_views { semindex_lo_view_from_fact(view) }]
+                cleanup_obligations: [loop duty in fact.cleanup_obligations { "{duty}" }]
+                points.push(
+                    SemLocalObligation{
+                        schema: LOCAL_OBLIGATIONS_SCHEMA,
+                        schema_version: LOCAL_OBLIGATIONS_SCHEMA_VERSION,
+                        source_id: "{doc_module.path}",
+                        source_sha256: "{source_sha}",
+                        byte: fact.span.start,
+                        edge: "{fact.edge}",
+                        line: line,
+                        column: col,
+                        method: "static_derivation",
+                        freshness: "current",
+                        definition_id: definition_id,
+                        binding_name: "{fact.binding_name}",
+                        definition_span: fact.binding_span,
+                        binding_mutable: fact.binding_mutable,
+                        binding_parameter: fact.binding_parameter,
+                        binding_type: "{fact.binding_type}",
+                        access_required: "{fact.access_required}",
+                        access_available: fact.access_available,
+                        ownership_state: "{fact.ownership_state}",
+                        moved_fields: moved_fields,
+                        moved_span: fact.moved_span.copy(),
+                        moved_consumer: "{fact.moved_consumer}",
+                        active_views: active_views,
+                        initialization_state: "{fact.initialization_state}",
+                        frozen_state: "{fact.frozen_state}",
+                        cleanup_obligations: cleanup_obligations,
+                        cleanup_supported: fact.cleanup_supported,
+                        reachability_state: "{fact.reachability_state}",
+                        truncated: function.local_obligations_truncated,
+                        runtime_execution: "not_observed",
+                    },
+                )
+            }
+        }
+    }
+    points.sort_by(fn(left: SemLocalObligation, right: SemLocalObligation) {
+        (left.source_id <=> right.source_id)
+            .then(left.byte <=> right.byte)
+            .then(left.edge <=> right.edge)
+            .then(left.definition_id <=> right.definition_id)
+    })
+    coverage: if any_truncated { "truncated" } else { "checked" }
+    SemLocalObligationsReport{
+        schema: LOCAL_OBLIGATIONS_SCHEMA,
+        schema_version: LOCAL_OBLIGATIONS_SCHEMA_VERSION,
+        method: "static_derivation",
+        freshness: "current",
+        coverage: coverage,
+        reason: "",
+        truncated: any_truncated,
+        runtime_execution: "not_observed",
+        points: points,
+        source_digests: digests,
+    }
+}
+
+// Clean-check publication gate for editor / LSP surfaces.
+// Invalid input never publishes recovered partial checker state as fresh: it
+// returns either `stale` over the last clean-checked snapshot or `unavailable`.
+// An edit that changes `current_sha256` against retained facts likewise marks
+// the retained snapshot `stale`.
+semindex_local_obligations_for_editor: fn(current_valid: Bool, current: SemLocalObligationsReport?, last_good: SemLocalObligationsReport?, source_id: String, current_sha256: String) -> SemLocalObligationsReport {
+    if current_valid {
+        if current == .Val(report) {
+            if report.coverage == "unavailable" || report.freshness == "unavailable" {
+                return semindex_local_obligations_unavailable(if report.reason != "" { "{report.reason}" } else { "unavailable" })
+            }
+            ^digest_mismatch: false
+            if source_id != "" && current_sha256 != "" {
+                if report.source_digests.get(source_id) == .Val(recorded_sha) {
+                    if recorded_sha != current_sha256 { digest_mismatch = true }
+                }
+            }
+            if !digest_mismatch {
+                loop point in report.points {
+                    if source_id == "" || point.source_id == source_id {
+                        if current_sha256 != "" && point.source_sha256 != current_sha256 {
+                            digest_mismatch = true
+                            break
+                        }
+                    }
+                }
+            }
+            if !digest_mismatch {
+                fresh_points: [loop point in report.points { semindex_lo_point_with_freshness(point, "current") }]
+                return SemLocalObligationsReport{
+                    schema: "{report.schema}",
+                    schema_version: report.schema_version,
+                    method: "static_derivation",
+                    freshness: "current",
+                    coverage: if report.truncated { "truncated" } else { "checked" },
+                    reason: "",
+                    truncated: report.truncated,
+                    runtime_execution: "not_observed",
+                    points: fresh_points,
+                    source_digests: semindex_lo_digests_clone(report.source_digests),
+                }
+            }
+            stale_points: [loop point in report.points { semindex_lo_point_with_freshness(point, "stale") }]
+            return SemLocalObligationsReport{
+                schema: "{report.schema}",
+                schema_version: report.schema_version,
+                method: "static_derivation",
+                freshness: "stale",
+                coverage: "stale",
+                reason: "source_edited_since_last_clean_check",
+                truncated: report.truncated,
+                runtime_execution: "not_observed",
+                points: stale_points,
+                source_digests: semindex_lo_digests_clone(report.source_digests),
+            }
+        }
+    }
+    if last_good == .Val(previous) {
+        if previous.coverage != "unavailable" && previous.freshness != "unavailable" {
+            stale_points: [loop point in previous.points { semindex_lo_point_with_freshness(point, "stale") }]
+            return SemLocalObligationsReport{
+                schema: "{previous.schema}",
+                schema_version: previous.schema_version,
+                method: "static_derivation",
+                freshness: "stale",
+                coverage: "stale",
+                reason: "invalid_input_retained_last_clean_check",
+                truncated: previous.truncated,
+                runtime_execution: "not_observed",
+                points: stale_points,
+                source_digests: semindex_lo_digests_clone(previous.source_digests),
+            }
+        }
+    }
+    semindex_local_obligations_unavailable("clean_check_required")
+}
+
+// Lookup one selected statement point by source, byte offset, and edge (`before` or `after`).
+semindex_local_obligation_at: fn(report: SemLocalObligationsReport, source_id: String, byte: Int, edge: String) -> SemLocalObligation? {
+    loop point in report.points {
+        if point.source_id == source_id && point.byte == byte && point.edge == edge {
+            return Val(semindex_lo_point_with_freshness(point, "{point.freshness}"))
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// JSON encoding (`jet.local-obligations/v1`)
+
+semindex_lo_json_escape: fn(value: String) -> String {
+    foundation_json_quote(value)
+}
+
+semindex_lo_json_bool: fn(value: Bool) -> String {
+    if value { "true" } else { "false" }
+}
+
+semindex_lo_json_span: fn(span: Span) -> String {
+    "{{\"start\":{span.start},\"end\":{span.end}}}"
+}
+
+semindex_lo_json_strings: fn(values: [String]) -> String {
+    parts: [loop item in values { semindex_lo_json_escape(item) }]
+    "[{parts.join(",")}]"
+}
+
+semindex_lo_view_json: fn(view: SemLocalObligationView) -> String {
+    invalidation: if view.invalidated_span == .Val(span) { ",\"invalidated_span\":{semindex_lo_json_span(span)},\"invalidated_verb\":{semindex_lo_json_escape(view.invalidated_verb)}" } else { "" }
+    "{{\"carrier\":{semindex_lo_json_escape(view.carrier)},\"carrier_span\":{semindex_lo_json_span(view.carrier_span)},\"owner\":{semindex_lo_json_escape(view.owner)},\"owner_span\":{semindex_lo_json_span(view.owner_span)},\"access\":{semindex_lo_json_escape(view.access)},\"lexical\":{semindex_lo_json_bool(view.lexical)},\"invalidated\":{semindex_lo_json_bool(view.invalidated)}{invalidation}}}"
+}
+
+semindex_local_obligation_json: fn(point: SemLocalObligation) -> String {
+    binding_type_field: if point.binding_type != "" { "{{\"coverage\":\"checked\",\"type\":{semindex_lo_json_escape(point.binding_type)}}}" } else { "{{\"coverage\":\"unavailable\"}}" }
+    moved_fields_json: if point.moved_fields.len() > 0 { ",\"moved_fields\":{semindex_lo_json_strings(point.moved_fields)}" } else { "" }
+    moved_span_json: if point.moved_span == .Val(span) { ",\"moved_span\":{semindex_lo_json_span(span)},\"moved_consumer\":{semindex_lo_json_escape(point.moved_consumer)}" } else { "" }
+    ownership_json: "{{\"coverage\":\"checked\",\"state\":{semindex_lo_json_escape(point.ownership_state)}{moved_fields_json}{moved_span_json}}}"
+    views_parts: [loop view in point.active_views { semindex_lo_view_json(view) }]
+    read_views_json: "{{\"coverage\":\"checked\",\"active\":[{views_parts.join(",")}]}}"
+    cleanup_json: if point.cleanup_supported { "{{\"coverage\":\"checked\",\"obligations\":{semindex_lo_json_strings(point.cleanup_obligations)}}}" } else { "{{\"coverage\":\"unsupported\"}}" }
+    facts_json: "{{\"binding\":{{\"coverage\":\"checked\",\"definition_id\":{semindex_lo_json_escape(point.definition_id)},\"name\":{semindex_lo_json_escape(point.binding_name)},\"mutable\":{semindex_lo_json_bool(point.binding_mutable)},\"parameter\":{semindex_lo_json_bool(point.binding_parameter)}}},\"type_and_narrowing\":{binding_type_field},\"initialization\":{{\"coverage\":\"checked\",\"state\":{semindex_lo_json_escape(point.initialization_state)}}},\"frozen\":{{\"coverage\":\"checked\",\"state\":{semindex_lo_json_escape(point.frozen_state)}}},\"sendability\":{{\"coverage\":\"unsupported\"}},\"origin\":{{\"coverage\":\"unavailable\"}},\"access\":{{\"coverage\":\"checked\",\"required\":{semindex_lo_json_escape(point.access_required)},\"available\":{semindex_lo_json_bool(point.access_available)}}},\"ownership\":{ownership_json},\"read_views\":{read_views_json},\"cleanup\":{cleanup_json},\"reachability\":{{\"coverage\":\"checked\",\"state\":{semindex_lo_json_escape(point.reachability_state)}}},\"typestate\":{{\"coverage\":\"unsupported\"}},\"comptime_constraints\":{{\"coverage\":\"unsupported\"}}}}"
+    "{{\"schema\":{semindex_lo_json_escape(point.schema)},\"schema_version\":{point.schema_version},\"source\":{{\"source_id\":{semindex_lo_json_escape(point.source_id)},\"sha256\":{semindex_lo_json_escape(point.source_sha256)}}},\"selection\":{{\"byte\":{point.byte},\"edge\":{semindex_lo_json_escape(point.edge)},\"line\":{point.line},\"column\":{point.column}}},\"method\":{semindex_lo_json_escape(point.method)},\"freshness\":{semindex_lo_json_escape(point.freshness)},\"binding\":{{\"definition_id\":{semindex_lo_json_escape(point.definition_id)},\"name\":{semindex_lo_json_escape(point.binding_name)},\"definition_span\":{semindex_lo_json_span(point.definition_span)},\"mutable\":{semindex_lo_json_bool(point.binding_mutable)}}},\"facts\":{facts_json},\"limits\":{{\"truncated\":{semindex_lo_json_bool(point.truncated)},\"runtime_execution\":{semindex_lo_json_escape(point.runtime_execution)}}}}}"
+}
+
+semindex_local_obligations_matrix_json: fn() -> String {
+    rows: [loop row in SEMINDEX_LOCAL_OBLIGATION_AVAILABILITY_MATRIX { "{{\"plane\":{semindex_lo_json_escape(row.plane)},\"status\":{semindex_lo_json_escape(row.status)},\"default_coverage\":{semindex_lo_json_escape(row.default_coverage)},\"summary\":{semindex_lo_json_escape(row.summary)}}}" }]
+    "[{rows.join(",")}]"
+}
+
+semindex_local_obligations_json: fn(report: SemLocalObligationsReport) -> String {
+    point_items: [loop point in report.points { semindex_local_obligation_json(point) }]
+    reason_field: if report.reason != "" { ",\"reason\":{semindex_lo_json_escape(report.reason)}" } else { "" }
+    "{{\"schema\":{semindex_lo_json_escape(report.schema)},\"schema_version\":{report.schema_version},\"method\":{semindex_lo_json_escape(report.method)},\"freshness\":{semindex_lo_json_escape(report.freshness)},\"coverage\":{semindex_lo_json_escape(report.coverage)}{reason_field},\"truncated\":{semindex_lo_json_bool(report.truncated)},\"runtime_execution\":{semindex_lo_json_escape(report.runtime_execution)},\"availability_matrix\":{semindex_local_obligations_matrix_json()},\"points\":[{point_items.join(",")}]}}"
+}
+
+#Test("local_obligations availability matrix covers all 12 planes without runtime values") {
+    assert(SEMINDEX_LOCAL_OBLIGATION_AVAILABILITY_MATRIX.len() == 12)
+    expected: [String]{
+        "binding",
+        "type_and_narrowing",
+        "initialization",
+        "frozen",
+        "sendability",
+        "origin",
+        "ownership",
+        "read_views",
+        "reachability",
+        "typestate",
+        "comptime_constraints",
+        "cleanup",
+    }
+    loop name in expected {
+        ^found: false
+        loop row in SEMINDEX_LOCAL_OBLIGATION_AVAILABILITY_MATRIX {
+            if row.plane == name {
+                found = true
+                assert(row.status == "public_now" || row.status == "checker_established" || row.status == "unsupported" || row.status == "non_applicable")
+                break
+            }
+        }
+        assert(found)
+    }
+}
+
+#Test("local_obligations clean-check gate distinguishes current, stale, and unavailable") {
+    sample_point: SemLocalObligation{
+        schema: LOCAL_OBLIGATIONS_SCHEMA,
+        schema_version: LOCAL_OBLIGATIONS_SCHEMA_VERSION,
+        source_id: "app/main.jet",
+        source_sha256: "abc123",
+        byte: 42,
+        edge: "before",
+        line: 3,
+        column: 5,
+        method: "static_derivation",
+        freshness: "current",
+        definition_id: "binding:fn:app/main.jet:run:values@12",
+        binding_name: "values",
+        definition_span: Span{start: 12, end: 18},
+        binding_mutable: true,
+        binding_parameter: false,
+        binding_type: "[Int]",
+        access_required: "write",
+        access_available: true,
+        ownership_state: "available",
+        moved_fields: [String]{},
+        moved_span: None,
+        moved_consumer: "",
+        active_views: [SemLocalObligationView]{},
+        initialization_state: "initialized",
+        frozen_state: "mutable",
+        cleanup_obligations: [String]{},
+        cleanup_supported: false,
+        reachability_state: "reachable",
+        truncated: false,
+        runtime_execution: "not_observed",
+    }
+    clean_report: SemLocalObligationsReport{
+        schema: LOCAL_OBLIGATIONS_SCHEMA,
+        schema_version: LOCAL_OBLIGATIONS_SCHEMA_VERSION,
+        method: "static_derivation",
+        freshness: "current",
+        coverage: "checked",
+        reason: "",
+        truncated: false,
+        runtime_execution: "not_observed",
+        points: [SemLocalObligation]{sample_point},
+    }
+
+    // 1. Clean current check with matching digest -> current + checked.
+    fresh: semindex_local_obligations_for_editor(true, Val(clean_report), None, "app/main.jet", "abc123")
+    assert(fresh.freshness == "current")
+    assert(fresh.coverage == "checked")
+    assert(fresh.points.len() == 1)
+    assert(fresh.points[0].freshness == "current")
+
+    // 2. Edit changes digest -> retained facts explicitly marked stale.
+    edited: semindex_local_obligations_for_editor(true, Val(clean_report), None, "app/main.jet", "def456")
+    assert(edited.freshness == "stale")
+    assert(edited.coverage == "stale")
+    assert(edited.points.len() == 1)
+    assert(edited.points[0].freshness == "stale")
+
+    // 3. Invalid editor input with last clean snapshot -> stale (never current!).
+    invalid_with_last: semindex_local_obligations_for_editor(false, None, Val(clean_report), "app/main.jet", "bad999")
+    assert(invalid_with_last.freshness == "stale")
+    assert(invalid_with_last.coverage == "stale")
+    assert(invalid_with_last.points.len() == 1)
+    assert(invalid_with_last.points[0].freshness == "stale")
+
+    // 4. Invalid editor input with no last clean snapshot -> unavailable (never empty checked!).
+    invalid_none: semindex_local_obligations_for_editor(false, None, None, "app/main.jet", "bad999")
+    assert(invalid_none.freshness == "unavailable")
+    assert(invalid_none.coverage == "unavailable")
+    assert(invalid_none.points.len() == 0)
+
+    // 5. JSON encoding preserves schema, static_derivation, not_observed, and coverage fields.
+    encoded: semindex_local_obligations_json(fresh)
+    assert(encoded.contains("\"schema\":\"jet.local-obligations/v1\""))
+    assert(encoded.contains("\"method\":\"static_derivation\""))
+    assert(encoded.contains("\"runtime_execution\":\"not_observed\""))
+    assert(encoded.contains("\"sendability\":{{\"coverage\":\"unsupported\"}}"))
+    assert(encoded.contains("\"origin\":{{\"coverage\":\"unavailable\"}}"))
+}

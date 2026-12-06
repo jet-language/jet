@@ -32,7 +32,9 @@ use {
         JET_CONFIG_VALUE_NAME,
         JetConfigOutcome,
         JetModuleValuesOutcome,
+        InternerDelta,
         NamedCtValue,
+        interner,
         diagnostic_from_registry,
         jet_config_data_value,
         jet_config_eval_diagnostic,
@@ -46,12 +48,12 @@ use {
 }
 
 jet_config_evaluate_program: fn(program: String, base_dir: String) -> JetConfigOutcome {
-    result: jet_config_checked(program, base_dir, false) ?? return JetConfigOutcome.Refused{diagnostic: err.diagnostic}
+    result: jet_config_checked(program, base_dir, false) !! return JetConfigOutcome.Refused{diagnostic: err.diagnostic}
     loop value in result.comptime_values {
         if value.kind != SemaComptimeItemKind.Constant || !symbol_key_names(value.key, JET_CONFIG_VALUE_NAME) {
-            next
+            skip
         }
-        converted: sema_user_template_ct_value(value.value) ?? return JetConfigOutcome.Refused{diagnostic: jet_config_eval_diagnostic(None, "this config value's result has a shape a config value can't hold")}
+        converted: sema_user_template_ct_value(result.doc_interner ?? interner(), [InternerDelta]{}, value.value) ?? return JetConfigOutcome.Refused{diagnostic: jet_config_eval_diagnostic(None, "this config value's result has a shape a config value can't hold")}
         return JetConfigOutcome.Value{value: converted}
     }
     JetConfigOutcome.Refused{diagnostic: jet_config_eval_diagnostic(None, "this config value produced no build-time value")}
@@ -64,7 +66,7 @@ jet_config_evaluate_program: fn(program: String, base_dir: String) -> JetConfigO
 // unreadable. The first error of the check keeps its span, a span of the
 // requester's source.
 jet_config_module_values: fn(program: String, base_dir: String) -> JetModuleValuesOutcome {
-    result: jet_config_checked(program, base_dir, true) ?? return jet_module_values_refused(err.diagnostic)
+    result: jet_config_checked(program, base_dir, true) !! return jet_module_values_refused(err.diagnostic)
     ^owner: ""
     loop value in result.comptime_values {
         if value.kind == SemaComptimeItemKind.Constant && symbol_key_names(value.key, JET_CONFIG_VALUE_NAME) {
@@ -77,10 +79,10 @@ jet_config_module_values: fn(program: String, base_dir: String) -> JetModuleValu
     ^values: [NamedCtValue]{}
     ^unreadable: [String]{}
     loop value in result.comptime_values {
-        if value.kind != SemaComptimeItemKind.Constant || !value.key.starts_with(owner) -> next
+        if value.kind != SemaComptimeItemKind.Constant || !value.key.starts_with(owner) { skip }
         name: value.key.slice(owner.len()..<value.key.len())
-        if name == JET_CONFIG_VALUE_NAME || name.contains(".") -> next
-        if sema_user_template_ct_value(value.value) == {
+        if name == JET_CONFIG_VALUE_NAME || name.contains(".") { skip }
+        if sema_user_template_ct_value(result.doc_interner ?? interner(), [InternerDelta]{}, value.value) == {
             .Val(converted) -> {
                 values.push(NamedCtValue{name: name, value: jet_config_data_value(converted)})
             }
@@ -99,11 +101,11 @@ jet_config_checked: fn(program: String, base_dir: String, spans: Bool) -> JetDri
             return Err(ComptimeEvalError{diagnostic: diagnostic_from_registry("E2105", None, what, jet_cli_why("E2105"), fix)})
         }
     }
-    result: jet_config_compile(program, core_sources, base_dir) ?? return Err(ComptimeEvalError{diagnostic: jet_config_eval_diagnostic(None, "this config value could not be evaluated: {err}")})
+    result: jet_config_compile(program, core_sources, base_dir) !! return Err(ComptimeEvalError{diagnostic: jet_config_eval_diagnostic(None, "this config value could not be evaluated: {err:Debug}")})
     loop diagnostic in result.diagnostics {
         if diagnostic.severity == DIAGNOSTIC_ERROR {
             in_program: (diagnostic.source_path ?? JET_CONFIG_VALUE_FILE).ends_with(JET_CONFIG_VALUE_FILE)
-            span: if spans && in_program -> diagnostic.span else -> None
+            span: if spans && in_program { diagnostic.span } else { None }
             return Err(ComptimeEvalError{diagnostic: diagnostic_from_registry(diagnostic.code, span, diagnostic.what, diagnostic.why, diagnostic.fix)})
         }
     }
@@ -117,23 +119,23 @@ jet_config_checked: fn(program: String, base_dir: String, spans: Bool) -> JetDri
 // directory (relative `embed_file` paths resolve there) and run its comptime
 // stage. The driver makes dynamic host calls with no effect bound, so this
 // stays unannotated like `jet_cli_compile_file`.
-jet_config_compile: fn(program: String, core_sources: [JetDriverCoreSource], base_dir: String) -> JetDriverCompileResult {
-    root: config_files.realpath(base_dir) ?? base_dir
-    path: if root == "/" -> "/{JET_CONFIG_VALUE_FILE}" else -> "{root}/{JET_CONFIG_VALUE_FILE}"
+jet_config_compile: fn(program: String, core_sources: ^^[JetDriverCoreSource], base_dir: String) -> JetDriverCompileResult Err! {
+    root: config_files.realpath(base_dir) !! base_dir.copy()
+    path: if root == "/" { "/{JET_CONFIG_VALUE_FILE}" } else { "{root}/{JET_CONFIG_VALUE_FILE}" }
     identity: "config-value-root:{root}"
     snapshot: JetDriverAuthorizedSourceSnapshot{
         roots: [JetDriverAuthorizedSourceRoot]{
             JetDriverAuthorizedSourceRoot{
                 canonical_path: root,
-                identity: identity,
+                identity: identity.copy(),
                 allow_hardlinks: false,
-                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: path, relative_path: JET_CONFIG_VALUE_FILE, identity: "config-value-file:{path}", source: program}},
+                files: [JetDriverAuthorizedSourceFile]{JetDriverAuthorizedSourceFile{path: path.copy(), relative_path: JET_CONFIG_VALUE_FILE, identity: "config-value-file:{path}", source: program.copy()}},
                 foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
             },
         },
         entry_root_identity: identity,
         entry_path: path,
     }
-    request: jet_cli_driver_request(snapshot, core_sources, None, JetDriverCompileMode.Comptime)
-    jet_driver_compile(request)
+    request: jet_cli_driver_request(snapshot, ^^core_sources, None, JetDriverCompileMode.Comptime)
+    jet_driver_compile(request)!
 }

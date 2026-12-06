@@ -1,0 +1,42 @@
+// @all_diags
+// Stage-2 copy-work E0204 repro, accepted: `look(xs[0], bump(^xs))` reads the
+// scalar element `xs[0]` as a copy that ends with its own evaluation, so the
+// nested call's write to `xs` overlaps no live access (the spec's "a copied
+// scalar" read beside a write). The same holds for a later argument that only
+// reads a scalar (`grow(^xs, xs.len())`), for disjoint struct fields, and for a
+// receiver method that touches only fields the argument does not move.
+Pair: struct {
+    left: [Int],
+    right: [Int],
+}
+
+Box: struct {
+    items: [Int],
+    count: Int,
+
+    absorb_count: fn(^self, extra: ^^[Int]) {
+        self.count += extra.len()
+    }
+}
+
+look: fn(x: Int, n: Int) -> Int { x + n }
+
+bump: fn(xs: ^[Int]) -> Int {
+    xs.push(9)
+    xs.len()
+}
+
+grow: fn(xs: ^[Int], n: Int) { xs.push(n) }
+
+merge_parts: fn(a: ^[Int], b: ^^[Int]) { a.push(b.len()) }
+
+run: fn() {
+    ^xs: [Int]{1, 2}
+    print(look(xs[0], bump(^xs)))
+    grow(^xs, xs.len())
+    ^p: Pair{left: [Int]{1}, right: [Int]{2, 3}}
+    merge_parts(^p.left, p.right.move())
+    ^box: Box{items: [Int]{4, 5}, count: 0}
+    box.absorb_count(box.items.move())
+    print(xs.len() + p.left.len() + box.count)
+}

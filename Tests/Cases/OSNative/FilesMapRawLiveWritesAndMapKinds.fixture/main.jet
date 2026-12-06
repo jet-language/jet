@@ -1,0 +1,115 @@
+// Contrasts `#Unsafe files.map_raw` (direct live MAP_SHARED mapping) against
+// safe `files.map` (isolated against external writes and truncation), and
+// prints `mapped.kind()` across Held -> Copy lease break, immediate Copy and
+// empty Copy. The Clone and direct paths have their own cases
+// (a_mapped_file_on_*), which name the file system they need.
+use {
+    files: core.files
+    process: core.process
+    time: core.time
+}
+
+PAGE: 4096
+
+make_two_pages: fn(a: U8, b: U8) -> [U8] {
+    ^bytes: [U8]{}
+    loop _ in 0..<PAGE { bytes.push(a) }
+    loop _ in 0..<PAGE { bytes.push(b) }
+    bytes
+}
+
+kind_label: fn(kind: files.MapKind) -> String {
+    if kind == {
+        .Clone -> "Clone"
+        .Held -> "Held"
+        .Copy -> "Copy"
+    }
+}
+
+run: fn() {
+    scratch: files.temp_dir("map-raw-kinds")!
+
+    // 1. Live MAP_SHARED visibility via `#Unsafe files.map_raw` contrasted with
+    //    safe `files.map` isolation on the exact same multi-page file.
+    path: files.join(scratch.path, "live.bin")
+    files.write_bytes(path, make_two_pages(U8{65}, U8{66}))!
+
+    safe: files.map(path)!
+    safe_view: safe.window_len(0, PAGE * 2) !! panic("safe window")
+    safe_before_kind: safe.kind()
+    was_held: safe_before_kind == .Held
+    print("safe kind before write ok: {safe_before_kind == .Clone || safe_before_kind == .Held}")
+
+    #Unsafe("test controls the sole external writer process, overwrites in place without truncating while raw is live, and drops raw before truncation") {
+        raw: files.map_raw(path)!
+        raw_view: raw.window_len(0, PAGE * 2) !! panic("raw window")
+        print("before write: raw={raw_view[0]},{raw_view[PAGE]} safe={safe_view[0]},{safe_view[PAGE]}")
+
+        write_status: process.call(
+            process.cmd(
+                [
+                    "sh",
+                    "-c",
+                    "printf ZZZZ | dd of=\"$1\" conv=notrunc status=none && printf YYYY | dd of=\"$1\" bs=1 seek=4096 conv=notrunc status=none",
+                    "sh",
+                    path,
+                ],
+            ),
+        )!
+        print("overwrite status: {write_status}")
+        print("after write: raw={raw_view[0]},{raw_view[PAGE]} safe={safe_view[0]},{safe_view[PAGE]}")
+    }
+
+    // After raw is dropped, truncating the file leaves safe_view intact with no SIGBUS.
+    trunc_status: process.call(process.cmd(["sh", "-c", ": > \"$1\"", "sh", path]))!
+    print("truncate status: {trunc_status}")
+    print("safe after truncate: {safe_view[0]},{safe_view[PAGE]} len={safe.len()}")
+
+    safe_after_kind: safe.kind()
+    transition_ok: if safe_after_kind == {
+        .Clone -> !was_held
+        .Held -> false
+        .Copy -> was_held
+    }
+    print("safe kind transition ok: {transition_ok} (after={kind_label(safe_after_kind)})")
+
+    // 2. Immediate Copy when another process holds the file open for writing at map time.
+    busy_path: files.join(scratch.path, "busy.bin")
+    ready_path: files.join(scratch.path, "ready")
+    go_path: files.join(scratch.path, "go")
+    files.write_bytes(busy_path, make_two_pages(U8{70}, U8{71}))!
+
+    busy_for_task: busy_path.copy()
+    ready_for_task: ready_path.copy()
+    go_for_task: go_path.copy()
+    holder: task {
+        process.call(
+            process.cmd(
+                [
+                    "sh",
+                    "-c",
+                    "exec 3<>\"$1\"; printf ok > \"$2\"; while [ ! -f \"$3\" ]; do sleep 0.01; done; exec 3>&-",
+                    "sh",
+                    busy_for_task,
+                    ready_for_task,
+                    go_for_task,
+                ],
+            ),
+        )!
+    }
+    loop !files.exists(ready_path) { time.sleep(5ms) }
+
+    busy_map: files.map(busy_path)!
+    busy_kind: busy_map.kind()
+    print("busy kind ok: {busy_kind == .Copy || busy_kind == .Clone}")
+
+    files.write(go_path, "go")!
+    holder_status: holder.join() !! panic("join")
+    print("busy holder status: {holder_status}")
+
+    // 3. Empty file reports Copy.
+    empty_path: files.join(scratch.path, "empty.bin")
+    files.write(empty_path, "")!
+    empty_map: files.map(empty_path)!
+    print("empty kind: {kind_label(empty_map.kind())}")
+}

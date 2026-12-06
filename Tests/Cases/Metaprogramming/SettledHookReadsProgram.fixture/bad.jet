@@ -1,0 +1,46 @@
+use {
+    compiler: core.compiler
+}
+
+// A `#On(compiler.settled)` hook reads the settled program: each
+// function's FunctionInfo, with its `#Recorded` calls and how many loops
+// hold each. It answers a finding for each recorded call written inside a
+// loop, at that call, and the check reports it as its own. Here `total`
+// queries inside its loop, so the check reports the call.
+QueryInLoop: struct {
+    caller: String,
+    callees: String,
+
+    impl Diagnostic {
+        code: "known.QueryInLoop",
+
+        what: fn(self) -> String { "`{self.caller}` runs a query inside a loop (it calls {self.callees})" }
+
+        why: fn(self) -> String { "a query per item makes one round trip per item" }
+
+        fix: fn(self) -> String { "query once before the loop" }
+    }
+}
+
+#Recorded
+query: fn(text: String) -> Int { text.len() }
+
+total: fn(names: [String]) -> Int {
+    ^sum: 0
+    loop name in names { sum += query(name) }
+    sum
+}
+
+#On(compiler.settled) audit: fn(round: compiler.Round) -> [CompilerRejection] {
+    ^found: [CompilerRejection]{}
+    loop function in round.functions {
+        loop call in function.recorded {
+            if call.loops > 0 {
+                found.push(reject(QueryInLoop{caller: function.name.copy(), callees: function.callees.join(", ")}, at: call))
+            }
+        }
+    }
+    found
+}
+
+run: fn() { print(total([String]{"a", "b"})) }

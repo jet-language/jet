@@ -262,8 +262,8 @@ use {
 }
 
 run: fn() (EncodingError | IOError)! {
-    input: files.open("catalog.json") ?? return
-    reader: json.reader(input, limits: encoding.EncodingLimits.safe()) ?? return
+    input: files.open("catalog.json") !! return
+    reader: json.reader(input, limits: encoding.EncodingLimits.safe()) !! return
     loop event in reader {
         if event == .Key("item") { print("item") }
     }
@@ -746,19 +746,19 @@ Book: struct {
 
 run: fn() (XMLError | [FieldError])! {
     source: "<catalog><book id=\"7\"><title>Hi</title></book></catalog>"
-    document: xml.parse(source) ?? return
-    root: xml.root(document) ?? return
-    name: xml.expanded_name(root) ?? return
+    document: xml.parse(source) !! return
+    root: xml.root(document) !! return
+    name: xml.expanded_name(root) !! return
     print(name.local)
-    print((xml.attribute(root, "id")) ?? "missing")
-    children: xml.content(root) ?? return
+    print(xml.attribute(root, "id")! ?? "missing")
+    children: xml.content(root) !! return
     loop child in children {
-        child_name: xml.expanded_name(child) ?? return
+        child_name: xml.expanded_name(child) !! return
         print(child_name.local)
     }
-    catalog: xml.decode<Catalog>(source) ?? return
-    wire: xml.to_bytes(document, xml.XMLRenderOptions.safe()) ?? return
-    decoded: xml.decode_bytes<Catalog>(wire) ?? return
+    catalog: xml.decode<Catalog>(source) !! return
+    wire: xml.to_bytes(document, xml.XMLRenderOptions.safe()) !! return
+    decoded: xml.decode_bytes<Catalog>(wire) !! return
     print(catalog.book.len())
     print(decoded.book[0].title)
 }
@@ -772,12 +772,12 @@ use xml: core.encoding.xml
 
 inspect: fn() (XMLError | [FieldError])! {
     source: "<!DOCTYPE p [<!ENTITY legal 'ok'>]><p a='1'>hi <b>x</b><!--c--><![CDATA[<&]]>&legal;</p>"
-    document: xml.parse(source) ?? return
-    root: xml.root(document) ?? return
-    name: xml.expanded_name(root) ?? return
+    document: xml.parse(source) !! return
+    root: xml.root(document) !! return
+    name: xml.expanded_name(root) !! return
     print(name.local)
-    print((xml.attribute(root, "a")) ?? "missing")
-    children: xml.content(root) ?? return
+    print((xml.attribute(root, "a") !! None) ?? "missing")
+    children: xml.content(root) !! return
     print(children.len())
 }
 ```
@@ -893,8 +893,8 @@ I4-gated, while runtime `EncodingError` text follows the shared law.
 use json: core.encoding.json
 
 run: fn() {
-    data: json.parse(`{"b":-0.0,"a":1e30}`) ?? panic("parse")
-    canonical: json.canonical(data) ?? panic("canonical")
+    data: json.parse(`{"b":-0.0,"a":1e30}`) !! panic("parse")
+    canonical: json.canonical(data) !! panic("canonical")
 
     print(canonical)
 }
@@ -902,6 +902,101 @@ run: fn() {
 // {"a":1e+30,"b":0}
 // json.canonical(json.parse("9007199254740993"))
 // JSON Unsupported at byte 0, path $: JCS requires Int exactly representable as IEEE 754 binary64; encode this integer as Text
+```
+
+## JSON with comments
+
+`core.encoding.jsonc` is the one commented JSON dialect. It reads `//` line
+comments and `/* */` block comments outside strings as whitespace and is
+otherwise strict JSON: a trailing comma, a repeated object key, a `NaN` or
+`Infinity` spelling, invalid UTF-8 and every `EncodingLimits` bound stay
+errors, numbers keep their exact token, and `max_total_bytes` counts comment
+bytes. It shares the JSON parser: each comment byte becomes a space and a line
+break inside a block comment stays, so an error's byte offset, line, column
+and path are those of the text as written. A block comment that never closes
+is `Truncated` at its `/*`. Errors carry format JSON.
+
+Strict `core.encoding.json` still rejects a comment, at the comment's first
+byte, with a reason naming `core.encoding.jsonc`. The dialect exports `parse`,
+`parse_allow_duplicates`, `decode<T>` (a parse failure is one root
+`FieldError` naming its line and column) and `to_string`, which writes ordinary
+JSON; comments are not preserved. (D-CORE-JSONC1=A)
+
+```jet
+use jsonc: core.encoding.jsonc
+
+#Codable
+CountRecord: struct {
+    count: Int,
+}
+
+run: fn() {
+    record: jsonc.decode<CountRecord>("{{\n// count setting\n\"count\":2\n}}") !! panic("decode")
+    print(record.count)
+}
+
+// 2
+// jsonc.parse("[1, // last\n]") is Err: trailing commas are not allowed in JSON (line 2, column 1)
+```
+
+## INI configuration
+
+`core.encoding.ini` is the one INI dialect. `parse` reads a document into a
+`Dyn` Object of section Objects whose values are Text, in source order and
+spelled as written; it never interpolates or guesses a type. Every option sits
+in a named `[section]`, and `key = value` and `key: value` both delimit. `#`
+and `;` start a comment only as a line's first non-blank character, so a value
+keeps any later `#` or `;`. An indented line continues the option above it,
+joined with a line feed; a blank line ends the value, a comment line does not,
+and an indented line with no option above it is an error. Names are
+case-sensitive. A repeated section or a repeated option in one section is a
+Syntax error at the repeat that names the line of the first; an option before
+the first header, an option without a delimiter and a malformed header are
+Syntax errors at their line and column, with path `/section/key` where one
+applies. `max_total_bytes` bounds the text and `max_item_bytes` each joined
+value. Errors carry format INI.
+
+`decode<T>` reads the same text into a `Codable` type. `DEFAULT` stays an
+ordinary section of the `parse` tree; a typed decode gives every other section
+the `DEFAULT` options it does not set itself and does not read `DEFAULT` as a
+section of its own. A value converts by its field's declared type: an Int is
+an exact signed decimal, a Float a finite decimal, a Bool one of `1`, `yes`,
+`true`, `on`, `0`, `no`, `false` or `off` in any case, and a String stays
+text; each refusal is its own `FieldError` at `section.key`, and a parse
+failure is one root `FieldError` naming its line and column. Interpolation is
+opt-in: `decode_interpolated` expands `%(key)s` and `%%`, and
+`decode_interpolated_extended` expands `${key}`, `${section:key}` and `$$`.
+Both expand every option eagerly and fail at `section.key` on a missing
+reference, a cycle, malformed syntax, a reference nested deeper than
+`IniLimits.max_interpolation_depth` (32) or output beyond
+`max_interpolated_bytes` (8 MiB). `to_string` writes an Object of section
+Objects with Text, Bool or number values deterministically, one `key = value`
+line per option, continuation lines indented by four spaces and a blank line
+between sections; any value, name or shape `parse` would not read back the
+same is `Unsupported` at its path, and comments are not preserved. Nothing
+reads the environment or discovers files. (D-CORE-INI1=A)
+
+```jet
+use ini: core.encoding.ini
+
+#Codable
+Server: struct {
+    port: U16,
+    debug: Bool,
+}
+
+#Codable
+Config: struct {
+    server: Server,
+}
+
+run: fn() {
+    config: ini.decode<Config>("[DEFAULT]\ndebug = no\n[server]\nport = 8080\n") !! panic("decode")
+    print("{config.server.port} {config.server.debug}")
+}
+
+// 8080 false
+// ini.parse("[a]\nx = 1\nx = 2\n") is Err: duplicate option `x` in section `a` (first at line 2) (line 3, column 1)
 ```
 
 ## CBOR binary interchange
@@ -923,9 +1018,9 @@ Tick: struct { count: Int }
 
 run: fn() {
     tick: Tick{ count: 1 }
-    bytes: cbor.to_bytes(tick) ?? panic("encode")
-    back: cbor.decode<Tick>(bytes) ?? panic("decode")
-    hash: crypto.sha256(cbor.to_bytes_canonical(tick) ?? panic("canonical"))
+    bytes: cbor.to_bytes(tick) !! panic("encode")
+    back: cbor.decode<Tick>(bytes) !! panic("decode")
+    hash: crypto.sha256(cbor.to_bytes_canonical(tick) !! panic("canonical"))
     _: back
     print(hash)
 }
@@ -1080,20 +1175,78 @@ Header: struct { id: Int }
 
 run: fn() {
     packet: Packet{ id: 7, payload: [U8]{222, 173} }
-    bytes: cbor.to_bytes(packet) ?? panic("encode")
-    decoded: cbor.decode<Packet>(bytes) ?? panic("decode")
-    stable: cbor.to_bytes_canonical(packet) ?? panic("canonical")
-    data: cbor.parse(cbor.to_bytes(Header{ id: 7 }) ?? panic("header"), cbor.CBOROptions.safe()) ?? panic("parse")
+    bytes: cbor.to_bytes(packet) !! panic("encode")
+    decoded: cbor.decode<Packet>(bytes) !! panic("decode")
+    stable: cbor.to_bytes_canonical(packet) !! panic("canonical")
+    data: cbor.parse(cbor.to_bytes(Header{ id: 7 }) !! panic("header"), cbor.CBOROptions.safe()) !! panic("parse")
     _: decoded
     _: stable
     _: data
 
     malformed: [U8]{0xA2, 0x62, 0x69, 0x64, 0x07, 0x67, 0x70, 0x61, 0x79, 0x6C, 0x6F, 0x61, 0x64, 0x42, 0xDE}
-    failed: cbor.decode<Packet>(malformed) ?? panic("expected failure")
+    failed: cbor.decode<Packet>(malformed) !! panic("expected failure")
     _: failed
 }
 
 // Err([FieldError{ path: "[\"payload\"]", reason: "CBOR Truncated at byte 15: CBOR byte string declares 2 bytes but input ended after 1" }])
+```
+
+## BSON documents
+
+`core.encoding.bson` is one strict BSON 1.1 profile. `parse` reads exactly
+one document into a `Dyn` Object, `decode<T>` reads it into a `Codable` type
+and `encode` writes a value's document; streaming BSON is not part of this
+surface. Every declared length (document, string, binary, scoped code) is
+checked against the bytes that remain before anything is kept, every
+document and string ends with its NUL, and short input and trailing bytes are
+errors. A repeated key in one document, an array whose keys are not `0`, `1`,
+... in order, a Bool byte other than 0 or 1, invalid UTF-8, an unknown
+element type, a reserved binary subtype (10 to 127), a subtype payload of the
+wrong shape (UUID, MD5 and encrypted are 16 bytes; subtype 2 repeats its
+length; a vector names int8, float32 or packed bit and keeps its padding bits
+zero) and regex options not drawn from `ilmsux` in alphabetical order are
+errors at the element's byte and path (`$.key`, `$[i]`).
+
+The `Dyn` categories are the shared ones: double is Float, string Text,
+document Object, array Array, bool Bool, null Null, int32 and int64 Int,
+binary subtype 0 Bytes and a UTC datetime `Dyn.DateTime` at `+00:00`.
+ObjectId, the other binary subtypes, timestamp, regex, JavaScript, scoped
+JavaScript and decimal128 have no `Dyn` category: `parse` reports them as
+`Unsupported`, and `decode<T>` and `encode` carry them through the module's
+public records `Binary`, `ObjectID`, `Timestamp`, `BSONRegex`, `JavaScript`,
+`JavaScriptScope<T>` and `Decimal128` (`core.regex` owns the bare name
+`Regex`). JavaScript stays inert text. Undefined, DBPointer and Symbol
+(deprecated) and MinKey and MaxKey (database sort sentinels) are bounds-checked
+and then `Unsupported`.
+
+The writer needs an Object at the root, picks int32 when an Int fits and int64
+otherwise, and reports an Int beyond int64, a datetime off UTC or below a
+whole millisecond, a key or regex part holding a NUL, a repeated key and a
+malformed typed value as `Unsupported` at its path. `EncodingLimits` bounds the
+input (`max_total_bytes`), nesting (`max_depth`), each key, string and binary
+payload (`max_item_bytes`) and the output. Errors carry format BSON.
+(D-CORE-BSON1=A; D-CORE-BSON-ADOPT1=A; D-CORE-BSON-PROFILE1=A)
+
+```jet
+use {
+    core.encoding.bson.[ObjectID]
+    bson: core.encoding.bson
+}
+
+#Codable
+Stored: struct {
+    id: ObjectID,
+    count: Int,
+}
+
+run: fn() {
+    bytes: bson.encode(Stored{id: ObjectID{bytes: [U8]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}}, count: 2}) !! panic("encode")
+    back: bson.decode<Stored>(bytes) !! panic("decode")
+    print("{bytes.len()} {back.count}")
+}
+
+// 32 2
+// bson.parse(bytes) is Err: Unsupported at $.id, an ObjectID has no Dyn category
 ```
 
 ## Erlang External Term Format
@@ -1283,23 +1436,23 @@ run: fn() {
     body: "Zg=="
     token: "Zg=="
     text: "my======"
-    raw: base64.decode("Zg==") ?? panic("decode")
+    raw: base64.decode("Zg==") !! panic("decode")
     print(raw.len())
-    bad: base64.decode("Zg==\n") ?? panic("expected failure")
+    bad: base64.decode("Zg==\n") !! panic("expected failure")
     _: bad
     // Err("invalid base64 at byte 4: ASCII whitespace is not allowed")
 
-    mime: base64.decode(body, allow_whitespace: true) ?? panic("mime")
-    url: base64.decode_url(token, allow_padding: true) ?? panic("url")
-    legacy_id: base32.decode(text, allow_lowercase: true, allow_missing_padding: true) ?? panic("base32")
-    bytes: base32.decode(text, allow_whitespace: true, allow_missing_padding: true, allow_lowercase: true) ?? panic("base32")
+    mime: base64.decode(body, allow_whitespace: true) !! panic("mime")
+    url: base64.decode_url(token, allow_padding: true) !! panic("url")
+    legacy_id: base32.decode(text, allow_lowercase: true, allow_missing_padding: true) !! panic("base32")
+    bytes: base32.decode(text, allow_whitespace: true, allow_missing_padding: true, allow_lowercase: true) !! panic("base32")
     _: mime
     _: url
     _: legacy_id
     _: bytes
 }
 
-// `jet fix --edition=2027` preserves named relaxations, then audits forms no allowance can preserve.
+// `jet fix --edition 2027` preserves named relaxations, then audits forms no allowance can preserve.
 ```
 
 ## Byte-to-text and hex
@@ -1357,7 +1510,7 @@ unexercised native carrier or runtime receipt.
 | `jet.runtime.encoding.flush` (`priv`) | `stream.jet` JSON push, `csv.jet` and the XML writer | Existing file flush; source owns sticky terminal failure |
 | `jet.runtime.encoding.utf8_validate` (`priv`) | `CborParse.jet` text chunks, `CborStream.jet`, `csv.jet` queries and `stream.jet` text conversion | Existing strict validator; its Err message is the UTF-8 error text, and source chooses the validation point and maps errors |
 | `jet.runtime.encoding.bytes_into_text` (`priv`) | `stream.jet`, `csv.jet`, the CBOR and XML engines and `core.testing` validated text transfer | Borrow exact validated UTF-8 bytes; the String is one copy and the list stays the caller's |
-| `jet.runtime.encoding.string_byte` (`priv`) | `stream.jet`, the XML engine and `core.testing` string-byte accessors | Borrow one byte; an index outside the String's bytes is the index-range stop |
+| `jet.runtime.encoding.string_byte` (`priv`) | `stream.jet`, the XML engine and `core.testing` string-byte accessors | Borrow one byte; an index outside the String's bytes is the list-position stop |
 
 The codec readers need no provider: the JSON, JSONL, CSV, XML and CBOR
 readers are generic over `R: Reader` and pull bytes through

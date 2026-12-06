@@ -1,0 +1,746 @@
+// Checked extract and inline transforms (`refactor.extract`, `refactor.inline`)
+// and their before/after or refusal receipts (`jet.refactorReceipt`).
+// Every transform verifies evaluation order, capture, control flow, ownership,
+// and effects using the checked semantic index and typed `FnBody` trees.
+use {
+    core.encoding.[Dyn]
+    jet_driver.[JetDriverSourceDocument]
+    jet_foundation.[
+        AccessConvention,
+        BodyPlace,
+        BodyTree,
+        FnBody,
+        Span,
+        TextEdit,
+        body_node,
+        body_stmt,
+        foundation_byte_text,
+        foundation_json_quote,
+    ]
+    jet_lexer.[
+        TOKEN_CARET,
+        TOKEN_CARET_CARET,
+        TOKEN_DOT,
+        TOKEN_IDENT,
+        TOKEN_INT,
+        TOKEN_FLOAT,
+        TOKEN_STRING,
+        TOKEN_CHAR,
+        TOKEN_TRUE,
+        TOKEN_FALSE,
+        TOKEN_LPAREN,
+        lex,
+        token_text,
+    ]
+    jet_semindex.[
+        semindex_footprint_find_function,
+        semindex_footprint_stmt_span,
+    ]
+}
+
+LSP_REFACTOR_RECEIPT_USAGE: "jet.refactorReceipt expects arguments [uri, transform, range_or_position]"
+
+// Result of planning any extract or inline transform on checked facts.
+LSPRefactorPlan: enum {
+    Ready(title: String, kind: String, edits: [TextEdit]),
+    Refused(invariant: String, reason: String),
+}
+
+// One local let binding located in a checked `FnBody`.
+LSPLetBinding: struct {
+    name: String,
+    init_node: Int,
+    stmt_span: Span,
+    next_stmt_end: Int,
+}
+
+// Summary of an initializer expression's checked properties.
+LSPInitProfile: struct {
+    has_effects_or_call: Bool,
+    has_try: Bool,
+    is_simple_atom: Bool,
+    reads: [String],
+}
+
+lsp_inline_place_root_name: fn(tree: BodyTree, place: BodyPlace) -> String? {
+    if place == {
+        .Local(local) -> Val("{local.name}")
+        .Expr(node_id) -> lsp_inline_expr_root_name(tree, node_id)
+    }
+}
+
+lsp_inline_expr_root_name: fn(tree: BodyTree, node_id: Int) -> String? {
+    node: body_node(tree, node_id)
+    if node.kind == {
+        .Local(local) -> Val("{local.name}")
+        .Field(receiver, _) -> lsp_inline_expr_root_name(tree, receiver)
+        .Index(base, _, _, _, _, _) -> lsp_inline_expr_root_name(tree, base)
+        .Deref(inner) -> lsp_inline_expr_root_name(tree, inner)
+        .Borrow(inner, _) -> lsp_inline_expr_root_name(tree, inner)
+        #CatchAll else -> None
+    }
+}
+
+// Whether raw expression text is atomic enough to substitute without outer `(...)`.
+lsp_inline_is_atomic_text: fn(text: String) -> Bool {
+    trimmed: text.trim()
+    byte_len: trimmed.count_bytes()
+    if byte_len == 0 { return false }
+    lexed: lex(trimmed.bytes())
+    if lexed.diagnostics.len() != 0 { return false }
+    ^count: 0
+    ^first_kind: -1
+    loop tok in lexed.tokens {
+        if tok.span.start >= byte_len { break }
+        if count == 0 { first_kind = tok.kind }
+        count += 1
+    }
+    if count != 1 { return false }
+    first_kind == TOKEN_IDENT || first_kind == TOKEN_INT || first_kind == TOKEN_FLOAT || first_kind == TOKEN_STRING || first_kind == TOKEN_CHAR || first_kind == TOKEN_TRUE || first_kind == TOKEN_FALSE
+}
+
+// Whether raw call argument text is a simple pure atom (no calls, no `^`/`^^`).
+lsp_inline_arg_is_pure_atom: fn(text: String) -> Bool {
+    lsp_inline_is_atomic_text(text)
+}
+
+// Whether raw call argument text appears to contain a call or write/move sigil.
+lsp_inline_arg_may_have_effects: fn(text: String) -> Bool {
+    lexed: lex(text.bytes())
+    loop tok in lexed.tokens {
+        if tok.kind == TOKEN_LPAREN || tok.kind == TOKEN_CARET || tok.kind == TOKEN_CARET_CARET { return true }
+    }
+    false
+}
+
+lsp_inline_wrap: fn(text: String) -> String {
+    if lsp_inline_is_atomic_text(text) { return text.trim() }
+    "({text.trim()})"
+}
+
+// Analyze all checked nodes inside `span` (the initializer expression).
+lsp_inline_profile_init: fn(tree: BodyTree, init_span: Span) -> LSPInitProfile {
+    ^has_effects: false
+    ^has_try: false
+    ^is_simple: true
+    ^reads: [String]{}
+    loop node in tree.nodes {
+        if node.span.start < init_span.start || node.span.end > init_span.end { skip }
+        if node.kind == {
+            .Local(local) -> {
+                if !local.generated && !reads.contains(local.name) {
+                    reads.push("{local.name}")
+                }
+            }
+            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .ConstRef(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .Field(_, _) -> {}
+            .StrLit(parts) -> {
+                loop part in parts {
+                    if part == .Interpolation(_, _) { is_simple = false }
+                }
+            }
+            .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) -> {
+                if lsp_node_is_fallible_try(node.kind) {
+                    has_try = true
+                    has_effects = true
+                    is_simple = false
+                }
+            }
+            .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .InlineBlock(_) | .Lambda(_) -> {
+                has_effects = true
+                is_simple = false
+            }
+            .Borrow(_, access) -> {
+                if access != AccessConvention.Read {
+                    has_effects = true
+                    is_simple = false
+                }
+            }
+            #CatchAll else -> {
+                is_simple = false
+            }
+        }
+    }
+    LSPInitProfile{
+        has_effects_or_call: has_effects,
+        has_try: has_try,
+        is_simple_atom: is_simple,
+        reads: reads,
+    }
+}
+
+// Recursively find the `StmtKind.Let` binding matching `def_name` and `def_span`.
+lsp_inline_find_let: fn(tree: BodyTree, stmts: [Int], def_name: String, def_span: Span) -> LSPLetBinding? {
+    loop (pos, idx) in stmts {
+        stmt: body_stmt(tree, idx)
+        if stmt == .Let(local, _, init_id, stmt_span) {
+            if local.name == def_name && (lsp_span_holds(stmt_span, def_span.start) || lsp_span_holds(def_span, stmt_span.start)) {
+                next_end: if pos + 1 < stmts.len() {
+                    semindex_footprint_stmt_span(tree, body_stmt(tree, stmts[pos + 1])).end
+                } else {
+                    -1
+                }
+                return Val(LSPLetBinding{
+                    name: "{local.name}",
+                    init_node: init_id,
+                    stmt_span: stmt_span,
+                    next_stmt_end: next_end,
+                })
+            }
+        }
+        if stmt == {
+            .If(_, then_body, else_body, _, _) -> {
+                if lsp_inline_find_let(tree, then_body, def_name, def_span) == .Val(found) { return Val(found) }
+                if else_body == .Val(eb) {
+                    if lsp_inline_find_let(tree, eb, def_name, def_span) == .Val(found) { return Val(found) }
+                }
+            }
+            .Loop(_, body, _) | .While(_, _, body, _) | .CountedLoop(_, _, _, _, _, body, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) | .Region(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .ContractScope(_, body, _, _, _) | .TaskGroup(_, _, body, _) | .Impure(body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .Shield(body, _) | .Defer(_, body, _) | .ScopeMember(_, body, _) | .Transact(_, _, body, _) -> {
+                if lsp_inline_find_let(tree, body, def_name, def_span) == .Val(found) { return Val(found) }
+            }
+            .Match(_, arms, _, _) -> {
+                loop arm in arms {
+                    if lsp_inline_find_let(tree, arm.body, def_name, def_span) == .Val(found) { return Val(found) }
+                }
+            }
+            .EnumMatch(_, arms, else_body, _, _) -> {
+                loop arm in arms {
+                    if lsp_inline_find_let(tree, arm.body, def_name, def_span) == .Val(found) { return Val(found) }
+                }
+                if else_body == .Val(eb) {
+                    if lsp_inline_find_let(tree, eb, def_name, def_span) == .Val(found) { return Val(found) }
+                }
+            }
+            .RangeSwitch(_, arms, else_body, _) -> {
+                loop arm in arms {
+                    if lsp_inline_find_let(tree, arm.body, def_name, def_span) == .Val(found) { return Val(found) }
+                }
+                if lsp_inline_find_let(tree, else_body, def_name, def_span) == .Val(found) { return Val(found) }
+            }
+            .MixedSwitch(_, _, arms, else_body, _) -> {
+                loop arm in arms {
+                    if lsp_inline_find_let(tree, arm.body, def_name, def_span) == .Val(found) { return Val(found) }
+                }
+                if else_body == .Val(eb) {
+                    if lsp_inline_find_let(tree, eb, def_name, def_span) == .Val(found) { return Val(found) }
+                }
+            }
+            #CatchAll else -> {}
+        }
+    }
+    None
+}
+
+// Check if `use_offset` falls inside a nested loop, branch, or lambda within `stmts`.
+lsp_inline_offset_in_nested_branch: fn(tree: BodyTree, stmts: [Int], use_offset: Int) -> Bool {
+    loop idx in stmts {
+        stmt: body_stmt(tree, idx)
+        if stmt == {
+            .If(_, then_body, else_body, _, _) -> {
+                if lsp_inline_stmts_cover(tree, then_body, use_offset) { return true }
+                if else_body == .Val(eb) && lsp_inline_stmts_cover(tree, eb, use_offset) { return true }
+            }
+            .Loop(_, body, _) | .While(_, _, body, _) | .CountedLoop(_, _, _, _, _, body, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) -> {
+                if lsp_inline_stmts_cover(tree, body, use_offset) { return true }
+            }
+            .Match(_, arms, _, _) -> {
+                loop arm in arms {
+                    if lsp_inline_stmts_cover(tree, arm.body, use_offset) { return true }
+                }
+            }
+            .EnumMatch(_, arms, else_body, _, _) -> {
+                loop arm in arms {
+                    if lsp_inline_stmts_cover(tree, arm.body, use_offset) { return true }
+                }
+                if else_body == .Val(eb) && lsp_inline_stmts_cover(tree, eb, use_offset) { return true }
+            }
+            .RangeSwitch(_, arms, else_body, _) -> {
+                loop arm in arms {
+                    if lsp_inline_stmts_cover(tree, arm.body, use_offset) { return true }
+                }
+                if lsp_inline_stmts_cover(tree, else_body, use_offset) { return true }
+            }
+            .MixedSwitch(_, _, arms, else_body, _) -> {
+                loop arm in arms {
+                    if lsp_inline_stmts_cover(tree, arm.body, use_offset) { return true }
+                }
+                if else_body == .Val(eb) && lsp_inline_stmts_cover(tree, eb, use_offset) { return true }
+            }
+            #CatchAll else -> {}
+        }
+    }
+    loop node in tree.nodes {
+        if node.kind == .Lambda(_) && lsp_span_holds(node.span, use_offset) { return true }
+    }
+    false
+}
+
+lsp_inline_stmts_cover: fn(tree: BodyTree, stmts: [Int], offset: Int) -> Bool {
+    loop idx in stmts {
+        span: semindex_footprint_stmt_span(tree, body_stmt(tree, idx))
+        if lsp_span_holds(span, offset) { return true }
+    }
+    false
+}
+
+// Check if any identifier in `names` is shadowed or mutated in `(after, before)`.
+lsp_inline_check_intervening: fn(tree: BodyTree, names: [String], after: Int, before: Int) -> {invariant: String, reason: String}? {
+    if names.len() == 0 { return None }
+    loop stmt in tree.stmts {
+        if stmt == .Let(local, _, _, span) {
+            if span.start >= after && span.end <= before && !local.generated && names.contains(local.name) {
+                return Val({invariant: "capture", reason: "identifier `{local.name}` referenced by the initializer is shadowed before use"})
+            }
+        }
+        if stmt == .Assign(place, _, _, _, span) {
+            if span.start >= after && span.start < before {
+                if lsp_inline_place_root_name(tree, place) == .Val(root) {
+                    if names.contains(root) {
+                        return Val({invariant: "evaluation_order", reason: "identifier `{root}` referenced by the initializer is mutated before use"})
+                    }
+                }
+            }
+        }
+    }
+    loop node in tree.nodes {
+        if node.span.start < after || node.span.start >= before { skip }
+        if node.kind == .Borrow(inner, access) && access != AccessConvention.Read {
+            if lsp_inline_expr_root_name(tree, inner) == .Val(root) && names.contains(root) {
+                return Val({invariant: "evaluation_order", reason: "identifier `{root}` referenced by the initializer is mutably borrowed or moved before use"})
+            }
+        }
+        if node.kind == .Move(inner) {
+            if lsp_inline_expr_root_name(tree, inner) == .Val(root) && names.contains(root) {
+                return Val({invariant: "ownership", reason: "identifier `{root}` referenced by the initializer is moved before use"})
+            }
+        }
+    }
+    None
+}
+
+// Checked `Inline local` plan.
+lsp_inline_local_plan: fn(view: LSPView, offset: Int) -> LSPRefactorPlan {
+    index: view.checked.index ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "document has no checked index"}
+    module_path: view.module_path ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "document has no checked module"}
+    doc_idx: lsp_module_index(view.checked, module_path) ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "checked module not found"}
+    doc_module: view.checked.modules[doc_idx]
+    target: lsp_target_at(view, offset) ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "no checked local is under the cursor"}
+    def: lsp_definition_at(index, target) ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "no checked local definition matched"}
+    mutable: if def.kind == {
+        .Local(is_mut, _) -> is_mut
+        .Module | .Function(_) | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) | .Const | .EnumVariant(_) | .Field(_, _) | .Param(_) -> return LSPRefactorPlan.Refused{invariant: "capture", reason: "`{def.name}` is not a local variable"}
+    }
+    if mutable {
+        return LSPRefactorPlan.Refused{invariant: "ownership", reason: "mutable local `{def.name}` cannot be safely inlined"}
+    }
+    fn_idx: semindex_footprint_find_function(doc_module.functions, def.def_span) ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "enclosing checked function not found"}
+    fn_body: doc_module.functions[fn_idx]
+    binding: lsp_inline_find_let(fn_body.tree, fn_body.body, def.name, def.def_span) ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "could not locate checked binding statement for `{def.name}`"}
+
+    // Check local is never assigned or mutably borrowed.
+    loop stmt in fn_body.tree.stmts {
+        if stmt == .Assign(place, _, _, _, _) {
+            if lsp_inline_place_root_name(fn_body.tree, place) == Val(def.name) {
+                return LSPRefactorPlan.Refused{invariant: "ownership", reason: "local `{def.name}` is reassigned"}
+            }
+        }
+    }
+    loop node in fn_body.tree.nodes {
+        if node.kind == .Borrow(inner, access) && access != AccessConvention.Read {
+            if lsp_inline_expr_root_name(fn_body.tree, inner) == Val(def.name) {
+                return LSPRefactorPlan.Refused{invariant: "ownership", reason: "local `{def.name}` is mutably borrowed or moved"}
+            }
+        }
+    }
+
+    init_node: body_node(fn_body.tree, binding.init_node)
+    if init_node.span.start >= init_node.span.end || init_node.span.end > view.doc.text.count_bytes() {
+        return LSPRefactorPlan.Refused{invariant: "capture", reason: "initializer expression span is unavailable"}
+    }
+    profile: lsp_inline_profile_init(fn_body.tree, init_node.span)
+
+    // Collect all checked uses of `def` in this module.
+    ^uses: [Span]{}
+    loop occ in lsp_occurrences(index, target, declaration: false) {
+        occ_path: lsp_occurrence_module_path(index, target, occ)
+        if occ_path != module_path { skip }
+        if occ.span.start >= binding.stmt_span.start && occ.span.end <= binding.stmt_span.end { skip }
+        uses.push(occ.span)
+    }
+    uses.sort_by(fn(a: Span, b: Span) { a.start <=> b.start })
+
+    if uses.len() == 0 && profile.has_effects_or_call {
+        return LSPRefactorPlan.Refused{invariant: "effects", reason: "removing unused local `{def.name}` would discard side effects or failure"}
+    }
+    if uses.len() > 1 && profile.has_effects_or_call {
+        return LSPRefactorPlan.Refused{invariant: "effects", reason: "inlining `{def.name}` into {uses.len()} uses would duplicate side effects or calls"}
+    }
+    if uses.len() > 1 && !profile.is_simple_atom {
+        return LSPRefactorPlan.Refused{invariant: "ownership", reason: "inlining `{def.name}` into {uses.len()} uses would duplicate non-trivial or owned values"}
+    }
+
+    loop use_span in uses {
+        if lsp_inline_check_intervening(fn_body.tree, profile.reads, binding.stmt_span.end, use_span.start) == .Val(problem) {
+            return LSPRefactorPlan.Refused{invariant: problem.invariant, reason: problem.reason}
+        }
+        if profile.has_effects_or_call {
+            if lsp_inline_offset_in_nested_branch(fn_body.tree, fn_body.body, use_span.start) {
+                return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "inlining effectful or fallible local `{def.name}` into a loop, branch, or closure would change control flow"}
+            }
+            if binding.next_stmt_end >= 0 && use_span.start > binding.next_stmt_end {
+                return LSPRefactorPlan.Refused{invariant: "evaluation_order", reason: "moving effectful initializer of `{def.name}` past intervening statements would change evaluation order"}
+            }
+        }
+    }
+    if !lsp_checked_is_clean(view.checked) {
+        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "document has check errors"}
+    }
+
+    bytes: view.doc.text.bytes()
+    init_text: foundation_byte_text(bytes, init_node.span.start, init_node.span.end).trim()
+    replacement: lsp_inline_wrap(init_text)
+    line_bounds: lsp_footprint_line_bounds(bytes, binding.stmt_span.start)
+    ^del_end: line_bounds.end
+    if del_end < bytes.len() && bytes[del_end] == 10 { del_end += 1 }
+    ^edits: [TextEdit]{TextEdit{span: Span{start: line_bounds.start, end: del_end}, new_text: ""}}
+    loop use_span in uses {
+        edits.push(TextEdit{span: use_span, new_text: "{replacement}"})
+    }
+    LSPRefactorPlan.Ready{
+        title: "Inline local `{def.name}`",
+        kind: "refactor.inline",
+        edits: edits,
+    }
+}
+
+// Collect all local/parameter names declared in `fn_body`.
+lsp_inline_declared_names: fn(fn_body: FnBody) -> [String:Bool] {
+    ^declared: [String:Bool]{}
+    loop p in fn_body.params { declared[p.name] = true }
+    loop stmt in fn_body.tree.stmts {
+        if stmt == .Let(local, _, _, _) {
+            if !local.generated { declared[local.name] = true }
+        }
+        if stmt == .TupleDestructure(_, _, _, binds, _) || stmt == .StructDestructure(_, _, _, binds, _) {
+            loop b in binds { declared[b.local.name] = true }
+        }
+        if stmt == .ListDestructure(_, _, _, _, elems, _) {
+            loop e in elems { declared[e.name] = true }
+        }
+    }
+    declared
+}
+
+// Find the checked `FnBody` matching a function `SemDef` by name and span.
+lsp_inline_find_fn_by_def: fn(functions: [FnBody], def_name: String, def_span: Span) -> Int? {
+    ^fallback: Int?{None}
+    loop (idx, fn_body) in functions {
+        if fn_body.synthetic || fn_body.name != def_name { skip }
+        if lsp_span_holds(fn_body.source_span, def_span.start) { return Val(idx) }
+        if fallback == None { fallback = Val(idx) }
+    }
+    fallback
+}
+
+// Checked `Inline function` plan at a direct call site.
+lsp_inline_function_plan: fn(view: LSPView, offset: Int) -> LSPRefactorPlan {
+    index: view.checked.index ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "document has no checked index"}
+    module_path: view.module_path ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "document has no checked module"}
+    doc_idx: lsp_module_index(view.checked, module_path) ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "checked module not found"}
+    doc_module: view.checked.modules[doc_idx]
+    target: lsp_target_at(view, offset) ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "no checked function call is under the cursor"}
+    def: lsp_definition_at(index, target) ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "no checked function definition matched"}
+    callable: if def.kind == {
+        .Function(c) -> c
+        .Module | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) | .Const | .EnumVariant(_) | .Field(_, _) | .Local(_, _) | .Param(_) -> return LSPRefactorPlan.Refused{invariant: "capture", reason: "`{def.name}` is not a function"}
+    }
+    // Must be on a reference call site, not on the declaration itself.
+    if def.module_path == module_path && lsp_span_holds(def.def_span, offset) {
+        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "cursor is on the declaration of `{def.name}`, not a call site"}
+    }
+    if callable.receiver != None {
+        return LSPRefactorPlan.Refused{invariant: "ownership", reason: "inlining methods with receiver `self` is refused"}
+    }
+    if def.module_path != module_path {
+        return LSPRefactorPlan.Refused{invariant: "capture", reason: "inlining cross-module function `{def.qualified_name}` would expose module-private captures"}
+    }
+    // Locate the reference span covering `offset`.
+    ^ref_span_opt: Span?{None}
+    loop reference in index.references {
+        if reference.module_path != module_path || !lsp_span_holds(reference.span, offset) { skip }
+        anchor: reference.target ?? skip
+        if lsp_same_target(target, anchor.module_path, anchor.def_span) {
+            ref_span_opt = Val(reference.span)
+            break
+        }
+    }
+    ref_span: ref_span_opt ?? return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "no direct call reference found at cursor"}
+    parsed_call: lsp_sig_parse_call_args(view.doc.text, ref_span.end) ?? return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "`{def.name}` is not invoked as a direct call here"}
+
+    // Find callee and caller FnBody.
+    callee_idx: lsp_inline_find_fn_by_def(doc_module.functions, def.name, def.def_span) ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "callee checked body not found"}
+    callee_fn: doc_module.functions[callee_idx]
+    caller_idx: semindex_footprint_find_function(doc_module.functions, ref_span) ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "caller checked body not found"}
+    caller_fn: doc_module.functions[caller_idx]
+
+    // Control flow: reject recursion, multi-statement bodies, and defer/jumps.
+    if callee_idx == caller_idx {
+        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "recursive call to `{def.name}` cannot be inlined"}
+    }
+    loop call in index.calls {
+        if (call.caller == def.name || call.caller == def.qualified_name || call.caller == def.identity) && (call.declaration == Val(def.identity) || call.callee == def.name) {
+            return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "recursive function `{def.name}` cannot be inlined"}
+        }
+    }
+    if callee_fn.body.len() != 1 {
+        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "function `{def.name}` has {callee_fn.body.len()} statements; only single-expression bodies can be inlined"}
+    }
+    only_stmt: body_stmt(callee_fn.tree, callee_fn.body[0])
+    ^body_expr_opt: Int?{None}
+    if only_stmt == .ExprStmt(eid, _) {
+        body_expr_opt = Val(eid)
+    } else if only_stmt == .Return(val_opt, _) {
+        if val_opt == .Val(eid) { body_expr_opt = Val(eid) }
+    } else if only_stmt == .ContractScope(_, inner_body, _, _, _) {
+        if inner_body.len() == 1 {
+            inner_stmt: body_stmt(callee_fn.tree, inner_body[0])
+            if inner_stmt == .ExprStmt(eid, _) {
+                body_expr_opt = Val(eid)
+            } else if inner_stmt == .Return(val_opt, _) {
+                if val_opt == .Val(eid) { body_expr_opt = Val(eid) }
+            }
+        }
+    }
+    ^body_expr_id: body_expr_opt ?? return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "function `{def.name}` body is not a single expression"}
+    if body_node(callee_fn.tree, body_expr_id).kind == .Ok(inner_id) {
+        body_expr_id = inner_id
+    }
+    body_expr: body_node(callee_fn.tree, body_expr_id)
+    if body_expr.span.start >= body_expr.span.end || body_expr.span.end > view.doc.text.count_bytes() {
+        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "callee expression span is unavailable"}
+    }
+    // Reject nested blocks, try/failure propagation, or effectful boundaries.
+    if callable.failure_contract == .Val(contract) && lsp_callable_can_fail(contract) {
+        return LSPRefactorPlan.Refused{invariant: "effects", reason: "inlining fallible function `{def.name}` would alter its failure contract boundary"}
+    }
+    if callable.effects == .Val(effs) && effs.len() > 0 {
+        return LSPRefactorPlan.Refused{invariant: "effects", reason: "inlining effectful function `{def.name}` would alter its declared effect boundary"}
+    }
+    loop node in callee_fn.tree.nodes {
+        if node.span.start < body_expr.span.start || node.span.end > body_expr.span.end { skip }
+        if lsp_node_is_fallible_try(node.kind) {
+            return LSPRefactorPlan.Refused{invariant: "effects", reason: "callee `{def.name}` propagates failure (`!`)"}
+        }
+        if node.kind == .InlineBlock(_) {
+            return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "callee `{def.name}` contains nested block control flow"}
+        }
+    }
+
+    // Check arity, ownership, evaluation order, and parameter occurrences.
+    if parsed_call.args.len() != callable.params.len() {
+        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "call argument count ({parsed_call.args.len()}) does not match parameter count ({callable.params.len()})"}
+    }
+    ^param_index_by_name: [String:Int]{}
+    ^param_use_counts: [Int]{}
+    loop (idx, param) in callable.params {
+        if param.access != AccessConvention.Read {
+            return LSPRefactorPlan.Refused{invariant: "ownership", reason: "parameter `{param.name}` has write/take ownership that cannot be substituted inline"}
+        }
+        param_index_by_name[param.name] = idx
+        param_use_counts.push(0)
+    }
+
+    // Walk callee body nodes in source order via indices (zero BodyNode copies).
+    ^param_occ_spans: [{span: Span, param_idx: Int}]{}
+    caller_locals: lsp_inline_declared_names(caller_fn)
+    ^body_node_indices: [Int]{}
+    loop (ni, node) in callee_fn.tree.nodes {
+        if node.span.start >= body_expr.span.start && node.span.end <= body_expr.span.end {
+            body_node_indices.push(ni)
+        }
+    }
+    body_node_indices.sort_by(fn(a: Int, b: Int) { callee_fn.tree.nodes[a].span.start <=> callee_fn.tree.nodes[b].span.start })
+    ^last_effectful_param: -1
+    ^any_effectful_arg: false
+    loop arg in parsed_call.args {
+        if lsp_inline_arg_may_have_effects(arg.text) { any_effectful_arg = true }
+    }
+    loop ni in body_node_indices {
+        node: callee_fn.tree.nodes[ni]
+        if node.kind == .Local(local) && !local.generated {
+            if param_index_by_name.get(local.name) == .Val(p_idx) {
+                param_use_counts[p_idx] = param_use_counts[p_idx] + 1
+                param_occ_spans.push({span: node.span, param_idx: p_idx})
+                if any_effectful_arg {
+                    if p_idx < last_effectful_param {
+                        return LSPRefactorPlan.Refused{invariant: "evaluation_order", reason: "inlining `{def.name}` would reorder evaluation of arguments with side effects"}
+                    }
+                    last_effectful_param = p_idx
+                }
+            }
+        }
+    }
+    // Check free callee references (both checked references and free identifier
+    // tokens such as constant-folded module constants) against caller's locals.
+    loop reference in index.references {
+        if reference.module_path != module_path { skip }
+        if reference.span.start < body_expr.span.start || reference.span.end > body_expr.span.end { skip }
+        if param_index_by_name.has_key(reference.name) { skip }
+        if caller_locals.has_key(reference.name) {
+            return LSPRefactorPlan.Refused{invariant: "capture", reason: "identifier `{reference.name}` captured by `{def.name}` is shadowed by a local at the call site"}
+        }
+    }
+    raw_callee_body: foundation_byte_text(view.doc.text.bytes(), body_expr.span.start, body_expr.span.end)
+    body_lexed: lex(raw_callee_body.bytes())
+    loop (ti, tok) in body_lexed.tokens {
+        if tok.kind != TOKEN_IDENT { skip }
+        if ti > 0 && body_lexed.tokens[ti - 1].kind == TOKEN_DOT { skip }
+        ident_name: token_text(body_lexed.tables, tok)
+        if param_index_by_name.has_key(ident_name) { skip }
+        if caller_locals.has_key(ident_name) {
+            return LSPRefactorPlan.Refused{invariant: "capture", reason: "identifier `{ident_name}` captured by `{def.name}` is shadowed by a local at the call site"}
+        }
+    }
+    loop (idx, param) in callable.params {
+        arg_text: parsed_call.args[idx].text
+        uses_n: param_use_counts[idx]
+        if uses_n > 1 && !lsp_inline_arg_is_pure_atom(arg_text) {
+            return LSPRefactorPlan.Refused{invariant: "ownership", reason: "parameter `{param.name}` is used {uses_n} times and argument `{arg_text}` is not a simple pure atom"}
+        }
+        if uses_n == 0 && !lsp_inline_arg_is_pure_atom(arg_text) {
+            return LSPRefactorPlan.Refused{invariant: "evaluation_order", reason: "parameter `{param.name}` is unused and argument `{arg_text}` may have side effects"}
+        }
+    }
+    if !lsp_checked_is_clean(view.checked) {
+        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "document has check errors"}
+    }
+
+    // Substitute parameter occurrences in reverse byte order within callee body text.
+    bytes: view.doc.text.bytes()
+    base_start: body_expr.span.start
+    ^inlined: foundation_byte_text(bytes, body_expr.span.start, body_expr.span.end)
+    param_occ_spans.sort_by(fn(a: {span: Span, param_idx: Int}, b: {span: Span, param_idx: Int}) { b.span.start <=> a.span.start })
+    loop occ in param_occ_spans {
+        rel_start: occ.span.start - base_start
+        rel_end: occ.span.end - base_start
+        cur_bytes: inlined.bytes()
+        if rel_start < 0 || rel_end < rel_start || rel_end > cur_bytes.len() { skip }
+        arg_rep: lsp_inline_wrap(parsed_call.args[occ.param_idx].text)
+        head: foundation_byte_text(cur_bytes, 0, rel_start)
+        tail: foundation_byte_text(cur_bytes, rel_end, cur_bytes.len())
+        inlined = "{head}{arg_rep}{tail}"
+    }
+    call_span: Span{start: ref_span.start, end: parsed_call.close_paren}
+    final_expr: lsp_inline_wrap(inlined)
+    LSPRefactorPlan.Ready{
+        title: "Inline function `{def.name}`",
+        kind: "refactor.inline",
+        edits: [TextEdit]{TextEdit{span: call_span, new_text: final_expr}},
+    }
+}
+
+lsp_refactor_plan_push_action: fn(plan: ^^LSPRefactorPlan, actions: ^[LSPCodeAction]) {
+    if plan.move() == {
+        .Ready(title, kind, edits) -> actions.push(LSPCodeAction{title: title, kind: kind, preferred: false, edits: edits})
+        .Refused(_, _) -> {}
+    }
+}
+
+// Advertised `refactor.inline` code actions for the range `[start, end]`.
+lsp_inline_code_actions: fn(view: LSPView, start: Int, _end: Int) -> [LSPCodeAction] {
+    ^actions: [LSPCodeAction]{}
+    lsp_refactor_plan_push_action(lsp_inline_local_plan(view, start), ^actions)
+    lsp_refactor_plan_push_action(lsp_inline_function_plan(view, start), ^actions)
+    actions
+}
+
+lsp_refactor_invariants_json: fn(violated: String?) -> String {
+    names: [String]{"evaluation_order", "capture", "control_flow", "ownership", "effects"}
+    ^rows: [String]{}
+    loop inv_name in names {
+        state: if {
+            violated == None -> "preserved"
+            violated == .Val(v) && v == inv_name -> "refused"
+            else -> "checked"
+        }
+        rows.push("{foundation_json_quote(inv_name)}:{foundation_json_quote(state)}")
+    }
+    "{{{rows.join(",")}}}"
+}
+
+// `jet.refactorReceipt` with arguments [uri, transform, range_or_position]
+lsp_refactor_receipt_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
+    arguments: if (lsp_param(params, "arguments") ?? return lsp_error_response(id, -32602, LSP_REFACTOR_RECEIPT_USAGE)) == {
+        .Array(rows) -> rows
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> {
+            return lsp_error_response(id, -32602, LSP_REFACTOR_RECEIPT_USAGE)
+        }
+    }
+    if arguments.len() < 3 { return lsp_error_response(id, -32602, LSP_REFACTOR_RECEIPT_USAGE) }
+    uri: lsp_text_value(arguments[0]) ?? return lsp_error_response(id, -32602, LSP_REFACTOR_RECEIPT_USAGE)
+    transform: lsp_text_value(arguments[1]) ?? return lsp_error_response(id, -32602, LSP_REFACTOR_RECEIPT_USAGE)
+    loc_arg: arguments[2]
+    view: lsp_view_of(server, uri) ?? return lsp_error_response(id, -32602, "{uri} is not open")
+    bytes: view.doc.text.bytes()
+    table: lsp_line_table_bytes(bytes)
+    ^start: -1
+    ^end: -1
+    if lsp_range_from_json(loc_arg) == .Val(rng) {
+        start = lsp_clamped_offset_bytes(table, bytes, rng.start) ?? return lsp_error_response(id, -32602, "range start is outside document")
+        end = lsp_clamped_offset_bytes(table, bytes, rng.end) ?? return lsp_error_response(id, -32602, "range end is outside document")
+    } else if lsp_pos_from_json(loc_arg) == .Val(pos) {
+        start = lsp_checked_offset_bytes(table, bytes, pos) ?? return lsp_error_response(id, -32602, "position is outside document")
+        end = start
+    } else {
+        return lsp_error_response(id, -32602, "third argument must be an LSP range or position")
+    }
+    plan: if transform == {
+        "extract_function" -> lsp_extract_function_plan(view, start, end)
+        "inline_local" -> lsp_inline_local_plan(view, start)
+        "inline_function" -> lsp_inline_function_plan(view, start)
+        else -> return lsp_error_response(id, -32602, "unknown transform `{transform}` (expected extract_function, inline_local, or inline_function)")
+    }
+    if plan == {
+        .Refused(invariant, reason) -> {
+            inv_json: lsp_refactor_invariants_json(Val(invariant))
+            return lsp_response(
+                id,
+                "{{\"kind\":\"jet.refactor-receipt/v1\",\"transform\":{foundation_json_quote(transform)},\"status\":\"refused\",\"uri\":{foundation_json_quote(uri)},\"version\":{view.doc.version},\"violated_invariant\":{foundation_json_quote(invariant)},\"reason\":{foundation_json_quote(reason)},\"before\":{foundation_json_quote(view.doc.text)},\"after\":null,\"edits\":[],\"invariants\":{inv_json},\"staged_check\":{{\"ran\":false,\"ok\":false,\"error_count\":0}}}}",
+            )
+        }
+        .Ready(title, kind, edits) -> {
+            after: lsp_apply_byte_edits(view.doc.text, edits) ?? return lsp_error_response(id, -32603, "failed to apply planned refactor edits")
+            // Verify staged result with the checker in memory (never on disk).
+            check_path: lsp_doc_check_path(view.doc)
+            ^staged_overlays: [JetDriverSourceDocument]{}
+            loop base_overlay in server.overlays() {
+                if lsp_source_paths_equal(base_overlay.path, check_path) {
+                    staged_path: "{base_overlay.path}"
+                    staged_overlays.push(JetDriverSourceDocument{path: staged_path.move(), source: "{after}", host: base_overlay.host})
+                } else {
+                    staged_overlays.push(base_overlay)
+                }
+            }
+            rechecked: server.checker.check(check_path, staged_overlays)
+            ^staged_errors: 0
+            loop diag in rechecked.diagnostics {
+                if !lsp_record_is_warning(lsp_diagnostic_record(diag), diag) {
+                    staged_errors += 1
+                }
+            }
+            staged_ok: staged_errors == 0
+            if !staged_ok {
+                refused_inv: lsp_refactor_invariants_json(Val("control_flow"))
+                return lsp_response(
+                    id,
+                    "{{\"kind\":\"jet.refactor-receipt/v1\",\"transform\":{foundation_json_quote(transform)},\"status\":\"refused\",\"uri\":{foundation_json_quote(uri)},\"version\":{view.doc.version},\"violated_invariant\":\"control_flow\",\"reason\":\"staged re-check reported errors\",\"before\":{foundation_json_quote(view.doc.text)},\"after\":null,\"edits\":[],\"invariants\":{refused_inv},\"staged_check\":{{\"ran\":true,\"ok\":false,\"error_count\":{staged_errors}}}}}",
+                )
+            }
+            edits_json: lsp_text_edits_json(view.doc.text, edits)
+            inv_json: lsp_refactor_invariants_json(None)
+            return lsp_response(
+                id,
+                "{{\"kind\":\"jet.refactor-receipt/v1\",\"transform\":{foundation_json_quote(transform)},\"status\":\"ready\",\"title\":{foundation_json_quote(title)},\"code_action_kind\":{foundation_json_quote(kind)},\"uri\":{foundation_json_quote(uri)},\"version\":{view.doc.version},\"before\":{foundation_json_quote(view.doc.text)},\"after\":{foundation_json_quote(after)},\"edits\":{edits_json},\"invariants\":{inv_json},\"staged_check\":{{\"ran\":true,\"ok\":true,\"error_count\":0}}}}",
+            )
+        }
+    }
+}

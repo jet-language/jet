@@ -74,9 +74,8 @@ host_environment_split: fn(bytes: I64) -> I64 {
 // out as a main's startup stack (envp's NULL followed by the auxiliary
 // vector), live for the rest of the process, and replace the startup
 // arguments and environment, which are captured again exactly as a main's
-// registration captures them; the read recorder the old environment armed
-// stops (TestReads.jet rt_test_reads_arm). The caller is single-threaded and
-// runs no user code meanwhile. 0 once restarted; -1, changing nothing, when
+// registration captures them. The caller is single-threaded and runs no
+// user code meanwhile. 0 once restarted; -1, changing nothing, when
 // no main registered the startup stack. Runtime test: HostRestartTests.jet.
 #Export(c) jet_rt_host_restart: fn(argc: I64, argv: I64, envp: I64) -> I64 {
     if (host_argc == I64{-1} || host_envp_lives != I64{1}) { return I64{-1} }
@@ -100,14 +99,13 @@ host_arguments_register: fn(argc: I64, argv: I64, envp: I64, main: Bool, restart
     #Unsafe("host argument registration is single-threaded and precedes user code") {
         host_argv = argv
         host_envp = envp
-        host_envp_lives = if main -> I64{1} else -> I64{0}
+        host_envp_lives = if main { I64{1} } else { I64{0} }
     }
     capture: host_env_capture_code
     if (capture != I64{0}) {
         // The envp array is word aligned: bit 0 tells capture it is a main's.
-        ^_: coll_call1(capture, if main -> envp | I64{1} else -> envp)
+        ^_: coll_call1(capture, if main { envp | I64{1} } else { envp })
     }
-    rt_test_reads_arm(envp, main)
     #Unsafe("host argument registration is single-threaded and precedes user code") {
         host_argc = count
     }
@@ -171,7 +169,7 @@ host_environment_index: fn(envp: I64, raw_count: I64) {
         }
         index = wrapping(index + I64{1})
     }
-    storage: if (total_bytes == I64{0}) -> I64{0} else -> jet_rt_alloc(total_bytes, I64{1})
+    storage: if (total_bytes == I64{0}) { I64{0} } else { jet_rt_alloc(total_bytes, I64{1}) }
     ^cursor: storage
     index = I64{0}
     // `storage` exclusively owns total_bytes; each source row lends its NUL
@@ -220,7 +218,7 @@ host_environment_row: fn(index: I64) -> I64 {
 host_startup_byte_length: fn(bytes: I64) -> I64 {
     ^count: I64{0}
     // `bytes` lends one live NUL-terminated startup string.
-    loop rt_text_byte(wrapping(bytes + count)) != (I64{0}) -> count = wrapping(count + I64{1})
+    loop rt_text_byte(wrapping(bytes + count)) != (I64{0}) { count = wrapping(count + I64{1}) }
     count
 }
 
@@ -228,9 +226,9 @@ host_startup_byte_length: fn(bytes: I64) -> I64 {
 // and the sole owner releases length bytes at the native list alignment 8.
 host_startup_bytes: fn(bytes: I64, length: I64) -> I64 {
     if (length == I64{0}) { return I64{0} }
-    data: jet_rt_alloc(length, I64{8})
+    data_value: jet_rt_alloc(length, I64{8})
     ^source: bytes
-    ^destination: data
+    ^destination: data_value
     ^remaining: length
     // Startup lends `length` bytes; `data` exclusively owns `length`
     // initialized packed bytes.
@@ -240,16 +238,16 @@ host_startup_bytes: fn(bytes: I64, length: I64) -> I64 {
         destination = wrapping(destination + I64{1})
         remaining = wrapping(remaining - I64{1})
     }
-    data
+    data_value
 }
 
 host_startup_list: fn(bytes: I64, length: I64, output: I64) {
-    data: host_startup_bytes(bytes, length)
+    data_value: host_startup_bytes(bytes, length)
     // `output` lends a 24-byte native [U8] header and receives ownership of
     // `data`.
     rt_text_store(output, length)
     rt_text_store(wrapping(output + I64{8}), length)
-    rt_text_store(wrapping(output + I64{16}), data)
+    rt_text_store(wrapping(output + I64{16}), data_value)
 }
 
 #Export(c) jet_rt_env_count: fn() -> I64 {
@@ -307,7 +305,7 @@ host_startup_list: fn(bytes: I64, length: I64, output: I64) {
 // 1 when the program's first word (argv[1]) is the
 // `length` bytes at `data`, the name of a job the entry function runs in
 // place of `run: fn` (JetIR ir_entry_function); 0 otherwise.
-#Export(c) jet_rt_entry_job_selected: fn(data: I64, length: I64) -> I64 {
+#Export(c) jet_rt_entry_job_selected: fn(data_value: I64, length: I64) -> I64 {
     host_arguments_require()
     if (host_argc < I64{2}) { return I64{0} }
     bytes: host_argument_bytes(I64{1})
@@ -316,7 +314,7 @@ host_startup_list: fn(bytes: I64, length: I64, output: I64) {
     // the job name's static bytes.
     ^at: I64{0}
     loop at < length {
-        if (rt_text_byte(wrapping(bytes + at)) != rt_text_byte(wrapping(data + at))) {
+        if (rt_text_byte(wrapping(bytes + at)) != rt_text_byte(wrapping(data_value + at))) {
             return I64{0}
         }
         at = wrapping(at + I64{1})
@@ -351,7 +349,7 @@ host_startup_list: fn(bytes: I64, length: I64, output: I64) {
 }
 
 // jet_std_io_args: every process argument, argv[0] first, through the
-// generated list-out ABI (an exact count*8 buffer of owned Text words, 0 when
+// generated list-out ABI (an exact column of owned String values, 0 when
 // empty). A non-UTF-8 argument panics. A recording logs the count and each
 // argument; a replay answers the recorded ones (RecordReplay.jet).
 #Export(c) jet_std_io_args: fn(output: I64) -> I64 {
@@ -375,15 +373,15 @@ host_startup_list: fn(bytes: I64, length: I64, output: I64) {
         index = wrapping(index + I64{1})
     }
     listed: replay_word(REPLAY_ARGUMENTS, count)
-    data: if (listed <= I64{0}) -> I64{0} else -> jet_rt_alloc(listed * I64{8}, I64{8})
+    data_value: if (listed <= I64{0}) { I64{0} } else { jet_rt_alloc(listed * RT_TEXT_VALUE_BYTES, I64{8}) }
     index = I64{0}
     loop index < listed {
-        given: if (index < count) -> rt_text_copy(host_argument_bytes(index), host_startup_byte_length(host_argument_bytes(index))) else -> I64{0}
-        rt_text_store(wrapping(data + index * I64{8}), replay_text(REPLAY_ARGUMENT, given))
+        given: if (index < count) { rt_text_copy(host_argument_bytes(index), host_startup_byte_length(host_argument_bytes(index))) } else { I64{0} }
+        rt_text_settle(wrapping(data_value + index * RT_TEXT_VALUE_BYTES), replay_text(REPLAY_ARGUMENT, given))
         index = wrapping(index + I64{1})
     }
-    rt_text_store(output, data)
-    if (listed < I64{0}) -> I64{0} else -> listed
+    rt_text_store(output, data_value)
+    if (listed < I64{0}) { I64{0} } else { listed }
 }
 
 host_argument_bytes: fn(index: I64) -> I64 {
@@ -419,7 +417,7 @@ host_environment_value_bytes: fn(key_data: I64, key_length: I64) -> I64 {
                 }
                 at = wrapping(at + I64{1})
             }
-            if matched -> return wrapping(bytes + rt_text_word(wrapping(row + I64{16})))
+            if matched { return wrapping(bytes + rt_text_word(wrapping(row + I64{16}))) }
         }
         index = wrapping(index + I64{1})
     }
@@ -493,7 +491,7 @@ rt_env_get: fn(key: I64) -> I64 {
 // std.env.var_os(...).to_string_lossy parity for private time-zone lookup.
 rt_env_get_lossy: fn(key: I64) -> I64 {
     value: host_environment_value(key)
-    if (value == I64{0}) -> I64{0} else -> rt_text_lossy(value, host_startup_byte_length(value))
+    if (value == I64{0}) { I64{0} } else { rt_text_lossy(value, host_startup_byte_length(value)) }
 }
 
 // Runtime-private owned startup value for source capability inputs.

@@ -1,0 +1,96 @@
+use {
+    files: core.files
+    log: core.log
+}
+
+wrapped_record: fn(msg: String, at: SourceLocation{#caller}) -> log.LogRecord {
+    log.record_at(.Info, msg, [log.event("wrapped.call")], emitter: "app.wrapper", at: at)
+}
+
+run: fn() {
+    direct: log.record_at(.Info, "direct event", [log.event("direct.call")], emitter: "app.main")
+    wrapped: wrapped_record("through wrapper")
+
+    direct_site: direct.source_site ?? panic("missing direct source site")
+    wrapped_site: wrapped.source_site ?? panic("missing wrapped source site")
+
+    // 1. Live lookup verifies SHA-256 content identity of run.jet before navigating.
+    direct_verified: if log.lookup_source_site(direct_site) == {
+        .Verified(nav) -> nav.file == "run.jet" && nav.source_line.contains("direct event") && nav.content_hash.starts_with("sha256:")
+        .HashMismatch(_, _) | .PreludeRejected(_) | .Redacted | .Unavailable(_) | .IOError(_) -> false
+    }
+    wrapped_verified: if log.lookup_source_site(wrapped_site) == {
+        .Verified(nav) -> nav.file == "run.jet" && nav.source_line.contains("through wrapper") && !nav.source_line.contains("record_at")
+        .HashMismatch(_, _) | .PreludeRejected(_) | .Redacted | .Unavailable(_) | .IOError(_) -> false
+    }
+    print("verified_lookup: direct={direct_verified} wrapped={wrapped_verified} same_hash={direct_site.content_hash == wrapped_site.content_hash}")
+
+    // 2. Mutating 1 byte on disk causes lookup to refuse navigation with HashMismatch.
+    scratch: files.temp_dir("jet-log-lookup") !! {
+        print("temp dir failed")
+        return
+    }
+    orig_text: files.read("run.jet") !! ""
+    drifted_path: "{scratch.path}/run.jet"
+    _: files.write(drifted_path, "{orig_text}\n// drifted") !! {
+        print("write failed")
+        return
+    }
+    drift_rejected: if log.lookup_source_site(direct_site, root_dir: scratch.path) == {
+        .HashMismatch(expected, actual) -> expected == direct_site.content_hash && actual != expected
+        .Verified(_) | .PreludeRejected(_) | .Redacted | .Unavailable(_) | .IOError(_) -> false
+    }
+
+    // 3. Tampering with line number without matching site_id is rejected.
+    tampered_site: log.SourceSite{
+        version: direct_site.version,
+        state: .Known,
+        site_id: direct_site.site_id.copy(),
+        content_hash: direct_site.content_hash.copy(),
+        file: direct_site.file.copy(),
+        line: direct_site.line + 1,
+        column: direct_site.column,
+        emitter: direct_site.emitter.copy(),
+    }
+    tamper_rejected: if log.lookup_source_site(tampered_site) == {
+        .Unavailable(_) -> true
+        .Verified(_) | .HashMismatch(_, _) | .PreludeRejected(_) | .Redacted | .IOError(_) -> false
+    }
+    print("drift_and_tamper: drift_rejected={drift_rejected} tamper_rejected={tamper_rejected}")
+
+    // 4. Fixed Prelude source metadata is never read as the original call site.
+    prelude_corelib: SourceLocation{
+        file: "<corelib>/Core/Prelude/Prelude.jet",
+        line: 149,
+        column: 1,
+        function: "display",
+        module: "core.prelude",
+        source_hash: direct_site.content_hash.copy(),
+    }
+    prelude_repo: SourceLocation{
+        file: "Core/Prelude/Prelude.jet",
+        line: 149,
+        column: 1,
+        function: "display",
+        module: "core.prelude",
+        source_hash: direct_site.content_hash.copy(),
+    }
+    prelude_site_a: log.source_site(at: prelude_corelib)
+    prelude_site_b: log.source_site(at: prelude_repo)
+
+    forged_prelude: log.SourceSite{
+        version: log.SOURCE_SITE_SCHEMA_VERSION,
+        state: .Known,
+        site_id: "site:v1:0000000000000000",
+        content_hash: direct_site.content_hash.copy(),
+        file: "<corelib>/Core/Prelude/Prelude.jet",
+        line: 149,
+        column: 1,
+        emitter: "core.log",
+    }
+    prelude_lookup_rejected: if log.lookup_source_site(forged_prelude) == {
+        .PreludeRejected(path) -> path == "<corelib>/Core/Prelude/Prelude.jet"
+        .Verified(_) | .HashMismatch(_, _) | .Redacted | .Unavailable(_) | .IOError(_) -> false
+    }
+    print("prelude_rejected: corelib_unavail={prelude_site_a.state == .Unavailable} repo_unavail={prelude_site_b.state == .Unavailable} lookup_refused={prelude_lookup_rejected}")
+}

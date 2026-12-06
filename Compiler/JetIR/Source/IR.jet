@@ -44,11 +44,6 @@
 //                                              and rounds to nearest, Float to
 //                                              Float32 rounds, Float32 to Float
 //                                              is exact
-//   Concat       dst  a=left b=right c=served  String + String (new owned String)
-//                                              c=1 a program's own text, from
-//                                              the allocator a
-//                                              `#Context(allocator:)` block
-//                                              serves values from; -1 the heap
 //   Call         dst? a=function b=args c=count
 //   CallRuntime  dst? a=name (symbol) b=args c=count
 //   CallIndirect dst? a=callee slot b=args c=count
@@ -100,7 +95,8 @@
 // selector; runtime symbols are the old backend's, so a program behaves the
 // same on both paths.
 use {
-    jet_foundation.[Interner, InternerDelta, NameTable, TComptimeValue, Type, TypeID, TypeKind, delta_has_rows, effect_vocabulary_view_count, interner, interner_merge_delta, name_column, name_column_get, name_column_get_hashed, name_column_set, name_column_set_hashed, name_column_table, name_column_value, name_table_sized, name_text_hash, sha256_bytes, sha256_hex, sha256_hex_bytes, stable_id, type_id_carrier_identity, type_id_name, type_id_remap, type_id_well_known_kind, type_id_well_known_syntax, type_intern_syntax, type_kind, type_name, type_syntax]
+    jet_foundation.[Interner, InternerDelta, NAME_COLUMN_UNBOUND, Name, NameTable, TComptimeValue, Type, TypeID, TypeKind, delta_has_rows, effect_vocabulary_view_count, interner, interner_merge_delta, name_column, name_column_at, name_column_get, name_column_get_hashed, name_column_set, name_column_set_hashed, name_column_table, name_column_value, name_empty, name_find_hashed, name_intern_hashed, name_table, name_table_sized, name_text, name_text_hash, sha256_bytes, sha256_hex, sha256_hex_bytes, stable_id, type_id_carrier_identity, type_id_name, type_id_remap, type_id_well_known_kind, type_id_well_known_syntax, type_intern_syntax, type_kind, type_name, type_syntax, type_carrier_identity, type_none]
+    jet_foundation.[TypeView, type_id_well_known_view, type_make, type_view]
     jet_backend.[X64DebugSource]
 }
 
@@ -134,7 +130,6 @@ IROp: enum {
     Neg,
     Not,
     Convert,
-    Concat,
     Call,
     CallRuntime,
     CallIndirect,
@@ -159,12 +154,10 @@ IROp: enum {
     StreamStore,
 }
 
-// BinOp and ArithmeticOperation, the source's operators, pick from IROp: each
-// lowers to the IR op of its name, apart from `Pow`, `Compare`, `And` and
-// `Or`, which have no IR op of their own.
-BIN_OP_COUNT: #run effect_vocabulary_view_count("Compiler/JetFoundation/Source/AST/Expressions.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Expressions.jet"), "BinOp", "IR.jet", embed_file("IR.jet"), "IROp", [String]{"Pow", "Compare", "And", "Or"})
-
-ARITHMETIC_OPERATION_COUNT: #run effect_vocabulary_view_count("Compiler/JetFoundation/Source/AST/Expressions.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Expressions.jet"), "ArithmeticOperation", "IR.jet", embed_file("IR.jet"), "IROp", [String]{"Pow"})
+// BinOp, the source's operators, picks from IROp: each lowers to the IR op
+// of its name, apart from `Pow`, `Compare`, `And` and `Or`, which have no IR
+// op of their own.
+BIN_OP_COUNT: #run effect_vocabulary_view_count("Compiler/JetFoundation/Source/AST/Expressions.jet", embed_file("toolchain:Compiler/JetFoundation/Source/AST/Expressions.jet"), "BinOp", "IR.jet", embed_file("IR.jet"), "IROp", [String]{"Pow", "Compare", "And", "Or"})!
 
 // Overflow policy of an arithmetic op on a fixed-width integer (`c`).
 // IR_OVERFLOW_OPERANDS marks an exact Int Add, Sub or Mul whose operands
@@ -189,7 +182,7 @@ IR_OVERFLOW_NONNEG: 5
 
 // Whether overflow policy `c` wraps: the plain machine instruction, with no
 // test of an operand or the result.
-ir_overflow_wraps: fn(c: Int) -> Bool Never! { c == IR_OVERFLOW_WRAP || c == IR_OVERFLOW_NONNEG }
+ir_overflow_wraps: fn(c: Int) -> Bool { c == IR_OVERFLOW_WRAP || c == IR_OVERFLOW_NONNEG }
 
 // The stop polls (Build.jet ir_stop_poll): after a call, after a user
 // operation whose slow path can publish a numeric stop, and at a loop's
@@ -204,21 +197,21 @@ IR_STOP_TRAP_KEY: "jet_ir_stop_trap#asm"
 IR_STOP_TURN_KEY: "jet_ir_stop_turn#asm"
 
 // Whether function key `key` is one of the stop polls.
-ir_stop_key: fn(key: String) -> Bool Never! {
+ir_stop_key: fn(key: String) -> Bool {
     key == IR_STOP_POLL_KEY || key == IR_STOP_TRAP_KEY || key == IR_STOP_TURN_KEY
 }
 
 // The runtime routine stop poll `key` calls when the runtime's words ask
 // for it: the turn poll's also delivers a passed deadline.
-ir_stop_routine: fn(key: String) -> String Never! {
-    if key == IR_STOP_TURN_KEY -> "jet_rt_session_turn" else -> "jet_rt_session_propagate"
+ir_stop_routine: fn(key: String) -> String {
+    if key == IR_STOP_TURN_KEY { "jet_rt_session_turn" } else { "jet_rt_session_propagate" }
 }
 
 // The bits of a task control's attention word (JetRuntime Scheduler.jet
 // SCHEDULER_ATTEND_*) on which stop poll `key` enters its routine: every
 // routine takes a strong pause (1) and a cancel (2), only the turn's a
 // deadline (4). A poll after a call under a `#Deadline` stays on its tests.
-ir_stop_attention: fn(key: String) -> Int Never! { if key == IR_STOP_TURN_KEY -> 7 else -> 3 }
+ir_stop_attention: fn(key: String) -> Int { if key == IR_STOP_TURN_KEY { 7 } else { 3 } }
 
 // The stack mark leaf (Build.jet ir_stack_mark).
 IR_STACK_MARK_KEY: "jet_ir_stack_mark#asm"
@@ -226,8 +219,8 @@ IR_STACK_MARK_KEY: "jet_ir_stack_mark#asm"
 // What a slot holds. `Int` is Jet's exact integer (an inline word whose bits
 // 63 and 62 agree, else a big-integer handle); `Word` a fixed-width integer
 // (IRType.bits, IRType.signed); `Pointer` a raw address or an owned heap
-// carrier the runtime manages (String, List, boxes); `Aggregate` bytes
-// passed by hidden pointer (IRType.size).
+// carrier the runtime manages (List, boxes); `Aggregate` bytes passed by
+// hidden pointer (IRType.size), a String's 24 among them.
 IRTypeKind: enum {
     Unit,
     Bool,
@@ -236,7 +229,6 @@ IRTypeKind: enum {
     Float,
     Float32,
     Char,
-    String,
     Pointer,
     Aggregate,
 }
@@ -249,13 +241,14 @@ IRClass: enum {
     Memory,
 }
 
-// One interned type row: the checked type and its machine layout.
-// `drop` is the runtime symbol that ends a value's life ("" when trivial);
-// `clone` the one that makes an owned copy of it ("" when none: a value
-// with a drop and no clone only moves). `option_word` marks an Option laid
-// out as one word, not a box (Build.jet IR_OPTION_INT_NONE); `option_null`
-// marks one whose absent word is null, not that niche (an optional raw
-// pointer).
+// One interned type row: the checked type and its machine layout. Every
+// field is a scalar, so `IRModule.types` is one flat id-indexed table.
+// `drop` is the runtime symbol that ends a value's life, a name of
+// `IRModule.names` (the empty name when trivial); `clone` the one that
+// makes an owned copy of it (the empty name when none: a value with a drop
+// and no clone only moves). `option_word` marks an Option laid out as one
+// word, not a box (Build.jet IR_OPTION_INT_NONE); `option_null` marks one
+// whose absent word is null, not that niche (an optional raw pointer).
 IRType: struct {
     ty: TypeID,
     kind: IRTypeKind,
@@ -264,8 +257,8 @@ IRType: struct {
     class: IRClass,
     signed: Bool,
     bits: Int,
-    drop: String,
-    clone: String{""},
+    drop: Name,
+    clone: Name{name_empty()},
     option_word: Bool{false},
     option_null: Bool{false},
 }
@@ -286,26 +279,29 @@ IRDebugSelector: enum {
 }
 
 // One variant of a value, as the debugger shows it: `name` is how Jet spells
-// it (`Shape.Rect`, `Ok`, `None`; "" shows its one payload member bare, as
-// a present Option or a union's member is), `selector` the selector value
-// that picks it (-1: every value no other variant's selector names), and
-// `members` its payload where its layout puts it (in the box for a Box
-// selector, else in the value); a positional payload member is named "".
-// `end` is where its payload's last byte ends, as the layout of the module
-// that described it placed it: a module that merges the variant in may not
-// reach a member's row (BuildMerge.jet ir_merge_reached_type), and can't
-// size that member itself.
+// it, a name of `IRModule.names` (`Shape.Rect`, `Ok`, `None`; the empty name
+// shows its one payload member bare, as a present Option or a union's member
+// is), `selector` the selector value that picks it (-1: every value no other
+// variant's selector names), and `members` its payload where its layout puts
+// it (in the box for a Box selector, else in the value), a member list of
+// the module (ir_member_list_add); a positional payload member is named by
+// the empty name. `end` is where its payload's last byte ends, as the layout
+// of the module that described it placed it: a module that merges the
+// variant in may not reach a member's row (BuildMerge.jet
+// ir_merge_reached_type), and can't size that member itself.
 IRDebugVariant: struct {
-    name: String,
+    name: Name,
     selector: Int,
-    members: [IRMember],
+    members: Int,
     end: Int,
 }
 
-// The variants of one row, and where its values keep their selector.
+// The variants of one row, and where its values keep their selector: rows
+// `first..<first + count` of `IRModule.variants`.
 IRDebugVariants: struct {
     selector: IRDebugSelector,
-    variants: [IRDebugVariant],
+    first: Int,
+    count: Int,
 }
 
 IRSlotKind: enum {
@@ -330,26 +326,36 @@ IR_CODE_TYPE: "#code"
 // word or pointer row's layout over `Apply(IR_ALLOC_TYPE, [the type the
 // storage serves])` (Build.jet ir_alloc_row), so x86-64 selection names
 // that type at the call (X64Select.jet ir_x64_alloc_type) for the heap
-// snapshots of `jet perf run --lens=alloc`.
+// snapshots of `jet perf run --lens alloc`.
 IR_ALLOC_TYPE: "#alloc"
 
-// One function's arena. Slots 0..<param_count are the parameters in order.
-// `slot_name` is an interned name (-1 for a temporary); `slot_line` the
-// source line a variable is declared on (0 none); `line[i]` the source line
-// of instruction i (0 none). `result` is a type row, -1 for none. `asm` is
-// an `#FFI(asm)` leaf's assembled template (BuildForeign.jet ir_asm_call):
-// such a function has Word parameters, no instructions, and its machine
-// code is the template's (X64Select.jet ir_x64_asm_function).
+// One function's arena: scalar columns, built per function and dropped
+// after its code generation. Slots 0..<param_count are the parameters in
+// order. `name`, `key`, `symbol` and `source_file` are names of the module
+// that holds the function (`IRModule.names`; ir_function_new interns them,
+// ir_name reads them back). `slot_name` is an interned name (-1 for a
+// temporary); `slot_line` the source line a variable is declared on (0
+// none); `line[i]` the source line of instruction i (0 none). `result` is a
+// type row, -1 for none. `asm` marks an `#FFI(asm)` leaf, whose assembled
+// template (BuildForeign.jet ir_asm_call) is `asm_code`, the register
+// operand i is bound to (`asm_regs[i]`), the register holding its result
+// (`asm_result`, -1 for none), whether it keeps r8 and r9 (`asm_quiet`,
+// JetBackend X64AsmResult.quiet), and per `syscall` it makes the number and
+// second argument it passes, two words each (`asm_syscalls`,
+// X64AsmResult.syscalls: a constant, an operand, or unknown), which the eval
+// link's syscall check reads (EvalLink.jet). Such a function has Word
+// parameters, no instructions, and its machine code is the template's
+// (X64Select.jet ir_x64_asm_function).
 // `inline_always` marks a function its source marks `#Inline(Always)`: every
 // direct call of it is inlined, on every tier (OptInline.jet
 // ir_opt_inline_marked_module).
 // `symbol_hash` is the stable id of `key` that ends `symbol` (0: the symbol
 // carries no hash; ir_hashed_function).
 IRFunction: struct {
-    name: String,
-    key: String,
-    symbol: String,
-    source_file: String,
+    name: Name,
+    key: Name,
+    symbol: Name,
+    source_file: Name,
     line: Int,
     param_count: Int,
     result: Int,
@@ -370,7 +376,12 @@ IRFunction: struct {
     args: [Int],
     // Open structured-control instructions while building (indexes into `op`).
     open: [Int],
-    asm: IRAsmLeaf?,
+    asm: Bool{false},
+    asm_code: [U8]{[U8]{}},
+    asm_regs: [Int]{[Int]{}},
+    asm_result: Int{-1},
+    asm_quiet: Bool{false},
+    asm_syscalls: [Int]{[Int]{}},
     inline_always: Bool,
     symbol_hash: U64,
     // The counted loops of this body sema's loop proof covers, as built
@@ -382,10 +393,13 @@ IRFunction: struct {
     // Code that runs at most once and off the program's work (Opt.jet
     // ir_opt_mark_cold): optimized for size.
     cold: Bool{false},
+    // Entry thunk provenance propagated from FnBody.toolchain_entry.
+    toolchain_entry: Bool{false},
     // The C symbol a host (IR_HOST_PROVIDER) or a program (JetFoundation
     // RUNTIME_PROVIDER_HOOKS) may define in this runtime export's place
-    // (set by ir_build_library), else empty. Inlining never takes one.
-    host_symbol: String{""},
+    // (set by ir_build_library), a name of the module, else the empty name.
+    // Inlining never takes one.
+    host_symbol: Name{name_empty()},
     // The inline sites of the body (OptInline.jet ir_opt_splice),
     // IR_INLINE_SITE_WORDS words each: the function inlined there, the site
     // it sits in (0: the function's own code) and the source line of the
@@ -401,7 +415,7 @@ IRFunction: struct {
     // each scalar slot whose checked type carries a fixed tag
     // (BuildMask.jet ir_fix_slot), a pass that copies a slot copies its bit,
     // and IR Lint follows the values computed from these (Lint.jet
-    // ir_lint_fixed). ir_slot adds every slot unmarked.
+    // ir_lint_timing). ir_slot adds every slot unmarked.
     slot_fixed: [Bool]{[Bool]{}},
     // The bytes sema's frame model bounds this function's frame by
     // (FnBody.frame_bound), plus the bound of each body inlined into it
@@ -455,8 +469,8 @@ IRFunction: struct {
 
 // The frame bound of a function with a body of bound `inlined` spliced into
 // it (IRFunction.frame_bound): -1 when either has none.
-ir_frame_bound_add: fn(bound: Int, inlined: Int) -> Int Never! {
-    if bound < 0 || inlined < 0 -> return -1
+ir_frame_bound_add: fn(bound: Int, inlined: Int) -> Int {
+    if bound < 0 || inlined < 0 { return -1 }
     bound + inlined
 }
 
@@ -488,15 +502,17 @@ IR_HOST_PROVIDER: [String]{
 }
 
 // One counted loop sema proved (AutoVectorizationFacts, JetSema
-// LoopFacts.jet), as its function's build lowered it: its line and index,
-// the facts sema recorded, how many list accesses sema proved in bounds
-// (`recorded`) and how many of those the build lowered with no bounds check
-// (`lowered`). A loop lowers one scalar round per index.
+// LoopFacts.jet), as its function's build lowered it: its line and index
+// (`local`, a name of the module), the extent and element type (`element`,
+// a name of the module), the facts sema recorded, how many list accesses
+// sema proved in bounds (`recorded`) and how many of those the build
+// lowered with no bounds check (`lowered`). A loop lowers one scalar round
+// per index.
 IRLoopProof: struct {
     line: Int,
-    local: String,
+    local: Name,
     extent: Int,
-    element: String,
+    element: Name,
     no_aliasing: Bool,
     no_early_exit: Bool,
     effect_free: Bool,
@@ -508,12 +524,12 @@ IRLoopProof: struct {
 // One row per loop proof of `m`'s functions (`jet inspect decisions`, taken
 // before the optimizer inlines any): where the loop is, the facts sema
 // recorded, and how it lowered.
-ir_loop_proof_rows: fn(m: IRModule) -> [String] Never! {
+ir_loop_proof_rows: fn(m: IRModule) -> [String] {
     ^rows: [String]{}
     loop function in m.functions {
         loop proof in function.loop_proofs {
             facts: "aliasing-free {proof.no_aliasing}, no early exit {proof.no_early_exit}, effect-free {proof.effect_free}, independent {proof.independent}"
-            rows.push("loop {function.name} {function.source_file}:{proof.line} `{proof.local}` below {proof.extent} of {proof.element}: {facts}; lowered scalar, proven accesses {proof.recorded}, unchecked {proof.lowered}")
+            rows.push("loop {ir_name(m, function.name)} {ir_name(m, function.source_file)}:{proof.line} `{ir_name(m, proof.local)}` below {proof.extent} of {ir_name(m, proof.element)}: {facts}; lowered scalar, proven accesses {proof.recorded}, unchecked {proof.lowered}")
         }
     }
     rows
@@ -522,62 +538,56 @@ ir_loop_proof_rows: fn(m: IRModule) -> [String] Never! {
 // One row per masked branch of `m`'s functions (`jet inspect decisions`,
 // taken before the optimizer inlines any): a branch on a `timing: .Fixed`
 // value whose arms both run, the result chosen with a masked select.
-ir_masked_branch_rows: fn(m: IRModule) -> [String] Never! {
+ir_masked_branch_rows: fn(m: IRModule) -> [String] {
     ^rows: [String]{}
     loop function in m.functions {
         loop line in function.masked {
-            rows.push("masked {function.name} {function.source_file}:{line}: both arms run, the result is a masked select")
+            rows.push("masked {ir_name(m, function.name)} {ir_name(m, function.source_file)}:{line}: both arms run, the result is a masked select")
         }
     }
     rows
 }
 
-// An assembled `#FFI(asm)` template: its bytes, the register operand i is
-// bound to (`regs[i]`), the register holding its result (-1 for none),
-// whether it keeps r8 and r9 (JetBackend X64AsmResult.quiet), and per
-// `syscall` it makes the number and second argument it passes, two words
-// each (X64AsmResult.syscalls: a constant, an operand, or unknown), which
-// the eval link's syscall check reads (EvalLink.jet).
-IRAsmLeaf: struct {
-    code: [U8],
-    regs: [Int],
-    result: Int,
-    quiet: Bool{false},
-    syscalls: [Int]{[Int]{}},
-}
-
-// A word of a static object (IRModule.data_relocs) that holds an address:
-// data row `target` plus `addend` bytes, or (`text`) the immortal String of
-// data row `target`'s bytes, the same value a ConstText of that row gives.
+// A word of a static object (IRModule.relocs) that holds an address: data
+// row `target` plus `addend` bytes.
 IRDataReloc: struct {
     offset: Int,
     target: Int,
     addend: Int,
-    text: Bool,
 }
 
 // The program: interned types and names, read-only data rows, functions.
+// Every table is flat: id-indexed columns whose elements are scalars, a
+// row's variable children a start and count into a shared child column.
 // Every String-keyed table is a NameTable of its keys and an id-indexed
 // column beside it (`<table>_keys` and `<table>`; JetFoundation AST/Names
-// name_column: one hash and one compare per lookup); a table whose values
-// are lists keys an index into a list column beside it.
-// `type_keys[row]` is type row `row`'s intern key (ir_row_key);
-// `key_rows` indexes `key_lists`, the rows ir_intern_type gave each display
-// key (they differ in layout), so a repeated intern compares layouts, not keys.
-// `data_relocs` names the data rows that are static objects (8-byte
-// aligned; BuildStatic.jet) and the words in them that hold an address;
+// name_column: one hash and one compare per lookup).
+// `names` holds every spelling the module's rows name (instruction name
+// operands, function identities, drop and clone symbols, member and variant
+// names, helper failures, report lines); ir_intern_name gives a spelling's
+// id and ir_name reads it back. `type_key[row]` is type row `row`'s intern
+// key, a name of `type_rows_keys` (ir_row_key); `key_rows` maps each
+// display key to the last row ir_intern_type gave it, and `type_next_key`
+// chains each row to the row before it under the same display key (-1 at
+// the chain's end; they differ in layout), so a repeated intern compares
+// layouts, not keys. Data row `row` is `data_bytes[data_start[row]..<
+// data_start[row] + data_len[row]]` (ir_data_add); it is a static object
+// (8-byte aligned; BuildStatic.jet) when `reloc_start[row]` is not -1, and
+// then its words that hold an address are `relocs[reloc_start[row]..<
+// reloc_start[row] + reloc_count[row]]` (ir_data_object).
 // `constant_rows` maps "<constant key>|<type key>" to the static object
 // holding that constant's value (-1: it is built at each read).
-// `function_rows` maps a function key to its id (row of `functions`);
+// `function_rows` maps a function key, a name of `names`, to its id (row of
+// `functions`; ir_keyed_function, ir_named_function, ir_function_bind);
 // `entry` is the program entry (`run: fn`), -1 for a library. `layouts`,
 // `layout_low`, `struct_members`, `variant_members`, `enum_sizes`,
 // `handle_rows` and `value_rows` are the builder's layout memo
 // (BuildTypes.jet ir_struct_row, ir_struct_members, ir_variant_members,
 // ir_enum_box_size, ir_handle_row, ir_value_type_in): a
 // struct instance's row by identity (-1 when it does not lay out) and its
-// resolved members (an index into `member_lists`), an enum instance variant's
-// members (likewise) by "<declaration row>|<identity>#<index>" and its box
-// size by "<declaration row>|<identity>",
+// resolved members (a member list, ir_member_list_add), an enum instance
+// variant's members (likewise) by "<declaration row>|<identity>#<index>"
+// and its box size by "<declaration row>|<identity>",
 // and each type's row by its TypeID's id, with no struct being
 // laid out (-1: none; -2: being laid out). `close_free` holds
 // the type rows BuildOwn.jet ir_close_parts_reach proved free of a Close
@@ -589,8 +599,8 @@ IRDataReloc: struct {
 // `queue` holds the functions waiting to be built and `lambdas` the lambda
 // bodies they build; `close_glue` the close glue built per glue key
 // (BuildOwn.jet; -1: the type closes nothing, -2: its glue failed);
-// `helper_errors` the message of a helper whose body failed (an index into
-// `helper_messages`), by helper key, which every later use reports again.
+// `helper_errors` the message of a helper whose body failed (a name of
+// `names`), by helper key, which every later use reports again.
 // `stop_points`: calls that can deliver a
 // runtime stop are followed by a stop check (Build.jet ir_stop_check); the
 // runtime library manages its own stops and has none, nor has a program that
@@ -616,56 +626,74 @@ IRDataReloc: struct {
 // inlined (OptInline.jet ir_opt_inline_marked_module), so a second run
 // leaves the module as it is, and IR Lint finds a marked call left a
 // compiler bug (Lint.jet IR_LINT_CALL_MARKED).
-// `debug_directory`: the compilation directory the image's DWARF records
-// ("": the working directory), which relative source paths (a fault
-// report's) resolve from. `host_literals`: the compile-time literals that are
-// compiler values (BuildTypes.jet ir_host_literal), rows of
-// `host_literal_values` at the ids in `host_literals_keys` of the keys their
-// host route names, which the compiler answers from the built module.
-// `struct_fields`: the merged module's struct members, one
-// `field <identity> <offset> <size> <member> <type>` line per stored member
-// of each struct the program reached (BuildMerge.jet ir_merge), for the
-// emission log; `<type>` is the member's checked type (`box` for a boxed
-// one), last since it may hold spaces. `debug_members`: by each struct or
-// tuple row, the index in `member_lists` of its members as its layout
-// placed them (BuildTypes.jet ir_debug_members_keep; a boxed member names no
-// row); in the merged module by merged row, each member's type a merged row
-// (-1 when the program never reached it), for the DWARF struct types
-// (X64Module.jet ir_x64_debug_types). `list_elements`: a List row's element
-// row, a Map row's entry tuple row, or a Shared row's value row, for their
-// DWARF types (none for one laid out only inside a struct's layout); merged
-// rows in the merged module.
+// `debug_directory`: the compilation directory the image's DWARF records, a
+// name of `names` (the empty name: the working directory), which relative
+// source paths (a fault report's) resolve from. `host_literals`: the
+// compile-time literals that are compiler values (BuildTypes.jet
+// ir_host_literal), rows of `host_literal_values` at the ids in
+// `host_literals_keys` of the keys their host route names, which the
+// compiler answers from the built module.
+// `struct_fields`: the merged module's struct members, one name of `names`
+// per stored member of each struct the program reached, spelling
+// `field <identity> <offset> <size> <member> <type>` (BuildMerge.jet
+// ir_merge), for the emission log; `<type>` is the member's checked type
+// (`box` for a boxed one), last since it may hold spaces. Member list `list`
+// is `members[member_start[list]..<member_start[list] + member_count[list]]`
+// (ir_member_list_add). `debug_members`: by each struct or tuple row, the
+// member list of its members as its layout placed them (BuildTypes.jet
+// ir_debug_members_keep; a boxed member names no row); in the merged module
+// by merged row, each member's type a merged row (-1 when the program never
+// reached it), for the DWARF struct types (X64Module.jet
+// ir_x64_debug_types). `list_elements`: a List row's element row, a Map
+// row's entry tuple row, or a Shared row's value row, for their DWARF types
+// (none for one laid out only inside a struct's layout); merged rows in the
+// merged module.
 // `debug_variants`: by each enum, union, Option and Result row, the index in
-// `variant_lists` of its variants (BuildOwn.jet ir_debug_variants), for
-// their DWARF variant parts; merged as `debug_members` is.
+// `variant_lists` of its variants (BuildOwn.jet ir_debug_variants), whose
+// rows are in `variants`, for their DWARF variant parts; merged as
+// `debug_members` is.
 IRModule: struct {
     types: [IRType],
-    type_keys: [String],
+    type_key: [Name],
+    type_next_key: [Int],
     type_rows_keys: NameTable{name_column_table()},
     type_rows: [Int]{name_column()},
     key_rows_keys: NameTable{name_column_table()},
     key_rows: [Int]{name_column()},
-    key_lists: [[Int]],
-    names: [String],
-    name_rows_keys: NameTable{name_column_table()},
-    name_rows: [Int]{name_column()},
-    data: [[U8]],
+    names: NameTable{name_table()},
+    data_bytes: [U8],
+    data_start: [Int],
+    data_len: [Int],
+    reloc_start: [Int],
+    reloc_count: [Int],
+    relocs: [IRDataReloc],
     data_rows_keys: NameTable{name_column_table()},
     data_rows: [Int]{name_column()},
-    data_relocs: [Int:[IRDataReloc]],
     constant_rows_keys: NameTable{name_column_table()},
     constant_rows: [Int]{name_column()},
     functions: [IRFunction],
-    function_rows_keys: NameTable{name_column_table()},
     function_rows: [Int]{name_column()},
     entry: Int,
     // The rows `dead_code: keep` builds as roots beside `entry`
     // (ir_build_program): the object keeps them though nothing calls them.
     kept: [Int]{[Int]{}},
-    // The runtime provider hooks the program defines (IRChecks.hooks), each
+    // The `#Export(c)` functions the program defines (IRChecks.hooks), each
     // a kept row too: the object makes each a global symbol (ir_x64_object),
-    // so the link binds the runtime's calls of the hook to it.
+    // so C code reaches it and the link binds the runtime's calls of a
+    // provider hook to the program's.
     hooks: [IRLibraryExport]{[IRLibraryExport]{}},
+    // The layout report of a program's ID types (BuildPools.jet
+    // ir_pool_layout_rows): each element type's index width and its cause,
+    // one line each, for the CLI's decision report (InspectDecisions.jet).
+    pool_layouts: [String]{[String]{}},
+    // What the build lowered that an element type's one lineage rests on
+    // (BuildPools.jet IRPoolMark), checked once the program is built
+    // (ir_pool_refuted).
+    pool_marks: [IRPoolMark]{[IRPoolMark]{}},
+    // The element types whose layout compile-time code read, one mark each
+    // with its cause (BuildPools.jet ir_pool_reflect): the program build
+    // lays each out as compile-time code saw it (IRChecks.pool_pins).
+    pool_pins: [IRPoolMark]{[IRPoolMark]{}},
     layouts_keys: NameTable{name_column_table()},
     layouts: [Int]{name_column()},
     layout_low: Int,
@@ -673,7 +701,9 @@ IRModule: struct {
     struct_members: [Int]{name_column()},
     variant_members_keys: NameTable{name_column_table()},
     variant_members: [Int]{name_column()},
-    member_lists: [[IRMember]],
+    members: [IRMember],
+    member_start: [Int],
+    member_count: [Int],
     enum_sizes_keys: NameTable{name_column_table()},
     enum_sizes: [Int]{name_column()},
     handle_rows_keys: NameTable{name_column_table()},
@@ -682,7 +712,7 @@ IRModule: struct {
     // build finishes (ir_module_finalize_interner, ir_merge_with), or a
     // standalone module's own (ir_module_intern_tid). A shard building
     // against IRProgram.interner holds none. A one-row list, so a view of the
-    // module (ir_opt_view, ir_lint_module) lends it and gives it back whole.
+    // module (ir_opt_lend, ir_lint_module) lends it and gives it back whole.
     interner: [Interner]{[Interner]{}},
     // At most one worker-local InternerDelta forked lazily from IRProgram.interner
     // for IR-synthesized types, deterministically merged in ir_merge_with.
@@ -700,7 +730,6 @@ IRModule: struct {
     close_glue: [Int]{name_column()},
     helper_errors_keys: NameTable{name_column_table()},
     helper_errors: [Int]{name_column()},
-    helper_messages: [String],
     stop_points: Bool{false},
     quiet_routes: NameTable{name_table_sized(2)},
     quiet_exports: [U8]{[U8]{}},
@@ -728,9 +757,13 @@ IRModule: struct {
     // else the site tests the runtime's zones word and skips inline.
     zone_table: Bool{false},
     alloc_held: [Int:Int]{[Int:Int]{}},
+    // Foreign C symbols whose <=16B #Layout(c) struct return uses System V
+    // AMD64 register return (RAX / RAX:RDX) instead of hidden sret in RDI,
+    // each interned once (id 0 is the empty spelling, never a symbol).
+    c_abi_returns: NameTable{name_table_sized(2)},
     dropped_early: Bool{false},
     marked_inlined: Bool{false},
-    debug_directory: String{""},
+    debug_directory: Name{name_empty()},
     // The optimization level the module was built at (0, 1 or 2), which its
     // DWARF unit names (JetBackend Image/Dwarf.jet): a debugger compiles an
     // expression at the level the program was built at.
@@ -751,9 +784,14 @@ IRModule: struct {
     host_literals_keys: NameTable{name_column_table()},
     host_literals: [Int]{name_column()},
     host_literal_values: [TComptimeValue]{[TComptimeValue]{}},
-    struct_fields: [String]{[String]{}},
+    struct_fields: [Name]{[Name]{}},
     debug_members: [Int:Int]{[Int:Int]{}},
-    // Per IRModule.types row: 0 unknown, 1 cloneable, -1 not cloneable (BuildLazy.jet).
+    // The running program's Type tokens this module made (BuildTypes.jet
+    // ir_type_token_of), each with the path it shows: the program's one
+    // display helper (ir_type_display_fill) reads the union of every part's,
+    // and only a program that shows a Type holds it.
+    type_tokens: [IRTypeToken]{[IRTypeToken]{}},
+    // Per IRModule.types row: 0 unknown, 1 cloneable, -1 not cloneable (BuildRuntimeMeta.jet).
     lazy_can_clone: [Int]{[Int]{}},
     list_elements: [Int:Int]{[Int:Int]{}},
     // An inline `[T#N]` row's literal length N (BuildTypes.jet
@@ -761,11 +799,12 @@ IRModule: struct {
     fixed_counts: [Int:Int]{[Int:Int]{}},
     debug_variants: [Int:Int]{[Int:Int]{}},
     variant_lists: [IRDebugVariants]{[IRDebugVariants]{}},
+    variants: [IRDebugVariant]{[IRDebugVariant]{}},
     // The data rows that are Core cells of the runtime image the program
     // binds to (BuildCore.jet ir_core_cells_bind), by row: the symbol of
-    // the image's cell, which x86-64 selection addresses instead of the
-    // row's own copy (X64Select.jet DataAddress).
-    core_cells: [Int:String]{[Int:String]{}},
+    // the image's cell, a name of `names`, which x86-64 selection addresses
+    // instead of the row's own copy (X64Select.jet DataAddress).
+    core_cells: [Int:Name]{[Int:Name]{}},
     // Active only in native unit-test harness builds (BuildTests.jet
     // ir_build_tests): records mutable module storage globals and `#Memo`
     // stores so each test starts from a fresh world, with zero cost in
@@ -773,6 +812,10 @@ IRModule: struct {
     test_reset: Bool{false},
     test_storage_resets: [IRTestStorageReset]{[IRTestStorageReset]{}},
     test_memo_resets: [IRTestMemoReset]{[IRTestMemoReset]{}},
+    // The key words of every `test_memo_resets` row: a key's type row and
+    // its offset in the entry, at the same index.
+    memo_reset_rows: [Int]{[Int]{}},
+    memo_reset_offsets: [Int]{[Int]{}},
 }
 
 // A mutable module storage global (BuildStatic.jet ir_storage_address) to
@@ -789,11 +832,12 @@ IRTestStorageReset: struct {
 }
 
 // A `#Memo` store (BuildMemo.jet ir_memo_enter) to drain and clear between
-// tests in a test build.
+// tests in a test build. Its keys are `IRModule.memo_reset_rows` and
+// `memo_reset_offsets` at `key_start..<key_start + key_count`.
 IRTestMemoReset: struct {
     cell: Int,
-    rows: [Int],
-    offsets: [Int],
+    key_start: Int,
+    key_count: Int,
     value_offset: Int,
     result_row: Int,
     size: Int,
@@ -801,24 +845,28 @@ IRTestMemoReset: struct {
 
 // The `host_literal_values` row of compile-time literal `key`, if `m` holds
 // it (ir_host_literal).
-ir_host_literal_row: fn(m: IRModule, key: String) -> Int? Never! {
+ir_host_literal_row: fn(m: IRModule, key: String) -> Int? {
     name_column_get(m.host_literals_keys, m.host_literals, key)
 }
 
-ir_module_new: fn() -> IRModule Never! {
-    IRModule{types: [IRType]{}, type_keys: [String]{}, key_lists: [[Int]]{}, names: [String]{}, data: [[U8]]{}, data_relocs: [Int:[IRDataReloc]]{}, functions: [IRFunction]{}, entry: -1, layout_low: 0, member_lists: [[IRMember]]{}, close_free: [Int:Bool]{}, scalar_rows: [Int]{}, ids: [Int]{}, queue: [IRQueued]{}, lambdas: [IRLambdaJob]{}, helper_messages: [String]{}}
+ir_module_new: fn() -> IRModule {
+    IRModule{types: [IRType]{}, type_key: [Name]{}, type_next_key: [Int]{}, data_bytes: [U8]{}, data_start: [Int]{}, data_len: [Int]{}, reloc_start: [Int]{}, reloc_count: [Int]{}, relocs: [IRDataReloc]{}, functions: [IRFunction]{}, entry: -1, layout_low: 0, members: [IRMember]{}, member_start: [Int]{}, member_count: [Int]{}, close_free: [Int:Bool]{}, scalar_rows: [Int]{}, ids: [Int]{}, queue: [IRQueued]{}, lambdas: [IRLambdaJob]{}}
 }
 
-// Whether `table` holds the compilation's rows (interner()), rather than
-// only interner_empty()'s row 0.
-ir_interner_live: fn(table: Interner) -> Bool Never! { table.types.kind.len() > 1 }
+// Whether `table` holds the compilation's rows (interner(), 18 well-known
+// types), rather than interner_empty()'s 6 placeholder rows.
+ir_interner_live: fn(table: Interner) -> Bool { table.types.kind.len() > 17 }
+
+ir_module_ensure_interner: fn(m: ^IRModule) {
+    if m.interner.len() == 0 { m.interner.push(interner()) }
+}
 
 // Interns `ty` directly into a standalone IRModule's interner (used by IR
 // unit tests and post-merge helpers that have no IRProgram), giving the
 // module the compilation's rows first.
-ir_module_intern_tid: fn(m: ^IRModule, ty: Type) -> TypeID Never! {
-    if m.interner.len() == 0 -> m.interner.push(interner())
-    type_intern_syntax(m.interner[0], ty)
+ir_module_intern_tid: fn(m: ^IRModule, ty: Type) -> TypeID {
+    ir_module_ensure_interner(^m)
+    type_intern_syntax(^m.interner[0], ty)
 }
 
 // The row of a scalar that every module lays out on its own: Int, Bool,
@@ -826,51 +874,147 @@ ir_module_intern_tid: fn(m: ^IRModule, ty: Type) -> TypeID Never! {
 // ir_type_row (BuildTypes.jet) builds a layout for each of these without
 // IRProgram, an IntN of those widths taking its well-known type id
 // (type_id_well_known), so it never gives None for them.
-ir_scalar_type_row: fn(m: ^IRModule, ty: Type) -> Int Never! {
-    ir_type_row(m, ty) ?? panic("{ir_type_name(ty)} has no row")
+ir_scalar_type_row: fn(m: ^IRModule, ty: TypeID) -> Int {
+    ir_type_row(^m, ty) ?? panic("{ir_module_tid_name(m, ty)} has no row")
 }
 
 // The written Type of `tid` in `m`'s own interner. A standalone module whose
 // types are only well-known scalars (ir_type_row) never gets an interner,
 // and those ids read without one.
-ir_module_tid_syntax: fn(m: IRModule, tid: TypeID) -> Type Never! {
-    if m.interner.len() > 0 -> return type_syntax(m.interner[0], tid)
+ir_module_tid_syntax: fn(m: IRModule, tid: TypeID) -> Type {
+    if m.interner.len() > 0 { return type_syntax(m.interner[0], tid) }
     type_id_well_known_syntax(tid) ?? panic("type {tid.id} is not in the module's interner (syntax)")
 }
 
 // The kind of `tid` in `m`'s own interner (ir_module_tid_syntax).
-ir_module_tid_kind: fn(m: IRModule, tid: TypeID) -> TypeKind Never! {
-    if m.interner.len() > 0 -> return type_kind(m.interner[0], tid)
+ir_module_tid_kind: fn(m: IRModule, tid: TypeID) -> TypeKind {
+    if m.interner.len() > 0 { return type_kind(m.interner[0], tid) }
     type_id_well_known_kind(tid) ?? panic("type {tid.id} is not in the module's interner (kind)")
 }
 
+// The view of `tid` in `m`'s own interner (ir_module_tid_syntax).
+ir_module_type_view: fn(m: IRModule, tid: TypeID) -> TypeView {
+    if m.interner.len() > 0 { return type_view(m.interner[0], tid) }
+    type_id_well_known_view(tid) ?? panic("type {tid.id} is not in the module's interner (view)")
+}
+
+// The id of `view` in a standalone `m`'s own interner (ir_module_intern_tid).
+ir_module_type_make: fn(m: ^IRModule, view: TypeView) -> TypeID {
+    if m.interner.len() == 0 { m.interner.push(interner()) }
+    type_make(^m.interner[0], view)
+}
+
 // The display name of `tid` in `m`'s own interner (ir_module_tid_syntax).
-ir_module_tid_name: fn(m: IRModule, tid: TypeID) -> String Never! {
-    if m.interner.len() > 0 -> return type_id_name(m.interner[0], tid)
+ir_module_tid_name: fn(m: IRModule, tid: TypeID) -> String {
+    if m.interner.len() > 0 { return type_id_name(m.interner[0], tid) }
     type_name(ir_module_tid_syntax(m, tid))
 }
 
 // Written Type of `m.types[row].ty` in `m`'s own interner (post-merge / standalone).
-ir_module_row_ty: fn(m: IRModule, row: Int) -> Type Never! {
-    ir_module_tid_syntax(m, m.types[row].ty)
+ir_module_row_ty: fn(m: IRModule, row: Int) -> TypeID {
+    m.types[row].ty
 }
 
 // Display name of `m.types[row].ty` in `m`'s own interner.
-ir_module_row_type_name: fn(m: IRModule, row: Int) -> String Never! {
+ir_module_row_type_name: fn(m: IRModule, row: Int) -> String {
     ir_module_tid_name(m, m.types[row].ty)
 }
 
+// Carrier identity (ir_type_name) of `tid` in `m`'s own interner.
+ir_module_tid_carrier_identity: fn(m: IRModule, tid: TypeID) -> String {
+    if m.interner.len() > 0 { return type_id_carrier_identity(m.interner[0], tid) }
+    type_carrier_identity(ir_module_tid_syntax(m, tid))
+}
+
 // Carrier identity (ir_type_name) of `m.types[row].ty` in `m`'s own interner.
-ir_module_row_identity: fn(m: IRModule, row: Int) -> String Never! {
-    tid: m.types[row].ty
-    if m.interner.len() > 0 -> return type_id_carrier_identity(m.interner[0], tid)
-    ir_type_name(ir_module_tid_syntax(m, tid))
+ir_module_row_identity: fn(m: IRModule, row: Int) -> String {
+    ir_module_tid_carrier_identity(m, m.types[row].ty)
+}
+
+// Strips Tagged wrappers from `tid` using `m`'s own interner.
+ir_module_untag: fn(m: IRModule, tid: TypeID) -> TypeID {
+    ^cur: tid
+    loop {
+        if ir_module_type_view(m, cur) == .Tagged(_, inner) { cur = inner } else { return cur }
+    }
+    cur
+}
+
+// Nominal head name of `tid` using `m`'s own interner.
+ir_module_nominal_name: fn(m: IRModule, tid: TypeID) -> String? {
+    if ir_module_type_view(m, tid) == {
+        .Never -> Val("Never")
+        .Named(name) -> Val(name)
+        .Apply(name, _) -> Val(name)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+    }
+}
+
+// Strips Tagged wrappers from `tid` using `table`.
+ir_interner_untag: fn(table: Interner, tid: TypeID) -> TypeID {
+    ^cur: tid
+    loop {
+        if type_view(table, cur) == .Tagged(_, inner) { cur = inner } else { return cur }
+    }
+    cur
+}
+
+// Nominal head name of `tid` using `table`.
+ir_interner_nominal_name: fn(table: Interner, tid: TypeID) -> String? {
+    if type_view(table, tid) == {
+        .Never -> Val("Never")
+        .Named(name) -> Val(name)
+        .Apply(name, _) -> Val(name)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+    }
+}
+
+// Type arguments of `tid` using `table`.
+ir_interner_type_args: fn(table: Interner, tid: TypeID) -> [TypeID] {
+    if type_view(table, ir_interner_untag(table, tid)) == .Apply(_, args) { return args }
+    [TypeID]{}
+}
+
+// Whether `tid` is Unit (`Unit`, `()`, or empty tuple) in `table`.
+ir_interner_unit_type: fn(table: Interner, tid: TypeID) -> Bool {
+    if type_view(table, tid) == {
+        .Never -> false
+        .Named(name) -> name == "Unit" || name == "()"
+        .Tuple(fields) -> fields.len() == 0
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+// Whether `tid` is Never in `table`.
+ir_interner_never_type: fn(table: Interner, tid: TypeID) -> Bool {
+    if type_view(table, ir_interner_untag(table, tid)) == {
+        .Never -> true
+        .Named(name) -> name == "Never"
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+// Success type of a `T Never!` carrier in `table`, or type_none().
+ir_interner_never_carrier_success: fn(table: Interner, tid: TypeID) -> TypeID {
+    if type_view(table, ir_interner_untag(table, tid)) == .Result(ok, err) {
+        if ir_interner_never_type(table, err) { return ok }
+    }
+    type_none()
+}
+
+// Whether `tid` is an opaque runtime handle (Task, Sender, Receiver, or registered handle).
+ir_module_is_opaque_handle: fn(m: IRModule, tid: TypeID) -> Bool {
+    untagged: ir_module_untag(m, tid)
+    if ir_module_type_view(m, untagged) == .Apply(name, args) {
+        if args.len() == 1 && (name == "Task" || name == "Sender" || name == "Receiver") { return true }
+    }
+    ir_runtime_handle(ir_module_nominal_name(m, untagged) ?? "") != None
 }
 
 // Finalizes a single-module IR build: the program's interner `base` becomes
 // the module's, with `m.type_delta` merged into it and `m.types` remapped.
 // A standalone program's empty interner leaves the module its own.
-ir_module_finalize_interner: fn(m: ^IRModule, base: ^^Interner) Never! {
+ir_module_finalize_interner: fn(m: ^IRModule, base: ^^Interner) {
     if !ir_interner_live(base) {
         return
     }
@@ -879,24 +1023,19 @@ ir_module_finalize_interner: fn(m: ^IRModule, base: ^^Interner) Never! {
         if m.type_delta.pop() == .Val(delta) {
             ^mut_delta: delta
             if delta_has_rows(mut_delta) {
-                remap: interner_merge_delta(m.interner[0], mut_delta)
-                loop i in 0..<m.types.len() -> m.types[i].ty = type_id_remap(m.types[i].ty, remap)
+                remap: interner_merge_delta(^m.interner[0], ^mut_delta)
+                loop i in 0..<m.types.len() { m.types[i].ty = type_id_remap(m.types[i].ty, remap) }
             }
         }
     }
 }
 
 // Frees every per-part build memo that ir_merge never reads (everything
-// except functions, types, names, data, debug metadata, host_literals, and
-// function_rows for drop-glue lookup).
-ir_module_drop_build_memos: fn(m: ^IRModule) Never! {
-    m.type_rows_keys = name_column_table()
-    m.type_rows = name_column()
+// except functions, types and their keys, names, data, debug metadata,
+// host_literals, and function_rows for drop-glue lookup).
+ir_module_drop_build_memos: fn(m: ^IRModule) {
     m.key_rows_keys = name_column_table()
     m.key_rows = name_column()
-    m.key_lists = [[Int]]{}
-    m.name_rows_keys = name_column_table()
-    m.name_rows = name_column()
     m.data_rows_keys = name_column_table()
     m.data_rows = name_column()
     m.constant_rows_keys = name_column_table()
@@ -923,14 +1062,13 @@ ir_module_drop_build_memos: fn(m: ^IRModule) Never! {
     m.close_glue = name_column()
     m.helper_errors_keys = name_column_table()
     m.helper_errors = name_column()
-    m.helper_messages = [String]{}
     m.quiet_routes = name_table_sized(2)
     m.quiet_exports = [U8]{}
     m.quiet_stops = [U8]{}
     m.lazy_can_clone = [Int]{}
 }
 
-ir_kind_name: fn(kind: IRTypeKind) -> String Never! {
+ir_kind_name: fn(kind: IRTypeKind) -> String {
     if kind == {
         .Unit -> "Unit"
         .Bool -> "Bool"
@@ -939,143 +1077,239 @@ ir_kind_name: fn(kind: IRTypeKind) -> String Never! {
         .Float -> "Float"
         .Float32 -> "Float32"
         .Char -> "Char"
-        .String -> "String"
         .Pointer -> "Pointer"
         .Aggregate -> "Aggregate"
     }
 }
 
 // The row of `row`'s type, interned by its kind, layout and display key.
-ir_intern_type: fn(m: ^IRModule, key: String, row: IRType) -> Int Never! {
+ir_intern_type: fn(m: ^IRModule, key: String, row: IRType) -> Int {
     hash: name_text_hash(key)
     listed: name_column_get_hashed(m.key_rows_keys, m.key_rows, key, hash) ?? -1
-    if listed >= 0 {
-        loop index in m.key_lists[listed] {
-            if m.types[index].kind == row.kind && m.types[index].size == row.size && m.types[index].bits == row.bits && m.types[index].signed == row.signed {
-                return index
-            }
+    ^index: listed
+    loop index >= 0 {
+        if m.types[index].kind == row.kind && m.types[index].size == row.size && m.types[index].bits == row.bits && m.types[index].signed == row.signed {
+            return index
         }
+        index = m.type_next_key[index]
     }
-    ^full: "{ir_kind_name(row.kind)}:{row.size}:{row.bits}:{row.signed}:{key}"
-    full_hash: name_text_hash(full)
-    ^found: name_column_get_hashed(m.type_rows_keys, m.type_rows, full, full_hash) ?? -1
-    if found < 0 {
-        found = m.types.len()
-        m.types.push(row.copy())
-        name_column_set_hashed(m.type_rows_keys, m.type_rows, full, full_hash, found)
-        m.type_keys.push(full.move())
-    }
-    if listed >= 0 -> m.key_lists[listed].push(found) else {
-        name_column_set_hashed(m.key_rows_keys, m.key_rows, key, hash, m.key_lists.len())
-        m.key_lists.push([Int]{found})
-    }
+    full: "{ir_kind_name(row.kind)}:{row.size}:{row.bits}:{row.signed}:{key}"
+    found: ir_type_add(^m, full, row)
+    m.type_next_key[found] = listed
+    name_column_set_hashed(^m.key_rows_keys, ^m.key_rows, key, hash, found)
     found
+}
+
+// The row of type `row` under its full intern key `full` (ir_intern_type's
+// `<kind>:<size>:<bits>:<signed>:<key>`), added at the end of the table when
+// no row has that key yet; a new row starts its own display-key chain.
+ir_type_add: fn(m: ^IRModule, full: String, row: IRType) -> Int {
+    full_hash: name_text_hash(full)
+    found: name_column_get_hashed(m.type_rows_keys, m.type_rows, full, full_hash) ?? -1
+    if found >= 0 { return found }
+    added: m.types.len()
+    m.types.push(row.copy())
+    name_column_set_hashed(^m.type_rows_keys, ^m.type_rows, full, full_hash, added)
+    m.type_key.push(name_find_hashed(m.type_rows_keys, full, full_hash) ?? name_empty())
+    m.type_next_key.push(-1)
+    added
 }
 
 // A type row's identity by content (its ir_intern_type key): the same in
 // every module that interns the type, whatever row it got there. Helper
 // keys spell a type row by it, never by the row.
-ir_row_key: fn(m: IRModule, row: Int) -> String Never! { m.type_keys[row].copy() }
+ir_row_key: fn(m: IRModule, row: Int) -> String { name_text(m.type_rows_keys, m.type_key[row]) }
 
 // A function whose symbol is `prefix` and then its key's 64-bit stable
 // FNV-1a id as 16 lowercase hex digits, so a helper's or instance's symbol
 // does not depend on the order the build reached it in. Two keys can hash
-// alike; ir_merge stops the build when two merged functions do.
-ir_hashed_function: fn(name: String, key: String, prefix: String, source_file: String, line: Int) -> IRFunction Never! {
+// alike; ir_merge stops the build when two merged functions do. Its names
+// are `m`'s (ir_function_new).
+ir_hashed_function: fn(m: ^IRModule, name: String, key: String, prefix: String, source_file: String, line: Int) -> IRFunction {
     hash: stable_id("ir.symbol", key)
     ^symbol: [U8]{}
-    symbol.try_reserve(prefix.len() + 16) ?? ()
-    loop byte in prefix.bytes() -> symbol.push(byte)
+    symbol.try_reserve(prefix.len() + 16) !! ()
+    loop byte in prefix.bytes() { symbol.push(byte) }
     // Most significant nibble first: each rotate brings the next one down.
     ^rest: hash
     loop _ in 0..<16 {
         rest = rest.rotate_left(4)
         nibble: Int{rest & U64{15}}
-        symbol.push(if nibble < 10 -> U8{48 + nibble} else -> U8{87 + nibble})
+        symbol.push(if nibble < 10 { U8{48 + nibble} } else { U8{87 + nibble} })
     }
     // Valid UTF-8: `prefix`'s own bytes, then ASCII hex digits, so the lossy decode keeps every byte.
-    ^made: ir_function_new(name, key, String.from_bytes_lossy(symbol), source_file, line)
+    ^made: ir_function_new(^m, name, key, String.from_bytes_lossy(symbol), source_file, line)
     made.symbol_hash = hash
     made
 }
 
-ir_intern_name: fn(m: ^IRModule, text: String) -> Int Never! {
-    hash: name_text_hash(text)
-    found: name_column_get_hashed(m.name_rows_keys, m.name_rows, text, hash) ?? -1
-    if found >= 0 -> return found
-    id: m.names.len()
-    name_column_set_hashed(m.name_rows_keys, m.name_rows, text, hash, id)
-    m.names.push(text.copy())
+// The id of spelling `text` in `m.names`, interning it on first use (the
+// empty spelling is id 0). Instruction name operands hold this id as an Int.
+ir_intern_name: fn(m: ^IRModule, text: String) -> Int {
+    Int{ir_name_of(^m, text).id}
+}
+
+// The name of spelling `text` in `m.names`, interning it on first use.
+ir_name_of: fn(m: ^IRModule, text: String) -> Name {
+    name_intern_hashed(^m.names, text, name_text_hash(text))
+}
+
+// The spelling of name `name` of `m.names`.
+ir_name: fn(m: IRModule, name: Name) -> String { name_text(m.names, name) }
+
+// The spelling of name id `id` of `m.names` (an instruction's name operand,
+// a slot name).
+ir_name_at: fn(m: IRModule, id: Int) -> String { name_text(m.names, Name{id: U32{id}}) }
+
+// Whether name `name` of `m` spells `text`, without copying the spelling.
+ir_name_is: fn(m: IRModule, name: Name, text: String) -> Bool { m.names.texts[Int{name.id}] == text }
+
+// ir_stop_key of function key `key`, a name of `m`.
+ir_stop_name: fn(m: IRModule, key: Name) -> Bool {
+    ir_name_is(m, key, IR_STOP_POLL_KEY) || ir_name_is(m, key, IR_STOP_TRAP_KEY) || ir_name_is(m, key, IR_STOP_TURN_KEY)
+}
+
+// ir_clone_shares of clone symbol `clone`, a name of `m`.
+ir_clone_shares_name: fn(m: IRModule, clone: Name) -> Bool {
+    ir_name_is(m, clone, ir_box_share()) || ir_name_is(m, clone, ir_trait_share()) || ir_name_is(m, clone, ir_closure_share())
+}
+
+// The id `m` interned name `text` under (ir_intern_name), if it did.
+ir_interned_name: fn(m: IRModule, text: String) -> Int? {
+    found: name_find_hashed(m.names, text, name_text_hash(text)) ?? return None
+    Val(Int{found.id})
+}
+
+// A new data row holding `bytes`, not a static object.
+ir_data_add: fn(m: ^IRModule, bytes: [U8]) -> Int {
+    id: m.data_start.len()
+    m.data_start.push(m.data_bytes.len())
+    m.data_len.push(bytes.len())
+    loop byte in bytes { m.data_bytes.push(byte) }
+    m.reloc_start.push(-1)
+    m.reloc_count.push(0)
     id
 }
 
+// A new data row holding a copy of data row `row` of `from`'s bytes, not a
+// static object.
+ir_data_add_from: fn(m: ^IRModule, from: IRModule, row: Int) -> Int {
+    id: m.data_start.len()
+    start: from.data_start[row]
+    count: from.data_len[row]
+    m.data_start.push(m.data_bytes.len())
+    m.data_len.push(count)
+    loop at in start..<(start + count) { m.data_bytes.push(from.data_bytes[at]) }
+    m.reloc_start.push(-1)
+    m.reloc_count.push(0)
+    id
+}
+
+// Marks data row `row` a static object whose address words are `relocs`.
+ir_data_object: fn(m: ^IRModule, row: Int, relocs: [IRDataReloc]) {
+    m.reloc_start[row] = m.relocs.len()
+    m.reloc_count[row] = relocs.len()
+    loop reloc in relocs { m.relocs.push(reloc) }
+}
+
+// Whether data row `row` is a static object (ir_data_object).
+ir_data_is_object: fn(m: IRModule, row: Int) -> Bool { m.reloc_start[row] >= 0 }
+
+// A copy of data row `row`'s bytes.
+ir_data_row: fn(m: IRModule, row: Int) -> [U8] {
+    start: m.data_start[row]
+    m.data_bytes[start..<(start + m.data_len[row])]
+}
+
 // A read-only data row holding `text`'s bytes (shared by equal texts).
-ir_intern_text: fn(m: ^IRModule, text: String) -> Int Never! {
+ir_intern_text: fn(m: ^IRModule, text: String) -> Int {
     hash: name_text_hash(text)
     found: name_column_get_hashed(m.data_rows_keys, m.data_rows, text, hash) ?? -1
-    if found >= 0 -> return found
-    id: m.data.len()
-    m.data.push(text.bytes())
-    name_column_set_hashed(m.data_rows_keys, m.data_rows, text, hash, id)
+    if found >= 0 { return found }
+    id: ir_data_add(^m, text.bytes())
+    name_column_set_hashed(^m.data_rows_keys, ^m.data_rows, text, hash, id)
     id
 }
 
 // A read-only data row holding `bytes` (shared by equal byte strings: keyed
 // by length and digest, linear in the bytes however large the table).
-ir_intern_bytes: fn(m: ^IRModule, bytes: [U8]) -> Int Never! {
-    key: "bytes:{bytes.len()}:{sha256_hex_bytes(sha256_bytes(bytes[0..<bytes.len()]))}"
+ir_intern_bytes: fn(m: ^IRModule, bytes: [U8]) -> Int {
+    key: "bytes:{bytes.len()}:{sha256_hex_bytes(sha256_bytes(bytes))}"
     hash: name_text_hash(key)
     found: name_column_get_hashed(m.data_rows_keys, m.data_rows, key, hash) ?? -1
-    if found >= 0 -> return found
-    id: m.data.len()
-    m.data.push(bytes.copy())
-    name_column_set_hashed(m.data_rows_keys, m.data_rows, key, hash, id)
+    if found >= 0 { return found }
+    id: ir_data_add(^m, bytes)
+    name_column_set_hashed(^m.data_rows_keys, ^m.data_rows, key, hash, id)
     id
+}
+
+// A new member list holding `members` (IRModule.members).
+ir_member_list_add: fn(m: ^IRModule, members: [IRMember]) -> Int {
+    id: m.member_start.len()
+    m.member_start.push(m.members.len())
+    m.member_count.push(members.len())
+    loop member in members { m.members.push(member) }
+    id
+}
+
+// A copy of member list `list`'s members.
+ir_member_list: fn(m: IRModule, list: Int) -> [IRMember] {
+    start: m.member_start[list]
+    m.members[start..<(start + m.member_count[list])]
 }
 
 // Records `message` as the failure of helper `key`, which every later use
 // of the helper reports again (ir_helper_error).
-ir_helper_failed: fn(m: ^IRModule, key: String, message: String) Never! {
-    name_column_set(m.helper_errors_keys, m.helper_errors, key, m.helper_messages.len())
-    m.helper_messages.push(message.copy())
+ir_helper_failed: fn(m: ^IRModule, key: String, message: String) {
+    id: ir_intern_name(^m, message)
+    name_column_set(^m.helper_errors_keys, ^m.helper_errors, key, id)
 }
 
-ir_helper_error: fn(m: IRModule, key: String) -> String? Never! {
-    index: name_column_value(m.helper_errors_keys, m.helper_errors, key) ?? return None
-    Val(m.helper_messages[index].copy())
+ir_helper_error: fn(m: IRModule, key: String) -> String? {
+    id: name_column_value(m.helper_errors_keys, m.helper_errors, key) ?? return None
+    Val(ir_name_at(m, id))
 }
 
 // The message of helper `key`, whose memo marks it failed (-2). Every such
 // mark is written together with ir_helper_failed for the same key, so the
 // recorded message is there; without one, the failure still names the helper.
-ir_failed_helper_message: fn(m: IRModule, key: String) -> String Never! {
+ir_failed_helper_message: fn(m: IRModule, key: String) -> String {
     ir_helper_error(m, key) ?? "the helper `{key}` failed to build"
-}
-
-// The members memoized under `memo` in `table` (an index into
-// m.member_lists, at the memo's id in `keys`), if any.
-ir_members_memo: fn(m: IRModule, keys: NameTable, table: [Int], memo: String) -> [IRMember]? Never! {
-    index: name_column_value(keys, table, memo) ?? return None
-    Val(m.member_lists[index].copy())
 }
 
 // The function id `m` binds to `key`, whatever its sign (the builder keeps
 // markers of its own below 0), if `m` ever bound it.
-ir_keyed_function: fn(m: IRModule, key: String) -> Int? Never! {
-    name_column_value(m.function_rows_keys, m.function_rows, key)
+ir_keyed_function: fn(m: IRModule, key: String) -> Int? {
+    name_column_value(m.names, m.function_rows, key)
+}
+
+// ir_keyed_function of key `key`, a name of `m`.
+ir_named_function: fn(m: IRModule, key: Name) -> Int? {
+    name_column_at(m.function_rows, Int{key.id})
 }
 
 // Binds function `key` to `id` in `m`, replacing any earlier id.
-ir_function_bind: fn(m: ^IRModule, key: String, id: Int) Never! {
-    name_column_set(m.function_rows_keys, m.function_rows, key, id)
+ir_function_bind: fn(m: ^IRModule, key: String, id: Int) {
+    name_column_set(^m.names, ^m.function_rows, key, id)
 }
 
-// The id `m` interned name `text` under (ir_intern_name), if it did.
-ir_interned_name: fn(m: IRModule, text: String) -> Int? Never! {
-    name_column_value(m.name_rows_keys, m.name_rows, text)
+// ir_function_bind of key `key`, a name of `m`.
+ir_function_bind_name: fn(m: ^IRModule, key: Name, id: Int) {
+    at: Int{key.id}
+    loop m.function_rows.len() <= at { m.function_rows.push(NAME_COLUMN_UNBOUND) }
+    m.function_rows[at] = id
 }
 
-ir_function_new: fn(name: String, key: String, symbol: String, source_file: String, line: Int) -> IRFunction Never! {
+// A new empty function whose name, key, symbol and source file are names of
+// `m` (IRModule.names). It is `m`'s once pushed onto `m.functions`.
+ir_function_new: fn(m: ^IRModule, name: String, key: String, symbol: String, source_file: String, line: Int) -> IRFunction {
+    ir_function_named(ir_name_of(^m, name), ir_name_of(^m, key), ir_name_of(^m, symbol), ir_name_of(^m, source_file), line)
+}
+
+// A new empty function whose name, key, symbol and source file are the
+// names given, names of the module it goes into (a pass cloning a body of
+// that module keeps the body's names).
+ir_function_named: fn(name: Name, key: Name, symbol: Name, source_file: Name, line: Int) -> IRFunction {
     IRFunction{
         name: name,
         key: key,
@@ -1096,14 +1330,13 @@ ir_function_new: fn(name: String, key: String, symbol: String, source_file: Stri
         code_line: [Int]{},
         args: [Int]{},
         open: [Int]{},
-        asm: None,
         inline_always: false,
         symbol_hash: U64{0},
     }
 }
 
 // A new slot of type row `ty`; parameters must be added first, in order.
-ir_slot: fn(f: ^IRFunction, ty: Int, kind: IRSlotKind, name: Int, line: Int) -> Int Never! {
+ir_slot: fn(f: ^IRFunction, ty: Int, kind: IRSlotKind, name: Int, line: Int) -> Int {
     id: f.slot_type.len()
     f.slot_type.push(ty)
     f.slot_kind.push(kind.copy())
@@ -1112,11 +1345,11 @@ ir_slot: fn(f: ^IRFunction, ty: Int, kind: IRSlotKind, name: Int, line: Int) -> 
     f.slot_fixed.push(false)
     f.slot_site.push(0)
     f.slot_formal.push(false)
-    if kind == .Param -> f.param_count += 1
+    if kind == .Param { f.param_count += 1 }
     id
 }
 
-ir_emit: fn(f: ^IRFunction, op: IROp, dst: Int, a: Int, b: Int, c: Int, line: Int) -> Int Never! {
+ir_emit: fn(f: ^IRFunction, op: IROp, dst: Int, a: Int, b: Int, c: Int, line: Int) -> Int {
     at: f.op.len()
     f.op.push(op.copy())
     f.dst.push(dst)
@@ -1142,59 +1375,59 @@ IR_INLINE_SITE_WORDS: 3
 
 // The site inline site `site` (from 1) of `f` sits in, 0 for the function's
 // own code.
-ir_inline_site_parent: fn(f: IRFunction, site: Int) -> Int Never! {
+ir_inline_site_parent: fn(f: IRFunction, site: Int) -> Int {
     f.inline_sites[IR_INLINE_SITE_WORDS * (site - 1) + 1]
 }
 
 // The source line of code line `line`, without its call-site row and inline
 // site.
-ir_code_line_source: fn(line: Int) -> Int Never! {
-    if line >= IR_CODE_LINE_CALL -> line %% IR_CODE_LINE_CALL else -> line
+ir_code_line_source: fn(line: Int) -> Int {
+    if line >= IR_CODE_LINE_CALL { line %% IR_CODE_LINE_CALL } else { line }
 }
 
 // The call-site row of code line `line` (IRFunction.call_sites, from 1), 0
 // when it names none.
-ir_code_line_call: fn(line: Int) -> Int Never! {
-    if line >= IR_CODE_LINE_CALL -> (line %% IR_CODE_LINE_SITE) /% IR_CODE_LINE_CALL else -> 0
+ir_code_line_call: fn(line: Int) -> Int {
+    if line >= IR_CODE_LINE_CALL { (line %% IR_CODE_LINE_SITE) /% IR_CODE_LINE_CALL } else { 0 }
 }
 
 // The inline site of code line `line` (IRFunction.inline_sites), 0 for the
 // function's own code.
-ir_code_line_site: fn(line: Int) -> Int Never! {
-    if line >= IR_CODE_LINE_SITE -> line /% IR_CODE_LINE_SITE else -> 0
+ir_code_line_site: fn(line: Int) -> Int {
+    if line >= IR_CODE_LINE_SITE { line /% IR_CODE_LINE_SITE } else { 0 }
 }
 
 // Code line `line`'s source line at inline site `site`, without a call-site
 // row. A line below 0 names no source line and takes no site.
-ir_code_line_at: fn(line: Int, site: Int) -> Int Never! {
+ir_code_line_at: fn(line: Int, site: Int) -> Int {
     source: ir_code_line_source(line)
-    if source < 0 -> source else -> source + site * IR_CODE_LINE_SITE
+    if source < 0 { source } else { source + site * IR_CODE_LINE_SITE }
 }
 
 // Appends an operand list to the args pool; returns its start.
-ir_args: fn(f: ^IRFunction, values: [Int]) -> Int Never! {
+ir_args: fn(f: ^IRFunction, values: [Int]) -> Int {
     start: f.args.len()
-    loop value in values -> f.args.push(value)
+    loop value in values { f.args.push(value) }
     start
 }
 
 // Opens a Block or Loop; ir_end closes the innermost open construct.
-ir_open: fn(f: ^IRFunction, op: IROp, line: Int) -> Int Never! {
-    at: ir_emit(f, op, -1, -1, -1, -1, line)
+ir_open: fn(f: ^IRFunction, op: IROp, line: Int) -> Int {
+    at: ir_emit(^f, op, -1, -1, -1, -1, line)
     f.open.push(at)
     at
 }
 
-ir_open_if: fn(f: ^IRFunction, condition: Int, line: Int) -> Int Never! {
-    at: ir_emit(f, IROp.If, -1, condition, -1, -1, line)
+ir_open_if: fn(f: ^IRFunction, condition: Int, line: Int) -> Int {
+    at: ir_emit(^f, IROp.If, -1, condition, -1, -1, line)
     f.open.push(at)
     at
 }
 
 // The Else of the innermost open If.
-ir_else: fn(f: ^IRFunction, line: Int) Never! {
+ir_else: fn(f: ^IRFunction, line: Int) {
     opener: f.open[f.open.len() - 1]
-    f.b[opener] = ir_emit(f, IROp.Else, -1, -1, -1, -1, line)
+    f.b[opener] = ir_emit(^f, IROp.Else, -1, -1, -1, -1, line)
 }
 
 // The opener an End closes (or an Else, which a walk closes and reopens), taken
@@ -1203,32 +1436,32 @@ ir_else: fn(f: ^IRFunction, line: Int) Never! {
 // construct only together with its End, so each End and Else closes a
 // construct the stack holds. This checks nothing about the program being
 // compiled; it stops only if the builder or a pass broke that nesting.
-ir_construct_closed: fn<T>(open: ^[T]) -> T Never! {
+ir_construct_closed: fn<T>(open: ^[T]) -> T {
     open.pop() ?? panic("an IR End closed no open construct")
 }
 
-ir_end: fn(f: ^IRFunction, line: Int) Never! {
-    opener: ir_construct_closed(f.open)
-    end: ir_emit(f, IROp.End, -1, opener, -1, -1, line)
+ir_end: fn(f: ^IRFunction, line: Int) {
+    opener: ir_construct_closed(^f.open)
+    end: ir_emit(^f, IROp.End, -1, opener, -1, -1, line)
     if f.op[opener] == .If {
         f.c[opener] = end
-        if f.b[opener] >= 0 -> f.a[f.b[opener]] = end
+        if f.b[opener] >= 0 { f.a[f.b[opener]] = end }
     } else { f.a[opener] = end }
 }
 
 // The Br depth that reaches the open construct at instruction `target`.
-ir_depth: fn(f: IRFunction, target: Int) -> Int Never! {
+ir_depth: fn(f: IRFunction, target: Int) -> Int {
     ^depth: 0
     ^index: f.open.len() - 1
     loop index >= 0 {
-        if f.open[index] == target -> return depth
+        if f.open[index] == target { return depth }
         depth += 1
         index -= 1
     }
     panic("ir_depth: {target} is not open")
 }
 
-ir_op_name: fn(op: IROp) -> String Never! {
+ir_op_name: fn(op: IROp) -> String {
     if op == {
         .Nop -> "nop"
         .Const -> "const"
@@ -1259,7 +1492,6 @@ ir_op_name: fn(op: IROp) -> String Never! {
         .Neg -> "neg"
         .Not -> "not"
         .Convert -> "convert"
-        .Concat -> "concat"
         .Call -> "call"
         .CallRuntime -> "call_runtime"
         .CallIndirect -> "call_indirect"
@@ -1286,7 +1518,7 @@ ir_op_name: fn(op: IROp) -> String Never! {
 }
 
 // The op's position in IROp, for keys built of Ints.
-ir_op_code: fn(op: IROp) -> Int Never! {
+ir_op_code: fn(op: IROp) -> Int {
     if op == {
         .Nop -> 0
         .Const -> 1
@@ -1317,29 +1549,28 @@ ir_op_code: fn(op: IROp) -> Int Never! {
         .Neg -> 26
         .Not -> 27
         .Convert -> 28
-        .Concat -> 29
-        .Call -> 30
-        .CallRuntime -> 31
-        .CallIndirect -> 32
-        .FunctionAddress -> 33
-        .DataAddress -> 34
-        .Load -> 35
-        .Store -> 36
-        .StackAddress -> 37
-        .Offset -> 38
-        .CopyBytes -> 39
-        .Block -> 40
-        .Loop -> 41
-        .If -> 42
-        .Else -> 43
-        .End -> 44
-        .Br -> 45
-        .BrIf -> 46
-        .Return -> 47
-        .Unreachable -> 48
-        .Sqrt -> 49
-        .IntBig -> 50
-        .StreamStore -> 51
+        .Call -> 29
+        .CallRuntime -> 30
+        .CallIndirect -> 31
+        .FunctionAddress -> 32
+        .DataAddress -> 33
+        .Load -> 34
+        .Store -> 35
+        .StackAddress -> 36
+        .Offset -> 37
+        .CopyBytes -> 38
+        .Block -> 39
+        .Loop -> 40
+        .If -> 41
+        .Else -> 42
+        .End -> 43
+        .Br -> 44
+        .BrIf -> 45
+        .Return -> 46
+        .Unreachable -> 47
+        .Sqrt -> 48
+        .IntBig -> 49
+        .StreamStore -> 50
     }
 }
 
@@ -1349,52 +1580,52 @@ ir_op_code: fn(op: IROp) -> Int Never! {
 // `fixed`, IRFunction.slot_fixed), then one per instruction, indented by
 // structured nesting. Names and data resolve through `m`, so the text is
 // the function's content.
-ir_function_text: fn(m: IRModule, f: IRFunction) -> String Never! {
-    result: if f.result >= 0 -> ir_type_name(ir_module_row_ty(m, f.result)) else -> "none"
-    ^lines: [String]{"fn {f.name} [{f.key}] params={f.param_count} result={result}"}
-    if f.asm == .Val(leaf) {
-        code: loop byte in leaf.code -> "{byte}"
-        regs: loop register in leaf.regs -> "{register}"
-        lines.push("  asm regs=[{regs.join(",")}] result={leaf.result} code=[{code.join(",")}]")
+ir_function_text: fn(m: IRModule, f: IRFunction) -> String {
+    result: if f.result >= 0 { ir_module_tid_carrier_identity(m, ir_module_row_ty(m, f.result)) } else { "none" }
+    ^lines: [String]{"fn {ir_name(m, f.name)} [{ir_name(m, f.key)}] params={f.param_count} result={result}"}
+    if f.asm {
+        code: [loop byte in f.asm_code { "{byte}" }]
+        regs: [loop register in f.asm_regs { "{register}" }]
+        lines.push("  asm regs=[{regs.join(",")}] result={f.asm_result} code=[{code.join(",")}]")
     }
     loop slot in 0..<f.slot_type.len() {
-        name: if f.slot_name[slot] >= 0 -> m.names[f.slot_name[slot]] else -> "_"
+        name: if f.slot_name[slot] >= 0 { ir_name_at(m, f.slot_name[slot]) } else { "_" }
         kind: if f.slot_kind[slot] == {
             .Param -> "param"
             .Local -> "local"
             .Temp -> "temp"
         }
         ty: m.types[f.slot_type[slot]]
-        fixed: if f.slot_fixed[slot] -> " fixed" else -> ""
+        fixed: if f.slot_fixed[slot] { " fixed" } else { "" }
         lines.push("  s{slot} {kind} {name}: {ir_kind_name(ty.kind)}/{ty.size}{fixed}")
     }
     ^depth: 1
     loop at in 0..<f.op.len() {
         op: f.op[at]
-        if op == .End || op == .Else -> depth -= 1
+        if op == .End || op == .Else { depth -= 1 }
         ^pad: ""
-        loop _ in 0..<depth -> pad = "{pad}  "
+        loop _ in 0..<depth { pad = "{pad}  " }
         ^text: "{pad}{at}: {ir_op_name(op)}"
-        if f.dst[at] >= 0 -> text = "{text} s{f.dst[at]} <-"
-        if op == .CallRuntime -> text = "{text} {m.names[f.a[at]]}" else {
+        if f.dst[at] >= 0 { text = "{text} s{f.dst[at]} <-" }
+        if op == .CallRuntime { text = "{text} {ir_name_at(m, f.a[at])}" } else {
             text = "{text} {f.a[at]} {f.b[at]} {f.c[at]}"
         }
         if op == .Call || op == .CallRuntime || op == .CallIndirect {
             ^operands: [String]{}
-            loop index in f.b[at]..<(f.b[at] + f.c[at]) -> operands.push("s{f.args[index]}")
+            loop index in f.b[at]..<(f.b[at] + f.c[at]) { operands.push("s{f.args[index]}") }
             text = "{text} ({operands.join(", ")})"
         }
         if op == .Call && f.a[at] >= 0 && f.a[at] < m.functions.len() {
-            text = "{text} ; {m.functions[f.a[at]].key}"
+            text = "{text} ; {ir_name(m, m.functions[f.a[at]].key)}"
         }
         lines.push(text)
-        if op == .Block || op == .Loop || op == .If || op == .Else -> depth += 1
+        if op == .Block || op == .Loop || op == .If || op == .Else { depth += 1 }
     }
     lines.join("\n")
 }
 
 // The function's content key: SHA-256 of its text form, which spells every
 // interned id by content.
-ir_function_hash: fn(m: IRModule, f: IRFunction) -> String Never! {
+ir_function_hash: fn(m: IRModule, f: IRFunction) -> String {
     sha256_hex(ir_function_text(m, f))
 }

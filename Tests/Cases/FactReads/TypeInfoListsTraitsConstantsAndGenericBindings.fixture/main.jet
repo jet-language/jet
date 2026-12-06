@@ -30,17 +30,17 @@ Pair: struct<A, B> {
 Meters: distinct Float
 
 // A number's signedness, width and kind; a distinct type reads its base.
-number_form: fn(id: TypeId) -> String? {
+number_form: fn(id: Type) -> String? {
     if id.kind == .Distinct {
         loop binding in id.generic_bindings {
-            if binding.name == "base" -> return number_form(binding.type)
+            if binding.name == "base" { return number_form(binding.type) }
         }
     }
     if id.kind == .Number(signed, float) {
-        sign: if signed -> "signed" else -> "unsigned"
-        kind: if float -> "float" else -> "integer"
+        sign: if signed { "signed" } else { "unsigned" }
+        kind: if float { "float" } else { "integer" }
         loop binding in id.generic_bindings {
-            if binding.name == "bits" -> return Val("{sign} {binding.size ?? 0}-bit {kind}")
+            if binding.name == "bits" { return Val("{sign} {binding.size ?? 0}-bit {kind}") }
         }
         return Val("{sign} {kind}")
     }
@@ -54,43 +54,53 @@ number: fn(info: TypeInfo) -> String {
 
 NUMBERS: #run { [number(I32.reflect()), number(U8.reflect()), number(F32.reflect()), number(Int.reflect())] }
 
+OTHER_NUMBERS: #run "{number(Meters.reflect())}; {number(Square.reflect())}"
+
 PREPARED: #run { Square.reflect() }
 
 PAIR: #run { Pair<Int, String>.reflect() }
 
-describe: fn(info: TypeInfo) -> String {
+// A type's generic bindings, a compile-time fact of its Type.
+bindings: fn(info: TypeInfo) -> String {
+    [loop binding in info.identity.generic_bindings { "{binding.name} = {binding.type.name}" }].join(", ")
+}
+
+SQUARE_BINDINGS: #run bindings(Square.reflect())
+
+PAIR_BINDINGS: #run bindings(Pair<Int, String>.reflect())
+
+BARE_PAIR_BINDINGS: #run bindings(Pair.reflect())
+
+// The traits and constants of `info`, with the bindings `bound` its Type
+// lists; each constant's type shows its path.
+describe: fn(info: TypeInfo, bound: String) -> String {
     ^traits: [String]{}
     loop implemented in info.traits {
         traits.push("{implemented.name} ({implemented.methods.len()} methods)")
     }
     ^constants: [String]{}
     loop constant in info.constants {
-        constants.push("{constant.trait_name}.{constant.name}: {constant.type.name} = {constant.value ?? "unknown"}")
+        constants.push("{constant.trait_name}.{constant.name}: {constant.type} = {constant.value ?? "unknown"}")
     }
-    ^bindings: [String]{}
-    loop binding in info.identity.generic_bindings {
-        bindings.push("{binding.name} = {binding.type.name}")
-    }
-    "{info.name}: traits [{traits.join(", ")}]; constants [{constants.join("; ")}]; bindings [{bindings.join(", ")}]"
+    "{info.name}: traits [{traits.join(", ")}]; constants [{constants.join("; ")}]; bindings [{bound}]"
 }
 
 implements: fn(info: TypeInfo, name: String) -> Bool {
     loop implemented in info.traits {
-        if implemented.name == name -> return true
+        if implemented.name == name { return true }
     }
     false
 }
 
 run: fn() {
-    print("prepared: {describe(PREPARED)}")
-    print("program: {describe(Square.reflect())}")
-    print("pair: {describe(PAIR)}")
-    print("pair in program: {describe(Pair<Int, String>.reflect())}")
-    print("bare pair: {describe(Pair.reflect())}")
+    print("prepared: {describe(PREPARED, SQUARE_BINDINGS)}")
+    print("program: {describe(Square.reflect(), SQUARE_BINDINGS)}")
+    print("pair: {describe(PAIR, PAIR_BINDINGS)}")
+    print("pair in program: {describe(Pair<Int, String>.reflect(), PAIR_BINDINGS)}")
+    print("bare pair: {describe(Pair.reflect(), BARE_PAIR_BINDINGS)}")
     print("Square implements Shape: {implements(Square.reflect(), "Shape")}")
     print("Pair implements Shape: {implements(PAIR, "Shape")}")
-    print("area {Square{side: 3}.area()}")
+    print("area {Square{side: 3}.area()!}")
     print("prepared numbers: {NUMBERS.join(", ")}")
-    print("numbers: {number(I32.reflect())}, {number(U8.reflect())}, {number(F32.reflect())}, {number(Int.reflect())}")
-    print("{number(Meters.reflect())}; {number(Square.reflect())}")
+    print("{OTHER_NUMBERS}")
 }

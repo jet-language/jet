@@ -21,7 +21,7 @@ NixIndexCommand: enum {
     VerifyDifferential,
     Manifest,
 
-    parse: fn(word: String) -> NixIndexCommand? Never! {
+    parse: fn(word: String) -> NixIndexCommand? {
         if word == {
             "generate" -> Val(NixIndexCommand.Generate)
             "generate-local" -> Val(NixIndexCommand.GenerateLocal)
@@ -55,10 +55,10 @@ cli_nix_index_run: fn(args: [String]) -[FS, Env, IO]> CLIToolError! {
     command: NixIndexCommand.parse(args.get(0) ?? "") ?? return Err(CLIToolError.new(usage))
     rest: args.slice(1, args.len())
     if command == {
-        .Generate -> { cli_nix_index_generate(rest, true) }
-        .GenerateLocal -> { cli_nix_index_generate(rest, false) }
-        .VerifyDifferential -> { cli_nix_index_verify_differential(rest) }
-        .Manifest -> cli_nix_index_manifest(rest)
+        .Generate -> { cli_nix_index_generate(rest, true)! }
+        .GenerateLocal -> { cli_nix_index_generate(rest, false)! }
+        .VerifyDifferential -> { cli_nix_index_verify_differential(rest)! }
+        .Manifest -> cli_nix_index_manifest(rest)!
     }
 }
 
@@ -69,99 +69,99 @@ cli_nix_index_run: fn(args: [String]) -[FS, Env, IO]> CLIToolError! {
 // instead marks the output `local-unofficial` and may carry native recipes
 // and import provenance.
 cli_nix_index_generate: fn(args: [String], write_signature_request: Bool) -[FS, Env, IO]> CLIToolError! {
-    options: cli_nix_index_options(args)
+    options: cli_nix_index_options(args)!
     if write_signature_request && options.has_key("native-recipes") {
         return Err(CLIToolError.new("--native-recipes is only valid with generate-local"))
     }
     if write_signature_request && options.has_key("provenance") {
         return Err(CLIToolError.new("--provenance is only valid with generate-local"))
     }
-    channel: cli_nix_index_required(options, "channel")
-    system: cli_nix_index_required(options, "system")
-    requested_revision: cli_nix_index_required(options, "revision")
-    revision_file: cli_nix_index_required(options, "git-revision")
-    release_metadata_path: cli_nix_index_required(options, "release-metadata")
-    packages_path: cli_nix_index_required(options, "packages-json")
-    hydra_eval_path: cli_nix_index_required(options, "hydra-eval")
-    hydra_build_dir: cli_nix_index_required(options, "hydra-build-dir")
-    oracle_path: cli_nix_index_required(options, "oracle")
-    store_paths_path: cli_nix_index_required(options, "store-paths")
-    output_root: cli_nix_index_required(options, "output")
+    channel_value: cli_nix_index_required(options, "channel")!
+    system: cli_nix_index_required(options, "system")!
+    requested_revision: cli_nix_index_required(options, "revision")!
+    revision_file: cli_nix_index_required(options, "git-revision")!
+    release_metadata_path: cli_nix_index_required(options, "release-metadata")!
+    packages_path: cli_nix_index_required(options, "packages-json")!
+    hydra_eval_path: cli_nix_index_required(options, "hydra-eval")!
+    hydra_build_dir: cli_nix_index_required(options, "hydra-build-dir")!
+    oracle_path: cli_nix_index_required(options, "oracle")!
+    store_paths_path: cli_nix_index_required(options, "store-paths")!
+    output_root: cli_nix_index_required(options, "output")!
     native_recipes: if options.get("native-recipes") == {
         .Val(path) -> {
-            raw: cli_nix_index_read_file(path, NIX_INDEX_MAX_NATIVE_RECIPE_BYTES, "native recipes")
-            Val(nix_index_canonical_local_native_recipes(raw) ?? return Err(CLIToolError.new(err.message())))
+            raw: cli_nix_index_read_file(path, NIX_INDEX_MAX_NATIVE_RECIPE_BYTES, "native recipes")!
+            Val(nix_index_canonical_local_native_recipes(raw) !! return Err(CLIToolError.new(err.message())))
         }
         .None -> None
     }
     provenance: if options.get("provenance") == {
         .Val(path) -> {
-            value: cli_nix_index_read_json_input(path, 1048576, "local import provenance")
-            cli_nix_index_validate_local_provenance(value, requested_revision, system)
-            Val(cli_nix_index_read_file(path, 1048576, "local import provenance"))
+            value: cli_nix_index_read_json_input(path, 1048576, "local import provenance")!
+            cli_nix_index_validate_local_provenance(value, requested_revision, system)!
+            Val(cli_nix_index_read_file(path, 1048576, "local import provenance")!)
         }
         .None -> None
     }
-    actual_revision: (files.read(revision_file) ?? return Err(CLIToolError.new("read git-revision: {err}"))).trim()
+    actual_revision: (files.read(revision_file) !! return Err(CLIToolError.new("read git-revision: {err:Debug}"))).trim()
     if actual_revision != requested_revision {
         return Err(CLIToolError.new("release revision `{actual_revision}` disagrees with requested `{requested_revision}`"))
     }
-    cli_nix_index_validate_staged_input(release_metadata_path, "release metadata")
-    packages: cli_nix_index_read_json_input(packages_path, 134217728, "packages.json")
-    hydra_eval: cli_nix_index_read_json_input(hydra_eval_path, 67108864, "Hydra evaluation")
+    cli_nix_index_validate_staged_input(release_metadata_path, "release metadata")!
+    packages: cli_nix_index_read_json_input(packages_path, 134217728, "packages.json")!
+    hydra_eval: cli_nix_index_read_json_input(hydra_eval_path, 67108864, "Hydra evaluation")!
     if !cli_nix_index_contains_field_string(hydra_eval, "revision", requested_revision) {
         return Err(CLIToolError.new("Hydra evaluation does not bind the requested revision"))
     }
-    hydra_output_paths: cli_nix_index_read_hydra_output_paths(hydra_build_dir, system)
+    hydra_output_paths: cli_nix_index_read_hydra_output_paths(hydra_build_dir, system)!
     if hydra_output_paths.len() == 0 {
         return Err(CLIToolError.new("Hydra build input contains no output paths"))
     }
-    released_unix: cli_nix_index_released_unix(options, release_metadata_path)
-    oracle_bytes: cli_nix_index_read_file(oracle_path, 268435456, "oracle")
-    oracle: nix_index_parse_oracle_for_producer(oracle_bytes, system, requested_revision) ?? return Err(CLIToolError.new(err.message()))
+    released_unix: cli_nix_index_released_unix(options, release_metadata_path)!
+    oracle_bytes: cli_nix_index_read_file(oracle_path, 268435456, "oracle")!
+    oracle: nix_index_parse_oracle_for_producer(oracle_bytes, system, requested_revision) !! return Err(CLIToolError.new(err.message()))
     loop candidate in oracle {
         if !cli_nix_index_contains_string(packages, candidate.record.version) {
             return Err(CLIToolError.new("packages.json does not contain oracle version for {candidate.record.attrpath.join(".")}"))
         }
     }
-    store_paths: cli_nix_index_read_store_paths(store_paths_path)
-    generated: nix_index_producer_generate_with_hydra_paths(channel, system, requested_revision, released_unix, oracle, store_paths, hydra_output_paths) ?? return Err(CLIToolError.new(err.message()))
+    store_paths: cli_nix_index_read_store_paths(store_paths_path)!
+    generated: nix_index_producer_generate_with_hydra_paths(channel_value, system, requested_revision, released_unix, oracle, store_paths, hydra_output_paths) !! return Err(CLIToolError.new(err.message()))
     digest: pkg_sha256_hex(generated.compressed)
     target_dir: files.join(files.join(files.join(output_root, "index-v1"), requested_revision), system)
-    files.create_dir_all(target_dir) ?? return Err(CLIToolError.new("create output: {err}"))
+    files.create_dir_all(target_dir) !! return Err(CLIToolError.new("create output: {err:Debug}"))
     target: files.join(target_dir, "{digest}.json.zst")
-    cli_nix_index_write_immutable(target, generated.compressed)
+    cli_nix_index_write_immutable(target, generated.compressed)!
     if write_signature_request {
-        cli_nix_index_write_immutable("{target}.sig.request", nix_index_producer_signature_request(generated.decoded))
+        cli_nix_index_write_immutable("{target}.sig.request", nix_index_producer_signature_request(generated.decoded))!
     }
-    coverage: nix_index_producer_coverage_report(generated.decoded) ?? return Err(CLIToolError.new(err.message()))
-    cli_nix_index_write_immutable(files.join(target_dir, "{digest}.coverage.json"), coverage.bytes())
-    report_tree: json.parse(generated.report) ?? return Err(CLIToolError.new("generation report is not JSON: {err.reason}"))
+    coverage: nix_index_producer_coverage_report(generated.decoded) !! return Err(CLIToolError.new(err.message()))
+    cli_nix_index_write_immutable(files.join(target_dir, "{digest}.coverage.json"), coverage.bytes())!
+    report_tree: json.parse(generated.report) !! return Err(CLIToolError.new("generation report is not JSON: {err.reason}"))
     ^report: if report_tree == {
         .Object(pairs) -> pairs
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> {
             return Err(CLIToolError.new("generation report is not a JSON object"))
         }
     }
-    report.push({key: "target_sha256", value: Dyn.Text(digest)})
-    report.push({key: "target", value: Dyn.Text(target)})
+    report.push({key: "target_sha256", value: Dyn.Text(digest.copy())})
+    report.push({key: "target", value: Dyn.Text(target.copy())})
     if write_signature_request {
         report.push({key: "signature_request", value: Dyn.Text("{target}.sig.request")})
     } else { report.push({key: "trust_tier", value: Dyn.Text("local-unofficial")}) }
-    cli_nix_index_write_immutable(files.join(target_dir, "{digest}.json.zst.generation-report.json"), pkg_json_render(Dyn.Object(report)).bytes())
+    cli_nix_index_write_immutable(files.join(target_dir, "{digest}.json.zst.generation-report.json"), pkg_json_render(Dyn.Object(report)).bytes())!
     if native_recipes == {
         .Val(recipes) -> {
-            cli_nix_index_write_immutable(files.join(output_root, "recipes-v1.json"), recipes)
+            cli_nix_index_write_immutable(files.join(output_root, "recipes-v1.json"), recipes)!
         }
         .None -> {}
     }
     if provenance == {
         .Val(bytes) -> {
-            cli_nix_index_write_immutable(files.join(output_root, "provenance.json"), bytes)
+            cli_nix_index_write_immutable(files.join(output_root, "provenance.json"), bytes)!
         }
         .None -> {}
     }
-    print("Generated channel={channel} revision={requested_revision} system={system} compressed_bytes={generated.compressed.len()} decoded_bytes={generated.decoded.len()} target_sha256={digest}")
+    print("Generated channel={channel_value} revision={requested_revision} system={system} compressed_bytes={generated.compressed.len()} decoded_bytes={generated.decoded.len()} target_sha256={digest}")
 }
 
 // `--released-unix`, else the release metadata's `released_unix`,
@@ -175,7 +175,7 @@ cli_nix_index_released_unix: fn(options: [String:String], release_metadata_path:
         .None -> {}
     }
     missing: CLIToolError.new("release metadata must supply released_unix, timestamp, or release_time")
-    bytes: files.read_bytes(release_metadata_path) ?? return Err(missing)
+    bytes: files.read_bytes(release_metadata_path) !! return Err(missing)
     released: cli_nix_index_find_json_integer(bytes, [String]{"released_unix", "timestamp", "release_time"}) ?? return Err(missing)
     Ok(released)
 }
@@ -198,21 +198,21 @@ cli_nix_index_validate_local_provenance: fn(value: Dyn, revision: String, system
 // Compare a candidate index against the evaluation oracle record by record
 // and write the differential report.
 cli_nix_index_verify_differential: fn(args: [String]) -[FS, IO]> CLIToolError! {
-    options: cli_nix_index_options(args)
-    candidate: cli_nix_index_required(options, "candidate")
-    oracle_path: cli_nix_index_required(options, "oracle")
-    report_path: cli_nix_index_required(options, "report")
-    channel: cli_nix_index_required(options, "channel")
-    revision: cli_nix_index_required(options, "revision")
-    system: cli_nix_index_required(options, "system")
-    candidate_bytes: cli_nix_index_read_file(candidate, NIX_INDEX_MAX_COMPRESSED_BYTES, "candidate index")
-    identity: nix_index_producer_index_identity(candidate_bytes) ?? return Err(CLIToolError.new(err.message()))
-    if identity.channel != channel || identity.revision != revision || identity.system != system {
+    options: cli_nix_index_options(args)!
+    candidate: cli_nix_index_required(options, "candidate")!
+    oracle_path: cli_nix_index_required(options, "oracle")!
+    report_path: cli_nix_index_required(options, "report")!
+    channel_value: cli_nix_index_required(options, "channel")!
+    revision: cli_nix_index_required(options, "revision")!
+    system: cli_nix_index_required(options, "system")!
+    candidate_bytes: cli_nix_index_read_file(candidate, NIX_INDEX_MAX_COMPRESSED_BYTES, "candidate index")!
+    identity: nix_index_producer_index_identity(candidate_bytes) !! return Err(CLIToolError.new(err.message()))
+    if identity.channel != channel_value || identity.revision != revision || identity.system != system {
         return Err(CLIToolError.new("candidate index identity disagrees with differential key"))
     }
-    index_records: nix_index_decode_index_records_for_producer(candidate_bytes) ?? return Err(CLIToolError.new(err.message()))
-    oracle_bytes: cli_nix_index_read_file(oracle_path, NIX_INDEX_MAX_DECODED_BYTES, "oracle")
-    oracle: nix_index_parse_oracle_for_producer(oracle_bytes, system, revision) ?? return Err(CLIToolError.new(err.message()))
+    index_records: nix_index_decode_index_records_for_producer(candidate_bytes) !! return Err(CLIToolError.new(err.message()))
+    oracle_bytes: cli_nix_index_read_file(oracle_path, NIX_INDEX_MAX_DECODED_BYTES, "oracle")!
+    oracle: nix_index_parse_oracle_for_producer(oracle_bytes, system, revision) !! return Err(CLIToolError.new(err.message()))
     ^expected: [String:NixIndexRecord]{}
     loop item in oracle {
         key: item.record.attrpath.join(".")
@@ -230,20 +230,20 @@ cli_nix_index_verify_differential: fn(args: [String]) -[FS, IO]> CLIToolError! {
         actual[key] = record
     }
     ^compared: [String]{}
-    loop key in expected.keys().to_list() -> compared.push(key)
+    loop key in expected.keys().to_list() { compared.push(key) }
     loop key in actual.keys().to_list() {
-        if !compared.contains(key) -> compared.push(key)
+        if !compared.contains(key) { compared.push(key) }
     }
     ^mismatches: [String]{}
     loop key in compared {
-        if expected.get(key) != actual.get(key) -> mismatches.push(key)
+        if expected.get(key) != actual.get(key) { mismatches.push(key) }
     }
-    status: if mismatches.len() == 0 -> "passed" else -> "failed"
+    status: if mismatches.len() == 0 { "passed" } else { "failed" }
     report: json.to_string(
         Dyn.Object(
             [
                 "schema": Dyn.Int(1),
-                "channel": Dyn.Text(channel),
+                "channel": Dyn.Text(channel_value),
                 "revision": Dyn.Text(revision),
                 "system": Dyn.Text(system),
                 "records_compared": Dyn.Int(compared.len()),
@@ -251,8 +251,8 @@ cli_nix_index_verify_differential: fn(args: [String]) -[FS, IO]> CLIToolError! {
                 "status": Dyn.Text(status),
             ],
         ),
-    ) ?? return Err(CLIToolError.new(err.reason))
-    files.write(report_path, "{report}\n") ?? return Err(CLIToolError.new("write differential report: {err}"))
+    ) !! return Err(CLIToolError.new(err.reason))
+    files.write(report_path, "{report}\n") !! return Err(CLIToolError.new("write differential report: {err:Debug}"))
     if mismatches.len() > 0 {
         return Err(CLIToolError.new("differential verification failed: {mismatches.len()} mismatches; see {report_path}"))
     }
@@ -264,40 +264,40 @@ cli_nix_index_verify_differential: fn(args: [String]) -[FS, IO]> CLIToolError! {
 // Build the signed-channel manifest over every staged, digest-checked target
 // under `--target-root/index-v1/<revision>/<system>/`.
 cli_nix_index_manifest: fn(args: [String]) -[IO, FS, Env]> CLIToolError! {
-    options: cli_nix_index_options(args)
-    channel: cli_nix_index_required(options, "channel")
-    endpoint: cli_nix_index_required(options, "endpoint")
-    generation: cli_nix_index_parse_u64(cli_nix_index_required(options, "generation")) ?? return Err(CLIToolError.new("--generation must be an integer"))
-    issued_unix: cli_nix_index_parse_u64(cli_nix_index_required(options, "issued-unix")) ?? return Err(CLIToolError.new("--issued-unix must be an integer"))
-    expires_unix: cli_nix_index_parse_u64(cli_nix_index_required(options, "expires-unix")) ?? return Err(CLIToolError.new("--expires-unix must be an integer"))
-    target_root: cli_nix_index_required(options, "target-root")
-    output: cli_nix_index_required(options, "output")
-    cli_nix_index_validate_staged_input(target_root, "target root")
+    options: cli_nix_index_options(args)!
+    channel_value: cli_nix_index_required(options, "channel")!
+    endpoint: cli_nix_index_required(options, "endpoint")!
+    generation: cli_nix_index_parse_u64(cli_nix_index_required(options, "generation")!) ?? return Err(CLIToolError.new("--generation must be an integer"))
+    issued_unix: cli_nix_index_parse_u64(cli_nix_index_required(options, "issued-unix")!) ?? return Err(CLIToolError.new("--issued-unix must be an integer"))
+    expires_unix: cli_nix_index_parse_u64(cli_nix_index_required(options, "expires-unix")!) ?? return Err(CLIToolError.new("--expires-unix must be an integer"))
+    target_root: cli_nix_index_required(options, "target-root")!
+    output: cli_nix_index_required(options, "output")!
+    cli_nix_index_validate_staged_input(target_root, "target root")!
     ^staged: [NixIndexStagedTarget]{}
     index_root: files.join(target_root, "index-v1")
-    revisions: files.list_dir(index_root) ?? return Err(CLIToolError.new("read target root: {err}"))
+    revisions: files.list_dir(index_root) !! return Err(CLIToolError.new("read target root: {err:Debug}"))
     loop revision_entry in revisions {
         revision_path: revision_entry.path
-        revision_metadata: files.stat(revision_path) ?? return Err(CLIToolError.new("inspect target revision: {err}"))
+        revision_metadata: files.stat(revision_path) !! return Err(CLIToolError.new("inspect target revision: {err:Debug}"))
         if revision_metadata.is_symlink {
             return Err(CLIToolError.new("target revision `{revision_path}` must not be a symlink"))
         }
-        if !revision_metadata.is_dir -> next
+        if !revision_metadata.is_dir { skip }
         revision: revision_entry.name
-        systems: files.list_dir(revision_path) ?? return Err(CLIToolError.new("read target system: {err}"))
+        systems: files.list_dir(revision_path) !! return Err(CLIToolError.new("read target system: {err:Debug}"))
         loop system_entry in systems {
             system_path: system_entry.path
-            system_metadata: files.stat(system_path) ?? return Err(CLIToolError.new("inspect target system: {err}"))
+            system_metadata: files.stat(system_path) !! return Err(CLIToolError.new("inspect target system: {err:Debug}"))
             if system_metadata.is_symlink {
                 return Err(CLIToolError.new("target system `{system_path}` must not be a symlink"))
             }
-            if !system_metadata.is_dir -> next
+            if !system_metadata.is_dir { skip }
             system: system_entry.name
-            targets: files.list_dir(system_path) ?? return Err(CLIToolError.new("read target files: {err}"))
+            targets: files.list_dir(system_path) !! return Err(CLIToolError.new("read target files: {err:Debug}"))
             loop file_entry in targets {
                 target: file_entry.path
-                if files.suffix(target) != ".zst" -> next
-                staged.push(cli_nix_index_staged_target(target, file_entry.name, revision, system, endpoint))
+                if files.suffix(target) != ".zst" { skip }
+                staged.push(cli_nix_index_staged_target(target, file_entry.name, revision, system, endpoint)!)
             }
         }
     }
@@ -313,16 +313,16 @@ cli_nix_index_manifest: fn(args: [String]) -[IO, FS, Env]> CLIToolError! {
         targets.push(target)
     }
     target_count: targets.len()
-    bytes: nix_index_producer_manifest_bytes(channel, generation, issued_unix, expires_unix, targets) ?? return Err(CLIToolError.new(err.message()))
-    cli_nix_index_write_immutable(output, bytes)
-    cli_nix_index_write_immutable("{output}.sig.request", nix_index_manifest_signature_request(bytes))
+    bytes: nix_index_producer_manifest_bytes(channel_value, generation, issued_unix, expires_unix, targets) !! return Err(CLIToolError.new(err.message()))
+    cli_nix_index_write_immutable(output, bytes)!
+    cli_nix_index_write_immutable("{output}.sig.request", nix_index_manifest_signature_request(bytes))!
     print("Generated channel manifest generation={generation} targets={target_count} bytes={bytes.len()}")
 }
 
 // One staged `.json.zst` target, checked against its file-name digest, its
 // signature sidecar, and its generation report.
 cli_nix_index_staged_target: fn(target: String, name: String, revision: String, system: String, endpoint: String) -[FS]> NixIndexStagedTarget CLIToolError! {
-    compressed: cli_nix_index_read_file(target, NIX_INDEX_MAX_COMPRESSED_BYTES, "index target")
+    compressed: cli_nix_index_read_file(target, NIX_INDEX_MAX_COMPRESSED_BYTES, "index target")!
     digest: pkg_sha256_hex(compressed)
     stem: name.removesuffix(".zst")
     if !stem.ends_with(".json") {
@@ -331,19 +331,19 @@ cli_nix_index_staged_target: fn(target: String, name: String, revision: String, 
     if digest != stem.removesuffix(".json") {
         return Err(CLIToolError.new("target digest mismatch for {target}"))
     }
-    signature: cli_nix_index_read_file("{target}.sig.json", 16384, "index signature")
-    measurements: nix_index_producer_target_measurements(compressed) ?? return Err(CLIToolError.new(err.message()))
+    signature: cli_nix_index_read_file("{target}.sig.json", 16384, "index signature")!
+    measurements: nix_index_producer_target_measurements(compressed) !! return Err(CLIToolError.new(err.message()))
     generation_report: "{target}.generation-report.json"
-    report_bytes: cli_nix_index_read_file(generation_report, 16384, "index generation report")
+    report_bytes: cli_nix_index_read_file(generation_report, 16384, "index generation report")!
     released_unix: cli_nix_index_find_json_integer(report_bytes, [String]{"released_unix"}) ?? return Err(CLIToolError.new("index generation report has no released_unix: {generation_report}"))
     url: "{cli_nix_index_trim_trailing_slashes(endpoint)}/index-v1/{revision}/{system}/{digest}.json.zst"
     Ok(
         NixIndexStagedTarget{
             released_unix: released_unix,
             target: NixIndexManifestTarget{
-                revision: revision,
-                system: system,
-                url: url,
+                revision: revision.copy(),
+                system: system.copy(),
+                url: url.copy(),
                 signature_url: "{url}.sig.json",
                 sha256: digest,
                 compressed_length: compressed.len(),
@@ -356,15 +356,15 @@ cli_nix_index_staged_target: fn(target: String, name: String, revision: String, 
     )
 }
 
-cli_nix_index_trim_trailing_slashes: fn(value: String) -> String Never! {
+cli_nix_index_trim_trailing_slashes: fn(value: String) -> String {
     ^out: value
-    loop out.ends_with("/") -> out = out.removesuffix("/")
+    loop out.ends_with("/") { out = out.removesuffix("/") }
     out
 }
 
 // The newest NIX_INDEX_DISCOVERABLE_PER_SYSTEM (system, revision) targets
 // of each system: newest release first, ties by system then revision bytes.
-cli_nix_index_newest_discoverable_targets: fn(targets: [{released: Int, system: String, revision: String}]) -> [{system: String, revision: String}] Never! {
+cli_nix_index_newest_discoverable_targets: fn(targets: [{released: Int, system: String, revision: String}]) -> [{system: String, revision: String}] {
     ^ordered: targets
     ordered.sort_by(fn(left: {released: Int, system: String, revision: String}, right: {released: Int, system: String, revision: String}) { (right.released <=> left.released).then(left.system <=> right.system).then(left.revision <=> right.revision) })
     ^counts: [String:Int]{}
@@ -395,7 +395,7 @@ cli_nix_index_options: fn(args: [String]) -> [String:String] CLIToolError! {
         if value.starts_with("--") {
             return Err(CLIToolError.new("option `--{name}` needs a value"))
         }
-        if options.has_key(name) -> return Err(CLIToolError.new("duplicate option `--{name}`"))
+        if options.has_key(name) { return Err(CLIToolError.new("duplicate option `--{name}`")) }
         options[name] = value
         index += 2
     }
@@ -408,11 +408,11 @@ cli_nix_index_required: fn(options: [String:String], name: String) -> String CLI
 }
 
 // A non-negative decimal integer.
-cli_nix_index_parse_u64: fn(value: String) -> Int? Never! {
-    if value == "" -> return None
+cli_nix_index_parse_u64: fn(value: String) -> Int? {
+    if value == "" { return None }
     loop byte in value.bytes() {
         code: Int{byte}
-        if code < 48 || code > 57 -> return None
+        if code < 48 || code > 57 { return None }
     }
     if Int.parse(value) == {
         .Ok(number) -> Val(number)
@@ -422,36 +422,36 @@ cli_nix_index_parse_u64: fn(value: String) -> Int? Never! {
 
 // Staged evidence is a regular file or directory, never a symlink.
 cli_nix_index_validate_staged_input: fn(path: String, label: String) -[FS]> CLIToolError! {
-    metadata: files.stat(path) ?? return Err(CLIToolError.new("inspect {label}: {err}"))
-    if metadata.is_symlink -> return Err(CLIToolError.new("{label} must not be a symlink"))
+    metadata: files.stat(path) !! return Err(CLIToolError.new("inspect {label}: {err:Debug}"))
+    if metadata.is_symlink { return Err(CLIToolError.new("{label} must not be a symlink")) }
     if !metadata.is_file && !metadata.is_dir {
         return Err(CLIToolError.new("{label} must be a regular file or directory"))
     }
 }
 
 cli_nix_index_read_file: fn(path: String, limit: Int, label: String) -[FS]> [U8] CLIToolError! {
-    cli_nix_index_validate_staged_input(path, label)
-    metadata: files.stat(path) ?? return Err(CLIToolError.new("inspect {label}: {err}"))
-    if metadata.size > limit -> return Err(CLIToolError.new("{label} exceeds its bound"))
-    bytes: files.read_bytes(path) ?? return Err(CLIToolError.new("read {label}: {err}"))
+    cli_nix_index_validate_staged_input(path, label)!
+    metadata: files.stat(path) !! return Err(CLIToolError.new("inspect {label}: {err:Debug}"))
+    if metadata.size > limit { return Err(CLIToolError.new("{label} exceeds its bound")) }
+    bytes: files.read_bytes(path) !! return Err(CLIToolError.new("read {label}: {err:Debug}"))
     Ok(bytes)
 }
 
 // Non-empty store-path lines.
 cli_nix_index_read_store_paths: fn(path: String) -[FS]> [String] CLIToolError! {
-    bytes: cli_nix_index_read_file(path, 67108864, "store-paths")
-    text: String.from_bytes(bytes) ?? return Err(CLIToolError.new("store-paths is not UTF-8"))
+    bytes: cli_nix_index_read_file(path, 67108864, "store-paths")!
+    text: String.from_bytes(bytes) !! return Err(CLIToolError.new("store-paths is not UTF-8"))
     ^lines: [String]{}
     loop line in text.lines() {
-        if line != "" -> lines.push(line)
+        if line != "" { lines.push(line) }
     }
     Ok(cli_sorted_unique(lines))
 }
 
 cli_nix_index_read_json_input: fn(path: String, limit: Int, label: String) -[FS]> Dyn CLIToolError! {
-    bytes: cli_nix_index_read_file(path, limit, label)
-    text: String.from_bytes(bytes) ?? return Err(CLIToolError.new("{label} is not UTF-8"))
-    value: json.parse(text) ?? return Err(CLIToolError.new("parse {label}: {err.reason}"))
+    bytes: cli_nix_index_read_file(path, limit, label)!
+    text: String.from_bytes(bytes) !! return Err(CLIToolError.new("{label} is not UTF-8"))
+    value: json.parse(text) !! return Err(CLIToolError.new("parse {label}: {err.reason}"))
     Ok(value)
 }
 
@@ -464,7 +464,7 @@ cli_nix_index_write_immutable: fn(path: String, bytes: [U8]) -[FS, Env]> CLITool
             if metadata.is_symlink || !metadata.is_file {
                 return Err(CLIToolError.new("immutable output `{path}` is not regular"))
             }
-            existing: files.read_bytes(path) ?? return Err(CLIToolError.new("read existing output: {err}"))
+            existing: files.read_bytes(path) !! return Err(CLIToolError.new("read existing output: {err:Debug}"))
             if existing != bytes {
                 return Err(CLIToolError.new("immutable output `{path}` changed"))
             }
@@ -473,34 +473,34 @@ cli_nix_index_write_immutable: fn(path: String, bytes: [U8]) -[FS, Env]> CLITool
         .Err(_) -> {}
     }
     parent: files.dirname(path)
-    if parent == "" -> return Err(CLIToolError.new("output has no parent"))
-    files.create_dir_all(parent) ?? return Err(CLIToolError.new("create output parent: {err}"))
+    if parent == "" { return Err(CLIToolError.new("output has no parent")) }
+    files.create_dir_all(parent) !! return Err(CLIToolError.new("create output parent: {err:Debug}"))
     // The temporary sits beside the target, so only its file name is needed.
     name: files.basename(path)
-    if name == "" -> return Err(CLIToolError.new("output has no file name"))
+    if name == "" { return Err(CLIToolError.new("output has no file name")) }
     partial: files.join(parent, ".{name}.partial-{process.current_pid()}")
-    cli_nix_index_publish_partial(partial, path, bytes) ?? {
+    cli_nix_index_publish_partial(partial, path, bytes) !! {
         files.remove(partial).drop("the partial output is best-effort cleanup")
         return Err(err)
     }
 }
 
 cli_nix_index_publish_partial: fn(partial: String, path: String, bytes: [U8]) -[FS]> CLIToolError! {
-    ^writer: files.create(partial, if_exists: .Refuse, mode: Val(0o600)) ?? return Err(CLIToolError.new("write temporary output: {err}"))
-    writer.write_bytes(bytes) ?? return Err(CLIToolError.new("write temporary output: {err}"))
-    writer.fsync() ?? return Err(CLIToolError.new("sync temporary output: {err}"))
+    ^writer: files.create_new(partial, mode: Val(0o600)) !! return Err(CLIToolError.new("write temporary output: {err:Debug}"))
+    writer.write_bytes(bytes) !! return Err(CLIToolError.new("write temporary output: {err:Debug}"))
+    writer.fsync() !! return Err(CLIToolError.new("sync temporary output: {err:Debug}"))
     if files.hard_link(partial, path) == {
         .Ok(_) -> { files.remove(partial).drop("the published partial is best-effort cleanup") }
         .Err(error) -> {
             if !store_io_is_already_exists(error) {
-                return Err(CLIToolError.new("publish output: {error}"))
+                return Err(CLIToolError.new("publish output: {error:Debug}"))
             }
-            metadata: files.stat(path) ?? return Err(CLIToolError.new("inspect existing output: {err}"))
+            metadata: files.stat(path) !! return Err(CLIToolError.new("inspect existing output: {err:Debug}"))
             if metadata.is_symlink || !metadata.is_file {
                 return Err(CLIToolError.new("immutable output `{path}` is not regular"))
             }
-            current: files.read_bytes(path) ?? return Err(CLIToolError.new("read existing output: {err}"))
-            if current != bytes -> return Err(CLIToolError.new("immutable output `{path}` changed"))
+            current: files.read_bytes(path) !! return Err(CLIToolError.new("read existing output: {err:Debug}"))
+            if current != bytes { return Err(CLIToolError.new("immutable output `{path}` changed")) }
             files.remove(partial).drop("the redundant partial is best-effort cleanup")
         }
     }
@@ -509,18 +509,18 @@ cli_nix_index_publish_partial: fn(partial: String, path: String, bytes: [U8]) -[
 // ── Staged JSON evidence ──
 
 // Whether any text value anywhere in `value` equals `needle`.
-cli_nix_index_contains_string: fn(value: Dyn, needle: String) -> Bool Never! {
+cli_nix_index_contains_string: fn(value: Dyn, needle: String) -> Bool {
     if value == {
         .Text(text) -> text == needle
         .Array(items) -> {
             loop item in items {
-                if cli_nix_index_contains_string(item, needle) -> return true
+                if cli_nix_index_contains_string(item, needle) { return true }
             }
             false
         }
         .Object(fields) -> {
             loop entry in fields {
-                if cli_nix_index_contains_string(entry.value, needle) -> return true
+                if cli_nix_index_contains_string(entry.value, needle) { return true }
             }
             false
         }
@@ -529,18 +529,18 @@ cli_nix_index_contains_string: fn(value: Dyn, needle: String) -> Bool Never! {
 }
 
 // Whether any object anywhere in `value` has `field` equal to `needle`.
-cli_nix_index_contains_field_string: fn(value: Dyn, field: String, needle: String) -> Bool Never! {
+cli_nix_index_contains_field_string: fn(value: Dyn, field: String, needle: String) -> Bool {
     if value == {
         .Object(fields) -> {
             loop entry in fields {
-                if entry.key == field && pkg_json_text(entry.value) == Val((needle)) -> return true
-                if cli_nix_index_contains_field_string(entry.value, field, needle) -> return true
+                if entry.key == field && pkg_json_text(entry.value) == Val((needle)) { return true }
+                if cli_nix_index_contains_field_string(entry.value, field, needle) { return true }
             }
             false
         }
         .Array(items) -> {
             loop item in items {
-                if cli_nix_index_contains_field_string(item, field, needle) -> return true
+                if cli_nix_index_contains_field_string(item, field, needle) { return true }
             }
             false
         }
@@ -549,30 +549,30 @@ cli_nix_index_contains_field_string: fn(value: Dyn, field: String, needle: Strin
 }
 
 // Every text value of `field` anywhere in `value`.
-cli_nix_index_collect_named_strings: fn(value: Dyn, field: String, values: ^[String]) Never! {
+cli_nix_index_collect_named_strings: fn(value: Dyn, field: String, values: ^[String]) {
     if value == {
         .Object(fields) -> {
             loop entry in fields {
                 if entry.key == field {
                     if pkg_json_text(entry.value) == {
                         .Val(text) -> {
-                            if !values.contains(text) -> values.push(text)
+                            if !values.contains(text) { values.push(text) }
                         }
                         .None -> {}
                     }
                 }
-                cli_nix_index_collect_named_strings(entry.value, field, values)
+                cli_nix_index_collect_named_strings(entry.value, field, ^values)
             }
         }
         .Array(items) -> {
-            loop item in items -> cli_nix_index_collect_named_strings(item, field, values)
+            loop item in items { cli_nix_index_collect_named_strings(item, field, ^values) }
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> {}
     }
 }
 
 // Every `/nix/store/` text value anywhere in `value`.
-cli_nix_index_collect_store_paths: fn(value: Dyn, paths: ^[String]) Never! {
+cli_nix_index_collect_store_paths: fn(value: Dyn, paths: ^[String]) {
     if value == {
         .Text(text) -> {
             if text != NIX_DEFAULT_STORE_DIR && cli_paths.is_relative_to(cli_paths.of(text), cli_paths.of(NIX_DEFAULT_STORE_DIR)) && !paths.contains(text) {
@@ -580,10 +580,10 @@ cli_nix_index_collect_store_paths: fn(value: Dyn, paths: ^[String]) Never! {
             }
         }
         .Array(items) -> {
-            loop item in items -> cli_nix_index_collect_store_paths(item, paths)
+            loop item in items { cli_nix_index_collect_store_paths(item, ^paths) }
         }
         .Object(fields) -> {
-            loop entry in fields -> cli_nix_index_collect_store_paths(entry.value, paths)
+            loop entry in fields { cli_nix_index_collect_store_paths(entry.value, ^paths) }
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) -> {}
     }
@@ -592,32 +592,32 @@ cli_nix_index_collect_store_paths: fn(value: Dyn, paths: ^[String]) Never! {
 // The output store paths of every Hydra build record under `path`; each
 // record must name exactly `system`.
 cli_nix_index_read_hydra_output_paths: fn(path: String, system: String) -[FS]> [String] CLIToolError! {
-    cli_nix_index_validate_staged_input(path, "Hydra build directory")
+    cli_nix_index_validate_staged_input(path, "Hydra build directory")!
     ^records: [String]{}
-    cli_nix_index_collect_json_files(path, records)
+    cli_nix_index_collect_json_files(path, ^records)!
     if records.len() == 0 {
         return Err(CLIToolError.new("Hydra build directory contains no JSON files"))
     }
     records.sort()
     ^output_paths: [String]{}
     loop record in records {
-        value: cli_nix_index_read_json_input(record, 67108864, "Hydra build record")
+        value: cli_nix_index_read_json_input(record, 67108864, "Hydra build record")!
         ^systems: [String]{}
-        cli_nix_index_collect_named_strings(value, "system", systems)
+        cli_nix_index_collect_named_strings(value, "system", ^systems)
         ^exact: systems.len() > 0
         loop found in systems {
-            if found != system -> exact = false
+            if found != system { exact = false }
         }
         if !exact {
             return Err(CLIToolError.new("Hydra build record has no exact `{system}` system: {record}"))
         }
-        cli_nix_index_collect_store_paths(value, output_paths)
+        cli_nix_index_collect_store_paths(value, ^output_paths)
     }
     Ok(cli_sorted_unique(output_paths))
 }
 
 cli_nix_index_collect_json_files: fn(path: String, found: ^[String]) -[FS]> CLIToolError! {
-    metadata: files.stat(path) ?? return Err(CLIToolError.new("inspect Hydra build input: {err}"))
+    metadata: files.stat(path) !! return Err(CLIToolError.new("inspect Hydra build input: {err:Debug}"))
     if metadata.is_symlink {
         return Err(CLIToolError.new("Hydra build input `{path}` must not be a symlink"))
     }
@@ -628,33 +628,33 @@ cli_nix_index_collect_json_files: fn(path: String, found: ^[String]) -[FS]> CLIT
     if !metadata.is_dir {
         return Err(CLIToolError.new("Hydra build input `{path}` is not a file or directory"))
     }
-    entries: files.list_dir(path) ?? return Err(CLIToolError.new("read Hydra build input: {err}"))
-    loop entry in entries -> cli_nix_index_collect_json_files(entry.path, found)
+    entries: files.list_dir(path) !! return Err(CLIToolError.new("read Hydra build input: {err:Debug}"))
+    loop entry in entries { cli_nix_index_collect_json_files(entry.path, ^found)! }
 }
 
 // The first non-negative integer named by one of `names`, searching nested
 // objects and arrays depth first.
-cli_nix_index_find_json_integer: fn(bytes: [U8], names: [String]) -> Int? Never! {
-    text: String.from_bytes(bytes) ?? return None
-    value: json.parse(text) ?? return None
+cli_nix_index_find_json_integer: fn(bytes: [U8], names: [String]) -> Int? {
+    text: String.from_bytes(bytes) !! return None
+    value: json.parse(text) !! return None
     cli_nix_index_find_integer(value, names)
 }
 
-cli_nix_index_find_integer: fn(value: Dyn, names: [String]) -> Int? Never! {
+cli_nix_index_find_integer: fn(value: Dyn, names: [String]) -> Int? {
     if value == {
         .Object(fields) -> {
             loop entry in fields {
                 if names.contains(entry.key) {
                     if foundation_json_integer(entry.value) == .Val(number) {
-                        if number >= 0 -> return Val(number)
-                        next
+                        if number >= 0 { return Val(number) }
+                        skip
                     }
-                    found: cli_nix_index_find_integer(entry.value, names) ?? next
+                    found: cli_nix_index_find_integer(entry.value, names) ?? skip
                     return Val(found)
                 }
                 if entry.value == {
                     .Object(_) | .Array(_) -> {
-                        found: cli_nix_index_find_integer(entry.value, names) ?? next
+                        found: cli_nix_index_find_integer(entry.value, names) ?? skip
                         return Val(found)
                     }
                     .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> {}
@@ -664,7 +664,7 @@ cli_nix_index_find_integer: fn(value: Dyn, names: [String]) -> Int? Never! {
         }
         .Array(items) -> {
             loop item in items {
-                found: cli_nix_index_find_integer(item, names) ?? next
+                found: cli_nix_index_find_integer(item, names) ?? skip
                 return Val(found)
             }
             None

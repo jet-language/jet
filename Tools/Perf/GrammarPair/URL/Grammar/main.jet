@@ -1,0 +1,53 @@
+// The grammar arm of the url grammar pair (Tools/Perf/GrammarPair.jet): parses
+// every URL in the corpus N times through `core.net.url.parse` (backed by
+// Core/Net/Syntax/URL.jet's Address Grammar literal) and prints the same
+// digest as Hand/main.jet.
+use {
+    files: core.files
+    url: core.net.url
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [url.URL]) -> String {
+    ^h: 7
+    loop row in rows {
+        h = mix(h, row.scheme())
+        h = mix(h, row.host() ?? "")
+        port: row.port() ?? (row.default_port() ?? -1)
+        h = (h * 31 + port + 1000) %% 4294967296
+        h = mix(h, row.query())
+        h = mix(h, row.fragment() ?? "")
+    }
+    "urls {rows.len()} hash {h}"
+}
+
+parse_all: fn(lines: [String]) -> [url.URL] {
+    ^rows: [url.URL]{}
+    loop line in lines {
+        if line != "" { rows.push(url.parse(line) !! panic("failed to parse `{line}`: {err:Debug}")) }
+    }
+    rows
+}
+
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: text.split("\n").to_list()
+    first: parse_all(lines)
+    ^count: first.len()
+    loop _ in 1..<args.n {
+        count += parse_all(lines).len()
+    }
+    if count != first.len() * args.n { panic("url count changed across iterations") }
+    print(digest(first))
+}

@@ -16,25 +16,40 @@ use jet_foundation.[
     type_name,
     module_is_none,
     ModuleID,
+    TYPE_ID_NEVER,
+    TYPE_ID_UNIT,
+    TypeID,
+    Interner,
+    InternerDelta,
+    interner,
+    type_is_none,
+    type_none,
+    type_or,
+    type_syntax,
+    type_view,
+    TypeView,
+    types_make,
+    types_syntax,
+    types_view,
 ]
 
 sema_inference_parameter_index: fn(context: SemaInferenceContext, name: String) -> Int? {
     loop index in 0..<context.type_params.len() {
-        if context.type_params[index].name == name -> return Val(index)
+        if context.type_params[index].name == name { return Val(index) }
     }
     None
 }
 
 sema_inference_binding_index: fn(bindings: [SemaInferenceBinding], name: String) -> Int? {
     loop index in 0..<bindings.len() {
-        if bindings[index].name == name -> return Val(index)
+        if bindings[index].name == name { return Val(index) }
     }
     None
 }
 
-sema_inference_conflict: fn(conflict: ^SemaInferenceConflict?, name: String, first: Type, first_source: String, second: Type, second_source: String) Never! {
+sema_inference_conflict: fn(conflict: ^SemaInferenceConflict?, name: String, first: TypeID, first_source: String, second: TypeID, second_source: String) {
     if conflict == None {
-        conflict = Val(SemaInferenceConflict{param: name, first: first, first_source: first_source, second: second, second_source: second_source})
+        conflict = Val(SemaInferenceConflict{param: name.copy(), first: first, first_source: first_source.copy(), second: second, second_source: second_source.copy()})
     }
 }
 
@@ -46,218 +61,221 @@ sema_inference_conflict: fn(conflict: ^SemaInferenceConflict?, name: String, fir
 // and diagnostics carry the declared spelling.
 SEMA_INFERENCE_CALLEE_SUFFIX: "#callee"
 
-sema_inference_is_lexical_param: fn(context: SemaInferenceContext, name: String) -> Bool Never! {
+sema_inference_is_lexical_param: fn(context: SemaInferenceContext, name: String) -> Bool {
     loop param in context.lexical_generic_params {
-        if param.name == name -> return true
+        if param.name == name { return true }
     }
     false
 }
 
-sema_inference_declared_name: fn(name: String) -> String Never! {
+sema_inference_declared_name: fn(name: String) -> String {
     name.removesuffix(SEMA_INFERENCE_CALLEE_SUFFIX)
 }
 
 // Declared spelling -> solver spelling, for each callee parameter a caller's
 // in-scope parameter shadows.
-sema_inference_callee_renames: fn(context: SemaInferenceContext) -> [SemaInferenceBinding] Never! {
-    renames: loop parameter in context.type_params if sema_inference_is_lexical_param(context, parameter.name) -> SemaInferenceBinding{name: parameter.name, ty: Type.Named{name: "{parameter.name}{SEMA_INFERENCE_CALLEE_SUFFIX}"}, source: "the callee's own parameter"}
+sema_inference_callee_renames: fn(type_table: Interner, type_delta: ^[InternerDelta], context: SemaInferenceContext) -> [SemaInferenceBinding] {
+    renames: [loop parameter in context.type_params if sema_inference_is_lexical_param(context, parameter.name) { SemaInferenceBinding{name: parameter.name.copy(), ty: types_make(type_table, ^type_delta, TypeView.Named{name: "{parameter.name}{SEMA_INFERENCE_CALLEE_SUFFIX}"}), source: "the callee's own parameter"} }]
     renames
 }
 
-sema_inference_solver_context: fn(context: SemaInferenceContext, renames: [SemaInferenceBinding]) -> SemaInferenceContext Never! {
-    params: loop parameter in context.type_params -> {
-        ^name: parameter.name
+sema_inference_solver_context: fn(type_table: Interner, type_delta: [InternerDelta], context: SemaInferenceContext, renames: [SemaInferenceBinding]) -> SemaInferenceContext {
+    params: [loop parameter in context.type_params {
+        ^name: parameter.name.copy()
         if sema_inference_binding_at(renames, parameter.name) == .Val(rename) {
-            if rename.ty == .Named(solver_name) -> name = solver_name
+            if types_view(type_table, type_delta, rename.ty) == .Named(solver_name) { name = solver_name }
         }
-        SemaInferenceTypeParam{name: name, bounds: parameter.bounds, span: parameter.span, identity_key: parameter.identity_key, bound_module: parameter.bound_module}
-    }
+        SemaInferenceTypeParam{name: name, bounds: parameter.bounds.copy(), span: parameter.span, identity_key: parameter.identity_key.copy(), bound_module: parameter.bound_module}
+    }]
     sema_inference_context(context.caller_module_identity, context.caller_package_identity, params, context.lexical_generic_params, context.expected)
 }
 
-sema_inference_declared_bindings: fn(bindings: [SemaInferenceBinding]) -> [SemaInferenceBinding] Never! {
+sema_inference_declared_bindings: fn(type_table: Interner, type_delta: ^[InternerDelta], bindings: [SemaInferenceBinding]) -> [SemaInferenceBinding] {
     // Each value is resolved against the solver's bindings, so it names only
     // the caller's types and instantiation reads it as written.
-    declared: loop binding in bindings -> SemaInferenceBinding{name: sema_inference_declared_name(binding.name), ty: sema_inference_resolve_type_bindings(binding.ty, bindings), source: binding.source}
+    declared: [loop binding in bindings { SemaInferenceBinding{name: sema_inference_declared_name(binding.name), ty: sema_inference_resolve_type_bindings(type_table, ^type_delta, binding.ty, bindings), source: binding.source.copy()} }]
     declared
 }
 
-sema_inference_declared_evidence: fn(evidence: [SemaInferenceBoundEvidence]) -> [SemaInferenceBoundEvidence] Never! {
-    declared: loop row in evidence -> SemaInferenceBoundEvidence{param: sema_inference_declared_name(row.param), actual: row.actual, bound: row.bound, satisfied: row.satisfied, source: row.source}
+sema_inference_declared_evidence: fn(evidence: [SemaInferenceBoundEvidence]) -> [SemaInferenceBoundEvidence] {
+    declared: [loop row in evidence { SemaInferenceBoundEvidence{param: sema_inference_declared_name(row.param), actual: row.actual, bound: row.bound.copy(), satisfied: row.satisfied, source: row.source} }]
     declared
 }
 
-sema_inference_bind: fn(context: SemaInferenceContext, bindings: ^[SemaInferenceBinding], name: String, found: Type, source: String, conflict: ^SemaInferenceConflict?) -> Bool Never! {
-    normalized: sema_inference_resolve_type_bindings(found, bindings)
-    if normalized == (Type.Named{name: name}) -> return true
-    if sema_inference_type_contains_param(normalized, name, bindings) {
-        sema_inference_conflict(conflict, name, Type.Named{name: name}, "the generic declaration", normalized, source)
+sema_inference_bind: fn(type_table: Interner, type_delta: ^[InternerDelta], context: SemaInferenceContext, bindings: ^[SemaInferenceBinding], name: String, found: TypeID, source: String, conflict: ^SemaInferenceConflict?) -> Bool {
+    normalized: sema_inference_resolve_type_bindings(type_table, ^type_delta, found, bindings)
+    if types_view(type_table, type_delta, normalized) == TypeView.Named{name: name.copy()} { return true }
+    if sema_inference_type_contains_param(type_table, ^type_delta, normalized, name, bindings) {
+        sema_inference_conflict(^conflict, name, types_make(type_table, ^type_delta, TypeView.Named{name: name.copy()}), "the generic declaration", normalized, source)
         return false
     }
     existing_index: sema_inference_binding_index(bindings, name)
     if existing_index == .Val(existing_at) {
         existing: bindings[existing_at]
-        prior: sema_inference_resolve_type_bindings(existing.ty, bindings)
-        if type_identity_equal(prior, normalized) -> return true
-        sema_inference_conflict(conflict, name, prior, existing.source, normalized, source)
+        prior: sema_inference_resolve_type_bindings(type_table, ^type_delta, existing.ty, bindings)
+        if type_identity_equal(types_syntax(type_table, type_delta, prior), types_syntax(type_table, type_delta, normalized)) { return true }
+        sema_inference_conflict(^conflict, name, prior, existing.source, normalized, source)
         return false
     }
-    if sema_inference_parameter_index(context, name) == None -> return false
-    bindings.push(SemaInferenceBinding{name: name, ty: normalized, source: source})
+    if sema_inference_parameter_index(context, name) == None { return false }
+    bindings.push(SemaInferenceBinding{name: name.copy(), ty: normalized, source: source.copy()})
     true
 }
 
-sema_inference_unify_optional: fn(context: SemaInferenceContext, left: Type?, right: Type?, bindings: ^[SemaInferenceBinding], source: String, conflict: ^SemaInferenceConflict?) -> Bool Never! {
-    left_ty: left ?? return (right == None)
-    right_ty: right ?? return false
-    sema_inference_unify_inner(context, left_ty, right_ty, bindings, source, conflict)
+sema_inference_unify_optional: fn(type_table: Interner, type_delta: ^[InternerDelta], context: SemaInferenceContext, left: TypeID, right: TypeID, bindings: ^[SemaInferenceBinding], source: String, conflict: ^SemaInferenceConflict?) -> Bool {
+    left_ty: TypeID{id: left.id}
+    if type_is_none(left_ty) { return (type_is_none(right)) }
+    right_ty: TypeID{id: right.id}
+    if type_is_none(right_ty) { return false }
+    sema_inference_unify_inner(type_table, ^type_delta, context, left_ty, right_ty, ^bindings, source, ^conflict)
 }
 
 // A callback that can't fail fills a required `U E!` return: its own return
 // fills `U` (no return is Unit) and `E` is `Never`, as for a lambda that
 // can't fail (sema_call_lambda_failure_facts).
-sema_inference_unify_fn_return: fn(context: SemaInferenceContext, ret: Type?, other_ret: Type?, bindings: ^[SemaInferenceBinding], source: String, conflict: ^SemaInferenceConflict?) -[]> Bool {
-    if ret == .Val(required) {
-        if required == .Result(ok, err) {
-            found: other_ret ?? Type.Named{name: "Unit"}
-            if found == .Result(_, _) {
-                return sema_inference_unify_inner(context, required, found, bindings, source, conflict)
+sema_inference_unify_fn_return: fn(type_table: Interner, type_delta: ^[InternerDelta], context: SemaInferenceContext, ret: TypeID, other_ret: TypeID, bindings: ^[SemaInferenceBinding], source: String, conflict: ^SemaInferenceConflict?) -[]> Bool {
+    if !type_is_none(ret) {
+        required: TypeID{id: ret.id}
+        if types_view(type_table, type_delta, required) == .Result(ok, err) {
+            found: type_or(other_ret, TYPE_ID_UNIT)
+            if types_view(type_table, type_delta, found) == .Result(_, _) {
+                return sema_inference_unify_inner(type_table, ^type_delta, context, required, found, ^bindings, source, ^conflict)
             }
-            if !sema_inference_unify_inner(context, ok, found, bindings, source, conflict) {
+            if !sema_inference_unify_inner(type_table, ^type_delta, context, ok, found, ^bindings, source, ^conflict) {
                 return false
             }
-            return sema_inference_unify_inner(context, err, Type.Named{name: "Never"}, bindings, source, conflict)
+            return sema_inference_unify_inner(type_table, ^type_delta, context, err, TYPE_ID_NEVER, ^bindings, source, ^conflict)
         }
     }
-    sema_inference_unify_optional(context, ret, other_ret, bindings, source, conflict)
+    sema_inference_unify_optional(type_table, ^type_delta, context, ret, other_ret, ^bindings, source, ^conflict)
 }
 
-sema_inference_unify_inner: fn(context: SemaInferenceContext, expected: Type, found: Type, bindings: ^[SemaInferenceBinding], source: String, conflict: ^SemaInferenceConflict?) -> Bool Never! {
-    left: sema_inference_resolve_type_bindings(expected, bindings)
-    right: sema_inference_resolve_type_bindings(found, bindings)
+sema_inference_unify_inner: fn(type_table: Interner, type_delta: ^[InternerDelta], context: SemaInferenceContext, expected: TypeID, found: TypeID, bindings: ^[SemaInferenceBinding], source: String, conflict: ^SemaInferenceConflict?) -> Bool {
+    left: sema_inference_resolve_type_bindings(type_table, ^type_delta, expected, bindings)
+    right: sema_inference_resolve_type_bindings(type_table, ^type_delta, found, bindings)
     // Identical composite types still need their nested parameters bound.
-    if left == .Named(name) {
+    if types_view(type_table, type_delta, left) == .Named(name) {
         if sema_inference_parameter_index(context, name) != None {
-            return sema_inference_bind(context, bindings, name, right, source, conflict)
+            return sema_inference_bind(type_table, ^type_delta, context, ^bindings, name, right, source, ^conflict)
         }
     }
-    if right == .Named(name) {
+    if types_view(type_table, type_delta, right) == .Named(name) {
         if sema_inference_parameter_index(context, name) != None {
-            return sema_inference_bind(context, bindings, name, left, source, conflict)
+            return sema_inference_bind(type_table, ^type_delta, context, ^bindings, name, left, source, ^conflict)
         }
     }
-    if left == {
-        .List(inner) -> if right == {
-            .List(other) -> sema_inference_unify_inner(context, inner, other, bindings, source, conflict)
-            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    if types_view(type_table, type_delta, left) == {
+        .List(inner) -> if types_view(type_table, type_delta, right) == {
+            .List(other) -> sema_inference_unify_inner(type_table, ^type_delta, context, inner, other, ^bindings, source, ^conflict)
+            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .Map(key, _, value) -> if right == {
+        .Map(key, _, value) -> if types_view(type_table, type_delta, right) == {
             .Map(other_key, _, other_value) -> {
-                if !sema_inference_unify_inner(context, key, other_key, bindings, source, conflict) {
+                if !sema_inference_unify_inner(type_table, ^type_delta, context, key, other_key, ^bindings, source, ^conflict) {
                     return false
                 }
-                sema_inference_unify_inner(context, value, other_value, bindings, source, conflict)
+                sema_inference_unify_inner(type_table, ^type_delta, context, value, other_value, ^bindings, source, ^conflict)
             }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .Shared(inner) -> if right == {
-            .Shared(other) -> sema_inference_unify_inner(context, inner, other, bindings, source, conflict)
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Shared(inner) -> if types_view(type_table, type_delta, right) == {
+            .Shared(other) -> sema_inference_unify_inner(type_table, ^type_delta, context, inner, other, ^bindings, source, ^conflict)
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .Option(inner) -> if right == {
-            .Option(other) -> sema_inference_unify_inner(context, inner, other, bindings, source, conflict)
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Option(inner) -> if types_view(type_table, type_delta, right) == {
+            .Option(other) -> sema_inference_unify_inner(type_table, ^type_delta, context, inner, other, ^bindings, source, ^conflict)
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .Result(ok, err) -> if right == {
+        .Result(ok, err) -> if types_view(type_table, type_delta, right) == {
             .Result(other_ok, other_err) -> {
-                ok_result: sema_inference_unify_inner(context, ok, other_ok, bindings, source, conflict)
-                err_result: sema_inference_unify_inner(context, err, other_err, bindings, source, conflict)
+                ok_result: sema_inference_unify_inner(type_table, ^type_delta, context, ok, other_ok, ^bindings, source, ^conflict)
+                err_result: sema_inference_unify_inner(type_table, ^type_delta, context, err, other_err, ^bindings, source, ^conflict)
                 ok_result && err_result
             }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .Fn(params, ret, _, _, _, _) -> if right == {
+        .Fn(params, ret, _, _, _, _) -> if types_view(type_table, type_delta, right) == {
             .Fn(other_params, other_ret, _, _, _, _) -> {
-                if params.len() != other_params.len() -> return false
+                if params.len() != other_params.len() { return false }
                 loop index in 0..<params.len() {
-                    if !sema_inference_unify_inner(context, params[index], other_params[index], bindings, source, conflict) {
+                    if !sema_inference_unify_inner(type_table, ^type_delta, context, params[index], other_params[index], ^bindings, source, ^conflict) {
                         return false
                     }
                 }
-                sema_inference_unify_fn_return(context, ret, other_ret, bindings, source, conflict)
+                sema_inference_unify_fn_return(type_table, ^type_delta, context, ret, other_ret, ^bindings, source, ^conflict)
             }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .Apply(name, args) -> if right == {
+        .Apply(name, args) -> if types_view(type_table, type_delta, right) == {
             .Apply(other_name, other_args) -> {
-                if name != other_name || args.len() != other_args.len() -> return false
+                if name != other_name || args.len() != other_args.len() { return false }
                 loop index in 0..<args.len() {
-                    if !sema_inference_unify_inner(context, args[index], other_args[index], bindings, source, conflict) {
+                    if !sema_inference_unify_inner(type_table, ^type_delta, context, args[index], other_args[index], ^bindings, source, ^conflict) {
                         return false
                     }
                 }
                 true
             }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .Tuple(fields) -> if right == {
+        .Tuple(fields) -> if types_view(type_table, type_delta, right) == {
             .Tuple(other_fields) -> {
-                if fields.len() != other_fields.len() -> return false
+                if fields.len() != other_fields.len() { return false }
                 loop index in 0..<fields.len() {
-                    if fields[index].name != other_fields[index].name -> return false
-                    if !sema_inference_unify_inner(context, fields[index].ty, other_fields[index].ty, bindings, source, conflict) {
+                    if fields[index].name != other_fields[index].name { return false }
+                    if !sema_inference_unify_inner(type_table, ^type_delta, context, fields[index].ty, other_fields[index].ty, ^bindings, source, ^conflict) {
                         return false
                     }
                 }
                 true
             }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .FixedList(element, length) -> if right == {
-            .FixedList(other, other_length) -> length == other_length && sema_inference_unify_inner(context, element, other, bindings, source, conflict)
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .FixedList(element, length) -> if types_view(type_table, type_delta, right) == {
+            .FixedList(other, other_length) -> length == other_length && sema_inference_unify_inner(type_table, ^type_delta, context, element, other, ^bindings, source, ^conflict)
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .InlineRange(base, lo, hi) -> if right == {
-            .InlineRange(other, other_lo, other_hi) -> lo == other_lo && hi == other_hi && sema_inference_unify_inner(context, base, other, bindings, source, conflict)
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .InlineRange(base, lo, hi) -> if types_view(type_table, type_delta, right) == {
+            .InlineRange(other, other_lo, other_hi) -> lo == other_lo && hi == other_hi && sema_inference_unify_inner(type_table, ^type_delta, context, base, other, ^bindings, source, ^conflict)
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .Tagged(_, inner) | .Case(_, inner) -> if right == {
-            .Tagged(_, other) -> sema_inference_unify_inner(context, inner, other, bindings, source, conflict)
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Tagged(_, inner) | .Case(_, inner) -> if types_view(type_table, type_delta, right) == {
+            .Tagged(_, other) -> sema_inference_unify_inner(type_table, ^type_delta, context, inner, other, ^bindings, source, ^conflict)
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .Union(members) -> if right == {
+        .Union(members) -> if types_view(type_table, type_delta, right) == {
             .Union(other) -> {
-                if members.len() != other.len() -> return false
+                if members.len() != other.len() { return false }
                 loop index in 0..<members.len() {
-                    if !sema_inference_unify_inner(context, members[index], other[index], bindings, source, conflict) {
+                    if !sema_inference_unify_inner(type_table, ^type_delta, context, members[index], other[index], ^bindings, source, ^conflict) {
                         return false
                     }
                 }
                 true
             }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
-        .Quantity(base, dimension) -> if right == {
-            .Quantity(other, other_dimension) -> dimension_identity(dimension) == dimension_identity(other_dimension) && sema_inference_unify_inner(context, base, other, bindings, source, conflict)
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> false
+        .Quantity(base, dimension) -> if types_view(type_table, type_delta, right) == {
+            .Quantity(other, other_dimension) -> dimension_identity(dimension) == dimension_identity(other_dimension) && sema_inference_unify_inner(type_table, ^type_delta, context, base, other, ^bindings, source, ^conflict)
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> false
         }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> type_identity_equal(left, right)
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> left == right
     }
 }
 
 // A bound names a trait of the callee's declaring module (`bound_module`),
 // which the caller need not see (`Transform.point<P: GeometryPoint>` called
 // from user code); the actual type resolves where the caller wrote it.
-sema_inference_bound_value: fn(graph: SemaRegistrationGraph, context: ^SemaInferenceContext, actual: Type, bound: String, bound_module: ModuleID) -> Bool? {
+sema_inference_bound_value: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, context: ^SemaInferenceContext, actual: TypeID, bound: String, bound_module: ModuleID) -> Bool? {
     if module_is_none(bound_module) || bound_module == context.caller_module_identity {
-        return sema_type_bound_satisfied_with_generics(graph, actual, bound, context.caller_module_identity, context.lexical_generic_params)
+        return sema_type_bound_satisfied_with_generics(^type_delta, graph, actual, bound, context.caller_module_identity, context.lexical_generic_params)
     }
-    resolved: sema_type_resolve_declared_recursive(graph, actual, sema_type_module_row(graph, context.caller_module_identity), context.lexical_generic_params)
-    sema_type_bound_satisfied_with_generics(graph, resolved, bound, bound_module, context.lexical_generic_params)
+    resolved: sema_type_resolve_declared_recursive(^type_delta, graph, actual, sema_type_module_row(graph, context.caller_module_identity), context.lexical_generic_params)
+    sema_type_bound_satisfied_with_generics(^type_delta, graph, resolved, bound, bound_module, context.lexical_generic_params)
 }
 
-sema_inference_assignable: fn(graph: SemaRegistrationGraph, context: SemaInferenceContext, required: Type, offered: Type) -> Bool Never! {
-    sema_type_assignable_in_graph_with_generics(graph, required, offered, context.caller_module_identity, context.lexical_generic_params) ?? false
+sema_inference_assignable: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, context: SemaInferenceContext, required: TypeID, offered: TypeID) -> Bool {
+    sema_type_assignable_in_graph_with_generics(^type_delta, graph, required, offered, context.caller_module_identity, context.lexical_generic_params) ?? false
 }
 
 sema_inference_conflict_diagnostic: fn(conflict: SemaInferenceConflict, span: Span, diagnostics: ^[Diagnostic]) {
@@ -273,16 +291,16 @@ sema_inference_unresolved_diagnostic: fn(parameter: SemaInferenceTypeParam, span
 // A built-in type such as `Int` is a type, not a trait (a union such as
 // `<T: Int | Float>` is no bound either), and an unknown name is not in
 // scope; only a missing graph is an internal ordering fault.
-sema_inference_unresolved_bound_diagnostic: fn(has_graph: Bool, bound: String, bounds: [String], param: String, span: Span) -> Diagnostic {
+sema_inference_unresolved_bound_diagnostic: fn(type_table: Interner, type_delta: ^[InternerDelta], has_graph: Bool, bound: String, bounds: [String], param: String, span: Span) -> Diagnostic {
     if !has_graph {
         return sema_error("E0904", span, "cannot resolve bound `{bound}` for `{param}`", "generic checking needs the registered trait or nominal implementation", "make the declaration's Registration graph available before this call")
     }
-    if sema_marker_rules_builtin_type(bound) == None {
+    if type_is_none(sema_marker_rules_builtin_type(type_table, ^type_delta, bound)) {
         return sema_error("E0904", span, "no trait named `{bound}` is in scope for the bound on `{param}`", "a generic bound names a declared or imported trait", "declare or import the trait `{bound}`, or correct the bound's spelling")
     }
     ^all_types: bounds.len() > 1
     loop written_bound in bounds {
-        if sema_marker_rules_builtin_type(written_bound) == None -> all_types = false
+        if type_is_none(sema_marker_rules_builtin_type(type_table, ^type_delta, written_bound)) { all_types = false }
     }
     if all_types {
         written: bounds.join(" | ")
@@ -291,13 +309,13 @@ sema_inference_unresolved_bound_diagnostic: fn(has_graph: Bool, bound: String, b
     sema_error("E0904", span, "the bound `{bound}` on `{param}` is a type, not a trait", "a generic bound names a trait that every type argument must implement, and `{bound}` is a concrete type", "bound `{param}` by a trait such as `Comparable`, or drop the type parameter and write `{bound}` directly")
 }
 
-sema_inference_validate_bounds: fn(graph: SemaRegistrationGraph, context: ^SemaInferenceContext, bindings: [SemaInferenceBinding], span: Span, diagnostics: ^[Diagnostic]) -> [SemaInferenceBoundEvidence]? {
+sema_inference_validate_bounds: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, context: ^SemaInferenceContext, bindings: [SemaInferenceBinding], span: Span, diagnostics: ^[Diagnostic]) -> [SemaInferenceBoundEvidence]? {
     ^evidence: [SemaInferenceBoundEvidence]{}
     loop parameter in context.type_params {
         actual: sema_inference_binding_at(bindings, parameter.name) ?? return None
-        concrete: sema_inference_resolve_type_bindings(actual.ty, bindings)
+        concrete: sema_inference_resolve_type_bindings(graph.interner, ^type_delta, actual.ty, bindings)
         loop bound in parameter.bounds {
-            satisfied: sema_inference_bound_value(graph, context, concrete, bound, parameter.bound_module) ?? {
+            satisfied: sema_inference_bound_value(^type_delta, graph, ^context, concrete, bound, parameter.bound_module) ?? {
                 // A type argument that names nothing is the cause, not the
                 // bound it cannot be judged against.
                 // Snapshot: a lone program's names are not registered, so none
@@ -305,21 +323,25 @@ sema_inference_validate_bounds: fn(graph: SemaRegistrationGraph, context: ^SemaI
                 has_graph: graph.mode == .Program
                 if has_graph {
                     reported: diagnostics.len()
-                    generic_names: loop param in context.lexical_generic_params -> param.name
-                    sema_type_unknown_written_names(graph, sema_type_module_row(graph, context.caller_module_identity), concrete, span, generic_names, diagnostics)
-                    if diagnostics.len() > reported -> return None
+                    generic_names: [loop param in context.lexical_generic_params { param.name.copy() }]
+                    sema_type_unknown_written_names(^type_delta, graph, sema_type_module_row(graph, context.caller_module_identity), concrete, span, generic_names, ^diagnostics)
+                    if diagnostics.len() > reported { return None }
                 }
-                diagnostics.push(sema_inference_unresolved_bound_diagnostic(has_graph, bound, parameter.bounds, sema_inference_declared_name(parameter.name), span))
+                diagnostics.push(sema_inference_unresolved_bound_diagnostic(graph.interner, ^type_delta, has_graph, bound, parameter.bounds, sema_inference_declared_name(parameter.name), span))
                 return None
             }
-            evidence.push(SemaInferenceBoundEvidence{param: parameter.name, actual: concrete, bound: bound, satisfied: satisfied, source: span})
+            evidence.push(SemaInferenceBoundEvidence{param: parameter.name.copy(), actual: concrete, bound: bound.copy(), satisfied: satisfied, source: span})
             if !satisfied {
-                name: type_name(concrete)
+                // A type with an `impl` block that names no trait already
+                // failed with that block's E0923; it is not judged against a
+                // bound the misspelled block may have meant.
+                if sema_type_impl_names_nothing(^type_delta, graph, concrete) { return None }
+                name: type_name(types_syntax(graph.interner, type_delta, concrete))
                 row: sema_diagnostic_row("E0905")
                 what: row.what.replace("{{type}}", name).replace("{{bound}}", bound)
                 ^why: "`{name}` would need to implement `{bound}` before it can be used here"
                 ^fix: sema_trait_impl_fix(name, bound)
-                if owned_trait_codec(bound) && sema_serde_shape_fix(concrete, bound) == .Val(shape_fix) {
+                if owned_trait_codec(bound) && sema_codec_trait_shape_fix(graph.interner, type_delta, concrete, bound) == .Val(shape_fix) {
                     fix = shape_fix
                 }
                 if bound == "Comparable" {
@@ -328,12 +350,12 @@ sema_inference_validate_bounds: fn(graph: SemaRegistrationGraph, context: ^SemaI
                 if bound == "Numeric" {
                     fix = "write `#Numeric` on a distinct number type, or `impl {name}.Numeric {{ … }}` with `zero` and `one` on a struct that implements {owned_trait_requires_listed(bound)}"
                 }
-                if concrete == .Fn(_, _, _, _, _, _) {
+                if types_view(graph.interner, type_delta, concrete) == .Fn(_, _, _, _, _, _) {
                     why = "`{name}` is a function, which is code to run; its result is the value that can be `{bound}`"
                     fix = "call the function and use its result, as `f()`"
                 }
-                head_module: if module_is_none(parameter.bound_module) -> context.caller_module_identity else -> parameter.bound_module
-                if sema_type_conditional_impl_head(graph, concrete, bound, head_module) == .Val(head) {
+                head_module: if module_is_none(parameter.bound_module) { context.caller_module_identity } else { parameter.bound_module }
+                if sema_type_conditional_impl_head(^type_delta, graph, concrete, bound, head_module) == .Val(head) {
                     why = "`{head}` applies only where its bounds hold, and the type arguments of `{name}` don't meet them"
                     fix = "use type arguments that meet the bounds of `{head}`, or implement those traits for them"
                 }
@@ -351,57 +373,58 @@ sema_inference_validate_bounds: fn(graph: SemaRegistrationGraph, context: ^SemaI
     Val(evidence)
 }
 
-sema_inference_type_args: fn(context: SemaInferenceContext, bindings: [SemaInferenceBinding]) -> [Type]? {
-    result: loop parameter in context.type_params -> {
+sema_inference_type_args: fn(type_table: Interner, type_delta: ^[InternerDelta], context: SemaInferenceContext, bindings: [SemaInferenceBinding]) -> [TypeID]? {
+    result: [loop parameter in context.type_params {
         actual: sema_inference_binding_at(bindings, parameter.name) ?? return None
-        sema_inference_resolve_type_bindings(actual.ty, bindings)
-    }
+        sema_inference_resolve_type_bindings(type_table, ^type_delta, actual.ty, bindings)
+    }]
     Val(result)
 }
 
-sema_inference_specialized_parameters: fn(parameters: [Type], bindings: [SemaInferenceBinding]) -> [Type] Never! {
-    specialized: loop parameter in parameters -> sema_inference_resolve_type_bindings(parameter, bindings)
+sema_inference_specialized_parameters: fn(type_table: Interner, type_delta: ^[InternerDelta], parameters: [TypeID], bindings: [SemaInferenceBinding]) -> [TypeID] {
+    specialized: [loop parameter in parameters { sema_inference_resolve_type_bindings(type_table, ^type_delta, parameter, bindings) }]
     specialized
 }
 
-sema_inference_specialized_return: fn(return_type: Type?, bindings: [SemaInferenceBinding]) -> Type? {
-    declared: return_type ?? return None
-    Val(sema_inference_resolve_type_bindings(declared, bindings))
+sema_inference_specialized_return: fn(type_table: Interner, type_delta: ^[InternerDelta], return_type: TypeID, bindings: [SemaInferenceBinding]) -> TypeID {
+    declared: TypeID{id: return_type.id}
+    if type_is_none(declared) { return type_none() }
+    sema_inference_resolve_type_bindings(type_table, ^type_delta, declared, bindings)
 }
 
 sema_inference_count_diagnostic: fn(expected: Int, actual: Int, span: Span, diagnostics: ^[Diagnostic]) {
-    diagnostics.push(sema_error("E0119", span, "expected {expected} type argument{if expected == 1 -> "" else -> "s"}, got {actual}", "generic parameters and call-site arguments must have the same arity", "provide one type argument for each declared generic parameter"))
+    diagnostics.push(sema_error("E0119", span, "expected {expected} type argument{if expected == 1 { "" } else { "s" }}, got {actual}", "generic parameters and call-site arguments must have the same arity", "provide one type argument for each declared generic parameter"))
 }
 
-sema_inference_prepare_explicit: fn(context: SemaInferenceContext, explicit_type_args: [Type], bindings: ^[SemaInferenceBinding], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
-    if explicit_type_args.len() == 0 -> return true
+sema_inference_prepare_explicit: fn(type_table: Interner, type_delta: ^[InternerDelta], context: SemaInferenceContext, explicit_type_args: [TypeID], bindings: ^[SemaInferenceBinding], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+    if explicit_type_args.len() == 0 { return true }
     if context.type_params.len() == 0 {
-        sema_inference_count_diagnostic(0, explicit_type_args.len(), span, diagnostics)
+        sema_inference_count_diagnostic(0, explicit_type_args.len(), span, ^diagnostics)
         return false
     }
     if explicit_type_args.len() != context.type_params.len() {
-        sema_inference_count_diagnostic(context.type_params.len(), explicit_type_args.len(), span, diagnostics)
+        sema_inference_count_diagnostic(context.type_params.len(), explicit_type_args.len(), span, ^diagnostics)
         return false
     }
     ^conflict: SemaInferenceConflict?{None}
     loop index in 0..<context.type_params.len() {
         name: context.type_params[index].name
-        if !sema_inference_bind(context, bindings, name, explicit_type_args[index], "the explicit type argument", conflict) {
-            if conflict == .Val(row) -> sema_inference_conflict_diagnostic(row, span, diagnostics)
+        if !sema_inference_bind(type_table, ^type_delta, context, ^bindings, name, explicit_type_args[index], "the explicit type argument", ^conflict) {
+            if conflict == .Val(row) { sema_inference_conflict_diagnostic(row, span, ^diagnostics) }
             return false
         }
     }
     true
 }
 
-sema_infer_validate_explicit: fn(graph: SemaRegistrationGraph, context: ^SemaInferenceContext, type_args: [Type], span: Span, diagnostics: ^[Diagnostic]) -> SemaInferenceResult? {
-    renames: sema_inference_callee_renames(context)
+sema_infer_validate_explicit: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, context: ^SemaInferenceContext, type_args: [TypeID], span: Span, diagnostics: ^[Diagnostic]) -> SemaInferenceResult? {
+    renames: sema_inference_callee_renames(graph.interner, ^type_delta, context)
     if renames.len() > 0 {
-        ^solver: sema_inference_solver_context(context, renames)
-        return sema_infer_validate_explicit(graph, solver, type_args, span, diagnostics)
+        ^solver: sema_inference_solver_context(graph.interner, type_delta, context, renames)
+        return sema_infer_validate_explicit(^type_delta, graph, ^solver, type_args, span, ^diagnostics)
     }
     if context.type_params.len() > 0 && type_args.len() == 0 {
-        sema_inference_unresolved_diagnostic(context.type_params[0], span, diagnostics)
+        sema_inference_unresolved_diagnostic(context.type_params[0], span, ^diagnostics)
         return None
     }
     // A written type argument names a type as the caller's module sees it:
@@ -409,76 +432,81 @@ sema_infer_validate_explicit: fn(graph: SemaRegistrationGraph, context: ^SemaInf
     // instantiated in another module is still the caller's ReadFrame.
     ^written: type_args
     caller: sema_type_module_row(graph, context.caller_module_identity)
-    written = loop ty in type_args -> sema_type_resolve_declared_recursive(graph, ty, caller, context.lexical_generic_params)
+    written = [loop ty in type_args { sema_type_resolve_declared_recursive(^type_delta, graph, ty, caller, context.lexical_generic_params) }]
     ^bindings: [SemaInferenceBinding]{}
-    if !sema_inference_prepare_explicit(context, written, bindings, span, diagnostics) {
+    if !sema_inference_prepare_explicit(graph.interner, ^type_delta, context, written, ^bindings, span, ^diagnostics) {
         return None
     }
-    evidence: sema_inference_validate_bounds(graph, context, bindings, span, diagnostics) ?? return None
-    resolved_args: sema_inference_type_args(context, bindings) ?? return None
-    Val(SemaInferenceResult{substitutions: sema_inference_declared_bindings(bindings), type_args: resolved_args, parameters: [Type]{}, return_type: None, evidence: sema_inference_declared_evidence(evidence), complete: true, compatible: true})
+    evidence: sema_inference_validate_bounds(^type_delta, graph, ^context, bindings, span, ^diagnostics) ?? return None
+    resolved_args: sema_inference_type_args(graph.interner, ^type_delta, context, bindings) ?? return None
+    Val(SemaInferenceResult{substitutions: sema_inference_declared_bindings(graph.interner, ^type_delta, bindings), type_args: resolved_args, parameters: [TypeID]{}, return_type: type_none(), evidence: sema_inference_declared_evidence(evidence), complete: true, compatible: true})
 }
 
 // In a value position the expectation describes a
 // fallible callee's success value; only a Result expectation is the carrier.
-sema_inference_expected_return_view: fn(declared_return: Type, expected: Type) -> Type Never! {
-    if expected == {
-        // copy: the expected return is a new owned Type. For a Result it equals `declared_return`,
-        // the signature's return type (a read parameter), which stays in the signature.
-        .Result(_, _) -> return declared_return.copy()
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+sema_inference_expected_return_view: fn(type_table: Interner, type_delta: [InternerDelta], declared_return: TypeID, expected: TypeID) -> TypeID {
+    if !type_is_none(expected) {
+        if types_view(type_table, type_delta, expected) == {
+            // copy: the expected return is a new owned Type. For a Result it equals `declared_return`,
+            // the signature's return type (a read parameter), which stays in the signature.
+            .Result(_, _) -> return declared_return.copy()
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        }
     }
-    if declared_return == {
+    if type_is_none(declared_return) { return type_none() }
+    if types_view(type_table, type_delta, declared_return) == {
         // copy: `success` is a payload of read parameter `declared_return`, which keeps the original; the returned value owns this one
         .Result(success, _) -> success.copy()
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> declared_return
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> declared_return
     }
 }
 
-sema_infer_callable: fn(graph: SemaRegistrationGraph, context: ^SemaInferenceContext, parameters: [Type], return_type: Type?, args: [Type], explicit_type_args: [Type], span: Span, diagnostics: ^[Diagnostic]) -> SemaInferenceResult? {
-    renames: sema_inference_callee_renames(context)
+sema_infer_callable: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, context: ^SemaInferenceContext, parameters: [TypeID], return_type: TypeID, args: [TypeID], explicit_type_args: [TypeID], span: Span, diagnostics: ^[Diagnostic]) -> SemaInferenceResult? {
+    renames: sema_inference_callee_renames(graph.interner, ^type_delta, context)
     if renames.len() > 0 {
-        ^solver: sema_inference_solver_context(context, renames)
-        solver_parameters: loop parameter in parameters -> sema_inference_substitute_type_bindings(parameter, renames)
-        solver_return: sema_inference_specialized_return(return_type, renames)
-        return sema_infer_callable(graph, solver, solver_parameters, solver_return, args, explicit_type_args, span, diagnostics)
+        ^solver: sema_inference_solver_context(graph.interner, type_delta, context, renames)
+        solver_parameters: [loop parameter in parameters { sema_inference_substitute_type_bindings(graph.interner, ^type_delta, parameter, renames) }]
+        solver_return: sema_inference_specialized_return(graph.interner, ^type_delta, return_type, renames)
+        return sema_infer_callable(^type_delta, graph, ^solver, solver_parameters, solver_return, args, explicit_type_args, span, ^diagnostics)
     }
     // Apply heads and their nested arguments must use the same declaration
     // identity before structural unification. Source signatures retain leaves
     // while values crossing a file boundary already carry canonical names.
-    ^generic_scope: context.lexical_generic_params
+    ^generic_scope: context.lexical_generic_params.copy()
     loop parameter in context.type_params {
-        generic_scope.push(TGenericParam{name: parameter.name, bounds: []})
+        generic_scope.push(TGenericParam{name: parameter.name.copy(), bounds: []})
     }
-    resolved_parameters: loop parameter in parameters -> sema_type_resolve_declared_with_generics(graph, parameter, context.caller_module_identity, generic_scope)
-    resolved_args: loop arg in args -> sema_type_resolve_declared_with_generics(graph, arg, context.caller_module_identity, generic_scope)
+    resolved_parameters: [loop parameter in parameters { sema_type_resolve_declared_with_generics(^type_delta, graph, parameter, context.caller_module_identity, generic_scope) }]
+    resolved_args: [loop arg in args { sema_type_resolve_declared_with_generics(^type_delta, graph, arg, context.caller_module_identity, generic_scope) }]
     ^bindings: [SemaInferenceBinding]{}
-    if !sema_inference_prepare_explicit(context, explicit_type_args, bindings, span, diagnostics) {
+    if !sema_inference_prepare_explicit(graph.interner, ^type_delta, context, explicit_type_args, ^bindings, span, ^diagnostics) {
         return None
     }
     ^compatible: true
     ^conflict: SemaInferenceConflict?{None}
-    if args.len() != parameters.len() -> compatible = false
+    if args.len() != parameters.len() { compatible = false }
     loop index in 0..<args.len() {
         if index < parameters.len() {
-            if !sema_inference_unify_inner(context, resolved_parameters[index], resolved_args[index], bindings, "argument {index + 1}", conflict) {
+            if !sema_inference_unify_inner(graph.interner, ^type_delta, context, resolved_parameters[index], resolved_args[index], ^bindings, "argument {index + 1}", ^conflict) {
                 if conflict == .Val(row) {
-                    sema_inference_conflict_diagnostic(row, span, diagnostics)
+                    sema_inference_conflict_diagnostic(row, span, ^diagnostics)
                     return None
                 }
                 compatible = false
             }
         }
     }
-    if context.expected == .Val(expected_ty) && return_type == .Val(declared_return) {
+    if !type_is_none(context.expected) && !type_is_none(return_type) {
+        declared_return: TypeID{id: return_type.id}
+        expected_ty: context.expected
         // The declared return and the expectation resolve like the
         // parameters and arguments, so a source `Stack<T>` meets the
         // caller's `Stack<Int>` under one declaration identity.
-        resolved_expected: sema_type_resolve_declared_with_generics(graph, expected_ty, context.caller_module_identity, generic_scope)
-        expected_view: sema_inference_expected_return_view(sema_type_resolve_declared_with_generics(graph, declared_return, context.caller_module_identity, generic_scope), resolved_expected)
-        if !sema_inference_unify_inner(context, expected_view, resolved_expected, bindings, "the expected result type", conflict) {
+        resolved_expected: sema_type_resolve_declared_with_generics(^type_delta, graph, expected_ty, context.caller_module_identity, generic_scope)
+        expected_view: sema_inference_expected_return_view(graph.interner, type_delta, sema_type_resolve_declared_with_generics(^type_delta, graph, declared_return, context.caller_module_identity, generic_scope), resolved_expected)
+        if !sema_inference_unify_inner(graph.interner, ^type_delta, context, expected_view, resolved_expected, ^bindings, "the expected result type", ^conflict) {
             if conflict == .Val(row) {
-                sema_inference_conflict_diagnostic(row, span, diagnostics)
+                sema_inference_conflict_diagnostic(row, span, ^diagnostics)
                 return None
             }
             compatible = false
@@ -486,27 +514,28 @@ sema_infer_callable: fn(graph: SemaRegistrationGraph, context: ^SemaInferenceCon
     }
     loop parameter in context.type_params {
         if sema_inference_binding_index(bindings, parameter.name) == None {
-            sema_inference_unresolved_diagnostic(parameter, span, diagnostics)
+            sema_inference_unresolved_diagnostic(parameter, span, ^diagnostics)
             return None
         }
     }
-    evidence: sema_inference_validate_bounds(graph, context, bindings, span, diagnostics) ?? return None
-    specialized_parameters: sema_inference_specialized_parameters(resolved_parameters, bindings)
-    ^specialized_return: sema_inference_specialized_return(return_type, bindings)
+    evidence: sema_inference_validate_bounds(^type_delta, graph, ^context, bindings, span, ^diagnostics) ?? return None
+    specialized_parameters: sema_inference_specialized_parameters(graph.interner, ^type_delta, resolved_parameters, bindings)
+    specialized_return: sema_inference_specialized_return(graph.interner, ^type_delta, return_type, bindings)
     loop index in 0..<args.len() {
-        if index < specialized_parameters.len() && !sema_inference_assignable(graph, context, specialized_parameters[index], resolved_args[index]) {
+        if index < specialized_parameters.len() && !sema_inference_assignable(^type_delta, graph, context, specialized_parameters[index], resolved_args[index]) {
             compatible = false
         }
     }
-    if context.expected == .Val(expected_ty) && specialized_return != None {
-        if !sema_inference_assignable(graph, context, expected_ty, sema_inference_expected_return_view(specialized_return ?? Type.Named{name: "Unit"}, expected_ty)) {
+    if !type_is_none(context.expected) && !type_is_none(specialized_return) {
+        expected_ty: context.expected
+        if !sema_inference_assignable(^type_delta, graph, context, expected_ty, sema_inference_expected_return_view(graph.interner, type_delta, specialized_return, expected_ty)) {
             compatible = false
         }
     }
-    type_args: sema_inference_type_args(context, bindings) ?? return None
-    Val(SemaInferenceResult{substitutions: sema_inference_declared_bindings(bindings), type_args: type_args, parameters: specialized_parameters, return_type: specialized_return, evidence: sema_inference_declared_evidence(evidence), complete: true, compatible: compatible})
+    type_args: sema_inference_type_args(graph.interner, ^type_delta, context, bindings) ?? return None
+    Val(SemaInferenceResult{substitutions: sema_inference_declared_bindings(graph.interner, ^type_delta, bindings), type_args: type_args, parameters: specialized_parameters, return_type: specialized_return, evidence: sema_inference_declared_evidence(evidence), complete: true, compatible: compatible})
 }
 
-sema_infer_nominal: fn(graph: SemaRegistrationGraph, context: ^SemaInferenceContext, declared: Type, actual: Type, explicit_type_args: [Type], span: Span, diagnostics: ^[Diagnostic]) -> SemaInferenceResult? {
-    sema_infer_callable(graph, context, [Type]{declared}, None, [Type]{actual}, explicit_type_args, span, diagnostics)
+sema_infer_nominal: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, context: ^SemaInferenceContext, declared: TypeID, actual: TypeID, explicit_type_args: [TypeID], span: Span, diagnostics: ^[Diagnostic]) -> SemaInferenceResult? {
+    sema_infer_callable(^type_delta, graph, ^context, [TypeID]{declared}, type_none(), [TypeID]{actual}, explicit_type_args, span, ^diagnostics)
 }

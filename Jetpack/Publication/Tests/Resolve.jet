@@ -25,48 +25,48 @@ use {
     ]
 }
 
-publication_resolve_test_version: fn(text: String) -> PublicationSemVer Never! {
+publication_resolve_test_version: fn(text: String) -> PublicationSemVer {
     publication_parse_semver(text) ?? panic("invalid resolver fixture version: {text}")
 }
 
-publication_resolve_test_constraint: fn(package: String, range: String, from: String) -> PublicationVersionConstraint Never! {
-    PublicationVersionConstraint{package: package, req: publication_parse_version_req(range) ?? panic("invalid resolver fixture requirement: {range}"), from: from}
+publication_resolve_test_constraint: fn(package: String, range: String, from: String) -> PublicationVersionConstraint {
+    PublicationVersionConstraint{package: package.copy(), req: publication_parse_version_req(range) ?? panic("invalid resolver fixture requirement: {range}"), from: from.copy()}
 }
 
-publication_resolve_test_candidate: fn(version: String, dependencies: [PublicationVersionConstraint]) -> PublicationSolverCandidate Never! {
-    PublicationSolverCandidate{version: publication_resolve_test_version(version), dependencies: dependencies, rejected: [String:[PublicationSemVer]]{}, preferred: [String:[PublicationVersionReq]]{}, strict: [String]{}}
+publication_resolve_test_candidate: fn(version: String, dependencies: [PublicationVersionConstraint]) -> PublicationSolverCandidate {
+    PublicationSolverCandidate{version: publication_resolve_test_version(version), dependencies: dependencies.copy(), rejected: [String:[PublicationSemVer]]{}, preferred: [String:[PublicationVersionReq]]{}, strict: [String]{}}
 }
 
-publication_resolve_test_selected: fn(result: PublicationSemVer PublicationDiagnosticError!) -> String Never! {
+publication_resolve_test_selected: fn(result: PublicationSemVer PublicationDiagnosticError!) -> String {
     if result == {
-        .Ok(version) -> return publication_semver_display(version)
+        .Ok(version) -> publication_semver_display(version)
         .Err(error) -> panic("unexpected selection conflict: {error.diagnostic.why}")
     }
 }
 
-publication_resolve_test_assignments: fn(result: [String:PublicationSemVer] PublicationDiagnosticError!) -> [String:PublicationSemVer] Never! {
+publication_resolve_test_assignments: fn(result: [String:PublicationSemVer] PublicationDiagnosticError!) -> [String:PublicationSemVer] {
     if result == {
-        .Ok(assignments) -> return assignments
+        .Ok(assignments) -> assignments.copy()
         .Err(error) -> panic("unexpected registry conflict: {error.diagnostic.why}")
     }
 }
 
-publication_resolve_test_error: fn(result: [String:PublicationSemVer] PublicationDiagnosticError!) -> Diagnostic Never! {
+publication_resolve_test_error: fn(result: [String:PublicationSemVer] PublicationDiagnosticError!) -> Diagnostic {
     if result == {
         .Ok(_) -> panic("expected registry conflict")
-        .Err(error) -> return error.diagnostic
+        .Err(error) -> error.diagnostic
     }
 }
 
-publication_resolve_test_selection_error: fn(result: PublicationSemVer PublicationDiagnosticError!) -> Diagnostic Never! {
+publication_resolve_test_selection_error: fn(result: PublicationSemVer PublicationDiagnosticError!) -> Diagnostic {
     if result == {
         .Ok(_) -> panic("expected selection conflict")
-        .Err(error) -> return error.diagnostic
+        .Err(error) -> error.diagnostic
     }
 }
 
 publication_resolve_test_solve: fn(roots: [PublicationVersionConstraint], candidates: [String:[PublicationSolverCandidate]], mode: PublicationResolveMode) -> [String:PublicationSemVer] PublicationDiagnosticError! {
-    publication_solve_registry(roots, candidates, [String:String]{}, [String]{}, mode, [String]{"app"})
+    publication_solve_registry(roots, candidates, [String:String]{}, [String]{}, mode, [String]{"app"})!
 }
 
 #Test("publication registry_solver_backtracks_and_keeps_a_causal_proof") {
@@ -149,7 +149,7 @@ publication_resolve_test_solve: fn(roots: [PublicationVersionConstraint], candid
     constraints = [PublicationVersionConstraint]{publication_resolve_test_constraint("app", "^1", "left"), publication_resolve_test_constraint("app", "^1.2", "right")}
     overlap: publication_resolve_test_selection_error(publication_select_compatible("app", constraints, [PublicationSemVer]{}, PublicationResolveMode.Lowest))
     assert((overlap.detail ?? "").contains("the registry has no candidate in the overlapping range"))
-    single: publication_resolve_test_selection_error(publication_select_highest_compatible("app", [PublicationVersionConstraint]{constraints[0]}, [PublicationSemVer]{}))
+    single: publication_resolve_test_selection_error(publication_select_highest_compatible("app", [PublicationVersionConstraint]{constraints[0].copy()}, [PublicationSemVer]{}))
     assert(single.why.contains("(no compatible candidate)"))
     assert((single.detail ?? "").contains("change `left` to a published compatible requirement"))
     empty: publication_resolve_test_selection_error(publication_select_highest_compatible("app", [PublicationVersionConstraint]{}, [PublicationSemVer]{}))
@@ -227,7 +227,7 @@ publication_resolve_test_solve: fn(roots: [PublicationVersionConstraint], candid
     }
     selected: publication_resolve_test_assignments(publication_resolve_test_solve(roots, candidates, PublicationResolveMode.Latest))
     assert_eq(publication_semver_display(selected["a"]), "1.0.0")
-    impossible: [String:[PublicationSolverCandidate]]{"a": [PublicationSolverCandidate]{candidates["a"][0]}, "z": candidates["z"]}
+    impossible: [String:[PublicationSolverCandidate]]{"a": [PublicationSolverCandidate]{candidates["a"][0].copy()}, "z": candidates["z"].copy()}
     error: publication_resolve_test_error(publication_resolve_test_solve(roots, impossible, PublicationResolveMode.Latest))
     assert((error.detail ?? "").contains("the selected version is incompatible with a later dependency"))
 }
@@ -269,7 +269,7 @@ publication_resolve_test_solve: fn(roots: [PublicationVersionConstraint], candid
     assert_eq(diagnostic.fix, "Upgrade or downgrade one of the conflicting dependents so their `foo` constraints overlap, or ask the authors to release a compatible version.")
     assert(diagnostic.span == None)
     assert(diagnostic.detail == None)
-    crlf: String.from_bytes([U8]{U8{97}, U8{13}, U8{10}, U8{10}, U8{98}, U8{10}}) ?? panic("valid UTF-8 fixture")
+    crlf: String.from_bytes([U8]{U8{97}, U8{13}, U8{10}, U8{10}, U8{98}, U8{10}}) !! panic("valid UTF-8 fixture")
     assert_eq(publication_indent_proof(crlf), "    a\n    \n    b")
     assert_eq(publication_indent_proof(""), "")
     // Deliberate failure-control anchor: scratch assembly changes 1 to 2 only.
@@ -321,15 +321,15 @@ publication_resolve_test_solve: fn(roots: [PublicationVersionConstraint], candid
         assert(diagnostics[0].why.contains(publication_version_req_display(constraint.req)))
     }
     assert((diagnostics[0].detail ?? "").contains("no published candidate satisfies every requirement"))
-    assert_eq(publication_check_conflicts([PublicationVersionConstraint]{constraints[0], constraints[1]}, available).len(), 0)
+    assert_eq(publication_check_conflicts([PublicationVersionConstraint]{constraints[0].copy(), constraints[1].copy()}, available).len(), 0)
     absent: publication_check_conflicts(constraints, [String:[PublicationSemVer]]{})
     assert_eq(absent.len(), 1)
     assert_eq(absent[0].code, "E2602")
-    loop cause in ([String]{"one", "two", "three"}) -> assert(absent[0].why.contains("`{cause}`"))
+    loop cause in ([String]{"one", "two", "three"}) { assert(absent[0].why.contains("`{cause}`")) }
     // No disjoint pair exists, so the proof must not claim one.
     assert((absent[0].detail ?? "").contains("PubGrub proof tree:\n- foo: no published candidate satisfies every requirement"))
     assert(!(absent[0].detail ?? "").contains("two requirements have no overlapping version"))
-    assert_eq(publication_check_conflicts([PublicationVersionConstraint]{constraints[0], constraints[1]}, [String:[PublicationSemVer]]{}).len(), 0)
+    assert_eq(publication_check_conflicts([PublicationVersionConstraint]{constraints[0].copy(), constraints[1].copy()}, [String:[PublicationSemVer]]{}).len(), 0)
     // A broad first range must not hide the later genuinely disjoint pair.
     later: publication_check_conflicts([PublicationVersionConstraint]{publication_resolve_test_constraint("foo", "*", "root"), publication_resolve_test_constraint("foo", "=1.0.0", "left"), publication_resolve_test_constraint("foo", "=2.0.0", "right")}, available)
     assert_eq(later.len(), 1)

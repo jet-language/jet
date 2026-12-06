@@ -8,7 +8,7 @@
 // through the long wait would add about 950 ms).
 package: {
     name: "fiber_liveness"
-    authority: { allow: [IO, Mem.Alloc, Time, Time.Wait, Env] }
+    authority: { allow: [IO, Time, Env] }
 }
 
 use {
@@ -19,17 +19,17 @@ use {
 
 RACERS: 50
 
-receiver: fn(rx: Receiver<Int>) -> Int { rx.receive() ?? 0 }
+receiver: fn(rx: Receiver<Int>) -> Int { rx.receive() !! 0 }
 
 // Cancel against send: the task either got the value or was canceled.
-cancel_vs_send: fn(rounds: Int) -> {received: Int, canceled: Int} {
+cancel_vs_send: fn(rounds: Int) -> {received: Int, canceled: Int} Err! {
     ^received: 0
     ^canceled: 0
     loop i in 0..<rounds {
         { sender: tx, receiver: rx }: channel<Int>(capacity: 1)
         waiter: task receiver(rx)
-        if i % 2 == 0 -> tasks.yield_now()
-        tx.send(1)
+        if i % 2 == 0 { tasks.yield_now() }
+        tx.send(1)!
         waiter.cancel()
         if waiter.join() == {
             .Ok(value) -> { received += value }
@@ -50,7 +50,7 @@ cancel_vs_timer: fn(rounds: Int) -> {woke: Int, canceled: Int} {
     ^canceled: 0
     loop i in 0..<rounds {
         sleeper: task napper()
-        if i % 3 != 0 -> tasks.yield_now()
+        if i % 3 != 0 { tasks.yield_now() }
         sleeper.cancel()
         if sleeper.join() == {
             .Ok(value) -> { woke += value }
@@ -62,19 +62,19 @@ cancel_vs_timer: fn(rounds: Int) -> {woke: Int, canceled: Int} {
 
 deadline_receiver: fn(rx: Receiver<Int>) -> Int {
     ^got: 0
-    #Deadline(1ms) { got = rx.receive() ?? 0 }
+    #Deadline(1ms) { got = rx.receive() !! 0 }
     got
 }
 
 // Deadline against send: the receive either got the value or its deadline blew.
-deadline_vs_send: fn(rounds: Int) -> {received: Int, expired: Int} {
+deadline_vs_send: fn(rounds: Int) -> {received: Int, expired: Int} Err! {
     ^received: 0
     ^expired: 0
     loop _ in 0..<rounds {
         { sender: tx, receiver: rx }: channel<Int>(capacity: 1)
         waiter: task deadline_receiver(rx)
         time.sleep(1ms)
-        tx.send(1)
+        tx.send(1)!
         if waiter.join() == {
             .Ok(value) -> { received += value }
             .Err(_) -> expired += 1
@@ -83,10 +83,10 @@ deadline_vs_send: fn(rounds: Int) -> {received: Int, expired: Int} {
     {received: received, expired: expired}
 }
 
-racer: fn() -> Int {
-    a: cancel_vs_send(800)
-    b: cancel_vs_timer(800)
-    c: deadline_vs_send(400)
+racer: fn() -> Int Err! {
+    a: cancel_vs_send(800)!
+    b: cancel_vs_timer(800)!
+    c: deadline_vs_send(400)!
     a.received + a.canceled + b.woke + b.canceled + c.received + c.expired
 }
 
@@ -97,24 +97,24 @@ idler: fn(nap: Duration) -> Int {
 
 // CPU spent while 1000 tasks sleep for `nap`, and how many woke.
 parked_cpu: fn(nap: Duration) -[Env, Time.Wait]> {spent: Duration, woke: Int} {
-    before: sys.usage() ?? panic("usage")
+    before: sys.usage() !! panic("usage")
     ^idle: [Task<Int>]{}
-    loop _ in 0..<1000 -> idle.push(task idler(nap))
+    loop _ in 0..<1000 { idle.push(task idler(nap)) }
     ^woke: 0
-    loop handle in idle -> woke += handle.join() ?? 0
-    after: sys.usage() ?? panic("usage")
+    loop handle in idle { woke += handle.join() !! 0 }
+    after: sys.usage() !! panic("usage")
     {spent: (after.user + after.system) - (before.user + before.system), woke: woke}
 }
 
 run: fn() {
     ^races: [Task<Int>]{}
-    loop _ in 0..<RACERS -> races.push(task racer())
+    loop _ in 0..<RACERS { races.push(task racer()!) }
     ^accounted: 0
-    loop race in races -> accounted += race.join() ?? 0
+    loop race in races { accounted += race.join() !! 0 }
     print("rounds accounted {accounted} of {RACERS * 2000}")
 
-    short: parked_cpu(50ms)
-    long: parked_cpu(1000ms)
-    budget: Duration.milliseconds(100) ?? panic("budget")
+    short: parked_cpu(50ms)!
+    long: parked_cpu(1000ms)!
+    budget: Duration.milliseconds(100) !! panic("budget")
     print("idle wait: {short.woke + long.woke} tasks woke, long wait within budget {long.spent < short.spent + budget}")
 }

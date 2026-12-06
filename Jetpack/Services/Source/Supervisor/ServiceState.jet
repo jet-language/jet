@@ -13,6 +13,10 @@ SERVICES_MAX_STATE_BYTES: 4096
 
 SERVICES_MAX_LIFECYCLE_BYTES: 16384
 
+SERVICES_MAX_GENERATION: 1000000
+
+SERVICES_MAX_FAILURE_BYTES: 1024
+
 SERVICES_SUPERVISOR_ENV: ENV_JETPACK_SERVICE_SUPERVISOR
 
 // A service process's saved identity: the PID plus the platform-tagged start
@@ -23,9 +27,9 @@ ServiceProcessState: struct {
     start_identity: String,
     containment: String?,
 
-    encode: fn(self) -> String Never! {
+    encode: fn(self) -> String {
         ^text: "version=1\npid={self.pid}\nstart={self.start_identity}\n"
-        if self.containment == .Val(name) -> text = "{text}containment={name}\n"
+        if self.containment == .Val(name) { text = "{text}containment={name}\n" }
         text
     }
 }
@@ -40,7 +44,7 @@ PersistedProcessState: enum {
 // removed but never authorizes a liveness claim or a signal.
 
 // The verified identity of a record; a legacy PID authorizes nothing.
-services_verified_state: fn(record: PersistedProcessState) -> ServiceProcessState? Never! {
+services_verified_state: fn(record: PersistedProcessState) -> ServiceProcessState? {
     if record == {
         .Verified(verified) -> Val(verified)
         .LegacyPID(_) -> None
@@ -55,7 +59,7 @@ ServicePhase: enum {
     Failed,
     Stopped,
 
-    as_str: fn(self) -> String Never! {
+    as_str: fn(self) -> String {
         if self == {
             .Starting -> "starting"
             .Running -> "running"
@@ -65,7 +69,7 @@ ServicePhase: enum {
         }
     }
 
-    parse: fn(text: String) -> ServicePhase? Never! {
+    parse: fn(text: String) -> ServicePhase? {
         if text == {
             "starting" -> Val(ServicePhase.Starting)
             "running" -> Val(ServicePhase.Running)
@@ -77,12 +81,48 @@ ServicePhase: enum {
     }
 
     // Starting, running, and ready generations may still own processes.
-    is_live: fn(self) -> Bool Never! {
+    is_live: fn(self) -> Bool {
         if self == {
             .Starting | .Running | .Ready -> true
             .Failed | .Stopped -> false
         }
     }
+}
+
+// Lifecycle transitions are strictly forward: terminal phases (Failed, Stopped)
+// never revive, and Ready never regresses to Starting or Running.
+services_phase_can_transition: fn(from: ServicePhase, to: ServicePhase) -> Bool {
+    if from == {
+        .Starting -> to == ServicePhase.Running || to == ServicePhase.Ready || to == ServicePhase.Failed || to == ServicePhase.Stopped
+        .Running -> to == ServicePhase.Ready || to == ServicePhase.Failed || to == ServicePhase.Stopped
+        .Ready -> to == ServicePhase.Failed || to == ServicePhase.Stopped
+        .Failed | .Stopped -> false
+    }
+}
+
+// Failure and recovery text persisted into `lifecycle` / `supervisor.error`
+// stays single-line and strictly bounded to SERVICES_MAX_FAILURE_BYTES.
+services_bound_failure_text: fn(message: String) -> String {
+    ^clean: [U8]{}
+    loop b in message.bytes() {
+        if b == (U8{10}) || b == (U8{13}) {
+            clean.push(U8{32})
+        } else {
+            clean.push(b)
+        }
+    }
+    if clean.len() <= SERVICES_MAX_FAILURE_BYTES {
+        return String.from_bytes_lossy(clean)
+    }
+    suffix: "... (truncated)"
+    ^cut: SERVICES_MAX_FAILURE_BYTES - suffix.bytes().len()
+    loop cut > 0 && (Int{clean[cut]} & 0xC0) == 0x80 {
+        cut -= 1
+    }
+    ^out: [U8]{}
+    loop i in 0..<cut { out.push(clean[i]) }
+    loop b in suffix.bytes() { out.push(b) }
+    String.from_bytes_lossy(out)
 }
 
 // Durable facts for one supervised generation: the authority, containment,
@@ -111,7 +151,7 @@ ServiceAuthority: enum {
     // A delegated `systemd-run --user --scope` unit on Linux.
     // A named Windows Job Object held by the Core process identity.
 
-    backend: fn(self) -> String Never! {
+    backend: fn(self) -> String {
         if self == {
             .TestProcessGroup -> "test-process-group"
             .LinuxSystemdUser(_) -> "linux-systemd-user"
@@ -120,7 +160,7 @@ ServiceAuthority: enum {
         }
     }
 
-    containment: fn(self) -> String Never! {
+    containment: fn(self) -> String {
         if self == {
             .TestProcessGroup -> "process-group"
             .LinuxSystemdUser(_) -> "delegated-cgroup"
@@ -129,21 +169,21 @@ ServiceAuthority: enum {
         }
     }
 
-    unit: fn(self) -> String? Never! {
+    unit: fn(self) -> String? {
         if self == {
             .LinuxSystemdUser(unit) -> Val(unit)
             .TestProcessGroup | .WindowsGuardianJobObject(_) | .Unsupported -> None
         }
     }
 
-    guardian: fn(self) -> String? Never! {
+    guardian: fn(self) -> String? {
         if self == {
             .WindowsGuardianJobObject(guardian) -> Val(guardian)
             .TestProcessGroup | .LinuxSystemdUser(_) | .Unsupported -> None
         }
     }
 
-    uses_platform_authority: fn(self) -> Bool Never! {
+    uses_platform_authority: fn(self) -> Bool {
         if self == {
             .LinuxSystemdUser(_) | .WindowsGuardianJobObject(_) -> true
             .TestProcessGroup | .Unsupported -> false
@@ -152,37 +192,37 @@ ServiceAuthority: enum {
 }
 
 // The `.jet/services/<canonical-name>/` directory for `name`.
-services_service_dir: fn(project_dir: String, name: String) -> String Never! {
+services_service_dir: fn(project_dir: String, name: String) -> String {
     root: files.join(files.join(project_dir, CONFIG_DEFAULT_DIR), SERVICES_STATE_DIR)
     canonical: services_canonical_service_name(name)
-    if canonical == "" -> return root
+    if canonical == "" { return root }
     files.join(root, canonical)
 }
 
-services_pid_path: fn(dir: String) -> String Never! { files.join(dir, "pid") }
+services_pid_path: fn(dir: String) -> String { files.join(dir, "pid") }
 
-services_stopping_path: fn(dir: String) -> String Never! { files.join(dir, ".stopping") }
+services_stopping_path: fn(dir: String) -> String { files.join(dir, ".stopping") }
 
-services_supervisor_error_path: fn(dir: String) -> String Never! {
+services_supervisor_error_path: fn(dir: String) -> String {
     files.join(dir, "supervisor.error")
 }
 
-services_supervisor_pid_path: fn(dir: String) -> String Never! { files.join(dir, "supervisor.pid") }
+services_supervisor_pid_path: fn(dir: String) -> String { files.join(dir, "supervisor.pid") }
 
-services_ports_path: fn(dir: String) -> String Never! { files.join(dir, "ports") }
+services_ports_path: fn(dir: String) -> String { files.join(dir, "ports") }
 
-services_lifecycle_path: fn(dir: String) -> String Never! { files.join(dir, "lifecycle") }
+services_lifecycle_path: fn(dir: String) -> String { files.join(dir, "lifecycle") }
 
-services_stdout_path: fn(dir: String) -> String Never! { files.join(dir, "stdout.log") }
+services_stdout_path: fn(dir: String) -> String { files.join(dir, "stdout.log") }
 
-services_stderr_path: fn(dir: String) -> String Never! { files.join(dir, "stderr.log") }
+services_stderr_path: fn(dir: String) -> String { files.join(dir, "stderr.log") }
 
 // The recorded supervisor failure for `plan`, if any.
-services_supervisor_failure: fn(project_dir: String, plan: DevServicePlan) -[FS]> String? Never! {
-    text: services_read_text_bounded(services_supervisor_error_path(services_service_dir(project_dir, plan.name)), SERVICES_MAX_STATE_BYTES) ?? return None
+services_supervisor_failure: fn(project_dir: String, plan: DevServicePlan) -[FS]> String? {
+    text: services_read_text_bounded(services_supervisor_error_path(services_service_dir(project_dir, plan.name)), SERVICES_MAX_STATE_BYTES) !! return None
     error: text.trim()
-    if error == "" -> return None
-    Val(error)
+    if error == "" { return None }
+    Val(error.copy())
 }
 
 // Publish a small state file as one complete replacement through a
@@ -196,10 +236,10 @@ services_supervisor_failure: fn(project_dir: String, plan: DevServicePlan) -[FS]
 // publication.
 services_write_atomic: fn(path: String, contents: [U8]) -[FS, Env]> IOError! {
     parent: files.dirname(path)
-    directory: if parent == "" -> "." else -> parent
-    files.create_dir_all(directory)
+    directory: if parent == "" { "." } else { parent }
+    files.create_dir_all(directory)!
     name: files.basename(path)
-    temporary: files.join(directory, ".{if name == "" -> "state" else -> name}.tmp-{sys.pid()}")
+    temporary: files.join(directory, ".{if name == "" { "state" } else { name }}.tmp-{sys.pid()}")
     if services_replace_through(temporary, path, contents) == .Err(error) {
         files.remove(temporary).drop("the temporary is abandoned after a failed publish")
         return Err(error)
@@ -207,10 +247,10 @@ services_write_atomic: fn(path: String, contents: [U8]) -[FS, Env]> IOError! {
 }
 
 services_replace_through: fn(temporary: String, path: String, contents: [U8]) -[FS]> IOError! {
-    ^writer: files.create(temporary, if_exists: .Refuse)
-    writer.write_bytes(contents)
+    ^writer: files.create_new(temporary)!
+    writer.write_bytes(contents)!
     close(writer)
-    files.rename(temporary, path)
+    files.rename(temporary, path)!
 }
 
 // Remove a state file; a missing file is fine and other failures are ignored.
@@ -221,68 +261,68 @@ services_remove_quiet: fn(path: String) -[FS]> {
 // Remove a state file, treating only a missing file as success.
 services_remove_existing: fn(path: String) -[FS]> IOError! {
     if files.remove(path) == .Err(error) {
-        if !services_is_not_found(error) -> return Err(error)
+        if !services_is_not_found(error) { return Err(error) }
     }
 }
 
-services_is_not_found: fn(error: IOError) -> Bool Never! {
+services_is_not_found: fn(error: IOError) -> Bool {
     if error == {
         .NotFound(_) -> true
         .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> false
     }
 }
 
-services_state_error: fn(path: String, cause: String) -> IOError Never! {
-    IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val(cause)})
+services_state_error: fn(path: String, cause: String) -> IOError {
+    IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val(cause.copy())})
 }
 
 // Read a bounded regular state file (never through a final link) as UTF-8.
 services_read_text_bounded: fn(path: String, limit: Int) -[FS]> String IOError! {
-    info: files.stat(path)
+    info: files.stat(path)!
     if info.is_symlink || !info.is_file || info.size > limit {
         return Err(services_state_error(path, "service state is not a bounded regular file"))
     }
-    bytes: files.read_bytes(path)
+    bytes: files.read_bytes(path)!
     if bytes.len() > limit {
         return Err(services_state_error(path, "service state exceeded its bound while being read"))
     }
-    String.from_bytes(bytes) ?? return Err(services_state_error(path, "service state is not UTF-8"))
+    String.from_bytes(bytes) !! return Err(services_state_error(path, "service state is not UTF-8"))
 }
 
 // Split at LF and drop one trailing CR per line.
-services_lines: fn(text: String) -> [String] Never! {
+services_lines: fn(text: String) -> [String] {
     ^lines: [String]{}
-    if text == "" -> return lines
+    if text == "" { return lines }
     pieces: text.split("\n").to_list()
-    count: if text.ends_with("\n") -> pieces.len() - 1 else -> pieces.len()
+    count: if text.ends_with("\n") { pieces.len() - 1 } else { pieces.len() }
     carriage_return: env_shell_control(13)
-    loop index in 0..<count -> lines.push(pieces[index].removesuffix(carriage_return))
+    loop index in 0..<count { lines.push(pieces[index].removesuffix(carriage_return)) }
     lines
 }
 
 // A PID is a non-zero `u32`.
-services_parse_pid: fn(text: String) -> Int? Never! {
-    value: Int.parse(text) ?? return None
-    if value <= 0 || value > 4294967295 -> return None
+services_parse_pid: fn(text: String) -> Int? {
+    value: Int.parse(text) !! return None
+    if value <= 0 || value > 4294967295 { return None }
     Val(value)
 }
 
 // The saved process identity, a legacy PID-only record, or None.
 services_read_process_state: fn(dir: String) -[FS]> PersistedProcessState? ServicesError! {
-    services_read_process_state_at(services_pid_path(dir))
+    services_read_process_state_at(services_pid_path(dir))!
 }
 
-services_read_supervisor_state: fn(dir: String) -[FS]> ServiceProcessState? Never! {
-    record: services_read_process_state_at(services_supervisor_pid_path(dir)) ?? return None
+services_read_supervisor_state: fn(dir: String) -[FS]> ServiceProcessState? {
+    record: (services_read_process_state_at(services_supervisor_pid_path(dir)) !! None) ?? return None
     services_verified_state(record)
 }
 
-services_publish_supervisor_state: fn(dir: String) -[FS, Env]> Never! {
+services_publish_supervisor_state: fn(dir: String) -[FS, Env]> {
     pid: sys.pid()
     if pid <= 0 {
         return
     }
-    start_identity: services_process_start_identity(pid) ?? return
+    start_identity: (services_process_start_identity(pid) !! None) ?? return
     state: ServiceProcessState{pid: pid, start_identity: start_identity, containment: None}
     services_write_atomic(services_supervisor_pid_path(dir), state.encode().bytes()).drop("supervisor pid evidence is best-effort")
 }
@@ -292,44 +332,44 @@ services_read_process_state_at: fn(path: String) -[FS]> PersistedProcessState? S
     text: if services_read_text_bounded(path, SERVICES_MAX_STATE_BYTES) == {
         .Ok(text) -> text
         .Err(error) -> {
-            if services_is_not_found(error) -> return Ok(None)
-            return Err(ServicesError.new("couldn't read service process state `{path}`: {error}"))
+            if services_is_not_found(error) { return Ok(None) }
+            return Err(ServicesError.new("couldn't read service process state `{path}`: {error:Debug}"))
         }
     }
     trimmed: text.trim()
-    if Int.parse(trimmed) == .Ok(legacy) {
-        if legacy <= 0 || legacy > 4294967295 -> return Err(invalid)
+    if Int.parse(trimmed.copy()) == .Ok(legacy) {
+        if legacy <= 0 || legacy > 4294967295 { return Err(invalid) }
         return Ok(Val(PersistedProcessState.LegacyPID(legacy)))
     }
-    if trimmed == "" -> return Err(invalid)
+    if trimmed == "" { return Err(invalid) }
     ^version: false
     ^pid: Int?{None}
     ^start: String?{None}
     ^containment: String?{None}
     ^seen: [String]{}
-    lines: services_lines(trimmed)
+    lines: services_lines(trimmed.copy())
     loop raw in lines {
         pair: raw.trim().split_once("=") ?? return Err(invalid)
-        if seen.contains(pair.before) -> return Err(invalid)
+        if seen.contains(pair.before) { return Err(invalid) }
         seen.push(pair.before)
         if pair.before == {
             "version" -> {
-                if pair.after != "1" -> return Err(invalid)
+                if pair.after != "1" { return Err(invalid) }
                 version = true
             }
             "pid" -> pid = Val(services_parse_pid(pair.after) ?? return Err(invalid))
             "start" -> {
-                if pair.after == "" -> return Err(invalid)
+                if pair.after == "" { return Err(invalid) }
                 start = Val(pair.after)
             }
             "containment" -> {
-                if pair.after == "" -> return Err(invalid)
+                if pair.after == "" { return Err(invalid) }
                 containment = Val(pair.after)
             }
             else -> return Err(invalid)
         }
     }
-    if !version -> return Err(invalid)
+    if !version { return Err(invalid) }
     found_pid: pid ?? return Err(invalid)
     found_start: start ?? return Err(invalid)
     Ok(Val(PersistedProcessState.Verified(ServiceProcessState{pid: found_pid, start_identity: found_start, containment: containment})))
@@ -341,38 +381,38 @@ services_authority_from_lifecycle: fn(facts: LifecycleFacts) -> ServiceAuthority
         "test-process-group" -> Ok(ServiceAuthority.TestProcessGroup)
         "linux-systemd-user" -> {
             unit: facts.unit ?? return Err(ServicesError.new("service lifecycle state is missing its systemd unit"))
-            Ok(ServiceAuthority.LinuxSystemdUser{unit: unit})
+            Ok(ServiceAuthority.LinuxSystemdUser{unit: unit.copy()})
         }
         "windows-guardian-job-object" -> {
             guardian: facts.guardian ?? return Err(ServicesError.new("service lifecycle state is missing its guardian"))
-            Ok(ServiceAuthority.WindowsGuardianJobObject{guardian: guardian})
+            Ok(ServiceAuthority.WindowsGuardianJobObject{guardian: guardian.copy()})
         }
         "unsupported" -> Ok(ServiceAuthority.Unsupported)
         else -> Err(ServicesError.new("service lifecycle state has unknown authority `{facts.backend}`"))
     }
 }
 
-services_lifecycle_for: fn(authority: ServiceAuthority, generation: Int, phase: ServicePhase, recovery: String, pid: Int?, dependencies: [String]) -> LifecycleFacts Never! {
+services_lifecycle_for: fn(authority: ServiceAuthority, generation: Int, phase: ServicePhase, recovery: String, pid: Int?, dependencies: [String]) -> LifecycleFacts {
     LifecycleFacts{
         backend: authority.backend(),
         generation: generation,
         phase: phase,
         containment: authority.containment(),
-        recovery: recovery,
-        pid: pid,
+        recovery: services_bound_failure_text(recovery),
+        pid: pid.copy(),
         unit: authority.unit(),
         guardian: authority.guardian(),
-        dependencies: dependencies,
+        dependencies: dependencies.copy(),
     }
 }
 
 services_write_lifecycle: fn(dir: String, facts: LifecycleFacts) -[FS, Env]> IOError! {
     ^encoded: "version=1\nbackend={facts.backend}\ngeneration={facts.generation}\nphase={facts.phase.as_str()}\ncontainment={facts.containment}\nrecovery={facts.recovery}\n"
-    if facts.pid == .Val(pid) -> encoded = "{encoded}pid={pid}\n"
-    if facts.unit == .Val(unit) -> encoded = "{encoded}unit={unit}\n"
-    if facts.guardian == .Val(guardian) -> encoded = "{encoded}guardian={guardian}\n"
-    loop dependency in facts.dependencies -> encoded = "{encoded}dependency={dependency}\n"
-    services_write_atomic(services_lifecycle_path(dir), encoded.bytes())
+    if facts.pid == .Val(pid) { encoded = "{encoded}pid={pid}\n" }
+    if facts.unit == .Val(unit) { encoded = "{encoded}unit={unit}\n" }
+    if facts.guardian == .Val(guardian) { encoded = "{encoded}guardian={guardian}\n" }
+    loop dependency in facts.dependencies { encoded = "{encoded}dependency={dependency}\n" }
+    services_write_atomic(services_lifecycle_path(dir), encoded.bytes())!
 }
 
 // Best-effort lifecycle publication.
@@ -387,8 +427,8 @@ services_read_lifecycle: fn(dir: String) -[FS]> LifecycleFacts? ServicesError! {
     text: if services_read_text_bounded(path, SERVICES_MAX_LIFECYCLE_BYTES) == {
         .Ok(text) -> text
         .Err(error) -> {
-            if services_is_not_found(error) -> return Ok(None)
-            return Err(ServicesError.new("couldn't read service lifecycle state `{path}`: {error}"))
+            if services_is_not_found(error) { return Ok(None) }
+            return Err(ServicesError.new("couldn't read service lifecycle state `{path}`: {error:Debug}"))
         }
     }
     ^version: false
@@ -408,35 +448,35 @@ services_read_lifecycle: fn(dir: String) -[FS]> LifecycleFacts? ServicesError! {
         key: pair.before
         value: pair.after
         if key != "dependency" {
-            if seen.contains(key) -> return Err(invalid)
+            if seen.contains(key) { return Err(invalid) }
             seen.push(key.copy())
         }
         if key == {
             "version" -> {
-                if value != "1" -> return Err(invalid)
+                if value != "1" { return Err(invalid) }
                 version = true
             }
             "generation" -> generation = services_parse_generation(value)
             "pid" -> pid = services_parse_pid(value)
             "phase" -> {
-                if value == "" -> return Err(invalid)
+                if value == "" { return Err(invalid) }
                 phase = Val(ServicePhase.parse(value) ?? return Err(invalid))
             }
             "backend" | "containment" | "recovery" | "unit" | "guardian" | "dependency" -> {
-                if value == "" -> return Err(invalid)
+                if value == "" { return Err(invalid) }
                 if key == {
-                    "backend" -> backend = Val(value)
-                    "containment" -> containment = Val(value)
-                    "recovery" -> recovery = Val(value)
-                    "unit" -> unit = Val(value)
-                    "guardian" -> guardian = Val(value)
+                    "backend" -> backend = Val(value.copy())
+                    "containment" -> containment = Val(value.copy())
+                    "recovery" -> recovery = Val(value.copy())
+                    "unit" -> unit = Val(value.copy())
+                    "guardian" -> guardian = Val(value.copy())
                     else -> dependencies.push(value.copy())
                 }
             }
             else -> return Err(invalid)
         }
     }
-    if !version -> return Err(invalid)
+    if !version { return Err(invalid) }
     facts: LifecycleFacts{
         backend: backend ?? return Err(invalid),
         generation: generation ?? return Err(invalid),
@@ -448,20 +488,20 @@ services_read_lifecycle: fn(dir: String) -[FS]> LifecycleFacts? ServicesError! {
         guardian: guardian,
         dependencies: dependencies,
     }
-    services_validate_lifecycle_authority(facts, path)
+    services_validate_lifecycle_authority(facts, path)!
     Ok(Val(facts))
 }
 
-services_parse_generation: fn(text: String) -> Int? Never! {
-    value: Int.parse(text) ?? return None
-    if value < 0 -> return None
+services_parse_generation: fn(text: String) -> Int? {
+    value: Int.parse(text) !! return None
+    if value <= 0 || value > SERVICES_MAX_GENERATION { return None }
     Val(value)
 }
 
 // The persisted backend, containment, unit, and guardian must be exactly the
 // facts their authority derives.
 services_validate_lifecycle_authority: fn(facts: LifecycleFacts, path: String) ServicesError! {
-    authority: services_authority_from_lifecycle(facts) ?? return Err(ServicesError.new("service lifecycle state `{path}` is invalid: {err.message}"))
+    authority: services_authority_from_lifecycle(facts) !! return Err(ServicesError.new("service lifecycle state `{path}` is invalid: {err.message}"))
     if facts.backend != authority.backend() || facts.containment != authority.containment() || facts.unit != authority.unit() || facts.guardian != authority.guardian() {
         return Err(ServicesError.new("service lifecycle state `{path}` has inconsistent authority facts"))
     }
@@ -469,7 +509,7 @@ services_validate_lifecycle_authority: fn(facts: LifecycleFacts, path: String) S
 
 // E1262: the first unrecognized `services:` field. `extra` holds every
 // unknown key and every known key with the wrong shape.
-services_unknown_field: fn(plan: DevServicePlan) -> String? Never! {
-    if plan.extra.len() == 0 -> return None
-    Val(plan.extra[0].name)
+services_unknown_field: fn(plan: DevServicePlan) -> String? {
+    if plan.extra.len() == 0 { return None }
+    Val(plan.extra[0].name.copy())
 }

@@ -55,7 +55,7 @@ machine-visible statement of which editions a toolchain accepts.
 ## Deprecation and migration
 
 The public lifecycle is one ladder: `_name` is soft-public, a plain name is
-stable, and `#Deprecated` is the retiring rung for a stable public item; a
+stable, and `#Deprecated` is the last rung before removal for a stable public item; a
 `priv module` keeps internals out of the ladder (D-VIS-MODULE1). A named
 removal edition is the final delta.
 
@@ -151,8 +151,8 @@ run: fn() {
     running: web.app().bind(
         "127.0.0.1:0",
         tls: server.tls(cert, key)
-    ) ?? return
-    running.serve() ?? return
+    ) !! return
+    running.serve() !! return
 }
 ```
 
@@ -280,7 +280,7 @@ or its inputs failed, while the latter means the `jet` invocation was wrong.
   `MANIFEST_FIELD_EDITION` (D-REL3).
 - Supported editions are `SUPPORTED_EDITIONS` in `Manifest.jet`; E2001 comes
   from `pkg_check_edition_support` there and from the compiler loader in
-  `Compiler/JetDriver/Source/Driver/Loader.jet`.
+  `Compiler/JetDriver/Source/Driver/Loader/PackageRoot.jet`.
 - The banner is `pkg_version_banner`; release status is
   `pkg_current_release_status` in `Manifest.jet`.
 - E2001, E2002, and L2001 are registered in

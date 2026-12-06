@@ -5,7 +5,7 @@
     inner: jet_rt_alloc(LAYOUT_INNER_BYTES, I64{8})
     coll_zero(inner, LAYOUT_INNER_BYTES)
     layout_put(inner, I64{2})  // returned Handle and registry each own one ref
-    layout_put(wrapping(inner + I64{8}), jet_rt_string_clone(name))
+    jet_rt_string_clone_into(wrapping(inner + LAYOUT_INNER_NAME), name)
     layout_list_init(wrapping(inner + I64{16}))
     layout_list_init(wrapping(inner + I64{40}))
     layout_list_init(wrapping(inner + I64{64}))
@@ -33,23 +33,18 @@
     vars: wrapping(inner + I64{16})
     ^index: I64{0}
     loop index < layout_word(vars) {
-        slot: layout_word(wrapping(vars + I64{16})) + index * I64{24}
-        if jet_rt_string_eq(layout_word(slot), box_name) && jet_rt_string_eq(layout_word(wrapping(slot + I64{8})), anchor) {
+        slot: layout_word(wrapping(vars + I64{16})) + index * LAYOUT_VARIABLE_BYTES
+        if jet_rt_string_eq(slot, box_name) && jet_rt_string_eq(wrapping(slot + RT_TEXT_VALUE_BYTES), anchor) {
             break
         }
         index += I64{1}
     }
     if (index == layout_word(vars)) {
-        slot: data_sequence_reserve(vars, I64{24})
-        label: jet_rt_string_builder_new()
-        jet_rt_string_builder_push_static(label, rt_text_data(box_name), rt_text_len(box_name))
-        layout_append_literal(label, I64{11})
-        jet_rt_string_builder_push_static(label, rt_text_data(anchor), rt_text_len(anchor))
-        layout_put(slot, jet_rt_string_clone(box_name))
-        layout_put(wrapping(slot + I64{8}), jet_rt_string_clone(anchor))
-        layout_put(wrapping(slot + I64{16}), label)
+        slot: data_sequence_reserve(vars, LAYOUT_VARIABLE_BYTES)
+        jet_rt_string_clone_into(slot, box_name)
+        jet_rt_string_clone_into(wrapping(slot + RT_TEXT_VALUE_BYTES), anchor)
         layout_list_publish(vars)
-        layout_put(wrapping(inner + I64{136}), I64{1})
+        layout_put(wrapping(inner + LAYOUT_INNER_DIRTY), I64{1})
     }
     result: jet_rt_layout_constant(Float{0.0})
     layout_put(result, index)
@@ -126,9 +121,7 @@ layout_normalize: fn(row: I64) {
     if (combined == I64{0}) { return I64{0} }
     ^id: layout_word(wrapping(combined + I64{280}))
     if (layout_word(wrapping(combined + I64{272})) == I64{0}) {
-        empty: jet_rt_string_builder_new()
-        handle: jet_rt_layout_new(empty)
-        jet_rt_string_drop(empty)
+        handle: jet_rt_layout_new(rt_static_text(""))
         id = layout_word(wrapping(handle + I64{8}))
         jet_rt_handle_drop_handle(handle)
     }
@@ -140,11 +133,11 @@ layout_normalize: fn(row: I64) {
     coll_copy(combined, row, I64{264})
     layout_float_put(wrapping(row + I64{264}), -layout_float(wrapping(combined + I64{264})))
     layout_put(wrapping(row + I64{272}), op)
-    layout_put(wrapping(row + I64{288}), layout_row_label(index, op))
+    layout_row_label_into(wrapping(row + LAYOUT_ROW_LABEL), index, op)
     layout_normalize(row)
     jet_rt_handle_drop_lin_expr(combined)
     layout_list_publish(rows)
-    layout_put(wrapping(inner + I64{136}), I64{1})
+    layout_put(wrapping(inner + LAYOUT_INNER_DIRTY), I64{1})
     result: jet_rt_alloc(I64{16}, I64{8})
     layout_inner_retain(inner)
     layout_put(result, inner)
@@ -160,7 +153,7 @@ layout_normalize: fn(row: I64) {
         row: wrapping(layout_word(wrapping(rows + I64{16})) + index * LAYOUT_ROW_BYTES)
         layout_put(wrapping(row + I64{280}), strength)
     }
-    layout_put(wrapping(inner + I64{136}), I64{1})
+    layout_put(wrapping(inner + LAYOUT_INNER_DIRTY), I64{1})
     constraint
 }
 
@@ -191,45 +184,45 @@ layout_normalize: fn(row: I64) {
         slot = layout_word(wrapping(edits + I64{16})) + at * I64{16}
         layout_float_put(wrapping(slot + I64{8}), value - layout_float(wrapping(expression + I64{264})))
     }
-    layout_put(wrapping(inner + I64{136}), I64{1})
+    layout_put(wrapping(inner + LAYOUT_INNER_DIRTY), I64{1})
 }
 
 layout_resolve: fn(inner: I64) {
-    if (layout_word(wrapping(inner + I64{136})) == I64{0}) {
+    if (layout_word(wrapping(inner + LAYOUT_INNER_DIRTY)) == I64{0}) {
         return
     }
     layout_solve(inner)
-    layout_put(wrapping(inner + I64{136}), I64{0})
+    layout_put(wrapping(inner + LAYOUT_INNER_DIRTY), I64{0})
 }
 
 #Export(c) jet_rt_layout_is_feasible: fn(handle: I64) -> Bool {
     inner: layout_word(handle)
     layout_resolve(inner)
-    layout_word(wrapping(inner + I64{144})) == I64{0}
+    layout_word(wrapping(inner + LAYOUT_INNER_INFEASIBLE)) == I64{0}
 }
 
-// Returns owned List24 of owned E4 Texts (native [Text] ABI).
+// Returns owned List24 of owned String values (native [String] ABI).
 #Export(c) jet_rt_layout_conflict: fn(handle: I64) -> I64 {
     inner: layout_word(handle)
     layout_resolve(inner)
     source: wrapping(inner + I64{112})
-    result: data_sequence_new(layout_word(source), I64{8})
+    result: data_sequence_new(layout_word(source), RT_TEXT_VALUE_BYTES)
     ^at: I64{0}
     loop at < layout_word(source) {
-        layout_put(data_sequence_reserve(result, I64{8}), jet_rt_string_clone(layout_word(wrapping(layout_word(wrapping(source + I64{16})) + at * I64{8}))))
+        jet_rt_string_clone_into(data_sequence_reserve(result, RT_TEXT_VALUE_BYTES), wrapping(layout_word(wrapping(source + I64{16})) + at * RT_TEXT_VALUE_BYTES))
         layout_list_publish(result)
         at += I64{1}
     }
     result
 }
 
-// The compiled form of conflict(): the [Text] buffer goes to `out` (none
+// The compiled form of conflict(): the [String] buffer goes to `out` (none
 // for an empty List) and the length is returned; the IR's List header owns
 // the buffer.
 #Export(c) jet_rt_layout_conflict_into: fn(handle: I64, out: I64) -> I64 {
     list: jet_rt_layout_conflict(handle)
     length: layout_word(list)
-    layout_put(out, if (length == I64{0}) -> I64{0} else -> layout_word(wrapping(list + DATA_SEQUENCE_DATA)))
+    layout_put(out, if (length == I64{0}) { I64{0} } else { layout_word(wrapping(list + DATA_SEQUENCE_DATA)) })
     jet_rt_free(list, DATA_SEQUENCE_BYTES, I64{8})
     length
 }
@@ -237,17 +230,17 @@ layout_resolve: fn(inner: I64) {
 #Export(c) jet_rt_layout_value: fn(handle: I64, expression: I64) -> Float {
     inner: layout_word(handle)
     layout_resolve(inner)
-    if (layout_word(wrapping(inner + I64{144})) != I64{0}) {
+    if (layout_word(wrapping(inner + LAYOUT_INNER_INFEASIBLE)) != I64{0}) {
         message: jet_rt_string_builder_new()
         layout_append_literal(message, I64{8})
-        name: layout_word(wrapping(inner + I64{8}))
+        name: wrapping(inner + LAYOUT_INNER_NAME)
         jet_rt_string_builder_push_static(message, rt_text_data(name), rt_text_len(name))
         layout_append_literal(message, I64{9})
         conflicts: wrapping(inner + I64{112})
         ^at: I64{0}
         loop at < layout_word(conflicts) {
             if (at != I64{0}) { layout_append_literal(message, I64{10}) }
-            text: layout_word(wrapping(layout_word(wrapping(conflicts + I64{16})) + at * I64{8}))
+            text: wrapping(layout_word(wrapping(conflicts + I64{16})) + at * RT_TEXT_VALUE_BYTES)
             jet_rt_string_builder_push_static(message, rt_text_data(text), rt_text_len(text))
             at += I64{1}
         }
@@ -258,10 +251,10 @@ layout_resolve: fn(inner: I64) {
     ^value: layout_float(wrapping(expression + I64{264}))
     ^at: I64{0}
     loop at < layout_word(wrapping(expression + I64{256})) {
-        term: wrapping(expression + at * I64{16})
-        index: layout_word(term)
+        term_value: wrapping(expression + at * I64{16})
+        index: layout_word(term_value)
         if (index < layout_word(solution)) {
-            value += layout_float(wrapping(term + I64{8})) * layout_float(wrapping(layout_word(wrapping(solution + I64{16})) + index * I64{8}))
+            value += layout_float(wrapping(term_value + I64{8})) * layout_float(wrapping(layout_word(wrapping(solution + I64{16})) + index * I64{8}))
         }
         at += I64{1}
     }

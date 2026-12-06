@@ -46,7 +46,7 @@ EnvelopeError: enum {
     SparseStat(path: String, detail: String),
     Xattr(String),
 
-    message: fn(self) -> String Never! {
+    message: fn(self) -> String {
         if self == {
             .MissingOutput(out) -> "output `{out}` does not exist"
             .Inspect(path, detail) -> "cannot inspect `{path}`: {detail}"
@@ -82,7 +82,7 @@ EnvelopeWalkStage: enum {
     DirectorySnapshotted,
     FileOpened,
 
-    label: fn(self) -> String Never! {
+    label: fn(self) -> String {
         if self == {
             .Node -> "node"
             .DirectorySnapshotted -> "directory-snapshotted"
@@ -101,66 +101,66 @@ EnvelopeWalkEvent: struct {
 // the concurrency proofs). The canonical archive stays the sole identity.
 EnvelopeWalkHook: struct {
     events: [EnvelopeWalkEvent],
-    react: fn(String, EnvelopeWalkStage) -[FS]> Never!,
+    react: fn(String, EnvelopeWalkStage) -[FS]>,
 
     // A hook that only records.
-    recording: fn() -> EnvelopeWalkHook Never! {
+    recording: fn() -> EnvelopeWalkHook {
         EnvelopeWalkHook{events: [EnvelopeWalkEvent]{}, react: pkg_envelope_walk_ignore}
     }
 
-    observe: fn(^self, path: String, stage: EnvelopeWalkStage) -[FS]> Never! {
+    observe: fn(^self, path: String, stage: EnvelopeWalkStage) -[FS]> {
         self.events.push(EnvelopeWalkEvent{path: path.copy(), stage: stage})
         self.react(path, stage)
     }
 }
 
-pkg_envelope_walk_ignore: fn(path: String, stage: EnvelopeWalkStage) -[FS]> Never! {}
+pkg_envelope_walk_ignore: fn(path: String, stage: EnvelopeWalkStage) -[FS]> {}
 
 // The streamed canonical archive: the magic, then header/payload records in
 // the reference byte order.
 EnvelopeArchive: struct {
     priv hasher: Hasher,
 
-    new: fn() -> EnvelopeArchive Never! {
+    new: fn() -> EnvelopeArchive {
         ^envelope_archive: EnvelopeArchive{hasher: crypto.Hasher.new()}
         envelope_archive.update(ENVELOPE_ARCHIVE_MAGIC.bytes())
         envelope_archive.update([U8]{U8{0}})
         envelope_archive
     }
 
-    update: fn(^self, bytes: [U8]) Never! { self.hasher.update(bytes) }
+    update: fn(^self, bytes: [U8]) { self.hasher.update(bytes) }
 
     // A u64 big-endian length prefix, then the bytes.
-    push_bytes: fn(^self, bytes: [U8]) Never! {
+    push_bytes: fn(^self, bytes: [U8]) {
         self.hasher.update(pkg_u64_be_bytes(bytes.len()))
         self.hasher.update(bytes)
     }
 
     // Kind byte, length-prefixed relative path, u32 big-endian mode.
-    record_header: fn(^self, kind: U8, path: [U8], mode: Int) Never! {
+    record_header: fn(^self, kind: U8, path: [U8], mode: Int) {
         self.hasher.update([U8]{kind})
         self.push_bytes(path)
         self.hasher.update(pkg_u32_be_bytes(mode))
     }
 
-    finish: fn(self) -> String Never! { "sha256-{self.hasher.digest()}" }
+    finish: fn(self) -> String { "sha256-{self.hasher.digest()}" }
 }
 
-pkg_u32_be_bytes: fn(value: Int) -> [U8] Never! {
+pkg_u32_be_bytes: fn(value: Int) -> [U8] {
     ^out: [U8]{}
     shift_values: [Int]{24, 16, 8, 0}
-    loop shift in shift_values -> out.push(U8{((value >> shift)) & 0xFF})
+    loop shift in shift_values { out.push(U8{((value >> shift)) & 0xFF}) }
     out
 }
 
 // Content hash of a realized output root; an empty compatibility digest when
 // the output is missing or unreadable (Store registration rejects it).
-pkg_output_hash_of: fn(out: String) -[FS, Env]> String Never! { pkg_try_output_hash_of(out) ?? "" }
+pkg_output_hash_of: fn(out: String) -[FS, Env]> String { pkg_try_output_hash_of(out) !! "" }
 
 // The canonical archive digest of a native output.
 pkg_try_output_hash_of: fn(out: String) -[FS, Env]> String EnvelopeError! {
     ^hook: EnvelopeWalkHook.recording()
-    pkg_try_output_hash_of_with_policy(out, false, hook)
+    pkg_try_output_hash_of_with_policy(out, false, ^hook)!
 }
 
 // Like `pkg_try_output_hash_of`, but Hangar/internal shared-CAS hardlink
@@ -168,16 +168,16 @@ pkg_try_output_hash_of: fn(out: String) -[FS, Env]> String EnvelopeError! {
 // still reject. CAS peers are never encoded as in-tree `H` records.
 pkg_try_output_hash_of_in_hangar: fn(out: String, hangar_root: String, allow_semantic_xattrs: Bool) -[FS, Env]> String EnvelopeError! {
     ^hook: EnvelopeWalkHook.recording()
-    pkg_try_output_hash_of_in_hangar_with_policy(out, hangar_root, allow_semantic_xattrs, hook)
+    pkg_try_output_hash_of_in_hangar_with_policy(out, hangar_root, allow_semantic_xattrs, ^hook)!
 }
 
 pkg_try_output_hash_of_in_hangar_with_policy: fn(out: String, hangar_root: String, allow_semantic_xattrs: Bool, hook: ^EnvelopeWalkHook) -[FS, Env]> String EnvelopeError! {
-    pkg_try_output_hash_of_with_hook(out, allow_semantic_xattrs, Val(hangar_root), hook)
+    pkg_try_output_hash_of_with_hook(out, allow_semantic_xattrs, Val(hangar_root), ^hook)!
 }
 
 // Like `pkg_try_output_hash_of`, with an explicit semantic-xattr policy.
 pkg_try_output_hash_of_with_policy: fn(out: String, allow_semantic_xattrs: Bool, hook: ^EnvelopeWalkHook) -[FS, Env]> String EnvelopeError! {
-    pkg_try_output_hash_of_with_hook(out, allow_semantic_xattrs, None, hook)
+    pkg_try_output_hash_of_with_hook(out, allow_semantic_xattrs, None, ^hook)!
 }
 
 // One regular file's hardlink bookkeeping, keyed by its (device, inode).
@@ -190,33 +190,33 @@ EnvelopeHardlink: struct {
 }
 
 pkg_try_output_hash_of_with_hook: fn(out: String, allow_semantic_xattrs: Bool, hangar_root: String?, hook: ^EnvelopeWalkHook) -[FS, Env]> String EnvelopeError! {
-    if !files.lexists(out) -> return Err(EnvelopeError.MissingOutput(out))
-    output_info: files.stat(out) ?? return Err(EnvelopeError.Inspect{path: out, detail: "{err}"})
+    if !files.lexists(out) { return Err(EnvelopeError.MissingOutput(out.copy())) }
+    output_info: files.stat(out) !! return Err(EnvelopeError.Inspect{path: out.copy(), detail: "{err:Debug}"})
     if output_info.is_symlink {
-        if hangar_root == None -> return Err(EnvelopeError.SymlinkRoot(out))
-        target: files.read_link(out) ?? return Err(EnvelopeError.ReadLink{path: out, detail: "{err}"})
+        if hangar_root == None { return Err(EnvelopeError.SymlinkRoot(out.copy())) }
+        target: files.read_link(out) !! return Err(EnvelopeError.ReadLink{path: out.copy(), detail: "{err:Debug}"})
         if !files.is_abs(target) {
             return Err(EnvelopeError.NixTarget("Nix symlink target must be absolute"))
         }
-        pkg_validate_nix_store_symlink_target(target)
+        pkg_validate_nix_store_symlink_target(target)!
         ^envelope_archive: EnvelopeArchive.new()
         hook.observe(out, EnvelopeWalkStage.Node)
         envelope_archive.record_header(U8{76}, [U8]{}, pkg_envelope_mode(output_info))
         envelope_archive.push_bytes(target.bytes())
-        pkg_encode_semantic_xattrs(out, envelope_archive, allow_semantic_xattrs)
+        pkg_encode_semantic_xattrs(out, ^envelope_archive, allow_semantic_xattrs)!
         return Ok(envelope_archive.finish())
     }
-    root: files.canonicalize(out) ?? return Err(EnvelopeError.Resolve{path: out, detail: "{err}"})
+    root: files.canonicalize(out) !! return Err(EnvelopeError.Resolve{path: out.copy(), detail: "{err:Debug}"})
     ^envelope_archive: EnvelopeArchive.new()
     ^hardlinks: [EnvelopeHardlink]{}
-    pkg_envelope_encode_node(root, root, "", envelope_archive, hardlinks, allow_semantic_xattrs, hangar_root != None, hook)
+    pkg_envelope_encode_node(root, root, "", ^envelope_archive, ^hardlinks, allow_semantic_xattrs, hangar_root != None, ^hook)!
     // Admission checks below never alter archive bytes of a tree that hashes.
     hardlinks.sort_by(fn(link) { link.key.inode })
     hardlinks.sort_by(fn(link) { link.key.device })
     loop link in hardlinks {
-        if link.seen == link.total -> next
-        hangar: hangar_root ?? return Err(EnvelopeError.Hardlink{first: link.first, total: link.total, seen: link.seen})
-        if pkg_envelope_hangar_admits(root, hangar, link) -> next
+        if link.seen == link.total { skip }
+        hangar: hangar_root.copy() ?? return Err(EnvelopeError.Hardlink{first: link.first, total: link.total, seen: link.seen})
+        if pkg_envelope_hangar_admits(root, hangar, link) { skip }
         return Err(EnvelopeError.Hardlink{first: link.first, total: link.total, seen: link.seen})
     }
     Ok(envelope_archive.finish())
@@ -224,25 +224,25 @@ pkg_try_output_hash_of_with_hook: fn(out: String, allow_semantic_xattrs: Bool, h
 
 // Whether every out-of-tree peer of `link` is a legitimate in-Hangar dedupe
 // or local/shared CAS entry; any other inode peer remains untrusted.
-pkg_envelope_hangar_admits: fn(root: String, hangar_root: String, link: EnvelopeHardlink) -[FS, Env]> Bool Never! {
-    hangar: files.canonicalize(hangar_root) ?? hangar_root
+pkg_envelope_hangar_admits: fn(root: String, hangar_root: String, link: EnvelopeHardlink) -[FS, Env]> Bool {
+    hangar: files.canonicalize(hangar_root) !! hangar_root.copy()
     shared_cas: pkg_envelope_canonical_real_directory(pkg_shared_cas_dir())
     ^hangars: [String]{hangar}
     loop machine_root in HangarRoots.machine_roots() {
-        machine_hangar: pkg_envelope_canonical_real_directory(machine_root.hangar_dir()) ?? next
-        pkg_envelope_add_allowed_hangar_root(hangars, machine_hangar)
+        machine_hangar: pkg_envelope_canonical_real_directory(machine_root.hangar_dir()) ?? skip
+        pkg_envelope_add_allowed_hangar_root(^hangars, machine_hangar)
     }
     ^local_cas_paths: [String]{}
     loop candidate in hangars {
-        pool: pkg_envelope_canonical_real_directory(files.join(candidate, "cas")) ?? next
+        pool: pkg_envelope_canonical_real_directory(files.join(candidate, "cas")) ?? skip
         local_cas_paths.push(pool)
     }
     loop pool in local_cas_paths {
-        if pkg_envelope_count_cas_peer(pool, link.cas_key, link.key) == 1 -> return true
+        if pkg_envelope_count_cas_peer(pool, link.cas_key, link.key) == 1 { return true }
     }
     if shared_cas == {
         .Val(pool) -> {
-            if pkg_envelope_count_cas_peer(pool, link.cas_key, link.key) == 1 -> return true
+            if pkg_envelope_count_cas_peer(pool, link.cas_key, link.key) == 1 { return true }
         }
         .None -> {}
     }
@@ -252,7 +252,7 @@ pkg_envelope_hangar_admits: fn(root: String, hangar_root: String, link: Envelope
         ^excluded: [String]{root}
         pool_values: [String?]{local_cas.copy(), shared_cas.copy()}
         loop pool in pool_values {
-            pool_path: pool ?? next
+            pool_path: pool ?? skip
             if pkg_authority_path_within(pool_path, candidate) && pool_path != candidate {
                 excluded.push(pool_path)
             }
@@ -276,10 +276,10 @@ pkg_envelope_hangar_admits: fn(root: String, hangar_root: String, link: Envelope
     allowed_peers == link.total - link.seen
 }
 
-pkg_envelope_canonical_real_directory: fn(path: String) -[FS, Env]> String? Never! {
-    info: files.stat(path) ?? return None
-    if info.is_symlink || !info.is_dir -> return None
-    canonical: files.canonicalize(path) ?? return None
+pkg_envelope_canonical_real_directory: fn(path: String) -[FS, Env]> String? {
+    info: files.stat(path) !! return None
+    if info.is_symlink || !info.is_dir { return None }
+    canonical: files.canonicalize(path) !! return None
     Val(canonical)
 }
 
@@ -291,35 +291,35 @@ pkg_envelope_add_allowed_hangar_root: fn(roots: ^[String], candidate: String) {
     }
     ^kept: [String]{}
     loop root in roots {
-        if !pkg_authority_path_within(root, candidate) -> kept.push(root.copy())
+        if !pkg_authority_path_within(root, candidate) { kept.push(root.copy()) }
     }
     kept.push(candidate.copy())
     roots = kept
 }
 
-pkg_envelope_count_cas_peer: fn(root: String, cas_key: String, key: FileID) -[FS]> Int Never! {
-    info: files.stat(files.join(root, cas_key)) ?? return 0
-    if info.is_symlink || !info.is_file -> return 0
+pkg_envelope_count_cas_peer: fn(root: String, cas_key: String, key: FileID) -[FS]> Int {
+    info: files.stat(files.join(root, cas_key)) !! return 0
+    if info.is_symlink || !info.is_file { return 0 }
     if pkg_envelope_file_identity(info) == .Val(identity) {
-        if identity == key -> return 1
+        if identity == key { return 1 }
     }
     0
 }
 
 // Regular files under `root` sharing `key`, excluding pool directories whose
 // peers are admitted only through their exact CAS key.
-pkg_envelope_count_inode_peers_under_except: fn(root: String, key: FileID, excluded: [String]) -[FS]> Int Never! {
-    if excluded.contains(root) -> return 0
-    info: files.stat(root) ?? return 0
-    if info.is_symlink -> return 0
+pkg_envelope_count_inode_peers_under_except: fn(root: String, key: FileID, excluded: [String]) -[FS]> Int {
+    if excluded.contains(root) { return 0 }
+    info: files.stat(root) !! return 0
+    if info.is_symlink { return 0 }
     if info.is_file {
         if pkg_envelope_file_identity(info) == .Val(identity) {
-            if identity == key -> return 1
+            if identity == key { return 1 }
         }
         return 0
     }
-    if !info.is_dir -> return 0
-    entries: files.list_dir(root) ?? return 0
+    if !info.is_dir { return 0 }
+    entries: files.list_dir(root) !! return 0
     ^count: 0
     loop entry in entries {
         count += pkg_envelope_count_inode_peers_under_except(entry.path, key, excluded)
@@ -328,48 +328,48 @@ pkg_envelope_count_inode_peers_under_except: fn(root: String, key: FileID, exclu
 }
 
 pkg_envelope_encode_node: fn(root: String, path: String, rel: String, envelope_archive: ^EnvelopeArchive, hardlinks: ^[EnvelopeHardlink], allow_semantic_xattrs: Bool, allow_nix_store_symlinks: Bool, hook: ^EnvelopeWalkHook) -[FS, Env]> EnvelopeError! {
-    pkg_validate_rel_path_with_mode(rel, allow_nix_store_symlinks) ?? return Err(EnvelopeError.PathLaw(err))
-    info: files.stat(path) ?? return Err(EnvelopeError.Inspect{path: path, detail: "{err}"})
+    pkg_validate_rel_path_with_mode(rel, allow_nix_store_symlinks) !! return Err(EnvelopeError.PathLaw(err))
+    info: files.stat(path) !! return Err(EnvelopeError.Inspect{path: path.copy(), detail: "{err:Debug}"})
     rel_bytes: rel.bytes()
     // Reproducibility certification observes every validated node here, so
     // first-difference reporting needs no second traversal.
     hook.observe(path, EnvelopeWalkStage.Node)
     // Sparse holes hash as logical zeros; the probe only reports policy.
-    if info.is_file && !info.is_symlink -> pkg_file_has_sparse_holes(path)
+    if info.is_file && !info.is_symlink { pkg_file_has_sparse_holes(path)! }
     if info.is_dir {
         before: EnvelopeStableIdentity.of(info)
-        before_entries: pkg_envelope_directory_snapshot(path)
+        before_entries: pkg_envelope_directory_snapshot(path)!
         // Nix archives are POSIX-only; native ingest owns the Windows
         // representability laws, while the exact name bytes stay in the digest.
         if !allow_nix_store_symlinks {
             ^names: [[U8]]{}
-            loop entry in before_entries -> names.push(entry.name.bytes())
-            pkg_reject_casefold_collisions(names) ?? return Err(EnvelopeError.PathLaw(err))
+            loop entry in before_entries { names.push(entry.name.bytes()) }
+            pkg_reject_casefold_collisions(names) !! return Err(EnvelopeError.PathLaw(err))
         }
-        resolved: files.canonicalize(path) ?? return Err(EnvelopeError.ResolveDirectory{path: path, detail: "{err}"})
+        resolved: files.canonicalize(path) !! return Err(EnvelopeError.ResolveDirectory{path: path.copy(), detail: "{err:Debug}"})
         if !pkg_authority_path_within(resolved, root) {
-            return Err(EnvelopeError.DirectoryEscapes(path))
+            return Err(EnvelopeError.DirectoryEscapes(path.copy()))
         }
         envelope_archive.record_header(U8{68}, rel_bytes, pkg_envelope_mode(info))
-        pkg_encode_semantic_xattrs(path, envelope_archive, allow_semantic_xattrs)
+        pkg_encode_semantic_xattrs(path, ^envelope_archive, allow_semantic_xattrs)!
         hook.observe(path, EnvelopeWalkStage.DirectorySnapshotted)
-        ^entries: files.list_dir(path) ?? return Err(EnvelopeError.ReadEntries{path: path, detail: "{err}"})
+        ^entries: files.list_dir(path) !! return Err(EnvelopeError.ReadEntries{path: path.copy(), detail: "{err:Debug}"})
         entries.sort_by(fn(entry) { entry.name })
         loop entry in entries {
-            child_rel: if rel == "" -> entry.name else -> "{rel}/{entry.name}"
-            pkg_envelope_encode_node(root, entry.path, child_rel, envelope_archive, hardlinks, allow_semantic_xattrs, allow_nix_store_symlinks, hook)
+            child_rel: if rel == "" { entry.name } else { "{rel}/{entry.name}" }
+            pkg_envelope_encode_node(root, entry.path, child_rel, ^envelope_archive, ^hardlinks, allow_semantic_xattrs, allow_nix_store_symlinks, ^hook)!
         }
-        after: files.stat(path) ?? return Err(EnvelopeError.DirectoryVanished{path: path, detail: "{err}"})
-        after_entries: pkg_envelope_directory_snapshot(path)
+        after: files.stat(path) !! return Err(EnvelopeError.DirectoryVanished{path: path.copy(), detail: "{err:Debug}"})
+        after_entries: pkg_envelope_directory_snapshot(path)!
         if !before.unchanged(EnvelopeStableIdentity.of(after), allow_nix_store_symlinks) || !pkg_envelope_snapshot_unchanged(before_entries, after_entries, allow_nix_store_symlinks) {
-            return Err(EnvelopeError.DirectoryChanged(path))
+            return Err(EnvelopeError.DirectoryChanged(path.copy()))
         }
         return
     }
     if info.is_symlink {
-        target: files.read_link(path) ?? return Err(EnvelopeError.ReadLink{path: path, detail: "{err}"})
+        target: files.read_link(path) !! return Err(EnvelopeError.ReadLink{path: path.copy(), detail: "{err:Debug}"})
         if files.is_abs(target) {
-            if !allow_nix_store_symlinks -> return Err(EnvelopeError.SymlinkEscapes(path))
+            if !allow_nix_store_symlinks { return Err(EnvelopeError.SymlinkEscapes(path.copy())) }
             // Nix admission accepts any absolute target as inert link data
             // (`/bin/sh`, `/run/current-system`); only NUL is impossible.
             if target.bytes().contains(U8{0}) {
@@ -379,13 +379,13 @@ pkg_envelope_encode_node: fn(root: String, path: String, rel: String, envelope_a
             ^parent_depth: 0
             parts: rel.split("/").to_list()
             loop index in 0..<parts.len() - 1 {
-                if parts[index] != "" && parts[index] != "." -> parent_depth += 1
+                if parts[index] != "" && parts[index] != "." { parent_depth += 1 }
             }
             if pkg_validate_relative_nix_store_symlink_target(target, parent_depth, allow_nix_store_symlinks) == {
                 .Ok(_) -> {}
                 .Err(error) -> {
                     if error.message().contains("escapes output root") {
-                        return Err(EnvelopeError.SymlinkEscapes(path))
+                        return Err(EnvelopeError.SymlinkEscapes(path.copy()))
                     }
                     return Err(error)
                 }
@@ -393,7 +393,7 @@ pkg_envelope_encode_node: fn(root: String, path: String, rel: String, envelope_a
         }
         envelope_archive.record_header(U8{76}, rel_bytes, pkg_envelope_mode(info))
         envelope_archive.push_bytes(target.bytes())
-        pkg_encode_semantic_xattrs(path, envelope_archive, allow_semantic_xattrs)
+        pkg_encode_semantic_xattrs(path, ^envelope_archive, allow_semantic_xattrs)!
         return
     }
     if info.is_file {
@@ -412,19 +412,19 @@ pkg_envelope_encode_node: fn(root: String, path: String, rel: String, envelope_a
             .None -> {}
         }
         envelope_archive.record_header(U8{70}, rel_bytes, pkg_envelope_mode(info))
-        pkg_encode_semantic_xattrs(path, envelope_archive, allow_semantic_xattrs)
+        pkg_encode_semantic_xattrs(path, ^envelope_archive, allow_semantic_xattrs)!
         // Only a multiply-linked file needs its content digest: it names the
         // CAS pool peer a Hangar-local hardlink may share.
-        content_digest: pkg_envelope_read_file_stable(path, info, allow_nix_store_symlinks, key != None, envelope_archive, hook)
+        content_digest: pkg_envelope_read_file_stable(path, info, allow_nix_store_symlinks, key != None, ^envelope_archive, ^hook)!
         if key == {
             .Val(identity) -> {
-                hardlinks.push(EnvelopeHardlink{key: identity, first: rel, seen: 1, total: info.links, cas_key: pkg_envelope_cas_key(info, content_digest)})
+                hardlinks.push(EnvelopeHardlink{key: identity, first: rel.copy(), seen: 1, total: info.links, cas_key: pkg_envelope_cas_key(info, content_digest)})
             }
             .None -> {}
         }
         return
     }
-    return Err(EnvelopeError.SpecialFile(path))
+    return Err(EnvelopeError.SpecialFile(path.copy()))
 }
 
 // An absolute Nix symlink root target must be a canonical `/nix/store` path.
@@ -433,7 +433,7 @@ pkg_validate_nix_store_symlink_target: fn(target: String) EnvelopeError! {
     ^has_control: false
     loop byte in bytes {
         code: Int{byte}
-        if code < 32 || code == 127 -> has_control = true
+        if code < 32 || code == 127 { has_control = true }
     }
     if bytes.len() == 0 || target.contains("//") || bytes.contains(U8{92}) || has_control {
         return Err(EnvelopeError.NixTarget("Nix symlink target is not a canonical absolute store path"))
@@ -445,19 +445,19 @@ pkg_validate_nix_store_symlink_target: fn(target: String) EnvelopeError! {
     if parts.len() < 4 || parts[3] == "" {
         return Err(EnvelopeError.NixTarget("Nix symlink target has no store object"))
     }
-    pkg_validate_nix_store_component(parts[3], "store object")
+    pkg_validate_nix_store_component(parts[3], "store object")!
     loop index in 4..<parts.len() {
         component: parts[index]
-        if component == "" || component == "." -> next
+        if component == "" || component == "." { skip }
         if component == ".." {
             return Err(EnvelopeError.NixTarget("Nix symlink target contains a traversal component"))
         }
-        pkg_validate_nix_store_component(component, "component")
+        pkg_validate_nix_store_component(component, "component")!
     }
 }
 
 pkg_validate_nix_store_component: fn(value: String, label: String) EnvelopeError! {
-    pkg_validate_path_component(value.bytes()) ?? return Err(EnvelopeError.NixTarget("Nix symlink target has an unsafe {label}: {err.detail}"))
+    pkg_validate_path_component(value.bytes()) !! return Err(EnvelopeError.NixTarget("Nix symlink target has an unsafe {label}: {err.detail}"))
 }
 
 // Native relative links stay inside the output. Nix admission accepts a
@@ -472,16 +472,16 @@ pkg_validate_relative_nix_store_symlink_target: fn(target: String, parent_depth:
     loop index in 0..<parts.len() {
         component: parts[index]
         // Path components skip empty and interior `.` components.
-        if component == "" || (component == "." && index > 0) -> next
+        if component == "" || (component == "." && index > 0) { skip }
         if crossed_root {
-            if component == "." || component == ".." -> next
-            pkg_validate_path_component_with_mode(component.bytes(), true) ?? return Err(EnvelopeError.NixTarget("Nix symlink target has an unsafe component: {err.detail}"))
-            next
+            if component == "." || component == ".." { skip }
+            pkg_validate_path_component_with_mode(component.bytes(), true) !! return Err(EnvelopeError.NixTarget("Nix symlink target has an unsafe component: {err.detail}"))
+            skip
         }
         if component == {
             "." -> {}
             ".." -> {
-                if depth > 0 -> depth -= 1 else if allow_nix_store_symlinks -> crossed_root = true else {
+                if depth > 0 { depth -= 1 } else if allow_nix_store_symlinks { crossed_root = true } else {
                     return Err(EnvelopeError.NixTarget("Nix relative symlink escapes output root"))
                 }
             }
@@ -494,26 +494,26 @@ pkg_validate_relative_nix_store_symlink_target: fn(target: String, parent_depth:
 // whose identity drifts before or while it is read. With `want_content`,
 // returns the hex digest of the file content; otherwise "".
 pkg_envelope_read_file_stable: fn(path: String, expected: Stat, allow_hardlink_metadata_changes: Bool, want_content: Bool, envelope_archive: ^EnvelopeArchive, hook: ^EnvelopeWalkHook) -[FS]> String EnvelopeError! {
-    ^reader: files.open(path, links: .Refuse) ?? return Err(EnvelopeError.OpenNoFollow{path: path, detail: "{err}"})
-    before: reader.stat() ?? return Err(EnvelopeError.InspectOpen{path: path, detail: "{err}"})
+    ^reader: files.open(path, links: .Refuse) !! return Err(EnvelopeError.OpenNoFollow{path: path.copy(), detail: "{err:Debug}"})
+    before: reader.stat() !! return Err(EnvelopeError.InspectOpen{path: path.copy(), detail: "{err:Debug}"})
     if !EnvelopeStableIdentity.of(before).unchanged(EnvelopeStableIdentity.of(expected), allow_hardlink_metadata_changes) {
-        return Err(EnvelopeError.ChangedBefore(path))
+        return Err(EnvelopeError.ChangedBefore(path.copy()))
     }
     hook.observe(path, EnvelopeWalkStage.FileOpened)
     envelope_archive.update(pkg_u64_be_bytes(expected.size))
     ^content: crypto.Hasher.new()
     // Fixed-size reads keep hashing bounded by the chunk plus metadata.
     loop {
-        chunk: reader.read_bytes(ENVELOPE_READ_CHUNK) ?? return Err(EnvelopeError.ReadEntries{path: path, detail: "{err}"})
-        if chunk.len() == 0 -> break
+        chunk: reader.read_bytes(ENVELOPE_READ_CHUNK) !! return Err(EnvelopeError.ReadEntries{path: path.copy(), detail: "{err:Debug}"})
+        if chunk.len() == 0 { break }
         envelope_archive.update(chunk)
-        if want_content -> content.update(chunk)
+        if want_content { content.update(chunk) }
     }
-    after: reader.stat() ?? return Err(EnvelopeError.Reinspect{path: path, detail: "{err}"})
+    after: reader.stat() !! return Err(EnvelopeError.Reinspect{path: path.copy(), detail: "{err:Debug}"})
     if !EnvelopeStableIdentity.of(before).unchanged(EnvelopeStableIdentity.of(after), allow_hardlink_metadata_changes) {
-        return Err(EnvelopeError.FileChanged(path))
+        return Err(EnvelopeError.FileChanged(path.copy()))
     }
-    if !want_content -> return Ok("")
+    if !want_content { return Ok("") }
     Ok(content.digest())
 }
 
@@ -525,10 +525,10 @@ EnvelopeEntrySnapshot: struct {
 }
 
 pkg_envelope_directory_snapshot: fn(path: String) -[FS]> [EnvelopeEntrySnapshot] EnvelopeError! {
-    listed: files.list_dir(path) ?? return Err(EnvelopeError.Snapshot{path: path, detail: "{err}"})
+    listed: files.list_dir(path) !! return Err(EnvelopeError.Snapshot{path: path.copy(), detail: "{err:Debug}"})
     ^entries: [EnvelopeEntrySnapshot]{}
     loop entry in listed {
-        info: files.stat(entry.path) ?? return Err(EnvelopeError.Inspect{path: entry.path, detail: "{err}"})
+        info: files.stat(entry.path) !! return Err(EnvelopeError.Inspect{path: entry.path, detail: "{err:Debug}"})
         kind: if {
             info.is_dir -> U8{68}
             info.is_file -> U8{70}
@@ -541,13 +541,13 @@ pkg_envelope_directory_snapshot: fn(path: String) -[FS]> [EnvelopeEntrySnapshot]
     Ok(entries)
 }
 
-pkg_envelope_snapshot_unchanged: fn(before: [EnvelopeEntrySnapshot], after: [EnvelopeEntrySnapshot], allow_hardlink_metadata_changes: Bool) -> Bool Never! {
-    if before.len() != after.len() -> return false
+pkg_envelope_snapshot_unchanged: fn(before: [EnvelopeEntrySnapshot], after: [EnvelopeEntrySnapshot], allow_hardlink_metadata_changes: Bool) -> Bool {
+    if before.len() != after.len() { return false }
     loop index in 0..<before.len() {
         left: before[index]
         right: after[index]
-        if left.name != right.name || left.kind != right.kind -> return false
-        if !left.identity.unchanged(right.identity, allow_hardlink_metadata_changes) -> return false
+        if left.name != right.name || left.kind != right.kind { return false }
+        if !left.identity.unchanged(right.identity, allow_hardlink_metadata_changes) { return false }
     }
     true
 }
@@ -563,13 +563,13 @@ EnvelopeStableIdentity: struct {
     mode: Int,
     links: Int,
 
-    of: fn(info: Stat) -> EnvelopeStableIdentity Never! {
+    of: fn(info: Stat) -> EnvelopeStableIdentity {
         EnvelopeStableIdentity{
             device: info.id.device,
             inode: info.id.inode,
             length: info.size,
-            modified_ns: info.modified.to_unix_ns() ?? panic("file times fit Unix nanoseconds"),
-            changed_ns: info.changed.to_unix_ns() ?? panic("file times fit Unix nanoseconds"),
+            modified_ns: info.modified.to_unix_ns() !! panic("file times fit Unix nanoseconds"),
+            changed_ns: info.changed.to_unix_ns() !! panic("file times fit Unix nanoseconds"),
             mode: info.mode,
             links: info.links,
         }
@@ -577,34 +577,34 @@ EnvelopeStableIdentity: struct {
 
     // Equal, or (Nix admission) differing only in link count and ctime while
     // content-relevant identity is unchanged.
-    unchanged: fn(self, after: EnvelopeStableIdentity, allow_hardlink_metadata_changes: Bool) -> Bool Never! {
-        if self == after -> return true
+    unchanged: fn(self, after: EnvelopeStableIdentity, allow_hardlink_metadata_changes: Bool) -> Bool {
+        if self == after { return true }
         allow_hardlink_metadata_changes && self.device == after.device && self.inode == after.inode && self.length == after.length && self.modified_ns == after.modified_ns && self.mode == after.mode && self.links != after.links
     }
 }
 
 // The archive mode word: the Unix mode, or the readonly bit elsewhere.
-pkg_envelope_mode: fn(info: Stat) -[Env]> Int Never! {
-    if sys.is_unix() -> return info.mode
-    if info.readonly -> return 1
+pkg_envelope_mode: fn(info: Stat) -[Env]> Int {
+    if sys.is_unix() { return info.mode }
+    if info.readonly { return 1 }
     0
 }
 
 // A regular file's hardlink key, present only when it has several names.
-pkg_envelope_file_identity: fn(info: Stat) -> FileID? Never! {
-    if info.links > 1 -> return Val(info.id)
+pkg_envelope_file_identity: fn(info: Stat) -> FileID? {
+    if info.links > 1 { return Val(info.id) }
     None
 }
 
 // `<content sha256 hex>-<mode & 0o7777 as 8 hex digits>`: the CAS pool name.
-pkg_envelope_cas_key: fn(info: Stat, content_digest: String) -[Env]> String Never! {
+pkg_envelope_cas_key: fn(info: Stat, content_digest: String) -[Env]> String {
     "{content_digest}-{pkg_envelope_hex8((pkg_envelope_mode(info)) & 0o7777)}"
 }
 
-pkg_envelope_hex8: fn(value: Int) -> String Never! {
+pkg_envelope_hex8: fn(value: Int) -> String {
     digits: "0123456789abcdef".bytes()
     ^out: [U8]{}
     shift_values: [Int]{28, 24, 20, 16, 12, 8, 4, 0}
-    loop shift in shift_values -> out.push(digits[((value >> shift)) & 15])
-    String.from_bytes(out) ?? ""
+    loop shift in shift_values { out.push(digits[((value >> shift)) & 15]) }
+    String.from_bytes(out) !! panic("pkg_envelope_hex8: hex digits are ASCII")
 }

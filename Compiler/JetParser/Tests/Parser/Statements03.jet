@@ -1,18 +1,18 @@
 use {
-    jet_foundation.[Diagnostic, DiagnosticFixApplicability, Expr, Program, TextEdit]
+    jet_foundation.[Diagnostic, DiagnosticFixApplicability, ExprNode, ParseResult, TextEdit, ast_expr_call, ast_expr_call_value, ast_expr_ident, ast_expr_if, ast_expr_int, ast_expr_kind, ast_expr_lambda, ast_expr_or_fallback, ast_name_text, ast_stmt_expr, ast_stmt_kind, ast_stmt_loop, ast_stmt_return, ast_stmt_switch, ast_stmt_val]
     jet_lexer.[lex]
     jet_parser.[parse_tokens]
 }
 
 // (`Lexer.lex` inserts the line terminators, as `lex` does)
-value_block_parsed: fn(source: String) -> Program {
+value_block_parsed: fn(source: String) -> ParseResult {
     lexed: lex(source.bytes())
     assert(lexed.diagnostics.is_empty(), "lex diagnostics for valid source")
     admission: parse_tokens(lexed.tokens, lexed.tables)
     loop diagnostic in admission.diagnostics {
         assert(diagnostic.severity != 1, "parse diagnostics")
     }
-    admission.program
+    admission
 }
 
 // (`parse(..).expect_err`: the parse reports an error)
@@ -31,11 +31,12 @@ value_block_rejected: fn(source: String) -> [Diagnostic] {
     admission.diagnostics
 }
 
-value_block_binding_init: fn(program: Program, function_name: String) -> Expr {
+value_block_binding_init: fn(parsed: ParseResult, function_name: String) -> ExprNode {
+    program: parsed.program
     loop item in program.items {
-        if item == .Func(function) && function.name == function_name {
+        if item == .Func(function) && ast_name_text(parsed.names, function.name) == function_name {
             assert(function.body.len() > 0, "function does not start with a value binding")
-            if function.body[0] == .Val(binding) -> return binding.init
+            if ast_stmt_kind(program.tables, function.body[0]) == .Val { return ast_stmt_val(program.tables, function.body[0]).binding.init }
             panic("function does not start with a value binding")
         }
     }
@@ -43,124 +44,64 @@ value_block_binding_init: fn(program: Program, function_name: String) -> Expr {
 }
 
 #Test("value_block_accepts_control_statement_before_tail") {
-    program: value_block_parsed("\nrun: fn() {{\n    result: if ready -> {{\n        loop {{\n            break\n        }}\n        1\n    }} else -> 0\n}}\n")
-    assert(
-        if value_block_binding_init(program, "run") == {
-            .If(_, then_body, then_value, _, else_value, _, _) -> {
-                assert(then_body.len() == 1)
-                assert(
-                    if then_body[0] == {
-                        .Loop(_, _, _, _) -> true
-                        .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-                    },
-                )
-                assert(
-                    if then_value == {
-                        .Int(value, _, _, _, _) -> value == 1
-                        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                    },
-                )
-                assert(
-                    if else_value == {
-                        .Int(value, _, _, _, _) -> value == 0
-                        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                    },
-                )
-                true
-            }
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-        },
-        "binding initializer is not an if expression",
-    )
+    program: value_block_parsed("\nrun: fn() {{\n    result: if ready {{\n        loop {{\n            break\n        }}\n        1\n    }} else {{ 0 }}\n}}\n")
+    tables: program.program.tables
+    init: value_block_binding_init(program, "run")
+    assert(ast_expr_kind(tables, init) == .If, "binding initializer is not an if expression")
+    branch: ast_expr_if(tables, init)
+    assert(branch.then_body.len() == 1)
+    assert(ast_stmt_kind(tables, branch.then_body[0]) == .Loop)
+    assert(ast_expr_kind(tables, branch.then_value) == .Int && ast_expr_int(tables, branch.then_value).value == 1)
+    assert(ast_expr_kind(tables, branch.else_value) == .Int && ast_expr_int(tables, branch.else_value).value == 0)
 }
 
 #Test("value_block_accepts_multiple_nested_control_statements_before_tail") {
-    program: value_block_parsed("\nrun: fn() {{\n    result: if ready -> {{\n        loop {{\n            if done {{\n                break\n            }}\n        }}\n        if fallback {{\n            notify()\n        }}\n        7\n    }} else -> 0\n}}\n")
-    assert(
-        if value_block_binding_init(program, "run") == {
-            .If(_, then_body, then_value, _, _, _, _) -> {
-                assert(then_body.len() == 2)
-                assert(
-                    if then_body[0] == {
-                        .Loop(_, _, _, _) -> true
-                        .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-                    },
-                )
-                assert(
-                    if then_body[1] == {
-                        .Switch(_, arms, _, _) -> arms.len() == 1
-                        .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-                    },
-                )
-                assert(
-                    if then_value == {
-                        .Int(value, _, _, _, _) -> value == 7
-                        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                    },
-                )
-                true
-            }
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-        },
-        "binding initializer is not an if expression",
-    )
+    program: value_block_parsed("\nrun: fn() {{\n    result: if ready {{\n        loop {{\n            if done {{\n                break\n            }}\n        }}\n        if fallback {{\n            notify()\n        }}\n        7\n    }} else {{ 0 }}\n}}\n")
+    tables: program.program.tables
+    init: value_block_binding_init(program, "run")
+    assert(ast_expr_kind(tables, init) == .If, "binding initializer is not an if expression")
+    branch: ast_expr_if(tables, init)
+    assert(branch.then_body.len() == 2)
+    assert(ast_stmt_kind(tables, branch.then_body[0]) == .Loop)
+    assert(ast_stmt_kind(tables, branch.then_body[1]) == .Switch && ast_stmt_switch(tables, branch.then_body[1]).arms.len() == 1)
+    assert(ast_expr_kind(tables, branch.then_value) == .Int && ast_expr_int(tables, branch.then_value).value == 7)
 }
 
 #Test("value_block_preserves_non_value_and_diverging_tail_rules") {
-    diagnostics: value_block_rejected("\nrun: fn() {{\n    result: if ready -> {{\n        loop {{\n            break\n        }}\n        side: 1\n    }} else -> 0\n}}\n")
+    diagnostics: value_block_rejected("\nrun: fn() {{\n    result: if ready {{\n        loop {{\n            break\n        }}\n        side: 1\n    }} else {{ 0 }}\n}}\n")
     ^e0114: false
     loop diagnostic in diagnostics {
-        if diagnostic.code == "E0114" -> e0114 = true
+        if diagnostic.code == "E0114" { e0114 = true }
         assert(diagnostic.code != "E0003", "synthetic terminator must not create a spurious E0003")
     }
     assert(e0114, "expected E0114 for a non-value tail")
-    loop_value: value_block_parsed("\nrun: fn() {{\n    result: if ready -> {{\n        loop {{\n            break\n        }}\n    }} else -> 0\n}}\n")
-    assert(
-        if value_block_binding_init(loop_value, "run") == {
-            .If(_, then_body, then_value, _, _, _, _) -> {
-                assert(then_body.is_empty())
-                if then_value == {
-                    .CallValue(callee, _, _, _) -> if callee == {
-                        .Lambda(lambda, _) -> lambda.meta.result_loop
-                        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                    }
-                    .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                }
-            }
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-        },
-        "loop branch must retain its result-loop lambda",
-    )
-    program: value_block_parsed("\nrun: fn() {{\n    result: if ready -> {{\n        return\n    }} else -> 0\n}}\n")
-    assert(
-        if value_block_binding_init(program, "run") == {
-            .If(_, then_body, then_value, _, _, _, _) -> {
-                assert(then_body.len() == 1)
-                assert(
-                    if then_body[0] == {
-                        .Return(value, _) -> value == None
-                        .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-                    },
-                )
-                if then_value == {
-                    .NoElse(_, _) -> true
-                    .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                }
-            }
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-        },
-        "return-only branch must diverge",
-    )
+    loop_value: value_block_parsed("\nrun: fn() {{\n    result: if ready {{\n        loop {{\n            break\n        }}\n    }} else {{ 0 }}\n}}\n")
+    loop_tables: loop_value.program.tables
+    loop_init: value_block_binding_init(loop_value, "run")
+    assert(ast_expr_kind(loop_tables, loop_init) == .If, "loop branch must retain its result-loop lambda")
+    loop_branch: ast_expr_if(loop_tables, loop_init)
+    assert(loop_branch.then_body.is_empty())
+    assert(ast_expr_kind(loop_tables, loop_branch.then_value) == .CallValue, "loop branch must retain its result-loop lambda")
+    callee: ast_expr_call_value(loop_tables, loop_branch.then_value).callee
+    assert(ast_expr_kind(loop_tables, callee) == .Lambda && ast_expr_lambda(loop_tables, callee).lambda.meta.result_loop, "loop branch must retain its result-loop lambda")
+    program: value_block_parsed("\nrun: fn() {{\n    result: if ready {{\n        return\n    }} else {{ 0 }}\n}}\n")
+    tables: program.program.tables
+    init: value_block_binding_init(program, "run")
+    assert(ast_expr_kind(tables, init) == .If, "return-only branch must diverge")
+    branch: ast_expr_if(tables, init)
+    assert(branch.then_body.len() == 1)
+    assert(ast_stmt_kind(tables, branch.then_body[0]) == .Return && ast_stmt_return(tables, branch.then_body[0]).value == None)
+    assert(ast_expr_kind(tables, branch.then_value) == .NoElse, "return-only branch must diverge")
 }
 
 // A `;` after a value branch's last value is the line break it means, so the
 // branch keeps its value; an unclosed branch is still refused.
 #Test("value_block_reads_an_authored_semicolon_as_a_line_break_and_rejects_incomplete_input") {
-    program: value_block_parsed("\nrun: fn(ready: Bool) {{\n    result: if ready -> {{\n        1;\n    }} else -> 0\n}}\n")
-    if value_block_binding_init(program, "run") == .If(_, _, then_value, _, _, _, _) {
-        assert(then_value == .Int(_, _, _, _, _), "the branch keeps its value")
-    } else { panic("the binding is an if") }
-    incomplete: value_block_rejected("\nrun: fn() {{\n    result: if ready -> {{\n        1\n    }} else -> {{\n        0\n")
+    program: value_block_parsed("\nrun: fn(ready: Bool) {{\n    result: if ready {{\n        1;\n    }} else {{ 0 }}\n}}\n")
+    init: value_block_binding_init(program, "run")
+    if ast_expr_kind(program.program.tables, init) != .If { panic("the binding is an if") }
+    assert(ast_expr_kind(program.program.tables, ast_expr_if(program.program.tables, init).then_value) == .Int, "the branch keeps its value")
+    incomplete: value_block_rejected("\nrun: fn() {{\n    result: if ready {{\n        1\n    }} else {{\n        0\n")
     ^rejected: false
     loop diagnostic in incomplete {
         if diagnostic.code == "E0003" && diagnostic.what.contains("Expected `}}` to close this `if` branch") {
@@ -172,99 +113,38 @@ value_block_binding_init: fn(program: Program, function_name: String) -> Expr {
 
 #Test("result_table_value_block_accepts_control_statement_before_tail") {
     program: value_block_parsed("\nrun: fn() {{\n    result: if fetch() == {{\n        .Ok(ok) -> {{\n            loop {{\n                break\n            }}\n            ok\n        }}\n        .Err(err) -> err\n    }}\n}}\n")
-    assert(
-        if value_block_binding_init(program, "run") == {
-            .If(_, then_body, then_value, _, _, _, _) -> {
-                assert(then_body.len() == 1)
-                assert(
-                    if then_body[0] == {
-                        .Loop(_, _, _, _) -> true
-                        .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-                    },
-                )
-                if then_value == {
-                    .Ident(name, _, _) -> name == "ok"
-                    .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                }
-            }
-            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-        },
-        "binding initializer is not a Result table",
-    )
+    tables: program.program.tables
+    init: value_block_binding_init(program, "run")
+    assert(ast_expr_kind(tables, init) == .If, "binding initializer is not a Result table")
+    branch: ast_expr_if(tables, init)
+    assert(branch.then_body.len() == 1)
+    assert(ast_stmt_kind(tables, branch.then_body[0]) == .Loop)
+    assert(ast_expr_kind(tables, branch.then_value) == .Ident && ast_name_text(program.names, ast_expr_ident(tables, branch.then_value).name) == "ok", "binding initializer is not a Result table")
 }
 
 #Test("fallback_block_accepts_nested_control_before_bind_call_return_and_following_declaration") {
     source: "\nrun: fn(value: Int?) {{\n    result: value ?? {{\n        loop {{\n            if done {{\n                break\n            }}\n        }}\n        if ready {{\n            observe()\n        }}\n        bound: 1\n        notify()\n        return\n    }}\n    after: 2\n}}\n"
     program: value_block_parsed(source)
-    assert(
-        if program.items[0] == {
-            .Func(function) -> {
-                assert(function.body.len() == 2, "fallback must leave the following declaration in the function body")
-                assert(
-                    if function.body[1] == {
-                        .Val(after) -> after.name == "after"
-                        .Expr(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-                    },
-                )
-                assert(
-                    if function.body[0] == {
-                        .Val(result) -> if result.init == {
-                            .OrFallback(_, fallback, _, _, _) -> if fallback == {
-                                .Block(body, value, _) -> {
-                                    assert(value == None)
-                                    assert(body.len() == 5)
-                                    assert(
-                                        if body[0] == {
-                                            .Loop(loop_body, _, _, _) -> loop_body.len() == 1 && if loop_body[0] == {
-                                                .Switch(_, _, _, _) -> true
-                                                .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-                                            }
-                                            .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-                                        },
-                                    )
-                                    assert(
-                                        if body[1] == {
-                                            .Switch(_, _, _, _) -> true
-                                            .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-                                        },
-                                    )
-                                    assert(
-                                        if body[2] == {
-                                            .Val(binding) -> binding.name == "bound"
-                                            .Expr(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-                                        },
-                                    )
-                                    assert(
-                                        if body[3] == {
-                                            .Expr(expr) -> if expr == {
-                                                .Call(call, _) -> call.name == "notify"
-                                                .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                                            }
-                                            .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-                                        },
-                                    )
-                                    assert(
-                                        if body[4] == {
-                                            .Return(returned, _) -> returned == None
-                                            .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-                                        },
-                                    )
-                                    true
-                                }
-                                .Value(_) | .Return(_, _) | .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> false
-                            }
-                            .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
-                        }
-                        .Expr(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> false
-                    },
-                    "binding initializer is not a fallback block",
-                )
-                true
-            }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> false
-        },
-        "expected run function",
-    )
+    tables: program.program.tables
+    program.program.items[0] == .Func(function) ?? panic("expected run function")
+    assert(function.body.len() == 2, "fallback must leave the following declaration in the function body")
+    assert(ast_stmt_kind(tables, function.body[1]) == .Val && ast_name_text(program.names, ast_stmt_val(tables, function.body[1]).binding.name) == "after")
+    assert(ast_stmt_kind(tables, function.body[0]) == .Val, "binding initializer is not a fallback block")
+    init: ast_stmt_val(tables, function.body[0]).binding.init
+    assert(ast_expr_kind(tables, init) == .OrFallback, "binding initializer is not a fallback block")
+    ast_expr_or_fallback(tables, init).fallback == .Block(body, value, _) ?? panic("binding initializer is not a fallback block")
+    assert(value == None)
+    assert(body.len() == 5)
+    assert(ast_stmt_kind(tables, body[0]) == .Loop)
+    loop_view: ast_stmt_loop(tables, body[0])
+    loop_body: loop_view.body
+    assert(loop_body.len() == 1 && ast_stmt_kind(tables, loop_body[0]) == .Switch)
+    assert(ast_stmt_kind(tables, body[1]) == .Switch)
+    assert(ast_stmt_kind(tables, body[2]) == .Val && ast_name_text(program.names, ast_stmt_val(tables, body[2]).binding.name) == "bound")
+    assert(ast_stmt_kind(tables, body[3]) == .Expr)
+    call: ast_stmt_expr(tables, body[3]).expr
+    assert(ast_expr_kind(tables, call) == .Call && ast_name_text(program.names, ast_expr_call(tables, call).call.name) == "notify")
+    assert(ast_stmt_kind(tables, body[4]) == .Return && ast_stmt_return(tables, body[4]).value == None)
 }
 
 // An authored `;` after nested control in a fallback block is the line break
@@ -272,21 +152,21 @@ value_block_binding_init: fn(program: Program, function_name: String) -> Expr {
 #Test("fallback_block_reads_authored_semicolon_after_nested_control_as_a_line_break") {
     source: "\nrun: fn(value: Int?) {{\n    result: value ?? {{\n        loop {{\n            break\n        }};\n        1\n    }}\n}}\n"
     program: value_block_parsed(source)
-    assert_eq(program.items.len(), 1)
+    assert_eq(program.program.items.len(), 1)
 }
 
 arm_table_checked: fn(source: String) -> [Diagnostic] {
     lexed: lex(source.bytes())
     assert(lexed.diagnostics.is_empty(), "lex")
     admission: parser_test_result(source)
-    loop diagnostic in admission.diagnostics -> assert(diagnostic.severity != 1, "parse")
+    loop diagnostic in admission.diagnostics { assert(diagnostic.severity != 1, "parse") }
     admission.diagnostics
 }
 
 arm_table_edits: fn(diagnostics: [Diagnostic]) -> [TextEdit] {
     ^edits: [TextEdit]{}
     loop diagnostic in diagnostics {
-        if diagnostic.code != "L0507" -> next
+        if diagnostic.code != "L0507" { skip }
         if diagnostic.edit == .Val(edit) {
             assert(diagnostic.applicability == (Val(DiagnosticFixApplicability.Safe)))
             edits.push(edit.copy())
@@ -298,10 +178,10 @@ arm_table_edits: fn(diagnostics: [Diagnostic]) -> [TextEdit] {
 arm_table_applied: fn(source: String, edit: TextEdit) -> String {
     ^out: [U8]{}
     bytes: source.bytes()
-    loop index in 0..<edit.span.start -> out.push(bytes[index])
-    loop byte in edit.new_text.bytes() -> out.push(byte)
-    loop index in edit.span.end..<bytes.len() -> out.push(bytes[index])
-    String.from_bytes(out) ?? panic("edit preserves UTF-8 source boundaries")
+    loop index in 0..<edit.span.start { out.push(bytes[index]) }
+    loop byte in edit.new_text.bytes() { out.push(byte) }
+    loop index in edit.span.end..<bytes.len() { out.push(bytes[index]) }
+    String.from_bytes(out) !! panic("edit preserves UTF-8 source boundaries")
 }
 
 // Not ported: fix_all's same_tree assertion is blocked on the production
@@ -312,7 +192,7 @@ arm_table_fix_all: fn(source: String) -> String {
     loop _ in 0..<8 {
         diagnostics: arm_table_checked(text)
         edits: arm_table_edits(diagnostics)
-        if edits.is_empty() -> break
+        if edits.is_empty() { break }
         text = arm_table_applied(text, edits[0])
     }
     diagnostics: arm_table_checked(text)
@@ -332,13 +212,13 @@ arm_table_fix_all: fn(source: String) -> String {
     assert(arm_table_fix_all(source) == "grade: fn(score: Int) -> String {{\n    if {{\n        score >= 90 -> {{\n            return \"a\"\n        }}\n        score >= 80 -> {{\n            return \"b\"\n        }}\n        else -> {{\n            return \"c\"\n        }}\n    }}\n}}\n")
 }
 
-#Test("arrow_else_if_chain_becomes_one_arm_table") {
-    source: "run: fn() {{\n    if false -> print(\"a\") else if true -> print(\"b\") else -> print(\"c\")\n}}\n"
+#Test("one_line_else_if_chain_becomes_one_arm_table") {
+    source: "run: fn() {{\n    if false {{ print(\"a\") }} else if true {{ print(\"b\") }} else {{ print(\"c\") }}\n}}\n"
     assert(arm_table_fix_all(source) == "run: fn() {{\n    if {{\n        false -> print(\"a\")\n        true -> print(\"b\")\n        else -> print(\"c\")\n    }}\n}}\n")
 }
 
 #Test("multi_line_value_branch_becomes_a_value_table") {
-    source: "run: fn() {{\n    answer: if true -> {{\n        value: 40 + 2\n        value\n    }} else -> 0\n    print(answer)\n}}\n"
+    source: "run: fn() {{\n    answer: if true {{\n        value: 40 + 2\n        value\n    }} else {{ 0 }}\n    print(answer)\n}}\n"
     assert(arm_table_fix_all(source) == "run: fn() {{\n    answer: if {{\n        true -> {{\n            value: 40 + 2\n            value\n        }}\n        else -> 0\n    }}\n    print(answer)\n}}\n")
 }
 
@@ -364,18 +244,27 @@ arm_table_fix_all: fn(source: String) -> String {
     assert(found, "the chain still warns")
 }
 
+// A first body closed on the `if` line keeps the classic branch however long
+// its `else` runs; a first body over several lines still warns.
+#Test("one_line_first_body_with_a_multi_line_else_stays_quiet") {
+    quiet: "run: fn(ready: Bool) {{\n    if ready {{ return }} else {{\n        print(\"a\")\n        print(\"b\")\n    }}\n}}\n"
+    assert(arm_table_edits(arm_table_checked(quiet)).is_empty())
+    loud: "run: fn(ready: Bool) {{\n    if ready {{\n        return\n    }} else {{\n        print(\"a\")\n    }}\n}}\n"
+    assert(arm_table_edits(arm_table_checked(loud)).len() == 1)
+}
+
 // A module binding whose value only lints (L0507) is still a declaration:
 // every binding that parsed without an error is kept.
 #Test("linted_else_if_module_binding_stays_a_declaration") {
-    source: "LIMIT: if 1 <= 0 -> 4 else if 2 == 8 -> 5 else -> 6\nNEXT: LIMIT + 1\n"
+    source: "LIMIT: if 1 <= 0 {{ 4 }} else if 2 == 8 {{ 5 }} else {{ 6 }}\nNEXT: LIMIT + 1\n"
     diagnostics: arm_table_checked(source)
     ^found: false
     loop diagnostic in diagnostics {
-        if diagnostic.code == "L0507" -> found = true
+        if diagnostic.code == "L0507" { found = true }
     }
     assert(found, "the chain warns")
-    program: parser_test_program(source)
-    assert(program.items.len() == 2 && program.script_body.len() == 0, "both bindings are declarations")
-    assert(if program.items[0] == .Const(value) -> value.name == "LIMIT" else -> false, "the linted binding is kept")
-    assert(if program.items[1] == .Const(value) -> value.name == "NEXT" else -> false, "the following binding is kept")
+    program: parser_test_parsed(source)
+    assert(program.program.items.len() == 2 && program.program.script_body.len() == 0, "both bindings are declarations")
+    assert(if program.program.items[0] == .Const(value) { ast_name_text(program.names, value.name) == "LIMIT" } else { false }, "the linted binding is kept")
+    assert(if program.program.items[1] == .Const(value) { ast_name_text(program.names, value.name) == "NEXT" } else { false }, "the following binding is kept")
 }

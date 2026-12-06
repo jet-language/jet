@@ -1,32 +1,18 @@
 // Pattern and destructuring nodes. Span is shared with JetLexer; semantic
 // types are the canonical JetFoundation.Type.
 
-Pattern: enum {
-    Variant(variant: String, bindings: [PatSlot], leading_dot: Bool, span: Span),
-    Present(binding: String, binding_span: Span, inner: Pattern?, span: Span),
-    Absent(span: Span),
-    Ok(binding: String, binding_span: Span, inner: Pattern?, span: Span),
-    Err(binding: String, binding_span: Span, inner: Pattern?, span: Span),
-    Range(lo: Int, hi: Int, span: Span),
-    Or(alternatives: [Pattern], span: Span),
-    Struct(fields: [StructPatField], rest: Span?, span: Span, type_name: PatternTypeHead?),
-    List(items: [PatSlot], rest: ListPatRest?, span: Span),
-    Map(entries: [MapPatEntry], rest: Span?, span: Span),
-    StrMatch(parts: [StrMatchPart], span: Span),
-    BinMatch(parts: [BinMatchPart], span: Span),
-}
 
 // S31: `inner` holds a nested payload pattern (`.Val(.Rect(w, h))`,
 // `.Err(.Low)`); the binding is then `_`.
 
 PatSlot: enum {
     Wildcard,
-    Bind(name: String, span: Span),
+    Bind(name: Name, span: Span),
     Range(lo: Int, hi: Int),
-    Nested(pattern: Pattern),
-    Named(field: String, field_span: Span, slot: PatSlot),
+    Nested(pattern: PatternNode),
+    Named(field: Name, field_span: Span, slot: PatSlot),
     Rest(span: Span),
-    Value(value: Expr),
+    Value(value: ExprNode),
 }
 
 // S31: a nested pattern tests this payload slot.
@@ -37,7 +23,7 @@ PatSlot: enum {
 
 BinMatchPart: enum {
     Lit(bytes: [U8]),
-    Hole(name: String, spec: BinSpec, span: Span),
+    Hole(name: Name, spec: BinSpec, span: Span),
 }
 
 BinSpec: enum {
@@ -52,14 +38,14 @@ BinEndian: enum {
 }
 
 StrMatchPart: enum {
-    Lit(text: String),
-    Hole(name: String, ty: Type?, span: Span),
+    Lit(text: Name),
+    Hole(name: Name, ty: Type?, span: Span),
 }
 
 StructPatField: enum {
-    Bind(field: String, field_span: Span, local: String, local_span: Span),
-    Value(field: String, field_span: Span, value: Expr),
-    Nested(field: String, field_span: Span, pattern: Pattern),
+    Bind(field: Name, field_span: Span, local: Name, local_span: Span),
+    Value(field: Name, field_span: Span, value: ExprNode),
+    Nested(field: Name, field_span: Span, pattern: PatternNode),
 }
 
 // StructPatField picks from PatSlot: a `.Case{field: pat, …}` entry is a
@@ -67,10 +53,10 @@ StructPatField: enum {
 // pattern, so a new entry kind is a PatSlot case first. While the compiler
 // builds, STRUCT_PAT_FIELD_COUNT stops the build naming any case PatSlot
 // lacks.
-STRUCT_PAT_FIELD_COUNT: #run effect_vocabulary_view_count("AST/Patterns.jet", embed_file("Patterns.jet"), "StructPatField", "AST/Patterns.jet", embed_file("Patterns.jet"), "PatSlot", [String]{})
+STRUCT_PAT_FIELD_COUNT: #run effect_vocabulary_view_count("AST/Patterns.jet", embed_file("Patterns.jet"), "StructPatField", "AST/Patterns.jet", embed_file("Patterns.jet"), "PatSlot", [String]{})!
 
 PatternTypeHead: struct {
-    name: String,
+    name: Name,
     span: Span,
 }
 
@@ -80,14 +66,14 @@ ListPatRest: struct {
 }
 
 MapPatEntry: struct {
-    key: Expr,
+    key: ExprNode,
     optional: Bool,
     slot: PatSlot,
     span: Span,
 }
 
 BindName: struct {
-    name: String,
+    name: Name,
     span: Span,
     rename: BindNameRename?,
     // Written `^name`: this one name is changeable (`{^lo, hi}: bounds`).
@@ -95,78 +81,88 @@ BindName: struct {
 }
 
 BindNameRename: struct {
-    name: String,
+    name: Name,
     span: Span,
 }
 
 BindPattern: enum {
-    Struct(type_name: String, type_span: Span, fields: [BindName], rest: Span?, span: Span),
+    Struct(type_name: Name, type_span: Span, fields: [BindName], rest: Span?, span: Span),
     List(elems: [BindName], span: Span),
     Tuple(elems: [BindName], span: Span),
-    Refutable(pattern: Pattern, fallback: OrFallback, names: [BindName], span: Span),
+    Refutable(pattern: PatternNode, fallback: OrFallback, names: [BindName], span: Span),
 }
 
 OrFallback: enum {
-    Value(value: Expr),
-    Block(body: [Stmt], value: Expr?, span: Span),
-    Return(value: Expr?, span: Span),
+    Value(value: ExprNode),
+    Block(body: [StmtNode], value: ExprNode?, span: Span),
+    Return(value: ExprNode?, span: Span),
     Panic(name_span: Span, args: [CallArg]),
     Break(span: Span),
     Continue(span: Span),
-    BreakLabel(name: String, span: Span),
-    ContinueLabel(name: String, span: Span),
+    BreakLabel(name: Name, span: Span),
+    ContinueLabel(name: Name, span: Span),
 }
 
 // The capture names a successful match introduces. The parser turns a pattern
 // test with a diverging fallback into a binding of exactly these names sema
 // types each one.
-pattern_binding_names: fn(pattern: Pattern) -> [BindName] Never! {
+pattern_binding_names: fn(tables: ASTTables, own: ASTTables, pattern: PatternNode) -> [BindName] {
     ^names: [BindName]{}
-    pattern_collect_binding_names(pattern, names)
+    pattern_collect_binding_names(tables, own, pattern, ^names)
     names
 }
 
-pattern_collect_binding_names: fn(pattern: Pattern, names: ^[BindName]) Never! {
-    if pattern == {
-        .Variant(_, bindings, _, _) -> {
-            loop slot in bindings -> pattern_collect_slot_names(slot, names)
+pattern_collect_binding_names: fn(tables: ASTTables, own: ASTTables, pattern: PatternNode, names: ^[BindName]) {
+    if ast_over_pattern_kind(tables, own, pattern) == {
+        .Variant -> {
+            v: ast_over_pattern_variant(tables, own, pattern)
+            loop slot in v.bindings { pattern_collect_slot_names(tables, own, slot, ^names) }
         }
-        .Present(binding, binding_span, inner, _) -> {
-            pattern_collect_payload_names(binding, binding_span, inner, names)
+        .Present -> {
+            v: ast_over_pattern_present(tables, own, pattern)
+            pattern_collect_payload_names(tables, own, v.binding, v.binding_span, v.inner, ^names)
         }
-        .Ok(binding, binding_span, inner, _) -> {
-            pattern_collect_payload_names(binding, binding_span, inner, names)
+        .Ok -> {
+            v: ast_over_pattern_ok(tables, own, pattern)
+            pattern_collect_payload_names(tables, own, v.binding, v.binding_span, v.inner, ^names)
         }
-        .Err(binding, binding_span, inner, _) -> {
-            pattern_collect_payload_names(binding, binding_span, inner, names)
+        .Err -> {
+            v: ast_over_pattern_err(tables, own, pattern)
+            pattern_collect_payload_names(tables, own, v.binding, v.binding_span, v.inner, ^names)
         }
-        .Or(alternatives, _) -> {
-            if alternatives.len() > 0 -> pattern_collect_binding_names(alternatives[0], names)
+        .Or -> {
+            v: ast_over_pattern_or(tables, own, pattern)
+            if v.alternatives.len() > 0 { pattern_collect_binding_names(tables, own, v.alternatives[0], ^names) }
         }
-        .Struct(fields, _, _, _) -> {
-            loop field in fields {
+        .Struct -> {
+            v: ast_over_pattern_struct(tables, own, pattern)
+            loop field in v.fields {
                 if field == .Bind(name, field_span, local, local_span) {
                     names.push(BindName{name: name, span: field_span, rename: Val(BindNameRename{name: local, span: local_span})})
                 }
-                if field == .Nested(_, _, nested) -> pattern_collect_binding_names(nested, names)
+                if field == .Nested(_, _, nested) { pattern_collect_binding_names(tables, own, nested, ^names) }
             }
         }
-        .List(items, rest, _) -> {
-            loop item in items -> pattern_collect_slot_names(item, names)
-            if rest == .Val(tail) && tail.name == .Val(name) -> names.push(name.copy())
+        .List -> {
+            v: ast_over_pattern_list(tables, own, pattern)
+            loop item in v.items { pattern_collect_slot_names(tables, own, item, ^names) }
+            if v.rest == .Val(tail) && tail.name == .Val(name) { names.push(name.copy()) }
         }
-        .Map(entries, _, _) -> {
-            loop entry in entries -> pattern_collect_slot_names(entry.slot, names)
+        .Map -> {
+            v: ast_over_pattern_map(tables, own, pattern)
+            loop entry in v.entries { pattern_collect_slot_names(tables, own, entry.slot, ^names) }
         }
-        .StrMatch(parts, _) -> {
-            loop part in parts {
+        .StrMatch -> {
+            v: ast_over_pattern_str_match(tables, own, pattern)
+            loop part in v.parts {
                 if part == .Hole(name, _, span) {
                     names.push(BindName{name: name, span: span, rename: None})
                 }
             }
         }
-        .BinMatch(parts, _) -> {
-            loop part in parts {
+        .BinMatch -> {
+            v: ast_over_pattern_bin_match(tables, own, pattern)
+            loop part in v.parts {
                 if part == .Hole(name, spec, span) {
                     if spec == .Bits(_, _) {
                         names.push(BindName{name: name, span: span, rename: None})
@@ -174,25 +170,24 @@ pattern_collect_binding_names: fn(pattern: Pattern, names: ^[BindName]) Never! {
                 }
             }
         }
-        .Absent(_) -> {}
-        .Range(_, _, _) -> {}
+        .Absent | .Range -> {}
     }
 }
 
 // A payload pattern binds its nested pattern's names, else its own name.
-pattern_collect_payload_names: fn(binding: String, binding_span: Span, inner: Pattern?, names: ^[BindName]) Never! {
+pattern_collect_payload_names: fn(tables: ASTTables, own: ASTTables, binding: Name, binding_span: Span, inner: PatternNode?, names: ^[BindName]) {
     if inner == .Val(nested) {
-        pattern_collect_binding_names(nested, names)
+        pattern_collect_binding_names(tables, own, nested, ^names)
         return
     }
     names.push(BindName{name: binding, span: binding_span, rename: None})
 }
 
-pattern_collect_slot_names: fn(slot: PatSlot, names: ^[BindName]) Never! {
+pattern_collect_slot_names: fn(tables: ASTTables, own: ASTTables, slot: PatSlot, names: ^[BindName]) {
     if slot == {
         .Bind(name, span) -> { names.push(BindName{name: name, span: span, rename: None}) }
-        .Nested(pattern) -> { pattern_collect_binding_names(pattern, names) }
-        .Named(_, _, inner) -> pattern_collect_slot_names(inner, names)
+        .Nested(pattern) -> { pattern_collect_binding_names(tables, own, pattern, ^names) }
+        .Named(_, _, inner) -> pattern_collect_slot_names(tables, own, inner, ^names)
         .Wildcard | .Range(_, _) | .Rest(_) | .Value(_) -> {}
     }
 }

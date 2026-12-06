@@ -1,0 +1,646 @@
+// `#EveryField(of: T)` check marker: refuses a function or method whose body
+// never directly reads one or more stored fields of struct `T` (E0972),
+// fails closed when `of:` does not name a visible struct or repeats the same
+// struct on one function (E0974), and validates optional `except: [.field]`
+// key-path skip lists against `T`'s stored fields (E0976).
+use jet_foundation.[
+    ast_name_text,
+    BodyIfCond,
+    BodyPatternShape,
+    BodyTree,
+    Diagnostic,
+    FnBody,
+    Func,
+    Interner,
+    InternerDelta,
+    Marker,
+    MarkerHook,
+    NameTable,
+    Span,
+    SymbolID,
+    TFieldRef,
+    TGenericParam,
+    TextEdit,
+    Type,
+    checked_expr_type_id,
+    delta_type_syntax,
+    diagnostic_with_edit,
+    diagnostic_with_label,
+    name_find,
+    name_intern,
+    name_table_sized,
+    type_name,
+    type_syntax,
+    ASTTables,
+    ExprNode,
+    ast_expr_ident,
+    ast_expr_kind,
+    ast_expr_list_lit,
+    ast_expr_paren,
+    ast_expr_field,
+    ast_expr_span,
+    ast_expr_type_value,
+    ast_expr_typed_lit,
+    ast_expr_source_start,
+    TypeID,
+    type_is_none,
+    type_none,
+    type_view,
+    TypeView,
+    types_make,
+    types_intern_syntax,
+    types_view,
+    types_syntax,
+    ast_view_owned,
+]
+
+SemaEveryFieldTarget: struct {
+    symbol_id: SymbolID,
+    module_index: Int,
+    nominal_row: Int,
+    display_name: String,
+    type_args: [TypeID]?,
+    marker_span: Span,
+    // The stored field names `except:` skips, each interned once.
+    skipped: NameTable,
+}
+
+// Check every `#EveryField(of: T)` marker attached to `func` against its
+// checked `flat` body. Skips zero-marker functions immediately.
+sema_every_field_check_function: fn(tables: ASTTables, func: Func, flat: FnBody, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: ^[InternerDelta], diagnostics: ^[Diagnostic]) {
+    ^targets: [SemaEveryFieldTarget]{}
+    loop marker in func.markers {
+        if marker.negated || !sema_marker_is_hook(marker, MarkerHook.EveryField) { skip }
+        target: sema_every_field_resolve_target(^type_delta, tables, marker, environment, program, generic_params, ^diagnostics) ?? skip
+        if sema_every_field_target_duplicate(targets, target) {
+            diagnostics.push(sema_error("E0974", marker.span, "duplicate `#EveryField` marker for `{target.display_name}`", "each struct needs at most one `#EveryField` marker on a function", "remove the duplicate `#EveryField` marker"))
+            skip
+        }
+        targets.push(target)
+    }
+    if targets.len() == 0 { return }
+
+    tree: flat.tree
+    // Plain assignment targets (`x.f = v`) are pure writes, never reads;
+    // compound assignments (`x.f += v`) have `op != None` and read first.
+    ^written: [Int:Bool]{}
+    loop statement in tree.stmts {
+        if statement == .Assign(place, op, _, _, _) && op == None && place == .Expr(target_id) {
+            written[target_id] = true
+        }
+    }
+
+    graph: program.registration_graph
+    loop target in targets {
+        read: sema_every_field_collect_reads(tree, written, target, environment, program, generic_params, ^type_delta)
+        nominal: graph.modules[target.module_index].nominals[target.nominal_row]
+        ^missed: [String]{}
+        loop field in nominal.fields {
+            if sema_wire_field_is_synthetic(field.symbol.name) { skip }
+            if field.computed { skip }
+            if name_find(target.skipped, field.symbol.name) != None { skip }
+            if name_find(read, field.symbol.name) == None { missed.push("`{field.symbol.name}`") }
+        }
+        if missed.len() > 0 {
+            listed: missed.join(", ")
+            noun: if missed.len() == 1 { "field" } else { "fields" }
+            what: "function `{ast_name_text(program.registration_graph.interner.names, func.name)}` never reads stored {noun} {listed} of `{target.display_name}`"
+            why: "`#EveryField(of: {target.display_name})` requires the body to directly read every stored field of `{target.display_name}` — plain writes, `..` rest patterns, `_` discards, and passing the whole value to another function do not count"
+            fix: "read {listed} on `{target.display_name}` in `{ast_name_text(program.registration_graph.interner.names, func.name)}`, or remove `#EveryField(of: {target.display_name})`"
+            diagnostics.push(diagnostic_with_label(sema_error("E0972", func.name_span, what, why, fix), target.marker_span, "required by this `#EveryField` marker"))
+        }
+    }
+}
+
+sema_every_field_resolve_expr_type: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> TypeID {
+    if ast_expr_kind(tables, expr) == {
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, expr)
+            inner: paren_view.value
+            sema_every_field_resolve_expr_type(^type_delta, tables, inner, environment, program, generic_params)
+        }
+        .TypeValue -> {
+            type_value_view: ast_expr_type_value(tables, expr)
+            ty: type_value_view.ty
+            ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+            sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, ty_id, environment.module_identity, generic_params))
+        }
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expr)
+            name: ident_view.name
+            named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "{ast_name_text(program.registration_graph.interner.names, name)}"})
+            sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, named_id, environment.module_identity, generic_params))
+        }
+        .Field -> {
+            path: sema_marker_rules_argument_path(program.registration_graph.interner.names, tables, tables, expr) ?? return type_none()
+            named_id2: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: path})
+            sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, named_id2, environment.module_identity, generic_params))
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe -> type_none()
+    }
+}
+
+sema_every_field_unwrap_tag: fn(type_table: Interner, type_delta: [InternerDelta], ty: ^^TypeID) -> TypeID {
+    ^current: ty
+    loop {
+        if types_view(type_table, type_delta, current) == .Tagged(_, inner) {
+            current = inner
+        } else {
+            return current
+        }
+    }
+}
+
+sema_every_field_arg_index: fn(ast_names: NameTable, marker: Marker, label: String, fallback_pos: Int?) -> Int? {
+    loop index in 0..<marker.args.len() {
+        if index < marker.arg_labels.len() {
+            if marker.arg_labels[index] == .Val(written) && ast_name_text(ast_names, written.name) == label {
+                return Val(index)
+            }
+        }
+    }
+    if fallback_pos == .Val(pos) && pos < marker.args.len() {
+        if pos >= marker.arg_labels.len() || marker.arg_labels[pos] == None {
+            return Val(pos)
+        }
+    }
+    None
+}
+
+sema_every_field_nearest_stored: fn(name: String, stored: [String]) -> String? {
+    ^best: ""
+    ^best_distance: 3
+    ^ambiguous: false
+    loop candidate in stored {
+        distance: sema_taint_edit_distance(name, candidate)
+        if distance == 0 || distance > 2 { skip }
+        if {
+            distance < best_distance -> {
+                best = candidate.copy()
+                best_distance = distance
+                ambiguous = false
+            }
+            distance == best_distance && best != candidate -> {
+                ambiguous = true
+            }
+        }
+    }
+    if best == "" || ambiguous { None } else { Val(best) }
+}
+
+sema_every_field_parse_except: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, 
+    except_expr: ExprNode,
+    display_name: String,
+    stored_fields: [String],
+    computed_fields: [String],
+    diagnostics: ^[Diagnostic],
+) -> NameTable? {
+    elements: if ast_expr_kind(tables, except_expr) == {
+        .ListLit -> {
+            list_lit_view: ast_expr_list_lit(tables, except_expr)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            items: ast_view_owned(list_lit_view.elements)
+            items
+        }
+        .TypedLit -> {
+            typed_lit_view: ast_expr_typed_lit(tables, except_expr)
+            body: typed_lit_view.body
+            if body == {
+                .Empty -> [ExprNode]{}
+                .Elements(items) -> items
+                .Fields(_) | .Entries(_) | .Value(_) | .ByteText(_) -> {
+                    diagnostics.push(sema_error("E0976", ast_expr_span(tables, except_expr), "`#EveryField` `except:` must be a list of field key paths", "`except:` lists the stored fields of `{display_name}` to skip, such as `except: [.cache]`", "write a list of leading-dot field names like `except: [.cache]`"))
+                    return None
+                }
+            }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
+            diagnostics.push(sema_error("E0976", ast_expr_span(tables, except_expr), "`#EveryField` `except:` must be a list of field key paths", "`except:` lists the stored fields of `{display_name}` to skip, such as `except: [.cache]`", "write a list of leading-dot field names like `except: [.cache]`"))
+            return None
+        }
+    }
+    listed_stored: if stored_fields.len() == 0 { "none" } else { ([loop name in stored_fields { "`{name}`" }]).join(", ") }
+    ^skipped: name_table_sized(8)
+    ^had_error: false
+    loop entry in elements {
+        entry_span: Span{start: ast_expr_source_start(tables, entry), end: ast_expr_span(tables, entry).end}
+        if ast_expr_kind(tables, entry) == .Field && sema_expr_is_bare_subject(tables, tables, ast_expr_field(tables, entry).base) {
+            field_view: ast_expr_field(tables, entry)
+            member: field_view.member
+            member_span: field_view.span
+            if name_find(skipped, ast_name_text(ast_names, member)) != None {
+                diagnostics.push(sema_error("E0976", entry_span, "duplicate skipped field `.{ast_name_text(ast_names, member)}` in `#EveryField` `except:`", "each deliberately skipped stored field of `{display_name}` should appear at most once in `except:`", "remove the duplicate `.{ast_name_text(ast_names, member)}` from `except:`"))
+                had_error = true
+                skip
+            }
+            ^is_computed: false
+            loop comp in computed_fields {
+                if comp == ast_name_text(ast_names, member) { is_computed = true }
+            }
+            if is_computed {
+                diagnostics.push(sema_error("E0976", entry_span, "`.{ast_name_text(ast_names, member)}` is a computed field of `{display_name}` and cannot be listed in `except:`", "`#EveryField(of: {display_name})` only checks stored fields, so computed fields are already excluded", "remove `.{ast_name_text(ast_names, member)}` from `except:`"))
+                had_error = true
+                skip
+            }
+            ^is_stored: false
+            loop stored in stored_fields {
+                if stored == ast_name_text(ast_names, member) { is_stored = true }
+            }
+            if !is_stored {
+                nearest: sema_every_field_nearest_stored(ast_name_text(ast_names, member), stored_fields)
+                fix: if nearest == .Val(found) { "did you mean `.{found}`?" } else { "remove `.{ast_name_text(ast_names, member)}` or name one of `{display_name}`'s stored fields: {listed_stored}" }
+                diag: sema_error("E0976", entry_span, "`{display_name}` has no stored field `{ast_name_text(ast_names, member)}` to skip", "every field in `#EveryField(of: {display_name}, except: [...])` must exist on `{display_name}` so deleted or renamed fields never leave stale exclusions behind", fix)
+                if nearest == .Val(found) {
+                    diagnostics.push(diagnostic_with_edit(diag, TextEdit{span: member_span, new_text: found}))
+                } else {
+                    diagnostics.push(diag)
+                }
+                had_error = true
+                skip
+            }
+            ^_: name_intern(^skipped, ast_name_text(ast_names, member))
+            skip
+        }
+        if sema_field_ref_extract_chain(ast_names, tables, tables, entry) != None {
+            chain_text: sema_expr_bare_member_chain_text(ast_names, tables, tables, entry)
+            diagnostics.push(sema_error("E0976", entry_span, "`{chain_text}` in `except:` must name a direct stored field of `{display_name}`", "`#EveryField(of: {display_name})` checks direct stored fields of `{display_name}` only, not nested sub-fields", "skip the direct field on `{display_name}` (one of {listed_stored}), or annotate a helper for the nested struct"))
+            had_error = true
+            skip
+        }
+        diagnostics.push(sema_error("E0976", entry_span, "invalid entry in `#EveryField` `except:`", "each entry in `except:` must be a leading-dot stored field key path on `{display_name}`, such as `.cache`", "write a leading-dot stored field name from {listed_stored}"))
+        had_error = true
+    }
+    if had_error { None } else { Val(skipped) }
+}
+
+sema_every_field_resolve_target: fn(type_delta: ^[InternerDelta], tables: ASTTables, marker: Marker, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> SemaEveryFieldTarget? {
+    if marker.args.len() < 1 || marker.args.len() > 2 { return None }
+    of_index: sema_every_field_arg_index(program.registration_graph.interner.names, marker, "of", Val(0)) ?? return None
+    arg_expr: sema_marker_rules_marker_expression(marker, of_index) ?? return None
+    resolved: sema_every_field_resolve_expr_type(^type_delta, tables, arg_expr, environment, program, generic_params)
+    if type_is_none(resolved) {
+        diagnostics.push(sema_error("E0974", marker.span, "`#EveryField(of: ...)` requires a struct type", "`#EveryField` checks every stored field of one struct type", "pass a struct type name, such as `#EveryField(of: Order)`"))
+        return None
+    }
+    graph: program.registration_graph
+    row_ref: sema_type_resolve_nominal_row(^type_delta, graph, resolved, environment.module_identity) ?? {
+        shown: type_name(types_syntax(program.registration_graph.interner, type_delta, resolved))
+        diagnostics.push(sema_error("E0974", marker.span, "`#EveryField(of: {shown})` requires a struct type", "`{shown}` is not a struct type, so it has no stored struct fields to check", "name a struct type in `#EveryField(of: ...)`"))
+        return None
+    }
+    nominal: graph.modules[row_ref.module_index].nominals[row_ref.row]
+    if nominal.kind != SemaRegistrationNominalKind.Struct {
+        shown: nominal.symbol.name
+        diagnostics.push(sema_error("E0974", marker.span, "`#EveryField(of: {shown})` requires a struct type", "`{shown}` is not a struct — `#EveryField` only checks stored fields of a struct", "use a struct type with `#EveryField(of: ...)`, or exhaustive `if == {{ … }}` matching for enums"))
+        return None
+    }
+    ^type_args: [Type]?{None}
+    if types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(_, args) {
+        resolved_args: [loop arg in args { sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, arg, environment.module_identity, generic_params)) }]
+        type_args = Val([loop each_type in resolved_args { types_syntax(program.registration_graph.interner, type_delta, each_type) }])
+    }
+    display_name: if type_args == .Val(args) {
+        shown_args: ([loop arg in args { type_name(arg) }]).join(", ")
+        "{nominal.symbol.name}<{shown_args}>"
+    } else { "{nominal.symbol.name}" }
+    // Check stored-field visibility fail-closed: a caller that cannot see a
+    // private stored field cannot exhaustively cover the struct.
+    ^inline_module: Span?{None}
+    if nominal.source == .SourceAST(item) {
+        if item == .Struct(declared) { inline_module = declared.inline_module.copy() }
+    }
+    ^inaccessible: [String]{}
+    ^stored_fields: [String]{}
+    ^computed_fields: [String]{}
+    loop field in nominal.fields {
+        if sema_wire_field_is_synthetic(field.symbol.name) { skip }
+        if field.computed {
+            computed_fields.push(field.symbol.name.copy())
+            skip
+        }
+        stored_fields.push(field.symbol.name.copy())
+        if !sema_expression_field_visible(field.symbol.visibility == 2, field.symbol.visibility == 1, nominal.symbol.module_identity, inline_module, marker.span, false, environment, program) {
+            inaccessible.push("`{field.symbol.name}`")
+        }
+    }
+    if inaccessible.len() > 0 {
+        listed: inaccessible.join(", ")
+        noun: if inaccessible.len() == 1 { "field" } else { "fields" }
+        verb: if inaccessible.len() == 1 { "is" } else { "are" }
+        diagnostics.push(sema_error("E0974", marker.span, "`#EveryField(of: {display_name})` cannot check inaccessible private {noun} {listed}", "stored {noun} {listed} on `{display_name}` {verb} not visible in this module, so this function cannot read every stored field of `{display_name}`", "move this `#EveryField` function into `{nominal.symbol.name}`'s module, or make {listed} visible"))
+        return None
+    }
+    ^skipped: name_table_sized(8)
+    except_index: sema_every_field_arg_index(program.registration_graph.interner.names, marker, "except", if marker.args.len() == 2 && of_index == 0 { Val(1) } else { None })
+    if except_index == .Val(ex_idx) {
+        if sema_marker_rules_marker_expression(marker, ex_idx) == .Val(except_expr) {
+            parsed_skipped: sema_every_field_parse_except(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, except_expr, display_name, stored_fields, computed_fields, ^diagnostics) ?? return None
+            skipped = parsed_skipped
+        }
+    }
+    type_args_ids: if type_args == .Val(items) {
+        Val([loop item in items { types_intern_syntax(program.registration_graph.interner, ^type_delta, item) }])
+    } else {
+        None
+    }
+    Val(SemaEveryFieldTarget{
+        symbol_id: nominal.symbol.id,
+        module_index: row_ref.module_index,
+        nominal_row: row_ref.row,
+        display_name: display_name,
+        type_args: type_args_ids,
+        marker_span: marker.span,
+        skipped: skipped,
+    })
+}
+
+sema_every_field_target_duplicate: fn(targets: [SemaEveryFieldTarget], candidate: SemaEveryFieldTarget) -> Bool {
+    loop existing in targets {
+        if existing.symbol_id != candidate.symbol_id { skip }
+        if existing.type_args == None || candidate.type_args == None { return true }
+        if existing.type_args == candidate.type_args { return true }
+    }
+    false
+}
+
+sema_every_field_node_type: fn(interner: Interner, type_delta: [InternerDelta], tree: BodyTree, id: Int) -> TypeID {
+    _: interner
+    _: type_delta
+    checked_expr_type_id(tree.expr_types, id) ?? type_none()
+}
+
+sema_every_field_type_matches: fn(type_delta: ^[InternerDelta], ty: TypeID, target: SemaEveryFieldTarget, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> Bool {
+    resolved: sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, ty, environment.module_identity, generic_params))
+    graph: program.registration_graph
+    row_ref: sema_type_resolve_nominal_row(^type_delta, graph, resolved, environment.module_identity) ?? return false
+    nominal: graph.modules[row_ref.module_index].nominals[row_ref.row]
+    if nominal.symbol.id != target.symbol_id { return false }
+    if target.type_args == .Val(expected_args) {
+        if types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(_, actual_args) {
+            if actual_args.len() != expected_args.len() { return false }
+            loop index in 0..<expected_args.len() {
+                actual: sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, actual_args[index], environment.module_identity, generic_params))
+                if actual != expected_args[index] { return false }
+            }
+            return true
+        }
+        return false
+    }
+    true
+}
+
+sema_every_field_struct_field_type: fn(type_delta: ^[InternerDelta], struct_ty: TypeID, field_name: String, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> TypeID {
+    resolved: sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, struct_ty, environment.module_identity, generic_params))
+    graph: program.registration_graph
+    row_ref: sema_type_resolve_nominal_row(^type_delta, graph, resolved, environment.module_identity) ?? return type_none()
+    nominal: graph.modules[row_ref.module_index].nominals[row_ref.row]
+    if nominal.kind != SemaRegistrationNominalKind.Struct { return type_none() }
+    generic_names: [loop parameter in nominal.generic_params { parameter.name.copy() }]
+    actual_args: if types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(_, args) { args } else { [TypeID]{} }
+    loop field in nominal.fields {
+        if field.symbol.name == field_name {
+            resolved_field: sema_type_resolve_member_type(^type_delta, graph, nominal, field.ty)
+            if generic_names.len() > 0 && actual_args.len() == generic_names.len() {
+                return sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, resolved_field, generic_names, actual_args)
+            }
+            return resolved_field
+        }
+    }
+    type_none()
+}
+
+sema_every_field_variant_payload_types: fn(type_delta: ^[InternerDelta], enum_ty: TypeID, variant_name: String, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> [TypeID] {
+    resolved: sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, enum_ty, environment.module_identity, generic_params))
+    graph: program.registration_graph
+    row_ref: sema_type_resolve_nominal_row(^type_delta, graph, resolved, environment.module_identity) ?? return [TypeID]{}
+    nominal: graph.modules[row_ref.module_index].nominals[row_ref.row]
+    if nominal.kind != SemaRegistrationNominalKind.Enum { return [TypeID]{} }
+    generic_names: [loop parameter in nominal.generic_params { parameter.name.copy() }]
+    actual_args: if types_view(program.registration_graph.interner, type_delta, resolved) == .Apply(_, args) { args } else { [TypeID]{} }
+    ^out: [Type]{}
+    loop variant in nominal.variants {
+        if variant.symbol.name != variant_name { skip }
+        if variant.payload == {
+            .Unit -> {}
+            .Single(ty, _) -> {
+                ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+                resolved_ty: sema_type_resolve_member_type(^type_delta, graph, nominal, ty_id)
+                out.push(if generic_names.len() > 0 && actual_args.len() == generic_names.len() { types_syntax(program.registration_graph.interner, type_delta, sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, resolved_ty, generic_names, actual_args)) } else { types_syntax(program.registration_graph.interner, type_delta, resolved_ty) })
+            }
+            .Named(fields) -> {
+                loop field in fields {
+                    ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, field.ty)
+                    resolved_ty: sema_type_resolve_member_type(^type_delta, graph, nominal, ty_id2)
+                    out.push(if generic_names.len() > 0 && actual_args.len() == generic_names.len() { types_syntax(program.registration_graph.interner, type_delta, sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, resolved_ty, generic_names, actual_args)) } else { types_syntax(program.registration_graph.interner, type_delta, resolved_ty) })
+                }
+            }
+        }
+        break
+    }
+    [loop each_type in out { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
+}
+
+sema_every_field_option_inner: fn(type_table: Interner, type_delta: [InternerDelta], subject_ty: TypeID) -> TypeID {
+    st: TypeID{id: subject_ty.id}
+    if type_is_none(st) { return type_none() }
+    if types_view(type_table, type_delta, st) == .Tagged(_, inner) { return sema_every_field_option_inner(type_table, type_delta, inner) }
+    if types_view(type_table, type_delta, st) == .Option(value_ty) { return value_ty }
+    type_none()
+}
+
+sema_every_field_result_part: fn(type_table: Interner, type_delta: [InternerDelta], subject_ty: TypeID, is_ok: Bool) -> TypeID {
+    st: TypeID{id: subject_ty.id}
+    if type_is_none(st) { return type_none() }
+    if types_view(type_table, type_delta, st) == .Tagged(_, inner) { return sema_every_field_result_part(type_table, type_delta, inner, is_ok) }
+    if types_view(type_table, type_delta, st) == .Result(ok_ty, err_ty) { return if is_ok { ok_ty } else { err_ty } }
+    type_none()
+}
+
+sema_every_field_list_elem: fn(type_table: Interner, type_delta: [InternerDelta], subject_ty: TypeID) -> TypeID {
+    st: TypeID{id: subject_ty.id}
+    if type_is_none(st) { return type_none() }
+    if types_view(type_table, type_delta, st) == .Tagged(_, inner) { return sema_every_field_list_elem(type_table, type_delta, inner) }
+    if types_view(type_table, type_delta, st) == {
+        .List(inner) | .FixedList(inner, _) -> inner
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
+    }
+}
+
+sema_every_field_map_value: fn(type_table: Interner, type_delta: [InternerDelta], subject_ty: TypeID) -> TypeID {
+    st: TypeID{id: subject_ty.id}
+    if type_is_none(st) { return type_none() }
+    if types_view(type_table, type_delta, st) == .Tagged(_, inner) { return sema_every_field_map_value(type_table, type_delta, inner) }
+    if types_view(type_table, type_delta, st) == .Map(_, _, value_ty) { return value_ty }
+    type_none()
+}
+
+sema_every_field_pattern: fn(type_delta: ^[InternerDelta], shape: BodyPatternShape, subject_ty: TypeID, target: SemaEveryFieldTarget, read: ^NameTable, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) {
+    if shape == {
+        .Struct(fields, _) -> {
+            matched: if !type_is_none(subject_ty) { sema_every_field_type_matches(^type_delta, subject_ty, target, environment, program, generic_params) } else { false }
+            loop field in fields {
+                if field == {
+                    .Bind(field_name, local, _) -> {
+                        if matched && local != "_" { ^_: name_intern(^read, field_name) }
+                    }
+                    .Value(field_name, _, _) -> {
+                        if matched { ^_: name_intern(^read, field_name) }
+                    }
+                    .Nested(field_name, nested, _) -> {
+                        if matched { ^_: name_intern(^read, field_name) }
+                        nested_ty: if !type_is_none(subject_ty) { sema_every_field_struct_field_type(^type_delta, subject_ty, field_name, environment, program, generic_params) } else { type_none() }
+                        sema_every_field_pattern(^type_delta, nested.shape, nested_ty, target, ^read, environment, program, generic_params)
+                    }
+                }
+            }
+        }
+        .Or(alternatives, _) -> {
+            loop alternative in alternatives {
+                sema_every_field_pattern(^type_delta, alternative, subject_ty, target, ^read, environment, program, generic_params)
+            }
+        }
+        .Present(_, _, inner, _) -> {
+            if inner == .Val(nested) {
+                sema_every_field_pattern(^type_delta, nested.shape, sema_every_field_option_inner(program.registration_graph.interner, type_delta, subject_ty), target, ^read, environment, program, generic_params)
+            }
+        }
+        .Ok(_, _, inner, _) -> {
+            if inner == .Val(nested) {
+                sema_every_field_pattern(^type_delta, nested.shape, sema_every_field_result_part(program.registration_graph.interner, type_delta, subject_ty, true), target, ^read, environment, program, generic_params)
+            }
+        }
+        .Err(_, _, inner, _) -> {
+            if inner == .Val(nested) {
+                sema_every_field_pattern(^type_delta, nested.shape, sema_every_field_result_part(program.registration_graph.interner, type_delta, subject_ty, false), target, ^read, environment, program, generic_params)
+            }
+        }
+        .List(items, _, _) -> {
+            elem_ty: sema_every_field_list_elem(program.registration_graph.interner, type_delta, subject_ty)
+            loop item in items {
+                if item == .Nested(nested) {
+                    sema_every_field_pattern(^type_delta, nested.shape, elem_ty, target, ^read, environment, program, generic_params)
+                }
+            }
+        }
+        .Map(entries, _, _) -> {
+            val_ty: sema_every_field_map_value(program.registration_graph.interner, type_delta, subject_ty)
+            loop entry in entries {
+                if entry.slot == .Nested(nested) {
+                    sema_every_field_pattern(^type_delta, nested.shape, val_ty, target, ^read, environment, program, generic_params)
+                }
+            }
+        }
+        .Variant(variant_name, bindings, _, _) -> {
+            payload_tys: if !type_is_none(subject_ty) { sema_every_field_variant_payload_types(^type_delta, subject_ty, variant_name, environment, program, generic_params) } else { [TypeID]{} }
+            loop (index, binding) in bindings {
+                if binding == .Nested(nested) {
+                    slot_ty: if index < payload_tys.len() { Val(payload_tys[index]) } else { None }
+                    sema_every_field_pattern(^type_delta, nested.shape, slot_ty ?? type_none(), target, ^read, environment, program, generic_params)
+                }
+            }
+        }
+        .Absent(_) | .Range(_, _, _) | .Text(_, _) | .Binary(_, _) -> {}
+    }
+}
+
+sema_every_field_if_cond: fn(condition: BodyIfCond, tree: BodyTree, target: SemaEveryFieldTarget, read: ^NameTable, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: ^[InternerDelta]) {
+    if condition == {
+        .Plain(_) -> {}
+        .And(left, right) -> {
+            sema_every_field_if_cond(left, tree, target, ^read, environment, program, generic_params, ^type_delta)
+            sema_every_field_if_cond(right, tree, target, ^read, environment, program, generic_params, ^type_delta)
+        }
+        .IfLet(pattern, subj) -> {
+            subj_ty: sema_every_field_node_type(program.registration_graph.interner, type_delta, tree, subj)
+            sema_every_field_pattern(^type_delta, pattern.shape, subj_ty, target, ^read, environment, program, generic_params)
+        }
+    }
+}
+
+sema_every_field_note_guard_path: fn(path: [TFieldRef], target: SemaEveryFieldTarget, read: ^NameTable) {
+    loop field in path {
+        if field.owner == Val(target.symbol_id) {
+            ^_: name_intern(^read, field.name)
+        }
+    }
+}
+
+sema_every_field_field_node_matches: fn(receiver: Int, field: TFieldRef, tree: BodyTree, target: SemaEveryFieldTarget, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: ^[InternerDelta]) -> Bool {
+    if target.type_args != None {
+        recv_ty: sema_every_field_node_type(program.registration_graph.interner, type_delta, tree, receiver)
+        if type_is_none(recv_ty) { return false }
+        return sema_every_field_type_matches(^type_delta, recv_ty, target, environment, program, generic_params)
+    }
+    if field.owner == Val(target.symbol_id) { return true }
+    if field.owner == None {
+        recv_ty: sema_every_field_node_type(program.registration_graph.interner, type_delta, tree, receiver)
+        if type_is_none(recv_ty) { return false }
+        return sema_every_field_type_matches(^type_delta, recv_ty, target, environment, program, generic_params)
+    }
+    false
+}
+
+// The stored field names of `target` the body reads, each interned once.
+sema_every_field_collect_reads: fn(tree: BodyTree, written: [Int:Bool], target: SemaEveryFieldTarget, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: ^[InternerDelta]) -> NameTable {
+    ^read: name_table_sized(16)
+    interner: program.registration_graph.interner
+    loop statement in tree.stmts {
+        if statement == .StructDestructure(temp, _, _, binds, _) {
+            if sema_every_field_type_matches(^type_delta, temp.ty, target, environment, program, generic_params) {
+                loop bind in binds {
+                    if bind.local.name != "_" { ^_: name_intern(^read, bind.field) }
+                }
+            }
+        }
+        if statement == .RefutableBind(pattern, init, _, _) {
+            init_ty: sema_every_field_node_type(interner, type_delta, tree, init)
+            sema_every_field_pattern(^type_delta, pattern.shape, init_ty, target, ^read, environment, program, generic_params)
+        }
+        if statement == .If(condition, _, _, _, _) {
+            sema_every_field_if_cond(condition, tree, target, ^read, environment, program, generic_params, ^type_delta)
+        }
+        if statement == .Match(subject, arms, _, _) {
+            subj_ty: sema_every_field_node_type(interner, type_delta, tree, subject)
+            loop arm in arms {
+                sema_every_field_pattern(^type_delta, arm.pattern.shape, subj_ty, target, ^read, environment, program, generic_params)
+            }
+        }
+        if statement == .EnumMatch(scrutinee, arms, _, _, _) {
+            subj_ty: sema_every_field_node_type(interner, type_delta, tree, scrutinee)
+            loop arm in arms {
+                sema_every_field_pattern(^type_delta, arm.pattern.shape, subj_ty, target, ^read, environment, program, generic_params)
+            }
+        }
+    }
+    loop node in tree.nodes {
+        kind: node.kind
+        if kind == .Field(receiver, field) && written.get(node.id) == None {
+            if sema_every_field_field_node_matches(receiver, field, tree, target, environment, program, generic_params, ^type_delta) {
+                ^_: name_intern(^read, field.name)
+            }
+        }
+        if kind == .OptField(base, member, _) {
+            inner: sema_every_field_option_inner(program.registration_graph.interner, type_delta, sema_every_field_node_type(interner, type_delta, tree, base))
+            if !type_is_none(inner) {
+                if sema_every_field_type_matches(^type_delta, inner, target, environment, program, generic_params) {
+                    ^_: name_intern(^read, member)
+                }
+            }
+        }
+        if kind == .PatternMatches(subject, pattern) {
+            subj_ty: sema_every_field_node_type(interner, type_delta, tree, subject)
+            sema_every_field_pattern(^type_delta, pattern.shape, subj_ty, target, ^read, environment, program, generic_params)
+        }
+        if kind == .IfExpr(condition, _, _, _, _) {
+            sema_every_field_if_cond(condition, tree, target, ^read, environment, program, generic_params, ^type_delta)
+        }
+        if kind == .SharedGuardMap(_, path, _) {
+            sema_every_field_note_guard_path(path, target, ^read)
+        }
+        if kind == .SharedGuardSplit(_, first, second, _) {
+            sema_every_field_note_guard_path(first, target, ^read)
+            sema_every_field_note_guard_path(second, target, ^read)
+        }
+    }
+    read
+}

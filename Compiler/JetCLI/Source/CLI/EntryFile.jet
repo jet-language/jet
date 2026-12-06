@@ -1,0 +1,178 @@
+// The entry file of a program given on the command line (`jet -e CODE`) or on
+// standard input (`jet run -`). A compile reads sources from files, so the
+// program is written to one under the user cache directory
+// (`$XDG_CACHE_HOME/jet/scripts/<kind>`, else `~/.cache/jet/scripts/<kind>`),
+// named by its content hash. Every run compiles; nothing else is kept there.
+use {
+    entry_crypto: core.crypto
+    cli_files: core.files
+    cli_sys: core.sys
+    jet_lexer.[TOKEN_COLON, TOKEN_DOT, TOKEN_EOF, TOKEN_IDENT, TOKEN_KW_IF, TOKEN_KW_USE, lex, statement_starts]
+    jet_parser.[parse_source]
+}
+
+// The directory entry files live in, or None when there is no user cache
+// directory.
+jet_cli_entry_dir: fn() -> String? {
+    if cli_sys.get("XDG_CACHE_HOME") == .Val(cache) {
+        if cache.starts_with("/") { return Val("{cache}/jet/scripts") }
+    }
+    home: cli_sys.home_dir() ?? return None
+    Val("{home}/.cache/jet/scripts")
+}
+
+// The entry file `jet -e CODE` runs: CODE as the body of `run: fn`, its
+// declarations above `run: fn` (jet_cli_eval_items), written as the `eval`
+// entry file of its source (jet_cli_entry_file). A `;` is the line break it
+// means in a file, so the file holds CODE as written, but for a
+// final value `if` (jet_cli_eval_final_if), and opens with `use core` when
+// CODE reads a Core module by its full name (jet_cli_eval_names_core): the
+// compile request of an `eval` entry file (Request.jet jet_cli_driver_request)
+// shows the value of its last statement (JetSema Calls/Direct.jet
+// sema_eval_entry_show).
+jet_cli_eval_file: fn(code: String) -> String? {
+    split: jet_cli_eval_items(code)
+    items: if jet_cli_eval_names_core(code) { "use core\n{split.items}" } else { split.items }
+    at: jet_cli_eval_final_if(split.body) ?? return jet_cli_entry_file("eval", "{items}{JET_CLI_EVAL_HEAD}{split.body}\n}}\n")
+    head: jet_cli_repl_bytes(split.body, 0, at)
+    tail: jet_cli_repl_bytes(split.body, at, split.body.count_bytes())
+    jet_cli_entry_file("eval", "{items}{JET_CLI_EVAL_HEAD}{head}({tail})\n}}\n")
+}
+
+// The opening of the `run: fn` an `-e` body goes in.
+JET_CLI_EVAL_HEAD: "run: fn() {{\n"
+
+// Whether `code` reads a Core module by its full name
+// (`core.files.exists("out.txt")`) and binds no `core` of its own (`use core`,
+// `use core: …`, `core: …`, `^core: …`). A one-liner has no room for a `use`
+// line, so its entry file gets `use core`, which binds the Core root as a
+// namespace, as it does in a file.
+jet_cli_eval_names_core: fn(code: String) -> Bool {
+    tokens: lex(code.bytes()).tokens
+    ^reads: false
+    loop (index, token) in tokens {
+        if token.kind != TOKEN_IDENT || jet_cli_repl_bytes(code, token.span.start, token.span.end) != "core" {
+            skip
+        }
+        before: if index > 0 { tokens[index - 1].kind } else { TOKEN_EOF }
+        after: if index + 1 < tokens.len() { tokens[index + 1].kind } else { TOKEN_EOF }
+        if (before == TOKEN_KW_USE && after != TOKEN_DOT) || after == TOKEN_COLON { return false }
+        if after == TOKEN_DOT && before != TOKEN_DOT { reads = true }
+    }
+    reads
+}
+
+// Where the final `if` of `body` starts when that `if` is a value: `->`
+// branches with an `else`, or a dispatch (`if x == { … }`). The body of
+// `run: fn` has no result, so there such an `if` reads as a statement whose
+// value arms are E0003; in parentheses (jet_cli_eval_file) it is the value
+// the code ends in, and the `(` before it keeps every line number. The final
+// `if` opens the last statement at bracket depth zero that starts with `if`,
+// and runs to the end of `body`. It counts only when a body with a result
+// reads it, `run`'s body does not and the parenthesized form does, so a
+// statement `if`, a syntax error and any other code stay as written. None
+// otherwise.
+jet_cli_eval_final_if: fn(body: String) -> Int? {
+    bytes: body.bytes()
+    tokens: lex(bytes).tokens
+    starts: statement_starts(tokens)
+    ^start: -1
+    ^line: 0
+    loop token in tokens {
+        if token.kind == TOKEN_EOF { break }
+        if line < starts.len() && token.span.start >= starts[line] {
+            if token.kind == TOKEN_KW_IF { start = token.span.start }
+            loop line < starts.len() && starts[line] <= token.span.start { line += 1 }
+        }
+    }
+    if start < 0 { return None }
+    tail: jet_cli_repl_bytes(body, start, bytes.len())
+    if jet_cli_eval_parses(tail, "") || !jet_cli_eval_parses(tail, " -> Int") || !jet_cli_eval_parses("({tail})", "") {
+        return None
+    }
+    Val(start)
+}
+
+// Whether `body` parses with no error as the body of a `run` function whose
+// result is spelled `result` ("" for none).
+jet_cli_eval_parses: fn(body: String, result: String) -> Bool {
+    parsed: parse_source("run: fn(){result} {{\n{body}\n}}\n".bytes())
+    jet_cli_errors(parsed.diagnostics).len() == 0
+}
+
+// `code` parted as a REPL cell parts its input: each statement at bracket
+// depth zero that parses alone as declarations (a type, a function, an impl,
+// a `use`) is an item, in order; every other statement, a binding such as
+// `x: 1` included, stays in the body as written, with the `;` or line break
+// that ends it.
+jet_cli_eval_items: fn(code: String) -> {items: String, body: String} {
+    bytes: code.bytes()
+    starts: statement_starts(lex(bytes).tokens)
+    ^items: ""
+    ^body: ""
+    loop (index, start) in starts {
+        end: if index + 1 < starts.len() { starts[index + 1] } else { bytes.len() }
+        statement: jet_cli_repl_bytes(code, start, end)
+        if jet_cli_eval_declares(statement) {
+            items += "{statement}\n"
+            skip
+        }
+        body += statement
+    }
+    {items: items, body: body}
+}
+
+// Whether `line` alone parses as declarations and nothing else: no
+// constant, which in a body is the binding it spells.
+jet_cli_eval_declares: fn(line: String) -> Bool {
+    parsed: parse_source(line.bytes())
+    if jet_cli_errors(parsed.diagnostics).len() > 0 { return false }
+    if parsed.program.items.len() == 0 && parsed.program.imports.len() == 0 { return false }
+    loop item in parsed.program.items {
+        if item == .Const(_) { return false }
+    }
+    true
+}
+
+// The entry file that holds `source`, a program given on the command line
+// (`jet -e`) or on standard input (`jet run -`): under the `kind` directory
+// of jet_cli_entry_dir and named by its content hash, so a rerun of the same
+// source names the same file and its diagnostics the same path. It is written
+// beside its place and renamed into it, so a concurrent run never reads part
+// of it. None when there is no user cache directory to hold it.
+jet_cli_entry_file: fn(kind: String, source: String) -> String? {
+    entries: jet_cli_entry_dir() ?? return None
+    directory: "{entries}/{kind}"
+    path: "{directory}/{entry_crypto.sha256(source.bytes()).hex()}.jet"
+    if cli_files.read(path) == .Ok(written) {
+        if written == source { return Val(path) }
+    }
+    cli_files.create_dir_all(directory) !! return None
+    staged: "{path}.{cli_sys.pid()}"
+    cli_files.write(staged, source) !! return None
+    if cli_files.rename(staged, path) == .Err(_) {
+        cli_files.remove(staged).drop("a staged entry file is never read")
+        return None
+    }
+    Val(path)
+}
+
+// Whether `file` is the entry file `jet run -` wrote for its piped source
+// (jet_cli_entry_file's `stdin` kind). The command named that program `-`.
+jet_cli_stdin_entry: fn(file: String) -> Bool { jet_cli_entry_of_kind(file, "stdin") }
+
+// Whether `file` is an entry file of jet_cli_entry_file's `kind`: a 64-digit
+// content hash under `jet/scripts/<kind>`.
+jet_cli_entry_of_kind: fn(file: String, kind: String) -> Bool {
+    if !file.ends_with(".jet") { return false }
+    raw: file.bytes()
+    stem: raw.len() - 4 - 64
+    if stem < 0 { return false }
+    head: String.from_bytes(raw[0..<stem]) !! return false
+    if !head.ends_with("/jet/scripts/{kind}/") { return false }
+    loop byte in raw[stem..<(stem + 64)] {
+        code: Int{byte}
+        if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) { return false }
+    }
+    true
+}

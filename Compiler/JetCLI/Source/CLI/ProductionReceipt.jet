@@ -40,24 +40,24 @@ JetCLIEnvVar: struct {
 // command's discovery cache: its walk climbs the directories the pinned
 // toolchain check climbed (jet_cli_pinned_toolchain).
 jet_cli_production_receipt_env: fn(cache: ^WorkspaceDeclarationCache, file: String, program_args: [String]) -> [JetCLIEnvVar] {
-    cwd: cli_sys.current_dir() ?? "."
-    source_file: if file.starts_with("/") -> file.copy() else -> "{cwd}/{file}"
-    root: jet_cli_selected_project_root(cache, jet_cli_parent(source_file) ?? ".") ?? cwd.move()
+    cwd: cli_sys.current_dir() !! "."
+    source_file: if file.starts_with("/") { file.copy() } else { "{cwd}/{file}" }
+    root: jet_cli_selected_project_root(^cache, jet_cli_parent(source_file) ?? ".") !! cwd.move()
     entry: jet_cli_production_entry(source_file, root)
-    source_digest: jet_cli_source_hash(cli_files.read_bytes(source_file) ?? [U8]{})
+    source_digest: jet_cli_source_hash(cli_files.read_bytes(source_file) !! [U8]{})
 
     ^closure: "jet-production-closure-v1".bytes()
     closure.push(U8{0})
-    jet_driver_run_receipt_frame(closure, entry.bytes())
-    jet_driver_run_receipt_frame(closure, source_digest.bytes())
+    jet_driver_run_receipt_frame(^closure, entry.bytes())
+    jet_driver_run_receipt_frame(^closure, source_digest.bytes())
     package: jet_cli_manifest_root(jet_cli_parent(source_file) ?? ".")
-    jet_cli_production_project_input(closure, package, root, "manifest")
-    jet_cli_production_project_input(closure, package, root, "lock")
+    jet_cli_production_project_input(^closure, package, root, "manifest")
+    jet_cli_production_project_input(^closure, package, root, "lock")
     closure_digest: jet_cli_source_hash(closure)
 
     ^inputs: "jet-production-inputs-v1".bytes()
     inputs.push(U8{0})
-    loop argument in program_args -> jet_driver_run_receipt_frame(inputs, argument.bytes())
+    loop argument in program_args { jet_driver_run_receipt_frame(^inputs, argument.bytes()) }
     input_digest: jet_cli_source_hash(inputs)
     count: "{program_args.len()}"
     count_digest: jet_cli_source_hash(count.bytes())
@@ -65,14 +65,14 @@ jet_cli_production_receipt_env: fn(cache: ^WorkspaceDeclarationCache, file: Stri
 
     ^identity: "jet-production-failure-v1".bytes()
     identity.push(U8{0})
-    jet_driver_run_receipt_frame(identity, entry.bytes())
-    jet_driver_run_receipt_frame(identity, source_digest.bytes())
-    jet_driver_run_receipt_frame(identity, closure_digest.bytes())
-    jet_driver_run_receipt_frame(identity, input_digest.bytes())
-    jet_driver_run_receipt_frame(identity, JET_CLI_PRODUCTION_TARGET.bytes())
+    jet_driver_run_receipt_frame(^identity, entry.bytes())
+    jet_driver_run_receipt_frame(^identity, source_digest.bytes())
+    jet_driver_run_receipt_frame(^identity, closure_digest.bytes())
+    jet_driver_run_receipt_frame(^identity, input_digest.bytes())
+    jet_driver_run_receipt_frame(^identity, JET_CLI_PRODUCTION_TARGET.bytes())
     id: production_crypto.sha256(identity).hex()
-    short: String.from_bytes(id.bytes().slice(0, 16)) ?? ""
-    base: if root.ends_with("/") -> root.copy() else -> "{root}/"
+    short: String.from_bytes(id.bytes().slice(0, 16)) !! panic("jet_cli_production_receipt_env: a hex id is ASCII")
+    base: if root.ends_with("/") { root.copy() } else { "{root}/" }
 
     [JetCLIEnvVar]{
         JetCLIEnvVar{name: JET_DEVELOPMENT_RECEIPT_DIRECTORY_ENV, value: "{base}.jet/reports/production-{short}"},
@@ -90,18 +90,18 @@ jet_cli_production_receipt_env: fn(cache: ^WorkspaceDeclarationCache, file: Stri
 // `source_file` relative to `root`, else its file name.
 jet_cli_production_entry: fn(source_file: String, root: String) -> String {
     if jet_cli_production_relative(source_file, root) == .Val(relative) {
-        if relative != "" && relative != "." -> return relative
+        if relative != "" && relative != "." { return relative }
     }
     parts: source_file.split("/").to_list()
     name: parts[parts.len() - 1].copy()
-    if name == "" -> "<unknown>" else -> name
+    if name == "" { "<unknown>" } else { name }
 }
 
 // `path` below `root`.
 jet_cli_production_relative: fn(path: String, root: String) -> String? {
-    if path == root -> return Val("")
-    prefix: if root.ends_with("/") -> root.copy() else -> "{root}/"
-    if path.starts_with(prefix) -> return Val(path.removeprefix(prefix))
+    if path == root { return Val("") }
+    prefix: if root.ends_with("/") { root.copy() } else { "{root}/" }
+    if path.starts_with(prefix) { return Val(path.removeprefix(prefix)) }
     None
 }
 
@@ -110,20 +110,20 @@ jet_cli_production_relative: fn(path: String, root: String) -> String? {
 // path relative to `root`, and its digest. A package without that file, or a
 // source outside any package, adds nothing.
 jet_cli_production_project_input: fn(closure: ^[U8], package: String?, root: String, kind: String) {
-    found: package ?? return
-    path: if kind == "manifest" -> "{found}/{PACKAGE_FILE}" else -> "{found}/{UNIFIED_LOCK_FILE}"
-    bytes: cli_files.read_bytes(path) ?? return
-    jet_driver_run_receipt_frame(closure, kind.bytes())
+    found: package.copy() ?? return
+    path: if kind == "manifest" { "{found}/{PACKAGE_FILE}" } else { "{found}/{UNIFIED_LOCK_FILE}" }
+    bytes: cli_files.read_bytes(path) !! return
+    jet_driver_run_receipt_frame(^closure, kind.bytes())
     relative: jet_cli_production_relative(path, root) ?? kind.copy()
-    jet_driver_run_receipt_frame(closure, relative.bytes())
-    jet_driver_run_receipt_frame(closure, jet_cli_source_hash(bytes).bytes())
+    jet_driver_run_receipt_frame(^closure, relative.bytes())
+    jet_driver_run_receipt_frame(^closure, jet_cli_source_hash(bytes).bytes())
 }
 
 // jet's environment rows with `vars` set over them.
 jet_cli_launch_env: fn(vars: [JetCLIEnvVar]) -> [String]? {
-    if vars.len() == 0 -> return None
+    if vars.len() == 0 { return None }
     ^prefixes: [String]{}
-    loop variable in vars -> prefixes.push("{variable.name}=")
+    loop variable in vars { prefixes.push("{variable.name}=") }
     ^rows: [String]{}
     loop row in x64_process_env() {
         overridden: loop prefix in prefixes {
@@ -131,8 +131,8 @@ jet_cli_launch_env: fn(vars: [JetCLIEnvVar]) -> [String]? {
                 break true
             }
         } ?? false
-        if !overridden -> rows.push(row.copy())
+        if !overridden { rows.push(row.copy()) }
     }
-    loop variable in vars -> rows.push("{variable.name}={variable.value}")
+    loop variable in vars { rows.push("{variable.name}={variable.value}") }
     Val(rows)
 }

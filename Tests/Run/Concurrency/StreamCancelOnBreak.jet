@@ -1,0 +1,128 @@
+// A two-stage pipeline (an adapter stream over a source stream) ends the
+// same way however its consumer leaves it: a `break`, a `return` that drops
+// the stream, a consumer failure, a producer panic, or a cancel of the
+// consumer's task while it waits for the next item. Each stage is canceled
+// at its wait point and its `#Defer` runs, innermost first, before the
+// consumer goes on; a stream never pulled runs no producer code.
+Marker: struct {
+    name: String,
+
+    impl Close {
+        close: fn(^^self) { print("cleanup {self.name}") }
+    }
+}
+
+source: fn(name: String, limit: Int) -> Stream<Int> {
+    marker: Marker{name: name.copy()}
+    #Defer { close(marker) }
+    ^i: 1
+    loop i <= limit {
+        print("{name}: emit {i}")
+        emit(i)
+        i += 1
+    }
+    print("{name}: end")
+}
+
+crashing: fn() -> Stream<Int> {
+    marker: Marker{name: "crashing"}
+    #Defer { close(marker) }
+    emit(1)
+    divisor: 0
+    emit(10 /% divisor)
+}
+
+relay: fn(inbox: Receiver<Int>) -> Stream<Int> {
+    marker: Marker{name: "relay"}
+    #Defer { close(marker) }
+    loop {
+        value: inbox.receive() !! break
+        emit(value)
+    }
+}
+
+doubled: fn(input: ^^Stream<Int>) -> Stream<Int> {
+    marker: Marker{name: "doubled"}
+    #Defer { close(marker) }
+    loop v in input { emit(v * 2) }
+    print("doubled: end")
+}
+
+first_of: fn(stream: ^^Stream<Int>) -> Int {
+    loop v in stream { return v }
+    -1
+}
+
+never_pulled: fn() {
+    _: doubled(source("unpulled", 9))
+    print("built, never pulled")
+}
+
+check: fn(v: Int) Err! {
+    if v > 4 { return Err("value {v} too big") }
+}
+
+consume_failing: fn() Err! {
+    loop v in doubled(source("failing", 9)) {
+        print("got {v}")
+        check(v)!
+    }
+}
+
+sum_crashing: fn() -> Int {
+    ^total: 0
+    loop v in doubled(crashing()) {
+        print("got {v}")
+        total += v
+    }
+    total
+}
+
+failure_label: fn(failure: TaskFailure) -> String {
+    if failure == {
+        .Panicked(reason) -> "panicked: {reason}"
+        .Canceled -> "canceled"
+        .DeadlineBlown -> "deadline blown"
+    }
+}
+
+run: fn() {
+    print("-- break")
+    loop v in doubled(source("broken", 9)) {
+        print("got {v}")
+        if v == 4 { break }
+    }
+    print("-- return")
+    print("first {first_of(doubled(source("returned", 9)))}")
+    print("-- never pulled")
+    never_pulled()
+    print("-- consumer fails")
+    consume_failing() !! print("consumer failed")
+    print("-- producer panics")
+    crashed: task sum_crashing()
+    if crashed.join() == {
+        .Ok(total) -> print("total {total}")
+        .Err(failure) -> print(failure_label(failure))
+    }
+    print("-- consumer canceled while waiting")
+    {sender: tx, receiver: rx}: channel<Int>()
+    {sender: seen_tx, receiver: seen_rx}: channel<Int>()
+    consumer: task {
+        loop v in doubled(relay(rx)) {
+            print("consumer got {v}")
+            seen_tx.send(v)!
+        }
+        print("consumer saw the end")
+    }
+    tx.send(1)!
+    _: seen_rx.receive() !! 0
+    consumer.cancel()
+    if consumer.join() == {
+        .Ok(_) -> print("consumer finished")
+        .Err(failure) -> print(failure_label(failure))
+    }
+    tx.close()
+    print("-- full")
+    loop v in doubled(source("full", 2)) { print("got {v}") }
+    print("done")
+}

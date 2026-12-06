@@ -32,15 +32,17 @@ use {
     ]
 }
 
-compiler_service_test_round_trip: fn(value: CtValue) Never! {
+compiler_service_test_round_trip: fn(value: CtValue) {
     wire: compiler_service_value_wire(value) ?? panic("a config value has a wire spelling")
     text: compiler_service_render(wire)
     parsed: foundation_parse_protocol_json(text) ?? panic("the wire spelling is protocol JSON")
     back: compiler_service_value_from_wire(parsed) ?? panic("the wire spelling reads back")
-    assert(back == value, "round trip changed {text}")
+    // A CtValue can hold a closure, whose AST handles have no `==`: the
+    // round trip compares the values' structural Debug spellings.
+    assert_eq("{back:Debug}", "{value:Debug}")
 }
 
-compiler_service_test_response: fn(text: String) -> Dyn Never! {
+compiler_service_test_response: fn(text: String) -> Dyn {
     foundation_parse_protocol_json(text) ?? panic("a service response is protocol JSON")
 }
 
@@ -80,11 +82,11 @@ compiler_service_test_response: fn(text: String) -> Dyn Never! {
     assert_eq(fields.base_dir, "/tmp/project")
     assert(compiler_service_comptime_request_from(compiler_service_test_response("{{\"program\":\"x\"}}")) == None, "a request without base_dir is refused")
     if compiler_service_comptime_outcome(compiler_service_test_response(compiler_service_comptime_response(JetConfigOutcome.Value{value: CtValue.Int{value: 3}}))) == {
-        .Val(.Value(value)) -> assert(value == CtValue.Int{value: 3})
+        .Val(.Value(.Int(three))) -> assert_eq(three, 3)
         .Val(_) | .None -> panic("a value response reads back as the value")
     }
     refusal: jet_config_eval_diagnostic(None, "this config value produced no build-time value")
-    if compiler_service_comptime_outcome(compiler_service_test_response(compiler_service_comptime_response(JetConfigOutcome.Refused{diagnostic: refusal}))) == {
+    if compiler_service_comptime_outcome(compiler_service_test_response(compiler_service_comptime_response(JetConfigOutcome.Refused{diagnostic: refusal.copy()}))) == {
         .Val(.Refused(diagnostic)) -> {
             assert_eq(diagnostic.code, "E0956")
             assert_eq(diagnostic.span, None)
@@ -108,7 +110,7 @@ compiler_service_test_response: fn(text: String) -> Dyn Never! {
     assert_eq(check.file, "/p/main.jet")
     assert_eq(check.source, "run: fn() {{ }}\n")
     placed: diagnostic_from_registry("E2105", Val(Span{start: 3, end: 9}), "first", "why", "fix")
-    rows: compiler_service_check_diagnostics(compiler_service_test_response(compiler_service_check_response([Diagnostic]{placed, refusal}))) ?? panic("the check response reads back")
+    rows: compiler_service_check_diagnostics(compiler_service_test_response(compiler_service_check_response([Diagnostic]{placed.copy(), refusal}))) ?? panic("the check response reads back")
     assert_eq(rows.len(), 2)
     assert_eq(rows[0].code, "E2105")
     assert_eq(rows[0].span, Val(Span{start: 3, end: 9}))

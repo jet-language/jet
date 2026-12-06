@@ -1,0 +1,86 @@
+// A lambda or task holds a String it reads or writes through its owner's
+// storage, not a copy: a lambda that writes a captured String, a #Task(.Group)
+// child that reads a lent String, call-form tasks that pass a lent String
+// among other arguments, a task that lends it on to a nested group, and a
+// child that shares a struct holding an Atomic and a String. Each one reads
+// or changes the owner's value.
+
+#Error
+Refused: struct {
+    why: String,
+}
+
+Hits: struct {
+    count: Atomic<Int>,
+    label: String,
+}
+
+mutable_capture: fn() -> String {
+    ^text: "a"
+    grow: fn(^text, part: String) {
+        text = "{text}{part}"
+    }
+    grow("b")
+    grow("c")
+    text
+}
+
+lent_capture: fn(text: String) -> Int {
+    ^total: 0
+    g: #Task(.Group) {
+        counted: #Task { text.count_bytes() }
+        total = counted.join() !! 0
+    }
+    total
+}
+
+weigh: fn(a: Int, b: Int, c: Int, d: Int, root: String, e: Int, f: Int, g: Int) -> Int Refused! {
+    if a < 0 { return Err(Refused{why: root.copy()}) }
+    a + b + c + d + root.count_bytes() + e + f + g
+}
+
+call_form_lent: fn(root: String) -> Int Refused! {
+    ^total: 0
+    nodes: #Task(.Group) {
+        first: #Task weigh(1, 2, 3, 4, root, 5, 6, 7)!
+        second: #Task weigh(2, 3, 4, 5, root, 6, 7, 8)!
+        total = (first.join() !! 0) + (second.join() !! 0)
+    }
+    total
+}
+
+// Parts `at..` of `root`, one task each, the rest in a nested call.
+nested_lent: fn(root: String, at: Int) -> Int {
+    if at >= 3 { return 0 }
+    ^done: 0
+    parts: #Task(.Group) {
+        head: #Task {
+            ^inner: 0
+            again: #Task(.Group) {
+                deeper: #Task { root.count_bytes() + at }
+                inner = deeper.join() !! 0
+            }
+            inner
+        }
+        rest: nested_lent(root, at + 1)
+        done = (head.join() !! 0) + rest
+    }
+    done
+}
+
+shared_capture: fn() -> String {
+    tally: Hits{count: 0, label: "hits"}
+    g: #Task(.Group) {
+        bumped: #Task {
+            _: tally.count.add(tally.label.count_bytes())
+            1
+        }
+        _: bumped.join() !! 0
+    }
+    "{tally.label}={tally.count.load()}"
+}
+
+run: fn() {
+    print("{mutable_capture()} {lent_capture("hello")} {shared_capture()}")
+    print("{call_form_lent("root") !! -1} {nested_lent("abcd", 0)}")
+}

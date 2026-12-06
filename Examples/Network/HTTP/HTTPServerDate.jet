@@ -3,7 +3,7 @@
 // through unchanged. app.serve_once keeps golden output order fixed.
 package: {
     name: "http_server_date"
-    authority: { allow: [FS.Read, IO, Mem.Alloc, Net, Time, Time.Wait] }
+    authority: { allow: [Env.Read, FS.Read, IO, Net, Rand, Time] }
 }
 
 use {
@@ -23,43 +23,43 @@ handle_dated: fn(_req: HTTPRequest) -> HTTPResponse HTTPError! {
 }
 
 // `Www, DD Mon YYYY HH:MM:SS GMT` is 29 characters.
-imf_fixdate_shape: fn(value: String) -> Bool Never! {
+imf_fixdate_shape: fn(value: String) -> Bool {
     value.len() == 29 && value.slice(3..<5) == ", " && value.ends_with(" GMT")
 }
 
 run: fn() (HTTPError | NetError | TaskFailure)! {
-    listener: net.tcp_listen("127.0.0.1:0") ?? panic("bind failed")
-    addr: listener.local_addr() ?? panic("address failed")
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("bind failed")
+    addr: listener.local_addr() !! panic("address failed")
     mux: web.app()
-    mux.get("/", fn(req: HTTPRequest) { handle_root(req) })
-    mux.get("/dated", fn(req: HTTPRequest) { handle_dated(req) })
+    mux.get("/", fn(req: HTTPRequest) { handle_root(req)! })
+    mux.get("/dated", fn(req: HTTPRequest) { handle_dated(req)! })
     t: task {
-        mux.serve_once(listener) ?? panic("serve failed")
-        mux.serve_once(listener) ?? panic("serve failed")
-        mux.serve_once(listener) ?? panic("serve failed")
-        mux.serve_once(listener) ?? panic("serve failed")
+        mux.serve_once(listener) !! panic("serve failed")
+        mux.serve_once(listener) !! panic("serve failed")
+        mux.serve_once(listener) !! panic("serve failed")
+        mux.serve_once(listener) !! panic("serve failed")
     }
-    root: http.get("http://{addr}/") ?? panic("GET / failed")
+    root: http.get("http://{addr}/") !! panic("GET / failed")
     print("root date shape: {imf_fixdate_shape(root.header("date") ?? "")}")
-    missing: http.get("http://{addr}/missing") ?? panic("GET /missing failed")
+    missing: http.get("http://{addr}/missing") !! panic("GET /missing failed")
     print("404 date shape: {imf_fixdate_shape(missing.header("date") ?? "")}")
-    dated: http.get("http://{addr}/dated") ?? panic("GET /dated failed")
+    dated: http.get("http://{addr}/dated") !! panic("GET /dated failed")
     print("handler date: {dated.header("date") ?? "missing"}")
-    wire: net.tcp_connect(addr) ?? panic("connect failed")
+    wire: net.tcp_connect(addr) !! panic("connect failed")
     ^request: "".bytes()
     loop line in ["GET / HTTP/1.1", "Host: local", "Connection: close", ""] {
-        loop byte in line.bytes() -> request.push(byte)
+        loop byte in line.bytes() { request.push(byte) }
         request.push(13)
         request.push(10)
     }
-    wire.write_bytes(request) ?? panic("request failed")
+    wire.write_bytes(request) !! panic("request failed")
     ^raw: ""
     ^chunk: ""
     loop _ in 0..32 {
-        chunk = wire.read(8192) ?? panic("response failed")
-        if chunk == "" -> break
+        chunk = wire.read(8192) !! panic("response failed")
+        if chunk == "" { break }
         raw = "{raw}{chunk}"
     }
     print("date lines: {raw.split("Date: ").to_list().len() - 1}")
-    t.join() ?? panic("server failed")
+    t.join() !! panic("server failed")
 }

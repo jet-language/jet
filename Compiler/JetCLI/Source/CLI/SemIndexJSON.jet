@@ -12,13 +12,12 @@ use {
         failure_contract_shown_name,
         failure_contract_shown_type,
         failure_contract_source,
-        interner_empty,
+        interner,
         name_facts_leaf,
         type_name,
     ]
     jet_semindex.[
         SEMINDEX_SCHEMA_VERSION,
-        SemArithmetic,
         SemCall,
         SemCallable,
         SemDefinition,
@@ -38,11 +37,11 @@ use {
         semindex_access_name,
         semindex_build,
         semindex_callable,
+        semindex_local_obligations_json,
         semindex_callable_ret,
         semindex_display_text,
         semindex_failure_contract_name,
         semindex_failure_source_name,
-        semindex_policy_display,
         semindex_structural_audit,
         semindex_zone_name,
     ]
@@ -54,49 +53,49 @@ use {
 // reads this one index; without `effects` it has no effect rows
 // (semindex_build).
 jet_cli_checked_semindex: fn(result: JetDriverCompileResult, effects: Bool{true}) -> SemIndex {
-    semindex_build(result.doc_modules, result.doc_interner ?? interner_empty(), jet_cli_effect_projection(jet_cli_application_authority(result, None)), effects: effects)
+    semindex_build(result.doc_modules, result.doc_interner ?? interner(), jet_cli_effect_projection(jet_cli_application_authority(result, None)), effects: effects, name_ledger: result.doc_name_ledger)
 }
 
-jet_cli_sem_json_span: fn(span: Span) -> String Never! {
+jet_cli_sem_json_span: fn(span: Span) -> String {
     "{{\"start\":{span.start},\"end\":{span.end}}}"
 }
 
-jet_cli_sem_json_bool: fn(value: Bool) -> String Never! { if value -> "true" else -> "false" }
+jet_cli_sem_json_bool: fn(value: Bool) -> String { if value { "true" } else { "false" } }
 
-jet_cli_sem_json_optional: fn(value: String?) -> String Never! {
-    text: value ?? return "null"
+jet_cli_sem_json_optional: fn(value: String?) -> String {
+    text: value.copy() ?? return "null"
     jet_cli_json_string(text)
 }
 
-jet_cli_sem_json_strings: fn(values: [String]) -> String Never! {
-    rendered: loop value in values -> jet_cli_json_string(value)
+jet_cli_sem_json_strings: fn(values: [String]) -> String {
+    rendered: [loop value in values { jet_cli_json_string(value) }]
     "[{rendered.join(",")}]"
 }
 
-jet_cli_sem_json_unavailable: fn(unavailable: SemUnavailable) -> String Never! {
+jet_cli_sem_json_unavailable: fn(unavailable: SemUnavailable) -> String {
     "{{\"status\":\"unavailable\",\"required_stage\":{jet_cli_json_string(unavailable.required_stage)},\"reason\":{jet_cli_json_string(unavailable.reason)}}}"
 }
 
-jet_cli_sem_json_view_provenance: fn(output_path: [String], provenance: ViewProvenance) -> String Never! {
-    sources: loop source_path in provenance.sources -> {
+jet_cli_sem_json_view_provenance: fn(output_path: [String], provenance: ViewProvenance) -> String {
+    sources: [loop source_path in provenance.sources {
         source: if source_path.source == {
             .Receiver -> "{{\"kind\":\"receiver\"}}"
             .Parameter(index) -> "{{\"kind\":\"parameter\",\"index\":{index}}}"
             .Static(module_path, name) -> "{{\"kind\":\"static\",\"module\":{jet_cli_json_string(module_path)},\"name\":{jet_cli_json_string(name)}}}"
         }
-        projections: loop projection in source_path.projections -> if projection == {
+        projections: [loop projection in source_path.projections { if projection == {
             .Field(name) -> "{{\"kind\":\"field\",\"name\":{jet_cli_json_string(name)}}}"
             .Index -> "{{\"kind\":\"index\"}}"
             .Range -> "{{\"kind\":\"range\"}}"
-        }
+        } }]
         "{{\"source\":{source},\"projections\":[{projections.join(",")}]}}"
-    }
+    }]
     "{{\"output_path\":{jet_cli_sem_json_strings(output_path)},\"sources\":[{sources.join(",")}],\"mutable\":{jet_cli_sem_json_bool(provenance.mutable)}}}"
 }
 
-jet_cli_sem_json_view_map: fn(map: ViewProvenanceMap?) -> String Never! {
-    value: map ?? return "[]"
-    rendered: loop entry in value.entries -> jet_cli_sem_json_view_provenance(entry.slot, entry.value)
+jet_cli_sem_json_view_map: fn(map: ViewProvenanceMap?) -> String {
+    value: map.copy() ?? return "[]"
+    rendered: [loop entry in value.entries { jet_cli_sem_json_view_provenance(entry.slot, entry.value) }]
     "[{rendered.join(",")}]"
 }
 
@@ -108,7 +107,7 @@ jet_cli_sem_json_callable_signature: fn(callable: SemCallable, view_provenance: 
 
 // Shared fact encoding; expand uses its documented display form for views.
 jet_cli_sem_json_callable_fields: fn(callable: SemCallable, views: String, producer: String) -> String {
-    parameters: loop parameter in callable.params -> {
+    parameters: [loop parameter in callable.params {
         ^default: "null"
         ^default_source: "null"
         ^default_value: "null"
@@ -118,23 +117,16 @@ jet_cli_sem_json_callable_fields: fn(callable: SemCallable, views: String, produ
             default_value = jet_cli_sem_json_unavailable(SemUnavailable{required_stage: "Prepared", reason: "the semindex producer does not evaluate callable defaults"})
         }
         "{{\"name\":{jet_cli_json_string(parameter.name)},\"label\":{jet_cli_json_string(parameter.label)},\"source\":{jet_cli_sem_json_span(parameter.source)},\"default\":{default},\"default_source\":{default_source},\"default_value\":{default_value},\"access\":{jet_cli_json_string(semindex_access_name(parameter.access))},\"zone\":{jet_cli_json_string(semindex_zone_name(parameter.zone))},\"type\":{jet_cli_json_string(type_name(parameter.ty))},\"variadic\":{jet_cli_sem_json_bool(parameter.variadic)}}}"
-    }
+    }]
     ^effects: "null"
     ^effect_status: jet_cli_sem_json_unavailable(SemUnavailable{required_stage: "Typed", reason: "the checker has not published a checked callable effect row"})
     ^effect_facts: "null"
-    if {
-        callable.effect_via == .Val(via) -> {
-            effects = jet_cli_sem_json_strings([String]{"via {via.name}"})
-            effect_status = "{{\"status\":\"checked\"}}"
-            effect_facts = "[{{\"kind\":\"via_parameter\",\"name\":{jet_cli_json_string(via.name)},\"source\":{jet_cli_sem_json_span(via.span)}}}]"
-        }
-        callable.effects == .Val(rows) -> {
-            names: loop row in rows -> row.name
-            facts: loop row in rows -> "{{\"kind\":\"named\",\"name\":{jet_cli_json_string(row.name)},\"source\":{jet_cli_sem_json_span(row.span)}}}"
-            effects = jet_cli_sem_json_strings(names)
-            effect_status = "{{\"status\":\"checked\"}}"
-            effect_facts = "[{facts.join(",")}]"
-        }
+    if callable.effects == .Val(rows) {
+        names: [loop row in rows { row.name.copy() }]
+        facts: [loop row in rows { "{{\"kind\":\"named\",\"name\":{jet_cli_json_string(row.name)},\"source\":{jet_cli_sem_json_span(row.span)}}}" }]
+        effects = jet_cli_sem_json_strings(names)
+        effect_status = "{{\"status\":\"checked\"}}"
+        effect_facts = "[{facts.join(",")}]"
     }
     ^errors: "null"
     ^failure_contract: "null"
@@ -145,11 +137,7 @@ jet_cli_sem_json_callable_fields: fn(callable: SemCallable, views: String, produ
             effective: failure_contract_shown_type(contract)
             ^error_names: [String]{}
             if effective == .Result(_, err) {
-                ^never: false
-                if err == .Named(name) {
-                    if name == "Never" -> never = true
-                }
-                if !never -> error_names.push(type_name(err))
+                if err != .Never { error_names.push(type_name(err)) }
             }
             errors = jet_cli_sem_json_strings(error_names)
             failure_contract = jet_cli_json_string(failure_contract_shown_name(contract))
@@ -171,9 +159,8 @@ jet_cli_sem_json_callable_fields: fn(callable: SemCallable, views: String, produ
             generic_status = jet_cli_sem_json_unavailable(unavailable)
         }
     }
-    return_type: if callable.return_type == .Val(ty) -> jet_cli_json_string(type_name(ty)) else -> "null"
-    policies: loop policy in callable.policies -> semindex_policy_display(policy)
-    "\"parameters\":[{parameters.join(",")}],\"return_type\":{return_type},\"return_type_status\":\"checked\",\"effects\":{effects},\"effect_status\":{effect_status},\"effect_facts\":{effect_facts},\"errors\":{errors},\"failure_contract\":{failure_contract},\"failure_source\":{failure_source},\"failure_status\":{failure_status},\"returned_views\":{views},\"policies\":{jet_cli_sem_json_strings(policies)},\"generic_parameters\":{generic_parameters},\"generic_parameters_status\":{generic_status},\"metadata_producer_status\":{jet_cli_json_string(producer)}"
+    return_type: if callable.return_type == .Val(ty) { jet_cli_json_string(type_name(ty)) } else { "null" }
+    "\"parameters\":[{parameters.join(",")}],\"return_type\":{return_type},\"return_type_status\":\"checked\",\"effects\":{effects},\"effect_status\":{effect_status},\"effect_facts\":{effect_facts},\"errors\":{errors},\"failure_contract\":{failure_contract},\"failure_source\":{failure_source},\"failure_status\":{failure_status},\"returned_views\":{views},\"generic_parameters\":{generic_parameters},\"generic_parameters_status\":{generic_status},\"metadata_producer_status\":{jet_cli_json_string(producer)}"
 }
 
 // `json_kind` over the `convert_kind` projection; a local carries its stage.
@@ -181,12 +168,12 @@ jet_cli_sem_json_kind: fn(kind: SemKind, stage: SemLocalStage?) -> String {
     if kind == {
         .Module -> "{{\"kind\":\"module\"}}"
         .Function(callable) -> {
-            params: loop parameter in callable.params -> "{{\"type\":{jet_cli_json_string(type_name(parameter.ty))}}}"
-            contract: loop parameter in callable.params -> "{{\"label\":{jet_cli_json_string(parameter.label)},\"zone\":{jet_cli_json_string(semindex_zone_name(parameter.zone))},\"variadic\":{jet_cli_sem_json_bool(parameter.variadic)}}}"
+            params: [loop parameter in callable.params { "{{\"type\":{jet_cli_json_string(type_name(parameter.ty))}}}" }]
+            contract: [loop parameter in callable.params { "{{\"label\":{jet_cli_json_string(parameter.label)},\"zone\":{jet_cli_json_string(semindex_zone_name(parameter.zone))},\"variadic\":{jet_cli_sem_json_bool(parameter.variadic)}}}" }]
             "{{\"kind\":\"function\",\"params\":[{params.join(",")}],\"call_contract\":[{contract.join(",")}],\"ret\":{jet_cli_sem_json_optional(semindex_callable_ret(callable))}}}"
         }
         .Struct(fields, _) -> {
-            rendered: loop field in fields -> "{{\"name\":{jet_cli_json_string(field.name)},\"type\":{jet_cli_json_string(type_name(field.ty))}}}"
+            rendered: [loop field in fields { "{{\"name\":{jet_cli_json_string(field.name)},\"type\":{jet_cli_json_string(type_name(field.ty))}}}" }]
             "{{\"kind\":\"struct\",\"fields\":[{rendered.join(",")}]}}"
         }
         .Enum(variants, _) -> "{{\"kind\":\"enum\",\"variants\":{jet_cli_sem_json_strings(variants)}}}"
@@ -197,12 +184,12 @@ jet_cli_sem_json_kind: fn(kind: SemKind, stage: SemLocalStage?) -> String {
         .EnumVariant(parent) -> "{{\"kind\":\"enum_variant\",\"parent\":{jet_cli_json_string(parent)}}}"
         .Field(ty, parent) -> "{{\"kind\":\"field\",\"type\":{jet_cli_json_string(type_name(ty))},\"parent\":{jet_cli_json_string(parent)}}}"
         .Local(mutable, ty) -> {
-            shown: if ty == .Val(value) -> jet_cli_json_string(type_name(value)) else -> "null"
+            shown: if ty == .Val(value) { jet_cli_json_string(type_name(value)) } else { "null" }
             ^staged: ""
             if stage == .Val(known) {
                 if known == {
                     .Build(value) -> {
-                        held: if value == "" -> "null" else -> jet_cli_json_string(value)
+                        held: if value == "" { "null" } else { jet_cli_json_string(value) }
                         staged = ",\"stage\":{{\"when\":\"build\",\"value\":{held}}}"
                     }
                     .Run(reason) -> {
@@ -216,92 +203,88 @@ jet_cli_sem_json_kind: fn(kind: SemKind, stage: SemLocalStage?) -> String {
     }
 }
 
-jet_cli_sem_json_trait_contract: fn(contract: SemTraitContract) -> String Never! {
-    associated: loop entry in contract.associated_types -> "{{\"name\":{jet_cli_json_string(entry.name)},\"type\":{jet_cli_sem_json_optional(entry.ty)}}}"
+jet_cli_sem_json_trait_contract: fn(contract: SemTraitContract) -> String {
+    associated: [loop entry in contract.associated_types { "{{\"name\":{jet_cli_json_string(entry.name)},\"type\":{jet_cli_sem_json_optional(entry.ty)}}}" }]
     "{{\"trait\":{jet_cli_json_string(contract.trait_name)},\"associated_types\":[{associated.join(",")}],\"methods\":{jet_cli_sem_json_strings(contract.methods)}}}"
 }
 
 // A lifted type's leaf is its ledger leaf (`M3GeoPoint` is `Point`); any
 // other leaf stays as written.
-jet_cli_sem_json_leaf: fn(index: SemIndex, name: String) -> String Never! {
+jet_cli_sem_json_leaf: fn(index: SemIndex, name: String) -> String {
     shown: semindex_display_text(index, name)
-    if shown == name -> return shown
+    if shown == name { return shown }
     name_facts_leaf(shown)
 }
 
 // The payload spells every field but the leaf (jet_cli_semindex_payload).
 jet_cli_sem_json_def: fn(definition: SemDefinition, index: SemIndex) -> String {
     def: definition.def
-    callable: if def.kind == .Function(value) -> if value.signature_facts_available -> jet_cli_sem_json_callable_signature(value, definition.view_provenance) else -> "null" else -> "null"
-    contracts: loop contract in definition.trait_contracts -> jet_cli_sem_json_trait_contract(contract)
+    callable: if def.kind == .Function(value) { if value.signature_facts_available { jet_cli_sem_json_callable_signature(value, definition.view_provenance) } else { "null" } } else { "null" }
+    contracts: [loop contract in definition.trait_contracts { jet_cli_sem_json_trait_contract(contract) }]
     identity: jet_cli_sem_json_unavailable(SemUnavailable{required_stage: "Resolved", reason: "the semindex producer does not receive a checker-issued DeclarationHandle"})
     "{{\"identity\":{jet_cli_json_string(def.identity)},\"metadata_declaration_identity\":{identity},\"name\":{jet_cli_json_string(def.qualified_name)},\"leaf_name\":{jet_cli_json_string(jet_cli_sem_json_leaf(index, def.name))},\"module\":{jet_cli_json_string(def.module_path)},\"span\":{jet_cli_sem_json_span(def.def_span)},\"detail\":{jet_cli_sem_json_kind(def.kind, def.local_stage)},\"view_provenance\":{jet_cli_sem_json_view_map(definition.view_provenance)},\"callable_signature\":{callable},\"derives\":{jet_cli_sem_json_strings(definition.derives)},\"nominal_base\":{jet_cli_sem_json_optional(definition.nominal_base)},\"trait_contracts\":[{contracts.join(",")}]}}"
 }
 
-jet_cli_sem_json_ref: fn(reference: SemRef) -> String Never! {
-    ^target: "null"
-    if reference.target == .Val(anchor) {
-        target = "{{\"module\":{jet_cli_json_string(anchor.module_path)},\"kind\":{jet_cli_json_string(anchor.kind)},\"semantic_identity\":{jet_cli_sem_json_optional(anchor.semantic_identity)},\"span\":{jet_cli_sem_json_span(anchor.def_span)}}}"
+jet_cli_sem_json_ref: fn(reference: SemRef) -> String {
+    target: if {
+        reference.target == .Val(anchor) -> "{{\"module\":{jet_cli_json_string(anchor.module_path)},\"kind\":{jet_cli_json_string(anchor.kind)},\"semantic_identity\":{jet_cli_sem_json_optional(anchor.semantic_identity)},\"span\":{jet_cli_sem_json_span(anchor.def_span)}}}"
+        else -> "null"
     }
-    ^fact: "null"
-    if reference.fact == .Val(value) {
-        fact = "{{\"name\":{jet_cli_json_string(value.name)},\"kind\":{jet_cli_json_string(value.kind)},\"type\":{jet_cli_json_string(value.type_name)}}}"
+    fact: if {
+        reference.fact == .Val(value) -> "{{\"name\":{jet_cli_json_string(value.name)},\"kind\":{jet_cli_json_string(value.kind)},\"type\":{jet_cli_json_string(value.type_name)}}}"
+        else -> "null"
     }
     "{{\"name\":{jet_cli_json_string(reference.name)},\"module\":{jet_cli_json_string(reference.module_path)},\"scope_identity\":{jet_cli_sem_json_optional(reference.scope_identity)},\"target\":{target},\"fact\":{fact},\"span\":{jet_cli_sem_json_span(reference.span)}}}"
 }
 
-jet_cli_sem_json_call: fn(call: SemCall) -> String Never! {
+jet_cli_sem_json_call: fn(call: SemCall) -> String {
     "{{\"caller\":{jet_cli_json_string(call.caller)},\"callee\":{jet_cli_json_string(call.callee)},\"declaration\":{jet_cli_sem_json_optional(call.declaration)},\"module\":{jet_cli_json_string(call.module_path)},\"span\":{jet_cli_sem_json_span(call.span)}}}"
 }
 
-jet_cli_sem_json_effect: fn(fact: SemEffect) -> String Never! {
-    provenance: loop origin in fact.provenance -> {
-        spans: loop span in origin.spans -> jet_cli_sem_json_span(span)
+jet_cli_sem_json_effect: fn(fact: SemEffect) -> String {
+    provenance: [loop origin in fact.provenance {
+        spans: [loop span in origin.spans { jet_cli_sem_json_span(span) }]
         "{{\"effect\":{jet_cli_json_string(origin.effect_name)},\"call_path\":{jet_cli_sem_json_strings(origin.call_path)},\"spans\":[{spans.join(",")}]}}"
-    }
+    }]
     "{{\"function\":{jet_cli_json_string(fact.function)},\"direct\":{jet_cli_sem_json_strings(fact.direct)},\"callees\":{jet_cli_sem_json_strings(fact.callees)},\"inferred\":{jet_cli_sem_json_strings(fact.inferred)},\"maximal\":{jet_cli_sem_json_bool(fact.maximal)},\"provenance\":[{provenance.join(",")}]}}"
 }
 
-jet_cli_sem_json_arithmetic: fn(fact: SemArithmetic) -> String Never! {
-    "{{\"operation\":{jet_cli_json_string(fact.operation)},\"policy\":{jet_cli_json_string(fact.policy)},\"module\":{jet_cli_json_string(fact.module_path)},\"operation_span\":{jet_cli_sem_json_span(fact.operation_span)},\"scope_span\":{jet_cli_sem_json_span(fact.scope_span)}}}"
-}
-
-jet_cli_sem_json_origin: fn(member: SemMember) -> String Never! {
+jet_cli_sem_json_origin: fn(member: SemMember) -> String {
     if member.origin == "trait_impl" || member.origin == "trait_requirement" {
         return "{{\"kind\":{jet_cli_json_string(member.origin)},\"trait\":{jet_cli_json_string(member.origin_trait)}}}"
     }
     "{{\"kind\":{jet_cli_json_string(member.origin)}}}"
 }
 
-jet_cli_sem_json_member: fn(member: SemMember) -> String Never! {
+jet_cli_sem_json_member: fn(member: SemMember) -> String {
     "{{\"owner\":{jet_cli_json_string(member.owner)},\"name\":{jet_cli_json_string(member.name)},\"identity\":{jet_cli_json_string(member.identity)},\"kind\":{jet_cli_json_string(member.kind)},\"origin\":{jet_cli_sem_json_origin(member)},\"signature\":{jet_cli_json_string(member.signature)},\"module\":{jet_cli_json_string(member.module_path)},\"span\":{jet_cli_sem_json_span(member.span)}}}"
 }
 
-jet_cli_sem_json_state_graph: fn(graph: SemStateGraph) -> String Never! {
-    states: loop state in graph.states -> {
-        reachable: if state.reachable == .Val(value) -> jet_cli_sem_json_bool(value) else -> "null"
+jet_cli_sem_json_state_graph: fn(graph: SemStateGraph) -> String {
+    states: [loop state in graph.states {
+        reachable: if state.reachable == .Val(value) { jet_cli_sem_json_bool(value) } else { "null" }
         "{{\"name\":{jet_cli_json_string(state.name)},\"terminal\":{jet_cli_sem_json_bool(state.terminal)},\"reachable\":{reachable},\"span\":{jet_cli_sem_json_span(state.span)}}}"
-    }
-    transitions: loop transition in graph.transitions -> "{{\"operation\":{jet_cli_json_string(transition.operation)},\"from\":{jet_cli_sem_json_optional(transition.from)},\"to\":{jet_cli_json_string(transition.to)}}}"
+    }]
+    transitions: [loop transition in graph.transitions { "{{\"operation\":{jet_cli_json_string(transition.operation)},\"from\":{jet_cli_sem_json_optional(transition.from)},\"to\":{jet_cli_json_string(transition.to)}}}" }]
     "{{\"owner\":{jet_cli_json_string(graph.owner)},\"module\":{jet_cli_json_string(graph.module_path)},\"states\":[{states.join(",")}],\"transitions\":[{transitions.join(",")}]}}"
 }
 
-jet_cli_sem_json_definition_fact: fn(fact: SemDefinitionFact) -> String Never! {
+jet_cli_sem_json_definition_fact: fn(fact: SemDefinitionFact) -> String {
     "{{\"stable_id\":{jet_cli_json_string(fact.stable_id)},\"signature_id\":{jet_cli_json_string(fact.signature_id)},\"content_id\":{jet_cli_json_string(fact.content_id)},\"human_identity\":{jet_cli_json_string(fact.human_identity)},\"name\":{jet_cli_json_string(fact.name)},\"kind\":{jet_cli_json_string(fact.kind)},\"module\":{jet_cli_json_string(fact.module_path)},\"span\":{jet_cli_sem_json_span(fact.span)}}}"
 }
 
-jet_cli_sem_json_instance: fn(instance: SemInstance) -> String Never! {
-    provenance: loop values in instance.argument_provenance -> jet_cli_sem_json_strings(values)
-    applications: loop application in instance.applications -> "{{\"name\":{jet_cli_json_string(application.name)},\"module_path\":{jet_cli_json_string(application.module_path)},\"semantic_identity\":{jet_cli_json_string(application.semantic_identity)},\"span\":{jet_cli_sem_json_span(application.span)}}}"
+jet_cli_sem_json_instance: fn(instance: SemInstance) -> String {
+    provenance: [loop values in instance.argument_provenance { jet_cli_sem_json_strings(values) }]
+    applications: [loop application in instance.applications { "{{\"name\":{jet_cli_json_string(application.name)},\"module_path\":{jet_cli_json_string(application.module_path)},\"semantic_identity\":{jet_cli_json_string(application.semantic_identity)},\"span\":{jet_cli_sem_json_span(application.span)}}}" }]
     "{{\"name\":{jet_cli_json_string(instance.name)},\"module_path\":{jet_cli_json_string(instance.module_path)},\"fingerprint\":{jet_cli_json_string(instance.fingerprint)},\"full_key\":{jet_cli_json_string(instance.full_key_hex)},\"template_definition_id\":{jet_cli_json_string(instance.template_definition_id)},\"template_span\":{jet_cli_sem_json_span(instance.template_span)},\"arguments\":{jet_cli_sem_json_strings(instance.arguments)},\"argument_values\":{jet_cli_sem_json_strings(instance.argument_values)},\"argument_provenance\":[{provenance.join(",")}],\"applications\":[{applications.join(",")}],\"exported_members\":{jet_cli_sem_json_strings(instance.exported_members)}}}"
 }
 
-jet_cli_sem_json_output: fn(output: SemOutput) -> String Never! {
+jet_cli_sem_json_output: fn(output: SemOutput) -> String {
     entry: output.entry
     "{{\"binding\":{jet_cli_json_string(output.binding)},\"kind\":{jet_cli_json_string(output.kind)},\"name\":{jet_cli_json_string(output.name)},\"module_path\":{jet_cli_json_string(output.module_path)},\"span\":{jet_cli_sem_json_span(output.span)},\"entry\":{{\"identity\":{jet_cli_json_string(entry.identity)},\"name\":{jet_cli_json_string(entry.name)},\"module_path\":{jet_cli_json_string(entry.module_path)},\"definition_span\":{jet_cli_sem_json_span(entry.definition_span)},\"reference_span\":{jet_cli_sem_json_span(entry.reference_span)},\"params\":{jet_cli_sem_json_strings(entry.params)},\"return_type\":{jet_cli_sem_json_optional(entry.return_type)},\"failure_contract\":{jet_cli_json_string(entry.failure_contract)},\"failure_source\":{jet_cli_json_string(entry.failure_source)},\"authority\":{jet_cli_json_string(entry.authority)},\"effects\":{jet_cli_sem_json_strings(entry.effects)}}}}}"
 }
 
-jet_cli_sem_json_effect_projection: fn(projection: SemEffectProjection) -> String Never! {
+jet_cli_sem_json_effect_projection: fn(projection: SemEffectProjection) -> String {
     "{{\"required_effects\":{jet_cli_sem_json_strings(projection.required)},\"granted_effects\":{jet_cli_sem_json_strings(projection.granted)},\"denied_effects\":{jet_cli_sem_json_strings(projection.denied)},\"authority\":{jet_cli_json_string(projection.authority)}}}"
 }
 
@@ -310,18 +293,17 @@ jet_cli_sem_json_effect_projection: fn(projection: SemEffectProjection) -> Strin
 // field spells a lifted type by its ledger path (`geo.Point`), the identity
 // keys included, so no generated name reaches the document.
 jet_cli_semindex_payload: fn(index: SemIndex) -> String {
-    definitions: loop definition in index.definitions -> jet_cli_sem_json_def(definition, index)
-    facts: loop fact in index.definition_facts -> jet_cli_sem_json_definition_fact(fact)
-    derivations: loop record in index.derivations.records -> derivation_record_json(record)
-    instances: loop instance in index.instances -> jet_cli_sem_json_instance(instance)
-    outputs: loop output in index.outputs -> jet_cli_sem_json_output(output)
-    graphs: loop graph in index.state_graphs -> jet_cli_sem_json_state_graph(graph)
-    references: loop reference in index.references -> jet_cli_sem_json_ref(reference)
-    calls: loop call in index.calls -> jet_cli_sem_json_call(call)
-    effects: loop fact in index.effects -> jet_cli_sem_json_effect(fact)
-    arithmetic: loop fact in index.arithmetic -> jet_cli_sem_json_arithmetic(fact)
-    members: loop member in index.members -> jet_cli_sem_json_member(member)
-    semindex_display_text(index, "{{\"schema_version\":{SEMINDEX_SCHEMA_VERSION},\"definitions\":[{definitions.join(",")}],\"definition_facts\":[{facts.join(",")}],\"derivations\":[{derivations.join(",")}],\"instances\":[{instances.join(",")}],\"outputs\":[{outputs.join(",")}],\"state_graphs\":[{graphs.join(",")}],\"package_facts\":{jet_cli_sem_json_package_facts(index.package_facts)},\"workspace_overlays\":{jet_cli_sem_json_workspace_overlays(index.workspace_overlays)},\"effect_projection\":{jet_cli_sem_json_effect_projection(index.effect_projection)},\"references\":[{references.join(",")}],\"calls\":[{calls.join(",")}],\"effects\":[{effects.join(",")}],\"arithmetic\":[{arithmetic.join(",")}],\"members\":[{members.join(",")}]}}")
+    definitions: [loop definition in index.definitions { jet_cli_sem_json_def(definition, index) }]
+    facts: [loop fact in index.definition_facts { jet_cli_sem_json_definition_fact(fact) }]
+    derivations: [loop record in index.derivations.records { derivation_record_json(record) }]
+    instances: [loop instance in index.instances { jet_cli_sem_json_instance(instance) }]
+    outputs: [loop output in index.outputs { jet_cli_sem_json_output(output) }]
+    graphs: [loop graph in index.state_graphs { jet_cli_sem_json_state_graph(graph) }]
+    references: [loop reference in index.references { jet_cli_sem_json_ref(reference) }]
+    calls: [loop call in index.calls { jet_cli_sem_json_call(call) }]
+    effects: [loop fact in index.effects { jet_cli_sem_json_effect(fact) }]
+    members: [loop member in index.members { jet_cli_sem_json_member(member) }]
+    semindex_display_text(index, "{{\"schema_version\":{SEMINDEX_SCHEMA_VERSION},\"definitions\":[{definitions.join(",")}],\"definition_facts\":[{facts.join(",")}],\"derivations\":[{derivations.join(",")}],\"instances\":[{instances.join(",")}],\"outputs\":[{outputs.join(",")}],\"state_graphs\":[{graphs.join(",")}],\"package_facts\":{jet_cli_sem_json_package_facts(index.package_facts)},\"workspace_overlays\":{jet_cli_sem_json_workspace_overlays(index.workspace_overlays)},\"effect_projection\":{jet_cli_sem_json_effect_projection(index.effect_projection)},\"references\":[{references.join(",")}],\"calls\":[{calls.join(",")}],\"effects\":[{effects.join(",")}],\"members\":[{members.join(",")}],\"local_obligations\":{semindex_local_obligations_json(index.local_obligations)}}}")
 }
 
 // `SemIndex.to_status_envelope().json()`: the `inspect.semindex` status
@@ -335,12 +317,12 @@ jet_cli_semindex_status_json: fn(index: SemIndex) -> String {
 // audit between the two checked indexes (semindex_structural_audit), as the
 // `inspect.semindex` status line with an `audit` member, or as text. Each
 // identity is spelled through its own index's ledger paths.
-jet_cli_semindex_audit_report: fn(before_path: String, after_path: String, before: SemIndex, after: SemIndex, json: Bool) -> String Never! {
+jet_cli_semindex_audit_report: fn(before_path: String, after_path: String, before: SemIndex, after: SemIndex, json: Bool) -> String {
     audit: semindex_structural_audit(before, after)
     if json {
-        added: loop at in audit.added -> jet_cli_status_text(semindex_display_text(after, after.definition_facts[at].human_identity))
-        removed: loop at in audit.removed -> jet_cli_status_text(semindex_display_text(before, before.definition_facts[at].human_identity))
-        changed: loop at in audit.changed -> jet_cli_status_text(semindex_display_text(after, after.definition_facts[at].human_identity))
+        added: [loop at in audit.added { jet_cli_status_text(semindex_display_text(after, after.definition_facts[at].human_identity)) }]
+        removed: [loop at in audit.removed { jet_cli_status_text(semindex_display_text(before, before.definition_facts[at].human_identity)) }]
+        changed: [loop at in audit.changed { jet_cli_status_text(semindex_display_text(after, after.definition_facts[at].human_identity)) }]
         payload: jet_cli_status_object(
             [JetCLIStatusField]{
                 jet_cli_status_field("before", jet_cli_status_text(before_path)),
@@ -360,8 +342,8 @@ jet_cli_semindex_audit_report: fn(before_path: String, after_path: String, befor
 
 // One audit list in text form: the identities at `positions` of `index`'s
 // definition facts.
-jet_cli_semindex_audit_section: fn(title: String, index: SemIndex, positions: [Int]) -> String Never! {
-    if positions.len() == 0 -> return "{title}: none\n"
+jet_cli_semindex_audit_section: fn(title: String, index: SemIndex, positions: [Int]) -> String {
+    if positions.len() == 0 { return "{title}: none\n" }
     ^out: "{title} ({positions.len()}):\n"
     loop at in positions {
         out = "{out}  {semindex_display_text(index, index.definition_facts[at].human_identity)}\n"
@@ -369,12 +351,12 @@ jet_cli_semindex_audit_section: fn(title: String, index: SemIndex, positions: [I
     out
 }
 
-jet_cli_effect_names: fn(effects: [String]) -> String Never! {
-    if effects.len() == 0 -> return "none"
+jet_cli_effect_names: fn(effects: [String]) -> String {
+    if effects.len() == 0 { return "none" }
     effects.join(", ")
 }
 
-jet_cli_effect_projection_line: fn(projection: SemEffectProjection) -> String Never! {
+jet_cli_effect_projection_line: fn(projection: SemEffectProjection) -> String {
     "required effects: {jet_cli_effect_names(projection.required)}; granted effects: {jet_cli_effect_names(projection.granted)}; denied effects: {jet_cli_effect_names(projection.denied)}; authority: {projection.authority}"
 }
 
@@ -387,36 +369,32 @@ jet_cli_semindex_text: fn(index: SemIndex) -> String {
     out = "{out}  Call edges:  {index.calls.len()}\n"
     out = "{out}  Effects:     {index.effects.len()}\n"
     out = "{out}Effect Roles\n  {jet_cli_effect_projection_line(index.effect_projection)}\n"
-    out = "{out}  Arithmetic:  {index.arithmetic.len()}\n"
-    loop fact in index.arithmetic {
-        out = "{out}    fixed-width {fact.operation}: .{fact.policy}; scope = {fact.module_path}:{fact.scope_span.start}..{fact.scope_span.end}; operation = {fact.operation_span.start}..{fact.operation_span.end}\n"
-    }
     out = "{out}Failure contracts:\n"
     loop definition in index.definitions {
-        callable: semindex_callable(definition.def) ?? next
-        if !callable.signature_facts_available -> next
+        callable: semindex_callable(definition.def) ?? skip
+        if !callable.signature_facts_available { skip }
         failure: semindex_failure_contract_name(callable)
         source: semindex_failure_source_name(callable)
         if failure == .Val(failure_name) {
             if source == .Val(source_name) {
                 out = "{out}  {definition.def.qualified_name}: {failure_name} ({source_name})\n"
-                next
+                skip
             }
         }
         out = "{out}  {definition.def.qualified_name}: unavailable\n"
     }
     out = "{out}Nominal type contracts:\n"
     loop definition in index.definitions {
-        base: definition.nominal_base ?? next
+        base: definition.nominal_base ?? skip
         out = "{out}  {definition.def.qualified_name}: distinct {base}\n"
         loop contract in definition.trait_contracts {
             out = "{out}    Implements {contract.trait_name}\n"
             loop entry in contract.associated_types {
-                if entry.ty == .Val(ty) -> out = "{out}      type {entry.name} = {ty}\n" else {
+                if entry.ty == .Val(ty) { out = "{out}      type {entry.name} = {ty}\n" } else {
                     out = "{out}      type {entry.name}\n"
                 }
             }
-            loop method in contract.methods -> out = "{out}      {method}\n"
+            loop method in contract.methods { out = "{out}      {method}\n" }
         }
     }
     semindex_display_text(index, "{out}Note: pass --json for the full stable document\n")

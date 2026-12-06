@@ -4,6 +4,7 @@
 // well-typed function bodies, in-range indexes and constant initializers, so
 // the translator may assume all of it. Errors carry the offending
 // instruction's byte offset and the defined function's index.
+use jet_foundation.[name_column, name_column_get, name_column_set, name_column_table]
 
 WasmValidator: struct {
     wm: WasmModule,
@@ -27,16 +28,16 @@ WasmValidator: struct {
     at: Int,
     function: Int,
 
-    fail: fn(self, message: String) -> WasmError Never! {
+    fail: fn(self, message: String) -> WasmError {
         WasmError.new("func {self.function}: {message}", self.at)
     }
 
-    push: fn(^self, ty: Int) Never! { self.vals.push(ty) }
+    push: fn(^self, ty: Int) { self.vals.push(ty) }
 
     pop: fn(^self) -> Int WasmError! {
         top: self.frame_heights.len() - 1
         if self.vals.len() == self.frame_heights[top] {
-            if self.frame_unreachable[top] -> return Ok(WASM_UNKNOWN)
+            if self.frame_unreachable[top] { return Ok(WASM_UNKNOWN) }
             return Err(self.fail("type mismatch: expected a value but the stack is empty"))
         }
         top_value: self.vals.pop() ?? WASM_UNKNOWN
@@ -44,26 +45,26 @@ WasmValidator: struct {
     }
 
     pop_expect: fn(^self, expected: Int) -> Int WasmError! {
-        actual: self.pop()
+        actual: self.pop()!
         if actual != expected && actual != WASM_UNKNOWN && expected != WASM_UNKNOWN {
             return Err(self.fail("type mismatch: expected {wasm_type_name(expected)}, found {wasm_type_name(actual)}"))
         }
-        Ok(if actual == WASM_UNKNOWN -> expected else -> actual)
+        Ok(if actual == WASM_UNKNOWN { expected } else { actual })
     }
 
     pop_all: fn(^self, types: [Int]) WasmError! {
         ^k: types.len()
         loop k > 0 {
             k -= 1
-            self.pop_expect(types[k])
+            self.pop_expect(types[k])!
         }
     }
 
-    push_all: fn(^self, types: [Int]) Never! {
-        loop ty in types -> self.vals.push(ty)
+    push_all: fn(^self, types: [Int]) {
+        loop ty in types { self.vals.push(ty) }
     }
 
-    push_frame: fn(^self, op: Int, params: [Int], results: [Int]) Never! {
+    push_frame: fn(^self, op: Int, params: [Int], results: [Int]) {
         self.frame_ops.push(op)
         self.frame_params.push(params.copy())
         self.frame_results.push(results.copy())
@@ -74,10 +75,10 @@ WasmValidator: struct {
 
     // Pops the innermost frame after checking its results; returns its results.
     pop_frame: fn(^self) -> [Int] WasmError! {
-        if self.frame_ops.len() == 0 -> return Err(self.fail("control frames underflow"))
+        if self.frame_ops.len() == 0 { return Err(self.fail("control frames underflow")) }
         top: self.frame_ops.len() - 1
         results: self.frame_results[top]
-        self.pop_all(results)
+        self.pop_all(results)!
         if self.vals.len() != self.frame_heights[top] {
             return Err(self.fail("type mismatch: values remaining on stack at end of block"))
         }
@@ -86,7 +87,7 @@ WasmValidator: struct {
         _: self.frame_results.pop()
         _: self.frame_heights.pop()
         _: self.frame_unreachable.pop()
-        Ok(results)
+        Ok(results.copy())
     }
 
     label_types: fn(self, depth: Int) -> [Int] WasmError! {
@@ -94,13 +95,13 @@ WasmValidator: struct {
             return Err(self.fail("unknown label {depth}"))
         }
         index: self.frame_ops.len() - 1 - depth
-        if self.frame_ops[index] == WASM_OP_LOOP -> return Ok(self.frame_params[index])
-        Ok(self.frame_results[index])
+        if self.frame_ops[index] == WASM_OP_LOOP { return Ok(self.frame_params[index].copy()) }
+        Ok(self.frame_results[index].copy())
     }
 
-    unreachable: fn(^self) Never! {
+    unreachable: fn(^self) {
         top: self.frame_heights.len() - 1
-        loop self.vals.len() > self.frame_heights[top] -> _: self.vals.pop()
+        loop self.vals.len() > self.frame_heights[top] { _: self.vals.pop() }
         self.frame_unreachable[top] = true
     }
 
@@ -113,21 +114,21 @@ WasmValidator: struct {
         if index < 0 || index >= self.func_types.len() {
             return Err(self.fail("unknown function {index}"))
         }
-        Ok(self.wm.types[self.func_types[index]])
+        Ok(self.wm.types[self.func_types[index]].copy())
     }
 
     table: fn(self, index: Int) -> Int WasmError! {
-        if index < 0 || index >= self.tables.len() -> return Err(self.fail("unknown table {index}"))
+        if index < 0 || index >= self.tables.len() { return Err(self.fail("unknown table {index}")) }
         Ok(self.tables[index])
     }
 
     memory: fn(self) WasmError! {
-        if self.memories == 0 -> return Err(self.fail("unknown memory 0"))
+        if self.memories == 0 { return Err(self.fail("unknown memory 0")) }
     }
 
     data: fn(self, index: Int) WasmError! {
-        count: self.wm.data_count ?? 0
-        if index < 0 || index >= count -> return Err(self.fail("unknown data segment {index}"))
+        count: self.wm.data_count.copy() ?? 0
+        if index < 0 || index >= count { return Err(self.fail("unknown data segment {index}")) }
     }
 
     elem: fn(self, index: Int) -> Int WasmError! {
@@ -140,7 +141,7 @@ WasmValidator: struct {
 
 wasm_validate_module: fn(wm: WasmModule) WasmError! {
     ^v: WasmValidator{
-        wm: wm,
+        wm: wm.copy(),
         ops: WasmOpTable.new(),
         func_types: [Int]{},
         globals: [WasmGlobalType]{},
@@ -158,17 +159,17 @@ wasm_validate_module: fn(wm: WasmModule) WasmError! {
         at: -1,
         function: -1,
     }
-    wasm_validate_imports(v)
+    wasm_validate_imports(^v)!
     loop index in wm.funcs {
-        if index >= wm.types.len() -> return Err(WasmError.new("unknown type {index}", -1))
+        if index >= wm.types.len() { return Err(WasmError.new("unknown type {index}", -1)) }
         v.func_types.push(index)
     }
     loop table in wm.tables {
-        wasm_validate_limits(table.limits, TWO_32 - 1, "table")
+        wasm_validate_limits(table.limits, TWO_32 - 1, "table")!
         v.tables.push(table.elem)
     }
     loop memory in wm.memories {
-        wasm_validate_limits(memory, WASM_MAX_PAGES, "memory")
+        wasm_validate_limits(memory, WASM_MAX_PAGES, "memory")!
         v.memories += 1
     }
     if v.memories > 1 {
@@ -176,27 +177,28 @@ wasm_validate_module: fn(wm: WasmModule) WasmError! {
     }
     // Function references the module declares outside function bodies.
     loop entry in wm.exports {
-        if entry.kind == WASM_EXTERN_FUNC -> v.refs[entry.index] = true
+        if entry.kind == WASM_EXTERN_FUNC { v.refs[entry.index] = true }
     }
     loop segment in wm.elems {
         loop item in segment.items {
-            if item >= 0 -> v.refs[item] = true
+            if item >= 0 { v.refs[item] = true }
         }
     }
     loop global in wm.globals {
-        if global.init.op == WASM_OP_REF_FUNC -> v.refs[global.init.value] = true
+        if global.init.op == WASM_OP_REF_FUNC { v.refs[global.init.value] = true }
     }
     imported_globals: v.globals.len()
     loop global in wm.globals {
-        wasm_validate_const(v, global.init, global.ty.value, imported_globals)
+        wasm_validate_const(v, global.init, global.ty.value, imported_globals)!
         v.globals.push(global.ty)
     }
-    ^names: [String:Bool]{}
+    ^names: name_column_table(wm.exports.len())
+    ^seen: name_column(wm.exports.len())
     loop entry in wm.exports {
-        if names.get(entry.name) != None {
+        if name_column_get(names, seen, entry.name) != None {
             return Err(WasmError.new("duplicate export name `{entry.name}`", -1))
         }
-        names[entry.name] = true
+        name_column_set(^names, ^seen, entry.name, 0)
         count: if {
             entry.kind == WASM_EXTERN_FUNC -> v.func_types.len()
             entry.kind == WASM_EXTERN_TABLE -> v.tables.len()
@@ -208,7 +210,7 @@ wasm_validate_module: fn(wm: WasmModule) WasmError! {
         }
     }
     if wm.start == .Val(start) {
-        ty: wasm_validate_function_type(v, start)
+        ty: wasm_validate_function_type(v, start)!
         if ty.params.len() != 0 || ty.results.len() != 0 {
             return Err(WasmError.new("start function must have type [] -> []", -1))
         }
@@ -237,7 +239,7 @@ wasm_validate_module: fn(wm: WasmModule) WasmError! {
                 return Err(WasmError.new("type mismatch: element segment does not match its table", -1))
             }
             visible: v.globals.len()
-            wasm_validate_const(v, segment.offset, WASM_I32, visible)
+            wasm_validate_const(v, segment.offset, WASM_I32, visible)!
         }
     }
     loop segment in wm.datas {
@@ -246,13 +248,13 @@ wasm_validate_module: fn(wm: WasmModule) WasmError! {
                 return Err(WasmError.new("unknown memory {segment.memory}", -1))
             }
             visible: v.globals.len()
-            wasm_validate_const(v, segment.offset, WASM_I32, visible)
+            wasm_validate_const(v, segment.offset, WASM_I32, visible)!
         }
     }
     imported_funcs: wm.imported(WASM_EXTERN_FUNC)
     loop k in 0..<wm.codes.len() {
         v.function = imported_funcs + k
-        wasm_validate_body(v, wm.codes[k], wm.types[wm.funcs[k]])
+        wasm_validate_body(^v, wm.codes[k], wm.types[wm.funcs[k]])!
     }
 }
 
@@ -260,7 +262,7 @@ wasm_validate_function_type: fn(v: WasmValidator, index: Int) -> WasmFuncType Wa
     if index < 0 || index >= v.func_types.len() {
         return Err(WasmError.new("unknown function {index}", -1))
     }
-    Ok(v.wm.types[v.func_types[index]])
+    Ok(v.wm.types[v.func_types[index]].copy())
 }
 
 wasm_validate_limits: fn(limits: WasmLimits, ceiling: Int, what: String) WasmError! {
@@ -268,7 +270,7 @@ wasm_validate_limits: fn(limits: WasmLimits, ceiling: Int, what: String) WasmErr
         return Err(WasmError.new("{what} size must be at most {ceiling}", -1))
     }
     if limits.max == .Val(max) {
-        if max > ceiling -> return Err(WasmError.new("{what} size must be at most {ceiling}", -1))
+        if max > ceiling { return Err(WasmError.new("{what} size must be at most {ceiling}", -1)) }
         if max < limits.min {
             return Err(WasmError.new("size minimum must not be greater than maximum", -1))
         }
@@ -286,12 +288,12 @@ wasm_validate_imports: fn(v: ^WasmValidator) WasmError! {
             }
             entry.kind == WASM_EXTERN_TABLE -> {
                 table: entry.table ?? return Err(WasmError.new("malformed table import", -1))
-                wasm_validate_limits(table.limits, TWO_32 - 1, "table")
+                wasm_validate_limits(table.limits, TWO_32 - 1, "table")!
                 v.tables.push(table.elem)
             }
             entry.kind == WASM_EXTERN_MEMORY -> {
                 memory: entry.memory ?? return Err(WasmError.new("malformed memory import", -1))
-                wasm_validate_limits(memory, WASM_MAX_PAGES, "memory")
+                wasm_validate_limits(memory, WASM_MAX_PAGES, "memory")!
                 v.memories += 1
             }
             else -> {
@@ -337,8 +339,8 @@ wasm_validate_const: fn(v: WasmValidator, expr: WasmConstExpr, expected: Int, vi
 
 wasm_validate_body: fn(v: ^WasmValidator, code: WasmCode, ty: WasmFuncType) WasmError! {
     v.locals = ty.params.copy()
-    loop local in code.locals -> v.locals.push(local)
-    v.results = ty.results
+    loop local in code.locals { v.locals.push(local) }
+    v.results = ty.results.copy()
     v.vals = [Int]{}
     v.frame_ops = [Int]{}
     v.frame_params = [[Int]]{}
@@ -349,10 +351,10 @@ wasm_validate_body: fn(v: ^WasmValidator, code: WasmCode, ty: WasmFuncType) Wasm
     v.push_frame(WASM_OP_BLOCK, [Int]{}, ty.results)
     loop k in 0..<code.op.len() {
         v.at = code.at[k]
-        if v.frame_ops.len() == 0 -> return Err(v.fail("operators remaining after end of function"))
-        wasm_validate_instruction(v, code, k)
+        if v.frame_ops.len() == 0 { return Err(v.fail("operators remaining after end of function")) }
+        wasm_validate_instruction(^v, code, k)!
     }
-    if v.frame_ops.len() != 0 -> return Err(v.fail("unexpected end of function body"))
+    if v.frame_ops.len() != 0 { return Err(v.fail("unexpected end of function body")) }
 }
 
 wasm_validate_instruction: fn(v: ^WasmValidator, code: WasmCode, k: Int) WasmError! {
@@ -361,80 +363,80 @@ wasm_validate_instruction: fn(v: ^WasmValidator, code: WasmCode, k: Int) WasmErr
     b: code.b[k]
     info: v.ops.info(op) ?? return Err(v.fail("illegal opcode"))
     if info.imm == WASM_IMM_MEMARG {
-        v.memory()
+        v.memory()!
         natural: wasm_log2(info.width)
-        if a > natural -> return Err(v.fail("alignment must not be larger than natural"))
-        if b >= TWO_32 -> return Err(v.fail("offset out of range"))
+        if a > natural { return Err(v.fail("alignment must not be larger than natural")) }
+        if b >= TWO_32 { return Err(v.fail("offset out of range")) }
     }
     if info.sig != "" {
-        if info.imm == WASM_IMM_MEMORY || op == WASM_OP_MEMORY_COPY -> v.memory()
+        if info.imm == WASM_IMM_MEMORY || op == WASM_OP_MEMORY_COPY { v.memory()! }
         if op == WASM_OP_MEMORY_INIT {
-            v.memory()
-            v.data(a)
+            v.memory()!
+            v.data(a)!
         }
-        if op == WASM_OP_DATA_DROP -> v.data(a)
+        if op == WASM_OP_DATA_DROP { v.data(a)! }
         if op == WASM_OP_TABLE_INIT {
-            elem_type: v.elem(a)
-            table_type: v.table(b)
+            elem_type: v.elem(a)!
+            table_type: v.table(b)!
             if elem_type != table_type {
                 return Err(v.fail("type mismatch: table.init element type differs from the table's"))
             }
         }
-        if op == WASM_OP_ELEM_DROP -> v.elem(a)
+        if op == WASM_OP_ELEM_DROP { v.elem(a)! }
         if op == WASM_OP_TABLE_COPY {
-            dst: v.table(a)
-            src: v.table(b)
+            dst: v.table(a)!
+            src: v.table(b)!
             if dst != src {
                 return Err(v.fail("type mismatch: table.copy between tables of different element types"))
             }
         }
-        if op == WASM_OP_TABLE_SIZE -> v.table(a)
-        v.pop_all(wasm_sig_side(info.sig, false))
+        if op == WASM_OP_TABLE_SIZE { v.table(a)! }
+        v.pop_all(wasm_sig_side(info.sig, false))!
         v.push_all(wasm_sig_side(info.sig, true))
         return
     }
     if {
         op == WASM_OP_UNREACHABLE -> v.unreachable()
         op == WASM_OP_BLOCK || op == WASM_OP_LOOP || op == WASM_OP_IF -> {
-            sig: v.block_type(a)
-            if op == WASM_OP_IF -> v.pop_expect(WASM_I32)
-            v.pop_all(sig.params)
+            sig: v.block_type(a)!
+            if op == WASM_OP_IF { v.pop_expect(WASM_I32)! }
+            v.pop_all(sig.params)!
             v.push_frame(op, sig.params, sig.results)
         }
         op == WASM_OP_ELSE -> {
             top: v.frame_ops.len() - 1
-            if v.frame_ops[top] != WASM_OP_IF -> return Err(v.fail("else without a matching if"))
+            if v.frame_ops[top] != WASM_OP_IF { return Err(v.fail("else without a matching if")) }
             params: v.frame_params[top]
-            results: v.pop_frame()
+            results: v.pop_frame()!
             v.push_frame(WASM_OP_ELSE, params, results)
         }
         op == WASM_OP_END -> {
             top: v.frame_ops.len() - 1
             kind: v.frame_ops[top]
             params: v.frame_params[top]
-            results: v.pop_frame()
+            results: v.pop_frame()!
             if kind == WASM_OP_IF && params != results {
                 return Err(v.fail("type mismatch: if without else must leave its parameters as its results"))
             }
             v.push_all(results)
         }
         op == WASM_OP_BR -> {
-            types: v.label_types(a)
-            v.pop_all(types)
+            types: v.label_types(a)!
+            v.pop_all(types)!
             v.unreachable()
         }
         op == WASM_OP_BR_IF -> {
-            v.pop_expect(WASM_I32)
-            types: v.label_types(a)
-            v.pop_all(types)
+            v.pop_expect(WASM_I32)!
+            types: v.label_types(a)!
+            v.pop_all(types)!
             v.push_all(types)
         }
         op == WASM_OP_BR_TABLE -> {
-            v.pop_expect(WASM_I32)
-            default_types: v.label_types(b)
+            v.pop_expect(WASM_I32)!
+            default_types: v.label_types(b)!
             arity: default_types.len()
             loop depth in code.tables[a] {
-                types: v.label_types(depth)
+                types: v.label_types(depth)!
                 if types.len() != arity {
                     return Err(v.fail("type mismatch: br_table targets have different arities"))
                 }
@@ -443,110 +445,110 @@ wasm_validate_instruction: fn(v: ^WasmValidator, code: WasmCode, k: Int) WasmErr
                 ^j: types.len()
                 loop j > 0 {
                     j -= 1
-                    got: v.pop_expect(types[j])
+                    got: v.pop_expect(types[j])!
                     popped.push(got)
                 }
-                loop m in 0..<popped.len() -> v.push(popped[popped.len() - 1 - m])
+                loop m in 0..<popped.len() { v.push(popped[popped.len() - 1 - m]) }
             }
-            v.pop_all(default_types)
+            v.pop_all(default_types)!
             v.unreachable()
         }
         op == WASM_OP_RETURN -> {
             results: v.results.copy()
-            v.pop_all(results)
+            v.pop_all(results)!
             v.unreachable()
         }
         op == WASM_OP_CALL -> {
-            sig: v.func_type(a)
-            v.pop_all(sig.params)
+            sig: v.func_type(a)!
+            v.pop_all(sig.params)!
             v.push_all(sig.results)
         }
         op == WASM_OP_CALL_INDIRECT -> {
-            table: v.table(b)
+            table: v.table(b)!
             if table != WASM_FUNCREF {
                 return Err(v.fail("type mismatch: call_indirect through a non-funcref table"))
             }
-            if a >= v.wm.types.len() -> return Err(v.fail("unknown type {a}"))
+            if a >= v.wm.types.len() { return Err(v.fail("unknown type {a}")) }
             sig: v.wm.types[a]
-            v.pop_expect(WASM_I32)
-            v.pop_all(sig.params)
+            v.pop_expect(WASM_I32)!
+            v.pop_all(sig.params)!
             v.push_all(sig.results)
         }
-        op == WASM_OP_DROP -> { v.pop() }
+        op == WASM_OP_DROP -> { v.pop()! }
         op == WASM_OP_SELECT -> {
-            v.pop_expect(WASM_I32)
-            first: v.pop()
-            second: v.pop()
+            v.pop_expect(WASM_I32)!
+            first: v.pop()!
+            second: v.pop()!
             if wasm_is_ref(first) || wasm_is_ref(second) {
                 return Err(v.fail("type mismatch: select without a type needs numeric operands"))
             }
             if first != second && first != WASM_UNKNOWN && second != WASM_UNKNOWN {
                 return Err(v.fail("type mismatch: select operands differ"))
             }
-            v.push(if first == WASM_UNKNOWN -> second else -> first)
+            v.push(if first == WASM_UNKNOWN { second } else { first })
         }
         op == WASM_OP_SELECT_T -> {
-            v.pop_expect(WASM_I32)
-            v.pop_expect(a)
-            v.pop_expect(a)
+            v.pop_expect(WASM_I32)!
+            v.pop_expect(a)!
+            v.pop_expect(a)!
             v.push(a)
         }
         op == WASM_OP_LOCAL_GET || op == WASM_OP_LOCAL_SET || op == WASM_OP_LOCAL_TEE -> {
-            if a >= v.locals.len() -> return Err(v.fail("unknown local {a}"))
+            if a >= v.locals.len() { return Err(v.fail("unknown local {a}")) }
             ty: v.locals[a]
-            if op == WASM_OP_LOCAL_GET -> v.push(ty) else {
-                v.pop_expect(ty)
-                if op == WASM_OP_LOCAL_TEE -> v.push(ty)
+            if op == WASM_OP_LOCAL_GET { v.push(ty) } else {
+                v.pop_expect(ty)!
+                if op == WASM_OP_LOCAL_TEE { v.push(ty) }
             }
         }
         op == WASM_OP_GLOBAL_GET || op == WASM_OP_GLOBAL_SET -> {
-            if a >= v.globals.len() -> return Err(v.fail("unknown global {a}"))
+            if a >= v.globals.len() { return Err(v.fail("unknown global {a}")) }
             global: v.globals[a]
-            if op == WASM_OP_GLOBAL_GET -> v.push(global.value) else {
-                if !global.mutable -> return Err(v.fail("global {a} is immutable"))
-                v.pop_expect(global.value)
+            if op == WASM_OP_GLOBAL_GET { v.push(global.value) } else {
+                if !global.mutable { return Err(v.fail("global {a} is immutable")) }
+                v.pop_expect(global.value)!
             }
         }
         op == WASM_OP_TABLE_GET -> {
-            ty: v.table(a)
-            v.pop_expect(WASM_I32)
+            ty: v.table(a)!
+            v.pop_expect(WASM_I32)!
             v.push(ty)
         }
         op == WASM_OP_TABLE_SET -> {
-            ty: v.table(a)
-            v.pop_expect(ty)
-            v.pop_expect(WASM_I32)
+            ty: v.table(a)!
+            v.pop_expect(ty)!
+            v.pop_expect(WASM_I32)!
         }
         op == WASM_OP_TABLE_GROW -> {
-            ty: v.table(a)
-            v.pop_expect(WASM_I32)
-            v.pop_expect(ty)
+            ty: v.table(a)!
+            v.pop_expect(WASM_I32)!
+            v.pop_expect(ty)!
             v.push(WASM_I32)
         }
         op == WASM_OP_TABLE_FILL -> {
-            ty: v.table(a)
-            v.pop_expect(WASM_I32)
-            v.pop_expect(ty)
-            v.pop_expect(WASM_I32)
+            ty: v.table(a)!
+            v.pop_expect(WASM_I32)!
+            v.pop_expect(ty)!
+            v.pop_expect(WASM_I32)!
         }
         op == WASM_OP_REF_NULL -> { v.push(a) }
         op == WASM_OP_REF_IS_NULL -> {
-            ty: v.pop()
+            ty: v.pop()!
             if ty != WASM_UNKNOWN && !wasm_is_ref(ty) {
                 return Err(v.fail("type mismatch: ref.is_null needs a reference"))
             }
             v.push(WASM_I32)
         }
         op == WASM_OP_REF_FUNC -> {
-            if a >= v.func_types.len() -> return Err(v.fail("unknown function {a}"))
-            if v.refs.get(a) == None -> return Err(v.fail("undeclared function reference {a}"))
+            if a >= v.func_types.len() { return Err(v.fail("unknown function {a}")) }
+            if v.refs.get(a) == None { return Err(v.fail("undeclared function reference {a}")) }
             v.push(WASM_FUNCREF)
         }
         else -> { return Err(v.fail("illegal opcode 0x{wasm_hex(op)}")) }
     }
 }
 
-wasm_log2: fn(width: Int) -> Int Never! {
+wasm_log2: fn(width: Int) -> Int {
     if width == {
         1 -> 0
         2 -> 1

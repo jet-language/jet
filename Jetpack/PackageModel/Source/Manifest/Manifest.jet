@@ -17,6 +17,7 @@ use {
         BINARY_NAME,
         FILE_EXT,
         MANIFEST_BLOCK_AUTHORITY,
+        MANIFEST_FIELD_CORE,
         MANIFEST_FIELD_EDITION,
         PACKAGE_FILE,
         TARGET_EXAMPLE,
@@ -35,7 +36,7 @@ use {
 // `jet --version`, help, the REPL banner, `jet new`, the engine handshake and
 // the E1208 toolchain check all read it; Tests/Guards/jet_version.jet keeps
 // any other self-version spelling out.
-JET_VERSION: "a0.0.46"
+JET_VERSION: "a0.0.47"
 
 // The release channel the `a` of JET_VERSION names.
 JET_VERSION_CHANNEL: "alpha"
@@ -81,7 +82,7 @@ ReleaseStatus: struct {
 }
 
 // One executable source for the current release/readiness projection.
-pkg_current_release_status: fn() -> ReleaseStatus Never! {
+pkg_current_release_status: fn() -> ReleaseStatus {
     ReleaseStatus{
         channel: CURRENT_RELEASE_CHANNEL,
         disposition: CURRENT_RELEASE_DISPOSITION,
@@ -93,26 +94,26 @@ pkg_current_release_status: fn() -> ReleaseStatus Never! {
 }
 
 // An edition label's year; unknown labels sort before every edition.
-pkg_edition_year: fn(edition: String) -> Int Never! {
+pkg_edition_year: fn(edition: String) -> Int {
     year: pkg_parse_u64(edition.trim()) ?? return 0
-    if year > 65535 -> return 0
+    if year > 65535 { return 0 }
     year
 }
 
-pkg_edition_at_least: fn(edition: String, baseline: String) -> Bool Never! {
+pkg_edition_at_least: fn(edition: String, baseline: String) -> Bool {
     pkg_edition_year(edition) >= pkg_edition_year(baseline)
 }
 
 // A manifest's effective edition, defaulting to the newest stable one.
-pkg_effective_edition: fn(manifest: Manifest) -> String Never! {
+pkg_effective_edition: fn(manifest: Manifest) -> String {
     edition: manifest.package.edition ?? return pkg_latest_edition()
-    if edition.trim() == "" -> return pkg_latest_edition()
-    edition
+    if edition.trim() == "" { return pkg_latest_edition() }
+    edition.copy()
 }
 
-pkg_latest_edition: fn() -> String Never! { LATEST_EDITION }
+pkg_latest_edition: fn() -> String { LATEST_EDITION }
 
-pkg_edition_is_supported: fn(edition: String) -> Bool Never! {
+pkg_edition_is_supported: fn(edition: String) -> Bool {
     SUPPORTED_EDITIONS.contains(edition.trim())
 }
 
@@ -125,7 +126,7 @@ pkg_check_edition_support: fn(manifest: Manifest, file: String) ManifestError! {
     return Err(ManifestError{diagnostic: pkg_e2001(edition)})
 }
 
-pkg_e2001: fn(requested: String) -> Diagnostic Never! {
+pkg_e2001: fn(requested: String) -> Diagnostic {
     diagnostic_from_registry(
         "E2001",
         None,
@@ -149,7 +150,7 @@ JetBuild: struct {
 // The build its stamps describe (None: no such file). A VERSION stamp counts
 // only when it names JET_VERSION, a 40-hex commit and a `YYYY-MM-DD` date; a
 // COMMIT stamp only when its first line is a 40-hex commit.
-pkg_jet_build_from_stamps: fn(version_stamp: String?, commit_stamp: String?) -> JetBuild Never! {
+pkg_jet_build_from_stamps: fn(version_stamp: String?, commit_stamp: String?) -> JetBuild {
     if version_stamp == .Val(text) {
         words: text.trim().split(" ").to_list()
         if words.len() == 3 && words[0] == JET_VERSION && pkg_is_commit_hex(words[1]) && pkg_is_iso_date(words[2]) {
@@ -166,29 +167,29 @@ pkg_jet_build_from_stamps: fn(version_stamp: String?, commit_stamp: String?) -> 
 }
 
 // The running compiler's build, from the stamps beside its executable.
-pkg_jet_build: fn() -[FS, Env]> JetBuild Never! {
+pkg_jet_build: fn() -[FS, Env]> JetBuild {
     dir: manifest_core_files.dirname(manifest_core_sys.executable())
-    version_stamp: manifest_core_files.read(manifest_core_files.join(dir, JET_VERSION_STAMP)) ?? ""
-    commit_stamp: manifest_core_files.read(manifest_core_files.join(dir, JET_COMMIT_STAMP)) ?? ""
-    pkg_jet_build_from_stamps(if version_stamp == "" -> None else -> Val(version_stamp), if commit_stamp == "" -> None else -> Val(commit_stamp))
+    version_stamp: manifest_core_files.read(manifest_core_files.join(dir, JET_VERSION_STAMP)) !! ""
+    commit_stamp: manifest_core_files.read(manifest_core_files.join(dir, JET_COMMIT_STAMP)) !! ""
+    pkg_jet_build_from_stamps(if version_stamp == "" { None } else { Val(version_stamp) }, if commit_stamp == "" { None } else { Val(commit_stamp) })
 }
 
-pkg_is_commit_hex: fn(text: String) -> Bool Never! {
-    if text.count_bytes() != 40 -> return false
+pkg_is_commit_hex: fn(text: String) -> Bool {
+    if text.count_bytes() != 40 { return false }
     loop byte in text.bytes() {
         code: Int{byte}
-        if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) -> return false
+        if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) { return false }
     }
     true
 }
 
-pkg_is_iso_date: fn(text: String) -> Bool Never! {
+pkg_is_iso_date: fn(text: String) -> Bool {
     raw: text.bytes()
-    if raw.len() != 10 -> return false
+    if raw.len() != 10 { return false }
     loop (index, byte) in raw {
         code: Int{byte}
         if index == 4 || index == 7 {
-            if code != 45 -> return false
+            if code != 45 { return false }
         } else if code < 48 || code > 57 { return false }
     }
     true
@@ -197,7 +198,7 @@ pkg_is_iso_date: fn(text: String) -> Bool Never! {
 // The first line of the `jet --version` banner, which bare `jet` also prints:
 // `jet a0.0.43 (29517f5447, 2026-11-09, alpha)` for a release, `jet
 // a0.0.43-dev+29517f5447` otherwise.
-pkg_version_line: fn(build: JetBuild) -> String Never! {
+pkg_version_line: fn(build: JetBuild) -> String {
     if build.released {
         return "{BINARY_NAME} {build.version} ({build.commit.slice(0..<10)}, {build.date}, {JET_VERSION_CHANNEL})"
     }
@@ -206,26 +207,26 @@ pkg_version_line: fn(build: JetBuild) -> String Never! {
 
 // The `jet --version` banner (E2-D1). Each readout line starts with a
 // capital; the values are the JSON tokens of pkg_version_json, displayed.
-pkg_version_banner: fn(build: JetBuild) -> String Never! {
+pkg_version_banner: fn(build: JetBuild) -> String {
     release: pkg_current_release_status()
-    policy_state: if release.policy_active -> "active" else -> "not active"
+    policy_state: if release.policy_active { "active" } else { "not active" }
     "{pkg_version_line(build)}\nRelease status: {pkg_release_word(release.channel)}\nRelease disposition: {pkg_release_word(release.disposition)}\nRelease readiness: {pkg_release_word(release.readiness)}\nCompatibility policy: {pkg_release_word(release.policy)} ({release.policy_disposition}; {policy_state})\nSupported editions: {SUPPORTED_EDITIONS.join(", ")} (newest: {pkg_latest_edition()})\nRegistry protocol: v{REGISTRY_COMPAT}\n"
 }
 
 // A release token as the banner shows it: `not-ready` is `Not ready`,
 // `future-1.0` is `Future 1.0`.
-pkg_release_word: fn(token: String) -> String Never! {
-    if token == "" -> return ""
+pkg_release_word: fn(token: String) -> String {
+    if token == "" { return "" }
     words: token.replace("-", " ")
     "{words.slice(0, 1).to_upper()}{words.slice(1, words.len())}"
 }
 
 // `jet --version --json`: the banner's facts as one JSON object. An unstamped
 // build's commit and date are null.
-pkg_version_json: fn(build: JetBuild) -> String Never! {
+pkg_version_json: fn(build: JetBuild) -> String {
     release: pkg_current_release_status()
-    commit: if build.commit == "" -> Dyn.Null else -> Dyn.Text(build.commit.copy())
-    date: if build.date == "" -> Dyn.Null else -> Dyn.Text(build.date.copy())
+    commit: if build.commit == "" { Dyn.Null } else { Dyn.Text(build.commit.copy()) }
+    date: if build.date == "" { Dyn.Null } else { Dyn.Text(build.date.copy()) }
     report: pkg_json_render(
         Dyn.Object(
             [
@@ -272,7 +273,7 @@ Manifest: struct {
 
     // Parse a `package.jet` manifest from its text.
     parse: fn(path: String, raw: String) -> Manifest ManifestError! {
-        pkg_manifest_parse(path, raw)
+        pkg_manifest_parse(path, raw)!
     }
 }
 
@@ -310,7 +311,7 @@ GitSelector: enum {
     Branch(String),
     Rev(String),
 
-    is_moving: fn(self) -> Bool Never! {
+    is_moving: fn(self) -> Bool {
         if self == {
             .Tag(label) -> label == "@latest"
             .Branch(_) -> true
@@ -319,7 +320,7 @@ GitSelector: enum {
     }
 
     // The `package.jet` field spelling of this selector.
-    field: fn(self) -> String Never! {
+    field: fn(self) -> String {
         if self == {
             .Tag(_) -> "tag"
             .Branch(_) -> "branch"
@@ -327,7 +328,7 @@ GitSelector: enum {
         }
     }
 
-    value: fn(self) -> String Never! {
+    value: fn(self) -> String {
         if self == {
             .Tag(value) | .Branch(value) | .Rev(value) -> value
         }
@@ -353,7 +354,7 @@ pkg_manifest_parse: fn(path: String, raw: String) -> Manifest ManifestError! {
 }
 
 // The path to the one package manifest in a project directory.
-pkg_manifest_path_in: fn(dir: String) -> String Never! {
+pkg_manifest_path_in: fn(dir: String) -> String {
     manifest_core_files.join(dir, PACKAGE_FILE)
 }
 
@@ -381,28 +382,44 @@ pkg_check_toolchain: fn(manifest: Manifest, file: String) ManifestError! {
     )
 }
 
-pkg_is_range_constraint: fn(value: String) -> Bool Never! {
+// Whether `value` is an exact Core version, `MAJOR.MINOR.PATCH` in decimal
+// digits: the one form the root `core:` pin takes, since a toolchain ships
+// exactly one Core.
+pkg_core_pin_is_exact: fn(value: String) -> Bool {
+    parts: value.split(".").to_list()
+    if parts.len() != 3 { return false }
+    loop part in parts {
+        if part == "" { return false }
+        loop byte in part.bytes() {
+            code: Int{byte}
+            if code < 48 || code > 57 { return false }
+        }
+    }
+    true
+}
+
+pkg_is_range_constraint: fn(value: String) -> Bool {
     first: pkg_bytes_code(value.trim().bytes(), 0)
     first == 62 || first == 60 || first == 61 || first == 94 || first == 126 || first == 42
 }
 
-pkg_satisfies_constraint: fn(version: String, input: String) -> Bool Never! {
+pkg_satisfies_constraint: fn(version: String, input: String) -> Bool {
     constraint: input.trim()
-    if constraint == "*" || constraint == "" -> return true
+    if constraint.copy() == "*" || constraint.copy() == "" { return true }
     if constraint.starts_with(">=") {
         return pkg_version_ge(version, constraint.removeprefix(">=").trim())
     }
     if constraint.starts_with("^") {
         return pkg_version_ge(version, constraint.removeprefix("^").trim())
     }
-    version.trim() == constraint
+    version.trim() == constraint.copy()
 }
 
-pkg_version_ge: fn(a: String, b: String) -> Bool Never! {
+pkg_version_ge: fn(a: String, b: String) -> Bool {
     left: pkg_version_rank(a)
     right: pkg_version_rank(b)
     loop index in 0..<4 {
-        if left[index] != right[index] -> return left[index] > right[index]
+        if left[index] != right[index] { return left[index] > right[index] }
     }
     true
 }
@@ -411,33 +428,33 @@ pkg_version_ge: fn(a: String, b: String) -> Bool Never! {
 // `a` prefix Jet's own versions carry) or 1 for a plain version, so an alpha
 // sorts just before the plain version of the same numbers. Each missing or
 // malformed part reads as 0.
-pkg_version_rank: fn(text: String) -> [Int] Never! {
+pkg_version_rank: fn(text: String) -> [Int] {
     trimmed: text.trim()
     alpha: trimmed.starts_with("a")
-    parts: (if alpha -> trimmed.removeprefix("a") else -> trimmed).split(".").to_list()
+    parts: (if alpha { trimmed.removeprefix("a") } else { trimmed.copy() }).split(".").to_list()
     ^out: [Int]{}
     loop index in 0..<3 {
         if index >= parts.len() {
             out.push(0)
-            next
+            skip
         }
-        piece: if index == 2 && parts.len() > 3 -> parts[2..<parts.len()].join(".") else -> parts[index]
+        piece: if index == 2 && parts.len() > 3 { parts[2..<parts.len()].join(".") } else { parts[index].copy() }
         out.push(pkg_parse_u64(piece) ?? 0)
     }
-    out.push(if alpha -> 0 else -> 1)
+    out.push(if alpha { 0 } else { 1 })
     out
 }
 
 // Comment-preserving `jet add`/`jet remove` edits.
-pkg_add_dependency: fn(raw: String, name: String, spec: DepSpec) -> String Never! {
+pkg_add_dependency: fn(raw: String, name: String, spec: DepSpec) -> String {
     pkg_add_dep(raw, name, spec)
 }
 
-pkg_remove_dependency: fn(raw: String, name: String) -> String Never! { pkg_remove_dep(raw, name) }
+pkg_remove_dependency: fn(raw: String, name: String) -> String { pkg_remove_dep(raw, name) }
 
 // Fill the registered row's `{hole}` templates and project its protocol
 // metadata.
-pkg_manifest_diagnostic_from_row: fn(code: String, holes: [ManifestEntry], span: Span?) -> Diagnostic Never! {
+pkg_manifest_diagnostic_from_row: fn(code: String, holes: [ManifestEntry], span: Span?) -> Diagnostic {
     row: diagnostic_registry_row(code) ?? panic("diagnostic `{code}` has no typed row")
     ^what: row.what
     ^why: row.why
@@ -452,7 +469,7 @@ pkg_manifest_diagnostic_from_row: fn(code: String, holes: [ManifestEntry], span:
 }
 
 // The registered diagnostic for one Package parse failure.
-pkg_manifest_parse_diagnostic: fn(path: String, error: PackageParseError) -> Diagnostic Never! {
+pkg_manifest_parse_diagnostic: fn(path: String, error: PackageParseError) -> Diagnostic {
     if error == {
         .UnknownField(field) -> pkg_e1215_unknown_field(field)
         .MissingName -> pkg_e1215("`{PACKAGE_FILE}` needs a `name` field")
@@ -464,6 +481,9 @@ pkg_manifest_parse_diagnostic: fn(path: String, error: PackageParseError) -> Dia
             if field == "runtime" {
                 return pkg_e1215("`runtime` must be `core`, `alloc`, or `hosted`, not `{value}`")
             }
+            if field == MANIFEST_FIELD_CORE {
+                return pkg_e1215("`{MANIFEST_FIELD_CORE}` must be an exact Core version such as `0.0.1`, not `{value}`")
+            }
             pkg_e1215("invalid value for `{field}`: `{value}`")
         }
         .ConfigMembers -> pkg_e1215("a Config file cannot declare `members`")
@@ -474,7 +494,7 @@ pkg_manifest_parse_diagnostic: fn(path: String, error: PackageParseError) -> Dia
             "Package membership has depth cap one: `{root}` owns the member list, but `{member}` declares another one",
             "remove `members:` from `{member}` and lift its references into `{root}`",
         )
-        .LintPolicyCode(code, name) -> pkg_manifest_diagnostic_from_row("E1206", [ManifestEntry]{ManifestEntry{key: "code", value: code}, ManifestEntry{key: "name", value: name}}, None)
+        .LintPolicyCode(code, name) -> pkg_manifest_diagnostic_from_row("E1206", [ManifestEntry]{ManifestEntry{key: "code", value: code.copy()}, ManifestEntry{key: "name", value: name.copy()}}, None)
         .Composition(detail) -> pkg_e1215(detail)
         .BadTarget(name, value, reserved) -> {
             if reserved {
@@ -504,13 +524,6 @@ pkg_manifest_parse_diagnostic: fn(path: String, error: PackageParseError) -> Dia
             }
             pkg_e1215("memory policy is malformed: {detail}")
         }
-        .RetiredPolicyField(field, replacement) -> diagnostic_from_registry(
-            "E1215",
-            None,
-            "`{field}` is not a field",
-            "Package refusals use the named `policy.lints.deny` surface; `{field}` was a separate boolean and no longer has meaning.",
-            "remove `{field}` for the default, or put `auto_derive` in `policy.lints.deny` as `{replacement}` to refuse auto-derive",
-        )
         .BadGuaranteePolicy(detail) -> pkg_e1215("package guarantee policy is malformed: {detail}")
         .BadPackagePolicy(detail) -> pkg_e1215("package metadata policy is malformed: {detail}")
         .BadAllocatorPolicy(detail) -> diagnostic_from_registry(
@@ -524,7 +537,7 @@ pkg_manifest_parse_diagnostic: fn(path: String, error: PackageParseError) -> Dia
 }
 
 // An unknown top-level manifest field.
-pkg_e1215_unknown_field: fn(field: String) -> Diagnostic Never! {
+pkg_e1215_unknown_field: fn(field: String) -> Diagnostic {
     diagnostic_from_registry(
         "E1215",
         None,
@@ -535,27 +548,27 @@ pkg_e1215_unknown_field: fn(field: String) -> Diagnostic Never! {
 }
 
 // E1221: a malformed `authority:` block.
-pkg_e1221: fn(detail: String) -> Diagnostic Never! {
+pkg_e1221: fn(detail: String) -> Diagnostic {
     diagnostic_from_registry(
         "E1221",
         None,
         "`{PACKAGE_FILE}` has a malformed `{MANIFEST_BLOCK_AUTHORITY}` block",
         detail,
-        "`authority: {{ allow: […], deny: […], grants: {{ \"dep\": […] }}, trust: {{ … }}, providers: {{ … }} }}` is the one package authority block; rights use the thirteen grantable roots, `FFI` and its language leaves (`FFI.Go`, `FFI.Py`, `FFI.Octave`), plus deny-only `Panic`/`Mem`",
+        "`authority: {{ allow: […], deny: […], grants: {{ \"dep\": […] }}, trust: {{ … }}, providers: {{ … }} }}` is the one package authority block; rights use the thirteen grantable roots, `FFI` and its language leaves (`FFI`, `FFI`, `FFI`), plus deny-only `Panic`/`Mem`",
     )
 }
 
-pkg_e1215: fn(detail: String) -> Diagnostic Never! {
+pkg_e1215: fn(detail: String) -> Diagnostic {
     diagnostic_from_registry(
         "E1215",
         None,
         "`{PACKAGE_FILE}` has a shape error",
         detail,
-        "check `{PACKAGE_FILE}` against Docs/Spec/syntax-decisions.md (U1)",
+        "check `{PACKAGE_FILE}` against Docs/Spec/syntax-decisions.md",
     )
 }
 
-pkg_e1209: fn(file: String, section: String) -> Diagnostic Never! {
+pkg_e1209: fn(file: String, section: String) -> Diagnostic {
     diagnostic_from_registry(
         "E1209",
         None,
@@ -565,7 +578,7 @@ pkg_e1209: fn(file: String, section: String) -> Diagnostic Never! {
     )
 }
 
-pkg_e1210: fn(detail: String) -> Diagnostic Never! {
+pkg_e1210: fn(detail: String) -> Diagnostic {
     diagnostic_from_registry(
         "E1210",
         None,
@@ -575,7 +588,7 @@ pkg_e1210: fn(detail: String) -> Diagnostic Never! {
     )
 }
 
-pkg_e1216: fn(detail: String) -> Diagnostic Never! {
+pkg_e1216: fn(detail: String) -> Diagnostic {
     diagnostic_from_registry(
         "E1216",
         None,
@@ -585,7 +598,7 @@ pkg_e1216: fn(detail: String) -> Diagnostic Never! {
     )
 }
 
-pkg_e1212: fn(file: String, name: String) -> Diagnostic Never! {
+pkg_e1212: fn(file: String, name: String) -> Diagnostic {
     diagnostic_from_registry(
         "E1212",
         None,
@@ -595,7 +608,7 @@ pkg_e1212: fn(file: String, name: String) -> Diagnostic Never! {
     )
 }
 
-pkg_e1213: fn(file: String, name: String, paths: [String]) -> Diagnostic Never! {
+pkg_e1213: fn(file: String, name: String, paths: [String]) -> Diagnostic {
     diagnostic_from_registry(
         "E1213",
         None,
@@ -606,6 +619,6 @@ pkg_e1213: fn(file: String, name: String, paths: [String]) -> Diagnostic Never! 
 }
 
 // `--profile=<name>` names no blessed or declared profile.
-pkg_e1219: fn(name: String) -> Diagnostic Never! {
-    pkg_manifest_diagnostic_from_row("E1219", [ManifestEntry]{ManifestEntry{key: "name", value: name}}, None)
+pkg_e1219: fn(name: String) -> Diagnostic {
+    pkg_manifest_diagnostic_from_row("E1219", [ManifestEntry]{ManifestEntry{key: "name", value: name.copy()}}, None)
 }

@@ -1,88 +1,6 @@
 use decision_files: core.files
 
-// The source scanner in is Rust-only and retires
-// These five real-document tombstone assertions (rs139-148) survive it.
-// Reuse the guard package's byte finder/slicer; Rust find/slice offsets are bytes.
 s3_decision_is_digit: fn(byte: U8) -> Bool { Int{byte} >= 48 && Int{byte} <= 57 }
-
-s3_decision_expand: fn(token: String) -> [String] {
-    if !token.contains("/") -> return [String]{token}
-    segments: token.split("/").to_list()
-    first: segments[0]
-    first_bytes: first.bytes()
-    ^prefix_end: first_bytes.len()
-    loop (index, byte) in first_bytes {
-        if s3_decision_is_digit(byte) {
-            prefix_end = index
-            break
-        }
-    }
-    prefix: s5_grammar_slice_bytes(first, 0, prefix_end)
-    last: segments[segments.len() - 1]
-    last_bytes: last.bytes()
-    ^suffix_start: last_bytes.len()
-    loop (index, byte) in last_bytes {
-        if !s3_decision_is_digit(byte) {
-            suffix_start = index
-            break
-        }
-    }
-    suffix: s5_grammar_slice_bytes(last, suffix_start, last_bytes.len())
-    ^result: [String]{}
-    loop segment in segments {
-        ^digits: [U8]{}
-        ^started: false
-        loop byte in segment.bytes() {
-            if !started && !s3_decision_is_digit(byte) -> next
-            if !s3_decision_is_digit(byte) -> break
-            started = true
-            digits.push(byte)
-        }
-        number: String.from_bytes(digits) ?? panic("ASCII decision digits")
-        result.push("{prefix}{number}{suffix}")
-    }
-    result
-}
-
-s3_guard_tombstone_provenance: fn() {
-    docs: decision_files.read("Docs/Spec/syntax-decisions.md") ?? panic("read syntax decisions")
-    header: "### Superseded IDs (tombstones)"
-    from: s5_grammar_find(docs, header, 0)
-    assert(from >= 0, "syntax decisions missing tombstone section")
-    begin: from + header.bytes().len()
-    end: s5_grammar_find(docs, "## Enforcement", begin)
-    assert(end >= begin, "syntax decisions missing enforcement after tombstones")
-    section: s5_grammar_slice_bytes(docs, begin, end).replace("\n", " ")
-    ^ids: [String]{}
-    ^at: 0
-    loop {
-        start: s5_grammar_find(section, "**", at)
-        if start < 0 -> break
-        after: start + 2
-        close: s5_grammar_find(section, "**", after)
-        if close < 0 -> break
-        bold: s5_grammar_slice_bytes(section, after, close)
-        title: s5_grammar_find(bold, " — ", 0)
-        id_part: if title >= 0 -> s5_grammar_slice_bytes(bold, 0, title) else -> bold
-        loop comma_piece in id_part.split(",") {
-            loop piece in comma_piece.split(" / ") {
-                token: piece.trim().copy()
-                if !token.starts_with("D-") -> next
-                loop expanded in s3_decision_expand(token) {
-                    if !ids.contains(expanded) -> ids.push(expanded)
-                }
-            }
-        }
-        at = close + 2
-    }
-    required: [String]{"D-CTMARKER1", "D-MARKERMOVE1", "D-MARKERMOVE2", "D-MARKERMOVE3", "D-MARKER-FAMILY1"}
-    loop id in required { assert(ids.contains(id), "tombstone extraction regressed: missing {id}") }
-}
-
-#Test("tombstoned_decision_ids_carry_provenance_document_subclaims") {
-    guards_enter_root()
-    s3_guard_tombstone_provenance()
-}
 
 // Decision IDs live in Tower, the spec's rationale and decision logs, audits,
 // research and proposals. The compiler, Core and Jetpack cite none: a comment
@@ -104,33 +22,35 @@ decision_id_word: fn(byte: U8) -> Bool {
 
 // Whether a decision ID starts at `start`: `D-` at a word start, an uppercase
 // letter, then uppercase letters, digits and hyphens, ending in a digit at a
-// word end (`D-SETTING-ORDER1`, `D-PIN2=A`).
+// word end (`D-SETTING-ORDER1`, `D-PIN2=A`). A dotted version after the digit
+// makes it a versioned name such as the SPDX license `D-FSL-1.0`, not an ID.
 decision_id_at: fn(bytes: [U8], start: Int) -> Bool {
-    if start + 2 >= bytes.len() -> return false
-    if (Int{bytes[start]}) != 68 || (Int{bytes[start + 1]}) != 45 -> return false
-    if start > 0 && decision_id_word(bytes[start - 1]) -> return false
-    if !decision_id_upper(bytes[start + 2]) -> return false
+    if start + 2 >= bytes.len() { return false }
+    if (Int{bytes[start]}) != 68 || (Int{bytes[start + 1]}) != 45 { return false }
+    if start > 0 && decision_id_word(bytes[start - 1]) { return false }
+    if !decision_id_upper(bytes[start + 2]) { return false }
     ^end: start + 3
     loop {
-        if end >= bytes.len() -> break
+        if end >= bytes.len() { break }
         byte: bytes[end]
-        if !decision_id_upper(byte) && !s3_decision_is_digit(byte) && (Int{byte}) != 45 -> break
+        if !decision_id_upper(byte) && !s3_decision_is_digit(byte) && (Int{byte}) != 45 { break }
         end += 1
     }
     ^last: end - 1
     loop {
-        if (Int{bytes[last]}) != 45 -> break
+        if (Int{bytes[last]}) != 45 { break }
         last -= 1
     }
-    if !s3_decision_is_digit(bytes[last]) -> return false
+    if !s3_decision_is_digit(bytes[last]) { return false }
+    if end + 1 < bytes.len() && (Int{bytes[end]}) == 46 && s3_decision_is_digit(bytes[end + 1]) { return false }
     last + 1 < end || end >= bytes.len() || !decision_id_word(bytes[end])
 }
 
 decision_id_in_line: fn(line: String) -> Bool {
-    if !line.contains("D-") -> return false
+    if !line.contains("D-") { return false }
     bytes: line.bytes()
     loop index in 0..<bytes.len() {
-        if decision_id_at(bytes, index) -> return true
+        if decision_id_at(bytes, index) { return true }
     }
     false
 }
@@ -143,20 +63,20 @@ decision_id_lines: fn(path: String, out: ^[String]) {
         return
     }
     if decision_files.is_dir(path) {
-        loop child in (decision_files.list_dir(path) ?? panic("list {path}: {err}")) {
+        loop child in (decision_files.list_dir(path) !! panic("list {path}: {err}")) {
             if child.name.starts_with(".") || child.name == "node_modules" || child.name == "target" {
-                next
+                skip
             }
-            decision_id_lines(child.path, out)
+            decision_id_lines(child.path, ^out)
         }
         return
     }
-    text: decision_files.read(path) ?? return
+    text: decision_files.read(path) !! return
     if !text.contains("D-") {
         return
     }
     loop (index, line) in text.lines() {
-        if decision_id_in_line(line) -> out.push("{path}:{index + 1}")
+        if decision_id_in_line(line) { out.push("{path}:{index + 1}") }
     }
 }
 
@@ -165,7 +85,7 @@ decision_id_lines: fn(path: String, out: ^[String]) {
     ^found: [String]{}
     loop root in DECISION_ID_FREE_ROOTS {
         assert(decision_files.is_dir(root), "the decision-free root {root} must exist")
-        decision_id_lines(root, found)
+        decision_id_lines(root, ^found)
     }
     assert_eq(found.join("\n"), "")
     // The matcher sees a citation in a comment, a parenthesis and a string, and
@@ -173,13 +93,133 @@ decision_id_lines: fn(path: String, out: ^[String]) {
     assert(decision_id_in_line("// D-SETTING-ORDER1=A: the layer order"))
     assert(decision_id_in_line("the gate (D-PIN2) holds"))
     assert(decision_id_in_line("why: \"D-NEVER1.\""))
+    assert(!decision_id_in_line("    \"D-FSL-1.0\","))
+    assert(decision_id_in_line("ratified by D-PIN2."))
     assert(!decision_id_in_line("CAD-PIN2 and D-pin2 and D-PIN and D-1"))
 }
 
 #Test("decision_id_citation_backlog_only_shrinks") {
     guards_enter_root()
     ^found: [String]{}
-    loop root in DECISION_ID_BACKLOG_ROOTS -> decision_id_lines(root, found)
+    loop root in DECISION_ID_BACKLOG_ROOTS { decision_id_lines(root, ^found) }
     print("decision-ID citation backlog: {found.len()} lines (baseline {DECISION_ID_BACKLOG})")
     assert(found.len() <= DECISION_ID_BACKLOG, "decision-ID citations grew past the backlog baseline {DECISION_ID_BACKLOG}:\n{found.join("\n")}")
+}
+
+// The report text of `jet` and `jetpack`: every source file of a compiler or
+// Jetpack package, and the Prelude, which holds the diagnostic rows.
+SHORT_DECISION_ID_ROOTS: [String]{"Compiler", "Jetpack"}
+
+// The row rubric that refuses decision IDs (diagnostic_source_decision)
+// tests itself on a row that carries one.
+SHORT_DECISION_ID_RUBRIC: "Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet"
+
+// Whether `line` cites a short decision ID the way report text leaked them:
+// `S` or `U` and digits, as a whole word, written as ` (S8)`, `(S61 labels)`,
+// ` (S8, S9)`, `(liftability law, U4)`, a citation leading a sentence
+// (`"U12: every …`) or one naming its kind (`the U20 recipes`). A width
+// type (`U8`, `U16`, `U32`, `U64`, `U128`) is never an ID, so `#Layout(U8)`
+// and `(U8 or U16 values)` are not hits.
+short_decision_id_in_line: fn(line: String) -> Bool {
+    if !line.contains("S") && !line.contains("U") { return false }
+    bytes: line.bytes()
+    ^index: 0
+    loop index + 1 < bytes.len() {
+        letter: Int{bytes[index]}
+        before: if index == 0 { 32 } else { Int{bytes[index - 1]} }
+        if (letter == 83 || letter == 85) && s3_decision_is_digit(bytes[index + 1]) && !short_decision_word_byte(before) {
+            ^end: index + 1
+            ^value: 0
+            loop end < bytes.len() && s3_decision_is_digit(bytes[end]) {
+                if value < 1000 { value = value * 10 + (Int{bytes[end]} - 48) }
+                end += 1
+            }
+            after: if end < bytes.len() { Int{bytes[end]} } else { 0 }
+            width: letter == 85 && (value == 8 || value == 16 || value == 32 || value == 64 || value == 128)
+            if !width && !short_decision_word_byte(after) {
+                if before == 40 { return true }
+                if before == 32 && index >= 2 && Int{bytes[index - 2]} == 44 && after == 41 { return true }
+                if (before == 32 || before == 34 || before == 96) && after == 58 { return true }
+                if after == 32 && short_decision_kind_at(bytes, end + 1) { return true }
+            }
+            index = end
+            skip
+        }
+        index += 1
+    }
+    false
+}
+
+// A byte that continues a word: a letter, a digit or `_`.
+short_decision_word_byte: fn(byte: Int) -> Bool {
+    (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 95
+}
+
+// Whether the word at `at` names what a decision ID cites (`U20 recipes`,
+// `S8 rule`).
+short_decision_kind_at: fn(bytes: [U8], at: Int) -> Bool {
+    loop kind in [String]{"recipe", "rule", "law", "decision", "ruling"} {
+        word: kind.bytes()
+        if at + word.len() > bytes.len() { skip }
+        ^same: true
+        loop offset in 0..<word.len() {
+            if bytes[at + offset] != word[offset] {
+                same = false
+                break
+            }
+        }
+        if same { return true }
+    }
+    false
+}
+
+// Every code line (comments aside) of a `.jet` file under `path` that cites
+// a short decision ID, as `path:line`. An unsafe block's reason is safety
+// ledger text, not report text.
+short_decision_id_lines: fn(path: String, out: ^[String]) {
+    if decision_files.is_symlink(path) || path.ends_with(SHORT_DECISION_ID_RUBRIC) { return }
+    if decision_files.is_dir(path) {
+        loop child in (decision_files.list_dir(path) !! panic("list {path}: {err}")) {
+            if child.name.starts_with(".") { skip }
+            short_decision_id_lines(child.path, ^out)
+        }
+        return
+    }
+    if !path.ends_with(".jet") { return }
+    text: decision_files.read(path) !! return
+    loop (index, line) in text.lines() {
+        if line.trim().starts_with("//") || line.contains("#Unsafe(") { skip }
+        if short_decision_id_in_line(line) { out.push("{path}:{index + 1}") }
+    }
+}
+
+#Test("compiler_and_jetpack_report_text_cite_no_short_decision_ids") {
+    guards_enter_root()
+    assert(decision_files.is_dir("Compiler/Prelude"), "the Prelude, which holds the diagnostic rows, must exist")
+    ^found: [String]{}
+    loop root in SHORT_DECISION_ID_ROOTS {
+        assert(decision_files.is_dir(root), "the report-text root {root} must exist")
+        loop child in (decision_files.list_dir(root) !! panic("list {root}: {err}")) {
+            if child.name == "Prelude" { short_decision_id_lines(child.path, ^found) }
+            source: "{child.path}/Source"
+            if decision_files.is_dir(source) { short_decision_id_lines(source, ^found) }
+        }
+    }
+    assert_eq(found.join("\n"), "")
+    // The matcher sees an ID in report text, and not a type argument, a
+    // width type in prose or a bit width.
+    assert(short_decision_id_in_line("why: \"a rule (S8)\""))
+    assert(short_decision_id_in_line("fix: \"the layout (U28) holds\""))
+    assert(short_decision_id_in_line("why: \"two rules (S8, S9)\""))
+    assert(short_decision_id_in_line("(S8) at the start"))
+    assert(short_decision_id_in_line("why: \"the labels (S61 labels) stay\""))
+    assert(short_decision_id_in_line("meaning: \"its own `imports:` (liftability law, U4)\""))
+    assert(short_decision_id_in_line("\"U12: every `Service` is an open record\""))
+    assert(short_decision_id_in_line("\"one of the supported U20 recipes: `Recipe.copy()`\""))
+    assert(!short_decision_id_in_line("#Layout(U8) struct"))
+    assert(!short_decision_id_in_line("a byte (U8 or U16 values)"))
+    assert(!short_decision_id_in_line("\"binary bit width is outside U1 through U64\""))
+    assert(!short_decision_id_in_line("\"add a reserved `{{_:U4}}`\""))
+    assert(!short_decision_id_in_line("\"write e.g. `U4`, `U8`, `U16be`, or `U32le`\""))
+    assert(!short_decision_id_in_line("let SUM: U64"))
 }

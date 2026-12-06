@@ -1,0 +1,65 @@
+// Slots copies: a copy of a store is a store of its own. IDs made before the
+// copy name the same values in both, but each side's writes stay its own, and
+// an ID one side makes after the copy never reaches the other side: there it
+// is missing (`has` is false, `get` and `remove` give None), and the two
+// sides never hand out the same ID.
+Person: struct {
+    name: String,
+    hp: Int,
+}
+
+show: fn(label: String, people: Slots<Person>, id: ID<Person>) -> String {
+    "{label}: {people.get(id)?.name ?? "missing"}"
+}
+
+starter: fn() -> Slots<Person> {
+    ^people: Slots<Person>.new()
+    _: people.add(Person{name: "Zoe", hp: 3})
+    people
+}
+
+STARTER: #run { starter() }
+
+run: fn() {
+    ^town: Slots<Person>.new()
+    bob: town.add(Person{name: "Bob", hp: 10})
+    ^twin: town.copy()
+
+    // Both sides add after the copy: two different IDs, each live only where
+    // it was made, checked from either side.
+    ann: town.add(Person{name: "Ann", hp: 5})
+    cid: twin.add(Person{name: "Cid", hp: 6})
+    print("ann == cid: {ann == cid}")
+    print("town has cid: {town.has(cid)}, twin has ann: {twin.has(ann)}")
+    print("town has ann: {town.has(ann)}, twin has cid: {twin.has(cid)}")
+    print(show("cid in town", town, cid))
+    print(show("ann in twin", twin, ann))
+    print("remove ann from twin: {twin.remove(ann)?.name ?? "nothing"}")
+    print("remove cid from town: {town.remove(cid)?.name ?? "nothing"}")
+
+    // Bob's ID predates the copy, so it reads in both; a write on one side
+    // leaves the other side's Bob alone, and so does a removal.
+    town[bob].hp = 7
+    twin[bob].hp += 100
+    print("bob hp: town {town[bob].hp}, twin {twin[bob].hp}")
+    _: twin.remove(bob)
+    print("bob live: town {town.has(bob)}, twin {twin.has(bob)}")
+
+    // A copy of a copy that adds again: still a store of its own.
+    ^third: twin.copy()
+    dee: third.add(Person{name: "Dee", hp: 1})
+    eve: twin.add(Person{name: "Eve", hp: 2})
+    print("dee == eve: {dee == eve}, twin has dee: {twin.has(dee)}, third has eve: {third.has(eve)}")
+    print("live: town {town.ids().len()}, twin {twin.ids().len()}, third {third.ids().len()}")
+
+    // A store built at compile time: every use is a copy of that one store,
+    // so an ID one use hands out reads in the others, and each use's own
+    // adds stay its own.
+    ^one: STARTER.copy()
+    ^two: STARTER.copy()
+    zoe: one.ids()[0].copy()
+    fay: one.add(Person{name: "Fay", hp: 4})
+    gil: two.add(Person{name: "Gil", hp: 5})
+    print("zoe: one {one.get(zoe)?.name ?? "missing"}, two {two.get(zoe)?.name ?? "missing"}, constant {STARTER.has(zoe)}")
+    print("fay == gil: {fay == gil}, two has fay: {two.has(fay)}, one has gil: {one.has(gil)}")
+}

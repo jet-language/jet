@@ -1,5 +1,5 @@
 // The one `jet test` settings table. By one naming rule a
-// row is the flag `--shard=3/8` (`_` is `-` in a flag), the TestProfile field
+// row is the flag `--shard 3/8` (`_` is `-` in a flag), the TestProfile field
 // `shard: 3/8` in package.jet and the call `t.shard(3, 8)` on the `Test` value
 // of test.jet's `test: fn`. One order holds, as for build options:
 // the selected test profile, then `test: fn`, then the
@@ -12,20 +12,25 @@
 // what is built; `--threads`, `--trace`, `--json`, `--color` and `--quiet` are
 // jet-wide; `--help`, `--show-default` and `--browser-scaffold` are actions.
 
-// How a row's value is written. Switch: the bare flag `--serial` (or
-// `--serial=false`), the field `serial: true`, the call `t.serial()` (or
-// `t.serial(false)`). Count: a whole number of at least 1; Seed: of at least
-// 0 (`--shuffle=7`, `shuffle: 7`, `t.shuffle(7)`); Retries: from 0 to 5,
-// 0 for none (`--browser-retries=0`). Text and Path: nonempty
-// text (`--results=r.json`, `results: "r.json"`, `t.results("r.json")`).
-// Capture: failed, all or none. Shard: I/N with 1 <= I <= N <= 4096
-// (`--shard=3/8`, `shard: 3/8`, `t.shard(3, 8)`). Levels: the levels of the
-// Level build option of the same name, each flag one more level
-// (`-O0 -O2`, `optimize: [O0, O2]`, `t.optimize(["O0", "O2"])`).
-// Duration: a positive `ms`, `s` or `m`
-// duration (`--time-limit=60s`, `time_limit: 60s`, `t.time_limit("60s")`).
-// Size: a positive size in `k`, `m` or `g` (also `kib`, `mib`, `gib`) units
-// (`--memory=16G`, `memory: 16gib`, `t.memory("16G")`).
+use jet_environment_names.[ENV_JET_TEST_PLAN, ENV_JET_TEST_SETTINGS]
+
+// How a row's value is written; a flag's value is always the next word. Switch:
+// the bare flag `--serial` (or `--no-serial`), the field `serial: true`, the
+// call `t.serial()` (or `t.serial(false)`). Count: a whole number of at least
+// 1; Seed: of at least 0 (`--shuffle 7`, `shuffle: 7`, `t.shuffle(7)`);
+// Retries: from 0 to 5, 0 for none (`--browser-retries 0`). Text and Path:
+// nonempty text (`--results r.json`, `results: "r.json"`,
+// `t.results("r.json")`). Capture: failed, all or none. Shard: I/N with
+// 1 <= I <= N <= 4096 (`--shard 3/8`, `shard: 3/8`, `t.shard(3, 8)`). Levels:
+// the levels of the Level build option of the same name, each flag one more
+// level (`-O0 -O2`, `optimize: [O0, O2]`, `t.optimize(["O0", "O2"])`). List:
+// nonempty names, each flag one more (`--browser-engines chromium
+// --browser-engines firefox`, `browser_engines: [chromium, firefox]`,
+// `t.browser_engines(["chromium", "firefox"])`). Duration: a positive `ms`,
+// `s` or `m` duration (`--time-limit 60s`, `time_limit: 60s`,
+// `t.time_limit("60s")`). Size: a positive size in `k`, `m` or `g` (also
+// `kib`, `mib`, `gib`) units (`--memory 16G`, `memory: 16gib`,
+// `t.memory("16G")`).
 TestSettingKind: enum {
     Switch,
     Count,
@@ -36,19 +41,24 @@ TestSettingKind: enum {
     Capture,
     Shard,
     Levels,
+    List,
     Duration,
     Size,
 }
 
 // `typed`: the JET_CLI_FLAG_TYPED_REASONS row that says why the flag is typed
 // each time instead of being the remembered setting `test.<name>`; empty when
-// it is that setting (a profile or `test: fn` writes any row).
+// it is that setting (a profile or `test: fn` writes any row). `of`: the
+// Switch row this row's flag sets a value of (`browser_engines` picks the
+// engines of `browser`), so one layer that turns that row off and writes this
+// one sets one setting two ways.
 TestSettingRow: struct {
     name: String,
     kind: TestSettingKind,
     ported: Bool,
     help: String,
     typed: String{""},
+    of: String{""},
 }
 
 // One chosen value: its row's name, the canonical value text
@@ -94,6 +104,8 @@ JET_TEST_SETTINGS: #run { [TestSettingRow]{
     // compares with its baseline but never writes it.
     {name: "shard", kind: TestSettingKind.Shard, ported: true, help: "Run slice I of N of the selected tests and corpus rows, as I/N", typed: "operand"},
     {name: "list", kind: TestSettingKind.Switch, ported: true, help: "Print the selected tests after filter and shard, run nothing, exit 0"},
+    // A filter that selects no test fails the run unless this is on.
+    {name: "allow_empty", kind: TestSettingKind.Switch, ported: true, help: "Pass a run whose filter selects no test instead of failing it"},
     // Read before the slice: a shard of a list holds the listed rows its slice holds.
     {name: "cases", kind: TestSettingKind.Path, ported: true, help: "Only run the tests and corpus rows the file names, one name or id per line", typed: "operand"},
     // The corpus pool's width and memory; 0 (unset) sizes it from the host.
@@ -124,9 +136,11 @@ JET_TEST_SETTINGS: #run { [TestSettingRow]{
     {name: "watch", kind: TestSettingKind.Switch, ported: false, help: "Re-run on dependency changes"},
     {name: "record", kind: TestSettingKind.Text, ported: true, help: "Record a named replay", typed: "operand"},
     // core.browser's test config reads these from the test process's
-    // JET_TEST_BROWSERS, JET_TEST_RETRIES, JET_TEST_REPORTER,
-    // JET_TEST_BROWSER_UI and JET_TEST_TRACE, over browser-tests.conf.
-    {name: "browser", kind: TestSettingKind.Text, ported: true, help: "Select browser engines for tests"},
+    // JET_TEST_BROWSER_TESTS, JET_TEST_BROWSERS, JET_TEST_RETRIES,
+    // JET_TEST_REPORTER, JET_TEST_BROWSER_UI and JET_TEST_TRACE, over
+    // browser-tests.conf. The browser tests run unless `browser` is off.
+    {name: "browser", kind: TestSettingKind.Switch, ported: true, help: "Run the browser tests (default on)"},
+    {name: "browser_engines", kind: TestSettingKind.List, ported: true, help: "Select the browser engines the browser tests open", of: "browser"},
     {name: "browser_retries", kind: TestSettingKind.Retries, ported: true, help: "Retry each browser attempt up to five times"},
     {name: "browser_reporter", kind: TestSettingKind.Text, ported: true, help: "Browser report format: text, json, or html"},
     {name: "browser_ui", kind: TestSettingKind.Switch, ported: true, help: "Write/open the local browser report viewer"},
@@ -136,81 +150,87 @@ JET_TEST_SETTINGS: #run { [TestSettingRow]{
 
 test_setting_row: fn(name: String) -> TestSettingRow? {
     loop row in JET_TEST_SETTINGS {
-        if row.name == name -> return Val(row.copy())
+        if row.name == name { return Val(row.copy()) }
     }
     None
 }
 
-test_setting_flag: fn(name: String) -> String Never! { "--{name.replace("_", "-")}" }
+test_setting_flag: fn(name: String) -> String { "--{name.replace("_", "-")}" }
 
-// The row a flag (`--shard` or `--shard=3/8`, `-u`, a level flag `-O2`)
-// names.
+// The row a flag (`--shard`, `-u`, a level flag `-O2`, or the off form
+// `--no-serial` of a Switch row) names.
 test_setting_flag_row: fn(argument: String) -> TestSettingRow? {
-    head: argument.split("=").to_list()[0]
-    if head == "-u" -> return test_setting_row("update_snapshots")
+    if argument == "-u" { return test_setting_row("update_snapshots") }
+    if argument.starts_with("--no-") {
+        row: test_setting_flag_row("--{argument.removeprefix("--no-")}") ?? return None
+        if row.kind == TestSettingKind.Switch && row.typed == "" { return Val(row) }
+        return None
+    }
     loop row in JET_TEST_SETTINGS {
-        ^named: row.kind != TestSettingKind.Levels && test_setting_flag(row.name) == head
+        ^named: row.kind != TestSettingKind.Levels && test_setting_flag(row.name) == argument
         if row.kind == TestSettingKind.Levels {
             loop level in test_setting_levels(row) {
-                if build_option_level_flag(level) == argument -> named = true
+                if build_option_level_flag(level) == argument { named = true }
             }
         }
-        if named -> return Val(row.copy())
+        if named { return Val(row.copy()) }
     }
     None
 }
 
 // The levels a Levels row takes: the values of the Level build option of
 // the same name.
-test_setting_levels: fn(row: TestSettingRow) -> [String] Never! {
+test_setting_levels: fn(row: TestSettingRow) -> [String] {
     option: build_option_row(row.name) ?? return [String]{}
     option.values
 }
 
 // How a row's flag is written: `--shard`, or for a Levels row its level
 // flags, `-O0, -O1 or -O2`.
-test_setting_flag_text: fn(row: TestSettingRow) -> String Never! {
-    if row.kind != TestSettingKind.Levels -> return test_setting_flag(row.name)
-    build_option_join(loop level in test_setting_levels(row) -> build_option_level_flag(level))
+test_setting_flag_text: fn(row: TestSettingRow) -> String {
+    if row.kind != TestSettingKind.Levels { return test_setting_flag(row.name) }
+    build_option_join([loop level in test_setting_levels(row) { build_option_level_flag(level) }])
 }
 
 // The three spellings of a row, as `jet help test` shows them.
-test_setting_spellings: fn(row: TestSettingRow) -> String Never! {
+test_setting_spellings: fn(row: TestSettingRow) -> String {
     flag: test_setting_flag(row.name)
     if row.kind == {
-        .Switch -> "{flag}, `{row.name}: true`, `t.{row.name}()`"
-        .Count | .Retries -> "{flag}=<n>, `{row.name}: 4`, `t.{row.name}(4)`"
-        .Seed -> "{flag}=<n>, `{row.name}: 7`, `t.{row.name}(7)`"
-        .Text | .Path -> "{flag}=<text>, `{row.name}: \"x\"`, `t.{row.name}(\"x\")`"
-        .Capture -> "{flag}=all, `{row.name}: all`, `t.{row.name}(\"all\")`"
-        .Shard -> "{flag}=3/8, `{row.name}: 3/8`, `t.{row.name}(3, 8)`"
+        .Switch -> if row.typed == "" { "--[no-]{row.name.replace("_", "-")}, `{row.name}: true`, `t.{row.name}()`" } else { "{flag}, `{row.name}: true`, `t.{row.name}()`" }
+        .Count | .Retries -> "{flag} <n>, `{row.name}: 4`, `t.{row.name}(4)`"
+        .Seed -> "{flag} <n>, `{row.name}: 7`, `t.{row.name}(7)`"
+        .Text | .Path -> "{flag} <text>, `{row.name}: \"x\"`, `t.{row.name}(\"x\")`"
+        .Capture -> "{flag} all, `{row.name}: all`, `t.{row.name}(\"all\")`"
+        .Shard -> "{flag} 3/8, `{row.name}: 3/8`, `t.{row.name}(3, 8)`"
         .Levels -> test_setting_levels_spellings(row.name, test_setting_levels(row))
-        .Duration -> "{flag}=60s, `{row.name}: 60s`, `t.{row.name}(\"60s\")`"
-        .Size -> "{flag}=16G, `{row.name}: 16gib`, `t.{row.name}(\"16G\")`"
+        .List -> "{flag} <name> (repeatable), `{row.name}: [a, b]`, `t.{row.name}([\"a\", \"b\"])`"
+        .Duration -> "{flag} 60s, `{row.name}: 60s`, `t.{row.name}(\"60s\")`"
+        .Size -> "{flag} 16G, `{row.name}: 16gib`, `t.{row.name}(\"16G\")`"
     }
 }
 
 // A Levels row's spellings, from its first and last level: the flags
 // (`-O0 -O2`), then the field and the `t.` call that list both.
-test_setting_levels_spellings: fn(name: String, levels: [String]) -> String Never! {
-    if levels.len() == 0 -> return ""
+test_setting_levels_spellings: fn(name: String, levels: [String]) -> String {
+    if levels.len() == 0 { return "" }
     low: levels[0]
     high: levels[levels.len() - 1]
     "{build_option_level_flag(low)} {build_option_level_flag(high)}, `{name}: [{low}, {high}]`, `t.{name}([\"{low}\", \"{high}\"])`"
 }
 
 // What a value of the row must look like, for a refusal's "needs …".
-test_setting_hint: fn(row: TestSettingRow) -> String Never! {
+test_setting_hint: fn(row: TestSettingRow) -> String {
     if row.kind == {
         .Switch -> "true or false"
         .Count -> "a whole number of at least 1"
         .Seed -> "a whole number of at least 0"
         .Retries -> "a whole number from 0 to 5"
-        .Text -> if row.name == "grade" -> "`generated`" else -> "nonempty text"
+        .Text -> if row.name == "grade" { "`generated`" } else { "nonempty text" }
         .Path -> "a nonempty path"
         .Capture -> "failed, all or none"
         .Shard -> "I/N with 1 <= I <= N, such as `2/4`"
         .Levels -> "optimize levels from {build_option_join(test_setting_levels(row))}, each at most once"
+        .List -> "a list of names such as `[chromium, firefox]`, each at most once"
         .Duration -> "a positive duration such as `60s`, `1500ms` or `2m`"
         .Size -> "a positive size such as `16G`, `8gib` or `512mib`"
     }
@@ -219,51 +239,52 @@ test_setting_hint: fn(row: TestSettingRow) -> String Never! {
 // The canonical text of `text` as a value of `row`, None when it is none
 // (test_setting_hint says what the row takes). Switch is `true`/`false`;
 // Count, Seed and Retries are decimal; Capture is failed, all or none (failure,
-// failures and off are accepted); Shard is `I/N`; Levels is the levels
-// joined by `,` (written `O0,O2`, `[O0, O2]` or `["O0", "O2"]`);
+// failures and off are accepted); Shard is `I/N`; Levels and List are the
+// items joined by `,` (written `O0,O2`, `[O0, O2]` or `["O0", "O2"]`);
 // Duration is whole milliseconds, `<n>ms`; Size is whole bytes.
-test_setting_value: fn(row: TestSettingRow, text: String) -> String? Never! {
+test_setting_value: fn(row: TestSettingRow, text: String) -> String? {
     trimmed: text.trim()
     if row.kind == {
         .Switch -> {
-            if trimmed == "true" || trimmed == "false" -> return Val(trimmed)
+            if trimmed.copy() == "true" || trimmed.copy() == "false" { return Val(trimmed.copy()) }
             None
         }
         .Count | .Seed | .Retries -> {
-            count: test_setting_whole(trimmed) ?? return None
-            if row.kind == TestSettingKind.Count && count < 1 -> return None
-            if row.kind == TestSettingKind.Retries && count > 5 -> return None
+            count: test_setting_whole(trimmed.copy()) ?? return None
+            if row.kind == TestSettingKind.Count && count < 1 { return None }
+            if row.kind == TestSettingKind.Retries && count > 5 { return None }
             Val("{count}")
         }
         .Text | .Path -> {
-            if trimmed == "" || trimmed.contains("\n") || trimmed.contains("\t") -> return None
-            if row.name == "grade" && trimmed != "generated" -> return None
-            Val(trimmed)
+            if trimmed.copy() == "" || trimmed.contains("\n") || trimmed.contains("\t") { return None }
+            if row.name == "grade" && trimmed.copy() != "generated" { return None }
+            Val(trimmed.copy())
         }
         .Capture -> if {
-            trimmed == "failed" || trimmed == "failure" || trimmed == "failures" -> Val("failed")
-            trimmed == "all" -> Val("all")
-            trimmed == "none" || trimmed == "off" -> Val("none")
+            trimmed.copy() == "failed" || trimmed.copy() == "failure" || trimmed.copy() == "failures" -> Val("failed")
+            trimmed.copy() == "all" -> Val("all")
+            trimmed.copy() == "none" || trimmed.copy() == "off" -> Val("none")
             else -> None
         }
         .Shard -> {
-            parts: trimmed.split("/").to_list()
-            if parts.len() != 2 -> return None
+            parts: trimmed.copy().split("/").to_list()
+            if parts.len() != 2 { return None }
             index: test_setting_whole(parts[0].trim()) ?? return None
             count: test_setting_whole(parts[1].trim()) ?? return None
-            if index < 1 || index > count || count > 4096 -> return None
+            if index < 1 || index > count || count > 4096 { return None }
             Val("{index}/{count}")
         }
-        .Levels -> {
-            inner: if trimmed.starts_with("[") && trimmed.ends_with("]") -> trimmed.slice(1..<trimmed.len() - 1) else -> trimmed
-            ^levels: [String]{}
+        .Levels | .List -> {
+            inner: if trimmed.starts_with("[") && trimmed.ends_with("]") { trimmed.copy().slice(1..<trimmed.len() - 1) } else { trimmed.copy() }
+            ^items: [String]{}
             loop part in inner.split(",").to_list() {
-                level: part.trim().replace("\"", "")
-                if !test_setting_levels(row).contains(level) -> return None
-                if levels.contains(level) -> return None
-                levels.push(level)
+                item: part.trim().replace("\"", "")
+                if row.kind == TestSettingKind.Levels && !test_setting_levels(row).contains(item) { return None }
+                if item == "" || item.contains(" ") || item.contains("\t") || item.contains("\n") { return None }
+                if items.contains(item) { return None }
+                items.push(item)
             }
-            Val(levels.join(","))
+            Val(items.join(","))
         }
         .Duration -> {
             ^unit: 1000
@@ -281,17 +302,17 @@ test_setting_value: fn(row: TestSettingRow, text: String) -> String? Never! {
             }
             // At most nine digits, so the product stays far inside Int.
             plain: digits.replace("_", "")
-            if plain.bytes().len() > 9 -> return None
+            if plain.bytes().len() > 9 { return None }
             count: test_setting_whole(plain) ?? return None
-            if count < 1 -> return None
+            if count < 1 { return None }
             Val("{count * unit}ms")
         }
         .Size -> {
             loop unit in TEST_SETTING_SIZE_UNITS {
-                if !trimmed.ends_with(unit.suffix) -> next
+                if !trimmed.ends_with(unit.suffix) { skip }
                 plain: trimmed.removesuffix(unit.suffix).trim().replace("_", "")
                 count: test_setting_whole(plain) ?? return None
-                if count < 1 -> return None
+                if count < 1 { return None }
                 return Val("{count * unit.bytes}")
             }
             None
@@ -329,87 +350,87 @@ TEST_SETTING_SIZE_UNITS: #run { [TestSettingSizeUnit]{
 } }
 
 // A nonnegative decimal of at most nine digits.
-test_setting_whole: fn(text: String) -> Int? Never! {
-    if text == "" || text.bytes().len() > 9 -> return None
+test_setting_whole: fn(text: String) -> Int? {
+    if text == "" || text.bytes().len() > 9 { return None }
     loop byte in text.bytes() {
         code: Int{byte}
-        if code < 48 || code > 57 -> return None
+        if code < 48 || code > 57 { return None }
     }
-    Val(Int.parse(text) ?? return None)
+    Val(Int.parse(text) !! return None)
 }
 
 // Writes `setting` into `settings`, replacing an earlier value of its row.
-test_settings_put: fn(settings: ^[TestSetting], setting: ^^TestSetting) Never! {
+test_settings_put: fn(settings: ^[TestSetting], setting: ^^TestSetting) {
     loop index in 0..<settings.len() {
         if settings[index].name == setting.name {
             settings[index] = setting.move()
             return
         }
     }
-    settings.push(setting.move())
+    settings.push(^^setting)
 }
 
 // `later` over `earlier`: every row `later` writes replaces the earlier value.
-test_settings_layered: fn(earlier: [TestSetting], later: [TestSetting]) -> [TestSetting] Never! {
+test_settings_layered: fn(earlier: [TestSetting], later: [TestSetting]) -> [TestSetting] {
     // copy: `earlier` stays with the caller; the layered list owns its rows.
     ^merged: earlier.copy()
-    loop setting in later -> test_settings_put(merged, setting.copy())
+    loop setting in later { test_settings_put(^merged, setting.copy()) }
     merged
 }
 
-test_settings_get: fn(settings: [TestSetting], name: String) -> String? Never! {
+test_settings_get: fn(settings: [TestSetting], name: String) -> String? {
     loop setting in settings {
-        if setting.name == name -> return Val(setting.value.copy())
+        if setting.name == name { return Val(setting.value.copy()) }
     }
     None
 }
 
 // A Switch row's value; false when no layer wrote it.
-test_settings_on: fn(settings: [TestSetting], name: String) -> Bool Never! {
+test_settings_on: fn(settings: [TestSetting], name: String) -> Bool {
     (test_settings_get(settings, name) ?? "false") == "true"
 }
 
 // The I and the N of the `shard` value, 1 and 1 when unsharded.
-test_settings_shard_part: fn(settings: [TestSetting], part: Int) -> Int Never! {
+test_settings_shard_part: fn(settings: [TestSetting], part: Int) -> Int {
     value: test_settings_get(settings, "shard") ?? return 1
     parts: value.split("/").to_list()
-    if parts.len() != 2 -> return 1
-    Int.parse(parts[part]) ?? 1
+    if parts.len() != 2 { return 1 }
+    Int.parse(parts[part]) !! 1
 }
 
-test_settings_shard_index: fn(settings: [TestSetting]) -> Int Never! {
+test_settings_shard_index: fn(settings: [TestSetting]) -> Int {
     test_settings_shard_part(settings, 0)
 }
 
-test_settings_shard_count: fn(settings: [TestSetting]) -> Int Never! {
+test_settings_shard_count: fn(settings: [TestSetting]) -> Int {
     test_settings_shard_part(settings, 1)
 }
 
 // The levels of the `optimize` value, in order; empty when unset.
-test_settings_levels: fn(settings: [TestSetting]) -> [String] Never! {
+test_settings_levels: fn(settings: [TestSetting]) -> [String] {
     value: test_settings_get(settings, "optimize") ?? return [String]{}
     value.split(",").to_list()
 }
 
 // The `time_limit` value in milliseconds.
-test_settings_time_limit_ms: fn(settings: [TestSetting]) -> Int? Never! {
+test_settings_time_limit_ms: fn(settings: [TestSetting]) -> Int? {
     value: test_settings_get(settings, "time_limit") ?? return None
-    Val(Int.parse(value.removesuffix("ms")) ?? return None)
+    Val(Int.parse(value.removesuffix("ms")) !! return None)
 }
 
 // A Count or Size row's value as a number; 0 when no layer wrote it.
-test_settings_number: fn(settings: [TestSetting], name: String) -> Int Never! {
+test_settings_number: fn(settings: [TestSetting], name: String) -> Int {
     value: test_settings_get(settings, name) ?? return 0
-    Int.parse(value) ?? 0
+    Int.parse(value) !! panic("test_settings_number: test_settings_parse_lines stores Count and Size rows only as whole numbers")
 }
 
 // The settings as `name<TAB>value<TAB>source` lines (TEST_SETTINGS_ENV), and
 // back. The plan file's lines are `name<TAB>value`, each from the `source`
 // the reader names; one the plan step wrote after `test: fn` called
 // `t.run()` starts with TEST_SETTING_AFTER_RUN (JetRuntime TestSuite.jet).
-test_settings_lines: fn(settings: [TestSetting]) -> String Never! {
+test_settings_lines: fn(settings: [TestSetting]) -> String {
     ^text: ""
-    loop setting in settings -> text = "{text}{setting.name}\t{setting.value}\t{setting.source}\n"
+    loop setting in settings { text = "{text}{setting.name}\t{setting.value}\t{setting.source}\n" }
     text
 }
 
@@ -423,19 +444,19 @@ TEST_SETTING_AFTER_RUN: "!"
 test_settings_parse_lines: fn(text: String, source: String) -> [TestSetting] TestSettingError! {
     ^settings: [TestSetting]{}
     loop line in text.split("\n").to_list() {
-        if line == "" -> next
+        if line == "" { skip }
         late: line.starts_with(TEST_SETTING_AFTER_RUN)
         parts: line.removeprefix(TEST_SETTING_AFTER_RUN).split("\t").to_list()
         row: test_setting_row(parts[0]) ?? return Err(TestSettingError{message: "`{parts[0]}` is not a `jet test` setting"})
         if late {
             return Err(TestSettingError{message: "`t.{row.name}(…)` comes after `t.run()`, whose tests already ran without it"})
         }
-        value: test_setting_value(row, if parts.len() > 1 -> parts[1] else -> "") ?? return Err(TestSettingError{message: "`t.{row.name}(…)` needs {test_setting_hint(row)}, not `{if parts.len() > 1 -> parts[1] else -> ""}`"})
+        value: test_setting_value(row, if parts.len() > 1 { parts[1] } else { "" }) ?? return Err(TestSettingError{message: "`t.{row.name}(…)` needs {test_setting_hint(row)}, not `{if parts.len() > 1 { parts[1] } else { "" }}`"})
         if !row.ported {
             return Err(TestSettingError{message: "`t.{row.name}(…)` is not ported to the Jet test runner yet"})
         }
-        from: if parts.len() > 2 -> parts[2].copy() else -> source.copy()
-        test_settings_put(settings, TestSetting{name: row.name.move(), value: value, source: from})
+        from: if parts.len() > 2 { parts[2].copy() } else { source.copy() }
+        test_settings_put(^settings, TestSetting{name: row.name.move(), value: value, source: from})
     }
     Ok(settings)
 }
@@ -444,9 +465,14 @@ test_settings_parse_lines: fn(text: String, source: String) -> [TestSetting] Tes
     row: test_setting_row("update_snapshots") ?? panic("update_snapshots row")
     assert_eq(test_setting_flag(row.name), "--update-snapshots")
     assert_eq((test_setting_flag_row("-u") ?? panic("-u row")).name, "update_snapshots")
-    assert_eq((test_setting_flag_row("--shard=3/8") ?? panic("shard row")).name, "shard")
+    assert_eq((test_setting_flag_row("--shard") ?? panic("shard row")).name, "shard")
+    assert(test_setting_flag_row("--shard=3/8") == None)
+    assert_eq((test_setting_flag_row("--no-serial") ?? panic("serial row")).name, "serial")
+    assert(test_setting_flag_row("--no-shard") == None)
+    assert(test_setting_flag_row("--no-update-snapshots") == None)
     assert(test_setting_flag_row("--profile") == None)
-    assert_eq(test_setting_spellings(test_setting_row("shard") ?? panic("shard row")), "--shard=3/8, `shard: 3/8`, `t.shard(3, 8)`")
+    assert_eq(test_setting_spellings(test_setting_row("shard") ?? panic("shard row")), "--shard 3/8, `shard: 3/8`, `t.shard(3, 8)`")
+    assert_eq(test_setting_spellings(test_setting_row("serial") ?? panic("serial row")), "--[no-]serial, `serial: true`, `t.serial()`")
     assert_eq((test_setting_flag_row("-O1") ?? panic("optimize row")).name, "optimize")
     assert(test_setting_flag_row("-O3") == None)
     assert_eq(test_setting_spellings(test_setting_row("optimize") ?? panic("optimize row")), "-O0 -O2, `optimize: [O0, O2]`, `t.optimize([\"O0\", \"O2\"])`")
@@ -464,6 +490,9 @@ test_settings_parse_lines: fn(text: String, source: String) -> [TestSetting] Tes
     assert_eq(test_setting_value(levels, "[\"O1\"]") ?? "", "O1")
     assert_eq(test_setting_value(levels, "O0,O0") ?? "refused", "refused")
     assert_eq(test_setting_value(levels, "none") ?? "refused", "refused")
+    engines: test_setting_row("browser_engines") ?? panic("browser_engines row")
+    assert_eq(test_setting_value(engines, "[chromium, firefox]") ?? "", "chromium,firefox")
+    assert_eq(test_setting_value(engines, "[]") ?? "refused", "refused")
     limit: test_setting_row("time_limit") ?? panic("time_limit row")
     assert_eq(test_setting_value(limit, "2m") ?? "", "120000ms")
     assert_eq(test_setting_value(limit, "0s") ?? "refused", "refused")
@@ -484,16 +513,16 @@ test_settings_parse_lines: fn(text: String, source: String) -> [TestSetting] Tes
 
 #Test("later test setting layers replace earlier values") {
     profile: [TestSetting]{TestSetting{name: "shard", value: "1/2", source: "profile `ci`"}, TestSetting{name: "serial", value: "true", source: "profile `ci`"}}
-    code: test_settings_parse_lines("shard\t3/8\nresults\tr.json\n", "fn test") ?? panic(err.message)
+    code: test_settings_parse_lines("shard\t3/8\nresults\tr.json\n", "fn test") !! panic(err.message)
     merged: test_settings_layered(profile, code)
     assert_eq(test_settings_shard_index(merged), 3)
     assert_eq(test_settings_shard_count(merged), 8)
     assert(test_settings_on(merged, "serial"))
     assert_eq(test_settings_get(merged, "results") ?? "", "r.json")
     assert_eq(test_settings_lines(merged), "shard\t3/8\tfn test\nserial\ttrue\tprofile `ci`\nresults\tr.json\tfn test\n")
-    assert_eq((test_settings_parse_lines(test_settings_lines(merged), "flag") ?? panic(err.message))[1].source, "profile `ci`")
+    assert_eq((test_settings_parse_lines(test_settings_lines(merged), "flag") !! panic(err.message))[1].source, "profile `ci`")
     assert_eq(test_settings_refusal("levels\t1\n"), "`levels` is not a `jet test` setting")
-    assert_eq((test_settings_parse_lines("optimize\t[\"O0\", \"O2\"]\n", "fn test") ?? panic(err.message))[0].value, "O0,O2")
+    assert_eq((test_settings_parse_lines("optimize\t[\"O0\", \"O2\"]\n", "fn test") !! panic(err.message))[0].value, "O0,O2")
     assert_eq(test_settings_refusal("coverage\ttrue\n"), "")
     assert_eq(test_settings_refusal("watch\ttrue\n"), "`t.watch(…)` is not ported to the Jet test runner yet")
     assert_eq(test_settings_refusal("shard\t9/8\n"), "`t.shard(…)` needs I/N with 1 <= I <= N, such as `2/4`, not `9/8`")
@@ -502,7 +531,7 @@ test_settings_parse_lines: fn(text: String, source: String) -> [TestSetting] Tes
 }
 
 // Why `test: fn`'s plan lines `text` are refused, "" when they aren't.
-test_settings_refusal: fn(text: String) -> String Never! {
-    _: test_settings_parse_lines(text, "fn test") ?? return err.message
+test_settings_refusal: fn(text: String) -> String {
+    _: test_settings_parse_lines(text, "fn test") !! return err.message
     ""
 }

@@ -1,0 +1,113 @@
+package: { name: "producers", authority: { allow: [Env, Exec, FS] } }
+
+use {
+    dogfood_files: core.files
+    dogfood_process: core.process
+}
+
+EXPECTED_REVISION: "3ed67ec0a4d3c7ab4ae1f04f8ee8df07bfa506a2"
+
+HEX_DIGITS: "0123456789abcdef"
+
+to_hex: fn(text: String) -> String {
+    digits: HEX_DIGITS.bytes()
+    ^out: [U8]{}
+    loop byte in text.bytes() {
+        value: Int{byte}
+        out.push(digits[(value >> 4) & 15])
+        out.push(digits[value & 15])
+    }
+    String.from_bytes(out) !! panic("hex UTF-8")
+}
+
+// Parse every `default.[...]` package name declared in `env.compiler`.
+compiler_packages: fn(source: String) -> [String] {
+    header: source.index("env.compiler:") ?? panic("missing env.compiler in env.jet")
+    after_header: source.slice(header, source.len())
+    list_start: after_header.index("default.[") ?? panic("missing default.[...] in env.compiler")
+    after_list: after_header.slice(list_start + 9, after_header.len())
+    list_end: after_list.index("]") ?? panic("unterminated default.[...] in env.compiler")
+    body: after_list.slice(0, list_end)
+    ^names: [String]{}
+    loop raw in body.split(",") {
+        name: raw.trim()
+        if name != "" { names.push(name) }
+    }
+    names
+}
+
+// Verify producer facts inside the `jet-producer-record-v1` hex-encoded
+// `producer_record` line of a Hangar entry's meta.json.
+verify_meta_producer: fn(reference: String, meta: String) {
+    rev_row: "{to_hex("fact.nix.index.revision")}\\t{to_hex(EXPECTED_REVISION)}\\n"
+    tier_row: "{to_hex("fact.nix.index.tier")}\\t{to_hex("local-unofficial")}\\n"
+    receipt_key: "{to_hex("fact.nix.cache.closure.receipt.sha256")}\\t"
+    receipt_empty: "{receipt_key}\\n"
+    fallback_key: "{to_hex("fact.nix.fallback.provenance")}\\t"
+    assert(meta.contains(rev_row), "wrong nix.index.revision in meta.json for {reference}")
+    assert(meta.contains(tier_row), "wrong nix.index.tier in meta.json for {reference}")
+    assert(meta.contains(receipt_key) && !meta.contains(receipt_empty), "missing nix.cache.closure.receipt.sha256 in meta.json for {reference}")
+    assert(!meta.contains(fallback_key), "unexpected nix.fallback.provenance in meta.json for {reference}")
+}
+
+// Verify one realized package end-to-end through `jetpack explain --json`.
+verify_explain: fn(project: String, store: String, jetpack: String, name: String) {
+    reference: "{name}@default"
+    receipt: dogfood_process.cmd([String]{jetpack, "explain", reference, "--json"})
+        .cwd(project)
+        .env("JETPACK_ROOT", store)
+        .env("NO_COLOR", "1")
+        .run() !! panic("run jetpack explain for {reference}: {err}")
+    assert(receipt.success, "jetpack explain failed for {reference} (exit {receipt.code})")
+    out: receipt.output
+    assert(out.contains("\"ok\":true"), "explain not ok for {reference}")
+    assert(out.contains("\"nix.index.revision\":\"{EXPECTED_REVISION}\""), "wrong nix.index.revision for {reference}")
+    assert(out.contains("\"nix.index.tier\":\"local-unofficial\""), "wrong nix.index.tier for {reference}")
+    assert(out.contains("\"nix.cache.closure.receipt.sha256\":\"") && !out.contains("\"nix.cache.closure.receipt.sha256\":\"\""), "missing nix.cache.closure.receipt.sha256 for {reference}")
+    assert(!out.contains("\"nix.fallback.provenance\""), "unexpected nix.fallback.provenance for {reference}")
+    assert(out.contains("\"output_digest\":\"matches\""), "output_digest mismatch for {reference}")
+    assert(out.contains("\"receipt\":\"verified\""), "receipt not verified for {reference}")
+}
+
+// Live producer oracle for every declared package of `env.compiler`:
+// 1. Scans the realized Hangar metadata once and checks the exact revision,
+//    tier, closure receipt, and absence of fallback provenance on ALL 33
+//    declared packages.
+// 2. Runs `jetpack explain <pkg>@default --json` on the core toolchain and all
+//    multi-output packages to verify checked listing, receipts, and digests.
+run: fn() {
+    args: dogfood_process.args()
+    assert(args.len() == 3, "usage: producers.jet <project> <store> <jetpack>")
+    project: args[0]
+    store: args[1]
+    jetpack: args[2]
+    source: dogfood_files.read(dogfood_files.join(project, "env.jet")) !! panic("read live project environment")
+    packages: compiler_packages(source)
+    assert(packages.len() >= 30, "expected env.compiler package list")
+
+    hangar: dogfood_files.join(store, "hangar")
+    entries: dogfood_files.list_dir(hangar) !! panic("list Hangar directory")
+    ^by_ref: [String:String]{}
+    loop entry in entries {
+        meta_path: dogfood_files.join(entry.path, "meta.json")
+        if !dogfood_files.is_file(meta_path) { skip }
+        meta: dogfood_files.read(meta_path) !! panic("read {meta_path}")
+        loop name in packages {
+            reference: "{name}@default"
+            if meta.contains("\"ref\": \"{reference}\"") {
+                by_ref[reference] = meta.copy()
+                break
+            }
+        }
+    }
+    loop name in packages {
+        reference: "{name}@default"
+        meta: by_ref.get(reference) ?? panic("missing realized Hangar entry for {reference}")
+        verify_meta_producer(reference, meta)
+    }
+
+    for_explain: [String]{"cargo", "rustc", "gcc", "curl", "jq", "tzdata", "util-linux"}
+    loop name in for_explain {
+        verify_explain(project, store, jetpack, name)
+    }
+}

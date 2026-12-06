@@ -14,14 +14,14 @@
 // parses every Examples/**/*.jet with it and fails on any ERROR or MISSING node.
 
 // BEGIN GENERATED JET SYNTAX HIGHLIGHTS
-const JET_HIGHLIGHT_KEYWORD_CONTROL = ["after", "break", "defer", "else", "if", "in", "loop", "next", "return", "task", "task.all", "task.any", "task.group", "task.race", "yield"];
-const JET_HIGHLIGHT_KEYWORD_DECLARATION = ["Context", "Impure", "Reactive", "Scrub", "State", "Test", "Todo", "Transact", "Unsafe", "add", "as", "change", "client", "distinct", "enum", "extern", "fn", "impl", "migration", "module", "policy", "priv", "protocol", "remove", "rename", "rust", "server", "state", "struct", "trait", "use", "validate", "via", "wrap"];
+const JET_HIGHLIGHT_KEYWORD_CONTROL = ["after", "break", "else", "if", "in", "loop", "return", "skip", "task"];
+const JET_HIGHLIGHT_KEYWORD_DECLARATION = ["Context", "Impure", "Reactive", "Scrub", "Test", "Todo", "Transact", "Unsafe", "as", "distinct", "enum", "extern", "fn", "impl", "module", "priv", "rust", "struct", "trait", "use"];
 const JET_HIGHLIGHT_KEYWORD_OWNERSHIP = ["uninit"];
-const JET_HIGHLIGHT_KEYWORD_OTHER = ["#build", "#caller", "#code", "#here", "#if", "#loop", "#package", "#phase", "#program", "#run", "@SOURCE", "@TYPES", "it", "self"];
+const JET_HIGHLIGHT_KEYWORD_OTHER = ["#build", "#caller", "#code", "#here", "#if", "#loop", "#package", "#phase", "#program", "#run", "@SOURCE", "@TYPES", "self"];
 const JET_HIGHLIGHT_LITERAL = ["Canceled", "DeadlineBlown", "None", "Panicked", "Val", "false", "true"];
-const JET_HIGHLIGHT_TYPE_BUILTIN = ["()", "BTreeMap", "Bits", "Bool", "Budget", "BudgetApplies", "Bytes", "CSV", "Cache", "Char", "Complex", "Complex32", "Computed", "Condition", "DBValue", "Decimal", "Derived", "Duration", "Dyn", "Effect", "EncodingError", "Err", "Event", "EventPolicy", "EventScope", "EventTrace", "F32", "F64", "Float", "HashMap", "Hook", "I16", "I32", "I64", "I8", "IOError", "Instant", "Int", "Iter", "JSON", "Key", "Measurement", "MemoStats", "PriorityQueue", "Ptr", "Queue", "Rank", "Receiver", "Sender", "Set", "Shared", "Shared.Weak", "SharedGuard", "SharedRevisionError", "SharedSnapshot", "Signal", "Stream", "String", "Subscription", "TOML", "Task", "TaskFailure", "U16", "U32", "U64", "U8", "UTF8Error", "ViewIter", "WatchEvent", "WatchHandle", "WatchSet", "YAML"];
-const JET_HIGHLIGHT_BUILTIN = ["assert", "assert_eq", "channel", "check", "freeze", "input", "join", "print"];
-const JET_HIGHLIGHT_MARKER_RULE = ["ABI", "Allow", "Arg", "As", "Bindgen", "CLI", "Close", "Codable", "Commutative", "Comparable", "Context", "ContextKey", "Credential", "Deadline", "Debug", "Deprecated", "DevPanel", "Doc", "Equatable", "Error", "FFI", "FX", "Frame", "HTML", "Impure", "Inline", "Input", "Interrupt", "Job", "Kernel", "Layout", "Live", "Local", "MaxDepth", "Memo", "Meta", "MoveOnly", "MustUse", "NoPrelude", "Nondeterministic", "Numeric", "Off", "On", "Open", "Overflow", "PII", "Patchable", "Persist", "Policy", "Post", "Pre", "Printable", "Reactive", "Receipt", "Recorded", "Redact", "Region", "Rename", "Replayable", "Root", "Runtime", "SQL", "Scalar", "Scrub", "Secret", "Shared", "Shield", "SingleUse", "Specified", "State", "Static", "StepLimit", "Target", "Test", "Through", "Todo", "Track", "Transact", "Undo", "UnitFamily", "Unsafe", "Waive"];
+const JET_HIGHLIGHT_TYPE_BUILTIN = ["()", "BTreeMap", "Bits", "Bool", "Budget", "BudgetApplies", "Bytes", "Cache", "Char", "Complex", "Complex32", "Computed", "Condition", "DBValue", "Decimal", "Derived", "Duration", "Dyn", "Effect", "EncodingError", "Err", "Event", "EventPolicy", "EventScope", "EventTrace", "F32", "F64", "Float", "HashMap", "Hook", "I16", "I32", "I64", "I8", "IOError", "Instant", "Int", "Iter", "Key", "Measurement", "MemoStats", "PriorityQueue", "Ptr", "Queue", "Rank", "Receiver", "Sender", "Set", "Shared", "Shared.Weak", "SharedGuard", "SharedRevisionError", "SharedSnapshot", "Signal", "Stream", "String", "Subscription", "Task", "TaskFailure", "U16", "U32", "U64", "U8", "UTF8Error", "ViewIter", "WatchEvent", "WatchHandle", "WatchSet"];
+const JET_HIGHLIGHT_BUILTIN = ["assert", "assert_eq", "channel", "input", "join", "print"];
+const JET_HIGHLIGHT_MARKER_RULE = ["ABI", "Allow", "Arg", "As", "Bindgen", "CLI", "CatchAll", "Check", "Codable", "Commutative", "Comparable", "Context", "ContextKey", "Copy", "Credential", "Deadline", "Debug", "Defer", "Deprecated", "DevPanel", "Display", "Doc", "Effect", "Equatable", "Error", "EveryField", "FFI", "FX", "Frame", "HTML", "Impure", "Inline", "Input", "Interrupt", "Job", "Kernel", "Layout", "Linear", "Live", "Local", "MaxDepth", "Memo", "Meta", "MustUse", "NoPrelude", "Nondeterministic", "Numeric", "Off", "On", "Once", "Open", "PII", "Patchable", "Persist", "Policy", "Post", "Pre", "Reactive", "Receipt", "Recorded", "Redact", "Region", "Rename", "Repeatable", "Root", "Runtime", "SQL", "Scalar", "Scrub", "Secret", "Shared", "Shield", "Specified", "Static", "StepLimit", "Target", "Test", "Through", "Todo", "Track", "Transact", "Undo", "UnitFamily", "Unsafe", "Waive"];
 const JET_HIGHLIGHT_TAKE_MARK = ["^^"];
 const JET_HIGHLIGHT_SIGIL = ["#", "$", "...", ":", ":>", "<:", "^"];
 const JET_HIGHLIGHT_OPERATOR = ["!", "!=", "%", "%%", "%%=", "%=", "&", "&&", "&=", "&~", "&~=", "*", "*=", "+", "+=", "-", "-=", "->", "..", "..<", ".[", "/", "/%", "/%=", "/=", "<", "<<", "<<=", "<=", "<=>", "<>", "==", ">", ">=", ">>", ">>=", "?", "?.", "??", "|", "|=", "|>", "||", "~", "~="];
@@ -41,10 +41,10 @@ const JET_MARKER_INBODY_SEPARATOR = ":";
 // Word keywords are split by the D-HL1 registry rules above:
 // - lexer-reserved words named in the generated Zed query are anonymous
 //   tokens (`fn`, `if`, `struct`, `true`, `Int`, ...);
-// - the other reserved/statement words (`defer`, `next`, `task`, `as`, ...)
+// - the other reserved/statement words (`skip`, `task`, `as`, ...)
 //   are the named `keyword` token, never anonymous, so the registry's
 //   anonymous-literal guard keeps holding;
-// - contextual declaration words (`state`, `protocol`, ...) stay
+// - contextual declaration words (`fact`, ...) stay
 //   identifiers and are colored only in declaration shape (`decl_head`:
 //   a word directly followed by a type name).
 
@@ -76,8 +76,10 @@ module.exports = grammar({
 
   // src/scanner.c scans block comments, which nest as the Jet lexer reads
   // them (S5). `_string_guard` is never produced: it marks where quoted text
-  // continues, so the scanner leaves a `/*` there as text.
-  externals: ($) => [$.block_comment, $._string_guard],
+  // continues, so the scanner leaves a `/*` there as text. `literal_text` is
+  // a typed literal's body when it does not read as Jet elements
+  // (`SQL{… 'x' …}`, `URL{https://…}`, `Regex{[}]}`).
+  externals: ($) => [$.block_comment, $._string_guard, $.literal_text],
 
   extras: ($) => [/\s/, ";", $.line_comment, $.doc_comment, $.block_comment],
 
@@ -120,6 +122,7 @@ module.exports = grammar({
         $.inbody_marker,
         $.label,
         $.call_expr,
+        $.states_member,
         $.constructor,
         $.member_expr,
         $.method_call_expr,
@@ -247,7 +250,7 @@ module.exports = grammar({
         ),
       ),
 
-    // `name: module { … }`, `name: module<types>(values) { … }`, and the C
+    // `name: module { … }`, `name: module<K: Bound, value: Type> { … }`, and the C
     // import `#Import c.lib: module { … }`.
     module_def: ($) => declaration($, "module"),
 
@@ -272,8 +275,8 @@ module.exports = grammar({
     _head_part: ($) =>
       choice($.type_parameters, $.paren_expr, $.bracket_expr, $.identifier, $.type_identifier, $.primitive_type, $.attribute, ".", ":", ",", "|", "+", "="),
 
-    // Contextual declaration words (`state`, `protocol`, `fact`,
-    // `migration`, `policy`, `client`, `server`, …) directly before a type name.
+    // Contextual declaration words (`fact`, …) directly
+    // before a type name.
     decl_head: ($) =>
       prec(
         PREC.head,
@@ -319,7 +322,9 @@ module.exports = grammar({
     arguments: ($) => seq(IMM("("), repeat($._element), ")"),
 
     // `Point(1, 2)`, `Val(x)`, `Point{x: 1}`, `[Int]{}` heads, typed literals
-    // `Regex{"\d+"}`.
+    // `Regex{"\d+"}`, and grammar literals `Name: Grammar{…}`. A body that
+    // does not read as Jet elements is the typed literal's own text
+    // (`literal_text`), as the compiler reads a DSL body.
     constructor: ($) =>
       prec(
         PREC.call,
@@ -329,7 +334,17 @@ module.exports = grammar({
         ),
       ),
 
-    record_body: ($) => seq(IMM("{"), repeat($._element), "}"),
+    record_body: ($) => seq(IMM("{"), optional($.literal_text), repeat($._element), "}"),
+
+    // `States{ Draft -> Confirmed; Open: Draft | Confirmed }`: a state list
+    // (core.states). The head is one token with its touching `{`, so a
+    // spaced `States {` stays a type name followed by a block.
+    states_member: ($) =>
+      seq(
+        field("head", alias(token(prec(PREC.call, "States{")), $.states_head)),
+        repeat($._element),
+        "}",
+      ),
 
     member_expr: ($) =>
       prec(PREC.member, seq(".", field("field", $._member_name))),
@@ -390,15 +405,15 @@ module.exports = grammar({
     // ── Words ────────────────────────────────────────────────────────────────
     // Reserved and statement words outside the generated anonymous set.
     control_keyword: (_) =>
-      token(prec(1, choice("defer", "next", "task", "yield", "after"))),
+      token(prec(1, choice("skip", "task", "after"))),
 
     keyword: (_) =>
       token(
         prec(
           1,
           choice(
-            "priv", "null", "const", "copy", "move", "mutate", "it",
-            "as", "distinct", "uninit", "freeze", "rust", "via",
+            "priv", "null", "const", "copy", "move", "mutate",
+            "as", "distinct", "uninit", "rust", "via",
           ),
         ),
       ),
@@ -421,9 +436,9 @@ module.exports = grammar({
         "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "F32", "F64",
       ),
 
-    type_identifier: (_) => /[\p{Lu}][\p{L}\p{N}_]*/,
+    type_identifier: (_) => /[\p{Lu}][\p{XID_Continue}\u2070-\u209F\u00B2\u00B3\u00B9\u2202\u2207\u221E_]*/,
 
-    identifier: (_) => /[_\p{Ll}\p{Lo}][\p{L}\p{N}_]*/,
+    identifier: (_) => /[_\p{XID_Start}\u2202\u2207\u221E][\p{XID_Continue}\u2070-\u209F\u00B2\u00B3\u00B9\u2202\u2207\u221E_]*/,
 
     _operator: (_) => choice(...OPERATORS),
 

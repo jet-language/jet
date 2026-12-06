@@ -1,17 +1,37 @@
 // core.web.query — a client's cached query state and mutation transitions.
 // app owns live bindings, their subscriptions and invalidation; a WebQuery
 // is the browser-side cache entry for one key.
-C_MAX_QUERY_KEY: 256
+priv C_MAX_QUERY_KEY: 256
 
-C_MAX_QUERY_PAYLOAD: 1048576
+priv C_MAX_QUERY_PAYLOAD: 1048576
 
-C_MAX_QUERY_SUBSCRIBERS: 1000000
+priv C_MAX_QUERY_SUBSCRIBERS: 1000000
 
 #Error
 WebQueryError: enum {
     Offline,
     Conflict,
     Invalid,
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .Offline -> "Service is currently offline."
+                .Conflict -> "Data update conflict."
+                .Invalid -> "Invalid query request."
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self == {
+                .Offline -> "web query error: offline"
+                .Conflict -> "web query error: conflict"
+                .Invalid -> "web query error: invalid"
+            }
+        }
+    }
 }
 
 WebQueryStatus: enum {
@@ -53,40 +73,40 @@ WebQuery: struct {
     online: Bool,
     subscribers: Int,
 
-    get: fn(self) -> String Never! { self.data }
+    get: fn(self) -> String { self.data.copy() }
 
-    show: fn(self) -> String Never! { "{self.key}={self.data}" }
+    show: fn(self) -> String { "{self.key}={self.data}" }
 
-    state: fn(self) -> WebQueryState Never! { state(self) }
+    state: fn(self) -> WebQueryState { state(self) }
 
-    state_signal: fn(self) -> String Never! { state_signal(self) }
+    state_signal: fn(self) -> String { state_signal(self) }
 
-    mutation_state: fn(self) -> WebMutationState Never! { mutation_state(self) }
+    mutation_state: fn(self) -> WebMutationState { mutation_state(self) }
 
-    mutation_signal: fn(self) -> String Never! { mutation_signal(self) }
+    mutation_signal: fn(self) -> String { mutation_signal(self) }
 
-    facts: fn(self) -> String Never! { facts(self) }
+    facts: fn(self) -> String { facts(self) }
 
-    mark_stale: fn(^self) -> Int Never! { mark_stale(self) }
+    mark_stale: fn(^self) -> Int { mark_stale(^self) }
 
-    refresh: fn(^self) WebQueryError! { refresh(self) }
+    refresh: fn(^self) WebQueryError! { refresh(^self)! }
 
-    cancel: fn(^self) -> Bool Never! { cancel(self) }
+    cancel: fn(^self) -> Bool { cancel(^self) }
 
-    queue: fn(^self, data: String) -> Int WebQueryError! { queue(self, data) }
+    queue: fn(^self, data: String) -> Int WebQueryError! { queue(^self, data)! }
 
-    retry: fn<E>(^self, replay: fn(String) E!) -> Int (E | WebQueryError)! { retry(self, replay) }
+    retry: fn<E>(^self, replay: fn(String) E!) -> Int (E | WebQueryError)! { retry(^self, replay)! }
 
-    set_online: fn(^self, online: Bool) Never! { set_online(self, online) }
+    set_online: fn(^self, online: Bool) { set_online(^self, online) }
 
-    set_mode: fn(^self, mode: WebQueryNetworkMode) Never! { set_mode(self, mode) }
+    set_mode: fn(^self, mode: WebQueryNetworkMode) { set_mode(^self, mode) }
 
     mutate: fn<E>(^self, key: String, expected: String?, mutation: fn(String) -> String E!) -> WebMutationState E! {
-        mutate<E>(self, key, expected, mutation)
+        mutate<E>(^self, key, expected, mutation)!
     }
 
     mutate_with_invalidations: fn<E>(^self, key: String, expected: String?, invalidations: [String], mutation: fn(String) -> String E!) -> WebMutationState E! {
-        mutate_with_invalidations<E>(self, key, expected, invalidations, mutation)
+        mutate_with_invalidations<E>(^self, key, expected, invalidations, mutation)!
     }
 }
 
@@ -102,26 +122,26 @@ WebQuerySeed: struct {
     subscribers: Int,
 }
 
-new: fn(key: String, initial: WebQuerySeed) -> WebQuery Never! {
+new: fn(key: String, initial: WebQuerySeed) -> WebQuery {
     ^generation: initial.generation
-    if generation < 1 -> generation = 1
+    if generation < 1 { generation = 1 }
     ^subscribers: initial.subscribers
-    if subscribers < 0 -> subscribers = 0
-    if subscribers > C_MAX_QUERY_SUBSCRIBERS -> subscribers = C_MAX_QUERY_SUBSCRIBERS
+    if subscribers < 0 { subscribers = 0 }
+    if subscribers > C_MAX_QUERY_SUBSCRIBERS { subscribers = C_MAX_QUERY_SUBSCRIBERS }
     ^status: WebQueryStatus.Fresh
     ^error: ""
     if !valid_key(key) || initial.data.len() > C_MAX_QUERY_PAYLOAD {
         status = WebQueryStatus.Error
         error = "invalid"
     }
-    WebQuery{key: key.copy(), data: initial.data, status: status, error: error, generation: generation, mode: WebQueryNetworkMode.Online, online: true, subscribers: subscribers}
+    WebQuery{key: key.copy(), data: initial.data.copy(), status: status, error: error, generation: generation, mode: WebQueryNetworkMode.Online, online: true, subscribers: subscribers}
 }
 
 // A query entry for `key` holding `data`, or what `loader` returns when the
 // entry has a `url` to load from.
 load: fn<E>(key: String, data: String, url: String, loader: fn() -> String E!) -> WebQuery E! {
     ^loaded: data
-    if url.len() > 0 -> loaded = loader()
+    if url.len() > 0 { loaded = loader()! }
     ^status: WebQueryStatus.Fresh
     ^error: ""
     if !valid_key(key) || loaded.len() > C_MAX_QUERY_PAYLOAD {
@@ -131,17 +151,17 @@ load: fn<E>(key: String, data: String, url: String, loader: fn() -> String E!) -
     WebQuery{key: key.copy(), data: loaded, status: status, error: error, generation: 1, mode: WebQueryNetworkMode.Online, online: true, subscribers: 0}
 }
 
-get: fn(q: WebQuery) -> String Never! { q.data }
+get: fn(q: WebQuery) -> String { q.data.copy() }
 
-show: fn(q: WebQuery) -> String Never! { "{q.key}={q.data}" }
+show: fn(q: WebQuery) -> String { "{q.key}={q.data}" }
 
-state: fn(q: WebQuery) -> WebQueryState Never! {
+state: fn(q: WebQuery) -> WebQueryState {
     WebQueryState{status: q.status, generation: q.generation, online: q.online}
 }
 
-state_signal: fn(q: WebQuery) -> String Never! { "{q.key}:{status_name(q.status)}:{q.generation}" }
+state_signal: fn(q: WebQuery) -> String { "{q.key}:{status_name(q.status)}:{q.generation}" }
 
-mutation_state: fn(q: WebQuery) -> WebMutationState Never! {
+mutation_state: fn(q: WebQuery) -> WebMutationState {
     ^status: WebMutationStatus.Idle
     if q.status == WebQueryStatus.Pending || q.status == WebQueryStatus.Fetching {
         status = WebMutationStatus.Pending
@@ -149,14 +169,14 @@ mutation_state: fn(q: WebQuery) -> WebMutationState Never! {
     if q.status == WebQueryStatus.Error || q.status == WebQueryStatus.Offline {
         status = WebMutationStatus.Error
     }
-    if q.status == WebQueryStatus.Fresh -> status = WebMutationStatus.Success
-    WebMutationState{status: status, data: q.data, error: q.error}
+    if q.status == WebQueryStatus.Fresh { status = WebMutationStatus.Success }
+    WebMutationState{status: status, data: q.data.copy(), error: q.error.copy()}
 }
 
-mutation_signal: fn(q: WebQuery) -> String Never! { "{status_name(q.status)}:{q.generation}" }
+mutation_signal: fn(q: WebQuery) -> String { "{status_name(q.status)}:{q.generation}" }
 
 // A stale entry for `key` with one watcher and no data yet.
-watch: fn(key: String) -> WebQuery Never! {
+watch: fn(key: String) -> WebQuery {
     ^status: WebQueryStatus.Stale
     ^error: ""
     if !valid_key(key) {
@@ -167,7 +187,7 @@ watch: fn(key: String) -> WebQuery Never! {
 }
 
 // Marks the entry stale and returns its new generation.
-mark_stale: fn(q: ^WebQuery) -> Int Never! {
+mark_stale: fn(q: ^WebQuery) -> Int {
     q.status = WebQueryStatus.Stale
     q.generation += 1
     q.generation
@@ -189,7 +209,7 @@ refresh: fn(q: ^WebQuery) WebQueryError! {
     return Ok()
 }
 
-cancel: fn(q: ^WebQuery) -> Bool Never! {
+cancel: fn(q: ^WebQuery) -> Bool {
     if q.status == WebQueryStatus.Fetching || q.status == WebQueryStatus.Pending {
         q.status = WebQueryStatus.Stale
         q.error = "canceled"
@@ -200,7 +220,7 @@ cancel: fn(q: ^WebQuery) -> Bool Never! {
 }
 
 queue: fn(q: ^WebQuery, data: String) -> Int WebQueryError! {
-    if data.len() > C_MAX_QUERY_PAYLOAD -> return Err(WebQueryError.Invalid)
+    if data.len() > C_MAX_QUERY_PAYLOAD { return Err(WebQueryError.Invalid) }
     if q.status == WebQueryStatus.Fetching || q.status == WebQueryStatus.Pending {
         return Err(WebQueryError.Invalid)
     }
@@ -215,10 +235,10 @@ retry: fn<E>(q: ^WebQuery, replay: fn(String) E!) -> Int (E | WebQueryError)! {
     if q.status == WebQueryStatus.Fetching || q.status == WebQueryStatus.Pending {
         return Err(WebQueryError.Invalid)
     }
-    if !q.online && q.mode != WebQueryNetworkMode.Always -> return Err(WebQueryError.Offline)
+    if !q.online && q.mode != WebQueryNetworkMode.Always { return Err(WebQueryError.Offline) }
     q.status = WebQueryStatus.Fetching
     q.error = ""
-    replay(q.key.copy())
+    replay(q.key.copy())!
     q.generation += 1
     q.generation
 }
@@ -228,40 +248,40 @@ mutate: fn<E>(q: ^WebQuery, key: String, expected: String?, mutation: fn(String)
         q.status = WebQueryStatus.Error
         q.error = "key"
         q.generation += 1
-        return WebMutationState{status: WebMutationStatus.Error, data: q.data, error: q.error}
+        return WebMutationState{status: WebMutationStatus.Error, data: q.data.copy(), error: q.error.copy()}
     }
     if expected != None {
-        actual: expected
+        actual: expected.copy()
         if actual.len() > C_MAX_QUERY_PAYLOAD || actual != q.data {
             q.status = WebQueryStatus.Error
             q.error = "conflict"
             q.generation += 1
-            return WebMutationState{status: WebMutationStatus.Error, data: q.data, error: q.error}
+            return WebMutationState{status: WebMutationStatus.Error, data: q.data.copy(), error: q.error.copy()}
         }
     }
     if !q.online && q.mode != WebQueryNetworkMode.Always && q.mode != WebQueryNetworkMode.OfflineFirst {
         q.status = WebQueryStatus.Offline
         q.error = "offline"
         q.generation += 1
-        return WebMutationState{status: WebMutationStatus.Error, data: q.data, error: q.error}
+        return WebMutationState{status: WebMutationStatus.Error, data: q.data.copy(), error: q.error.copy()}
     }
     q.status = WebQueryStatus.Pending
     q.error = ""
-    ^next: mutation(q.data)
+    next: mutation(q.data)!
     if next.len() > C_MAX_QUERY_PAYLOAD {
         q.status = WebQueryStatus.Error
         q.error = "payload"
         q.generation += 1
-        return WebMutationState{status: WebMutationStatus.Error, data: q.data, error: q.error}
+        return WebMutationState{status: WebMutationStatus.Error, data: q.data.copy(), error: q.error.copy()}
     }
     q.data = next.copy()
     q.generation += 1
     if !q.online && q.mode == WebQueryNetworkMode.OfflineFirst {
         q.error = "offline"
-        return WebMutationState{status: WebMutationStatus.Pending, data: q.data, error: q.error}
+        return WebMutationState{status: WebMutationStatus.Pending, data: q.data.copy(), error: q.error.copy()}
     }
     q.status = WebQueryStatus.Fresh
-    WebMutationState{status: WebMutationStatus.Success, data: q.data, error: ""}
+    WebMutationState{status: WebMutationStatus.Success, data: q.data.copy(), error: ""}
 }
 
 mutate_with_invalidations: fn<E>(q: ^WebQuery, key: String, expected: String?, invalidations: [String], mutation: fn(String) -> String E!) -> WebMutationState E! {
@@ -269,24 +289,24 @@ mutate_with_invalidations: fn<E>(q: ^WebQuery, key: String, expected: String?, i
         q.status = WebQueryStatus.Error
         q.error = "invalidations"
         q.generation += 1
-        return WebMutationState{status: WebMutationStatus.Error, data: q.data, error: q.error}
+        return WebMutationState{status: WebMutationStatus.Error, data: q.data.copy(), error: q.error.copy()}
     }
     loop target in invalidations {
         if !valid_key(target) {
             q.status = WebQueryStatus.Error
             q.error = "invalidations"
             q.generation += 1
-            return WebMutationState{status: WebMutationStatus.Error, data: q.data, error: q.error}
+            return WebMutationState{status: WebMutationStatus.Error, data: q.data.copy(), error: q.error.copy()}
         }
     }
-    result: mutate<E>(q, key, expected, mutation)
+    result: mutate<E>(^q, key, expected, mutation)!
     if result.status == WebMutationStatus.Success && invalidations.len() > 0 {
         return WebMutationState{status: WebMutationStatus.Settled, data: result.data, error: ""}
     }
     result
 }
 
-set_online: fn(q: ^WebQuery, online: Bool) Never! {
+set_online: fn(q: ^WebQuery, online: Bool) {
     if q.online == online {
         return
     }
@@ -301,7 +321,7 @@ set_online: fn(q: ^WebQuery, online: Bool) Never! {
     }
 }
 
-set_mode: fn(q: ^WebQuery, mode: WebQueryNetworkMode) Never! {
+set_mode: fn(q: ^WebQuery, mode: WebQueryNetworkMode) {
     if q.mode == mode {
         return
     }
@@ -316,20 +336,20 @@ set_mode: fn(q: ^WebQuery, mode: WebQueryNetworkMode) Never! {
     }
 }
 
-facts: fn(q: WebQuery) -> String Never! {
+facts: fn(q: WebQuery) -> String {
     "{{\"key\":\"{esc_json(q.key)}\",\"status\":\"{status_name(q.status)}\",\"generation\":{q.generation},\"online\":{bool_json(q.online)},\"subscribers\":{q.subscribers}}}"
 }
 
-valid_key: fn(key: String) -> Bool {
-    if key.len() == 0 || key.len() > C_MAX_QUERY_KEY -> return false
+priv valid_key: fn(key: String) -> Bool {
+    if key.len() == 0 || key.len() > C_MAX_QUERY_KEY { return false }
     loop b in key.bytes() {
         n: Int{b}
-        if n < 33 || n == 127 -> return false
+        if n < 33 || n == 127 { return false }
     }
     true
 }
 
-esc_json: fn(text: String) -> String {
+priv esc_json: fn(text: String) -> String {
     ^out: [U8]{}
     hex: "0123456789abcdef".bytes()
     loop b in text.bytes() {
@@ -361,10 +381,10 @@ esc_json: fn(text: String) -> String {
             out.push(hex[n %% 16])
         } else { out.push(b) }
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! panic("core.web.query.esc_json: Core-built text is not UTF-8: {err:Debug}")
 }
 
-status_name: fn(s: WebQueryStatus) -> String {
+priv status_name: fn(s: WebQueryStatus) -> String {
     if s == {
         WebQueryStatus.Pending -> "pending"
         WebQueryStatus.Fresh -> "fresh"
@@ -375,7 +395,7 @@ status_name: fn(s: WebQueryStatus) -> String {
     }
 }
 
-bool_json: fn(b: Bool) -> String {
-    if b -> return "true"
+priv bool_json: fn(b: Bool) -> String {
+    if b { return "true" }
     "false"
 }

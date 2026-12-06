@@ -25,16 +25,16 @@ PausedDebugSessionAdapter: struct {
     authority: AuthoritySet,
     state: SessionState,
 
-    is_paused: fn(self) -> Bool Never! { self.state == .Paused }
+    is_paused: fn(self) -> Bool { self.state == .Paused }
 
     refresh_snapshot: fn(^self, identity: SessionIdentity, snapshot: DebugSnapshot) PausedEvaluateError! {
         if identity.session_id != self.identity.session_id || identity.source_id != self.identity.source_id || identity.source_revision != self.identity.source_revision {
             return Err(paused_error("paused debugger refresh changed session or source identity"))
         }
-        self.identity = identity
-        self.snapshot = snapshot
+        self.identity = identity.copy()
+        self.snapshot = snapshot.copy()
         self.state = .Paused
-        self.validate()
+        self.validate()!
     }
 
     inject_into: fn(self, host: ^PausedEvaluateHost) PausedEvaluateError! {
@@ -42,7 +42,7 @@ PausedDebugSessionAdapter: struct {
             host.clear_session()
             return Ok()
         }
-        location: self.source_location()
+        location: self.source_location()!
         ^bindings: [ValueProjection]{}
         loop index in 0..<self.snapshot.locals.len() {
             local: self.snapshot.locals[index]
@@ -53,17 +53,17 @@ PausedDebugSessionAdapter: struct {
                     projection = published
                 }
             }
-            if projection.type_name == "" -> projection.type_name = PAUSED_DEBUG_UNKNOWN_TYPE
+            if projection.type_name == "" { projection.type_name = PAUSED_DEBUG_UNKNOWN_TYPE }
             bindings.push(projection)
         }
-        scope: LexicalScope.new(self.scope_id, paused_debug_bounded_name(self.snapshot.function), None, location, bindings)
-        session: paused_session(self.identity, SessionState.Paused, [LexicalScope]{scope}, self.authority, DEFAULT_EVALUATION_BUDGET)
+        scope: LexicalScope.new(self.scope_id, paused_debug_bounded_name(self.snapshot.function), None, location, bindings)!
+        session: paused_session(self.identity, SessionState.Paused, [LexicalScope]{scope}, self.authority, DEFAULT_EVALUATION_BUDGET)!
         host.clear_evaluator_result()
         host.set_session(session)
         Ok()
     }
 
-    evaluate: fn(self, request: EvaluateRequest) -> EvaluatorResult Never! {
+    evaluate: fn(self, request: EvaluateRequest) -> EvaluatorResult {
         ^usage: EvaluationUsage{depth: 0, nodes: 0, bytes: 0, steps: 0}
         if request.identity != self.identity || request.scope_id != self.scope_id {
             return evaluator_failed(request.identity, request.scope_id, "paused debugger request does not match the published stop", usage)
@@ -77,18 +77,18 @@ PausedDebugSessionAdapter: struct {
         if request.mode == .Mutate {
             return evaluator_failed(request.identity, request.scope_id, "paused debugger evaluation is read-only; mutation is unsupported", usage)
         }
-        requirement: AuthorityRequirement.new(EVALUATE_AUTHORITY, self.scope_id) ?? return evaluator_failed(request.identity, request.scope_id, err.message, usage)
+        requirement: AuthorityRequirement.new(EVALUATE_AUTHORITY, self.scope_id) !! return evaluator_failed(request.identity, request.scope_id, err.message, usage)
         ^allowed: self.authority.allows(requirement)
         loop requested in request.authority {
-            if !self.authority.allows(requested) -> allowed = false
+            if !self.authority.allows(requested) { allowed = false }
         }
         if !allowed {
             return evaluator_failed(request.identity, request.scope_id, "paused debugger lacks read-only evaluation authority", usage)
         }
-        evaluation: evaluate_snapshot(self.snapshot, request.expression) ?? return evaluator_failed(request.identity, request.scope_id, err.message, usage)
-        bytes: if evaluation.usage.bytes < MAX_VALUE_BYTES -> evaluation.usage.bytes else -> MAX_VALUE_BYTES
+        evaluation: evaluate_snapshot(self.snapshot, request.expression) !! return evaluator_failed(request.identity, request.scope_id, err.message, usage)
+        bytes: if evaluation.usage.bytes < MAX_VALUE_BYTES { evaluation.usage.bytes } else { MAX_VALUE_BYTES }
         usage = EvaluationUsage{depth: evaluation.usage.depth, nodes: evaluation.usage.nodes, bytes: bytes, steps: evaluation.usage.steps}
-        location: self.source_location() ?? return evaluator_failed(request.identity, request.scope_id, err.message, usage)
+        location: self.source_location() !! return evaluator_failed(request.identity, request.scope_id, err.message, usage)
         ^index: 0
         loop position in 0..<self.snapshot.locals.len() {
             if self.snapshot.locals[position].name == evaluation.name {
@@ -97,13 +97,13 @@ PausedDebugSessionAdapter: struct {
             }
         }
         id: self.value_id(index, evaluation.name)
-        value: self.projection_value(evaluation, id, location) ?? return evaluator_failed(request.identity, request.scope_id, err.message, usage)
+        value: self.projection_value(evaluation, id, location) !! return evaluator_failed(request.identity, request.scope_id, err.message, usage)
         evaluator_completed(request.identity, request.scope_id, Val(value), usage)
     }
 
-    resume: fn(^self, host: ^PausedEvaluateHost) Never! {
+    resume: fn(^self, host: ^PausedEvaluateHost) {
         self.state = .Running
-        self.clear_if_current(host)
+        self.clear_if_current(^host)
     }
 
     cancel: fn(^self, host: ^PausedEvaluateHost, reason: String) PausedEvaluateError! {
@@ -117,14 +117,14 @@ PausedDebugSessionAdapter: struct {
         Ok()
     }
 
-    exit: fn(^self, host: ^PausedEvaluateHost) Never! {
+    exit: fn(^self, host: ^PausedEvaluateHost) {
         self.state = .Finished
-        self.clear_if_current(host)
+        self.clear_if_current(^host)
     }
 
-    stale: fn(^self, host: ^PausedEvaluateHost) Never! {
+    stale: fn(^self, host: ^PausedEvaluateHost) {
         self.state = .Stale
-        self.clear_if_current(host)
+        self.clear_if_current(^host)
     }
 
     validate: fn(self) PausedEvaluateError! {
@@ -154,12 +154,12 @@ PausedDebugSessionAdapter: struct {
     }
 
     source_location: fn(self) -> SourceLocation PausedEvaluateError! {
-        SourceLocation.new(self.identity.source_id, self.identity.source_revision, self.snapshot.line, self.snapshot.line)
+        SourceLocation.new(self.identity.source_id, self.identity.source_revision, self.snapshot.line, self.snapshot.line)!
     }
 
     // `<session>-value-<index>-<name>`, or a digest of it when that is not a
     // bounded identity.
-    value_id: fn(self, index: Int, name: String) -> String Never! {
+    value_id: fn(self, index: Int, name: String) -> String {
         candidate: "{self.identity.session_id}-value-{index}-{paused_debug_bounded_name(name)}"
         if candidate.len() <= PAUSED_DEBUG_MAX_COMPONENT_BYTES && !paused_has_control(candidate) {
             return candidate
@@ -178,52 +178,52 @@ PausedDebugSessionAdapter: struct {
         Ok(projection)
     }
 
-    host_is_current: fn(self, host: PausedEvaluateHost) -> Bool Never! {
+    host_is_current: fn(self, host: PausedEvaluateHost) -> Bool {
         if host.session == {
             .Val(session) -> session.identity == self.identity
             .None -> false
         }
     }
 
-    clear_if_current: fn(self, host: ^PausedEvaluateHost) Never! {
-        if self.host_is_current(host) -> host.clear_session()
+    clear_if_current: fn(self, host: ^PausedEvaluateHost) {
+        if self.host_is_current(host) { host.clear_session() }
     }
 }
 
 paused_debug_session_adapter: fn(identity: SessionIdentity, source: PausedDebugSource, scope_id: String, snapshot: DebugSnapshot, authority: AuthoritySet) -> PausedDebugSessionAdapter PausedEvaluateError! {
-    adapter: PausedDebugSessionAdapter{identity: identity, source: source, scope_id: scope_id, snapshot: snapshot, authority: authority, state: .Paused}
-    adapter.validate()
+    adapter: PausedDebugSessionAdapter{identity: identity.copy(), source: source.copy(), scope_id: scope_id.copy(), snapshot: snapshot.copy(), authority: authority.copy(), state: .Paused}
+    adapter.validate()!
     Ok(adapter)
 }
 
 // Read-only inspection and evaluation in the stop's one lexical scope.
 paused_debugger_authority: fn(scope_id: String) -> AuthoritySet PausedEvaluateError! {
-    inspect: AuthorityGrant.new(INSPECT_AUTHORITY, scope_id)
-    evaluate: AuthorityGrant.new(EVALUATE_AUTHORITY, scope_id)
-    Ok(AuthoritySet.new([AuthorityGrant]{inspect, evaluate}))
+    inspect_value: AuthorityGrant.new(INSPECT_AUTHORITY, scope_id)!
+    evaluate_value: AuthorityGrant.new(EVALUATE_AUTHORITY, scope_id)!
+    Ok(AuthoritySet.new([AuthorityGrant]{inspect_value, evaluate_value}))
 }
 
-paused_debug_bounded_component: fn(value: String) -> Bool Never! {
+paused_debug_bounded_component: fn(value: String) -> Bool {
     value != "" && value.len() <= PAUSED_DEBUG_MAX_COMPONENT_BYTES && !paused_has_control(value)
 }
 
-paused_debug_type_name: fn(value: String) -> String Never! {
+paused_debug_type_name: fn(value: String) -> String {
     trimmed: value.trim()
-    if trimmed == "" || paused_has_control(trimmed) -> return PAUSED_DEBUG_UNKNOWN_TYPE
-    paused_debug_bounded_name(trimmed)
+    if trimmed.copy() == "" || paused_has_control(trimmed.copy()) { return PAUSED_DEBUG_UNKNOWN_TYPE }
+    paused_debug_bounded_name(trimmed.copy())
 }
 
 // `value` without control scalars, cut at a scalar boundary to the component
 // bound; `Unknown` when nothing is left.
-paused_debug_bounded_name: fn(value: String) -> String Never! {
+paused_debug_bounded_name: fn(value: String) -> String {
     ^name: ""
     loop ch in value.chars() {
         text: "{ch}"
-        if paused_has_control(text) -> next
-        if name.len() + text.len() > PAUSED_DEBUG_MAX_COMPONENT_BYTES -> break
+        if paused_has_control(text) { skip }
+        if name.len() + text.len() > PAUSED_DEBUG_MAX_COMPONENT_BYTES { break }
         name = "{name}{text}"
     }
-    if name == "" -> PAUSED_DEBUG_UNKNOWN_TYPE else -> name
+    if name == "" { PAUSED_DEBUG_UNKNOWN_TYPE } else { name }
 }
 
 PausedDebugBoundedText: struct {
@@ -232,7 +232,7 @@ PausedDebugBoundedText: struct {
 }
 
 // Control scalars shown as `\n`, `\r`, `\t` or U+FFFD; at most MAX_VALUE_BYTES.
-paused_debug_bounded_text: fn(value: String) -> PausedDebugBoundedText Never! {
+paused_debug_bounded_text: fn(value: String) -> PausedDebugBoundedText {
     ^pieces: [String]{}
     ^length: 0
     loop ch in value.chars() {

@@ -53,8 +53,8 @@ run: fn() -> Never Err! {
         FB_MEM_GATE_GB=${{FB_MEM_GATE_GB:-30}}
         FB_LANE_MEM=${{FB_LANE_MEM:-8G}}
         """,
-        sys.env_file("{sys.config_dir() ?? ""}/jet/env"),
-    )
+        sys.env_file("{sys.config_dir() ?? ""}/jet/env")!,
+    )!
     ^options: [String:String]{"--jet": files.join(root, "target-rel4/release/jet"), "--runs": "7", "--cpu": "31", "--out": "{roots.value("JET_SCRATCH_ROOT")}/function-boundary", "--levels": "O1,O2"}
     ^cells: [String]{}
     ^at: 0
@@ -70,25 +70,25 @@ run: fn() -> Never Err! {
         }
         at += 1
     }
-    manifest: files.read(files.join(here, "cells.tsv")).lines().map(fn(line) { line.split("\t").to_list() })
+    manifest: files.read(files.join(here, "cells.tsv"))!.lines().map(fn(line) { line.split("\t").to_list() })
     if cells.len() == 0 {
-        cells = manifest.map(fn(row) { row[0].copy() }).filter(fn(cell) { !regex.is_match(Regex{"^(?:#|cell$|$)"}, cell) })  // copy: the cell list owns its names
+        cells = manifest.map(fn(row) { row[0].copy() }).filter(fn(cell) { !regex.is_match(Regex{^(?:#|cell$|$)}, cell) })  // copy: the cell list owns its names
     }
     plan: Plan{
         root: root,
-        here: here,
-        jet: options["--jet"],
-        runs: Int.parse(options["--runs"]) ?? 0,
-        cpu: options["--cpu"],
-        out: options["--out"],
+        here: here.copy(),
+        jet: options["--jet"].copy(),
+        runs: Int.parse(options["--runs"]) !! return Err("--runs takes a whole number, not `{options["--runs"]}`"),
+        cpu: options["--cpu"].copy(),
+        out: options["--out"].copy(),
         levels: options["--levels"].split(",").filter(fn(level) { level != "" }).to_list(),
-        gate: Int.parse(vars["FB_MEM_GATE_GB"]) ?? return Err("FB_MEM_GATE_GB must be a whole number of GiB"),
-        lane: vars["FB_LANE_MEM"],
+        gate: Int.parse(vars["FB_MEM_GATE_GB"]) !! return Err("FB_MEM_GATE_GB must be a whole number of GiB"),
+        lane: vars["FB_LANE_MEM"].copy(),
     }
     files.create_dir_all(plan.out).drop("mkdir -p reports and goes on")
     print("cell\tpair\timpl\tmedian_ms\tmin_ms\tmax_ms\tvs_rust\tvs_c")
     loop cell in cells {
-        build(plan, cell)
+        build(plan, cell)!
         wanted: cell.copy()  // copy: the row filter captures its own
         rows: manifest.filter(fn(row) { row[0] == wanted })
         n: field(rows, 2)
@@ -96,16 +96,16 @@ run: fn() -> Never Err! {
         expected: files.join(here, "{cell}/expected.out")
         ^medians: [String:String]{}
         loop program in ["c", "rust"].concat(plan.levels) {
-            exe: if program.starts_with("O") -> "{plan.out}/bin/{cell}.jet-{program}" else -> "{plan.out}/bin/{cell}.{program}"
-            shown: regex.replace_first(Regex{"O"}, program, "jet-O")
+            exe: if program.starts_with("O") { "{plan.out}/bin/{cell}.jet-{program}" } else { "{plan.out}/bin/{cell}.{program}" }
+            shown: regex.replace_first(Regex{O}, program, "jet-O")
             if !files.can_execute(exe) {
                 print("{cell}\t{pair}\t{shown}\tunavailable\t-\t-\t-\t-")
-                next
+                skip
             }
-            mem_gate(plan.gate)
-            timing: measure(plan, exe, n, expected) ?? {
+            mem_gate(plan.gate)!
+            timing: (measure(plan, exe, n, expected) !! None) ?? {
                 print("{cell}\t{pair}\t{shown}\twrong-output\t-\t-\t-\t-")
-                next
+                skip
             }
             medians[program.copy()] = timing.median.copy()  // copy: the medians keep each level's for the ratios
             print("{cell}\t{pair}\t{shown}\t{timing.median}\t{timing.low}\t{timing.high}\t{ratio(program, timing.median, medians.get("rust"))}\t{ratio(program, timing.median, medians.get("c"))}")
@@ -115,18 +115,18 @@ run: fn() -> Never Err! {
 }
 
 // Column `k` of the cell's manifest rows, one line each, as awk prints it.
-field: fn(rows: [[String]], k: Int) -> String Never! {
+field: fn(rows: [[String]], k: Int) -> String {
     rows.map(fn(row) { row.get(k) ?? "" }).join("\n")
 }
 
 // Waits until MemAvailable reaches `gib` GiB.
 mem_gate: fn(gib: Int) Err! {
-    loop available_gib() < gib -> time.sleep(time.duration_seconds(30))
+    loop available_gib()! < gib { time.sleep(time.duration_seconds(30)) }
 }
 
 // MemAvailable in whole GiB, as the script's awk reads it; 0 when it reads none.
 available_gib: fn() -> Int Err! {
-    Int.parse(Sh{"awk {"/MemAvailable/ {{print int($2/1048576)}}"} /proc/meminfo"}.text()) ?? 0
+    Int.parse(Sh{awk {"/MemAvailable/ {{print int($2/1048576)}}"} /proc/meminfo}.text()!) !! return Err("MemAvailable from /proc/meminfo is not a whole number")
 }
 
 // Runs `argv` from the checkout in Jet's development environment, with the
@@ -139,7 +139,7 @@ env_run: fn(plan: Plan, argv: [String]) {
 // `exe` is not built yet.
 peer: fn(plan: Plan, source: String, exe: String, argv: [String]) Err! {
     if files.is_file(source) && !files.can_execute(exe) {
-        mem_gate(plan.gate)
+        mem_gate(plan.gate)!
         env_run(plan, argv)
     }
 }
@@ -152,25 +152,25 @@ build: fn(plan: Plan, cell: String) Err! {
     files.create_dir_all(bin).drop("mkdir -p reports and goes on")
     // The devshell's cc wrapper drops -march=native unless told otherwise; Jet
     // and the Rust peer both build for the host CPU, so C must too.
-    peer(plan, files.join(dir, "main.c"), "{bin}/{cell}.c", [String]{"env", "NIX_ENFORCE_NO_NATIVE=0", "clang", "-O2", "-march=native", "-o", "{bin}/{cell}.c", files.join(dir, "main.c")})
-    peer(plan, files.join(dir, "main.rs"), "{bin}/{cell}.rust", [String]{"rustc", "--edition", "2021", "-C", "opt-level=3", "-C", "codegen-units=1", "-C", "target-cpu=native", "-o", "{bin}/{cell}.rust", files.join(dir, "main.rs")})
-    if !files.is_file(files.join(dir, "main.jet")) -> return Ok()
+    peer(plan, files.join(dir, "main.c"), "{bin}/{cell}.c", [String]{"env", "NIX_ENFORCE_NO_NATIVE=0", "clang", "-O2", "-march=native", "-o", "{bin}/{cell}.c", files.join(dir, "main.c")})!
+    peer(plan, files.join(dir, "main.rs"), "{bin}/{cell}.rust", [String]{"rustc", "--edition", "2021", "-C", "opt-level=3", "-C", "codegen-units=1", "-C", "target-cpu=native", "-o", "{bin}/{cell}.rust", files.join(dir, "main.rs")})!
+    if !files.is_file(files.join(dir, "main.jet")) { return Ok() }
     loop level in plan.levels {
         target: "{bin}/{cell}.jet-{level}"
-        if files.can_execute(target) -> next
+        if files.can_execute(target) { skip }
         work: "{plan.out}/work/{cell}-{level}"
         files.remove_all(work).drop("a first build has no directory to remove")
         files.create_dir_all(work).drop("mkdir -p reports and goes on")
         files.copy(files.join(dir, "main.jet"), files.join(work, "main.jet")).drop("a missing copy fails the build")
-        mem_gate(plan.gate)
+        mem_gate(plan.gate)!
         log: "{plan.out}/{cell}.{level}.build.log"
-        release: if level == "O2" -> ["--release"] else -> [String]{}
-        ran: process.cmd([plan.jet, "Tools/Agent/Cache/Lanes.jet", "small", "Tools/Agent/JetEnv.jet", plan.jet, "build", "--quiet"].concat(release).concat(["{work}/main.jet"])).cwd(plan.root).env("LANES_MEM", plan.lane).stderr(.Stdout).run() ?? {
-            files.write(log, "{plan.jet}: {err}\n")
+        release: if level == "O2" { ["--release"] } else { [String]{} }
+        ran: process.cmd([plan.jet.copy(), "Tools/Agent/Cache/Lanes.jet", "small", "Tools/Agent/JetEnv.jet", plan.jet.copy(), "build", "--quiet"].concat(release).concat(["{work}/main.jet"])).cwd(plan.root).env("LANES_MEM", plan.lane).stderr(.Stdout).run() !! {
+            files.write(log, "{plan.jet}: {err:Debug}\n")!
             term.eprint("{cell} {level}: build failed, see {log}")
-            next
+            skip
         }
-        files.write(log, ran.output)
+        files.write(log, ran.output)!
         if {
             files.can_execute("{work}/.jet/build/main") -> {
                 files.copy("{work}/.jet/build/main", target).drop("cp reports and goes on")
@@ -184,9 +184,9 @@ build: fn(plan: Plan, cell: String) Err! {
 // The median, fastest and slowest of the plan's runs of `exe` pinned to its
 // CPU, or None when the binary's output is not the cell's expected.out.
 measure: fn(plan: Plan, exe: String, n: String, expected: String) -> Timing? Err! {
-    pinned: [String]{"taskset", "-c", plan.cpu, exe, n}
-    got: process.cmd(pinned).run() ?? return Ok(None)
-    if regex.replace(Regex{"\n+$"}, got.output, "") != regex.replace(Regex{"\n+$"}, files.read(expected) ?? "", "") {
+    pinned: [String]{"taskset", "-c", plan.cpu.copy(), exe, n}
+    got: process.cmd(pinned).run() !! return Ok(None)
+    if regex.replace(Regex{\n+$}, got.output, "") != regex.replace(Regex{\n+$}, files.read(expected) !! "", "") {
         return Ok(None)
     }
     ^samples: [Float]{}
@@ -195,7 +195,7 @@ measure: fn(plan: Plan, exe: String, n: String, expected: String) -> Timing? Err
         process.cmd(pinned).run().drop("the timed runs only count time")
         samples.push(Float.from_int(start.elapsed().ns) / 1000000.0)
     }
-    if samples.len() == 0 -> return Ok(Val(Timing{median: "0.0", low: "0.0", high: "0.0"}))
+    if samples.len() == 0 { return Ok(Val(Timing{median: "0.0", low: "0.0", high: "0.0"})) }
     samples.sort_by(fn(a, b) { a <=> b })
     Ok(Val(Timing{median: fmt.decimal(samples[(samples.len() + 1) /% 2 - 1], 1), low: fmt.decimal(samples[0], 1), high: fmt.decimal(samples[samples.len() - 1], 1)}))
 }
@@ -203,9 +203,9 @@ measure: fn(plan: Plan, exe: String, n: String, expected: String) -> Timing? Err
 // A Jet level's printed median over the peer's, to two places; "-" for a peer
 // row or without the peer, and "" over a zero median, where awk stops at the
 // division.
-ratio: fn(program: String, median: String, peer: String?) -> String Never! {
-    if !program.starts_with("O") -> return "-"
-    over: Float.parse(peer ?? return "-") ?? 0.0
-    if !(over > 0.0) -> return ""
-    fmt.decimal((Float.parse(median) ?? 0.0) / over, 2)
+ratio: fn(program: String, median: String, peer_median: String?) -> String {
+    if !program.starts_with("O") { return "-" }
+    over: Float.parse(peer_median ?? return "-") !! panic("ratio: a peer median is a printed decimal")
+    if !(over > 0.0) { return "" }
+    fmt.decimal((Float.parse(median) !! panic("ratio: a median is a printed decimal")) / over, 2)
 }

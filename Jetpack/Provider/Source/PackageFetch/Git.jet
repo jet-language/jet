@@ -11,19 +11,19 @@ PackageFetchGitTransport: struct {
     remote: String,
 }
 
-pkg_fetch_git_bad: fn(detail: String) -> PackageFetchError Never! {
+pkg_fetch_git_bad: fn(detail: String) -> PackageFetchError {
     pkg_fetch_error("E1203", "git dependency URL or revision is not allowed", detail, "use a public HTTPS, SSH, or Git URL, or a local file URL inside the project root")
 }
 
 // The two Unicode line separators are also forbidden in subprocess arguments.
-pkg_fetch_git_has_control: fn(text: String) -> Bool Never! {
-    if pkg_text_has_control(text) -> return true
+pkg_fetch_git_has_control: fn(text: String) -> Bool {
+    if pkg_text_has_control(text) { return true }
     bytes: text.bytes()
-    if bytes.len() < 3 -> return false
+    if bytes.len() < 3 { return false }
     loop index in 0..<(bytes.len() - 2) {
         if (Int{bytes[index]}) == 226 && (Int{bytes[index + 1]}) == 128 {
             last: Int{bytes[index + 2]}
-            if last == 168 || last == 169 -> return true
+            if last == 168 || last == 169 { return true }
         }
     }
     false
@@ -34,7 +34,7 @@ pkg_fetch_git_revision: fn(revision: String, cache: Bool) PackageFetchError! {
         return Err(pkg_fetch_git_bad("the revision is empty or contains unsafe characters"))
     }
     if cache {
-        pkg_source_store_component(revision) ?? return Err(pkg_fetch_git_bad("the revision must be one safe cache path component"))
+        pkg_source_store_component(revision) !! return Err(pkg_fetch_git_bad("the revision must be one safe cache path component"))
     }
 }
 
@@ -47,14 +47,14 @@ pkg_fetch_git_transport: fn(root: String, url: String) -[FS, Env, Net, Time.Wait
         if !path.starts_with("/") || path.contains("?") || path.contains("#") || path.contains("\\") {
             return Err(pkg_fetch_git_bad("file URLs must name a local absolute path"))
         }
-        canonical: files.canonicalize(path) ?? return Err(pkg_fetch_git_bad("could not resolve the local Git path: {err}"))
-        project: files.canonicalize(root) ?? return Err(pkg_fetch_git_bad("could not open project root: {err}"))
+        canonical: files.canonicalize(path) !! return Err(pkg_fetch_git_bad("could not resolve the local Git path: {err:Debug}"))
+        project: files.canonicalize(root) !! return Err(pkg_fetch_git_bad("could not open project root: {err:Debug}"))
         if !foundation_paths.is_relative_to(foundation_paths.of(canonical), foundation_paths.of(project)) {
             return Err(pkg_fetch_git_bad("the local Git path resolves outside the project root"))
         }
-        source: foundation_open_directory_authority(canonical) ?? return Err(pkg_fetch_git_bad("could not retain the local Git path authority: {err}"))
-        source.tree_hash(true) ?? return Err(pkg_fetch_git_bad("local Git source contains unsafe files: {err}"))
-        remote: if sys.is_macos() || sys.name() == "ios" -> "/dev/fd/199" else if sys.name() == "linux" || sys.name() == "android" -> "/proc/self/fd/199" else -> {
+        source: foundation_open_directory_authority(canonical) !! return Err(pkg_fetch_git_bad("could not retain the local Git path authority: {err:Debug}"))
+        source.tree_hash(true) !! return Err(pkg_fetch_git_bad("local Git source contains unsafe files: {err:Debug}"))
+        remote: if sys.is_macos() || sys.name() == "ios" { "/dev/fd/199" } else if sys.name() == "linux" || sys.name() == "android" { "/proc/self/fd/199" } else {
             return Err(pkg_fetch_git_bad("descriptor-relative Git source access is unavailable on this platform"))
         }
         return Ok(PackageFetchGitTransport{network: None, local: Val(source), remote: remote})
@@ -65,7 +65,7 @@ pkg_fetch_git_transport: fn(root: String, url: String) -[FS, Env, Net, Time.Wait
         scheme = pair.before.to_ascii_lower()
         authority = pair.after
         loop marker in ([String]{"/", "?", "#"}) {
-            if authority.split_once(marker) == .Val(parts) -> authority = parts.before
+            if authority.split_once(marker) == .Val(parts) { authority = parts.before }
         }
     } else {
         parts: url.split_once(":") ?? return Err(pkg_fetch_git_bad("local git paths must use file:// inside the project root"))
@@ -91,7 +91,7 @@ pkg_fetch_git_transport: fn(root: String, url: String) -[FS, Env, Net, Time.Wait
         }
         authority = parts.after
     }
-    parsed: publication_registry_host_and_port(authority) ?? return Err(pkg_fetch_git_bad(err.detail))
+    parsed: publication_registry_host_and_port(authority) !! return Err(pkg_fetch_git_bad(err.detail))
     if parsed.host == "" || parsed.host.starts_with("-") || parsed.host.contains("@") || parsed.host.contains("\\") {
         return Err(pkg_fetch_git_bad("the URL has no valid host"))
     }
@@ -99,116 +99,130 @@ pkg_fetch_git_transport: fn(root: String, url: String) -[FS, Env, Net, Time.Wait
     if host_words.len() != 1 || host_words[0] != parsed.host {
         return Err(pkg_fetch_git_bad("the URL has an invalid host"))
     }
-    port: parsed.port ?? if scheme == "https" -> 443 else if scheme == "http" -> 80 else if scheme == "git" -> 9418 else -> 22
-    answers: publication_dns.jet_http_build_resolve(parsed.host, port) ?? return Err(pkg_fetch_git_bad("could not resolve the destination: {err}"))
+    port: parsed.port ?? if scheme == "https" { 443 } else if scheme == "http" { 80 } else if scheme == "git" { 9418 } else { 22 }
+    answers: publication_dns.jet_http_build_resolve(parsed.host, port) !! return Err(pkg_fetch_git_bad("could not resolve the destination: {err:Debug}"))
     if !publication_addresses_public(answers) {
         return Err(pkg_fetch_git_bad("the destination resolves to a non-public address"))
     }
-    transport: PublicationRegistryTransport.Network{scheme: scheme, host: parsed.host, port: port, explicit_port: parsed.port != None, address: answers[0]}
-    Ok(PackageFetchGitTransport{network: Val(transport), local: None, remote: transport.remote(url)})
+    transport: PublicationRegistryTransport.Network{scheme: scheme, host: parsed.host, port: port, explicit_port: parsed.port != None, address: answers[0].copy()}
+    Ok(PackageFetchGitTransport{network: Val(transport.copy()), local: None, remote: transport.remote(url)})
 }
 
 pkg_fetch_git_command: fn(transport: PackageFetchGitTransport) -[FS, Env, Exec]> ProcessSpec PackageFetchError! {
-    ^spec: if transport.network == .Val(network) -> network.command() else -> foundation_hardened_git_command()
+    ^spec: if transport.network == .Val(network) { network.command() } else { foundation_hardened_git_command() }
     if transport.local == .Val(source) {
-        spec = source.process_directory(spec, 199, false) ?? return Err(pkg_fetch_git_bad("could not retain local Git descriptor: {err}"))
+        spec = source.pass_to(spec, 199) !! return Err(pkg_fetch_git_bad("could not retain local Git descriptor: {err:Debug}"))
     }
     Ok(spec)
 }
 
 pkg_fetch_git_resolve_ref: fn(transport: PackageFetchGitTransport, selector: String) -[FS, Env, Exec, Time.Wait]> String PackageFetchError! {
-    pkg_fetch_git_revision(selector, false)
-    receipt: pkg_fetch_git_command(transport).args_extend([String]{"ls-remote", "--exit-code", "--", transport.remote, selector}).run() ?? return Err(pkg_fetch_git_bad("couldn't resolve Git ref: {err}"))
+    pkg_fetch_git_revision(selector, false)!
+    receipt: pkg_fetch_git_command(transport)!.args_extend([String]{"ls-remote", "--exit-code", "--", transport.remote.copy(), selector}).run() !! return Err(pkg_fetch_git_bad("couldn't resolve Git ref: {err:Debug}"))
     if !receipt.success {
         return Err(pkg_fetch_git_bad("couldn't resolve git ref `{selector}` at `{transport.remote}`"))
     }
     fields: trust_text_words(receipt.output)
-    if fields.len() == 0 -> return Err(pkg_fetch_git_bad("git ref `{selector}` not found"))
-    pkg_fetch_git_revision(fields[0], true)
-    Ok(fields[0])
+    if fields.len() == 0 { return Err(pkg_fetch_git_bad("git ref `{selector}` not found")) }
+    pkg_fetch_git_revision(fields[0], true)!
+    Ok(fields[0].copy())
 }
 
 pkg_fetch_git_snapshot: fn(transport: PackageFetchGitTransport, url: String, revision: String) -[FS, Env, Exec, Time, Time.Wait]> PackageSourceSnapshot PackageFetchError! {
-    pkg_fetch_git_revision(revision, true)
+    pkg_fetch_git_revision(revision, true)!
     home: sys.get("HOME") ?? sys.get("USERPROFILE") ?? "."
     url_hash: pkg_sha256_hex(url.bytes())
     rev_bytes: revision.bytes()
-    prefix: String.from_bytes(rev_bytes[0..<if rev_bytes.len() < 16 -> rev_bytes.len() else -> 16]) ?? return Err(pkg_fetch_git_bad("revision cache prefix is not UTF-8"))
-    parent_path: files.join(files.join(home, ".jet/git-cache"), String.from_bytes(url_hash.bytes()[0..<16]) ?? panic("SHA256 is ASCII"))
-    parent: foundation_open_directory_authority(parent_path, true) ?? return Err(pkg_fetch_git_bad("couldn't create git cache directory: {err}"))
+    prefix: String.from_bytes(rev_bytes[0..<if rev_bytes.len() < 16 { rev_bytes.len() } else { 16 }]) !! return Err(pkg_fetch_git_bad("revision cache prefix is not UTF-8"))
+    parent_path: files.join(files.join(home, ".jet/git-cache"), String.from_bytes(url_hash.bytes()[0..<16]) !! panic("SHA256 is ASCII"))
+    parent: foundation_open_directory_authority(parent_path, true) !! return Err(pkg_fetch_git_bad("couldn't create git cache directory: {err:Debug}"))
     if parent.child(prefix) == {
-        .Ok(existing) -> return pkg_source_snapshot_authority(existing) ?? return Err(PackageFetchError{diagnostic: err.diagnostic})
+        .Ok(existing) -> return pkg_source_snapshot_authority(existing) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
         .Err(error) -> {
             if !(error == .NotFound(_)) {
-                return Err(pkg_fetch_git_bad("couldn't open git cache: {error}"))
+                return Err(pkg_fetch_git_bad("couldn't open git cache: {error:Debug}"))
             }
         }
     }
-    stage: parent.private_child("fetch") ?? return Err(pkg_fetch_git_bad("couldn't create temporary git cache: {err}"))
+    stage: parent.private_child("fetch") !! return Err(pkg_fetch_git_bad("couldn't create temporary git cache: {err:Debug}"))
     stage_name: files.basename(stage.path())
     if pkg_fetch_git_populate(transport, stage, revision) == .Err(error) {
         parent.remove_tree(stage_name).drop("remove the owned failed Git staging directory")
         return Err(error)
     }
-    snapshot: pkg_source_snapshot_authority(stage) ?? {
+    snapshot: pkg_source_snapshot_authority(stage) !! {
         parent.remove_tree(stage_name).drop("remove failed Git snapshot staging directory")
         return Err(PackageFetchError{diagnostic: err.diagnostic})
     }
     if parent.rename(stage_name, prefix) == {
         .Ok(_) -> {
-            parent.fsync() ?? return Err(pkg_fetch_git_bad("couldn't flush git cache: {err}"))
+            parent.fsync() !! return Err(pkg_fetch_git_bad("couldn't flush git cache: {err:Debug}"))
             Ok(snapshot)
         }
         .Err(error) -> {
             close(snapshot)
             parent.remove_tree(stage_name).drop("remove losing owned Git staging directory")
             if !(error == .AlreadyExists(_)) {
-                return Err(pkg_fetch_git_bad("couldn't publish git cache: {error}"))
+                return Err(pkg_fetch_git_bad("couldn't publish git cache: {error:Debug}"))
             }
-            winner: parent.child(prefix) ?? return Err(pkg_fetch_git_bad("couldn't open concurrent git cache: {err}"))
-            pkg_source_snapshot_authority(winner) ?? return Err(PackageFetchError{diagnostic: err.diagnostic})
+            winner: parent.child(prefix) !! return Err(pkg_fetch_git_bad("couldn't open concurrent git cache: {err:Debug}"))
+            pkg_source_snapshot_authority(winner) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
         }
     }
 }
 
 pkg_fetch_git_populate: fn(transport: PackageFetchGitTransport, stage: FoundationDirectoryAuthority, revision: String) -[FS, Env, Exec, Time.Wait]> PackageFetchError! {
-    clone: stage.process_directory(pkg_fetch_git_command(transport), 198, true) ?? return Err(pkg_fetch_git_bad("couldn't retain Git cache authority: {err}"))
+    clone: stage.run_in(pkg_fetch_git_command(transport)!) !! return Err(pkg_fetch_git_bad("couldn't retain Git cache authority: {err:Debug}"))
     // A local clone would hardlink the source's objects, and Jet refuses a
     // local Git source whose files are multiply linked.
-    receipt: clone.args_extend([String]{"clone", "--quiet", "--no-hardlinks", "--", transport.remote, "."}).run() ?? return Err(pkg_fetch_git_bad("failed to clone: {err}"))
-    if !receipt.success -> return Err(pkg_fetch_git_bad("failed to clone `{transport.remote}`"))
-    checkout: stage.process_directory(foundation_hardened_git_command(), 198, true) ?? return Err(pkg_fetch_git_bad("couldn't retain Git checkout authority: {err}"))
-    checked: checkout.args_extend([String]{"checkout", "--quiet", revision}).run() ?? return Err(pkg_fetch_git_bad("couldn't check out revision: {err}"))
-    if !checked.success -> return Err(pkg_fetch_git_bad("couldn't check out revision `{revision}`"))
-    stage.revalidate() ?? return Err(pkg_fetch_git_bad("Git cache authority changed: {err}"))
+    receipt: clone.args_extend([String]{"clone", "--quiet", "--no-hardlinks", "--", transport.remote.copy(), "."}).run() !! return Err(pkg_fetch_git_bad("failed to clone: {err:Debug}"))
+    if !receipt.success { return Err(pkg_fetch_git_bad("failed to clone `{transport.remote}`")) }
+    checkout: stage.run_in(foundation_hardened_git_command()) !! return Err(pkg_fetch_git_bad("couldn't retain Git checkout authority: {err:Debug}"))
+    checked: checkout.args_extend([String]{"checkout", "--quiet", revision}).run() !! return Err(pkg_fetch_git_bad("couldn't check out revision: {err:Debug}"))
+    if !checked.success { return Err(pkg_fetch_git_bad("couldn't check out revision `{revision}`")) }
+    stage.revalidate() !! return Err(pkg_fetch_git_bad("Git cache authority changed: {err:Debug}"))
 }
 
-pkg_fetch_git_node: fn(verification: StoreVerification, roots: HangarRoots, context: ProviderCtx, resolver: ^PackageFetchResolver, name: String, url: String, selector: GitSelector, chain: [String]) -[FS, Env, Exec, Net, Time, Time.Wait]> PackageFetchNode PackageFetchError! {
-    transport: pkg_fetch_git_transport(resolver.root, url)
+pkg_fetch_git_node: fn(verification: StoreVerification, roots: HangarRoots, context: ProviderCtx, resolver: ^PackageFetchResolver, name: String, url: String, selector: GitSelector, chain: [String]) -[FS, Env, Exec, Net, Time, Time.Wait, State]> PackageFetchNode PackageFetchError! {
+    // A missing `git` fails before any destination is resolved: the fetch
+    // could not run whatever the network answers.
     if !provider_git_available() {
-        return Err(pkg_fetch_git_bad("git is not installed or is not on PATH"))
+        return Err(PackageFetchError{diagnostic: pkg_lock_e1203()})
     }
+    transport: pkg_fetch_git_transport(resolver.root, url)!
     ^revision: String?{None}
     if selector == .Rev(value) {
-        pkg_fetch_git_revision(value, true)
-        revision = Val(value)
+        pkg_fetch_git_revision(value, true)!
+        revision = Val(value.copy())
     }
     if revision == None && !pkg_fetch_update_requested(resolver, name) {
         if pkg_fetch_previous_package(resolver, name) == .Val(package) {
             if package.locked == .Val(locked) {
-                pkg_fetch_git_revision(locked.rev, true)
+                pkg_fetch_git_revision(locked.rev, true)!
                 revision = Val(locked.rev)
             }
         }
     }
     if revision == None {
         refname: if selector == { .Rev(value) | .Branch(value) | .Tag(value) -> value }
-        revision = Val(pkg_fetch_git_resolve_ref(transport, refname))
+        revision = Val(pkg_fetch_git_resolve_ref(transport, refname)!)
     }
     rev: revision ?? panic("Git revision resolution is exhaustive")
-    snapshot: pkg_fetch_git_snapshot(transport, url, rev)
-    locked: LockedRevision{rev: rev, tree_hash: snapshot.content_hash, last_modified: time.unix_ns() /% 1000000000}
-    result: pkg_fetch_source_node(verification, roots, context, resolver, name, .Git{url: url, selector: pkg_lock_git_selector_str(selector)}, Val(locked), snapshot, chain)
+    snapshot: pkg_fetch_git_snapshot(transport, url, rev)!
+    locked: LockedRevision{rev: rev.copy(), tree_hash: snapshot.content_hash, last_modified: pkg_fetch_git_last_modified(resolver, name, rev, snapshot.content_hash)}
+    result: pkg_fetch_source_node(verification, roots, context, ^resolver, name, .Git{url: url.copy(), selector: pkg_lock_git_selector_str(selector)}, Val(locked), snapshot, chain)!
     close(snapshot)
     result
+}
+
+// When the locked revision was first fetched: the lock's own time while the
+// same revision still yields the same tree, so refetching or updating an
+// unchanged Git dependency rewrites no lock byte; the clock otherwise.
+pkg_fetch_git_last_modified: fn(resolver: PackageFetchResolver, name: String, rev: String, tree_hash: String) -[Time]> Int {
+    if pkg_fetch_previous_package(resolver, name) == .Val(package) {
+        if package.locked == .Val(locked) {
+            if locked.rev == rev && locked.tree_hash == tree_hash { return locked.last_modified }
+        }
+    }
+    time.unix_ns() /% 1000000000
 }

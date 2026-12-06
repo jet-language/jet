@@ -2,7 +2,7 @@
 use {
     jet_parser.[jet_format_library_source, jet_format_redundant_grouping, jet_format_source, jfmt_format_program_with_tokens, parse_source]
     jet_lexer.[Token, lex]
-    jet_foundation.[AST_NODE_GENERATED, Expr, Item, Stmt, TryConvert, expr_span]
+    jet_foundation.[AST_NODE_GENERATED, Item, TryConvert, ast_add_expr_try, ast_add_stmt_expr, ast_expr_span, ast_stmt_expr, ast_stmt_kind]
 }
 
 fmt_core_ok: fn(source: String) -> String { parser_test_format(source) }
@@ -15,7 +15,7 @@ fmt_core_stable: fn(source: String) -> String {
 
 #Test("trailing_transaction_comment_stays_inside_transaction_block") {
     source: `transfer: fn(from: Shared<Account>, amount: Int) {
-    #Transact(tx) {
+    #Transact {
         from.balance -= amount  // both land, or neither
     }
 }
@@ -57,14 +57,14 @@ run: fn() {
     assert(formatted.contains("block: fn() {{"))
 }
 
-// A checked text literal keeps its type head, its quoted body and every
-// `{hole}` as written: formatting never splices a hole into the text.
-#Test("checked_text_literals_keep_head_body_and_holes") {
+// A DSL literal keeps its type head, its raw body and every `{hole}` as
+// written: formatting never splices a hole into the text.
+#Test("dsl_literals_keep_head_body_and_holes") {
     source: `run: fn() {
     id: 42
-    q: SQL{"select * from t where id = {id}"}
-    page: HTML{"<p>{q.template()}</p>"}
-    line: Sh{"echo {id} done"}
+    q: SQL{select * from t where id = {id}}
+    page: HTML{<p>{q.template()}</p>}
+    line: Sh{echo {id} done}
 }
 `
     assert(fmt_core_stable(source) == source)
@@ -120,24 +120,47 @@ run: fn() {
     assert_eq(jet_format_source(expected, true).text, expected)
 }
 
+// `--simplify` ends a value block's own last line in its value; an early
+// return stays, and plain formatting keeps the return as written.
+#Test("simplified_block_last_line_return_ends_in_its_value") {
+    source: `port: fn(secure: Bool) -> Int {
+    if secure { return 443 }
+    return 80
+}
+`
+    expected: `port: fn(secure: Bool) -> Int {
+    if secure { return 443 }
+    80
+}
+`
+    assert_eq(fmt_core_ok(source), source)
+    simplified: jet_format_source(source, true)
+    assert(simplified.ok)
+    assert_eq(simplified.text, expected)
+    assert_eq(jet_format_source(expected, true).text, expected)
+}
+
 #Test("failure_formatter_keeps_prefix_and_contextual_roles") {
-    formatted: fmt_core_stable("load: fn() -> Int? IOError! {{ read()?(\n    \"loading\"\n) }}\n")
+    formatted: fmt_core_stable("load: fn() -> Int? IOError! {{ read()!(\n    \"loading\"\n) }}\n")
     assert(formatted.contains("load: fn() -> Int? IOError!"))
-    assert(formatted.contains("read()?(\"loading\")"))
+    assert(formatted.contains("read()!(\"loading\")"))
     source: "load: fn() -> Int IOError! {{ read() }}\n"
     lexed: lex(source.bytes())
     assert(lexed.diagnostics.len() == 0)
-    ^program: parse_source(source.bytes()).program
+    parsed: parse_source(source.bytes())
+    ^program: parsed.program
     if program.items[0] == .Func(function) {
-        ^updated: function
-        if updated.body[0] == .Expr(inner) {
-            updated.body[0] = Stmt.Expr{expr: Expr.Try{value: inner, span: expr_span(inner), conversion: TryConvert.NoConversion, context: None, id: AST_NODE_GENERATED}}
-        } else { panic("expected expression body") }
+        ^updated: function.copy()
+        if ast_stmt_kind(program.tables, updated.body[0]) != .Expr { panic("expected expression body") }
+        inner: ast_stmt_expr(program.tables, updated.body[0]).expr
+        span: ast_expr_span(program.tables, inner)
+        tried: ast_add_expr_try(^program.tables, inner.move(), span, TryConvert.NoConversion, None, true, AST_NODE_GENERATED)
+        updated.body[0] = ast_add_stmt_expr(^program.tables, tried.move())
         program.items[0] = Item.Func{value: updated}
     } else { panic("expected load function") }
-    rendered: jfmt_format_program_with_tokens(program, source, [Token]{}, false)
+    rendered: jfmt_format_program_with_tokens(parsed.names, program, source, [Token]{}, false)
     assert(rendered.contains("read()"))
-    assert(!rendered.contains("read()?"))
+    assert(!rendered.contains("read()!"))
     assert(fmt_core_ok(rendered) == rendered)
 }
 
@@ -149,7 +172,7 @@ run: fn() {
         "Login: struct {{\n    user: String,\n    #Redact password: String,\n}}\n",
         "Login: struct {{\n    #[Redact, Rename(\"pw\")] password: String,\n}}\n",
         "Login: struct {{\n    #[Rename(\"pw\"), Redact] password: String,\n}}\n",
-    ] -> assert_eq(fmt_core_stable(source), source)
+    ] { assert_eq(fmt_core_stable(source), source) }
 }
 
 // The grouping census reports exactly the parens precedence does not need:
@@ -172,15 +195,15 @@ run: fn() {
         + b)
     z: ((c))
     m: (o ?? a) ?? b
-    l: (loop item in xs -> item + a).len()
+    l: ([loop item in xs { item + a }]).len()
     n: "{a}" == ("{b}x")
-    if (I32{1} == b) -> print("one")
+    if (I32{1} == b) { print("one") }
     if (ok) { print("{(a + b)}") }
 }
 `
     spans: jet_format_redundant_grouping(source) ?? panic("census parses its source")
-    found: (loop span in spans -> source.slice(span.start..<span.end))
-    assert_eq(found, [String]{"(a * b)", "(a - b)", "(xs.len())", "((c))", "(c)", "(ok)", "(a + b)"})
+    found: ([loop span in spans { source.slice(span.start..<span.end) }])
+    assert_eq(found, [String]{"(a * b)", "(a - b)", "(xs.len())", "((c))", "(c)", "([loop item in xs {{ item + a }}])", "(ok)", "(a + b)"})
     assert(jet_format_redundant_grouping("run: fn() {{ x: ( }}\n") == None)
 }
 
@@ -219,7 +242,7 @@ nested: fn() {
         print(1)
         // end of the if body
     }
-    loop x in [1, 2] -> print(x)
+    loop x in [1, 2] { print(x) }
     // after an arrow loop
 
     /* after a blank line */
@@ -295,7 +318,7 @@ run: fn() {
     assert(!user.ok, "a user source may not spell a reserved name")
     ^reserved: false
     loop diagnostic in user.diagnostics {
-        if diagnostic.code == "E0067" -> reserved = true
+        if diagnostic.code == "E0067" { reserved = true }
     }
     assert(reserved, "the user source reports E0067")
 }
@@ -339,9 +362,9 @@ g: fn() -> String {
     // at 48 levels the format never finished.
     depth: 48
     ^line: ""
-    loop _ in 0..<depth -> line = "{line}if {{ flag -> print(\"stop\") else -> "
+    loop _ in 0..<depth { line = "{line}if {{ flag -> print(\"stop\") else -> " }
     line = "{line}if {{ flag -> print(\"stop\") else -> print(\"deep-tail\") }}"
-    loop _ in 0..<depth -> line = "{line} }}"
+    loop _ in 0..<depth { line = "{line} }}" }
     formatted: fmt_core_stable("deep: fn(flag: Bool) -[IO]> {{\n    {line}\n}}\n")
     assert(formatted.contains("print(\"deep-tail\")"))
     assert(!formatted.contains(line), "a chain past the line width expands")
@@ -456,7 +479,7 @@ SUM: #run { count() + 1 }
     loop i in 0..<3 {}
     loop ready() {}
     loop {}
-    defer {}
+    #Defer {}
 }
 `
     assert_eq(fmt_core_stable(source), source)
@@ -475,7 +498,7 @@ SUM: #run { count() + 1 }
     loop i in 0..<3 {
         // skipped
     }
-    defer {
+    #Defer {
         // cleanup later
     }
     done()
@@ -484,23 +507,23 @@ SUM: #run { count() + 1 }
     assert_eq(fmt_core_stable(source), source)
 }
 
-// `if r == .Val(n) -> A else -> B` is one pattern test, so fmt keeps it as
+// `if r == .Val(n) { A } else { B }` is one pattern test, so fmt keeps it as
 // written when an arm's value is a table of its own; the table's `{` is not
 // the test's. As a table, its `else` would stand for `.None` (E0641).
 #Test("one_arm_pattern_test_keeps_its_form_beside_a_table_in_an_arm") {
     source: `describe: fn(code: Int?, light: Light) -> String {
-    kind: if code == .Val(n) -> "code {n}" else -> if light == {
+    kind: if code == .Val(n) { "code {n}" } else { if light == {
         .Red -> "red"
         .Green -> "green"
-    }
+    } }
     kind
 }
 
 pick: fn(found: Int?, light: Light) -> Bool {
-    chosen: if found == .Val(n) -> if light == {
+    chosen: if found == .Val(n) { if light == {
         .Red -> n > 0
         .Green -> n < 0
-    } else -> false
+    } } else { false }
     chosen
 }
 `
@@ -554,17 +577,69 @@ main: fn() {
 #Test("expanded_update_of_a_deeper_field_path_stays_expanded") {
     source: `grow: fn(outer: ^Outer, middle: ^Inner, step: Vec2, n: Int) {
     outer.inner.value = outer.inner.value + step
-    outer.inner.total = outer.inner.total + Decimal("0.25")
+    outer.inner.total = outer.inner.total + Decimal{0.25}
     middle.value = middle.value + step
     n = n + 2
 }
 `
     formatted: `grow: fn(outer: ^Outer, middle: ^Inner, step: Vec2, n: Int) {
     outer.inner.value = outer.inner.value + step
-    outer.inner.total = outer.inner.total + Decimal("0.25")
+    outer.inner.total = outer.inner.total + Decimal{0.25}
     middle.value += step
     n += 2
 }
 `
     assert_eq(fmt_core_stable(source), formatted)
 }
+
+#Test("shebang_standalone_comments_and_text_block_call_args_stay_stable") {
+    source: `#!/usr/bin/env jet
+// file banner line 1
+// file banner line 2
+
+// standalone section comment
+
+foo: fn() -> Int { 1 }
+
+run: fn() {
+    render(
+        """
+        hello
+        world
+        """,
+    )
+}
+`
+    assert_eq(fmt_core_stable(source), source)
+}
+
+#Test("marker_expand_template_keeps_comptime_loops_and_blank_lines") {
+    source: `Entity: struct {
+    impl Marker {
+        sites: [.Type],
+
+        expand: fn(self, target: Target) -[Meta.Generate]> {
+            tname: target.name
+            impl #{tname} {
+                names: fn(self) -> [String] {
+                    ^out: [String]{}
+                    #loop f in target.fields {
+                        out.push(f.name)
+                    }
+                    out
+                }
+
+                count: fn(self) -> Int { 0 }
+            }
+        }
+    }
+}
+`
+    assert_eq(fmt_core_stable(source), source)
+}
+
+#Test("triple_backtick_raw_text_preserves_fence_and_body") {
+    source: "DOC: ```\nkeep {{braces}} and `single` backticks\n```\n\nrun: fn() {{ print(DOC) }}\n"
+    assert_eq(fmt_core_stable(source), source)
+}
+

@@ -7,7 +7,7 @@ use {
 
 env_shell_test_env: fn(dirs: [String]) -> ShellEnv {
     ShellEnv{
-        bin_dirs: dirs,
+        bin_dirs: dirs.copy(),
         vars: [String:String]{},
         unset_vars: [String]{},
         refs: [String]{},
@@ -23,7 +23,7 @@ env_shell_test_esc: fn() -> String { env_shell_control(27) }
 env_shell_test_cr: fn() -> String { env_shell_control(13) }
 
 env_shell_test_temp_dir: fn(prefix: String) -> String {
-    files.tmpdir(prefix) ?? panic("claim temp dir")
+    files.tmpdir(prefix) !! panic("claim temp dir")
 }
 
 // script(1) runs its `-c` command with $SHELL, else the account's login
@@ -36,7 +36,7 @@ env_shell_test_sh: fn() -> String {
 // SKIP-HOST for the first absent shell, so the claim ends there.
 env_shell_test_require_shells: fn() -> Bool {
     loop shell in ([String]{"bash", "zsh", "fish"}) {
-        if kit_require_tool(shell) == None -> return false
+        if kit_require_tool(shell) == None { return false }
     }
     true
 }
@@ -55,15 +55,15 @@ env_shell_test_script: fn(shell_command: String, home: String) -> ProcessSpec {
 env_shell_test_pty: fn(shell_command: String, input: String, no_color: Bool) -> String {
     home: env_shell_test_temp_dir("jetpack-shell-home")
     ^spec: env_shell_test_script(shell_command, home).env_remove("NO_COLOR").env_remove("FORCE_COLOR")
-    spec = if no_color -> spec.env("NO_COLOR", "").env("TERM", "dumb") else -> spec.env("TERM", "xterm-256color")
+    spec = if no_color { spec.env("NO_COLOR", "").env("TERM", "dumb") } else { spec.env("TERM", "xterm-256color") }
     spec = spec.stdin(.Stream).stdout(.Capture).stderr(.Capture).timeout(time.duration_seconds(10))
-    ^child: spec.spawn() ?? panic("spawn PTY through script(1)")
-    child.stdin.write(input) ?? panic("write PTY input")
+    child: spec.spawn() !! panic("spawn PTY through script(1)")
+    child.stdin.write(input) !! panic("write PTY input")
     child.stdin.close()
-    receipt: child.wait() ?? panic("wait for PTY shell")
+    receipt: child.wait() !! panic("wait for PTY shell")
     files.remove_all(home).drop("test cleanup")
-    if receipt.timed_out -> panic("PTY shell did not reach exit sentinel within 10s")
-    if !receipt.success -> panic("stdout:\n{receipt.output}\nstderr:\n{receipt.errors}")
+    if receipt.timed_out { panic("PTY shell did not reach exit sentinel within 10s") }
+    if !receipt.success { panic("stdout:\n{receipt.output}\nstderr:\n{receipt.errors}") }
     receipt.output.replace(env_shell_test_cr(), "")
 }
 
@@ -73,21 +73,21 @@ env_shell_test_pty: fn(shell_command: String, input: String, no_color: Bool) -> 
 env_shell_test_pty_prefill_oracle: fn(shell_command: String, marker: String, trigger: String) -> String {
     home: env_shell_test_temp_dir("jetpack-shell-home")
     spec: env_shell_test_script(shell_command, home).env("NO_COLOR", "1").env("TERM", "dumb").stdin(.Stream).stdout(.Capture).stderr(.Capture)
-    ^child: spec.spawn() ?? panic("spawn PTY through script(1)")
-    child.stdin.write("echo JET_HELP_WIDGET_START\n") ?? panic("write start")
+    child: spec.spawn() !! panic("spawn PTY through script(1)")
+    child.stdin.write("echo JET_HELP_WIDGET_START\n") !! panic("write start")
     time.sleep(time.duration_ms(250))
-    child.stdin.write("jet --version\n") ?? panic("write version")
+    child.stdin.write("jet --version\n") !! panic("write version")
     time.sleep(time.duration_ms(250))
-    child.stdin.write(trigger) ?? panic("write trigger")
+    child.stdin.write(trigger) !! panic("write trigger")
     time.sleep(time.duration_ms(350))
     assert(!files.exists(marker), "help selection executed before explicit Enter")
-    child.stdin.write("; printf 'JET_EXPLICIT_ACCEPT\\n'\n") ?? panic("write accept")
+    child.stdin.write("; printf 'JET_EXPLICIT_ACCEPT\\n'\n") !! panic("write accept")
     time.sleep(time.duration_ms(150))
-    child.stdin.write("echo JET_HELP_WIDGET_RETURNED\nexit 0\n") ?? panic("write exit")
+    child.stdin.write("echo JET_HELP_WIDGET_RETURNED\nexit 0\n") !! panic("write exit")
     child.stdin.close()
-    receipt: child.wait() ?? panic("wait for PTY shell")
+    receipt: child.wait() !! panic("wait for PTY shell")
     files.remove_all(home).drop("test cleanup")
-    if !receipt.success -> panic("stdout:\n{receipt.output}\nstderr:\n{receipt.errors}")
+    if !receipt.success { panic("stdout:\n{receipt.output}\nstderr:\n{receipt.errors}") }
     transcript: receipt.output.replace(env_shell_test_cr(), "")
     assert(transcript.contains("JET_DELEGATED"), transcript)
     assert(transcript.contains("JET_EXPLICIT_ACCEPT"), transcript)
@@ -113,14 +113,14 @@ env_shell_test_assert_receipt_colors_after_marker: fn(output: String) {
 
 env_shell_test_read_marker: fn(marker: String, shell: String, output: String) {
     assert(files.exists(marker), "{shell} did not preserve selected command:\n{output}")
-    assert_eq(files.read(marker) ?? panic("read marker"), "JET_SELECTED_BYTES")
-    files.remove(marker) ?? panic("remove marker")
+    assert_eq(files.read(marker) !! panic("read marker"), "JET_SELECTED_BYTES")
+    files.remove(marker) !! panic("remove marker")
 }
 
 #Test("composes path prepended and deduped") {
     env: env_shell_test_env([String]{"/a/bin", "/b/bin", "/a/bin"})
     separator: pkg_path_separator_for_os(sys.name())
-    path: env.composed_path("/usr/bin{separator}/b/bin").render(LeaseBinding.empty()) ?? panic("lease-free PATH renders unbound")
+    path: env.composed_path("/usr/bin{separator}/b/bin").render(LeaseBinding.empty()) !! panic("lease-free PATH renders unbound")
     assert_eq(path, "/a/bin{separator}/b/bin{separator}/usr/bin")
     assert_eq(env.host_path("/usr/bin{separator}/b/bin"), path)
 }
@@ -209,8 +209,8 @@ env_shell_test_read_marker: fn(marker: String, shell: String, output: String) {
     dir: env_shell_test_temp_dir("jetpack-help-prefill-")
     marker: files.join(dir, "selected-bytes")
     fake_jet: files.join(dir, "jet")
-    files.write(fake_jet, "#!/bin/sh\nif [ \"$JET_HELP_SHELL_PREFILL\" = 1 ]; then printf \"printf 'JET_SELECTED_BYTES' > '{marker}'\"; elif [ \"$1\" = --version ]; then printf 'JET_DELEGATED\\n'; else exit 9; fi\n") ?? panic("write fake jet")
-    if sys.is_unix() -> files.set_mode(fake_jet, 0o755) ?? panic("chmod fake jet")
+    files.write(fake_jet, "#!/bin/sh\nif [ \"$JET_HELP_SHELL_PREFILL\" = 1 ]; then printf \"printf 'JET_SELECTED_BYTES' > '{marker}'\"; elif [ \"$1\" = --version ]; then printf 'JET_DELEGATED\\n'; else exit 9; fi\n") !! panic("write fake jet")
+    if sys.is_unix() { files.set_mode(fake_jet, 0o755) !! panic("chmod fake jet") }
     path: "{dir}:{sys.get("PATH") ?? ""}"
 
     bash_file: env_shell_write_temp("jetpack-help-bashrc", env_shell_bash_rc("help", PromptPathMode.Short, PromptStripMode.Off))
@@ -221,7 +221,7 @@ env_shell_test_read_marker: fn(marker: String, shell: String, output: String) {
     env_shell_test_read_marker(marker, "bash widget", bash_out)
 
     zdir: env_shell_write_temp_dir("jetpack-help-zdotdir")
-    files.write(files.join(zdir, ".zshrc"), env_shell_zsh_rc("help", PromptPathMode.Short, PromptStripMode.Off)) ?? panic("write zshrc")
+    files.write(files.join(zdir, ".zshrc"), env_shell_zsh_rc("help", PromptPathMode.Short, PromptStripMode.Off)) !! panic("write zshrc")
     zsh: "PATH={env_hook_sh_quote(path)} ZDOTDIR={zdir} zsh -d -i"
     zsh_out: env_shell_test_pty_prefill_oracle(zsh, marker, "{env_shell_test_esc()}?")
     env_shell_remove_tree(zdir)
@@ -245,7 +245,7 @@ env_shell_test_read_marker: fn(marker: String, shell: String, output: String) {
     env_shell_test_read_marker(marker, "bare `jet` in bash", bash_bare_out)
 
     bare_zdir: env_shell_write_temp_dir("jetpack-help-zdotdir-bare")
-    files.write(files.join(bare_zdir, ".zshrc"), env_shell_zsh_rc("help", PromptPathMode.Short, PromptStripMode.Off)) ?? panic("write zshrc")
+    files.write(files.join(bare_zdir, ".zshrc"), env_shell_zsh_rc("help", PromptPathMode.Short, PromptStripMode.Off)) !! panic("write zshrc")
     zsh_bare: "cd {env_hook_sh_quote(bare_zdir)} && PATH={env_hook_sh_quote(path)} ZDOTDIR={env_hook_sh_quote(bare_zdir)} zsh -d -i"
     zsh_bare_out: env_shell_test_pty_prefill_oracle(zsh_bare, marker, "jet\n")
     env_shell_remove_tree(bare_zdir)
@@ -265,18 +265,18 @@ env_shell_test_read_marker: fn(marker: String, shell: String, output: String) {
     bash: env_shell_bash_rc(hostile, PromptPathMode.Short, PromptStripMode.Off)
     assert(!bash.contains(hostile))
     assert(bash.contains("printf \"%s\" \"$JETPACK_PROMPT_LABEL\""))
-    ^bash_check: process.cmd([String]{"bash", "-n"}).stdin(.Stream).spawn() ?? panic("spawn bash -n")
-    bash_check.stdin.write(bash) ?? panic("write bash rc")
+    bash_check: process.cmd([String]{"bash", "-n"}).stdin(.Stream).spawn() !! panic("spawn bash -n")
+    bash_check.stdin.write(bash) !! panic("write bash rc")
     bash_check.stdin.close()
-    assert((bash_check.wait() ?? panic("wait bash -n")).success)
+    assert((bash_check.wait() !! panic("wait bash -n")).success)
 
     fish: env_shell_fish_init(hostile, PromptPathMode.Short, PromptStripMode.Off)
     assert(!fish.contains(hostile))
     assert(fish.contains("printf '%s ' \"$JETPACK_PROMPT_LABEL\""))
-    ^fish_check: process.cmd([String]{"fish", "-n"}).stdin(.Stream).spawn() ?? panic("spawn fish -n")
-    fish_check.stdin.write(fish) ?? panic("write fish init")
+    fish_check: process.cmd([String]{"fish", "-n"}).stdin(.Stream).spawn() !! panic("spawn fish -n")
+    fish_check.stdin.write(fish) !! panic("write fish init")
     fish_check.stdin.close()
-    assert((fish_check.wait() ?? panic("wait fish -n")).success)
+    assert((fish_check.wait() !! panic("wait fish -n")).success)
 
     zsh: env_shell_zsh_rc(hostile, PromptPathMode.Short, PromptStripMode.Off)
     assert(!zsh.contains(hostile))
@@ -303,7 +303,7 @@ env_shell_test_read_marker: fn(marker: String, shell: String, output: String) {
     zsh_backtick_marker: env_shell_unique_tmp("jetpack-zsh-prompt-backtick")
     zsh_hostile: "label; $(touch {env_hook_sh_quote(zsh_marker)}) {backtick}touch {env_hook_sh_quote(zsh_backtick_marker)}{backtick} \\ %"
     zdir: env_shell_write_temp_dir("jetpack-zsh-prompt-injection-zdotdir")
-    files.write(files.join(zdir, ".zshrc"), env_shell_zsh_rc("ignored", PromptPathMode.Short, PromptStripMode.Off)) ?? panic("write zshrc")
+    files.write(files.join(zdir, ".zshrc"), env_shell_zsh_rc("ignored", PromptPathMode.Short, PromptStripMode.Off)) !! panic("write zshrc")
     _: env_shell_test_pty("env -i HOME=/ PATH={env_hook_sh_quote(path)} TERM=dumb NO_COLOR=1 JETPACK_PROMPT_LABEL={env_hook_sh_quote(zsh_hostile)} ZDOTDIR={env_hook_sh_quote(zdir)} zsh -d -i", "exit 0\n", true)
     assert(!files.exists(zsh_marker), "zsh executed a command from the label")
     assert(!files.exists(zsh_backtick_marker), "zsh executed a backtick command from the label")
@@ -321,7 +321,7 @@ env_shell_test_read_marker: fn(marker: String, shell: String, output: String) {
 #Test("bash prompt receipts are colored in a real pty") {
     label: "JETPACK_BASH_GENERATED"
     home: env_shell_write_temp_dir("jetpack-prompt-color-bash-home")
-    files.write(files.join(home, ".bashrc"), "# isolated test startup\n") ?? panic("write bashrc")
+    files.write(files.join(home, ".bashrc"), "# isolated test startup\n") !! panic("write bashrc")
     rc: env_shell_write_temp("jetpack-prompt-color-bashrc", env_shell_bash_rc(label, PromptPathMode.Short, PromptStripMode.Off))
     assert(files.is_file(rc), "generated bash rc was not written")
     path: sys.get("PATH") ?? ""
@@ -343,7 +343,7 @@ env_shell_test_read_marker: fn(marker: String, shell: String, output: String) {
 #Test("zsh prompt receipts are colored in a real pty") {
     _: kit_require_tool("zsh") ?? return
     zdir: env_shell_write_temp_dir("jetpack-prompt-color-zdotdir")
-    files.write(files.join(zdir, ".zshrc"), env_shell_zsh_rc("web-api", PromptPathMode.Short, PromptStripMode.Off)) ?? panic("write zshrc")
+    files.write(files.join(zdir, ".zshrc"), env_shell_zsh_rc("web-api", PromptPathMode.Short, PromptStripMode.Off)) !! panic("write zshrc")
     zsh: env_shell_test_pty("ZDOTDIR={zdir} zsh -d -i", "unset zle_bracketed_paste\necho JETPACK_CAPTURE_START\nunalias jet 2>/dev/null\nunfunction jet 2>/dev/null\njet() {{ [[ $1 = build ]] }}\njet build\njet test\nexit 0\n", false)
     env_shell_remove_tree(zdir)
     env_shell_test_assert_receipt_colors_after_marker(zsh)
@@ -355,7 +355,7 @@ env_shell_test_read_marker: fn(marker: String, shell: String, output: String) {
     // whatever directory the runner starts in (often not a git worktree).
     branch: "jetpack-prompt-branch"
     repo: env_shell_write_temp_dir("jetpack-prompt-git-repo")
-    git: process.cmd([String]{"git", "init", "-q", "-b", branch, repo}).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").stdout(.Capture).stderr(.Capture).run() ?? panic("git init")
+    git: process.cmd([String]{"git", "init", "-q", "-b", branch.copy(), repo.copy()}).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").stdout(.Capture).stderr(.Capture).run() !! panic("git init")
     assert(git.success, "git init failed: {git.errors}")
     rc: env_shell_write_temp("jetpack-prompt-test-bashrc", env_shell_bash_rc("web-api", PromptPathMode.Short, PromptStripMode.On))
     output: env_shell_test_pty("cd {env_hook_sh_quote(repo)} && bash --noprofile --rcfile {rc} -i", "bind 'set enable-bracketed-paste off'\necho JETPACK_CAPTURE_START\njet() {{ sleep .3; [ \"$1\" = build ]; }}\njet build\njet test\n{env_shell_control(7)}\n__jetpack_status_words\nexit\n", true)
@@ -386,7 +386,7 @@ env_shell_test_read_marker: fn(marker: String, shell: String, output: String) {
 #Test("zsh prompt pty exercises native hooks glance strip and no color") {
     _: kit_require_tool("zsh") ?? return
     dir: env_shell_write_temp_dir("jetpack-prompt-test-zdotdir")
-    files.write(files.join(dir, ".zshrc"), env_shell_zsh_rc("web-api", PromptPathMode.Short, PromptStripMode.On)) ?? panic("write zshrc")
+    files.write(files.join(dir, ".zshrc"), env_shell_zsh_rc("web-api", PromptPathMode.Short, PromptStripMode.On)) !! panic("write zshrc")
     output: env_shell_test_pty("ZDOTDIR={dir} zsh -d -i", "unset zle_bracketed_paste\necho JETPACK_CAPTURE_START\nunalias jet 2>/dev/null\nunfunction jet 2>/dev/null\njet() {{ sleep .3; [[ $1 = build ]] }}\njet build\njet test\n{env_shell_control(7)}\n__jetpack_status_words\necho JETPACK_ZSH_PTY_DONE\nexit 0\n", true)
     env_shell_remove_tree(dir)
     assert(output.contains("build ok"), output)
@@ -426,8 +426,8 @@ env_shell_test_read_marker: fn(marker: String, shell: String, output: String) {
         return
     }
     ^scratch: ShellScratch.empty()
-    mounts: env_shell_projection_fstab([String:String]{}, scratch) ?? panic("build projection fstab")
-    fstab: files.read(mounts.fstab_path) ?? panic("read projection fstab")
+    mounts: env_shell_projection_fstab([String:String]{}, ^scratch) !! panic("build projection fstab")
+    fstab: files.read(mounts.fstab_path) !! panic("read projection fstab")
     close(scratch)
     assert(fstab.contains("jetpack-nix-store /nix tmpfs mode=0755,x-mount.mkdir"))
     assert(fstab.contains("none bind,ro,x-mount.mkdir"))

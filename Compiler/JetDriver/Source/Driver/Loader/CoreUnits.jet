@@ -1,0 +1,468 @@
+// Core source units: adding a Core unit with its line starts, following the
+// Core demands of loaded units, and the order Core modules load in.
+use {
+    jet_foundation.[
+        NameTable,
+        ast_name_text,
+
+        CORE_BUILTINS_MODULE,
+        CORE_MODULE_EXPORTS,
+        Diagnostic,
+        SourceFile,
+        Program,
+        Span,
+        compiler_threads_admit,
+        compiler_threads_joined,
+        compiler_threads_partition,
+        core_module_export,
+        core_module_toolchain_only,
+        source_file_id,
+        name_count,
+        name_table_sized,
+        ModuleID,
+    ]
+    jet_parser.[parser_line_starts]
+    jet_sema.[
+        SemaSourceOrigin,
+        SemaSourceSegment,
+        sema_module_meta_declared_names,
+        sema_module_meta_value_reads,
+        sema_module_meta_carries,
+        sema_module_meta_alias_reads,
+        sema_module_meta_core_path,
+        sema_module_meta_import_aliases,
+    ]
+}
+
+jet_driver_add_core_unit: fn(source_units: ^[JetDriverSourceUnit], queued: ^[Bool], generated: ^[SourceFile], module_name: String, relative_path: String, file_index: Int, source: String) -> Int {
+    path: "{JET_DRIVER_CORE_SOURCE_ROOT}/{relative_path}"
+    generated.push(SourceFile{id: source_file_id(path), path: path, source: source.copy()})
+    source_units.push(jet_driver_core_source_unit(module_name, relative_path, file_index, source))
+    queued.push(false)
+    source_units.len() - 1
+}
+
+jet_driver_core_source_unit: fn(module_name: String, relative_path: String, file_index: Int, source: String) -> JetDriverSourceUnit {
+    path: "{JET_DRIVER_CORE_SOURCE_ROOT}/{relative_path}"
+    JetDriverSourceUnit{
+        root_index: -1,
+        file_index: file_index,
+        root_identity: JET_DRIVER_CORE_SOURCE_ROOT,
+        package_identity: jet_driver_core_source_owner_key(module_name),
+        module_name: module_name.copy(),
+        path: path.copy(),
+        relative_path: relative_path.copy(),
+        source_segments: jet_driver_unparsed_source_segments(path, source.count_bytes(), SemaSourceOrigin.CompilerGenerated),
+        source_origin: SemaSourceOrigin.CompilerGenerated,
+        in_namespace: false,
+        embedded: true,
+        allow_reserved_identifiers: true,
+    }
+}
+
+// A parsed unit's segment takes the lexer's newline table, so no load step
+// scans the file for newlines a second time.
+jet_driver_take_line_starts: fn(segments: ^[SemaSourceSegment], line_starts: ^^[Int]) {
+    if line_starts.len() == 0 || segments.len() != 1 || segments[0].line_starts.len() != 0 {
+        return
+    }
+    segments[0].line_starts = line_starts.move()
+}
+
+// Every unit the load never parsed (or whose parse stopped before lexing)
+// scans its own text for its line table, before anything reads one.
+jet_driver_fill_line_starts: fn(request: JetDriverCompileRequest, source_units: ^[JetDriverSourceUnit]) {
+    ^indices: [Int]{}
+    ^texts: [String]{}
+    ^weights: [Int]{}
+    ^total: 0
+    loop index in 0..<source_units.len() {
+        if source_units[index].source_segments.len() != 1 || source_units[index].source_segments[0].line_starts.len() != 0 {
+            skip
+        }
+        text: jet_driver_source_unit_text(request, source_units[index])
+        if text == .Val(value) {
+            weight: 1 + value.bytes().len()
+            indices.push(index)
+            texts.push(value)
+            weights.push(weight)
+            total += weight
+        } else { source_units[index].source_segments[0].line_starts = [Int]{0} }
+    }
+    if indices.len() == 0 {
+        return
+    }
+    workers: compiler_threads_admit(request.compiler_threads, indices.len(), total, 131072, 0, 0)
+    if workers <= 1 {
+        loop (pos, index) in indices {
+            source_units[index].source_segments[0].line_starts = parser_line_starts(texts[pos].bytes())
+        }
+        return
+    }
+    bounds: compiler_threads_partition(weights, workers)
+    parts: jet_driver_line_starts_ranges(texts, bounds, 0)
+    ^pos: 0
+    loop part in parts.move() {
+        loop starts in part.move() {
+            source_units[indices[pos]].source_segments[0].line_starts = starts.move()
+            pos += 1
+        }
+    }
+}
+
+jet_driver_line_starts_range: fn(texts: [String], start: Int, end: Int) -> [[Int]] {
+    ^out: [[Int]]{}
+    out.try_reserve(end - start) !! ()
+    loop i in start..<end { out.push(parser_line_starts(texts[i].bytes())) }
+    out
+}
+
+jet_driver_line_starts_ranges: fn(texts: [String], bounds: [Int], at: Int) -> [[[Int]]] {
+    last: bounds.len() - 2
+    if at > last { return [[[Int]]]{} }
+    if at == last {
+        return [[[Int]]]{jet_driver_line_starts_range(texts, bounds[at], bounds[at + 1])}
+    }
+    ^done: [[[Int]]]{}
+    jet_driver_line_starts_threads: #Task(.Group) {
+        head: #Task jet_driver_line_starts_range(texts, bounds[at], bounds[at + 1])
+        rest: jet_driver_line_starts_ranges(texts, bounds, at + 1)
+        done.push(compiler_threads_joined(head))
+        loop part in rest.move() { done.push(part) }
+    }
+    done
+}
+
+// The source unit of the Core module `module_name`, cataloged once. A public
+// source row also schedules the compiler-private parts that own members of
+// it (`core.encoding` owns `Core/Encoding/Stream.jet`), which no import
+// names; a part that owns no member loads through its owner's import of it,
+// or with its owner when the owner never imports it (jet_driver_owned_parts).
+// A Core importer (`importer_core`: a Core source, or the runtime unit entry,
+// which stands for its own unit through `entry_module`/`entry_index`) loads
+// any Core module; any other program meets the ordinary private-module rule
+// (jet_driver_core_private_unit), which keeps the runtime units in Core.
+// A Core module with no source row becomes an empty module; any other
+// `core.*` name is E1001.
+jet_driver_core_unit: fn(
+    source_units: ^[JetDriverSourceUnit],
+    queued: ^[Bool],
+    pending: ^[Int],
+    generated: ^[SourceFile],
+    core_sources: [JetDriverCoreSource],
+    module_name: String,
+    importer_core: Bool,
+    entry_module: String,
+    entry_index: Int,
+    span: Span,
+    diagnostics: ^[Diagnostic],
+) -> Int? {
+    if importer_core && entry_module != "" && module_name == entry_module { return Val(entry_index) }
+    if !importer_core {
+        if jet_driver_core_private_unit(core_sources, module_name, span) == .Val(private) {
+            diagnostics.push(private)
+            return None
+        }
+    }
+    loop (index, unit) in source_units {
+        if jet_driver_unit_is_embedded(unit) && unit.module_name == module_name { return Val(index) }
+    }
+    loop (row_index, row) in core_sources {
+        if row.owner != "" || row.module_name != module_name {
+            skip
+        }
+        row_text: row.try_source() ?? {
+            diagnostics.push(jet_driver_diagnostic("E1001", span, "can't read the Core library source `{row.source_file()}`", "the compiler needs the Core library source file to load `{module_name}`", "restore `{row.source_file()}` or point `JET_TOOLCHAIN_ROOT` to a complete toolchain tree"))
+            return None
+        }
+        target: jet_driver_add_core_unit(^source_units, ^queued, ^generated, row.module_name, row.path, row_index, row_text)
+        loop (part_index, part) in core_sources {
+            if part.owner != module_name || part.owned_members.len() == 0 { skip }
+            // Each part module is scheduled once: an alias import may already
+            // have cataloged this part.
+            ^scheduled: false
+            loop unit in source_units {
+                if jet_driver_unit_is_embedded(unit) && unit.module_name == part.module_name {
+                    scheduled = true
+                }
+            }
+            if scheduled { skip }
+            part_text: part.try_source() ?? {
+                diagnostics.push(jet_driver_diagnostic("E1001", span, "can't read the Core library source `{part.source_file()}`", "the compiler needs the Core library source file to load `{part.module_name}`", "restore `{part.source_file()}` or point `JET_TOOLCHAIN_ROOT` to a complete toolchain tree"))
+                skip
+            }
+            part_unit: jet_driver_add_core_unit(^source_units, ^queued, ^generated, part.module_name, part.path, part_index, part_text)
+            queued[part_unit] = true
+            pending.push(part_unit)
+        }
+        return Val(target)
+    }
+    if jet_driver_runtime_interface_module(module_name) {
+        diagnostics.push(jet_driver_unknown_runtime_interface_module(module_name, span))
+        return None
+    }
+    if core_module_export(module_name) == None {
+        diagnostics.push(jet_driver_unknown_core_module(core_sources, module_name, span, "use"))
+        return None
+    }
+    Val(jet_driver_add_core_unit(^source_units, ^queued, ^generated, module_name, "{module_name}.jet", -1, ""))
+}
+
+// Loads the module of each deferred Core demand that reached code now makes
+// (CoreReach.jet JetDriverReachDemand); true when any is followed.
+jet_driver_follow_core_demands: fn(
+    reach: ^JetDriverReach,
+    source_units: ^[JetDriverSourceUnit],
+    queued: ^[Bool],
+    pending: ^[Int],
+    generated: ^[SourceFile],
+    core_sources: [JetDriverCoreSource],
+    entry_module: String,
+    entry_index: Int,
+    bare_modules: ^[String],
+    diagnostics: ^[Diagnostic],
+) -> Bool {
+    ^followed: false
+    loop at in 0..<reach.demands.len() {
+        if !jet_driver_reach_demand_wants(reach, at) { skip }
+        jet_driver_reach_demand_follow(^reach, at)
+        followed = true
+        // copy: reach_open may grow the reach while the name is read.
+        is_bare: reach.demands[at].bare
+        is_open: reach.demands[at].open
+        module_name: reach.demands[at].module_name.copy()
+        if is_open { jet_driver_reach_open(^reach, module_name) }
+        unit_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated, core_sources, module_name, true, entry_module, entry_index, Span{start: 0, end: 0}, ^diagnostics)
+        if is_bare && !bare_modules.contains(module_name) {
+            bare_modules.push(module_name)
+        }
+        index: unit_index ?? skip
+        if !queued[index] {
+            queued[index] = true
+            pending.push(index)
+        }
+    }
+    followed
+}
+
+// The source unit of the compiler-private part whose catalog alias is
+// `alias` (`__core_text_collation_table`), cataloged once; None when no part
+// has it. Reserved parts have exact catalog identities, not a public Core
+// path or a package dependency name.
+jet_driver_core_part_unit: fn(source_units: ^[JetDriverSourceUnit], queued: ^[Bool], generated: ^[SourceFile], core_sources: [JetDriverCoreSource], alias: String) -> Int? {
+    loop (row_index, row) in core_sources {
+        if row.owner == "" || row.alias != alias { skip }
+        loop (index, candidate) in source_units {
+            if jet_driver_unit_is_embedded(candidate) && candidate.module_name == row.module_name {
+                return Val(index)
+            }
+        }
+        row_text: row.try_source() ?? return None
+        return Val(jet_driver_add_core_unit(^source_units, ^queued, ^generated, row.module_name, row.path, row_index, row_text))
+    }
+    None
+}
+
+// Schedules each part of the Core module `owner` that owns no member and
+// that the owner's imports (`scoped_imports`) never name: it loads with its
+// owner.
+jet_driver_owned_parts: fn(ast_names: NameTable, source_units: ^[JetDriverSourceUnit], queued: ^[Bool], pending: ^[Int], generated: ^[SourceFile], core_sources: [JetDriverCoreSource], owner: String, scoped_imports: [JetDriverScopedImport]) {
+    loop row in core_sources {
+        if row.owner != owner || row.owned_members.len() > 0 { skip }
+        ^imported: false
+        loop scoped in scoped_imports {
+            if scoped.declaration.kind == .Module(name, _) && ast_name_text(ast_names, name) == row.alias { imported = true }
+        }
+        if imported { skip }
+        index: jet_driver_core_part_unit(^source_units, ^queued, ^generated, core_sources, row.alias) ?? skip
+        if !queued[index] {
+            queued[index] = true
+            pending.push(index)
+        }
+    }
+}
+
+// E1001 for a `core.*` path that names no Core module, or the private-module
+// error for one that names a Core module its owner keeps private. A
+// selective `use core.x.[..]` is checked by the checker, whose fix reads
+// "import one of" (`fix_verb`).
+jet_driver_unknown_core_module: fn(core_sources: [JetDriverCoreSource], module_name: String, span: Span, fix_verb: String) -> Diagnostic {
+    if jet_driver_core_private_unit(core_sources, module_name, span) == .Val(private) { return private }
+    jet_driver_diagnostic("E1001", span, "there is no core module `{module_name}`", "`core` is compiler-known in M10, and only the frozen core modules exist", "{fix_verb} one of: {jet_driver_importable_core_modules()}")
+}
+
+// The Core modules a program outside Core may import, as an E1001 fix lists
+// them: every exported module but the Core-private `jet_builtins` and the
+// toolchain's own `priv(toolchain)` modules.
+jet_driver_importable_core_modules: fn() -> String {
+    ^names: [String]{}
+    loop row in CORE_MODULE_EXPORTS {
+        if row.module_name != CORE_BUILTINS_MODULE && !core_module_toolchain_only(row.module_name) { names.push(row.module_name) }
+    }
+    names.join(", ")
+}
+
+// The loaded module position of the Core module `module_name`, if any.
+jet_driver_core_module_position: fn(modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], module_name: String) -> Int? {
+    loop (position, module_row) in modules {
+        unit: source_units[module_row.source_unit_index]
+        if jet_driver_unit_is_embedded(unit) && unit.module_name == module_name {
+            return Val(position)
+        }
+    }
+    None
+}
+
+// Place the Core module at `position`, then the compiler-private parts its
+// source row owns (`core.text` owns `Core/Text/String.jet`).
+jet_driver_place_core_module: fn(modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], core_sources: [JetDriverCoreSource], position: Int, placed: ^[Bool], order: ^[Int]) {
+    if placed[position] {
+        return
+    }
+    placed[position] = true
+    order.push(position)
+    owner: source_units[modules[position].source_unit_index].module_name
+    loop (part_position, module_row) in modules {
+        unit: source_units[module_row.source_unit_index]
+        if placed[part_position] || !jet_driver_unit_is_embedded(unit) || unit.file_index < 0 || unit.file_index >= core_sources.len() {
+            skip
+        }
+        if core_sources[unit.file_index].owner == owner {
+            placed[part_position] = true
+            order.push(part_position)
+        }
+    }
+}
+
+// 2633-2785 appends the Core source modules after every user module: first the
+// Core modules user code imports (or reaches by naming a bare `URL`), in Core
+// table order, each followed by the private parts it owns; then, breadth first,
+// the Core modules those import, in import order. Host-only Core modules come
+// last in load order.
+jet_driver_order_core_modules: fn(ast_names: NameTable, modules: ^^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], core_sources: [JetDriverCoreSource], bare_modules: [String]) -> [JetDriverLoadedModule] {
+    // Discover the complete index order before taking any module. Pop and
+    // keyed removal transfer ownership without shifting a vector per module.
+    final_order: jet_driver_core_module_order(ast_names, modules, source_units, core_sources, bare_modules)
+    ^slots: [Int:JetDriverLoadedModule]{}
+    ^remaining: modules.move()
+    loop remaining.len() > 0 {
+        position: remaining.len() - 1
+        loaded: remaining.pop() ?? {
+            break
+        }
+        slots[position] = loaded.move()
+    }
+    ^ordered: [JetDriverLoadedModule]{}
+    loop position in final_order {
+        loaded: slots.remove(position) ?? skip
+        ordered.push(loaded)
+    }
+    ordered
+}
+
+// The load order of `modules` as positions. `modules` is a read parameter, so
+// planning reads every module row through a borrow instead of copying the
+// consumed list (or a module) per Core source row.
+jet_driver_core_module_order: fn(ast_names: NameTable, modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], core_sources: [JetDriverCoreSource], bare_modules: [String]) -> [Int] {
+    ^placed: [Bool]{}
+    ^direct: [Bool]{}
+    loop _ in 0..<modules.len() {
+        placed.push(false)
+        direct.push(false)
+    }
+    loop module_row in modules {
+        if jet_driver_unit_is_embedded(source_units[module_row.source_unit_index]) { skip }
+        loop declaration in module_row.program.imports {
+            core_name: jet_driver_core_import_module(ast_names, declaration) ?? skip
+            position: jet_driver_core_module_position(modules, source_units, core_name) ?? skip
+            direct[position] = true
+        }
+    }
+    loop module_name in bare_modules {
+        if jet_driver_core_module_position(modules, source_units, module_name) == .Val(position) {
+            direct[position] = true
+        }
+    }
+    ^order: [Int]{}
+    loop row_index in 0..<core_sources.len() {
+        loop (position, module_row) in modules {
+            if direct[position] && source_units[module_row.source_unit_index].file_index == row_index {
+                jet_driver_place_core_module(modules, source_units, core_sources, position, ^placed, ^order)
+            }
+        }
+    }
+    ^cursor: 0
+    loop cursor < order.len() {
+        loop declaration in modules[order[cursor]].program.imports {
+            core_name: jet_driver_core_import_module(ast_names, declaration) ?? skip
+            position: jet_driver_core_module_position(modules, source_units, core_name) ?? skip
+            if source_units[modules[position].source_unit_index].file_index >= 0 {
+                jet_driver_place_core_module(modules, source_units, core_sources, position, ^placed, ^order)
+            }
+        }
+        cursor += 1
+    }
+    ^final_order: [Int]{}
+    loop position in 0..<modules.len() {
+        if !jet_driver_unit_is_embedded(source_units[modules[position].source_unit_index]) {
+            final_order.push(position)
+        }
+    }
+    loop position in order { final_order.push(position) }
+    loop position in 0..<modules.len() {
+        if jet_driver_unit_is_embedded(source_units[modules[position].source_unit_index]) && !placed[position] {
+            final_order.push(position)
+        }
+    }
+    final_order
+}
+
+// One loaded module row; the program moves in.
+jet_driver_loaded_module: fn(source_unit_index: Int, unit: JetDriverSourceUnit, module_identity: ModuleID, program: ^^Program, declared_module: String) -> JetDriverLoadedModule {
+    JetDriverLoadedModule{
+        source_unit_index: source_unit_index,
+        source_identity: jet_driver_source_identity(unit.package_identity, unit.path),
+        package_identity: unit.package_identity.copy(),
+        module_identity: module_identity,
+        module_name: unit.module_name.copy(),
+        declared_module: declared_module.copy(),
+        program: program.move(),
+    }
+}
+
+// Whether a loaded module carries a core.meta Module record
+// (sema_module_meta_lower): one whose body sets a field, or that some source
+// of the compile reads as a value (sema_module_meta_mark_reads), or a Core
+// module a source reads as a value, whose record that source holds. A read
+// may come from any source, so this is known only once every source is
+// loaded. Core declares no record and reads none.
+jet_driver_module_meta_needed: fn(ast_names: NameTable, request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], modules: [JetDriverLoadedModule]) -> Bool {
+    ^names: name_table_sized(2)
+    ^core_modules: [String]{}
+    loop module_row in modules {
+        unit: source_units[module_row.source_unit_index]
+        if jet_driver_unit_is_embedded(unit) {
+            if sema_module_meta_core_path(unit.module_name) { core_modules.push("{unit.module_name}") }
+            skip
+        }
+        sema_module_meta_declared_names(ast_names, module_row.program.items, module_row.declared_module, ^names)
+    }
+    ^reads: name_table_sized(2)
+    loop module_row in modules {
+        if jet_driver_unit_is_embedded(source_units[module_row.source_unit_index]) { skip }
+        text: jet_driver_source_unit_text(request, source_units[module_row.source_unit_index]) ?? ""
+        if name_count(names) > 1 { sema_module_meta_value_reads(text, names, ^reads) }
+        aliases: sema_module_meta_import_aliases(ast_names, module_row.program.imports, core_modules)
+        if sema_module_meta_alias_reads(text, aliases, core_modules, names, ^reads).len() > 0 {
+            return true
+        }
+    }
+    if name_count(names) <= 1 { return false }
+    loop module_row in modules {
+        if jet_driver_unit_is_embedded(source_units[module_row.source_unit_index]) { skip }
+        if sema_module_meta_carries(ast_names, module_row.program.items, module_row.declared_module, reads) {
+            return true
+        }
+    }
+    false
+}

@@ -8,7 +8,7 @@ use {
         PROFILE_FIELD_PACKAGES,
         TYPE_PROFILE,
     ]
-    jet_foundation.[CtValue, Expr, NamedExpr, Span, expr_span, type_name]
+    jet_foundation.[ast_name_text, CtValue, NamedExpr, Span, type_name, ASTTables, ExprNode, ast_expr_span]
 }
 
 // The closed fields of a package generation.
@@ -17,7 +17,7 @@ ProfileField: enum {
     Packages,
     Collisions,
 
-    parse: fn(name: String) -> ProfileField? Never! {
+    parse: fn(name: String) -> ProfileField? {
         if name == {
             PROFILE_FIELD_EXTENDS -> Val(ProfileField.Extends)
             PROFILE_FIELD_PACKAGES -> Val(ProfileField.Packages)
@@ -29,15 +29,11 @@ ProfileField: enum {
 
 // Plan the `extends` value of a `profile.<name>` contribution written as an
 // expression; any other shape is refused when the profile is evaluated.
-envmodel_plan_package_profile_expr: fn(plan: ^EnvValueProgram, value: Expr, globals: [String:CtValue]) EnvModelEvalError! {
-    if envmodel_record_literal(value) == .Val(record) {
-        envmodel_plan_package_profile_expr(plan, record, globals)
-        return
-    }
-    if value == .StructLit(_, _, _, _, fields, _, _, _) {
-        loop field in fields {
-            if field.name == PROFILE_FIELD_EXTENDS {
-                envmodel_value_plan(plan, field.value, [String:String]{}, globals)
+envmodel_plan_package_profile_expr: fn(tables: ASTTables, plan: ^EnvValueProgram, value: ExprNode, globals: [String:CtValue]) EnvModelEvalError! {
+    if envmodel_record_literal(plan.names, tables, value) == .Val(record) {
+        loop field in record.fields {
+            if ast_name_text(plan.names, field.name) == PROFILE_FIELD_EXTENDS {
+                envmodel_value_plan(tables, ^plan, field.value, [String:String]{}, globals)!
             }
         }
     }
@@ -45,78 +41,72 @@ envmodel_plan_package_profile_expr: fn(plan: ^EnvValueProgram, value: Expr, glob
 
 // Plan the `extends` value of a package generation; `packages` and
 // `collisions` are read from their source text.
-envmodel_plan_package_profile_fields: fn(plan: ^EnvValueProgram, fields: [NamedExpr], globals: [String:CtValue]) EnvModelEvalError! {
+envmodel_plan_package_profile_fields: fn(tables: ASTTables, plan: ^EnvValueProgram, fields: [NamedExpr], globals: [String:CtValue]) EnvModelEvalError! {
     loop field in fields {
-        if field.name == PROFILE_FIELD_EXTENDS {
-            envmodel_value_plan(plan, field.value, [String:String]{}, globals)
+        if ast_name_text(plan.names, field.name) == PROFILE_FIELD_EXTENDS {
+            envmodel_value_plan(tables, ^plan, field.value, [String:String]{}, globals)!
         }
     }
 }
 
 // A `profile.<name>: Profile{ … }` contribution written as an expression.
-envmodel_evaluate_package_profile_expr: fn(name: String, value: Expr, src: String, scope: ModuleEvalScope, module_name: String) -> PackageProfileSpec EnvModelEvalError! {
-    if envmodel_record_literal(value) == .Val(record) {
-        return Ok(envmodel_evaluate_package_profile_expr(name, record, src, scope, module_name))
+envmodel_evaluate_package_profile_expr: fn(tables: ASTTables, name: String, value: ExprNode, src: String, scope: ModuleEvalScope, module_name: String) -> PackageProfileSpec EnvModelEvalError! {
+    record: envmodel_record_literal(scope.names, tables, value) ?? return Err(envmodel_not_a_namespace_literal(TYPE_PROFILE, ast_expr_span(tables, value)))
+    if record.type_name != "" && record.type_name != TYPE_PROFILE {
+        return Err(envmodel_wrong_namespace_type(TYPE_PROFILE, record.type_name, ast_expr_span(tables, value)))
     }
-    if value == {
-        .StructLit(type_name, _, _, _, fields, _, _, _) -> {
-            if type_name != "" && type_name != TYPE_PROFILE {
-                return Err(envmodel_wrong_namespace_type(TYPE_PROFILE, type_name, expr_span(value)))
-            }
-            ^named: [NamedExpr]{}
-            loop field in fields {
-                named.push(NamedExpr{name: field.name, name_span: field.name_span, value: field.value})
-            }
-            Ok(envmodel_evaluate_package_profile_fields(name, named, src, scope, module_name))
-        }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> Err(envmodel_not_a_namespace_literal(TYPE_PROFILE, expr_span(value)))
+    ^named: [NamedExpr]{}
+    loop field in record.fields {
+        named.push(NamedExpr{name: field.name, name_span: field.name_span, value: field.value})
     }
+    Ok(envmodel_evaluate_package_profile_fields(tables, name, named, src, scope, module_name)!)
 }
 
-envmodel_evaluate_package_profile_fields: fn(name: String, fields: [NamedExpr], src: String, scope: ModuleEvalScope, module_name: String) -> PackageProfileSpec EnvModelEvalError! {
+envmodel_evaluate_package_profile_fields: fn(tables: ASTTables, name: String, fields: [NamedExpr], src: String, scope: ModuleEvalScope, module_name: String) -> PackageProfileSpec EnvModelEvalError! {
     ^seen: [String]{}
     loop field in fields {
-        if ProfileField.parse(field.name) == None {
-            return Err(envmodel_error("E1333", "package generation `{name}` has unknown field `{field.name}`", "a source-backed package generation has only `extends`, `packages`, and `collisions` facts", "remove the field or move user/environment settings into a declared `user.<name>` generation", Val(field.name_span)))
+        fname: ast_name_text(scope.names, field.name)
+        if ProfileField.parse(fname) == None {
+            return Err(envmodel_error("E1333", "package generation `{name}` has unknown field `{fname}`", "a source-backed package generation has only `extends`, `packages`, and `collisions` facts", "remove the field or move user/environment settings into a declared `user.<name>` generation", Val(field.name_span)))
         }
-        if seen.contains(field.name) {
-            return Err(envmodel_error("E1332", "package generation `{name}` repeats field `{field.name}`", "one package generation must have one value for each typed fact", "keep one declaration for the field, or split the generations and compose them with `extends`", Val(field.name_span)))
+        if seen.contains(fname) {
+            return Err(envmodel_error("E1332", "package generation `{name}` repeats field `{fname}`", "one package generation must have one value for each typed fact", "keep one declaration for the field, or split the generations and compose them with `extends`", Val(field.name_span)))
         }
-        seen.push(field.name)
+        seen.push(fname)
     }
     ^packages: [String]{}
     ^extends: [String]{}
     ^collisions: [String:String]{}
     loop field in fields {
-        if field.name != PROFILE_FIELD_PACKAGES -> next
-        extracted: envmodel_extract_packages(field.value, src)
+        if ast_name_text(scope.names, field.name) != PROFILE_FIELD_PACKAGES { skip }
+        extracted: envmodel_extract_packages(tables, field.value, src)!
         loop package in extracted.packages {
             raw: envmodel_pkg_ref(package)
-            if !packages.contains(raw) -> packages.push(raw)
+            if !packages.contains(raw) { packages.push(raw) }
         }
         if extracted.adapters.len() > 0 {
-            return Err(envmodel_error("E1335", "package generation `{name}` contains an adapter package", "generation packages must retain provider identity and cannot hide a build recipe inside the generation declaration", "realize the adapter as a named package, then reference its exact package identity", Val(expr_span(field.value))))
+            return Err(envmodel_error("E1335", "package generation `{name}` contains an adapter package", "generation packages must retain provider identity and cannot hide a build recipe inside the generation declaration", "realize the adapter as a named package, then reference its exact package identity", Val(ast_expr_span(tables, field.value))))
         }
     }
     loop field in fields {
-        if field.name == PROFILE_FIELD_EXTENDS {
-            value: envmodel_value_of(field.value, scope)
+        if ast_name_text(scope.names, field.name) == PROFILE_FIELD_EXTENDS {
+            value: envmodel_value_of(tables, field.value, scope)!
             extends = envmodel_string_names_from(value) ?? return Err(envmodel_error("E1333", "package generation `{name}` has invalid `extends`", "generation inheritance is a deterministic list of generation names", "write `extends: [\"base\"]`", Val(field.name_span)))
         }
     }
     loop field in fields {
-        if field.name == PROFILE_FIELD_COLLISIONS {
-            collisions = envmodel_package_profile_collisions_source(src, name, expr_span(field.value))
+        if ast_name_text(scope.names, field.name) == PROFILE_FIELD_COLLISIONS {
+            collisions = envmodel_package_profile_collisions_source(src, name, ast_expr_span(tables, field.value))!
             break
         }
     }
-    Ok(PackageProfileSpec{name: name, extends: extends, packages: packages, collisions: collisions, sources: [String]{module_name}})
+    Ok(PackageProfileSpec{name: name.copy(), extends: extends, packages: packages, collisions: collisions, sources: [String]{module_name}})
 }
 
 // Lower a general `[String]` value (package-generation inheritance).
-envmodel_string_names_from: fn(value: CtValue) -> [String]? Never! { envmodel_strings_from(value) }
+envmodel_string_names_from: fn(value: CtValue) -> [String]? { envmodel_strings_from(value) }
 
-envmodel_invalid_collisions: fn(name: String, span: Span) -> EnvModelEvalError Never! {
+envmodel_invalid_collisions: fn(name: String, span: Span) -> EnvModelEvalError {
     envmodel_error("E1333", "package generation `{name}` has invalid `collisions`", "collision policy is an exact string path-to-provider map", "write `collisions: {{ \"bin/editor\": \"editor@jetpack\" }}`", Val(span))
 }
 
@@ -127,7 +117,7 @@ envmodel_package_profile_collisions_source: fn(src: String, name: String, span: 
     if span.start < 0 || span.end > source_bytes.len() || span.start > span.end {
         return Err(envmodel_invalid_collisions(name, span))
     }
-    fragment: String.from_bytes(source_bytes[span.start..<span.end]) ?? return Err(envmodel_invalid_collisions(name, span))
+    fragment: String.from_bytes(source_bytes[span.start..<span.end]) !! return Err(envmodel_invalid_collisions(name, span))
     values: envmodel_quoted_collision_values(fragment)
     if values.len() == 0 || values.len() % 2 != 0 {
         return Err(envmodel_invalid_collisions(name, span))
@@ -144,21 +134,21 @@ envmodel_package_profile_collisions_source: fn(src: String, name: String, span: 
         if out.has_key(path) {
             return Err(envmodel_error("E1332", "package generation `{name}` repeats collision path `{path}`", "one generation cannot choose two providers for one exact path", "keep one collision selection for the path", Val(span)))
         }
-        out[path] = provider
+        out[path] = provider.copy()
     }
     Ok(out)
 }
 
 // Every double-quoted string in `fragment`, decoded; empty when a string is
 // left unterminated.
-envmodel_quoted_collision_values: fn(fragment: String) -> [String] Never! {
+envmodel_quoted_collision_values: fn(fragment: String) -> [String] {
     ^values: [String]{}
     characters: fragment.chars()
     ^index: 0
     loop index < characters.len() {
         character: characters[index]
         index += 1
-        if character != '"' -> next
+        if character != '"' { skip }
         ^value: ""
         ^escaped: false
         ^closed: false
@@ -181,7 +171,7 @@ envmodel_quoted_collision_values: fn(fragment: String) -> [String] Never! {
                 break
             } else { value = "{value}{next_character}" }
         }
-        if !closed -> return [String]{}
+        if !closed { return [String]{} }
         values.push(value)
     }
     values
